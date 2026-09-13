@@ -534,12 +534,15 @@ type AIWorkflowDefinition struct {
 
 // AINoiseRule 误报与假告警抑制规则
 type AINoiseRule struct {
-	ID          string    `json:"id"`          // 规则ID
-	Pattern     string    `json:"pattern"`     // 匹配正则 (如 "ERR: lease file not found, creating new one")
-	Reason      string    `json:"reason"`      // 误报理由说明
-	StorageType string    `json:"storage_type"`// 适用存储类型 (ALL, ceph, hdfs 等)
-	Enabled     bool      `json:"enabled"`     // 是否启用
-	CreatedAt   time.Time `json:"created_at"`  // 创建时间
+	ID              string    `json:"id"`                // 规则ID
+	Pattern         string    `json:"pattern"`           // 匹配模式/特征文本
+	MatchType       string    `json:"match_type"`        // exact(精确匹配-O(1)), normalized(模板指纹-O(1)), contains(子串), prefix(前缀), regex(正则)
+	FilePathPattern string    `json:"file_path_pattern"` // 指定限定文件名或文件全路径 (支持通配符与逗号分隔，留空为全部)
+	Reason          string    `json:"reason"`            // 排除原因说明
+	StorageType     string    `json:"storage_type"`      // 适用组件类型 (ALL, Ceph, HDFS, Generic 等)
+	Enabled         bool      `json:"enabled"`           // 是否启用
+	CreatedAt       time.Time `json:"created_at"`        // 创建时间
+	UpdatedAt       time.Time `json:"updated_at"`        // 更新时间
 }
 
 // AIConfig 大模型配置

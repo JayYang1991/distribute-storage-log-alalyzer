@@ -60,7 +60,7 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 	payload := map[string]interface{}{
 		"model": modelName,
 		"messages": []map[string]string{
-			{"role": "system", "content": "你是一位专注于企业自研分布式存储系统故障分析的顶级内核专家与存储SRE架构师。"},
+			{"role": "system", "content": "你是一位专注于企业自研分布式系统故障分析的顶级内核专家与SRE架构师。"},
 			{"role": "user", "content": prompt},
 		},
 		"stream":      true,
@@ -86,7 +86,7 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		// 外网或本地 LLM 异常时，优雅降级为内置启发式引擎
-		_ = onChunk("\n> ⚠️ [系统提示] 检测到外部大模型接口连接受阻，系统已自动启用【内置自研分布式存储启发式推理引擎】生成专家诊断：\n\n")
+		_ = onChunk("\n> ⚠️ [系统提示] 检测到外部大模型接口连接受阻，系统已自动启用【内置自研分布式系统启发式推理引擎】生成专家诊断：\n\n")
 		return c.streamMockHeuristicChat(ctx, asm, onChunk)
 	}
 	defer resp.Body.Close()
@@ -150,7 +150,7 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 func (c *Client) streamMockHeuristicChat(ctx context.Context, asm AssemblyResult, onChunk StreamCallback) error {
 	var fullText strings.Builder
 
-	fullText.WriteString("## 🤖 分布式存储系统专家诊断与根因推理报告\n\n")
+	fullText.WriteString("## 🤖 分布式系统专家诊断与根因推理报告\n\n")
 
 	// 1. 故障传播路径推导
 	fullText.WriteString("### 1. 【故障时序传播链路】\n")
@@ -216,7 +216,7 @@ func (c *Client) streamMockHeuristicChat(ctx context.Context, asm AssemblyResult
 	fullText.WriteString("```bash\n")
 	fullText.WriteString("# 1. 检查各存储节点真实物理磁盘 I/O 队列与延迟\n")
 	fullText.WriteString("iostat -xz 1 5 | awk '{print $1, $8, $9, $10, $14}'\n\n")
-	fullText.WriteString("# 2. 检查自研存储节点间私有 RPC 通信丢包与网络重传\n")
+	fullText.WriteString("# 2. 检查自研分布式节点间私有 RPC 通信丢包与网络重传\n")
 	fullText.WriteString("netstat -s | grep -i retrans\n\n")
 	fullText.WriteString("# 3. 若确认为坏盘导致夯机，手动驱逐并临时降级该副本\n")
 	fullText.WriteString("./dist-log-admin drain-node --node-id <TargetNode> --grace-period=30s\n")

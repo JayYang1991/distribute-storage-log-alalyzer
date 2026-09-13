@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-分布式存储日志分析系统 - 远程虚拟机环境全量功能端到端自动化验证套件
+分布式系统日志分析系统 - 远程虚拟机环境全量功能端到端自动化验证套件
 覆盖:
   1. 管理员登录鉴权与 Token 控制
   2. 集群节点心跳与指标上报
@@ -229,7 +229,7 @@ def test_upload_and_extract():
 
 # ================= 测试用例 5: 规则引擎智能诊断报告 =================
 def test_diagnosis_report():
-    log("STEP 5", "测试专业存储故障规则多核并发智能诊断报告...")
+    log("STEP 5", "测试专业分布式系统故障规则多核并发智能诊断报告...")
     code, body = http_req(f"/api/reports/{ARCHIVE_ID}?token={TOKEN}")
     report = json.loads(body.decode("utf-8"))
     
@@ -375,7 +375,7 @@ def test_ha_and_split_brain_protection():
 
 def main():
     print("==================================================================")
-    print("    分布式存储日志分析系统 - 远程全量端到端功能验证套件             ")
+    print("    分布式系统日志分析系统 - 远程全量端到端功能验证套件             ")
     print("==================================================================")
     start_time = time.time()
     

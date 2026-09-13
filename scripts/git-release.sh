@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# 分布式存储日志分析系统 - 一键推送 Tag 触发 GitHub 自动构建发布 Release
+# 分布式系统日志分析系统 - 一键推送 Tag 触发 GitHub 自动构建发布 Release
 # ==============================================================================
 
 set -e
@@ -59,7 +59,7 @@ fi
 
 # 3. 创建 Tag
 echo "[1/2] 创建本地 Git 标签: $RELEASE_TAG..."
-git tag -a "$RELEASE_TAG" -m "Release $RELEASE_TAG: 分布式存储日志分析系统"
+git tag -a "$RELEASE_TAG" -m "Release $RELEASE_TAG: 分布式系统日志分析系统"
 
 # 4. 推送 Tag
 echo "[2/2] 推送 Tag 到远程 GitHub 仓库 (git push origin $RELEASE_TAG)..."

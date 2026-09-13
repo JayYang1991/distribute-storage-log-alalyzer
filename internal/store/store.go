@@ -1460,18 +1460,57 @@ func (s *Store) GetAINoiseRules() ([]model.AINoiseRule, error) {
 
 // AddAINoiseRule 追加单条误报过滤规则
 func (s *Store) AddAINoiseRule(rule model.AINoiseRule) error {
+	return s.SaveSingleAINoiseRule(rule)
+}
+
+// SaveSingleAINoiseRule 保存或更新单条误报过滤规则（全字段支持）
+func (s *Store) SaveSingleAINoiseRule(rule model.AINoiseRule) error {
 	rules, err := s.GetAINoiseRules()
 	if err != nil && !errors.Is(err, bolt.ErrBucketNotFound) {
 		return err
 	}
-	// 避免重复
-	for _, r := range rules {
-		if r.Pattern == rule.Pattern {
-			return nil
+	now := time.Now()
+	if rule.UpdatedAt.IsZero() {
+		rule.UpdatedAt = now
+	}
+	if rule.CreatedAt.IsZero() {
+		rule.CreatedAt = now
+	}
+
+	found := false
+	for i, r := range rules {
+		if (rule.ID != "" && r.ID == rule.ID) || (rule.ID == "" && r.Pattern == rule.Pattern && r.FilePathPattern == rule.FilePathPattern) {
+			if rule.ID == "" {
+				rule.ID = r.ID
+			}
+			rule.CreatedAt = r.CreatedAt
+			rules[i] = rule
+			found = true
+			break
 		}
 	}
-	rules = append(rules, rule)
+	if !found {
+		if rule.ID == "" {
+			rule.ID = fmt.Sprintf("noise_%d", time.Now().UnixNano())
+		}
+		rules = append(rules, rule)
+	}
 	return s.SaveAINoiseRules(rules)
+}
+
+// DeleteAINoiseRule 删除指定ID的误报过滤规则
+func (s *Store) DeleteAINoiseRule(id string) error {
+	rules, err := s.GetAINoiseRules()
+	if err != nil && !errors.Is(err, bolt.ErrBucketNotFound) {
+		return err
+	}
+	filtered := make([]model.AINoiseRule, 0, len(rules))
+	for _, r := range rules {
+		if r.ID != id {
+			filtered = append(filtered, r)
+		}
+	}
+	return s.SaveAINoiseRules(filtered)
 }
 
 

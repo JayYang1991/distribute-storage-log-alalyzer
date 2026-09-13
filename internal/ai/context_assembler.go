@@ -20,33 +20,16 @@ type AssemblerOptions struct {
 type ContextAssembler struct {
 	terms      []model.AIGlossaryTerm
 	workflows  []model.AIWorkflowDefinition
-	noiseRegex []*compiledNoise
-}
-
-type compiledNoise struct {
-	rule *model.AINoiseRule
-	reg  *regexp.Regexp
+	noiseIndex *NoiseIndex
 }
 
 // NewContextAssembler 实例化上下文装配器
 func NewContextAssembler(opts AssemblerOptions) *ContextAssembler {
-	ca := &ContextAssembler{
-		terms:     opts.GlossaryTerms,
-		workflows: opts.Workflows,
+	return &ContextAssembler{
+		terms:      opts.GlossaryTerms,
+		workflows:  opts.Workflows,
+		noiseIndex: NewNoiseIndex(opts.NoiseRules),
 	}
-	for i := range opts.NoiseRules {
-		r := &opts.NoiseRules[i]
-		if !r.Enabled || strings.TrimSpace(r.Pattern) == "" {
-			continue
-		}
-		if reg, err := regexp.Compile(r.Pattern); err == nil {
-			ca.noiseRegex = append(ca.noiseRegex, &compiledNoise{
-				rule: r,
-				reg:  reg,
-			})
-		}
-	}
-	return ca
 }
 
 // AssemblyResult 上下文提炼与组装结果
@@ -71,21 +54,15 @@ func (ca *ContextAssembler) Assemble(rep *model.DiagnosisReport) AssemblyResult 
 		return res
 	}
 
-	// 1. 过滤假告警与已知误打日志 (Noise Filtering)
+	// 1. 过滤假告警与已知误打日志 (Noise Filtering, 基于 O(1) 索引检索与路径限定)
 	for _, ev := range rep.Events {
-		isNoise := false
-		var noiseReason string
-		for _, cn := range ca.noiseRegex {
-			if cn.reg.MatchString(ev.MatchedContent) {
-				isNoise = true
-				noiseReason = cn.rule.Reason
-				break
+		if hit, rule := ca.noiseIndex.Match(ev.FilePath, ev.MatchedContent); hit {
+			reason := "规则自动过滤"
+			if rule != nil && rule.Reason != "" {
+				reason = rule.Reason
 			}
-		}
-
-		if isNoise {
 			res.IgnoredNoises = append(res.IgnoredNoises, fmt.Sprintf("[%s L%d] %s (排除原因: %s)",
-				ev.FilePath, ev.LineNumber, strings.TrimSpace(ev.MatchedContent), noiseReason))
+				ev.FilePath, ev.LineNumber, strings.TrimSpace(ev.MatchedContent), reason))
 		} else {
 			res.CleanedEvents = append(res.CleanedEvents, ev)
 		}
@@ -160,7 +137,7 @@ func (ca *ContextAssembler) projectWorkflow(events []model.DiagnosisEvent) (*mod
 func (ca *ContextAssembler) renderPrompt(rep *model.DiagnosisReport, asm AssemblyResult) string {
 	var sb strings.Builder
 
-	sb.WriteString("你是一位专精于企业自研分布式存储系统的资深内核与存储SRE排障专家。\n")
+	sb.WriteString("你是一位专精于企业自研分布式系统的资深内核与SRE排障专家。\n")
 	sb.WriteString("系统规则引擎已完成海量日志的初步特征扫描与噪音过滤，请基于以下经过提炼的高纯度事实，深入分析故障传播链并推断底层根因(RCA)。\n\n")
 
 	// 一、基本环境与健康态

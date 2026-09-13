@@ -154,7 +154,7 @@ func (s *Service) StreamAnalyzeReport(ctx context.Context, rep *model.DiagnosisR
 			}
 		}
 	} else {
-		result.RootCause = "未检出高危存储故障"
+		result.RootCause = "未检出高危分布式系统故障"
 	}
 
 	_ = startTime // 预留指标采集

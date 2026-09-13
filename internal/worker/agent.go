@@ -1092,7 +1092,7 @@ func (a *Agent) checkSelfHealth(res model.SystemResource) {
 		}
 	}
 
-	// 2. 存储挂载目录只读与 I/O 异常检测 (降频至 60s 且复用固定 marker 文件，避免频繁 create/unlink 冲击分布式存储 MDS)
+	// 2. 存储挂载目录只读与 I/O 异常检测 (降频至 60s 且复用固定 marker 文件，避免频繁 create/unlink 冲击底层元数据服务 MDS)
 	now := time.Now()
 	if now.Sub(a.lastDiskCheck) >= 60*time.Second {
 		a.lastDiskCheck = now

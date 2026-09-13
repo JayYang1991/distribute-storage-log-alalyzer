@@ -1,4 +1,4 @@
-// 分布式存储日志分析系统 前端应用核心逻辑 (原生纯JS，零外部网络依赖)
+// 分布式系统日志分析系统 前端应用核心逻辑 (原生纯JS，零外部网络依赖)
 
 const app = {
   token: localStorage.getItem("token") || "",
@@ -3378,7 +3378,7 @@ const app = {
                 <span style="color: var(--text-dim); font-size: 11px; margin-left: 6px;">[组件: ${ev.storage_type}]</span>
               </div>
               <div style="display: flex; align-items: center; gap: 8px;">
-                <button class="btn btn-xs" style="background: rgba(239, 68, 68, 0.1); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.25); font-size: 10px; padding: 2px 6px; cursor: pointer;" onclick="app.markLogAsNoise('${this.escape(ev.matched_content)}', '${this.escape(ev.rule_name)}')" title="标记此类日志为非致命误报，后续AI分析将自动免疫过滤">🚫 标记误报</button>
+                <button class="btn btn-xs" style="background: rgba(239, 68, 68, 0.1); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.25); font-size: 10px; padding: 2px 6px; cursor: pointer;" onclick="app.openAddNoiseModal({ pattern: '${this.escape(ev.matched_content)}', filePath: '${this.escape(ev.file_path)}', storageType: '${this.escape(ev.storage_type)}', reason: '针对规则【${this.escape(ev.rule_name)}】手动标记误报' })" title="标记此类日志为非致命误报，后续AI分析将自动免疫过滤">🚫 标记误报</button>
                 <span style="font-size: 11px; color: var(--text-dim);">${ev.timestamp || ''}</span>
               </div>
             </div>
@@ -3396,7 +3396,7 @@ const app = {
       }).join("");
     } else {
       eventsHtml = `<div style="text-align: center; color: var(--success); padding: 30px;">
-        <h2>🎉 未检出高危存储故障特征</h2>
+        <h2>🎉 未检出高危分布式系统故障特征</h2>
         <p style="margin-top: 8px; color: var(--text-muted); font-size: 13px;">该日志包各项运行指标平稳正常！</p>
       </div>`;
     }
@@ -6321,18 +6321,157 @@ print(json.dumps(result))
     const tbody = document.querySelector("#table-ai-noise tbody");
     if (!tbody) return;
     tbody.innerHTML = "";
+    if (!rules || rules.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; color: var(--text-dim); padding: 20px;">暂无抑制规则，可点击右上角新增</td></tr>`;
+      return;
+    }
     rules.forEach((r, idx) => {
       const tr = document.createElement("tr");
+      const mType = (r.match_type || 'exact').toLowerCase();
+      let badgeHtml = '<span class="badge badge-success" style="font-size:10px;">exact O(1)</span>';
+      if (mType === 'normalized') badgeHtml = '<span class="badge badge-primary" style="font-size:10px;">norm O(1)</span>';
+      else if (mType === 'contains') badgeHtml = '<span class="badge badge-warning" style="font-size:10px;">contains</span>';
+      else if (mType === 'prefix') badgeHtml = '<span class="badge badge-info" style="font-size:10px;">prefix</span>';
+      else if (mType === 'regex') badgeHtml = '<span class="badge badge-secondary" style="font-size:10px;">regex</span>';
+
+      const fileScope = (r.file_path_pattern && r.file_path_pattern.trim())
+        ? `<code style="font-size: 11px; color: #60a5fa;" title="${this.escape(r.file_path_pattern)}">${this.escape(r.file_path_pattern)}</code>`
+        : `<span style="color: var(--text-dim); font-size: 11px;">&lt;全局生效&gt;</span>`;
+
       tr.innerHTML = `
-        <td><code style="color: #f87171; font-size: 11px;">${this.escape(r.pattern)}</code></td>
+        <td>
+          ${badgeHtml}
+          <div style="font-size: 10px; color: var(--text-dim); margin-top: 3px; font-family: monospace;">${this.escape(r.id || '')}</div>
+        </td>
+        <td>
+          <div style="max-height: 48px; overflow: hidden; text-overflow: ellipsis; white-space: pre-wrap; font-family: monospace; font-size: 11px; color: #f87171;" title="${this.escape(r.pattern)}">${this.escape(r.pattern)}</div>
+        </td>
+        <td>${fileScope}</td>
         <td style="font-size: 12px; color: var(--text-muted);">${this.escape(r.reason)}</td>
         <td><span class="badge badge-muted">${this.escape(r.storage_type || 'ALL')}</span></td>
+        <td>${r.enabled !== false ? '<span class="badge badge-success" style="font-size:10px;">启用</span>' : '<span class="badge badge-danger" style="font-size:10px;">禁用</span>'}</td>
         <td>
-          <button class="btn btn-danger btn-xs" onclick="app.deleteNoiseItem(${idx})">删除</button>
+          <div style="display: flex; gap: 4px;">
+            <button class="btn btn-secondary btn-xs" onclick="app.openEditNoiseModal(${idx})">编辑</button>
+            <button class="btn btn-danger btn-xs" onclick="app.deleteNoiseRule('${this.escape(r.id || '')}', ${idx})">删除</button>
+          </div>
         </td>
       `;
       tbody.appendChild(tr);
     });
+  },
+
+  onNoiseMatchTypeChange() {
+    const mType = document.getElementById("noise-edit-match-type").value;
+    const hint = document.getElementById("noise-pattern-hint");
+    if (!hint) return;
+    if (mType === "exact") hint.textContent = "✔ 纯哈希精准比对，O(1) 常数级纳秒响应";
+    else if (mType === "normalized") hint.textContent = "✔ 自动提取模板指纹，忽略数字/IP/ID，O(1) 微秒级响应";
+    else if (mType === "contains") hint.textContent = "✔ AC 自动机流式子串搜索，单遍扫描与规则总数解耦";
+    else if (mType === "prefix") hint.textContent = "✔ 日志行前缀快速匹配";
+    else if (mType === "regex") hint.textContent = "⚠ 正则表达式兜底匹配，适合复杂自定义语法";
+  },
+
+  openAddNoiseModal(preload) {
+    document.getElementById("modal-noise-edit-title").textContent = "新增误报抑制规则";
+    document.getElementById("noise-edit-id").value = "";
+    document.getElementById("noise-edit-match-type").value = "exact";
+    document.getElementById("noise-edit-filepath").value = (preload && preload.filePath) ? preload.filePath : "";
+    document.getElementById("noise-edit-pattern").value = (preload && preload.pattern) ? preload.pattern : "";
+    document.getElementById("noise-edit-storage-type").value = (preload && preload.storageType) ? preload.storageType : "ALL";
+    document.getElementById("noise-edit-reason").value = (preload && preload.reason) ? preload.reason : "已知良性日志";
+    document.getElementById("noise-edit-enabled").checked = true;
+
+    this.onNoiseMatchTypeChange();
+    this.openModal("modal-ai-noise-edit");
+  },
+
+  openEditNoiseModal(index) {
+    if (!this._currentKnowledgeData || !this._currentKnowledgeData.noise_rules) return;
+    const r = this._currentKnowledgeData.noise_rules[index];
+    if (!r) return;
+
+    document.getElementById("modal-noise-edit-title").textContent = `编辑误报抑制规则 (${r.id || '未知ID'})`;
+    document.getElementById("noise-edit-id").value = r.id || "";
+    document.getElementById("noise-edit-match-type").value = r.match_type || "exact";
+    document.getElementById("noise-edit-filepath").value = r.file_path_pattern || "";
+    document.getElementById("noise-edit-pattern").value = r.pattern || "";
+    document.getElementById("noise-edit-storage-type").value = r.storage_type || "ALL";
+    document.getElementById("noise-edit-reason").value = r.reason || "";
+    document.getElementById("noise-edit-enabled").checked = r.enabled !== false;
+
+    this.onNoiseMatchTypeChange();
+    this.openModal("modal-ai-noise-edit");
+  },
+
+  async submitNoiseRule() {
+    const pattern = document.getElementById("noise-edit-pattern").value.trim();
+    if (!pattern) {
+      alert("误打日志匹配特征 (Pattern) 不能为空");
+      return;
+    }
+
+    const payload = {
+      id: document.getElementById("noise-edit-id").value.trim(),
+      match_type: document.getElementById("noise-edit-match-type").value,
+      pattern: pattern,
+      file_path_pattern: document.getElementById("noise-edit-filepath").value.trim(),
+      storage_type: document.getElementById("noise-edit-storage-type").value.trim() || "ALL",
+      reason: document.getElementById("noise-edit-reason").value.trim(),
+      enabled: document.getElementById("noise-edit-enabled").checked
+    };
+
+    const btn = document.getElementById("btn-save-noise-rule");
+    btn.disabled = true;
+    btn.textContent = "保存中...";
+
+    try {
+      const res = await this.api("/api/ai/noise", "POST", payload);
+      if (!res.ok) {
+        throw new Error(await res.text());
+      }
+      const data = await res.json();
+      this.closeModal("modal-ai-noise-edit");
+
+      // 更新前端本地缓存
+      if (!this._currentKnowledgeData) this._currentKnowledgeData = {};
+      if (!this._currentKnowledgeData.noise_rules) this._currentKnowledgeData.noise_rules = [];
+      const idx = this._currentKnowledgeData.noise_rules.findIndex(item => item.id === data.rule.id);
+      if (idx >= 0) {
+        this._currentKnowledgeData.noise_rules[idx] = data.rule;
+      } else {
+        this._currentKnowledgeData.noise_rules.push(data.rule);
+      }
+      this.renderAINoiseRules(this._currentKnowledgeData.noise_rules);
+
+      // 更新顶部 badge 计数
+      const badge = document.getElementById("badge-noise-count");
+      if (badge) badge.textContent = `${this._currentKnowledgeData.noise_rules.length} 条`;
+
+      alert("✔ " + (data.message || "误报规则保存成功！"));
+    } catch (e) {
+      alert("保存规则失败: " + e.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "保存规则";
+    }
+  },
+
+  async deleteNoiseRule(id, index) {
+    if (!confirm(`确定要彻底删除该误报抑制规则吗？\nID: ${id}`)) return;
+    try {
+      const res = await this.api(`/api/ai/noise?id=${encodeURIComponent(id)}`, "DELETE");
+      if (!res.ok) throw new Error(await res.text());
+      
+      if (this._currentKnowledgeData && this._currentKnowledgeData.noise_rules) {
+        this._currentKnowledgeData.noise_rules.splice(index, 1);
+        this.renderAINoiseRules(this._currentKnowledgeData.noise_rules);
+        const badge = document.getElementById("badge-noise-count");
+        if (badge) badge.textContent = `${this._currentKnowledgeData.noise_rules.length} 条`;
+      }
+    } catch (e) {
+      alert("删除失败: " + e.message);
+    }
   },
 
   async openAddGlossaryModal() {
@@ -6360,32 +6499,6 @@ print(json.dumps(result))
     this._currentKnowledgeData.glossary.splice(index, 1);
     await this.saveCurrentKnowledge();
     this.renderAIGlossary(this._currentKnowledgeData.glossary);
-  },
-
-  async openAddNoiseModal() {
-    const pattern = prompt("请输入误报日志匹配正则表达式 (如 ERR: lease file not found):");
-    if (!pattern || !pattern.trim()) return;
-    const reason = prompt("请输入排除理由 (如 初始化正常分支非故障):") || "已知良性日志";
-
-    if (!this._currentKnowledgeData.noise_rules) this._currentKnowledgeData.noise_rules = [];
-    this._currentKnowledgeData.noise_rules.push({
-      id: "NOISE-MANUAL-" + Date.now(),
-      pattern: pattern.trim(),
-      reason: reason.trim(),
-      storage_type: "ALL",
-      enabled: true,
-      created_at: new Date().toISOString()
-    });
-
-    await this.saveCurrentKnowledge();
-    this.renderAINoiseRules(this._currentKnowledgeData.noise_rules);
-  },
-
-  async deleteNoiseItem(index) {
-    if (!confirm("确定要删除该误报抑制规则吗？")) return;
-    this._currentKnowledgeData.noise_rules.splice(index, 1);
-    await this.saveCurrentKnowledge();
-    this.renderAINoiseRules(this._currentKnowledgeData.noise_rules);
   },
 
   async saveCurrentKnowledge() {

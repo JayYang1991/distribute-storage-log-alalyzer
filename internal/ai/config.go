@@ -6,7 +6,7 @@ import (
 	"dist-log-analyzer/internal/model"
 )
 
-// GetDefaultGlossary 提供开箱即用的企业级自研分布式存储专有术语词典
+// GetDefaultGlossary 提供开箱即用的企业级自研分布式系统专有术语词典
 func GetDefaultGlossary() []model.AIGlossaryTerm {
 	return []model.AIGlossaryTerm{
 		{
@@ -176,34 +176,42 @@ func GetDefaultNoiseRules() []model.AINoiseRule {
 		{
 			ID:          "NOISE-001",
 			Pattern:     `(?i)(lease file not found.*creating new one|config.*not found.*using defaults?)`,
+			MatchType:   "regex",
 			Reason:      "初始化检测分支，不存在时自动按默认值新建，属于正常冷启动逻辑而非真实报错",
 			StorageType: "ALL",
 			Enabled:     true,
 			CreatedAt:   now,
+			UpdatedAt:   now,
 		},
 		{
 			ID:          "NOISE-002",
 			Pattern:     `(?i)(connection reset by peer.*during (health_?check|probe)|probe disconnected)`,
+			MatchType:   "regex",
 			Reason:      "外部负载均衡或健康探针在探测TCP端口存活后主动Reset断开，属于正常探活现象",
 			StorageType: "ALL",
 			Enabled:     true,
 			CreatedAt:   now,
+			UpdatedAt:   now,
 		},
 		{
 			ID:          "NOISE-003",
 			Pattern:     `(?i)(broken pipe.*closing idle connection|idle connection closed)`,
+			MatchType:   "regex",
 			Reason:      "连接池回收长时间空闲的长连接，正常资源释放",
 			StorageType: "ALL",
 			Enabled:     true,
 			CreatedAt:   now,
+			UpdatedAt:   now,
 		},
 		{
 			ID:          "NOISE-004",
 			Pattern:     `(?i)(metric stat directory /tmp/.* does not exist|temp file.*already removed)`,
+			MatchType:   "regex",
 			Reason:      "临时统计缓存目录或临时文件在定时清理后已被删除，属于良性静默清理",
 			StorageType: "ALL",
 			Enabled:     true,
 			CreatedAt:   now,
+			UpdatedAt:   now,
 		},
 	}
 }

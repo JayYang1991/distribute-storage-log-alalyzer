@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# 分布式存储日志分析系统 (Distributed Storage Log Analyzer)
+# 分布式系统日志分析系统 (Distributed System Log Analyzer)
 # 一键安装脚本 (原生适配所有 RedHat / CentOS 衍生 Linux 及主流发行版，零额外依赖)
 # ==============================================================================
 
@@ -79,7 +79,7 @@ while [[ $# -gt 0 ]]; do
             # 无需确认
             ;;
         -h|--help)
-            echo "分布式存储日志分析系统 一键安装程序"
+            echo "分布式系统日志分析系统 一键安装程序"
             echo "使用方法: $0 [选项]"
             echo ""
             echo "安装时核心选项:"
@@ -138,7 +138,7 @@ INSTALL_LOG="/tmp/dist-log-install.log"
 mkdir -p "$(dirname "$INSTALL_LOG")" 2>/dev/null || true
 {
     echo "=================================================================="
-    echo "  分布式存储日志分析系统 安装部署详细日志"
+    echo "  分布式系统日志分析系统 安装部署详细日志"
     echo "  启动时间: $(date '+%Y-%m-%d %H:%M:%S')"
     echo "  执行用户: $(whoami) (UID: $(id -u))"
     echo "  主机名称: $(hostname 2>/dev/null || echo 'unknown')"
@@ -177,7 +177,7 @@ on_install_exit() {
 trap 'on_install_exit' EXIT
 
 echo "=================================================================="
-echo "    分布式存储日志分析系统 (Distributed Storage Log Analyzer)     "
+echo "    分布式系统日志分析系统 (Distributed System Log Analyzer)     "
 echo "    一键快速安装部署程序                                          "
 echo "=================================================================="
 echo "  ▶ 安装组件角色: $ROLE"

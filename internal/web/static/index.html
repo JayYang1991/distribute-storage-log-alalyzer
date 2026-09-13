@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>分布式存储日志分析系统 (Distributed Storage Log Analyzer)</title>
+  <title>分布式系统日志分析系统 (Distributed System Log Analyzer)</title>
   <link rel="stylesheet" href="/css/style.css?v=20260913_perf">
 </head>
 <body>
@@ -14,7 +14,7 @@
         <div class="brand-icon">⚡</div>
         <div>
           <div class="brand-title">DistLog Analyzer</div>
-          <div class="brand-subtitle">分布式存储日志与诊断系统</div>
+          <div class="brand-subtitle">分布式系统日志与诊断系统</div>
         </div>
       </div>
 
@@ -71,7 +71,7 @@
       <header class="top-bar">
         <div class="page-header">
           <h2 id="page-title">概览仪表盘</h2>
-          <p id="page-desc">实时监控分布式存储计算节点状态与日志分析全局指标</p>
+          <p id="page-desc">实时监控分布式系统计算节点状态与日志分析全局指标</p>
         </div>
         <div class="top-actions">
           <div id="alarm-top-indicator" data-role="admin" onclick="app.switchTab('alarms')" style="cursor: pointer; display: flex; align-items: center; gap: 6px; font-size: 13px; margin-right: 10px; padding: 4px 10px; border-radius: 20px; background: rgba(30,41,59,0.6); border: 1px solid var(--border-color);" title="点击查看活跃告警中心">
@@ -140,7 +140,7 @@
                 📋 查看业务组件离线一键接入脚本
               </button>
               <button class="btn btn-secondary" onclick="app.switchTab('rules');">
-                🛠️ 查看存储故障预设特征库
+                🛠️ 查看系统故障预设特征库
               </button>
               <button class="btn btn-primary" onclick="app.openUpgradeModal();">
                 ⬆️ 系统在线平滑升级
@@ -150,7 +150,7 @@
 
           <div class="card" style="margin-top: 20px;">
             <div class="card-header">
-              <span class="card-title">🕒 最近上传的存储日志</span>
+              <span class="card-title">🕒 最近上传的系统日志</span>
             </div>
             <div class="card-body">
               <div class="table-responsive">
@@ -264,7 +264,7 @@
           <!-- 拖拽上传 -->
           <div class="card">
             <div class="card-header">
-              <span class="card-title">⬆️ 上传存储日志压缩包 (.tar.gz, .tgz, .zip, .7z, .tar, .gz, .bz2)</span>
+              <span class="card-title">⬆️ 上传系统日志压缩包 (.tar.gz, .tgz, .zip, .7z, .tar, .gz, .bz2)</span>
             </div>
             <div class="card-body">
               <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; margin-bottom: 14px; background: rgba(15, 23, 42, 0.4); padding: 12px 14px; border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
@@ -435,7 +435,7 @@
         <section class="tab-pane" id="pane-rules" style="display: none;">
           <div class="card">
             <div class="card-header">
-              <span class="card-title">🛡️ 存储系统预设故障匹配特征库</span>
+              <span class="card-title">🛡️ 分布式系统预设故障匹配特征库</span>
               <div style="display: flex; gap: 10px;" id="admin-rule-actions">
                 <button class="btn btn-secondary btn-sm" onclick="app.resetDefaultRules();">🔄 恢复官方预设规则</button>
                 <button class="btn btn-primary btn-sm" onclick="app.openCreateRuleModal();">➕ 添加自定义规则</button>
@@ -447,7 +447,7 @@
                   <thead>
                     <tr>
                       <th>规则名称</th>
-                      <th>存储类型</th>
+                      <th>组件类型</th>
                       <th>严重级别</th>
                       <th>匹配特征 (Pattern)</th>
                       <th>作用文件/路径</th>
@@ -1101,7 +1101,7 @@
   <div class="modal-overlay" id="modal-diagnosis">
     <div class="modal-content" style="max-width: 860px; height: 85vh;">
       <div class="modal-header">
-        <h3 class="modal-title" id="diag-modal-title">🛡️ 存储故障智能诊断报告</h3>
+        <h3 class="modal-title" id="diag-modal-title">🛡️ 分布式系统故障智能诊断报告</h3>
         <button class="modal-close" onclick="app.closeModal('modal-diagnosis')">&times;</button>
       </div>
       <div class="modal-body" id="diag-modal-body"></div>
@@ -1112,7 +1112,7 @@
   <div class="modal-overlay" id="modal-rule">
     <div class="modal-content">
       <div class="modal-header">
-        <h3 class="modal-title">🛡️ 新增/编辑存储故障匹配规则</h3>
+        <h3 class="modal-title">🛡️ 新增/编辑系统故障匹配规则</h3>
         <button class="modal-close" onclick="app.closeModal('modal-rule')">&times;</button>
       </div>
       <div class="modal-body">
@@ -1124,7 +1124,7 @@
           </div>
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
             <div class="form-group">
-              <label class="form-label">存储组件类型</label>
+              <label class="form-label">系统组件类型</label>
               <select class="form-control" id="rule-storage">
                 <option value="Ceph">Ceph 分布式存储</option>
                 <option value="HDFS">Hadoop HDFS</option>
@@ -1815,7 +1815,7 @@
       <div class="modal-body">
         <form id="form-ai-config" onsubmit="event.preventDefault(); app.saveAIConfig();">
           <div style="background: rgba(56, 189, 248, 0.08); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: var(--radius-sm); padding: 10px 14px; margin-bottom: 16px; font-size: 12px; color: var(--text-secondary); line-height: 1.5;">
-            💡 <strong>模型接入指南</strong>：系统默认提供【内置自研启发式推理引擎 (开箱即用，无需GPU)】。若需要更高阶的大模型能力，推荐对接企业内网私有部署的 <strong>Ollama</strong> 或 <strong>vLLM (DeepSeek-R1 / Qwen2.5-72B)</strong>，保障所有存储日志与拓扑 100% 不出机房。
+            💡 <strong>模型接入指南</strong>：系统默认提供【内置自研启发式推理引擎 (开箱即用，无需GPU)】。若需要更高阶的大模型能力，推荐对接企业内网私有部署的 <strong>Ollama</strong> 或 <strong>vLLM (DeepSeek-R1 / Qwen2.5-72B)</strong>，保障所有系统日志与拓扑 100% 不出机房。
           </div>
 
           <div class="form-group">
@@ -1918,17 +1918,20 @@
         <!-- Tab 3: 误报与假告警白名单 -->
         <div id="know-pane-noise" style="display: none;">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
-            <span style="font-size: 13px; color: var(--text-secondary);">被系统识别为非故障的良性/误打 WARN/ERR，在组装 Prompt 前自动剔除</span>
+            <span style="font-size: 13px; color: var(--text-secondary);">被系统识别为非故障的良性/误打日志，在组装 AI Prompt 前基于严格 O(1) 索引过滤</span>
             <button class="btn btn-primary btn-xs" onclick="app.openAddNoiseModal()">➕ 新增抑制规则</button>
           </div>
           <div class="table-responsive" style="max-height: 480px; overflow-y: auto;">
             <table id="table-ai-noise">
               <thead>
                 <tr>
-                  <th style="width: 260px;">误打日志匹配特征 (正则)</th>
+                  <th style="width: 140px;">匹配模式 / ID</th>
+                  <th style="width: 240px;">误打日志匹配特征</th>
+                  <th style="width: 150px;">作用文件 / 路径限定</th>
                   <th>排除原因说明</th>
-                  <th style="width: 90px;">存储类型</th>
-                  <th style="width: 70px;">操作</th>
+                  <th style="width: 80px;">组件</th>
+                  <th style="width: 60px;">状态</th>
+                  <th style="width: 110px;">操作</th>
                 </tr>
               </thead>
               <tbody></tbody>
@@ -1938,6 +1941,64 @@
       </div>
       <div class="modal-footer" style="padding: 10px 18px;">
         <button type="button" class="btn btn-secondary btn-sm" onclick="app.closeModal('modal-ai-knowledge')">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 误报抑制规则编辑模态框 (全字段支持) -->
+  <div class="modal-backdrop" id="modal-ai-noise-edit" style="display: none;">
+    <div class="modal-dialog" style="max-width: 640px;">
+      <div class="modal-header">
+        <h3 id="modal-noise-edit-title">新增误报抑制规则</h3>
+        <button class="modal-close" onclick="app.closeModal('modal-ai-noise-edit')">&times;</button>
+      </div>
+      <div class="modal-body" style="padding: 18px 22px;">
+        <input type="hidden" id="noise-edit-id" />
+        
+        <div style="display: flex; gap: 14px; margin-bottom: 12px;">
+          <div style="flex: 1;">
+            <label style="font-size: 12px; font-weight: bold; color: var(--text-secondary); margin-bottom: 4px; display: block;">匹配算法模式 (支持 O(1) 纳秒级引擎)</label>
+            <select id="noise-edit-match-type" class="form-control" style="width: 100%;" onchange="app.onNoiseMatchTypeChange()">
+              <option value="exact">exact (精确匹配 - 推荐 O(1) 纳秒级)</option>
+              <option value="normalized">normalized (模板指纹归一化 - 忽略数字/IP，O(1) 微秒级)</option>
+              <option value="contains">contains (子串包含 - AC 自动机单遍流式检索)</option>
+              <option value="prefix">prefix (前缀匹配)</option>
+              <option value="regex">regex (正则表达式 - 灵活兜底)</option>
+            </select>
+          </div>
+          <div style="flex: 1;">
+            <label style="font-size: 12px; font-weight: bold; color: var(--text-secondary); margin-bottom: 4px; display: block;">组件类型</label>
+            <input type="text" id="noise-edit-storage-type" class="form-control" style="width: 100%;" placeholder="ALL 或 CEPH / HDFS" />
+          </div>
+        </div>
+
+        <div style="margin-bottom: 12px;">
+          <label style="font-size: 12px; font-weight: bold; color: var(--text-secondary); margin-bottom: 4px; display: block;">
+            作用日志文件名 / 全路径限定 <span style="font-weight: normal; color: var(--text-muted); font-size: 11px;">(可选，例如 <code>osd.0.log</code> 或 <code>/var/log/ceph/osd.0.log</code>，留空为全部日志生效)</span>
+          </label>
+          <input type="text" id="noise-edit-filepath" class="form-control" style="width: 100%; font-family: monospace; font-size: 12px;" placeholder="留空则全局生效，或填写如 client.log, chunkserver.log" />
+        </div>
+
+        <div style="margin-bottom: 12px;">
+          <label style="font-size: 12px; font-weight: bold; color: var(--text-secondary); margin-bottom: 4px; display: block;">
+            误打日志匹配特征 (Pattern) <span id="noise-pattern-hint" style="font-weight: normal; color: #34d399; font-size: 11px;"></span>
+          </label>
+          <textarea id="noise-edit-pattern" class="form-control" rows="3" style="width: 100%; font-family: monospace; font-size: 12px;" placeholder="请输入需要抑制的日志特征文本或正则..."></textarea>
+        </div>
+
+        <div style="margin-bottom: 14px;">
+          <label style="font-size: 12px; font-weight: bold; color: var(--text-secondary); margin-bottom: 4px; display: block;">排除原因与机理解释</label>
+          <input type="text" id="noise-edit-reason" class="form-control" style="width: 100%;" placeholder="例如：模块初始化良性 probe 探测，非系统故障" />
+        </div>
+
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <input type="checkbox" id="noise-edit-enabled" checked />
+          <label for="noise-edit-enabled" style="font-size: 13px; cursor: pointer; user-select: none;">启用此抑制规则</label>
+        </div>
+      </div>
+      <div class="modal-footer" style="padding: 10px 20px; display: flex; justify-content: flex-end; gap: 10px;">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="app.closeModal('modal-ai-noise-edit')">取消</button>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-save-noise-rule" onclick="app.submitNoiseRule()">保存规则</button>
       </div>
     </div>
   </div>

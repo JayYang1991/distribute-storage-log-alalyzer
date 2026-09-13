@@ -35,7 +35,7 @@ func main() {
 	case "worker":
 		runWorker(os.Args[2:])
 	case "version", "-v", "--version":
-		fmt.Printf("分布式存储日志分析系统 (Distributed Storage Log Analyzer)\n")
+		fmt.Printf("分布式系统日志分析系统 (Distributed System Log Analyzer)\n")
 		fmt.Printf("版本: %s\n", Version)
 		fmt.Printf("架构特性: 纯静态单一二进制 (CGO_ENABLED=0), 零外部依赖, 原生适配所有通用 RedHat/CentOS 衍生 Linux\n")
 	default:
@@ -45,7 +45,7 @@ func main() {
 }
 
 func printHelp() {
-	fmt.Printf(`分布式存储日志分析系统 (Distributed Storage Log Analyzer)
+	fmt.Printf(`分布式系统日志分析系统 (Distributed System Log Analyzer)
 
 使用方法:
   dist-log-analyzer <子命令> [参数]
@@ -132,7 +132,7 @@ func runManager(args []string) {
 	server := manager.NewServer(cfg, st, staticFS)
 
 	fmt.Println("==================================================================")
-	fmt.Println("   分布式存储日志分析系统 (Distributed Storage Log Analyzer)      ")
+	fmt.Println("   分布式系统日志分析系统 (Distributed System Log Analyzer)      ")
 	fmt.Println("==================================================================")
 	fmt.Printf(" 管理节点 Web 控制台已就绪: http://%s:%d\n", cfg.AdvertiseIP, cfg.Port)
 	fmt.Printf(" 部署运行模式: %s (HA Mode)\n", cfg.HAMode)
@@ -186,7 +186,7 @@ func runWorker(args []string) {
 	agent := worker.NewAgent(cfg)
 
 	fmt.Println("==================================================================")
-	fmt.Println("   分布式存储日志分析系统 - 业务组件 Worker                      ")
+	fmt.Println("   分布式系统日志分析系统 - 业务组件 Worker                      ")
 	fmt.Println("==================================================================")
 	fmt.Printf(" 业务组件运行端口: %d\n", cfg.Port)
 	fmt.Printf(" 目标管理节点 URL: %s\n", cfg.ManagerURL)

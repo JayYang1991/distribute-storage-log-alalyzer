@@ -160,3 +160,192 @@ func TestMockStreamingClient(t *testing.T) {
 		t.Errorf("输出未包含根因分析: %s", result)
 	}
 }
+
+func TestNoiseIndex_FilePathScope(t *testing.T) {
+	rules := []model.AINoiseRule{
+		{
+			ID:              "rule-1",
+			Pattern:         "heartbeat timeout probe",
+			MatchType:       "exact",
+			FilePathPattern: "osd.0.log",
+			Reason:          "osd.0 专用抑制",
+			Enabled:         true,
+		},
+		{
+			ID:              "rule-2",
+			Pattern:         "disk check slow",
+			MatchType:       "contains",
+			FilePathPattern: "/var/log/custom/mon.log",
+			Reason:          "mon 全路径抑制",
+			Enabled:         true,
+		},
+		{
+			ID:              "rule-3",
+			Pattern:         "global harmless warning",
+			MatchType:       "exact",
+			FilePathPattern: "*",
+			Reason:          "全局抑制",
+			Enabled:         true,
+		},
+	}
+
+	idx := NewNoiseIndex(rules)
+
+	// 1. 测试 osd.0.log 专属规则：在 osd.0.log 命中，在 osd.1.log 不命中
+	hit, r := idx.Match("osd.0.log", "heartbeat timeout probe")
+	if !hit || r.ID != "rule-1" {
+		t.Fatalf("预期在 osd.0.log 命中 rule-1，实际 hit=%v", hit)
+	}
+
+	hit, _ = idx.Match("osd.1.log", "heartbeat timeout probe")
+	if hit {
+		t.Fatalf("预期在 osd.1.log 不应命中 rule-1")
+	}
+
+	// 2. 测试全路径专属规则
+	hit, r = idx.Match("/var/log/custom/mon.log", "some prefix disk check slow details")
+	if !hit || r.ID != "rule-2" {
+		t.Fatalf("预期命中 rule-2，实际 hit=%v", hit)
+	}
+
+	hit, _ = idx.Match("/var/log/other/mon.log", "some prefix disk check slow details")
+	// 注意 baseName 也是 mon.log，所以 baseName 也生效；但如果文件名不同则不生效
+	hitDiff, _ := idx.Match("/var/log/other/client.log", "some prefix disk check slow details")
+	if hitDiff {
+		t.Fatalf("预期在 client.log 不应命中 mon 规则")
+	}
+
+	// 3. 全局规则在任何文件都命中
+	hit, r = idx.Match("any_file.log", "global harmless warning")
+	if !hit || r.ID != "rule-3" {
+		t.Fatalf("预期全局命中 rule-3")
+	}
+}
+
+func TestNoiseIndex_MatchTypes(t *testing.T) {
+	rules := []model.AINoiseRule{
+		{
+			ID:        "r-exact",
+			Pattern:   "failed to open cache db: ENOENT",
+			MatchType: "exact",
+			Enabled:   true,
+		},
+		{
+			ID:        "r-norm",
+			Pattern:   "heartbeat timeout to peer 192.168.1.100:6800 after 15s",
+			MatchType: "normalized",
+			Enabled:   true,
+		},
+		{
+			ID:        "r-contains",
+			Pattern:   "safely ignored sub-exception",
+			MatchType: "contains",
+			Enabled:   true,
+		},
+		{
+			ID:        "r-prefix",
+			Pattern:   "INFO: [PROBE]",
+			MatchType: "prefix",
+			Enabled:   true,
+		},
+	}
+
+	idx := NewNoiseIndex(rules)
+
+	// Exact
+	hit, _ := idx.Match("app.log", "failed to open cache db: ENOENT")
+	if !hit {
+		t.Errorf("exact 匹配失败")
+	}
+
+	// Normalized: 不同的 IP 和时间数值也能 O(1) 模板命中
+	hit, r := idx.Match("app.log", "heartbeat timeout to peer 10.0.0.88:7900 after 30s")
+	if !hit || r.ID != "r-norm" {
+		t.Errorf("normalized 匹配失败, hit=%v", hit)
+	}
+
+	// Contains
+	hit, _ = idx.Match("app.log", "2026-09-13 [WARN] thread 12 safely ignored sub-exception reported")
+	if !hit {
+		t.Errorf("contains 匹配失败")
+	}
+
+	// Prefix
+	hit, _ = idx.Match("app.log", "INFO: [PROBE] checking disk health")
+	if !hit {
+		t.Errorf("prefix 匹配失败")
+	}
+}
+
+// BenchmarkNoiseFiltering_50K_Rules 性能基准测试：
+// 模拟在 50,000 条抑制规则的大规模生产环境下，消噪引擎的 O(1) 匹配性能
+func BenchmarkNoiseFiltering_50K_Rules(b *testing.B) {
+	const totalRules = 50000
+	rules := make([]model.AINoiseRule, totalRules)
+	for i := 0; i < totalRules; i++ {
+		mType := "exact"
+		if i%10 == 0 {
+			mType = "normalized"
+		}
+		rules[i] = model.AINoiseRule{
+			ID:              "noise-benchmark",
+			Pattern:         "harmless known benign diagnostic message pattern #",
+			MatchType:       mType,
+			FilePathPattern: "osd.log",
+			Enabled:         true,
+		}
+	}
+	// 在第 49999 条插入命中规则
+	targetMsg := "critical benign message with param 192.168.1.50 and seq 99999"
+	rules[totalRules-1] = model.AINoiseRule{
+		ID:              "target-noise",
+		Pattern:         "critical benign message with param 10.0.0.1 and seq 12345",
+		MatchType:       "normalized",
+		FilePathPattern: "osd.log",
+		Reason:          "50k命中目标",
+		Enabled:         true,
+	}
+
+	idx := NewNoiseIndex(rules)
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		hit, r := idx.Match("osd.log", targetMsg)
+		if !hit || r.ID != "target-noise" {
+			b.Fatalf("50K 匹配异常")
+		}
+	}
+}
+
+// BenchmarkNoiseFiltering_50K_Exact 50,000 条规则下的精确 O(1) 匹配性能
+func BenchmarkNoiseFiltering_50K_Exact(b *testing.B) {
+	const totalRules = 50000
+	rules := make([]model.AINoiseRule, totalRules)
+	for i := 0; i < totalRules; i++ {
+		rules[i] = model.AINoiseRule{
+			ID:              "noise-benchmark",
+			Pattern:         "harmless known benign diagnostic message pattern",
+			MatchType:       "exact",
+			FilePathPattern: "osd.log",
+			Enabled:         true,
+		}
+	}
+	rules[totalRules-1] = model.AINoiseRule{
+		ID:              "target-noise",
+		Pattern:         "critical benign message for exact match",
+		MatchType:       "exact",
+		FilePathPattern: "osd.log",
+		Reason:          "50k命中目标",
+		Enabled:         true,
+	}
+
+	idx := NewNoiseIndex(rules)
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		hit, r := idx.Match("osd.log", "critical benign message for exact match")
+		if !hit || r.ID != "target-noise" {
+			b.Fatalf("50K 精确匹配异常")
+		}
+	}
+}

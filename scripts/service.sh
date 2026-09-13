@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 分布式存储日志分析系统 服务控制脚本 (适用于任意 Linux 发行版，无 systemd 亦可运行)
+# 分布式系统日志分析系统 服务控制脚本 (适用于任意 Linux 发行版，无 systemd 亦可运行)
 
 if [ -f "$(dirname "$0")/bin/dist-log-analyzer" ]; then
     BASE_DIR="$(cd "$(dirname "$0")" && pwd)"

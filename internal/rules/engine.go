@@ -203,9 +203,9 @@ func (e *Engine) DiagnoseDirectory(archiveID, userID, archiveName, rootDir strin
 	report.HealthScore = score
 
 	if report.TotalEvents == 0 {
-		report.SummaryText = "恭喜！未在日志包中匹配到预设的已知高危存储故障特征，集群日志运行状态总体良好。"
+		report.SummaryText = "恭喜！未在日志包中匹配到预设的已知高危分布式系统故障特征，集群日志运行状态总体良好。"
 	} else {
-		report.SummaryText = fmt.Sprintf("本次共检出 %d 处存储异常事件 (致命: %d, 严重: %d, 警告: %d)。系统健康评估分为 %d 分，请及时查看下方详细排查与自愈建议！",
+		report.SummaryText = fmt.Sprintf("本次共检出 %d 处系统异常事件 (致命: %d, 严重: %d, 警告: %d)。系统健康评估分为 %d 分，请及时查看下方详细排查与自愈建议！",
 			report.TotalEvents,
 			report.SeveritySummary[model.SeverityFatal],
 			report.SeveritySummary[model.SeverityCritical],

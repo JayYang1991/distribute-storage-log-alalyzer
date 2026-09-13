@@ -71,10 +71,15 @@ func NewServer(cfg *config.Config, s *store.Store, staticFS http.FileSystem) *Se
 			Timeout:   30 * time.Minute,
 		},
 	}
-	// 初始化或增量补充内置通用分布式系统预设规则
+	// 初始化或增量补充内置通用分布式系统预设规则 (自动平滑迁移已有规则的限定范围)
 	for _, r := range rules.DefaultPresets() {
-		if existing, _ := s.GetRule(r.ID); existing == nil {
+		existing, _ := s.GetRule(r.ID)
+		if existing == nil {
 			_ = s.SaveRule(r)
+		} else if existing.FilePathPattern == "" && r.FilePathPattern != "" {
+			// 增量自动为历史数据库中的内置预设规则补充日志名限定
+			existing.FilePathPattern = r.FilePathPattern
+			_ = s.SaveRule(existing)
 		}
 	}
 	return srv
@@ -1018,7 +1023,7 @@ on_agent_install_error() {
 trap 'on_agent_install_error ${LINENO} "$BASH_COMMAND"' ERR
 
 echo "=========================================="
-echo "  分布式存储日志分析系统 - 业务组件一键接入"
+echo "  分布式系统日志分析系统 - 业务组件一键接入"
 echo "=========================================="
 INSTALL_DIR="/opt/dist-log-worker"
 mkdir -p "$INSTALL_DIR/bin" "$INSTALL_DIR/data" "$INSTALL_DIR/logs"
@@ -3680,7 +3685,7 @@ func (s *Server) handleAIKnowledge(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleAINoise 一键标记误报并加入白名单
+// handleAINoise 误报规则增删改查与标记接口
 func (s *Server) handleAINoise(w http.ResponseWriter, r *http.Request) {
 	currentUser, err := s.authenticate(r)
 	if err != nil {
@@ -3688,49 +3693,116 @@ func (s *Server) handleAINoise(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if r.Method != http.MethodPost {
+	switch r.Method {
+	case http.MethodPost:
+		var req struct {
+			ID              string `json:"id"`
+			Pattern         string `json:"pattern"`
+			MatchType       string `json:"match_type"`
+			FilePathPattern string `json:"file_path_pattern"`
+			Reason          string `json:"reason"`
+			StorageType     string `json:"storage_type"`
+			Enabled         *bool  `json:"enabled"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Pattern) == "" {
+			http.Error(w, "Pattern 不能为空", http.StatusBadRequest)
+			return
+		}
+
+		matchType := strings.ToLower(strings.TrimSpace(req.MatchType))
+		if matchType == "" {
+			matchType = "exact"
+		}
+		// 验证合法 match_type
+		switch matchType {
+		case "exact", "normalized", "contains", "prefix", "regex":
+		default:
+			http.Error(w, "不支持的匹配类型: "+matchType+"，可选: exact, normalized, contains, prefix, regex", http.StatusBadRequest)
+			return
+		}
+
+		pattern := strings.TrimSpace(req.Pattern)
+		if matchType == "regex" {
+			if _, err := regexp.Compile(pattern); err != nil {
+				http.Error(w, "无效的正则表达式: "+err.Error(), http.StatusBadRequest)
+				return
+			}
+		}
+
+		reason := strings.TrimSpace(req.Reason)
+		if reason == "" {
+			reason = fmt.Sprintf("由工程师 %s 于 %s 手动标记为非致命误报", currentUser.Username, time.Now().Format("2006-01-02 15:04"))
+		}
+		storageType := strings.TrimSpace(req.StorageType)
+		if storageType == "" {
+			storageType = "ALL"
+		}
+		enabled := true
+		if req.Enabled != nil {
+			enabled = *req.Enabled
+		}
+
+		id := strings.TrimSpace(req.ID)
+		if id == "" {
+			id = fmt.Sprintf("NOISE-CUSTOM-%d", time.Now().UnixNano())
+		}
+
+		now := time.Now()
+		rule := model.AINoiseRule{
+			ID:              id,
+			Pattern:         pattern,
+			MatchType:       matchType,
+			FilePathPattern: strings.TrimSpace(req.FilePathPattern),
+			Reason:          reason,
+			StorageType:     storageType,
+			Enabled:         enabled,
+			CreatedAt:       now,
+			UpdatedAt:       now,
+		}
+
+		if err := s.store.SaveSingleAINoiseRule(rule); err != nil {
+			http.Error(w, "保存误报规则失败: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_ = s.aiSvc.ReloadKnowledge()
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"status":  "ok",
+			"message": "已成功保存误报抑制规则，消噪引擎已实时更新生效！",
+			"rule":    rule,
+		})
+
+	case http.MethodDelete:
+		id := strings.TrimSpace(r.URL.Query().Get("id"))
+		if id == "" {
+			var body struct {
+				ID string `json:"id"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err == nil {
+				id = strings.TrimSpace(body.ID)
+			}
+		}
+		if id == "" {
+			http.Error(w, "必须提供规则 ID", http.StatusBadRequest)
+			return
+		}
+
+		if err := s.store.DeleteAINoiseRule(id); err != nil {
+			http.Error(w, "删除误报规则失败: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_ = s.aiSvc.ReloadKnowledge()
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"status":  "ok",
+			"message": "已成功删除该误报抑制规则！",
+		})
+
+	default:
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
 	}
-
-	var req struct {
-		Pattern     string `json:"pattern"`
-		Reason      string `json:"reason"`
-		StorageType string `json:"storage_type"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Pattern) == "" {
-		http.Error(w, "Pattern 不能为空", http.StatusBadRequest)
-		return
-	}
-
-	if req.Reason == "" {
-		req.Reason = fmt.Sprintf("由工程师 %s 于 %s 手动标记为非致命误报", currentUser.Username, time.Now().Format("2006-01-02 15:04"))
-	}
-	if req.StorageType == "" {
-		req.StorageType = "ALL"
-	}
-
-	rule := model.AINoiseRule{
-		ID:          fmt.Sprintf("NOISE-CUSTOM-%d", time.Now().Unix()),
-		Pattern:     regexp.QuoteMeta(strings.TrimSpace(req.Pattern)),
-		Reason:      req.Reason,
-		StorageType: req.StorageType,
-		Enabled:     true,
-		CreatedAt:   time.Now(),
-	}
-
-	if err := s.store.AddAINoiseRule(rule); err != nil {
-		http.Error(w, "添加误报规则失败: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	_ = s.aiSvc.ReloadKnowledge()
-
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]interface{}{
-		"status":  "ok",
-		"message": "已成功标记并加入误报抑制库，后续分析将自动免疫此日志！",
-		"rule":    rule,
-	})
 }
 
 

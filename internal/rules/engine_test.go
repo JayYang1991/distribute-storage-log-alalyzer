@@ -13,7 +13,7 @@ import (
 func generateBenchmarkLogFiles(tb testing.TB, dir string, fileCount, linesPerFile int) {
 	tb.Helper()
 	for i := 0; i < fileCount; i++ {
-		filePath := filepath.Join(dir, fmt.Sprintf("node_%d.log", i))
+		filePath := filepath.Join(dir, fmt.Sprintf("ceph_osd_%d.log", i))
 		f, err := os.Create(filePath)
 		if err != nil {
 			tb.Fatalf("创建临时日志文件失败: %v", err)
@@ -190,6 +190,70 @@ func TestDiagnoseDirectoryWithFilePathPattern(t *testing.T) {
 		}
 	}
 	t.Log("✔ 规则指定文件名或全路径精准作用域过滤与诊断验证通过！")
+}
+
+// TestPresetsFilePathScopeIsolation 验证官方预设规则增加日志名限定后，对无关业务日志的隔离与防误报能力
+func TestPresetsFilePathScopeIsolation(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "presets_isolation_test_*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	// 1. 构造一个包含常见敏感词的“无关业务日志”文件 (如电商业务订单处理日志)
+	unrelatedFile := filepath.Join(tempDir, "business_order_svc.log")
+	unrelatedContent := `
+2026-09-13 12:00:01 [INFO] Order payment initialized for id=98712
+2026-09-13 12:00:02 [WARN] User retry payment, reason: heartbeat_check: no reply
+2026-09-13 12:00:03 [ERROR] Remote call failed, inner message: blk_update_request: I/O error on mock disk
+2026-09-13 12:00:04 [INFO] Order status updated to CANCELLED
+`
+	if err := os.WriteFile(unrelatedFile, []byte(unrelatedContent), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. 初始化官方预设规则引擎
+	engine := NewEngine(DefaultPresets())
+
+	// 3. 对该目录进行诊断扫描
+	report, err := engine.DiagnoseDirectory("arc_isolate_01", "user_test", "isolate_test.tar.gz", tempDir)
+	if err != nil {
+		t.Fatalf("DiagnoseDirectory 执行失败: %v", err)
+	}
+
+	// 4. 断言：由于预设规则已限定在 *ceph*.log, *dmesg*, *messages* 等文件名中，
+	//    business_order_svc.log 中的敏感文字绝不能误报！命中的事件数必须严格为 0！
+	if len(report.Events) != 0 {
+		t.Fatalf("预设规则日志名限定失效！无关业务日志不应命中预设规则，实际错误命中 %d 个事件: %+v", len(report.Events), report.Events)
+	}
+	t.Log("✔ 成功验证：无关业务日志 business_order_svc.log 中的敏感词被 FilePathPattern 完美隔离，无任何误报！")
+
+	// 5. 紧接着创建合法目标日志文件 (如包含内核报错的 dmesg 日志)
+	dmesgFile := filepath.Join(tempDir, "dmesg.log")
+	dmesgContent := `
+[  120.345678] blk_update_request: I/O error, dev sdb, sector 1048576 op 0x1:(WRITE) flags 0x800
+[  120.345690] Buffer I/O error on dev sdb, logical block 131072, lost async page write
+`
+	if err := os.WriteFile(dmesgFile, []byte(dmesgContent), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 6. 重新执行诊断扫描，此时应当精准命中 dmesg.log 对应的物理磁盘 I/O 错误规则
+	report2, err := engine.DiagnoseDirectory("arc_isolate_02", "user_test", "isolate_test.tar.gz", tempDir)
+	if err != nil {
+		t.Fatalf("DiagnoseDirectory 执行失败: %v", err)
+	}
+
+	if len(report2.Events) == 0 {
+		t.Fatal("合法的 dmesg.log 文件未能被 rule_io_001 命中！")
+	}
+
+	for _, ev := range report2.Events {
+		if ev.FilePath != "dmesg.log" {
+			t.Errorf("事件不应来自非 dmesg.log 文件: %s", ev.FilePath)
+		}
+	}
+	t.Logf("✔ 成功验证：合法的 dmesg.log 精准命中预设规则 (命中 %d 条)，隔离与匹配双向符合预期！", len(report2.Events))
 }
 
 func BenchmarkDiagnoseDirectory(b *testing.B) {
