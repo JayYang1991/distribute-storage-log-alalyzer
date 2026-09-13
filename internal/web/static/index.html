@@ -1946,10 +1946,10 @@
   </div>
 
   <!-- 误报抑制规则编辑模态框 (全字段支持) -->
-  <div class="modal-backdrop" id="modal-ai-noise-edit" style="display: none;">
-    <div class="modal-dialog" style="max-width: 640px;">
+  <div class="modal-overlay" id="modal-ai-noise-edit" style="z-index: 1100;">
+    <div class="modal-content" style="max-width: 640px;">
       <div class="modal-header">
-        <h3 id="modal-noise-edit-title">新增误报抑制规则</h3>
+        <h3 class="modal-title" id="modal-noise-edit-title">新增误报抑制规则</h3>
         <button class="modal-close" onclick="app.closeModal('modal-ai-noise-edit')">&times;</button>
       </div>
       <div class="modal-body" style="padding: 18px 22px;">
@@ -2003,6 +2003,6 @@
     </div>
   </div>
 
-  <script src="/js/app.js?v=20260913_ai_enhanced"></script>
+  <script src="/js/app.js?v=20260913_noise_fix"></script>
 </body>
 </html>

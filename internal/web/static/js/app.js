@@ -6373,14 +6373,22 @@ print(json.dumps(result))
   },
 
   openAddNoiseModal(preload) {
-    document.getElementById("modal-noise-edit-title").textContent = "新增误报抑制规则";
-    document.getElementById("noise-edit-id").value = "";
-    document.getElementById("noise-edit-match-type").value = "exact";
-    document.getElementById("noise-edit-filepath").value = (preload && preload.filePath) ? preload.filePath : "";
-    document.getElementById("noise-edit-pattern").value = (preload && preload.pattern) ? preload.pattern : "";
-    document.getElementById("noise-edit-storage-type").value = (preload && preload.storageType) ? preload.storageType : "ALL";
-    document.getElementById("noise-edit-reason").value = (preload && preload.reason) ? preload.reason : "已知良性日志";
-    document.getElementById("noise-edit-enabled").checked = true;
+    const titleEl = document.getElementById("modal-noise-edit-title");
+    if (titleEl) titleEl.textContent = "新增误报抑制规则";
+    const idEl = document.getElementById("noise-edit-id");
+    if (idEl) idEl.value = "";
+    const matchTypeEl = document.getElementById("noise-edit-match-type");
+    if (matchTypeEl) matchTypeEl.value = "exact";
+    const fileEl = document.getElementById("noise-edit-filepath");
+    if (fileEl) fileEl.value = (preload && preload.filePath) ? preload.filePath : "";
+    const patternEl = document.getElementById("noise-edit-pattern");
+    if (patternEl) patternEl.value = (preload && preload.pattern) ? preload.pattern : "";
+    const storageTypeEl = document.getElementById("noise-edit-storage-type");
+    if (storageTypeEl) storageTypeEl.value = (preload && preload.storageType) ? preload.storageType : "ALL";
+    const reasonEl = document.getElementById("noise-edit-reason");
+    if (reasonEl) reasonEl.value = (preload && preload.reason) ? preload.reason : "已知良性日志";
+    const enabledEl = document.getElementById("noise-edit-enabled");
+    if (enabledEl) enabledEl.checked = true;
 
     this.onNoiseMatchTypeChange();
     this.openModal("modal-ai-noise-edit");
@@ -6391,14 +6399,22 @@ print(json.dumps(result))
     const r = this._currentKnowledgeData.noise_rules[index];
     if (!r) return;
 
-    document.getElementById("modal-noise-edit-title").textContent = `编辑误报抑制规则 (${r.id || '未知ID'})`;
-    document.getElementById("noise-edit-id").value = r.id || "";
-    document.getElementById("noise-edit-match-type").value = r.match_type || "exact";
-    document.getElementById("noise-edit-filepath").value = r.file_path_pattern || "";
-    document.getElementById("noise-edit-pattern").value = r.pattern || "";
-    document.getElementById("noise-edit-storage-type").value = r.storage_type || "ALL";
-    document.getElementById("noise-edit-reason").value = r.reason || "";
-    document.getElementById("noise-edit-enabled").checked = r.enabled !== false;
+    const titleEl = document.getElementById("modal-noise-edit-title");
+    if (titleEl) titleEl.textContent = `编辑误报抑制规则 (${r.id || '未知ID'})`;
+    const idEl = document.getElementById("noise-edit-id");
+    if (idEl) idEl.value = r.id || "";
+    const matchTypeEl = document.getElementById("noise-edit-match-type");
+    if (matchTypeEl) matchTypeEl.value = r.match_type || "exact";
+    const fileEl = document.getElementById("noise-edit-filepath");
+    if (fileEl) fileEl.value = r.file_path_pattern || "";
+    const patternEl = document.getElementById("noise-edit-pattern");
+    if (patternEl) patternEl.value = r.pattern || "";
+    const storageTypeEl = document.getElementById("noise-edit-storage-type");
+    if (storageTypeEl) storageTypeEl.value = r.storage_type || "ALL";
+    const reasonEl = document.getElementById("noise-edit-reason");
+    if (reasonEl) reasonEl.value = r.reason || "";
+    const enabledEl = document.getElementById("noise-edit-enabled");
+    if (enabledEl) enabledEl.checked = r.enabled !== false;
 
     this.onNoiseMatchTypeChange();
     this.openModal("modal-ai-noise-edit");
