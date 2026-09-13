@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/csv"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -129,6 +130,7 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/auth/logout", s.handleLogout)
 	mux.HandleFunc("/api/auth/me", s.handleAuthMe)
 	mux.HandleFunc("/api/users", s.handleUsers)
+	mux.HandleFunc("/api/users/change-password", s.handleUserChangePassword)
 	mux.HandleFunc("/api/users/", s.handleUserItem)
 
 	// 集群与节点管理
@@ -166,6 +168,8 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/ai/config", s.handleAIConfig)
 	mux.HandleFunc("/api/ai/knowledge", s.handleAIKnowledge)
 	mux.HandleFunc("/api/ai/noise", s.handleAINoise)
+	mux.HandleFunc("/api/ai/noise/template", s.handleAINoiseTemplate)
+	mux.HandleFunc("/api/ai/noise/import", s.handleAINoiseImport)
 
 	// 通用分布式日志分析增强：基准差分对比与模板聚类
 	mux.HandleFunc("/api/analysis/diff", s.handleAnalysisDiff)
@@ -461,6 +465,98 @@ func (s *Server) handleUserItem(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// handleUserChangePassword 处理用户修改密码请求
+// 规则：
+// 1. 必须先验证当前登录用户 (currentUser) 的密码；
+// 2. 普通用户仅能修改自身密码；
+// 3. 管理员可修改自身及任意其他用户的密码。
+func (s *Server) handleUserChangePassword(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	currentUser, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	var req struct {
+		CurrentPassword string `json:"current_password"`
+		TargetUsername  string `json:"target_username"`
+		NewPassword     string `json:"new_password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "请求参数解析失败: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	req.CurrentPassword = strings.TrimSpace(req.CurrentPassword)
+	req.TargetUsername = strings.TrimSpace(req.TargetUsername)
+	req.NewPassword = strings.TrimSpace(req.NewPassword)
+
+	if req.CurrentPassword == "" {
+		http.Error(w, "必须输入当前登录用户的密码以确认操作身份", http.StatusBadRequest)
+		return
+	}
+	if req.NewPassword == "" {
+		http.Error(w, "新密码不能为空", http.StatusBadRequest)
+		return
+	}
+	if len(req.NewPassword) < 6 {
+		http.Error(w, "新密码长度至少需要 6 位字符", http.StatusBadRequest)
+		return
+	}
+
+	// 1. 验证当前登录用户的密码是否正确
+	freshCurrent, err := s.store.GetUserByUsername(currentUser.Username)
+	if err != nil {
+		http.Error(w, "获取当前用户信息失败", http.StatusInternalServerError)
+		return
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte(freshCurrent.PasswordHash), []byte(req.CurrentPassword)); err != nil {
+		http.Error(w, "当前登录用户密码验证失败，禁止修改密码", http.StatusForbidden)
+		return
+	}
+
+	// 2. 确定目标用户并进行越权检查
+	targetUsername := req.TargetUsername
+	if targetUsername == "" {
+		targetUsername = currentUser.Username
+	}
+
+	if targetUsername != currentUser.Username && currentUser.Role != model.RoleAdmin {
+		http.Error(w, "权限不足：普通用户仅可修改自己的密码", http.StatusForbidden)
+		return
+	}
+
+	// 3. 查询目标用户
+	targetUser, err := s.store.GetUserByUsername(targetUsername)
+	if err != nil {
+		http.Error(w, "目标用户不存在: "+targetUsername, http.StatusNotFound)
+		return
+	}
+
+	// 4. 加密新密码并保存
+	newHash, err := bcrypt.GenerateFromPassword([]byte(req.NewPassword), bcrypt.DefaultCost)
+	if err != nil {
+		http.Error(w, "新密码加密失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	targetUser.PasswordHash = string(newHash)
+	if err := s.store.SaveUser(targetUser); err != nil {
+		http.Error(w, "保存新密码失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"status":  "ok",
+		"message": fmt.Sprintf("用户【%s】的密码已成功修改！", targetUsername),
+	})
 }
 
 // ================= 集群与节点管理接口 =================
@@ -3804,6 +3900,192 @@ func (s *Server) handleAINoise(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 	}
 }
+
+// handleAINoiseTemplate 供用户下载误报过滤规则模板 (CSV 格式，带 UTF-8 BOM 兼容 Excel)
+func (s *Server) handleAINoiseTemplate(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.authenticate(r); err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", "attachment; filename=\"noise_rules_template.csv\"")
+
+	// 写入 UTF-8 BOM 避免 Excel 打开中文乱码
+	_, _ = w.Write([]byte{0xEF, 0xBB, 0xBF})
+
+	writer := csv.NewWriter(w)
+	defer writer.Flush()
+
+	// 表头
+	_ = writer.Write([]string{"pattern", "match_type", "file_path_pattern", "storage_type", "reason", "enabled"})
+
+	// 丰富的示例数据（涵盖 5 种算法模式）
+	examples := [][]string{
+		{"heartbeat ping timeout, retry succeeded", "exact", "osd.0.log", "CEPH", "心跳瞬时抖动良性重试，非故障", "true"},
+		{"DataNode: Received block of size * from /10.*.*.*", "normalized", "hadoop-datanode.log", "HDFS", "正常数据分块汇报", "true"},
+		{"Connection reset by peer", "contains", "", "ALL", "客户端正常主动断开连接", "true"},
+		{"[DEBUG] Cache hit for key", "prefix", "", "ALL", "调试级良性缓存日志", "true"},
+		{`task \d+ finished in \d+ms`, "regex", "", "ALL", "任务正常结束耗时统计正则兜底", "true"},
+	}
+
+	for _, ex := range examples {
+		_ = writer.Write(ex)
+	}
+}
+
+// handleAINoiseImport 批量导入误报过滤规则 (支持 CSV 文件、JSON 文件上传及 JSON Payload)
+func (s *Server) handleAINoiseImport(w http.ResponseWriter, r *http.Request) {
+	currentUser, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+	if currentUser.Role != model.RoleAdmin {
+		http.Error(w, "仅管理员可批量导入误报抑制规则", http.StatusForbidden)
+		return
+	}
+
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var importedRules []model.AINoiseRule
+	contentType := r.Header.Get("Content-Type")
+
+	if strings.HasPrefix(contentType, "multipart/form-data") {
+		// 上传文件方式
+		err := r.ParseMultipartForm(10 << 20) // 最大 10MB
+		if err != nil {
+			http.Error(w, "文件解析失败: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		file, header, err := r.FormFile("file")
+		if err != nil {
+			http.Error(w, "未找到上传的文件(表单字段名需为 file): "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		defer file.Close()
+
+		filename := strings.ToLower(header.Filename)
+		if strings.HasSuffix(filename, ".json") {
+			// JSON 格式解析
+			if err := json.NewDecoder(file).Decode(&importedRules); err != nil {
+				http.Error(w, "JSON 格式解析失败: "+err.Error(), http.StatusBadRequest)
+				return
+			}
+		} else {
+			// CSV 格式解析 (默认)
+			reader := csv.NewReader(file)
+			reader.FieldsPerRecord = -1 // 允许灵活列数
+			reader.LazyQuotes = true
+
+			records, err := reader.ReadAll()
+			if err != nil {
+				http.Error(w, "CSV 格式读取失败: "+err.Error(), http.StatusBadRequest)
+				return
+			}
+			if len(records) < 2 {
+				http.Error(w, "CSV 文件内容为空或仅包含表头", http.StatusBadRequest)
+				return
+			}
+
+			// 解析表头映射
+			headerRow := records[0]
+			colMap := make(map[string]int)
+			for i, h := range headerRow {
+				colMap[strings.TrimSpace(strings.ToLower(h))] = i
+			}
+
+			getCol := func(row []string, name string) string {
+				if idx, ok := colMap[name]; ok && idx < len(row) {
+					return strings.TrimSpace(row[idx])
+				}
+				return ""
+			}
+
+			now := time.Now()
+			for lineIdx, row := range records[1:] {
+				pattern := getCol(row, "pattern")
+				if pattern == "" {
+					continue
+				}
+				matchType := strings.ToLower(getCol(row, "match_type"))
+				if matchType == "" {
+					matchType = "exact"
+				}
+				switch matchType {
+				case "exact", "normalized", "contains", "prefix", "regex":
+				default:
+					matchType = "exact"
+				}
+
+				if matchType == "regex" {
+					if _, err := regexp.Compile(pattern); err != nil {
+						log.Printf("[NoiseImport] 第 %d 行正则无效，已跳过: %s (%v)", lineIdx+2, pattern, err)
+						continue
+					}
+				}
+
+				enabledStr := strings.ToLower(getCol(row, "enabled"))
+				enabled := enabledStr != "false" && enabledStr != "0"
+
+				storageType := getCol(row, "storage_type")
+				if storageType == "" {
+					storageType = "ALL"
+				}
+				reason := getCol(row, "reason")
+				if reason == "" {
+					reason = fmt.Sprintf("由工程师 %s 批量导入", currentUser.Username)
+				}
+
+				importedRules = append(importedRules, model.AINoiseRule{
+					ID:              getCol(row, "id"),
+					Pattern:         pattern,
+					MatchType:       matchType,
+					FilePathPattern: getCol(row, "file_path_pattern"),
+					Reason:          reason,
+					StorageType:     storageType,
+					Enabled:         enabled,
+					CreatedAt:       now,
+					UpdatedAt:       now,
+				})
+			}
+		}
+	} else {
+		// application/json 格式批量导入
+		if err := json.NewDecoder(r.Body).Decode(&importedRules); err != nil {
+			http.Error(w, "JSON 请求体解析失败: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+
+	if len(importedRules) == 0 {
+		http.Error(w, "未能从文件中解析出有效的规则记录 (请检查 pattern 列是否为空)", http.StatusBadRequest)
+		return
+	}
+
+	// 调用 store 批量入库
+	added, updated, err := s.store.ImportBatchAINoiseRules(importedRules)
+	if err != nil {
+		http.Error(w, "批量导入入库失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	// 重新加载 AI 消噪索引引擎
+	_ = s.aiSvc.ReloadKnowledge()
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"status":         "ok",
+		"added_count":    added,
+		"updated_count":  updated,
+		"total_imported": added + updated,
+		"message":        fmt.Sprintf("批量导入完成：新增 %d 条，更新 %d 条规则，消噪引擎已实时生效！", added, updated),
+	})
+}
+
 
 
 

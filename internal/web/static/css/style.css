@@ -1313,4 +1313,90 @@ mark.v-match.v-match-active {
   box-shadow: 0 0 12px rgba(56, 189, 248, 0.5);
 }
 
+/* ================= 专有知识库控制台全新美化 ================= */
+.kb-tab-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: rgba(15, 23, 42, 0.6);
+  padding: 6px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.kb-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: transparent;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.kb-tab-btn:hover {
+  color: #f1f5f9;
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.kb-tab-btn.active {
+  color: #38bdf8;
+  background: rgba(56, 189, 248, 0.12);
+  border-color: rgba(56, 189, 248, 0.35);
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.15);
+}
+
+.kb-badge {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 10px;
+  font-size: 11px;
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text-muted);
+  font-family: monospace;
+}
+
+.kb-tab-btn.active .kb-badge {
+  background: rgba(56, 189, 248, 0.25);
+  color: #e0f2fe;
+}
+
+.kb-tag-chip {
+  display: inline-block;
+  padding: 2px 7px;
+  margin: 2px;
+  border-radius: 4px;
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.22);
+  color: #7dd3fc;
+  font-family: monospace;
+  font-size: 11px;
+  word-break: break-all;
+}
+
+.kb-impact-box {
+  background: rgba(239, 68, 68, 0.08);
+  border-left: 2px solid #ef4444;
+  padding: 4px 8px;
+  border-radius: 0 4px 4px 0;
+  color: #fca5a5;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.kb-module-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: rgba(148, 163, 184, 0.1);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  color: #cbd5e1;
+  font-size: 11px;
+}
+
 

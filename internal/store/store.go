@@ -1513,4 +1513,83 @@ func (s *Store) DeleteAINoiseRule(id string) error {
 	return s.SaveAINoiseRules(filtered)
 }
 
+// ImportBatchAINoiseRules 批量导入误报过滤规则（返回：新增数, 更新数, 错误）
+func (s *Store) ImportBatchAINoiseRules(newRules []model.AINoiseRule) (int, int, error) {
+	rules, err := s.GetAINoiseRules()
+	if err != nil && !errors.Is(err, bolt.ErrBucketNotFound) {
+		return 0, 0, err
+	}
+
+	// 建立 ID 索引与 (Pattern + "###" + FilePathPattern) 索引
+	idIndex := make(map[string]int)
+	pfIndex := make(map[string]int)
+	for i, r := range rules {
+		if r.ID != "" {
+			idIndex[r.ID] = i
+		}
+		pfKey := r.Pattern + "###" + r.FilePathPattern
+		pfIndex[pfKey] = i
+	}
+
+	now := time.Now()
+	added := 0
+	updated := 0
+
+	for _, nr := range newRules {
+		if nr.Pattern == "" {
+			continue
+		}
+		if nr.MatchType == "" {
+			nr.MatchType = "exact"
+		}
+		if nr.StorageType == "" {
+			nr.StorageType = "ALL"
+		}
+		nr.UpdatedAt = now
+
+		// 判断是更新还是新增
+		existingIdx := -1
+		if nr.ID != "" {
+			if idx, ok := idIndex[nr.ID]; ok {
+				existingIdx = idx
+			}
+		}
+		if existingIdx == -1 {
+			pfKey := nr.Pattern + "###" + nr.FilePathPattern
+			if idx, ok := pfIndex[pfKey]; ok {
+				existingIdx = idx
+			}
+		}
+
+		if existingIdx >= 0 {
+			// 更新已有规则
+			if nr.ID == "" {
+				nr.ID = rules[existingIdx].ID
+			}
+			nr.CreatedAt = rules[existingIdx].CreatedAt
+			rules[existingIdx] = nr
+			updated++
+		} else {
+			// 新增规则
+			if nr.ID == "" {
+				nr.ID = fmt.Sprintf("noise_%d_%d", now.UnixNano(), added)
+			}
+			nr.CreatedAt = now
+			rules = append(rules, nr)
+			// 更新当前批次内的索引防止同批次内重复
+			newIdx := len(rules) - 1
+			idIndex[nr.ID] = newIdx
+			pfKey := nr.Pattern + "###" + nr.FilePathPattern
+			pfIndex[pfKey] = newIdx
+			added++
+		}
+	}
+
+	if err := s.SaveAINoiseRules(rules); err != nil {
+		return 0, 0, err
+	}
+	return added, updated, nil
+}
+
+
 

@@ -7,10 +7,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"testing"
+	"time"
 
 	"dist-log-analyzer/internal/config"
 	"dist-log-analyzer/internal/model"
 	"dist-log-analyzer/internal/store"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 func TestRoleBasedAccessControl(t *testing.T) {
@@ -170,3 +173,135 @@ func TestRoleBasedAccessControl(t *testing.T) {
 
 	t.Log("✔ 角色与视图权限隔离单元测试全量验证通过！")
 }
+
+func TestUserChangePassword(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("", "change_pwd_test_*")
+	if err != nil {
+		t.Fatalf("Failed to create temp dir: %v", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	cfg := config.DefaultConfig()
+	cfg.DataDir = tmpDir
+	st, err := store.NewStore(cfg)
+	if err != nil {
+		t.Fatalf("Failed to init store: %v", err)
+	}
+	defer st.Close()
+
+	server := NewServer(cfg, st, nil)
+
+	// 初始化 admin 和 testuser
+	adminHash, _ := bcrypt.GenerateFromPassword([]byte("admin123"), bcrypt.DefaultCost)
+	_ = st.SaveUser(&model.User{
+		ID:           "usr_admin",
+		Username:     "admin",
+		PasswordHash: string(adminHash),
+		Role:         model.RoleAdmin,
+		Status:       "active",
+		CreatedAt:    time.Now(),
+	})
+
+	userHash, _ := bcrypt.GenerateFromPassword([]byte("user123"), bcrypt.DefaultCost)
+	_ = st.SaveUser(&model.User{
+		ID:           "usr_testuser",
+		Username:     "testuser",
+		PasswordHash: string(userHash),
+		Role:         model.RoleUser,
+		Status:       "active",
+		CreatedAt:    time.Now(),
+	})
+
+	adminToken := "token-admin"
+	server.sessions.Store(adminToken, "admin")
+	adminAuth := "Bearer " + adminToken
+
+	userToken := "token-testuser"
+	server.sessions.Store(userToken, "testuser")
+	userAuth := "Bearer " + userToken
+
+	// 1. 普通用户修改自己密码（当前密码错误） -> 403
+	bodyWrong, _ := json.Marshal(map[string]string{
+		"target_username":  "testuser",
+		"current_password": "wrongpassword",
+		"new_password":     "newpass123",
+	})
+	req1 := httptest.NewRequest(http.MethodPost, "/api/users/change-password", bytes.NewReader(bodyWrong))
+	req1.Header.Set("Authorization", userAuth)
+	rec1 := httptest.NewRecorder()
+	server.handleUserChangePassword(rec1, req1)
+	if rec1.Code != http.StatusForbidden {
+		t.Errorf("期望密码错误返回 403，实际得到 %d", rec1.Code)
+	}
+
+	// 2. 普通用户尝试修改管理员密码 -> 403
+	bodyHack, _ := json.Marshal(map[string]string{
+		"target_username":  "admin",
+		"current_password": "user123",
+		"new_password":     "newadminpass",
+	})
+	req2 := httptest.NewRequest(http.MethodPost, "/api/users/change-password", bytes.NewReader(bodyHack))
+	req2.Header.Set("Authorization", userAuth)
+	rec2 := httptest.NewRecorder()
+	server.handleUserChangePassword(rec2, req2)
+	if rec2.Code != http.StatusForbidden {
+		t.Errorf("期望普通用户修改他人密码返回 403，实际得到 %d", rec2.Code)
+	}
+
+	// 3. 普通用户修改自己密码（当前密码正确） -> 200
+	bodyUserSelf, _ := json.Marshal(map[string]string{
+		"target_username":  "testuser",
+		"current_password": "user123",
+		"new_password":     "user999888",
+	})
+	req3 := httptest.NewRequest(http.MethodPost, "/api/users/change-password", bytes.NewReader(bodyUserSelf))
+	req3.Header.Set("Authorization", userAuth)
+	rec3 := httptest.NewRecorder()
+	server.handleUserChangePassword(rec3, req3)
+	if rec3.Code != http.StatusOK {
+		t.Fatalf("期望普通用户修改自身密码返回 200，实际得到 %d (%s)", rec3.Code, rec3.Body.String())
+	}
+
+	// 验证新密码是否生效
+	u, _ := st.GetUserByUsername("testuser")
+	if err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte("user999888")); err != nil {
+		t.Fatalf("testuser 数据库中新密码 Hash 验证不符: %v", err)
+	}
+
+	// 4. 管理员修改普通用户密码（管理员原密码错误） -> 403
+	bodyAdminWrong, _ := json.Marshal(map[string]string{
+		"target_username":  "testuser",
+		"current_password": "wrong_admin_pwd",
+		"new_password":     "newpass000",
+	})
+	req4 := httptest.NewRequest(http.MethodPost, "/api/users/change-password", bytes.NewReader(bodyAdminWrong))
+	req4.Header.Set("Authorization", adminAuth)
+	rec4 := httptest.NewRecorder()
+	server.handleUserChangePassword(rec4, req4)
+	if rec4.Code != http.StatusForbidden {
+		t.Errorf("期望管理员密码错误时返回 403，实际得到 %d", rec4.Code)
+	}
+
+	// 5. 管理员修改普通用户密码（管理员密码正确） -> 200
+	bodyAdminSuccess, _ := json.Marshal(map[string]string{
+		"target_username":  "testuser",
+		"current_password": "admin123",
+		"new_password":     "reset_by_admin",
+	})
+	req5 := httptest.NewRequest(http.MethodPost, "/api/users/change-password", bytes.NewReader(bodyAdminSuccess))
+	req5.Header.Set("Authorization", adminAuth)
+	rec5 := httptest.NewRecorder()
+	server.handleUserChangePassword(rec5, req5)
+	if rec5.Code != http.StatusOK {
+		t.Fatalf("期望管理员修改普通用户密码返回 200，实际得到 %d (%s)", rec5.Code, rec5.Body.String())
+	}
+
+	// 验证修改结果
+	u2, _ := st.GetUserByUsername("testuser")
+	if err := bcrypt.CompareHashAndPassword([]byte(u2.PasswordHash), []byte("reset_by_admin")); err != nil {
+		t.Fatalf("testuser 被管理员修改后的密码 Hash 验证不符: %v", err)
+	}
+
+	t.Log("✔ 密码修改安全权限与二次身份核验单元测试全量验证通过！")
+}
+

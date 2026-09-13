@@ -1105,14 +1105,87 @@ const app = {
           </div>
         </td>
         <td>${new Date(u.created_at).toLocaleDateString()}</td>
-        <td>
-          ${u.username !== "admin" ? `
-            <button class="btn btn-danger btn-sm" onclick="app.deleteUser('${u.username}')">删除空间</button>
-          ` : '<span style="color: var(--text-dim); font-size: 11px;">默认管理员</span>'}
+        <td style="white-space: nowrap;">
+          <div style="display: flex; gap: 6px; align-items: center;">
+            <button class="btn btn-secondary btn-xs" onclick="app.openChangePasswordModal('${u.username}')" title="修改该账号的登录密码">🔑 改密</button>
+            ${u.username !== "admin" ? `
+              <button class="btn btn-danger btn-xs" onclick="app.deleteUser('${u.username}')">删除空间</button>
+            ` : '<span style="color: var(--text-dim); font-size: 11px;">默认管理员</span>'}
+          </div>
         </td>
       `;
       tbody.appendChild(tr);
     });
+  },
+
+  openChangePasswordModal(targetUsername) {
+    const target = targetUsername || this.currentUser?.username || "admin";
+    const titleEl = document.getElementById("modal-change-password-title");
+    if (titleEl) {
+      if (!targetUsername || targetUsername === (this.currentUser?.username)) {
+        titleEl.textContent = "🔑 修改个人登录密码";
+      } else {
+        titleEl.textContent = `🔑 修改用户【${targetUsername}】的密码`;
+      }
+    }
+    const targetInput = document.getElementById("pwd-target-username");
+    if (targetInput) targetInput.value = target;
+
+    const curPwd = document.getElementById("pwd-current-password");
+    if (curPwd) curPwd.value = "";
+    const newPwd = document.getElementById("pwd-new-password");
+    if (newPwd) newPwd.value = "";
+    const cfmPwd = document.getElementById("pwd-confirm-password");
+    if (cfmPwd) cfmPwd.value = "";
+
+    this.openModal("modal-change-password");
+  },
+
+  async submitChangePassword() {
+    const target = document.getElementById("pwd-target-username").value.trim();
+    const currentPassword = document.getElementById("pwd-current-password").value;
+    const newPassword = document.getElementById("pwd-new-password").value;
+    const confirmPassword = document.getElementById("pwd-confirm-password").value;
+
+    if (!currentPassword) {
+      alert("请输入当前登录账号的原密码以确认身份");
+      return;
+    }
+    if (!newPassword || newPassword.length < 6) {
+      alert("新密码长度不能少于 6 位");
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      alert("两次输入的新密码不一致，请重新核对");
+      return;
+    }
+
+    const btn = document.getElementById("btn-submit-change-pwd");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "正在提交...";
+    }
+
+    try {
+      const res = await this.api("/api/users/change-password", "POST", {
+        target_username: target,
+        current_password: currentPassword,
+        new_password: newPassword
+      });
+      if (!res.ok) {
+        throw new Error(await res.text());
+      }
+      const data = await res.json();
+      this.closeModal("modal-change-password");
+      this.showToast(data.message || "密码修改成功！", "success");
+    } catch (e) {
+      alert("修改密码失败: " + e.message);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "确认修改密码";
+      }
+    }
   },
 
   openCreateUserModal() {
@@ -6252,34 +6325,139 @@ print(json.dumps(result))
   },
 
   switchKnowledgeTab(tab) {
+    this._currentKnowledgeTab = tab;
     const tabs = ["glossary", "workflows", "noise"];
     tabs.forEach(t => {
       const btn = document.getElementById(`btn-know-tab-${t}`);
       const pane = document.getElementById(`know-pane-${t}`);
-      if (btn) btn.className = `btn btn-sm ${t === tab ? 'btn-primary' : 'btn-secondary'}`;
+      if (btn) {
+        if (t === tab) btn.classList.add("active");
+        else btn.classList.remove("active");
+      }
       if (pane) pane.style.display = (t === tab ? 'block' : 'none');
     });
 
-    if (!this._currentKnowledgeData) return;
+    this.updateKnowledgeBadges();
 
-    if (tab === "glossary") this.renderAIGlossary(this._currentKnowledgeData.glossary || []);
-    else if (tab === "workflows") this.renderAIWorkflows(this._currentKnowledgeData.workflows || []);
-    else if (tab === "noise") this.renderAINoiseRules(this._currentKnowledgeData.noise_rules || []);
+    const searchInput = document.getElementById("input-know-filter");
+    const query = searchInput ? searchInput.value.trim() : "";
+    this.filterKnowledgeContent(query);
+  },
+
+  updateKnowledgeBadges() {
+    if (!this._currentKnowledgeData) return;
+    const glossaryCount = (this._currentKnowledgeData.glossary || []).length;
+    const workflowsCount = (this._currentKnowledgeData.workflows || []).length;
+    const noiseCount = (this._currentKnowledgeData.noise_rules || []).length;
+
+    const bGlossary = document.getElementById("badge-know-count-glossary");
+    if (bGlossary) bGlossary.textContent = glossaryCount;
+    const bWorkflows = document.getElementById("badge-know-count-workflows");
+    if (bWorkflows) bWorkflows.textContent = workflowsCount;
+    const bNoise = document.getElementById("badge-know-count-noise");
+    if (bNoise) bNoise.textContent = noiseCount;
+  },
+
+  filterKnowledgeContent(query) {
+    if (!this._currentKnowledgeData) return;
+    const tab = this._currentKnowledgeTab || "glossary";
+    const q = (query || "").toLowerCase();
+
+    if (tab === "glossary") {
+      let list = this._currentKnowledgeData.glossary || [];
+      if (q) {
+        list = list.filter(item => {
+          return (item.term && item.term.toLowerCase().includes(q)) ||
+                 (item.full_name && item.full_name.toLowerCase().includes(q)) ||
+                 (item.module && item.module.toLowerCase().includes(q)) ||
+                 (item.definition && item.definition.toLowerCase().includes(q)) ||
+                 (item.failure_impact && item.failure_impact.toLowerCase().includes(q)) ||
+                 (item.common_patterns && item.common_patterns.some(p => p.toLowerCase().includes(q)));
+        });
+      }
+      this.renderAIGlossary(list);
+    } else if (tab === "workflows") {
+      let list = this._currentKnowledgeData.workflows || [];
+      if (q) {
+        list = list.filter(item => {
+          const inBasic = (item.name && item.name.toLowerCase().includes(q)) ||
+                          (item.id && item.id.toLowerCase().includes(q)) ||
+                          (item.description && item.description.toLowerCase().includes(q));
+          const inStages = item.stages && item.stages.some(st =>
+            (st.name && st.name.toLowerCase().includes(q)) ||
+            (st.source_module && st.source_module.toLowerCase().includes(q)) ||
+            (st.target_module && st.target_module.toLowerCase().includes(q)) ||
+            (st.description && st.description.toLowerCase().includes(q))
+          );
+          return inBasic || inStages;
+        });
+      }
+      this.renderAIWorkflows(list);
+    } else if (tab === "noise") {
+      let list = this._currentKnowledgeData.noise_rules || [];
+      if (q) {
+        list = list.filter(item => {
+          return (item.pattern && item.pattern.toLowerCase().includes(q)) ||
+                 (item.file_path_pattern && item.file_path_pattern.toLowerCase().includes(q)) ||
+                 (item.reason && item.reason.toLowerCase().includes(q)) ||
+                 (item.match_type && item.match_type.toLowerCase().includes(q)) ||
+                 (item.storage_type && item.storage_type.toLowerCase().includes(q));
+        });
+      }
+      this.renderAINoiseRules(list);
+    }
   },
 
   renderAIGlossary(terms) {
     const tbody = document.querySelector("#table-ai-glossary tbody");
     if (!tbody) return;
     tbody.innerHTML = "";
+    if (!terms || terms.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="6" style="text-align: center; color: var(--text-dim); padding: 30px;">未检索到专有术语，可点击右上角新增</td></tr>`;
+      return;
+    }
     terms.forEach((t, idx) => {
+      // 匹配原数组真实索引
+      const realIdx = (this._currentKnowledgeData && this._currentKnowledgeData.glossary)
+        ? this._currentKnowledgeData.glossary.findIndex(item => item.term === t.term)
+        : idx;
+
       const tr = document.createElement("tr");
+      tr.style.borderBottom = "1px solid var(--border-color)";
+
+      // 连锁反应
+      const impactHtml = t.failure_impact
+        ? `<div class="kb-impact-box">⚡ ${this.escape(t.failure_impact)}</div>`
+        : `<span style="color: var(--text-dim); font-size: 11px;">无连锁反应说明</span>`;
+
+      // 常见特征词
+      let patternsHtml = `<span style="color: var(--text-dim); font-size: 11px;">-</span>`;
+      if (t.common_patterns && t.common_patterns.length > 0) {
+        patternsHtml = t.common_patterns.map(p => `<span class="kb-tag-chip">${this.escape(p)}</span>`).join("");
+      }
+
       tr.innerHTML = `
-        <td><strong style="color: #38bdf8;">${this.escape(t.term)}</strong></td>
-        <td>${this.escape(t.full_name || '-')}</td>
-        <td><code>${this.escape(t.module || '-')}</code></td>
-        <td style="font-size: 12px; color: var(--text-muted);">${this.escape(t.definition)}</td>
-        <td>
-          <button class="btn btn-danger btn-xs" onclick="app.deleteGlossaryItem(${idx})">删除</button>
+        <td style="vertical-align: top; padding: 10px 8px;">
+          <strong style="color: #38bdf8; font-family: monospace; font-size: 13px;">${this.escape(t.term)}</strong>
+        </td>
+        <td style="vertical-align: top; padding: 10px 8px;">
+          <div style="font-weight: 500; color: #f1f5f9; font-size: 12px; margin-bottom: 4px;">${this.escape(t.full_name || '-')}</div>
+          <span class="kb-module-badge">${this.escape(t.module || '通用模块')}</span>
+        </td>
+        <td style="vertical-align: top; padding: 10px 8px;">
+          <div style="font-size: 12px; color: var(--text-secondary); line-height: 1.5;">${this.escape(t.definition || '-')}</div>
+        </td>
+        <td style="vertical-align: top; padding: 10px 8px;">
+          ${impactHtml}
+        </td>
+        <td style="vertical-align: top; padding: 10px 8px;">
+          <div style="display: flex; flex-wrap: wrap; gap: 2px;">${patternsHtml}</div>
+        </td>
+        <td style="vertical-align: top; text-align: center; padding: 10px 8px; white-space: nowrap;">
+          <div style="display: flex; gap: 6px; justify-content: center;">
+            <button class="btn btn-secondary btn-xs" onclick="app.openEditGlossaryModal(${realIdx})">✏ 编辑</button>
+            <button class="btn btn-danger btn-xs" onclick="app.deleteGlossaryItem(${realIdx})">🗑 删除</button>
+          </div>
         </td>
       `;
       tbody.appendChild(tr);
@@ -6290,31 +6468,278 @@ print(json.dumps(result))
     const container = document.getElementById("know-workflows-list");
     if (!container) return;
     container.innerHTML = "";
-    workflows.forEach(wf => {
+    if (!workflows || workflows.length === 0) {
+      container.innerHTML = `<div style="text-align: center; color: var(--text-dim); padding: 30px; border: 1px dashed var(--border-color); border-radius: 6px;">暂无自定义状态机流程，可点击右上角新增</div>`;
+      return;
+    }
+    workflows.forEach((wf, idx) => {
       const item = document.createElement("div");
       item.style.background = "rgba(255, 255, 255, 0.03)";
       item.style.border = "1px solid var(--border-color)";
       item.style.borderRadius = "6px";
-      item.style.padding = "12px 16px";
+      item.style.padding = "14px 18px";
 
-      let stagesHtml = wf.stages.map(st => `
-        <div style="display: flex; align-items: center; gap: 8px; font-size: 12px; margin-bottom: 4px;">
-          <span class="ai-chain-step">步骤 ${st.step}</span>
-          <strong style="color: #f1f5f9;">${this.escape(st.name)}</strong>
-          <span style="color: var(--text-dim);">(${this.escape(st.source_module)} ➔ ${this.escape(st.target_module)})</span>
-          <span style="color: var(--text-muted); margin-left: auto;">${this.escape(st.description)}</span>
+      const stages = wf.stages || [];
+      let stagesHtml = stages.map(st => `
+        <div style="display: flex; align-items: center; gap: 8px; font-size: 12px; margin-bottom: 6px; padding: 4px 0; border-bottom: 1px solid rgba(255,255,255,0.04);">
+          <span class="ai-chain-step" style="min-width: 48px; text-align: center;">步骤 ${st.step}</span>
+          <strong style="color: #f1f5f9; min-width: 140px;">${this.escape(st.name)}</strong>
+          <span style="color: var(--text-dim); min-width: 160px;">${this.escape(st.source_module || '-')} ➔ ${this.escape(st.target_module || '-')}</span>
+          ${st.success_pattern ? `<code style="font-size: 11px; color: #a7f3d0; background: rgba(52, 211, 153, 0.1); padding: 2px 6px; border-radius: 3px;" title="匹配特征正则">${this.escape(st.success_pattern)}</code>` : ''}
+          ${st.timeout_ms ? `<span style="font-size: 11px; color: #fbbf24;" title="预期超时阈值">⏱ ${st.timeout_ms}ms</span>` : ''}
+          <span style="color: var(--text-muted); margin-left: auto; font-size: 11px;">${this.escape(st.description || '')}</span>
         </div>
       `).join("");
 
+      if (stages.length === 0) {
+        stagesHtml = `<div style="font-size: 12px; color: var(--text-dim);">未定义流转阶段步骤</div>`;
+      }
+
       item.innerHTML = `
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-          <strong style="font-size: 14px; color: #34d399;">${this.escape(wf.name)} <code>(${this.escape(wf.id)})</code></strong>
+          <strong style="font-size: 14px; color: #34d399;">${this.escape(wf.name)} <code style="color: #94a3b8; font-size: 12px;">(${this.escape(wf.id)})</code></strong>
+          <div style="display: flex; gap: 8px;">
+            <button class="btn btn-secondary btn-xs" onclick="app.openEditWorkflowModal(${idx})">✏ 编辑</button>
+            <button class="btn btn-danger btn-xs" onclick="app.deleteWorkflow(${idx})">🗑 删除</button>
+          </div>
         </div>
-        <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px;">${this.escape(wf.description)}</p>
+        <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 10px;">${this.escape(wf.description || '无详细描述')}</p>
         <div style="background: rgba(0, 0, 0, 0.25); border-radius: 4px; padding: 8px 12px;">${stagesHtml}</div>
       `;
       container.appendChild(item);
     });
+  },
+
+  openAddWorkflowModal() {
+    const titleEl = document.getElementById("modal-workflow-edit-title");
+    if (titleEl) titleEl.textContent = "新增业务流程状态机";
+    const origIdEl = document.getElementById("workflow-edit-original-id");
+    if (origIdEl) origIdEl.value = "";
+    const idEl = document.getElementById("workflow-edit-id");
+    if (idEl) {
+      idEl.value = "";
+      idEl.disabled = false;
+    }
+    const nameEl = document.getElementById("workflow-edit-name");
+    if (nameEl) nameEl.value = "";
+    const descEl = document.getElementById("workflow-edit-desc");
+    if (descEl) descEl.value = "";
+
+    const tbody = document.getElementById("workflow-stages-tbody");
+    if (tbody) {
+      tbody.innerHTML = "";
+      this.addWorkflowStageRow({ step: 1, name: "START_REQUEST", source_module: "Client", target_module: "Service", success_pattern: "", timeout_ms: 1000, description: "发起业务请求" });
+      this.addWorkflowStageRow({ step: 2, name: "PROCESS_COMMIT", source_module: "Service", target_module: "Storage", success_pattern: "", timeout_ms: 3000, description: "处理并提交数据落盘" });
+    }
+
+    this.openModal("modal-ai-workflow-edit");
+  },
+
+  openEditWorkflowModal(index) {
+    if (!this._currentKnowledgeData || !this._currentKnowledgeData.workflows) return;
+    const wf = this._currentKnowledgeData.workflows[index];
+    if (!wf) return;
+
+    const titleEl = document.getElementById("modal-workflow-edit-title");
+    if (titleEl) titleEl.textContent = `编辑业务流程状态机 (${wf.id || ''})`;
+    const origIdEl = document.getElementById("workflow-edit-original-id");
+    if (origIdEl) origIdEl.value = wf.id || "";
+    const idEl = document.getElementById("workflow-edit-id");
+    if (idEl) {
+      idEl.value = wf.id || "";
+      idEl.disabled = false;
+    }
+    const nameEl = document.getElementById("workflow-edit-name");
+    if (nameEl) nameEl.value = wf.name || "";
+    const descEl = document.getElementById("workflow-edit-desc");
+    if (descEl) descEl.value = wf.description || "";
+
+    const tbody = document.getElementById("workflow-stages-tbody");
+    if (tbody) {
+      tbody.innerHTML = "";
+      const stages = wf.stages || [];
+      if (stages.length === 0) {
+        this.addWorkflowStageRow();
+      } else {
+        stages.forEach(st => this.addWorkflowStageRow(st));
+      }
+    }
+
+    this.openModal("modal-ai-workflow-edit");
+  },
+
+  addWorkflowStageRow(data) {
+    const tbody = document.getElementById("workflow-stages-tbody");
+    if (!tbody) return;
+    const d = data || {};
+    const tr = document.createElement("tr");
+    tr.style.borderBottom = "1px solid var(--border-color)";
+    tr.innerHTML = `
+      <td class="stage-step-num" style="text-align: center; font-weight: bold; color: #38bdf8;">1</td>
+      <td><input type="text" class="form-control stage-name" style="width: 100%; font-size: 11px; font-family: monospace;" placeholder="如 ALLOC_CHUNK" value="${this.escape(d.name || '')}" /></td>
+      <td><input type="text" class="form-control stage-source" style="width: 100%; font-size: 11px;" placeholder="源模块" value="${this.escape(d.source_module || '')}" /></td>
+      <td><input type="text" class="form-control stage-target" style="width: 100%; font-size: 11px;" placeholder="目标模块" value="${this.escape(d.target_module || '')}" /></td>
+      <td><input type="text" class="form-control stage-pattern" style="width: 100%; font-size: 11px; font-family: monospace;" placeholder="正则特征" value="${this.escape(d.success_pattern || '')}" /></td>
+      <td><input type="number" class="form-control stage-timeout" style="width: 100%; font-size: 11px;" placeholder="ms" value="${d.timeout_ms || ''}" /></td>
+      <td><input type="text" class="form-control stage-desc" style="width: 100%; font-size: 11px;" placeholder="阶段说明" value="${this.escape(d.description || '')}" /></td>
+      <td style="text-align: center; white-space: nowrap;">
+        <button type="button" class="btn btn-xs" style="padding: 2px 5px; margin-right: 2px;" onclick="app.moveWorkflowStageRow(this, -1)" title="上移">⬆</button>
+        <button type="button" class="btn btn-xs" style="padding: 2px 5px; margin-right: 2px;" onclick="app.moveWorkflowStageRow(this, 1)" title="下移">⬇</button>
+        <button type="button" class="btn btn-danger btn-xs" style="padding: 2px 5px;" onclick="app.deleteWorkflowStageRow(this)" title="删除阶段">❌</button>
+      </td>
+    `;
+    tbody.appendChild(tr);
+    this.reindexWorkflowStages();
+  },
+
+  moveWorkflowStageRow(btn, direction) {
+    const tr = btn.closest("tr");
+    if (!tr) return;
+    const tbody = tr.parentElement;
+    if (!tbody) return;
+    if (direction === -1) {
+      const prev = tr.previousElementSibling;
+      if (prev) tbody.insertBefore(tr, prev);
+    } else if (direction === 1) {
+      const next = tr.nextElementSibling;
+      if (next) tbody.insertBefore(next, tr);
+    }
+    this.reindexWorkflowStages();
+  },
+
+  deleteWorkflowStageRow(btn) {
+    const tr = btn.closest("tr");
+    if (!tr) return;
+    const tbody = tr.parentElement;
+    tr.remove();
+    this.reindexWorkflowStages();
+    if (tbody && tbody.children.length === 0) {
+      this.addWorkflowStageRow();
+    }
+  },
+
+  reindexWorkflowStages() {
+    const tbody = document.getElementById("workflow-stages-tbody");
+    if (!tbody) return;
+    const rows = tbody.querySelectorAll("tr");
+    rows.forEach((row, i) => {
+      const numCell = row.querySelector(".stage-step-num");
+      if (numCell) numCell.textContent = i + 1;
+    });
+  },
+
+  async submitWorkflowForm() {
+    const id = (document.getElementById("workflow-edit-id").value || "").trim();
+    const name = (document.getElementById("workflow-edit-name").value || "").trim();
+    const description = (document.getElementById("workflow-edit-desc").value || "").trim();
+    const origId = (document.getElementById("workflow-edit-original-id").value || "").trim();
+
+    if (!id) {
+      alert("流程唯一标识 (ID) 不能为空");
+      return;
+    }
+    if (!name) {
+      alert("流程名称不能为空");
+      return;
+    }
+
+    const tbody = document.getElementById("workflow-stages-tbody");
+    const rows = tbody ? tbody.querySelectorAll("tr") : [];
+    const stages = [];
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      const stageName = (r.querySelector(".stage-name").value || "").trim();
+      if (!stageName) {
+        alert(`第 ${i + 1} 个阶段的“阶段名称”不能为空`);
+        return;
+      }
+      const sourceModule = (r.querySelector(".stage-source").value || "").trim();
+      const targetModule = (r.querySelector(".stage-target").value || "").trim();
+      const successPattern = (r.querySelector(".stage-pattern").value || "").trim();
+      const timeoutVal = parseInt(r.querySelector(".stage-timeout").value, 10);
+      const desc = (r.querySelector(".stage-desc").value || "").trim();
+
+      stages.push({
+        step: i + 1,
+        name: stageName,
+        source_module: sourceModule,
+        target_module: targetModule,
+        success_pattern: successPattern,
+        timeout_ms: isNaN(timeoutVal) ? 0 : timeoutVal,
+        description: desc
+      });
+    }
+
+    if (stages.length === 0) {
+      alert("业务流程必须至少包含一个执行阶段");
+      return;
+    }
+
+    const newWorkflow = {
+      id: id,
+      name: name,
+      description: description,
+      stages: stages
+    };
+
+    if (!this._currentKnowledgeData) this._currentKnowledgeData = {};
+    if (!this._currentKnowledgeData.workflows) this._currentKnowledgeData.workflows = [];
+
+    const workflowsList = [...this._currentKnowledgeData.workflows];
+    const existingIndex = workflowsList.findIndex(w => (origId ? w.id === origId : w.id === id));
+    if (existingIndex >= 0) {
+      workflowsList[existingIndex] = newWorkflow;
+    } else {
+      workflowsList.push(newWorkflow);
+    }
+
+    const btn = document.getElementById("btn-save-workflow");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "保存中...";
+    }
+
+    try {
+      const res = await this.api("/api/ai/knowledge", "POST", { workflows: workflowsList });
+      if (!res.ok) {
+        throw new Error(await res.text());
+      }
+      this._currentKnowledgeData.workflows = workflowsList;
+      this.renderAIWorkflows(workflowsList);
+      this.updateKnowledgeBadges();
+      this.closeModal("modal-ai-workflow-edit");
+      this.showToast("业务流程状态机已成功保存", "success");
+    } catch (e) {
+      alert("保存失败: " + e.message);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "保存流程状态机";
+      }
+    }
+  },
+
+  async deleteWorkflow(index) {
+    if (!this._currentKnowledgeData || !this._currentKnowledgeData.workflows) return;
+    const wf = this._currentKnowledgeData.workflows[index];
+    if (!wf) return;
+    if (!confirm(`确定要删除状态机流程【${wf.name} (${wf.id})】吗？\n删除后AI将不再依此流程进行时序断裂点匹配。`)) {
+      return;
+    }
+
+    const workflowsList = this._currentKnowledgeData.workflows.filter((_, i) => i !== index);
+    try {
+      const res = await this.api("/api/ai/knowledge", "POST", { workflows: workflowsList });
+      if (!res.ok) {
+        throw new Error(await res.text());
+      }
+      this._currentKnowledgeData.workflows = workflowsList;
+      this.renderAIWorkflows(workflowsList);
+      this.updateKnowledgeBadges();
+      this.showToast("状态机流程已删除", "success");
+    } catch (e) {
+      alert("删除失败: " + e.message);
+    }
   },
 
   renderAINoiseRules(rules) {
@@ -6463,6 +6888,7 @@ print(json.dumps(result))
       // 更新顶部 badge 计数
       const badge = document.getElementById("badge-noise-count");
       if (badge) badge.textContent = `${this._currentKnowledgeData.noise_rules.length} 条`;
+      this.updateKnowledgeBadges();
 
       alert("✔ " + (data.message || "误报规则保存成功！"));
     } catch (e) {
@@ -6484,37 +6910,200 @@ print(json.dumps(result))
         this.renderAINoiseRules(this._currentKnowledgeData.noise_rules);
         const badge = document.getElementById("badge-noise-count");
         if (badge) badge.textContent = `${this._currentKnowledgeData.noise_rules.length} 条`;
+        this.updateKnowledgeBadges();
       }
     } catch (e) {
       alert("删除失败: " + e.message);
     }
   },
 
-  async openAddGlossaryModal() {
-    const term = prompt("请输入专有术语或缩写 (如 CHUNK_SEAL):");
-    if (!term || !term.trim()) return;
-    const fullName = prompt("请输入全称说明 (如 数据分块定稿封装):") || "";
-    const module = prompt("请输入所属模块 (如 StorageEngine/MDS):") || "Core";
-    const definition = prompt("请输入核心业务机理定义:") || "";
+  downloadNoiseTemplate() {
+    window.open("/api/ai/noise/template", "_blank");
+  },
 
+  triggerNoiseFileImport() {
+    const input = document.getElementById("input-noise-import-file");
+    if (input) {
+      input.value = "";
+      input.click();
+    }
+  },
+
+  async handleNoiseFileImport(event) {
+    const file = event.target.files && event.target.files[0];
+    if (!file) return;
+
+    if (!confirm(`确定要从文件【${file.name}】批量导入误报抑制规则吗？\n同特征规则将自动合并更新。`)) {
+      event.target.value = "";
+      return;
+    }
+
+    const formData = new FormData();
+    formData.append("file", file);
+
+    try {
+      const res = await fetch("/api/ai/noise/import", {
+        method: "POST",
+        body: formData,
+        headers: {
+          "Authorization": "Bearer " + this.token
+        }
+      });
+      if (!res.ok) {
+        throw new Error(await res.text());
+      }
+      const data = await res.json();
+      
+      // 重新拉取最新知识库数据
+      const knowRes = await this.api("/api/ai/knowledge");
+      if (knowRes.ok) {
+        this._currentKnowledgeData = await knowRes.json();
+        const searchInput = document.getElementById("input-know-filter");
+        const q = searchInput ? searchInput.value.trim() : "";
+        this.filterKnowledgeContent(q);
+        this.updateKnowledgeBadges();
+      }
+
+      alert("✔ " + (data.message || `成功导入 ${data.total_imported || 0} 条规则！`));
+    } catch (err) {
+      alert("批量导入失败: " + err.message);
+    } finally {
+      event.target.value = "";
+    }
+  },
+
+  openAddGlossaryModal() {
+    const titleEl = document.getElementById("modal-glossary-edit-title");
+    if (titleEl) titleEl.textContent = "新增专有术语";
+    const origEl = document.getElementById("glossary-edit-original-term");
+    if (origEl) origEl.value = "";
+    const termEl = document.getElementById("glossary-edit-term");
+    if (termEl) {
+      termEl.value = "";
+      termEl.disabled = false;
+    }
+    const fnEl = document.getElementById("glossary-edit-fullname");
+    if (fnEl) fnEl.value = "";
+    const modEl = document.getElementById("glossary-edit-module");
+    if (modEl) modEl.value = "";
+    const defEl = document.getElementById("glossary-edit-definition");
+    if (defEl) defEl.value = "";
+    const impEl = document.getElementById("glossary-edit-impact");
+    if (impEl) impEl.value = "";
+    const patEl = document.getElementById("glossary-edit-patterns");
+    if (patEl) patEl.value = "";
+
+    this.openModal("modal-ai-glossary-edit");
+  },
+
+  openEditGlossaryModal(index) {
+    if (!this._currentKnowledgeData || !this._currentKnowledgeData.glossary) return;
+    const t = this._currentKnowledgeData.glossary[index];
+    if (!t) return;
+
+    const titleEl = document.getElementById("modal-glossary-edit-title");
+    if (titleEl) titleEl.textContent = `编辑专有术语 (${t.term})`;
+    const origEl = document.getElementById("glossary-edit-original-term");
+    if (origEl) origEl.value = t.term || "";
+    const termEl = document.getElementById("glossary-edit-term");
+    if (termEl) {
+      termEl.value = t.term || "";
+      termEl.disabled = false;
+    }
+    const fnEl = document.getElementById("glossary-edit-fullname");
+    if (fnEl) fnEl.value = t.full_name || "";
+    const modEl = document.getElementById("glossary-edit-module");
+    if (modEl) modEl.value = t.module || "";
+    const defEl = document.getElementById("glossary-edit-definition");
+    if (defEl) defEl.value = t.definition || "";
+    const impEl = document.getElementById("glossary-edit-impact");
+    if (impEl) impEl.value = t.failure_impact || "";
+    const patEl = document.getElementById("glossary-edit-patterns");
+    if (patEl) patEl.value = (t.common_patterns && Array.isArray(t.common_patterns)) ? t.common_patterns.join(", ") : "";
+
+    this.openModal("modal-ai-glossary-edit");
+  },
+
+  async submitGlossaryForm() {
+    const term = (document.getElementById("glossary-edit-term").value || "").trim();
+    const fullName = (document.getElementById("glossary-edit-fullname").value || "").trim();
+    const module = (document.getElementById("glossary-edit-module").value || "").trim();
+    const definition = (document.getElementById("glossary-edit-definition").value || "").trim();
+    const failureImpact = (document.getElementById("glossary-edit-impact").value || "").trim();
+    const patternsRaw = (document.getElementById("glossary-edit-patterns").value || "").trim();
+    const origTerm = (document.getElementById("glossary-edit-original-term").value || "").trim();
+
+    if (!term) {
+      alert("术语或技术缩写 (Term) 不能为空");
+      return;
+    }
+    if (!definition) {
+      alert("核心业务机理定义不能为空");
+      return;
+    }
+
+    // 解析 patterns 关键词
+    const commonPatterns = patternsRaw
+      ? patternsRaw.split(/[,;\n，；]/).map(p => p.trim()).filter(p => p.length > 0)
+      : [term];
+
+    const newItem = {
+      term: term,
+      full_name: fullName,
+      module: module,
+      definition: definition,
+      failure_impact: failureImpact,
+      common_patterns: commonPatterns
+    };
+
+    if (!this._currentKnowledgeData) this._currentKnowledgeData = {};
     if (!this._currentKnowledgeData.glossary) this._currentKnowledgeData.glossary = [];
-    this._currentKnowledgeData.glossary.push({
-      term: term.trim(),
-      full_name: fullName.trim(),
-      module: module.trim(),
-      definition: definition.trim(),
-      common_patterns: [term.trim()]
-    });
 
-    await this.saveCurrentKnowledge();
-    this.renderAIGlossary(this._currentKnowledgeData.glossary);
+    const list = this._currentKnowledgeData.glossary;
+    const existingIndex = list.findIndex(item => (origTerm ? item.term === origTerm : item.term === term));
+    if (existingIndex >= 0) {
+      list[existingIndex] = newItem;
+    } else {
+      list.push(newItem);
+    }
+
+    const btn = document.getElementById("btn-save-glossary-term");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "保存中...";
+    }
+
+    try {
+      await this.saveCurrentKnowledge();
+      this.closeModal("modal-ai-glossary-edit");
+      const searchInput = document.getElementById("input-know-filter");
+      const q = searchInput ? searchInput.value.trim() : "";
+      this.filterKnowledgeContent(q);
+      this.updateKnowledgeBadges();
+      this.showToast("专有术语已成功保存", "success");
+    } catch (e) {
+      alert("保存失败: " + e.message);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "保存术语";
+      }
+    }
   },
 
   async deleteGlossaryItem(index) {
-    if (!confirm("确定要删除该专有术语吗？")) return;
+    if (!this._currentKnowledgeData || !this._currentKnowledgeData.glossary) return;
+    const item = this._currentKnowledgeData.glossary[index];
+    if (!item) return;
+    if (!confirm(`确定要删除专有术语【${item.term}】吗？\n删除后 AI 诊断将不再自动关联其机理释义。`)) return;
+
     this._currentKnowledgeData.glossary.splice(index, 1);
     await this.saveCurrentKnowledge();
-    this.renderAIGlossary(this._currentKnowledgeData.glossary);
+    const searchInput = document.getElementById("input-know-filter");
+    const q = searchInput ? searchInput.value.trim() : "";
+    this.filterKnowledgeContent(q);
+    this.updateKnowledgeBadges();
+    this.showToast("专有术语已删除", "success");
   },
 
   async saveCurrentKnowledge() {
@@ -6523,6 +7112,7 @@ print(json.dumps(result))
       if (!res.ok) throw new Error(await res.text());
     } catch (e) {
       alert("保存知识库异常: " + e.message);
+      throw e;
     }
   },
 

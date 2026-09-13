@@ -55,13 +55,14 @@
       </nav>
 
       <div class="sidebar-footer">
-        <div class="user-badge">
+        <div class="user-badge" style="cursor: pointer;" onclick="app.openChangePasswordModal()" title="点击修改个人密码">
           <div class="avatar" id="user-avatar">A</div>
           <div class="user-info">
             <span class="user-name" id="user-name">admin</span>
             <span class="user-role" id="user-role">Administrator</span>
           </div>
         </div>
+        <button class="btn btn-secondary btn-sm" onclick="app.openChangePasswordModal()" title="修改登录密码">🔑</button>
         <button class="btn btn-secondary btn-sm" id="btn-logout" title="退出登录">🚪</button>
       </div>
     </aside>
@@ -1872,34 +1873,56 @@
 
   <!-- 模态框: 专有知识库与流程管理 (Glossary, Workflows, Noise Rules) -->
   <div class="modal-overlay" id="modal-ai-knowledge">
-    <div class="modal-content" style="max-width: 920px; height: 85vh; display: flex; flex-direction: column;">
-      <div class="modal-header">
-        <h3 class="modal-title">📚 企业自研专有知识库与流程管理</h3>
+    <div class="modal-content" style="max-width: 1160px; width: 95%; height: 88vh; display: flex; flex-direction: column;">
+      <div class="modal-header" style="display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--border-color); padding: 14px 22px; background: rgba(255,255,255,0.015);">
+        <div>
+          <h3 class="modal-title" style="display: flex; align-items: center; gap: 10px; font-size: 16px; color: #f8fafc; margin-bottom: 2px;">
+            <span>📚</span> 企业专有领域知识库与时序状态机管理
+          </h3>
+          <div style="font-size: 11px; color: var(--text-muted);">
+            为 AI 深度推演引擎注入分布式系统专有术语机理、时序断裂投影基准线及 O(1) 误报免疫过滤能力
+          </div>
+        </div>
         <button class="modal-close" onclick="app.closeModal('modal-ai-knowledge')">&times;</button>
       </div>
-      <div class="modal-body" style="flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 16px;">
-        <!-- 子 Tab 导航 -->
-        <div style="display: flex; gap: 10px; border-bottom: 1px solid var(--border-color); padding-bottom: 8px;">
-          <button class="btn btn-sm btn-primary" id="btn-know-tab-glossary" onclick="app.switchKnowledgeTab('glossary')">📖 专有术语词典</button>
-          <button class="btn btn-sm btn-secondary" id="btn-know-tab-workflows" onclick="app.switchKnowledgeTab('workflows')">🔄 核心业务流程状态机</button>
-          <button class="btn btn-sm btn-secondary" id="btn-know-tab-noise" onclick="app.switchKnowledgeTab('noise')">🚫 误报与假告警抑制库</button>
+      <div class="modal-body" style="flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; padding: 16px 22px;">
+        <!-- 子 Tab 胶囊导航与实时搜索栏 -->
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
+          <div class="kb-tab-bar">
+            <button class="kb-tab-btn active" id="btn-know-tab-glossary" onclick="app.switchKnowledgeTab('glossary')">
+              <span>📖 专有术语词典</span>
+              <span class="kb-badge" id="badge-know-count-glossary">0</span>
+            </button>
+            <button class="kb-tab-btn" id="btn-know-tab-workflows" onclick="app.switchKnowledgeTab('workflows')">
+              <span>🔄 核心业务流程状态机</span>
+              <span class="kb-badge" id="badge-know-count-workflows">0</span>
+            </button>
+            <button class="kb-tab-btn" id="btn-know-tab-noise" onclick="app.switchKnowledgeTab('noise')">
+              <span>🚫 误报与假告警抑制库</span>
+              <span class="kb-badge" id="badge-know-count-noise">0</span>
+            </button>
+          </div>
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <input type="text" id="input-know-filter" class="form-control" style="width: 260px; font-size: 12px; padding: 6px 12px; background: rgba(0,0,0,0.25);" placeholder="🔍 检索当前知识库..." oninput="app.filterKnowledgeContent(this.value)" />
+          </div>
         </div>
 
         <!-- Tab 1: 专有术语词典 -->
         <div id="know-pane-glossary" style="display: block;">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
-            <span style="font-size: 13px; color: var(--text-secondary);">动态扫描日志异常并提取释义注入 Prompt，消除大模型专业壁垒与词意幻觉</span>
+            <span style="font-size: 12px; color: var(--text-secondary);">动态扫描日志异常并提取释义与连锁影响注入 Prompt，消除大模型专业壁垒与词意幻觉</span>
             <button class="btn btn-primary btn-xs" onclick="app.openAddGlossaryModal()">➕ 新增专有术语</button>
           </div>
-          <div class="table-responsive" style="max-height: 480px; overflow-y: auto;">
-            <table id="table-ai-glossary">
+          <div class="table-responsive" style="max-height: 520px; overflow-y: auto; border: 1px solid var(--border-color); border-radius: 6px;">
+            <table id="table-ai-glossary" style="width: 100%; font-size: 12px;">
               <thead>
-                <tr>
-                  <th style="width: 120px;">术语/缩写</th>
-                  <th style="width: 150px;">全称</th>
-                  <th style="width: 120px;">所属模块</th>
-                  <th>机理定义</th>
-                  <th style="width: 70px;">操作</th>
+                <tr style="background: rgba(255,255,255,0.02);">
+                  <th style="width: 130px;">术语 / 缩写</th>
+                  <th style="width: 170px;">全称 & 所属模块</th>
+                  <th style="min-width: 220px;">核心业务机理定义</th>
+                  <th style="width: 220px;">异常连锁反应与影响</th>
+                  <th style="width: 180px;">日志常见匹配词</th>
+                  <th style="width: 100px; text-align: center;">操作</th>
                 </tr>
               </thead>
               <tbody></tbody>
@@ -1910,28 +1933,34 @@
         <!-- Tab 2: 业务流程定义 -->
         <div id="know-pane-workflows" style="display: none;">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
-            <span style="font-size: 13px; color: var(--text-secondary);">分布式业务流程状态机标准定义，用于快速比对时序并定位【异常断裂阶段】</span>
+            <span style="font-size: 12px; color: var(--text-secondary);">分布式业务流程状态机标准定义，用于快速比对时序并定位【异常断裂阶段】</span>
+            <button class="btn btn-primary btn-xs" onclick="app.openAddWorkflowModal()">➕ 新增业务流程</button>
           </div>
           <div id="know-workflows-list" style="display: flex; flex-direction: column; gap: 14px;"></div>
         </div>
 
         <!-- Tab 3: 误报与假告警白名单 -->
         <div id="know-pane-noise" style="display: none;">
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
-            <span style="font-size: 13px; color: var(--text-secondary);">被系统识别为非故障的良性/误打日志，在组装 AI Prompt 前基于严格 O(1) 索引过滤</span>
-            <button class="btn btn-primary btn-xs" onclick="app.openAddNoiseModal()">➕ 新增抑制规则</button>
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; flex-wrap: wrap; gap: 8px;">
+            <span style="font-size: 12px; color: var(--text-secondary);">被系统识别为非故障的良性/误打日志，在组装 AI Prompt 前基于严格 O(1) 索引快速消噪</span>
+            <div style="display: flex; gap: 8px; align-items: center;">
+              <button class="btn btn-secondary btn-xs" onclick="app.downloadNoiseTemplate()" title="下载 CSV 格式规则导入模板（带常用示例）">📥 下载导入模板</button>
+              <button class="btn btn-secondary btn-xs" onclick="app.triggerNoiseFileImport()" title="上传 CSV 或 JSON 格式规则文件进行批量导入">📤 批量导入</button>
+              <input type="file" id="input-noise-import-file" accept=".csv,.json" style="display: none;" onchange="app.handleNoiseFileImport(event)" />
+              <button class="btn btn-primary btn-xs" onclick="app.openAddNoiseModal()">➕ 新增抑制规则</button>
+            </div>
           </div>
-          <div class="table-responsive" style="max-height: 480px; overflow-y: auto;">
-            <table id="table-ai-noise">
+          <div class="table-responsive" style="max-height: 520px; overflow-y: auto; border: 1px solid var(--border-color); border-radius: 6px;">
+            <table id="table-ai-noise" style="width: 100%; font-size: 12px;">
               <thead>
-                <tr>
-                  <th style="width: 140px;">匹配模式 / ID</th>
-                  <th style="width: 240px;">误打日志匹配特征</th>
+                <tr style="background: rgba(255,255,255,0.02);">
+                  <th style="width: 130px;">匹配模式 / ID</th>
+                  <th style="width: 220px;">误打日志匹配特征</th>
                   <th style="width: 150px;">作用文件 / 路径限定</th>
-                  <th>排除原因说明</th>
-                  <th style="width: 80px;">组件</th>
-                  <th style="width: 60px;">状态</th>
-                  <th style="width: 110px;">操作</th>
+                  <th>排除原因与机理解释</th>
+                  <th style="width: 75px; text-align: center;">组件</th>
+                  <th style="width: 60px; text-align: center;">状态</th>
+                  <th style="width: 100px; text-align: center;">操作</th>
                 </tr>
               </thead>
               <tbody></tbody>
@@ -1939,8 +1968,68 @@
           </div>
         </div>
       </div>
-      <div class="modal-footer" style="padding: 10px 18px;">
+      <div class="modal-footer" style="padding: 10px 22px; border-top: 1px solid var(--border-color); display: flex; justify-content: flex-end;">
         <button type="button" class="btn btn-secondary btn-sm" onclick="app.closeModal('modal-ai-knowledge')">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 专有术语全属性编辑模态框 -->
+  <div class="modal-overlay" id="modal-ai-glossary-edit" style="z-index: 1100;">
+    <div class="modal-content" style="max-width: 680px;">
+      <div class="modal-header">
+        <h3 class="modal-title" id="modal-glossary-edit-title">新增专有术语</h3>
+        <button class="modal-close" onclick="app.closeModal('modal-ai-glossary-edit')">&times;</button>
+      </div>
+      <div class="modal-body" style="padding: 18px 22px;">
+        <input type="hidden" id="glossary-edit-original-term" />
+
+        <div style="display: flex; gap: 14px; margin-bottom: 12px;">
+          <div style="flex: 1;">
+            <label style="font-size: 12px; font-weight: bold; color: var(--text-secondary); margin-bottom: 4px; display: block;">
+              术语或技术缩写 <span style="color: #f87171;">*</span>
+            </label>
+            <input type="text" id="glossary-edit-term" class="form-control" style="width: 100%; font-family: monospace; font-weight: bold;" placeholder="如 CHUNK_SEAL, PG, MDS" />
+          </div>
+          <div style="flex: 1;">
+            <label style="font-size: 12px; font-weight: bold; color: var(--text-secondary); margin-bottom: 4px; display: block;">
+              所属组件 / 模块
+            </label>
+            <input type="text" id="glossary-edit-module" class="form-control" style="width: 100%;" placeholder="如 StorageEngine, Raft, Metadata" />
+          </div>
+        </div>
+
+        <div style="margin-bottom: 12px;">
+          <label style="font-size: 12px; font-weight: bold; color: var(--text-secondary); margin-bottom: 4px; display: block;">
+            规范中文名称 / 英文全称
+          </label>
+          <input type="text" id="glossary-edit-fullname" class="form-control" style="width: 100%;" placeholder="如 数据分块定稿封装 (Chunk Seal Operation)" />
+        </div>
+
+        <div style="margin-bottom: 12px;">
+          <label style="font-size: 12px; font-weight: bold; color: var(--text-secondary); margin-bottom: 4px; display: block;">
+            核心业务机理定义 <span style="color: #f87171;">*</span>
+          </label>
+          <textarea id="glossary-edit-definition" class="form-control" rows="3" style="width: 100%; font-size: 12px;" placeholder="阐述该技术名词在分布式系统中的工作机制、生命周期与核心职责..."></textarea>
+        </div>
+
+        <div style="margin-bottom: 12px;">
+          <label style="font-size: 12px; font-weight: bold; color: #fca5a5; margin-bottom: 4px; display: block;">
+            异常时的连锁反应与影响 (Failure Impact)
+          </label>
+          <textarea id="glossary-edit-impact" class="form-control" rows="2" style="width: 100%; font-size: 12px;" placeholder="说明该组件或流程如果报错/超时，会导致上层业务出现何种故障表现（如写阻塞、选主降级等）..."></textarea>
+        </div>
+
+        <div style="margin-bottom: 8px;">
+          <label style="font-size: 12px; font-weight: bold; color: var(--text-secondary); margin-bottom: 4px; display: block;">
+            常见日志匹配特征词 (Common Patterns) <span style="font-weight: normal; color: var(--text-muted); font-size: 11px;">(多个词可用逗号或换行分隔)</span>
+          </label>
+          <input type="text" id="glossary-edit-patterns" class="form-control" style="width: 100%; font-family: monospace; font-size: 12px;" placeholder="如 seal_chunk, seal failed, seal timeout" />
+        </div>
+      </div>
+      <div class="modal-footer" style="padding: 10px 20px; display: flex; justify-content: flex-end; gap: 10px;">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="app.closeModal('modal-ai-glossary-edit')">取消</button>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-save-glossary-term" onclick="app.submitGlossaryForm()">保存术语</button>
       </div>
     </div>
   </div>
@@ -2003,6 +2092,108 @@
     </div>
   </div>
 
-  <script src="/js/app.js?v=20260913_noise_fix"></script>
+  <!-- 业务流程状态机编辑模态框 -->
+  <div class="modal-overlay" id="modal-ai-workflow-edit" style="z-index: 1100;">
+    <div class="modal-content" style="max-width: 960px; max-height: 90vh; display: flex; flex-direction: column;">
+      <div class="modal-header">
+        <h3 class="modal-title" id="modal-workflow-edit-title">编辑业务流程状态机</h3>
+        <button class="modal-close" onclick="app.closeModal('modal-ai-workflow-edit')">&times;</button>
+      </div>
+      <div class="modal-body" style="padding: 16px 20px; overflow-y: auto; flex: 1;">
+        <input type="hidden" id="workflow-edit-original-id" />
+        
+        <div style="display: flex; gap: 14px; margin-bottom: 12px;">
+          <div style="width: 320px;">
+            <label style="font-size: 12px; font-weight: bold; color: var(--text-secondary); margin-bottom: 4px; display: block;">
+              流程唯一标识 (ID) <span style="color: #f87171;">*</span>
+            </label>
+            <input type="text" id="workflow-edit-id" class="form-control" style="width: 100%; font-family: monospace;" placeholder="例如 WRITE_DATA_FLOW" />
+          </div>
+          <div style="flex: 1;">
+            <label style="font-size: 12px; font-weight: bold; color: var(--text-secondary); margin-bottom: 4px; display: block;">
+              流程名称 <span style="color: #f87171;">*</span>
+            </label>
+            <input type="text" id="workflow-edit-name" class="form-control" style="width: 100%;" placeholder="例如 多副本强一致写入流程" />
+          </div>
+        </div>
+
+        <div style="margin-bottom: 14px;">
+          <label style="font-size: 12px; font-weight: bold; color: var(--text-secondary); margin-bottom: 4px; display: block;">流程描述与流转机理简介</label>
+          <input type="text" id="workflow-edit-desc" class="form-control" style="width: 100%;" placeholder="说明该流程的核心作用、关键参与模块与异常断裂影响" />
+        </div>
+
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+          <strong style="font-size: 13px; color: #38bdf8;">🔄 状态机流转阶段序列 (Stages，按执行时序自上而下)</strong>
+          <button type="button" class="btn btn-secondary btn-xs" onclick="app.addWorkflowStageRow()">➕ 添加阶段步骤</button>
+        </div>
+
+        <div class="table-responsive" style="max-height: 380px; overflow-y: auto; border: 1px solid var(--border-color); border-radius: 4px;">
+          <table id="table-workflow-stages" style="width: 100%; font-size: 12px;">
+            <thead>
+              <tr style="background: rgba(255,255,255,0.03);">
+                <th style="width: 50px; text-align: center;">步骤</th>
+                <th style="width: 140px;">阶段名称 *</th>
+                <th style="width: 105px;">发起模块</th>
+                <th style="width: 105px;">目标模块</th>
+                <th>成功特征正则 (Success Pattern)</th>
+                <th style="width: 80px;">超时(ms)</th>
+                <th style="width: 130px;">阶段说明</th>
+                <th style="width: 90px; text-align: center;">操作</th>
+              </tr>
+            </thead>
+            <tbody id="workflow-stages-tbody">
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <div class="modal-footer" style="padding: 10px 20px; display: flex; justify-content: flex-end; gap: 10px;">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="app.closeModal('modal-ai-workflow-edit')">取消</button>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-save-workflow" onclick="app.submitWorkflowForm()">保存流程状态机</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 模态框: 修改用户密码 -->
+  <div class="modal-overlay" id="modal-change-password" style="z-index: 1100;">
+    <div class="modal-content" style="max-width: 480px;">
+      <div class="modal-header">
+        <h3 class="modal-title" id="modal-change-password-title">🔑 修改密码</h3>
+        <button class="modal-close" onclick="app.closeModal('modal-change-password')">&times;</button>
+      </div>
+      <div class="modal-body" style="padding: 18px 22px;">
+        <form id="form-change-password" onsubmit="event.preventDefault(); app.submitChangePassword();">
+          <div class="form-group" style="margin-bottom: 14px;">
+            <label class="form-label" style="font-size: 12px; font-weight: bold; color: var(--text-secondary); margin-bottom: 4px; display: block;">目标账号</label>
+            <input type="text" class="form-control" id="pwd-target-username" readonly style="background: rgba(0,0,0,0.25); color: #38bdf8; font-weight: bold; width: 100%;" />
+          </div>
+
+          <div class="form-group" style="margin-bottom: 14px;">
+            <label class="form-label" style="font-size: 12px; font-weight: bold; color: #fbbf24; margin-bottom: 4px; display: block;">
+              当前登录账号的现有密码 *
+            </label>
+            <input type="password" class="form-control" id="pwd-current-password" required placeholder="请输入您当前登录账户的原密码以核验身份" style="width: 100%;" autocomplete="current-password" />
+            <span style="color: var(--text-muted); font-size: 11px; margin-top: 3px; display: block;">安全机制：修改任何账号密码前必须先核验您自身的原密码</span>
+          </div>
+
+          <div class="form-group" style="margin-bottom: 14px;">
+            <label class="form-label" style="font-size: 12px; font-weight: bold; color: var(--text-secondary); margin-bottom: 4px; display: block;">设置新密码 *</label>
+            <input type="password" class="form-control" id="pwd-new-password" required minlength="6" placeholder="请输入新密码（至少 6 位）" style="width: 100%;" autocomplete="new-password" />
+          </div>
+
+          <div class="form-group" style="margin-bottom: 16px;">
+            <label class="form-label" style="font-size: 12px; font-weight: bold; color: var(--text-secondary); margin-bottom: 4px; display: block;">确认新密码 *</label>
+            <input type="password" class="form-control" id="pwd-confirm-password" required minlength="6" placeholder="请再次输入新密码确认" style="width: 100%;" autocomplete="new-password" />
+          </div>
+
+          <div class="modal-footer" style="padding: 12px 0 0 0; display: flex; justify-content: flex-end; gap: 10px;">
+            <button type="button" class="btn btn-secondary btn-sm" onclick="app.closeModal('modal-change-password')">取消</button>
+            <button type="submit" class="btn btn-primary btn-sm" id="btn-submit-change-pwd">确认修改密码</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <script src="/js/app.js?v=20260913_user_pwd"></script>
 </body>
 </html>

@@ -3,6 +3,7 @@ package manager
 import (
 	"bytes"
 	"encoding/json"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -169,5 +170,44 @@ func TestAIAPIsAndStreaming(t *testing.T) {
 	}
 	if !strings.Contains(savedReport.AIAnalysis.RawMarkdown, "根本原因分析") {
 		t.Errorf("持久化 Markdown 报告不完整: %s", savedReport.AIAnalysis.RawMarkdown)
+	}
+
+	// 6. 测试 GET /api/ai/noise/template (模板下载)
+	reqTpl := httptest.NewRequest(http.MethodGet, "/api/ai/noise/template", nil)
+	reqTpl.Header.Set("Authorization", "Bearer "+testToken)
+	wTpl := httptest.NewRecorder()
+	srv.handleAINoiseTemplate(wTpl, reqTpl)
+	if wTpl.Code != http.StatusOK {
+		t.Fatalf("GET /api/ai/noise/template failed: code=%d", wTpl.Code)
+	}
+	tplBody := wTpl.Body.String()
+	if !strings.Contains(tplBody, "pattern,match_type,file_path_pattern") {
+		t.Errorf("模板文件缺少核心表头: %s", tplBody)
+	}
+
+	// 7. 测试 POST /api/ai/noise/import (CSV 批量导入)
+	csvContent := "pattern,match_type,file_path_pattern,storage_type,reason,enabled\n" +
+		"\"batch test noise 1\",exact,client.log,ALL,\"测试导入\",true\n" +
+		"\"batch test noise 2\",contains,,ALL,\"测试包含导入\",true\n"
+
+	var b bytes.Buffer
+	mw := multipart.NewWriter(&b)
+	fw, _ := mw.CreateFormFile("file", "batch_rules.csv")
+	_, _ = fw.Write([]byte(csvContent))
+	_ = mw.Close()
+
+	reqImport := httptest.NewRequest(http.MethodPost, "/api/ai/noise/import", &b)
+	reqImport.Header.Set("Authorization", "Bearer "+testToken)
+	reqImport.Header.Set("Content-Type", mw.FormDataContentType())
+	wImport := httptest.NewRecorder()
+	srv.handleAINoiseImport(wImport, reqImport)
+
+	if wImport.Code != http.StatusOK {
+		t.Fatalf("POST /api/ai/noise/import failed: code=%d, body=%s", wImport.Code, wImport.Body.String())
+	}
+	var importRes map[string]interface{}
+	_ = json.Unmarshal(wImport.Body.Bytes(), &importRes)
+	if added, ok := importRes["added_count"].(float64); !ok || int(added) < 2 {
+		t.Errorf("导入新增条数不正确: %v", importRes)
 	}
 }
