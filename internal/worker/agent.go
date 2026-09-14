@@ -70,6 +70,7 @@ func (a *Agent) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/worker/storage/tree-nodes", a.handleStorageTreeNodes)
 	mux.HandleFunc("/api/worker/chart/execute", a.handleChartExecute)
 	mux.HandleFunc("/api/worker/decommission", a.handleDecommission)
+	mux.HandleFunc("/api/worker/upgrade", a.handleUpgrade)
 
 	addr := fmt.Sprintf("%s:%d", a.cfg.ListenHost, a.cfg.Port)
 	a.server = &http.Server{
@@ -1239,4 +1240,116 @@ func (a *Agent) handleChartExecute(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(resp)
 }
+
+func (a *Agent) handleUpgrade(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	token := r.Header.Get("X-Cluster-Token")
+	if token != a.cfg.ClusterToken {
+		http.Error(w, "Token 验证失败", http.StatusUnauthorized)
+		return
+	}
+
+	// 限制二进制上传大小，最大 300MB
+	r.Body = http.MaxBytesReader(w, r.Body, 300<<20)
+
+	// 获取 Worker 本地安装二进制路径
+	currentBin := getWorkerInstallBinPath()
+	binDir := filepath.Dir(currentBin)
+	_ = os.MkdirAll(binDir, 0755)
+
+	tmpBin := filepath.Join(binDir, fmt.Sprintf(".dist-log-analyzer.worker_upgrade.%d", time.Now().UnixNano()))
+	outFile, err := os.OpenFile(tmpBin, os.O_CREATE|os.O_WRONLY, 0755)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("创建临时升级文件失败: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	_, err = io.Copy(outFile, r.Body)
+	_ = outFile.Close()
+	if err != nil {
+		_ = os.Remove(tmpBin)
+		http.Error(w, fmt.Sprintf("写入升级程序失败: %v", err), http.StatusInternalServerError)
+		return
+	}
+	_ = os.Chmod(tmpBin, 0755)
+
+	// 探针自检新二进制合法性
+	testCmd := exec.Command(tmpBin, "--help")
+	if out, testErr := testCmd.CombinedOutput(); testErr != nil {
+		_ = os.Remove(tmpBin)
+		http.Error(w, fmt.Sprintf("新版本程序架构兼容性预检失败: %v, 输出: %s", testErr, string(out)), http.StatusBadRequest)
+		return
+	}
+
+	// 备份旧版本
+	binBak := currentBin + ".bak"
+	if _, err := os.Stat(currentBin); err == nil {
+		_ = os.Rename(currentBin, binBak)
+	}
+
+	// 原子替换为新版本
+	if err := os.Rename(tmpBin, currentBin); err != nil {
+		if _, statErr := os.Stat(binBak); statErr == nil {
+			_ = os.Rename(binBak, currentBin)
+		}
+		_ = os.Remove(tmpBin)
+		http.Error(w, fmt.Sprintf("原子覆盖新版本程序失败: %v", err), http.StatusInternalServerError)
+		return
+	}
+	_ = os.Chmod(currentBin, 0755)
+
+	log.Printf("[Worker Agent] 节点 %s 成功接收并升级了主程序二进制 (目标: %s)，准备平滑重启", a.nodeID, currentBin)
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"status":      "ok",
+		"message":     fmt.Sprintf("Worker 节点 %s 主程序替换成功，即将平滑热重启", a.nodeID),
+		"backup_file": binBak,
+	})
+
+	// 异步延迟 500ms 触发平滑重启，让 HTTP 响应顺利完成交付
+	go func() {
+		time.Sleep(500 * time.Millisecond)
+		a.restartWorkerService()
+	}()
+}
+
+func (a *Agent) restartWorkerService() {
+	if _, err := exec.LookPath("systemctl"); err == nil {
+		out, _ := exec.Command("systemctl", "list-units", "--type=service", "--state=running", "--no-pager").Output()
+		for _, line := range strings.Split(string(out), "\n") {
+			if strings.Contains(line, "dist-log-worker") {
+				parts := strings.Fields(line)
+				if len(parts) > 0 {
+					_ = exec.Command("systemctl", "restart", parts[0]).Run()
+					return
+				}
+			}
+		}
+		_ = exec.Command("systemctl", "restart", "dist-log-worker").Run()
+	}
+}
+
+func getWorkerInstallBinPath() string {
+	candidates := []string{
+		"/opt/dist-log-analyzer/bin/dist-log-analyzer",
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		candidates = append(candidates, filepath.Join(home, ".dist-log-analyzer", "bin", "dist-log-analyzer"))
+	}
+	if currentExec, err := os.Executable(); err == nil {
+		candidates = append([]string{currentExec}, candidates...)
+	}
+
+	for _, p := range candidates {
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return "/opt/dist-log-analyzer/bin/dist-log-analyzer"
+}
+
 

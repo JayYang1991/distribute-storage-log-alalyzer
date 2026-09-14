@@ -3379,16 +3379,21 @@ func (s *Server) handleSystemUpgrade(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = os.Chmod(currentBin, 0755)
 
-	log.Printf("[System Upgrade] 管理员 %s 成功上传并更新了程序版本 (来源: %s, 目标: %s)，准备重启服务生效",
+	log.Printf("[System Upgrade] 管理员 %s 成功上传并更新了 Manager 本地程序版本 (来源: %s, 目标: %s)，准备协同分发升级各 Worker 节点",
 		currentUser.Username, header.Filename, currentBin)
 
-	// 立即向浏览器客户端返回成功状态，告知客户端已进入升级与重连等待流程
+	// 第二阶段：在 Manager 完成本地升级后，自动协同向各纳管 Worker 节点分发最新二进制并执行平滑升级
+	workerResults := s.dispatchUpgradeToWorkers(currentBin)
+
+	// 立即向浏览器客户端返回成功状态，告知客户端全集群已进入升级与重连等待流程
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
-		"status":      "upgrading",
-		"message":     "新版本安装包校验与替换完成，系统正在平滑重启生效...",
-		"package":     header.Filename,
-		"backup_file": binBak,
+		"status":          "upgrading",
+		"message":         "系统已先完成 Manager 管理节点升级，并已协同向各 Worker 节点推送新版本，集群正在平滑重启生效...",
+		"package":         header.Filename,
+		"backup_file":     binBak,
+		"manager_upgrade": map[string]interface{}{"status": "success", "target_bin": currentBin, "backup_file": binBak},
+		"worker_upgrades": workerResults,
 	})
 
 	// 延迟 800ms 触发滚动重启，确保当前 HTTP 响应已完整交付客户端网络栈
@@ -3412,6 +3417,85 @@ func (s *Server) handleSystemUpgrade(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}()
+}
+
+// WorkerUpgradeItem 记录单个 Worker 节点协同升级的反馈结果
+type WorkerUpgradeItem struct {
+	NodeID   string `json:"node_id"`
+	NodeName string `json:"node_name"`
+	IP       string `json:"ip"`
+	Port     int    `json:"port"`
+	Status   string `json:"status"` // "success" | "skipped" | "failed"
+	Message  string `json:"message"`
+}
+
+// dispatchUpgradeToWorkers 将最新版二进制程序协同分发至所有远端纳管的 Worker 节点执行平滑升级
+func (s *Server) dispatchUpgradeToWorkers(binPath string) []WorkerUpgradeItem {
+	var results []WorkerUpgradeItem
+	nodes, err := s.store.ListNodes()
+	if err != nil || len(nodes) == 0 {
+		return results
+	}
+
+	binData, err := os.ReadFile(binPath)
+	if err != nil {
+		log.Printf("[System Upgrade] 读取待分发二进制文件失败: %v", err)
+		return results
+	}
+
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+
+	for _, n := range nodes {
+		// 仅对 Worker 角色节点执行协同升级
+		if n.Role != "worker" && n.Role != "" {
+			continue
+		}
+
+		wg.Add(1)
+		go func(node *model.Node) {
+			defer wg.Done()
+			item := WorkerUpgradeItem{
+				NodeID:   node.ID,
+				NodeName: node.Name,
+				IP:       node.IP,
+				Port:     node.Port,
+			}
+
+			upgradeURL := fmt.Sprintf("http://%s:%d/api/worker/upgrade", node.IP, node.Port)
+			client := &http.Client{Timeout: 60 * time.Second}
+			req, rErr := http.NewRequest(http.MethodPost, upgradeURL, bytes.NewReader(binData))
+			if rErr != nil {
+				item.Status = "failed"
+				item.Message = "构造请求失败: " + rErr.Error()
+			} else {
+				req.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
+				req.Header.Set("Content-Type", "application/octet-stream")
+				resp, doErr := client.Do(req)
+				if doErr != nil {
+					item.Status = "failed"
+					item.Message = "连接 Worker 失败: " + doErr.Error()
+				} else {
+					defer resp.Body.Close()
+					respBody, _ := io.ReadAll(resp.Body)
+					if resp.StatusCode != http.StatusOK {
+						item.Status = "failed"
+						item.Message = fmt.Sprintf("Worker 升级失败 (HTTP %d): %s", resp.StatusCode, string(respBody))
+					} else {
+						item.Status = "success"
+						item.Message = "已成功推送新版本二进制并触发平滑热重启"
+					}
+				}
+			}
+
+			mu.Lock()
+			results = append(results, item)
+			mu.Unlock()
+		}(n)
+	}
+
+	wg.Wait()
+	return results
 }
 
 func extractUpgradeBinary(tempDir, filename string, reader io.Reader) (string, error) {

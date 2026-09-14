@@ -1762,10 +1762,10 @@
       </div>
       <div class="modal-body">
         <div style="background: rgba(59, 130, 246, 0.1); border: 1px solid rgba(59, 130, 246, 0.25); border-radius: var(--radius-sm); padding: 12px 14px; margin-bottom: 16px; font-size: 12px; color: var(--text-muted); line-height: 1.6;">
-          💡 <strong>升级与平滑热重启说明:</strong><br>
-          • <strong>支持文件格式:</strong> 支持上传打包生成的 <code>.tar.gz</code> 完整安装归档（如 <code>dist-log-analyzer-linux-amd64.tar.gz</code>）或编译好的独立可执行二进制程序（<code>dist-log-analyzer</code>）。<br>
-          • <strong>安全架构自检:</strong> 后端自动解包、校验 ELF 格式并执行 <code>--help</code> 预检兼容性，确保新版本可正常启动后才执行原子覆盖。<br>
-          • <strong>无感热重启:</strong> 自动备份旧版本至 <code>.bak</code>，后台异步延迟 800ms 触发 <code>systemctl restart dist-log-manager</code>，前端将自动进入健康检查探针轮询与自动重连刷新。
+          💡 <strong>集群全自动平滑升级说明:</strong><br>
+          • <strong>先 Manager 后 Worker 同步升级:</strong> 上传新版后，系统将<strong>首先完成 Manager 节点的本地升级</strong>，随后自动通过集群内部安全通道<strong>协同分发并升级所有纳管的 Worker 计算节点</strong>。<br>
+          • <strong>安全架构自检:</strong> 各节点解包后自动执行 <code>--help</code> 探针预检兼容性，备份旧版为 <code>.bak</code> 并原子覆盖，确保全集群平滑热重启生效。<br>
+          • <strong>支持文件格式:</strong> 支持上传打包脚本生成的 <code>.tar.gz</code> 完整安装包（如 <code>dist-log-analyzer-linux-amd64.tar.gz</code>）或编译好的独立可执行二进制程序。
         </div>
 
         <form id="form-upgrade" onsubmit="app.submitUpgradePackage(event)">

@@ -7421,12 +7421,23 @@ print(json.dumps(result))
         if (progressBar) progressBar.style.width = "100%";
         if (percentageText) percentageText.innerText = "100%";
         if (statusText) {
-          statusText.innerText = "⚡ 安装包解包与架构预检通过，服务重启中...";
+          statusText.innerText = "⚡ 安装包架构预检通过，全集群平滑重启中...";
           statusText.style.color = "#fbbf24";
         }
         if (detailInfo) {
-          detailInfo.innerText = resp.message || "程序已成功原子替换，管理节点正在执行平滑热重启与服务恢复...";
-          detailInfo.style.color = "#38bdf8";
+          let detailHtml = `<div style="font-weight: 600; color: #34d399; margin-bottom: 4px;">✔ 阶段一: Manager 管理节点已完成新版本备份与原子替换</div>`;
+          if (Array.isArray(resp.worker_upgrades) && resp.worker_upgrades.length > 0) {
+            detailHtml += `<div style="font-weight: 600; color: #38bdf8; margin: 6px 0 2px 0;">⚡ 阶段二: Worker 计算节点协同升级报告 (${resp.worker_upgrades.length} 个节点):</div>`;
+            resp.worker_upgrades.forEach(w => {
+              const icon = w.status === 'success' ? '✔' : '❌';
+              const color = w.status === 'success' ? '#34d399' : '#f87171';
+              detailHtml += `<div style="margin-left: 10px; color: ${color}; line-height: 1.5;">${icon} [${this.escape(w.node_name || w.ip)} (${this.escape(w.ip)}:${w.port})]: ${this.escape(w.message)}</div>`;
+            });
+          } else {
+            detailHtml += `<div style="color: var(--text-dim); margin-left: 10px;">• 未检测到远端独立 Worker 节点（同机混部已同步就绪）</div>`;
+          }
+          detailHtml += `<div style="margin-top: 8px; color: #fbbf24; font-size: 11px;">⏳ 正在轮询健康检查探针，等待服务恢复上线...</div>`;
+          detailInfo.innerHTML = detailHtml;
         }
 
         // 进入存活探针轮询
