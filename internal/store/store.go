@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -554,13 +555,52 @@ func (s *Store) DeleteNode(id string) error {
 	})
 }
 
+// DeleteNodeByAddr 根据 IP 和 Port 删除节点
+func (s *Store) DeleteNodeByAddr(ip string, port int) error {
+	return s.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketNodes)
+		if b == nil {
+			return nil
+		}
+		var toDelete [][]byte
+		_ = b.ForEach(func(k, v []byte) error {
+			var n model.Node
+			if err := json.Unmarshal(v, &n); err == nil {
+				if n.Role == "worker" && n.IP == ip && (port <= 0 || n.Port == port) {
+					toDelete = append(toDelete, k)
+				}
+			}
+			return nil
+		})
+		for _, k := range toDelete {
+			_ = b.Delete(k)
+		}
+		return nil
+	})
+}
+
 // DecommissionNode 将节点从活跃列表删除并写入注销/下线黑名单，防止其心跳自动复活
 func (s *Store) DecommissionNode(id string) error {
 	return s.db.Update(func(tx *bolt.Tx) error {
-		_ = tx.Bucket(bucketNodes).Delete([]byte(id))
+		bNodes := tx.Bucket(bucketNodes)
+		var nodeMeta string
+		if bNodes != nil {
+			data := bNodes.Get([]byte(id))
+			if data != nil {
+				var n model.Node
+				if err := json.Unmarshal(data, &n); err == nil {
+					nodeMeta = fmt.Sprintf("%s:%d", n.IP, n.Port)
+				}
+			}
+			_ = bNodes.Delete([]byte(id))
+		}
 		b := tx.Bucket(bucketDecommissionedNodes)
 		if b != nil {
-			return b.Put([]byte(id), []byte(time.Now().Format(time.RFC3339)))
+			val := time.Now().Format(time.RFC3339)
+			if nodeMeta != "" {
+				val = val + "|" + nodeMeta
+			}
+			return b.Put([]byte(id), []byte(val))
 		}
 		return nil
 	})
@@ -585,6 +625,74 @@ func (s *Store) ClearDecommissionedNode(id string) error {
 		b := tx.Bucket(bucketDecommissionedNodes)
 		if b != nil {
 			return b.Delete([]byte(id))
+		}
+		return nil
+	})
+}
+
+// ClearDecommissionedByAddr 根据 IP 地址与可选端口清理历史注销记录（支持多盘端口与多种 ID 命名格式）
+func (s *Store) ClearDecommissionedByAddr(host string, ports ...int) error {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return nil
+	}
+	hostUnderscore := strings.ReplaceAll(host, ".", "_")
+	hostHyphen := strings.ReplaceAll(host, ".", "-")
+
+	portMap := make(map[int]bool)
+	for _, p := range ports {
+		if p > 0 {
+			portMap[p] = true
+		}
+	}
+
+	return s.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketDecommissionedNodes)
+		if b == nil {
+			return nil
+		}
+
+		var toDelete [][]byte
+		_ = b.ForEach(func(k, v []byte) error {
+			kStr := string(k)
+			vStr := string(v)
+
+			matchesHost := strings.Contains(kStr, host) ||
+				strings.Contains(kStr, hostUnderscore) ||
+				strings.Contains(kStr, hostHyphen) ||
+				strings.Contains(vStr, host)
+
+			if !matchesHost {
+				return nil
+			}
+
+			if len(portMap) == 0 {
+				toDelete = append(toDelete, k)
+				return nil
+			}
+
+			matchedPort := strings.HasPrefix(kStr, "node_")
+			if !matchedPort {
+				for p := range portMap {
+					pSuffix1 := fmt.Sprintf("_%d", p)
+					pSuffix2 := fmt.Sprintf(":%d", p)
+					pSuffix3 := fmt.Sprintf("-%d", p)
+					if strings.Contains(kStr, pSuffix1) || strings.Contains(kStr, pSuffix3) ||
+						strings.Contains(vStr, pSuffix1) || strings.Contains(vStr, pSuffix2) {
+						matchedPort = true
+						break
+					}
+				}
+			}
+
+			if matchedPort {
+				toDelete = append(toDelete, k)
+			}
+			return nil
+		})
+
+		for _, k := range toDelete {
+			_ = b.Delete(k)
 		}
 		return nil
 	})

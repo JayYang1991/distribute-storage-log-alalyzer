@@ -266,3 +266,122 @@ func TestNodeUniqueByIPAndPort_HeartbeatUnification(t *testing.T) {
 	}
 	t.Logf("✔ 心跳统一以 IP+Port 标识节点测试通过！")
 }
+
+// 5. 验证节点注销后重新部署，心跳不会返回 410 Gone 且能成功从 installing 过渡为 online
+func TestNodeDecommissionAndRedeploy_HeartbeatSuccess(t *testing.T) {
+	srv, st, token, cleanup := setupTestNodeUniqueServer(t)
+	defer cleanup()
+
+	// 步骤 1: 创建并注销一个旧节点
+	oldNodeID := "worker_oldname_8081"
+	oldNode := &model.Node{
+		ID:         oldNodeID,
+		Name:       "old-worker",
+		IP:         "192.168.1.120",
+		Port:       8081,
+		Role:       "worker",
+		Status:     "online",
+		DiskDevice: "/dev/sdb",
+		JoinedAt:   time.Now(),
+	}
+	_ = st.SaveNode(oldNode)
+
+	// 执行注销
+	if err := st.DecommissionNode(oldNodeID); err != nil {
+		t.Fatalf("注销旧节点失败: %v", err)
+	}
+	if !st.IsNodeDecommissioned(oldNodeID) {
+		t.Fatalf("期望节点被标记为注销")
+	}
+
+	// 验证未重新部署前，旧节点心跳会被 410 Gone 拒绝
+	hbBody, _ := json.Marshal(model.Node{
+		ID:   oldNodeID,
+		IP:   "192.168.1.120",
+		Port: 8081,
+		Role: "worker",
+	})
+	hbReq := httptest.NewRequest(http.MethodPost, "/api/cluster/heartbeat", bytes.NewReader(hbBody))
+	hbReq.Header.Set("X-Cluster-Token", "test-cluster-token")
+	wHb := httptest.NewRecorder()
+	srv.handleClusterHeartbeat(wHb, hbReq)
+	if wHb.Code != http.StatusGone {
+		t.Fatalf("注销后旧心跳期望 410 Gone, 实际: %d", wHb.Code)
+	}
+
+	// 步骤 2: 模拟界面一键部署 (创建 installing 占位节点，并清除注销黑名单)
+	deployHost := "192.168.1.120"
+	deployPort := 8081
+	_ = st.ClearDecommissionedByAddr(deployHost, deployPort)
+	placeholderID := "node_192_168_1_120"
+	_ = st.ClearDecommissionedNode(placeholderID)
+	placeholderNode := &model.Node{
+		ID:            placeholderID,
+		Name:          "worker-192-168-1-120",
+		IP:            deployHost,
+		Port:          deployPort,
+		Role:          "worker",
+		Status:        "installing",
+		JoinedAt:      time.Now(),
+		LastHeartbeat: time.Now(),
+	}
+	_ = st.SaveNode(placeholderNode)
+
+	// 步骤 3: 模拟 Worker 真实启动上报心跳（真实 Worker ID 形如 worker_worker-192-168-1-120-sdb_8081）
+	realWorkerID := "worker_worker-192-168-1-120-sdb_8081"
+	realHbBody, _ := json.Marshal(model.Node{
+		ID:   realWorkerID,
+		Name: "worker-192-168-1-120-sdb",
+		IP:   deployHost,
+		Port: deployPort,
+		Role: "worker",
+	})
+	realHbReq := httptest.NewRequest(http.MethodPost, "/api/cluster/heartbeat", bytes.NewReader(realHbBody))
+	realHbReq.Header.Set("X-Cluster-Token", "test-cluster-token")
+	wRealHb := httptest.NewRecorder()
+	srv.handleClusterHeartbeat(wRealHb, realHbReq)
+
+	if wRealHb.Code != http.StatusOK {
+		t.Fatalf("重新部署节点心跳期望 200 OK (不可被注销逻辑拦截导致 410), 实际: %d, body: %s", wRealHb.Code, wRealHb.Body.String())
+	}
+
+	// 步骤 4: 验证临时占位节点已被清理，真实 Worker 节点状态变为 online 且正常存入
+	_, errPlaceholder := st.GetNode(placeholderID)
+	if errPlaceholder == nil {
+		t.Fatalf("占位节点 %s 期望已被删除清理", placeholderID)
+	}
+
+	actualNode, errActual := st.GetNodeByAddr(deployHost, deployPort)
+	if errActual != nil || actualNode == nil {
+		t.Fatalf("按地址查询真实节点失败: %v", errActual)
+	}
+	if actualNode.ID != realWorkerID {
+		t.Fatalf("期望节点 ID 为 %s, 实际: %s", realWorkerID, actualNode.ID)
+	}
+	if actualNode.Status != "online" {
+		t.Fatalf("期望节点状态自动过渡为 online, 实际: %s", actualNode.Status)
+	}
+
+	// 步骤 5: 验证通过 handleNodes 重新添加已注销节点同样成功解禁
+	_ = st.DecommissionNode(realWorkerID)
+	addReqBody := `{"name":"worker-readded","ip":"192.168.1.120","port":8081,"mount_point":"/data"}`
+	addReq := httptest.NewRequest(http.MethodPost, "/api/nodes", strings.NewReader(addReqBody))
+	addReq.Header.Set("Authorization", "Bearer "+token)
+	wAdd := httptest.NewRecorder()
+	srv.handleNodes(wAdd, addReq)
+	if wAdd.Code != http.StatusOK {
+		t.Fatalf("重新添加节点期望 200 OK, 实际: %d, body: %s", wAdd.Code, wAdd.Body.String())
+	}
+
+	// 重新发送心跳期望 200 OK
+	reHbReq := httptest.NewRequest(http.MethodPost, "/api/cluster/heartbeat", bytes.NewReader(realHbBody))
+	reHbReq.Header.Set("X-Cluster-Token", "test-cluster-token")
+	wReHb := httptest.NewRecorder()
+	srv.handleClusterHeartbeat(wReHb, reHbReq)
+	if wReHb.Code != http.StatusOK {
+		t.Fatalf("重新添加后心跳期望 200 OK, 实际: %d", wReHb.Code)
+	}
+
+	t.Logf("✔ 节点注销后重新部署/添加并成功上报心跳测试全部通过！")
+}
+

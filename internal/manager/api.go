@@ -677,7 +677,9 @@ func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
 			req.Name = fmt.Sprintf("worker-%s-%d", strings.ReplaceAll(req.IP, ".", "-"), req.Port)
 		}
 		nodeID := fmt.Sprintf("worker_%s_%d", strings.ReplaceAll(req.IP, ".", "_"), req.Port)
+		_ = s.store.ClearDecommissionedByAddr(req.IP, req.Port)
 		_ = s.store.ClearDecommissionedNode(nodeID)
+		_ = s.store.DeleteNodeByAddr(req.IP, req.Port)
 
 		newNode := &model.Node{
 			ID:            nodeID,
@@ -1002,15 +1004,30 @@ func (s *Server) handleDeployWorker(w http.ResponseWriter, r *http.Request) {
 	}
 	opts.ClusterToken = s.cfg.ClusterToken
 
+	if opts.NodeName == "" {
+		opts.NodeName = fmt.Sprintf("worker-%s", strings.ReplaceAll(opts.Host, ".", "-"))
+	}
+
+	var targetPorts []int
+	for idx := range disks {
+		targetPorts = append(targetPorts, opts.WorkerPort+idx)
+	}
+
 	// 创建临时节点记录
 	nodeID := fmt.Sprintf("node_%s", strings.ReplaceAll(opts.Host, ".", "_"))
 
-	// 部署前清理可能存在的历史注销/下线记录，允许节点重新加入集群
+	// 部署前彻底清理该主机及各盘对应端口的历史注销/下线黑名单，允许节点重新加入集群
+	_ = s.store.ClearDecommissionedByAddr(opts.Host, targetPorts...)
 	_ = s.store.ClearDecommissionedNode(nodeID)
 	for idx, d := range disks {
 		diskName := filepath.Base(d)
 		subNodeID := fmt.Sprintf("worker_%s-%s_%d", opts.NodeName, diskName, opts.WorkerPort+idx)
 		_ = s.store.ClearDecommissionedNode(subNodeID)
+	}
+
+	// 清理该地址可能残留的历史失败记录，避免冲突
+	for _, p := range targetPorts {
+		_ = s.store.DeleteNodeByAddr(opts.Host, p)
 	}
 
 	node := &model.Node{
@@ -1041,7 +1058,7 @@ func (s *Server) handleDeployWorker(w http.ResponseWriter, r *http.Request) {
 			_ = s.store.SaveNode(node)
 		} else {
 			// 如果部署成功且创建了具体的磁盘子 Worker，清理临时的部署占位节点记录
-			_ = s.store.DeleteNode(node.ID)
+			_ = s.store.DeleteNode(nodeID)
 			log.Printf("[Manager] 节点 %s 远程一键部署成功，各磁盘独立 Worker 实例已接管服务", opts.Host)
 		}
 	}()
@@ -1076,26 +1093,51 @@ func (s *Server) handleClusterHeartbeat(w http.ResponseWriter, r *http.Request) 
 	// 核心唯一性保障：以 IP 和端口作为唯一标识，统一管理节点记录
 	existing, err := s.store.GetNodeByAddr(node.IP, node.Port)
 	if err == nil && existing != nil {
-		if s.store.IsNodeDecommissioned(existing.ID) || s.store.IsNodeDecommissioned(node.ID) {
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusGone) // 410 Gone
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{
-				"status":  "decommissioned",
-				"action":  "shutdown",
-				"message": "该节点已从集群移除注销，拒绝心跳",
-			})
-			return
-		}
-		// 继承并统一节点 ID 与元数据，杜绝同一 IP:Port 在集群中出现重复节点
-		node.ID = existing.ID
-		if node.Name == "" {
-			node.Name = existing.Name
-		}
-		if node.DiskDevice == "" {
-			node.DiskDevice = existing.DiskDevice
-		}
-		if node.JoinedAt.IsZero() {
-			node.JoinedAt = existing.JoinedAt
+		if existing.Status == "installing" {
+			// 该节点处于一键部署/安装阶段，Worker 进程已成功拉起并主动发送首跳心跳
+			// 彻底放行该节点，清除所有历史注销黑名单
+			_ = s.store.ClearDecommissionedNode(existing.ID)
+			_ = s.store.ClearDecommissionedNode(node.ID)
+			_ = s.store.ClearDecommissionedByAddr(node.IP, node.Port)
+
+			// 若部署占位节点 ID 与 Worker 实际上报 ID 不一致，清理临时的占位节点
+			if existing.ID != node.ID {
+				_ = s.store.DeleteNode(existing.ID)
+			}
+			if node.ID == "" {
+				node.ID = fmt.Sprintf("worker_%s_%d", strings.ReplaceAll(node.IP, ".", "_"), node.Port)
+			}
+			if node.JoinedAt.IsZero() {
+				node.JoinedAt = time.Now()
+			}
+			node.Status = "online"
+		} else {
+			if s.store.IsNodeDecommissioned(existing.ID) || s.store.IsNodeDecommissioned(node.ID) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusGone) // 410 Gone
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"status":  "decommissioned",
+					"action":  "shutdown",
+					"message": "该节点已从集群移除注销，拒绝心跳",
+				})
+				return
+			}
+			// 继承并统一节点 ID 与元数据，杜绝同一 IP:Port 在集群中出现重复节点
+			node.ID = existing.ID
+			if node.Name == "" {
+				node.Name = existing.Name
+			}
+			if node.DiskDevice == "" {
+				node.DiskDevice = existing.DiskDevice
+			}
+			if node.JoinedAt.IsZero() {
+				node.JoinedAt = existing.JoinedAt
+			}
+			if existing.Status == "maintenance" {
+				node.Status = "maintenance"
+			} else {
+				node.Status = "online"
+			}
 		}
 	} else {
 		if s.store.IsNodeDecommissioned(node.ID) {
@@ -1112,14 +1154,10 @@ func (s *Server) handleClusterHeartbeat(w http.ResponseWriter, r *http.Request) 
 			node.ID = fmt.Sprintf("worker_%s_%d", strings.ReplaceAll(node.IP, ".", "_"), node.Port)
 		}
 		node.JoinedAt = time.Now()
+		node.Status = "online"
 	}
 
 	node.LastHeartbeat = time.Now()
-	if existing != nil && existing.Status == "maintenance" {
-		node.Status = "maintenance"
-	} else {
-		node.Status = "online"
-	}
 	_ = s.store.SaveNode(&node)
 
 	// 自动消警：节点重新上报心跳，自动解除此前的离线失联告警
