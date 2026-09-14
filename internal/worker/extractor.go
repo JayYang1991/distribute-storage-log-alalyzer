@@ -264,8 +264,19 @@ func parseLogFirstLineTime(line string) (float64, bool) {
 	return 0, false
 }
 
+var reDateInName = regexp.MustCompile(`(\d{4}[-_]?\d{2}[-_]?\d{2})`)
+
 func fallbackLogScore(filePath string) float64 {
 	base := filepath.Base(filePath)
+	// 优先检查文件名中是否包含日期时间标记 (如 2026-09-14, 20260914 等)
+	if m := reDateInName.FindStringSubmatch(base); len(m) > 1 {
+		dateClean := strings.ReplaceAll(m[1], "_", "")
+		dateClean = strings.ReplaceAll(dateClean, "-", "")
+		if t, err := time.Parse("20060102", dateClean); err == nil {
+			return float64(t.Unix())
+		}
+	}
+
 	ext := filepath.Ext(base)
 	if ext != "" && len(ext) > 1 {
 		numStr := ext[1:]
@@ -275,7 +286,7 @@ func fallbackLogScore(filePath string) float64 {
 		}
 	}
 	// 没有数字后缀（如活跃日志 dmesg），时间最晚
-	return 1000.0
+	return 1000000000.0
 }
 
 func extractLogStartTime(filePath string) float64 {
@@ -368,282 +379,328 @@ func mergeLogFilesIntoOne(targetFile string, srcFiles []string, lineMap map[stri
 	return nil
 }
 
-func processSingleArchivesInDir(dir string, lineMap map[string]int64) {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return
-	}
+// unpackNestedArchives 使用工作队列递归解压目录中所有嵌套的子压缩包
+// 规则 1：当同一个子目录下有多个同前缀（前缀为“点”之前的字符串）的子压缩包时，合并解压到以前缀命名的文件夹中。
+// 规则 2：所有同前缀压缩包解压完成后，需要按照时间先后顺序逐级合并同前缀的文件。
+func unpackNestedArchives(targetDir string, lineMap map[string]int64) {
+	const maxDepth = 15
+	depth := 0
 
-	// 1. 扫描当前目录下所有单文件压缩包 (.gz / .bz2)，按第一个 . 之前的前缀分组
-	prefixArchives := make(map[string][]string)
-	for _, entry := range entries {
-		if entry.IsDir() || model.IsInternalIndexFile(entry.Name()) {
-			continue
+	for depth < maxDepth {
+		depth++
+
+		// 1. 扫描当前目录下存在的直接包含压缩包的目录
+		dirArchivesMap := make(map[string][]string)
+		_ = filepath.WalkDir(targetDir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			if model.IsInternalIndexFile(d.Name()) {
+				return nil
+			}
+			aType := getArchiveType(path)
+			if aType != archNone {
+				pDir := filepath.Dir(path)
+				dirArchivesMap[pDir] = append(dirArchivesMap[pDir], path)
+			}
+			return nil
+		})
+
+		if len(dirArchivesMap) == 0 {
+			break
 		}
-		fullPath := filepath.Join(dir, entry.Name())
-		aType := getArchiveType(fullPath)
-		if aType == archSingleGz || aType == archSingleBz2 {
-			prefix := getLogPrefixBeforeDot(entry.Name())
-			prefixArchives[prefix] = append(prefixArchives[prefix], fullPath)
-		}
-	}
 
-	if len(prefixArchives) == 0 {
-		return
-	}
+		processedAny := false
 
-	// 2. 针对每个前缀：创建同名专属目录、移动同前缀普通文件、解压单压缩包并流式合并
-	for prefix, archPaths := range prefixArchives {
-		destDir := filepath.Join(dir, prefix)
+		for dir, archList := range dirArchivesMap {
+			// 按前缀分组 (前缀为第一个点之前的字符串)
+			prefixArchives := make(map[string][]string)
+			for _, archPath := range archList {
+				fileName := filepath.Base(archPath)
+				prefix := getLogPrefixBeforeDot(fileName)
+				prefixArchives[prefix] = append(prefixArchives[prefix], archPath)
+			}
 
-		// 规避文件系统同名冲突：若当前已存在名为 prefix 的普通文件，先暂存重命名
-		var origFileTempPath string
-		if fi, statErr := os.Lstat(destDir); statErr == nil && !fi.IsDir() {
-			origFileTempPath = filepath.Join(dir, fmt.Sprintf(".tmp_orig_%s_%d", prefix, time.Now().UnixNano()))
-			if renameErr := os.Rename(destDir, origFileTempPath); renameErr != nil {
-				log.Printf("[Extractor] 暂存重命名同名文件失败 %s: %v", destDir, renameErr)
+			// 检查同目录下各前缀的普通日志文件数
+			curEntries, _ := os.ReadDir(dir)
+			prefixPlainFiles := make(map[string][]string)
+			for _, e := range curEntries {
+				if e.IsDir() || strings.HasPrefix(e.Name(), ".") || model.IsInternalIndexFile(e.Name()) {
+					continue
+				}
+				fullSrc := filepath.Join(dir, e.Name())
+				if getArchiveType(fullSrc) == archNone {
+					p := getLogPrefixBeforeDot(e.Name())
+					prefixPlainFiles[p] = append(prefixPlainFiles[p], fullSrc)
+				}
+			}
+
+			for prefix, archPaths := range prefixArchives {
+				plainFiles := prefixPlainFiles[prefix]
+				totalPrefixItems := len(archPaths) + len(plainFiles)
+
+				// 规则 1：当同一个子目录下有多个同前缀子压缩包（或同前缀压缩包与日志总数 >= 2），合并解压到以前缀命名的文件夹中
+				if len(archPaths) >= 2 || (len(archPaths) >= 1 && totalPrefixItems >= 2) {
+					destDir := filepath.Join(dir, prefix)
+
+					// 规避同名文件冲突：若当前已存在名为 prefix 的普通文件，先暂存并移入 destDir
+					var origFileTempPath string
+					if fi, statErr := os.Lstat(destDir); statErr == nil && !fi.IsDir() {
+						origFileTempPath = filepath.Join(dir, fmt.Sprintf(".tmp_orig_%s_%d", prefix, time.Now().UnixNano()))
+						_ = os.Rename(destDir, origFileTempPath)
+					}
+
+					_ = os.MkdirAll(destDir, 0755)
+					if origFileTempPath != "" {
+						destOrig := filepath.Join(destDir, prefix+".active_log")
+						_ = os.Rename(origFileTempPath, destOrig)
+						if lineMap != nil {
+							lineMap[destOrig] = lineMap[destDir]
+							delete(lineMap, destDir)
+						}
+					}
+
+					// 将父目录下所有属于该前缀的未压缩普通文件一并移入 destDir (排除 destDir 自身)
+					for _, src := range plainFiles {
+						if src == destDir {
+							continue
+						}
+						destFile := filepath.Join(destDir, filepath.Base(src))
+						if err := os.Rename(src, destFile); err != nil {
+							_ = copyFile(src, destFile, lineMap)
+							_ = os.Remove(src)
+						}
+						if lineMap != nil {
+							lineMap[destFile] = lineMap[src]
+							delete(lineMap, src)
+						}
+					}
+
+					// 解压所有同前缀压缩包到 destDir
+					for _, archPath := range archPaths {
+						aType := getArchiveType(archPath)
+						if aType == archSingleGz || aType == archSingleBz2 {
+							var extractErr error
+							if aType == archSingleGz {
+								extractErr = extractSingleGz(archPath, destDir, lineMap)
+							} else {
+								extractErr = extractSingleBz2(archPath, destDir, lineMap)
+							}
+							if extractErr == nil {
+								_ = os.Remove(archPath)
+								if lineMap != nil {
+									delete(lineMap, archPath)
+								}
+								processedAny = true
+							}
+						} else {
+							tmpDir, err := os.MkdirTemp(dir, ".tmp_extract_*")
+							if err != nil {
+								continue
+							}
+							extractErr := extractOneArchive(aType, archPath, tmpDir, lineMap)
+							if extractErr == nil {
+								// 检查内部是否包含同名前缀目录，直接提升
+								entries, _ := os.ReadDir(tmpDir)
+								var sameNameDirEntry os.DirEntry
+								cleanName := getCleanArchiveBase(filepath.Base(archPath), aType)
+								for _, entry := range entries {
+									if entry.IsDir() && (entry.Name() == cleanName || strings.EqualFold(entry.Name(), cleanName) || entry.Name() == prefix || strings.EqualFold(entry.Name(), prefix)) {
+										sameNameDirEntry = entry
+										break
+									}
+								}
+								if sameNameDirEntry != nil {
+									innerSrc := filepath.Join(tmpDir, sameNameDirEntry.Name())
+									_ = moveDirContents(innerSrc, destDir)
+									_ = os.RemoveAll(innerSrc)
+								}
+								_ = moveDirContents(tmpDir, destDir)
+								_ = os.Remove(archPath)
+								if lineMap != nil {
+									delete(lineMap, archPath)
+								}
+								processedAny = true
+							}
+							_ = os.RemoveAll(tmpDir)
+						}
+					}
+				} else {
+					// 仅有 1 个压缩包且无同前缀未压缩日志：执行标准单包解压
+					archPath := archPaths[0]
+					aType := getArchiveType(archPath)
+					fileName := filepath.Base(archPath)
+
+					if aType == archSingleGz || aType == archSingleBz2 {
+						cleanBase := getCleanArchiveBase(fileName, aType)
+						targetFile := filepath.Join(dir, cleanBase)
+						if targetFile == archPath {
+							targetFile = targetFile + ".out"
+						}
+						var extractErr error
+						if aType == archSingleGz {
+							extractErr = extractSingleGz(archPath, dir, lineMap)
+						} else {
+							extractErr = extractSingleBz2(archPath, dir, lineMap)
+						}
+						if extractErr == nil {
+							_ = os.Remove(archPath)
+							if lineMap != nil {
+								delete(lineMap, archPath)
+							}
+							processedAny = true
+						}
+					} else {
+						cleanName := getCleanArchiveBase(fileName, aType)
+						tmpDir, err := os.MkdirTemp(dir, ".tmp_extract_*")
+						if err != nil {
+							continue
+						}
+						err = extractOneArchive(aType, archPath, tmpDir, lineMap)
+						if err == nil {
+							entries, _ := os.ReadDir(tmpDir)
+							var sameNameDirEntry os.DirEntry
+							for _, entry := range entries {
+								if entry.IsDir() && (entry.Name() == cleanName || strings.EqualFold(entry.Name(), cleanName)) {
+									sameNameDirEntry = entry
+									break
+								}
+							}
+
+							var finalDest string
+							if sameNameDirEntry != nil {
+								innerDirName := sameNameDirEntry.Name()
+								finalDest = filepath.Join(dir, innerDirName)
+								innerSrc := filepath.Join(tmpDir, innerDirName)
+								if _, destErr := os.Stat(finalDest); os.IsNotExist(destErr) {
+									_ = os.Rename(innerSrc, finalDest)
+								} else {
+									_ = moveDirContents(innerSrc, finalDest)
+								}
+								_ = os.RemoveAll(innerSrc)
+								if len(entries) > 1 {
+									_ = moveDirContents(tmpDir, finalDest)
+								}
+							} else {
+								finalDest = filepath.Join(dir, cleanName)
+								if _, destErr := os.Stat(finalDest); os.IsNotExist(destErr) {
+									_ = os.Rename(tmpDir, finalDest)
+								} else {
+									_ = moveDirContents(tmpDir, finalDest)
+								}
+							}
+							_ = os.Remove(archPath)
+							if lineMap != nil {
+								delete(lineMap, archPath)
+							}
+							processedAny = true
+						}
+						_ = os.RemoveAll(tmpDir)
+					}
+				}
 			}
 		}
 
-		if err := os.MkdirAll(destDir, 0755); err != nil {
-			log.Printf("[Extractor] 创建前缀专属目录失败 %s: %v", destDir, err)
-			if origFileTempPath != "" {
-				_ = os.Rename(origFileTempPath, destDir)
+		if !processedAny {
+			break
+		}
+	}
+
+	// 规则 2：所有同前缀压缩包解压完成后，需要按照时间先后顺序逐级合并同前缀的文件
+	consolidateRotatedLogsRecursively(targetDir, lineMap)
+}
+
+// consolidateRotatedLogsRecursively 自底向上逐级合并同前缀日志文件
+func consolidateRotatedLogsRecursively(targetDir string, lineMap map[string]int64) {
+	// 1. 收集 targetDir 及其所有子目录
+	var allDirs []string
+	_ = filepath.WalkDir(targetDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if model.IsInternalIndexFile(d.Name()) {
+				return filepath.SkipDir
 			}
+			allDirs = append(allDirs, path)
+		}
+		return nil
+	})
+
+	// 2. 按照路径深度降序排序（从最底层子目录自底向上逐级处理）
+	sort.SliceStable(allDirs, func(i, j int) bool {
+		depthI := strings.Count(allDirs[i], string(filepath.Separator))
+		depthJ := strings.Count(allDirs[j], string(filepath.Separator))
+		if depthI != depthJ {
+			return depthI > depthJ
+		}
+		return allDirs[i] > allDirs[j]
+	})
+
+	// 3. 逐级处理每个目录下的普通文件
+	for _, curDir := range allDirs {
+		entries, err := os.ReadDir(curDir)
+		if err != nil {
 			continue
 		}
 
-		if origFileTempPath != "" {
-			_ = os.Rename(origFileTempPath, filepath.Join(destDir, prefix))
-		}
-
-		// 规则 2: 将父目录下所有属于该前缀的未压缩普通文件 (如 dmesg.0, syslog.1 等) 移动到 destDir
-		curEntries, _ := os.ReadDir(dir)
-		for _, e := range curEntries {
+		// 按前缀分组 (前缀为“点”之前的字符串)
+		prefixFiles := make(map[string][]string)
+		for _, e := range entries {
 			if e.IsDir() || strings.HasPrefix(e.Name(), ".") || model.IsInternalIndexFile(e.Name()) {
 				continue
 			}
-			fullSrc := filepath.Join(dir, e.Name())
-			aType := getArchiveType(fullSrc)
-			if aType == archSingleGz || aType == archSingleBz2 {
+			prefix := getLogPrefixBeforeDot(e.Name())
+			if prefix != "" {
+				prefixFiles[prefix] = append(prefixFiles[prefix], filepath.Join(curDir, e.Name()))
+			}
+		}
+
+		for prefix, files := range prefixFiles {
+			if len(files) < 2 {
+				// 单个文件：若当前目录名正好等于 prefix，且文件名不等于 prefix，规范化为 prefix
+				if len(files) == 1 && filepath.Base(curDir) == prefix {
+					finalFile := filepath.Join(curDir, prefix)
+					if files[0] != finalFile {
+						_ = os.Rename(files[0], finalFile)
+						if lineMap != nil {
+							lineMap[finalFile] = lineMap[files[0]]
+							delete(lineMap, files[0])
+						}
+					}
+				}
 				continue
 			}
-			if getLogPrefixBeforeDot(e.Name()) == prefix {
-				destFile := filepath.Join(destDir, e.Name())
-				if err := os.Rename(fullSrc, destFile); err != nil {
-					_ = copyFile(fullSrc, destFile, lineMap)
-					_ = os.Remove(fullSrc)
-				}
-				if lineMap != nil {
-					lineMap[destFile] = lineMap[fullSrc]
-					delete(lineMap, fullSrc)
-				}
-			}
-		}
 
-		// 规则 1: 将该前缀对应的单文件压缩包解压到 destDir 目录下
-		for _, archPath := range archPaths {
-			aType := getArchiveType(archPath)
-			fName := filepath.Base(archPath)
-			cleanBase := getCleanArchiveBase(fName, aType)
-			targetFile := filepath.Join(destDir, cleanBase)
-			if targetFile == archPath {
-				targetFile = targetFile + ".out"
+			// 多个同前缀文件：命中规则 2，按时间先后顺序升序排序逐级合并
+			type fileScore struct {
+				path  string
+				score float64
+			}
+			var scoreList []fileScore
+			for _, f := range files {
+				score := extractLogStartTime(f)
+				scoreList = append(scoreList, fileScore{path: f, score: score})
 			}
 
-			var extractErr error
-			if aType == archSingleGz {
-				extractErr = extractSingleGz(archPath, destDir, lineMap)
-			} else {
-				extractErr = extractSingleBz2(archPath, destDir, lineMap)
+			// 按时间先后顺序升序排序 (时间最早的排最前，活跃/最晚的排最后)
+			sort.SliceStable(scoreList, func(i, j int) bool {
+				return scoreList[i].score < scoreList[j].score
+			})
+
+			var sortedPaths []string
+			for _, item := range scoreList {
+				sortedPaths = append(sortedPaths, item.path)
 			}
-			if extractErr == nil {
-				_ = os.Remove(archPath)
-				if lineMap != nil {
-					delete(lineMap, archPath)
-				}
-			} else {
-				log.Printf("[Extractor] 解压单文件至专属目录失败 %s: %v", archPath, extractErr)
+
+			// 规则 2：合并同前缀的文件为以该前缀命名的单一文件 (如 mon.0.log + mon.1.log -> mon)
+			finalFile := filepath.Join(curDir, prefix)
+
+			if err := mergeLogFilesIntoOne(finalFile, sortedPaths, lineMap); err != nil {
+				log.Printf("[Extractor] 逐级合并同前缀日志失败 %s: %v", finalFile, err)
 			}
-		}
-
-		// 规则 3: 新建目录下同前缀的普通文件合并成单一文件 (读取每个文件第一行确定时间先后)
-		destEntries, _ := os.ReadDir(destDir)
-		var filesToMerge []string
-		for _, de := range destEntries {
-			if de.IsDir() || strings.HasPrefix(de.Name(), ".") || model.IsInternalIndexFile(de.Name()) {
-				continue
-			}
-			if getLogPrefixBeforeDot(de.Name()) == prefix {
-				filesToMerge = append(filesToMerge, filepath.Join(destDir, de.Name()))
-			}
-		}
-
-		if len(filesToMerge) == 0 {
-			continue
-		}
-
-		finalFile := filepath.Join(destDir, prefix)
-
-		if len(filesToMerge) == 1 {
-			if filesToMerge[0] != finalFile {
-				_ = os.Rename(filesToMerge[0], finalFile)
-				if lineMap != nil {
-					lineMap[finalFile] = lineMap[filesToMerge[0]]
-					delete(lineMap, filesToMerge[0])
-				}
-			}
-			continue
-		}
-
-		// 多个文件：读取每个文件第一行解析时间戳并升序排序
-		type itemSort struct {
-			path  string
-			score float64
-		}
-		var sortList []itemSort
-		for _, f := range filesToMerge {
-			score := extractLogStartTime(f)
-			sortList = append(sortList, itemSort{path: f, score: score})
-		}
-		sort.SliceStable(sortList, func(i, j int) bool {
-			return sortList[i].score < sortList[j].score
-		})
-
-		var sortedPaths []string
-		for _, item := range sortList {
-			sortedPaths = append(sortedPaths, item.path)
-		}
-
-		if err := mergeLogFilesIntoOne(finalFile, sortedPaths, lineMap); err != nil {
-			log.Printf("[Extractor] 合并日志文件失败 %s: %v", finalFile, err)
 		}
 	}
-}
-
-// consolidateSingleArchivesAndRotatedLogs 遍历目标目录下所有子目录，对单文件压缩包及同前缀日志执行规整与合并
-func consolidateSingleArchivesAndRotatedLogs(targetDir string, lineMap map[string]int64) {
-	dirsToProcess := make(map[string]bool)
-	_ = filepath.WalkDir(targetDir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return nil
-		}
-		if model.IsInternalIndexFile(d.Name()) {
-			return nil
-		}
-		aType := getArchiveType(path)
-		if aType == archSingleGz || aType == archSingleBz2 {
-			dirsToProcess[filepath.Dir(path)] = true
-		}
-		return nil
-	})
-
-	for dir := range dirsToProcess {
-		processSingleArchivesInDir(dir, lineMap)
-	}
-}
-
-// collectMultiArchivesInDir 收集指定目录下的多文件压缩包 (.tar.gz, .zip, .7z 等，排除单文件 gz/bz2)
-func collectMultiArchivesInDir(dir string, queue *[]string) {
-	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return nil
-		}
-		if model.IsInternalIndexFile(d.Name()) {
-			return nil
-		}
-		aType := getArchiveType(path)
-		if aType != archNone && aType != archSingleGz && aType != archSingleBz2 {
-			*queue = append(*queue, path)
-		}
-		return nil
-	})
-}
-
-// unpackNestedArchives 使用增量式工作队列递归解压目录中所有嵌套的压缩包
-func unpackNestedArchives(targetDir string, lineMap map[string]int64) {
-	var queue []string
-	collectMultiArchivesInDir(targetDir, &queue)
-
-	const maxDepth = 10
-	depth := 0
-
-	for len(queue) > 0 && depth < maxDepth {
-		depth++
-		currentBatch := queue
-		queue = nil
-
-		for _, archPath := range currentBatch {
-			if _, statErr := os.Stat(archPath); statErr != nil {
-				continue
-			}
-			aType := getArchiveType(archPath)
-			if aType == archNone || aType == archSingleGz || aType == archSingleBz2 {
-				continue
-			}
-
-			parentDir := filepath.Dir(archPath)
-			fileName := filepath.Base(archPath)
-			cleanName := getCleanArchiveBase(fileName, aType)
-			tmpDir, err := os.MkdirTemp(parentDir, ".tmp_extract_*")
-			if err != nil {
-				log.Printf("[Extractor] 创建嵌套解压临时目录失败: %v", err)
-				continue
-			}
-
-			err = extractOneArchive(aType, archPath, tmpDir, lineMap)
-			if err != nil {
-				log.Printf("[Extractor] 解压多层嵌套包失败 %s: %v", archPath, err)
-				_ = os.RemoveAll(tmpDir)
-				continue
-			}
-
-			entries, _ := os.ReadDir(tmpDir)
-
-			// 检查子压缩包内部是否本身已经包含了一个与该子包名完全同名的文件夹 (忽略大小写精确比对 cleanName)
-			var sameNameDirEntry os.DirEntry
-			for _, entry := range entries {
-				if entry.IsDir() && (entry.Name() == cleanName || strings.EqualFold(entry.Name(), cleanName)) {
-					sameNameDirEntry = entry
-					break
-				}
-			}
-
-			var finalDest string
-			if sameNameDirEntry != nil {
-				// 内部本身就已经包含了一个同名文件夹：绝不额外嵌套生成同名目录，直接提升该同名文件夹
-				innerDirName := sameNameDirEntry.Name()
-				finalDest = filepath.Join(parentDir, innerDirName)
-				innerSrc := filepath.Join(tmpDir, innerDirName)
-				if _, destErr := os.Stat(finalDest); os.IsNotExist(destErr) {
-					_ = os.Rename(innerSrc, finalDest)
-				} else {
-					_ = moveDirContents(innerSrc, finalDest)
-				}
-				_ = os.RemoveAll(innerSrc)
-				if len(entries) > 1 {
-					_ = moveDirContents(tmpDir, finalDest)
-				}
-			} else {
-				// 否则（内部本身未包含同名文件夹）：必须统一生成同名专属目录，将解出内容收纳于 parentDir/cleanName
-				finalDest = filepath.Join(parentDir, cleanName)
-				if _, destErr := os.Stat(finalDest); os.IsNotExist(destErr) {
-					_ = os.Rename(tmpDir, finalDest)
-				} else {
-					_ = moveDirContents(tmpDir, finalDest)
-				}
-			}
-
-			_ = os.RemoveAll(tmpDir)
-			_ = os.Remove(archPath)
-			delete(lineMap, archPath)
-
-			collectMultiArchivesInDir(finalDest, &queue)
-		}
-	}
-
-	// 多层多文件归档解压完毕后，对全部单文件压缩包及同前缀日志执行规整与按时间流式合并
-	consolidateSingleArchivesAndRotatedLogs(targetDir, lineMap)
 }
 
 // ExtractArchive 根据压缩包后缀自动选择解压格式并解压至 targetDir，同时自动递归解压多层压缩包

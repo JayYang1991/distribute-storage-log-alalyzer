@@ -414,3 +414,143 @@ func TestConsolidateSingleGzAndRotatedLogs(t *testing.T) {
 	t.Logf("单文件 .gz 专属同名目录建立、同前缀文件归拢与按时间合并验证全部通过！总行数: %d", totalLines)
 }
 
+func TestSubArchivesConsolidationRules(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "extractor_subarchives_test_*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	// 1. 构造子压缩包 1: osd.part1.tar.gz (时间较早 2026-09-01)
+	// 内部包含一级同前缀文件 osd.2026-09-01.log，以及嵌套子目录文件 subnode/mon.0.log (08:00:00)
+	var part1Buf bytes.Buffer
+	{
+		gw := gzip.NewWriter(&part1Buf)
+		tw := tar.NewWriter(gw)
+		content1 := "2026-09-01 10:00:00 [INFO] osd line 1 from part1\n"
+		_ = tw.WriteHeader(&tar.Header{Name: "osd.2026-09-01.log", Mode: 0644, Size: int64(len(content1))})
+		_, _ = tw.Write([]byte(content1))
+
+		mon0 := "2026-09-01 08:00:00 [INFO] mon.0 line early\n"
+		_ = tw.WriteHeader(&tar.Header{Name: "subnode/mon.0.log", Mode: 0644, Size: int64(len(mon0))})
+		_, _ = tw.Write([]byte(mon0))
+
+		_ = tw.Close()
+		_ = gw.Close()
+	}
+
+	// 2. 构造子压缩包 2: osd.part2.tar.gz (时间较晚 2026-09-02)
+	// 内部包含一级同前缀文件 osd.2026-09-02.log，以及嵌套子目录文件 subnode/mon.1.log (09:00:00)
+	var part2Buf bytes.Buffer
+	{
+		gw := gzip.NewWriter(&part2Buf)
+		tw := tar.NewWriter(gw)
+		content2 := "2026-09-02 10:00:00 [INFO] osd line 2 from part2\n"
+		_ = tw.WriteHeader(&tar.Header{Name: "osd.2026-09-02.log", Mode: 0644, Size: int64(len(content2))})
+		_, _ = tw.Write([]byte(content2))
+
+		mon1 := "2026-09-01 09:00:00 [INFO] mon.1 line late\n"
+		_ = tw.WriteHeader(&tar.Header{Name: "subnode/mon.1.log", Mode: 0644, Size: int64(len(mon1))})
+		_, _ = tw.Write([]byte(mon1))
+
+		_ = tw.Close()
+		_ = gw.Close()
+	}
+
+	// 3. 构造外层主归档 outer.tar.gz，将上述两个同前缀 (点之前为 osd) 的子包放置在同一个子目录 cluster/ 下
+	outerPath := filepath.Join(tempDir, "outer_subarchives.tar.gz")
+	{
+		f, _ := os.Create(outerPath)
+		gw := gzip.NewWriter(f)
+		tw := tar.NewWriter(gw)
+
+		p1Bytes := part1Buf.Bytes()
+		_ = tw.WriteHeader(&tar.Header{Name: "cluster/osd.part1.tar.gz", Mode: 0644, Size: int64(len(p1Bytes))})
+		_, _ = tw.Write(p1Bytes)
+
+		p2Bytes := part2Buf.Bytes()
+		_ = tw.WriteHeader(&tar.Header{Name: "cluster/osd.part2.tar.gz", Mode: 0644, Size: int64(len(p2Bytes))})
+		_, _ = tw.Write(p2Bytes)
+
+		_ = tw.Close()
+		_ = gw.Close()
+		_ = f.Close()
+	}
+
+	// 4. 执行解压与自动多级合并
+	targetDir := filepath.Join(tempDir, "extracted")
+	fileList, totalLines, err := ExtractArchive(outerPath, targetDir)
+	if err != nil {
+		t.Fatalf("ExtractArchive failed: %v", err)
+	}
+
+	fileMap := make(map[string]*model.LogFileItem)
+	for _, item := range fileList {
+		rel := filepath.ToSlash(item.RelativePath)
+		fileMap[rel] = item
+		t.Logf("解压归拢后文件: %s (isDir=%v, lines=%d)", rel, item.IsDirectory, item.LineCount)
+	}
+
+	// 验证规则 1: 多个同前缀 (osd) 子压缩包必须合并解压到以前缀命名的文件夹 cluster/osd 中，而不是 cluster/osd.part1 与 cluster/osd.part2
+	if _, ok := fileMap["cluster/osd"]; !ok {
+		t.Errorf("期望生成前缀专属目录 cluster/osd，但未找到")
+	}
+	if _, ok := fileMap["cluster/osd.part1"]; ok {
+		t.Errorf("错误：同前缀子压缩包未合并解压到前缀专属目录，仍生成了 cluster/osd.part1 独立文件夹")
+	}
+	if _, ok := fileMap["cluster/osd.part2"]; ok {
+		t.Errorf("错误：同前缀子压缩包未合并解压到前缀专属目录，仍生成了 cluster/osd.part2 独立文件夹")
+	}
+
+	// 验证规则 2: 一级目录下同前缀文件按时间先后顺序合并为单一文件 cluster/osd/osd
+	mergedOsdPath := filepath.Join(targetDir, "cluster", "osd", "osd")
+	osdData, err := os.ReadFile(mergedOsdPath)
+	if err != nil {
+		t.Fatalf("读取合并后的 osd 文件失败: %v", err)
+	}
+	osdLines := strings.Split(strings.TrimSpace(string(osdData)), "\n")
+	if len(osdLines) != 2 {
+		t.Fatalf("预期 osd 合并后 2 行，实际 %d 行: %v", len(osdLines), osdLines)
+	}
+	if !strings.Contains(osdLines[0], "2026-09-01") {
+		t.Errorf("第一行必须是较早的 2026-09-01，实际为: %s", osdLines[0])
+	}
+	if !strings.Contains(osdLines[1], "2026-09-02") {
+		t.Errorf("第二行必须是较晚的 2026-09-02，实际为: %s", osdLines[1])
+	}
+
+	// 验证规则 2: 嵌套子目录下 (cluster/osd/subnode/) 同前缀文件 (mon.0.log 与 mon.1.log) 逐级按时间先后顺序合并为 cluster/osd/subnode/mon
+	mergedMonPath := filepath.Join(targetDir, "cluster", "osd", "subnode", "mon")
+	monData, err := os.ReadFile(mergedMonPath)
+	if err != nil {
+		t.Fatalf("读取嵌套子目录逐级合并后的 mon 文件失败: %v", err)
+	}
+	monLines := strings.Split(strings.TrimSpace(string(monData)), "\n")
+	if len(monLines) != 2 {
+		t.Fatalf("预期 mon 合并后 2 行，实际 %d 行: %v", len(monLines), monLines)
+	}
+	if !strings.Contains(monLines[0], "08:00:00") {
+		t.Errorf("第一行必须是较早的 08:00:00，实际为: %s", monLines[0])
+	}
+	if !strings.Contains(monLines[1], "09:00:00") {
+		t.Errorf("第二行必须是较晚的 09:00:00，实际为: %s", monLines[1])
+	}
+
+	// 验证碎片文件已被完全清理
+	if _, ok := fileMap["cluster/osd/osd.2026-09-01.log"]; ok {
+		t.Errorf("错误：原始碎片文件未被清理")
+	}
+	if _, ok := fileMap["cluster/osd/osd.2026-09-02.log"]; ok {
+		t.Errorf("错误：原始碎片文件未被清理")
+	}
+	if _, ok := fileMap["cluster/osd/subnode/mon.0.log"]; ok {
+		t.Errorf("错误：嵌套原始碎片文件未被清理")
+	}
+	if _, ok := fileMap["cluster/osd/subnode/mon.1.log"]; ok {
+		t.Errorf("错误：嵌套原始碎片文件未被清理")
+	}
+
+	t.Logf("✔ 子压缩包同前缀合并解压到前缀文件夹 (规则1) 及逐级按时间先后顺序合并同前缀文件 (规则2) 全部验证通过！总行数: %d", totalLines)
+}
+
+
