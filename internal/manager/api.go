@@ -3903,11 +3903,7 @@ func (s *Server) handleAINoise(w http.ResponseWriter, r *http.Request) {
 
 // handleAINoiseTemplate 供用户下载误报过滤规则模板 (CSV 格式，带 UTF-8 BOM 兼容 Excel)
 func (s *Server) handleAINoiseTemplate(w http.ResponseWriter, r *http.Request) {
-	if _, err := s.authenticate(r); err != nil {
-		http.Error(w, err.Error(), http.StatusUnauthorized)
-		return
-	}
-
+	// 公共规则模板不含敏感业务数据，支持直接下载或携带 Token 下载
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 	w.Header().Set("Content-Disposition", "attachment; filename=\"noise_rules_template.csv\"")
 

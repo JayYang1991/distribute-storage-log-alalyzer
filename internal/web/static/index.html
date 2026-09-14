@@ -900,6 +900,36 @@
     </div>
   </div>
 
+  <!-- 模态框: 磁盘重新格式化高危确认弹窗 -->
+  <div class="modal-overlay" id="modal-confirm-format" style="z-index: 10005;">
+    <div class="modal-content" style="max-width: 520px; border: 1px solid #ef4444; box-shadow: 0 0 25px rgba(239, 68, 68, 0.25);">
+      <div class="modal-header" style="border-bottom: 1px solid rgba(239, 68, 68, 0.2); background: rgba(239, 68, 68, 0.08);">
+        <h3 class="modal-title" style="color: #f87171; display: flex; align-items: center; gap: 8px;">
+          <span>⚠️</span> 硬盘重新格式化高危操作确认
+        </h3>
+        <button class="modal-close" onclick="app.closeConfirmFormatModal()">&times;</button>
+      </div>
+      <div class="modal-body" style="padding: 16px 20px;">
+        <div style="background: rgba(239, 68, 68, 0.12); border-left: 4px solid #ef4444; padding: 10px 14px; border-radius: 4px; margin-bottom: 14px; font-size: 13px; line-height: 1.5; color: #fca5a5;">
+          <strong>警告：</strong>检测到您选择的以下存储盘上已存在<strong>文件系统或分区数据</strong>。继续执行将彻底清除磁盘上的全部数据并重新建立文件系统，<strong>原有数据将无法恢复</strong>！
+        </div>
+        <div style="font-size: 12px; font-weight: 600; color: var(--text-muted); margin-bottom: 6px;">受影响的目标磁盘详情：</div>
+        <div id="confirm-format-disk-list" style="background: rgba(0,0,0,0.3); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 10px; max-height: 140px; overflow-y: auto; margin-bottom: 14px; font-size: 12px; font-family: monospace;">
+          <!-- JS 动态填充 -->
+        </div>
+        <div style="font-size: 12px; color: var(--text-dim); line-height: 1.4;">
+          请仔细核对以上磁盘设备路径，确认盘上无重要数据或已完成备份后再继续。
+        </div>
+      </div>
+      <div class="modal-footer" style="padding: 12px 20px; display: flex; justify-content: flex-end; gap: 10px; border-top: 1px solid var(--border-color);">
+        <button type="button" class="btn btn-secondary" onclick="app.closeConfirmFormatModal()">取消</button>
+        <button type="button" class="btn btn-danger" id="btn-confirm-format-proceed" onclick="app.proceedDeployWithFormat()" style="background: #dc2626; border-color: #ef4444; color: #fff; font-weight: 600;">
+          ⚠️ 确认清空并重新格式化
+        </button>
+      </div>
+    </div>
+  </div>
+
   <!-- 模态框 2: 离线安装命令展示 -->
   <div class="modal-overlay" id="modal-agent-script">
     <div class="modal-content">

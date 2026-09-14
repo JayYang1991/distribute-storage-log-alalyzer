@@ -751,29 +751,32 @@ const app = {
         disks.forEach((d, idx) => {
           const modelInfo = d.model ? ` [${d.model}]` : '';
           const isSys = d.is_system;
-          const isSafe = d.can_format && !isSys;
+          const isClean = !d.has_fs && !isSys;
+          const hasFS = d.has_fs && !isSys;
           
-          if (isSafe && !isSys) {
+          if (isClean) {
             checkedDisks.push(d.path);
           }
 
           listHtml += `
-            <label style="display: flex; align-items: center; justify-content: space-between; padding: 6px 8px; margin-bottom: 4px; border-radius: 4px; background: ${isSys ? 'rgba(239, 68, 68, 0.1)' : 'rgba(255, 255, 255, 0.04)'}; cursor: ${isSys ? 'not-allowed' : 'pointer'};">
+            <label style="display: flex; align-items: center; justify-content: space-between; padding: 6px 8px; margin-bottom: 4px; border-radius: 4px; background: ${isSys ? 'rgba(239, 68, 68, 0.1)' : (hasFS ? 'rgba(245, 158, 11, 0.08)' : 'rgba(255, 255, 255, 0.04)')}; cursor: ${isSys ? 'not-allowed' : 'pointer'};">
               <span style="display: flex; align-items: center; gap: 8px;">
-                <input type="checkbox" name="deploy_disk_cb" value="${d.path}" ${isSys ? 'disabled' : (isSafe ? 'checked' : '')} onchange="app.onDiskCheckboxChange()">
-                <strong style="color: ${isSys ? '#f87171' : (isSafe ? '#34d399' : '#e2e8f0')}">${d.path}</strong>
+                <input type="checkbox" name="deploy_disk_cb" value="${d.path}" ${isSys ? 'disabled' : (isClean ? 'checked' : '')} onchange="app.onDiskCheckboxChange()">
+                <strong style="color: ${isSys ? '#f87171' : (isClean ? '#34d399' : '#fbbf24')}">${d.path}</strong>
                 <span style="font-size: 11px; color: var(--text-muted);">(${d.size})${modelInfo}</span>
               </span>
-              <span style="font-size: 11px; color: ${isSys ? '#f87171' : (isSafe ? '#34d399' : '#fbbf24')};">
-                ${isSys ? '🚫 严禁使用 (系统盘)' : (isSafe ? '✅ 安全裸盘 (推荐)' : '⚠️ 已有分区/FS')}
+              <span style="font-size: 11px; color: ${isSys ? '#f87171' : (isClean ? '#34d399' : '#fbbf24')};">
+                ${isSys ? '🚫 严禁使用 (系统盘)' : (isClean ? '✅ 安全裸盘 (推荐)' : '⚠️ 已有文件系统 (需确认格式化)')}
               </span>
             </label>
           `;
 
-          if (isSafe && !isSys) {
+          if (isClean) {
             select.innerHTML += `<option value="${d.path}">✅ [安全裸盘 (推荐)] ${d.path} (${d.size})${modelInfo}</option>`;
+          } else if (hasFS) {
+            select.innerHTML += `<option value="${d.path}">⚠️ [已有文件系统 (需确认格式化)] ${d.path} (${d.size})${modelInfo} - ${d.status_text || ''}</option>`;
           } else {
-            select.innerHTML += `<option value="${d.path}" ${isSys ? 'disabled' : ''} style="color: #94a3b8;">${isSys ? '🚫 [系统关键盘]' : '⚠️ [已有数据/分区]'} ${d.path} (${d.size})${modelInfo} - ${d.status_text || ''}</option>`;
+            select.innerHTML += `<option value="${d.path}" disabled style="color: #94a3b8;">🚫 [系统关键盘] ${d.path} (${d.size})${modelInfo} - ${d.status_text || ''}</option>`;
           }
         });
 
@@ -877,33 +880,80 @@ const app = {
       }
     }
 
+    const deployPayload = {
+      host,
+      port,
+      worker_port: workerPort,
+      username,
+      password,
+      node_name: nodeName,
+      disk_device: selectedDisks.join(","),
+      disk_devices: selectedDisks,
+      fs_type: fsType,
+      mount_point: mountPoint,
+      format_disk: formatDisk,
+    };
+
+    // 格式化高危二次确认：如果勾选了格式化，且探测到所选盘上有已有文件系统/分区，弹出提示框让用户确认
+    if (formatDisk) {
+      const disksWithFS = [];
+      if (this._lastDetectedDisks && this._lastDetectedDisks.length > 0) {
+        for (const dPath of selectedDisks) {
+          const matchDisk = this._lastDetectedDisks.find(d => d.path === dPath || d.name === dPath);
+          if (matchDisk && matchDisk.has_fs && !matchDisk.is_system) {
+            disksWithFS.push(matchDisk);
+          }
+        }
+      }
+
+      if (disksWithFS.length > 0) {
+        this._pendingDeployPayload = deployPayload;
+        const listEl = document.getElementById("confirm-format-disk-list");
+        if (listEl) {
+          listEl.innerHTML = disksWithFS.map(d => {
+            const parts = d.partitions && d.partitions.length > 0 ? ` (分区: ${d.partitions.join(", ")})` : '';
+            const fs = d.fs_type ? ` [文件系统: ${d.fs_type}]` : '';
+            return `<div style="padding: 4px 0; color: #fca5a5;">• <strong>${d.path}</strong> 容量: ${d.size || '未知'}${fs}${parts}</div>`;
+          }).join("");
+        }
+        this.openModal("modal-confirm-format");
+        return;
+      }
+    }
+
+    await this.executeDeployRequest(deployPayload);
+  },
+
+  closeConfirmFormatModal() {
+    this.closeModal("modal-confirm-format");
+    this._pendingDeployPayload = null;
+  },
+
+  async proceedDeployWithFormat() {
+    const payload = this._pendingDeployPayload;
+    this.closeConfirmFormatModal();
+    if (payload) {
+      await this.executeDeployRequest(payload);
+    }
+  },
+
+  async executeDeployRequest(payload) {
     const termBox = document.getElementById("deploy-terminal-box");
     const term = document.getElementById("deploy-terminal");
     const btn = document.getElementById("btn-deploy-submit");
 
     termBox.style.display = "block";
-    const endPort = workerPort + selectedDisks.length - 1;
-    const portRangeStr = selectedDisks.length > 1 ? `${workerPort}~${endPort}` : `${workerPort}`;
-    term.innerText = `[1/4] 准备向目标 ${host}:${port} 发起 SSH 远程一键部署 (业务服务端口: ${portRangeStr})...\n` +
+    const selectedDisks = payload.disk_devices || [];
+    const endPort = payload.worker_port + selectedDisks.length - 1;
+    const portRangeStr = selectedDisks.length > 1 ? `${payload.worker_port}~${endPort}` : `${payload.worker_port}`;
+    term.innerText = `[1/4] 准备向目标 ${payload.host}:${payload.port} 发起 SSH 远程一键部署 (业务服务端口: ${portRangeStr})...\n` +
       `[多盘配置] 共选定 ${selectedDisks.length} 块物理硬盘: ${selectedDisks.join(', ')}\n` +
       `[架构机制] 将为各盘分别拉起独立 Worker 进程实例 (服务端口: ${portRangeStr}) 实现 I/O 隔离\n` +
       `[2/4] 正在传输安装包并执行磁盘格式化与挂载，请稍候...\n`;
     btn.disabled = true;
 
     try {
-      const res = await this.api("/api/nodes/deploy", "POST", {
-        host,
-        port,
-        worker_port: workerPort,
-        username,
-        password,
-        node_name: nodeName,
-        disk_device: selectedDisks.join(","),
-        disk_devices: selectedDisks,
-        fs_type: fsType,
-        mount_point: mountPoint,
-        format_disk: formatDisk,
-      });
+      const res = await this.api("/api/nodes/deploy", "POST", payload);
       if (!res.ok) {
         const err = await res.text();
         throw new Error(err);
@@ -6917,8 +6967,40 @@ print(json.dumps(result))
     }
   },
 
-  downloadNoiseTemplate() {
-    window.open("/api/ai/noise/template", "_blank");
+  async downloadNoiseTemplate() {
+    try {
+      const res = await this.api("/api/ai/noise/template");
+      if (!res.ok) {
+        const text = await res.text();
+        alert("下载模板失败: " + (text || res.statusText));
+        return;
+      }
+      const blob = await res.blob();
+      const disposition = res.headers.get("Content-Disposition") || "";
+      let filename = "noise_rules_template.csv";
+      const match = disposition.match(/filename="?([^";]+)"?/);
+      if (match && match[1]) {
+        filename = match[1];
+      }
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.style.display = "none";
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      window.URL.revokeObjectURL(url);
+      document.body.removeChild(a);
+    } catch (e) {
+      // 兜底方案：尝试通过携带 token 参数的链接直接触发下载
+      const tokenParam = this.token ? `?token=${encodeURIComponent(this.token)}` : "";
+      const a = document.createElement("a");
+      a.href = `/api/ai/noise/template${tokenParam}`;
+      a.download = "noise_rules_template.csv";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    }
   },
 
   triggerNoiseFileImport() {

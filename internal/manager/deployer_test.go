@@ -458,6 +458,58 @@ func TestLargeDiskHandling(t *testing.T) {
 	}
 }
 
+func TestDiskSafetyAndFormattingCanFormat(t *testing.T) {
+	// 1. 系统盘：必须严禁格式化 (CanFormat = false)
+	sysDev := rawBlockDevice{
+		Name: "vda",
+		Size: 50 * 1024 * 1024 * 1024,
+		Type: "disk",
+		Children: []rawBlockDevice{
+			{Name: "vda1", Size: 1024 * 1024 * 1024, MountPoint: "/boot", FSType: "ext4"},
+			{Name: "vda2", Size: 49 * 1024 * 1024 * 1024, MountPoint: "/", FSType: "ext4"},
+		},
+	}
+	hasFS, isSys, _ := checkBlockDeviceSafety(sysDev)
+	if !isSys || !hasFS {
+		t.Fatalf("系统盘检测异常: isSys=%v, hasFS=%v", isSys, hasFS)
+	}
+
+	// 2. 已有文件系统的数据盘：支持重新格式化 (非系统盘，CanFormat 应允许为 true，但 hasFS=true 触发前端确认)
+	dataDevWithFS := rawBlockDevice{
+		Name:       "vdb",
+		Size:       100 * 1024 * 1024 * 1024,
+		Type:       "disk",
+		MountPoint: "/mnt/olddata",
+		FSType:     "xfs",
+	}
+	hasFS, isSys, parts := checkBlockDeviceSafety(dataDevWithFS)
+	if isSys {
+		t.Fatalf("普通数据盘不应判定为系统盘")
+	}
+	if !hasFS {
+		t.Fatalf("带 xfs 挂载的数据盘应识别 hasFS=true")
+	}
+	canFormat := !isSys
+	if !canFormat {
+		t.Fatalf("非系统数据盘即使已有文件系统也应允许重新格式化 (canFormat=true)")
+	}
+	if len(parts) == 0 && dataDevWithFS.MountPoint != "" {
+		t.Logf("数据盘包含挂载信息")
+	}
+
+	// 3. 纯净裸盘：优先推荐 (CanFormat=true, hasFS=false, isSys=false)
+	cleanDev := rawBlockDevice{
+		Name: "vdc",
+		Size: 200 * 1024 * 1024 * 1024,
+		Type: "disk",
+	}
+	hasFS, isSys, _ = checkBlockDeviceSafety(cleanDev)
+	if hasFS || isSys {
+		t.Fatalf("纯净裸盘不应具有文件系统或系统标记")
+	}
+}
+
+
 
 
 

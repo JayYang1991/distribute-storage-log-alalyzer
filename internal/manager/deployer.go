@@ -294,7 +294,8 @@ func DetectRemoteDisks(opts SSHDeployOptions) ([]model.DiskInfo, error) {
 					isSystem = true
 					hasFS = true
 				}
-				canFormat := !hasFS && !isSystem
+				// 架构安全底线：系统关键盘严禁格式化；非系统数据盘即使已有文件系统也支持在用户确认后重新格式化
+				canFormat := !isSystem
 
 				var statusText string
 				if isSystem {
@@ -305,7 +306,7 @@ func DetectRemoteDisks(opts SSHDeployOptions) ([]model.DiskInfo, error) {
 					if summary == "" {
 						summary = "含已分配分区"
 					}
-					statusText = fmt.Sprintf("🚫 已有文件系统/分区 [%s]，防呆锁定", summary)
+					statusText = fmt.Sprintf("⚠️ 已有文件系统/分区 [%s] (重新格式化需确认)", summary)
 				} else {
 					statusText = "✅ 纯净物理裸盘 (无文件系统/无分区，安全推荐)"
 				}
@@ -329,13 +330,24 @@ func DetectRemoteDisks(opts SSHDeployOptions) ([]model.DiskInfo, error) {
 				})
 			}
 
-			// 排序：安全可用的裸盘优先排在前面，已占用的盘排在后面
+			// 排序：纯净物理裸盘排最前，已有文件系统的可用数据盘居中，严禁格式化的系统盘排在最后
 			sort.SliceStable(disks, func(i, j int) bool {
-				if disks[i].CanFormat && !disks[j].CanFormat {
-					return true
+				rankI := 1 // 纯净裸盘
+				if disks[i].IsSystem {
+					rankI = 3 // 系统盘
+				} else if disks[i].HasFS {
+					rankI = 2 // 已有文件系统数据盘
 				}
-				if !disks[i].CanFormat && disks[j].CanFormat {
-					return false
+
+				rankJ := 1
+				if disks[j].IsSystem {
+					rankJ = 3
+				} else if disks[j].HasFS {
+					rankJ = 2
+				}
+
+				if rankI != rankJ {
+					return rankI < rankJ
 				}
 				return disks[i].Name < disks[j].Name
 			})
@@ -398,12 +410,12 @@ func DetectRemoteDisks(opts SSHDeployOptions) ([]model.DiskInfo, error) {
 			if d.FSType != "" || d.MountPoint != "" {
 				d.HasFS = true
 			}
-			d.CanFormat = !d.HasFS && !d.IsSystem
+			d.CanFormat = !d.IsSystem
 			if d.IsSystem {
 				d.CanFormat = false
 				d.StatusText = "🚫 系统关键盘 (含系统启动/根分区，严禁格式化)"
 			} else if d.HasFS {
-				d.StatusText = "🚫 已有文件系统/分区，防呆锁定"
+				d.StatusText = "⚠️ 已有文件系统/分区 (重新格式化需确认)"
 			} else {
 				d.StatusText = "✅ 纯净物理裸盘，安全推荐"
 			}
@@ -411,12 +423,24 @@ func DetectRemoteDisks(opts SSHDeployOptions) ([]model.DiskInfo, error) {
 		}
 	}
 
+	// 排序：纯净物理裸盘排最前，已有文件系统的可用数据盘居中，严禁格式化的系统盘排在最后
 	sort.SliceStable(disks, func(i, j int) bool {
-		if disks[i].CanFormat && !disks[j].CanFormat {
-			return true
+		rankI := 1
+		if disks[i].IsSystem {
+			rankI = 3
+		} else if disks[i].HasFS {
+			rankI = 2
 		}
-		if !disks[i].CanFormat && disks[j].CanFormat {
-			return false
+
+		rankJ := 1
+		if disks[j].IsSystem {
+			rankJ = 3
+		} else if disks[j].HasFS {
+			rankJ = 2
+		}
+
+		if rankI != rankJ {
+			return rankI < rankJ
 		}
 		return disks[i].Name < disks[j].Name
 	})
@@ -501,15 +525,13 @@ func DeployWorkerViaSSH(opts SSHDeployOptions, logWriter io.Writer) error {
 			}
 		}
 
-		// 1.2 防呆校验 2：如果勾选格式化，检查是否包含未明确清空的文件系统签名
+		// 1.2 磁盘状态检测：若勾选格式化且检测到已有文件系统签名，记录提示并执行重新格式化
 		if opts.FormatDisk {
 			var wipefsBuf bytes.Buffer
 			_ = runRemoteCmd(client, fmt.Sprintf("wipefs -n %s 2>/dev/null", diskDev), &wipefsBuf)
 			wipefsOutput := strings.TrimSpace(wipefsBuf.String())
 			if len(wipefsOutput) > 0 {
-				errMsg := fmt.Sprintf("【安全防呆拦截】目标磁盘 %s 上检测到已有文件系统签名:\n%s\n系统防呆机制已阻止格式化以防误删重要数据！请选择未格式化的纯净裸盘", diskDev, wipefsOutput)
-				fmt.Fprintln(logWriter, errMsg)
-				return fmt.Errorf("%s", errMsg)
+				fmt.Fprintf(logWriter, "[SSH Deploy] 提示: 目标磁盘 %s 检测到已有文件系统/签名:\n%s\n[SSH Deploy] 正在执行深度清理并重新格式化为 %s...\n", diskDev, wipefsOutput, opts.FSType)
 			}
 		}
 	}
