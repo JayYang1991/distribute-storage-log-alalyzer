@@ -3924,13 +3924,63 @@ const app = {
 
   // ================= CSV 结构化数据表格浏览、筛选与排序 =================
 
-  // 原生 RFC 4180 高精度 CSV 状态机解析器
-  parseCSV(text) {
-    if (!text || !text.trim()) return { headers: [], rows: [] };
+  // 工业级高容错 CSV / TSV 状态机解析器
+  // 特性支持：
+  // 1. 自动智能嗅探识别字段分隔符 (逗号, 分号, 制表符, 竖线)
+  // 2. 移除 UTF-8 BOM (\uFEFF)
+  // 3. RFC 4180 标准转义 ("") 与常见反斜杠转义 (\", \\)
+  // 4. 字段内包含孤立/非首字符引号时（如 24" 屏幕、未加引的文字引号）作为字面文本处理，坚决不误入引用模式
+  // 5. 跨行引号失控保护 (Runaway Quote Guard)，防止单行未闭合引号串联破坏后续上千行数据
+  // 6. 表头自适应检测与所有数据行列数自动对齐补齐
+  // 7. 支持增量追加模式 (isAppend: true)，联动大文件流式翻页不丢失首行数据
+  parseCSV(text, options = {}) {
+    if (!text || !text.trim()) return { headers: [], rows: [], delimiter: options.delimiter || "," };
+
+    // 移除 UTF-8 BOM (\uFEFF)
+    if (text.charCodeAt(0) === 0xFEFF) {
+      text = text.slice(1);
+    }
+
+    // 1. 智能嗅探字段分隔符
+    let delimiter = options.delimiter;
+    if (!delimiter) {
+      const sampleLines = text.split(/\r?\n/).slice(0, 10).filter(l => l.trim().length > 0);
+      const candidates = [",", "\t", ";", "|"];
+      let bestDelim = ",";
+      let maxConsistency = -1;
+
+      for (const d of candidates) {
+        const counts = sampleLines.map(line => {
+          let count = 0;
+          let inQ = false;
+          for (let j = 0; j < line.length; j++) {
+            if (line[j] === '"') inQ = !inQ;
+            else if (!inQ && line[j] === d) count++;
+          }
+          return count;
+        });
+        if (counts.length > 0 && counts[0] > 0) {
+          const allSame = counts.every(c => c === counts[0]);
+          if (allSame && counts[0] > maxConsistency) {
+            maxConsistency = counts[0];
+            bestDelim = d;
+          } else if (!allSame && counts.filter(c => c === counts[0]).length >= counts.length * 0.7 && counts[0] > maxConsistency) {
+            maxConsistency = counts[0];
+            bestDelim = d;
+          }
+        }
+      }
+      delimiter = bestDelim;
+    }
+
     const rows = [];
     let currentRow = [];
     let currentField = "";
     let insideQuotes = false;
+    let fieldCharCount = 0;
+    let quoteLineCount = 0;
+    const maxQuoteSpanLines = 15; // 允许跨行最多 15 行，超出判定为失控未闭合引号并强制恢复
+
     let i = 0;
     const len = text.length;
 
@@ -3939,49 +3989,104 @@ const app = {
       const nextChar = i + 1 < len ? text[i + 1] : "";
 
       if (insideQuotes) {
-        if (char === '"') {
-          if (nextChar === '"') {
-            currentField += '"';
+        // 在引号包裹内部
+        if (char === "\\") {
+          // 反斜杠转义支持 \" 和 \\
+          if (nextChar === '"' || nextChar === '\\') {
+            currentField += nextChar;
             i += 2;
-            continue;
-          } else {
-            insideQuotes = false;
-            i++;
+            fieldCharCount += 2;
             continue;
           }
+        }
+
+        if (char === '"') {
+          if (nextChar === '"') {
+            // RFC 4180 标准转义: "" -> "
+            currentField += '"';
+            i += 2;
+            fieldCharCount += 2;
+            continue;
+          } else {
+            // 判定是否真正闭合引号：后面跟空白、分隔符、换行或到达文件末尾
+            let peekIdx = i + 1;
+            while (peekIdx < len && (text[peekIdx] === " " || text[peekIdx] === "\t")) {
+              peekIdx++;
+            }
+            const peekChar = peekIdx < len ? text[peekIdx] : "";
+            if (peekChar === "" || peekChar === delimiter || peekChar === "\r" || peekChar === "\n") {
+              // 正常闭合
+              insideQuotes = false;
+              i++;
+              fieldCharCount++;
+              continue;
+            } else {
+              // 引号后不是分隔符，视为字段内的字面引号
+              currentField += '"';
+              i++;
+              fieldCharCount++;
+              continue;
+            }
+          }
         } else {
+          if (char === "\n") {
+            quoteLineCount++;
+            if (quoteLineCount > maxQuoteSpanLines) {
+              // 触发失控未闭合引号防崩保护
+              insideQuotes = false;
+              quoteLineCount = 0;
+              currentRow.push(currentField);
+              currentField = "";
+              rows.push(currentRow);
+              currentRow = [];
+              fieldCharCount = 0;
+              i++;
+              continue;
+            }
+          }
           currentField += char;
+          fieldCharCount++;
           i++;
         }
       } else {
-        if (char === '"') {
+        // 在普通字段外部
+        if (char === '"' && (fieldCharCount === 0 || currentField.trim() === "")) {
+          // 仅在字段开头（或只有前置空白时）出现的引号才开启引用模式
           insideQuotes = true;
+          currentField = ""; // 清理可能的前导空白
+          quoteLineCount = 0;
+          fieldCharCount = 0;
           i++;
-        } else if (char === ',') {
+        } else if (char === delimiter) {
           currentRow.push(currentField);
           currentField = "";
+          fieldCharCount = 0;
           i++;
-        } else if (char === '\r') {
-          if (nextChar === '\n') {
+        } else if (char === "\r") {
+          if (nextChar === "\n") {
             i++;
           }
           currentRow.push(currentField);
           currentField = "";
           rows.push(currentRow);
           currentRow = [];
+          fieldCharCount = 0;
           i++;
-        } else if (char === '\n') {
+        } else if (char === "\n") {
           currentRow.push(currentField);
           currentField = "";
           rows.push(currentRow);
           currentRow = [];
+          fieldCharCount = 0;
           i++;
         } else {
           currentField += char;
+          fieldCharCount++;
           i++;
         }
       }
     }
+
     if (currentField !== "" || currentRow.length > 0) {
       currentRow.push(currentField);
       rows.push(currentRow);
@@ -3997,36 +4102,57 @@ const app = {
       }
     }
 
-    if (rows.length === 0) return { headers: [], rows: [] };
+    if (rows.length === 0) return { headers: [], rows: [], delimiter };
 
-    // 首行作为表头
-    let headers = rows[0].map((h, idx) => h.trim() || `列 ${idx + 1}`);
-    const dataRows = rows.slice(1);
+    // 增量追加模式 (用于大文件从后端自动分页加载更多数据行)
+    if (options.isAppend) {
+      const targetCols = options.targetCols || (rows[0] ? rows[0].length : 0);
+      for (let r = 0; r < rows.length; r++) {
+        while (rows[r].length < targetCols) {
+          rows[r].push("");
+        }
+      }
+      return { rows, delimiter };
+    }
 
-    // 列宽度/列数补齐对齐
-    let maxCols = headers.length;
-    for (const r of dataRows) {
-      if (r.length > maxCols) maxCols = r.length;
-    }
-    while (headers.length < maxCols) {
-      headers.push(`列 ${headers.length + 1}`);
-    }
-    for (const r of dataRows) {
-      while (r.length < maxCols) {
-        r.push("");
+    // 初始载入：智能表头行识别 (避免标题或说明行误作表头)
+    let headerRowIdx = 0;
+    let maxCols = 0;
+    for (let r = 0; r < Math.min(rows.length, 5); r++) {
+      if (rows[r].length > maxCols) {
+        maxCols = rows[r].length;
+        headerRowIdx = r;
       }
     }
 
-    return { headers, rows: dataRows };
+    let headers = rows[headerRowIdx].map((h, idx) => h.trim() || `列 ${idx + 1}`);
+    let dataRows = rows.slice(headerRowIdx + 1);
+
+    // 列数补齐与对齐，保证所有数据行与表头一一对齐
+    for (let r = 0; r < dataRows.length; r++) {
+      const row = dataRows[r];
+      if (row.length < headers.length) {
+        while (row.length < headers.length) {
+          row.push("");
+        }
+      } else if (row.length > headers.length) {
+        while (headers.length < row.length) {
+          headers.push(`列 ${headers.length + 1}`);
+        }
+      }
+    }
+
+    return { headers, rows: dataRows, delimiter };
   },
 
   // 初始化并装载 CSV 数据至表格视图
   initCsvView(text) {
-    const { headers, rows } = this.parseCSV(text);
+    const { headers, rows, delimiter } = this.parseCSV(text);
     const pageSizeVal = parseInt(document.getElementById("csv-page-size")?.value || "50", 10);
     this.csvState = {
       active: true,
       rawText: text,
+      delimiter: delimiter || ",",
       headers,
       rows,
       filteredRows: [...rows],
@@ -4366,8 +4492,12 @@ const app = {
         this.viewerStream.hasMore = !!data.has_more;
 
         if (newLines.length > 0) {
-          const parsed = this.parseCSV(newLines.join("\n"));
-          if (parsed.rows.length > 0) {
+          const parsed = this.parseCSV(newLines.join("\n"), {
+            isAppend: true,
+            delimiter: this.csvState.delimiter || ",",
+            targetCols: this.csvState.headers ? this.csvState.headers.length : 0
+          });
+          if (parsed.rows && parsed.rows.length > 0) {
             this.csvState.rows.push(...parsed.rows);
             this.applyCsvFilterAndSort();
             this.csvState.isLoadingNextPage = false;
