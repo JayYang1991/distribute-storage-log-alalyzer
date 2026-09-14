@@ -785,6 +785,108 @@ func TestConsolidateRotatedLogs_BracketTimeOrder(t *testing.T) {
 	t.Logf("✔ [06-04 10:18] 格式按时间先后顺序逐级合并验证全部通过！")
 }
 
+func TestExtractArchiveCustomPrefixes(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "custom_prefix_test_*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	archivePath := filepath.Join(tempDir, "test_custom.tar.gz")
+	targetDir := filepath.Join(tempDir, "extracted")
+
+	// 创建包含多个自定义前缀文件及无关文件、IP格式文件的 tar.gz
+	outFile, err := os.Create(archivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw := gzip.NewWriter(outFile)
+	tw := tar.NewWriter(gw)
+
+	filesData := map[string]string{
+		"cluster/my_app_2026-06-01_10-00.log": "[2026-06-01 10:00:00] task A started\n[2026-06-01 10:00:05] task A finished\n",
+		"cluster/my_app_2026-06-01_12-00.log": "[2026-06-01 12:00:00] task C started\n",
+		"cluster/my_app_2026-06-01_11-00.log": "[2026-06-01 11:00:00] task B started\n",
+		"cluster/other_service.log":            "[2026-06-01 09:00:00] other log\n",
+		"cluster/10.191.2.1.log":              "[2026-06-01 08:00:00] ip node log\n",
+	}
+
+	for name, content := range filesData {
+		hdr := &tar.Header{
+			Name: name,
+			Mode: 0644,
+			Size: int64(len(content)),
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = tw.Close()
+	_ = gw.Close()
+	_ = outFile.Close()
+
+	// 传入用户自定义前缀 "my_app_"
+	fileList, totalLines, err := ExtractArchive(archivePath, targetDir, "my_app_")
+	if err != nil {
+		t.Fatalf("ExtractArchive 失败: %v", err)
+	}
+
+	if totalLines != 6 {
+		t.Fatalf("期望总行数为 6, 实际为 %d", totalLines)
+	}
+
+	// 验证合并后的单一文件 cluster/my_app_
+	mergedFile := filepath.Join(targetDir, "cluster", "my_app_")
+	content, err := os.ReadFile(mergedFile)
+	if err != nil {
+		t.Fatalf("读取合并后的 my_app_ 失败: %v", err)
+	}
+
+	lines := strings.Split(strings.TrimSpace(string(content)), "\n")
+	if len(lines) != 4 {
+		t.Fatalf("期望 my_app_ 合并后包含 4 行日志，实际: %d 行\n%s", len(lines), string(content))
+	}
+
+	// 验证时间升序: 10:00 -> 11:00 -> 12:00
+	if !strings.Contains(lines[0], "10:00:00") || !strings.Contains(lines[1], "10:00:05") {
+		t.Errorf("第 1-2 行应为 10:00 的任务 A，实际: %s, %s", lines[0], lines[1])
+	}
+	if !strings.Contains(lines[2], "11:00:00") {
+		t.Errorf("第 3 行应为 11:00 的任务 B，实际: %s", lines[2])
+	}
+	if !strings.Contains(lines[3], "12:00:00") {
+		t.Errorf("第 4 行应为 12:00 的任务 C，实际: %s", lines[3])
+	}
+
+	// 原始碎片文件必须已被清理
+	for _, origName := range []string{
+		"cluster/my_app_2026-06-01_10-00.log",
+		"cluster/my_app_2026-06-01_11-00.log",
+		"cluster/my_app_2026-06-01_12-00.log",
+	} {
+		p := filepath.Join(targetDir, origName)
+		if _, err := os.Stat(p); err == nil {
+			t.Errorf("原始分散文件 %s 期望被删除，但仍然存在", origName)
+		}
+	}
+
+	// 验证 unrelated 文件和 10.191.2.1.log 未被错误合并
+	otherFile := filepath.Join(targetDir, "cluster", "other_service.log")
+	if _, err := os.Stat(otherFile); err != nil {
+		t.Errorf("other_service.log 期望保留，但无法访问: %v", err)
+	}
+
+	ipFile := filepath.Join(targetDir, "cluster", "10.191.2.1.log")
+	if _, err := os.Stat(ipFile); err != nil {
+		t.Errorf("10.191.2.1.log 期望保留，但无法访问: %v", err)
+	}
+
+	t.Logf("✔ 自定义前缀按时间升序合并为1个文件测试通过！共找到 %d 个文件项", len(fileList))
+}
+
 
 
 

@@ -63,7 +63,7 @@ func (sc *Scheduler) DispatchAnalyzeTask(archive *model.LogArchive) {
 func (sc *Scheduler) runLocalAnalyze(archive *model.LogArchive, archivePath, extractDir string, ruleList []*model.Rule) {
 	log.Printf("[Scheduler] 本地引擎开始解压分析: %s", archive.Filename)
 
-	files, totalLines, err := worker.ExtractArchive(archivePath, extractDir)
+	files, totalLines, err := worker.ExtractArchive(archivePath, extractDir, archive.CustomMergePrefixes...)
 	if err != nil {
 		archive.Status = "failed"
 		errMsg := err.Error()
@@ -114,11 +114,12 @@ func (sc *Scheduler) runLocalAnalyze(archive *model.LogArchive, archivePath, ext
 
 func (sc *Scheduler) callRemoteWorkerAnalyze(node *model.Node, archive *model.LogArchive, archivePath, extractDir string, ruleList []*model.Rule) error {
 	reqBody := worker.AnalyzeTaskRequest{
-		ArchiveID:   archive.ID,
-		UserID:      archive.UserID,
-		ArchivePath: archivePath,
-		ExtractDir:  extractDir,
-		Rules:       ruleList,
+		ArchiveID:           archive.ID,
+		UserID:              archive.UserID,
+		ArchivePath:         archivePath,
+		ExtractDir:          extractDir,
+		Rules:               ruleList,
+		CustomMergePrefixes: archive.CustomMergePrefixes,
 	}
 	data, _ := json.Marshal(reqBody)
 	url := fmt.Sprintf("http://%s:%d/api/worker/tasks/analyze", node.IP, node.Port)

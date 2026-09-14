@@ -810,7 +810,7 @@ func (s *Server) handleRemoveNode(w http.ResponseWriter, r *http.Request, nodeID
 				reader = resp.Body
 			}
 
-			upRes, err := s.forwardUploadToWorker(targetWorker, reader, arc.Filename, arc.ID, arc.Username, arc.UserID, rulesList)
+			upRes, err := s.forwardUploadToWorker(targetWorker, reader, arc.Filename, arc.ID, arc.Username, arc.UserID, rulesList, arc.CustomMergePrefixes)
 			reader.Close()
 			if err == nil && upRes != nil {
 				arc.StorageNodeID = targetWorker.ID
@@ -1424,7 +1424,7 @@ type workerUploadResult struct {
 	Report      *model.DiagnosisReport `json:"report,omitempty"`
 }
 
-func (s *Server) forwardUploadToWorker(node *model.Node, file io.Reader, filename string, archiveID, username, userID string, rulesList []*model.Rule) (*workerUploadResult, error) {
+func (s *Server) forwardUploadToWorker(node *model.Node, file io.Reader, filename string, archiveID, username, userID string, rulesList []*model.Rule, customPrefixes []string) (*workerUploadResult, error) {
 	pr, pw := io.Pipe()
 	mw := multipart.NewWriter(pw)
 
@@ -1455,6 +1455,12 @@ func (s *Server) forwardUploadToWorker(node *model.Node, file io.Reader, filenam
 		if err := mw.WriteField("rules", string(rulesData)); err != nil {
 			copyErr = err
 			return
+		}
+		if len(customPrefixes) > 0 {
+			if err := mw.WriteField("custom_prefixes", strings.Join(customPrefixes, ",")); err != nil {
+				copyErr = err
+				return
+			}
 		}
 
 		part, err := mw.CreateFormFile("file", filename)
@@ -1590,6 +1596,11 @@ func (s *Server) handleUploadArchive(w http.ResponseWriter, r *http.Request) {
 	tagsStr := r.FormValue("tags")
 	remark := r.FormValue("remark")
 	tags := parseTags(tagsStr)
+	// 仅由管理员在系统全局设置中统一配置，上传日志压缩包页面不提供配置，自动应用管理员全局配置
+	var customPrefixes []string
+	if retCfg, _ := s.store.GetRetentionConfig(); retCfg != nil && len(retCfg.DefaultMergePrefixes) > 0 {
+		customPrefixes = retCfg.DefaultMergePrefixes
+	}
 
 	// 1. 标签必填且不可为空 (标签为唯一标识)
 	if len(tags) == 0 {
@@ -1639,7 +1650,7 @@ func (s *Server) handleUploadArchive(w http.ResponseWriter, r *http.Request) {
 	log.Printf("[Manager] 用户 %s 选定将日志包 %s 存放在业务节点 %s (%s:%d)",
 		currentUser.Username, header.Filename, targetWorker.Name, targetWorker.IP, targetWorker.Port)
 
-	wRes, err := s.forwardUploadToWorker(targetWorker, file, header.Filename, archiveID, currentUser.Username, currentUser.ID, ruleList)
+	wRes, err := s.forwardUploadToWorker(targetWorker, file, header.Filename, archiveID, currentUser.Username, currentUser.ID, ruleList, customPrefixes)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("上传至目标业务节点存储失败: %v", err), http.StatusInternalServerError)
 		return
@@ -1651,25 +1662,26 @@ func (s *Server) handleUploadArchive(w http.ResponseWriter, r *http.Request) {
 	}
 
 	archive := &model.LogArchive{
-		ID:              archiveID,
-		UserID:          currentUser.ID,
-		Username:        currentUser.Username,
-		Filename:        header.Filename,
-		Size:            header.Size,
-		Format:          detectArchiveFormat(header.Filename),
-		Status:          status,
-		FileCount:       len(wRes.Files),
-		TotalLines:      wRes.TotalLines,
-		ExtractPath:     wRes.ExtractPath,
-		StorageNodeID:   targetWorker.ID,
-		StorageNodeName: targetWorker.Name,
-		StorageNodeIP:   targetWorker.IP,
-		StorageNodePort: targetWorker.Port,
-		AssignedWorker:  targetWorker.Name,
-		Tags:            tags,
-		Remark:          strings.TrimSpace(remark),
-		UploadTime:      time.Now(),
-		FinishTime:      time.Now(),
+		ID:                  archiveID,
+		UserID:              currentUser.ID,
+		Username:            currentUser.Username,
+		Filename:            header.Filename,
+		Size:                header.Size,
+		Format:              detectArchiveFormat(header.Filename),
+		Status:              status,
+		FileCount:           len(wRes.Files),
+		TotalLines:          wRes.TotalLines,
+		ExtractPath:         wRes.ExtractPath,
+		StorageNodeID:       targetWorker.ID,
+		StorageNodeName:     targetWorker.Name,
+		StorageNodeIP:       targetWorker.IP,
+		StorageNodePort:     targetWorker.Port,
+		AssignedWorker:      targetWorker.Name,
+		Tags:                tags,
+		Remark:              strings.TrimSpace(remark),
+		CustomMergePrefixes: customPrefixes,
+		UploadTime:          time.Now(),
+		FinishTime:          time.Now(),
 	}
 
 	_ = s.store.SaveArchive(archive)
@@ -3180,6 +3192,21 @@ func (s *Server) handleRetentionSettings(w http.ResponseWriter, r *http.Request)
 			}
 		}
 		newCfg.ExemptTags = cleanTags
+
+		var cleanPrefixes []string
+		prefixSeen := make(map[string]bool)
+		for _, p := range newCfg.DefaultMergePrefixes {
+			for _, part := range strings.FieldsFunc(p, func(r rune) bool {
+				return r == ',' || r == '，' || r == ';' || r == '；'
+			}) {
+				trimmed := strings.TrimSpace(part)
+				if trimmed != "" && !prefixSeen[trimmed] {
+					prefixSeen[trimmed] = true
+					cleanPrefixes = append(cleanPrefixes, trimmed)
+				}
+			}
+		}
+		newCfg.DefaultMergePrefixes = cleanPrefixes
 
 		if err := s.store.SaveRetentionConfig(&newCfg); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)

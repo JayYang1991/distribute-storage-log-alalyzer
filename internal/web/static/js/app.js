@@ -267,6 +267,8 @@ const app = {
     // 3. 页面内配置与修改入口隔离
     const adminRuleActions = document.getElementById("admin-rule-actions");
     if (adminRuleActions) adminRuleActions.style.display = isAdmin ? "flex" : "none";
+    const btnRetention = document.getElementById("btn-retention-settings");
+    if (btnRetention) btnRetention.style.display = isAdmin ? "inline-block" : "none";
 
     // 4. 路由隔离与默认着陆页：
     // 普通业务用户登录时，自动切换到“日志归档与文件”视图；管理员默认停留在概览仪表盘
@@ -2091,6 +2093,10 @@ const app = {
   },
 
   async openRetentionModal() {
+    if (this.currentUser && this.currentUser.role !== "admin") {
+      alert("仅管理员可查看和配置全局存储生命周期与文件合并规则");
+      return;
+    }
     try {
       const res = await this.api("/api/settings/retention", "GET");
       if (res.ok) {
@@ -2101,6 +2107,10 @@ const app = {
         document.getElementById("retention-emergency-watermark").value = cfg.emergency_watermark_percent || 92;
         document.getElementById("retention-target-watermark").value = cfg.target_watermark_percent || 75;
         document.getElementById("retention-exempt-tags").value = (cfg.exempt_tags && Array.isArray(cfg.exempt_tags)) ? cfg.exempt_tags.join(", ") : "";
+        const customPrefixesInput = document.getElementById("retention-custom-prefixes");
+        if (customPrefixesInput) {
+          customPrefixesInput.value = (cfg.default_merge_prefixes && Array.isArray(cfg.default_merge_prefixes)) ? cfg.default_merge_prefixes.join(", ") : "";
+        }
       }
       this.openModal("modal-retention-settings");
     } catch (e) {
@@ -2113,6 +2123,9 @@ const app = {
     const rawTags = (document.getElementById("retention-exempt-tags").value || "").split(/[,，\n]+/);
     const exemptTags = Array.from(new Set(rawTags.map(t => t.trim()).filter(t => t.length > 0)));
 
+    const rawPrefixes = (document.getElementById("retention-custom-prefixes")?.value || "").split(/[,，;\n]+/);
+    const defaultMergePrefixes = Array.from(new Set(rawPrefixes.map(p => p.trim()).filter(p => p.length > 0)));
+
     const payload = {
       auto_clean_enabled: document.getElementById("retention-auto-clean").checked,
       retention_days: parseInt(document.getElementById("retention-days").value, 10) || 0,
@@ -2120,6 +2133,7 @@ const app = {
       emergency_watermark_percent: parseInt(document.getElementById("retention-emergency-watermark").value, 10) || 92,
       target_watermark_percent: parseInt(document.getElementById("retention-target-watermark").value, 10) || 75,
       exempt_tags: exemptTags,
+      default_merge_prefixes: defaultMergePrefixes,
     };
     try {
       const res = await this.api("/api/settings/retention", "PUT", payload);

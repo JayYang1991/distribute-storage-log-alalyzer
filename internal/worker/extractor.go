@@ -422,11 +422,58 @@ func parseLogFirstLineTime(line string) (float64, bool) {
 	return 0, false
 }
 
-var reDateInName = regexp.MustCompile(`(\d{4}[-_]?\d{2}[-_]?\d{2})`)
+var (
+	reDateTimeInName = regexp.MustCompile(`(\d{4})[-_]?(\d{2})[-_]?(\d{2})[-_T ]+(\d{2})[-_:]?(\d{2})(?:[-_:]?(\d{2}))?`)
+	reDateInName     = regexp.MustCompile(`(\d{4}[-_]?\d{2}[-_]?\d{2})`)
+)
+
+// cleanPrefixList 规范化用户传入的自定义前缀列表：去除空白、过滤空值、去重并按长度降序排序（优先长前缀匹配）
+func cleanPrefixList(rawPrefixes []string) []string {
+	var result []string
+	for _, raw := range rawPrefixes {
+		for _, part := range strings.FieldsFunc(raw, func(r rune) bool {
+			return r == ',' || r == '，' || r == ';' || r == '；'
+		}) {
+			trimmed := strings.TrimSpace(part)
+			if trimmed != "" {
+				result = append(result, trimmed)
+			}
+		}
+	}
+	unique := make(map[string]bool)
+	var finalPrefixes []string
+	for _, p := range result {
+		if !unique[p] {
+			unique[p] = true
+			finalPrefixes = append(finalPrefixes, p)
+		}
+	}
+	sort.SliceStable(finalPrefixes, func(i, j int) bool {
+		return len(finalPrefixes[i]) > len(finalPrefixes[j])
+	})
+	return finalPrefixes
+}
 
 func fallbackLogScore(filePath string) float64 {
 	base := filepath.Base(filePath)
-	// 优先检查文件名中是否包含日期时间标记 (如 2026-09-14, 20260914 等)
+	// 1. 优先检查文件名中是否包含精确年月日时分秒 (如 2026-06-01_10-00, 20260601_100025 等)
+	if m := reDateTimeInName.FindStringSubmatch(base); len(m) > 5 {
+		year, _ := strconv.Atoi(m[1])
+		month, _ := strconv.Atoi(m[2])
+		day, _ := strconv.Atoi(m[3])
+		hour, _ := strconv.Atoi(m[4])
+		min, _ := strconv.Atoi(m[5])
+		sec := 0
+		if len(m) > 6 && m[6] != "" {
+			sec, _ = strconv.Atoi(m[6])
+		}
+		if month >= 1 && month <= 12 && day >= 1 && day <= 31 && hour >= 0 && hour <= 23 && min >= 0 && min <= 59 && sec >= 0 && sec <= 59 {
+			t := time.Date(year, time.Month(month), day, hour, min, sec, 0, time.UTC)
+			return float64(t.Unix())
+		}
+	}
+
+	// 2. 检查文件名中是否包含日期标记 (如 2026-09-14, 20260914 等)
 	if m := reDateInName.FindStringSubmatch(base); len(m) > 1 {
 		dateClean := strings.ReplaceAll(m[1], "_", "")
 		dateClean = strings.ReplaceAll(dateClean, "-", "")
@@ -435,15 +482,21 @@ func fallbackLogScore(filePath string) float64 {
 		}
 	}
 
+	// 3. logrotate 规范中：数字越大代表轮转越早，数值越小排序越靠前
 	ext := filepath.Ext(base)
 	if ext != "" && len(ext) > 1 {
 		numStr := ext[1:]
 		if num, err := strconv.Atoi(numStr); err == nil {
-			// logrotate 规范中：数字越大代表轮转越早，数值越小排序越靠前
 			return -float64(num)
 		}
 	}
-	// 没有数字后缀（如活跃日志 dmesg），时间最晚
+
+	// 4. 文件修改时间 ModTime 兜底
+	if fi, err := os.Stat(filePath); err == nil {
+		return float64(fi.ModTime().UnixNano()) / 1e9
+	}
+
+	// 没有时间信息，默认排在最后
 	return 1000000000.0
 }
 
@@ -538,9 +591,10 @@ func mergeLogFilesIntoOne(targetFile string, srcFiles []string, lineMap map[stri
 }
 
 // unpackNestedArchives 使用工作队列递归解压目录中所有嵌套的子压缩包
-// 规则 1：当同一个子目录下有多个同前缀（前缀为“点”之前的字符串）的子压缩包时，合并解压到以前缀命名的文件夹中。
+// 规则 1：当同一个子目录下有多个同前缀（支持客户自定义前缀优先，否则为“点”之前的字符串）的子压缩包时，合并解压到以前缀命名的文件夹中。
 // 规则 2：所有同前缀压缩包解压完成后，需要按照时间先后顺序逐级合并同前缀的文件。
-func unpackNestedArchives(targetDir string, lineMap map[string]int64) {
+func unpackNestedArchives(targetDir string, lineMap map[string]int64, customPrefixes ...string) {
+	cleanCustomPrefixes := cleanPrefixList(customPrefixes)
 	const maxDepth = 15
 	depth := 0
 
@@ -580,11 +634,22 @@ func unpackNestedArchives(targetDir string, lineMap map[string]int64) {
 					prefixArchives[fmt.Sprintf("__standalone_ip_%s", archPath)] = []string{archPath}
 					continue
 				}
-				prefix := getLogPrefixBeforeDot(fileName)
-				if prefix != "" {
-					prefixArchives[prefix] = append(prefixArchives[prefix], archPath)
+				var matchedCustom string
+				for _, cp := range cleanCustomPrefixes {
+					if strings.HasPrefix(fileName, cp) {
+						matchedCustom = cp
+						break
+					}
+				}
+				if matchedCustom != "" {
+					prefixArchives[matchedCustom] = append(prefixArchives[matchedCustom], archPath)
 				} else {
-					prefixArchives[fmt.Sprintf("__standalone_%s", archPath)] = []string{archPath}
+					prefix := getLogPrefixBeforeDot(fileName)
+					if prefix != "" {
+						prefixArchives[prefix] = append(prefixArchives[prefix], archPath)
+					} else {
+						prefixArchives[fmt.Sprintf("__standalone_%s", archPath)] = []string{archPath}
+					}
 				}
 			}
 
@@ -600,9 +665,20 @@ func unpackNestedArchives(targetDir string, lineMap map[string]int64) {
 				}
 				fullSrc := filepath.Join(dir, e.Name())
 				if getArchiveType(fullSrc) == archNone {
-					p := getLogPrefixBeforeDot(e.Name())
-					if p != "" {
-						prefixPlainFiles[p] = append(prefixPlainFiles[p], fullSrc)
+					var matchedCustom string
+					for _, cp := range cleanCustomPrefixes {
+						if strings.HasPrefix(e.Name(), cp) {
+							matchedCustom = cp
+							break
+						}
+					}
+					if matchedCustom != "" {
+						prefixPlainFiles[matchedCustom] = append(prefixPlainFiles[matchedCustom], fullSrc)
+					} else {
+						p := getLogPrefixBeforeDot(e.Name())
+						if p != "" {
+							prefixPlainFiles[p] = append(prefixPlainFiles[p], fullSrc)
+						}
 					}
 				}
 			}
@@ -779,11 +855,13 @@ func unpackNestedArchives(targetDir string, lineMap map[string]int64) {
 	}
 
 	// 规则 2：所有同前缀压缩包解压完成后，需要按照时间先后顺序逐级合并同前缀的文件
-	consolidateRotatedLogsRecursively(targetDir, lineMap)
+	consolidateRotatedLogsRecursively(targetDir, lineMap, cleanCustomPrefixes...)
 }
 
 // consolidateRotatedLogsRecursively 自底向上逐级合并同前缀日志文件
-func consolidateRotatedLogsRecursively(targetDir string, lineMap map[string]int64) {
+func consolidateRotatedLogsRecursively(targetDir string, lineMap map[string]int64, customPrefixes ...string) {
+	cleanCustomPrefixes := cleanPrefixList(customPrefixes)
+
 	// 1. 收集 targetDir 及其所有子目录
 	var allDirs []string
 	_ = filepath.WalkDir(targetDir, func(path string, d fs.DirEntry, err error) error {
@@ -816,7 +894,7 @@ func consolidateRotatedLogsRecursively(targetDir string, lineMap map[string]int6
 			continue
 		}
 
-		// 按前缀分组 (前缀为“点”之前的字符串，排除以 IP 格式开头的文件)
+		// 按前缀分组 (优先匹配客户自定义前缀，否则为“点”之前的字符串，排除以 IP 格式开头的文件)
 		prefixFiles := make(map[string][]string)
 		for _, e := range entries {
 			if e.IsDir() || strings.HasPrefix(e.Name(), ".") || model.IsInternalIndexFile(e.Name()) {
@@ -825,9 +903,20 @@ func consolidateRotatedLogsRecursively(targetDir string, lineMap map[string]int6
 			if startsWithIP(e.Name()) {
 				continue
 			}
-			prefix := getLogPrefixBeforeDot(e.Name())
-			if prefix != "" {
-				prefixFiles[prefix] = append(prefixFiles[prefix], filepath.Join(curDir, e.Name()))
+			var matchedCustom string
+			for _, cp := range cleanCustomPrefixes {
+				if strings.HasPrefix(e.Name(), cp) {
+					matchedCustom = cp
+					break
+				}
+			}
+			if matchedCustom != "" {
+				prefixFiles[matchedCustom] = append(prefixFiles[matchedCustom], filepath.Join(curDir, e.Name()))
+			} else {
+				prefix := getLogPrefixBeforeDot(e.Name())
+				if prefix != "" {
+					prefixFiles[prefix] = append(prefixFiles[prefix], filepath.Join(curDir, e.Name()))
+				}
 			}
 		}
 
@@ -879,7 +968,10 @@ func consolidateRotatedLogsRecursively(targetDir string, lineMap map[string]int6
 }
 
 // ExtractArchive 根据压缩包后缀自动选择解压格式并解压至 targetDir，同时自动递归解压多层压缩包
-func ExtractArchive(archivePath, targetDir string) ([]*model.LogFileItem, int64, error) {
+// 支持通过 customPrefixes 传入用户自定义合并前缀
+func ExtractArchive(archivePath, targetDir string, customPrefixes ...string) ([]*model.LogFileItem, int64, error) {
+	cleanCustomPrefixes := cleanPrefixList(customPrefixes)
+
 	if err := os.MkdirAll(targetDir, 0755); err != nil {
 		return nil, 0, err
 	}
@@ -913,9 +1005,21 @@ func ExtractArchive(archivePath, targetDir string) ([]*model.LogFileItem, int64,
 			destDir = filepath.Join(targetDir, cleanBase)
 			finalFileName = cleanBase
 		} else {
-			prefix := getLogPrefixBeforeDot(fileName)
-			if prefix == "" {
-				prefix = cleanBase
+			var matchedCustom string
+			for _, cp := range cleanCustomPrefixes {
+				if strings.HasPrefix(fileName, cp) {
+					matchedCustom = cp
+					break
+				}
+			}
+			var prefix string
+			if matchedCustom != "" {
+				prefix = matchedCustom
+			} else {
+				prefix = getLogPrefixBeforeDot(fileName)
+				if prefix == "" {
+					prefix = cleanBase
+				}
 			}
 			destDir = filepath.Join(targetDir, prefix)
 			finalFileName = prefix
@@ -948,8 +1052,8 @@ func ExtractArchive(archivePath, targetDir string) ([]*model.LogFileItem, int64,
 		return nil, 0, fmt.Errorf("解压缩失败: %w", err)
 	}
 
-	// 自动递归解压多层嵌套压缩包
-	unpackNestedArchives(targetDir, lineMap)
+	// 自动递归解压多层嵌套压缩包并逐级合并
+	unpackNestedArchives(targetDir, lineMap, cleanCustomPrefixes...)
 
 	// 遍历解压目录生成文件树列表及统计总行数（直接从 lineMap 中获取行数，无需再次全量读盘）
 	var fileList []*model.LogFileItem

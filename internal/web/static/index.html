@@ -322,7 +322,7 @@
             <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
               <div style="display: flex; align-items: center; gap: 10px;">
                 <span class="card-title">📦 日志包管理列表</span>
-                <button class="btn btn-secondary btn-sm" onclick="app.openRetentionModal()" style="font-size: 11px; padding: 4px 8px;">⚙️ 存储生命周期与水位配置</button>
+                <button class="btn btn-secondary btn-sm" id="btn-retention-settings" onclick="app.openRetentionModal()" style="font-size: 11px; padding: 4px 8px;">⚙️ 存储生命周期与全局合并前缀配置</button>
               </div>
               <div style="display: flex; align-items: center; gap: 8px;">
                 <div class="btn-group" style="display: inline-flex; border-radius: 4px; overflow: hidden; border: 1px solid var(--border-color);">
@@ -1744,6 +1744,12 @@
             <label class="form-label" style="font-weight: 600;">🛡️ 免清理指导保护标签白名单 (逗号分隔)</label>
             <input type="text" class="form-control" id="retention-exempt-tags" placeholder="例如: 永久保留, 重要故障, 基准性能">
             <small style="color: var(--text-dim); font-size: 11px;">管理员设置指导：凡打上任一白名单标签的日志包，无论 TTL 到期还是满盘紧急自愈均绝不自动清理。</small>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" style="font-weight: 600;">🔗 全局默认文件合并自定义前缀 (逗号分隔，可选)</label>
+            <input type="text" class="form-control" id="retention-custom-prefixes" placeholder="例如: app_, ceph-, error_">
+            <small style="color: var(--text-dim); font-size: 11px;">设置全局默认自定义前缀：当解压后同一目录下存在多个以此前缀开头的文件时，将按时间先后顺序自动合并为以该前缀命名的单一文件。上传时单独指定的自定义前缀具有更高优先级。</small>
           </div>
 
           <div class="form-group">

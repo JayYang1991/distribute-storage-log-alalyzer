@@ -97,6 +97,7 @@ type LogArchive struct {
 	AssignedWorker  string    `json:"assigned_worker,omitempty"`
 	Tags            []string  `json:"tags,omitempty"`              // 自定义标签列表，如 ["Ceph", "OSD故障", "生产环境"]
 	Remark          string    `json:"remark,omitempty"`            // 备注说明信息
+	CustomMergePrefixes []string `json:"custom_merge_prefixes,omitempty"` // 客户自定义合并字符串前缀
 	Pinned          bool      `json:"pinned"`                      // 保护锁定标记（锁定后禁止自动生命周期清理）
 	UploadTime      time.Time `json:"upload_time"`
 	FinishTime      time.Time `json:"finish_time"`
@@ -121,6 +122,7 @@ type RetentionConfig struct {
 	TargetWatermarkPercent    int      `json:"target_watermark_percent"`     // 自愈清理回落目标 (默认 75%)
 	AutoCleanEnabled          bool     `json:"auto_clean_enabled"`           // 是否启用自愈清理
 	ExemptTags                []string `json:"exempt_tags,omitempty"`         // 管理员设置指导的免清理保护标签白名单 (如 ["永久保留", "重要故障"])
+	DefaultMergePrefixes      []string `json:"default_merge_prefixes,omitempty"` // 全局默认文件合并自定义字符串前缀
 }
 
 // LogFileItem 日志解压后的单文件结构

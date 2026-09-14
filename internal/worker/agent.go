@@ -307,8 +307,10 @@ func (a *Agent) handleStorageUpload(w http.ResponseWriter, r *http.Request) {
 
 	log.Printf("[Worker Storage] 日志包已持久化存放在本节点硬盘: %s，立即响应管理节点并后台启动异步解包与诊断", destPath)
 
+	customPrefixesStr := r.FormValue("custom_prefixes")
+
 	// 2. 后台异步执行大文件解包、行数统计与规则诊断
-	go a.asyncProcessArchive(archiveID, userID, header.Filename, destPath, extractDir, ruleList)
+	go a.asyncProcessArchive(archiveID, userID, header.Filename, destPath, extractDir, ruleList, customPrefixesStr)
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -319,7 +321,7 @@ func (a *Agent) handleStorageUpload(w http.ResponseWriter, r *http.Request) {
 }
 
 // asyncProcessArchive 业务节点后台异步解包与规则匹配诊断
-func (a *Agent) asyncProcessArchive(archiveID, userID, filename, destPath, extractDir string, ruleList []*model.Rule) {
+func (a *Agent) asyncProcessArchive(archiveID, userID, filename, destPath, extractDir string, ruleList []*model.Rule, customPrefixes ...string) {
 	a.mu.Lock()
 	a.activeTask++
 	a.mu.Unlock()
@@ -331,7 +333,7 @@ func (a *Agent) asyncProcessArchive(archiveID, userID, filename, destPath, extra
 	}()
 
 	log.Printf("[Worker Storage] 后台开始异步解包: %s -> %s", filename, extractDir)
-	files, totalLines, err := ExtractArchive(destPath, extractDir)
+	files, totalLines, err := ExtractArchive(destPath, extractDir, customPrefixes...)
 	if err != nil {
 		errMsg := err.Error()
 		if strings.Contains(strings.ToLower(errMsg), "no space left on device") {
@@ -750,11 +752,12 @@ func (a *Agent) handleStorageTreeNodes(w http.ResponseWriter, r *http.Request) {
 
 // AnalyzeTaskRequest 分布式诊断分析请求
 type AnalyzeTaskRequest struct {
-	ArchiveID   string        `json:"archive_id"`
-	UserID      string        `json:"user_id"`
-	ArchivePath string        `json:"archive_path"`
-	ExtractDir  string        `json:"extract_dir"`
-	Rules       []*model.Rule `json:"rules"`
+	ArchiveID           string        `json:"archive_id"`
+	UserID              string        `json:"user_id"`
+	ArchivePath         string        `json:"archive_path"`
+	ExtractDir          string        `json:"extract_dir"`
+	Rules               []*model.Rule `json:"rules"`
+	CustomMergePrefixes []string      `json:"custom_merge_prefixes,omitempty"`
 }
 
 func (a *Agent) handleAnalyzeTask(w http.ResponseWriter, r *http.Request) {
@@ -779,7 +782,7 @@ func (a *Agent) handleAnalyzeTask(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	log.Printf("[Worker] 开始解压并分析归档包: %s -> %s", req.ArchivePath, req.ExtractDir)
-	files, totalLines, err := ExtractArchive(req.ArchivePath, req.ExtractDir)
+	files, totalLines, err := ExtractArchive(req.ArchivePath, req.ExtractDir, req.CustomMergePrefixes...)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("解压失败: %v", err), http.StatusInternalServerError)
 		return
