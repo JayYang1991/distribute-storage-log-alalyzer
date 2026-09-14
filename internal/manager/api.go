@@ -429,6 +429,9 @@ func (s *Server) handleUserItem(w http.ResponseWriter, r *http.Request) {
 			Role            string `json:"role"`
 			SpaceQuotaBytes *int64 `json:"space_quota_bytes"`
 			Status          string `json:"status"`
+			DisplayName     string `json:"display_name"`
+			Email           string `json:"email"`
+			Remark          string `json:"remark"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -439,19 +442,48 @@ func (s *Server) handleUserItem(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "用户未找到", http.StatusNotFound)
 			return
 		}
+
+		// 安全防护：禁止降级默认超级管理员 admin 的角色，禁止禁用 admin 账号
+		if targetUsername == "admin" {
+			if req.Role != "" && req.Role != model.RoleAdmin {
+				http.Error(w, "默认超级管理员 admin 的管理员角色禁止变更", http.StatusBadRequest)
+				return
+			}
+			if req.Status != "" && req.Status != "active" {
+				http.Error(w, "默认超级管理员 admin 禁止被禁用", http.StatusBadRequest)
+				return
+			}
+		}
+
 		if req.Password != "" {
 			hash, _ := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
 			user.PasswordHash = string(hash)
 		}
 		if req.Role != "" {
+			if req.Role != model.RoleAdmin && req.Role != model.RoleUser {
+				http.Error(w, "无效的用户角色", http.StatusBadRequest)
+				return
+			}
 			user.Role = req.Role
 		}
 		if req.SpaceQuotaBytes != nil {
+			if *req.SpaceQuotaBytes < 0 {
+				*req.SpaceQuotaBytes = 0
+			}
 			user.SpaceQuotaBytes = *req.SpaceQuotaBytes
 		}
 		if req.Status != "" {
+			if req.Status != "active" && req.Status != "disabled" {
+				http.Error(w, "无效的账号状态", http.StatusBadRequest)
+				return
+			}
 			user.Status = req.Status
 		}
+		user.DisplayName = strings.TrimSpace(req.DisplayName)
+		user.Email = strings.TrimSpace(req.Email)
+		user.Remark = strings.TrimSpace(req.Remark)
+		user.UpdatedAt = time.Now()
+
 		_ = s.store.SaveUser(user)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(user)

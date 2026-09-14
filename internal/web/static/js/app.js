@@ -1159,24 +1159,33 @@ const app = {
         percent = Math.min(100, Math.round((u.used_storage_bytes / u.space_quota_bytes) * 100));
       }
 
+      const displayName = u.display_name ? this.escape(u.display_name) : '<span style="color: var(--text-dim);">-</span>';
+      const remark = u.remark ? this.escape(u.remark) : '<span style="color: var(--text-dim);">-</span>';
+      const statusBadge = u.status === "disabled"
+        ? '<span class="badge badge-danger">已禁用</span>'
+        : '<span class="badge badge-success">正常启用</span>';
+
       tr.innerHTML = `
         <td><strong>${this.escape(u.username)}</strong></td>
-        <td><span class="badge ${u.role === "admin" ? "badge-info" : "badge-muted"}">${u.role}</span></td>
-        <td><span class="badge badge-success">${u.status}</span></td>
+        <td>${displayName}</td>
+        <td><span class="badge ${u.role === "admin" ? "badge-info" : "badge-muted"}">${u.role === "admin" ? "管理员" : "普通用户"}</span></td>
+        <td>${statusBadge}</td>
         <td>${usedMB} MB</td>
         <td>${quotaMB === "不限" ? "不限" : quotaMB + " MB"}</td>
-        <td style="width: 140px;">
+        <td style="width: 130px;">
           <div style="font-size: 11px; margin-bottom: 2px;">${percent}%</div>
           <div style="height: 6px; background: #334155; border-radius: 3px; overflow: hidden;">
             <div style="width: ${percent}%; height: 100%; background: ${percent > 85 ? "var(--danger)" : "var(--primary)"};"></div>
           </div>
         </td>
+        <td style="max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${this.escape(u.remark || '')}">${remark}</td>
         <td>${new Date(u.created_at).toLocaleDateString()}</td>
         <td style="white-space: nowrap;">
           <div style="display: flex; gap: 6px; align-items: center;">
-            <button class="btn btn-secondary btn-xs" onclick="app.openChangePasswordModal('${u.username}')" title="修改该账号的登录密码">🔑 改密</button>
+            <button class="btn btn-secondary btn-xs" onclick="app.openEditUserModal('${this.escape(u.username)}')" title="编辑该用户的角色、状态、配额及基本信息">✏️ 编辑</button>
+            <button class="btn btn-secondary btn-xs" onclick="app.openChangePasswordModal('${this.escape(u.username)}')" title="修改该账号的登录密码">🔑 改密</button>
             ${u.username !== "admin" ? `
-              <button class="btn btn-danger btn-xs" onclick="app.deleteUser('${u.username}')">删除空间</button>
+              <button class="btn btn-danger btn-xs" onclick="app.deleteUser('${this.escape(u.username)}')">删除空间</button>
             ` : '<span style="color: var(--text-dim); font-size: 11px;">默认管理员</span>'}
           </div>
         </td>
@@ -1289,6 +1298,122 @@ const app = {
     if (!confirm(`确定要彻底删除用户 ${username} 及其专属存储空间中的所有日志吗？`)) return;
     await this.api(`/api/users/${username}`, "DELETE");
     this.loadUsers();
+  },
+
+  openEditUserModal(username) {
+    const user = this.users.find(u => u.username === username);
+    if (!user) {
+      alert("未找到该用户数据");
+      return;
+    }
+
+    document.getElementById("edit-user-username").value = user.username;
+    document.getElementById("edit-user-displayname").value = user.display_name || "";
+    document.getElementById("edit-user-email").value = user.email || "";
+    document.getElementById("edit-user-remark").value = user.remark || "";
+
+    const roleSelect = document.getElementById("edit-user-role-select");
+    const roleHint = document.getElementById("hint-edit-user-role");
+    const statusSelect = document.getElementById("edit-user-status-select");
+    const statusHint = document.getElementById("hint-edit-user-status");
+
+    roleSelect.value = user.role || "user";
+    statusSelect.value = user.status || "active";
+
+    // 默认超级管理员 admin 的角色与状态防呆锁定
+    if (user.username === "admin") {
+      roleSelect.disabled = true;
+      roleSelect.value = "admin";
+      if (roleHint) roleHint.style.display = "inline";
+      statusSelect.disabled = true;
+      statusSelect.value = "active";
+      if (statusHint) statusHint.style.display = "inline";
+    } else {
+      roleSelect.disabled = false;
+      if (roleHint) roleHint.style.display = "none";
+      statusSelect.disabled = false;
+      if (statusHint) statusHint.style.display = "none";
+    }
+
+    // 配额档位回填
+    const quotaSelect = document.getElementById("edit-user-quota-select");
+    const customWrapper = document.getElementById("edit-user-custom-quota-wrapper");
+    const customInput = document.getElementById("edit-user-custom-quota-mb");
+    const presetValues = ["0", "1073741824", "5368709120", "10737418240", "53687091200", "107374182400"];
+    const currentQuotaStr = String(user.space_quota_bytes || 0);
+
+    if (presetValues.includes(currentQuotaStr)) {
+      quotaSelect.value = currentQuotaStr;
+      if (customWrapper) customWrapper.style.display = "none";
+    } else {
+      quotaSelect.value = "custom";
+      if (customWrapper) customWrapper.style.display = "block";
+      if (customInput) customInput.value = Math.round((user.space_quota_bytes || 0) / (1024 * 1024));
+    }
+
+    this.openModal("modal-edit-user");
+  },
+
+  onEditUserQuotaChange() {
+    const quotaSelect = document.getElementById("edit-user-quota-select");
+    const customWrapper = document.getElementById("edit-user-custom-quota-wrapper");
+    if (quotaSelect && customWrapper) {
+      customWrapper.style.display = quotaSelect.value === "custom" ? "block" : "none";
+    }
+  },
+
+  async submitEditUser() {
+    const username = document.getElementById("edit-user-username").value.trim();
+    if (!username) return;
+
+    const displayName = document.getElementById("edit-user-displayname").value.trim();
+    const email = document.getElementById("edit-user-email").value.trim();
+    const role = document.getElementById("edit-user-role-select").value;
+    const status = document.getElementById("edit-user-status-select").value;
+    const remark = document.getElementById("edit-user-remark").value.trim();
+
+    let quotaBytes = 0;
+    const quotaSelectVal = document.getElementById("edit-user-quota-select").value;
+    if (quotaSelectVal === "custom") {
+      const mbVal = parseFloat(document.getElementById("edit-user-custom-quota-mb").value || "0");
+      quotaBytes = Math.max(0, Math.round(mbVal * 1024 * 1024));
+    } else {
+      quotaBytes = parseInt(quotaSelectVal, 10) || 0;
+    }
+
+    const btn = document.getElementById("btn-submit-edit-user");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "保存中...";
+    }
+
+    try {
+      const payload = {
+        role: role,
+        status: status,
+        space_quota_bytes: quotaBytes,
+        display_name: displayName,
+        email: email,
+        remark: remark,
+      };
+
+      const res = await this.api(`/api/users/${encodeURIComponent(username)}`, "PUT", payload);
+      if (!res.ok) {
+        const errText = await res.text();
+        throw new Error(errText);
+      }
+
+      this.closeModal("modal-edit-user");
+      this.showToast(`用户【${username}】属性修改成功！`, "success");
+      this.loadUsers();
+    } catch (e) {
+      alert("修改用户属性失败: " + e.message);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "💾 保存修改";
+      }
+    }
   },
 
   // ================= 日志上传与归档 =================

@@ -244,11 +244,13 @@
                   <thead>
                     <tr>
                       <th>用户名</th>
+                      <th>姓名 / 昵称</th>
                       <th>角色</th>
                       <th>状态</th>
                       <th>已用存储空间</th>
                       <th>空间配额上限</th>
                       <th>使用百分比</th>
+                      <th>备注</th>
                       <th>创建时间</th>
                       <th>操作</th>
                     </tr>
@@ -987,6 +989,76 @@
           <div class="modal-footer" style="padding: 14px 0 0 0;">
             <button type="button" class="btn btn-secondary" onclick="app.closeModal('modal-user')">取消</button>
             <button type="submit" class="btn btn-primary">💾 保存用户</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- 模态框 3.1: 编辑用户属性 -->
+  <div class="modal-overlay" id="modal-edit-user">
+    <div class="modal-content" style="max-width: 540px;">
+      <div class="modal-header">
+        <h3 class="modal-title" id="modal-edit-user-title">✏️ 编辑管理用户属性</h3>
+        <button class="modal-close" onclick="app.closeModal('modal-edit-user')">&times;</button>
+      </div>
+      <div class="modal-body">
+        <form id="form-edit-user" onsubmit="event.preventDefault(); app.submitEditUser();">
+          <div class="form-group">
+            <label class="form-label">用户名 (登录标识)</label>
+            <input type="text" class="form-control" id="edit-user-username" readonly style="background: rgba(15, 23, 42, 0.6); color: var(--primary); font-weight: 600; cursor: not-allowed;">
+          </div>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+            <div class="form-group">
+              <label class="form-label">姓名 / 显示名</label>
+              <input type="text" class="form-control" id="edit-user-displayname" placeholder="例如: 张工 (运维)" autocomplete="off">
+            </div>
+            <div class="form-group">
+              <label class="form-label">联系邮箱</label>
+              <input type="email" class="form-control" id="edit-user-email" placeholder="例如: zhang@corp.com" autocomplete="off">
+            </div>
+          </div>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+            <div class="form-group">
+              <label class="form-label">用户角色 <span id="hint-edit-user-role" style="font-size: 11px; color: var(--warning); display: none;">(管理员锁定)</span></label>
+              <select class="form-control" id="edit-user-role-select">
+                <option value="user">普通用户 (仅个人存储空间)</option>
+                <option value="admin">管理员 (系统全权限)</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label">账号状态 <span id="hint-edit-user-status" style="font-size: 11px; color: var(--warning); display: none;">(管理员锁定)</span></label>
+              <select class="form-control" id="edit-user-status-select">
+                <option value="active">正常启用 (Active)</option>
+                <option value="disabled">冻结禁用 (Disabled)</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-group">
+            <label class="form-label">存储空间配额限制</label>
+            <select class="form-control" id="edit-user-quota-select" onchange="app.onEditUserQuotaChange()">
+              <option value="0">无限制 (0)</option>
+              <option value="1073741824">1 GB</option>
+              <option value="5368709120">5 GB</option>
+              <option value="10737418240">10 GB</option>
+              <option value="53687091200">50 GB</option>
+              <option value="107374182400">100 GB</option>
+              <option value="custom">自定义配额 (MB)...</option>
+            </select>
+            <div id="edit-user-custom-quota-wrapper" style="display: none; margin-top: 8px;">
+              <div style="display: flex; align-items: center; gap: 8px;">
+                <input type="number" class="form-control form-control-sm" id="edit-user-custom-quota-mb" min="0" placeholder="配额容量">
+                <span style="font-size: 12px; color: var(--text-dim);">MB (输入 0 为不限制)</span>
+              </div>
+            </div>
+          </div>
+          <div class="form-group">
+            <label class="form-label">备注说明</label>
+            <textarea class="form-control" id="edit-user-remark" rows="2" placeholder="可填写所属团队、业务用途等..."></textarea>
+          </div>
+          <div class="modal-footer" style="padding: 14px 0 0 0;">
+            <button type="button" class="btn btn-secondary" onclick="app.closeModal('modal-edit-user')">取消</button>
+            <button type="submit" class="btn btn-primary" id="btn-submit-edit-user">💾 保存修改</button>
           </div>
         </form>
       </div>

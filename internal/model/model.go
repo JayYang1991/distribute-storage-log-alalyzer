@@ -21,6 +21,9 @@ type User struct {
 	SpaceQuotaBytes  int64     `json:"space_quota_bytes"`  // 存储空间配额（字节），0为不限
 	UsedStorageBytes int64     `json:"used_storage_bytes"` // 已使用空间
 	Status           string    `json:"status"`             // active | disabled
+	DisplayName      string    `json:"display_name"`       // 真实姓名/昵称
+	Email            string    `json:"email"`              // 联系邮箱
+	Remark           string    `json:"remark"`             // 备注说明
 	CreatedAt        time.Time `json:"created_at"`
 	UpdatedAt        time.Time `json:"updated_at"`
 }
