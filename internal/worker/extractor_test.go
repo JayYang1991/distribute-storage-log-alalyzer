@@ -553,4 +553,142 @@ func TestSubArchivesConsolidationRules(t *testing.T) {
 	t.Logf("✔ 子压缩包同前缀合并解压到前缀文件夹 (规则1) 及逐级按时间先后顺序合并同前缀文件 (规则2) 全部验证通过！总行数: %d", totalLines)
 }
 
+// 验证 startsWithIP 对各种 IPv4 和 IPv6 格式文件名的识别准确性
+func TestStartsWithIP(t *testing.T) {
+	cases := []struct {
+		input string
+		want  bool
+	}{
+		{"10.191.2.153XXXX.tar.gz", true},
+		{"10.191.2.153_sys.tar.gz", true},
+		{"10.191.2.153.tar.gz", true},
+		{"10.191.2.153", true},
+		{"192.168.1.1.log", true},
+		{"172.16.0.1-bak.tgz", true},
+		{"127.0.0.1:8081.tar.gz", true},
+		{"[10.191.2.153].tar.gz", true},
+		{"fe80::1.tar.gz", true},
+		{"fe80::1_log.tar.gz", true},
+		{"2001:db8::1.tar.gz", true},
+		{"2001:0db8:85a3::8a2e:0370:7334.tar.gz", true},
+		{"::1.log", true},
+		{"[2001:db8::1].tar.gz", true},
+
+		// 非 IP 开头的文件
+		{"sys.2026-06-03_15-23.tar.gz", false},
+		{"mon.0.log", false},
+		{"osd.part1.tar.gz", false},
+		{"app.10.191.2.153.tar.gz", false},
+		{"1.2.3.log", false},
+		{"300.1.2.3.log", false},
+		{"10.191.2.153999.tar.gz", false},
+		{"system.log", false},
+	}
+
+	for _, tc := range cases {
+		got := startsWithIP(tc.input)
+		if got != tc.want {
+			t.Errorf("startsWithIP(%q) = %v, 期望 %v", tc.input, got, tc.want)
+		}
+	}
+	t.Logf("✔ startsWithIP 识别测试全部通过！")
+}
+
+// 验证同目录下以 IP 开头的压缩包不会被合并为 '10' 文件夹，而普通非 IP 同前缀压缩包仍能正常合并
+func TestSubArchivesExcludeIPConsolidation(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "extractor_ip_test_*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	// 辅助函数：构造测试用的简单 gzip tar
+	makeTarGz := func(filename, content string) []byte {
+		var buf bytes.Buffer
+		gw := gzip.NewWriter(&buf)
+		tw := tar.NewWriter(gw)
+		_ = tw.WriteHeader(&tar.Header{Name: filename, Mode: 0644, Size: int64(len(content))})
+		_, _ = tw.Write([]byte(content))
+		_ = tw.Close()
+		_ = gw.Close()
+		return buf.Bytes()
+	}
+
+	ip1Bytes := makeTarGz("sys.log", "2026-06-03 10:00:00 ip1 sys log\n")
+	ip2Bytes := makeTarGz("app.log", "2026-06-03 10:00:00 ip2 app log\n")
+	ip3Bytes := makeTarGz("sys.log", "2026-06-03 10:00:00 ip3 sys log\n")
+	sys1Bytes := makeTarGz("sys.1.log", "2026-06-03 15:23:00 sys1 log\n")
+	sys2Bytes := makeTarGz("sys.2.log", "2026-06-03 16:23:00 sys2 log\n")
+
+	// 构造外层主压缩包
+	outerPath := filepath.Join(tempDir, "outer.tar.gz")
+	{
+		f, err := os.Create(outerPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gw := gzip.NewWriter(f)
+		tw := tar.NewWriter(gw)
+
+		files := map[string][]byte{
+			"Datacollect/log/10.191.2.153XXXX.tar.gz":      ip1Bytes,
+			"Datacollect/log/10.191.2.153YYYY.tar.gz":      ip2Bytes,
+			"Datacollect/log/10.191.2.154ZZZZ.tar.gz":      ip3Bytes,
+			"Datacollect/log/sys.2026-06-03_15-23.tar.gz": sys1Bytes,
+			"Datacollect/log/sys.2026-06-03_16-23.tar.gz": sys2Bytes,
+		}
+
+		for name, b := range files {
+			_ = tw.WriteHeader(&tar.Header{Name: name, Mode: 0644, Size: int64(len(b))})
+			_, _ = tw.Write(b)
+		}
+
+		_ = tw.Close()
+		_ = gw.Close()
+		_ = f.Close()
+	}
+
+	// 解压该外层归档包
+	targetDir := filepath.Join(tempDir, "extracted")
+	fileList, _, err := ExtractArchive(outerPath, targetDir)
+	if err != nil {
+		t.Fatalf("ExtractArchive failed: %v", err)
+	}
+
+	fileMap := make(map[string]*model.LogFileItem)
+	for _, item := range fileList {
+		rel := filepath.ToSlash(item.RelativePath)
+		fileMap[rel] = item
+		t.Logf("解压输出: %s (isDir=%v)", rel, item.IsDirectory)
+	}
+
+	// 1. 核心断言：绝对不能生成 Datacollect/log/10 目录
+	badDir := filepath.Join(targetDir, "Datacollect", "log", "10")
+	if fi, err := os.Stat(badDir); err == nil && fi.IsDir() {
+		t.Fatalf("【严重缺陷】IP 格式压缩包被错误合并到了 10 目录: %s", badDir)
+	}
+	if _, ok := fileMap["Datacollect/log/10"]; ok {
+		t.Fatalf("【严重缺陷】fileList 中检测到 Datacollect/log/10 目录")
+	}
+
+	// 2. 核心断言：IP 格式压缩包必须保留各自独立的解压目录
+	if _, ok := fileMap["Datacollect/log/10.191.2.153XXXX"]; !ok {
+		t.Errorf("期望生成独立的 Datacollect/log/10.191.2.153XXXX 目录，但未找到")
+	}
+	if _, ok := fileMap["Datacollect/log/10.191.2.153YYYY"]; !ok {
+		t.Errorf("期望生成独立的 Datacollect/log/10.191.2.153YYYY 目录，但未找到")
+	}
+	if _, ok := fileMap["Datacollect/log/10.191.2.154ZZZZ"]; !ok {
+		t.Errorf("期望生成独立的 Datacollect/log/10.191.2.154ZZZZ 目录，但未找到")
+	}
+
+	// 3. 核心断言：非 IP 开头的普通同前缀子压缩包 (sys.2026-06-03_15-23 与 sys.2026-06-03_16-23) 依然正常合并到 Datacollect/log/sys 目录
+	if _, ok := fileMap["Datacollect/log/sys"]; !ok {
+		t.Errorf("期望非 IP 压缩包正常合并到 Datacollect/log/sys 目录，但未找到")
+	}
+
+	t.Logf("✔ IP 格式压缩包排除合并为 '10' 目录且非 IP 压缩包正常合并测试全部通过！")
+}
+
+
 

@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -196,6 +197,7 @@ var (
 	reDmesgUptime = regexp.MustCompile(`^\[\s*(\d+(?:\.\d+)?)\]`)
 	reIsoTime     = regexp.MustCompile(`(\d{4}[-/]\d{2}[-/]\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?)`)
 	reSyslogTime  = regexp.MustCompile(`^(?:<\d+>)?([A-Z][a-z]{2}\s+\d+\s+\d{2}:\d{2}:\d{2})`)
+	reIPv4Leading = regexp.MustCompile(`^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:[^0-9]|$)`)
 )
 
 var syslogMonthMap = map[string]int{
@@ -203,8 +205,81 @@ var syslogMonthMap = map[string]int{
 	"Jul": 7, "Aug": 8, "Sep": 9, "Oct": 10, "Nov": 11, "Dec": 12,
 }
 
+// startsWithIPv4 检查字符串是否以 IPv4 地址格式开头 (如 10.191.2.153XXXX -> 10.191.2.153)
+func startsWithIPv4(s string) bool {
+	if strings.HasPrefix(s, "[") {
+		if closeIdx := strings.Index(s, "]"); closeIdx > 1 {
+			if ip := net.ParseIP(s[1:closeIdx]); ip != nil && ip.To4() != nil {
+				return true
+			}
+		}
+	}
+	sub := reIPv4Leading.FindStringSubmatch(s)
+	if len(sub) < 5 {
+		return false
+	}
+	for i := 1; i <= 4; i++ {
+		val, err := strconv.Atoi(sub[i])
+		if err != nil || val < 0 || val > 255 {
+			return false
+		}
+	}
+	return true
+}
+
+// startsWithIPv6 检查字符串是否以 IPv6 地址格式开头 (如 fe80::1XXXX, 2001:db8::1_log, [2001:db8::1])
+func startsWithIPv6(s string) bool {
+	if strings.HasPrefix(s, "[") {
+		if closeIdx := strings.Index(s, "]"); closeIdx > 1 {
+			if ip := net.ParseIP(s[1:closeIdx]); ip != nil && ip.To4() == nil {
+				return true
+			}
+		}
+	}
+	if !strings.Contains(s, ":") {
+		return false
+	}
+	end := 0
+	for end < len(s) {
+		c := s[end]
+		if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || c == ':' || c == '.' {
+			end++
+		} else {
+			break
+		}
+	}
+	candidate := strings.TrimRight(s[:end], ".")
+	if strings.Contains(candidate, ":") {
+		if ip := net.ParseIP(candidate); ip != nil && ip.To4() == nil {
+			return true
+		}
+		for len(candidate) > 2 {
+			idx := strings.LastIndex(candidate, ":")
+			if idx <= 0 {
+				break
+			}
+			candidate = candidate[:idx]
+			if strings.Contains(candidate, ":") {
+				if ip := net.ParseIP(candidate); ip != nil && ip.To4() == nil {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// startsWithIP 检查文件名是否以 IP 格式（IPv4 或 IPv6）开头
+func startsWithIP(s string) bool {
+	return startsWithIPv4(s) || startsWithIPv6(s)
+}
+
 // getLogPrefixBeforeDot 获取文件名第一个 . 之前的前缀 (如 dmesg.1.gz -> dmesg, syslog.2 -> syslog)
+// 注意：如果文件名以 IP 格式 (IPv4 / IPv6) 开头，严禁将 IP 的第一段 (如 "10") 误识别为前缀，直接返回空
 func getLogPrefixBeforeDot(fileName string) string {
+	if startsWithIP(fileName) {
+		return ""
+	}
 	if idx := strings.Index(fileName, "."); idx != -1 {
 		return fileName[:idx]
 	}
@@ -413,25 +488,39 @@ func unpackNestedArchives(targetDir string, lineMap map[string]int64) {
 		processedAny := false
 
 		for dir, archList := range dirArchivesMap {
-			// 按前缀分组 (前缀为第一个点之前的字符串)
+			// 按前缀分组 (排除以 IP 格式开头的压缩包，以 IP 开头的压缩包作为独立单包处理，杜绝合并成 "10" 等错误目录)
 			prefixArchives := make(map[string][]string)
 			for _, archPath := range archList {
 				fileName := filepath.Base(archPath)
+				if startsWithIP(fileName) {
+					// 赋予唯一独立 key，禁止与其他压缩包同前缀合并
+					prefixArchives[fmt.Sprintf("__standalone_ip_%s", archPath)] = []string{archPath}
+					continue
+				}
 				prefix := getLogPrefixBeforeDot(fileName)
-				prefixArchives[prefix] = append(prefixArchives[prefix], archPath)
+				if prefix != "" {
+					prefixArchives[prefix] = append(prefixArchives[prefix], archPath)
+				} else {
+					prefixArchives[fmt.Sprintf("__standalone_%s", archPath)] = []string{archPath}
+				}
 			}
 
-			// 检查同目录下各前缀的普通日志文件数
+			// 检查同目录下各前缀的普通日志文件数 (同样排除以 IP 格式开头的文件)
 			curEntries, _ := os.ReadDir(dir)
 			prefixPlainFiles := make(map[string][]string)
 			for _, e := range curEntries {
 				if e.IsDir() || strings.HasPrefix(e.Name(), ".") || model.IsInternalIndexFile(e.Name()) {
 					continue
 				}
+				if startsWithIP(e.Name()) {
+					continue
+				}
 				fullSrc := filepath.Join(dir, e.Name())
 				if getArchiveType(fullSrc) == archNone {
 					p := getLogPrefixBeforeDot(e.Name())
-					prefixPlainFiles[p] = append(prefixPlainFiles[p], fullSrc)
+					if p != "" {
+						prefixPlainFiles[p] = append(prefixPlainFiles[p], fullSrc)
+					}
 				}
 			}
 
@@ -644,10 +733,13 @@ func consolidateRotatedLogsRecursively(targetDir string, lineMap map[string]int6
 			continue
 		}
 
-		// 按前缀分组 (前缀为“点”之前的字符串)
+		// 按前缀分组 (前缀为“点”之前的字符串，排除以 IP 格式开头的文件)
 		prefixFiles := make(map[string][]string)
 		for _, e := range entries {
 			if e.IsDir() || strings.HasPrefix(e.Name(), ".") || model.IsInternalIndexFile(e.Name()) {
+				continue
+			}
+			if startsWithIP(e.Name()) {
 				continue
 			}
 			prefix := getLogPrefixBeforeDot(e.Name())
@@ -724,21 +816,36 @@ func ExtractArchive(archivePath, targetDir string) ([]*model.LogFileItem, int64,
 	} else if strings.HasSuffix(lower, ".tar") {
 		err = extractTar(archivePath, targetDir, lineMap)
 	} else if strings.HasSuffix(lower, ".gz") || strings.HasSuffix(lower, ".bz2") {
-		prefix := getLogPrefixBeforeDot(filepath.Base(archivePath))
-		destDir := filepath.Join(targetDir, prefix)
-		_ = os.MkdirAll(destDir, 0755)
+		fileName := filepath.Base(archivePath)
 		var aType archiveType
 		if strings.HasSuffix(lower, ".gz") {
 			aType = archSingleGz
-			err = extractSingleGz(archivePath, destDir, lineMap)
 		} else {
 			aType = archSingleBz2
+		}
+		cleanBase := getCleanArchiveBase(fileName, aType)
+		var destDir string
+		var finalFileName string
+		if startsWithIP(fileName) {
+			destDir = filepath.Join(targetDir, cleanBase)
+			finalFileName = cleanBase
+		} else {
+			prefix := getLogPrefixBeforeDot(fileName)
+			if prefix == "" {
+				prefix = cleanBase
+			}
+			destDir = filepath.Join(targetDir, prefix)
+			finalFileName = prefix
+		}
+		_ = os.MkdirAll(destDir, 0755)
+		if aType == archSingleGz {
+			err = extractSingleGz(archivePath, destDir, lineMap)
+		} else {
 			err = extractSingleBz2(archivePath, destDir, lineMap)
 		}
 		if err == nil {
-			cleanBase := getCleanArchiveBase(filepath.Base(archivePath), aType)
 			extractedFile := filepath.Join(destDir, cleanBase)
-			finalFile := filepath.Join(destDir, prefix)
+			finalFile := filepath.Join(destDir, finalFileName)
 			if extractedFile != finalFile {
 				_ = os.Rename(extractedFile, finalFile)
 				if lineMap != nil {
