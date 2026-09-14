@@ -69,6 +69,17 @@
 
     <!-- 主展示区 -->
     <main class="main-content">
+      <!-- 访客分享模式横幅提示 -->
+      <div id="share-view-banner" style="display: none; background: linear-gradient(90deg, #1e293b, #0f172a); border-bottom: 1px solid var(--primary); padding: 8px 18px; color: #f8fafc; font-size: 13px; align-items: center; justify-content: space-between; z-index: 100;">
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <span>🔗</span>
+          <span>您当前正通过<strong>分享链接</strong>只读查阅日志包：<strong id="share-banner-archive-name" style="color: var(--primary);"></strong><span id="share-banner-file-info"></span></span>
+        </div>
+        <div style="display: flex; gap: 8px;">
+          <button class="btn btn-primary btn-xs" onclick="app.openLoginFromShare()">🔑 登录系统</button>
+        </div>
+      </div>
+
       <header class="top-bar">
         <div class="page-header">
           <h2 id="page-title">概览仪表盘</h2>
@@ -314,7 +325,11 @@
                 <button class="btn btn-secondary btn-sm" onclick="app.openRetentionModal()" style="font-size: 11px; padding: 4px 8px;">⚙️ 存储生命周期与水位配置</button>
               </div>
               <div style="display: flex; align-items: center; gap: 8px;">
-                <input type="text" class="form-control form-control-sm" id="archive-filter-input" placeholder="🔍 搜标签、文件名或备注..." style="width: 250px;" oninput="app.filterArchives(this.value)">
+                <div class="btn-group" style="display: inline-flex; border-radius: 4px; overflow: hidden; border: 1px solid var(--border-color);">
+                  <button class="btn btn-sm btn-primary" id="btn-archive-scope-all" onclick="app.setArchiveScope('all')" style="padding: 3px 9px; font-size: 11px;">全部日志</button>
+                  <button class="btn btn-sm btn-secondary" id="btn-archive-scope-mine" onclick="app.setArchiveScope('mine')" style="padding: 3px 9px; font-size: 11px;">我上传的</button>
+                </div>
+                <input type="text" class="form-control form-control-sm" id="archive-filter-input" placeholder="🔍 搜标签、文件名或备注..." style="width: 230px;" oninput="app.filterArchives(this.value)">
                 <button class="btn btn-secondary btn-sm" id="btn-clear-archive-filter" onclick="app.clearArchiveFilter()" style="display: none; padding: 4px 8px; font-size: 11px;">清空筛选</button>
               </div>
             </div>
@@ -324,6 +339,7 @@
                   <thead>
                     <tr>
                       <th>归档包名称</th>
+                      <th>上传者</th>
                       <th>标签 & 备注</th>
                       <th>格式</th>
                       <th>大小</th>
@@ -1071,6 +1087,9 @@
       <div class="modal-header" style="flex-shrink: 0; user-select: none; cursor: pointer;" ondblclick="app.toggleFileBrowserMaximize()" title="双击标题栏切换最大化">
         <div style="display: flex; align-items: center; gap: 12px; min-width: 0;">
           <h3 class="modal-title" id="file-browser-title" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">📁 日志文件解包浏览与分析</h3>
+          <button id="btn-share-modal-archive" class="btn btn-secondary btn-sm" style="display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0;" onclick="event.stopPropagation(); app.shareCurrentArchive()" title="一键生成整包分享链接并复制到剪贴板">
+            🔗 分享日志包
+          </button>
           <button id="btn-download-full-archive" class="btn btn-secondary btn-sm" style="display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0;" onclick="event.stopPropagation(); app.downloadCurrentArchive()" title="下载上传的完整日志压缩包">
             📦 下载原压缩包
           </button>
@@ -1171,6 +1190,9 @@
                 <button id="btn-view-file-chart" class="btn btn-warning btn-sm" style="display: none;" onclick="app.openMatchedChartForCurrentFile()">
                   📈 运行时序图表
                 </button>
+                <button id="btn-share-current-file" class="btn btn-secondary btn-sm" style="display: none;" onclick="app.shareCurrentLog()" title="一键生成当前文件分享链接并复制到剪贴板">
+                  🔗 分享此文件
+                </button>
                 <button id="btn-download-current-file" class="btn btn-primary btn-sm" style="display: none;" onclick="app.downloadCurrentViewingFile()">
                   📥 下载此文件
                 </button>
@@ -1259,6 +1281,51 @@
             </div>
           </div>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 模态框: 日志一键分享链接 -->
+  <div class="modal-overlay" id="modal-share-link" style="z-index: 10008;">
+    <div class="modal-content" style="max-width: 580px; width: 92vw;">
+      <div class="modal-header">
+        <h3 class="modal-title">🔗 日志一键分享链接</h3>
+        <button class="modal-close" onclick="app.closeModal('modal-share-link')">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="alert alert-success" style="display: flex; align-items: center; gap: 8px; margin-bottom: 16px; padding: 10px 14px;">
+          <span style="font-size: 18px;">✅</span>
+          <div style="font-size: 13px;">分享直达链接已生成并<strong>已复制到系统剪贴板</strong>！</div>
+        </div>
+
+        <div class="form-group" style="margin-bottom: 14px;">
+          <label style="font-weight: 500; font-size: 12px; color: var(--text-dim);">分享对象与文件</label>
+          <div id="share-modal-target-desc" style="font-size: 13px; font-weight: 600; padding: 8px 12px; background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 6px; word-break: break-all;">
+            -
+          </div>
+        </div>
+
+        <div class="form-group" style="margin-bottom: 14px;">
+          <label style="font-weight: 500; font-size: 12px; color: var(--text-dim);">完整访问直达链接 (点击下方按钮可再次复制)</label>
+          <div style="display: flex; gap: 8px; align-items: center;">
+            <input type="text" id="share-modal-url-input" class="form-control" readonly style="font-family: monospace; font-size: 12px; background: var(--bg-body); cursor: text;" onclick="this.select()">
+            <button class="btn btn-primary" id="btn-share-modal-copy" onclick="app.copyShareModalUrl()" style="flex-shrink: 0; white-space: nowrap;">
+              📋 复制链接
+            </button>
+          </div>
+        </div>
+
+        <div style="font-size: 12px; color: var(--text-dim); line-height: 1.6; background: rgba(0,0,0,0.02); padding: 10px 12px; border-radius: 6px; border: 1px dashed var(--border-color);">
+          💡 <strong>使用说明：</strong>
+          <ul style="margin: 4px 0 0 16px; padding: 0;">
+            <li>团队成员在浏览器中打开该链接后，将<strong>免去繁琐查找，自动打开日志浏览器并直接定位到指定文件</strong>；</li>
+            <li>无论是否已登录，持有该分享凭证均可直接进行<strong>只读查阅与下载</strong>；</li>
+            <li>该链接长期有效，可随时发送到工作群、工单系统或邮件中。</li>
+          </ul>
+        </div>
+      </div>
+      <div class="modal-footer" style="display: flex; justify-content: flex-end;">
+        <button class="btn btn-secondary" onclick="app.closeModal('modal-share-link')">关闭</button>
       </div>
     </div>
   </div>

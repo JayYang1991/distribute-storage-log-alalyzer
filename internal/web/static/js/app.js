@@ -45,12 +45,69 @@ const app = {
     isLoadingNextPage: false,
   },
   openedTabs: [], // 多文件标签页列表: [{ archiveID, relPath, size, name }]
+  archiveScope: "all", // "all" | "mine"
+  shareToken: null,
+  shareInfo: null,
+  pendingShareTarget: null,
 
   init() {
     this.bindEvents();
+    this.checkShareLinkOnStartup();
+  },
+
+  async checkShareLinkOnStartup() {
+    const urlParams = new URLSearchParams(window.location.search);
+    const shareParam = urlParams.get("share") || urlParams.get("share_token");
+    const archiveParam = urlParams.get("archive_id") || urlParams.get("archive");
+    const fileParam = urlParams.get("file");
+
+    if (shareParam) {
+      this.shareToken = shareParam;
+      try {
+        const res = await fetch(`/api/shares/${encodeURIComponent(shareParam)}`);
+        if (res.ok) {
+          const shareData = await res.json();
+          this.shareInfo = shareData;
+
+          // 显示分享模式横幅
+          const banner = document.getElementById("share-view-banner");
+          if (banner) {
+            banner.style.display = "flex";
+            const nameEl = document.getElementById("share-banner-archive-name");
+            if (nameEl) nameEl.innerText = shareData.archive?.filename || shareData.archive_id;
+            const fileEl = document.getElementById("share-banner-file-info");
+            if (fileEl) {
+              const targetFile = fileParam || shareData.file_path;
+              fileEl.innerHTML = targetFile ? ` (文件: <code style="color: var(--warning);">${this.escape(targetFile)}</code>)` : "";
+            }
+          }
+
+          // 若已保存登录态，同时尝试静默拉取当前用户信息
+          if (this.token) {
+            this.fetchMe();
+          }
+
+          // 直接打开文件解包浏览并定位目标文件，无需阻断登录
+          const targetFile = fileParam || shareData.file_path || "";
+          await this.viewFiles(shareData.archive_id, targetFile);
+          return;
+        } else {
+          console.warn("分享链接不存在或已失效");
+        }
+      } catch (e) {
+        console.error("解析分享链接异常:", e);
+      }
+    }
+
     if (this.token) {
       this.fetchMe();
+      if (archiveParam) {
+        this.viewFiles(archiveParam, fileParam || "");
+      }
     } else {
+      if (archiveParam) {
+        this.pendingShareTarget = { archiveID: archiveParam, file: fileParam };
+      }
       this.openModal("modal-login");
     }
   },
@@ -136,6 +193,11 @@ const app = {
       this.closeAllModals();
       this.updateUserUI();
       this.refreshData();
+      if (this.pendingShareTarget) {
+        const target = this.pendingShareTarget;
+        this.pendingShareTarget = null;
+        this.viewFiles(target.archiveID, target.file || "");
+      }
     } catch (err) {
       errBox.innerText = err.message;
       errBox.style.display = "block";
@@ -530,6 +592,9 @@ const app = {
     const headers = options.headers || {};
     if (this.token) {
       headers["Authorization"] = `Bearer ${this.token}`;
+    }
+    if (this.shareToken) {
+      headers["X-Share-Token"] = this.shareToken;
     }
     if (body && !(body instanceof FormData)) {
       headers["Content-Type"] = "application/json";
@@ -1418,9 +1483,30 @@ const app = {
 
   // ================= 日志上传与归档 =================
 
+  setArchiveScope(scope) {
+    this.archiveScope = scope;
+    const btnAll = document.getElementById("btn-archive-scope-all");
+    const btnMine = document.getElementById("btn-archive-scope-mine");
+    if (btnAll && btnMine) {
+      if (scope === "mine") {
+        btnAll.classList.remove("btn-primary");
+        btnAll.classList.add("btn-secondary");
+        btnMine.classList.remove("btn-secondary");
+        btnMine.classList.add("btn-primary");
+      } else {
+        btnMine.classList.remove("btn-primary");
+        btnMine.classList.add("btn-secondary");
+        btnAll.classList.remove("btn-secondary");
+        btnAll.classList.add("btn-primary");
+      }
+    }
+    this.loadArchives();
+  },
+
   async loadArchives(silent = false) {
     try {
-      const res = await this.api("/api/archives");
+      const url = this.archiveScope === "mine" ? "/api/archives?scope=mine" : "/api/archives";
+      const res = await this.api(url);
       if (res.ok) {
         const data = await res.json();
         this.archives = Array.isArray(data) ? data : [];
@@ -1450,9 +1536,9 @@ const app = {
 
       if (list.length === 0) {
         if (!isRecentOnly && this.archiveFilterText) {
-          tbody.innerHTML = `<tr><td colspan="10" style="text-align: center; color: var(--text-dim); padding: 24px;">未找到匹配 “<strong>${this.escape(this.archiveFilterText)}</strong>” 的日志包，<a href="javascript:void(0)" onclick="app.clearArchiveFilter()" style="color: var(--primary); text-decoration: underline;">点击清空筛选条件</a></td></tr>`;
+          tbody.innerHTML = `<tr><td colspan="11" style="text-align: center; color: var(--text-dim); padding: 24px;">未找到匹配 “<strong>${this.escape(this.archiveFilterText)}</strong>” 的日志包，<a href="javascript:void(0)" onclick="app.clearArchiveFilter()" style="color: var(--primary); text-decoration: underline;">点击清空筛选条件</a></td></tr>`;
         } else {
-          tbody.innerHTML = `<tr><td colspan="${isRecentOnly ? 7 : 10}" style="text-align: center; color: var(--text-dim); padding: 24px;">暂无日志归档包，请点击上方“上传日志包”按钮开始分析</td></tr>`;
+          tbody.innerHTML = `<tr><td colspan="${isRecentOnly ? 7 : 11}" style="text-align: center; color: var(--text-dim); padding: 24px;">暂无日志归档包，请点击上方“上传日志包”按钮开始分析</td></tr>`;
         }
         return;
       }
@@ -1483,6 +1569,8 @@ const app = {
           ? `<span class="badge badge-info" title="${this.escape(a.extract_path || '')}">💾 ${this.escape(a.storage_node_name)}</span>`
           : (a.assigned_worker ? `<span class="badge badge-info">${this.escape(a.assigned_worker)}</span>` : '<span class="badge badge-muted">管理节点本地</span>');
 
+        const isManagerOrOwner = this.currentUser && (this.currentUser.role === "admin" || a.username === this.currentUser.username);
+
         if (isRecentOnly) {
           tr.innerHTML = `
             <td><strong>${this.escape(a.filename)}</strong></td>
@@ -1493,12 +1581,13 @@ const app = {
             <td>${new Date(a.upload_time).toLocaleString()}</td>
             <td>
               ${isReady ? `
-                <button class="btn btn-secondary btn-sm" onclick="app.viewFiles('${a.id}')">浏览</button>
-                <button class="btn btn-primary btn-sm" onclick="app.viewDiagnosis('${a.id}')">诊断报告</button>
+                <button class="btn btn-secondary btn-sm" onclick="app.viewFiles('${a.id}')">📁 浏览</button>
+                <button class="btn btn-primary btn-sm" onclick="app.viewDiagnosis('${a.id}')">🛡️ 报告</button>
+                <button class="btn btn-secondary btn-sm" title="一键生成整包分享链接" onclick="app.shareArchive('${a.id}')">🔗 分享</button>
                 <button class="btn btn-secondary btn-sm" title="下载原日志压缩包" onclick="app.downloadArchive('${a.id}')">📥 下载</button>
               ` : (a.status === 'failed' ? `
                 <button class="btn btn-danger btn-sm" title="查看详细失败原因与解决方案" onclick="app.showArchiveError('${a.id}')">❓ 原因</button>
-                <button class="btn btn-warning btn-sm" title="重新尝试解包与分析" onclick="app.retryArchive('${a.id}')">🔄 重试</button>
+                ${isManagerOrOwner ? `<button class="btn btn-warning btn-sm" title="重新尝试解包与分析" onclick="app.retryArchive('${a.id}')">🔄 重试</button>` : ''}
               ` : '-')}
             </td>
           `;
@@ -1517,8 +1606,8 @@ const app = {
           }
 
           const pinBadge = a.pinned
-            ? `<span class="badge badge-warning" style="cursor: pointer;" onclick="app.toggleArchivePin('${a.id}', false)" title="已锁定保护：免除生命周期超期和磁盘高水位自愈清理。点击可解除锁定">🔒 已保护</span>`
-            : `<span class="badge badge-muted" style="cursor: pointer;" onclick="app.toggleArchivePin('${a.id}', true)" title="未锁定：受保留天数与紧急水位自愈清理管理。点击可开启保护锁定">未保护</span>`;
+            ? `<span class="badge badge-warning" style="${isManagerOrOwner ? 'cursor: pointer;' : ''}" onclick="${isManagerOrOwner ? `app.toggleArchivePin('${a.id}', false)` : ''}" title="已锁定保护：免除生命周期超期和磁盘高水位自愈清理。${isManagerOrOwner ? '点击可解除锁定' : ''}">🔒 已保护</span>`
+            : `<span class="badge badge-muted" style="${isManagerOrOwner ? 'cursor: pointer;' : ''}" onclick="${isManagerOrOwner ? `app.toggleArchivePin('${a.id}', true)` : ''}" title="未锁定：受保留天数与紧急水位自愈清理管理。${isManagerOrOwner ? '点击可开启保护锁定' : ''}">未保护</span>`;
 
           tr.innerHTML = `
             <td>
@@ -1527,6 +1616,7 @@ const app = {
                 <strong>${this.escape(a.filename)}</strong>
               </div>
             </td>
+            <td><span class="badge badge-muted" style="font-size: 11px;">👤 ${this.escape(a.username || '-')}</span></td>
             <td>${tagsHtml}${remarkHtml}</td>
             <td><code>.${a.format}</code></td>
             <td>${sizeMB} MB</td>
@@ -1539,15 +1629,18 @@ const app = {
               ${isReady ? `
                 <button class="btn btn-secondary btn-sm" onclick="app.viewFiles('${a.id}')">📁 浏览</button>
                 <button class="btn btn-primary btn-sm" onclick="app.viewDiagnosis('${a.id}')">🛡️ 报告</button>
+                <button class="btn btn-secondary btn-sm" title="一键生成整包分享链接" onclick="app.shareArchive('${a.id}')">🔗 分享</button>
                 <button class="btn btn-secondary btn-sm" title="下载原日志压缩包" onclick="app.downloadArchive('${a.id}')">📥 下载</button>
               ` : ''}
               ${a.status === 'failed' ? `
                 <button class="btn btn-danger btn-sm" title="查看详细失败原因与解决方案" onclick="app.showArchiveError('${a.id}')">❓ 原因</button>
-                <button class="btn btn-warning btn-sm" title="重新尝试解包与分析" onclick="app.retryArchive('${a.id}')">🔄 重试</button>
+                ${isManagerOrOwner ? `<button class="btn btn-warning btn-sm" title="重新尝试解包与分析" onclick="app.retryArchive('${a.id}')">🔄 重试</button>` : ''}
               ` : ''}
-              <button class="btn btn-sm ${a.pinned ? 'btn-warning' : 'btn-secondary'}" title="${a.pinned ? '点击解除保护锁定' : '点击开启保护锁定 (免除自动清理)'}" onclick="app.toggleArchivePin('${a.id}', ${!a.pinned})">${a.pinned ? '🔓 解锁' : '🔒 保护'}</button>
-              <button class="btn btn-secondary btn-sm" title="修改标签与备注" onclick="app.openEditArchiveMetaModal('${a.id}')">🏷️ 标记</button>
-              <button class="btn btn-danger btn-sm" onclick="app.deleteArchive('${a.id}')">删除</button>
+              ${isManagerOrOwner ? `
+                <button class="btn btn-sm ${a.pinned ? 'btn-warning' : 'btn-secondary'}" title="${a.pinned ? '点击解除保护锁定' : '点击开启保护锁定 (免除自动清理)'}" onclick="app.toggleArchivePin('${a.id}', ${!a.pinned})">${a.pinned ? '🔓 解锁' : '🔒 保护'}</button>
+                <button class="btn btn-secondary btn-sm" title="修改标签与备注" onclick="app.openEditArchiveMetaModal('${a.id}')">🏷️ 标记</button>
+                <button class="btn btn-danger btn-sm" onclick="app.deleteArchive('${a.id}')">删除</button>
+              ` : ''}
             </td>
           `;
         }
@@ -2038,9 +2131,136 @@ const app = {
     }
   },
 
+  // ================= 一键生成分享链接与直达 =================
+
+  async shareArchive(archiveID) {
+    const archive = this.archives.find(a => a.id === archiveID) || (this.currentViewingArchiveID === archiveID ? { id: archiveID, filename: document.getElementById("file-browser-title")?.innerText || archiveID } : { id: archiveID, filename: archiveID });
+    try {
+      const res = await this.api("/api/shares", "POST", {
+        archive_id: archiveID,
+      });
+      if (!res.ok) {
+        throw new Error(await res.text());
+      }
+      const data = await res.json();
+      const shareUrl = `${window.location.origin}${window.location.pathname}?archive_id=${encodeURIComponent(archiveID)}&share=${encodeURIComponent(data.share_id)}`;
+
+      // 写入系统剪贴板
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(shareUrl).catch(() => {});
+      }
+
+      const descEl = document.getElementById("share-modal-target-desc");
+      if (descEl) {
+        descEl.innerHTML = `📦 完整日志包：<strong>${this.escape(data.archive_name || archive.filename || archiveID)}</strong>`;
+      }
+      const inputEl = document.getElementById("share-modal-url-input");
+      if (inputEl) {
+        inputEl.value = shareUrl;
+      }
+      const copyBtn = document.getElementById("btn-share-modal-copy");
+      if (copyBtn) {
+        copyBtn.innerText = "📋 复制链接";
+        copyBtn.className = "btn btn-primary";
+      }
+
+      this.openModal("modal-share-link");
+    } catch (e) {
+      alert("生成分享链接失败: " + e.message);
+    }
+  },
+
+  shareCurrentArchive() {
+    if (!this.currentViewingArchiveID) {
+      alert("当前未处于任何日志包浏览状态");
+      return;
+    }
+    this.shareArchive(this.currentViewingArchiveID);
+  },
+
+  async shareCurrentLog() {
+    if (!this.currentViewingArchiveID) {
+      alert("当前未处于任何日志浏览状态");
+      return;
+    }
+    if (!this.currentViewingFile || !this.currentViewingFile.relPath) {
+      this.shareCurrentArchive();
+      return;
+    }
+
+    const archiveID = this.currentViewingArchiveID;
+    const relPath = this.currentViewingFile.relPath;
+    const archive = this.archives.find(a => a.id === archiveID) || { id: archiveID, filename: "日志包" };
+
+    try {
+      const res = await this.api("/api/shares", "POST", {
+        archive_id: archiveID,
+        file_path: relPath,
+      });
+      if (!res.ok) {
+        throw new Error(await res.text());
+      }
+      const data = await res.json();
+      const shareUrl = `${window.location.origin}${window.location.pathname}?archive_id=${encodeURIComponent(archiveID)}&file=${encodeURIComponent(relPath)}&share=${encodeURIComponent(data.share_id)}`;
+
+      // 写入系统剪贴板
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(shareUrl).catch(() => {});
+      }
+
+      const descEl = document.getElementById("share-modal-target-desc");
+      if (descEl) {
+        descEl.innerHTML = `📄 具体日志文件：<strong style="color: var(--primary);">${this.escape(relPath)}</strong> <br><span style="color: var(--text-dim); font-size: 11px;">所属日志包: ${this.escape(data.archive_name || archive.filename || archiveID)}</span>`;
+      }
+      const inputEl = document.getElementById("share-modal-url-input");
+      if (inputEl) {
+        inputEl.value = shareUrl;
+      }
+      const copyBtn = document.getElementById("btn-share-modal-copy");
+      if (copyBtn) {
+        copyBtn.innerText = "📋 复制链接";
+        copyBtn.className = "btn btn-primary";
+      }
+
+      this.openModal("modal-share-link");
+    } catch (e) {
+      alert("生成文件分享链接失败: " + e.message);
+    }
+  },
+
+  copyShareModalUrl() {
+    const input = document.getElementById("share-modal-url-input");
+    const btn = document.getElementById("btn-share-modal-copy");
+    if (!input || !input.value) return;
+
+    input.select();
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(input.value).then(() => {
+        if (btn) {
+          btn.innerText = "✅ 已复制到剪贴板！";
+          btn.className = "btn btn-success";
+          setTimeout(() => {
+            if (btn) {
+              btn.innerText = "📋 复制链接";
+              btn.className = "btn btn-primary";
+            }
+          }, 2500);
+        }
+      }).catch(() => {
+        document.execCommand("copy");
+      });
+    } else {
+      document.execCommand("copy");
+    }
+  },
+
+  openLoginFromShare() {
+    this.openModal("modal-login");
+  },
+
   // ================= 在线文件树与日志查看 =================
 
-  async viewFiles(archiveID) {
+  async viewFiles(archiveID, targetFilePath = "") {
     this.currentViewingArchiveID = archiveID;
     this.currentViewingFile = null;
     this.browserFiles = [];
@@ -2055,6 +2275,8 @@ const app = {
     document.getElementById("viewer-meta").innerText = "";
     const dlBtn = document.getElementById("btn-download-current-file");
     if (dlBtn) dlBtn.style.display = "none";
+    const shareFileBtn = document.getElementById("btn-share-current-file");
+    if (shareFileBtn) shareFileBtn.style.display = "none";
     const statusBadge = document.getElementById("viewer-scroll-status");
     if (statusBadge) statusBadge.style.display = "none";
 
@@ -2140,16 +2362,26 @@ const app = {
         });
       }
 
-      // 若当前未选中任何文件，默认打开第一个非目录文件，并展开其父目录链路
-      const firstFile = this.browserFiles.find(f => !f.is_directory);
-      if (firstFile) {
-        this.ensureParentDirsExpanded(firstFile.relative_path);
+      // 若指定了目标文件，则优先打开目标文件；否则默认打开第一个非目录文件
+      let fileToOpen = null;
+      if (targetFilePath) {
+        fileToOpen = this.browserFiles.find(f => !f.is_directory && f.relative_path === targetFilePath);
+        if (!fileToOpen) {
+          fileToOpen = this.browserFiles.find(f => !f.is_directory && (f.relative_path.endsWith(targetFilePath) || targetFilePath.endsWith(f.relative_path)));
+        }
+      }
+      if (!fileToOpen) {
+        fileToOpen = this.browserFiles.find(f => !f.is_directory);
+      }
+
+      if (fileToOpen) {
+        this.ensureParentDirsExpanded(fileToOpen.relative_path);
       }
 
       this.renderFileTree(archiveID, this.browserFiles);
 
-      if (firstFile) {
-        this.loadFileContent(archiveID, firstFile.relative_path, firstFile.size);
+      if (fileToOpen) {
+        this.loadFileContent(archiveID, fileToOpen.relative_path, fileToOpen.size);
       }
 
       // 检查并恢复用户偏好的全屏最大化状态
@@ -2902,6 +3134,11 @@ const app = {
       const fileName = relPath.split("/").pop() || "log.txt";
       dlBtn.style.display = "inline-flex";
       dlBtn.innerHTML = `📥 下载此文件 (${this.escape(fileName)})`;
+    }
+
+    const shareCurrentFileBtn = document.getElementById("btn-share-current-file");
+    if (shareCurrentFileBtn) {
+      shareCurrentFileBtn.style.display = "inline-flex";
     }
 
     // 嗅探当前文件是否匹配自定义时序图表解析规则

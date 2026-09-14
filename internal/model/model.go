@@ -102,6 +102,17 @@ type LogArchive struct {
 	FinishTime      time.Time `json:"finish_time"`
 }
 
+// ShareLink 日志分享链接实体 (支持一键生成安全直达链接)
+type ShareLink struct {
+	ID        string    `json:"id"`         // 分享唯一标识/Token，如 "sh_abc123"
+	ArchiveID string    `json:"archive_id"` // 所属日志归档包ID
+	FilePath  string    `json:"file_path"`  // 可选：指定直接打开的文件路径
+	CreatedBy string    `json:"created_by"` // 创建分享的用户名
+	CreatedAt time.Time `json:"created_at"` // 创建时间
+	ExpiresAt time.Time `json:"expires_at"` // 过期时间 (零值表示永久有效)
+}
+
+
 // RetentionConfig 日志生命周期保留与磁盘高水位自愈配置
 type RetentionConfig struct {
 	RetentionDays             int      `json:"retention_days"`              // 保留天数 (默认 180 天，即 6 个月；0 为不限)

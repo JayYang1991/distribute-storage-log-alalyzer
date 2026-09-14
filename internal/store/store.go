@@ -30,6 +30,7 @@ var (
 	bucketDecommissionedNodes = []byte("decommissioned_nodes")
 	bucketPreprocessRules     = []byte("preprocess_rules")
 	bucketChartScripts        = []byte("chart_script_rules")
+	bucketShares              = []byte("shares")
 )
 
 type Store struct {
@@ -56,7 +57,7 @@ func NewStore(cfg *config.Config) (*Store, error) {
 
 	// 初始化各 bucket
 	err = db.Update(func(tx *bolt.Tx) error {
-		for _, b := range [][]byte{bucketUsers, bucketNodes, bucketArchives, bucketRules, bucketReports, bucketSettings, bucketAlarms, bucketDecommissionedNodes, bucketPreprocessRules, bucketChartScripts} {
+		for _, b := range [][]byte{bucketUsers, bucketNodes, bucketArchives, bucketRules, bucketReports, bucketSettings, bucketAlarms, bucketDecommissionedNodes, bucketPreprocessRules, bucketChartScripts, bucketShares} {
 			if _, err := tx.CreateBucketIfNotExists(b); err != nil {
 				return err
 			}
@@ -667,6 +668,45 @@ func (s *Store) DeleteArchive(id, username string, isAdmin bool) error {
 
 	return s.db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketArchives)
+		return b.Delete([]byte(id))
+	})
+}
+
+// ================= 分享链接管理 =================
+
+func (s *Store) SaveShareLink(share *model.ShareLink) error {
+	data, err := json.Marshal(share)
+	if err != nil {
+		return err
+	}
+	return s.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketShares)
+		return b.Put([]byte(share.ID), data)
+	})
+}
+
+func (s *Store) GetShareLink(id string) (*model.ShareLink, error) {
+	var share model.ShareLink
+	err := s.db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketShares)
+		data := b.Get([]byte(id))
+		if data == nil {
+			return errors.New("share link not found")
+		}
+		return json.Unmarshal(data, &share)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if !share.ExpiresAt.IsZero() && time.Now().After(share.ExpiresAt) {
+		return nil, errors.New("share link has expired")
+	}
+	return &share, nil
+}
+
+func (s *Store) DeleteShareLink(id string) error {
+	return s.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketShares)
 		return b.Delete([]byte(id))
 	})
 }

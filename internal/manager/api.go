@@ -154,6 +154,10 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/archives/", s.handleArchiveItem)
 	mux.HandleFunc("/api/settings/retention", s.handleRetentionSettings)
 
+	// 日志快速分享
+	mux.HandleFunc("/api/shares", s.handleShares)
+	mux.HandleFunc("/api/shares/", s.handleShareItem)
+
 	// 检索
 	mux.HandleFunc("/api/search", s.handleSearch)
 
@@ -240,20 +244,37 @@ func (s *Server) authenticate(r *http.Request) (*model.User, error) {
 		token = r.URL.Query().Get("token")
 	}
 	if token == "" {
+		token = r.Header.Get("X-Share-Token")
+	}
+	if token == "" {
+		token = r.URL.Query().Get("share")
+	}
+	if token == "" {
 		return nil, fmt.Errorf("未登录或 Token 缺失")
 	}
 
 	val, ok := s.sessions.Load(token)
-	if !ok {
-		return nil, fmt.Errorf("登录会话已过期，请重新登录")
+	if ok {
+		username := val.(string)
+		user, err := s.store.GetUserByUsername(username)
+		if err != nil {
+			return nil, fmt.Errorf("用户不存在")
+		}
+		return user, nil
 	}
 
-	username := val.(string)
-	user, err := s.store.GetUserByUsername(username)
-	if err != nil {
-		return nil, fmt.Errorf("用户不存在")
+	// 检查是否是有效的分享凭证 (Share Token，用于免登录只读浏览日志)
+	if share, err := s.store.GetShareLink(token); err == nil && share != nil {
+		return &model.User{
+			ID:          "guest_" + share.ID,
+			Username:    "guest",
+			Role:        "guest",
+			DisplayName: "访客 (分享链接)",
+			Status:      "active",
+		}, nil
 	}
-	return user, nil
+
+	return nil, fmt.Errorf("登录会话已过期，请重新登录")
 }
 
 // ================= 认证接口 =================
@@ -1295,8 +1316,14 @@ func (s *Server) handleArchives(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	isAdmin := currentUser.Role == model.RoleAdmin
-	archives, err := s.store.ListArchives(currentUser.Username, isAdmin)
+	scope := strings.TrimSpace(r.URL.Query().Get("scope"))
+	filterUser := ""
+	if scope == "mine" {
+		filterUser = currentUser.Username
+	}
+
+	// 全员共享模式：默认列出所有成员上传的日志包；当指定 scope=mine 时筛选当前用户
+	archives, err := s.store.ListArchives(filterUser, filterUser == "")
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -1492,6 +1519,10 @@ func (s *Server) handleUploadArchive(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusUnauthorized)
 		return
 	}
+	if currentUser.Role == "guest" {
+		http.Error(w, "访客模式无权上传日志包", http.StatusForbidden)
+		return
+	}
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -1630,9 +1661,25 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 	}
 
 	isAdmin := currentUser.Role == model.RoleAdmin
-	if !isAdmin && archive.Username != currentUser.Username {
-		http.Error(w, "无权访问此日志包", http.StatusForbidden)
-		return
+	isOwner := archive.Username == currentUser.Username
+
+	// 访客（基于分享链接访问）安全校验：必须匹配该分享凭证所授权的 archive_id
+	if currentUser.Role == "guest" {
+		shareToken := r.Header.Get("X-Share-Token")
+		if shareToken == "" {
+			shareToken = r.URL.Query().Get("share")
+		}
+		if shareToken == "" {
+			shareToken = r.URL.Query().Get("token")
+		}
+		if shareToken == "" {
+			shareToken = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		}
+		share, sErr := s.store.GetShareLink(shareToken)
+		if sErr != nil || share == nil || share.ArchiveID != archiveID {
+			http.Error(w, "分享凭证无效或无权访问此日志包", http.StatusForbidden)
+			return
+		}
 	}
 
 	// 获取内部子压缩包/独立子节点列表 (用于同包内基准差分比对)
@@ -2108,6 +2155,10 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 
 	// 更新归档包标签与备注信息
 	if len(parts) == 1 && (r.Method == http.MethodPut || r.Method == http.MethodPost) {
+		if !isAdmin && !isOwner {
+			http.Error(w, "无权修改该日志包的标签与备注", http.StatusForbidden)
+			return
+		}
 		var req struct {
 			Tags   interface{} `json:"tags"`
 			Remark string      `json:"remark"`
@@ -2151,6 +2202,10 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 
 	// 重新触发解包与分析调度
 	if len(parts) == 2 && parts[1] == "retry" && (r.Method == http.MethodPost || r.Method == http.MethodPut) {
+		if !isAdmin && !isOwner {
+			http.Error(w, "无权重新调度该日志归档包", http.StatusForbidden)
+			return
+		}
 		archive.Status = "extracting"
 		archive.ErrorMsg = ""
 		_ = s.store.SaveArchive(archive)
@@ -2166,7 +2221,7 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 
 	// 删除归档包
 	if r.Method == http.MethodDelete {
-		if !isAdmin && archive.Username != currentUser.Username {
+		if !isAdmin && !isOwner {
 			http.Error(w, "无权删除该日志归档包", http.StatusForbidden)
 			return
 		}
@@ -2228,9 +2283,22 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if currentUser.Role != model.RoleAdmin && archive.Username != currentUser.Username {
-		http.Error(w, "无权访问此归档日志", http.StatusForbidden)
-		return
+	if currentUser.Role == "guest" {
+		shareToken := r.Header.Get("X-Share-Token")
+		if shareToken == "" {
+			shareToken = r.URL.Query().Get("share")
+		}
+		if shareToken == "" {
+			shareToken = r.URL.Query().Get("token")
+		}
+		if shareToken == "" {
+			shareToken = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		}
+		share, sErr := s.store.GetShareLink(shareToken)
+		if sErr != nil || share == nil || share.ArchiveID != q.ArchiveID {
+			http.Error(w, "分享凭证无效或无权检索此日志", http.StatusForbidden)
+			return
+		}
 	}
 
 	if archive.ExtractPath == "" || archive.Status != "ready" {
@@ -2391,10 +2459,24 @@ func (s *Server) handleReports(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "归档不存在", http.StatusNotFound)
 		return
 	}
+	_ = archive
 
-	if currentUser.Role != model.RoleAdmin && archive.Username != currentUser.Username {
-		http.Error(w, "无权访问此报告", http.StatusForbidden)
-		return
+	if currentUser.Role == "guest" {
+		shareToken := r.Header.Get("X-Share-Token")
+		if shareToken == "" {
+			shareToken = r.URL.Query().Get("share")
+		}
+		if shareToken == "" {
+			shareToken = r.URL.Query().Get("token")
+		}
+		if shareToken == "" {
+			shareToken = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		}
+		share, sErr := s.store.GetShareLink(shareToken)
+		if sErr != nil || share == nil || share.ArchiveID != archiveID {
+			http.Error(w, "分享凭证无效或无权访问此报告", http.StatusForbidden)
+			return
+		}
 	}
 
 	report, err := s.store.GetReport(archiveID)
@@ -2429,6 +2511,105 @@ func detectArchiveFormat(name string) string {
 	default:
 		return "log"
 	}
+}
+
+// ================= 日志快速分享 API =================
+
+// handleShares POST /api/shares 创建分享凭证
+func (s *Server) handleShares(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	currentUser, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+	if currentUser.Role == "guest" {
+		http.Error(w, "访客模式无法创建新的分享链接", http.StatusForbidden)
+		return
+	}
+
+	var req struct {
+		ArchiveID string `json:"archive_id"`
+		FilePath  string `json:"file_path"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "请求格式错误: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	if req.ArchiveID == "" {
+		http.Error(w, "archive_id 不能为空", http.StatusBadRequest)
+		return
+	}
+
+	archive, err := s.store.GetArchive(req.ArchiveID)
+	if err != nil {
+		http.Error(w, "归档日志不存在", http.StatusNotFound)
+		return
+	}
+
+	tokenBytes := make([]byte, 16)
+	_, _ = rand.Read(tokenBytes)
+	shareID := fmt.Sprintf("sh_%s", hex.EncodeToString(tokenBytes))
+
+	share := &model.ShareLink{
+		ID:        shareID,
+		ArchiveID: req.ArchiveID,
+		FilePath:  req.FilePath,
+		CreatedBy: currentUser.Username,
+		CreatedAt: time.Now(),
+		ExpiresAt: time.Time{}, // 永久有效
+	}
+
+	if err := s.store.SaveShareLink(share); err != nil {
+		http.Error(w, "保存分享记录失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"share_id":     share.ID,
+		"archive_id":   share.ArchiveID,
+		"file_path":    share.FilePath,
+		"created_by":   share.CreatedBy,
+		"created_at":   share.CreatedAt,
+		"archive_name": archive.Filename,
+	})
+}
+
+// handleShareItem GET /api/shares/{id} 获取分享详情
+func (s *Server) handleShareItem(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	shareID := strings.TrimPrefix(r.URL.Path, "/api/shares/")
+	share, err := s.store.GetShareLink(shareID)
+	if err != nil {
+		http.Error(w, "分享链接不存在或已过期", http.StatusNotFound)
+		return
+	}
+
+	archive, err := s.store.GetArchive(share.ArchiveID)
+	if err != nil {
+		http.Error(w, "关联的归档日志已不存在或已删除", http.StatusNotFound)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"share_id":     share.ID,
+		"archive_id":   share.ArchiveID,
+		"file_path":    share.FilePath,
+		"created_by":   share.CreatedBy,
+		"created_at":   share.CreatedAt,
+		"archive":      archive,
+	})
 }
 
 // ================= 高可用 HA API 处理函数 =================
@@ -3642,9 +3823,10 @@ func (s *Server) handleAIDiagnosisStream(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "归档日志不存在", http.StatusNotFound)
 		return
 	}
+	_ = archive
 
-	if currentUser.Role != model.RoleAdmin && archive.Username != currentUser.Username {
-		http.Error(w, "无权分析此日志归档", http.StatusForbidden)
+	if currentUser.Role == "guest" {
+		http.Error(w, "访客模式不支持触发 AI 分析", http.StatusForbidden)
 		return
 	}
 
