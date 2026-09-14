@@ -971,6 +971,9 @@ tr:hover td {
 
 .file-viewer-content {
   flex: 1;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
   overflow-y: auto;
   padding: 8px 0;
   font-family: "Courier New", "JetBrains Mono", monospace;
@@ -1230,6 +1233,26 @@ mark.v-match.v-match-active {
   background: rgba(245, 158, 11, 0.15);
   color: #fbbf24;
   border: 1px solid rgba(245, 158, 11, 0.3);
+}
+
+.csv-bottom-sentinel {
+  padding: 12px;
+  text-align: center;
+  font-size: 11px;
+  color: #64748b;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.csv-bottom-sentinel.loading {
+  color: var(--primary);
+}
+
+.csv-bottom-sentinel.finished {
+  color: #64748b;
+  opacity: 0.85;
 }
 
 .csv-pagination-bar {

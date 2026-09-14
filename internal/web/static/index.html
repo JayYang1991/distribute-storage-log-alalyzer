@@ -1162,12 +1162,13 @@
                 </div>
               </div>
 
-              <!-- 表格滚动渲染区 -->
-              <div class="csv-table-scroll" id="csv-table-scroll">
+              <!-- 表格滚动渲染区 (支持向下滚动/下拉自动追加加载后续页) -->
+              <div class="csv-table-scroll" id="csv-table-scroll" onscroll="app.onCsvTableScroll()">
                 <table class="csv-table" id="csv-data-table">
                   <thead id="csv-table-thead"></thead>
                   <tbody id="csv-table-tbody"></tbody>
                 </table>
+                <div id="csv-bottom-sentinel" class="csv-bottom-sentinel"></div>
               </div>
 
               <!-- CSV 底部分页导航 -->
