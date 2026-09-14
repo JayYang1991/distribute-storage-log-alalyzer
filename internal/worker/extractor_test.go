@@ -690,5 +690,101 @@ func TestSubArchivesExcludeIPConsolidation(t *testing.T) {
 	t.Logf("✔ IP 格式压缩包排除合并为 '10' 目录且非 IP 压缩包正常合并测试全部通过！")
 }
 
+// 验证 parseLogFirstLineTime 对 [06-04 10:18] 等格式的时间提取与先后顺序比较
+func TestParseLogFirstLineTime_BracketTime(t *testing.T) {
+	s1, ok1 := parseLogFirstLineTime("[06-04 10:18] [INFO] early task started")
+	if !ok1 {
+		t.Fatalf("未能识别 [06-04 10:18] 格式时间")
+	}
+
+	s2, ok2 := parseLogFirstLineTime("[06-04 10:25] [WARN] middle warning occurred")
+	if !ok2 {
+		t.Fatalf("未能识别 [06-04 10:25] 格式时间")
+	}
+
+	s3, ok3 := parseLogFirstLineTime("[06-04 10:25:30] [ERROR] precise seconds error")
+	if !ok3 {
+		t.Fatalf("未能识别 [06-04 10:25:30] 格式时间")
+	}
+
+	s4, ok4 := parseLogFirstLineTime("[2026-06-04 10:30] [INFO] with year time")
+	if !ok4 {
+		t.Fatalf("未能识别 [2026-06-04 10:30] 格式时间")
+	}
+
+	if !(s1 < s2) {
+		t.Errorf("期望 10:18 的时间分值小于 10:25, 实际: s1=%f, s2=%f", s1, s2)
+	}
+	if !(s2 < s3) {
+		t.Errorf("期望 10:25 的时间分值小于 10:25:30, 实际: s2=%f, s3=%f", s2, s3)
+	}
+	if !(s3 < s4) {
+		t.Errorf("期望 10:25:30 的时间分值小于 10:30, 实际: s3=%f, s4=%f", s3, s4)
+	}
+	t.Logf("✔ [06-04 10:18] 等格式时间提取及先后顺序比较验证通过！")
+}
+
+// 验证前缀相同的文件在内容为 [06-04 10:18] 开头的时间格式时，严格按照先后顺序合并
+func TestConsolidateRotatedLogs_BracketTimeOrder(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "extractor_bracket_order_*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	// 故意以乱序名称创建同前缀 (app) 的三个文件
+	// 文件 A (时间居中 10:25)
+	fA := filepath.Join(tempDir, "app.log.2")
+	_ = os.WriteFile(fA, []byte("[06-04 10:25] mid event line 1\n[06-04 10:26] mid event line 2\n"), 0644)
+
+	// 文件 B (时间最早 10:18)
+	fB := filepath.Join(tempDir, "app.log.3")
+	_ = os.WriteFile(fB, []byte("[06-04 10:18] early start line 1\n[06-04 10:20] early start line 2\n"), 0644)
+
+	// 文件 C (时间最晚 11:00)
+	fC := filepath.Join(tempDir, "app.log.1")
+	_ = os.WriteFile(fC, []byte("[06-04 11:00] latest finish line 1\n"), 0644)
+
+	lineMap := make(map[string]int64)
+	consolidateRotatedLogsRecursively(tempDir, lineMap)
+
+	// 验证合并后的单一文件 app
+	mergedAppFile := filepath.Join(tempDir, "app")
+	content, err := os.ReadFile(mergedAppFile)
+	if err != nil {
+		t.Fatalf("读取合并后的 app 文件失败: %v", err)
+	}
+
+	lines := strings.Split(strings.TrimSpace(string(content)), "\n")
+	if len(lines) != 5 {
+		t.Fatalf("期望合并后包含 5 行日志，实际: %d 行\n%s", len(lines), string(content))
+	}
+
+	// 验证每行的先后时间顺序
+	expectedPrefixes := []string{
+		"[06-04 10:18]",
+		"[06-04 10:20]",
+		"[06-04 10:25]",
+		"[06-04 10:26]",
+		"[06-04 11:00]",
+	}
+
+	for i, exp := range expectedPrefixes {
+		if !strings.HasPrefix(lines[i], exp) {
+			t.Errorf("第 %d 行顺序错误: 期望以 %s 开头，实际为: %s", i+1, exp, lines[i])
+		}
+	}
+
+	// 原始碎片文件必须被清理
+	for _, f := range []string{fA, fB, fC} {
+		if _, err := os.Stat(f); err == nil {
+			t.Errorf("原始碎片文件 %s 期望被删除，但仍然存在", f)
+		}
+	}
+
+	t.Logf("✔ [06-04 10:18] 格式按时间先后顺序逐级合并验证全部通过！")
+}
+
+
 
 

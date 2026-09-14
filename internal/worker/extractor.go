@@ -194,10 +194,13 @@ func moveDirContents(srcDir, dstDir string) error {
 }
 
 var (
-	reDmesgUptime = regexp.MustCompile(`^\[\s*(\d+(?:\.\d+)?)\]`)
-	reIsoTime     = regexp.MustCompile(`(\d{4}[-/]\d{2}[-/]\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?)`)
-	reSyslogTime  = regexp.MustCompile(`^(?:<\d+>)?([A-Z][a-z]{2}\s+\d+\s+\d{2}:\d{2}:\d{2})`)
-	reIPv4Leading = regexp.MustCompile(`^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:[^0-9]|$)`)
+	reDmesgUptime         = regexp.MustCompile(`^\[\s*(\d+(?:\.\d+)?)\]`)
+	reBracketDateTime     = regexp.MustCompile(`^\[\s*(\d{4})[-/](\d{1,2})[-/](\d{1,2})[ T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.(\d+))?\s*\]`)
+	reBracketMonthDayTime = regexp.MustCompile(`^\[\s*(\d{1,2})[-/](\d{1,2})[ T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.(\d+))?\s*\]`)
+	reIsoTime             = regexp.MustCompile(`(\d{4}[-/]\d{2}[-/]\d{2}[ T]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?)`)
+	reMonthDayTime        = regexp.MustCompile(`^(\d{1,2})[-/](\d{1,2})[ T\s]+(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\.(\d+))?`)
+	reSyslogTime          = regexp.MustCompile(`^(?:<\d+>)?([A-Z][a-z]{2}\s+\d+\s+\d{2}:\d{2}:\d{2})`)
+	reIPv4Leading         = regexp.MustCompile(`^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:[^0-9]|$)`)
 )
 
 var syslogMonthMap = map[string]int{
@@ -299,7 +302,60 @@ func parseLogFirstLineTime(line string) (float64, bool) {
 		}
 	}
 
-	// 2. ISO 8601 / RFC3339: 2026-09-13 01:08:09 或 2026-09-13T01:08:09
+	// 2. 带方括号的年月日时间: [2026-06-04 10:18], [2026-06-04 10:18:25] 等
+	if m := reBracketDateTime.FindStringSubmatch(clean); len(m) > 5 {
+		year, _ := strconv.Atoi(m[1])
+		month, _ := strconv.Atoi(m[2])
+		day, _ := strconv.Atoi(m[3])
+		hour, _ := strconv.Atoi(m[4])
+		min, _ := strconv.Atoi(m[5])
+		sec := 0
+		if len(m) > 6 && m[6] != "" {
+			sec, _ = strconv.Atoi(m[6])
+		}
+		nsec := 0
+		if len(m) > 7 && m[7] != "" {
+			subStr := m[7]
+			if len(subStr) > 9 {
+				subStr = subStr[:9]
+			} else {
+				subStr = subStr + strings.Repeat("0", 9-len(subStr))
+			}
+			nsec, _ = strconv.Atoi(subStr)
+		}
+		if month >= 1 && month <= 12 && day >= 1 && day <= 31 && hour >= 0 && hour <= 23 && min >= 0 && min <= 59 && sec >= 0 && sec <= 59 {
+			t := time.Date(year, time.Month(month), day, hour, min, sec, nsec, time.UTC)
+			return float64(t.UnixNano()) / 1e9, true
+		}
+	}
+
+	// 3. 带方括号的月日时间: 如 [06-04 10:18], [06-04 10:18:25], [06/04 10:18:25.123] 等
+	if m := reBracketMonthDayTime.FindStringSubmatch(clean); len(m) > 4 {
+		month, _ := strconv.Atoi(m[1])
+		day, _ := strconv.Atoi(m[2])
+		hour, _ := strconv.Atoi(m[3])
+		min, _ := strconv.Atoi(m[4])
+		sec := 0
+		if len(m) > 5 && m[5] != "" {
+			sec, _ = strconv.Atoi(m[5])
+		}
+		nsec := 0
+		if len(m) > 6 && m[6] != "" {
+			subStr := m[6]
+			if len(subStr) > 9 {
+				subStr = subStr[:9]
+			} else {
+				subStr = subStr + strings.Repeat("0", 9-len(subStr))
+			}
+			nsec, _ = strconv.Atoi(subStr)
+		}
+		if month >= 1 && month <= 12 && day >= 1 && day <= 31 && hour >= 0 && hour <= 23 && min >= 0 && min <= 59 && sec >= 0 && sec <= 59 {
+			t := time.Date(2026, time.Month(month), day, hour, min, sec, nsec, time.UTC)
+			return float64(t.UnixNano()) / 1e9, true
+		}
+	}
+
+	// 4. ISO 8601 / RFC3339: 2026-09-13 01:08:09 或 2026-09-13T01:08:09 或 2026-09-13 01:08
 	if m := reIsoTime.FindStringSubmatch(clean); len(m) > 1 {
 		timeStr := strings.Replace(m[1], "/", "-", -1)
 		timeStr = strings.Replace(timeStr, "T", " ", -1)
@@ -307,6 +363,7 @@ func parseLogFirstLineTime(line string) (float64, bool) {
 			"2006-01-02 15:04:05.999999999",
 			"2006-01-02 15:04:05.999",
 			"2006-01-02 15:04:05",
+			"2006-01-02 15:04",
 		}
 		for _, layout := range formats {
 			if t, err := time.Parse(layout, timeStr); err == nil {
@@ -315,7 +372,33 @@ func parseLogFirstLineTime(line string) (float64, bool) {
 		}
 	}
 
-	// 3. 传统 Syslog: Sep 13 01:08:09 或 <34>Sep 13 01:08:09
+	// 5. 无括号的月日时间: 如 06-04 10:18:25 或 06-04 10:18
+	if m := reMonthDayTime.FindStringSubmatch(clean); len(m) > 4 {
+		month, _ := strconv.Atoi(m[1])
+		day, _ := strconv.Atoi(m[2])
+		hour, _ := strconv.Atoi(m[3])
+		min, _ := strconv.Atoi(m[4])
+		sec := 0
+		if len(m) > 5 && m[5] != "" {
+			sec, _ = strconv.Atoi(m[5])
+		}
+		nsec := 0
+		if len(m) > 6 && m[6] != "" {
+			subStr := m[6]
+			if len(subStr) > 9 {
+				subStr = subStr[:9]
+			} else {
+				subStr = subStr + strings.Repeat("0", 9-len(subStr))
+			}
+			nsec, _ = strconv.Atoi(subStr)
+		}
+		if month >= 1 && month <= 12 && day >= 1 && day <= 31 && hour >= 0 && hour <= 23 && min >= 0 && min <= 59 && sec >= 0 && sec <= 59 {
+			t := time.Date(2026, time.Month(month), day, hour, min, sec, nsec, time.UTC)
+			return float64(t.UnixNano()) / 1e9, true
+		}
+	}
+
+	// 6. 传统 Syslog: Sep 13 01:08:09 或 <34>Sep 13 01:08:09
 	if m := reSyslogTime.FindStringSubmatch(clean); len(m) > 1 {
 		parts := strings.Fields(m[1])
 		if len(parts) >= 3 {
