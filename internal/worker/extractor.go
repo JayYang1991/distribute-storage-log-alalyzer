@@ -454,6 +454,35 @@ func cleanPrefixList(rawPrefixes []string) []string {
 	return finalPrefixes
 }
 
+// extractFileExtension 提取文件的有效类型后缀名（如 .log, .csv, .txt 等）
+// 若尾缀是纯数字轮转序号（如 .1, .2）或备份后缀 (.bak, .old)，会向前查找真实扩展名
+func extractFileExtension(fileName string) string {
+	ext := filepath.Ext(fileName)
+	if ext == "" {
+		return ""
+	}
+
+	trimmedExt := strings.TrimPrefix(ext, ".")
+	isDigits := true
+	for _, ch := range trimmedExt {
+		if ch < '0' || ch > '9' {
+			isDigits = false
+			break
+		}
+	}
+
+	if isDigits || trimmedExt == "bak" || trimmedExt == "old" {
+		baseWithoutExt := fileName[:len(fileName)-len(ext)]
+		prevExt := filepath.Ext(baseWithoutExt)
+		if prevExt != "" {
+			return prevExt
+		}
+		return ""
+	}
+
+	return ext
+}
+
 func fallbackLogScore(filePath string) float64 {
 	base := filepath.Base(filePath)
 	// 1. 优先检查文件名中是否包含精确年月日时分秒 (如 2026-06-01_10-00, 20260601_100025 等)
@@ -957,8 +986,36 @@ func consolidateRotatedLogsRecursively(targetDir string, lineMap map[string]int6
 				sortedPaths = append(sortedPaths, item.path)
 			}
 
-			// 规则 2：合并同前缀的文件为以该前缀命名的单一文件 (如 mon.0.log + mon.1.log -> mon)
-			finalFile := filepath.Join(curDir, prefix)
+			// 规则 2：合并同前缀的文件为单一文件
+			finalFileName := prefix
+			isCustomPrefix := false
+			for _, cp := range cleanCustomPrefixes {
+				if prefix == cp {
+					isCustomPrefix = true
+					break
+				}
+			}
+
+			if isCustomPrefix {
+				// 自定义字符串前缀合并后的文件名需要保留最后面的后缀名（如果有的话）
+				var targetExt string
+				for i := len(sortedPaths) - 1; i >= 0; i-- {
+					ext := extractFileExtension(filepath.Base(sortedPaths[i]))
+					if ext != "" {
+						targetExt = ext
+						break
+					}
+				}
+				if targetExt != "" && !strings.HasSuffix(strings.ToLower(prefix), strings.ToLower(targetExt)) {
+					if strings.HasSuffix(prefix, ".") {
+						finalFileName = prefix + strings.TrimPrefix(targetExt, ".")
+					} else {
+						finalFileName = prefix + targetExt
+					}
+				}
+			}
+
+			finalFile := filepath.Join(curDir, finalFileName)
 
 			if err := mergeLogFilesIntoOne(finalFile, sortedPaths, lineMap); err != nil {
 				log.Printf("[Extractor] 逐级合并同前缀日志失败 %s: %v", finalFile, err)
@@ -1015,14 +1072,23 @@ func ExtractArchive(archivePath, targetDir string, customPrefixes ...string) ([]
 			var prefix string
 			if matchedCustom != "" {
 				prefix = matchedCustom
+				finalFileName = prefix
+				targetExt := extractFileExtension(cleanBase)
+				if targetExt != "" && !strings.HasSuffix(strings.ToLower(prefix), strings.ToLower(targetExt)) {
+					if strings.HasSuffix(prefix, ".") {
+						finalFileName = prefix + strings.TrimPrefix(targetExt, ".")
+					} else {
+						finalFileName = prefix + targetExt
+					}
+				}
 			} else {
 				prefix = getLogPrefixBeforeDot(fileName)
 				if prefix == "" {
 					prefix = cleanBase
 				}
+				finalFileName = prefix
 			}
 			destDir = filepath.Join(targetDir, prefix)
-			finalFileName = prefix
 		}
 		_ = os.MkdirAll(destDir, 0755)
 		if aType == archSingleGz {

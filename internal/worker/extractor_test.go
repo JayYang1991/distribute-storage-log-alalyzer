@@ -838,16 +838,21 @@ func TestExtractArchiveCustomPrefixes(t *testing.T) {
 		t.Fatalf("期望总行数为 6, 实际为 %d", totalLines)
 	}
 
-	// 验证合并后的单一文件 cluster/my_app_
-	mergedFile := filepath.Join(targetDir, "cluster", "my_app_")
+	// 验证合并后的单一文件 cluster/my_app_.log (成功保留最后面的后缀名 .log)
+	mergedFile := filepath.Join(targetDir, "cluster", "my_app_.log")
 	content, err := os.ReadFile(mergedFile)
 	if err != nil {
-		t.Fatalf("读取合并后的 my_app_ 失败: %v", err)
+		t.Fatalf("读取合并后的 my_app_.log 失败: %v", err)
+	}
+
+	// 验证无后缀文件不存在
+	if _, err := os.Stat(filepath.Join(targetDir, "cluster", "my_app_")); err == nil {
+		t.Errorf("文件不应为无后缀的 my_app_，应为带后缀的 my_app_.log")
 	}
 
 	lines := strings.Split(strings.TrimSpace(string(content)), "\n")
 	if len(lines) != 4 {
-		t.Fatalf("期望 my_app_ 合并后包含 4 行日志，实际: %d 行\n%s", len(lines), string(content))
+		t.Fatalf("期望 my_app_.log 合并后包含 4 行日志，实际: %d 行\n%s", len(lines), string(content))
 	}
 
 	// 验证时间升序: 10:00 -> 11:00 -> 12:00
@@ -885,6 +890,85 @@ func TestExtractArchiveCustomPrefixes(t *testing.T) {
 	}
 
 	t.Logf("✔ 自定义前缀按时间升序合并为1个文件测试通过！共找到 %d 个文件项", len(fileList))
+}
+
+func TestExtractArchiveCustomPrefixesSuffixCases(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "custom_prefix_suffix_*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	archivePath := filepath.Join(tempDir, "test_suffixes.tar.gz")
+	targetDir := filepath.Join(tempDir, "extracted")
+
+	outFile, err := os.Create(archivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw := gzip.NewWriter(outFile)
+	tw := tar.NewWriter(gw)
+
+	filesData := map[string]string{
+		// 1. 常见 .csv 扩展名，前缀为 app
+		"sub1/app.0.csv": "col1,col2\na,1\n",
+		"sub1/app.1.csv": "b,2\n",
+		// 2. 常见 .txt 扩展名，前缀为 service_
+		"sub2/service_01.txt": "service line 1\n",
+		"sub2/service_02.txt": "service line 2\n",
+		// 3. 无任何后缀的文件，前缀为 raw_
+		"sub3/raw_01": "raw data 1\n",
+		"sub3/raw_02": "raw data 2\n",
+	}
+
+	for name, content := range filesData {
+		hdr := &tar.Header{
+			Name: name,
+			Mode: 0644,
+			Size: int64(len(content)),
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = tw.Close()
+	_ = gw.Close()
+	_ = outFile.Close()
+
+	// 传入多个自定义前缀 "app", "service_", "raw_"
+	_, _, err = ExtractArchive(archivePath, targetDir, "app, service_, raw_")
+	if err != nil {
+		t.Fatalf("ExtractArchive 失败: %v", err)
+	}
+
+	// 验证 1: sub1/app.csv 存在且保留了 .csv 后缀
+	appCsv := filepath.Join(targetDir, "sub1", "app.csv")
+	if data, err := os.ReadFile(appCsv); err != nil {
+		t.Errorf("期望生成 sub1/app.csv，但读取失败: %v", err)
+	} else if !strings.Contains(string(data), "col1,col2") {
+		t.Errorf("sub1/app.csv 内容不符合预期: %s", string(data))
+	}
+
+	// 验证 2: sub2/service_.txt 存在且保留了 .txt 后缀
+	serviceTxt := filepath.Join(targetDir, "sub2", "service_.txt")
+	if data, err := os.ReadFile(serviceTxt); err != nil {
+		t.Errorf("期望生成 sub2/service_.txt，但读取失败: %v", err)
+	} else if !strings.Contains(string(data), "service line 1") {
+		t.Errorf("sub2/service_.txt 内容不符合预期: %s", string(data))
+	}
+
+	// 验证 3: sub3/raw_ 无后缀文件正常合并
+	rawNoExt := filepath.Join(targetDir, "sub3", "raw_")
+	if data, err := os.ReadFile(rawNoExt); err != nil {
+		t.Errorf("期望生成 sub3/raw_，但读取失败: %v", err)
+	} else if !strings.Contains(string(data), "raw data 1") {
+		t.Errorf("sub3/raw_ 内容不符合预期: %s", string(data))
+	}
+
+	t.Logf("✔ 自定义前缀保留最后后缀名各种场景（.csv, .txt, 无后缀）测试全部通过！")
 }
 
 
