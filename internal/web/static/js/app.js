@@ -159,6 +159,9 @@ const app = {
     // 归档标签输入实时查重与唯一性校验
     this.bindTagValidation();
 
+    // 初始化多文件浏览标签栏交互（滚轮水平滑动、溢出翻页、下拉列表管理）
+    this.initViewerTabsEvents();
+
     // 定时轮询（每 10 秒刷新节点与任务）
     setInterval(() => {
       if (this.token && !document.hidden) {
@@ -4554,24 +4557,203 @@ const app = {
 
   // ================= 多文件浏览标签栏 (Tabs Bar) 管理 =================
 
+  // 初始化标签栏事件监听（滚轮横向滚动、左右滚动更新、点击外部关闭下拉等）
+  initViewerTabsEvents() {
+    const tabsScroll = document.getElementById("viewer-tabs-scroll");
+    if (tabsScroll) {
+      // 鼠标滚轮垂直滑动 deltaY 转换为标签栏水平滚动，让用户用鼠标滚轮自如浏览所有标签
+      tabsScroll.addEventListener("wheel", (e) => {
+        if (e.deltaY !== 0) {
+          e.preventDefault();
+          tabsScroll.scrollLeft += e.deltaY;
+          this.updateTabScrollButtons();
+        }
+      }, { passive: false });
+
+      tabsScroll.addEventListener("scroll", () => {
+        this.updateTabScrollButtons();
+      });
+    }
+
+    // 窗口尺寸变化时重新计算滚动按钮状态
+    window.addEventListener("resize", () => {
+      this.updateTabScrollButtons();
+    });
+
+    // 点击页面其他区域自动收起标签下拉列表
+    document.addEventListener("click", (e) => {
+      const dropdown = document.getElementById("tab-list-dropdown");
+      const toggleBtn = document.getElementById("btn-tab-dropdown-toggle");
+      if (dropdown && dropdown.style.display !== "none") {
+        if (!dropdown.contains(e.target) && (!toggleBtn || !toggleBtn.contains(e.target))) {
+          this.closeTabListDropdown();
+        }
+      }
+    });
+  },
+
+  // 更新左右滚动导航按钮可用状态
+  updateTabScrollButtons() {
+    const tabsScroll = document.getElementById("viewer-tabs-scroll");
+    const btnLeft = document.getElementById("btn-tab-scroll-left");
+    const btnRight = document.getElementById("btn-tab-scroll-right");
+    if (!tabsScroll || !btnLeft || !btnRight) return;
+
+    const maxScrollLeft = tabsScroll.scrollWidth - tabsScroll.clientWidth;
+    const isOverflowing = maxScrollLeft > 2;
+
+    if (!isOverflowing) {
+      btnLeft.style.display = "none";
+      btnRight.style.display = "none";
+    } else {
+      btnLeft.style.display = "inline-flex";
+      btnRight.style.display = "inline-flex";
+      btnLeft.disabled = tabsScroll.scrollLeft <= 2;
+      btnRight.disabled = tabsScroll.scrollLeft >= maxScrollLeft - 2;
+    }
+  },
+
+  // 向左滚动标签栏
+  scrollTabsLeft() {
+    const tabsScroll = document.getElementById("viewer-tabs-scroll");
+    if (!tabsScroll) return;
+    tabsScroll.scrollBy({ left: -220, behavior: "smooth" });
+    setTimeout(() => this.updateTabScrollButtons(), 250);
+  },
+
+  // 向右滚动标签栏
+  scrollTabsRight() {
+    const tabsScroll = document.getElementById("viewer-tabs-scroll");
+    if (!tabsScroll) return;
+    tabsScroll.scrollBy({ left: 220, behavior: "smooth" });
+    setTimeout(() => this.updateTabScrollButtons(), 250);
+  },
+
+  // 打开/关闭已打开文件下拉菜单
+  toggleTabListDropdown(event) {
+    if (event) event.stopPropagation();
+    const dropdown = document.getElementById("tab-list-dropdown");
+    if (!dropdown) return;
+
+    if (dropdown.style.display !== "none") {
+      this.closeTabListDropdown();
+    } else {
+      dropdown.style.display = "flex";
+      const input = document.getElementById("tab-dropdown-search-input");
+      if (input) {
+        input.value = "";
+      }
+      this.renderTabListDropdown();
+      if (input) {
+        setTimeout(() => input.focus(), 50);
+      }
+    }
+  },
+
+  // 关闭已打开文件下拉菜单
+  closeTabListDropdown() {
+    const dropdown = document.getElementById("tab-list-dropdown");
+    if (dropdown) dropdown.style.display = "none";
+  },
+
+  // 渲染已打开文件下拉列表项
+  renderTabListDropdown(filterKeyword = "") {
+    const container = document.getElementById("tab-list-dropdown-items");
+    const countBadge = document.getElementById("tab-dropdown-total-count");
+    if (!container) return;
+
+    const totalCount = (this.openedTabs || []).length;
+    if (countBadge) countBadge.innerText = totalCount;
+
+    if (!this.openedTabs || this.openedTabs.length === 0) {
+      container.innerHTML = '<div class="tab-list-empty">暂无打开的标签</div>';
+      return;
+    }
+
+    const kw = (filterKeyword || "").trim().toLowerCase();
+    const currentFile = this.currentViewingFile;
+    let html = "";
+    let matchCount = 0;
+
+    this.openedTabs.forEach((tab, idx) => {
+      const nameMatch = (tab.name || "").toLowerCase().includes(kw);
+      const pathMatch = (tab.relPath || "").toLowerCase().includes(kw);
+      if (kw && !nameMatch && !pathMatch) return;
+      matchCount++;
+
+      const isActive = currentFile && currentFile.archiveID === tab.archiveID && currentFile.relPath === tab.relPath;
+      const isCsv = (tab.relPath || "").toLowerCase().endsWith(".csv");
+      const isLog = (tab.relPath || "").toLowerCase().includes(".log");
+      const icon = isCsv ? "📊" : (isLog ? "📋" : "📄");
+
+      html += `<div class="tab-list-item${isActive ? ' active' : ''}" onclick="app.switchToTab(${idx}); app.closeTabListDropdown();" title="${this.escape(tab.relPath)}">
+        <span class="tab-list-item-icon">${icon}</span>
+        <div class="tab-list-item-info">
+          <div class="tab-list-item-name">${this.escape(tab.name)}</div>
+          <div class="tab-list-item-path">${this.escape(tab.relPath)}</div>
+        </div>
+        <button class="tab-list-item-close" onclick="event.stopPropagation(); app.closeTab(${idx}, event); app.renderTabListDropdown();" title="关闭此标签">✕</button>
+      </div>`;
+    });
+
+    if (matchCount === 0) {
+      container.innerHTML = '<div class="tab-list-empty">未匹配到相关打开文件</div>';
+    } else {
+      container.innerHTML = html;
+      setTimeout(() => {
+        const activeEl = container.querySelector(".tab-list-item.active");
+        if (activeEl) {
+          activeEl.scrollIntoView({ block: "nearest" });
+        }
+      }, 30);
+    }
+  },
+
+  // 过滤下拉列表项
+  filterTabListDropdown(keyword) {
+    this.renderTabListDropdown(keyword);
+  },
+
+  // 关闭除当前查看文件外的其他所有标签
+  closeOtherTabs() {
+    if (!this.openedTabs || this.openedTabs.length <= 1) return;
+    if (!this.currentViewingFile) {
+      this.closeAllTabs();
+      return;
+    }
+
+    this.openedTabs = this.openedTabs.filter(tab =>
+      tab.archiveID === this.currentViewingFile.archiveID && tab.relPath === this.currentViewingFile.relPath
+    );
+    this.renderViewerTabs();
+    this.closeTabListDropdown();
+  },
+
   // 渲染多文件已打开标签列表
   renderViewerTabs() {
     const tabsBar = document.getElementById("viewer-tabs-bar");
     const tabsScroll = document.getElementById("viewer-tabs-scroll");
     const tabsActions = document.getElementById("viewer-tabs-actions");
+    const countBadge = document.getElementById("tab-count-badge");
+    const totalCount = document.getElementById("tab-dropdown-total-count");
     if (!tabsBar || !tabsScroll) return;
 
     if (!this.openedTabs || this.openedTabs.length === 0) {
       tabsBar.style.display = "none";
       if (tabsActions) tabsActions.style.display = "none";
       tabsScroll.innerHTML = "";
+      this.closeTabListDropdown();
       return;
     }
 
     tabsBar.style.display = "flex";
     if (tabsActions) {
-      tabsActions.style.display = this.openedTabs.length > 1 ? "flex" : "none";
+      tabsActions.style.display = "flex";
     }
+
+    const tabLen = this.openedTabs.length;
+    if (countBadge) countBadge.innerText = tabLen;
+    if (totalCount) totalCount.innerText = tabLen;
 
     const currentFile = this.currentViewingFile;
     let html = "";
@@ -4581,7 +4763,7 @@ const app = {
       const isLog = tab.relPath.toLowerCase().includes(".log");
       const icon = isCsv ? "📊" : (isLog ? "📋" : "📄");
 
-      html += `<div class="viewer-tab-item${isActive ? ' active' : ''}" onclick="app.switchToTab(${idx})" title="${this.escape(tab.relPath)}">
+      html += `<div class="viewer-tab-item${isActive ? ' active' : ''}" onclick="app.switchToTab(${idx})" onauxclick="if(event.button===1){app.closeTab(${idx}, event)}" title="${this.escape(tab.relPath)} (支持滚轮滑动，中键或✕关闭)">
         <span class="viewer-tab-icon">${icon}</span>
         <span class="viewer-tab-title">${this.escape(tab.name)}</span>
         <span class="viewer-tab-close" onclick="app.closeTab(${idx}, event)" title="关闭标签页">✕</span>
@@ -4590,12 +4772,23 @@ const app = {
 
     tabsScroll.innerHTML = html;
 
+    // 刷新滚动按钮显示与禁用状态
+    this.updateTabScrollButtons();
+
+    // 若下拉菜单正处于打开状态，同步刷新其列表
+    const dropdown = document.getElementById("tab-list-dropdown");
+    if (dropdown && dropdown.style.display !== "none") {
+      const kw = document.getElementById("tab-dropdown-search-input") ? document.getElementById("tab-dropdown-search-input").value : "";
+      this.renderTabListDropdown(kw);
+    }
+
     // 确保激活标签滚入当前视口
     setTimeout(() => {
       const activeEl = tabsScroll.querySelector(".viewer-tab-item.active");
       if (activeEl) {
         activeEl.scrollIntoView({ behavior: "smooth", block: "nearest", inline: "nearest" });
       }
+      this.updateTabScrollButtons();
     }, 50);
   },
 
@@ -4638,6 +4831,7 @@ const app = {
   // 关闭全部标签
   closeAllTabs() {
     this.openedTabs = [];
+    this.closeTabListDropdown();
     this.clearViewerContent();
     this.renderViewerTabs();
   },

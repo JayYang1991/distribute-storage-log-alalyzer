@@ -1276,9 +1276,42 @@ mark.v-match.v-match-active {
   background: rgba(11, 15, 25, 0.95);
   border-bottom: 1px solid var(--border-color);
   min-height: 38px;
-  overflow: hidden;
+  overflow: visible; /* 允许下拉菜单浮层正常弹出 */
   flex-shrink: 0;
   user-select: none;
+  position: relative;
+  z-index: 25;
+}
+
+/* 标签栏左右滚动导航按钮 */
+.btn-tab-nav {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 28px;
+  background: rgba(15, 23, 42, 0.7);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #94a3b8;
+  font-size: 16px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  flex-shrink: 0;
+  border-radius: var(--radius-sm);
+  margin: 0 2px;
+  line-height: 1;
+}
+
+.btn-tab-nav:hover:not(:disabled) {
+  background: rgba(30, 41, 59, 0.9);
+  color: #38bdf8;
+  border-color: rgba(56, 189, 248, 0.3);
+}
+
+.btn-tab-nav:disabled {
+  opacity: 0.25;
+  cursor: default;
+  pointer-events: none;
 }
 
 .viewer-tabs-scroll {
@@ -1287,47 +1320,56 @@ mark.v-match.v-match-active {
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: thin;
-  scrollbar-color: rgba(255, 255, 255, 0.15) transparent;
+  scrollbar-color: rgba(255, 255, 255, 0.25) transparent;
   flex: 1;
   min-width: 0;
   padding: 0 4px;
-  gap: 2px;
+  gap: 3px;
+  scroll-behavior: smooth;
 }
 
 .viewer-tabs-scroll::-webkit-scrollbar {
-  height: 3px;
+  height: 5px;
 }
 .viewer-tabs-scroll::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.15);
-  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.2);
+  border-radius: 4px;
+}
+.viewer-tabs-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(56, 189, 248, 0.5);
 }
 
 .viewer-tab-item {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 8px 12px;
+  padding: 6px 12px;
   font-size: 12px;
   color: #94a3b8;
-  background: rgba(15, 23, 42, 0.5);
-  border-right: 1px solid rgba(255, 255, 255, 0.05);
+  background: rgba(15, 23, 42, 0.6);
+  border: 1px solid rgba(255, 255, 255, 0.06);
   border-bottom: 2px solid transparent;
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
   cursor: pointer;
   white-space: nowrap;
   transition: all 0.15s ease;
   position: relative;
+  max-width: 220px;
 }
 
 .viewer-tab-item:hover {
   background: rgba(30, 41, 59, 0.7);
   color: #f1f5f9;
+  border-color: rgba(255, 255, 255, 0.15);
 }
 
 .viewer-tab-item.active {
   background: rgba(30, 41, 59, 0.95);
   color: #38bdf8;
+  border-color: rgba(56, 189, 248, 0.3) rgba(56, 189, 248, 0.3) transparent rgba(56, 189, 248, 0.3);
   border-bottom: 2px solid var(--primary);
   font-weight: 500;
+  box-shadow: 0 -2px 6px rgba(0, 0, 0, 0.2);
 }
 
 .viewer-tab-icon {
@@ -1336,7 +1378,7 @@ mark.v-match.v-match-active {
 }
 
 .viewer-tab-title {
-  max-width: 170px;
+  max-width: 150px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1363,16 +1405,18 @@ mark.v-match.v-match-active {
 .viewer-tabs-actions {
   display: flex;
   align-items: center;
-  padding: 0 10px;
+  padding: 0 6px;
   border-left: 1px solid var(--border-color);
   background: rgba(11, 15, 25, 0.95);
   flex-shrink: 0;
+  gap: 4px;
+  position: relative;
 }
 
 .btn-tab-action {
-  background: transparent;
-  border: none;
-  color: #64748b;
+  background: rgba(30, 41, 59, 0.5);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #94a3b8;
   font-size: 11px;
   padding: 4px 8px;
   border-radius: var(--radius-sm);
@@ -1380,12 +1424,211 @@ mark.v-match.v-match-active {
   transition: all 0.15s ease;
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
+  white-space: nowrap;
 }
 
 .btn-tab-action:hover {
+  color: #f1f5f9;
+  background: rgba(51, 65, 85, 0.8);
+  border-color: rgba(255, 255, 255, 0.2);
+}
+
+.btn-tab-action.btn-tab-close-all:hover {
   color: #ef4444;
+  background: rgba(239, 68, 68, 0.15);
+  border-color: rgba(239, 68, 68, 0.3);
+}
+
+/* 全部已打开标签下拉面板 (Dropdown Panel) */
+.tab-list-dropdown {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  width: 360px;
+  max-height: 480px;
+  background: #0f172a;
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  border-radius: var(--radius-md);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6), 0 0 1px rgba(255, 255, 255, 0.2);
+  display: flex;
+  flex-direction: column;
+  z-index: 1000;
+  margin-top: 4px;
+  overflow: hidden;
+  animation: tabDropdownFade 0.15s ease-out;
+}
+
+@keyframes tabDropdownFade {
+  from { opacity: 0; transform: translateY(-6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.tab-list-dropdown-header {
+  padding: 10px 12px 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(15, 23, 42, 0.95);
+}
+
+.tab-list-dropdown-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.tab-list-dropdown-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: #f1f5f9;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tab-list-dropdown-btn-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.tab-list-action-sm {
+  font-size: 11px;
+  color: #94a3b8;
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 4px;
+  padding: 2px 6px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+
+.tab-list-action-sm:hover {
+  color: #38bdf8;
+  border-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.1);
+}
+
+.tab-list-action-sm.danger:hover {
+  color: #ef4444;
+  border-color: #ef4444;
   background: rgba(239, 68, 68, 0.1);
+}
+
+.tab-list-dropdown-search {
+  width: 100%;
+  font-size: 12px;
+  background: rgba(2, 6, 23, 0.7);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #f8fafc;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  outline: none;
+  box-sizing: border-box;
+}
+
+.tab-list-dropdown-search:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.15);
+}
+
+.tab-list-dropdown-body {
+  overflow-y: auto;
+  max-height: 380px;
+  padding: 4px;
+}
+
+.tab-list-item {
+  display: flex;
+  align-items: center;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: all 0.12s ease;
+  gap: 8px;
+  position: relative;
+}
+
+.tab-list-item:hover {
+  background: rgba(30, 41, 59, 0.8);
+}
+
+.tab-list-item.active {
+  background: rgba(56, 189, 248, 0.15);
+  border-left: 3px solid var(--primary);
+}
+
+.tab-list-item-icon {
+  font-size: 14px;
+  flex-shrink: 0;
+}
+
+.tab-list-item-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.tab-list-item-name {
+  font-size: 12px;
+  color: #f1f5f9;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.tab-list-item.active .tab-list-item-name {
+  color: #38bdf8;
+  font-weight: 600;
+}
+
+.tab-list-item-path {
+  font-size: 11px;
+  color: #64748b;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tab-list-item-size {
+  font-size: 11px;
+  color: #94a3b8;
+  flex-shrink: 0;
+  margin-right: 4px;
+}
+
+.tab-list-item-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  color: #64748b;
+  font-size: 11px;
+  flex-shrink: 0;
+  opacity: 0.6;
+  transition: all 0.12s;
+}
+
+.tab-list-item:hover .tab-list-item-close {
+  opacity: 1;
+}
+
+.tab-list-item-close:hover {
+  background: rgba(239, 68, 68, 0.2);
+  color: #ef4444;
+}
+
+.tab-list-empty-tip,
+.tab-list-empty {
+  padding: 24px 12px;
+  text-align: center;
+  color: #64748b;
+  font-size: 12px;
 }
 
 /* 日志检索命中条目 */

@@ -1190,11 +1190,31 @@
           <div class="file-viewer" style="flex: 1; display: flex; flex-direction: column; min-width: 0;">
             <!-- 顶栏 0: 多文件浏览标签栏 (Tabs Bar) -->
             <div class="file-viewer-tabs-bar" id="viewer-tabs-bar" style="display: none;">
+              <button class="btn-tab-nav btn-tab-nav-prev" id="btn-tab-scroll-left" onclick="app.scrollTabsLeft()" title="向左滚动标签页 (或在标签栏滑动鼠标滚轮)">‹</button>
               <div class="viewer-tabs-scroll" id="viewer-tabs-scroll">
                 <!-- 动态渲染已打开文件标签项 -->
               </div>
+              <button class="btn-tab-nav btn-tab-nav-next" id="btn-tab-scroll-right" onclick="app.scrollTabsRight()" title="向右滚动标签页 (或在标签栏滑动鼠标滚轮)">›</button>
               <div class="viewer-tabs-actions" id="viewer-tabs-actions" style="display: none;">
-                <button class="btn-tab-action" onclick="app.closeAllTabs()" title="关闭所有标签页">✕ 关闭全部</button>
+                <button class="btn-tab-action" id="btn-tab-dropdown-toggle" onclick="app.toggleTabListDropdown(event)" title="查看全部已打开文件列表与快速切换">
+                  📑 <span id="tab-count-badge">0</span> ▾
+                </button>
+                <div class="tab-list-dropdown" id="tab-list-dropdown" style="display: none;" onclick="event.stopPropagation()">
+                  <div class="tab-list-dropdown-header">
+                    <div class="tab-list-dropdown-title-row">
+                      <span class="tab-list-dropdown-title">📑 已打开文件 (<span id="tab-dropdown-total-count">0</span>)</span>
+                      <div class="tab-list-dropdown-btn-group">
+                        <button class="tab-list-action-sm" onclick="app.closeOtherTabs()" title="关闭除当前文件外的其他所有标签">关闭其他</button>
+                        <button class="tab-list-action-sm danger" onclick="app.closeAllTabs()" title="关闭所有标签页">全部关闭</button>
+                      </div>
+                    </div>
+                    <input type="text" id="tab-dropdown-search-input" class="tab-list-dropdown-search" placeholder="输入文件名快速查找..." oninput="app.filterTabListDropdown(this.value)">
+                  </div>
+                  <div class="tab-list-dropdown-body" id="tab-list-dropdown-items">
+                    <!-- 动态渲染下拉文件清单 -->
+                  </div>
+                </div>
+                <button class="btn-tab-action btn-tab-close-all" onclick="app.closeAllTabs()" title="关闭所有标签页">✕ 全部</button>
               </div>
             </div>
 
