@@ -1064,6 +1064,307 @@ mark.v-match.v-match-active {
   z-index: 10;
 }
 
+/* ================= CSV 结构化数据表格浏览视图 ================= */
+.csv-viewer-wrapper {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+  background: rgba(10, 15, 29, 0.7);
+}
+
+.csv-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  background: rgba(15, 23, 42, 0.85);
+  backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--border-color);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.csv-toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 280px;
+}
+
+.csv-toolbar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+  font-size: 12px;
+}
+
+.csv-table-scroll {
+  flex: 1;
+  overflow: auto;
+  position: relative;
+  background: transparent;
+}
+
+.csv-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #cbd5e1;
+}
+
+.csv-table th {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  background: rgba(15, 23, 42, 0.96);
+  backdrop-filter: blur(8px);
+  color: #94a3b8;
+  font-weight: 600;
+  text-align: left;
+  padding: 9px 12px;
+  border-bottom: 2px solid rgba(56, 189, 248, 0.3);
+  border-right: 1px solid rgba(255, 255, 255, 0.06);
+  user-select: none;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s, color 0.15s;
+}
+
+.csv-table th:hover {
+  background: rgba(30, 41, 59, 0.98);
+  color: #38bdf8;
+}
+
+.csv-table th.sorted-asc,
+.csv-table th.sorted-desc {
+  color: #38bdf8;
+  background: rgba(30, 41, 59, 0.98);
+  border-bottom-color: #38bdf8;
+}
+
+.csv-th-inner {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.csv-sort-icon {
+  font-size: 11px;
+  opacity: 0.45;
+  transition: opacity 0.15s;
+}
+
+.csv-table th:hover .csv-sort-icon,
+.csv-table th.sorted-asc .csv-sort-icon,
+.csv-table th.sorted-desc .csv-sort-icon {
+  opacity: 1;
+}
+
+.csv-th-index,
+.csv-td-index {
+  width: 48px;
+  min-width: 48px;
+  max-width: 48px;
+  text-align: center !important;
+  color: #64748b;
+  cursor: default !important;
+  background: rgba(15, 23, 42, 0.9) !important;
+  border-right: 1px solid rgba(255, 255, 255, 0.1) !important;
+}
+
+.csv-table td {
+  padding: 7px 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+  border-right: 1px solid rgba(255, 255, 255, 0.03);
+  white-space: nowrap;
+  max-width: 360px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.csv-table tr:nth-child(even) td {
+  background: rgba(255, 255, 255, 0.015);
+}
+
+.csv-table tr:hover td {
+  background: rgba(56, 189, 248, 0.07) !important;
+  color: #f8fafc;
+}
+
+.csv-cell-num {
+  font-family: "JetBrains Mono", "Courier New", monospace;
+  text-align: right;
+  color: #a5f3fc;
+}
+
+.csv-tag {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.3;
+}
+
+.csv-tag-success {
+  background: rgba(34, 197, 94, 0.15);
+  color: #4ade80;
+  border: 1px solid rgba(34, 197, 94, 0.3);
+}
+
+.csv-tag-danger {
+  background: rgba(239, 68, 68, 0.15);
+  color: #f87171;
+  border: 1px solid rgba(239, 68, 68, 0.3);
+}
+
+.csv-tag-warning {
+  background: rgba(245, 158, 11, 0.15);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.3);
+}
+
+.csv-pagination-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 14px;
+  background: rgba(15, 23, 42, 0.92);
+  border-top: 1px solid var(--border-color);
+  font-size: 12px;
+  color: #94a3b8;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* ================= 多文件浏览标签栏 (Tabs Bar) ================= */
+.file-viewer-tabs-bar {
+  display: flex;
+  align-items: center;
+  background: rgba(11, 15, 25, 0.95);
+  border-bottom: 1px solid var(--border-color);
+  min-height: 38px;
+  overflow: hidden;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.viewer-tabs-scroll {
+  display: flex;
+  align-items: center;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.15) transparent;
+  flex: 1;
+  min-width: 0;
+  padding: 0 4px;
+  gap: 2px;
+}
+
+.viewer-tabs-scroll::-webkit-scrollbar {
+  height: 3px;
+}
+.viewer-tabs-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.15);
+  border-radius: 3px;
+}
+
+.viewer-tab-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  font-size: 12px;
+  color: #94a3b8;
+  background: rgba(15, 23, 42, 0.5);
+  border-right: 1px solid rgba(255, 255, 255, 0.05);
+  border-bottom: 2px solid transparent;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+  position: relative;
+}
+
+.viewer-tab-item:hover {
+  background: rgba(30, 41, 59, 0.7);
+  color: #f1f5f9;
+}
+
+.viewer-tab-item.active {
+  background: rgba(30, 41, 59, 0.95);
+  color: #38bdf8;
+  border-bottom: 2px solid var(--primary);
+  font-weight: 500;
+}
+
+.viewer-tab-icon {
+  font-size: 13px;
+  opacity: 0.85;
+}
+
+.viewer-tab-title {
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.viewer-tab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  font-size: 10px;
+  color: #64748b;
+  margin-left: 2px;
+  transition: all 0.15s ease;
+}
+
+.viewer-tab-close:hover {
+  background: rgba(239, 68, 68, 0.2);
+  color: #ef4444;
+}
+
+.viewer-tabs-actions {
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  border-left: 1px solid var(--border-color);
+  background: rgba(11, 15, 25, 0.95);
+  flex-shrink: 0;
+}
+
+.btn-tab-action {
+  background: transparent;
+  border: none;
+  color: #64748b;
+  font-size: 11px;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: all 0.15s ease;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.btn-tab-action:hover {
+  color: #ef4444;
+  background: rgba(239, 68, 68, 0.1);
+}
+
 /* 日志检索命中条目 */
 .search-hit-item {
   background: rgba(15, 23, 42, 0.6);
