@@ -1682,13 +1682,46 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 获取内部子压缩包/独立子节点列表 (用于同包内基准差分比对)
+	// 获取内部子压缩包/独立子节点列表 (用于同包内基准差分比对，支持 ?dir= 逐层下钻)
 	if len(parts) == 2 && parts[1] == "sub-archives" {
 		if archive.ExtractPath == "" {
 			http.Error(w, "日志包解包尚未完成，请稍后重试", http.StatusBadRequest)
 			return
 		}
-		subs, err := DetectSubArchives(archive.ExtractPath)
+		subDir := r.URL.Query().Get("dir")
+
+		// 若日志存放在远程业务节点，代理从该业务节点获取目录列表
+		if archive.StorageNodeIP != "" && archive.StorageNodePort > 0 && archive.StorageNodeID != "manager_primary" {
+			reqURL := fmt.Sprintf("http://%s:%d/api/worker/storage/tree-nodes?archive_id=%s&extract_path=%s&dir=%s",
+				archive.StorageNodeIP, archive.StorageNodePort, archive.ID, url.QueryEscape(archive.ExtractPath), url.QueryEscape(subDir))
+			resp, err := s.httpClient.Get(reqURL)
+			if err == nil {
+				if resp.StatusCode == http.StatusOK {
+					var remoteNodes []*model.TreeNodeItem
+					if err := json.NewDecoder(resp.Body).Decode(&remoteNodes); err == nil {
+						resp.Body.Close()
+						remoteSubs := make([]model.SubArchiveItem, 0)
+						for _, rn := range remoteNodes {
+							if rn.IsDirectory {
+								remoteSubs = append(remoteSubs, model.SubArchiveItem{
+									Name:       rn.Name,
+									Path:       rn.RelativePath,
+									TotalFiles: rn.ChildCount,
+									TotalSize:  rn.Size,
+									HasNested:  rn.ChildCount > 0,
+								})
+							}
+						}
+						w.Header().Set("Content-Type", "application/json")
+						_ = json.NewEncoder(w).Encode(remoteSubs)
+						return
+					}
+				}
+				resp.Body.Close()
+			}
+		}
+
+		subs, err := DetectSubArchives(archive.ExtractPath, subDir)
 		if err != nil {
 			subs = []model.SubArchiveItem{}
 		}

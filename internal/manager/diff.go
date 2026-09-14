@@ -15,8 +15,8 @@ import (
 	"dist-log-analyzer/internal/model"
 )
 
-// DetectSubArchives 智能探测归档解压目录中包含的内部子压缩包/独立子节点模块 (支持穿透单层顶层包装目录)
-func DetectSubArchives(extractPath string) ([]model.SubArchiveItem, error) {
+// DetectSubArchives 智能探测归档解压目录或指定子目录中包含的内部子压缩包/独立子节点模块 (支持穿透单层顶层包装目录及多层递归逐级钻取)
+func DetectSubArchives(extractPath string, subDir ...string) ([]model.SubArchiveItem, error) {
 	if extractPath == "" {
 		return nil, fmt.Errorf("解压路径为空")
 	}
@@ -24,8 +24,27 @@ func DetectSubArchives(extractPath string) ([]model.SubArchiveItem, error) {
 		return nil, fmt.Errorf("归档解压目录不存在: %s", extractPath)
 	}
 
-	entries, err := os.ReadDir(extractPath)
+	targetRelDir := ""
+	if len(subDir) > 0 && subDir[0] != "" {
+		targetRelDir = filepath.Clean(subDir[0])
+		if targetRelDir == "." {
+			targetRelDir = ""
+		}
+	}
+
+	targetFullPath := extractPath
+	if targetRelDir != "" {
+		targetFullPath = filepath.Join(extractPath, targetRelDir)
+		if !model.IsSafeSubpath(extractPath, targetFullPath) {
+			return nil, fmt.Errorf("非法子目录路径: %s", targetRelDir)
+		}
+	}
+
+	entries, err := os.ReadDir(targetFullPath)
 	if err != nil {
+		if os.IsNotExist(err) {
+			return []model.SubArchiveItem{}, nil
+		}
 		return nil, fmt.Errorf("读取解压目录失败: %v", err)
 	}
 
@@ -37,11 +56,11 @@ func DetectSubArchives(extractPath string) ([]model.SubArchiveItem, error) {
 		}
 	}
 
-	searchBaseDir := extractPath
-	searchPrefix := ""
+	searchBaseDir := targetFullPath
+	searchPrefix := targetRelDir
 
-	// 若顶层仅有 1 个单一包装目录（如打包时多包了一层 cluster-dir/），智能穿透下钻一层
-	if len(dirEntries) == 1 {
+	// 若在根层级且仅有 1 个单一包装目录（如打包时多包了一层 cluster-dir/），智能穿透下钻一层
+	if targetRelDir == "" && len(dirEntries) == 1 {
 		singleSub := filepath.Join(extractPath, dirEntries[0].Name())
 		subEntries, sErr := os.ReadDir(singleSub)
 		if sErr == nil {
@@ -94,15 +113,13 @@ func DetectSubArchives(extractPath string) ([]model.SubArchiveItem, error) {
 			return nil
 		})
 
-		if totalFiles > 0 {
-			subArchives = append(subArchives, model.SubArchiveItem{
-				Name:       subName,
-				Path:       subRelPath,
-				TotalFiles: totalFiles,
-				TotalSize:  totalSize,
-				HasNested:  hasNested,
-			})
-		}
+		subArchives = append(subArchives, model.SubArchiveItem{
+			Name:       subName,
+			Path:       subRelPath,
+			TotalFiles: totalFiles,
+			TotalSize:  totalSize,
+			HasNested:  hasNested,
+		})
 	}
 
 	sort.Slice(subArchives, func(i, j int) bool {
@@ -111,6 +128,7 @@ func DetectSubArchives(extractPath string) ([]model.SubArchiveItem, error) {
 
 	return subArchives, nil
 }
+
 
 // CompareArchives 向前兼容的归档全包差分比对入口
 func (s *Server) CompareArchives(archiveIDA, archiveIDB string) (*model.DiffReport, error) {

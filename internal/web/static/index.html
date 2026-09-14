@@ -722,15 +722,36 @@
                   <div id="diff-parent-preview" class="diff-selection-card" style="display: none;"></div>
                 </div>
                 <div id="diff-sub-archives-box">
-                  <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 20px; margin-bottom: 16px;">
-                    <div class="form-group" style="margin-bottom: 0;">
-                      <label class="form-label" style="font-weight: 600; color: #34d399;">📗 基准内部子包 / 正常节点 A *</label>
-                      <select class="form-control" id="diff-sub-archive-a" onchange="app.updateDiffSubArchivePreview('a')" style="font-family: monospace; font-size: 12.5px;"></select>
+                  <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 20px; margin-bottom: 16px;">
+                    <!-- A 方逐层下钻选择器 -->
+                    <div class="form-group" style="margin-bottom: 0; display: flex; flex-direction: column; gap: 6px;">
+                      <div style="display: flex; justify-content: space-between; align-items: center;">
+                        <label class="form-label" style="font-weight: 600; color: #34d399; margin-bottom: 0;">📗 基准内部子包 / 正常节点 A *</label>
+                        <button class="btn btn-secondary btn-xs" id="btn-reset-cascade-a" onclick="app.resetDiffSubCascade('a')" title="重置回到第 1 层目录重新选择" style="display: none; padding: 2px 6px; font-size: 11px;">↩ 重选</button>
+                      </div>
+                      <div id="diff-sub-path-bar-a" style="display: none; font-size: 12px; padding: 6px 10px; background: rgba(52, 211, 153, 0.08); border: 1px solid rgba(52, 211, 153, 0.3); border-radius: 4px; color: #34d399; word-break: break-all;">
+                        选定路径: <strong id="diff-sub-path-text-a">-</strong>
+                      </div>
+                      <!-- 动态多层级下拉框容器 -->
+                      <div id="diff-sub-levels-a" style="display: flex; flex-direction: column; gap: 8px;">
+                        <select class="form-control" id="diff-sub-archive-a" onchange="app.onDiffSubLevelChange('a', 0)" style="font-family: monospace; font-size: 12px;"></select>
+                      </div>
                       <div id="diff-sub-preview-a" class="diff-selection-card" style="display: none;"></div>
                     </div>
-                    <div class="form-group" style="margin-bottom: 0;">
-                      <label class="form-label" style="font-weight: 600; color: #f87171;">📕 待测内部子包 / 故障节点 B *</label>
-                      <select class="form-control" id="diff-sub-archive-b" onchange="app.updateDiffSubArchivePreview('b')" style="font-family: monospace; font-size: 12.5px;"></select>
+
+                    <!-- B 方逐层下钻选择器 -->
+                    <div class="form-group" style="margin-bottom: 0; display: flex; flex-direction: column; gap: 6px;">
+                      <div style="display: flex; justify-content: space-between; align-items: center;">
+                        <label class="form-label" style="font-weight: 600; color: #f87171; margin-bottom: 0;">📕 待测内部子包 / 故障节点 B *</label>
+                        <button class="btn btn-secondary btn-xs" id="btn-reset-cascade-b" onclick="app.resetDiffSubCascade('b')" title="重置回到第 1 层目录重新选择" style="display: none; padding: 2px 6px; font-size: 11px;">↩ 重选</button>
+                      </div>
+                      <div id="diff-sub-path-bar-b" style="display: none; font-size: 12px; padding: 6px 10px; background: rgba(248, 113, 113, 0.08); border: 1px solid rgba(248, 113, 113, 0.3); border-radius: 4px; color: #f87171; word-break: break-all;">
+                        选定路径: <strong id="diff-sub-path-text-b">-</strong>
+                      </div>
+                      <!-- 动态多层级下拉框容器 -->
+                      <div id="diff-sub-levels-b" style="display: flex; flex-direction: column; gap: 8px;">
+                        <select class="form-control" id="diff-sub-archive-b" onchange="app.onDiffSubLevelChange('b', 0)" style="font-family: monospace; font-size: 12px;"></select>
+                      </div>
                       <div id="diff-sub-preview-b" class="diff-selection-card card-b" style="display: none;"></div>
                     </div>
                   </div>
@@ -741,6 +762,7 @@
                     </button>
                   </div>
                 </div>
+
               </div>
             </div>
           </div>

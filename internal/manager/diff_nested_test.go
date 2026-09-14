@@ -44,7 +44,42 @@ func TestDetectSubArchives(t *testing.T) {
 	if subs[1].Name != "node-02" || subs[1].TotalFiles != 1 || !subs[1].HasNested {
 		t.Errorf("node-02 元数据不符合预期: %+v", subs[1])
 	}
-	t.Logf("✔ 子包智能探测测试通过: %+v", subs)
+	t.Logf("✔ 顶层子包智能探测测试通过: %+v", subs)
+
+	// 测试逐层下钻第 2 层: node-01 -> logs
+	subsLvl1, err := DetectSubArchives(tempDir, "node-01")
+	if err != nil {
+		t.Fatalf("DetectSubArchives 下钻第 2 层失败: %v", err)
+	}
+	if len(subsLvl1) != 1 || subsLvl1[0].Name != "logs" || subsLvl1[0].Path != "node-01/logs" || !subsLvl1[0].HasNested {
+		t.Fatalf("下钻第 2 层结果不符合预期: %+v", subsLvl1)
+	}
+	t.Logf("✔ 下钻第 2 层测试通过: %+v", subsLvl1)
+
+	// 测试逐层下钻第 3 层: node-01/logs -> ceph
+	subsLvl2, err := DetectSubArchives(tempDir, "node-01/logs")
+	if err != nil {
+		t.Fatalf("DetectSubArchives 下钻第 3 层失败: %v", err)
+	}
+	if len(subsLvl2) != 1 || subsLvl2[0].Name != "ceph" || subsLvl2[0].Path != "node-01/logs/ceph" || subsLvl2[0].HasNested {
+		t.Fatalf("下钻第 3 层结果不符合预期 (叶子目录应该 has_nested=false): %+v", subsLvl2)
+	}
+	t.Logf("✔ 下钻第 3 层 (叶子层) 测试通过: %+v", subsLvl2)
+
+	// 测试叶子目录下钻返回空列表
+	subsLvl3, err := DetectSubArchives(tempDir, "node-01/logs/ceph")
+	if err != nil {
+		t.Fatalf("DetectSubArchives 叶子目录下钻失败: %v", err)
+	}
+	if len(subsLvl3) != 0 {
+		t.Fatalf("叶子目录下钻预期返回空列表，实际: %+v", subsLvl3)
+	}
+
+	// 测试目录遍历安全防护
+	_, err = DetectSubArchives(tempDir, "../")
+	if err == nil {
+		t.Fatalf("预期对越界路径返回错误，但未报错")
+	}
 }
 
 func TestCompareArchiveScopes_IntraArchiveNested(t *testing.T) {
@@ -107,7 +142,7 @@ func TestCompareArchiveScopes_IntraArchiveNested(t *testing.T) {
 	}
 	_ = st.SaveArchive(arc)
 
-	// 执行同一个压缩包内的多子包差分比对！
+	// 1. 执行同一个压缩包内的顶层子包差分比对！
 	report, err := server.CompareArchiveScopes("arc_cluster_sosreport", "node-ceph-healthy", "arc_cluster_sosreport", "node-ceph-faulty")
 	if err != nil {
 		t.Fatalf("同一压缩包内部子包差分对比失败: %v", err)
@@ -147,4 +182,15 @@ func TestCompareArchiveScopes_IntraArchiveNested(t *testing.T) {
 	}
 
 	t.Logf("✔ 同一压缩包内多子包基准差分诊断报告:\n%s", report.SummaryText)
+
+	// 2. 执行更深层级下钻差分比对 (精确下钻到 logs/ceph 子目录)
+	reportDeep, err := server.CompareArchiveScopes("arc_cluster_sosreport", "node-ceph-healthy/logs/ceph", "arc_cluster_sosreport", "node-ceph-faulty/logs/ceph")
+	if err != nil {
+		t.Fatalf("深层子目录差分对比失败: %v", err)
+	}
+	// 基准 A ceph 目录下 1 个文件，待测 B ceph 目录下 2 个文件
+	if reportDeep.TotalFilesA != 1 || reportDeep.TotalFilesB != 2 {
+		t.Errorf("深层目录文件数对齐统计错误: A=%d, B=%d", reportDeep.TotalFilesA, reportDeep.TotalFilesB)
+	}
+	t.Logf("✔ 逐层下钻深度子包差分测试通过! 文件数: %d vs %d, 模式数: %d", reportDeep.TotalFilesA, reportDeep.TotalFilesB, len(reportDeep.NewTemplates))
 }

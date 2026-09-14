@@ -4987,25 +4987,224 @@ const app = {
     previewEl.style.display = "flex";
   },
 
-  updateDiffSubArchivePreview(side) {
+  // 维护同包内逐层下钻状态
+  diffSubCascade: {
+    a: { selectedPath: "", pathStack: [] },
+    b: { selectedPath: "", pathStack: [] },
+  },
+
+  initDiffSubCascade() {
+    this.diffSubCascade = {
+      a: { selectedPath: "", pathStack: [] },
+      b: { selectedPath: "", pathStack: [] },
+    };
+  },
+
+  getDiffSubSelectedPath(side) {
+    if (this.diffSubCascade && this.diffSubCascade[side] && this.diffSubCascade[side].selectedPath) {
+      return this.diffSubCascade[side].selectedPath;
+    }
     const sel = document.getElementById(`diff-sub-archive-${side}`);
+    return sel?.value || "";
+  },
+
+  resetDiffSubCascade(side) {
+    if (!this.diffSubCascade) this.initDiffSubCascade();
+    this.diffSubCascade[side] = { selectedPath: "", pathStack: [] };
+    const container = document.getElementById(`diff-sub-levels-${side}`);
+    if (container) {
+      const selects = container.querySelectorAll("select");
+      selects.forEach((sel, idx) => {
+        if (idx === 0) {
+          sel.selectedIndex = 0;
+        } else {
+          sel.remove();
+        }
+      });
+    }
+    const pathBar = document.getElementById(`diff-sub-path-bar-${side}`);
+    if (pathBar) pathBar.style.display = "none";
+    const resetBtn = document.getElementById(`btn-reset-cascade-${side}`);
+    if (resetBtn) resetBtn.style.display = "none";
     const previewEl = document.getElementById(`diff-sub-preview-${side}`);
-    if (!sel || !previewEl) return;
-    const subPath = sel.value;
-    if (!subPath) {
-      previewEl.style.display = "none";
+    if (previewEl) previewEl.style.display = "none";
+  },
+
+  updateDiffSubCascadeUI(side, isCurrentScope = false, meta = null) {
+    if (!this.diffSubCascade) this.initDiffSubCascade();
+    const curPath = this.diffSubCascade[side]?.selectedPath || "";
+    const pathBar = document.getElementById(`diff-sub-path-bar-${side}`);
+    const pathText = document.getElementById(`diff-sub-path-text-${side}`);
+    const resetBtn = document.getElementById(`btn-reset-cascade-${side}`);
+    const previewEl = document.getElementById(`diff-sub-preview-${side}`);
+
+    if (!curPath) {
+      if (pathBar) pathBar.style.display = "none";
+      if (resetBtn) resetBtn.style.display = "none";
+      if (previewEl) previewEl.style.display = "none";
       return;
     }
-    const selectedOpt = sel.options[sel.selectedIndex];
-    const text = selectedOpt ? selectedOpt.text : subPath;
-    sel.title = text;
-    previewEl.innerHTML = `
-      <div class="filename-full">🧩 ${this.escape(subPath)}</div>
-      <div class="meta-line">
-        <span class="meta-item">${this.escape(text)}</span>
-      </div>
-    `;
-    previewEl.style.display = "flex";
+
+    if (resetBtn) resetBtn.style.display = "inline-block";
+
+    const scopeLabel = isCurrentScope ? " [已锁定此层级全部文件]" : "";
+    if (pathBar && pathText) {
+      pathBar.style.display = "block";
+      pathText.innerText = curPath + scopeLabel;
+    }
+
+    if (previewEl) {
+      const parts = curPath.split("/");
+      const depth = parts.length;
+      let metaLine = `<span class="meta-item">📁 深度层级: <strong>第 ${depth} 层 (${this.escape(parts[parts.length - 1])})</strong></span>`;
+      if (meta && meta.totalFiles !== undefined) {
+        const sizeStr = meta.totalSize > 1024 * 1024 ? `${(meta.totalSize / (1024 * 1024)).toFixed(1)} MB` : `${(meta.totalSize / 1024).toFixed(1)} KB`;
+        metaLine += `
+          <span class="meta-item">📄 包含文件: <strong>${meta.totalFiles}</strong></span>
+          <span class="meta-item">💾 递归大小: <strong>${sizeStr}</strong></span>
+        `;
+      }
+      previewEl.innerHTML = `
+        <div class="filename-full" title="${this.escape(curPath)}">🧩 ${this.escape(curPath)}${scopeLabel}</div>
+        <div class="meta-line">
+          ${metaLine}
+        </div>
+      `;
+      previewEl.style.display = "flex";
+    }
+  },
+
+  async loadDiffSubLevel(side, dirPath, levelIndex) {
+    const parentID = document.getElementById("diff-parent-archive")?.value;
+    if (!parentID) return;
+
+    const container = document.getElementById(`diff-sub-levels-${side}`);
+    if (!container) return;
+
+    // 清理该层级及之后可能存在的多余下拉框
+    const existingSelects = Array.from(container.querySelectorAll("select"));
+    for (let i = levelIndex; i < existingSelects.length; i++) {
+      if (i > 0) {
+        existingSelects[i].remove();
+      }
+    }
+
+    let targetSelect;
+    if (levelIndex === 0) {
+      targetSelect = document.getElementById(`diff-sub-archive-${side}`);
+      if (!targetSelect) return;
+      targetSelect.innerHTML = '<option value="">正在探测包内子包与节点...</option>';
+    } else {
+      targetSelect = document.createElement("select");
+      targetSelect.className = "form-control";
+      targetSelect.id = `diff-sub-archive-${side}-${levelIndex}`;
+      targetSelect.style.fontFamily = "monospace";
+      targetSelect.style.fontSize = "12px";
+      targetSelect.style.marginTop = "6px";
+      targetSelect.onchange = () => this.onDiffSubLevelChange(side, levelIndex);
+      container.appendChild(targetSelect);
+      targetSelect.innerHTML = '<option value="">正在扫描下一层级子目录...</option>';
+    }
+
+    try {
+      const url = `/api/archives/${parentID}/sub-archives` + (dirPath ? `?dir=${encodeURIComponent(dirPath)}` : "");
+      const res = await this.api(url);
+      if (!res.ok) throw new Error(await res.text());
+      const subs = await res.json();
+
+      let optionsHtml = "";
+      if (levelIndex === 0) {
+        optionsHtml = '<option value="">-- 请选择内部子包/根节点 (第 1 层) --</option>';
+      } else {
+        const dirBasename = dirPath.split("/").pop() || dirPath;
+        optionsHtml = `<option value="__CURRENT__">🎯 [选定当前层级全部: ${this.escape(dirBasename)}] (包含本目录所有文件及子文件夹)</option>`;
+      }
+
+      if (Array.isArray(subs) && subs.length > 0) {
+        subs.forEach(s => {
+          const sizeStr = s.total_size > 1024 * 1024 ? `${(s.total_size / (1024 * 1024)).toFixed(1)} MB` : `${(s.total_size / 1024).toFixed(1)} KB`;
+          const nestedBadge = s.has_nested ? " [可继续下钻 ↳]" : "";
+          const icon = s.has_nested ? "📁" : "📄";
+          optionsHtml += `<option value="${this.escape(s.path)}" data-has-nested="${s.has_nested ? '1' : '0'}" data-files="${s.total_files}" data-size="${s.total_size}" data-name="${this.escape(s.name)}" title="${this.escape(s.path)} (${s.total_files} 文件, ${sizeStr})">${icon} ${this.escape(s.name)}${nestedBadge} (${s.total_files} 文件, ${sizeStr})</option>`;
+        });
+      } else if (levelIndex > 0) {
+        // 无更深子目录，自动选定当前层
+        targetSelect.innerHTML = optionsHtml;
+        targetSelect.value = "__CURRENT__";
+        this.onDiffSubLevelChange(side, levelIndex);
+        return;
+      } else {
+        targetSelect.innerHTML = '<option value="">未检测到独立子包目录</option>';
+        return;
+      }
+
+      targetSelect.innerHTML = optionsHtml;
+    } catch (err) {
+      targetSelect.innerHTML = `<option value="">加载失败: ${this.escape(err.message)}</option>`;
+    }
+  },
+
+  onDiffSubLevelChange(side, levelIndex) {
+    if (!this.diffSubCascade) this.initDiffSubCascade();
+
+    const container = document.getElementById(`diff-sub-levels-${side}`);
+    if (!container) return;
+    const selects = Array.from(container.querySelectorAll("select"));
+    const sel = selects[levelIndex];
+    if (!sel) return;
+
+    // 清理 levelIndex 之后的所有更深层下拉框
+    for (let i = selects.length - 1; i > levelIndex; i--) {
+      selects[i].remove();
+    }
+
+    const val = sel.value;
+    const pathBar = document.getElementById(`diff-sub-path-bar-${side}`);
+    const resetBtn = document.getElementById(`btn-reset-cascade-${side}`);
+    const previewEl = document.getElementById(`diff-sub-preview-${side}`);
+
+    if (!val) {
+      if (levelIndex === 0) {
+        this.diffSubCascade[side] = { selectedPath: "", pathStack: [] };
+        if (pathBar) pathBar.style.display = "none";
+        if (resetBtn) resetBtn.style.display = "none";
+        if (previewEl) previewEl.style.display = "none";
+      } else {
+        const parentPath = this.diffSubCascade[side].pathStack[levelIndex - 1] || "";
+        this.diffSubCascade[side].selectedPath = parentPath;
+        this.diffSubCascade[side].pathStack = this.diffSubCascade[side].pathStack.slice(0, levelIndex);
+        this.updateDiffSubCascadeUI(side);
+      }
+      return;
+    }
+
+    if (val === "__CURRENT__") {
+      const parentPath = this.diffSubCascade[side].pathStack[levelIndex - 1] || "";
+      this.diffSubCascade[side].selectedPath = parentPath;
+      this.diffSubCascade[side].pathStack = this.diffSubCascade[side].pathStack.slice(0, levelIndex);
+      this.updateDiffSubCascadeUI(side, true);
+      return;
+    }
+
+    const opt = sel.options[sel.selectedIndex];
+    const hasNested = opt?.getAttribute("data-has-nested") === "1";
+    const totalFiles = opt?.getAttribute("data-files") || 0;
+    const totalSize = parseInt(opt?.getAttribute("data-size") || "0", 10);
+    const dirName = opt?.getAttribute("data-name") || val;
+
+    this.diffSubCascade[side].selectedPath = val;
+    this.diffSubCascade[side].pathStack = this.diffSubCascade[side].pathStack.slice(0, levelIndex);
+    this.diffSubCascade[side].pathStack[levelIndex] = val;
+
+    this.updateDiffSubCascadeUI(side, false, { totalFiles, totalSize, dirName });
+
+    if (hasNested) {
+      this.loadDiffSubLevel(side, val, levelIndex + 1);
+    }
+  },
+
+  updateDiffSubArchivePreview(side) {
+    this.updateDiffSubCascadeUI(side);
   },
 
   onDiffModeChange() {
@@ -5028,21 +5227,24 @@ const app = {
   async onDiffParentArchiveChange() {
     const selParent = document.getElementById("diff-parent-archive");
     const archiveID = selParent?.value;
-    const selSubA = document.getElementById("diff-sub-archive-a");
-    const selSubB = document.getElementById("diff-sub-archive-b");
     const hint = document.getElementById("diff-sub-hint");
 
     this.updateDiffParentPreview();
+    this.initDiffSubCascade();
+    this.resetDiffSubCascade('a');
+    this.resetDiffSubCascade('b');
 
     if (!archiveID) {
+      const selSubA = document.getElementById("diff-sub-archive-a");
+      const selSubB = document.getElementById("diff-sub-archive-b");
       if (selSubA) selSubA.innerHTML = '<option value="">-- 请先选择外层日志包 --</option>';
       if (selSubB) selSubB.innerHTML = '<option value="">-- 请先选择外层日志包 --</option>';
-      this.updateDiffSubArchivePreview('a');
-      this.updateDiffSubArchivePreview('b');
       if (hint) hint.innerHTML = "";
       return;
     }
 
+    const selSubA = document.getElementById("diff-sub-archive-a");
+    const selSubB = document.getElementById("diff-sub-archive-b");
     if (selSubA) selSubA.innerHTML = '<option value="">正在探测包内子包与节点...</option>';
     if (selSubB) selSubB.innerHTML = '<option value="">正在探测包内子包与节点...</option>';
     if (hint) hint.innerHTML = "⏳ 正在扫描该压缩包内所有解压出来的独立子压缩包、多层嵌套包与子模块目录...";
@@ -5056,40 +5258,46 @@ const app = {
         const emptyOpt = '<option value="">未检测到独立子包目录</option>';
         if (selSubA) selSubA.innerHTML = emptyOpt;
         if (selSubB) selSubB.innerHTML = emptyOpt;
-        this.updateDiffSubArchivePreview('a');
-        this.updateDiffSubArchivePreview('b');
         if (hint) {
           hint.innerHTML = '<span style="color: var(--warning);">⚠️ 该日志包内所有文件均直接平铺在根目录下，未检测到多个独立子包/节点模块。建议使用上方“跨日志包对比”模式。</span>';
         }
         return;
       }
 
-      let subOpts = '<option value="">-- 请选择参与对比的内部子包/模块 --</option>';
+      let subOpts = '<option value="">-- 请选择内部子包/根节点 (第 1 层) --</option>';
       subs.forEach(s => {
         const sizeStr = s.total_size > 1024 * 1024 ? `${(s.total_size / (1024 * 1024)).toFixed(1)} MB` : `${(s.total_size / 1024).toFixed(1)} KB`;
-        const nestedBadge = s.has_nested ? " [含深层嵌套]" : "";
-        subOpts += `<option value="${this.escape(s.path)}" title="${this.escape(s.path)} (${s.total_files} 文件, ${sizeStr})">📦 ${this.escape(s.name)}${nestedBadge} (${s.total_files} 个文件, ${sizeStr})</option>`;
+        const nestedBadge = s.has_nested ? " [可继续下钻 ↳]" : "";
+        const icon = s.has_nested ? "📁" : "📄";
+        subOpts += `<option value="${this.escape(s.path)}" data-has-nested="${s.has_nested ? '1' : '0'}" data-files="${s.total_files}" data-size="${s.total_size}" data-name="${this.escape(s.name)}" title="${this.escape(s.path)} (${s.total_files} 文件, ${sizeStr})">${icon} ${this.escape(s.name)}${nestedBadge} (${s.total_files} 文件, ${sizeStr})</option>`;
       });
 
       if (selSubA) selSubA.innerHTML = subOpts;
       if (selSubB) selSubB.innerHTML = subOpts;
 
       if (subs.length >= 2) {
-        if (selSubA) selSubA.selectedIndex = 1;
-        if (selSubB) selSubB.selectedIndex = 2;
+        if (selSubA) {
+          selSubA.selectedIndex = 1;
+          this.onDiffSubLevelChange('a', 0);
+        }
+        if (selSubB) {
+          selSubB.selectedIndex = 2;
+          this.onDiffSubLevelChange('b', 0);
+        }
         if (hint) {
-          hint.innerHTML = `<span style="color: #34d399;">✔ 智能识别出该包内包含 <strong>${subs.length}</strong> 个内部独立子压缩包/节点，已自动为您预选前两项进行控制变量差分诊断。</span>`;
+          hint.innerHTML = `<span style="color: #34d399;">✔ 智能识别出该包内包含 <strong>${subs.length}</strong> 个内部子包/根节点，已自动为您预选前两项。若目录含深层嵌套，可在下方逐层继续下钻选择具体子模块。</span>`;
         }
       } else if (subs.length === 1) {
-        if (selSubA) selSubA.selectedIndex = 1;
+        if (selSubA) {
+          selSubA.selectedIndex = 1;
+          this.onDiffSubLevelChange('a', 0);
+        }
         if (hint) {
-          hint.innerHTML = `<span style="color: #fbbf24;">ℹ️ 该包仅探测到 1 个子模块 [${subs[0].name}]，同包差分至少需要 2 个不同子包参与对比。</span>`;
+          hint.innerHTML = `<span style="color: #fbbf24;">ℹ️ 该包仅探测到 1 个根级子模块 [${subs[0].name}]，您可点击继续下钻选择其内部不同的深层子模块进行同包对比。</span>`;
         }
       }
-      this.updateDiffSubArchivePreview('a');
-      this.updateDiffSubArchivePreview('b');
     } catch (err) {
-      if (hint) hint.innerHTML = `<span style="color: var(--danger);">探测包内子包失败: ${err.message}</span>`;
+      if (hint) hint.innerHTML = `<span style="color: var(--danger);">探测包内子包失败: ${this.escape(err.message)}</span>`;
     }
   },
 
@@ -5106,19 +5314,19 @@ const app = {
 
     if (isIntra) {
       const parentID = document.getElementById("diff-parent-archive")?.value;
-      subA = document.getElementById("diff-sub-archive-a")?.value;
-      subB = document.getElementById("diff-sub-archive-b")?.value;
+      subA = this.getDiffSubSelectedPath('a');
+      subB = this.getDiffSubSelectedPath('b');
 
       if (!parentID) {
         alert("请先选择目标综合聚合日志包");
         return;
       }
       if (!subA || !subB) {
-        alert("请同时选择包内的基准子包 A 与待测子包 B");
+        alert("请同时选择包内的基准子包 A 与待测子包 B (支持逐层下钻选定具体子目录)");
         return;
       }
       if (subA === subB) {
-        alert("同一包内对比必须选择两个不同的内部子包或节点！");
+        alert("同一包内对比必须选择两个不同的内部子包或路径！");
         return;
       }
       idA = parentID;
