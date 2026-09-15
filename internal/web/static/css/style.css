@@ -1191,6 +1191,51 @@ mark.v-match.v-match-active {
   max-width: 360px;
   overflow: hidden;
   text-overflow: ellipsis;
+  cursor: pointer;
+  transition: background-color 0.1s ease;
+}
+
+.csv-table td:active {
+  background-color: rgba(56, 189, 248, 0.2) !important;
+}
+
+mark.csv-match {
+  background: rgba(245, 158, 11, 0.35);
+  color: #fef08a;
+  border-radius: 2px;
+  padding: 0 2px;
+  font-weight: 600;
+}
+
+.csv-copy-toast {
+  position: fixed;
+  top: 75px;
+  right: 25px;
+  background: rgba(15, 23, 42, 0.96);
+  color: #38bdf8;
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  border-radius: 6px;
+  padding: 8px 14px;
+  font-size: 12px;
+  z-index: 99999;
+  pointer-events: none;
+  box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.5);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.csv-th-idx,
+.csv-td-idx {
+  width: 55px;
+  min-width: 55px;
+  max-width: 55px;
+  text-align: center !important;
+  color: #64748b;
+  cursor: default !important;
+  background: rgba(15, 23, 42, 0.9) !important;
+  border-right: 1px solid rgba(255, 255, 255, 0.1) !important;
+  user-select: none;
 }
 
 .csv-table tr:nth-child(even) td {

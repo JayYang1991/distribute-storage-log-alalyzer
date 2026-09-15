@@ -1378,15 +1378,19 @@
                   <span id="csv-filter-badge" class="badge badge-info" style="font-size: 11px;">0 / 0 行</span>
                 </div>
                 <div class="csv-toolbar-right">
+                  <span id="csv-cols-badge" class="badge badge-secondary" style="font-size: 11px; margin-right: 4px;">0 列</span>
                   <span style="color: var(--text-dim);">每页:</span>
-                  <select id="csv-page-size" class="form-control form-control-sm" style="width: 75px; padding: 2px 6px;" onchange="app.onCsvPageSizeChange()">
+                  <select id="csv-page-size" class="form-control form-control-sm" style="width: 82px; padding: 2px 6px;" onchange="app.onCsvPageSizeChange()">
                     <option value="50" selected>50 行</option>
                     <option value="100">100 行</option>
                     <option value="200">200 行</option>
                     <option value="500">500 行</option>
+                    <option value="1000">1000 行</option>
                     <option value="0">全部</option>
                   </select>
-                  <span id="csv-sort-hint" style="color: var(--text-dim); font-size: 11px; margin-left: 6px;">💡 点击表头可升降序排序</span>
+                  <button class="btn btn-secondary btn-xs" onclick="app.exportCsvData()" title="导出当前表格数据（保留筛选与排序）为 CSV 文件">📥 导出数据</button>
+                  <button class="btn btn-secondary btn-xs" onclick="app.reloadFullCsvData()" title="从服务器重新拉取全部数据行">🔄 重新载入</button>
+                  <span id="csv-sort-hint" style="color: var(--text-dim); font-size: 11px; margin-left: 4px;">💡 点击表头排序</span>
                 </div>
               </div>
 

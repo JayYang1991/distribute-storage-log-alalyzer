@@ -249,11 +249,11 @@ func saveLineIndexToDisk(idxPath string, idx *SparseLineIndex) error {
 
 // ReadFileLinesWithIndex 结合稀疏行号索引，实现任意行号秒级直达读取
 func ReadFileLinesWithIndex(filePath string, startLine, limit int) (lines []string, hasMore bool, totalLines int64, err error) {
+	// limit <= 0 表示读取全量（单次上限 100,000 行），支持完整加载数万行表格
 	if limit <= 0 {
-		limit = 500
-	}
-	if limit > 5000 {
-		limit = 5000
+		limit = 100000
+	} else if limit > 100000 {
+		limit = 100000
 	}
 	if startLine <= 0 {
 		startLine = 1

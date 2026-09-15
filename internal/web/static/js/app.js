@@ -3409,7 +3409,8 @@ const app = {
       if (csvWrapper) csvWrapper.style.display = "flex";
       if (txtViewer) txtViewer.style.display = "none";
       if (txtSearch) txtSearch.style.display = "none";
-      limit = Math.max(limit, 5000);
+      limit = 0; // 传入 0 表示全量读取 CSV，最高支持 10 万行，避免分页切片截断破坏表格
+      startLine = 1;
     } else {
       if (btnToggleCsv) btnToggleCsv.style.display = "none";
       if (csvWrapper) csvWrapper.style.display = "none";
@@ -3537,23 +3538,22 @@ const app = {
         return;
       }
 
-      const fragment = document.createDocumentFragment();
-      for (let i = 0; i < lines.length; i++) {
-        const lineNo = this.viewerStream.baseStartLine + i;
-        const lineDiv = this.createLineElement(lineNo, lines[i], targetLine);
-        fragment.appendChild(lineDiv);
-      }
-      container.appendChild(fragment);
-      if (container.firstElementChild) {
-        const sampleH = container.firstElementChild.offsetHeight;
-        if (sampleH >= 14 && sampleH <= 48) {
-          this.viewerStream.rowHeight = sampleH;
+      if (!isCsvFile) {
+        const fragment = document.createDocumentFragment();
+        for (let i = 0; i < lines.length; i++) {
+          const lineNo = this.viewerStream.baseStartLine + i;
+          const lineDiv = this.createLineElement(lineNo, lines[i], targetLine);
+          fragment.appendChild(lineDiv);
         }
-      }
-
-      this.updateViewerStatusUI();
-
-      if (isCsvFile) {
+        container.appendChild(fragment);
+        if (container.firstElementChild) {
+          const sampleH = container.firstElementChild.offsetHeight;
+          if (sampleH >= 14 && sampleH <= 48) {
+            this.viewerStream.rowHeight = sampleH;
+          }
+        }
+        this.updateViewerStatusUI();
+      } else {
         this.initCsvView(lines.join("\n"));
         if (statusBadge) {
           statusBadge.style.display = "inline-flex";
@@ -4416,7 +4416,7 @@ const app = {
     let insideQuotes = false;
     let fieldCharCount = 0;
     let quoteLineCount = 0;
-    const maxQuoteSpanLines = 15; // 允许跨行最多 15 行，超出判定为失控未闭合引号并强制恢复
+    const maxQuoteSpanLines = 3; // 换行跨度自愈保护：最多允许跨行 3 行，防止偶发未配对引号破坏整个后续文件
 
     let i = 0;
     const len = text.length;
@@ -4427,10 +4427,22 @@ const app = {
 
       if (insideQuotes) {
         // 在引号包裹内部
-        if (char === "\\") {
-          // 反斜杠转义支持 \" 和 \\
-          if (nextChar === '"' || nextChar === '\\') {
-            currentField += nextChar;
+        if (char === "\\" && nextChar === '"') {
+          // 判定是转义闭合引号还是字面双引号
+          let peekIdx = i + 2;
+          while (peekIdx < len && (text[peekIdx] === " " || text[peekIdx] === "\t")) {
+            peekIdx++;
+          }
+          const peekChar = peekIdx < len ? text[peekIdx] : "";
+          if (peekChar === "" || peekChar === delimiter || peekChar === "\r" || peekChar === "\n") {
+            // 正常闭合（反斜杠转义闭合）
+            insideQuotes = false;
+            i += 2;
+            fieldCharCount += 2;
+            continue;
+          } else {
+            // 字段内部字面引号
+            currentField += '"';
             i += 2;
             fieldCharCount += 2;
             continue;
@@ -4445,7 +4457,7 @@ const app = {
             fieldCharCount += 2;
             continue;
           } else {
-            // 判定是否真正闭合引号：后面跟空白、分隔符、换行或到达文件末尾
+            // 判定是否闭合引号：后面跟随空白、分隔符、换行或到达末尾
             let peekIdx = i + 1;
             while (peekIdx < len && (text[peekIdx] === " " || text[peekIdx] === "\t")) {
               peekIdx++;
@@ -4458,7 +4470,7 @@ const app = {
               fieldCharCount++;
               continue;
             } else {
-              // 引号后不是分隔符，视为字段内的字面引号
+              // 引号后紧跟普通字符，视为字段内的字面引号
               currentField += '"';
               i++;
               fieldCharCount++;
@@ -4469,7 +4481,7 @@ const app = {
           if (char === "\n") {
             quoteLineCount++;
             if (quoteLineCount > maxQuoteSpanLines) {
-              // 触发失控未闭合引号防崩保护
+              // 触发失控未闭合引号防崩保护，强制截断并自愈
               insideQuotes = false;
               quoteLineCount = 0;
               currentRow.push(currentField);
@@ -4488,9 +4500,9 @@ const app = {
       } else {
         // 在普通字段外部
         if (char === '"' && (fieldCharCount === 0 || currentField.trim() === "")) {
-          // 仅在字段开头（或只有前置空白时）出现的引号才开启引用模式
+          // 仅在字段开头出现的引号才开启引用模式
           insideQuotes = true;
-          currentField = ""; // 清理可能的前导空白
+          currentField = "";
           quoteLineCount = 0;
           fieldCharCount = 0;
           i++;
@@ -4552,7 +4564,7 @@ const app = {
       return { rows, delimiter };
     }
 
-    // 初始载入：智能表头行识别 (避免标题或说明行误作表头)
+    // 初始载入：智能表头行识别 (避免第一行非表头或空标题行)
     let headerRowIdx = 0;
     let maxCols = 0;
     for (let r = 0; r < Math.min(rows.length, 5); r++) {
@@ -4604,6 +4616,12 @@ const app = {
       isLoadingNextPage: false,
     };
 
+    // 更新列数指示徽章
+    const colsBadge = document.getElementById("csv-cols-badge");
+    if (colsBadge) {
+      colsBadge.innerText = `${headers.length} 列`;
+    }
+
     // 初始化列筛选下拉框
     const colSelect = document.getElementById("csv-filter-column");
     if (colSelect) {
@@ -4622,6 +4640,72 @@ const app = {
 
     this.applyCsvFilterAndSort();
     this.renderCsvTable();
+  },
+
+  // 复制单元格文本到剪贴板并展示轻量提示
+  copyCsvCell(event, cellEl) {
+    if (event) {
+      event.stopPropagation();
+    }
+    if (!cellEl) return;
+    const text = cellEl.getAttribute("data-full-text") ?? cellEl.innerText;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).catch(() => {});
+    }
+
+    // 显示全局 Toast 提示
+    let toast = document.querySelector(".csv-copy-toast");
+    if (!toast) {
+      toast = document.createElement("div");
+      toast.className = "csv-copy-toast";
+      document.body.appendChild(toast);
+    }
+    toast.innerText = "已复制单元格内容到剪贴板";
+    toast.classList.add("show");
+    if (this._csvToastTimer) clearTimeout(this._csvToastTimer);
+    this._csvToastTimer = setTimeout(() => {
+      toast.classList.remove("show");
+    }, 1500);
+  },
+
+  // 导出当前表格（遵循当前筛选过滤与排序）为标准 CSV 文件
+  exportCsvData() {
+    if (!this.csvState || !this.csvState.headers) return;
+    const { headers, filteredRows, delimiter } = this.csvState;
+    const outDelimiter = delimiter || ",";
+
+    const escapeCell = (val) => {
+      let str = String(val ?? "");
+      if (str.includes(outDelimiter) || str.includes('"') || str.includes("\n") || str.includes("\r")) {
+        return `"${str.replace(/"/g, '""')}"`;
+      }
+      return str;
+    };
+
+    const lines = [];
+    lines.push(headers.map(escapeCell).join(outDelimiter));
+    for (const row of filteredRows) {
+      lines.push(headers.map((_, idx) => escapeCell(row[idx] ?? "")).join(outDelimiter));
+    }
+
+    // 添加 UTF-8 BOM 以兼容 Excel 乱码问题
+    const blob = new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const origName = (this.currentViewingFile && this.currentViewingFile.relPath ? this.currentViewingFile.relPath.split("/").pop() : "table.csv").replace(/\.csv$/i, "");
+    a.download = `${origName}_export_${filteredRows.length}rows.csv`;
+    a.href = url;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  },
+
+  // 重新全量载入 CSV 文件
+  async reloadFullCsvData() {
+    if (!this.currentViewingFile) return;
+    const { archiveID, relPath, size } = this.currentViewingFile;
+    await this.loadFileContent(archiveID, relPath, size, 0, "", 1, 0);
   },
 
   // 数据过滤与多模式列排序核心计算
@@ -4718,14 +4802,15 @@ const app = {
       } else if (["INFO"].includes(upperVal)) {
         cellHtml = `<span class="csv-tag csv-tag-info">${cellHtml}</span>`;
       } else if (kw) {
-        // 筛选关键字高亮
+        // 筛选关键字高亮 (使用专门的 csv-match 类名)
         try {
           const reg = new RegExp(`(${this.escapeRegex(kw)})`, "gi");
-          cellHtml = cellHtml.replace(reg, '<mark class="csv-highlight">$1</mark>');
+          cellHtml = cellHtml.replace(reg, '<mark class="csv-match">$1</mark>');
         } catch (e) {}
       }
 
-      trHtml += `<td>${cellHtml}</td>`;
+      const escapedFull = this.escape(cellVal);
+      trHtml += `<td title="${escapedFull}" data-full-text="${escapedFull}" onclick="app.copyCsvCell(event, this)">${cellHtml}</td>`;
     });
 
     tr.innerHTML = trHtml;
@@ -4796,9 +4881,15 @@ const app = {
 
   // 更新 CSV 工具栏徽章、分页导航信息与底部触底哨兵
   updateCsvPaginationUI() {
-    const { filteredRows, rows, loadedPages, totalPages, pageSize } = this.csvState;
+    const { filteredRows, rows, loadedPages, totalPages, pageSize, headers } = this.csvState;
 
-    // 更新工具栏徽章
+    // 更新列数徽章
+    const colsBadge = document.getElementById("csv-cols-badge");
+    if (colsBadge && headers) {
+      colsBadge.innerText = `${headers.length} 列`;
+    }
+
+    // 更新工具栏行数徽章
     const badge = document.getElementById("csv-filter-badge");
     if (badge) {
       if (filteredRows.length !== rows.length) {
@@ -4817,7 +4908,7 @@ const app = {
       if (pageSize <= 0) {
         pageInfo.innerText = `全量显示模式 (共 ${filteredRows.length.toLocaleString()} 行)`;
       } else {
-        pageInfo.innerText = `已连续加载至第 1 ~ ${loadedPages} / ${totalPages} 页 (已显示 ${displayedCount} / ${filteredRows.length.toLocaleString()} 行)`;
+        pageInfo.innerText = `第 1 ~ ${loadedPages} / ${totalPages} 页 (已展示 ${displayedCount.toLocaleString()} / ${filteredRows.length.toLocaleString()} 行)`;
       }
     }
 
@@ -4921,7 +5012,7 @@ const app = {
 
     try {
       const nextStartLine = this.viewerStream.baseStartLine + this.viewerStream.loadedLines.length;
-      const res = await this.api(`/api/archives/${this.currentViewingFile.archiveID}/file-content?path=${encodeURIComponent(this.currentViewingFile.relPath)}&start_line=${nextStartLine}&limit=5000`);
+      const res = await this.api(`/api/archives/${this.currentViewingFile.archiveID}/file-content?path=${encodeURIComponent(this.currentViewingFile.relPath)}&start_line=${nextStartLine}&limit=10000`);
       if (res.ok) {
         const data = await res.json();
         const newLines = data.lines || [];
@@ -5037,7 +5128,7 @@ const app = {
   },
 
   // 表格视图与纯文本查看器双向无损切换
-  toggleCsvViewMode() {
+  async toggleCsvViewMode() {
     if (!this.currentViewingFile || !this.currentViewingFile.relPath.toLowerCase().endsWith(".csv")) return;
     const isCurrentlyTable = this.csvState && this.csvState.active;
     const wrapper = document.getElementById("csv-viewer-wrapper");
@@ -5081,6 +5172,13 @@ const app = {
         statusBadge.className = "badge badge-primary";
         statusBadge.innerText = "CSV 表格视图";
       }
+
+      // 若文本模式下只加载了部分切片（hasMore），重新拉取全量数据以完整展现表格
+      if (this.viewerStream && this.viewerStream.hasMore) {
+        await this.reloadFullCsvData();
+        return;
+      }
+
       const metaEl = document.getElementById("viewer-meta");
       if (metaEl) {
         const size = this.currentViewingFile.size || 0;
