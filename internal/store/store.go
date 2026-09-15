@@ -1053,13 +1053,24 @@ func (s *Store) DeleteChartScript(id string) error {
 
 func (s *Store) initDefaultChartScripts() error {
 	iostatScript := `#!/usr/bin/env python3
-import sys, re, json
+import os, sys, re, json
 from collections import defaultdict
 
 log_file = sys.argv[1] if len(sys.argv) > 1 else ""
 if not log_file:
     print(json.dumps({"title": "iostat", "x_axis": {"data": []}, "series": [], "groups": []}))
     sys.exit(0)
+
+# 计算下推：从环境变量获取目标下采样点位与时间区间
+try:
+    max_target_pts = int(os.environ.get("CHART_MAX_POINTS", "1500"))
+except Exception:
+    max_target_pts = 1500
+if max_target_pts <= 0:
+    max_target_pts = 1500
+
+filter_start = os.environ.get("CHART_START_TIME", "").strip()
+filter_end = os.environ.get("CHART_END_TIME", "").strip()
 
 GROUPS = [
     {"key": "latency", "name": "时延指标 (ms)", "unit": "ms", "description": "读写/丢弃/刷盘响应耗时与服务时延 (r_await, w_await, d_await, f_await, await, svctm)"},
@@ -1100,12 +1111,25 @@ METRIC_MAP = {
     "%util":    ("利用率与饱和度 (%)", "磁盘利用率 (%util)", "%")
 }
 
+def format_num(val):
+    try:
+        f = float(val)
+        r = round(f, 2)
+        if r == 0:
+            return 0
+        if r.is_integer():
+            return int(r)
+        return r
+    except Exception:
+        return 0
+
 timestamps = []
 current_time = ""
 current_headers = []
 dev_metrics = defaultdict(lambda: defaultdict(list))
 anomalies = []
 seen_timestamps = set()
+in_window = True
 
 re_time = re.compile(r"^(?:Time:\s+)?(\d{2}/\d{2}/\d{2,4}\s+\d{2}:\d{2}:\d{2}(?:\s+[AP]M)?|\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}|\d{2}:\d{2}:\d{2})")
 
@@ -1121,9 +1145,18 @@ try:
             tm = re_time.match(line)
             if tm:
                 current_time = tm.group(1)
-                if current_time not in seen_timestamps:
+                # 时间窗口短路剪枝 (Time-Window Fast Pruning)
+                if filter_end and current_time > filter_end:
+                    break
+                in_window = True
+                if filter_start and current_time < filter_start:
+                    in_window = False
+                if in_window and current_time not in seen_timestamps:
                     timestamps.append(current_time)
                     seen_timestamps.add(current_time)
+                continue
+            
+            if not in_window:
                 continue
             
             if line.startswith("avg-cpu:") or line.startswith("Linux "):
@@ -1139,6 +1172,9 @@ try:
             
             if len(parts) >= 2 and (not parts[0].isdigit()) and not parts[0].startswith("avg-cpu"):
                 dev = parts[0]
+                # 过滤无实际物理 IO 的回环设备与内存虚拟盘
+                if dev.startswith("loop") or dev.startswith("ram"):
+                    continue
                 vals = parts[1:]
                 
                 if current_headers and len(current_headers) >= len(parts):
@@ -1147,18 +1183,11 @@ try:
                         if col_idx < len(current_headers):
                             col_name = current_headers[col_idx]
                             if col_name in METRIC_MAP:
-                                try:
-                                    val = float(val_str)
-                                    dev_metrics[dev][col_name].append(val)
-                                except ValueError:
-                                    pass
+                                dev_metrics[dev][col_name].append(format_num(val_str))
                 else:
-                    try:
-                        util = float(parts[-1])
-                        dev_metrics[dev]["%util"].append(util)
-                    except ValueError:
-                        pass
+                    dev_metrics[dev]["%util"].append(format_num(parts[-1]))
                 
+                # 异常突变捕获 (保证时延与打满尖峰绝对保留)
                 if "%util" in dev_metrics[dev] and dev_metrics[dev]["%util"]:
                     latest_util = dev_metrics[dev]["%util"][-1]
                     if latest_util >= 85.0:
@@ -1203,11 +1232,42 @@ for dev in sorted(dev_metrics.keys()):
                 "data": values
             })
 
+# 补齐 X 轴时间戳与 Series 长度严格对齐
+total_pts = len(timestamps)
 max_pts = max([len(s["data"]) for s in series], default=0)
-if not timestamps:
+if total_pts == 0 and max_pts > 0:
     timestamps = [str(i) for i in range(1, max_pts + 1)]
-elif len(timestamps) < max_pts:
-    timestamps.extend([str(i) for i in range(len(timestamps) + 1, max_pts + 1)])
+    total_pts = max_pts
+elif total_pts < max_pts:
+    timestamps.extend([str(i) for i in range(total_pts + 1, max_pts + 1)])
+    total_pts = max_pts
+
+for s in series:
+    cur_len = len(s["data"])
+    if cur_len < total_pts:
+        s["data"].extend([0] * (total_pts - cur_len))
+    elif cur_len > total_pts:
+        s["data"] = s["data"][:total_pts]
+
+# 原地流式时间分桶抽样 (In-situ Time-Bucket Downsampling)
+if total_pts > max_target_pts and max_target_pts > 0:
+    anomaly_indices = set([a.get("index", 0) for a in anomalies])
+    step = total_pts / float(max_target_pts)
+    keep_set = set(anomaly_indices)
+    for i in range(max_target_pts):
+        keep_set.add(min(int(i * step), total_pts - 1))
+    keep_set.add(total_pts - 1)
+    keep_indices = sorted(list(keep_set))
+
+    timestamps = [timestamps[idx] for idx in keep_indices]
+    for s in series:
+        orig_data = s["data"]
+        s["data"] = [orig_data[idx] for idx in keep_indices]
+
+    idx_map = {old_idx: new_idx for new_idx, old_idx in enumerate(keep_indices)}
+    for a in anomalies:
+        if a.get("index") in idx_map:
+            a["index"] = idx_map[a["index"]]
 
 result = {
     "title": "iostat 磁盘多维性能时序分析 (IOPS/时延/吞吐/利用率)",
@@ -1240,7 +1300,7 @@ print(json.dumps(result))
 	rules, err := s.ListChartScripts()
 	if err == nil && len(rules) > 0 {
 		for _, r := range rules {
-			if r.ID == defaultRule.ID && (strings.Contains(r.ScriptContent, "dev_util.keys())[:8]") || !strings.Contains(r.ScriptContent, "d/s")) {
+			if r.ID == defaultRule.ID && (!strings.Contains(r.ScriptContent, "CHART_MAX_POINTS") || !strings.Contains(r.ScriptContent, "format_num")) {
 				r.ScriptContent = iostatScript
 				r.Name = defaultRule.Name
 				r.Description = defaultRule.Description

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,9 +20,34 @@ import (
 
 const (
 	defaultMaxChartPoints = 1500
-	maxScriptOutputBytes  = 10 * 1024 * 1024 // 10MB
-	scriptExecTimeout     = 30 * time.Second
 )
+
+var (
+	// defaultMaxScriptOutputBytes 脚本输出限制，默认提升至 100MB，支持环境变量 CHART_SCRIPT_MAX_OUTPUT_MB 动态调整
+	defaultMaxScriptOutputBytes = 100 * 1024 * 1024
+	// defaultScriptExecTimeout 脚本执行超时，默认提升至 120 秒，支持环境变量 CHART_SCRIPT_TIMEOUT_SEC 动态调整
+	defaultScriptExecTimeout = 120 * time.Second
+)
+
+// getMaxScriptOutputBytes 获取当前生效的脚本输出最大字节数
+func getMaxScriptOutputBytes() int {
+	if envVal := os.Getenv("CHART_SCRIPT_MAX_OUTPUT_MB"); envVal != "" {
+		if mb, err := strconv.Atoi(envVal); err == nil && mb > 0 {
+			return mb * 1024 * 1024
+		}
+	}
+	return defaultMaxScriptOutputBytes
+}
+
+// getScriptExecTimeout 获取当前生效的脚本超时时间
+func getScriptExecTimeout() time.Duration {
+	if envVal := os.Getenv("CHART_SCRIPT_TIMEOUT_SEC"); envVal != "" {
+		if sec, err := strconv.Atoi(envVal); err == nil && sec > 0 {
+			return time.Duration(sec) * time.Second
+		}
+	}
+	return defaultScriptExecTimeout
+}
 
 // ChartEngine 时序点位脚本解析与降采样引擎
 type ChartEngine struct{}
@@ -76,28 +102,38 @@ func (e *ChartEngine) ExecuteScript(
 	}
 	defer os.Remove(tmpScript)
 
-	// 3. 执行脚本 (带超时保护与输出上限)
-	execCtx, cancel := context.WithTimeout(ctx, scriptExecTimeout)
+	// 3. 执行脚本 (带超时保护、环境变量下推与输出上限)
+	actualTimeout := getScriptExecTimeout()
+	actualMaxBytes := getMaxScriptOutputBytes()
+
+	execCtx, cancel := context.WithTimeout(ctx, actualTimeout)
 	defer cancel()
 
 	cmd := exec.CommandContext(execCtx, interpreter, tmpScript, targetFilePath)
+	// 计算下推环境变量注入：将目标最大点位与时间区间直接下推至脚本层原地过滤/分桶
+	cmd.Env = append(os.Environ(),
+		fmt.Sprintf("CHART_MAX_POINTS=%d", maxPoints),
+		fmt.Sprintf("CHART_START_TIME=%s", startTime),
+		fmt.Sprintf("CHART_END_TIME=%s", endTime),
+	)
 	var stdoutBuf, stderrBuf bytes.Buffer
 	cmd.Stdout = &stdoutBuf
 	cmd.Stderr = &stderrBuf
 
 	if err := cmd.Run(); err != nil {
 		if execCtx.Err() == context.DeadlineExceeded {
-			return nil, fmt.Errorf("script execution timed out (>%v)", scriptExecTimeout)
+			return nil, fmt.Errorf("脚本执行超时(超过 %v)，针对海量日志建议通过环境变量 CHART_SCRIPT_TIMEOUT_SEC 调大超时，或在脚本内开启时间窗口短路剪枝", actualTimeout)
 		}
 		errMsg := strings.TrimSpace(stderrBuf.String())
 		if errMsg == "" {
 			errMsg = err.Error()
 		}
-		return nil, fmt.Errorf("script execution failed: %s", errMsg)
+		return nil, fmt.Errorf("脚本执行失败: %s", errMsg)
 	}
 
-	if stdoutBuf.Len() > maxScriptOutputBytes {
-		return nil, fmt.Errorf("script output exceeded maximum limit (%d MB)", maxScriptOutputBytes/(1024*1024))
+	if stdoutBuf.Len() > actualMaxBytes {
+		return nil, fmt.Errorf("脚本输出数据量过大(%d MB)，超过系统上限(%d MB)。优化建议：1. 建议在自定义脚本中实现原地流式时间分桶抽样(输出点位控制在 1500~3000 点)；2. 过滤无意义虚拟设备(如 loop/ram)；3. 如需强制放宽，可设置系统环境变量 CHART_SCRIPT_MAX_OUTPUT_MB=%d",
+			stdoutBuf.Len()/(1024*1024), actualMaxBytes/(1024*1024), (stdoutBuf.Len()/(1024*1024))+30)
 	}
 
 	// 4. 解析输出 JSON

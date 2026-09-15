@@ -437,4 +437,64 @@ print(json.dumps({"title": "iostat", "x_axis": {"data": timestamps}, "groups": G
 	t.Logf("✔ 新老内核 iostat 指标(新内核 d/s, f/s, d_await, f_await, dareq-sz 与老内核 avgrq-sz, await, svctm)全部兼容且正确分组！")
 }
 
+func TestChartEngine_PushDownEnvAndDynamicLimit(t *testing.T) {
+	tmpDir := t.TempDir()
+	logFile := filepath.Join(tmpDir, "sample.log")
+	if err := os.WriteFile(logFile, []byte("line1\nline2\nline3\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 测试 1: 验证环境变量注入与下推
+	pyScript := `#!/usr/bin/env python3
+import os, sys, json
+pts = os.environ.get("CHART_MAX_POINTS", "0")
+start = os.environ.get("CHART_START_TIME", "")
+end = os.environ.get("CHART_END_TIME", "")
+
+resp = {
+    "title": "EnvTest",
+    "x_axis": {"data": ["10:00:00", "10:00:01"]},
+    "series": [{
+        "name": f"test_pts_{pts}",
+        "group": "时延指标 (ms)",
+        "unit": "ms",
+        "data": [float(pts), 42.0]
+    }]
+}
+print(json.dumps(resp))
+`
+	rule := &model.ChartScriptRule{
+		ID:            "test_env_rule",
+		Name:          "Env Rule",
+		Interpreter:   "/usr/bin/python3",
+		ScriptContent: pyScript,
+	}
+
+	engine := NewChartEngine()
+	resp, err := engine.ExecuteScript(context.Background(), rule, logFile, "10:00:00", "10:05:00", 2500)
+	if err != nil {
+		t.Fatalf("执行脚本失败: %v", err)
+	}
+	if len(resp.Series) == 0 || !strings.Contains(resp.Series[0].Name, "test_pts_2500") {
+		t.Fatalf("环境变量下推失败，预期包含 test_pts_2500, 实际: %v", resp.Series)
+	}
+	t.Logf("✔ 环境变量计算下推成功生效 (CHART_MAX_POINTS=2500)！")
+
+	// 测试 2: 验证动态输出上限环境变量 CHART_SCRIPT_MAX_OUTPUT_MB 生效
+	origEnv := os.Getenv("CHART_SCRIPT_MAX_OUTPUT_MB")
+	defer os.Setenv("CHART_SCRIPT_MAX_OUTPUT_MB", origEnv)
+
+	os.Setenv("CHART_SCRIPT_MAX_OUTPUT_MB", "1") // 临时设为 1MB
+	if getMaxScriptOutputBytes() != 1*1024*1024 {
+		t.Fatalf("预期 1MB，实际: %d", getMaxScriptOutputBytes())
+	}
+
+	os.Setenv("CHART_SCRIPT_MAX_OUTPUT_MB", "128") // 设为 128MB
+	if getMaxScriptOutputBytes() != 128*1024*1024 {
+		t.Fatalf("预期 128MB，实际: %d", getMaxScriptOutputBytes())
+	}
+	t.Logf("✔ 动态输出上限环境变量 CHART_SCRIPT_MAX_OUTPUT_MB 生效！")
+}
+
+
 
