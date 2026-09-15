@@ -1379,6 +1379,9 @@
                 </div>
                 <div class="csv-toolbar-right">
                   <span id="csv-cols-badge" class="badge badge-secondary" style="font-size: 11px; margin-right: 4px;">0 列</span>
+                  <span style="color: var(--text-dim); margin-left: 2px;">跳过前:</span>
+                  <input type="number" id="csv-skip-rows" class="form-control form-control-sm" style="width: 58px; text-align: center; padding: 2px 4px;" min="0" max="1000" value="0" title="跳过文件开头的元数据/注释行数" onchange="app.onCsvSkipRowsChange()" onkeydown="if(event.key==='Enter') app.onCsvSkipRowsChange()">
+                  <span style="color: var(--text-dim); margin-right: 6px;">行</span>
                   <span style="color: var(--text-dim);">每页:</span>
                   <select id="csv-page-size" class="form-control form-control-sm" style="width: 82px; padding: 2px 6px;" onchange="app.onCsvPageSizeChange()">
                     <option value="50" selected>50 行</option>

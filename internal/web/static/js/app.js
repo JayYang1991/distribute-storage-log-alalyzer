@@ -4564,18 +4564,27 @@ const app = {
       return { rows, delimiter };
     }
 
+    // 智能跳过开头的指定行数 (支持跳过前置元数据或注释行)
+    const skipRows = Math.max(0, parseInt(options.skipRows || 0, 10));
+    let processRows = rows;
+    if (skipRows > 0) {
+      processRows = rows.slice(skipRows);
+    }
+
+    if (processRows.length === 0) return { headers: [], rows: [], delimiter };
+
     // 初始载入：智能表头行识别 (避免第一行非表头或空标题行)
     let headerRowIdx = 0;
     let maxCols = 0;
-    for (let r = 0; r < Math.min(rows.length, 5); r++) {
-      if (rows[r].length > maxCols) {
-        maxCols = rows[r].length;
+    for (let r = 0; r < Math.min(processRows.length, 5); r++) {
+      if (processRows[r].length > maxCols) {
+        maxCols = processRows[r].length;
         headerRowIdx = r;
       }
     }
 
-    let headers = rows[headerRowIdx].map((h, idx) => h.trim() || `列 ${idx + 1}`);
-    let dataRows = rows.slice(headerRowIdx + 1);
+    let headers = processRows[headerRowIdx].map((h, idx) => h.trim() || `列 ${idx + 1}`);
+    let dataRows = processRows.slice(headerRowIdx + 1);
     const targetCols = headers.length;
 
     // 智能多行断裂自愈机制 (Row Healing):
@@ -4617,9 +4626,27 @@ const app = {
     return { headers, rows: healedRows, delimiter };
   },
 
+  // 修改跳过开头行数并刷新表格展示
+  onCsvSkipRowsChange() {
+    const input = document.getElementById("csv-skip-rows");
+    const val = parseInt(input?.value || "0", 10);
+    const skipRows = isNaN(val) ? 0 : Math.max(0, val);
+    if (input) input.value = skipRows;
+    if (this.csvState && this.csvState.rawText) {
+      this.initCsvView(this.csvState.rawText, { skipRows });
+    }
+  },
+
   // 初始化并装载 CSV 数据至表格视图
-  initCsvView(text) {
-    const { headers, rows, delimiter } = this.parseCSV(text);
+  initCsvView(text, options = {}) {
+    const skipInput = document.getElementById("csv-skip-rows");
+    const currentSkip = options.skipRows !== undefined ? options.skipRows : parseInt(skipInput?.value || "0", 10);
+    const skipRows = isNaN(currentSkip) ? 0 : Math.max(0, currentSkip);
+    if (skipInput && options.skipRows !== undefined) {
+      skipInput.value = skipRows;
+    }
+
+    const { headers, rows, delimiter } = this.parseCSV(text, { skipRows });
     const pageSizeVal = parseInt(document.getElementById("csv-page-size")?.value || "50", 10);
     this.csvState = {
       active: true,
@@ -4632,6 +4659,7 @@ const app = {
       sortDir: "asc",
       filterText: "",
       filterCol: "__all__",
+      skipRows,
       currentPage: 1,
       loadedPages: 1,
       pageSize: isNaN(pageSizeVal) ? 50 : pageSizeVal,
