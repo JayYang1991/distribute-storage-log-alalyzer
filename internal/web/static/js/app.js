@@ -4416,7 +4416,7 @@ const app = {
     let insideQuotes = false;
     let fieldCharCount = 0;
     let quoteLineCount = 0;
-    const maxQuoteSpanLines = 3; // 换行跨度自愈保护：最多允许跨行 3 行，防止偶发未配对引号破坏整个后续文件
+    const maxQuoteSpanLines = 50; // 换行跨度保护：允许长文本跨行（最长 50 行），避免正常多行单元格被截断
 
     let i = 0;
     const len = text.length;
@@ -4576,22 +4576,45 @@ const app = {
 
     let headers = rows[headerRowIdx].map((h, idx) => h.trim() || `列 ${idx + 1}`);
     let dataRows = rows.slice(headerRowIdx + 1);
+    const targetCols = headers.length;
 
-    // 列数补齐与对齐，保证所有数据行与表头一一对齐
+    // 智能多行断裂自愈机制 (Row Healing):
+    // 若某些行字段数明显少于表头列数（通常是某单元格包含多行但未规范加引号，被物理换行截断后的延续行），
+    // 自动将其无缝合并回上一行对应的单元格末尾，坚决不将其作为下一行展示，彻底杜绝数据错位！
+    const healedRows = [];
     for (let r = 0; r < dataRows.length; r++) {
       const row = dataRows[r];
-      if (row.length < headers.length) {
-        while (row.length < headers.length) {
-          row.push("");
+      if (healedRows.length > 0 && row.length < targetCols) {
+        const prevRow = healedRows[healedRows.length - 1];
+        if (prevRow.length < targetCols) {
+          // 上一行列数尚不足，此行包含上一行后续缺失的列
+          prevRow.push(...row);
+        } else if (row.length === 1 && prevRow.length >= targetCols) {
+          // 上一行列数已满，此行只有1个孤立字段，判定为上一行最后一个多行单元格的换行延续行
+          prevRow[prevRow.length - 1] += "\n" + row[0];
+        } else {
+          healedRows.push(row);
         }
-      } else if (row.length > headers.length) {
+      } else {
+        healedRows.push(row);
+      }
+    }
+
+    // 针对仍有极少数列数不齐的边缘行，进行列数对齐补齐
+    for (let r = 0; r < healedRows.length; r++) {
+      const row = healedRows[r];
+      while (row.length < targetCols) {
+        row.push("");
+      }
+      if (row.length > targetCols) {
+        // 若超出表头列数，动态扩展表头名
         while (headers.length < row.length) {
           headers.push(`列 ${headers.length + 1}`);
         }
       }
     }
 
-    return { headers, rows: dataRows, delimiter };
+    return { headers, rows: healedRows, delimiter };
   },
 
   // 初始化并装载 CSV 数据至表格视图
@@ -4789,7 +4812,9 @@ const app = {
 
     headers.forEach((_, cIdx) => {
       const cellVal = row[cIdx] !== undefined ? String(row[cIdx]) : "";
-      let cellHtml = this.escape(cellVal);
+      // 表格网格内展示时，将多行换行安全转换为单空格，防止换行撑破表格行高产生纵向或横向错位
+      const displayVal = cellVal.replace(/\r?\n/g, " ");
+      let cellHtml = this.escape(displayVal);
 
       // 识别并渲染状态标签
       const upperVal = cellVal.trim().toUpperCase();

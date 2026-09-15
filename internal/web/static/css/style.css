@@ -1132,12 +1132,15 @@ mark.v-match.v-match-active {
   color: #94a3b8;
   font-weight: 600;
   text-align: left;
-  padding: 9px 12px;
+  padding: 8px 12px;
+  height: 36px;
+  box-sizing: border-box;
+  vertical-align: middle !important;
   border-bottom: 2px solid rgba(56, 189, 248, 0.3);
   border-right: 1px solid rgba(255, 255, 255, 0.06);
   user-select: none;
   cursor: pointer;
-  white-space: nowrap;
+  white-space: nowrap !important;
   transition: background 0.15s, color 0.15s;
 }
 
@@ -1184,10 +1187,13 @@ mark.v-match.v-match-active {
 }
 
 .csv-table td {
-  padding: 7px 12px;
+  padding: 6px 12px;
+  height: 34px;
+  box-sizing: border-box;
+  vertical-align: middle !important;
   border-bottom: 1px solid rgba(255, 255, 255, 0.04);
   border-right: 1px solid rgba(255, 255, 255, 0.03);
-  white-space: nowrap;
+  white-space: nowrap !important;
   max-width: 360px;
   overflow: hidden;
   text-overflow: ellipsis;
