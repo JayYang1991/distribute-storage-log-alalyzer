@@ -243,27 +243,39 @@ const app = {
   },
 
   setViewerLevelFilter(lvl) {
+    if (!this.currentViewingFile) return;
     this.viewerLevelFilter = lvl;
     document.querySelectorAll(".v-level-pill").forEach(p => {
-      p.classList.toggle("active", (lvl === "ALL" && p.id === "pill-level-all") || (lvl === "ERROR" && p.id === "pill-level-error") || (lvl === "WARN" && p.id === "pill-level-warn") || (lvl === "INFO" && p.id === "pill-level-info"));
+      p.classList.toggle("active", 
+        (lvl === "ALL" && p.id === "pill-level-all") ||
+        (lvl === "ERROR" && p.id === "pill-level-error") ||
+        (lvl === "WARN" && p.id === "pill-level-warn") ||
+        (lvl === "INFO" && p.id === "pill-level-info")
+      );
     });
-    this.applyViewerLevelFilter();
-  },
 
-  applyViewerLevelFilter() {
-    const lines = document.querySelectorAll(".v-line");
-    const lvl = this.viewerLevelFilter;
-    lines.forEach(l => {
-      if (lvl === "ALL") {
-        l.style.display = "flex";
-      } else if (lvl === "ERROR") {
-        l.style.display = l.classList.contains("v-level-error") ? "flex" : "none";
-      } else if (lvl === "WARN") {
-        l.style.display = (l.classList.contains("v-level-warn") || l.classList.contains("v-level-error")) ? "flex" : "none";
-      } else if (lvl === "INFO") {
-        l.style.display = (l.classList.contains("v-level-info") || l.classList.contains("v-level-warn") || l.classList.contains("v-level-error")) ? "flex" : "none";
+    const filterCheckbox = document.getElementById("viewer-search-filter-mode");
+    const input = document.getElementById("viewer-search-kw");
+    const keyword = (input ? input.value : "").trim();
+    const isCase = !!document.getElementById("viewer-search-case")?.checked;
+    const isRegex = !!document.getElementById("viewer-search-regex")?.checked;
+    const isWholeWord = !!document.getElementById("viewer-search-whole-word")?.checked;
+
+    if (lvl === "ALL") {
+      this.viewerIsFilterMode = false;
+      if (filterCheckbox) filterCheckbox.checked = false;
+      let jumpLine = 1;
+      if (this.viewerFileSearchHits && this.viewerFileSearchIndex >= 0 && this.viewerFileSearchIndex < this.viewerFileSearchHits.length) {
+        jumpLine = this.viewerFileSearchHits[this.viewerFileSearchIndex].line_number;
       }
-    });
+      this.loadFileContent(this.currentViewingFile.archiveID, this.currentViewingFile.relPath, this.currentViewingFile.size, jumpLine, keyword);
+      return;
+    }
+
+    // 激活对应级别的全文件检索与过滤视图
+    this.viewerIsFilterMode = true;
+    if (filterCheckbox) filterCheckbox.checked = true;
+    this.executeViewerFileSearch(keyword, isCase, isRegex, isWholeWord, true, lvl);
   },
 
   onLineNumberClick(event, lineNo) {
@@ -3421,6 +3433,10 @@ const app = {
       this.viewerFileSearchHits = [];
       this.viewerFileSearchIndex = -1;
       this.viewerIsFilterMode = false;
+      this.viewerLevelFilter = "ALL";
+      document.querySelectorAll(".v-level-pill").forEach(p => {
+        p.classList.toggle("active", p.id === "pill-level-all");
+      });
       const kwInput = document.getElementById("viewer-search-kw");
       if (kwInput) kwInput.value = "";
       const filterCheckbox = document.getElementById("viewer-search-filter-mode");
@@ -3618,17 +3634,6 @@ const app = {
       lineDiv.classList.add("v-level-warn");
     } else if (upper.includes("INFO")) {
       lineDiv.classList.add("v-level-info");
-    }
-
-    // 若当前开启了药丸级别过滤模式
-    if (this.viewerLevelFilter && this.viewerLevelFilter !== "ALL") {
-      if (this.viewerLevelFilter === "ERROR" && !lineDiv.classList.contains("v-level-error")) {
-        lineDiv.style.display = "none";
-      } else if (this.viewerLevelFilter === "WARN" && !lineDiv.classList.contains("v-level-warn") && !lineDiv.classList.contains("v-level-error")) {
-        lineDiv.style.display = "none";
-      } else if (this.viewerLevelFilter === "INFO" && !lineDiv.classList.contains("v-level-info") && !lineDiv.classList.contains("v-level-warn") && !lineDiv.classList.contains("v-level-error")) {
-        lineDiv.style.display = "none";
-      }
     }
 
     let textHtml = this.escape(text);
@@ -3897,7 +3902,7 @@ const app = {
     }, 300);
   },
 
-  async executeViewerFileSearch(keyword, isCase, isRegex, isWholeWord, isFilter) {
+  async executeViewerFileSearch(keyword, isCase, isRegex, isWholeWord, isFilter, levelFilter = "") {
     if (!this.currentViewingFile) return;
     const counter = document.getElementById("viewer-search-counter");
 
@@ -3906,11 +3911,14 @@ const app = {
     }
     this.viewerSearchAbortCtrl = new AbortController();
 
+    const lvl = levelFilter || this.viewerLevelFilter || "ALL";
+
     try {
       const payload = {
         archive_id: this.currentViewingFile.archiveID,
         file_path: this.currentViewingFile.relPath,
-        keyword: keyword,
+        keyword: keyword || "",
+        level: (lvl && lvl !== "ALL") ? lvl : "ALL",
         is_regex: isRegex,
         case_sensitive: isCase,
         whole_word: isWholeWord,
@@ -3936,9 +3944,10 @@ const app = {
         if (isFilter) {
           const viewer = document.getElementById("viewer-content");
           if (viewer) {
+            const desc = keyword ? `包含 “${this.escape(keyword)}”` : `级别为 ${this.escape(lvl)}`;
             viewer.innerHTML = `
               <div style="text-align: center; color: var(--text-dim); padding: 50px 20px; font-size: 13px;">
-                🔍 全文件未匹配到任何包含 “<strong>${this.escape(keyword)}</strong>” 的日志行
+                🔍 全文件未匹配到任何 ${desc} 的日志行
               </div>
             `;
           }
@@ -3998,24 +4007,24 @@ const app = {
     this.viewerIsFilterMode = isFilter;
 
     if (isFilter) {
-      if (keyword) {
-        if (this.viewerFileSearchHits && this.viewerFileSearchHits.length > 0) {
-          this.renderViewerFilteredLines(keyword, isCase, isRegex, isWholeWord);
-        } else {
-          this.executeViewerFileSearch(keyword, isCase, isRegex, isWholeWord, true);
-        }
+      if (keyword || (this.viewerLevelFilter && this.viewerLevelFilter !== "ALL")) {
+        this.executeViewerFileSearch(keyword, isCase, isRegex, isWholeWord, true, this.viewerLevelFilter);
       } else {
         const viewer = document.getElementById("viewer-content");
         if (viewer) {
           viewer.innerHTML = `
             <div style="text-align: center; color: var(--text-dim); padding: 50px 20px; font-size: 13px;">
-              🔍 过滤模式已开启，请在上方输入搜索关键词以筛选日志行
+              🔍 过滤模式已开启，请在上方输入搜索关键词或点击上方级别药丸以筛选日志行
             </div>
           `;
         }
       }
     } else {
       // 取消过滤模式：恢复常规连续滚动日志视图
+      this.viewerLevelFilter = "ALL";
+      document.querySelectorAll(".v-level-pill").forEach(p => {
+        p.classList.toggle("active", p.id === "pill-level-all");
+      });
       let jumpLine = 1;
       if (this.viewerFileSearchHits && this.viewerFileSearchIndex >= 0 && this.viewerFileSearchIndex < this.viewerFileSearchHits.length) {
         jumpLine = this.viewerFileSearchHits[this.viewerFileSearchIndex].line_number;
@@ -4031,34 +4040,50 @@ const app = {
     if (!viewer) return;
 
     const hits = this.viewerFileSearchHits || [];
+    const currentLvl = this.viewerLevelFilter || "ALL";
+
     if (hits.length === 0) {
+      const desc = keyword ? `包含 “<strong>${this.escape(keyword)}</strong>”` : `级别为 <strong>${this.escape(currentLvl)}</strong>`;
       viewer.innerHTML = `
         <div style="text-align: center; color: var(--text-dim); padding: 50px 20px; font-size: 13px;">
-          🔍 全文件未匹配到任何包含 “<strong>${this.escape(keyword)}</strong>” 的日志行
+          🔍 全文件未匹配到任何 ${desc} 的日志行
         </div>
       `;
       return;
     }
 
-    let reg;
-    try {
-      let pattern = isRegex ? keyword : this.escapeRegex(keyword);
-      if (isWholeWord) {
-        pattern = `\\b(?:${pattern})\\b`;
+    let reg = null;
+    if (keyword) {
+      try {
+        let pattern = isRegex ? keyword : this.escapeRegex(keyword);
+        if (isWholeWord) {
+          pattern = `\\b(?:${pattern})\\b`;
+        }
+        reg = new RegExp(`(${pattern})`, isCase ? "g" : "gi");
+      } catch (e) {
+        reg = null;
       }
-      reg = new RegExp(`(${pattern})`, isCase ? "g" : "gi");
-    } catch (e) {
-      reg = null;
     }
 
     const totalDisplay = (hits.length >= 1000) ? `${hits.length}+` : `${hits.length}`;
+    let filterTip = "";
+    if (keyword && currentLvl !== "ALL") {
+      filterTip = `级别为 ${this.escape(currentLvl)} 且包含 “${this.escape(keyword)}”`;
+    } else if (keyword) {
+      filterTip = `包含 “${this.escape(keyword)}”`;
+    } else if (currentLvl !== "ALL") {
+      filterTip = `级别为 ${this.escape(currentLvl)}`;
+    } else {
+      filterTip = "全部";
+    }
+
     let html = `
       <div class="v-filter-header">
         <span style="color: var(--primary); font-weight: 600;">
-          ✨ 过滤模式生效中：全文件共匹配到 <strong>${totalDisplay}</strong> 行日志
+          ✨ 过滤模式生效中（${filterTip}）：全文件共匹配到 <strong>${totalDisplay}</strong> 行日志
         </span>
         <span style="color: var(--text-dim); font-size: 11px;">
-          点击每行右侧「🔍 上下文」可返回连续视图查看该行前后日志
+          点击行号可快速复制，点击右侧「🔍 上下文」可返回连续视图查看前后日志
         </span>
       </div>
       <div id="v-filtered-lines-container" style="display: flex; flex-direction: column; width: 100%;">
@@ -4071,9 +4096,19 @@ const app = {
         replacedText = replacedText.replace(reg, '<mark class="v-match">$1</mark>');
       }
       const isCurrentActive = (idx === this.viewerFileSearchIndex);
+      let levelClass = "";
+      const upperContent = (h.content || "").toUpperCase();
+      if (upperContent.includes("ERROR") || upperContent.includes("FATAL") || upperContent.includes("PANIC") || upperContent.includes("ERR") || upperContent.includes("CRIT")) {
+        levelClass = "v-level-error";
+      } else if (upperContent.includes("WARN")) {
+        levelClass = "v-level-warn";
+      } else if (upperContent.includes("INFO")) {
+        levelClass = "v-level-info";
+      }
+
       html += `
-        <div class="v-line ${isCurrentActive ? 'v-line-highlight' : ''}" id="v-filter-line-${h.line_number}" data-line="${h.line_number}" onclick="app.selectFilteredLine(${idx})">
-          <span class="v-line-no">${h.line_number}</span>
+        <div class="v-line ${levelClass} ${isCurrentActive ? 'v-line-highlight' : ''}" id="v-filter-line-${h.line_number}" data-line="${h.line_number}" onclick="app.selectFilteredLine(${idx})">
+          <span class="v-line-no" onclick="event.stopPropagation(); app.onLineNumberClick(event, ${h.line_number})" title="点击复制行号">${h.line_number}</span>
           <span class="v-line-text">${replacedText}</span>
           <span class="v-filter-ctx-btn" onclick="event.stopPropagation(); app.exitFilterAndJumpToLine(${h.line_number})" title="退出过滤模式并在连续日志中定位到此行">🔍 上下文</span>
         </div>
@@ -4114,6 +4149,10 @@ const app = {
     const filterCheckbox = document.getElementById("viewer-search-filter-mode");
     if (filterCheckbox) filterCheckbox.checked = false;
     this.viewerIsFilterMode = false;
+    this.viewerLevelFilter = "ALL";
+    document.querySelectorAll(".v-level-pill").forEach(p => {
+      p.classList.toggle("active", p.id === "pill-level-all");
+    });
 
     const input = document.getElementById("viewer-search-kw");
     const keyword = (input ? input.value : "").trim();
