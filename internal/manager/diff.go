@@ -1,10 +1,13 @@
 package manager
 
 import (
+	"bufio"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -447,4 +450,341 @@ func normalizeEventPath(eventFilePath, subPath string) string {
 		return strings.TrimPrefix(cleanEvent, cleanSub+string(filepath.Separator))
 	}
 	return filepath.Base(eventFilePath)
+}
+
+var reLogTimePrefix = regexp.MustCompile(`(?i)^\[?(\d{4}[-/]\d{2}[-/]\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[+-]\d{2}:?\d{2}|Z)?|(?:\d{2}[-/]\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?)|(?:[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}))\]?`)
+
+// parseUserTimeString 解析用户前端传入的时间字符串
+func parseUserTimeString(s string, isEnd bool) (time.Time, error) {
+	clean := strings.TrimSpace(s)
+	if clean == "" {
+		return time.Time{}, nil
+	}
+	clean = strings.Replace(clean, "T", " ", -1)
+	clean = strings.Replace(clean, "/", "-", -1)
+
+	layouts := []string{
+		"2006-01-02 15:04:05.999999999",
+		"2006-01-02 15:04:05.999",
+		"2006-01-02 15:04:05",
+		"2006-01-02 15:04",
+		"2006-01-02",
+	}
+	for _, l := range layouts {
+		if t, err := time.ParseInLocation(l, clean, time.Local); err == nil {
+			if l == "2006-01-02" && isEnd {
+				return t.Add(24*time.Hour - time.Nanosecond), nil
+			}
+			return t, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("无法识别的时间格式: %s (支持 YYYY-MM-DD HH:mm:ss)", s)
+}
+
+// extractAndParseLineTime 提取并解析单行日志中的时间戳
+func extractAndParseLineTime(line string) (time.Time, bool) {
+	s := strings.TrimSpace(line)
+	if s == "" {
+		return time.Time{}, false
+	}
+	m := reLogTimePrefix.FindStringSubmatch(s)
+	if len(m) < 2 {
+		return time.Time{}, false
+	}
+	rawTS := strings.Trim(m[1], "[]")
+	rawTS = strings.Replace(rawTS, "T", " ", -1)
+	rawTS = strings.Replace(rawTS, "/", "-", -1)
+
+	layouts := []string{
+		"2006-01-02 15:04:05.999999999 -07:00",
+		"2006-01-02 15:04:05.999999999-07:00",
+		"2006-01-02 15:04:05.999999999Z07:00",
+		"2006-01-02 15:04:05.999999999Z",
+		"2006-01-02 15:04:05.999999999",
+		"2006-01-02 15:04:05.999",
+		"2006-01-02 15:04:05",
+		"2006-01-02 15:04",
+	}
+	for _, l := range layouts {
+		if t, err := time.ParseInLocation(l, rawTS, time.Local); err == nil {
+			return t, true
+		}
+	}
+
+	monthDayLayouts := []string{
+		"01-02 15:04:05.999999999",
+		"01-02 15:04:05",
+		"01-02 15:04",
+	}
+	for _, l := range monthDayLayouts {
+		if t, err := time.ParseInLocation(l, rawTS, time.Local); err == nil {
+			now := time.Now()
+			fullT := time.Date(now.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.Local)
+			return fullT, true
+		}
+	}
+
+	if t, err := time.ParseInLocation("Jan _2 15:04:05", rawTS, time.Local); err == nil {
+		now := time.Now()
+		fullT := time.Date(now.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.Local)
+		return fullT, true
+	}
+
+	return time.Time{}, false
+}
+
+// DetectFileTimeRange 快速探测日志文件的起始时间和结束时间
+func DetectFileTimeRange(fullPath string) (string, string, error) {
+	f, err := os.Open(fullPath)
+	if err != nil {
+		return "", "", err
+	}
+	defer f.Close()
+
+	var firstTime time.Time
+	scanner := bufio.NewScanner(f)
+	buf := make([]byte, 64*1024)
+	scanner.Buffer(buf, 10*1024*1024)
+
+	for scanner.Scan() {
+		if t, ok := extractAndParseLineTime(scanner.Text()); ok {
+			firstTime = t
+			break
+		}
+	}
+
+	var lastTime time.Time
+	fi, _ := f.Stat()
+	if fi != nil && fi.Size() > 0 {
+		var offset int64 = 0
+		readSize := int64(128 * 1024)
+		if fi.Size() > readSize {
+			offset = fi.Size() - readSize
+		}
+		_, _ = f.Seek(offset, io.SeekStart)
+		tailScanner := bufio.NewScanner(f)
+		tailScanner.Buffer(make([]byte, 64*1024), 10*1024*1024)
+		if offset > 0 {
+			tailScanner.Scan() // 跳过可能的半行
+		}
+		for tailScanner.Scan() {
+			if t, ok := extractAndParseLineTime(tailScanner.Text()); ok {
+				lastTime = t
+			}
+		}
+	}
+
+	firstStr := ""
+	lastStr := ""
+	if !firstTime.IsZero() {
+		firstStr = firstTime.Format("2006-01-02 15:04:05")
+	}
+	if !lastTime.IsZero() {
+		lastStr = lastTime.Format("2006-01-02 15:04:05")
+	}
+	return firstStr, lastStr, nil
+}
+
+// CompareFileTimeRanges 针对同一日志文件在两个不同时间窗口执行基准差分对比
+func (s *Server) CompareFileTimeRanges(archiveID, filePath, startTimeA, endTimeA, startTimeB, endTimeB string) (*model.DiffReport, error) {
+	arc, err := s.store.GetArchive(archiveID)
+	if err != nil || arc == nil {
+		return nil, fmt.Errorf("日志归档包不存在: %s", archiveID)
+	}
+	if filePath == "" {
+		return nil, fmt.Errorf("必须指定要对比的目标日志文件")
+	}
+
+	fullPath := filepath.Join(arc.ExtractPath, filePath)
+	if !model.IsSafeSubpath(arc.ExtractPath, fullPath) {
+		return nil, fmt.Errorf("非法的文件访问路径: %s", filePath)
+	}
+	if fi, err := os.Stat(fullPath); err != nil || fi.IsDir() {
+		return nil, fmt.Errorf("目标日志文件不存在或为目录: %s", filePath)
+	}
+
+	startA, err := parseUserTimeString(startTimeA, false)
+	if err != nil {
+		return nil, fmt.Errorf("基准时间段 A 起始时间格式错误: %v", err)
+	}
+	endA, err := parseUserTimeString(endTimeA, true)
+	if err != nil {
+		return nil, fmt.Errorf("基准时间段 A 结束时间格式错误: %v", err)
+	}
+	if !startA.IsZero() && !endA.IsZero() && startA.After(endA) {
+		return nil, fmt.Errorf("基准时间段 A 的起始时间不能晚于结束时间")
+	}
+
+	startB, err := parseUserTimeString(startTimeB, false)
+	if err != nil {
+		return nil, fmt.Errorf("待测时间段 B 起始时间格式错误: %v", err)
+	}
+	endB, err := parseUserTimeString(endTimeB, true)
+	if err != nil {
+		return nil, fmt.Errorf("待测时间段 B 结束时间格式错误: %v", err)
+	}
+	if !startB.IsZero() && !endB.IsZero() && startB.After(endB) {
+		return nil, fmt.Errorf("待测时间段 B 的起始时间不能晚于结束时间")
+	}
+
+	if startA.IsZero() && endA.IsZero() {
+		return nil, fmt.Errorf("请至少指定基准时间段 A 的起始时间或结束时间")
+	}
+	if startB.IsZero() && endB.IsZero() {
+		return nil, fmt.Errorf("请至少指定待测时间段 B 的起始时间或结束时间")
+	}
+
+	fileName := filepath.Base(filePath)
+	nameA := fmt.Sprintf("%s [%s (%s ~ %s)]", arc.Filename, fileName, startTimeA, endTimeA)
+	nameB := fmt.Sprintf("%s [%s (%s ~ %s)]", arc.Filename, fileName, startTimeB, endTimeB)
+
+	report := &model.DiffReport{
+		ArchiveIDA:   archiveID,
+		ArchiveNameA: nameA,
+		ArchiveIDB:   archiveID,
+		ArchiveNameB: nameB,
+		ScopeType:    "time_range",
+		FilePath:     filePath,
+		StartTimeA:   startTimeA,
+		EndTimeA:     endTimeA,
+		StartTimeB:   startTimeB,
+		EndTimeB:     endTimeB,
+		TotalFilesA:  1,
+		TotalFilesB:  1,
+		SeverityA:    make(map[string]int),
+		SeverityB:    make(map[string]int),
+		AnalyzedAt:   time.Now(),
+	}
+
+	minerA := indexer.NewDrainMiner(0.55, 4)
+	minerB := indexer.NewDrainMiner(0.55, 4)
+
+	if prepRules, pErr := s.store.ListPreprocessRules(); pErr == nil {
+		var activeRules []*model.PreprocessRule
+		for _, pr := range prepRules {
+			if pr.Enabled {
+				activeRules = append(activeRules, pr)
+			}
+		}
+		if len(activeRules) > 0 {
+			minerA.SetPreprocessRules(activeRules)
+			minerB.SetPreprocessRules(activeRules)
+		}
+	}
+
+	f, err := os.Open(fullPath)
+	if err != nil {
+		return nil, fmt.Errorf("打开日志文件失败: %v", err)
+	}
+	defer f.Close()
+
+	scanner := bufio.NewScanner(f)
+	buf := make([]byte, 64*1024)
+	scanner.Buffer(buf, 10*1024*1024)
+
+	var lastTime time.Time
+	var lineNum int64 = 0
+
+	inRange := func(t, start, end time.Time) bool {
+		if t.IsZero() {
+			return false
+		}
+		if !start.IsZero() && t.Before(start) {
+			return false
+		}
+		if !end.IsZero() && t.After(end) {
+			return false
+		}
+		return true
+	}
+
+	for scanner.Scan() {
+		lineNum++
+		line := scanner.Text()
+		if t, ok := extractAndParseLineTime(line); ok {
+			lastTime = t
+		}
+
+		if inRange(lastTime, startA, endA) {
+			report.TotalLinesA++
+			minerA.AddLogWithLine(line, filePath, lineNum)
+		}
+		if inRange(lastTime, startB, endB) {
+			report.TotalLinesB++
+			minerB.AddLogWithLine(line, filePath, lineNum)
+		}
+	}
+
+	// 告警事件比对
+	diag, _ := s.store.GetReport(archiveID)
+	eventsAKeys := make(map[string]bool)
+	if diag != nil {
+		for _, ev := range diag.Events {
+			if ev.FilePath != filePath && filepath.Base(ev.FilePath) != fileName {
+				continue
+			}
+			evTime, _ := extractAndParseLineTime(ev.Timestamp)
+			if evTime.IsZero() {
+				evTime, _ = extractAndParseLineTime(ev.MatchedContent)
+			}
+
+			if inRange(evTime, startA, endA) {
+				report.TotalEventsA++
+				report.SeverityA[string(ev.Severity)]++
+				eventsAKeys[ev.RuleName] = true
+			}
+			if inRange(evTime, startB, endB) {
+				report.TotalEventsB++
+				report.SeverityB[string(ev.Severity)]++
+				if !eventsAKeys[ev.RuleName] {
+					if ev.Severity == model.SeverityFatal || ev.Severity == model.SeverityCritical {
+						report.NewFatalEvents = append(report.NewFatalEvents, ev)
+					}
+				}
+			}
+		}
+	}
+
+	// Drain 异质突增模式比对
+	tplsA := minerA.GetTemplates()
+	patternsA := make(map[string]bool)
+	for _, tpl := range tplsA {
+		patternsA[tpl.Pattern] = true
+	}
+
+	tplsB := minerB.GetTemplates()
+	for _, tpl := range tplsB {
+		if !patternsA[tpl.Pattern] {
+			if tpl.Level == "ERROR" || tpl.Level == "FATAL" || tpl.Count >= 2 {
+				tpl.SampleFile = filePath
+				tpl.ArchiveID = archiveID
+				report.NewTemplates = append(report.NewTemplates, tpl)
+			}
+		}
+	}
+	if len(report.NewTemplates) > 15 {
+		report.NewTemplates = report.NewTemplates[:15]
+	}
+
+	diffFatal := report.SeverityB["FATAL"] - report.SeverityA["FATAL"]
+	diffCritical := report.SeverityB["CRITICAL"] - report.SeverityA["CRITICAL"]
+	var summary strings.Builder
+	summary.WriteString(fmt.Sprintf("对比完成：在归档包 [%s] 的日志文件 [%s] 中对基准时间段 [%s ~ %s] 与待测时间段 [%s ~ %s] 执行时间段差分诊断。\n",
+		arc.Filename, filePath, startTimeA, endTimeA, startTimeB, endTimeB))
+	summary.WriteString(fmt.Sprintf("• 基准时间段共有 %d 行日志、%d 起检出事件；\n• 待测时间段共有 %d 行日志、%d 起检出事件。\n",
+		report.TotalLinesA, report.TotalEventsA,
+		report.TotalLinesB, report.TotalEventsB))
+
+	if diffFatal > 0 || diffCritical > 0 {
+		summary.WriteString(fmt.Sprintf("⚠️ 告警变化：待测时间段较基准时间段新增 %d 起致命故障 (FATAL) 与 %d 起严重事件 (CRITICAL)！\n", diffFatal, diffCritical))
+	} else {
+		summary.WriteString("✔ 告警变化：待测时间段未检出新增致命级别故障。\n")
+	}
+
+	if len(report.NewTemplates) > 0 {
+		summary.WriteString(fmt.Sprintf("🔍 突增模式：检出 %d 个仅在待测时间段中突发涌现的异质日志模式（疑似导致异常的关键特征）。", len(report.NewTemplates)))
+	}
+
+	report.SummaryText = summary.String()
+	return report, nil
 }

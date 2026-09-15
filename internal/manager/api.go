@@ -1836,6 +1836,37 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 快速探测目标日志文件的时间跨度 (起始时间与结束时间)
+	if len(parts) == 2 && parts[1] == "file-timerange" {
+		if archive.ExtractPath == "" {
+			http.Error(w, "日志仍在解包分析中，请稍后刷新", http.StatusBadRequest)
+			return
+		}
+		targetFile := r.URL.Query().Get("file")
+		if targetFile == "" {
+			http.Error(w, "缺少 file 参数", http.StatusBadRequest)
+			return
+		}
+		fullPath := filepath.Join(archive.ExtractPath, targetFile)
+		if !model.IsSafeSubpath(archive.ExtractPath, fullPath) {
+			http.Error(w, "非法访问路径", http.StatusForbidden)
+			return
+		}
+		startTime, endTime, err := DetectFileTimeRange(fullPath)
+		if err != nil {
+			http.Error(w, fmt.Sprintf("探测文件时间跨度失败: %v", err), http.StatusInternalServerError)
+			return
+		}
+		resp := map[string]string{
+			"file":       targetFile,
+			"start_time": startTime,
+			"end_time":   endTime,
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(resp)
+		return
+	}
+
 	// 按需懒加载目录节点 (单层直接子项读取，彻底避免一次性遍历海量文件导致网络和页面假死)
 	if len(parts) == 2 && parts[1] == "tree-nodes" {
 		if archive.ExtractPath == "" {
@@ -3297,7 +3328,7 @@ func (s *Server) handleNodeMaintenance(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(node)
 }
 
-// handleAnalysisDiff 触发双日志包横向基准差分对比
+// handleAnalysisDiff 触发基准差分对比 (支持跨包对比、同包内多子包对比、同一文件不同时间段对比)
 func (s *Server) handleAnalysisDiff(w http.ResponseWriter, r *http.Request) {
 	if _, err := s.authenticate(r); err != nil {
 		http.Error(w, err.Error(), http.StatusUnauthorized)
@@ -3308,20 +3339,44 @@ func (s *Server) handleAnalysisDiff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
+		Mode       string `json:"mode"`
 		ArchiveIDA string `json:"archive_id_a"`
 		SubPathA   string `json:"sub_path_a"`
 		ArchiveIDB string `json:"archive_id_b"`
 		SubPathB   string `json:"sub_path_b"`
+		ArchiveID  string `json:"archive_id"`
+		FilePath   string `json:"file_path"`
+		StartTimeA string `json:"start_time_a"`
+		EndTimeA   string `json:"end_time_a"`
+		StartTimeB string `json:"start_time_b"`
+		EndTimeB   string `json:"end_time_b"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if req.ArchiveIDA == "" || req.ArchiveIDB == "" {
-		http.Error(w, "archive_id_a 和 archive_id_b 均不能为空", http.StatusBadRequest)
-		return
+
+	var report *model.DiffReport
+	var err error
+
+	if req.Mode == "timerange" || (req.FilePath != "" && (req.StartTimeA != "" || req.StartTimeB != "")) {
+		archID := req.ArchiveID
+		if archID == "" {
+			archID = req.ArchiveIDA
+		}
+		if archID == "" {
+			http.Error(w, "archive_id 不能为空", http.StatusBadRequest)
+			return
+		}
+		report, err = s.CompareFileTimeRanges(archID, req.FilePath, req.StartTimeA, req.EndTimeA, req.StartTimeB, req.EndTimeB)
+	} else {
+		if req.ArchiveIDA == "" || req.ArchiveIDB == "" {
+			http.Error(w, "archive_id_a 和 archive_id_b 均不能为空", http.StatusBadRequest)
+			return
+		}
+		report, err = s.CompareArchiveScopes(req.ArchiveIDA, req.SubPathA, req.ArchiveIDB, req.SubPathB)
 	}
-	report, err := s.CompareArchiveScopes(req.ArchiveIDA, req.SubPathA, req.ArchiveIDB, req.SubPathB)
+
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return

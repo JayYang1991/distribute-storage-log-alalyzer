@@ -311,7 +311,14 @@ type DiffReport struct {
 	ArchiveIDB     string           `json:"archive_id_b"`
 	ArchiveNameB   string           `json:"archive_name_b"`
 	SubPathB       string           `json:"sub_path_b,omitempty"` // 子包相对路径
-	ScopeType      string           `json:"scope_type,omitempty"` // inter_archive (跨包) 或 intra_archive (同包子包对比)
+	ScopeType      string           `json:"scope_type,omitempty"` // inter_archive (跨包) 或 intra_archive (同包子包对比) 或 time_range (同文件时间段对比)
+	FilePath       string           `json:"file_path,omitempty"`  // 单文件时间段对比模式下的目标文件相对路径
+	StartTimeA     string           `json:"start_time_a,omitempty"`
+	EndTimeA       string           `json:"end_time_a,omitempty"`
+	StartTimeB     string           `json:"start_time_b,omitempty"`
+	EndTimeB       string           `json:"end_time_b,omitempty"`
+	TotalLinesA    int64            `json:"total_lines_a,omitempty"`
+	TotalLinesB    int64            `json:"total_lines_b,omitempty"`
 	TotalFilesA    int              `json:"total_files_a"`
 	TotalFilesB    int              `json:"total_files_b"`
 	AddedFiles     []string         `json:"added_files,omitempty"`
@@ -321,7 +328,7 @@ type DiffReport struct {
 	SeverityA      map[string]int   `json:"severity_a"`
 	SeverityB      map[string]int   `json:"severity_b"`
 	NewFatalEvents []DiagnosisEvent `json:"new_fatal_events,omitempty"`
-	NewTemplates   []LogTemplate    `json:"new_templates,omitempty"` // 仅在对比包 B 中出现的新增异常模式
+	NewTemplates   []LogTemplate    `json:"new_templates,omitempty"` // 仅在对比包/时间段 B 中出现的新增异常模式
 	SummaryText    string           `json:"summary_text"`
 	AnalyzedAt     time.Time        `json:"analyzed_at"`
 }

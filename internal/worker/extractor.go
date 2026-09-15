@@ -427,6 +427,163 @@ var (
 	reDateInName     = regexp.MustCompile(`(\d{4}[-_]?\d{2}[-_]?\d{2})`)
 )
 
+var genericPlaceholderTypes = map[string]string{
+	"int":          `\d+`,
+	"integer":      `\d+`,
+	"digit":        `\d+`,
+	"digits":       `\d+`,
+	"num":          `\d+`,
+	"d":            `\d+`,
+	"pid":          `\d+`,
+	"word":         `[a-zA-Z0-9_-]+`,
+	"str":          `[a-zA-Z0-9_-]+`,
+	"string":       `[a-zA-Z0-9_-]+`,
+	"w":            `[a-zA-Z0-9_-]+`,
+	"alnum":        `[a-zA-Z0-9]+`,
+	"alphanumeric": `[a-zA-Z0-9]+`,
+	"hex":          `[a-fA-F0-9]+`,
+	"uuid":         `[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`,
+	"ip":           `\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}`,
+	"*":            `[^._]+`,
+	"":             `[^._]+`,
+}
+
+var (
+	rePlaceholder     = regexp.MustCompile(`\{([^{}]+)\}`)
+	rePidAndTimestamp = regexp.MustCompile(`^([a-zA-Z0-9]+)[._-]+(?:(?:19|20)\d{6,12}|\d{8,14}|(?:19|20)\d{2}[-_]\d{2}[-_]\d{2}.*)$`)
+	reYearDatePrefix  = regexp.MustCompile(`^(?:19|20)\d{2}`)
+)
+
+type customRuleCompiled struct {
+	rawPattern string
+	regex      *regexp.Regexp
+	hasVars    bool
+}
+
+func compileCustomRule(raw string) *customRuleCompiled {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+
+	normalized := trimmed
+	// 统一处理通配符 * (支持 * 与 {*} 互通)
+	if strings.Contains(normalized, "*") {
+		normalized = strings.ReplaceAll(normalized, "{*}", "__GENERIC_STAR__")
+		normalized = strings.ReplaceAll(normalized, "*", "{*}")
+		normalized = strings.ReplaceAll(normalized, "__GENERIC_STAR__", "{*}")
+	}
+
+	if !strings.Contains(normalized, "{") {
+		return &customRuleCompiled{
+			rawPattern: trimmed,
+			hasVars:    false,
+		}
+	}
+
+	var regexBuilder strings.Builder
+	regexBuilder.WriteString("^(?i)")
+
+	lastIdx := 0
+	matches := rePlaceholder.FindAllStringSubmatchIndex(normalized, -1)
+	for _, m := range matches {
+		prefixText := normalized[lastIdx:m[0]]
+		regexBuilder.WriteString(regexp.QuoteMeta(prefixText))
+
+		innerContent := normalized[m[2]:m[3]]
+		format := strings.TrimSpace(innerContent)
+		if idx := strings.Index(format, ":"); idx != -1 {
+			format = strings.TrimSpace(format[idx+1:])
+		}
+
+		lowerFmt := strings.ToLower(format)
+		var pattern string
+		if p, ok := genericPlaceholderTypes[lowerFmt]; ok {
+			pattern = p
+		} else {
+			if _, err := regexp.Compile(format); err == nil {
+				pattern = format
+			} else {
+				pattern = `[^._]+`
+			}
+		}
+
+		regexBuilder.WriteString("(")
+		regexBuilder.WriteString(pattern)
+		regexBuilder.WriteString(")")
+		lastIdx = m[1]
+	}
+
+	if lastIdx < len(normalized) {
+		regexBuilder.WriteString(regexp.QuoteMeta(normalized[lastIdx:]))
+	}
+
+	re, err := regexp.Compile(regexBuilder.String())
+	if err != nil {
+		return &customRuleCompiled{
+			rawPattern: trimmed,
+			hasVars:    false,
+		}
+	}
+
+	return &customRuleCompiled{
+		rawPattern: trimmed,
+		regex:      re,
+		hasVars:    true,
+	}
+}
+
+// matchCustomPrefixKey 检查文件名是否命中用户自定义规则列表。
+// 支持管理员通过 {} 指定内部通用格式 (如 dsware_vbs_{\d+}, dsware_vbs_{int}, dsware_vbs_{pid:\d+}) 或直接静态前缀。
+// 若命中，返回按规则解析出的精准基准分组名 (如 dsware_vbs_12345) 和 true；未命中返回 "", false。
+func matchCustomPrefixKey(fileName string, cleanCustomPrefixes []string) (string, bool) {
+	if len(cleanCustomPrefixes) == 0 {
+		return "", false
+	}
+
+	targetExt := extractFileExtension(fileName)
+	baseWithoutExt := fileName
+	if targetExt != "" && strings.HasSuffix(fileName, targetExt) {
+		baseWithoutExt = fileName[:len(fileName)-len(targetExt)]
+	}
+
+	for _, rawRule := range cleanCustomPrefixes {
+		cr := compileCustomRule(rawRule)
+		if cr == nil {
+			continue
+		}
+
+		if cr.hasVars && cr.regex != nil {
+			loc := cr.regex.FindStringSubmatchIndex(baseWithoutExt)
+			if len(loc) >= 2 && loc[0] == 0 {
+				matchEnd := loc[1]
+				matchedPrefix := baseWithoutExt[:matchEnd]
+				rest := baseWithoutExt[matchEnd:]
+				if rest == "" || strings.HasPrefix(rest, "_") || strings.HasPrefix(rest, ".") || strings.HasPrefix(rest, "-") {
+					return matchedPrefix, true
+				}
+			}
+		} else {
+			// 普通静态前缀
+			if strings.HasPrefix(baseWithoutExt, cr.rawPattern) {
+				rest := strings.TrimPrefix(baseWithoutExt, cr.rawPattern)
+				// 检查 rest 是否符合 <动态PID>_<时间戳> 结构 (如 12345_20260602233500)
+				if m := rePidAndTimestamp.FindStringSubmatch(rest); len(m) > 1 {
+					pid := m[1]
+					// 排除 19xx/20xx 开头的纯年份，避免将纯日期误判为 PID
+					if !reYearDatePrefix.MatchString(pid) {
+						return cr.rawPattern + pid, true
+					}
+				}
+				return cr.rawPattern, true
+			}
+		}
+	}
+
+	return "", false
+}
+
+
 // cleanPrefixList 规范化用户传入的自定义前缀列表：去除空白、过滤空值、去重并按长度降序排序（优先长前缀匹配）
 func cleanPrefixList(rawPrefixes []string) []string {
 	var result []string
@@ -681,15 +838,8 @@ func unpackNestedArchives(targetDir string, lineMap map[string]int64, customPref
 					prefixArchives[fmt.Sprintf("__standalone_ip_%s", archPath)] = []string{archPath}
 					continue
 				}
-				var matchedCustom string
-				for _, cp := range cleanCustomPrefixes {
-					if strings.HasPrefix(fileName, cp) {
-						matchedCustom = cp
-						break
-					}
-				}
-				if matchedCustom != "" {
-					prefixArchives[matchedCustom] = append(prefixArchives[matchedCustom], archPath)
+				if matchedKey, ok := matchCustomPrefixKey(fileName, cleanCustomPrefixes); ok {
+					prefixArchives[matchedKey] = append(prefixArchives[matchedKey], archPath)
 				} else {
 					prefix := getLogPrefixBeforeDot(fileName)
 					if prefix != "" {
@@ -712,15 +862,8 @@ func unpackNestedArchives(targetDir string, lineMap map[string]int64, customPref
 				}
 				fullSrc := filepath.Join(dir, e.Name())
 				if getArchiveType(fullSrc) == archNone {
-					var matchedCustom string
-					for _, cp := range cleanCustomPrefixes {
-						if strings.HasPrefix(e.Name(), cp) {
-							matchedCustom = cp
-							break
-						}
-					}
-					if matchedCustom != "" {
-						prefixPlainFiles[matchedCustom] = append(prefixPlainFiles[matchedCustom], fullSrc)
+					if matchedKey, ok := matchCustomPrefixKey(e.Name(), cleanCustomPrefixes); ok {
+						prefixPlainFiles[matchedKey] = append(prefixPlainFiles[matchedKey], fullSrc)
 					} else {
 						p := getLogPrefixBeforeDot(e.Name())
 						if p != "" {
@@ -950,15 +1093,8 @@ func consolidateRotatedLogsRecursively(targetDir string, lineMap map[string]int6
 			if startsWithIP(e.Name()) {
 				continue
 			}
-			var matchedCustom string
-			for _, cp := range cleanCustomPrefixes {
-				if strings.HasPrefix(e.Name(), cp) {
-					matchedCustom = cp
-					break
-				}
-			}
-			if matchedCustom != "" {
-				prefixFiles[matchedCustom] = append(prefixFiles[matchedCustom], filepath.Join(curDir, e.Name()))
+			if matchedKey, ok := matchCustomPrefixKey(e.Name(), cleanCustomPrefixes); ok {
+				prefixFiles[matchedKey] = append(prefixFiles[matchedKey], filepath.Join(curDir, e.Name()))
 			} else {
 				prefix := getLogPrefixBeforeDot(e.Name())
 				if prefix != "" {
@@ -1078,16 +1214,9 @@ func ExtractArchive(archivePath, targetDir string, customPrefixes ...string) ([]
 			destDir = filepath.Join(targetDir, cleanBase)
 			finalFileName = cleanBase
 		} else {
-			var matchedCustom string
-			for _, cp := range cleanCustomPrefixes {
-				if strings.HasPrefix(fileName, cp) {
-					matchedCustom = cp
-					break
-				}
-			}
 			var prefix string
-			if matchedCustom != "" {
-				prefix = matchedCustom
+			if matchedKey, ok := matchCustomPrefixKey(fileName, cleanCustomPrefixes); ok {
+				prefix = matchedKey
 			} else {
 				prefix = getLogPrefixBeforeDot(fileName)
 				if prefix == "" {

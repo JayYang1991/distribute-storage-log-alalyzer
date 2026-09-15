@@ -1046,6 +1046,119 @@ func TestConsolidateSamePrefixRetainExtension(t *testing.T) {
 	t.Logf("✔ 同前缀合并后保留后缀名功能测试全部通过！")
 }
 
+// 验证用户自定义合并规则通用 {} 占位符语法：
+// 1. 同目录下 dsware_vbs_12345_20260602233500.ios 和 dsware_vbs_12345_20260603233500.ios 能够合并为 dsware_vbs_12345.ios (保留后缀)；
+// 2. 同目录下 dsware_vbs_12345_20260602233500.ios 和 dsware_vbs_23456_20260603233500.ios 不能合并；
+// 3. 12345 / 23456 为可变进程ID，支持管理员配置通用正则 {\d+}、内置别名 {int}、命名格式 {pid:\d+} 等；
+// 4. 支持非 PID 通用场景 (如 storage_{instance:[a-z0-9]+})。
+func TestCustomPrefixGenericPlaceholderRules(t *testing.T) {
+	testCases := []struct {
+		name       string
+		ruleConfig string
+	}{
+		{name: "直接正则表达式模式 {\\d+}", ruleConfig: `dsware_vbs_{\d+}`},
+		{name: "内置类型别名模式 {int}", ruleConfig: `dsware_vbs_{int}`},
+		{name: "命名变量格式模式 {pid:\\d+}", ruleConfig: `dsware_vbs_{pid:\d+}`},
+		{name: "命名变量别名模式 {pid:int}", ruleConfig: `dsware_vbs_{pid:int}`},
+		{name: "通配符占位符模式 {*}", ruleConfig: `dsware_vbs_{*}`},
+		{name: "传统静态前缀智能识别", ruleConfig: `dsware_vbs_`},
+	}
 
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			tempDir, err := os.MkdirTemp("", "placeholder_test_*")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer os.RemoveAll(tempDir)
 
+			// 构造日志文件
+			// PID 12345 的两个时间段轮转文件
+			f1 := filepath.Join(tempDir, "dsware_vbs_12345_20260602233500.ios")
+			c1 := "2026-06-02 23:35:00 [INFO] pid 12345 log line 1\n"
+			_ = os.WriteFile(f1, []byte(c1), 0644)
 
+			f2 := filepath.Join(tempDir, "dsware_vbs_12345_20260603233500.ios")
+			c2 := "2026-06-03 23:35:00 [INFO] pid 12345 log line 2\n"
+			_ = os.WriteFile(f2, []byte(c2), 0644)
+
+			// PID 23456 的单个文件 (绝不能与 12345 合并)
+			f3 := filepath.Join(tempDir, "dsware_vbs_23456_20260603233500.ios")
+			c3 := "2026-06-03 23:35:00 [INFO] pid 23456 independent line\n"
+			_ = os.WriteFile(f3, []byte(c3), 0644)
+
+			// 执行递归日志合并
+			consolidateRotatedLogsRecursively(tempDir, nil, tc.ruleConfig)
+
+			// 验证场景 1: dsware_vbs_12345.ios 成功合并，且保留 .ios 后缀
+			merged12345 := filepath.Join(tempDir, "dsware_vbs_12345.ios")
+			data12345, err := os.ReadFile(merged12345)
+			if err != nil {
+				t.Fatalf("[%s] 期望生成合并文件 dsware_vbs_12345.ios，但读取失败: %v", tc.name, err)
+			}
+			lines12345 := strings.Split(strings.TrimSpace(string(data12345)), "\n")
+			if len(lines12345) != 2 {
+				t.Fatalf("[%s] 预期 dsware_vbs_12345.ios 包含 2 行日志，实际 %d 行: %v", tc.name, len(lines12345), lines12345)
+			}
+			if !strings.Contains(lines12345[0], "2026-06-02") {
+				t.Errorf("[%s] 第一行应为较早的 2026-06-02 日志，实际为: %s", tc.name, lines12345[0])
+			}
+			if !strings.Contains(lines12345[1], "2026-06-03") {
+				t.Errorf("[%s] 第二行应为较晚的 2026-06-03 日志，实际为: %s", tc.name, lines12345[1])
+			}
+
+			// 原始两个 12345 碎片文件应被清理
+			if _, err := os.Stat(f1); err == nil {
+				t.Errorf("[%s] 碎片文件 %s 期望被删除，但仍然存在", tc.name, f1)
+			}
+			if _, err := os.Stat(f2); err == nil {
+				t.Errorf("[%s] 碎片文件 %s 期望被删除，但仍然存在", tc.name, f2)
+			}
+
+			// 验证场景 2: PID 23456 的文件独立保留，未被合并进 12345，也未被意外重命名
+			if _, err := os.Stat(f3); err != nil {
+				t.Errorf("[%s] 独立文件 dsware_vbs_23456_20260603233500.ios 期望保留原样，但无法访问: %v", tc.name, err)
+			}
+			// 确保合并后的 12345 文件中没有 23456 的内容
+			if strings.Contains(string(data12345), "pid 23456") {
+				t.Errorf("[%s] 错误：PID 23456 的日志被错误混入了 PID 12345 的合并文件中！", tc.name)
+			}
+		})
+	}
+
+	// 额外验证通用非 PID 场景：如管理员配置 storage_{instance:[a-z0-9]+}
+	t.Run("通用非PID场景 storage_{instance:[a-z0-9]+}", func(t *testing.T) {
+		tempDir, err := os.MkdirTemp("", "generic_instance_test_*")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer os.RemoveAll(tempDir)
+
+		// nodeA 的两个文件
+		_ = os.WriteFile(filepath.Join(tempDir, "storage_nodeA_20260601.log"), []byte("2026-06-01 nodeA line 1\n"), 0644)
+		_ = os.WriteFile(filepath.Join(tempDir, "storage_nodeA_20260602.log"), []byte("2026-06-02 nodeA line 2\n"), 0644)
+
+		// nodeB 的单文件
+		_ = os.WriteFile(filepath.Join(tempDir, "storage_nodeB_20260601.log"), []byte("2026-06-01 nodeB independent\n"), 0644)
+
+		consolidateRotatedLogsRecursively(tempDir, nil, `storage_{instance:[a-z0-9]+}`)
+
+		// nodeA 成功合并为 storage_nodeA.log
+		mergedA := filepath.Join(tempDir, "storage_nodeA.log")
+		dataA, err := os.ReadFile(mergedA)
+		if err != nil {
+			t.Fatalf("期望生成 storage_nodeA.log，但失败: %v", err)
+		}
+		if !strings.Contains(string(dataA), "nodeA line 1") || !strings.Contains(string(dataA), "nodeA line 2") {
+			t.Errorf("storage_nodeA.log 内容不完整: %s", string(dataA))
+		}
+
+		// nodeB 独立保留
+		nodeBFile := filepath.Join(tempDir, "storage_nodeB_20260601.log")
+		if _, err := os.Stat(nodeBFile); err != nil {
+			t.Errorf("storage_nodeB 文件期望独立保留，但无法访问: %v", err)
+		}
+	})
+
+	t.Logf("✔ 用户自定义合并规则通用 {} 占位符全部场景验证通过！")
+}

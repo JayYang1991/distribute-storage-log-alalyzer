@@ -685,6 +685,10 @@
                   <input type="radio" name="diff-mode" id="diff-mode-intra" value="intra" onchange="app.onDiffModeChange()">
                   <span style="color: #38bdf8; font-weight: 500;">🧩 同一压缩包内多子包/节点对比 (聚合大包内部两两对比)</span>
                 </label>
+                <label style="display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer;">
+                  <input type="radio" name="diff-mode" id="diff-mode-timerange" value="timerange" onchange="app.onDiffModeChange()">
+                  <span style="color: #a78bfa; font-weight: 500;">⏱️ 同一日志文件不同时间段对比 (基准区间 vs 异常区间)</span>
+                </label>
               </div>
 
               <!-- 模式 1: 跨日志包对比选择器 (默认) -->
@@ -763,6 +767,77 @@
                   </div>
                 </div>
 
+              </div>
+
+              <!-- 模式 3: 同一日志文件不同时间段对比选择器 -->
+              <div id="diff-selector-timerange" style="display: none;">
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 20px; margin-bottom: 16px;">
+                  <!-- 选择归档包 -->
+                  <div class="form-group" style="margin-bottom: 0;">
+                    <label class="form-label" style="font-weight: 600; color: #a78bfa;">📁 选择目标日志归档包 *</label>
+                    <select class="form-control" id="diff-timerange-archive" onchange="app.onDiffTimerangeArchiveChange()" style="font-family: monospace; font-size: 12.5px;"></select>
+                  </div>
+                  <!-- 选择日志文件 -->
+                  <div class="form-group" style="margin-bottom: 0;">
+                    <label class="form-label" style="font-weight: 600; color: #a78bfa;">📄 选择目标日志文件 *</label>
+                    <select class="form-control" id="diff-timerange-file" onchange="app.onDiffTimerangeFileChange()" style="font-family: monospace; font-size: 12.5px;">
+                      <option value="">-- 请先选择日志归档包 --</option>
+                    </select>
+                  </div>
+                </div>
+
+                <!-- 探测时间跨度提示条 -->
+                <div id="diff-timerange-hint-box" style="display: none; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 10px 14px; background: rgba(167, 139, 250, 0.08); border: 1px solid rgba(167, 139, 250, 0.3); border-radius: 6px; margin-bottom: 16px; font-size: 12.5px;">
+                  <div style="color: #c4b5fd;">
+                    ⏱️ 检测到日志时间跨度: <strong id="diff-timerange-span" style="color: #fff; font-family: monospace;">-</strong>
+                  </div>
+                  <button type="button" class="btn btn-secondary btn-xs" onclick="app.autoFillTimerange()" style="padding: 3px 10px; font-size: 11.5px; border-color: rgba(167, 139, 250, 0.5); color: #c4b5fd;">
+                    ⚡ 自动对半分填充参考区间
+                  </button>
+                </div>
+
+                <!-- 双区间输入配置 -->
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 20px; margin-bottom: 16px;">
+                  <!-- 基准区间 A -->
+                  <div class="diff-selection-card" style="display: block; border-left: 4px solid #34d399; padding: 14px 16px;">
+                    <div style="font-weight: 600; color: #34d399; font-size: 13px; margin-bottom: 12px; display: flex; align-items: center; gap: 6px;">
+                      <span>📗 基准时间段 A (正常状态/排障前) *</span>
+                    </div>
+                    <div style="display: flex; flex-direction: column; gap: 10px;">
+                      <div>
+                        <label style="font-size: 12px; color: var(--text-dim); margin-bottom: 4px; display: block;">起始时间 (YYYY-MM-DD HH:mm:ss):</label>
+                        <input type="text" class="form-control" id="diff-time-start-a" placeholder="例如: 2026-09-01 08:00:00" style="font-family: monospace; font-size: 12.5px;">
+                      </div>
+                      <div>
+                        <label style="font-size: 12px; color: var(--text-dim); margin-bottom: 4px; display: block;">结束时间 (YYYY-MM-DD HH:mm:ss):</label>
+                        <input type="text" class="form-control" id="diff-time-end-a" placeholder="例如: 2026-09-01 12:00:00" style="font-family: monospace; font-size: 12.5px;">
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- 待测区间 B -->
+                  <div class="diff-selection-card card-b" style="display: block; border-left: 4px solid #f87171; padding: 14px 16px;">
+                    <div style="font-weight: 600; color: #f87171; font-size: 13px; margin-bottom: 12px; display: flex; align-items: center; gap: 6px;">
+                      <span>📕 待测时间段 B (异常现场/告警期) *</span>
+                    </div>
+                    <div style="display: flex; flex-direction: column; gap: 10px;">
+                      <div>
+                        <label style="font-size: 12px; color: var(--text-dim); margin-bottom: 4px; display: block;">起始时间 (YYYY-MM-DD HH:mm:ss):</label>
+                        <input type="text" class="form-control" id="diff-time-start-b" placeholder="例如: 2026-09-01 14:00:00" style="font-family: monospace; font-size: 12.5px;">
+                      </div>
+                      <div>
+                        <label style="font-size: 12px; color: var(--text-dim); margin-bottom: 4px; display: block;">结束时间 (YYYY-MM-DD HH:mm:ss):</label>
+                        <input type="text" class="form-control" id="diff-time-end-b" placeholder="例如: 2026-09-01 18:00:00" style="font-family: monospace; font-size: 12.5px;">
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div style="display: flex; justify-content: flex-end;">
+                  <button class="btn btn-primary" id="btn-run-diff-timerange" onclick="app.executeDiffAnalysis();" style="height: 38px; padding: 0 24px;">
+                    🚀 开始执行单文件时间段差分比对
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -1748,8 +1823,8 @@
 
           <div class="form-group">
             <label class="form-label" style="font-weight: 600;">🔗 全局默认文件合并自定义前缀 (逗号分隔，可选)</label>
-            <input type="text" class="form-control" id="retention-custom-prefixes" placeholder="例如: app_, ceph-, error_">
-            <small style="color: var(--text-dim); font-size: 11px;">设置全局默认自定义前缀：当解压后同一目录下存在多个以此前缀开头的文件时，将按时间先后顺序自动合并为以该前缀命名的单一文件。上传时单独指定的自定义前缀具有更高优先级。</small>
+            <input type="text" class="form-control" id="retention-custom-prefixes" placeholder="例如: dsware_vbs_{\d+}, app_{pid:int}, ceph_">
+            <small style="color: var(--text-dim); font-size: 11px;">设置全局默认自定义合并规则：支持静态前缀（如 <code>app_</code>）及通用 <code>{}</code> 占位符（如 <code>dsware_vbs_{\d+}</code>、<code>dsware_vbs_{int}</code>、<code>app_{pid:\d+}</code>、<code>storage_{instance:word}</code>）。同一目录下同标识文件将按时间先后合并，不同标识文件相互隔离不合并，合并后自动保留原文件扩展名（如 <code>.ios</code>、<code>.log</code>）。</small>
           </div>
 
           <div class="form-group">

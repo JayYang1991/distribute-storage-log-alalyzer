@@ -5226,6 +5226,7 @@ const app = {
     const selA = document.getElementById("diff-archive-a");
     const selB = document.getElementById("diff-archive-b");
     const selParent = document.getElementById("diff-parent-archive");
+    const selTimerange = document.getElementById("diff-timerange-archive");
 
     let opts = '<option value="">-- 请选择日志包 --</option>';
     let readyArchives = [];
@@ -5242,6 +5243,7 @@ const app = {
     if (selA) selA.innerHTML = opts;
     if (selB) selB.innerHTML = opts;
     if (selParent) selParent.innerHTML = opts;
+    if (selTimerange) selTimerange.innerHTML = opts;
 
     if (readyArchives.length >= 2) {
       if (selA) selA.selectedIndex = 1;
@@ -5249,6 +5251,10 @@ const app = {
     }
     if (readyArchives.length >= 1 && selParent) {
       selParent.selectedIndex = 1;
+    }
+    if (readyArchives.length >= 1 && selTimerange) {
+      selTimerange.selectedIndex = 1;
+      this.onDiffTimerangeArchiveChange();
     }
 
     this.updateDiffArchivePreview('a');
@@ -5546,20 +5552,138 @@ const app = {
   },
 
   onDiffModeChange() {
-    const isIntra = document.querySelector('input[name="diff-mode"]:checked')?.value === "intra";
+    const mode = document.querySelector('input[name="diff-mode"]:checked')?.value || "inter";
     const secInter = document.getElementById("diff-selector-inter");
     const secIntra = document.getElementById("diff-selector-intra");
+    const secTimerange = document.getElementById("diff-selector-timerange");
 
-    if (isIntra) {
-      if (secInter) secInter.style.display = "none";
-      if (secIntra) secIntra.style.display = "block";
+    if (secInter) secInter.style.display = mode === "inter" ? "block" : "none";
+    if (secIntra) secIntra.style.display = mode === "intra" ? "block" : "none";
+    if (secTimerange) secTimerange.style.display = mode === "timerange" ? "block" : "none";
+
+    if (mode === "intra") {
       this.onDiffParentArchiveChange();
+    } else if (mode === "timerange") {
+      this.onDiffTimerangeArchiveChange();
     } else {
-      if (secInter) secInter.style.display = "block";
-      if (secIntra) secIntra.style.display = "none";
       this.updateDiffArchivePreview('a');
       this.updateDiffArchivePreview('b');
     }
+  },
+
+  async onDiffTimerangeArchiveChange() {
+    const selArchive = document.getElementById("diff-timerange-archive");
+    const archiveID = selArchive?.value;
+    const selFile = document.getElementById("diff-timerange-file");
+    const hintBox = document.getElementById("diff-timerange-hint-box");
+    if (hintBox) hintBox.style.display = "none";
+
+    if (!archiveID) {
+      if (selFile) selFile.innerHTML = '<option value="">-- 请先选择日志归档包 --</option>';
+      return;
+    }
+
+    if (selFile) selFile.innerHTML = '<option value="">⏳ 正在获取日志文件列表...</option>';
+
+    try {
+      const res = await this.api(`/api/archives/${archiveID}/files`);
+      if (!res.ok) throw new Error(await res.text());
+      const files = await res.json();
+
+      const logFiles = (Array.isArray(files) ? files : []).filter(f => !f.is_directory);
+      if (logFiles.length === 0) {
+        if (selFile) selFile.innerHTML = '<option value="">未找到解压后的日志文件</option>';
+        return;
+      }
+
+      let opts = '<option value="">-- 请选择日志文件 --</option>';
+      logFiles.forEach(f => {
+        const sizeStr = f.size > 1024 * 1024 ? `${(f.size / (1024 * 1024)).toFixed(1)} MB` : `${(f.size / 1024).toFixed(1)} KB`;
+        opts += `<option value="${this.escape(f.relative_path)}" title="${this.escape(f.relative_path)} (${sizeStr})">📄 ${this.escape(f.relative_path)} (${sizeStr})</option>`;
+      });
+
+      if (selFile) {
+        selFile.innerHTML = opts;
+        if (logFiles.length > 0) {
+          selFile.selectedIndex = 1;
+          this.onDiffTimerangeFileChange();
+        }
+      }
+    } catch (err) {
+      if (selFile) selFile.innerHTML = `<option value="">加载文件列表失败: ${this.escape(err.message)}</option>`;
+    }
+  },
+
+  async onDiffTimerangeFileChange() {
+    const selArchive = document.getElementById("diff-timerange-archive");
+    const selFile = document.getElementById("diff-timerange-file");
+    const archiveID = selArchive?.value;
+    const filePath = selFile?.value;
+    const hintBox = document.getElementById("diff-timerange-hint-box");
+    const spanText = document.getElementById("diff-timerange-span");
+
+    this.currentDetectedTimeSpan = null;
+    if (!archiveID || !filePath) {
+      if (hintBox) hintBox.style.display = "none";
+      return;
+    }
+
+    if (spanText) spanText.innerText = "正在探测时间跨度...";
+    if (hintBox) hintBox.style.display = "flex";
+
+    try {
+      const res = await this.api(`/api/archives/${archiveID}/file-timerange?file=${encodeURIComponent(filePath)}`);
+      if (!res.ok) throw new Error(await res.text());
+      const data = await res.json();
+
+      if (data.start_time && data.end_time) {
+        this.currentDetectedTimeSpan = { start: data.start_time, end: data.end_time };
+        if (spanText) spanText.innerText = `${data.start_time}  至  ${data.end_time}`;
+        if (hintBox) hintBox.style.display = "flex";
+
+        // 如果用户尚未输入时间，自动预填
+        const startA = document.getElementById("diff-time-start-a");
+        const endB = document.getElementById("diff-time-end-b");
+        if (startA && !startA.value && endB && !endB.value) {
+          this.autoFillTimerange();
+        }
+      } else if (data.start_time || data.end_time) {
+        const single = data.start_time || data.end_time;
+        if (spanText) spanText.innerText = `仅探测到单点时间: ${single}`;
+        if (hintBox) hintBox.style.display = "flex";
+      } else {
+        if (spanText) spanText.innerText = "未在文件首尾提取到标准格式时间戳，请手动输入时间区间";
+        if (hintBox) hintBox.style.display = "flex";
+      }
+    } catch (err) {
+      if (spanText) spanText.innerText = "时间探测失败，请手动输入";
+      if (hintBox) hintBox.style.display = "flex";
+    }
+  },
+
+  autoFillTimerange() {
+    if (!this.currentDetectedTimeSpan || !this.currentDetectedTimeSpan.start || !this.currentDetectedTimeSpan.end) {
+      return;
+    }
+    const tStart = new Date(this.currentDetectedTimeSpan.start.replace(/-/g, "/"));
+    const tEnd = new Date(this.currentDetectedTimeSpan.end.replace(/-/g, "/"));
+
+    let midStr = "";
+    if (!isNaN(tStart.getTime()) && !isNaN(tEnd.getTime()) && tEnd > tStart) {
+      const midTime = new Date((tStart.getTime() + tEnd.getTime()) / 2);
+      const pad = n => String(n).padStart(2, '0');
+      midStr = `${midTime.getFullYear()}-${pad(midTime.getMonth() + 1)}-${pad(midTime.getDate())} ${pad(midTime.getHours())}:${pad(midTime.getMinutes())}:${pad(midTime.getSeconds())}`;
+    }
+
+    const inputStartA = document.getElementById("diff-time-start-a");
+    const inputEndA = document.getElementById("diff-time-end-a");
+    const inputStartB = document.getElementById("diff-time-start-b");
+    const inputEndB = document.getElementById("diff-time-end-b");
+
+    if (inputStartA) inputStartA.value = this.currentDetectedTimeSpan.start;
+    if (inputEndA) inputEndA.value = midStr || this.currentDetectedTimeSpan.start;
+    if (inputStartB) inputStartB.value = midStr || this.currentDetectedTimeSpan.end;
+    if (inputEndB) inputEndB.value = this.currentDetectedTimeSpan.end;
   },
 
   async onDiffParentArchiveChange() {
@@ -5640,20 +5764,54 @@ const app = {
   },
 
   async executeDiffAnalysis() {
-    const isIntra = document.querySelector('input[name="diff-mode"]:checked')?.value === "intra";
-    let idA = "";
-    let idB = "";
-    let subA = "";
-    let subB = "";
+    const mode = document.querySelector('input[name="diff-mode"]:checked')?.value || "inter";
+    let payload = {};
 
     const btnInter = document.getElementById("btn-run-diff-inter");
     const btnIntra = document.getElementById("btn-run-diff-intra");
-    const activeBtn = isIntra ? btnIntra : btnInter;
+    const btnTimerange = document.getElementById("btn-run-diff-timerange");
+    let activeBtn = btnInter;
+    if (mode === "intra") activeBtn = btnIntra;
+    if (mode === "timerange") activeBtn = btnTimerange;
 
-    if (isIntra) {
+    if (mode === "timerange") {
+      const archID = document.getElementById("diff-timerange-archive")?.value;
+      const filePath = document.getElementById("diff-timerange-file")?.value;
+      const startA = document.getElementById("diff-time-start-a")?.value?.trim() || "";
+      const endA = document.getElementById("diff-time-end-a")?.value?.trim() || "";
+      const startB = document.getElementById("diff-time-start-b")?.value?.trim() || "";
+      const endB = document.getElementById("diff-time-end-b")?.value?.trim() || "";
+
+      if (!archID) {
+        alert("请先选择目标日志归档包");
+        return;
+      }
+      if (!filePath) {
+        alert("请先选择目标日志文件");
+        return;
+      }
+      if (!startA && !endA) {
+        alert("请至少输入基准时间段 A 的起始时间或结束时间");
+        return;
+      }
+      if (!startB && !endB) {
+        alert("请至少输入待测时间段 B 的起始时间或结束时间");
+        return;
+      }
+
+      payload = {
+        mode: "timerange",
+        archive_id: archID,
+        file_path: filePath,
+        start_time_a: startA,
+        end_time_a: endA,
+        start_time_b: startB,
+        end_time_b: endB,
+      };
+    } else if (mode === "intra") {
       const parentID = document.getElementById("diff-parent-archive")?.value;
-      subA = this.getDiffSubSelectedPath('a');
-      subB = this.getDiffSubSelectedPath('b');
+      const subA = this.getDiffSubSelectedPath('a');
+      const subB = this.getDiffSubSelectedPath('b');
 
       if (!parentID) {
         alert("请先选择目标综合聚合日志包");
@@ -5667,19 +5825,27 @@ const app = {
         alert("同一包内对比必须选择两个不同的内部子包或路径！");
         return;
       }
-      idA = parentID;
-      idB = parentID;
+      payload = {
+        archive_id_a: parentID,
+        sub_path_a: subA,
+        archive_id_b: parentID,
+        sub_path_b: subB,
+      };
     } else {
-      idA = document.getElementById("diff-archive-a")?.value;
-      idB = document.getElementById("diff-archive-b")?.value;
+      const idA = document.getElementById("diff-archive-a")?.value;
+      const idB = document.getElementById("diff-archive-b")?.value;
       if (!idA || !idB) {
         alert("请同时选择基准日志包 A 与待测日志包 B");
         return;
       }
       if (idA === idB) {
-        alert("跨包对比请选择两份不同的归档包！若对比同一个压缩包内的不同子包，请切换至【同一压缩包内多子包对比】模式。");
+        alert("跨包对比请选择两份不同的归档包！若对比同一个压缩包内的不同子包或时间段，请切换对应维度模式。");
         return;
       }
+      payload = {
+        archive_id_a: idA,
+        archive_id_b: idB,
+      };
     }
 
     if (activeBtn) {
@@ -5689,19 +5855,28 @@ const app = {
 
     const resCard = document.getElementById("diff-result-card");
     try {
-      const res = await this.api("/api/analysis/diff", "POST", {
-        archive_id_a: idA,
-        sub_path_a: subA,
-        archive_id_b: idB,
-        sub_path_b: subB,
-      });
+      const res = await this.api("/api/analysis/diff", "POST", payload);
       if (!res.ok) {
         throw new Error(await res.text());
       }
       const data = await res.json();
       resCard.style.display = "block";
       document.getElementById("diff-analyzed-at").innerText = `对比时间: ${new Date(data.analyzed_at).toLocaleTimeString()}`;
-      document.getElementById("diff-stat-files").innerText = `${data.total_files_a} vs ${data.total_files_b}`;
+
+      const isTimeRange = data.scope_type === "time_range";
+      const filesSection = document.getElementById("diff-files-section");
+      const statFilesLabel = document.querySelector("#diff-stat-files")?.previousElementSibling;
+
+      if (isTimeRange) {
+        if (statFilesLabel) statFilesLabel.innerText = "匹配日志行数对比";
+        document.getElementById("diff-stat-files").innerText = `${data.total_lines_a} vs ${data.total_lines_b}`;
+        if (filesSection) filesSection.style.display = "none";
+      } else {
+        if (statFilesLabel) statFilesLabel.innerText = "解压文件总数对比";
+        document.getElementById("diff-stat-files").innerText = `${data.total_files_a} vs ${data.total_files_b}`;
+        if (filesSection) filesSection.style.display = "grid";
+      }
+
       document.getElementById("diff-stat-events").innerText = `${data.total_events_a} vs ${data.total_events_b}`;
       document.getElementById("diff-stat-new-patterns").innerText = (data.new_templates ? data.new_templates.length : 0);
 
@@ -5773,7 +5948,13 @@ const app = {
     } finally {
       if (activeBtn) {
         activeBtn.disabled = false;
-        activeBtn.innerText = isIntra ? "🚀 执行包内深度差分比对" : "🚀 执行跨包差分比对";
+        if (mode === "timerange") {
+          activeBtn.innerText = "🚀 开始执行单文件时间段差分比对";
+        } else if (mode === "intra") {
+          activeBtn.innerText = "🚀 开始执行包内深度差分比对";
+        } else {
+          activeBtn.innerText = "🚀 开始执行跨包基准差分比对";
+        }
       }
     }
   },
