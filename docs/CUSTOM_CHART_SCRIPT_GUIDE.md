@@ -148,17 +148,22 @@ sequenceDiagram
 | :--- | :--- | :--- | :---: | :--- |
 | **根节点** | `title` | string | 是 | 图表展示弹窗的主标题。 |
 | | `description` | string | 否 | 业务描述说明，展示在弹窗左下角。 |
+| | `groups` | array[object] | 否 | **指标多维度分组元数据列表**。包含 `key`, `name`（如“时延指标 (ms)”）, `unit` 等。未声明时后端自动启发式推导。 |
 | **x_axis** | `label` | string | 否 | X 轴名称（如“采样时间”）。 |
 | | `type` | string | 否 | 固定为 `"time"` 或 `"category"`。 |
 | | `data` | array[string] | 是 | **时间轴数组**，元素为格式化时间字符串（如 `HH:mm:ss` 或 `YYYY-MM-DD HH:mm:ss`）。其长度决定点位总量。 |
-| **series** | `name` | string | 是 | **指标/设备名称**（如 `sda`、`CPU 负载`）。此名称将展示在图例与指标下拉筛选框中。 |
+| **series** | `name` | string | 是 | **指标/设备名称**（如 `sda 读时延 (r_await)`）。此名称展示在图例与指标下拉筛选框中。 |
+| | `group` | string | 否 | **所属业务分组**（如 `时延指标 (ms)`、`吞吐量与 IOPS`、`利用率与饱和度 (%)`）。用于前端多 Tab 隔离展示。 |
+| | `target` | string | 否 | **所属目标实体**（如 `sda`、`nvme0n1`）。用于前端多设备模糊搜索和 Top 5 聚焦。 |
+| | `metric` | string | 否 | **原子指标名称**（如 `r_await`、`%util`）。 |
 | | `unit` | string | 否 | 指标数值单位（如 `%`、`MB/s`、`IOPS`、`ms`）。 |
 | | `chart_type` | string | 否 | 图表类型，默认 `"line"`（折线面积图）。 |
+| | `tags` | object | 否 | 键值对标签元数据（如 `{"device": "sda"}`）。 |
 | | `data` | array[number] | 是 | **时序数值数组**，其长度**必须与 `x_axis.data` 的长度完全一致**。 |
 | **anomalies** | *(列表)* | array[object] | 否 | **识别出的突变/告警事件列表**（若未指定，后端会自动执行差分斜率跃变识别）。 |
 | anomalies[] | `time` | string | 是 | 突变发生的具体时间戳（如 `10:15:00`）。 |
 | | `index` | number | 是 | **该突变点在 `x_axis.data` 中的下标索引**（0-indexed），用于图表在波峰处精确打上红色发光标记圈。 |
-| | `metric` | string | 是 | **突变所属的指标名称**（如 `sda`）。**注意：必须与 `series[].name` 保持一致或包含该指标名**，这样前端下拉切换指标时才能精确联动过滤！ |
+| | `metric` | string | 是 | **突变所属的指标名称**（如 `sda 磁盘利用率 (%util)`）。 |
 | | `value` | number | 是 | 突变发生时的瞬时值（如 `96.97`）。 |
 | | `severity` | string | 是 | 严重程度，取值 `"CRITICAL"`（高危，红色圆点与虚线）或 `"WARNING"`（告警，橙黄色）。 |
 | | `reason` | string | 否 | 突变原因描述（如 `利用率骤增突破 95%`）。 |
@@ -183,29 +188,67 @@ sequenceDiagram
 
 ## 5. 多场景实战开发范例
 
-### 范例一：Linux `iostat` 磁盘利用率与突变识别 (Python)
+### 范例一：Linux `iostat` 全磁盘多维度性能指标解析 (Python)
 
-该脚本可直接用于解析 `iostat -xz 1` 连续采集的日志。
+该脚本可直接用于解析 `iostat -xz 1` 连续采集的日志，解析全量磁盘设备并在四大业务维度（时延、队列与IO大小、吞吐量/IOPS、利用率）间隔离展示。
 
 ```python
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Linux iostat -xz 1 磁盘性能时序解析脚本
+Linux iostat -xz 1 全盘多维度性能时序解析脚本
 """
 import sys
 import re
 import json
+from collections import defaultdict
+
+GROUPS = [
+    {"key": "latency", "name": "时延指标 (ms)", "unit": "ms", "description": "读写/丢弃/刷盘响应耗时与服务时延 (r_await, w_await, d_await, f_await, await, svctm)"},
+    {"key": "queue_size", "name": "IO 大小与队列", "unit": "KB", "description": "请求平均尺寸与队列深度积压 (rareq-sz, wareq-sz, dareq-sz, avgrq-sz, aqu-sz, avgqu-sz)"},
+    {"key": "throughput", "name": "吞吐量与 IOPS", "unit": "IOPS / KB/s", "description": "每秒读写/丢弃/刷盘操作数与带宽 (r/s, w/s, d/s, f/s, rkB/s, wkB/s, dkB/s)"},
+    {"key": "saturation", "name": "利用率与饱和度 (%)", "unit": "%", "description": "磁盘设备时间占用比与饱和度 (%util)"}
+]
+
+METRIC_MAP = {
+    # 时延指标 (兼容新内核 d_await/f_await 与老内核 await/svctm)
+    "r_await":  ("时延指标 (ms)", "读时延 (r_await)", "ms"),
+    "w_await":  ("时延指标 (ms)", "写时延 (w_await)", "ms"),
+    "d_await":  ("时延指标 (ms)", "丢弃时延 (d_await)", "ms"),
+    "f_await":  ("时延指标 (ms)", "刷盘时延 (f_await)", "ms"),
+    "await":    ("时延指标 (ms)", "平均响应时延 (await)", "ms"),
+    "svctm":    ("时延指标 (ms)", "服务耗时 (svctm)", "ms"),
+    # IO 大小与队列 (兼容新内核 dareq-sz 与老内核 avgrq-sz/avgqu-sz)
+    "rareq-sz": ("IO 大小与队列", "读请求大小 (rareq-sz)", "KB"),
+    "wareq-sz": ("IO 大小与队列", "写请求大小 (wareq-sz)", "KB"),
+    "dareq-sz": ("IO 大小与队列", "丢弃请求大小 (dareq-sz)", "KB"),
+    "avgrq-sz": ("IO 大小与队列", "平均扇区大小 (avgrq-sz)", "sectors"),
+    "aqu-sz":   ("IO 大小与队列", "队列深度 (aqu-sz)", "ops"),
+    "avgqu-sz": ("IO 大小与队列", "平均队列深度 (avgqu-sz)", "ops"),
+    # 吞吐量与 IOPS (兼容新内核 d/s, f/s, dkB/s 及老内核 rsec/s, wsec/s)
+    "r/s":      ("吞吐量与 IOPS", "读 IOPS (r/s)", "IOPS"),
+    "w/s":      ("吞吐量与 IOPS", "写 IOPS (w/s)", "IOPS"),
+    "d/s":      ("吞吐量与 IOPS", "丢弃/TRIM IOPS (d/s)", "IOPS"),
+    "f/s":      ("吞吐量与 IOPS", "刷盘/Flush IOPS (f/s)", "IOPS"),
+    "rkB/s":    ("吞吐量与 IOPS", "读吞吐 (rkB/s)", "KB/s"),
+    "wkB/s":    ("吞吐量与 IOPS", "写吞吐 (wkB/s)", "KB/s"),
+    "dkB/s":    ("吞吐量与 IOPS", "丢弃吞吐 (dkB/s)", "KB/s"),
+    "rMB/s":    ("吞吐量与 IOPS", "读吞吐 (rMB/s)", "MB/s"),
+    "wMB/s":    ("吞吐量与 IOPS", "写吞吐 (wMB/s)", "MB/s"),
+    "dMB/s":    ("吞吐量与 IOPS", "丢弃吞吐 (dMB/s)", "MB/s"),
+    "rsec/s":   ("吞吐量与 IOPS", "读扇区率 (rsec/s)", "sec/s"),
+    "wsec/s":   ("吞吐量与 IOPS", "写扇区率 (wsec/s)", "sec/s"),
+    # 利用率与饱和度
+    "%util":    ("利用率与饱和度 (%)", "磁盘利用率 (%util)", "%")
+}
 
 def parse_iostat(log_file_path):
-    timestamps = []
-    dev_util = {}
-    anomalies = []
-    current_time = ""
-    line_idx = 0
+    timestamps, seen_ts = [], set()
+    current_time, current_headers = "", []
+    dev_metrics = defaultdict(lambda: defaultdict(list))
+    anomalies, line_idx = [], 0
 
-    # 匹配时间戳行: Time: 2026-09-13 10:15:00 或 10:15:00
-    re_time = re.compile(r"^(?:Time:\s+)?(\d{2}:\d{2}:\d{2}|\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2})")
+    re_time = re.compile(r"^(?:Time:\s+)?(\d{2}/\d{2}/\d{2,4}\s+\d{2}:\d{2}:\d{2}|\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}|\d{2}:\d{2}:\d{2})")
 
     with open(log_file_path, "r", encoding="utf-8", errors="ignore") as f:
         for raw_line in f:
@@ -214,69 +257,81 @@ def parse_iostat(log_file_path):
             if not line:
                 continue
 
-            # 1. 解析时间戳行
             tm = re_time.match(line)
             if tm:
                 current_time = tm.group(1)
-                # 记录全局唯一的连续时间点位
-                if not timestamps or timestamps[-1] != current_time:
+                if current_time not in seen_ts:
                     timestamps.append(current_time)
+                    seen_ts.add(current_time)
                 continue
 
-            # 2. 解析磁盘数据行 (过滤 Device 表头和 avg-cpu 统计)
             parts = line.split()
-            if len(parts) >= 12 and not parts[0].startswith("Device") and not parts[0].startswith("avg-cpu"):
+            if not parts:
+                continue
+
+            if parts[0].rstrip(":").lower() == "device":
+                current_headers = [p.rstrip(":").lower() for p in parts]
+                continue
+
+            if len(parts) >= 2 and not parts[0].isdigit() and not parts[0].startswith("avg-cpu"):
                 dev = parts[0]
-                try:
-                    # %util 通常位于最后一列
-                    util = float(parts[-1])
-                except (ValueError, IndexError):
-                    continue
+                if current_headers and len(current_headers) >= len(parts):
+                    for i, val_str in enumerate(parts[1:]):
+                        col = current_headers[i + 1]
+                        if col in METRIC_MAP:
+                            try:
+                                dev_metrics[dev][col].append(float(val_str))
+                            except ValueError:
+                                pass
 
-                if dev not in dev_util:
-                    dev_util[dev] = []
-                dev_util[dev].append(util)
+                # 实时捕获 %util 突变
+                if "%util" in dev_metrics[dev] and dev_metrics[dev]["%util"]:
+                    util = dev_metrics[dev]["%util"][-1]
+                    if util >= 85.0:
+                        anomalies.append({
+                            "time": current_time or str(line_idx),
+                            "index": len(timestamps) - 1,
+                            "metric": f"{dev} 磁盘利用率 (%util)",
+                            "value": util,
+                            "severity": "CRITICAL" if util >= 95.0 else "WARNING",
+                            "reason": f"设备 {dev} 磁盘利用率骤增达到高水位 {util:.1f}%",
+                            "line_number": line_idx
+                        })
 
-                # 3. 实时突变识别 (超过 85% 视作告警，超过 95% 视作危急)
-                if util >= 85.0:
-                    anomalies.append({
-                        "time": current_time or f"Line {line_idx}",
-                        "index": len(timestamps) - 1 if timestamps else 0,
-                        "metric": dev,                       # 关联指标名
-                        "value": util,
-                        "severity": "CRITICAL" if util >= 95.0 else "WARNING",
-                        "reason": f"磁盘 {dev} 利用率骤增达到危险高位 {util:.1f}%",
-                        "line_number": line_idx             # 穿透日志行号
-                    })
-
-    # 构造指标系列 (为保持视觉清爽，按设备名排序取前 8 个主要盘符)
     series = []
-    for dev in sorted(dev_util.keys())[:8]:
-        series.append({
-            "name": dev,
-            "unit": "%",
-            "chart_type": "line",
-            "data": dev_util[dev]
-        })
+    for dev in sorted(dev_metrics.keys()):
+        for metric_key, values in dev_metrics[dev].items():
+            if metric_key in METRIC_MAP:
+                grp, metric_desc, unit = METRIC_MAP[metric_key]
+                series.append({
+                    "name": f"{dev} {metric_desc}",
+                    "group": grp,
+                    "target": dev,
+                    "metric": metric_desc,
+                    "unit": unit,
+                    "chart_type": "line",
+                    "tags": {"device": dev, "metric": metric_key},
+                    "data": values
+                })
 
     result = {
-        "title": "iostat 磁盘 I/O 利用率分析",
-        "description": "监控各磁盘 %util 走势，自动捕获高负荷与瞬时堵塞突变点",
+        "title": "iostat 磁盘多维性能时序分析 (IOPS/时延/吞吐/利用率)",
+        "description": "监控全量磁盘在时延、队列深度、吞吐量与饱和度四维分组下的性能表现",
         "x_axis": {
             "label": "采样时间",
             "type": "time",
             "data": timestamps
         },
+        "groups": GROUPS,
         "series": series,
         "anomalies": anomalies
     }
 
-    # 输出标准化 JSON (切勿打印多余字符)
     print(json.dumps(result, ensure_ascii=False))
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        print(json.dumps({"title": "无参数", "x_axis": {"data": []}, "series": []}))
+        print(json.dumps({"title": "无参数", "x_axis": {"data": []}, "series": [], "groups": []}))
         sys.exit(0)
     parse_iostat(sys.argv[1])
 ```

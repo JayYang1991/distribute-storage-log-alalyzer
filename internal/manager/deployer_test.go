@@ -247,6 +247,9 @@ func TestLsblkJsonUnmarshal(t *testing.T) {
 }
 
 func TestDetectRemoteDisksLive(t *testing.T) {
+	if os.Getenv("TEST_LIVE_SSH") != "1" {
+		t.Skip("跳过虚拟机真实 SSH 测试 (设置 TEST_LIVE_SSH=1 时才运行)")
+	}
 	key := getTestSSHPrivateKey()
 	if key == "" {
 		t.Skip("跳过虚拟机真实 SSH 测试 (未提供 SSH 私钥)")
@@ -268,6 +271,9 @@ func TestDetectRemoteDisksLive(t *testing.T) {
 }
 
 func TestDeployWorkerBlockSystemDiskLive(t *testing.T) {
+	if os.Getenv("TEST_LIVE_SSH") != "1" {
+		t.Skip("跳过虚拟机真实 SSH 测试 (设置 TEST_LIVE_SSH=1 时才运行)")
+	}
 	key := getTestSSHPrivateKey()
 	if key == "" {
 		t.Skip("跳过虚拟机真实 SSH 测试 (未提供 SSH 私钥)")

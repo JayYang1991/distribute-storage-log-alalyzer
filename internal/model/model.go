@@ -478,10 +478,23 @@ type ChartXAxis struct {
 
 // ChartSeries 图表指标数据系列
 type ChartSeries struct {
-	Name      string    `json:"name"`                 // 指标名称，如 "sda 利用率 (%util)"
-	Unit      string    `json:"unit"`                 // 单位，如 "%", "KB/s", "ms", "IOPS"
-	ChartType string    `json:"chart_type,omitempty"` // "line" | "area" | "bar"
-	Data      []float64 `json:"data"`                 // 对应的数值数组
+	Name      string            `json:"name"`                 // 展示全名，如 "sda: 最大写时延"
+	Metric    string            `json:"metric,omitempty"`    // 纯指标标识，如 "w_await"
+	Group     string            `json:"group,omitempty"`     // 业务大类分组，如 "时延分析 (ms)"、"IO 大小与队列"
+	Target    string            `json:"target,omitempty"`    // 对应目标对象/设备，如 "sda"、"osd.12"
+	Unit      string            `json:"unit"`                 // 单位，如 "%", "KB/s", "ms", "IOPS"
+	ChartType string            `json:"chart_type,omitempty"` // "line" | "area" | "bar"
+	Tags      map[string]string `json:"tags,omitempty"`      // 灵活维度标签，如 {"device": "sda", "direction": "write"}
+	Data      []float64         `json:"data"`                 // 对应的数值数组
+}
+
+// ChartGroupMeta 时序指标分组元数据
+type ChartGroupMeta struct {
+	ID          string `json:"id"`                    // 分组标识，如 "latency"
+	Name        string `json:"name"`                  // 分组名称，如 "时延分析 (ms)"
+	Unit        string `json:"unit"`                  // 该分组统一单位，如 "ms"
+	Count       int    `json:"count"`                 // 包含的系列数量
+	Description string `json:"description,omitempty"`// 分组说明
 }
 
 // ChartAnomaly 突变异常点
@@ -497,18 +510,19 @@ type ChartAnomaly struct {
 
 // ChartDataResponse 完整的时序图表响应数据载荷
 type ChartDataResponse struct {
-	Title        string         `json:"title"`                   // 图表主标题
-	Description  string         `json:"description,omitempty"`   // 图表辅助描述
-	XAxis        ChartXAxis     `json:"x_axis"`                  // 横坐标定义
-	Series       []ChartSeries  `json:"series"`                  // 指标系列数据
-	Anomalies    []ChartAnomaly `json:"anomalies,omitempty"`     // 识别出的突变异常事件列表
-	TotalPoints  int            `json:"total_points"`            // 原始全量点位总数
-	Downsampled  bool           `json:"downsampled"`             // 是否经过了框架自动极值降采样
-	Resolution   string         `json:"resolution,omitempty"`    // 当前分辨率描述 (如 "降采样全景 (1500点)" 或 "高精原始秒级点位")
-	StartTime    string         `json:"start_time,omitempty"`    // 当前视口起始时间
-	EndTime      string         `json:"end_time,omitempty"`      // 当前视口结束时间
-	MatchedFile  string         `json:"matched_file,omitempty"`  // 命中的日志文件相对路径
-	ScriptRuleID string         `json:"script_rule_id,omitempty"`// 执行的脚本规则ID
+	Title        string           `json:"title"`                   // 图表主标题
+	Description  string           `json:"description,omitempty"`   // 图表辅助描述
+	XAxis        ChartXAxis       `json:"x_axis"`                  // 横坐标定义
+	Series       []ChartSeries    `json:"series"`                  // 指标系列数据
+	Groups       []ChartGroupMeta `json:"groups,omitempty"`        // 指标分组元数据列表
+	Anomalies    []ChartAnomaly   `json:"anomalies,omitempty"`     // 识别出的突变异常事件列表
+	TotalPoints  int              `json:"total_points"`            // 原始全量点位总数
+	Downsampled  bool             `json:"downsampled"`             // 是否经过了框架自动极值降采样
+	Resolution   string           `json:"resolution,omitempty"`    // 当前分辨率描述 (如 "降采样全景 (1500点)" 或 "高精原始秒级点位")
+	StartTime    string           `json:"start_time,omitempty"`    // 当前视口起始时间
+	EndTime      string           `json:"end_time,omitempty"`      // 当前视口结束时间
+	MatchedFile  string           `json:"matched_file,omitempty"`  // 命中的日志文件相对路径
+	ScriptRuleID string           `json:"script_rule_id,omitempty"`// 执行的脚本规则ID
 }
 
 // AIAnalysisResult 大模型深度根因与传播链推导结果

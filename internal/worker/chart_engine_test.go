@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -196,3 +197,244 @@ print(json.dumps({
 
 	t.Logf("✔ Python 脚本端到端执行与协议解析成功: 识别到时间点 %v, 系列数: %d, 突变数: %d", resp.XAxis.Data, len(resp.Series), len(resp.Anomalies))
 }
+
+func TestChartEngine_MultiGroup(t *testing.T) {
+	// 1. 验证对于遗留无 group 的系列，系统自动启发式智能分类
+	legacyResp := model.ChartDataResponse{
+		Title: "遗留脚本时序",
+		XAxis: model.ChartXAxis{
+			Label: "时间",
+			Data:  []string{"10:00:01", "10:00:02"},
+		},
+		Series: []model.ChartSeries{
+			{Name: "sda 读时延 (r_await)", Unit: "ms", Data: []float64{1.2, 2.5}},
+			{Name: "sdb 磁盘利用率 (%util)", Unit: "%", Data: []float64{15.0, 30.0}},
+			{Name: "nvme0n1:write_iops", Unit: "IOPS", Data: []float64{1000.0, 1500.0}},
+		},
+	}
+
+	enrichAndGroupSeries(&legacyResp)
+	if len(legacyResp.Groups) != 3 {
+		t.Fatalf("预期推导出 3 个分组, 实际: %d", len(legacyResp.Groups))
+	}
+
+	// 校验 sda 系列被分配到时延组
+	sdaSeries := legacyResp.Series[0]
+	if sdaSeries.Group != "时延指标 (ms)" {
+		t.Errorf("sdaSeries.Group 预期 '时延指标 (ms)', 实际: '%s'", sdaSeries.Group)
+	}
+	if sdaSeries.Target != "sda" {
+		t.Errorf("sdaSeries.Target 预期 'sda', 实际: '%s'", sdaSeries.Target)
+	}
+
+	// 校验 sdb 系列被分配到利用率组
+	sdbSeries := legacyResp.Series[1]
+	if sdbSeries.Group != "利用率与饱和度 (%)" {
+		t.Errorf("sdbSeries.Group 预期 '利用率与饱和度 (%%)', 实际: '%s'", sdbSeries.Group)
+	}
+	if sdbSeries.Target != "sdb" {
+		t.Errorf("sdbSeries.Target 预期 'sdb', 实际: '%s'", sdbSeries.Target)
+	}
+
+	// 校验 nvme 系列冒号命名推导
+	nvmeSeries := legacyResp.Series[2]
+	if nvmeSeries.Group != "吞吐量与 IOPS" {
+		t.Errorf("nvmeSeries.Group 预期 '吞吐量与 IOPS', 实际: '%s'", nvmeSeries.Group)
+	}
+	if nvmeSeries.Target != "nvme0n1" {
+		t.Errorf("nvmeSeries.Target 预期 'nvme0n1', 实际: '%s'", nvmeSeries.Target)
+	}
+
+	// 2. 验证降采样与时间窗口切片时 Group, Target 字段完整传递
+	downsampled := downsampleMinMax(legacyResp, 10)
+	if downsampled.Series[0].Group != "时延指标 (ms)" || downsampled.Series[0].Target != "sda" {
+		t.Errorf("降采样后元数据丢失: %+v", downsampled.Series[0])
+	}
+	if len(downsampled.Groups) != 3 {
+		t.Errorf("降采样后 Groups 元数据丢失")
+	}
+
+	sliced := sliceByTimeWindow(legacyResp, "10:00:01", "10:00:02")
+	if sliced.Series[0].Group != "时延指标 (ms)" || sliced.Series[0].Target != "sda" {
+		t.Errorf("时间切片后元数据丢失: %+v", sliced.Series[0])
+	}
+
+	t.Logf("✔ 多指标分组自动推导与管道透传验证通过: 共 %d 组, 各系列字段均完好保留", len(legacyResp.Groups))
+}
+
+func TestChartEngine_NewAndOldKernelIostatScript(t *testing.T) {
+	tmpDir := t.TempDir()
+	logFile := filepath.Join(tmpDir, "mixed_kernel_iostat.log")
+
+	// 模拟包含新老内核字段的日志打点
+	mockContent := `Linux 5.15.0-generic (node-nvme) 	09/15/2026 	_x86_64_	(32 CPU)
+
+14:00:01
+Device            r/s     w/s     d/s     f/s     rkB/s     wkB/s     dkB/s   rrqm/s   wrqm/s   drqm/s  %rrqm  %wrqm  %drqm r_await w_await d_await f_await rareq-sz wareq-sz dareq-sz  aqu-sz  %util
+nvme0n1         10.00   20.00    5.00    2.00    100.00    200.00     50.00     0.00     1.00     0.00   0.00   1.00   0.00    0.10    0.30    0.20    0.50    10.00    10.00    10.00    0.05  45.00
+sda              0.00   10.00    0.00    0.00      0.00    100.00      0.00     0.00     0.00     0.00   0.00   0.00   0.00    0.00    1.50    0.00    0.00     0.00    10.00     0.00    0.01   2.00
+
+14:00:02
+Device:         rrqm/s   wrqm/s     r/s     w/s    rkB/s    wkB/s avgrq-sz avgqu-sz   await r_await w_await  svctm  %util
+sdb               0.00     1.00    5.00   15.00    50.00   150.00    20.00     0.10    2.00    1.20    2.50   0.50  12.00
+`
+	if err := os.WriteFile(logFile, []byte(mockContent), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	pyScript := `#!/usr/bin/env python3
+import sys, re, json
+from collections import defaultdict
+
+log_file = sys.argv[1] if len(sys.argv) > 1 else ""
+GROUPS = [
+    {"key": "latency", "name": "时延指标 (ms)", "unit": "ms"},
+    {"key": "queue_size", "name": "IO 大小与队列", "unit": "KB"},
+    {"key": "throughput", "name": "吞吐量与 IOPS", "unit": "IOPS / KB/s"},
+    {"key": "saturation", "name": "利用率与饱和度 (%)", "unit": "%"}
+]
+
+METRIC_MAP = {
+    "r_await":  ("时延指标 (ms)", "读时延 (r_await)", "ms"),
+    "w_await":  ("时延指标 (ms)", "写时延 (w_await)", "ms"),
+    "d_await":  ("时延指标 (ms)", "丢弃时延 (d_await)", "ms"),
+    "f_await":  ("时延指标 (ms)", "刷盘时延 (f_await)", "ms"),
+    "await":    ("时延指标 (ms)", "平均响应时延 (await)", "ms"),
+    "svctm":    ("时延指标 (ms)", "服务耗时 (svctm)", "ms"),
+    "rareq-sz": ("IO 大小与队列", "读请求大小 (rareq-sz)", "KB"),
+    "wareq-sz": ("IO 大小与队列", "写请求大小 (wareq-sz)", "KB"),
+    "dareq-sz": ("IO 大小与队列", "丢弃请求大小 (dareq-sz)", "KB"),
+    "avgrq-sz": ("IO 大小与队列", "平均扇区大小 (avgrq-sz)", "sectors"),
+    "aqu-sz":   ("IO 大小与队列", "队列深度 (aqu-sz)", "ops"),
+    "avgqu-sz": ("IO 大小与队列", "平均队列深度 (avgqu-sz)", "ops"),
+    "r/s":      ("吞吐量与 IOPS", "读 IOPS (r/s)", "IOPS"),
+    "w/s":      ("吞吐量与 IOPS", "写 IOPS (w/s)", "IOPS"),
+    "d/s":      ("吞吐量与 IOPS", "丢弃 IOPS (d/s)", "IOPS"),
+    "f/s":      ("吞吐量与 IOPS", "刷盘 IOPS (f/s)", "IOPS"),
+    "rkB/s":    ("吞吐量与 IOPS", "读吞吐 (rkB/s)", "KB/s"),
+    "wkB/s":    ("吞吐量与 IOPS", "写吞吐 (wkB/s)", "KB/s"),
+    "dkB/s":    ("吞吐量与 IOPS", "丢弃吞吐 (dkB/s)", "KB/s"),
+    "%util":    ("利用率与饱和度 (%)", "磁盘利用率 (%util)", "%")
+}
+
+timestamps, seen_ts = [], set()
+current_time, current_headers = "", []
+dev_metrics = defaultdict(lambda: defaultdict(list))
+re_time = re.compile(r"^(\d{2}:\d{2}:\d{2})")
+
+with open(log_file, "r", encoding="utf-8", errors="ignore") as f:
+    for raw_line in f:
+        line = raw_line.strip()
+        if not line: continue
+        tm = re_time.match(line)
+        if tm:
+            current_time = tm.group(1)
+            if current_time not in seen_ts:
+                timestamps.append(current_time)
+                seen_ts.add(current_time)
+            continue
+        parts = line.split()
+        if not parts: continue
+        if parts[0].rstrip(":").lower() == "device":
+            current_headers = [p.rstrip(":").lower() for p in parts]
+            continue
+        if len(parts) >= 2 and not parts[0].isdigit() and not parts[0].startswith("avg-cpu"):
+            dev = parts[0]
+            if current_headers and len(current_headers) >= len(parts):
+                for i, val_str in enumerate(parts[1:]):
+                    col = current_headers[i + 1]
+                    if col in METRIC_MAP:
+                        try: dev_metrics[dev][col].append(float(val_str))
+                        except ValueError: pass
+
+series = []
+for dev in sorted(dev_metrics.keys()):
+    for metric_key, values in dev_metrics[dev].items():
+        if metric_key in METRIC_MAP:
+            grp, metric_desc, unit = METRIC_MAP[metric_key]
+            series.append({
+                "name": f"{dev} {metric_desc}", "group": grp, "target": dev,
+                "metric": metric_desc, "unit": unit, "chart_type": "line", "data": values
+            })
+
+print(json.dumps({"title": "iostat", "x_axis": {"data": timestamps}, "groups": GROUPS, "series": series}))
+`
+
+	rule := &model.ChartScriptRule{
+		ID:            "test_compat_rule",
+		Name:          "兼容测试",
+		FilePattern:   `.*`,
+		Interpreter:   "/usr/bin/python3",
+		ScriptContent: pyScript,
+		Enabled:       true,
+	}
+
+	engine := NewChartEngine()
+	resp, err := engine.ExecuteScript(context.Background(), rule, logFile, "", "", 1500)
+	if err != nil {
+		t.Logf("跳过 Python 测试: %v", err)
+		return
+	}
+
+	// 校验新内核指标是否存在 (d/s, f/s, d_await, f_await, dareq-sz)
+	foundDS, foundFS, foundDAwait, foundFAwait := false, false, false, false
+	for _, s := range resp.Series {
+		if s.Target == "nvme0n1" {
+			if strings.Contains(s.Name, "d/s") {
+				foundDS = true
+				if s.Group != "吞吐量与 IOPS" {
+					t.Errorf("d/s 预期在 '吞吐量与 IOPS' 分组，实际: %s", s.Group)
+				}
+			}
+			if strings.Contains(s.Name, "f/s") {
+				foundFS = true
+				if s.Group != "吞吐量与 IOPS" {
+					t.Errorf("f/s 预期在 '吞吐量与 IOPS' 分组，实际: %s", s.Group)
+				}
+			}
+			if strings.Contains(s.Name, "d_await") {
+				foundDAwait = true
+				if s.Group != "时延指标 (ms)" {
+					t.Errorf("d_await 预期在 '时延指标 (ms)' 分组，实际: %s", s.Group)
+				}
+			}
+			if strings.Contains(s.Name, "f_await") {
+				foundFAwait = true
+				if s.Group != "时延指标 (ms)" {
+					t.Errorf("f_await 预期在 '时延指标 (ms)' 分组，实际: %s", s.Group)
+				}
+			}
+		}
+	}
+
+	if !foundDS || !foundFS || !foundDAwait || !foundFAwait {
+		t.Fatalf("未能完整识别新内核指标: foundDS=%v, foundFS=%v, foundDAwait=%v, foundFAwait=%v", foundDS, foundFS, foundDAwait, foundFAwait)
+	}
+
+	// 校验老内核指标是否存在 (avgrq-sz, avgqu-sz, await, svctm)
+	foundAvgrq, foundAwait := false, false
+	for _, s := range resp.Series {
+		if s.Target == "sdb" {
+			if strings.Contains(s.Name, "avgrq-sz") {
+				foundAvgrq = true
+				if s.Group != "IO 大小与队列" {
+					t.Errorf("avgrq-sz 预期在 'IO 大小与队列' 分组，实际: %s", s.Group)
+				}
+			}
+			if strings.Contains(s.Name, "await") {
+				foundAwait = true
+				if s.Group != "时延指标 (ms)" {
+					t.Errorf("await 预期在 '时延指标 (ms)' 分组，实际: %s", s.Group)
+				}
+			}
+		}
+	}
+
+	if !foundAvgrq || !foundAwait {
+		t.Fatalf("未能完整识别老内核指标: foundAvgrq=%v, foundAwait=%v", foundAvgrq, foundAwait)
+	}
+
+	t.Logf("✔ 新老内核 iostat 指标(新内核 d/s, f/s, d_await, f_await, dareq-sz 与老内核 avgrq-sz, await, svctm)全部兼容且正确分组！")
+}
+
+

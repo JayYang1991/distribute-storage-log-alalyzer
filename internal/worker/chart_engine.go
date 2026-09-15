@@ -128,6 +128,9 @@ func (e *ChartEngine) ExecuteScript(
 	rawResp.MatchedFile = filepath.Base(targetFilePath)
 	rawResp.ScriptRuleID = rule.ID
 
+	// 自动分组推导与元数据归纳 (Auto-Grouping Heuristic)
+	enrichAndGroupSeries(&rawResp)
+
 	totalPoints := len(rawResp.XAxis.Data)
 	rawResp.TotalPoints = totalPoints
 
@@ -162,6 +165,84 @@ func (e *ChartEngine) ExecuteScript(
 	}
 
 	return &rawResp, nil
+}
+
+// enrichAndGroupSeries 自动为未分组的 Series 推导 Group 与 Target，并收集汇总 Groups 元数据
+func enrichAndGroupSeries(resp *model.ChartDataResponse) {
+	if len(resp.Series) == 0 {
+		return
+	}
+
+	groupCounts := make(map[string]int)
+	groupUnits := make(map[string]string)
+	var groupOrder []string
+
+	for idx := range resp.Series {
+		s := &resp.Series[idx]
+
+		// 若脚本未显式提供 Group，启动智能启发式推导
+		if s.Group == "" {
+			nameLower := strings.ToLower(s.Name)
+			unitLower := strings.ToLower(s.Unit)
+
+			// 尝试提取 Target (设备名，如 sda:, nvme0n1:)
+			if s.Target == "" {
+				if parts := strings.Split(s.Name, ":"); len(parts) > 1 {
+					s.Target = strings.TrimSpace(parts[0])
+				} else if parts := strings.Fields(s.Name); len(parts) > 1 {
+					s.Target = parts[0]
+				}
+			}
+
+			// 根据量纲与指标语义归类到 4 大经典时序分组 (全面兼容新老 Linux 内核指标: 如 d/s, f/s, d_await, f_await, dareq-sz)
+			if strings.Contains(nameLower, "时延") || strings.Contains(nameLower, "lat") || strings.Contains(nameLower, "await") || strings.Contains(nameLower, "svctm") || strings.Contains(nameLower, "d_await") || strings.Contains(nameLower, "f_await") || unitLower == "ms" || unitLower == "us" || unitLower == "s" {
+				s.Group = "时延指标 (ms)"
+				if s.Unit == "" {
+					s.Unit = "ms"
+				}
+			} else if strings.Contains(nameLower, "大小") || strings.Contains(nameLower, "size") || strings.Contains(nameLower, "avgrq") || strings.Contains(nameLower, "rareq") || strings.Contains(nameLower, "wareq") || strings.Contains(nameLower, "dareq") || strings.Contains(nameLower, "queue") || strings.Contains(nameLower, "aqu") || unitLower == "kb" || unitLower == "sectors" {
+				s.Group = "IO 大小与队列"
+				if s.Unit == "" {
+					s.Unit = "KB"
+				}
+			} else if strings.Contains(nameLower, "吞吐") || strings.Contains(nameLower, "iops") || strings.Contains(nameLower, "r/s") || strings.Contains(nameLower, "w/s") || strings.Contains(nameLower, "d/s") || strings.Contains(nameLower, "f/s") || strings.Contains(nameLower, "rkB") || strings.Contains(nameLower, "wkB") || strings.Contains(nameLower, "dkB") || strings.Contains(nameLower, "mb/s") || strings.Contains(nameLower, "kb/s") || unitLower == "iops" || unitLower == "mb/s" {
+				s.Group = "吞吐量与 IOPS"
+				if s.Unit == "" {
+					s.Unit = "IOPS"
+				}
+			} else if strings.Contains(nameLower, "利用率") || strings.Contains(nameLower, "util") || strings.Contains(nameLower, "饱和") || unitLower == "%" {
+				s.Group = "利用率与饱和度 (%)"
+				if s.Unit == "" {
+					s.Unit = "%"
+				}
+			} else {
+				if s.Unit != "" {
+					s.Group = fmt.Sprintf("指标 (%s)", s.Unit)
+				} else {
+					s.Group = "综合指标"
+				}
+			}
+		}
+
+		if groupCounts[s.Group] == 0 {
+			groupOrder = append(groupOrder, s.Group)
+		}
+		groupCounts[s.Group]++
+		if groupUnits[s.Group] == "" && s.Unit != "" {
+			groupUnits[s.Group] = s.Unit
+		}
+	}
+
+	// 组装 Groups 列表
+	resp.Groups = make([]model.ChartGroupMeta, 0, len(groupOrder))
+	for _, gName := range groupOrder {
+		resp.Groups = append(resp.Groups, model.ChartGroupMeta{
+			ID:    gName,
+			Name:  gName,
+			Unit:  groupUnits[gName],
+			Count: groupCounts[gName],
+		})
+	}
 }
 
 // sliceByTimeWindow 根据前端传入的时间区间进行视口切片
@@ -203,8 +284,12 @@ func sliceByTimeWindow(resp model.ChartDataResponse, startTime, endTime string) 
 	for sIdx, s := range resp.Series {
 		slicedSeries[sIdx] = model.ChartSeries{
 			Name:      s.Name,
+			Metric:    s.Metric,
+			Group:     s.Group,
+			Target:    s.Target,
 			Unit:      s.Unit,
 			ChartType: s.ChartType,
+			Tags:      s.Tags,
 		}
 		if len(s.Data) >= endIdx+1 {
 			slicedSeries[sIdx].Data = s.Data[startIdx : endIdx+1]
@@ -307,8 +392,12 @@ func downsampleMinMax(resp model.ChartDataResponse, targetPoints int) model.Char
 	for sIdx, s := range resp.Series {
 		newSeries[sIdx] = model.ChartSeries{
 			Name:      s.Name,
+			Metric:    s.Metric,
+			Group:     s.Group,
+			Target:    s.Target,
 			Unit:      s.Unit,
 			ChartType: s.ChartType,
+			Tags:      s.Tags,
 			Data:      make([]float64, len(sortedIndices)),
 		}
 		for i, origIdx := range sortedIndices {

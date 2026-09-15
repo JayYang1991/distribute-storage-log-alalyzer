@@ -17,7 +17,10 @@ const app = {
     archiveID: null,
     filePath: null,
     ruleID: null,
+    currentGroup: "__all__",
     selectedSeries: "__all__",
+    searchKeyword: "",
+    isTop5Focus: false,
     startTime: null,
     endTime: null,
     isZoomed: false,
@@ -7227,22 +7230,64 @@ const app = {
   insertChartScriptSample() {
     const sample = `#!/usr/bin/env python3
 import sys, re, json
+from collections import defaultdict
 
 log_file = sys.argv[1] if len(sys.argv) > 1 else ""
 if not log_file:
-    print(json.dumps({"title": "iostat", "x_axis": {"data": []}, "series": []}))
+    print(json.dumps({"title": "iostat", "x_axis": {"data": []}, "series": [], "groups": []}))
     sys.exit(0)
 
-timestamps = []
-dev_util = {}
-anomalies = []
-current_time = ""
-line_idx = 0
+GROUPS = [
+    {"key": "latency", "name": "时延指标 (ms)", "unit": "ms", "description": "读写/丢弃/刷盘响应耗时与服务时延 (r_await, w_await, d_await, f_await, await, svctm)"},
+    {"key": "queue_size", "name": "IO 大小与队列", "unit": "KB", "description": "请求平均尺寸与队列深度积压 (rareq-sz, wareq-sz, dareq-sz, avgrq-sz, aqu-sz, avgqu-sz)"},
+    {"key": "throughput", "name": "吞吐量与 IOPS", "unit": "IOPS / KB/s", "description": "每秒读写/丢弃/刷盘操作数与带宽 (r/s, w/s, d/s, f/s, rkB/s, wkB/s, dkB/s)"},
+    {"key": "saturation", "name": "利用率与饱和度 (%)", "unit": "%", "description": "磁盘设备时间占用比与饱和度 (%util)"}
+]
 
-re_time = re.compile(r"^(?:Time:\s+)?(\\d{2}:\\d{2}:\\d{2}|\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2})")
+METRIC_MAP = {
+    # 时延指标 (兼容新内核 d_await/f_await 与老内核 await/svctm)
+    "r_await":  ("时延指标 (ms)", "读时延 (r_await)", "ms"),
+    "w_await":  ("时延指标 (ms)", "写时延 (w_await)", "ms"),
+    "d_await":  ("时延指标 (ms)", "丢弃时延 (d_await)", "ms"),
+    "f_await":  ("时延指标 (ms)", "刷盘时延 (f_await)", "ms"),
+    "await":    ("时延指标 (ms)", "平均响应时延 (await)", "ms"),
+    "svctm":    ("时延指标 (ms)", "服务耗时 (svctm)", "ms"),
+    # IO 大小与队列 (兼容新内核 dareq-sz 与老内核 avgrq-sz/avgqu-sz)
+    "rareq-sz": ("IO 大小与队列", "读请求大小 (rareq-sz)", "KB"),
+    "wareq-sz": ("IO 大小与队列", "写请求大小 (wareq-sz)", "KB"),
+    "dareq-sz": ("IO 大小与队列", "丢弃请求大小 (dareq-sz)", "KB"),
+    "avgrq-sz": ("IO 大小与队列", "平均扇区大小 (avgrq-sz)", "sectors"),
+    "aqu-sz":   ("IO 大小与队列", "队列深度 (aqu-sz)", "ops"),
+    "avgqu-sz": ("IO 大小与队列", "平均队列深度 (avgqu-sz)", "ops"),
+    # 吞吐量与 IOPS (兼容新内核 d/s, f/s, dkB/s 及老内核 rsec/s, wsec/s)
+    "r/s":      ("吞吐量与 IOPS", "读 IOPS (r/s)", "IOPS"),
+    "w/s":      ("吞吐量与 IOPS", "写 IOPS (w/s)", "IOPS"),
+    "d/s":      ("吞吐量与 IOPS", "丢弃 IOPS (d/s)", "IOPS"),
+    "f/s":      ("吞吐量与 IOPS", "刷盘 IOPS (f/s)", "IOPS"),
+    "rkB/s":    ("吞吐量与 IOPS", "读吞吐 (rkB/s)", "KB/s"),
+    "wkB/s":    ("吞吐量与 IOPS", "写吞吐 (wkB/s)", "KB/s"),
+    "dkB/s":    ("吞吐量与 IOPS", "丢弃吞吐 (dkB/s)", "KB/s"),
+    "rMB/s":    ("吞吐量与 IOPS", "读吞吐 (rMB/s)", "MB/s"),
+    "wMB/s":    ("吞吐量与 IOPS", "写吞吐 (wMB/s)", "MB/s"),
+    "dMB/s":    ("吞吐量与 IOPS", "丢弃吞吐 (dMB/s)", "MB/s"),
+    "rsec/s":   ("吞吐量与 IOPS", "读扇区率 (rsec/s)", "sec/s"),
+    "wsec/s":   ("吞吐量与 IOPS", "写扇区率 (wsec/s)", "sec/s"),
+    # 利用率与饱和度
+    "%util":    ("利用率与饱和度 (%)", "磁盘利用率 (%util)", "%")
+}
+
+timestamps = []
+current_time = ""
+current_headers = []
+dev_metrics = defaultdict(lambda: defaultdict(list))
+anomalies = []
+seen_timestamps = set()
+
+re_time = re.compile(r"^(?:Time:\\s+)?(\\d{2}/\\d{2}/\\d{2,4}\\s+\\d{2}:\\d{2}:\\d{2}(?:\\s+[AP]M)?|\\d{4}-\\d{2}-\\d{2}[ T]\\d{2}:\\d{2}:\\d{2}|\\d{2}:\\d{2}:\\d{2})")
 
 try:
     with open(log_file, "r", encoding="utf-8", errors="ignore") as f:
+        line_idx = 0
         for raw_line in f:
             line_idx += 1
             line = raw_line.strip()
@@ -7252,52 +7297,103 @@ try:
             tm = re_time.match(line)
             if tm:
                 current_time = tm.group(1)
-                if current_time not in timestamps:
+                if current_time not in seen_timestamps:
                     timestamps.append(current_time)
+                    seen_timestamps.add(current_time)
+                continue
+            
+            if line.startswith("avg-cpu:") or line.startswith("Linux "):
                 continue
             
             parts = line.split()
-            if len(parts) >= 12 and not parts[0].startswith("Device") and not parts[0].startswith("avg-cpu"):
+            if not parts:
+                continue
+            
+            if parts[0].rstrip(":").lower() == "device":
+                current_headers = [p.rstrip(":").lower() for p in parts]
+                continue
+            
+            if len(parts) >= 2 and (not parts[0].isdigit()) and not parts[0].startswith("avg-cpu"):
                 dev = parts[0]
-                try:
-                    util = float(parts[-1])
-                except (ValueError, IndexError):
-                    continue
+                vals = parts[1:]
                 
-                if dev not in dev_util:
-                    dev_util[dev] = []
-                dev_util[dev].append(util)
+                if current_headers and len(current_headers) >= len(parts):
+                    for i, val_str in enumerate(vals):
+                        col_idx = i + 1
+                        if col_idx < len(current_headers):
+                            col_name = current_headers[col_idx]
+                            if col_name in METRIC_MAP:
+                                try:
+                                    val = float(val_str)
+                                    dev_metrics[dev][col_name].append(val)
+                                except ValueError:
+                                    pass
+                else:
+                    try:
+                        util = float(parts[-1])
+                        dev_metrics[dev]["%util"].append(util)
+                    except ValueError:
+                        pass
                 
-                if util >= 85.0:
-                    anomalies.append({
-                        "time": current_time or str(line_idx),
-                        "index": len(timestamps) - 1 if timestamps else 0,
-                        "metric": f"{dev} 利用率 (%util)",
-                        "value": util,
-                        "severity": "CRITICAL" if util >= 95.0 else "WARNING",
-                        "reason": f"设备 {dev} 磁盘利用率突增达到危险高位 {util}%",
-                        "line_number": line_idx
-                    })
+                if "%util" in dev_metrics[dev] and dev_metrics[dev]["%util"]:
+                    latest_util = dev_metrics[dev]["%util"][-1]
+                    if latest_util >= 85.0:
+                        anomalies.append({
+                            "time": current_time or str(line_idx),
+                            "index": len(timestamps) - 1 if timestamps else 0,
+                            "metric": f"{dev} 磁盘利用率 (%util)",
+                            "value": latest_util,
+                            "severity": "CRITICAL" if latest_util >= 95.0 else "WARNING",
+                            "reason": f"设备 {dev} 磁盘利用率高达 {latest_util}%",
+                            "line_number": line_idx
+                        })
+                for lat_key in ("w_await", "r_await", "d_await", "f_await", "await"):
+                    if lat_key in dev_metrics[dev] and dev_metrics[dev][lat_key]:
+                        lat_val = dev_metrics[dev][lat_key][-1]
+                        if lat_val >= 200.0:
+                            anomalies.append({
+                                "time": current_time or str(line_idx),
+                                "index": len(timestamps) - 1 if timestamps else 0,
+                                "metric": f"{dev} {lat_key}",
+                                "value": lat_val,
+                                "severity": "CRITICAL" if lat_val >= 500.0 else "WARNING",
+                                "reason": f"设备 {dev} I/O {lat_key} 响应时延突增至 {lat_val}ms",
+                                "line_number": line_idx
+                            })
 except Exception:
     pass
 
 series = []
-for dev in sorted(dev_util.keys())[:8]:
-    series.append({
-        "name": f"{dev} 利用率 (%util)",
-        "unit": "%",
-        "chart_type": "line",
-        "data": dev_util[dev]
-    })
+for dev in sorted(dev_metrics.keys()):
+    for metric_key, values in dev_metrics[dev].items():
+        if metric_key in METRIC_MAP:
+            grp, metric_desc, unit = METRIC_MAP[metric_key]
+            series.append({
+                "name": f"{dev} {metric_desc}",
+                "group": grp,
+                "target": dev,
+                "metric": metric_desc,
+                "unit": unit,
+                "chart_type": "line",
+                "tags": {"device": dev, "metric": metric_key},
+                "data": values
+            })
+
+max_pts = max([len(s["data"]) for s in series], default=0)
+if not timestamps:
+    timestamps = [str(i) for i in range(1, max_pts + 1)]
+elif len(timestamps) < max_pts:
+    timestamps.extend([str(i) for i in range(len(timestamps) + 1, max_pts + 1)])
 
 result = {
-    "title": "iostat 磁盘 I/O 利用率时序分析",
-    "description": "实时解析 iostat -xz 输出，监控各磁盘利用率波动及高负荷突变",
+    "title": "iostat 磁盘多维性能时序分析 (IOPS/时延/吞吐/利用率)",
+    "description": "全面解析 iostat 输出，支持全部磁盘在时延、队列、吞吐量与饱和度四维分组隔离下监控",
     "x_axis": {
         "label": "采样时间",
         "type": "time",
-        "data": timestamps if timestamps else [str(i) for i in range(1, len(next(iter(dev_util.values()), [])) + 1)]
+        "data": timestamps
     },
+    "groups": GROUPS,
     "series": series,
     "anomalies": anomalies
 }
@@ -7414,6 +7510,18 @@ print(json.dumps(result))
     this.activeChartState.isZoomed = !!(startTime || endTime);
     this.activeChartState.hoverIndex = -1;
     this.activeChartState.currentAnomalyIdx = 0;
+    this.activeChartState.currentGroup = "__all__";
+    this.activeChartState.selectedSeries = "__all__";
+    this.activeChartState.searchKeyword = "";
+    this.activeChartState.isTop5Focus = false;
+
+    const top5Btn = document.getElementById("btn-chart-top5");
+    if (top5Btn) {
+      top5Btn.classList.remove("active");
+      top5Btn.innerText = "🔥 聚焦 Top 5";
+    }
+    const searchInput = document.getElementById("chart-search-input");
+    if (searchInput) searchInput.value = "";
 
     document.getElementById("chart-matched-file-badge").innerText = filePath.split("/").pop();
     document.getElementById("chart-resolution-badge").innerText = "正在调用 Worker 执行脚本并降采样中...";
@@ -7466,13 +7574,27 @@ print(json.dumps(result))
     const data = this.activeChartData;
     if (!data || !data.anomalies) return [];
     const sel = this.activeChartState.selectedSeries;
-    if (!sel || sel === "__all__") {
-      return data.anomalies;
-    }
-    // 仅筛选与当前选中指标/设备一致的突变
+    const curGroup = this.activeChartState.currentGroup;
+
     return data.anomalies.filter(a => {
-      if (!a.metric) return false;
-      return a.metric === sel || sel.startsWith(a.metric) || a.metric.startsWith(sel);
+      if (sel && sel !== "__all__") {
+        if (!a.metric) return false;
+        return a.metric === sel || sel.startsWith(a.metric) || a.metric.startsWith(sel);
+      }
+      if (curGroup && curGroup !== "__all__") {
+        const matchedSeries = data.series ? data.series.find(s => {
+          if (s.name === a.metric || (s.target && a.metric.includes(s.target))) {
+            const grp = s.group || s.Group;
+            return grp === curGroup;
+          }
+          return false;
+        }) : null;
+        if (matchedSeries) return true;
+        if (curGroup.includes("利用率") && (a.metric.includes("util") || a.metric.includes("利用率"))) return true;
+        if (curGroup.includes("时延") && (a.metric.includes("await") || a.metric.includes("时延"))) return true;
+        return false;
+      }
+      return true;
     });
   },
 
@@ -7485,7 +7607,6 @@ print(json.dumps(result))
     const archiveID = this.activeChartState.archiveID;
     const filePath = this.activeChartState.filePath;
     const line = a.line_number || 0;
-    // 若脚本未传递物理行号，平滑降级为使用突变时刻时间戳作为关键词自动搜索定位
     const kw = line > 0 ? "" : (a.time ? a.time.split(" ").pop() : "");
 
     this.closeModal("modal-chart-view");
@@ -7498,6 +7619,170 @@ print(json.dumps(result))
     } else {
       this.openViewerAndJump(archiveID, filePath, line, kw);
     }
+  },
+
+  getSeriesColor(name, target) {
+    const palette = [
+      "#38bdf8", "#34d399", "#f59e0b", "#a78bfa", "#f472b6", 
+      "#fb923c", "#4ade80", "#22d3ee", "#e879f9", "#facc15",
+      "#60a5fa", "#818cf8", "#2dd4bf", "#fb7185", "#a3e635"
+    ];
+    const str = target || name || "default";
+    let hash = 0;
+    for (let i = 0; i < str.length; i++) {
+      hash = (hash << 5) - hash + str.charCodeAt(i);
+      hash |= 0;
+    }
+    const idx = Math.abs(hash) % palette.length;
+    return palette[idx];
+  },
+
+  getVisibleSeries() {
+    const data = this.activeChartData;
+    if (!data || !data.series) return [];
+
+    let list = data.series.slice();
+    const curGroup = this.activeChartState.currentGroup || "__all__";
+    const kw = (this.activeChartState.searchKeyword || "").trim().toLowerCase();
+
+    // 1. 按分组过滤 (量纲隔离)
+    if (curGroup !== "__all__") {
+      list = list.filter(s => (s.group || s.Group || "") === curGroup);
+    }
+
+    // 2. 按搜索词模糊过滤 (匹配设备名称 target、全名 name 或 metric)
+    if (kw) {
+      list = list.filter(s => {
+        const target = (s.target || s.Target || "").toLowerCase();
+        const name = (s.name || "").toLowerCase();
+        const metric = (s.metric || s.Metric || "").toLowerCase();
+        return target.includes(kw) || name.includes(kw) || metric.includes(kw);
+      });
+    }
+
+    // 3. Top 5 峰值聚焦模式
+    if (this.activeChartState.isTop5Focus && list.length > 5) {
+      const scored = list.map(s => {
+        const arr = s.Data || s.data || [];
+        let maxVal = -Infinity;
+        for (let i = 0; i < arr.length; i++) {
+          if (arr[i] > maxVal) maxVal = arr[i];
+        }
+        return { series: s, maxVal: maxVal === -Infinity ? 0 : maxVal };
+      });
+      scored.sort((a, b) => b.maxVal - a.maxVal);
+      list = scored.slice(0, 5).map(item => item.series);
+    }
+
+    return list;
+  },
+
+  renderChartGroupTabs(groups, series) {
+    const container = document.getElementById("chart-group-tabs");
+    if (!container) return;
+    container.innerHTML = "";
+
+    const groupCountMap = {};
+    if (series) {
+      series.forEach(s => {
+        const g = s.group || s.Group || "默认指标";
+        groupCountMap[g] = (groupCountMap[g] || 0) + 1;
+      });
+    }
+
+    const availableGroups = [];
+    if (groups && groups.length > 0) {
+      groups.forEach(g => {
+        const gName = g.name || g.Name || g.key;
+        availableGroups.push({
+          name: gName,
+          unit: g.unit || g.Unit || "",
+          count: groupCountMap[gName] || 0
+        });
+      });
+    } else {
+      Object.keys(groupCountMap).forEach(gName => {
+        availableGroups.push({
+          name: gName,
+          unit: "",
+          count: groupCountMap[gName]
+        });
+      });
+    }
+
+    const curGroup = this.activeChartState.currentGroup;
+
+    // 渲染 "全部指标" 药丸
+    const allPill = document.createElement("div");
+    allPill.className = `chart-group-pill ${curGroup === "__all__" ? "active" : ""}`;
+    allPill.title = "查看全部指标 (全景混视)";
+    allPill.innerHTML = `全部指标 <span class="chart-group-pill-count">${series ? series.length : 0}</span>`;
+    allPill.onclick = () => this.selectChartGroup("__all__");
+    container.appendChild(allPill);
+
+    // 渲染各分组药丸
+    availableGroups.forEach(g => {
+      const pill = document.createElement("div");
+      pill.className = `chart-group-pill ${curGroup === g.name ? "active" : ""}`;
+      pill.title = g.unit ? `量纲单位: ${g.unit}` : g.name;
+      pill.innerHTML = `${this.escape(g.name)} <span class="chart-group-pill-count">${g.count}</span>`;
+      pill.onclick = () => this.selectChartGroup(g.name);
+      container.appendChild(pill);
+    });
+  },
+
+  selectChartGroup(groupName) {
+    this.activeChartState.currentGroup = groupName;
+    this.activeChartState.selectedSeries = "__all__";
+    this.activeChartState.currentAnomalyIdx = 0;
+    this.activeChartState.hoverIndex = -1;
+    document.getElementById("chart-tooltip-bubble").style.display = "none";
+
+    const container = document.getElementById("chart-group-tabs");
+    if (container) {
+      container.querySelectorAll(".chart-group-pill").forEach(p => {
+        if (groupName === "__all__") {
+          p.classList.toggle("active", p.innerText.startsWith("全部指标"));
+        } else {
+          p.classList.toggle("active", p.innerText.startsWith(groupName));
+        }
+      });
+    }
+
+    this.renderChartSeriesSelector();
+    this.renderChartLegends();
+    this.renderChartAnomalies();
+    this.drawChart();
+  },
+
+  onChartSearchInput(e) {
+    this.activeChartState.searchKeyword = (e.target.value || "").trim().toLowerCase();
+    this.activeChartState.selectedSeries = "__all__";
+    this.activeChartState.currentAnomalyIdx = 0;
+    this.activeChartState.hoverIndex = -1;
+    document.getElementById("chart-tooltip-bubble").style.display = "none";
+
+    this.renderChartSeriesSelector();
+    this.renderChartLegends();
+    this.renderChartAnomalies();
+    this.drawChart();
+  },
+
+  toggleChartTop5Focus() {
+    this.activeChartState.isTop5Focus = !this.activeChartState.isTop5Focus;
+    const btn = document.getElementById("btn-chart-top5");
+    if (btn) {
+      btn.classList.toggle("active", this.activeChartState.isTop5Focus);
+      btn.innerText = this.activeChartState.isTop5Focus ? "🔥 退出 Top 5" : "🔥 聚焦 Top 5";
+    }
+    this.activeChartState.selectedSeries = "__all__";
+    this.activeChartState.hoverIndex = -1;
+    document.getElementById("chart-tooltip-bubble").style.display = "none";
+
+    this.renderChartSeriesSelector();
+    this.renderChartLegends();
+    this.renderChartAnomalies();
+    this.drawChart();
   },
 
   async fetchAndRenderChart() {
@@ -7519,6 +7804,11 @@ print(json.dumps(result))
       const data = await res.json();
       this.activeChartData = data;
 
+      // 智能默认分组：若具备分组元数据且当前处于 __all__，默认切换至首个专业分组实现量纲隔离
+      if (data.groups && data.groups.length > 0 && (!this.activeChartState.currentGroup || this.activeChartState.currentGroup === "__all__")) {
+        this.activeChartState.currentGroup = data.groups[0].name || data.groups[0].Name || "__all__";
+      }
+
       // 填充标题与描述
       document.getElementById("chart-modal-title").innerText = `📈 ${data.title || "时序性能图表"}`;
       document.getElementById("chart-footer-desc").innerText = data.description || (data.downsampled ? "已启用自适应极值降采样（保留突变波峰与波谷）" : "原始高精点位展示");
@@ -7529,14 +7819,17 @@ print(json.dumps(result))
 
       document.getElementById("btn-chart-reset-zoom").style.display = state.isZoomed ? "inline-block" : "none";
 
-      // 渲染指标系列下拉筛选
-      this.renderChartSeriesSelector(data.series);
+      // 渲染多分组 Tabs
+      this.renderChartGroupTabs(data.groups, data.series);
 
-      // 渲染紧凑突变事件控制台（根据当前选定指标过滤）
+      // 渲染指标系列下拉筛选
+      this.renderChartSeriesSelector();
+
+      // 渲染紧凑突变事件控制台（根据当前选定指标/分组过滤）
       this.renderChartAnomalies();
 
       // 绘制图例
-      this.renderChartLegends(data.series);
+      this.renderChartLegends();
 
       // 触发原生 Canvas 绘制
       this.initChartCanvas();
@@ -7548,20 +7841,19 @@ print(json.dumps(result))
     }
   },
 
-  renderChartSeriesSelector(series) {
+  renderChartSeriesSelector() {
     const sel = document.getElementById("chart-series-filter");
     if (!sel) return;
+    const visibleSeries = this.getVisibleSeries();
     const currentVal = this.activeChartState.selectedSeries || "__all__";
-    sel.innerHTML = `<option value="__all__">全部指标系列 (${series ? series.length : 0})</option>`;
-    if (series) {
-      series.forEach(s => {
-        const opt = document.createElement("option");
-        opt.value = s.name;
-        opt.innerText = s.name;
-        if (s.name === currentVal) opt.selected = true;
-        sel.appendChild(opt);
-      });
-    }
+    sel.innerHTML = `<option value="__all__">展示当前组全部指标 (${visibleSeries.length})</option>`;
+    visibleSeries.forEach(s => {
+      const opt = document.createElement("option");
+      opt.value = s.name;
+      opt.innerText = s.name;
+      if (s.name === currentVal) opt.selected = true;
+      sel.appendChild(opt);
+    });
   },
 
   onChartSeriesFilterChange() {
@@ -7575,19 +7867,22 @@ print(json.dumps(result))
     this.drawChart();
   },
 
-  renderChartLegends(series) {
+  renderChartLegends() {
     const container = document.getElementById("chart-legend-container");
     if (!container) return;
     container.innerHTML = "";
-    if (!series) return;
+    const visibleSeries = this.getVisibleSeries();
+    if (!visibleSeries || visibleSeries.length === 0) return;
 
-    const colors = ["#38bdf8", "#34d399", "#f59e0b", "#a78bfa", "#f472b6", "#fb923c", "#4ade80", "#22d3ee"];
-    series.forEach((s, idx) => {
-      const color = colors[idx % colors.length];
+    const maxLegend = 10;
+    const displayList = visibleSeries.slice(0, maxLegend);
+
+    displayList.forEach(s => {
+      const color = this.getSeriesColor(s.name, s.target);
       const item = document.createElement("div");
       item.style.display = "flex";
       item.style.alignItems = "center";
-      item.style.gap = "6px";
+      item.style.gap = "5px";
       item.style.cursor = "pointer";
       item.title = `点击聚焦查看 ${s.name}`;
       item.onclick = () => {
@@ -7601,6 +7896,14 @@ print(json.dumps(result))
       `;
       container.appendChild(item);
     });
+
+    if (visibleSeries.length > maxLegend) {
+      const moreTip = document.createElement("span");
+      moreTip.style.color = "var(--text-dim)";
+      moreTip.style.fontSize = "11px";
+      moreTip.innerText = `...等共 ${visibleSeries.length} 个指标 (已智能排版)`;
+      container.appendChild(moreTip);
+    }
   },
 
   renderChartAnomalies() {
@@ -7878,17 +8181,40 @@ print(json.dumps(result))
     document.getElementById("chart-tooltip-time").innerText = timeStr || `点位 #${idx + 1}`;
 
     const selSeries = this.activeChartState.selectedSeries;
-    let metricsHtml = "";
-    data.series.forEach(s => {
-      if (selSeries !== "__all__" && s.name !== selSeries) return;
+    let visibleSeries = this.getVisibleSeries();
+    if (selSeries && selSeries !== "__all__") {
+      visibleSeries = visibleSeries.filter(s => s.name === selSeries);
+    }
+
+    const items = [];
+    visibleSeries.forEach(s => {
       const val = s.Data ? s.Data[idx] : (s.data ? s.data[idx] : null);
       if (val !== null && val !== undefined) {
-        metricsHtml += `<div>${this.escape(s.name)}: <strong>${val.toFixed(1)}</strong> <span style="font-size:11px;color:var(--text-dim);">${s.unit||""}</span></div>`;
+        items.push({
+          name: s.name,
+          val: val,
+          unit: s.unit || ""
+        });
       }
     });
+
+    // 若指标数过多，按数值降序取前 8 项展示
+    if (items.length > 8) {
+      items.sort((a, b) => b.val - a.val);
+    }
+
+    const displayItems = items.slice(0, 8);
+    let metricsHtml = displayItems.map(it => 
+      `<div>${this.escape(it.name)}: <strong>${it.val.toFixed(1)}</strong> <span style="font-size:11px;color:var(--text-dim);">${it.unit}</span></div>`
+    ).join("");
+
+    if (items.length > 8) {
+      metricsHtml += `<div style="font-size:11px;color:var(--text-dim);margin-top:4px;border-top:1px dashed rgba(255,255,255,0.1);padding-top:2px;">...还有 ${items.length - 8} 个设备 (已按值降序排序)</div>`;
+    }
+
     document.getElementById("chart-tooltip-metrics").innerHTML = metricsHtml || "无数据";
 
-    // 检查是否有突变事件落在该点 (仅关注当前选定指标的突变)
+    // 检查是否有突变事件落在该点
     const anomaly = this.getActiveAnomalies().find(a => a.index === idx);
     const anomDiv = document.getElementById("chart-tooltip-anomaly");
     const jumpBtn = document.getElementById("chart-tooltip-jump-btn");
@@ -7905,7 +8231,7 @@ print(json.dumps(result))
     }
 
     bubble.style.display = "block";
-    const bubbleW = 240;
+    const bubbleW = 260;
     let left = mouseX + 15;
     if (left + bubbleW > window.innerWidth * 0.9) {
       left = mouseX - bubbleW - 15;
@@ -7986,14 +8312,27 @@ print(json.dumps(result))
 
     if (plotW <= 10 || plotH <= 10) return;
 
-    // 计算 Y 轴极值
-    let minY = 0;
-    let maxY = 100;
+    // 提取当前视口内可见系列 (分组隔离与搜索过滤后的系列)
+    let visibleSeries = this.getVisibleSeries();
     const selSeriesName = this.activeChartState.selectedSeries;
+    if (selSeriesName && selSeriesName !== "__all__") {
+      const matched = visibleSeries.filter(s => s.name === selSeriesName);
+      if (matched.length > 0) visibleSeries = matched;
+    }
+
+    // 计算当前可见系列的独立 Y 轴极值 (量纲隔离)
+    const curGroup = this.activeChartState.currentGroup || "";
+    const isPurePercentage = visibleSeries.length > 0 && (
+      curGroup.includes("%") || 
+      curGroup.includes("利用率") || 
+      visibleSeries.every(s => s.unit === "%")
+    );
+
+    let minY = 0;
+    let maxY = isPurePercentage ? 100 : 1;
     let hasCustomMax = false;
 
-    data.series.forEach(s => {
-      if (selSeriesName !== "__all__" && s.name !== selSeriesName) return;
+    visibleSeries.forEach(s => {
       const arr = s.Data || s.data || [];
       arr.forEach(v => {
         if (typeof v === "number") {
@@ -8008,13 +8347,13 @@ print(json.dumps(result))
       });
     });
 
-    if (hasCustomMax) {
-      maxY = Math.ceil(maxY * 1.12);
+    if (hasCustomMax || !isPurePercentage) {
+      maxY = Math.ceil(maxY * 1.15);
     }
     if (maxY <= minY) maxY = minY + 10;
 
-    // 1. 绘制危险水位背景区 (当包含百分比且上限为 100 左右时)
-    const isPercentageScale = (maxY >= 95 && maxY <= 120);
+    // 1. 绘制危险水位背景区 (仅限百分比饱和度维度)
+    const isPercentageScale = isPurePercentage && (maxY >= 90 && maxY <= 120);
     if (isPercentageScale) {
       const y95 = padding.top + plotH - ((95 - minY) / (maxY - minY)) * plotH;
       if (y95 >= padding.top && y95 <= padding.top + plotH) {
@@ -8043,12 +8382,12 @@ print(json.dumps(result))
       ctx.lineTo(w - padding.right, yPos);
       ctx.stroke();
 
-      ctx.fillText(yVal.toFixed(0), padding.left - 8, yPos + 4);
+      const label = yVal >= 1000 ? `${(yVal / 1000).toFixed(1)}k` : yVal.toFixed(0);
+      ctx.fillText(label, padding.left - 8, yPos + 4);
     }
 
-    // 3. 绘制 85% 与 95% 警戒阈值线
+    // 3. 绘制 85% 与 95% 警戒阈值线 (仅在百分比指标时有效)
     if (isPercentageScale) {
-      // 85% Warning 线
       const y85 = padding.top + plotH - ((85 - minY) / (maxY - minY)) * plotH;
       if (y85 >= padding.top && y85 <= padding.top + plotH) {
         ctx.save();
@@ -8066,7 +8405,6 @@ print(json.dumps(result))
         ctx.restore();
       }
 
-      // 95% Critical 线
       const y95 = padding.top + plotH - ((95 - minY) / (maxY - minY)) * plotH;
       if (y95 >= padding.top && y95 <= padding.top + plotH) {
         ctx.save();
@@ -8103,28 +8441,19 @@ print(json.dumps(result))
       ctx.fillText(tText, xPos, padding.top + plotH + 18);
     }
 
-    // 5. 绘制各指标系列：面积波形渐变填充 (Area Gradient) + 加粗发光折线
-    const colors = [
-      { stroke: "#38bdf8", fillStart: "rgba(56, 189, 248, 0.35)", fillEnd: "rgba(56, 189, 248, 0.02)" },
-      { stroke: "#34d399", fillStart: "rgba(52, 211, 153, 0.35)", fillEnd: "rgba(52, 211, 153, 0.02)" },
-      { stroke: "#f59e0b", fillStart: "rgba(245, 158, 11, 0.35)", fillEnd: "rgba(245, 158, 11, 0.02)" },
-      { stroke: "#a78bfa", fillStart: "rgba(167, 139, 250, 0.35)", fillEnd: "rgba(167, 139, 250, 0.02)" },
-      { stroke: "#f472b6", fillStart: "rgba(244, 114, 182, 0.35)", fillEnd: "rgba(244, 114, 182, 0.02)" },
-      { stroke: "#fb923c", fillStart: "rgba(251, 146, 60, 0.35)", fillEnd: "rgba(251, 146, 60, 0.02)" }
-    ];
+    // 5. 绘制各指标系列：面积波形渐变填充 + 加粗发光折线
     const n = xPoints.length;
-
-    data.series.forEach((s, sIdx) => {
-      if (selSeriesName !== "__all__" && s.name !== selSeriesName) return;
+    visibleSeries.forEach((s) => {
       const arr = s.Data || s.data || [];
       if (arr.length === 0) return;
 
-      const c = colors[sIdx % colors.length];
+      const strokeColor = this.getSeriesColor(s.name, s.target);
 
-      // A. 面积渐变填充
+      // A. 面积渐变填充 (多指标时透明度调轻，单指标时饱满)
+      const fillAlphaStart = visibleSeries.length > 3 ? "0.15" : "0.32";
       const areaGrad = ctx.createLinearGradient(0, padding.top, 0, padding.top + plotH);
-      areaGrad.addColorStop(0, c.fillStart);
-      areaGrad.addColorStop(1, c.fillEnd);
+      areaGrad.addColorStop(0, strokeColor + (visibleSeries.length > 3 ? "28" : "55"));
+      areaGrad.addColorStop(1, strokeColor + "05");
 
       ctx.beginPath();
       ctx.moveTo(padding.left, padding.top + plotH);
@@ -8141,10 +8470,10 @@ print(json.dumps(result))
 
       // B. 加粗发光折线
       ctx.save();
-      ctx.strokeStyle = c.stroke;
-      ctx.lineWidth = 2.2;
-      ctx.shadowColor = c.stroke;
-      ctx.shadowBlur = 6;
+      ctx.strokeStyle = strokeColor;
+      ctx.lineWidth = visibleSeries.length > 8 ? 1.6 : 2.2;
+      ctx.shadowColor = strokeColor;
+      ctx.shadowBlur = visibleSeries.length > 8 ? 3 : 6;
       ctx.beginPath();
 
       for (let i = 0; i < n; i++) {

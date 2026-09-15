@@ -1052,29 +1052,66 @@ func (s *Store) DeleteChartScript(id string) error {
 }
 
 func (s *Store) initDefaultChartScripts() error {
-	rules, err := s.ListChartScripts()
-	if err == nil && len(rules) > 0 {
-		return nil
-	}
-
 	iostatScript := `#!/usr/bin/env python3
 import sys, re, json
+from collections import defaultdict
 
 log_file = sys.argv[1] if len(sys.argv) > 1 else ""
 if not log_file:
-    print(json.dumps({"title": "iostat", "x_axis": {"data": []}, "series": []}))
+    print(json.dumps({"title": "iostat", "x_axis": {"data": []}, "series": [], "groups": []}))
     sys.exit(0)
 
-timestamps = []
-dev_util = {}
-anomalies = []
-current_time = ""
-line_idx = 0
+GROUPS = [
+    {"key": "latency", "name": "时延指标 (ms)", "unit": "ms", "description": "读写/丢弃/刷盘响应耗时与服务时延 (r_await, w_await, d_await, f_await, await, svctm)"},
+    {"key": "queue_size", "name": "IO 大小与队列", "unit": "KB", "description": "请求平均尺寸与队列深度积压 (rareq-sz, wareq-sz, dareq-sz, avgrq-sz, aqu-sz, avgqu-sz)"},
+    {"key": "throughput", "name": "吞吐量与 IOPS", "unit": "IOPS / KB/s", "description": "每秒读写/丢弃/刷盘操作数与带宽 (r/s, w/s, d/s, f/s, rkB/s, wkB/s, dkB/s)"},
+    {"key": "saturation", "name": "利用率与饱和度 (%)", "unit": "%", "description": "磁盘设备时间占用比与饱和度 (%util)"}
+]
 
-re_time = re.compile(r"^(?:Time:\s+)?(\d{2}:\d{2}:\d{2}|\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2})")
+METRIC_MAP = {
+    # 时延指标 (兼容新内核 d_await/f_await 与老内核 await/svctm)
+    "r_await":  ("时延指标 (ms)", "读时延 (r_await)", "ms"),
+    "w_await":  ("时延指标 (ms)", "写时延 (w_await)", "ms"),
+    "d_await":  ("时延指标 (ms)", "丢弃时延 (d_await)", "ms"),
+    "f_await":  ("时延指标 (ms)", "刷盘时延 (f_await)", "ms"),
+    "await":    ("时延指标 (ms)", "平均响应时延 (await)", "ms"),
+    "svctm":    ("时延指标 (ms)", "服务耗时 (svctm)", "ms"),
+    # IO 大小与队列 (兼容新内核 dareq-sz 与老内核 avgrq-sz/avgqu-sz)
+    "rareq-sz": ("IO 大小与队列", "读请求大小 (rareq-sz)", "KB"),
+    "wareq-sz": ("IO 大小与队列", "写请求大小 (wareq-sz)", "KB"),
+    "dareq-sz": ("IO 大小与队列", "丢弃请求大小 (dareq-sz)", "KB"),
+    "avgrq-sz": ("IO 大小与队列", "平均扇区大小 (avgrq-sz)", "sectors"),
+    "aqu-sz":   ("IO 大小与队列", "队列深度 (aqu-sz)", "ops"),
+    "avgqu-sz": ("IO 大小与队列", "平均队列深度 (avgqu-sz)", "ops"),
+    # 吞吐量与 IOPS (兼容新内核 d/s, f/s, dkB/s 及老内核 rsec/s, wsec/s)
+    "r/s":      ("吞吐量与 IOPS", "读 IOPS (r/s)", "IOPS"),
+    "w/s":      ("吞吐量与 IOPS", "写 IOPS (w/s)", "IOPS"),
+    "d/s":      ("吞吐量与 IOPS", "丢弃 IOPS (d/s)", "IOPS"),
+    "f/s":      ("吞吐量与 IOPS", "刷盘 IOPS (f/s)", "IOPS"),
+    "rkB/s":    ("吞吐量与 IOPS", "读吞吐 (rkB/s)", "KB/s"),
+    "wkB/s":    ("吞吐量与 IOPS", "写吞吐 (wkB/s)", "KB/s"),
+    "dkB/s":    ("吞吐量与 IOPS", "丢弃吞吐 (dkB/s)", "KB/s"),
+    "rMB/s":    ("吞吐量与 IOPS", "读吞吐 (rMB/s)", "MB/s"),
+    "wMB/s":    ("吞吐量与 IOPS", "写吞吐 (wMB/s)", "MB/s"),
+    "dMB/s":    ("吞吐量与 IOPS", "丢弃吞吐 (dMB/s)", "MB/s"),
+    "rsec/s":   ("吞吐量与 IOPS", "读扇区率 (rsec/s)", "sec/s"),
+    "wsec/s":   ("吞吐量与 IOPS", "写扇区率 (wsec/s)", "sec/s"),
+    # 利用率与饱和度
+    "%util":    ("利用率与饱和度 (%)", "磁盘利用率 (%util)", "%")
+}
+
+timestamps = []
+current_time = ""
+current_headers = []
+dev_metrics = defaultdict(lambda: defaultdict(list))
+anomalies = []
+seen_timestamps = set()
+
+re_time = re.compile(r"^(?:Time:\s+)?(\d{2}/\d{2}/\d{2,4}\s+\d{2}:\d{2}:\d{2}(?:\s+[AP]M)?|\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}|\d{2}:\d{2}:\d{2})")
 
 try:
     with open(log_file, "r", encoding="utf-8", errors="ignore") as f:
+        line_idx = 0
         for raw_line in f:
             line_idx += 1
             line = raw_line.strip()
@@ -1084,52 +1121,103 @@ try:
             tm = re_time.match(line)
             if tm:
                 current_time = tm.group(1)
-                if current_time not in timestamps:
+                if current_time not in seen_timestamps:
                     timestamps.append(current_time)
+                    seen_timestamps.add(current_time)
+                continue
+            
+            if line.startswith("avg-cpu:") or line.startswith("Linux "):
                 continue
             
             parts = line.split()
-            if len(parts) >= 12 and not parts[0].startswith("Device") and not parts[0].startswith("avg-cpu"):
+            if not parts:
+                continue
+            
+            if parts[0].rstrip(":").lower() == "device":
+                current_headers = [p.rstrip(":").lower() for p in parts]
+                continue
+            
+            if len(parts) >= 2 and (not parts[0].isdigit()) and not parts[0].startswith("avg-cpu"):
                 dev = parts[0]
-                try:
-                    util = float(parts[-1])
-                except (ValueError, IndexError):
-                    continue
+                vals = parts[1:]
                 
-                if dev not in dev_util:
-                    dev_util[dev] = []
-                dev_util[dev].append(util)
+                if current_headers and len(current_headers) >= len(parts):
+                    for i, val_str in enumerate(vals):
+                        col_idx = i + 1
+                        if col_idx < len(current_headers):
+                            col_name = current_headers[col_idx]
+                            if col_name in METRIC_MAP:
+                                try:
+                                    val = float(val_str)
+                                    dev_metrics[dev][col_name].append(val)
+                                except ValueError:
+                                    pass
+                else:
+                    try:
+                        util = float(parts[-1])
+                        dev_metrics[dev]["%util"].append(util)
+                    except ValueError:
+                        pass
                 
-                if util >= 85.0:
-                    anomalies.append({
-                        "time": current_time or str(line_idx),
-                        "index": len(timestamps) - 1 if timestamps else 0,
-                        "metric": f"{dev} 利用率 (%util)",
-                        "value": util,
-                        "severity": "CRITICAL" if util >= 95.0 else "WARNING",
-                        "reason": f"设备 {dev} 磁盘利用率突增达到危险高位 {util}%",
-                        "line_number": line_idx
-                    })
+                if "%util" in dev_metrics[dev] and dev_metrics[dev]["%util"]:
+                    latest_util = dev_metrics[dev]["%util"][-1]
+                    if latest_util >= 85.0:
+                        anomalies.append({
+                            "time": current_time or str(line_idx),
+                            "index": len(timestamps) - 1 if timestamps else 0,
+                            "metric": f"{dev} 磁盘利用率 (%util)",
+                            "value": latest_util,
+                            "severity": "CRITICAL" if latest_util >= 95.0 else "WARNING",
+                            "reason": f"设备 {dev} 磁盘利用率高达 {latest_util}%",
+                            "line_number": line_idx
+                        })
+                for lat_key in ("w_await", "r_await", "d_await", "f_await", "await"):
+                    if lat_key in dev_metrics[dev] and dev_metrics[dev][lat_key]:
+                        lat_val = dev_metrics[dev][lat_key][-1]
+                        if lat_val >= 200.0:
+                            anomalies.append({
+                                "time": current_time or str(line_idx),
+                                "index": len(timestamps) - 1 if timestamps else 0,
+                                "metric": f"{dev} {lat_key}",
+                                "value": lat_val,
+                                "severity": "CRITICAL" if lat_val >= 500.0 else "WARNING",
+                                "reason": f"设备 {dev} I/O {lat_key} 响应时延突增至 {lat_val}ms",
+                                "line_number": line_idx
+                            })
 except Exception:
     pass
 
 series = []
-for dev in sorted(dev_util.keys())[:8]:
-    series.append({
-        "name": f"{dev} 利用率 (%util)",
-        "unit": "%",
-        "chart_type": "line",
-        "data": dev_util[dev]
-    })
+for dev in sorted(dev_metrics.keys()):
+    for metric_key, values in dev_metrics[dev].items():
+        if metric_key in METRIC_MAP:
+            grp, metric_desc, unit = METRIC_MAP[metric_key]
+            series.append({
+                "name": f"{dev} {metric_desc}",
+                "group": grp,
+                "target": dev,
+                "metric": metric_desc,
+                "unit": unit,
+                "chart_type": "line",
+                "tags": {"device": dev, "metric": metric_key},
+                "data": values
+            })
+
+max_pts = max([len(s["data"]) for s in series], default=0)
+if not timestamps:
+    timestamps = [str(i) for i in range(1, max_pts + 1)]
+elif len(timestamps) < max_pts:
+    timestamps.extend([str(i) for i in range(len(timestamps) + 1, max_pts + 1)])
 
 result = {
-    "title": "iostat 磁盘 I/O 利用率时序分析",
-    "description": "实时解析 iostat -xz 输出，监控各磁盘利用率波动及高负荷突变",
+    "title": "iostat 磁盘多维性能时序分析 (IOPS/时延/吞吐/利用率)",
+    "description": "全面解析 iostat 输出，支持全部磁盘在时延、队列、吞吐量与饱和度四维分组隔离下监控",
     "x_axis": {
         "label": "采样时间",
         "type": "time",
-        "data": timestamps if timestamps else [str(i) for i in range(1, len(next(iter(dev_util.values()), [])) + 1)]
+        "data": timestamps
     },
+    "groups": GROUPS,
     "series": series,
     "anomalies": anomalies
 }
@@ -1138,15 +1226,30 @@ print(json.dumps(result))
 
 	defaultRule := &model.ChartScriptRule{
 		ID:            "chart_script_iostat_default",
-		Name:          "Linux iostat 磁盘利用率分析",
+		Name:          "Linux iostat 全盘多维度性能时序分析",
 		FilePattern:   `(?i).*iostat.*\.log$`,
 		Interpreter:   "/usr/bin/python3",
 		ScriptContent: iostatScript,
 		ScriptName:    "parse_iostat.py",
-		Description:   "解析系统 iostat -xz 1 周期打点日志，展示各块盘的利用率曲线与高水位突变",
+		Description:   "自动解析 iostat -xz 多磁盘全指标数据，兼容新老内核(如 d/s, f/s, d_await)，按时延、吞吐量/IOPS、IO大小与利用率多组隔离展示",
 		Enabled:       true,
 		CreatedAt:     time.Now(),
 		UpdatedAt:     time.Now(),
+	}
+
+	rules, err := s.ListChartScripts()
+	if err == nil && len(rules) > 0 {
+		for _, r := range rules {
+			if r.ID == defaultRule.ID && (strings.Contains(r.ScriptContent, "dev_util.keys())[:8]") || !strings.Contains(r.ScriptContent, "d/s")) {
+				r.ScriptContent = iostatScript
+				r.Name = defaultRule.Name
+				r.Description = defaultRule.Description
+				r.UpdatedAt = time.Now()
+				_ = s.SaveChartScript(r)
+				break
+			}
+		}
+		return nil
 	}
 
 	_ = s.SaveChartScript(defaultRule)

@@ -2122,17 +2122,33 @@
       </div>
 
       <div class="modal-body" style="flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; padding: 12px 18px; overflow: hidden;">
-        <!-- 工具控制条: 系列切换、图例与全景按钮 -->
+        <!-- 多维度分组药丸导航条 (Group Tabs) -->
+        <div id="chart-group-tabs-bar" style="flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 10px; border-bottom: 1px solid rgba(255,255,255,0.08); padding-bottom: 8px;">
+          <div id="chart-group-tabs" class="chart-group-tabs">
+            <!-- 动态渲染分组 Tabs -->
+          </div>
+          <div style="flex-shrink: 0; display: flex; align-items: center; gap: 6px;">
+            <button type="button" id="btn-chart-top5" class="btn btn-secondary btn-xs" onclick="app.toggleChartTop5Focus()" title="一键聚焦峰值最高的 Top 5 重点设备">
+              🔥 聚焦 Top 5
+            </button>
+          </div>
+        </div>
+
+        <!-- 工具控制条: 设备模糊搜索、细分指标筛选、图例与全景按钮 -->
         <div style="flex-shrink: 0; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; background: rgba(15, 23, 42, 0.6); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 6px 12px;">
-          <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+          <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+            <!-- 快速模糊搜索设备/指标 -->
+            <div style="display: flex; align-items: center; gap: 6px;">
+              <input type="text" id="chart-search-input" class="form-control form-control-sm" placeholder="🔍 搜索设备 (如 sda, nvme)..." style="width: 170px;" oninput="app.onChartSearchInput(event)">
+            </div>
             <div style="display: flex; align-items: center; gap: 6px;">
               <span style="font-size: 12px; color: var(--text-dim);">设备/系列:</span>
               <select id="chart-series-filter" class="form-control form-control-sm" style="max-width: 220px;" onchange="app.onChartSeriesFilterChange()">
-                <option value="__all__">全部指标系列展示</option>
+                <option value="__all__">展示当前组全部指标</option>
               </select>
             </div>
             <!-- 指标图例 -->
-            <div id="chart-legend-container" style="display: flex; gap: 10px; flex-wrap: wrap; font-size: 12px;"></div>
+            <div id="chart-legend-container" style="display: flex; gap: 8px; flex-wrap: wrap; font-size: 12px;"></div>
           </div>
           <div style="display: flex; align-items: center; gap: 8px;">
             <button id="btn-chart-reset-zoom" class="btn btn-secondary btn-xs" style="display: none;" onclick="app.resetChartZoom()">
