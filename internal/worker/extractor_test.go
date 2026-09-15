@@ -502,8 +502,8 @@ func TestSubArchivesConsolidationRules(t *testing.T) {
 		t.Errorf("错误：同前缀子压缩包未合并解压到前缀专属目录，仍生成了 cluster/osd.part2 独立文件夹")
 	}
 
-	// 验证规则 2: 一级目录下同前缀文件按时间先后顺序合并为单一文件 cluster/osd/osd
-	mergedOsdPath := filepath.Join(targetDir, "cluster", "osd", "osd")
+	// 验证规则 2: 一级目录下同前缀文件按时间先后顺序合并为单一文件 cluster/osd/osd.log (保留后缀)
+	mergedOsdPath := filepath.Join(targetDir, "cluster", "osd", "osd.log")
 	osdData, err := os.ReadFile(mergedOsdPath)
 	if err != nil {
 		t.Fatalf("读取合并后的 osd 文件失败: %v", err)
@@ -519,8 +519,8 @@ func TestSubArchivesConsolidationRules(t *testing.T) {
 		t.Errorf("第二行必须是较晚的 2026-09-02，实际为: %s", osdLines[1])
 	}
 
-	// 验证规则 2: 嵌套子目录下 (cluster/osd/subnode/) 同前缀文件 (mon.0.log 与 mon.1.log) 逐级按时间先后顺序合并为 cluster/osd/subnode/mon
-	mergedMonPath := filepath.Join(targetDir, "cluster", "osd", "subnode", "mon")
+	// 验证规则 2: 嵌套子目录下 (cluster/osd/subnode/) 同前缀文件 (mon.0.log 与 mon.1.log) 逐级按时间先后顺序合并为 cluster/osd/subnode/mon.log (保留后缀)
+	mergedMonPath := filepath.Join(targetDir, "cluster", "osd", "subnode", "mon.log")
 	monData, err := os.ReadFile(mergedMonPath)
 	if err != nil {
 		t.Fatalf("读取嵌套子目录逐级合并后的 mon 文件失败: %v", err)
@@ -682,9 +682,8 @@ func TestSubArchivesExcludeIPConsolidation(t *testing.T) {
 		t.Errorf("期望生成独立的 Datacollect/log/10.191.2.154ZZZZ 目录，但未找到")
 	}
 
-	// 3. 核心断言：非 IP 开头的普通同前缀子压缩包 (sys.2026-06-03_15-23 与 sys.2026-06-03_16-23) 依然正常合并到 Datacollect/log/sys 目录
-	if _, ok := fileMap["Datacollect/log/sys"]; !ok {
-		t.Errorf("期望非 IP 压缩包正常合并到 Datacollect/log/sys 目录，但未找到")
+	if _, ok := fileMap["Datacollect/log/sys/sys.log"]; !ok {
+		t.Errorf("期望非 IP 压缩包合并后保留后缀生成 Datacollect/log/sys/sys.log，但未找到")
 	}
 
 	t.Logf("✔ IP 格式压缩包排除合并为 '10' 目录且非 IP 压缩包正常合并测试全部通过！")
@@ -748,8 +747,8 @@ func TestConsolidateRotatedLogs_BracketTimeOrder(t *testing.T) {
 	lineMap := make(map[string]int64)
 	consolidateRotatedLogsRecursively(tempDir, lineMap)
 
-	// 验证合并后的单一文件 app
-	mergedAppFile := filepath.Join(tempDir, "app")
+	// 验证合并后的单一文件 app.log (保留后缀)
+	mergedAppFile := filepath.Join(tempDir, "app.log")
 	content, err := os.ReadFile(mergedAppFile)
 	if err != nil {
 		t.Fatalf("读取合并后的 app 文件失败: %v", err)
@@ -969,6 +968,82 @@ func TestExtractArchiveCustomPrefixesSuffixCases(t *testing.T) {
 	}
 
 	t.Logf("✔ 自定义前缀保留最后后缀名各种场景（.csv, .txt, 无后缀）测试全部通过！")
+}
+
+// 验证同一目录下的同前缀文件合并后保留文件类型后缀名（.log, .csv, .txt 等）
+func TestConsolidateSamePrefixRetainExtension(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "extractor_retain_ext_*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	// 1. 构造多组不同后缀的同前缀文件
+	// Group 1: mon.0.log 与 mon.1.log 应该合并为 mon.log
+	_ = os.WriteFile(filepath.Join(tempDir, "mon.0.log"), []byte("2026-09-15 08:00:00 mon 0 line\n"), 0644)
+	_ = os.WriteFile(filepath.Join(tempDir, "mon.1.log"), []byte("2026-09-15 09:00:00 mon 1 line\n"), 0644)
+
+	// Group 2: stat.2026-09-01.csv 与 stat.2026-09-02.csv 应该合并为 stat.csv
+	_ = os.WriteFile(filepath.Join(tempDir, "stat.2026-09-01.csv"), []byte("time,val\n2026-09-01,10\n"), 0644)
+	_ = os.WriteFile(filepath.Join(tempDir, "stat.2026-09-02.csv"), []byte("2026-09-02,20\n"), 0644)
+
+	// Group 3: trace.1.txt 与 trace.2.txt 应该合并为 trace.txt
+	_ = os.WriteFile(filepath.Join(tempDir, "trace.1.txt"), []byte("2026-09-15 10:00:00 trace 1\n"), 0644)
+	_ = os.WriteFile(filepath.Join(tempDir, "trace.2.txt"), []byte("2026-09-15 11:00:00 trace 2\n"), 0644)
+
+	// Group 4: kernel.0 与 kernel.1 无后缀应该合并为 kernel
+	_ = os.WriteFile(filepath.Join(tempDir, "kernel.0"), []byte("2026-09-15 01:00:00 kernel 0\n"), 0644)
+	_ = os.WriteFile(filepath.Join(tempDir, "kernel.1"), []byte("2026-09-15 02:00:00 kernel 1\n"), 0644)
+
+	lineMap := make(map[string]int64)
+	consolidateRotatedLogsRecursively(tempDir, lineMap)
+
+	// 验证 1: mon.log 存在且内容完整
+	monPath := filepath.Join(tempDir, "mon.log")
+	if data, err := os.ReadFile(monPath); err != nil {
+		t.Fatalf("读取合并后的 mon.log 失败: %v", err)
+	} else if !strings.Contains(string(data), "mon 0 line") || !strings.Contains(string(data), "mon 1 line") {
+		t.Errorf("mon.log 内容不完整: %s", string(data))
+	}
+
+	// 验证 2: stat.csv 存在且内容完整
+	statPath := filepath.Join(tempDir, "stat.csv")
+	if data, err := os.ReadFile(statPath); err != nil {
+		t.Fatalf("读取合并后的 stat.csv 失败: %v", err)
+	} else if !strings.Contains(string(data), "2026-09-01,10") || !strings.Contains(string(data), "2026-09-02,20") {
+		t.Errorf("stat.csv 内容不完整: %s", string(data))
+	}
+
+	// 验证 3: trace.txt 存在且内容完整
+	tracePath := filepath.Join(tempDir, "trace.txt")
+	if data, err := os.ReadFile(tracePath); err != nil {
+		t.Fatalf("读取合并后的 trace.txt 失败: %v", err)
+	} else if !strings.Contains(string(data), "trace 1") || !strings.Contains(string(data), "trace 2") {
+		t.Errorf("trace.txt 内容不完整: %s", string(data))
+	}
+
+	// 验证 4: kernel 存在且无多余后缀
+	kernelPath := filepath.Join(tempDir, "kernel")
+	if data, err := os.ReadFile(kernelPath); err != nil {
+		t.Fatalf("读取合并后的 kernel 失败: %v", err)
+	} else if !strings.Contains(string(data), "kernel 0") || !strings.Contains(string(data), "kernel 1") {
+		t.Errorf("kernel 内容不完整: %s", string(data))
+	}
+
+	// 验证碎片文件均已被清理
+	fragments := []string{
+		"mon.0.log", "mon.1.log",
+		"stat.2026-09-01.csv", "stat.2026-09-02.csv",
+		"trace.1.txt", "trace.2.txt",
+		"kernel.0", "kernel.1",
+	}
+	for _, frag := range fragments {
+		if _, err := os.Stat(filepath.Join(tempDir, frag)); err == nil {
+			t.Errorf("碎片文件未被清理: %s", frag)
+		}
+	}
+
+	t.Logf("✔ 同前缀合并后保留后缀名功能测试全部通过！")
 }
 
 

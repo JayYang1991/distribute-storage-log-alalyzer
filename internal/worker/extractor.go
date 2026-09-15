@@ -455,7 +455,7 @@ func cleanPrefixList(rawPrefixes []string) []string {
 }
 
 // extractFileExtension 提取文件的有效类型后缀名（如 .log, .csv, .txt 等）
-// 若尾缀是纯数字轮转序号（如 .1, .2）或备份后缀 (.bak, .old)，会向前查找真实扩展名
+// 若尾缀是纯数字轮转序号（如 .1, .2）、日期轮转（如 .2026-09-01）或备份后缀 (.bak, .old)，会向前查找真实扩展名
 func extractFileExtension(fileName string) string {
 	ext := filepath.Ext(fileName)
 	if ext == "" {
@@ -463,19 +463,37 @@ func extractFileExtension(fileName string) string {
 	}
 
 	trimmedExt := strings.TrimPrefix(ext, ".")
-	isDigits := true
-	for _, ch := range trimmedExt {
-		if ch < '0' || ch > '9' {
-			isDigits = false
-			break
+	// 判断是否为轮转标记（纯数字、日期、或常见备份后缀）
+	isRotationOrBak := func(s string) bool {
+		if s == "bak" || s == "old" || s == "tmp" {
+			return true
 		}
+		// 纯数字 (如 .1, .2, .20260901)
+		allDigits := true
+		for _, ch := range s {
+			if ch < '0' || ch > '9' {
+				allDigits = false
+				break
+			}
+		}
+		if allDigits {
+			return true
+		}
+		// 日期格式 (如 2026-09-01, 2026_09_01, 2026-09-01-12)
+		if len(s) >= 8 && (s[0] >= '0' && s[0] <= '9') && (strings.Contains(s, "-") || strings.Contains(s, "_")) {
+			return true
+		}
+		return false
 	}
 
-	if isDigits || trimmedExt == "bak" || trimmedExt == "old" {
+	if isRotationOrBak(trimmedExt) {
 		baseWithoutExt := fileName[:len(fileName)-len(ext)]
 		prevExt := filepath.Ext(baseWithoutExt)
 		if prevExt != "" {
-			return prevExt
+			prevTrimmed := strings.TrimPrefix(prevExt, ".")
+			if !isRotationOrBak(prevTrimmed) {
+				return prevExt
+			}
 		}
 		return ""
 	}
@@ -729,7 +747,7 @@ func unpackNestedArchives(targetDir string, lineMap map[string]int64, customPref
 
 					_ = os.MkdirAll(destDir, 0755)
 					if origFileTempPath != "" {
-						destOrig := filepath.Join(destDir, prefix+".active_log")
+						destOrig := filepath.Join(destDir, prefix)
 						_ = os.Rename(origFileTempPath, destOrig)
 						if lineMap != nil {
 							lineMap[destOrig] = lineMap[destDir]
@@ -951,9 +969,18 @@ func consolidateRotatedLogsRecursively(targetDir string, lineMap map[string]int6
 
 		for prefix, files := range prefixFiles {
 			if len(files) < 2 {
-				// 单个文件：若当前目录名正好等于 prefix，且文件名不等于 prefix，规范化为 prefix
+				// 单个文件：若当前目录名正好等于 prefix，且文件名不等于 prefix，规范化保留后缀
 				if len(files) == 1 && filepath.Base(curDir) == prefix {
-					finalFile := filepath.Join(curDir, prefix)
+					targetExt := extractFileExtension(filepath.Base(files[0]))
+					targetName := prefix
+					if targetExt != "" && !strings.HasSuffix(strings.ToLower(prefix), strings.ToLower(targetExt)) {
+						if strings.HasSuffix(prefix, ".") {
+							targetName = prefix + strings.TrimPrefix(targetExt, ".")
+						} else {
+							targetName = prefix + targetExt
+						}
+					}
+					finalFile := filepath.Join(curDir, targetName)
 					if files[0] != finalFile {
 						_ = os.Rename(files[0], finalFile)
 						if lineMap != nil {
@@ -986,32 +1013,21 @@ func consolidateRotatedLogsRecursively(targetDir string, lineMap map[string]int6
 				sortedPaths = append(sortedPaths, item.path)
 			}
 
-			// 规则 2：合并同前缀的文件为单一文件
+			// 规则 2：合并同前缀的文件为单一文件，保留有效后缀名（如果有的话）
 			finalFileName := prefix
-			isCustomPrefix := false
-			for _, cp := range cleanCustomPrefixes {
-				if prefix == cp {
-					isCustomPrefix = true
+			var targetExt string
+			for i := len(sortedPaths) - 1; i >= 0; i-- {
+				ext := extractFileExtension(filepath.Base(sortedPaths[i]))
+				if ext != "" {
+					targetExt = ext
 					break
 				}
 			}
-
-			if isCustomPrefix {
-				// 自定义字符串前缀合并后的文件名需要保留最后面的后缀名（如果有的话）
-				var targetExt string
-				for i := len(sortedPaths) - 1; i >= 0; i-- {
-					ext := extractFileExtension(filepath.Base(sortedPaths[i]))
-					if ext != "" {
-						targetExt = ext
-						break
-					}
-				}
-				if targetExt != "" && !strings.HasSuffix(strings.ToLower(prefix), strings.ToLower(targetExt)) {
-					if strings.HasSuffix(prefix, ".") {
-						finalFileName = prefix + strings.TrimPrefix(targetExt, ".")
-					} else {
-						finalFileName = prefix + targetExt
-					}
+			if targetExt != "" && !strings.HasSuffix(strings.ToLower(prefix), strings.ToLower(targetExt)) {
+				if strings.HasSuffix(prefix, ".") {
+					finalFileName = prefix + strings.TrimPrefix(targetExt, ".")
+				} else {
+					finalFileName = prefix + targetExt
 				}
 			}
 
@@ -1072,21 +1088,20 @@ func ExtractArchive(archivePath, targetDir string, customPrefixes ...string) ([]
 			var prefix string
 			if matchedCustom != "" {
 				prefix = matchedCustom
-				finalFileName = prefix
-				targetExt := extractFileExtension(cleanBase)
-				if targetExt != "" && !strings.HasSuffix(strings.ToLower(prefix), strings.ToLower(targetExt)) {
-					if strings.HasSuffix(prefix, ".") {
-						finalFileName = prefix + strings.TrimPrefix(targetExt, ".")
-					} else {
-						finalFileName = prefix + targetExt
-					}
-				}
 			} else {
 				prefix = getLogPrefixBeforeDot(fileName)
 				if prefix == "" {
 					prefix = cleanBase
 				}
-				finalFileName = prefix
+			}
+			finalFileName = prefix
+			targetExt := extractFileExtension(cleanBase)
+			if targetExt != "" && !strings.HasSuffix(strings.ToLower(prefix), strings.ToLower(targetExt)) {
+				if strings.HasSuffix(prefix, ".") {
+					finalFileName = prefix + strings.TrimPrefix(targetExt, ".")
+				} else {
+					finalFileName = prefix + targetExt
+				}
 			}
 			destDir = filepath.Join(targetDir, prefix)
 		}
