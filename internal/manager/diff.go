@@ -397,7 +397,7 @@ func mineScopedArchiveSamples(extractDir, subPath string, miner *indexer.DrainMi
 		return
 	}
 
-	// 依据 CPU 核数启动 Worker Pool 多核并行挖掘样本，显著缩短差分分析耗时
+	// 依据 CPU 核数启动 Worker Pool 多核无锁并行挖掘样本 (Map-Reduce 分治架构)，彻底消除全局互斥锁争用
 	workerCount := runtime.NumCPU()
 	if workerCount > len(fileList) {
 		workerCount = len(fileList)
@@ -415,17 +415,31 @@ func mineScopedArchiveSamples(extractDir, subPath string, miner *indexer.DrainMi
 	}
 	close(taskChan)
 
+	customRules := miner.GetCustomRules()
+	localMiners := make([]*indexer.DrainMiner, workerCount)
 	var wg sync.WaitGroup
+
 	for i := 0; i < workerCount; i++ {
+		lm := indexer.NewDrainMiner(0.55, 4)
+		if len(customRules) > 0 {
+			lm.SetPreprocessRules(customRules)
+		}
+		localMiners[i] = lm
+
 		wg.Add(1)
-		go func() {
+		go func(local *indexer.DrainMiner) {
 			defer wg.Done()
 			for fp := range taskChan {
-				_ = miner.MineFile(fp, maxLinesPerFile)
+				_ = local.MineFile(fp, maxLinesPerFile)
 			}
-		}()
+		}(lm)
 	}
 	wg.Wait()
+
+	// 主协程快速批量归并各 worker 的独立聚类结果
+	for _, lm := range localMiners {
+		miner.Merge(lm)
+	}
 }
 
 func isEventInScope(eventFilePath, subPath string, rawFiles map[string]int64) bool {
@@ -698,11 +712,35 @@ func (s *Server) CompareFileTimeRanges(archiveID, filePath, startTimeA, endTimeA
 		return true
 	}
 
+	// 计算两个时间窗口的最大结束时间，用于单调日志流的提前短路退出
+	var maxEnd time.Time
+	if !endA.IsZero() && !endB.IsZero() {
+		if endA.After(endB) {
+			maxEnd = endA
+		} else {
+			maxEnd = endB
+		}
+	}
+
+	overMaxEndCount := 0
 	for scanner.Scan() {
 		lineNum++
 		line := scanner.Text()
 		if t, ok := extractAndParseLineTime(line); ok {
 			lastTime = t
+		}
+
+		// 单调递增时间短路：若当前时间已超过两个窗口的最大结束时间，且连续确认多行或大幅超时，直接退出
+		if !maxEnd.IsZero() && !lastTime.IsZero() {
+			if lastTime.After(maxEnd) {
+				overMaxEndCount++
+				// 若当前行时间已超出 maxEnd 达 5 分钟，或连续 50 行均超出 maxEnd，安全短路退出
+				if lastTime.Sub(maxEnd) > 5*time.Minute || overMaxEndCount > 50 {
+					break
+				}
+			} else {
+				overMaxEndCount = 0
+			}
 		}
 
 		if inRange(lastTime, startA, endA) {

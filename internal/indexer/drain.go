@@ -7,6 +7,7 @@ import (
 	"os"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"unicode"
@@ -46,15 +47,35 @@ type Cluster struct {
 	Files      map[string]bool
 }
 
+type CompiledPreprocessRule struct {
+	Rule  *model.PreprocessRule
+	Regex *regexp.Regexp
+}
+
+var preprocessRegexCache sync.Map // map[string]*regexp.Regexp，避免全局任何直接调用的重复编译
+
+func getOrCompileRegex(pattern string) (*regexp.Regexp, error) {
+	if val, ok := preprocessRegexCache.Load(pattern); ok {
+		return val.(*regexp.Regexp), nil
+	}
+	reg, err := regexp.Compile(pattern)
+	if err != nil {
+		return nil, err
+	}
+	preprocessRegexCache.Store(pattern, reg)
+	return reg, nil
+}
+
 // DrainMiner 日志模式挖掘聚类器
 type DrainMiner struct {
-	mu           sync.Mutex
-	root         *DrainNode
-	maxDepth     int
-	simThreshold float64
-	maxClusters  int
-	clusters     []*Cluster
-	customRules  []*model.PreprocessRule
+	mu                  sync.Mutex
+	root                *DrainNode
+	maxDepth            int
+	simThreshold        float64
+	maxClusters         int
+	clusters            []*Cluster
+	customRules         []*model.PreprocessRule
+	compiledCustomRules []*CompiledPreprocessRule
 }
 
 // NewDrainMiner 创建 Drain 挖掘器
@@ -73,11 +94,31 @@ func NewDrainMiner(simThreshold float64, maxDepth int) *DrainMiner {
 	}
 }
 
-// SetPreprocessRules 注入管理员定制文本预处理与掩码规则
+// SetPreprocessRules 注入管理员定制文本预处理与掩码规则 (提前预编译正则表达式)
 func (d *DrainMiner) SetPreprocessRules(rules []*model.PreprocessRule) {
+	var compiled []*CompiledPreprocessRule
+	for _, r := range rules {
+		if r != nil && r.Enabled && r.Pattern != "" {
+			if reg, err := getOrCompileRegex(r.Pattern); err == nil {
+				compiled = append(compiled, &CompiledPreprocessRule{
+					Rule:  r,
+					Regex: reg,
+				})
+			}
+		}
+	}
+
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.customRules = rules
+	d.compiledCustomRules = compiled
+}
+
+// GetCustomRules 获取当前配置的预处理规则列表
+func (d *DrainMiner) GetCustomRules() []*model.PreprocessRule {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.customRules
 }
 
 // PreprocessLog 清洗原始单行日志，剥离时间戳、提取级别并泛化动态变量
@@ -139,7 +180,7 @@ func PreprocessLogWithRules(raw string, rules []*model.PreprocessRule) (cleaned 
 		if rule == nil || !rule.Enabled || rule.Pattern == "" {
 			continue
 		}
-		reg, err := regexp.Compile(rule.Pattern)
+		reg, err := getOrCompileRegex(rule.Pattern)
 		if err != nil {
 			continue
 		}
@@ -164,15 +205,88 @@ func PreprocessLogWithRules(raw string, rules []*model.PreprocessRule) (cleaned 
 	return s, level, ts
 }
 
-func fastReplaceDigits(s string) string {
-	n := len(s)
-	if n == 0 {
-		return s
+// PreprocessLogWithCompiledRules 使用预编译好的规则极速清洗单行日志 (零重复编译与极低内存分配)
+func PreprocessLogWithCompiledRules(raw string, compiledRules []*CompiledPreprocessRule) (cleaned string, level string, ts string) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", "INFO", ""
 	}
 
+	// 1. 提取并剥离时间戳
+	if loc := reTimestamp.FindStringIndex(s); loc != nil && loc[0] == 0 {
+		ts = strings.Trim(s[:loc[1]], "[]")
+		s = strings.TrimSpace(s[loc[1]:])
+	}
+
+	// 2. 提取并规范化日志级别
+	level = "INFO"
+	if match := reLogLevel.FindString(s); match != "" {
+		u := strings.ToUpper(match)
+		if strings.HasPrefix(u, "WARN") || u == "WRN" {
+			level = "WARN"
+		} else if strings.HasPrefix(u, "ERR") {
+			level = "ERROR"
+		} else if u == "FATAL" || strings.HasPrefix(u, "CRIT") || u == "FTL" {
+			level = "FATAL"
+		} else if strings.HasPrefix(u, "INF") {
+			level = "INFO"
+		} else if strings.HasPrefix(u, "DBG") || u == "DEBUG" {
+			level = "DEBUG"
+		} else if strings.HasPrefix(u, "TRC") || u == "TRACE" {
+			level = "TRACE"
+		} else {
+			level = u
+		}
+	}
+
+	// 3. 通用变量通配替换 (前置字符快速短路跳过 + 高性能词法扫描)
+	if strings.IndexByte(s, '.') != -1 {
+		s = reIPv4Port.ReplaceAllString(s, "<*>")
+	}
+	if strings.IndexByte(s, '-') != -1 {
+		s = reUUID.ReplaceAllString(s, "<*>")
+	}
+	if strings.Contains(s, "0x") || strings.Contains(s, "0X") {
+		s = reHex.ReplaceAllString(s, "<*>")
+	}
+	if strings.IndexByte(s, '"') != -1 || strings.IndexByte(s, '\'') != -1 {
+		s = reQuoted.ReplaceAllString(s, `"<*>"`)
+	}
+	s = fastReplaceDigits(s)
+
+	// 4. 应用管理员定制预处理扩展规则 (直接使用已编译好的 Regex 指针)
+	for _, cr := range compiledRules {
+		if cr == nil || cr.Rule == nil || !cr.Rule.Enabled || cr.Regex == nil {
+			continue
+		}
+
+		if cr.Rule.Type == model.PreprocessTypeLevelMapping {
+			if cr.Regex.MatchString(raw) || cr.Regex.MatchString(s) {
+				targetLvl := strings.ToUpper(strings.TrimSpace(cr.Rule.Replacement))
+				if targetLvl != "" {
+					level = targetLvl
+				}
+			}
+		} else {
+			replacement := cr.Rule.Replacement
+			if replacement == "" {
+				replacement = "<*>"
+			}
+			s = cr.Regex.ReplaceAllString(s, replacement)
+		}
+	}
+
+	return s, level, ts
+}
+
+func isDigit(b byte) bool {
+	return b >= '0' && b <= '9'
+}
+
+func fastReplaceDigits(s string) string {
 	hasDigit := false
-	for i := 0; i < n; i++ {
-		if s[i] >= '0' && s[i] <= '9' {
+	for i := 0; i < len(s); i++ {
+		if isDigit(s[i]) {
 			hasDigit = true
 			break
 		}
@@ -182,20 +296,21 @@ func fastReplaceDigits(s string) string {
 	}
 
 	var buf strings.Builder
-	buf.Grow(n)
-
+	buf.Grow(len(s))
+	n := len(s)
 	i := 0
+
 	for i < n {
 		b := s[i]
-		if b >= '0' && b <= '9' {
-			isWordBoundaryLeft := (i == 0) || !isWordByte(s[i-1])
+		if isDigit(b) {
+			prevIsWord := i > 0 && isWordByte(s[i-1])
 			start := i
-			for i < n && s[i] >= '0' && s[i] <= '9' {
+			for i < n && isDigit(s[i]) {
 				i++
 			}
-			isWordBoundaryRight := (i == n) || !isWordByte(s[i])
+			nextIsWord := i < n && isWordByte(s[i])
 
-			if isWordBoundaryLeft && isWordBoundaryRight {
+			if !prevIsWord && !nextIsWord {
 				buf.WriteString("<*>")
 			} else {
 				buf.WriteString(s[start:i])
@@ -220,10 +335,15 @@ func (d *DrainMiner) AddLog(raw string, file string) {
 // AddLogWithLine 向聚类器投递一条日志，并携带该行在文件中的具体物理行号
 func (d *DrainMiner) AddLogWithLine(raw string, file string, lineNo int64) {
 	d.mu.Lock()
-	rules := d.customRules
+	rules := d.compiledCustomRules
 	d.mu.Unlock()
 
-	cleaned, level, ts := PreprocessLogWithRules(raw, rules)
+	var cleaned, level, ts string
+	if len(rules) > 0 {
+		cleaned, level, ts = PreprocessLogWithCompiledRules(raw, rules)
+	} else {
+		cleaned, level, ts = PreprocessLog(raw)
+	}
 	if cleaned == "" {
 		return
 	}
@@ -299,9 +419,24 @@ func levelPriority(lvl string) int {
 	}
 }
 
+var tokenLenKeyTable [256]string
+
+func init() {
+	for i := 0; i < 256; i++ {
+		tokenLenKeyTable[i] = fmt.Sprintf("L%d", i)
+	}
+}
+
+func getLenKey(tokenLen int) string {
+	if tokenLen >= 0 && tokenLen < len(tokenLenKeyTable) {
+		return tokenLenKeyTable[tokenLen]
+	}
+	return "L" + strconv.Itoa(tokenLen)
+}
+
 func (d *DrainMiner) treeSearch(root *DrainNode, tokens []string) *Cluster {
 	tokenLen := len(tokens)
-	lenKey := fmt.Sprintf("L%d", tokenLen)
+	lenKey := getLenKey(tokenLen)
 
 	cur, ok := root.Children[lenKey]
 	if !ok {
@@ -338,7 +473,7 @@ func (d *DrainMiner) treeSearch(root *DrainNode, tokens []string) *Cluster {
 func (d *DrainMiner) treeAdd(root *DrainNode, c *Cluster) {
 	tokens := c.Tokens
 	tokenLen := len(tokens)
-	lenKey := fmt.Sprintf("L%d", tokenLen)
+	lenKey := getLenKey(tokenLen)
 
 	cur, ok := root.Children[lenKey]
 	if !ok {
@@ -417,6 +552,69 @@ func (d *DrainMiner) GetTemplates() []model.LogTemplate {
 	})
 
 	return res
+}
+
+// Merge 将另一个 DrainMiner 的挖掘聚类簇合并到当前 Miner 中 (单线程批量合并，无高频锁争用)
+func (d *DrainMiner) Merge(other *DrainMiner) {
+	if other == nil {
+		return
+	}
+	other.mu.Lock()
+	otherClusters := make([]*Cluster, len(other.clusters))
+	copy(otherClusters, other.clusters)
+	other.mu.Unlock()
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	for _, oc := range otherClusters {
+		cluster := d.treeSearch(d.root, oc.Tokens)
+		if cluster != nil {
+			cluster.Count += oc.Count
+			if oc.LastSeen != "" {
+				cluster.LastSeen = oc.LastSeen
+			}
+			for f := range oc.Files {
+				cluster.Files[f] = true
+			}
+			if levelPriority(oc.Level) > levelPriority(cluster.Level) {
+				cluster.Level = oc.Level
+			}
+			minLen := len(cluster.Tokens)
+			if len(oc.Tokens) < minLen {
+				minLen = len(oc.Tokens)
+			}
+			for i := 0; i < minLen; i++ {
+				if cluster.Tokens[i] != oc.Tokens[i] {
+					cluster.Tokens[i] = "<*>"
+				}
+			}
+		} else {
+			if len(d.clusters) >= d.maxClusters {
+				continue
+			}
+			copiedFiles := make(map[string]bool, len(oc.Files))
+			for f := range oc.Files {
+				copiedFiles[f] = true
+			}
+			tokensCopy := make([]string, len(oc.Tokens))
+			copy(tokensCopy, oc.Tokens)
+			newC := &Cluster{
+				ID:         oc.ID,
+				Tokens:     tokensCopy,
+				Sample:     oc.Sample,
+				SampleFile: oc.SampleFile,
+				SampleLine: oc.SampleLine,
+				Count:      oc.Count,
+				Level:      oc.Level,
+				FirstSeen:  oc.FirstSeen,
+				LastSeen:   oc.LastSeen,
+				Files:      copiedFiles,
+			}
+			d.clusters = append(d.clusters, newC)
+			d.treeAdd(d.root, newC)
+		}
+	}
 }
 
 var mineBufPool = sync.Pool{

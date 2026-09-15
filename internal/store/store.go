@@ -729,6 +729,60 @@ func (s *Store) GetArchive(id string) (*model.LogArchive, error) {
 	return a, err
 }
 
+// CheckArchiveTagConflict 极轻量流式检查候选标签是否冲突 (零全量对象实例化，带命中立即短路跳出)
+func (s *Store) CheckArchiveTagConflict(candidateTags []string, excludeArchiveID string) (duplicateTag string, matchedArchive *model.LogArchive, err error) {
+	if len(candidateTags) == 0 {
+		return "", nil, nil
+	}
+
+	targetTags := make(map[string]string, len(candidateTags))
+	for _, t := range candidateTags {
+		clean := strings.ToLower(strings.TrimSpace(t))
+		if clean != "" {
+			targetTags[clean] = t
+		}
+	}
+	if len(targetTags) == 0 {
+		return "", nil, nil
+	}
+
+	type tagMiniArchive struct {
+		ID       string   `json:"id"`
+		Filename string   `json:"filename"`
+		Tags     []string `json:"tags"`
+	}
+
+	var matchedFull *model.LogArchive
+	var foundDup string
+
+	err = s.db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketArchives)
+		if b == nil {
+			return nil
+		}
+		c := b.Cursor()
+		for k, v := c.First(); k != nil; k, v = c.Next() {
+			if excludeArchiveID != "" && string(k) == excludeArchiveID {
+				continue
+			}
+			var mini tagMiniArchive
+			if err := json.Unmarshal(v, &mini); err == nil {
+				for _, exTag := range mini.Tags {
+					cleanEx := strings.ToLower(strings.TrimSpace(exTag))
+					if origCandidate, exists := targetTags[cleanEx]; exists {
+						foundDup = origCandidate
+						_ = json.Unmarshal(v, &matchedFull)
+						return nil // 命中立即停止后续扫描，短路跳出
+					}
+				}
+			}
+		}
+		return nil
+	})
+
+	return foundDup, matchedFull, err
+}
+
 func (s *Store) ListArchives(username string, isAdmin bool) ([]*model.LogArchive, error) {
 	var list []*model.LogArchive
 	err := s.db.View(func(tx *bolt.Tx) error {

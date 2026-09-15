@@ -21,6 +21,8 @@ import (
 // Engine 故障规则诊断引擎
 type Engine struct {
 	compiledRules []*compiledRule
+	globalAC      *ACAutomaton
+	fallbackRules []*compiledRule
 }
 
 type compiledRule struct {
@@ -39,9 +41,13 @@ var scanBufPool = sync.Pool{
 	},
 }
 
-// NewEngine 构造诊断引擎并预编译所有启用的规则
+// NewEngine 构造诊断引擎并预编译所有启用的规则，同时一次性构建全局复用 AC 自动机
 func NewEngine(rules []*model.Rule) *Engine {
 	var compiled []*compiledRule
+	var acKeywords [][]byte
+	var acRuleIndices []int
+	var fallbackRules []*compiledRule
+
 	for _, r := range rules {
 		if !r.Enabled {
 			continue
@@ -65,9 +71,30 @@ func NewEngine(rules []*model.Rule) *Engine {
 		for _, kw := range cr.orKeywords {
 			cr.orKeywordsBytes = append(cr.orKeywordsBytes, []byte(strings.ToLower(kw)))
 		}
+
+		rIdx := len(compiled)
 		compiled = append(compiled, cr)
+
+		if len(cr.orKeywordsBytes) > 0 {
+			for _, kw := range cr.orKeywordsBytes {
+				acKeywords = append(acKeywords, kw)
+				acRuleIndices = append(acRuleIndices, rIdx)
+			}
+		} else {
+			fallbackRules = append(fallbackRules, cr)
+		}
 	}
-	return &Engine{compiledRules: compiled}
+
+	var ac *ACAutomaton
+	if len(acKeywords) > 0 {
+		ac = NewACAutomaton(acKeywords, acRuleIndices)
+	}
+
+	return &Engine{
+		compiledRules: compiled,
+		globalAC:      ac,
+		fallbackRules: fallbackRules,
+	}
 }
 
 type fileTask struct {
@@ -217,40 +244,29 @@ func (e *Engine) DiagnoseDirectory(archiveID, userID, archiveName, rootDir strin
 	return report, nil
 }
 
-// DiagnoseFile 诊断单个文件 (利用 sync.Pool 缓冲复用、指定文件名/全路径匹配与单行一次性小写优化)
+// DiagnoseFile 诊断单个文件 (利用全局 AC 自动机单例、sync.Pool 缓冲复用与单行零逃逸堆分配)
 func (e *Engine) DiagnoseFile(archiveID, relPath, filePath string, limit int) ([]model.DiagnosisEvent, error) {
-	// 1. 快速过滤出适用于当前相对路径/文件名的规则列表
-	var activeRules []*compiledRule
-	for _, cr := range e.compiledRules {
+	if len(e.compiledRules) == 0 {
+		return nil, nil
+	}
+
+	// 1. 快速位图标记适用于当前相对路径/文件名的规则列表
+	activeMask := make([]bool, len(e.compiledRules))
+	hasAnyActive := false
+	var fileFallbackRules []*compiledRule
+
+	for rIdx, cr := range e.compiledRules {
 		if MatchFilePath(cr.rule.FilePathPattern, relPath) {
-			activeRules = append(activeRules, cr)
+			activeMask[rIdx] = true
+			hasAnyActive = true
+			if len(cr.orKeywordsBytes) == 0 {
+				fileFallbackRules = append(fileFallbackRules, cr)
+			}
 		}
 	}
-	if len(activeRules) == 0 {
+	if !hasAnyActive {
 		return nil, nil // 当前文件不符合任何已启用规则的作用文件范围，跳过扫描
 	}
-
-	// 2. 为当前活跃规则构建局部 AC 自动机快速索引与兜底规则列表
-	var acKeywords [][]byte
-	var acRuleIndices []int
-	var fallbackRules []*compiledRule
-
-	for rIdx, cr := range activeRules {
-		if len(cr.orKeywordsBytes) > 0 {
-			for _, kw := range cr.orKeywordsBytes {
-				acKeywords = append(acKeywords, kw)
-				acRuleIndices = append(acRuleIndices, rIdx)
-			}
-		} else {
-			fallbackRules = append(fallbackRules, cr)
-		}
-	}
-
-	var ac *ACAutomaton
-	if len(acKeywords) > 0 {
-		ac = NewACAutomaton(acKeywords, acRuleIndices)
-	}
-	hitSet := make([]bool, len(activeRules))
 
 	file, err := os.Open(filePath)
 	if err != nil {
@@ -268,6 +284,8 @@ func (e *Engine) DiagnoseFile(archiveID, relPath, filePath string, limit int) ([
 
 	var lineNum int64 = 0
 	lineLowerBuf := make([]byte, 0, 1024)
+	hitSet := make([]bool, len(e.compiledRules))
+	candidateBuf := make([]*compiledRule, 0, 32)
 
 	for scanner.Scan() {
 		lineNum++
@@ -279,28 +297,30 @@ func (e *Engine) DiagnoseFile(archiveID, relPath, filePath string, limit int) ([
 
 		lineLowerBuf = toLowerBytes(trimmed, lineLowerBuf)
 
-		// 收集当前行需要进一步断言或正则校验的目标规则列表
-		var candidateRules []*compiledRule
+		// 零逃逸复用：清空候选规则切片无需重新 make
+		candidateBuf = candidateBuf[:0]
 
-		if ac != nil {
+		if e.globalAC != nil {
 			for i := range hitSet {
 				hitSet[i] = false
 			}
-			matchedIndices := ac.MatchOneLine(lineLowerBuf, hitSet)
+			matchedIndices := e.globalAC.MatchOneLine(lineLowerBuf, hitSet)
 			for _, idx := range matchedIndices {
-				candidateRules = append(candidateRules, activeRules[idx])
+				if activeMask[idx] {
+					candidateBuf = append(candidateBuf, e.compiledRules[idx])
+				}
 			}
 		}
 
-		if len(fallbackRules) > 0 {
-			candidateRules = append(candidateRules, fallbackRules...)
+		if len(fileFallbackRules) > 0 {
+			candidateBuf = append(candidateBuf, fileFallbackRules...)
 		}
 
-		if len(candidateRules) == 0 {
+		if len(candidateBuf) == 0 {
 			continue
 		}
 
-		for _, cr := range candidateRules {
+		for _, cr := range candidateBuf {
 			matched := false
 			if cr.regex != nil {
 				matched = cr.regex.Match(trimmed)

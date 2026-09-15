@@ -818,8 +818,24 @@ func searchInSingleFileParallel(ctx context.Context, fullPath, relPath string, f
 	return allHits, nil
 }
 
-// searchInSingleFile 单协程流式搜索单个文件（支持级联取消与系统预读）
+// searchInSingleFile 单协程流式搜索单个文件（支持布隆前置过滤、级联取消与系统预读）
 func searchInSingleFile(ctx context.Context, fullPath, relPath string, reg *regexp.Regexp, literalKw []byte, caseSensitive, isRegex, wholeWord bool, levelFilter string, contextLines int, maxHits int) []model.SearchHit {
+	// 0. 前置检查布隆过滤器：若所有分块均判定绝对不含该关键字，零磁盘 I/O 直接跳过该文件
+	if len(literalKw) > 0 {
+		if bloomIdx, _ := GetOrBuildBloomIndex(fullPath); bloomIdx != nil && len(bloomIdx.Chunks) > 0 {
+			mayContainAny := false
+			for _, bc := range bloomIdx.Chunks {
+				if bc.Filter.MayContainSearchKeyword(literalKw) {
+					mayContainAny = true
+					break
+				}
+			}
+			if !mayContainAny {
+				return nil
+			}
+		}
+	}
+
 	f, err := os.Open(fullPath)
 	if err != nil {
 		return nil

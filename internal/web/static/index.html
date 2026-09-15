@@ -7,12 +7,15 @@
   <link rel="stylesheet" href="/css/style.css?v=20260913_perf">
 </head>
 <body>
+  <!-- 全局非阻塞 Toast 浮动消息容器 -->
+  <div id="toast-container" class="toast-container"></div>
+
   <div id="app">
     <!-- 侧边导航栏 -->
     <aside class="sidebar">
       <div class="brand">
         <div class="brand-icon">⚡</div>
-        <div>
+        <div class="brand-text">
           <div class="brand-title">DistLog Analyzer</div>
           <div class="brand-subtitle">分布式系统日志与诊断系统</div>
         </div>
@@ -64,6 +67,7 @@
         </div>
         <button class="btn btn-secondary btn-sm" onclick="app.openChangePasswordModal()" title="修改登录密码">🔑</button>
         <button class="btn btn-secondary btn-sm" id="btn-logout" title="退出登录">🚪</button>
+        <button class="btn btn-secondary btn-sm" id="btn-sidebar-collapse" onclick="app.toggleSidebarCollapse()" title="收起/展开侧边栏">◀</button>
       </div>
     </aside>
 
@@ -338,16 +342,16 @@
                 <table id="table-all-archives">
                   <thead>
                     <tr>
-                      <th>归档包名称</th>
+                      <th class="sortable-th" onclick="app.sortArchives('filename')">归档包名称 <span id="sort-icon-filename" class="sort-indicator">↕</span></th>
                       <th>上传者</th>
                       <th>标签 & 备注</th>
                       <th>格式</th>
-                      <th>大小</th>
-                      <th>文件数</th>
-                      <th>总行数</th>
+                      <th class="sortable-th" onclick="app.sortArchives('size')">大小 <span id="sort-icon-size" class="sort-indicator">↕</span></th>
+                      <th class="sortable-th" onclick="app.sortArchives('file_count')">文件数 <span id="sort-icon-file_count" class="sort-indicator">↕</span></th>
+                      <th class="sortable-th" onclick="app.sortArchives('total_lines')">总行数 <span id="sort-icon-total_lines" class="sort-indicator">↕</span></th>
                       <th>存放节点与磁盘</th>
-                      <th>分析状态</th>
-                      <th>上传时间</th>
+                      <th class="sortable-th" onclick="app.sortArchives('status')">分析状态 <span id="sort-icon-status" class="sort-indicator">↕</span></th>
+                      <th class="sortable-th" onclick="app.sortArchives('created_at')">上传时间 <span id="sort-icon-created_at" class="sort-indicator">↕</span></th>
                       <th>操作</th>
                     </tr>
                   </thead>
@@ -374,6 +378,7 @@
                   <div class="form-group">
                     <label class="form-label">关键词或搜索模式</label>
                     <input type="text" class="form-control" id="search-keyword" placeholder="例如：osd down, slow request, ChecksumException">
+                    <div id="search-recent-chips" class="search-recent-container" style="display: none;"></div>
                   </div>
                   <div class="form-group">
                     <label class="form-label">日志级别过滤</label>
@@ -1338,8 +1343,20 @@
                 </label>
               </div>
               <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0; font-size: 11px;">
-                <span style="color: var(--text-dim);">跳转行:</span>
-                <input type="number" id="viewer-jump-lineno" class="form-control form-control-sm" style="width: 70px; padding: 2px 6px;" min="1" placeholder="行号" onkeydown="if(event.key==='Enter') app.jumpToLineNo()">
+                <div class="viewer-level-pills" title="快捷筛选日志级别">
+                  <button class="v-level-pill active" id="pill-level-all" onclick="app.setViewerLevelFilter('ALL')">ALL</button>
+                  <button class="v-level-pill pill-error" id="pill-level-error" onclick="app.setViewerLevelFilter('ERROR')">ERROR</button>
+                  <button class="v-level-pill pill-warn" id="pill-level-warn" onclick="app.setViewerLevelFilter('WARN')">WARN</button>
+                  <button class="v-level-pill pill-info" id="pill-level-info" onclick="app.setViewerLevelFilter('INFO')">INFO</button>
+                </div>
+                <button class="btn btn-secondary btn-xs" id="btn-viewer-wrap" onclick="app.toggleViewerWrap()" title="切换自动换行/保持单行">↵ 换行</button>
+                <div style="display: inline-flex; align-items: center; gap: 2px;">
+                  <button class="btn btn-secondary btn-xs" onclick="app.adjustViewerFontSize(-1)" title="缩小字号" style="padding: 1px 5px;">A-</button>
+                  <span id="viewer-font-size-label" style="font-size: 10px; color: var(--text-dim); min-width: 24px; text-align: center;">13px</span>
+                  <button class="btn btn-secondary btn-xs" onclick="app.adjustViewerFontSize(1)" title="放大字号" style="padding: 1px 5px;">A+</button>
+                </div>
+                <span style="color: var(--text-dim); margin-left: 2px;">跳转:</span>
+                <input type="number" id="viewer-jump-lineno" class="form-control form-control-sm" style="width: 55px; padding: 2px 4px;" min="1" placeholder="行号" onkeydown="if(event.key==='Enter') app.jumpToLineNo()">
                 <button class="btn btn-secondary btn-xs" onclick="app.jumpToLineNo()">跳转</button>
               </div>
             </div>

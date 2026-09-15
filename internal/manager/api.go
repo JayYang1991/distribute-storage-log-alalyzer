@@ -1279,32 +1279,16 @@ func parseTags(tagsStr string) []string {
 	return res
 }
 
-// findDuplicateTag 检查给定的标签列表中是否有任何一个与现有归档冲突（不区分大小写，可排除指定的归档自身）
+// findDuplicateTag 检查给定的标签列表中是否有任何一个与现有归档冲突（不区分大小写，可排除指定的归档自身，极速短路查询）
 func (s *Server) findDuplicateTag(tags []string, excludeArchiveID string) (duplicateTag string, matchedArchive *model.LogArchive) {
 	if len(tags) == 0 {
 		return "", nil
 	}
-	existingArchives, err := s.store.ListArchives("", true)
+	dup, matched, err := s.store.CheckArchiveTagConflict(tags, excludeArchiveID)
 	if err != nil {
 		return "", nil
 	}
-	for _, candidate := range tags {
-		cLower := strings.ToLower(strings.TrimSpace(candidate))
-		if cLower == "" {
-			continue
-		}
-		for _, a := range existingArchives {
-			if excludeArchiveID != "" && a.ID == excludeArchiveID {
-				continue
-			}
-			for _, existTag := range a.Tags {
-				if strings.ToLower(strings.TrimSpace(existTag)) == cLower {
-					return candidate, a
-				}
-			}
-		}
-	}
-	return "", nil
+	return dup, matched
 }
 
 func (s *Server) handleCheckArchiveTag(w http.ResponseWriter, r *http.Request) {
@@ -1572,8 +1556,8 @@ func (s *Server) handleUploadArchive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 允许最大 2GB 日志包上传
-	err = r.ParseMultipartForm(2048 << 20)
+	// 限制内存缓冲上限为 32MB，超出部分自动流式落入安全临时文件，杜绝大文件并发上传导致 OOM 崩溃
+	err = r.ParseMultipartForm(32 << 20)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("上传文件解析失败: %v", err), http.StatusBadRequest)
 		return

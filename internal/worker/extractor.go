@@ -533,11 +533,23 @@ func compileCustomRule(raw string) *customRuleCompiled {
 	}
 }
 
-// matchCustomPrefixKey 检查文件名是否命中用户自定义规则列表。
-// 支持管理员通过 {} 指定内部通用格式 (如 dsware_vbs_{\d+}, dsware_vbs_{int}, dsware_vbs_{pid:\d+}) 或直接静态前缀。
-// 若命中，返回按规则解析出的精准基准分组名 (如 dsware_vbs_12345) 和 true；未命中返回 "", false。
-func matchCustomPrefixKey(fileName string, cleanCustomPrefixes []string) (string, bool) {
+// compileCustomRules 一次性批量预编译自定义前缀规则，避免对数万个小文件重复编译
+func compileCustomRules(cleanCustomPrefixes []string) []*customRuleCompiled {
 	if len(cleanCustomPrefixes) == 0 {
+		return nil
+	}
+	var compiled []*customRuleCompiled
+	for _, rawRule := range cleanCustomPrefixes {
+		if cr := compileCustomRule(rawRule); cr != nil {
+			compiled = append(compiled, cr)
+		}
+	}
+	return compiled
+}
+
+// matchCustomPrefixKeyCompiled 检查文件名是否命中已预编译的用户自定义规则列表 (零动态正则编译开销)
+func matchCustomPrefixKeyCompiled(fileName string, compiledRules []*customRuleCompiled) (string, bool) {
+	if len(compiledRules) == 0 {
 		return "", false
 	}
 
@@ -547,8 +559,7 @@ func matchCustomPrefixKey(fileName string, cleanCustomPrefixes []string) (string
 		baseWithoutExt = fileName[:len(fileName)-len(targetExt)]
 	}
 
-	for _, rawRule := range cleanCustomPrefixes {
-		cr := compileCustomRule(rawRule)
+	for _, cr := range compiledRules {
 		if cr == nil {
 			continue
 		}
@@ -581,6 +592,15 @@ func matchCustomPrefixKey(fileName string, cleanCustomPrefixes []string) (string
 	}
 
 	return "", false
+}
+
+// matchCustomPrefixKey 检查文件名是否命中用户自定义规则列表 (向下兼容入口)
+func matchCustomPrefixKey(fileName string, cleanCustomPrefixes []string) (string, bool) {
+	if len(cleanCustomPrefixes) == 0 {
+		return "", false
+	}
+	compiled := compileCustomRules(cleanCustomPrefixes)
+	return matchCustomPrefixKeyCompiled(fileName, compiled)
 }
 
 
@@ -705,21 +725,40 @@ func fallbackLogScore(filePath string) float64 {
 }
 
 func extractLogStartTime(filePath string) float64 {
-	f, err := os.Open(filePath)
-	if err != nil {
-		return fallbackLogScore(filePath)
-	}
-	defer f.Close()
-
-	scanner := bufio.NewScanner(f)
-	linesRead := 0
-	for scanner.Scan() && linesRead < 5 {
-		line := scanner.Text()
-		linesRead++
-		if score, ok := parseLogFirstLineTime(line); ok {
-			return score
+	base := filepath.Base(filePath)
+	// 1. 优先检查文件名中是否包含精确年月日时分秒 (免除磁盘 I/O)
+	if m := reDateTimeInName.FindStringSubmatch(base); len(m) > 5 {
+		year, _ := strconv.Atoi(m[1])
+		month, _ := strconv.Atoi(m[2])
+		day, _ := strconv.Atoi(m[3])
+		hour, _ := strconv.Atoi(m[4])
+		min, _ := strconv.Atoi(m[5])
+		sec := 0
+		if len(m) > 6 && m[6] != "" {
+			sec, _ = strconv.Atoi(m[6])
+		}
+		if month >= 1 && month <= 12 && day >= 1 && day <= 31 && hour >= 0 && hour <= 23 && min >= 0 && min <= 59 && sec >= 0 && sec <= 59 {
+			t := time.Date(year, time.Month(month), day, hour, min, sec, 0, time.UTC)
+			return float64(t.Unix())
 		}
 	}
+
+	// 2. 文件内容前 5 行探测时间戳
+	f, err := os.Open(filePath)
+	if err == nil {
+		scanner := bufio.NewScanner(f)
+		linesRead := 0
+		for scanner.Scan() && linesRead < 5 {
+			line := scanner.Text()
+			linesRead++
+			if score, ok := parseLogFirstLineTime(line); ok {
+				_ = f.Close()
+				return score
+			}
+		}
+		_ = f.Close()
+	}
+
 	return fallbackLogScore(filePath)
 }
 
@@ -799,6 +838,7 @@ func mergeLogFilesIntoOne(targetFile string, srcFiles []string, lineMap map[stri
 // 规则 2：所有同前缀压缩包解压完成后，需要按照时间先后顺序逐级合并同前缀的文件。
 func unpackNestedArchives(targetDir string, lineMap map[string]int64, customPrefixes ...string) {
 	cleanCustomPrefixes := cleanPrefixList(customPrefixes)
+	compiledCustomRules := compileCustomRules(cleanCustomPrefixes)
 	const maxDepth = 15
 	depth := 0
 
@@ -838,7 +878,7 @@ func unpackNestedArchives(targetDir string, lineMap map[string]int64, customPref
 					prefixArchives[fmt.Sprintf("__standalone_ip_%s", archPath)] = []string{archPath}
 					continue
 				}
-				if matchedKey, ok := matchCustomPrefixKey(fileName, cleanCustomPrefixes); ok {
+				if matchedKey, ok := matchCustomPrefixKeyCompiled(fileName, compiledCustomRules); ok {
 					prefixArchives[matchedKey] = append(prefixArchives[matchedKey], archPath)
 				} else {
 					prefix := getLogPrefixBeforeDot(fileName)
@@ -862,7 +902,7 @@ func unpackNestedArchives(targetDir string, lineMap map[string]int64, customPref
 				}
 				fullSrc := filepath.Join(dir, e.Name())
 				if getArchiveType(fullSrc) == archNone {
-					if matchedKey, ok := matchCustomPrefixKey(e.Name(), cleanCustomPrefixes); ok {
+					if matchedKey, ok := matchCustomPrefixKeyCompiled(e.Name(), compiledCustomRules); ok {
 						prefixPlainFiles[matchedKey] = append(prefixPlainFiles[matchedKey], fullSrc)
 					} else {
 						p := getLogPrefixBeforeDot(e.Name())
@@ -1051,6 +1091,7 @@ func unpackNestedArchives(targetDir string, lineMap map[string]int64, customPref
 // consolidateRotatedLogsRecursively 自底向上逐级合并同前缀日志文件
 func consolidateRotatedLogsRecursively(targetDir string, lineMap map[string]int64, customPrefixes ...string) {
 	cleanCustomPrefixes := cleanPrefixList(customPrefixes)
+	compiledCustomRules := compileCustomRules(cleanCustomPrefixes)
 
 	// 1. 收集 targetDir 及其所有子目录
 	var allDirs []string
@@ -1093,7 +1134,7 @@ func consolidateRotatedLogsRecursively(targetDir string, lineMap map[string]int6
 			if startsWithIP(e.Name()) {
 				continue
 			}
-			if matchedKey, ok := matchCustomPrefixKey(e.Name(), cleanCustomPrefixes); ok {
+			if matchedKey, ok := matchCustomPrefixKeyCompiled(e.Name(), compiledCustomRules); ok {
 				prefixFiles[matchedKey] = append(prefixFiles[matchedKey], filepath.Join(curDir, e.Name()))
 			} else {
 				prefix := getLogPrefixBeforeDot(e.Name())
@@ -1180,6 +1221,7 @@ func consolidateRotatedLogsRecursively(targetDir string, lineMap map[string]int6
 // 支持通过 customPrefixes 传入用户自定义合并前缀
 func ExtractArchive(archivePath, targetDir string, customPrefixes ...string) ([]*model.LogFileItem, int64, error) {
 	cleanCustomPrefixes := cleanPrefixList(customPrefixes)
+	compiledCustomRules := compileCustomRules(cleanCustomPrefixes)
 
 	if err := os.MkdirAll(targetDir, 0755); err != nil {
 		return nil, 0, err
@@ -1215,7 +1257,7 @@ func ExtractArchive(archivePath, targetDir string, customPrefixes ...string) ([]
 			finalFileName = cleanBase
 		} else {
 			var prefix string
-			if matchedKey, ok := matchCustomPrefixKey(fileName, cleanCustomPrefixes); ok {
+			if matchedKey, ok := matchCustomPrefixKeyCompiled(fileName, compiledCustomRules); ok {
 				prefix = matchedKey
 			} else {
 				prefix = getLogPrefixBeforeDot(fileName)
