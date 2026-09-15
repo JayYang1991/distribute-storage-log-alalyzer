@@ -2153,9 +2153,12 @@ mark.v-match.v-match-active {
   overflow-x: visible;
 }
 
-/* 日志级别高亮与左侧装订红条 */
+/* 日志级别高亮与左侧装订红条 (4px 宽，稳固吸附于视口左侧) */
 .v-line {
-  border-left: 3px solid transparent;
+  box-sizing: border-box;
+  border-left: 4px solid transparent !important;
+  min-height: 22px;
+  align-items: flex-start;
   transition: background-color 0.1s ease;
 }
 
@@ -2182,7 +2185,7 @@ mark.v-match.v-match-active {
 }
 
 .v-line.v-level-info {
-  border-left-color: transparent;
+  border-left-color: transparent !important;
 }
 
 .v-line-no {

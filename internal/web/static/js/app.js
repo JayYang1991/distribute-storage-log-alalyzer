@@ -3460,19 +3460,19 @@ const app = {
     }
     this.renderViewerTabs();
 
-    // 初始化流式与滑动窗口状态 (带 rAF 节流与固定行高加速，消灭强制同步布局)
+    // 初始化流式与滑动窗口状态 (带 rAF 节流与固定行高加速，放宽上限保障原生流畅度)
     this.viewerStream = {
       loadedLines: [],          // 所有已加载的行纯文本
       baseStartLine: startLine, // loadedLines[0] 对应的实际文件行号
       renderedStartIdx: 0,      // DOM 当前第一个子节点在 loadedLines 中的下标
       topSpacerHeight: 0,       // 顶部被剪枝行的高度占位 (px)
-      rowHeight: 21,            // 单行基准行高，避免循环读取 offsetHeight 触发 Layout Thrashing
+      rowHeight: 22,            // 单行基准行高
       isLoadingMore: false,
       hasMore: false,
       totalLines: 0,
       batchSize: 500,
-      maxDomLines: 800,         // DOM 容纳的最大行数由 1200 降至 800，内存更紧凑
-      pruneThreshold: 300,      // 每次剪枝或恢复的批次大小
+      maxDomLines: 3000,        // 放宽至 3000 行，99% 日志阅读免剪枝，零白屏、原生丝滑
+      pruneThreshold: 500,      // 每次剪枝或恢复的批次大小
     };
     this.currentFileLines = [];
 
@@ -3626,9 +3626,9 @@ const app = {
       lineDiv.classList.add("v-line-highlight");
     }
 
-    // 智能识别日志级别并添加专属样式与边缘指示线
+    // 智能识别日志级别并添加专属样式与左侧彩色装订边框 (全面支持分布式存储系统的各种错误级别标识)
     const upper = text.toUpperCase();
-    if (upper.includes("ERROR") || upper.includes("FATAL") || upper.includes("CRIT")) {
+    if (upper.includes("ERROR") || upper.includes("FATAL") || upper.includes("CRIT") || upper.includes("ERR") || upper.includes("PANIC") || upper.includes("EMERG") || upper.includes("FAIL")) {
       lineDiv.classList.add("v-level-error");
     } else if (upper.includes("WARN")) {
       lineDiv.classList.add("v-level-warn");
@@ -3712,20 +3712,21 @@ const app = {
     const { scrollTop, clientHeight, scrollHeight } = viewer;
 
     // 1. 触底检测与自动拉取下一批日志
-    if (scrollHeight - (scrollTop + clientHeight) < 350) {
+    if (scrollHeight - (scrollTop + clientHeight) < 400) {
       if (!this.viewerStream.isLoadingMore && this.viewerStream.hasMore) {
         this.loadNextBatchLines();
       }
     }
 
-    // 2. 向下滚动过多时的 DOM 剪枝（严格限制 DOM 节点总数 <= 800，杜绝 DOM 膨胀占用内存）
+    // 2. 向下滚动过多时的 DOM 剪枝（软上限 3000 行，保留视口充足上下文）
     const container = document.getElementById("v-lines-container");
     if (container && container.children.length > this.viewerStream.maxDomLines) {
       this.pruneTopDomLines();
     }
 
-    // 3. 向上滚动接近顶部时的 DOM 恢复（无缝回填已剪枝行）
-    if (scrollTop < 250 && this.viewerStream.renderedStartIdx > 0) {
+    // 3. 向上滚动接近顶部或滚入占位区时的 DOM 恢复 (解决原绝对 scrollTop < 250 导致的向上滚动大片空白)
+    const distFromRenderedTop = scrollTop - this.viewerStream.topSpacerHeight;
+    if (distFromRenderedTop < 600 && this.viewerStream.renderedStartIdx > 0) {
       this.restoreTopDomLines();
     }
   },
@@ -3789,17 +3790,17 @@ const app = {
     }
   },
 
-  // 剪除顶部多余 DOM 节点并增加占位垫片高度（内存保护，使用基准行高消除 Layout Thrashing）
+  // 剪除顶部多余 DOM 节点并增加占位垫片高度 (保留视口充分上下文)
   pruneTopDomLines() {
     const container = document.getElementById("v-lines-container");
     const topSpacer = document.getElementById("v-top-spacer");
     const viewer = document.getElementById("viewer-content");
     if (!container || !topSpacer || !viewer) return;
 
-    const pruneCount = Math.min(this.viewerStream.pruneThreshold, container.children.length - 400);
+    const pruneCount = Math.min(this.viewerStream.pruneThreshold, container.children.length - 1500);
     if (pruneCount <= 0) return;
 
-    const rowH = this.viewerStream.rowHeight || 21;
+    const rowH = this.viewerStream.rowHeight || 22;
     const removedHeight = pruneCount * rowH;
 
     for (let i = 0; i < pruneCount; i++) {
@@ -3813,13 +3814,41 @@ const app = {
     this.updateViewerStatusUI();
   },
 
-  // 向上滚动时恢复顶部剪除的 DOM 节点（消除 Layout Thrashing）
+  // 向上滚动时平滑或快速恢复顶部剪除的 DOM 节点 (彻底根除空白)
   restoreTopDomLines() {
     const container = document.getElementById("v-lines-container");
     const topSpacer = document.getElementById("v-top-spacer");
     const viewer = document.getElementById("viewer-content");
     if (!container || !topSpacer || !viewer || this.viewerStream.renderedStartIdx <= 0) return;
 
+    const rowH = this.viewerStream.rowHeight || 22;
+    const currentScrollTop = viewer.scrollTop;
+    const spacerHeight = this.viewerStream.topSpacerHeight;
+
+    // 若用户直接拖动滚动条越过 spacer 边界深入上方（scrollTop 远小于 spacerHeight）
+    if (currentScrollTop < spacerHeight - 100) {
+      const targetIdx = Math.max(0, Math.floor(currentScrollTop / rowH));
+      const restoreCount = this.viewerStream.renderedStartIdx - targetIdx;
+      if (restoreCount > 0) {
+        const newStartIdx = targetIdx;
+        const fragment = document.createDocumentFragment();
+        for (let i = 0; i < restoreCount; i++) {
+          const idx = newStartIdx + i;
+          const lineNo = this.viewerStream.baseStartLine + idx;
+          const text = this.viewerStream.loadedLines[idx];
+          const lineDiv = this.createLineElement(lineNo, text, 0);
+          fragment.appendChild(lineDiv);
+        }
+        container.insertBefore(fragment, container.firstChild);
+        this.viewerStream.renderedStartIdx = newStartIdx;
+        this.viewerStream.topSpacerHeight = Math.max(0, newStartIdx * rowH);
+        topSpacer.style.height = `${this.viewerStream.topSpacerHeight}px`;
+        this.updateViewerStatusUI();
+      }
+      return;
+    }
+
+    // 平滑向上滚动恢复：按批次将上一批行插回顶部
     const restoreCount = Math.min(this.viewerStream.pruneThreshold, this.viewerStream.renderedStartIdx);
     if (restoreCount <= 0) return;
 
@@ -3836,25 +3865,15 @@ const app = {
 
     container.insertBefore(fragment, container.firstChild);
 
-    const rowH = this.viewerStream.rowHeight || 21;
     const restoredHeight = restoreCount * rowH;
-
     this.viewerStream.renderedStartIdx = newStartIdx;
     this.viewerStream.topSpacerHeight = Math.max(0, this.viewerStream.topSpacerHeight - restoredHeight);
     topSpacer.style.height = `${this.viewerStream.topSpacerHeight}px`;
 
     // 补偿滚动高度，视觉上无任何闪烁跳跃
-    viewer.scrollTop += restoredHeight;
+    viewer.scrollTop = currentScrollTop + restoredHeight;
 
     this.updateViewerStatusUI();
-
-    // 如果下方节点过多，剪枝底部节点
-    if (container.children.length > this.viewerStream.maxDomLines + 200) {
-      const excess = container.children.length - this.viewerStream.maxDomLines;
-      for (let k = 0; k < excess; k++) {
-        container.removeChild(container.lastChild);
-      }
-    }
   },
 
   // ================= 文件内搜索 (全文件后端检索与过滤模式) =================
@@ -4098,7 +4117,7 @@ const app = {
       const isCurrentActive = (idx === this.viewerFileSearchIndex);
       let levelClass = "";
       const upperContent = (h.content || "").toUpperCase();
-      if (upperContent.includes("ERROR") || upperContent.includes("FATAL") || upperContent.includes("PANIC") || upperContent.includes("ERR") || upperContent.includes("CRIT")) {
+      if (upperContent.includes("ERROR") || upperContent.includes("FATAL") || upperContent.includes("PANIC") || upperContent.includes("ERR") || upperContent.includes("CRIT") || upperContent.includes("EMERG") || upperContent.includes("FAIL")) {
         levelClass = "v-level-error";
       } else if (upperContent.includes("WARN")) {
         levelClass = "v-level-warn";
