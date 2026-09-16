@@ -1056,8 +1056,12 @@ func (s *Store) initDefaultChartScripts() error {
 # 针对 100M+ 巨型 iostat 具备流式零拷贝秒级解析能力，无需维护 Python 脚本。
 # 如需针对特殊格式编写客户自定义 Python/Shell 规则，请新建规则并将解释器选择为 /usr/bin/python3 或 /bin/bash。
 `
+	nativeSarDevNote := `# 内置 Go 原生高性能解析引擎 (微内核插件架构)
+# 针对 sar -n DEV 周期性网卡吞吐/报文数(PPS)/利用率日志具备零拷贝并发秒级解析能力。
+# 智能过滤杂乱日志行(Syslog、内核报错、Shell回显与Average汇总统计)，按 6 大核心网络性能维度聚合展示。
+`
 
-	defaultRule := &model.ChartScriptRule{
+	defaultIostatRule := &model.ChartScriptRule{
 		ID:            "chart_script_iostat_default",
 		Name:          "Linux iostat 全盘多维度性能时序分析 (Go 原生)",
 		FilePattern:   `(?i).*iostat.*\.log$`,
@@ -1070,24 +1074,55 @@ func (s *Store) initDefaultChartScripts() error {
 		UpdatedAt:     time.Now(),
 	}
 
+	defaultSarDevRule := &model.ChartScriptRule{
+		ID:            "chart_script_sar_dev_default",
+		Name:          "Linux sar -n DEV 网卡流量与PPS多维时序分析 (Go 原生)",
+		FilePattern:   `(?i).*(?:sar.*dev|sar|net).*\.log$`,
+		Interpreter:   "native:sar_dev",
+		ScriptContent: nativeSarDevNote,
+		ScriptName:    "builtin:sar_dev",
+		Description:   "Go 原生高性能解析 sar -n DEV 周期性网卡流量指标(吞吐/PPS/利用率)，自动强力过滤夹杂的系统/内核日志与汇总行，按 6 核心网络性能维度聚合展示",
+		Enabled:       true,
+		CreatedAt:     time.Now(),
+		UpdatedAt:     time.Now(),
+	}
+
+	defaultRules := []*model.ChartScriptRule{defaultIostatRule, defaultSarDevRule}
+
 	rules, err := s.ListChartScripts()
 	if err == nil && len(rules) > 0 {
+		ruleMap := make(map[string]*model.ChartScriptRule)
 		for _, r := range rules {
-			if r.ID == defaultRule.ID && (r.Interpreter != "native:iostat" || !strings.Contains(r.Description, "9 核心性能维度")) {
-				r.Interpreter = defaultRule.Interpreter
-				r.ScriptName = defaultRule.ScriptName
-				r.ScriptContent = defaultRule.ScriptContent
-				r.Name = defaultRule.Name
-				r.Description = defaultRule.Description
-				r.UpdatedAt = time.Now()
-				_ = s.SaveChartScript(r)
-				break
+			ruleMap[r.ID] = r
+		}
+		for _, def := range defaultRules {
+			existing, exists := ruleMap[def.ID]
+			if !exists {
+				_ = s.SaveChartScript(def)
+			} else if def.ID == "chart_script_iostat_default" && (existing.Interpreter != "native:iostat" || !strings.Contains(existing.Description, "9 核心性能维度")) {
+				existing.Interpreter = def.Interpreter
+				existing.ScriptName = def.ScriptName
+				existing.ScriptContent = def.ScriptContent
+				existing.Name = def.Name
+				existing.Description = def.Description
+				existing.UpdatedAt = time.Now()
+				_ = s.SaveChartScript(existing)
+			} else if def.ID == "chart_script_sar_dev_default" && existing.Interpreter != "native:sar_dev" {
+				existing.Interpreter = def.Interpreter
+				existing.ScriptName = def.ScriptName
+				existing.ScriptContent = def.ScriptContent
+				existing.Name = def.Name
+				existing.Description = def.Description
+				existing.UpdatedAt = time.Now()
+				_ = s.SaveChartScript(existing)
 			}
 		}
 		return nil
 	}
 
-	_ = s.SaveChartScript(defaultRule)
+	for _, def := range defaultRules {
+		_ = s.SaveChartScript(def)
+	}
 	return nil
 }
 

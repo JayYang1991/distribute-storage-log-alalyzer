@@ -642,7 +642,13 @@ func DetectAnomalies(xAxis []string, series []model.ChartSeries) []model.ChartAn
 		sort.Float64s(sortedVals)
 		baseline := 0.0
 		if len(sortedVals) > 0 {
-			baseline = sortedVals[len(sortedVals)/2]
+			// 对于偶数长度取中间偏小或平均值，避免只有2个点时中位数直接取最大值将基线拉高
+			mid := len(sortedVals) / 2
+			if len(sortedVals)%2 == 0 {
+				baseline = (sortedVals[mid-1] + sortedVals[mid]) / 2.0
+			} else {
+				baseline = sortedVals[mid]
+			}
 		}
 
 		// 2. 状态机：时段事件聚类 (Burst Window Clustering)
