@@ -8293,16 +8293,23 @@ print(json.dumps(result))
     const valStr = typeof a.value === "number" ? a.value.toFixed(1) : a.value;
     desc.innerHTML = `<span style="color:#38bdf8;">[#${idx + 1}/${anomalies.length}]</span> ${this.escape(a.time)} &bull; <strong style="color:${a.severity==='CRITICAL'?'#ef4444':'#f59e0b'};">${this.escape(a.metric)}: ${valStr}</strong> &bull; <span style="color:var(--text-dim);">${this.escape(a.reason || '突变')}</span>`;
 
-    // 高亮芯片列表中的 active 项
-    document.querySelectorAll("#chart-anomalies-chips .badge").forEach((el, i) => {
-      if (i === idx) {
-        el.style.boxShadow = "0 0 0 2px #38bdf8";
-        el.style.filter = "brightness(1.2)";
-      } else {
-        el.style.boxShadow = "none";
-        el.style.filter = "none";
-      }
-    });
+    // 仅在抽屉展开时更新芯片列表，避免全景模式下不必要的批量 DOM 操作
+    const chipsBox = document.getElementById("chart-anomalies-chips");
+    if (chipsBox && chipsBox.style.display !== "none") {
+      const badges = chipsBox.querySelectorAll(".badge");
+      badges.forEach((el, i) => {
+        if (i === idx) {
+          el.style.boxShadow = "0 0 0 2px #38bdf8";
+          el.style.filter = "brightness(1.2)";
+          if (el.scrollIntoView) {
+            el.scrollIntoView({ block: "nearest", inline: "nearest" });
+          }
+        } else {
+          el.style.boxShadow = "none";
+          el.style.filter = "none";
+        }
+      });
+    }
   },
 
   navPrevAnomaly() {
@@ -8332,14 +8339,29 @@ print(json.dumps(result))
 
     // 弹出气泡定位
     this.showAnomalyTooltip(a);
-    this.drawChart();
+
+    // 毫秒级性能交互：聚焦切换时仅重绘轻量级 Overlay 交互层，绝对不重绘耗时庞大的 BaseChart 全景折线
+    if (!this.chartLayout) {
+      this.drawChart();
+    } else {
+      this.drawOverlayChart();
+    }
   },
 
   showAnomalyTooltip(a) {
     const bubble = document.getElementById("chart-tooltip-bubble");
     if (!bubble) return;
     bubble.style.display = "block";
-    bubble.style.transform = "translate3d(40px, 60px, 0)";
+
+    // 动态定位到当前突变点位上方，防止全景模式下固定偏左遮挡
+    const layout = this.chartLayout;
+    if (layout && typeof a.index === "number" && a.index >= 0 && layout.pointsCount > 1) {
+      const xPos = layout.padding.left + (a.index / (layout.pointsCount - 1)) * layout.plotW;
+      this.updateTooltipPosition(xPos);
+    } else {
+      bubble.style.transform = "translate3d(40px, 60px, 0)";
+    }
+
     const tInfo = this.formatChartXAxisTime(a.time);
     const anomTime = (tInfo && tInfo.full) ? tInfo.full : (a.time || "");
     document.getElementById("chart-tooltip-time").innerText = `突变时刻: ${anomTime}`;
@@ -8787,6 +8809,11 @@ print(json.dumps(result))
     }
     if (maxY <= minY) maxY = minY + 10;
 
+    if (this.chartLayout) {
+      this.chartLayout.minY = minY;
+      this.chartLayout.maxY = maxY;
+    }
+
     // 1. 绘制危险水位背景区 (仅限百分比饱和度维度)
     const isPercentageScale = isPurePercentage && (maxY >= 90 && maxY <= 120);
     if (isPercentageScale) {
@@ -8914,12 +8941,14 @@ print(json.dumps(result))
       ctx.fillStyle = areaGrad;
       ctx.fill();
 
-      // B. 加粗发光折线
+      // B. 加粗发光折线 (系列较多时跳过 shadowBlur 避免 GPU/CPU 性能卡顿)
       ctx.save();
       ctx.strokeStyle = strokeColor;
       ctx.lineWidth = visibleSeries.length > 8 ? 1.6 : 2.2;
-      ctx.shadowColor = strokeColor;
-      ctx.shadowBlur = visibleSeries.length > 8 ? 3 : 6;
+      if (visibleSeries.length <= 4) {
+        ctx.shadowColor = strokeColor;
+        ctx.shadowBlur = 4;
+      }
       ctx.beginPath();
 
       for (let i = 0; i < n; i++) {
@@ -8937,42 +8966,34 @@ print(json.dumps(result))
       ctx.restore();
     });
 
-    // 6. 绘制突变事件波峰高亮圆圈与垂直警示线 (仅绘制当前选定指标的突变)
+    // 6. 绘制突变事件波峰静态微弱圆圈与垂直警示线 (当前聚焦突变由 Overlay 层以毫秒级绘制)
     const activeAnomalies = this.getActiveAnomalies();
     if (activeAnomalies && activeAnomalies.length > 0) {
-      const curAnomaly = activeAnomalies[this.activeChartState.currentAnomalyIdx];
-      activeAnomalies.forEach((a, aIdx) => {
+      activeAnomalies.forEach((a) => {
         if (a.index >= 0 && a.index < n) {
           const xPos = padding.left + (a.index / (n - 1 || 1)) * plotW;
-          const isFocused = (curAnomaly && curAnomaly.index === a.index);
 
-          // 突变贯穿虚线
+          // 静态突变贯穿虚线
           ctx.save();
           ctx.setLineDash([3, 3]);
-          ctx.strokeStyle = a.severity === "CRITICAL" ? "rgba(239, 68, 68, 0.75)" : "rgba(245, 158, 11, 0.75)";
-          ctx.lineWidth = isFocused ? 2 : 1;
+          ctx.strokeStyle = a.severity === "CRITICAL" ? "rgba(239, 68, 68, 0.45)" : "rgba(245, 158, 11, 0.45)";
+          ctx.lineWidth = 1;
           ctx.beginPath();
           ctx.moveTo(xPos, padding.top);
           ctx.lineTo(xPos, padding.top + plotH);
           ctx.stroke();
           ctx.restore();
 
-          // 在折线点位处绘制醒目突变圆点
+          // 在折线点位处绘制静态突变圆点
           const aVal = typeof a.value === "number" ? a.value : 0;
-          const yPos = padding.top + plotH - ((aVal - minY) / (maxY - minY)) * plotH;
-
-          // 发光光晕
-          ctx.beginPath();
-          ctx.arc(xPos, yPos, isFocused ? 12 : 6, 0, Math.PI * 2);
-          ctx.fillStyle = a.severity === "CRITICAL" ? "rgba(239, 68, 68, 0.3)" : "rgba(245, 158, 11, 0.3)";
-          ctx.fill();
+          const yPos = padding.top + plotH - ((aVal - minY) / (maxY - minY || 1)) * plotH;
 
           // 实心内圆
           ctx.beginPath();
-          ctx.arc(xPos, yPos, isFocused ? 5 : 3.5, 0, Math.PI * 2);
+          ctx.arc(xPos, yPos, 3, 0, Math.PI * 2);
           ctx.fillStyle = a.severity === "CRITICAL" ? "#ef4444" : "#f59e0b";
           ctx.strokeStyle = "#ffffff";
-          ctx.lineWidth = 1.5;
+          ctx.lineWidth = 1;
           ctx.fill();
           ctx.stroke();
         }
@@ -8996,7 +9017,84 @@ print(json.dumps(result))
     ctx.scale(dpr, dpr);
     ctx.clearRect(0, 0, w, h);
 
-    // 1. 绘制悬浮十字探针线与高亮微圆点 (交互开销 < 0.1ms)
+    // 1. 绘制当前聚焦的突变高亮标识 (聚焦光晕、双层圆环、醒目标签) - 毫秒级极速响应 (<0.1ms)
+    const activeAnomalies = this.getActiveAnomalies();
+    const curIdx = this.activeChartState.currentAnomalyIdx;
+    if (activeAnomalies && activeAnomalies.length > 0 && curIdx >= 0 && curIdx < activeAnomalies.length) {
+      const curAnomaly = activeAnomalies[curIdx];
+      if (curAnomaly && typeof curAnomaly.index === "number" && curAnomaly.index >= 0 && curAnomaly.index < n) {
+        const xPos = padding.left + (curAnomaly.index / (n - 1 || 1)) * plotW;
+        const isCrit = curAnomaly.severity === "CRITICAL";
+        const themeColor = isCrit ? "#ef4444" : "#f59e0b";
+        const haloColor = isCrit ? "rgba(239, 68, 68, 0.35)" : "rgba(245, 158, 11, 0.35)";
+
+        ctx.save();
+        // 垂直贯穿高亮指示线
+        ctx.setLineDash([4, 3]);
+        ctx.strokeStyle = themeColor;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(xPos, padding.top);
+        ctx.lineTo(xPos, padding.top + plotH);
+        ctx.stroke();
+
+        // 对应 Y 轴位置的高亮点
+        const minY = layout.minY !== undefined ? layout.minY : 0;
+        const maxY = layout.maxY !== undefined ? layout.maxY : 100;
+        const val = typeof curAnomaly.value === "number" ? curAnomaly.value : 0;
+        const yPos = padding.top + plotH - ((val - minY) / (maxY - minY || 1)) * plotH;
+
+        // 外层醒目光晕 (12px)
+        ctx.beginPath();
+        ctx.arc(xPos, yPos, 12, 0, Math.PI * 2);
+        ctx.fillStyle = haloColor;
+        ctx.fill();
+
+        // 中层主色实心圆 (6px)
+        ctx.beginPath();
+        ctx.arc(xPos, yPos, 6, 0, Math.PI * 2);
+        ctx.fillStyle = themeColor;
+        ctx.fill();
+
+        // 核心白色圆心 (2.5px)
+        ctx.beginPath();
+        ctx.arc(xPos, yPos, 2.5, 0, Math.PI * 2);
+        ctx.fillStyle = "#ffffff";
+        ctx.fill();
+
+        // 顶部小徽章: [#1 sda]
+        const badgeText = `#${curIdx + 1} ${curAnomaly.metric || '突变'}`;
+        ctx.font = "bold 10px monospace";
+        const textW = ctx.measureText(badgeText).width;
+        const badgeW = textW + 12;
+        const badgeH = 18;
+        let badgeX = xPos - badgeW / 2;
+        badgeX = Math.max(padding.left, Math.min(w - padding.right - badgeW, badgeX));
+        const badgeY = Math.max(4, padding.top - 20);
+
+        ctx.fillStyle = isCrit ? "#dc2626" : "#d97706";
+        ctx.beginPath();
+        if (ctx.roundRect) {
+          ctx.roundRect(badgeX, badgeY, badgeW, badgeH, 4);
+        } else {
+          ctx.rect(badgeX, badgeY, badgeW, badgeH);
+        }
+        ctx.fill();
+        ctx.strokeStyle = "#ffffff";
+        ctx.lineWidth = 1;
+        ctx.setLineDash([]);
+        ctx.stroke();
+
+        ctx.fillStyle = "#ffffff";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(badgeText, badgeX + badgeW / 2, badgeY + badgeH / 2);
+
+        ctx.restore();
+      }
+    }
+
+    // 2. 绘制悬浮十字探针线与高亮微圆点 (交互开销 < 0.1ms)
     const hoverIdx = this.activeChartState.hoverIndex;
     if (hoverIdx >= 0 && hoverIdx < n) {
       const hoverX = padding.left + (hoverIdx / (n - 1 || 1)) * plotW;
@@ -9017,7 +9115,7 @@ print(json.dumps(result))
       ctx.restore();
     }
 
-    // 2. 绘制拉框局部缩放阴影 (Brush)
+    // 3. 绘制拉框局部缩放阴影 (Brush)
     if (this.activeChartState.brushStart !== null && this.activeChartState.brushEnd !== null) {
       const bStart = Math.min(this.activeChartState.brushStart, this.activeChartState.brushEnd);
       const bEnd = Math.max(this.activeChartState.brushStart, this.activeChartState.brushEnd);
