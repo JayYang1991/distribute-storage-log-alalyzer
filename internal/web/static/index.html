@@ -2058,7 +2058,8 @@
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: flex-end;">
             <div class="form-group">
               <label class="form-label">执行解释器 (Interpreter) *</label>
-              <select class="form-control" id="chart-script-interpreter">
+              <select class="form-control" id="chart-script-interpreter" onchange="app.onChartScriptInterpreterChange(this.value)">
+                <option value="native:iostat">⚡ Go 原生 iostat 引擎 (内置, 极速)</option>
                 <option value="/usr/bin/python3">Python 3 (/usr/bin/python3)</option>
                 <option value="/bin/bash">Bash Shell (/bin/bash)</option>
                 <option value="/usr/bin/python">Python 2 (/usr/bin/python)</option>

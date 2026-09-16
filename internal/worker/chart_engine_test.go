@@ -786,8 +786,8 @@ func TestChartEngine_NativeIostatFastPathBenchmark(t *testing.T) {
 
 	rule := &model.ChartScriptRule{
 		ID:          "chart_script_iostat_default",
-		Name:        "Linux iostat 全盘多维度性能时序分析",
-		Interpreter: "/usr/bin/python3",
+		Name:        "Linux iostat 全盘多维度性能时序分析 (Go 原生)",
+		Interpreter: "native:iostat",
 		Enabled:     true,
 	}
 
@@ -824,6 +824,66 @@ func TestChartEngine_NativeIostatFastPathBenchmark(t *testing.T) {
 	}
 
 	t.Logf("✔ Go 原生 iostat 极速旁路解析验证成功！解析 %d 个采样快照 (多盘复合) 耗时仅: %v (分辨率: %s)", numSnapshots, duration, resp.Resolution)
+}
+
+type mockCustomNativeParser struct{}
+
+func (m *mockCustomNativeParser) ID() string          { return "native:mock_custom" }
+func (m *mockCustomNativeParser) Name() string        { return "自定义测试原生引擎" }
+func (m *mockCustomNativeParser) Description() string { return "用于测试微内核插件扩展性" }
+func (m *mockCustomNativeParser) Match(rule *model.ChartScriptRule, targetFilePath string) bool {
+	return rule.Interpreter == "native:mock_custom"
+}
+func (m *mockCustomNativeParser) ParseStream(ctx context.Context, pctx NativeParseContext) (*model.ChartDataResponse, error) {
+	return &model.ChartDataResponse{
+		Title: "Mock Plugin Result",
+		XAxis: model.ChartXAxis{Type: "time", Data: []string{"2026-09-16 12:00:00"}},
+		Series: []model.ChartSeries{
+			{Name: "mock_metric", Group: "mock_group", Unit: "count", Data: []float64{100}},
+		},
+		Resolution: "微内核插件原生引擎 [native:mock_custom]",
+	}, nil
+}
+
+func TestNativeRegistry_MicrokernelPluginExtensibility(t *testing.T) {
+	// 动态注册一个测试插件引擎
+	RegisterNativeParser(&mockCustomNativeParser{})
+
+	// 验证全局注册表
+	parsers := ListNativeParsers()
+	found := false
+	for _, p := range parsers {
+		if p.ID == "native:mock_custom" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("未能从 ListNativeParsers 中查找到注册的 mock 引擎")
+	}
+
+	// 验证 ChartEngine 执行路由
+	tmpMockFile := filepath.Join(t.TempDir(), "mock.log")
+	_ = os.WriteFile(tmpMockFile, []byte("mock log content"), 0644)
+
+	rule := &model.ChartScriptRule{
+		ID:          "rule_test_mock",
+		Name:        "测试自定义引擎规则",
+		Interpreter: "native:mock_custom",
+		Enabled:     true,
+	}
+
+	engine := NewChartEngine()
+	resp, err := engine.ExecuteScript(context.Background(), rule, tmpMockFile, "", "", 1500)
+	if err != nil {
+		t.Fatalf("执行 mock 插件引擎失败: %v", err)
+	}
+
+	if resp.Title != "Mock Plugin Result" || len(resp.Series) != 1 {
+		t.Fatalf("mock 插件引擎返回结果不符: %+v", resp)
+	}
+
+	t.Logf("✔ 微内核插件系统扩展性测试通过: 成功动态接入并执行 native:mock_custom 原生引擎")
 }
 
 

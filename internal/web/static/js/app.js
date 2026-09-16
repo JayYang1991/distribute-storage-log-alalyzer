@@ -7142,7 +7142,7 @@ const app = {
       tr.innerHTML = `
         <td><strong>${this.escape(r.name)}</strong></td>
         <td><code style="font-size: 11px; color: #a5b4fc; background: rgba(99, 102, 241, 0.1); padding: 2px 6px; border-radius: 4px;">${this.escape(r.file_pattern)}</code></td>
-        <td><span class="badge badge-muted" style="font-size: 11px;">${this.escape(r.interpreter || "python3")}</span></td>
+        <td><span class="badge ${r.interpreter && r.interpreter.startsWith('native:') ? 'badge-success' : 'badge-muted'}" style="font-size: 11px;">${r.interpreter && r.interpreter.startsWith('native:') ? '⚡ ' + r.interpreter : this.escape(r.interpreter || "python3")}</span></td>
         <td>${scriptTag}</td>
         <td style="max-width: 260px; font-size: 12px; color: var(--text-muted);">${this.escape(r.description || "-")}</td>
         <td>${enabledBadge}</td>
@@ -7159,12 +7159,21 @@ const app = {
     });
   },
 
+  onChartScriptInterpreterChange(val) {
+    const contentArea = document.getElementById("chart-script-content");
+    if (val.startsWith("native:")) {
+      if (!contentArea.value.trim() || contentArea.value.includes("#!/usr/bin/env python")) {
+        contentArea.value = `# 内置 Go 原生高性能解析引擎 (微内核插件架构)\n# 具备零拷贝流式秒级解析能力，无需编写 Python 脚本。\n`;
+      }
+    }
+  },
+
   openCreateChartScriptModal() {
     document.getElementById("chart-script-id").value = "";
     document.getElementById("chart-script-name").value = "";
     document.getElementById("chart-script-pattern").value = "(?i).*iostat.*\\.log$";
-    document.getElementById("chart-script-interpreter").value = "/usr/bin/python3";
-    document.getElementById("chart-script-content").value = "";
+    document.getElementById("chart-script-interpreter").value = "native:iostat";
+    document.getElementById("chart-script-content").value = "# 内置 Go 原生高性能解析引擎 (微内核插件架构)\n# 具备零拷贝流式秒级解析能力，无需编写 Python 脚本。\n";
     document.getElementById("chart-script-desc").value = "";
     document.getElementById("chart-script-enabled").checked = true;
     document.getElementById("chart-script-file-name").style.display = "none";
