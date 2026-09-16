@@ -1068,6 +1068,10 @@ func (s *Store) initDefaultChartScripts() error {
 # 针对 echo "[ date: $(date) ]"; vmstat -t 1 15 等周期性输出具备零拷贝并发秒级解析能力。
 # 智能过滤杂乱日志行(Syslog、内核报错、Shell回显与各类无关文本)，支持 CPU利用率、进程队列、系统中断/上下文切换、内存分布、块设备IO与Swap 6 核心维度分析。
 `
+	nativeMeminfoNote := `# 内置 Go 原生高性能解析引擎 (微内核插件架构)
+# 针对 echo "timestamp $(awk '{print $1}' /proc/meminfo | tr -d ':' | xargs)" 等周期性平铺或多行输出具备零拷贝秒级解析能力。
+# 智能过滤杂乱日志行(Syslog、内核报错、Shell回显与各类无关文本)，支持物理内存核心水位、脏页刷盘、Slab开销、匿名页、Swap及巨页 6 核心维度分析。
+`
 
 	defaultIostatRule := &model.ChartScriptRule{
 		ID:            "chart_script_iostat_default",
@@ -1121,7 +1125,20 @@ func (s *Store) initDefaultChartScripts() error {
 		UpdatedAt:     time.Now(),
 	}
 
-	defaultRules := []*model.ChartScriptRule{defaultIostatRule, defaultSarDevRule, defaultBuddyInfoRule, defaultVmstatRule}
+	defaultMeminfoRule := &model.ChartScriptRule{
+		ID:            "chart_script_meminfo_default",
+		Name:          "Linux /proc/meminfo 内存全景多维时序分析 (Go 原生)",
+		FilePattern:   `(?i).*(?:meminfo|mem_info|memory).*\.log$`,
+		Interpreter:   "native:meminfo",
+		ScriptContent: nativeMeminfoNote,
+		ScriptName:    "builtin:meminfo",
+		Description:   "Go 原生高性能解析 /proc/meminfo 周期性平铺或多行时序数据，自动强力过滤夹杂的系统/内核日志与shell回显，按核心水位、脏页刷盘、Slab开销、进程匿名页、Swap及大页 6 核心维度聚合展示",
+		Enabled:       true,
+		CreatedAt:     time.Now(),
+		UpdatedAt:     time.Now(),
+	}
+
+	defaultRules := []*model.ChartScriptRule{defaultIostatRule, defaultSarDevRule, defaultBuddyInfoRule, defaultVmstatRule, defaultMeminfoRule}
 
 	rules, err := s.ListChartScripts()
 	if err == nil && len(rules) > 0 {
@@ -1158,6 +1175,14 @@ func (s *Store) initDefaultChartScripts() error {
 				existing.UpdatedAt = time.Now()
 				_ = s.SaveChartScript(existing)
 			} else if def.ID == "chart_script_vmstat_default" && existing.Interpreter != "native:vmstat" {
+				existing.Interpreter = def.Interpreter
+				existing.ScriptName = def.ScriptName
+				existing.ScriptContent = def.ScriptContent
+				existing.Name = def.Name
+				existing.Description = def.Description
+				existing.UpdatedAt = time.Now()
+				_ = s.SaveChartScript(existing)
+			} else if def.ID == "chart_script_meminfo_default" && existing.Interpreter != "native:meminfo" {
 				existing.Interpreter = def.Interpreter
 				existing.ScriptName = def.ScriptName
 				existing.ScriptContent = def.ScriptContent
