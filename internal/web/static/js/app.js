@@ -7606,7 +7606,7 @@ print(json.dumps(result))
   },
 
   selectTopAnomalies(list, maxCount = 100) {
-    if (!list || list.length <= maxCount) return list;
+    if (!list || list.length === 0) return [];
 
     const scored = list.map(a => {
       let score = 0;
@@ -7624,18 +7624,15 @@ print(json.dumps(result))
       return { anomaly: a, score: score };
     });
 
-    // 按变化得分降序排列
+    // 严格按突变变化量得分降序排列（Top 1 为全组变化最剧烈的突变点）
     scored.sort((a, b) => {
       if (b.score !== a.score) return b.score - a.score;
       return (a.anomaly.index || 0) - (b.anomaly.index || 0);
     });
 
-    // 取前 maxCount 处变化最剧烈的突变
-    const top = scored.slice(0, maxCount).map(item => item.anomaly);
-
-    // 重新按时间轴 (index) 升序排列，保证时序图表上从左向右平滑导航
-    top.sort((a, b) => (a.index || 0) - (b.index || 0));
-    return top;
+    const limit = maxCount > 0 ? Math.min(scored.length, maxCount) : scored.length;
+    // 严格保持变化大小 TOP 降序排列 (不按时间重新排序，保证上一处/下一处严格按变化大小 TOP 导航)
+    return scored.slice(0, limit).map(item => item.anomaly);
   },
 
   getActiveAnomalies() {
@@ -7659,10 +7656,8 @@ print(json.dumps(result))
       });
     }
 
-    // 优化：每个分组最大展示突变告警 100 条。如果超过 100 条则筛选 Top 变化的前 100 条，确保 1s 内完成加载
-    if (filtered.length > 100) {
-      filtered = this.selectTopAnomalies(filtered, 100);
-    }
+    // 体验革新：严格按照突变大小 TOP 降序排序（最大变化排最前），单组最多展示 100 条
+    filtered = this.selectTopAnomalies(filtered, 100);
 
     this._cachedAnomaliesKey = cacheKey;
     this._cachedAnomalies = filtered;
@@ -8273,6 +8268,12 @@ print(json.dumps(result))
     }
     chipsBox.innerHTML = "";
     this.activeChartState.currentAnomalyIdx = 0;
+    const firstAnomaly = list[0];
+    if (firstAnomaly && typeof firstAnomaly.index === "number") {
+      this.activeChartState.hoverIndex = firstAnomaly.index;
+      // 核心需求：初始定位在变化最大的点上 (TOP 1)
+      this.showAnomalyTooltip(firstAnomaly);
+    }
 
     this.updateCurrentAnomalyDisplay();
 
@@ -8295,7 +8296,7 @@ print(json.dumps(result))
 
         chip.innerHTML = `
           <span>${a.severity === "CRITICAL" ? "🔴" : "🟠"}</span>
-          <span>${this.escape(a.time)}: <strong>${this.escape(a.metric)}</strong> (${typeof a.value === "number" ? a.value.toFixed(1) : a.value})</span>
+          <span><strong style="color:#38bdf8;">TOP #${idx + 1}</strong> ${this.escape(a.time)}: <strong>${this.escape(a.metric)}</strong> (${typeof a.value === "number" ? a.value.toFixed(1) : a.value})</span>
         `;
         chipsBox.appendChild(chip);
       });
@@ -8334,7 +8335,7 @@ print(json.dumps(result))
     if (!a) return;
 
     const valStr = typeof a.value === "number" ? a.value.toFixed(1) : a.value;
-    desc.innerHTML = `<span style="color:#38bdf8;">[#${idx + 1}/${anomalies.length}]</span> ${this.escape(a.time)} &bull; <strong style="color:${a.severity==='CRITICAL'?'#ef4444':'#f59e0b'};">${this.escape(a.metric)}: ${valStr}</strong> &bull; <span style="color:var(--text-dim);">${this.escape(a.reason || '突变')}</span>`;
+    desc.innerHTML = `<span style="color:#38bdf8;">[TOP #${idx + 1}/${anomalies.length}]</span> ${this.escape(a.time)} &bull; <strong style="color:${a.severity==='CRITICAL'?'#ef4444':'#f59e0b'};">${this.escape(a.metric)}: ${valStr}</strong> &bull; <span style="color:var(--text-dim);">${this.escape(a.reason || '突变')}</span>`;
 
     // 仅在抽屉展开时更新芯片列表，避免全景模式下不必要的批量 DOM 操作
     const chipsBox = document.getElementById("chart-anomalies-chips");
@@ -9105,8 +9106,8 @@ print(json.dumps(result))
         ctx.fillStyle = "#ffffff";
         ctx.fill();
 
-        // 顶部小徽章: [#1 sda]
-        const badgeText = `#${curIdx + 1} ${curAnomaly.metric || '突变'}`;
+        // 顶部小徽章: [TOP #1 sda]
+        const badgeText = `TOP #${curIdx + 1} ${curAnomaly.metric || '突变'}`;
         ctx.font = "bold 10px monospace";
         const textW = ctx.measureText(badgeText).width;
         const badgeW = textW + 12;

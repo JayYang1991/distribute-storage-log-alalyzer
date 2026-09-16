@@ -1455,11 +1455,16 @@ func TestChartEngine_SelectTop100Anomalies(t *testing.T) {
 		t.Fatalf("期望 10 处 CRITICAL 全部入选，实际仅入选: %d", critFound)
 	}
 
-	// 验证最终结果按 Index 严格时间升序排列
-	for i := 1; i < len(top100); i++ {
-		if top100[i].Index <= top100[i-1].Index {
-			t.Fatalf("筛选后未按时间升序排列: idx[%d]=%d <= idx[%d]=%d",
-				i, top100[i].Index, i-1, top100[i-1].Index)
+	// 验证最终结果按突变大小严格降序排列 (Top 1 为最大突变，全部 CRITICAL 排在最前)
+	for i := 0; i < 10; i++ {
+		if top100[i].Severity != "CRITICAL" {
+			t.Fatalf("前 10 处突变未按严重程度排在最前: top[%d]=%s", i, top100[i].Severity)
+		}
+	}
+	for i := 11; i < len(top100); i++ {
+		if top100[i].Diff > top100[i-1].Diff {
+			t.Fatalf("WARNING 突变未按变化幅度降序排列: top[%d]=%.1f > top[%d]=%.1f",
+				i, top100[i].Diff, i-1, top100[i-1].Diff)
 		}
 	}
 

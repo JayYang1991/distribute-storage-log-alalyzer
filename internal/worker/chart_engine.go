@@ -863,10 +863,8 @@ func filterResponseByGroup(allResp *model.ChartDataResponse, targetGroup string)
 		filteredAnomalies = DetectAnomalies(allResp.XAxis.Data, filteredSeries)
 	}
 
-	// 性能体验保障：每个分组最大展示突变告警 100 条。若超过 100 条，筛选出变化幅度 Top 最大的前 100 条（确保 1s 内极速加载与流畅呈现）
-	if len(filteredAnomalies) > 100 {
-		filteredAnomalies = SelectTopAnomalies(filteredAnomalies, 100)
-	}
+	// 体验革新：突变列表严格按照突变大小 TOP 降序排序（最大变化排第 1 位，点击上一处/下一处按变化大小导航），单组最多返回 100 条
+	filteredAnomalies = SelectTopAnomalies(filteredAnomalies, 100)
 
 	resCopy := *allResp
 	resCopy.Series = filteredSeries
@@ -874,9 +872,9 @@ func filterResponseByGroup(allResp *model.ChartDataResponse, targetGroup string)
 	return &resCopy
 }
 
-// SelectTopAnomalies 筛选变化幅度最大的前 maxCount 个突变，并恢复时间序列先后顺序
+// SelectTopAnomalies 筛选并严格按照突变大小 TOP 降序排序（变化幅度最大排第一位），支持限制最大返回条数
 func SelectTopAnomalies(anomalies []model.ChartAnomaly, maxCount int) []model.ChartAnomaly {
-	if len(anomalies) <= maxCount {
+	if len(anomalies) == 0 {
 		return anomalies
 	}
 
@@ -888,11 +886,11 @@ func SelectTopAnomalies(anomalies []model.ChartAnomaly, maxCount int) []model.Ch
 	scored := make([]scoredAnomaly, len(anomalies))
 	for i, a := range anomalies {
 		score := 0.0
-		// 1. CRITICAL 严重级别享有高权重优先保全
+		// 1. CRITICAL 严重级别享有最高优先级
 		if a.Severity == "CRITICAL" {
 			score += 100000.0
 		}
-		// 2. 突变跳变幅度加权
+		// 2. 突变跃变量/跳变幅度加权
 		if a.Diff > 0 {
 			score += a.Diff * 10.0
 		} else {
@@ -901,7 +899,7 @@ func SelectTopAnomalies(anomalies []model.ChartAnomaly, maxCount int) []model.Ch
 		scored[i] = scoredAnomaly{anomaly: a, score: score}
 	}
 
-	// 按变化量得分降序排序
+	// 严格按照突变大小得分降序排序 (Top 1 为最大变化突变)
 	sort.Slice(scored, func(i, j int) bool {
 		if scored[i].score != scored[j].score {
 			return scored[i].score > scored[j].score
@@ -909,17 +907,17 @@ func SelectTopAnomalies(anomalies []model.ChartAnomaly, maxCount int) []model.Ch
 		return scored[i].anomaly.Index < scored[j].anomaly.Index
 	})
 
-	// 截取前 maxCount 个
-	top := make([]model.ChartAnomaly, maxCount)
-	for i := 0; i < maxCount; i++ {
+	limit := len(scored)
+	if maxCount > 0 && limit > maxCount {
+		limit = maxCount
+	}
+
+	top := make([]model.ChartAnomaly, limit)
+	for i := 0; i < limit; i++ {
 		top[i] = scored[i].anomaly
 	}
 
-	// 重新按时间轴索引 (Index) 升序排列，确保时序图表从左至右时间平滑顺畅
-	sort.Slice(top, func(i, j int) bool {
-		return top[i].Index < top[j].Index
-	})
-
+	// 严格保持突变大小 TOP 降序排列 (不按时间重新排序，初始定位变化最大点，上一处/下一处按变化大小导航)
 	return top
 }
 
