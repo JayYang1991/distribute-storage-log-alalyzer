@@ -31,6 +31,11 @@ const app = {
     brushStart: null,
     brushEnd: null,
     groupCache: new Map(),
+    isTooltipPinned: false,
+    isTooltipExpanded: false,
+    tooltipFilterKeyword: "",
+    tooltipHideTimer: null,
+    isHoveringBubble: false,
   },
   currentViewingArchiveID: null,
   currentErrorArchiveID: null,
@@ -139,8 +144,12 @@ const app = {
 
   // 全局键盘快捷键总线
   handleGlobalKeyDown(e) {
-    // 1. Esc: 优先关闭最上层模态弹窗 / 退出全屏 / 关闭下拉菜单
+    // 1. Esc: 优先关闭最上层模态弹窗 / 退出全屏 / 关闭下拉菜单 / 解除提示框锁定
     if (e.key === "Escape") {
+      if (this.activeChartState && this.activeChartState.isTooltipPinned) {
+        this.unpinChartTooltip();
+        return;
+      }
       const activeDropdown = document.getElementById("tab-list-dropdown");
       if (activeDropdown && activeDropdown.style.display !== "none") {
         activeDropdown.style.display = "none";
@@ -7782,10 +7791,9 @@ print(json.dumps(result))
     this.activeChartState.currentGroup = groupName;
     this.activeChartState.selectedSeries = "__all__";
     this.activeChartState.currentAnomalyIdx = 0;
-    this.activeChartState.hoverIndex = -1;
     this._cachedAnomaliesKey = null;
     this._cachedAnomalies = null;
-    document.getElementById("chart-tooltip-bubble").style.display = "none";
+    this.unpinChartTooltip();
 
     const container = document.getElementById("chart-group-tabs");
     if (container) {
@@ -7813,8 +7821,7 @@ print(json.dumps(result))
     this.activeChartState.searchKeyword = (e.target.value || "").trim().toLowerCase();
     this.activeChartState.selectedSeries = "__all__";
     this.activeChartState.currentAnomalyIdx = 0;
-    this.activeChartState.hoverIndex = -1;
-    document.getElementById("chart-tooltip-bubble").style.display = "none";
+    this.unpinChartTooltip();
 
     this.renderChartSeriesSelector();
     this.renderChartLegends();
@@ -7830,8 +7837,7 @@ print(json.dumps(result))
       btn.innerText = this.activeChartState.isTop5Focus ? "🔥 退出 Top 5" : "🔥 聚焦 Top 5";
     }
     this.activeChartState.selectedSeries = "__all__";
-    this.activeChartState.hoverIndex = -1;
-    document.getElementById("chart-tooltip-bubble").style.display = "none";
+    this.unpinChartTooltip();
 
     this.renderChartSeriesSelector();
     this.renderChartLegends();
@@ -7957,8 +7963,7 @@ print(json.dumps(result))
     const sel = document.getElementById("chart-series-filter");
     this.activeChartState.selectedSeries = sel.value;
     this.activeChartState.currentAnomalyIdx = 0;
-    this.activeChartState.hoverIndex = -1;
-    document.getElementById("chart-tooltip-bubble").style.display = "none";
+    this.unpinChartTooltip();
     // 联动过滤突变告警栏，仅展示该指标的突变
     this.renderChartAnomalies();
     this.drawChart();
@@ -8473,10 +8478,8 @@ print(json.dumps(result))
     this.activeChartState.startTime = "";
     this.activeChartState.endTime = "";
     this.activeChartState.isZoomed = false;
-    this.activeChartState.hoverIndex = -1;
     this.activeChartState.currentAnomalyIdx = 0;
-    const bubble = document.getElementById("chart-tooltip-bubble");
-    if (bubble) bubble.style.display = "none";
+    this.unpinChartTooltip();
     const btnReset = document.getElementById("btn-chart-reset-zoom");
     if (btnReset) btnReset.style.display = "none";
 
@@ -8508,19 +8511,111 @@ print(json.dumps(result))
 
   // ================= 原生 Canvas 高性能时序绘制引擎 =================
 
+  toggleChartTooltipPin() {
+    this.activeChartState.isTooltipPinned = !this.activeChartState.isTooltipPinned;
+    const bubble = document.getElementById("chart-tooltip-bubble");
+    const pinBtn = document.getElementById("chart-tooltip-pin-btn");
+    const closeBtn = document.getElementById("chart-tooltip-close-btn");
+    if (!bubble) return;
+
+    if (this.activeChartState.isTooltipPinned) {
+      bubble.classList.add("chart-tooltip-pinned");
+      if (pinBtn) pinBtn.innerText = "📌 已固定";
+      if (closeBtn) closeBtn.style.display = "inline-block";
+    } else {
+      bubble.classList.remove("chart-tooltip-pinned");
+      if (pinBtn) pinBtn.innerText = "📌 锁定";
+      if (closeBtn) closeBtn.style.display = "none";
+    }
+  },
+
+  unpinChartTooltip() {
+    clearTimeout(this.activeChartState.tooltipHideTimer);
+    this.activeChartState.isTooltipPinned = false;
+    this.activeChartState.isHoveringBubble = false;
+    this.activeChartState.hoverIndex = -1;
+    this.activeChartState.tooltipFilterKeyword = "";
+    const searchInp = document.getElementById("chart-tooltip-search-input");
+    if (searchInp) searchInp.value = "";
+    const searchBox = document.getElementById("chart-tooltip-search-box");
+    if (searchBox) searchBox.style.display = "none";
+    const bubble = document.getElementById("chart-tooltip-bubble");
+    const pinBtn = document.getElementById("chart-tooltip-pin-btn");
+    const closeBtn = document.getElementById("chart-tooltip-close-btn");
+    if (bubble) {
+      bubble.classList.remove("chart-tooltip-pinned");
+      bubble.style.display = "none";
+    }
+    if (pinBtn) pinBtn.innerText = "📌 锁定";
+    if (closeBtn) closeBtn.style.display = "none";
+    this.scheduleOverlayRender();
+  },
+
+  scheduleTooltipHide(delayMs = 250) {
+    if (this.activeChartState.isTooltipPinned) return;
+    clearTimeout(this.activeChartState.tooltipHideTimer);
+    this.activeChartState.tooltipHideTimer = setTimeout(() => {
+      if (this.activeChartState.isTooltipPinned || this.activeChartState.isHoveringBubble) return;
+      this.activeChartState.hoverIndex = -1;
+      const bubble = document.getElementById("chart-tooltip-bubble");
+      if (bubble) bubble.style.display = "none";
+      this.scheduleOverlayRender();
+    }, delayMs);
+  },
+
+  toggleTooltipExpand(e) {
+    if (e) {
+      e.stopPropagation();
+      e.preventDefault();
+    }
+    this.activeChartState.isTooltipExpanded = !this.activeChartState.isTooltipExpanded;
+    // 展开更多指标时自动锁定气泡，防止长内容由于鼠标移出瞬间关闭
+    if (this.activeChartState.isTooltipExpanded && !this.activeChartState.isTooltipPinned) {
+      this.toggleChartTooltipPin();
+    }
+    if (this.activeChartState.hoverIndex >= 0) {
+      this.renderHoverTooltip(this.activeChartState.hoverIndex);
+    }
+  },
+
+  onTooltipFilterChange(val) {
+    this.activeChartState.tooltipFilterKeyword = (val || "").trim().toLowerCase();
+    if (this.activeChartState.hoverIndex >= 0) {
+      this.renderHoverTooltip(this.activeChartState.hoverIndex);
+    }
+  },
+
   initChartCanvas() {
     const canvas = document.getElementById("chart-canvas");
     if (!canvas) return;
     if (canvas.dataset.initialized) return;
     canvas.dataset.initialized = "true";
 
+    // 绑定气泡鼠标滑入/滑出安全区交互
+    const bubble = document.getElementById("chart-tooltip-bubble");
+    if (bubble && !bubble.dataset.hoverBound) {
+      bubble.dataset.hoverBound = "true";
+      bubble.addEventListener("mouseenter", () => {
+        clearTimeout(this.activeChartState.tooltipHideTimer);
+        this.activeChartState.isHoveringBubble = true;
+      });
+      bubble.addEventListener("mouseleave", () => {
+        this.activeChartState.isHoveringBubble = false;
+        if (!this.activeChartState.isTooltipPinned) {
+          this.scheduleTooltipHide(200);
+        }
+      });
+    }
+
     let isBrushing = false;
     let startX = 0;
+    let isClickDrag = false;
 
     canvas.addEventListener("mousedown", (e) => {
       const rect = canvas.getBoundingClientRect();
       startX = e.clientX - rect.left;
       isBrushing = true;
+      isClickDrag = false;
       this.activeChartState.brushStart = startX;
       this.activeChartState.brushEnd = startX;
       this.scheduleOverlayRender();
@@ -8531,11 +8626,25 @@ print(json.dumps(result))
       const curX = e.clientX - rect.left;
 
       if (isBrushing) {
+        if (Math.abs(curX - startX) > 4) {
+          isClickDrag = true;
+        }
         this.activeChartState.brushEnd = curX;
         this.scheduleOverlayRender();
       } else {
-        // 探针十字线与 Tooltip 极速更新
-        this.handleCanvasHover(curX);
+        clearTimeout(this.activeChartState.tooltipHideTimer);
+        // 若未锁定则即时更新十字探针与提示框
+        if (!this.activeChartState.isTooltipPinned) {
+          this.handleCanvasHover(curX);
+        }
+      }
+    });
+
+    // 单击画布切换锁定/固定当前提示框
+    canvas.addEventListener("click", (e) => {
+      if (isClickDrag) return;
+      if (this.activeChartState.hoverIndex >= 0) {
+        this.toggleChartTooltipPin();
       }
     });
 
@@ -8560,11 +8669,8 @@ print(json.dumps(result))
     });
 
     canvas.addEventListener("mouseleave", () => {
-      if (!isBrushing) {
-        this.activeChartState.hoverIndex = -1;
-        const bubble = document.getElementById("chart-tooltip-bubble");
-        if (bubble) bubble.style.display = "none";
-        this.drawOverlayChart();
+      if (!isBrushing && !this.activeChartState.isTooltipPinned) {
+        this.scheduleTooltipHide(250);
       }
     });
 
@@ -8585,6 +8691,7 @@ print(json.dumps(result))
   },
 
   handleCanvasHover(mouseX) {
+    if (this.activeChartState.isTooltipPinned) return;
     const data = this.activeChartData;
     if (!data || !data.x_axis || !data.x_axis.data || data.x_axis.data.length === 0) return;
 
@@ -8596,10 +8703,7 @@ print(json.dumps(result))
 
     if (mouseX < paddingLeft || mouseX > w - paddingRight) {
       if (this.activeChartState.hoverIndex !== -1) {
-        this.activeChartState.hoverIndex = -1;
-        const bubble = document.getElementById("chart-tooltip-bubble");
-        if (bubble) bubble.style.display = "none";
-        this.scheduleOverlayRender();
+        this.scheduleTooltipHide(150);
       }
       return;
     }
@@ -8621,21 +8725,41 @@ print(json.dumps(result))
   updateTooltipPosition(mouseX) {
     const bubble = document.getElementById("chart-tooltip-bubble");
     if (!bubble || bubble.style.display === "none") return;
-    const bubbleW = 260;
-    let left = mouseX + 15;
-    if (left + bubbleW > window.innerWidth * 0.9) {
-      left = mouseX - bubbleW - 15;
+    const bubbleW = bubble.offsetWidth || 300;
+    const bubbleH = bubble.offsetHeight || 180;
+    const wrapper = document.getElementById("chart-canvas-wrapper");
+    const wrapperW = wrapper ? wrapper.clientWidth : window.innerWidth;
+    const wrapperH = wrapper ? wrapper.clientHeight : 400;
+
+    let left = mouseX + 16;
+    if (left + bubbleW > wrapperW - 20) {
+      left = mouseX - bubbleW - 16;
     }
-    bubble.style.transform = `translate3d(${Math.max(10, left)}px, 60px, 0)`;
+    left = Math.max(10, Math.min(wrapperW - bubbleW - 10, left));
+
+    let top = 40;
+    // 避免展开时长浮层溢出底部视口
+    if (top + bubbleH > wrapperH - 10) {
+      top = Math.max(10, wrapperH - bubbleH - 10);
+    }
+
+    bubble.style.transform = `translate3d(${Math.round(left)}px, ${Math.round(top)}px, 0)`;
   },
 
   renderHoverTooltip(idx, mouseX) {
     const data = this.activeChartData;
+    if (!data || !data.x_axis || !data.x_axis.data || idx < 0 || idx >= data.x_axis.data.length) return;
     const bubble = document.getElementById("chart-tooltip-bubble");
+    if (!bubble) return;
+
     const rawTime = data.x_axis.data[idx];
     const tInfo = this.formatChartXAxisTime(rawTime);
     const timeStr = (tInfo && tInfo.full) ? tInfo.full : (rawTime || "");
-    document.getElementById("chart-tooltip-time").innerText = timeStr || `点位 #${idx + 1}`;
+    const timeEl = document.getElementById("chart-tooltip-time");
+    if (timeEl) {
+      timeEl.innerText = timeStr || `点位 #${idx + 1}`;
+      timeEl.title = timeStr || "";
+    }
 
     const selSeries = this.activeChartState.selectedSeries;
     let visibleSeries = this.getVisibleSeries();
@@ -8655,21 +8779,55 @@ print(json.dumps(result))
       }
     });
 
-    // 若指标数过多，按数值降序取前 8 项展示
-    if (items.length > 8) {
-      items.sort((a, b) => b.val - a.val);
+    // 默认按数值降序排列，保证最核心繁忙指标/设备靠前展示
+    items.sort((a, b) => b.val - a.val);
+
+    const totalCount = items.length;
+    const isExpanded = this.activeChartState.isTooltipExpanded;
+    const kw = this.activeChartState.tooltipFilterKeyword;
+
+    // 关键词即时过滤
+    let filtered = items;
+    if (kw) {
+      filtered = items.filter(it => it.name.toLowerCase().includes(kw));
     }
 
-    const displayItems = items.slice(0, 8);
+    const searchBox = document.getElementById("chart-tooltip-search-box");
+    if (searchBox) {
+      searchBox.style.display = (isExpanded && totalCount > 10) ? "block" : "none";
+    }
+
+    // 展现项：未展开状态取前 8 项；展开态取全部（若有搜索则为搜索过滤后结果）
+    const displayItems = isExpanded ? filtered : items.slice(0, 8);
+
     let metricsHtml = displayItems.map(it => 
-      `<div>${this.escape(it.name)}: <strong>${it.val.toFixed(1)}</strong> <span style="font-size:11px;color:var(--text-dim);">${it.unit}</span></div>`
+      `<div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:2px 0; border-bottom:1px solid rgba(255,255,255,0.04);">
+         <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:210px; color:#cbd5e1;" title="${this.escape(it.name)}">${this.escape(it.name)}:</span>
+         <span style="flex-shrink:0; font-family:monospace; color:#38bdf8;"><strong>${it.val.toFixed(1)}</strong> <span style="font-size:11px;color:var(--text-dim);">${it.unit}</span></span>
+       </div>`
     ).join("");
 
-    if (items.length > 8) {
-      metricsHtml += `<div style="font-size:11px;color:var(--text-dim);margin-top:4px;border-top:1px dashed rgba(255,255,255,0.1);padding-top:2px;">...还有 ${items.length - 8} 个设备 (已按值降序排序)</div>`;
+    if (displayItems.length === 0 && kw) {
+      metricsHtml = `<div style="font-size:11px; color:var(--text-dim); padding:8px 0; text-align:center;">未匹配到关键字 "${this.escape(kw)}"</div>`;
     }
 
     document.getElementById("chart-tooltip-metrics").innerHTML = metricsHtml || "无数据";
+
+    // 展开/收起 更多指标控制条
+    const moreBar = document.getElementById("chart-tooltip-more-bar");
+    const moreBtn = document.getElementById("chart-tooltip-more-btn");
+    if (moreBar && moreBtn) {
+      if (totalCount > 8) {
+        moreBar.style.display = "block";
+        if (isExpanded) {
+          moreBtn.innerText = `🔼 收起指标 (当前展示全部 ${totalCount} 项)`;
+        } else {
+          moreBtn.innerText = `🔽 展开更多 (还有 ${totalCount - 8} 项指标/设备)`;
+        }
+      } else {
+        moreBar.style.display = "none";
+      }
+    }
 
     // 检查是否有突变事件落在该点
     const anomaly = this.getActiveAnomalies().find(a => a.index === idx);
@@ -8688,7 +8846,15 @@ print(json.dumps(result))
     }
 
     bubble.style.display = "block";
-    this.updateTooltipPosition(mouseX);
+    if (typeof mouseX === "number") {
+      this.updateTooltipPosition(mouseX);
+    } else {
+      const layout = this.chartLayout;
+      if (layout && layout.pointsCount > 1) {
+        const estX = layout.padding.left + (idx / (layout.pointsCount - 1)) * layout.plotW;
+        this.updateTooltipPosition(estX);
+      }
+    }
   },
 
   applyBrushZoom(pixelStart, pixelEnd, canvasLogicalWidth) {
@@ -8714,10 +8880,8 @@ print(json.dumps(result))
     this.activeChartState.startTime = newStart;
     this.activeChartState.endTime = newEnd;
     this.activeChartState.isZoomed = true;
-    this.activeChartState.hoverIndex = -1;
     this.activeChartState.currentAnomalyIdx = 0;
-    const bubble = document.getElementById("chart-tooltip-bubble");
-    if (bubble) bubble.style.display = "none";
+    this.unpinChartTooltip();
     const btnReset = document.getElementById("btn-chart-reset-zoom");
     if (btnReset) btnReset.style.display = "inline-block";
 

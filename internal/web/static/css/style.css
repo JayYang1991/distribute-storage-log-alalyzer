@@ -2484,3 +2484,30 @@ th.sortable-th.sorted-desc .sort-indicator {
   color: #fbbf24 !important;
   font-weight: 600;
 }
+
+/* 提示框微型精致滚动条与锁定态 */
+#chart-tooltip-metrics-scroll::-webkit-scrollbar {
+  width: 4px;
+}
+#chart-tooltip-metrics-scroll::-webkit-scrollbar-track {
+  background: rgba(0, 0, 0, 0.2);
+  border-radius: 2px;
+}
+#chart-tooltip-metrics-scroll::-webkit-scrollbar-thumb {
+  background: rgba(56, 189, 248, 0.4);
+  border-radius: 2px;
+}
+#chart-tooltip-metrics-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(56, 189, 248, 0.8);
+}
+.chart-tooltip-pinned {
+  border-color: #f59e0b !important;
+  box-shadow: 0 8px 32px rgba(245, 158, 11, 0.35) !important;
+}
+.chart-tooltip-pinned #chart-tooltip-pin-btn {
+  background: rgba(245, 158, 11, 0.25) !important;
+  border-color: #f59e0b !important;
+  color: #fbbf24 !important;
+  font-weight: 600;
+}
+
