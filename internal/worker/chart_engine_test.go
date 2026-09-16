@@ -1275,6 +1275,52 @@ func TestChartEngine_AllTimeRangeAnomaliesNotTruncated(t *testing.T) {
 	}
 }
 
+func TestChartEngine_BurstClustering(t *testing.T) {
+	// 测试持续高负荷打满场景下的时段聚类机制
+	// 50 个采样点：平时为 5%，在 10~25 点连续打满（持续 16 个周期，最高 99.9%）
+	n := 50
+	xAxis := make([]string, n)
+	data := make([]float64, n)
+	for i := 0; i < n; i++ {
+		xAxis[i] = fmt.Sprintf("10:00:%02d", i)
+		if i >= 10 && i <= 25 {
+			data[i] = 95.0 + float64(i-10)*0.3 // 持续高负荷增长至 99.5%
+		} else {
+			data[i] = 5.0
+		}
+	}
+
+	series := []model.ChartSeries{
+		{
+			Name: "nvme0n1 利用率",
+			Unit: "%",
+			Data: data,
+		},
+	}
+
+	anomalies := detectAnomalies(xAxis, series)
+	// 聚类机制应当识别出：
+	// 1. 第 10 点的启动突变
+	// 2. 持续高压结束后的峰值极值点（第 25 点）
+	// 总共应该只有 2 个点（启动点和峰值点），而不是产生 16 个重复点
+	t.Logf("持续 16 周期打满，聚类后输出突变数: %d", len(anomalies))
+	for idx, a := range anomalies {
+		t.Logf("  [%d] 时间: %s, 索引: %d, 指标: %s, 峰值: %.1f%%, 级别: %s, 原因: %s",
+			idx+1, a.Time, a.Index, a.Metric, a.Value, a.Severity, a.Reason)
+	}
+
+	if len(anomalies) != 2 {
+		t.Fatalf("预期时段聚类生成 2 个代表点（跳变点 + 极值点），实际生成 %d 个点", len(anomalies))
+	}
+	if anomalies[0].Index != 10 {
+		t.Errorf("首个突变点应为启动跃变点 10，实际为 %d", anomalies[0].Index)
+	}
+	if anomalies[1].Index != 25 {
+		t.Errorf("第二个突变点应为时段峰值极值点 25，实际为 %d", anomalies[1].Index)
+	}
+}
+
+
 
 
 

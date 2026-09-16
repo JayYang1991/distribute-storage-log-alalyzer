@@ -613,18 +613,20 @@ func downsampleMinMax(resp model.ChartDataResponse, targetPoints int) model.Char
 
 // DetectAnomalies 框架通用突变识别：稳健基线跃变比率 + 高水位阈值突破 (全面支持IOPS、时延、大小、利用率与队列深度)
 func DetectAnomalies(xAxis []string, series []model.ChartSeries) []model.ChartAnomaly {
-	var anomalies []model.ChartAnomaly
 	n := len(xAxis)
 	if n < 2 {
-		return anomalies
+		return nil
 	}
+
+	var criticalAnomalies []model.ChartAnomaly
+	var warningAnomalies []model.ChartAnomaly
 
 	for _, s := range series {
 		if len(s.Data) != n {
 			continue
 		}
 
-		// 1. 寻找非零中位数稳健基线（对尖峰离群值免疫）
+		// 1. 寻找非零中位数稳健基线
 		sortedVals := make([]float64, 0, n)
 		for _, v := range s.Data {
 			if v > 0 {
@@ -637,23 +639,75 @@ func DetectAnomalies(xAxis []string, series []model.ChartSeries) []model.ChartAn
 			baseline = sortedVals[len(sortedVals)/2]
 		}
 
-		seriesAnomCount := 0
-		lastAnomIndex := -100
+		// 2. 状态机：时段事件聚类 (Burst Window Clustering)
+		inBurst := false
+		burstStartIdx := -1
+		burstStartVal := 0.0
+		burstStartReason := ""
+		burstStartSev := "WARNING"
 
-		// 2. 遍历点位检测跃变
+		burstPeakIdx := -1
+		burstPeakVal := -1.0
+		burstPeakSev := "WARNING"
+		burstPointsCount := 0
+		lastAnomIdx := -100
+
+		flushBurst := func() {
+			if !inBurst || burstStartIdx < 0 {
+				return
+			}
+			// 添加启动跳变点
+			startAnom := model.ChartAnomaly{
+				Time:     xAxis[burstStartIdx],
+				Index:    burstStartIdx,
+				Metric:   s.Name,
+				Value:    burstStartVal,
+				Severity: burstStartSev,
+				Reason:   burstStartReason,
+			}
+			if burstStartSev == "CRITICAL" {
+				criticalAnomalies = append(criticalAnomalies, startAnom)
+			} else {
+				warningAnomalies = append(warningAnomalies, startAnom)
+			}
+
+			// 若突变持续且峰值点不同于启动点，添加峰值极值点
+			if burstPointsCount > 1 && burstPeakIdx >= 0 && burstPeakIdx != burstStartIdx {
+				peakReason := fmt.Sprintf("%s 突发高峰极值达 %.1f%s (高负荷持续 %d 个周期)",
+					s.Name, burstPeakVal, s.Unit, burstPointsCount)
+				peakAnom := model.ChartAnomaly{
+					Time:     xAxis[burstPeakIdx],
+					Index:    burstPeakIdx,
+					Metric:   s.Name,
+					Value:    burstPeakVal,
+					Severity: burstPeakSev,
+					Reason:   peakReason,
+				}
+				if burstPeakSev == "CRITICAL" {
+					criticalAnomalies = append(criticalAnomalies, peakAnom)
+				} else {
+					warningAnomalies = append(warningAnomalies, peakAnom)
+				}
+			}
+
+			inBurst = false
+			burstStartIdx = -1
+			burstPeakIdx = -1
+			burstPointsCount = 0
+		}
+
 		for i := 1; i < n; i++ {
 			val := s.Data[i]
 			prev := s.Data[i-1]
 			diff := math.Abs(val - prev)
 
-			// 条件 A: 相邻点剧烈跃变 (绝对变动显著，且相比基线或前值暴增 1.5 倍以上)
+			// 条件 A: 相邻点剧烈跃变
 			isRatioSpike := false
 			refBase := math.Max(baseline, math.Max(prev, 1.0))
 			if diff >= 5.0 && (diff/refBase >= 1.5 || val >= refBase*2.5) {
 				isRatioSpike = true
 			} else if prev >= 50.0 && val == 0 {
-				// 陡降为 0
-				isRatioSpike = true
+				isRatioSpike = true // 陡降为 0
 			}
 
 			// 条件 B: 业务高水位与过载阈值突破
@@ -661,50 +715,82 @@ func DetectAnomalies(xAxis []string, series []model.ChartSeries) []model.ChartAn
 			isCriticalAwait := val >= 100.0 && (s.Unit == "ms" || strings.Contains(s.Name, "await") || strings.Contains(s.Name, "时延"))
 			isCriticalQueue := val >= 10.0 && (strings.Contains(s.Name, "aqu-sz") || strings.Contains(s.Name, "队列"))
 
-			if isRatioSpike || isCriticalUtil || isCriticalAwait || isCriticalQueue {
-				// 避免同一个系列在紧密相邻点位持续同级别重复告警（除非发生突变跃变）
-				if i-lastAnomIndex < 2 && !isRatioSpike {
-					continue
+			isAnomaly := isRatioSpike || isCriticalUtil || isCriticalAwait || isCriticalQueue
+			if isAnomaly {
+				sev := "WARNING"
+				if (isCriticalUtil && val >= 95.0) || (isCriticalAwait && val >= 200.0) || diff >= 1000.0 || (prev >= 50.0 && val == 0) {
+					sev = "CRITICAL"
 				}
 
 				reason := fmt.Sprintf("%s 突增至 %.1f%s (前值: %.1f%s, 波动: +%.1f)", s.Name, val, s.Unit, prev, s.Unit, diff)
 				if val < prev {
 					reason = fmt.Sprintf("%s 骤降至 %.1f%s (前值: %.1f%s, 跌落: -%.1f)", s.Name, val, s.Unit, prev, s.Unit, diff)
 				}
-				sev := "WARNING"
-				if isCriticalUtil || isCriticalAwait || diff >= 1000.0 {
-					sev = "CRITICAL"
+
+				if !inBurst {
+					inBurst = true
+					burstStartIdx = i
+					burstStartVal = val
+					burstStartReason = reason
+					burstStartSev = sev
+
+					burstPeakIdx = i
+					burstPeakVal = val
+					burstPeakSev = sev
+					burstPointsCount = 1
+				} else {
+					if i-lastAnomIdx <= 2 {
+						burstPointsCount++
+						if val > burstPeakVal || (sev == "CRITICAL" && burstPeakSev != "CRITICAL") {
+							burstPeakIdx = i
+							burstPeakVal = val
+							burstPeakSev = sev
+						}
+					} else {
+						flushBurst()
+						inBurst = true
+						burstStartIdx = i
+						burstStartVal = val
+						burstStartReason = reason
+						burstStartSev = sev
+
+						burstPeakIdx = i
+						burstPeakVal = val
+						burstPeakSev = sev
+						burstPointsCount = 1
+					}
 				}
-
-				anomalies = append(anomalies, model.ChartAnomaly{
-					Time:     xAxis[i],
-					Index:    i,
-					Metric:   s.Name,
-					Value:    val,
-					Severity: sev,
-					Reason:   reason,
-				})
-
-				lastAnomIndex = i
-				seriesAnomCount++
-				// 单个系列上限 20 个，防止单一设备持续告警将名额占满，保证各时间段与其他设备均能展示
-				if seriesAnomCount >= 20 {
-					break
+				lastAnomIdx = i
+			} else {
+				if inBurst && i-lastAnomIdx > 2 {
+					flushBurst()
 				}
 			}
 		}
+		if inBurst {
+			flushBurst()
+		}
+	}
+
+	// 3. 结果合并与分级保全策略 (CRITICAL 100% 全保零截断)
+	var finalAnomalies []model.ChartAnomaly
+	finalAnomalies = append(finalAnomalies, criticalAnomalies...)
+
+	// WARNING 告警补充至合理配额（上限 300）
+	maxWarning := 300 - len(criticalAnomalies)
+	if maxWarning > 0 {
+		if len(warningAnomalies) > maxWarning {
+			warningAnomalies = warningAnomalies[:maxWarning]
+		}
+		finalAnomalies = append(finalAnomalies, warningAnomalies...)
 	}
 
 	// 按时间升序排序
-	sort.Slice(anomalies, func(i, j int) bool {
-		return anomalies[i].Index < anomalies[j].Index
+	sort.Slice(finalAnomalies, func(i, j int) bool {
+		return finalAnomalies[i].Index < finalAnomalies[j].Index
 	})
 
-	if len(anomalies) > 100 {
-		anomalies = anomalies[:100]
-	}
-
-	return anomalies
+	return finalAnomalies
 }
 
 func detectAnomalies(xAxis []string, series []model.ChartSeries) []model.ChartAnomaly {

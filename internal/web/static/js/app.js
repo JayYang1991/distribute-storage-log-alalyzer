@@ -8250,42 +8250,53 @@ print(json.dumps(result))
     }
 
     container.style.display = "block";
-    countSpan.innerText = list.length;
+    const critCount = list.filter(a => a.severity === "CRITICAL").length;
+    countSpan.innerText = critCount > 0 ? `${list.length} (含 ${critCount} 处极高危)` : `${list.length}`;
     chipsBox.innerHTML = "";
     this.activeChartState.currentAnomalyIdx = 0;
 
     this.updateCurrentAnomalyDisplay();
 
-    const maxChips = 25;
-    const displayList = list.slice(0, maxChips);
+    const maxChips = 30;
+    const renderChips = (renderAll = false) => {
+      chipsBox.innerHTML = "";
+      const displayList = renderAll ? list : list.slice(0, maxChips);
 
-    displayList.forEach((a, idx) => {
-      const chip = document.createElement("div");
-      chip.className = `badge ${a.severity === "CRITICAL" ? "badge-danger" : "badge-warning"}`;
-      chip.id = `chart-anomaly-chip-${idx}`;
-      chip.style.cursor = "pointer";
-      chip.style.padding = "4px 8px";
-      chip.style.display = "inline-flex";
-      chip.style.alignItems = "center";
-      chip.style.gap = "4px";
-      chip.title = a.reason || "点击平滑聚焦到此突变时刻";
-      chip.onclick = () => this.focusAnomaly(idx);
+      displayList.forEach((a, idx) => {
+        const chip = document.createElement("div");
+        chip.className = `badge ${a.severity === "CRITICAL" ? "badge-danger" : "badge-warning"}`;
+        chip.id = `chart-anomaly-chip-${idx}`;
+        chip.style.cursor = "pointer";
+        chip.style.padding = "4px 8px";
+        chip.style.display = "inline-flex";
+        chip.style.alignItems = "center";
+        chip.style.gap = "4px";
+        chip.title = a.reason || "点击平滑聚焦到此突变时刻";
+        chip.onclick = () => this.focusAnomaly(idx);
 
-      chip.innerHTML = `
-        <span>${a.severity === "CRITICAL" ? "🔴" : "🟠"}</span>
-        <span>${this.escape(a.time)}: <strong>${this.escape(a.metric)}</strong> (${typeof a.value === "number" ? a.value.toFixed(1) : a.value})</span>
-      `;
-      chipsBox.appendChild(chip);
-    });
+        chip.innerHTML = `
+          <span>${a.severity === "CRITICAL" ? "🔴" : "🟠"}</span>
+          <span>${this.escape(a.time)}: <strong>${this.escape(a.metric)}</strong> (${typeof a.value === "number" ? a.value.toFixed(1) : a.value})</span>
+        `;
+        chipsBox.appendChild(chip);
+      });
 
-    if (list.length > maxChips) {
-      const more = document.createElement("span");
-      more.style.color = "var(--text-dim)";
-      more.style.fontSize = "11px";
-      more.style.padding = "2px 6px";
-      more.innerText = `...等共 ${list.length} 处突变告警 (可通过上/下一处按钮逐项聚焦跳转)`;
-      chipsBox.appendChild(more);
-    }
+      if (!renderAll && list.length > maxChips) {
+        const moreBtn = document.createElement("button");
+        moreBtn.type = "button";
+        moreBtn.className = "btn btn-secondary btn-xs";
+        moreBtn.style.padding = "2px 8px";
+        moreBtn.style.fontSize = "11px";
+        moreBtn.innerText = `展开全部 (${list.length} 处) ▾`;
+        moreBtn.onclick = (e) => {
+          e.stopPropagation();
+          renderChips(true);
+        };
+        chipsBox.appendChild(moreBtn);
+      }
+    };
+
+    renderChips(false);
   },
 
   updateCurrentAnomalyDisplay() {
