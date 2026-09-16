@@ -108,6 +108,9 @@ func runManager(args []string) {
 	}
 	defer st.Close()
 
+	// 启动时自动清理历史时序解析磁盘缓存，保障升级后数据无残留
+	worker.CleanAllChartDiskCaches()
+
 	// 若数据库中已有通过 Web 管理页面配置的高可用与网络配置，自动加载并应用 (支持网页配置持久化)
 	if savedHACfg, err := st.GetHAConfig(); err == nil && savedHACfg != nil {
 		cfg.ApplyHAConfig(*savedHACfg)

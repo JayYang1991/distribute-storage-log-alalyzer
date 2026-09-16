@@ -7537,10 +7537,21 @@ print(json.dumps(result))
     document.getElementById("chart-matched-file-badge").innerText = filePath.split("/").pop();
     const resBadge = document.getElementById("chart-resolution-badge");
     resBadge.className = "badge badge-muted";
-    resBadge.innerText = "⚡ 正在调用原生引擎进行极速列投影剪枝解析...";
-    document.getElementById("btn-chart-reset-zoom").style.display = this.activeChartState.isZoomed ? "inline-block" : "none";
-    document.getElementById("chart-anomalies-container").style.display = "none";
-    document.getElementById("chart-tooltip-bubble").style.display = "none";
+    // 立即重置历史残留的 DOM 状态，杜绝展示上一次打开的旧分组与旧指标
+    const groupTabs = document.getElementById("chart-group-tabs");
+    if (groupTabs) {
+      groupTabs.innerHTML = `<span class="chart-group-loading-pill" style="color:var(--text-dim); font-size:12px; padding: 4px 10px; display:inline-flex; align-items:center; gap:6px;">
+        <span class="loading-spinner" style="width:12px; height:12px; border-width:2px;"></span> 正在载入最新性能分组...
+      </span>`;
+    }
+    const seriesFilter = document.getElementById("chart-series-filter");
+    if (seriesFilter) {
+      seriesFilter.innerHTML = `<option value="__all__">指标数据加载中...</option>`;
+    }
+    const legendContainer = document.getElementById("chart-legend-container");
+    if (legendContainer) {
+      legendContainer.innerHTML = "";
+    }
 
     this.openModal("modal-chart-view");
     await this.fetchAndRenderChart();

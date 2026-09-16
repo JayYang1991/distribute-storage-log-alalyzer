@@ -1064,7 +1064,7 @@ func (s *Store) initDefaultChartScripts() error {
 		Interpreter:   "native:iostat",
 		ScriptContent: nativeIostatNote,
 		ScriptName:    "builtin:iostat",
-		Description:   "Go 原生流式高性能解析 iostat -xz 多磁盘全指标数据，100M+ 秒级响应；兼容新老内核(如 d/s, f/s, d_await)，按读写IOPS/带宽/时延/大小、队列与利用率 14 维度隔离展示",
+		Description:   "Go 原生流式高性能解析 iostat -xz 多磁盘全指标数据，100M+ 秒级响应；兼容新老内核，按读写IOPS/时延/大小、磁盘利用率与队列深度等 9 核心性能维度展示",
 		Enabled:       true,
 		CreatedAt:     time.Now(),
 		UpdatedAt:     time.Now(),
@@ -1073,7 +1073,7 @@ func (s *Store) initDefaultChartScripts() error {
 	rules, err := s.ListChartScripts()
 	if err == nil && len(rules) > 0 {
 		for _, r := range rules {
-			if r.ID == defaultRule.ID && (r.Interpreter != "native:iostat" || !strings.Contains(r.Description, "14 维度")) {
+			if r.ID == defaultRule.ID && (r.Interpreter != "native:iostat" || !strings.Contains(r.Description, "9 核心性能维度")) {
 				r.Interpreter = defaultRule.Interpreter
 				r.ScriptName = defaultRule.ScriptName
 				r.ScriptContent = defaultRule.ScriptContent

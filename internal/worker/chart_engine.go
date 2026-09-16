@@ -22,6 +22,7 @@ import (
 
 const (
 	defaultMaxChartPoints = 1500
+	chartEngineVersion    = "v1.2.0-clean-devices-9groups"
 )
 
 var (
@@ -56,6 +57,12 @@ type ChartEngine struct{}
 
 func NewChartEngine() *ChartEngine {
 	return &ChartEngine{}
+}
+
+// CleanAllChartDiskCaches 清理所有磁盘时序缓存，保障升级后数据 100% 刷新
+func CleanAllChartDiskCaches() {
+	cacheDir := filepath.Join(os.TempDir(), "dist_chart_cache")
+	_ = os.RemoveAll(cacheDir)
 }
 
 // ExecuteScript 执行客户自定义脚本并进行视口切片、极值降采样和突变识别
@@ -251,9 +258,10 @@ func (e *ChartEngine) ExecuteScript(
 	return &rawResp, nil
 }
 
-// computeChartCacheKey 根据文件指纹、规则修改时间、时间窗口、目标分组及最大点位计算唯一缓存指纹
+// computeChartCacheKey 根据文件指纹、规则修改时间、时间窗口、目标分组、最大点位以及引擎版本号计算唯一缓存指纹
 func computeChartCacheKey(targetFilePath string, fileInfo os.FileInfo, rule *model.ChartScriptRule, targetGroup, startTime, endTime string, maxPoints int) string {
 	hasher := sha256.New()
+	hasher.Write([]byte(chartEngineVersion)) // 引擎版本升级时，旧缓存自动全局失效
 	hasher.Write([]byte(targetFilePath))
 	hasher.Write([]byte(fmt.Sprintf(":%d:%d", fileInfo.Size(), fileInfo.ModTime().UnixNano())))
 	hasher.Write([]byte(fmt.Sprintf(":%s:%d", rule.ID, rule.UpdatedAt.UnixNano())))
