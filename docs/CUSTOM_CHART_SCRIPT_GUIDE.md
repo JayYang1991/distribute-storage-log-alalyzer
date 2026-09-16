@@ -87,27 +87,78 @@ sequenceDiagram
   - Shell / Bash: `LOG_FILE="$1"`
 - 脚本无需关心压缩包解压逻辑，系统已在执行前将归档包完整解压在本地磁盘中。
 - **计算下推与环境变量注入 (Push-Down Context)**：系统执行引擎在拉起脚本时，会自动注入以下环境变量供脚本原地优化：
-  - `CHART_MAX_POINTS`：目标前端最佳渲染点数（默认 `1500`）。海量日志建议在脚本内部进行原地分桶抽样（保留极值峰值），将输出点数稳定在此规模，保证极速序列化与传输。
-  - `CHART_START_TIME`：用户在前端框选的起始时间戳（如 `10:00:00`）。支持脚本提前进行短路剪枝（未进入时间区间的行直接跳过复杂的正则拆解）。
+  - `CHART_START_TIME`：用户在前端框选的起始时间戳（如 `10:00:00`）。支持脚本提前进行短路剪枝（未进入时间区间的行直接跳过复杂的字符拆解）。
   - `CHART_END_TIME`：用户框选的结束时间戳。超过该时间戳时脚本可直接 `break` 提前结束文件读取，毫秒级响应。
+  - `CHART_TARGET_GROUP`：用户当前点击聚焦的目标指标分组（如 `读IOPS`、`写IOPS` 或自定义组名）。支持脚本实施**列投影剪枝（Column Projection Pruning）**，只解析目标指标列，跳过无关字段的转换和内存分配。
+  - `CHART_MAX_POINTS`：目标前端最佳渲染点数（默认 `1500`）。海量日志建议在脚本内部进行原地分桶抽样（保留极值峰值），将输出点数稳定在此规模，保证极速序列化与传输。
 
 ### 2. 输出契约 (Output Contract)
 - **纯净 stdout 输出**：脚本有且仅能在标准输出（`stdout`）打印**一份合法的 JSON 字符串**。
 - **禁止污染 stdout**：切勿在 `stdout` 随意使用 `print("debug log...")` 或输出多余的日志提示，否则会导致 JSON 解析失败！调试信息请输出至标准错误 `stderr`（如 `sys.stderr.write(...)`）。
 - **退出码规范**：解析成功必须正常退出（退出码 `0`）；若遇到不可恢复错误可退出非 0，Worker 会捕获 `stderr` 报错并向前端反馈。
 
-### 3. 海量日志 (>100MB / GB 级) 架构与性能最佳实践
-针对分布式存储高频长周期日志（如连续几天采集的 `iostat.log`、数万行 `vmstat`、全量 Ceph dump）：
-1. **逐行流式读取，杜绝一次性读入内存**：使用 `for line in f:` 生成器逐行迭代，严禁使用 `f.readlines()`，使脚本内存开销恒定在 `< 10MB`。
-2. **极速前缀检查（避免正则慢速比对）**：95% 的数据行以字母开头，在正则匹配前先做轻量探测 `line[0].isdigit() or line.startswith("Time:")`，跳过无用行的正则引擎匹配，大幅削减 CPU 占用。
-3. **过滤无意义虚拟设备**：过滤系统 `loop*`、`ram*` 等空转虚拟设备，仅聚焦真实物理磁盘和存储卷（`sd*`, `nvme*`, `vd*`, `dm-*` 等）。
-4. **浮点格式化与瘦身**：指标统一采用 `round(val, 2)`（若为 0 输出 0），避免产生类似 `0.14000000000000001` 的 18 字节长字符串，体积可直降 70%+。
-5. **时间戳规范化 (强制 24 小时制)**：若原始日志采用带 `AM` / `PM` 的 12 小时制，必须在脚本内通过 `to_24h_time` 统一转换为标准的 24 小时制（如 `14:30:15` 或 `YYYY-MM-DD HH:MM:SS`），避免图表 X 轴仅截取并展示 `AM/PM` 标签。
-6. **边读边分块降采样 (In-flight Stride Downsampling)**：通过文件大小结合 `CHART_MAX_POINTS` 动态计算步长，在遇到时延或利用率突变毛刺时 100% 强制保留，其余平稳期按步长抽样，使输出 JSON 体积恒定在 1~3MB。
-7. **平台层通用二级缓存保障**：系统平台层已无侵入内置自动磁盘持久化缓存（Cache-Key 自动关联日志大小、修改时间与规则版本），包括第三方自定义脚本在内的所有图表解析均可实现“首次冷启动解析，后续相同条件 0ms 极速秒开”。
-8. **系统级环境变量配置**：
-   - `CHART_SCRIPT_MAX_OUTPUT_MB`：执行引擎 stdout 保护上限，默认 100MB，支持按需调大（如 `200`）。
-   - `CHART_SCRIPT_TIMEOUT_SEC`：执行引擎脚本超时时间，默认 120 秒，支持按需调大。
+### 3. 加载速度保障体系与脚本开发最佳实践
+
+对于百兆甚至吉字节级的分布式性能日志，如何保证脚本解析与图表加载的速度？系统框架与自定义脚本之间形成了一套**分工协同的四层加速保障体系**：
+
+#### 体系一：框架层透明加速（零改造，平台自动保驾护航）
+1. **两级持久化指纹缓存（二级缓存，二次秒开 < 1ms）**：
+   - 框架基于 `(日志文件绝对路径 + 物理文件大小 + 最后修改时间 mtime + 规则ID + 视口窗口 + 目标分组)` 计算 SHA-256 唯一指纹；
+   - 只要源日志文件内容未变，**第二次加载直接走内存/磁盘 JSON 缓存，耗时 < 1ms**，彻底绕过外部脚本子进程拉起开销。
+2. **全维度预降采样缓存与 0ms 瞬间换组（Full-Dimension Cache）**：
+   - 当自定义脚本输出包含多个指标分组（Groups）时，框架首次解析后会自动将全维度全量预降采样数据沉淀至缓存；
+   - 用户在前端各个分组 Tab 之间互相切换时，**框架在内存中进行 0.1ms 快速切片过滤，不再重复调用外部脚本，实现 0ms 瞬间秒开**。
+3. **内核级 Min-Max 极值降采样（DownsampleMinMax 兜底）**：
+   - 即使脚本不小心吐出了数万甚至数十万个采样点，框架在 Go 原生层会以微秒级耗时将其极速压缩至 1,500~3,000 点，同时 **100% 完好保留所有的突发性能尖峰与波谷**；
+   - 杜绝因点位爆炸导致浏览器 Canvas/SVG 卡死崩溃或网络传输巨型 JSON。
+4. **统计学突变检测补全**：
+   - 脚本无需手写复杂的统计学方差分析，只需输出指标序列，框架层会自动根据中位数基线跃变比率（Ratio Spike）识别并标红异常点。
+
+#### 体系二：利用计算下推（Push-Down）进行原地剪枝
+在编写自定义脚本时，建议读取环境变量并进行原地剪枝，避免做无用功：
+- **行过滤（Row Pruning）**：通过 `CHART_START_TIME` 过滤非目标时间段：
+  ```python
+  start_time = os.environ.get("CHART_START_TIME", "")
+  if start_time and cur_time < start_time:
+      continue
+  ```
+- **提前终止（Early Exit）**：通过 `CHART_END_TIME` 提前 `break` 结束循环，后续数十吉字节无需扫描：
+  ```python
+  end_time = os.environ.get("CHART_END_TIME", "")
+  if end_time and cur_time > end_time:
+      break
+  ```
+- **列投影剪枝（Column Projection）**：通过 `CHART_TARGET_GROUP` 只解析目标组指标列，跳过其余数十列的浮点解析与哈希表分配。
+
+#### 体系三：高性能脚本编码规范（以 Python 为例）
+1. **流式生成器逐行读取，严禁一次性载入内存**：
+   使用 `for line in f:` 迭代器，杜绝 `f.readlines()`，使进程内存占用恒定在 `< 15MB`。
+2. **字符串前缀轻量探测，严禁逐行滥用正则表达式**：
+   在循环体内部，优先使用轻量且经过 C 语言优化的 `line.startswith(...)` 或 `in` 判定，跳过无效行；仅在匹配成功时才做字符切分。
+3. **过滤无意义虚拟设备**：
+   直接过滤掉系统的 `loop*`、`ram*`、`dm-crypt` 等虚拟设备，只提取关键存储盘或业务指标。
+4. **数值瘦身与保留两位小数**：
+   指标浮点数使用 `round(val, 2)`，避免输出 `0.14000000000000001` 等冗余字符，削减 70% 的 JSON 序列化体积。
+5. **规范化 24 小时制时间戳**：
+   若日志为 12 小时制（含 AM/PM），务必转换为标准的 `YYYY-MM-DD HH:MM:SS` 或 `HH:MM:SS`。
+
+#### 体系四：高频超大日志升级方案——微内核 Go 原生插件（INativeChartParser）
+对于高频巡检且体积达 **几十 GB** 的日志，外部脚本即使再优化也受限于单进程解释器启动开销与单核吞吐瓶颈。
+此时可在框架的 [`internal/worker/chart_engine.go`](file:///home/jason/code/distribute-storage-log-alalyzer/internal/worker/chart_engine.go) 中实现 `INativeChartParser` 接口：
+```go
+type INativeChartParser interface {
+    ID() string
+    Name() string
+    Description() string
+    Match(rule *model.ChartScriptRule, targetFilePath string) bool
+    ParseStream(ctx context.Context, pCtx NativeParseContext) (*model.ChartDataResponse, error)
+}
+```
+实现后通过 `RegisterNativeParser(...)` 注册，即可直接享有**框架多核 CPU 并行分块 Map-Reduce 流式扫描能力**，吞吐性能突破 **> 500MB/s**。
+
+#### 系统配置保护参数：
+- `CHART_SCRIPT_MAX_OUTPUT_MB`：脚本标准输出字节上限（默认 100MB），超出会保护性拦截；
+- `CHART_SCRIPT_TIMEOUT_SEC`：脚本执行超时保护（默认 120 秒），防止死循环。
 
 ### 4. 环境与解释器支持
 - 系统默认内置 `/usr/bin/python3`，同时支持配置为 `/bin/bash`、`/bin/sh`、`/usr/bin/perl` 或用户环境内的任意执行程序。
