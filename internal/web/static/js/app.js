@@ -7583,30 +7583,50 @@ print(json.dumps(result))
 
   getActiveAnomalies() {
     const data = this.activeChartData;
-    if (!data || !data.anomalies) return [];
-    const sel = this.activeChartState.selectedSeries;
-    const curGroup = this.activeChartState.currentGroup;
+    if (!data || !data.anomalies || data.anomalies.length === 0) return [];
+    const sel = this.activeChartState.selectedSeries || "__all__";
+    const curGroup = this.activeChartState.currentGroup || "__all__";
 
-    return data.anomalies.filter(a => {
-      if (sel && sel !== "__all__") {
+    const cacheKey = `${curGroup}__${sel}`;
+    if (this._cachedAnomaliesKey === cacheKey && this._cachedAnomalies) {
+      return this._cachedAnomalies;
+    }
+
+    if (!data._seriesGroupMap && data.series) {
+      const m = new Map();
+      data.series.forEach(s => {
+        const grp = s.group || s.Group || "";
+        if (s.name) m.set(s.name, grp);
+        if (s.metric) m.set(s.metric, grp);
+        if (s.target) m.set(s.target, grp);
+      });
+      data._seriesGroupMap = m;
+    }
+
+    const seriesGroupMap = data._seriesGroupMap;
+
+    const filtered = data.anomalies.filter(a => {
+      if (sel !== "__all__") {
         if (!a.metric) return false;
         return a.metric === sel || sel.startsWith(a.metric) || a.metric.startsWith(sel);
       }
-      if (curGroup && curGroup !== "__all__") {
-        const matchedSeries = data.series ? data.series.find(s => {
-          if (s.name === a.metric || (s.target && a.metric.includes(s.target))) {
-            const grp = s.group || s.Group;
-            return grp === curGroup;
-          }
-          return false;
-        }) : null;
-        if (matchedSeries) return true;
+      if (curGroup !== "__all__") {
+        if (seriesGroupMap) {
+          const g = seriesGroupMap.get(a.metric);
+          if (g && g === curGroup) return true;
+        }
         if (curGroup.includes("利用率") && (a.metric.includes("util") || a.metric.includes("利用率"))) return true;
         if (curGroup.includes("时延") && (a.metric.includes("await") || a.metric.includes("时延"))) return true;
+        if (curGroup.includes("IOPS") && a.metric.includes("IOPS")) return true;
+        if (curGroup.includes("带宽") && (a.metric.includes("吞吐") || a.metric.includes("带宽"))) return true;
         return false;
       }
       return true;
     });
+
+    this._cachedAnomaliesKey = cacheKey;
+    this._cachedAnomalies = filtered;
+    return filtered;
   },
 
   jumpCurrentAnomalyToLog() {
@@ -7747,6 +7767,8 @@ print(json.dumps(result))
     this.activeChartState.selectedSeries = "__all__";
     this.activeChartState.currentAnomalyIdx = 0;
     this.activeChartState.hoverIndex = -1;
+    this._cachedAnomaliesKey = null;
+    this._cachedAnomalies = null;
     document.getElementById("chart-tooltip-bubble").style.display = "none";
 
     const container = document.getElementById("chart-group-tabs");
@@ -7814,6 +7836,8 @@ print(json.dumps(result))
 
       const data = await res.json();
       this.activeChartData = data;
+      this._cachedAnomalies = null;
+      this._cachedAnomaliesKey = null;
 
       // 智能默认分组：若具备分组元数据且当前处于 __all__，默认切换至首个专业分组实现量纲隔离
       if (data.groups && data.groups.length > 0 && (!this.activeChartState.currentGroup || this.activeChartState.currentGroup === "__all__")) {
@@ -7949,7 +7973,10 @@ print(json.dumps(result))
 
     this.updateCurrentAnomalyDisplay();
 
-    list.forEach((a, idx) => {
+    const maxChips = 25;
+    const displayList = list.slice(0, maxChips);
+
+    displayList.forEach((a, idx) => {
       const chip = document.createElement("div");
       chip.className = `badge ${a.severity === "CRITICAL" ? "badge-danger" : "badge-warning"}`;
       chip.id = `chart-anomaly-chip-${idx}`;
@@ -7967,6 +7994,15 @@ print(json.dumps(result))
       `;
       chipsBox.appendChild(chip);
     });
+
+    if (list.length > maxChips) {
+      const more = document.createElement("span");
+      more.style.color = "var(--text-dim)";
+      more.style.fontSize = "11px";
+      more.style.padding = "2px 6px";
+      more.innerText = `...等共 ${list.length} 处突变告警 (可通过上/下一处按钮逐项聚焦跳转)`;
+      chipsBox.appendChild(more);
+    }
   },
 
   updateCurrentAnomalyDisplay() {

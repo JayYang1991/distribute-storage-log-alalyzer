@@ -436,18 +436,43 @@ func downsampleMinMax(resp model.ChartDataResponse, targetPoints int) model.Char
 	selectedIndicesMap[0] = struct{}{}
 	selectedIndicesMap[n-1] = struct{}{}
 
-	// 同时必须保留所有已识别出的突变异常点
+	// 最多保留前 20 个关键突变异常点，避免异常海量时点数失控
+	anomCount := 0
 	for _, a := range resp.Anomalies {
 		if a.Index >= 0 && a.Index < n {
 			selectedIndicesMap[a.Index] = struct{}{}
+			anomCount++
+			if anomCount >= 20 {
+				break
+			}
 		}
 	}
 
-	// 遍历所有指标系列，分桶寻找最大与最小点所在索引
-	for _, s := range resp.Series {
-		if len(s.Data) != n {
-			continue
+	// 选取单个最具敏感度与波动代表性的系列（优先利用率，其次时延）作为极值锚点，避免多系列导致点数乘积爆炸
+	var repSeries *model.ChartSeries
+	for i := range resp.Series {
+		s := &resp.Series[i]
+		mLower := strings.ToLower(s.Metric + " " + s.Name)
+		if strings.Contains(mLower, "util") || strings.Contains(mLower, "利用率") {
+			repSeries = s
+			break
 		}
+	}
+	if repSeries == nil && len(resp.Series) > 0 {
+		for i := range resp.Series {
+			s := &resp.Series[i]
+			mLower := strings.ToLower(s.Metric + " " + s.Name)
+			if strings.Contains(mLower, "await") || strings.Contains(mLower, "时延") {
+				repSeries = s
+				break
+			}
+		}
+	}
+	if repSeries == nil && len(resp.Series) > 0 {
+		repSeries = &resp.Series[0]
+	}
+
+	if repSeries != nil && len(repSeries.Data) == n {
 		for b := 0; b < numBuckets; b++ {
 			bStart := int(math.Floor(float64(b) * bucketSize))
 			bEnd := int(math.Floor(float64(b+1) * bucketSize))
@@ -464,7 +489,7 @@ func downsampleMinMax(resp model.ChartDataResponse, targetPoints int) model.Char
 			maxIdx := bStart
 
 			for i := bStart; i < bEnd; i++ {
-				v := s.Data[i]
+				v := repSeries.Data[i]
 				if v < minVal {
 					minVal = v
 					minIdx = i
@@ -477,6 +502,14 @@ func downsampleMinMax(resp model.ChartDataResponse, targetPoints int) model.Char
 
 			selectedIndicesMap[minIdx] = struct{}{}
 			selectedIndicesMap[maxIdx] = struct{}{}
+		}
+	} else {
+		// 备用：均匀等步长抽样
+		for i := 0; i < targetPoints; i++ {
+			idx := int(math.Floor(float64(i) * float64(n-1) / float64(targetPoints-1)))
+			if idx < n {
+				selectedIndicesMap[idx] = struct{}{}
+			}
 		}
 	}
 

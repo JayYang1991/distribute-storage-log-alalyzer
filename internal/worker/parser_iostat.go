@@ -177,8 +177,9 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 
 		devMetrics   = make(map[string]map[string][]float64)
 		deviceOrder  []string
-		deviceSeen   = make(map[string]bool)
-		currentBlock = make(map[string]map[string]float64)
+		deviceSeen     = make(map[string]bool)
+		currentBlock   = make(map[string]map[string]float64)
+		lastMetricVals = make(map[string]map[string]float64)
 	)
 
 	flushBlock := func() {
@@ -193,6 +194,9 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		for _, dev := range deviceOrder {
 			devData := devMetrics[dev]
 			blockVals := currentBlock[dev]
+			if lastMetricVals[dev] == nil {
+				lastMetricVals[dev] = make(map[string]float64)
+			}
 
 			for metricKey := range defaultIostatMetricMap {
 				var val float64
@@ -201,20 +205,42 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 				}
 				devData[metricKey] = append(devData[metricKey], val)
 
-				if metricKey == "%util" && val >= 85.0 {
-					severity := "WARNING"
-					if val >= 95.0 {
-						severity = "CRITICAL"
+				prevVal := lastMetricVals[dev][metricKey]
+				lastMetricVals[dev][metricKey] = val
+
+				// 智能突变点检测（仅在发生高水位跳变上升沿或显著阶跃时记录，全局最多保留 100 处，避免海量日志导致 DOM 崩溃）
+				if len(anomalies) < 100 {
+					if metricKey == "%util" && val >= 85.0 {
+						isStepUp := prevVal < 85.0 || (val >= 95.0 && prevVal < 95.0) || (val-prevVal >= 25.0)
+						if isStepUp || curTsIdx == 0 {
+							severity := "WARNING"
+							if val >= 95.0 {
+								severity = "CRITICAL"
+							}
+							anomalies = append(anomalies, model.ChartAnomaly{
+								Time:       currentTime,
+								Index:      curTsIdx,
+								Metric:     fmt.Sprintf("%s 磁盘利用率 (%%util)", dev),
+								Value:      val,
+								Severity:   severity,
+								Reason:     fmt.Sprintf("设备 %s 磁盘利用率骤增达到高水位 %.1f%%", dev, val),
+								LineNumber: int(lineIdx),
+							})
+						}
+					} else if (metricKey == "r_await" || metricKey == "w_await" || metricKey == "await") && val >= 100.0 {
+						isStepUp := prevVal < 100.0 || (val-prevVal >= 50.0)
+						if isStepUp || curTsIdx == 0 {
+							anomalies = append(anomalies, model.ChartAnomaly{
+								Time:       currentTime,
+								Index:      curTsIdx,
+								Metric:     fmt.Sprintf("%s 响应时延 (%s)", dev, metricKey),
+								Value:      val,
+								Severity:   "CRITICAL",
+								Reason:     fmt.Sprintf("设备 %s 响应时延过高告警 %.1fms", dev, val),
+								LineNumber: int(lineIdx),
+							})
+						}
 					}
-					anomalies = append(anomalies, model.ChartAnomaly{
-						Time:       currentTime,
-						Index:      curTsIdx,
-						Metric:     fmt.Sprintf("%s 磁盘利用率 (%%util)", dev),
-						Value:      val,
-						Severity:   severity,
-						Reason:     fmt.Sprintf("设备 %s 磁盘利用率骤增达到高水位 %.1f%%", dev, val),
-						LineNumber: int(lineIdx),
-					})
 				}
 			}
 		}
