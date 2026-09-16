@@ -637,13 +637,16 @@ func DetectAnomalies(xAxis []string, series []model.ChartSeries) []model.ChartAn
 			baseline = sortedVals[len(sortedVals)/2]
 		}
 
+		seriesAnomCount := 0
+		lastAnomIndex := -100
+
 		// 2. 遍历点位检测跃变
 		for i := 1; i < n; i++ {
 			val := s.Data[i]
 			prev := s.Data[i-1]
 			diff := math.Abs(val - prev)
 
-			// 条件 A: 相邻点剧烈跃变 (绝对变动显著，且相比基线或前值暴增 2 倍以上)
+			// 条件 A: 相邻点剧烈跃变 (绝对变动显著，且相比基线或前值暴增 1.5 倍以上)
 			isRatioSpike := false
 			refBase := math.Max(baseline, math.Max(prev, 1.0))
 			if diff >= 5.0 && (diff/refBase >= 1.5 || val >= refBase*2.5) {
@@ -659,6 +662,11 @@ func DetectAnomalies(xAxis []string, series []model.ChartSeries) []model.ChartAn
 			isCriticalQueue := val >= 10.0 && (strings.Contains(s.Name, "aqu-sz") || strings.Contains(s.Name, "队列"))
 
 			if isRatioSpike || isCriticalUtil || isCriticalAwait || isCriticalQueue {
+				// 避免同一个系列在紧密相邻点位持续同级别重复告警（除非发生突变跃变）
+				if i-lastAnomIndex < 2 && !isRatioSpike {
+					continue
+				}
+
 				reason := fmt.Sprintf("%s 突增至 %.1f%s (前值: %.1f%s, 波动: +%.1f)", s.Name, val, s.Unit, prev, s.Unit, diff)
 				if val < prev {
 					reason = fmt.Sprintf("%s 骤降至 %.1f%s (前值: %.1f%s, 跌落: -%.1f)", s.Name, val, s.Unit, prev, s.Unit, diff)
@@ -677,7 +685,10 @@ func DetectAnomalies(xAxis []string, series []model.ChartSeries) []model.ChartAn
 					Reason:   reason,
 				})
 
-				if len(anomalies) >= 60 {
+				lastAnomIndex = i
+				seriesAnomCount++
+				// 单个系列上限 20 个，防止单一设备持续告警将名额占满，保证各时间段与其他设备均能展示
+				if seriesAnomCount >= 20 {
 					break
 				}
 			}
@@ -689,8 +700,8 @@ func DetectAnomalies(xAxis []string, series []model.ChartSeries) []model.ChartAn
 		return anomalies[i].Index < anomalies[j].Index
 	})
 
-	if len(anomalies) > 60 {
-		anomalies = anomalies[:60]
+	if len(anomalies) > 100 {
+		anomalies = anomalies[:100]
 	}
 
 	return anomalies
@@ -721,22 +732,10 @@ func filterResponseByGroup(allResp *model.ChartDataResponse, targetGroup string)
 		}
 	}
 
-	// 突变点按组过滤
+	// 核心优化：针对当前目标分组系列独立计算突变告警！
+	// 避免全局全维度检测时名额被前面的维度（如读写IOPS）抢光，导致磁盘利用率等组只分到 1~2 个突变点的缺陷
 	var filteredAnomalies []model.ChartAnomaly
-	if len(allResp.Anomalies) > 0 {
-		seriesNameMap := make(map[string]bool)
-		for _, s := range filteredSeries {
-			seriesNameMap[s.Name] = true
-		}
-		for _, a := range allResp.Anomalies {
-			if seriesNameMap[a.Metric] || strings.Contains(a.Metric, targetGroupName) {
-				filteredAnomalies = append(filteredAnomalies, a)
-			}
-		}
-	}
-
-	// 若该组暂无突变点，针对当前分组数据动态跑一次突变检测
-	if len(filteredAnomalies) == 0 && len(filteredSeries) > 0 && len(allResp.XAxis.Data) > 0 {
+	if len(filteredSeries) > 0 && len(allResp.XAxis.Data) > 0 {
 		filteredAnomalies = DetectAnomalies(allResp.XAxis.Data, filteredSeries)
 	}
 

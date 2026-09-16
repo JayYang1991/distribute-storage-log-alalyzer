@@ -1210,6 +1210,72 @@ func TestChartEngine_MultiCoreChunkParallelAndZeroMsGroupSwitch(t *testing.T) {
 	}
 }
 
+func TestChartEngine_AllTimeRangeAnomaliesNotTruncated(t *testing.T) {
+	tmpDir := t.TempDir()
+	logFile := filepath.Join(tmpDir, "multi_anomalies_iostat.log")
+
+	// 构造在整个时间轴前段、中段、后段分别包含突发告警的日志
+	var sb strings.Builder
+	sb.WriteString("Linux 5.15.0-generic (node-1) \t09/16/2026 \t_x86_64_\t(32 CPU)\n\n")
+
+	baseT := time.Date(2026, 9, 16, 10, 0, 0, 0, time.UTC)
+	// 50 个采样周期，制造 6 个不同时间点的突变（读IOPS 3 处，磁盘利用率 6 处分布于前段、中段、后段）
+	anomTimes := map[int]float64{
+		5:  96.5, // 前段
+		12: 95.0, // 前段
+		25: 98.2, // 中段
+		32: 99.0, // 中段
+		40: 97.5, // 后段
+		48: 99.8, // 后段
+	}
+
+	for i := 0; i < 50; i++ {
+		cur := baseT.Add(time.Duration(i) * time.Second)
+		sb.WriteString(fmt.Sprintf("Time: %s\n", cur.Format("15:04:05")))
+		sb.WriteString("Device            r/s     w/s     rkB/s     wkB/s   rrqm/s   wrqm/s  %rrqm  %wrqm r_await w_await aqu-sz rareq-sz wareq-sz  svctm  %util\n")
+		
+		rIOPS := 50.0
+		if i%10 == 0 {
+			rIOPS = 5000.0 // 制造读IOPS突变
+		}
+		utilVal := 10.0
+		if spike, ok := anomTimes[i]; ok {
+			utilVal = spike
+		}
+		sb.WriteString(fmt.Sprintf("sda             %6.2f  100.00    512.00    800.00     0.00     0.00   0.00   0.00    1.20    2.50   0.80    16.00    16.00   0.20  %5.2f\n\n",
+			rIOPS, utilVal))
+	}
+
+	if err := os.WriteFile(logFile, []byte(sb.String()), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	rule := &model.ChartScriptRule{
+		ID:          "chart_script_iostat_default",
+		Name:        "Linux iostat 全盘多维度性能时序分析 (Go 原生)",
+		Interpreter: "native:iostat",
+		Enabled:     true,
+	}
+
+	engine := NewChartEngine()
+	// 查询全景下的“磁盘利用率”
+	resp, err := engine.ExecuteScript(context.Background(), rule, logFile, "磁盘利用率", "", "", 1500)
+	if err != nil {
+		t.Fatalf("执行失败: %v", err)
+	}
+
+	t.Logf("全景下捕获到的'磁盘利用率'突变数量: %d", len(resp.Anomalies))
+	for idx, a := range resp.Anomalies {
+		t.Logf("  [%d] 时间: %s, 指标: %s, 峰值: %.1f%%, 级别: %s, 原因: %s", idx+1, a.Time, a.Metric, a.Value, a.Severity, a.Reason)
+	}
+
+	// 必须捕获到分布于前段、中段、后段的所有 6 处突变，坚决杜绝“只能展示前2个”！
+	if len(resp.Anomalies) < 6 {
+		t.Fatalf("严重回归错误：全景下磁盘利用率突变数量仅为 %d，少于预期的 6 处！后段突变被错误截断！", len(resp.Anomalies))
+	}
+}
+
+
 
 
 
