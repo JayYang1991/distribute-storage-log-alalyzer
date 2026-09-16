@@ -1072,6 +1072,10 @@ func (s *Store) initDefaultChartScripts() error {
 # 针对 echo "timestamp $(awk '{print $1}' /proc/meminfo | tr -d ':' | xargs)" 等周期性平铺或多行输出具备零拷贝秒级解析能力。
 # 智能过滤杂乱日志行(Syslog、内核报错、Shell回显与各类无关文本)，支持物理内存核心水位、脏页刷盘、Slab开销、匿名页、Swap及巨页 6 核心维度分析。
 `
+	nativeIpcsNote := `# 内置 Go 原生高性能解析引擎 (微内核插件架构)
+# 针对 echo "[ date: $(date) ]"; ipcs 等周期性输出具备零拷贝秒级解析能力。
+# 智能过滤杂乱日志行(Syslog、内核报错、Shell回显与各类无关文本)，支持全局总量概览、共享内存(段数/容量/连接)、信号量集与消息队列 4 核心维度分析。
+`
 
 	defaultIostatRule := &model.ChartScriptRule{
 		ID:            "chart_script_iostat_default",
@@ -1088,12 +1092,12 @@ func (s *Store) initDefaultChartScripts() error {
 
 	defaultSarDevRule := &model.ChartScriptRule{
 		ID:            "chart_script_sar_dev_default",
-		Name:          "Linux sar -n DEV 网卡流量与PPS多维时序分析 (Go 原生)",
-		FilePattern:   `(?i).*(?:sar.*dev|sar|net).*\.log$`,
+		Name:          "Linux sar -n DEV 网卡流量多维时序分析 (Go 原生)",
+		FilePattern:   `(?i).*(?:sar.*dev|network|nic|net).*\.log$`,
 		Interpreter:   "native:sar_dev",
 		ScriptContent: nativeSarDevNote,
 		ScriptName:    "builtin:sar_dev",
-		Description:   "Go 原生高性能解析 sar -n DEV 周期性网卡流量指标(吞吐/PPS/利用率)，自动强力过滤夹杂的系统/内核日志与汇总行，按 6 核心网络性能维度聚合展示",
+		Description:   "Go 原生高性能解析 sar -n DEV 周期性网卡日志，自动过滤各类无关杂质日志，按吞吐/报文数/丢包/错包等 6 核心网络性能维度聚合展示",
 		Enabled:       true,
 		CreatedAt:     time.Now(),
 		UpdatedAt:     time.Now(),
@@ -1106,7 +1110,7 @@ func (s *Store) initDefaultChartScripts() error {
 		Interpreter:   "native:buddyinfo",
 		ScriptContent: nativeBuddyInfoNote,
 		ScriptName:    "builtin:buddyinfo",
-		Description:   "Go 原生高性能解析 /proc/buddyinfo 周期性内存分布与碎片化指标，自动强力过滤夹杂的系统/内核日志与shell回显，按总空闲容量、高/中/低阶连续内存块及碎片化比率 5 核心维度聚合展示",
+		Description:   "Go 原生高性能解析 /proc/buddyinfo 周期性内存分页日志，自动过滤各类无关杂质日志，按各区空闲容量/高阶大块/中阶/低阶/碎片化比率 5 核心维度聚合展示",
 		Enabled:       true,
 		CreatedAt:     time.Now(),
 		UpdatedAt:     time.Now(),
@@ -1114,8 +1118,8 @@ func (s *Store) initDefaultChartScripts() error {
 
 	defaultVmstatRule := &model.ChartScriptRule{
 		ID:            "chart_script_vmstat_default",
-		Name:          "Linux vmstat 系统核心性能多维时序分析 (Go 原生)",
-		FilePattern:   `(?i).*(?:vmstat).*\.log$`,
+		Name:          "Linux vmstat 系统核心指标多维时序分析 (Go 原生)",
+		FilePattern:   `(?i).*(?:vmstat|vm_stat).*\.log$`,
 		Interpreter:   "native:vmstat",
 		ScriptContent: nativeVmstatNote,
 		ScriptName:    "builtin:vmstat",
@@ -1138,7 +1142,20 @@ func (s *Store) initDefaultChartScripts() error {
 		UpdatedAt:     time.Now(),
 	}
 
-	defaultRules := []*model.ChartScriptRule{defaultIostatRule, defaultSarDevRule, defaultBuddyInfoRule, defaultVmstatRule, defaultMeminfoRule}
+	defaultIpcsRule := &model.ChartScriptRule{
+		ID:            "chart_script_ipcs_default",
+		Name:          "Linux ipcs 进程间通信多维时序分析 (Go 原生)",
+		FilePattern:   `(?i).*(?:ipcs|ipc_info|ipc).*\.log$`,
+		Interpreter:   "native:ipcs",
+		ScriptContent: nativeIpcsNote,
+		ScriptName:    "builtin:ipcs",
+		Description:   "Go 原生高性能解析 ipcs 周期性时序数据，自动强力过滤夹杂的系统/内核日志与shell回显，按全局总量、共享内存、信号量集与消息队列 4 核心维度聚合展示",
+		Enabled:       true,
+		CreatedAt:     time.Now(),
+		UpdatedAt:     time.Now(),
+	}
+
+	defaultRules := []*model.ChartScriptRule{defaultIostatRule, defaultSarDevRule, defaultBuddyInfoRule, defaultVmstatRule, defaultMeminfoRule, defaultIpcsRule}
 
 	rules, err := s.ListChartScripts()
 	if err == nil && len(rules) > 0 {
@@ -1183,6 +1200,14 @@ func (s *Store) initDefaultChartScripts() error {
 				existing.UpdatedAt = time.Now()
 				_ = s.SaveChartScript(existing)
 			} else if def.ID == "chart_script_meminfo_default" && existing.Interpreter != "native:meminfo" {
+				existing.Interpreter = def.Interpreter
+				existing.ScriptName = def.ScriptName
+				existing.ScriptContent = def.ScriptContent
+				existing.Name = def.Name
+				existing.Description = def.Description
+				existing.UpdatedAt = time.Now()
+				_ = s.SaveChartScript(existing)
+			} else if def.ID == "chart_script_ipcs_default" && existing.Interpreter != "native:ipcs" {
 				existing.Interpreter = def.Interpreter
 				existing.ScriptName = def.ScriptName
 				existing.ScriptContent = def.ScriptContent
