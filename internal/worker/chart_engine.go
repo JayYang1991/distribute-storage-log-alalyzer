@@ -22,7 +22,7 @@ import (
 
 const (
 	defaultMaxChartPoints = 1500
-	chartEngineVersion    = "v1.3.0-anomalies-all-groups"
+	chartEngineVersion    = "v1.4.0-parallel-fullgroup-0ms"
 )
 
 var (
@@ -90,7 +90,7 @@ func (e *ChartEngine) ExecuteScript(
 		return nil, errors.New("target path is a directory, not a log file")
 	}
 
-	// 2. 检查持久化缓存 (L1 级加速：文件指纹+规则更新时间+时间窗口+目标分组，首次解析后 0ms 秒开)
+	// 2. 检查持久化缓存 (L1 级加速：文件指纹+规则更新时间+时间窗口+目标分组)
 	cacheKey := computeChartCacheKey(targetFilePath, fileInfo, rule, targetGroup, startTime, endTime, maxPoints)
 	cacheDir := filepath.Join(os.TempDir(), "dist_chart_cache")
 	cacheFile := filepath.Join(cacheDir, fmt.Sprintf("chart_%s.json", cacheKey))
@@ -98,11 +98,24 @@ func (e *ChartEngine) ExecuteScript(
 		return cachedData, nil
 	}
 
+	// 2.1 核心加速：检查全维度全量预降采样缓存 (Full-Dimension Cache，命中即实现 0ms 瞬间换组)
+	fullCacheKey := computeChartCacheKey(targetFilePath, fileInfo, rule, "__all__", startTime, endTime, maxPoints)
+	fullCacheFile := filepath.Join(cacheDir, fmt.Sprintf("chart_%s.json", fullCacheKey))
+	if cachedFullData, err := loadChartCache(fullCacheFile); err == nil && cachedFullData != nil {
+		if targetGroup != "" && targetGroup != "__all__" {
+			filtered := filterResponseByGroup(cachedFullData, targetGroup)
+			saveChartCache(cacheDir, cacheFile, filtered)
+			return filtered, nil
+		}
+		return cachedFullData, nil
+	}
+
 	// 3. 检查是否可走 Go 原生微内核插件极速解析旁路 (Fast-Path Native Plugin Engine, 提速 30~50 倍)
 	if nativeParser := FindNativeParser(rule, targetFilePath); nativeParser != nil {
+		// 原生解析器采用一次性全量提取与降采样，一劳永逸生成 9 核心性能维度全集
 		nativeResp, nativeErr := nativeParser.ParseStream(ctx, NativeParseContext{
 			TargetFilePath: targetFilePath,
-			TargetGroup:    targetGroup,
+			TargetGroup:    "__all__", // 始终生成全维度完整集合并降采样
 			StartTime:      startTime,
 			EndTime:        endTime,
 			MaxPoints:      maxPoints,
@@ -114,11 +127,18 @@ func (e *ChartEngine) ExecuteScript(
 			}
 			nativeResp.MatchedFile = filepath.Base(targetFilePath)
 			nativeResp.ScriptRuleID = rule.ID
-			// 自动突变识别：若原生插件返回的当前分组未自带突变或被列剪枝过滤，使用统计学差分算法补全
+			// 自动突变识别：若原生插件返回的数据未自带突变，使用统计学差分算法补全
 			if len(nativeResp.Anomalies) == 0 && len(nativeResp.Series) > 0 && len(nativeResp.XAxis.Data) > 0 {
 				nativeResp.Anomalies = DetectAnomalies(nativeResp.XAxis.Data, nativeResp.Series)
 			}
-			saveChartCache(cacheDir, cacheFile, nativeResp)
+			// 将全量预降采样数据持久化至全维度缓存，供后续任意分组 0ms 瞬间秒开！
+			saveChartCache(cacheDir, fullCacheFile, nativeResp)
+
+			if targetGroup != "" && targetGroup != "__all__" {
+				filtered := filterResponseByGroup(nativeResp, targetGroup)
+				saveChartCache(cacheDir, cacheFile, filtered)
+				return filtered, nil
+			}
 			return nativeResp, nil
 		}
 	}
@@ -597,7 +617,7 @@ func downsampleMinMax(resp model.ChartDataResponse, targetPoints int) model.Char
 func DetectAnomalies(xAxis []string, series []model.ChartSeries) []model.ChartAnomaly {
 	var anomalies []model.ChartAnomaly
 	n := len(xAxis)
-	if n < 3 {
+	if n < 2 {
 		return anomalies
 	}
 
@@ -680,5 +700,51 @@ func DetectAnomalies(xAxis []string, series []model.ChartSeries) []model.ChartAn
 
 func detectAnomalies(xAxis []string, series []model.ChartSeries) []model.ChartAnomaly {
 	return DetectAnomalies(xAxis, series)
+}
+
+// filterResponseByGroup 从全维度全量预降采样数据中毫秒级切片过滤出目标分组的数据 (实现 0ms 瞬间换组)
+func filterResponseByGroup(allResp *model.ChartDataResponse, targetGroup string) *model.ChartDataResponse {
+	if allResp == nil || targetGroup == "" || targetGroup == "__all__" {
+		return allResp
+	}
+
+	targetGroupName := targetGroup
+	for _, g := range allResp.Groups {
+		if g.ID == targetGroup || g.Name == targetGroup {
+			targetGroupName = g.Name
+			break
+		}
+	}
+
+	filteredSeries := make([]model.ChartSeries, 0, len(allResp.Series))
+	for _, s := range allResp.Series {
+		if s.Group == targetGroupName || s.Group == targetGroup {
+			filteredSeries = append(filteredSeries, s)
+		}
+	}
+
+	// 突变点按组过滤
+	var filteredAnomalies []model.ChartAnomaly
+	if len(allResp.Anomalies) > 0 {
+		seriesNameMap := make(map[string]bool)
+		for _, s := range filteredSeries {
+			seriesNameMap[s.Name] = true
+		}
+		for _, a := range allResp.Anomalies {
+			if seriesNameMap[a.Metric] || strings.Contains(a.Metric, targetGroupName) {
+				filteredAnomalies = append(filteredAnomalies, a)
+			}
+		}
+	}
+
+	// 若该组暂无突变点，针对当前分组数据动态跑一次突变检测
+	if len(filteredAnomalies) == 0 && len(filteredSeries) > 0 && len(allResp.XAxis.Data) > 0 {
+		filteredAnomalies = DetectAnomalies(allResp.XAxis.Data, filteredSeries)
+	}
+
+	resCopy := *allResp
+	resCopy.Series = filteredSeries
+	resCopy.Anomalies = filteredAnomalies
+	return &resCopy
 }
 

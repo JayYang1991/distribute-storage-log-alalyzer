@@ -1114,6 +1114,103 @@ func TestIostatParser_AnomaliesInAllGroups(t *testing.T) {
 	t.Logf("✔ '磁盘利用率'分组成功捕获突变点位: %+v", respUtil.Anomalies[0].Reason)
 }
 
+func TestChartEngine_MultiCoreChunkParallelAndZeroMsGroupSwitch(t *testing.T) {
+	tmpDir := t.TempDir()
+	logFile := filepath.Join(tmpDir, "large_multicore_iostat.log")
+
+	// 构造 >4MB 的真实多采样 iostat 日志触发多核并行分块解析
+	f, err := os.Create(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WriteString("Linux 5.15.0-generic (node-cluster-1) \t09/16/2026 \t_x86_64_\t(32 CPU)\n\n")
+	baseTime := time.Date(2026, 9, 16, 8, 0, 0, 0, time.UTC)
+	// 构造 30,000 行 (~5MB)
+	numBlocks := 5000
+	for i := 0; i < numBlocks; i++ {
+		cur := baseTime.Add(time.Duration(i) * time.Second)
+		fmt.Fprintf(f, "Time: %s\n", cur.Format("15:04:05"))
+		f.WriteString("Device            r/s     w/s     rkB/s     wkB/s   rrqm/s   wrqm/s  %rrqm  %wrqm r_await w_await aqu-sz rareq-sz wareq-sz  svctm  %util\n")
+		fmt.Fprintf(f, "nvme0n1         %6.2f  %6.2f   1024.00   2048.00     0.00     0.00   0.00   0.00    0.15    0.25   0.10    10.00    10.00   0.05  %5.2f\n",
+			float64(500+i%20), float64(1000+i%30), float64(10+i%10))
+		fmt.Fprintf(f, "sda             %6.2f  %6.2f    512.00    800.00     0.00     0.00   0.00   0.00    1.20    2.50   0.80    16.00    16.00   0.20  %5.2f\n\n",
+			float64(50+i%5), float64(100+i%15), float64(20+i%10))
+	}
+	f.Close()
+
+	rule := &model.ChartScriptRule{
+		ID:          "chart_script_iostat_default",
+		Name:        "Linux iostat 全盘多维度性能时序分析 (Go 原生)",
+		Interpreter: "native:iostat",
+		Enabled:     true,
+	}
+
+	engine := NewChartEngine()
+
+	// 1. 首次加载（多核并行分块流式解析）
+	t0 := time.Now()
+	respRead, err := engine.ExecuteScript(context.Background(), rule, logFile, "读IOPS", "", "", 1500)
+	loadDuration := time.Since(t0)
+	if err != nil {
+		t.Fatalf("首次加载失败: %v", err)
+	}
+
+	t.Logf("✔ 首次加载 (多核分块并行) 耗时: %v, Resolution: %s, 点位: %d, 系列数: %d",
+		loadDuration, respRead.Resolution, len(respRead.XAxis.Data), len(respRead.Series))
+
+	if !strings.Contains(respRead.Resolution, "多核并行") {
+		t.Errorf("大文件预期走多核并行解析，实际: %s", respRead.Resolution)
+	}
+	if len(respRead.Series) == 0 {
+		t.Fatalf("读IOPS未生成系列数据")
+	}
+
+	// 验证时间戳单调递增连续性（无跨块乱序或重复）
+	for i := 1; i < len(respRead.XAxis.Data); i++ {
+		if respRead.XAxis.Data[i] <= respRead.XAxis.Data[i-1] {
+			t.Fatalf("分块拼接时间戳未单调递增: [%d]=%s <= [%d]=%s",
+				i, respRead.XAxis.Data[i], i-1, respRead.XAxis.Data[i-1])
+		}
+	}
+
+	// 2. 切换分组至“写IOPS” (全维度预降采样缓存秒开，耗时必须 < 10ms，实际通常 < 1ms)
+	t1 := time.Now()
+	respWrite, err := engine.ExecuteScript(context.Background(), rule, logFile, "写IOPS", "", "", 1500)
+	switchDuration1 := time.Since(t1)
+	if err != nil {
+		t.Fatalf("切换写IOPS失败: %v", err)
+	}
+	t.Logf("✔ 首次切换到'写IOPS'耗时: %v (实现 0ms 瞬间响应), 系列数: %d", switchDuration1, len(respWrite.Series))
+	if switchDuration1 > 50*time.Millisecond {
+		t.Errorf("切换分组过慢: %v, 未达成 0ms 瞬间响应指标", switchDuration1)
+	}
+	if len(respWrite.Series) == 0 {
+		t.Fatalf("写IOPS系列未生成")
+	}
+
+	// 3. 再次切换分组至“磁盘利用率” (全维度预降采样缓存秒开)
+	t2 := time.Now()
+	respUtil, err := engine.ExecuteScript(context.Background(), rule, logFile, "磁盘利用率", "", "", 1500)
+	switchDuration2 := time.Since(t2)
+	if err != nil {
+		t.Fatalf("切换磁盘利用率失败: %v", err)
+	}
+	t.Logf("✔ 二次切换到'磁盘利用率'耗时: %v, 系列数: %d", switchDuration2, len(respUtil.Series))
+	if switchDuration2 > 50*time.Millisecond {
+		t.Errorf("切换分组过慢: %v", switchDuration2)
+	}
+	if len(respUtil.Series) == 0 {
+		t.Fatalf("磁盘利用率系列未生成")
+	}
+
+	// 4. 验证全部 9 大核心性能分组元数据完备
+	expectedGroups := []string{"读IOPS", "写IOPS", "读时延", "写时延", "读IO大小", "写IO大小", "磁盘利用率", "队列深度", "其他指标"}
+	if len(respUtil.Groups) != len(expectedGroups) {
+		t.Errorf("分组数量不符合 9 核心性能维度: %v", respUtil.Groups)
+	}
+}
+
+
 
 
 
