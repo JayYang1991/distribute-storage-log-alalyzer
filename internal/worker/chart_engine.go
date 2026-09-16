@@ -22,7 +22,7 @@ import (
 
 const (
 	defaultMaxChartPoints = 1500
-	chartEngineVersion    = "v1.4.0-parallel-fullgroup-0ms"
+	chartEngineVersion    = "v1.5.0-full-raw-anomaly-coverage"
 )
 
 var (
@@ -239,9 +239,20 @@ func (e *ChartEngine) ExecuteScript(
 		rawResp = sliceByTimeWindow(rawResp, startTime, endTime)
 	}
 
-	// 6. 自动突变识别 (若脚本未主动提供，框架自动执行统计学跃变与阈值检测)
+	// 6. 自动突变识别 (若脚本未主动提供，框架在原始高精点位上按分组独立执行检测，确保各组全景突变 100% 完整捕捉)
 	if len(rawResp.Anomalies) == 0 && len(rawResp.Series) > 0 && len(rawResp.XAxis.Data) > 0 {
-		rawResp.Anomalies = DetectAnomalies(rawResp.XAxis.Data, rawResp.Series)
+		groupSeriesMap := make(map[string][]model.ChartSeries)
+		for _, s := range rawResp.Series {
+			groupSeriesMap[s.Group] = append(groupSeriesMap[s.Group], s)
+		}
+		var allRawAnomalies []model.ChartAnomaly
+		for _, gSeries := range groupSeriesMap {
+			if len(gSeries) > 0 {
+				gAnoms := DetectAnomalies(rawResp.XAxis.Data, gSeries)
+				allRawAnomalies = append(allRawAnomalies, gAnoms...)
+			}
+		}
+		rawResp.Anomalies = allRawAnomalies
 	}
 
 	// 7. 自适应极值降采样 (Min-Max Bucket Downsampling)
@@ -481,15 +492,10 @@ func downsampleMinMax(resp model.ChartDataResponse, targetPoints int) model.Char
 	selectedIndicesMap[0] = struct{}{}
 	selectedIndicesMap[n-1] = struct{}{}
 
-	// 最多保留前 20 个关键突变异常点，避免异常海量时点数失控
-	anomCount := 0
+	// 核心保证：将所有突变异常点 100% 全保收录至降采样索引集合中（绝不截断），确保所有关键跳变与峰值点绝对不丢失
 	for _, a := range resp.Anomalies {
 		if a.Index >= 0 && a.Index < n {
 			selectedIndicesMap[a.Index] = struct{}{}
-			anomCount++
-			if anomCount >= 20 {
-				break
-			}
 		}
 	}
 
@@ -812,16 +818,39 @@ func filterResponseByGroup(allResp *model.ChartDataResponse, targetGroup string)
 	}
 
 	filteredSeries := make([]model.ChartSeries, 0, len(allResp.Series))
+	seriesNameMap := make(map[string]struct{})
 	for _, s := range allResp.Series {
 		if s.Group == targetGroupName || s.Group == targetGroup {
 			filteredSeries = append(filteredSeries, s)
+			seriesNameMap[s.Name] = struct{}{}
+			if s.Metric != "" {
+				seriesNameMap[s.Metric] = struct{}{}
+			}
 		}
 	}
 
-	// 核心优化：针对当前目标分组系列独立计算突变告警！
-	// 避免全局全维度检测时名额被前面的维度（如读写IOPS）抢光，导致磁盘利用率等组只分到 1~2 个突变点的缺陷
+	// 核心革新：直接从全量预降采样突变列表中精准提取属于当前目标分组的所有突变事件（100% 原始高精检测成果）
 	var filteredAnomalies []model.ChartAnomaly
-	if len(filteredSeries) > 0 && len(allResp.XAxis.Data) > 0 {
+	for _, a := range allResp.Anomalies {
+		if _, ok := seriesNameMap[a.Metric]; ok {
+			filteredAnomalies = append(filteredAnomalies, a)
+			continue
+		}
+		// 容错匹配：判断 a.Metric 与组内系列名称的双向包含关系
+		matched := false
+		for sName := range seriesNameMap {
+			if strings.Contains(a.Metric, sName) || strings.Contains(sName, a.Metric) {
+				matched = true
+				break
+			}
+		}
+		if matched {
+			filteredAnomalies = append(filteredAnomalies, a)
+		}
+	}
+
+	// 若未提取到任何突变（例如全量未预计算或回退兼容），在当前分组系列上动态运行检测兜底
+	if len(filteredAnomalies) == 0 && len(filteredSeries) > 0 && len(allResp.XAxis.Data) > 0 {
 		filteredAnomalies = DetectAnomalies(allResp.XAxis.Data, filteredSeries)
 	}
 

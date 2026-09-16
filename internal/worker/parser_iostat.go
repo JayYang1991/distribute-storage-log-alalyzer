@@ -676,7 +676,23 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		TotalPoints: rawTotal,
 	}
 
-	// 一次性全局极值降采样 (9 大核心性能维度同时完成降采样，每条曲线收敛至 1500 点，内存占用仅 1~2MB)
+	// 1. 核心革新：在全量原始高精采样点位上，按分组分别独立运行突变识别！
+	// 彻底消除由于降采样抹平离群值导致的漏报，确保全景模式下每个分组（读写IOPS/时延/大小/利用率/队列）前中后段所有突变 100% 完整捕获
+	groupSeriesMap := make(map[string][]model.ChartSeries)
+	for _, s := range series {
+		groupSeriesMap[s.Group] = append(groupSeriesMap[s.Group], s)
+	}
+
+	var allRawAnomalies []model.ChartAnomaly
+	for _, gMeta := range defaultIostatGroups {
+		if gSeries, ok := groupSeriesMap[gMeta.Name]; ok && len(gSeries) > 0 {
+			gAnomalies := DetectAnomalies(finalTimestamps, gSeries)
+			allRawAnomalies = append(allRawAnomalies, gAnomalies...)
+		}
+	}
+	resp.Anomalies = allRawAnomalies
+
+	// 2. 一次性全局极值降采样 (所有突变异常点 100% 全保收录至采样点集合中，无一遗漏)
 	if rawTotal > maxPoints {
 		downsampledResp := downsampleMinMax(*resp, maxPoints)
 		downsampledResp.Downsampled = true
@@ -694,11 +710,6 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 	if len(resp.XAxis.Data) > 0 {
 		resp.StartTime = resp.XAxis.Data[0]
 		resp.EndTime = resp.XAxis.Data[len(resp.XAxis.Data)-1]
-	}
-
-	// 针对全量时序曲线启用自适应统计学稳健突变检测
-	if len(resp.Series) > 0 && len(resp.XAxis.Data) > 0 {
-		resp.Anomalies = DetectAnomalies(resp.XAxis.Data, resp.Series)
 	}
 
 	return resp, nil

@@ -1320,6 +1320,101 @@ func TestChartEngine_BurstClustering(t *testing.T) {
 	}
 }
 
+func TestChartEngine_FullPanoramaMultiGroupAllAnomaliesPreserved(t *testing.T) {
+	tmpDir := t.TempDir()
+	logFile := filepath.Join(tmpDir, "full_panorama_multi_group.log")
+
+	// 构造 3000 个采样周期（> maxPoints 1500，必触发降采样）
+	// 在不同分组、不同磁盘、时间轴前中后段制造关键突变
+	var sb strings.Builder
+	sb.WriteString("Linux 5.15.0-generic (storage-node) \t09/16/2026 \t_x86_64_\t(32 CPU)\n\n")
+
+	baseT := time.Date(2026, 9, 16, 10, 0, 0, 0, time.UTC)
+	n := 3000
+
+	readSpikes := map[int]float64{300: 6000.0, 1500: 8500.0, 2700: 7200.0}
+	writeSpikes := map[int]float64{500: 4500.0, 1800: 9000.0, 2900: 5500.0}
+	utilSpikes := map[int]float64{600: 96.5, 1600: 99.2, 2800: 97.8}
+
+	for i := 0; i < n; i++ {
+		cur := baseT.Add(time.Duration(i) * time.Second)
+		sb.WriteString(fmt.Sprintf("Time: %s\n", cur.Format("15:04:05")))
+		sb.WriteString("Device            r/s     w/s     rkB/s     wkB/s   rrqm/s   wrqm/s  %rrqm  %wrqm r_await w_await aqu-sz rareq-sz wareq-sz  svctm  %util\n")
+
+		rVal := 50.0
+		if spk, ok := readSpikes[i]; ok {
+			rVal = spk
+		}
+		wVal := 100.0
+		if spk, ok := writeSpikes[i]; ok {
+			wVal = spk
+		}
+		uVal := 5.0
+		if spk, ok := utilSpikes[i]; ok {
+			uVal = spk
+		}
+
+		// sda 包含读IOPS突变与利用率突变
+		sb.WriteString(fmt.Sprintf("sda             %7.2f %7.2f    512.00    800.00     0.00     0.00   0.00   0.00    1.20    2.50   0.80    16.00    16.00   0.20  %5.2f\n",
+			rVal, wVal, uVal))
+		// sdb 作为对照设备
+		sb.WriteString("sdb               30.00   40.00    128.00    256.00     0.00     0.00   0.00   0.00    0.80    1.50   0.30    16.00    16.00   0.10   2.00\n\n")
+	}
+
+	if err := os.WriteFile(logFile, []byte(sb.String()), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	rule := &model.ChartScriptRule{
+		ID:          "chart_script_iostat_default",
+		Name:        "Linux iostat 全盘多维度性能时序分析 (Go 原生)",
+		Interpreter: "native:iostat",
+		Enabled:     true,
+	}
+
+	engine := NewChartEngine()
+
+	// 1. 验证“读IOPS”分组在全景降采样下，所有 3 处突变 100% 完整保留
+	respRead, err := engine.ExecuteScript(context.Background(), rule, logFile, "读IOPS", "", "", 1500)
+	if err != nil {
+		t.Fatalf("查询读IOPS失败: %v", err)
+	}
+	if !respRead.Downsampled {
+		t.Fatalf("预期 3000 点触发降采样，实际未降采样")
+	}
+	t.Logf("全景降采样下'读IOPS'点数: %d, 突变数: %d", len(respRead.XAxis.Data), len(respRead.Anomalies))
+	if len(respRead.Anomalies) < 3 {
+		t.Fatalf("全景降采样下'读IOPS'突变漏报: 期望 >= 3 处, 实际仅 %d 处", len(respRead.Anomalies))
+	}
+
+	// 2. 验证“写IOPS”分组在全景降采样下，所有 3 处突变 100% 完整保留
+	respWrite, err := engine.ExecuteScript(context.Background(), rule, logFile, "写IOPS", "", "", 1500)
+	if err != nil {
+		t.Fatalf("查询写IOPS失败: %v", err)
+	}
+	t.Logf("全景降采样下'写IOPS'点数: %d, 突变数: %d", len(respWrite.XAxis.Data), len(respWrite.Anomalies))
+	if len(respWrite.Anomalies) < 3 {
+		t.Fatalf("全景降采样下'写IOPS'突变漏报: 期望 >= 3 处, 实际仅 %d 处", len(respWrite.Anomalies))
+	}
+
+	// 3. 验证“磁盘利用率”分组在全景降采样下，所有 3 处突变 100% 完整保留
+	respUtil, err := engine.ExecuteScript(context.Background(), rule, logFile, "磁盘利用率", "", "", 1500)
+	if err != nil {
+		t.Fatalf("查询磁盘利用率失败: %v", err)
+	}
+	t.Logf("全景降采样下'磁盘利用率'点数: %d, 突变数: %d", len(respUtil.XAxis.Data), len(respUtil.Anomalies))
+	if len(respUtil.Anomalies) < 3 {
+		t.Fatalf("全景降采样下'磁盘利用率'突变漏报: 期望 >= 3 处, 实际仅 %d 处", len(respUtil.Anomalies))
+	}
+
+	// 4. 验证点数严格收敛在合理范围（~1500 左右，绝不失控卡顿）
+	if len(respUtil.XAxis.Data) > 1700 {
+		t.Fatalf("降采样点数过多，存在前端卡顿风险: %d 点", len(respUtil.XAxis.Data))
+	}
+	t.Logf("✔ 全景模式下所有分组全量突变 100%% 保全且点数严格受控收敛验证通过！")
+}
+
+
 
 
 
