@@ -2159,35 +2159,31 @@
           </div>
         </div>
 
-        <!-- ⏱️ X 轴坐标范围指定栏 (键盘输入坐标、下拉框选择、自动越界检测与全景双向联动) -->
+        <!-- ⏱️ X 轴坐标范围指定栏 (默认全景起始与结束时间、支持年月日时分秒直接编辑、自动越界检测与全景双向联动) -->
         <div id="chart-time-range-bar" style="flex-shrink: 0; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; background: rgba(15, 23, 42, 0.45); border: 1px solid rgba(255,255,255,0.08); border-radius: var(--radius-sm); padding: 5px 12px; font-size: 12px;">
           <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
             <span style="display: flex; align-items: center; gap: 4px; color: var(--text-muted); font-weight: 500;">
               <span>⏱️ 指定时间段:</span>
             </span>
 
-            <!-- 起始时间 (支持手动键入坐标 + 下拉快速点选) -->
+            <!-- 起始时间 (支持年月日时分秒直接编辑) -->
             <div style="position: relative; display: flex; align-items: center;">
-              <input type="text" id="chart-time-start-input" list="chart-time-start-datalist" class="form-control form-control-sm" 
-                placeholder="起始时间 (如 10:00:00)" style="width: 175px; font-family: monospace; font-size: 12px;" 
+              <input type="text" id="chart-time-start-input" class="form-control form-control-sm" 
+                placeholder="起始时间 (YYYY-MM-DD HH:mm:ss)" title="起始时间 (支持编辑年月日时分秒)" 
+                style="width: 195px; font-family: monospace; font-size: 12px;" 
                 onkeydown="if(event.key==='Enter') app.applyCustomTimeRange()" 
                 oninput="app.onTimeRangeInputChanged()" />
-              <datalist id="chart-time-start-datalist">
-                <!-- 动态生成全景采样时间点与突变点 -->
-              </datalist>
             </div>
 
             <span style="color: var(--text-dim);">至</span>
 
-            <!-- 结束时间 (支持手动键入坐标 + 下拉快速点选) -->
+            <!-- 结束时间 (支持年月日时分秒直接编辑) -->
             <div style="position: relative; display: flex; align-items: center;">
-              <input type="text" id="chart-time-end-input" list="chart-time-end-datalist" class="form-control form-control-sm" 
-                placeholder="结束时间 (如 12:00:00)" style="width: 175px; font-family: monospace; font-size: 12px;" 
+              <input type="text" id="chart-time-end-input" class="form-control form-control-sm" 
+                placeholder="结束时间 (YYYY-MM-DD HH:mm:ss)" title="结束时间 (支持编辑年月日时分秒)" 
+                style="width: 195px; font-family: monospace; font-size: 12px;" 
                 onkeydown="if(event.key==='Enter') app.applyCustomTimeRange()" 
                 oninput="app.onTimeRangeInputChanged()" />
-              <datalist id="chart-time-end-datalist">
-                <!-- 动态生成全景采样时间点与突变点 -->
-              </datalist>
             </div>
 
             <button type="button" class="btn btn-primary btn-xs" id="btn-chart-apply-range" onclick="app.applyCustomTimeRange()" title="应用指定坐标范围并高精度下钻">
