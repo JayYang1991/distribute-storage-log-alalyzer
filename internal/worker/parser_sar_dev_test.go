@@ -4,7 +4,10 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"dist-log-analyzer/internal/model"
 )
 
 func TestSarDev_Standard24Hour(t *testing.T) {
@@ -242,4 +245,44 @@ func TestSarDev_FilterAbsentMetricsAndGroups(t *testing.T) {
 		}
 	}
 }
+
+func TestSarDev_ExecuteScriptNoRxMB(t *testing.T) {
+	sarContent := `15:00:01     IFACE   rxpck/s   txpck/s    rxkB/s    txkB/s   rxcmp/s   txcmp/s  rxmcst/s   %ifutil
+15:00:01      eth0     10.00     20.00     50.00    100.00      0.00      0.00      0.00       0.0
+15:00:02      eth0     15.00     25.00     60.00    110.00      0.00      0.00      0.00       0.0
+`
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "sar_exec.log")
+	if err := os.WriteFile(logPath, []byte(sarContent), 0644); err != nil {
+		t.Fatalf("failed to write test file: %v", err)
+	}
+
+	rule := &model.ChartScriptRule{
+		ID:          "chart_script_sar_dev_default",
+		Name:        "Linux sar -n DEV",
+		Interpreter: "native:sar_dev",
+		Enabled:     true,
+	}
+
+	engine := NewChartEngine()
+	resp, err := engine.ExecuteScript(context.Background(), rule, logPath, "", "", "", 1500)
+	if err != nil {
+		t.Fatalf("ExecuteScript failed: %v", err)
+	}
+
+	for _, s := range resp.Series {
+		t.Logf("Found Series: %s (Group: %s, Metric: %s)", s.Name, s.Group, s.Metric)
+		if s.Metric == "rxMB/s" || s.Metric == "txMB/s" {
+			t.Fatalf("ExecuteScript returned metric %s which should NOT exist", s.Metric)
+		}
+	}
+
+	for _, g := range resp.Groups {
+		t.Logf("Group Meta: Name=%s, Desc=%s", g.Name, g.Description)
+		if strings.Contains(g.Description, "rxMB/s") || strings.Contains(g.Description, "txMB/s") {
+			t.Fatalf("group description %q should NOT mention rxMB/s or txMB/s when absent", g.Description)
+		}
+	}
+}
+
 

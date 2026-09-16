@@ -22,7 +22,7 @@ import (
 
 const (
 	defaultMaxChartPoints = 1500
-	chartEngineVersion    = "v1.5.0-full-raw-anomaly-coverage"
+	chartEngineVersion    = "v1.7.0-strict-metric-pruning"
 )
 
 var (

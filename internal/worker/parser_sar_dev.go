@@ -613,13 +613,36 @@ func (p *sarDevNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 
 	// 仅保留存在实际 Series 的活跃分组，日志中没有该维度指标的分组不予展示
 	activeGroups := make(map[string]bool)
+	groupMetricNames := make(map[string][]string)
+	groupUnits := make(map[string]string)
 	for _, s := range series {
 		activeGroups[s.Group] = true
+		found := false
+		for _, m := range groupMetricNames[s.Group] {
+			if m == s.Metric {
+				found = true
+				break
+			}
+		}
+		if !found && s.Metric != "" {
+			groupMetricNames[s.Group] = append(groupMetricNames[s.Group], s.Metric)
+		}
+		if s.Unit != "" && groupUnits[s.Group] == "" {
+			groupUnits[s.Group] = s.Unit
+		}
 	}
+
 	var finalGroups []model.ChartGroupMeta
 	for _, g := range defaultSarDevGroups {
 		if activeGroups[g.Name] {
-			finalGroups = append(finalGroups, g)
+			gCopy := g
+			if mList := groupMetricNames[g.Name]; len(mList) > 0 {
+				gCopy.Description = fmt.Sprintf("各网卡设备%s (%s)", g.Name, strings.Join(mList, ", "))
+			}
+			if u := groupUnits[g.Name]; u != "" {
+				gCopy.Unit = u
+			}
+			finalGroups = append(finalGroups, gCopy)
 		}
 	}
 
