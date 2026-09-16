@@ -556,6 +556,9 @@ func (p *sarDevNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 			ifaceChunkMetrics := c.ifaceMetrics[iface]
 			targetIfaceMap := finalIfaceMetrics[iface]
 			for metricKey := range defaultSarDevMetricMap {
+				if !finalHeaderSeenCols[metricKey] {
+					continue
+				}
 				if ifaceChunkMetrics != nil && len(ifaceChunkMetrics[metricKey]) > 0 {
 					targetIfaceMap[metricKey] = append(targetIfaceMap[metricKey], ifaceChunkMetrics[metricKey]...)
 				} else {
@@ -566,7 +569,7 @@ func (p *sarDevNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		}
 	}
 
-	// 构建 6 大核心网络性能分组的 Series 列表
+	// 构建存在于日志中的核心网络性能分组 Series 列表
 	var series []model.ChartSeries
 	sort.Strings(finalIfaceOrder)
 
@@ -578,8 +581,8 @@ func (p *sarDevNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 				continue
 			}
 
-			// 对于“其他网络指标”，若未在日志表头中出现则剪除
-			if meta.Group == "其他网络指标" && !finalHeaderSeenCols[metricKey] {
+			// 日志中没有的指标项不要展示
+			if !finalHeaderSeenCols[metricKey] {
 				continue
 			}
 
@@ -608,16 +611,28 @@ func (p *sarDevNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		}
 	}
 
+	// 仅保留存在实际 Series 的活跃分组，日志中没有该维度指标的分组不予展示
+	activeGroups := make(map[string]bool)
+	for _, s := range series {
+		activeGroups[s.Group] = true
+	}
+	var finalGroups []model.ChartGroupMeta
+	for _, g := range defaultSarDevGroups {
+		if activeGroups[g.Name] {
+			finalGroups = append(finalGroups, g)
+		}
+	}
+
 	rawTotal := len(finalTimestamps)
 	resp := &model.ChartDataResponse{
-		Title:       "sar DEV 网卡流量与吞吐性能时序分析 (6 核心网络维度)",
+		Title:       "sar DEV 网卡流量与吞吐性能时序分析",
 		Description: "Go 原生流式高性能网卡流量解析引擎，支持接收/发送吞吐、接收/发送数据包速率(PPS)、网卡利用率等多维度呈现",
 		XAxis: model.ChartXAxis{
 			Label: "采样时间",
 			Type:  "time",
 			Data:  finalTimestamps,
 		},
-		Groups:      defaultSarDevGroups,
+		Groups:      finalGroups,
 		Series:      series,
 		TotalPoints: rawTotal,
 	}
@@ -629,7 +644,7 @@ func (p *sarDevNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 	}
 
 	var allRawAnomalies []model.ChartAnomaly
-	for _, gMeta := range defaultSarDevGroups {
+	for _, gMeta := range finalGroups {
 		if gSeries, ok := groupSeriesMap[gMeta.Name]; ok && len(gSeries) > 0 {
 			gAnomalies := DetectAnomalies(finalTimestamps, gSeries)
 			allRawAnomalies = append(allRawAnomalies, gAnomalies...)

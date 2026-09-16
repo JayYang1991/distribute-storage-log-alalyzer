@@ -56,6 +56,9 @@ Average:         eth1     11.00     16.50      2.25      3.75      0.00      0.0
 	// Verify series
 	seriesMap := make(map[string][]float64)
 	for _, s := range resp.Series {
+		if s.Metric == "rxMB/s" || s.Metric == "txMB/s" {
+			t.Fatalf("metric %s should NOT be displayed when not present in log", s.Metric)
+		}
 		seriesMap[s.Group+":"+s.Target+":"+s.Metric] = s.Data
 	}
 
@@ -190,6 +193,53 @@ func TestSarDev_ProjectionFilter(t *testing.T) {
 	}
 	if !foundEth0Tx {
 		t.Fatalf("expected eth0 txkB/s series")
+	}
+}
+
+func TestSarDev_FilterAbsentMetricsAndGroups(t *testing.T) {
+	parser := GetNativeParser("native:sar_dev")
+	if parser == nil {
+		t.Fatalf("native:sar_dev parser not found in registry")
+	}
+
+	// 仅包含 rxpck/s, txpck/s, rxkB/s, txkB/s 4项指标，缺失 %ifutil 以及 rxcmp/s 等
+	sarContent := `15:00:01     IFACE   rxpck/s   txpck/s    rxkB/s    txkB/s
+15:00:01      eth0     10.00     20.00     50.00    100.00
+15:00:02      eth0     15.00     25.00     60.00    110.00
+`
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "sar_minimal.log")
+	if err := os.WriteFile(logPath, []byte(sarContent), 0644); err != nil {
+		t.Fatalf("failed to write test file: %v", err)
+	}
+
+	resp, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath: logPath,
+	})
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+
+	// 验证未出现的指标未生成 Series (总共只有 4 条 series: eth0 的 rxpck/s, txpck/s, rxkB/s, txkB/s)
+	if len(resp.Series) != 4 {
+		t.Fatalf("expected exactly 4 series for eth0, got %d", len(resp.Series))
+	}
+
+	for _, s := range resp.Series {
+		if s.Metric == "rxMB/s" || s.Metric == "txMB/s" || s.Metric == "%ifutil" ||
+			s.Metric == "rxcmp/s" || s.Metric == "txcmp/s" || s.Metric == "rxmcst/s" {
+			t.Fatalf("absent metric %s unexpectedly appeared in series", s.Metric)
+		}
+	}
+
+	// 验证未出现指标的分组（如“网卡利用率”和“其他网络指标”）已被彻底修剪移除
+	if len(resp.Groups) != 4 {
+		t.Fatalf("expected 4 active groups, got %d", len(resp.Groups))
+	}
+	for _, g := range resp.Groups {
+		if g.Name == "网卡利用率" || g.Name == "其他网络指标" {
+			t.Fatalf("empty group %s should not be displayed", g.Name)
+		}
 	}
 }
 

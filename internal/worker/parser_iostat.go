@@ -477,6 +477,7 @@ func parseIostatChunkRange(
 					}
 					if fv, parseErr := strconv.ParseFloat(parts[i], 64); parseErr == nil {
 						currentBlock[dev][col] = math.Round(fv*100) / 100
+						res.headerSeenCols[col] = true
 					}
 				}
 			}
@@ -609,6 +610,9 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 			devChunkMetrics := c.devMetrics[dev]
 			targetDevMap := finalDevMetrics[dev]
 			for metricKey := range defaultIostatMetricMap {
+				if !finalHeaderSeenCols[metricKey] {
+					continue
+				}
 				if devChunkMetrics != nil && len(devChunkMetrics[metricKey]) > 0 {
 					targetDevMap[metricKey] = append(targetDevMap[metricKey], devChunkMetrics[metricKey]...)
 				} else {
@@ -620,7 +624,7 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		}
 	}
 
-	// 构建 9 大核心性能维度的完整 series
+	// 构建存在于日志中的核心性能维度 series
 	var series []model.ChartSeries
 	sort.Strings(finalDeviceOrder)
 
@@ -632,8 +636,8 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 				continue
 			}
 
-			// 对于“其他指标”分组，若该指标在日志表头中压根未打印出现过，跳过
-			if meta.Group == "其他指标" && !finalHeaderSeenCols[metricKey] {
+			// 日志中压根未出现过的指标项不要展示
+			if !finalHeaderSeenCols[metricKey] {
 				continue
 			}
 
@@ -662,16 +666,28 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		}
 	}
 
+	// 仅保留存在实际 Series 的活跃分组，日志中没有该维度指标的分组不予展示
+	activeGroups := make(map[string]bool)
+	for _, s := range series {
+		activeGroups[s.Group] = true
+	}
+	var finalGroups []model.ChartGroupMeta
+	for _, g := range defaultIostatGroups {
+		if activeGroups[g.Name] {
+			finalGroups = append(finalGroups, g)
+		}
+	}
+
 	rawTotal := len(finalTimestamps)
 	resp := &model.ChartDataResponse{
-		Title:       "iostat 磁盘多维性能时序分析 (9 核心性能维度)",
+		Title:       "iostat 磁盘多维性能时序分析",
 		Description: "内核级多核并行零拷贝流式解析器，支持读写IOPS、读写时延、读写IO大小、磁盘利用率、队列深度及其他指标多维秒级直出",
 		XAxis: model.ChartXAxis{
 			Label: "采样时间",
 			Type:  "time",
 			Data:  finalTimestamps,
 		},
-		Groups:      defaultIostatGroups,
+		Groups:      finalGroups,
 		Series:      series,
 		TotalPoints: rawTotal,
 	}
@@ -684,7 +700,7 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 	}
 
 	var allRawAnomalies []model.ChartAnomaly
-	for _, gMeta := range defaultIostatGroups {
+	for _, gMeta := range finalGroups {
 		if gSeries, ok := groupSeriesMap[gMeta.Name]; ok && len(gSeries) > 0 {
 			gAnomalies := DetectAnomalies(finalTimestamps, gSeries)
 			allRawAnomalies = append(allRawAnomalies, gAnomalies...)
