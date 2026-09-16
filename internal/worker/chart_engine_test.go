@@ -886,6 +886,93 @@ func TestNativeRegistry_MicrokernelPluginExtensibility(t *testing.T) {
 	t.Logf("✔ 微内核插件系统扩展性测试通过: 成功动态接入并执行 native:mock_custom 原生引擎")
 }
 
+func TestChartEngine_Iostat14Groups(t *testing.T) {
+	tmpDir := t.TempDir()
+	logFile := filepath.Join(tmpDir, "iostat_14groups.log")
+
+	// 构造覆盖全部 14 个维度的 iostat 输出日志
+	logContent := `Linux 5.15.0-generic (node-1) 	09/16/2026 	_x86_64_	(32 CPU)
+
+Time: 10:00:00
+Device            r/s     w/s     d/s     f/s    rkB/s    wkB/s    dkB/s   r_await   w_await   d_await   f_await  aqu-sz  rareq-sz  wareq-sz  dareq-sz  %util
+nvme0n1        100.00  200.00   10.00    5.00  1024.00  2048.00   512.00      0.15      0.25      0.50      0.80    0.10     10.00     10.00     16.00  85.50
+`
+	if err := os.WriteFile(logFile, []byte(logContent), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	rule := &model.ChartScriptRule{
+		ID:          "chart_script_iostat_default",
+		Name:        "Linux iostat 全盘多维度性能时序分析 (Go 原生)",
+		Interpreter: "native:iostat",
+		Enabled:     true,
+	}
+
+	engine := NewChartEngine()
+	resp, err := engine.ExecuteScript(context.Background(), rule, logFile, "", "", 1500)
+	if err != nil {
+		t.Fatalf("执行原生引擎失败: %v", err)
+	}
+
+	expectedGroups := []string{
+		"读IOPS",
+		"写IOPS",
+		"读带宽",
+		"写带宽",
+		"其他带宽",
+		"其他IOPS",
+		"读时延",
+		"写时延",
+		"其他时延",
+		"利用率和饱和度",
+		"读IO大小",
+		"写IO大小",
+		"其他IO大小",
+		"队列深度",
+	}
+
+	if len(resp.Groups) != len(expectedGroups) {
+		t.Fatalf("预期包含全部 14 个分组，实际包含 %d 个分组: %+v", len(resp.Groups), resp.Groups)
+	}
+
+	for i, exp := range expectedGroups {
+		if resp.Groups[i].Name != exp {
+			t.Errorf("分组 [%d] 顺序或名称不符: 期望 '%s', 实际 '%s'", i, exp, resp.Groups[i].Name)
+		}
+	}
+
+	// 抽样验证各个 Series 的分组正确性
+	metricGroupChecks := map[string]string{
+		"r/s":      "读IOPS",
+		"w/s":      "写IOPS",
+		"rkB/s":    "读带宽",
+		"wkB/s":    "写带宽",
+		"dkB/s":    "其他带宽",
+		"d/s":      "其他IOPS",
+		"f/s":      "其他IOPS",
+		"r_await":  "读时延",
+		"w_await":  "写时延",
+		"d_await":  "其他时延",
+		"f_await":  "其他时延",
+		"%util":    "利用率和饱和度",
+		"rareq-sz": "读IO大小",
+		"wareq-sz": "写IO大小",
+		"dareq-sz": "其他IO大小",
+		"aqu-sz":   "队列深度",
+	}
+
+	for _, s := range resp.Series {
+		if expectedGroup, ok := metricGroupChecks[s.Metric]; ok {
+			if s.Group != expectedGroup {
+				t.Errorf("指标 %s 分组不匹配: 期望 '%s', 实际 '%s'", s.Metric, expectedGroup, s.Group)
+			}
+		}
+	}
+
+	t.Logf("✔ 内置 iostat 14 细分性能维度分组校验 100%% 通过！实际包含分组: %d 个", len(resp.Groups))
+}
+
+
 
 
 

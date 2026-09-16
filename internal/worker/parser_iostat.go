@@ -48,10 +48,34 @@ func (p *iostatNativeParser) Match(rule *model.ChartScriptRule, filePath string)
 }
 
 var defaultIostatGroups = []model.ChartGroupMeta{
-	{ID: "latency", Name: "时延指标 (ms)", Unit: "ms", Description: "读写/丢弃/刷盘响应耗时与服务时延 (r_await, w_await, d_await, f_await, await, svctm)"},
-	{ID: "queue_size", Name: "IO 大小与队列", Unit: "KB", Description: "请求平均尺寸与队列深度积压 (rareq-sz, wareq-sz, dareq-sz, avgrq-sz, aqu-sz, avgqu-sz)"},
-	{ID: "throughput", Name: "吞吐量与 IOPS", Unit: "IOPS / KB/s", Description: "每秒读写/丢弃/刷盘操作数与带宽 (r/s, w/s, d/s, f/s, rkB/s, wkB/s, dkB/s)"},
-	{ID: "saturation", Name: "利用率与饱和度 (%)", Unit: "%", Description: "磁盘设备时间占用比与饱和度 (%util)"},
+	{ID: "read_iops", Name: "读IOPS", Unit: "IOPS", Description: "每秒读操作请求次数 (r/s)"},
+	{ID: "write_iops", Name: "写IOPS", Unit: "IOPS", Description: "每秒写操作请求次数 (w/s)"},
+	{ID: "read_throughput", Name: "读带宽", Unit: "KB/s", Description: "每秒读取数据吞吐速率 (rkB/s, rMB/s, rsec/s)"},
+	{ID: "write_throughput", Name: "写带宽", Unit: "KB/s", Description: "每秒写入数据吞吐速率 (wkB/s, wMB/s, wsec/s)"},
+	{ID: "other_throughput", Name: "其他带宽", Unit: "KB/s", Description: "丢弃与修剪吞吐速率 (dkB/s, dMB/s)"},
+	{ID: "other_iops", Name: "其他IOPS", Unit: "IOPS", Description: "丢弃与刷盘操作速率 (d/s, f/s)"},
+	{ID: "read_latency", Name: "读时延", Unit: "ms", Description: "读请求响应耗时与等待时延 (r_await)"},
+	{ID: "write_latency", Name: "写时延", Unit: "ms", Description: "写请求响应耗时与等待时延 (w_await)"},
+	{ID: "other_latency", Name: "其他时延", Unit: "ms", Description: "丢弃/刷盘/综合响应耗时与服务时延 (d_await, f_await, await, svctm)"},
+	{ID: "saturation", Name: "利用率和饱和度", Unit: "%", Description: "磁盘设备时间占用比与饱和度 (%util)"},
+	{ID: "read_io_size", Name: "读IO大小", Unit: "KB", Description: "读请求平均尺寸 (rareq-sz)"},
+	{ID: "write_io_size", Name: "写IO大小", Unit: "KB", Description: "写请求平均尺寸 (wareq-sz)"},
+	{ID: "other_io_size", Name: "其他IO大小", Unit: "KB", Description: "丢弃请求平均尺寸与扇区数 (dareq-sz, avgrq-sz)"},
+	{ID: "queue_depth", Name: "队列深度", Unit: "ops", Description: "请求队列积压深度 (aqu-sz, avgqu-sz)"},
+}
+
+var defaultIostatMetricOrder = []string{
+	"r/s", "w/s",
+	"rkB/s", "rMB/s", "rsec/s",
+	"wkB/s", "wMB/s", "wsec/s",
+	"dkB/s", "dMB/s",
+	"d/s", "f/s",
+	"r_await", "w_await",
+	"d_await", "f_await", "await", "svctm",
+	"%util",
+	"rareq-sz", "wareq-sz",
+	"dareq-sz", "avgrq-sz",
+	"aqu-sz", "avgqu-sz",
 }
 
 type iostatMetricInfo struct {
@@ -61,31 +85,58 @@ type iostatMetricInfo struct {
 }
 
 var defaultIostatMetricMap = map[string]iostatMetricInfo{
-	"r_await":  {"时延指标 (ms)", "读时延 (r_await)", "ms"},
-	"w_await":  {"时延指标 (ms)", "写时延 (w_await)", "ms"},
-	"d_await":  {"时延指标 (ms)", "丢弃时延 (d_await)", "ms"},
-	"f_await":  {"时延指标 (ms)", "刷盘时延 (f_await)", "ms"},
-	"await":    {"时延指标 (ms)", "平均响应时延 (await)", "ms"},
-	"svctm":    {"时延指标 (ms)", "服务耗时 (svctm)", "ms"},
-	"rareq-sz": {"IO 大小与队列", "读请求大小 (rareq-sz)", "KB"},
-	"wareq-sz": {"IO 大小与队列", "写请求大小 (wareq-sz)", "KB"},
-	"dareq-sz": {"IO 大小与队列", "丢弃请求大小 (dareq-sz)", "KB"},
-	"avgrq-sz": {"IO 大小与队列", "平均扇区大小 (avgrq-sz)", "sectors"},
-	"aqu-sz":   {"IO 大小与队列", "队列深度 (aqu-sz)", "ops"},
-	"avgqu-sz": {"IO 大小与队列", "平均队列深度 (avgqu-sz)", "ops"},
-	"r/s":      {"吞吐量与 IOPS", "读 IOPS (r/s)", "IOPS"},
-	"w/s":      {"吞吐量与 IOPS", "写 IOPS (w/s)", "IOPS"},
-	"d/s":      {"吞吐量与 IOPS", "丢弃 IOPS (d/s)", "IOPS"},
-	"f/s":      {"吞吐量与 IOPS", "刷盘 IOPS (f/s)", "IOPS"},
-	"rkB/s":    {"吞吐量与 IOPS", "读吞吐 (rkB/s)", "KB/s"},
-	"wkB/s":    {"吞吐量与 IOPS", "写吞吐 (wkB/s)", "KB/s"},
-	"dkB/s":    {"吞吐量与 IOPS", "丢弃吞吐 (dkB/s)", "KB/s"},
-	"rMB/s":    {"吞吐量与 IOPS", "读吞吐 (rMB/s)", "MB/s"},
-	"wMB/s":    {"吞吐量与 IOPS", "写吞吐 (wMB/s)", "MB/s"},
-	"dMB/s":    {"吞吐量与 IOPS", "丢弃吞吐 (dMB/s)", "MB/s"},
-	"rsec/s":   {"吞吐量与 IOPS", "读扇区率 (rsec/s)", "sec/s"},
-	"wsec/s":   {"吞吐量与 IOPS", "写扇区率 (wsec/s)", "sec/s"},
-	"%util":    {"利用率与饱和度 (%)", "磁盘利用率 (%util)", "%"},
+	// 读IOPS
+	"r/s": {"读IOPS", "读 IOPS (r/s)", "IOPS"},
+
+	// 写IOPS
+	"w/s": {"写IOPS", "写 IOPS (w/s)", "IOPS"},
+
+	// 读带宽
+	"rkB/s":  {"读带宽", "读吞吐 (rkB/s)", "KB/s"},
+	"rMB/s":  {"读带宽", "读吞吐 (rMB/s)", "MB/s"},
+	"rsec/s": {"读带宽", "读扇区率 (rsec/s)", "sec/s"},
+
+	// 写带宽
+	"wkB/s":  {"写带宽", "写吞吐 (wkB/s)", "KB/s"},
+	"wMB/s":  {"写带宽", "写吞吐 (wMB/s)", "MB/s"},
+	"wsec/s": {"写带宽", "写扇区率 (wsec/s)", "sec/s"},
+
+	// 其他带宽
+	"dkB/s": {"其他带宽", "丢弃吞吐 (dkB/s)", "KB/s"},
+	"dMB/s": {"其他带宽", "丢弃吞吐 (dMB/s)", "MB/s"},
+
+	// 其他IOPS
+	"d/s": {"其他IOPS", "丢弃 IOPS (d/s)", "IOPS"},
+	"f/s": {"其他IOPS", "刷盘 IOPS (f/s)", "IOPS"},
+
+	// 读时延
+	"r_await": {"读时延", "读时延 (r_await)", "ms"},
+
+	// 写时延
+	"w_await": {"写时延", "写时延 (w_await)", "ms"},
+
+	// 其他时延
+	"d_await": {"其他时延", "丢弃时延 (d_await)", "ms"},
+	"f_await": {"其他时延", "刷盘时延 (f_await)", "ms"},
+	"await":   {"其他时延", "平均响应时延 (await)", "ms"},
+	"svctm":   {"其他时延", "服务耗时 (svctm)", "ms"},
+
+	// 利用率和饱和度
+	"%util": {"利用率和饱和度", "磁盘利用率 (%util)", "%"},
+
+	// 读IO大小
+	"rareq-sz": {"读IO大小", "读请求大小 (rareq-sz)", "KB"},
+
+	// 写IO大小
+	"wareq-sz": {"写IO大小", "写请求大小 (wareq-sz)", "KB"},
+
+	// 其他IO大小
+	"dareq-sz": {"其他IO大小", "丢弃请求大小 (dareq-sz)", "KB"},
+	"avgrq-sz": {"其他IO大小", "平均扇区大小 (avgrq-sz)", "sectors"},
+
+	// 队列深度
+	"aqu-sz":   {"队列深度", "队列深度 (aqu-sz)", "ops"},
+	"avgqu-sz": {"队列深度", "平均队列深度 (avgqu-sz)", "ops"},
 }
 
 var (
@@ -323,7 +374,11 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 
 	for _, dev := range deviceOrder {
 		devData := devMetrics[dev]
-		for metricKey, meta := range defaultIostatMetricMap {
+		for _, metricKey := range defaultIostatMetricOrder {
+			meta, ok := defaultIostatMetricMap[metricKey]
+			if !ok {
+				continue
+			}
 			vals := devData[metricKey]
 			if len(vals) == 0 {
 				continue
@@ -349,16 +404,31 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		}
 	}
 
+	// 按照 14 维分组标准顺序，仅保留当前日志中实际包含指标的分组
+	activeGroupsMap := make(map[string]bool)
+	for _, s := range series {
+		activeGroupsMap[s.Group] = true
+	}
+	var activeGroups []model.ChartGroupMeta
+	for _, g := range defaultIostatGroups {
+		if activeGroupsMap[g.Name] {
+			activeGroups = append(activeGroups, g)
+		}
+	}
+	if len(activeGroups) == 0 {
+		activeGroups = defaultIostatGroups
+	}
+
 	rawTotal := len(timestamps)
 	resp := &model.ChartDataResponse{
-		Title:       "iostat 磁盘多维性能时序分析 (IOPS/时延/吞吐/利用率)",
-		Description: "全面解析 iostat 输出，支持全部磁盘在时延、队列、吞吐量与饱和度四维分组隔离下监控",
+		Title:       "iostat 磁盘多维性能时序分析 (14 细分性能维度)",
+		Description: "全面流式解析 iostat 输出，支持全部磁盘在读写IOPS、读写带宽、时延、IO大小、队列深度与饱和度等 14 个细分性能维度下隔离分析",
 		XAxis: model.ChartXAxis{
 			Label: "采样时间",
 			Type:  "time",
 			Data:  timestamps,
 		},
-		Groups:      defaultIostatGroups,
+		Groups:      activeGroups,
 		Series:      series,
 		Anomalies:   anomalies,
 		TotalPoints: rawTotal,
