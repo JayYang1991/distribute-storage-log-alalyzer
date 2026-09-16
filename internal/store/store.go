@@ -1123,6 +1123,47 @@ def format_num(val):
     except Exception:
         return 0
 
+def to_24h_time(raw_ts):
+    if not raw_ts:
+        return ""
+    s = raw_ts.strip()
+    # 匹配可能带 AM/PM 的 12 小时制时间
+    m = re.search(r"(.*?)(\d{1,2}):(\d{2}):(\d{2})\s*([AP]M)", s, re.IGNORECASE)
+    if m:
+        prefix = m.group(1).strip()
+        hh = int(m.group(2))
+        mm = m.group(3)
+        ss = m.group(4)
+        ampm = m.group(5).upper()
+        if ampm == "PM" and hh < 12:
+            hh += 12
+        elif ampm == "AM" and hh == 12:
+            hh = 0
+        time_24 = f"{hh:02d}:{mm}:{ss}"
+        if prefix:
+            dm = re.match(r"^(\d{1,2})/(\d{1,2})/(\d{2,4})$", prefix)
+            if dm:
+                month = int(dm.group(1))
+                day = int(dm.group(2))
+                year = int(dm.group(3))
+                if year < 100:
+                    year += 2000
+                return f"{year:04d}-{month:02d}-{day:02d} {time_24}"
+            return f"{prefix} {time_24}"
+        return time_24
+
+    # 规范化 MM/DD/YYYY 24 小时制日期格式
+    dm = re.match(r"^(\d{1,2})/(\d{1,2})/(\d{2,4})\s+(\d{1,2}:\d{2}:\d{2})$", s)
+    if dm:
+        month = int(dm.group(1))
+        day = int(dm.group(2))
+        year = int(dm.group(3))
+        if year < 100:
+            year += 2000
+        return f"{year:04d}-{month:02d}-{day:02d} {dm.group(4)}"
+
+    return s
+
 timestamps = []
 current_time = ""
 current_headers = []
@@ -1131,7 +1172,7 @@ anomalies = []
 seen_timestamps = set()
 in_window = True
 
-re_time = re.compile(r"^(?:Time:\s+)?(\d{2}/\d{2}/\d{2,4}\s+\d{2}:\d{2}:\d{2}(?:\s+[AP]M)?|\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}|\d{2}:\d{2}:\d{2})")
+re_time = re.compile(r"^(?:Time:\s+)?(\d{1,2}/\d{1,2}/\d{2,4}\s+\d{1,2}:\d{2}:\d{2}(?:\s+[AP]M)?|\d{4}-\d{2}-\d{2}[ T]\d{1,2}:\d{2}:\d{2}(?:\s+[AP]M)?|\d{1,2}:\d{2}:\d{2}(?:\s+[AP]M)?)", re.IGNORECASE)
 
 try:
     with open(log_file, "r", encoding="utf-8", errors="ignore") as f:
@@ -1144,7 +1185,8 @@ try:
             
             tm = re_time.match(line)
             if tm:
-                current_time = tm.group(1)
+                raw_t = tm.group(1)
+                current_time = to_24h_time(raw_t)
                 # 时间窗口短路剪枝 (Time-Window Fast Pruning)
                 if filter_end and current_time > filter_end:
                     break
@@ -1300,7 +1342,7 @@ print(json.dumps(result))
 	rules, err := s.ListChartScripts()
 	if err == nil && len(rules) > 0 {
 		for _, r := range rules {
-			if r.ID == defaultRule.ID && (!strings.Contains(r.ScriptContent, "CHART_MAX_POINTS") || !strings.Contains(r.ScriptContent, "format_num")) {
+			if r.ID == defaultRule.ID && (!strings.Contains(r.ScriptContent, "to_24h_time") || !strings.Contains(r.ScriptContent, "CHART_MAX_POINTS")) {
 				r.ScriptContent = iostatScript
 				r.Name = defaultRule.Name
 				r.Description = defaultRule.Description

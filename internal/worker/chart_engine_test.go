@@ -496,5 +496,157 @@ print(json.dumps(resp))
 	t.Logf("✔ 动态输出上限环境变量 CHART_SCRIPT_MAX_OUTPUT_MB 生效！")
 }
 
+func TestChartEngine_24HourTimeConversion(t *testing.T) {
+	tmpDir := t.TempDir()
+	logFile := filepath.Join(tmpDir, "time_iostat.log")
+
+	// 构造包含 12 小时制 AM/PM 时间的日志内容
+	mockContent := `Linux 5.15.0-generic (node-1) 	09/16/2026 	_x86_64_	(32 CPU)
+
+Time: 09/16/2026 02:30:15 PM
+Device            r/s     w/s     rkB/s     wkB/s  r_await w_await  %util
+nvme0n1         10.00   20.00    100.00    200.00     0.10    0.30  45.00
+
+Time: 09/16/2026 12:15:00 AM
+Device            r/s     w/s     rkB/s     wkB/s  r_await w_await  %util
+nvme0n1         15.00   25.00    150.00    250.00     0.15    0.35  96.00
+
+03:45:10 PM
+Device            r/s     w/s     rkB/s     wkB/s  r_await w_await  %util
+nvme0n1         20.00   30.00    200.00    300.00     0.20    0.40  50.00
+`
+	if err := os.WriteFile(logFile, []byte(mockContent), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	pyScript := `#!/usr/bin/env python3
+import sys, re, json
+from collections import defaultdict
+
+def to_24h_time(raw_ts):
+    if not raw_ts:
+        return ""
+    s = raw_ts.strip()
+    m = re.search(r"(.*?)(\d{1,2}):(\d{2}):(\d{2})\s*([AP]M)", s, re.IGNORECASE)
+    if m:
+        prefix = m.group(1).strip()
+        hh = int(m.group(2))
+        mm = m.group(3)
+        ss = m.group(4)
+        ampm = m.group(5).upper()
+        if ampm == "PM" and hh < 12:
+            hh += 12
+        elif ampm == "AM" and hh == 12:
+            hh = 0
+        time_24 = f"{hh:02d}:{mm}:{ss}"
+        if prefix:
+            dm = re.match(r"^(\d{1,2})/(\d{1,2})/(\d{2,4})$", prefix)
+            if dm:
+                month = int(dm.group(1))
+                day = int(dm.group(2))
+                year = int(dm.group(3))
+                if year < 100:
+                    year += 2000
+                return f"{year:04d}-{month:02d}-{day:02d} {time_24}"
+            return f"{prefix} {time_24}"
+        return time_24
+    dm = re.match(r"^(\d{1,2})/(\d{1,2})/(\d{2,4})\s+(\d{1,2}:\d{2}:\d{2})$", s)
+    if dm:
+        month = int(dm.group(1))
+        day = int(dm.group(2))
+        year = int(dm.group(3))
+        if year < 100:
+            year += 2000
+        return f"{year:04d}-{month:02d}-{day:02d} {dm.group(4)}"
+    return s
+
+log_file = sys.argv[1]
+re_time = re.compile(r"^(?:Time:\s+)?(\d{1,2}/\d{1,2}/\d{2,4}\s+\d{1,2}:\d{2}:\d{2}(?:\s+[AP]M)?|\d{4}-\d{2}-\d{2}[ T]\d{1,2}:\d{2}:\d{2}(?:\s+[AP]M)?|\d{1,2}:\d{2}:\d{2}(?:\s+[AP]M)?)", re.IGNORECASE)
+
+timestamps, anomalies = [], []
+dev_metrics = defaultdict(lambda: defaultdict(list))
+
+with open(log_file, "r", encoding="utf-8") as f:
+    current_time, line_idx = "", 0
+    for raw in f:
+        line_idx += 1
+        line = raw.strip()
+        tm = re_time.match(line)
+        if tm:
+            current_time = to_24h_time(tm.group(1))
+            if current_time not in timestamps:
+                timestamps.append(current_time)
+            continue
+        parts = line.split()
+        if len(parts) >= 2 and parts[0] == "nvme0n1":
+            util = float(parts[-1])
+            dev_metrics["nvme0n1"]["%util"].append(util)
+            if util >= 85.0:
+                anomalies.append({
+                    "time": current_time,
+                    "index": len(timestamps) - 1,
+                    "metric": "nvme0n1 %util",
+                    "value": util
+                })
+
+series = [{
+    "name": "nvme0n1 %util",
+    "group": "利用率与饱和度 (%)",
+    "data": dev_metrics["nvme0n1"]["%util"]
+}]
+
+print(json.dumps({
+    "title": "iostat",
+    "x_axis": {"label": "时间", "data": timestamps},
+    "series": series,
+    "anomalies": anomalies
+}))
+`
+	rule := &model.ChartScriptRule{
+		ID:            "test_24h_time_rule",
+		Name:          "24H Time Rule",
+		Interpreter:   "/usr/bin/python3",
+		ScriptContent: pyScript,
+	}
+
+	engine := NewChartEngine()
+	resp, err := engine.ExecuteScript(context.Background(), rule, logFile, "", "", 1500)
+	if err != nil {
+		t.Fatalf("执行脚本失败: %v", err)
+	}
+
+	// 校验 1: 确保所有时间戳均被正确转换为 24 小时制且不包含 AM 或 PM
+	expectedTimes := []string{
+		"2026-09-16 14:30:15",
+		"2026-09-16 00:15:00",
+		"15:45:10",
+	}
+
+	if len(resp.XAxis.Data) != len(expectedTimes) {
+		t.Fatalf("预期 %d 个点，实际: %d, 数据: %v", len(expectedTimes), len(resp.XAxis.Data), resp.XAxis.Data)
+	}
+
+	for i, exp := range expectedTimes {
+		actual := resp.XAxis.Data[i]
+		if actual != exp {
+			t.Errorf("点位 [%d] 时间转换不匹配: 期望 %s, 实际 %s", i, exp, actual)
+		}
+		if strings.Contains(strings.ToUpper(actual), "AM") || strings.Contains(strings.ToUpper(actual), "PM") {
+			t.Errorf("时间戳中残留 AM/PM: %s", actual)
+		}
+	}
+
+	// 校验 2: 突变异常时间也需为 24 小时制
+	if len(resp.Anomalies) == 0 {
+		t.Fatalf("未能捕获突变点")
+	}
+	if resp.Anomalies[0].Time != "2026-09-16 00:15:00" {
+		t.Errorf("突变点时间未转为 24 小时制: 期望 2026-09-16 00:15:00, 实际 %s", resp.Anomalies[0].Time)
+	}
+
+	t.Logf("✔ 12 小时制 AM/PM 时间成功全部转换为标准的 24 小时制: %v", resp.XAxis.Data)
+}
+
+
 
 

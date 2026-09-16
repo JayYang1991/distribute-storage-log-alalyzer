@@ -8023,9 +8023,8 @@ print(json.dumps(result))
     if (!bubble) return;
     bubble.style.display = "block";
     bubble.style.left = "40px";
-    bubble.style.top = "40px";
-
-    document.getElementById("chart-tooltip-time").innerText = `突变时刻: ${a.time}`;
+    const anomTime = this.formatChartXAxisTime(a.time) || a.time;
+    document.getElementById("chart-tooltip-time").innerText = `突变时刻: ${anomTime}`;
     const valStr = typeof a.value === "number" ? a.value.toFixed(1) : a.value;
     document.getElementById("chart-tooltip-metrics").innerHTML = `
       <div style="font-weight:600; color:#f87171;">${this.escape(a.metric)}: ${valStr}</div>
@@ -8175,9 +8174,8 @@ print(json.dumps(result))
   renderHoverTooltip(idx, mouseX) {
     const data = this.activeChartData;
     const bubble = document.getElementById("chart-tooltip-bubble");
-    if (!bubble || !data) return;
-
-    const timeStr = data.x_axis.data[idx];
+    const rawTime = data.x_axis.data[idx];
+    const timeStr = this.formatChartXAxisTime(rawTime) || rawTime;
     document.getElementById("chart-tooltip-time").innerText = timeStr || `点位 #${idx + 1}`;
 
     const selSeries = this.activeChartState.selectedSeries;
@@ -8268,6 +8266,30 @@ print(json.dumps(result))
       newStart,
       newEnd
     );
+  },
+
+  formatChartXAxisTime(raw) {
+    if (!raw) return "";
+    const s = String(raw).trim();
+    // 兼容 12 小时制 AM/PM 转换为 24 小时制 HH:MM:SS
+    const m = s.match(/(?:^|\s+)(\d{1,2}):(\d{2}):(\d{2})\s*([AP]M)/i);
+    if (m) {
+      let hh = parseInt(m[1], 10);
+      const mm = m[2];
+      const ss = m[3];
+      const ampm = m[4].toUpperCase();
+      if (ampm === "PM" && hh < 12) hh += 12;
+      else if (ampm === "AM" && hh === 12) hh = 0;
+      return `${String(hh).padStart(2, "0")}:${mm}:${ss}`;
+    }
+    // 优先提取时间格式 HH:mm:ss 或 HH:mm
+    const parts = s.split(/\s+/);
+    for (let i = parts.length - 1; i >= 0; i--) {
+      if (/^\d{1,2}:\d{2}(?::\d{2})?$/.test(parts[i])) {
+        return parts[i];
+      }
+    }
+    return parts.pop() || s;
   },
 
   drawChart() {
@@ -8431,7 +8453,7 @@ print(json.dumps(result))
     for (let i = 0; i < xStepCount; i++) {
       const idx = Math.floor(i * (xPoints.length - 1) / (xStepCount - 1 || 1));
       const xPos = padding.left + (idx / (xPoints.length - 1 || 1)) * plotW;
-      const tText = xPoints[idx] ? xPoints[idx].split(" ").pop() : "";
+      const tText = this.formatChartXAxisTime(xPoints[idx]);
 
       ctx.beginPath();
       ctx.moveTo(xPos, padding.top + plotH);

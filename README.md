@@ -170,7 +170,21 @@ dev_metrics = defaultdict(lambda: defaultdict(list))
 anomalies, line_idx = [], 0
 max_pts = int(os.environ.get("CHART_MAX_POINTS", "1500"))
 
-re_time = re.compile(r"^(?:Time:\s+)?(\d{2}/\d{2}/\d{2,4}\s+\d{2}:\d{2}:\d{2}|\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}|\d{2}:\d{2}:\d{2})")
+def to_24h_time(raw_ts):
+    m = re.search(r"(.*?)(\d{1,2}):(\d{2}):(\d{2})\s*([AP]M)", raw_ts.strip(), re.I)
+    if m:
+        p, hh, mm, ss, ap = m.group(1).strip(), int(m.group(2)), m.group(3), m.group(4), m.group(5).upper()
+        if ap == "PM" and hh < 12: hh += 12
+        elif ap == "AM" and hh == 12: hh = 0
+        t24 = f"{hh:02d}:{mm}:{ss}"
+        dm = re.match(r"^(\d{1,2})/(\d{1,2})/(\d{2,4})$", p)
+        if dm:
+            y = int(dm.group(3)) + (2000 if int(dm.group(3)) < 100 else 0)
+            return f"{y:04d}-{int(dm.group(1)):02d}-{int(dm.group(2)):02d} {t24}"
+        return f"{p} {t24}".strip() if p else t24
+    return raw_ts.strip()
+
+re_time = re.compile(r"^(?:Time:\s+)?(\d{1,2}/\d{1,2}/\d{2,4}\s+\d{1,2}:\d{2}:\d{2}(?:\s+[AP]M)?|\d{4}-\d{2}-\d{2}[ T]\d{1,2}:\d{2}:\d{2}(?:\s+[AP]M)?|\d{1,2}:\d{2}:\d{2}(?:\s+[AP]M)?)", re.I)
 
 with open(log_file, "r", encoding="utf-8", errors="ignore") as f:
     for raw_line in f:
@@ -179,7 +193,7 @@ with open(log_file, "r", encoding="utf-8", errors="ignore") as f:
         if not line: continue
         tm = re_time.match(line)
         if tm:
-            current_time = tm.group(1)
+            current_time = to_24h_time(tm.group(1))
             if current_time not in seen_ts:
                 timestamps.append(current_time)
                 seen_ts.add(current_time)
