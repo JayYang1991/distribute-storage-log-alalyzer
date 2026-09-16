@@ -3,6 +3,8 @@ package worker
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -80,7 +82,15 @@ func (e *ChartEngine) ExecuteScript(
 		return nil, errors.New("target path is a directory, not a log file")
 	}
 
-	// 2. 准备临时脚本文件 (受限目录，只读或只执行)
+	// 2. 检查持久化缓存 (L1 级加速：文件指纹+规则更新时间+时间窗口，首次解析后 0ms 秒开)
+	cacheKey := computeChartCacheKey(targetFilePath, fileInfo, rule, startTime, endTime, maxPoints)
+	cacheDir := filepath.Join(os.TempDir(), "dist_chart_cache")
+	cacheFile := filepath.Join(cacheDir, fmt.Sprintf("chart_%s.json", cacheKey))
+	if cachedData, err := loadChartCache(cacheFile); err == nil && cachedData != nil {
+		return cachedData, nil
+	}
+
+	// 3. 准备临时脚本文件 (受限目录，只读或只执行)
 	interpreter := strings.TrimSpace(rule.Interpreter)
 	if interpreter == "" {
 		interpreter = "/usr/bin/python3"
@@ -200,7 +210,47 @@ func (e *ChartEngine) ExecuteScript(
 		rawResp.EndTime = rawResp.XAxis.Data[len(rawResp.XAxis.Data)-1]
 	}
 
+	// 8. 写入持久化缓存 (加速下一次任意相同范围访问至 0ms)
+	saveChartCache(cacheDir, cacheFile, &rawResp)
+
 	return &rawResp, nil
+}
+
+// computeChartCacheKey 根据文件指纹、规则修改时间、时间窗口及最大点位计算唯一缓存指纹
+func computeChartCacheKey(targetFilePath string, fileInfo os.FileInfo, rule *model.ChartScriptRule, startTime, endTime string, maxPoints int) string {
+	hasher := sha256.New()
+	hasher.Write([]byte(targetFilePath))
+	hasher.Write([]byte(fmt.Sprintf(":%d:%d", fileInfo.Size(), fileInfo.ModTime().UnixNano())))
+	hasher.Write([]byte(fmt.Sprintf(":%s:%d", rule.ID, rule.UpdatedAt.UnixNano())))
+	hasher.Write([]byte(fmt.Sprintf(":%s:%s:%d", startTime, endTime, maxPoints)))
+	return hex.EncodeToString(hasher.Sum(nil))
+}
+
+// loadChartCache 从磁盘加载缓存的时序解析数据
+func loadChartCache(cacheFile string) (*model.ChartDataResponse, error) {
+	cacheBytes, err := os.ReadFile(cacheFile)
+	if err != nil || len(cacheBytes) == 0 {
+		return nil, err
+	}
+	var cachedResp model.ChartDataResponse
+	if err := json.Unmarshal(cacheBytes, &cachedResp); err != nil {
+		return nil, err
+	}
+	cachedResp.Resolution += " (命中内存磁盘二级缓存)"
+	return &cachedResp, nil
+}
+
+// saveChartCache 将时序解析与降采样结果安全持久化至缓存目录
+func saveChartCache(cacheDir, cacheFile string, data *model.ChartDataResponse) {
+	if data == nil {
+		return
+	}
+	b, err := json.Marshal(data)
+	if err != nil {
+		return
+	}
+	_ = os.MkdirAll(cacheDir, 0755)
+	_ = os.WriteFile(cacheFile, b, 0644)
 }
 
 // enrichAndGroupSeries 自动为未分组的 Series 推导 Group 与 Target，并收集汇总 Groups 元数据

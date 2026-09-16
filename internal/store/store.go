@@ -1165,14 +1165,69 @@ def to_24h_time(raw_ts):
     return s
 
 timestamps = []
-current_time = ""
-current_headers = []
-dev_metrics = defaultdict(lambda: defaultdict(list))
 anomalies = []
+dev_metrics = defaultdict(lambda: defaultdict(list))
 seen_timestamps = set()
 in_window = True
 
+# 感知文件大小并计算动态跳步步长 (In-flight Stride Downsampling)
+file_size = 0
+try:
+    file_size = os.path.getsize(log_file)
+except Exception:
+    file_size = 0
+
+est_blocks = max(1, file_size // 2500)
+stride = max(1, est_blocks // max_target_pts) if est_blocks > max_target_pts else 1
+
 re_time = re.compile(r"^(?:Time:\s+)?(\d{1,2}/\d{1,2}/\d{2,4}\s+\d{1,2}:\d{2}:\d{2}(?:\s+[AP]M)?|\d{4}-\d{2}-\d{2}[ T]\d{1,2}:\d{2}:\d{2}(?:\s+[AP]M)?|\d{1,2}:\d{2}:\d{2}(?:\s+[AP]M)?)", re.IGNORECASE)
+
+block_time = ""
+block_anom = False
+block_metrics = defaultdict(dict)
+block_line_idx = 0
+time_block_counter = 0
+
+def flush_block():
+    global block_time, block_anom, block_metrics, block_line_idx, time_block_counter
+    if not block_time or block_time in seen_timestamps:
+        block_metrics = defaultdict(dict)
+        block_anom = False
+        return
+    time_block_counter += 1
+    # 核心原则：存在异常突变毛刺时 100% 绝对强制记录；其余平稳期按步长均匀抽样
+    if block_anom or (time_block_counter % stride == 0):
+        timestamps.append(block_time)
+        seen_timestamps.add(block_time)
+        cur_idx = len(timestamps) - 1
+        for dev, m_map in block_metrics.items():
+            for m_key, val in m_map.items():
+                dev_metrics[dev][m_key].append(val)
+                # 记录突变事件对应于降采样后的真实 index
+                if m_key == "%util" and val >= 85.0:
+                    anomalies.append({
+                        "time": block_time,
+                        "index": cur_idx,
+                        "metric": f"{dev} 磁盘利用率 (%util)",
+                        "value": val,
+                        "severity": "CRITICAL" if val >= 95.0 else "WARNING",
+                        "reason": f"设备 {dev} 磁盘利用率高达 {val}%",
+                        "line_number": block_line_idx
+                    })
+                elif m_key in ("w_await", "r_await", "d_await", "f_await", "await") and val >= 200.0:
+                    anomalies.append({
+                        "time": block_time,
+                        "index": cur_idx,
+                        "metric": f"{dev} {m_key}",
+                        "value": val,
+                        "severity": "CRITICAL" if val >= 500.0 else "WARNING",
+                        "reason": f"设备 {dev} I/O {m_key} 响应时延突增至 {val}ms",
+                        "line_number": block_line_idx
+                    })
+    block_metrics = defaultdict(dict)
+    block_anom = False
+
+current_headers = []
 
 try:
     with open(log_file, "r", encoding="utf-8", errors="ignore") as f:
@@ -1183,26 +1238,31 @@ try:
             if not line:
                 continue
             
-            tm = re_time.match(line)
-            if tm:
-                raw_t = tm.group(1)
-                current_time = to_24h_time(raw_t)
-                # 时间窗口短路剪枝 (Time-Window Fast Pruning)
-                if filter_end and current_time > filter_end:
-                    break
-                in_window = True
-                if filter_start and current_time < filter_start:
-                    in_window = False
-                if in_window and current_time not in seen_timestamps:
-                    timestamps.append(current_time)
-                    seen_timestamps.add(current_time)
-                continue
+            first_c = line[0]
+            # 极速前缀跳过：95% 的数据行以字母开头，跳过耗时的正则引擎匹配
+            if first_c.isdigit() or line.startswith("Time:"):
+                tm = re_time.match(line)
+                if tm:
+                    flush_block()
+                    raw_t = tm.group(1)
+                    current_time = to_24h_time(raw_t)
+                    # 时间窗口短路剪枝 (Time-Window Fast Pruning)
+                    if filter_end and current_time > filter_end:
+                        break
+                    in_window = True
+                    if filter_start and current_time < filter_start:
+                        in_window = False
+                    if in_window:
+                        block_time = current_time
+                        block_line_idx = line_idx
+                    continue
             
             if not in_window:
                 continue
             
-            if line.startswith("avg-cpu:") or line.startswith("Linux "):
-                continue
+            if first_c in ("a", "L"):
+                if line.startswith("avg-cpu:") or line.startswith("Linux "):
+                    continue
             
             parts = line.split()
             if not parts:
@@ -1225,36 +1285,18 @@ try:
                         if col_idx < len(current_headers):
                             col_name = current_headers[col_idx]
                             if col_name in METRIC_MAP:
-                                dev_metrics[dev][col_name].append(format_num(val_str))
+                                num_val = format_num(val_str)
+                                block_metrics[dev][col_name] = num_val
+                                if col_name == "%util" and num_val >= 85.0:
+                                    block_anom = True
+                                elif col_name in ("w_await", "r_await", "d_await", "f_await", "await") and num_val >= 200.0:
+                                    block_anom = True
                 else:
-                    dev_metrics[dev]["%util"].append(format_num(parts[-1]))
-                
-                # 异常突变捕获 (保证时延与打满尖峰绝对保留)
-                if "%util" in dev_metrics[dev] and dev_metrics[dev]["%util"]:
-                    latest_util = dev_metrics[dev]["%util"][-1]
-                    if latest_util >= 85.0:
-                        anomalies.append({
-                            "time": current_time or str(line_idx),
-                            "index": len(timestamps) - 1 if timestamps else 0,
-                            "metric": f"{dev} 磁盘利用率 (%util)",
-                            "value": latest_util,
-                            "severity": "CRITICAL" if latest_util >= 95.0 else "WARNING",
-                            "reason": f"设备 {dev} 磁盘利用率高达 {latest_util}%",
-                            "line_number": line_idx
-                        })
-                for lat_key in ("w_await", "r_await", "d_await", "f_await", "await"):
-                    if lat_key in dev_metrics[dev] and dev_metrics[dev][lat_key]:
-                        lat_val = dev_metrics[dev][lat_key][-1]
-                        if lat_val >= 200.0:
-                            anomalies.append({
-                                "time": current_time or str(line_idx),
-                                "index": len(timestamps) - 1 if timestamps else 0,
-                                "metric": f"{dev} {lat_key}",
-                                "value": lat_val,
-                                "severity": "CRITICAL" if lat_val >= 500.0 else "WARNING",
-                                "reason": f"设备 {dev} I/O {lat_key} 响应时延突增至 {lat_val}ms",
-                                "line_number": line_idx
-                            })
+                    u_val = format_num(parts[-1])
+                    block_metrics[dev]["%util"] = u_val
+                    if u_val >= 85.0:
+                        block_anom = True
+        flush_block()
 except Exception:
     pass
 
@@ -1342,7 +1384,7 @@ print(json.dumps(result))
 	rules, err := s.ListChartScripts()
 	if err == nil && len(rules) > 0 {
 		for _, r := range rules {
-			if r.ID == defaultRule.ID && (!strings.Contains(r.ScriptContent, "to_24h_time") || !strings.Contains(r.ScriptContent, "CHART_MAX_POINTS")) {
+			if r.ID == defaultRule.ID && (!strings.Contains(r.ScriptContent, "flush_block") || !strings.Contains(r.ScriptContent, "first_c.isdigit()")) {
 				r.ScriptContent = iostatScript
 				r.Name = defaultRule.Name
 				r.Description = defaultRule.Description

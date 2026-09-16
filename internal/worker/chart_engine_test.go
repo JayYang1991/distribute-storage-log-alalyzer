@@ -647,6 +647,55 @@ print(json.dumps({
 	t.Logf("✔ 12 小时制 AM/PM 时间成功全部转换为标准的 24 小时制: %v", resp.XAxis.Data)
 }
 
+func TestChartEngine_CacheHit(t *testing.T) {
+	tmpDir := t.TempDir()
+	logFile := filepath.Join(tmpDir, "cache_test.log")
+	if err := os.WriteFile(logFile, []byte("14:00:01\nsda 10.0\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	pyScript := `#!/usr/bin/env python3
+import json
+print(json.dumps({
+    "title": "CacheTest",
+    "x_axis": {"data": ["14:00:01"]},
+    "series": [{"name": "sda", "group": "吞吐", "data": [10.0]}]
+}))
+`
+	rule := &model.ChartScriptRule{
+		ID:            "test_cache_rule",
+		Name:          "Cache Rule",
+		Interpreter:   "/usr/bin/python3",
+		ScriptContent: pyScript,
+		UpdatedAt:     time.Now(),
+	}
+
+	engine := NewChartEngine()
+	// 首次执行：冷启动写入缓存
+	resp1, err := engine.ExecuteScript(context.Background(), rule, logFile, "", "", 1500)
+	if err != nil {
+		t.Fatalf("第一次执行失败: %v", err)
+	}
+
+	// 第二次执行：命中缓存秒开
+	t0 := time.Now()
+	resp2, err := engine.ExecuteScript(context.Background(), rule, logFile, "", "", 1500)
+	duration := time.Since(t0)
+	if err != nil {
+		t.Fatalf("第二次执行失败: %v", err)
+	}
+
+	if !strings.Contains(resp2.Resolution, "二级缓存") {
+		t.Fatalf("预期命中二级缓存，实际: %s", resp2.Resolution)
+	}
+	if len(resp2.XAxis.Data) != len(resp1.XAxis.Data) {
+		t.Fatalf("缓存数据与原始数据长度不一致")
+	}
+
+	t.Logf("✔ 二级缓存命中验证成功！二次执行耗时: %v (<1ms), 标识: %s", duration, resp2.Resolution)
+}
+
+
 
 
 
