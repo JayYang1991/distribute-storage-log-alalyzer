@@ -1060,6 +1060,10 @@ func (s *Store) initDefaultChartScripts() error {
 # 针对 sar -n DEV 周期性网卡吞吐/报文数(PPS)/利用率日志具备零拷贝并发秒级解析能力。
 # 智能过滤杂乱日志行(Syslog、内核报错、Shell回显与Average汇总统计)，按 6 大核心网络性能维度聚合展示。
 `
+	nativeBuddyInfoNote := `# 内置 Go 原生高性能解析引擎 (微内核插件架构)
+# 针对 while true; do echo "[ date: $(date) ]"; cat /proc/buddyinfo; sleep 300; done 等周期性输出具备零拷贝并发秒级解析能力。
+# 智能过滤杂乱日志行(Syslog、内核报错、Shell回显与各类无关杂质日志)，支持全部 Order 0~10 各阶内存块、总空闲容量与碎片化比率分析。
+`
 
 	defaultIostatRule := &model.ChartScriptRule{
 		ID:            "chart_script_iostat_default",
@@ -1087,7 +1091,20 @@ func (s *Store) initDefaultChartScripts() error {
 		UpdatedAt:     time.Now(),
 	}
 
-	defaultRules := []*model.ChartScriptRule{defaultIostatRule, defaultSarDevRule}
+	defaultBuddyInfoRule := &model.ChartScriptRule{
+		ID:            "chart_script_buddyinfo_default",
+		Name:          "Linux /proc/buddyinfo 内存碎片化多维时序分析 (Go 原生)",
+		FilePattern:   `(?i).*(?:buddyinfo|buddy_info|buddy).*\.log$`,
+		Interpreter:   "native:buddyinfo",
+		ScriptContent: nativeBuddyInfoNote,
+		ScriptName:    "builtin:buddyinfo",
+		Description:   "Go 原生高性能解析 /proc/buddyinfo 周期性内存分布与碎片化指标，自动强力过滤夹杂的系统/内核日志与shell回显，按总空闲容量、高/中/低阶连续内存块及碎片化比率 5 核心维度聚合展示",
+		Enabled:       true,
+		CreatedAt:     time.Now(),
+		UpdatedAt:     time.Now(),
+	}
+
+	defaultRules := []*model.ChartScriptRule{defaultIostatRule, defaultSarDevRule, defaultBuddyInfoRule}
 
 	rules, err := s.ListChartScripts()
 	if err == nil && len(rules) > 0 {
@@ -1108,6 +1125,14 @@ func (s *Store) initDefaultChartScripts() error {
 				existing.UpdatedAt = time.Now()
 				_ = s.SaveChartScript(existing)
 			} else if def.ID == "chart_script_sar_dev_default" && existing.Interpreter != "native:sar_dev" {
+				existing.Interpreter = def.Interpreter
+				existing.ScriptName = def.ScriptName
+				existing.ScriptContent = def.ScriptContent
+				existing.Name = def.Name
+				existing.Description = def.Description
+				existing.UpdatedAt = time.Now()
+				_ = s.SaveChartScript(existing)
+			} else if def.ID == "chart_script_buddyinfo_default" && existing.Interpreter != "native:buddyinfo" {
 				existing.Interpreter = def.Interpreter
 				existing.ScriptName = def.ScriptName
 				existing.ScriptContent = def.ScriptContent
