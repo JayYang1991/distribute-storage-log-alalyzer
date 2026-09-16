@@ -1053,7 +1053,8 @@ func (s *Store) DeleteChartScript(id string) error {
 
 func (s *Store) initDefaultChartScripts() error {
 	iostatScript := `#!/usr/bin/env python3
-import os, sys, re, json
+import os, sys, re, json, time
+from datetime import datetime, timedelta
 from collections import defaultdict
 
 log_file = sys.argv[1] if len(sys.argv) > 1 else ""
@@ -1123,46 +1124,64 @@ def format_num(val):
     except Exception:
         return 0
 
-def to_24h_time(raw_ts):
+# 基准日期提取与维护 (详细年月日时分秒完整跟踪)
+curr_date_str = ""
+try:
+    if os.path.exists(log_file):
+        mtime = os.path.getmtime(log_file)
+        curr_date_str = time.strftime("%Y-%m-%d", time.localtime(mtime))
+except Exception:
+    pass
+if not curr_date_str:
+    curr_date_str = time.strftime("%Y-%m-%d")
+
+last_hour = -1
+re_linux_date = re.compile(r"Linux\s+.*?(\d{1,2}/\d{1,2}/\d{2,4}|\d{4}-\d{2}-\d{2})")
+
+def format_full_datetime(raw_ts):
+    global curr_date_str, last_hour
     if not raw_ts:
         return ""
     s = raw_ts.strip()
-    # 匹配可能带 AM/PM 的 12 小时制时间
-    m = re.search(r"(.*?)(\d{1,2}):(\d{2}):(\d{2})\s*([AP]M)", s, re.IGNORECASE)
-    if m:
-        prefix = m.group(1).strip()
-        hh = int(m.group(2))
-        mm = m.group(3)
-        ss = m.group(4)
-        ampm = m.group(5).upper()
-        if ampm == "PM" and hh < 12:
-            hh += 12
-        elif ampm == "AM" and hh == 12:
-            hh = 0
-        time_24 = f"{hh:02d}:{mm}:{ss}"
-        if prefix:
-            dm = re.match(r"^(\d{1,2})/(\d{1,2})/(\d{2,4})$", prefix)
-            if dm:
-                month = int(dm.group(1))
-                day = int(dm.group(2))
-                year = int(dm.group(3))
-                if year < 100:
-                    year += 2000
-                return f"{year:04d}-{month:02d}-{day:02d} {time_24}"
-            return f"{prefix} {time_24}"
-        return time_24
+    m = re.search(r"(.*?)(\d{1,2}):(\d{2}):(\d{2})\s*([AP]M)?", s, re.IGNORECASE)
+    if not m:
+        return s
+    
+    prefix = m.group(1).strip()
+    hh = int(m.group(2))
+    mm = m.group(3)
+    ss = m.group(4)
+    ampm = (m.group(5) or "").upper()
+    
+    if ampm == "PM" and hh < 12:
+        hh += 12
+    elif ampm == "AM" and hh == 12:
+        hh = 0
+        
+    # 跨天检测：若前一采样时刻是晚上(>=22点)而当前时刻是清晨(<=3点)，日期自动滚动递增 1 天
+    if last_hour >= 22 and hh <= 3:
+        try:
+            d = datetime.strptime(curr_date_str, "%Y-%m-%d") + timedelta(days=1)
+            curr_date_str = d.strftime("%Y-%m-%d")
+        except Exception:
+            pass
+    last_hour = hh
+    
+    date_part = curr_date_str
+    if prefix:
+        dm = re.match(r"^(\d{1,2})/(\d{1,2})/(\d{2,4})$", prefix)
+        if dm:
+            mo = int(dm.group(1))
+            da = int(dm.group(2))
+            yr = int(dm.group(3))
+            if yr < 100: yr += 2000
+            date_part = f"{yr:04d}-{mo:02d}-{da:02d}"
+            curr_date_str = date_part
+        elif re.match(r"^\d{4}-\d{2}-\d{2}$", prefix):
+            date_part = prefix
+            curr_date_str = date_part
 
-    # 规范化 MM/DD/YYYY 24 小时制日期格式
-    dm = re.match(r"^(\d{1,2})/(\d{1,2})/(\d{2,4})\s+(\d{1,2}:\d{2}:\d{2})$", s)
-    if dm:
-        month = int(dm.group(1))
-        day = int(dm.group(2))
-        year = int(dm.group(3))
-        if year < 100:
-            year += 2000
-        return f"{year:04d}-{month:02d}-{day:02d} {dm.group(4)}"
-
-    return s
+    return f"{date_part} {hh:02d}:{mm}:{ss}"
 
 timestamps = []
 anomalies = []
@@ -1245,7 +1264,7 @@ try:
                 if tm:
                     flush_block()
                     raw_t = tm.group(1)
-                    current_time = to_24h_time(raw_t)
+                    current_time = format_full_datetime(raw_t)
                     # 时间窗口短路剪枝 (Time-Window Fast Pruning)
                     if filter_end and current_time > filter_end:
                         break
@@ -1258,6 +1277,19 @@ try:
                     continue
             
             if not in_window:
+                continue
+            
+            if first_c == "L" and line.startswith("Linux "):
+                lm = re_linux_date.search(line)
+                if lm:
+                    ds = lm.group(1)
+                    if "/" in ds:
+                        parts = ds.split("/")
+                        mo, da, yr = int(parts[0]), int(parts[1]), int(parts[2])
+                        if yr < 100: yr += 2000
+                        curr_date_str = f"{yr:04d}-{mo:02d}-{da:02d}"
+                    elif "-" in ds:
+                        curr_date_str = ds
                 continue
             
             if first_c in ("a", "L"):
@@ -1384,7 +1416,7 @@ print(json.dumps(result))
 	rules, err := s.ListChartScripts()
 	if err == nil && len(rules) > 0 {
 		for _, r := range rules {
-			if r.ID == defaultRule.ID && (!strings.Contains(r.ScriptContent, "flush_block") || !strings.Contains(r.ScriptContent, "first_c.isdigit()")) {
+			if r.ID == defaultRule.ID && (!strings.Contains(r.ScriptContent, "format_full_datetime") || !strings.Contains(r.ScriptContent, "re_linux_date")) {
 				r.ScriptContent = iostatScript
 				r.Name = defaultRule.Name
 				r.Description = defaultRule.Description

@@ -9,7 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"dist-log-analyzer/internal/config"
 	"dist-log-analyzer/internal/model"
+	"dist-log-analyzer/internal/store"
 )
 
 func TestChartEngine_DownsampleMinMax(t *testing.T) {
@@ -694,6 +696,68 @@ print(json.dumps({
 
 	t.Logf("✔ 二级缓存命中验证成功！二次执行耗时: %v (<1ms), 标识: %s", duration, resp2.Resolution)
 }
+
+func TestChartEngine_IostatFullDateTime(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfg := config.DefaultConfig()
+	cfg.DataDir = tmpDir
+	st, err := store.NewStore(cfg)
+	if err != nil {
+		t.Fatalf("初始化 store 失败: %v", err)
+	}
+
+	rule, err := st.GetChartScript("chart_script_iostat_default")
+	if err != nil || rule == nil {
+		t.Fatalf("获取内置 iostat 规则失败: %v", err)
+	}
+
+	logContent := `Linux 5.15.0-generic (node-1) 	09/16/2026 	_x86_64_	(32 CPU)
+
+Time: 23:59:50
+Device            r/s     w/s     rkB/s     wkB/s   rrqm/s   wrqm/s  %rrqm  %wrqm r_await w_await aqu-sz rareq-sz wareq-sz  svctm  %util
+nvme0n1         10.00   20.00    100.00    200.00     0.00     0.00   0.00   0.00    0.10    0.20   0.05    10.00    10.00   0.05  15.00
+
+Time: 00:00:10
+Device            r/s     w/s     rkB/s     wkB/s   rrqm/s   wrqm/s  %rrqm  %wrqm r_await w_await aqu-sz rareq-sz wareq-sz  svctm  %util
+nvme0n1         10.00   20.00    100.00    200.00     0.00     0.00   0.00   0.00    0.10    0.20   0.05    10.00    10.00   0.05  99.00
+`
+	logFile := filepath.Join(tmpDir, "full_datetime_iostat.log")
+	if err := os.WriteFile(logFile, []byte(logContent), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	engine := NewChartEngine()
+	resp, err := engine.ExecuteScript(context.Background(), rule, logFile, "", "", 1500)
+	if err != nil {
+		t.Fatalf("执行内置脚本失败: %v", err)
+	}
+
+	expectedTimes := []string{
+		"2026-09-16 23:59:50",
+		"2026-09-17 00:00:10",
+	}
+
+	if len(resp.XAxis.Data) != len(expectedTimes) {
+		t.Fatalf("预期 %d 个点，实际: %d, 数据: %v", len(expectedTimes), len(resp.XAxis.Data), resp.XAxis.Data)
+	}
+
+	for i, exp := range expectedTimes {
+		actual := resp.XAxis.Data[i]
+		if actual != exp {
+			t.Errorf("点位 [%d] 时间戳未包含完整年月日时分秒: 期望 %s, 实际 %s", i, exp, actual)
+		}
+	}
+
+	if len(resp.Anomalies) == 0 {
+		t.Fatalf("未能捕获到突变异常")
+	}
+	if resp.Anomalies[0].Time != "2026-09-17 00:00:10" {
+		t.Errorf("突变异常时间戳未包含完整跨天年月日时分秒: 期望 2026-09-17 00:00:10, 实际 %s", resp.Anomalies[0].Time)
+	}
+
+	t.Logf("✔ 内置 iostat 解析成功输出完整年月日时分秒（含跨午夜自动推进日期）: %v", resp.XAxis.Data)
+}
+
 
 
 

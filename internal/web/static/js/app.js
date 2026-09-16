@@ -8023,7 +8023,8 @@ print(json.dumps(result))
     if (!bubble) return;
     bubble.style.display = "block";
     bubble.style.left = "40px";
-    const anomTime = this.formatChartXAxisTime(a.time) || a.time;
+    const tInfo = this.formatChartXAxisTime(a.time);
+    const anomTime = (tInfo && tInfo.full) ? tInfo.full : (a.time || "");
     document.getElementById("chart-tooltip-time").innerText = `突变时刻: ${anomTime}`;
     const valStr = typeof a.value === "number" ? a.value.toFixed(1) : a.value;
     document.getElementById("chart-tooltip-metrics").innerHTML = `
@@ -8175,7 +8176,8 @@ print(json.dumps(result))
     const data = this.activeChartData;
     const bubble = document.getElementById("chart-tooltip-bubble");
     const rawTime = data.x_axis.data[idx];
-    const timeStr = this.formatChartXAxisTime(rawTime) || rawTime;
+    const tInfo = this.formatChartXAxisTime(rawTime);
+    const timeStr = (tInfo && tInfo.full) ? tInfo.full : (rawTime || "");
     document.getElementById("chart-tooltip-time").innerText = timeStr || `点位 #${idx + 1}`;
 
     const selSeries = this.activeChartState.selectedSeries;
@@ -8269,27 +8271,33 @@ print(json.dumps(result))
   },
 
   formatChartXAxisTime(raw) {
-    if (!raw) return "";
-    const s = String(raw).trim();
-    // 兼容 12 小时制 AM/PM 转换为 24 小时制 HH:MM:SS
-    const m = s.match(/(?:^|\s+)(\d{1,2}):(\d{2}):(\d{2})\s*([AP]M)/i);
+    if (!raw) return { date: "", time: "", full: "" };
+    let s = String(raw).trim();
+    // 兼容 12 小时制 AM/PM 转换为 24 小时制 HH:MM:SS 并提取年月日
+    const m = s.match(/(.*?)(?:^|\s+)(\d{1,2}):(\d{2}):(\d{2})\s*([AP]M)?/i);
+    let datePart = "";
+    let timePart = "";
     if (m) {
-      let hh = parseInt(m[1], 10);
-      const mm = m[2];
-      const ss = m[3];
-      const ampm = m[4].toUpperCase();
+      datePart = (m[1] || "").trim();
+      let hh = parseInt(m[2], 10);
+      const mm = m[3];
+      const ss = m[4];
+      const ampm = (m[5] || "").toUpperCase();
       if (ampm === "PM" && hh < 12) hh += 12;
       else if (ampm === "AM" && hh === 12) hh = 0;
-      return `${String(hh).padStart(2, "0")}:${mm}:${ss}`;
-    }
-    // 优先提取时间格式 HH:mm:ss 或 HH:mm
-    const parts = s.split(/\s+/);
-    for (let i = parts.length - 1; i >= 0; i--) {
-      if (/^\d{1,2}:\d{2}(?::\d{2})?$/.test(parts[i])) {
-        return parts[i];
+      timePart = `${String(hh).padStart(2, "0")}:${mm}:${ss}`;
+      // 若 datePart 为 MM/DD/YYYY，转换为 YYYY-MM-DD
+      const dm = datePart.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/);
+      if (dm) {
+        let yr = parseInt(dm[3], 10);
+        if (yr < 100) yr += 2000;
+        datePart = `${yr}-${dm[1].padStart(2, "0")}-${dm[2].padStart(2, "0")}`;
       }
+    } else {
+      timePart = s;
     }
-    return parts.pop() || s;
+    const full = datePart ? `${datePart} ${timePart}` : timePart;
+    return { date: datePart, time: timePart, full: full };
   },
 
   drawChart() {
@@ -8328,7 +8336,7 @@ print(json.dumps(result))
       return;
     }
 
-    const padding = { top: 25, right: 35, bottom: 35, left: 60 };
+    const padding = { top: 25, right: 35, bottom: 42, left: 60 };
     const plotW = w - padding.left - padding.right;
     const plotH = h - padding.top - padding.bottom;
 
@@ -8447,20 +8455,31 @@ print(json.dumps(result))
 
     // 4. 绘制 X 轴时间刻度
     ctx.textAlign = "center";
-    ctx.fillStyle = "#94a3b8";
     const xPoints = data.x_axis.data;
     const xStepCount = Math.min(6, xPoints.length);
     for (let i = 0; i < xStepCount; i++) {
       const idx = Math.floor(i * (xPoints.length - 1) / (xStepCount - 1 || 1));
       const xPos = padding.left + (idx / (xPoints.length - 1 || 1)) * plotW;
-      const tText = this.formatChartXAxisTime(xPoints[idx]);
+      const tInfo = this.formatChartXAxisTime(xPoints[idx]);
 
       ctx.beginPath();
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.15)";
       ctx.moveTo(xPos, padding.top + plotH);
       ctx.lineTo(xPos, padding.top + plotH + 4);
       ctx.stroke();
 
-      ctx.fillText(tText, xPos, padding.top + plotH + 18);
+      if (tInfo.date) {
+        ctx.fillStyle = "#94a3b8";
+        ctx.font = "10px monospace";
+        ctx.fillText(tInfo.date, xPos, padding.top + plotH + 15);
+        ctx.fillStyle = "#cbd5e1";
+        ctx.font = "11px monospace";
+        ctx.fillText(tInfo.time, xPos, padding.top + plotH + 28);
+      } else {
+        ctx.fillStyle = "#cbd5e1";
+        ctx.font = "11px monospace";
+        ctx.fillText(tInfo.time || tInfo.full, xPos, padding.top + plotH + 18);
+      }
     }
 
     // 5. 绘制各指标系列：面积波形渐变填充 + 加粗发光折线

@@ -168,7 +168,7 @@ sequenceDiagram
 | | `groups` | array[object] | 否 | **指标多维度分组元数据列表**。包含 `key`, `name`（如“时延指标 (ms)”）, `unit` 等。未声明时后端自动启发式推导。 |
 | **x_axis** | `label` | string | 否 | X 轴名称（如“采样时间”）。 |
 | | `type` | string | 否 | 固定为 `"time"` 或 `"category"`。 |
-| | `data` | array[string] | 是 | **时间轴数组**，元素为格式化时间字符串（如 `HH:mm:ss` 或 `YYYY-MM-DD HH:mm:ss`）。其长度决定点位总量。 |
+| | `data` | array[string] | 是 | **时间轴数组**，强烈推荐包含完整年月日时分秒（如 `YYYY-MM-DD HH:MM:SS`，例如 `2026-09-16 14:30:15`）。前端图表原生支持年月日与时分秒分层渲染，且支持跨午夜多日追踪。 |
 | **series** | `name` | string | 是 | **指标/设备名称**（如 `sda 读时延 (r_await)`）。此名称展示在图例与指标下拉筛选框中。 |
 | | `group` | string | 否 | **所属业务分组**（如 `时延指标 (ms)`、`吞吐量与 IOPS`、`利用率与饱和度 (%)`）。用于前端多 Tab 隔离展示。 |
 | | `target` | string | 否 | **所属目标实体**（如 `sda`、`nvme0n1`）。用于前端多设备模糊搜索和 Top 5 聚焦。 |
