@@ -1167,47 +1167,16 @@ func (s *Store) initDefaultChartScripts() error {
 			existing, exists := ruleMap[def.ID]
 			if !exists {
 				_ = s.SaveChartScript(def)
-			} else if def.ID == "chart_script_iostat_default" && (existing.Interpreter != "native:iostat" || !strings.Contains(existing.Description, "9 核心性能维度")) {
-				existing.Interpreter = def.Interpreter
-				existing.ScriptName = def.ScriptName
-				existing.ScriptContent = def.ScriptContent
-				existing.Name = def.Name
-				existing.Description = def.Description
-				existing.UpdatedAt = time.Now()
-				_ = s.SaveChartScript(existing)
-			} else if def.ID == "chart_script_sar_dev_default" && existing.Interpreter != "native:sar_dev" {
-				existing.Interpreter = def.Interpreter
-				existing.ScriptName = def.ScriptName
-				existing.ScriptContent = def.ScriptContent
-				existing.Name = def.Name
-				existing.Description = def.Description
-				existing.UpdatedAt = time.Now()
-				_ = s.SaveChartScript(existing)
-			} else if def.ID == "chart_script_buddyinfo_default" && existing.Interpreter != "native:buddyinfo" {
-				existing.Interpreter = def.Interpreter
-				existing.ScriptName = def.ScriptName
-				existing.ScriptContent = def.ScriptContent
-				existing.Name = def.Name
-				existing.Description = def.Description
-				existing.UpdatedAt = time.Now()
-				_ = s.SaveChartScript(existing)
-			} else if def.ID == "chart_script_vmstat_default" && existing.Interpreter != "native:vmstat" {
-				existing.Interpreter = def.Interpreter
-				existing.ScriptName = def.ScriptName
-				existing.ScriptContent = def.ScriptContent
-				existing.Name = def.Name
-				existing.Description = def.Description
-				existing.UpdatedAt = time.Now()
-				_ = s.SaveChartScript(existing)
-			} else if def.ID == "chart_script_meminfo_default" && existing.Interpreter != "native:meminfo" {
-				existing.Interpreter = def.Interpreter
-				existing.ScriptName = def.ScriptName
-				existing.ScriptContent = def.ScriptContent
-				existing.Name = def.Name
-				existing.Description = def.Description
-				existing.UpdatedAt = time.Now()
-				_ = s.SaveChartScript(existing)
-			} else if def.ID == "chart_script_ipcs_default" && existing.Interpreter != "native:ipcs" {
+				continue
+			}
+
+			// 通用内置规则声明式同步升级：当解释器、脚本说明或核心描述更新时自动平滑同步
+			needUpgrade := existing.Interpreter != def.Interpreter ||
+				existing.ScriptName != def.ScriptName ||
+				existing.ScriptContent != def.ScriptContent ||
+				existing.Description != def.Description
+
+			if needUpgrade {
 				existing.Interpreter = def.Interpreter
 				existing.ScriptName = def.ScriptName
 				existing.ScriptContent = def.ScriptContent

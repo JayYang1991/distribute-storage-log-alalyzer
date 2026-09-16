@@ -3179,7 +3179,7 @@ const app = {
         resultsBox.appendChild(groupEl);
       });
     } catch (e) {
-      resultsBox.innerHTML = `<div style="text-align: center; color: var(--danger); padding: 20px 10px; font-size: 12px;">检索异常: ${e.message}</div>`;
+      resultsBox.innerHTML = `<div style="text-align: center; color: var(--danger); padding: 20px 10px; font-size: 12px;">检索异常: ${this.escape(e.message)}</div>`;
     }
   },
 
@@ -3354,7 +3354,7 @@ const app = {
       this.updateFileGroupLoadMore(group, parseInt(group.dataset.totalHits, 10), totalLoaded);
     } catch (err) {
       if (page === 1) {
-        bodyHits.innerHTML = `<div style="text-align: center; color: var(--danger); padding: 10px; font-size: 11px;">加载失败: ${err.message}</div>`;
+        bodyHits.innerHTML = `<div style="text-align: center; color: var(--danger); padding: 10px; font-size: 11px;">加载失败: ${this.escape(err.message)}</div>`;
       } else {
         loadMoreBtn.innerText = "加载失败，点击重试";
       }
@@ -3626,7 +3626,7 @@ const app = {
       }
     } catch (e) {
       const sentinel = document.getElementById("v-bottom-sentinel");
-      if (sentinel) sentinel.innerHTML = `<span style="color: var(--danger);">读取异常: ${e.message}</span>`;
+      if (sentinel) sentinel.innerHTML = `<span style="color: var(--danger);">读取异常: ${this.escape(e.message)}</span>`;
       if (statusBadge) statusBadge.style.display = "none";
     }
   },
@@ -3799,7 +3799,7 @@ const app = {
         this.updateViewerStatusUI();
       }
     } catch (e) {
-      if (sentinel) sentinel.innerHTML = `<span style="color: var(--danger);">自动加载异常: ${e.message}</span>`;
+      if (sentinel) sentinel.innerHTML = `<span style="color: var(--danger);">自动加载异常: ${this.escape(e.message)}</span>`;
     } finally {
       this.viewerStream.isLoadingMore = false;
     }
@@ -5620,7 +5620,7 @@ const app = {
       const rep = await res.json();
       this.renderDiagnosisReport(rep);
     } catch (e) {
-      body.innerHTML = `<p style='color: var(--danger);'>加载失败: ${e.message}</p>`;
+      body.innerHTML = `<p style='color: var(--danger);'>加载失败: ${this.escape(e.message)}</p>`;
     }
   },
 
@@ -5805,7 +5805,7 @@ const app = {
       html += `</tbody></table></div>`;
       box.innerHTML = html;
     } catch (e) {
-      box.innerHTML = `<span style="color: var(--danger);">加载模板失败: ${e.message}</span>`;
+      box.innerHTML = `<span style="color: var(--danger);">加载模板失败: ${this.escape(e.message)}</span>`;
     }
   },
 

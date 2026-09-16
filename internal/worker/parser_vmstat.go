@@ -311,11 +311,15 @@ type vmstatChunkData struct {
 }
 
 func parseVmstatChunkRange(
+	ctx context.Context,
 	filePath string,
 	startOffset, endOffset int64,
 	baseDate string,
 	startTimeWindow, endTimeWindow string,
 ) (*vmstatChunkData, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	file, err := os.Open(filePath)
 	if err != nil {
 		return nil, err
@@ -367,7 +371,12 @@ func parseVmstatChunkRange(
 		return currentTrackerTime
 	}
 
+	linesRead := 0
 	for {
+		linesRead++
+		if linesRead&0x7FF == 0 && ctx != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if endOffset > 0 && startOffset+bytesConsumed >= endOffset {
 			break
 		}
@@ -479,7 +488,7 @@ func (p *vmstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 
 	chunks := make([]*vmstatChunkData, numWorkers)
 	if numWorkers == 1 {
-		cData, err := parseVmstatChunkRange(filePath, 0, fileSize, baseDate, pCtx.StartTime, pCtx.EndTime)
+		cData, err := parseVmstatChunkRange(ctx, filePath, 0, fileSize, baseDate, pCtx.StartTime, pCtx.EndTime)
 		if err != nil {
 			return nil, err
 		}
@@ -488,6 +497,9 @@ func (p *vmstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		var wg sync.WaitGroup
 		step := fileSize / int64(numWorkers)
 		for w := 0; w < numWorkers; w++ {
+			if ctx != nil && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			wg.Add(1)
 			start := int64(w) * step
 			end := start + step
@@ -497,7 +509,11 @@ func (p *vmstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 			idx := w
 			go func(wIdx int, sOff, eOff int64) {
 				defer wg.Done()
-				cData, err := parseVmstatChunkRange(filePath, sOff, eOff, baseDate, pCtx.StartTime, pCtx.EndTime)
+				if ctx != nil && ctx.Err() != nil {
+					chunks[wIdx] = &vmstatChunkData{err: ctx.Err()}
+					return
+				}
+				cData, err := parseVmstatChunkRange(ctx, filePath, sOff, eOff, baseDate, pCtx.StartTime, pCtx.EndTime)
 				if err != nil {
 					cData = &vmstatChunkData{err: err}
 				}

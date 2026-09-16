@@ -67,8 +67,8 @@ var (
 	ipcsTimeRegex    = regexp.MustCompile(`(?i)(?:^|[\s\[])(\d{1,2}):(\d{2}):(\d{2})(?:\s*(AM|PM))?`)
 	ipcsIsoDateRegex = regexp.MustCompile(`(\d{4})[-/](\d{1,2})[-/](\d{1,2})`)
 	ipcsCnDateRegex  = regexp.MustCompile(`(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日`)
-	ipcsEnDateRegex1 = regexp.MustCompile(`(?i)(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2})\s+(\d{4})`)
-	ipcsEnDateRegex2 = regexp.MustCompile(`(?i)(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{4})`)
+	ipcsEnDateRegex1 = regexp.MustCompile(`(?i)(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2})\b.*?(\d{4})`)
+	ipcsEnDateRegex2 = regexp.MustCompile(`(?i)(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b.*?(\d{4})`)
 	ipcsMonthMap     = map[string]int{
 		"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
 		"jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
@@ -227,11 +227,15 @@ type ipcsChunkData struct {
 }
 
 func parseIpcsChunkRange(
+	ctx context.Context,
 	filePath string,
 	startOffset, endOffset int64,
 	baseDate string,
 	startTimeWindow, endTimeWindow string,
 ) (*ipcsChunkData, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	file, err := os.Open(filePath)
 	if err != nil {
 		return nil, err
@@ -297,7 +301,12 @@ func parseIpcsChunkRange(
 		currentSample = nil
 	}
 
+	linesRead := 0
 	for {
+		linesRead++
+		if linesRead&0x7FF == 0 && ctx != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		lineBytes, isPrefix, err := reader.ReadLine()
 		if err != nil {
 			if err == io.EOF {
@@ -503,7 +512,7 @@ func (p *ipcsNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 
 	chunks := make([]*ipcsChunkData, numWorkers)
 	if numWorkers == 1 {
-		cData, err := parseIpcsChunkRange(filePath, 0, fileSize, baseDate, pCtx.StartTime, pCtx.EndTime)
+		cData, err := parseIpcsChunkRange(ctx, filePath, 0, fileSize, baseDate, pCtx.StartTime, pCtx.EndTime)
 		if err != nil {
 			return nil, err
 		}
@@ -512,6 +521,9 @@ func (p *ipcsNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 		step := fileSize / int64(numWorkers)
 		var wg sync.WaitGroup
 		for idx := 0; idx < numWorkers; idx++ {
+			if ctx != nil && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			start := int64(idx) * step
 			end := int64(idx+1) * step
 			if idx == numWorkers-1 {
@@ -520,7 +532,11 @@ func (p *ipcsNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 			wg.Add(1)
 			go func(wIdx int, sOff, eOff int64) {
 				defer wg.Done()
-				cData, err := parseIpcsChunkRange(filePath, sOff, eOff, baseDate, pCtx.StartTime, pCtx.EndTime)
+				if ctx != nil && ctx.Err() != nil {
+					chunks[wIdx] = &ipcsChunkData{err: ctx.Err()}
+					return
+				}
+				cData, err := parseIpcsChunkRange(ctx, filePath, sOff, eOff, baseDate, pCtx.StartTime, pCtx.EndTime)
 				if err != nil {
 					cData = &ipcsChunkData{err: err}
 				}

@@ -316,7 +316,7 @@ func loadChartCache(cacheFile string) (*model.ChartDataResponse, error) {
 	return &cachedResp, nil
 }
 
-// saveChartCache 将时序解析与降采样结果安全持久化至缓存目录
+// saveChartCache 将时序解析与降采样结果安全持久化至缓存目录 (原子写覆盖与轻量防堆积清理)
 func saveChartCache(cacheDir, cacheFile string, data *model.ChartDataResponse) {
 	if data == nil {
 		return
@@ -325,8 +325,41 @@ func saveChartCache(cacheDir, cacheFile string, data *model.ChartDataResponse) {
 	if err != nil {
 		return
 	}
-	_ = os.MkdirAll(cacheDir, 0755)
-	_ = os.WriteFile(cacheFile, b, 0644)
+	if err := os.MkdirAll(cacheDir, 0755); err != nil {
+		return
+	}
+
+	// 原子写入：先写临时文件，然后通过系统调用原子覆盖，避免并发读到半写入损坏数据
+	tmpFile := fmt.Sprintf("%s.tmp.%d", cacheFile, time.Now().UnixNano())
+	if err := os.WriteFile(tmpFile, b, 0644); err != nil {
+		return
+	}
+	_ = os.Rename(tmpFile, cacheFile)
+
+	// 低频静默清理可能残留的孤儿临时文件或超过 7 天的旧缓存
+	if time.Now().UnixNano()%100 == 0 {
+		go cleanStaleChartCaches(cacheDir, 7*24*time.Hour)
+	}
+}
+
+// cleanStaleChartCaches 清理指定缓存目录下过期的缓存文件与未完成的临时文件
+func cleanStaleChartCaches(dir string, maxAge time.Duration) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	now := time.Now()
+	for _, e := range entries {
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		// 清理超过 1 小时的孤儿临时文件，或超过 maxAge 的正规缓存
+		isTmp := strings.Contains(e.Name(), ".tmp.")
+		if (isTmp && now.Sub(info.ModTime()) > time.Hour) || now.Sub(info.ModTime()) > maxAge {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
 }
 
 // enrichAndGroupSeries 自动为未分组的 Series 推导 Group 与 Target，并收集汇总 Groups 元数据
@@ -499,31 +532,15 @@ func downsampleMinMax(resp model.ChartDataResponse, targetPoints int) model.Char
 		}
 	}
 
-	// 选取单个最具敏感度与波动代表性的系列（优先利用率，其次时延）作为极值锚点，避免多系列导致点数乘积爆炸
-	var repSeries *model.ChartSeries
+	// 筛选所有长度匹配的有效系列，实施多系列全景包络 (Multi-Series Envelope) 降采样
+	var validSeries []*model.ChartSeries
 	for i := range resp.Series {
-		s := &resp.Series[i]
-		mLower := strings.ToLower(s.Metric + " " + s.Name)
-		if strings.Contains(mLower, "util") || strings.Contains(mLower, "利用率") {
-			repSeries = s
-			break
+		if len(resp.Series[i].Data) == n {
+			validSeries = append(validSeries, &resp.Series[i])
 		}
-	}
-	if repSeries == nil && len(resp.Series) > 0 {
-		for i := range resp.Series {
-			s := &resp.Series[i]
-			mLower := strings.ToLower(s.Metric + " " + s.Name)
-			if strings.Contains(mLower, "await") || strings.Contains(mLower, "时延") {
-				repSeries = s
-				break
-			}
-		}
-	}
-	if repSeries == nil && len(resp.Series) > 0 {
-		repSeries = &resp.Series[0]
 	}
 
-	if repSeries != nil && len(repSeries.Data) == n {
+	if len(validSeries) > 0 {
 		for b := 0; b < numBuckets; b++ {
 			bStart := int(math.Floor(float64(b) * bucketSize))
 			bEnd := int(math.Floor(float64(b+1) * bucketSize))
@@ -534,25 +551,58 @@ func downsampleMinMax(resp model.ChartDataResponse, targetPoints int) model.Char
 				continue
 			}
 
-			minVal := math.MaxFloat64
-			maxVal := -math.MaxFloat64
-			minIdx := bStart
-			maxIdx := bStart
+			// 针对当前分组下所有设备/指标提取极值候选点
+			type candScore struct {
+				idx   int
+				swing float64
+			}
+			candMap := make(map[int]float64)
 
-			for i := bStart; i < bEnd; i++ {
-				v := repSeries.Data[i]
-				if v < minVal {
-					minVal = v
-					minIdx = i
+			for _, s := range validSeries {
+				sData := s.Data
+				sMinVal := math.MaxFloat64
+				sMaxVal := -math.MaxFloat64
+				sMinIdx := bStart
+				sMaxIdx := bStart
+
+				for i := bStart; i < bEnd; i++ {
+					v := sData[i]
+					if v < sMinVal {
+						sMinVal = v
+						sMinIdx = i
+					}
+					if v > sMaxVal {
+						sMaxVal = v
+						sMaxIdx = i
+					}
 				}
-				if v > maxVal {
-					maxVal = v
-					maxIdx = i
+
+				swing := sMaxVal - sMinVal
+				if swing >= candMap[sMaxIdx] {
+					candMap[sMaxIdx] = swing
+				}
+				if swing >= candMap[sMinIdx] {
+					candMap[sMinIdx] = swing
 				}
 			}
 
-			selectedIndicesMap[minIdx] = struct{}{}
-			selectedIndicesMap[maxIdx] = struct{}{}
+			// 每个分桶至多精选 Top 2 个极值点（Min/Max），保证总点数严格精确收敛在 targetPoints (numBuckets * 2) 范围内
+			if len(candMap) <= 2 {
+				for idx := range candMap {
+					selectedIndicesMap[idx] = struct{}{}
+				}
+			} else {
+				cands := make([]candScore, 0, len(candMap))
+				for idx, swing := range candMap {
+					cands = append(cands, candScore{idx: idx, swing: swing})
+				}
+				sort.Slice(cands, func(i, j int) bool {
+					return cands[i].swing > cands[j].swing
+				})
+				for i := 0; i < 2 && i < len(cands); i++ {
+					selectedIndicesMap[cands[i].idx] = struct{}{}
+				}
+			}
 		}
 	} else {
 		// 备用：均匀等步长抽样

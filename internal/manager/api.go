@@ -800,7 +800,7 @@ func (s *Server) handleRemoveNode(w http.ResponseWriter, r *http.Request, nodeID
 			} else {
 				dlURL := fmt.Sprintf("http://%s:%d/api/worker/storage/download-archive?username=%s&filename=%s",
 					originNode.IP, originNode.Port, url.QueryEscape(arc.Username), url.QueryEscape(arc.Filename))
-				resp, err := http.Get(dlURL)
+				resp, err := s.httpClient.Get(dlURL)
 				if err != nil || resp.StatusCode != http.StatusOK {
 					if resp != nil {
 						resp.Body.Close()
@@ -2207,9 +2207,11 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 		if archive.StorageNodeIP != "" && archive.StorageNodePort > 0 && archive.StorageNodeID != "manager_primary" {
 			remoteURL := fmt.Sprintf("http://%s:%d/api/worker/storage/download-archive?username=%s&filename=%s",
 				archive.StorageNodeIP, archive.StorageNodePort, url.QueryEscape(archive.Username), url.QueryEscape(archive.Filename))
-			resp, err := http.Get(remoteURL)
-			if err == nil {
-				if resp.StatusCode == http.StatusOK {
+			proxyReq, pErr := http.NewRequestWithContext(r.Context(), http.MethodGet, remoteURL, nil)
+			if pErr == nil {
+				resp, err := s.httpClient.Do(proxyReq)
+				if err == nil {
+					if resp.StatusCode == http.StatusOK {
 					defer resp.Body.Close()
 					if cd := resp.Header.Get("Content-Disposition"); cd != "" {
 						w.Header().Set("Content-Disposition", cd)
@@ -2230,6 +2232,7 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 				resp.Body.Close()
 			}
 		}
+	}
 
 		archiveDir := s.store.GetUserArchiveDir(archive.Username)
 		fullPath := filepath.Join(archiveDir, archive.Filename)

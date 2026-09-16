@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -1493,6 +1494,45 @@ func TestChartEngine_SelectTop100Anomalies(t *testing.T) {
 	}
 
 	t.Logf("✔ 单组突变告警最大 100 条且精选 Top 变化测试全部通过！")
+}
+
+func TestNativeParserContextCancellation(t *testing.T) {
+	tmpDir := t.TempDir()
+	logFile := filepath.Join(tmpDir, "test_cancel_iostat.log")
+
+	var sb strings.Builder
+	sb.WriteString("Linux 5.15.0-generic (storage-node) \t09/16/2026 \t_x86_64_\t(32 CPU)\n\n")
+	baseT := time.Date(2026, 9, 16, 10, 0, 0, 0, time.UTC)
+	for i := 0; i < 5000; i++ {
+		cur := baseT.Add(time.Duration(i) * time.Second)
+		sb.WriteString(fmt.Sprintf("Time: %s\n", cur.Format("15:04:05")))
+		sb.WriteString("Device            r/s     w/s     rkB/s     wkB/s   rrqm/s   wrqm/s  %rrqm  %wrqm r_await w_await aqu-sz rareq-sz wareq-sz  svctm  %util\n")
+		sb.WriteString("sda             50.00  100.00    512.00    800.00     0.00     0.00   0.00   0.00    1.20    2.50   0.80    16.00    16.00   0.20   5.00\n\n")
+	}
+	if err := os.WriteFile(logFile, []byte(sb.String()), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	p := GetNativeParser("native:iostat")
+	if p == nil {
+		t.Fatal("未找到 native:iostat 解析器")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // 立即取消
+
+	_, err := p.ParseStream(ctx, NativeParseContext{
+		TargetFilePath: logFile,
+		TargetGroup:    "__all__",
+		MaxPoints:      1500,
+	})
+	if err == nil {
+		t.Fatal("期望收到 context.Canceled 错误，但返回成功")
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("期望错误为 context.Canceled，实际为: %v", err)
+	}
+	t.Log("✔ 原生解析器在 context 取消时迅速中止并正确返回 context.Canceled")
 }
 
 

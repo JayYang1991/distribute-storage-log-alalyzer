@@ -214,11 +214,15 @@ type sarDevChunkData struct {
 
 // parseSarDevChunkRange 解析指定文件字节区间内的 sar -n DEV 时序数据，具备杂质过滤能力
 func parseSarDevChunkRange(
+	ctx context.Context,
 	filePath string,
 	startOffset, endOffset int64,
 	baseDate string,
 	startTimeWindow, endTimeWindow string,
 ) (*sarDevChunkData, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	file, err := os.Open(filePath)
 	if err != nil {
 		return nil, err
@@ -297,7 +301,12 @@ func parseSarDevChunkRange(
 		currentBlock = make(map[string]map[string]float64)
 	}
 
+	linesRead := 0
 	for {
+		linesRead++
+		if linesRead&0x7FF == 0 && ctx != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if endOffset > 0 && startOffset+bytesConsumed >= endOffset {
 			break
 		}
@@ -485,7 +494,7 @@ func (p *sarDevNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 
 	chunks := make([]*sarDevChunkData, numWorkers)
 	if numWorkers == 1 {
-		cData, err := parseSarDevChunkRange(filePath, 0, fileSize, baseDate, pCtx.StartTime, pCtx.EndTime)
+		cData, err := parseSarDevChunkRange(ctx, filePath, 0, fileSize, baseDate, pCtx.StartTime, pCtx.EndTime)
 		if err != nil {
 			return nil, err
 		}
@@ -494,6 +503,9 @@ func (p *sarDevNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		var wg sync.WaitGroup
 		step := fileSize / int64(numWorkers)
 		for w := 0; w < numWorkers; w++ {
+			if ctx != nil && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			wg.Add(1)
 			start := int64(w) * step
 			end := start + step
@@ -503,7 +515,11 @@ func (p *sarDevNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 			idx := w
 			go func(wIdx int, sOff, eOff int64) {
 				defer wg.Done()
-				cData, err := parseSarDevChunkRange(filePath, sOff, eOff, baseDate, pCtx.StartTime, pCtx.EndTime)
+				if ctx != nil && ctx.Err() != nil {
+					chunks[wIdx] = &sarDevChunkData{err: ctx.Err()}
+					return
+				}
+				cData, err := parseSarDevChunkRange(ctx, filePath, sOff, eOff, baseDate, pCtx.StartTime, pCtx.EndTime)
 				if err != nil {
 					cData = &sarDevChunkData{err: err}
 				}

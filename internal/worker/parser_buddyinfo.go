@@ -280,11 +280,15 @@ func parseBuddyInfoLine(fields []string) (target string, metricValues map[string
 }
 
 func parseBuddyInfoChunkRange(
+	ctx context.Context,
 	filePath string,
 	startOffset, endOffset int64,
 	baseDate string,
 	startTimeWindow, endTimeWindow string,
 ) (*buddyInfoChunkData, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	file, err := os.Open(filePath)
 	if err != nil {
 		return nil, err
@@ -358,7 +362,12 @@ func parseBuddyInfoChunkRange(
 		currentBlock = make(map[string]map[string]float64)
 	}
 
+	linesRead := 0
 	for {
+		linesRead++
+		if linesRead&0x7FF == 0 && ctx != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if endOffset > 0 && startOffset+bytesConsumed >= endOffset {
 			break
 		}
@@ -460,7 +469,7 @@ func (p *buddyinfoNativeParser) ParseStream(ctx context.Context, pCtx NativePars
 
 	chunks := make([]*buddyInfoChunkData, numWorkers)
 	if numWorkers == 1 {
-		cData, err := parseBuddyInfoChunkRange(filePath, 0, fileSize, baseDate, pCtx.StartTime, pCtx.EndTime)
+		cData, err := parseBuddyInfoChunkRange(ctx, filePath, 0, fileSize, baseDate, pCtx.StartTime, pCtx.EndTime)
 		if err != nil {
 			return nil, err
 		}
@@ -469,6 +478,9 @@ func (p *buddyinfoNativeParser) ParseStream(ctx context.Context, pCtx NativePars
 		var wg sync.WaitGroup
 		step := fileSize / int64(numWorkers)
 		for w := 0; w < numWorkers; w++ {
+			if ctx != nil && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			wg.Add(1)
 			start := int64(w) * step
 			end := start + step
@@ -478,7 +490,11 @@ func (p *buddyinfoNativeParser) ParseStream(ctx context.Context, pCtx NativePars
 			idx := w
 			go func(wIdx int, sOff, eOff int64) {
 				defer wg.Done()
-				cData, err := parseBuddyInfoChunkRange(filePath, sOff, eOff, baseDate, pCtx.StartTime, pCtx.EndTime)
+				if ctx != nil && ctx.Err() != nil {
+					chunks[wIdx] = &buddyInfoChunkData{err: ctx.Err()}
+					return
+				}
+				cData, err := parseBuddyInfoChunkRange(ctx, filePath, sOff, eOff, baseDate, pCtx.StartTime, pCtx.EndTime)
 				if err != nil {
 					cData = &buddyInfoChunkData{err: err}
 				}

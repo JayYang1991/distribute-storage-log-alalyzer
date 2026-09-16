@@ -291,11 +291,15 @@ type iostatChunkData struct {
 
 // parseIostatChunkRange 针对超大日志特定字节区间执行高精无锁流式解析
 func parseIostatChunkRange(
+	ctx context.Context,
 	filePath string,
 	startOffset, endOffset int64,
 	baseDate string,
 	startTimeWindow, endTimeWindow string,
 ) (*iostatChunkData, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	file, err := os.Open(filePath)
 	if err != nil {
 		return nil, err
@@ -364,7 +368,12 @@ func parseIostatChunkRange(
 		currentBlock = make(map[string]map[string]float64)
 	}
 
+	linesRead := 0
 	for {
+		linesRead++
+		if linesRead&0x7FF == 0 && ctx != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		lineStr, rErr := reader.ReadString('\n')
 		if len(lineStr) > 0 {
 			bytesConsumed += int64(len(lineStr))
@@ -537,7 +546,7 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 
 	if numWorkers <= 1 {
 		// 单 Worker 极速流式快扫
-		singleChunk, sErr := parseIostatChunkRange(pCtx.TargetFilePath, 0, 0, currDate, pCtx.StartTime, pCtx.EndTime)
+		singleChunk, sErr := parseIostatChunkRange(ctx, pCtx.TargetFilePath, 0, 0, currDate, pCtx.StartTime, pCtx.EndTime)
 		if sErr != nil {
 			return nil, sErr
 		}
@@ -550,6 +559,9 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		var errOnce sync.Once
 
 		for w := 0; w < numWorkers; w++ {
+			if ctx != nil && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			wg.Add(1)
 			start := int64(w) * chunkSize
 			end := int64(w+1) * chunkSize
@@ -559,7 +571,11 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 
 			go func(workerIdx int, sOff, eOff int64) {
 				defer wg.Done()
-				cData, cErr := parseIostatChunkRange(pCtx.TargetFilePath, sOff, eOff, currDate, pCtx.StartTime, pCtx.EndTime)
+				if ctx != nil && ctx.Err() != nil {
+					errOnce.Do(func() { firstErr = ctx.Err() })
+					return
+				}
+				cData, cErr := parseIostatChunkRange(ctx, pCtx.TargetFilePath, sOff, eOff, currDate, pCtx.StartTime, pCtx.EndTime)
 				if cErr != nil {
 					errOnce.Do(func() { firstErr = cErr })
 					return

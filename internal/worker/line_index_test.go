@@ -73,3 +73,29 @@ func TestSparseLineIndex(t *testing.T) {
 	}
 	t.Log("磁盘持久化 .lidx 校验成功")
 }
+
+func TestSingleflightPanicRecovery(t *testing.T) {
+	var g singleflightGroup
+	key := "test_panic_key"
+
+	// 1. 验证回调函数发生 panic 时能够被平稳捕获并不死锁
+	_, err := g.Do(key, func() (interface{}, error) {
+		panic("simulated panic in singleflight")
+	})
+	if err == nil {
+		t.Fatalf("期望发生 panic 并捕获为 error，但返回 err 为 nil")
+	}
+	t.Logf("成功捕获 panic 为错误: %v", err)
+
+	// 2. 验证同一个 key 在 panic 后可以正常被再次调用，且不再残留死锁
+	val, err2 := g.Do(key, func() (interface{}, error) {
+		return "recovered_ok", nil
+	})
+	if err2 != nil {
+		t.Fatalf("后续调用失败: %v", err2)
+	}
+	if val != "recovered_ok" {
+		t.Fatalf("后续调用返回值不匹配: %v", val)
+	}
+	t.Log("panic 恢复后后续重入测试通过")
+}

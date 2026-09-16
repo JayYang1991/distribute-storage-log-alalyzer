@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"fmt"
 	"sync"
 )
 
@@ -18,7 +19,7 @@ type singleflightCall struct {
 	err error
 }
 
-func (g *singleflightGroup) Do(key string, fn func() (interface{}, error)) (interface{}, error) {
+func (g *singleflightGroup) Do(key string, fn func() (interface{}, error)) (resVal interface{}, resErr error) {
 	g.mu.Lock()
 	if g.m == nil {
 		g.m = make(map[string]*singleflightCall)
@@ -33,12 +34,17 @@ func (g *singleflightGroup) Do(key string, fn func() (interface{}, error)) (inte
 	g.m[key] = c
 	g.mu.Unlock()
 
+	defer func() {
+		if r := recover(); r != nil {
+			c.err = fmt.Errorf("singleflight callback panic: %v", r)
+			resErr = c.err
+		}
+		c.wg.Done()
+		g.mu.Lock()
+		delete(g.m, key)
+		g.mu.Unlock()
+	}()
+
 	c.val, c.err = fn()
-	c.wg.Done()
-
-	g.mu.Lock()
-	delete(g.m, key)
-	g.mu.Unlock()
-
 	return c.val, c.err
 }

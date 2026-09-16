@@ -307,11 +307,15 @@ type meminfoChunkData struct {
 }
 
 func parseMeminfoChunkRange(
+	ctx context.Context,
 	filePath string,
 	startOffset, endOffset int64,
 	baseDate string,
 	startTimeWindow, endTimeWindow string,
 ) (*meminfoChunkData, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	file, err := os.Open(filePath)
 	if err != nil {
 		return nil, err
@@ -363,7 +367,12 @@ func parseMeminfoChunkRange(
 		}
 	}
 
+	linesRead := 0
 	for {
+		linesRead++
+		if linesRead&0x7FF == 0 && ctx != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if endOffset > 0 && startOffset+bytesConsumed >= endOffset {
 			break
 		}
@@ -556,7 +565,7 @@ func (p *meminfoNativeParser) ParseStream(ctx context.Context, pCtx NativeParseC
 
 	chunks := make([]*meminfoChunkData, numWorkers)
 	if numWorkers == 1 {
-		cData, err := parseMeminfoChunkRange(filePath, 0, fileSize, baseDate, pCtx.StartTime, pCtx.EndTime)
+		cData, err := parseMeminfoChunkRange(ctx, filePath, 0, fileSize, baseDate, pCtx.StartTime, pCtx.EndTime)
 		if err != nil {
 			return nil, err
 		}
@@ -565,6 +574,9 @@ func (p *meminfoNativeParser) ParseStream(ctx context.Context, pCtx NativeParseC
 		var wg sync.WaitGroup
 		step := fileSize / int64(numWorkers)
 		for w := 0; w < numWorkers; w++ {
+			if ctx != nil && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			wg.Add(1)
 			start := int64(w) * step
 			end := start + step
@@ -574,7 +586,11 @@ func (p *meminfoNativeParser) ParseStream(ctx context.Context, pCtx NativeParseC
 			idx := w
 			go func(wIdx int, sOff, eOff int64) {
 				defer wg.Done()
-				cData, err := parseMeminfoChunkRange(filePath, sOff, eOff, baseDate, pCtx.StartTime, pCtx.EndTime)
+				if ctx != nil && ctx.Err() != nil {
+					chunks[wIdx] = &meminfoChunkData{err: ctx.Err()}
+					return
+				}
+				cData, err := parseMeminfoChunkRange(ctx, filePath, sOff, eOff, baseDate, pCtx.StartTime, pCtx.EndTime)
 				if err != nil {
 					cData = &meminfoChunkData{err: err}
 				}
