@@ -1050,6 +1050,70 @@ nvme0n1         180.00  360.00   5200.00  14500.00     6.00    12.00   3.23   3.
 	t.Logf("✔ 脏日志防护测试完美通过！成功过滤重复的 Linux 系统头行与中括号时间戳/标签行，设备指标纯净无杂质！")
 }
 
+func TestIostatParser_AnomaliesInAllGroups(t *testing.T) {
+	tmpDir := t.TempDir()
+	logFile := filepath.Join(tmpDir, "spike_iostat.log")
+
+	// 构造 5 个时间片，第 4 个时间片读 IOPS 产生剧烈突增
+	var sb strings.Builder
+	sb.WriteString("Linux 5.15.0-generic (node-1) \t09/16/2026 \t_x86_64_\t(32 CPU)\n\n")
+
+	for i := 1; i <= 6; i++ {
+		sb.WriteString(fmt.Sprintf("Time: 10:00:0%d\n", i))
+		sb.WriteString("Device:            r/s     w/s     rkB/s     wkB/s   rrqm/s   wrqm/s  %rrqm  %wrqm r_await w_await aqu-sz rareq-sz wareq-sz  svctm  %util\n")
+		riops := 20.0
+		util := 5.0
+		if i == 4 {
+			riops = 8500.0 // 突变跳变！
+			util = 95.0    // 高水位突破！
+		}
+		sb.WriteString(fmt.Sprintf("sda              %.2f   10.00    100.00    200.00     0.00     1.00   0.00   1.00    1.00    2.00   0.10    10.00    10.00   0.10   %.2f\n\n", riops, util))
+	}
+
+	if err := os.WriteFile(logFile, []byte(sb.String()), 0644); err != nil {
+		t.Fatalf("写入测试日志失败: %v", err)
+	}
+
+	cfg := config.DefaultConfig()
+	cfg.DataDir = tmpDir
+	st, err := store.NewStore(cfg)
+	if err != nil {
+		t.Fatalf("初始化存储失败: %v", err)
+	}
+	defer st.Close()
+
+	rule, err := st.GetChartScript("chart_script_iostat_default")
+	if err != nil {
+		t.Fatalf("获取内置 iostat 规则失败: %v", err)
+	}
+
+	engine := NewChartEngine()
+
+	// 1. 验证在“读IOPS”分组下列剪枝下推，依然能识别出读 IOPS 的突变点！
+	respReadIOPS, err := engine.ExecuteScript(context.Background(), rule, logFile, "读IOPS", "", "", 1500)
+	if err != nil {
+		t.Fatalf("查询读IOPS失败: %v", err)
+	}
+	t.Logf("respReadIOPS: Series=%d, XAxis=%d, Anomalies=%d", len(respReadIOPS.Series), len(respReadIOPS.XAxis.Data), len(respReadIOPS.Anomalies))
+	if len(respReadIOPS.Series) > 0 {
+		t.Logf("series 0 data: %v", respReadIOPS.Series[0].Data)
+	}
+	if len(respReadIOPS.Anomalies) == 0 {
+		t.Fatalf("严重异常：在'读IOPS'分组下未能识别出 8500 IOPS 的剧烈突变！")
+	}
+	t.Logf("✔ '读IOPS'分组成功捕获突变点位: %+v", respReadIOPS.Anomalies[0].Reason)
+
+	// 2. 验证在“磁盘利用率”分组下列剪枝下推，依然能识别出利用率突破高水位的突变点！
+	respUtil, err := engine.ExecuteScript(context.Background(), rule, logFile, "磁盘利用率", "", "", 1500)
+	if err != nil {
+		t.Fatalf("查询磁盘利用率失败: %v", err)
+	}
+	if len(respUtil.Anomalies) == 0 {
+		t.Fatalf("严重异常：在'磁盘利用率'分组下未能识别出 95%% 的高水位突变！")
+	}
+	t.Logf("✔ '磁盘利用率'分组成功捕获突变点位: %+v", respUtil.Anomalies[0].Reason)
+}
+
 
 
 

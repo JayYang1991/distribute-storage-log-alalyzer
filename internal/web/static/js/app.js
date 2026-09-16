@@ -7627,11 +7627,22 @@ print(json.dumps(result))
         if (seriesGroupMap) {
           const g = seriesGroupMap.get(a.metric);
           if (g && g === curGroup) return true;
+          for (let [sName, sGroup] of seriesGroupMap.entries()) {
+            if (sGroup === curGroup && (a.metric === sName || a.metric.startsWith(sName) || sName.startsWith(a.metric))) {
+              return true;
+            }
+          }
+        }
+        // 列剪枝下推模式：当前 response 中的 series 均属于当前分组，若突变属于当前返回指标之一，无条件放行展示
+        if (data.series && data.series.some(s => s.name === a.metric || a.metric.startsWith(s.target + " "))) {
+          return true;
         }
         if (curGroup.includes("利用率") && (a.metric.includes("util") || a.metric.includes("利用率"))) return true;
         if (curGroup.includes("时延") && (a.metric.includes("await") || a.metric.includes("时延"))) return true;
         if (curGroup.includes("IOPS") && a.metric.includes("IOPS")) return true;
         if (curGroup.includes("带宽") && (a.metric.includes("吞吐") || a.metric.includes("带宽"))) return true;
+        if (curGroup.includes("大小") && (a.metric.includes("大小") || a.metric.includes("sz") || a.metric.includes("size"))) return true;
+        if (curGroup.includes("队列") && (a.metric.includes("队列") || a.metric.includes("qu") || a.metric.includes("queue"))) return true;
         return false;
       }
       return true;

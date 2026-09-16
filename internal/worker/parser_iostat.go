@@ -583,5 +583,10 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		resp.EndTime = resp.XAxis.Data[len(resp.XAxis.Data)-1]
 	}
 
+	// 针对各性能分组(读写IOPS/时延/利用率/队列深度等)启用自适应统计学一阶差分突变检测
+	if len(resp.Anomalies) == 0 && len(resp.Series) > 0 && len(resp.XAxis.Data) > 0 {
+		resp.Anomalies = DetectAnomalies(resp.XAxis.Data, resp.Series)
+	}
+
 	return resp, nil
 }

@@ -22,7 +22,7 @@ import (
 
 const (
 	defaultMaxChartPoints = 1500
-	chartEngineVersion    = "v1.2.0-clean-devices-9groups"
+	chartEngineVersion    = "v1.3.0-anomalies-all-groups"
 )
 
 var (
@@ -114,6 +114,10 @@ func (e *ChartEngine) ExecuteScript(
 			}
 			nativeResp.MatchedFile = filepath.Base(targetFilePath)
 			nativeResp.ScriptRuleID = rule.ID
+			// 自动突变识别：若原生插件返回的当前分组未自带突变或被列剪枝过滤，使用统计学差分算法补全
+			if len(nativeResp.Anomalies) == 0 && len(nativeResp.Series) > 0 && len(nativeResp.XAxis.Data) > 0 {
+				nativeResp.Anomalies = DetectAnomalies(nativeResp.XAxis.Data, nativeResp.Series)
+			}
 			saveChartCache(cacheDir, cacheFile, nativeResp)
 			return nativeResp, nil
 		}
@@ -589,8 +593,8 @@ func downsampleMinMax(resp model.ChartDataResponse, targetPoints int) model.Char
 	return resp
 }
 
-// detectAnomalies 框架通用突变识别：一阶差分斜率跃变 (|Δy| > 3σ) + 高水位阈值突破
-func detectAnomalies(xAxis []string, series []model.ChartSeries) []model.ChartAnomaly {
+// DetectAnomalies 框架通用突变识别：稳健基线跃变比率 + 高水位阈值突破 (全面支持IOPS、时延、大小、利用率与队列深度)
+func DetectAnomalies(xAxis []string, series []model.ChartSeries) []model.ChartAnomaly {
 	var anomalies []model.ChartAnomaly
 	n := len(xAxis)
 	if n < 3 {
@@ -602,41 +606,47 @@ func detectAnomalies(xAxis []string, series []model.ChartSeries) []model.ChartAn
 			continue
 		}
 
-		// 1. 计算均值与一阶差分
-		diffs := make([]float64, n-1)
-		var diffSum float64
-		for i := 1; i < n; i++ {
-			diff := math.Abs(s.Data[i] - s.Data[i-1])
-			diffs[i-1] = diff
-			diffSum += diff
+		// 1. 寻找非零中位数稳健基线（对尖峰离群值免疫）
+		sortedVals := make([]float64, 0, n)
+		for _, v := range s.Data {
+			if v > 0 {
+				sortedVals = append(sortedVals, v)
+			}
 		}
-		meanDiff := diffSum / float64(n-1)
-
-		var varDiffSum float64
-		for _, d := range diffs {
-			varDiffSum += (d - meanDiff) * (d - meanDiff)
-		}
-		stdDiff := math.Sqrt(varDiffSum / float64(n-1))
-		if stdDiff < 1e-6 {
-			stdDiff = 1.0
+		sort.Float64s(sortedVals)
+		baseline := 0.0
+		if len(sortedVals) > 0 {
+			baseline = sortedVals[len(sortedVals)/2]
 		}
 
-		// 2. 判定跃变
+		// 2. 遍历点位检测跃变
 		for i := 1; i < n; i++ {
-			diff := diffs[i-1]
 			val := s.Data[i]
 			prev := s.Data[i-1]
+			diff := math.Abs(val - prev)
 
-			isSpike := diff > (meanDiff + 3.0*stdDiff) && diff > 10.0
-			isCriticalValue := val >= 90.0 && s.Unit == "%"
+			// 条件 A: 相邻点剧烈跃变 (绝对变动显著，且相比基线或前值暴增 2 倍以上)
+			isRatioSpike := false
+			refBase := math.Max(baseline, math.Max(prev, 1.0))
+			if diff >= 5.0 && (diff/refBase >= 1.5 || val >= refBase*2.5) {
+				isRatioSpike = true
+			} else if prev >= 50.0 && val == 0 {
+				// 陡降为 0
+				isRatioSpike = true
+			}
 
-			if isSpike || isCriticalValue {
+			// 条件 B: 业务高水位与过载阈值突破
+			isCriticalUtil := val >= 85.0 && (s.Unit == "%" || strings.Contains(s.Name, "util") || strings.Contains(s.Name, "利用率"))
+			isCriticalAwait := val >= 100.0 && (s.Unit == "ms" || strings.Contains(s.Name, "await") || strings.Contains(s.Name, "时延"))
+			isCriticalQueue := val >= 10.0 && (strings.Contains(s.Name, "aqu-sz") || strings.Contains(s.Name, "队列"))
+
+			if isRatioSpike || isCriticalUtil || isCriticalAwait || isCriticalQueue {
 				reason := fmt.Sprintf("%s 突增至 %.1f%s (前值: %.1f%s, 波动: +%.1f)", s.Name, val, s.Unit, prev, s.Unit, diff)
 				if val < prev {
 					reason = fmt.Sprintf("%s 骤降至 %.1f%s (前值: %.1f%s, 跌落: -%.1f)", s.Name, val, s.Unit, prev, s.Unit, diff)
 				}
 				sev := "WARNING"
-				if val >= 95.0 || diff >= 50.0 {
+				if isCriticalUtil || isCriticalAwait || diff >= 1000.0 {
 					sev = "CRITICAL"
 				}
 
@@ -649,8 +659,7 @@ func detectAnomalies(xAxis []string, series []model.ChartSeries) []model.ChartAn
 					Reason:   reason,
 				})
 
-				// 避免紧挨着的连续报警
-				if len(anomalies) >= 15 {
+				if len(anomalies) >= 60 {
 					break
 				}
 			}
@@ -662,6 +671,14 @@ func detectAnomalies(xAxis []string, series []model.ChartSeries) []model.ChartAn
 		return anomalies[i].Index < anomalies[j].Index
 	})
 
+	if len(anomalies) > 60 {
+		anomalies = anomalies[:60]
+	}
+
 	return anomalies
+}
+
+func detectAnomalies(xAxis []string, series []model.ChartSeries) []model.ChartAnomaly {
+	return DetectAnomalies(xAxis, series)
 }
 
