@@ -7511,7 +7511,7 @@ print(json.dumps(result))
     this.openChartView(this.currentViewingFile.archiveID, this.currentViewingFile.relPath, rule.id);
   },
 
-  async openChartView(archiveID, filePath, scriptRuleID, startTime = "", endTime = "") {
+  async openChartView(archiveID, filePath, scriptRuleID, startTime = "", endTime = "", targetGroup = "") {
     this.activeChartState.archiveID = archiveID;
     this.activeChartState.filePath = filePath;
     this.activeChartState.ruleID = scriptRuleID;
@@ -7520,7 +7520,7 @@ print(json.dumps(result))
     this.activeChartState.isZoomed = !!(startTime || endTime);
     this.activeChartState.hoverIndex = -1;
     this.activeChartState.currentAnomalyIdx = 0;
-    this.activeChartState.currentGroup = "读IOPS";
+    this.activeChartState.currentGroup = targetGroup || "读IOPS";
     this.activeChartState.selectedSeries = "__all__";
     this.activeChartState.searchKeyword = "";
     this.activeChartState.isTop5Focus = false;
@@ -7841,8 +7841,9 @@ print(json.dumps(result))
         state.groupCache.set(cacheKey, data);
       }
 
-      // 若初次进入且当前分组未匹配，默认对齐返回的第1个分组
-      if ((!state.currentGroup || state.currentGroup === "__all__") && data.groups && data.groups.length > 0) {
+      // 若初次进入或当前分组在可用分组中不存在，默认对齐返回的第1个分组；否则严格保留当前选择分组
+      const groupExists = data.groups && data.groups.some(g => (g.name || g.Name || g.key) === state.currentGroup);
+      if ((!state.currentGroup || state.currentGroup === "__all__" || !groupExists) && data.groups && data.groups.length > 0) {
         state.currentGroup = data.groups[0].name || data.groups[0].Name;
       }
 
@@ -8121,13 +8122,24 @@ print(json.dumps(result))
   },
 
   resetChartZoom() {
-    this.openChartView(
-      this.activeChartState.archiveID,
-      this.activeChartState.filePath,
-      this.activeChartState.ruleID,
-      "",
-      ""
-    );
+    this.activeChartState.startTime = "";
+    this.activeChartState.endTime = "";
+    this.activeChartState.isZoomed = false;
+    this.activeChartState.hoverIndex = -1;
+    this.activeChartState.currentAnomalyIdx = 0;
+    const bubble = document.getElementById("chart-tooltip-bubble");
+    if (bubble) bubble.style.display = "none";
+    const btnReset = document.getElementById("btn-chart-reset-zoom");
+    if (btnReset) btnReset.style.display = "none";
+
+    const resBadge = document.getElementById("chart-resolution-badge");
+    if (resBadge) {
+      resBadge.className = "badge badge-muted";
+      resBadge.innerText = "⚡ 正在还原全时间段数据...";
+    }
+
+    // 保持当前分组不变，重新拉取/渲染全时间段数据
+    this.fetchAndRenderChart();
   },
 
   // ================= 原生 Canvas 高性能时序绘制引擎 =================
@@ -8335,14 +8347,24 @@ print(json.dumps(result))
     const newStart = data.x_axis.data[sIdx];
     const newEnd = data.x_axis.data[eIdx];
 
-    // 触发局部视口刷新以自适应提升精度
-    this.openChartView(
-      this.activeChartState.archiveID,
-      this.activeChartState.filePath,
-      this.activeChartState.ruleID,
-      newStart,
-      newEnd
-    );
+    this.activeChartState.startTime = newStart;
+    this.activeChartState.endTime = newEnd;
+    this.activeChartState.isZoomed = true;
+    this.activeChartState.hoverIndex = -1;
+    this.activeChartState.currentAnomalyIdx = 0;
+    const bubble = document.getElementById("chart-tooltip-bubble");
+    if (bubble) bubble.style.display = "none";
+    const btnReset = document.getElementById("btn-chart-reset-zoom");
+    if (btnReset) btnReset.style.display = "inline-block";
+
+    const resBadge = document.getElementById("chart-resolution-badge");
+    if (resBadge) {
+      resBadge.className = "badge badge-muted";
+      resBadge.innerText = "⚡ 正在高精度下钻当前时间窗口...";
+    }
+
+    // 触发局部视口刷新以自适应提升精度（严格保留当前分组）
+    this.fetchAndRenderChart();
   },
 
   formatChartXAxisTime(raw) {
