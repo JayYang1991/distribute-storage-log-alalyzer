@@ -8022,7 +8022,7 @@ print(json.dumps(result))
     const bubble = document.getElementById("chart-tooltip-bubble");
     if (!bubble) return;
     bubble.style.display = "block";
-    bubble.style.left = "40px";
+    bubble.style.transform = "translate3d(40px, 60px, 0)";
     const tInfo = this.formatChartXAxisTime(a.time);
     const anomTime = (tInfo && tInfo.full) ? tInfo.full : (a.time || "");
     document.getElementById("chart-tooltip-time").innerText = `突变时刻: ${anomTime}`;
@@ -8094,6 +8094,7 @@ print(json.dumps(result))
       isBrushing = true;
       this.activeChartState.brushStart = startX;
       this.activeChartState.brushEnd = startX;
+      this.scheduleOverlayRender();
     });
 
     canvas.addEventListener("mousemove", (e) => {
@@ -8102,9 +8103,9 @@ print(json.dumps(result))
 
       if (isBrushing) {
         this.activeChartState.brushEnd = curX;
-        this.drawChart();
+        this.scheduleOverlayRender();
       } else {
-        // 探针十字线
+        // 探针十字线与 Tooltip 极速更新
         this.handleCanvasHover(curX);
       }
     });
@@ -8118,10 +8119,10 @@ print(json.dumps(result))
       this.activeChartState.brushEnd = null;
 
       if (end - start > 20) {
-        // 选定区间大于 20 像素，执行视口拉框下钻与精度自动提升
+        // 选定区间大于 20 像素，执行视口拉框下钻与精度自动提升 (重绘 Base)
         this.applyBrushZoom(start, end, canvas.width / (window.devicePixelRatio || 1));
       } else {
-        this.drawChart();
+        this.drawOverlayChart();
       }
     });
 
@@ -8132,8 +8133,9 @@ print(json.dumps(result))
     canvas.addEventListener("mouseleave", () => {
       if (!isBrushing) {
         this.activeChartState.hoverIndex = -1;
-        document.getElementById("chart-tooltip-bubble").style.display = "none";
-        this.drawChart();
+        const bubble = document.getElementById("chart-tooltip-bubble");
+        if (bubble) bubble.style.display = "none";
+        this.drawOverlayChart();
       }
     });
 
@@ -8145,31 +8147,57 @@ print(json.dumps(result))
     });
   },
 
+  scheduleOverlayRender() {
+    if (this._overlayRafId) return;
+    this._overlayRafId = requestAnimationFrame(() => {
+      this._overlayRafId = null;
+      this.drawOverlayChart();
+    });
+  },
+
   handleCanvasHover(mouseX) {
     const data = this.activeChartData;
     if (!data || !data.x_axis || !data.x_axis.data || data.x_axis.data.length === 0) return;
 
-    const canvas = document.getElementById("chart-canvas");
-    const dpr = window.devicePixelRatio || 1;
-    const w = canvas.width / dpr;
-    const paddingLeft = 60;
-    const paddingRight = 30;
-    const plotW = w - paddingLeft - paddingRight;
+    const layout = this.chartLayout;
+    const paddingLeft = layout ? layout.padding.left : 60;
+    const paddingRight = layout ? layout.padding.right : 35;
+    const w = layout ? layout.w : (document.getElementById("chart-canvas").width / (window.devicePixelRatio || 1));
+    const plotW = layout ? layout.plotW : (w - paddingLeft - paddingRight);
 
     if (mouseX < paddingLeft || mouseX > w - paddingRight) {
-      this.activeChartState.hoverIndex = -1;
-      document.getElementById("chart-tooltip-bubble").style.display = "none";
-      this.drawChart();
+      if (this.activeChartState.hoverIndex !== -1) {
+        this.activeChartState.hoverIndex = -1;
+        const bubble = document.getElementById("chart-tooltip-bubble");
+        if (bubble) bubble.style.display = "none";
+        this.scheduleOverlayRender();
+      }
       return;
     }
 
     const ratio = (mouseX - paddingLeft) / plotW;
     const idx = Math.min(data.x_axis.data.length - 1, Math.max(0, Math.round(ratio * (data.x_axis.data.length - 1))));
-    this.activeChartState.hoverIndex = idx;
 
-    // 显示 Tooltip
+    // 脏检查 (Dirty Check)：若处于同一采样点，仅微调 Tooltip 水平位置，跳过 DOM 重组和重绘
+    if (this.activeChartState.hoverIndex === idx) {
+      this.updateTooltipPosition(mouseX);
+      return;
+    }
+
+    this.activeChartState.hoverIndex = idx;
     this.renderHoverTooltip(idx, mouseX);
-    this.drawChart();
+    this.scheduleOverlayRender();
+  },
+
+  updateTooltipPosition(mouseX) {
+    const bubble = document.getElementById("chart-tooltip-bubble");
+    if (!bubble || bubble.style.display === "none") return;
+    const bubbleW = 260;
+    let left = mouseX + 15;
+    if (left + bubbleW > window.innerWidth * 0.9) {
+      left = mouseX - bubbleW - 15;
+    }
+    bubble.style.transform = `translate3d(${Math.max(10, left)}px, 60px, 0)`;
   },
 
   renderHoverTooltip(idx, mouseX) {
@@ -8231,13 +8259,7 @@ print(json.dumps(result))
     }
 
     bubble.style.display = "block";
-    const bubbleW = 260;
-    let left = mouseX + 15;
-    if (left + bubbleW > window.innerWidth * 0.9) {
-      left = mouseX - bubbleW - 15;
-    }
-    bubble.style.left = `${Math.max(10, left)}px`;
-    bubble.style.top = `60px`;
+    this.updateTooltipPosition(mouseX);
   },
 
   applyBrushZoom(pixelStart, pixelEnd, canvasLogicalWidth) {
@@ -8301,7 +8323,13 @@ print(json.dumps(result))
   },
 
   drawChart() {
+    this.drawBaseChart();
+    this.drawOverlayChart();
+  },
+
+  drawBaseChart() {
     const canvas = document.getElementById("chart-canvas");
+    const overlayCanvas = document.getElementById("chart-overlay-canvas");
     const container = document.getElementById("chart-canvas-wrapper");
     if (!canvas || !container) return;
     const ctx = canvas.getContext("2d");
@@ -8316,12 +8344,19 @@ print(json.dumps(result))
       return;
     }
 
-    // Retina 高清屏自适应适配
+    // Retina 高清屏自适应适配与双 Canvas 尺寸同步
     const dpr = window.devicePixelRatio || 1;
     canvas.width = w * dpr;
     canvas.height = h * dpr;
     canvas.style.width = `${w}px`;
     canvas.style.height = `${h}px`;
+
+    if (overlayCanvas) {
+      overlayCanvas.width = w * dpr;
+      overlayCanvas.height = h * dpr;
+      overlayCanvas.style.width = `${w}px`;
+      overlayCanvas.style.height = `${h}px`;
+    }
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.scale(dpr, dpr);
@@ -8333,6 +8368,7 @@ print(json.dumps(result))
       ctx.font = "14px sans-serif";
       ctx.textAlign = "center";
       ctx.fillText("暂无有效时序数据", w / 2, h / 2);
+      this.chartLayout = null;
       return;
     }
 
@@ -8341,6 +8377,11 @@ print(json.dumps(result))
     const plotH = h - padding.top - padding.bottom;
 
     if (plotW <= 10 || plotH <= 10) return;
+
+    // 缓存几何布局信息供交互层 (Overlay) 极速复用
+    this.chartLayout = {
+      w, h, dpr, padding, plotW, plotH, pointsCount: data.x_axis.data.length
+    };
 
     // 提取当前视口内可见系列 (分组隔离与搜索过滤后的系列)
     let visibleSeries = this.getVisibleSeries();
@@ -8574,22 +8615,45 @@ print(json.dumps(result))
       });
     }
 
-    // 7. 绘制悬浮十字探针线
+  },
+
+  drawOverlayChart() {
+    const overlayCanvas = document.getElementById("chart-overlay-canvas");
+    if (!overlayCanvas) return;
+    const ctx = overlayCanvas.getContext("2d");
+    const layout = this.chartLayout;
+    if (!layout) {
+      ctx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+      return;
+    }
+
+    const { w, h, dpr, padding, plotW, plotH, pointsCount: n } = layout;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, w, h);
+
+    // 1. 绘制悬浮十字探针线与高亮微圆点 (交互开销 < 0.1ms)
     const hoverIdx = this.activeChartState.hoverIndex;
     if (hoverIdx >= 0 && hoverIdx < n) {
       const hoverX = padding.left + (hoverIdx / (n - 1 || 1)) * plotW;
       ctx.save();
       ctx.setLineDash([2, 2]);
-      ctx.strokeStyle = "#ffffff";
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(hoverX, padding.top);
       ctx.lineTo(hoverX, padding.top + plotH);
       ctx.stroke();
+
+      // 探针底部小圆点高亮
+      ctx.fillStyle = "#38bdf8";
+      ctx.beginPath();
+      ctx.arc(hoverX, padding.top + plotH, 2.5, 0, Math.PI * 2);
+      ctx.fill();
       ctx.restore();
     }
 
-    // 8. 绘制拉框局部缩放阴影 (Brush)
+    // 2. 绘制拉框局部缩放阴影 (Brush)
     if (this.activeChartState.brushStart !== null && this.activeChartState.brushEnd !== null) {
       const bStart = Math.min(this.activeChartState.brushStart, this.activeChartState.brushEnd);
       const bEnd = Math.max(this.activeChartState.brushStart, this.activeChartState.brushEnd);
