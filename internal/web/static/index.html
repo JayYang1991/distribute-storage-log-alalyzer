@@ -2159,6 +2159,55 @@
           </div>
         </div>
 
+        <!-- ⏱️ X 轴坐标范围指定栏 (键盘输入坐标、下拉框选择、自动越界检测与全景双向联动) -->
+        <div id="chart-time-range-bar" style="flex-shrink: 0; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; background: rgba(15, 23, 42, 0.45); border: 1px solid rgba(255,255,255,0.08); border-radius: var(--radius-sm); padding: 5px 12px; font-size: 12px;">
+          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <span style="display: flex; align-items: center; gap: 4px; color: var(--text-muted); font-weight: 500;">
+              <span>⏱️ 指定时间段:</span>
+            </span>
+
+            <!-- 起始时间 (支持手动键入坐标 + 下拉快速点选) -->
+            <div style="position: relative; display: flex; align-items: center;">
+              <input type="text" id="chart-time-start-input" list="chart-time-start-datalist" class="form-control form-control-sm" 
+                placeholder="起始时间 (如 10:00:00)" style="width: 175px; font-family: monospace; font-size: 12px;" 
+                onkeydown="if(event.key==='Enter') app.applyCustomTimeRange()" 
+                oninput="app.onTimeRangeInputChanged()" />
+              <datalist id="chart-time-start-datalist">
+                <!-- 动态生成全景采样时间点与突变点 -->
+              </datalist>
+            </div>
+
+            <span style="color: var(--text-dim);">至</span>
+
+            <!-- 结束时间 (支持手动键入坐标 + 下拉快速点选) -->
+            <div style="position: relative; display: flex; align-items: center;">
+              <input type="text" id="chart-time-end-input" list="chart-time-end-datalist" class="form-control form-control-sm" 
+                placeholder="结束时间 (如 12:00:00)" style="width: 175px; font-family: monospace; font-size: 12px;" 
+                onkeydown="if(event.key==='Enter') app.applyCustomTimeRange()" 
+                oninput="app.onTimeRangeInputChanged()" />
+              <datalist id="chart-time-end-datalist">
+                <!-- 动态生成全景采样时间点与突变点 -->
+              </datalist>
+            </div>
+
+            <button type="button" class="btn btn-primary btn-xs" id="btn-chart-apply-range" onclick="app.applyCustomTimeRange()" title="应用指定坐标范围并高精度下钻">
+              🎯 确定
+            </button>
+            <button type="button" class="btn btn-secondary btn-xs" id="btn-chart-clear-range" onclick="app.resetChartZoom()" title="清除时间限制，恢复全景">
+              ↩ 还原全景
+            </button>
+
+            <!-- 越界检测与校验友好提示信息 -->
+            <span id="chart-time-range-hint" style="font-size: 11px; color: var(--text-dim); transition: all 0.2s;"></span>
+          </div>
+
+          <!-- 全景跨度展示与提示 -->
+          <div style="display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--text-dim);">
+            <span id="chart-time-full-span" style="font-family: monospace;">全景范围: -- ~ --</span>
+            <span style="opacity: 0.6;">| 💡 拖动图表或双击空白处亦可缩放/还原</span>
+          </div>
+        </div>
+
         <!-- 🌟 原生 Canvas 核心时序图表展示区 (分层双缓冲高性能架构) -->
         <div id="chart-canvas-wrapper" style="flex: 1; min-height: 280px; position: relative; width: 100%; background: #080c14; border: 1px solid var(--border-color); border-radius: var(--radius-sm); overflow: hidden;">
           <!-- 静态数据底层: 绘制坐标轴、折线、渐变与突变标记 (无鼠标移动重绘开销) -->

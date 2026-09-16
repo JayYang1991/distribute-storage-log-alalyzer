@@ -23,6 +23,8 @@ const app = {
     isTop5Focus: false,
     startTime: null,
     endTime: null,
+    fullStartTime: null,
+    fullEndTime: null,
     isZoomed: false,
     hoverIndex: -1,
     currentAnomalyIdx: 0,
@@ -7534,6 +7536,15 @@ print(json.dumps(result))
     const searchInput = document.getElementById("chart-search-input");
     if (searchInput) searchInput.value = "";
 
+    this.activeChartState.fullStartTime = null;
+    this.activeChartState.fullEndTime = null;
+    const startInp = document.getElementById("chart-time-start-input");
+    const endInp = document.getElementById("chart-time-end-input");
+    const hintSpan = document.getElementById("chart-time-range-hint");
+    if (startInp) { startInp.value = startTime || ""; startInp.style.borderColor = ""; }
+    if (endInp) { endInp.value = endTime || ""; endInp.style.borderColor = ""; }
+    if (hintSpan) { hintSpan.innerText = ""; hintSpan.style.color = "var(--text-dim)"; }
+
     document.getElementById("chart-matched-file-badge").innerText = filePath.split("/").pop();
     const resBadge = document.getElementById("chart-resolution-badge");
     resBadge.className = "badge badge-muted";
@@ -7892,6 +7903,9 @@ print(json.dumps(result))
       // 绘制图例
       this.renderChartLegends();
 
+      // 渲染时间范围坐标控制栏（输入框、下拉框与越界校验）
+      this.renderChartTimeRangeControls(data);
+
       // 触发原生 Canvas 绘制
       this.initChartCanvas();
       setTimeout(() => this.drawChart(), 50);
@@ -7968,6 +7982,246 @@ print(json.dumps(result))
       moreTip.innerText = `...等共 ${visibleSeries.length} 个指标 (已智能排版)`;
       container.appendChild(moreTip);
     }
+  },
+
+  renderChartTimeRangeControls(data) {
+    const state = this.activeChartState;
+    if (!data) return;
+
+    // 1. 记录并展示全景时间范围
+    const xData = data.x_axis && data.x_axis.data ? data.x_axis.data : [];
+    if (!state.isZoomed && xData.length > 0) {
+      state.fullStartTime = data.start_time || xData[0];
+      state.fullEndTime = data.end_time || xData[xData.length - 1];
+    }
+    const fullSpanEl = document.getElementById("chart-time-full-span");
+    if (fullSpanEl) {
+      fullSpanEl.innerText = `全景范围: ${state.fullStartTime || "--"} ~ ${state.fullEndTime || "--"}`;
+    }
+
+    const startInp = document.getElementById("chart-time-start-input");
+    const endInp = document.getElementById("chart-time-end-input");
+    const hintSpan = document.getElementById("chart-time-range-hint");
+
+    if (startInp && !startInp.matches(":focus")) {
+      startInp.value = state.startTime || "";
+      startInp.placeholder = state.fullStartTime ? `起点 (如 ${state.fullStartTime})` : "起始时间";
+    }
+    if (endInp && !endInp.matches(":focus")) {
+      endInp.value = state.endTime || "";
+      endInp.placeholder = state.fullEndTime ? `终点 (如 ${state.fullEndTime})` : "结束时间";
+    }
+
+    if (hintSpan && (!hintSpan.innerText || hintSpan.innerText.includes("全景") || hintSpan.innerText.includes("聚焦"))) {
+      if (state.isZoomed && state.startTime && state.endTime) {
+        hintSpan.style.color = "#38bdf8";
+        hintSpan.innerText = `当前聚焦: ${state.startTime} ~ ${state.endTime}`;
+      } else {
+        hintSpan.style.color = "var(--text-dim)";
+        hintSpan.innerText = "当前为全时间段全景";
+      }
+    }
+
+    // 2. 动态构建下拉框候选列表 (全景刻度均匀采样 + 所有突变异常点)
+    const startDl = document.getElementById("chart-time-start-datalist");
+    const endDl = document.getElementById("chart-time-end-datalist");
+    if (!startDl || !endDl) return;
+
+    const timeOptionSet = new Set();
+    const anomalyTimeMap = new Map();
+
+    if (data.anomalies && Array.isArray(data.anomalies)) {
+      for (const a of data.anomalies) {
+        if (a.time) {
+          anomalyTimeMap.set(a.time, `🚨 突变: ${a.metric || ""} ${a.value !== undefined ? a.value : ""}`);
+        }
+      }
+    }
+
+    // 优先收录起点和终点
+    if (state.fullStartTime) timeOptionSet.add(state.fullStartTime);
+    if (xData.length > 0) {
+      timeOptionSet.add(xData[0]);
+      timeOptionSet.add(xData[xData.length - 1]);
+      // 均匀抽取 40 个代表性步进点
+      const sampleStep = Math.max(1, Math.floor(xData.length / 40));
+      for (let i = 0; i < xData.length; i += sampleStep) {
+        timeOptionSet.add(xData[i]);
+      }
+    }
+    // 所有突变点全部收录
+    for (const t of anomalyTimeMap.keys()) {
+      timeOptionSet.add(t);
+    }
+
+    // 排序生成 HTML options
+    const sortedTimes = Array.from(timeOptionSet).sort();
+    let startOptionsHtml = "";
+    let endOptionsHtml = "";
+
+    for (const t of sortedTimes) {
+      const anomalyDesc = anomalyTimeMap.get(t);
+      let label = "";
+      if (t === state.fullStartTime) {
+        label = " (全景起点)";
+      } else if (t === state.fullEndTime) {
+        label = " (全景终点)";
+      } else if (anomalyDesc) {
+        label = ` (${anomalyDesc})`;
+      }
+      const opt = `<option value="${t}">${label ? t + label : t}</option>`;
+      startOptionsHtml += opt;
+      endOptionsHtml += opt;
+    }
+
+    startDl.innerHTML = startOptionsHtml;
+    endDl.innerHTML = endOptionsHtml;
+  },
+
+  onTimeRangeInputChanged() {
+    const startInp = document.getElementById("chart-time-start-input");
+    const endInp = document.getElementById("chart-time-end-input");
+    const hintSpan = document.getElementById("chart-time-range-hint");
+    if (startInp) startInp.style.borderColor = "";
+    if (endInp) endInp.style.borderColor = "";
+    if (hintSpan) {
+      hintSpan.style.color = "var(--text-dim)";
+      hintSpan.innerText = "按回车键或点击「确定」应用指定时间段";
+    }
+  },
+
+  async applyCustomTimeRange() {
+    const state = this.activeChartState;
+    const startInp = document.getElementById("chart-time-start-input");
+    const endInp = document.getElementById("chart-time-end-input");
+    const hintSpan = document.getElementById("chart-time-range-hint");
+
+    if (!startInp || !endInp) return;
+
+    let sVal = (startInp.value || "").trim();
+    let eVal = (endInp.value || "").trim();
+
+    // 剥离下拉框中附带的备注信息
+    if (sVal.includes(" ")) {
+      const parts = sVal.split(" ");
+      if (parts.length >= 2 && parts[0].includes("-") && parts[1].includes(":")) {
+        sVal = `${parts[0]} ${parts[1]}`;
+      } else if (parts[0].includes(":")) {
+        sVal = parts[0];
+      }
+    }
+    if (eVal.includes(" ")) {
+      const parts = eVal.split(" ");
+      if (parts.length >= 2 && parts[0].includes("-") && parts[1].includes(":")) {
+        eVal = `${parts[0]} ${parts[1]}`;
+      } else if (parts[0].includes(":")) {
+        eVal = parts[0];
+      }
+    }
+
+    // 智能前缀对齐：如果全景时间带有日期（如 "2026-09-16 10:00:00"），而用户仅输入了时分秒 "10:00:00"
+    if (state.fullStartTime && state.fullStartTime.includes(" ")) {
+      const datePrefix = state.fullStartTime.split(" ")[0];
+      if (sVal && !sVal.includes(" ") && !sVal.includes("-") && sVal.includes(":")) {
+        sVal = `${datePrefix} ${sVal}`;
+      }
+      if (eVal && !eVal.includes(" ") && !eVal.includes("-") && eVal.includes(":")) {
+        eVal = `${datePrefix} ${eVal}`;
+      }
+    }
+
+    // 1. 均为空时报错提示
+    if (!sVal && !eVal) {
+      if (hintSpan) {
+        hintSpan.style.color = "#f87171";
+        hintSpan.innerText = "⚠️ 请输入或从下拉框选择起始或结束时间";
+      }
+      startInp.focus();
+      return;
+    }
+
+    // 2. 缺省补齐
+    const minTime = state.fullStartTime || "";
+    const maxTime = state.fullEndTime || "";
+
+    if (!sVal && minTime) sVal = minTime;
+    if (!eVal && maxTime) eVal = maxTime;
+
+    let isOutOfBounds = false;
+    let boundCorrectionMsg = [];
+
+    // 3. 越界自动检测与纠偏处理
+    if (minTime && sVal < minTime) {
+      isOutOfBounds = true;
+      boundCorrectionMsg.push(`起始早于全景最早(${minTime})，已自动对齐`);
+      sVal = minTime;
+    }
+    if (maxTime && sVal > maxTime) {
+      if (hintSpan) {
+        hintSpan.style.color = "#f87171";
+        hintSpan.innerText = `❌ 起始时间超出日志最晚采样点 (${maxTime})`;
+      }
+      startInp.style.borderColor = "#ef4444";
+      startInp.focus();
+      return;
+    }
+
+    if (maxTime && eVal > maxTime) {
+      isOutOfBounds = true;
+      boundCorrectionMsg.push(`结束晚于全景最晚(${maxTime})，已自动对齐`);
+      eVal = maxTime;
+    }
+    if (minTime && eVal < minTime) {
+      if (hintSpan) {
+        hintSpan.style.color = "#f87171";
+        hintSpan.innerText = `❌ 结束时间早于日志最早采样点 (${minTime})`;
+      }
+      endInp.style.borderColor = "#ef4444";
+      endInp.focus();
+      return;
+    }
+
+    // 4. 起始结束相对大小检测
+    if (sVal >= eVal) {
+      if (hintSpan) {
+        hintSpan.style.color = "#f87171";
+        hintSpan.innerText = "❌ 起始时间必须早于结束时间！";
+      }
+      startInp.style.borderColor = "#ef4444";
+      endInp.style.borderColor = "#ef4444";
+      startInp.focus();
+      return;
+    }
+
+    // 纠偏后的值回写输入框
+    startInp.value = sVal;
+    endInp.value = eVal;
+    startInp.style.borderColor = "";
+    endInp.style.borderColor = "";
+
+    if (hintSpan) {
+      if (isOutOfBounds) {
+        hintSpan.style.color = "#fbbf24";
+        hintSpan.innerText = `⚡ ${boundCorrectionMsg.join("；")}`;
+      } else {
+        hintSpan.style.color = "#34d399";
+        hintSpan.innerText = `✔ 参数校验通过，正在加载 ${sVal} ~ ${eVal}...`;
+      }
+    }
+
+    state.startTime = sVal;
+    state.endTime = eVal;
+    state.isZoomed = true;
+    state.hoverIndex = -1;
+    state.currentAnomalyIdx = 0;
+
+    const bubble = document.getElementById("chart-tooltip-bubble");
+    if (bubble) bubble.style.display = "none";
+    const btnReset = document.getElementById("btn-chart-reset-zoom");
+    if (btnReset) btnReset.style.display = "inline-block";
+
+    // 触发图表重新加载高精度窗口（保持当前分组不变）
+    await this.fetchAndRenderChart();
   },
 
   renderChartAnomalies() {
@@ -8153,6 +8407,16 @@ print(json.dumps(result))
     if (bubble) bubble.style.display = "none";
     const btnReset = document.getElementById("btn-chart-reset-zoom");
     if (btnReset) btnReset.style.display = "none";
+
+    const startInp = document.getElementById("chart-time-start-input");
+    const endInp = document.getElementById("chart-time-end-input");
+    const hintSpan = document.getElementById("chart-time-range-hint");
+    if (startInp) { startInp.value = ""; startInp.style.borderColor = ""; }
+    if (endInp) { endInp.value = ""; endInp.style.borderColor = ""; }
+    if (hintSpan) {
+      hintSpan.style.color = "var(--text-dim)";
+      hintSpan.innerText = "已还原全时间段展示";
+    }
 
     const resBadge = document.getElementById("chart-resolution-badge");
     if (resBadge) {
@@ -8378,6 +8642,16 @@ print(json.dumps(result))
     if (bubble) bubble.style.display = "none";
     const btnReset = document.getElementById("btn-chart-reset-zoom");
     if (btnReset) btnReset.style.display = "inline-block";
+
+    const startInp = document.getElementById("chart-time-start-input");
+    const endInp = document.getElementById("chart-time-end-input");
+    const hintSpan = document.getElementById("chart-time-range-hint");
+    if (startInp) { startInp.value = newStart; startInp.style.borderColor = ""; }
+    if (endInp) { endInp.value = newEnd; endInp.style.borderColor = ""; }
+    if (hintSpan) {
+      hintSpan.style.color = "#38bdf8";
+      hintSpan.innerText = `已框选局部: ${newStart} ~ ${newEnd}`;
+    }
 
     const resBadge = document.getElementById("chart-resolution-badge");
     if (resBadge) {
