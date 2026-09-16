@@ -1414,6 +1414,82 @@ func TestChartEngine_FullPanoramaMultiGroupAllAnomaliesPreserved(t *testing.T) {
 	t.Logf("✔ 全景模式下所有分组全量突变 100%% 保全且点数严格受控收敛验证通过！")
 }
 
+func TestChartEngine_SelectTop100Anomalies(t *testing.T) {
+	// 构造 180 处突变（故意超出 100 阈值）
+	// 其中包含 10 处 CRITICAL（跃变 > 1000）、90 处强 WARNING（跃变 100~500）、80 处弱 WARNING（跃变 5~20）
+	total := 180
+	anomalies := make([]model.ChartAnomaly, total)
+	for i := 0; i < total; i++ {
+		sev := "WARNING"
+		diff := float64(i)
+		val := float64(i)
+		if i >= 170 {
+			sev = "CRITICAL"
+			diff = 2000.0 + float64(i)
+		}
+		anomalies[i] = model.ChartAnomaly{
+			Time:     fmt.Sprintf("10:00:%02d", i%60),
+			Index:    i * 10,
+			Metric:   "sda",
+			Value:    val,
+			Severity: sev,
+			Diff:     diff,
+			Reason:   fmt.Sprintf("波动 +%.1f", diff),
+		}
+	}
+
+	// 1. 验证 SelectTopAnomalies
+	top100 := SelectTopAnomalies(anomalies, 100)
+	if len(top100) != 100 {
+		t.Fatalf("期望筛选出 100 条突变，实际: %d", len(top100))
+	}
+
+	// 验证所有 10 处 CRITICAL 100% 被入选保全
+	critFound := 0
+	for _, a := range top100 {
+		if a.Severity == "CRITICAL" {
+			critFound++
+		}
+	}
+	if critFound != 10 {
+		t.Fatalf("期望 10 处 CRITICAL 全部入选，实际仅入选: %d", critFound)
+	}
+
+	// 验证最终结果按 Index 严格时间升序排列
+	for i := 1; i < len(top100); i++ {
+		if top100[i].Index <= top100[i-1].Index {
+			t.Fatalf("筛选后未按时间升序排列: idx[%d]=%d <= idx[%d]=%d",
+				i, top100[i].Index, i-1, top100[i-1].Index)
+		}
+	}
+
+	// 验证弱突变（如 diff < 50 的最低 50 条）被合理淘汰
+	for _, a := range top100 {
+		if a.Severity == "WARNING" && a.Diff < 50.0 {
+			t.Fatalf("低幅突变未能被剔除，依然存在: diff=%.1f", a.Diff)
+		}
+	}
+
+	// 2. 验证 filterResponseByGroup 对超过 100 处突变的分组自动施加 Top 100 限制
+	mockResp := &model.ChartDataResponse{
+		XAxis: model.ChartXAxis{Data: []string{"10:00:00", "10:00:01"}},
+		Series: []model.ChartSeries{
+			{Name: "sda", Group: "磁盘利用率", Data: []float64{10, 20}},
+		},
+		Groups: []model.ChartGroupMeta{
+			{ID: "磁盘利用率", Name: "磁盘利用率"},
+		},
+		Anomalies: anomalies,
+	}
+
+	filtered := filterResponseByGroup(mockResp, "磁盘利用率")
+	if len(filtered.Anomalies) != 100 {
+		t.Fatalf("期望 filterResponseByGroup 截断至 100 处突变，实际: %d", len(filtered.Anomalies))
+	}
+
+	t.Logf("✔ 单组突变告警最大 100 条且精选 Top 变化测试全部通过！")
+}
+
 
 
 

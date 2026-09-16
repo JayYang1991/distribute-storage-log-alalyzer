@@ -506,6 +506,7 @@ type ChartAnomaly struct {
 	Severity   string  `json:"severity"`              // CRITICAL | WARNING
 	Reason     string  `json:"reason"`                // 突变描述，如 "利用率骤增至 99.8% (+86.3%)"
 	LineNumber int     `json:"line_number,omitempty"` // 原始日志文件对应的绝对行号 (用于穿透高亮)
+	Diff       float64 `json:"diff,omitempty"`        // 突变跳变/跃变绝对值 (用于排序 Top 变化)
 }
 
 // ChartDataResponse 完整的时序图表响应数据载荷

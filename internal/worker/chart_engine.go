@@ -651,10 +651,12 @@ func DetectAnomalies(xAxis []string, series []model.ChartSeries) []model.ChartAn
 		burstStartVal := 0.0
 		burstStartReason := ""
 		burstStartSev := "WARNING"
+		burstStartDiff := 0.0
 
 		burstPeakIdx := -1
 		burstPeakVal := -1.0
 		burstPeakSev := "WARNING"
+		burstPeakDiff := 0.0
 		burstPointsCount := 0
 		lastAnomIdx := -100
 
@@ -670,6 +672,7 @@ func DetectAnomalies(xAxis []string, series []model.ChartSeries) []model.ChartAn
 				Value:    burstStartVal,
 				Severity: burstStartSev,
 				Reason:   burstStartReason,
+				Diff:     burstStartDiff,
 			}
 			if burstStartSev == "CRITICAL" {
 				criticalAnomalies = append(criticalAnomalies, startAnom)
@@ -688,6 +691,7 @@ func DetectAnomalies(xAxis []string, series []model.ChartSeries) []model.ChartAn
 					Value:    burstPeakVal,
 					Severity: burstPeakSev,
 					Reason:   peakReason,
+					Diff:     burstPeakDiff,
 				}
 				if burstPeakSev == "CRITICAL" {
 					criticalAnomalies = append(criticalAnomalies, peakAnom)
@@ -739,10 +743,12 @@ func DetectAnomalies(xAxis []string, series []model.ChartSeries) []model.ChartAn
 					burstStartVal = val
 					burstStartReason = reason
 					burstStartSev = sev
+					burstStartDiff = diff
 
 					burstPeakIdx = i
 					burstPeakVal = val
 					burstPeakSev = sev
+					burstPeakDiff = math.Max(diff, math.Abs(val-baseline))
 					burstPointsCount = 1
 				} else {
 					if i-lastAnomIdx <= 2 {
@@ -751,6 +757,7 @@ func DetectAnomalies(xAxis []string, series []model.ChartSeries) []model.ChartAn
 							burstPeakIdx = i
 							burstPeakVal = val
 							burstPeakSev = sev
+							burstPeakDiff = math.Max(burstPeakDiff, math.Max(diff, math.Abs(val-baseline)))
 						}
 					} else {
 						flushBurst()
@@ -759,10 +766,12 @@ func DetectAnomalies(xAxis []string, series []model.ChartSeries) []model.ChartAn
 						burstStartVal = val
 						burstStartReason = reason
 						burstStartSev = sev
+						burstStartDiff = diff
 
 						burstPeakIdx = i
 						burstPeakVal = val
 						burstPeakSev = sev
+						burstPeakDiff = math.Max(diff, math.Abs(val-baseline))
 						burstPointsCount = 1
 					}
 				}
@@ -854,9 +863,63 @@ func filterResponseByGroup(allResp *model.ChartDataResponse, targetGroup string)
 		filteredAnomalies = DetectAnomalies(allResp.XAxis.Data, filteredSeries)
 	}
 
+	// 性能体验保障：每个分组最大展示突变告警 100 条。若超过 100 条，筛选出变化幅度 Top 最大的前 100 条（确保 1s 内极速加载与流畅呈现）
+	if len(filteredAnomalies) > 100 {
+		filteredAnomalies = SelectTopAnomalies(filteredAnomalies, 100)
+	}
+
 	resCopy := *allResp
 	resCopy.Series = filteredSeries
 	resCopy.Anomalies = filteredAnomalies
 	return &resCopy
+}
+
+// SelectTopAnomalies 筛选变化幅度最大的前 maxCount 个突变，并恢复时间序列先后顺序
+func SelectTopAnomalies(anomalies []model.ChartAnomaly, maxCount int) []model.ChartAnomaly {
+	if len(anomalies) <= maxCount {
+		return anomalies
+	}
+
+	type scoredAnomaly struct {
+		anomaly model.ChartAnomaly
+		score   float64
+	}
+
+	scored := make([]scoredAnomaly, len(anomalies))
+	for i, a := range anomalies {
+		score := 0.0
+		// 1. CRITICAL 严重级别享有高权重优先保全
+		if a.Severity == "CRITICAL" {
+			score += 100000.0
+		}
+		// 2. 突变跳变幅度加权
+		if a.Diff > 0 {
+			score += a.Diff * 10.0
+		} else {
+			score += math.Abs(a.Value)
+		}
+		scored[i] = scoredAnomaly{anomaly: a, score: score}
+	}
+
+	// 按变化量得分降序排序
+	sort.Slice(scored, func(i, j int) bool {
+		if scored[i].score != scored[j].score {
+			return scored[i].score > scored[j].score
+		}
+		return scored[i].anomaly.Index < scored[j].anomaly.Index
+	})
+
+	// 截取前 maxCount 个
+	top := make([]model.ChartAnomaly, maxCount)
+	for i := 0; i < maxCount; i++ {
+		top[i] = scored[i].anomaly
+	}
+
+	// 重新按时间轴索引 (Index) 升序排列，确保时序图表从左至右时间平滑顺畅
+	sort.Slice(top, func(i, j int) bool {
+		return top[i].Index < top[j].Index
+	})
+
+	return top
 }
 

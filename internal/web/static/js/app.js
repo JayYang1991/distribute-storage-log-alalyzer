@@ -7605,6 +7605,39 @@ print(json.dumps(result))
     setTimeout(() => this.drawChart(), 50);
   },
 
+  selectTopAnomalies(list, maxCount = 100) {
+    if (!list || list.length <= maxCount) return list;
+
+    const scored = list.map(a => {
+      let score = 0;
+      if (a.severity === "CRITICAL") score += 100000;
+      if (typeof a.diff === "number" && a.diff > 0) {
+        score += a.diff * 10;
+      } else {
+        const m = (a.reason || "").match(/(?:波动|跌落):\s*([+-]?\d+(?:\.\d+)?)/);
+        if (m) {
+          score += Math.abs(parseFloat(m[1])) * 10;
+        } else {
+          score += Math.abs(typeof a.value === "number" ? a.value : 0);
+        }
+      }
+      return { anomaly: a, score: score };
+    });
+
+    // 按变化得分降序排列
+    scored.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      return (a.anomaly.index || 0) - (b.anomaly.index || 0);
+    });
+
+    // 取前 maxCount 处变化最剧烈的突变
+    const top = scored.slice(0, maxCount).map(item => item.anomaly);
+
+    // 重新按时间轴 (index) 升序排列，保证时序图表上从左向右平滑导航
+    top.sort((a, b) => (a.index || 0) - (b.index || 0));
+    return top;
+  },
+
   getActiveAnomalies() {
     const data = this.activeChartData;
     if (!data || !data.anomalies || data.anomalies.length === 0) return [];
@@ -7624,6 +7657,11 @@ print(json.dumps(result))
         if (!a.metric) return false;
         return a.metric === sel || sel.startsWith(a.metric) || a.metric.startsWith(sel);
       });
+    }
+
+    // 优化：每个分组最大展示突变告警 100 条。如果超过 100 条则筛选 Top 变化的前 100 条，确保 1s 内完成加载
+    if (filtered.length > 100) {
+      filtered = this.selectTopAnomalies(filtered, 100);
     }
 
     this._cachedAnomaliesKey = cacheKey;
@@ -8227,7 +8265,12 @@ print(json.dumps(result))
 
     container.style.display = "block";
     const critCount = list.filter(a => a.severity === "CRITICAL").length;
-    countSpan.innerText = critCount > 0 ? `${list.length} (含 ${critCount} 处极高危)` : `${list.length}`;
+    const rawTotal = (this.activeChartData && this.activeChartData.anomalies) ? this.activeChartData.anomalies.length : list.length;
+    if (rawTotal > 100 && list.length === 100) {
+      countSpan.innerHTML = `<strong>100</strong> 处 <span style="font-weight:normal;font-size:11px;color:var(--text-dim);">(精选变化 Top 100，共 ${rawTotal} 处)</span>`;
+    } else {
+      countSpan.innerText = critCount > 0 ? `${list.length} (含 ${critCount} 处极高危)` : `${list.length}`;
+    }
     chipsBox.innerHTML = "";
     this.activeChartState.currentAnomalyIdx = 0;
 
