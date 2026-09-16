@@ -7731,15 +7731,7 @@ print(json.dumps(result))
 
     const curGroup = this.activeChartState.currentGroup;
 
-    // 渲染 "全部指标" 药丸
-    const allPill = document.createElement("div");
-    allPill.className = `chart-group-pill ${curGroup === "__all__" ? "active" : ""}`;
-    allPill.title = "查看全部指标 (全景混视，超量自动开启Top聚焦保护)";
-    allPill.innerHTML = `全部指标`;
-    allPill.onclick = () => this.selectChartGroup("__all__");
-    container.appendChild(allPill);
-
-    // 渲染各细分分组药丸 (支持 30+ 细分性能分组)
+    // 渲染各分组药丸（严格支持各核心维度分组，去掉“全部指标”混视）
     availableGroups.forEach(g => {
       const pill = document.createElement("div");
       pill.className = `chart-group-pill ${curGroup === g.name ? "active" : ""}`;
@@ -7765,11 +7757,7 @@ print(json.dumps(result))
     const container = document.getElementById("chart-group-tabs");
     if (container) {
       container.querySelectorAll(".chart-group-pill").forEach(p => {
-        if (groupName === "__all__") {
-          p.classList.toggle("active", p.innerText.startsWith("全部指标"));
-        } else {
-          p.classList.toggle("active", p.innerText.trim() === groupName);
-        }
+        p.classList.toggle("active", p.innerText.trim() === groupName);
       });
     }
 

@@ -886,11 +886,11 @@ func TestNativeRegistry_MicrokernelPluginExtensibility(t *testing.T) {
 	t.Logf("✔ 微内核插件系统扩展性测试通过: 成功动态接入并执行 native:mock_custom 原生引擎")
 }
 
-func TestChartEngine_Iostat30GroupsAndProjectionPruning(t *testing.T) {
+func TestChartEngine_Iostat9GroupsAndProjectionPruning(t *testing.T) {
 	tmpDir := t.TempDir()
-	logFile := filepath.Join(tmpDir, "iostat_30groups.log")
+	logFile := filepath.Join(tmpDir, "iostat_9groups.log")
 
-	// 构造覆盖 30+ 维度的 iostat 输出日志
+	// 构造覆盖 9 大维度的 iostat 输出日志
 	logContent := `Linux 5.15.0-generic (node-1) 	09/16/2026 	_x86_64_	(32 CPU)
 
 Time: 10:00:00
@@ -910,16 +910,26 @@ nvme0n1        100.00  200.00   10.00    5.00  1024.00  2048.00   512.00   2048.
 
 	engine := NewChartEngine()
 
-	// 1. 全景测试：验证 Groups 包含 30 个维度的完整体系
+	// 1. 全景测试：验证 Groups 严格包含 9 个维度的完整体系
 	respAll, err := engine.ExecuteScript(context.Background(), rule, logFile, "", "", "", 1500)
 	if err != nil {
 		t.Fatalf("执行原生引擎失败: %v", err)
 	}
 
-	if len(respAll.Groups) < 25 {
-		t.Fatalf("预期包含 25+ 个细分性能维度大纲，实际包含 %d 个: %+v", len(respAll.Groups), respAll.Groups)
+	expectedGroups := []string{
+		"读IOPS", "写IOPS", "读时延", "写时延",
+		"读IO大小", "写IO大小", "磁盘利用率", "队列深度", "其他指标",
 	}
-	t.Logf("✔ Groups 元数据包含完整的性能大纲，共 %d 个维度体系", len(respAll.Groups))
+
+	if len(respAll.Groups) != len(expectedGroups) {
+		t.Fatalf("预期包含严格的 9 个分组，实际包含 %d 个: %+v", len(respAll.Groups), respAll.Groups)
+	}
+	for i, gName := range expectedGroups {
+		if respAll.Groups[i].Name != gName {
+			t.Errorf("分组 [%d] 期望 '%s'，实际 '%s'", i, gName, respAll.Groups[i].Name)
+		}
+	}
+	t.Logf("✔ Groups 元数据严格包含 9 个核心性能分组: %v", expectedGroups)
 
 	// 2. 核心验证：下推列投影剪枝 (Column Projection Pruning)
 	// 仅请求 "写时延" (TargetGroup = "写时延")
@@ -928,9 +938,9 @@ nvme0n1        100.00  200.00   10.00    5.00  1024.00  2048.00   512.00   2048.
 		t.Fatalf("执行下推列剪枝查询失败: %v", err)
 	}
 
-	// 验证 Groups 依然无损提供 30+ 维度的 Tab 元数据，但 Series 仅返回 "写时延" 相关的指标
-	if len(respPruned.Groups) < 25 {
-		t.Fatalf("列剪枝模式下 Groups 元数据应保持全量，实际: %d", len(respPruned.Groups))
+	// 验证 Groups 依然无损提供 9 维度的 Tab 元数据，但 Series 仅返回 "写时延" 相关的指标
+	if len(respPruned.Groups) != 9 {
+		t.Fatalf("列剪枝模式下 Groups 元数据应保持全量 9 组，实际: %d", len(respPruned.Groups))
 	}
 	if len(respPruned.Series) == 0 {
 		t.Fatalf("下推列剪枝后未能获取到'写时延'系列")
@@ -940,7 +950,17 @@ nvme0n1        100.00  200.00   10.00    5.00  1024.00  2048.00   512.00   2048.
 			t.Errorf("列投影剪枝异常: 预期系列分组全为'写时延'，实际出现: %s (%s)", s.Group, s.Name)
 		}
 	}
-	t.Logf("✔ 列投影剪枝验证通过: 全量系列 %d 个, 剪枝后仅传输 %d 个系列，数据传输量削减 >90%%", len(respAll.Series), len(respPruned.Series))
+
+	// 3. 验证 "磁盘利用率" 分组
+	respUtil, err := engine.ExecuteScript(context.Background(), rule, logFile, "磁盘利用率", "", "", 1500)
+	if err != nil {
+		t.Fatalf("查询磁盘利用率失败: %v", err)
+	}
+	if len(respUtil.Series) != 1 || respUtil.Series[0].Metric != "%util" {
+		t.Fatalf("预期磁盘利用率包含 1 个 %%util 指标，实际: %+v", respUtil.Series)
+	}
+
+	t.Logf("✔ 列投影剪枝验证通过: 全量指标下仅传输当前目标组，数据传输量削减 >90%%")
 }
 
 
