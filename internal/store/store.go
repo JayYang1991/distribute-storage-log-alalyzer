@@ -1064,6 +1064,10 @@ func (s *Store) initDefaultChartScripts() error {
 # 针对 while true; do echo "[ date: $(date) ]"; cat /proc/buddyinfo; sleep 300; done 等周期性输出具备零拷贝并发秒级解析能力。
 # 智能过滤杂乱日志行(Syslog、内核报错、Shell回显与各类无关杂质日志)，支持全部 Order 0~10 各阶内存块、总空闲容量与碎片化比率分析。
 `
+	nativeVmstatNote := `# 内置 Go 原生高性能解析引擎 (微内核插件架构)
+# 针对 echo "[ date: $(date) ]"; vmstat -t 1 15 等周期性输出具备零拷贝并发秒级解析能力。
+# 智能过滤杂乱日志行(Syslog、内核报错、Shell回显与各类无关文本)，支持 CPU利用率、进程队列、系统中断/上下文切换、内存分布、块设备IO与Swap 6 核心维度分析。
+`
 
 	defaultIostatRule := &model.ChartScriptRule{
 		ID:            "chart_script_iostat_default",
@@ -1104,7 +1108,20 @@ func (s *Store) initDefaultChartScripts() error {
 		UpdatedAt:     time.Now(),
 	}
 
-	defaultRules := []*model.ChartScriptRule{defaultIostatRule, defaultSarDevRule, defaultBuddyInfoRule}
+	defaultVmstatRule := &model.ChartScriptRule{
+		ID:            "chart_script_vmstat_default",
+		Name:          "Linux vmstat 系统核心性能多维时序分析 (Go 原生)",
+		FilePattern:   `(?i).*(?:vmstat).*\.log$`,
+		Interpreter:   "native:vmstat",
+		ScriptContent: nativeVmstatNote,
+		ScriptName:    "builtin:vmstat",
+		Description:   "Go 原生高性能解析 vmstat 周期性时序数据，自动强力过滤夹杂的系统/内核日志与shell回显，按 CPU利用率、进程队列、中断与上下文切换、内存分布、块设备IO与Swap 6 核心维度聚合展示",
+		Enabled:       true,
+		CreatedAt:     time.Now(),
+		UpdatedAt:     time.Now(),
+	}
+
+	defaultRules := []*model.ChartScriptRule{defaultIostatRule, defaultSarDevRule, defaultBuddyInfoRule, defaultVmstatRule}
 
 	rules, err := s.ListChartScripts()
 	if err == nil && len(rules) > 0 {
@@ -1133,6 +1150,14 @@ func (s *Store) initDefaultChartScripts() error {
 				existing.UpdatedAt = time.Now()
 				_ = s.SaveChartScript(existing)
 			} else if def.ID == "chart_script_buddyinfo_default" && existing.Interpreter != "native:buddyinfo" {
+				existing.Interpreter = def.Interpreter
+				existing.ScriptName = def.ScriptName
+				existing.ScriptContent = def.ScriptContent
+				existing.Name = def.Name
+				existing.Description = def.Description
+				existing.UpdatedAt = time.Now()
+				_ = s.SaveChartScript(existing)
+			} else if def.ID == "chart_script_vmstat_default" && existing.Interpreter != "native:vmstat" {
 				existing.Interpreter = def.Interpreter
 				existing.ScriptName = def.ScriptName
 				existing.ScriptContent = def.ScriptContent
