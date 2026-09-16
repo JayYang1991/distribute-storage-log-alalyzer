@@ -960,6 +960,18 @@ nvme0n1        100.00  200.00   10.00    5.00  1024.00  2048.00   512.00   2048.
 		t.Fatalf("预期磁盘利用率包含 1 个 %%util 指标，实际: %+v", respUtil.Series)
 	}
 
+	// 4. 验证“其他指标”分组：未在日志中打印的指标（如 rMB/s, wMB/s, dMB/s 等）坚决不生成和上报
+	respOther, err := engine.ExecuteScript(context.Background(), rule, logFile, "其他指标", "", "", 1500)
+	if err != nil {
+		t.Fatalf("查询其他指标失败: %v", err)
+	}
+	for _, s := range respOther.Series {
+		if s.Metric == "rMB/s" || s.Metric == "wMB/s" || s.Metric == "dMB/s" {
+			t.Fatalf("日志中未打印的指标 %s 不应出现在'其他指标'中！", s.Metric)
+		}
+	}
+	t.Logf("✔ '其他指标'过滤验证通过: 未在日志打印的指标坚决不输出，当前获取有效指标数: %d", len(respOther.Series))
+
 	t.Logf("✔ 列投影剪枝验证通过: 全量指标下仅传输当前目标组，数据传输量削减 >90%%")
 }
 

@@ -187,6 +187,7 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 64*1024), 2*1024*1024)
 
+	headerSeenCols := make(map[string]bool)
 	var (
 		lastHour       = -1
 		currentTime    = ""
@@ -377,7 +378,9 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 			parts := strings.Fields(line)
 			headers = make([]string, len(parts))
 			for i, p := range parts {
-				headers[i] = strings.ToLower(strings.TrimSuffix(p, ":"))
+				col := strings.ToLower(strings.TrimSuffix(p, ":"))
+				headers[i] = col
+				headerSeenCols[col] = true
 			}
 			continue
 		}
@@ -446,6 +449,12 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 			if !ok {
 				continue
 			}
+
+			// 核心优化：对于“其他指标”分组，若该指标在日志表头中压根未打印出现过，直接跳过不生成系列
+			if meta.Group == "其他指标" && !headerSeenCols[metricKey] {
+				continue
+			}
+
 			vals := devData[metricKey]
 			if len(vals) == 0 {
 				continue
