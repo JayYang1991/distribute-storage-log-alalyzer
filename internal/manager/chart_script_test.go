@@ -226,7 +226,7 @@ nvme0n1         10.00   20.00    100.00    200.00     0.00     0.00   0.00   0.0
 
 	engine := worker.NewChartEngine()
 	t0 := time.Now()
-	resp, err := engine.ExecuteScript(context.Background(), rule, absFile, "", "", 1500)
+	resp, err := engine.ExecuteScript(context.Background(), rule, absFile, "", "", "", 1500)
 	duration := time.Since(t0)
 
 	if err != nil {

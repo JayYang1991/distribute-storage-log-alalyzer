@@ -50,32 +50,47 @@ func (p *iostatNativeParser) Match(rule *model.ChartScriptRule, filePath string)
 var defaultIostatGroups = []model.ChartGroupMeta{
 	{ID: "read_iops", Name: "读IOPS", Unit: "IOPS", Description: "每秒读操作请求次数 (r/s)"},
 	{ID: "write_iops", Name: "写IOPS", Unit: "IOPS", Description: "每秒写操作请求次数 (w/s)"},
-	{ID: "read_throughput", Name: "读带宽", Unit: "KB/s", Description: "每秒读取数据吞吐速率 (rkB/s, rMB/s, rsec/s)"},
-	{ID: "write_throughput", Name: "写带宽", Unit: "KB/s", Description: "每秒写入数据吞吐速率 (wkB/s, wMB/s, wsec/s)"},
+	{ID: "discard_iops", Name: "丢弃IOPS", Unit: "IOPS", Description: "每秒丢弃操作请求次数 (d/s)"},
+	{ID: "flush_iops", Name: "刷盘IOPS", Unit: "IOPS", Description: "每秒刷盘操作请求次数 (f/s)"},
+	{ID: "other_iops", Name: "其他IOPS", Unit: "IOPS", Description: "丢弃与刷盘等衍生操作速率 (d/s, f/s)"},
+	{ID: "read_throughput", Name: "读带宽", Unit: "KB/s", Description: "每秒读取数据吞吐速率 (rkB/s, rMB/s)"},
+	{ID: "write_throughput", Name: "写带宽", Unit: "KB/s", Description: "每秒写入数据吞吐速率 (wkB/s, wMB/s)"},
+	{ID: "discard_throughput", Name: "丢弃带宽", Unit: "KB/s", Description: "每秒丢弃修剪数据速率 (dkB/s, dMB/s)"},
 	{ID: "other_throughput", Name: "其他带宽", Unit: "KB/s", Description: "丢弃与修剪吞吐速率 (dkB/s, dMB/s)"},
-	{ID: "other_iops", Name: "其他IOPS", Unit: "IOPS", Description: "丢弃与刷盘操作速率 (d/s, f/s)"},
+	{ID: "sector_rate", Name: "扇区传输率", Unit: "sec/s", Description: "每秒读写扇区吞吐速率 (rsec/s, wsec/s)"},
 	{ID: "read_latency", Name: "读时延", Unit: "ms", Description: "读请求响应耗时与等待时延 (r_await)"},
 	{ID: "write_latency", Name: "写时延", Unit: "ms", Description: "写请求响应耗时与等待时延 (w_await)"},
+	{ID: "discard_latency", Name: "丢弃时延", Unit: "ms", Description: "丢弃请求响应耗时 (d_await)"},
+	{ID: "flush_latency", Name: "刷盘时延", Unit: "ms", Description: "刷盘请求等待耗时 (f_await)"},
+	{ID: "avg_latency", Name: "平均响应时延", Unit: "ms", Description: "整体平均响应等待时延 (await)"},
+	{ID: "svctm", Name: "服务耗时", Unit: "ms", Description: "每次IO服务实际耗时 (svctm)"},
 	{ID: "other_latency", Name: "其他时延", Unit: "ms", Description: "丢弃/刷盘/综合响应耗时与服务时延 (d_await, f_await, await, svctm)"},
 	{ID: "saturation", Name: "利用率和饱和度", Unit: "%", Description: "磁盘设备时间占用比与饱和度 (%util)"},
 	{ID: "read_io_size", Name: "读IO大小", Unit: "KB", Description: "读请求平均尺寸 (rareq-sz)"},
 	{ID: "write_io_size", Name: "写IO大小", Unit: "KB", Description: "写请求平均尺寸 (wareq-sz)"},
+	{ID: "discard_io_size", Name: "丢弃IO大小", Unit: "KB", Description: "丢弃请求平均尺寸 (dareq-sz)"},
 	{ID: "other_io_size", Name: "其他IO大小", Unit: "KB", Description: "丢弃请求平均尺寸与扇区数 (dareq-sz, avgrq-sz)"},
+	{ID: "avg_req_size", Name: "平均扇区大小", Unit: "sectors", Description: "每次IO请求平均扇区大小 (avgrq-sz)"},
 	{ID: "queue_depth", Name: "队列深度", Unit: "ops", Description: "请求队列积压深度 (aqu-sz, avgqu-sz)"},
+	{ID: "read_merge_rate", Name: "读合并请求数", Unit: "reqs/s", Description: "每秒合并到队列的读请求数 (rrqm/s)"},
+	{ID: "write_merge_rate", Name: "写合并请求数", Unit: "reqs/s", Description: "每秒合并到队列的写请求数 (wrqm/s)"},
+	{ID: "discard_merge_rate", Name: "丢弃合并请求数", Unit: "reqs/s", Description: "每秒合并到队列的丢弃请求数 (drqm/s)"},
+	{ID: "read_merge_ratio", Name: "读合并百分比", Unit: "%", Description: "合并读请求占总读请求的百分比 (%rrqm)"},
+	{ID: "write_merge_ratio", Name: "写合并百分比", Unit: "%", Description: "合并写请求占总写请求的百分比 (%wrqm)"},
+	{ID: "discard_merge_ratio", Name: "丢弃合并百分比", Unit: "%", Description: "合并丢弃请求占总丢弃请求的百分比 (%drqm)"},
 }
 
 var defaultIostatMetricOrder = []string{
-	"r/s", "w/s",
-	"rkB/s", "rMB/s", "rsec/s",
-	"wkB/s", "wMB/s", "wsec/s",
-	"dkB/s", "dMB/s",
-	"d/s", "f/s",
-	"r_await", "w_await",
-	"d_await", "f_await", "await", "svctm",
+	"r/s", "w/s", "d/s", "f/s",
+	"rkB/s", "wkB/s", "dkB/s",
+	"rMB/s", "wMB/s", "dMB/s",
+	"rsec/s", "wsec/s",
+	"r_await", "w_await", "d_await", "f_await", "await", "svctm",
 	"%util",
-	"rareq-sz", "wareq-sz",
-	"dareq-sz", "avgrq-sz",
+	"rareq-sz", "wareq-sz", "dareq-sz", "avgrq-sz",
 	"aqu-sz", "avgqu-sz",
+	"rrqm/s", "wrqm/s", "drqm/s",
+	"%rrqm", "%wrqm", "%drqm",
 }
 
 type iostatMetricInfo struct {
@@ -85,58 +100,56 @@ type iostatMetricInfo struct {
 }
 
 var defaultIostatMetricMap = map[string]iostatMetricInfo{
-	// 读IOPS
+	// 读/写/丢弃/刷盘 IOPS
 	"r/s": {"读IOPS", "读 IOPS (r/s)", "IOPS"},
-
-	// 写IOPS
 	"w/s": {"写IOPS", "写 IOPS (w/s)", "IOPS"},
+	"d/s": {"丢弃IOPS", "丢弃 IOPS (d/s)", "IOPS"},
+	"f/s": {"刷盘IOPS", "刷盘 IOPS (f/s)", "IOPS"},
 
 	// 读带宽
 	"rkB/s":  {"读带宽", "读吞吐 (rkB/s)", "KB/s"},
 	"rMB/s":  {"读带宽", "读吞吐 (rMB/s)", "MB/s"},
-	"rsec/s": {"读带宽", "读扇区率 (rsec/s)", "sec/s"},
 
 	// 写带宽
 	"wkB/s":  {"写带宽", "写吞吐 (wkB/s)", "KB/s"},
 	"wMB/s":  {"写带宽", "写吞吐 (wMB/s)", "MB/s"},
-	"wsec/s": {"写带宽", "写扇区率 (wsec/s)", "sec/s"},
 
-	// 其他带宽
-	"dkB/s": {"其他带宽", "丢弃吞吐 (dkB/s)", "KB/s"},
-	"dMB/s": {"其他带宽", "丢弃吞吐 (dMB/s)", "MB/s"},
+	// 扇区传输率
+	"rsec/s": {"扇区传输率", "读扇区率 (rsec/s)", "sec/s"},
+	"wsec/s": {"扇区传输率", "写扇区率 (wsec/s)", "sec/s"},
 
-	// 其他IOPS
-	"d/s": {"其他IOPS", "丢弃 IOPS (d/s)", "IOPS"},
-	"f/s": {"其他IOPS", "刷盘 IOPS (f/s)", "IOPS"},
+	// 丢弃与其他带宽
+	"dkB/s": {"丢弃带宽", "丢弃吞吐 (dkB/s)", "KB/s"},
+	"dMB/s": {"丢弃带宽", "丢弃吞吐 (dMB/s)", "MB/s"},
 
-	// 读时延
+	// 时延类细分
 	"r_await": {"读时延", "读时延 (r_await)", "ms"},
-
-	// 写时延
 	"w_await": {"写时延", "写时延 (w_await)", "ms"},
-
-	// 其他时延
-	"d_await": {"其他时延", "丢弃时延 (d_await)", "ms"},
-	"f_await": {"其他时延", "刷盘时延 (f_await)", "ms"},
-	"await":   {"其他时延", "平均响应时延 (await)", "ms"},
-	"svctm":   {"其他时延", "服务耗时 (svctm)", "ms"},
+	"d_await": {"丢弃时延", "丢弃时延 (d_await)", "ms"},
+	"f_await": {"刷盘时延", "刷盘时延 (f_await)", "ms"},
+	"await":   {"平均响应时延", "平均响应时延 (await)", "ms"},
+	"svctm":   {"服务耗时", "服务耗时 (svctm)", "ms"},
 
 	// 利用率和饱和度
 	"%util": {"利用率和饱和度", "磁盘利用率 (%util)", "%"},
 
-	// 读IO大小
+	// 请求尺寸细分
 	"rareq-sz": {"读IO大小", "读请求大小 (rareq-sz)", "KB"},
-
-	// 写IO大小
 	"wareq-sz": {"写IO大小", "写请求大小 (wareq-sz)", "KB"},
-
-	// 其他IO大小
-	"dareq-sz": {"其他IO大小", "丢弃请求大小 (dareq-sz)", "KB"},
-	"avgrq-sz": {"其他IO大小", "平均扇区大小 (avgrq-sz)", "sectors"},
+	"dareq-sz": {"丢弃IO大小", "丢弃请求大小 (dareq-sz)", "KB"},
+	"avgrq-sz": {"平均扇区大小", "平均扇区大小 (avgrq-sz)", "sectors"},
 
 	// 队列深度
 	"aqu-sz":   {"队列深度", "队列深度 (aqu-sz)", "ops"},
 	"avgqu-sz": {"队列深度", "平均队列深度 (avgqu-sz)", "ops"},
+
+	// 合并请求与合并率
+	"rrqm/s": {"读合并请求数", "读合并请求数 (rrqm/s)", "reqs/s"},
+	"wrqm/s": {"写合并请求数", "写合并请求数 (wrqm/s)", "reqs/s"},
+	"drqm/s": {"丢弃合并请求数", "丢弃合并请求数 (drqm/s)", "reqs/s"},
+	"%rrqm":  {"读合并百分比", "读合并百分比 (%rrqm)", "%"},
+	"%wrqm":  {"写合并百分比", "写合并百分比 (%wrqm)", "%"},
+	"%drqm":  {"丢弃合并百分比", "丢弃合并百分比 (%drqm)", "%"},
 }
 
 var (
@@ -150,6 +163,34 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		return nil, err
 	}
 	defer file.Close()
+
+	targetGroup := strings.TrimSpace(pCtx.TargetGroup)
+	isGroupFiltered := targetGroup != "" && targetGroup != "__all__"
+
+	// 解析目标分组所关注的列白名单 (Column Projection Pruning)
+	activeMetricCols := make(map[string]bool)
+	targetGroupFound := false
+	if isGroupFiltered {
+		for metricKey, meta := range defaultIostatMetricMap {
+			if meta.Group == targetGroup {
+				activeMetricCols[metricKey] = true
+				targetGroupFound = true
+			}
+		}
+		if !targetGroupFound {
+			for _, g := range defaultIostatGroups {
+				if g.ID == targetGroup {
+					for metricKey, meta := range defaultIostatMetricMap {
+						if meta.Group == g.Name {
+							activeMetricCols[metricKey] = true
+							targetGroupFound = true
+						}
+					}
+					break
+				}
+			}
+		}
+	}
 
 	maxPoints := pCtx.MaxPoints
 	if maxPoints <= 0 {
@@ -175,8 +216,8 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		lineIdx        int64
 		hasCheckedDate = false
 
-		devMetrics   = make(map[string]map[string][]float64)
-		deviceOrder  []string
+		devMetrics     = make(map[string]map[string][]float64)
+		deviceOrder    []string
 		deviceSeen     = make(map[string]bool)
 		currentBlock   = make(map[string]map[string]float64)
 		lastMetricVals = make(map[string]map[string]float64)
@@ -199,6 +240,11 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 			}
 
 			for metricKey := range defaultIostatMetricMap {
+				// 若开启列剪枝，非目标指标跳过内存追加
+				if targetGroupFound && !activeMetricCols[metricKey] {
+					continue
+				}
+
 				var val float64
 				if blockVals != nil {
 					val = blockVals[metricKey]
@@ -257,11 +303,12 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 
 		firstC := line[0]
 
-		if !hasCheckedDate && firstC == 'L' && strings.HasPrefix(line, "Linux ") {
-			if lm := reLinuxDateHeader.FindStringSubmatch(line); len(lm) >= 2 {
-				rawD := lm[1]
-				if strings.Contains(rawD, "/") {
-					parts := strings.Split(rawD, "/")
+		if (firstC == 'L' || firstC == 'l') && strings.HasPrefix(line, "Linux") && !hasCheckedDate {
+			hasCheckedDate = true
+			if m := reLinuxDateHeader.FindStringSubmatch(line); len(m) > 1 {
+				dPart := m[1]
+				if strings.Contains(dPart, "/") {
+					parts := strings.Split(dPart, "/")
 					if len(parts) == 3 {
 						mo, _ := strconv.Atoi(parts[0])
 						da, _ := strconv.Atoi(parts[1])
@@ -271,23 +318,27 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 						}
 						currDate = fmt.Sprintf("%04d-%02d-%02d", yr, mo, da)
 					}
-				} else if strings.Contains(rawD, "-") {
-					currDate = rawD
+				} else if strings.Contains(dPart, "-") {
+					currDate = dPart
 				}
 			}
-			hasCheckedDate = true
 			continue
 		}
 
-		if (firstC == 'T' && strings.HasPrefix(line, "Time:")) || (firstC >= '0' && firstC <= '9') {
-			if tm := reIostatTimestamp.FindStringSubmatch(line); len(tm) >= 5 {
+		if (firstC == 'T' || firstC == 't' || (firstC >= '0' && firstC <= '9')) &&
+			(strings.HasPrefix(line, "Time:") || (len(line) >= 8 && (line[2] == ':' || line[4] == '-' || line[2] == '/'))) {
+			m := reIostatTimestamp.FindStringSubmatch(line)
+			if len(m) >= 4 {
 				flushBlock()
 
-				prefix := strings.TrimSpace(tm[1])
-				hh, _ := strconv.Atoi(tm[2])
-				mm, _ := strconv.Atoi(tm[3])
-				ss, _ := strconv.Atoi(tm[4])
-				ampm := strings.ToUpper(tm[5])
+				prefix := strings.TrimSpace(m[1])
+				hh, _ := strconv.Atoi(m[2])
+				mm, _ := strconv.Atoi(m[3])
+				ss, _ := strconv.Atoi(m[4])
+				ampm := ""
+				if len(m) >= 6 && m[5] != "" {
+					ampm = strings.ToUpper(strings.TrimSpace(m[5]))
+				}
 
 				if ampm == "PM" && hh < 12 {
 					hh += 12
@@ -295,7 +346,7 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 					hh = 0
 				}
 
-				if lastHour >= 22 && hh <= 3 {
+				if lastHour >= 0 && hh < lastHour && (lastHour-hh) >= 12 {
 					if d, err := time.Parse("2006-01-02", currDate); err == nil {
 						currDate = d.AddDate(0, 0, 1).Format("2006-01-02")
 					}
@@ -365,6 +416,10 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 			deviceOrder = append(deviceOrder, dev)
 			devMetrics[dev] = make(map[string][]float64)
 			for metricKey := range defaultIostatMetricMap {
+				// 仅对目标列分配内存，大幅削减堆开销
+				if targetGroupFound && !activeMetricCols[metricKey] {
+					continue
+				}
 				if len(timestamps) > 0 {
 					devMetrics[dev][metricKey] = make([]float64, len(timestamps))
 				} else {
@@ -380,10 +435,15 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		if len(headers) > 0 && len(headers) == len(parts) {
 			for i := 1; i < len(parts); i++ {
 				col := headers[i]
-				if _, ok := defaultIostatMetricMap[col]; ok {
-					if fv, err := strconv.ParseFloat(parts[i], 64); err == nil {
-						currentBlock[dev][col] = math.Round(fv*100) / 100
-					}
+				if _, ok := defaultIostatMetricMap[col]; !ok {
+					continue
+				}
+				// 核心优化：列投影剪枝！若当前只请求某单一分组，非目标指标直接跳过浮点解析
+				if targetGroupFound && !activeMetricCols[col] {
+					continue
+				}
+				if fv, err := strconv.ParseFloat(parts[i], 64); err == nil {
+					currentBlock[dev][col] = math.Round(fv*100) / 100
 				}
 			}
 		}
@@ -430,25 +490,14 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		}
 	}
 
-	// 按照 14 维分组标准顺序，仅保留当前日志中实际包含指标的分组
-	activeGroupsMap := make(map[string]bool)
-	for _, s := range series {
-		activeGroupsMap[s.Group] = true
-	}
-	var activeGroups []model.ChartGroupMeta
-	for _, g := range defaultIostatGroups {
-		if activeGroupsMap[g.Name] {
-			activeGroups = append(activeGroups, g)
-		}
-	}
-	if len(activeGroups) == 0 {
-		activeGroups = defaultIostatGroups
-	}
+	// 无论当前是否下推过滤单组，Groups 元数据清单始终返回完整的 30+ 维度体系，
+	// 供前端无损渲染所有 Tab 标签；而 Series 仅包含当前目标分组的列数据。
+	activeGroups := defaultIostatGroups
 
 	rawTotal := len(timestamps)
 	resp := &model.ChartDataResponse{
-		Title:       "iostat 磁盘多维性能时序分析 (14 细分性能维度)",
-		Description: "全面流式解析 iostat 输出，支持全部磁盘在读写IOPS、读写带宽、时延、IO大小、队列深度与饱和度等 14 个细分性能维度下隔离分析",
+		Title:       "iostat 磁盘多维性能时序分析 (30+ 细分性能维度)",
+		Description: "内核级原生零拷贝流式解析器，支持读写IOPS、时延、带宽、合并率与饱和度等 30+ 性能维度按需惰性下推与毫秒级渲染",
 		XAxis: model.ChartXAxis{
 			Label: "采样时间",
 			Type:  "time",

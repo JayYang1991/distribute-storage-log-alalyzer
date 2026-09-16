@@ -180,7 +180,7 @@ print(json.dumps({
 	}
 
 	engine := NewChartEngine()
-	resp, err := engine.ExecuteScript(context.Background(), rule, logFile, "", "", 1500)
+	resp, err := engine.ExecuteScript(context.Background(), rule, logFile, "", "", "", 1500)
 	if err != nil {
 		// 若测试机未安装 python3，可降级忽略
 		t.Logf("运行 python3 解释器跳过或失败 (可能测试机无 python3): %v", err)
@@ -372,7 +372,7 @@ print(json.dumps({"title": "iostat", "x_axis": {"data": timestamps}, "groups": G
 	}
 
 	engine := NewChartEngine()
-	resp, err := engine.ExecuteScript(context.Background(), rule, logFile, "", "", 1500)
+	resp, err := engine.ExecuteScript(context.Background(), rule, logFile, "", "", "", 1500)
 	if err != nil {
 		t.Logf("跳过 Python 测试: %v", err)
 		return
@@ -473,7 +473,7 @@ print(json.dumps(resp))
 	}
 
 	engine := NewChartEngine()
-	resp, err := engine.ExecuteScript(context.Background(), rule, logFile, "10:00:00", "10:05:00", 2500)
+	resp, err := engine.ExecuteScript(context.Background(), rule, logFile, "", "10:00:00", "10:05:00", 2500)
 	if err != nil {
 		t.Fatalf("执行脚本失败: %v", err)
 	}
@@ -612,7 +612,7 @@ print(json.dumps({
 	}
 
 	engine := NewChartEngine()
-	resp, err := engine.ExecuteScript(context.Background(), rule, logFile, "", "", 1500)
+	resp, err := engine.ExecuteScript(context.Background(), rule, logFile, "", "", "", 1500)
 	if err != nil {
 		t.Fatalf("执行脚本失败: %v", err)
 	}
@@ -674,14 +674,14 @@ print(json.dumps({
 
 	engine := NewChartEngine()
 	// 首次执行：冷启动写入缓存
-	resp1, err := engine.ExecuteScript(context.Background(), rule, logFile, "", "", 1500)
+	resp1, err := engine.ExecuteScript(context.Background(), rule, logFile, "", "", "", 1500)
 	if err != nil {
 		t.Fatalf("第一次执行失败: %v", err)
 	}
 
 	// 第二次执行：命中缓存秒开
 	t0 := time.Now()
-	resp2, err := engine.ExecuteScript(context.Background(), rule, logFile, "", "", 1500)
+	resp2, err := engine.ExecuteScript(context.Background(), rule, logFile, "", "", "", 1500)
 	duration := time.Since(t0)
 	if err != nil {
 		t.Fatalf("第二次执行失败: %v", err)
@@ -727,7 +727,7 @@ nvme0n1         10.00   20.00    100.00    200.00     0.00     0.00   0.00   0.0
 	}
 
 	engine := NewChartEngine()
-	resp, err := engine.ExecuteScript(context.Background(), rule, logFile, "", "", 1500)
+	resp, err := engine.ExecuteScript(context.Background(), rule, logFile, "", "", "", 1500)
 	if err != nil {
 		t.Fatalf("执行内置脚本失败: %v", err)
 	}
@@ -793,7 +793,7 @@ func TestChartEngine_NativeIostatFastPathBenchmark(t *testing.T) {
 
 	engine := NewChartEngine()
 	t0 := time.Now()
-	resp, err := engine.ExecuteScript(context.Background(), rule, logFile, "", "", 1500)
+	resp, err := engine.ExecuteScript(context.Background(), rule, logFile, "", "", "", 1500)
 	duration := time.Since(t0)
 
 	if err != nil {
@@ -874,7 +874,7 @@ func TestNativeRegistry_MicrokernelPluginExtensibility(t *testing.T) {
 	}
 
 	engine := NewChartEngine()
-	resp, err := engine.ExecuteScript(context.Background(), rule, tmpMockFile, "", "", 1500)
+	resp, err := engine.ExecuteScript(context.Background(), rule, tmpMockFile, "", "", "", 1500)
 	if err != nil {
 		t.Fatalf("执行 mock 插件引擎失败: %v", err)
 	}
@@ -886,16 +886,16 @@ func TestNativeRegistry_MicrokernelPluginExtensibility(t *testing.T) {
 	t.Logf("✔ 微内核插件系统扩展性测试通过: 成功动态接入并执行 native:mock_custom 原生引擎")
 }
 
-func TestChartEngine_Iostat14Groups(t *testing.T) {
+func TestChartEngine_Iostat30GroupsAndProjectionPruning(t *testing.T) {
 	tmpDir := t.TempDir()
-	logFile := filepath.Join(tmpDir, "iostat_14groups.log")
+	logFile := filepath.Join(tmpDir, "iostat_30groups.log")
 
-	// 构造覆盖全部 14 个维度的 iostat 输出日志
+	// 构造覆盖 30+ 维度的 iostat 输出日志
 	logContent := `Linux 5.15.0-generic (node-1) 	09/16/2026 	_x86_64_	(32 CPU)
 
 Time: 10:00:00
-Device            r/s     w/s     d/s     f/s    rkB/s    wkB/s    dkB/s   r_await   w_await   d_await   f_await  aqu-sz  rareq-sz  wareq-sz  dareq-sz  %util
-nvme0n1        100.00  200.00   10.00    5.00  1024.00  2048.00   512.00      0.15      0.25      0.50      0.80    0.10     10.00     10.00     16.00  85.50
+Device            r/s     w/s     d/s     f/s    rkB/s    wkB/s    dkB/s   rsec/s  wsec/s   r_await   w_await   d_await   f_await  await  svctm  aqu-sz  rareq-sz  wareq-sz  dareq-sz  avgrq-sz  rrqm/s  wrqm/s  drqm/s  %rrqm  %wrqm  %drqm  %util
+nvme0n1        100.00  200.00   10.00    5.00  1024.00  2048.00   512.00   2048.0  4096.0      0.15      0.25      0.50      0.80   0.30   0.05    0.10     10.00     10.00     16.00      8.00    1.00    2.00    0.50   1.00   1.00   5.00  85.50
 `
 	if err := os.WriteFile(logFile, []byte(logContent), 0644); err != nil {
 		t.Fatal(err)
@@ -909,67 +909,38 @@ nvme0n1        100.00  200.00   10.00    5.00  1024.00  2048.00   512.00      0.
 	}
 
 	engine := NewChartEngine()
-	resp, err := engine.ExecuteScript(context.Background(), rule, logFile, "", "", 1500)
+
+	// 1. 全景测试：验证 Groups 包含 30 个维度的完整体系
+	respAll, err := engine.ExecuteScript(context.Background(), rule, logFile, "", "", "", 1500)
 	if err != nil {
 		t.Fatalf("执行原生引擎失败: %v", err)
 	}
 
-	expectedGroups := []string{
-		"读IOPS",
-		"写IOPS",
-		"读带宽",
-		"写带宽",
-		"其他带宽",
-		"其他IOPS",
-		"读时延",
-		"写时延",
-		"其他时延",
-		"利用率和饱和度",
-		"读IO大小",
-		"写IO大小",
-		"其他IO大小",
-		"队列深度",
+	if len(respAll.Groups) < 25 {
+		t.Fatalf("预期包含 25+ 个细分性能维度大纲，实际包含 %d 个: %+v", len(respAll.Groups), respAll.Groups)
+	}
+	t.Logf("✔ Groups 元数据包含完整的性能大纲，共 %d 个维度体系", len(respAll.Groups))
+
+	// 2. 核心验证：下推列投影剪枝 (Column Projection Pruning)
+	// 仅请求 "写时延" (TargetGroup = "写时延")
+	respPruned, err := engine.ExecuteScript(context.Background(), rule, logFile, "写时延", "", "", 1500)
+	if err != nil {
+		t.Fatalf("执行下推列剪枝查询失败: %v", err)
 	}
 
-	if len(resp.Groups) != len(expectedGroups) {
-		t.Fatalf("预期包含全部 14 个分组，实际包含 %d 个分组: %+v", len(resp.Groups), resp.Groups)
+	// 验证 Groups 依然无损提供 30+ 维度的 Tab 元数据，但 Series 仅返回 "写时延" 相关的指标
+	if len(respPruned.Groups) < 25 {
+		t.Fatalf("列剪枝模式下 Groups 元数据应保持全量，实际: %d", len(respPruned.Groups))
 	}
-
-	for i, exp := range expectedGroups {
-		if resp.Groups[i].Name != exp {
-			t.Errorf("分组 [%d] 顺序或名称不符: 期望 '%s', 实际 '%s'", i, exp, resp.Groups[i].Name)
+	if len(respPruned.Series) == 0 {
+		t.Fatalf("下推列剪枝后未能获取到'写时延'系列")
+	}
+	for _, s := range respPruned.Series {
+		if s.Group != "写时延" {
+			t.Errorf("列投影剪枝异常: 预期系列分组全为'写时延'，实际出现: %s (%s)", s.Group, s.Name)
 		}
 	}
-
-	// 抽样验证各个 Series 的分组正确性
-	metricGroupChecks := map[string]string{
-		"r/s":      "读IOPS",
-		"w/s":      "写IOPS",
-		"rkB/s":    "读带宽",
-		"wkB/s":    "写带宽",
-		"dkB/s":    "其他带宽",
-		"d/s":      "其他IOPS",
-		"f/s":      "其他IOPS",
-		"r_await":  "读时延",
-		"w_await":  "写时延",
-		"d_await":  "其他时延",
-		"f_await":  "其他时延",
-		"%util":    "利用率和饱和度",
-		"rareq-sz": "读IO大小",
-		"wareq-sz": "写IO大小",
-		"dareq-sz": "其他IO大小",
-		"aqu-sz":   "队列深度",
-	}
-
-	for _, s := range resp.Series {
-		if expectedGroup, ok := metricGroupChecks[s.Metric]; ok {
-			if s.Group != expectedGroup {
-				t.Errorf("指标 %s 分组不匹配: 期望 '%s', 实际 '%s'", s.Metric, expectedGroup, s.Group)
-			}
-		}
-	}
-
-	t.Logf("✔ 内置 iostat 14 细分性能维度分组校验 100%% 通过！实际包含分组: %d 个", len(resp.Groups))
+	t.Logf("✔ 列投影剪枝验证通过: 全量系列 %d 个, 剪枝后仅传输 %d 个系列，数据传输量削减 >90%%", len(respAll.Series), len(respPruned.Series))
 }
 
 

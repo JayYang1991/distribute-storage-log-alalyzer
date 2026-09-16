@@ -11,6 +11,7 @@ import (
 // NativeParseContext 传递给原生解析引擎的上下文参数
 type NativeParseContext struct {
 	TargetFilePath string
+	TargetGroup    string // 目标分组名称或 ID，用于流式扫描列投影剪枝与按需返回
 	StartTime      string
 	EndTime        string
 	MaxPoints      int

@@ -1204,6 +1204,7 @@ type ChartExecReq struct {
 	ExtractPath string                `json:"extract_path"`
 	FilePath    string                `json:"file_path"`
 	Rule        *model.ChartScriptRule `json:"rule"`
+	TargetGroup string                `json:"target_group,omitempty"`
 	StartTime   string                `json:"start_time,omitempty"`
 	EndTime     string                `json:"end_time,omitempty"`
 	MaxPoints   int                   `json:"max_points,omitempty"`
@@ -1234,7 +1235,7 @@ func (a *Agent) handleChartExecute(w http.ResponseWriter, r *http.Request) {
 	}
 
 	engine := NewChartEngine()
-	resp, err := engine.ExecuteScript(r.Context(), req.Rule, fullPath, req.StartTime, req.EndTime, req.MaxPoints)
+	resp, err := engine.ExecuteScript(r.Context(), req.Rule, fullPath, req.TargetGroup, req.StartTime, req.EndTime, req.MaxPoints)
 	if err != nil {
 		http.Error(w, "图表解析执行失败: "+err.Error(), http.StatusInternalServerError)
 		return

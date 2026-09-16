@@ -63,17 +63,18 @@ func (e *ChartEngine) ExecuteScript(
 	ctx context.Context,
 	rule *model.ChartScriptRule,
 	targetFilePath string,
+	targetGroup string,
 	startTime, endTime string,
 	maxPoints int,
 ) (*model.ChartDataResponse, error) {
 	if rule == nil {
-		return nil, errors.New("chart script rule cannot be nil")
+		return nil, errors.New("rule cannot be nil")
 	}
 	if maxPoints <= 0 {
 		maxPoints = defaultMaxChartPoints
 	}
 
-	// 1. 检查目标日志文件是否存在
+	// 1. 安全校验目标日志文件
 	fileInfo, err := os.Stat(targetFilePath)
 	if err != nil {
 		return nil, fmt.Errorf("target log file not accessible: %w", err)
@@ -82,8 +83,8 @@ func (e *ChartEngine) ExecuteScript(
 		return nil, errors.New("target path is a directory, not a log file")
 	}
 
-	// 2. 检查持久化缓存 (L1 级加速：文件指纹+规则更新时间+时间窗口，首次解析后 0ms 秒开)
-	cacheKey := computeChartCacheKey(targetFilePath, fileInfo, rule, startTime, endTime, maxPoints)
+	// 2. 检查持久化缓存 (L1 级加速：文件指纹+规则更新时间+时间窗口+目标分组，首次解析后 0ms 秒开)
+	cacheKey := computeChartCacheKey(targetFilePath, fileInfo, rule, targetGroup, startTime, endTime, maxPoints)
 	cacheDir := filepath.Join(os.TempDir(), "dist_chart_cache")
 	cacheFile := filepath.Join(cacheDir, fmt.Sprintf("chart_%s.json", cacheKey))
 	if cachedData, err := loadChartCache(cacheFile); err == nil && cachedData != nil {
@@ -94,6 +95,7 @@ func (e *ChartEngine) ExecuteScript(
 	if nativeParser := FindNativeParser(rule, targetFilePath); nativeParser != nil {
 		nativeResp, nativeErr := nativeParser.ParseStream(ctx, NativeParseContext{
 			TargetFilePath: targetFilePath,
+			TargetGroup:    targetGroup,
 			StartTime:      startTime,
 			EndTime:        endTime,
 			MaxPoints:      maxPoints,
@@ -230,19 +232,32 @@ func (e *ChartEngine) ExecuteScript(
 		rawResp.EndTime = rawResp.XAxis.Data[len(rawResp.XAxis.Data)-1]
 	}
 
+	// 若前端指定了特定分组，且非全景模式，执行单组过滤
+	if targetGroup != "" && targetGroup != "__all__" {
+		var filteredSeries []model.ChartSeries
+		for _, s := range rawResp.Series {
+			if s.Group == targetGroup {
+				filteredSeries = append(filteredSeries, s)
+			}
+		}
+		if len(filteredSeries) > 0 {
+			rawResp.Series = filteredSeries
+		}
+	}
+
 	// 8. 写入持久化缓存 (加速下一次任意相同范围访问至 0ms)
 	saveChartCache(cacheDir, cacheFile, &rawResp)
 
 	return &rawResp, nil
 }
 
-// computeChartCacheKey 根据文件指纹、规则修改时间、时间窗口及最大点位计算唯一缓存指纹
-func computeChartCacheKey(targetFilePath string, fileInfo os.FileInfo, rule *model.ChartScriptRule, startTime, endTime string, maxPoints int) string {
+// computeChartCacheKey 根据文件指纹、规则修改时间、时间窗口、目标分组及最大点位计算唯一缓存指纹
+func computeChartCacheKey(targetFilePath string, fileInfo os.FileInfo, rule *model.ChartScriptRule, targetGroup, startTime, endTime string, maxPoints int) string {
 	hasher := sha256.New()
 	hasher.Write([]byte(targetFilePath))
 	hasher.Write([]byte(fmt.Sprintf(":%d:%d", fileInfo.Size(), fileInfo.ModTime().UnixNano())))
 	hasher.Write([]byte(fmt.Sprintf(":%s:%d", rule.ID, rule.UpdatedAt.UnixNano())))
-	hasher.Write([]byte(fmt.Sprintf(":%s:%s:%d", startTime, endTime, maxPoints)))
+	hasher.Write([]byte(fmt.Sprintf(":%s:%s:%s:%d", targetGroup, startTime, endTime, maxPoints)))
 	return hex.EncodeToString(hasher.Sum(nil))
 }
 

@@ -269,7 +269,7 @@ func (sc *Scheduler) prewarmChartCaches(targetFiles []*model.LogFileItem, baseDi
 				fullPath := filepath.Join(baseDir, f.RelativePath)
 				// 静默预执行并沉淀持久化全局缓存 (1500 点全景降采样)
 				ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-				_, _ = engine.ExecuteScript(ctx, rule, fullPath, "", "", 1500)
+				_, _ = engine.ExecuteScript(ctx, rule, fullPath, "", "", "", 1500)
 				cancel()
 			}
 		}

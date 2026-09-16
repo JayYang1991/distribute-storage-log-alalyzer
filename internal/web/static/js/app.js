@@ -28,6 +28,7 @@ const app = {
     currentAnomalyIdx: 0,
     brushStart: null,
     brushEnd: null,
+    groupCache: new Map(),
   },
   currentViewingArchiveID: null,
   currentErrorArchiveID: null,
@@ -7519,10 +7520,11 @@ print(json.dumps(result))
     this.activeChartState.isZoomed = !!(startTime || endTime);
     this.activeChartState.hoverIndex = -1;
     this.activeChartState.currentAnomalyIdx = 0;
-    this.activeChartState.currentGroup = "__all__";
+    this.activeChartState.currentGroup = "读IOPS";
     this.activeChartState.selectedSeries = "__all__";
     this.activeChartState.searchKeyword = "";
     this.activeChartState.isTop5Focus = false;
+    this.activeChartState.groupCache = new Map();
 
     const top5Btn = document.getElementById("btn-chart-top5");
     if (top5Btn) {
@@ -7535,7 +7537,7 @@ print(json.dumps(result))
     document.getElementById("chart-matched-file-badge").innerText = filePath.split("/").pop();
     const resBadge = document.getElementById("chart-resolution-badge");
     resBadge.className = "badge badge-muted";
-    resBadge.innerText = "⚡ 正在调用高性能流式引擎解析并生成高速缓存...";
+    resBadge.innerText = "⚡ 正在调用原生引擎进行极速列投影剪枝解析...";
     document.getElementById("btn-chart-reset-zoom").style.display = this.activeChartState.isZoomed ? "inline-block" : "none";
     document.getElementById("chart-anomalies-container").style.display = "none";
     document.getElementById("chart-tooltip-bubble").style.display = "none";
@@ -7691,8 +7693,9 @@ print(json.dumps(result))
       });
     }
 
-    // 3. Top 5 峰值聚焦模式
-    if (this.activeChartState.isTop5Focus && list.length > 5) {
+    // 3. Top 5 峰值聚焦模式 (或者全景模式且指标超过25个时开启Top保护，杜绝DOM卡顿)
+    const shouldTopFocus = this.activeChartState.isTop5Focus || (curGroup === "__all__" && list.length > 25);
+    if (shouldTopFocus && list.length > 5) {
       const scored = list.map(s => {
         const arr = s.Data || s.data || [];
         let maxVal = -Infinity;
@@ -7713,30 +7716,15 @@ print(json.dumps(result))
     if (!container) return;
     container.innerHTML = "";
 
-    const groupCountMap = {};
-    if (series) {
-      series.forEach(s => {
-        const g = s.group || s.Group || "默认指标";
-        groupCountMap[g] = (groupCountMap[g] || 0) + 1;
-      });
-    }
-
     const availableGroups = [];
     if (groups && groups.length > 0) {
       groups.forEach(g => {
         const gName = g.name || g.Name || g.key;
         availableGroups.push({
+          id: g.id || g.ID || gName,
           name: gName,
           unit: g.unit || g.Unit || "",
-          count: groupCountMap[gName] || 0
-        });
-      });
-    } else {
-      Object.keys(groupCountMap).forEach(gName => {
-        availableGroups.push({
-          name: gName,
-          unit: "",
-          count: groupCountMap[gName]
+          desc: g.description || g.Description || ""
         });
       });
     }
@@ -7746,23 +7734,26 @@ print(json.dumps(result))
     // 渲染 "全部指标" 药丸
     const allPill = document.createElement("div");
     allPill.className = `chart-group-pill ${curGroup === "__all__" ? "active" : ""}`;
-    allPill.title = "查看全部指标 (全景混视)";
-    allPill.innerHTML = `全部指标 <span class="chart-group-pill-count">${series ? series.length : 0}</span>`;
+    allPill.title = "查看全部指标 (全景混视，超量自动开启Top聚焦保护)";
+    allPill.innerHTML = `全部指标`;
     allPill.onclick = () => this.selectChartGroup("__all__");
     container.appendChild(allPill);
 
-    // 渲染各分组药丸
+    // 渲染各细分分组药丸 (支持 30+ 细分性能分组)
     availableGroups.forEach(g => {
       const pill = document.createElement("div");
       pill.className = `chart-group-pill ${curGroup === g.name ? "active" : ""}`;
-      pill.title = g.unit ? `量纲单位: ${g.unit}` : g.name;
-      pill.innerHTML = `${this.escape(g.name)} <span class="chart-group-pill-count">${g.count}</span>`;
+      pill.title = g.desc ? `${g.desc} (${g.unit})` : (g.unit ? `量纲单位: ${g.unit}` : g.name);
+      pill.innerHTML = `${this.escape(g.name)}`;
       pill.onclick = () => this.selectChartGroup(g.name);
       container.appendChild(pill);
     });
   },
 
-  selectChartGroup(groupName) {
+  async selectChartGroup(groupName) {
+    if (this.activeChartState.currentGroup === groupName && this.activeChartData) {
+      return;
+    }
     this.activeChartState.currentGroup = groupName;
     this.activeChartState.selectedSeries = "__all__";
     this.activeChartState.currentAnomalyIdx = 0;
@@ -7777,15 +7768,24 @@ print(json.dumps(result))
         if (groupName === "__all__") {
           p.classList.toggle("active", p.innerText.startsWith("全部指标"));
         } else {
-          p.classList.toggle("active", p.innerText.startsWith(groupName));
+          p.classList.toggle("active", p.innerText.trim() === groupName);
         }
       });
     }
 
-    this.renderChartSeriesSelector();
-    this.renderChartLegends();
-    this.renderChartAnomalies();
-    this.drawChart();
+    // 命中前端 Session 级 Map 缓存：实现 0ms 瞬间换数据重绘！
+    const cacheKey = `${groupName}_${this.activeChartState.startTime}_${this.activeChartState.endTime}`;
+    if (this.activeChartState.groupCache && this.activeChartState.groupCache.has(cacheKey)) {
+      this.activeChartData = this.activeChartState.groupCache.get(cacheKey);
+      this.renderChartSeriesSelector();
+      this.renderChartLegends();
+      this.renderChartAnomalies();
+      this.drawChart();
+      return;
+    }
+
+    // 未命中缓存，触发惰性下推拉取
+    await this.fetchAndRenderChart();
   },
 
   onChartSearchInput(e) {
@@ -7823,13 +7823,21 @@ print(json.dumps(result))
     if (!state.archiveID || !state.filePath || !state.ruleID) return;
 
     try {
+      const curGroup = state.currentGroup || "";
       const payload = {
         file_path: state.filePath,
         script_rule_id: state.ruleID,
         start_time: state.startTime || "",
         end_time: state.endTime || "",
+        target_group: curGroup,
         max_points: 1500,
       };
+
+      const resBadge = document.getElementById("chart-resolution-badge");
+      if (resBadge) {
+        resBadge.className = "badge badge-muted";
+        resBadge.innerText = "⚡ 解析中...";
+      }
 
       const res = await this.api(`/api/archives/${state.archiveID}/chart-execute`, "POST", payload);
       if (!res.ok) throw new Error(await res.text());
@@ -7839,22 +7847,29 @@ print(json.dumps(result))
       this._cachedAnomalies = null;
       this._cachedAnomaliesKey = null;
 
-      // 智能默认分组：若具备分组元数据且当前处于 __all__，默认切换至首个专业分组实现量纲隔离
-      if (data.groups && data.groups.length > 0 && (!this.activeChartState.currentGroup || this.activeChartState.currentGroup === "__all__")) {
-        this.activeChartState.currentGroup = data.groups[0].name || data.groups[0].Name || "__all__";
+      // 缓存该分组数据
+      const cacheKey = `${curGroup}_${state.startTime}_${state.endTime}`;
+      if (state.groupCache) {
+        state.groupCache.set(cacheKey, data);
+      }
+
+      // 若初次进入且当前分组未匹配，默认对齐返回的第1个分组
+      if ((!state.currentGroup || state.currentGroup === "__all__") && data.groups && data.groups.length > 0) {
+        state.currentGroup = data.groups[0].name || data.groups[0].Name;
       }
 
       // 填充标题与描述
       document.getElementById("chart-modal-title").innerText = `📈 ${data.title || "时序性能图表"}`;
       document.getElementById("chart-footer-desc").innerText = data.description || (data.downsampled ? "已启用自适应极值降采样（保留突变波峰与波谷）" : "原始高精点位展示");
       
-      const resBadge = document.getElementById("chart-resolution-badge");
-      resBadge.className = data.downsampled ? "badge badge-warning" : "badge badge-success";
-      resBadge.innerText = data.resolution || `点位总数: ${data.total_points || 0}`;
+      if (resBadge) {
+        resBadge.className = data.downsampled ? "badge badge-warning" : "badge badge-success";
+        resBadge.innerText = data.resolution || `点位总数: ${data.total_points || 0}`;
+      }
 
       document.getElementById("btn-chart-reset-zoom").style.display = state.isZoomed ? "inline-block" : "none";
 
-      // 渲染多分组 Tabs
+      // 渲染多分组 Tabs (30+ 维度)
       this.renderChartGroupTabs(data.groups, data.series);
 
       // 渲染指标系列下拉筛选
@@ -7871,8 +7886,11 @@ print(json.dumps(result))
       setTimeout(() => this.drawChart(), 50);
     } catch (e) {
       alert("执行图表脚本失败: " + e.message);
-      document.getElementById("chart-resolution-badge").innerText = "执行出错";
-      document.getElementById("chart-resolution-badge").className = "badge badge-danger";
+      const resBadge = document.getElementById("chart-resolution-badge");
+      if (resBadge) {
+        resBadge.innerText = "执行出错";
+        resBadge.className = "badge badge-danger";
+      }
     }
   },
 

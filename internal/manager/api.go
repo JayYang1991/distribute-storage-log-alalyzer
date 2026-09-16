@@ -2003,6 +2003,7 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			FilePath     string `json:"file_path"`
 			ScriptRuleID string `json:"script_rule_id"`
+			TargetGroup  string `json:"target_group,omitempty"`
 			StartTime    string `json:"start_time,omitempty"`
 			EndTime      string `json:"end_time,omitempty"`
 			MaxPoints    int    `json:"max_points,omitempty"`
@@ -2033,6 +2034,7 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 				ExtractPath: archive.ExtractPath,
 				FilePath:    req.FilePath,
 				Rule:        rule,
+				TargetGroup: req.TargetGroup,
 				StartTime:   req.StartTime,
 				EndTime:     req.EndTime,
 				MaxPoints:   req.MaxPoints,
@@ -2059,7 +2061,7 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 		}
 
 		engine := worker.NewChartEngine()
-		dataResp, err := engine.ExecuteScript(r.Context(), rule, fullPath, req.StartTime, req.EndTime, req.MaxPoints)
+		dataResp, err := engine.ExecuteScript(r.Context(), rule, fullPath, req.TargetGroup, req.StartTime, req.EndTime, req.MaxPoints)
 		if err != nil {
 			http.Error(w, "图表解析执行失败: "+err.Error(), http.StatusInternalServerError)
 			return
