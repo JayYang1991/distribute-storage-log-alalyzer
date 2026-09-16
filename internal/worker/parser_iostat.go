@@ -134,9 +134,48 @@ var defaultIostatMetricMap = map[string]iostatMetricInfo{
 }
 
 var (
-	reLinuxDateHeader = regexp.MustCompile(`Linux\s+.*?(\d{1,2}/\d{1,2}/\d{2,4}|\d{4}-\d{2}-\d{2})`)
+	reLinuxDateHeader = regexp.MustCompile(`(?i)Linux\s+.*?(\d{1,2}/\d{1,2}/\d{2,4}|\d{4}-\d{2}-\d{2})`)
 	reIostatTimestamp = regexp.MustCompile(`(?i)^(?:Time:\s+)?(.*?)(?:^|\s+)(\d{1,2}):(\d{2}):(\d{2})\s*([AP]M)?`)
 )
+
+var reservedDeviceNames = map[string]bool{
+	"linux":    true,
+	"device":   true,
+	"device:":  true,
+	"avg-cpu":  true,
+	"avg-cpu:": true,
+	"cpu":      true,
+	"time":     true,
+	"time:":    true,
+	"system":   true,
+	"kernel":   true,
+	"hostname": true,
+	"total":    true,
+	"summary":  true,
+}
+
+// isValidDeviceName 严格校验磁盘块设备名称合法性，杜绝系统头信息、方括号标签或无效字符被当作设备
+func isValidDeviceName(dev string) bool {
+	if len(dev) == 0 {
+		return false
+	}
+	c := dev[0]
+	// Linux 存储设备名通常以英文字母或 '/' 开头 (如 sda, nvme0n1, dm-0, vda, /dev/sda 等)
+	if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '/') {
+		return false
+	}
+	lower := strings.ToLower(dev)
+	if reservedDeviceNames[lower] {
+		return false
+	}
+	for i := 0; i < len(dev); i++ {
+		ch := dev[i]
+		if ch == '[' || ch == ']' || ch == '(' || ch == ')' || ch == ':' || ch == ';' || ch == ',' || ch == '{' || ch == '}' {
+			return false
+		}
+	}
+	return true
+}
 
 func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseContext) (*model.ChartDataResponse, error) {
 	file, err := os.Open(pCtx.TargetFilePath)
@@ -196,7 +235,6 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		timestamps     []string
 		anomalies      []model.ChartAnomaly
 		lineIdx        int64
-		hasCheckedDate = false
 
 		devMetrics     = make(map[string]map[string][]float64)
 		deviceOrder    []string
@@ -285,8 +323,9 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 
 		firstC := line[0]
 
-		if (firstC == 'L' || firstC == 'l') && strings.HasPrefix(line, "Linux") && !hasCheckedDate {
-			hasCheckedDate = true
+		// 1. 无条件过滤 Linux 内核与发行版系统头信息行（无论出现多少次均跳过，防止定时轮转日志追加将 Linux 识别为设备）
+		lowerLine := strings.ToLower(line)
+		if strings.HasPrefix(lowerLine, "linux") {
 			if m := reLinuxDateHeader.FindStringSubmatch(line); len(m) > 1 {
 				dPart := m[1]
 				if strings.Contains(dPart, "/") {
@@ -307,63 +346,73 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 			continue
 		}
 
-		if (firstC == 'T' || firstC == 't' || (firstC >= '0' && firstC <= '9')) &&
-			(strings.HasPrefix(line, "Time:") || (len(line) >= 8 && (line[2] == ':' || line[4] == '-' || line[2] == '/'))) {
-			m := reIostatTimestamp.FindStringSubmatch(line)
-			if len(m) >= 4 {
-				flushBlock()
+		// 2. 时间戳行识别（支持标准格式以及带有方括号包装的格式，如 "[ 2026-09-16 10:00:00 ]" 或 "[10:00:00]"）
+		cleanLine := strings.Trim(line, "[] \t")
+		if cleanLine != "" {
+			cFirst := cleanLine[0]
+			if (cFirst == 'T' || cFirst == 't' || (cFirst >= '0' && cFirst <= '9')) &&
+				(strings.HasPrefix(cleanLine, "Time:") || (len(cleanLine) >= 8 && (cleanLine[2] == ':' || cleanLine[4] == '-' || cleanLine[2] == '/'))) {
+				m := reIostatTimestamp.FindStringSubmatch(cleanLine)
+				if len(m) >= 4 {
+					flushBlock()
 
-				prefix := strings.TrimSpace(m[1])
-				hh, _ := strconv.Atoi(m[2])
-				mm, _ := strconv.Atoi(m[3])
-				ss, _ := strconv.Atoi(m[4])
-				ampm := ""
-				if len(m) >= 6 && m[5] != "" {
-					ampm = strings.ToUpper(strings.TrimSpace(m[5]))
-				}
-
-				if ampm == "PM" && hh < 12 {
-					hh += 12
-				} else if ampm == "AM" && hh == 12 {
-					hh = 0
-				}
-
-				if lastHour >= 0 && hh < lastHour && (lastHour-hh) >= 12 {
-					if d, err := time.Parse("2006-01-02", currDate); err == nil {
-						currDate = d.AddDate(0, 0, 1).Format("2006-01-02")
+					prefix := strings.TrimSpace(m[1])
+					hh, _ := strconv.Atoi(m[2])
+					mm, _ := strconv.Atoi(m[3])
+					ss, _ := strconv.Atoi(m[4])
+					ampm := ""
+					if len(m) >= 6 && m[5] != "" {
+						ampm = strings.ToUpper(strings.TrimSpace(m[5]))
 					}
-				}
-				lastHour = hh
 
-				if prefix != "" {
-					if strings.Contains(prefix, "/") {
-						parts := strings.Split(prefix, "/")
-						if len(parts) == 3 {
-							mo, _ := strconv.Atoi(parts[0])
-							da, _ := strconv.Atoi(parts[1])
-							yr, _ := strconv.Atoi(parts[2])
-							if yr < 100 {
-								yr += 2000
-							}
-							currDate = fmt.Sprintf("%04d-%02d-%02d", yr, mo, da)
+					if ampm == "PM" && hh < 12 {
+						hh += 12
+					} else if ampm == "AM" && hh == 12 {
+						hh = 0
+					}
+
+					if lastHour >= 0 && hh < lastHour && (lastHour-hh) >= 12 {
+						if d, err := time.Parse("2006-01-02", currDate); err == nil {
+							currDate = d.AddDate(0, 0, 1).Format("2006-01-02")
 						}
-					} else if len(prefix) == 10 && prefix[4] == '-' {
-						currDate = prefix
 					}
-				}
+					lastHour = hh
 
-				currentTime = fmt.Sprintf("%s %02d:%02d:%02d", currDate, hh, mm, ss)
+					if prefix != "" {
+						if strings.Contains(prefix, "/") {
+							parts := strings.Split(prefix, "/")
+							if len(parts) == 3 {
+								mo, _ := strconv.Atoi(parts[0])
+								da, _ := strconv.Atoi(parts[1])
+								yr, _ := strconv.Atoi(parts[2])
+								if yr < 100 {
+									yr += 2000
+								}
+								currDate = fmt.Sprintf("%04d-%02d-%02d", yr, mo, da)
+							}
+						} else if len(prefix) == 10 && prefix[4] == '-' {
+							currDate = prefix
+						}
+					}
 
-				if pCtx.EndTime != "" && currentTime > pCtx.EndTime {
-					break
+					currentTime = fmt.Sprintf("%s %02d:%02d:%02d", currDate, hh, mm, ss)
+
+					if pCtx.EndTime != "" && currentTime > pCtx.EndTime {
+						break
+					}
+					if pCtx.StartTime != "" && currentTime < pCtx.StartTime {
+						inWindow = false
+					} else {
+						inWindow = true
+					}
+					continue
 				}
-				if pCtx.StartTime != "" && currentTime < pCtx.StartTime {
-					inWindow = false
-				} else {
-					inWindow = true
-				}
-				continue
 			}
+		}
+
+		// 若行首为方括号、括号、井号等特殊前缀且未被识别为时间戳，直接跳过，杜绝任何方括号标签被当成设备
+		if firstC == '[' || firstC == ']' || firstC == '(' || firstC == ')' || firstC == '#' || firstC == ';' {
+			continue
 		}
 
 		if !inWindow {
@@ -385,13 +434,31 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 			continue
 		}
 
+		// 3. 必须在已探测到 Device 表头的前提下，才解析设备行
+		if len(headers) == 0 {
+			continue
+		}
+
 		parts := strings.Fields(line)
-		if len(parts) < 2 {
+		if len(parts) != len(headers) {
 			continue
 		}
 
 		dev := parts[0]
-		if dev[0] >= '0' && dev[0] <= '9' {
+		// 必须是合法块设备名
+		if !isValidDeviceName(dev) {
+			continue
+		}
+
+		// 必须保证数据列包含至少一个合法浮点数值，杜绝文字行伪装
+		hasValidNum := false
+		for i := 1; i < len(parts); i++ {
+			if _, err := strconv.ParseFloat(parts[i], 64); err == nil {
+				hasValidNum = true
+				break
+			}
+		}
+		if !hasValidNum {
 			continue
 		}
 
@@ -416,19 +483,17 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 			currentBlock[dev] = make(map[string]float64)
 		}
 
-		if len(headers) > 0 && len(headers) == len(parts) {
-			for i := 1; i < len(parts); i++ {
-				col := headers[i]
-				if _, ok := defaultIostatMetricMap[col]; !ok {
-					continue
-				}
-				// 核心优化：列投影剪枝！若当前只请求某单一分组，非目标指标直接跳过浮点解析
-				if targetGroupFound && !activeMetricCols[col] {
-					continue
-				}
-				if fv, err := strconv.ParseFloat(parts[i], 64); err == nil {
-					currentBlock[dev][col] = math.Round(fv*100) / 100
-				}
+		for i := 1; i < len(parts); i++ {
+			col := headers[i]
+			if _, ok := defaultIostatMetricMap[col]; !ok {
+				continue
+			}
+			// 核心优化：列投影剪枝！若当前只请求某单一分组，非目标指标直接跳过浮点解析
+			if targetGroupFound && !activeMetricCols[col] {
+				continue
+			}
+			if fv, err := strconv.ParseFloat(parts[i], 64); err == nil {
+				currentBlock[dev][col] = math.Round(fv*100) / 100
 			}
 		}
 	}

@@ -975,6 +975,81 @@ nvme0n1        100.00  200.00   10.00    5.00  1024.00  2048.00   512.00   2048.
 	t.Logf("✔ 列投影剪枝验证通过: 全量指标下仅传输当前目标组，数据传输量削减 >90%%")
 }
 
+func TestIostatParser_FilterNonDeviceLines_LinuxAndBrackets(t *testing.T) {
+	tmpDir := t.TempDir()
+	logFile := filepath.Join(tmpDir, "dirty_iostat.log")
+
+	// 模拟生产环境中包含多段 Linux 系统头、方括号时间戳、方括号注释/标签等复杂脏行的日志
+	mockDirtyContent := `Linux 5.15.0-generic (node-1) 	09/16/2026 	_x86_64_	(32 CPU)
+
+[ 2026-09-16 10:00:00 ]
+[node-1 storage-pool-banner]
+avg-cpu:  %user   %nice %system %iowait  %steal   %idle
+           0.15    0.00    0.25    0.05    0.00   99.55
+
+Device:            r/s     w/s     rkB/s     wkB/s   rrqm/s   wrqm/s  %rrqm  %wrqm r_await w_await aqu-sz rareq-sz wareq-sz  svctm  %util
+sda              12.00   45.00    120.00    890.00     0.00     2.00   0.00   4.26    1.20    2.50   0.12    10.00    19.78   0.30   3.50
+nvme0n1         150.00  320.00   4500.00  12800.00     5.00    10.00   3.23   3.03    0.15    0.20   0.05    30.00    40.00   0.05  12.80
+
+Linux 5.15.0-generic (node-1) 	09/16/2026 	_x86_64_	(32 CPU)
+[2026-09-16 10:00:01]
+[custom disk monitor mark]
+avg-cpu:  %user   %nice %system %iowait  %steal   %idle
+           0.20    0.00    0.30    0.10    0.00   99.40
+
+Device:            r/s     w/s     rkB/s     wkB/s   rrqm/s   wrqm/s  %rrqm  %wrqm r_await w_await aqu-sz rareq-sz wareq-sz  svctm  %util
+sda              15.00   50.00    150.00    950.00     0.00     3.00   0.00   5.66    1.10    2.30   0.15    10.00    19.00   0.32   4.10
+nvme0n1         180.00  360.00   5200.00  14500.00     6.00    12.00   3.23   3.23    0.14    0.19   0.06    28.89    40.28   0.05  15.20
+`
+	if err := os.WriteFile(logFile, []byte(mockDirtyContent), 0644); err != nil {
+		t.Fatalf("写入测试日志失败: %v", err)
+	}
+
+	cfg := config.DefaultConfig()
+	cfg.DataDir = tmpDir
+	st, err := store.NewStore(cfg)
+	if err != nil {
+		t.Fatalf("初始化存储失败: %v", err)
+	}
+	defer st.Close()
+
+	rule, err := st.GetChartScript("chart_script_iostat_default")
+	if err != nil {
+		t.Fatalf("获取内置 iostat 规则失败: %v", err)
+	}
+
+	engine := NewChartEngine()
+	resp, err := engine.ExecuteScript(context.Background(), rule, logFile, "", "", "", 1500)
+	if err != nil {
+		t.Fatalf("执行原生 iostat 失败: %v", err)
+	}
+
+	// 1. 验证时间戳正确识别
+	if len(resp.XAxis.Data) != 2 {
+		t.Fatalf("预期解析出 2 个时间戳点位，实际得到 %d 个: %v", len(resp.XAxis.Data), resp.XAxis.Data)
+	}
+	if resp.XAxis.Data[0] != "2026-09-16 10:00:00" || resp.XAxis.Data[1] != "2026-09-16 10:00:01" {
+		t.Errorf("时间戳解析有误: %v", resp.XAxis.Data)
+	}
+
+	// 2. 核心验证：Series 中所有 Target 必须严格只能是真实设备（sda, nvme0n1），绝不能出现 'linux', '[', '[node-1' 等杂质！
+	allowedDevices := map[string]bool{
+		"sda":     true,
+		"nvme0n1": true,
+	}
+
+	for _, s := range resp.Series {
+		if !allowedDevices[s.Target] {
+			t.Fatalf("严重异常：在生成的时序指标中发现了非真实磁盘设备！Target='%s', Name='%s', Group='%s'", s.Target, s.Name, s.Group)
+		}
+		if strings.HasPrefix(strings.ToLower(s.Name), "linux") || strings.HasPrefix(s.Name, "[") {
+			t.Fatalf("严重异常：指标名中包含了 'linux' 或 '[' 杂质！Name='%s'", s.Name)
+		}
+	}
+
+	t.Logf("✔ 脏日志防护测试完美通过！成功过滤重复的 Linux 系统头行与中括号时间戳/标签行，设备指标纯净无杂质！")
+}
+
 
 
 
