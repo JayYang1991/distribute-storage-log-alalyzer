@@ -758,6 +758,74 @@ nvme0n1         10.00   20.00    100.00    200.00     0.00     0.00   0.00   0.0
 	t.Logf("✔ 内置 iostat 解析成功输出完整年月日时分秒（含跨午夜自动推进日期）: %v", resp.XAxis.Data)
 }
 
+func TestChartEngine_NativeIostatFastPathBenchmark(t *testing.T) {
+	tmpDir := t.TempDir()
+	logFile := filepath.Join(tmpDir, "benchmark_iostat.log")
+
+	// 构造数千个块的大日志模拟真实 iostat 文件
+	var sb strings.Builder
+	sb.WriteString("Linux 5.15.0-generic (node-1) \t09/16/2026 \t_x86_64_\t(32 CPU)\n\n")
+
+	numSnapshots := 3000
+	baseT := time.Date(2026, 9, 16, 10, 0, 0, 0, time.UTC)
+	for i := 0; i < numSnapshots; i++ {
+		cur := baseT.Add(time.Duration(i) * time.Second)
+		sb.WriteString(fmt.Sprintf("Time: %s\n", cur.Format("15:04:05")))
+		sb.WriteString("Device            r/s     w/s     rkB/s     wkB/s   rrqm/s   wrqm/s  %rrqm  %wrqm r_await w_await aqu-sz rareq-sz wareq-sz  svctm  %util\n")
+		utilVal := 10.0 + float64(i%10)
+		if i == 1580 {
+			utilVal = 99.5 // 制造突发峰值
+		}
+		sb.WriteString(fmt.Sprintf("nvme0n1         100.00  200.00   1024.00   2048.00     0.00     0.00   0.00   0.00    0.15    0.25   0.10    10.00    10.00   0.05  %.2f\n", utilVal))
+		sb.WriteString(fmt.Sprintf("sda              50.00   80.00    512.00    800.00     0.00     0.00   0.00   0.00    1.20    2.50   0.80    16.00    16.00   0.20  %.2f\n\n", utilVal/2))
+	}
+
+	if err := os.WriteFile(logFile, []byte(sb.String()), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	rule := &model.ChartScriptRule{
+		ID:          "chart_script_iostat_default",
+		Name:        "Linux iostat 全盘多维度性能时序分析",
+		Interpreter: "/usr/bin/python3",
+		Enabled:     true,
+	}
+
+	engine := NewChartEngine()
+	t0 := time.Now()
+	resp, err := engine.ExecuteScript(context.Background(), rule, logFile, "", "", 1500)
+	duration := time.Since(t0)
+
+	if err != nil {
+		t.Fatalf("原生执行失败: %v", err)
+	}
+
+	if !strings.Contains(resp.Resolution, "Go原生极速引擎") {
+		t.Errorf("预期走Go原生极速引擎旁路，实际 Resolution: %s", resp.Resolution)
+	}
+
+	if len(resp.Series) == 0 {
+		t.Fatalf("解析得到的指标系列为空")
+	}
+
+	// 校验降采样与突变保留
+	if len(resp.Anomalies) == 0 {
+		t.Fatalf("未能捕获到突发 99.5%% 峰值")
+	}
+	foundSpike := false
+	for _, a := range resp.Anomalies {
+		if a.Value == 99.5 && a.Severity == "CRITICAL" {
+			foundSpike = true
+			break
+		}
+	}
+	if !foundSpike {
+		t.Errorf("突发峰值 99.5%% 丢失")
+	}
+
+	t.Logf("✔ Go 原生 iostat 极速旁路解析验证成功！解析 %d 个采样快照 (多盘复合) 耗时仅: %v (分辨率: %s)", numSnapshots, duration, resp.Resolution)
+}
+
 
 
 

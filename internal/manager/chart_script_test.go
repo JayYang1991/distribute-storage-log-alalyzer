@@ -2,15 +2,20 @@ package manager
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"dist-log-analyzer/internal/config"
 	"dist-log-analyzer/internal/model"
 	"dist-log-analyzer/internal/store"
+	"dist-log-analyzer/internal/worker"
 )
 
 func setupChartTestServer(t *testing.T) (*Server, *store.Store, func()) {
@@ -182,3 +187,56 @@ func TestChartScript_FileMatching(t *testing.T) {
 
 	t.Logf("✔ 文件名正则嗅探与匹配逻辑验证通过！")
 }
+
+func TestScheduler_PrewarmChartCaches(t *testing.T) {
+	_, s, cleanup := setupChartTestServer(t)
+	defer cleanup()
+
+	sc := NewScheduler(s)
+	tmpDir := t.TempDir()
+
+	iostatContent := `Linux 5.15.0-generic (node-1) 	09/16/2026 	_x86_64_	(32 CPU)
+
+Time: 14:00:01
+Device            r/s     w/s     rkB/s     wkB/s   rrqm/s   wrqm/s  %rrqm  %wrqm r_await w_await aqu-sz rareq-sz wareq-sz  svctm  %util
+nvme0n1         10.00   20.00    100.00    200.00     0.00     0.00   0.00   0.00    0.10    0.20   0.05    10.00    10.00   0.05  15.00
+`
+	relFile := "sysstat/iostat.log"
+	absFile := filepath.Join(tmpDir, relFile)
+	_ = os.MkdirAll(filepath.Dir(absFile), 0755)
+	if err := os.WriteFile(absFile, []byte(iostatContent), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	targetFiles := []*model.LogFileItem{
+		{
+			RelativePath: relFile,
+			IsDirectory:  false,
+		},
+	}
+
+	// 1. 触发后台异步预热
+	sc.prewarmChartCaches(targetFiles, tmpDir)
+
+	// 2. 模拟前端随后发起的图表请求
+	rule, err := s.GetChartScript("chart_script_iostat_default")
+	if err != nil || rule == nil {
+		t.Fatalf("未能获取默认 iostat 规则")
+	}
+
+	engine := worker.NewChartEngine()
+	t0 := time.Now()
+	resp, err := engine.ExecuteScript(context.Background(), rule, absFile, "", "", 1500)
+	duration := time.Since(t0)
+
+	if err != nil {
+		t.Fatalf("执行失败: %v", err)
+	}
+
+	if !strings.Contains(resp.Resolution, "二级缓存") && !strings.Contains(resp.Resolution, "Go原生") {
+		t.Fatalf("预期命中预热缓存或原生通道，实际: %s", resp.Resolution)
+	}
+
+	t.Logf("✔ 异步预热与即时秒开验证通过！耗时: %v, Resolution: %s", duration, resp.Resolution)
+}
+

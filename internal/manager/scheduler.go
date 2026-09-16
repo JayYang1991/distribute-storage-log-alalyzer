@@ -2,6 +2,7 @@ package manager
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -82,7 +84,7 @@ func (sc *Scheduler) runLocalAnalyze(archive *model.LogArchive, archivePath, ext
 	archive.ExtractPath = extractDir
 	_ = sc.store.SaveArchive(archive)
 
-	// 异步预热构建稀疏行号索引与分块布隆索引，消除后续跳转与搜索首次构建等待
+	// 异步预热构建稀疏行号索引、分块布隆索引与图表时序缓存，消除后续跳转搜索与图表首次加载等待
 	go func(targetFiles []*model.LogFileItem, baseDir string) {
 		for _, f := range targetFiles {
 			if f.IsDirectory {
@@ -92,6 +94,9 @@ func (sc *Scheduler) runLocalAnalyze(archive *model.LogArchive, archivePath, ext
 			_, _ = worker.GetOrBuildLineIndex(fullPath)
 			_, _ = worker.GetOrBuildBloomIndex(fullPath)
 		}
+
+		// 异步预热图表时序缓存 (包括内置规则与已启用的客户自定义脚本)
+		sc.prewarmChartCaches(targetFiles, baseDir)
 	}(files, extractDir)
 
 	// 执行规则匹配诊断
@@ -235,6 +240,39 @@ func isWorkerCapacityLower(a, b *model.Node) bool {
 		return a.Resource.DiskFreeMB > b.Resource.DiskFreeMB
 	}
 
-	// 4. 若上述均一致，比较当前活跃任务数
 	return a.ActiveTasks < b.ActiveTasks
 }
+
+// prewarmChartCaches 在后台静默预执行图表解析并生成持久化全局缓存，消除用户首次访问 100M+ 文件的等待
+func (sc *Scheduler) prewarmChartCaches(targetFiles []*model.LogFileItem, baseDir string) {
+	chartRules, err := sc.store.ListChartScripts()
+	if err != nil || len(chartRules) == 0 {
+		return
+	}
+
+	engine := worker.NewChartEngine()
+	for _, rule := range chartRules {
+		if !rule.Enabled || rule.FilePattern == "" {
+			continue
+		}
+		reg, err := regexp.Compile(rule.FilePattern)
+		if err != nil {
+			continue
+		}
+
+		for _, f := range targetFiles {
+			if f.IsDirectory {
+				continue
+			}
+			fileName := filepath.Base(f.RelativePath)
+			if reg.MatchString(f.RelativePath) || reg.MatchString(fileName) {
+				fullPath := filepath.Join(baseDir, f.RelativePath)
+				// 静默预执行并沉淀持久化全局缓存 (1500 点全景降采样)
+				ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+				_, _ = engine.ExecuteScript(ctx, rule, fullPath, "", "", 1500)
+				cancel()
+			}
+		}
+	}
+}
+

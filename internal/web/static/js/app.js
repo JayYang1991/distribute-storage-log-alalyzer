@@ -7524,7 +7524,9 @@ print(json.dumps(result))
     if (searchInput) searchInput.value = "";
 
     document.getElementById("chart-matched-file-badge").innerText = filePath.split("/").pop();
-    document.getElementById("chart-resolution-badge").innerText = "正在调用 Worker 执行脚本并降采样中...";
+    const resBadge = document.getElementById("chart-resolution-badge");
+    resBadge.className = "badge badge-muted";
+    resBadge.innerText = "⚡ 正在调用高性能流式引擎解析并生成高速缓存...";
     document.getElementById("btn-chart-reset-zoom").style.display = this.activeChartState.isZoomed ? "inline-block" : "none";
     document.getElementById("chart-anomalies-container").style.display = "none";
     document.getElementById("chart-tooltip-bubble").style.display = "none";
