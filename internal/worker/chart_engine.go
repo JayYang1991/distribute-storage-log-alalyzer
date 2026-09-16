@@ -825,11 +825,17 @@ func filterResponseByGroup(allResp *model.ChartDataResponse, targetGroup string)
 	}
 
 	targetGroupName := targetGroup
+	foundGroup := false
 	for _, g := range allResp.Groups {
 		if g.ID == targetGroup || g.Name == targetGroup {
 			targetGroupName = g.Name
+			foundGroup = true
 			break
 		}
+	}
+	// 容错兜底：若指定的目标分组在当前可用分组中不存在，自动回退对齐到第 1 个可用分组
+	if !foundGroup && len(allResp.Groups) > 0 {
+		targetGroupName = allResp.Groups[0].Name
 	}
 
 	filteredSeries := make([]model.ChartSeries, 0, len(allResp.Series))

@@ -7522,7 +7522,7 @@ print(json.dumps(result))
     this.activeChartState.isZoomed = !!(startTime || endTime);
     this.activeChartState.hoverIndex = -1;
     this.activeChartState.currentAnomalyIdx = 0;
-    this.activeChartState.currentGroup = targetGroup || "读IOPS";
+    this.activeChartState.currentGroup = targetGroup || "";
     this.activeChartState.selectedSeries = "__all__";
     this.activeChartState.searchKeyword = "";
     this.activeChartState.isTop5Focus = false;
@@ -7868,16 +7868,35 @@ print(json.dumps(result))
       this._cachedAnomalies = null;
       this._cachedAnomaliesKey = null;
 
-      // 缓存该分组数据
-      const cacheKey = `${curGroup}_${state.startTime}_${state.endTime}`;
-      if (state.groupCache) {
-        state.groupCache.set(cacheKey, data);
-      }
-
       // 若初次进入或当前分组在可用分组中不存在，默认对齐返回的第1个分组；否则严格保留当前选择分组
       const groupExists = data.groups && data.groups.some(g => (g.name || g.Name || g.key) === state.currentGroup);
       if ((!state.currentGroup || state.currentGroup === "__all__" || !groupExists) && data.groups && data.groups.length > 0) {
         state.currentGroup = data.groups[0].name || data.groups[0].Name;
+      }
+
+      // 缓存当前分组数据
+      const actualGroup = state.currentGroup;
+      const cacheKey = `${actualGroup}_${state.startTime}_${state.endTime}`;
+      if (state.groupCache) {
+        state.groupCache.set(cacheKey, data);
+      }
+
+      // 若初次请求（未指定分组）返回的是包含所有分组的全量数据，预热切片缓存各分组数据，实现 0ms 瞬间换组
+      if (!curGroup && data.groups && data.series && state.groupCache) {
+        data.groups.forEach(g => {
+          const gName = g.name || g.Name || g.key;
+          const gKey = `${gName}_${state.startTime}_${state.endTime}`;
+          const gSeries = data.series.filter(s => (s.group || s.Group) === gName);
+          const gAnomalies = (data.anomalies || []).filter(a => {
+            return gSeries.some(s => s.name === a.metric || s.metric === a.metric);
+          });
+          state.groupCache.set(gKey, {
+            ...data,
+            groups: data.groups,
+            series: gSeries,
+            anomalies: gAnomalies.length > 0 ? gAnomalies : (data.anomalies || [])
+          });
+        });
       }
 
       // 填充标题与描述
