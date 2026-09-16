@@ -173,11 +173,12 @@ func (e *ChartEngine) ExecuteScript(
 	defer cancel()
 
 	cmd := exec.CommandContext(execCtx, interpreter, tmpScript, targetFilePath)
-	// 计算下推环境变量注入：将目标最大点位与时间区间直接下推至脚本层原地过滤/分桶
+	// 计算下推环境变量注入：将目标最大点位、时间区间与目标分组直接下推至脚本层原地过滤/分桶
 	cmd.Env = append(os.Environ(),
 		fmt.Sprintf("CHART_MAX_POINTS=%d", maxPoints),
 		fmt.Sprintf("CHART_START_TIME=%s", startTime),
 		fmt.Sprintf("CHART_END_TIME=%s", endTime),
+		fmt.Sprintf("CHART_TARGET_GROUP=%s", targetGroup),
 	)
 	var stdoutBuf, stderrBuf bytes.Buffer
 	cmd.Stdout = &stdoutBuf
@@ -238,9 +239,9 @@ func (e *ChartEngine) ExecuteScript(
 		rawResp = sliceByTimeWindow(rawResp, startTime, endTime)
 	}
 
-	// 6. 自动突变识别 (若脚本未主动提供，框架自动执行一阶差分与阈值检测)
+	// 6. 自动突变识别 (若脚本未主动提供，框架自动执行统计学跃变与阈值检测)
 	if len(rawResp.Anomalies) == 0 && len(rawResp.Series) > 0 && len(rawResp.XAxis.Data) > 0 {
-		rawResp.Anomalies = detectAnomalies(rawResp.XAxis.Data, rawResp.Series)
+		rawResp.Anomalies = DetectAnomalies(rawResp.XAxis.Data, rawResp.Series)
 	}
 
 	// 7. 自适应极值降采样 (Min-Max Bucket Downsampling)
@@ -263,22 +264,19 @@ func (e *ChartEngine) ExecuteScript(
 		rawResp.EndTime = rawResp.XAxis.Data[len(rawResp.XAxis.Data)-1]
 	}
 
-	// 若前端指定了特定分组，且非全景模式，执行单组过滤
-	if targetGroup != "" && targetGroup != "__all__" {
-		var filteredSeries []model.ChartSeries
-		for _, s := range rawResp.Series {
-			if s.Group == targetGroup {
-				filteredSeries = append(filteredSeries, s)
-			}
-		}
-		if len(filteredSeries) > 0 {
-			rawResp.Series = filteredSeries
-		}
+	// 8. 写入持久化缓存：
+	// 若脚本返回了多组数据，沉淀至全维度全量预降采样缓存（后续换组 0ms 瞬间秒开）
+	if len(rawResp.Groups) > 1 {
+		saveChartCache(cacheDir, fullCacheFile, &rawResp)
 	}
 
-	// 8. 写入持久化缓存 (加速下一次任意相同范围访问至 0ms)
-	saveChartCache(cacheDir, cacheFile, &rawResp)
+	if targetGroup != "" && targetGroup != "__all__" {
+		filtered := filterResponseByGroup(&rawResp, targetGroup)
+		saveChartCache(cacheDir, cacheFile, filtered)
+		return filtered, nil
+	}
 
+	saveChartCache(cacheDir, cacheFile, &rawResp)
 	return &rawResp, nil
 }
 
