@@ -168,6 +168,7 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/archives/check-tag", s.handleCheckArchiveTag)
 	mux.HandleFunc("/api/archives/upload", s.handleUploadArchive)
 	mux.HandleFunc("/api/archives/pin", s.handleArchivePin)
+	mux.HandleFunc("/api/archives/redetect-categories", s.handleRedetectArchiveCategories)
 	mux.HandleFunc("/api/archives/", s.handleArchiveItem)
 	mux.HandleFunc("/api/settings/retention", s.handleRetentionSettings)
 
@@ -1836,50 +1837,10 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// 若日志存放在远程业务节点，代理从该业务节点获取
-		if archive.StorageNodeIP != "" && archive.StorageNodePort > 0 && archive.StorageNodeID != "manager_primary" {
-			url := fmt.Sprintf("http://%s:%d/api/worker/storage/files?archive_id=%s&extract_path=%s",
-				archive.StorageNodeIP, archive.StorageNodePort, archive.ID, url.QueryEscape(archive.ExtractPath))
-			resp, err := s.httpClient.Get(url)
-			if err == nil {
-				if resp.StatusCode == http.StatusOK {
-					var remoteFiles []*model.LogFileItem
-					if err := json.NewDecoder(resp.Body).Decode(&remoteFiles); err == nil {
-						resp.Body.Close()
-						filtered := make([]*model.LogFileItem, 0, len(remoteFiles))
-						for _, f := range remoteFiles {
-							if !model.IsInternalIndexFile(f.RelativePath) {
-								filtered = append(filtered, f)
-							}
-						}
-						w.Header().Set("Content-Type", "application/json")
-						_ = json.NewEncoder(w).Encode(filtered)
-						return
-					}
-				}
-				resp.Body.Close()
-			}
+		files := s.getArchiveFiles(archive)
+		if files == nil {
+			files = []*model.LogFileItem{}
 		}
-
-		// 本地读取
-		var files []*model.LogFileItem
-		_ = filepath.Walk(archive.ExtractPath, func(p string, info os.FileInfo, err error) error {
-			if err != nil {
-				return nil
-			}
-			rel, _ := filepath.Rel(archive.ExtractPath, p)
-			if rel == "." || model.IsInternalIndexFile(rel) {
-				return nil
-			}
-			files = append(files, &model.LogFileItem{
-				ArchiveID:    archive.ID,
-				RelativePath: rel,
-				Size:         info.Size(),
-				ModTime:      info.ModTime(),
-				IsDirectory:  info.IsDir(),
-			})
-			return nil
-		})
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(files)
 		return
@@ -2368,6 +2329,31 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 重新检测归档包分类
+	if len(parts) == 2 && (parts[1] == "redetect-category" || parts[1] == "redetect") && (r.Method == http.MethodPost || r.Method == http.MethodPut) {
+		if !isAdmin && !isOwner {
+			http.Error(w, "无权重新检测该日志包的分类", http.StatusForbidden)
+			return
+		}
+		oldCat := archive.Category
+		newCat, err := s.RedetectArchiveCategory(archive, nil)
+		if err != nil {
+			http.Error(w, "重新检测分类失败: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"status":       "ok",
+			"archive_id":   archive.ID,
+			"filename":     archive.Filename,
+			"old_category": oldCat,
+			"category":     newCat,
+			"changed":      oldCat != newCat,
+			"message":      fmt.Sprintf("重新检测完成，分类为: %s", newCat),
+		})
+		return
+	}
+
 	// 重新触发解包与分析调度
 	if len(parts) == 2 && parts[1] == "retry" && (r.Method == http.MethodPost || r.Method == http.MethodPut) {
 		if !isAdmin && !isOwner {
@@ -2414,6 +2400,182 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 	// 单包元数据
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(archive)
+}
+
+// getArchiveFiles 获取归档包内文件列表（支持远程 Worker 存储节点与本地存储）
+func (s *Server) getArchiveFiles(archive *model.LogArchive) []*model.LogFileItem {
+	if archive == nil || archive.ExtractPath == "" {
+		return nil
+	}
+
+	// 若日志存放在远程业务节点，代理从该业务节点获取
+	if archive.StorageNodeIP != "" && archive.StorageNodePort > 0 && archive.StorageNodeID != "manager_primary" {
+		reqURL := fmt.Sprintf("http://%s:%d/api/worker/storage/files?archive_id=%s&extract_path=%s",
+			archive.StorageNodeIP, archive.StorageNodePort, archive.ID, url.QueryEscape(archive.ExtractPath))
+		resp, err := s.httpClient.Get(reqURL)
+		if err == nil {
+			if resp.StatusCode == http.StatusOK {
+				var remoteFiles []*model.LogFileItem
+				if err := json.NewDecoder(resp.Body).Decode(&remoteFiles); err == nil {
+					resp.Body.Close()
+					filtered := make([]*model.LogFileItem, 0, len(remoteFiles))
+					for _, f := range remoteFiles {
+						if !model.IsInternalIndexFile(f.RelativePath) {
+							filtered = append(filtered, f)
+						}
+					}
+					return filtered
+				}
+			}
+			resp.Body.Close()
+		}
+	}
+
+	// 本地读取
+	var files []*model.LogFileItem
+	_ = filepath.Walk(archive.ExtractPath, func(p string, info os.FileInfo, err error) error {
+		if err != nil {
+			return nil
+		}
+		rel, _ := filepath.Rel(archive.ExtractPath, p)
+		if rel == "." || model.IsInternalIndexFile(rel) {
+			return nil
+		}
+		files = append(files, &model.LogFileItem{
+			ArchiveID:    archive.ID,
+			RelativePath: rel,
+			Size:         info.Size(),
+			ModTime:      info.ModTime(),
+			IsDirectory:  info.IsDir(),
+		})
+		return nil
+	})
+	return files
+}
+
+// RedetectArchiveCategory 重新检测指定日志归档包的组件分类并持久化更新
+func (s *Server) RedetectArchiveCategory(archive *model.LogArchive, categories []*model.ComponentCategory) (string, error) {
+	if archive == nil {
+		return "", fmt.Errorf("archive cannot be nil")
+	}
+	if categories == nil {
+		var err error
+		categories, err = s.store.ListCategories()
+		if err != nil {
+			return "", err
+		}
+	}
+
+	files := s.getArchiveFiles(archive)
+	newCategory := rules.IdentifyArchiveCategory(archive.Filename, files, categories)
+	archive.Category = newCategory
+	if err := s.store.SaveArchive(archive); err != nil {
+		return "", err
+	}
+
+	// 同步更新关联诊断报告中的分类（若存在）
+	if rep, err := s.store.GetReport(archive.ID); err == nil && rep != nil {
+		rep.Category = newCategory
+		_ = s.store.SaveReport(rep)
+	}
+
+	return newCategory, nil
+}
+
+// handleRedetectArchiveCategories 批量或全量重新检测已上传日志包的组件分类
+func (s *Server) handleRedetectArchiveCategories(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost && r.Method != http.MethodPut {
+		http.Error(w, "仅支持 POST/PUT 方法", http.StatusMethodNotAllowed)
+		return
+	}
+
+	currentUser, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+	isAdmin := currentUser.Role == model.RoleAdmin
+
+	var req struct {
+		ArchiveIDs []string `json:"archive_ids,omitempty"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&req)
+	}
+
+	categories, err := s.store.ListCategories()
+	if err != nil {
+		http.Error(w, "获取组件分类列表失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	var allArchives []*model.LogArchive
+	if isAdmin {
+		allArchives, err = s.store.ListArchives("", true)
+	} else {
+		allArchives, err = s.store.ListArchives(currentUser.Username, false)
+	}
+	if err != nil {
+		http.Error(w, "获取日志归档列表失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	targetMap := make(map[string]bool)
+	for _, id := range req.ArchiveIDs {
+		targetMap[strings.TrimSpace(id)] = true
+	}
+
+	type RedetectItemResult struct {
+		ID          string `json:"id"`
+		Filename    string `json:"filename"`
+		OldCategory string `json:"old_category"`
+		NewCategory string `json:"new_category"`
+		Changed     bool   `json:"changed"`
+	}
+
+	var results []RedetectItemResult
+	total := 0
+	updated := 0
+
+	for _, a := range allArchives {
+		if a == nil {
+			continue
+		}
+		if len(targetMap) > 0 && !targetMap[a.ID] {
+			continue
+		}
+		// 权限校验：非管理员只能操作自己上传的日志包
+		if !isAdmin && a.Username != currentUser.Username {
+			continue
+		}
+
+		total++
+		oldCat := a.Category
+		newCat, err := s.RedetectArchiveCategory(a, categories)
+		if err != nil {
+			continue
+		}
+		changed := (oldCat != newCat)
+		if changed {
+			updated++
+		}
+		results = append(results, RedetectItemResult{
+			ID:          a.ID,
+			Filename:    a.Filename,
+			OldCategory: oldCat,
+			NewCategory: newCat,
+			Changed:     changed,
+		})
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"status":  "ok",
+		"total":   total,
+		"updated": updated,
+		"results": results,
+		"message": fmt.Sprintf("已完成 %d 个日志包的分类重新检测，其中 %d 个分类已更新", total, updated),
+	})
 }
 
 // ================= 日志检索中心 =================
@@ -3047,6 +3209,218 @@ func (s *Server) handleExportRules(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// parseRulesFromBytes 从二进制字节流解析规则（自适应 UTF-8 BOM、CSV/TSV/JSON 格式、多别名表头及无头表格）
+func parseRulesFromBytes(raw []byte, filenameHint string) ([]model.Rule, error) {
+	// 1. 去除常见的 UTF-8 / UTF-16 BOM
+	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
+	raw = bytes.TrimPrefix(raw, []byte{0xFE, 0xFF})
+	raw = bytes.TrimPrefix(raw, []byte{0xFF, 0xFE})
+
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil, fmt.Errorf("文件内容为空")
+	}
+
+	lowerHint := strings.ToLower(filenameHint)
+	isExplicitJSON := strings.HasSuffix(lowerHint, ".json")
+	isExplicitCSV := strings.HasSuffix(lowerHint, ".csv") || strings.HasSuffix(lowerHint, ".tsv")
+	looksLikeJSON := bytes.HasPrefix(trimmed, []byte("[")) || bytes.HasPrefix(trimmed, []byte("{"))
+
+	// 优先根据内容形态或扩展名判定 JSON
+	if (looksLikeJSON && !isExplicitCSV) || isExplicitJSON {
+		var rules []model.Rule
+		if err := json.Unmarshal(trimmed, &rules); err == nil && len(rules) > 0 {
+			return rules, nil
+		}
+
+		// 尝试各种包装对象格式: {"rules": [...]}, {"data": [...]}, {"items": [...]}, {"list": [...]}, {"rule_list": [...]}, {"ruleList": [...]}
+		var objWrapper map[string]json.RawMessage
+		if err := json.Unmarshal(trimmed, &objWrapper); err == nil {
+			for _, key := range []string{"rules", "data", "items", "list", "rule_list", "ruleList", "Rules", "Data", "Items", "List"} {
+				if rawList, exists := objWrapper[key]; exists {
+					var subRules []model.Rule
+					if err := json.Unmarshal(rawList, &subRules); err == nil && len(subRules) > 0 {
+						return subRules, nil
+					}
+				}
+			}
+			// 支持嵌套二层: {"code": 200, "data": {"rules": [...]}}
+			if dataRaw, ok := objWrapper["data"]; ok {
+				var innerWrapper map[string]json.RawMessage
+				if err := json.Unmarshal(dataRaw, &innerWrapper); err == nil {
+					for _, key := range []string{"rules", "items", "list", "rule_list", "ruleList", "Rules"} {
+						if subRaw, exists := innerWrapper[key]; exists {
+							var subRules []model.Rule
+							if err := json.Unmarshal(subRaw, &subRules); err == nil && len(subRules) > 0 {
+								return subRules, nil
+							}
+						}
+					}
+				}
+			}
+		}
+
+		// 如果明确是 JSON 文件，但解析失败则返回具体错误
+		if isExplicitJSON {
+			return nil, fmt.Errorf("无法解析规则 JSON 数据: 格式不符合规范")
+		}
+	}
+
+	// 否则作为 CSV / TSV 进行解析
+	// 嗅探分隔符
+	firstLine := string(trimmed)
+	if idx := strings.IndexAny(firstLine, "\r\n"); idx != -1 {
+		firstLine = firstLine[:idx]
+	}
+	var delimiter rune = ','
+	if strings.Contains(firstLine, "\t") && !strings.Contains(firstLine, ",") {
+		delimiter = '\t'
+	} else if strings.Contains(firstLine, ";") && !strings.Contains(firstLine, ",") {
+		delimiter = ';'
+	}
+
+	reader := csv.NewReader(bytes.NewReader(trimmed))
+	reader.Comma = delimiter
+	reader.FieldsPerRecord = -1
+	reader.LazyQuotes = true
+
+	records, err := reader.ReadAll()
+	if err != nil {
+		// 若因逗号解析失败且未尝试过分号，则退化尝试分号
+		if delimiter == ',' && strings.Contains(string(trimmed), ";") {
+			r2 := csv.NewReader(bytes.NewReader(trimmed))
+			r2.Comma = ';'
+			r2.FieldsPerRecord = -1
+			r2.LazyQuotes = true
+			if rec2, err2 := r2.ReadAll(); err2 == nil && len(rec2) > 0 {
+				records = rec2
+				err = nil
+			}
+		}
+		if err != nil {
+			return nil, fmt.Errorf("解析规则 CSV 文件失败: %v", err)
+		}
+	}
+
+	if len(records) == 0 {
+		return nil, fmt.Errorf("CSV 内容为空")
+	}
+
+	// 清洗表头
+	cleanStr := func(s string) string {
+		s = strings.TrimPrefix(s, "\ufeff")
+		return strings.Trim(strings.ToLower(strings.TrimSpace(s)), "\ufeff \t\r\n\"'")
+	}
+
+	headerRow := records[0]
+	colMap := make(map[string]int)
+	for i, h := range headerRow {
+		colMap[cleanStr(h)] = i
+	}
+
+	hasHeaderCol := func(names ...string) bool {
+		for _, n := range names {
+			if _, ok := colMap[cleanStr(n)]; ok {
+				return true
+			}
+		}
+		return false
+	}
+
+	isHeaderPresent := hasHeaderCol("name", "规则名称", "名称", "pattern", "匹配特征", "特征")
+
+	var dataRows [][]string
+	if isHeaderPresent {
+		dataRows = records[1:]
+	} else {
+		// 无表头，按标准列顺序映射
+		dataRows = records
+		colMap["name"] = 0
+		colMap["storage_type"] = 1
+		colMap["severity"] = 2
+		colMap["pattern"] = 3
+		colMap["is_regex"] = 4
+		colMap["file_path_pattern"] = 5
+		colMap["description"] = 6
+		colMap["suggestion"] = 7
+		colMap["enabled"] = 8
+		colMap["value_mapping"] = 9
+	}
+
+	getCol := func(row []string, names ...string) string {
+		for _, name := range names {
+			if idx, ok := colMap[cleanStr(name)]; ok && idx < len(row) {
+				v := strings.TrimSpace(row[idx])
+				if v != "" {
+					return v
+				}
+			}
+		}
+		return ""
+	}
+
+	now := time.Now()
+	var importedRules []model.Rule
+	for _, row := range dataRows {
+		name := getCol(row, "name", "规则名称", "名称", "rulename", "rule_name", "title", "标题", "规则名")
+		pattern := getCol(row, "pattern", "匹配特征", "特征", "特征内容", "匹配内容", "正则表达式", "正则", "keyword", "keywords", "match", "expr", "expression")
+
+		// 容错降级：若未按列名匹配到，但列数量充足，尝试位置匹配
+		if name == "" && len(row) > 0 {
+			name = strings.TrimSpace(row[0])
+		}
+		if pattern == "" {
+			if len(row) > 3 {
+				pattern = strings.TrimSpace(row[3])
+			} else if len(row) > 1 {
+				pattern = strings.TrimSpace(row[1])
+			}
+		}
+
+		if name == "" || pattern == "" {
+			continue
+		}
+
+		// 忽略注释行
+		if strings.HasPrefix(name, "#") || strings.HasPrefix(name, "//") {
+			continue
+		}
+
+		isRegexStr := strings.ToLower(getCol(row, "is_regex", "是否正则", "类型", "isregex", "regex", "is_re"))
+		isRegex := isRegexStr == "true" || strings.Contains(isRegexStr, "正则")
+		enabledStr := strings.ToLower(getCol(row, "enabled", "状态", "启用", "enable", "is_enabled", "是否启用"))
+		enabled := enabledStr != "false" && !strings.Contains(enabledStr, "禁用")
+		storageType := getCol(row, "storage_type", "组件类型", "组件", "分类", "组件分类", "category", "component", "storagetype", "type")
+		if storageType == "" {
+			storageType = "Generic"
+		}
+		severity := strings.ToUpper(getCol(row, "severity", "严重级别", "级别", "level", "severity_level", "等级"))
+		if severity == "" {
+			severity = model.SeverityCritical
+		}
+		mappingStr := getCol(row, "value_mapping", "valuemapping", "mapping", "value_map", "捕获映射", "映射字典", "正则表达式捕获映射字典", "捕获映射字典", "valuemappings", "mappings")
+		valMapping := model.ParseValueMapping(mappingStr)
+
+		importedRules = append(importedRules, model.Rule{
+			ID:              fmt.Sprintf("rule_%d", time.Now().UnixNano()),
+			Name:            name,
+			StorageType:     storageType,
+			Severity:        severity,
+			Pattern:         pattern,
+			IsRegex:         isRegex,
+			FilePathPattern: getCol(row, "file_path_pattern", "作用文件", "路径", "path", "filepath", "file_pattern", "filepattern", "文件路径", "文件", "target_file", "files"),
+			Description:     getCol(row, "description", "故障描述", "描述", "desc", "详情", "说明"),
+			Suggestion:      getCol(row, "suggestion", "建议", "处置建议", "排查建议", "解决建议", "solution", "advice", "处置方案"),
+			ValueMapping:    valMapping,
+			Enabled:         enabled,
+			CreatedAt:       now,
+			UpdatedAt:       now,
+		})
+	}
+
+	return importedRules, nil
+}
+
 func (s *Server) handleImportRules(w http.ResponseWriter, r *http.Request) {
 	currentUser, err := s.authenticate(r)
 	if err != nil || currentUser.Role != model.RoleAdmin {
@@ -3059,7 +3433,8 @@ func (s *Server) handleImportRules(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var importedRules []model.Rule
+	var content []byte
+	filename := ""
 
 	// 检查是否为 multipart 上传
 	if strings.Contains(r.Header.Get("Content-Type"), "multipart/form-data") {
@@ -3069,132 +3444,32 @@ func (s *Server) handleImportRules(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer file.Close()
-
-		filename := ""
 		if header != nil {
-			filename = strings.ToLower(header.Filename)
+			filename = header.Filename
 		}
-
-		if strings.HasSuffix(filename, ".csv") {
-			// CSV 格式解析
-			reader := csv.NewReader(file)
-			reader.FieldsPerRecord = -1
-			reader.LazyQuotes = true
-			records, err := reader.ReadAll()
-			if err != nil {
-				http.Error(w, "解析规则 CSV 文件失败: "+err.Error(), http.StatusBadRequest)
-				return
-			}
-			if len(records) < 2 {
-				http.Error(w, "CSV 文件内容为空或仅包含表头", http.StatusBadRequest)
-				return
-			}
-
-			headerRow := records[0]
-			colMap := make(map[string]int)
-			for i, h := range headerRow {
-				colMap[strings.TrimSpace(strings.ToLower(h))] = i
-			}
-			getCol := func(row []string, names ...string) string {
-				for _, name := range names {
-					if idx, ok := colMap[strings.ToLower(name)]; ok && idx < len(row) {
-						v := strings.TrimSpace(row[idx])
-						if v != "" {
-							return v
-						}
-					}
-				}
-				return ""
-			}
-
-			now := time.Now()
-			for _, row := range records[1:] {
-				name := getCol(row, "name", "规则名称")
-				pattern := getCol(row, "pattern", "匹配特征")
-				if name == "" || pattern == "" {
-					continue
-				}
-				isRegexStr := strings.ToLower(getCol(row, "is_regex", "是否正则", "类型"))
-				isRegex := isRegexStr == "true" || strings.Contains(isRegexStr, "正则")
-				enabledStr := strings.ToLower(getCol(row, "enabled", "状态", "启用", "enable"))
-				enabled := enabledStr != "false" && !strings.Contains(enabledStr, "禁用")
-				storageType := getCol(row, "storage_type", "组件类型", "分类", "category")
-				if storageType == "" {
-					storageType = "Generic"
-				}
-				severity := strings.ToUpper(getCol(row, "severity", "严重级别", "级别"))
-				if severity == "" {
-					severity = model.SeverityCritical
-				}
-				mappingStr := getCol(row, "value_mapping", "valuemapping", "mapping", "value_map", "捕获映射", "映射字典", "正则表达式捕获映射字典", "捕获映射字典")
-				valMapping := model.ParseValueMapping(mappingStr)
-
-				importedRules = append(importedRules, model.Rule{
-					ID:              fmt.Sprintf("rule_%d", time.Now().UnixNano()),
-					Name:            name,
-					StorageType:     storageType,
-					Severity:        severity,
-					Pattern:         pattern,
-					IsRegex:         isRegex,
-					FilePathPattern: getCol(row, "file_path_pattern", "作用文件", "路径", "path"),
-					Description:     getCol(row, "description", "故障描述", "描述", "desc"),
-					Suggestion:      getCol(row, "suggestion", "建议", "处置建议", "排查建议"),
-					ValueMapping:    valMapping,
-					Enabled:         enabled,
-					CreatedAt:       now,
-					UpdatedAt:       now,
-				})
-			}
-		} else {
-			content, err := io.ReadAll(file)
-			if err != nil {
-				http.Error(w, "读取规则文件失败: "+err.Error(), http.StatusBadRequest)
-				return
-			}
-			if err := json.Unmarshal(content, &importedRules); err != nil {
-				var wrapper struct {
-					Rules []model.Rule `json:"rules"`
-					Data  []model.Rule `json:"data"`
-				}
-				if err2 := json.Unmarshal(content, &wrapper); err2 == nil && (len(wrapper.Rules) > 0 || len(wrapper.Data) > 0) {
-					if len(wrapper.Rules) > 0 {
-						importedRules = wrapper.Rules
-					} else {
-						importedRules = wrapper.Data
-					}
-				} else {
-					http.Error(w, "解析规则 JSON 文件失败: "+err.Error(), http.StatusBadRequest)
-					return
-				}
-			}
+		content, err = io.ReadAll(file)
+		if err != nil {
+			http.Error(w, "读取上传规则文件内容失败: "+err.Error(), http.StatusBadRequest)
+			return
 		}
 	} else {
-		// 普通 JSON 请求体
-		content, err := io.ReadAll(r.Body)
+		// 普通请求体
+		var err error
+		content, err = io.ReadAll(r.Body)
 		if err != nil {
 			http.Error(w, "读取规则请求体失败: "+err.Error(), http.StatusBadRequest)
 			return
 		}
-		if err := json.Unmarshal(content, &importedRules); err != nil {
-			var wrapper struct {
-				Rules []model.Rule `json:"rules"`
-				Data  []model.Rule `json:"data"`
-			}
-			if err2 := json.Unmarshal(content, &wrapper); err2 == nil && (len(wrapper.Rules) > 0 || len(wrapper.Data) > 0) {
-				if len(wrapper.Rules) > 0 {
-					importedRules = wrapper.Rules
-				} else {
-					importedRules = wrapper.Data
-				}
-			} else {
-				http.Error(w, "解析规则 JSON 数据失败: "+err.Error(), http.StatusBadRequest)
-				return
-			}
-		}
+	}
+
+	importedRules, err := parseRulesFromBytes(content, filename)
+	if err != nil {
+		http.Error(w, "解析规则文件失败: "+err.Error(), http.StatusBadRequest)
+		return
 	}
 
 	if len(importedRules) == 0 {
-		http.Error(w, "导入的规则列表为空", http.StatusBadRequest)
+		http.Error(w, "导入的规则列表为空，未能识别到有效规则（请检查文件内容或表头是否包含 规则名称/name 与 匹配特征/pattern）", http.StatusBadRequest)
 		return
 	}
 

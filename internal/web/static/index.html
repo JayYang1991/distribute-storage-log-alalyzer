@@ -325,9 +325,10 @@
 
           <!-- 归档列表 -->
             <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
-              <div style="display: flex; align-items: center; gap: 10px;">
+              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
                 <span class="card-title">📦 日志包管理列表</span>
                 <button class="btn btn-secondary btn-sm" id="btn-retention-settings" onclick="app.openRetentionModal()" style="font-size: 11px; padding: 4px 8px;">⚙️ 存储生命周期与全局合并前缀配置</button>
+                <button class="btn btn-secondary btn-sm" id="btn-redetect-all-categories" onclick="app.redetectAllArchiveCategories()" style="font-size: 11px; padding: 4px 8px;" title="根据最新分类规则重新检测所有日志包的分类">🔄 重新检测分类</button>
               </div>
               <div style="display: flex; align-items: center; gap: 8px;">
                 <div class="btn-group" style="display: inline-flex; border-radius: 4px; overflow: hidden; border: 1px solid var(--border-color);">
@@ -1630,7 +1631,8 @@
           <br>• <strong>自动识别</strong>：解压归档包时，系统自动按照设置的识别规则（包名或内部文件路径通配/正则）识别当前压缩包所属分类；如未命中则默认为 <code>Generic</code>（通用 Linux 操作系统与底层硬件）；
           <br>• <strong>过滤日志库隔离</strong>：误报过滤白名单同样按分类隔离生效，单包仅触发自身分类与 ALL/Generic 白名单。
         </div>
-        <div style="display: flex; justify-content: flex-end; margin-bottom: 10px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; flex-wrap: wrap; gap: 8px;">
+          <button class="btn btn-secondary btn-sm" onclick="app.redetectAllArchiveCategories()" title="当新增或调整分类识别特征规则后，一键对历史所有已上传日志包重新执行分类识别">🔄 重新检测全部日志包分类</button>
           <button class="btn btn-primary btn-sm" onclick="app.openCreateCategoryModal();">➕ 新建自定义分类</button>
         </div>
         <div class="table-responsive" style="max-height: 380px; overflow-y: auto; border: 1px solid var(--border-color); border-radius: var(--radius-sm);">
@@ -1891,7 +1893,10 @@
             <input type="text" class="form-control" id="archive-meta-filename" disabled style="opacity: 0.7; cursor: not-allowed;">
           </div>
           <div class="form-group">
-            <label class="form-label">匹配组件分类</label>
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+              <label class="form-label" style="margin-bottom: 0;">匹配组件分类</label>
+              <button type="button" class="btn btn-secondary btn-xs" id="btn-redetect-meta-category" onclick="app.redetectArchiveCategoryFromModal()" title="根据最新分类规则重新检测当前日志包分类">🔄 重新检测</button>
+            </div>
             <input type="text" class="form-control" id="archive-meta-category" disabled style="opacity: 0.85; cursor: not-allowed; background: var(--bg-tertiary);" title="基于日志路径和特征规则自动识别匹配的组件分类">
           </div>
           <div class="form-group">

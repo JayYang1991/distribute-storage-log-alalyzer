@@ -221,6 +221,7 @@
               ` : ''}
               ${isManagerOrOwner ? `
                 <button class="btn btn-sm ${a.pinned ? 'btn-warning' : 'btn-secondary'}" title="${a.pinned ? '点击解除保护锁定' : '点击开启保护锁定 (免除自动清理)'}" onclick="app.toggleArchivePin('${a.id}', ${!a.pinned})">${a.pinned ? '🔓 解锁' : '🔒 保护'}</button>
+                <button class="btn btn-secondary btn-sm" title="根据最新分类规则重新检测当前日志包分类" onclick="app.redetectArchiveCategory('${a.id}')">🔄 重新分类</button>
                 <button class="btn btn-secondary btn-sm" title="修改标签与备注" onclick="app.openEditArchiveMetaModal('${a.id}')">🏷️ 标记</button>
                 <button class="btn btn-danger btn-sm" onclick="app.deleteArchive('${a.id}')">删除</button>
               ` : ''}
@@ -323,6 +324,94 @@
     this.loadArchives();
     setTimeout(() => this.loadArchives(), 2000);
     setTimeout(() => this.loadArchives(), 5000);
+  },
+
+  async redetectArchiveCategory(id) {
+    const a = this.archives.find(item => item.id === id);
+    const fname = a ? a.filename : id;
+    try {
+      const res = await this.api(`/api/archives/${id}/redetect-category`, "POST");
+      if (!res.ok) {
+        const errText = await res.text();
+        alert(`❌ 重新检测日志包 [${fname}] 分类失败: ${errText}`);
+        return;
+      }
+      const data = await res.json();
+      if (data.changed) {
+        alert(`✔ 日志包 [${data.filename}] 分类已更新：\n${data.old_category} ➔ ${data.category}`);
+      } else {
+        alert(`✔ 日志包 [${data.filename}] 分类保持为: ${data.category} (规则匹配未发生变更)`);
+      }
+      this.loadArchives();
+    } catch (e) {
+      alert(`❌ 重新检测分类网络异常: ${e.message}`);
+    }
+  },
+
+  async redetectArchiveCategoryFromModal() {
+    const id = document.getElementById("archive-meta-id").value;
+    if (!id) return;
+    const btn = document.getElementById("btn-redetect-meta-category");
+    if (btn) {
+      btn.disabled = true;
+      btn.innerText = "⏳ 检测中...";
+    }
+    try {
+      const res = await this.api(`/api/archives/${id}/redetect-category`, "POST");
+      if (!res.ok) {
+        const errText = await res.text();
+        alert(`❌ 重新检测分类失败: ${errText}`);
+        return;
+      }
+      const data = await res.json();
+      const catInput = document.getElementById("archive-meta-category");
+      if (catInput) {
+        catInput.value = data.category || "Generic";
+      }
+      if (data.changed) {
+        alert(`✔ 分类已更新为: ${data.category} (原分类: ${data.old_category})`);
+      } else {
+        alert(`✔ 当前匹配分类仍为: ${data.category}`);
+      }
+      this.loadArchives();
+    } catch (e) {
+      alert(`❌ 重新检测分类异常: ${e.message}`);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.innerText = "🔄 重新检测";
+      }
+    }
+  },
+
+  async redetectAllArchiveCategories() {
+    const confirmed = confirm("确定要重新检测所有已上传日志包的组件分类吗？\n系统将根据最新的组件分类识别特征（DetectPattern）对历史日志包重新匹配。");
+    if (!confirmed) return;
+
+    try {
+      const res = await this.api("/api/archives/redetect-categories", "POST");
+      if (!res.ok) {
+        const errText = await res.text();
+        alert(`❌ 批量重新检测分类失败: ${errText}`);
+        return;
+      }
+      const data = await res.json();
+      let summary = `✔ ${data.message || `已完成分类重新检测！`}\n\n检测日志包总数: ${data.total}\n分类发生变更数: ${data.updated}`;
+      if (data.updated > 0 && data.results) {
+        const changedList = data.results.filter(r => r.changed).slice(0, 10);
+        summary += `\n\n变更清单 (最多展示前 10 项):`;
+        changedList.forEach(c => {
+          summary += `\n• ${c.filename}: ${c.old_category} ➔ ${c.new_category}`;
+        });
+        if (data.updated > 10) {
+          summary += `\n... 等共 ${data.updated} 个`;
+        }
+      }
+      alert(summary);
+      this.loadArchives();
+    } catch (e) {
+      alert(`❌ 批量重新检测分类网络异常: ${e.message}`);
+    }
   },
 
   filterArchives(val) {

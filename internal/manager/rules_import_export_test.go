@@ -391,3 +391,141 @@ func TestRuleDeduplicationAndInterception(t *testing.T) {
 
 	t.Logf("✔ 规则重复拦截与导入去重测试全部通过！")
 }
+
+func TestRulesImportWithBOMAndVariousFormats(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("", "rules_bom_test_*")
+	if err != nil {
+		t.Fatalf("failed to create temp dir: %v", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	cfg := config.DefaultConfig()
+	cfg.DataDir = tmpDir
+	st, err := store.NewStore(cfg)
+	if err != nil {
+		t.Fatalf("failed to create store: %v", err)
+	}
+	defer st.Close()
+
+	srv := NewServer(cfg, st, http.Dir(tmpDir))
+	token := "admin_bom_token"
+	srv.sessions.Store(token, "admin")
+	_ = st.SaveUser(&model.User{Username: "admin", Role: model.RoleAdmin})
+
+	findRuleByName := func(name string) *model.Rule {
+		rules, _ := st.ListRules()
+		for _, r := range rules {
+			if r.Name == name {
+				return r
+			}
+		}
+		return nil
+	}
+
+	// 1. 导出接口生成的带 BOM 的 CSV 直接导入验证 (修复“导入的规则列表为空”核心场景)
+	reqExp := httptest.NewRequest(http.MethodGet, "/api/rules/export", nil)
+	reqExp.Header.Set("Authorization", "Bearer "+token)
+	wExp := httptest.NewRecorder()
+	srv.handleExportRules(wExp, reqExp)
+	if wExp.Code != http.StatusOK {
+		t.Fatalf("导出规则失败: %d", wExp.Code)
+	}
+	exportedCSVBytes := wExp.Body.Bytes()
+	if !bytes.HasPrefix(exportedCSVBytes, []byte{0xEF, 0xBB, 0xBF}) {
+		t.Fatalf("导出的 CSV 应该带 UTF-8 BOM")
+	}
+
+	// 将导出的带 BOM 的 CSV 模拟 multipart 上传导入
+	var b1 bytes.Buffer
+	mw1 := multipart.NewWriter(&b1)
+	part1, _ := mw1.CreateFormFile("file", "exported_fault_rules.csv")
+	_, _ = part1.Write(exportedCSVBytes)
+	_ = mw1.Close()
+
+	reqImp1 := httptest.NewRequest(http.MethodPost, "/api/rules/import", &b1)
+	reqImp1.Header.Set("Authorization", "Bearer "+token)
+	reqImp1.Header.Set("Content-Type", mw1.FormDataContentType())
+	wImp1 := httptest.NewRecorder()
+	srv.handleImportRules(wImp1, reqImp1)
+	if wImp1.Code != http.StatusOK {
+		t.Fatalf("导入带 BOM 的导出规则文件失败: code=%d, body=%s", wImp1.Code, wImp1.Body.String())
+	}
+	var res1 map[string]interface{}
+	_ = json.NewDecoder(wImp1.Body).Decode(&res1)
+	t.Logf("✔ 带 BOM 导出文件重新导入成功: %+v", res1)
+
+	// 2. 测试带 BOM 且使用中文表头的 CSV
+	var b2 bytes.Buffer
+	mw2 := multipart.NewWriter(&b2)
+	part2, _ := mw2.CreateFormFile("file", "custom_cn_rules.csv")
+	cnCSV := []byte{0xEF, 0xBB, 0xBF}
+	cnCSV = append(cnCSV, []byte("规则名称,组件分类,严重级别,匹配特征,是否正则,作用文件,故障描述,处置建议,启用,正则表达式捕获映射字典\n"+
+		"Redis内存超限,Generic,CRITICAL,OOM command not allowed,false,redis*.log,Redis内存达到maxmemory上限,增加节点内存或调整淘汰策略,true,\n")...)
+	_, _ = part2.Write(cnCSV)
+	_ = mw2.Close()
+
+	reqImp2 := httptest.NewRequest(http.MethodPost, "/api/rules/import", &b2)
+	reqImp2.Header.Set("Authorization", "Bearer "+token)
+	reqImp2.Header.Set("Content-Type", mw2.FormDataContentType())
+	wImp2 := httptest.NewRecorder()
+	srv.handleImportRules(wImp2, reqImp2)
+	if wImp2.Code != http.StatusOK {
+		t.Fatalf("导入中文表头带 BOM CSV 失败: code=%d, body=%s", wImp2.Code, wImp2.Body.String())
+	}
+	rRedis := findRuleByName("Redis内存超限")
+	if rRedis == nil || rRedis.Pattern != "OOM command not allowed" {
+		t.Fatalf("中文表头导入的规则未正确存入数据库: %+v", rRedis)
+	}
+	t.Logf("✔ 中文表头带 BOM 的 CSV 导入验证成功")
+
+	// 3. 测试分号分隔的 CSV 格式 (Excel 某些地区默认导出)
+	var b3 bytes.Buffer
+	mw3 := multipart.NewWriter(&b3)
+	part3, _ := mw3.CreateFormFile("file", "semicolon_rules.csv")
+	semiCSV := []byte("name;storage_type;severity;pattern;is_regex;file_path_pattern;description;suggestion;enabled;value_mapping\n" +
+		"MySQL死锁报警;Generic;HIGH;Deadlock found when trying to get lock;false;mysql*.log;发生行级或表级死锁;优化事务锁机制与索引;true;\n")
+	_, _ = part3.Write(semiCSV)
+	_ = mw3.Close()
+
+	reqImp3 := httptest.NewRequest(http.MethodPost, "/api/rules/import", &b3)
+	reqImp3.Header.Set("Authorization", "Bearer "+token)
+	reqImp3.Header.Set("Content-Type", mw3.FormDataContentType())
+	wImp3 := httptest.NewRecorder()
+	srv.handleImportRules(wImp3, reqImp3)
+	if wImp3.Code != http.StatusOK {
+		t.Fatalf("导入分号分隔 CSV 失败: code=%d, body=%s", wImp3.Code, wImp3.Body.String())
+	}
+	rMySQL := findRuleByName("MySQL死锁报警")
+	if rMySQL == nil {
+		t.Fatalf("分号分隔导入规则失败")
+	}
+	t.Logf("✔ 分号分隔 CSV 导入成功: %s", rMySQL.Name)
+
+	// 4. 测试带 BOM 的包装 JSON 格式: {"rules": [...]}
+	jsonContent := []byte{0xEF, 0xBB, 0xBF}
+	jsonContent = append(jsonContent, []byte(`{
+		"rules": [
+			{
+				"name": "Kafka ISR收缩异常",
+				"storage_type": "Generic",
+				"severity": "CRITICAL",
+				"pattern": "Shrinking ISR set to",
+				"is_regex": false
+			}
+		]
+	}`)...)
+	reqImp4 := httptest.NewRequest(http.MethodPost, "/api/rules/import", bytes.NewReader(jsonContent))
+	reqImp4.Header.Set("Authorization", "Bearer "+token)
+	reqImp4.Header.Set("Content-Type", "application/json")
+	wImp4 := httptest.NewRecorder()
+	srv.handleImportRules(wImp4, reqImp4)
+	if wImp4.Code != http.StatusOK {
+		t.Fatalf("导入带 BOM 的包装 JSON 失败: code=%d, body=%s", wImp4.Code, wImp4.Body.String())
+	}
+	rKafka := findRuleByName("Kafka ISR收缩异常")
+	if rKafka == nil {
+		t.Fatalf("带 BOM JSON 导入规则失败")
+	}
+	t.Logf("✔ 带 BOM 的包装 JSON 格式导入成功: %s", rKafka.Name)
+}
+
