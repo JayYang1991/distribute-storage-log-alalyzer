@@ -22,6 +22,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
+	"unicode/utf8"
 
 	"dist-log-analyzer/internal/ai"
 	"dist-log-analyzer/internal/config"
@@ -32,6 +34,7 @@ import (
 	"dist-log-analyzer/internal/worker"
 
 	"golang.org/x/crypto/bcrypt"
+	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
 type Server struct {
@@ -3209,12 +3212,78 @@ func (s *Server) handleExportRules(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// parseRulesFromBytes 从二进制字节流解析规则（自适应 UTF-8 BOM、CSV/TSV/JSON 格式、多别名表头及无头表格）
-func parseRulesFromBytes(raw []byte, filenameHint string) ([]model.Rule, error) {
-	// 1. 去除常见的 UTF-8 / UTF-16 BOM
+// decodeToUTF8 自动检测并转换文件字节流为 UTF-8 编码
+// 深度兼容 Windows 环境：自动转换 GBK / GB18030 / CP936（Windows Excel 默认 ANSI 编码），支持 UTF-16 LE/BE（含或不含 BOM）与 UTF-8 BOM
+func decodeToUTF8(raw []byte) []byte {
+	if len(raw) == 0 {
+		return raw
+	}
+
+	// 1. 检查 UTF-16 LE BOM (0xFF, 0xFE)
+	if bytes.HasPrefix(raw, []byte{0xFF, 0xFE}) {
+		b := raw[2:]
+		if len(b)%2 != 0 {
+			b = b[:len(b)-1]
+		}
+		u16 := make([]uint16, len(b)/2)
+		for i := 0; i < len(u16); i++ {
+			u16[i] = uint16(b[2*i]) | (uint16(b[2*i+1]) << 8)
+		}
+		return []byte(string(utf16.Decode(u16)))
+	}
+
+	// 2. 检查 UTF-16 BE BOM (0xFE, 0xFF)
+	if bytes.HasPrefix(raw, []byte{0xFE, 0xFF}) {
+		b := raw[2:]
+		if len(b)%2 != 0 {
+			b = b[:len(b)-1]
+		}
+		u16 := make([]uint16, len(b)/2)
+		for i := 0; i < len(u16); i++ {
+			u16[i] = (uint16(b[2*i]) << 8) | uint16(b[2*i+1])
+		}
+		return []byte(string(utf16.Decode(u16)))
+	}
+
+	// 3. 检查无 BOM 的 UTF-16 LE (如 ASCII 字符高字节为 0x00)
+	if len(raw) >= 4 && raw[1] == 0x00 && raw[3] == 0x00 {
+		b := raw
+		if len(b)%2 != 0 {
+			b = b[:len(b)-1]
+		}
+		u16 := make([]uint16, len(b)/2)
+		for i := 0; i < len(u16); i++ {
+			u16[i] = uint16(b[2*i]) | (uint16(b[2*i+1]) << 8)
+		}
+		decoded := []byte(string(utf16.Decode(u16)))
+		if utf8.Valid(decoded) {
+			return decoded
+		}
+	}
+
+	// 4. 去除常见的 UTF-8 BOM
 	raw = bytes.TrimPrefix(raw, []byte{0xEF, 0xBB, 0xBF})
-	raw = bytes.TrimPrefix(raw, []byte{0xFE, 0xFF})
-	raw = bytes.TrimPrefix(raw, []byte{0xFF, 0xFE})
+
+	// 5. 判断是否已经是合法的 UTF-8 编码
+	if utf8.Valid(raw) {
+		return raw
+	}
+
+	// 6. 如果不是合法 UTF-8，针对 Windows 环境默认 ANSI 保存（如 Excel CSV 默认保存为 GBK/GB18030/CP936），自动转码为 UTF-8
+	if decoded, err := simplifiedchinese.GB18030.NewDecoder().Bytes(raw); err == nil && utf8.Valid(decoded) {
+		return decoded
+	}
+	if decodedGBK, err := simplifiedchinese.GBK.NewDecoder().Bytes(raw); err == nil && utf8.Valid(decodedGBK) {
+		return decodedGBK
+	}
+
+	return raw
+}
+
+// parseRulesFromBytes 从二进制字节流解析规则（自适应 Windows GBK/GB18030/CP936、UTF-16、UTF-8 BOM、CSV/TSV/JSON 格式、多别名表头及无头表格）
+func parseRulesFromBytes(raw []byte, filenameHint string) ([]model.Rule, error) {
+	// 自动适配 Windows 编码 (GBK/GB18030/UTF-16/UTF-8 BOM) 转为标准 UTF-8
+	raw = decodeToUTF8(raw)
 
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 {
@@ -5551,16 +5620,23 @@ func (s *Server) handleAINoiseImport(w http.ResponseWriter, r *http.Request) {
 		}
 		defer file.Close()
 
+		rawBytes, err := io.ReadAll(file)
+		if err != nil {
+			http.Error(w, "读取文件失败: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		rawBytes = decodeToUTF8(rawBytes)
+
 		filename := strings.ToLower(header.Filename)
-		if strings.HasSuffix(filename, ".json") {
+		if strings.HasSuffix(filename, ".json") || bytes.HasPrefix(bytes.TrimSpace(rawBytes), []byte("[")) {
 			// JSON 格式解析
-			if err := json.NewDecoder(file).Decode(&importedRules); err != nil {
+			if err := json.Unmarshal(rawBytes, &importedRules); err != nil {
 				http.Error(w, "JSON 格式解析失败: "+err.Error(), http.StatusBadRequest)
 				return
 			}
 		} else {
 			// CSV 格式解析 (默认)
-			reader := csv.NewReader(file)
+			reader := csv.NewReader(bytes.NewReader(rawBytes))
 			reader.FieldsPerRecord = -1 // 允许灵活列数
 			reader.LazyQuotes = true
 
@@ -5575,14 +5651,18 @@ func (s *Server) handleAINoiseImport(w http.ResponseWriter, r *http.Request) {
 			}
 
 			// 解析表头映射
+			cleanStr := func(s string) string {
+				s = strings.TrimPrefix(s, "\ufeff")
+				return strings.Trim(strings.ToLower(strings.TrimSpace(s)), "\ufeff \t\r\n\"'")
+			}
 			headerRow := records[0]
 			colMap := make(map[string]int)
 			for i, h := range headerRow {
-				colMap[strings.TrimSpace(strings.ToLower(h))] = i
+				colMap[cleanStr(h)] = i
 			}
 
 			getCol := func(row []string, name string) string {
-				if idx, ok := colMap[name]; ok && idx < len(row) {
+				if idx, ok := colMap[cleanStr(name)]; ok && idx < len(row) {
 					return strings.TrimSpace(row[idx])
 				}
 				return ""

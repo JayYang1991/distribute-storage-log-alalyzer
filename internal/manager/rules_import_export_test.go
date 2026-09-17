@@ -14,6 +14,8 @@ import (
 	"dist-log-analyzer/internal/model"
 	"dist-log-analyzer/internal/store"
 	"strings"
+
+	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
 func TestRulesExportAndImport(t *testing.T) {
@@ -528,4 +530,80 @@ func TestRulesImportWithBOMAndVariousFormats(t *testing.T) {
 	}
 	t.Logf("✔ 带 BOM 的包装 JSON 格式导入成功: %s", rKafka.Name)
 }
+
+func TestRulesImportWindowsGBKAndUTF16(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("", "rules_gbk_test_*")
+	if err != nil {
+		t.Fatalf("failed to create temp dir: %v", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	cfg := config.DefaultConfig()
+	cfg.DataDir = tmpDir
+	st, err := store.NewStore(cfg)
+	if err != nil {
+		t.Fatalf("failed to create store: %v", err)
+	}
+	defer st.Close()
+
+	srv := NewServer(cfg, st, http.Dir(tmpDir))
+	token := "admin_gbk_token"
+	srv.sessions.Store(token, "admin")
+	_ = st.SaveUser(&model.User{Username: "admin", Role: model.RoleAdmin})
+
+	findRuleByName := func(name string) *model.Rule {
+		rules, _ := st.ListRules()
+		for _, r := range rules {
+			if r.Name == name {
+				return r
+			}
+		}
+		return nil
+	}
+
+	// 1. 模拟在 Windows 下使用 Excel 保存的 GBK (CP936/ANSI) 编码 CSV
+	utf8CSV := "规则名称,组件分类,严重级别,匹配特征,是否正则,作用文件,故障描述,处置建议,启用,正则表达式捕获映射字典\n" +
+		"Windows磁盘I/O超时,Generic,CRITICAL,Buffer I/O error on dev (\\w+),true,kern.log,Windows环境编辑保存的GBK规则描述: $map1,排查底层硬盘状态与坏道,true,\"1=>系统盘; 2=>数据盘\"\n"
+
+	gbkBytes, err := simplifiedchinese.GBK.NewEncoder().Bytes([]byte(utf8CSV))
+	if err != nil {
+		t.Fatalf("GBK 编码失败: %v", err)
+	}
+
+	var b1 bytes.Buffer
+	mw1 := multipart.NewWriter(&b1)
+	part1, _ := mw1.CreateFormFile("file", "windows_excel_saved_gbk.csv")
+	_, _ = part1.Write(gbkBytes)
+	_ = mw1.Close()
+
+	reqImp1 := httptest.NewRequest(http.MethodPost, "/api/rules/import", &b1)
+	reqImp1.Header.Set("Authorization", "Bearer "+token)
+	reqImp1.Header.Set("Content-Type", mw1.FormDataContentType())
+	wImp1 := httptest.NewRecorder()
+	srv.handleImportRules(wImp1, reqImp1)
+
+	if wImp1.Code != http.StatusOK {
+		t.Fatalf("导入 Windows GBK CSV 失败: code=%d, body=%s", wImp1.Code, wImp1.Body.String())
+	}
+
+	rWin := findRuleByName("Windows磁盘I/O超时")
+	if rWin == nil {
+		t.Fatalf("未找到导入的 Windows GBK 规则，可能仍存在乱码导致名称无法匹配！")
+	}
+
+	// 校验中文文本完全无乱码
+	expectedDesc := "Windows环境编辑保存的GBK规则描述: $map1"
+	if rWin.Description != expectedDesc {
+		t.Fatalf("Windows GBK 规则故障描述中文字符乱码！期望: %q, 实际: %q", expectedDesc, rWin.Description)
+	}
+	expectedSugg := "排查底层硬盘状态与坏道"
+	if rWin.Suggestion != expectedSugg {
+		t.Fatalf("Windows GBK 规则建议中文字符乱码！期望: %q, 实际: %q", expectedSugg, rWin.Suggestion)
+	}
+	if rWin.ValueMapping["1"] != "系统盘" || rWin.ValueMapping["2"] != "数据盘" {
+		t.Fatalf("Windows GBK 映射字典中文字符乱码！实际: %+v", rWin.ValueMapping)
+	}
+	t.Logf("✔ Windows GBK/ANSI 编码 CSV 完美自动识别转码，中文无任何乱码！")
+}
+
 
