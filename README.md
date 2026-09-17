@@ -255,7 +255,7 @@ print(json.dumps({
 >   - `CHART_START_TIME` / `CHART_END_TIME`：支持脚本在文件流扫描时做**行过滤与提前退出（Early Exit）**，后续非选定区间直接 `break`，毫秒级响应；
 >   - `CHART_MAX_POINTS`：支持脚本原地抽样，输出体积恒定在 1~3MB。
 > - **平台级极值降采样 (Min-Max Bucket) 兜底**：即使脚本输出几十万点，框架在 Go 原生层微秒级压缩至 1500 点，100% 完好保留尖峰，防止前端卡死崩溃。
-> - **微内核 Go 原生插件扩展**：针对数十 GB 超大规模高频日志，开发者可实现 `INativeChartParser` 接口，直接享有多核 CPU 并行分块 Map-Reduce 流式加速，吞吐突破 **> 500MB/s**。
+> - **微内核 Go 原生插件扩展 (NativeChartParser)**：系统内置 6 大工业级 Go 原生流式时序解析引擎（`native:iostat`、`native:sar_dev`、`native:buddyinfo`、`native:vmstat`、`native:meminfo`、`native:ipcs`），多核 CPU 并行分块 Map-Reduce 流式加速，吞吐突破 **> 500MB/s**。针对特有专有超大规模高频日志，开发者亦可遵循 `NativeChartParser` 规范便捷扩展。
 > - 完整开发指南与最佳实践详见：[docs/CUSTOM_CHART_SCRIPT_GUIDE.md](docs/CUSTOM_CHART_SCRIPT_GUIDE.md)。
 
 ---

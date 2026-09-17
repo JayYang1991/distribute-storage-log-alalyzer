@@ -1,42 +1,47 @@
-# 分布式系统日志分析系统 - 自定义时序解析脚本开发指南
+# 分布式系统日志分析系统 - 自定义时序解析脚本开发指南与接口规范
 
-本文档全面介绍**分布式系统日志分析系统**中的**自定义点位解析脚本（Custom Chart Script Engine）**功能，详细阐述脚本编写规范、前后端端到端交互架构原理、通信协议及实战样例。
+本文档全面介绍**分布式系统日志分析系统**中的**自定义时序解析脚本引擎（Custom Chart Script Engine）**，详细阐述脚本输入/输出接口规范、数据协议、前后端交互架构、前端交互特性以及生产级最佳实践。
 
 ---
 
 ## 目录
-1. [功能概述与设计初衷](#1-功能概述与设计初衷)
-2. [端到端交互原理与架构流程](#2-端到端交互原理与架构流程)
-3. [自定义脚本开发规范与契约](#3-自定义脚本开发规范与契约)
-4. [输出 JSON 数据协议详解](#4-输出-json-数据协议详解)
-5. [多场景实战开发范例](#5-多场景实战开发范例)
-   - [范例一：Linux iostat 磁盘利用率与突变识别 (Python)](#范例一linux-iostat-磁盘利用率与突变识别-python)
+1. [功能概述与核心架构](#1-功能概述与核心架构)
+2. [端到端交互原理与执行生命周期](#2-端到端交互原理与执行生命周期)
+3. [脚本输入接口规范 (Input Contract)](#3-脚本输入接口规范-input-contract)
+4. [脚本输出 JSON 数据协议规范 (Output Contract)](#4-脚本输出-json-数据协议规范-output-contract)
+5. [前端交互与可视化体验规范](#5-前端交互与可视化体验规范)
+6. [脚本开发最佳实践指南 (Best Practices)](#6-脚本开发最佳实践指南-best-practices)
+7. [生产级多场景开发范例库](#7-生产级多场景开发范例库)
+   - [范例一：Linux iostat 全盘多维度性能解析脚本 (Python)](#范例一linux-iostat-全盘多维度性能解析脚本-python)
    - [范例二：Linux vmstat CPU与内存负载时序分析 (Python)](#范例二linux-vmstat-cpu与内存负载时序分析-python)
-   - [范例三：极简 Shell/Awk 解析脚本 (零依赖)](#范例三极简-shellawk-解析脚本-零依赖)
-6. [前端视觉渲染与双向穿透定位原理](#6-前端视觉渲染与双向穿透定位原理)
-7. [常见问题排查 (FAQ)](#7-常见问题排查-faq)
+   - [范例三：极简 Shell/Awk 零依赖解析脚本 (Bash)](#范例三极简-shellawk-零依赖解析脚本-bash)
+   - [范例四：超大日志 Go 原生高性能解析引擎扩展 (`NativeChartParser`)](#范例四超大日志-go-原生高性能解析引擎扩展-nativechartparser)
+8. [常见问题与排错指南 (FAQ)](#8-常见问题与排错指南-faq)
 
 ---
 
-## 1. 功能概述与设计初衷
+## 1. 功能概述与核心架构
 
-在分布式系统（如 Ceph、GlusterFS、分布式计算/共识集群等）与 Linux 服务器排障中，性能瓶颈（如磁盘堵塞、CPU 突刺、内存暴涨、网络抖动）往往呈现出**高频离散**的特征。常见的性能日志（如 `iostat -xz 1`、`vmstat 1`、`sar`、`ceph daemon perf dump` 等）包含数万至数十万行的连续采样数据。
+在分布式存储系统（如 Ceph、GlusterFS、NVMe-oF）与大型 Linux 集群运维排障中，性能瓶颈（如磁盘 I/O 堵塞、网卡丢包抖动、内存碎片化、内核锁竞争）往往呈现出**高频瞬态、点位密集**的特征。常见的性能时序日志（如 `iostat`、`vmstat`、`sar`、`/proc/buddyinfo`、`/proc/meminfo`、`ipcs` 等）采样点可达数万至数十万行。
 
-**痛点**：
-- 人工通过 `grep`、`less` 翻阅数万行数字日志极其耗时低效，难以捕捉瞬间性能抖动；
-- 传统监控系统（如 Prometheus）受限于采样粒度（通常 15s~1m 周期），无法抓取到故障时刻秒级（甚至亚秒级）的突变细节。
-
-**本系统解决方案**：
-引入**分布式时序解析引擎与自定义脚本机制**：
-1. **高度解耦与无限扩展**：系统不硬编码任何私有日志格式，运维人员只需提供一个简短的 Python/Shell/Perl 脚本；
-2. **极速降采样（Peak-Preserving Downsampling）**：单小时包含数万点位的数据，后端自适应降采样至 1,500 像素级点位，保留所有极端突变毛刺；
-3. **图表与日志深度联动**：图表不仅仅是展示，还能一键定位并**穿透直达原始日志文件的精确行号**，实现“看图发现异常 -> 一键跳转日志上下文分析原因”的闭环。
+### 1.1 系统核心能力
+1. **无限可扩展性（双轨解析架构）**：
+   - **用户自定义脚本引擎**：支持使用 Python、Shell/Bash、Awk 或系统已安装的任意解释器编写解析逻辑，无需重新编译系统；
+   - **Go 原生内置高性能引擎（微内核插件）**：针对典型高频系统日志（iostat、sar DEV、buddyinfo、vmstat、meminfo、ipcs），内置纯 Go 流式并发解析引擎，吞吐量突破 **> 500MB/s**。
+2. **端到端加速与缓存体系**：
+   - **两级持久化指纹缓存**：基于文件物理指纹（文件路径 + 大小 + mtime + 规则ID + 视口窗口 + 目标分组）计算 SHA-256，二次打开响应时间 `< 1ms`；
+   - **全维度切片缓存与 0ms 瞬间换组**：首次解析后缓存全维度数据，前端切换分组 Tab 无需重复拉起外部脚本，内存即时切片秒开；
+   - **计算下推（Push-Down）原地剪枝**：框架通过环境变量向脚本注入时间窗口和目标分组，支持脚本在数据源头进行**行剪枝**、**列投影**和**提前退出**。
+3. **极值保真降采样（Peak-Preserving Downsampling）**：
+   - 后端内置 Min-Max 极值保留降采样算法，将数万采样点自适应压缩至前端渲染的最佳点数（默认 1200~1500 点），**100% 完整保留异常毛刺与波谷**。
+4. **指标与原始日志双向穿透**：
+   - 图表上的任意异常突变点均可关联原始物理行号（`line_number`），一键无缝穿透直达日志阅读器高亮居中展示。
 
 ---
 
-## 2. 端到端交互原理与架构流程
+## 2. 端到端交互原理与执行生命周期
 
-整个执行与渲染过程涵盖**浏览器前端、Manager 管理节点、Worker 执行节点、Python/Shell 子进程沙箱**，架构交互图如下：
+从用户在浏览器点击图表到最终渲染的全链路交互时序如下：
 
 ```mermaid
 sequenceDiagram
@@ -48,275 +53,366 @@ sequenceDiagram
     participant Wkr as Worker 执行节点 (沙箱)
     participant Script as 自定义脚本子进程 (Python/Shell)
 
-    User->>Web: 浏览解包文件，点击「📈 运行图表」
+    User->>Web: 浏览解包日志文件，点击「📈 运行图表」
     Web->>Mgr: POST /api/archives/{id}/chart-execute
-    Note over Web,Mgr: Payload: {file_path, script_rule_id, start_time, end_time, max_points}
-    Mgr->>Store: 查询归档包解压路径与脚本规则内容
-    Store-->>Mgr: 返回规则配置 (解释器路径、脚本正文、超时时间)
+    Note over Web,Mgr: Payload: {file_path, script_rule_id, start_time, end_time, target_group, max_points}
+    Mgr->>Store: 查询归档包解压路径与图表脚本规则
+    Store-->>Mgr: 返回规则配置 (解释器、脚本正文、超时参数)
     Mgr->>Wkr: 派发图表执行任务 RPC / HTTP
-    Wkr->>Wkr: 定位日志绝对路径，写入临时执行脚本
-    Wkr->>Script: 启动子进程执行: interpreter script_tmp.py /path/to/logfile
-    Script->>Script: 逐行流式解析日志，提取时间轴、指标值与突变
-    Script-->>Wkr: 标准输出 (stdout) 输出标准 JSON 串
-    Wkr->>Wkr: 解析 JSON，如超出 max_points 触发自适应极值保留降采样
-    Wkr-->>Mgr: 返回标准化 ChartResponse JSON
+    Wkr->>Wkr: 校验缓存指纹；若命中缓存则直接返回
+    Wkr->>Wkr: 写入受控临时脚本文件 (0700 权限)
+    Wkr->>Script: 注入环境变量并执行: interpreter tmp_script target_log_file
+    Note over Wkr,Script: 注入 CHART_START_TIME, CHART_END_TIME, CHART_TARGET_GROUP, CHART_MAX_POINTS
+    Script->>Script: 逐行流式解析日志，执行剪枝与特征提取
+    Script-->>Wkr: 标准输出 (stdout) 输出单一纯净合法 JSON
+    Wkr->>Wkr: 校验输出体积，解析 JSON；若超出点数限制触发 Min-Max 降采样
+    Wkr->>Wkr: 写入本地二级缓存，清理临时脚本
+    Wkr-->>Mgr: 返回标准化 ChartDataResponse JSON
     Mgr-->>Web: HTTP 200 OK
-    Web->>Web: 原生 Canvas 渲染: 面积渐变 + 警戒水位线 + 突变圆环
-    Web->>User: 直观图表呈现 (支持下拉筛选指标、框选放大)
-    User->>Web: 选中特定突变，点击「📄 跳转行」
-    Web->>Web: openViewerAndJump(archiveID, filePath, line_number)
-    Web->>User: 直达该行日志，高亮显示并居中滚动
+    Web->>Web: Canvas 渲染：面积渐变 + 水位线 + 突变圆环
+    Web->>User: 呈现多维交互图表 (支持悬停气泡锁定、展开搜索、框选缩放)
+    User->>Web: 选中特定异常点，点击「📄 跳转行」
+    Web->>Web: 唤起日志阅读器 openViewerAndJump(archiveID, filePath, line_number)
+    Web->>User: 精确滚动至日志目标行并荧光高亮显示
 ```
-
-### 核心步骤说明：
-1. **触发与派发**：前端在日志文件列表中识别到匹配规则的文件，用户点击触发。Manager 将请求派发至该归档包所在的 Worker 节点。
-2. **沙箱隔离执行**：Worker 节点以受控权限启动子进程，将目标日志文件的**宿主机绝对路径**作为第一个命令行参数（`sys.argv[1]` / `$1`）传给脚本。
-3. **超时与安全防护**：脚本默认最大执行时长为 30 秒，超时将自动 SIGKILL 强行终止，防止死循环导致系统资源被占满。
-4. **自适应降采样**：若脚本产出数万个采样点，Worker 的 `DownsampleSeries` 算法会自动基于最大最小极值桶（Bucket Min-Max）保留波峰与波谷，将其压缩至 `max_points`（默认 1,500），保证浏览器渲染帧率稳定在 60 FPS。
-5. **双向协同定位**：突变事件携带 `line_number` 字段，前端通过该字段无缝穿透到日志全文阅读器。
 
 ---
 
-## 3. 自定义脚本开发规范与契约
+## 3. 脚本输入接口规范 (Input Contract)
 
-编写自定义脚本时，必须严格遵守以下契约：
+自定义脚本执行时，Worker 节点会为其准备标准的运行环境并注入必要的输入参数与上下文。
 
-### 1. 输入契约 (Input Contract)
-- **命令行传参**：待解析的目标日志文件绝对路径通过**命令行第 1 个参数**传入：
-  - Python: `log_file = sys.argv[1]`
-  - Shell / Bash: `LOG_FILE="$1"`
-- 脚本无需关心压缩包解压逻辑，系统已在执行前将归档包完整解压在本地磁盘中。
-- **计算下推与环境变量注入 (Push-Down Context)**：系统执行引擎在拉起脚本时，会自动注入以下环境变量供脚本原地优化：
-  - `CHART_START_TIME`：用户在前端框选的起始时间戳（如 `10:00:00`）。支持脚本提前进行短路剪枝（未进入时间区间的行直接跳过复杂的字符拆解）。
-  - `CHART_END_TIME`：用户框选的结束时间戳。超过该时间戳时脚本可直接 `break` 提前结束文件读取，毫秒级响应。
-  - `CHART_TARGET_GROUP`：用户当前点击聚焦的目标指标分组（如 `读IOPS`、`写IOPS` 或自定义组名）。支持脚本实施**列投影剪枝（Column Projection Pruning）**，只解析目标指标列，跳过无关字段的转换和内存分配。
-  - `CHART_MAX_POINTS`：目标前端最佳渲染点数（默认 `1500`）。海量日志建议在脚本内部进行原地分桶抽样（保留极值峰值），将输出点数稳定在此规模，保证极速序列化与传输。
+### 3.1 命令行参数 (Command-Line Arguments)
+- **参数 1 (`sys.argv[1]` / `$1`)**：**待解析目标日志文件的宿主机绝对路径**。
+- **说明**：系统在归档包上传入库时已在本地完成解压，脚本接收到的始终是**未压缩的本地文件绝对路径**，无需自行实现 tar/gz/zip 解包逻辑。
+- **参数示例**：
+  - Python：`log_file_path = sys.argv[1]`
+  - Bash：`LOG_FILE="$1"`
 
-### 2. 输出契约 (Output Contract)
-- **纯净 stdout 输出**：脚本有且仅能在标准输出（`stdout`）打印**一份合法的 JSON 字符串**。
-- **禁止污染 stdout**：切勿在 `stdout` 随意使用 `print("debug log...")` 或输出多余的日志提示，否则会导致 JSON 解析失败！调试信息请输出至标准错误 `stderr`（如 `sys.stderr.write(...)`）。
-- **退出码规范**：解析成功必须正常退出（退出码 `0`）；若遇到不可恢复错误可退出非 0，Worker 会捕获 `stderr` 报错并向前端反馈。
+### 3.2 计算下推环境变量 (Push-Down Environment Variables)
+Worker 在启动脚本进程时，会自动向其注入以下上下文环境变量。编写脚本时**强烈建议读取并据此实施原地优化**：
 
-### 3. 加载速度保障体系与脚本开发最佳实践
+| 环境变量名 | 类型 | 示例值 | 作用说明与优化建议 |
+| :--- | :--- | :--- | :--- |
+| `CHART_START_TIME` | string | `2026-09-16 10:00:00` 或 `10:00:00` | **时间窗口起始点**。当前端框选局部时间段进行放大分析时传入。脚本应实施**行剪枝（Row Pruning）**：未到达该时间的行直接 `continue` 跳过复杂的文本切分与转换。 |
+| `CHART_END_TIME` | string | `2026-09-16 10:30:00` 或 `10:30:00` | **时间窗口结束点**。脚本应实施**提前终止（Early Exit）**：当前行时间戳一旦超过该值，直接 `break` 结束文件扫描，避免扫描后续数十 GB 无用内容。 |
+| `CHART_TARGET_GROUP` | string | `时延指标 (ms)` 或 `latency` | **用户聚焦的目标分组**。当前端用户点击特定指标分组 Tab 时传入。脚本应实施**列投影剪枝（Column Projection）**：仅提取属于该组的目标列，跳过其余数十列的浮点解析和哈希表分配。 |
+| `CHART_MAX_POINTS` | integer | `1500` | **前端最佳渲染点数建议**。对于采样极度密集（如 100Hz）的海量日志，建议脚本在内存中按时间步长粗粒度分桶抽样，使输出点数稳定在此规模，极大削减序列化耗时。 |
 
-对于百兆甚至吉字节级的分布式性能日志，如何保证脚本解析与图表加载的速度？系统框架与自定义脚本之间形成了一套**分工协同的四层加速保障体系**：
-
-#### 体系一：框架层透明加速（零改造，平台自动保驾护航）
-1. **两级持久化指纹缓存（二级缓存，二次秒开 < 1ms）**：
-   - 框架基于 `(日志文件绝对路径 + 物理文件大小 + 最后修改时间 mtime + 规则ID + 视口窗口 + 目标分组)` 计算 SHA-256 唯一指纹；
-   - 只要源日志文件内容未变，**第二次加载直接走内存/磁盘 JSON 缓存，耗时 < 1ms**，彻底绕过外部脚本子进程拉起开销。
-2. **全维度预降采样缓存与 0ms 瞬间换组（Full-Dimension Cache）**：
-   - 当自定义脚本输出包含多个指标分组（Groups）时，框架首次解析后会自动将全维度全量预降采样数据沉淀至缓存；
-   - 用户在前端各个分组 Tab 之间互相切换时，**框架在内存中进行 0.1ms 快速切片过滤，不再重复调用外部脚本，实现 0ms 瞬间秒开**。
-3. **内核级 Min-Max 极值降采样（DownsampleMinMax 兜底）**：
-   - 即使脚本不小心吐出了数万甚至数十万个采样点，框架在 Go 原生层会以微秒级耗时将其极速压缩至 1,500~3,000 点，同时 **100% 完好保留所有的突发性能尖峰与波谷**；
-   - 杜绝因点位爆炸导致浏览器 Canvas/SVG 卡死崩溃或网络传输巨型 JSON。
-4. **统计学突变检测补全**：
-   - 脚本无需手写复杂的统计学方差分析，只需输出指标序列，框架层会自动根据中位数基线跃变比率（Ratio Spike）识别并标红异常点。
-
-#### 体系二：利用计算下推（Push-Down）进行原地剪枝
-在编写自定义脚本时，建议读取环境变量并进行原地剪枝，避免做无用功：
-- **行过滤（Row Pruning）**：通过 `CHART_START_TIME` 过滤非目标时间段：
-  ```python
-  start_time = os.environ.get("CHART_START_TIME", "")
-  if start_time and cur_time < start_time:
-      continue
-  ```
-- **提前终止（Early Exit）**：通过 `CHART_END_TIME` 提前 `break` 结束循环，后续数十吉字节无需扫描：
-  ```python
-  end_time = os.environ.get("CHART_END_TIME", "")
-  if end_time and cur_time > end_time:
-      break
-  ```
-- **列投影剪枝（Column Projection）**：通过 `CHART_TARGET_GROUP` 只解析目标组指标列，跳过其余数十列的浮点解析与哈希表分配。
-
-#### 体系三：高性能脚本编码规范（以 Python 为例）
-1. **流式生成器逐行读取，严禁一次性载入内存**：
-   使用 `for line in f:` 迭代器，杜绝 `f.readlines()`，使进程内存占用恒定在 `< 15MB`。
-2. **字符串前缀轻量探测，严禁逐行滥用正则表达式**：
-   在循环体内部，优先使用轻量且经过 C 语言优化的 `line.startswith(...)` 或 `in` 判定，跳过无效行；仅在匹配成功时才做字符切分。
-3. **过滤无意义虚拟设备**：
-   直接过滤掉系统的 `loop*`、`ram*`、`dm-crypt` 等虚拟设备，只提取关键存储盘或业务指标。
-4. **数值瘦身与保留两位小数**：
-   指标浮点数使用 `round(val, 2)`，避免输出 `0.14000000000000001` 等冗余字符，削减 70% 的 JSON 序列化体积。
-5. **规范化 24 小时制时间戳**：
-   若日志为 12 小时制（含 AM/PM），务必转换为标准的 `YYYY-MM-DD HH:MM:SS` 或 `HH:MM:SS`。
-
-#### 体系四：高频超大日志升级方案——微内核 Go 原生插件（INativeChartParser）
-对于高频巡检且体积达 **几十 GB** 的日志，外部脚本即使再优化也受限于单进程解释器启动开销与单核吞吐瓶颈。
-此时可在框架的 [`internal/worker/chart_engine.go`](file:///home/jason/code/distribute-storage-log-alalyzer/internal/worker/chart_engine.go) 中实现 `INativeChartParser` 接口：
-```go
-type INativeChartParser interface {
-    ID() string
-    Name() string
-    Description() string
-    Match(rule *model.ChartScriptRule, targetFilePath string) bool
-    ParseStream(ctx context.Context, pCtx NativeParseContext) (*model.ChartDataResponse, error)
-}
-```
-实现后通过 `RegisterNativeParser(...)` 注册，即可直接享有**框架多核 CPU 并行分块 Map-Reduce 流式扫描能力**，吞吐性能突破 **> 500MB/s**。
-
-#### 系统配置保护参数：
-- `CHART_SCRIPT_MAX_OUTPUT_MB`：脚本标准输出字节上限（默认 100MB），超出会保护性拦截；
-- `CHART_SCRIPT_TIMEOUT_SEC`：脚本执行超时保护（默认 120 秒），防止死循环。
-
-### 4. 环境与解释器支持
-- 系统默认内置 `/usr/bin/python3`，同时支持配置为 `/bin/bash`、`/bin/sh`、`/usr/bin/perl` 或用户环境内的任意执行程序。
+### 3.3 系统安全与防护参数 (可由管理员全局配置)
+系统在运行时提供以下全局环境变量保护节点不被劣质脚本拖垮：
+- `CHART_SCRIPT_TIMEOUT_SEC`：单次脚本执行超时阈值，**系统默认设置为 120 秒**。超时会自动向子进程发送 `SIGKILL` 强行终止；
+- `CHART_SCRIPT_MAX_OUTPUT_MB`：脚本 `stdout` 输出大小上限，**系统默认设置为 100MB**。超过该阈值会直接拦截并提示优化。
 
 ---
 
-## 4. 输出 JSON 数据协议详解
+## 4. 脚本输出 JSON 数据协议规范 (Output Contract)
 
-脚本执行完毕后，向 `stdout` 输出的 JSON 协议完整定义如下：
+脚本必须且只能通过**标准输出 (`stdout`)** 打印一份**合法的 JSON 字符串**。
+
+### 4.1 通信纯净性原则
+> [!CAUTION]
+> **严禁向标准输出 (`stdout`) 打印任何调试信息、临时日志或警告文本！**
+> 任何类似 `print("DEBUG: processing line 100")` 的非 JSON 文本都会导致 Worker 解析 JSON 失败。
+> **调试信息请一律输出至标准错误 (`stderr`)**：
+> - Python：`import sys; sys.stderr.write("DEBUG info\n")`
+> - Bash：`echo "DEBUG info" >&2`
+
+### 4.2 完整 JSON Schema 定义
 
 ```json
 {
-  "title": "图表主标题 (例如: Linux iostat 磁盘利用率分析)",
-  "description": "图表说明信息 (可选)",
+  "title": "Linux iostat 磁盘性能与时延多维时序分析",
+  "description": "监控各磁盘在时延、队列深度、吞吐量与饱和度四维分组下的性能表现",
   "x_axis": {
-    "label": "X 轴含义说明 (例如: 采样时间)",
+    "label": "采样时间",
     "type": "time",
     "data": [
-      "10:00:01",
-      "10:00:02",
-      "10:00:03"
+      "2026-09-16 10:00:01",
+      "2026-09-16 10:00:02",
+      "2026-09-16 10:00:03"
     ]
   },
-  "series": [
+  "groups": [
     {
-      "name": "sda",
-      "unit": "%",
-      "chart_type": "line",
-      "data": [12.5, 96.97, 23.1]
+      "id": "latency",
+      "name": "时延指标 (ms)",
+      "unit": "ms",
+      "description": "读写服务时延与排队耗时"
     },
     {
-      "name": "sdb",
+      "id": "saturation",
+      "name": "利用率与饱和度 (%)",
+      "unit": "%",
+      "description": "磁盘利用率百分比"
+    }
+  ],
+  "series": [
+    {
+      "name": "sda 读时延 (r_await)",
+      "group": "时延指标 (ms)",
+      "target": "sda",
+      "metric": "r_await",
+      "unit": "ms",
+      "chart_type": "line",
+      "tags": {
+        "device": "sda",
+        "type": "read"
+      },
+      "data": [1.25, 45.8, 1.30]
+    },
+    {
+      "name": "sda 磁盘利用率 (%util)",
+      "group": "利用率与饱和度 (%)",
+      "target": "sda",
+      "metric": "%util",
       "unit": "%",
       "chart_type": "line",
-      "data": [5.2, 8.4, 6.1]
+      "tags": {
+        "device": "sda"
+      },
+      "data": [12.5, 98.6, 23.1]
     }
   ],
   "anomalies": [
     {
-      "time": "10:00:02",
+      "time": "2026-09-16 10:00:02",
       "index": 1,
-      "metric": "sda",
-      "value": 96.97,
+      "metric": "sda 磁盘利用率 (%util)",
+      "value": 98.6,
       "severity": "CRITICAL",
-      "reason": "设备 sda 磁盘利用率突变达到 96.97%",
-      "line_number": 5403
+      "reason": "设备 sda 磁盘利用率突增至 98.6%，存在严重堵塞",
+      "line_number": 5403,
+      "diff": 86.1
     }
   ]
 }
 ```
 
-### 字段说明表
+### 4.3 协议字段规范明细表
 
-| 字段层级 | 字段名 | 类型 | 必填 | 详细作用与规范 |
-| :--- | :--- | :--- | :---: | :--- |
-| **根节点** | `title` | string | 是 | 图表展示弹窗的主标题。 |
-| | `description` | string | 否 | 业务描述说明，展示在弹窗左下角。 |
-| | `groups` | array[object] | 否 | **指标多维度分组元数据列表**。包含 `key`, `name`（如“时延指标 (ms)”）, `unit` 等。未声明时后端自动启发式推导。 |
-| **x_axis** | `label` | string | 否 | X 轴名称（如“采样时间”）。 |
-| | `type` | string | 否 | 固定为 `"time"` 或 `"category"`。 |
-| | `data` | array[string] | 是 | **时间轴数组**，强烈推荐包含完整年月日时分秒（如 `YYYY-MM-DD HH:MM:SS`，例如 `2026-09-16 14:30:15`）。前端图表原生支持年月日与时分秒分层渲染，且支持跨午夜多日追踪。 |
-| **series** | `name` | string | 是 | **指标/设备名称**（如 `sda 读时延 (r_await)`）。此名称展示在图例与指标下拉筛选框中。 |
-| | `group` | string | 否 | **所属业务分组**（如 `时延指标 (ms)`、`吞吐量与 IOPS`、`利用率与饱和度 (%)`）。用于前端多 Tab 隔离展示。 |
-| | `target` | string | 否 | **所属目标实体**（如 `sda`、`nvme0n1`）。用于前端多设备模糊搜索和 Top 5 聚焦。 |
-| | `metric` | string | 否 | **原子指标名称**（如 `r_await`、`%util`）。 |
-| | `unit` | string | 否 | 指标数值单位（如 `%`、`MB/s`、`IOPS`、`ms`）。 |
-| | `chart_type` | string | 否 | 图表类型，默认 `"line"`（折线面积图）。 |
-| | `tags` | object | 否 | 键值对标签元数据（如 `{"device": "sda"}`）。 |
-| | `data` | array[number] | 是 | **时序数值数组**，其长度**必须与 `x_axis.data` 的长度完全一致**。 |
-| **anomalies** | *(列表)* | array[object] | 否 | **识别出的突变/告警事件列表**（若未指定，后端会自动执行差分斜率跃变识别）。 |
-| anomalies[] | `time` | string | 是 | 突变发生的具体时间戳（如 `10:15:00`）。 |
-| | `index` | number | 是 | **该突变点在 `x_axis.data` 中的下标索引**（0-indexed），用于图表在波峰处精确打上红色发光标记圈。 |
-| | `metric` | string | 是 | **突变所属的指标名称**（如 `sda 磁盘利用率 (%util)`）。 |
-| | `value` | number | 是 | 突变发生时的瞬时值（如 `96.97`）。 |
-| | `severity` | string | 是 | 严重程度，取值 `"CRITICAL"`（高危，红色圆点与虚线）或 `"WARNING"`（告警，橙黄色）。 |
-| | `reason` | string | 否 | 突变原因描述（如 `利用率骤增突破 95%`）。 |
-| | `line_number` | number | 否 | **原始日志文件中的物理行号**（1-indexed）。用于直达目标行（若未提供，系统会自动降级采用时间戳反查定位）。 |
+| 字段路径 | 类型 | 必填 | 规范与业务语义 |
+| :--- | :--- | :---: | :--- |
+| **`title`** | string | **是** | 图表主标题，展示在弹窗顶栏。应准确反映数据来源与分析主题。 |
+| **`description`** | string | 否 | 图表辅助描述说明，展示在弹窗左下角或工具条上。 |
+| **`x_axis.label`** | string | 否 | X 轴名称说明（如“采样时间”）。 |
+| **`x_axis.type`** | string | 否 | X 轴数据类型，固定为 `"time"` 或 `"category"`，默认 `"time"`。 |
+| **`x_axis.data`** | array[string] | **是** | **时间戳序列数组**。强烈推荐统一采用标准 24 小时制：`YYYY-MM-DD HH:MM:SS`（例如 `2026-09-16 10:00:01`）。若源日志只有时分秒亦可为 `HH:MM:SS`。前端据此对齐横坐标，且原生支持跨午夜多日追踪。 |
+| **`groups`** | array[object] | 否 | **指标多维度业务分组列表**。定义指标在前端 Tab 中的归类划分。未指定时框架会自动提取 series 中的 group 进行自适应归类。 |
+| `groups[].id` | string | **是** | 分组唯一代号（英文标识，如 `latency`、`throughput`、`saturation`）。 |
+| `groups[].name` | string | **是** | 分组展示名称（如 `时延指标 (ms)`），与 `series[].group` 严格对应。 |
+| `groups[].unit` | string | **是** | 该分组主要单位（如 `ms`、`MB/s`、`%`、`IOPS`）。 |
+| `groups[].description` | string | 否 | 分组详细说明，鼠标悬浮 Tab 时展示。 |
+| **`series`** | array[object] | **是** | **具体的指标时序系列列表**。每个元素代表图表上的一条折线或柱状系列。 |
+| `series[].name` | string | **是** | **指标展示全名**（如 `sda 读时延 (r_await)`）。用于图例、筛选下拉菜单及气泡提示。 |
+| `series[].group` | string | **是** | **所属业务分组名称**（如 `时延指标 (ms)`）。必须与 `groups` 中的某项对应。 |
+| `series[].target` | string | 否 | **所属监控实体/目标设备**（如 `sda`、`eth0`、`total`、`root`）。用于前端多设备快速过滤和 Top 5 锁定。 |
+| `series[].metric` | string | 否 | **原子指标标识**（如 `r_await`、`util`、`rx_kb`）。 |
+| `series[].unit` | string | **是** | 指标数值单位（如 `%`、`MB/s`、`ms`、`IOPS`、`blocks`）。 |
+| `series[].chart_type` | string | 否 | 图表绘制形式，可选 `"line"`（折线面积图，默认）或 `"bar"`（柱状图）。 |
+| `series[].tags` | object | 否 | 键值对元数据标签，如 `{"device": "sda", "direction": "read"}`。 |
+| `series[].data` | array[number] | **是** | **时序数值数组**。**其数组长度必须与 `x_axis.data` 完全一致**，空缺值请补 `0.0` 或相应缺失值。 |
+| **`anomalies`** | array[object] | 否 | **识别出的突变异常/告警事件列表**（可选，未指定时框架自动执行 3-Sigma 跃变检测）。 |
+| `anomalies[].time` | string | **是** | 突变发生的具体时间戳（需与 `x_axis.data` 中的某一项匹配）。 |
+| `anomalies[].index` | integer | **是** | **该突变点在 `x_axis.data` 中的下标索引（0-indexed）**。图表引擎据此在曲线波峰上高亮绘制红色警示同心圆。 |
+| `anomalies[].metric` | string | **是** | **突变所属的指标全名**，需与对应 `series[].name` 一致以实现视图联动。 |
+| `anomalies[].value` | number | **是** | 突变时刻的瞬时数值（如 `98.6`）。 |
+| `anomalies[].severity` | string | **是** | 告警严重级别，取值 `"CRITICAL"`（高危，红色圆点与虚线）或 `"WARNING"`（预警，橙黄色）。 |
+| `anomalies[].reason` | string | 否 | 突变原因描述（如 `利用率骤增突破 95%`）。 |
+| `anomalies[].line_number` | integer | 否 | **原始日志文件中的绝对物理行号（1-indexed）**。用于前端点击直接穿透定位至原始日志。 |
+| `anomalies[].diff` | number | 否 | 突变跳变差值，用于排序 Top 变化幅度。 |
 
-### 💡 特殊场景：如果脚本未输出 `anomalies` 突变列表，系统如何处理？
-
-系统设计了双重**全自动兜底机制**，即使脚本开发者只输出了单纯的时序点位 `series.data` 和 `x_axis.data`，系统依然能够实现“突变识别”与“日志跳转”：
-
-1. **自动突变识别（后端 Go 框架算法引擎）**：
-   - 当 Worker 检测到脚本输出的 `anomalies` 为空时，会自动调用内置的 `detectAnomalies()` 算法引擎；
-   - **一阶差分 3-Sigma 离群跃变检测**：计算相邻点变化量 $|\Delta y| = |y_i - y_{i-1}|$，当某个跃变量超过均值 3 倍标准差（$|\Delta y| > \mu + 3\sigma$）且单步波动大于 10 时，自动识别为异常突刺或断崖；
-   - **高水位危险阈值突破**：当指标数值突破 90% 自动生成 `WARNING`，突破 95% 自动生成 `CRITICAL`；
-   - 自动生成带波峰位置 `index`、指标名称 `metric`、时间戳 `time` 及原因 `reason` 的突变事件，图表照常绘制红色高亮圆点和底栏告警。
-
-2. **自动跳转日志行（前端时间戳反查降级）**：
-   - 若脚本未传递 `line_number`（此时突变对象的 `line_number` 为空或 0），前端点击【📄 跳转行】或 Tooltip 中的跳转按钮时，会自动**平滑降级为使用突变时刻的时间戳（如 `10:15:00`）作为特征词**；
-   - 唤起日志全文浏览器并自动执行关键词检索，将视口平滑滚动并高亮定位到日志中出现该时间戳的对应行；
-   - **最佳实践建议**：虽然有时间戳反查兜底，但仍**强烈推荐在脚本循环中顺手记录 `line_idx`**。因为日志中可能存在多行相同的时间戳，直接传递物理行号可实现 100% 毫无歧义的源码级直达！
+### 4.4 框架对缺省字段的自愈兜底机制
+1. **自动突变检测兜底**：若脚本未输出 `anomalies`（或返回空数组），Worker 会自动在原始高精点位上运行 **一阶差分 3-Sigma 离群跃变算法** 与高水位突破检测，自动补全突变点并在波峰打标；
+2. **日志行号反查兜底**：若脚本未输出 `line_number`，前端点击【📄 跳转行】时会自动降级为**时间戳特征反查模式**，通过检索该时刻的时间文本定位并高亮目标行。
 
 ---
 
-## 5. 多场景实战开发范例
+## 5. 前端交互与可视化体验规范
 
-### 范例一：Linux `iostat` 全磁盘多维度性能指标解析 (Python)
+编写合规的脚本不仅能在图表中展示曲线，还能完美解锁系统的先进交互特性：
 
-该脚本可直接用于解析 `iostat -xz 1` 连续采集的日志，解析全量磁盘设备并在四大业务维度（时延、队列与IO大小、吞吐量/IOPS、利用率）间隔离展示。
+### 5.1 指标悬浮气泡深度交互（Tooltip Hover & Click-to-Pin）
+1. **悬停粘滞与防抖桥接**：
+   - 当鼠标滑离画布边缘移向提示气泡时，前端提供 250ms 防抖安全过渡，气泡不会突兀消失；
+   - 鼠标滑入气泡内部后自动保持停留，便于用户阅读详细数据或选中文字进行复制。
+2. **单击锁定（Click-to-Pin）与一键解锁**：
+   - 用户可**在画布上单击任意数据点**或点击气泡右上角 **`📌 锁定`** 按钮，将气泡固定在当前采样时刻；
+   - 锁定状态下，边框呈现高亮发光态（`.chart-tooltip-pinned`），用户可在页面任意位置滚动、查阅，按键盘 **`Esc`** 快捷键或点击 **`✕`** 按钮即可快速解除锁定。
+3. **渐进式展开与指标搜索过滤**：
+   - **默认精炼展示**：气泡内部默认按数值大小降序排列，优先呈现前 8 项（Top 8）最活跃指标，避免过多指标遮挡整个屏幕；
+   - **一键展开全部**：指标数超过 8 项时，底部呈现操作栏：`🔽 展开更多 (还有 N 项指标/设备)`，点击后平滑展开并在最大高度 220px 的精致半透明滚动容器内浏览全部指标；
+   - **即时快速检索**：当指标数超过 10 项且展开时，气泡顶部自动出现微型搜索输入框 `🔍 快速过滤指标/设备...`，支持输入关键字（如 `nvme`、`eth0`、`read`、`shm`）即时高亮过滤。
+4. **智能视口避让（Viewport Flip Collision）**：
+   - 气泡具备自动边界探测能力，当数据点靠近浏览器右侧或底部边缘时，气泡自动反转至左侧或上方展示，彻底杜绝浮层溢出截断。
+
+### 5.2 业务维度隔离与视图联动
+- **多 Tab 分组隔离**：前端根据脚本返回的 `groups` 元数据自动渲染顶部分组切换 Tab，用户可在“时延”、“吞吐量”、“利用率”之间无缝切换；
+- **设备下拉与告警联动**：在右上角下拉框中筛选特定设备（如 `sda`）时，画布曲线、探针气泡以及底栏的 **`🚨 突变告警 (N 处)`** 会同步联动，仅过滤展示所选设备的告警条目。
+
+---
+
+## 6. 脚本开发最佳实践指南 (Best Practices)
+
+为保证自定义脚本在处理数十兆乃至数十吉字节日志时的极致性能与稳定性，请务必遵循以下七大最佳实践：
+
+### 实践一：流式逐行迭代，严禁一次性加载全文件
+```python
+# ❌ 错误示范：一次性 readlines 会导致百兆日志消耗数 GB 内存，甚至引发 OOM
+lines = f.readlines()
+
+# ✅ 正确示范：使用 Python 生成器逐行迭代，内存恒定在 < 15MB
+with open(log_file_path, "r", encoding="utf-8", errors="ignore") as f:
+    for raw_line in f:
+        line = raw_line.strip()
+        # 处理逻辑...
+```
+
+### 实践二：充分利用计算下推（Push-Down）进行原地三步剪枝
+```python
+import os
+
+start_time = os.environ.get("CHART_START_TIME", "")
+end_time = os.environ.get("CHART_END_TIME", "")
+target_group = os.environ.get("CHART_TARGET_GROUP", "")
+
+for line in f:
+    # 1. 快速提取时间戳 (假设每行前 19 位为时间戳)
+    curr_time = line[:19]
+
+    # 2. 行剪枝 (Row Pruning)：未进入时间窗口的行直接跳过
+    if start_time and curr_time < start_time:
+        continue
+
+    # 3. 提前终止 (Early Exit)：超出时间窗口直接 break 结束循环
+    if end_time and curr_time > end_time:
+        break
+
+    # 4. 列投影剪枝 (Column Projection)：若指定了目标分组，只解析该组列
+    if target_group and target_group != "全部":
+        # 仅处理属于 target_group 的字段，跳过无关列的 float() 转换
+        pass
+```
+
+### 实践三：维护物理行号，实现 100% 精确的日志跳转闭环
+在主循环中维护自增行号 `line_idx`，在识别突变异常时一并输出 `"line_number": line_idx`：
+```python
+line_idx = 0
+for raw_line in f:
+    line_idx += 1
+    # 识别出异常时：
+    anomalies.append({
+        "time": curr_time,
+        "index": curr_point_idx,
+        "metric": "sda 利用率",
+        "value": 98.5,
+        "severity": "CRITICAL",
+        "reason": "利用率超过 95%",
+        "line_number": line_idx  # 👈 记录物理行号，支持一键穿透直达
+    })
+```
+
+### 实践四：多层抗噪过滤（前置过滤 + 尾部数值类型完备校验）
+生产环境日志常夹杂 Syslog、内核 Call Trace、dmesg 报错、Shell 循环命令等非结构化文本。推荐采用两阶段过滤：
+```python
+# 阶段 1：零分配前置快速关键字过滤
+NOISE_KEYWORDS = ("kernel:", "systemd", "error", "trace", "while true", "sleep ")
+if any(kw in line for kw in NOISE_KEYWORDS):
+    continue
+
+# 阶段 2：数据行尾部字段完备校验
+parts = line.split()
+if len(parts) >= 6:
+    try:
+        # 确保关键数值列均为有效数字
+        val1 = float(parts[-2])
+        val2 = float(parts[-1])
+    except ValueError:
+        continue  # 非法文本行，作为噪声安全跳过
+```
+
+### 实践五：时间戳规整为标准 24 小时制，校准跨午夜翻转
+确保输出的时间戳格式统一为 `YYYY-MM-DD HH:MM:SS`。若日志仅包含时间，可通过检测小时数从 `23` 跳变到 `0` 自动为日期累加 1 天：
+```python
+if last_hour >= 0 and hour < last_hour and (last_hour - hour) >= 12:
+    # 跨过午夜零点，自然日加 1
+    curr_date = curr_date + datetime.timedelta(days=1)
+last_hour = hour
+```
+
+### 实践六：浮点数保留两位小数，时序数组等长安全对齐
+1. 使用 `round(val, 2)` 格式化浮点数，可精简 70% 的 JSON 体积，显著加快网络传输与前端反序列化；
+2. 确保每一个 `series.data` 数组的长度都与 `x_axis.data` 严格相等。若某些指标在特定时间点未上报，使用 `0.0` 补齐：
+```python
+total_points = len(timestamps)
+for s in series:
+    if len(s["data"]) < total_points:
+        s["data"].extend([0.0] * (total_points - len(s["data"])))
+```
+
+### 实践七：调试日志重定向至 stderr
+严禁使用 `print()` 打印非 JSON 字符串，所有调试输出均显式写入 `sys.stderr`：
+```python
+import sys
+# 正确记录调试日志的方式
+sys.stderr.write(f"[DEBUG] 已扫描 {line_idx} 行，当前提取到 {len(timestamps)} 个采样点\n")
+```
+
+---
+
+## 7. 生产级多场景开发范例库
+
+### 范例一：Linux `iostat` 全盘多维度性能解析脚本 (Python)
+该脚本完整示范了计算下推剪枝、多维度分组（Groups）、物理行号追踪、浮点瘦身与突变打标：
 
 ```python
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Linux iostat -xz 1 全盘多维度性能时序解析脚本
+生产级 Linux iostat -xz 1 全盘多维度时序解析脚本
+支持计算下推剪枝、时延/队列/吞吐/利用率 4 维分组与穿透行号追踪
 """
 import sys
+import os
 import re
 import json
 from collections import defaultdict
 
+# 1. 定义四大业务分组
 GROUPS = [
-    {"key": "latency", "name": "时延指标 (ms)", "unit": "ms", "description": "读写/丢弃/刷盘响应耗时与服务时延 (r_await, w_await, d_await, f_await, await, svctm)"},
-    {"key": "queue_size", "name": "IO 大小与队列", "unit": "KB", "description": "请求平均尺寸与队列深度积压 (rareq-sz, wareq-sz, dareq-sz, avgrq-sz, aqu-sz, avgqu-sz)"},
-    {"key": "throughput", "name": "吞吐量与 IOPS", "unit": "IOPS / KB/s", "description": "每秒读写/丢弃/刷盘操作数与带宽 (r/s, w/s, d/s, f/s, rkB/s, wkB/s, dkB/s)"},
-    {"key": "saturation", "name": "利用率与饱和度 (%)", "unit": "%", "description": "磁盘设备时间占用比与饱和度 (%util)"}
+    {"id": "latency", "name": "时延指标 (ms)", "unit": "ms", "description": "读写响应耗时与服务时延 (r_await, w_await, await)"},
+    {"id": "queue_size", "name": "IO 大小与队列", "unit": "KB", "description": "请求平均尺寸与队列深度积压 (rareq-sz, wareq-sz, aqu-sz)"},
+    {"id": "throughput", "name": "吞吐量与 IOPS", "unit": "IOPS / KB/s", "description": "每秒读写操作数与带宽 (r/s, w/s, rkB/s, wkB/s)"},
+    {"id": "saturation", "name": "利用率与饱和度 (%)", "unit": "%", "description": "磁盘设备时间占用比与饱和度 (%util)"}
 ]
 
 METRIC_MAP = {
-    # 时延指标 (兼容新内核 d_await/f_await 与老内核 await/svctm)
     "r_await":  ("时延指标 (ms)", "读时延 (r_await)", "ms"),
     "w_await":  ("时延指标 (ms)", "写时延 (w_await)", "ms"),
-    "d_await":  ("时延指标 (ms)", "丢弃时延 (d_await)", "ms"),
-    "f_await":  ("时延指标 (ms)", "刷盘时延 (f_await)", "ms"),
-    "await":    ("时延指标 (ms)", "平均响应时延 (await)", "ms"),
-    "svctm":    ("时延指标 (ms)", "服务耗时 (svctm)", "ms"),
-    # IO 大小与队列 (兼容新内核 dareq-sz 与老内核 avgrq-sz/avgqu-sz)
+    "await":    ("时延指标 (ms)", "平均时延 (await)", "ms"),
     "rareq-sz": ("IO 大小与队列", "读请求大小 (rareq-sz)", "KB"),
     "wareq-sz": ("IO 大小与队列", "写请求大小 (wareq-sz)", "KB"),
-    "dareq-sz": ("IO 大小与队列", "丢弃请求大小 (dareq-sz)", "KB"),
-    "avgrq-sz": ("IO 大小与队列", "平均扇区大小 (avgrq-sz)", "sectors"),
     "aqu-sz":   ("IO 大小与队列", "队列深度 (aqu-sz)", "ops"),
-    "avgqu-sz": ("IO 大小与队列", "平均队列深度 (avgqu-sz)", "ops"),
-    # 吞吐量与 IOPS (兼容新内核 d/s, f/s, dkB/s 及老内核 rsec/s, wsec/s)
     "r/s":      ("吞吐量与 IOPS", "读 IOPS (r/s)", "IOPS"),
     "w/s":      ("吞吐量与 IOPS", "写 IOPS (w/s)", "IOPS"),
-    "d/s":      ("吞吐量与 IOPS", "丢弃/TRIM IOPS (d/s)", "IOPS"),
-    "f/s":      ("吞吐量与 IOPS", "刷盘/Flush IOPS (f/s)", "IOPS"),
     "rkB/s":    ("吞吐量与 IOPS", "读吞吐 (rkB/s)", "KB/s"),
     "wkB/s":    ("吞吐量与 IOPS", "写吞吐 (wkB/s)", "KB/s"),
-    "dkB/s":    ("吞吐量与 IOPS", "丢弃吞吐 (dkB/s)", "KB/s"),
-    "rMB/s":    ("吞吐量与 IOPS", "读吞吐 (rMB/s)", "MB/s"),
-    "wMB/s":    ("吞吐量与 IOPS", "写吞吐 (wMB/s)", "MB/s"),
-    "dMB/s":    ("吞吐量与 IOPS", "丢弃吞吐 (dMB/s)", "MB/s"),
-    "rsec/s":   ("吞吐量与 IOPS", "读扇区率 (rsec/s)", "sec/s"),
-    "wsec/s":   ("吞吐量与 IOPS", "写扇区率 (wsec/s)", "sec/s"),
-    # 利用率与饱和度
     "%util":    ("利用率与饱和度 (%)", "磁盘利用率 (%util)", "%")
 }
 
 def parse_iostat(log_file_path):
+    # 读取下推环境变量
+    start_time_env = os.environ.get("CHART_START_TIME", "").strip()
+    end_time_env = os.environ.get("CHART_END_TIME", "").strip()
+    target_group_env = os.environ.get("CHART_TARGET_GROUP", "").strip()
+
     timestamps, seen_ts = [], set()
     current_time, current_headers = "", []
     dev_metrics = defaultdict(lambda: defaultdict(list))
-    anomalies, line_idx = [], 0
+    anomalies = []
+    line_idx = 0
 
-    re_time = re.compile(r"^(?:Time:\s+)?(\d{2}/\d{2}/\d{2,4}\s+\d{2}:\d{2}:\d{2}|\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}|\d{2}:\d{2}:\d{2})")
+    re_time = re.compile(r"^(?:Time:\s+)?(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}|\d{2}/\d{2}/\d{2,4}\s+\d{2}:\d{2}:\d{2}|\d{2}:\d{2}:\d{2})")
 
     with open(log_file_path, "r", encoding="utf-8", errors="ignore") as f:
         for raw_line in f:
@@ -325,9 +421,17 @@ def parse_iostat(log_file_path):
             if not line:
                 continue
 
+            # 匹配时间戳行
             tm = re_time.match(line)
             if tm:
                 current_time = tm.group(1)
+                # 行剪枝优化：若指定了起始时间，未达起始时间的直接跳过
+                if start_time_env and current_time < start_time_env:
+                    continue
+                # 提前终止优化：若超过结束时间直接 break
+                if end_time_env and current_time > end_time_env:
+                    break
+
                 if current_time not in seen_ts:
                     timestamps.append(current_time)
                     seen_ts.add(current_time)
@@ -337,54 +441,75 @@ def parse_iostat(log_file_path):
             if not parts:
                 continue
 
-            if parts[0].rstrip(":").lower() == "device":
+            # 匹配表头行 (Device / 设备)
+            if parts[0].rstrip(":").lower() in ("device", "设备"):
                 current_headers = [p.rstrip(":").lower() for p in parts]
                 continue
 
+            # 匹配磁盘数据行
             if len(parts) >= 2 and not parts[0].isdigit() and not parts[0].startswith("avg-cpu"):
                 dev = parts[0]
+                # 过滤虚拟设备
+                if dev.startswith(("loop", "ram", "dm-")):
+                    continue
+
                 if current_headers and len(current_headers) >= len(parts):
                     for i, val_str in enumerate(parts[1:]):
                         col = current_headers[i + 1]
                         if col in METRIC_MAP:
+                            group_name, metric_desc, unit = METRIC_MAP[col]
+                            # 列投影剪枝：若用户聚焦特定分组，跳过无关分组的解析
+                            if target_group_env and target_group_env not in (group_name, "全部"):
+                                continue
+
                             try:
-                                dev_metrics[dev][col].append(float(val_str))
+                                val = round(float(val_str), 2)
+                                dev_metrics[dev][col].append(val)
                             except ValueError:
                                 pass
 
-                # 实时捕获 %util 突变
+                # 识别利用率高危突变并记录物理行号
                 if "%util" in dev_metrics[dev] and dev_metrics[dev]["%util"]:
                     util = dev_metrics[dev]["%util"][-1]
-                    if util >= 85.0:
+                    if util >= 90.0:
                         anomalies.append({
                             "time": current_time or str(line_idx),
-                            "index": len(timestamps) - 1,
+                            "index": max(0, len(timestamps) - 1),
                             "metric": f"{dev} 磁盘利用率 (%util)",
                             "value": util,
                             "severity": "CRITICAL" if util >= 95.0 else "WARNING",
                             "reason": f"设备 {dev} 磁盘利用率骤增达到高水位 {util:.1f}%",
-                            "line_number": line_idx
+                            "line_number": line_idx,
+                            "diff": util - 50.0
                         })
 
+    # 构建标准 Series
     series = []
+    total_len = len(timestamps)
     for dev in sorted(dev_metrics.keys()):
-        for metric_key, values in dev_metrics[dev].items():
-            if metric_key in METRIC_MAP:
-                grp, metric_desc, unit = METRIC_MAP[metric_key]
+        for col, values in dev_metrics[dev].items():
+            if col in METRIC_MAP:
+                grp_name, metric_desc, unit = METRIC_MAP[col]
+                # 安全等长对齐
+                if len(values) < total_len:
+                    values.extend([0.0] * (total_len - len(values)))
+                elif len(values) > total_len:
+                    values = values[:total_len]
+
                 series.append({
                     "name": f"{dev} {metric_desc}",
-                    "group": grp,
+                    "group": grp_name,
                     "target": dev,
-                    "metric": metric_desc,
+                    "metric": col,
                     "unit": unit,
                     "chart_type": "line",
-                    "tags": {"device": dev, "metric": metric_key},
+                    "tags": {"device": dev, "col": col},
                     "data": values
                 })
 
     result = {
-        "title": "iostat 磁盘多维性能时序分析 (IOPS/时延/吞吐/利用率)",
-        "description": "监控全量磁盘在时延、队列深度、吞吐量与饱和度四维分组下的性能表现",
+        "title": "Linux iostat 全盘多维性能时序分析",
+        "description": "监控全量存储盘在时延、队列积压、读写吞吐与饱和度四个核心维度的运行状态",
         "x_axis": {
             "label": "采样时间",
             "type": "time",
@@ -395,11 +520,12 @@ def parse_iostat(log_file_path):
         "anomalies": anomalies
     }
 
+    # 纯净输出 JSON
     print(json.dumps(result, ensure_ascii=False))
 
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        print(json.dumps({"title": "无参数", "x_axis": {"data": []}, "series": [], "groups": []}))
+        print(json.dumps({"title": "无目标文件", "x_axis": {"data": []}, "series": []}))
         sys.exit(0)
     parse_iostat(sys.argv[1])
 ```
@@ -408,10 +534,12 @@ if __name__ == "__main__":
 
 ### 范例二：Linux `vmstat` CPU与内存负载时序分析 (Python)
 
-解析 `vmstat 1` 输出，监控系统 `us` (用户CPU)、`sy` (系统CPU) 和 `wa` (等待I/O)。
-
 ```python
 #!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Linux vmstat 周期性时序分析脚本 (带物理行号回传与 I/O 挂起检测)
+"""
 import sys
 import json
 from datetime import datetime, timedelta
@@ -426,66 +554,74 @@ def parse_vmstat(log_file):
         for raw in f:
             line_no += 1
             line = raw.strip()
-            # 过滤表头 procs -----------memory---------- ---swap-- -----io---- -system-- ------cpu-----
-            if not line or "procs" in line or "cs" in line:
+            # 过滤表头及注释行
+            if not line or "procs" in line or "cs" in line or line.startswith(("-", "=")):
                 continue
 
             parts = line.split()
+            # 标准 vmstat 输出通常至少包含 17 列
             if len(parts) >= 17:
                 try:
-                    # vmstat 标准列: us=倒数第5列, sy=倒数第4列, id=倒数第3列, wa=倒数第2列
-                    us = float(parts[-5])
-                    sy = float(parts[-4])
-                    wa = float(parts[-2])
+                    us = round(float(parts[-5]), 2)  # 用户态 CPU
+                    sy = round(float(parts[-4]), 2)  # 内核态 CPU
+                    wa = round(float(parts[-2]), 2)  # 等待 I/O (iowait)
                 except ValueError:
                     continue
 
-                t_str = (base_time + timedelta(seconds=len(times))).strftime("%H:%M:%S")
                 curr_idx = len(times)
+                # 格式化时间
+                t_str = (base_time + timedelta(seconds=curr_idx)).strftime("%H:%M:%S")
                 times.append(t_str)
                 cpu_us.append(us)
                 cpu_sy.append(sy)
                 cpu_wa.append(wa)
 
-                # 识别 I/O 挂起突变 (iowait >= 40%)
-                if wa >= 40.0:
+                # 识别 iowait 堵塞突变
+                if wa >= 30.0:
                     anomalies.append({
                         "time": t_str,
                         "index": curr_idx,
-                        "metric": "iowait (wa)",
+                        "metric": "等待I/O (wa)",
                         "value": wa,
-                        "severity": "CRITICAL" if wa >= 70.0 else "WARNING",
-                        "reason": f"系统 I/O 等待率过高 ({wa}%)，存在阻塞",
+                        "severity": "CRITICAL" if wa >= 60.0 else "WARNING",
+                        "reason": f"系统 I/O 等待率过高 ({wa}%)，可能存在存储阻塞",
                         "line_number": line_no
                     })
 
     result = {
-        "title": "Linux 系统 CPU 负载与 I/O 等待时序图",
-        "x_axis": {"label": "时间", "data": times},
+        "title": "Linux 系统 CPU 负载与 I/O 等待分析",
+        "description": "实时跟踪 CPU 用户态、内核态与等待 IO 耗时占比",
+        "x_axis": {"label": "采样时间", "data": times},
+        "groups": [
+            {"id": "cpu", "name": "CPU 利用率 (%)", "unit": "%"}
+        ],
         "series": [
-            {"name": "user (us)", "unit": "%", "data": cpu_us},
-            {"name": "system (sy)", "unit": "%", "data": cpu_sy},
-            {"name": "iowait (wa)", "unit": "%", "data": cpu_wa}
+            {"name": "用户态 (us)", "group": "CPU 利用率 (%)", "unit": "%", "data": cpu_us},
+            {"name": "系统态 (sy)", "group": "CPU 利用率 (%)", "unit": "%", "data": cpu_sy},
+            {"name": "等待I/O (wa)", "group": "CPU 利用率 (%)", "unit": "%", "data": cpu_wa}
         ],
         "anomalies": anomalies
     }
-    print(json.dumps(result))
+    print(json.dumps(result, ensure_ascii=False))
 
 if __name__ == "__main__":
-    parse_vmstat(sys.argv[1])
+    if len(sys.argv) > 1:
+        parse_vmstat(sys.argv[1])
+    else:
+        print(json.dumps({"title": "无参数", "x_axis": {"data": []}, "series": []}))
 ```
 
 ---
 
-### 范例三：极简 Shell/Awk 解析脚本 (零依赖)
+### 范例三：极简 Shell/Awk 零依赖解析脚本 (Bash)
 
-针对无 Python 环境或超高速轻量级解析场景，可通过纯 Shell + `awk` 产出合规 JSON：
+适用于无 Python 运行环境或超轻量解析场景：
 
 ```bash
 #!/bin/bash
 LOG_FILE="$1"
 if [ ! -f "$LOG_FILE" ]; then
-    echo '{"title":"空数据","x_axis":{"data":[]},"series":[]}'
+    echo '{"title":"空文件","x_axis":{"data":[]},"series":[]}'
     exit 0
 fi
 
@@ -493,32 +629,33 @@ awk '
 BEGIN {
     count = 0
 }
+# 匹配类似 10:00:00 格式的时间开头行
 /^[0-9]{2}:[0-9]{2}:[0-9]{2}/ {
     time_str = $1
-    val = $2
+    val = $2 + 0.0
     times[count] = time_str
     vals[count] = val
-    if (val >= 90) {
-        anom_idx[count] = 1
+    if (val >= 90.0) {
+        anom[count] = 1
     }
     count++
 }
 END {
-    printf "{\"title\":\"实时指标监控\",\"x_axis\":{\"label\":\"时间\",\"data\":["
-    for (i=0; i<count; i++) {
-        printf "\"%s\"%s", times[i], (i == count-1 ? "" : ",")
+    printf "{\"title\":\"极简实时指标监控\",\"x_axis\":{\"label\":\"时间\",\"data\":["
+    for (i = 0; i < count; i++) {
+        printf "\"%s\"%s", times[i], (i == count - 1 ? "" : ",")
     }
     printf "]},\"series\":[{\"name\":\"核心指标\",\"unit\":\"%s\",\"data\":[", "%"
-    for (i=0; i<count; i++) {
-        printf "%.1f%s", vals[i], (i == count-1 ? "" : ",")
+    for (i = 0; i < count; i++) {
+        printf "%.2f%s", vals[i], (i == count - 1 ? "" : ",")
     }
     printf "]}],\"anomalies\":["
     first = 1
-    for (i=0; i<count; i++) {
-        if (anom_idx[i] == 1) {
+    for (i = 0; i < count; i++) {
+        if (anom[i] == 1) {
             if (!first) printf ","
             first = 0
-            printf "{\"time\":\"%s\",\"index\":%d,\"metric\":\"核心指标\",\"value\":%.1f,\"severity\":\"CRITICAL\",\"reason\":\"数值突破90%\",\"line_number\":%d}", times[i], i, vals[i], i+1
+            printf "{\"time\":\"%s\",\"index\":%d,\"metric\":\"核心指标\",\"value\":%.2f,\"severity\":\"CRITICAL\",\"reason\":\"突破高水位\",\"line_number\":%d}", times[i], i, vals[i], i + 1
         }
     }
     printf "]}"
@@ -527,51 +664,73 @@ END {
 
 ---
 
-## 6. 前端视觉渲染与双向穿透定位原理
+### 范例四：超大日志 Go 原生高性能解析引擎扩展 (`NativeChartParser`)
 
-### 1. 原生 Canvas 渲染特性
-- **立体面积渐变（Area Gradient Fill）**：折线下方填充 `LinearGradient` 半透明渐变背景，使高负载波形拥有强烈的立体感；
-- **动态阈值红线**：若最大值在 100 附近，系统在 85% 位置绘制橙黄警示虚线，在 95% 位置绘制深红危险虚线，且顶部区域覆盖浅红半透明光影；
-- **发光波峰打标**：突变时刻在折线波峰顶部精确绘制带有发光外圈的双层实心同心圆；
-- **Retina 高清屏适配**：自动依据 `window.devicePixelRatio` 动态缩放 Canvas 物理像素比，保证在高分屏上无模糊现象。
+针对日常巡检、文件体积达 **数 GB 至数十 GB** 的特大日志文件，推荐直接在系统后端实现 `NativeChartParser` 接口。
 
-### 2. 多维度指标联动过滤机制
-前端通过 `getActiveAnomalies()` 保持严格视图同步：
-- 当用户在下拉框切换特定设备（例如从“全部指标”切换至 `sda`）时：
-  1. 折线图仅渲染 `sda` 系列；
-  2. 底栏告警控制器（`🚨 突变告警 (N 处)`）**联动仅展示属于 `sda` 的突变**；
-  3. Canvas 上的发光红点与虚线只标注 `sda` 的异常点；
-  4. 鼠标悬浮探针只触发该指标相关的突变气泡提示。
+#### 1. 核心接口定义 (`internal/worker/native_registry.go`)
+```go
+type NativeChartParser interface {
+    // ID 返回引擎唯一代号，如 "native:iostat", "native:sar_dev"
+    ID() string
+    // Name 返回引擎展示名称
+    Name() string
+    // Description 返回引擎说明
+    Description() string
+    // Match 判定是否由当前原生解析器承接
+    Match(rule *model.ChartScriptRule, filePath string) bool
+    // ParseStream 执行零拷贝流式极速解析
+    ParseStream(ctx context.Context, pCtx NativeParseContext) (*model.ChartDataResponse, error)
+}
+```
 
-### 3. 一键穿透定位至日志行原理
-- 当用户在突变控制器中点击【📄 跳转行】或在 Tooltip 浮层点击【跳转到原始日志行】：
-  1. 读取当前突变对象的 `a.line_number`（例如第 `5403` 行）；
-  2. 调用 `openViewerAndJump(archiveID, filePath, line_number)`；
-  3. 关闭时序图表模态框，无缝唤起日志全文浏览器；
-  4. 后端分片动态流式拉取目标行前后日志片段（以 `targetLine - 50` 为起始偏移）；
-  5. 渲染 DOM 并自动附带 `.v-line-highlight` 黄色荧光背景样式；
-  6. 经 `60ms + 250ms` 双重平滑校准，调用 `element.scrollIntoView({ block: "center", behavior: "smooth" })` 精确滚动至屏幕正中央。
+#### 2. 系统现已内置的 6 大原生引擎矩阵
+
+| 原生引擎代号 | 覆盖命令/文件 | 解析维度与核心特征 |
+| :--- | :--- | :--- |
+| **`native:iostat`** | `iostat -xz 1` | 涵盖读写 IOPS、时延、吞吐量、利用率等 **9 核心性能维度**；支持新老 Linux 内核字段自适应对齐。 |
+| **`native:sar_dev`** | `sar -n DEV` | 涵盖网卡吞吐、报文速率 (PPS)、丢包/错包等 **6 核心网络维度**；自动过滤 Average 汇总行与 Syslog。 |
+| **`native:buddyinfo`**| `/proc/buddyinfo` | 涵盖各 NUMA 节点总空闲容量、Order 0~10 各阶连续分页与碎片化比率等 **5 核心维度**。 |
+| **`native:vmstat`** | `vmstat -t 1` | 涵盖 CPU 利用率、进程等待队列、系统中断/上下文切换、内存分页、块 I/O 与 Swap 等 **6 核心维度**。 |
+| **`native:meminfo`** | `/proc/meminfo` | 涵盖核心物理水位、脏页刷盘、Slab 开销、匿名页、Swap 与巨页等 **6 核心维度**；支持 40~55 列动态表头映射。 |
+| **`native:ipcs`** | `ipcs` / `ipcs -u` | 涵盖系统总量、共享内存 (段数/容量/连接)、信号量集与消息队列积压等 **4 核心维度**；具备孤儿段与信号量耗尽预警。 |
+
+#### 3. 新建原生引擎步骤
+1. 在 `internal/worker/` 目录下创建 `parser_xxx.go`，实现 `NativeChartParser` 接口；
+2. 在文件中的 `init()` 函数里调用 `RegisterNativeParser(&myParser{})` 进行自注册；
+3. 在 `internal/store/store.go` 中注册默认触发规则；
+4. 在前端 `internal/web/static/index.html` 的解释器下拉框中补充对应的 `<option value="native:xxx">`。
 
 ---
 
-## 7. 常见问题排查 (FAQ)
+## 8. 常见问题与排错指南 (FAQ)
 
-### Q1: 页面提示“执行图表脚本失败: Unexpected token ... in JSON at position 0”？
-- **原因**：脚本在 `stdout` 中输出了非 JSON 文本（例如 Python 的警告 `DeprecationWarning`、调试用的 `print("file opened")` 或报错 Traceback）。
+### Q1: 运行图表报错：“执行图表脚本失败: Unexpected token ... in JSON at position 0”？
+- **原因**：脚本的标准输出 (`stdout`) 被非 JSON 内容污染（如调试 `print()`、第三方库警告或异常调用栈 Traceback）。
 - **解决办法**：
-  1. 保证脚本仅在最后一次 `print(json.dumps(...))` 输出；
-  2. 调试日志请统一输出到标准错误：`import sys; sys.stderr.write("debug info\n")`。
+  1. 确保脚本除了最后通过 `print(json.dumps(...))` 输出 JSON 之外，没有其它任何向 `stdout` 输出的代码；
+  2. 调试输出请重定向至 `stderr`：`sys.stderr.write("debug info\n")`。
 
-### Q2: 为什么点击“跳转行”提示“当前突变时刻未包含关联的日志行号”或没有反应？
-- **原因**：脚本在构建 `anomalies` 对象时，缺少了 `line_number` 字段或其值不是合法正整数。
-- **解决办法**：在 Python 解析循环中维护一个自增计数器 `line_idx += 1`，在识别突变时传入 `"line_number": line_idx`。
+### Q2: 为什么点击突变告警中的“【📄 跳转行】”没有反应或提示无行号？
+- **原因**：脚本在返回 `anomalies` 数组时，未填充 `line_number` 字段或其值不是正整数。
+- **解决办法**：在主循环中维护一个整数计数器 `line_idx += 1`，并在构造异常对象时注入 `"line_number": line_idx`。
 
-### Q3: 为什么下拉框切换到某磁盘后，底栏提示“当前指标暂无突变告警”？
-- **原因**：脚本输出的 `anomalies[i]["metric"]` 与 `series[j]["name"]` 名称不匹配。
-- **解决办法**：确保两者的命名一致（例如均为 `sda`，或者均为 `sda 利用率`）。
+### Q3: 为什么下拉框切换到某个设备时，图表空白或底栏提示“当前指标暂无突变告警”？
+- **原因**：
+  1. 数据系列中的 `series[].target` 未正确填充，导致前端按设备筛选时无法匹配；
+  2. 异常对象中的 `anomalies[i].metric` 与 `series[j].name` 名称不一致。
+- **解决办法**：确保 `anomalies` 中的 `metric` 名称与要告警的 `series` 的 `name` 保持完全一致。
 
-### Q4: 脚本解析大文件耗时过长甚至超时被 Kill？
-- **原因**：日志体积超大（如数 GB）导致全量循环解析耗时过长，触发了 30 秒安全超时截断。
+### Q4: 解析几百兆的大日志时提示“脚本执行超时”？
+- **原因**：处理时间超过了系统默认的超时保护时间（120 秒）。
 - **解决办法**：
-  1. 在 Python 中避免使用 `f.readlines()` 一次性加载内存，使用 `for line in f:` 流式迭代；
-  2. 若采样点过于密集，可在 Python 端按行数进行初步跳帧采样（例如步长 `step = 2` 或 `5`）。
+  1. 在脚本内读取 `CHART_START_TIME` 和 `CHART_END_TIME`，开启**行剪枝与提前跳出**；
+  2. 避免在 Python 中使用 `f.readlines()`，改用 `for line in f:` 流式生成器；
+  3. 如日志确实超大，可调大环境变量 `export CHART_SCRIPT_TIMEOUT_SEC=300`，或改用 Go 原生引擎实现。
+
+### Q5: 报错提示“脚本输出数据量过大(...MB)，超过系统上限”？
+- **原因**：日志采样过于密集且包含了数十个设备，导致脚本输出的 JSON 体积超过了系统保护上限（默认 100MB）。
+- **解决办法**：
+  1. 在脚本中过滤无意义的虚拟设备（如 `loop*`、`ram*`）；
+  2. 对超密集的点位进行局部时间步长抽样（如保留每 2 秒或 5 秒一个点），使总点数控制在 2,000~5,000 点；
+  3. 如需放宽限制，可调整环境变量：`export CHART_SCRIPT_MAX_OUTPUT_MB=200`。
