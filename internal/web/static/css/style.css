@@ -1799,6 +1799,69 @@ mark.csv-match {
 .diag-event-item.info { border-left-color: var(--info); }
 .diag-event-item.fatal { border-left-color: var(--fatal); background: rgba(220, 38, 38, 0.05); }
 
+/* 按规则汇聚的折叠卡片 */
+.diag-rule-group {
+  background: rgba(15, 23, 42, 0.7);
+  border: 1px solid var(--border-color);
+  border-left: 4px solid var(--border-color);
+  border-radius: var(--radius-sm, 6px);
+  margin-bottom: 12px;
+  overflow: hidden;
+  transition: border-color 0.2s, background 0.2s;
+}
+
+.diag-rule-group.fatal {
+  border-left-color: var(--fatal);
+  background: rgba(220, 38, 38, 0.05);
+}
+.diag-rule-group.critical {
+  border-left-color: var(--danger);
+  background: rgba(239, 68, 68, 0.04);
+}
+.diag-rule-group.warning {
+  border-left-color: var(--warning);
+  background: rgba(245, 158, 11, 0.04);
+}
+.diag-rule-group.info {
+  border-left-color: var(--info);
+  background: rgba(56, 189, 248, 0.04);
+}
+
+.diag-rule-header {
+  padding: 12px 14px;
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.15s;
+}
+.diag-rule-header:hover {
+  background: rgba(255, 255, 255, 0.035);
+}
+
+.diag-group-toggle-icon {
+  display: inline-block;
+  font-size: 11px;
+  color: var(--text-dim);
+  transition: transform 0.2s ease;
+  margin-right: 4px;
+}
+.diag-rule-group.expanded .diag-group-toggle-icon {
+  transform: rotate(90deg);
+}
+
+.diag-rule-body {
+  padding: 0 14px 14px 14px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.08);
+  margin-top: 4px;
+}
+
+.diag-sub-event-item {
+  background: rgba(0, 0, 0, 0.25);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 4px;
+  padding: 10px 12px;
+  margin-top: 8px;
+}
+
 .diag-suggestion {
   margin-top: 10px;
   padding: 10px 14px;
