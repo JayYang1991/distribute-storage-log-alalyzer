@@ -358,6 +358,12 @@ import sys
 sys.stderr.write(f"[DEBUG] 已扫描 {line_idx} 行，当前提取到 {len(timestamps)} 个采样点\n")
 ```
 
+### 实践八：超大规模日志的极速解析与流式降采样设计
+当日志规模达到数百兆或数千万行时，建议遵循以下性能准则：
+1. **时空剪枝下推**：充分利用 `CHART_START_TIME` 与 `CHART_END_TIME` 环境变量在读取日志时直接跳过范围外的物理数据块，在读取至超过 `CHART_END_TIME` 时直接 `break` 提前终止。
+2. **零堆分配与原地解析**：对于编写 Go 原生插件的开发者，建议复用 `FastSplitFields`、`ParseFloatBytes` 和 `Top2SwingPicker`，消除每行分割与极值排序带来的堆分配与 GC 抖动。
+3. **Gob 二进制高能缓存**：平台针对所有脚本执行结果与原生解析结果均会自动采用 `Gob` 二进制序列化做磁盘二级缓存，首次解析完成后后续请求与指标换组均为 0ms 瞬间响应。
+
 ---
 
 ## 7. 生产级多场景开发范例库

@@ -8034,8 +8034,11 @@ print(json.dumps(result))
       return;
     }
 
-    // 遍历添加匹配的指标系列选项
-    filtered.forEach(s => {
+    // 限制单次 DOM 渲染数量（前 80 项），避免高核数 (如 256 核 CPU/队列) 瞬间渲染上千个 DOM 导致卡顿
+    const maxDisplay = 80;
+    const toRender = filtered.slice(0, maxDisplay);
+
+    toRender.forEach(s => {
       const item = document.createElement("div");
       const isSel = (s.name === currentVal);
       item.className = `chart-select-option ${isSel ? "selected" : ""}`;
@@ -8050,6 +8053,17 @@ print(json.dumps(result))
       `;
       listEl.appendChild(item);
     });
+
+    if (filtered.length > maxDisplay) {
+      const moreHint = document.createElement("div");
+      moreHint.className = "chart-select-option-empty";
+      moreHint.style.borderTop = "1px dashed var(--border-color, #e2e8f0)";
+      moreHint.style.fontSize = "11px";
+      moreHint.style.color = "var(--text-dim, #94a3b8)";
+      moreHint.style.padding = "6px 10px";
+      moreHint.innerText = `已展示前 ${maxDisplay} 项（共 ${filtered.length} 项），输入关键词可快速搜索定位其余项`;
+      listEl.appendChild(moreHint);
+    }
   },
 
   toggleSeriesDropdown(e) {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/gob"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -19,6 +20,10 @@ import (
 
 	"dist-log-analyzer/internal/model"
 )
+
+func init() {
+	gob.Register(model.ChartDataResponse{})
+}
 
 const (
 	defaultMaxChartPoints = 1500
@@ -93,14 +98,14 @@ func (e *ChartEngine) ExecuteScript(
 	// 2. 检查持久化缓存 (L1 级加速：文件指纹+规则更新时间+时间窗口+目标分组)
 	cacheKey := computeChartCacheKey(targetFilePath, fileInfo, rule, targetGroup, startTime, endTime, maxPoints)
 	cacheDir := filepath.Join(os.TempDir(), "dist_chart_cache")
-	cacheFile := filepath.Join(cacheDir, fmt.Sprintf("chart_%s.json", cacheKey))
+	cacheFile := filepath.Join(cacheDir, fmt.Sprintf("chart_%s.gob", cacheKey))
 	if cachedData, err := loadChartCache(cacheFile); err == nil && cachedData != nil {
 		return cachedData, nil
 	}
 
 	// 2.1 核心加速：检查全维度全量预降采样缓存 (Full-Dimension Cache，命中即实现 0ms 瞬间换组)
 	fullCacheKey := computeChartCacheKey(targetFilePath, fileInfo, rule, "__all__", startTime, endTime, maxPoints)
-	fullCacheFile := filepath.Join(cacheDir, fmt.Sprintf("chart_%s.json", fullCacheKey))
+	fullCacheFile := filepath.Join(cacheDir, fmt.Sprintf("chart_%s.gob", fullCacheKey))
 	if cachedFullData, err := loadChartCache(fullCacheFile); err == nil && cachedFullData != nil {
 		if targetGroup != "" && targetGroup != "__all__" {
 			filtered := filterResponseByGroup(cachedFullData, targetGroup)
@@ -302,9 +307,28 @@ func computeChartCacheKey(targetFilePath string, fileInfo os.FileInfo, rule *mod
 	return hex.EncodeToString(hasher.Sum(nil))
 }
 
-// loadChartCache 从磁盘加载缓存的时序解析数据
+// loadChartCache 从磁盘加载缓存的时序解析数据 (支持高效 Gob 二进制优先与 JSON 向后兼容回退)
 func loadChartCache(cacheFile string) (*model.ChartDataResponse, error) {
-	cacheBytes, err := os.ReadFile(cacheFile)
+	// 1. 如果指定的是 .gob 文件，先尝试打开并解码
+	gobPath := cacheFile
+	if !strings.HasSuffix(gobPath, ".gob") && !strings.HasSuffix(gobPath, ".json") {
+		gobPath = cacheFile + ".gob"
+	}
+	if f, err := os.Open(gobPath); err == nil {
+		defer f.Close()
+		var cachedResp model.ChartDataResponse
+		if err := gob.NewDecoder(f).Decode(&cachedResp); err == nil {
+			cachedResp.Resolution += " (命中磁盘Gob二级缓存)"
+			return &cachedResp, nil
+		}
+	}
+
+	// 2. 检查向后兼容的 JSON 缓存文件
+	jsonPath := cacheFile
+	if strings.HasSuffix(cacheFile, ".gob") {
+		jsonPath = strings.TrimSuffix(cacheFile, ".gob") + ".json"
+	}
+	cacheBytes, err := os.ReadFile(jsonPath)
 	if err != nil || len(cacheBytes) == 0 {
 		return nil, err
 	}
@@ -312,17 +336,13 @@ func loadChartCache(cacheFile string) (*model.ChartDataResponse, error) {
 	if err := json.Unmarshal(cacheBytes, &cachedResp); err != nil {
 		return nil, err
 	}
-	cachedResp.Resolution += " (命中内存磁盘二级缓存)"
+	cachedResp.Resolution += " (命中磁盘JSON二级缓存)"
 	return &cachedResp, nil
 }
 
-// saveChartCache 将时序解析与降采样结果安全持久化至缓存目录 (原子写覆盖与轻量防堆积清理)
+// saveChartCache 将时序解析与降采样结果安全持久化至缓存目录 (使用高效二进制 Gob 序列化，原子写覆盖与轻量防堆积清理)
 func saveChartCache(cacheDir, cacheFile string, data *model.ChartDataResponse) {
 	if data == nil {
-		return
-	}
-	b, err := json.Marshal(data)
-	if err != nil {
 		return
 	}
 	if err := os.MkdirAll(cacheDir, 0755); err != nil {
@@ -331,7 +351,14 @@ func saveChartCache(cacheDir, cacheFile string, data *model.ChartDataResponse) {
 
 	// 原子写入：先写临时文件，然后通过系统调用原子覆盖，避免并发读到半写入损坏数据
 	tmpFile := fmt.Sprintf("%s.tmp.%d", cacheFile, time.Now().UnixNano())
-	if err := os.WriteFile(tmpFile, b, 0644); err != nil {
+	f, err := os.OpenFile(tmpFile, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	if err != nil {
+		return
+	}
+	encErr := gob.NewEncoder(f).Encode(data)
+	closeErr := f.Close()
+	if encErr != nil || closeErr != nil {
+		_ = os.Remove(tmpFile)
 		return
 	}
 	_ = os.Rename(tmpFile, cacheFile)
@@ -551,12 +578,8 @@ func downsampleMinMax(resp model.ChartDataResponse, targetPoints int) model.Char
 				continue
 			}
 
-			// 针对当前分组下所有设备/指标提取极值候选点
-			type candScore struct {
-				idx   int
-				swing float64
-			}
-			candMap := make(map[int]float64)
+			// 针对当前分组下所有设备/指标提取极值候选点 (O(1) Top2SwingPicker 无堆分配挑选)
+			picker := NewTop2SwingPicker()
 
 			for _, s := range validSeries {
 				sData := s.Data
@@ -578,31 +601,12 @@ func downsampleMinMax(resp model.ChartDataResponse, targetPoints int) model.Char
 				}
 
 				swing := sMaxVal - sMinVal
-				if swing >= candMap[sMaxIdx] {
-					candMap[sMaxIdx] = swing
-				}
-				if swing >= candMap[sMinIdx] {
-					candMap[sMinIdx] = swing
-				}
+				picker.Consider(sMaxIdx, swing)
+				picker.Consider(sMinIdx, swing)
 			}
 
 			// 每个分桶至多精选 Top 2 个极值点（Min/Max），保证总点数严格精确收敛在 targetPoints (numBuckets * 2) 范围内
-			if len(candMap) <= 2 {
-				for idx := range candMap {
-					selectedIndicesMap[idx] = struct{}{}
-				}
-			} else {
-				cands := make([]candScore, 0, len(candMap))
-				for idx, swing := range candMap {
-					cands = append(cands, candScore{idx: idx, swing: swing})
-				}
-				sort.Slice(cands, func(i, j int) bool {
-					return cands[i].swing > cands[j].swing
-				})
-				for i := 0; i < 2 && i < len(cands); i++ {
-					selectedIndicesMap[cands[i].idx] = struct{}{}
-				}
-			}
+			picker.Collect(selectedIndicesMap)
 		}
 	} else {
 		// 备用：均匀等步长抽样
@@ -682,24 +686,14 @@ func DetectAnomalies(xAxis []string, series []model.ChartSeries) []model.ChartAn
 			continue
 		}
 
-		// 1. 寻找非零中位数稳健基线
+		// 1. 寻找非零中位数稳健基线 (FastMedian 快速选择 O(N) 原地分区)
 		sortedVals := make([]float64, 0, n)
 		for _, v := range s.Data {
 			if v > 0 {
 				sortedVals = append(sortedVals, v)
 			}
 		}
-		sort.Float64s(sortedVals)
-		baseline := 0.0
-		if len(sortedVals) > 0 {
-			// 对于偶数长度取中间偏小或平均值，避免只有2个点时中位数直接取最大值将基线拉高
-			mid := len(sortedVals) / 2
-			if len(sortedVals)%2 == 0 {
-				baseline = (sortedVals[mid-1] + sortedVals[mid]) / 2.0
-			} else {
-				baseline = sortedVals[mid]
-			}
-		}
+		baseline := FastMedian(sortedVals)
 
 		// 2. 状态机：时段事件聚类 (Burst Window Clustering)
 		inBurst := false
