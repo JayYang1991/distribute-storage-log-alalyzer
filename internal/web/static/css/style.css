@@ -1229,6 +1229,16 @@ mark.csv-match {
   display: flex;
   align-items: center;
   gap: 6px;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-8px);
+  transition: opacity 0.2s ease, transform 0.2s ease, visibility 0.2s ease;
+}
+
+.csv-copy-toast.show {
+  opacity: 1;
+  visibility: visible;
+  transform: translateY(0);
 }
 
 .csv-th-idx,

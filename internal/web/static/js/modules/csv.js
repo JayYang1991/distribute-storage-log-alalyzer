@@ -348,18 +348,26 @@
       navigator.clipboard.writeText(text).catch(() => {});
     }
 
-    // 显示全局 Toast 提示
+    // 显示轻量 Toast 提示
     let toast = document.querySelector(".csv-copy-toast");
     if (!toast) {
       toast = document.createElement("div");
       toast.className = "csv-copy-toast";
       document.body.appendChild(toast);
     }
-    toast.innerText = "已复制单元格内容到剪贴板";
+    toast.innerHTML = '<span>📋</span> <span>已复制单元格内容到剪贴板</span>';
+    // 强制触发 reflow 确保过渡动画平滑
+    void toast.offsetWidth;
     toast.classList.add("show");
+
     if (this._csvToastTimer) clearTimeout(this._csvToastTimer);
     this._csvToastTimer = setTimeout(() => {
       toast.classList.remove("show");
+      setTimeout(() => {
+        if (toast && !toast.classList.contains("show") && toast.parentNode) {
+          toast.parentNode.removeChild(toast);
+        }
+      }, 250);
     }, 1500);
   },
 
