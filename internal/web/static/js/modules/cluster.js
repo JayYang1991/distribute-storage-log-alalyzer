@@ -218,6 +218,15 @@
   },
 
   async api(url, method = "GET", body = null, options = {}) {
+    // 兼容调用方以 options 对象形式传参: api(url, { method, headers, body, ... })
+    if (typeof method === "object" && method !== null) {
+      const opt = method;
+      method = opt.method || "GET";
+      body = opt.body !== undefined ? opt.body : null;
+      options = { ...opt };
+      delete options.method;
+      delete options.body;
+    }
     const headers = options.headers || {};
     if (this.token) {
       headers["Authorization"] = `Bearer ${this.token}`;
@@ -226,8 +235,12 @@
       headers["X-Share-Token"] = this.shareToken;
     }
     if (body && !(body instanceof FormData)) {
-      headers["Content-Type"] = "application/json";
-      body = JSON.stringify(body);
+      if (typeof body !== "string") {
+        headers["Content-Type"] = "application/json";
+        body = JSON.stringify(body);
+      } else if (!headers["Content-Type"]) {
+        headers["Content-Type"] = "application/json";
+      }
     }
     return fetch(url, { method, headers, body, ...options });
   },

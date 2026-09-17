@@ -286,17 +286,9 @@
     try {
       let res;
       if (id) {
-        res = await this.api(`/api/categories/${id}`, {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload)
-        });
+        res = await this.api(`/api/categories/${id}`, "PUT", payload);
       } else {
-        res = await this.api("/api/categories", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload)
-        });
+        res = await this.api("/api/categories", "POST", payload);
       }
 
       if (res.ok) {
@@ -317,9 +309,7 @@
       return;
     }
     try {
-      const res = await this.api(`/api/categories/${id}`, {
-        method: "DELETE"
-      });
+      const res = await this.api(`/api/categories/${id}`, "DELETE");
       if (res.ok) {
         await this.loadCategories();
       } else {
