@@ -1,0 +1,93 @@
+{
+    "settings": {
+        "unmatched_log_print_count": 200,
+        "unmatched_log_filter_pattern": "\\[(WARN|ERR|ERROR|WARNING)\\].*\\[BLOCK\\]",
+        "unmatched_log_exclude_patterns": [
+            "Heartbeat success",
+            "Ignored warning.*"
+        ]
+    },
+    "rules": [
+        {
+            "id": "block_lun_qos_token_failed",
+            "name": "BLOCK LUN QoS令牌获取失败",
+            "patterns": [
+                "Fail to get node qos token.*retVal\\((?P<retVal>-?\\d+)\\).*lunId\\((?P<lunId>\\d+)\\).*op_type\\((?P<op_type>\\d+)\\)"
+            ],
+            "conclusion": "BLOCK模块QoS令牌获取失败，返回值retVal={retVal}，LUN ID={lunId}，操作类型op_type={op_type_raw}。{op_type}",
+            "severity": "ERROR",
+            "options": {
+                "ignore_case": false
+            },
+            "mappings": {
+                "op_type": {
+                    "0": "普通写IO因QoS限流无法获取令牌，可能是由于GC或者merge反压导致的cache水位写满，需沿IO流追踪CACHE→INDEX模块的IO处理状态。",
+                    "1": "普通读IO，不应该获取令牌，应该是BLOCK模块自身问题，不需要继续往下分析。",
+                    "2": "abort请求，不应该获取令牌，应该是BLOCK模块自身问题，不需要继续往下分析。",
+                    "3": "CAW请求因QoS限流无法获取令牌，由于CAW流量超过存储限制导致，不需要继续往下分析。",
+                    "4": "UNMAP请求因QoS限流无法获取令牌，由于UNMAP流量超过存储限制导致，不需要继续往下分析。",
+                    "5": "WRITESAME请求因QoS限流无法获取令牌，由于WRITESAME流量超过存储限制导致，不需要继续往下分析。",
+                    "6": "FULLCOPY请求因QoS限流无法获取令牌，由于FULLCOPY流量超过存储限制导致，不需要继续往下分析。",
+                    "__default__": "操作类型({value})，表明BLOCK模块因QoS限流无法获取令牌，IO请求被限流拒绝，可能是下层CACHE/INDEX反压导致EDS模块过载，需沿IO流追踪CACHE→INDEX模块的IO处理状态。"
+                }
+            }
+        },
+        {
+            "id": "block_vaai_concur_alloc_failed",
+            "name": "BLOCK VAAI并发分配失败",
+            "patterns": [
+                "Failed to alloc concur.*ret:(?P<ret>-?\\d+).*retryCount:(?P<retryCount>\\d+)"
+            ],
+            "conclusion": "BLOCK模块VAAI并发资源分配失败，返回值{ret}，重试次数{retryCount}。该错误表明BLOCK模块VAAI并发资源耗尽，IO请求无法获得并发执行资源，原因是VAAI类型IO(如FULLCOPY/WRITESAME/UNMAP)并发量过大，不需要继续往下分析。",
+            "severity": "ERROR",
+            "options": {
+                "ignore_case": false
+            }
+        },
+        {
+            "id": "block_read_index_failed",
+            "name": "BLOCK 读index失败",
+            "patterns": [
+                "Read from index failed\\(result: (?P<result>-?\\d+)\\) VOL:(?P<volId>\\d+), key\\(\\d+-\\d+-\\d+\\), offset\\(\\d+\\), len\\(\\d+\\)\\."
+            ],
+            "conclusion": "BLOCK模块读index失败，返回值{result}，volId{volId}。该错误表明BLOCK模块读index失败，需要继续往下分析。",
+            "severity": "ERROR",
+            "mappings": {
+                "result": {
+                    "1": "读index返回eio，需要index继续分析",
+                    "2": "读index返回重试，需要是否压力过大",
+                    "5": "读index返回5，需要index继续分析。",
+                    "14": "读index返回14，需要index继续分析。",
+                    "__default__": "读index失败，需要index继续分析。"
+                }
+            },
+            "options": {
+                "ignore_case": false
+            }
+        },
+        {
+            "id": "block_read_check_index_failed",
+            "name": "BLOCK 读index校验失败",
+            "patterns": [
+                "BLOCK_DIF: lba verify failed, index\\((?P<index>-?\\d+)\\), logicOffset\\((?P<difoffset>-?\\d+), (?P<realoffset>-?\\d+)\\), diflba\\((?P<reallba>-?\\d+), (?P<diflba>-?\\d+)\\)\\."
+            ],
+            "conclusion": "BLOCK模块读index校验失败，第几个页面{index}，。该错误表明BLOCK模块读index校验失败，需要index继续往下分析。",
+            "severity": "ERROR",
+            "options": {
+                "ignore_case": false
+            }
+        },
+        {
+            "id": "block_node_failed",
+            "name": "节点未开始接io",
+            "patterns": [
+                "local node is not ready to handle IO"
+            ],
+            "conclusion": "节点未开始接io，查询eds系统流程是否正常。",
+            "severity": "WARN",
+            "options": {
+                "ignore_case": false
+            }
+        }
+    ]
+}

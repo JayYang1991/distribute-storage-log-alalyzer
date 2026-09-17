@@ -319,6 +319,40 @@ func LookupValueMapping(mapping map[string]string, groupName string, groupIdx in
 		}
 	}
 
+	// 4. 尝试默认兜底映射 (如 __default__, default, *)
+	defaultKeys := []string{"__default__", "default", "*"}
+	if groupName != "" {
+		for _, dk := range defaultKeys {
+			for _, k := range keysToTry(groupName, dk) {
+				if mapped, ok := mapping[k]; ok {
+					return strings.ReplaceAll(mapped, "{value}", rawVal), true
+				}
+			}
+			for _, k := range keysToTry(strings.ToLower(groupName), dk) {
+				if mapped, ok := mapping[k]; ok {
+					return strings.ReplaceAll(mapped, "{value}", rawVal), true
+				}
+			}
+		}
+	}
+	if groupIdx > 0 {
+		idxStr := strconv.Itoa(groupIdx)
+		for _, dk := range defaultKeys {
+			for _, k := range keysToTry(idxStr, dk) {
+				if mapped, ok := mapping[k]; ok {
+					return strings.ReplaceAll(mapped, "{value}", rawVal), true
+				}
+			}
+		}
+	}
+	for _, dk := range defaultKeys {
+		for _, k := range keysToTry("", dk) {
+			if mapped, ok := mapping[k]; ok {
+				return strings.ReplaceAll(mapped, "{value}", rawVal), true
+			}
+		}
+	}
+
 	return rawVal, false
 }
 

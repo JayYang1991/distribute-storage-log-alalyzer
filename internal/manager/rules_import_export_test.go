@@ -606,4 +606,77 @@ func TestRulesImportWindowsGBKAndUTF16(t *testing.T) {
 	t.Logf("✔ Windows GBK/ANSI 编码 CSV 完美自动识别转码，中文无任何乱码！")
 }
 
+func TestImportDiagnoseRulesConvertedCSV(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("", "rules_diagnose_csv_test_*")
+	if err != nil {
+		t.Fatalf("failed to create temp dir: %v", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	cfg := config.DefaultConfig()
+	cfg.DataDir = tmpDir
+	st, err := store.NewStore(cfg)
+	if err != nil {
+		t.Fatalf("failed to create store: %v", err)
+	}
+	defer st.Close()
+
+	srv := NewServer(cfg, st, http.Dir(tmpDir))
+	testToken := "test-admin-diagnose-token"
+	srv.sessions.Store(testToken, "admin")
+	_ = st.SaveUser(&model.User{
+		Username: "admin",
+		Role:     model.RoleAdmin,
+	})
+
+	csvData, err := os.ReadFile("../../testdata/test_diagnose_rules.csv")
+	if err != nil {
+		t.Fatalf("读取 test_diagnose_rules.csv 失败: %v", err)
+	}
+
+	var b bytes.Buffer
+	mw := multipart.NewWriter(&b)
+	part, _ := mw.CreateFormFile("file", "test_diagnose_rules.csv")
+	_, _ = part.Write(csvData)
+	_ = mw.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/rules/import", &b)
+	req.Header.Set("Authorization", "Bearer "+testToken)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	w := httptest.NewRecorder()
+	srv.handleImportRules(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("导入 test_diagnose_rules.csv 失败: code=%d, body=%s", w.Code, w.Body.String())
+	}
+
+	rulesList, _ := st.ListRules()
+	if len(rulesList) < 5 {
+		t.Fatalf("期望导入至少 5 条规则，实际只有 %d 条", len(rulesList))
+	}
+
+	var rQoS *model.Rule
+	for _, r := range rulesList {
+		if strings.Contains(r.Name, "BLOCK LUN QoS令牌获取失败") {
+			rQoS = r
+			break
+		}
+	}
+	if rQoS == nil {
+		t.Fatalf("未找到导入的 BLOCK LUN QoS令牌获取失败 规则！")
+	}
+
+	if rQoS.StorageType != "BLOCK" {
+		t.Errorf("期望 StorageType 为 BLOCK，实际为: %s", rQoS.StorageType)
+	}
+	if rQoS.Severity != model.SeverityCritical {
+		t.Errorf("期望 Severity 为 CRITICAL，实际为: %s", rQoS.Severity)
+	}
+	if rQoS.ValueMapping == nil || !strings.Contains(rQoS.ValueMapping["[op_type]0"], "普通写IO因QoS限流无法获取令牌") {
+		t.Errorf("QoS ValueMapping 未正确解析: %+v", rQoS.ValueMapping)
+	}
+
+	t.Logf("✔ testdata/test_diagnose_rules.csv 成功通过 Web API 导入并正确解析！")
+}
+
 

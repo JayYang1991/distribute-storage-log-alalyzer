@@ -831,15 +831,22 @@ func RenderRuleDescription(descTemplate string, line []byte, reg *regexp.Regexp,
 	result := descTemplate
 	names := reg.SubexpNames()
 
-	// 1. 替换命名捕获分组，如 ${disk} 与 ${map:disk}
+	// 1. 替换命名捕获分组，如 ${disk} 与 ${map:disk}，以及 {disk}、{disk_raw} 与 {map:disk}
 	for i, name := range names {
 		if i > 0 && i < len(submatches) && name != "" {
 			rawVal := string(submatches[i])
-			mappedVal, _ := model.LookupValueMapping(mapping, name, i, rawVal)
+			mappedVal, hasMap := model.LookupValueMapping(mapping, name, i, rawVal)
 			result = strings.ReplaceAll(result, fmt.Sprintf("${map:%s}", name), mappedVal)
 			result = strings.ReplaceAll(result, fmt.Sprintf("$map_%s", name), mappedVal)
+			result = strings.ReplaceAll(result, fmt.Sprintf("{map:%s}", name), mappedVal)
+			result = strings.ReplaceAll(result, fmt.Sprintf("{%s_raw}", name), rawVal)
 			result = strings.ReplaceAll(result, fmt.Sprintf("${%s}", name), rawVal)
 			result = strings.ReplaceAll(result, fmt.Sprintf("$%s", name), rawVal)
+			if hasMap {
+				result = strings.ReplaceAll(result, fmt.Sprintf("{%s}", name), mappedVal)
+			} else {
+				result = strings.ReplaceAll(result, fmt.Sprintf("{%s}", name), rawVal)
+			}
 		}
 	}
 

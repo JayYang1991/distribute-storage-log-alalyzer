@@ -1,0 +1,380 @@
+package main
+
+import (
+	"bytes"
+	"encoding/csv"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+)
+
+// RawDiagnoseRule 表示输入的诊断规则 JSON 结构
+type RawDiagnoseRule struct {
+	ID              string                 `json:"id"`
+	Name            string                 `json:"name"`
+	StorageType     string                 `json:"storage_type"`
+	Severity        string                 `json:"severity"`
+	Level           string                 `json:"level"`
+	Pattern         string                 `json:"pattern"`
+	Patterns        []string               `json:"patterns"`
+	IsRegex         *bool                  `json:"is_regex"`
+	FilePathPattern string                 `json:"file_path_pattern"`
+	FilePattern     string                 `json:"file_pattern"`
+	Conclusion      string                 `json:"conclusion"`
+	Description     string                 `json:"description"`
+	Suggestion      string                 `json:"suggestion"`
+	Enabled         *bool                  `json:"enabled"`
+	Options         map[string]interface{} `json:"options"`
+	Mappings        map[string]interface{} `json:"mappings"`
+	ValueMapping    map[string]interface{} `json:"value_mapping"`
+}
+
+func normalizeSeverity(sev string) string {
+	s := strings.ToUpper(strings.TrimSpace(sev))
+	switch s {
+	case "FATAL", "PANIC", "EMERGENCY":
+		return "FATAL"
+	case "ERROR", "ERR", "CRITICAL":
+		return "CRITICAL"
+	case "WARN", "WARNING":
+		return "WARNING"
+	case "INFO", "NOTICE", "DEBUG":
+		return "INFO"
+	default:
+		return "CRITICAL"
+	}
+}
+
+func inferStorageType(ruleID, ruleName, defaultType string) string {
+	if defaultType != "" {
+		return defaultType
+	}
+	combined := strings.ToLower(ruleID + " " + ruleName)
+	switch {
+	case strings.HasPrefix(combined, "block_") || strings.Contains(combined, "block"):
+		return "BLOCK"
+	case strings.Contains(combined, "ceph") || strings.Contains(combined, "osd") || strings.Contains(combined, "mon"):
+		return "Ceph"
+	case strings.Contains(combined, "hdfs") || strings.Contains(combined, "datanode"):
+		return "HDFS"
+	case strings.Contains(combined, "minio") || strings.Contains(combined, "s3"):
+		return "MinIO"
+	case strings.Contains(combined, "gluster") || strings.Contains(combined, "brick"):
+		return "GlusterFS"
+	case strings.Contains(combined, "cache"):
+		return "CACHE"
+	case strings.Contains(combined, "index"):
+		return "INDEX"
+	case strings.Contains(combined, "kernel") || strings.Contains(combined, "oom") || strings.Contains(combined, "linux"):
+		return "Linux"
+	default:
+		return "Generic"
+	}
+}
+
+var varRegex = regexp.MustCompile(`(\$)?\{([a-zA-Z0-9_]+)\}`)
+
+func convertConclusionPlaceholders(conclusion string, mappings map[string]interface{}) string {
+	if conclusion == "" {
+		return ""
+	}
+
+	result := varRegex.ReplaceAllStringFunc(conclusion, func(matched string) string {
+		if strings.HasPrefix(matched, "$") {
+			return matched
+		}
+		varName := strings.Trim(matched, "{}")
+		if strings.HasSuffix(varName, "_raw") {
+			return fmt.Sprintf("${%s}", strings.TrimSuffix(varName, "_raw"))
+		}
+		if _, ok := mappings[varName]; ok {
+			return fmt.Sprintf("${map:%s}", varName)
+		}
+		return fmt.Sprintf("${%s}", varName)
+	})
+
+	return result
+}
+
+var adviceRegex = regexp.MustCompile(`(需[要]?沿IO流[^\s，。]+|需[要]?[^，。]+继续往下分析|不需要继续往下分析|需[要]?[^，。]+分析|排查[^，。]+|检查[^，。]+)`)
+
+func extractSuggestion(conclusion, explicitSuggestion string, mappings map[string]interface{}) string {
+	if strings.TrimSpace(explicitSuggestion) != "" {
+		return strings.TrimSpace(explicitSuggestion)
+	}
+
+	if m := adviceRegex.FindString(conclusion); m != "" {
+		return m
+	}
+
+	if mappings != nil {
+		for _, v := range mappings {
+			if subMap, ok := v.(map[string]interface{}); ok {
+				for _, subV := range subMap {
+					str := fmt.Sprintf("%v", subV)
+					if m := adviceRegex.FindString(str); m != "" {
+						return m
+					}
+				}
+			} else {
+				str := fmt.Sprintf("%v", v)
+				if m := adviceRegex.FindString(str); m != "" {
+					return m
+				}
+			}
+		}
+	}
+
+	return "请根据诊断结论排查对应存储组件与 I/O 链路状态"
+}
+
+func main() {
+	inputFlag := flag.String("i", "", "输入诊断规则 JSON 文件路径 (如 testdata/test_diagnose_rules.json)")
+	inputLong := flag.String("input", "", "输入诊断规则 JSON 文件路径")
+	outputFlag := flag.String("o", "", "输出目标 CSV / JSON 文件路径 (默认同名 .csv)")
+	outputLong := flag.String("output", "", "输出目标文件路径")
+	storageTypeFlag := flag.String("s", "", "默认存储组件分类 (如 BLOCK, Ceph, Generic)")
+	storageTypeLong := flag.String("storage-type", "", "默认存储组件分类")
+	filePatternFlag := flag.String("f", "*", "默认作用日志文件模式 (默认: *)")
+	filePatternLong := flag.String("file-pattern", "*", "默认作用日志文件模式")
+	formatFlag := flag.String("format", "csv", "输出格式: csv 或 json")
+	bomFlag := flag.Bool("bom", true, "输出 CSV 时是否添加 UTF-8 BOM 头以适配 Windows Excel")
+
+	flag.Parse()
+
+	inputFile := *inputFlag
+	if inputFile == "" {
+		inputFile = *inputLong
+	}
+	if inputFile == "" {
+		fmt.Fprintln(os.Stderr, "错误: 必须通过 -i 或 -input 指定输入的规则 JSON 文件路径")
+		fmt.Fprintln(os.Stderr, "示例: go run tools/convert_rules.go -i testdata/test_diagnose_rules.json -o testdata/rules.csv")
+		os.Exit(1)
+	}
+
+	outputFile := *outputFlag
+	if outputFile == "" {
+		outputFile = *outputLong
+	}
+	if outputFile == "" {
+		ext := filepath.Ext(inputFile)
+		outputFile = strings.TrimSuffix(inputFile, ext) + "." + *formatFlag
+	}
+
+	storageType := *storageTypeFlag
+	if storageType == "" {
+		storageType = *storageTypeLong
+	}
+
+	filePattern := *filePatternFlag
+	if filePattern == "*" && *filePatternLong != "*" {
+		filePattern = *filePatternLong
+	}
+
+	rawBytes, err := os.ReadFile(inputFile)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "读取规则文件失败: %v\n", err)
+		os.Exit(1)
+	}
+
+	// 移除 UTF-8 BOM (如果存在)
+	rawBytes = bytes.TrimPrefix(rawBytes, []byte("\xef\xbb\xbf"))
+
+	// 解析输入 JSON
+	var rawRules []RawDiagnoseRule
+	if err := json.Unmarshal(rawBytes, &rawRules); err != nil {
+		var wrapper map[string]json.RawMessage
+		if err2 := json.Unmarshal(rawBytes, &wrapper); err2 == nil {
+			for _, k := range []string{"rules", "data", "items", "list"} {
+				if rData, ok := wrapper[k]; ok {
+					_ = json.Unmarshal(rData, &rawRules)
+					if len(rawRules) > 0 {
+						break
+					}
+				}
+			}
+		}
+	}
+
+	if len(rawRules) == 0 {
+		fmt.Fprintf(os.Stderr, "未能从 %s 中解析出有效的诊断规则列表\n", inputFile)
+		os.Exit(1)
+	}
+
+	fmt.Printf("🚀 成功读取并开始转换 %d 条规则...\n", len(rawRules))
+
+	type ExportedRule struct {
+		Name            string `json:"name"`
+		StorageType     string `json:"storage_type"`
+		Severity        string `json:"severity"`
+		Pattern         string `json:"pattern"`
+		IsRegex         bool   `json:"is_regex"`
+		FilePathPattern string `json:"file_path_pattern"`
+		Description     string `json:"description"`
+		Suggestion      string `json:"suggestion"`
+		Enabled         bool   `json:"enabled"`
+		ValueMapping    string `json:"value_mapping"`
+	}
+
+	var converted []ExportedRule
+	for idx, r := range rawRules {
+		ruleID := strings.TrimSpace(r.ID)
+		if ruleID == "" {
+			ruleID = fmt.Sprintf("rule_%d", idx+1)
+		}
+		ruleName := strings.TrimSpace(r.Name)
+		if ruleName == "" {
+			ruleName = ruleID
+		}
+
+		st := strings.TrimSpace(r.StorageType)
+		if st == "" {
+			st = inferStorageType(ruleID, ruleName, storageType)
+		}
+
+		sev := r.Severity
+		if sev == "" {
+			sev = r.Level
+		}
+		severity := normalizeSeverity(sev)
+
+		fp := strings.TrimSpace(r.FilePathPattern)
+		if fp == "" {
+			fp = strings.TrimSpace(r.FilePattern)
+		}
+		if fp == "" {
+			fp = filePattern
+		}
+
+		patterns := r.Patterns
+		if len(patterns) == 0 && r.Pattern != "" {
+			patterns = []string{r.Pattern}
+		}
+		if len(patterns) == 0 {
+			continue
+		}
+
+		ignoreCase := false
+		if r.Options != nil {
+			if ic, ok := r.Options["ignore_case"].(bool); ok {
+				ignoreCase = ic
+			}
+		}
+
+		mappings := r.Mappings
+		if mappings == nil {
+			mappings = r.ValueMapping
+		}
+
+		conclusion := strings.TrimSpace(r.Conclusion)
+		if conclusion == "" {
+			conclusion = strings.TrimSpace(r.Description)
+		}
+		description := convertConclusionPlaceholders(conclusion, mappings)
+		suggestion := extractSuggestion(conclusion, r.Suggestion, mappings)
+
+		mappingStr := ""
+		if mappings != nil && len(mappings) > 0 {
+			mBytes, _ := json.Marshal(mappings)
+			mappingStr = string(mBytes)
+		}
+
+		enabled := true
+		if r.Enabled != nil {
+			enabled = *r.Enabled
+		}
+
+		for pIdx, rawPat := range patterns {
+			pat := rawPat
+			if ignoreCase && !strings.HasPrefix(pat, "(?i)") {
+				pat = "(?i)" + pat
+			}
+
+			isReg := true
+			if r.IsRegex != nil {
+				isReg = *r.IsRegex
+			}
+
+			curName := ruleName
+			if len(patterns) > 1 {
+				curName = fmt.Sprintf("%s (模式 %d)", ruleName, pIdx+1)
+			}
+
+			converted = append(converted, ExportedRule{
+				Name:            curName,
+				StorageType:     st,
+				Severity:        severity,
+				Pattern:         pat,
+				IsRegex:         isReg,
+				FilePathPattern: fp,
+				Description:     description,
+				Suggestion:      suggestion,
+				Enabled:         enabled,
+				ValueMapping:    mappingStr,
+			})
+		}
+	}
+
+	_ = os.MkdirAll(filepath.Dir(outputFile), 0755)
+
+	if *formatFlag == "json" {
+		f, err := os.Create(outputFile)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "创建输出文件失败: %v\n", err)
+			os.Exit(1)
+		}
+		defer f.Close()
+		enc := json.NewEncoder(f)
+		enc.SetIndent("", "  ")
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(converted); err != nil {
+			fmt.Fprintf(os.Stderr, "写入 JSON 失败: %v\n", err)
+			os.Exit(1)
+		}
+	} else {
+		f, err := os.Create(outputFile)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "创建输出文件失败: %v\n", err)
+			os.Exit(1)
+		}
+		defer f.Close()
+
+		if *bomFlag {
+			_, _ = f.Write([]byte("\xef\xbb\xbf")) // 写入 UTF-8 BOM
+		}
+
+		w := csv.NewWriter(f)
+		headers := []string{"name", "storage_type", "severity", "pattern", "is_regex", "file_path_pattern", "description", "suggestion", "enabled", "value_mapping"}
+		_ = w.Write(headers)
+
+		for _, r := range converted {
+			isRegStr := "true"
+			if !r.IsRegex {
+				isRegStr = "false"
+			}
+			enStr := "true"
+			if !r.Enabled {
+				enStr = "false"
+			}
+			_ = w.Write([]string{
+				r.Name,
+				r.StorageType,
+				r.Severity,
+				r.Pattern,
+				isRegStr,
+				r.FilePathPattern,
+				r.Description,
+				r.Suggestion,
+				enStr,
+				r.ValueMapping,
+			})
+		}
+		w.Flush()
+	}
+
+	fmt.Printf("✔ 转换完成！共生成 %d 条规则，已写入: %s\n", len(converted), outputFile)
+}
