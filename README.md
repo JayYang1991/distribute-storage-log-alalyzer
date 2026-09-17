@@ -37,9 +37,9 @@
    - 支持**上下文展开查看（Context View）**，点击即可查看命中行前后的关联日志，快速定位故障上下文；
    - 任务支持分派至分布式 Worker 并发执行。
 
-8. **预设分布式系统故障规则库与自动化诊断引擎**：
-   - 内置针对 Ceph（OSD Crash、Slow Requests、PG Peering）、HDFS（DataNode dead、Corrupt Block）、MinIO（Drive offline）、Linux 磁盘 I/O 错误（Buffer I/O error、只读文件系统挂载）等专业的规则特征库；
-   - 管理员可在 Web 界面新增/编辑/启用/禁用自定义规则；
+8. **预设通用分布式系统故障规则库与自动化诊断引擎**：
+   - 内置针对各类通用分布式组件及核心基础设施的专业特征库，涵盖：Linux 内核内存耗尽强杀 (OOM Killer)、进程致命崩溃与死锁 (Panic/Deadlock/Segmentation Fault)、JVM 堆溢出与 Full GC 假死 (OutOfMemoryError/FullGC STW)、分布式一致性共识频繁选主震荡 (Raft/Paxos/Etcd Election Flapping)、分布式 RPC 调用超时与熔断降级 (RPC Timeout/Circuit Breaker Open)、分布式网络分区与集群脑裂风险 (Split-brain/Network Partition)、数据库与网络连接池耗尽 (Connection Pool Exhausted)、DNS 解析失败与证书握手异常 (DNS Timeout/SSL Handshake Failure)、分布式任务调度租约失效 (Task Lease Expired)、节点底层物理磁盘 I/O 错误与只读文件系统等；
+   - 管理员可在 Web 界面新增/编辑/启用/禁用自定义规则，支持导入/导出 CSV 规则与防重复拦截去重；
    - 用户上传日志后自动触发异步智能诊断，生成直观的可视化【故障诊断报告】，包含系统健康评分（0-100分）、严重程度分类统计、故障时序流水、代码/日志精准定位与专家排查处置建议。
 
 9. **业务组件异常监控与实时告警中心**：

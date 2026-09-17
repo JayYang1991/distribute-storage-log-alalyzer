@@ -147,7 +147,7 @@
   openCreateRuleModal() {
     document.getElementById("rule-id").value = "";
     document.getElementById("rule-name").value = "";
-    document.getElementById("rule-storage").value = "Ceph";
+    document.getElementById("rule-storage").value = "DistributedSystem";
     document.getElementById("rule-severity").value = "FATAL";
     document.getElementById("rule-pattern").value = "";
     document.getElementById("rule-is-regex").checked = true;
@@ -323,7 +323,7 @@
   },
 
   async resetDefaultRules() {
-    if (!confirm("确定要恢复官方内置的 Ceph / HDFS / MinIO 预设规则库吗？")) return;
+    if (!confirm("确定要恢复系统内置的通用分布式故障预设规则库吗？")) return;
     await this.api("/api/rules/reset-defaults", "POST");
     this.loadRules();
   },
@@ -523,12 +523,6 @@
 
   importNoiseRules(event) {
     this.handleNoiseFileImport(event);
-  },
-
-  async resetDefaultRules() {
-    if (!confirm("确定要恢复官方内置的 Ceph / HDFS / MinIO 预设规则库吗？")) return;
-    await this.api("/api/rules/reset-defaults", "POST");
-    this.loadRules();
   },
 
   // ================= 预处理与模式泛化定制规则管理 =================

@@ -306,7 +306,7 @@
                 <div class="dropzone-icon">📁</div>
                 <h3>点击或拖拽常用压缩包格式日志到此处上传</h3>
                 <p style="color: var(--text-muted); margin-top: 6px; font-size: 12px;">
-                  支持 Ceph / HDFS / MinIO / GlusterFS / Linux 核心 I/O 运行日志。上传后自动在该选定业务节点解包与智能诊断！
+                  支持各类分布式系统、微服务集群、计算框架及 Linux 节点核心运行日志。上传后自动在选定节点解包与智能诊断！
                 </p>
                 <input type="file" id="file-input" style="display: none;">
               </div>
@@ -1535,17 +1535,17 @@
           <input type="hidden" id="rule-id" value="">
           <div class="form-group">
             <label class="form-label">规则名称 *</label>
-            <input type="text" class="form-control" id="rule-name" placeholder="例如：Ceph OSD 下线告警" required>
+            <input type="text" class="form-control" id="rule-name" placeholder="例如：分布式共识选主超时告警" required>
           </div>
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
             <div class="form-group">
               <label class="form-label">系统组件类型</label>
               <select class="form-control" id="rule-storage">
-                <option value="Ceph">Ceph 分布式存储</option>
-                <option value="HDFS">Hadoop HDFS</option>
-                <option value="MinIO">MinIO 对象存储</option>
-                <option value="GlusterFS">GlusterFS</option>
-                <option value="Generic">通用 Linux 磁盘与文件系统</option>
+                <option value="DistributedSystem">通用分布式系统核心 (DistributedSystem)</option>
+                <option value="Generic">通用 Linux 操作系统与底层硬件 (Generic)</option>
+                <option value="Network">分布式网络与通信服务 (Network)</option>
+                <option value="Database">分布式数据库与缓存 (Database)</option>
+                <option value="Storage">存储与持久化组件 (Storage)</option>
               </select>
             </div>
             <div class="form-group">

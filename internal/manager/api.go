@@ -72,6 +72,16 @@ func NewServer(cfg *config.Config, s *store.Store, staticFS http.FileSystem) *Se
 			Timeout:   30 * time.Minute,
 		},
 	}
+	// 清理已废弃的分布式存储专用旧规则 (Ceph, HDFS, MinIO)
+	obsoleteStorageRules := []string{
+		"rule_ceph_001", "rule_ceph_002", "rule_ceph_003",
+		"rule_hdfs_001", "rule_hdfs_002",
+		"rule_minio_001", "rule_io_003",
+	}
+	for _, oid := range obsoleteStorageRules {
+		_ = s.DeleteRule(oid)
+	}
+
 	// 初始化或增量补充内置通用分布式系统预设规则 (自动平滑迁移已有规则的限定范围)
 	for _, r := range rules.DefaultPresets() {
 		existing, _ := s.GetRule(r.ID)
@@ -2955,6 +2965,15 @@ func (s *Server) handleResetDefaultRules(w http.ResponseWriter, r *http.Request)
 	if err != nil || currentUser.Role != model.RoleAdmin {
 		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
+	}
+	// 清理已废弃的分布式存储专用旧规则
+	obsoleteStorageRules := []string{
+		"rule_ceph_001", "rule_ceph_002", "rule_ceph_003",
+		"rule_hdfs_001", "rule_hdfs_002",
+		"rule_minio_001", "rule_io_003",
+	}
+	for _, oid := range obsoleteStorageRules {
+		_ = s.store.DeleteRule(oid)
 	}
 	for _, rule := range rules.DefaultPresets() {
 		_ = s.store.SaveRule(rule)

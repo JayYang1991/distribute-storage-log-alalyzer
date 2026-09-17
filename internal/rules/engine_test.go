@@ -15,16 +15,16 @@ import (
 func generateBenchmarkLogFiles(tb testing.TB, dir string, fileCount, linesPerFile int) {
 	tb.Helper()
 	for i := 0; i < fileCount; i++ {
-		filePath := filepath.Join(dir, fmt.Sprintf("ceph_osd_%d.log", i))
+		filePath := filepath.Join(dir, fmt.Sprintf("server_node_%d.log", i))
 		f, err := os.Create(filePath)
 		if err != nil {
 			tb.Fatalf("创建临时日志文件失败: %v", err)
 		}
 		for j := 1; j <= linesPerFile; j++ {
 			if j%500 == 0 {
-				_, _ = f.WriteString(fmt.Sprintf("2026-09-09 10:00:%02d [ERROR] osd.%d marked down, heartbeat_check: no reply\n", j%60, i))
+				_, _ = f.WriteString(fmt.Sprintf("2026-09-09 10:00:%02d [ERROR] panic: runtime error on worker %d\n", j%60, i))
 			} else if j%200 == 0 {
-				_, _ = f.WriteString(fmt.Sprintf("2026-09-09 10:00:%02d [WARN] 12 slow requests are blocked currently\n", j%60))
+				_, _ = f.WriteString(fmt.Sprintf("2026-09-09 10:00:%02d [WARN] rpc timeout when calling upstream coordinator\n", j%60))
 			} else {
 				_, _ = f.WriteString(fmt.Sprintf("2026-09-09 10:00:%02d [INFO] sync block completed partition=%d seq=%d\n", j%60, i, j))
 			}
