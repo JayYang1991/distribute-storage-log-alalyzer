@@ -2151,9 +2151,25 @@
             </div>
             <div style="display: flex; align-items: center; gap: 6px;">
               <span style="font-size: 12px; color: var(--text-dim);">设备/系列:</span>
-              <select id="chart-series-filter" class="form-control form-control-sm" style="max-width: 220px;" onchange="app.onChartSeriesFilterChange()">
-                <option value="__all__">展示当前组全部指标</option>
-              </select>
+              <div class="chart-searchable-select" id="chart-series-searchable-select">
+                <div class="chart-select-trigger" id="chart-series-trigger" onclick="app.toggleSeriesDropdown(event)" title="点击展开并搜索设备/系列">
+                  <span class="chart-select-trigger-text" id="chart-series-trigger-text">展示当前组全部指标</span>
+                  <span class="chart-select-trigger-arrow">▼</span>
+                </div>
+                <div class="chart-select-dropdown" id="chart-series-dropdown" onclick="event.stopPropagation()">
+                  <div class="chart-select-search-box">
+                    <span class="chart-select-search-icon">🔍</span>
+                    <input type="text" class="chart-select-search-input" id="chart-series-search-input" placeholder="输入名称或设备快速过滤..." oninput="app.onSeriesSearchInput(event)">
+                  </div>
+                  <div class="chart-select-options-list" id="chart-series-options-list">
+                    <!-- 动态生成选项列表 -->
+                  </div>
+                </div>
+                <!-- 隐藏的原始 select 供旧逻辑兼容与兜底 -->
+                <select id="chart-series-filter" style="display: none;" onchange="app.onChartSeriesFilterChange()">
+                  <option value="__all__">展示当前组全部指标</option>
+                </select>
+              </div>
             </div>
             <!-- 指标图例 -->
             <div id="chart-legend-container" style="display: flex; gap: 8px; flex-wrap: wrap; font-size: 12px;"></div>

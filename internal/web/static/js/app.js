@@ -150,6 +150,11 @@ const app = {
         this.unpinChartTooltip();
         return;
       }
+      const seriesDropdown = document.getElementById("chart-series-dropdown");
+      if (seriesDropdown && seriesDropdown.classList.contains("open")) {
+        this.closeSeriesDropdown();
+        return;
+      }
       const activeDropdown = document.getElementById("tab-list-dropdown");
       if (activeDropdown && activeDropdown.style.display !== "none") {
         activeDropdown.style.display = "none";
@@ -491,6 +496,14 @@ const app = {
 
     // 全局快捷键总线监听 (Esc, Ctrl+F, Ctrl+K 等)
     document.addEventListener("keydown", e => this.handleGlobalKeyDown(e));
+
+    // 全局点击监听：点击可搜索下拉框外部时自动关闭
+    document.addEventListener("click", e => {
+      const container = document.getElementById("chart-series-searchable-select");
+      if (container && !container.contains(e.target)) {
+        this.closeSeriesDropdown();
+      }
+    });
 
     // 模态框遮罩层点击安全关闭
     document.querySelectorAll(".modal-overlay").forEach(overlay => {
@@ -7568,6 +7581,11 @@ print(json.dumps(result))
     if (seriesFilter) {
       seriesFilter.innerHTML = `<option value="__all__">指标数据加载中...</option>`;
     }
+    const triggerText = document.getElementById("chart-series-trigger-text");
+    if (triggerText) {
+      triggerText.innerText = "指标数据加载中...";
+    }
+    this.closeSeriesDropdown();
     const legendContainer = document.getElementById("chart-legend-container");
     if (legendContainer) {
       legendContainer.innerHTML = "";
@@ -7946,27 +7964,159 @@ print(json.dumps(result))
 
   renderChartSeriesSelector() {
     const sel = document.getElementById("chart-series-filter");
-    if (!sel) return;
     const visibleSeries = this.getVisibleSeries();
     const currentVal = this.activeChartState.selectedSeries || "__all__";
-    sel.innerHTML = `<option value="__all__">展示当前组全部指标 (${visibleSeries.length})</option>`;
-    visibleSeries.forEach(s => {
-      const opt = document.createElement("option");
-      opt.value = s.name;
-      opt.innerText = s.name;
-      if (s.name === currentVal) opt.selected = true;
-      sel.appendChild(opt);
+
+    // 1. 同步兜底隐藏的 select 元素
+    if (sel) {
+      sel.innerHTML = `<option value="__all__">展示当前组全部指标 (${visibleSeries.length})</option>`;
+      visibleSeries.forEach(s => {
+        const opt = document.createElement("option");
+        opt.value = s.name;
+        opt.innerText = s.name;
+        if (s.name === currentVal) opt.selected = true;
+        sel.appendChild(opt);
+      });
+    }
+
+    // 2. 更新自定义搜索选择器的触发器文案
+    const triggerText = document.getElementById("chart-series-trigger-text");
+    if (triggerText) {
+      if (currentVal === "__all__") {
+        triggerText.innerText = `展示当前组全部指标 (${visibleSeries.length})`;
+      } else {
+        triggerText.innerText = currentVal;
+      }
+    }
+
+    // 3. 渲染下拉选项列表
+    this.renderSeriesDropdownOptions();
+  },
+
+  renderSeriesDropdownOptions() {
+    const listEl = document.getElementById("chart-series-options-list");
+    if (!listEl) return;
+    listEl.innerHTML = "";
+
+    const visibleSeries = this.getVisibleSeries();
+    const currentVal = this.activeChartState.selectedSeries || "__all__";
+    const searchInput = document.getElementById("chart-series-search-input");
+    const kw = searchInput ? (searchInput.value || "").trim().toLowerCase() : "";
+
+    // 过滤选项
+    let filtered = visibleSeries;
+    if (kw) {
+      filtered = visibleSeries.filter(s => {
+        const name = (s.name || "").toLowerCase();
+        const target = (s.target || s.Target || "").toLowerCase();
+        const metric = (s.metric || s.Metric || "").toLowerCase();
+        return name.includes(kw) || target.includes(kw) || metric.includes(kw);
+      });
+    }
+
+    // “展示当前组全部指标”选项
+    if (!kw || "展示当前组全部指标".includes(kw) || "全部".includes(kw) || "all".includes(kw)) {
+      const allItem = document.createElement("div");
+      allItem.className = `chart-select-option ${currentVal === "__all__" ? "selected" : ""}`;
+      allItem.onclick = () => this.selectChartSeries("__all__");
+      allItem.innerHTML = `
+        <span style="font-weight: 500;">展示当前组全部指标</span>
+        <span style="font-size: 11px; color: var(--text-dim);">${visibleSeries.length} 个</span>
+      `;
+      listEl.appendChild(allItem);
+    }
+
+    if (filtered.length === 0) {
+      const emptyItem = document.createElement("div");
+      emptyItem.className = "chart-select-option-empty";
+      emptyItem.innerText = `未找到匹配 "${kw}" 的设备或系列`;
+      listEl.appendChild(emptyItem);
+      return;
+    }
+
+    // 遍历添加匹配的指标系列选项
+    filtered.forEach(s => {
+      const item = document.createElement("div");
+      const isSel = (s.name === currentVal);
+      item.className = `chart-select-option ${isSel ? "selected" : ""}`;
+      const color = this.getSeriesColor(s.name, s.target);
+      item.onclick = () => this.selectChartSeries(s.name);
+      item.innerHTML = `
+        <div style="display: flex; align-items: center; gap: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+          <span style="display: inline-block; width: 8px; height: 8px; border-radius: 2px; background: ${color}; flex-shrink: 0;"></span>
+          <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${this.escape(s.name)}</span>
+        </div>
+        <span style="font-size: 11px; color: var(--text-dim); flex-shrink: 0;">${this.escape(s.unit || "")}</span>
+      `;
+      listEl.appendChild(item);
     });
+  },
+
+  toggleSeriesDropdown(e) {
+    if (e) e.stopPropagation();
+    const dropdown = document.getElementById("chart-series-dropdown");
+    const trigger = document.getElementById("chart-series-trigger");
+    if (!dropdown || !trigger) return;
+
+    const isOpen = dropdown.classList.contains("open");
+    if (isOpen) {
+      this.closeSeriesDropdown();
+    } else {
+      dropdown.classList.add("open");
+      trigger.classList.add("active");
+      const searchInput = document.getElementById("chart-series-search-input");
+      if (searchInput) {
+        searchInput.value = "";
+        this.renderSeriesDropdownOptions();
+        setTimeout(() => searchInput.focus(), 50);
+      }
+    }
+  },
+
+  closeSeriesDropdown() {
+    const dropdown = document.getElementById("chart-series-dropdown");
+    const trigger = document.getElementById("chart-series-trigger");
+    if (dropdown) dropdown.classList.remove("open");
+    if (trigger) trigger.classList.remove("active");
+  },
+
+  onSeriesSearchInput(e) {
+    this.renderSeriesDropdownOptions();
+  },
+
+  selectChartSeries(seriesName) {
+    this.activeChartState.selectedSeries = seriesName;
+    this.activeChartState.currentAnomalyIdx = 0;
+    this.unpinChartTooltip();
+
+    // 更新 trigger 文本
+    const triggerText = document.getElementById("chart-series-trigger-text");
+    const visibleSeries = this.getVisibleSeries();
+    if (triggerText) {
+      if (seriesName === "__all__") {
+        triggerText.innerText = `展示当前组全部指标 (${visibleSeries.length})`;
+      } else {
+        triggerText.innerText = seriesName;
+      }
+    }
+
+    // 同步隐藏 select 供其他模块读取
+    const sel = document.getElementById("chart-series-filter");
+    if (sel) sel.value = seriesName;
+
+    // 关闭下拉弹层
+    this.closeSeriesDropdown();
+
+    // 重新渲染异常与图表
+    this.renderChartAnomalies();
+    this.drawChart();
   },
 
   onChartSeriesFilterChange() {
     const sel = document.getElementById("chart-series-filter");
-    this.activeChartState.selectedSeries = sel.value;
-    this.activeChartState.currentAnomalyIdx = 0;
-    this.unpinChartTooltip();
-    // 联动过滤突变告警栏，仅展示该指标的突变
-    this.renderChartAnomalies();
-    this.drawChart();
+    if (sel) {
+      this.selectChartSeries(sel.value);
+    }
   },
 
   renderChartLegends() {
