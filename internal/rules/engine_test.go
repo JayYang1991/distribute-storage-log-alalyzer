@@ -15,16 +15,16 @@ import (
 func generateBenchmarkLogFiles(tb testing.TB, dir string, fileCount, linesPerFile int) {
 	tb.Helper()
 	for i := 0; i < fileCount; i++ {
-		filePath := filepath.Join(dir, fmt.Sprintf("server_node_%d.log", i))
+		filePath := filepath.Join(dir, fmt.Sprintf("dmesg_node_%d.log", i))
 		f, err := os.Create(filePath)
 		if err != nil {
 			tb.Fatalf("创建临时日志文件失败: %v", err)
 		}
 		for j := 1; j <= linesPerFile; j++ {
 			if j%500 == 0 {
-				_, _ = f.WriteString(fmt.Sprintf("2026-09-09 10:00:%02d [ERROR] panic: runtime error on worker %d\n", j%60, i))
+				_, _ = f.WriteString(fmt.Sprintf("2026-09-09 10:00:%02d [ERROR] blk_update_request: I/O error on dev sda%d\n", j%60, i))
 			} else if j%200 == 0 {
-				_, _ = f.WriteString(fmt.Sprintf("2026-09-09 10:00:%02d [WARN] rpc timeout when calling upstream coordinator\n", j%60))
+				_, _ = f.WriteString(fmt.Sprintf("2026-09-09 10:00:%02d [WARN] Remounting filesystem read-only on /data%d\n", j%60, i))
 			} else {
 				_, _ = f.WriteString(fmt.Sprintf("2026-09-09 10:00:%02d [INFO] sync block completed partition=%d seq=%d\n", j%60, i, j))
 			}
@@ -164,7 +164,7 @@ func TestDiagnoseDirectoryWithFilePathPattern(t *testing.T) {
 	}
 
 	engine := NewEngine(customRules)
-	report, err := engine.DiagnoseDirectory("arc_test_scope", "usr_01", "test.tar.gz", tempDir)
+	report, err := engine.DiagnoseDirectory("arc_test_scope", "usr_01", "test.tar.gz", tempDir, "ALL")
 	if err != nil {
 		t.Fatalf("DiagnoseDirectory error: %v", err)
 	}
@@ -428,7 +428,7 @@ func TestDiagnoseDirectory_NoiseFilteringAndMutations(t *testing.T) {
 	}
 
 	engine := NewEngineWithNoise(rulesList, noiseRules)
-	report, err := engine.DiagnoseDirectory("arc_test_01", "u1", "test.tar.gz", tempDir)
+	report, err := engine.DiagnoseDirectory("arc_test_01", "u1", "test.tar.gz", tempDir, "Ceph")
 	if err != nil {
 		t.Fatalf("DiagnoseDirectory failed: %v", err)
 	}
@@ -464,4 +464,98 @@ func TestDiagnoseDirectory_NoiseFilteringAndMutations(t *testing.T) {
 	}
 	t.Logf("✔ 模式突变识别验证通过：成功捕获到同包内后半段突发涌现与频次阶跃的故障模式！")
 }
+
+func TestCategoryIsolationAndDynamicPlan(t *testing.T) {
+	// 定义多分类测试规则
+	rules := []*model.Rule{
+		{ID: "r_gen", Name: "Generic IO Error", StorageType: "Generic", Pattern: "hardware io error", Enabled: true},
+		{ID: "r_k8s_1", Name: "K8s CrashLoopBackOff", StorageType: "Kubernetes", Pattern: "CrashLoopBackOff", Enabled: true},
+		{ID: "r_k8s_2", Name: "K8s OOMKilled", StorageType: "Kubernetes", Pattern: "OOMKilled", Enabled: true},
+		{ID: "r_kafka", Name: "Kafka LeaderNotAvailable", StorageType: "Kafka", Pattern: "LeaderNotAvailable", Enabled: true},
+		{ID: "r_clickhouse", Name: "ClickHouse ReadOnly", StorageType: "ClickHouse", Pattern: "Table is in readonly mode", Enabled: true},
+	}
+
+	// 定义多分类误报过滤规则
+	noiseRules := []model.AINoiseRule{
+		{ID: "n_all", Pattern: "debug hardware io error", StorageType: "ALL", Enabled: true},
+		{ID: "n_k8s", Pattern: "test CrashLoopBackOff", StorageType: "Kubernetes", Enabled: true},
+		{ID: "n_kafka", Pattern: "test LeaderNotAvailable", StorageType: "Kafka", Enabled: true},
+	}
+
+	engine := NewEngineWithNoise(rules, noiseRules)
+
+	// 1. 验证 Generic 计划：仅包含 Generic 规则 (1条)
+	planGen := engine.GetCategoryPlan("Generic")
+	if len(planGen.CompiledRules) != 1 || planGen.CompiledRules[0].rule.ID != "r_gen" {
+		t.Fatalf("Generic 计划异常: 期望 1 条规则 (r_gen)，实际: %d", len(planGen.CompiledRules))
+	}
+	// NoiseIndex 仅包含 ALL 的误报规则
+	if hit, _ := planGen.NoiseIndex.Match("app.log", "debug hardware io error"); !hit {
+		t.Errorf("Generic 计划应命中 ALL 误报规则")
+	}
+	if hit, _ := planGen.NoiseIndex.Match("app.log", "test CrashLoopBackOff"); hit {
+		t.Errorf("Generic 计划不应命中 Kubernetes 专属误报规则")
+	}
+	t.Logf("✔ Generic 分类执行计划隔离验证通过 (规则数: %d)", len(planGen.CompiledRules))
+
+	// 2. 验证 Kubernetes 计划：包含 Kubernetes 规则 (2条) + Generic 规则 (1条) = 3条；完全排除 Kafka 和 ClickHouse
+	planK8s := engine.GetCategoryPlan("Kubernetes")
+	if len(planK8s.CompiledRules) != 3 {
+		t.Fatalf("Kubernetes 计划异常: 期望 3 条规则 (2 K8s + 1 Generic)，实际: %d", len(planK8s.CompiledRules))
+	}
+	ruleIDs := make(map[string]bool)
+	for _, cr := range planK8s.CompiledRules {
+		ruleIDs[cr.rule.ID] = true
+	}
+	if !ruleIDs["r_gen"] || !ruleIDs["r_k8s_1"] || !ruleIDs["r_k8s_2"] {
+		t.Errorf("Kubernetes 计划缺失预期规则: %v", ruleIDs)
+	}
+	if ruleIDs["r_kafka"] || ruleIDs["r_clickhouse"] {
+		t.Errorf("Kubernetes 计划违规包含了其他分类规则: %v", ruleIDs)
+	}
+	// NoiseIndex 包含 ALL + Kubernetes
+	if hit, _ := planK8s.NoiseIndex.Match("app.log", "debug hardware io error"); !hit {
+		t.Errorf("K8s 计划应命中 ALL 误报规则")
+	}
+	if hit, _ := planK8s.NoiseIndex.Match("app.log", "test CrashLoopBackOff"); !hit {
+		t.Errorf("K8s 计划应命中 Kubernetes 专属误报规则")
+	}
+	if hit, _ := planK8s.NoiseIndex.Match("app.log", "test LeaderNotAvailable"); hit {
+		t.Errorf("K8s 计划不应命中 Kafka 专属误报规则")
+	}
+	t.Logf("✔ Kubernetes 分类执行计划规则与误报隔离验证通过 (规则数: %d)", len(planK8s.CompiledRules))
+
+	// 3. 验证端到端 DiagnoseDirectory 分类隔离诊断
+	tempDir, err := os.MkdirTemp("", "cat_iso_test_*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	testLog := filepath.Join(tempDir, "cluster.log")
+	content := `2026-09-09 12:00:00 [ERROR] hardware io error on sda1
+2026-09-09 12:00:01 [WARN] CrashLoopBackOff container exited
+2026-09-09 12:00:02 [ERROR] LeaderNotAvailable on topic my-topic
+`
+	_ = os.WriteFile(testLog, []byte(content), 0644)
+
+	// a. Generic 诊断
+	reportGen, _ := engine.DiagnoseDirectory("arc1", "u1", "arc1.tar.gz", tempDir, "Generic")
+	if len(reportGen.Events) != 1 || reportGen.Events[0].RuleID != "r_gen" {
+		t.Fatalf("Generic 诊断期望仅命中 1 个事件 (r_gen)，实际命中: %d", len(reportGen.Events))
+	}
+
+	// b. Kubernetes 诊断：命中 Generic (r_gen) + K8s (r_k8s_1)，但绝不命中 Kafka (r_kafka)
+	reportK8s, _ := engine.DiagnoseDirectory("arc2", "u1", "arc2.tar.gz", tempDir, "Kubernetes")
+	if len(reportK8s.Events) != 2 {
+		t.Fatalf("Kubernetes 诊断期望命中 2 个事件 (Generic+K8s)，实际命中: %d", len(reportK8s.Events))
+	}
+	for _, ev := range reportK8s.Events {
+		if ev.RuleID == "r_kafka" {
+			t.Fatalf("Kubernetes 诊断错误命中了 Kafka 规则!")
+		}
+	}
+	t.Logf("✔ 端到端按分类执行计划诊断验证通过：仅匹配同分类+Generic规则，其他规则零开销完全隔离！")
+}
+
 

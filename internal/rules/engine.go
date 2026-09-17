@@ -19,8 +19,23 @@ import (
 	"dist-log-analyzer/internal/model"
 )
 
-// Engine 故障规则诊断引擎
+// CategoryExecutionPlan 某一分类（及其与 Generic 合并后）的专属执行计划
+type CategoryExecutionPlan struct {
+	Category      string
+	CompiledRules []*compiledRule
+	AC            *ACAutomaton
+	FallbackRules []*compiledRule
+	NoiseIndex    *ai.NoiseIndex
+}
+
+// Engine 故障规则诊断引擎 (内部按组件分类组织，支持单包隔离与低正则开销匹配)
 type Engine struct {
+	mu            sync.RWMutex
+	allRules      []*model.Rule
+	noiseRules    []model.AINoiseRule
+	categoryPlans map[string]*CategoryExecutionPlan
+
+	// 全局兼容字段 (Generic 执行计划)
 	compiledRules []*compiledRule
 	globalAC      *ACAutomaton
 	fallbackRules []*compiledRule
@@ -43,17 +58,35 @@ var scanBufPool = sync.Pool{
 	},
 }
 
-// NewEngine 构造诊断引擎并预编译所有启用的规则，同时一次性构建全局复用 AC 自动机
-func NewEngine(rules []*model.Rule) *Engine {
+// buildCategoryPlan 根据指定分类构建专属执行计划（仅包含该分类 + Generic 规则，以及该分类 + ALL/Generic 误报规则）
+func buildCategoryPlan(category string, allRules []*model.Rule, noiseRules []model.AINoiseRule) *CategoryExecutionPlan {
+	targetCat := strings.TrimSpace(category)
+	if targetCat == "" {
+		targetCat = "Generic"
+	}
+
 	var compiled []*compiledRule
 	var acKeywords [][]byte
 	var acRuleIndices []int
 	var fallbackRules []*compiledRule
 
-	for _, r := range rules {
+	for _, r := range allRules {
 		if !r.Enabled {
 			continue
 		}
+		ruleCat := strings.TrimSpace(r.StorageType)
+		if ruleCat == "" {
+			ruleCat = "Generic"
+		}
+
+		// 核心优化 1：某个压缩包只匹配同类型 + Generic 规则 (ALL/* 代表匹配全部规则)
+		isSameCategory := strings.EqualFold(ruleCat, targetCat)
+		isGeneric := strings.EqualFold(ruleCat, "Generic")
+		isAll := strings.EqualFold(targetCat, "ALL") || targetCat == "*"
+		if !isSameCategory && !isGeneric && !isAll {
+			continue
+		}
+
 		cr := &compiledRule{
 			rule:         r,
 			patternLower: strings.ToLower(r.Pattern),
@@ -92,18 +125,81 @@ func NewEngine(rules []*model.Rule) *Engine {
 		ac = NewACAutomaton(acKeywords, acRuleIndices)
 	}
 
-	return &Engine{
-		compiledRules: compiled,
-		globalAC:      ac,
-		fallbackRules: fallbackRules,
+	// 核心优化 3：过滤日志库规则也只匹配同类型 + ALL/Generic
+	var matchedNoise []model.AINoiseRule
+	for _, nr := range noiseRules {
+		if !nr.Enabled || strings.TrimSpace(nr.Pattern) == "" {
+			continue
+		}
+		st := strings.TrimSpace(nr.StorageType)
+		if st == "" || strings.EqualFold(st, "ALL") || strings.EqualFold(st, "Generic") || strings.EqualFold(st, targetCat) {
+			matchedNoise = append(matchedNoise, nr)
+		}
+	}
+
+	var noiseIdx *ai.NoiseIndex
+	if len(matchedNoise) > 0 {
+		noiseIdx = ai.NewNoiseIndex(matchedNoise)
+	}
+
+	return &CategoryExecutionPlan{
+		Category:      targetCat,
+		CompiledRules: compiled,
+		AC:            ac,
+		FallbackRules: fallbackRules,
+		NoiseIndex:    noiseIdx,
 	}
 }
 
-// SetNoiseRules 为诊断引擎配置误报与假告警过滤规则库
-func (e *Engine) SetNoiseRules(noiseRules []model.AINoiseRule) {
-	if len(noiseRules) > 0 {
-		e.noiseIndex = ai.NewNoiseIndex(noiseRules)
+// GetCategoryPlan 获取或动态生成特定组件分类的高性能诊断执行计划
+func (e *Engine) GetCategoryPlan(category string) *CategoryExecutionPlan {
+	targetCat := strings.TrimSpace(category)
+	if targetCat == "" {
+		targetCat = "Generic"
 	}
+
+	e.mu.RLock()
+	if plan, ok := e.categoryPlans[targetCat]; ok {
+		e.mu.RUnlock()
+		return plan
+	}
+	e.mu.RUnlock()
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if plan, ok := e.categoryPlans[targetCat]; ok {
+		return plan
+	}
+	plan := buildCategoryPlan(targetCat, e.allRules, e.noiseRules)
+	e.categoryPlans[targetCat] = plan
+	return plan
+}
+
+// NewEngine 构造诊断引擎并按组件分类进行分组预编译构建
+func NewEngine(rules []*model.Rule) *Engine {
+	e := &Engine{
+		allRules:      rules,
+		categoryPlans: make(map[string]*CategoryExecutionPlan),
+	}
+	genericPlan := e.GetCategoryPlan("Generic")
+	e.compiledRules = genericPlan.CompiledRules
+	e.globalAC = genericPlan.AC
+	e.fallbackRules = genericPlan.FallbackRules
+	return e
+}
+
+// SetNoiseRules 为诊断引擎配置误报与假告警过滤规则库并使各分类计划实时生效
+func (e *Engine) SetNoiseRules(noiseRules []model.AINoiseRule) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.noiseRules = noiseRules
+	e.categoryPlans = make(map[string]*CategoryExecutionPlan)
+	genericPlan := buildCategoryPlan("Generic", e.allRules, e.noiseRules)
+	e.categoryPlans["Generic"] = genericPlan
+	e.compiledRules = genericPlan.CompiledRules
+	e.globalAC = genericPlan.AC
+	e.fallbackRules = genericPlan.FallbackRules
+	e.noiseIndex = genericPlan.NoiseIndex
 }
 
 // NewEngineWithNoise 构造附带误报过滤白名单的诊断引擎
@@ -118,12 +214,19 @@ type fileTask struct {
 	fullPath string
 }
 
-// DiagnoseDirectory 遍历指定目录并高并发诊断所有日志文件
-func (e *Engine) DiagnoseDirectory(archiveID, userID, archiveName, rootDir string) (*model.DiagnosisReport, error) {
+// DiagnoseDirectory 遍历指定目录并高并发诊断所有日志文件，支持按组件分类隔离执行计划
+func (e *Engine) DiagnoseDirectory(archiveID, userID, archiveName, rootDir string, categoryOpt ...string) (*model.DiagnosisReport, error) {
+	category := "Generic"
+	if len(categoryOpt) > 0 && strings.TrimSpace(categoryOpt[0]) != "" {
+		category = strings.TrimSpace(categoryOpt[0])
+	}
+	plan := e.GetCategoryPlan(category)
+
 	report := &model.DiagnosisReport{
 		ArchiveID:       archiveID,
 		UserID:          userID,
 		ArchiveName:     archiveName,
+		Category:        plan.Category,
 		Status:          "running",
 		SeveritySummary: make(map[string]int),
 		StorageSummary:  make(map[string]int),
@@ -206,7 +309,7 @@ func (e *Engine) DiagnoseDirectory(archiveID, userID, archiveName, rootDir strin
 					break
 				}
 
-				events, fMin, fMax, err := e.DiagnoseFile(archiveID, task.relPath, task.fullPath, remain)
+				events, fMin, fMax, err := e.diagnoseFileWithPlan(archiveID, task.relPath, task.fullPath, remain, plan)
 				if err == nil {
 					mu.Lock()
 					if !fMin.IsZero() {
@@ -259,8 +362,8 @@ func (e *Engine) DiagnoseDirectory(archiveID, userID, archiveName, rootDir strin
 	}
 	report.HealthScore = score
 
-	// 自动识别同一压缩包内部日志故障模式突变 (涌现与频次激增)
-	mutations := detectPatternMutations(allEvents, arcMinTime, arcMaxTime, e.noiseIndex)
+	// 自动识别同一压缩包内部日志故障模式突变 (涌现与频次激增)，使用当前分类隔离的白名单
+	mutations := detectPatternMutations(allEvents, arcMinTime, arcMaxTime, plan.NoiseIndex)
 	report.PatternMutations = mutations
 
 	var mutDesc string
@@ -284,18 +387,28 @@ func (e *Engine) DiagnoseDirectory(archiveID, userID, archiveName, rootDir strin
 	return report, nil
 }
 
-// DiagnoseFile 诊断单个文件 (利用全局 AC 自动机单例、sync.Pool 缓冲复用与单行零逃逸堆分配)
+// DiagnoseFile 诊断单个文件 (兼容默认 Generic 分类)
 func (e *Engine) DiagnoseFile(archiveID, relPath, filePath string, limit int) ([]model.DiagnosisEvent, time.Time, time.Time, error) {
-	if len(e.compiledRules) == 0 {
+	return e.diagnoseFileWithPlan(archiveID, relPath, filePath, limit, e.GetCategoryPlan("Generic"))
+}
+
+// DiagnoseFileWithCategory 指定组件分类诊断单个文件
+func (e *Engine) DiagnoseFileWithCategory(archiveID, relPath, filePath string, limit int, category string) ([]model.DiagnosisEvent, time.Time, time.Time, error) {
+	return e.diagnoseFileWithPlan(archiveID, relPath, filePath, limit, e.GetCategoryPlan(category))
+}
+
+// diagnoseFileWithPlan 基于特定分类的执行计划极速诊断单个日志文件
+func (e *Engine) diagnoseFileWithPlan(archiveID, relPath, filePath string, limit int, plan *CategoryExecutionPlan) ([]model.DiagnosisEvent, time.Time, time.Time, error) {
+	if plan == nil || len(plan.CompiledRules) == 0 {
 		return nil, time.Time{}, time.Time{}, nil
 	}
 
 	// 1. 快速位图标记适用于当前相对路径/文件名的规则列表
-	activeMask := make([]bool, len(e.compiledRules))
+	activeMask := make([]bool, len(plan.CompiledRules))
 	hasAnyActive := false
 	var fileFallbackRules []*compiledRule
 
-	for rIdx, cr := range e.compiledRules {
+	for rIdx, cr := range plan.CompiledRules {
 		if MatchFilePath(cr.rule.FilePathPattern, relPath) {
 			activeMask[rIdx] = true
 			hasAnyActive = true
@@ -325,7 +438,7 @@ func (e *Engine) DiagnoseFile(archiveID, relPath, filePath string, limit int) ([
 
 	var lineNum int64 = 0
 	lineLowerBuf := make([]byte, 0, 1024)
-	hitSet := make([]bool, len(e.compiledRules))
+	hitSet := make([]bool, len(plan.CompiledRules))
 	candidateBuf := make([]*compiledRule, 0, 32)
 
 	for scanner.Scan() {
@@ -353,14 +466,14 @@ func (e *Engine) DiagnoseFile(archiveID, relPath, filePath string, limit int) ([
 		// 零逃逸复用：清空候选规则切片无需重新 make
 		candidateBuf = candidateBuf[:0]
 
-		if e.globalAC != nil {
+		if plan.AC != nil {
 			for i := range hitSet {
 				hitSet[i] = false
 			}
-			matchedIndices := e.globalAC.MatchOneLine(lineLowerBuf, hitSet)
+			matchedIndices := plan.AC.MatchOneLine(lineLowerBuf, hitSet)
 			for _, idx := range matchedIndices {
 				if activeMask[idx] {
-					candidateBuf = append(candidateBuf, e.compiledRules[idx])
+					candidateBuf = append(candidateBuf, plan.CompiledRules[idx])
 				}
 			}
 		}
@@ -382,9 +495,9 @@ func (e *Engine) DiagnoseFile(archiveID, relPath, filePath string, limit int) ([
 			}
 
 			if matched {
-				// 误报过滤：若命中误报过滤白名单，自动抑制告警
-				if e.noiseIndex != nil {
-					if hit, _ := e.noiseIndex.Match(relPath, lineStr); hit {
+				// 误报过滤：若命中该分类对应的误报过滤白名单，自动抑制告警
+				if plan.NoiseIndex != nil {
+					if hit, _ := plan.NoiseIndex.Match(relPath, lineStr); hit {
 						continue
 					}
 				}

@@ -96,6 +96,7 @@ type LogArchive struct {
 	StorageNodePort int       `json:"storage_node_port,omitempty"` // 存放业务节点端口
 	AssignedWorker  string    `json:"assigned_worker,omitempty"`
 	Tags            []string  `json:"tags,omitempty"`              // 自定义标签列表，如 ["Ceph", "OSD故障", "生产环境"]
+	Category        string    `json:"category,omitempty"`          // 解包识别出的系统组件分类 (如 "Generic", "Kubernetes" 等)
 	Remark          string    `json:"remark,omitempty"`            // 备注说明信息
 	CustomMergePrefixes []string `json:"custom_merge_prefixes,omitempty"` // 客户自定义合并字符串前缀
 	Pinned          bool      `json:"pinned"`                      // 保护锁定标记（锁定后禁止自动生命周期清理）
@@ -103,6 +104,17 @@ type LogArchive struct {
 	HasReport       bool      `json:"has_report"`                  // 是否已生成就绪诊断报告
 	UploadTime      time.Time `json:"upload_time"`
 	FinishTime      time.Time `json:"finish_time"`
+}
+
+// ComponentCategory 系统组件分类实体
+type ComponentCategory struct {
+	ID            string    `json:"id"`                       // 分类唯一标识 (如 cat_generic, cat_xxx)
+	Name          string    `json:"name"`                     // 分类名称/标识 (如 "Generic", "Kubernetes", "Kafka")
+	Remark        string    `json:"remark"`                   // 分类备注说明 (如 "通用 Linux 操作系统与底层硬件")
+	DetectPattern string    `json:"detect_pattern,omitempty"` // 自动识别规则 (文件名或解压后文件相对路径通配符/正则，如 "*kubelet*, *k8s*, *coredns*")
+	IsBuiltin     bool      `json:"is_builtin"`               // 是否为系统内置分类 (内置分类如 Generic 禁止删除)
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
 }
 
 // ShareLink 日志分享链接实体 (支持一键生成安全直达链接)
@@ -210,6 +222,7 @@ type DiagnosisReport struct {
 	ArchiveID       string           `json:"archive_id"`
 	UserID          string           `json:"user_id"`
 	ArchiveName     string           `json:"archive_name"`
+	Category        string           `json:"category,omitempty"` // 所属组件分类
 	Status          string           `json:"status"` // pending, running, completed, failed
 	TotalEvents     int              `json:"total_events"`
 	SeveritySummary map[string]int   `json:"severity_summary"`
@@ -230,6 +243,7 @@ type DiagnosisReport struct {
 // ArchiveCallbackReq Worker 异步解包与诊断完成后向 Manager 回调上报的数据包
 type ArchiveCallbackReq struct {
 	ArchiveID      string           `json:"archive_id"`
+	Category       string           `json:"category,omitempty"`        // 自动识别出的分类
 	Status         string           `json:"status"`                    // ready, failed
 	DiagnoseStatus string           `json:"diagnose_status,omitempty"` // pending, running, completed, failed
 	ErrorMsg       string           `json:"error_msg,omitempty"`

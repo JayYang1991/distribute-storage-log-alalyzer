@@ -154,7 +154,10 @@
           <div class="score-unit">系统健康分</div>
         </div>
         <div style="flex: 1;">
-          <h3 style="font-size: 16px; margin-bottom: 6px;">归档日志: ${this.escape(rep.archive_name)}</h3>
+          <h3 style="font-size: 16px; margin-bottom: 6px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+            归档日志: ${this.escape(rep.archive_name)}
+            <span class="badge badge-primary" style="font-size: 11px; font-weight: normal;">🏷️ 组件分类: ${this.escape(rep.category || 'Generic')}</span>
+          </h3>
           <p style="color: var(--text-muted); font-size: 13px; line-height: 1.5;">${this.escape(rep.summary_text)}</p>
           <div style="display: flex; gap: 14px; margin-top: 12px;">
             <span class="badge badge-fatal">致命致命 (FATAL): ${fatalCount}</span>

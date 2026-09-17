@@ -462,8 +462,12 @@
               <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
                 <span class="card-title">🛡️ 分布式系统预设故障匹配特征库</span>
                 <input type="text" id="rules-search-input" class="form-control form-control-sm" style="width: 180px; font-size: 12px;" placeholder="🔍 搜索规则名称/特征..." oninput="app.onRulesSearchInput(this.value)">
+                <select id="rules-category-filter" class="form-control form-control-sm" style="width: 150px; font-size: 12px;" onchange="app.onRulesCategoryFilter(this.value)">
+                  <option value="">全部组件分类</option>
+                </select>
               </div>
               <div style="display: flex; gap: 8px; flex-wrap: wrap;" id="admin-rule-actions">
+                <button class="btn btn-secondary btn-sm" onclick="app.openCategoryManagementModal();" title="管理组件分类类型与识别规则">🏷️ 组件分类管理</button>
                 <button class="btn btn-secondary btn-sm" onclick="app.exportRules();" title="一键导出全量规则为标准 CSV 文件">📥 导出规则</button>
                 <button class="btn btn-secondary btn-sm" onclick="app.triggerImportRules();" title="从本地 CSV/JSON 文件批量导入合并规则">📤 导入规则</button>
                 <input type="file" id="input-import-rules" style="display: none;" accept=".json,.csv" onchange="app.handleImportRulesFile(event)">
@@ -1603,6 +1607,77 @@
           <div class="modal-footer" style="padding: 14px 0 0 0;">
             <button type="button" class="btn btn-secondary" onclick="app.closeModal('modal-rule')">取消</button>
             <button type="submit" class="btn btn-primary">💾 保存规则</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- 模态框: 组件分类管理 -->
+  <div class="modal-overlay" id="modal-categories">
+    <div class="modal-content" style="max-width: 860px;">
+      <div class="modal-header">
+        <h3 class="modal-title">🏷️ 系统组件分类管理</h3>
+        <button class="modal-close" onclick="app.closeModal('modal-categories')">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div style="font-size: 13px; color: var(--text-dim); margin-bottom: 14px; line-height: 1.6; background: rgba(56, 189, 248, 0.06); border: 1px solid rgba(56, 189, 248, 0.2); border-radius: var(--radius-sm); padding: 10px 14px;">
+          💡 <strong>分类隔离与自动识别机制说明：</strong>
+          <br>• <strong>规则隔离</strong>：系统基于组件分类构建专有执行计划。每个日志包在诊断时<strong>仅匹配同类型与 Generic 基础规则</strong>，排除无关规则干扰，避免正则表达式过多拖慢吞吐；
+          <br>• <strong>自动识别</strong>：解压归档包时，系统自动按照设置的识别规则（包名或内部文件路径通配/正则）识别当前压缩包所属分类；如未命中则默认为 <code>Generic</code>（通用 Linux 操作系统与底层硬件）；
+          <br>• <strong>过滤日志库隔离</strong>：误报过滤白名单同样按分类隔离生效，单包仅触发自身分类与 ALL/Generic 白名单。
+        </div>
+        <div style="display: flex; justify-content: flex-end; margin-bottom: 10px;">
+          <button class="btn btn-primary btn-sm" onclick="app.openCreateCategoryModal();">➕ 新建自定义分类</button>
+        </div>
+        <div class="table-responsive" style="max-height: 380px; overflow-y: auto; border: 1px solid var(--border-color); border-radius: var(--radius-sm);">
+          <table id="table-categories">
+            <thead>
+              <tr>
+                <th style="width: 140px;">分类名称</th>
+                <th>备注说明</th>
+                <th>自动识别特征 (DetectPattern)</th>
+                <th style="width: 120px;">属性</th>
+                <th style="width: 110px;">操作</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary btn-sm" onclick="app.closeModal('modal-categories')">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 模态框: 添加/编辑组件分类 -->
+  <div class="modal-overlay" id="modal-category-edit" style="z-index: 1100;">
+    <div class="modal-content" style="max-width: 520px;">
+      <div class="modal-header">
+        <h3 class="modal-title" id="category-modal-title">➕ 新建组件分类</h3>
+        <button class="modal-close" onclick="app.closeModal('modal-category-edit')">&times;</button>
+      </div>
+      <div class="modal-body">
+        <form id="form-category" onsubmit="event.preventDefault(); app.submitCategory();">
+          <input type="hidden" id="category-id" value="">
+          <div class="form-group">
+            <label class="form-label">分类标识名称 *</label>
+            <input type="text" class="form-control" id="category-name" placeholder="例如：Kubernetes, Kafka, ClickHouse" required>
+            <div style="font-size: 11px; color: var(--text-dim); margin-top: 4px;">用于规则库与误报库的组件分类标识</div>
+          </div>
+          <div class="form-group">
+            <label class="form-label">备注说明</label>
+            <input type="text" class="form-control" id="category-remark" placeholder="例如：K8s 容器编排与节点日志">
+          </div>
+          <div class="form-group">
+            <label class="form-label">归档包自动识别匹配规则 (DetectPattern)</label>
+            <input type="text" class="form-control" id="category-detect-pattern" placeholder="例如：*k8s*, *kube*, kubelet*.log, containerd*">
+            <div style="font-size: 11px; color: var(--text-dim); margin-top: 4px;">支持逗号分隔的文件名/解压路径通配符（如 *k8s*）或正则表达式，解压包若命中将自动设为此分类</div>
+          </div>
+          <div class="modal-footer" style="padding: 14px 0 0 0;">
+            <button type="button" class="btn btn-secondary btn-sm" onclick="app.closeModal('modal-category-edit')">取消</button>
+            <button type="submit" class="btn btn-primary btn-sm">💾 保存分类</button>
           </div>
         </form>
       </div>

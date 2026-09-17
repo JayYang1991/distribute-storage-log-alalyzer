@@ -260,6 +260,7 @@ func (a *Agent) handleStorageUpload(w http.ResponseWriter, r *http.Request) {
 	userID := r.FormValue("user_id")
 	rulesJSON := r.FormValue("rules")
 	noiseJSON := r.FormValue("noise_rules")
+	categoriesJSON := r.FormValue("categories")
 
 	if archiveID == "" || username == "" {
 		http.Error(w, "缺少必要的 archive_id 或 username 参数", http.StatusBadRequest)
@@ -274,6 +275,11 @@ func (a *Agent) handleStorageUpload(w http.ResponseWriter, r *http.Request) {
 	var noiseList []model.AINoiseRule
 	if noiseJSON != "" {
 		_ = json.Unmarshal([]byte(noiseJSON), &noiseList)
+	}
+
+	var categoryList []*model.ComponentCategory
+	if categoriesJSON != "" {
+		_ = json.Unmarshal([]byte(categoriesJSON), &categoryList)
 	}
 
 	a.mu.Lock()
@@ -316,7 +322,7 @@ func (a *Agent) handleStorageUpload(w http.ResponseWriter, r *http.Request) {
 	customPrefixesStr := r.FormValue("custom_prefixes")
 
 	// 2. 后台异步执行大文件解包、行数统计与规则诊断
-	go a.asyncProcessArchive(archiveID, userID, header.Filename, destPath, extractDir, ruleList, noiseList, customPrefixesStr)
+	go a.asyncProcessArchive(archiveID, userID, header.Filename, destPath, extractDir, ruleList, noiseList, categoryList, customPrefixesStr)
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -327,7 +333,7 @@ func (a *Agent) handleStorageUpload(w http.ResponseWriter, r *http.Request) {
 }
 
 // asyncProcessArchive 业务节点后台异步解包与规则匹配诊断
-func (a *Agent) asyncProcessArchive(archiveID, userID, filename, destPath, extractDir string, ruleList []*model.Rule, noiseList []model.AINoiseRule, customPrefixes ...string) {
+func (a *Agent) asyncProcessArchive(archiveID, userID, filename, destPath, extractDir string, ruleList []*model.Rule, noiseList []model.AINoiseRule, categoryList []*model.ComponentCategory, customPrefixes ...string) {
 	a.mu.Lock()
 	a.activeTask++
 	a.mu.Unlock()
@@ -355,12 +361,15 @@ func (a *Agent) asyncProcessArchive(archiveID, userID, filename, destPath, extra
 		return
 	}
 
-	log.Printf("[Worker Storage] 异步解包完成: %s (总行数: %d, 文件数: %d)，立即上报 Manager 就绪状态，启动后台异步诊断与索引预热...", filename, totalLines, len(files))
+	// 自动通过特征规则识别压缩包所属组件分类 (默认为 Generic)
+	category := rules.IdentifyArchiveCategory(filename, files, categoryList)
 
-	// 第一阶段：解包完成，立刻向 Manager 回调就绪状态 (ready)，
-	// 彻底消除“一直卡在解包诊断中”的现象，让用户即刻查看文件树、浏览日志和执行全文检索！
+	log.Printf("[Worker Storage] 异步解包完成: %s (总行数: %d, 文件数: %d, 分类: %s)，立即上报 Manager 就绪状态，启动后台异步诊断与索引预热...", filename, totalLines, len(files), category)
+
+	// 第一阶段：解包完成，立刻向 Manager 回调就绪状态 (ready)，包含识别出的组件分类
 	a.reportArchiveCallback(&model.ArchiveCallbackReq{
 		ArchiveID:      archiveID,
+		Category:       category,
 		Status:         "ready",
 		DiagnoseStatus: "running",
 		Files:          files,
@@ -382,15 +391,17 @@ func (a *Agent) asyncProcessArchive(archiveID, userID, filename, destPath, extra
 		}
 
 		engine := rules.NewEngineWithNoise(ruleList, noiseList)
-		report, err := engine.DiagnoseDirectory(archiveID, userID, filename, extractDir)
+		report, err := engine.DiagnoseDirectory(archiveID, userID, filename, extractDir, category)
 		if err != nil {
 			log.Printf("[Worker Storage] 规则诊断发生异常: %v", err)
 			return
 		}
+		report.Category = category
 
 		// 诊断完成，将诊断报告更新上报给 Manager
 		a.reportArchiveCallback(&model.ArchiveCallbackReq{
 			ArchiveID:      archiveID,
+			Category:       category,
 			Status:         "ready",
 			DiagnoseStatus: "completed",
 			Files:          files,
@@ -399,7 +410,7 @@ func (a *Agent) asyncProcessArchive(archiveID, userID, filename, destPath, extra
 			ExtractPath:    extractDir,
 			Report:         report,
 		})
-		log.Printf("[Worker Storage] 日志包 %s 后台规则诊断全部完成并已更新诊断报告至 Manager", filename)
+		log.Printf("[Worker Storage] 日志包 %s (分类: %s) 后台规则诊断全部完成并已更新诊断报告至 Manager", filename, category)
 	}()
 }
 
@@ -760,12 +771,14 @@ func (a *Agent) handleStorageTreeNodes(w http.ResponseWriter, r *http.Request) {
 
 // AnalyzeTaskRequest 分布式诊断分析请求
 type AnalyzeTaskRequest struct {
-	ArchiveID           string        `json:"archive_id"`
-	UserID              string        `json:"user_id"`
-	ArchivePath         string        `json:"archive_path"`
-	ExtractDir          string        `json:"extract_dir"`
-	Rules               []*model.Rule `json:"rules"`
-	CustomMergePrefixes []string      `json:"custom_merge_prefixes,omitempty"`
+	ArchiveID           string                     `json:"archive_id"`
+	UserID              string                     `json:"user_id"`
+	ArchivePath         string                     `json:"archive_path"`
+	ExtractDir          string                     `json:"extract_dir"`
+	Rules               []*model.Rule              `json:"rules"`
+	CustomMergePrefixes []string                   `json:"custom_merge_prefixes,omitempty"`
+	Categories          []*model.ComponentCategory `json:"categories,omitempty"`
+	NoiseRules          []model.AINoiseRule        `json:"noise_rules,omitempty"`
 }
 
 func (a *Agent) handleAnalyzeTask(w http.ResponseWriter, r *http.Request) {
@@ -808,19 +821,24 @@ func (a *Agent) handleAnalyzeTask(w http.ResponseWriter, r *http.Request) {
 		}
 	}(files, req.ExtractDir)
 
-	// 规则诊断
-	engine := rules.NewEngine(req.Rules)
-	report, err := engine.DiagnoseDirectory(req.ArchiveID, req.UserID, req.ArchivePath, req.ExtractDir)
+	// 自动识别组件分类
+	category := rules.IdentifyArchiveCategory(filepath.Base(req.ArchivePath), files, req.Categories)
+
+	// 规则诊断：按分类隔离执行
+	engine := rules.NewEngineWithNoise(req.Rules, req.NoiseRules)
+	report, err := engine.DiagnoseDirectory(req.ArchiveID, req.UserID, req.ArchivePath, req.ExtractDir, category)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("规则分析失败: %v", err), http.StatusInternalServerError)
 		return
 	}
+	report.Category = category
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"files":       files,
 		"total_lines": totalLines,
 		"report":      report,
+		"category":    category,
 	})
 }
 

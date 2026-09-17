@@ -78,6 +78,10 @@ func (sc *Scheduler) runLocalAnalyze(archive *model.LogArchive, archivePath, ext
 		return
 	}
 
+	// 自动识别组件分类 (默认为 Generic)
+	categories, _ := sc.store.ListCategories()
+	archive.Category = rules.IdentifyArchiveCategory(archive.Filename, files, categories)
+
 	archive.Status = "analyzing"
 	archive.FileCount = len(files)
 	archive.TotalLines = totalLines
@@ -99,25 +103,29 @@ func (sc *Scheduler) runLocalAnalyze(archive *model.LogArchive, archivePath, ext
 		sc.prewarmChartCaches(targetFiles, baseDir)
 	}(files, extractDir)
 
-	// 执行规则匹配诊断
-	engine := rules.NewEngine(ruleList)
-	report, err := engine.DiagnoseDirectory(archive.ID, archive.UserID, archive.Filename, extractDir)
+	// 执行规则匹配诊断 (附带误报过滤与分类执行计划隔离)
+	noiseRules, _ := sc.store.GetAINoiseRules()
+	engine := rules.NewEngineWithNoise(ruleList, noiseRules)
+	report, err := engine.DiagnoseDirectory(archive.ID, archive.UserID, archive.Filename, extractDir, archive.Category)
 	if err != nil {
 		archive.Status = "failed"
 		archive.ErrorMsg = fmt.Sprintf("故障规则匹配失败: %v", err)
 		_ = sc.store.SaveArchive(archive)
 		return
 	}
+	report.Category = archive.Category
 
 	_ = sc.store.SaveReport(report)
 
 	archive.Status = "ready"
 	archive.FinishTime = time.Now()
 	_ = sc.store.SaveArchive(archive)
-	log.Printf("[Scheduler] 日志包 %s 处理完成！检出 %d 处故障事件，健康得分: %d", archive.Filename, report.TotalEvents, report.HealthScore)
+	log.Printf("[Scheduler] 日志包 %s (分类: %s) 处理完成！检出 %d 处故障事件，健康得分: %d", archive.Filename, archive.Category, report.TotalEvents, report.HealthScore)
 }
 
 func (sc *Scheduler) callRemoteWorkerAnalyze(node *model.Node, archive *model.LogArchive, archivePath, extractDir string, ruleList []*model.Rule) error {
+	categories, _ := sc.store.ListCategories()
+	noiseRules, _ := sc.store.GetAINoiseRules()
 	reqBody := worker.AnalyzeTaskRequest{
 		ArchiveID:           archive.ID,
 		UserID:              archive.UserID,
@@ -125,6 +133,8 @@ func (sc *Scheduler) callRemoteWorkerAnalyze(node *model.Node, archive *model.Lo
 		ExtractDir:          extractDir,
 		Rules:               ruleList,
 		CustomMergePrefixes: archive.CustomMergePrefixes,
+		Categories:          categories,
+		NoiseRules:          noiseRules,
 	}
 	data, _ := json.Marshal(reqBody)
 	url := fmt.Sprintf("http://%s:%d/api/worker/tasks/analyze", node.IP, node.Port)
@@ -145,9 +155,16 @@ func (sc *Scheduler) callRemoteWorkerAnalyze(node *model.Node, archive *model.Lo
 		Files      []*model.LogFileItem   `json:"files"`
 		TotalLines int64                  `json:"total_lines"`
 		Report     *model.DiagnosisReport `json:"report"`
+		Category   string                 `json:"category"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
 		return err
+	}
+
+	if res.Category != "" {
+		archive.Category = res.Category
+	} else if res.Report != nil && res.Report.Category != "" {
+		archive.Category = res.Report.Category
 	}
 
 	if res.Report != nil {

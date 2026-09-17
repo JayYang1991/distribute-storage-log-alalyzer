@@ -141,10 +141,16 @@
           : (a.assigned_worker ? `<span class="badge badge-info">${this.escape(a.assigned_worker)}</span>` : '<span class="badge badge-muted">管理节点本地</span>');
 
         const isManagerOrOwner = this.currentUser && (this.currentUser.role === "admin" || a.username === this.currentUser.username);
+        const categoryBadge = a.category ? `<span class="badge badge-primary" style="font-size: 10px; margin-left: 6px; padding: 1px 6px;" title="归档包组件分类: ${this.escape(a.category)}">🏷️ ${this.escape(a.category)}</span>` : '';
 
         if (isRecentOnly) {
           tr.innerHTML = `
-            <td><strong>${this.escape(a.filename)}</strong></td>
+            <td>
+              <div style="display: flex; align-items: center; gap: 4px;">
+                <strong>${this.escape(a.filename)}</strong>
+                ${categoryBadge}
+              </div>
+            </td>
             <td>${this.escape(a.username)}</td>
             <td>${sizeMB} MB</td>
             <td>${a.file_count || 0}</td>
@@ -182,9 +188,10 @@
 
           tr.innerHTML = `
             <td>
-              <div style="display: flex; align-items: center; gap: 6px;">
+              <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
                 ${pinBadge}
                 <strong>${this.escape(a.filename)}</strong>
+                ${categoryBadge}
               </div>
             </td>
             <td><span class="badge badge-muted" style="font-size: 11px;">👤 ${this.escape(a.username || '-')}</span></td>

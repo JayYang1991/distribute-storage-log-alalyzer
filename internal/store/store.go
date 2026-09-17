@@ -32,6 +32,7 @@ var (
 	bucketPreprocessRules     = []byte("preprocess_rules")
 	bucketChartScripts        = []byte("chart_script_rules")
 	bucketShares              = []byte("shares")
+	bucketCategories          = []byte("categories")
 )
 
 type Store struct {
@@ -58,7 +59,7 @@ func NewStore(cfg *config.Config) (*Store, error) {
 
 	// 初始化各 bucket
 	err = db.Update(func(tx *bolt.Tx) error {
-		for _, b := range [][]byte{bucketUsers, bucketNodes, bucketArchives, bucketRules, bucketReports, bucketSettings, bucketAlarms, bucketDecommissionedNodes, bucketPreprocessRules, bucketChartScripts, bucketShares} {
+		for _, b := range [][]byte{bucketUsers, bucketNodes, bucketArchives, bucketRules, bucketReports, bucketSettings, bucketAlarms, bucketDecommissionedNodes, bucketPreprocessRules, bucketChartScripts, bucketShares, bucketCategories} {
 			if _, err := tx.CreateBucketIfNotExists(b); err != nil {
 				return err
 			}
@@ -77,6 +78,9 @@ func NewStore(cfg *config.Config) (*Store, error) {
 	}
 	// 初始化默认普通业务用户(用于多视图与权限分离体验)
 	_ = s.initDefaultUser("user", "user123")
+
+	// 初始化默认系统组件分类 (Generic)
+	_ = s.initDefaultCategories()
 
 	// 初始化默认文本预处理扩展规则
 	_ = s.initDefaultPreprocessRules()
@@ -1904,6 +1908,128 @@ func (s *Store) ImportBatchAINoiseRules(newRules []model.AINoiseRule) (int, int,
 	}
 	return added, updated, skipped, nil
 }
+
+// ================= 系统组件分类管理 =================
+
+func (s *Store) initDefaultCategories() error {
+	cat, err := s.GetCategory("cat_generic")
+	if err == nil && cat != nil {
+		return nil
+	}
+	now := time.Now()
+	genericCat := &model.ComponentCategory{
+		ID:            "cat_generic",
+		Name:          "Generic",
+		Remark:        "通用 Linux 操作系统与底层硬件",
+		DetectPattern: "",
+		IsBuiltin:     true,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	return s.SaveCategory(genericCat)
+}
+
+func (s *Store) SaveCategory(c *model.ComponentCategory) error {
+	c.UpdatedAt = time.Now()
+	if c.CreatedAt.IsZero() {
+		c.CreatedAt = time.Now()
+	}
+	if c.ID == "" {
+		c.ID = fmt.Sprintf("cat_%d", time.Now().UnixNano())
+	}
+	data, err := json.Marshal(c)
+	if err != nil {
+		return err
+	}
+	return s.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketCategories)
+		return b.Put([]byte(c.ID), data)
+	})
+}
+
+func (s *Store) GetCategory(id string) (*model.ComponentCategory, error) {
+	var c *model.ComponentCategory
+	err := s.db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketCategories)
+		data := b.Get([]byte(id))
+		if data == nil {
+			return errors.New("category not found")
+		}
+		return json.Unmarshal(data, &c)
+	})
+	return c, err
+}
+
+func (s *Store) GetCategoryByName(name string) (*model.ComponentCategory, error) {
+	var found *model.ComponentCategory
+	trimmed := strings.ToLower(strings.TrimSpace(name))
+	err := s.db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketCategories)
+		if b == nil {
+			return nil
+		}
+		return b.ForEach(func(k, v []byte) error {
+			var c model.ComponentCategory
+			if err := json.Unmarshal(v, &c); err == nil {
+				if strings.ToLower(strings.TrimSpace(c.Name)) == trimmed {
+					found = &c
+					return nil
+				}
+			}
+			return nil
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	if found == nil {
+		return nil, errors.New("category not found")
+	}
+	return found, nil
+}
+
+func (s *Store) ListCategories() ([]*model.ComponentCategory, error) {
+	var list []*model.ComponentCategory
+	err := s.db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketCategories)
+		if b == nil {
+			return nil
+		}
+		return b.ForEach(func(k, v []byte) error {
+			var c model.ComponentCategory
+			if err := json.Unmarshal(v, &c); err == nil {
+				list = append(list, &c)
+			}
+			return nil
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	// 确保 Generic 在首位，其余按创建时间升序排列
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].IsBuiltin != list[j].IsBuiltin {
+			return list[i].IsBuiltin
+		}
+		return list[i].CreatedAt.Before(list[j].CreatedAt)
+	})
+	return list, nil
+}
+
+func (s *Store) DeleteCategory(id string) error {
+	cat, err := s.GetCategory(id)
+	if err != nil {
+		return err
+	}
+	if cat.IsBuiltin || strings.EqualFold(cat.Name, "Generic") {
+		return errors.New("系统内置 Generic 分类禁止删除")
+	}
+	return s.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketCategories)
+		return b.Delete([]byte(id))
+	})
+}
+
 
 
 

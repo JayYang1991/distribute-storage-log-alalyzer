@@ -72,11 +72,13 @@ func NewServer(cfg *config.Config, s *store.Store, staticFS http.FileSystem) *Se
 			Timeout:   30 * time.Minute,
 		},
 	}
-	// 清理已废弃的分布式存储专用旧规则 (Ceph, HDFS, MinIO)
+	// 清理已废弃的旧规则 (Ceph, HDFS, MinIO 以及原分布式专用规则，仅保留通用 Generic 规则)
 	obsoleteStorageRules := []string{
 		"rule_ceph_001", "rule_ceph_002", "rule_ceph_003",
 		"rule_hdfs_001", "rule_hdfs_002",
 		"rule_minio_001", "rule_io_003",
+		"rule_dist_001", "rule_dist_002", "rule_dist_003",
+		"rule_dist_004", "rule_dist_005", "rule_dist_006",
 	}
 	for _, oid := range obsoleteStorageRules {
 		_ = s.DeleteRule(oid)
@@ -178,6 +180,10 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/rules/reset", s.handleResetDefaultRules)
 	mux.HandleFunc("/api/rules/", s.handleRuleItem)
 	mux.HandleFunc("/api/reports/", s.handleReports)
+
+	// 组件类型分类管理 (Generic 与自定义类型)
+	mux.HandleFunc("/api/categories", s.handleCategories)
+	mux.HandleFunc("/api/categories/", s.handleCategoryItem)
 
 	// AI 大模型智能根因诊断与专有知识库
 	mux.HandleFunc("/api/reports/ai-stream/", s.handleAIDiagnosisStream)
@@ -1416,6 +1422,7 @@ func (s *Server) handleArchives(w http.ResponseWriter, r *http.Request) {
 type workerUploadResult struct {
 	Status      string                 `json:"status"`
 	ArchiveID   string                 `json:"archive_id"`
+	Category    string                 `json:"category,omitempty"`
 	Files       []*model.LogFileItem   `json:"files,omitempty"`
 	TotalLines  int64                  `json:"total_lines,omitempty"`
 	ExtractPath string                 `json:"extract_path"`
@@ -1428,6 +1435,8 @@ func (s *Server) forwardUploadToWorker(node *model.Node, file io.Reader, filenam
 
 	rulesData, _ := json.Marshal(rulesList)
 	noiseData, _ := json.Marshal(noiseRules)
+	categories, _ := s.store.ListCategories()
+	categoriesData, _ := json.Marshal(categories)
 
 	go func() {
 		var copyErr error
@@ -1457,6 +1466,12 @@ func (s *Server) forwardUploadToWorker(node *model.Node, file io.Reader, filenam
 		}
 		if len(noiseRules) > 0 {
 			if err := mw.WriteField("noise_rules", string(noiseData)); err != nil {
+				copyErr = err
+				return
+			}
+		}
+		if len(categories) > 0 {
+			if err := mw.WriteField("categories", string(categoriesData)); err != nil {
 				copyErr = err
 				return
 			}
@@ -1533,6 +1548,11 @@ func (s *Server) handleClusterArchiveCallback(w http.ResponseWriter, r *http.Req
 
 	archive.Status = req.Status
 	archive.ErrorMsg = req.ErrorMsg
+	if req.Category != "" {
+		archive.Category = req.Category
+	} else if req.Report != nil && req.Report.Category != "" {
+		archive.Category = req.Report.Category
+	}
 	if req.DiagnoseStatus != "" {
 		archive.DiagnoseStatus = req.DiagnoseStatus
 	}
@@ -1674,11 +1694,19 @@ func (s *Server) handleUploadArchive(w http.ResponseWriter, r *http.Request) {
 		status = wRes.Status
 	}
 
+	category := "Generic"
+	if wRes.Category != "" {
+		category = wRes.Category
+	} else if wRes.Report != nil && wRes.Report.Category != "" {
+		category = wRes.Report.Category
+	}
+
 	archive := &model.LogArchive{
 		ID:                  archiveID,
 		UserID:              currentUser.ID,
 		Username:            currentUser.Username,
 		Filename:            header.Filename,
+		Category:            category,
 		Size:                header.Size,
 		Format:              detectArchiveFormat(header.Filename),
 		Status:              status,
@@ -2479,6 +2507,179 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
+// ================= 组件分类管理 =================
+
+func (s *Server) handleCategories(w http.ResponseWriter, r *http.Request) {
+	currentUser, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	switch r.Method {
+	case http.MethodGet:
+		cats, err := s.store.ListCategories()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(cats)
+
+	case http.MethodPost:
+		if currentUser.Role != model.RoleAdmin {
+			http.Error(w, "仅管理员可添加或管理组件分类", http.StatusForbidden)
+			return
+		}
+		var cat model.ComponentCategory
+		if err := json.NewDecoder(r.Body).Decode(&cat); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		cat.Name = strings.TrimSpace(cat.Name)
+		cat.Remark = strings.TrimSpace(cat.Remark)
+		cat.DetectPattern = strings.TrimSpace(cat.DetectPattern)
+
+		if cat.Name == "" {
+			http.Error(w, "分类名称不能为空", http.StatusBadRequest)
+			return
+		}
+		if strings.EqualFold(cat.Name, "ALL") {
+			http.Error(w, "不能将分类命名为保留关键字 ALL", http.StatusBadRequest)
+			return
+		}
+
+		existing, _ := s.store.GetCategoryByName(cat.Name)
+		if existing != nil {
+			http.Error(w, fmt.Sprintf("已存在相同名称的组件分类: %s", cat.Name), http.StatusBadRequest)
+			return
+		}
+
+		if cat.ID == "" {
+			cat.ID = fmt.Sprintf("cat_%d", time.Now().UnixNano())
+		}
+		cat.IsBuiltin = false
+		cat.CreatedAt = time.Now()
+		cat.UpdatedAt = time.Now()
+
+		if err := s.store.SaveCategory(&cat); err != nil {
+			http.Error(w, fmt.Sprintf("保存组件分类失败: %v", err), http.StatusInternalServerError)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(cat)
+
+	default:
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleCategoryItem(w http.ResponseWriter, r *http.Request) {
+	currentUser, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	catID := strings.TrimPrefix(r.URL.Path, "/api/categories/")
+	if catID == "" {
+		http.Error(w, "缺少分类 ID", http.StatusBadRequest)
+		return
+	}
+
+	switch r.Method {
+	case http.MethodGet:
+		cat, err := s.store.GetCategory(catID)
+		if err != nil || cat == nil {
+			http.Error(w, "组件分类不存在", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(cat)
+
+	case http.MethodPut:
+		if currentUser.Role != model.RoleAdmin {
+			http.Error(w, "仅管理员可修改组件分类", http.StatusForbidden)
+			return
+		}
+		var update model.ComponentCategory
+		if err := json.NewDecoder(r.Body).Decode(&update); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		existing, err := s.store.GetCategory(catID)
+		if err != nil || existing == nil {
+			http.Error(w, "组件分类不存在", http.StatusNotFound)
+			return
+		}
+
+		update.Name = strings.TrimSpace(update.Name)
+		if update.Name == "" {
+			http.Error(w, "分类名称不能为空", http.StatusBadRequest)
+			return
+		}
+
+		if existing.IsBuiltin {
+			// 内置 Generic 分类不允许更名
+			if !strings.EqualFold(update.Name, existing.Name) {
+				http.Error(w, "内置 Generic 基础分类不可更改名称", http.StatusBadRequest)
+				return
+			}
+		} else {
+			if strings.EqualFold(update.Name, "ALL") || strings.EqualFold(update.Name, "Generic") {
+				http.Error(w, "不可更名为保留关键字 ALL 或 Generic", http.StatusBadRequest)
+				return
+			}
+			// 校验更名冲突
+			if !strings.EqualFold(update.Name, existing.Name) {
+				dup, _ := s.store.GetCategoryByName(update.Name)
+				if dup != nil && dup.ID != existing.ID {
+					http.Error(w, fmt.Sprintf("已存在相同名称的组件分类: %s", update.Name), http.StatusBadRequest)
+					return
+				}
+			}
+			existing.Name = update.Name
+		}
+
+		existing.Remark = strings.TrimSpace(update.Remark)
+		existing.DetectPattern = strings.TrimSpace(update.DetectPattern)
+		existing.UpdatedAt = time.Now()
+
+		if err := s.store.SaveCategory(existing); err != nil {
+			http.Error(w, fmt.Sprintf("更新组件分类失败: %v", err), http.StatusInternalServerError)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(existing)
+
+	case http.MethodDelete:
+		if currentUser.Role != model.RoleAdmin {
+			http.Error(w, "仅管理员可删除组件分类", http.StatusForbidden)
+			return
+		}
+		existing, err := s.store.GetCategory(catID)
+		if err != nil || existing == nil {
+			http.Error(w, "组件分类不存在", http.StatusNotFound)
+			return
+		}
+		if existing.IsBuiltin || strings.EqualFold(existing.Name, "Generic") || catID == "cat_generic" {
+			http.Error(w, "内置通用 Generic 分类受系统保护，不可删除", http.StatusBadRequest)
+			return
+		}
+		if err := s.store.DeleteCategory(catID); err != nil {
+			http.Error(w, fmt.Sprintf("删除分类失败: %v", err), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+
+	default:
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
 // ================= 规则管理与诊断报告 =================
 
 func (s *Server) handleRules(w http.ResponseWriter, r *http.Request) {
@@ -2966,11 +3167,13 @@ func (s *Server) handleResetDefaultRules(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
 	}
-	// 清理已废弃的分布式存储专用旧规则
+	// 清理已废弃的旧规则 (仅保留通用 Generic 规则)
 	obsoleteStorageRules := []string{
 		"rule_ceph_001", "rule_ceph_002", "rule_ceph_003",
 		"rule_hdfs_001", "rule_hdfs_002",
 		"rule_minio_001", "rule_io_003",
+		"rule_dist_001", "rule_dist_002", "rule_dist_003",
+		"rule_dist_004", "rule_dist_005", "rule_dist_006",
 	}
 	for _, oid := range obsoleteStorageRules {
 		_ = s.store.DeleteRule(oid)

@@ -3,10 +3,177 @@
 (function() {
   const app = window.app || {};
   Object.assign(app, {
+  // ================= 组件分类管理 =================
+
+  async loadCategories() {
+    try {
+      const res = await this.api("/api/categories");
+      if (res.ok) {
+        this.categories = await res.json();
+        this.renderCategoryOptions();
+        this.renderCategoriesTable();
+      }
+    } catch (e) {
+      console.error("加载组件分类异常:", e);
+    }
+  },
+
+  renderCategoryOptions() {
+    const ruleSelect = document.getElementById("rule-storage");
+    const filterSelect = document.getElementById("rules-category-filter");
+    const datalist = document.getElementById("list-noise-categories");
+
+    const cats = this.categories || [{ name: "Generic", remark: "通用 Linux 操作系统与底层硬件" }];
+
+    if (ruleSelect) {
+      const currentVal = ruleSelect.value;
+      ruleSelect.innerHTML = cats.map(c => `<option value="${this.escape(c.name)}">${this.escape(c.name)}${c.remark ? ` (${this.escape(c.remark)})` : ''}</option>`).join("");
+      if (currentVal && cats.some(c => c.name === currentVal)) {
+        ruleSelect.value = currentVal;
+      }
+    }
+
+    if (filterSelect) {
+      const currentVal = filterSelect.value;
+      let opts = `<option value="">全部组件分类</option>`;
+      opts += cats.map(c => `<option value="${this.escape(c.name)}">${this.escape(c.name)}</option>`).join("");
+      filterSelect.innerHTML = opts;
+      if (currentVal) filterSelect.value = currentVal;
+    }
+
+    if (datalist) {
+      let opts = `<option value="ALL">全部组件通用 (ALL)</option>`;
+      opts += cats.map(c => `<option value="${this.escape(c.name)}">${this.escape(c.name)}${c.remark ? ` - ${this.escape(c.remark)}` : ''}</option>`).join("");
+      datalist.innerHTML = opts;
+    }
+  },
+
+  openCategoryManagementModal() {
+    this.openModal("modal-categories");
+    this.renderCategoriesTable();
+  },
+
+  renderCategoriesTable() {
+    const tbody = document.querySelector("#table-categories tbody");
+    if (!tbody) return;
+    tbody.innerHTML = "";
+
+    const cats = this.categories || [];
+    if (cats.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: var(--text-dim); padding: 20px;">暂无分类</td></tr>`;
+      return;
+    }
+
+    cats.forEach(c => {
+      const tr = document.createElement("tr");
+      const isBuiltin = !!c.is_builtin || c.name === "Generic";
+      tr.innerHTML = `
+        <td><strong>${this.escape(c.name)}</strong></td>
+        <td>${this.escape(c.remark || '-')}</td>
+        <td><code style="font-size: 11px; color: #38bdf8; background: rgba(56, 189, 248, 0.1); padding: 2px 6px; border-radius: 4px;">${this.escape(c.detect_pattern || '-')}</code></td>
+        <td>${isBuiltin ? '<span class="badge badge-primary">系统内置基础</span>' : '<span class="badge badge-info">用户自定义</span>'}</td>
+        <td>
+          <button class="btn btn-secondary btn-xs" onclick="app.openEditCategoryModal('${c.id}')" title="编辑分类备注与识别特征">✏️ 编辑</button>
+          ${!isBuiltin ? `<button class="btn btn-danger btn-xs" onclick="app.deleteCategory('${c.id}', '${this.escape(c.name)}')" title="删除该分类" style="margin-left: 4px;">🗑️ 删除</button>` : `<button class="btn btn-secondary btn-xs" disabled style="opacity: 0.5; margin-left: 4px;" title="系统内置基础分类不可删除">🔒 内置</button>`}
+        </td>
+      `;
+      tbody.appendChild(tr);
+    });
+  },
+
+  openCreateCategoryModal() {
+    document.getElementById("category-id").value = "";
+    document.getElementById("category-name").value = "";
+    document.getElementById("category-name").disabled = false;
+    document.getElementById("category-remark").value = "";
+    document.getElementById("category-detect-pattern").value = "";
+    document.getElementById("category-modal-title").innerText = "➕ 添加自定义组件分类";
+    this.openModal("modal-category-edit");
+  },
+
+  openEditCategoryModal(id) {
+    const cat = (this.categories || []).find(c => c.id === id);
+    if (!cat) return;
+    document.getElementById("category-id").value = cat.id;
+    document.getElementById("category-name").value = cat.name;
+    document.getElementById("category-name").disabled = (cat.is_builtin || cat.name === "Generic");
+    document.getElementById("category-remark").value = cat.remark || "";
+    document.getElementById("category-detect-pattern").value = cat.detect_pattern || "";
+    document.getElementById("category-modal-title").innerText = "✏️ 编辑组件分类";
+    this.openModal("modal-category-edit");
+  },
+
+  async submitCategory() {
+    const id = document.getElementById("category-id").value.trim();
+    const name = document.getElementById("category-name").value.trim();
+    const remark = document.getElementById("category-remark").value.trim();
+    const detectPattern = document.getElementById("category-detect-pattern").value.trim();
+
+    if (!name) {
+      alert("组件分类名称不能为空");
+      return;
+    }
+
+    const payload = {
+      name,
+      remark,
+      detect_pattern: detectPattern
+    };
+
+    try {
+      let res;
+      if (id) {
+        res = await this.api(`/api/categories/${id}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+      } else {
+        res = await this.api("/api/categories", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+      }
+
+      if (res.ok) {
+        this.closeModal("modal-category-edit");
+        await this.loadCategories();
+      } else {
+        const text = await res.text();
+        alert("保存组件分类失败: " + text);
+      }
+    } catch (e) {
+      console.error(e);
+      alert("保存组件分类发生网络异常: " + e.message);
+    }
+  },
+
+  async deleteCategory(id, name) {
+    if (!confirm(`确定要删除组件分类【${name}】吗？删除后属于该分类的规则依然保留，但解压归档包将不会自动归为此分类。`)) {
+      return;
+    }
+    try {
+      const res = await this.api(`/api/categories/${id}`, {
+        method: "DELETE"
+      });
+      if (res.ok) {
+        await this.loadCategories();
+      } else {
+        const text = await res.text();
+        alert("删除失败: " + text);
+      }
+    } catch (e) {
+      console.error(e);
+      alert("删除失败: " + e.message);
+    }
+  },
+
   // ================= 规则管理 =================
 
   async loadRules() {
     try {
+      await this.loadCategories();
       const res = await this.api("/api/rules");
       if (res.ok) {
         this.rules = await res.json();
@@ -23,12 +190,21 @@
     this.renderRules();
   },
 
+  onRulesCategoryFilter(cat) {
+    this.rulesCategoryFilter = (cat || "").trim();
+    this.rulesCurrentPage = 1;
+    this.renderRules();
+  },
+
   renderRules() {
     const tbody = document.querySelector("#table-rules tbody");
     if (!tbody) return;
     tbody.innerHTML = "";
 
     let list = this.rules || [];
+    if (this.rulesCategoryFilter) {
+      list = list.filter(r => (r.storage_type || "Generic") === this.rulesCategoryFilter);
+    }
     if (this.rulesSearchQuery) {
       const q = this.rulesSearchQuery.toLowerCase();
       list = list.filter(r => {
@@ -145,9 +321,10 @@
   },
 
   openCreateRuleModal() {
+    this.renderCategoryOptions();
     document.getElementById("rule-id").value = "";
     document.getElementById("rule-name").value = "";
-    document.getElementById("rule-storage").value = "DistributedSystem";
+    document.getElementById("rule-storage").value = (this.categories && this.categories.length > 0) ? this.categories[0].name : "Generic";
     document.getElementById("rule-severity").value = "FATAL";
     document.getElementById("rule-pattern").value = "";
     document.getElementById("rule-is-regex").checked = true;
@@ -164,6 +341,7 @@
   openEditRuleModal(id) {
     const r = this.rules.find(item => item.id === id);
     if (!r) return;
+    this.renderCategoryOptions();
     document.getElementById("rule-id").value = r.id;
     document.getElementById("rule-name").value = r.name || "";
     document.getElementById("rule-storage").value = r.storage_type || "Generic";
