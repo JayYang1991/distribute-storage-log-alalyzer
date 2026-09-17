@@ -36,7 +36,7 @@
 
         const hasActiveTasks = this.archives.some(a => 
           (a.status !== "ready" && a.status !== "failed") || 
-          (a.status === "ready" && (a.diagnose_status === "running" || (!a.has_report && a.diagnose_status !== "failed" && a.diagnose_status !== "completed")))
+          (a.status === "ready" && a.diagnose_status === "running")
         );
         if (hasActiveTasks) {
           if (!this._archivePollTimer) {
@@ -103,8 +103,8 @@
         const sizeMB = (a.size / (1024 * 1024)).toFixed(2);
         const isReady = a.status === "ready";
         const isFailed = a.status === "failed";
-        const isDiagnosing = isReady && (a.diagnose_status === "running" || (!a.has_report && a.diagnose_status !== "failed" && a.diagnose_status !== "completed"));
-        const hasReport = isReady && (a.has_report || a.diagnose_status === "completed");
+        const isDiagnosing = isReady && a.diagnose_status === "running";
+        const hasReport = isReady && (a.has_report || a.diagnose_status === "completed" || !a.diagnose_status);
 
         let statusBadge = "";
         if (isFailed) {

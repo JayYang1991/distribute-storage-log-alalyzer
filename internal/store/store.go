@@ -515,6 +515,7 @@ func (s *Store) ListArchivesByNode(nodeID string) ([]*model.LogArchive, error) {
 			var a model.LogArchive
 			if err := json.Unmarshal(v, &a); err == nil {
 				if a.StorageNodeID == nodeID {
+					normalizeArchive(&a)
 					list = append(list, &a)
 				}
 			}
@@ -716,6 +717,20 @@ func (s *Store) SaveArchive(a *model.LogArchive) error {
 	return err
 }
 
+func normalizeArchive(a *model.LogArchive) {
+	if a == nil {
+		return
+	}
+	if a.Status == "ready" {
+		if a.DiagnoseStatus == "" {
+			a.DiagnoseStatus = "completed"
+			a.HasReport = true
+		} else if a.DiagnoseStatus == "completed" && !a.HasReport {
+			a.HasReport = true
+		}
+	}
+}
+
 func (s *Store) GetArchive(id string) (*model.LogArchive, error) {
 	var a *model.LogArchive
 	err := s.db.View(func(tx *bolt.Tx) error {
@@ -726,6 +741,9 @@ func (s *Store) GetArchive(id string) (*model.LogArchive, error) {
 		}
 		return json.Unmarshal(data, &a)
 	})
+	if err == nil && a != nil {
+		normalizeArchive(a)
+	}
 	return a, err
 }
 
@@ -791,6 +809,7 @@ func (s *Store) ListArchives(username string, isAdmin bool) ([]*model.LogArchive
 			var a model.LogArchive
 			if err := json.Unmarshal(v, &a); err == nil {
 				if isAdmin || a.Username == username {
+					normalizeArchive(&a)
 					list = append(list, &a)
 				}
 			}

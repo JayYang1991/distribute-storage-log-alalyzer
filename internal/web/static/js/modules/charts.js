@@ -608,6 +608,17 @@ print(json.dumps(result))
     return palette[idx];
   },
 
+  getGroupAllSeries() {
+    const data = this.activeChartData;
+    if (!data || !data.series) return [];
+    let list = data.series.slice();
+    const curGroup = this.activeChartState.currentGroup || "__all__";
+    if (curGroup !== "__all__") {
+      list = list.filter(s => (s.group || s.Group || "") === curGroup);
+    }
+    return list;
+  },
+
   getVisibleSeries() {
     const data = this.activeChartData;
     if (!data || !data.series) return [];
@@ -631,11 +642,8 @@ print(json.dumps(result))
       });
     }
 
-    // 3. Top 5 峰值聚焦模式 (任意分组系列超过 15 个时自动开启 Top 5 保护，杜绝数十/数百条曲线全量光栅化卡顿)
-    const hasExplicitFilter = this.activeChartState.selectedSeries && this.activeChartState.selectedSeries !== "__all__";
-    const hasSearch = !!kw;
-    const shouldTopFocus = this.activeChartState.isTop5Focus || (!hasExplicitFilter && !hasSearch && list.length > 15);
-    if (shouldTopFocus && list.length > 5) {
+    // 3. Top 5 峰值聚焦模式 (仅在用户主动点击“🔥 聚焦 Top 5”按钮时开启，默认展示当前组全部指标)
+    if (this.activeChartState.isTop5Focus && list.length > 5) {
       const scored = list.map(s => {
         const arr = s.Data || s.data || [];
         let maxVal = -Infinity;
@@ -850,13 +858,14 @@ print(json.dumps(result))
 
   renderChartSeriesSelector() {
     const sel = document.getElementById("chart-series-filter");
+    const groupSeries = this.getGroupAllSeries();
     const visibleSeries = this.getVisibleSeries();
     const currentVal = this.activeChartState.selectedSeries || "__all__";
 
     // 1. 同步兜底隐藏的 select 元素
     if (sel) {
-      sel.innerHTML = `<option value="__all__">展示当前组全部指标 (${visibleSeries.length})</option>`;
-      visibleSeries.forEach(s => {
+      sel.innerHTML = `<option value="__all__">展示当前组全部指标 (${groupSeries.length})</option>`;
+      groupSeries.forEach(s => {
         const opt = document.createElement("option");
         opt.value = s.name;
         opt.innerText = s.name;
@@ -869,7 +878,11 @@ print(json.dumps(result))
     const triggerText = document.getElementById("chart-series-trigger-text");
     if (triggerText) {
       if (currentVal === "__all__") {
-        triggerText.innerText = `展示当前组全部指标 (${visibleSeries.length})`;
+        if (this.activeChartState.isTop5Focus) {
+          triggerText.innerText = `聚焦 Top 5 峰值指标 (${visibleSeries.length}/${groupSeries.length})`;
+        } else {
+          triggerText.innerText = `展示当前组全部指标 (${groupSeries.length})`;
+        }
       } else {
         triggerText.innerText = currentVal;
       }
@@ -884,15 +897,15 @@ print(json.dumps(result))
     if (!listEl) return;
     listEl.innerHTML = "";
 
-    const visibleSeries = this.getVisibleSeries();
+    const groupSeries = this.getGroupAllSeries();
     const currentVal = this.activeChartState.selectedSeries || "__all__";
     const searchInput = document.getElementById("chart-series-search-input");
     const kw = searchInput ? (searchInput.value || "").trim().toLowerCase() : "";
 
     // 过滤选项
-    let filtered = visibleSeries;
+    let filtered = groupSeries;
     if (kw) {
-      filtered = visibleSeries.filter(s => {
+      filtered = groupSeries.filter(s => {
         const name = (s.name || "").toLowerCase();
         const target = (s.target || s.Target || "").toLowerCase();
         const metric = (s.metric || s.Metric || "").toLowerCase();
@@ -907,7 +920,7 @@ print(json.dumps(result))
       allItem.onclick = () => this.selectChartSeries("__all__");
       allItem.innerHTML = `
         <span style="font-weight: 500;">展示当前组全部指标</span>
-        <span style="font-size: 11px; color: var(--text-dim);">${visibleSeries.length} 个</span>
+        <span style="font-size: 11px; color: var(--text-dim);">${groupSeries.length} 个</span>
       `;
       listEl.appendChild(allItem);
     }
@@ -991,10 +1004,15 @@ print(json.dumps(result))
 
     // 更新 trigger 文本
     const triggerText = document.getElementById("chart-series-trigger-text");
+    const groupSeries = this.getGroupAllSeries();
     const visibleSeries = this.getVisibleSeries();
     if (triggerText) {
       if (seriesName === "__all__") {
-        triggerText.innerText = `展示当前组全部指标 (${visibleSeries.length})`;
+        if (this.activeChartState.isTop5Focus) {
+          triggerText.innerText = `聚焦 Top 5 峰值指标 (${visibleSeries.length}/${groupSeries.length})`;
+        } else {
+          triggerText.innerText = `展示当前组全部指标 (${groupSeries.length})`;
+        }
       } else {
         triggerText.innerText = seriesName;
       }
@@ -1026,7 +1044,7 @@ print(json.dumps(result))
     const visibleSeries = this.getVisibleSeries();
     if (!visibleSeries || visibleSeries.length === 0) return;
 
-    const maxLegend = 10;
+    const maxLegend = 40;
     const displayList = visibleSeries.slice(0, maxLegend);
 
     displayList.forEach(s => {
