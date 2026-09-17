@@ -1522,8 +1522,13 @@
   <!-- 模态框 5: 故障诊断报告 -->
   <div class="modal-overlay" id="modal-diagnosis">
     <div class="modal-content" style="max-width: 860px; height: 85vh;">
-      <div class="modal-header">
-        <h3 class="modal-title" id="diag-modal-title">🛡️ 分布式系统故障智能诊断报告</h3>
+      <div class="modal-header" style="display: flex; justify-content: space-between; align-items: center;">
+        <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+          <h3 class="modal-title" id="diag-modal-title">🛡️ 分布式系统故障智能诊断报告</h3>
+          <button class="btn btn-secondary btn-sm" id="btn-re-diagnose" onclick="app.reDiagnoseCurrentReport()" title="使用最新的故障匹配规则与误报过滤配置重新诊断当前日志包并刷新报告" style="display: none; padding: 4px 10px; font-size: 12px; align-items: center; gap: 5px;">
+            <span id="btn-re-diagnose-icon">🔄</span> <span id="btn-re-diagnose-text">重新诊断</span>
+          </button>
+        </div>
         <button class="modal-close" onclick="app.closeModal('modal-diagnosis')">&times;</button>
       </div>
       <div class="modal-body" id="diag-modal-body"></div>

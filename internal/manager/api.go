@@ -2357,6 +2357,22 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 重新执行智能故障诊断
+	if len(parts) == 2 && (parts[1] == "diagnose" || parts[1] == "rediagnose" || parts[1] == "re-diagnose") && (r.Method == http.MethodPost || r.Method == http.MethodPut) {
+		if !isAdmin && !isOwner {
+			http.Error(w, "无权重新诊断该日志归档包", http.StatusForbidden)
+			return
+		}
+		report, err := s.ReDiagnoseArchive(archive)
+		if err != nil {
+			http.Error(w, "重新诊断失败: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(report)
+		return
+	}
+
 	// 重新触发解包与分析调度
 	if len(parts) == 2 && parts[1] == "retry" && (r.Method == http.MethodPost || r.Method == http.MethodPut) {
 		if !isAdmin && !isOwner {
@@ -2483,6 +2499,112 @@ func (s *Server) RedetectArchiveCategory(archive *model.LogArchive, categories [
 	}
 
 	return newCategory, nil
+}
+
+// ReDiagnoseArchive 重新执行指定归档包的故障规则诊断并持久化更新诊断报告
+func (s *Server) ReDiagnoseArchive(archive *model.LogArchive) (*model.DiagnosisReport, error) {
+	if archive == nil {
+		return nil, fmt.Errorf("archive cannot be nil")
+	}
+
+	ruleList, err := s.store.ListRules()
+	if err != nil {
+		return nil, fmt.Errorf("获取规则库失败: %w", err)
+	}
+	noiseRules, _ := s.store.GetAINoiseRules()
+
+	// 若分类为空，尝试重新识别分类
+	if archive.Category == "" {
+		categories, _ := s.store.ListCategories()
+		files := s.getArchiveFiles(archive)
+		archive.Category = rules.IdentifyArchiveCategory(archive.Filename, files, categories)
+	}
+
+	// 1. 若日志存放于远程 Worker 业务节点，优先分派给远程 Worker 执行高并发诊断
+	if archive.StorageNodeIP != "" && archive.StorageNodePort > 0 && archive.StorageNodeID != "manager_primary" {
+		reqBody := map[string]interface{}{
+			"archive_id":   archive.ID,
+			"user_id":      archive.UserID,
+			"archive_path": archive.Filename,
+			"extract_dir":  archive.ExtractPath,
+			"category":     archive.Category,
+			"rules":        ruleList,
+			"noise_rules":  noiseRules,
+		}
+		data, _ := json.Marshal(reqBody)
+		url := fmt.Sprintf("http://%s:%d/api/worker/tasks/diagnose", archive.StorageNodeIP, archive.StorageNodePort)
+		client := &http.Client{Timeout: 10 * time.Minute}
+		resp, err := client.Post(url, "application/json", bytes.NewReader(data))
+		if err == nil {
+			defer resp.Body.Close()
+			if resp.StatusCode == http.StatusOK {
+				var res struct {
+					Status string                 `json:"status"`
+					Report *model.DiagnosisReport `json:"report"`
+				}
+				if err := json.NewDecoder(resp.Body).Decode(&res); err == nil && res.Report != nil {
+					if res.Report.Category == "" {
+						res.Report.Category = archive.Category
+					}
+					// 保留既有 AI 根因推演结果（若有）
+					if existing, _ := s.store.GetReport(archive.ID); existing != nil && existing.AIAnalysis != nil && res.Report.AIAnalysis == nil {
+						res.Report.AIAnalysis = existing.AIAnalysis
+					}
+					archive.HasReport = true
+					archive.DiagnoseStatus = "completed"
+					_ = s.store.SaveArchive(archive)
+					_ = s.store.SaveReport(res.Report)
+					return res.Report, nil
+				}
+			}
+		}
+		log.Printf("[ReDiagnose] 远程 Worker 执行诊断失败或不可达，降级本地执行: %v", err)
+	}
+
+	// 2. 本地执行诊断
+	extractDir := archive.ExtractPath
+	if extractDir == "" {
+		extractDir = s.store.GetUserExtractDir(archive.Username, archive.ID)
+	}
+
+	info, err := os.Stat(extractDir)
+	if err != nil || !info.IsDir() {
+		// 若解压目录不存在但压缩包在，尝试本地解压
+		archivePath := filepath.Join(s.store.GetUserArchiveDir(archive.Username), archive.Filename)
+		if aInfo, aErr := os.Stat(archivePath); aErr == nil && !aInfo.IsDir() {
+			files, totalLines, exErr := worker.ExtractArchive(archivePath, extractDir, archive.CustomMergePrefixes...)
+			if exErr != nil {
+				return nil, fmt.Errorf("解压目录不存在且重新解压失败: %w", exErr)
+			}
+			archive.ExtractPath = extractDir
+			archive.FileCount = len(files)
+			archive.TotalLines = totalLines
+			archive.Status = "ready"
+		} else {
+			return nil, fmt.Errorf("未找到解压目录或归档文件: %s", extractDir)
+		}
+	}
+
+	engine := rules.NewEngineWithNoise(ruleList, noiseRules)
+	report, err := engine.DiagnoseDirectory(archive.ID, archive.UserID, archive.Filename, extractDir, archive.Category)
+	if err != nil {
+		return nil, fmt.Errorf("诊断执行失败: %w", err)
+	}
+	report.Category = archive.Category
+
+	// 保留既有 AI 深度分析推演结果（若之前已生成）
+	if existing, _ := s.store.GetReport(archive.ID); existing != nil && existing.AIAnalysis != nil && report.AIAnalysis == nil {
+		report.AIAnalysis = existing.AIAnalysis
+	}
+
+	archive.HasReport = true
+	archive.DiagnoseStatus = "completed"
+	_ = s.store.SaveArchive(archive)
+	if err := s.store.SaveReport(report); err != nil {
+		return nil, fmt.Errorf("保存诊断报告失败: %w", err)
+	}
+
+	return report, nil
 }
 
 // handleRedetectArchiveCategories 批量或全量重新检测已上传日志包的组件分类
@@ -3720,12 +3842,19 @@ func (s *Server) handleReports(w http.ResponseWriter, r *http.Request) {
 	}
 
 	archiveID := strings.TrimPrefix(r.URL.Path, "/api/reports/")
+	archiveID = strings.TrimSuffix(archiveID, "/rediagnose")
+	archiveID = strings.TrimSuffix(archiveID, "/diagnose")
+	archiveID = strings.TrimSuffix(archiveID, "/re-diagnose")
+	archiveID = strings.Trim(archiveID, "/")
+
 	archive, err := s.store.GetArchive(archiveID)
 	if err != nil {
 		http.Error(w, "归档不存在", http.StatusNotFound)
 		return
 	}
-	_ = archive
+
+	isAdmin := currentUser.Role == "admin"
+	isOwner := archive.UserID == currentUser.ID
 
 	if currentUser.Role == "guest" {
 		shareToken := r.Header.Get("X-Share-Token")
@@ -3743,6 +3872,22 @@ func (s *Server) handleReports(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "分享凭证无效或无权访问此报告", http.StatusForbidden)
 			return
 		}
+	}
+
+	// 支持通过 POST / PUT 请求触发重新诊断并直接返回更新后的报告
+	if r.Method == http.MethodPost || r.Method == http.MethodPut {
+		if currentUser.Role == "guest" || (!isAdmin && !isOwner) {
+			http.Error(w, "无权对该日志归档包执行重新诊断", http.StatusForbidden)
+			return
+		}
+		report, err := s.ReDiagnoseArchive(archive)
+		if err != nil {
+			http.Error(w, "重新诊断失败: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(report)
+		return
 	}
 
 	report, err := s.store.GetReport(archiveID)

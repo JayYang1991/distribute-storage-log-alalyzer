@@ -2790,4 +2790,12 @@ th.sortable-th.sorted-desc .sort-indicator {
   accent-color: var(--primary, #38bdf8);
 }
 
+@keyframes spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
 
+.spin {
+  display: inline-block;
+  animation: spin 1s linear infinite;
+}

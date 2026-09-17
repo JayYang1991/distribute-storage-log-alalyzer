@@ -5,7 +5,20 @@
   Object.assign(app, {
   // ================= 故障诊断报告 =================
 
+  currentDiagnosisArchiveID: null,
+
   async viewDiagnosis(archiveID) {
+    this.currentDiagnosisArchiveID = archiveID;
+    const btnRe = document.getElementById("btn-re-diagnose");
+    if (btnRe) {
+      btnRe.style.display = "inline-flex";
+      btnRe.disabled = false;
+      const text = document.getElementById("btn-re-diagnose-text");
+      if (text) text.innerText = "重新诊断";
+      const icon = document.getElementById("btn-re-diagnose-icon");
+      if (icon) icon.classList.remove("spin");
+    }
+
     const body = document.getElementById("diag-modal-body");
     body.innerHTML = "<p style='color: var(--text-muted);'>正在加载诊断报告...</p>";
     this.openModal("modal-diagnosis");
@@ -13,7 +26,14 @@
     try {
       const res = await this.api(`/api/reports/${archiveID}`);
       if (!res.ok) {
-        body.innerHTML = "<p style='color: var(--warning);'>⚠️ 诊断报告生成中或不存在，请稍候刷新。</p>";
+        body.innerHTML = `
+          <div style="text-align: center; padding: 40px 20px;">
+            <p style='color: var(--warning); font-size: 14px; margin-bottom: 16px;'>⚠️ 诊断报告生成中或不存在。</p>
+            <button class="btn btn-primary" onclick="app.reDiagnoseCurrentReport()" style="display: inline-flex; align-items: center; gap: 6px;">
+              <span>🔄</span> 立即执行诊断
+            </button>
+          </div>
+        `;
         return;
       }
       const rep = await res.json();
@@ -24,6 +44,15 @@
   },
 
   renderDiagnosisReport(rep) {
+    if (rep && rep.archive_id) {
+      this.currentDiagnosisArchiveID = rep.archive_id;
+    }
+    const btnReHeader = document.getElementById("btn-re-diagnose");
+    if (btnReHeader) {
+      btnReHeader.style.display = "inline-flex";
+      btnReHeader.disabled = false;
+    }
+
     const body = document.getElementById("diag-modal-body");
     const fatalCount = rep.severity_summary?.FATAL || 0;
     const critCount = rep.severity_summary?.CRITICAL || 0;
@@ -154,12 +183,17 @@
           <div class="score-unit">系统健康分</div>
         </div>
         <div style="flex: 1;">
-          <h3 style="font-size: 16px; margin-bottom: 6px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-            归档日志: ${this.escape(rep.archive_name)}
-            <span class="badge badge-primary" style="font-size: 11px; font-weight: normal;">🏷️ 组件分类: ${this.escape(rep.category || 'Generic')}</span>
-          </h3>
+          <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap; margin-bottom: 6px;">
+            <h3 style="font-size: 16px; margin: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+              归档日志: ${this.escape(rep.archive_name)}
+              <span class="badge badge-primary" style="font-size: 11px; font-weight: normal;">🏷️ 组件分类: ${this.escape(rep.category || 'Generic')}</span>
+            </h3>
+            <button class="btn btn-secondary btn-sm btn-re-diagnose-action" onclick="app.reDiagnoseCurrentReport()" style="display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; font-size: 12px; white-space: nowrap;" title="使用最新的规则库与误报过滤配置重新分析当前日志包并即时刷新报告">
+              <span class="btn-re-diag-subicon">🔄</span> 重新诊断
+            </button>
+          </div>
           <p style="color: var(--text-muted); font-size: 13px; line-height: 1.5;">${this.escape(rep.summary_text)}</p>
-          <div style="display: flex; gap: 14px; margin-top: 12px;">
+          <div style="display: flex; gap: 14px; margin-top: 12px; flex-wrap: wrap;">
             <span class="badge badge-fatal">致命致命 (FATAL): ${fatalCount}</span>
             <span class="badge badge-danger">严重错误 (CRITICAL): ${critCount}</span>
             <span class="badge badge-warning">警告异常 (WARNING): ${warnCount}</span>
@@ -273,6 +307,66 @@
       box.innerHTML = html;
     } catch (e) {
       box.innerHTML = `<span style="color: var(--danger);">加载模板失败: ${this.escape(e.message)}</span>`;
+    }
+  },
+
+  async reDiagnoseCurrentReport() {
+    const archiveID = this.currentDiagnosisArchiveID;
+    if (!archiveID) {
+      if (this.showToast) this.showToast("未指定待重新诊断的归档包", "warning");
+      return;
+    }
+
+    const btnRe = document.getElementById("btn-re-diagnose");
+    const textRe = document.getElementById("btn-re-diagnose-text");
+    const iconRe = document.getElementById("btn-re-diagnose-icon");
+    if (btnRe) {
+      btnRe.disabled = true;
+      if (textRe) textRe.innerText = "诊断中...";
+      if (iconRe) iconRe.classList.add("spin");
+    }
+
+    const subBtns = document.querySelectorAll(".btn-re-diagnose-action");
+    subBtns.forEach(b => {
+      b.disabled = true;
+      b.innerHTML = '<span class="spin">🔄</span> 重新诊断中...';
+    });
+
+    if (this.showToast) {
+      this.showToast("⏳ 正在依据最新规则库与过滤项重新执行智能诊断...", "info");
+    }
+
+    try {
+      const res = await this.api(`/api/archives/${archiveID}/diagnose`, "POST");
+      if (!res.ok) {
+        const errText = await res.text();
+        throw new Error(errText || `HTTP ${res.status}`);
+      }
+      const rep = await res.json();
+      this.renderDiagnosisReport(rep);
+      if (this.showToast) {
+        this.showToast("🎉 重新诊断完成，诊断报告与指标已刷新！", "success");
+      }
+      if (typeof this.loadArchives === "function") {
+        this.loadArchives();
+      }
+    } catch (e) {
+      if (this.showToast) {
+        this.showToast("重新诊断失败: " + e.message, "danger");
+      } else {
+        alert("重新诊断失败: " + e.message);
+      }
+    } finally {
+      if (btnRe) {
+        btnRe.disabled = false;
+        if (textRe) textRe.innerText = "重新诊断";
+        if (iconRe) iconRe.classList.remove("spin");
+      }
+      const refreshedSubBtns = document.querySelectorAll(".btn-re-diagnose-action");
+      refreshedSubBtns.forEach(b => {
+        b.disabled = false;
+        b.innerHTML = '<span class="btn-re-diag-subicon">🔄</span> 重新诊断';
+      });
     }
   },
 

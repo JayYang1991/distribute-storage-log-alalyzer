@@ -58,6 +58,7 @@ func (a *Agent) Start(ctx context.Context) error {
 	mux.HandleFunc("/readyz", a.handleReadyz)
 	mux.HandleFunc("/metrics", a.handleMetrics)
 	mux.HandleFunc("/api/worker/tasks/analyze", a.handleAnalyzeTask)
+	mux.HandleFunc("/api/worker/tasks/diagnose", a.handleDiagnoseTask)
 	mux.HandleFunc("/api/worker/tasks/search", a.handleSearchTask)
 
 	// 新增：定向存储与日志查看专用接口
@@ -839,6 +840,72 @@ func (a *Agent) handleAnalyzeTask(w http.ResponseWriter, r *http.Request) {
 		"total_lines": totalLines,
 		"report":      report,
 		"category":    category,
+	})
+}
+
+// DiagnoseTaskRequest 重新诊断任务请求体
+type DiagnoseTaskRequest struct {
+	ArchiveID   string               `json:"archive_id"`
+	UserID      string               `json:"user_id"`
+	ArchivePath string               `json:"archive_path"`
+	ExtractDir  string               `json:"extract_dir"`
+	Category    string               `json:"category"`
+	Rules       []*model.Rule        `json:"rules"`
+	NoiseRules  []model.AINoiseRule  `json:"noise_rules"`
+}
+
+func (a *Agent) handleDiagnoseTask(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req DiagnoseTaskRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	a.mu.Lock()
+	a.activeTask++
+	a.mu.Unlock()
+
+	defer func() {
+		a.mu.Lock()
+		a.activeTask--
+		a.mu.Unlock()
+	}()
+
+	log.Printf("[Worker] 收到日志包重新诊断请求: archiveID=%s, dir=%s, category=%s", req.ArchiveID, req.ExtractDir, req.Category)
+	if req.ExtractDir == "" {
+		http.Error(w, "extract_dir is required", http.StatusBadRequest)
+		return
+	}
+	if _, err := os.Stat(req.ExtractDir); err != nil {
+		http.Error(w, fmt.Sprintf("解压目录不存在: %v", err), http.StatusNotFound)
+		return
+	}
+
+	category := req.Category
+	if category == "" {
+		category = "Generic"
+	}
+
+	engine := rules.NewEngineWithNoise(req.Rules, req.NoiseRules)
+	archiveName := filepath.Base(req.ArchivePath)
+	if archiveName == "" || archiveName == "." {
+		archiveName = req.ArchiveID
+	}
+	report, err := engine.DiagnoseDirectory(req.ArchiveID, req.UserID, archiveName, req.ExtractDir, category)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("规则分析失败: %v", err), http.StatusInternalServerError)
+		return
+	}
+	report.Category = category
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"status": "ok",
+		"report": report,
 	})
 }
 
