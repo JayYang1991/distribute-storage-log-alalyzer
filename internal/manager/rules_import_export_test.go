@@ -197,6 +197,11 @@ func TestRuleDeduplicationAndInterception(t *testing.T) {
 		Username: "admin",
 		Role:     model.RoleAdmin,
 	})
+	_ = st.SaveCategory(&model.ComponentCategory{
+		ID:     "cat-ceph",
+		Name:   "Ceph",
+		Remark: "Ceph 分布式存储",
+	})
 
 	// 1. 新建规则拦截测试
 	r1 := model.Rule{

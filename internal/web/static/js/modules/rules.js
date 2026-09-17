@@ -19,19 +19,8 @@
   },
 
   renderCategoryOptions() {
-    const ruleSelect = document.getElementById("rule-storage");
     const filterSelect = document.getElementById("rules-category-filter");
-    const datalist = document.getElementById("list-noise-categories");
-
     const cats = this.categories || [{ name: "Generic", remark: "通用 Linux 操作系统与底层硬件" }];
-
-    if (ruleSelect) {
-      const currentVal = ruleSelect.value;
-      ruleSelect.innerHTML = cats.map(c => `<option value="${this.escape(c.name)}">${this.escape(c.name)}${c.remark ? ` (${this.escape(c.remark)})` : ''}</option>`).join("");
-      if (currentVal && cats.some(c => c.name === currentVal)) {
-        ruleSelect.value = currentVal;
-      }
-    }
 
     if (filterSelect) {
       const currentVal = filterSelect.value;
@@ -41,11 +30,185 @@
       if (currentVal) filterSelect.value = currentVal;
     }
 
-    if (datalist) {
-      let opts = `<option value="ALL">全部组件通用 (ALL)</option>`;
-      opts += cats.map(c => `<option value="${this.escape(c.name)}">${this.escape(c.name)}${c.remark ? ` - ${this.escape(c.remark)}` : ''}</option>`).join("");
-      datalist.innerHTML = opts;
+    if (this.selectedCategories) {
+      this.renderCategoryMultiSelect('rule');
+      this.renderCategoryMultiSelect('noise');
     }
+  },
+
+  splitCategories(str) {
+    if (!str) return [];
+    return String(str).split(/[,;/|]+/).map(s => s.trim()).filter(Boolean);
+  },
+
+  isSameCategorySet(a, b) {
+    const setA = new Set(this.splitCategories(a).map(s => s.toLowerCase()));
+    const setB = new Set(this.splitCategories(b).map(s => s.toLowerCase()));
+    if (setA.size !== setB.size) return false;
+    for (const item of setA) {
+      if (!setB.has(item)) return false;
+    }
+    return true;
+  },
+
+  noiseCategoriesOverlap(a, b) {
+    const listA = this.splitCategories(a);
+    const listB = this.splitCategories(b);
+    for (const pa of listA) {
+      if (pa.toUpperCase() === "ALL" || pa === "*") return true;
+    }
+    for (const pb of listB) {
+      if (pb.toUpperCase() === "ALL" || pb === "*") return true;
+    }
+    for (const pa of listA) {
+      for (const pb of listB) {
+        if (pa.toLowerCase() === pb.toLowerCase()) return true;
+      }
+    }
+    return false;
+  },
+
+  setCategorySelection(type, valStr) {
+    if (!this.selectedCategories) {
+      this.selectedCategories = { rule: new Set(['Generic']), noise: new Set(['ALL']) };
+    }
+    const parts = this.splitCategories(valStr);
+    if (type === 'rule') {
+      if (parts.length === 0) {
+        this.selectedCategories.rule = new Set(['Generic']);
+      } else {
+        this.selectedCategories.rule = new Set(parts);
+      }
+    } else {
+      if (parts.length === 0 || parts.some(p => p.toUpperCase() === 'ALL' || p === '*')) {
+        this.selectedCategories.noise = new Set(['ALL']);
+      } else {
+        this.selectedCategories.noise = new Set(parts);
+      }
+    }
+    this.syncCategoryInput(type);
+    this.renderCategoryMultiSelect(type);
+  },
+
+  syncCategoryInput(type) {
+    if (!this.selectedCategories || !this.selectedCategories[type]) return;
+    const val = Array.from(this.selectedCategories[type]).join(", ");
+    if (type === 'rule') {
+      const el = document.getElementById("rule-storage");
+      if (el) el.value = val;
+    } else {
+      const el = document.getElementById("noise-edit-storage-type");
+      if (el) el.value = val;
+    }
+  },
+
+  toggleCategoryDropdown(type, event) {
+    if (event) event.stopPropagation();
+    const dropdownId = type === 'rule' ? 'rule-storage-dropdown' : 'noise-storage-dropdown';
+    const triggerId = type === 'rule' ? 'rule-storage-trigger' : 'noise-storage-trigger';
+    const dropdown = document.getElementById(dropdownId);
+    const trigger = document.getElementById(triggerId);
+    if (!dropdown || !trigger) return;
+
+    const isOpen = dropdown.style.display === 'block';
+    document.querySelectorAll(".multi-cat-dropdown").forEach(d => d.style.display = "none");
+    document.querySelectorAll(".multi-cat-trigger").forEach(t => t.classList.remove("active"));
+
+    if (!isOpen) {
+      dropdown.style.display = 'block';
+      trigger.classList.add('active');
+      this.renderCategoryMultiSelect(type);
+    }
+  },
+
+  toggleCategorySelect(type, catName, event) {
+    if (event) event.stopPropagation();
+    if (!this.selectedCategories) {
+      this.selectedCategories = { rule: new Set(['Generic']), noise: new Set(['ALL']) };
+    }
+    const set = this.selectedCategories[type];
+    if (type === 'noise') {
+      if (catName === 'ALL') {
+        set.clear();
+        set.add('ALL');
+      } else {
+        set.delete('ALL');
+        if (set.has(catName)) {
+          set.delete(catName);
+          if (set.size === 0) set.add('ALL');
+        } else {
+          set.add(catName);
+        }
+      }
+    } else {
+      if (set.has(catName)) {
+        set.delete(catName);
+        if (set.size === 0) {
+          set.add('Generic');
+        }
+      } else {
+        set.add(catName);
+      }
+    }
+    this.syncCategoryInput(type);
+    this.renderCategoryMultiSelect(type);
+  },
+
+  removeSelectedCategory(type, catName, event) {
+    if (event) event.stopPropagation();
+    this.toggleCategorySelect(type, catName, event);
+  },
+
+  renderCategoryMultiSelect(type) {
+    if (!this.selectedCategories) {
+      this.selectedCategories = { rule: new Set(['Generic']), noise: new Set(['ALL']) };
+    }
+    const set = this.selectedCategories[type];
+    const triggerId = type === 'rule' ? 'rule-storage-trigger' : 'noise-storage-trigger';
+    const dropdownId = type === 'rule' ? 'rule-storage-dropdown' : 'noise-storage-dropdown';
+    const trigger = document.getElementById(triggerId);
+    const dropdown = document.getElementById(dropdownId);
+    if (!trigger) return;
+
+    const selectedList = Array.from(set);
+    if (selectedList.length === 0) {
+      trigger.innerHTML = `<span class="multi-cat-placeholder" style="color: var(--text-muted); font-size: 12px;">点击选择组件分类...</span><span class="multi-cat-arrow">▼</span>`;
+    } else {
+      const tagsHtml = selectedList.map(name => {
+        return `<span class="multi-cat-tag">` +
+          `<span>${this.escape(name)}</span>` +
+          `<span class="multi-cat-tag-remove" onclick="app.removeSelectedCategory('${type}', '${this.escape(name)}', event)">&times;</span>` +
+          `</span>`;
+      }).join("");
+      trigger.innerHTML = tagsHtml + `<span class="multi-cat-arrow">▼</span>`;
+    }
+
+    if (!dropdown) return;
+
+    const cats = (this.categories && this.categories.length > 0) ? this.categories : [{ name: "Generic", remark: "通用 Linux 操作系统与底层硬件" }];
+    let html = "";
+
+    if (type === 'noise') {
+      const isAllChecked = set.has('ALL');
+      html += `
+        <label class="multi-cat-option">
+          <input type="checkbox" ${isAllChecked ? 'checked' : ''} onchange="app.toggleCategorySelect('noise', 'ALL', event)">
+          <span><strong>ALL</strong> <span style="color: #34d399; font-size: 11px;">(全部组件通用白名单)</span></span>
+        </label>
+      `;
+    }
+
+    cats.forEach(c => {
+      const isChecked = set.has(c.name);
+      html += `
+        <label class="multi-cat-option">
+          <input type="checkbox" ${isChecked ? 'checked' : ''} onchange="app.toggleCategorySelect('${type}', '${this.escape(c.name)}', event)">
+          <span><strong>${this.escape(c.name)}</strong>${c.remark ? ` <span style="color: var(--text-muted); font-size: 11px;">(${this.escape(c.remark)})</span>` : ''}</span>
+        </label>
+      `;
+    });
+
+    dropdown.innerHTML = html;
   },
 
   openCategoryManagementModal() {
@@ -203,7 +366,11 @@
 
     let list = this.rules || [];
     if (this.rulesCategoryFilter) {
-      list = list.filter(r => (r.storage_type || "Generic") === this.rulesCategoryFilter);
+      const filterLower = this.rulesCategoryFilter.toLowerCase();
+      list = list.filter(r => {
+        const cats = this.splitCategories(r.storage_type || "Generic").map(s => s.toLowerCase());
+        return cats.includes(filterLower) || cats.includes("all");
+      });
     }
     if (this.rulesSearchQuery) {
       const q = this.rulesSearchQuery.toLowerCase();
@@ -246,7 +413,7 @@
 
         tr.innerHTML = `
           <td><strong>${this.escape(r.name)}</strong></td>
-          <td><span class="badge badge-info">${r.storage_type}</span></td>
+          <td>${this.splitCategories(r.storage_type || "Generic").map(c => `<span class="badge badge-info" style="margin: 1px 2px;">${this.escape(c)}</span>`).join("")}</td>
           <td><span class="badge badge-${sevClass}">${r.severity}</span></td>
           <td><code style="font-size: 11px;">${this.escape(r.pattern)}</code></td>
           <td>${pathScope}</td>
@@ -324,7 +491,7 @@
     this.renderCategoryOptions();
     document.getElementById("rule-id").value = "";
     document.getElementById("rule-name").value = "";
-    document.getElementById("rule-storage").value = (this.categories && this.categories.length > 0) ? this.categories[0].name : "Generic";
+    this.setCategorySelection('rule', (this.categories && this.categories.length > 0) ? this.categories[0].name : "Generic");
     document.getElementById("rule-severity").value = "FATAL";
     document.getElementById("rule-pattern").value = "";
     document.getElementById("rule-is-regex").checked = true;
@@ -344,7 +511,7 @@
     this.renderCategoryOptions();
     document.getElementById("rule-id").value = r.id;
     document.getElementById("rule-name").value = r.name || "";
-    document.getElementById("rule-storage").value = r.storage_type || "Generic";
+    this.setCategorySelection('rule', r.storage_type || "Generic");
     document.getElementById("rule-severity").value = r.severity || "CRITICAL";
     document.getElementById("rule-pattern").value = r.pattern || "";
     document.getElementById("rule-is-regex").checked = !!r.is_regex;
@@ -392,7 +559,7 @@
       const dupSig = this.rules.find(r =>
         r.id !== id &&
         (r.pattern || "").trim() === pattern &&
-        ((r.storage_type || "").trim().toLowerCase() === (storageType || "").trim().toLowerCase()) &&
+        this.isSameCategorySet(r.storage_type || "Generic", storageType) &&
         ((r.file_path_pattern || "").trim() === filePathPattern)
       );
       if (dupSig) {
@@ -582,7 +749,7 @@
           </td>
           <td>${fileScope}</td>
           <td style="font-size: 12px; color: var(--text-muted);">${this.escape(r.reason)}</td>
-          <td><span class="badge badge-muted">${this.escape(r.storage_type || 'ALL')}</span></td>
+          <td>${this.splitCategories(r.storage_type || 'ALL').map(c => `<span class="badge ${c.toUpperCase() === 'ALL' ? 'badge-primary' : 'badge-muted'}" style="margin: 1px 2px;">${this.escape(c)}</span>`).join("")}</td>
           <td>
             <span class="badge ${r.enabled !== false ? 'badge-success' : 'badge-danger'}" style="font-size:10px; cursor:pointer;" onclick="app.toggleNoiseRuleEnabled('${this.escape(r.id || '')}', ${r.enabled === false})" title="点击切换启用状态">
               ${r.enabled !== false ? '已启用' : '已禁用'}
@@ -650,8 +817,7 @@
     if (fileEl) fileEl.value = r.file_path_pattern || "";
     const patternEl = document.getElementById("noise-edit-pattern");
     if (patternEl) patternEl.value = r.pattern || "";
-    const storageTypeEl = document.getElementById("noise-edit-storage-type");
-    if (storageTypeEl) storageTypeEl.value = r.storage_type || "ALL";
+    this.setCategorySelection('noise', r.storage_type || "ALL");
     const reasonEl = document.getElementById("noise-edit-reason");
     if (reasonEl) reasonEl.value = r.reason || "";
     const enabledEl = document.getElementById("noise-edit-enabled");
@@ -942,4 +1108,15 @@
   },
 
   });
+
+  // 全局点击监听：点击下拉外部时收起组件分类下拉框
+  if (!window._multiCatDropdownListenerBound) {
+    window._multiCatDropdownListenerBound = true;
+    document.addEventListener("click", e => {
+      if (!e.target.closest(".multi-cat-select")) {
+        document.querySelectorAll(".multi-cat-dropdown").forEach(d => d.style.display = "none");
+        document.querySelectorAll(".multi-cat-trigger").forEach(t => t.classList.remove("active"));
+      }
+    });
+  }
 })();

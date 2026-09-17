@@ -1017,8 +1017,13 @@
     if (fileEl) fileEl.value = (preload && preload.filePath) ? preload.filePath : "";
     const patternEl = document.getElementById("noise-edit-pattern");
     if (patternEl) patternEl.value = (preload && preload.pattern) ? preload.pattern : "";
-    const storageTypeEl = document.getElementById("noise-edit-storage-type");
-    if (storageTypeEl) storageTypeEl.value = (preload && preload.storageType) ? preload.storageType : "ALL";
+    const initialStorage = (preload && preload.storageType) ? preload.storageType : "ALL";
+    if (typeof this.setCategorySelection === "function") {
+      this.setCategorySelection('noise', initialStorage);
+    } else {
+      const storageTypeEl = document.getElementById("noise-edit-storage-type");
+      if (storageTypeEl) storageTypeEl.value = initialStorage;
+    }
     const reasonEl = document.getElementById("noise-edit-reason");
     if (reasonEl) reasonEl.value = (preload && preload.reason) ? preload.reason : "已知良性日志";
     const enabledEl = document.getElementById("noise-edit-enabled");
@@ -1048,9 +1053,9 @@
       if (r.id === id) return false;
       const samePattern = (r.pattern || "").trim() === pattern;
       const sameFile = (r.file_path_pattern || "").trim() === filePathPattern;
-      const rStorage = (r.storage_type || "ALL").toUpperCase();
-      const curStorage = storageType.toUpperCase();
-      const sameStorage = rStorage === curStorage || rStorage === "ALL" || curStorage === "ALL";
+      const sameStorage = typeof this.noiseCategoriesOverlap === "function"
+        ? this.noiseCategoriesOverlap(r.storage_type || "ALL", storageType)
+        : ((r.storage_type || "ALL").toUpperCase() === storageType.toUpperCase() || (r.storage_type || "ALL").toUpperCase() === "ALL" || storageType.toUpperCase() === "ALL");
       return samePattern && sameFile && sameStorage;
     });
     if (dup) {

@@ -2680,6 +2680,120 @@ func (s *Server) handleCategoryItem(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// validateAndNormalizeRuleCategories 验证规则的适用组件类型（支持逗号分隔多选），必须为分类管理中定义的分类或 ALL
+func (s *Server) validateAndNormalizeRuleCategories(rawStorage string, isNoise bool) (string, error) {
+	validCats, err := s.store.ListCategories()
+	if err != nil {
+		return "", err
+	}
+	validCatMap := make(map[string]string)
+	for _, c := range validCats {
+		validCatMap[strings.ToLower(c.Name)] = c.Name
+	}
+
+	parts := strings.FieldsFunc(rawStorage, func(r rune) bool {
+		return r == ',' || r == ';' || r == '|' || r == '/'
+	})
+
+	var canonicalList []string
+	seen := make(map[string]bool)
+	hasAll := false
+
+	for _, p := range parts {
+		name := strings.TrimSpace(p)
+		if name == "" {
+			continue
+		}
+		if strings.EqualFold(name, "ALL") || name == "*" {
+			hasAll = true
+			continue
+		}
+		canonical, ok := validCatMap[strings.ToLower(name)]
+		if !ok {
+			if isNoise {
+				return "", fmt.Errorf("组件类型 [%s] 未在组件分类管理中定义，只能选择“组件分类管理”定义的分类或选择 ALL", name)
+			}
+			return "", fmt.Errorf("组件类型 [%s] 未在组件分类管理中定义，只能选择“组件分类管理”定义的分类", name)
+		}
+		if !seen[canonical] {
+			seen[canonical] = true
+			canonicalList = append(canonicalList, canonical)
+		}
+	}
+
+	if isNoise {
+		if hasAll || len(canonicalList) == 0 {
+			return "ALL", nil
+		}
+		return strings.Join(canonicalList, ", "), nil
+	}
+
+	// 故障匹配规则
+	if hasAll {
+		return "ALL", nil
+	}
+	if len(canonicalList) == 0 {
+		return "Generic", nil
+	}
+	return strings.Join(canonicalList, ", "), nil
+}
+
+// sameRuleCategories 检查两个分类字符串是否等价 (忽略顺序和大小写)
+func sameRuleCategories(a, b string) bool {
+	partsA := splitCategoryParts(a)
+	partsB := splitCategoryParts(b)
+	if len(partsA) != len(partsB) {
+		return false
+	}
+	setA := make(map[string]bool)
+	for _, p := range partsA {
+		setA[strings.ToLower(p)] = true
+	}
+	for _, p := range partsB {
+		if !setA[strings.ToLower(p)] {
+			return false
+		}
+	}
+	return true
+}
+
+// noiseCategoriesOverlap 检查两个误报抑制分类字符串是否重叠 (或任一包含 ALL)
+func noiseCategoriesOverlap(a, b string) bool {
+	partsA := splitCategoryParts(a)
+	partsB := splitCategoryParts(b)
+	for _, pa := range partsA {
+		if strings.EqualFold(pa, "ALL") || pa == "*" {
+			return true
+		}
+	}
+	for _, pb := range partsB {
+		if strings.EqualFold(pb, "ALL") || pb == "*" {
+			return true
+		}
+	}
+	for _, pa := range partsA {
+		for _, pb := range partsB {
+			if strings.EqualFold(pa, pb) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func splitCategoryParts(s string) []string {
+	var res []string
+	for _, p := range strings.FieldsFunc(s, func(r rune) bool {
+		return r == ',' || r == ';' || r == '|' || r == '/'
+	}) {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			res = append(res, p)
+		}
+	}
+	return res
+}
+
 // ================= 规则管理与诊断报告 =================
 
 func (s *Server) handleRules(w http.ResponseWriter, r *http.Request) {
@@ -2711,15 +2825,19 @@ func (s *Server) handleRules(w http.ResponseWriter, r *http.Request) {
 		}
 		rule.Name = strings.TrimSpace(rule.Name)
 		rule.Pattern = strings.TrimSpace(rule.Pattern)
-		rule.StorageType = strings.TrimSpace(rule.StorageType)
 		rule.FilePathPattern = strings.TrimSpace(rule.FilePathPattern)
 		if rule.Name == "" || rule.Pattern == "" {
 			http.Error(w, "规则名称与匹配表达式不能为空", http.StatusBadRequest)
 			return
 		}
-		if rule.StorageType == "" {
-			rule.StorageType = "Generic"
+
+		normStorage, err := s.validateAndNormalizeRuleCategories(rule.StorageType, false)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
 		}
+		rule.StorageType = normStorage
+
 		if rule.Severity == "" {
 			rule.Severity = model.SeverityCritical
 		}
@@ -2733,7 +2851,7 @@ func (s *Server) handleRules(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				if strings.TrimSpace(er.Pattern) == rule.Pattern &&
-					strings.EqualFold(strings.TrimSpace(er.StorageType), rule.StorageType) &&
+					sameRuleCategories(er.StorageType, rule.StorageType) &&
 					strings.TrimSpace(er.FilePathPattern) == rule.FilePathPattern {
 					http.Error(w, fmt.Sprintf("已存在相同匹配特征与作用范围的规则: %s", er.Name), http.StatusBadRequest)
 					return
@@ -2784,9 +2902,12 @@ func (s *Server) handleRuleItem(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "规则名称与匹配表达式不能为空", http.StatusBadRequest)
 			return
 		}
-		if reqStorage == "" {
-			reqStorage = "Generic"
+		normStorage, err := s.validateAndNormalizeRuleCategories(req.StorageType, false)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
 		}
+		reqStorage = normStorage
 
 		// 检查修改后的规则是否与其他已有规则冲突拦截
 		existingRules, _ := s.store.ListRules()
@@ -2799,7 +2920,7 @@ func (s *Server) handleRuleItem(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			if strings.TrimSpace(er.Pattern) == reqPattern &&
-				strings.EqualFold(strings.TrimSpace(er.StorageType), reqStorage) &&
+				sameRuleCategories(er.StorageType, reqStorage) &&
 				strings.TrimSpace(er.FilePathPattern) == reqFilePath {
 				http.Error(w, fmt.Sprintf("已存在相同匹配特征与作用范围的规则: %s", er.Name), http.StatusBadRequest)
 				return
@@ -4916,10 +5037,13 @@ func (s *Server) handleAINoise(w http.ResponseWriter, r *http.Request) {
 		if reason == "" {
 			reason = fmt.Sprintf("由工程师 %s 于 %s 手动标记为非致命误报", currentUser.Username, time.Now().Format("2006-01-02 15:04"))
 		}
-		storageType := strings.TrimSpace(req.StorageType)
-		if storageType == "" {
-			storageType = "ALL"
+		normStorage, err := s.validateAndNormalizeRuleCategories(req.StorageType, true)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
 		}
+		storageType := normStorage
+
 		enabled := true
 		if req.Enabled != nil {
 			enabled = *req.Enabled
@@ -4938,7 +5062,7 @@ func (s *Server) handleAINoise(w http.ResponseWriter, r *http.Request) {
 			}
 			samePattern := strings.TrimSpace(er.Pattern) == pattern
 			sameFile := strings.TrimSpace(er.FilePathPattern) == strings.TrimSpace(req.FilePathPattern)
-			sameType := strings.EqualFold(er.StorageType, storageType) || er.StorageType == "ALL" || storageType == "ALL"
+			sameType := noiseCategoriesOverlap(er.StorageType, storageType)
 			if samePattern && sameFile && sameType {
 				http.Error(w, fmt.Sprintf("已存在相同匹配特征与作用范围的误报抑制规则 (ID: %s, 组件: %s)", er.ID, er.StorageType), http.StatusBadRequest)
 				return

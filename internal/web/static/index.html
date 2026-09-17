@@ -1543,14 +1543,15 @@
           </div>
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
             <div class="form-group">
-              <label class="form-label">系统组件类型</label>
-              <select class="form-control" id="rule-storage">
-                <option value="DistributedSystem">通用分布式系统核心 (DistributedSystem)</option>
-                <option value="Generic">通用 Linux 操作系统与底层硬件 (Generic)</option>
-                <option value="Network">分布式网络与通信服务 (Network)</option>
-                <option value="Database">分布式数据库与缓存 (Database)</option>
-                <option value="Storage">存储与持久化组件 (Storage)</option>
-              </select>
+              <label class="form-label">适用组件类型 (支持多选)</label>
+              <div class="multi-cat-select" id="rule-storage-wrapper">
+                <input type="hidden" id="rule-storage" value="Generic">
+                <div class="multi-cat-trigger" id="rule-storage-trigger" onclick="app.toggleCategoryDropdown('rule', event)" tabindex="0">
+                  <span class="multi-cat-placeholder" style="color: var(--text-muted); font-size: 12px;">点击选择组件类型...</span>
+                  <span class="multi-cat-arrow">▼</span>
+                </div>
+                <div class="multi-cat-dropdown" id="rule-storage-dropdown" style="display: none;"></div>
+              </div>
             </div>
             <div class="form-group">
               <label class="form-label">故障严重级别</label>
@@ -2653,8 +2654,15 @@
             </select>
           </div>
           <div style="flex: 1;">
-            <label style="font-size: 12px; font-weight: bold; color: var(--text-secondary); margin-bottom: 4px; display: block;">组件类型</label>
-            <input type="text" id="noise-edit-storage-type" class="form-control" style="width: 100%;" placeholder="ALL 或 CEPH / HDFS" />
+            <label style="font-size: 12px; font-weight: bold; color: var(--text-secondary); margin-bottom: 4px; display: block;">组件类型 (仅限已有分类或 ALL，支持多选)</label>
+            <div class="multi-cat-select" id="noise-storage-wrapper">
+              <input type="hidden" id="noise-edit-storage-type" value="ALL">
+              <div class="multi-cat-trigger" id="noise-storage-trigger" onclick="app.toggleCategoryDropdown('noise', event)" tabindex="0">
+                <span class="multi-cat-placeholder" style="color: var(--text-muted); font-size: 12px;">点击选择组件分类...</span>
+                <span class="multi-cat-arrow">▼</span>
+              </div>
+              <div class="multi-cat-dropdown" id="noise-storage-dropdown" style="display: none;"></div>
+            </div>
           </div>
         </div>
 

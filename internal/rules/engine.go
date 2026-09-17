@@ -58,6 +58,60 @@ var scanBufPool = sync.Pool{
 	},
 }
 
+// MatchRuleCategory 判断规则适用组件（支持逗号/分号多选与 ALL）是否匹配当前归档分类
+// 1. 若 targetCat 为 ALL 或 *，匹配所有规则
+// 2. 规则包含任一 ALL/* 分类，匹配所有归档
+// 3. 规则包含任一 Generic 分类，在所有归档中均匹配生效
+// 4. 规则包含任一等于 targetCat 的分类，在该归档中匹配生效
+func MatchRuleCategory(storageTypes, targetCat string) bool {
+	if strings.EqualFold(targetCat, "ALL") || targetCat == "*" {
+		return true
+	}
+	storageTypes = strings.TrimSpace(storageTypes)
+	if storageTypes == "" {
+		return true // 默认 Generic 规则适用于所有归档
+	}
+	for _, part := range strings.FieldsFunc(storageTypes, func(r rune) bool {
+		return r == ',' || r == ';' || r == '|' || r == '/'
+	}) {
+		p := strings.TrimSpace(part)
+		if p == "" {
+			continue
+		}
+		if strings.EqualFold(p, "ALL") || p == "*" || strings.EqualFold(p, "Generic") || strings.EqualFold(p, targetCat) {
+			return true
+		}
+	}
+	return false
+}
+
+// MatchNoiseCategory 判断误报过滤规则适用组件（支持逗号/分号多选与 ALL）是否适用于当前归档分类
+// 1. 若 targetCat 为 ALL 或 *，匹配所有误报规则
+// 2. 误报适用的任一分类为 ALL/*，对所有归档生效
+// 3. 误报适用的任一分类为 Generic，对所有归档生效
+// 4. 误报适用的任一分类等于 targetCat，对 targetCat 归档生效
+func MatchNoiseCategory(storageTypes, targetCat string) bool {
+	if strings.EqualFold(targetCat, "ALL") || targetCat == "*" {
+		return true
+	}
+	storageTypes = strings.TrimSpace(storageTypes)
+	if storageTypes == "" {
+		return true // 默认 ALL 全局生效
+	}
+	for _, part := range strings.FieldsFunc(storageTypes, func(r rune) bool {
+		return r == ',' || r == ';' || r == '|' || r == '/'
+	}) {
+		p := strings.TrimSpace(part)
+		if p == "" {
+			continue
+		}
+		if strings.EqualFold(p, "ALL") || p == "*" || strings.EqualFold(p, "Generic") || strings.EqualFold(p, targetCat) {
+			return true
+		}
+	}
+	return false
+}
+
 // buildCategoryPlan 根据指定分类构建专属执行计划（仅包含该分类 + Generic 规则，以及该分类 + ALL/Generic 误报规则）
 func buildCategoryPlan(category string, allRules []*model.Rule, noiseRules []model.AINoiseRule) *CategoryExecutionPlan {
 	targetCat := strings.TrimSpace(category)
@@ -74,16 +128,9 @@ func buildCategoryPlan(category string, allRules []*model.Rule, noiseRules []mod
 		if !r.Enabled {
 			continue
 		}
-		ruleCat := strings.TrimSpace(r.StorageType)
-		if ruleCat == "" {
-			ruleCat = "Generic"
-		}
 
-		// 核心优化 1：某个压缩包只匹配同类型 + Generic 规则 (ALL/* 代表匹配全部规则)
-		isSameCategory := strings.EqualFold(ruleCat, targetCat)
-		isGeneric := strings.EqualFold(ruleCat, "Generic")
-		isAll := strings.EqualFold(targetCat, "ALL") || targetCat == "*"
-		if !isSameCategory && !isGeneric && !isAll {
+		// 核心优化 1：支持多产品类型。某个压缩包只匹配包含同类型或 Generic 的规则 (ALL/* 代表匹配全部)
+		if !MatchRuleCategory(r.StorageType, targetCat) {
 			continue
 		}
 
@@ -125,14 +172,13 @@ func buildCategoryPlan(category string, allRules []*model.Rule, noiseRules []mod
 		ac = NewACAutomaton(acKeywords, acRuleIndices)
 	}
 
-	// 核心优化 3：过滤日志库规则也只匹配同类型 + ALL/Generic
+	// 核心优化 3：过滤日志库规则也支持多产品类型，单包只匹配同类型 + ALL/Generic
 	var matchedNoise []model.AINoiseRule
 	for _, nr := range noiseRules {
 		if !nr.Enabled || strings.TrimSpace(nr.Pattern) == "" {
 			continue
 		}
-		st := strings.TrimSpace(nr.StorageType)
-		if st == "" || strings.EqualFold(st, "ALL") || strings.EqualFold(st, "Generic") || strings.EqualFold(st, targetCat) {
+		if MatchNoiseCategory(nr.StorageType, targetCat) {
 			matchedNoise = append(matchedNoise, nr)
 		}
 	}

@@ -111,3 +111,151 @@ func TestCategoryAPIEndpoints(t *testing.T) {
 	}
 	t.Logf("✔ 成功删除自定义分类: %s", created.ID)
 }
+
+func TestMultiCategoryRuleAndNoiseValidation(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("", "cat_multi_test_*")
+	if err != nil {
+		t.Fatalf("failed to create temp dir: %v", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	cfg := config.DefaultConfig()
+	cfg.DataDir = tmpDir
+	s, err := store.NewStore(cfg)
+	if err != nil {
+		t.Fatalf("failed to create store: %v", err)
+	}
+	defer s.Close()
+
+	srv := NewServer(cfg, s, http.Dir(tmpDir))
+
+	token := "admin-token-multi"
+	srv.sessions.Store(token, "admin")
+	_ = s.SaveUser(&model.User{
+		ID:       "usr_admin",
+		Username: "admin",
+		Role:     model.RoleAdmin,
+	})
+
+	// 添加两个测试分类: Kubernetes, Kafka
+	_ = s.SaveCategory(&model.ComponentCategory{ID: "cat-k8s", Name: "Kubernetes"})
+	_ = s.SaveCategory(&model.ComponentCategory{ID: "cat-kafka", Name: "Kafka"})
+
+	// 1. 创建多分类规则: "Kubernetes, Kafka" -> 成功
+	rule1 := model.Rule{
+		Name:        "MULTI_CAT_RULE_1",
+		StorageType: "Kubernetes, Kafka",
+		Pattern:     "leader lost",
+		Severity:    model.SeverityCritical,
+	}
+	data, _ := json.Marshal(rule1)
+	req := httptest.NewRequest(http.MethodPost, "/api/rules", bytes.NewReader(data))
+	req.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	srv.handleRules(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("创建多分类规则失败: code=%d, body=%s", w.Code, w.Body.String())
+	}
+	var createdRule model.Rule
+	_ = json.NewDecoder(w.Body).Decode(&createdRule)
+	if createdRule.StorageType != "Kubernetes, Kafka" && createdRule.StorageType != "Kafka, Kubernetes" {
+		t.Fatalf("创建多分类规则 storage_type 异常: %s", createdRule.StorageType)
+	}
+	t.Logf("✔ 多分类规则创建成功: %s", createdRule.StorageType)
+
+	// 2. 拦截未定义分类的规则: "Kubernetes, NonExistent" -> 400
+	ruleBad := model.Rule{
+		Name:        "BAD_RULE",
+		StorageType: "Kubernetes, NonExistent",
+		Pattern:     "some error",
+	}
+	data, _ = json.Marshal(ruleBad)
+	req = httptest.NewRequest(http.MethodPost, "/api/rules", bytes.NewReader(data))
+	req.Header.Set("Authorization", "Bearer "+token)
+	w = httptest.NewRecorder()
+	srv.handleRules(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("期望未定义分类返回 400，实际: %d", w.Code)
+	}
+	t.Logf("✔ 未定义组件分类规则拦截成功: %s", w.Body.String())
+
+	// 3. 拦截多分类相同特征重复规则: "Kafka, Kubernetes" 等价于 "Kubernetes, Kafka"
+	ruleDup := model.Rule{
+		Name:        "MULTI_CAT_RULE_DUP",
+		StorageType: "Kafka, Kubernetes",
+		Pattern:     "leader lost",
+	}
+	data, _ = json.Marshal(ruleDup)
+	req = httptest.NewRequest(http.MethodPost, "/api/rules", bytes.NewReader(data))
+	req.Header.Set("Authorization", "Bearer "+token)
+	w = httptest.NewRecorder()
+	srv.handleRules(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("期望等价多分类特征重复拦截返回 400，实际: %d", w.Code)
+	}
+	t.Logf("✔ 多分类等价顺序特征重复拦截成功: %s", w.Body.String())
+
+	// 4. 误报规则创建: 支持 "ALL"
+	noiseAll := map[string]interface{}{
+		"pattern":      "info heartbeat ok",
+		"storage_type": "ALL",
+		"match_type":   "exact",
+	}
+	data, _ = json.Marshal(noiseAll)
+	req = httptest.NewRequest(http.MethodPost, "/api/ai/noise", bytes.NewReader(data))
+	req.Header.Set("Authorization", "Bearer "+token)
+	w = httptest.NewRecorder()
+	srv.handleAINoise(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("创建 ALL 误报规则失败: code=%d, body=%s", w.Code, w.Body.String())
+	}
+	t.Logf("✔ 误报规则支持 ALL 分类成功")
+
+	// 5. 误报规则创建: 多分类 "Kubernetes, Kafka"
+	noiseMulti := map[string]interface{}{
+		"pattern":      "k8s kafka sync ok",
+		"storage_type": "Kubernetes, Kafka",
+		"match_type":   "exact",
+	}
+	data, _ = json.Marshal(noiseMulti)
+	req = httptest.NewRequest(http.MethodPost, "/api/ai/noise", bytes.NewReader(data))
+	req.Header.Set("Authorization", "Bearer "+token)
+	w = httptest.NewRecorder()
+	srv.handleAINoise(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("创建多分类误报规则失败: code=%d, body=%s", w.Code, w.Body.String())
+	}
+	t.Logf("✔ 误报规则支持多分类成功")
+
+	// 6. 误报规则创建: 拦截未定义分类
+	noiseBad := map[string]interface{}{
+		"pattern":      "some unknown pattern",
+		"storage_type": "InvalidCategory",
+		"match_type":   "exact",
+	}
+	data, _ = json.Marshal(noiseBad)
+	req = httptest.NewRequest(http.MethodPost, "/api/ai/noise", bytes.NewReader(data))
+	req.Header.Set("Authorization", "Bearer "+token)
+	w = httptest.NewRecorder()
+	srv.handleAINoise(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("期望未定义分类误报规则返回 400，实际: %d", w.Code)
+	}
+	t.Logf("✔ 误报规则未定义分类拦截成功: %s", w.Body.String())
+
+	// 7. 误报规则重叠拦截: "Kafka" 与 "Kubernetes, Kafka" 重叠
+	noiseDupOverlap := map[string]interface{}{
+		"pattern":      "k8s kafka sync ok",
+		"storage_type": "Kafka",
+		"match_type":   "exact",
+	}
+	data, _ = json.Marshal(noiseDupOverlap)
+	req = httptest.NewRequest(http.MethodPost, "/api/ai/noise", bytes.NewReader(data))
+	req.Header.Set("Authorization", "Bearer "+token)
+	w = httptest.NewRecorder()
+	srv.handleAINoise(w, req)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("期望重叠分类误报规则返回 400，实际: %d", w.Code)
+	}
+	t.Logf("✔ 误报规则重叠分类重复拦截成功: %s", w.Body.String())
+}
