@@ -72,16 +72,21 @@ func NewServer(cfg *config.Config, s *store.Store, staticFS http.FileSystem) *Se
 			Timeout:   30 * time.Minute,
 		},
 	}
-	// 清理已废弃的旧规则 (Ceph, HDFS, MinIO 以及原分布式专用规则，仅保留通用 Generic 规则)
-	obsoleteStorageRules := []string{
-		"rule_ceph_001", "rule_ceph_002", "rule_ceph_003",
-		"rule_hdfs_001", "rule_hdfs_002",
-		"rule_minio_001", "rule_io_003",
-		"rule_dist_001", "rule_dist_002", "rule_dist_003",
-		"rule_dist_004", "rule_dist_005", "rule_dist_006",
-	}
-	for _, oid := range obsoleteStorageRules {
-		_ = s.DeleteRule(oid)
+	// 清理已废弃的旧预置规则 (Ceph, HDFS, MinIO 以及原 DistributedSystem 专用规则，仅保留 Generic 通用规则)
+	if existingRules, err := s.ListRules(); err == nil {
+		for _, er := range existingRules {
+			if strings.EqualFold(er.StorageType, "DistributedSystem") ||
+				strings.EqualFold(er.StorageType, "Ceph") ||
+				strings.EqualFold(er.StorageType, "HDFS") ||
+				strings.EqualFold(er.StorageType, "MinIO") ||
+				strings.EqualFold(er.StorageType, "GlusterFS") ||
+				strings.HasPrefix(er.ID, "rule_dist_") ||
+				strings.HasPrefix(er.ID, "rule_ceph_") ||
+				strings.HasPrefix(er.ID, "rule_hdfs_") ||
+				strings.HasPrefix(er.ID, "rule_minio_") {
+				_ = s.DeleteRule(er.ID)
+			}
+		}
 	}
 
 	// 初始化或增量补充内置通用分布式系统预设规则 (自动平滑迁移已有规则的限定范围)
@@ -3288,16 +3293,21 @@ func (s *Server) handleResetDefaultRules(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "Forbidden", http.StatusForbidden)
 		return
 	}
-	// 清理已废弃的旧规则 (仅保留通用 Generic 规则)
-	obsoleteStorageRules := []string{
-		"rule_ceph_001", "rule_ceph_002", "rule_ceph_003",
-		"rule_hdfs_001", "rule_hdfs_002",
-		"rule_minio_001", "rule_io_003",
-		"rule_dist_001", "rule_dist_002", "rule_dist_003",
-		"rule_dist_004", "rule_dist_005", "rule_dist_006",
-	}
-	for _, oid := range obsoleteStorageRules {
-		_ = s.store.DeleteRule(oid)
+	// 清理已废弃的旧预置规则 (仅保留 Generic 通用规则)
+	if existingRules, err := s.store.ListRules(); err == nil {
+		for _, er := range existingRules {
+			if strings.EqualFold(er.StorageType, "DistributedSystem") ||
+				strings.EqualFold(er.StorageType, "Ceph") ||
+				strings.EqualFold(er.StorageType, "HDFS") ||
+				strings.EqualFold(er.StorageType, "MinIO") ||
+				strings.EqualFold(er.StorageType, "GlusterFS") ||
+				strings.HasPrefix(er.ID, "rule_dist_") ||
+				strings.HasPrefix(er.ID, "rule_ceph_") ||
+				strings.HasPrefix(er.ID, "rule_hdfs_") ||
+				strings.HasPrefix(er.ID, "rule_minio_") {
+				_ = s.store.DeleteRule(er.ID)
+			}
+		}
 	}
 	for _, rule := range rules.DefaultPresets() {
 		_ = s.store.SaveRule(rule)

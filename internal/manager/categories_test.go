@@ -259,3 +259,47 @@ func TestMultiCategoryRuleAndNoiseValidation(t *testing.T) {
 	}
 	t.Logf("✔ 误报规则重叠分类重复拦截成功: %s", w.Body.String())
 }
+
+func TestAutoCleanupLegacyDistributedSystemRules(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("", "cat_cleanup_test_*")
+	if err != nil {
+		t.Fatalf("failed to create temp dir: %v", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	cfg := config.DefaultConfig()
+	cfg.DataDir = tmpDir
+	s, err := store.NewStore(cfg)
+	if err != nil {
+		t.Fatalf("failed to create store: %v", err)
+	}
+	defer s.Close()
+
+	// 模拟遗留数据库中存在的 DistributedSystem 规则
+	legacyRules := []*model.Rule{
+		{ID: "rule_dist_oom_001", Name: "OOM Rule", StorageType: "DistributedSystem", Pattern: "oom"},
+		{ID: "rule_dist_panic_002", Name: "Panic Rule", StorageType: "DistributedSystem", Pattern: "panic"},
+		{ID: "rule_ceph_001", Name: "Ceph Rule", StorageType: "Ceph", Pattern: "osd down"},
+	}
+	for _, lr := range legacyRules {
+		_ = s.SaveRule(lr)
+	}
+
+	// 验证保存成功
+	rulesBefore, _ := s.ListRules()
+	if len(rulesBefore) < 3 {
+		t.Fatalf("预备数据写入失败")
+	}
+
+	// 启动 Server，触发自动清理
+	_ = NewServer(cfg, s, http.Dir(tmpDir))
+
+	// 验证遗留规则已被完全清理
+	rulesAfter, _ := s.ListRules()
+	for _, r := range rulesAfter {
+		if r.StorageType == "DistributedSystem" || r.StorageType == "Ceph" {
+			t.Fatalf("期望已清理遗留规则，但仍存在: %+v", r)
+		}
+	}
+	t.Logf("✔ 成功自动清理遗留 DistributedSystem 和存储专用规则，仅保留 Generic")
+}
