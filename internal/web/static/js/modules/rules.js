@@ -239,8 +239,38 @@
     this.loadRules();
   },
 
+  async exportRules() {
+    try {
+      const res = await this.api("/api/rules/export");
+      if (!res.ok) {
+        const text = await res.text();
+        alert("导出规则失败: " + (text || res.statusText));
+        return;
+      }
+      const blob = await res.blob();
+      const disposition = res.headers.get("Content-Disposition") || "";
+      let filename = "fault_rules.csv";
+      const match = disposition.match(/filename="?([^";]+)"?/);
+      if (match && match[1]) {
+        filename = match[1];
+      }
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.style.display = "none";
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      window.URL.revokeObjectURL(url);
+      document.body.removeChild(a);
+    } catch (e) {
+      const tokenParam = this.token ? `?token=${encodeURIComponent(this.token)}` : "";
+      window.location.href = `/api/rules/export${tokenParam}`;
+    }
+  },
+
   exportRulesTemplate() {
-    window.location.href = "/api/rules/export";
+    this.exportRules();
   },
 
   triggerImportRules() {
@@ -457,6 +487,12 @@
       this.loadNoiseRules();
     } catch (e) {
       alert("更新状态失败: " + e.message);
+    }
+  },
+
+  exportNoiseRules() {
+    if (typeof this.downloadNoiseTemplate === "function") {
+      return this.downloadNoiseTemplate();
     }
   },
 

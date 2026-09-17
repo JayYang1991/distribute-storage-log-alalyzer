@@ -464,9 +464,9 @@
                 <input type="text" id="rules-search-input" class="form-control form-control-sm" style="width: 180px; font-size: 12px;" placeholder="🔍 搜索规则名称/特征..." oninput="app.onRulesSearchInput(this.value)">
               </div>
               <div style="display: flex; gap: 8px; flex-wrap: wrap;" id="admin-rule-actions">
-                <button class="btn btn-secondary btn-sm" onclick="app.exportRulesTemplate();" title="一键导出全量规则库为标准 JSON 模板文件">📥 导出规则模板</button>
-                <button class="btn btn-secondary btn-sm" onclick="app.triggerImportRules();" title="从本地 JSON 模板文件批量导入合并规则">📤 导入规则</button>
-                <input type="file" id="input-import-rules" style="display: none;" accept=".json" onchange="app.handleImportRulesFile(event)">
+                <button class="btn btn-secondary btn-sm" onclick="app.exportRules();" title="一键导出全量规则为标准 CSV 文件">📥 导出规则</button>
+                <button class="btn btn-secondary btn-sm" onclick="app.triggerImportRules();" title="从本地 CSV/JSON 文件批量导入合并规则">📤 导入规则</button>
+                <input type="file" id="input-import-rules" style="display: none;" accept=".json,.csv" onchange="app.handleImportRulesFile(event)">
                 <button class="btn btn-secondary btn-sm" onclick="app.resetDefaultRules();">🔄 恢复官方预设规则</button>
                 <button class="btn btn-primary btn-sm" onclick="app.openCreateRuleModal();">➕ 添加自定义规则</button>
               </div>
@@ -503,7 +503,7 @@
                 <input type="text" id="noise-page-search-input" class="form-control form-control-sm" style="width: 220px; font-size: 12px;" placeholder="🔍 搜索误报特征/原因..." oninput="app.onNoiseSearchInput(this.value)">
               </div>
               <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-                <button class="btn btn-secondary btn-sm" onclick="app.downloadNoiseTemplate();" title="下载 CSV 批量导入模板">📥 导出模板 (CSV)</button>
+                <button class="btn btn-secondary btn-sm" onclick="app.exportNoiseRules();" title="一键导出全量误报过滤规则为标准 CSV 文件">📥 导出规则</button>
                 <button class="btn btn-secondary btn-sm" onclick="document.getElementById('input-import-noise-file').click();" title="从 CSV 或 JSON 文件批量导入误报抑制规则">📤 批量导入规则</button>
                 <input type="file" id="input-import-noise-file" style="display: none;" accept=".csv,.json" onchange="app.importNoiseRules(event)">
                 <button class="btn btn-primary btn-sm" onclick="app.openAddNoiseModal();">➕ 添加误报规则</button>

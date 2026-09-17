@@ -175,6 +175,7 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/ai/knowledge", s.handleAIKnowledge)
 	mux.HandleFunc("/api/ai/noise", s.handleAINoise)
 	mux.HandleFunc("/api/ai/noise/template", s.handleAINoiseTemplate)
+	mux.HandleFunc("/api/ai/noise/export", s.handleAINoiseTemplate)
 	mux.HandleFunc("/api/ai/noise/import", s.handleAINoiseImport)
 
 	// 通用分布式日志分析增强：基准差分对比与模板聚类
@@ -2572,11 +2573,75 @@ func (s *Server) handleExportRules(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Content-Disposition", "attachment; filename=\"rules_template.json\"")
-	enc := json.NewEncoder(w)
-	enc.SetIndent("", "  ")
-	_ = enc.Encode(ruleList)
+	if r.URL.Query().Get("format") == "json" {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Content-Disposition", "attachment; filename=\"rules.json\"")
+		enc := json.NewEncoder(w)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(ruleList)
+		return
+	}
+
+	// 默认导出 CSV 格式，带 UTF-8 BOM 以兼容 Excel
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", "attachment; filename=\"fault_rules.csv\"")
+	_, _ = w.Write([]byte{0xEF, 0xBB, 0xBF})
+
+	writer := csv.NewWriter(w)
+	defer writer.Flush()
+
+	// 表头
+	_ = writer.Write([]string{
+		"name",
+		"storage_type",
+		"severity",
+		"pattern",
+		"is_regex",
+		"file_path_pattern",
+		"description",
+		"suggestion",
+		"enabled",
+	})
+
+	// 1. 若当前不存在规则，导出示例数据
+	if len(ruleList) == 0 {
+		examples := [][]string{
+			{"Ceph OSD 异常下线或退出", "Ceph", "CRITICAL", `osd\.\d+ down|failed to start osd`, "true", "ceph-osd.*\\.log", "Ceph OSD 守护进程异常下线或崩溃退出", "排查对应 OSD 节点物理磁盘状态与内存 OOM 记录", "true"},
+			{"HDFS NameNode 丢失心跳", "HDFS", "FATAL", "NameNode: Lost heartbeat from DataNode", "false", "hadoop-hdfs-namenode.*\\.log", "DataNode 节点失联超过心跳容忍阈值", "检查网络连通性及对应 DataNode 宿主机负荷", "true"},
+			{"MinIO 存储卷 I/O 挂起", "MinIO", "CRITICAL", "drive timeout|disk not found", "true", "minio.*\\.log", "MinIO 存储卷离线或底层硬件挂起", "检查磁盘健康状态 (SMART) 与挂载点读写权限", "true"},
+			{"通用内核硬件 I/O 错误", "Generic", "FATAL", "Buffer I/O error on dev|blk_update_request: I/O error", "true", "kern.log", "操作系统检测到物理块设备 I/O 硬件损坏或坏道", "紧急检查硬盘坏道并安排硬件更换", "true"},
+		}
+		for _, ex := range examples {
+			_ = writer.Write(ex)
+		}
+		return
+	}
+
+	// 2. 存在规则则导出所有规则
+	for _, rule := range ruleList {
+		if rule == nil {
+			continue
+		}
+		isRegexStr := "false"
+		if rule.IsRegex {
+			isRegexStr = "true"
+		}
+		enabledStr := "true"
+		if !rule.Enabled {
+			enabledStr = "false"
+		}
+		_ = writer.Write([]string{
+			rule.Name,
+			rule.StorageType,
+			rule.Severity,
+			rule.Pattern,
+			isRegexStr,
+			rule.FilePathPattern,
+			rule.Description,
+			rule.Suggestion,
+			enabledStr,
+		})
+	}
 }
 
 func (s *Server) handleImportRules(w http.ResponseWriter, r *http.Request) {
@@ -2595,15 +2660,82 @@ func (s *Server) handleImportRules(w http.ResponseWriter, r *http.Request) {
 
 	// 检查是否为 multipart 上传
 	if strings.Contains(r.Header.Get("Content-Type"), "multipart/form-data") {
-		file, _, err := r.FormFile("file")
+		file, header, err := r.FormFile("file")
 		if err != nil {
 			http.Error(w, "读取上传文件失败: "+err.Error(), http.StatusBadRequest)
 			return
 		}
 		defer file.Close()
-		if err := json.NewDecoder(file).Decode(&importedRules); err != nil {
-			http.Error(w, "解析规则 JSON 文件失败: "+err.Error(), http.StatusBadRequest)
-			return
+
+		filename := ""
+		if header != nil {
+			filename = strings.ToLower(header.Filename)
+		}
+
+		if strings.HasSuffix(filename, ".csv") {
+			// CSV 格式解析
+			reader := csv.NewReader(file)
+			reader.FieldsPerRecord = -1
+			reader.LazyQuotes = true
+			records, err := reader.ReadAll()
+			if err != nil {
+				http.Error(w, "解析规则 CSV 文件失败: "+err.Error(), http.StatusBadRequest)
+				return
+			}
+			if len(records) < 2 {
+				http.Error(w, "CSV 文件内容为空或仅包含表头", http.StatusBadRequest)
+				return
+			}
+
+			headerRow := records[0]
+			colMap := make(map[string]int)
+			for i, h := range headerRow {
+				colMap[strings.TrimSpace(strings.ToLower(h))] = i
+			}
+			getCol := func(row []string, name string) string {
+				if idx, ok := colMap[name]; ok && idx < len(row) {
+					return strings.TrimSpace(row[idx])
+				}
+				return ""
+			}
+
+			now := time.Now()
+			for _, row := range records[1:] {
+				name := getCol(row, "name")
+				pattern := getCol(row, "pattern")
+				if name == "" || pattern == "" {
+					continue
+				}
+				isRegex := strings.ToLower(getCol(row, "is_regex")) == "true"
+				enabled := strings.ToLower(getCol(row, "enabled")) != "false"
+				storageType := getCol(row, "storage_type")
+				if storageType == "" {
+					storageType = "Generic"
+				}
+				severity := strings.ToUpper(getCol(row, "severity"))
+				if severity == "" {
+					severity = model.SeverityCritical
+				}
+				importedRules = append(importedRules, model.Rule{
+					ID:              fmt.Sprintf("rule_%d", time.Now().UnixNano()),
+					Name:            name,
+					StorageType:     storageType,
+					Severity:        severity,
+					Pattern:         pattern,
+					IsRegex:         isRegex,
+					FilePathPattern: getCol(row, "file_path_pattern"),
+					Description:     getCol(row, "description"),
+					Suggestion:      getCol(row, "suggestion"),
+					Enabled:         enabled,
+					CreatedAt:       now,
+					UpdatedAt:       now,
+				})
+			}
+		} else {
+			if err := json.NewDecoder(file).Decode(&importedRules); err != nil {
+				http.Error(w, "解析规则 JSON 文件失败: "+err.Error(), http.StatusBadRequest)
+				return
+			}
 		}
 	} else {
 		// 普通 JSON 请求体
@@ -4506,11 +4638,10 @@ func (s *Server) handleAINoise(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleAINoiseTemplate 供用户下载误报过滤规则模板 (CSV 格式，带 UTF-8 BOM 兼容 Excel)
+// handleAINoiseTemplate 供用户导出误报过滤规则 (CSV 格式，带 UTF-8 BOM 兼容 Excel)
 func (s *Server) handleAINoiseTemplate(w http.ResponseWriter, r *http.Request) {
-	// 公共规则模板不含敏感业务数据，支持直接下载或携带 Token 下载
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-	w.Header().Set("Content-Disposition", "attachment; filename=\"noise_rules_template.csv\"")
+	w.Header().Set("Content-Disposition", "attachment; filename=\"noise_rules.csv\"")
 
 	// 写入 UTF-8 BOM 避免 Excel 打开中文乱码
 	_, _ = w.Write([]byte{0xEF, 0xBB, 0xBF})
@@ -4521,17 +4652,41 @@ func (s *Server) handleAINoiseTemplate(w http.ResponseWriter, r *http.Request) {
 	// 表头
 	_ = writer.Write([]string{"pattern", "match_type", "file_path_pattern", "storage_type", "reason", "enabled"})
 
-	// 丰富的示例数据（涵盖 5 种算法模式）
-	examples := [][]string{
-		{"heartbeat ping timeout, retry succeeded", "exact", "osd.0.log", "CEPH", "心跳瞬时抖动良性重试，非故障", "true"},
-		{"DataNode: Received block of size * from /10.*.*.*", "normalized", "hadoop-datanode.log", "HDFS", "正常数据分块汇报", "true"},
-		{"Connection reset by peer", "contains", "", "ALL", "客户端正常主动断开连接", "true"},
-		{"[DEBUG] Cache hit for key", "prefix", "", "ALL", "调试级良性缓存日志", "true"},
-		{`task \d+ finished in \d+ms`, "regex", "", "ALL", "任务正常结束耗时统计正则兜底", "true"},
+	var rules []model.AINoiseRule
+	if s.store != nil {
+		rules, _ = s.store.GetAINoiseRules()
 	}
 
-	for _, ex := range examples {
-		_ = writer.Write(ex)
+	// 1. 若当前不存在规则，导出示例数据
+	if len(rules) == 0 {
+		examples := [][]string{
+			{"heartbeat ping timeout, retry succeeded", "exact", "osd.0.log", "CEPH", "心跳瞬时抖动良性重试，非故障", "true"},
+			{"DataNode: Received block of size * from /10.*.*.*", "normalized", "hadoop-datanode.log", "HDFS", "正常数据分块汇报", "true"},
+			{"Connection reset by peer", "contains", "", "ALL", "客户端正常主动断开连接", "true"},
+			{"[DEBUG] Cache hit for key", "prefix", "", "ALL", "调试级良性缓存日志", "true"},
+			{`task \d+ finished in \d+ms`, "regex", "", "ALL", "任务正常结束耗时统计正则兜底", "true"},
+		}
+
+		for _, ex := range examples {
+			_ = writer.Write(ex)
+		}
+		return
+	}
+
+	// 2. 存在规则则导出所有规则
+	for _, rule := range rules {
+		enabledStr := "true"
+		if !rule.Enabled {
+			enabledStr = "false"
+		}
+		_ = writer.Write([]string{
+			rule.Pattern,
+			rule.MatchType,
+			rule.FilePathPattern,
+			rule.StorageType,
+			rule.Reason,
+			enabledStr,
+		})
 	}
 }
 

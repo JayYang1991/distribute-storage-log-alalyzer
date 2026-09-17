@@ -12,6 +12,7 @@ import (
 	"dist-log-analyzer/internal/config"
 	"dist-log-analyzer/internal/model"
 	"dist-log-analyzer/internal/store"
+	"strings"
 )
 
 func TestRulesExportAndImport(t *testing.T) {
@@ -59,19 +60,36 @@ func TestRulesExportAndImport(t *testing.T) {
 	}
 	_ = st.SaveRule(initialRule)
 
-	// 2. 测试导出接口 GET /api/rules/export
-	reqExp := httptest.NewRequest(http.MethodGet, "/api/rules/export", nil)
+	// 2. 测试导出接口 GET /api/rules/export (默认 CSV 格式)
+	reqExpCSV := httptest.NewRequest(http.MethodGet, "/api/rules/export", nil)
+	reqExpCSV.Header.Set("Authorization", "Bearer "+token)
+	wExpCSV := httptest.NewRecorder()
+	srv.handleExportRules(wExpCSV, reqExpCSV)
+
+	if wExpCSV.Code != http.StatusOK {
+		t.Fatalf("Export rules failed: code=%d, body=%s", wExpCSV.Code, wExpCSV.Body.String())
+	}
+	csvBody := wExpCSV.Body.String()
+	if !strings.Contains(csvBody, "name,storage_type,severity,pattern") {
+		t.Errorf("Exported CSV missing headers: %s", csvBody)
+	}
+	if !strings.Contains(csvBody, "自定义磁盘慢警告") {
+		t.Errorf("Exported CSV missing rule name: %s", csvBody)
+	}
+
+	// 2.1 测试导出接口 GET /api/rules/export?format=json (JSON 格式兼容)
+	reqExp := httptest.NewRequest(http.MethodGet, "/api/rules/export?format=json", nil)
 	reqExp.Header.Set("Authorization", "Bearer "+token)
 	wExp := httptest.NewRecorder()
 	srv.handleExportRules(wExp, reqExp)
 
 	if wExp.Code != http.StatusOK {
-		t.Fatalf("Export rules failed: code=%d, body=%s", wExp.Code, wExp.Body.String())
+		t.Fatalf("Export rules JSON failed: code=%d, body=%s", wExp.Code, wExp.Body.String())
 	}
 
 	var exportedRules []model.Rule
 	if err := json.NewDecoder(wExp.Body).Decode(&exportedRules); err != nil {
-		t.Fatalf("Failed to parse exported rules: %v", err)
+		t.Fatalf("Failed to parse exported rules JSON: %v", err)
 	}
 
 	if len(exportedRules) == 0 {

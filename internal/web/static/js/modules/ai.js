@@ -1096,17 +1096,17 @@
     }
   },
 
-  async downloadNoiseTemplate() {
+  async exportNoiseRules() {
     try {
-      const res = await this.api("/api/ai/noise/template");
+      const res = await this.api("/api/ai/noise/export");
       if (!res.ok) {
         const text = await res.text();
-        alert("下载模板失败: " + (text || res.statusText));
+        alert("导出规则失败: " + (text || res.statusText));
         return;
       }
       const blob = await res.blob();
       const disposition = res.headers.get("Content-Disposition") || "";
-      let filename = "noise_rules_template.csv";
+      let filename = "noise_rules.csv";
       const match = disposition.match(/filename="?([^";]+)"?/);
       if (match && match[1]) {
         filename = match[1];
@@ -1124,12 +1124,16 @@
       // 兜底方案：尝试通过携带 token 参数的链接直接触发下载
       const tokenParam = this.token ? `?token=${encodeURIComponent(this.token)}` : "";
       const a = document.createElement("a");
-      a.href = `/api/ai/noise/template${tokenParam}`;
-      a.download = "noise_rules_template.csv";
+      a.href = `/api/ai/noise/export${tokenParam}`;
+      a.download = "noise_rules.csv";
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
     }
+  },
+
+  downloadNoiseTemplate() {
+    return this.exportNoiseRules();
   },
 
   triggerNoiseFileImport() {
