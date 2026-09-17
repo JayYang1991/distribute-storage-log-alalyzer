@@ -174,3 +174,173 @@ func TestRulesExportAndImport(t *testing.T) {
 
 	t.Logf("✔ 规则导出与批量导入合并测试通过！")
 }
+
+func TestRuleDeduplicationAndInterception(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("", "rules_dedup_test_*")
+	if err != nil {
+		t.Fatalf("failed to create temp dir: %v", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	cfg := config.DefaultConfig()
+	cfg.DataDir = tmpDir
+	st, err := store.NewStore(cfg)
+	if err != nil {
+		t.Fatalf("failed to create store: %v", err)
+	}
+	defer st.Close()
+
+	srv := NewServer(cfg, st, http.Dir(tmpDir))
+	testToken := "test-admin-token-dedup"
+	srv.sessions.Store(testToken, "admin")
+	_ = st.SaveUser(&model.User{
+		Username: "admin",
+		Role:     model.RoleAdmin,
+	})
+
+	// 1. 新建规则拦截测试
+	r1 := model.Rule{
+		Name:            "CEPH_OSD_DOWN",
+		StorageType:     "Ceph",
+		Severity:        model.SeverityCritical,
+		Pattern:         "osd down",
+		FilePathPattern: "ceph.log",
+	}
+	data1, _ := json.Marshal(r1)
+	req1 := httptest.NewRequest(http.MethodPost, "/api/rules", bytes.NewReader(data1))
+	req1.Header.Set("Authorization", "Bearer "+testToken)
+	w1 := httptest.NewRecorder()
+	srv.handleRules(w1, req1)
+	if w1.Code != http.StatusOK {
+		t.Fatalf("Failed to create r1: code=%d body=%s", w1.Code, w1.Body.String())
+	}
+
+	// 1.1 同名新建拦截
+	r1DupName := model.Rule{
+		Name:        "CEPH_OSD_DOWN",
+		StorageType: "Ceph",
+		Pattern:     "different pattern",
+	}
+	dataDupName, _ := json.Marshal(r1DupName)
+	reqDupName := httptest.NewRequest(http.MethodPost, "/api/rules", bytes.NewReader(dataDupName))
+	reqDupName.Header.Set("Authorization", "Bearer "+testToken)
+	wDupName := httptest.NewRecorder()
+	srv.handleRules(wDupName, reqDupName)
+	if wDupName.Code != http.StatusBadRequest || !strings.Contains(wDupName.Body.String(), "已存在相同名称") {
+		t.Fatalf("Expected 400 duplicate name rejection, got: code=%d, body=%s", wDupName.Code, wDupName.Body.String())
+	}
+
+	// 1.2 相同特征与作用域新建拦截
+	r1DupSig := model.Rule{
+		Name:            "ANOTHER_RULE_NAME",
+		StorageType:     "Ceph",
+		Pattern:         "osd down",
+		FilePathPattern: "ceph.log",
+	}
+	dataDupSig, _ := json.Marshal(r1DupSig)
+	reqDupSig := httptest.NewRequest(http.MethodPost, "/api/rules", bytes.NewReader(dataDupSig))
+	reqDupSig.Header.Set("Authorization", "Bearer "+testToken)
+	wDupSig := httptest.NewRecorder()
+	srv.handleRules(wDupSig, reqDupSig)
+	if wDupSig.Code != http.StatusBadRequest || !strings.Contains(wDupSig.Body.String(), "已存在相同匹配特征") {
+		t.Fatalf("Expected 400 duplicate signature rejection, got: code=%d, body=%s", wDupSig.Code, wDupSig.Body.String())
+	}
+
+	// 2. 规则导入去重测试
+	importRules := []model.Rule{
+		// 完全相同规则，应去重跳过
+		{
+			Name:            "CEPH_OSD_DOWN",
+			StorageType:     "Ceph",
+			Severity:        model.SeverityCritical,
+			Pattern:         "osd down",
+			FilePathPattern: "ceph.log",
+			Enabled:         false, // r1 default is false if not specified in struct
+		},
+		// 存在属性变更的同特征规则，应更新合并
+		{
+			Name:            "CEPH_OSD_DOWN_V2",
+			StorageType:     "Ceph",
+			Severity:        model.SeverityFatal,
+			Pattern:         "osd down",
+			FilePathPattern: "ceph.log",
+			Description:     "更新后的描述",
+			Enabled:         true,
+		},
+		// 全新规则，应新增
+		{
+			Name:        "NEW_HDFS_RULE",
+			StorageType: "HDFS",
+			Severity:    model.SeverityWarning,
+			Pattern:     "datanode dead",
+			Enabled:     true,
+		},
+	}
+	impData, _ := json.Marshal(importRules)
+	reqImp := httptest.NewRequest(http.MethodPost, "/api/rules/import", bytes.NewReader(impData))
+	reqImp.Header.Set("Authorization", "Bearer "+testToken)
+	wImp := httptest.NewRecorder()
+	srv.handleImportRules(wImp, reqImp)
+	if wImp.Code != http.StatusOK {
+		t.Fatalf("handleImportRules failed: code=%d, body=%s", wImp.Code, wImp.Body.String())
+	}
+
+	var impResp struct {
+		Added   int `json:"added"`
+		Updated int `json:"updated"`
+		Skipped int `json:"skipped"`
+	}
+	if err := json.NewDecoder(wImp.Body).Decode(&impResp); err != nil {
+		t.Fatalf("Failed to decode import response: %v", err)
+	}
+	if impResp.Skipped < 1 || impResp.Added != 1 {
+		t.Errorf("Expected skipped >= 1 and added == 1, got: %+v", impResp)
+	}
+
+	// 3. 误报过滤规则重复拦截与去重测试
+	noiseRuleReq := `{"pattern":"probe error ignore","storage_type":"ALL","file_path_pattern":"","reason":"已知心跳探测抖动"}`
+	reqNoise := httptest.NewRequest(http.MethodPost, "/api/ai/noise", strings.NewReader(noiseRuleReq))
+	reqNoise.Header.Set("Authorization", "Bearer "+testToken)
+	wNoise := httptest.NewRecorder()
+	srv.handleAINoise(wNoise, reqNoise)
+	if wNoise.Code != http.StatusOK {
+		t.Fatalf("Failed to create noise rule: code=%d, body=%s", wNoise.Code, wNoise.Body.String())
+	}
+
+	// 3.1 重复添加相同误报规则拦截
+	reqNoiseDup := httptest.NewRequest(http.MethodPost, "/api/ai/noise", strings.NewReader(noiseRuleReq))
+	reqNoiseDup.Header.Set("Authorization", "Bearer "+testToken)
+	wNoiseDup := httptest.NewRecorder()
+	srv.handleAINoise(wNoiseDup, reqNoiseDup)
+	if wNoiseDup.Code != http.StatusBadRequest || !strings.Contains(wNoiseDup.Body.String(), "已存在相同匹配特征") {
+		t.Fatalf("Expected 400 rejection for duplicate noise rule, got: code=%d, body=%s", wNoiseDup.Code, wNoiseDup.Body.String())
+	}
+
+	// 3.2 批量导入误报规则去重 (完全相同去重跳过)
+	addedN, updatedN, skippedN, err := st.ImportBatchAINoiseRules([]model.AINoiseRule{
+		{
+			Pattern:         "probe error ignore",
+			StorageType:     "ALL",
+			FilePathPattern: "",
+			Reason:          "已知心跳探测抖动",
+			MatchType:       "exact",
+			Enabled:         true,
+		},
+		{
+			Pattern:         "new noise log",
+			StorageType:     "Ceph",
+			FilePathPattern: "ceph-osd*.log",
+			Reason:          "全新误报",
+			MatchType:       "contains",
+			Enabled:         true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("ImportBatchAINoiseRules failed: %v", err)
+	}
+	if skippedN != 1 || addedN != 1 {
+		t.Errorf("Expected skippedN==1 and addedN==1, got: added=%d, updated=%d, skipped=%d", addedN, updatedN, skippedN)
+	}
+
+	t.Logf("✔ 规则重复拦截与导入去重测试全部通过！")
+}

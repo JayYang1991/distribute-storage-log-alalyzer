@@ -198,6 +198,31 @@
     const desc = document.getElementById("rule-desc").value.trim();
     const sugg = document.getElementById("rule-suggestion").value.trim();
 
+    if (!name || !pattern) {
+      alert("规则名称与匹配表达式不能为空");
+      return;
+    }
+
+    // 重复规则拦截校验
+    if (this.rules && Array.isArray(this.rules)) {
+      const lowerName = name.toLowerCase();
+      const dupName = this.rules.find(r => r.id !== id && (r.name || "").trim().toLowerCase() === lowerName);
+      if (dupName) {
+        alert(`已存在相同名称的规则: ${dupName.name}`);
+        return;
+      }
+      const dupSig = this.rules.find(r =>
+        r.id !== id &&
+        (r.pattern || "").trim() === pattern &&
+        ((r.storage_type || "").trim().toLowerCase() === (storageType || "").trim().toLowerCase()) &&
+        ((r.file_path_pattern || "").trim() === filePathPattern)
+      );
+      if (dupSig) {
+        alert(`已存在相同匹配特征与作用范围的规则: ${dupSig.name}`);
+        return;
+      }
+    }
+
     // 收集 ValueMapping
     const mapping = {};
     document.querySelectorAll("#rule-mapping-list .rule-mapping-row").forEach(row => {
@@ -288,7 +313,7 @@
       const res = await this.api("/api/rules/import", "POST", formData);
       if (!res.ok) throw new Error(await res.text());
       const data = await res.json();
-      alert(`✔ 规则导入成功！新增 ${data.added || 0} 条，更新 ${data.updated || 0} 条规则`);
+      alert(`✔ 规则导入完成！新增 ${data.added || 0} 条，更新 ${data.updated || 0} 条，去重跳过 ${data.skipped || 0} 条规则`);
       this.loadRules();
     } catch (e) {
       alert("导入规则失败: " + e.message);

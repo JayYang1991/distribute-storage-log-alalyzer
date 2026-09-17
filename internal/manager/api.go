@@ -2498,10 +2498,38 @@ func (s *Server) handleRules(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		rule.Name = strings.TrimSpace(rule.Name)
+		rule.Pattern = strings.TrimSpace(rule.Pattern)
+		rule.StorageType = strings.TrimSpace(rule.StorageType)
+		rule.FilePathPattern = strings.TrimSpace(rule.FilePathPattern)
 		if rule.Name == "" || rule.Pattern == "" {
 			http.Error(w, "规则名称与匹配表达式不能为空", http.StatusBadRequest)
 			return
 		}
+		if rule.StorageType == "" {
+			rule.StorageType = "Generic"
+		}
+		if rule.Severity == "" {
+			rule.Severity = model.SeverityCritical
+		}
+
+		// 检查重复规则拦截 (按名称或按特征+组件+文件范围)
+		existingRules, err := s.store.ListRules()
+		if err == nil {
+			for _, er := range existingRules {
+				if strings.EqualFold(strings.TrimSpace(er.Name), rule.Name) {
+					http.Error(w, fmt.Sprintf("已存在相同名称的规则: %s", er.Name), http.StatusBadRequest)
+					return
+				}
+				if strings.TrimSpace(er.Pattern) == rule.Pattern &&
+					strings.EqualFold(strings.TrimSpace(er.StorageType), rule.StorageType) &&
+					strings.TrimSpace(er.FilePathPattern) == rule.FilePathPattern {
+					http.Error(w, fmt.Sprintf("已存在相同匹配特征与作用范围的规则: %s", er.Name), http.StatusBadRequest)
+					return
+				}
+			}
+		}
+
 		rule.ID = fmt.Sprintf("rule_custom_%d", time.Now().UnixNano())
 		rule.CreatedAt = time.Now()
 		rule.UpdatedAt = time.Now()
@@ -2537,12 +2565,42 @@ func (s *Server) handleRuleItem(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Rule not found", http.StatusNotFound)
 			return
 		}
-		rule.Name = req.Name
-		rule.StorageType = req.StorageType
+		reqName := strings.TrimSpace(req.Name)
+		reqPattern := strings.TrimSpace(req.Pattern)
+		reqStorage := strings.TrimSpace(req.StorageType)
+		reqFilePath := strings.TrimSpace(req.FilePathPattern)
+		if reqName == "" || reqPattern == "" {
+			http.Error(w, "规则名称与匹配表达式不能为空", http.StatusBadRequest)
+			return
+		}
+		if reqStorage == "" {
+			reqStorage = "Generic"
+		}
+
+		// 检查修改后的规则是否与其他已有规则冲突拦截
+		existingRules, _ := s.store.ListRules()
+		for _, er := range existingRules {
+			if er.ID == ruleID {
+				continue
+			}
+			if strings.EqualFold(strings.TrimSpace(er.Name), reqName) {
+				http.Error(w, fmt.Sprintf("已存在相同名称的规则: %s", er.Name), http.StatusBadRequest)
+				return
+			}
+			if strings.TrimSpace(er.Pattern) == reqPattern &&
+				strings.EqualFold(strings.TrimSpace(er.StorageType), reqStorage) &&
+				strings.TrimSpace(er.FilePathPattern) == reqFilePath {
+				http.Error(w, fmt.Sprintf("已存在相同匹配特征与作用范围的规则: %s", er.Name), http.StatusBadRequest)
+				return
+			}
+		}
+
+		rule.Name = reqName
+		rule.StorageType = reqStorage
 		rule.Severity = req.Severity
-		rule.Pattern = req.Pattern
+		rule.Pattern = reqPattern
 		rule.IsRegex = req.IsRegex
-		rule.FilePathPattern = req.FilePathPattern
+		rule.FilePathPattern = reqFilePath
 		rule.Description = req.Description
 		rule.Suggestion = req.Suggestion
 		rule.ValueMapping = req.ValueMapping
@@ -2753,72 +2811,142 @@ func (s *Server) handleImportRules(w http.ResponseWriter, r *http.Request) {
 	existingRules, _ := s.store.ListRules()
 	nameMap := make(map[string]*model.Rule)
 	idMap := make(map[string]*model.Rule)
+	sigMap := make(map[string]*model.Rule)
 	for _, er := range existingRules {
-		nameMap[er.Name] = er
-		idMap[er.ID] = er
+		if er.ID != "" {
+			idMap[er.ID] = er
+		}
+		nameKey := strings.ToLower(strings.TrimSpace(er.Name))
+		if nameKey != "" {
+			nameMap[nameKey] = er
+		}
+		st := strings.ToLower(strings.TrimSpace(er.StorageType))
+		if st == "" {
+			st = "generic"
+		}
+		sigKey := strings.TrimSpace(er.Pattern) + "###" + st + "###" + strings.TrimSpace(er.FilePathPattern)
+		sigMap[sigKey] = er
 	}
 
 	addedCount := 0
 	updatedCount := 0
+	skippedCount := 0
 
 	for _, ir := range importedRules {
-		if strings.TrimSpace(ir.Name) == "" || strings.TrimSpace(ir.Pattern) == "" {
+		irName := strings.TrimSpace(ir.Name)
+		irPattern := strings.TrimSpace(ir.Pattern)
+		if irName == "" || irPattern == "" {
 			continue
 		}
 		// 校验正则表达式有效性
 		if ir.IsRegex {
-			if _, err := regexp.Compile(ir.Pattern); err != nil {
+			if _, err := regexp.Compile(irPattern); err != nil {
 				continue
 			}
 		}
 
+		storageType := strings.TrimSpace(ir.StorageType)
+		if storageType == "" {
+			storageType = "Generic"
+		}
+		severity := strings.ToUpper(strings.TrimSpace(ir.Severity))
+		if severity == "" {
+			severity = model.SeverityCritical
+		}
+		filePathPattern := strings.TrimSpace(ir.FilePathPattern)
+
+		nameKey := strings.ToLower(irName)
+		sigKey := irPattern + "###" + strings.ToLower(storageType) + "###" + filePathPattern
+
 		var targetRule *model.Rule
 		if ir.ID != "" && idMap[ir.ID] != nil {
 			targetRule = idMap[ir.ID]
+		} else if nameMap[nameKey] != nil {
+			targetRule = nameMap[nameKey]
+		} else if sigMap[sigKey] != nil {
+			targetRule = sigMap[sigKey]
+		}
+
+		if targetRule != nil {
+			// 检查是否与已有规则完全相同（完全相同则去重跳过，不重复新增或冗余更新）
+			sameMapping := len(targetRule.ValueMapping) == len(ir.ValueMapping)
+			if sameMapping && len(targetRule.ValueMapping) > 0 {
+				for k, v := range ir.ValueMapping {
+					if targetRule.ValueMapping[k] != v {
+						sameMapping = false
+						break
+					}
+				}
+			}
+			if targetRule.Name == irName &&
+				strings.EqualFold(targetRule.StorageType, storageType) &&
+				targetRule.Severity == severity &&
+				targetRule.Pattern == irPattern &&
+				targetRule.IsRegex == ir.IsRegex &&
+				targetRule.FilePathPattern == filePathPattern &&
+				strings.TrimSpace(targetRule.Description) == strings.TrimSpace(ir.Description) &&
+				strings.TrimSpace(targetRule.Suggestion) == strings.TrimSpace(ir.Suggestion) &&
+				targetRule.Enabled == ir.Enabled &&
+				sameMapping {
+				skippedCount++
+				continue
+			}
+
+			// 存在差异则执行更新合并
+			targetRule.Name = irName
+			targetRule.StorageType = storageType
+			targetRule.Severity = severity
+			targetRule.Pattern = irPattern
+			targetRule.IsRegex = ir.IsRegex
+			targetRule.FilePathPattern = filePathPattern
+			targetRule.Description = ir.Description
+			targetRule.Suggestion = ir.Suggestion
+			targetRule.ValueMapping = ir.ValueMapping
+			targetRule.Enabled = ir.Enabled
+			targetRule.UpdatedAt = time.Now()
+
+			_ = s.store.SaveRule(targetRule)
 			updatedCount++
-		} else if nameMap[ir.Name] != nil {
-			targetRule = nameMap[ir.Name]
-			updatedCount++
+			nameMap[nameKey] = targetRule
+			idMap[targetRule.ID] = targetRule
+			sigMap[sigKey] = targetRule
 		} else {
-			targetRule = &model.Rule{
-				ID:        fmt.Sprintf("rule_custom_%d", time.Now().UnixNano()),
-				CreatedAt: time.Now(),
-			}
+			// 新增规则
+			newID := fmt.Sprintf("rule_custom_%d_%d", time.Now().UnixNano(), addedCount)
 			if ir.ID != "" {
-				targetRule.ID = ir.ID
+				newID = ir.ID
 			}
+			now := time.Now()
+			newRule := &model.Rule{
+				ID:              newID,
+				Name:            irName,
+				StorageType:     storageType,
+				Severity:        severity,
+				Pattern:         irPattern,
+				IsRegex:         ir.IsRegex,
+				FilePathPattern: filePathPattern,
+				Description:     ir.Description,
+				Suggestion:      ir.Suggestion,
+				ValueMapping:    ir.ValueMapping,
+				Enabled:         ir.Enabled,
+				CreatedAt:       now,
+				UpdatedAt:       now,
+			}
+			_ = s.store.SaveRule(newRule)
 			addedCount++
+			nameMap[nameKey] = newRule
+			idMap[newRule.ID] = newRule
+			sigMap[sigKey] = newRule
 		}
-
-		targetRule.Name = ir.Name
-		targetRule.StorageType = ir.StorageType
-		if targetRule.StorageType == "" {
-			targetRule.StorageType = "Generic"
-		}
-		targetRule.Severity = ir.Severity
-		if targetRule.Severity == "" {
-			targetRule.Severity = model.SeverityCritical
-		}
-		targetRule.Pattern = ir.Pattern
-		targetRule.IsRegex = ir.IsRegex
-		targetRule.FilePathPattern = ir.FilePathPattern
-		targetRule.Description = ir.Description
-		targetRule.Suggestion = ir.Suggestion
-		targetRule.ValueMapping = ir.ValueMapping
-		targetRule.Enabled = ir.Enabled
-		targetRule.UpdatedAt = time.Now()
-
-		_ = s.store.SaveRule(targetRule)
-		nameMap[targetRule.Name] = targetRule
-		idMap[targetRule.ID] = targetRule
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"status":  "ok",
-		"message": fmt.Sprintf("成功导入规则：新增 %d 条，更新合并 %d 条", addedCount, updatedCount),
+		"message": fmt.Sprintf("规则导入完成：新增 %d 条，更新 %d 条，去重跳过 %d 条规则", addedCount, updatedCount, skippedCount),
 		"added":   addedCount,
 		"updated": updatedCount,
+		"skipped": skippedCount,
 	})
 }
 
@@ -4580,6 +4708,21 @@ func (s *Server) handleAINoise(w http.ResponseWriter, r *http.Request) {
 			id = fmt.Sprintf("NOISE-CUSTOM-%d", time.Now().UnixNano())
 		}
 
+		// 检查重复误报抑制规则拦截 (排除自身ID)
+		existingNoiseRules, _ := s.store.GetAINoiseRules()
+		for _, er := range existingNoiseRules {
+			if id != "" && er.ID == id {
+				continue
+			}
+			samePattern := strings.TrimSpace(er.Pattern) == pattern
+			sameFile := strings.TrimSpace(er.FilePathPattern) == strings.TrimSpace(req.FilePathPattern)
+			sameType := strings.EqualFold(er.StorageType, storageType) || er.StorageType == "ALL" || storageType == "ALL"
+			if samePattern && sameFile && sameType {
+				http.Error(w, fmt.Sprintf("已存在相同匹配特征与作用范围的误报抑制规则 (ID: %s, 组件: %s)", er.ID, er.StorageType), http.StatusBadRequest)
+				return
+			}
+		}
+
 		now := time.Now()
 		rule := model.AINoiseRule{
 			ID:              id,
@@ -4822,8 +4965,8 @@ func (s *Server) handleAINoiseImport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 调用 store 批量入库
-	added, updated, err := s.store.ImportBatchAINoiseRules(importedRules)
+	// 调用 store 批量入库 (支持同特征全匹配去重跳过)
+	added, updated, skipped, err := s.store.ImportBatchAINoiseRules(importedRules)
 	if err != nil {
 		http.Error(w, "批量导入入库失败: "+err.Error(), http.StatusInternalServerError)
 		return
@@ -4837,8 +4980,9 @@ func (s *Server) handleAINoiseImport(w http.ResponseWriter, r *http.Request) {
 		"status":         "ok",
 		"added_count":    added,
 		"updated_count":  updated,
+		"skipped_count":  skipped,
 		"total_imported": added + updated,
-		"message":        fmt.Sprintf("批量导入完成：新增 %d 条，更新 %d 条规则，消噪引擎已实时生效！", added, updated),
+		"message":        fmt.Sprintf("批量导入完成：新增 %d 条，更新 %d 条，去重跳过 %d 条规则，消噪引擎已实时生效！", added, updated, skipped),
 	})
 }
 

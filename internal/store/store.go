@@ -1810,41 +1810,46 @@ func (s *Store) DeleteAINoiseRule(id string) error {
 	return s.SaveAINoiseRules(filtered)
 }
 
-// ImportBatchAINoiseRules 批量导入误报过滤规则（返回：新增数, 更新数, 错误）
-func (s *Store) ImportBatchAINoiseRules(newRules []model.AINoiseRule) (int, int, error) {
+// ImportBatchAINoiseRules 批量导入误报过滤规则（返回：新增数, 更新数, 去重跳过数, 错误）
+func (s *Store) ImportBatchAINoiseRules(newRules []model.AINoiseRule) (int, int, int, error) {
 	rules, err := s.GetAINoiseRules()
 	if err != nil && !errors.Is(err, bolt.ErrBucketNotFound) {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
 
-	// 建立 ID 索引与 (Pattern + "###" + FilePathPattern) 索引
+	// 建立 ID 索引与 (Pattern + "###" + FilePathPattern + "###" + StorageType) 索引
 	idIndex := make(map[string]int)
 	pfIndex := make(map[string]int)
 	for i, r := range rules {
 		if r.ID != "" {
 			idIndex[r.ID] = i
 		}
-		pfKey := r.Pattern + "###" + r.FilePathPattern
+		pfKey := strings.TrimSpace(r.Pattern) + "###" + strings.TrimSpace(r.FilePathPattern) + "###" + strings.ToUpper(strings.TrimSpace(r.StorageType))
 		pfIndex[pfKey] = i
 	}
 
 	now := time.Now()
 	added := 0
 	updated := 0
+	skipped := 0
 
 	for _, nr := range newRules {
+		nr.Pattern = strings.TrimSpace(nr.Pattern)
 		if nr.Pattern == "" {
 			continue
 		}
 		if nr.MatchType == "" {
 			nr.MatchType = "exact"
 		}
+		nr.StorageType = strings.ToUpper(strings.TrimSpace(nr.StorageType))
 		if nr.StorageType == "" {
 			nr.StorageType = "ALL"
 		}
+		nr.FilePathPattern = strings.TrimSpace(nr.FilePathPattern)
+		nr.Reason = strings.TrimSpace(nr.Reason)
 		nr.UpdatedAt = now
 
-		// 判断是更新还是新增
+		// 判断是更新、新增还是完全相同去重跳过
 		existingIdx := -1
 		if nr.ID != "" {
 			if idx, ok := idIndex[nr.ID]; ok {
@@ -1852,18 +1857,30 @@ func (s *Store) ImportBatchAINoiseRules(newRules []model.AINoiseRule) (int, int,
 			}
 		}
 		if existingIdx == -1 {
-			pfKey := nr.Pattern + "###" + nr.FilePathPattern
+			pfKey := nr.Pattern + "###" + nr.FilePathPattern + "###" + nr.StorageType
 			if idx, ok := pfIndex[pfKey]; ok {
 				existingIdx = idx
 			}
 		}
 
 		if existingIdx >= 0 {
-			// 更新已有规则
-			if nr.ID == "" {
-				nr.ID = rules[existingIdx].ID
+			old := rules[existingIdx]
+			// 检查是否完全一致 (去重跳过)
+			if old.Pattern == nr.Pattern &&
+				old.MatchType == nr.MatchType &&
+				strings.TrimSpace(old.FilePathPattern) == nr.FilePathPattern &&
+				strings.ToUpper(strings.TrimSpace(old.StorageType)) == nr.StorageType &&
+				strings.TrimSpace(old.Reason) == nr.Reason &&
+				old.Enabled == nr.Enabled {
+				skipped++
+				continue
 			}
-			nr.CreatedAt = rules[existingIdx].CreatedAt
+
+			// 存在差异则更新已有规则
+			if nr.ID == "" {
+				nr.ID = old.ID
+			}
+			nr.CreatedAt = old.CreatedAt
 			rules[existingIdx] = nr
 			updated++
 		} else {
@@ -1876,16 +1893,16 @@ func (s *Store) ImportBatchAINoiseRules(newRules []model.AINoiseRule) (int, int,
 			// 更新当前批次内的索引防止同批次内重复
 			newIdx := len(rules) - 1
 			idIndex[nr.ID] = newIdx
-			pfKey := nr.Pattern + "###" + nr.FilePathPattern
+			pfKey := nr.Pattern + "###" + nr.FilePathPattern + "###" + nr.StorageType
 			pfIndex[pfKey] = newIdx
 			added++
 		}
 	}
 
 	if err := s.SaveAINoiseRules(rules); err != nil {
-		return 0, 0, err
+		return 0, 0, 0, err
 	}
-	return added, updated, nil
+	return added, updated, skipped, nil
 }
 
 

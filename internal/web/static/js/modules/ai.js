@@ -1035,14 +1035,37 @@
       return;
     }
 
+    const id = document.getElementById("noise-edit-id").value.trim();
+    const matchType = document.getElementById("noise-edit-match-type").value;
+    const filePathPattern = document.getElementById("noise-edit-filepath").value.trim();
+    const storageType = document.getElementById("noise-edit-storage-type").value.trim() || "ALL";
+    const reason = document.getElementById("noise-edit-reason").value.trim();
+    const enabled = document.getElementById("noise-edit-enabled").checked;
+
+    // 重复误报规则拦截校验
+    const existingList = (this._currentKnowledgeData && this._currentKnowledgeData.noise_rules) || this.cachedNoiseRules || [];
+    const dup = existingList.find(r => {
+      if (r.id === id) return false;
+      const samePattern = (r.pattern || "").trim() === pattern;
+      const sameFile = (r.file_path_pattern || "").trim() === filePathPattern;
+      const rStorage = (r.storage_type || "ALL").toUpperCase();
+      const curStorage = storageType.toUpperCase();
+      const sameStorage = rStorage === curStorage || rStorage === "ALL" || curStorage === "ALL";
+      return samePattern && sameFile && sameStorage;
+    });
+    if (dup) {
+      alert(`已存在相同匹配特征与作用范围的误报抑制规则 (ID: ${dup.id}, 组件: ${dup.storage_type || "ALL"})`);
+      return;
+    }
+
     const payload = {
-      id: document.getElementById("noise-edit-id").value.trim(),
-      match_type: document.getElementById("noise-edit-match-type").value,
-      pattern: pattern,
-      file_path_pattern: document.getElementById("noise-edit-filepath").value.trim(),
-      storage_type: document.getElementById("noise-edit-storage-type").value.trim() || "ALL",
-      reason: document.getElementById("noise-edit-reason").value.trim(),
-      enabled: document.getElementById("noise-edit-enabled").checked
+      id,
+      match_type: matchType,
+      pattern,
+      file_path_pattern: filePathPattern,
+      storage_type: storageType,
+      reason,
+      enabled
     };
 
     const btn = document.getElementById("btn-save-noise-rule");
@@ -1180,7 +1203,7 @@
       }
       this.loadNoiseRules();
 
-      alert("✔ " + (data.message || `成功导入 ${data.total_imported || 0} 条规则！`));
+      alert("✔ " + (data.message || `批量导入完成：新增 ${data.added_count || 0} 条，更新 ${data.updated_count || 0} 条，去重跳过 ${data.skipped_count || 0} 条规则！`));
     } catch (err) {
       alert("批量导入失败: " + err.message);
     } finally {
