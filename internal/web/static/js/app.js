@@ -7615,7 +7615,12 @@ print(json.dumps(result))
       modalContent.style.maxHeight = "96vh";
       if (icon) icon.innerText = "❐";
     }
-    setTimeout(() => this.drawChart(), 50);
+    if (this._maximizeResizeTimer) {
+      clearTimeout(this._maximizeResizeTimer);
+    }
+    this._maximizeResizeTimer = setTimeout(() => {
+      requestAnimationFrame(() => this.drawChart());
+    }, 100);
   },
 
   toggleAnomaliesDrawer() {
@@ -7753,8 +7758,10 @@ print(json.dumps(result))
       });
     }
 
-    // 3. Top 5 峰值聚焦模式 (或者全景模式且指标超过25个时开启Top保护，杜绝DOM卡顿)
-    const shouldTopFocus = this.activeChartState.isTop5Focus || (curGroup === "__all__" && list.length > 25);
+    // 3. Top 5 峰值聚焦模式 (任意分组系列超过 15 个时自动开启 Top 5 保护，杜绝数十/数百条曲线全量光栅化卡顿)
+    const hasExplicitFilter = this.activeChartState.selectedSeries && this.activeChartState.selectedSeries !== "__all__";
+    const hasSearch = !!kw;
+    const shouldTopFocus = this.activeChartState.isTop5Focus || (!hasExplicitFilter && !hasSearch && list.length > 15);
     if (shouldTopFocus && list.length > 5) {
       const scored = list.map(s => {
         const arr = s.Data || s.data || [];
@@ -7868,7 +7875,13 @@ print(json.dumps(result))
     if (!state.archiveID || !state.filePath || !state.ruleID) return;
 
     try {
-      const curGroup = state.currentGroup || "";
+      // 若首次打开未指定分组，针对 iostat 默认对齐首选分组“读IOPS”，避免首次请求返回 30MB 全维度大包
+      let curGroup = state.currentGroup || "";
+      if (!curGroup && (state.ruleID === "chart_script_iostat_default" || (state.filePath && state.filePath.includes("iostat")))) {
+        curGroup = "读IOPS";
+        state.currentGroup = "读IOPS";
+      }
+
       const payload = {
         file_path: state.filePath,
         script_rule_id: state.ruleID,
@@ -9305,53 +9318,79 @@ print(json.dumps(result))
       }
     }
 
-    // 5. 绘制各指标系列：面积波形渐变填充 + 加粗发光折线
+    // 5. 绘制各指标系列：面积波形渐变填充 (仅少系列启用) + 像素步长优化折线
     const n = xPoints.length;
+    const enableAreaFill = visibleSeries.length <= 5;
+
     visibleSeries.forEach((s) => {
       const arr = s.Data || s.data || [];
       if (arr.length === 0) return;
 
       const strokeColor = this.getSeriesColor(s.name, s.target);
 
-      // A. 面积渐变填充 (多指标时透明度调轻，单指标时饱满)
-      const fillAlphaStart = visibleSeries.length > 3 ? "0.15" : "0.32";
-      const areaGrad = ctx.createLinearGradient(0, padding.top, 0, padding.top + plotH);
-      areaGrad.addColorStop(0, strokeColor + (visibleSeries.length > 3 ? "28" : "55"));
-      areaGrad.addColorStop(1, strokeColor + "05");
+      // A. 面积渐变填充 (仅在指标系列 <= 5 时启用，避免多层重叠造成 GPU Overdraw 与栅格化假死)
+      if (enableAreaFill) {
+        const fillAlphaStart = visibleSeries.length > 3 ? "0.15" : "0.32";
+        const areaGrad = ctx.createLinearGradient(0, padding.top, 0, padding.top + plotH);
+        areaGrad.addColorStop(0, strokeColor + (visibleSeries.length > 3 ? "28" : "55"));
+        areaGrad.addColorStop(1, strokeColor + "05");
 
-      ctx.beginPath();
-      ctx.moveTo(padding.left, padding.top + plotH);
-      for (let i = 0; i < n; i++) {
-        const val = arr[i] !== undefined ? arr[i] : 0;
-        const xPos = padding.left + (i / (n - 1 || 1)) * plotW;
-        const yPos = padding.top + plotH - ((val - minY) / (maxY - minY)) * plotH;
-        ctx.lineTo(xPos, yPos);
+        ctx.beginPath();
+        ctx.moveTo(padding.left, padding.top + plotH);
+        for (let i = 0; i < n; i++) {
+          const val = arr[i] !== undefined ? arr[i] : 0;
+          const xPos = padding.left + (i / (n - 1 || 1)) * plotW;
+          const yPos = padding.top + plotH - ((val - minY) / (maxY - minY)) * plotH;
+          ctx.lineTo(xPos, yPos);
+        }
+        ctx.lineTo(padding.left + plotW, padding.top + plotH);
+        ctx.closePath();
+        ctx.fillStyle = areaGrad;
+        ctx.fill();
       }
-      ctx.lineTo(padding.left + plotW, padding.top + plotH);
-      ctx.closePath();
-      ctx.fillStyle = areaGrad;
-      ctx.fill();
 
-      // B. 加粗发光折线 (系列较多时跳过 shadowBlur 避免 GPU/CPU 性能卡顿)
+      // B. 折线绘制 (像素级抽样：同一物理像素列内仅连线极值点，大幅削减 Canvas Path 复杂度)
       ctx.save();
       ctx.strokeStyle = strokeColor;
-      ctx.lineWidth = visibleSeries.length > 8 ? 1.6 : 2.2;
+      ctx.lineWidth = visibleSeries.length > 8 ? 1.5 : 2.2;
       if (visibleSeries.length <= 4) {
         ctx.shadowColor = strokeColor;
         ctx.shadowBlur = 4;
       }
       ctx.beginPath();
 
+      let lastPixelX = -1;
+      let pMinY = 0;
+      let pMaxY = 0;
+
       for (let i = 0; i < n; i++) {
         const val = arr[i] !== undefined ? arr[i] : 0;
         const xPos = padding.left + (i / (n - 1 || 1)) * plotW;
         const yPos = padding.top + plotH - ((val - minY) / (maxY - minY)) * plotH;
+        const curPixelX = Math.round(xPos);
 
         if (i === 0) {
           ctx.moveTo(xPos, yPos);
+          lastPixelX = curPixelX;
+          pMinY = yPos;
+          pMaxY = yPos;
+        } else if (curPixelX === lastPixelX && n > plotW) {
+          if (yPos < pMinY) pMinY = yPos;
+          if (yPos > pMaxY) pMaxY = yPos;
         } else {
+          if (pMinY !== pMaxY) {
+            ctx.lineTo(lastPixelX, pMinY);
+            ctx.lineTo(lastPixelX, pMaxY);
+          }
           ctx.lineTo(xPos, yPos);
+          lastPixelX = curPixelX;
+          pMinY = yPos;
+          pMaxY = yPos;
         }
+      }
+      if (pMinY !== pMaxY) {
+        ctx.lineTo(lastPixelX, pMinY);
+        ctx.lineTo(lastPixelX, pMaxY);
       }
       ctx.stroke();
       ctx.restore();

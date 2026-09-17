@@ -2,6 +2,7 @@ package worker
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -9,12 +10,21 @@ import (
 	"os"
 	"runtime"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"dist-log-analyzer/internal/model"
+)
+
+var (
+	metricKeyToID = func() map[string]int {
+		m := make(map[string]int, len(defaultIostatMetricOrder))
+		for i, k := range defaultIostatMetricOrder {
+			m[k] = i
+		}
+		return m
+	}()
 )
 
 func init() {
@@ -151,8 +161,8 @@ var reservedDeviceNames = map[string]bool{
 	"summary":  true,
 }
 
-// isValidDeviceName 严格校验磁盘块设备名称合法性，杜绝系统头信息、方括号标签或无效字符被当作设备
-func isValidDeviceName(dev string) bool {
+// isValidDeviceNameBytes 严格校验磁盘块设备名称合法性，杜绝系统头信息、方括号标签或无效字符被当作设备（0堆分配）
+func isValidDeviceNameBytes(dev []byte) bool {
 	if len(dev) == 0 {
 		return false
 	}
@@ -161,7 +171,7 @@ func isValidDeviceName(dev string) bool {
 	if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '/') {
 		return false
 	}
-	lower := strings.ToLower(dev)
+	lower := strings.ToLower(string(dev))
 	if reservedDeviceNames[lower] {
 		return false
 	}
@@ -174,21 +184,24 @@ func isValidDeviceName(dev string) bool {
 	return true
 }
 
-// fastExtractLinuxDate 零拷贝快速提取 Linux 系统头行基准日期，避免正则匹配开销
-func fastExtractLinuxDate(line string, currDate *string) bool {
-	lower := strings.ToLower(line)
-	if !strings.HasPrefix(lower, "linux") {
+func isValidDeviceName(dev string) bool {
+	return isValidDeviceNameBytes([]byte(dev))
+}
+
+// fastExtractLinuxDateBytes 零拷贝快速提取 Linux 系统头行基准日期，避免正则匹配开销
+func fastExtractLinuxDateBytes(line []byte, currDate *string) bool {
+	if !BytesHasPrefixFold(line, []byte("linux")) {
 		return false
 	}
-	fields := strings.Fields(line)
+	fields := FastSplitFields(line, nil)
 	for _, f := range fields {
-		if strings.Contains(f, "/") {
-			parts := strings.Split(f, "/")
+		if bytes.Contains(f, []byte("/")) {
+			parts := bytes.Split(f, []byte("/"))
 			if len(parts) == 3 {
-				mo, err1 := strconv.Atoi(parts[0])
-				da, err2 := strconv.Atoi(parts[1])
-				yr, err3 := strconv.Atoi(parts[2])
-				if err1 == nil && err2 == nil && err3 == nil {
+				mo, ok1 := ParseIntBytes(parts[0])
+				da, ok2 := ParseIntBytes(parts[1])
+				yr, ok3 := ParseIntBytes(parts[2])
+				if ok1 && ok2 && ok3 {
 					if yr < 100 {
 						yr += 2000
 					}
@@ -197,24 +210,34 @@ func fastExtractLinuxDate(line string, currDate *string) bool {
 				}
 			}
 		} else if len(f) == 10 && f[4] == '-' && f[7] == '-' {
-			*currDate = f
+			*currDate = string(f)
 			return true
 		}
 	}
 	return true
 }
 
-// fastExtractTimestamp 纯字节快速提取并标准化时序采样时间戳，支持方括号清洗、Time前缀与12/24小时制自动换算，0内存堆分配
-func fastExtractTimestamp(line string, currDate *string, lastHour *int) (string, bool) {
-	s := strings.Trim(line, "[] \t\r\n")
+func fastExtractLinuxDate(line string, currDate *string) bool {
+	return fastExtractLinuxDateBytes([]byte(line), currDate)
+}
+
+// fastExtractTimestampBytes 纯字节快速提取并标准化时序采样时间戳，支持方括号清洗、Time前缀与12/24小时制自动换算，0内存堆分配
+func fastExtractTimestampBytes(b []byte, currDate *string, lastHour *int) (string, bool) {
+	s := BytesTrim(b)
+	for len(s) > 0 && (s[0] == '[' || s[0] == ']' || s[0] == ' ' || s[0] == '\t') {
+		s = s[1:]
+	}
+	for len(s) > 0 && (s[len(s)-1] == '[' || s[len(s)-1] == ']' || s[len(s)-1] == ' ' || s[len(s)-1] == '\t' || s[len(s)-1] == '\r' || s[len(s)-1] == '\n') {
+		s = s[:len(s)-1]
+	}
 	if len(s) < 7 {
 		return "", false
 	}
-	if strings.HasPrefix(s, "Time:") || strings.HasPrefix(s, "time:") {
-		s = strings.TrimSpace(s[5:])
+	if BytesHasPrefixFold(s, []byte("Time:")) {
+		s = bytes.TrimSpace(s[5:])
 	}
 
-	idx := strings.IndexByte(s, ':')
+	idx := bytes.IndexByte(s, ':')
 	if idx < 1 || idx+6 > len(s) {
 		return "", false
 	}
@@ -244,30 +267,34 @@ func fastExtractTimestamp(line string, currDate *string, lastHour *int) (string,
 	ss = int(s[idx+4]-'0')*10 + int(s[idx+5]-'0')
 
 	// 提取前缀年月日 (如 09/16/2026 或 2026-09-16)
-	prefix := strings.TrimSpace(s[:timeStartIdx])
-	if prefix != "" {
-		if strings.Contains(prefix, "/") {
-			parts := strings.Split(prefix, "/")
+	prefix := bytes.TrimSpace(s[:timeStartIdx])
+	if len(prefix) > 0 {
+		if bytes.Contains(prefix, []byte("/")) {
+			parts := bytes.Split(prefix, []byte("/"))
 			if len(parts) == 3 {
-				mo, _ := strconv.Atoi(parts[0])
-				da, _ := strconv.Atoi(parts[1])
-				yr, _ := strconv.Atoi(parts[2])
-				if yr < 100 {
-					yr += 2000
+				mo, ok1 := ParseIntBytes(parts[0])
+				da, ok2 := ParseIntBytes(parts[1])
+				yr, ok3 := ParseIntBytes(parts[2])
+				if ok1 && ok2 && ok3 {
+					if yr < 100 {
+						yr += 2000
+					}
+					*currDate = fmt.Sprintf("%04d-%02d-%02d", yr, mo, da)
 				}
-				*currDate = fmt.Sprintf("%04d-%02d-%02d", yr, mo, da)
 			}
-		} else if len(prefix) == 10 && prefix[4] == '-' {
-			*currDate = prefix
+		} else if len(prefix) == 10 && prefix[4] == '-' && prefix[7] == '-' {
+			*currDate = string(prefix)
 		}
 	}
 
 	// 提取 AM/PM
-	suffix := strings.ToUpper(strings.TrimSpace(s[idx+6:]))
-	if strings.HasPrefix(suffix, "PM") && hh < 12 {
-		hh += 12
-	} else if strings.HasPrefix(suffix, "AM") && hh == 12 {
-		hh = 0
+	suffix := bytes.TrimSpace(s[idx+6:])
+	if len(suffix) >= 2 {
+		if (suffix[0] == 'P' || suffix[0] == 'p') && (suffix[1] == 'M' || suffix[1] == 'm') && hh < 12 {
+			hh += 12
+		} else if (suffix[0] == 'A' || suffix[0] == 'a') && (suffix[1] == 'M' || suffix[1] == 'm') && hh == 12 {
+			hh = 0
+		}
 	}
 
 	// 自动跨午夜检测
@@ -281,6 +308,10 @@ func fastExtractTimestamp(line string, currDate *string, lastHour *int) (string,
 	return fmt.Sprintf("%s %02d:%02d:%02d", *currDate, hh, mm, ss), true
 }
 
+func fastExtractTimestamp(line string, currDate *string, lastHour *int) (string, bool) {
+	return fastExtractTimestampBytes([]byte(line), currDate, lastHour)
+}
+
 type iostatChunkData struct {
 	timestamps     []string
 	devMetrics     map[string]map[string][]float64
@@ -289,7 +320,7 @@ type iostatChunkData struct {
 	err            error
 }
 
-// parseIostatChunkRange 针对超大日志特定字节区间执行高精无锁流式解析
+// parseIostatChunkRange 针对超大日志特定字节区间执行高精无锁流式解析 (零堆分配字节切片扫描 + 扁平连续矩阵)
 func parseIostatChunkRange(
 	ctx context.Context,
 	filePath string,
@@ -309,87 +340,120 @@ func parseIostatChunkRange(
 	currDate := baseDate
 	lastHour := -1
 
-	var reader *bufio.Reader
+	// 使用 1MB 大容量缓冲提升读吞吐，降低系统调用
+	reader := bufio.NewReaderSize(file, 1024*1024)
 	var bytesConsumed int64
 
 	if startOffset > 0 {
 		if _, err := file.Seek(startOffset, io.SeekStart); err != nil {
 			return nil, err
 		}
-		reader = bufio.NewReaderSize(file, 256*1024)
+		reader.Reset(file)
 		// 丢弃第一行可能被截断的残行
-		discarded, err := reader.ReadString('\n')
-		if err != nil {
+		discarded, err := reader.ReadBytes('\n')
+		if err != nil && err != io.EOF {
 			return &iostatChunkData{
 				devMetrics:     make(map[string]map[string][]float64),
 				headerSeenCols: make(map[string]bool),
 			}, nil
 		}
 		bytesConsumed += int64(len(discarded))
-	} else {
-		reader = bufio.NewReaderSize(file, 256*1024)
 	}
 
 	res := &iostatChunkData{
-		devMetrics:     make(map[string]map[string][]float64),
 		headerSeenCols: make(map[string]bool),
 	}
 
-	deviceSeen := make(map[string]bool)
+	metricCount := len(defaultIostatMetricOrder)
+	fieldsBuf := make([][]byte, 64)
+
 	var (
+		timestamps            []string
+		deviceOrder           []string
+		deviceIndexMap        = make(map[string]int)
+		devSeries             [][][]float64 // [devIdx][metricID][]float64
+		blockVals             [][]float64   // [devIdx][metricID]float64
+		blockSeen             []bool        // [devIdx]bool
+		headerColToMetricID   []int
+		hasSeenHeaders        = false
 		currentTime           = ""
 		inWindow              = true
-		headers               []string
-		currentBlock          = make(map[string]map[string]float64)
 		hasSeenFirstTimestamp = (startOffset == 0)
 	)
 
+	getOrCreateDevice := func(devName string) int {
+		if idx, ok := deviceIndexMap[devName]; ok {
+			return idx
+		}
+		idx := len(deviceOrder)
+		deviceOrder = append(deviceOrder, devName)
+		deviceIndexMap[devName] = idx
+
+		seriesList := make([][]float64, metricCount)
+		for m := 0; m < metricCount; m++ {
+			if len(timestamps) > 0 {
+				seriesList[m] = make([]float64, len(timestamps))
+			} else {
+				seriesList[m] = make([]float64, 0, 1024)
+			}
+		}
+		devSeries = append(devSeries, seriesList)
+		blockVals = append(blockVals, make([]float64, metricCount))
+		blockSeen = append(blockSeen, false)
+		return idx
+	}
+
 	flushBlock := func() {
 		if currentTime == "" || !inWindow {
-			currentBlock = make(map[string]map[string]float64)
+			for d := 0; d < len(blockSeen); d++ {
+				blockSeen[d] = false
+				for m := 0; m < metricCount; m++ {
+					blockVals[d][m] = 0
+				}
+			}
 			return
 		}
 
-		res.timestamps = append(res.timestamps, currentTime)
+		timestamps = append(timestamps, currentTime)
 
-		for _, dev := range res.deviceOrder {
-			devData := res.devMetrics[dev]
-			blockVals := currentBlock[dev]
-
-			for metricKey := range defaultIostatMetricMap {
-				var val float64
-				if blockVals != nil {
-					val = blockVals[metricKey]
+		for d := 0; d < len(deviceOrder); d++ {
+			seen := blockSeen[d]
+			bVals := blockVals[d]
+			dSeries := devSeries[d]
+			for m := 0; m < metricCount; m++ {
+				val := 0.0
+				if seen {
+					val = bVals[m]
 				}
-				devData[metricKey] = append(devData[metricKey], val)
+				dSeries[m] = append(dSeries[m], val)
+				bVals[m] = 0
 			}
+			blockSeen[d] = false
 		}
-
-		currentBlock = make(map[string]map[string]float64)
 	}
 
 	linesRead := 0
 	for {
 		linesRead++
-		if linesRead&0x7FF == 0 && ctx != nil && ctx.Err() != nil {
+		if linesRead&0xFFF == 0 && ctx != nil && ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		lineStr, rErr := reader.ReadString('\n')
-		if len(lineStr) > 0 {
-			bytesConsumed += int64(len(lineStr))
-			line := strings.TrimSpace(lineStr)
-			if line != "" {
+
+		lineBytes, rErr := reader.ReadSlice('\n')
+		if len(lineBytes) > 0 {
+			bytesConsumed += int64(len(lineBytes))
+			line := BytesTrim(lineBytes)
+			if len(line) > 0 {
 				firstC := line[0]
 
 				// 1. 系统信息头行跳过并更新日期
-				if fastExtractLinuxDate(line, &currDate) {
+				if fastExtractLinuxDateBytes(line, &currDate) {
 					goto checkChunkEnd
 				}
 
 				// 2. 时间戳识别
-				if ts, ok := fastExtractTimestamp(line, &currDate, &lastHour); ok {
-					// 如果已达到结束偏移量且已经完成了至少一个采样周期，优雅结束当前 Chunk
-					if endOffset > 0 && (startOffset+bytesConsumed) >= endOffset && len(res.timestamps) > 0 {
+				if ts, ok := fastExtractTimestampBytes(line, &currDate, &lastHour); ok {
+					if endOffset > 0 && (startOffset+bytesConsumed) >= endOffset && len(timestamps) > 0 {
 						flushBlock()
 						break
 					}
@@ -409,8 +473,7 @@ func parseIostatChunkRange(
 					goto checkChunkEnd
 				}
 
-				// 若当前分块尚未定位到该分块内第 1 个完整采样周期的起始时间戳，跳过前面的孤立数据
-				if !hasSeenFirstTimestamp {
+				if !hasSeenFirstTimestamp || !inWindow {
 					goto checkChunkEnd
 				}
 
@@ -418,42 +481,45 @@ func parseIostatChunkRange(
 					goto checkChunkEnd
 				}
 
-				if !inWindow {
+				if firstC == 'a' && bytes.HasPrefix(line, []byte("avg-cpu:")) {
 					goto checkChunkEnd
 				}
 
-				if firstC == 'a' && strings.HasPrefix(line, "avg-cpu:") {
-					goto checkChunkEnd
-				}
-
-				if (firstC == 'D' || firstC == 'd') && strings.HasPrefix(strings.ToLower(line), "device") {
-					parts := strings.Fields(line)
-					headers = make([]string, len(parts))
-					for i, p := range parts {
-						col := strings.ToLower(strings.TrimSuffix(p, ":"))
-						headers[i] = col
+				// 3. 匹配 Device / 设备 表头行
+				if (firstC == 'D' || firstC == 'd') && (BytesHasPrefixFold(line, []byte("device")) || BytesHasPrefixFold(line, []byte("设备"))) {
+					headers := FastSplitFields(line, fieldsBuf)
+					headerColToMetricID = make([]int, len(headers))
+					for i, p := range headers {
+						col := strings.ToLower(string(bytes.TrimSuffix(p, []byte(":"))))
 						res.headerSeenCols[col] = true
+						if mID, ok := metricKeyToID[col]; ok {
+							headerColToMetricID[i] = mID
+						} else {
+							headerColToMetricID[i] = -1
+						}
 					}
+					hasSeenHeaders = true
 					goto checkChunkEnd
 				}
 
-				if len(headers) == 0 {
+				if !hasSeenHeaders {
 					goto checkChunkEnd
 				}
 
-				parts := strings.Fields(line)
-				if len(parts) != len(headers) {
+				// 4. 数据行切分 (0堆分配)
+				parts := FastSplitFields(line, fieldsBuf)
+				if len(parts) != len(headerColToMetricID) {
 					goto checkChunkEnd
 				}
 
-				dev := parts[0]
-				if !isValidDeviceName(dev) {
+				devBytes := parts[0]
+				if !isValidDeviceNameBytes(devBytes) {
 					goto checkChunkEnd
 				}
 
 				hasValidNum := false
 				for i := 1; i < len(parts); i++ {
-					if _, parseErr := strconv.ParseFloat(parts[i], 64); parseErr == nil {
+					if _, ok := ParseFloatBytes(parts[i]); ok {
 						hasValidNum = true
 						break
 					}
@@ -462,33 +528,21 @@ func parseIostatChunkRange(
 					goto checkChunkEnd
 				}
 
-				if !deviceSeen[dev] {
-					deviceSeen[dev] = true
-					res.deviceOrder = append(res.deviceOrder, dev)
-					res.devMetrics[dev] = make(map[string][]float64)
-					for metricKey := range defaultIostatMetricMap {
-						if len(res.timestamps) > 0 {
-							res.devMetrics[dev][metricKey] = make([]float64, len(res.timestamps))
-						} else {
-							res.devMetrics[dev][metricKey] = make([]float64, 0, 1024)
-						}
-					}
-				}
+				devName := string(devBytes)
+				devIdx := getOrCreateDevice(devName)
 
-				if currentBlock[dev] == nil {
-					currentBlock[dev] = make(map[string]float64)
-				}
-
+				bVals := blockVals[devIdx]
 				for i := 1; i < len(parts); i++ {
-					col := headers[i]
-					if _, ok := defaultIostatMetricMap[col]; !ok {
+					mID := headerColToMetricID[i]
+					if mID < 0 {
 						continue
 					}
-					if fv, parseErr := strconv.ParseFloat(parts[i], 64); parseErr == nil {
-						currentBlock[dev][col] = math.Round(fv*100) / 100
-						res.headerSeenCols[col] = true
+					if fv, ok := ParseFloatBytes(parts[i]); ok {
+						bVals[mID] = math.Round(fv*100) / 100
+						res.headerSeenCols[defaultIostatMetricOrder[mID]] = true
 					}
 				}
+				blockSeen[devIdx] = true
 			}
 		}
 
@@ -497,11 +551,26 @@ func parseIostatChunkRange(
 			if rErr == io.EOF {
 				break
 			}
+			if rErr == bufio.ErrBufferFull {
+				continue
+			}
 			return nil, rErr
 		}
 	}
 
 	flushBlock()
+
+	res.timestamps = timestamps
+	res.deviceOrder = deviceOrder
+	res.devMetrics = make(map[string]map[string][]float64, len(deviceOrder))
+	for d, dev := range deviceOrder {
+		devMap := make(map[string][]float64, metricCount)
+		for m, mKey := range defaultIostatMetricOrder {
+			devMap[mKey] = devSeries[d][m]
+		}
+		res.devMetrics[dev] = devMap
+	}
+
 	return res, nil
 }
 
