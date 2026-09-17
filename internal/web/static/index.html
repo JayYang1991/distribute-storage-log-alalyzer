@@ -46,10 +46,6 @@
           <span class="icon">🛡️</span>
           <span>故障规则与诊断</span>
         </div>
-        <div class="nav-item" data-tab="noise" data-role="admin">
-          <span class="icon">🚫</span>
-          <span>误报过滤日志库</span>
-        </div>
         <div class="nav-item" data-tab="diff" data-role="all">
           <span class="icon">⚖️</span>
           <span>基准差分对比</span>
@@ -499,6 +495,48 @@
             </div>
           </div>
 
+          <!-- 误报与假告警过滤日志库 (Noise Shield 白名单) 卡片 -->
+          <div class="card" style="margin-top: 20px;">
+            <div class="card-header" style="flex-wrap: wrap; gap: 10px;">
+              <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                <span class="card-title">🚫 误报与假告警过滤日志库 (Noise Shield 白名单)</span>
+                <input type="text" id="noise-page-search-input" class="form-control form-control-sm" style="width: 220px; font-size: 12px;" placeholder="🔍 搜索误报特征/原因..." oninput="app.onNoiseSearchInput(this.value)">
+              </div>
+              <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                <button class="btn btn-secondary btn-sm" onclick="app.downloadNoiseTemplate();" title="下载 CSV 批量导入模板">📥 导出模板 (CSV)</button>
+                <button class="btn btn-secondary btn-sm" onclick="document.getElementById('input-import-noise-file').click();" title="从 CSV 或 JSON 文件批量导入误报抑制规则">📤 批量导入规则</button>
+                <input type="file" id="input-import-noise-file" style="display: none;" accept=".csv,.json" onchange="app.importNoiseRules(event)">
+                <button class="btn btn-primary btn-sm" onclick="app.openAddNoiseModal();">➕ 添加误报规则</button>
+              </div>
+            </div>
+            <div class="card-body">
+              <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 14px; line-height: 1.6; background: rgba(15, 23, 42, 0.4); padding: 10px 14px; border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
+                💡 <strong>误报消噪过滤引擎机制与特性：</strong><br>
+                • <strong>智能免疫机制：</strong>针对研发误打印的良性非致命 <code>WARN/ERR</code>（如周期性正常重试、缓存未命中回源、常规心跳探测短暂重连），在故障诊断与 AI 根因推演时自动过滤，杜绝假报警。<br>
+                • <strong>五大多级匹配引擎：</strong>支持 <code>Exact O(1)</code> 纳秒哈希、<code>Normalized O(1)</code> 模板泛化、<code>Contains</code> Aho-Corasick 流式多模扫描、<code>Prefix</code> 前缀与 <code>Regex</code> 正则表达式兜底。<br>
+                • <strong>精准路径作用域：</strong>可指定单文件（如 <code>ceph-osd.log</code>）、通配符（如 <code>*.err</code>）或全局免检。
+              </div>
+
+              <div class="table-responsive" style="max-height: 540px; overflow-y: auto; border: 1px solid var(--border-color); border-radius: var(--radius-sm);">
+                <table id="table-noise-page">
+                  <thead>
+                    <tr>
+                      <th style="width: 120px;">匹配类型</th>
+                      <th>误报日志特征 (Pattern)</th>
+                      <th>作用文件/路径</th>
+                      <th>误报原因与免检说明</th>
+                      <th>适用组件</th>
+                      <th>状态</th>
+                      <th style="width: 120px;">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+              <div id="noise-pagination" style="display: flex; justify-content: space-between; align-items: center; margin-top: 14px; padding-top: 8px; font-size: 13px; color: var(--text-muted); flex-wrap: wrap; gap: 10px;"></div>
+            </div>
+          </div>
+
           <!-- 预处理与模式泛化定制卡片 -->
           <div class="card" style="margin-top: 20px;">
             <div class="card-header">
@@ -575,15 +613,15 @@
             <div class="card-header" style="background: rgba(56, 189, 248, 0.08);">
               <div>
                 <span class="card-title" style="color: #38bdf8;">🤖 AI 大模型增强根因分析 (RCA) 与企业专有知识库</span>
-                <p style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">结合企业专有术语词典映射、业务流程状态机断裂点投影与误打 WARN/ERR 假告警智能免疫体系</p>
+                <p style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">结合企业专有术语词典映射与业务流程状态机断裂点投影，驱动大模型专业级推演</p>
               </div>
               <div style="display: flex; gap: 10px;">
-                <button class="btn btn-secondary btn-sm" onclick="app.openAIKnowledgeModal();">📚 管理专有术语/流程/误报库</button>
+                <button class="btn btn-secondary btn-sm" onclick="app.openAIKnowledgeModal();">📚 企业专有领域知识与时序状态机</button>
                 <button class="btn btn-primary btn-sm btn-ai-sparkle" onclick="app.openAIConfigModal();">⚙️ AI 模型服务配置</button>
               </div>
             </div>
             <div class="card-body">
-              <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px;">
+              <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px;">
                 <div style="background: rgba(255, 255, 255, 0.03); border: 1px solid var(--border-color); border-radius: 6px; padding: 14px;">
                   <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
                     <strong style="color: #38bdf8;">📖 专有术语词典 (Glossary)</strong>
@@ -602,60 +640,7 @@
                     已建模多副本写入流程 (WRITE_DATA_FLOW) 与心跳故障倒换流程 (FAILOVER_FLOW)，准确定位业务流程卡死断裂阶段。
                   </div>
                 </div>
-                <div style="background: rgba(255, 255, 255, 0.03); border: 1px solid var(--border-color); border-radius: 6px; padding: 14px;">
-                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-                    <strong style="color: #fbbf24;">🚫 误报与假告警免疫 (Noise Shield)</strong>
-                    <span class="badge badge-warning" id="badge-noise-count">4 条</span>
-                  </div>
-                  <div style="font-size: 12px; color: var(--text-dim); line-height: 1.5;">
-                    启用静态正则白名单与瞬态重试成功自愈过滤，防止开发误打的非致命 WARN/ERR 带偏大模型因果推导。
-                  </div>
-                </div>
               </div>
-            </div>
-          </div>
-        </section>
-
-        <!-- 误报过滤日志库独立展示 Tab (Noise Shield) -->
-        <section class="tab-pane" id="pane-noise" style="display: none;">
-          <div class="card">
-            <div class="card-header" style="flex-wrap: wrap; gap: 10px;">
-              <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
-                <span class="card-title">🚫 误报与假告警过滤日志库 (Noise Shield 白名单)</span>
-                <input type="text" id="noise-page-search-input" class="form-control form-control-sm" style="width: 220px; font-size: 12px;" placeholder="🔍 搜索误报特征/原因..." oninput="app.onNoiseSearchInput(this.value)">
-              </div>
-              <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-                <button class="btn btn-secondary btn-sm" onclick="app.downloadNoiseTemplate();" title="下载 CSV 批量导入模板">📥 导出模板 (CSV)</button>
-                <button class="btn btn-secondary btn-sm" onclick="document.getElementById('input-import-noise-file').click();" title="从 CSV 或 JSON 文件批量导入误报抑制规则">📤 批量导入规则</button>
-                <input type="file" id="input-import-noise-file" style="display: none;" accept=".csv,.json" onchange="app.importNoiseRules(event)">
-                <button class="btn btn-primary btn-sm" onclick="app.openAddNoiseModal();">➕ 添加误报规则</button>
-              </div>
-            </div>
-            <div class="card-body">
-              <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 14px; line-height: 1.6; background: rgba(15, 23, 42, 0.4); padding: 10px 14px; border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
-                💡 <strong>误报消噪过滤引擎机制与特性：</strong><br>
-                • <strong>智能免疫机制：</strong>针对研发误打印的良性非致命 <code>WARN/ERR</code>（如周期性正常重试、缓存未命中回源、常规心跳探测短暂重连），在故障诊断与 AI 根因推演时自动过滤，杜绝假报警。<br>
-                • <strong>五大多级匹配引擎：</strong>支持 <code>Exact O(1)</code> 纳秒哈希、<code>Normalized O(1)</code> 模板泛化、<code>Contains</code> Aho-Corasick 流式多模扫描、<code>Prefix</code> 前缀与 <code>Regex</code> 正则表达式兜底。<br>
-                • <strong>精准路径作用域：</strong>可指定单文件（如 <code>ceph-osd.log</code>）、通配符（如 <code>*.err</code>）或全局免检。
-              </div>
-
-              <div class="table-responsive" style="max-height: 540px; overflow-y: auto; border: 1px solid var(--border-color); border-radius: var(--radius-sm);">
-                <table id="table-noise-page">
-                  <thead>
-                    <tr>
-                      <th style="width: 120px;">匹配类型</th>
-                      <th>误报日志特征 (Pattern)</th>
-                      <th>作用文件/路径</th>
-                      <th>误报原因与免检说明</th>
-                      <th>适用组件</th>
-                      <th>状态</th>
-                      <th style="width: 120px;">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody></tbody>
-                </table>
-              </div>
-              <div id="noise-pagination" style="display: flex; justify-content: space-between; align-items: center; margin-top: 14px; padding-top: 8px; font-size: 13px; color: var(--text-muted); flex-wrap: wrap; gap: 10px;"></div>
             </div>
           </div>
         </section>
@@ -2450,7 +2435,7 @@
             <span>📚</span> 企业专有领域知识库与时序状态机管理
           </h3>
           <div style="font-size: 11px; color: var(--text-muted);">
-            为 AI 深度推演引擎注入分布式系统专有术语机理、时序断裂投影基准线及 O(1) 误报免疫过滤能力
+            为 AI 深度推演引擎注入分布式系统专有术语机理及时序断裂投影基准线
           </div>
         </div>
         <button class="modal-close" onclick="app.closeModal('modal-ai-knowledge')">&times;</button>
@@ -2466,10 +2451,6 @@
             <button class="kb-tab-btn" id="btn-know-tab-workflows" onclick="app.switchKnowledgeTab('workflows')">
               <span>🔄 核心业务流程状态机</span>
               <span class="kb-badge" id="badge-know-count-workflows">0</span>
-            </button>
-            <button class="kb-tab-btn" id="btn-know-tab-noise" onclick="app.switchKnowledgeTab('noise')">
-              <span>🚫 误报与假告警抑制库</span>
-              <span class="kb-badge" id="badge-know-count-noise">0</span>
             </button>
           </div>
           <div style="display: flex; align-items: center; gap: 8px;">
@@ -2507,35 +2488,6 @@
             <button class="btn btn-primary btn-xs" onclick="app.openAddWorkflowModal()">➕ 新增业务流程</button>
           </div>
           <div id="know-workflows-list" style="display: flex; flex-direction: column; gap: 14px;"></div>
-        </div>
-
-        <!-- Tab 3: 误报与假告警白名单 -->
-        <div id="know-pane-noise" style="display: none;">
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; flex-wrap: wrap; gap: 8px;">
-            <span style="font-size: 12px; color: var(--text-secondary);">被系统识别为非故障的良性/误打日志，在组装 AI Prompt 前基于严格 O(1) 索引快速消噪</span>
-            <div style="display: flex; gap: 8px; align-items: center;">
-              <button class="btn btn-secondary btn-xs" onclick="app.downloadNoiseTemplate()" title="下载 CSV 格式规则导入模板（带常用示例）">📥 下载导入模板</button>
-              <button class="btn btn-secondary btn-xs" onclick="app.triggerNoiseFileImport()" title="上传 CSV 或 JSON 格式规则文件进行批量导入">📤 批量导入</button>
-              <input type="file" id="input-noise-import-file" accept=".csv,.json" style="display: none;" onchange="app.handleNoiseFileImport(event)" />
-              <button class="btn btn-primary btn-xs" onclick="app.openAddNoiseModal()">➕ 新增抑制规则</button>
-            </div>
-          </div>
-          <div class="table-responsive" style="max-height: 520px; overflow-y: auto; border: 1px solid var(--border-color); border-radius: 6px;">
-            <table id="table-ai-noise" style="width: 100%; font-size: 12px;">
-              <thead>
-                <tr style="background: rgba(255,255,255,0.02);">
-                  <th style="width: 130px;">匹配模式 / ID</th>
-                  <th style="width: 220px;">误打日志匹配特征</th>
-                  <th style="width: 150px;">作用文件 / 路径限定</th>
-                  <th>排除原因与机理解释</th>
-                  <th style="width: 75px; text-align: center;">组件</th>
-                  <th style="width: 60px; text-align: center;">状态</th>
-                  <th style="width: 100px; text-align: center;">操作</th>
-                </tr>
-              </thead>
-              <tbody></tbody>
-            </table>
-          </div>
         </div>
       </div>
       <div class="modal-footer" style="padding: 10px 22px; border-top: 1px solid var(--border-color); display: flex; justify-content: flex-end;">

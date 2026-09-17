@@ -689,11 +689,10 @@ const app = {
     } else if (tabName === "rules") {
       this.loadRules();
       if (isAdmin) {
+        this.loadNoiseRules();
         this.loadPreprocessRules();
         this.loadChartScripts();
       }
-    } else if (tabName === "noise") {
-      this.loadNoiseRules();
     }
   },
 

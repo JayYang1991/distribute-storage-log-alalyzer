@@ -594,7 +594,7 @@
 
   switchKnowledgeTab(tab) {
     this._currentKnowledgeTab = tab;
-    const tabs = ["glossary", "workflows", "noise"];
+    const tabs = ["glossary", "workflows"];
     tabs.forEach(t => {
       const btn = document.getElementById(`btn-know-tab-${t}`);
       const pane = document.getElementById(`know-pane-${t}`);
@@ -616,14 +616,11 @@
     if (!this._currentKnowledgeData) return;
     const glossaryCount = (this._currentKnowledgeData.glossary || []).length;
     const workflowsCount = (this._currentKnowledgeData.workflows || []).length;
-    const noiseCount = (this._currentKnowledgeData.noise_rules || []).length;
 
     const bGlossary = document.getElementById("badge-know-count-glossary");
     if (bGlossary) bGlossary.textContent = glossaryCount;
     const bWorkflows = document.getElementById("badge-know-count-workflows");
     if (bWorkflows) bWorkflows.textContent = workflowsCount;
-    const bNoise = document.getElementById("badge-know-count-noise");
-    if (bNoise) bNoise.textContent = noiseCount;
   },
 
   filterKnowledgeContent(query) {
@@ -661,18 +658,6 @@
         });
       }
       this.renderAIWorkflows(list);
-    } else if (tab === "noise") {
-      let list = this._currentKnowledgeData.noise_rules || [];
-      if (q) {
-        list = list.filter(item => {
-          return (item.pattern && item.pattern.toLowerCase().includes(q)) ||
-                 (item.file_path_pattern && item.file_path_pattern.toLowerCase().includes(q)) ||
-                 (item.reason && item.reason.toLowerCase().includes(q)) ||
-                 (item.match_type && item.match_type.toLowerCase().includes(q)) ||
-                 (item.storage_type && item.storage_type.toLowerCase().includes(q));
-        });
-      }
-      this.renderAINoiseRules(list);
     }
   },
 
@@ -1010,50 +995,6 @@
     }
   },
 
-  renderAINoiseRules(rules) {
-    const tbody = document.querySelector("#table-ai-noise tbody");
-    if (!tbody) return;
-    tbody.innerHTML = "";
-    if (!rules || rules.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; color: var(--text-dim); padding: 20px;">暂无抑制规则，可点击右上角新增</td></tr>`;
-      return;
-    }
-    rules.forEach((r, idx) => {
-      const tr = document.createElement("tr");
-      const mType = (r.match_type || 'exact').toLowerCase();
-      let badgeHtml = '<span class="badge badge-success" style="font-size:10px;">exact O(1)</span>';
-      if (mType === 'normalized') badgeHtml = '<span class="badge badge-primary" style="font-size:10px;">norm O(1)</span>';
-      else if (mType === 'contains') badgeHtml = '<span class="badge badge-warning" style="font-size:10px;">contains</span>';
-      else if (mType === 'prefix') badgeHtml = '<span class="badge badge-info" style="font-size:10px;">prefix</span>';
-      else if (mType === 'regex') badgeHtml = '<span class="badge badge-secondary" style="font-size:10px;">regex</span>';
-
-      const fileScope = (r.file_path_pattern && r.file_path_pattern.trim())
-        ? `<code style="font-size: 11px; color: #60a5fa;" title="${this.escape(r.file_path_pattern)}">${this.escape(r.file_path_pattern)}</code>`
-        : `<span style="color: var(--text-dim); font-size: 11px;">&lt;全局生效&gt;</span>`;
-
-      tr.innerHTML = `
-        <td>
-          ${badgeHtml}
-          <div style="font-size: 10px; color: var(--text-dim); margin-top: 3px; font-family: monospace;">${this.escape(r.id || '')}</div>
-        </td>
-        <td>
-          <div style="max-height: 48px; overflow: hidden; text-overflow: ellipsis; white-space: pre-wrap; font-family: monospace; font-size: 11px; color: #f87171;" title="${this.escape(r.pattern)}">${this.escape(r.pattern)}</div>
-        </td>
-        <td>${fileScope}</td>
-        <td style="font-size: 12px; color: var(--text-muted);">${this.escape(r.reason)}</td>
-        <td><span class="badge badge-muted">${this.escape(r.storage_type || 'ALL')}</span></td>
-        <td>${r.enabled !== false ? '<span class="badge badge-success" style="font-size:10px;">启用</span>' : '<span class="badge badge-danger" style="font-size:10px;">禁用</span>'}</td>
-        <td>
-          <div style="display: flex; gap: 4px;">
-            <button class="btn btn-secondary btn-xs" onclick="app.openEditNoiseModal(${idx})">编辑</button>
-            <button class="btn btn-danger btn-xs" onclick="app.deleteNoiseRule('${this.escape(r.id || '')}', ${idx})">删除</button>
-          </div>
-        </td>
-      `;
-      tbody.appendChild(tr);
-    });
-  },
-
   onNoiseMatchTypeChange() {
     const mType = document.getElementById("noise-edit-match-type").value;
     const hint = document.getElementById("noise-pattern-hint");
@@ -1082,32 +1023,6 @@
     if (reasonEl) reasonEl.value = (preload && preload.reason) ? preload.reason : "已知良性日志";
     const enabledEl = document.getElementById("noise-edit-enabled");
     if (enabledEl) enabledEl.checked = true;
-
-    this.onNoiseMatchTypeChange();
-    this.openModal("modal-ai-noise-edit");
-  },
-
-  openEditNoiseModal(index) {
-    if (!this._currentKnowledgeData || !this._currentKnowledgeData.noise_rules) return;
-    const r = this._currentKnowledgeData.noise_rules[index];
-    if (!r) return;
-
-    const titleEl = document.getElementById("modal-noise-edit-title");
-    if (titleEl) titleEl.textContent = `编辑误报抑制规则 (${r.id || '未知ID'})`;
-    const idEl = document.getElementById("noise-edit-id");
-    if (idEl) idEl.value = r.id || "";
-    const matchTypeEl = document.getElementById("noise-edit-match-type");
-    if (matchTypeEl) matchTypeEl.value = r.match_type || "exact";
-    const fileEl = document.getElementById("noise-edit-filepath");
-    if (fileEl) fileEl.value = r.file_path_pattern || "";
-    const patternEl = document.getElementById("noise-edit-pattern");
-    if (patternEl) patternEl.value = r.pattern || "";
-    const storageTypeEl = document.getElementById("noise-edit-storage-type");
-    if (storageTypeEl) storageTypeEl.value = r.storage_type || "ALL";
-    const reasonEl = document.getElementById("noise-edit-reason");
-    if (reasonEl) reasonEl.value = r.reason || "";
-    const enabledEl = document.getElementById("noise-edit-enabled");
-    if (enabledEl) enabledEl.checked = r.enabled !== false;
 
     this.onNoiseMatchTypeChange();
     this.openModal("modal-ai-noise-edit");
@@ -1151,12 +1066,9 @@
       } else {
         this._currentKnowledgeData.noise_rules.push(data.rule);
       }
-      this.renderAINoiseRules(this._currentKnowledgeData.noise_rules);
-
-      // 更新顶部 badge 计数
-      const badge = document.getElementById("badge-noise-count");
-      if (badge) badge.textContent = `${this._currentKnowledgeData.noise_rules.length} 条`;
-      this.updateKnowledgeBadges();
+      if (typeof this.loadNoiseRules === 'function') {
+        this.loadNoiseRules();
+      }
 
       alert("✔ " + (data.message || "误报规则保存成功！"));
     } catch (e) {
@@ -1175,10 +1087,9 @@
       
       if (this._currentKnowledgeData && this._currentKnowledgeData.noise_rules) {
         this._currentKnowledgeData.noise_rules.splice(index, 1);
-        this.renderAINoiseRules(this._currentKnowledgeData.noise_rules);
-        const badge = document.getElementById("badge-noise-count");
-        if (badge) badge.textContent = `${this._currentKnowledgeData.noise_rules.length} 条`;
-        this.updateKnowledgeBadges();
+      }
+      if (typeof this.loadNoiseRules === 'function') {
+        this.loadNoiseRules();
       }
     } catch (e) {
       alert("删除失败: " + e.message);
