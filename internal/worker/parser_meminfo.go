@@ -130,6 +130,7 @@ var defaultMeminfoMetricMap = map[string]meminfoMetricInfo{
 	"kreclaim_mb":     {"内核与Slab内存开销", "内核可回收总计 (KReclaimable, MB)", "MB"},
 	"pagetables_mb":   {"内核与Slab内存开销", "进程页表开销 (PageTables, MB)", "MB"},
 	"kernel_stack_mb": {"内核与Slab内存开销", "内核栈开销 (KernelStack, MB)", "MB"},
+	"vmalloc_used_mb": {"内核与Slab内存开销", "Vmalloc 开销 (VmallocUsed, MB)", "MB"},
 
 	"anon_mb":          {"匿名页与进程内存", "匿名页内存 (AnonPages, MB)", "MB"},
 	"mapped_mb":        {"匿名页与进程内存", "映射文件内存 (Mapped, MB)", "MB"},
@@ -169,6 +170,7 @@ var rawKeyToCanonical = map[string]string{
 	"kreclaimable":      "kreclaim_mb",
 	"pagetables":        "pagetables_mb",
 	"kernelstack":       "kernel_stack_mb",
+	"vmallocused":       "vmalloc_used_mb",
 	"active(anon)":      "active_anon_mb",
 	"inactive(anon)":    "inactive_anon_mb",
 	"active(file)":      "active_file_mb",
@@ -184,11 +186,12 @@ var meminfoMonthMap = map[string]int{
 }
 
 var (
-	meminfoTimeRegex    = regexp.MustCompile(`(\d{1,2}):(\d{2}):(\d{2})`)
-	meminfoIsoDateRegex = regexp.MustCompile(`(\d{4})[-/](\d{1,2})[-/](\d{1,2})`)
-	meminfoCnDateRegex  = regexp.MustCompile(`(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日`)
-	meminfoEnDateRegex1 = regexp.MustCompile(`(?i)(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\s+(\d{1,2})\b.*?(\d{4})`)
-	meminfoEnDateRegex2 = regexp.MustCompile(`(?i)(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b.*?(\d{4})`)
+	meminfoTimeRegex        = regexp.MustCompile(`(\d{1,2}):(\d{2}):(\d{2})`)
+	meminfoIsoDateRegex     = regexp.MustCompile(`(\d{4})[-/](\d{1,2})[-/](\d{1,2})`)
+	meminfoCompactDateRegex = regexp.MustCompile(`\b(20\d{2}|19\d{2})(\d{2})(\d{2})\b`)
+	meminfoCnDateRegex      = regexp.MustCompile(`(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日`)
+	meminfoEnDateRegex1     = regexp.MustCompile(`(?i)(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\s+(\d{1,2})\b.*?(\d{4})`)
+	meminfoEnDateRegex2     = regexp.MustCompile(`(?i)(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b.*?(\d{4})`)
 )
 
 func isNonMeminfoNoiseLine(lower string) bool {
@@ -212,14 +215,31 @@ func parseMeminfoTimestamp(tsStr string, defaultDate string) string {
 		return ""
 	}
 
-	// 支持纯 Unix epoch 毫秒或秒数
-	if n, err := strconv.ParseInt(tsStr, 10, 64); err == nil && n > 1000000000 {
-		if n > 1000000000000 { // 毫秒
-			return time.UnixMilli(n).Format("2006-01-02 15:04:05")
+	// 1. 紧凑纯数字时间戳: 14位 YYYYMMDDHHmmss 或 17位 YYYYMMDDHHmmssSSS 或 12位 YYYYMMDDHHmm
+	if len(tsStr) == 14 {
+		if t, err := time.Parse("20060102150405", tsStr); err == nil {
+			return t.Format("2006-01-02 15:04:05")
 		}
-		return time.Unix(n, 0).Format("2006-01-02 15:04:05")
+	} else if len(tsStr) == 17 {
+		if t, err := time.Parse("20060102150405", tsStr[:14]); err == nil {
+			return t.Format("2006-01-02 15:04:05")
+		}
+	} else if len(tsStr) == 12 {
+		if t, err := time.Parse("200601021504", tsStr); err == nil {
+			return t.Format("2006-01-02 15:04:00")
+		}
 	}
 
+	// 2. 纯 Unix epoch 毫秒 (13位) 或秒数 (10位)
+	if n, err := strconv.ParseInt(tsStr, 10, 64); err == nil {
+		if len(tsStr) == 13 && n >= 1000000000000 && n < 4000000000000 {
+			return time.UnixMilli(n).Format("2006-01-02 15:04:05")
+		} else if len(tsStr) == 10 && n >= 1000000000 && n < 4000000000 {
+			return time.Unix(n, 0).Format("2006-01-02 15:04:05")
+		}
+	}
+
+	// 3. 包含时间 hh:mm:ss 的标准/自然格式
 	tMatch := meminfoTimeRegex.FindStringSubmatch(tsStr)
 	if len(tMatch) < 4 {
 		return ""
@@ -235,6 +255,13 @@ func parseMeminfoTimestamp(tsStr string, defaultDate string) string {
 		mon, _ := strconv.Atoi(m[2])
 		d, _ := strconv.Atoi(m[3])
 		dateStr = fmt.Sprintf("%04d-%02d-%02d", y, mon, d)
+	} else if m := meminfoCompactDateRegex.FindStringSubmatch(tsStr); len(m) >= 4 {
+		y, _ := strconv.Atoi(m[1])
+		mon, _ := strconv.Atoi(m[2])
+		d, _ := strconv.Atoi(m[3])
+		if mon >= 1 && mon <= 12 && d >= 1 && d <= 31 {
+			dateStr = fmt.Sprintf("%04d-%02d-%02d", y, mon, d)
+		}
 	} else if m := meminfoCnDateRegex.FindStringSubmatch(tsStr); len(m) >= 4 {
 		y, _ := strconv.Atoi(m[1])
 		mon, _ := strconv.Atoi(m[2])
@@ -266,36 +293,27 @@ func parseMeminfoTimestamp(tsStr string, defaultDate string) string {
 	return fmt.Sprintf("%s %s", dateStr, timeStr)
 }
 
-// tryParseMeminfoHeader 尝试解析表头 (如 "timestamp MemTotal MemFree ...")
+// tryParseMeminfoHeader 尝试解析表头 (如 "timestamp MemTotal MemFree ...", "20260602231825 MemTotal MemFree ...", "MemTotal MemFree ...")
 func tryParseMeminfoHeader(line string) ([]string, bool) {
 	fields := strings.Fields(line)
 	if len(fields) < 5 {
 		return nil, false
 	}
 
-	firstLower := strings.ToLower(fields[0])
-	isTimestampHeader := firstLower == "timestamp" || firstLower == "time" || firstLower == "date" ||
-		firstLower == "datetime" || firstLower == "#timestamp" || firstLower == "ts"
-
-	hasMemTotal := false
-	for _, f := range fields {
+	memTotalIdx := -1
+	for i, f := range fields {
 		if strings.EqualFold(strings.TrimSuffix(f, ":"), "memtotal") {
-			hasMemTotal = true
+			memTotalIdx = i
 			break
 		}
 	}
 
-	if !hasMemTotal {
+	if memTotalIdx < 0 {
 		return nil, false
 	}
 
-	var metricCols []string
-	if isTimestampHeader {
-		metricCols = fields[1:]
-	} else {
-		metricCols = fields
-	}
-
+	// 从 MemTotal 及其之后的所有字段就是列名
+	metricCols := fields[memTotalIdx:]
 	return metricCols, true
 }
 
@@ -306,12 +324,32 @@ type meminfoChunkData struct {
 	err            error
 }
 
+func findInitialMeminfoHeader(filePath string) []string {
+	file, err := os.Open(filePath)
+	if err != nil {
+		return nil
+	}
+	defer file.Close()
+
+	scanner := bufio.NewScanner(file)
+	lines := 0
+	for scanner.Scan() && lines < 200 {
+		lines++
+		line := strings.TrimSpace(scanner.Text())
+		if cols, ok := tryParseMeminfoHeader(line); ok {
+			return cols
+		}
+	}
+	return nil
+}
+
 func parseMeminfoChunkRange(
 	ctx context.Context,
 	filePath string,
 	startOffset, endOffset int64,
 	baseDate string,
 	startTimeWindow, endTimeWindow string,
+	initialCols []string,
 ) (*meminfoChunkData, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -367,6 +405,10 @@ func parseMeminfoChunkRange(
 		}
 	}
 
+	if len(initialCols) > 0 {
+		updateHeaderCols(initialCols)
+	}
+
 	linesRead := 0
 	for {
 		linesRead++
@@ -418,8 +460,17 @@ func parseMeminfoChunkRange(
 		// 3. 尝试解析单行平铺数据行
 		if mCount > 0 {
 			fields := strings.Fields(lineTrim)
-			if len(fields) >= mCount+1 {
-				valFields := fields[len(fields)-mCount:]
+			if len(fields) >= mCount {
+				var valFields []string
+				var tsPrefix string
+				if len(fields) > mCount {
+					valFields = fields[len(fields)-mCount:]
+					tsPrefix = strings.Join(fields[:len(fields)-mCount], " ")
+				} else {
+					valFields = fields
+					tsPrefix = ""
+				}
+
 				valid := true
 				valNums := make([]float64, mCount)
 				for i, vf := range valFields {
@@ -432,8 +483,13 @@ func parseMeminfoChunkRange(
 				}
 
 				if valid {
-					tsPrefix := strings.Join(fields[:len(fields)-mCount], " ")
-					finalTS := parseMeminfoTimestamp(tsPrefix, currDate)
+					finalTS := ""
+					if tsPrefix != "" {
+						finalTS = parseMeminfoTimestamp(tsPrefix, currDate)
+					}
+					if finalTS != "" && len(finalTS) >= 10 {
+						currDate = finalTS[:10]
+					}
 
 					if finalTS != "" {
 						inWindow := true
@@ -563,9 +619,11 @@ func (p *meminfoNativeParser) ParseStream(ctx context.Context, pCtx NativeParseC
 		}
 	}
 
+	initialCols := findInitialMeminfoHeader(filePath)
+
 	chunks := make([]*meminfoChunkData, numWorkers)
 	if numWorkers == 1 {
-		cData, err := parseMeminfoChunkRange(ctx, filePath, 0, fileSize, baseDate, pCtx.StartTime, pCtx.EndTime)
+		cData, err := parseMeminfoChunkRange(ctx, filePath, 0, fileSize, baseDate, pCtx.StartTime, pCtx.EndTime, initialCols)
 		if err != nil {
 			return nil, err
 		}
@@ -590,7 +648,7 @@ func (p *meminfoNativeParser) ParseStream(ctx context.Context, pCtx NativeParseC
 					chunks[wIdx] = &meminfoChunkData{err: ctx.Err()}
 					return
 				}
-				cData, err := parseMeminfoChunkRange(ctx, filePath, sOff, eOff, baseDate, pCtx.StartTime, pCtx.EndTime)
+				cData, err := parseMeminfoChunkRange(ctx, filePath, sOff, eOff, baseDate, pCtx.StartTime, pCtx.EndTime, initialCols)
 				if err != nil {
 					cData = &meminfoChunkData{err: err}
 				}
