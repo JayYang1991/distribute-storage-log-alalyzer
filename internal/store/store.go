@@ -1080,6 +1080,10 @@ func (s *Store) initDefaultChartScripts() error {
 # 针对 mpstat -P ALL 5 等周期性多核 CPU 输出具备零拷贝秒级解析能力。
 # 智能过滤杂乱日志行(Syslog、内核报错、Shell回显、Average汇总统计与各类无关文本)，支持 CPU 综合利用率、用户态、内核系统态、I/O等待及空闲率 5 核心维度分析。
 `
+	nativeInterruptsNote := `# 内置 Go 原生高性能解析引擎 (微内核插件架构)
+# 针对 echo "[ date: $(date) ]"; cat /proc/interrupts 等周期性输出具备零拷贝秒级解析能力。
+# 智能过滤杂乱日志行(Syslog、内核报错、Shell回显与各类无关文本)，自动计算中断速率(IRQs/s)，支持存储网卡硬件外设、CPU核间IPI、系统架构时钟中断及各核负载分布 4 核心维度分析。
+`
 
 	defaultIostatRule := &model.ChartScriptRule{
 		ID:            "chart_script_iostat_default",
@@ -1172,7 +1176,20 @@ func (s *Store) initDefaultChartScripts() error {
 		UpdatedAt:     time.Now(),
 	}
 
-	defaultRules := []*model.ChartScriptRule{defaultIostatRule, defaultSarDevRule, defaultBuddyInfoRule, defaultVmstatRule, defaultMeminfoRule, defaultIpcsRule, defaultMpstatRule}
+	defaultInterruptsRule := &model.ChartScriptRule{
+		ID:            "chart_script_interrupts_default",
+		Name:          "Linux /proc/interrupts 中断性能多维时序分析 (Go 原生)",
+		FilePattern:   `(?i).*(?:interrupt|irq).*\.log$`,
+		Interpreter:   "native:interrupts",
+		ScriptContent: nativeInterruptsNote,
+		ScriptName:    "builtin:interrupts",
+		Description:   "Go 原生高性能解析 /proc/interrupts 周期性时序数据，自动强力过滤夹杂的系统/内核日志与shell回显，自动计算每秒中断速率(IRQs/s)，按硬件外设、CPU核间IPI、系统时钟中断及各核负载分布 4 核心维度聚合展示",
+		Enabled:       true,
+		CreatedAt:     time.Now(),
+		UpdatedAt:     time.Now(),
+	}
+
+	defaultRules := []*model.ChartScriptRule{defaultIostatRule, defaultSarDevRule, defaultBuddyInfoRule, defaultVmstatRule, defaultMeminfoRule, defaultIpcsRule, defaultMpstatRule, defaultInterruptsRule}
 
 	rules, err := s.ListChartScripts()
 	if err == nil && len(rules) > 0 {
