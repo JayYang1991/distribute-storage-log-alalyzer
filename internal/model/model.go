@@ -1,7 +1,10 @@
 package model
 
 import (
+	"encoding/json"
+	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -168,6 +171,157 @@ const (
 	SeverityInfo     = "INFO"
 )
 
+// ParseValueMapping 将字符串格式（JSON 字符串、嵌套 JSON 字典、换行/分号/逗号分隔的键值对等）解析为 map[string]string 字典
+func ParseValueMapping(raw string) map[string]string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+
+	// 1. 优先尝试作为 JSON 反序列化 (支持嵌套分组对象如 {"code": {"0x15": "SCSI"}} 与平铺对象)
+	var anyMap map[string]interface{}
+	if err := json.Unmarshal([]byte(raw), &anyMap); err == nil && len(anyMap) > 0 {
+		res := make(map[string]string)
+		for k, v := range anyMap {
+			if subMap, ok := v.(map[string]interface{}); ok {
+				for subK, subV := range subMap {
+					res[fmt.Sprintf("[%s]%s", strings.TrimSpace(k), strings.TrimSpace(subK))] = fmt.Sprintf("%v", subV)
+				}
+			} else {
+				res[k] = fmt.Sprintf("%v", v)
+			}
+		}
+		if len(res) > 0 {
+			return res
+		}
+	}
+
+	// 2. 尝试解析分隔符文本 (支持换行符、分号、回车)
+	delims := func(r rune) bool {
+		return r == '\n' || r == '\r' || r == ';'
+	}
+	parts := strings.FieldsFunc(raw, delims)
+	if len(parts) <= 1 && !strings.ContainsAny(raw, "\n\r;") && strings.Count(raw, ",") > 0 && !strings.HasPrefix(raw, "{") {
+		// 逗号分隔的多组键值对，如 "[1]0x15:SCSI, [2]0x20:ECC"
+		parts = strings.Split(raw, ",")
+	}
+
+	res := make(map[string]string)
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		var k, v string
+		if idx := strings.Index(p, "=>"); idx != -1 {
+			k, v = strings.TrimSpace(p[:idx]), strings.TrimSpace(p[idx+2:])
+		} else if idx := strings.Index(p, "➔"); idx != -1 {
+			k, v = strings.TrimSpace(p[:idx]), strings.TrimSpace(p[idx+len("➔"):])
+		} else if idx := strings.Index(p, "->"); idx != -1 {
+			k, v = strings.TrimSpace(p[:idx]), strings.TrimSpace(p[idx+2:])
+		} else if idx := strings.Index(p, "="); idx != -1 {
+			k, v = strings.TrimSpace(p[:idx]), strings.TrimSpace(p[idx+1:])
+		} else if idx := strings.Index(p, ":"); idx != -1 {
+			k, v = strings.TrimSpace(p[:idx]), strings.TrimSpace(p[idx+1:])
+		}
+		k = strings.Trim(k, `"'`)
+		v = strings.Trim(v, `"'`)
+		if k != "" && v != "" {
+			// 规范化分组键: 如果形如 "[group] raw"
+			if strings.HasPrefix(k, "[") && strings.Contains(k, "]") {
+				bEnd := strings.Index(k, "]")
+				grp := strings.TrimSpace(k[1:bEnd])
+				subK := strings.TrimSpace(k[bEnd+1:])
+				if grp != "" && subK != "" {
+					k = fmt.Sprintf("[%s]%s", grp, subK)
+				}
+			}
+			res[k] = v
+		}
+	}
+
+	if len(res) > 0 {
+		return res
+	}
+	return nil
+}
+
+// LookupValueMapping 根据分组名称/分组编号及原始捕获子串查找翻译结论
+// 匹配优先级:
+// 1. 指定分组名精确映射: [name]rawVal, name:rawVal, name.rawVal (忽略大小写)
+// 2. 指定分组编号精确映射: [idx]rawVal, idx:rawVal, idx.rawVal (如 [1]rawVal)
+// 3. 全局通用映射: rawVal, [ALL]rawVal, [*]rawVal
+func LookupValueMapping(mapping map[string]string, groupName string, groupIdx int, rawVal string) (string, bool) {
+	if len(mapping) == 0 || rawVal == "" {
+		return rawVal, false
+	}
+
+	keysToTry := func(grp, val string) []string {
+		var list []string
+		if grp != "" {
+			list = append(list,
+				fmt.Sprintf("[%s]%s", grp, val),
+				fmt.Sprintf("%s:%s", grp, val),
+				fmt.Sprintf("%s.%s", grp, val),
+			)
+		} else {
+			list = append(list,
+				val,
+				fmt.Sprintf("[*]%s", val),
+				fmt.Sprintf("[ALL]%s", val),
+				fmt.Sprintf("[all]%s", val),
+			)
+		}
+		return list
+	}
+
+	valsToTry := []string{rawVal, strings.ToUpper(rawVal), strings.ToLower(rawVal)}
+
+	// 1. 尝试按 groupName 匹配
+	if groupName != "" {
+		for _, v := range valsToTry {
+			for _, k := range keysToTry(groupName, v) {
+				if mapped, ok := mapping[k]; ok {
+					return mapped, true
+				}
+			}
+			for _, k := range keysToTry(strings.ToLower(groupName), v) {
+				if mapped, ok := mapping[k]; ok {
+					return mapped, true
+				}
+			}
+			for _, k := range keysToTry(strings.ToUpper(groupName), v) {
+				if mapped, ok := mapping[k]; ok {
+					return mapped, true
+				}
+			}
+		}
+	}
+
+	// 2. 尝试按 groupIdx 匹配 (如 "1", "2")
+	if groupIdx > 0 {
+		idxStr := strconv.Itoa(groupIdx)
+		for _, v := range valsToTry {
+			for _, k := range keysToTry(idxStr, v) {
+				if mapped, ok := mapping[k]; ok {
+					return mapped, true
+				}
+			}
+		}
+	}
+
+	// 3. 尝试全局通用匹配 (无分组前缀或 ALL / *)
+	for _, v := range valsToTry {
+		for _, k := range keysToTry("", v) {
+			if mapped, ok := mapping[k]; ok {
+				return mapped, true
+			}
+		}
+	}
+
+	return rawVal, false
+}
+
 // Rule 故障匹配规则
 type Rule struct {
 	ID              string            `json:"id"`
@@ -183,6 +337,29 @@ type Rule struct {
 	Enabled         bool              `json:"enabled"`
 	CreatedAt       time.Time         `json:"created_at"`
 	UpdatedAt       time.Time         `json:"updated_at"`
+}
+
+// UnmarshalJSON 兼容处理 JSON 中 value_mapping 字段既可为对象映射也可为序列化字符串
+func (r *Rule) UnmarshalJSON(data []byte) error {
+	type Alias Rule
+	aux := &struct {
+		RawMapping json.RawMessage `json:"value_mapping,omitempty"`
+		*Alias
+	}{
+		Alias: (*Alias)(r),
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	if len(aux.RawMapping) > 0 {
+		var str string
+		if err := json.Unmarshal(aux.RawMapping, &str); err == nil {
+			r.ValueMapping = ParseValueMapping(str)
+		} else {
+			r.ValueMapping = ParseValueMapping(string(aux.RawMapping))
+		}
+	}
+	return nil
 }
 
 // DiagnosisEvent 诊断命中的故障事件

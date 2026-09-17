@@ -346,6 +346,24 @@ func TestRenderRuleDescription_SubmatchesAndMapping(t *testing.T) {
 	if descNamed != expectedNamed {
 		t.Fatalf("命名分组渲染不符预期: got %q, want %q", descNamed, expectedNamed)
 	}
+
+	// 测试场景 4：按正则分组名称或编号独立配置映射表 (不同组使用各自规则，同值不冲突)
+	regMulti := regexp.MustCompile(`node\s+(?P<node>\w+)\s+status\s+(?P<status>\d+)\s+code\s+(?P<code>\d+)`)
+	mappingMulti := map[string]string{
+		"[node]node1": "主控制节点-1",
+		"[status]0":   "就绪状态",
+		"[status]1":   "离线报警",
+		"[code]0":     "正常无告警",
+		"[code]1":     "电源模块故障",
+	}
+
+	lineMulti := []byte("node node1 status 1 code 0")
+	tplMulti := "服务器 ${map:node} 运行监测: 状态=${map:status}，错误码=${map:code}"
+	descMulti := RenderRuleDescription(tplMulti, lineMulti, regMulti, mappingMulti)
+	expectedMulti := "服务器 主控制节点-1 运行监测: 状态=离线报警，错误码=正常无告警"
+	if descMulti != expectedMulti {
+		t.Fatalf("多分组独立映射渲染不符预期: got %q, want %q", descMulti, expectedMulti)
+	}
 }
 
 func TestDiagnoseDirectory_NoiseFilteringAndMutations(t *testing.T) {

@@ -405,7 +405,15 @@
         let mappingBadge = "";
         const mapKeys = r.value_mapping ? Object.keys(r.value_mapping) : [];
         if (mapKeys.length > 0) {
-          const mapSummary = mapKeys.map(k => `${k} ➔ ${r.value_mapping[k]}`).join("\n");
+          const mapSummary = mapKeys.map(k => {
+            if (k.startsWith('[') && k.includes(']')) {
+              const bEnd = k.indexOf(']');
+              const grp = k.substring(1, bEnd);
+              const raw = k.substring(bEnd + 1);
+              return `[分组:${grp}] ${raw} ➔ ${r.value_mapping[k]}`;
+            }
+            return `[全局] ${k} ➔ ${r.value_mapping[k]}`;
+          }).join("\n");
           mappingBadge = `<div style="margin-top: 4px;"><span class="badge badge-info" style="font-size: 10px; cursor: help;" title="${this.escape(mapSummary)}">🔀 含 ${mapKeys.length} 组映射转换</span></div>`;
         }
 
@@ -472,13 +480,22 @@
     this.renderRules();
   },
 
-  addRuleMappingRow(key = "", val = "") {
+  addRuleMappingRow(key = "", val = "", group = "") {
     const list = document.getElementById("rule-mapping-list");
     if (!list) return;
+
+    // 如果 key 自带分组前缀，如 "[code]0x15" 或 "[1]0x15"
+    if (!group && typeof key === "string" && key.startsWith("[") && key.includes("]")) {
+      const bEnd = key.indexOf("]");
+      group = key.substring(1, bEnd).trim();
+      key = key.substring(bEnd + 1).trim();
+    }
+
     const row = document.createElement("div");
     row.className = "rule-mapping-row";
     row.style = "display: flex; gap: 6px; align-items: center;";
     row.innerHTML = `
+      <input type="text" class="form-control form-control-sm rule-map-group" placeholder="分组(ALL或1/code)" value="${this.escape(group)}" style="width: 125px; font-size: 12px; font-family: monospace;" title="所属分组：填写正则捕获组编号(如 1, 2)或命名(如 code, status)；留空或 ALL 表示对所有组通用">
       <input type="text" class="form-control form-control-sm rule-map-key" placeholder="原值(如 0x15)" value="${this.escape(key)}" style="flex: 1; font-size: 12px; font-family: monospace;">
       <span style="color: var(--text-dim); font-size: 12px;">➔</span>
       <input type="text" class="form-control form-control-sm rule-map-val" placeholder="翻译结论(如 SCSI底层响应超时重置)" value="${this.escape(val)}" style="flex: 1.5; font-size: 12px;">
@@ -571,10 +588,15 @@
     // 收集 ValueMapping
     const mapping = {};
     document.querySelectorAll("#rule-mapping-list .rule-mapping-row").forEach(row => {
+      const group = row.querySelector(".rule-map-group")?.value?.trim();
       const k = row.querySelector(".rule-map-key")?.value?.trim();
       const v = row.querySelector(".rule-map-val")?.value?.trim();
       if (k && v) {
-        mapping[k] = v;
+        if (group && group.toUpperCase() !== "ALL" && group !== "*") {
+          mapping[`[${group}]${k}`] = v;
+        } else {
+          mapping[k] = v;
+        }
       }
     });
 
@@ -609,9 +631,10 @@
     this.loadRules();
   },
 
-  async exportRules() {
+  async exportRules(format = 'csv') {
     try {
-      const res = await this.api("/api/rules/export");
+      const url = format === 'json' ? "/api/rules/export?format=json" : "/api/rules/export";
+      const res = await this.api(url);
       if (!res.ok) {
         const text = await res.text();
         alert("导出规则失败: " + (text || res.statusText));
@@ -619,23 +642,24 @@
       }
       const blob = await res.blob();
       const disposition = res.headers.get("Content-Disposition") || "";
-      let filename = "fault_rules.csv";
+      let filename = format === 'json' ? "fault_rules.json" : "fault_rules.csv";
       const match = disposition.match(/filename="?([^";]+)"?/);
       if (match && match[1]) {
         filename = match[1];
       }
-      const url = window.URL.createObjectURL(blob);
+      const blobUrl = window.URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.style.display = "none";
-      a.href = url;
+      a.href = blobUrl;
       a.download = filename;
       document.body.appendChild(a);
       a.click();
-      window.URL.revokeObjectURL(url);
+      window.URL.revokeObjectURL(blobUrl);
       document.body.removeChild(a);
     } catch (e) {
       const tokenParam = this.token ? `?token=${encodeURIComponent(this.token)}` : "";
-      window.location.href = `/api/rules/export${tokenParam}`;
+      const query = format === 'json' ? (tokenParam ? `${tokenParam}&format=json` : "?format=json") : tokenParam;
+      window.location.href = `/api/rules/export${query}`;
     }
   },
 

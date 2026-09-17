@@ -470,8 +470,8 @@
               </div>
               <div style="display: flex; gap: 8px; flex-wrap: wrap;" id="admin-rule-actions">
                 <button class="btn btn-secondary btn-sm" onclick="app.openCategoryManagementModal();" title="管理组件分类类型与识别规则">🏷️ 组件分类管理</button>
-                <button class="btn btn-secondary btn-sm" onclick="app.exportRules();" title="一键导出全量规则为标准 CSV 文件">📥 导出规则</button>
-                <button class="btn btn-secondary btn-sm" onclick="app.triggerImportRules();" title="从本地 CSV/JSON 文件批量导入合并规则">📤 导入规则</button>
+                <button class="btn btn-secondary btn-sm" onclick="app.exportRules();" title="一键导出全量规则文件（包含正则捕获映射字典）">📥 导出规则</button>
+                <button class="btn btn-secondary btn-sm" onclick="app.triggerImportRules();" title="从本地 CSV/JSON 文件批量导入合并规则（包含正则捕获映射字典）">📤 导入规则</button>
                 <input type="file" id="input-import-rules" style="display: none;" accept=".json,.csv" onchange="app.handleImportRulesFile(event)">
                 <button class="btn btn-secondary btn-sm" onclick="app.resetDefaultRules();">🔄 恢复官方预设规则</button>
                 <button class="btn btn-primary btn-sm" onclick="app.openCreateRuleModal();">➕ 添加自定义规则</button>
@@ -1596,7 +1596,7 @@
               <button type="button" class="btn btn-secondary btn-xs" onclick="app.addRuleMappingRow()">➕ 添加映射项</button>
             </div>
             <div style="font-size: 11px; color: var(--text-dim); margin-bottom: 8px;">
-              将底层晦涩的错误代码（如 <code>0x15</code>、<code>ETIMEDOUT</code>）映射为运维人员易懂的结论（如 <code>I/O底层响应超时重置</code>、<code>网络握手超时</code>）。
+              支持按照正则匹配的<strong>分组名称</strong>（如 <code>code</code>、<code>status</code>）或<strong>编号</strong>（如 <code>1</code>、<code>2</code>）独立配置映射表（不指定分组或填 <code>ALL</code> 时为全局通用映射）。将底层晦涩的错误代码（如 <code>0x15</code>、<code>ETIMEDOUT</code>）映射为运维人员直观易懂的结论（如 <code>I/O底层响应超时重置</code>）。
             </div>
             <div id="rule-mapping-list" style="display: flex; flex-direction: column; gap: 6px; max-height: 160px; overflow-y: auto;">
               <!-- 动态映射键值行 -->

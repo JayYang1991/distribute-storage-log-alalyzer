@@ -2996,15 +2996,16 @@ func (s *Server) handleExportRules(w http.ResponseWriter, r *http.Request) {
 		"description",
 		"suggestion",
 		"enabled",
+		"value_mapping",
 	})
 
 	// 1. 若当前不存在规则，导出示例数据
 	if len(ruleList) == 0 {
 		examples := [][]string{
-			{"Ceph OSD 异常下线或退出", "Ceph", "CRITICAL", `osd\.\d+ down|failed to start osd`, "true", "ceph-osd.*\\.log", "Ceph OSD 守护进程异常下线或崩溃退出", "排查对应 OSD 节点物理磁盘状态与内存 OOM 记录", "true"},
-			{"HDFS NameNode 丢失心跳", "HDFS", "FATAL", "NameNode: Lost heartbeat from DataNode", "false", "hadoop-hdfs-namenode.*\\.log", "DataNode 节点失联超过心跳容忍阈值", "检查网络连通性及对应 DataNode 宿主机负荷", "true"},
-			{"MinIO 存储卷 I/O 挂起", "MinIO", "CRITICAL", "drive timeout|disk not found", "true", "minio.*\\.log", "MinIO 存储卷离线或底层硬件挂起", "检查磁盘健康状态 (SMART) 与挂载点读写权限", "true"},
-			{"通用内核硬件 I/O 错误", "Generic", "FATAL", "Buffer I/O error on dev|blk_update_request: I/O error", "true", "kern.log", "操作系统检测到物理块设备 I/O 硬件损坏或坏道", "紧急检查硬盘坏道并安排硬件更换", "true"},
+			{"Ceph OSD 异常下线或退出", "Ceph", "CRITICAL", `osd\.\d+ down|failed to start osd`, "true", "ceph-osd.*\\.log", "Ceph OSD 守护进程异常下线或崩溃退出", "排查对应 OSD 节点物理磁盘状态与内存 OOM 记录", "true", ""},
+			{"HDFS NameNode 丢失心跳", "HDFS", "FATAL", "NameNode: Lost heartbeat from DataNode", "false", "hadoop-hdfs-namenode.*\\.log", "DataNode 节点失联超过心跳容忍阈值", "检查网络连通性及对应 DataNode 宿主机负荷", "true", ""},
+			{"MinIO 存储卷 I/O 挂起", "MinIO", "CRITICAL", "drive timeout|disk not found", "true", "minio.*\\.log", "MinIO 存储卷离线或底层硬件挂起", "检查磁盘健康状态 (SMART) 与挂载点读写权限", "true", ""},
+			{"通用内核硬件 I/O 错误码", "Generic", "FATAL", `Buffer I/O error on dev (\w+), code (0x\w+)`, "true", "kern.log", "操作系统检测到块设备 $1 硬件错误: $map2 ($2)", "紧急检查硬盘坏道并安排硬件更换", "true", `{"0x15":"SCSI链路超时重置","0x20":"坏道ECC无法恢复"}`},
 		}
 		for _, ex := range examples {
 			_ = writer.Write(ex)
@@ -3025,6 +3026,12 @@ func (s *Server) handleExportRules(w http.ResponseWriter, r *http.Request) {
 		if !rule.Enabled {
 			enabledStr = "false"
 		}
+		mappingStr := ""
+		if len(rule.ValueMapping) > 0 {
+			if b, err := json.Marshal(rule.ValueMapping); err == nil {
+				mappingStr = string(b)
+			}
+		}
 		_ = writer.Write([]string{
 			rule.Name,
 			rule.StorageType,
@@ -3035,6 +3042,7 @@ func (s *Server) handleExportRules(w http.ResponseWriter, r *http.Request) {
 			rule.Description,
 			rule.Suggestion,
 			enabledStr,
+			mappingStr,
 		})
 	}
 }
@@ -3087,30 +3095,40 @@ func (s *Server) handleImportRules(w http.ResponseWriter, r *http.Request) {
 			for i, h := range headerRow {
 				colMap[strings.TrimSpace(strings.ToLower(h))] = i
 			}
-			getCol := func(row []string, name string) string {
-				if idx, ok := colMap[name]; ok && idx < len(row) {
-					return strings.TrimSpace(row[idx])
+			getCol := func(row []string, names ...string) string {
+				for _, name := range names {
+					if idx, ok := colMap[strings.ToLower(name)]; ok && idx < len(row) {
+						v := strings.TrimSpace(row[idx])
+						if v != "" {
+							return v
+						}
+					}
 				}
 				return ""
 			}
 
 			now := time.Now()
 			for _, row := range records[1:] {
-				name := getCol(row, "name")
-				pattern := getCol(row, "pattern")
+				name := getCol(row, "name", "规则名称")
+				pattern := getCol(row, "pattern", "匹配特征")
 				if name == "" || pattern == "" {
 					continue
 				}
-				isRegex := strings.ToLower(getCol(row, "is_regex")) == "true"
-				enabled := strings.ToLower(getCol(row, "enabled")) != "false"
-				storageType := getCol(row, "storage_type")
+				isRegexStr := strings.ToLower(getCol(row, "is_regex", "是否正则", "类型"))
+				isRegex := isRegexStr == "true" || strings.Contains(isRegexStr, "正则")
+				enabledStr := strings.ToLower(getCol(row, "enabled", "状态", "启用", "enable"))
+				enabled := enabledStr != "false" && !strings.Contains(enabledStr, "禁用")
+				storageType := getCol(row, "storage_type", "组件类型", "分类", "category")
 				if storageType == "" {
 					storageType = "Generic"
 				}
-				severity := strings.ToUpper(getCol(row, "severity"))
+				severity := strings.ToUpper(getCol(row, "severity", "严重级别", "级别"))
 				if severity == "" {
 					severity = model.SeverityCritical
 				}
+				mappingStr := getCol(row, "value_mapping", "valuemapping", "mapping", "value_map", "捕获映射", "映射字典", "正则表达式捕获映射字典", "捕获映射字典")
+				valMapping := model.ParseValueMapping(mappingStr)
+
 				importedRules = append(importedRules, model.Rule{
 					ID:              fmt.Sprintf("rule_%d", time.Now().UnixNano()),
 					Name:            name,
@@ -3118,25 +3136,60 @@ func (s *Server) handleImportRules(w http.ResponseWriter, r *http.Request) {
 					Severity:        severity,
 					Pattern:         pattern,
 					IsRegex:         isRegex,
-					FilePathPattern: getCol(row, "file_path_pattern"),
-					Description:     getCol(row, "description"),
-					Suggestion:      getCol(row, "suggestion"),
+					FilePathPattern: getCol(row, "file_path_pattern", "作用文件", "路径", "path"),
+					Description:     getCol(row, "description", "故障描述", "描述", "desc"),
+					Suggestion:      getCol(row, "suggestion", "建议", "处置建议", "排查建议"),
+					ValueMapping:    valMapping,
 					Enabled:         enabled,
 					CreatedAt:       now,
 					UpdatedAt:       now,
 				})
 			}
 		} else {
-			if err := json.NewDecoder(file).Decode(&importedRules); err != nil {
-				http.Error(w, "解析规则 JSON 文件失败: "+err.Error(), http.StatusBadRequest)
+			content, err := io.ReadAll(file)
+			if err != nil {
+				http.Error(w, "读取规则文件失败: "+err.Error(), http.StatusBadRequest)
 				return
+			}
+			if err := json.Unmarshal(content, &importedRules); err != nil {
+				var wrapper struct {
+					Rules []model.Rule `json:"rules"`
+					Data  []model.Rule `json:"data"`
+				}
+				if err2 := json.Unmarshal(content, &wrapper); err2 == nil && (len(wrapper.Rules) > 0 || len(wrapper.Data) > 0) {
+					if len(wrapper.Rules) > 0 {
+						importedRules = wrapper.Rules
+					} else {
+						importedRules = wrapper.Data
+					}
+				} else {
+					http.Error(w, "解析规则 JSON 文件失败: "+err.Error(), http.StatusBadRequest)
+					return
+				}
 			}
 		}
 	} else {
 		// 普通 JSON 请求体
-		if err := json.NewDecoder(r.Body).Decode(&importedRules); err != nil {
-			http.Error(w, "解析规则 JSON 数据失败: "+err.Error(), http.StatusBadRequest)
+		content, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, "读取规则请求体失败: "+err.Error(), http.StatusBadRequest)
 			return
+		}
+		if err := json.Unmarshal(content, &importedRules); err != nil {
+			var wrapper struct {
+				Rules []model.Rule `json:"rules"`
+				Data  []model.Rule `json:"data"`
+			}
+			if err2 := json.Unmarshal(content, &wrapper); err2 == nil && (len(wrapper.Rules) > 0 || len(wrapper.Data) > 0) {
+				if len(wrapper.Rules) > 0 {
+					importedRules = wrapper.Rules
+				} else {
+					importedRules = wrapper.Data
+				}
+			} else {
+				http.Error(w, "解析规则 JSON 数据失败: "+err.Error(), http.StatusBadRequest)
+				return
+			}
 		}
 	}
 

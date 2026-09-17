@@ -835,16 +835,7 @@ func RenderRuleDescription(descTemplate string, line []byte, reg *regexp.Regexp,
 	for i, name := range names {
 		if i > 0 && i < len(submatches) && name != "" {
 			rawVal := string(submatches[i])
-			mappedVal := rawVal
-			if mapping != nil {
-				if v, ok := mapping[rawVal]; ok {
-					mappedVal = v
-				} else if v, ok := mapping[strings.ToUpper(rawVal)]; ok {
-					mappedVal = v
-				} else if v, ok := mapping[strings.ToLower(rawVal)]; ok {
-					mappedVal = v
-				}
-			}
+			mappedVal, _ := model.LookupValueMapping(mapping, name, i, rawVal)
 			result = strings.ReplaceAll(result, fmt.Sprintf("${map:%s}", name), mappedVal)
 			result = strings.ReplaceAll(result, fmt.Sprintf("$map_%s", name), mappedVal)
 			result = strings.ReplaceAll(result, fmt.Sprintf("${%s}", name), rawVal)
@@ -857,20 +848,11 @@ func RenderRuleDescription(descTemplate string, line []byte, reg *regexp.Regexp,
 
 	for i := len(submatches) - 1; i >= 0; i-- {
 		rawVal := string(submatches[i])
-		mappedVal := rawVal
-		hasMap := false
-		if mapping != nil {
-			if v, ok := mapping[rawVal]; ok {
-				mappedVal = v
-				hasMap = true
-			} else if v, ok := mapping[strings.ToUpper(rawVal)]; ok {
-				mappedVal = v
-				hasMap = true
-			} else if v, ok := mapping[strings.ToLower(rawVal)]; ok {
-				mappedVal = v
-				hasMap = true
-			}
+		var grpName string
+		if i < len(names) {
+			grpName = names[i]
 		}
+		mappedVal, hasMap := model.LookupValueMapping(mapping, grpName, i, rawVal)
 
 		// 替换显式映射宏
 		result = strings.ReplaceAll(result, fmt.Sprintf("${map:%d}", i), mappedVal)

@@ -3,6 +3,7 @@ package manager
 import (
 	"bytes"
 	"encoding/json"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -70,11 +71,11 @@ func TestRulesExportAndImport(t *testing.T) {
 		t.Fatalf("Export rules failed: code=%d, body=%s", wExpCSV.Code, wExpCSV.Body.String())
 	}
 	csvBody := wExpCSV.Body.String()
-	if !strings.Contains(csvBody, "name,storage_type,severity,pattern") {
+	if !strings.Contains(csvBody, "name,storage_type,severity,pattern") || !strings.Contains(csvBody, "value_mapping") {
 		t.Errorf("Exported CSV missing headers: %s", csvBody)
 	}
-	if !strings.Contains(csvBody, "自定义磁盘慢警告") {
-		t.Errorf("Exported CSV missing rule name: %s", csvBody)
+	if !strings.Contains(csvBody, "自定义磁盘慢警告") || !strings.Contains(csvBody, "SCSI链路超时重置") {
+		t.Errorf("Exported CSV missing rule name or value mapping: %s", csvBody)
 	}
 
 	// 2.1 测试导出接口 GET /api/rules/export?format=json (JSON 格式兼容)
@@ -170,6 +171,47 @@ func TestRulesExportAndImport(t *testing.T) {
 	}
 	if newRule.Name != "MinIO 存储桶配额越界" {
 		t.Errorf("New rule name mismatch: %s", newRule.Name)
+	}
+
+	// 5. 测试通过 CSV 文件上传导入包含正则表达式捕获映射字典的规则
+	var b bytes.Buffer
+	w := multipart.NewWriter(&b)
+	part, err := w.CreateFormFile("file", "test_fault_rules.csv")
+	if err != nil {
+		t.Fatalf("CreateFormFile failed: %v", err)
+	}
+	csvContent := "name,storage_type,severity,pattern,is_regex,file_path_pattern,description,suggestion,enabled,value_mapping\n" +
+		"CephPGPeering故障,Ceph,CRITICAL,peering state change (\\w+),true,ceph.log,PG进入异常状态: $map1 ($1),检查OSD心跳,true,\"{\"\"active+clean\"\":\"\"正常恢复\"\",\"\"peering_wait\"\":\"\"等待协商对齐\"\"}\"\n" +
+		"通用内核设备报错,Generic,FATAL,dev (\\w+) err (\\d+),true,kern.log,设备 $1 发生错误: $map2,检查磁盘,true,\"0x01=>介质坏块; 0x02=>超时断开\"\n"
+	_, _ = part.Write([]byte(csvContent))
+	_ = w.Close()
+
+	reqCSVImp := httptest.NewRequest(http.MethodPost, "/api/rules/import", &b)
+	reqCSVImp.Header.Set("Authorization", "Bearer "+token)
+	reqCSVImp.Header.Set("Content-Type", w.FormDataContentType())
+	wCSVImp := httptest.NewRecorder()
+	srv.handleImportRules(wCSVImp, reqCSVImp)
+
+	if wCSVImp.Code != http.StatusOK {
+		t.Fatalf("Import CSV rules failed: code=%d, body=%s", wCSVImp.Code, wCSVImp.Body.String())
+	}
+
+	// 验证导入结果
+	rulesAfterCSV, _ := st.ListRules()
+	var rPG, rDev *model.Rule
+	for _, r := range rulesAfterCSV {
+		if r.Name == "CephPGPeering故障" {
+			rPG = r
+		}
+		if r.Name == "通用内核设备报错" {
+			rDev = r
+		}
+	}
+	if rPG == nil || rPG.ValueMapping["peering_wait"] != "等待协商对齐" {
+		t.Errorf("CephPGPeering故障 ValueMapping JSON import failed: %+v", rPG)
+	}
+	if rDev == nil || rDev.ValueMapping["0x01"] != "介质坏块" || rDev.ValueMapping["0x02"] != "超时断开" {
+		t.Errorf("通用内核设备报错 ValueMapping text import failed: %+v", rDev)
 	}
 
 	t.Logf("✔ 规则导出与批量导入合并测试通过！")

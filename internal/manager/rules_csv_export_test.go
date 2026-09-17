@@ -71,7 +71,7 @@ func TestRulesAndNoiseCSVExport(t *testing.T) {
 	header := records[0]
 	// 校验表头（剥离可能的 UTF-8 BOM）
 	firstCol := strings.TrimPrefix(header[0], "\uFEFF")
-	if firstCol != "name" || header[3] != "pattern" || header[8] != "enabled" {
+	if firstCol != "name" || header[3] != "pattern" || header[8] != "enabled" || header[9] != "value_mapping" {
 		t.Errorf("Unexpected header columns: %v", header)
 	}
 
