@@ -83,6 +83,7 @@
         const q = this.archiveFilterText.toLowerCase();
         list = list.filter(a => {
           if (a.filename && a.filename.toLowerCase().includes(q)) return true;
+          if (a.category && a.category.toLowerCase().includes(q)) return true;
           if (a.remark && a.remark.toLowerCase().includes(q)) return true;
           if (a.tags && a.tags.some(t => t.toLowerCase().includes(q))) return true;
           return false;
@@ -91,9 +92,9 @@
 
       if (list.length === 0) {
         if (!isRecentOnly && this.archiveFilterText) {
-          tbody.innerHTML = `<tr><td colspan="11" style="text-align: center; color: var(--text-dim); padding: 24px;">未找到匹配 “<strong>${this.escape(this.archiveFilterText)}</strong>” 的日志包，<a href="javascript:void(0)" onclick="app.clearArchiveFilter()" style="color: var(--primary); text-decoration: underline;">点击清空筛选条件</a></td></tr>`;
+          tbody.innerHTML = `<tr><td colspan="12" style="text-align: center; color: var(--text-dim); padding: 24px;">未找到匹配 “<strong>${this.escape(this.archiveFilterText)}</strong>” 的日志包，<a href="javascript:void(0)" onclick="app.clearArchiveFilter()" style="color: var(--primary); text-decoration: underline;">点击清空筛选条件</a></td></tr>`;
         } else {
-          tbody.innerHTML = `<tr><td colspan="${isRecentOnly ? 7 : 11}" style="text-align: center; color: var(--text-dim); padding: 24px;">暂无日志归档包，请点击上方“上传日志包”按钮开始分析</td></tr>`;
+          tbody.innerHTML = `<tr><td colspan="${isRecentOnly ? 10 : 12}" style="text-align: center; color: var(--text-dim); padding: 24px;">暂无日志归档包，请点击上方“上传日志包”按钮开始分析</td></tr>`;
         }
         return;
       }
@@ -141,21 +142,25 @@
           : (a.assigned_worker ? `<span class="badge badge-info">${this.escape(a.assigned_worker)}</span>` : '<span class="badge badge-muted">管理节点本地</span>');
 
         const isManagerOrOwner = this.currentUser && (this.currentUser.role === "admin" || a.username === this.currentUser.username);
-        const categoryBadge = a.category ? `<span class="badge badge-primary" style="font-size: 10px; margin-left: 6px; padding: 1px 6px;" title="归档包组件分类: ${this.escape(a.category)}">🏷️ ${this.escape(a.category)}</span>` : '';
+        const catName = a.category || "Generic";
+        const isGeneric = catName.toLowerCase() === "generic";
+        const categoryBadge = `<span class="badge ${isGeneric ? 'badge-muted' : 'badge-primary'}" style="font-size: 11px; padding: 2px 8px; font-weight: 500; cursor: pointer; display: inline-flex; align-items: center; gap: 3px;" onclick="app.setArchiveTagFilter('${this.escape(catName)}')" title="自动识别分类: ${this.escape(catName)} (点击可按此分类筛选)">🏷️ ${this.escape(catName)}</span>`;
 
         if (isRecentOnly) {
           tr.innerHTML = `
             <td>
               <div style="display: flex; align-items: center; gap: 4px;">
                 <strong>${this.escape(a.filename)}</strong>
-                ${categoryBadge}
               </div>
             </td>
+            <td>${categoryBadge}</td>
             <td>${this.escape(a.username)}</td>
             <td>${sizeMB} MB</td>
+            <td>${storageNodeBadge}</td>
             <td>${a.file_count || 0}</td>
-            <td>${statusBadge}</td>
+            <td>${a.total_lines ? a.total_lines.toLocaleString() : 0}</td>
             <td>${new Date(a.upload_time).toLocaleString()}</td>
+            <td>${statusBadge}</td>
             <td>
               ${isReady ? `
                 <button class="btn btn-secondary btn-sm" onclick="app.viewFiles('${a.id}')">📁 浏览</button>
@@ -191,9 +196,9 @@
               <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
                 ${pinBadge}
                 <strong>${this.escape(a.filename)}</strong>
-                ${categoryBadge}
               </div>
             </td>
+            <td>${categoryBadge}</td>
             <td><span class="badge badge-muted" style="font-size: 11px;">👤 ${this.escape(a.username || '-')}</span></td>
             <td>${tagsHtml}${remarkHtml}</td>
             <td><code>.${a.format}</code></td>
@@ -349,6 +354,8 @@
     if (!a) return;
     document.getElementById("archive-meta-id").value = a.id;
     document.getElementById("archive-meta-filename").value = a.filename;
+    const catInput = document.getElementById("archive-meta-category");
+    if (catInput) catInput.value = a.category || "Generic";
     const tagsInput = document.getElementById("archive-meta-tags");
     tagsInput.value = (a.tags || []).join(", ");
     tagsInput.classList.remove("input-error", "input-valid");

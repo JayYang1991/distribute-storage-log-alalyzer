@@ -733,6 +733,9 @@ func normalizeArchive(a *model.LogArchive) {
 			a.HasReport = true
 		}
 	}
+	if a.Category == "" {
+		a.Category = "Generic"
+	}
 }
 
 func (s *Store) GetArchive(id string) (*model.LogArchive, error) {

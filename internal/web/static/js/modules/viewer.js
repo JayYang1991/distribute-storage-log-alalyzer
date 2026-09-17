@@ -15,6 +15,17 @@
     this.fileTreeRoot = null;
     this.currentTreeFilter = "";
 
+    const titleEl = document.getElementById("file-browser-title");
+    if (titleEl) {
+      const arc = (this.archives || []).find(a => a.id === archiveID);
+      if (arc) {
+        const catName = arc.category || "Generic";
+        titleEl.innerHTML = `📁 ${this.escape(arc.filename)} <span class="badge badge-primary" style="font-size: 11px; margin-left: 8px; font-weight: 500;">🏷️ ${this.escape(catName)}</span>`;
+      } else {
+        titleEl.innerText = "📁 日志文件解包浏览与分析";
+      }
+    }
+
     document.getElementById("viewer-filepath").innerText = "请从左侧选择文件...";
     document.getElementById("viewer-content").innerHTML = "";
     document.getElementById("viewer-meta").innerText = "";

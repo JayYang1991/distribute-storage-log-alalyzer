@@ -379,7 +379,7 @@ const app = {
   },
 
   updateArchiveSortIndicators() {
-    ["filename", "size", "file_count", "total_lines", "status", "created_at"].forEach(c => {
+    ["filename", "category", "size", "file_count", "total_lines", "status", "created_at"].forEach(c => {
       const el = document.getElementById(`sort-icon-${c}`);
       const th = el?.closest("th");
       if (el) {
