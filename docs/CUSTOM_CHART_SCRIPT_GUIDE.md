@@ -684,7 +684,7 @@ type NativeChartParser interface {
 }
 ```
 
-#### 2. 系统现已内置的 6 大原生引擎矩阵
+#### 2. 系统现已内置的 7 大原生引擎矩阵
 
 | 原生引擎代号 | 覆盖命令/文件 | 解析维度与核心特征 |
 | :--- | :--- | :--- |
@@ -694,6 +694,7 @@ type NativeChartParser interface {
 | **`native:vmstat`** | `vmstat -t 1` | 涵盖 CPU 利用率、进程等待队列、系统中断/上下文切换、内存分页、块 I/O 与 Swap 等 **6 核心维度**。 |
 | **`native:meminfo`** | `/proc/meminfo` | 涵盖核心物理水位、脏页刷盘、Slab 开销、匿名页、Swap 与巨页等 **6 核心维度**；支持 40~55 列动态表头映射。 |
 | **`native:ipcs`** | `ipcs` / `ipcs -u` | 涵盖系统总量、共享内存 (段数/容量/连接)、信号量集与消息队列积压等 **4 核心维度**；具备孤儿段与信号量耗尽预警。 |
+| **`native:mpstat`** | `mpstat -P ALL 5` | 涵盖全局及各独立核在 CPU 综合利用率 (%util)、用户态、内核态、I/O 等待与空闲率等 **5 核心维度**；自动过滤 Average 汇总行与杂乱日志。 |
 
 #### 3. 新建原生引擎步骤
 1. 在 `internal/worker/` 目录下创建 `parser_xxx.go`，实现 `NativeChartParser` 接口；

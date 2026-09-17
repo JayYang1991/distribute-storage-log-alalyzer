@@ -1076,6 +1076,10 @@ func (s *Store) initDefaultChartScripts() error {
 # 针对 echo "[ date: $(date) ]"; ipcs 等周期性输出具备零拷贝秒级解析能力。
 # 智能过滤杂乱日志行(Syslog、内核报错、Shell回显与各类无关文本)，支持全局总量概览、共享内存(段数/容量/连接)、信号量集与消息队列 4 核心维度分析。
 `
+	nativeMpstatNote := `# 内置 Go 原生高性能解析引擎 (微内核插件架构)
+# 针对 mpstat -P ALL 5 等周期性多核 CPU 输出具备零拷贝秒级解析能力。
+# 智能过滤杂乱日志行(Syslog、内核报错、Shell回显、Average汇总统计与各类无关文本)，支持 CPU 综合利用率、用户态、内核系统态、I/O等待及空闲率 5 核心维度分析。
+`
 
 	defaultIostatRule := &model.ChartScriptRule{
 		ID:            "chart_script_iostat_default",
@@ -1155,7 +1159,20 @@ func (s *Store) initDefaultChartScripts() error {
 		UpdatedAt:     time.Now(),
 	}
 
-	defaultRules := []*model.ChartScriptRule{defaultIostatRule, defaultSarDevRule, defaultBuddyInfoRule, defaultVmstatRule, defaultMeminfoRule, defaultIpcsRule}
+	defaultMpstatRule := &model.ChartScriptRule{
+		ID:            "chart_script_mpstat_default",
+		Name:          "Linux mpstat CPU 多核多维时序分析 (Go 原生)",
+		FilePattern:   `(?i).*(?:mpstat|cpu_stat|cpu).*\.log$`,
+		Interpreter:   "native:mpstat",
+		ScriptContent: nativeMpstatNote,
+		ScriptName:    "builtin:mpstat",
+		Description:   "Go 原生高性能解析 mpstat 周期性时序数据，自动强力过滤夹杂的系统/内核日志与shell回显，按 CPU综合利用率、用户态应用负载、内核态与中断、I/O等待及空闲率 5 核心维度聚合展示",
+		Enabled:       true,
+		CreatedAt:     time.Now(),
+		UpdatedAt:     time.Now(),
+	}
+
+	defaultRules := []*model.ChartScriptRule{defaultIostatRule, defaultSarDevRule, defaultBuddyInfoRule, defaultVmstatRule, defaultMeminfoRule, defaultIpcsRule, defaultMpstatRule}
 
 	rules, err := s.ListChartScripts()
 	if err == nil && len(rules) > 0 {

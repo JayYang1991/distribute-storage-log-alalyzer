@@ -1,0 +1,861 @@
+package worker
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"regexp"
+	"runtime"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"dist-log-analyzer/internal/model"
+)
+
+func init() {
+	RegisterNativeParser(&mpstatNativeParser{})
+}
+
+type mpstatNativeParser struct{}
+
+func (p *mpstatNativeParser) ID() string {
+	return "native:mpstat"
+}
+
+func (p *mpstatNativeParser) Name() string {
+	return "Go 原生 mpstat CPU 多核引擎 (内置)"
+}
+
+func (p *mpstatNativeParser) Description() string {
+	return "Go 原生高性能解析 mpstat -P ALL 周期性多核 CPU 监控日志，强力过滤日志杂质与非目标行；支持全局汇总(all)与全量独立 CPU 核心在利用率、用户态、内核态、I/O等待及空闲率等多维度深度分析"
+}
+
+func (p *mpstatNativeParser) Match(rule *model.ChartScriptRule, filePath string) bool {
+	if rule == nil {
+		return false
+	}
+	if rule.Interpreter == "native:mpstat" || rule.Interpreter == "native:cpu" {
+		return true
+	}
+	if (rule.ID == "chart_script_mpstat_default" || rule.ID == "chart_script_cpu_default") &&
+		(rule.Interpreter == "" || rule.Interpreter == "native:mpstat" || rule.Interpreter == "native:cpu") {
+		return true
+	}
+
+	fLower := strings.ToLower(filePath)
+	rNameLower := strings.ToLower(rule.Name + " " + rule.Description)
+	if strings.Contains(fLower, "mpstat") ||
+		(strings.Contains(fLower, "cpu") && (strings.Contains(fLower, "stat") || strings.Contains(fLower, "core"))) ||
+		strings.Contains(rNameLower, "mpstat") ||
+		strings.Contains(rNameLower, "cpu -p all") ||
+		strings.Contains(rNameLower, "mpstat -p all") {
+		return true
+	}
+	return false
+}
+
+// 5 大核心 CPU 性能分组定义
+var defaultMpstatGroups = []model.ChartGroupMeta{
+	{ID: "cpu_util", Name: "CPU综合利用率", Unit: "%", Description: "整体及各核心实际计算负荷占比 (%util = 100 - %idle)"},
+	{ID: "cpu_user", Name: "用户态与应用负载", Unit: "%", Description: "应用程序代码执行占比 (%usr)、Nice 低优先级进程 (%nice) 及虚拟机访客模式 (%guest, %gnice)"},
+	{ID: "cpu_sys", Name: "内核系统态与中断", Unit: "%", Description: "操作系统内核态与系统调用耗时 (%sys)、硬件中断处理 (%irq) 与软件网络中断处理 (%soft)"},
+	{ID: "cpu_wait_steal", Name: "I/O等待与虚拟化窃取", Unit: "%", Description: "等待磁盘/网络 I/O 阻塞时间占比 (%iowait) 与被 Hypervisor 虚拟化层抢占窃取时间 (%steal)"},
+	{ID: "cpu_idle", Name: "空闲率", Unit: "%", Description: "CPU 处于无任何任务且无等待 I/O 状态的时间比例 (%idle)"},
+}
+
+type mpstatMetricInfo struct {
+	Group string
+	Label string
+	Unit  string
+}
+
+// 核心指标映射与展示元数据
+var defaultMpstatMetricMap = map[string]mpstatMetricInfo{
+	"%util":   {"CPU综合利用率", "综合利用率 (%util)", "%"},
+	"%usr":    {"用户态与应用负载", "用户态占比 (%usr)", "%"},
+	"%nice":   {"用户态与应用负载", "低优先级用户态 (%nice)", "%"},
+	"%guest":  {"用户态与应用负载", "虚拟化访客模式 (%guest)", "%"},
+	"%gnice":  {"用户态与应用负载", "Nice访客模式 (%gnice)", "%"},
+	"%sys":    {"内核系统态与中断", "系统内核态占比 (%sys)", "%"},
+	"%irq":    {"内核系统态与中断", "硬中断处理 (%irq)", "%"},
+	"%soft":   {"内核系统态与中断", "软中断处理 (%soft)", "%"},
+	"%iowait": {"I/O等待与虚拟化窃取", "I/O等待时间占比 (%iowait)", "%"},
+	"%steal":  {"I/O等待与虚拟化窃取", "虚拟化窃取时间 (%steal)", "%"},
+	"%idle":   {"空闲率", "CPU空闲率 (%idle)", "%"},
+}
+
+var defaultMpstatMetricOrder = []string{
+	"%util",
+	"%usr",
+	"%nice",
+	"%guest",
+	"%gnice",
+	"%sys",
+	"%irq",
+	"%soft",
+	"%iowait",
+	"%steal",
+	"%idle",
+}
+
+var (
+	mpstatCnDateRegex = regexp.MustCompile(`(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日`)
+	mpstatCnTimeRegex = regexp.MustCompile(`(\d{1,2})\s*时\s*(\d{1,2})\s*分\s*(\d{1,2})\s*秒`)
+)
+
+// extractMpstatBannerDate 提取 Linux 系统头中的基准日期 (支持 09/17/26, 2026-09-17, 2026年09月17日 等)
+func extractMpstatBannerDate(line string, currDate *string) bool {
+	lower := strings.ToLower(line)
+	if !strings.HasPrefix(lower, "linux") {
+		return false
+	}
+	// 1. 中文日期：2026年09月17日
+	if m := mpstatCnDateRegex.FindStringSubmatch(line); len(m) == 4 {
+		y, _ := strconv.Atoi(m[1])
+		mo, _ := strconv.Atoi(m[2])
+		d, _ := strconv.Atoi(m[3])
+		*currDate = fmt.Sprintf("%04d-%02d-%02d", y, mo, d)
+		return true
+	}
+	// 2. 其它通用格式 (09/17/26, 2026-09-17)
+	return fastExtractLinuxDate(line, currDate)
+}
+
+// extractMpstatTimestamp 提取并标准化 mpstat 时间戳，支持标准 24 小时制、12 小时制带 AM/PM、中文 HH时MM分SS秒
+func extractMpstatTimestamp(line string, currDate *string, lastHour *int) (string, bool) {
+	// 先尝试 fastExtractTimestamp
+	if ts, ok := fastExtractTimestamp(line, currDate, lastHour); ok {
+		return ts, true
+	}
+
+	// 匹配中文时间：09时10分24秒
+	if m := mpstatCnTimeRegex.FindStringSubmatch(line); len(m) == 4 {
+		hh, _ := strconv.Atoi(m[1])
+		mm, _ := strconv.Atoi(m[2])
+		ss, _ := strconv.Atoi(m[3])
+
+		if *lastHour >= 0 && hh < *lastHour && (*lastHour-hh) >= 12 {
+			if d, err := time.Parse("2006-01-02", *currDate); err == nil {
+				*currDate = d.AddDate(0, 0, 1).Format("2006-01-02")
+			}
+		}
+		*lastHour = hh
+		return fmt.Sprintf("%s %02d:%02d:%02d", *currDate, hh, mm, ss), true
+	}
+
+	return "", false
+}
+
+// mpstatColLayout 记录表头中识别到的 CPU 指标列
+type mpstatColLayout struct {
+	metricCols []string       // 从 CPU 列之后依次的指标名称列表（小写标准化，如 ["%usr", "%nice", "%sys", ...]）
+	colIndex   map[string]int // 指标在数据段中的相对索引
+}
+
+// isMpstatHeaderLine 判定是否为 mpstat 的表头行 (包含 CPU 字段且紧随至少 3 个 % 开头的指标)
+func isMpstatHeaderLine(fields []string) (bool, *mpstatColLayout) {
+	if len(fields) < 5 {
+		return false, nil
+	}
+
+	cpuIdx := -1
+	for i, f := range fields {
+		if strings.EqualFold(f, "CPU") {
+			cpuIdx = i
+			break
+		}
+	}
+	if cpuIdx == -1 || cpuIdx+3 >= len(fields) {
+		return false, nil
+	}
+
+	layout := &mpstatColLayout{
+		metricCols: make([]string, 0, len(fields)-cpuIdx-1),
+		colIndex:   make(map[string]int),
+	}
+
+	percentCount := 0
+	for i := cpuIdx + 1; i < len(fields); i++ {
+		rawCol := fields[i]
+		normCol := strings.ToLower(rawCol)
+		if !strings.HasPrefix(normCol, "%") {
+			normCol = "%" + normCol
+		}
+		if strings.HasPrefix(normCol, "%") {
+			percentCount++
+		}
+		layout.metricCols = append(layout.metricCols, normCol)
+		layout.colIndex[normCol] = len(layout.metricCols) - 1
+	}
+
+	if percentCount < 3 {
+		return false, nil
+	}
+	return true, layout
+}
+
+// defaultFallbackMpstatLayout 缺省标准 mpstat 列布局 (兼容首行表头缺失或丢失的情况)
+func defaultFallbackMpstatLayout() *mpstatColLayout {
+	cols := []string{"%usr", "%nice", "%sys", "%iowait", "%irq", "%soft", "%steal", "%guest", "%gnice", "%idle"}
+	idxMap := make(map[string]int, len(cols))
+	for i, c := range cols {
+		idxMap[c] = i
+	}
+	return &mpstatColLayout{
+		metricCols: cols,
+		colIndex:   idxMap,
+	}
+}
+
+// normalizeCPUTarget 标准化 CPU 标识：
+// "all" -> "all"
+// "0", "1", "2"... -> "cpu0", "cpu1", "cpu2"...
+// "cpu0" -> "cpu0"
+func normalizeCPUTarget(raw string) (string, bool) {
+	lower := strings.ToLower(strings.TrimSpace(raw))
+	if lower == "all" {
+		return "all", true
+	}
+	if strings.HasPrefix(lower, "cpu") {
+		numPart := lower[3:]
+		if _, err := strconv.Atoi(numPart); err == nil {
+			return lower, true
+		}
+	}
+	if _, err := strconv.Atoi(lower); err == nil {
+		return "cpu" + lower, true
+	}
+	return "", false
+}
+
+// sortCPUTargets 对 CPU 目标进行人类直观排序：all 最前，接下来是 cpu0, cpu1, cpu2, ... cpu15 等自然数顺序
+func sortCPUTargets(targets []string) {
+	sort.Slice(targets, func(i, j int) bool {
+		a, b := targets[i], targets[j]
+		if a == "all" {
+			return true
+		}
+		if b == "all" {
+			return false
+		}
+		var numA, numB int
+		var errA, errB error
+		if strings.HasPrefix(a, "cpu") {
+			numA, errA = strconv.Atoi(a[3:])
+		} else {
+			numA, errA = strconv.Atoi(a)
+		}
+		if strings.HasPrefix(b, "cpu") {
+			numB, errB = strconv.Atoi(b[3:])
+		} else {
+			numB, errB = strconv.Atoi(b)
+		}
+		if errA == nil && errB == nil {
+			return numA < numB
+		}
+		return a < b
+	})
+}
+
+type mpstatChunkData struct {
+	timestamps     []string
+	cpuMetrics     map[string]map[string][]float64
+	cpuOrder       []string
+	headerSeenCols map[string]bool
+	err            error
+}
+
+// parseMpstatChunkRange 解析指定文件字节区间内的 mpstat -P ALL 时序数据，具备强力杂质过滤能力
+func parseMpstatChunkRange(
+	ctx context.Context,
+	filePath string,
+	startOffset, endOffset int64,
+	baseDate string,
+	startTimeWindow, endTimeWindow string,
+) (*mpstatChunkData, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	file, err := os.Open(filePath)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+
+	currDate := baseDate
+	lastHour := -1
+
+	var reader *bufio.Reader
+	var bytesConsumed int64
+
+	if startOffset > 0 {
+		if _, err := file.Seek(startOffset, io.SeekStart); err != nil {
+			return nil, err
+		}
+		reader = bufio.NewReaderSize(file, 256*1024)
+		// 丢弃第一行可能被分块截断的残行
+		discarded, err := reader.ReadString('\n')
+		if err != nil {
+			return &mpstatChunkData{
+				cpuMetrics:     make(map[string]map[string][]float64),
+				headerSeenCols: make(map[string]bool),
+			}, nil
+		}
+		bytesConsumed += int64(len(discarded))
+	} else {
+		reader = bufio.NewReaderSize(file, 256*1024)
+	}
+
+	res := &mpstatChunkData{
+		cpuMetrics:     make(map[string]map[string][]float64),
+		headerSeenCols: make(map[string]bool),
+	}
+
+	cpuSeen := make(map[string]bool)
+	var (
+		currentLayout         *mpstatColLayout
+		currentTime           = ""
+		currentBlock          = make(map[string]map[string]float64)
+		inWindow              = true
+		hasSeenFirstTimestamp = (startOffset == 0)
+	)
+
+	flushBlock := func() {
+		if currentTime == "" || !inWindow || len(currentBlock) == 0 {
+			currentBlock = make(map[string]map[string]float64)
+			return
+		}
+
+		res.timestamps = append(res.timestamps, currentTime)
+		for cpuTarget, metricVals := range currentBlock {
+			if !cpuSeen[cpuTarget] {
+				cpuSeen[cpuTarget] = true
+				res.cpuOrder = append(res.cpuOrder, cpuTarget)
+				res.cpuMetrics[cpuTarget] = make(map[string][]float64)
+			}
+			cpuMap := res.cpuMetrics[cpuTarget]
+			for mKey, val := range metricVals {
+				cpuMap[mKey] = append(cpuMap[mKey], val)
+			}
+		}
+
+		// 为该采样时刻可能未上报数据的其他已发现核补齐 0 值，确保等长对齐
+		for _, cpuTarget := range res.cpuOrder {
+			if _, ok := currentBlock[cpuTarget]; !ok {
+				cpuMap := res.cpuMetrics[cpuTarget]
+				for _, mKey := range defaultMpstatMetricOrder {
+					if res.headerSeenCols[mKey] {
+						cpuMap[mKey] = append(cpuMap[mKey], 0.0)
+					}
+				}
+			}
+		}
+
+		currentBlock = make(map[string]map[string]float64)
+	}
+
+	linesRead := 0
+	for {
+		linesRead++
+		if linesRead&0x7FF == 0 && ctx != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if endOffset > 0 && startOffset+bytesConsumed >= endOffset {
+			break
+		}
+
+		lineBytes, isPrefix, err := reader.ReadLine()
+		if err != nil {
+			if err == io.EOF {
+				break
+			}
+			return nil, err
+		}
+		bytesConsumed += int64(len(lineBytes)) + 1
+		for isPrefix {
+			var more []byte
+			more, isPrefix, err = reader.ReadLine()
+			if err != nil {
+				break
+			}
+			bytesConsumed += int64(len(more))
+		}
+
+		line := strings.TrimSpace(string(lineBytes))
+		if line == "" {
+			continue
+		}
+
+		// 1. 尝试提取基准日期 (Linux 5.15 ... 09/17/2026 ...)
+		if currDate == "" && strings.HasPrefix(strings.ToLower(line), "linux") {
+			extractMpstatBannerDate(line, &currDate)
+			continue
+		}
+
+		// 2. 强过滤：彻底剔除 Average: / 平均时间: 汇总行及注释行
+		lineLower := strings.ToLower(line)
+		if strings.HasPrefix(lineLower, "average:") || strings.HasPrefix(lineLower, "average") ||
+			strings.HasPrefix(line, "平均时间:") || strings.HasPrefix(line, "平均时间") ||
+			strings.HasPrefix(line, "#") {
+			continue
+		}
+
+		fields := strings.Fields(line)
+		if len(fields) < 4 {
+			continue
+		}
+
+		// 3. 表头感知与列映射构建
+		if isH, layout := isMpstatHeaderLine(fields); isH {
+			currentLayout = layout
+			for _, col := range layout.metricCols {
+				res.headerSeenCols[col] = true
+			}
+			res.headerSeenCols["%util"] = true // 标记派生利用率
+			continue
+		}
+
+		// 4. 数据行特征解析
+		// mpstat 数据行末尾 M 个 token 必定全部为浮点数值，其前紧邻的 token 为 CPU 标识 (all 或 0, 1...)
+		layout := currentLayout
+		if layout == nil {
+			layout = defaultFallbackMpstatLayout()
+		}
+		numMetricCols := len(layout.metricCols)
+		if len(fields) < numMetricCols+2 {
+			// 列数不足，判定为杂质日志
+			continue
+		}
+
+		cpuTokenIdx := len(fields) - numMetricCols - 1
+		cpuRaw := fields[cpuTokenIdx]
+		cpuTarget, okCPU := normalizeCPUTarget(cpuRaw)
+		if !okCPU {
+			// 不是合法的 CPU 标识符，跳过杂质
+			continue
+		}
+
+		// 验证末尾各列是否为合法的浮点数值
+		valTokens := fields[cpuTokenIdx+1:]
+		metricMap := make(map[string]float64, len(valTokens)+1)
+		allFloatsValid := true
+
+		for i, vStr := range valTokens {
+			val, pErr := strconv.ParseFloat(vStr, 64)
+			if pErr != nil {
+				allFloatsValid = false
+				break
+			}
+			colName := layout.metricCols[i]
+			metricMap[colName] = val
+			res.headerSeenCols[colName] = true
+		}
+
+		if !allFloatsValid {
+			// 不是合法的数据行，跳过杂质日志
+			continue
+		}
+
+		// 计算派生利用率 %util = 100.0 - %idle
+		if idleVal, hasIdle := metricMap["%idle"]; hasIdle {
+			util := math.Round((100.0-idleVal)*100) / 100
+			if util < 0 {
+				util = 0
+			} else if util > 100 {
+				util = 100
+			}
+			metricMap["%util"] = util
+			res.headerSeenCols["%util"] = true
+		}
+
+		// 5. 提取时间戳并标准化
+		timePrefix := strings.Join(fields[:cpuTokenIdx], " ")
+		tStr, okTime := extractMpstatTimestamp(timePrefix, &currDate, &lastHour)
+		if !okTime {
+			// 尝试回退从整行直接提取时间戳
+			tStr, okTime = extractMpstatTimestamp(line, &currDate, &lastHour)
+			if !okTime {
+				continue
+			}
+		}
+
+		// 若在分块首部，对齐到首个完整采样时刻
+		if !hasSeenFirstTimestamp {
+			hasSeenFirstTimestamp = true
+			currentTime = tStr
+		}
+
+		// 判定时间是否跨步进入下一个采样时刻
+		if tStr != currentTime {
+			flushBlock()
+			currentTime = tStr
+
+			// 时间窗口过滤
+			inWindow = true
+			if startTimeWindow != "" && currentTime < startTimeWindow {
+				inWindow = false
+			}
+			if endTimeWindow != "" && currentTime > endTimeWindow {
+				inWindow = false
+			}
+		}
+
+		if !inWindow {
+			continue
+		}
+
+		currentBlock[cpuTarget] = metricMap
+	}
+
+	flushBlock()
+	return res, nil
+}
+
+func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseContext) (*model.ChartDataResponse, error) {
+	filePath := pCtx.TargetFilePath
+	fileInfo := pCtx.FileInfo
+	if fileInfo == nil {
+		fi, err := os.Stat(filePath)
+		if err != nil {
+			return nil, fmt.Errorf("stat log file failed: %w", err)
+		}
+		fileInfo = fi
+	}
+
+	fileSize := fileInfo.Size()
+	baseDate := fileInfo.ModTime().Format("2006-01-02")
+	startTimeWindow := pCtx.StartTime
+	endTimeWindow := pCtx.EndTime
+
+	maxPoints := pCtx.MaxPoints
+	if maxPoints <= 0 {
+		maxPoints = 1500
+	}
+
+	// 探测文件首部，精准提取 Linux banner 基准日期
+	if probeFile, err := os.Open(filePath); err == nil {
+		scanner := bufio.NewScanner(probeFile)
+		linesChecked := 0
+		for scanner.Scan() && linesChecked < 50 {
+			linesChecked++
+			tLine := scanner.Text()
+			if strings.HasPrefix(strings.ToLower(tLine), "linux") {
+				var extractedDate string
+				if extractMpstatBannerDate(tLine, &extractedDate) && extractedDate != "" {
+					baseDate = extractedDate
+					break
+				}
+			}
+		}
+		probeFile.Close()
+	}
+
+	// 多核并行切分策略：大文件 16MB 分块极速吞吐
+	const chunkSize = 16 * 1024 * 1024
+	numWorkers := runtime.NumCPU()
+	if numWorkers < 1 {
+		numWorkers = 1
+	}
+	if numWorkers > 16 {
+		numWorkers = 16
+	}
+
+	type chunkTask struct {
+		idx   int
+		start int64
+		end   int64
+	}
+
+	var tasks []chunkTask
+	if fileSize <= chunkSize {
+		tasks = append(tasks, chunkTask{idx: 0, start: 0, end: fileSize})
+	} else {
+		idx := 0
+		for offset := int64(0); offset < fileSize; offset += chunkSize {
+			end := offset + chunkSize
+			if end > fileSize {
+				end = fileSize
+			}
+			tasks = append(tasks, chunkTask{idx: idx, start: offset, end: end})
+			idx++
+		}
+	}
+
+	chunkResults := make([]*mpstatChunkData, len(tasks))
+	var wg sync.WaitGroup
+	taskCh := make(chan chunkTask, len(tasks))
+	for _, t := range tasks {
+		taskCh <- t
+	}
+	close(taskCh)
+
+	workerCount := numWorkers
+	if len(tasks) < workerCount {
+		workerCount = len(tasks)
+	}
+
+	for i := 0; i < workerCount; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for task := range taskCh {
+				cData, cErr := parseMpstatChunkRange(ctx, filePath, task.start, task.end, baseDate, startTimeWindow, endTimeWindow)
+				if cErr != nil {
+					cData = &mpstatChunkData{err: cErr}
+				}
+				chunkResults[task.idx] = cData
+			}
+		}()
+	}
+	wg.Wait()
+
+	// 顺序聚合各分块数据并消除交界重叠采样
+	var finalTimestamps []string
+	finalCPUMetrics := make(map[string]map[string][]float64)
+	finalCPUOrder := make([]string, 0)
+	cpuSeenGlobal := make(map[string]bool)
+	finalHeaderSeenCols := make(map[string]bool)
+
+	lastTimestampSeen := ""
+
+	for _, c := range chunkResults {
+		if c == nil || c.err != nil {
+			continue
+		}
+		for col := range c.headerSeenCols {
+			finalHeaderSeenCols[col] = true
+		}
+
+		for i, ts := range c.timestamps {
+			if ts == lastTimestampSeen {
+				// 分块交界可能存在重复对齐，跳过首点
+				continue
+			}
+			lastTimestampSeen = ts
+			finalTimestamps = append(finalTimestamps, ts)
+
+			for _, cpuTarget := range c.cpuOrder {
+				if !cpuSeenGlobal[cpuTarget] {
+					cpuSeenGlobal[cpuTarget] = true
+					finalCPUOrder = append(finalCPUOrder, cpuTarget)
+					finalCPUMetrics[cpuTarget] = make(map[string][]float64)
+				}
+			}
+
+			for _, cpuTarget := range finalCPUOrder {
+				targetCPUMap := finalCPUMetrics[cpuTarget]
+				if cpuMap, ok := c.cpuMetrics[cpuTarget]; ok {
+					for _, metricKey := range defaultMpstatMetricOrder {
+						if vals, okV := cpuMap[metricKey]; okV && i < len(vals) {
+							targetCPUMap[metricKey] = append(targetCPUMap[metricKey], vals[i])
+						} else {
+							targetCPUMap[metricKey] = append(targetCPUMap[metricKey], 0.0)
+						}
+					}
+				} else {
+					for _, metricKey := range defaultMpstatMetricOrder {
+						targetCPUMap[metricKey] = append(targetCPUMap[metricKey], 0.0)
+					}
+				}
+			}
+		}
+	}
+
+	// 排序 CPU 目标：all 置顶，其余按 cpu0, cpu1, cpu2... 自然数排序
+	sortCPUTargets(finalCPUOrder)
+
+	// 构建 Series 列表
+	var series []model.ChartSeries
+
+	for _, cpuTarget := range finalCPUOrder {
+		cpuData := finalCPUMetrics[cpuTarget]
+		for _, metricKey := range defaultMpstatMetricOrder {
+			meta, ok := defaultMpstatMetricMap[metricKey]
+			if !ok {
+				continue
+			}
+
+			// 日志中完全不存在该指标列时跳过
+			if !finalHeaderSeenCols[metricKey] {
+				continue
+			}
+
+			vals := cpuData[metricKey]
+			if len(vals) == 0 {
+				continue
+			}
+
+			if len(vals) < len(finalTimestamps) {
+				pad := make([]float64, len(finalTimestamps)-len(vals))
+				vals = append(vals, pad...)
+			} else if len(vals) > len(finalTimestamps) {
+				vals = vals[:len(finalTimestamps)]
+			}
+
+			displayName := fmt.Sprintf("%s %s", cpuTarget, meta.Label)
+			if cpuTarget == "all" {
+				displayName = fmt.Sprintf("整体 %s", meta.Label)
+			}
+
+			series = append(series, model.ChartSeries{
+				Name:      displayName,
+				Group:     meta.Group,
+				Target:    cpuTarget,
+				Metric:    metricKey,
+				Unit:      meta.Unit,
+				ChartType: "line",
+				Tags:      map[string]string{"cpu": cpuTarget},
+				Data:      vals,
+			})
+		}
+	}
+
+	// 仅保留存在实际 Series 的活跃分组
+	activeGroups := make(map[string]bool)
+	groupMetricNames := make(map[string][]string)
+	groupUnits := make(map[string]string)
+	for _, s := range series {
+		activeGroups[s.Group] = true
+		found := false
+		for _, m := range groupMetricNames[s.Group] {
+			if m == s.Metric {
+				found = true
+				break
+			}
+		}
+		if !found && s.Metric != "" {
+			groupMetricNames[s.Group] = append(groupMetricNames[s.Group], s.Metric)
+		}
+		if s.Unit != "" && groupUnits[s.Group] == "" {
+			groupUnits[s.Group] = s.Unit
+		}
+	}
+
+	var finalGroups []model.ChartGroupMeta
+	for _, g := range defaultMpstatGroups {
+		if activeGroups[g.Name] {
+			gCopy := g
+			if mList := groupMetricNames[g.Name]; len(mList) > 0 {
+				gCopy.Description = fmt.Sprintf("各 CPU 核心%s (%s)", g.Name, strings.Join(mList, ", "))
+			}
+			if u := groupUnits[g.Name]; u != "" {
+				gCopy.Unit = u
+			}
+			finalGroups = append(finalGroups, gCopy)
+		}
+	}
+
+	rawTotal := len(finalTimestamps)
+	resp := &model.ChartDataResponse{
+		Title:       "Linux mpstat CPU 多核时序性能分析",
+		Description: "Go 原生流式高性能多核 CPU 解析引擎，涵盖全局负载及各独立核心在综合利用率、用户态、内核态、I/O等待及空闲率等多维度呈现",
+		XAxis: model.ChartXAxis{
+			Label: "采样时间",
+			Type:  "time",
+			Data:  finalTimestamps,
+		},
+		Groups:      finalGroups,
+		Series:      series,
+		TotalPoints: rawTotal,
+	}
+
+	// 1. 基于原始高精数据检测异常突变
+	// 针对 CPU 监控场景，内置业务级阈值巡检（高负载、I/O 瓶颈、软中断风暴、虚拟化 CPU 窃取）
+	var allRawAnomalies []model.ChartAnomaly
+	for _, s := range series {
+		// 仅对 overall 或各 core 独立运行业务域阈值告警
+		for idx, val := range s.Data {
+			if idx >= len(finalTimestamps) {
+				break
+			}
+			tStr := finalTimestamps[idx]
+			if s.Metric == "%util" && val >= 90.0 {
+				allRawAnomalies = append(allRawAnomalies, model.ChartAnomaly{
+					Time:       tStr,
+					Index:      idx,
+					Metric:     s.Name,
+					Value:      val,
+					Severity:   "CRITICAL",
+					Reason:     fmt.Sprintf("%s 综合利用率达到 %.2f%%，处于极端高负荷状态", s.Name, val),
+					LineNumber: idx + 1,
+				})
+			} else if s.Metric == "%iowait" && val >= 30.0 {
+				allRawAnomalies = append(allRawAnomalies, model.ChartAnomaly{
+					Time:       tStr,
+					Index:      idx,
+					Metric:     s.Name,
+					Value:      val,
+					Severity:   "WARNING",
+					Reason:     fmt.Sprintf("%s 等待 I/O 耗时占比高达 %.2f%%，存在严重磁盘或存储网络瓶颈", s.Name, val),
+					LineNumber: idx + 1,
+				})
+			} else if s.Metric == "%soft" && val >= 20.0 {
+				allRawAnomalies = append(allRawAnomalies, model.ChartAnomaly{
+					Time:       tStr,
+					Index:      idx,
+					Metric:     s.Name,
+					Value:      val,
+					Severity:   "WARNING",
+					Reason:     fmt.Sprintf("%s 软中断消耗高达 %.2f%%，疑似网卡软中断倾斜或网络报文风暴", s.Name, val),
+					LineNumber: idx + 1,
+				})
+			} else if s.Metric == "%steal" && val >= 15.0 {
+				allRawAnomalies = append(allRawAnomalies, model.ChartAnomaly{
+					Time:       tStr,
+					Index:      idx,
+					Metric:     s.Name,
+					Value:      val,
+					Severity:   "WARNING",
+					Reason:     fmt.Sprintf("%s 被 Hypervisor 窃取 CPU 达到 %.2f%%，宿主机底层计算资源超卖严重", s.Name, val),
+					LineNumber: idx + 1,
+				})
+			}
+		}
+	}
+
+	// 补充通用统计学突变检测
+	groupSeriesMap := make(map[string][]model.ChartSeries)
+	for _, s := range series {
+		groupSeriesMap[s.Group] = append(groupSeriesMap[s.Group], s)
+	}
+	for _, gMeta := range finalGroups {
+		if gSeries, ok := groupSeriesMap[gMeta.Name]; ok && len(gSeries) > 0 {
+			gAnomalies := DetectAnomalies(finalTimestamps, gSeries)
+			allRawAnomalies = append(allRawAnomalies, gAnomalies...)
+		}
+	}
+	resp.Anomalies = allRawAnomalies
+
+	// 2. 极值降采样 (保证 100% 突变保留)
+	if rawTotal > maxPoints {
+		downsampledResp := downsampleMinMax(*resp, maxPoints)
+		downsampledResp.Downsampled = true
+		downsampledResp.Resolution = fmt.Sprintf("Go原生 mpstat 引擎 (多核并行 %d核并发, 降采样全景 %d点)", numWorkers, len(downsampledResp.XAxis.Data))
+		resp = &downsampledResp
+	} else {
+		resp.Downsampled = false
+		if rawTotal > 0 {
+			resp.Resolution = fmt.Sprintf("Go原生 mpstat 引擎 (多核并行 %d核并发, 高精原始 %d点)", numWorkers, rawTotal)
+		} else {
+			resp.Resolution = "无数据"
+		}
+	}
+
+	if len(resp.XAxis.Data) > 0 {
+		resp.StartTime = resp.XAxis.Data[0]
+		resp.EndTime = resp.XAxis.Data[len(resp.XAxis.Data)-1]
+	}
+
+	// 3. 若指定了目标分组，按分组做列投影切片过滤与突变 Top 100 降序整理
+	if pCtx.TargetGroup != "" && pCtx.TargetGroup != "__all__" {
+		resp = filterResponseByGroup(resp, pCtx.TargetGroup)
+	}
+
+	return resp, nil
+}
