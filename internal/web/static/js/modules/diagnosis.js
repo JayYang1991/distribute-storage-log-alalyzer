@@ -108,51 +108,49 @@
     if (groups.length > 0) {
       eventsHtml = groups.map(g => {
         const sevClass = (g.severity || "warning").toLowerCase();
-        const descList = Array.from(g.descriptions);
-        const descHtml = descList.length > 0 ? `
-          <div style="margin-top: 8px; font-size: 13px; color: #38bdf8; font-weight: 500; background: rgba(56, 189, 248, 0.08); padding: 6px 12px; border-radius: 4px; border-left: 3px solid #38bdf8;">
-            🔍 <strong>故障诊断结论:</strong>
-            ${descList.length === 1 
-              ? `<span>${this.escape(descList[0])}</span>`
-              : `<ul style="margin: 4px 0 0 16px; padding: 0;">${descList.map(d => `<li>${this.escape(d)}</li>`).join("")}</ul>`
-            }
-          </div>
-        ` : '';
 
         const maxInit = 20;
         const initialEvents = g.events.slice(0, maxInit);
         const extraEvents = g.events.slice(maxInit);
 
         const renderEventItem = (ev, subIdx) => {
+          const itemSevClass = (ev.severity || g.severity || "warning").toLowerCase();
           return `
-            <div class="diag-sub-event-item">
+            <div class="diag-event-item ${itemSevClass}" style="margin-top: 10px; margin-bottom: 10px;">
               <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-wrap: wrap; gap: 6px;">
-                <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                  <span style="font-size: 12px; font-weight: 600; color: #f1f5f9;">#${subIdx + 1}</span>
-                  ${ev.timestamp ? `<span style="font-size: 11px; color: var(--text-dim);">${this.escape(ev.timestamp)}</span>` : ''}
-                  <span style="font-size: 12px; color: var(--text-muted);">
-                    位置: <code>${this.escape(ev.file_path)} : 第 ${ev.line_number} 行</code>
-                  </span>
+                <div>
+                  <span class="badge badge-${itemSevClass}">${ev.severity || g.severity}</span>
+                  <strong style="margin-left: 8px;">#${subIdx + 1} ${this.escape(ev.rule_name || g.rule_name)}</strong>
+                  <span style="color: var(--text-dim); font-size: 11px; margin-left: 6px;">[组件: ${this.escape(ev.storage_type || g.storage_type)}]</span>
                 </div>
-                <div style="display: flex; align-items: center; gap: 6px;">
+                <div style="display: flex; align-items: center; gap: 8px;">
                   ${rep.archive_id && ev.file_path ? `
                     <button class="btn btn-xs btn-primary" style="font-size: 10px; padding: 2px 7px;" 
                       onclick="event.stopPropagation(); app.openViewerAndJump('${this.escape(rep.archive_id)}', '${this.escape(ev.file_path)}', ${ev.line_number})" 
                       title="在解包查看器中定位此行并阅读上下文">👁️ 定位查看</button>
                   ` : ''}
                   <button class="btn btn-xs" style="background: rgba(239, 68, 68, 0.1); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.25); font-size: 10px; padding: 2px 6px; cursor: pointer;" 
-                    onclick="event.stopPropagation(); app.openAddNoiseModal({ pattern: '${this.escape(ev.matched_content)}', filePath: '${this.escape(ev.file_path)}', storageType: '${this.escape(ev.storage_type)}', reason: '针对规则【${this.escape(ev.rule_name)}】手动标记误报' })" 
+                    onclick="event.stopPropagation(); app.openAddNoiseModal({ pattern: '${this.escape(ev.matched_content)}', filePath: '${this.escape(ev.file_path)}', storageType: '${this.escape(ev.storage_type)}', reason: '针对规则【${this.escape(ev.rule_name || g.rule_name)}】手动标记误报' })" 
                     title="标记此类日志为非致命误报，后续AI分析将自动免疫过滤">🚫 标记误报</button>
+                  <span style="font-size: 11px; color: var(--text-dim);">${this.escape(ev.timestamp || '')}</span>
                 </div>
               </div>
-              ${ev.description && descList.length > 1 ? `
-                <div style="font-size: 12px; color: #38bdf8; margin-bottom: 4px;">
-                  📌 细分结论: ${this.escape(ev.description)}
+              ${ev.description ? `
+                <div style="font-size: 13px; color: #38bdf8; font-weight: 600; margin-bottom: 6px; background: rgba(56, 189, 248, 0.08); padding: 5px 10px; border-radius: 4px; border-left: 3px solid #38bdf8;">
+                  🔍 故障诊断结论: ${this.escape(ev.description)}
                 </div>
               ` : ''}
-              <div class="hit-line-content" style="font-size: 12px; margin-top: 4px;">
+              <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 6px;">
+                位置: <code>${this.escape(ev.file_path)} : 第 ${ev.line_number} 行</code>
+              </div>
+              <div class="hit-line-content" style="font-size: 12px; margin-bottom: 8px;">
                 ${this.escape(ev.matched_content)}
               </div>
+              ${(ev.suggestion || g.suggestion) ? `
+                <div class="diag-suggestion">
+                  💡 <strong>专家排查处置指引:</strong> ${this.escape(ev.suggestion || g.suggestion)}
+                </div>
+              ` : ''}
             </div>
           `;
         };
@@ -164,7 +162,7 @@
             <div id="${g.id}-extra" style="display: none;">
               ${extraEvents.map((ev, i) => renderEventItem(ev, maxInit + i)).join("")}
             </div>
-            <div id="${g.id}-more-btn" style="text-align: center; margin-top: 10px;">
+            <div id="${g.id}-more-btn" style="text-align: center; margin-top: 10px; margin-bottom: 6px;">
               <button class="btn btn-xs btn-outline" style="font-size: 11px; padding: 3px 12px;" onclick="event.stopPropagation(); app.showMoreDiagSubEvents('${g.id}')">
                 🔽 展开剩余 ${extraEvents.length} 处匹配明细...
               </button>
@@ -188,22 +186,10 @@
                   <span id="${g.id}-hint">点击展开明细 ▾</span>
                 </div>
               </div>
-
-              ${descHtml}
-
-              ${g.suggestion ? `
-                <div class="diag-suggestion" style="margin-top: 8px; font-size: 12px;">
-                  💡 <strong>专家排查处置指引:</strong> ${this.escape(g.suggestion)}
-                </div>
-              ` : ''}
             </div>
 
             <div class="diag-rule-body" id="${g.id}-body" style="display: none;">
-              <div style="margin: 10px 0 6px 0; font-size: 12px; color: var(--text-dim); display: flex; justify-content: space-between; align-items: center;">
-                <span>📋 命中明细日志列表 (共 ${g.events.length} 条):</span>
-                <span style="font-size: 11px; color: var(--text-dim);">点击【👁️ 定位查看】直达文件具体行</span>
-              </div>
-              <div class="diag-sub-events-container">
+              <div class="diag-sub-events-container" style="padding-top: 6px;">
                 ${initialHtml}
                 ${extraHtml}
               </div>
