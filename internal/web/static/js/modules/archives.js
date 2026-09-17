@@ -1,0 +1,846 @@
+// 分布式系统日志分析系统 - 日志上传与归档包管理模块
+
+(function() {
+  const app = window.app || {};
+  Object.assign(app, {
+  // ================= 日志上传与归档 =================
+
+  setArchiveScope(scope) {
+    this.archiveScope = scope;
+    const btnAll = document.getElementById("btn-archive-scope-all");
+    const btnMine = document.getElementById("btn-archive-scope-mine");
+    if (btnAll && btnMine) {
+      if (scope === "mine") {
+        btnAll.classList.remove("btn-primary");
+        btnAll.classList.add("btn-secondary");
+        btnMine.classList.remove("btn-secondary");
+        btnMine.classList.add("btn-primary");
+      } else {
+        btnMine.classList.remove("btn-primary");
+        btnMine.classList.add("btn-secondary");
+        btnAll.classList.remove("btn-secondary");
+        btnAll.classList.add("btn-primary");
+      }
+    }
+    this.loadArchives();
+  },
+
+  async loadArchives(silent = false) {
+    try {
+      const url = this.archiveScope === "mine" ? "/api/archives?scope=mine" : "/api/archives";
+      const res = await this.api(url);
+      if (res.ok) {
+        const data = await res.json();
+        this.archives = Array.isArray(data) ? data : [];
+        this.renderArchives();
+
+        const hasActiveTasks = this.archives.some(a => 
+          (a.status !== "ready" && a.status !== "failed") || 
+          (a.status === "ready" && (a.diagnose_status === "running" || (!a.has_report && a.diagnose_status !== "failed" && a.diagnose_status !== "completed")))
+        );
+        if (hasActiveTasks) {
+          if (!this._archivePollTimer) {
+            this._archivePollTimer = setTimeout(() => {
+              this._archivePollTimer = null;
+              this.loadArchives(true);
+            }, 3000);
+          }
+        } else if (this._archivePollTimer) {
+          clearTimeout(this._archivePollTimer);
+          this._archivePollTimer = null;
+        }
+      }
+    } catch (e) {
+      if (!silent) console.error(e);
+    }
+  },
+
+  renderArchives() {
+    const renderTable = (tbodyId, isRecentOnly) => {
+      const tbody = document.querySelector(tbodyId);
+      if (!tbody) return;
+      tbody.innerHTML = "";
+
+      let list = isRecentOnly ? this.archives.slice(0, 5) : this.archives;
+
+      // 按当前选定列执行排序
+      if (!isRecentOnly && this.archiveSortCol) {
+        list = [...list].sort((a, b) => {
+          let valA = a[this.archiveSortCol];
+          let valB = b[this.archiveSortCol];
+          if (valA === undefined || valA === null) valA = "";
+          if (valB === undefined || valB === null) valB = "";
+          if (typeof valA === "string") valA = valA.toLowerCase();
+          if (typeof valB === "string") valB = valB.toLowerCase();
+          let cmp = 0;
+          if (valA < valB) cmp = -1;
+          else if (valA > valB) cmp = 1;
+          return this.archiveSortDir === "asc" ? cmp : -cmp;
+        });
+      }
+
+      if (!isRecentOnly && this.archiveFilterText) {
+        const q = this.archiveFilterText.toLowerCase();
+        list = list.filter(a => {
+          if (a.filename && a.filename.toLowerCase().includes(q)) return true;
+          if (a.remark && a.remark.toLowerCase().includes(q)) return true;
+          if (a.tags && a.tags.some(t => t.toLowerCase().includes(q))) return true;
+          return false;
+        });
+      }
+
+      if (list.length === 0) {
+        if (!isRecentOnly && this.archiveFilterText) {
+          tbody.innerHTML = `<tr><td colspan="11" style="text-align: center; color: var(--text-dim); padding: 24px;">未找到匹配 “<strong>${this.escape(this.archiveFilterText)}</strong>” 的日志包，<a href="javascript:void(0)" onclick="app.clearArchiveFilter()" style="color: var(--primary); text-decoration: underline;">点击清空筛选条件</a></td></tr>`;
+        } else {
+          tbody.innerHTML = `<tr><td colspan="${isRecentOnly ? 7 : 11}" style="text-align: center; color: var(--text-dim); padding: 24px;">暂无日志归档包，请点击上方“上传日志包”按钮开始分析</td></tr>`;
+        }
+        return;
+      }
+
+      list.forEach(a => {
+        const tr = document.createElement("tr");
+        const sizeMB = (a.size / (1024 * 1024)).toFixed(2);
+        const isReady = a.status === "ready";
+        const isFailed = a.status === "failed";
+        const isDiagnosing = isReady && (a.diagnose_status === "running" || (!a.has_report && a.diagnose_status !== "failed" && a.diagnose_status !== "completed"));
+        const hasReport = isReady && (a.has_report || a.diagnose_status === "completed");
+
+        let statusBadge = "";
+        if (isFailed) {
+          const errInfo = this.formatArchiveError(a.error_msg);
+          statusBadge = `
+            <div style="display: flex; flex-direction: column; gap: 4px; align-items: flex-start;">
+              <span class="badge badge-danger">失败</span>
+              <span class="archive-error-tag" onclick="app.showArchiveError('${a.id}')" title="点击查看详细失败原因与处置方案">
+                ${errInfo.icon} ${this.escape(errInfo.title)}
+              </span>
+            </div>
+          `;
+        } else if (isDiagnosing) {
+          statusBadge = '<span class="badge badge-info" style="display:inline-flex; align-items:center; gap:4px;"><span style="display:inline-block; width:8px; height:8px; border:2px solid currentColor; border-right-color:transparent; border-radius:50%; animation:spin 1s linear infinite;"></span>解包就绪/诊断中</span>';
+        } else if (isReady) {
+          statusBadge = '<span class="badge badge-success">分析就绪</span>';
+        } else {
+          statusBadge = '<span class="badge badge-warning">解包中...</span>';
+        }
+
+        let reportBtn = "";
+        if (hasReport) {
+          reportBtn = `<button class="btn btn-primary btn-sm" onclick="app.viewDiagnosis('${a.id}')">🛡️ 报告</button>`;
+        } else if (isDiagnosing) {
+          reportBtn = `<button class="btn btn-secondary btn-sm" disabled style="opacity:0.75; cursor:wait;" title="诊断分析正在后台执行中，稍候完成后将自动开放报告">⏳ 诊断中...</button>`;
+        } else if (a.diagnose_status === "failed") {
+          reportBtn = `<button class="btn btn-warning btn-sm" onclick="app.retryArchive('${a.id}')" title="后台诊断发生异常，点击可重试">⚠️ 重试诊断</button>`;
+        } else {
+          reportBtn = `<button class="btn btn-primary btn-sm" onclick="app.viewDiagnosis('${a.id}')">🛡️ 报告</button>`;
+        }
+
+        const storageNodeBadge = a.storage_node_name
+          ? `<span class="badge badge-info" title="${this.escape(a.extract_path || '')}">💾 ${this.escape(a.storage_node_name)}</span>`
+          : (a.assigned_worker ? `<span class="badge badge-info">${this.escape(a.assigned_worker)}</span>` : '<span class="badge badge-muted">管理节点本地</span>');
+
+        const isManagerOrOwner = this.currentUser && (this.currentUser.role === "admin" || a.username === this.currentUser.username);
+
+        if (isRecentOnly) {
+          tr.innerHTML = `
+            <td><strong>${this.escape(a.filename)}</strong></td>
+            <td>${this.escape(a.username)}</td>
+            <td>${sizeMB} MB</td>
+            <td>${a.file_count || 0}</td>
+            <td>${statusBadge}</td>
+            <td>${new Date(a.upload_time).toLocaleString()}</td>
+            <td>
+              ${isReady ? `
+                <button class="btn btn-secondary btn-sm" onclick="app.viewFiles('${a.id}')">📁 浏览</button>
+                ${reportBtn}
+                <button class="btn btn-secondary btn-sm" title="一键生成整包分享链接" onclick="app.shareArchive('${a.id}')">🔗 分享</button>
+                <button class="btn btn-secondary btn-sm" title="下载原日志压缩包" onclick="app.downloadArchive('${a.id}')">📥 下载</button>
+              ` : (a.status === 'failed' ? `
+                <button class="btn btn-danger btn-sm" title="查看详细失败原因与解决方案" onclick="app.showArchiveError('${a.id}')">❓ 原因</button>
+                ${isManagerOrOwner ? `<button class="btn btn-warning btn-sm" title="重新尝试解包与分析" onclick="app.retryArchive('${a.id}')">🔄 重试</button>` : ''}
+              ` : '-')}
+            </td>
+          `;
+        } else {
+          let tagsHtml = "";
+          if (a.tags && a.tags.length > 0) {
+            tagsHtml = `<div style="display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 2px;">` +
+              a.tags.map(t => `<span class="badge-tag" onclick="app.setArchiveTagFilter('${this.escape(t)}')" title="点击筛选此标签">🏷️ ${this.escape(t)}</span>`).join("") +
+              `</div>`;
+          } else {
+            tagsHtml = `<div style="color: var(--text-dim); font-size: 11px; margin-bottom: 2px;">无标签</div>`;
+          }
+          let remarkHtml = "";
+          if (a.remark) {
+            remarkHtml = `<div class="archive-remark" title="${this.escape(a.remark)}">📝 ${this.escape(a.remark)}</div>`;
+          }
+
+          const pinBadge = a.pinned
+            ? `<span class="badge badge-warning" style="${isManagerOrOwner ? 'cursor: pointer;' : ''}" onclick="${isManagerOrOwner ? `app.toggleArchivePin('${a.id}', false)` : ''}" title="已锁定保护：免除生命周期超期和磁盘高水位自愈清理。${isManagerOrOwner ? '点击可解除锁定' : ''}">🔒 已保护</span>`
+            : `<span class="badge badge-muted" style="${isManagerOrOwner ? 'cursor: pointer;' : ''}" onclick="${isManagerOrOwner ? `app.toggleArchivePin('${a.id}', true)` : ''}" title="未锁定：受保留天数与紧急水位自愈清理管理。${isManagerOrOwner ? '点击可开启保护锁定' : ''}">未保护</span>`;
+
+          tr.innerHTML = `
+            <td>
+              <div style="display: flex; align-items: center; gap: 6px;">
+                ${pinBadge}
+                <strong>${this.escape(a.filename)}</strong>
+              </div>
+            </td>
+            <td><span class="badge badge-muted" style="font-size: 11px;">👤 ${this.escape(a.username || '-')}</span></td>
+            <td>${tagsHtml}${remarkHtml}</td>
+            <td><code>.${a.format}</code></td>
+            <td>${sizeMB} MB</td>
+            <td>${a.file_count || 0}</td>
+            <td>${a.total_lines ? a.total_lines.toLocaleString() : 0}</td>
+            <td>${storageNodeBadge}</td>
+            <td>${statusBadge}</td>
+            <td>${new Date(a.upload_time).toLocaleString()}</td>
+            <td>
+              ${isReady ? `
+                <button class="btn btn-secondary btn-sm" onclick="app.viewFiles('${a.id}')">📁 浏览</button>
+                ${reportBtn}
+                <button class="btn btn-secondary btn-sm" title="一键生成整包分享链接" onclick="app.shareArchive('${a.id}')">🔗 分享</button>
+                <button class="btn btn-secondary btn-sm" title="下载原日志压缩包" onclick="app.downloadArchive('${a.id}')">📥 下载</button>
+              ` : ''}
+              ${a.status === 'failed' ? `
+                <button class="btn btn-danger btn-sm" title="查看详细失败原因与解决方案" onclick="app.showArchiveError('${a.id}')">❓ 原因</button>
+                ${isManagerOrOwner ? `<button class="btn btn-warning btn-sm" title="重新尝试解包与分析" onclick="app.retryArchive('${a.id}')">🔄 重试</button>` : ''}
+              ` : ''}
+              ${isManagerOrOwner ? `
+                <button class="btn btn-sm ${a.pinned ? 'btn-warning' : 'btn-secondary'}" title="${a.pinned ? '点击解除保护锁定' : '点击开启保护锁定 (免除自动清理)'}" onclick="app.toggleArchivePin('${a.id}', ${!a.pinned})">${a.pinned ? '🔓 解锁' : '🔒 保护'}</button>
+                <button class="btn btn-secondary btn-sm" title="修改标签与备注" onclick="app.openEditArchiveMetaModal('${a.id}')">🏷️ 标记</button>
+                <button class="btn btn-danger btn-sm" onclick="app.deleteArchive('${a.id}')">删除</button>
+              ` : ''}
+            </td>
+          `;
+        }
+        tbody.appendChild(tr);
+      });
+    };
+
+    renderTable("#table-recent-archives tbody", true);
+    renderTable("#table-all-archives tbody", false);
+  },
+
+  formatArchiveError(errorMsg) {
+    if (!errorMsg) {
+      return {
+        title: "分析失败",
+        icon: "⚠️",
+        detail: "系统未捕获到具体的异常描述信息。",
+        solution: "建议直接点击“🔄 重新调度分析”，若仍失败请检查后台系统运行日志。"
+      };
+    }
+    const lower = errorMsg.toLowerCase();
+    if (lower.includes("no space left on device") || lower.includes("space left") || lower.includes("disk full") || lower.includes("存储空间不足") || lower.includes("磁盘空间不足")) {
+      return {
+        title: "磁盘存储空间不足",
+        icon: "💾",
+        detail: "目标节点存储磁盘或操作系统根分区已无剩余可用写入空间，无法完成大文件解压缩落盘。",
+        solution: "建议处置方案：\n1. 清理目标节点磁盘无用文件或扩容 LVM 存储逻辑卷（如 lvextend）；\n2. 将日志归档存储路径配置或软链接至大容量物理数据盘（如专属挂载的 SSD/HDD 盘）；\n3. 完成磁盘空间扩充后，直接点击下方“🔄 重新调度分析”一键恢复分析！"
+      };
+    }
+    if (lower.includes("permission denied") || lower.includes("access denied") || lower.includes("权限不足")) {
+      return {
+        title: "磁盘目录写入权限不足",
+        icon: "🔒",
+        detail: "分析进程缺少向目标数据存储目录写入或创建解压文件的系统读写权限。",
+        solution: "建议处置方案：请检查目标节点运行用户的读写权限（如 chown/chmod 数据存储目录）后点击重试。"
+      };
+    }
+    if (lower.includes("connection refused") || lower.includes("timeout") || lower.includes("no route to host") || lower.includes("network") || lower.includes("节点通信")) {
+      return {
+        title: "存储业务节点通信异常/离线",
+        icon: "🌐",
+        detail: "管理节点向分派的 Worker 存储节点发起通信调度时连接超时或被拒绝连接。",
+        solution: "建议处置方案：请检查对应 Worker 节点服务运行状态与端口监听（8081/8082等），确认网络通畅后点击重试。"
+      };
+    }
+    if (lower.includes("unexpected eof") || lower.includes("invalid header") || lower.includes("corrupted") || lower.includes("损坏") || lower.includes("unrecognized archive")) {
+      return {
+        title: "压缩文件损坏或格式不完整",
+        icon: "📦",
+        detail: "日志压缩包在上传传输过程中损坏、截断或解压算法无法识别文件头结构。",
+        solution: "建议处置方案：请使用 tar/gzip 等工具检查原压缩包完整性，重新打包后重新上传。"
+      };
+    }
+    if (lower.includes("killed") || lower.includes("out of memory") || lower.includes("oom")) {
+      return {
+        title: "系统内存耗尽 (OOM Killed)",
+        icon: "⚡",
+        detail: "解压或分析过程占用了过多系统内存被操作系统内核 OOM 保护机制强制终止。",
+        solution: "建议处置方案：提升虚拟机/物理机内存容量，或配置系统 Swap 交换空间后重试。"
+      };
+    }
+    return {
+      title: "解包分析失败",
+      icon: "⚠️",
+      detail: errorMsg.length > 80 ? errorMsg.substring(0, 80) + "..." : errorMsg,
+      solution: "建议处置方案：确认存储与系统运行环境正常后点击“🔄 重新调度分析”，或核对下方底层系统错误输出排查。"
+    };
+  },
+
+  showArchiveError(archiveID) {
+    const a = this.archives.find(item => item.id === archiveID);
+    if (!a) return;
+    const errInfo = this.formatArchiveError(a.error_msg);
+    document.getElementById("archive-error-icon").innerText = errInfo.icon;
+    document.getElementById("archive-error-title").innerText = errInfo.title;
+    document.getElementById("archive-error-detail").innerText = errInfo.detail;
+    document.getElementById("archive-error-solution").innerText = errInfo.solution;
+    document.getElementById("archive-error-meta").innerText = `归档包: ${a.filename} | 存储节点: ${a.storage_node_name || a.assigned_worker || '本地存储'} | 上传时间: ${new Date(a.upload_time).toLocaleString()}`;
+    document.getElementById("archive-error-raw").innerText = a.error_msg || "无底层详细报错信息";
+    this.currentErrorArchiveID = a.id;
+    this.openModal("modal-archive-error");
+  },
+
+  retryArchiveFromModal() {
+    if (this.currentErrorArchiveID) {
+      this.retryArchive(this.currentErrorArchiveID);
+      this.closeModal("modal-archive-error");
+    }
+  },
+
+  async retryArchive(id) {
+    const res = await this.api(`/api/archives/${id}/retry`, "POST");
+    if (res && res.error) {
+      alert("重新调度分析失败: " + res.error);
+      return;
+    }
+    this.loadArchives();
+    setTimeout(() => this.loadArchives(), 2000);
+    setTimeout(() => this.loadArchives(), 5000);
+  },
+
+  filterArchives(val) {
+    this.archiveFilterText = (val || "").trim();
+    const btnClear = document.getElementById("btn-clear-archive-filter");
+    if (btnClear) {
+      btnClear.style.display = this.archiveFilterText ? "inline-block" : "none";
+    }
+    this.renderArchives();
+  },
+
+  clearArchiveFilter() {
+    this.archiveFilterText = "";
+    const input = document.getElementById("archive-filter-input");
+    if (input) input.value = "";
+    const btnClear = document.getElementById("btn-clear-archive-filter");
+    if (btnClear) btnClear.style.display = "none";
+    this.renderArchives();
+  },
+
+  setArchiveTagFilter(tag) {
+    const input = document.getElementById("archive-filter-input");
+    if (input) input.value = tag;
+    this.filterArchives(tag);
+  },
+
+  openEditArchiveMetaModal(id) {
+    const a = this.archives.find(item => item.id === id);
+    if (!a) return;
+    document.getElementById("archive-meta-id").value = a.id;
+    document.getElementById("archive-meta-filename").value = a.filename;
+    const tagsInput = document.getElementById("archive-meta-tags");
+    tagsInput.value = (a.tags || []).join(", ");
+    tagsInput.classList.remove("input-error", "input-valid");
+    const tip = document.getElementById("archive-meta-tag-tip");
+    if (tip) {
+      tip.style.display = "none";
+      tip.innerText = "";
+    }
+    document.getElementById("archive-meta-remark").value = a.remark || "";
+    this.openModal("modal-archive-meta");
+  },
+
+  async submitArchiveMeta() {
+    const id = document.getElementById("archive-meta-id").value;
+    const tagsInput = document.getElementById("archive-meta-tags");
+    const tagsVal = tagsInput ? tagsInput.value.trim() : "";
+    const remarkVal = document.getElementById("archive-meta-remark").value;
+
+    if (!tagsVal) {
+      alert("⚠️ 归档标签不能为空，标签为归档的唯一标识！");
+      tagsInput?.focus();
+      return;
+    }
+
+    try {
+      const checkRes = await this.api(`/api/archives/check-tag?tag=${encodeURIComponent(tagsVal)}&exclude_id=${encodeURIComponent(id)}`);
+      if (checkRes.ok) {
+        const checkData = await checkRes.json();
+        if (checkData.exists) {
+          alert(`⚠️ 标签 “${checkData.tag || tagsVal}” 已被归档包 [${checkData.matched_filename || '其他归档'}] 占用，归档标签必须保持全系统唯一！`);
+          tagsInput?.classList.add("input-error");
+          tagsInput?.focus();
+          return;
+        }
+      }
+    } catch (e) {}
+
+    const res = await this.api(`/api/archives/${id}`, "PUT", {
+      tags: tagsVal,
+      remark: remarkVal
+    });
+
+    if (!res.ok) {
+      alert("更新标签备注失败: " + (await res.text()));
+      return;
+    }
+
+    this.closeModal("modal-archive-meta");
+    this.loadArchives();
+  },
+
+  // 归档标签实时查重与唯一性校验交互绑定
+  bindTagValidation() {
+    const uploadTagsInput = document.getElementById("upload-tags");
+    const uploadTip = document.getElementById("upload-tag-tip");
+    let uploadTimer = null;
+
+    if (uploadTagsInput && uploadTip) {
+      const checkUploadTag = async () => {
+        const val = uploadTagsInput.value.trim();
+        if (!val) {
+          uploadTagsInput.classList.remove("input-error", "input-valid");
+          uploadTip.style.display = "none";
+          uploadTip.className = "";
+          uploadTip.innerText = "";
+          return;
+        }
+
+        // 优先本地快速比对现有归档
+        const localDup = (this.archives || []).find(a => 
+          (a.tags || []).some(t => t.trim().toLowerCase() === val.toLowerCase())
+        );
+        if (localDup) {
+          uploadTagsInput.classList.add("input-error");
+          uploadTagsInput.classList.remove("input-valid");
+          uploadTip.className = "tag-tip-error";
+          uploadTip.innerText = `⚠️ 标签 “${val}” 已被归档 [${localDup.filename}] 占用，标签作为唯一标识不能重复！`;
+          uploadTip.style.display = "flex";
+          return;
+        }
+
+        // 向后端精准核实
+        try {
+          const res = await this.api(`/api/archives/check-tag?tag=${encodeURIComponent(val)}`);
+          if (res.ok) {
+            const data = await res.json();
+            if (data.exists) {
+              uploadTagsInput.classList.add("input-error");
+              uploadTagsInput.classList.remove("input-valid");
+              uploadTip.className = "tag-tip-error";
+              uploadTip.innerText = `⚠️ 标签 “${data.tag || val}” 已被归档 [${data.matched_filename || '已有归档'}] 占用，标签作为唯一标识不能重复！`;
+              uploadTip.style.display = "flex";
+              return;
+            }
+          }
+        } catch (e) {}
+
+        uploadTagsInput.classList.remove("input-error");
+        uploadTagsInput.classList.add("input-valid");
+        uploadTip.className = "tag-tip-valid";
+        uploadTip.innerText = `✔ 标签 “${val}” 唯一可用`;
+        uploadTip.style.display = "flex";
+      };
+
+      uploadTagsInput.addEventListener("input", () => {
+        clearTimeout(uploadTimer);
+        uploadTimer = setTimeout(checkUploadTag, 200);
+      });
+      uploadTagsInput.addEventListener("blur", checkUploadTag);
+    }
+
+    // 编辑弹窗中的标签查重
+    const editTagsInput = document.getElementById("archive-meta-tags");
+    const editTip = document.getElementById("archive-meta-tag-tip");
+    let editTimer = null;
+
+    if (editTagsInput && editTip) {
+      const checkEditTag = async () => {
+        const val = editTagsInput.value.trim();
+        const currentId = document.getElementById("archive-meta-id")?.value;
+        if (!val) {
+          editTagsInput.classList.add("input-error");
+          editTagsInput.classList.remove("input-valid");
+          editTip.className = "tag-tip-error";
+          editTip.innerText = "⚠️ 归档标签不能为空，标签为归档唯一标识！";
+          editTip.style.display = "flex";
+          return;
+        }
+
+        try {
+          const res = await this.api(`/api/archives/check-tag?tag=${encodeURIComponent(val)}&exclude_id=${encodeURIComponent(currentId || "")}`);
+          if (res.ok) {
+            const data = await res.json();
+            if (data.exists) {
+              editTagsInput.classList.add("input-error");
+              editTagsInput.classList.remove("input-valid");
+              editTip.className = "tag-tip-error";
+              editTip.innerText = `⚠️ 标签 “${data.tag || val}” 已被归档 [${data.matched_filename || '已有归档'}] 占用，不能重复！`;
+              editTip.style.display = "flex";
+              return;
+            }
+          }
+        } catch (e) {}
+
+        editTagsInput.classList.remove("input-error");
+        editTagsInput.classList.add("input-valid");
+        editTip.className = "tag-tip-valid";
+        editTip.innerText = `✔ 标签可用`;
+        editTip.style.display = "flex";
+      };
+
+      editTagsInput.addEventListener("input", () => {
+        clearTimeout(editTimer);
+        editTimer = setTimeout(checkEditTag, 200);
+      });
+      editTagsInput.addEventListener("blur", checkEditTag);
+    }
+  },
+
+  async uploadFile(file) {
+    const pBox = document.getElementById("upload-progress-box");
+    const pBar = document.getElementById("upload-progress-bar");
+    const pPercent = document.getElementById("upload-percent");
+    const pName = document.getElementById("upload-filename");
+
+    const onlineWorkers = (this.nodes || []).filter(n => n.role !== "manager" && n.status === "online");
+    if (onlineWorkers.length === 0) {
+      alert("⚠️ 上传失败：当前集群无任何在线可用的业务存储节点！\n\n日志包只能保存在业务存储节点上，严禁存入管理节点系统盘以避免系统盘被占满。\n请先接入并启动业务节点服务后再上传日志。");
+      return;
+    }
+
+    const targetNodeSelect = document.getElementById("upload-target-node");
+    const targetNodeID = targetNodeSelect ? targetNodeSelect.value : "auto";
+    if (!targetNodeID || targetNodeID === "manager_primary" || targetNodeID === "local") {
+      alert("⚠️ 上传失败：禁止选择管理节点系统盘存储日志！日志包只能保存在业务存储节点上以避免系统盘被占满。");
+      return;
+    }
+
+    const tagsInput = document.getElementById("upload-tags");
+    const remarkInput = document.getElementById("upload-remark");
+    const tagsVal = tagsInput ? tagsInput.value.trim() : "";
+    const remarkVal = remarkInput ? remarkInput.value.trim() : "";
+
+    // 1. 强制必填标签校验
+    if (!tagsVal) {
+      alert("⚠️ 上传被拦截：必须输入归档标签！\n\n日志归档标签为系统唯一标识，请先输入唯一标签后再点击或拖拽上传。");
+      tagsInput?.classList.add("input-error");
+      tagsInput?.focus();
+      const uploadTip = document.getElementById("upload-tag-tip");
+      if (uploadTip) {
+        uploadTip.className = "tag-tip-error";
+        uploadTip.innerText = "⚠️ 归档标签为必填项，请输入唯一标签标识！";
+        uploadTip.style.display = "flex";
+      }
+      return;
+    }
+
+    // 2. 本地快速查重校验
+    const localDup = (this.archives || []).find(a => 
+      (a.tags || []).some(t => t.trim().toLowerCase() === tagsVal.toLowerCase())
+    );
+    if (localDup) {
+      alert(`⚠️ 上传被拦截：标签 “${tagsVal}” 已被现有归档包 [${localDup.filename}] 占用！\n\n归档标签为系统唯一标识，不可重复。请修改为唯一标签后再上传。`);
+      tagsInput?.classList.add("input-error");
+      tagsInput?.focus();
+      return;
+    }
+
+    // 3. 服务端权威实时查重校验
+    try {
+      const checkRes = await this.api(`/api/archives/check-tag?tag=${encodeURIComponent(tagsVal)}`);
+      if (checkRes.ok) {
+        const checkData = await checkRes.json();
+        if (checkData.exists) {
+          alert(`⚠️ 上传被拦截：标签 “${checkData.tag || tagsVal}” 已被归档包 [${checkData.matched_filename || '已有归档'}] 占用！\n\n归档标签为系统唯一标识，不可重复。`);
+          tagsInput?.classList.add("input-error");
+          tagsInput?.focus();
+          return;
+        }
+      }
+    } catch (e) {}
+
+    pBox.style.display = "block";
+    pName.innerText = `正在上传: ${file.name} (${(file.size / (1024 * 1024)).toFixed(2)} MB)`;
+    pBar.style.width = "0%";
+    pPercent.innerText = "0%";
+
+    const fd = new FormData();
+    fd.append("file", file);
+    fd.append("target_node_id", targetNodeID);
+    fd.append("tags", tagsVal);
+    if (remarkVal) fd.append("remark", remarkVal);
+
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/archives/upload");
+    if (this.token) {
+      xhr.setRequestHeader("Authorization", `Bearer ${this.token}`);
+    }
+
+    xhr.upload.onprogress = e => {
+      if (e.lengthComputable) {
+        const percent = Math.round((e.loaded / e.total) * 100);
+        pBar.style.width = percent + "%";
+        pPercent.innerText = percent + "%";
+      }
+    };
+
+    xhr.onload = () => {
+      pBox.style.display = "none";
+      if (xhr.status >= 200 && xhr.status < 300) {
+        this.toastSuccess(`🎉 日志包 [${file.name}] 上传成功！后台正在流式解包与诊断...`);
+        if (tagsInput) {
+          tagsInput.value = "";
+          tagsInput.classList.remove("input-error", "input-valid");
+        }
+        if (remarkInput) remarkInput.value = "";
+        const uploadTip = document.getElementById("upload-tag-tip");
+        if (uploadTip) {
+          uploadTip.style.display = "none";
+          uploadTip.innerText = "";
+        }
+        this.loadArchives();
+        // 自动轮询几次以跟进解压与诊断进度
+        setTimeout(() => this.loadArchives(), 2000);
+        setTimeout(() => this.loadArchives(), 5000);
+      } else {
+        this.toastError("上传失败: " + xhr.responseText);
+      }
+    };
+
+    xhr.onerror = () => {
+      pBox.style.display = "none";
+      this.toastError("上传网络错误，请检查网络连通性");
+    };
+
+    xhr.send(fd);
+  },
+
+  async deleteArchive(id) {
+    const a = (this.archives || []).find(item => item.id === id);
+    if (a && a.pinned) {
+      alert(`⚠️ 无法直接删除：日志归档包 [${a.filename}] 当前处于“保护锁定”状态！\n\n如需彻底清理删除，请先在操作列点击【🔓 解锁】解除保护后再执行删除。`);
+      return;
+    }
+    const name = a ? a.filename : "该日志包";
+    if (!confirm(`确定要彻底删除日志归档包 [${name}] 吗？\n\n注意：此操作将永久清理该归档包及其解压缩产生的所有日志文件、索引文件并释放占用的磁盘空间。`)) return;
+
+    try {
+      const res = await this.api(`/api/archives/${id}`, "DELETE");
+      if (!res.ok) {
+        alert("删除失败: " + (await res.text()));
+        return;
+      }
+      this.loadArchives();
+      // 延迟 1 秒后刷新节点列表与用户存储容量，展示释放后的最新磁盘空间
+      setTimeout(() => {
+        this.loadNodes();
+        this.fetchMe();
+      }, 1000);
+    } catch (e) {
+      alert("删除异常: " + e.message);
+    }
+  },
+
+  async toggleArchivePin(id, pinned) {
+    try {
+      const res = await this.api("/api/archives/pin", "POST", { archive_id: id, pinned });
+      if (!res.ok) {
+        alert("切换保护状态失败: " + (await res.text()));
+        return;
+      }
+      this.loadArchives();
+    } catch (e) {
+      alert("网络异常: " + e.message);
+    }
+  },
+
+  async openRetentionModal() {
+    if (this.currentUser && this.currentUser.role !== "admin") {
+      alert("仅管理员可查看和配置全局存储生命周期与文件合并规则");
+      return;
+    }
+    try {
+      const res = await this.api("/api/settings/retention", "GET");
+      if (res.ok) {
+        const cfg = await res.json();
+        document.getElementById("retention-auto-clean").checked = !!cfg.auto_clean_enabled;
+        document.getElementById("retention-days").value = (cfg.retention_days !== undefined && cfg.retention_days !== null) ? cfg.retention_days : 180;
+        document.getElementById("retention-high-watermark").value = cfg.high_watermark_percent || 85;
+        document.getElementById("retention-emergency-watermark").value = cfg.emergency_watermark_percent || 92;
+        document.getElementById("retention-target-watermark").value = cfg.target_watermark_percent || 75;
+        document.getElementById("retention-exempt-tags").value = (cfg.exempt_tags && Array.isArray(cfg.exempt_tags)) ? cfg.exempt_tags.join(", ") : "";
+        const customPrefixesInput = document.getElementById("retention-custom-prefixes");
+        if (customPrefixesInput) {
+          customPrefixesInput.value = (cfg.default_merge_prefixes && Array.isArray(cfg.default_merge_prefixes)) ? cfg.default_merge_prefixes.join(", ") : "";
+        }
+      }
+      this.openModal("modal-retention-settings");
+    } catch (e) {
+      alert("获取配置失败: " + e.message);
+    }
+  },
+
+  async saveRetentionSettings(e) {
+    e.preventDefault();
+    const rawTags = (document.getElementById("retention-exempt-tags").value || "").split(/[,，\n]+/);
+    const exemptTags = Array.from(new Set(rawTags.map(t => t.trim()).filter(t => t.length > 0)));
+
+    const rawPrefixes = (document.getElementById("retention-custom-prefixes")?.value || "").split(/[,，;\n]+/);
+    const defaultMergePrefixes = Array.from(new Set(rawPrefixes.map(p => p.trim()).filter(p => p.length > 0)));
+
+    const payload = {
+      auto_clean_enabled: document.getElementById("retention-auto-clean").checked,
+      retention_days: parseInt(document.getElementById("retention-days").value, 10) || 0,
+      high_watermark_percent: parseInt(document.getElementById("retention-high-watermark").value, 10) || 85,
+      emergency_watermark_percent: parseInt(document.getElementById("retention-emergency-watermark").value, 10) || 92,
+      target_watermark_percent: parseInt(document.getElementById("retention-target-watermark").value, 10) || 75,
+      exempt_tags: exemptTags,
+      default_merge_prefixes: defaultMergePrefixes,
+    };
+    try {
+      const res = await this.api("/api/settings/retention", "PUT", payload);
+      if (!res.ok) {
+        alert("保存失败: " + (await res.text()));
+        return;
+      }
+      alert("✔ 存储生命周期与磁盘水位自愈配置保存成功！");
+      this.closeModal("modal-retention-settings");
+    } catch (err) {
+      alert("保存异常: " + err.message);
+    }
+  },
+
+  // ================= 一键生成分享链接与直达 =================
+
+  async shareArchive(archiveID) {
+    const archive = this.archives.find(a => a.id === archiveID) || (this.currentViewingArchiveID === archiveID ? { id: archiveID, filename: document.getElementById("file-browser-title")?.innerText || archiveID } : { id: archiveID, filename: archiveID });
+    try {
+      const res = await this.api("/api/shares", "POST", {
+        archive_id: archiveID,
+      });
+      if (!res.ok) {
+        throw new Error(await res.text());
+      }
+      const data = await res.json();
+      const shareUrl = `${window.location.origin}${window.location.pathname}?archive_id=${encodeURIComponent(archiveID)}&share=${encodeURIComponent(data.share_id)}`;
+
+      // 写入系统剪贴板
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(shareUrl).catch(() => {});
+      }
+
+      const descEl = document.getElementById("share-modal-target-desc");
+      if (descEl) {
+        descEl.innerHTML = `📦 完整日志包：<strong>${this.escape(data.archive_name || archive.filename || archiveID)}</strong>`;
+      }
+      const inputEl = document.getElementById("share-modal-url-input");
+      if (inputEl) {
+        inputEl.value = shareUrl;
+      }
+      const copyBtn = document.getElementById("btn-share-modal-copy");
+      if (copyBtn) {
+        copyBtn.innerText = "📋 复制链接";
+        copyBtn.className = "btn btn-primary";
+      }
+
+      this.openModal("modal-share-link");
+    } catch (e) {
+      alert("生成分享链接失败: " + e.message);
+    }
+  },
+
+  shareCurrentArchive() {
+    if (!this.currentViewingArchiveID) {
+      alert("当前未处于任何日志包浏览状态");
+      return;
+    }
+    this.shareArchive(this.currentViewingArchiveID);
+  },
+
+  async shareCurrentLog() {
+    if (!this.currentViewingArchiveID) {
+      alert("当前未处于任何日志浏览状态");
+      return;
+    }
+    if (!this.currentViewingFile || !this.currentViewingFile.relPath) {
+      this.shareCurrentArchive();
+      return;
+    }
+
+    const archiveID = this.currentViewingArchiveID;
+    const relPath = this.currentViewingFile.relPath;
+    const archive = this.archives.find(a => a.id === archiveID) || { id: archiveID, filename: "日志包" };
+
+    try {
+      const res = await this.api("/api/shares", "POST", {
+        archive_id: archiveID,
+        file_path: relPath,
+      });
+      if (!res.ok) {
+        throw new Error(await res.text());
+      }
+      const data = await res.json();
+      const shareUrl = `${window.location.origin}${window.location.pathname}?archive_id=${encodeURIComponent(archiveID)}&file=${encodeURIComponent(relPath)}&share=${encodeURIComponent(data.share_id)}`;
+
+      // 写入系统剪贴板
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(shareUrl).catch(() => {});
+      }
+
+      const descEl = document.getElementById("share-modal-target-desc");
+      if (descEl) {
+        descEl.innerHTML = `📄 具体日志文件：<strong style="color: var(--primary);">${this.escape(relPath)}</strong> <br><span style="color: var(--text-dim); font-size: 11px;">所属日志包: ${this.escape(data.archive_name || archive.filename || archiveID)}</span>`;
+      }
+      const inputEl = document.getElementById("share-modal-url-input");
+      if (inputEl) {
+        inputEl.value = shareUrl;
+      }
+      const copyBtn = document.getElementById("btn-share-modal-copy");
+      if (copyBtn) {
+        copyBtn.innerText = "📋 复制链接";
+        copyBtn.className = "btn btn-primary";
+      }
+
+      this.openModal("modal-share-link");
+    } catch (e) {
+      alert("生成文件分享链接失败: " + e.message);
+    }
+  },
+
+  copyShareModalUrl() {
+    const input = document.getElementById("share-modal-url-input");
+    const btn = document.getElementById("btn-share-modal-copy");
+    if (!input || !input.value) return;
+
+    input.select();
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(input.value).then(() => {
+        if (btn) {
+          btn.innerText = "✅ 已复制到剪贴板！";
+          btn.className = "btn btn-success";
+          setTimeout(() => {
+            if (btn) {
+              btn.innerText = "📋 复制链接";
+              btn.className = "btn btn-primary";
+            }
+          }, 2500);
+        }
+      }).catch(() => {
+        document.execCommand("copy");
+      });
+    } else {
+      document.execCommand("copy");
+    }
+  },
+
+  openLoginFromShare() {
+    this.openModal("modal-login");
+  },
+
+  });
+})();

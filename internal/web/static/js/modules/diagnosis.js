@@ -1,0 +1,1016 @@
+// 分布式系统日志分析系统 - 智能故障诊断报告与基准差分对比模块
+
+(function() {
+  const app = window.app || {};
+  Object.assign(app, {
+  // ================= 故障诊断报告 =================
+
+  async viewDiagnosis(archiveID) {
+    const body = document.getElementById("diag-modal-body");
+    body.innerHTML = "<p style='color: var(--text-muted);'>正在加载诊断报告...</p>";
+    this.openModal("modal-diagnosis");
+
+    try {
+      const res = await this.api(`/api/reports/${archiveID}`);
+      if (!res.ok) {
+        body.innerHTML = "<p style='color: var(--warning);'>⚠️ 诊断报告生成中或不存在，请稍候刷新。</p>";
+        return;
+      }
+      const rep = await res.json();
+      this.renderDiagnosisReport(rep);
+    } catch (e) {
+      body.innerHTML = `<p style='color: var(--danger);'>加载失败: ${this.escape(e.message)}</p>`;
+    }
+  },
+
+  renderDiagnosisReport(rep) {
+    const body = document.getElementById("diag-modal-body");
+    const fatalCount = rep.severity_summary?.FATAL || 0;
+    const critCount = rep.severity_summary?.CRITICAL || 0;
+    const warnCount = rep.severity_summary?.WARNING || 0;
+
+    let scoreColor = "var(--success)";
+    if (rep.health_score < 60) scoreColor = "var(--danger)";
+    else if (rep.health_score < 85) scoreColor = "var(--warning)";
+
+    let eventsHtml = "";
+    if (rep.events && rep.events.length > 0) {
+      eventsHtml = rep.events.map(ev => {
+        const sevClass = ev.severity.toLowerCase();
+        return `
+          <div class="diag-event-item ${sevClass}">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+              <div>
+                <span class="badge badge-${sevClass}">${ev.severity}</span>
+                <strong style="margin-left: 8px;">${this.escape(ev.rule_name)}</strong>
+                <span style="color: var(--text-dim); font-size: 11px; margin-left: 6px;">[组件: ${ev.storage_type}]</span>
+              </div>
+              <div style="display: flex; align-items: center; gap: 8px;">
+                <button class="btn btn-xs" style="background: rgba(239, 68, 68, 0.1); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.25); font-size: 10px; padding: 2px 6px; cursor: pointer;" onclick="app.openAddNoiseModal({ pattern: '${this.escape(ev.matched_content)}', filePath: '${this.escape(ev.file_path)}', storageType: '${this.escape(ev.storage_type)}', reason: '针对规则【${this.escape(ev.rule_name)}】手动标记误报' })" title="标记此类日志为非致命误报，后续AI分析将自动免疫过滤">🚫 标记误报</button>
+                <span style="font-size: 11px; color: var(--text-dim);">${ev.timestamp || ''}</span>
+              </div>
+            </div>
+            ${ev.description ? `
+              <div style="font-size: 13px; color: #38bdf8; font-weight: 600; margin-bottom: 6px; background: rgba(56, 189, 248, 0.08); padding: 5px 10px; border-radius: 4px; border-left: 3px solid #38bdf8;">
+                🔍 故障诊断结论: ${this.escape(ev.description)}
+              </div>
+            ` : ''}
+            <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 6px;">
+              位置: <code>${this.escape(ev.file_path)} : 第 ${ev.line_number} 行</code>
+            </div>
+            <div class="hit-line-content" style="font-size: 12px; margin-bottom: 8px;">
+              ${this.escape(ev.matched_content)}
+            </div>
+            <div class="diag-suggestion">
+              💡 <strong>专家排查处置指引:</strong> ${this.escape(ev.suggestion)}
+            </div>
+          </div>
+        `;
+      }).join("");
+    } else {
+      eventsHtml = `<div style="text-align: center; color: var(--success); padding: 30px;">
+        <h2>🎉 未检出高危分布式系统故障特征</h2>
+        <p style="margin-top: 8px; color: var(--text-muted); font-size: 13px;">该日志包各项运行指标平稳正常！</p>
+      </div>`;
+    }
+
+    let mutationsHtml = "";
+    if (rep.pattern_mutations && rep.pattern_mutations.length > 0) {
+      mutationsHtml = `
+        <div style="background: rgba(239, 68, 68, 0.06); border: 1px solid rgba(239, 68, 68, 0.25); border-radius: 8px; padding: 14px; margin-bottom: 20px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <span style="font-size: 18px;">⚡</span>
+              <strong style="color: #f87171; font-size: 14px;">归档内日志模式突变识别 (自动识别正常/异常时段模式突变)</strong>
+              <span class="badge badge-danger">${rep.pattern_mutations.length} 处突变</span>
+            </div>
+            ${rep.ignored_noises && rep.ignored_noises.length > 0 ? `
+              <span class="badge badge-success" style="font-size: 11px;">🛡️ 误报库已免疫过滤 ${rep.ignored_noises.length} 条假告警</span>
+            ` : ''}
+          </div>
+          <div style="display: flex; flex-direction: column; gap: 10px;">
+            ${rep.pattern_mutations.map(m => {
+              const isEmerging = m.mutation_type === 'EMERGING';
+              return `
+                <div style="background: rgba(15, 23, 42, 0.65); border: 1px solid var(--border-color); border-radius: 6px; padding: 10px 14px;">
+                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-wrap: wrap; gap: 6px;">
+                    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                      <span class="badge ${isEmerging ? 'badge-fatal' : 'badge-warning'}">
+                        ${isEmerging ? '🚨 新发异常突变 (EMERGING)' : '📈 频次激增突变 (SURGING)'}
+                      </span>
+                      <span class="badge badge-muted">${this.escape(m.level)}</span>
+                      <strong style="font-size: 13px; color: #f1f5f9;">${this.escape(m.description)}</strong>
+                    </div>
+                    <div style="font-size: 11px; color: var(--text-dim);">
+                      ${m.first_seen ? `初见: ${this.escape(m.first_seen)}` : ''} ${m.peak_time ? `| 峰值: ${this.escape(m.peak_time)}` : ''}
+                    </div>
+                  </div>
+                  <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 6px;">
+                    基线频次: <strong>${m.baseline_freq ? m.baseline_freq.toFixed(2) : '0'} 次/分</strong> ➔ 
+                    突变频次: <strong style="color: #f87171;">${m.surge_freq ? m.surge_freq.toFixed(2) : '0'} 次/分</strong>
+                    ${m.surge_ratio > 0 ? ` (激增 <strong style="color: #f87171;">${m.surge_ratio.toFixed(1)}x</strong>)` : ''}
+                  </div>
+                  <div style="font-size: 11px; color: var(--text-dim); margin-bottom: 6px;">
+                    样本来源: <code>${this.escape(m.sample_file)} : 第 ${m.sample_line} 行</code>
+                  </div>
+                  <div class="hit-line-content" style="font-size: 11px;">
+                    ${this.escape(m.sample_log)}
+                  </div>
+                </div>
+              `;
+            }).join("")}
+          </div>
+        </div>
+      `;
+    } else if (rep.ignored_noises && rep.ignored_noises.length > 0) {
+      mutationsHtml = `
+        <div style="background: rgba(34, 197, 94, 0.08); border: 1px solid rgba(34, 197, 94, 0.25); border-radius: 6px; padding: 10px 14px; margin-bottom: 16px; display: flex; align-items: center; gap: 8px; font-size: 12px; color: #86efac;">
+          <span>🛡️</span>
+          <span><strong>误报过滤库生效：</strong>已自动免疫过滤 <strong>${rep.ignored_noises.length}</strong> 条误打印 WARN/ERR 日志，未检出非良性突变。</span>
+        </div>
+      `;
+    }
+
+    const aiAnalysis = rep.ai_analysis;
+    let aiContentHtml = "";
+    if (aiAnalysis && aiAnalysis.raw_markdown) {
+      aiContentHtml = this.formatMarkdown(aiAnalysis.raw_markdown);
+    } else {
+      aiContentHtml = `
+        <div style="text-align: center; color: var(--text-muted); padding: 18px 10px;">
+          <div style="font-size: 26px; margin-bottom: 8px;">🧠</div>
+          <p style="font-size: 13px; color: #cbd5e1; max-width: 600px; margin: 0 auto 10px auto; line-height: 1.6;">
+            点击右上角【启动 AI 根因推演】，系统将执行<strong>专有术语映射、业务流程投影并自动消噪免疫</strong>，生成端到端故障因果传播链路与专家排障处置指令。
+          </p>
+          <button class="btn btn-sm btn-primary btn-ai-sparkle" onclick="app.startAIDiagnosisStream('${rep.archive_id}')">✨ 立即生成 AI 深度诊断报告</button>
+        </div>
+      `;
+    }
+
+    body.innerHTML = `
+      <div class="health-score-container">
+        <div class="score-circle" style="border-color: ${scoreColor};">
+          <div class="score-num" style="color: ${scoreColor};">${rep.health_score}</div>
+          <div class="score-unit">系统健康分</div>
+        </div>
+        <div style="flex: 1;">
+          <h3 style="font-size: 16px; margin-bottom: 6px;">归档日志: ${this.escape(rep.archive_name)}</h3>
+          <p style="color: var(--text-muted); font-size: 13px; line-height: 1.5;">${this.escape(rep.summary_text)}</p>
+          <div style="display: flex; gap: 14px; margin-top: 12px;">
+            <span class="badge badge-fatal">致命致命 (FATAL): ${fatalCount}</span>
+            <span class="badge badge-danger">严重错误 (CRITICAL): ${critCount}</span>
+            <span class="badge badge-warning">警告异常 (WARNING): ${warnCount}</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- ⚡ 归档内日志突变模式识别专区 -->
+      ${mutationsHtml}
+
+      <!-- 🤖 AI 智能根因分析与传播链 (RCA) 专区 -->
+      <div class="ai-rca-card" id="diag-ai-card">
+        <div class="ai-rca-header">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span style="font-size: 16px;">🤖</span>
+            <strong style="font-size: 13.5px; color: #f8fafc;">AI 专家深度根因与时序传播链推导 (RCA)</strong>
+            <span class="badge badge-info" style="font-size: 10px; background: rgba(56, 189, 248, 0.15); color: #38bdf8;">消噪免疫 + 专有术语 + 状态机投影</span>
+          </div>
+          <button class="btn btn-sm btn-primary btn-ai-sparkle" id="btn-trigger-ai" onclick="app.startAIDiagnosisStream('${rep.archive_id}')">
+            ${aiAnalysis ? '🔄 重新发起 AI 深度推演' : '✨ 启动 AI 根因推演'}
+          </button>
+        </div>
+        <div class="ai-rca-body" id="diag-ai-content">
+          ${aiContentHtml}
+        </div>
+      </div>
+
+      <hr style="border: none; border-top: 1px solid var(--border-color); margin: 20px 0;">
+
+      <h4 style="font-size: 14px; margin-bottom: 14px;">🔎 命中分布式系统故障特征事件 (共 ${rep.total_events} 处):</h4>
+      <div>${eventsHtml}</div>
+
+      <hr style="border: none; border-top: 1px solid var(--border-color); margin: 20px 0;">
+      <div id="diag-templates-section">
+        <h4 style="font-size: 14px; margin-bottom: 10px; color: #38bdf8;">🧩 通用日志模式模板挖掘与聚类降噪 (Drain Top Patterns):</h4>
+        <div id="diag-templates-content" style="color: var(--text-dim); font-size: 12px;">正在挖掘分析高频模式...</div>
+      </div>
+    `;
+
+    this.loadArchiveTemplates(rep.archive_id);
+  },
+
+  async loadArchiveTemplates(archiveID) {
+    const box = document.getElementById("diag-templates-content");
+    if (!box) return;
+    try {
+      const res = await this.api(`/api/analysis/templates?archive_id=${archiveID}`);
+      if (!res.ok) {
+        box.innerHTML = `<span style="color: var(--text-dim);">模板挖掘暂不可用或无数据。</span>`;
+        return;
+      }
+      const templates = await res.json();
+      if (!templates || templates.length === 0) {
+        box.innerHTML = `<span style="color: var(--text-dim);">未提取到聚合模板。</span>`;
+        return;
+      }
+
+      let html = `
+        <div class="table-responsive">
+          <table class="table" style="font-size: 12px;">
+            <thead>
+              <tr>
+                <th style="width: 80px;">级别</th>
+                <th style="width: 70px;">频次</th>
+                <th>聚类模式 (Pattern)</th>
+                <th>原始采样日志 (Sample)</th>
+              </tr>
+            </thead>
+            <tbody>
+      `;
+      templates.slice(0, 10).forEach(t => {
+        const lvlClass = (t.level || "INFO").toLowerCase();
+        const targetArchID = t.archive_id || archiveID;
+        const sampleFile = t.sample_file || "";
+        const sampleLine = t.sample_line || 1;
+        const hasJumpTarget = !!(targetArchID && sampleFile);
+
+        let sampleTd = "";
+        if (hasJumpTarget) {
+          sampleTd = `
+            <td style="font-family: monospace; font-size: 11px; cursor: pointer; max-width: 380px;"
+                onclick="app.openViewerAndJump('${this.escape(targetArchID)}', '${this.escape(sampleFile)}', ${sampleLine})"
+                title="点击在解包查看器中直达 ${this.escape(sampleFile)} 第 ${sampleLine} 行">
+              <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 2px;">
+                <span style="color: #38bdf8; font-size: 10px;">📄 ${this.escape(sampleFile)} : L${sampleLine}</span>
+                <span class="badge badge-primary" style="font-size: 9px; padding: 1px 4px;">👁️ 查看</span>
+              </div>
+              <div style="color: var(--text-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                ${this.escape(t.sample)}
+              </div>
+            </td>
+          `;
+        } else {
+          sampleTd = `
+            <td style="color: var(--text-dim); font-family: monospace; font-size: 11px; max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${this.escape(t.sample)}">
+              ${this.escape(t.sample)}
+            </td>
+          `;
+        }
+
+        html += `
+          <tr>
+            <td><span class="badge badge-${lvlClass === 'error' || lvlClass === 'fatal' ? 'danger' : lvlClass === 'warn' ? 'warning' : 'muted'}">${t.level || 'INFO'}</span></td>
+            <td><strong>${t.count}</strong> 次</td>
+            <td><code style="color: #38bdf8; font-size: 11px;">${this.escape(t.pattern)}</code></td>
+            ${sampleTd}
+          </tr>
+        `;
+      });
+      html += `</tbody></table></div>`;
+      box.innerHTML = html;
+    } catch (e) {
+      box.innerHTML = `<span style="color: var(--danger);">加载模板失败: ${this.escape(e.message)}</span>`;
+    }
+  },
+
+  // ================= 基准差分对比 (Baseline Diff) =================
+
+  populateDiffArchiveSelects() {
+    const selA = document.getElementById("diff-archive-a");
+    const selB = document.getElementById("diff-archive-b");
+    const selParent = document.getElementById("diff-parent-archive");
+    const selTimerange = document.getElementById("diff-timerange-archive");
+
+    let opts = '<option value="">-- 请选择日志包 --</option>';
+    let readyArchives = [];
+    this.archives.forEach(a => {
+      if (a.status === "ready") {
+        readyArchives.push(a);
+        const tagText = a.tags && a.tags.length > 0 ? ` [${a.tags.join(", ")}]` : "";
+        const sizeStr = a.size > 1024 * 1024 ? `${(a.size / (1024 * 1024)).toFixed(1)} MB` : `${(a.size / 1024).toFixed(1)} KB`;
+        const fullTitle = `${a.filename}${tagText} (${sizeStr}, ${a.file_count || 0} 个文件)`;
+        opts += `<option value="${a.id}" title="${this.escape(fullTitle)}">${this.escape(a.filename)}${this.escape(tagText)} (${sizeStr})</option>`;
+      }
+    });
+
+    if (selA) selA.innerHTML = opts;
+    if (selB) selB.innerHTML = opts;
+    if (selParent) selParent.innerHTML = opts;
+    if (selTimerange) selTimerange.innerHTML = opts;
+
+    if (readyArchives.length >= 2) {
+      if (selA) selA.selectedIndex = 1;
+      if (selB) selB.selectedIndex = 2;
+    }
+    if (readyArchives.length >= 1 && selParent) {
+      selParent.selectedIndex = 1;
+    }
+    if (readyArchives.length >= 1 && selTimerange) {
+      selTimerange.selectedIndex = 1;
+      this.onDiffTimerangeArchiveChange();
+    }
+
+    this.updateDiffArchivePreview('a');
+    this.updateDiffArchivePreview('b');
+    this.updateDiffParentPreview();
+  },
+
+  updateDiffArchivePreview(side) {
+    const sel = document.getElementById(`diff-archive-${side}`);
+    const previewEl = document.getElementById(`diff-preview-${side}`);
+    const tagEl = document.getElementById(`diff-tag-${side}`);
+    if (!sel || !previewEl) return;
+
+    const archiveID = sel.value;
+    if (!archiveID) {
+      previewEl.style.display = "none";
+      if (tagEl) tagEl.innerText = "";
+      sel.title = "";
+      return;
+    }
+
+    const a = this.archives.find(item => item.id === archiveID);
+    if (!a) {
+      previewEl.style.display = "none";
+      return;
+    }
+
+    sel.title = `${a.filename} (${(a.size / (1024 * 1024)).toFixed(1)} MB)`;
+    const tags = a.tags && a.tags.length > 0 ? a.tags.join(", ") : "无";
+    if (tagEl) tagEl.innerText = a.tags && a.tags.length > 0 ? `标签: ${tags}` : "";
+
+    const sizeStr = a.size > 1024 * 1024 ? `${(a.size / (1024 * 1024)).toFixed(2)} MB` : `${(a.size / 1024).toFixed(1)} KB`;
+    const uploadTime = a.upload_time ? new Date(a.upload_time).toLocaleString() : "-";
+    const nodeName = a.storage_node_name || a.assigned_worker || "本地主节点";
+
+    previewEl.innerHTML = `
+      <div class="filename-full" title="${this.escape(a.filename)}">📄 ${this.escape(a.filename)}</div>
+      <div class="meta-line">
+        <span class="meta-item">💾 大小: <strong>${sizeStr}</strong></span>
+        <span class="meta-item">📁 文件数: <strong>${a.file_count || 0}</strong></span>
+        <span class="meta-item">📝 总行数: <strong>${(a.total_lines || 0).toLocaleString()}</strong></span>
+        <span class="meta-item">🖥️ 节点: <strong>${this.escape(nodeName)}</strong></span>
+        <span class="meta-item">🏷️ 标签: <strong>${this.escape(tags)}</strong></span>
+        <span class="meta-item">🕒 上传: <strong>${uploadTime}</strong></span>
+      </div>
+    `;
+    previewEl.style.display = "flex";
+  },
+
+  updateDiffParentPreview() {
+    const sel = document.getElementById("diff-parent-archive");
+    const previewEl = document.getElementById("diff-parent-preview");
+    if (!sel || !previewEl) return;
+    const archiveID = sel.value;
+    if (!archiveID) {
+      previewEl.style.display = "none";
+      return;
+    }
+    const a = this.archives.find(item => item.id === archiveID);
+    if (!a) {
+      previewEl.style.display = "none";
+      return;
+    }
+    sel.title = a.filename;
+    const sizeStr = a.size > 1024 * 1024 ? `${(a.size / (1024 * 1024)).toFixed(2)} MB` : `${(a.size / 1024).toFixed(1)} KB`;
+    previewEl.innerHTML = `
+      <div class="filename-full">📦 ${this.escape(a.filename)}</div>
+      <div class="meta-line">
+        <span class="meta-item">💾 压缩包大小: <strong>${sizeStr}</strong></span>
+        <span class="meta-item">📁 解压文件总数: <strong>${a.file_count || 0}</strong></span>
+        <span class="meta-item">🖥️ 存储节点: <strong>${this.escape(a.storage_node_name || "本地主节点")}</strong></span>
+      </div>
+    `;
+    previewEl.style.display = "flex";
+  },
+
+  // 维护同包内逐层下钻状态
+  diffSubCascade: {
+    a: { selectedPath: "", pathStack: [] },
+    b: { selectedPath: "", pathStack: [] },
+  },
+
+  initDiffSubCascade() {
+    this.diffSubCascade = {
+      a: { selectedPath: "", pathStack: [] },
+      b: { selectedPath: "", pathStack: [] },
+    };
+  },
+
+  getDiffSubSelectedPath(side) {
+    if (this.diffSubCascade && this.diffSubCascade[side] && this.diffSubCascade[side].selectedPath) {
+      return this.diffSubCascade[side].selectedPath;
+    }
+    const sel = document.getElementById(`diff-sub-archive-${side}`);
+    return sel?.value || "";
+  },
+
+  resetDiffSubCascade(side) {
+    if (!this.diffSubCascade) this.initDiffSubCascade();
+    this.diffSubCascade[side] = { selectedPath: "", pathStack: [] };
+    const container = document.getElementById(`diff-sub-levels-${side}`);
+    if (container) {
+      const selects = container.querySelectorAll("select");
+      selects.forEach((sel, idx) => {
+        if (idx === 0) {
+          sel.selectedIndex = 0;
+        } else {
+          sel.remove();
+        }
+      });
+    }
+    const pathBar = document.getElementById(`diff-sub-path-bar-${side}`);
+    if (pathBar) pathBar.style.display = "none";
+    const resetBtn = document.getElementById(`btn-reset-cascade-${side}`);
+    if (resetBtn) resetBtn.style.display = "none";
+    const previewEl = document.getElementById(`diff-sub-preview-${side}`);
+    if (previewEl) previewEl.style.display = "none";
+  },
+
+  updateDiffSubCascadeUI(side, isCurrentScope = false, meta = null) {
+    if (!this.diffSubCascade) this.initDiffSubCascade();
+    const curPath = this.diffSubCascade[side]?.selectedPath || "";
+    const pathBar = document.getElementById(`diff-sub-path-bar-${side}`);
+    const pathText = document.getElementById(`diff-sub-path-text-${side}`);
+    const resetBtn = document.getElementById(`btn-reset-cascade-${side}`);
+    const previewEl = document.getElementById(`diff-sub-preview-${side}`);
+
+    if (!curPath) {
+      if (pathBar) pathBar.style.display = "none";
+      if (resetBtn) resetBtn.style.display = "none";
+      if (previewEl) previewEl.style.display = "none";
+      return;
+    }
+
+    if (resetBtn) resetBtn.style.display = "inline-block";
+
+    const scopeLabel = isCurrentScope ? " [已锁定此层级全部文件]" : "";
+    if (pathBar && pathText) {
+      pathBar.style.display = "block";
+      pathText.innerText = curPath + scopeLabel;
+    }
+
+    if (previewEl) {
+      const parts = curPath.split("/");
+      const depth = parts.length;
+      let metaLine = `<span class="meta-item">📁 深度层级: <strong>第 ${depth} 层 (${this.escape(parts[parts.length - 1])})</strong></span>`;
+      if (meta && meta.totalFiles !== undefined) {
+        const sizeStr = meta.totalSize > 1024 * 1024 ? `${(meta.totalSize / (1024 * 1024)).toFixed(1)} MB` : `${(meta.totalSize / 1024).toFixed(1)} KB`;
+        metaLine += `
+          <span class="meta-item">📄 包含文件: <strong>${meta.totalFiles}</strong></span>
+          <span class="meta-item">💾 递归大小: <strong>${sizeStr}</strong></span>
+        `;
+      }
+      previewEl.innerHTML = `
+        <div class="filename-full" title="${this.escape(curPath)}">🧩 ${this.escape(curPath)}${scopeLabel}</div>
+        <div class="meta-line">
+          ${metaLine}
+        </div>
+      `;
+      previewEl.style.display = "flex";
+    }
+  },
+
+  async loadDiffSubLevel(side, dirPath, levelIndex) {
+    const parentID = document.getElementById("diff-parent-archive")?.value;
+    if (!parentID) return;
+
+    const container = document.getElementById(`diff-sub-levels-${side}`);
+    if (!container) return;
+
+    // 清理该层级及之后可能存在的多余下拉框
+    const existingSelects = Array.from(container.querySelectorAll("select"));
+    for (let i = levelIndex; i < existingSelects.length; i++) {
+      if (i > 0) {
+        existingSelects[i].remove();
+      }
+    }
+
+    let targetSelect;
+    if (levelIndex === 0) {
+      targetSelect = document.getElementById(`diff-sub-archive-${side}`);
+      if (!targetSelect) return;
+      targetSelect.innerHTML = '<option value="">正在探测包内子包与节点...</option>';
+    } else {
+      targetSelect = document.createElement("select");
+      targetSelect.className = "form-control";
+      targetSelect.id = `diff-sub-archive-${side}-${levelIndex}`;
+      targetSelect.style.fontFamily = "monospace";
+      targetSelect.style.fontSize = "12px";
+      targetSelect.style.marginTop = "6px";
+      targetSelect.onchange = () => this.onDiffSubLevelChange(side, levelIndex);
+      container.appendChild(targetSelect);
+      targetSelect.innerHTML = '<option value="">正在扫描下一层级子目录...</option>';
+    }
+
+    try {
+      const url = `/api/archives/${parentID}/sub-archives` + (dirPath ? `?dir=${encodeURIComponent(dirPath)}` : "");
+      const res = await this.api(url);
+      if (!res.ok) throw new Error(await res.text());
+      const subs = await res.json();
+
+      let optionsHtml = "";
+      if (levelIndex === 0) {
+        optionsHtml = '<option value="">-- 请选择内部子包/根节点 (第 1 层) --</option>';
+      } else {
+        const dirBasename = dirPath.split("/").pop() || dirPath;
+        optionsHtml = `<option value="__CURRENT__">🎯 [选定当前层级全部: ${this.escape(dirBasename)}] (包含本目录所有文件及子文件夹)</option>`;
+      }
+
+      if (Array.isArray(subs) && subs.length > 0) {
+        subs.forEach(s => {
+          const sizeStr = s.total_size > 1024 * 1024 ? `${(s.total_size / (1024 * 1024)).toFixed(1)} MB` : `${(s.total_size / 1024).toFixed(1)} KB`;
+          const nestedBadge = s.has_nested ? " [可继续下钻 ↳]" : "";
+          const icon = s.has_nested ? "📁" : "📄";
+          optionsHtml += `<option value="${this.escape(s.path)}" data-has-nested="${s.has_nested ? '1' : '0'}" data-files="${s.total_files}" data-size="${s.total_size}" data-name="${this.escape(s.name)}" title="${this.escape(s.path)} (${s.total_files} 文件, ${sizeStr})">${icon} ${this.escape(s.name)}${nestedBadge} (${s.total_files} 文件, ${sizeStr})</option>`;
+        });
+      } else if (levelIndex > 0) {
+        // 无更深子目录，自动选定当前层
+        targetSelect.innerHTML = optionsHtml;
+        targetSelect.value = "__CURRENT__";
+        this.onDiffSubLevelChange(side, levelIndex);
+        return;
+      } else {
+        targetSelect.innerHTML = '<option value="">未检测到独立子包目录</option>';
+        return;
+      }
+
+      targetSelect.innerHTML = optionsHtml;
+    } catch (err) {
+      targetSelect.innerHTML = `<option value="">加载失败: ${this.escape(err.message)}</option>`;
+    }
+  },
+
+  onDiffSubLevelChange(side, levelIndex) {
+    if (!this.diffSubCascade) this.initDiffSubCascade();
+
+    const container = document.getElementById(`diff-sub-levels-${side}`);
+    if (!container) return;
+    const selects = Array.from(container.querySelectorAll("select"));
+    const sel = selects[levelIndex];
+    if (!sel) return;
+
+    // 清理 levelIndex 之后的所有更深层下拉框
+    for (let i = selects.length - 1; i > levelIndex; i--) {
+      selects[i].remove();
+    }
+
+    const val = sel.value;
+    const pathBar = document.getElementById(`diff-sub-path-bar-${side}`);
+    const resetBtn = document.getElementById(`btn-reset-cascade-${side}`);
+    const previewEl = document.getElementById(`diff-sub-preview-${side}`);
+
+    if (!val) {
+      if (levelIndex === 0) {
+        this.diffSubCascade[side] = { selectedPath: "", pathStack: [] };
+        if (pathBar) pathBar.style.display = "none";
+        if (resetBtn) resetBtn.style.display = "none";
+        if (previewEl) previewEl.style.display = "none";
+      } else {
+        const parentPath = this.diffSubCascade[side].pathStack[levelIndex - 1] || "";
+        this.diffSubCascade[side].selectedPath = parentPath;
+        this.diffSubCascade[side].pathStack = this.diffSubCascade[side].pathStack.slice(0, levelIndex);
+        this.updateDiffSubCascadeUI(side);
+      }
+      return;
+    }
+
+    if (val === "__CURRENT__") {
+      const parentPath = this.diffSubCascade[side].pathStack[levelIndex - 1] || "";
+      this.diffSubCascade[side].selectedPath = parentPath;
+      this.diffSubCascade[side].pathStack = this.diffSubCascade[side].pathStack.slice(0, levelIndex);
+      this.updateDiffSubCascadeUI(side, true);
+      return;
+    }
+
+    const opt = sel.options[sel.selectedIndex];
+    const hasNested = opt?.getAttribute("data-has-nested") === "1";
+    const totalFiles = opt?.getAttribute("data-files") || 0;
+    const totalSize = parseInt(opt?.getAttribute("data-size") || "0", 10);
+    const dirName = opt?.getAttribute("data-name") || val;
+
+    this.diffSubCascade[side].selectedPath = val;
+    this.diffSubCascade[side].pathStack = this.diffSubCascade[side].pathStack.slice(0, levelIndex);
+    this.diffSubCascade[side].pathStack[levelIndex] = val;
+
+    this.updateDiffSubCascadeUI(side, false, { totalFiles, totalSize, dirName });
+
+    if (hasNested) {
+      this.loadDiffSubLevel(side, val, levelIndex + 1);
+    }
+  },
+
+  updateDiffSubArchivePreview(side) {
+    this.updateDiffSubCascadeUI(side);
+  },
+
+  onDiffModeChange() {
+    const mode = document.querySelector('input[name="diff-mode"]:checked')?.value || "inter";
+    const secInter = document.getElementById("diff-selector-inter");
+    const secIntra = document.getElementById("diff-selector-intra");
+    const secTimerange = document.getElementById("diff-selector-timerange");
+
+    if (secInter) secInter.style.display = mode === "inter" ? "block" : "none";
+    if (secIntra) secIntra.style.display = mode === "intra" ? "block" : "none";
+    if (secTimerange) secTimerange.style.display = mode === "timerange" ? "block" : "none";
+
+    if (mode === "intra") {
+      this.onDiffParentArchiveChange();
+    } else if (mode === "timerange") {
+      this.onDiffTimerangeArchiveChange();
+    } else {
+      this.updateDiffArchivePreview('a');
+      this.updateDiffArchivePreview('b');
+    }
+  },
+
+  async onDiffTimerangeArchiveChange() {
+    const selArchive = document.getElementById("diff-timerange-archive");
+    const archiveID = selArchive?.value;
+    const selFile = document.getElementById("diff-timerange-file");
+    const hintBox = document.getElementById("diff-timerange-hint-box");
+    if (hintBox) hintBox.style.display = "none";
+
+    if (!archiveID) {
+      if (selFile) selFile.innerHTML = '<option value="">-- 请先选择日志归档包 --</option>';
+      return;
+    }
+
+    if (selFile) selFile.innerHTML = '<option value="">⏳ 正在获取日志文件列表...</option>';
+
+    try {
+      const res = await this.api(`/api/archives/${archiveID}/files`);
+      if (!res.ok) throw new Error(await res.text());
+      const files = await res.json();
+
+      const logFiles = (Array.isArray(files) ? files : []).filter(f => !f.is_directory);
+      if (logFiles.length === 0) {
+        if (selFile) selFile.innerHTML = '<option value="">未找到解压后的日志文件</option>';
+        return;
+      }
+
+      let opts = '<option value="">-- 请选择日志文件 --</option>';
+      logFiles.forEach(f => {
+        const sizeStr = f.size > 1024 * 1024 ? `${(f.size / (1024 * 1024)).toFixed(1)} MB` : `${(f.size / 1024).toFixed(1)} KB`;
+        opts += `<option value="${this.escape(f.relative_path)}" title="${this.escape(f.relative_path)} (${sizeStr})">📄 ${this.escape(f.relative_path)} (${sizeStr})</option>`;
+      });
+
+      if (selFile) {
+        selFile.innerHTML = opts;
+        if (logFiles.length > 0) {
+          selFile.selectedIndex = 1;
+          this.onDiffTimerangeFileChange();
+        }
+      }
+    } catch (err) {
+      if (selFile) selFile.innerHTML = `<option value="">加载文件列表失败: ${this.escape(err.message)}</option>`;
+    }
+  },
+
+  async onDiffTimerangeFileChange() {
+    const selArchive = document.getElementById("diff-timerange-archive");
+    const selFile = document.getElementById("diff-timerange-file");
+    const archiveID = selArchive?.value;
+    const filePath = selFile?.value;
+    const hintBox = document.getElementById("diff-timerange-hint-box");
+    const spanText = document.getElementById("diff-timerange-span");
+
+    this.currentDetectedTimeSpan = null;
+    if (!archiveID || !filePath) {
+      if (hintBox) hintBox.style.display = "none";
+      return;
+    }
+
+    if (spanText) spanText.innerText = "正在探测时间跨度...";
+    if (hintBox) hintBox.style.display = "flex";
+
+    try {
+      const res = await this.api(`/api/archives/${archiveID}/file-timerange?file=${encodeURIComponent(filePath)}`);
+      if (!res.ok) throw new Error(await res.text());
+      const data = await res.json();
+
+      if (data.start_time && data.end_time) {
+        this.currentDetectedTimeSpan = { start: data.start_time, end: data.end_time };
+        if (spanText) spanText.innerText = `${data.start_time}  至  ${data.end_time}`;
+        if (hintBox) hintBox.style.display = "flex";
+
+        // 如果用户尚未输入时间，自动预填
+        const startA = document.getElementById("diff-time-start-a");
+        const endB = document.getElementById("diff-time-end-b");
+        if (startA && !startA.value && endB && !endB.value) {
+          this.autoFillTimerange();
+        }
+      } else if (data.start_time || data.end_time) {
+        const single = data.start_time || data.end_time;
+        if (spanText) spanText.innerText = `仅探测到单点时间: ${single}`;
+        if (hintBox) hintBox.style.display = "flex";
+      } else {
+        if (spanText) spanText.innerText = "未在文件首尾提取到标准格式时间戳，请手动输入时间区间";
+        if (hintBox) hintBox.style.display = "flex";
+      }
+    } catch (err) {
+      if (spanText) spanText.innerText = "时间探测失败，请手动输入";
+      if (hintBox) hintBox.style.display = "flex";
+    }
+  },
+
+  autoFillTimerange() {
+    if (!this.currentDetectedTimeSpan || !this.currentDetectedTimeSpan.start || !this.currentDetectedTimeSpan.end) {
+      return;
+    }
+    const tStart = new Date(this.currentDetectedTimeSpan.start.replace(/-/g, "/"));
+    const tEnd = new Date(this.currentDetectedTimeSpan.end.replace(/-/g, "/"));
+
+    let midStr = "";
+    if (!isNaN(tStart.getTime()) && !isNaN(tEnd.getTime()) && tEnd > tStart) {
+      const midTime = new Date((tStart.getTime() + tEnd.getTime()) / 2);
+      const pad = n => String(n).padStart(2, '0');
+      midStr = `${midTime.getFullYear()}-${pad(midTime.getMonth() + 1)}-${pad(midTime.getDate())} ${pad(midTime.getHours())}:${pad(midTime.getMinutes())}:${pad(midTime.getSeconds())}`;
+    }
+
+    const inputStartA = document.getElementById("diff-time-start-a");
+    const inputEndA = document.getElementById("diff-time-end-a");
+    const inputStartB = document.getElementById("diff-time-start-b");
+    const inputEndB = document.getElementById("diff-time-end-b");
+
+    if (inputStartA) inputStartA.value = this.currentDetectedTimeSpan.start;
+    if (inputEndA) inputEndA.value = midStr || this.currentDetectedTimeSpan.start;
+    if (inputStartB) inputStartB.value = midStr || this.currentDetectedTimeSpan.end;
+    if (inputEndB) inputEndB.value = this.currentDetectedTimeSpan.end;
+  },
+
+  async onDiffParentArchiveChange() {
+    const selParent = document.getElementById("diff-parent-archive");
+    const archiveID = selParent?.value;
+    const hint = document.getElementById("diff-sub-hint");
+
+    this.updateDiffParentPreview();
+    this.initDiffSubCascade();
+    this.resetDiffSubCascade('a');
+    this.resetDiffSubCascade('b');
+
+    if (!archiveID) {
+      const selSubA = document.getElementById("diff-sub-archive-a");
+      const selSubB = document.getElementById("diff-sub-archive-b");
+      if (selSubA) selSubA.innerHTML = '<option value="">-- 请先选择外层日志包 --</option>';
+      if (selSubB) selSubB.innerHTML = '<option value="">-- 请先选择外层日志包 --</option>';
+      if (hint) hint.innerHTML = "";
+      return;
+    }
+
+    const selSubA = document.getElementById("diff-sub-archive-a");
+    const selSubB = document.getElementById("diff-sub-archive-b");
+    if (selSubA) selSubA.innerHTML = '<option value="">正在探测包内子包与节点...</option>';
+    if (selSubB) selSubB.innerHTML = '<option value="">正在探测包内子包与节点...</option>';
+    if (hint) hint.innerHTML = "⏳ 正在扫描该压缩包内所有解压出来的独立子压缩包、多层嵌套包与子模块目录...";
+
+    try {
+      const res = await this.api(`/api/archives/${archiveID}/sub-archives`);
+      if (!res.ok) throw new Error(await res.text());
+      const subs = await res.json();
+
+      if (!Array.isArray(subs) || subs.length === 0) {
+        const emptyOpt = '<option value="">未检测到独立子包目录</option>';
+        if (selSubA) selSubA.innerHTML = emptyOpt;
+        if (selSubB) selSubB.innerHTML = emptyOpt;
+        if (hint) {
+          hint.innerHTML = '<span style="color: var(--warning);">⚠️ 该日志包内所有文件均直接平铺在根目录下，未检测到多个独立子包/节点模块。建议使用上方“跨日志包对比”模式。</span>';
+        }
+        return;
+      }
+
+      let subOpts = '<option value="">-- 请选择内部子包/根节点 (第 1 层) --</option>';
+      subs.forEach(s => {
+        const sizeStr = s.total_size > 1024 * 1024 ? `${(s.total_size / (1024 * 1024)).toFixed(1)} MB` : `${(s.total_size / 1024).toFixed(1)} KB`;
+        const nestedBadge = s.has_nested ? " [可继续下钻 ↳]" : "";
+        const icon = s.has_nested ? "📁" : "📄";
+        subOpts += `<option value="${this.escape(s.path)}" data-has-nested="${s.has_nested ? '1' : '0'}" data-files="${s.total_files}" data-size="${s.total_size}" data-name="${this.escape(s.name)}" title="${this.escape(s.path)} (${s.total_files} 文件, ${sizeStr})">${icon} ${this.escape(s.name)}${nestedBadge} (${s.total_files} 文件, ${sizeStr})</option>`;
+      });
+
+      if (selSubA) selSubA.innerHTML = subOpts;
+      if (selSubB) selSubB.innerHTML = subOpts;
+
+      if (subs.length >= 2) {
+        if (selSubA) {
+          selSubA.selectedIndex = 1;
+          this.onDiffSubLevelChange('a', 0);
+        }
+        if (selSubB) {
+          selSubB.selectedIndex = 2;
+          this.onDiffSubLevelChange('b', 0);
+        }
+        if (hint) {
+          hint.innerHTML = `<span style="color: #34d399;">✔ 智能识别出该包内包含 <strong>${subs.length}</strong> 个内部子包/根节点，已自动为您预选前两项。若目录含深层嵌套，可在下方逐层继续下钻选择具体子模块。</span>`;
+        }
+      } else if (subs.length === 1) {
+        if (selSubA) {
+          selSubA.selectedIndex = 1;
+          this.onDiffSubLevelChange('a', 0);
+        }
+        if (hint) {
+          hint.innerHTML = `<span style="color: #fbbf24;">ℹ️ 该包仅探测到 1 个根级子模块 [${subs[0].name}]，您可点击继续下钻选择其内部不同的深层子模块进行同包对比。</span>`;
+        }
+      }
+    } catch (err) {
+      if (hint) hint.innerHTML = `<span style="color: var(--danger);">探测包内子包失败: ${this.escape(err.message)}</span>`;
+    }
+  },
+
+  async executeDiffAnalysis() {
+    const mode = document.querySelector('input[name="diff-mode"]:checked')?.value || "inter";
+    let payload = {};
+
+    const btnInter = document.getElementById("btn-run-diff-inter");
+    const btnIntra = document.getElementById("btn-run-diff-intra");
+    const btnTimerange = document.getElementById("btn-run-diff-timerange");
+    let activeBtn = btnInter;
+    if (mode === "intra") activeBtn = btnIntra;
+    if (mode === "timerange") activeBtn = btnTimerange;
+
+    if (mode === "timerange") {
+      const archID = document.getElementById("diff-timerange-archive")?.value;
+      const filePath = document.getElementById("diff-timerange-file")?.value;
+      const startA = document.getElementById("diff-time-start-a")?.value?.trim() || "";
+      const endA = document.getElementById("diff-time-end-a")?.value?.trim() || "";
+      const startB = document.getElementById("diff-time-start-b")?.value?.trim() || "";
+      const endB = document.getElementById("diff-time-end-b")?.value?.trim() || "";
+
+      if (!archID) {
+        alert("请先选择目标日志归档包");
+        return;
+      }
+      if (!filePath) {
+        alert("请先选择目标日志文件");
+        return;
+      }
+      if (!startA && !endA) {
+        alert("请至少输入基准时间段 A 的起始时间或结束时间");
+        return;
+      }
+      if (!startB && !endB) {
+        alert("请至少输入待测时间段 B 的起始时间或结束时间");
+        return;
+      }
+
+      payload = {
+        mode: "timerange",
+        archive_id: archID,
+        file_path: filePath,
+        start_time_a: startA,
+        end_time_a: endA,
+        start_time_b: startB,
+        end_time_b: endB,
+      };
+    } else if (mode === "intra") {
+      const parentID = document.getElementById("diff-parent-archive")?.value;
+      const subA = this.getDiffSubSelectedPath('a');
+      const subB = this.getDiffSubSelectedPath('b');
+
+      if (!parentID) {
+        alert("请先选择目标综合聚合日志包");
+        return;
+      }
+      if (!subA || !subB) {
+        alert("请同时选择包内的基准子包 A 与待测子包 B (支持逐层下钻选定具体子目录)");
+        return;
+      }
+      if (subA === subB) {
+        alert("同一包内对比必须选择两个不同的内部子包或路径！");
+        return;
+      }
+      payload = {
+        archive_id_a: parentID,
+        sub_path_a: subA,
+        archive_id_b: parentID,
+        sub_path_b: subB,
+      };
+    } else {
+      const idA = document.getElementById("diff-archive-a")?.value;
+      const idB = document.getElementById("diff-archive-b")?.value;
+      if (!idA || !idB) {
+        alert("请同时选择基准日志包 A 与待测日志包 B");
+        return;
+      }
+      if (idA === idB) {
+        alert("跨包对比请选择两份不同的归档包！若对比同一个压缩包内的不同子包或时间段，请切换对应维度模式。");
+        return;
+      }
+      payload = {
+        archive_id_a: idA,
+        archive_id_b: idB,
+      };
+    }
+
+    if (activeBtn) {
+      activeBtn.disabled = true;
+      activeBtn.innerText = "正在深度差分计算...";
+    }
+
+    const resCard = document.getElementById("diff-result-card");
+    try {
+      const res = await this.api("/api/analysis/diff", "POST", payload);
+      if (!res.ok) {
+        throw new Error(await res.text());
+      }
+      const data = await res.json();
+      resCard.style.display = "block";
+      document.getElementById("diff-analyzed-at").innerText = `对比时间: ${new Date(data.analyzed_at).toLocaleTimeString()}`;
+
+      const isTimeRange = data.scope_type === "time_range";
+      const filesSection = document.getElementById("diff-files-section");
+      const statFilesLabel = document.querySelector("#diff-stat-files")?.previousElementSibling;
+
+      if (isTimeRange) {
+        if (statFilesLabel) statFilesLabel.innerText = "匹配日志行数对比";
+        document.getElementById("diff-stat-files").innerText = `${data.total_lines_a} vs ${data.total_lines_b}`;
+        if (filesSection) filesSection.style.display = "none";
+      } else {
+        if (statFilesLabel) statFilesLabel.innerText = "解压文件总数对比";
+        document.getElementById("diff-stat-files").innerText = `${data.total_files_a} vs ${data.total_files_b}`;
+        if (filesSection) filesSection.style.display = "grid";
+      }
+
+      document.getElementById("diff-stat-events").innerText = `${data.total_events_a} vs ${data.total_events_b}`;
+      document.getElementById("diff-stat-new-patterns").innerText = (data.new_templates ? data.new_templates.length : 0);
+
+      document.getElementById("diff-summary-alert").innerText = data.summary_text;
+
+      // 渲染独有新增异常模式
+      const tbody = document.getElementById("diff-new-templates-tbody");
+      if (data.new_templates && data.new_templates.length > 0) {
+        tbody.innerHTML = data.new_templates.map(t => {
+          const lvl = (t.level || "INFO").toLowerCase();
+          const targetArchID = t.archive_id || data.archive_id_b;
+          const sampleFile = t.sample_file || "";
+          const sampleLine = t.sample_line || 1;
+          const hasJumpTarget = !!(targetArchID && sampleFile);
+
+          let sampleHtml = "";
+          if (hasJumpTarget) {
+            sampleHtml = `
+              <div style="cursor: pointer; padding: 6px 10px; border-radius: 6px; background: rgba(15, 23, 42, 0.5); border: 1px solid rgba(56, 189, 248, 0.25); transition: all 0.2s;"
+                   onmouseover="this.style.background='rgba(56, 189, 248, 0.12)'; this.style.borderColor='rgba(56, 189, 248, 0.6)';"
+                   onmouseout="this.style.background='rgba(15, 23, 42, 0.5)'; this.style.borderColor='rgba(56, 189, 248, 0.25)';"
+                   onclick="app.openViewerAndJump('${this.escape(targetArchID)}', '${this.escape(sampleFile)}', ${sampleLine})"
+                   title="点击在解包查看器中直达 ${this.escape(sampleFile)} 第 ${sampleLine} 行">
+                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px;">
+                  <span style="color: #38bdf8; font-size: 11px; font-weight: 600;">
+                    📄 ${this.escape(sampleFile)} <span style="color: #fbbf24; font-weight: normal;">(第 ${sampleLine} 行)</span>
+                  </span>
+                  <span class="badge badge-primary" style="font-size: 10px; padding: 2px 6px; line-height: 1.2;">👁️ 定位直达</span>
+                </div>
+                <div style="color: var(--text-color, #e2e8f0); font-family: monospace; font-size: 11px; white-space: pre-wrap; word-break: break-all; line-height: 1.4;">
+                  ${this.escape(t.sample)}
+                </div>
+              </div>
+            `;
+          } else {
+            sampleHtml = `<div style="color: var(--text-dim); font-family: monospace; font-size: 11px; white-space: pre-wrap; word-break: break-all;">${this.escape(t.sample)}</div>`;
+          }
+
+          return `
+            <tr>
+              <td><span class="badge badge-${lvl === 'error' || lvl === 'fatal' ? 'danger' : lvl === 'warn' ? 'warning' : 'muted'}">${t.level || 'INFO'}</span></td>
+              <td><strong>${t.count}</strong> 次</td>
+              <td><code style="color: #fbbf24; font-size: 11px; word-break: break-all;">${this.escape(t.pattern)}</code></td>
+              <td>${sampleHtml}</td>
+            </tr>
+          `;
+        }).join("");
+      } else {
+        tbody.innerHTML = `<tr><td colspan="4" style="text-align: center; color: var(--success); padding: 15px;">✔ 待测目标未见突发异质日志模式！</td></tr>`;
+      }
+
+      // 渲染文件增减清单
+      const addedList = document.getElementById("diff-added-files-list");
+      const removedList = document.getElementById("diff-removed-files-list");
+      document.getElementById("diff-added-files-count").innerText = data.added_files ? data.added_files.length : 0;
+      document.getElementById("diff-removed-files-count").innerText = data.removed_files ? data.removed_files.length : 0;
+
+      addedList.innerHTML = (data.added_files && data.added_files.length > 0)
+        ? data.added_files.map(f => `<div>+ ${this.escape(f)}</div>`).join("")
+        : '<div style="color: var(--text-dim);">无新增文件</div>';
+
+      removedList.innerHTML = (data.removed_files && data.removed_files.length > 0)
+        ? data.removed_files.map(f => `<div>- ${this.escape(f)}</div>`).join("")
+        : '<div style="color: var(--text-dim);">无缺失文件</div>';
+
+      resCard.scrollIntoView({ behavior: "smooth" });
+    } catch (err) {
+      alert("差分比对失败: " + err.message);
+    } finally {
+      if (activeBtn) {
+        activeBtn.disabled = false;
+        if (mode === "timerange") {
+          activeBtn.innerText = "🚀 开始执行单文件时间段差分比对";
+        } else if (mode === "intra") {
+          activeBtn.innerText = "🚀 开始执行包内深度差分比对";
+        } else {
+          activeBtn.innerText = "🚀 开始执行跨包基准差分比对";
+        }
+      }
+    }
+  },
+
+  });
+})();

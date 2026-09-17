@@ -1,0 +1,880 @@
+// 分布式系统日志分析系统 - 前端核心基座模块 (State, Init, Toast, API, Auth, Nav)
+
+const app = {
+  token: localStorage.getItem("token") || "",
+  currentUser: null,
+  activeTab: "dashboard",
+  archives: [],
+  archiveFilterText: "",
+  nodes: [],
+  users: [],
+  rules: [],
+  rulesCurrentPage: 1,
+  rulesPageSize: 10,
+  rulesSearchQuery: "",
+  cachedNoiseRules: [],
+  noiseCurrentPage: 1,
+  noisePageSize: 10,
+  noiseSearchQuery: "",
+  preprocessRules: [],
+  chartScripts: [],
+  currentMatchedChartRules: [],
+  activeChartData: null,
+  activeChartState: {
+    archiveID: null,
+    filePath: null,
+    ruleID: null,
+    currentGroup: "__all__",
+    selectedSeries: "__all__",
+    searchKeyword: "",
+    isTop5Focus: false,
+    startTime: null,
+    endTime: null,
+    fullStartTime: null,
+    fullEndTime: null,
+    isZoomed: false,
+    hoverIndex: -1,
+    currentAnomalyIdx: 0,
+    brushStart: null,
+    brushEnd: null,
+    groupCache: new Map(),
+    isTooltipPinned: false,
+    isTooltipExpanded: false,
+    tooltipFilterKeyword: "",
+    tooltipHideTimer: null,
+    isHoveringBubble: false,
+  },
+  currentViewingArchiveID: null,
+  currentErrorArchiveID: null,
+  csvState: {
+    active: false,
+    rawText: "",
+    headers: [],
+    rows: [],
+    filteredRows: [],
+    sortCol: -1,
+    sortDir: "asc",
+    filterText: "",
+    filterCol: "__all__",
+    currentPage: 1,
+    loadedPages: 1,
+    pageSize: 50,
+    totalPages: 1,
+    isLoadingNextPage: false,
+  },
+  openedTabs: [], // 多文件标签页列表: [{ archiveID, relPath, size, name }]
+  archiveScope: "all", // "all" | "mine"
+  shareToken: null,
+  shareInfo: null,
+  pendingShareTarget: null,
+  archiveSortCol: "created_at",
+  archiveSortDir: "desc",
+  viewerWrapMode: localStorage.getItem("viewerWrapMode") === "nowrap" ? false : true,
+  viewerFontSize: parseInt(localStorage.getItem("viewerFontSize") || "13", 10),
+  viewerLevelFilter: "ALL",
+  recentSearches: JSON.parse(localStorage.getItem("recentSearches") || "[]"),
+
+  init() {
+    this.hijackNativeAlert();
+    this.initSidebarState();
+    this.bindEvents();
+    this.checkShareLinkOnStartup();
+    this.renderRecentSearches();
+    this.applyViewerPreferences();
+    this.updateArchiveSortIndicators();
+  },
+
+  // 劫持原生阻塞 alert()，无缝转换为非阻塞悬浮 Toast 消息
+  hijackNativeAlert() {
+    if (typeof window !== "undefined") {
+      window.alert = (msg) => {
+        const text = String(msg || "");
+        let type = "warning";
+        if (text.includes("成功") || text.includes("✔") || text.includes("🎉") || text.includes("通过")) {
+          type = "success";
+        } else if (text.includes("失败") || text.includes("错误") || text.includes("异常") || text.includes("❌")) {
+          type = "error";
+        } else if (text.includes("请") || text.includes("已") || text.includes("未")) {
+          type = "info";
+        }
+        this.toast(text, type);
+      };
+    }
+  },
+
+  // 全局非阻塞 Toast 浮动通知系统
+  toast(message, type = "info", duration = 3500) {
+    const container = document.getElementById("toast-container");
+    if (!container) return;
+
+    const toastEl = document.createElement("div");
+    toastEl.className = `toast-item toast-${type}`;
+
+    const icons = {
+      success: "✅",
+      error: "❌",
+      warning: "⚠️",
+      info: "ℹ️",
+    };
+    const icon = icons[type] || "🔔";
+
+    toastEl.innerHTML = `
+      <span class="toast-icon">${icon}</span>
+      <div class="toast-body">${this.escape(message).replace(/\n/g, '<br>')}</div>
+      <button class="toast-close" title="关闭">&times;</button>
+      <div class="toast-progress">
+        <div class="toast-progress-bar" style="animation-duration: ${duration}ms;"></div>
+      </div>
+    `;
+
+    const closeBtn = toastEl.querySelector(".toast-close");
+    let timer = null;
+
+    const dismiss = () => {
+      if (timer) clearTimeout(timer);
+      toastEl.classList.add("toast-out");
+      setTimeout(() => {
+        if (toastEl.parentNode) toastEl.parentNode.removeChild(toastEl);
+      }, 250);
+    };
+
+    closeBtn.addEventListener("click", dismiss);
+    timer = setTimeout(dismiss, duration);
+
+    container.appendChild(toastEl);
+  },
+
+  toastSuccess(msg, dur) { this.toast(msg, "success", dur || 3000); },
+  toastError(msg, dur) { this.toast(msg, "error", dur || 5000); },
+  toastWarning(msg, dur) { this.toast(msg, "warning", dur || 4000); },
+  toastInfo(msg, dur) { this.toast(msg, "info", dur || 3500); },
+
+  // 全局键盘快捷键总线
+  handleGlobalKeyDown(e) {
+    // 1. Esc: 优先关闭最上层模态弹窗 / 退出全屏 / 关闭下拉菜单 / 解除提示框锁定
+    if (e.key === "Escape") {
+      if (this.activeChartState && this.activeChartState.isTooltipPinned) {
+        this.unpinChartTooltip();
+        return;
+      }
+      const seriesDropdown = document.getElementById("chart-series-dropdown");
+      if (seriesDropdown && seriesDropdown.classList.contains("open")) {
+        this.closeSeriesDropdown();
+        return;
+      }
+      const activeDropdown = document.getElementById("tab-list-dropdown");
+      if (activeDropdown && activeDropdown.style.display !== "none") {
+        activeDropdown.style.display = "none";
+        return;
+      }
+      const activeModals = Array.from(document.querySelectorAll(".modal-overlay.active"));
+      if (activeModals.length > 0) {
+        const topModal = activeModals[activeModals.length - 1];
+        topModal.classList.remove("active");
+        if (!document.querySelector(".modal-overlay.active")) {
+          document.body.style.overflow = "";
+        }
+        return;
+      }
+      const fileBrowserModal = document.getElementById("modal-file-browser");
+      if (fileBrowserModal && fileBrowserModal.classList.contains("maximized")) {
+        this.toggleFileBrowserMaximize();
+        return;
+      }
+    }
+
+    // 2. Ctrl/Cmd + F: 日志查看器激活时拦截并聚焦内部精准搜索框
+    if ((e.ctrlKey || e.metaKey) && (e.key === "f" || e.key === "F")) {
+      const fileBrowserModal = document.getElementById("modal-file-browser");
+      if (fileBrowserModal && fileBrowserModal.classList.contains("active")) {
+        e.preventDefault();
+        const kwInput = document.getElementById("viewer-search-kw");
+        if (kwInput) {
+          kwInput.focus();
+          kwInput.select();
+        }
+        return;
+      }
+    }
+
+    // 3. Ctrl/Cmd + K 或非输入态下的 '/': 快捷唤醒全局检索
+    const targetTag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : "";
+    const isInputActive = targetTag === "input" || targetTag === "textarea" || targetTag === "select";
+    if (!isInputActive && (e.key === "/" || ((e.ctrlKey || e.metaKey) && (e.key === "k" || e.key === "K")))) {
+      e.preventDefault();
+      this.switchTab("search");
+      const kw = document.getElementById("search-keyword");
+      if (kw) {
+        kw.focus();
+        kw.select();
+      }
+    }
+  },
+
+  // 侧边栏折叠/展开
+  toggleSidebarCollapse() {
+    const sidebar = document.querySelector(".sidebar");
+    if (!sidebar) return;
+    const isCollapsed = sidebar.classList.toggle("collapsed");
+    const btn = document.getElementById("btn-sidebar-collapse");
+    if (btn) {
+      btn.innerText = isCollapsed ? "▶" : "◀";
+      btn.title = isCollapsed ? "展开侧边栏" : "收起侧边栏";
+    }
+    localStorage.setItem("sidebarCollapsed", isCollapsed ? "true" : "false");
+  },
+
+  initSidebarState() {
+    if (localStorage.getItem("sidebarCollapsed") === "true") {
+      const sidebar = document.querySelector(".sidebar");
+      if (sidebar) sidebar.classList.add("collapsed");
+      const btn = document.getElementById("btn-sidebar-collapse");
+      if (btn) {
+        btn.innerText = "▶";
+        btn.title = "展开侧边栏";
+      }
+    }
+  },
+
+  // 日志查看器偏好设置与工效增强
+  applyViewerPreferences() {
+    const content = document.getElementById("viewer-content");
+    const wrapBtn = document.getElementById("btn-viewer-wrap");
+    const sizeLabel = document.getElementById("viewer-font-size-label");
+    if (content) {
+      if (!this.viewerWrapMode) {
+        content.classList.add("v-nowrap");
+        if (wrapBtn) wrapBtn.innerText = "⇥ 单行";
+      } else {
+        content.classList.remove("v-nowrap");
+        if (wrapBtn) wrapBtn.innerText = "↵ 换行";
+      }
+      content.style.fontSize = `${this.viewerFontSize}px`;
+      if (sizeLabel) sizeLabel.innerText = `${this.viewerFontSize}px`;
+    }
+  },
+
+  toggleViewerWrap() {
+    this.viewerWrapMode = !this.viewerWrapMode;
+    localStorage.setItem("viewerWrapMode", this.viewerWrapMode ? "wrap" : "nowrap");
+    this.applyViewerPreferences();
+  },
+
+  adjustViewerFontSize(delta) {
+    let size = this.viewerFontSize + delta;
+    if (size < 11) size = 11;
+    if (size > 18) size = 18;
+    this.viewerFontSize = size;
+    localStorage.setItem("viewerFontSize", size.toString());
+    this.applyViewerPreferences();
+  },
+
+  setViewerLevelFilter(lvl) {
+    if (!this.currentViewingFile) return;
+    this.viewerLevelFilter = lvl;
+    document.querySelectorAll(".v-level-pill").forEach(p => {
+      p.classList.toggle("active", 
+        (lvl === "ALL" && p.id === "pill-level-all") ||
+        (lvl === "ERROR" && p.id === "pill-level-error") ||
+        (lvl === "WARN" && p.id === "pill-level-warn") ||
+        (lvl === "INFO" && p.id === "pill-level-info")
+      );
+    });
+
+    const filterCheckbox = document.getElementById("viewer-search-filter-mode");
+    const input = document.getElementById("viewer-search-kw");
+    const keyword = (input ? input.value : "").trim();
+    const isCase = !!document.getElementById("viewer-search-case")?.checked;
+    const isRegex = !!document.getElementById("viewer-search-regex")?.checked;
+    const isWholeWord = !!document.getElementById("viewer-search-whole-word")?.checked;
+
+    if (lvl === "ALL") {
+      this.viewerIsFilterMode = false;
+      if (filterCheckbox) filterCheckbox.checked = false;
+      let jumpLine = 1;
+      if (this.viewerFileSearchHits && this.viewerFileSearchIndex >= 0 && this.viewerFileSearchIndex < this.viewerFileSearchHits.length) {
+        jumpLine = this.viewerFileSearchHits[this.viewerFileSearchIndex].line_number;
+      }
+      this.loadFileContent(this.currentViewingFile.archiveID, this.currentViewingFile.relPath, this.currentViewingFile.size, jumpLine, keyword);
+      return;
+    }
+
+    // 激活对应级别的全文件检索与过滤视图
+    this.viewerIsFilterMode = true;
+    if (filterCheckbox) filterCheckbox.checked = true;
+    this.executeViewerFileSearch(keyword, isCase, isRegex, isWholeWord, true, lvl);
+  },
+
+  onLineNumberClick(event, lineNo) {
+    event.stopPropagation();
+    const lineEl = document.getElementById(`v-line-${lineNo}`);
+    if (!lineEl) return;
+    const textEl = lineEl.querySelector(".v-line-text");
+    const content = textEl ? textEl.innerText : "";
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(content).then(() => {
+        this.toastSuccess(`✔ 已复制第 ${lineNo} 行日志到剪贴板`);
+      }).catch(() => {
+        this.toastInfo(`第 ${lineNo} 行: ${content.substring(0, 30)}...`);
+      });
+    } else {
+      this.toastInfo(`第 ${lineNo} 行: ${content.substring(0, 30)}...`);
+    }
+  },
+
+  // 检索历史管理
+  saveRecentSearch(kw) {
+    kw = (kw || "").trim();
+    if (!kw || kw.length < 2) return;
+    let list = this.recentSearches.filter(s => s.toLowerCase() !== kw.toLowerCase());
+    list.unshift(kw);
+    if (list.length > 6) list = list.slice(0, 6);
+    this.recentSearches = list;
+    localStorage.setItem("recentSearches", JSON.stringify(list));
+    this.renderRecentSearches();
+  },
+
+  renderRecentSearches() {
+    const box = document.getElementById("search-recent-chips");
+    if (!box) return;
+    if (this.recentSearches.length === 0) {
+      box.style.display = "none";
+      box.innerHTML = "";
+      return;
+    }
+    box.style.display = "flex";
+    box.innerHTML = `
+      <span class="search-recent-title">⏱️ 历史检索:</span>
+      ${this.recentSearches.map(kw => `
+        <span class="search-chip" onclick="app.fillAndSearch('${this.escape(kw)}')">${this.escape(kw)}</span>
+      `).join("")}
+      <span class="search-chip-clear" onclick="app.clearRecentSearches()" title="清空搜索历史">清空</span>
+    `;
+  },
+
+  fillAndSearch(kw) {
+    const input = document.getElementById("search-keyword");
+    if (input) {
+      input.value = kw;
+      this.doSearch(1);
+    }
+  },
+
+  clearRecentSearches() {
+    this.recentSearches = [];
+    localStorage.removeItem("recentSearches");
+    this.renderRecentSearches();
+  },
+
+  // 日志归档列表表头点击排序
+  sortArchives(col) {
+    if (this.archiveSortCol === col) {
+      this.archiveSortDir = this.archiveSortDir === "asc" ? "desc" : "asc";
+    } else {
+      this.archiveSortCol = col;
+      this.archiveSortDir = "desc";
+    }
+    this.updateArchiveSortIndicators();
+    this.renderArchives();
+  },
+
+  updateArchiveSortIndicators() {
+    ["filename", "size", "file_count", "total_lines", "status", "created_at"].forEach(c => {
+      const el = document.getElementById(`sort-icon-${c}`);
+      const th = el?.closest("th");
+      if (el) {
+        if (this.archiveSortCol === c) {
+          el.innerText = this.archiveSortDir === "asc" ? "▲" : "▼";
+          th?.classList.add(this.archiveSortDir === "asc" ? "sorted-asc" : "sorted-desc");
+        } else {
+          el.innerText = "↕";
+          th?.classList.remove("sorted-asc", "sorted-desc");
+        }
+      }
+    });
+  },
+
+  async checkShareLinkOnStartup() {
+    const urlParams = new URLSearchParams(window.location.search);
+    const shareParam = urlParams.get("share") || urlParams.get("share_token");
+    const archiveParam = urlParams.get("archive_id") || urlParams.get("archive");
+    const fileParam = urlParams.get("file");
+
+    if (shareParam) {
+      this.shareToken = shareParam;
+      try {
+        const res = await fetch(`/api/shares/${encodeURIComponent(shareParam)}`);
+        if (res.ok) {
+          const shareData = await res.json();
+          this.shareInfo = shareData;
+
+          // 显示分享模式横幅
+          const banner = document.getElementById("share-view-banner");
+          if (banner) {
+            banner.style.display = "flex";
+            const nameEl = document.getElementById("share-banner-archive-name");
+            if (nameEl) nameEl.innerText = shareData.archive?.filename || shareData.archive_id;
+            const fileEl = document.getElementById("share-banner-file-info");
+            if (fileEl) {
+              const targetFile = fileParam || shareData.file_path;
+              fileEl.innerHTML = targetFile ? ` (文件: <code style="color: var(--warning);">${this.escape(targetFile)}</code>)` : "";
+            }
+          }
+
+          // 若已保存登录态，同时尝试静默拉取当前用户信息
+          if (this.token) {
+            this.fetchMe();
+          }
+
+          // 直接打开文件解包浏览并定位目标文件，无需阻断登录
+          const targetFile = fileParam || shareData.file_path || "";
+          await this.viewFiles(shareData.archive_id, targetFile);
+          return;
+        } else {
+          console.warn("分享链接不存在或已失效");
+        }
+      } catch (e) {
+        console.error("解析分享链接异常:", e);
+      }
+    }
+
+    if (this.token) {
+      this.fetchMe();
+      if (archiveParam) {
+        this.viewFiles(archiveParam, fileParam || "");
+      }
+    } else {
+      if (archiveParam) {
+        this.pendingShareTarget = { archiveID: archiveParam, file: fileParam };
+      }
+      this.openModal("modal-login");
+    }
+  },
+
+  bindEvents() {
+    // 导航切换
+    document.querySelectorAll(".nav-item").forEach(item => {
+      item.addEventListener("click", () => {
+        const tab = item.dataset.tab;
+        this.switchTab(tab);
+      });
+    });
+
+    // 登出
+    document.getElementById("btn-logout").addEventListener("click", () => this.doLogout());
+
+    // 刷新按钮
+    document.getElementById("btn-refresh").addEventListener("click", () => this.refreshData());
+
+    // 快速上传按钮
+    document.getElementById("btn-quick-upload").addEventListener("click", () => {
+      this.switchTab("archives");
+      document.getElementById("file-input").click();
+    });
+
+    // 拖拽上传
+    const dropzone = document.getElementById("archive-dropzone");
+    const fileInput = document.getElementById("file-input");
+
+    dropzone.addEventListener("click", () => fileInput.click());
+    dropzone.addEventListener("dragover", e => {
+      e.preventDefault();
+      dropzone.classList.add("dragover");
+    });
+    dropzone.addEventListener("dragleave", () => dropzone.classList.remove("dragover"));
+    dropzone.addEventListener("drop", e => {
+      e.preventDefault();
+      dropzone.classList.remove("dragover");
+      if (e.dataTransfer.files.length > 0) {
+        this.uploadFile(e.dataTransfer.files[0]);
+      }
+    });
+    fileInput.addEventListener("change", e => {
+      if (e.target.files.length > 0) {
+        this.uploadFile(e.target.files[0]);
+      }
+    });
+
+    // 归档标签输入实时查重与唯一性校验
+    this.bindTagValidation();
+
+    // 初始化多文件浏览标签栏交互（滚轮水平滑动、溢出翻页、下拉列表管理）
+    this.initViewerTabsEvents();
+
+    // 全局快捷键总线监听 (Esc, Ctrl+F, Ctrl+K 等)
+    document.addEventListener("keydown", e => this.handleGlobalKeyDown(e));
+
+    // 全局点击监听：点击可搜索下拉框外部时自动关闭
+    document.addEventListener("click", e => {
+      const container = document.getElementById("chart-series-searchable-select");
+      if (container && !container.contains(e.target)) {
+        this.closeSeriesDropdown();
+      }
+    });
+
+    // 模态框遮罩层点击安全关闭
+    document.querySelectorAll(".modal-overlay").forEach(overlay => {
+      overlay.addEventListener("click", e => {
+        if (e.target === overlay) {
+          overlay.classList.remove("active");
+          if (!document.querySelector(".modal-overlay.active")) {
+            document.body.style.overflow = "";
+          }
+        }
+      });
+    });
+
+    // 定时轮询（每 10 秒刷新节点与任务）
+    setInterval(() => {
+      if (this.token && !document.hidden) {
+        this.silentRefresh();
+      }
+    }, 10000);
+  },
+
+  // ================= 认证与用户 =================
+
+  async doLogin() {
+    const u = document.getElementById("login-username").value;
+    const p = document.getElementById("login-password").value;
+    const errBox = document.getElementById("login-error");
+    errBox.style.display = "none";
+
+    try {
+      const res = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: u, password: p }),
+      });
+      if (!res.ok) {
+        const txt = await res.text();
+        throw new Error(txt || "登录失败");
+      }
+      const data = await res.json();
+      this.token = data.token;
+      this.currentUser = data.user;
+      localStorage.setItem("token", this.token);
+      this.closeModal("modal-login");
+      this.closeAllModals();
+      this.updateUserUI();
+      this.refreshData();
+      if (this.pendingShareTarget) {
+        const target = this.pendingShareTarget;
+        this.pendingShareTarget = null;
+        this.viewFiles(target.archiveID, target.file || "");
+      }
+    } catch (err) {
+      errBox.innerText = err.message;
+      errBox.style.display = "block";
+    }
+  },
+
+  fillLoginForm(username, password) {
+    const uInput = document.getElementById("login-username");
+    const pInput = document.getElementById("login-password");
+    if (uInput) uInput.value = username;
+    if (pInput) pInput.value = password;
+    const errBox = document.getElementById("login-error");
+    if (errBox) errBox.style.display = "none";
+  },
+
+  async fetchMe() {
+    try {
+      const res = await this.api("/api/auth/me");
+      if (res.ok) {
+        this.currentUser = await res.json();
+        this.updateUserUI();
+        this.refreshData();
+      } else {
+        this.doLogout();
+      }
+    } catch (e) {
+      this.doLogout();
+    }
+  },
+
+  doLogout() {
+    this.api("/api/auth/logout", "POST");
+    this.token = "";
+    this.currentUser = null;
+    localStorage.removeItem("token");
+    this.openModal("modal-login");
+  },
+
+  updateUserUI() {
+    if (!this.currentUser) return;
+    const isAdmin = this.currentUser.role === "admin";
+
+    document.getElementById("user-name").innerText = this.currentUser.username;
+    document.getElementById("user-role").innerText = isAdmin ? "系统超级管理员" : "业务分析用户";
+    document.getElementById("user-avatar").innerText = this.currentUser.username.substring(0, 1).toUpperCase();
+
+    // 1. 侧边栏导航双视图维护：根据 data-role 控制显隐
+    // 管理员：展示全部功能；普通业务用户：只展示日志上传与分析(archives, search)，不展示运维与配置菜单
+    document.querySelectorAll(".nav-item").forEach(item => {
+      const requiredRole = item.dataset.role;
+      if (requiredRole === "admin") {
+        item.style.display = isAdmin ? "flex" : "none";
+      } else {
+        item.style.display = "flex";
+      }
+    });
+
+    // 2. 顶部运维状态指示器：普通用户视图下隐藏
+    const alarmIndicator = document.getElementById("alarm-top-indicator");
+    const haIndicator = document.getElementById("ha-top-indicator");
+    if (alarmIndicator) alarmIndicator.style.display = isAdmin ? "flex" : "none";
+    if (haIndicator) haIndicator.style.display = isAdmin ? "flex" : "none";
+
+    // 3. 页面内配置与修改入口隔离
+    const adminRuleActions = document.getElementById("admin-rule-actions");
+    if (adminRuleActions) adminRuleActions.style.display = isAdmin ? "flex" : "none";
+    const btnRetention = document.getElementById("btn-retention-settings");
+    if (btnRetention) btnRetention.style.display = isAdmin ? "inline-block" : "none";
+
+    // 4. 路由隔离与默认着陆页：
+    // 普通业务用户登录时，自动切换到“日志归档与文件”视图；管理员默认停留在概览仪表盘
+    const allowedUserTabs = ["archives", "search"];
+    if (!isAdmin && !allowedUserTabs.includes(this.activeTab)) {
+      this.switchTab("archives");
+    } else if (isAdmin && (!this.activeTab || this.activeTab === "")) {
+      this.switchTab("dashboard");
+    }
+  },
+
+  // ================= 导航切换 =================
+
+  switchTab(tabName) {
+    // 权限守卫：非管理员试图访问管理/配置视图时，强制拦截并保留在日志分析视图
+    const isAdmin = this.currentUser ? this.currentUser.role === "admin" : false;
+    const allowedUserTabs = ["archives", "search", "diff"];
+    if (!isAdmin && !allowedUserTabs.includes(tabName)) {
+      console.warn(`[Permission Denied] 用户无权访问视图: ${tabName}，自动重定向至日志归档分析视图`);
+      tabName = "archives";
+    }
+
+    this.activeTab = tabName;
+    document.querySelectorAll(".nav-item").forEach(item => {
+      item.classList.toggle("active", item.dataset.tab === tabName);
+    });
+
+    const titles = {
+      dashboard: ["概览仪表盘", "实时监控分布式系统与各计算节点状态及日志分析全局指标"],
+      nodes: ["集群节点与安装", "管理分布式计算节点与一键 SSH 远程部署业务组件"],
+      users: ["用户与存储空间", "多租户权限控制与用户独立存储空间沙箱配额管理"],
+      archives: ["日志归档与文件", "常用格式压缩包上传、解包文件树目录与日志在线查看"],
+      search: ["日志全局检索", "毫秒级正则与全文检索引擎，时序直方图与 TraceID 链路下钻穿透"],
+      rules: ["故障规则与诊断", "配置分布式系统故障特征库，自动诊断与自愈排查指导"],
+      noise: ["误报过滤日志库", "维护良性/偶发错误日志抑制规则，防止误打印干扰智能诊断与异常检测"],
+      diff: ["基准差分对比", "双日志包横向对比，全方位定位文件增减、告警激增及全新异常日志模式 (Zero-Shot Patterns)"],
+      alarms: ["实时告警中心", "业务计算节点异常自检、硬件磁盘故障、节点失联与系统告警全生命周期监控"],
+    };
+
+    if (titles[tabName]) {
+      document.getElementById("page-title").innerText = titles[tabName][0];
+      document.getElementById("page-desc").innerText = titles[tabName][1];
+    }
+
+    document.querySelectorAll(".tab-pane").forEach(pane => {
+      pane.style.display = pane.id === `pane-${tabName}` ? "block" : "none";
+    });
+
+    // 切换到对应 tab 触发加载
+    if (tabName === "search") {
+      this.populateSearchArchiveSelect();
+    } else if (tabName === "diff") {
+      this.populateDiffArchiveSelects();
+    } else if (tabName === "alarms" && isAdmin) {
+      this.fetchAlarms();
+    } else if (tabName === "rules") {
+      this.loadRules();
+      if (isAdmin) {
+        this.loadPreprocessRules();
+        this.loadChartScripts();
+      }
+    } else if (tabName === "noise") {
+      this.loadNoiseRules();
+    }
+  },
+
+  // ================= 数据刷新 =================
+
+  async refreshData() {
+    const isAdmin = this.currentUser && this.currentUser.role === "admin";
+    if (isAdmin) {
+      await Promise.all([
+        this.loadNodes(),
+        this.loadArchives(),
+        this.loadRules(),
+        this.loadPreprocessRules(),
+        this.loadChartScripts(),
+        this.loadNoiseRules(),
+        this.fetchHAStatus(),
+        this.fetchAlarmSummary(),
+        this.loadUsers(),
+      ]);
+      if (this.activeTab === "alarms") {
+        await this.fetchAlarms();
+      }
+      this.updateDashboardStats();
+    } else {
+      // 普通业务用户视图：仅加载归档包列表和规则特征库供分析
+      await Promise.all([
+        this.loadNodes(),
+        this.loadArchives(),
+        this.loadRules(),
+      ]);
+    }
+  },
+
+  async silentRefresh() {
+    const isAdmin = this.currentUser && this.currentUser.role === "admin";
+    if (isAdmin) {
+      await Promise.all([
+        this.loadNodes(true),
+        this.loadArchives(true),
+        this.fetchHAStatus(),
+        this.fetchAlarmSummary(),
+      ]);
+      if (this.activeTab === "alarms") {
+        await this.fetchAlarms();
+      }
+      this.updateDashboardStats();
+    } else {
+      await this.loadArchives(true);
+    }
+  },
+
+  // ================= 辅助工具 =================
+
+  openModal(id) {
+    const el = document.getElementById(id);
+    if (el) {
+      el.classList.add("active");
+      document.body.style.overflow = "hidden";
+      setTimeout(() => {
+        const firstInput = el.querySelector("input:not([type=hidden]):not([disabled]), select:not([disabled]), textarea:not([disabled])");
+        if (firstInput) firstInput.focus();
+      }, 50);
+    }
+  },
+
+  closeModal(id) {
+    const el = document.getElementById(id);
+    if (el) el.classList.remove("active");
+    if (!document.querySelector(".modal-overlay.active")) {
+      document.body.style.overflow = "";
+    }
+  },
+
+  closeAllModals() {
+    document.querySelectorAll(".modal-overlay.active").forEach(el => {
+      el.classList.remove("active");
+    });
+    document.body.style.overflow = "";
+  },
+
+  // 切换日志浏览窗口最大化/还原 (占满浏览器)
+  toggleFileBrowserMaximize() {
+    const modal = document.getElementById("modal-file-browser");
+    if (!modal) return;
+    const isMax = modal.classList.toggle("maximized");
+    const icon = document.getElementById("icon-file-browser-maximize");
+    const btn = document.getElementById("btn-file-browser-maximize");
+    if (isMax) {
+      if (icon) icon.innerHTML = "&#x1F5D7;"; // 🗗 还原图标
+      if (btn) btn.title = "还原窗口大小 (支持双击标题栏还原)";
+      localStorage.setItem("fileBrowserMaximized", "true");
+    } else {
+      if (icon) icon.innerHTML = "⛶"; // ⛶ 最大化图标
+      if (btn) btn.title = "最大化占满浏览器 (支持双击标题栏最大化)";
+      localStorage.setItem("fileBrowserMaximized", "false");
+    }
+  },
+
+  formatDiskSizeMB(mb) {
+    if (mb === undefined || mb === null || isNaN(mb) || mb < 0) return "0 MB";
+    if (mb >= 1024 * 1024) {
+      return `${(mb / (1024 * 1024)).toFixed(2)} TB`;
+    }
+    if (mb >= 1024) {
+      return `${(mb / 1024).toFixed(2)} GB`;
+    }
+    return `${Math.round(mb)} MB`;
+  },
+
+  formatBytes(bytes) {
+    if (!bytes || bytes <= 0) return "0 B";
+    const k = 1024;
+    const sizes = ["B", "KB", "MB", "GB", "TB", "PB"];
+    const i = Math.floor(Math.log(bytes) / Math.log(k));
+    if (i >= sizes.length) return (bytes / Math.pow(k, sizes.length - 1)).toFixed(2) + " " + sizes[sizes.length - 1];
+    return (bytes / Math.pow(k, i)).toFixed(2) + " " + sizes[i];
+  },
+
+  // ================= 🤖 AI 根因推演与知识库交互 =================
+
+  formatMarkdown(md) {
+    if (!md) return "";
+    // 1. 先抽取保护代码块，避免代码块内部符号被 Markdown 规则破坏
+    const codeBlocks = [];
+    let text = md.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (match, lang, code) => {
+      const id = `__CODE_BLOCK_${codeBlocks.length}__`;
+      codeBlocks.push(`<pre style="background:#080c14; border:1px solid rgba(255,255,255,0.1); border-radius:6px; padding:12px; margin:10px 0; overflow-x:auto;"><code class="language-${lang}">${this.escape(code)}</code></pre>`);
+      return id;
+    });
+
+    let html = this.escape(text);
+
+    // 2. 行内代码与粗体
+    html = html.replace(/`([^`\n]+)`/g, '<code style="color:#38bdf8; background:rgba(56,189,248,0.1); padding:2px 5px; border-radius:3px;">$1</code>');
+    html = html.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+
+    // 3. 标题
+    html = html.replace(/^#### (.*$)/gim, '<h5 style="color:#38bdf8; font-size:13px; margin: 12px 0 6px 0;">$1</h5>');
+    html = html.replace(/^### (.*$)/gim, '<h4 style="color:#38bdf8; font-size:14px; margin: 14px 0 8px 0; border-bottom: 1px solid rgba(56,189,248,0.2); padding-bottom: 4px;">$1</h4>');
+    html = html.replace(/^## (.*$)/gim, '<h3 style="color:#f8fafc; font-size:15px; margin: 16px 0 10px 0;">$1</h3>');
+
+    // 4. 引用块 (> 或 &gt;)
+    html = html.replace(/^(&gt;|>)\s*(.*$)/gim, '<blockquote style="border-left: 3px solid #38bdf8; padding: 6px 12px; margin: 8px 0; background: rgba(56,189,248,0.08); color: #cbd5e1; border-radius: 0 4px 4px 0;">$2</blockquote>');
+
+    // 5. 无序列表 (-)
+    html = html.replace(/^\s*-\s+(.*$)/gim, '<li style="margin-left: 20px; list-style-type: disc; margin-bottom: 4px;">$1</li>');
+
+    // 6. 段落与换行
+    html = html.replace(/\n\n/g, '<div style="height: 8px;"></div>');
+    html = html.replace(/\n/g, '<br>');
+
+    // 7. 还原被保护的代码块
+    codeBlocks.forEach((block, idx) => {
+      html = html.replace(`__CODE_BLOCK_${idx}__`, block);
+    });
+
+    return html;
+  },
+
+  escape(str) {
+    if (!str) return "";
+    return String(str).replace(/[&<>"']/g, m => ({
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#39;",
+    }[m]));
+  },
+
+  escapeRegex(str) {
+    return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  },
+
+  isInternalIndexFile(path) {
+    if (!path) return false;
+    const lower = String(path).toLowerCase();
+    return lower.endsWith(".lidx") || lower.endsWith(".bidx") ||
+           lower.endsWith(".lidx.tmp") || lower.endsWith(".bidx.tmp");
+  },
+
+};
+
+window.app = app;

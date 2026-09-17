@@ -1,0 +1,712 @@
+// 分布式系统日志分析系统 - 故障特征规则库、误报过滤与预处理清洗规则模块
+
+(function() {
+  const app = window.app || {};
+  Object.assign(app, {
+  // ================= 规则管理 =================
+
+  async loadRules() {
+    try {
+      const res = await this.api("/api/rules");
+      if (res.ok) {
+        this.rules = await res.json();
+        this.renderRules();
+      }
+    } catch (e) {
+      console.error(e);
+    }
+  },
+
+  onRulesSearchInput(q) {
+    this.rulesSearchQuery = (q || "").trim();
+    this.rulesCurrentPage = 1;
+    this.renderRules();
+  },
+
+  renderRules() {
+    const tbody = document.querySelector("#table-rules tbody");
+    if (!tbody) return;
+    tbody.innerHTML = "";
+
+    let list = this.rules || [];
+    if (this.rulesSearchQuery) {
+      const q = this.rulesSearchQuery.toLowerCase();
+      list = list.filter(r => {
+        return (r.name && r.name.toLowerCase().includes(q)) ||
+               (r.pattern && r.pattern.toLowerCase().includes(q)) ||
+               (r.storage_type && r.storage_type.toLowerCase().includes(q)) ||
+               (r.description && r.description.toLowerCase().includes(q)) ||
+               (r.suggestion && r.suggestion.toLowerCase().includes(q)) ||
+               (r.file_path_pattern && r.file_path_pattern.toLowerCase().includes(q));
+      });
+    }
+
+    const totalCount = list.length;
+    const totalPages = Math.max(1, Math.ceil(totalCount / this.rulesPageSize));
+    if (this.rulesCurrentPage > totalPages) this.rulesCurrentPage = totalPages;
+    if (this.rulesCurrentPage < 1) this.rulesCurrentPage = 1;
+
+    const start = (this.rulesCurrentPage - 1) * this.rulesPageSize;
+    const pagedList = list.slice(start, start + this.rulesPageSize);
+
+    if (pagedList.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="10" style="text-align: center; color: var(--text-dim); padding: 30px;">未找到匹配条件的故障规则</td></tr>`;
+    } else {
+      pagedList.forEach(r => {
+        const tr = document.createElement("tr");
+        const sevClass = (r.severity || "info").toLowerCase();
+        const pathScope = r.file_path_pattern 
+          ? `<code style="font-size: 11px; color: #38bdf8; background: rgba(56, 189, 248, 0.1); padding: 2px 6px; border-radius: 4px;">${this.escape(r.file_path_pattern)}</code>`
+          : `<span class="badge badge-muted">全部日志</span>`;
+
+        let mappingBadge = "";
+        const mapKeys = r.value_mapping ? Object.keys(r.value_mapping) : [];
+        if (mapKeys.length > 0) {
+          const mapSummary = mapKeys.map(k => `${k} ➔ ${r.value_mapping[k]}`).join("\n");
+          mappingBadge = `<div style="margin-top: 4px;"><span class="badge badge-info" style="font-size: 10px; cursor: help;" title="${this.escape(mapSummary)}">🔀 含 ${mapKeys.length} 组映射转换</span></div>`;
+        }
+
+        const descText = r.description ? `<div style="font-size: 12px; color: var(--text-primary); margin-bottom: 2px;">${this.escape(r.description)}</div>` : `<span style="color: var(--text-dim); font-size: 11px;">无描述模板</span>`;
+
+        tr.innerHTML = `
+          <td><strong>${this.escape(r.name)}</strong></td>
+          <td><span class="badge badge-info">${r.storage_type}</span></td>
+          <td><span class="badge badge-${sevClass}">${r.severity}</span></td>
+          <td><code style="font-size: 11px;">${this.escape(r.pattern)}</code></td>
+          <td>${pathScope}</td>
+          <td><span class="badge badge-muted">${r.is_regex ? "正则" : "关键词"}</span></td>
+          <td style="max-width: 260px;">${descText}${mappingBadge}</td>
+          <td style="max-width: 260px; font-size: 12px; color: var(--text-muted);">${this.escape(r.suggestion)}</td>
+          <td><span class="badge ${r.enabled ? "badge-success" : "badge-muted"}">${r.enabled ? "已启用" : "已禁用"}</span></td>
+          <td>
+            ${this.currentUser?.role === "admin" ? `
+              <div style="display: flex; gap: 6px;">
+                <button class="btn btn-secondary btn-sm" onclick="app.openEditRuleModal('${r.id}')">编辑</button>
+                <button class="btn btn-danger btn-sm" onclick="app.deleteRule('${r.id}')">删除</button>
+              </div>
+            ` : '-'}
+          </td>
+        `;
+        tbody.appendChild(tr);
+      });
+    }
+
+    this.renderRulesPagination(totalCount, totalPages);
+  },
+
+  renderRulesPagination(totalCount, totalPages) {
+    const container = document.getElementById("rules-pagination");
+    if (!container) return;
+
+    container.innerHTML = `
+      <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+        <span>共 <strong>${totalCount}</strong> 条特征规则</span>
+        <span>第 <strong>${this.rulesCurrentPage}</strong> / <strong>${totalPages}</strong> 页</span>
+        <label style="display: inline-flex; align-items: center; gap: 4px; font-size: 12px; margin-bottom: 0;">
+          每页显示:
+          <select class="form-control form-control-sm" style="width: 75px; display: inline-block; padding: 2px 6px; height: 26px;" onchange="app.changeRulesPageSize(this.value)">
+            <option value="10" ${this.rulesPageSize === 10 ? 'selected' : ''}>10 条</option>
+            <option value="20" ${this.rulesPageSize === 20 ? 'selected' : ''}>20 条</option>
+            <option value="50" ${this.rulesPageSize === 50 ? 'selected' : ''}>50 条</option>
+          </select>
+        </label>
+      </div>
+      <div style="display: flex; gap: 6px;">
+        <button class="btn btn-secondary btn-sm" ${this.rulesCurrentPage <= 1 ? 'disabled style="opacity:0.5; cursor:not-allowed;"' : ''} onclick="app.changeRulesPage(${this.rulesCurrentPage - 1})">◀ 上一页</button>
+        <button class="btn btn-secondary btn-sm" ${this.rulesCurrentPage >= totalPages ? 'disabled style="opacity:0.5; cursor:not-allowed;"' : ''} onclick="app.changeRulesPage(${this.rulesCurrentPage + 1})">下一页 ▶</button>
+      </div>
+    `;
+  },
+
+  changeRulesPage(page) {
+    this.rulesCurrentPage = page;
+    this.renderRules();
+  },
+
+  changeRulesPageSize(size) {
+    this.rulesPageSize = parseInt(size, 10) || 10;
+    this.rulesCurrentPage = 1;
+    this.renderRules();
+  },
+
+  addRuleMappingRow(key = "", val = "") {
+    const list = document.getElementById("rule-mapping-list");
+    if (!list) return;
+    const row = document.createElement("div");
+    row.className = "rule-mapping-row";
+    row.style = "display: flex; gap: 6px; align-items: center;";
+    row.innerHTML = `
+      <input type="text" class="form-control form-control-sm rule-map-key" placeholder="原值(如 0x15)" value="${this.escape(key)}" style="flex: 1; font-size: 12px; font-family: monospace;">
+      <span style="color: var(--text-dim); font-size: 12px;">➔</span>
+      <input type="text" class="form-control form-control-sm rule-map-val" placeholder="翻译结论(如 SCSI底层响应超时重置)" value="${this.escape(val)}" style="flex: 1.5; font-size: 12px;">
+      <button type="button" class="btn btn-danger btn-xs" onclick="this.parentElement.remove()" style="padding: 2px 6px;">✕</button>
+    `;
+    list.appendChild(row);
+  },
+
+  openCreateRuleModal() {
+    document.getElementById("rule-id").value = "";
+    document.getElementById("rule-name").value = "";
+    document.getElementById("rule-storage").value = "Ceph";
+    document.getElementById("rule-severity").value = "FATAL";
+    document.getElementById("rule-pattern").value = "";
+    document.getElementById("rule-is-regex").checked = true;
+    document.getElementById("rule-file-path-pattern").value = "";
+    document.getElementById("rule-desc").value = "";
+    document.getElementById("rule-suggestion").value = "";
+
+    const mappingList = document.getElementById("rule-mapping-list");
+    if (mappingList) mappingList.innerHTML = "";
+
+    this.openModal("modal-rule");
+  },
+
+  openEditRuleModal(id) {
+    const r = this.rules.find(item => item.id === id);
+    if (!r) return;
+    document.getElementById("rule-id").value = r.id;
+    document.getElementById("rule-name").value = r.name || "";
+    document.getElementById("rule-storage").value = r.storage_type || "Generic";
+    document.getElementById("rule-severity").value = r.severity || "CRITICAL";
+    document.getElementById("rule-pattern").value = r.pattern || "";
+    document.getElementById("rule-is-regex").checked = !!r.is_regex;
+    document.getElementById("rule-file-path-pattern").value = r.file_path_pattern || "";
+    document.getElementById("rule-desc").value = r.description || "";
+    document.getElementById("rule-suggestion").value = r.suggestion || "";
+
+    const mappingList = document.getElementById("rule-mapping-list");
+    if (mappingList) {
+      mappingList.innerHTML = "";
+      if (r.value_mapping && typeof r.value_mapping === "object") {
+        Object.entries(r.value_mapping).forEach(([k, v]) => {
+          this.addRuleMappingRow(k, v);
+        });
+      }
+    }
+
+    this.openModal("modal-rule");
+  },
+
+  async submitRule() {
+    const id = document.getElementById("rule-id").value.trim();
+    const name = document.getElementById("rule-name").value.trim();
+    const storageType = document.getElementById("rule-storage").value;
+    const severity = document.getElementById("rule-severity").value;
+    const pattern = document.getElementById("rule-pattern").value.trim();
+    const isRegex = document.getElementById("rule-is-regex").checked;
+    const filePathPattern = document.getElementById("rule-file-path-pattern").value.trim();
+    const desc = document.getElementById("rule-desc").value.trim();
+    const sugg = document.getElementById("rule-suggestion").value.trim();
+
+    // 收集 ValueMapping
+    const mapping = {};
+    document.querySelectorAll("#rule-mapping-list .rule-mapping-row").forEach(row => {
+      const k = row.querySelector(".rule-map-key")?.value?.trim();
+      const v = row.querySelector(".rule-map-val")?.value?.trim();
+      if (k && v) {
+        mapping[k] = v;
+      }
+    });
+
+    try {
+      const payload = {
+        name,
+        storage_type: storageType,
+        severity,
+        pattern,
+        is_regex: isRegex,
+        file_path_pattern: filePathPattern,
+        description: desc,
+        value_mapping: mapping,
+        suggestion: sugg,
+        enabled: true,
+      };
+
+      const url = id ? `/api/rules/${id}` : "/api/rules";
+      const method = id ? "PUT" : "POST";
+      const res = await this.api(url, method, payload);
+      if (!res.ok) throw new Error(await res.text());
+      this.closeModal("modal-rule");
+      this.loadRules();
+    } catch (e) {
+      alert("保存规则失败: " + e.message);
+    }
+  },
+
+  async deleteRule(id) {
+    if (!confirm("确定要删除该故障规则吗？")) return;
+    await this.api(`/api/rules/${id}`, "DELETE");
+    this.loadRules();
+  },
+
+  exportRulesTemplate() {
+    window.location.href = "/api/rules/export";
+  },
+
+  triggerImportRules() {
+    const input = document.getElementById("input-import-rules");
+    if (input) input.click();
+  },
+
+  async handleImportRulesFile(event) {
+    const file = event.target.files && event.target.files[0];
+    if (!file) return;
+    const formData = new FormData();
+    formData.append("file", file);
+
+    try {
+      const res = await this.api("/api/rules/import", "POST", formData);
+      if (!res.ok) throw new Error(await res.text());
+      const data = await res.json();
+      alert(`✔ 规则导入成功！新增 ${data.added || 0} 条，更新 ${data.updated || 0} 条规则`);
+      this.loadRules();
+    } catch (e) {
+      alert("导入规则失败: " + e.message);
+    } finally {
+      event.target.value = "";
+    }
+  },
+
+  async resetDefaultRules() {
+    if (!confirm("确定要恢复官方内置的 Ceph / HDFS / MinIO 预设规则库吗？")) return;
+    await this.api("/api/rules/reset-defaults", "POST");
+    this.loadRules();
+  },
+
+  // ================= 误报过滤规则独立页面管理 =================
+
+  onNoiseSearchInput(q) {
+    this.noiseSearchQuery = (q || "").trim();
+    this.noiseCurrentPage = 1;
+    this.renderNoisePageRules();
+  },
+
+  async loadNoiseRules() {
+    try {
+      const res = await this.api("/api/ai/noise");
+      if (res.ok) {
+        const rules = await res.json();
+        this.cachedNoiseRules = Array.isArray(rules) ? rules : [];
+        if (this._currentKnowledgeData) {
+          this._currentKnowledgeData.noise_rules = this.cachedNoiseRules;
+        }
+        this.renderNoisePageRules();
+        this.updateKnowledgeBadges();
+      }
+    } catch (e) {
+      console.error("加载误报规则失败:", e);
+    }
+  },
+
+  renderNoisePageRules() {
+    const tbody = document.querySelector("#table-noise-page tbody");
+    if (!tbody) return;
+    tbody.innerHTML = "";
+
+    let list = this.cachedNoiseRules || [];
+    if (this.noiseSearchQuery) {
+      const q = this.noiseSearchQuery.toLowerCase();
+      list = list.filter(r => {
+        return (r.pattern && r.pattern.toLowerCase().includes(q)) ||
+               (r.file_path_pattern && r.file_path_pattern.toLowerCase().includes(q)) ||
+               (r.reason && r.reason.toLowerCase().includes(q)) ||
+               (r.match_type && r.match_type.toLowerCase().includes(q)) ||
+               (r.storage_type && r.storage_type.toLowerCase().includes(q));
+      });
+    }
+
+    const totalCount = list.length;
+    const totalPages = Math.max(1, Math.ceil(totalCount / this.noisePageSize));
+    if (this.noiseCurrentPage > totalPages) this.noiseCurrentPage = totalPages;
+    if (this.noiseCurrentPage < 1) this.noiseCurrentPage = 1;
+
+    const start = (this.noiseCurrentPage - 1) * this.noisePageSize;
+    const pagedList = list.slice(start, start + this.noisePageSize);
+
+    if (pagedList.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; color: var(--text-dim); padding: 30px;">未检索到匹配的误报过滤规则</td></tr>`;
+    } else {
+      pagedList.forEach(r => {
+        const tr = document.createElement("tr");
+        const mType = (r.match_type || 'exact').toLowerCase();
+        let badgeHtml = '<span class="badge badge-success" style="font-size:10px;">exact O(1)</span>';
+        if (mType === 'normalized') badgeHtml = '<span class="badge badge-primary" style="font-size:10px;">norm O(1)</span>';
+        else if (mType === 'contains') badgeHtml = '<span class="badge badge-warning" style="font-size:10px;">contains</span>';
+        else if (mType === 'prefix') badgeHtml = '<span class="badge badge-info" style="font-size:10px;">prefix</span>';
+        else if (mType === 'regex') badgeHtml = '<span class="badge badge-secondary" style="font-size:10px;">regex</span>';
+
+        const fileScope = (r.file_path_pattern && r.file_path_pattern.trim())
+          ? `<code style="font-size: 11px; color: #60a5fa;" title="${this.escape(r.file_path_pattern)}">${this.escape(r.file_path_pattern)}</code>`
+          : `<span style="color: var(--text-dim); font-size: 11px;">&lt;全局免检&gt;</span>`;
+
+        tr.innerHTML = `
+          <td>
+            ${badgeHtml}
+            <div style="font-size: 10px; color: var(--text-dim); margin-top: 3px; font-family: monospace;">${this.escape(r.id || '')}</div>
+          </td>
+          <td>
+            <div style="max-height: 48px; overflow: hidden; text-overflow: ellipsis; white-space: pre-wrap; font-family: monospace; font-size: 11px; color: #f87171;" title="${this.escape(r.pattern)}">${this.escape(r.pattern)}</div>
+          </td>
+          <td>${fileScope}</td>
+          <td style="font-size: 12px; color: var(--text-muted);">${this.escape(r.reason)}</td>
+          <td><span class="badge badge-muted">${this.escape(r.storage_type || 'ALL')}</span></td>
+          <td>
+            <span class="badge ${r.enabled !== false ? 'badge-success' : 'badge-danger'}" style="font-size:10px; cursor:pointer;" onclick="app.toggleNoiseRuleEnabled('${this.escape(r.id || '')}', ${r.enabled === false})" title="点击切换启用状态">
+              ${r.enabled !== false ? '已启用' : '已禁用'}
+            </span>
+          </td>
+          <td>
+            <div style="display: flex; gap: 4px;">
+              <button class="btn btn-secondary btn-xs" onclick="app.openEditNoiseModalById('${this.escape(r.id || '')}')">编辑</button>
+              <button class="btn btn-danger btn-xs" onclick="app.deleteNoiseRuleById('${this.escape(r.id || '')}')">删除</button>
+            </div>
+          </td>
+        `;
+        tbody.appendChild(tr);
+      });
+    }
+
+    this.renderNoisePagination(totalCount, totalPages);
+  },
+
+  renderNoisePagination(totalCount, totalPages) {
+    const container = document.getElementById("noise-pagination");
+    if (!container) return;
+
+    container.innerHTML = `
+      <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+        <span>共 <strong>${totalCount}</strong> 条误报抑制规则</span>
+        <span>第 <strong>${this.noiseCurrentPage}</strong> / <strong>${totalPages}</strong> 页</span>
+        <label style="display: inline-flex; align-items: center; gap: 4px; font-size: 12px; margin-bottom: 0;">
+          每页显示:
+          <select class="form-control form-control-sm" style="width: 75px; display: inline-block; padding: 2px 6px; height: 26px;" onchange="app.changeNoisePageSize(this.value)">
+            <option value="10" ${this.noisePageSize === 10 ? 'selected' : ''}>10 条</option>
+            <option value="20" ${this.noisePageSize === 20 ? 'selected' : ''}>20 条</option>
+            <option value="50" ${this.noisePageSize === 50 ? 'selected' : ''}>50 条</option>
+          </select>
+        </label>
+      </div>
+      <div style="display: flex; gap: 6px;">
+        <button class="btn btn-secondary btn-sm" ${this.noiseCurrentPage <= 1 ? 'disabled style="opacity:0.5; cursor:not-allowed;"' : ''} onclick="app.changeNoisePage(${this.noiseCurrentPage - 1})">◀ 上一页</button>
+        <button class="btn btn-secondary btn-sm" ${this.noiseCurrentPage >= totalPages ? 'disabled style="opacity:0.5; cursor:not-allowed;"' : ''} onclick="app.changeNoisePage(${this.noiseCurrentPage + 1})">下一页 ▶</button>
+      </div>
+    `;
+  },
+
+  changeNoisePage(page) {
+    this.noiseCurrentPage = page;
+    this.renderNoisePageRules();
+  },
+
+  changeNoisePageSize(size) {
+    this.noisePageSize = parseInt(size, 10) || 10;
+    this.noiseCurrentPage = 1;
+    this.renderNoisePageRules();
+  },
+
+  openEditNoiseModalById(id) {
+    const r = this.cachedNoiseRules.find(item => item.id === id);
+    if (!r) return;
+    const titleEl = document.getElementById("modal-noise-edit-title");
+    if (titleEl) titleEl.textContent = `编辑误报抑制规则 (${r.id || '未知ID'})`;
+    const idEl = document.getElementById("noise-edit-id");
+    if (idEl) idEl.value = r.id || "";
+    const matchTypeEl = document.getElementById("noise-edit-match-type");
+    if (matchTypeEl) matchTypeEl.value = r.match_type || "exact";
+    const fileEl = document.getElementById("noise-edit-filepath");
+    if (fileEl) fileEl.value = r.file_path_pattern || "";
+    const patternEl = document.getElementById("noise-edit-pattern");
+    if (patternEl) patternEl.value = r.pattern || "";
+    const storageTypeEl = document.getElementById("noise-edit-storage-type");
+    if (storageTypeEl) storageTypeEl.value = r.storage_type || "ALL";
+    const reasonEl = document.getElementById("noise-edit-reason");
+    if (reasonEl) reasonEl.value = r.reason || "";
+    const enabledEl = document.getElementById("noise-edit-enabled");
+    if (enabledEl) enabledEl.checked = r.enabled !== false;
+
+    this.onNoiseMatchTypeChange();
+    this.openModal("modal-ai-noise-edit");
+  },
+
+  async deleteNoiseRuleById(id) {
+    if (!id || !confirm(`确定要删除该误报抑制规则吗？\nID: ${id}\n删除后此特征将重新参与故障诊断与突变告警。`)) return;
+    try {
+      const res = await this.api(`/api/ai/noise?id=${encodeURIComponent(id)}`, "DELETE");
+      if (!res.ok) throw new Error(await res.text());
+      this.loadNoiseRules();
+    } catch (e) {
+      alert("删除误报规则失败: " + e.message);
+    }
+  },
+
+  async toggleNoiseRuleEnabled(id, enabled) {
+    const r = this.cachedNoiseRules.find(item => item.id === id);
+    if (!r) return;
+    try {
+      const payload = {
+        id: r.id,
+        match_type: r.match_type || "exact",
+        pattern: r.pattern,
+        file_path_pattern: r.file_path_pattern || "",
+        storage_type: r.storage_type || "ALL",
+        reason: r.reason || "",
+        enabled: enabled,
+      };
+      const res = await this.api("/api/ai/noise", "POST", payload);
+      if (!res.ok) throw new Error(await res.text());
+      this.loadNoiseRules();
+    } catch (e) {
+      alert("更新状态失败: " + e.message);
+    }
+  },
+
+  importNoiseRules(event) {
+    this.handleNoiseFileImport(event);
+  },
+
+  async resetDefaultRules() {
+    if (!confirm("确定要恢复官方内置的 Ceph / HDFS / MinIO 预设规则库吗？")) return;
+    await this.api("/api/rules/reset-defaults", "POST");
+    this.loadRules();
+  },
+
+  // ================= 预处理与模式泛化定制规则管理 =================
+
+  async loadPreprocessRules() {
+    try {
+      const res = await this.api("/api/preprocess/rules");
+      if (res.ok) {
+        this.preprocessRules = await res.json();
+        this.renderPreprocessRules();
+      }
+    } catch (e) {
+      console.error("加载预处理规则失败:", e);
+    }
+  },
+
+  renderPreprocessRules() {
+    const tbody = document.querySelector("#table-preprocess-rules tbody");
+    if (!tbody) return;
+    tbody.innerHTML = "";
+
+    if (!this.preprocessRules || this.preprocessRules.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; color: var(--text-dim); padding: 20px;">暂无自定义预处理规则，点击右上角“添加预处理规则”创建</td></tr>`;
+      return;
+    }
+
+    this.preprocessRules.forEach(r => {
+      const tr = document.createElement("tr");
+      const isMask = r.type === "mask";
+      const typeBadge = isMask
+        ? `<span class="badge badge-info" style="font-size: 11px;">🎭 变量掩码 (mask)</span>`
+        : `<span class="badge badge-warning" style="font-size: 11px;">🏷️ 级别重映射 (level_mapping)</span>`;
+
+      let targetHtml = "";
+      if (isMask) {
+        targetHtml = `<code style="color: #38bdf8; font-weight: 600;">${this.escape(r.target_value || "<*>")}</code>`;
+      } else {
+        const sevClass = (r.target_value || "ERROR").toLowerCase();
+        targetHtml = `<span class="badge badge-${sevClass}">${this.escape(r.target_value)}</span>`;
+      }
+
+      const enabledBadge = r.enabled
+        ? `<span class="badge badge-success" style="cursor: pointer;" onclick="app.togglePreprocessRule('${r.id}', false)" title="点击快速禁用">已启用</span>`
+        : `<span class="badge badge-muted" style="cursor: pointer;" onclick="app.togglePreprocessRule('${r.id}', true)" title="点击快速启用">已禁用</span>`;
+
+      tr.innerHTML = `
+        <td><strong>${this.escape(r.name)}</strong></td>
+        <td>${typeBadge}</td>
+        <td><code style="font-size: 11px; color: #a5b4fc; background: rgba(99, 102, 241, 0.1); padding: 2px 6px; border-radius: 4px;">${this.escape(r.pattern)}</code></td>
+        <td>${targetHtml}</td>
+        <td><span style="font-family: monospace; font-size: 12px;">${r.priority ?? 10}</span></td>
+        <td style="max-width: 260px; font-size: 12px; color: var(--text-muted);">${this.escape(r.description || "-")}</td>
+        <td>${enabledBadge}</td>
+        <td>
+          ${this.currentUser?.role === "admin" ? `
+            <div style="display: flex; gap: 6px;">
+              <button class="btn btn-secondary btn-sm" onclick="app.openEditPreprocessRuleModal('${r.id}')">编辑</button>
+              <button class="btn btn-danger btn-sm" onclick="app.deletePreprocessRule('${r.id}')">删除</button>
+            </div>
+          ` : '-'}
+        </td>
+      `;
+      tbody.appendChild(tr);
+    });
+  },
+
+  onPreprocessRuleTypeChange() {
+    const type = document.getElementById("preprocess-rule-type").value;
+    const targetLabel = document.getElementById("label-preprocess-target");
+    const targetInput = document.getElementById("preprocess-rule-target");
+    const helpText = document.getElementById("preprocess-target-help");
+
+    if (type === "mask") {
+      targetLabel.innerText = "目标替换掩码 *";
+      targetInput.placeholder = "默认 <*>";
+      if (!targetInput.value || targetInput.value === "ERROR" || targetInput.value === "FATAL" || targetInput.value === "WARN") {
+        targetInput.value = "<*>";
+      }
+      helpText.innerHTML = "匹配到的模式部分将被泛化替换为此内容，通常固定为 <code>&lt;*&gt;</code>。";
+    } else {
+      targetLabel.innerText = "重映射日志级别 *";
+      targetInput.placeholder = "如 ERROR, FATAL, WARN, INFO, DEBUG";
+      if (!targetInput.value || targetInput.value === "<*>") {
+        targetInput.value = "ERROR";
+      }
+      helpText.innerHTML = "当日志命中此正则表达式时，强制将日志级别提升或重定向为该级别（如 <code>ERROR</code>）。";
+    }
+  },
+
+  openCreatePreprocessRuleModal() {
+    document.getElementById("preprocess-rule-id").value = "";
+    document.getElementById("preprocess-rule-name").value = "";
+    document.getElementById("preprocess-rule-type").value = "mask";
+    document.getElementById("preprocess-rule-priority").value = "10";
+    document.getElementById("preprocess-rule-pattern").value = "";
+    document.getElementById("preprocess-rule-target").value = "<*>";
+    document.getElementById("preprocess-rule-desc").value = "";
+    document.getElementById("preprocess-rule-enabled").checked = true;
+    this.onPreprocessRuleTypeChange();
+    this.openModal("modal-preprocess-rule");
+  },
+
+  openEditPreprocessRuleModal(id) {
+    const r = this.preprocessRules.find(item => item.id === id);
+    if (!r) return;
+    document.getElementById("preprocess-rule-id").value = r.id;
+    document.getElementById("preprocess-rule-name").value = r.name || "";
+    document.getElementById("preprocess-rule-type").value = r.type || "mask";
+    document.getElementById("preprocess-rule-priority").value = r.priority ?? 10;
+    document.getElementById("preprocess-rule-pattern").value = r.pattern || "";
+    document.getElementById("preprocess-rule-target").value = r.target_value || (r.type === "mask" ? "<*>" : "ERROR");
+    document.getElementById("preprocess-rule-desc").value = r.description || "";
+    document.getElementById("preprocess-rule-enabled").checked = !!r.enabled;
+    this.onPreprocessRuleTypeChange();
+    this.openModal("modal-preprocess-rule");
+  },
+
+  async submitPreprocessRule() {
+    const id = document.getElementById("preprocess-rule-id").value.trim();
+    const name = document.getElementById("preprocess-rule-name").value.trim();
+    const type = document.getElementById("preprocess-rule-type").value;
+    const priority = parseInt(document.getElementById("preprocess-rule-priority").value) || 10;
+    const pattern = document.getElementById("preprocess-rule-pattern").value.trim();
+    const targetValue = document.getElementById("preprocess-rule-target").value.trim();
+    const description = document.getElementById("preprocess-rule-desc").value.trim();
+    const enabled = document.getElementById("preprocess-rule-enabled").checked;
+
+    if (!name || !pattern || !targetValue) {
+      alert("请填写完整的规则名称、正则表达式和目标值！");
+      return;
+    }
+
+    try {
+      const payload = {
+        name,
+        type,
+        priority,
+        pattern,
+        target_value: targetValue,
+        description,
+        enabled,
+      };
+
+      const url = id ? `/api/preprocess/rules/${id}` : "/api/preprocess/rules";
+      const method = id ? "PUT" : "POST";
+      const res = await this.api(url, method, payload);
+      if (!res.ok) throw new Error(await res.text());
+
+      this.closeModal("modal-preprocess-rule");
+      this.loadPreprocessRules();
+    } catch (e) {
+      alert("保存预处理规则失败: " + e.message);
+    }
+  },
+
+  async togglePreprocessRule(id, enabled) {
+    const r = this.preprocessRules.find(item => item.id === id);
+    if (!r) return;
+    try {
+      const payload = { ...r, enabled };
+      const res = await this.api(`/api/preprocess/rules/${id}`, "PUT", payload);
+      if (!res.ok) throw new Error(await res.text());
+      this.loadPreprocessRules();
+    } catch (e) {
+      alert("更新规则状态失败: " + e.message);
+    }
+  },
+
+  async deletePreprocessRule(id) {
+    if (!confirm("确定要删除该预处理规则吗？删除后将不再对新聚类生效。")) return;
+    try {
+      const res = await this.api(`/api/preprocess/rules/${id}`, "DELETE");
+      if (!res.ok) throw new Error(await res.text());
+      this.loadPreprocessRules();
+    } catch (e) {
+      alert("删除规则失败: " + e.message);
+    }
+  },
+
+  openPreprocessTestModal() {
+    document.getElementById("preprocess-test-result-box").style.display = "none";
+    if (!document.getElementById("preprocess-test-input").value) {
+      this.fillPreprocessTestSample("err");
+    }
+    this.openModal("modal-preprocess-test");
+  },
+
+  fillPreprocessTestSample(type) {
+    const input = document.getElementById("preprocess-test-input");
+    if (type === "err") {
+      input.value = "2026-09-13 14:15:20 [ERR] [client 192.168.1.102:44582] auth token signature invalid (err_code: -1004)";
+    } else if (type === "crit") {
+      input.value = "2026-09-13 14:18:02 [CRIT] heartbeat lost on storage osd.12 after 30000ms timeout";
+    } else if (type === "tenant") {
+      input.value = "2026-09-13 14:22:15 [INFO] tenant-882194 executed bucket object flush on cluster-node-1";
+    } else if (type === "ceph") {
+      input.value = "2026-09-13 14:25:01 [WRN] osd.4 reported 12 slow requests (> 30.0 sec) during backfill";
+    }
+  },
+
+  async runPreprocessTest() {
+    const rawLog = document.getElementById("preprocess-test-input").value.trim();
+    if (!rawLog) {
+      alert("请输入待试算的原始单行日志！");
+      return;
+    }
+
+    try {
+      const res = await this.api("/api/preprocess/test", "POST", { raw_log: rawLog });
+      if (!res.ok) throw new Error(await res.text());
+      const data = await res.json();
+
+      const resultBox = document.getElementById("preprocess-test-result-box");
+      const levelBadge = document.getElementById("preprocess-test-level-badge");
+      const cleanedPre = document.getElementById("preprocess-test-cleaned");
+      const matchedBox = document.getElementById("preprocess-test-matched-box");
+      const matchedList = document.getElementById("preprocess-test-matched-list");
+
+      resultBox.style.display = "block";
+
+      const lvl = (data.extracted_level || "UNKNOWN").toUpperCase();
+      const sevClass = lvl.toLowerCase();
+      levelBadge.innerHTML = `<span class="badge badge-${sevClass}" style="font-size: 12px; padding: 4px 10px;">规范化级别: ${lvl}</span>`;
+
+      cleanedPre.innerText = data.cleaned_log || "(空)";
+
+      if (data.matched_rules && data.matched_rules.length > 0) {
+        matchedBox.style.display = "block";
+        matchedList.innerHTML = data.matched_rules.map(name =>
+          `<span class="badge badge-info" style="font-size: 11px;">🎯 ${this.escape(name)}</span>`
+        ).join("");
+      } else {
+        matchedBox.style.display = "none";
+        matchedList.innerHTML = "";
+      }
+    } catch (e) {
+      alert("清洗试算失败: " + e.message);
+    }
+  },
+
+  });
+})();

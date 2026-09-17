@@ -2764,6 +2764,19 @@
     </div>
   </div>
 
-  <script src="/js/app.js?v=20260916_v3_anomalies"></script>
+  <!-- 核心基座模块 (首先加载，构建 app 基础全局对象与通用工具) -->
+  <script src="/js/modules/core.js?v=20260917"></script>
+  <!-- 各业务子模块 (挂载方法至 window.app) -->
+  <script src="/js/modules/cluster.js?v=20260917"></script>
+  <script src="/js/modules/archives.js?v=20260917"></script>
+  <script src="/js/modules/viewer.js?v=20260917"></script>
+  <script src="/js/modules/csv.js?v=20260917"></script>
+  <script src="/js/modules/diagnosis.js?v=20260917"></script>
+  <script src="/js/modules/search.js?v=20260917"></script>
+  <script src="/js/modules/rules.js?v=20260917"></script>
+  <script src="/js/modules/charts.js?v=20260917"></script>
+  <script src="/js/modules/ai.js?v=20260917"></script>
+  <!-- 前端总入口与生命周期启动器 -->
+  <script src="/js/app.js?v=20260917"></script>
 </body>
 </html>

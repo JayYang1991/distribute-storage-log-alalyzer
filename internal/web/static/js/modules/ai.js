@@ -1,0 +1,1421 @@
+// 分布式系统日志分析系统 - 实时告警、仪表盘、安装包升级与 AI RCA 知识库模块
+
+(function() {
+  const app = window.app || {};
+  Object.assign(app, {
+  // ================= 仪表盘统计 =================
+
+  updateDashboardStats() {
+    document.getElementById("stat-nodes").innerText = this.nodes.length || 1;
+    document.getElementById("stat-archives").innerText = this.archives.length || 0;
+
+    let totalBytes = 0;
+    this.archives.forEach(a => totalBytes += a.size || 0);
+    document.getElementById("stat-storage").innerText = this.formatBytes(totalBytes);
+
+    let eventsTotal = 0;
+    this.archives.forEach(a => {
+      // 估算
+      if (a.status === "ready") eventsTotal += 1;
+    });
+    document.getElementById("stat-events").innerText = eventsTotal;
+  },
+
+  // ================= 告警系统管理 =================
+
+  alarmFilter: "active",
+
+  async fetchAlarmSummary() {
+    try {
+      const res = await this.api("/api/alarms/summary");
+      if (!res.ok) return;
+      const sum = await res.json();
+
+      const topText = document.getElementById("alarm-top-text");
+      const topInd = document.getElementById("alarm-top-indicator");
+      const navBadge = document.getElementById("nav-alarm-badge");
+      const dashActive = document.getElementById("stat-active-alarms");
+
+      const actStat = document.getElementById("alarm-stat-active");
+      const critStat = document.getElementById("alarm-stat-critical");
+      const warnStat = document.getElementById("alarm-stat-warning");
+
+      if (actStat) actStat.innerText = sum.total_active || 0;
+      if (critStat) critStat.innerText = sum.critical_count || 0;
+      if (warnStat) warnStat.innerText = sum.warning_count || 0;
+
+      if (dashActive) {
+        dashActive.innerText = sum.total_active || 0;
+        dashActive.style.color = sum.total_active > 0 ? "#ef4444" : "var(--text-primary)";
+      }
+
+      if (sum.total_active > 0) {
+        if (topText) topText.innerHTML = `<strong style="color:#ef4444;">告警: ${sum.total_active} 待处理</strong>`;
+        if (topInd) {
+          topInd.style.borderColor = "rgba(239, 68, 68, 0.7)";
+          topInd.style.background = "rgba(239, 68, 68, 0.15)";
+        }
+        if (navBadge) {
+          navBadge.innerText = sum.total_active;
+          navBadge.style.display = "inline-block";
+        }
+      } else {
+        if (topText) topText.innerHTML = `告警: <span style="color:#10b981;">正常 (0)</span>`;
+        if (topInd) {
+          topInd.style.borderColor = "var(--border-color)";
+          topInd.style.background = "rgba(30,41,59,0.6)";
+        }
+        if (navBadge) {
+          navBadge.style.display = "none";
+        }
+      }
+    } catch (e) {
+      console.warn("获取告警指标失败", e);
+    }
+  },
+
+  setAlarmFilter(filter) {
+    this.alarmFilter = filter;
+    ["active", "all", "resolved"].forEach(f => {
+      const btn = document.getElementById(`btn-alarm-filter-${f}`);
+      if (btn) {
+        if (f === filter) btn.classList.add("active");
+        else btn.classList.remove("active");
+      }
+    });
+    this.fetchAlarms();
+  },
+
+  async fetchAlarms() {
+    const tbody = document.querySelector("#table-alarms tbody");
+    if (!tbody) return;
+    try {
+      const res = await this.api(`/api/alarms?status=${this.alarmFilter}`);
+      if (!res.ok) return;
+      const list = await res.json();
+
+      if (!list || list.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; color: var(--text-muted); padding: 24px;">🎉 当前暂无匹配的系统告警记录</td></tr>`;
+        return;
+      }
+
+      tbody.innerHTML = list.map(a => {
+        let sevBadge = "badge-info";
+        let sevLabel = a.severity || "INFO";
+        if (a.severity === "CRITICAL") {
+          sevBadge = "badge-danger";
+        } else if (a.severity === "WARNING") {
+          sevBadge = "badge-warning";
+        }
+
+        let statusBadge = "badge-danger";
+        let statusLabel = "活跃中 (未恢复)";
+        if (a.status === "acknowledged") {
+          statusBadge = "badge-warning";
+          statusLabel = "已确认 (处理中)";
+        } else if (a.status === "resolved") {
+          statusBadge = "badge-success";
+          statusLabel = "已恢复 / 已解除";
+        }
+
+        const countBadge = (a.count && a.count > 1) 
+          ? `<span class="badge badge-warning" title="已自动去重聚合频次">${a.count}次</span>` 
+          : `<span class="badge badge-info">1次</span>`;
+
+        const firstTime = a.first_occur_at ? new Date(a.first_occur_at).toLocaleString() : "-";
+        const lastTime = a.last_occur_at ? new Date(a.last_occur_at).toLocaleString() : "-";
+
+        let actionBtns = ``;
+        if (a.status !== "resolved") {
+          if (a.status !== "acknowledged") {
+            actionBtns += `<button class="btn btn-secondary btn-sm" onclick="app.acknowledgeAlarm('${a.id}')" title="知晓并确认该告警">确认</button> `;
+          }
+          actionBtns += `<button class="btn btn-primary btn-sm" onclick="app.manualResolveAlarm('${a.id}')" title="手动解除此告警">解除</button> `;
+        }
+        actionBtns += `<button class="btn btn-danger btn-sm" onclick="app.deleteAlarm('${a.id}')" title="删除记录">🗑️</button>`;
+
+        return `
+          <tr>
+            <td><span class="badge ${sevBadge}">${sevLabel}</span></td>
+            <td><code style="font-size: 12px;">${this.escape(a.alarm_type)}</code></td>
+            <td>
+              <strong>${this.escape(a.node_name || a.node_id)}</strong>
+              <div style="font-size: 11px; color: var(--text-muted);">${this.escape(a.node_ip || '')}</div>
+            </td>
+            <td>
+              <div style="font-weight: 600; color: var(--text-primary); margin-bottom: 2px;">${this.escape(a.title)}</div>
+              <div style="font-size: 12px; color: var(--text-secondary); line-height: 1.4;">${this.escape(a.message)}</div>
+            </td>
+            <td>${countBadge}</td>
+            <td style="font-size: 11px; color: var(--text-muted);">
+              <div>初次: ${firstTime}</div>
+              <div>最新: ${lastTime}</div>
+            </td>
+            <td><span class="badge ${statusBadge}">${statusLabel}</span></td>
+            <td><div style="display: flex; gap: 4px;">${actionBtns}</div></td>
+          </tr>
+        `;
+      }).join("");
+    } catch (e) {
+      console.warn("加载告警列表失败", e);
+    }
+  },
+
+  async acknowledgeAlarm(id) {
+    try {
+      const res = await this.api(`/api/alarms/${id}/ack`, "POST");
+      if (!res.ok) throw new Error(await res.text());
+      await this.fetchAlarms();
+      await this.fetchAlarmSummary();
+    } catch (e) {
+      alert("确认告警失败: " + e.message);
+    }
+  },
+
+  async manualResolveAlarm(id) {
+    if (!confirm("确定要手动将该告警标记为已解除恢复吗？")) return;
+    try {
+      const res = await this.api(`/api/alarms/${id}/resolve`, "POST");
+      if (!res.ok) throw new Error(await res.text());
+      await this.fetchAlarms();
+      await this.fetchAlarmSummary();
+    } catch (e) {
+      alert("解除告警失败: " + e.message);
+    }
+  },
+
+  async deleteAlarm(id) {
+    if (!confirm("确定删除该告警记录吗？")) return;
+    try {
+      const res = await this.api(`/api/alarms/${id}`, "DELETE");
+      if (!res.ok) throw new Error(await res.text());
+      await this.fetchAlarms();
+      await this.fetchAlarmSummary();
+    } catch (e) {
+      alert("删除告警失败: " + e.message);
+    }
+  },
+
+  async clearResolvedAlarms() {
+    if (!confirm("确定要清空所有状态为【已恢复】的历史告警记录吗？")) return;
+    try {
+      const res = await this.api(`/api/alarms/clear-resolved`, "POST");
+      if (!res.ok) throw new Error(await res.text());
+      const data = await res.json();
+      alert("✅ " + data.message);
+      await this.fetchAlarms();
+      await this.fetchAlarmSummary();
+    } catch (e) {
+      alert("清理已恢复告警失败: " + e.message);
+    }
+  },
+
+  // ================= 导入新安装包一键平滑升级 =================
+
+  openUpgradeModal() {
+    const fileInput = document.getElementById("upgrade-file-input");
+    if (fileInput) fileInput.value = "";
+    const progressBox = document.getElementById("upgrade-progress-box");
+    if (progressBox) progressBox.style.display = "none";
+    const statusText = document.getElementById("upgrade-status-text");
+    if (statusText) {
+      statusText.innerText = "准备就绪";
+      statusText.style.color = "#38bdf8";
+    }
+    const progressBar = document.getElementById("upgrade-progress-bar");
+    if (progressBar) progressBar.style.width = "0%";
+    const percentageText = document.getElementById("upgrade-percentage-text");
+    if (percentageText) percentageText.innerText = "0%";
+    const detailInfo = document.getElementById("upgrade-detail-info");
+    if (detailInfo) {
+      detailInfo.innerText = "";
+      detailInfo.style.color = "var(--text-dim)";
+    }
+    const submitBtn = document.getElementById("btn-upgrade-submit");
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.innerText = "🚀 开始上传并自动升级";
+    }
+    const cancelBtn = document.getElementById("btn-upgrade-cancel");
+    if (cancelBtn) cancelBtn.disabled = false;
+
+    this.openModal("modal-upgrade");
+  },
+
+  submitUpgradePackage(event) {
+    if (event) event.preventDefault();
+    const fileInput = document.getElementById("upgrade-file-input");
+    if (!fileInput || !fileInput.files || fileInput.files.length === 0) {
+      alert("请先选择升级安装包或独立二进制程序");
+      return;
+    }
+
+    const file = fileInput.files[0];
+    if (!confirm(`确认要将管理节点升级为安装包 [${file.name}] 吗？\n升级过程中将自动备份旧版本并执行平滑热重启。`)) {
+      return;
+    }
+
+    const progressBox = document.getElementById("upgrade-progress-box");
+    const statusText = document.getElementById("upgrade-status-text");
+    const progressBar = document.getElementById("upgrade-progress-bar");
+    const percentageText = document.getElementById("upgrade-percentage-text");
+    const detailInfo = document.getElementById("upgrade-detail-info");
+    const submitBtn = document.getElementById("btn-upgrade-submit");
+    const cancelBtn = document.getElementById("btn-upgrade-cancel");
+
+    if (progressBox) progressBox.style.display = "block";
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.innerText = "⏳ 正在传输升级包...";
+    }
+    if (cancelBtn) cancelBtn.disabled = true;
+
+    const formData = new FormData();
+    formData.append("package", file);
+
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/system/upgrade", true);
+    if (this.token) {
+      xhr.setRequestHeader("Authorization", `Bearer ${this.token}`);
+    }
+
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) {
+        const percent = Math.min(99, Math.round((e.loaded / e.total) * 100));
+        if (progressBar) progressBar.style.width = `${percent}%`;
+        if (percentageText) percentageText.innerText = `${percent}%`;
+        if (statusText) statusText.innerText = `正在上传安装包 (${(e.loaded / 1024 / 1024).toFixed(1)}MB / ${(e.total / 1024 / 1024).toFixed(1)}MB)...`;
+      }
+    };
+
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        let resp = {};
+        try {
+          resp = JSON.parse(xhr.responseText);
+        } catch (_) {}
+
+        if (progressBar) progressBar.style.width = "100%";
+        if (percentageText) percentageText.innerText = "100%";
+        if (statusText) {
+          statusText.innerText = "⚡ 安装包架构预检通过，全集群平滑重启中...";
+          statusText.style.color = "#fbbf24";
+        }
+        if (detailInfo) {
+          let detailHtml = `<div style="font-weight: 600; color: #34d399; margin-bottom: 4px;">✔ 阶段一: Manager 管理节点已完成新版本备份与原子替换</div>`;
+          if (Array.isArray(resp.worker_upgrades) && resp.worker_upgrades.length > 0) {
+            detailHtml += `<div style="font-weight: 600; color: #38bdf8; margin: 6px 0 2px 0;">⚡ 阶段二: Worker 计算节点协同升级报告 (${resp.worker_upgrades.length} 个节点):</div>`;
+            resp.worker_upgrades.forEach(w => {
+              const icon = w.status === 'success' ? '✔' : '❌';
+              const color = w.status === 'success' ? '#34d399' : '#f87171';
+              detailHtml += `<div style="margin-left: 10px; color: ${color}; line-height: 1.5;">${icon} [${this.escape(w.node_name || w.ip)} (${this.escape(w.ip)}:${w.port})]: ${this.escape(w.message)}</div>`;
+            });
+          } else {
+            detailHtml += `<div style="color: var(--text-dim); margin-left: 10px;">• 未检测到远端独立 Worker 节点（同机混部已同步就绪）</div>`;
+          }
+          detailHtml += `<div style="margin-top: 8px; color: #fbbf24; font-size: 11px;">⏳ 正在轮询健康检查探针，等待服务恢复上线...</div>`;
+          detailInfo.innerHTML = detailHtml;
+        }
+
+        // 进入存活探针轮询
+        this.pollHealthAfterUpgrade();
+      } else {
+        let errMsg = xhr.responseText || "升级失败";
+        try {
+          const errObj = JSON.parse(xhr.responseText);
+          if (errObj.message) errMsg = errObj.message;
+        } catch (_) {}
+
+        if (statusText) {
+          statusText.innerText = "❌ 升级失败";
+          statusText.style.color = "#f87171";
+        }
+        if (detailInfo) {
+          detailInfo.innerText = errMsg;
+          detailInfo.style.color = "#f87171";
+        }
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.innerText = "重试升级";
+        }
+        if (cancelBtn) cancelBtn.disabled = false;
+        alert("系统升级失败: " + errMsg);
+      }
+    };
+
+    xhr.onerror = () => {
+      if (statusText) {
+        statusText.innerText = "🔄 正在探测服务重启状态...";
+        statusText.style.color = "#fbbf24";
+      }
+      this.pollHealthAfterUpgrade();
+    };
+
+    xhr.send(formData);
+  },
+
+  pollHealthAfterUpgrade() {
+    const statusText = document.getElementById("upgrade-status-text");
+    const detailInfo = document.getElementById("upgrade-detail-info");
+    const progressBar = document.getElementById("upgrade-progress-bar");
+    const percentageText = document.getElementById("upgrade-percentage-text");
+
+    let attempts = 0;
+    const maxAttempts = 35; // 最多探测 35 次，每次 1.2 秒 (~42秒)
+
+    const checkInterval = setInterval(async () => {
+      attempts++;
+      if (statusText) {
+        statusText.innerText = `🔄 等待服务自愈恢复中 (尝试 ${attempts}/${maxAttempts})...`;
+      }
+
+      try {
+        const res = await fetch("/healthz?t=" + Date.now(), { cache: "no-store" });
+        if (res.ok) {
+          clearInterval(checkInterval);
+          if (statusText) {
+            statusText.innerText = "🎉 系统升级成功，新版本已上线！";
+            statusText.style.color = "#34d399";
+          }
+          if (progressBar) {
+            progressBar.style.background = "#34d399";
+            progressBar.style.width = "100%";
+          }
+          if (percentageText) percentageText.innerText = "完成";
+          if (detailInfo) {
+            detailInfo.innerText = "管理服务已成功重启并恢复健康运行，页面即将自动刷新...";
+            detailInfo.style.color = "#34d399";
+          }
+
+          setTimeout(() => {
+            window.location.reload();
+          }, 1500);
+          return;
+        }
+      } catch (_) {
+        // 服务尚在重启中，继续轮询
+      }
+
+      if (attempts >= maxAttempts) {
+        clearInterval(checkInterval);
+        if (statusText) {
+          statusText.innerText = "⚠️ 自动重连超时";
+          statusText.style.color = "#fbbf24";
+        }
+        if (detailInfo) {
+          detailInfo.innerText = "服务可能启动较慢或需要手动检查日志 (systemctl status dist-log-manager)。请稍后手动刷新网页。";
+        }
+        const cancelBtn = document.getElementById("btn-upgrade-cancel");
+        if (cancelBtn) cancelBtn.disabled = false;
+      }
+    }, 1200);
+  },
+
+  async startAIDiagnosisStream(archiveID) {
+    const contentEl = document.getElementById("diag-ai-content");
+    const triggerBtn = document.getElementById("btn-trigger-ai");
+    if (!contentEl) return;
+
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+      triggerBtn.innerHTML = "⏳ AI 正在深度推演中...";
+    }
+
+    contentEl.innerHTML = `<div class="ai-streaming-cursor" style="color: #38bdf8; font-family: monospace;">正在启动企业级消噪免疫引擎并装配专有时序状态机...</div>`;
+
+    let buffer = "";
+    try {
+      const token = localStorage.getItem("token") || "";
+      const response = await fetch(`/api/reports/ai-stream/?archive_id=${encodeURIComponent(archiveID)}&token=${encodeURIComponent(token)}`);
+      if (!response.ok) {
+        throw new Error(await response.text());
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let partialLine = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        const text = decoder.decode(value, { stream: true });
+        const lines = (partialLine + text).split("\n");
+        partialLine = lines.pop();
+
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed || !trimmed.startsWith("data: ")) continue;
+          const dataStr = trimmed.substring(6).trim();
+          if (dataStr === "[DONE]") break;
+
+          try {
+            const ev = JSON.parse(dataStr);
+            if (ev.type === "chunk" && ev.chunk) {
+              buffer += ev.chunk;
+              contentEl.innerHTML = this.formatMarkdown(buffer) + `<span class="ai-streaming-cursor"></span>`;
+              contentEl.scrollTop = contentEl.scrollHeight;
+            } else if (ev.type === "error") {
+              buffer += `\n> ❌ **分析错误**: ${this.escape(ev.error)}\n`;
+              contentEl.innerHTML = this.formatMarkdown(buffer);
+            } else if (ev.type === "done") {
+              contentEl.innerHTML = this.formatMarkdown(buffer);
+            }
+          } catch (e) {
+            // 非 JSON 数据
+          }
+        }
+      }
+
+      contentEl.innerHTML = this.formatMarkdown(buffer);
+      if (triggerBtn) {
+        triggerBtn.disabled = false;
+        triggerBtn.innerHTML = "🔄 重新发起 AI 深度推演";
+      }
+    } catch (err) {
+      contentEl.innerHTML = `<div style="color: #ef4444; padding: 12px; background: rgba(239,68,68,0.1); border-radius: 4px;">❌ AI 流式分析异常: ${this.escape(err.message)}</div>`;
+      if (triggerBtn) {
+        triggerBtn.disabled = false;
+        triggerBtn.innerHTML = "✨ 重试 AI 根因推演";
+      }
+    }
+  },
+
+  async markLogAsNoise(content, ruleName) {
+    const preview = content.length > 80 ? content.substring(0, 80) + "..." : content;
+    if (!confirm(`确定要将以下日志特征标记为【非致命误报】并加入白名单吗？\n\n“${preview}”\n\n标记后，后续 AI 大模型分析将自动对此类日志进行消噪免疫，绝不会将其误判为故障根因！`)) {
+      return;
+    }
+
+    try {
+      const res = await this.api("/api/ai/noise", "POST", {
+        pattern: content,
+        reason: `由工程师针对规则【${ruleName || '未知'}】手动标记为误报`,
+        storage_type: "ALL"
+      });
+      if (!res.ok) {
+        alert("标记失败: " + (await res.text()));
+        return;
+      }
+      const ret = await res.json();
+      alert("✔ " + ret.message);
+    } catch (e) {
+      alert("网络异常: " + e.message);
+    }
+  },
+
+  async openAIConfigModal() {
+    try {
+      const res = await this.api("/api/ai/config");
+      if (!res.ok) throw new Error(await res.text());
+      const cfg = await res.json();
+
+      document.getElementById("ai-cfg-enabled").checked = cfg.enabled !== false;
+      document.getElementById("ai-cfg-provider").value = cfg.provider || "mock";
+      document.getElementById("ai-cfg-baseurl").value = cfg.base_url || "http://127.0.0.1:11434/v1";
+      document.getElementById("ai-cfg-model").value = cfg.model || "deepseek-r1:70b";
+      document.getElementById("ai-cfg-apikey").value = cfg.api_key || "";
+      document.getElementById("ai-cfg-timeout").value = cfg.timeout_sec || 120;
+      document.getElementById("ai-cfg-auto-critical").checked = !!cfg.auto_analyze_critical;
+
+      this.onAIProviderChange();
+      this.openModal("modal-ai-config");
+    } catch (e) {
+      alert("获取 AI 配置失败: " + e.message);
+    }
+  },
+
+  onAIProviderChange() {
+    const prov = document.getElementById("ai-cfg-provider").value;
+    const urlGroup = document.getElementById("ai-cfg-baseurl-group");
+    const keyGroup = document.getElementById("ai-cfg-apikey-group");
+    const urlInput = document.getElementById("ai-cfg-baseurl");
+    const modelInput = document.getElementById("ai-cfg-model");
+
+    if (prov === "mock") {
+      urlGroup.style.display = "none";
+      keyGroup.style.display = "none";
+      if (!modelInput.value) modelInput.value = "builtin-heuristic:v2";
+    } else {
+      urlGroup.style.display = "block";
+      keyGroup.style.display = "block";
+      if (prov === "ollama") {
+        if (!urlInput.value || urlInput.value.includes("deepseek.com")) urlInput.value = "http://127.0.0.1:11434/v1";
+        if (!modelInput.value || modelInput.value.includes("builtin")) modelInput.value = "deepseek-r1:70b";
+      } else if (prov === "vllm") {
+        if (!urlInput.value || urlInput.value.includes("11434")) urlInput.value = "http://127.0.0.1:8000/v1";
+      } else if (prov === "openai") {
+        if (!urlInput.value || urlInput.value.includes("127.0.0.1")) urlInput.value = "https://api.deepseek.com/v1";
+      }
+    }
+  },
+
+  async saveAIConfig() {
+    const enabled = document.getElementById("ai-cfg-enabled").checked;
+    const provider = document.getElementById("ai-cfg-provider").value;
+    const baseURL = document.getElementById("ai-cfg-baseurl").value.trim();
+    const model = document.getElementById("ai-cfg-model").value.trim();
+    const apiKey = document.getElementById("ai-cfg-apikey").value.trim();
+    const timeoutSec = parseInt(document.getElementById("ai-cfg-timeout").value, 10) || 120;
+    const autoCrit = document.getElementById("ai-cfg-auto-critical").checked;
+
+    try {
+      const res = await this.api("/api/ai/config", "POST", {
+        enabled,
+        provider,
+        base_url: baseURL,
+        model,
+        api_key: apiKey,
+        timeout_sec: timeoutSec,
+        auto_analyze_critical: autoCrit
+      });
+      if (!res.ok) throw new Error(await res.text());
+      alert("✔ AI 大模型服务配置保存成功！");
+      this.closeModal("modal-ai-config");
+    } catch (e) {
+      alert("保存失败: " + e.message);
+    }
+  },
+
+  _currentKnowledgeData: null,
+
+  async openAIKnowledgeModal() {
+    try {
+      const res = await this.api("/api/ai/knowledge");
+      if (!res.ok) throw new Error(await res.text());
+      this._currentKnowledgeData = await res.json();
+
+      this.switchKnowledgeTab("glossary");
+      this.openModal("modal-ai-knowledge");
+    } catch (e) {
+      alert("加载专有知识库失败: " + e.message);
+    }
+  },
+
+  switchKnowledgeTab(tab) {
+    this._currentKnowledgeTab = tab;
+    const tabs = ["glossary", "workflows", "noise"];
+    tabs.forEach(t => {
+      const btn = document.getElementById(`btn-know-tab-${t}`);
+      const pane = document.getElementById(`know-pane-${t}`);
+      if (btn) {
+        if (t === tab) btn.classList.add("active");
+        else btn.classList.remove("active");
+      }
+      if (pane) pane.style.display = (t === tab ? 'block' : 'none');
+    });
+
+    this.updateKnowledgeBadges();
+
+    const searchInput = document.getElementById("input-know-filter");
+    const query = searchInput ? searchInput.value.trim() : "";
+    this.filterKnowledgeContent(query);
+  },
+
+  updateKnowledgeBadges() {
+    if (!this._currentKnowledgeData) return;
+    const glossaryCount = (this._currentKnowledgeData.glossary || []).length;
+    const workflowsCount = (this._currentKnowledgeData.workflows || []).length;
+    const noiseCount = (this._currentKnowledgeData.noise_rules || []).length;
+
+    const bGlossary = document.getElementById("badge-know-count-glossary");
+    if (bGlossary) bGlossary.textContent = glossaryCount;
+    const bWorkflows = document.getElementById("badge-know-count-workflows");
+    if (bWorkflows) bWorkflows.textContent = workflowsCount;
+    const bNoise = document.getElementById("badge-know-count-noise");
+    if (bNoise) bNoise.textContent = noiseCount;
+  },
+
+  filterKnowledgeContent(query) {
+    if (!this._currentKnowledgeData) return;
+    const tab = this._currentKnowledgeTab || "glossary";
+    const q = (query || "").toLowerCase();
+
+    if (tab === "glossary") {
+      let list = this._currentKnowledgeData.glossary || [];
+      if (q) {
+        list = list.filter(item => {
+          return (item.term && item.term.toLowerCase().includes(q)) ||
+                 (item.full_name && item.full_name.toLowerCase().includes(q)) ||
+                 (item.module && item.module.toLowerCase().includes(q)) ||
+                 (item.definition && item.definition.toLowerCase().includes(q)) ||
+                 (item.failure_impact && item.failure_impact.toLowerCase().includes(q)) ||
+                 (item.common_patterns && item.common_patterns.some(p => p.toLowerCase().includes(q)));
+        });
+      }
+      this.renderAIGlossary(list);
+    } else if (tab === "workflows") {
+      let list = this._currentKnowledgeData.workflows || [];
+      if (q) {
+        list = list.filter(item => {
+          const inBasic = (item.name && item.name.toLowerCase().includes(q)) ||
+                          (item.id && item.id.toLowerCase().includes(q)) ||
+                          (item.description && item.description.toLowerCase().includes(q));
+          const inStages = item.stages && item.stages.some(st =>
+            (st.name && st.name.toLowerCase().includes(q)) ||
+            (st.source_module && st.source_module.toLowerCase().includes(q)) ||
+            (st.target_module && st.target_module.toLowerCase().includes(q)) ||
+            (st.description && st.description.toLowerCase().includes(q))
+          );
+          return inBasic || inStages;
+        });
+      }
+      this.renderAIWorkflows(list);
+    } else if (tab === "noise") {
+      let list = this._currentKnowledgeData.noise_rules || [];
+      if (q) {
+        list = list.filter(item => {
+          return (item.pattern && item.pattern.toLowerCase().includes(q)) ||
+                 (item.file_path_pattern && item.file_path_pattern.toLowerCase().includes(q)) ||
+                 (item.reason && item.reason.toLowerCase().includes(q)) ||
+                 (item.match_type && item.match_type.toLowerCase().includes(q)) ||
+                 (item.storage_type && item.storage_type.toLowerCase().includes(q));
+        });
+      }
+      this.renderAINoiseRules(list);
+    }
+  },
+
+  renderAIGlossary(terms) {
+    const tbody = document.querySelector("#table-ai-glossary tbody");
+    if (!tbody) return;
+    tbody.innerHTML = "";
+    if (!terms || terms.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="6" style="text-align: center; color: var(--text-dim); padding: 30px;">未检索到专有术语，可点击右上角新增</td></tr>`;
+      return;
+    }
+    terms.forEach((t, idx) => {
+      // 匹配原数组真实索引
+      const realIdx = (this._currentKnowledgeData && this._currentKnowledgeData.glossary)
+        ? this._currentKnowledgeData.glossary.findIndex(item => item.term === t.term)
+        : idx;
+
+      const tr = document.createElement("tr");
+      tr.style.borderBottom = "1px solid var(--border-color)";
+
+      // 连锁反应
+      const impactHtml = t.failure_impact
+        ? `<div class="kb-impact-box">⚡ ${this.escape(t.failure_impact)}</div>`
+        : `<span style="color: var(--text-dim); font-size: 11px;">无连锁反应说明</span>`;
+
+      // 常见特征词
+      let patternsHtml = `<span style="color: var(--text-dim); font-size: 11px;">-</span>`;
+      if (t.common_patterns && t.common_patterns.length > 0) {
+        patternsHtml = t.common_patterns.map(p => `<span class="kb-tag-chip">${this.escape(p)}</span>`).join("");
+      }
+
+      tr.innerHTML = `
+        <td style="vertical-align: top; padding: 10px 8px;">
+          <strong style="color: #38bdf8; font-family: monospace; font-size: 13px;">${this.escape(t.term)}</strong>
+        </td>
+        <td style="vertical-align: top; padding: 10px 8px;">
+          <div style="font-weight: 500; color: #f1f5f9; font-size: 12px; margin-bottom: 4px;">${this.escape(t.full_name || '-')}</div>
+          <span class="kb-module-badge">${this.escape(t.module || '通用模块')}</span>
+        </td>
+        <td style="vertical-align: top; padding: 10px 8px;">
+          <div style="font-size: 12px; color: var(--text-secondary); line-height: 1.5;">${this.escape(t.definition || '-')}</div>
+        </td>
+        <td style="vertical-align: top; padding: 10px 8px;">
+          ${impactHtml}
+        </td>
+        <td style="vertical-align: top; padding: 10px 8px;">
+          <div style="display: flex; flex-wrap: wrap; gap: 2px;">${patternsHtml}</div>
+        </td>
+        <td style="vertical-align: top; text-align: center; padding: 10px 8px; white-space: nowrap;">
+          <div style="display: flex; gap: 6px; justify-content: center;">
+            <button class="btn btn-secondary btn-xs" onclick="app.openEditGlossaryModal(${realIdx})">✏ 编辑</button>
+            <button class="btn btn-danger btn-xs" onclick="app.deleteGlossaryItem(${realIdx})">🗑 删除</button>
+          </div>
+        </td>
+      `;
+      tbody.appendChild(tr);
+    });
+  },
+
+  renderAIWorkflows(workflows) {
+    const container = document.getElementById("know-workflows-list");
+    if (!container) return;
+    container.innerHTML = "";
+    if (!workflows || workflows.length === 0) {
+      container.innerHTML = `<div style="text-align: center; color: var(--text-dim); padding: 30px; border: 1px dashed var(--border-color); border-radius: 6px;">暂无自定义状态机流程，可点击右上角新增</div>`;
+      return;
+    }
+    workflows.forEach((wf, idx) => {
+      const item = document.createElement("div");
+      item.style.background = "rgba(255, 255, 255, 0.03)";
+      item.style.border = "1px solid var(--border-color)";
+      item.style.borderRadius = "6px";
+      item.style.padding = "14px 18px";
+
+      const stages = wf.stages || [];
+      let stagesHtml = stages.map(st => `
+        <div style="display: flex; align-items: center; gap: 8px; font-size: 12px; margin-bottom: 6px; padding: 4px 0; border-bottom: 1px solid rgba(255,255,255,0.04);">
+          <span class="ai-chain-step" style="min-width: 48px; text-align: center;">步骤 ${st.step}</span>
+          <strong style="color: #f1f5f9; min-width: 140px;">${this.escape(st.name)}</strong>
+          <span style="color: var(--text-dim); min-width: 160px;">${this.escape(st.source_module || '-')} ➔ ${this.escape(st.target_module || '-')}</span>
+          ${st.success_pattern ? `<code style="font-size: 11px; color: #a7f3d0; background: rgba(52, 211, 153, 0.1); padding: 2px 6px; border-radius: 3px;" title="匹配特征正则">${this.escape(st.success_pattern)}</code>` : ''}
+          ${st.timeout_ms ? `<span style="font-size: 11px; color: #fbbf24;" title="预期超时阈值">⏱ ${st.timeout_ms}ms</span>` : ''}
+          <span style="color: var(--text-muted); margin-left: auto; font-size: 11px;">${this.escape(st.description || '')}</span>
+        </div>
+      `).join("");
+
+      if (stages.length === 0) {
+        stagesHtml = `<div style="font-size: 12px; color: var(--text-dim);">未定义流转阶段步骤</div>`;
+      }
+
+      item.innerHTML = `
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+          <strong style="font-size: 14px; color: #34d399;">${this.escape(wf.name)} <code style="color: #94a3b8; font-size: 12px;">(${this.escape(wf.id)})</code></strong>
+          <div style="display: flex; gap: 8px;">
+            <button class="btn btn-secondary btn-xs" onclick="app.openEditWorkflowModal(${idx})">✏ 编辑</button>
+            <button class="btn btn-danger btn-xs" onclick="app.deleteWorkflow(${idx})">🗑 删除</button>
+          </div>
+        </div>
+        <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 10px;">${this.escape(wf.description || '无详细描述')}</p>
+        <div style="background: rgba(0, 0, 0, 0.25); border-radius: 4px; padding: 8px 12px;">${stagesHtml}</div>
+      `;
+      container.appendChild(item);
+    });
+  },
+
+  openAddWorkflowModal() {
+    const titleEl = document.getElementById("modal-workflow-edit-title");
+    if (titleEl) titleEl.textContent = "新增业务流程状态机";
+    const origIdEl = document.getElementById("workflow-edit-original-id");
+    if (origIdEl) origIdEl.value = "";
+    const idEl = document.getElementById("workflow-edit-id");
+    if (idEl) {
+      idEl.value = "";
+      idEl.disabled = false;
+    }
+    const nameEl = document.getElementById("workflow-edit-name");
+    if (nameEl) nameEl.value = "";
+    const descEl = document.getElementById("workflow-edit-desc");
+    if (descEl) descEl.value = "";
+
+    const tbody = document.getElementById("workflow-stages-tbody");
+    if (tbody) {
+      tbody.innerHTML = "";
+      this.addWorkflowStageRow({ step: 1, name: "START_REQUEST", source_module: "Client", target_module: "Service", success_pattern: "", timeout_ms: 1000, description: "发起业务请求" });
+      this.addWorkflowStageRow({ step: 2, name: "PROCESS_COMMIT", source_module: "Service", target_module: "Storage", success_pattern: "", timeout_ms: 3000, description: "处理并提交数据落盘" });
+    }
+
+    this.openModal("modal-ai-workflow-edit");
+  },
+
+  openEditWorkflowModal(index) {
+    if (!this._currentKnowledgeData || !this._currentKnowledgeData.workflows) return;
+    const wf = this._currentKnowledgeData.workflows[index];
+    if (!wf) return;
+
+    const titleEl = document.getElementById("modal-workflow-edit-title");
+    if (titleEl) titleEl.textContent = `编辑业务流程状态机 (${wf.id || ''})`;
+    const origIdEl = document.getElementById("workflow-edit-original-id");
+    if (origIdEl) origIdEl.value = wf.id || "";
+    const idEl = document.getElementById("workflow-edit-id");
+    if (idEl) {
+      idEl.value = wf.id || "";
+      idEl.disabled = false;
+    }
+    const nameEl = document.getElementById("workflow-edit-name");
+    if (nameEl) nameEl.value = wf.name || "";
+    const descEl = document.getElementById("workflow-edit-desc");
+    if (descEl) descEl.value = wf.description || "";
+
+    const tbody = document.getElementById("workflow-stages-tbody");
+    if (tbody) {
+      tbody.innerHTML = "";
+      const stages = wf.stages || [];
+      if (stages.length === 0) {
+        this.addWorkflowStageRow();
+      } else {
+        stages.forEach(st => this.addWorkflowStageRow(st));
+      }
+    }
+
+    this.openModal("modal-ai-workflow-edit");
+  },
+
+  addWorkflowStageRow(data) {
+    const tbody = document.getElementById("workflow-stages-tbody");
+    if (!tbody) return;
+    const d = data || {};
+    const tr = document.createElement("tr");
+    tr.style.borderBottom = "1px solid var(--border-color)";
+    tr.innerHTML = `
+      <td class="stage-step-num" style="text-align: center; font-weight: bold; color: #38bdf8;">1</td>
+      <td><input type="text" class="form-control stage-name" style="width: 100%; font-size: 11px; font-family: monospace;" placeholder="如 ALLOC_CHUNK" value="${this.escape(d.name || '')}" /></td>
+      <td><input type="text" class="form-control stage-source" style="width: 100%; font-size: 11px;" placeholder="源模块" value="${this.escape(d.source_module || '')}" /></td>
+      <td><input type="text" class="form-control stage-target" style="width: 100%; font-size: 11px;" placeholder="目标模块" value="${this.escape(d.target_module || '')}" /></td>
+      <td><input type="text" class="form-control stage-pattern" style="width: 100%; font-size: 11px; font-family: monospace;" placeholder="正则特征" value="${this.escape(d.success_pattern || '')}" /></td>
+      <td><input type="number" class="form-control stage-timeout" style="width: 100%; font-size: 11px;" placeholder="ms" value="${d.timeout_ms || ''}" /></td>
+      <td><input type="text" class="form-control stage-desc" style="width: 100%; font-size: 11px;" placeholder="阶段说明" value="${this.escape(d.description || '')}" /></td>
+      <td style="text-align: center; white-space: nowrap;">
+        <button type="button" class="btn btn-xs" style="padding: 2px 5px; margin-right: 2px;" onclick="app.moveWorkflowStageRow(this, -1)" title="上移">⬆</button>
+        <button type="button" class="btn btn-xs" style="padding: 2px 5px; margin-right: 2px;" onclick="app.moveWorkflowStageRow(this, 1)" title="下移">⬇</button>
+        <button type="button" class="btn btn-danger btn-xs" style="padding: 2px 5px;" onclick="app.deleteWorkflowStageRow(this)" title="删除阶段">❌</button>
+      </td>
+    `;
+    tbody.appendChild(tr);
+    this.reindexWorkflowStages();
+  },
+
+  moveWorkflowStageRow(btn, direction) {
+    const tr = btn.closest("tr");
+    if (!tr) return;
+    const tbody = tr.parentElement;
+    if (!tbody) return;
+    if (direction === -1) {
+      const prev = tr.previousElementSibling;
+      if (prev) tbody.insertBefore(tr, prev);
+    } else if (direction === 1) {
+      const next = tr.nextElementSibling;
+      if (next) tbody.insertBefore(next, tr);
+    }
+    this.reindexWorkflowStages();
+  },
+
+  deleteWorkflowStageRow(btn) {
+    const tr = btn.closest("tr");
+    if (!tr) return;
+    const tbody = tr.parentElement;
+    tr.remove();
+    this.reindexWorkflowStages();
+    if (tbody && tbody.children.length === 0) {
+      this.addWorkflowStageRow();
+    }
+  },
+
+  reindexWorkflowStages() {
+    const tbody = document.getElementById("workflow-stages-tbody");
+    if (!tbody) return;
+    const rows = tbody.querySelectorAll("tr");
+    rows.forEach((row, i) => {
+      const numCell = row.querySelector(".stage-step-num");
+      if (numCell) numCell.textContent = i + 1;
+    });
+  },
+
+  async submitWorkflowForm() {
+    const id = (document.getElementById("workflow-edit-id").value || "").trim();
+    const name = (document.getElementById("workflow-edit-name").value || "").trim();
+    const description = (document.getElementById("workflow-edit-desc").value || "").trim();
+    const origId = (document.getElementById("workflow-edit-original-id").value || "").trim();
+
+    if (!id) {
+      alert("流程唯一标识 (ID) 不能为空");
+      return;
+    }
+    if (!name) {
+      alert("流程名称不能为空");
+      return;
+    }
+
+    const tbody = document.getElementById("workflow-stages-tbody");
+    const rows = tbody ? tbody.querySelectorAll("tr") : [];
+    const stages = [];
+    for (let i = 0; i < rows.length; i++) {
+      const r = rows[i];
+      const stageName = (r.querySelector(".stage-name").value || "").trim();
+      if (!stageName) {
+        alert(`第 ${i + 1} 个阶段的“阶段名称”不能为空`);
+        return;
+      }
+      const sourceModule = (r.querySelector(".stage-source").value || "").trim();
+      const targetModule = (r.querySelector(".stage-target").value || "").trim();
+      const successPattern = (r.querySelector(".stage-pattern").value || "").trim();
+      const timeoutVal = parseInt(r.querySelector(".stage-timeout").value, 10);
+      const desc = (r.querySelector(".stage-desc").value || "").trim();
+
+      stages.push({
+        step: i + 1,
+        name: stageName,
+        source_module: sourceModule,
+        target_module: targetModule,
+        success_pattern: successPattern,
+        timeout_ms: isNaN(timeoutVal) ? 0 : timeoutVal,
+        description: desc
+      });
+    }
+
+    if (stages.length === 0) {
+      alert("业务流程必须至少包含一个执行阶段");
+      return;
+    }
+
+    const newWorkflow = {
+      id: id,
+      name: name,
+      description: description,
+      stages: stages
+    };
+
+    if (!this._currentKnowledgeData) this._currentKnowledgeData = {};
+    if (!this._currentKnowledgeData.workflows) this._currentKnowledgeData.workflows = [];
+
+    const workflowsList = [...this._currentKnowledgeData.workflows];
+    const existingIndex = workflowsList.findIndex(w => (origId ? w.id === origId : w.id === id));
+    if (existingIndex >= 0) {
+      workflowsList[existingIndex] = newWorkflow;
+    } else {
+      workflowsList.push(newWorkflow);
+    }
+
+    const btn = document.getElementById("btn-save-workflow");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "保存中...";
+    }
+
+    try {
+      const res = await this.api("/api/ai/knowledge", "POST", { workflows: workflowsList });
+      if (!res.ok) {
+        throw new Error(await res.text());
+      }
+      this._currentKnowledgeData.workflows = workflowsList;
+      this.renderAIWorkflows(workflowsList);
+      this.updateKnowledgeBadges();
+      this.closeModal("modal-ai-workflow-edit");
+      this.showToast("业务流程状态机已成功保存", "success");
+    } catch (e) {
+      alert("保存失败: " + e.message);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "保存流程状态机";
+      }
+    }
+  },
+
+  async deleteWorkflow(index) {
+    if (!this._currentKnowledgeData || !this._currentKnowledgeData.workflows) return;
+    const wf = this._currentKnowledgeData.workflows[index];
+    if (!wf) return;
+    if (!confirm(`确定要删除状态机流程【${wf.name} (${wf.id})】吗？\n删除后AI将不再依此流程进行时序断裂点匹配。`)) {
+      return;
+    }
+
+    const workflowsList = this._currentKnowledgeData.workflows.filter((_, i) => i !== index);
+    try {
+      const res = await this.api("/api/ai/knowledge", "POST", { workflows: workflowsList });
+      if (!res.ok) {
+        throw new Error(await res.text());
+      }
+      this._currentKnowledgeData.workflows = workflowsList;
+      this.renderAIWorkflows(workflowsList);
+      this.updateKnowledgeBadges();
+      this.showToast("状态机流程已删除", "success");
+    } catch (e) {
+      alert("删除失败: " + e.message);
+    }
+  },
+
+  renderAINoiseRules(rules) {
+    const tbody = document.querySelector("#table-ai-noise tbody");
+    if (!tbody) return;
+    tbody.innerHTML = "";
+    if (!rules || rules.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; color: var(--text-dim); padding: 20px;">暂无抑制规则，可点击右上角新增</td></tr>`;
+      return;
+    }
+    rules.forEach((r, idx) => {
+      const tr = document.createElement("tr");
+      const mType = (r.match_type || 'exact').toLowerCase();
+      let badgeHtml = '<span class="badge badge-success" style="font-size:10px;">exact O(1)</span>';
+      if (mType === 'normalized') badgeHtml = '<span class="badge badge-primary" style="font-size:10px;">norm O(1)</span>';
+      else if (mType === 'contains') badgeHtml = '<span class="badge badge-warning" style="font-size:10px;">contains</span>';
+      else if (mType === 'prefix') badgeHtml = '<span class="badge badge-info" style="font-size:10px;">prefix</span>';
+      else if (mType === 'regex') badgeHtml = '<span class="badge badge-secondary" style="font-size:10px;">regex</span>';
+
+      const fileScope = (r.file_path_pattern && r.file_path_pattern.trim())
+        ? `<code style="font-size: 11px; color: #60a5fa;" title="${this.escape(r.file_path_pattern)}">${this.escape(r.file_path_pattern)}</code>`
+        : `<span style="color: var(--text-dim); font-size: 11px;">&lt;全局生效&gt;</span>`;
+
+      tr.innerHTML = `
+        <td>
+          ${badgeHtml}
+          <div style="font-size: 10px; color: var(--text-dim); margin-top: 3px; font-family: monospace;">${this.escape(r.id || '')}</div>
+        </td>
+        <td>
+          <div style="max-height: 48px; overflow: hidden; text-overflow: ellipsis; white-space: pre-wrap; font-family: monospace; font-size: 11px; color: #f87171;" title="${this.escape(r.pattern)}">${this.escape(r.pattern)}</div>
+        </td>
+        <td>${fileScope}</td>
+        <td style="font-size: 12px; color: var(--text-muted);">${this.escape(r.reason)}</td>
+        <td><span class="badge badge-muted">${this.escape(r.storage_type || 'ALL')}</span></td>
+        <td>${r.enabled !== false ? '<span class="badge badge-success" style="font-size:10px;">启用</span>' : '<span class="badge badge-danger" style="font-size:10px;">禁用</span>'}</td>
+        <td>
+          <div style="display: flex; gap: 4px;">
+            <button class="btn btn-secondary btn-xs" onclick="app.openEditNoiseModal(${idx})">编辑</button>
+            <button class="btn btn-danger btn-xs" onclick="app.deleteNoiseRule('${this.escape(r.id || '')}', ${idx})">删除</button>
+          </div>
+        </td>
+      `;
+      tbody.appendChild(tr);
+    });
+  },
+
+  onNoiseMatchTypeChange() {
+    const mType = document.getElementById("noise-edit-match-type").value;
+    const hint = document.getElementById("noise-pattern-hint");
+    if (!hint) return;
+    if (mType === "exact") hint.textContent = "✔ 纯哈希精准比对，O(1) 常数级纳秒响应";
+    else if (mType === "normalized") hint.textContent = "✔ 自动提取模板指纹，忽略数字/IP/ID，O(1) 微秒级响应";
+    else if (mType === "contains") hint.textContent = "✔ AC 自动机流式子串搜索，单遍扫描与规则总数解耦";
+    else if (mType === "prefix") hint.textContent = "✔ 日志行前缀快速匹配";
+    else if (mType === "regex") hint.textContent = "⚠ 正则表达式兜底匹配，适合复杂自定义语法";
+  },
+
+  openAddNoiseModal(preload) {
+    const titleEl = document.getElementById("modal-noise-edit-title");
+    if (titleEl) titleEl.textContent = "新增误报抑制规则";
+    const idEl = document.getElementById("noise-edit-id");
+    if (idEl) idEl.value = "";
+    const matchTypeEl = document.getElementById("noise-edit-match-type");
+    if (matchTypeEl) matchTypeEl.value = "exact";
+    const fileEl = document.getElementById("noise-edit-filepath");
+    if (fileEl) fileEl.value = (preload && preload.filePath) ? preload.filePath : "";
+    const patternEl = document.getElementById("noise-edit-pattern");
+    if (patternEl) patternEl.value = (preload && preload.pattern) ? preload.pattern : "";
+    const storageTypeEl = document.getElementById("noise-edit-storage-type");
+    if (storageTypeEl) storageTypeEl.value = (preload && preload.storageType) ? preload.storageType : "ALL";
+    const reasonEl = document.getElementById("noise-edit-reason");
+    if (reasonEl) reasonEl.value = (preload && preload.reason) ? preload.reason : "已知良性日志";
+    const enabledEl = document.getElementById("noise-edit-enabled");
+    if (enabledEl) enabledEl.checked = true;
+
+    this.onNoiseMatchTypeChange();
+    this.openModal("modal-ai-noise-edit");
+  },
+
+  openEditNoiseModal(index) {
+    if (!this._currentKnowledgeData || !this._currentKnowledgeData.noise_rules) return;
+    const r = this._currentKnowledgeData.noise_rules[index];
+    if (!r) return;
+
+    const titleEl = document.getElementById("modal-noise-edit-title");
+    if (titleEl) titleEl.textContent = `编辑误报抑制规则 (${r.id || '未知ID'})`;
+    const idEl = document.getElementById("noise-edit-id");
+    if (idEl) idEl.value = r.id || "";
+    const matchTypeEl = document.getElementById("noise-edit-match-type");
+    if (matchTypeEl) matchTypeEl.value = r.match_type || "exact";
+    const fileEl = document.getElementById("noise-edit-filepath");
+    if (fileEl) fileEl.value = r.file_path_pattern || "";
+    const patternEl = document.getElementById("noise-edit-pattern");
+    if (patternEl) patternEl.value = r.pattern || "";
+    const storageTypeEl = document.getElementById("noise-edit-storage-type");
+    if (storageTypeEl) storageTypeEl.value = r.storage_type || "ALL";
+    const reasonEl = document.getElementById("noise-edit-reason");
+    if (reasonEl) reasonEl.value = r.reason || "";
+    const enabledEl = document.getElementById("noise-edit-enabled");
+    if (enabledEl) enabledEl.checked = r.enabled !== false;
+
+    this.onNoiseMatchTypeChange();
+    this.openModal("modal-ai-noise-edit");
+  },
+
+  async submitNoiseRule() {
+    const pattern = document.getElementById("noise-edit-pattern").value.trim();
+    if (!pattern) {
+      alert("误打日志匹配特征 (Pattern) 不能为空");
+      return;
+    }
+
+    const payload = {
+      id: document.getElementById("noise-edit-id").value.trim(),
+      match_type: document.getElementById("noise-edit-match-type").value,
+      pattern: pattern,
+      file_path_pattern: document.getElementById("noise-edit-filepath").value.trim(),
+      storage_type: document.getElementById("noise-edit-storage-type").value.trim() || "ALL",
+      reason: document.getElementById("noise-edit-reason").value.trim(),
+      enabled: document.getElementById("noise-edit-enabled").checked
+    };
+
+    const btn = document.getElementById("btn-save-noise-rule");
+    btn.disabled = true;
+    btn.textContent = "保存中...";
+
+    try {
+      const res = await this.api("/api/ai/noise", "POST", payload);
+      if (!res.ok) {
+        throw new Error(await res.text());
+      }
+      const data = await res.json();
+      this.closeModal("modal-ai-noise-edit");
+
+      // 更新前端本地缓存
+      if (!this._currentKnowledgeData) this._currentKnowledgeData = {};
+      if (!this._currentKnowledgeData.noise_rules) this._currentKnowledgeData.noise_rules = [];
+      const idx = this._currentKnowledgeData.noise_rules.findIndex(item => item.id === data.rule.id);
+      if (idx >= 0) {
+        this._currentKnowledgeData.noise_rules[idx] = data.rule;
+      } else {
+        this._currentKnowledgeData.noise_rules.push(data.rule);
+      }
+      this.renderAINoiseRules(this._currentKnowledgeData.noise_rules);
+
+      // 更新顶部 badge 计数
+      const badge = document.getElementById("badge-noise-count");
+      if (badge) badge.textContent = `${this._currentKnowledgeData.noise_rules.length} 条`;
+      this.updateKnowledgeBadges();
+
+      alert("✔ " + (data.message || "误报规则保存成功！"));
+    } catch (e) {
+      alert("保存规则失败: " + e.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "保存规则";
+    }
+  },
+
+  async deleteNoiseRule(id, index) {
+    if (!confirm(`确定要彻底删除该误报抑制规则吗？\nID: ${id}`)) return;
+    try {
+      const res = await this.api(`/api/ai/noise?id=${encodeURIComponent(id)}`, "DELETE");
+      if (!res.ok) throw new Error(await res.text());
+      
+      if (this._currentKnowledgeData && this._currentKnowledgeData.noise_rules) {
+        this._currentKnowledgeData.noise_rules.splice(index, 1);
+        this.renderAINoiseRules(this._currentKnowledgeData.noise_rules);
+        const badge = document.getElementById("badge-noise-count");
+        if (badge) badge.textContent = `${this._currentKnowledgeData.noise_rules.length} 条`;
+        this.updateKnowledgeBadges();
+      }
+    } catch (e) {
+      alert("删除失败: " + e.message);
+    }
+  },
+
+  async downloadNoiseTemplate() {
+    try {
+      const res = await this.api("/api/ai/noise/template");
+      if (!res.ok) {
+        const text = await res.text();
+        alert("下载模板失败: " + (text || res.statusText));
+        return;
+      }
+      const blob = await res.blob();
+      const disposition = res.headers.get("Content-Disposition") || "";
+      let filename = "noise_rules_template.csv";
+      const match = disposition.match(/filename="?([^";]+)"?/);
+      if (match && match[1]) {
+        filename = match[1];
+      }
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.style.display = "none";
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      window.URL.revokeObjectURL(url);
+      document.body.removeChild(a);
+    } catch (e) {
+      // 兜底方案：尝试通过携带 token 参数的链接直接触发下载
+      const tokenParam = this.token ? `?token=${encodeURIComponent(this.token)}` : "";
+      const a = document.createElement("a");
+      a.href = `/api/ai/noise/template${tokenParam}`;
+      a.download = "noise_rules_template.csv";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    }
+  },
+
+  triggerNoiseFileImport() {
+    const input = document.getElementById("input-noise-import-file");
+    if (input) {
+      input.value = "";
+      input.click();
+    }
+  },
+
+  async handleNoiseFileImport(event) {
+    const file = event.target.files && event.target.files[0];
+    if (!file) return;
+
+    if (!confirm(`确定要从文件【${file.name}】批量导入误报抑制规则吗？\n同特征规则将自动合并更新。`)) {
+      event.target.value = "";
+      return;
+    }
+
+    const formData = new FormData();
+    formData.append("file", file);
+
+    try {
+      const res = await fetch("/api/ai/noise/import", {
+        method: "POST",
+        body: formData,
+        headers: {
+          "Authorization": "Bearer " + this.token
+        }
+      });
+      if (!res.ok) {
+        throw new Error(await res.text());
+      }
+      const data = await res.json();
+      
+      // 重新拉取最新知识库数据
+      const knowRes = await this.api("/api/ai/knowledge");
+      if (knowRes.ok) {
+        this._currentKnowledgeData = await knowRes.json();
+        const searchInput = document.getElementById("input-know-filter");
+        const q = searchInput ? searchInput.value.trim() : "";
+        this.filterKnowledgeContent(q);
+        this.updateKnowledgeBadges();
+      }
+      this.loadNoiseRules();
+
+      alert("✔ " + (data.message || `成功导入 ${data.total_imported || 0} 条规则！`));
+    } catch (err) {
+      alert("批量导入失败: " + err.message);
+    } finally {
+      event.target.value = "";
+    }
+  },
+
+  openAddGlossaryModal() {
+    const titleEl = document.getElementById("modal-glossary-edit-title");
+    if (titleEl) titleEl.textContent = "新增专有术语";
+    const origEl = document.getElementById("glossary-edit-original-term");
+    if (origEl) origEl.value = "";
+    const termEl = document.getElementById("glossary-edit-term");
+    if (termEl) {
+      termEl.value = "";
+      termEl.disabled = false;
+    }
+    const fnEl = document.getElementById("glossary-edit-fullname");
+    if (fnEl) fnEl.value = "";
+    const modEl = document.getElementById("glossary-edit-module");
+    if (modEl) modEl.value = "";
+    const defEl = document.getElementById("glossary-edit-definition");
+    if (defEl) defEl.value = "";
+    const impEl = document.getElementById("glossary-edit-impact");
+    if (impEl) impEl.value = "";
+    const patEl = document.getElementById("glossary-edit-patterns");
+    if (patEl) patEl.value = "";
+
+    this.openModal("modal-ai-glossary-edit");
+  },
+
+  openEditGlossaryModal(index) {
+    if (!this._currentKnowledgeData || !this._currentKnowledgeData.glossary) return;
+    const t = this._currentKnowledgeData.glossary[index];
+    if (!t) return;
+
+    const titleEl = document.getElementById("modal-glossary-edit-title");
+    if (titleEl) titleEl.textContent = `编辑专有术语 (${t.term})`;
+    const origEl = document.getElementById("glossary-edit-original-term");
+    if (origEl) origEl.value = t.term || "";
+    const termEl = document.getElementById("glossary-edit-term");
+    if (termEl) {
+      termEl.value = t.term || "";
+      termEl.disabled = false;
+    }
+    const fnEl = document.getElementById("glossary-edit-fullname");
+    if (fnEl) fnEl.value = t.full_name || "";
+    const modEl = document.getElementById("glossary-edit-module");
+    if (modEl) modEl.value = t.module || "";
+    const defEl = document.getElementById("glossary-edit-definition");
+    if (defEl) defEl.value = t.definition || "";
+    const impEl = document.getElementById("glossary-edit-impact");
+    if (impEl) impEl.value = t.failure_impact || "";
+    const patEl = document.getElementById("glossary-edit-patterns");
+    if (patEl) patEl.value = (t.common_patterns && Array.isArray(t.common_patterns)) ? t.common_patterns.join(", ") : "";
+
+    this.openModal("modal-ai-glossary-edit");
+  },
+
+  async submitGlossaryForm() {
+    const term = (document.getElementById("glossary-edit-term").value || "").trim();
+    const fullName = (document.getElementById("glossary-edit-fullname").value || "").trim();
+    const module = (document.getElementById("glossary-edit-module").value || "").trim();
+    const definition = (document.getElementById("glossary-edit-definition").value || "").trim();
+    const failureImpact = (document.getElementById("glossary-edit-impact").value || "").trim();
+    const patternsRaw = (document.getElementById("glossary-edit-patterns").value || "").trim();
+    const origTerm = (document.getElementById("glossary-edit-original-term").value || "").trim();
+
+    if (!term) {
+      alert("术语或技术缩写 (Term) 不能为空");
+      return;
+    }
+    if (!definition) {
+      alert("核心业务机理定义不能为空");
+      return;
+    }
+
+    // 解析 patterns 关键词
+    const commonPatterns = patternsRaw
+      ? patternsRaw.split(/[,;\n，；]/).map(p => p.trim()).filter(p => p.length > 0)
+      : [term];
+
+    const newItem = {
+      term: term,
+      full_name: fullName,
+      module: module,
+      definition: definition,
+      failure_impact: failureImpact,
+      common_patterns: commonPatterns
+    };
+
+    if (!this._currentKnowledgeData) this._currentKnowledgeData = {};
+    if (!this._currentKnowledgeData.glossary) this._currentKnowledgeData.glossary = [];
+
+    const list = this._currentKnowledgeData.glossary;
+    const existingIndex = list.findIndex(item => (origTerm ? item.term === origTerm : item.term === term));
+    if (existingIndex >= 0) {
+      list[existingIndex] = newItem;
+    } else {
+      list.push(newItem);
+    }
+
+    const btn = document.getElementById("btn-save-glossary-term");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "保存中...";
+    }
+
+    try {
+      await this.saveCurrentKnowledge();
+      this.closeModal("modal-ai-glossary-edit");
+      const searchInput = document.getElementById("input-know-filter");
+      const q = searchInput ? searchInput.value.trim() : "";
+      this.filterKnowledgeContent(q);
+      this.updateKnowledgeBadges();
+      this.showToast("专有术语已成功保存", "success");
+    } catch (e) {
+      alert("保存失败: " + e.message);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "保存术语";
+      }
+    }
+  },
+
+  async deleteGlossaryItem(index) {
+    if (!this._currentKnowledgeData || !this._currentKnowledgeData.glossary) return;
+    const item = this._currentKnowledgeData.glossary[index];
+    if (!item) return;
+    if (!confirm(`确定要删除专有术语【${item.term}】吗？\n删除后 AI 诊断将不再自动关联其机理释义。`)) return;
+
+    this._currentKnowledgeData.glossary.splice(index, 1);
+    await this.saveCurrentKnowledge();
+    const searchInput = document.getElementById("input-know-filter");
+    const q = searchInput ? searchInput.value.trim() : "";
+    this.filterKnowledgeContent(q);
+    this.updateKnowledgeBadges();
+    this.showToast("专有术语已删除", "success");
+  },
+
+  async saveCurrentKnowledge() {
+    try {
+      const res = await this.api("/api/ai/knowledge", "POST", this._currentKnowledgeData);
+      if (!res.ok) throw new Error(await res.text());
+    } catch (e) {
+      alert("保存知识库异常: " + e.message);
+      throw e;
+    }
+  },
+
+  });
+})();
