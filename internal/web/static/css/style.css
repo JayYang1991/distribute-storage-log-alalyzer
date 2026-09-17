@@ -528,6 +528,21 @@ tr:hover td {
   display: flex;
   flex-direction: column;
   max-height: 90vh;
+  transition: box-shadow 0.2s ease;
+}
+
+@keyframes modal-shake {
+  0% { transform: scale(1); }
+  20% { transform: scale(1.02); }
+  40% { transform: scale(0.985); }
+  60% { transform: scale(1.01); }
+  80% { transform: scale(0.995); }
+  100% { transform: scale(1); }
+}
+
+.modal-content.modal-shake {
+  animation: modal-shake 0.32s cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.5), 0 20px 50px rgba(0, 0, 0, 0.7) !important;
 }
 
 .modal-header {

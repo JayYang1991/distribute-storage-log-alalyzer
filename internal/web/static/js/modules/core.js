@@ -170,9 +170,13 @@ const app = {
       const activeModals = Array.from(document.querySelectorAll(".modal-overlay.active"));
       if (activeModals.length > 0) {
         const topModal = activeModals[activeModals.length - 1];
-        topModal.classList.remove("active");
-        if (!document.querySelector(".modal-overlay.active")) {
-          document.body.style.overflow = "";
+        // 模态框防误触：按 Escape 键不退出弹窗，触发轻微弹性缩放提示用户需点击关闭按钮退出
+        const content = topModal.querySelector(".modal-content");
+        if (content) {
+          content.classList.remove("modal-shake");
+          void content.offsetWidth;
+          content.classList.add("modal-shake");
+          setTimeout(() => content.classList.remove("modal-shake"), 350);
         }
         return;
       }
@@ -512,13 +516,19 @@ const app = {
       }
     });
 
-    // 模态框遮罩层点击安全关闭
+    // 模态框遮罩层防误触保护：错误点击外部其他空白位置不退出编辑窗口，必须点击右上角关闭或底部取消/关闭按钮才能退出
     document.querySelectorAll(".modal-overlay").forEach(overlay => {
       overlay.addEventListener("click", e => {
         if (e.target === overlay) {
-          overlay.classList.remove("active");
-          if (!document.querySelector(".modal-overlay.active")) {
-            document.body.style.overflow = "";
+          // 阻断关闭并触发轻微弹性缩放动画反馈，提示用户必须通过关闭按钮退出
+          const content = overlay.querySelector(".modal-content");
+          if (content) {
+            content.classList.remove("modal-shake");
+            void content.offsetWidth;
+            content.classList.add("modal-shake");
+            setTimeout(() => {
+              content.classList.remove("modal-shake");
+            }, 350);
           }
         }
       });
