@@ -99,6 +99,8 @@ type LogArchive struct {
 	Remark          string    `json:"remark,omitempty"`            // 备注说明信息
 	CustomMergePrefixes []string `json:"custom_merge_prefixes,omitempty"` // 客户自定义合并字符串前缀
 	Pinned          bool      `json:"pinned"`                      // 保护锁定标记（锁定后禁止自动生命周期清理）
+	DiagnoseStatus  string    `json:"diagnose_status"`             // pending, running, completed, failed
+	HasReport       bool      `json:"has_report"`                  // 是否已生成就绪诊断报告
 	UploadTime      time.Time `json:"upload_time"`
 	FinishTime      time.Time `json:"finish_time"`
 }
@@ -156,18 +158,19 @@ const (
 
 // Rule 故障匹配规则
 type Rule struct {
-	ID              string    `json:"id"`
-	Name            string    `json:"name"`
-	StorageType     string    `json:"storage_type"`      // Ceph, HDFS, MinIO, GlusterFS, Generic
-	Severity        string    `json:"severity"`          // FATAL, CRITICAL, WARNING, INFO
-	Pattern         string    `json:"pattern"`           // 正则或关键词
-	IsRegex         bool      `json:"is_regex"`
-	FilePathPattern string    `json:"file_path_pattern"` // 指定匹配的文件名或全路径 (支持通配符，为空匹配全部日志)
-	Description     string    `json:"description"`
-	Suggestion      string    `json:"suggestion"`        // 专家排查建议
-	Enabled         bool      `json:"enabled"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
+	ID              string            `json:"id"`
+	Name            string            `json:"name"`
+	StorageType     string            `json:"storage_type"`      // Ceph, HDFS, MinIO, GlusterFS, Generic
+	Severity        string            `json:"severity"`          // FATAL, CRITICAL, WARNING, INFO
+	Pattern         string            `json:"pattern"`           // 正则或关键词
+	IsRegex         bool              `json:"is_regex"`
+	FilePathPattern string            `json:"file_path_pattern"` // 指定匹配的文件名或全路径 (支持通配符，为空匹配全部日志)
+	Description     string            `json:"description"`
+	Suggestion      string            `json:"suggestion"`        // 专家排查建议
+	ValueMapping    map[string]string `json:"value_mapping,omitempty"` // 正则表达式匹配字符串到故障描述结论的映射转换字典
+	Enabled         bool              `json:"enabled"`
+	CreatedAt       time.Time         `json:"created_at"`
+	UpdatedAt       time.Time         `json:"updated_at"`
 }
 
 // DiagnosisEvent 诊断命中的故障事件
@@ -181,8 +184,25 @@ type DiagnosisEvent struct {
 	FilePath       string    `json:"file_path"`
 	LineNumber     int64     `json:"line_number"`
 	MatchedContent string    `json:"matched_content"`
+	Description    string    `json:"description,omitempty"` // 替换正则匹配组及经 ValueMapping 翻译后的故障描述
 	Suggestion     string    `json:"suggestion"`
 	Timestamp      string    `json:"timestamp"`
+}
+
+// LogPatternMutation 同一归档包内部日志故障模式突变识别结果
+type LogPatternMutation struct {
+	Pattern      string  `json:"pattern"`       // 突变的日志模板/特征
+	Level        string  `json:"level"`         // 日志级别 (ERROR, FATAL, WARN)
+	SampleLog    string  `json:"sample_log"`    // 典型样例日志
+	SampleFile   string  `json:"sample_file"`   // 样例所在文件相对路径
+	SampleLine   int64   `json:"sample_line"`   // 样例所在行号
+	FirstSeen    string  `json:"first_seen"`    // 首次发生时间戳
+	PeakTime     string  `json:"peak_time"`     // 突变峰值时间戳
+	BaselineFreq float64 `json:"baseline_freq"` // 故障前期基线频次 (次/分钟)
+	SurgeFreq    float64 `json:"surge_freq"`    // 突发期峰值频次 (次/分钟)
+	SurgeRatio   float64 `json:"surge_ratio"`   // 突增暴涨倍数
+	MutationType string  `json:"mutation_type"` // EMERGING (突发涌现模式), SURGING (频次暴增模式)
+	Description  string  `json:"description"`   // 故障突变分析结论说明
 }
 
 // DiagnosisReport 压缩包自动诊断报告
@@ -199,20 +219,25 @@ type DiagnosisReport struct {
 	SummaryText     string           `json:"summary_text"`
 	AnalyzedAt      time.Time        `json:"analyzed_at"`
 
+	// 故障模式突变与噪声过滤分析
+	PatternMutations []LogPatternMutation `json:"pattern_mutations,omitempty"` // 同包内自动识别的故障模式突变
+	IgnoredNoises    []string             `json:"ignored_noises,omitempty"`    // 诊断期识别并过滤的误打良性/噪声日志
+
 	// AI 深度分析增强结果 (根因、传播链路、降噪忽略说明等)
 	AIAnalysis      *AIAnalysisResult `json:"ai_analysis,omitempty"`
 }
 
 // ArchiveCallbackReq Worker 异步解包与诊断完成后向 Manager 回调上报的数据包
 type ArchiveCallbackReq struct {
-	ArchiveID   string           `json:"archive_id"`
-	Status      string           `json:"status"` // ready, failed
-	ErrorMsg    string           `json:"error_msg,omitempty"`
-	Files       []*LogFileItem   `json:"files,omitempty"`
-	FileCount   int              `json:"file_count"`
-	TotalLines  int64            `json:"total_lines"`
-	ExtractPath string           `json:"extract_path"`
-	Report      *DiagnosisReport `json:"report,omitempty"`
+	ArchiveID      string           `json:"archive_id"`
+	Status         string           `json:"status"`                    // ready, failed
+	DiagnoseStatus string           `json:"diagnose_status,omitempty"` // pending, running, completed, failed
+	ErrorMsg       string           `json:"error_msg,omitempty"`
+	Files          []*LogFileItem   `json:"files,omitempty"`
+	FileCount      int              `json:"file_count"`
+	TotalLines     int64            `json:"total_lines"`
+	ExtractPath    string           `json:"extract_path"`
+	Report         *DiagnosisReport `json:"report,omitempty"`
 }
 
 // SearchQuery 日志检索请求

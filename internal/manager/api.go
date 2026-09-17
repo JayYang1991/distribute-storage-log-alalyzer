@@ -163,6 +163,8 @@ func (s *Server) Start(ctx context.Context) error {
 
 	// 规则与诊断报告
 	mux.HandleFunc("/api/rules", s.handleRules)
+	mux.HandleFunc("/api/rules/export", s.handleExportRules)
+	mux.HandleFunc("/api/rules/import", s.handleImportRules)
 	mux.HandleFunc("/api/rules/reset", s.handleResetDefaultRules)
 	mux.HandleFunc("/api/rules/", s.handleRuleItem)
 	mux.HandleFunc("/api/reports/", s.handleReports)
@@ -810,7 +812,8 @@ func (s *Server) handleRemoveNode(w http.ResponseWriter, r *http.Request, nodeID
 				reader = resp.Body
 			}
 
-			upRes, err := s.forwardUploadToWorker(targetWorker, reader, arc.Filename, arc.ID, arc.Username, arc.UserID, rulesList, arc.CustomMergePrefixes)
+			noiseRules, _ := s.store.GetAINoiseRules()
+			upRes, err := s.forwardUploadToWorker(targetWorker, reader, arc.Filename, arc.ID, arc.Username, arc.UserID, rulesList, noiseRules, arc.CustomMergePrefixes)
 			reader.Close()
 			if err == nil && upRes != nil {
 				arc.StorageNodeID = targetWorker.ID
@@ -1408,11 +1411,12 @@ type workerUploadResult struct {
 	Report      *model.DiagnosisReport `json:"report,omitempty"`
 }
 
-func (s *Server) forwardUploadToWorker(node *model.Node, file io.Reader, filename string, archiveID, username, userID string, rulesList []*model.Rule, customPrefixes []string) (*workerUploadResult, error) {
+func (s *Server) forwardUploadToWorker(node *model.Node, file io.Reader, filename string, archiveID, username, userID string, rulesList []*model.Rule, noiseRules []model.AINoiseRule, customPrefixes []string) (*workerUploadResult, error) {
 	pr, pw := io.Pipe()
 	mw := multipart.NewWriter(pw)
 
 	rulesData, _ := json.Marshal(rulesList)
+	noiseData, _ := json.Marshal(noiseRules)
 
 	go func() {
 		var copyErr error
@@ -1439,6 +1443,12 @@ func (s *Server) forwardUploadToWorker(node *model.Node, file io.Reader, filenam
 		if err := mw.WriteField("rules", string(rulesData)); err != nil {
 			copyErr = err
 			return
+		}
+		if len(noiseRules) > 0 {
+			if err := mw.WriteField("noise_rules", string(noiseData)); err != nil {
+				copyErr = err
+				return
+			}
 		}
 		if len(customPrefixes) > 0 {
 			if err := mw.WriteField("custom_prefixes", strings.Join(customPrefixes, ",")); err != nil {
@@ -1512,6 +1522,9 @@ func (s *Server) handleClusterArchiveCallback(w http.ResponseWriter, r *http.Req
 
 	archive.Status = req.Status
 	archive.ErrorMsg = req.ErrorMsg
+	if req.DiagnoseStatus != "" {
+		archive.DiagnoseStatus = req.DiagnoseStatus
+	}
 	if req.Status == "ready" {
 		if req.FileCount > 0 {
 			archive.FileCount = req.FileCount
@@ -1525,13 +1538,17 @@ func (s *Server) handleClusterArchiveCallback(w http.ResponseWriter, r *http.Req
 		}
 	}
 
+	if req.Report != nil {
+		archive.HasReport = true
+		archive.DiagnoseStatus = "completed"
+		_ = s.store.SaveReport(req.Report)
+	} else if archive.DiagnoseStatus == "" {
+		archive.DiagnoseStatus = "running"
+	}
+
 	if err := s.store.SaveArchive(archive); err != nil {
 		http.Error(w, fmt.Sprintf("保存归档状态失败: %v", err), http.StatusInternalServerError)
 		return
-	}
-
-	if req.Report != nil {
-		_ = s.store.SaveReport(req.Report)
 	}
 
 	log.Printf("[Manager Callback] 归档包 %s 状态已成功更新为 %s (总行数: %d, 文件数: %d)",
@@ -1634,7 +1651,8 @@ func (s *Server) handleUploadArchive(w http.ResponseWriter, r *http.Request) {
 	log.Printf("[Manager] 用户 %s 选定将日志包 %s 存放在业务节点 %s (%s:%d)",
 		currentUser.Username, header.Filename, targetWorker.Name, targetWorker.IP, targetWorker.Port)
 
-	wRes, err := s.forwardUploadToWorker(targetWorker, file, header.Filename, archiveID, currentUser.Username, currentUser.ID, ruleList, customPrefixes)
+	noiseRules, _ := s.store.GetAINoiseRules()
+	wRes, err := s.forwardUploadToWorker(targetWorker, file, header.Filename, archiveID, currentUser.Username, currentUser.ID, ruleList, noiseRules, customPrefixes)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("上传至目标业务节点存储失败: %v", err), http.StatusInternalServerError)
 		return
@@ -1653,6 +1671,8 @@ func (s *Server) handleUploadArchive(w http.ResponseWriter, r *http.Request) {
 		Size:                header.Size,
 		Format:              detectArchiveFormat(header.Filename),
 		Status:              status,
+		DiagnoseStatus:      "running",
+		HasReport:           wRes.Report != nil,
 		FileCount:           len(wRes.Files),
 		TotalLines:          wRes.TotalLines,
 		ExtractPath:         wRes.ExtractPath,
@@ -1668,10 +1688,11 @@ func (s *Server) handleUploadArchive(w http.ResponseWriter, r *http.Request) {
 		FinishTime:          time.Now(),
 	}
 
-	_ = s.store.SaveArchive(archive)
 	if wRes.Report != nil {
+		archive.DiagnoseStatus = "completed"
 		_ = s.store.SaveReport(wRes.Report)
 	}
+	_ = s.store.SaveArchive(archive)
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(archive)
@@ -2523,6 +2544,7 @@ func (s *Server) handleRuleItem(w http.ResponseWriter, r *http.Request) {
 		rule.FilePathPattern = req.FilePathPattern
 		rule.Description = req.Description
 		rule.Suggestion = req.Suggestion
+		rule.ValueMapping = req.ValueMapping
 		rule.Enabled = req.Enabled
 		rule.UpdatedAt = time.Now()
 		_ = s.store.SaveRule(rule)
@@ -2535,6 +2557,137 @@ func (s *Server) handleRuleItem(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+func (s *Server) handleExportRules(w http.ResponseWriter, r *http.Request) {
+	_, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	ruleList, err := s.store.ListRules()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Content-Disposition", "attachment; filename=\"rules_template.json\"")
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	_ = enc.Encode(ruleList)
+}
+
+func (s *Server) handleImportRules(w http.ResponseWriter, r *http.Request) {
+	currentUser, err := s.authenticate(r)
+	if err != nil || currentUser.Role != model.RoleAdmin {
+		http.Error(w, "仅管理员可导入规则", http.StatusForbidden)
+		return
+	}
+
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var importedRules []model.Rule
+
+	// 检查是否为 multipart 上传
+	if strings.Contains(r.Header.Get("Content-Type"), "multipart/form-data") {
+		file, _, err := r.FormFile("file")
+		if err != nil {
+			http.Error(w, "读取上传文件失败: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		defer file.Close()
+		if err := json.NewDecoder(file).Decode(&importedRules); err != nil {
+			http.Error(w, "解析规则 JSON 文件失败: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+	} else {
+		// 普通 JSON 请求体
+		if err := json.NewDecoder(r.Body).Decode(&importedRules); err != nil {
+			http.Error(w, "解析规则 JSON 数据失败: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+
+	if len(importedRules) == 0 {
+		http.Error(w, "导入的规则列表为空", http.StatusBadRequest)
+		return
+	}
+
+	existingRules, _ := s.store.ListRules()
+	nameMap := make(map[string]*model.Rule)
+	idMap := make(map[string]*model.Rule)
+	for _, er := range existingRules {
+		nameMap[er.Name] = er
+		idMap[er.ID] = er
+	}
+
+	addedCount := 0
+	updatedCount := 0
+
+	for _, ir := range importedRules {
+		if strings.TrimSpace(ir.Name) == "" || strings.TrimSpace(ir.Pattern) == "" {
+			continue
+		}
+		// 校验正则表达式有效性
+		if ir.IsRegex {
+			if _, err := regexp.Compile(ir.Pattern); err != nil {
+				continue
+			}
+		}
+
+		var targetRule *model.Rule
+		if ir.ID != "" && idMap[ir.ID] != nil {
+			targetRule = idMap[ir.ID]
+			updatedCount++
+		} else if nameMap[ir.Name] != nil {
+			targetRule = nameMap[ir.Name]
+			updatedCount++
+		} else {
+			targetRule = &model.Rule{
+				ID:        fmt.Sprintf("rule_custom_%d", time.Now().UnixNano()),
+				CreatedAt: time.Now(),
+			}
+			if ir.ID != "" {
+				targetRule.ID = ir.ID
+			}
+			addedCount++
+		}
+
+		targetRule.Name = ir.Name
+		targetRule.StorageType = ir.StorageType
+		if targetRule.StorageType == "" {
+			targetRule.StorageType = "Generic"
+		}
+		targetRule.Severity = ir.Severity
+		if targetRule.Severity == "" {
+			targetRule.Severity = model.SeverityCritical
+		}
+		targetRule.Pattern = ir.Pattern
+		targetRule.IsRegex = ir.IsRegex
+		targetRule.FilePathPattern = ir.FilePathPattern
+		targetRule.Description = ir.Description
+		targetRule.Suggestion = ir.Suggestion
+		targetRule.ValueMapping = ir.ValueMapping
+		targetRule.Enabled = ir.Enabled
+		targetRule.UpdatedAt = time.Now()
+
+		_ = s.store.SaveRule(targetRule)
+		nameMap[targetRule.Name] = targetRule
+		idMap[targetRule.ID] = targetRule
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"status":  "ok",
+		"message": fmt.Sprintf("成功导入规则：新增 %d 条，更新合并 %d 条", addedCount, updatedCount),
+		"added":   addedCount,
+		"updated": updatedCount,
+	})
 }
 
 func (s *Server) handleResetDefaultRules(w http.ResponseWriter, r *http.Request) {
@@ -4230,6 +4383,18 @@ func (s *Server) handleAINoise(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch r.Method {
+	case http.MethodGet:
+		rules, err := s.store.GetAINoiseRules()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if rules == nil {
+			rules = []model.AINoiseRule{}
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(rules)
+
 	case http.MethodPost:
 		var req struct {
 			ID              string `json:"id"`

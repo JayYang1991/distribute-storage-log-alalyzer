@@ -259,6 +259,7 @@ func (a *Agent) handleStorageUpload(w http.ResponseWriter, r *http.Request) {
 	username := r.FormValue("username")
 	userID := r.FormValue("user_id")
 	rulesJSON := r.FormValue("rules")
+	noiseJSON := r.FormValue("noise_rules")
 
 	if archiveID == "" || username == "" {
 		http.Error(w, "缺少必要的 archive_id 或 username 参数", http.StatusBadRequest)
@@ -268,6 +269,11 @@ func (a *Agent) handleStorageUpload(w http.ResponseWriter, r *http.Request) {
 	var ruleList []*model.Rule
 	if rulesJSON != "" {
 		_ = json.Unmarshal([]byte(rulesJSON), &ruleList)
+	}
+
+	var noiseList []model.AINoiseRule
+	if noiseJSON != "" {
+		_ = json.Unmarshal([]byte(noiseJSON), &noiseList)
 	}
 
 	a.mu.Lock()
@@ -310,7 +316,7 @@ func (a *Agent) handleStorageUpload(w http.ResponseWriter, r *http.Request) {
 	customPrefixesStr := r.FormValue("custom_prefixes")
 
 	// 2. 后台异步执行大文件解包、行数统计与规则诊断
-	go a.asyncProcessArchive(archiveID, userID, header.Filename, destPath, extractDir, ruleList, customPrefixesStr)
+	go a.asyncProcessArchive(archiveID, userID, header.Filename, destPath, extractDir, ruleList, noiseList, customPrefixesStr)
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -321,7 +327,7 @@ func (a *Agent) handleStorageUpload(w http.ResponseWriter, r *http.Request) {
 }
 
 // asyncProcessArchive 业务节点后台异步解包与规则匹配诊断
-func (a *Agent) asyncProcessArchive(archiveID, userID, filename, destPath, extractDir string, ruleList []*model.Rule, customPrefixes ...string) {
+func (a *Agent) asyncProcessArchive(archiveID, userID, filename, destPath, extractDir string, ruleList []*model.Rule, noiseList []model.AINoiseRule, customPrefixes ...string) {
 	a.mu.Lock()
 	a.activeTask++
 	a.mu.Unlock()
@@ -354,12 +360,13 @@ func (a *Agent) asyncProcessArchive(archiveID, userID, filename, destPath, extra
 	// 第一阶段：解包完成，立刻向 Manager 回调就绪状态 (ready)，
 	// 彻底消除“一直卡在解包诊断中”的现象，让用户即刻查看文件树、浏览日志和执行全文检索！
 	a.reportArchiveCallback(&model.ArchiveCallbackReq{
-		ArchiveID:   archiveID,
-		Status:      "ready",
-		Files:       files,
-		FileCount:   len(files),
-		TotalLines:  totalLines,
-		ExtractPath: extractDir,
+		ArchiveID:      archiveID,
+		Status:         "ready",
+		DiagnoseStatus: "running",
+		Files:          files,
+		FileCount:      len(files),
+		TotalLines:     totalLines,
+		ExtractPath:    extractDir,
 	})
 
 	// 第二阶段：后台异步进行索引预热与规则匹配诊断，不阻塞用户日志浏览
@@ -374,7 +381,7 @@ func (a *Agent) asyncProcessArchive(archiveID, userID, filename, destPath, extra
 			_, _ = GetOrBuildBloomIndex(fullPath)
 		}
 
-		engine := rules.NewEngine(ruleList)
+		engine := rules.NewEngineWithNoise(ruleList, noiseList)
 		report, err := engine.DiagnoseDirectory(archiveID, userID, filename, extractDir)
 		if err != nil {
 			log.Printf("[Worker Storage] 规则诊断发生异常: %v", err)
@@ -383,13 +390,14 @@ func (a *Agent) asyncProcessArchive(archiveID, userID, filename, destPath, extra
 
 		// 诊断完成，将诊断报告更新上报给 Manager
 		a.reportArchiveCallback(&model.ArchiveCallbackReq{
-			ArchiveID:   archiveID,
-			Status:      "ready",
-			Files:       files,
-			FileCount:   len(files),
-			TotalLines:  totalLines,
-			ExtractPath: extractDir,
-			Report:      report,
+			ArchiveID:      archiveID,
+			Status:         "ready",
+			DiagnoseStatus: "completed",
+			Files:          files,
+			FileCount:      len(files),
+			TotalLines:     totalLines,
+			ExtractPath:    extractDir,
+			Report:         report,
 		})
 		log.Printf("[Worker Storage] 日志包 %s 后台规则诊断全部完成并已更新诊断报告至 Manager", filename)
 	}()

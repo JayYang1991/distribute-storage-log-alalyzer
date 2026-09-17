@@ -46,6 +46,10 @@
           <span class="icon">🛡️</span>
           <span>故障规则与诊断</span>
         </div>
+        <div class="nav-item" data-tab="noise" data-role="admin">
+          <span class="icon">🚫</span>
+          <span>误报过滤日志库</span>
+        </div>
         <div class="nav-item" data-tab="diff" data-role="all">
           <span class="icon">⚖️</span>
           <span>基准差分对比</span>
@@ -458,15 +462,21 @@
         <!-- 6. 故障规则与诊断 Tab -->
         <section class="tab-pane" id="pane-rules" style="display: none;">
           <div class="card">
-            <div class="card-header">
-              <span class="card-title">🛡️ 分布式系统预设故障匹配特征库</span>
-              <div style="display: flex; gap: 10px;" id="admin-rule-actions">
+            <div class="card-header" style="flex-wrap: wrap; gap: 10px;">
+              <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                <span class="card-title">🛡️ 分布式系统预设故障匹配特征库</span>
+                <input type="text" id="rules-search-input" class="form-control form-control-sm" style="width: 180px; font-size: 12px;" placeholder="🔍 搜索规则名称/特征..." oninput="app.onRulesSearchInput(this.value)">
+              </div>
+              <div style="display: flex; gap: 8px; flex-wrap: wrap;" id="admin-rule-actions">
+                <button class="btn btn-secondary btn-sm" onclick="app.exportRulesTemplate();" title="一键导出全量规则库为标准 JSON 模板文件">📥 导出规则模板</button>
+                <button class="btn btn-secondary btn-sm" onclick="app.triggerImportRules();" title="从本地 JSON 模板文件批量导入合并规则">📤 导入规则</button>
+                <input type="file" id="input-import-rules" style="display: none;" accept=".json" onchange="app.handleImportRulesFile(event)">
                 <button class="btn btn-secondary btn-sm" onclick="app.resetDefaultRules();">🔄 恢复官方预设规则</button>
                 <button class="btn btn-primary btn-sm" onclick="app.openCreateRuleModal();">➕ 添加自定义规则</button>
               </div>
             </div>
             <div class="card-body">
-              <div class="table-responsive">
+              <div class="table-responsive" style="max-height: 480px; overflow-y: auto; border: 1px solid var(--border-color); border-radius: var(--radius-sm);">
                 <table id="table-rules">
                   <thead>
                     <tr>
@@ -476,7 +486,8 @@
                       <th>匹配特征 (Pattern)</th>
                       <th>作用文件/路径</th>
                       <th>类型</th>
-                      <th>专家排查处置建议</th>
+                      <th>故障描述与翻译</th>
+                      <th>专家处置建议</th>
                       <th>状态</th>
                       <th>操作</th>
                     </tr>
@@ -484,6 +495,7 @@
                   <tbody></tbody>
                 </table>
               </div>
+              <div id="rules-pagination" style="display: flex; justify-content: space-between; align-items: center; margin-top: 14px; padding-top: 8px; font-size: 13px; color: var(--text-muted); flex-wrap: wrap; gap: 10px;"></div>
             </div>
           </div>
 
@@ -600,6 +612,50 @@
                   </div>
                 </div>
               </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 误报过滤日志库独立展示 Tab (Noise Shield) -->
+        <section class="tab-pane" id="pane-noise" style="display: none;">
+          <div class="card">
+            <div class="card-header" style="flex-wrap: wrap; gap: 10px;">
+              <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                <span class="card-title">🚫 误报与假告警过滤日志库 (Noise Shield 白名单)</span>
+                <input type="text" id="noise-page-search-input" class="form-control form-control-sm" style="width: 220px; font-size: 12px;" placeholder="🔍 搜索误报特征/原因..." oninput="app.onNoiseSearchInput(this.value)">
+              </div>
+              <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                <button class="btn btn-secondary btn-sm" onclick="app.downloadNoiseTemplate();" title="下载 CSV 批量导入模板">📥 导出模板 (CSV)</button>
+                <button class="btn btn-secondary btn-sm" onclick="document.getElementById('input-import-noise-file').click();" title="从 CSV 或 JSON 文件批量导入误报抑制规则">📤 批量导入规则</button>
+                <input type="file" id="input-import-noise-file" style="display: none;" accept=".csv,.json" onchange="app.importNoiseRules(event)">
+                <button class="btn btn-primary btn-sm" onclick="app.openAddNoiseModal();">➕ 添加误报规则</button>
+              </div>
+            </div>
+            <div class="card-body">
+              <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 14px; line-height: 1.6; background: rgba(15, 23, 42, 0.4); padding: 10px 14px; border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
+                💡 <strong>误报消噪过滤引擎机制与特性：</strong><br>
+                • <strong>智能免疫机制：</strong>针对研发误打印的良性非致命 <code>WARN/ERR</code>（如周期性正常重试、缓存未命中回源、常规心跳探测短暂重连），在故障诊断与 AI 根因推演时自动过滤，杜绝假报警。<br>
+                • <strong>五大多级匹配引擎：</strong>支持 <code>Exact O(1)</code> 纳秒哈希、<code>Normalized O(1)</code> 模板泛化、<code>Contains</code> Aho-Corasick 流式多模扫描、<code>Prefix</code> 前缀与 <code>Regex</code> 正则表达式兜底。<br>
+                • <strong>精准路径作用域：</strong>可指定单文件（如 <code>ceph-osd.log</code>）、通配符（如 <code>*.err</code>）或全局免检。
+              </div>
+
+              <div class="table-responsive" style="max-height: 540px; overflow-y: auto; border: 1px solid var(--border-color); border-radius: var(--radius-sm);">
+                <table id="table-noise-page">
+                  <thead>
+                    <tr>
+                      <th style="width: 120px;">匹配类型</th>
+                      <th>误报日志特征 (Pattern)</th>
+                      <th>作用文件/路径</th>
+                      <th>误报原因与免检说明</th>
+                      <th>适用组件</th>
+                      <th>状态</th>
+                      <th style="width: 120px;">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+              <div id="noise-pagination" style="display: flex; justify-content: space-between; align-items: center; margin-top: 14px; padding-top: 8px; font-size: 13px; color: var(--text-muted); flex-wrap: wrap; gap: 10px;"></div>
             </div>
           </div>
         </section>
@@ -1534,9 +1590,27 @@
             </div>
           </div>
           <div class="form-group">
-            <label class="form-label">故障描述</label>
-            <input type="text" class="form-control" id="rule-desc" placeholder="简述该故障发生的机理与影响">
+            <label class="form-label">故障描述结论</label>
+            <input type="text" class="form-control" id="rule-desc" placeholder="例如：检测到磁盘 $1 读取异常，错误代码 $2 (解释: $map2)">
+            <div style="font-size: 12px; color: #94a3b8; margin-top: 4px;">
+              💡 <strong>正则引用与映射宏：</strong>支持 <code>$1, $2, ${name}</code> 引用捕获子串；支持 <code>$map1, $map2, ${map:name}</code> 自动替换为下方字典翻译后的易懂结论。
+            </div>
           </div>
+
+          <!-- 正则捕获值到故障描述映射转换字典 (Value Mapping) -->
+          <div class="form-group" style="background: rgba(255,255,255,0.02); border: 1px dashed var(--border-color); border-radius: 6px; padding: 12px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+              <label class="form-label" style="margin-bottom: 0;">🔀 正则捕获值到故障描述转换映射字典 (Value Mapping)</label>
+              <button type="button" class="btn btn-secondary btn-xs" onclick="app.addRuleMappingRow()">➕ 添加映射项</button>
+            </div>
+            <div style="font-size: 11px; color: var(--text-dim); margin-bottom: 8px;">
+              将底层晦涩的错误代码（如 <code>0x15</code>、<code>ETIMEDOUT</code>）映射为运维人员易懂的结论（如 <code>I/O底层响应超时重置</code>、<code>网络握手超时</code>）。
+            </div>
+            <div id="rule-mapping-list" style="display: flex; flex-direction: column; gap: 6px; max-height: 160px; overflow-y: auto;">
+              <!-- 动态映射键值行 -->
+            </div>
+          </div>
+
           <div class="form-group">
             <label class="form-label">专家排查处置与自愈建议 *</label>
             <textarea class="form-control" id="rule-suggestion" rows="3" placeholder="提供运维人员明确的定位命令与修复处置流程" required></textarea>

@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"dist-log-analyzer/internal/ai"
 	"dist-log-analyzer/internal/model"
 )
 
@@ -23,6 +24,7 @@ type Engine struct {
 	compiledRules []*compiledRule
 	globalAC      *ACAutomaton
 	fallbackRules []*compiledRule
+	noiseIndex    *ai.NoiseIndex
 }
 
 type compiledRule struct {
@@ -95,6 +97,20 @@ func NewEngine(rules []*model.Rule) *Engine {
 		globalAC:      ac,
 		fallbackRules: fallbackRules,
 	}
+}
+
+// SetNoiseRules 为诊断引擎配置误报与假告警过滤规则库
+func (e *Engine) SetNoiseRules(noiseRules []model.AINoiseRule) {
+	if len(noiseRules) > 0 {
+		e.noiseIndex = ai.NewNoiseIndex(noiseRules)
+	}
+}
+
+// NewEngineWithNoise 构造附带误报过滤白名单的诊断引擎
+func NewEngineWithNoise(rules []*model.Rule, noiseRules []model.AINoiseRule) *Engine {
+	eng := NewEngine(rules)
+	eng.SetNoiseRules(noiseRules)
+	return eng
 }
 
 type fileTask struct {
@@ -170,6 +186,8 @@ func (e *Engine) DiagnoseDirectory(archiveID, userID, archiveName, rootDir strin
 		allEvents   []model.DiagnosisEvent
 		totalEvents int64
 		wg          sync.WaitGroup
+		arcMinTime  time.Time
+		arcMaxTime  time.Time
 	)
 
 	for i := 0; i < workerCount; i++ {
@@ -188,16 +206,28 @@ func (e *Engine) DiagnoseDirectory(archiveID, userID, archiveName, rootDir strin
 					break
 				}
 
-				events, err := e.DiagnoseFile(archiveID, task.relPath, task.fullPath, remain)
-				if err == nil && len(events) > 0 {
+				events, fMin, fMax, err := e.DiagnoseFile(archiveID, task.relPath, task.fullPath, remain)
+				if err == nil {
 					mu.Lock()
-					if len(allEvents) < maxEvents {
-						avail := maxEvents - len(allEvents)
-						if len(events) > avail {
-							events = events[:avail]
+					if !fMin.IsZero() {
+						if arcMinTime.IsZero() || fMin.Before(arcMinTime) {
+							arcMinTime = fMin
 						}
-						allEvents = append(allEvents, events...)
-						atomic.StoreInt64(&totalEvents, int64(len(allEvents)))
+					}
+					if !fMax.IsZero() {
+						if arcMaxTime.IsZero() || fMax.After(arcMaxTime) {
+							arcMaxTime = fMax
+						}
+					}
+					if len(events) > 0 {
+						if len(allEvents) < maxEvents {
+							avail := maxEvents - len(allEvents)
+							if len(events) > avail {
+								events = events[:avail]
+							}
+							allEvents = append(allEvents, events...)
+							atomic.StoreInt64(&totalEvents, int64(len(allEvents)))
+						}
 					}
 					mu.Unlock()
 				}
@@ -229,14 +259,24 @@ func (e *Engine) DiagnoseDirectory(archiveID, userID, archiveName, rootDir strin
 	}
 	report.HealthScore = score
 
-	if report.TotalEvents == 0 {
-		report.SummaryText = "恭喜！未在日志包中匹配到预设的已知高危分布式系统故障特征，集群日志运行状态总体良好。"
+	// 自动识别同一压缩包内部日志故障模式突变 (涌现与频次激增)
+	mutations := detectPatternMutations(allEvents, arcMinTime, arcMaxTime, e.noiseIndex)
+	report.PatternMutations = mutations
+
+	var mutDesc string
+	if len(mutations) > 0 {
+		mutDesc = fmt.Sprintf("；同时自动检出 %d 处同包内故障模式突发跃变（含突发涌现与频次阶跃），请重点关注！", len(mutations))
+	}
+
+	if report.TotalEvents == 0 && len(mutations) == 0 {
+		report.SummaryText = "恭喜！未在日志包中匹配到预设的已知高危分布式系统故障特征或异常突变模式，集群日志运行状态总体良好。"
 	} else {
-		report.SummaryText = fmt.Sprintf("本次共检出 %d 处系统异常事件 (致命: %d, 严重: %d, 警告: %d)。系统健康评估分为 %d 分，请及时查看下方详细排查与自愈建议！",
+		report.SummaryText = fmt.Sprintf("本次共检出 %d 处系统异常事件 (致命: %d, 严重: %d, 警告: %d)%s。系统健康评估分为 %d 分，请及时查看下方详细排查与自愈建议！",
 			report.TotalEvents,
 			report.SeveritySummary[model.SeverityFatal],
 			report.SeveritySummary[model.SeverityCritical],
 			report.SeveritySummary[model.SeverityWarning],
+			mutDesc,
 			report.HealthScore,
 		)
 	}
@@ -245,9 +285,9 @@ func (e *Engine) DiagnoseDirectory(archiveID, userID, archiveName, rootDir strin
 }
 
 // DiagnoseFile 诊断单个文件 (利用全局 AC 自动机单例、sync.Pool 缓冲复用与单行零逃逸堆分配)
-func (e *Engine) DiagnoseFile(archiveID, relPath, filePath string, limit int) ([]model.DiagnosisEvent, error) {
+func (e *Engine) DiagnoseFile(archiveID, relPath, filePath string, limit int) ([]model.DiagnosisEvent, time.Time, time.Time, error) {
 	if len(e.compiledRules) == 0 {
-		return nil, nil
+		return nil, time.Time{}, time.Time{}, nil
 	}
 
 	// 1. 快速位图标记适用于当前相对路径/文件名的规则列表
@@ -265,16 +305,17 @@ func (e *Engine) DiagnoseFile(archiveID, relPath, filePath string, limit int) ([
 		}
 	}
 	if !hasAnyActive {
-		return nil, nil // 当前文件不符合任何已启用规则的作用文件范围，跳过扫描
+		return nil, time.Time{}, time.Time{}, nil // 当前文件不符合任何已启用规则的作用文件范围，跳过扫描
 	}
 
 	file, err := os.Open(filePath)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, time.Time{}, err
 	}
 	defer file.Close()
 
 	var events []model.DiagnosisEvent
+	var fileMin, fileMax time.Time
 	scanner := bufio.NewScanner(file)
 
 	// 从缓冲池复用 256KB 初始切片，规避高频堆内存申请
@@ -293,6 +334,18 @@ func (e *Engine) DiagnoseFile(archiveID, relPath, filePath string, limit int) ([
 		trimmed := bytes.TrimSpace(raw)
 		if len(trimmed) == 0 {
 			continue
+		}
+
+		lineStr := string(trimmed)
+		if ts := extractTimestamp(lineStr); ts != "" {
+			if t, ok := parseLogTimeToTime(ts); ok {
+				if fileMin.IsZero() || t.Before(fileMin) {
+					fileMin = t
+				}
+				if fileMax.IsZero() || t.After(fileMax) {
+					fileMax = t
+				}
+			}
 		}
 
 		lineLowerBuf = toLowerBytes(trimmed, lineLowerBuf)
@@ -329,7 +382,18 @@ func (e *Engine) DiagnoseFile(archiveID, relPath, filePath string, limit int) ([
 			}
 
 			if matched {
-				lineStr := string(trimmed)
+				// 误报过滤：若命中误报过滤白名单，自动抑制告警
+				if e.noiseIndex != nil {
+					if hit, _ := e.noiseIndex.Match(relPath, lineStr); hit {
+						continue
+					}
+				}
+
+				desc := cr.rule.Description
+				if cr.regex != nil {
+					desc = RenderRuleDescription(cr.rule.Description, trimmed, cr.regex, cr.rule.ValueMapping)
+				}
+
 				events = append(events, model.DiagnosisEvent{
 					ID:             fmt.Sprintf("evt_%s_%d_%s", archiveID, lineNum, cr.rule.ID),
 					ArchiveID:      archiveID,
@@ -340,17 +404,18 @@ func (e *Engine) DiagnoseFile(archiveID, relPath, filePath string, limit int) ([
 					FilePath:       relPath,
 					LineNumber:     lineNum,
 					MatchedContent: truncateString(lineStr, 500),
+					Description:    desc,
 					Suggestion:     cr.rule.Suggestion,
 					Timestamp:      extractTimestamp(lineStr),
 				})
 				if len(events) >= limit {
-					return events, nil
+					return events, fileMin, fileMax, nil
 				}
 			}
 		}
 	}
 
-	return events, scanner.Err()
+	return events, fileMin, fileMax, scanner.Err()
 }
 
 func isLogFile(name string) bool {
@@ -589,3 +654,311 @@ func extractLongestLiteralToken(branch string) string {
 	}
 	return strings.TrimSpace(longest)
 }
+
+// RenderRuleDescription 根据正则表达式子匹配与 ValueMapping 字典渲染易懂的故障描述结论
+func RenderRuleDescription(descTemplate string, line []byte, reg *regexp.Regexp, mapping map[string]string) string {
+	if descTemplate == "" {
+		return ""
+	}
+	if reg == nil {
+		return descTemplate
+	}
+
+	submatches := reg.FindSubmatch(line)
+	if len(submatches) == 0 {
+		return descTemplate
+	}
+
+	result := descTemplate
+	names := reg.SubexpNames()
+
+	// 1. 替换命名捕获分组，如 ${disk} 与 ${map:disk}
+	for i, name := range names {
+		if i > 0 && i < len(submatches) && name != "" {
+			rawVal := string(submatches[i])
+			mappedVal := rawVal
+			if mapping != nil {
+				if v, ok := mapping[rawVal]; ok {
+					mappedVal = v
+				} else if v, ok := mapping[strings.ToUpper(rawVal)]; ok {
+					mappedVal = v
+				} else if v, ok := mapping[strings.ToLower(rawVal)]; ok {
+					mappedVal = v
+				}
+			}
+			result = strings.ReplaceAll(result, fmt.Sprintf("${map:%s}", name), mappedVal)
+			result = strings.ReplaceAll(result, fmt.Sprintf("$map_%s", name), mappedVal)
+			result = strings.ReplaceAll(result, fmt.Sprintf("${%s}", name), rawVal)
+			result = strings.ReplaceAll(result, fmt.Sprintf("$%s", name), rawVal)
+		}
+	}
+
+	// 2. 替换数字编号捕获分组，如 $map1, ${map:1} 与 $1, ${1}
+	hasExplicitMapRef := strings.Contains(result, "$map") || strings.Contains(result, "${map:")
+
+	for i := len(submatches) - 1; i >= 0; i-- {
+		rawVal := string(submatches[i])
+		mappedVal := rawVal
+		hasMap := false
+		if mapping != nil {
+			if v, ok := mapping[rawVal]; ok {
+				mappedVal = v
+				hasMap = true
+			} else if v, ok := mapping[strings.ToUpper(rawVal)]; ok {
+				mappedVal = v
+				hasMap = true
+			} else if v, ok := mapping[strings.ToLower(rawVal)]; ok {
+				mappedVal = v
+				hasMap = true
+			}
+		}
+
+		// 替换显式映射宏
+		result = strings.ReplaceAll(result, fmt.Sprintf("${map:%d}", i), mappedVal)
+		result = strings.ReplaceAll(result, fmt.Sprintf("$map%d", i), mappedVal)
+
+		// 若未显式写 $map，但配置了映射字典且命中，自动将 $i 替换为转换后的文本，使结论直接面向运维人员易读
+		targetVal := rawVal
+		if !hasExplicitMapRef && hasMap && i > 0 {
+			targetVal = mappedVal
+		}
+
+		result = strings.ReplaceAll(result, fmt.Sprintf("${%d}", i), targetVal)
+		result = strings.ReplaceAll(result, fmt.Sprintf("$%d", i), targetVal)
+	}
+
+	return result
+}
+
+// detectPatternMutations 从检出的故障事件中，自动识别同一压缩包内部的故障模式突发跃变 (突发涌现与频次阶跃)
+func detectPatternMutations(events []model.DiagnosisEvent, arcMin, arcMax time.Time, noiseIndex *ai.NoiseIndex) []model.LogPatternMutation {
+	if len(events) == 0 {
+		return nil
+	}
+
+	type patternTracker struct {
+		ruleID     string
+		ruleName   string
+		severity   string
+		sampleLog  string
+		sampleFile string
+		sampleLine int64
+		desc       string
+		timestamps []time.Time
+		eventIdxs  []int
+	}
+
+	groups := make(map[string]*patternTracker)
+	var globalMinTime, globalMaxTime time.Time
+	hasValidTime := false
+
+	if !arcMin.IsZero() && !arcMax.IsZero() && arcMax.After(arcMin) {
+		globalMinTime = arcMin
+		globalMaxTime = arcMax
+		hasValidTime = true
+	}
+
+	for idx, ev := range events {
+		// 若事件内容命中了误报白名单，则直接排除
+		if noiseIndex != nil {
+			if hit, _ := noiseIndex.Match(ev.FilePath, ev.MatchedContent); hit {
+				continue
+			}
+		}
+
+		key := ev.RuleID
+		if key == "" {
+			key = ev.RuleName
+		}
+		if key == "" {
+			key = ev.MatchedContent
+		}
+
+		tr, ok := groups[key]
+		if !ok {
+			tr = &patternTracker{
+				ruleID:     ev.RuleID,
+				ruleName:   ev.RuleName,
+				severity:   ev.Severity,
+				sampleLog:  ev.MatchedContent,
+				sampleFile: ev.FilePath,
+				sampleLine: ev.LineNumber,
+				desc:       ev.Description,
+			}
+			groups[key] = tr
+		}
+
+		tr.eventIdxs = append(tr.eventIdxs, idx)
+
+		if t, ok := parseLogTimeToTime(ev.Timestamp); ok {
+			tr.timestamps = append(tr.timestamps, t)
+			if !hasValidTime {
+				globalMinTime = t
+				globalMaxTime = t
+				hasValidTime = true
+			} else {
+				if t.Before(globalMinTime) {
+					globalMinTime = t
+				}
+				if t.After(globalMaxTime) {
+					globalMaxTime = t
+				}
+			}
+		}
+	}
+
+	var mutations []model.LogPatternMutation
+
+	// 模式 1：时间跨度有效 (>= 5秒)
+	if hasValidTime && globalMaxTime.Sub(globalMinTime) >= 5*time.Second {
+		timeSpan := globalMaxTime.Sub(globalMinTime)
+		splitTime := globalMinTime.Add(time.Duration(float64(timeSpan) * 0.4))
+
+		for _, tr := range groups {
+			if len(tr.timestamps) < 2 {
+				continue
+			}
+			var c1, c2 int
+			var firstSeen string
+			var peakTime string
+
+			for _, t := range tr.timestamps {
+				if t.Before(splitTime) {
+					c1++
+				} else {
+					c2++
+				}
+				formatted := t.Format("2006-01-02 15:04:05")
+				if firstSeen == "" || formatted < firstSeen {
+					firstSeen = formatted
+				}
+				if peakTime == "" || formatted > peakTime {
+					peakTime = formatted
+				}
+			}
+
+			dur1Min := splitTime.Sub(globalMinTime).Minutes()
+			if dur1Min < 0.1 {
+				dur1Min = 0.1
+			}
+			dur2Min := globalMaxTime.Sub(splitTime).Minutes()
+			if dur2Min < 0.1 {
+				dur2Min = 0.1
+			}
+
+			freq1 := float64(c1) / dur1Min
+			freq2 := float64(c2) / dur2Min
+
+			if c1 == 0 && c2 >= 2 {
+				mutations = append(mutations, model.LogPatternMutation{
+					Pattern:      tr.ruleName,
+					Level:        tr.severity,
+					SampleLog:    tr.sampleLog,
+					SampleFile:   tr.sampleFile,
+					SampleLine:   tr.sampleLine,
+					FirstSeen:    firstSeen,
+					PeakTime:     peakTime,
+					BaselineFreq: 0,
+					SurgeFreq:    freq2,
+					SurgeRatio:   float64(c2),
+					MutationType: "EMERGING",
+					Description:  fmt.Sprintf("前期正常基线阶段未曾发生该异常（频次为 0），在故障期突发涌现 %d 次，为首发突发故障模式", c2),
+				})
+			} else if c1 > 0 && freq2/freq1 >= 3.0 && c2 >= 3 {
+				ratio := freq2 / freq1
+				mutations = append(mutations, model.LogPatternMutation{
+					Pattern:      tr.ruleName,
+					Level:        tr.severity,
+					SampleLog:    tr.sampleLog,
+					SampleFile:   tr.sampleFile,
+					SampleLine:   tr.sampleLine,
+					FirstSeen:    firstSeen,
+					PeakTime:     peakTime,
+					BaselineFreq: freq1,
+					SurgeFreq:    freq2,
+					SurgeRatio:   ratio,
+					MutationType: "SURGING",
+					Description:  fmt.Sprintf("故障期频次较前期基线暴增 %.1f 倍（前程基线 %.1f 次/分 -> 故障期突增至 %.1f 次/分）", ratio, freq1, freq2),
+				})
+			}
+		}
+	} else {
+		// 模式 2：时间跨度短或无统一绝对时间，按事件序列前 40% 与后 60% 切分
+		totalEv := len(events)
+		splitIdx := int(float64(totalEv) * 0.4)
+
+		for _, tr := range groups {
+			if len(tr.eventIdxs) < 2 {
+				continue
+			}
+			var c1, c2 int
+			for _, eIdx := range tr.eventIdxs {
+				if eIdx < splitIdx {
+					c1++
+				} else {
+					c2++
+				}
+			}
+
+			if c1 == 0 && c2 >= 2 {
+				mutations = append(mutations, model.LogPatternMutation{
+					Pattern:      tr.ruleName,
+					Level:        tr.severity,
+					SampleLog:    tr.sampleLog,
+					SampleFile:   tr.sampleFile,
+					SampleLine:   tr.sampleLine,
+					FirstSeen:    "后半程突发",
+					PeakTime:     "故障期",
+					BaselineFreq: 0,
+					SurgeFreq:    float64(c2),
+					SurgeRatio:   float64(c2),
+					MutationType: "EMERGING",
+					Description:  fmt.Sprintf("前程日志序列中该模式频次为 0，后程突发涌现 %d 次，为后程突增故障", c2),
+				})
+			} else if c1 > 0 && float64(c2)/float64(c1) >= 3.0 && c2 >= 3 {
+				ratio := float64(c2) / float64(c1)
+				mutations = append(mutations, model.LogPatternMutation{
+					Pattern:      tr.ruleName,
+					Level:        tr.severity,
+					SampleLog:    tr.sampleLog,
+					SampleFile:   tr.sampleFile,
+					SampleLine:   tr.sampleLine,
+					FirstSeen:    "中后程突增",
+					PeakTime:     "故障期",
+					BaselineFreq: float64(c1),
+					SurgeFreq:    float64(c2),
+					SurgeRatio:   ratio,
+					MutationType: "SURGING",
+					Description:  fmt.Sprintf("后程日志序列中该模式出现频次剧烈阶跃（前半程 %d 次，后半程突增至 %d 次，倍率 %.1f 倍）", c1, c2, ratio),
+				})
+			}
+		}
+	}
+
+	return mutations
+}
+
+// parseLogTimeToTime 解析日志行中的时间戳字符串
+func parseLogTimeToTime(tsStr string) (time.Time, bool) {
+	if tsStr == "" {
+		return time.Time{}, false
+	}
+	layouts := []string{
+		"2006-01-02 15:04:05.000000",
+		"2006-01-02 15:04:05.000",
+		"2006-01-02 15:04:05",
+		"2006-01-02T15:04:05.000000Z07:00",
+		"2006-01-02T15:04:05Z07:00",
+		"2006-01-02T15:04:05",
+		"2006/01/02 15:04:05",
+		time.RFC3339,
+		time.RFC3339Nano,
+	}
+	for _, layout := range layouts {
+		if t, err := time.Parse(layout, tsStr); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}
+

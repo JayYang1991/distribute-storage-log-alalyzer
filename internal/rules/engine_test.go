@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"testing"
 
 	"dist-log-analyzer/internal/model"
@@ -309,3 +311,157 @@ func BenchmarkDiagnoseLine_2_Optimized(b *testing.B) {
 		}
 	}
 }
+
+func TestRenderRuleDescription_SubmatchesAndMapping(t *testing.T) {
+	// 测试场景 1：正则捕获子串及 ValueMapping 翻译
+	reg := regexp.MustCompile(`disk\s+(\w+)\s+read error,\s+code\s+(0x[0-9a-fA-F]+)`)
+	mapping := map[string]string{
+		"0x15": "I/O底层响应超时重置",
+		"0x20": "坏道ECC校验致命失败",
+	}
+
+	line := []byte("2026-09-17 12:00:00 [ERR] disk sdb read error, code 0x15")
+	tpl := "存储盘 $1 发生物理读中断，故障原因: $map2 ($2)"
+	desc := RenderRuleDescription(tpl, line, reg, mapping)
+
+	expected := "存储盘 sdb 发生物理读中断，故障原因: I/O底层响应超时重置 (0x15)"
+	if desc != expected {
+		t.Fatalf("描述渲染不符预期: got %q, want %q", desc, expected)
+	}
+
+	// 测试场景 2：未显式写 $map 但配置了映射字典
+	tpl2 := "检测到底层驱动返回错误: $2"
+	desc2 := RenderRuleDescription(tpl2, line, reg, mapping)
+	expected2 := "检测到底层驱动返回错误: I/O底层响应超时重置"
+	if desc2 != expected2 {
+		t.Fatalf("隐式映射渲染不符预期: got %q, want %q", desc2, expected2)
+	}
+
+	// 测试场景 3：命名分组
+	regNamed := regexp.MustCompile(`(?P<node>osd\.\d+)\s+heartbeat lost,\s+peer\s+(?P<peer>osd\.\d+)`)
+	tplNamed := "节点 ${node} 与对端节点 ${peer} 失去心跳联系"
+	lineNamed := []byte("osd.12 heartbeat lost, peer osd.15")
+	descNamed := RenderRuleDescription(tplNamed, lineNamed, regNamed, nil)
+	expectedNamed := "节点 osd.12 与对端节点 osd.15 失去心跳联系"
+	if descNamed != expectedNamed {
+		t.Fatalf("命名分组渲染不符预期: got %q, want %q", descNamed, expectedNamed)
+	}
+}
+
+func TestDiagnoseDirectory_NoiseFilteringAndMutations(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "diag_noise_test_*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	// 创建带时间梯度的日志文件
+	// 前半段 (10:00 - 10:05): 正常运行 + 偶发误打印的 benign 错误
+	// 后半段 (10:06 - 10:15): 突发大量的 disk crash 错误
+	var logBuf bytes.Buffer
+	for m := 0; m < 5; m++ {
+		logBuf.WriteString(fmt.Sprintf("2026-09-17 10:0%d:10 [INFO] regular background sync ok\n", m))
+		logBuf.WriteString(fmt.Sprintf("2026-09-17 10:0%d:25 [WARN] test harmless warn: retry succeed\n", m))
+		logBuf.WriteString(fmt.Sprintf("2026-09-17 10:0%d:40 [ERR] test harmless error: cache miss fetch from remote\n", m))
+	}
+	// 后半段突发故障
+	for m := 6; m <= 15; m++ {
+		sec := 10 + m
+		logBuf.WriteString(fmt.Sprintf("2026-09-17 10:%02d:%02d [FATAL] osd.12 marked down: Assertion failure in FileStore\n", m, sec))
+		logBuf.WriteString(fmt.Sprintf("2026-09-17 10:%02d:%02d [ERROR] slow request 35.2s initiated currently blocked\n", m, sec+5))
+	}
+
+	testLogFile := filepath.Join(tempDir, "ceph-osd.log")
+	if err := os.WriteFile(testLogFile, logBuf.Bytes(), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 配置诊断规则
+	rulesList := []*model.Rule{
+		{
+			ID:              "rule_osd_down",
+			Name:            "OSD Down Assertion",
+			StorageType:     "Ceph",
+			Severity:        model.SeverityFatal,
+			Pattern:         `osd\.\d+ marked down`,
+			IsRegex:         true,
+			FilePathPattern: "*.log",
+			Description:     "OSD 发生断言异常被标记下线",
+			Suggestion:      "检查 crash dump",
+			Enabled:         true,
+		},
+		{
+			ID:              "rule_slow_req",
+			Name:            "Slow Requests Blocked",
+			StorageType:     "Ceph",
+			Severity:        model.SeverityCritical,
+			Pattern:         `slow request`,
+			IsRegex:         false,
+			FilePathPattern: "*.log",
+			Description:     "慢请求严重阻塞",
+			Suggestion:      "排查慢盘",
+			Enabled:         true,
+		},
+		{
+			ID:              "rule_harmless_err",
+			Name:            "Harmless Error Rule",
+			StorageType:     "Ceph",
+			Severity:        model.SeverityWarning,
+			Pattern:         `test harmless error`,
+			IsRegex:         false,
+			FilePathPattern: "*.log",
+			Description:     "被误判的良性规则",
+			Enabled:         true,
+		},
+	}
+
+	// 配置误报过滤规则：将 harmless error 过滤掉
+	noiseRules := []model.AINoiseRule{
+		{
+			ID:          "noise_001",
+			Pattern:     "test harmless error",
+			MatchType:   "contains",
+			StorageType: "ALL",
+			Reason:      "开发人员临时误打印错误日志，属于良性缓存未命中",
+			Enabled:     true,
+		},
+	}
+
+	engine := NewEngineWithNoise(rulesList, noiseRules)
+	report, err := engine.DiagnoseDirectory("arc_test_01", "u1", "test.tar.gz", tempDir)
+	if err != nil {
+		t.Fatalf("DiagnoseDirectory failed: %v", err)
+	}
+
+	// 1. 验证误报过滤：包含 "test harmless error" 的事件被成功过滤，不出现在 Events 中
+	for _, ev := range report.Events {
+		if strings.Contains(ev.MatchedContent, "test harmless error") {
+			t.Fatalf("误报过滤失败：事件中仍存在白名单日志 %s", ev.MatchedContent)
+		}
+	}
+	t.Logf("✔ 误报过滤验证通过：白名单日志已被成功抑制")
+
+	// 2. 验证同包内故障模式突变识别 (PatternMutations)
+	if len(report.PatternMutations) == 0 {
+		t.Fatalf("应当识别出同包内故障模式突变，但 PatternMutations 为空")
+	}
+
+	foundOSDDown := false
+	foundSlowReq := false
+	for _, pm := range report.PatternMutations {
+		t.Logf("检出突变: %s, 类型: %s, 首次发现: %s, 峰值: %s, 结论: %s",
+			pm.Pattern, pm.MutationType, pm.FirstSeen, pm.PeakTime, pm.Description)
+		if pm.Pattern == "OSD Down Assertion" {
+			foundOSDDown = true
+		}
+		if pm.Pattern == "Slow Requests Blocked" && pm.MutationType == "EMERGING" {
+			foundSlowReq = true
+		}
+	}
+
+	if !foundOSDDown || !foundSlowReq {
+		t.Fatalf("未能识别出预期的同包内故障模式突变！foundOSDDown=%v, foundSlowReq=%v", foundOSDDown, foundSlowReq)
+	}
+	t.Logf("✔ 模式突变识别验证通过：成功捕获到同包内后半段突发涌现与频次阶跃的故障模式！")
+}
+

@@ -9,6 +9,13 @@ const app = {
   nodes: [],
   users: [],
   rules: [],
+  rulesCurrentPage: 1,
+  rulesPageSize: 10,
+  rulesSearchQuery: "",
+  cachedNoiseRules: [],
+  noiseCurrentPage: 1,
+  noisePageSize: 10,
+  noiseSearchQuery: "",
   preprocessRules: [],
   chartScripts: [],
   currentMatchedChartRules: [],
@@ -658,6 +665,7 @@ const app = {
       archives: ["日志归档与文件", "常用格式压缩包上传、解包文件树目录与日志在线查看"],
       search: ["日志全局检索", "毫秒级正则与全文检索引擎，时序直方图与 TraceID 链路下钻穿透"],
       rules: ["故障规则与诊断", "配置分布式系统故障特征库，自动诊断与自愈排查指导"],
+      noise: ["误报过滤日志库", "维护良性/偶发错误日志抑制规则，防止误打印干扰智能诊断与异常检测"],
       diff: ["基准差分对比", "双日志包横向对比，全方位定位文件增减、告警激增及全新异常日志模式 (Zero-Shot Patterns)"],
       alarms: ["实时告警中心", "业务计算节点异常自检、硬件磁盘故障、节点失联与系统告警全生命周期监控"],
     };
@@ -684,6 +692,8 @@ const app = {
         this.loadPreprocessRules();
         this.loadChartScripts();
       }
+    } else if (tabName === "noise") {
+      this.loadNoiseRules();
     }
   },
 
@@ -698,6 +708,7 @@ const app = {
         this.loadRules(),
         this.loadPreprocessRules(),
         this.loadChartScripts(),
+        this.loadNoiseRules(),
         this.fetchHAStatus(),
         this.fetchAlarmSummary(),
         this.loadUsers(),
@@ -1871,6 +1882,22 @@ const app = {
         const data = await res.json();
         this.archives = Array.isArray(data) ? data : [];
         this.renderArchives();
+
+        const hasActiveTasks = this.archives.some(a => 
+          (a.status !== "ready" && a.status !== "failed") || 
+          (a.status === "ready" && (a.diagnose_status === "running" || (!a.has_report && a.diagnose_status !== "failed" && a.diagnose_status !== "completed")))
+        );
+        if (hasActiveTasks) {
+          if (!this._archivePollTimer) {
+            this._archivePollTimer = setTimeout(() => {
+              this._archivePollTimer = null;
+              this.loadArchives(true);
+            }, 3000);
+          }
+        } else if (this._archivePollTimer) {
+          clearTimeout(this._archivePollTimer);
+          this._archivePollTimer = null;
+        }
       }
     } catch (e) {
       if (!silent) console.error(e);
@@ -1924,11 +1951,12 @@ const app = {
         const tr = document.createElement("tr");
         const sizeMB = (a.size / (1024 * 1024)).toFixed(2);
         const isReady = a.status === "ready";
+        const isFailed = a.status === "failed";
+        const isDiagnosing = isReady && (a.diagnose_status === "running" || (!a.has_report && a.diagnose_status !== "failed" && a.diagnose_status !== "completed"));
+        const hasReport = isReady && (a.has_report || a.diagnose_status === "completed");
 
         let statusBadge = "";
-        if (isReady) {
-          statusBadge = '<span class="badge badge-success">分析就绪</span>';
-        } else if (a.status === "failed") {
+        if (isFailed) {
           const errInfo = this.formatArchiveError(a.error_msg);
           statusBadge = `
             <div style="display: flex; flex-direction: column; gap: 4px; align-items: flex-start;">
@@ -1938,8 +1966,23 @@ const app = {
               </span>
             </div>
           `;
+        } else if (isDiagnosing) {
+          statusBadge = '<span class="badge badge-info" style="display:inline-flex; align-items:center; gap:4px;"><span style="display:inline-block; width:8px; height:8px; border:2px solid currentColor; border-right-color:transparent; border-radius:50%; animation:spin 1s linear infinite;"></span>解包就绪/诊断中</span>';
+        } else if (isReady) {
+          statusBadge = '<span class="badge badge-success">分析就绪</span>';
         } else {
-          statusBadge = '<span class="badge badge-warning">解包诊断中</span>';
+          statusBadge = '<span class="badge badge-warning">解包中...</span>';
+        }
+
+        let reportBtn = "";
+        if (hasReport) {
+          reportBtn = `<button class="btn btn-primary btn-sm" onclick="app.viewDiagnosis('${a.id}')">🛡️ 报告</button>`;
+        } else if (isDiagnosing) {
+          reportBtn = `<button class="btn btn-secondary btn-sm" disabled style="opacity:0.75; cursor:wait;" title="诊断分析正在后台执行中，稍候完成后将自动开放报告">⏳ 诊断中...</button>`;
+        } else if (a.diagnose_status === "failed") {
+          reportBtn = `<button class="btn btn-warning btn-sm" onclick="app.retryArchive('${a.id}')" title="后台诊断发生异常，点击可重试">⚠️ 重试诊断</button>`;
+        } else {
+          reportBtn = `<button class="btn btn-primary btn-sm" onclick="app.viewDiagnosis('${a.id}')">🛡️ 报告</button>`;
         }
 
         const storageNodeBadge = a.storage_node_name
@@ -1959,7 +2002,7 @@ const app = {
             <td>
               ${isReady ? `
                 <button class="btn btn-secondary btn-sm" onclick="app.viewFiles('${a.id}')">📁 浏览</button>
-                <button class="btn btn-primary btn-sm" onclick="app.viewDiagnosis('${a.id}')">🛡️ 报告</button>
+                ${reportBtn}
                 <button class="btn btn-secondary btn-sm" title="一键生成整包分享链接" onclick="app.shareArchive('${a.id}')">🔗 分享</button>
                 <button class="btn btn-secondary btn-sm" title="下载原日志压缩包" onclick="app.downloadArchive('${a.id}')">📥 下载</button>
               ` : (a.status === 'failed' ? `
@@ -2005,7 +2048,7 @@ const app = {
             <td>
               ${isReady ? `
                 <button class="btn btn-secondary btn-sm" onclick="app.viewFiles('${a.id}')">📁 浏览</button>
-                <button class="btn btn-primary btn-sm" onclick="app.viewDiagnosis('${a.id}')">🛡️ 报告</button>
+                ${reportBtn}
                 <button class="btn btn-secondary btn-sm" title="一键生成整包分享链接" onclick="app.shareArchive('${a.id}')">🔗 分享</button>
                 <button class="btn btn-secondary btn-sm" title="下载原日志压缩包" onclick="app.downloadArchive('${a.id}')">📥 下载</button>
               ` : ''}
@@ -5664,6 +5707,11 @@ const app = {
                 <span style="font-size: 11px; color: var(--text-dim);">${ev.timestamp || ''}</span>
               </div>
             </div>
+            ${ev.description ? `
+              <div style="font-size: 13px; color: #38bdf8; font-weight: 600; margin-bottom: 6px; background: rgba(56, 189, 248, 0.08); padding: 5px 10px; border-radius: 4px; border-left: 3px solid #38bdf8;">
+                🔍 故障诊断结论: ${this.escape(ev.description)}
+              </div>
+            ` : ''}
             <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 6px;">
               位置: <code>${this.escape(ev.file_path)} : 第 ${ev.line_number} 行</code>
             </div>
@@ -5681,6 +5729,63 @@ const app = {
         <h2>🎉 未检出高危分布式系统故障特征</h2>
         <p style="margin-top: 8px; color: var(--text-muted); font-size: 13px;">该日志包各项运行指标平稳正常！</p>
       </div>`;
+    }
+
+    let mutationsHtml = "";
+    if (rep.pattern_mutations && rep.pattern_mutations.length > 0) {
+      mutationsHtml = `
+        <div style="background: rgba(239, 68, 68, 0.06); border: 1px solid rgba(239, 68, 68, 0.25); border-radius: 8px; padding: 14px; margin-bottom: 20px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <span style="font-size: 18px;">⚡</span>
+              <strong style="color: #f87171; font-size: 14px;">归档内日志模式突变识别 (自动识别正常/异常时段模式突变)</strong>
+              <span class="badge badge-danger">${rep.pattern_mutations.length} 处突变</span>
+            </div>
+            ${rep.ignored_noises && rep.ignored_noises.length > 0 ? `
+              <span class="badge badge-success" style="font-size: 11px;">🛡️ 误报库已免疫过滤 ${rep.ignored_noises.length} 条假告警</span>
+            ` : ''}
+          </div>
+          <div style="display: flex; flex-direction: column; gap: 10px;">
+            ${rep.pattern_mutations.map(m => {
+              const isEmerging = m.mutation_type === 'EMERGING';
+              return `
+                <div style="background: rgba(15, 23, 42, 0.65); border: 1px solid var(--border-color); border-radius: 6px; padding: 10px 14px;">
+                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-wrap: wrap; gap: 6px;">
+                    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                      <span class="badge ${isEmerging ? 'badge-fatal' : 'badge-warning'}">
+                        ${isEmerging ? '🚨 新发异常突变 (EMERGING)' : '📈 频次激增突变 (SURGING)'}
+                      </span>
+                      <span class="badge badge-muted">${this.escape(m.level)}</span>
+                      <strong style="font-size: 13px; color: #f1f5f9;">${this.escape(m.description)}</strong>
+                    </div>
+                    <div style="font-size: 11px; color: var(--text-dim);">
+                      ${m.first_seen ? `初见: ${this.escape(m.first_seen)}` : ''} ${m.peak_time ? `| 峰值: ${this.escape(m.peak_time)}` : ''}
+                    </div>
+                  </div>
+                  <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 6px;">
+                    基线频次: <strong>${m.baseline_freq ? m.baseline_freq.toFixed(2) : '0'} 次/分</strong> ➔ 
+                    突变频次: <strong style="color: #f87171;">${m.surge_freq ? m.surge_freq.toFixed(2) : '0'} 次/分</strong>
+                    ${m.surge_ratio > 0 ? ` (激增 <strong style="color: #f87171;">${m.surge_ratio.toFixed(1)}x</strong>)` : ''}
+                  </div>
+                  <div style="font-size: 11px; color: var(--text-dim); margin-bottom: 6px;">
+                    样本来源: <code>${this.escape(m.sample_file)} : 第 ${m.sample_line} 行</code>
+                  </div>
+                  <div class="hit-line-content" style="font-size: 11px;">
+                    ${this.escape(m.sample_log)}
+                  </div>
+                </div>
+              `;
+            }).join("")}
+          </div>
+        </div>
+      `;
+    } else if (rep.ignored_noises && rep.ignored_noises.length > 0) {
+      mutationsHtml = `
+        <div style="background: rgba(34, 197, 94, 0.08); border: 1px solid rgba(34, 197, 94, 0.25); border-radius: 6px; padding: 10px 14px; margin-bottom: 16px; display: flex; align-items: center; gap: 8px; font-size: 12px; color: #86efac;">
+          <span>🛡️</span>
+          <span><strong>误报过滤库生效：</strong>已自动免疫过滤 <strong>${rep.ignored_noises.length}</strong> 条误打印 WARN/ERR 日志，未检出非良性突变。</span>
+        </div>
+      `;
     }
 
     const aiAnalysis = rep.ai_analysis;
@@ -5715,6 +5820,9 @@ const app = {
           </div>
         </div>
       </div>
+
+      <!-- ⚡ 归档内日志突变模式识别专区 -->
+      ${mutationsHtml}
 
       <!-- 🤖 AI 智能根因分析与传播链 (RCA) 专区 -->
       <div class="ai-rca-card" id="diag-ai-card">
@@ -6783,38 +6891,131 @@ const app = {
     }
   },
 
+  onRulesSearchInput(q) {
+    this.rulesSearchQuery = (q || "").trim();
+    this.rulesCurrentPage = 1;
+    this.renderRules();
+  },
+
   renderRules() {
     const tbody = document.querySelector("#table-rules tbody");
     if (!tbody) return;
     tbody.innerHTML = "";
 
-    this.rules.forEach(r => {
-      const tr = document.createElement("tr");
-      const sevClass = r.severity.toLowerCase();
-      const pathScope = r.file_path_pattern 
-        ? `<code style="font-size: 11px; color: #38bdf8; background: rgba(56, 189, 248, 0.1); padding: 2px 6px; border-radius: 4px;">${this.escape(r.file_path_pattern)}</code>`
-        : `<span class="badge badge-muted">全部日志</span>`;
+    let list = this.rules || [];
+    if (this.rulesSearchQuery) {
+      const q = this.rulesSearchQuery.toLowerCase();
+      list = list.filter(r => {
+        return (r.name && r.name.toLowerCase().includes(q)) ||
+               (r.pattern && r.pattern.toLowerCase().includes(q)) ||
+               (r.storage_type && r.storage_type.toLowerCase().includes(q)) ||
+               (r.description && r.description.toLowerCase().includes(q)) ||
+               (r.suggestion && r.suggestion.toLowerCase().includes(q)) ||
+               (r.file_path_pattern && r.file_path_pattern.toLowerCase().includes(q));
+      });
+    }
 
-      tr.innerHTML = `
-        <td><strong>${this.escape(r.name)}</strong></td>
-        <td><span class="badge badge-info">${r.storage_type}</span></td>
-        <td><span class="badge badge-${sevClass}">${r.severity}</span></td>
-        <td><code style="font-size: 11px;">${this.escape(r.pattern)}</code></td>
-        <td>${pathScope}</td>
-        <td><span class="badge badge-muted">${r.is_regex ? "正则" : "关键词"}</span></td>
-        <td style="max-width: 300px; font-size: 12px; color: var(--text-muted);">${this.escape(r.suggestion)}</td>
-        <td><span class="badge ${r.enabled ? "badge-success" : "badge-muted"}">${r.enabled ? "已启用" : "已禁用"}</span></td>
-        <td>
-          ${this.currentUser?.role === "admin" ? `
-            <div style="display: flex; gap: 6px;">
-              <button class="btn btn-secondary btn-sm" onclick="app.openEditRuleModal('${r.id}')">编辑</button>
-              <button class="btn btn-danger btn-sm" onclick="app.deleteRule('${r.id}')">删除</button>
-            </div>
-          ` : '-'}
-        </td>
-      `;
-      tbody.appendChild(tr);
-    });
+    const totalCount = list.length;
+    const totalPages = Math.max(1, Math.ceil(totalCount / this.rulesPageSize));
+    if (this.rulesCurrentPage > totalPages) this.rulesCurrentPage = totalPages;
+    if (this.rulesCurrentPage < 1) this.rulesCurrentPage = 1;
+
+    const start = (this.rulesCurrentPage - 1) * this.rulesPageSize;
+    const pagedList = list.slice(start, start + this.rulesPageSize);
+
+    if (pagedList.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="10" style="text-align: center; color: var(--text-dim); padding: 30px;">未找到匹配条件的故障规则</td></tr>`;
+    } else {
+      pagedList.forEach(r => {
+        const tr = document.createElement("tr");
+        const sevClass = (r.severity || "info").toLowerCase();
+        const pathScope = r.file_path_pattern 
+          ? `<code style="font-size: 11px; color: #38bdf8; background: rgba(56, 189, 248, 0.1); padding: 2px 6px; border-radius: 4px;">${this.escape(r.file_path_pattern)}</code>`
+          : `<span class="badge badge-muted">全部日志</span>`;
+
+        let mappingBadge = "";
+        const mapKeys = r.value_mapping ? Object.keys(r.value_mapping) : [];
+        if (mapKeys.length > 0) {
+          const mapSummary = mapKeys.map(k => `${k} ➔ ${r.value_mapping[k]}`).join("\n");
+          mappingBadge = `<div style="margin-top: 4px;"><span class="badge badge-info" style="font-size: 10px; cursor: help;" title="${this.escape(mapSummary)}">🔀 含 ${mapKeys.length} 组映射转换</span></div>`;
+        }
+
+        const descText = r.description ? `<div style="font-size: 12px; color: var(--text-primary); margin-bottom: 2px;">${this.escape(r.description)}</div>` : `<span style="color: var(--text-dim); font-size: 11px;">无描述模板</span>`;
+
+        tr.innerHTML = `
+          <td><strong>${this.escape(r.name)}</strong></td>
+          <td><span class="badge badge-info">${r.storage_type}</span></td>
+          <td><span class="badge badge-${sevClass}">${r.severity}</span></td>
+          <td><code style="font-size: 11px;">${this.escape(r.pattern)}</code></td>
+          <td>${pathScope}</td>
+          <td><span class="badge badge-muted">${r.is_regex ? "正则" : "关键词"}</span></td>
+          <td style="max-width: 260px;">${descText}${mappingBadge}</td>
+          <td style="max-width: 260px; font-size: 12px; color: var(--text-muted);">${this.escape(r.suggestion)}</td>
+          <td><span class="badge ${r.enabled ? "badge-success" : "badge-muted"}">${r.enabled ? "已启用" : "已禁用"}</span></td>
+          <td>
+            ${this.currentUser?.role === "admin" ? `
+              <div style="display: flex; gap: 6px;">
+                <button class="btn btn-secondary btn-sm" onclick="app.openEditRuleModal('${r.id}')">编辑</button>
+                <button class="btn btn-danger btn-sm" onclick="app.deleteRule('${r.id}')">删除</button>
+              </div>
+            ` : '-'}
+          </td>
+        `;
+        tbody.appendChild(tr);
+      });
+    }
+
+    this.renderRulesPagination(totalCount, totalPages);
+  },
+
+  renderRulesPagination(totalCount, totalPages) {
+    const container = document.getElementById("rules-pagination");
+    if (!container) return;
+
+    container.innerHTML = `
+      <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+        <span>共 <strong>${totalCount}</strong> 条特征规则</span>
+        <span>第 <strong>${this.rulesCurrentPage}</strong> / <strong>${totalPages}</strong> 页</span>
+        <label style="display: inline-flex; align-items: center; gap: 4px; font-size: 12px; margin-bottom: 0;">
+          每页显示:
+          <select class="form-control form-control-sm" style="width: 75px; display: inline-block; padding: 2px 6px; height: 26px;" onchange="app.changeRulesPageSize(this.value)">
+            <option value="10" ${this.rulesPageSize === 10 ? 'selected' : ''}>10 条</option>
+            <option value="20" ${this.rulesPageSize === 20 ? 'selected' : ''}>20 条</option>
+            <option value="50" ${this.rulesPageSize === 50 ? 'selected' : ''}>50 条</option>
+          </select>
+        </label>
+      </div>
+      <div style="display: flex; gap: 6px;">
+        <button class="btn btn-secondary btn-sm" ${this.rulesCurrentPage <= 1 ? 'disabled style="opacity:0.5; cursor:not-allowed;"' : ''} onclick="app.changeRulesPage(${this.rulesCurrentPage - 1})">◀ 上一页</button>
+        <button class="btn btn-secondary btn-sm" ${this.rulesCurrentPage >= totalPages ? 'disabled style="opacity:0.5; cursor:not-allowed;"' : ''} onclick="app.changeRulesPage(${this.rulesCurrentPage + 1})">下一页 ▶</button>
+      </div>
+    `;
+  },
+
+  changeRulesPage(page) {
+    this.rulesCurrentPage = page;
+    this.renderRules();
+  },
+
+  changeRulesPageSize(size) {
+    this.rulesPageSize = parseInt(size, 10) || 10;
+    this.rulesCurrentPage = 1;
+    this.renderRules();
+  },
+
+  addRuleMappingRow(key = "", val = "") {
+    const list = document.getElementById("rule-mapping-list");
+    if (!list) return;
+    const row = document.createElement("div");
+    row.className = "rule-mapping-row";
+    row.style = "display: flex; gap: 6px; align-items: center;";
+    row.innerHTML = `
+      <input type="text" class="form-control form-control-sm rule-map-key" placeholder="原值(如 0x15)" value="${this.escape(key)}" style="flex: 1; font-size: 12px; font-family: monospace;">
+      <span style="color: var(--text-dim); font-size: 12px;">➔</span>
+      <input type="text" class="form-control form-control-sm rule-map-val" placeholder="翻译结论(如 SCSI底层响应超时重置)" value="${this.escape(val)}" style="flex: 1.5; font-size: 12px;">
+      <button type="button" class="btn btn-danger btn-xs" onclick="this.parentElement.remove()" style="padding: 2px 6px;">✕</button>
+    `;
+    list.appendChild(row);
   },
 
   openCreateRuleModal() {
@@ -6827,6 +7028,10 @@ const app = {
     document.getElementById("rule-file-path-pattern").value = "";
     document.getElementById("rule-desc").value = "";
     document.getElementById("rule-suggestion").value = "";
+
+    const mappingList = document.getElementById("rule-mapping-list");
+    if (mappingList) mappingList.innerHTML = "";
+
     this.openModal("modal-rule");
   },
 
@@ -6842,6 +7047,17 @@ const app = {
     document.getElementById("rule-file-path-pattern").value = r.file_path_pattern || "";
     document.getElementById("rule-desc").value = r.description || "";
     document.getElementById("rule-suggestion").value = r.suggestion || "";
+
+    const mappingList = document.getElementById("rule-mapping-list");
+    if (mappingList) {
+      mappingList.innerHTML = "";
+      if (r.value_mapping && typeof r.value_mapping === "object") {
+        Object.entries(r.value_mapping).forEach(([k, v]) => {
+          this.addRuleMappingRow(k, v);
+        });
+      }
+    }
+
     this.openModal("modal-rule");
   },
 
@@ -6856,6 +7072,16 @@ const app = {
     const desc = document.getElementById("rule-desc").value.trim();
     const sugg = document.getElementById("rule-suggestion").value.trim();
 
+    // 收集 ValueMapping
+    const mapping = {};
+    document.querySelectorAll("#rule-mapping-list .rule-mapping-row").forEach(row => {
+      const k = row.querySelector(".rule-map-key")?.value?.trim();
+      const v = row.querySelector(".rule-map-val")?.value?.trim();
+      if (k && v) {
+        mapping[k] = v;
+      }
+    });
+
     try {
       const payload = {
         name,
@@ -6865,6 +7091,7 @@ const app = {
         is_regex: isRegex,
         file_path_pattern: filePathPattern,
         description: desc,
+        value_mapping: mapping,
         suggestion: sugg,
         enabled: true,
       };
@@ -6884,6 +7111,231 @@ const app = {
     if (!confirm("确定要删除该故障规则吗？")) return;
     await this.api(`/api/rules/${id}`, "DELETE");
     this.loadRules();
+  },
+
+  exportRulesTemplate() {
+    window.location.href = "/api/rules/export";
+  },
+
+  triggerImportRules() {
+    const input = document.getElementById("input-import-rules");
+    if (input) input.click();
+  },
+
+  async handleImportRulesFile(event) {
+    const file = event.target.files && event.target.files[0];
+    if (!file) return;
+    const formData = new FormData();
+    formData.append("file", file);
+
+    try {
+      const res = await this.api("/api/rules/import", "POST", formData);
+      if (!res.ok) throw new Error(await res.text());
+      const data = await res.json();
+      alert(`✔ 规则导入成功！新增 ${data.added || 0} 条，更新 ${data.updated || 0} 条规则`);
+      this.loadRules();
+    } catch (e) {
+      alert("导入规则失败: " + e.message);
+    } finally {
+      event.target.value = "";
+    }
+  },
+
+  async resetDefaultRules() {
+    if (!confirm("确定要恢复官方内置的 Ceph / HDFS / MinIO 预设规则库吗？")) return;
+    await this.api("/api/rules/reset-defaults", "POST");
+    this.loadRules();
+  },
+
+  // ================= 误报过滤规则独立页面管理 =================
+
+  onNoiseSearchInput(q) {
+    this.noiseSearchQuery = (q || "").trim();
+    this.noiseCurrentPage = 1;
+    this.renderNoisePageRules();
+  },
+
+  async loadNoiseRules() {
+    try {
+      const res = await this.api("/api/ai/noise");
+      if (res.ok) {
+        const rules = await res.json();
+        this.cachedNoiseRules = Array.isArray(rules) ? rules : [];
+        if (this._currentKnowledgeData) {
+          this._currentKnowledgeData.noise_rules = this.cachedNoiseRules;
+        }
+        this.renderNoisePageRules();
+        this.updateKnowledgeBadges();
+      }
+    } catch (e) {
+      console.error("加载误报规则失败:", e);
+    }
+  },
+
+  renderNoisePageRules() {
+    const tbody = document.querySelector("#table-noise-page tbody");
+    if (!tbody) return;
+    tbody.innerHTML = "";
+
+    let list = this.cachedNoiseRules || [];
+    if (this.noiseSearchQuery) {
+      const q = this.noiseSearchQuery.toLowerCase();
+      list = list.filter(r => {
+        return (r.pattern && r.pattern.toLowerCase().includes(q)) ||
+               (r.file_path_pattern && r.file_path_pattern.toLowerCase().includes(q)) ||
+               (r.reason && r.reason.toLowerCase().includes(q)) ||
+               (r.match_type && r.match_type.toLowerCase().includes(q)) ||
+               (r.storage_type && r.storage_type.toLowerCase().includes(q));
+      });
+    }
+
+    const totalCount = list.length;
+    const totalPages = Math.max(1, Math.ceil(totalCount / this.noisePageSize));
+    if (this.noiseCurrentPage > totalPages) this.noiseCurrentPage = totalPages;
+    if (this.noiseCurrentPage < 1) this.noiseCurrentPage = 1;
+
+    const start = (this.noiseCurrentPage - 1) * this.noisePageSize;
+    const pagedList = list.slice(start, start + this.noisePageSize);
+
+    if (pagedList.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; color: var(--text-dim); padding: 30px;">未检索到匹配的误报过滤规则</td></tr>`;
+    } else {
+      pagedList.forEach(r => {
+        const tr = document.createElement("tr");
+        const mType = (r.match_type || 'exact').toLowerCase();
+        let badgeHtml = '<span class="badge badge-success" style="font-size:10px;">exact O(1)</span>';
+        if (mType === 'normalized') badgeHtml = '<span class="badge badge-primary" style="font-size:10px;">norm O(1)</span>';
+        else if (mType === 'contains') badgeHtml = '<span class="badge badge-warning" style="font-size:10px;">contains</span>';
+        else if (mType === 'prefix') badgeHtml = '<span class="badge badge-info" style="font-size:10px;">prefix</span>';
+        else if (mType === 'regex') badgeHtml = '<span class="badge badge-secondary" style="font-size:10px;">regex</span>';
+
+        const fileScope = (r.file_path_pattern && r.file_path_pattern.trim())
+          ? `<code style="font-size: 11px; color: #60a5fa;" title="${this.escape(r.file_path_pattern)}">${this.escape(r.file_path_pattern)}</code>`
+          : `<span style="color: var(--text-dim); font-size: 11px;">&lt;全局免检&gt;</span>`;
+
+        tr.innerHTML = `
+          <td>
+            ${badgeHtml}
+            <div style="font-size: 10px; color: var(--text-dim); margin-top: 3px; font-family: monospace;">${this.escape(r.id || '')}</div>
+          </td>
+          <td>
+            <div style="max-height: 48px; overflow: hidden; text-overflow: ellipsis; white-space: pre-wrap; font-family: monospace; font-size: 11px; color: #f87171;" title="${this.escape(r.pattern)}">${this.escape(r.pattern)}</div>
+          </td>
+          <td>${fileScope}</td>
+          <td style="font-size: 12px; color: var(--text-muted);">${this.escape(r.reason)}</td>
+          <td><span class="badge badge-muted">${this.escape(r.storage_type || 'ALL')}</span></td>
+          <td>
+            <span class="badge ${r.enabled !== false ? 'badge-success' : 'badge-danger'}" style="font-size:10px; cursor:pointer;" onclick="app.toggleNoiseRuleEnabled('${this.escape(r.id || '')}', ${r.enabled === false})" title="点击切换启用状态">
+              ${r.enabled !== false ? '已启用' : '已禁用'}
+            </span>
+          </td>
+          <td>
+            <div style="display: flex; gap: 4px;">
+              <button class="btn btn-secondary btn-xs" onclick="app.openEditNoiseModalById('${this.escape(r.id || '')}')">编辑</button>
+              <button class="btn btn-danger btn-xs" onclick="app.deleteNoiseRuleById('${this.escape(r.id || '')}')">删除</button>
+            </div>
+          </td>
+        `;
+        tbody.appendChild(tr);
+      });
+    }
+
+    this.renderNoisePagination(totalCount, totalPages);
+  },
+
+  renderNoisePagination(totalCount, totalPages) {
+    const container = document.getElementById("noise-pagination");
+    if (!container) return;
+
+    container.innerHTML = `
+      <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+        <span>共 <strong>${totalCount}</strong> 条误报抑制规则</span>
+        <span>第 <strong>${this.noiseCurrentPage}</strong> / <strong>${totalPages}</strong> 页</span>
+        <label style="display: inline-flex; align-items: center; gap: 4px; font-size: 12px; margin-bottom: 0;">
+          每页显示:
+          <select class="form-control form-control-sm" style="width: 75px; display: inline-block; padding: 2px 6px; height: 26px;" onchange="app.changeNoisePageSize(this.value)">
+            <option value="10" ${this.noisePageSize === 10 ? 'selected' : ''}>10 条</option>
+            <option value="20" ${this.noisePageSize === 20 ? 'selected' : ''}>20 条</option>
+            <option value="50" ${this.noisePageSize === 50 ? 'selected' : ''}>50 条</option>
+          </select>
+        </label>
+      </div>
+      <div style="display: flex; gap: 6px;">
+        <button class="btn btn-secondary btn-sm" ${this.noiseCurrentPage <= 1 ? 'disabled style="opacity:0.5; cursor:not-allowed;"' : ''} onclick="app.changeNoisePage(${this.noiseCurrentPage - 1})">◀ 上一页</button>
+        <button class="btn btn-secondary btn-sm" ${this.noiseCurrentPage >= totalPages ? 'disabled style="opacity:0.5; cursor:not-allowed;"' : ''} onclick="app.changeNoisePage(${this.noiseCurrentPage + 1})">下一页 ▶</button>
+      </div>
+    `;
+  },
+
+  changeNoisePage(page) {
+    this.noiseCurrentPage = page;
+    this.renderNoisePageRules();
+  },
+
+  changeNoisePageSize(size) {
+    this.noisePageSize = parseInt(size, 10) || 10;
+    this.noiseCurrentPage = 1;
+    this.renderNoisePageRules();
+  },
+
+  openEditNoiseModalById(id) {
+    const r = this.cachedNoiseRules.find(item => item.id === id);
+    if (!r) return;
+    const titleEl = document.getElementById("modal-noise-edit-title");
+    if (titleEl) titleEl.textContent = `编辑误报抑制规则 (${r.id || '未知ID'})`;
+    const idEl = document.getElementById("noise-edit-id");
+    if (idEl) idEl.value = r.id || "";
+    const matchTypeEl = document.getElementById("noise-edit-match-type");
+    if (matchTypeEl) matchTypeEl.value = r.match_type || "exact";
+    const fileEl = document.getElementById("noise-edit-filepath");
+    if (fileEl) fileEl.value = r.file_path_pattern || "";
+    const patternEl = document.getElementById("noise-edit-pattern");
+    if (patternEl) patternEl.value = r.pattern || "";
+    const storageTypeEl = document.getElementById("noise-edit-storage-type");
+    if (storageTypeEl) storageTypeEl.value = r.storage_type || "ALL";
+    const reasonEl = document.getElementById("noise-edit-reason");
+    if (reasonEl) reasonEl.value = r.reason || "";
+    const enabledEl = document.getElementById("noise-edit-enabled");
+    if (enabledEl) enabledEl.checked = r.enabled !== false;
+
+    this.onNoiseMatchTypeChange();
+    this.openModal("modal-ai-noise-edit");
+  },
+
+  async deleteNoiseRuleById(id) {
+    if (!id || !confirm(`确定要删除该误报抑制规则吗？\nID: ${id}\n删除后此特征将重新参与故障诊断与突变告警。`)) return;
+    try {
+      const res = await this.api(`/api/ai/noise?id=${encodeURIComponent(id)}`, "DELETE");
+      if (!res.ok) throw new Error(await res.text());
+      this.loadNoiseRules();
+    } catch (e) {
+      alert("删除误报规则失败: " + e.message);
+    }
+  },
+
+  async toggleNoiseRuleEnabled(id, enabled) {
+    const r = this.cachedNoiseRules.find(item => item.id === id);
+    if (!r) return;
+    try {
+      const payload = {
+        id: r.id,
+        match_type: r.match_type || "exact",
+        pattern: r.pattern,
+        file_path_pattern: r.file_path_pattern || "",
+        storage_type: r.storage_type || "ALL",
+        reason: r.reason || "",
+        enabled: enabled,
+      };
+      const res = await this.api("/api/ai/noise", "POST", payload);
+      if (!res.ok) throw new Error(await res.text());
+      this.loadNoiseRules();
+    } catch (e) {
+      alert("更新状态失败: " + e.message);
+    }
+  },
+
+  importNoiseRules(event) {
+    this.handleNoiseFileImport(event);
   },
 
   async resetDefaultRules() {
@@ -10925,6 +11377,7 @@ print(json.dumps(result))
         this.filterKnowledgeContent(q);
         this.updateKnowledgeBadges();
       }
+      this.loadNoiseRules();
 
       alert("✔ " + (data.message || `成功导入 ${data.total_imported || 0} 条规则！`));
     } catch (err) {
