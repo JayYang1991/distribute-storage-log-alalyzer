@@ -366,6 +366,8 @@
             </div>
           </div>
         `;
+      }
+
       let rcaPromptBanner = "";
       if (suppressedGroups.length > 0) {
         rcaPromptBanner = `
