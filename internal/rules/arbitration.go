@@ -254,8 +254,8 @@ func ArbitrateReportEvents(report *model.DiagnosisReport, availableRules []*mode
 				if g.suppressed || g == rootRep {
 					continue
 				}
-				// 若当前规则处于较高层级 (L4 存储网关/接入层 或 L5 计算客户端层)，自动抑制
-				if g.layer >= model.LayerStorageAccess && g.layer > minLayer {
+				// 若当前规则处于较高层级 (L4 存储网关/接入层 或 L5 计算客户端层)，且非明确的原发根因角色，自动抑制
+				if g.layer >= model.LayerStorageAccess && g.layer > minLayer && g.role != model.RuleRoleOrigin {
 					// 时序安全阀校验：若上层报错时间明显晚于或伴随底层原发报错，则抑制
 					if rootRep.firstSeen.IsZero() || g.firstSeen.IsZero() || !g.firstSeen.Before(rootRep.firstSeen.Add(-2*time.Minute)) {
 						g.suppressed = true

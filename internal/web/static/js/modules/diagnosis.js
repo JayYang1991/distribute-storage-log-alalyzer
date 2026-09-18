@@ -366,8 +366,21 @@
             </div>
           </div>
         `;
+      let rcaPromptBanner = "";
+      if (suppressedGroups.length > 0) {
+        rcaPromptBanner = `
+          <div style="background: rgba(56, 189, 248, 0.08); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 6px; padding: 10px 14px; margin-bottom: 14px; display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 12.5px; color: #bae6fd; flex-wrap: wrap;">
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <span style="font-size: 16px;">💡</span>
+              <span><strong>智能因果拓扑收敛已生效：</strong>已自动为您收拢折叠了 <strong>${suppressedGroups.length}</strong> 类伴生/次生规则报错（共 ${rep.suppressed_count || suppressedGroups.reduce((a, b) => a + b.events.length, 0)} 处异常），优先聚焦核心根因。</span>
+            </div>
+            <div style="display: flex; gap: 8px;">
+              <button class="btn btn-xs" onclick="app.toggleRCAView(true)" style="background: rgba(56, 189, 248, 0.2); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.4); padding: 3px 10px; font-size: 11.5px; cursor: pointer;">📋 一键展开全部伴生明细</button>
+            </div>
+          </div>
+        `;
       }
-      eventsHtml = unsuppressedHtml + suppressedHtml;
+      eventsHtml = rcaPromptBanner + unsuppressedHtml + suppressedHtml;
     } else {
       eventsHtml = `<div style="text-align: center; color: var(--success); padding: 30px;">
         <h2>🎉 未检出高危分布式系统故障特征</h2>
