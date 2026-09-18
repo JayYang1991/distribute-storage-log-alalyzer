@@ -203,6 +203,27 @@ def parse_rules_file(file_path: str, default_storage_type: str = "", default_fil
                 except re.error as re_err:
                     print(f"⚠️ 警告: 规则【{curr_name}】正则表达式可能不合法: {re_err} (导入系统时将被严格校验拦截)", file=sys.stderr)
 
+            # 智能推断架构分层 (Layer 1~5) 与角色 (origin / symptom)
+            layer = int(r.get("layer", 0)) if str(r.get("layer", "")).isdigit() else 0
+            role = str(r.get("role", "")).strip().lower()
+            if layer <= 0 or not role:
+                comb = f"{curr_name} {pattern} {storage_type} {description}".lower()
+                if any(k in comb for k in ["buffer i/o", "medium error", "bad sector", "smart", "disk", "drive timeout", "nic ", "掉盘", "硬件"]):
+                    inferred_layer, inferred_role = 1, "origin"
+                elif any(k in comb for k in ["scsi", "out of memory", "oom", "kernel", "hung_task"]):
+                    inferred_layer, inferred_role = 2, "origin"
+                elif any(k in comb for k in ["task blocked", "read-only", "remounted", "mount", "client"]):
+                    inferred_layer, inferred_role = 5, "symptom"
+                elif any(k in comb for k in ["qos", "token", "concur", "throttle", "限流", "vaai", "timeout", "超时"]):
+                    inferred_layer, inferred_role = 4, "symptom"
+                else:
+                    inferred_layer, inferred_role = 3, "origin"
+
+                if layer <= 0:
+                    layer = inferred_layer
+                if not role:
+                    role = inferred_role
+
             converted_rules.append({
                 "name": curr_name,
                 "storage_type": storage_type,
@@ -213,7 +234,9 @@ def parse_rules_file(file_path: str, default_storage_type: str = "", default_fil
                 "description": description,
                 "suggestion": suggestion,
                 "enabled": bool(r.get("enabled", True)),
-                "value_mapping": mapping_str
+                "value_mapping": mapping_str,
+                "layer": layer,
+                "role": role
             })
 
     return converted_rules
@@ -231,7 +254,9 @@ def export_to_csv(rules, output_file: str, with_bom: bool = True):
         "description",
         "suggestion",
         "enabled",
-        "value_mapping"
+        "value_mapping",
+        "layer",
+        "role"
     ]
 
     os.makedirs(os.path.dirname(os.path.abspath(output_file)), exist_ok=True)

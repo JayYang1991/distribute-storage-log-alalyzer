@@ -76,6 +76,12 @@
             rule_id: ev.rule_id || "",
             severity: ev.severity || "WARNING",
             storage_type: ev.storage_type || "Generic",
+            layer: ev.layer || 0,
+            role: ev.role || "",
+            is_root_cause: Boolean(ev.is_root_cause),
+            suppressed: Boolean(ev.suppressed),
+            suppressed_by: ev.suppressed_by_rule || "",
+            supp_reason: ev.suppression_reason || "",
             suggestion: ev.suggestion || "",
             descriptions: new Set(),
             files: new Set(),
@@ -85,6 +91,20 @@
         const g = groupsMap.get(key);
         if ((severityOrder[ev.severity] || 1) > (severityOrder[g.severity] || 1)) {
           g.severity = ev.severity;
+        }
+        if (ev.is_root_cause) {
+          g.is_root_cause = true;
+        }
+        if (ev.suppressed) {
+          g.suppressed = true;
+          if (!g.suppressed_by) g.suppressed_by = ev.suppressed_by_rule || "";
+          if (!g.supp_reason) g.supp_reason = ev.suppression_reason || "";
+        }
+        if (ev.layer && (!g.layer || ev.layer < g.layer)) {
+          g.layer = ev.layer;
+        }
+        if (ev.role && !g.role) {
+          g.role = ev.role;
         }
         if (ev.description && ev.description.trim()) {
           g.descriptions.add(ev.description.trim());
@@ -100,103 +120,216 @@
     }
 
     const groups = Array.from(groupsMap.values()).sort((a, b) => {
+      // 根因排在最前
+      if (a.is_root_cause && !b.is_root_cause) return -1;
+      if (!a.is_root_cause && b.is_root_cause) return 1;
+      // 未被抑制排在被抑制之前
+      if (!a.suppressed && b.suppressed) return -1;
+      if (a.suppressed && !b.suppressed) return 1;
+      // 层级小的排在前面 (L1 < L2 < L3 < L4 < L5)
+      if (a.layer && b.layer && a.layer !== b.layer) return a.layer - b.layer;
       const diffSev = (severityOrder[b.severity] || 1) - (severityOrder[a.severity] || 1);
       if (diffSev !== 0) return diffSev;
       return b.events.length - a.events.length;
     });
 
-    if (groups.length > 0) {
-      eventsHtml = groups.map(g => {
-        const sevClass = (g.severity || "warning").toLowerCase();
+    // 提取主要根因列表
+    const rootCauseGroups = groups.filter(g => g.is_root_cause);
+    const primaryRoots = (rep.root_causes && rep.root_causes.length > 0) ? rep.root_causes : (
+      rootCauseGroups.length > 0 ? rootCauseGroups.map(g => g.events[0]) : (
+        groups.length > 0 && (groups[0].severity === 'FATAL' || groups[0].severity === 'CRITICAL') ? [groups[0].events[0]] : []
+      )
+    );
 
-        const maxInit = 20;
-        const initialEvents = g.events.slice(0, maxInit);
-        const extraEvents = g.events.slice(maxInit);
+    // 渲染核心根因高亮卡片 (Hero Card)
+    let rootCausesHeroHtml = "";
+    if (primaryRoots.length > 0) {
+      rootCausesHeroHtml = `
+        <div class="rca-hero-container" style="background: linear-gradient(135deg, rgba(239, 68, 68, 0.12) 0%, rgba(15, 23, 42, 0.85) 100%); border: 1.5px solid rgba(239, 68, 68, 0.45); border-radius: 8px; padding: 16px; margin-bottom: 20px; box-shadow: 0 4px 20px rgba(0, 0, 0, 0.25);">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px; border-bottom: 1px solid rgba(239, 68, 68, 0.2); padding-bottom: 10px;">
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+              <span style="font-size: 20px;">🎯</span>
+              <strong style="color: #f87171; font-size: 15px; letter-spacing: 0.5px;">核心故障根因定位结论</strong>
+              <span class="badge badge-danger" style="font-size: 11px;">已精准定位 ${primaryRoots.length} 项核心根因</span>
+              ${rep.suppressed_count ? `
+                <span class="badge" style="background: rgba(148, 163, 184, 0.15); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.3); font-size: 11px;">
+                  🛡️ 自动抑制 ${rep.suppressed_count} 处次生/反压报错
+                </span>
+              ` : ''}
+            </div>
+            <div style="font-size: 12px; color: #38bdf8;">
+              ⚡ 分层拓扑与时序因果判定
+            </div>
+          </div>
 
-        const renderEventItem = (ev, subIdx) => {
-          const itemSevClass = (ev.severity || g.severity || "warning").toLowerCase();
-          return `
-            <div class="diag-event-item ${itemSevClass}" style="margin-top: 10px; margin-bottom: 10px;">
-              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-wrap: wrap; gap: 6px;">
-                <div>
-                  <span class="badge badge-${itemSevClass}">${ev.severity || g.severity}</span>
-                  <strong style="margin-left: 8px;">#${subIdx + 1} ${this.escape(ev.rule_name || g.rule_name)}</strong>
-                  <span style="color: var(--text-dim); font-size: 11px; margin-left: 6px;">[组件: ${this.escape(ev.storage_type || g.storage_type)}]</span>
-                </div>
-                <div style="display: flex; align-items: center; gap: 8px;">
-                  ${rep.archive_id && ev.file_path ? `
-                    <button class="btn btn-xs btn-primary" style="font-size: 10px; padding: 2px 7px;" 
-                      onclick="event.stopPropagation(); app.openViewerAndJump('${this.escape(rep.archive_id)}', '${this.escape(ev.file_path)}', ${ev.line_number})" 
-                      title="在解包查看器中定位此行并阅读上下文">👁️ 定位查看</button>
+          <div style="display: flex; flex-direction: column; gap: 14px;">
+            ${primaryRoots.map((rc) => {
+              const sevClass = (rc.severity || "CRITICAL").toLowerCase();
+              return `
+                <div style="background: rgba(15, 23, 42, 0.7); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 6px; padding: 12px 14px;">
+                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 6px;">
+                    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                      <span class="badge badge-${sevClass}">${rc.severity || 'CRITICAL'}</span>
+                      ${this.getLayerBadge(rc.layer)}
+                      <strong style="font-size: 14px; color: #f8fafc;">${this.escape(rc.rule_name)}</strong>
+                      <span style="color: var(--text-dim); font-size: 11px;">[组件: ${this.escape(rc.storage_type || 'Generic')}]</span>
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                      ${rep.archive_id && rc.file_path ? `
+                        <button class="btn btn-xs btn-primary" style="font-size: 11px; padding: 3px 8px;"
+                          onclick="event.stopPropagation(); app.openViewerAndJump('${this.escape(rep.archive_id)}', '${this.escape(rc.file_path)}', ${rc.line_number})"
+                          title="在解包查看器中定位此行并阅读上下文">👁️ 查看日志上下文</button>
+                      ` : ''}
+                      <span style="font-size: 11px; color: var(--text-dim);">${this.escape(rc.timestamp || '')}</span>
+                    </div>
+                  </div>
+
+                  ${rc.description ? `
+                    <div style="font-size: 13.5px; color: #38bdf8; font-weight: 600; margin-bottom: 8px; background: rgba(56, 189, 248, 0.08); padding: 8px 12px; border-radius: 4px; border-left: 4px solid #38bdf8; line-height: 1.5;">
+                      🔍 <strong>根本原因诊断:</strong> ${this.escape(rc.description)}
+                    </div>
                   ` : ''}
-                  <button class="btn btn-xs" style="background: rgba(239, 68, 68, 0.1); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.25); font-size: 10px; padding: 2px 6px; cursor: pointer;" 
-                    onclick="event.stopPropagation(); app.openAddNoiseModal({ pattern: '${this.escape(ev.matched_content)}', filePath: '${this.escape(ev.file_path)}', storageType: '${this.escape(ev.storage_type)}', reason: '针对规则【${this.escape(ev.rule_name || g.rule_name)}】手动标记误报' })" 
-                    title="标记此类日志为非致命误报，后续AI分析将自动免疫过滤">🚫 标记误报</button>
-                  <span style="font-size: 11px; color: var(--text-dim);">${this.escape(ev.timestamp || '')}</span>
-                </div>
-              </div>
-              ${ev.description ? `
-                <div style="font-size: 13px; color: #38bdf8; font-weight: 600; margin-bottom: 6px; background: rgba(56, 189, 248, 0.08); padding: 5px 10px; border-radius: 4px; border-left: 3px solid #38bdf8;">
-                  🔍 故障诊断结论: ${this.escape(ev.description)}
-                </div>
-              ` : ''}
-              <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 6px;">
-                位置: <code>${this.escape(ev.file_path)} : 第 ${ev.line_number} 行</code>
-              </div>
-              <div class="hit-line-content" style="font-size: 12px; margin-bottom: 8px;">
-                ${this.escape(ev.matched_content)}
-              </div>
-              ${(ev.suggestion || g.suggestion) ? `
-                <div class="diag-suggestion">
-                  💡 <strong>专家排查处置指引:</strong> ${this.escape(ev.suggestion || g.suggestion)}
-                </div>
-              ` : ''}
-            </div>
-          `;
-        };
 
-        const initialHtml = initialEvents.map((ev, i) => renderEventItem(ev, i)).join("");
-        let extraHtml = "";
-        if (extraEvents.length > 0) {
-          extraHtml = `
-            <div id="${g.id}-extra" style="display: none;">
-              ${extraEvents.map((ev, i) => renderEventItem(ev, maxInit + i)).join("")}
-            </div>
-            <div id="${g.id}-more-btn" style="text-align: center; margin-top: 10px; margin-bottom: 6px;">
-              <button class="btn btn-xs btn-outline" style="font-size: 11px; padding: 3px 12px;" onclick="event.stopPropagation(); app.showMoreDiagSubEvents('${g.id}')">
-                🔽 展开剩余 ${extraEvents.length} 处匹配明细...
-              </button>
-            </div>
-          `;
-        }
+                  ${rc.suggestion ? `
+                    <div class="diag-suggestion" style="margin-bottom: 8px; padding: 8px 12px; background: rgba(245, 158, 11, 0.08); border-left: 3px solid #f59e0b; border-radius: 4px; font-size: 12px; color: #fbbf24;">
+                      💡 <strong>专家排查处置指引:</strong> ${this.escape(rc.suggestion)}
+                    </div>
+                  ` : ''}
 
+                  <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 4px;">
+                    首发位置: <code>${this.escape(rc.file_path)} : 第 ${rc.line_number} 行</code>
+                  </div>
+                  <div class="hit-line-content" style="font-size: 11px;">
+                    ${this.escape(rc.matched_content)}
+                  </div>
+                </div>
+              `;
+            }).join("")}
+          </div>
+        </div>
+      `;
+    }
+
+    const renderGroupCard = (g) => {
+      const sevClass = (g.severity || "warning").toLowerCase();
+      const maxInit = 20;
+      const initialEvents = g.events.slice(0, maxInit);
+      const extraEvents = g.events.slice(maxInit);
+
+      const renderEventItem = (ev, subIdx) => {
+        const itemSevClass = (ev.severity || g.severity || "warning").toLowerCase();
         return `
-          <div class="diag-rule-group ${sevClass}" id="${g.id}">
-            <div class="diag-rule-header" onclick="app.toggleDiagRuleGroup('${g.id}')" title="点击展开/折叠该规则下的所有命中明细">
-              <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
-                <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                  <span class="diag-group-toggle-icon" id="${g.id}-icon">▶</span>
-                  <span class="badge badge-${sevClass}">${g.severity}</span>
-                  <strong style="font-size: 14px; color: #f8fafc;">${this.escape(g.rule_name)}</strong>
-                  <span style="color: var(--text-dim); font-size: 11px;">[组件: ${this.escape(g.storage_type)}]</span>
-                  <span class="badge badge-primary" style="font-size: 11px; padding: 2px 7px;">命中 ${g.events.length} 处</span>
-                  <span style="font-size: 11px; color: var(--text-muted);">涉及 ${g.files.size} 个日志文件</span>
-                </div>
-                <div style="display: flex; align-items: center; gap: 4px; font-size: 12px; color: #38bdf8;">
-                  <span id="${g.id}-hint">点击展开明细 ▾</span>
-                </div>
+          <div class="diag-event-item ${itemSevClass}" style="margin-top: 10px; margin-bottom: 10px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-wrap: wrap; gap: 6px;">
+              <div>
+                <span class="badge badge-${itemSevClass}">${ev.severity || g.severity}</span>
+                <strong style="margin-left: 8px;">#${subIdx + 1} ${this.escape(ev.rule_name || g.rule_name)}</strong>
+                <span style="color: var(--text-dim); font-size: 11px; margin-left: 6px;">[组件: ${this.escape(ev.storage_type || g.storage_type)}]</span>
+              </div>
+              <div style="display: flex; align-items: center; gap: 8px;">
+                ${rep.archive_id && ev.file_path ? `
+                  <button class="btn btn-xs btn-primary" style="font-size: 10px; padding: 2px 7px;" 
+                    onclick="event.stopPropagation(); app.openViewerAndJump('${this.escape(rep.archive_id)}', '${this.escape(ev.file_path)}', ${ev.line_number})" 
+                    title="在解包查看器中定位此行并阅读上下文">👁️ 定位查看</button>
+                ` : ''}
+                <button class="btn btn-xs" style="background: rgba(239, 68, 68, 0.1); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.25); font-size: 10px; padding: 2px 6px; cursor: pointer;" 
+                  onclick="event.stopPropagation(); app.openAddNoiseModal({ pattern: '${this.escape(ev.matched_content)}', filePath: '${this.escape(ev.file_path)}', storageType: '${this.escape(ev.storage_type)}', reason: '针对规则【${this.escape(ev.rule_name || g.rule_name)}】手动标记误报' })" 
+                  title="标记此类日志为非致命误报，后续AI分析将自动免疫过滤">🚫 标记误报</button>
+                <span style="font-size: 11px; color: var(--text-dim);">${this.escape(ev.timestamp || '')}</span>
               </div>
             </div>
+            ${ev.description ? `
+              <div style="font-size: 13px; color: #38bdf8; font-weight: 600; margin-bottom: 6px; background: rgba(56, 189, 248, 0.08); padding: 5px 10px; border-radius: 4px; border-left: 3px solid #38bdf8;">
+                🔍 故障诊断结论: ${this.escape(ev.description)}
+              </div>
+            ` : ''}
+            <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 6px;">
+              位置: <code>${this.escape(ev.file_path)} : 第 ${ev.line_number} 行</code>
+            </div>
+            <div class="hit-line-content" style="font-size: 12px; margin-bottom: 8px;">
+              ${this.escape(ev.matched_content)}
+            </div>
+            ${(ev.suggestion || g.suggestion) ? `
+              <div class="diag-suggestion">
+                💡 <strong>专家排查处置指引:</strong> ${this.escape(ev.suggestion || g.suggestion)}
+              </div>
+            ` : ''}
+          </div>
+        `;
+      };
 
-            <div class="diag-rule-body" id="${g.id}-body" style="display: none;">
-              <div class="diag-sub-events-container" style="padding-top: 6px;">
-                ${initialHtml}
-                ${extraHtml}
+      const initialHtml = initialEvents.map((ev, i) => renderEventItem(ev, i)).join("");
+      let extraHtml = "";
+      if (extraEvents.length > 0) {
+        extraHtml = `
+          <div id="${g.id}-extra" style="display: none;">
+            ${extraEvents.map((ev, i) => renderEventItem(ev, maxInit + i)).join("")}
+          </div>
+          <div id="${g.id}-more-btn" style="text-align: center; margin-top: 10px; margin-bottom: 6px;">
+            <button class="btn btn-xs btn-outline" style="font-size: 11px; padding: 3px 12px;" onclick="event.stopPropagation(); app.showMoreDiagSubEvents('${g.id}')">
+              🔽 展开剩余 ${extraEvents.length} 处匹配明细...
+            </button>
+          </div>
+        `;
+      }
+
+      return `
+        <div class="diag-rule-group ${sevClass} ${g.suppressed ? 'rca-suppressed-group' : 'rca-active-group'}" id="${g.id}">
+          <div class="diag-rule-header" onclick="app.toggleDiagRuleGroup('${g.id}')" title="点击展开/折叠该规则下的所有命中明细">
+            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                <span class="diag-group-toggle-icon" id="${g.id}-icon">▶</span>
+                <span class="badge badge-${sevClass}">${g.severity}</span>
+                ${this.getLayerBadge(g.layer)}
+                ${g.is_root_cause ? `<span class="badge badge-danger" style="font-size: 11px; padding: 2px 7px;">🎯 核心根因</span>` : ''}
+                ${g.suppressed ? `<span class="badge" style="background: rgba(148, 163, 184, 0.15); color: #94a3b8; border: 1px solid rgba(148, 163, 184, 0.3); font-size: 10px;" title="${this.escape(g.supp_reason || '')}">💤 次生抑制: 由【${this.escape(g.suppressed_by || '底层故障')}】收敛</span>` : ''}
+                <strong style="font-size: 14px; color: #f8fafc;">${this.escape(g.rule_name)}</strong>
+                <span style="color: var(--text-dim); font-size: 11px;">[组件: ${this.escape(g.storage_type)}]</span>
+                <span class="badge badge-primary" style="font-size: 11px; padding: 2px 7px;">命中 ${g.events.length} 处</span>
+                <span style="font-size: 11px; color: var(--text-muted);">涉及 ${g.files.size} 个日志文件</span>
+              </div>
+              <div style="display: flex; align-items: center; gap: 4px; font-size: 12px; color: #38bdf8;">
+                <span id="${g.id}-hint">点击展开明细 ▾</span>
               </div>
             </div>
           </div>
+
+          <div class="diag-rule-body" id="${g.id}-body" style="display: none;">
+            <div class="diag-sub-events-container" style="padding-top: 6px;">
+              ${initialHtml}
+              ${extraHtml}
+            </div>
+          </div>
+        </div>
+      `;
+    };
+
+    const unsuppressedGroups = groups.filter(g => !g.suppressed);
+    const suppressedGroups = groups.filter(g => g.suppressed);
+
+    if (groups.length > 0) {
+      const unsuppressedHtml = unsuppressedGroups.map(g => renderGroupCard(g)).join("");
+      let suppressedHtml = "";
+      if (suppressedGroups.length > 0) {
+        suppressedHtml = `
+          <div id="rca-suppressed-container" style="margin-top: 16px; background: rgba(30, 41, 59, 0.35); border: 1px dashed rgba(148, 163, 184, 0.3); border-radius: 8px; padding: 12px 14px;">
+            <div onclick="app.toggleSuppressedDrawer()" style="cursor: pointer; display: flex; justify-content: space-between; align-items: center; user-select: none;">
+              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                <span id="rca-drawer-icon" style="font-size: 12px; color: #94a3b8; transition: transform 0.2s ease;">▶</span>
+                <strong style="font-size: 13.5px; color: #cbd5e1;">🔗 因果抑制的次生与伴生报错</strong>
+                <span class="badge" style="background: rgba(148, 163, 184, 0.15); color: #94a3b8; border: 1px solid rgba(148, 163, 184, 0.3); font-size: 11px;">
+                  共 ${suppressedGroups.length} 项规则 / ${rep.suppressed_count || suppressedGroups.reduce((acc, g) => acc + g.events.length, 0)} 处异常，已智能收敛折叠
+                </span>
+              </div>
+              <span id="rca-drawer-hint" style="font-size: 11.5px; color: #38bdf8;">点击展开伴生明细 ▾</span>
+            </div>
+            <div id="rca-drawer-body" style="display: none; margin-top: 12px;">
+              ${suppressedGroups.map(g => renderGroupCard(g)).join("")}
+            </div>
+          </div>
         `;
-      }).join("");
+      }
+      eventsHtml = unsuppressedHtml + suppressedHtml;
     } else {
       eventsHtml = `<div style="text-align: center; color: var(--success); padding: 30px;">
         <h2>🎉 未检出高危分布式系统故障特征</h2>
@@ -295,12 +428,15 @@
           </div>
           <p style="color: var(--text-muted); font-size: 13px; line-height: 1.5;">${this.escape(rep.summary_text)}</p>
           <div style="display: flex; gap: 14px; margin-top: 12px; flex-wrap: wrap;">
-            <span class="badge badge-fatal">致命致命 (FATAL): ${fatalCount}</span>
+            <span class="badge badge-fatal">致命错误 (FATAL): ${fatalCount}</span>
             <span class="badge badge-danger">严重错误 (CRITICAL): ${critCount}</span>
             <span class="badge badge-warning">警告异常 (WARNING): ${warnCount}</span>
           </div>
         </div>
       </div>
+
+      <!-- 🎯 核心故障根因定位英雄卡片 -->
+      ${rootCausesHeroHtml}
 
       <!-- ⚡ 归档内日志突变模式识别专区 -->
       ${mutationsHtml}
@@ -325,13 +461,13 @@
       <hr style="border: none; border-top: 1px solid var(--border-color); margin: 20px 0;">
 
       <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; flex-wrap: wrap; gap: 8px;">
-        <h4 style="font-size: 14px; margin: 0;">🔎 命中分布式系统故障特征事件 (按规则汇聚共 ${groups.length} 类规则，${rep.total_events} 处事件):</h4>
-        ${groups.length > 0 ? `
-          <div style="display: flex; gap: 8px;">
-            <button class="btn btn-xs btn-outline" onclick="app.toggleAllDiagRuleGroups(true)" style="font-size: 11px; padding: 3px 8px;">➕ 全部展开</button>
-            <button class="btn btn-xs btn-outline" onclick="app.toggleAllDiagRuleGroups(false)" style="font-size: 11px; padding: 3px 8px;">➖ 全部折叠</button>
-          </div>
-        ` : ''}
+        <h4 style="font-size: 14px; margin: 0;">🔎 命中分布式系统故障特征事件 (共 ${groups.length} 类规则，${rep.total_events} 处异常):</h4>
+        <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+          <button class="btn btn-xs" id="btn-rca-view-roots" onclick="app.toggleRCAView(false)" style="font-size: 11px; padding: 3px 10px; background: rgba(239, 68, 68, 0.15); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.35);" title="收敛次生衍生故障，聚焦核心根因">🔘 仅看根因结论</button>
+          <button class="btn btn-xs btn-outline" id="btn-rca-view-all" onclick="app.toggleRCAView(true)" style="font-size: 11px; padding: 3px 10px;" title="查看全量命中规则明细">📋 展开全部明细</button>
+          <button class="btn btn-xs btn-outline" onclick="app.toggleAllDiagRuleGroups(true)" style="font-size: 11px; padding: 3px 8px;">➕ 全部展开</button>
+          <button class="btn btn-xs btn-outline" onclick="app.toggleAllDiagRuleGroups(false)" style="font-size: 11px; padding: 3px 8px;">➖ 全部折叠</button>
+        </div>
       </div>
       <div>${eventsHtml}</div>
 
@@ -343,6 +479,83 @@
     `;
 
     this.loadArchiveTemplates(rep.archive_id);
+  },
+
+  getLayerBadge(layer) {
+    switch (layer) {
+      case 1:
+        return '<span class="badge" style="background: rgba(239, 68, 68, 0.15); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.35); font-size: 10px;">L1 物理硬件</span>';
+      case 2:
+        return '<span class="badge" style="background: rgba(249, 115, 22, 0.15); color: #fb923c; border: 1px solid rgba(249, 115, 22, 0.35); font-size: 10px;">L2 系统内核</span>';
+      case 3:
+        return '<span class="badge" style="background: rgba(168, 85, 247, 0.15); color: #c084fc; border: 1px solid rgba(168, 85, 247, 0.35); font-size: 10px;">L3 存储核心</span>';
+      case 4:
+        return '<span class="badge" style="background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35); font-size: 10px;">L4 协议网关</span>';
+      case 5:
+        return '<span class="badge" style="background: rgba(148, 163, 184, 0.15); color: #94a3b8; border: 1px solid rgba(148, 163, 184, 0.35); font-size: 10px;">L5 计算业务</span>';
+      default:
+        return '';
+    }
+  },
+
+  toggleSuppressedDrawer() {
+    const body = document.getElementById("rca-drawer-body");
+    const icon = document.getElementById("rca-drawer-icon");
+    const hint = document.getElementById("rca-drawer-hint");
+    if (!body) return;
+    const isHidden = body.style.display === "none";
+    if (isHidden) {
+      body.style.display = "block";
+      if (icon) icon.style.transform = "rotate(90deg)";
+      if (hint) hint.innerText = "点击折叠伴生明细 ▴";
+    } else {
+      body.style.display = "none";
+      if (icon) icon.style.transform = "rotate(0deg)";
+      if (hint) hint.innerText = "点击展开伴生明细 ▾";
+    }
+  },
+
+  toggleRCAView(showAll) {
+    const btnRoots = document.getElementById("btn-rca-view-roots");
+    const btnAll = document.getElementById("btn-rca-view-all");
+    const drawer = document.getElementById("rca-suppressed-container");
+    const drawerBody = document.getElementById("rca-drawer-body");
+    const icon = document.getElementById("rca-drawer-icon");
+    const hint = document.getElementById("rca-drawer-hint");
+
+    if (showAll) {
+      if (btnRoots) {
+        btnRoots.style.background = "";
+        btnRoots.style.color = "";
+        btnRoots.style.borderColor = "";
+        btnRoots.classList.add("btn-outline");
+      }
+      if (btnAll) {
+        btnAll.style.background = "rgba(56, 189, 248, 0.15)";
+        btnAll.style.color = "#38bdf8";
+        btnAll.style.borderColor = "rgba(56, 189, 248, 0.35)";
+        btnAll.classList.remove("btn-outline");
+      }
+      if (drawerBody) drawerBody.style.display = "block";
+      if (icon) icon.style.transform = "rotate(90deg)";
+      if (hint) hint.innerText = "点击折叠伴生明细 ▴";
+    } else {
+      if (btnRoots) {
+        btnRoots.style.background = "rgba(239, 68, 68, 0.15)";
+        btnRoots.style.color = "#f87171";
+        btnRoots.style.borderColor = "rgba(239, 68, 68, 0.35)";
+        btnRoots.classList.remove("btn-outline");
+      }
+      if (btnAll) {
+        btnAll.style.background = "";
+        btnAll.style.color = "";
+        btnAll.style.borderColor = "";
+        btnAll.classList.add("btn-outline");
+      }
+      if (drawerBody) drawerBody.style.display = "none";
+      if (icon) icon.style.transform = "rotate(0deg)";
+      if (hint) hint.innerText = "点击展开伴生明细 ▾";
+    }
   },
 
   toggleDiagRuleGroup(groupId) {

@@ -3151,6 +3151,15 @@ func (s *Server) handleRules(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
+		if rule.Layer <= 0 || rule.Role == "" {
+			inferredLayer, inferredRole := model.InferRuleLayerAndRole(rule.Name, rule.Pattern, rule.StorageType, rule.Description)
+			if rule.Layer <= 0 {
+				rule.Layer = inferredLayer
+			}
+			if rule.Role == "" {
+				rule.Role = inferredRole
+			}
+		}
 		rule.ID = fmt.Sprintf("rule_custom_%d", time.Now().UnixNano())
 		rule.CreatedAt = time.Now()
 		rule.UpdatedAt = time.Now()
@@ -3284,15 +3293,17 @@ func (s *Server) handleExportRules(w http.ResponseWriter, r *http.Request) {
 		"suggestion",
 		"enabled",
 		"value_mapping",
+		"layer",
+		"role",
 	})
 
 	// 1. 若当前不存在规则，导出示例数据
 	if len(ruleList) == 0 {
 		examples := [][]string{
-			{"Ceph OSD 异常下线或退出", "Ceph", "CRITICAL", `osd\.\d+ down|failed to start osd`, "true", "ceph-osd.*\\.log", "Ceph OSD 守护进程异常下线或崩溃退出", "排查对应 OSD 节点物理磁盘状态与内存 OOM 记录", "true", ""},
-			{"HDFS NameNode 丢失心跳", "HDFS", "FATAL", "NameNode: Lost heartbeat from DataNode", "false", "hadoop-hdfs-namenode.*\\.log", "DataNode 节点失联超过心跳容忍阈值", "检查网络连通性及对应 DataNode 宿主机负荷", "true", ""},
-			{"MinIO 存储卷 I/O 挂起", "MinIO", "CRITICAL", "drive timeout|disk not found", "true", "minio.*\\.log", "MinIO 存储卷离线或底层硬件挂起", "检查磁盘健康状态 (SMART) 与挂载点读写权限", "true", ""},
-			{"通用内核硬件 I/O 错误码", "Generic", "FATAL", `Buffer I/O error on dev (\w+), code (0x\w+)`, "true", "kern.log", "操作系统检测到块设备 $1 硬件错误: $map2 ($2)", "紧急检查硬盘坏道并安排硬件更换", "true", `{"0x15":"SCSI链路超时重置","0x20":"坏道ECC无法恢复"}`},
+			{"Ceph OSD 异常下线或退出", "Ceph", "CRITICAL", `osd\.\d+ down|failed to start osd`, "true", "ceph-osd.*\\.log", "Ceph OSD 守护进程异常下线或崩溃退出", "排查对应 OSD 节点物理磁盘状态与内存 OOM 记录", "true", "", "3", "origin"},
+			{"HDFS NameNode 丢失心跳", "HDFS", "FATAL", "NameNode: Lost heartbeat from DataNode", "false", "hadoop-hdfs-namenode.*\\.log", "DataNode 节点失联超过心跳容忍阈值", "检查网络连通性及对应 DataNode 宿主机负荷", "true", "", "3", "origin"},
+			{"MinIO 存储卷 I/O 挂起", "MinIO", "CRITICAL", "drive timeout|disk not found", "true", "minio.*\\.log", "MinIO 存储卷离线或底层硬件挂起", "检查磁盘健康状态 (SMART) 与挂载点读写权限", "true", "", "1", "origin"},
+			{"通用内核硬件 I/O 错误码", "Generic", "FATAL", `Buffer I/O error on dev (\w+), code (0x\w+)`, "true", "kern.log", "操作系统检测到块设备 $1 硬件错误: $map2 ($2)", "紧急检查硬盘坏道并安排硬件更换", "true", `{"0x15":"SCSI链路超时重置","0x20":"坏道ECC无法恢复"}`, "1", "origin"},
 		}
 		for _, ex := range examples {
 			_ = writer.Write(ex)
@@ -3319,6 +3330,17 @@ func (s *Server) handleExportRules(w http.ResponseWriter, r *http.Request) {
 				mappingStr = string(b)
 			}
 		}
+		layerVal := rule.Layer
+		roleVal := rule.Role
+		if layerVal <= 0 || roleVal == "" {
+			il, ir := model.InferRuleLayerAndRole(rule.Name, rule.Pattern, rule.StorageType, rule.Description)
+			if layerVal <= 0 {
+				layerVal = il
+			}
+			if roleVal == "" {
+				roleVal = ir
+			}
+		}
 		_ = writer.Write([]string{
 			rule.Name,
 			rule.StorageType,
@@ -3330,6 +3352,8 @@ func (s *Server) handleExportRules(w http.ResponseWriter, r *http.Request) {
 			rule.Suggestion,
 			enabledStr,
 			mappingStr,
+			strconv.Itoa(layerVal),
+			roleVal,
 		})
 	}
 }
@@ -3421,6 +3445,17 @@ func parseRulesFromBytes(raw []byte, filenameHint string) ([]model.Rule, error) 
 	if (looksLikeJSON && !isExplicitCSV) || isExplicitJSON {
 		var rules []model.Rule
 		if err := json.Unmarshal(trimmed, &rules); err == nil && len(rules) > 0 {
+			for i := range rules {
+				if rules[i].Layer <= 0 || rules[i].Role == "" {
+					il, ir := model.InferRuleLayerAndRole(rules[i].Name, rules[i].Pattern, rules[i].StorageType, rules[i].Description)
+					if rules[i].Layer <= 0 {
+						rules[i].Layer = il
+					}
+					if rules[i].Role == "" {
+						rules[i].Role = ir
+					}
+				}
+			}
 			return rules, nil
 		}
 
@@ -3600,6 +3635,23 @@ func parseRulesFromBytes(raw []byte, filenameHint string) ([]model.Rule, error) 
 		mappingStr := getCol(row, "value_mapping", "valuemapping", "mapping", "value_map", "捕获映射", "映射字典", "正则表达式捕获映射字典", "捕获映射字典", "valuemappings", "mappings")
 		valMapping := model.ParseValueMapping(mappingStr)
 
+		rawLayer := getCol(row, "layer", "架构分层", "分层", "层级", "架构层", "技术分层")
+		rawRole := strings.ToLower(getCol(row, "role", "规则角色", "角色", "性质", "类型角色"))
+		layer := model.NormalizeLayer(rawLayer, 0)
+		role := rawRole
+		if role != model.RuleRoleOrigin && role != model.RuleRoleSymptom {
+			role = ""
+		}
+		if layer <= 0 || role == "" {
+			inferredLayer, inferredRole := model.InferRuleLayerAndRole(name, pattern, storageType, getCol(row, "description", "故障描述", "描述"))
+			if layer <= 0 {
+				layer = inferredLayer
+			}
+			if role == "" {
+				role = inferredRole
+			}
+		}
+
 		importedRules = append(importedRules, model.Rule{
 			ID:              fmt.Sprintf("rule_%d", time.Now().UnixNano()),
 			Name:            name,
@@ -3611,6 +3663,8 @@ func parseRulesFromBytes(raw []byte, filenameHint string) ([]model.Rule, error) 
 			Description:     getCol(row, "description", "故障描述", "描述", "desc", "详情", "说明"),
 			Suggestion:      getCol(row, "suggestion", "建议", "处置建议", "排查建议", "解决建议", "solution", "advice", "处置方案"),
 			ValueMapping:    valMapping,
+			Layer:           layer,
+			Role:            role,
 			Enabled:         enabled,
 			CreatedAt:       now,
 			UpdatedAt:       now,
@@ -3834,6 +3888,12 @@ func (s *Server) handleImportRules(w http.ResponseWriter, r *http.Request) {
 			targetRule.Description = ir.Description
 			targetRule.Suggestion = ir.Suggestion
 			targetRule.ValueMapping = ir.ValueMapping
+			if ir.Layer > 0 {
+				targetRule.Layer = ir.Layer
+			}
+			if ir.Role != "" {
+				targetRule.Role = ir.Role
+			}
 			targetRule.Enabled = ir.Enabled
 			targetRule.UpdatedAt = time.Now()
 
@@ -3849,6 +3909,17 @@ func (s *Server) handleImportRules(w http.ResponseWriter, r *http.Request) {
 				newID = ir.ID
 			}
 			now := time.Now()
+			ruleLayer := ir.Layer
+			ruleRole := ir.Role
+			if ruleLayer <= 0 || ruleRole == "" {
+				il, irRole := model.InferRuleLayerAndRole(irName, irPattern, storageType, ir.Description)
+				if ruleLayer <= 0 {
+					ruleLayer = il
+				}
+				if ruleRole == "" {
+					ruleRole = irRole
+				}
+			}
 			newRule := &model.Rule{
 				ID:              newID,
 				Name:            irName,
@@ -3860,6 +3931,8 @@ func (s *Server) handleImportRules(w http.ResponseWriter, r *http.Request) {
 				Description:     ir.Description,
 				Suggestion:      ir.Suggestion,
 				ValueMapping:    ir.ValueMapping,
+				Layer:           ruleLayer,
+				Role:            ruleRole,
 				Enabled:         ir.Enabled,
 				CreatedAt:       now,
 				UpdatedAt:       now,

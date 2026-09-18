@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -31,6 +32,8 @@ type RawDiagnoseRule struct {
 	Options         map[string]interface{} `json:"options"`
 	Mappings        map[string]interface{} `json:"mappings"`
 	ValueMapping    map[string]interface{} `json:"value_mapping"`
+	Layer           *int                   `json:"layer"`
+	Role            string                 `json:"role"`
 }
 
 func normalizeSeverity(sev string) string {
@@ -218,6 +221,8 @@ func main() {
 		Suggestion      string `json:"suggestion"`
 		Enabled         bool   `json:"enabled"`
 		ValueMapping    string `json:"value_mapping"`
+		Layer           int    `json:"layer"`
+		Role            string `json:"role"`
 	}
 
 	var converted []ExportedRule
@@ -317,6 +322,32 @@ func main() {
 				}
 			}
 
+			layer := 0
+			if r.Layer != nil && *r.Layer >= 1 && *r.Layer <= 5 {
+				layer = *r.Layer
+			}
+			role := strings.TrimSpace(strings.ToLower(r.Role))
+			if layer <= 0 || role == "" {
+				comb := strings.ToLower(fmt.Sprintf("%s %s %s %s", curName, pat, st, description))
+				switch {
+				case strings.Contains(comb, "buffer i/o") || strings.Contains(comb, "medium error") || strings.Contains(comb, "bad sector") || strings.Contains(comb, "smart") || strings.Contains(comb, "disk") || strings.Contains(comb, "nic ") || strings.Contains(comb, "硬件"):
+					layer = 1
+					role = "origin"
+				case strings.Contains(comb, "scsi") || strings.Contains(comb, "out of memory") || strings.Contains(comb, "oom") || strings.Contains(comb, "kernel"):
+					layer = 2
+					role = "origin"
+				case strings.Contains(comb, "task blocked") || strings.Contains(comb, "read-only") || strings.Contains(comb, "mount") || strings.Contains(comb, "client"):
+					layer = 5
+					role = "symptom"
+				case strings.Contains(comb, "qos") || strings.Contains(comb, "token") || strings.Contains(comb, "concur") || strings.Contains(comb, "throttle") || strings.Contains(comb, "vaai") || strings.Contains(comb, "timeout"):
+					layer = 4
+					role = "symptom"
+				default:
+					layer = 3
+					role = "origin"
+				}
+			}
+
 			converted = append(converted, ExportedRule{
 				Name:            curName,
 				StorageType:     st,
@@ -328,6 +359,8 @@ func main() {
 				Suggestion:      suggestion,
 				Enabled:         enabled,
 				ValueMapping:    mappingStr,
+				Layer:           layer,
+				Role:            role,
 			})
 		}
 	}
@@ -361,7 +394,7 @@ func main() {
 		}
 
 		w := csv.NewWriter(f)
-		headers := []string{"name", "storage_type", "severity", "pattern", "is_regex", "file_path_pattern", "description", "suggestion", "enabled", "value_mapping"}
+		headers := []string{"name", "storage_type", "severity", "pattern", "is_regex", "file_path_pattern", "description", "suggestion", "enabled", "value_mapping", "layer", "role"}
 		_ = w.Write(headers)
 
 		for _, r := range converted {
@@ -384,6 +417,8 @@ func main() {
 				r.Suggestion,
 				enStr,
 				r.ValueMapping,
+				strconv.Itoa(r.Layer),
+				r.Role,
 			})
 		}
 		w.Flush()

@@ -134,6 +134,16 @@ func buildCategoryPlan(category string, allRules []*model.Rule, noiseRules []mod
 			continue
 		}
 
+		if r.Layer <= 0 || r.Role == "" {
+			inferredLayer, inferredRole := model.InferRuleLayerAndRole(r.Name, r.Pattern, r.StorageType, r.Description)
+			if r.Layer <= 0 {
+				r.Layer = inferredLayer
+			}
+			if r.Role == "" {
+				r.Role = inferredRole
+			}
+		}
+
 		cr := &compiledRule{
 			rule:         r,
 			patternLower: strings.ToLower(r.Pattern),
@@ -430,6 +440,17 @@ func (e *Engine) DiagnoseDirectory(archiveID, userID, archiveName, rootDir strin
 		)
 	}
 
+	// 核心优化：执行四级拓扑与时序仲裁收敛流水线，评选 1~2 项核心根因，智能抑制次生上层报错
+	var rulesForArbitration []*model.Rule
+	if plan != nil {
+		for _, cr := range plan.CompiledRules {
+			if cr != nil && cr.rule != nil {
+				rulesForArbitration = append(rulesForArbitration, cr.rule)
+			}
+		}
+	}
+	ArbitrateReportEvents(report, rulesForArbitration)
+
 	return report, nil
 }
 
@@ -566,6 +587,8 @@ func (e *Engine) diagnoseFileWithPlan(archiveID, relPath, filePath string, limit
 					Description:    desc,
 					Suggestion:     cr.rule.Suggestion,
 					Timestamp:      extractTimestamp(lineStr),
+					Layer:          cr.rule.Layer,
+					Role:           cr.rule.Role,
 				})
 				if len(events) >= limit {
 					return events, fileMin, fileMax, nil

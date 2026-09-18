@@ -356,6 +356,21 @@ func LookupValueMapping(mapping map[string]string, groupName string, groupIdx in
 	return rawVal, false
 }
 
+// 架构分层拓扑常量定义 (Layer 1~5，数值越小越靠近物理底层，在根因仲裁中优先级越高)
+const (
+	LayerHardware      = 1 // 物理硬件层 (磁盘坏道/掉盘/物理网卡/内存ECC/RAID卡)
+	LayerKernel        = 2 // 系统内核驱动 (SCSI链路异常/内核挂起/OOM/驱动异常)
+	LayerStorageCore   = 3 // 存储核心引擎 (OSD/Index/Chunk/元数据损坏/状态协商失败)
+	LayerStorageAccess = 4 // 存储协议网关 (LUN/QoS限流/VAAI并发/连接池满)
+	LayerCompute       = 5 // 计算客户端层 (文件系统只读/任务阻塞>120s/挂载超时/虚拟机异常)
+)
+
+// 规则性质角色常量定义
+const (
+	RuleRoleOrigin  = "origin"  // 原发根因型错误 (自身真正出错)
+	RuleRoleSymptom = "symptom" // 次生反压/现象型错误 (因上下游阻塞被迫表现出的受害症状)
+)
+
 // Rule 故障匹配规则
 type Rule struct {
 	ID              string            `json:"id"`
@@ -368,6 +383,9 @@ type Rule struct {
 	Description     string            `json:"description"`
 	Suggestion      string            `json:"suggestion"`        // 专家排查建议
 	ValueMapping    map[string]string `json:"value_mapping,omitempty"` // 正则表达式匹配字符串到故障描述结论的映射转换字典
+	Layer           int               `json:"layer,omitempty"`           // 架构分层: 1(硬件), 2(内核), 3(存储引擎), 4(存储网关), 5(计算层)
+	Role            string            `json:"role,omitempty"`            // 规则角色: origin (原发), symptom (次生现象)
+	Suppresses      []string          `json:"suppresses,omitempty"`      // 显式抑制的规则ID或特征
 	Enabled         bool              `json:"enabled"`
 	CreatedAt       time.Time         `json:"created_at"`
 	UpdatedAt       time.Time         `json:"updated_at"`
@@ -396,20 +414,135 @@ func (r *Rule) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// InferRuleLayerAndRole 针对未打标规则根据名称、特征、组件类型与描述进行智能层级与角色推断
+func InferRuleLayerAndRole(name, pattern, storageType, desc string) (int, string) {
+	combined := strings.ToLower(fmt.Sprintf("%s %s %s %s", name, pattern, storageType, desc))
+
+	// L1: 物理硬件层 (硬盘坏道、介质错误、SMART、物理网卡、物理链路)
+	if strings.Contains(combined, "buffer i/o error") ||
+		strings.Contains(combined, "medium error") ||
+		strings.Contains(combined, "bad sector") ||
+		strings.Contains(combined, "bad block") ||
+		strings.Contains(combined, "smart") ||
+		strings.Contains(combined, "disk error") ||
+		strings.Contains(combined, "drive timeout") ||
+		strings.Contains(combined, "disk not found") ||
+		strings.Contains(combined, "link is down") ||
+		strings.Contains(combined, "nic ") ||
+		strings.Contains(combined, "掉盘") ||
+		strings.Contains(combined, "物理磁盘") ||
+		strings.Contains(combined, "硬件错误") {
+		return LayerHardware, RuleRoleOrigin
+	}
+
+	// L2: 系统内核与驱动 (SCSI链路超时重置、内核hung_task、内存OOM、Panic)
+	if strings.Contains(combined, "scsi") ||
+		strings.Contains(combined, "out of memory") ||
+		strings.Contains(combined, "oom-killer") ||
+		strings.Contains(combined, "oom_reaper") ||
+		strings.Contains(combined, "kernel panic") ||
+		strings.Contains(combined, "hung_task") ||
+		strings.Contains(combined, "kern.log") {
+		return LayerKernel, RuleRoleOrigin
+	}
+
+	// L5: 计算与客户端业务 (文件系统只读、挂载点I/O超时、Task blocked > 120s、Pod Crash)
+	if strings.Contains(combined, "task blocked") ||
+		strings.Contains(combined, "remounted read-only") ||
+		strings.Contains(combined, "read-only file system") ||
+		strings.Contains(combined, "mount") ||
+		strings.Contains(combined, "client") ||
+		strings.Contains(combined, "ext4_lookup") ||
+		strings.Contains(combined, "xfs_force_shutdown") {
+		return LayerCompute, RuleRoleSymptom
+	}
+
+	// L4: 存储接入与网关 (QoS令牌限流、VAAI并发、连接池耗尽、超时反压)
+	if strings.Contains(combined, "qos") ||
+		strings.Contains(combined, "token") ||
+		strings.Contains(combined, "concur") ||
+		strings.Contains(combined, "throttle") ||
+		strings.Contains(combined, "限流") ||
+		strings.Contains(combined, "vaai") ||
+		strings.Contains(combined, "令牌") ||
+		strings.Contains(combined, "retry") ||
+		strings.Contains(combined, "timeout") ||
+		strings.Contains(combined, "超时") {
+		return LayerStorageAccess, RuleRoleSymptom
+	}
+
+	// L3: 存储核心引擎 (OSD崩溃下线、读写Index失败、Chunk损坏、心跳超时)
+	if strings.Contains(combined, "read from index") ||
+		strings.Contains(combined, "write to index") ||
+		strings.Contains(combined, "index failed") ||
+		strings.Contains(combined, "osd down") ||
+		strings.Contains(combined, "failed to start osd") ||
+		strings.Contains(combined, "peering") ||
+		strings.Contains(combined, "heartbeat") ||
+		strings.Contains(combined, "datanode") ||
+		strings.Contains(combined, "namenode") ||
+		strings.Contains(combined, "dif") ||
+		strings.Contains(combined, "verify failed") {
+		return LayerStorageCore, RuleRoleOrigin
+	}
+
+	// 默认兜底：L3 存储引擎层，原发根因型
+	return LayerStorageCore, RuleRoleOrigin
+}
+
+// NormalizeLayer 格式化层级输入 (兼容数字 1~5，或 "L1", "hardware", "物理硬件" 等字符串)
+func NormalizeLayer(raw interface{}, defaultLayer int) int {
+	if raw == nil {
+		return defaultLayer
+	}
+	switch v := raw.(type) {
+	case int:
+		if v >= 1 && v <= 5 {
+			return v
+		}
+	case float64:
+		iv := int(v)
+		if iv >= 1 && iv <= 5 {
+			return iv
+		}
+	case string:
+		s := strings.TrimSpace(strings.ToLower(v))
+		switch {
+		case s == "1" || s == "l1" || strings.Contains(s, "hard") || strings.Contains(s, "硬件"):
+			return LayerHardware
+		case s == "2" || s == "l2" || strings.Contains(s, "kern") || strings.Contains(s, "内核"):
+			return LayerKernel
+		case s == "3" || s == "l3" || strings.Contains(s, "core") || strings.Contains(s, "引擎") || strings.Contains(s, "存储核心"):
+			return LayerStorageCore
+		case s == "4" || s == "l4" || strings.Contains(s, "access") || strings.Contains(s, "接入") || strings.Contains(s, "网关") || strings.Contains(s, "协议"):
+			return LayerStorageAccess
+		case s == "5" || s == "l5" || strings.Contains(s, "comp") || strings.Contains(s, "计算") || strings.Contains(s, "客户"):
+			return LayerCompute
+		}
+	}
+	return defaultLayer
+}
+
 // DiagnosisEvent 诊断命中的故障事件
 type DiagnosisEvent struct {
-	ID             string    `json:"id"`
-	ArchiveID      string    `json:"archive_id"`
-	RuleID         string    `json:"rule_id"`
-	RuleName       string    `json:"rule_name"`
-	Severity       string    `json:"severity"`
-	StorageType    string    `json:"storage_type"`
-	FilePath       string    `json:"file_path"`
-	LineNumber     int64     `json:"line_number"`
-	MatchedContent string    `json:"matched_content"`
-	Description    string    `json:"description,omitempty"` // 替换正则匹配组及经 ValueMapping 翻译后的故障描述
-	Suggestion     string    `json:"suggestion"`
-	Timestamp      string    `json:"timestamp"`
+	ID                string    `json:"id"`
+	ArchiveID         string    `json:"archive_id"`
+	RuleID            string    `json:"rule_id"`
+	RuleName          string    `json:"rule_name"`
+	Severity          string    `json:"severity"`
+	StorageType       string    `json:"storage_type"`
+	FilePath          string    `json:"file_path"`
+	LineNumber        int64     `json:"line_number"`
+	MatchedContent    string    `json:"matched_content"`
+	Description       string    `json:"description,omitempty"` // 替换正则匹配组及经 ValueMapping 翻译后的故障描述
+	Suggestion        string    `json:"suggestion"`
+	Timestamp         string    `json:"timestamp"`
+	Layer             int       `json:"layer,omitempty"`              // 架构分层 (1~5)
+	Role              string    `json:"role,omitempty"`               // origin 或 symptom
+	IsRootCause       bool      `json:"is_root_cause,omitempty"`      // 是否判定为核心故障根因
+	Suppressed        bool      `json:"suppressed,omitempty"`         // 是否被因果抑制为次生伴生报错
+	SuppressedByRule  string    `json:"suppressed_by_rule,omitempty"` // 被哪个根因规则抑制
+	SuppressionReason string    `json:"suppression_reason,omitempty"`// 抑制原因说明
 }
 
 // LogPatternMutation 同一归档包内部日志故障模式突变识别结果
@@ -442,6 +575,10 @@ type DiagnosisReport struct {
 	HealthScore     int              `json:"health_score"` // 0-100
 	SummaryText     string           `json:"summary_text"`
 	AnalyzedAt      time.Time        `json:"analyzed_at"`
+
+	// 根因智能收敛与次生抑制分析增强结果
+	RootCauses      []DiagnosisEvent `json:"root_causes,omitempty"`      // 经四级仲裁收敛后的 1~2 项核心根因事件
+	SuppressedCount int              `json:"suppressed_count,omitempty"` // 因果抑制的次生衍生报错总数
 
 	// 故障模式突变与噪声过滤分析
 	PatternMutations []LogPatternMutation `json:"pattern_mutations,omitempty"` // 同包内自动识别的故障模式突变
