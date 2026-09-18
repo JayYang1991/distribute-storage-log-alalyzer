@@ -396,11 +396,12 @@ type Rule struct {
 	UpdatedAt       time.Time         `json:"updated_at"`
 }
 
-// UnmarshalJSON 兼容处理 JSON 中 value_mapping 字段既可为对象映射也可为序列化字符串
+// UnmarshalJSON 兼容处理 JSON 中 value_mapping 字段既可为对象映射也可为序列化字符串，并实现历史存量规则自适应平滑升级
 func (r *Rule) UnmarshalJSON(data []byte) error {
 	type Alias Rule
 	aux := &struct {
 		RawMapping json.RawMessage `json:"value_mapping,omitempty"`
+		Enabled    *bool           `json:"enabled,omitempty"`
 		*Alias
 	}{
 		Alias: (*Alias)(r),
@@ -416,6 +417,30 @@ func (r *Rule) UnmarshalJSON(data []byte) error {
 			r.ValueMapping = ParseValueMapping(string(aux.RawMapping))
 		}
 	}
+
+	// 1. 平滑升级：历史老数据若未包含 enabled 字段，默认为启用状态 (true)，避免老规则被误禁用
+	if aux.Enabled != nil {
+		r.Enabled = *aux.Enabled
+	} else {
+		r.Enabled = true
+	}
+
+	// 2. 平滑升级：自适应推断补全缺失的架构分层 (Layer 1~5) 与因果角色 (Role)
+	if r.Layer <= 0 || r.Role == "" {
+		il, ir := InferRuleLayerAndRole(r.Name, r.Pattern, r.StorageType, r.Description)
+		if r.Layer <= 0 {
+			r.Layer = il
+		}
+		if r.Role == "" {
+			r.Role = ir
+		}
+	}
+
+	// 3. 平滑升级：补齐默认系统组件类型
+	if strings.TrimSpace(r.StorageType) == "" {
+		r.StorageType = "Generic"
+	}
+
 	return nil
 }
 

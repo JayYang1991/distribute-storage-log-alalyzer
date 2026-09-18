@@ -781,6 +781,23 @@
     this.loadRules();
   },
 
+  async migrateExistingRules() {
+    if (!confirm("确定要对系统中所有已有存量规则执行自适应平滑升级吗？\n系统将自动检测并补齐 5 层架构分层（L1~L5）与因果角色，并持久化保存。")) return;
+    try {
+      const res = await this.api("/api/rules/migrate", "POST");
+      if (res && res.ok) {
+        const data = await res.json();
+        alert(data.message || `已成功自适应检查 ${data.total} 条规则，平滑升级并规范化 ${data.migrated} 条规则！`);
+        this.loadRules();
+      } else {
+        const errText = res ? await res.text() : "网络请求失败";
+        alert("自适应升级失败: " + errText);
+      }
+    } catch (e) {
+      alert("自适应升级规则异常: " + e.message);
+    }
+  },
+
   // ================= 误报过滤规则独立页面管理 =================
 
   onNoiseSearchInput(q) {

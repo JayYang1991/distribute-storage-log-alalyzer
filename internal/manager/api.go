@@ -92,15 +92,28 @@ func NewServer(cfg *config.Config, s *store.Store, staticFS http.FileSystem) *Se
 		}
 	}
 
-	// 初始化或增量补充内置通用分布式系统预设规则 (自动平滑迁移已有规则的限定范围)
+	// 初始化或增量补充内置通用分布式系统预设规则 (自动平滑迁移已有规则的限定范围、5层架构分层与因果角色)
 	for _, r := range rules.DefaultPresets() {
 		existing, _ := s.GetRule(r.ID)
 		if existing == nil {
 			_ = s.SaveRule(r)
-		} else if existing.FilePathPattern == "" && r.FilePathPattern != "" {
-			// 增量自动为历史数据库中的内置预设规则补充日志名限定
-			existing.FilePathPattern = r.FilePathPattern
-			_ = s.SaveRule(existing)
+		} else {
+			updated := false
+			if existing.FilePathPattern == "" && r.FilePathPattern != "" {
+				existing.FilePathPattern = r.FilePathPattern
+				updated = true
+			}
+			if existing.Layer <= 0 && r.Layer > 0 {
+				existing.Layer = r.Layer
+				updated = true
+			}
+			if existing.Role == "" && r.Role != "" {
+				existing.Role = r.Role
+				updated = true
+			}
+			if updated {
+				_ = s.SaveRule(existing)
+			}
 		}
 	}
 	return srv
@@ -187,6 +200,8 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/rules/export", s.handleExportRules)
 	mux.HandleFunc("/api/rules/import", s.handleImportRules)
 	mux.HandleFunc("/api/rules/reset", s.handleResetDefaultRules)
+	mux.HandleFunc("/api/rules/reset-defaults", s.handleResetDefaultRules)
+	mux.HandleFunc("/api/rules/migrate", s.handleMigrateRules)
 	mux.HandleFunc("/api/rules/", s.handleRuleItem)
 	mux.HandleFunc("/api/reports/", s.handleReports)
 
@@ -4014,6 +4029,32 @@ func (s *Server) handleResetDefaultRules(w http.ResponseWriter, r *http.Request)
 		_ = s.store.SaveRule(rule)
 	}
 	w.WriteHeader(http.StatusOK)
+}
+
+func (s *Server) handleMigrateRules(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	currentUser, err := s.authenticate(r)
+	if err != nil || currentUser.Role != model.RoleAdmin {
+		http.Error(w, "仅管理员可执行规则自适应平滑升级操作", http.StatusForbidden)
+		return
+	}
+
+	total, migrated, err := s.store.MigrateAndAdaptiveUpgradeRules()
+	if err != nil {
+		http.Error(w, fmt.Sprintf("规则自适应升级失败: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"success":  true,
+		"total":    total,
+		"migrated": migrated,
+		"message":  fmt.Sprintf("平滑升级完成：全量检测 %d 条存量规则，成功自适应规范化并持久化更新 %d 条规则（补齐 5 层架构分层与因果角色）", total, migrated),
+	})
 }
 
 func (s *Server) handleReports(w http.ResponseWriter, r *http.Request) {

@@ -88,6 +88,9 @@ func NewStore(cfg *config.Config) (*Store, error) {
 	// 初始化默认时序图表解析脚本
 	_ = s.initDefaultChartScripts()
 
+	// 平滑升级：对历史存量规则执行自适应规范化迁移（补齐 5 层架构、因果角色与启用标志）
+	_, _, _ = s.MigrateAndAdaptiveUpgradeRules()
+
 	return s, nil
 }
 
@@ -946,6 +949,103 @@ func (s *Store) DeleteRule(id string) error {
 		b := tx.Bucket(bucketRules)
 		return b.Delete([]byte(id))
 	})
+}
+
+// MigrateAndAdaptiveUpgradeRules 平滑升级自适应修改并持久化已有存量规则：
+// 1. 若缺少 enabled 字段，自适应补全为 true（避免升级后老规则被静默禁用）
+// 2. 若缺少 Layer (<=0) 或缺少 Role ("")，自动根据名称、特征、组件智能推断 5 层架构与因果角色
+// 3. 规范化组件类型 (空则兜底 Generic)
+// 4. 对发生变更的历史规则重新序列化并持久化入库
+func (s *Store) MigrateAndAdaptiveUpgradeRules() (int, int, error) {
+	var toUpdate []*model.Rule
+	var total int
+
+	err := s.db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketRules)
+		if b == nil {
+			return nil
+		}
+		return b.ForEach(func(k, v []byte) error {
+			total++
+			var rawMap map[string]interface{}
+			_ = json.Unmarshal(v, &rawMap)
+
+			var r model.Rule
+			if err := json.Unmarshal(v, &r); err != nil {
+				return nil
+			}
+
+			needUpdate := false
+
+			// 检查原始 JSON 是否缺少 enabled 字段
+			if _, hasEnabled := rawMap["enabled"]; !hasEnabled {
+				r.Enabled = true
+				needUpdate = true
+			}
+
+			// 检查原始 JSON 是否缺少 layer
+			rawLayer, hasLayer := rawMap["layer"]
+			layerVal := 0
+			if hasLayer {
+				if fl, ok := rawLayer.(float64); ok {
+					layerVal = int(fl)
+				}
+			}
+			rawRole, hasRole := rawMap["role"]
+			roleVal := ""
+			if hasRole {
+				if strRole, ok := rawRole.(string); ok {
+					roleVal = strings.TrimSpace(strRole)
+				}
+			}
+
+			if layerVal <= 0 || roleVal == "" || r.Layer <= 0 || r.Role == "" {
+				il, ir := model.InferRuleLayerAndRole(r.Name, r.Pattern, r.StorageType, r.Description)
+				if r.Layer <= 0 || layerVal <= 0 {
+					r.Layer = il
+					needUpdate = true
+				}
+				if r.Role == "" || roleVal == "" {
+					r.Role = ir
+					needUpdate = true
+				}
+			}
+
+			// 检查是否缺少 StorageType
+			if strings.TrimSpace(r.StorageType) == "" {
+				r.StorageType = "Generic"
+				needUpdate = true
+			}
+
+			if needUpdate {
+				toUpdate = append(toUpdate, &r)
+			}
+			return nil
+		})
+	})
+	if err != nil {
+		return 0, 0, err
+	}
+
+	if len(toUpdate) == 0 {
+		return total, 0, nil
+	}
+
+	err = s.db.Update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketRules)
+		for _, r := range toUpdate {
+			data, err := json.Marshal(r)
+			if err != nil {
+				continue
+			}
+			if err := b.Put([]byte(r.ID), data); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+
+	return total, len(toUpdate), err
 }
 
 // ================= 文本预处理与变量掩码定制规则 =================

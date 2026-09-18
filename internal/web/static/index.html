@@ -480,6 +480,7 @@
                 <button class="btn btn-secondary btn-sm" onclick="app.triggerImportRules();" title="从本地 CSV/JSON 文件批量导入合并规则（包含正则捕获映射字典）">📤 导入规则</button>
                 <input type="file" id="input-import-rules" style="display: none;" accept=".json,.csv" onchange="app.handleImportRulesFile(event)">
                 <button class="btn btn-secondary btn-sm" onclick="app.resetDefaultRules();">🔄 恢复官方预设规则</button>
+                <button class="btn btn-secondary btn-sm" onclick="app.migrateExistingRules();" title="自适应平滑升级现有存量规则，根据特征与组件智能补齐 5 层架构分层与因果角色">⚡ 自适应升级存量规则</button>
                 <button class="btn btn-primary btn-sm" onclick="app.openCreateRuleModal();">➕ 添加自定义规则</button>
               </div>
             </div>
