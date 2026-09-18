@@ -411,16 +411,7 @@ func parseVmstatChunkRange(
 				sampleCountInBlock = 1
 			}
 
-			// 时间窗口过滤 (基于规范化时间戳字符串比较)
-			inWindow := true
-			if startTimeWindow != "" && finalPointTime < startTimeWindow {
-				inWindow = false
-			}
-			if endTimeWindow != "" && finalPointTime > endTimeWindow {
-				inWindow = false
-			}
-
-			if inWindow && finalPointTime != "" {
+			if finalPointTime != "" {
 				res.timestamps = append(res.timestamps, finalPointTime)
 				for k, v := range metrics {
 					res.headerSeenCols[k] = true
@@ -529,7 +520,7 @@ func (p *vmstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		}
 	}
 
-	// 合并分块结果
+	// 合并分块结果 (带全局跨午夜时钟校准)
 	var finalTimestamps []string
 	finalHeaderSeenCols := make(map[string]bool)
 	finalMetrics := make(map[string][]float64)
@@ -537,11 +528,15 @@ func (p *vmstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		finalMetrics[k] = make([]float64, 0, 1024)
 	}
 
+	calibrator := NewGlobalTimeCalibrator(baseDate)
+
 	for _, c := range chunks {
 		if c == nil || len(c.timestamps) == 0 {
 			continue
 		}
-		finalTimestamps = append(finalTimestamps, c.timestamps...)
+		for _, rawTS := range c.timestamps {
+			finalTimestamps = append(finalTimestamps, calibrator.Calibrate(rawTS))
+		}
 		for k := range c.headerSeenCols {
 			finalHeaderSeenCols[k] = true
 		}

@@ -1122,6 +1122,9 @@ print(json.dumps(result))
       const start = parseInt(parts[0], 10) || 0;
       const end = parseInt(parts[1], 10) || (totalCores - 1);
       indices = indices.filter(idx => idx >= start && idx <= end);
+      if (indices.length === 0) {
+        for (let i = 0; i < totalCores; i++) indices.push(i);
+      }
     }
 
     // 2. 核心排序 (Sorting)
@@ -1146,7 +1149,7 @@ print(json.dumps(result))
     const container = document.getElementById("chart-core-batch-pills");
     if (!container) return;
     const heatmap = this.activeChartData?.heatmap;
-    if (!heatmap || !heatmap.cores || heatmap.cores.length <= 8) {
+    if (!heatmap || !heatmap.cores || heatmap.cores.length <= 16) {
       container.innerHTML = "";
       return;
     }
@@ -1160,17 +1163,16 @@ print(json.dumps(result))
       title: `展示全部 ${total} 颗核心宏观全景`
     });
 
-    // 按 32 核分批
-    const batchSize = 32;
+    // 按 16 核分批
+    const batchSize = 16;
     const numBatches = Math.ceil(total / batchSize);
     for (let b = 0; b < numBatches; b++) {
       const s = b * batchSize;
       const e = Math.min(total - 1, (b + 1) * batchSize - 1);
-      const numaIdx = b;
       pills.push({
         key: `batch_${s}-${e}`,
-        label: total > 64 ? `NUMA ${numaIdx} (${s}~${e})` : `批次 ${s}~${e}`,
-        title: `切换到核心 ${s} ~ ${e}，行高增大并显式标注核心号`
+        label: `核心 ${s}~${e}`,
+        title: `切换到核心 ${s} ~ ${e}（共 ${e - s + 1} 颗核心），行高超宽阔且逐行显式标注核心号`
       });
     }
 

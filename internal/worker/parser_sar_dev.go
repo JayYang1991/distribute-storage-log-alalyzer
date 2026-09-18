@@ -379,19 +379,6 @@ func parseSarDevChunkRange(
 		if tStr != currentTime {
 			flushBlock()
 			currentTime = tStr
-
-			// 时间窗口过滤
-			inWindow = true
-			if startTimeWindow != "" && currentTime < startTimeWindow {
-				inWindow = false
-			}
-			if endTimeWindow != "" && currentTime > endTimeWindow {
-				inWindow = false
-			}
-		}
-
-		if !inWindow {
-			continue
 		}
 
 		// 5. 提取网卡设备名称与数据列
@@ -536,18 +523,22 @@ func (p *sarDevNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		}
 	}
 
-	// 合并各分块结果
+	// 合并各分块结果 (带全局跨午夜时钟校准)
 	var finalTimestamps []string
 	finalHeaderSeenCols := make(map[string]bool)
 	var finalIfaceOrder []string
 	ifaceSeen := make(map[string]bool)
 	finalIfaceMetrics := make(map[string]map[string][]float64)
 
+	calibrator := NewGlobalTimeCalibrator(baseDate)
+
 	for _, c := range chunks {
 		if c == nil || len(c.timestamps) == 0 {
 			continue
 		}
-		finalTimestamps = append(finalTimestamps, c.timestamps...)
+		for _, rawTS := range c.timestamps {
+			finalTimestamps = append(finalTimestamps, calibrator.Calibrate(rawTS))
+		}
 		for k := range c.headerSeenCols {
 			finalHeaderSeenCols[k] = true
 		}

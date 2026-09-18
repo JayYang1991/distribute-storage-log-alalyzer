@@ -223,3 +223,48 @@ func TestNativeMpstatChineseLocale(t *testing.T) {
 		t.Errorf("expected %s, got %s", expected, resp.XAxis.Data[0])
 	}
 }
+
+func TestNativeMpstatCrossMidnightCalibration(t *testing.T) {
+	sampleLog := `Linux 5.10.0 (storage-node) 	06/02/2026 	_x86_64_	(2 CPU)
+
+11:31:58 PM  CPU    %usr   %nice    %sys %iowait    %irq   %soft  %steal  %guest  %gnice   %idle
+11:31:58 PM  all    2.35    0.00    1.10    0.00    0.00    0.15    0.00    0.00    0.00   96.40
+11:31:58 PM    0    1.00    0.00    0.50    0.00    0.00    0.10    0.00    0.00    0.00   98.40
+11:31:58 PM    1    1.00    0.00    0.50    0.00    0.00    0.10    0.00    0.00    0.00   98.40
+11:31:59 PM  all    2.35    0.00    1.10    0.00    0.00    0.15    0.00    0.00    0.00   96.40
+11:31:59 PM    0    1.00    0.00    0.50    0.00    0.00    0.10    0.00    0.00    0.00   98.40
+11:31:59 PM    1    1.00    0.00    0.50    0.00    0.00    0.10    0.00    0.00    0.00   98.40
+04:20:10 AM  all    3.10    0.00    1.50    0.00    0.00    0.20    0.00    0.00    0.00   95.20
+04:20:10 AM    0    1.00    0.00    0.50    0.00    0.00    0.10    0.00    0.00    0.00   98.40
+04:20:10 AM    1    1.00    0.00    0.50    0.00    0.00    0.10    0.00    0.00    0.00   98.40
+`
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "mpstat_midnight.log")
+	if err := os.WriteFile(logPath, []byte(sampleLog), 0644); err != nil {
+		t.Fatalf("write sample log failed: %v", err)
+	}
+
+	parser := GetNativeParser("native:mpstat")
+	resp, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath: logPath,
+		BucketCount:    3,
+	})
+	if err != nil {
+		t.Fatalf("ParseStream failed: %v", err)
+	}
+
+	if resp.Heatmap == nil {
+		t.Fatalf("expected heatmap, got nil")
+	}
+
+	expectedTimestamps := []string{
+		"2026-06-02 23:31:58",
+		"2026-06-02 23:31:59",
+		"2026-06-03 04:20:10",
+	}
+	for i, exp := range expectedTimestamps {
+		if resp.Heatmap.Timestamps[i] != exp {
+			t.Errorf("idx %d: expected %s, got %s", i, exp, resp.Heatmap.Timestamps[i])
+		}
+	}
+}

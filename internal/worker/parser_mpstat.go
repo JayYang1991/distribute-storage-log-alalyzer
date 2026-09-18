@@ -495,19 +495,6 @@ func parseMpstatChunkRange(
 		if tStr != currentTime {
 			flushBlock()
 			currentTime = tStr
-
-			// 时间窗口过滤
-			inWindow = true
-			if startTimeWindow != "" && currentTime < startTimeWindow {
-				inWindow = false
-			}
-			if endTimeWindow != "" && currentTime > endTimeWindow {
-				inWindow = false
-			}
-		}
-
-		if !inWindow {
-			continue
 		}
 
 		currentBlock[cpuTarget] = metricMap
@@ -615,13 +602,14 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 	}
 	wg.Wait()
 
-	// 顺序聚合各分块数据并消除交界重叠采样
+	// 顺序聚合各分块数据并消除交界重叠采样与全局时钟校准
 	var finalTimestamps []string
 	finalCPUMetrics := make(map[string]map[string][]float64)
 	finalCPUOrder := make([]string, 0)
 	cpuSeenGlobal := make(map[string]bool)
 	finalHeaderSeenCols := make(map[string]bool)
 
+	calibrator := NewGlobalTimeCalibrator(baseDate)
 	lastTimestampSeen := ""
 
 	for _, c := range chunkResults {
@@ -632,7 +620,14 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 			finalHeaderSeenCols[col] = true
 		}
 
-		for i, ts := range c.timestamps {
+		for i, rawTS := range c.timestamps {
+			ts := calibrator.Calibrate(rawTS)
+			if startTimeWindow != "" && ts < startTimeWindow {
+				continue
+			}
+			if endTimeWindow != "" && ts > endTimeWindow {
+				continue
+			}
 			if ts == lastTimestampSeen {
 				// 分块交界可能存在重复对齐，跳过首点
 				continue

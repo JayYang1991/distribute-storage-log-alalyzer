@@ -509,14 +509,6 @@ func parseInterruptsChunkRange(
 			if tStr != currentTime {
 				flushSnapshot()
 				currentTime = tStr
-
-				inWindow = true
-				if startTimeWindow != "" && currentTime < startTimeWindow {
-					inWindow = false
-				}
-				if endTimeWindow != "" && currentTime > endTimeWindow {
-					inWindow = false
-				}
 			}
 			continue
 		}
@@ -650,10 +642,11 @@ func (p *interruptsNativeParser) ParseStream(ctx context.Context, pCtx NativePar
 	}
 	wg.Wait()
 
-	// 聚合所有分块的快照
+	// 聚合所有分块的快照 (带全局跨午夜时钟校准)
 	var allSnapshots []interruptsSnapshot
 	maxObservedCPUs := detectedCPUCount
 	lastSeenTS := ""
+	calibrator := NewGlobalTimeCalibrator(baseDate)
 
 	for _, c := range chunkResults {
 		if c == nil || c.err != nil {
@@ -663,11 +656,13 @@ func (p *interruptsNativeParser) ParseStream(ctx context.Context, pCtx NativePar
 			maxObservedCPUs = c.cpuCount
 		}
 		for _, snap := range c.snapshots {
-			if snap.timestamp == lastSeenTS {
+			calibratedTS := calibrator.Calibrate(snap.timestamp)
+			if calibratedTS == lastSeenTS {
 				// 分块交界点去重
 				continue
 			}
-			lastSeenTS = snap.timestamp
+			lastSeenTS = calibratedTS
+			snap.timestamp = calibratedTS
 			allSnapshots = append(allSnapshots, snap)
 		}
 	}

@@ -461,15 +461,6 @@ func parseIostatChunkRange(
 					flushBlock()
 					hasSeenFirstTimestamp = true
 					currentTime = ts
-
-					if endTimeWindow != "" && currentTime > endTimeWindow {
-						break
-					}
-					if startTimeWindow != "" && currentTime < startTimeWindow {
-						inWindow = false
-					} else {
-						inWindow = true
-					}
 					goto checkChunkEnd
 				}
 
@@ -659,18 +650,22 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		}
 	}
 
-	// 归并各分块结果 (Map-Reduce 极速无锁合并)
+	// 归并各分块结果 (Map-Reduce 极速无锁合并与全局时钟校准)
 	var finalTimestamps []string
 	finalDevMetrics := make(map[string]map[string][]float64)
 	deviceSeen := make(map[string]bool)
 	var finalDeviceOrder []string
 	finalHeaderSeenCols := make(map[string]bool)
 
+	calibrator := NewGlobalTimeCalibrator(currDate)
+
 	for _, c := range chunks {
 		if c == nil || len(c.timestamps) == 0 {
 			continue
 		}
-		finalTimestamps = append(finalTimestamps, c.timestamps...)
+		for _, rawTS := range c.timestamps {
+			finalTimestamps = append(finalTimestamps, calibrator.Calibrate(rawTS))
+		}
 		for col := range c.headerSeenCols {
 			finalHeaderSeenCols[col] = true
 		}

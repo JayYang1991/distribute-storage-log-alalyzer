@@ -414,14 +414,6 @@ func parseBuddyInfoChunkRange(
 			if tStr != currentTime {
 				flushBlock()
 				currentTime = tStr
-
-				inWindow = true
-				if startTimeWindow != "" && currentTime < startTimeWindow {
-					inWindow = false
-				}
-				if endTimeWindow != "" && currentTime > endTimeWindow {
-					inWindow = false
-				}
 			}
 			continue
 		}
@@ -510,17 +502,21 @@ func (p *buddyinfoNativeParser) ParseStream(ctx context.Context, pCtx NativePars
 		}
 	}
 
-	// 合并分块结果
+	// 合并分块结果 (带全局跨午夜时钟校准)
 	var finalTimestamps []string
 	var finalTargetOrder []string
 	targetSeen := make(map[string]bool)
 	finalTargetMetrics := make(map[string]map[string][]float64)
 
+	calibrator := NewGlobalTimeCalibrator(baseDate)
+
 	for _, c := range chunks {
 		if c == nil || len(c.timestamps) == 0 {
 			continue
 		}
-		finalTimestamps = append(finalTimestamps, c.timestamps...)
+		for _, rawTS := range c.timestamps {
+			finalTimestamps = append(finalTimestamps, calibrator.Calibrate(rawTS))
+		}
 		for _, target := range c.targetOrder {
 			if !targetSeen[target] {
 				targetSeen[target] = true

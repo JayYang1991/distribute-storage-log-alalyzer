@@ -492,16 +492,7 @@ func parseMeminfoChunkRange(
 					}
 
 					if finalTS != "" {
-						inWindow := true
-						if startTimeWindow != "" && finalTS < startTimeWindow {
-							inWindow = false
-						}
-						if endTimeWindow != "" && finalTS > endTimeWindow {
-							inWindow = false
-						}
-
-						if inWindow {
-							res.timestamps = append(res.timestamps, finalTS)
+						res.timestamps = append(res.timestamps, finalTS)
 							rowValues := make(map[string]float64)
 
 							for i, key := range colIndexToKey {
@@ -566,7 +557,6 @@ func parseMeminfoChunkRange(
 									res.systemMetrics[k] = append(res.systemMetrics[k], 0)
 								}
 							}
-						}
 					}
 
 					if readErr == io.EOF {
@@ -664,7 +654,7 @@ func (p *meminfoNativeParser) ParseStream(ctx context.Context, pCtx NativeParseC
 		}
 	}
 
-	// 合并分块结果
+	// 合并分块结果 (带全局跨午夜时钟校准)
 	var finalTimestamps []string
 	finalHeaderSeenCols := make(map[string]bool)
 	finalMetrics := make(map[string][]float64)
@@ -672,11 +662,15 @@ func (p *meminfoNativeParser) ParseStream(ctx context.Context, pCtx NativeParseC
 		finalMetrics[k] = make([]float64, 0, 1024)
 	}
 
+	calibrator := NewGlobalTimeCalibrator(baseDate)
+
 	for _, c := range chunks {
 		if c == nil || len(c.timestamps) == 0 {
 			continue
 		}
-		finalTimestamps = append(finalTimestamps, c.timestamps...)
+		for _, rawTS := range c.timestamps {
+			finalTimestamps = append(finalTimestamps, calibrator.Calibrate(rawTS))
+		}
 		for k := range c.headerSeenCols {
 			finalHeaderSeenCols[k] = true
 		}

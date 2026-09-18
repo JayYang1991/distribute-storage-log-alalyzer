@@ -278,25 +278,15 @@ func parseIpcsChunkRange(
 		if currentSample == nil {
 			return
 		}
-		ts := currentSample.Timestamp
-		inWindow := true
-		if startTimeWindow != "" && ts < startTimeWindow {
-			inWindow = false
+		res.samples = append(res.samples, currentSample)
+		for o := range currentSample.OwnerShmMb {
+			res.allOwners[o] = true
 		}
-		if endTimeWindow != "" && ts > endTimeWindow {
-			inWindow = false
+		for o := range currentSample.OwnerSemArrays {
+			res.allOwners[o] = true
 		}
-		if inWindow {
-			res.samples = append(res.samples, currentSample)
-			for o := range currentSample.OwnerShmMb {
-				res.allOwners[o] = true
-			}
-			for o := range currentSample.OwnerSemArrays {
-				res.allOwners[o] = true
-			}
-			for o := range currentSample.OwnerMsgQueues {
-				res.allOwners[o] = true
-			}
+		for o := range currentSample.OwnerMsgQueues {
+			res.allOwners[o] = true
 		}
 		currentSample = nil
 	}
@@ -572,8 +562,10 @@ func (p *ipcsNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 	}
 	sort.Strings(ownerList)
 
+	calibrator := NewGlobalTimeCalibrator(baseDate)
 	timestamps := make([]string, len(allSamples))
 	for i, s := range allSamples {
+		s.Timestamp = calibrator.Calibrate(s.Timestamp)
 		timestamps[i] = s.Timestamp
 	}
 
