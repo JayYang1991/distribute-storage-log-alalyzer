@@ -370,6 +370,14 @@
                (r.storage_type && r.storage_type.toLowerCase().includes(q)) ||
                (r.description && r.description.toLowerCase().includes(q)) ||
                (r.suggestion && r.suggestion.toLowerCase().includes(q)) ||
+               (r.role && r.role.toLowerCase().includes(q)) ||
+               (q === "origin" || q === "根因" || q === "诱发根因" ? (!r.role || r.role === "origin") : false) ||
+               (q === "symptom" || q === "伴生" || q === "衍生表象" ? (r.role === "symptom") : false) ||
+               (q === "l1" || q === "硬件" ? r.layer === 1 : false) ||
+               (q === "l2" || q === "内核" ? r.layer === 2 : false) ||
+               (q === "l3" || q === "存储" || q === "核心" ? r.layer === 3 : false) ||
+               (q === "l4" || q === "网关" || q === "接入" ? r.layer === 4 : false) ||
+               (q === "l5" || q === "业务" || q === "计算" ? r.layer === 5 : false) ||
                (r.file_path_pattern && r.file_path_pattern.toLowerCase().includes(q));
       });
     }
