@@ -386,11 +386,11 @@
                (r.role && r.role.toLowerCase().includes(q)) ||
                (q === "origin" || q === "根因" || q === "诱发根因" ? (!r.role || r.role === "origin") : false) ||
                (q === "symptom" || q === "伴生" || q === "衍生表象" ? (r.role === "symptom") : false) ||
-               (q === "l1" || q === "硬件" ? r.layer === 1 : false) ||
-               (q === "l2" || q === "内核" ? r.layer === 2 : false) ||
-               (q === "l3" || q === "存储" || q === "核心" ? r.layer === 3 : false) ||
-               (q === "l4" || q === "网关" || q === "接入" ? r.layer === 4 : false) ||
-               (q === "l5" || q === "业务" || q === "计算" ? r.layer === 5 : false) ||
+               (q === "l1" || q === "硬件" || q === "物理硬件" || q === "物理硬件层" ? r.layer === 1 : false) ||
+               (q === "l2" || q === "内核" || q === "系统内核" || q === "系统内核层" ? r.layer === 2 : false) ||
+               (q === "l3" || q === "持久化" || q === "持久化层" || q === "存储" || q === "核心" ? r.layer === 3 : false) ||
+               (q === "l4" || q === "服务" || q === "服务层" || q === "网关" || q === "接入" ? r.layer === 4 : false) ||
+               (q === "l5" || q === "业务" || q === "计算" || q === "计算业务" || q === "计算业务层" ? r.layer === 5 : false) ||
                (r.file_path_pattern && r.file_path_pattern.toLowerCase().includes(q));
       });
     }
@@ -539,15 +539,15 @@
   getRuleLayerBadge(layer) {
     switch (layer) {
       case 1:
-        return '<span class="badge" style="background: rgba(239, 68, 68, 0.15); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.35); font-size: 10px;">L1 物理硬件</span>';
+        return '<span class="badge" style="background: rgba(239, 68, 68, 0.15); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.35); font-size: 10px;">L1 物理硬件层</span>';
       case 2:
-        return '<span class="badge" style="background: rgba(249, 115, 22, 0.15); color: #fb923c; border: 1px solid rgba(249, 115, 22, 0.35); font-size: 10px;">L2 系统内核</span>';
+        return '<span class="badge" style="background: rgba(249, 115, 22, 0.15); color: #fb923c; border: 1px solid rgba(249, 115, 22, 0.35); font-size: 10px;">L2 系统内核层</span>';
       case 3:
-        return '<span class="badge" style="background: rgba(168, 85, 247, 0.15); color: #c084fc; border: 1px solid rgba(168, 85, 247, 0.35); font-size: 10px;">L3 存储核心</span>';
+        return '<span class="badge" style="background: rgba(168, 85, 247, 0.15); color: #c084fc; border: 1px solid rgba(168, 85, 247, 0.35); font-size: 10px;">L3 持久化层</span>';
       case 4:
-        return '<span class="badge" style="background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35); font-size: 10px;">L4 协议网关</span>';
+        return '<span class="badge" style="background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35); font-size: 10px;">L4 服务层</span>';
       case 5:
-        return '<span class="badge" style="background: rgba(148, 163, 184, 0.15); color: #94a3b8; border: 1px solid rgba(148, 163, 184, 0.35); font-size: 10px;">L5 计算业务</span>';
+        return '<span class="badge" style="background: rgba(148, 163, 184, 0.15); color: #94a3b8; border: 1px solid rgba(148, 163, 184, 0.35); font-size: 10px;">L5 计算业务层</span>';
       default:
         return '<span class="badge badge-muted" style="font-size: 10px;">⚡ 自动推断</span>';
     }

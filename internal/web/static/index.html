@@ -1587,11 +1587,11 @@
               </label>
               <select class="form-control" id="rule-layer">
                 <option value="0">⚡ 自动智能推断 (根据组件类型与关键词自动识别)</option>
-                <option value="1">L1 物理硬件层 (Hardware: 磁盘/媒介/阵列卡/物理链路)</option>
-                <option value="2">L2 系统内核层 (Kernel: Block IO Hang/OOM/只读文件系统)</option>
-                <option value="3">L3 存储核心层 (StorageCore: OSD down/PG降级/心跳丢失)</option>
-                <option value="4">L4 协议网关层 (StorageAccess: iSCSI/NFS/S3/网关接入)</option>
-                <option value="5">L5 计算业务层 (Compute: 容器Pod/持久卷挂载/业务写超时)</option>
+                <option value="1">L1 物理硬件层 (Hardware: 磁盘/媒介/阵列卡/物理网卡/物理链路)</option>
+                <option value="2">L2 系统内核层 (Kernel: SCSI链路/OOM/内核Panic/驱动异常)</option>
+                <option value="3">L3 持久化层 (Persistence: OSD/Chunk/元数据/WAL/Journal/状态协商)</option>
+                <option value="4">L4 服务层 (Service: iSCSI/NFS/S3/网关接入/连接池满/RPC调度)</option>
+                <option value="5">L5 计算业务层 (Compute: 容器Pod/持久卷挂载/业务写超时/应用异常)</option>
               </select>
             </div>
             <div class="form-group" style="margin-bottom: 0;">

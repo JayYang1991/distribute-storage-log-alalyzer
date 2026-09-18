@@ -327,6 +327,7 @@ func main() {
 				layer = *r.Layer
 			}
 			role := strings.TrimSpace(strings.ToLower(r.Role))
+			// 智能推断架构分层 (Layer 1~5: 1物理硬件层, 2系统内核层, 3持久化层, 4服务层, 5计算业务层) 与角色 (origin / symptom)
 			if layer <= 0 || role == "" {
 				comb := strings.ToLower(fmt.Sprintf("%s %s %s %s", curName, pat, st, description))
 				switch {

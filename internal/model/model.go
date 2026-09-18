@@ -358,11 +358,16 @@ func LookupValueMapping(mapping map[string]string, groupName string, groupIdx in
 
 // 架构分层拓扑常量定义 (Layer 1~5，数值越小越靠近物理底层，在根因仲裁中优先级越高)
 const (
-	LayerHardware      = 1 // 物理硬件层 (磁盘坏道/掉盘/物理网卡/内存ECC/RAID卡)
-	LayerKernel        = 2 // 系统内核驱动 (SCSI链路异常/内核挂起/OOM/驱动异常)
-	LayerStorageCore   = 3 // 存储核心引擎 (OSD/Index/Chunk/元数据损坏/状态协商失败)
-	LayerStorageAccess = 4 // 存储协议网关 (LUN/QoS限流/VAAI并发/连接池满)
-	LayerCompute       = 5 // 计算客户端层 (文件系统只读/任务阻塞>120s/挂载超时/虚拟机异常)
+	LayerHardware    = 1 // 1、物理硬件层 (磁盘坏道/掉盘/物理网卡/内存ECC/阵列卡)
+	LayerKernel      = 2 // 2、系统内核层 (SCSI链路异常/内核挂起/OOM/驱动异常)
+	LayerPersistence = 3 // 3、持久化层 (OSD/Chunk/元数据/WAL/Journal/状态协商失败)
+	LayerService     = 4 // 4、服务层 (iSCSI/NFS/S3/网关接入/连接池满/RPC调度/QoS反压)
+	LayerBusiness    = 5 // 5、计算业务层 (计算客户端/文件系统只读/任务阻塞>120s/挂载超时/容器业务Pod)
+
+	// 历史兼容别名
+	LayerStorageCore   = LayerPersistence
+	LayerStorageAccess = LayerService
+	LayerCompute       = LayerBusiness
 )
 
 // 规则性质角色常量定义
@@ -383,7 +388,7 @@ type Rule struct {
 	Description     string            `json:"description"`
 	Suggestion      string            `json:"suggestion"`        // 专家排查建议
 	ValueMapping    map[string]string `json:"value_mapping,omitempty"` // 正则表达式匹配字符串到故障描述结论的映射转换字典
-	Layer           int               `json:"layer,omitempty"`           // 架构分层: 1(硬件), 2(内核), 3(存储引擎), 4(存储网关), 5(计算层)
+	Layer           int               `json:"layer,omitempty"`           // 架构分层: 1(物理硬件层), 2(系统内核层), 3(持久化层), 4(服务层), 5(计算业务层)
 	Role            string            `json:"role,omitempty"`            // 规则角色: origin (原发), symptom (次生现象)
 	Suppresses      []string          `json:"suppresses,omitempty"`      // 显式抑制的规则ID或特征
 	Enabled         bool              `json:"enabled"`
@@ -418,7 +423,7 @@ func (r *Rule) UnmarshalJSON(data []byte) error {
 func InferRuleLayerAndRole(name, pattern, storageType, desc string) (int, string) {
 	combined := strings.ToLower(fmt.Sprintf("%s %s %s %s", name, pattern, storageType, desc))
 
-	// L1: 物理硬件层 (硬盘坏道、介质错误、SMART、物理网卡、物理链路)
+	// L1: 1、物理硬件层 (硬盘坏道、介质错误、SMART、物理网卡、物理链路、掉盘、阵列卡)
 	if strings.Contains(combined, "buffer i/o error") ||
 		strings.Contains(combined, "medium error") ||
 		strings.Contains(combined, "bad sector") ||
@@ -435,7 +440,7 @@ func InferRuleLayerAndRole(name, pattern, storageType, desc string) (int, string
 		return LayerHardware, RuleRoleOrigin
 	}
 
-	// L2: 系统内核与驱动 (SCSI链路超时重置、内核hung_task、内存OOM、Panic)
+	// L2: 2、系统内核层 (SCSI链路超时重置、内核hung_task、内存OOM、Panic、驱动异常)
 	if strings.Contains(combined, "scsi") ||
 		strings.Contains(combined, "out of memory") ||
 		strings.Contains(combined, "oom-killer") ||
@@ -446,7 +451,7 @@ func InferRuleLayerAndRole(name, pattern, storageType, desc string) (int, string
 		return LayerKernel, RuleRoleOrigin
 	}
 
-	// L5: 计算与客户端业务 (文件系统只读、挂载点I/O超时、Task blocked > 120s、Pod Crash)
+	// L5: 5、计算业务层 (计算客户端、文件系统只读、挂载点I/O超时、Task blocked > 120s、Pod Crash、应用写超时)
 	if strings.Contains(combined, "task blocked") ||
 		strings.Contains(combined, "remounted read-only") ||
 		strings.Contains(combined, "read-only file system") ||
@@ -454,24 +459,29 @@ func InferRuleLayerAndRole(name, pattern, storageType, desc string) (int, string
 		strings.Contains(combined, "client") ||
 		strings.Contains(combined, "ext4_lookup") ||
 		strings.Contains(combined, "xfs_force_shutdown") {
-		return LayerCompute, RuleRoleSymptom
+		return LayerBusiness, RuleRoleSymptom
 	}
 
-	// L4: 存储接入与网关 (QoS令牌限流、VAAI并发、连接池耗尽、超时反压)
+	// L4: 4、服务层 (iSCSI、NFS、S3网关、服务连接池满、RPC超时、QoS令牌限流、VAAI并发、超时反压)
 	if strings.Contains(combined, "qos") ||
 		strings.Contains(combined, "token") ||
 		strings.Contains(combined, "concur") ||
 		strings.Contains(combined, "throttle") ||
 		strings.Contains(combined, "限流") ||
 		strings.Contains(combined, "vaai") ||
+		strings.Contains(combined, "gateway") ||
+		strings.Contains(combined, "iscsi") ||
+		strings.Contains(combined, "nfs") ||
+		strings.Contains(combined, "s3") ||
+		strings.Contains(combined, "rgw") ||
 		strings.Contains(combined, "令牌") ||
 		strings.Contains(combined, "retry") ||
 		strings.Contains(combined, "timeout") ||
 		strings.Contains(combined, "超时") {
-		return LayerStorageAccess, RuleRoleSymptom
+		return LayerService, RuleRoleSymptom
 	}
 
-	// L3: 存储核心引擎 (OSD崩溃下线、读写Index失败、Chunk损坏、心跳超时)
+	// L3: 3、持久化层 (OSD崩溃下线、读写Index失败、Chunk损坏、心跳超时、WAL、Journal、数据一致性校验失败)
 	if strings.Contains(combined, "read from index") ||
 		strings.Contains(combined, "write to index") ||
 		strings.Contains(combined, "index failed") ||
@@ -482,15 +492,17 @@ func InferRuleLayerAndRole(name, pattern, storageType, desc string) (int, string
 		strings.Contains(combined, "datanode") ||
 		strings.Contains(combined, "namenode") ||
 		strings.Contains(combined, "dif") ||
+		strings.Contains(combined, "wal") ||
+		strings.Contains(combined, "journal") ||
 		strings.Contains(combined, "verify failed") {
-		return LayerStorageCore, RuleRoleOrigin
+		return LayerPersistence, RuleRoleOrigin
 	}
 
-	// 默认兜底：L3 存储引擎层，原发根因型
-	return LayerStorageCore, RuleRoleOrigin
+	// 默认兜底：L3 持久化层，原发根因型
+	return LayerPersistence, RuleRoleOrigin
 }
 
-// NormalizeLayer 格式化层级输入 (兼容数字 1~5，或 "L1", "hardware", "物理硬件" 等字符串)
+// NormalizeLayer 格式化层级输入 (兼容数字 1~5，或 "L1", "hardware", "物理硬件", "持久化", "服务", "计算业务" 等字符串)
 func NormalizeLayer(raw interface{}, defaultLayer int) int {
 	if raw == nil {
 		return defaultLayer
@@ -508,16 +520,16 @@ func NormalizeLayer(raw interface{}, defaultLayer int) int {
 	case string:
 		s := strings.TrimSpace(strings.ToLower(v))
 		switch {
-		case s == "1" || s == "l1" || strings.Contains(s, "hard") || strings.Contains(s, "硬件"):
+		case s == "1" || s == "l1" || strings.Contains(s, "hard") || strings.Contains(s, "硬件") || strings.Contains(s, "物理"):
 			return LayerHardware
 		case s == "2" || s == "l2" || strings.Contains(s, "kern") || strings.Contains(s, "内核"):
 			return LayerKernel
-		case s == "3" || s == "l3" || strings.Contains(s, "core") || strings.Contains(s, "引擎") || strings.Contains(s, "存储核心"):
-			return LayerStorageCore
-		case s == "4" || s == "l4" || strings.Contains(s, "access") || strings.Contains(s, "接入") || strings.Contains(s, "网关") || strings.Contains(s, "协议"):
-			return LayerStorageAccess
-		case s == "5" || s == "l5" || strings.Contains(s, "comp") || strings.Contains(s, "计算") || strings.Contains(s, "客户"):
-			return LayerCompute
+		case s == "3" || s == "l3" || strings.Contains(s, "persist") || strings.Contains(s, "持久") || strings.Contains(s, "core") || strings.Contains(s, "引擎") || strings.Contains(s, "存储核心"):
+			return LayerPersistence
+		case s == "4" || s == "l4" || strings.Contains(s, "serv") || strings.Contains(s, "服务") || strings.Contains(s, "access") || strings.Contains(s, "接入") || strings.Contains(s, "网关") || strings.Contains(s, "协议"):
+			return LayerService
+		case s == "5" || s == "l5" || strings.Contains(s, "busi") || strings.Contains(s, "业务") || strings.Contains(s, "comp") || strings.Contains(s, "计算") || strings.Contains(s, "客户"):
+			return LayerBusiness
 		}
 	}
 	return defaultLayer

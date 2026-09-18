@@ -13,3 +13,10 @@ dist/
 .vscode/
 .idea/
 .DS_Store
+
+# Python
+__pycache__/
+*.pyc
+
+# Go executable
+analyzer

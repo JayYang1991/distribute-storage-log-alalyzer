@@ -203,7 +203,7 @@ def parse_rules_file(file_path: str, default_storage_type: str = "", default_fil
                 except re.error as re_err:
                     print(f"⚠️ 警告: 规则【{curr_name}】正则表达式可能不合法: {re_err} (导入系统时将被严格校验拦截)", file=sys.stderr)
 
-            # 智能推断架构分层 (Layer 1~5) 与角色 (origin / symptom)
+            # 智能推断架构分层 (Layer 1~5: 1物理硬件层, 2系统内核层, 3持久化层, 4服务层, 5计算业务层) 与角色 (origin / symptom)
             layer = int(r.get("layer", 0)) if str(r.get("layer", "")).isdigit() else 0
             role = str(r.get("role", "")).strip().lower()
             if layer <= 0 or not role:

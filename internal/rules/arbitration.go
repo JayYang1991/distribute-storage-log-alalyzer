@@ -241,7 +241,7 @@ func ArbitrateReportEvents(report *model.DiagnosisReport, availableRules []*mode
 		}
 	}
 
-	if minLayer <= model.LayerStorageCore {
+	if minLayer <= model.LayerPersistence {
 		// 收集最低层级的原发代表
 		for _, g := range groupList {
 			if !g.suppressed && g.layer == minLayer {
@@ -254,8 +254,8 @@ func ArbitrateReportEvents(report *model.DiagnosisReport, availableRules []*mode
 				if g.suppressed || g == rootRep {
 					continue
 				}
-				// 若当前规则处于较高层级 (L4 存储网关/接入层 或 L5 计算客户端层)，且非明确的原发根因角色，自动抑制
-				if g.layer >= model.LayerStorageAccess && g.layer > minLayer && g.role != model.RuleRoleOrigin {
+				// 若当前规则处于较高层级 (L4 服务层 或 L5 计算业务层)，且非明确的原发根因角色，自动抑制
+				if g.layer >= model.LayerService && g.layer > minLayer && g.role != model.RuleRoleOrigin {
 					// 时序安全阀校验：若上层报错时间明显晚于或伴随底层原发报错，则抑制
 					if rootRep.firstSeen.IsZero() || g.firstSeen.IsZero() || !g.firstSeen.Before(rootRep.firstSeen.Add(-2*time.Minute)) {
 						g.suppressed = true
@@ -423,12 +423,12 @@ func getLayerName(layer int) string {
 		return "L1 物理硬件层"
 	case model.LayerKernel:
 		return "L2 系统内核层"
-	case model.LayerStorageCore:
-		return "L3 存储核心引擎层"
-	case model.LayerStorageAccess:
-		return "L4 存储协议网关层"
-	case model.LayerCompute:
-		return "L5 计算客户端层"
+	case model.LayerPersistence:
+		return "L3 持久化层"
+	case model.LayerService:
+		return "L4 服务层"
+	case model.LayerBusiness:
+		return "L5 计算业务层"
 	default:
 		return fmt.Sprintf("L%d 层", layer)
 	}
