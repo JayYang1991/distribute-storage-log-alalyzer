@@ -189,6 +189,20 @@ def parse_rules_file(file_path: str, default_storage_type: str = "", default_fil
             if len(patterns) > 1:
                 curr_name = f"{rule_name} (模式 {p_idx})"
 
+            if not curr_name.strip():
+                print(f"⚠️ 警告: 第 {idx} 条规则缺少名称！", file=sys.stderr)
+
+            if not pattern.strip():
+                print(f"⚠️ 警告: 规则【{curr_name}】缺少匹配特征，已跳过", file=sys.stderr)
+                continue
+
+            # 校验正则表达式语法合法性
+            if is_regex:
+                try:
+                    re.compile(pattern)
+                except re.error as re_err:
+                    print(f"⚠️ 警告: 规则【{curr_name}】正则表达式可能不合法: {re_err} (导入系统时将被严格校验拦截)", file=sys.stderr)
+
             converted_rules.append({
                 "name": curr_name,
                 "storage_type": storage_type,

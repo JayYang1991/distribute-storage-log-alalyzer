@@ -304,6 +304,19 @@ func main() {
 				curName = fmt.Sprintf("%s (模式 %d)", ruleName, pIdx+1)
 			}
 
+			if strings.TrimSpace(curName) == "" {
+				fmt.Fprintf(os.Stderr, "⚠️ 警告: 第 %d 条规则缺少名称\n", idx+1)
+			}
+			if strings.TrimSpace(pat) == "" {
+				fmt.Fprintf(os.Stderr, "⚠️ 警告: 规则【%s】匹配特征为空，已跳过\n", curName)
+				continue
+			}
+			if isReg {
+				if _, err := regexp.Compile(pat); err != nil {
+					fmt.Fprintf(os.Stderr, "⚠️ 警告: 规则【%s】正则表达式可能不合法: %v (导入系统时将被严格校验拦截)\n", curName, err)
+				}
+			}
+
 			converted = append(converted, ExportedRule{
 				Name:            curName,
 				StorageType:     st,

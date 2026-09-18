@@ -42,8 +42,10 @@ func TestRulesExportAndImport(t *testing.T) {
 		Role:     model.RoleAdmin,
 	})
 	token := testToken
+	// 1. 初始化预设组件分类与规则
+	_ = st.SaveCategory(&model.ComponentCategory{ID: "cat-ceph", Name: "Ceph"})
+	_ = st.SaveCategory(&model.ComponentCategory{ID: "cat-minio", Name: "MinIO"})
 
-	// 1. 初始化预设规则
 	initialRule := &model.Rule{
 		ID:              "rule_custom_100",
 		Name:            "自定义磁盘慢警告",
@@ -245,6 +247,11 @@ func TestRuleDeduplicationAndInterception(t *testing.T) {
 		ID:     "cat-ceph",
 		Name:   "Ceph",
 		Remark: "Ceph 分布式存储",
+	})
+	_ = st.SaveCategory(&model.ComponentCategory{
+		ID:     "cat-hdfs",
+		Name:   "HDFS",
+		Remark: "Hadoop HDFS 分布式文件系统",
 	})
 
 	// 1. 新建规则拦截测试
@@ -634,20 +641,46 @@ func TestImportDiagnoseRulesConvertedCSV(t *testing.T) {
 		t.Fatalf("读取 test_diagnose_rules.csv 失败: %v", err)
 	}
 
-	var b bytes.Buffer
-	mw := multipart.NewWriter(&b)
-	part, _ := mw.CreateFormFile("file", "test_diagnose_rules.csv")
-	_, _ = part.Write(csvData)
-	_ = mw.Close()
+	// 1. 未在系统创建 BLOCK 组件分类前，导入必须被严格拦截并报错 400
+	var b1 bytes.Buffer
+	mw1 := multipart.NewWriter(&b1)
+	part1, _ := mw1.CreateFormFile("file", "test_diagnose_rules.csv")
+	_, _ = part1.Write(csvData)
+	_ = mw1.Close()
 
-	req := httptest.NewRequest(http.MethodPost, "/api/rules/import", &b)
-	req.Header.Set("Authorization", "Bearer "+testToken)
-	req.Header.Set("Content-Type", mw.FormDataContentType())
-	w := httptest.NewRecorder()
-	srv.handleImportRules(w, req)
+	req1 := httptest.NewRequest(http.MethodPost, "/api/rules/import", &b1)
+	req1.Header.Set("Authorization", "Bearer "+testToken)
+	req1.Header.Set("Content-Type", mw1.FormDataContentType())
+	w1 := httptest.NewRecorder()
+	srv.handleImportRules(w1, req1)
 
-	if w.Code != http.StatusOK {
-		t.Fatalf("导入 test_diagnose_rules.csv 失败: code=%d, body=%s", w.Code, w.Body.String())
+	if w1.Code != http.StatusBadRequest || !strings.Contains(w1.Body.String(), "未在组件分类管理中定义") {
+		t.Fatalf("期望未定义组件分类时导入拦截返回 400，实际: code=%d, body=%s", w1.Code, w1.Body.String())
+	}
+	t.Logf("✔ 未定义组件分类导入拦截验证通过: %s", strings.TrimSpace(w1.Body.String()))
+
+	// 2. 管理员在组件分类管理中增加 BLOCK 分类
+	_ = st.SaveCategory(&model.ComponentCategory{
+		ID:     "cat-block",
+		Name:   "BLOCK",
+		Remark: "分布式块存储系统",
+	})
+
+	// 3. 再次导入应成功通过
+	var b2 bytes.Buffer
+	mw2 := multipart.NewWriter(&b2)
+	part2, _ := mw2.CreateFormFile("file", "test_diagnose_rules.csv")
+	_, _ = part2.Write(csvData)
+	_ = mw2.Close()
+
+	req2 := httptest.NewRequest(http.MethodPost, "/api/rules/import", &b2)
+	req2.Header.Set("Authorization", "Bearer "+testToken)
+	req2.Header.Set("Content-Type", mw2.FormDataContentType())
+	w2 := httptest.NewRecorder()
+	srv.handleImportRules(w2, req2)
+
+	if w2.Code != http.StatusOK {
+		t.Fatalf("增加组件分类后导入 test_diagnose_rules.csv 失败: code=%d, body=%s", w2.Code, w2.Body.String())
 	}
 
 	rulesList, _ := st.ListRules()
@@ -677,6 +710,94 @@ func TestImportDiagnoseRulesConvertedCSV(t *testing.T) {
 	}
 
 	t.Logf("✔ testdata/test_diagnose_rules.csv 成功通过 Web API 导入并正确解析！")
+}
+
+func TestImportRulesFieldValidation(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("", "rules_val_test_*")
+	if err != nil {
+		t.Fatalf("failed to create temp dir: %v", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	cfg := config.DefaultConfig()
+	cfg.DataDir = tmpDir
+	st, err := store.NewStore(cfg)
+	if err != nil {
+		t.Fatalf("failed to create store: %v", err)
+	}
+	defer st.Close()
+
+	srv := NewServer(cfg, st, http.Dir(tmpDir))
+	testToken := "test-admin-val-token"
+	srv.sessions.Store(testToken, "admin")
+	_ = st.SaveUser(&model.User{
+		Username: "admin",
+		Role:     model.RoleAdmin,
+	})
+	_ = st.SaveCategory(&model.ComponentCategory{ID: "cat-ceph", Name: "Ceph"})
+
+	importCSV := func(csvContent string) (int, string) {
+		var b bytes.Buffer
+		mw := multipart.NewWriter(&b)
+		part, _ := mw.CreateFormFile("file", "test_val.csv")
+		_, _ = part.Write([]byte(csvContent))
+		_ = mw.Close()
+
+		req := httptest.NewRequest(http.MethodPost, "/api/rules/import", &b)
+		req.Header.Set("Authorization", "Bearer "+testToken)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		w := httptest.NewRecorder()
+		srv.handleImportRules(w, req)
+		return w.Code, w.Body.String()
+	}
+
+	// 1. 校验不存在的组件类型 (NonExistentType) -> 必须报错 400
+	code, body := importCSV("name,storage_type,severity,pattern,is_regex\n" +
+		"测试非法组件,NonExistentType,CRITICAL,some-pattern,false\n")
+	if code != http.StatusBadRequest || !strings.Contains(body, "未在组件分类管理中定义") {
+		t.Fatalf("期望非法组件类型拦截并返回 400，实际 code=%d, body=%s", code, body)
+	}
+	t.Logf("✔ 成功拦截不存在的组件类型: %s", strings.TrimSpace(body))
+
+	// 2. 校验多分类中包含非法组件 (Ceph, UnknownStorage) -> 必须报错 400
+	code, body = importCSV("name,storage_type,severity,pattern,is_regex\n" +
+		"测试多分类包含非法组件,\"Ceph, UnknownStorage\",CRITICAL,some-pattern,false\n")
+	if code != http.StatusBadRequest || !strings.Contains(body, "未在组件分类管理中定义") {
+		t.Fatalf("期望多分类含未知分类拦截并返回 400，实际 code=%d, body=%s", code, body)
+	}
+	t.Logf("✔ 成功拦截多分类中的未知组件类型: %s", strings.TrimSpace(body))
+
+	// 3. 校验不合法的正则表达式 (括号未闭合) -> 必须报错 400
+	code, body = importCSV("name,storage_type,severity,pattern,is_regex\n" +
+		"测试非法正则,Ceph,CRITICAL,fail to match (\\d+,true\n")
+	if code != http.StatusBadRequest || !strings.Contains(body, "正则表达式不合法") {
+		t.Fatalf("期望非法正则拦截并返回 400，实际 code=%d, body=%s", code, body)
+	}
+	t.Logf("✔ 成功拦截非法正则表达式: %s", strings.TrimSpace(body))
+
+	// 4. 校验不合法的严重级别 (UNKNOWN_SEV) -> 必须报错 400
+	code, body = importCSV("name,storage_type,severity,pattern,is_regex\n" +
+		"测试非法严重级别,Ceph,EXTREME_HIGH,valid pattern,false\n")
+	if code != http.StatusBadRequest || !strings.Contains(body, "严重级别 [EXTREME_HIGH] 不合法") {
+		t.Fatalf("期望非法严重级别拦截并返回 400，实际 code=%d, body=%s", code, body)
+	}
+	t.Logf("✔ 成功拦截非法严重级别: %s", strings.TrimSpace(body))
+
+	// 5. 校验缺失名称或匹配特征 -> 必须报错 400
+	code, body = importCSV("name,storage_type,severity,pattern,is_regex\n" +
+		",Ceph,CRITICAL,valid pattern,false\n")
+	if code != http.StatusBadRequest || !strings.Contains(body, "缺少必填字段【规则名称") {
+		t.Fatalf("期望缺失规则名称拦截并返回 400，实际 code=%d, body=%s", code, body)
+	}
+	t.Logf("✔ 成功拦截缺少规则名称: %s", strings.TrimSpace(body))
+
+	// 6. 校验合法规则 (已存在的组件类型 Ceph, BLOCK, Generic 等) -> 成功 200
+	code, body = importCSV("name,storage_type,severity,pattern,is_regex\n" +
+		"合法测试规则,Ceph,CRITICAL,valid pattern,false\n")
+	if code != http.StatusOK {
+		t.Fatalf("期望合法规则导入成功 200，实际 code=%d, body=%s", code, body)
+	}
+	t.Logf("✔ 合法规则导入成功: %s", strings.TrimSpace(body))
 }
 
 

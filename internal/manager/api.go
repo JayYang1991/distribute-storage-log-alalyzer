@@ -3568,12 +3568,20 @@ func parseRulesFromBytes(raw []byte, filenameHint string) ([]model.Rule, error) 
 			}
 		}
 
-		if name == "" || pattern == "" {
+		// 检查是否全空行
+		allBlank := true
+		for _, cell := range row {
+			if strings.TrimSpace(cell) != "" {
+				allBlank = false
+				break
+			}
+		}
+		if allBlank {
 			continue
 		}
 
 		// 忽略注释行
-		if strings.HasPrefix(name, "#") || strings.HasPrefix(name, "//") {
+		if strings.HasPrefix(strings.TrimSpace(name), "#") || strings.HasPrefix(strings.TrimSpace(name), "//") {
 			continue
 		}
 
@@ -3688,27 +3696,95 @@ func (s *Server) handleImportRules(w http.ResponseWriter, r *http.Request) {
 	updatedCount := 0
 	skippedCount := 0
 
-	for _, ir := range importedRules {
+	// 1. 深度校验导入规则的字段合法性（组件类型、规则名称、匹配特征、正则表达式、严重级别等）
+	type validatedRule struct {
+		rule        model.Rule
+		normStorage string
+		normSev     string
+	}
+	var validatedList []validatedRule
+
+	for idx, ir := range importedRules {
 		irName := strings.TrimSpace(ir.Name)
 		irPattern := strings.TrimSpace(ir.Pattern)
-		if irName == "" || irPattern == "" {
-			continue
+
+		if irName == "" {
+			http.Error(w, fmt.Sprintf("导入规则校验失败：第 %d 条规则缺少必填字段【规则名称/name】", idx+1), http.StatusBadRequest)
+			return
 		}
-		// 校验正则表达式有效性
+		if len(irName) > 256 {
+			http.Error(w, fmt.Sprintf("导入规则校验失败：第 %d 条规则【%s】名称过长（最大 256 字符）", idx+1, irName), http.StatusBadRequest)
+			return
+		}
+
+		if irPattern == "" {
+			http.Error(w, fmt.Sprintf("导入规则校验失败：第 %d 条规则【%s】缺少必填字段【匹配特征/pattern】", idx+1, irName), http.StatusBadRequest)
+			return
+		}
+
+		// 正则表达式有效性校验
 		if ir.IsRegex {
 			if _, err := regexp.Compile(irPattern); err != nil {
-				continue
+				http.Error(w, fmt.Sprintf("导入规则校验失败：第 %d 条规则【%s】的正则表达式不合法: %v", idx+1, irName, err), http.StatusBadRequest)
+				return
 			}
 		}
 
-		storageType := strings.TrimSpace(ir.StorageType)
-		if storageType == "" {
-			storageType = "Generic"
+		// 组件类型合法性校验 (必须存在于组件分类管理中，支持 ALL 或逗号分隔多选)
+		normStorage, err := s.validateAndNormalizeRuleCategories(ir.StorageType, false)
+		if err != nil {
+			http.Error(w, fmt.Sprintf("导入规则校验失败：第 %d 条规则【%s】组件类型不合法: %v", idx+1, irName, err), http.StatusBadRequest)
+			return
 		}
-		severity := strings.ToUpper(strings.TrimSpace(ir.Severity))
-		if severity == "" {
+
+		// 严重级别校验 (FATAL, CRITICAL, WARNING, INFO)
+		rawSev := strings.TrimSpace(ir.Severity)
+		var severity string
+		if rawSev == "" {
 			severity = model.SeverityCritical
+		} else {
+			switch strings.ToUpper(rawSev) {
+			case "FATAL", "PANIC", "EMERGENCY":
+				severity = model.SeverityFatal
+			case "CRITICAL", "ERROR", "ERR", "HIGH":
+				severity = model.SeverityCritical
+			case "WARNING", "WARN", "MEDIUM", "MED":
+				severity = model.SeverityWarning
+			case "INFO", "NOTICE", "DEBUG", "LOW":
+				severity = model.SeverityInfo
+			default:
+				http.Error(w, fmt.Sprintf("导入规则校验失败：第 %d 条规则【%s】的严重级别 [%s] 不合法，有效取值为: FATAL, CRITICAL, WARNING, INFO", idx+1, irName, rawSev), http.StatusBadRequest)
+				return
+			}
 		}
+
+		// 作用文件路径通配符语法校验
+		fp := strings.TrimSpace(ir.FilePathPattern)
+		if fp != "" && fp != "*" {
+			for _, part := range strings.Split(fp, ",") {
+				p := strings.TrimSpace(part)
+				if p != "" {
+					if _, err := filepath.Match(p, "test.log"); err != nil {
+						http.Error(w, fmt.Sprintf("导入规则校验失败：第 %d 条规则【%s】的作用文件路径通配符 [%s] 语法不合法: %v", idx+1, irName, p, err), http.StatusBadRequest)
+						return
+					}
+				}
+			}
+		}
+
+		validatedList = append(validatedList, validatedRule{
+			rule:        ir,
+			normStorage: normStorage,
+			normSev:     severity,
+		})
+	}
+
+	for _, vr := range validatedList {
+		ir := vr.rule
+		irName := strings.TrimSpace(ir.Name)
+		irPattern := strings.TrimSpace(ir.Pattern)
+		storageType := vr.normStorage
+		severity := vr.normSev
 		filePathPattern := strings.TrimSpace(ir.FilePathPattern)
 
 		nameKey := strings.ToLower(irName)
