@@ -393,18 +393,22 @@
     let mutationsHtml = "";
     if (rep.pattern_mutations && rep.pattern_mutations.length > 0) {
       mutationsHtml = `
-        <div style="background: rgba(239, 68, 68, 0.06); border: 1px solid rgba(239, 68, 68, 0.25); border-radius: 8px; padding: 14px; margin-bottom: 20px;">
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
-            <div style="display: flex; align-items: center; gap: 8px;">
-              <span style="font-size: 18px;">⚡</span>
+        <div style="background: rgba(239, 68, 68, 0.06); border: 1px solid rgba(239, 68, 68, 0.25); border-radius: 8px; padding: 12px 14px; margin-bottom: 20px;">
+          <div onclick="app.toggleMutationsSection()" style="cursor: pointer; display: flex; justify-content: space-between; align-items: center; user-select: none; flex-wrap: wrap; gap: 8px;" title="点击展开/折叠归档内日志模式突变识别明细">
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+              <span id="mutations-toggle-icon" style="font-size: 12px; color: #f87171; transition: transform 0.2s ease;">▶</span>
+              <span style="font-size: 16px;">⚡</span>
               <strong style="color: #f87171; font-size: 14px;">归档内日志模式突变识别 (自动识别正常/异常时段模式突变)</strong>
               <span class="badge badge-danger">${rep.pattern_mutations.length} 处突变</span>
+              ${rep.ignored_noises && rep.ignored_noises.length > 0 ? `
+                <span class="badge badge-success" style="font-size: 11px;">🛡️ 误报库已免疫过滤 ${rep.ignored_noises.length} 条假告警</span>
+              ` : ''}
             </div>
-            ${rep.ignored_noises && rep.ignored_noises.length > 0 ? `
-              <span class="badge badge-success" style="font-size: 11px;">🛡️ 误报库已免疫过滤 ${rep.ignored_noises.length} 条假告警</span>
-            ` : ''}
+            <div style="display: flex; align-items: center; gap: 4px; font-size: 12px; color: #38bdf8;">
+              <span id="mutations-toggle-hint">点击展开突变明细 ▾</span>
+            </div>
           </div>
-          <div style="display: flex; flex-direction: column; gap: 10px;">
+          <div id="mutations-section-body" style="display: none; margin-top: 12px; flex-direction: column; gap: 10px;">
             ${rep.pattern_mutations.map(m => {
               const isEmerging = m.mutation_type === 'EMERGING';
               return `
@@ -565,6 +569,23 @@
       body.style.display = "none";
       if (icon) icon.style.transform = "rotate(0deg)";
       if (hint) hint.innerText = "点击展开伴生明细 ▾";
+    }
+  },
+
+  toggleMutationsSection() {
+    const body = document.getElementById("mutations-section-body");
+    const icon = document.getElementById("mutations-toggle-icon");
+    const hint = document.getElementById("mutations-toggle-hint");
+    if (!body) return;
+    const isHidden = body.style.display === "none";
+    if (isHidden) {
+      body.style.display = "flex";
+      if (icon) icon.style.transform = "rotate(90deg)";
+      if (hint) hint.innerText = "点击折叠突变明细 ▴";
+    } else {
+      body.style.display = "none";
+      if (icon) icon.style.transform = "rotate(0deg)";
+      if (hint) hint.innerText = "点击展开突变明细 ▾";
     }
   },
 
