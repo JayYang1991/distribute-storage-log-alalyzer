@@ -941,13 +941,33 @@ type ChartQuantiles struct {
 	Min []float64 `json:"min"` // 各时间桶内最低利用率
 }
 
+// ChartCoreSummary 记录单核全局负载峰值、均值与根因分布，供前端 0ms 即时排序与根因看板呈现
+type ChartCoreSummary struct {
+	Core          string  `json:"core"`                     // 核心名，如 "cpu37"
+	PeakUtil      float64 `json:"peak_util"`                // 峰值总利用率 (%)
+	AvgUtil       float64 `json:"avg_util"`                 // 平均总利用率 (%)
+	PeakUsr       float64 `json:"peak_usr"`                 // 峰值用户态 (%)
+	AvgUsr        float64 `json:"avg_usr"`                  // 平均用户态 (%)
+	PeakSys       float64 `json:"peak_sys"`                 // 峰值内核态 (%)
+	AvgSys        float64 `json:"avg_sys"`                  // 平均内核态 (%)
+	PeakSoft      float64 `json:"peak_soft"`                // 峰值软中断 (%)
+	AvgSoft       float64 `json:"avg_soft"`                 // 平均软中断 (%)
+	PeakIowait    float64 `json:"peak_iowait"`              // 峰值IO等待 (%)
+	AvgIowait     float64 `json:"avg_iowait"`               // 平均IO等待 (%)
+	PeakSteal     float64 `json:"peak_steal"`               // 峰值虚拟化窃取 (%)
+	AvgSteal      float64 `json:"avg_steal"`                // 平均虚拟化窃取 (%)
+	DominantCause string  `json:"dominant_cause"`           // 主要瓶颈根因: "soft" | "iowait" | "sys" | "usr" | "steal" | "normal"
+}
+
 // ChartHeatmapData 多核 CPU 时序热力图与分位数概览数据
 type ChartHeatmapData struct {
-	Cores      []string       `json:"cores"`      // 核心标识列表，如 ["cpu0", "cpu1", ..., "cpu127"]
-	Timestamps []string       `json:"timestamps"` // 时间分桶序列 (对应矩阵各列)
-	Matrix     [][]float64    `json:"matrix"`     // 矩阵数据: 128 行 × N 列，Matrix[coreIdx][timeIdx] 为对应核心在该分桶内的峰值/利用率 (0.0 ~ 100.0)
-	Quantiles  ChartQuantiles `json:"quantiles"`  // 全核分位数时序，供上方概览带渲染
-	Metric     string         `json:"metric"`     // 当前呈现的主指标名称，如 "%util"
+	Cores           []string           `json:"cores"`                      // 核心标识列表，如 ["cpu0", "cpu1", ..., "cpu127"]
+	Timestamps      []string           `json:"timestamps"`                 // 时间分桶序列 (对应矩阵各列)
+	Matrix          [][]float64        `json:"matrix"`                     // 矩阵数据: 128 行 × N 列，Matrix[coreIdx][timeIdx] 为对应核心在该分桶内的峰值/利用率 (0.0 ~ 100.0)
+	Quantiles       ChartQuantiles     `json:"quantiles"`                  // 全核分位数时序，供上方概览带渲染
+	Metric          string             `json:"metric"`                     // 当前呈现的主指标名称，如 "%util"
+	MetricDimension string             `json:"metric_dimension,omitempty"` // 当前透视维度: "util" | "kernel" | "io" | "user"
+	CoreSummaries   []ChartCoreSummary `json:"core_summaries,omitempty"`   // 全核统计汇总，支持前端 0ms 即时排序与根因占比
 }
 
 // ChartDataResponse 完整的时序图表响应数据载荷

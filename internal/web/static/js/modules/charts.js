@@ -424,8 +424,19 @@ print(json.dumps(result))
     this.activeChartState.groupCache = new Map();
     this.activeChartState.coreDrilldown = "";
     this.activeChartState.viewMode = "";
+    this.activeChartState.metricDimension = "util";
+    this.activeChartState.coreBatch = "all";
+    this.activeChartState.coreSortMode = "index";
+    this.activeChartState.isInsightsOpen = false;
     this.activeChartState.hoverCol = -1;
     this.activeChartState.hoverRow = -1;
+
+    const sortSelect = document.getElementById("chart-core-sort-select");
+    if (sortSelect) sortSelect.value = "index";
+    const insightsPanel = document.getElementById("chart-top-insights-panel");
+    if (insightsPanel) insightsPanel.style.display = "none";
+    const insightsBtn = document.getElementById("btn-toggle-insights");
+    if (insightsBtn) insightsBtn.innerText = "🧠 异常根因诊断 ▾";
 
     const top5Btn = document.getElementById("btn-chart-top5");
     if (top5Btn) {
@@ -801,6 +812,7 @@ print(json.dumps(result))
         bucket_count: 1000,
         core_drilldown: state.coreDrilldown || "",
         view_mode: state.viewMode || "",
+        metric_dimension: state.metricDimension || "util",
       };
 
       const resBadge = document.getElementById("chart-resolution-badge");
@@ -838,9 +850,12 @@ print(json.dumps(result))
         }
       }
 
-      // 控制视图切换器、全核概览带与色阶图例
+      // 控制视图切换器、全核概览带、色阶图例、指标透视栏与分批控制条
       const quantilesWrap = document.getElementById("chart-heatmap-quantiles-wrapper");
       const heatmapLegend = document.getElementById("chart-heatmap-legend-bar");
+      const metricDimGroup = document.getElementById("chart-metric-dimension-group");
+      const batchBar = document.getElementById("chart-heatmap-batch-bar");
+      const insightsPanel = document.getElementById("chart-top-insights-panel");
       const lineLegend = document.getElementById("chart-legend-container");
       const viewModeGroup = document.getElementById("chart-view-mode-group");
       const btnHeatmap = document.getElementById("btn-view-heatmap");
@@ -852,6 +867,28 @@ print(json.dumps(result))
         if (state.viewMode === "heatmap") {
           if (quantilesWrap) quantilesWrap.style.display = "block";
           if (heatmapLegend) heatmapLegend.style.display = "flex";
+          if (metricDimGroup) {
+            metricDimGroup.style.display = "flex";
+            const curDim = state.metricDimension || "util";
+            ["util", "kernel", "io", "user"].forEach(d => {
+              const b = document.getElementById(`btn-dim-${d}`);
+              if (b) {
+                if (d === curDim) {
+                  b.className = "btn btn-primary btn-xs active";
+                  b.style.background = "var(--primary-color)";
+                } else {
+                  b.className = "btn btn-secondary btn-xs";
+                  b.style.background = "";
+                }
+              }
+            });
+          }
+          if (batchBar) batchBar.style.display = "flex";
+          this.renderCoreBatchPills();
+          if (insightsPanel && state.isInsightsOpen) {
+            insightsPanel.style.display = "block";
+            this.renderTopInsightsPanel();
+          }
           if (lineLegend) lineLegend.style.display = "none";
           if (btnHeatmap) {
             btnHeatmap.className = "btn btn-primary btn-xs active";
@@ -864,6 +901,9 @@ print(json.dumps(result))
         } else {
           if (quantilesWrap) quantilesWrap.style.display = "none";
           if (heatmapLegend) heatmapLegend.style.display = "none";
+          if (metricDimGroup) metricDimGroup.style.display = "none";
+          if (batchBar) batchBar.style.display = "none";
+          if (insightsPanel) insightsPanel.style.display = "none";
           if (lineLegend) lineLegend.style.display = "flex";
           if (btnHeatmap) {
             btnHeatmap.className = "btn btn-secondary btn-xs";
@@ -877,6 +917,9 @@ print(json.dumps(result))
       } else {
         if (quantilesWrap) quantilesWrap.style.display = "none";
         if (heatmapLegend) heatmapLegend.style.display = "none";
+        if (metricDimGroup) metricDimGroup.style.display = "none";
+        if (batchBar) batchBar.style.display = "none";
+        if (insightsPanel) insightsPanel.style.display = "none";
         if (lineLegend) lineLegend.style.display = "flex";
         if (viewModeGroup) {
           viewModeGroup.style.display = (hasHeatmap || state.coreDrilldown) ? "flex" : "none";
@@ -980,6 +1023,212 @@ print(json.dumps(result))
       this.activeChartState.coreDrilldown = "";
     }
     this.fetchAndRenderChart();
+  },
+
+  switchMetricDimension(dim) {
+    if (!dim) return;
+    this.activeChartState.metricDimension = dim;
+    this.fetchAndRenderChart();
+  },
+
+  switchCoreBatch(batchKey) {
+    this.activeChartState.coreBatch = batchKey;
+    this.renderCoreBatchPills();
+    this.drawChart();
+  },
+
+  onCoreSortChange(sortMode) {
+    this.activeChartState.coreSortMode = sortMode;
+    this.drawChart();
+  },
+
+  toggleTopInsightsDrawer() {
+    this.activeChartState.isInsightsOpen = !this.activeChartState.isInsightsOpen;
+    const panel = document.getElementById("chart-top-insights-panel");
+    const btn = document.getElementById("btn-toggle-insights");
+    if (panel) {
+      panel.style.display = this.activeChartState.isInsightsOpen ? "block" : "none";
+    }
+    if (btn) {
+      btn.innerText = this.activeChartState.isInsightsOpen ? "🧠 收起看板 ▴" : "🧠 异常根因诊断 ▾";
+    }
+    if (this.activeChartState.isInsightsOpen) {
+      this.renderTopInsightsPanel();
+    }
+  },
+
+  getFilteredAndSortedHeatmapRows() {
+    const heatmap = this.activeChartData?.heatmap;
+    if (!heatmap || !heatmap.cores) return [];
+    const totalCores = heatmap.cores.length;
+    let indices = [];
+    for (let i = 0; i < totalCores; i++) {
+      indices.push(i);
+    }
+
+    // 1. 分批过滤 (Batching)
+    const batch = this.activeChartState.coreBatch || "all";
+    const summaries = heatmap.core_summaries || [];
+    if (batch === "top16") {
+      // 提取综合峰值或偏斜最高的 16 颗核心
+      indices.sort((a, b) => {
+        const sa = summaries[a];
+        const sb = summaries[b];
+        const scoreA = sa ? Math.max(sa.peak_soft * 1.5, sa.peak_iowait * 1.5, sa.peak_util) : 0;
+        const scoreB = sb ? Math.max(sb.peak_soft * 1.5, sb.peak_iowait * 1.5, sb.peak_util) : 0;
+        return scoreB - scoreA;
+      });
+      indices = indices.slice(0, Math.min(16, indices.length));
+    } else if (batch.startsWith("batch_")) {
+      const parts = batch.replace("batch_", "").split("-");
+      const start = parseInt(parts[0], 10) || 0;
+      const end = parseInt(parts[1], 10) || (totalCores - 1);
+      indices = indices.filter(idx => idx >= start && idx <= end);
+    }
+
+    // 2. 核心排序 (Sorting)
+    const sortMode = this.activeChartState.coreSortMode || "index";
+    if (sortMode === "peak") {
+      indices.sort((a, b) => (summaries[b]?.peak_util || 0) - (summaries[a]?.peak_util || 0));
+    } else if (sortMode === "avg") {
+      indices.sort((a, b) => (summaries[b]?.avg_util || 0) - (summaries[a]?.avg_util || 0));
+    } else if (sortMode === "soft") {
+      indices.sort((a, b) => (summaries[b]?.peak_soft || 0) - (summaries[a]?.peak_soft || 0));
+    } else if (sortMode === "iowait") {
+      indices.sort((a, b) => (summaries[b]?.peak_iowait || 0) - (summaries[a]?.peak_iowait || 0));
+    } else {
+      // 默认按物理核心序号
+      indices.sort((a, b) => a - b);
+    }
+
+    return indices;
+  },
+
+  renderCoreBatchPills() {
+    const container = document.getElementById("chart-core-batch-pills");
+    if (!container) return;
+    const heatmap = this.activeChartData?.heatmap;
+    if (!heatmap || !heatmap.cores || heatmap.cores.length <= 8) {
+      container.innerHTML = "";
+      return;
+    }
+    const total = heatmap.cores.length;
+    const curBatch = this.activeChartState.coreBatch || "all";
+    const pills = [];
+
+    pills.push({
+      key: "all",
+      label: `🔥 全部 ${total}核`,
+      title: `展示全部 ${total} 颗核心宏观全景`
+    });
+
+    // 按 32 核分批
+    const batchSize = 32;
+    const numBatches = Math.ceil(total / batchSize);
+    for (let b = 0; b < numBatches; b++) {
+      const s = b * batchSize;
+      const e = Math.min(total - 1, (b + 1) * batchSize - 1);
+      const numaIdx = b;
+      pills.push({
+        key: `batch_${s}-${e}`,
+        label: total > 64 ? `NUMA ${numaIdx} (${s}~${e})` : `批次 ${s}~${e}`,
+        title: `切换到核心 ${s} ~ ${e}，行高增大并显式标注核心号`
+      });
+    }
+
+    pills.push({
+      key: "top16",
+      label: "🚨 异常 Top 16",
+      title: "仅展示峰值与异常度最高的 16 颗核心，行高宽阔，一眼排障"
+    });
+
+    container.innerHTML = pills.map(p => `
+      <span class="chart-batch-pill ${p.key === curBatch ? 'active' : ''}" 
+            title="${p.title}" 
+            onclick="app.switchCoreBatch('${p.key}')">${p.label}</span>
+    `).join("");
+  },
+
+  renderTopInsightsPanel() {
+    const container = document.getElementById("chart-insights-cards");
+    const summaryEl = document.getElementById("chart-insights-summary");
+    if (!container) return;
+
+    const heatmap = this.activeChartData?.heatmap;
+    const summaries = heatmap?.core_summaries;
+    if (!summaries || summaries.length === 0) {
+      container.innerHTML = `<div style="color: var(--text-dim); font-size: 11px;">暂无核心统计汇总数据</div>`;
+      return;
+    }
+
+    // 按异常严重度排序
+    const sorted = [...summaries].sort((a, b) => {
+      const scoreA = Math.max(a.peak_soft * 1.5, a.peak_iowait * 1.5, a.peak_util);
+      const scoreB = Math.max(b.peak_soft * 1.5, b.peak_iowait * 1.5, b.peak_util);
+      return scoreB - scoreA;
+    });
+
+    const topCores = sorted.slice(0, 6);
+    const abnormalCount = summaries.filter(s => s.dominant_cause !== "normal" || s.peak_util >= 80).length;
+    if (summaryEl) {
+      summaryEl.innerText = `已检出 ${abnormalCount} 颗高负荷/偏斜核心`;
+    }
+
+    container.innerHTML = topCores.map((cs, idx) => {
+      let badgeClass = "chart-diag-badge-normal";
+      let badgeText = "✅ 运行平稳";
+      if (cs.dominant_cause === "soft" || cs.peak_soft >= 30) {
+        badgeClass = "chart-diag-badge-soft";
+        badgeText = "⚡ 软中断打满 (疑为网卡绑核)";
+      } else if (cs.dominant_cause === "iowait" || cs.peak_iowait >= 25) {
+        badgeClass = "chart-diag-badge-iowait";
+        badgeText = "🚨 I/O等待严重 (疑为慢盘)";
+      } else if (cs.dominant_cause === "steal" || cs.peak_steal >= 10) {
+        badgeClass = "chart-diag-badge-steal";
+        badgeText = "🚨 CPU窃取严重 (超卖抢占)";
+      } else if (cs.dominant_cause === "sys" || cs.peak_sys >= 40) {
+        badgeClass = "chart-diag-badge-sys";
+        badgeText = "⚠️ 内核锁竞争剧烈";
+      } else if (cs.dominant_cause === "usr" || cs.peak_usr >= 70) {
+        badgeClass = "chart-diag-badge-usr";
+        badgeText = "🔥 用户态高算力负荷";
+      }
+
+      // 计算堆叠条宽度
+      const sum = Math.max(100, cs.avg_usr + cs.avg_sys + cs.avg_soft + cs.avg_iowait);
+      const wUsr = Math.min(100, (cs.avg_usr / sum) * 100);
+      const wSys = Math.min(100, (cs.avg_sys / sum) * 100);
+      const wSoft = Math.min(100, (cs.avg_soft / sum) * 100);
+      const wIo = Math.min(100, (cs.avg_iowait / sum) * 100);
+      const wIdle = Math.max(0, 100 - wUsr - wSys - wSoft - wIo);
+
+      return `
+        <div class="chart-insight-card" onclick="app.drilldownCore('${cs.core}')" title="点击立即单核下钻剖析 ${cs.core}">
+          <div style="display: flex; justify-content: space-between; align-items: center;">
+            <div style="display: flex; align-items: center; gap: 6px;">
+              <strong style="color: #38bdf8; font-family: monospace; font-size: 13px;">${cs.core}</strong>
+              <span style="font-size: 10px; color: var(--text-dim);">#${idx + 1}</span>
+            </div>
+            <span class="chart-diag-badge ${badgeClass}">${badgeText}</span>
+          </div>
+          <div style="display: flex; justify-content: space-between; font-size: 11px; font-family: monospace; color: #cbd5e1;">
+            <span>峰值: <strong style="color: ${cs.peak_util >= 90 ? '#ef4444' : '#f59e0b'};">${cs.peak_util.toFixed(1)}%</strong></span>
+            <span style="color: var(--text-dim);">均值: ${cs.avg_util.toFixed(1)}%</span>
+          </div>
+          <div class="chart-stacked-bar" style="margin: 2px 0;">
+            <div style="width: ${wUsr}%; background: #38bdf8;" title="usr: ${cs.avg_usr}%"></div>
+            <div style="width: ${wSys}%; background: #f59e0b;" title="sys: ${cs.avg_sys}%"></div>
+            <div style="width: ${wSoft}%; background: #ef4444;" title="soft: ${cs.avg_soft}%"></div>
+            <div style="width: ${wIo}%; background: #a855f7;" title="iowait: ${cs.avg_iowait}%"></div>
+            <div style="width: ${wIdle}%; background: #334155;" title="idle"></div>
+          </div>
+          <div style="display: flex; justify-content: space-between; font-size: 10px; color: var(--text-dim);">
+            <span>soft: ${cs.avg_soft}% (顶 ${cs.peak_soft}%)</span>
+            <span>iowait: ${cs.avg_iowait}% (顶 ${cs.peak_iowait}%)</span>
+          </div>
+        </div>
+      `;
+    }).join("");
   },
 
   renderChartSeriesSelector() {
@@ -1863,7 +2112,10 @@ print(json.dumps(result))
           const mouseY = e.clientY - rect.top;
           const rIdx = Math.floor((mouseY - layout.padding.top) / layout.cellH);
           if (rIdx >= 0 && rIdx < layout.rows) {
-            const coreName = this.activeChartData.heatmap.cores[rIdx];
+            const origCoreIdx = (layout.visibleRows && layout.visibleRows[rIdx] !== undefined)
+              ? layout.visibleRows[rIdx]
+              : rIdx;
+            const coreName = this.activeChartData.heatmap.cores[origCoreIdx];
             if (coreName) {
               this.drilldownCore(coreName);
               return;
@@ -2008,19 +2260,26 @@ print(json.dumps(result))
     if (!bubble) return;
 
     const heatmap = data.heatmap;
-    if (col < 0 || col >= heatmap.timestamps.length || row < 0 || row >= heatmap.cores.length) return;
+    const layout = this.heatmapLayout;
+    if (col < 0 || col >= heatmap.timestamps.length || row < 0 || (layout && row >= layout.rows)) return;
+
+    const origCoreIdx = (layout?.visibleRows && layout.visibleRows[row] !== undefined)
+      ? layout.visibleRows[row]
+      : row;
+    if (origCoreIdx < 0 || origCoreIdx >= heatmap.cores.length) return;
 
     const timeStr = heatmap.timestamps[col];
-    const coreName = heatmap.cores[row];
-    const utilVal = heatmap.matrix[row] ? (heatmap.matrix[row][col] || 0) : 0;
+    const coreName = heatmap.cores[origCoreIdx] || `cpu${origCoreIdx}`;
+    const utilVal = heatmap.matrix[origCoreIdx] ? (heatmap.matrix[origCoreIdx][col] || 0) : 0;
     const maxVal = heatmap.quantiles && heatmap.quantiles.max ? (heatmap.quantiles.max[col] || 0) : 0;
     const p95Val = heatmap.quantiles && heatmap.quantiles.p95 ? (heatmap.quantiles.p95[col] || 0) : 0;
     const avgVal = heatmap.quantiles && heatmap.quantiles.avg ? (heatmap.quantiles.avg[col] || 0) : 0;
     const minVal = heatmap.quantiles && heatmap.quantiles.min ? (heatmap.quantiles.min[col] || 0) : 0;
+    const cs = heatmap.core_summaries ? heatmap.core_summaries[origCoreIdx] : null;
 
     const timeEl = document.getElementById("chart-tooltip-time");
     if (timeEl) {
-      timeEl.innerHTML = `<span style="color: #38bdf8; font-family: monospace; font-weight: 700; font-size: 13px;">${this.escape(coreName)}</span> <span style="color: var(--text-dim); font-size: 11px; margin-left: 8px;">${this.escape(timeStr)}</span>`;
+      timeEl.innerHTML = `<span style="color: #38bdf8; font-family: monospace; font-weight: 700; font-size: 13px;">${this.escape(coreName)}</span> <span style="font-size: 11px; color: var(--text-dim); margin-left: 4px;">(#${origCoreIdx})</span> <span style="color: var(--text-dim); font-size: 11px; margin-left: 8px;">${this.escape(timeStr)}</span>`;
     }
 
     let statusBadge = `<span class="badge badge-success" style="font-size: 10px;">健康</span>`;
@@ -2036,16 +2295,74 @@ print(json.dumps(result))
       valColor = "#eab308";
     }
 
+    let metricTitle = "当前核心利用率";
+    const dim = heatmap.metric_dimension || this.activeChartState.metricDimension;
+    if (dim === "kernel") metricTitle = "内核态与中断 (%sys+%soft)";
+    else if (dim === "io") metricTitle = "I/O等待与窃取 (%iowait+%steal)";
+    else if (dim === "user") metricTitle = "用户态业务计算负载 (%usr)";
+
+    let stackedBarHtml = "";
+    if (cs) {
+      let bClass = "chart-diag-badge-normal";
+      let bText = "✅ 核心运行健康";
+      if (cs.dominant_cause === "soft" || cs.peak_soft >= 30) {
+        bClass = "chart-diag-badge-soft";
+        bText = "⚡ 软中断偏高 (疑为网卡绑核)";
+      } else if (cs.dominant_cause === "iowait" || cs.peak_iowait >= 25) {
+        bClass = "chart-diag-badge-iowait";
+        bText = "🚨 I/O等待严重 (疑为慢盘)";
+      } else if (cs.dominant_cause === "steal" || cs.peak_steal >= 10) {
+        bClass = "chart-diag-badge-steal";
+        bText = "🚨 CPU窃取严重 (超卖抢占)";
+      } else if (cs.dominant_cause === "sys" || cs.peak_sys >= 40) {
+        bClass = "chart-diag-badge-sys";
+        bText = "⚠️ 内核锁竞争剧烈";
+      } else if (cs.dominant_cause === "usr" || cs.peak_usr >= 70) {
+        bClass = "chart-diag-badge-usr";
+        bText = "🔥 用户态高算力负荷";
+      }
+
+      const sum = Math.max(100, cs.avg_usr + cs.avg_sys + cs.avg_soft + cs.avg_iowait);
+      const wUsr = Math.min(100, (cs.avg_usr / sum) * 100);
+      const wSys = Math.min(100, (cs.avg_sys / sum) * 100);
+      const wSoft = Math.min(100, (cs.avg_soft / sum) * 100);
+      const wIo = Math.min(100, (cs.avg_iowait / sum) * 100);
+      const wIdle = Math.max(0, 100 - wUsr - wSys - wSoft - wIo);
+
+      stackedBarHtml = `
+        <div style="background: rgba(0,0,0,0.4); border-radius: 6px; padding: 6px 10px; font-size: 11px; margin-bottom: 8px; border: 1px solid rgba(255,255,255,0.08);">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+            <span style="color: #94a3b8; font-weight: 600;">🧠 全时段根因构成与诊断:</span>
+            <span class="chart-diag-badge ${bClass}">${bText}</span>
+          </div>
+          <div class="chart-stacked-bar">
+            <div style="width: ${wUsr}%; background: #38bdf8;" title="usr: ${cs.avg_usr}%"></div>
+            <div style="width: ${wSys}%; background: #f59e0b;" title="sys: ${cs.avg_sys}%"></div>
+            <div style="width: ${wSoft}%; background: #ef4444;" title="soft: ${cs.avg_soft}%"></div>
+            <div style="width: ${wIo}%; background: #a855f7;" title="iowait: ${cs.avg_iowait}%"></div>
+            <div style="width: ${wIdle}%; background: #334155;" title="idle"></div>
+          </div>
+          <div style="display: flex; gap: 8px; font-size: 10px; color: var(--text-dim); margin-top: 4px; flex-wrap: wrap;">
+            <span><span style="color:#38bdf8;">■</span> usr: ${cs.avg_usr}%</span>
+            <span><span style="color:#f59e0b;">■</span> sys: ${cs.avg_sys}%</span>
+            <span><span style="color:#ef4444;">■</span> soft: ${cs.avg_soft}% (顶 ${cs.peak_soft}%)</span>
+            <span><span style="color:#a855f7;">■</span> iowait: ${cs.avg_iowait}% (顶 ${cs.peak_iowait}%)</span>
+          </div>
+        </div>
+      `;
+    }
+
     const metricsEl = document.getElementById("chart-tooltip-metrics");
     if (metricsEl) {
       metricsEl.innerHTML = `
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px solid rgba(255,255,255,0.08);">
-          <span style="color: #f1f5f9; font-weight: 500;">当前核心利用率:</span>
+          <span style="color: #f1f5f9; font-weight: 500;">${metricTitle}:</span>
           <div style="display: flex; align-items: center; gap: 8px;">
             <span style="font-size: 16px; font-weight: 700; font-family: monospace; color: ${valColor};">${utilVal.toFixed(1)}%</span>
             ${statusBadge}
           </div>
         </div>
+        ${stackedBarHtml}
         <div style="background: rgba(0,0,0,0.35); border-radius: 6px; padding: 6px 10px; font-size: 11px; margin-bottom: 8px; border: 1px solid rgba(255,255,255,0.05);">
           <div style="color: #94a3b8; font-weight: 600; margin-bottom: 4px;">📊 当前时刻全核分位数概览:</div>
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 4px; font-family: monospace;">
@@ -2497,13 +2814,15 @@ print(json.dumps(result))
     const plotH = h - padding.top - padding.bottom;
     if (plotW <= 10 || plotH <= 10) return;
 
+    const visibleRows = this.getFilteredAndSortedHeatmapRows();
     const cols = heatmap.timestamps.length;
-    const rows = heatmap.cores.length;
+    const rows = visibleRows.length;
+    if (rows === 0) return;
     const cellW = plotW / cols;
     const cellH = plotH / rows;
 
     this.heatmapLayout = {
-      w, h, dpr, padding, plotW, plotH, cols, rows, cellW, cellH
+      w, h, dpr, padding, plotW, plotH, cols, rows, cellW, cellH, visibleRows
     };
 
     const lut = this.initHeatmapColorLUT();
@@ -2511,8 +2830,9 @@ print(json.dumps(result))
 
     // 1. 快速批量渲染热力图矩阵单元格
     for (let r = 0; r < rows; r++) {
+      const origCoreIdx = visibleRows[r];
       const rowY = padding.top + r * cellH;
-      const rowData = matrix[r];
+      const rowData = matrix[origCoreIdx];
       if (!rowData) continue;
 
       for (let c = 0; c < cols; c++) {
@@ -2524,26 +2844,40 @@ print(json.dumps(result))
       }
     }
 
-    // 2. Y 轴：绘制核心标签与行分割线
-    ctx.font = "10px monospace";
+    // 2. Y 轴：绘制核心标签与行分割线 (分批或<=32核时行高充裕，逐行显式渲染并标注异常根因色点)
+    ctx.font = rows <= 16 ? "bold 11px monospace" : (rows <= 32 ? "10px monospace" : "9px monospace");
     ctx.textAlign = "right";
     ctx.textBaseline = "middle";
 
     let step = 1;
     if (rows > 64) step = 16;
     else if (rows > 32) step = 8;
-    else if (rows > 16) step = 4;
+    else if (rows > 16) step = 2;
+    else step = 1;
 
     for (let r = 0; r < rows; r++) {
+      const origCoreIdx = visibleRows[r];
+      const coreName = heatmap.cores[origCoreIdx] || `cpu${origCoreIdx}`;
       const rowY = padding.top + r * cellH + cellH / 2;
-      const isAnchor = (r % step === 0) || (r === rows - 1);
+      const isAnchor = (r % step === 0) || (r === rows - 1) || rows <= 32;
 
       if (isAnchor) {
-        ctx.fillStyle = "#94a3b8";
-        ctx.fillText(heatmap.cores[r], padding.left - 6, rowY);
+        const cs = heatmap.core_summaries ? heatmap.core_summaries[origCoreIdx] : null;
+        if (cs && (cs.dominant_cause === "soft" || cs.peak_soft >= 30)) {
+          ctx.fillStyle = "#ef4444";
+        } else if (cs && (cs.dominant_cause === "iowait" || cs.peak_iowait >= 25)) {
+          ctx.fillStyle = "#c084fc";
+        } else if (cs && (cs.dominant_cause === "steal" || cs.peak_steal >= 10)) {
+          ctx.fillStyle = "#f43f5e";
+        } else if (cs && cs.peak_util >= 90) {
+          ctx.fillStyle = "#f59e0b";
+        } else {
+          ctx.fillStyle = "#94a3b8";
+        }
+        ctx.fillText(coreName, padding.left - 6, rowY);
 
         // 微弱横向分隔参考线
-        ctx.strokeStyle = "rgba(255, 255, 255, 0.05)";
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.06)";
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(padding.left, padding.top + r * cellH);
@@ -2597,7 +2931,7 @@ print(json.dumps(result))
     const layout = this.heatmapLayout;
     if (!layout || !overlayCanvas) return;
 
-    const { w, h, dpr, padding, plotW, plotH, cols, rows, cellW, cellH } = layout;
+    const { w, h, dpr, padding, plotW, plotH, cols, rows, cellW, cellH, visibleRows } = layout;
     const ctx = overlayCanvas.getContext("2d");
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.scale(dpr, dpr);
@@ -2662,20 +2996,21 @@ print(json.dumps(result))
 
     // 3. 在主热力图上高亮悬浮的核心行与单元格
     if (row !== undefined && row >= 0 && row < rows) {
+      const origCoreIdx = (visibleRows && visibleRows[row] !== undefined) ? visibleRows[row] : row;
+      const coreName = this.activeChartData.heatmap.cores[origCoreIdx] || `cpu${origCoreIdx}`;
       const rowY = padding.top + row * cellH;
 
       // 整行半透明光晕带
-      ctx.fillStyle = "rgba(56, 189, 248, 0.12)";
+      ctx.fillStyle = "rgba(56, 189, 248, 0.15)";
       ctx.fillRect(padding.left, rowY, plotW, Math.max(2, cellH));
 
-      // 目标单元格霓虹边框
+      // 目标单元格高亮边框
       const cellX = padding.left + col * cellW;
-      ctx.strokeStyle = "#38bdf8";
+      ctx.strokeStyle = "#ffffff";
       ctx.lineWidth = 2;
       ctx.strokeRect(cellX - 1, rowY - 1, Math.max(cellW + 2, 4), Math.max(cellH + 2, 4));
 
       // Y 轴悬停核心醒目发光徽章
-      const coreName = this.activeChartData.heatmap.cores[row];
       ctx.font = "bold 10px monospace";
       ctx.textAlign = "right";
       ctx.textBaseline = "middle";

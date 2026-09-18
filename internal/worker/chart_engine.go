@@ -27,7 +27,7 @@ func init() {
 
 const (
 	defaultMaxChartPoints = 1500
-	chartEngineVersion    = "v1.8.0-128core-heatmap"
+	chartEngineVersion    = "v1.9.0-core-batch-metric-dim"
 )
 
 var (
@@ -59,13 +59,14 @@ func getScriptExecTimeout() time.Duration {
 
 // ChartEngineOptions 时序点位解析与降采样高级控制选项
 type ChartEngineOptions struct {
-	TargetGroup   string // 目标指标分组
-	StartTime     string // 起始时间过滤
-	EndTime       string // 结束时间过滤
-	MaxPoints     int    // 折线图最大采样点数
-	BucketCount   int    // 时间分桶数 (用于 128 核热力图等超大日志的高性能分桶下采样，默认 800~1200)
-	CoreDrilldown string // 单核下钻标识 (如 "cpu37")，指定时仅返回该核心详细指标
-	ViewMode      string // 视图模式 ("heatmap" | "line")
+	TargetGroup     string // 目标指标分组
+	StartTime       string // 起始时间过滤
+	EndTime         string // 结束时间过滤
+	MaxPoints       int    // 折线图最大采样点数
+	BucketCount     int    // 时间分桶数 (用于 128 核热力图等超大日志的高性能分桶下采样，默认 800~1200)
+	CoreDrilldown   string // 单核下钻标识 (如 "cpu37")，指定时仅返回该核心详细指标
+	ViewMode        string // 视图模式 ("heatmap" | "line")
+	MetricDimension string // 指标透视维度 ("util" | "kernel" | "io" | "user")
 }
 
 // ChartEngine 时序点位脚本解析与降采样引擎
@@ -161,10 +162,11 @@ func (e *ChartEngine) ExecuteScriptWithOptions(
 			StartTime:      startTime,
 			EndTime:        endTime,
 			MaxPoints:      maxPoints,
-			BucketCount:    opts.BucketCount,
-			CoreDrilldown:  opts.CoreDrilldown,
-			ViewMode:       opts.ViewMode,
-			FileInfo:       fileInfo,
+			BucketCount:     opts.BucketCount,
+			CoreDrilldown:   opts.CoreDrilldown,
+			ViewMode:        opts.ViewMode,
+			MetricDimension: opts.MetricDimension,
+			FileInfo:        fileInfo,
 		})
 		if nativeErr == nil && nativeResp != nil {
 			if nativeResp.Title == "" {
@@ -357,7 +359,7 @@ func computeChartCacheKeyOpt(targetFilePath string, fileInfo os.FileInfo, rule *
 	hasher.Write([]byte(targetFilePath))
 	hasher.Write([]byte(fmt.Sprintf(":%d:%d", fileInfo.Size(), fileInfo.ModTime().UnixNano())))
 	hasher.Write([]byte(fmt.Sprintf(":%s:%d", rule.ID, rule.UpdatedAt.UnixNano())))
-	hasher.Write([]byte(fmt.Sprintf(":%s:%s:%s:%d:%d:%s:%s", opts.TargetGroup, opts.StartTime, opts.EndTime, opts.MaxPoints, opts.BucketCount, opts.CoreDrilldown, opts.ViewMode)))
+	hasher.Write([]byte(fmt.Sprintf(":%s:%s:%s:%d:%d:%s:%s:%s", opts.TargetGroup, opts.StartTime, opts.EndTime, opts.MaxPoints, opts.BucketCount, opts.CoreDrilldown, opts.ViewMode, opts.MetricDimension)))
 	return hex.EncodeToString(hasher.Sum(nil))
 }
 

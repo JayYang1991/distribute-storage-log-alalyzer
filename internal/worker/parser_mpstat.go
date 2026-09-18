@@ -706,6 +706,80 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		avgList := make([]float64, bucketCount)
 		p95List := make([]float64, bucketCount)
 
+		// 确定当前透视度量维度
+		metricDim := strings.ToLower(strings.TrimSpace(pCtx.MetricDimension))
+		metricLabel := "%util"
+		dimDisplayName := "综合利用率"
+		switch metricDim {
+		case "kernel":
+			metricLabel = "%kernel_irq"
+			dimDisplayName = "内核态与中断"
+		case "io":
+			metricLabel = "%iowait_steal"
+			dimDisplayName = "I/O等待与窃取"
+		case "user":
+			metricLabel = "%usr"
+			dimDisplayName = "用户态业务负载"
+		default:
+			metricDim = "util"
+			metricLabel = "%util"
+			dimDisplayName = "综合利用率"
+		}
+
+		// 根据透视维度动态提取各时刻目标指标点位
+		getMetricValAt := func(coreName string, i int) float64 {
+			cMap := finalCPUMetrics[coreName]
+			if cMap == nil {
+				return 0.0
+			}
+			switch metricDim {
+			case "kernel":
+				v := 0.0
+				if sys := cMap["%sys"]; i < len(sys) {
+					v += sys[i]
+				}
+				if irq := cMap["%irq"]; i < len(irq) {
+					v += irq[i]
+				}
+				if soft := cMap["%soft"]; i < len(soft) {
+					v += soft[i]
+				}
+				if v > 100.0 {
+					v = 100.0
+				}
+				return v
+			case "io":
+				v := 0.0
+				if ioW := cMap["%iowait"]; i < len(ioW) {
+					v += ioW[i]
+				}
+				if steal := cMap["%steal"]; i < len(steal) {
+					v += steal[i]
+				}
+				if v > 100.0 {
+					v = 100.0
+				}
+				return v
+			case "user":
+				v := 0.0
+				if usr := cMap["%usr"]; i < len(usr) {
+					v += usr[i]
+				}
+				if nice := cMap["%nice"]; i < len(nice) {
+					v += nice[i]
+				}
+				if v > 100.0 {
+					v = 100.0
+				}
+				return v
+			default:
+				if util := cMap["%util"]; i < len(util) {
+					return util[i]
+				}
+				return 0.0
+			}
+		}
+
 		for b := 0; b < bucketCount; b++ {
 			sIdx := (b * rawTotal) / bucketCount
 			eIdx := ((b + 1) * rawTotal) / bucketCount
@@ -729,14 +803,11 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 			maxVal := 0.0
 
 			for cIdx, coreName := range pureCores {
-				coreData := finalCPUMetrics[coreName]["%util"]
 				peak := 0.0
-				if len(coreData) > 0 {
-					for i := sIdx; i < eIdx && i < len(coreData); i++ {
-						v := coreData[i]
-						if v > peak {
-							peak = v
-						}
+				for i := sIdx; i < eIdx && i < rawTotal; i++ {
+					v := getMetricValAt(coreName, i)
+					if v > peak {
+						peak = v
 					}
 				}
 				val := math.Round(peak*10) / 10
@@ -756,10 +827,10 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 					heatmapAnomalies = append(heatmapAnomalies, model.ChartAnomaly{
 						Time:       tStr,
 						Index:      midIdx,
-						Metric:     fmt.Sprintf("%s 综合利用率", coreName),
+						Metric:     fmt.Sprintf("%s %s", coreName, dimDisplayName),
 						Value:      val,
 						Severity:   "CRITICAL",
-						Reason:     fmt.Sprintf("%s 综合利用率达到 %.1f%%，处于极端高负荷激光线状态", coreName, val),
+						Reason:     fmt.Sprintf("%s %s达到 %.1f%%，处于极端高负荷激光线状态", coreName, dimDisplayName, val),
 						LineNumber: midIdx + 1,
 					})
 				}
@@ -777,17 +848,131 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 			p95List[b] = math.Round(sorted[p95Idx]*10) / 10
 		}
 
+		// 计算全核全局统计汇总与主要故障根因定性 (供前端 0ms 即时排序与根因占比看板)
+		coreSummaries := make([]model.ChartCoreSummary, numCores)
+		for cIdx, coreName := range pureCores {
+			cMap := finalCPUMetrics[coreName]
+			pUtil, sUtil := 0.0, 0.0
+			pUsr, sUsr := 0.0, 0.0
+			pSys, sSys := 0.0, 0.0
+			pSoft, sSoft := 0.0, 0.0
+			pIowait, sIowait := 0.0, 0.0
+			pSteal, sSteal := 0.0, 0.0
+
+			for i := 0; i < rawTotal; i++ {
+				// Util
+				if vals := cMap["%util"]; i < len(vals) {
+					v := vals[i]
+					if v > pUtil {
+						pUtil = v
+					}
+					sUtil += v
+				}
+				// Usr
+				if vals := cMap["%usr"]; i < len(vals) {
+					v := vals[i]
+					if v > pUsr {
+						pUsr = v
+					}
+					sUsr += v
+				}
+				// Sys
+				if vals := cMap["%sys"]; i < len(vals) {
+					v := vals[i]
+					if v > pSys {
+						pSys = v
+					}
+					sSys += v
+				}
+				// Soft
+				if vals := cMap["%soft"]; i < len(vals) {
+					v := vals[i]
+					if v > pSoft {
+						pSoft = v
+					}
+					sSoft += v
+				}
+				// Iowait
+				if vals := cMap["%iowait"]; i < len(vals) {
+					v := vals[i]
+					if v > pIowait {
+						pIowait = v
+					}
+					sIowait += v
+				}
+				// Steal
+				if vals := cMap["%steal"]; i < len(vals) {
+					v := vals[i]
+					if v > pSteal {
+						pSteal = v
+					}
+					sSteal += v
+				}
+			}
+
+			totalF := float64(rawTotal)
+			if totalF <= 0 {
+				totalF = 1.0
+			}
+			avgUtil := math.Round((sUtil/totalF)*10) / 10
+			avgUsr := math.Round((sUsr/totalF)*10) / 10
+			avgSys := math.Round((sSys/totalF)*10) / 10
+			avgSoft := math.Round((sSoft/totalF)*10) / 10
+			avgIowait := math.Round((sIowait/totalF)*10) / 10
+			avgSteal := math.Round((sSteal/totalF)*10) / 10
+
+			peakUtil := math.Round(pUtil*10) / 10
+			peakUsr := math.Round(pUsr*10) / 10
+			peakSys := math.Round(pSys*10) / 10
+			peakSoft := math.Round(pSoft*10) / 10
+			peakIowait := math.Round(pIowait*10) / 10
+			peakSteal := math.Round(pSteal*10) / 10
+
+			// 智能根因定性推断
+			dominant := "normal"
+			if peakSoft >= 30.0 || avgSoft >= 15.0 {
+				dominant = "soft"
+			} else if peakIowait >= 25.0 || avgIowait >= 15.0 {
+				dominant = "iowait"
+			} else if peakSteal >= 10.0 || avgSteal >= 5.0 {
+				dominant = "steal"
+			} else if peakSys >= 40.0 || avgSys >= 25.0 {
+				dominant = "sys"
+			} else if peakUsr >= 70.0 || avgUsr >= 40.0 {
+				dominant = "usr"
+			}
+
+			coreSummaries[cIdx] = model.ChartCoreSummary{
+				Core:          coreName,
+				PeakUtil:      peakUtil,
+				AvgUtil:       avgUtil,
+				PeakUsr:       peakUsr,
+				AvgUsr:        avgUsr,
+				PeakSys:       peakSys,
+				AvgSys:        avgSys,
+				PeakSoft:      peakSoft,
+				AvgSoft:       avgSoft,
+				PeakIowait:    peakIowait,
+				AvgIowait:     avgIowait,
+				PeakSteal:     peakSteal,
+				AvgSteal:      avgSteal,
+				DominantCause: dominant,
+			}
+		}
+
 		heatmapData = &model.ChartHeatmapData{
-			Cores:      pureCores,
-			Timestamps: bucketTimestamps,
-			Matrix:     matrix,
+			Cores:           pureCores,
+			Timestamps:      bucketTimestamps,
+			Matrix:          matrix,
 			Quantiles: model.ChartQuantiles{
 				Max: maxList,
 				P95: p95List,
 				Avg: avgList,
 				Min: minList,
 			},
-			Metric: "%util",
+			Metric:          metricLabel,
+			MetricDimension: metricDim,
+			CoreSummaries:   coreSummaries,
 		}
 	}
 

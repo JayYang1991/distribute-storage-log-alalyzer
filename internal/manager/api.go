@@ -2051,9 +2051,10 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 			StartTime     string `json:"start_time,omitempty"`
 			EndTime       string `json:"end_time,omitempty"`
 			MaxPoints     int    `json:"max_points,omitempty"`
-			BucketCount   int    `json:"bucket_count,omitempty"`
-			CoreDrilldown string `json:"core_drilldown,omitempty"`
-			ViewMode      string `json:"view_mode,omitempty"`
+			BucketCount     int    `json:"bucket_count,omitempty"`
+			CoreDrilldown   string `json:"core_drilldown,omitempty"`
+			ViewMode        string `json:"view_mode,omitempty"`
+			MetricDimension string `json:"metric_dimension,omitempty"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "请求格式错误: "+err.Error(), http.StatusBadRequest)
@@ -2078,16 +2079,17 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 		// 若日志存放在远程业务节点，代理转发至 Worker 节点执行
 		if archive.StorageNodeIP != "" && archive.StorageNodePort > 0 && archive.StorageNodeID != "manager_primary" {
 			execPayload := worker.ChartExecReq{
-				ExtractPath:   archive.ExtractPath,
-				FilePath:      req.FilePath,
-				Rule:          rule,
-				TargetGroup:   req.TargetGroup,
-				StartTime:     req.StartTime,
-				EndTime:       req.EndTime,
-				MaxPoints:     req.MaxPoints,
-				BucketCount:   req.BucketCount,
-				CoreDrilldown: req.CoreDrilldown,
-				ViewMode:      req.ViewMode,
+				ExtractPath:     archive.ExtractPath,
+				FilePath:        req.FilePath,
+				Rule:            rule,
+				TargetGroup:     req.TargetGroup,
+				StartTime:       req.StartTime,
+				EndTime:         req.EndTime,
+				MaxPoints:       req.MaxPoints,
+				BucketCount:     req.BucketCount,
+				CoreDrilldown:   req.CoreDrilldown,
+				ViewMode:        req.ViewMode,
+				MetricDimension: req.MetricDimension,
 			}
 			payloadBytes, _ := json.Marshal(execPayload)
 			url := fmt.Sprintf("http://%s:%d/api/worker/chart/execute", archive.StorageNodeIP, archive.StorageNodePort)
@@ -2112,13 +2114,14 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 
 		engine := worker.NewChartEngine()
 		dataResp, err := engine.ExecuteScriptWithOptions(r.Context(), rule, fullPath, worker.ChartEngineOptions{
-			TargetGroup:   req.TargetGroup,
-			StartTime:     req.StartTime,
-			EndTime:       req.EndTime,
-			MaxPoints:     req.MaxPoints,
-			BucketCount:   req.BucketCount,
-			CoreDrilldown: req.CoreDrilldown,
-			ViewMode:      req.ViewMode,
+			TargetGroup:     req.TargetGroup,
+			StartTime:       req.StartTime,
+			EndTime:         req.EndTime,
+			MaxPoints:       req.MaxPoints,
+			BucketCount:     req.BucketCount,
+			CoreDrilldown:   req.CoreDrilldown,
+			ViewMode:        req.ViewMode,
+			MetricDimension: req.MetricDimension,
 		})
 		if err != nil {
 			http.Error(w, "图表解析执行失败: "+err.Error(), http.StatusInternalServerError)

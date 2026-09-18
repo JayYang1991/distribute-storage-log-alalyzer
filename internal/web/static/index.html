@@ -2375,15 +2375,32 @@
             </div>
             <!-- 指标图例 -->
             <div id="chart-legend-container" style="display: flex; gap: 8px; flex-wrap: wrap; font-size: 12px;"></div>
+            <!-- 热力图专用指标维度透视切换器 (一键透视网络中断/IO慢盘/用户态) -->
+            <div id="chart-metric-dimension-group" style="display: none; align-items: center; gap: 4px;">
+              <span style="font-size: 11px; color: var(--text-dim); margin-right: 2px;">指标透视:</span>
+              <button type="button" class="btn btn-primary btn-xs" id="btn-dim-util" onclick="app.switchMetricDimension('util')" title="综合总利用率 (%usr + %nice + %sys + %soft + %iowait + %steal)">
+                🔥 综合总负载
+              </button>
+              <button type="button" class="btn btn-secondary btn-xs" id="btn-dim-kernel" onclick="app.switchMetricDimension('kernel')" title="内核系统态与软中断 (%sys + %soft + %irq) - 专查网卡中断绑核失衡与自旋锁争用">
+                ⚡ 内核与软中断
+              </button>
+              <button type="button" class="btn btn-secondary btn-xs" id="btn-dim-io" onclick="app.switchMetricDimension('io')" title="I/O等待与虚拟化窃取 (%iowait + %steal) - 专查存储慢盘阻塞与宿主机超卖">
+                💾 IO等待与窃取
+              </button>
+              <button type="button" class="btn btn-secondary btn-xs" id="btn-dim-user" onclick="app.switchMetricDimension('user')" title="用户态业务计算负载 (%usr + %nice) - 专查存储工作线程算力开销">
+                🚀 用户态负载
+              </button>
+            </div>
+
             <!-- 热力图色阶图例 -->
             <div id="chart-heatmap-legend-bar" style="display: none; align-items: center; gap: 10px; font-size: 11px;">
               <span style="color: var(--text-dim);">冷热色阶:</span>
               <div style="display: flex; align-items: center; gap: 6px;">
                 <span style="color: #64748b;">0% (冷)</span>
-                <div style="width: 140px; height: 10px; border-radius: 5px; background: linear-gradient(to right, #0a192f, #0284c7, #10b981, #eab308, #f97316, #ef4444); border: 1px solid rgba(255,255,255,0.15);"></div>
+                <div style="width: 130px; height: 10px; border-radius: 5px; background: linear-gradient(to right, #0a192f, #0284c7, #10b981, #eab308, #f97316, #ef4444); border: 1px solid rgba(255,255,255,0.15);"></div>
                 <span style="color: #ef4444; font-weight: 600;">100% (激光线/满载)</span>
               </div>
-              <span style="color: var(--text-dim); margin-left: 6px;">| 💡 点击矩阵中的任意核心行可立即下钻</span>
+              <span style="color: var(--text-dim); margin-left: 4px;">| 💡 点击任意核心行可下钻</span>
             </div>
           </div>
           <div style="display: flex; align-items: center; gap: 8px;">
@@ -2469,6 +2486,47 @@
           </div>
           <canvas id="chart-quantiles-canvas" style="display: block; position: absolute; left: 0; top: 0; width: 100%; height: 100%; cursor: crosshair;"></canvas>
           <canvas id="chart-quantiles-overlay-canvas" style="display: block; position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none;"></canvas>
+        </div>
+
+        <!-- 📦 核心分批切片与异常排序控制条 -->
+        <div id="chart-heatmap-batch-bar" style="display: none; flex-shrink: 0; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; background: rgba(15, 23, 42, 0.6); border: 1px solid rgba(255,255,255,0.08); border-radius: var(--radius-sm); padding: 5px 12px; font-size: 12px;">
+          <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+            <span style="font-size: 11px; color: var(--text-muted); font-weight: 500;">📦 核心分批:</span>
+            <div id="chart-core-batch-pills" style="display: flex; gap: 4px; flex-wrap: wrap;">
+              <!-- 动态插入: [🔥 全部 128核] [NUMA 0 (0~31)] ... [🚨 异常 Top 16] -->
+            </div>
+          </div>
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span style="font-size: 11px; color: var(--text-muted); font-weight: 500;">📶 核心排序:</span>
+            <select id="chart-core-sort-select" class="form-control form-control-sm" style="height: 24px; font-size: 11px; padding: 1px 6px; background: rgba(0,0,0,0.5); color: #f1f5f9; border-color: rgba(255,255,255,0.18);" onchange="app.onCoreSortChange(this.value)">
+              <option value="index">默认物理序号 (cpu0 ~ cpu127)</option>
+              <option value="peak">🔥 按峰值利用率倒序 (Top 异常置顶)</option>
+              <option value="avg">📊 按平均负载倒序</option>
+              <option value="soft">⚡ 按软中断倒序 (网络绑核诊断)</option>
+              <option value="iowait">💾 按I/O等待倒序 (慢盘诊断)</option>
+            </select>
+            <button type="button" class="btn btn-secondary btn-xs" id="btn-toggle-insights" onclick="app.toggleTopInsightsDrawer()" title="展开/收起 Top 异常核心根因深度诊断看板">
+              🧠 异常根因诊断 ▾
+            </button>
+          </div>
+        </div>
+
+        <!-- 🧠 Top 异常核心根因深度诊断看板 (可展开/折叠，包含五彩堆叠条与智能定性) -->
+        <div id="chart-top-insights-panel" style="display: none; flex-shrink: 0; background: rgba(10, 16, 28, 0.95); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: var(--radius-sm); padding: 8px 12px; font-size: 12px; box-shadow: 0 4px 16px rgba(0,0,0,0.4);">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+            <div style="display: flex; align-items: center; gap: 6px;">
+              <span style="font-size: 13px;">🧠</span>
+              <span style="font-weight: 600; color: #f1f5f9;">Top 异常核心根因深度图谱与智能诊断</span>
+              <span style="font-size: 11px; color: var(--text-dim);">(实时推断全核峰值偏斜与主要瓶颈，点击卡片可立即单核下钻)</span>
+            </div>
+            <div style="display: flex; align-items: center; gap: 10px;">
+              <span id="chart-insights-summary" style="font-size: 11px; color: #38bdf8;"></span>
+              <button type="button" class="btn-modal-action" style="font-size: 10px; padding: 1px 6px;" onclick="app.toggleTopInsightsDrawer()">✕</button>
+            </div>
+          </div>
+          <div id="chart-insights-cards" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 8px;">
+            <!-- 动态渲染 Top 4~6 异常核心诊断卡片 -->
+          </div>
         </div>
 
         <!-- 🌟 原生 Canvas 核心时序图表展示区 (分层双缓冲高性能架构) -->

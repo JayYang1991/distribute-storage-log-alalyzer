@@ -15,10 +15,11 @@ type NativeParseContext struct {
 	StartTime      string
 	EndTime        string
 	MaxPoints      int
-	BucketCount    int    // 时间分桶数 (用于 128 核热力图等超大日志的高性能分桶下采样，默认 800~1200)
-	CoreDrilldown  string // 单核下钻标识 (如 "cpu37")，指定时仅返回该核心详细指标
-	ViewMode       string // 期望视图模式 ("heatmap" | "line")
-	FileInfo       os.FileInfo
+	BucketCount     int    // 时间分桶数 (用于 128 核热力图等超大日志的高性能分桶下采样，默认 800~1200)
+	CoreDrilldown   string // 单核下钻标识 (如 "cpu37")，指定时仅返回该核心详细指标
+	ViewMode        string // 期望视图模式 ("heatmap" | "line")
+	MetricDimension string // 指标透视维度 ("util" | "kernel" | "io" | "user")
+	FileInfo        os.FileInfo
 }
 
 // NativeChartParser 所有 Go 原生时序解析插件必须遵循的接口契约

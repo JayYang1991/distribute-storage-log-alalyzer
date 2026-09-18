@@ -120,12 +120,83 @@ func TestMpstatHeatmap128CoresAndDrilldown(t *testing.T) {
 				t.Errorf("expected only 'all' series in slim heatmap response, got target %s", s.Target)
 			}
 		}
+		// 验证 CoreSummaries 汇总与智能定性推断
+		if len(resp.Heatmap.CoreSummaries) != numCores {
+			t.Fatalf("expected %d core summaries, got %d", numCores, len(resp.Heatmap.CoreSummaries))
+		}
+		found37 := false
+		for _, cs := range resp.Heatmap.CoreSummaries {
+			if cs.Core == "cpu37" {
+				found37 = true
+				if cs.PeakUtil < 99.0 {
+					t.Errorf("expected cpu37 peak util >= 99.0, got %.1f", cs.PeakUtil)
+				}
+				if cs.PeakUsr < 80.0 {
+					t.Errorf("expected cpu37 peak usr >= 80.0, got %.1f", cs.PeakUsr)
+				}
+				if cs.DominantCause != "usr" {
+					t.Errorf("expected cpu37 dominant cause 'usr', got '%s'", cs.DominantCause)
+				}
+			}
+		}
+		if !found37 {
+			t.Errorf("cpu37 summary missing from Heatmap.CoreSummaries")
+		}
+
 		if resp.ViewMode != "heatmap" {
 			t.Errorf("expected ViewMode heatmap, got %s", resp.ViewMode)
 		}
 	})
 
-	// 3. 测试单核下钻：指定 CoreDrilldown = "cpu37"
+	// 3. 测试指标维度透视：切换到 "kernel" 内核态与中断维度
+	t.Run("Metric Dimension kernel (%sys + %irq + %soft)", func(t *testing.T) {
+		resp, err := parser.ParseStream(context.Background(), NativeParseContext{
+			TargetFilePath:  logFile,
+			BucketCount:     20,
+			MetricDimension: "kernel",
+		})
+		if err != nil {
+			t.Fatalf("ParseStream kernel dimension failed: %v", err)
+		}
+		if resp.Heatmap == nil {
+			t.Fatalf("expected Heatmap to be populated, got nil")
+		}
+		if resp.Heatmap.Metric != "%kernel_irq" {
+			t.Errorf("expected metric '%%kernel_irq', got '%s'", resp.Heatmap.Metric)
+		}
+		if resp.Heatmap.MetricDimension != "kernel" {
+			t.Errorf("expected metric dimension 'kernel', got '%s'", resp.Heatmap.MetricDimension)
+		}
+
+		// 验证第 37 号核心在第 25 个时间点发生 15% 的内核态峰值 (sys=15.0)
+		has15Sys := false
+		for _, row := range resp.Heatmap.Matrix[37] {
+			if row >= 15.0 {
+				has15Sys = true
+				break
+			}
+		}
+		if !has15Sys {
+			t.Errorf("expected cpu37 to reflect >=15.0%% in kernel dimension matrix")
+		}
+	})
+
+	// 4. 测试指标维度透视：切换到 "io" I/O等待与窃取维度
+	t.Run("Metric Dimension io (%iowait + %steal)", func(t *testing.T) {
+		resp, err := parser.ParseStream(context.Background(), NativeParseContext{
+			TargetFilePath:  logFile,
+			BucketCount:     20,
+			MetricDimension: "io",
+		})
+		if err != nil {
+			t.Fatalf("ParseStream io dimension failed: %v", err)
+		}
+		if resp.Heatmap.Metric != "%iowait_steal" {
+			t.Errorf("expected metric '%%iowait_steal', got '%s'", resp.Heatmap.Metric)
+		}
+	})
+
+	// 5. 测试单核下钻：指定 CoreDrilldown = "cpu37"
 	t.Run("Single Core Drilldown cpu37", func(t *testing.T) {
 		resp, err := parser.ParseStream(context.Background(), NativeParseContext{
 			TargetFilePath: logFile,
