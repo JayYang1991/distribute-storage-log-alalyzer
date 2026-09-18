@@ -468,6 +468,11 @@
                 <select id="rules-category-filter" class="form-control form-control-sm" style="width: 150px; font-size: 12px;" onchange="app.onRulesCategoryFilter(this.value)">
                   <option value="">全部组件分类</option>
                 </select>
+                <select id="rules-status-filter" class="form-control form-control-sm" style="width: 120px; font-size: 12px;" onchange="app.onRulesStatusFilter(this.value)">
+                  <option value="">全部状态</option>
+                  <option value="enabled">仅已启用</option>
+                  <option value="disabled">仅已禁用</option>
+                </select>
               </div>
               <div style="display: flex; gap: 8px; flex-wrap: wrap;" id="admin-rule-actions">
                 <button class="btn btn-secondary btn-sm" onclick="app.openCategoryManagementModal();" title="管理组件分类类型与识别规则">🏷️ 组件分类管理</button>
@@ -1604,7 +1609,10 @@
             <label class="form-label">匹配特征表达式 (Pattern) *</label>
             <input type="text" class="form-control" id="rule-pattern" placeholder="例如：(?i)(osd down|heartbeat.*lost)" required>
           </div>
-          <div class="form-group">
+          <div class="form-group" style="display: flex; gap: 24px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; background: rgba(255, 255, 255, 0.02); padding: 8px 12px; border-radius: 6px; border: 1px solid var(--border-color);">
+            <label style="display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer;">
+              <input type="checkbox" id="rule-enabled" checked> <strong style="color: #34d399;">启用本规则</strong> (取消勾选则诊断全包时跳过本规则)
+            </label>
             <label style="display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer;">
               <input type="checkbox" id="rule-is-regex" checked> 按正则表达式匹配 (取消勾选则为精确字符串匹配)
             </label>

@@ -3255,6 +3255,27 @@ func (s *Server) handleRuleItem(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(rule)
 
+	case http.MethodPatch:
+		var patchReq struct {
+			Enabled *bool `json:"enabled"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&patchReq); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		rule, err := s.store.GetRule(ruleID)
+		if err != nil {
+			http.Error(w, "Rule not found", http.StatusNotFound)
+			return
+		}
+		if patchReq.Enabled != nil {
+			rule.Enabled = *patchReq.Enabled
+		}
+		rule.UpdatedAt = time.Now()
+		_ = s.store.SaveRule(rule)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(rule)
+
 	case http.MethodDelete:
 		_ = s.store.DeleteRule(ruleID)
 		w.WriteHeader(http.StatusOK)

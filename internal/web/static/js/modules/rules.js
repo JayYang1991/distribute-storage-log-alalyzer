@@ -349,6 +349,12 @@
     this.renderRules();
   },
 
+  onRulesStatusFilter(status) {
+    this.rulesStatusFilter = (status || "").trim();
+    this.rulesCurrentPage = 1;
+    this.renderRules();
+  },
+
   renderRules() {
     const tbody = document.querySelector("#table-rules tbody");
     if (!tbody) return;
@@ -361,6 +367,13 @@
         const cats = this.splitCategories(r.storage_type || "Generic").map(s => s.toLowerCase());
         return cats.includes(filterLower) || cats.includes("all");
       });
+    }
+    if (this.rulesStatusFilter) {
+      if (this.rulesStatusFilter === "enabled") {
+        list = list.filter(r => r.enabled !== false);
+      } else if (this.rulesStatusFilter === "disabled") {
+        list = list.filter(r => r.enabled === false);
+      }
     }
     if (this.rulesSearchQuery) {
       const q = this.rulesSearchQuery.toLowerCase();
@@ -426,6 +439,14 @@
           layerRoleCell += `<div style="margin-top: 2px;"><span class="badge" style="background: rgba(245, 158, 11, 0.12); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.3); font-size: 9.5px;" title="显式定向抑制: ${this.escape(r.suppresses.join(', '))}">⚡ 抑制 ${r.suppresses.length} 条</span></div>`;
         }
 
+        if (r.enabled === false) {
+          tr.style.opacity = "0.62";
+        }
+
+        const statusBadge = this.currentUser?.role === "admin"
+          ? `<span class="badge ${r.enabled !== false ? "badge-success" : "badge-danger"}" style="cursor: pointer; user-select: none; font-size: 11px; padding: 3px 8px;" onclick="app.toggleRuleEnabled('${r.id}', ${r.enabled === false})" title="点击快捷切换启用/禁用状态">${r.enabled !== false ? "🟢 已启用" : "⚪ 已禁用"}</span>`
+          : `<span class="badge ${r.enabled !== false ? "badge-success" : "badge-muted"}">${r.enabled !== false ? "已启用" : "已禁用"}</span>`;
+
         tr.innerHTML = `
           <td><strong>${this.escape(r.name)}</strong></td>
           <td>${this.splitCategories(r.storage_type || "Generic").map(c => `<span class="badge badge-info" style="margin: 1px 2px;">${this.escape(c)}</span>`).join("")}</td>
@@ -436,10 +457,13 @@
           <td><span class="badge badge-muted">${r.is_regex ? "正则" : "关键词"}</span></td>
           <td style="max-width: 260px;">${descText}${mappingBadge}</td>
           <td style="max-width: 260px; font-size: 12px; color: var(--text-muted);">${this.escape(r.suggestion)}</td>
-          <td><span class="badge ${r.enabled ? "badge-success" : "badge-muted"}">${r.enabled ? "已启用" : "已禁用"}</span></td>
+          <td>${statusBadge}</td>
           <td>
             ${this.currentUser?.role === "admin" ? `
-              <div style="display: flex; gap: 6px;">
+              <div style="display: flex; gap: 6px; align-items: center;">
+                <button class="btn ${r.enabled !== false ? 'btn-warning' : 'btn-success'} btn-sm" onclick="app.toggleRuleEnabled('${r.id}', ${r.enabled === false})" title="${r.enabled !== false ? '点击禁用该规则' : '点击启用该规则'}">
+                  ${r.enabled !== false ? '禁用' : '启用'}
+                </button>
                 <button class="btn btn-secondary btn-sm" onclick="app.openEditRuleModal('${r.id}')">编辑</button>
                 <button class="btn btn-danger btn-sm" onclick="app.deleteRule('${r.id}')">删除</button>
               </div>
@@ -538,6 +562,8 @@
     document.getElementById("rule-layer").value = "0";
     document.getElementById("rule-role").value = "origin";
     document.getElementById("rule-suppresses").value = "";
+    const enabledEl = document.getElementById("rule-enabled");
+    if (enabledEl) enabledEl.checked = true;
     document.getElementById("rule-pattern").value = "";
     document.getElementById("rule-is-regex").checked = true;
     document.getElementById("rule-file-path-pattern").value = "";
@@ -561,6 +587,8 @@
     document.getElementById("rule-layer").value = (r.layer !== undefined && r.layer !== null) ? r.layer : "0";
     document.getElementById("rule-role").value = r.role || "origin";
     document.getElementById("rule-suppresses").value = (r.suppresses && Array.isArray(r.suppresses)) ? r.suppresses.join(", ") : "";
+    const enabledEl = document.getElementById("rule-enabled");
+    if (enabledEl) enabledEl.checked = r.enabled !== false;
     document.getElementById("rule-pattern").value = r.pattern || "";
     document.getElementById("rule-is-regex").checked = !!r.is_regex;
     document.getElementById("rule-file-path-pattern").value = r.file_path_pattern || "";
@@ -589,6 +617,7 @@
     const role = document.getElementById("rule-role").value || "origin";
     const suppressesRaw = document.getElementById("rule-suppresses").value.trim();
     const suppresses = suppressesRaw ? suppressesRaw.split(/[,;\s]+/).map(s => s.trim()).filter(Boolean) : [];
+    const enabled = document.getElementById("rule-enabled") ? document.getElementById("rule-enabled").checked : true;
     const pattern = document.getElementById("rule-pattern").value.trim();
     const isRegex = document.getElementById("rule-is-regex").checked;
     const filePathPattern = document.getElementById("rule-file-path-pattern").value.trim();
@@ -649,7 +678,7 @@
         description: desc,
         value_mapping: mapping,
         suggestion: sugg,
-        enabled: true,
+        enabled,
       };
 
       const url = id ? `/api/rules/${id}` : "/api/rules";
@@ -660,6 +689,23 @@
       this.loadRules();
     } catch (e) {
       alert("保存规则失败: " + e.message);
+    }
+  },
+
+  async toggleRuleEnabled(id, enabled) {
+    const r = this.rules.find(x => x.id === id);
+    if (!r) return;
+    try {
+      const res = await this.api(`/api/rules/${id}`, "PATCH", { enabled: !!enabled });
+      if (!res.ok) {
+        const payload = { ...r, enabled: !!enabled };
+        const putRes = await this.api(`/api/rules/${id}`, "PUT", payload);
+        if (!putRes.ok) throw new Error(await putRes.text());
+      }
+      r.enabled = !!enabled;
+      this.renderRules();
+    } catch (e) {
+      alert("切换规则启用状态失败: " + e.message);
     }
   },
 
