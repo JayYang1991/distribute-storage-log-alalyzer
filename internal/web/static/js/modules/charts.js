@@ -718,12 +718,23 @@ print(json.dumps(result))
 
     const curGroup = this.activeChartState.currentGroup;
 
-    // 渲染各分组药丸（严格支持各核心维度分组，去掉“全部指标”混视）
+    // 渲染各分组药丸（严格支持各核心维度分组，注入专属语义图标）
+    const getGroupIcon = (name) => {
+      if (name.includes("利用率") || name.includes("综合")) return "🔥 ";
+      if (name.includes("用户态") || name.includes("应用")) return "🚀 ";
+      if (name.includes("内核") || name.includes("中断")) return "⚡ ";
+      if (name.includes("I/O") || name.includes("等待") || name.includes("窃取")) return "💾 ";
+      if (name.includes("空闲")) return "💤 ";
+      return "";
+    };
+
     availableGroups.forEach(g => {
       const pill = document.createElement("div");
       pill.className = `chart-group-pill ${curGroup === g.name ? "active" : ""}`;
+      pill.dataset.groupName = g.name;
       pill.title = g.desc ? `${g.desc} (${g.unit})` : (g.unit ? `量纲单位: ${g.unit}` : g.name);
-      pill.innerHTML = `${this.escape(g.name)}`;
+      const icon = getGroupIcon(g.name);
+      pill.innerHTML = `<span style="margin-right: 3px;">${icon}</span>${this.escape(g.name)}`;
       pill.onclick = () => this.selectChartGroup(g.name);
       container.appendChild(pill);
     });
@@ -743,8 +754,25 @@ print(json.dumps(result))
     const container = document.getElementById("chart-group-tabs");
     if (container) {
       container.querySelectorAll(".chart-group-pill").forEach(p => {
-        p.classList.toggle("active", p.innerText.trim() === groupName);
+        const targetName = p.dataset.groupName || p.innerText.trim();
+        p.classList.toggle("active", targetName === groupName);
       });
+    }
+
+    // 若当前是热力图模式 (或该分组建议为 heatmap)，自动映射切换热力图指标透视维度
+    if (this.activeChartState.viewMode === "heatmap" || (this.activeChartData?.heatmap && !this.activeChartState.coreDrilldown)) {
+      const dimMap = {
+        "CPU综合利用率": "util",
+        "用户态与应用负载": "user",
+        "内核系统态与中断": "kernel",
+        "I/O等待与虚拟化窃取": "io",
+        "空闲率": "idle",
+      };
+      if (dimMap[groupName]) {
+        this.activeChartState.metricDimension = dimMap[groupName];
+      }
+      await this.fetchAndRenderChart();
+      return;
     }
 
     // 命中前端 Session 级 Map 缓存：实现 0ms 瞬间换数据重绘！
@@ -1028,6 +1056,16 @@ print(json.dumps(result))
   switchMetricDimension(dim) {
     if (!dim) return;
     this.activeChartState.metricDimension = dim;
+    const groupNameMap = {
+      "util": "CPU综合利用率",
+      "user": "用户态与应用负载",
+      "kernel": "内核系统态与中断",
+      "io": "I/O等待与虚拟化窃取",
+      "idle": "空闲率",
+    };
+    if (groupNameMap[dim]) {
+      this.activeChartState.currentGroup = groupNameMap[dim];
+    }
     this.fetchAndRenderChart();
   },
 

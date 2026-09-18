@@ -919,6 +919,7 @@ type ChartGroupMeta struct {
 	Unit        string `json:"unit"`                  // 该分组统一单位，如 "ms"
 	Count       int    `json:"count"`                 // 包含的系列数量
 	Description string `json:"description,omitempty"`// 分组说明
+	ViewMode    string `json:"view_mode,omitempty"`  // 该分组推荐的视图模式 ("line" | "heatmap" | "bar")
 }
 
 // ChartAnomaly 突变异常点

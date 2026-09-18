@@ -242,4 +242,44 @@ func TestMpstatHeatmap128CoresAndDrilldown(t *testing.T) {
 			}
 		}
 	})
+
+	// 6. 测试指标维度透视：切换到 "idle" CPU空闲率维度
+	t.Run("Metric Dimension idle (%idle)", func(t *testing.T) {
+		resp, err := parser.ParseStream(context.Background(), NativeParseContext{
+			TargetFilePath:  logFile,
+			BucketCount:     20,
+			MetricDimension: "idle",
+		})
+		if err != nil {
+			t.Fatalf("ParseStream idle dimension failed: %v", err)
+		}
+		if resp.Heatmap == nil {
+			t.Fatalf("expected Heatmap to be populated, got nil")
+		}
+		if resp.Heatmap.Metric != "%idle" {
+			t.Errorf("expected metric '%%idle', got '%s'", resp.Heatmap.Metric)
+		}
+		if resp.Heatmap.MetricDimension != "idle" {
+			t.Errorf("expected metric dimension 'idle', got '%s'", resp.Heatmap.MetricDimension)
+		}
+	})
+
+	// 7. 测试通过 TargetGroup 自适应推断热力图维度
+	t.Run("TargetGroup auto-maps to Heatmap Dimension", func(t *testing.T) {
+		resp, err := parser.ParseStream(context.Background(), NativeParseContext{
+			TargetFilePath: logFile,
+			BucketCount:    20,
+			TargetGroup:    "内核系统态与中断",
+		})
+		if err != nil {
+			t.Fatalf("ParseStream TargetGroup mapping failed: %v", err)
+		}
+		if resp.Heatmap == nil {
+			t.Fatalf("expected Heatmap to be populated, got nil")
+		}
+		if resp.Heatmap.MetricDimension != "kernel" {
+			t.Errorf("expected TargetGroup '内核系统态与中断' to map to 'kernel', got '%s'", resp.Heatmap.MetricDimension)
+		}
+	})
 }
+

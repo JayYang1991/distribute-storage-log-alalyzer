@@ -2378,22 +2378,6 @@
             </div>
             <!-- 指标图例 -->
             <div id="chart-legend-container" style="display: flex; gap: 8px; flex-wrap: wrap; font-size: 12px;"></div>
-            <!-- 热力图专用指标维度透视切换器 (一键透视网络中断/IO慢盘/用户态) -->
-            <div id="chart-metric-dimension-group" style="display: none; align-items: center; gap: 4px;">
-              <span style="font-size: 11px; color: var(--text-dim); margin-right: 2px;">指标透视:</span>
-              <button type="button" class="btn btn-primary btn-xs" id="btn-dim-util" onclick="app.switchMetricDimension('util')" title="综合总利用率 (%usr + %nice + %sys + %soft + %iowait + %steal)">
-                🔥 综合总负载
-              </button>
-              <button type="button" class="btn btn-secondary btn-xs" id="btn-dim-kernel" onclick="app.switchMetricDimension('kernel')" title="内核系统态与软中断 (%sys + %soft + %irq) - 专查网卡中断绑核失衡与自旋锁争用">
-                ⚡ 内核与软中断
-              </button>
-              <button type="button" class="btn btn-secondary btn-xs" id="btn-dim-io" onclick="app.switchMetricDimension('io')" title="I/O等待与虚拟化窃取 (%iowait + %steal) - 专查存储慢盘阻塞与宿主机超卖">
-                💾 IO等待与窃取
-              </button>
-              <button type="button" class="btn btn-secondary btn-xs" id="btn-dim-user" onclick="app.switchMetricDimension('user')" title="用户态业务计算负载 (%usr + %nice) - 专查存储工作线程算力开销">
-                🚀 用户态负载
-              </button>
-            </div>
 
             <!-- 热力图色阶图例 -->
             <div id="chart-heatmap-legend-bar" style="display: none; align-items: center; gap: 10px; font-size: 11px;">

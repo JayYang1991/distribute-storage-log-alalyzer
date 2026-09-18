@@ -60,13 +60,13 @@ func (p *mpstatNativeParser) Match(rule *model.ChartScriptRule, filePath string)
 	return false
 }
 
-// 5 大核心 CPU 性能分组定义
+// 5 大核心 CPU 性能分组定义 (支持作为专属热力图维度或细分折线图)
 var defaultMpstatGroups = []model.ChartGroupMeta{
-	{ID: "cpu_util", Name: "CPU综合利用率", Unit: "%", Description: "整体及各核心实际计算负荷占比 (%util = 100 - %idle)"},
-	{ID: "cpu_user", Name: "用户态与应用负载", Unit: "%", Description: "应用程序代码执行占比 (%usr)、Nice 低优先级进程 (%nice) 及虚拟机访客模式 (%guest, %gnice)"},
-	{ID: "cpu_sys", Name: "内核系统态与中断", Unit: "%", Description: "操作系统内核态与系统调用耗时 (%sys)、硬件中断处理 (%irq) 与软件网络中断处理 (%soft)"},
-	{ID: "cpu_wait_steal", Name: "I/O等待与虚拟化窃取", Unit: "%", Description: "等待磁盘/网络 I/O 阻塞时间占比 (%iowait) 与被 Hypervisor 虚拟化层抢占窃取时间 (%steal)"},
-	{ID: "cpu_idle", Name: "空闲率", Unit: "%", Description: "CPU 处于无任何任务且无等待 I/O 状态的时间比例 (%idle)"},
+	{ID: "cpu_util", Name: "CPU综合利用率", Unit: "%", Description: "整体及各核心实际计算负荷占比 (%util = 100 - %idle)", ViewMode: "heatmap"},
+	{ID: "cpu_user", Name: "用户态与应用负载", Unit: "%", Description: "应用程序代码执行占比 (%usr)、Nice 低优先级进程 (%nice) 及虚拟机访客模式 (%guest, %gnice)", ViewMode: "heatmap"},
+	{ID: "cpu_sys", Name: "内核系统态与中断", Unit: "%", Description: "操作系统内核态与系统调用耗时 (%sys)、硬件中断处理 (%irq) 与软件网络中断处理 (%soft)", ViewMode: "heatmap"},
+	{ID: "cpu_wait_steal", Name: "I/O等待与虚拟化窃取", Unit: "%", Description: "等待磁盘/网络 I/O 阻塞时间占比 (%iowait) 与被 Hypervisor 虚拟化层抢占窃取时间 (%steal)", ViewMode: "heatmap"},
+	{ID: "cpu_idle", Name: "空闲率", Unit: "%", Description: "CPU 处于无任何任务且无等待 I/O 状态的时间比例 (%idle)", ViewMode: "heatmap"},
 }
 
 type mpstatMetricInfo struct {
@@ -706,8 +706,23 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		avgList := make([]float64, bucketCount)
 		p95List := make([]float64, bucketCount)
 
-		// 确定当前透视度量维度
+		// 确定当前透视度量维度 (若未显式指定 metric_dimension，自适应由 target_group 映射)
 		metricDim := strings.ToLower(strings.TrimSpace(pCtx.MetricDimension))
+		if metricDim == "" && pCtx.TargetGroup != "" {
+			switch pCtx.TargetGroup {
+			case "内核系统态与中断", "cpu_sys":
+				metricDim = "kernel"
+			case "I/O等待与虚拟化窃取", "cpu_wait_steal":
+				metricDim = "io"
+			case "用户态与应用负载", "cpu_user":
+				metricDim = "user"
+			case "空闲率", "cpu_idle":
+				metricDim = "idle"
+			case "CPU综合利用率", "cpu_util":
+				metricDim = "util"
+			}
+		}
+
 		metricLabel := "%util"
 		dimDisplayName := "综合利用率"
 		switch metricDim {
@@ -720,6 +735,9 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		case "user":
 			metricLabel = "%usr"
 			dimDisplayName = "用户态业务负载"
+		case "idle":
+			metricLabel = "%idle"
+			dimDisplayName = "CPU空闲率"
 		default:
 			metricDim = "util"
 			metricLabel = "%util"
@@ -772,6 +790,11 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 					v = 100.0
 				}
 				return v
+			case "idle":
+				if idle := cMap["%idle"]; i < len(idle) {
+					return idle[i]
+				}
+				return 0.0
 			default:
 				if util := cMap["%util"]; i < len(util) {
 					return util[i]
@@ -822,15 +845,20 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 					minVal = val
 				}
 
-				// 保留核心极端满载突变 (>=90%)
-				if val >= 90.0 && len(heatmapAnomalies) < 100 {
+				// 保留核心极端负荷突变 (空闲率 <=10% 或 其它维度负荷 >=90%)
+				isAnomaly := (metricDim != "idle" && val >= 90.0) || (metricDim == "idle" && val <= 10.0)
+				if isAnomaly && len(heatmapAnomalies) < 100 {
+					reason := fmt.Sprintf("%s %s达到 %.1f%%，处于极端高负荷激光线状态", coreName, dimDisplayName, val)
+					if metricDim == "idle" {
+						reason = fmt.Sprintf("%s %s降至 %.1f%%，处于极端严重饱和状态", coreName, dimDisplayName, val)
+					}
 					heatmapAnomalies = append(heatmapAnomalies, model.ChartAnomaly{
 						Time:       tStr,
 						Index:      midIdx,
 						Metric:     fmt.Sprintf("%s %s", coreName, dimDisplayName),
 						Value:      val,
 						Severity:   "CRITICAL",
-						Reason:     fmt.Sprintf("%s %s达到 %.1f%%，处于极端高负荷激光线状态", coreName, dimDisplayName, val),
+						Reason:     reason,
 						LineNumber: midIdx + 1,
 					})
 				}
