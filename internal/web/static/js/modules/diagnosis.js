@@ -21,6 +21,12 @@
 
     const body = document.getElementById("diag-modal-body");
     body.innerHTML = "<p style='color: var(--text-muted);'>正在加载诊断报告...</p>";
+    const modal = document.getElementById("modal-diagnosis");
+    if (modal) {
+      modal.classList.add("maximized");
+      const icon = document.getElementById("icon-diag-maximize");
+      if (icon) icon.textContent = "🗗";
+    }
     this.openModal("modal-diagnosis");
 
     try {
@@ -495,9 +501,6 @@
       <!-- 🎯 核心故障根因定位英雄卡片 -->
       ${rootCausesHeroHtml}
 
-      <!-- ⚡ 归档内日志突变模式识别专区 -->
-      ${mutationsHtml}
-
       <!-- 🤖 AI 智能根因分析与传播链 (RCA) 专区 -->
       <div class="ai-rca-card" id="diag-ai-card">
         <div class="ai-rca-header">
@@ -527,6 +530,9 @@
         </div>
       </div>
       <div>${eventsHtml}</div>
+
+      <!-- ⚡ 归档内日志突变模式识别专区 (放置在命中故障特征事件之后，默认折叠) -->
+      ${mutationsHtml}
 
       <hr style="border: none; border-top: 1px solid var(--border-color); margin: 20px 0;">
       <div id="diag-templates-section">
@@ -586,6 +592,16 @@
       body.style.display = "none";
       if (icon) icon.style.transform = "rotate(0deg)";
       if (hint) hint.innerText = "点击展开突变明细 ▾";
+    }
+  },
+
+  toggleDiagnosisMaximize() {
+    const modal = document.getElementById("modal-diagnosis");
+    if (!modal) return;
+    const isMax = modal.classList.toggle("maximized");
+    const icon = document.getElementById("icon-diag-maximize");
+    if (icon) {
+      icon.textContent = isMax ? "🗗" : "⛶";
     }
   },
 

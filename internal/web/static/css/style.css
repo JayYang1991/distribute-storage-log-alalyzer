@@ -595,11 +595,13 @@ tr:hover td {
   transition: width 0.2s ease, height 0.2s ease, max-width 0.2s ease, max-height 0.2s ease, border-radius 0.2s ease;
 }
 
-#modal-file-browser.maximized {
+#modal-file-browser.maximized,
+#modal-diagnosis.maximized {
   padding: 0 !important;
 }
 
-#modal-file-browser.maximized .modal-content {
+#modal-file-browser.maximized .modal-content,
+#modal-diagnosis.maximized .modal-content {
   width: 100vw !important;
   max-width: 100vw !important;
   height: 100vh !important;

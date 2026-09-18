@@ -1527,16 +1527,21 @@
   </div>
 
   <!-- 模态框 5: 故障诊断报告 -->
-  <div class="modal-overlay" id="modal-diagnosis">
-    <div class="modal-content" style="max-width: 860px; height: 85vh;">
-      <div class="modal-header" style="display: flex; justify-content: space-between; align-items: center;">
+  <div class="modal-overlay maximized" id="modal-diagnosis">
+    <div class="modal-content" style="max-width: 1280px; width: 95vw; height: 90vh; display: flex; flex-direction: column;">
+      <div class="modal-header" style="display: flex; justify-content: space-between; align-items: center; cursor: pointer; user-select: none;" ondblclick="app.toggleDiagnosisMaximize()" title="双击标题栏切换最大化/还原窗口">
         <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
           <h3 class="modal-title" id="diag-modal-title">🛡️ 分布式系统故障智能诊断报告</h3>
-          <button class="btn btn-secondary btn-sm" id="btn-re-diagnose" onclick="app.reDiagnoseCurrentReport()" title="使用最新的故障匹配规则与误报过滤配置重新诊断当前日志包并刷新报告" style="display: none; padding: 4px 10px; font-size: 12px; align-items: center; gap: 5px;">
+          <button class="btn btn-secondary btn-sm" id="btn-re-diagnose" onclick="event.stopPropagation(); app.reDiagnoseCurrentReport()" title="使用最新的故障匹配规则与误报过滤配置重新诊断当前日志包并刷新报告" style="display: none; padding: 4px 10px; font-size: 12px; align-items: center; gap: 5px;">
             <span id="btn-re-diagnose-icon">🔄</span> <span id="btn-re-diagnose-text">重新诊断</span>
           </button>
         </div>
-        <button class="modal-close" onclick="app.closeModal('modal-diagnosis')">&times;</button>
+        <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0;">
+          <button class="btn-modal-action" id="btn-diag-maximize" onclick="event.stopPropagation(); app.toggleDiagnosisMaximize()" title="最大化/还原窗口 (支持双击标题栏切换)">
+            <span id="icon-diag-maximize">🗗</span>
+          </button>
+          <button class="modal-close" onclick="event.stopPropagation(); app.closeModal('modal-diagnosis')" title="关闭窗口">&times;</button>
+        </div>
       </div>
       <div class="modal-body" id="diag-modal-body"></div>
     </div>
