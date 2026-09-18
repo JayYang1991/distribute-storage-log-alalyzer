@@ -212,17 +212,37 @@
 
     const renderGroupCard = (g) => {
       const sevClass = (g.severity || "warning").toLowerCase();
-      const maxInit = 20;
-      const initialEvents = g.events.slice(0, maxInit);
-      const extraEvents = g.events.slice(maxInit);
 
-      const renderEventItem = (ev, subIdx) => {
+      // 按日志时间戳与位置升序排序（最早在前，最晚在后）
+      const sortedEvents = [...(g.events || [])].sort((a, b) => {
+        const ta = a.timestamp ? (new Date(a.timestamp).getTime() || 0) : 0;
+        const tb = b.timestamp ? (new Date(b.timestamp).getTime() || 0) : 0;
+        if (ta && tb && ta !== tb) return ta - tb;
+        if (a.file_path === b.file_path && a.line_number && b.line_number) {
+          return a.line_number - b.line_number;
+        }
+        return 0;
+      });
+
+      const totalEvtCount = sortedEvents.length;
+
+      const renderEventItem = (ev, subIdx, timingType) => {
         const itemSevClass = (ev.severity || g.severity || "warning").toLowerCase();
+        let timingBadge = "";
+        if (timingType === 'earliest') {
+          timingBadge = `<span class="badge" style="background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35); font-size: 10px; margin-left: 6px;">⏱️ 首次发生 (最早)</span>`;
+        } else if (timingType === 'latest') {
+          timingBadge = `<span class="badge" style="background: rgba(245, 158, 11, 0.15); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.35); font-size: 10px; margin-left: 6px;">⏱️ 末次发生 (最晚)</span>`;
+        } else if (timingType === 'single') {
+          timingBadge = `<span class="badge" style="background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35); font-size: 10px; margin-left: 6px;">⏱️ 唯一命中</span>`;
+        }
+
         return `
-          <div class="diag-event-item ${itemSevClass}" style="margin-top: 10px; margin-bottom: 10px;">
+          <div class="diag-event-item ${itemSevClass}" style="margin-top: 8px; margin-bottom: 8px;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-wrap: wrap; gap: 6px;">
-              <div>
+              <div style="display: flex; align-items: center; flex-wrap: wrap;">
                 <span class="badge badge-${itemSevClass}">${ev.severity || g.severity}</span>
+                ${timingBadge}
                 <strong style="margin-left: 8px;">#${subIdx + 1} ${this.escape(ev.rule_name || g.rule_name)}</strong>
                 <span style="color: var(--text-dim); font-size: 11px; margin-left: 6px;">[组件: ${this.escape(ev.storage_type || g.storage_type)}]</span>
               </div>
@@ -258,20 +278,39 @@
         `;
       };
 
-      const initialHtml = initialEvents.map((ev, i) => renderEventItem(ev, i)).join("");
-      let extraHtml = "";
-      if (extraEvents.length > 0) {
-        extraHtml = `
-          <div id="${g.id}-extra" style="display: none;">
-            ${extraEvents.map((ev, i) => renderEventItem(ev, maxInit + i)).join("")}
+      let eventsListHtml = "";
+      if (totalEvtCount <= 1) {
+        eventsListHtml = sortedEvents.map((ev, i) => renderEventItem(ev, i, 'single')).join("");
+      } else if (totalEvtCount === 2) {
+        eventsListHtml = renderEventItem(sortedEvents[0], 0, 'earliest') +
+                         renderEventItem(sortedEvents[1], 1, 'latest');
+      } else {
+        // 大于 2 条：只展示最早的一条和最晚的一条，中间的全部折叠省略
+        const earliest = sortedEvents[0];
+        const latest = sortedEvents[totalEvtCount - 1];
+        const middle = sortedEvents.slice(1, totalEvtCount - 1);
+
+        eventsListHtml = `
+          ${renderEventItem(earliest, 0, 'earliest')}
+          <div class="diag-omitted-divider" style="margin: 12px 0; text-align: center; position: relative;">
+            <div style="border-top: 1px dashed rgba(148, 163, 184, 0.25); position: absolute; top: 50%; left: 0; right: 0; z-index: 1;"></div>
+            <div style="position: relative; z-index: 2; display: inline-flex; align-items: center; gap: 8px; background: #0f172a; padding: 4px 14px; border-radius: 20px; border: 1px solid rgba(148, 163, 184, 0.35); font-size: 11.5px; color: #94a3b8;">
+              <span>⏳ 中间已省略 <strong>${middle.length}</strong> 处相同特征异常事件</span>
+              <button class="btn btn-xs btn-outline" id="${g.id}-omitted-toggle-btn" onclick="event.stopPropagation(); app.toggleOmittedDiagEvents('${g.id}')" style="font-size: 10.5px; padding: 1px 7px; margin-left: 4px;" title="查看中间被省略的异常事件明细">
+                <span id="${g.id}-omitted-btn-text">展开中间明细 ▾</span>
+              </button>
+            </div>
           </div>
-          <div id="${g.id}-more-btn" style="text-align: center; margin-top: 10px; margin-bottom: 6px;">
-            <button class="btn btn-xs btn-outline" style="font-size: 11px; padding: 3px 12px;" onclick="event.stopPropagation(); app.showMoreDiagSubEvents('${g.id}')">
-              🔽 展开剩余 ${extraEvents.length} 处匹配明细...
-            </button>
+          <div id="${g.id}-omitted-container" style="display: none; padding-left: 8px; border-left: 2px dashed rgba(148, 163, 184, 0.25); margin: 6px 0 6px 12px;">
+            ${middle.map((ev, i) => renderEventItem(ev, i + 1, '')).join("")}
           </div>
+          ${renderEventItem(latest, totalEvtCount - 1, 'latest')}
         `;
       }
+
+      const hitBadgeText = totalEvtCount > 2
+        ? `命中 ${totalEvtCount} 处 (展示首末2条)`
+        : `命中 ${totalEvtCount} 处`;
 
       return `
         <div class="diag-rule-group ${sevClass} ${g.suppressed ? 'rca-suppressed-group' : 'rca-active-group'}" id="${g.id}">
@@ -285,7 +324,7 @@
                 ${g.suppressed ? `<span class="badge" style="background: rgba(148, 163, 184, 0.15); color: #94a3b8; border: 1px solid rgba(148, 163, 184, 0.3); font-size: 10px;" title="${this.escape(g.supp_reason || '')}">💤 次生抑制: 由【${this.escape(g.suppressed_by || '底层故障')}】收敛</span>` : ''}
                 <strong style="font-size: 14px; color: #f8fafc;">${this.escape(g.rule_name)}</strong>
                 <span style="color: var(--text-dim); font-size: 11px;">[组件: ${this.escape(g.storage_type)}]</span>
-                <span class="badge badge-primary" style="font-size: 11px; padding: 2px 7px;">命中 ${g.events.length} 处</span>
+                <span class="badge badge-primary" style="font-size: 11px; padding: 2px 7px;">${hitBadgeText}</span>
                 <span style="font-size: 11px; color: var(--text-muted);">涉及 ${g.files.size} 个日志文件</span>
               </div>
               <div style="display: flex; align-items: center; gap: 4px; font-size: 12px; color: #38bdf8;">
@@ -296,8 +335,7 @@
 
           <div class="diag-rule-body" id="${g.id}-body" style="display: none;">
             <div class="diag-sub-events-container" style="padding-top: 6px;">
-              ${initialHtml}
-              ${extraHtml}
+              ${eventsListHtml}
             </div>
           </div>
         </div>
@@ -555,6 +593,20 @@
       if (drawerBody) drawerBody.style.display = "none";
       if (icon) icon.style.transform = "rotate(0deg)";
       if (hint) hint.innerText = "点击展开伴生明细 ▾";
+    }
+  },
+
+  toggleOmittedDiagEvents(groupId) {
+    const container = document.getElementById(`${groupId}-omitted-container`);
+    const btnText = document.getElementById(`${groupId}-omitted-btn-text`);
+    if (!container) return;
+    const isHidden = container.style.display === "none";
+    if (isHidden) {
+      container.style.display = "block";
+      if (btnText) btnText.innerText = "收起中间明细 ▴";
+    } else {
+      container.style.display = "none";
+      if (btnText) btnText.innerText = "展开全部中间明细 ▾";
     }
   },
 

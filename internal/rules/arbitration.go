@@ -309,17 +309,28 @@ func ArbitrateReportEvents(report *model.DiagnosisReport, availableRules []*mode
 		// 检查同层其他候选：是作为并列多根因保留，还是作为同层反压现象收敛
 		for _, other := range unsuppressed[1:] {
 			if isIndependentRootCause(primaryRoot, other) {
-				// 并列独立根因（例如 L1 硬件层同时发生磁盘损坏与物理网卡断开）
+				// 并列独立根因（例如 L1 硬件层同时发生磁盘损坏与物理网卡断开，或不同组件独立故障）
 				other.isRootCause = true
-			} else {
-				// 判定为同层次生反压现象，进行收敛
+			} else if other.role == model.RuleRoleSymptom {
+				// 明确为伴生表象角色，进行同层反压收敛
 				other.suppressed = true
 				other.suppressedBy = primaryRoot.ruleName
-				if other.role == model.RuleRoleSymptom {
-					other.suppReason = fmt.Sprintf("由同层核心故障【%s】的反压次生现象收敛", primaryRoot.ruleName)
-				} else {
-					other.suppReason = fmt.Sprintf("由同层核心故障【%s】按时序因果先后收敛", primaryRoot.ruleName)
-				}
+				other.suppReason = fmt.Sprintf("由同层核心故障【%s】的反压次生现象收敛", primaryRoot.ruleName)
+			} else if other.layer > primaryRoot.layer {
+				// 处于较高层级，进行时序反压收敛
+				other.suppressed = true
+				other.suppressedBy = primaryRoot.ruleName
+				other.suppReason = fmt.Sprintf("由核心故障【%s】按时序因果先后收敛", primaryRoot.ruleName)
+			} else if strings.EqualFold(primaryRoot.storageType, other.storageType) &&
+				!other.firstSeen.IsZero() && !primaryRoot.firstSeen.IsZero() &&
+				other.firstSeen.After(primaryRoot.firstSeen.Add(2*time.Second)) {
+				// 同组件下后发生的次生级联事件收敛
+				other.suppressed = true
+				other.suppressedBy = primaryRoot.ruleName
+				other.suppReason = fmt.Sprintf("由同组件核心故障【%s】按时序因果先后收敛", primaryRoot.ruleName)
+			} else {
+				// 同为 origin 原发故障且时序并发或不同模块，保留为并列显式故障！
+				other.isRootCause = true
 			}
 		}
 	}
@@ -365,7 +376,15 @@ func ArbitrateReportEvents(report *model.DiagnosisReport, availableRules []*mode
 
 // isIndependentRootCause 判断两个候选规则是否为独立的并列根因
 func isIndependentRootCause(r1, r2 *ruleGroup) bool {
-	// 必须处于同一物理底层 (L1 或 L2)
+	// 检查是否分属不同的组件分类 (例如 Ceph vs Kubernetes 或 Kafka vs ClickHouse)
+	if r1.storageType != "" && r2.storageType != "" &&
+		!strings.EqualFold(r1.storageType, r2.storageType) &&
+		!strings.EqualFold(r1.storageType, "Generic") &&
+		!strings.EqualFold(r2.storageType, "Generic") {
+		return true
+	}
+
+	// 必须处于物理底层 (L1 或 L2)
 	if r1.layer != r2.layer || r1.layer > model.LayerKernel {
 		return false
 	}

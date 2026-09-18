@@ -290,8 +290,8 @@ func (e *Engine) DiagnoseDirectory(archiveID, userID, archiveName, rootDir strin
 		AnalyzedAt:      time.Now(),
 	}
 
-	// 限制最多记录 500 条事件以避免极端大日志爆内存
-	maxEvents := 500
+	// 限制最多记录 2000 条事件以避免极端大日志爆内存，同时保证多规则不被单一规则刷屏挤占
+	maxEvents := 2000
 
 	// 1. 快速遍历收集所有待分析的目标日志文件
 	var tasks []fileTask
@@ -507,6 +507,7 @@ func (e *Engine) diagnoseFileWithPlan(archiveID, relPath, filePath string, limit
 	lineLowerBuf := make([]byte, 0, 1024)
 	hitSet := make([]bool, len(plan.CompiledRules))
 	candidateBuf := make([]*compiledRule, 0, 32)
+	ruleHitPerFile := make(map[string]int)
 
 	for scanner.Scan() {
 		lineNum++
@@ -562,6 +563,12 @@ func (e *Engine) diagnoseFileWithPlan(archiveID, relPath, filePath string, limit
 			}
 
 			if matched {
+				if ruleHitPerFile[cr.rule.ID] >= 50 {
+					// 单个文件内同一规则采样 50 条已足够定位首末事件，避免单规则刷屏耗尽全包配额
+					continue
+				}
+				ruleHitPerFile[cr.rule.ID]++
+
 				// 误报过滤：若命中该分类对应的误报过滤白名单，自动抑制告警
 				if plan.NoiseIndex != nil {
 					if hit, _ := plan.NoiseIndex.Match(relPath, lineStr); hit {
