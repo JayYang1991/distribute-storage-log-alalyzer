@@ -1252,6 +1252,9 @@
           </button>
         </div>
         <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0;">
+          <button id="btn-return-diagnosis" class="btn btn-primary btn-sm" style="display: none; align-items: center; gap: 4px; padding: 4px 10px; font-size: 12px;" onclick="event.stopPropagation(); app.closeModal('modal-file-browser')" title="返回故障诊断报告">
+            ◀ 返回诊断报告
+          </button>
           <button class="btn-modal-action" id="btn-file-browser-maximize" onclick="event.stopPropagation(); app.toggleFileBrowserMaximize()" title="最大化占满浏览器 (支持双击标题栏切换)">
             <span id="icon-file-browser-maximize">⛶</span>
           </button>

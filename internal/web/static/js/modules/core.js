@@ -167,7 +167,11 @@ const app = {
         activeDropdown.style.display = "none";
         return;
       }
-      const activeModals = Array.from(document.querySelectorAll(".modal-overlay.active"));
+      const activeModals = Array.from(document.querySelectorAll(".modal-overlay.active")).sort((a, b) => {
+        const za = parseInt(window.getComputedStyle(a).zIndex, 10) || 1000;
+        const zb = parseInt(window.getComputedStyle(b).zIndex, 10) || 1000;
+        return za - zb;
+      });
       if (activeModals.length > 0) {
         const topModal = activeModals[activeModals.length - 1];
         // 模态框防误触：按 Escape 键不退出弹窗，触发轻微弹性缩放提示用户需点击关闭按钮退出
@@ -759,6 +763,17 @@ const app = {
   openModal(id) {
     const el = document.getElementById(id);
     if (el) {
+      // 动态提升 z-index 堆叠层级：确保新打开的模态框永远层叠在已有激活模态框之上
+      let maxZ = 1000;
+      document.querySelectorAll(".modal-overlay.active").forEach(m => {
+        if (m !== el) {
+          const z = parseInt(window.getComputedStyle(m).zIndex, 10);
+          if (!isNaN(z) && z >= maxZ) {
+            maxZ = z + 10;
+          }
+        }
+      });
+      el.style.zIndex = maxZ;
       el.classList.add("active");
       document.body.style.overflow = "hidden";
       setTimeout(() => {
@@ -770,7 +785,10 @@ const app = {
 
   closeModal(id) {
     const el = document.getElementById(id);
-    if (el) el.classList.remove("active");
+    if (el) {
+      el.classList.remove("active");
+      el.style.zIndex = "";
+    }
     if (!document.querySelector(".modal-overlay.active")) {
       document.body.style.overflow = "";
     }
@@ -779,6 +797,7 @@ const app = {
   closeAllModals() {
     document.querySelectorAll(".modal-overlay.active").forEach(el => {
       el.classList.remove("active");
+      el.style.zIndex = "";
     });
     document.body.style.overflow = "";
   },

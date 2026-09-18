@@ -183,7 +183,10 @@
                     <div style="display: flex; align-items: center; gap: 8px;">
                       ${rep.archive_id && rc.file_path ? `
                         <button class="btn btn-xs btn-primary" style="font-size: 11px; padding: 3px 8px;"
-                          onclick="event.stopPropagation(); app.openViewerAndJump('${this.escape(rep.archive_id)}', '${this.escape(rc.file_path)}', ${rc.line_number})"
+                          onclick="event.stopPropagation(); app.openViewerAndJump(this.dataset.arch, this.dataset.path, parseInt(this.dataset.line, 10))"
+                          data-arch="${this.escape(rep.archive_id)}"
+                          data-path="${this.escape(rc.file_path)}"
+                          data-line="${rc.line_number || 1}"
                           title="在解包查看器中定位此行并阅读上下文">👁️ 查看日志上下文</button>
                       ` : ''}
                       <span style="font-size: 11px; color: var(--text-dim);">${this.escape(rc.timestamp || '')}</span>
@@ -255,7 +258,10 @@
               <div style="display: flex; align-items: center; gap: 8px;">
                 ${rep.archive_id && ev.file_path ? `
                   <button class="btn btn-xs btn-primary" style="font-size: 10px; padding: 2px 7px;" 
-                    onclick="event.stopPropagation(); app.openViewerAndJump('${this.escape(rep.archive_id)}', '${this.escape(ev.file_path)}', ${ev.line_number})" 
+                    onclick="event.stopPropagation(); app.openViewerAndJump(this.dataset.arch, this.dataset.path, parseInt(this.dataset.line, 10))"
+                    data-arch="${this.escape(rep.archive_id)}"
+                    data-path="${this.escape(ev.file_path)}"
+                    data-line="${ev.line_number || 1}"
                     title="在解包查看器中定位此行并阅读上下文">👁️ 定位查看</button>
                 ` : ''}
                 <button class="btn btn-xs" style="background: rgba(239, 68, 68, 0.1); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.25); font-size: 10px; padding: 2px 6px; cursor: pointer;" 
@@ -744,7 +750,10 @@
         if (hasJumpTarget) {
           sampleTd = `
             <td style="font-family: monospace; font-size: 11px; cursor: pointer; max-width: 380px;"
-                onclick="app.openViewerAndJump('${this.escape(targetArchID)}', '${this.escape(sampleFile)}', ${sampleLine})"
+                onclick="app.openViewerAndJump(this.dataset.arch, this.dataset.path, parseInt(this.dataset.line, 10))"
+                data-arch="${this.escape(targetArchID)}"
+                data-path="${this.escape(sampleFile)}"
+                data-line="${sampleLine}"
                 title="点击在解包查看器中直达 ${this.escape(sampleFile)} 第 ${sampleLine} 行">
               <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 2px;">
                 <span style="color: #38bdf8; font-size: 10px;">📄 ${this.escape(sampleFile)} : L${sampleLine}</span>
@@ -1517,7 +1526,10 @@
               <div style="cursor: pointer; padding: 6px 10px; border-radius: 6px; background: rgba(15, 23, 42, 0.5); border: 1px solid rgba(56, 189, 248, 0.25); transition: all 0.2s;"
                    onmouseover="this.style.background='rgba(56, 189, 248, 0.12)'; this.style.borderColor='rgba(56, 189, 248, 0.6)';"
                    onmouseout="this.style.background='rgba(15, 23, 42, 0.5)'; this.style.borderColor='rgba(56, 189, 248, 0.25)';"
-                   onclick="app.openViewerAndJump('${this.escape(targetArchID)}', '${this.escape(sampleFile)}', ${sampleLine})"
+                   onclick="app.openViewerAndJump(this.dataset.arch, this.dataset.path, parseInt(this.dataset.line, 10))"
+                   data-arch="${this.escape(targetArchID)}"
+                   data-path="${this.escape(sampleFile)}"
+                   data-line="${sampleLine}"
                    title="点击在解包查看器中直达 ${this.escape(sampleFile)} 第 ${sampleLine} 行">
                 <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px;">
                   <span style="color: #38bdf8; font-size: 11px; font-weight: 600;">

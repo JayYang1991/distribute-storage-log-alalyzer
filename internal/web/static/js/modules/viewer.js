@@ -5,7 +5,7 @@
   Object.assign(app, {
   // ================= 在线文件树与日志查看 =================
 
-  async viewFiles(archiveID, targetFilePath = "") {
+  async viewFiles(archiveID, targetFilePath = "", targetLine = 0, keyword = "") {
     this.currentViewingArchiveID = archiveID;
     this.currentViewingFile = null;
     this.browserFiles = [];
@@ -137,7 +137,14 @@
       this.renderFileTree(archiveID, this.browserFiles);
 
       if (fileToOpen) {
-        this.loadFileContent(archiveID, fileToOpen.relative_path, fileToOpen.size);
+        this.loadFileContent(archiveID, fileToOpen.relative_path, fileToOpen.size, targetLine, keyword);
+      }
+
+      // 根据是否从诊断报告界面唤起，动态控制“◀ 返回诊断报告”按钮的展示
+      const retBtn = document.getElementById("btn-return-diagnosis");
+      const diagModal = document.getElementById("modal-diagnosis");
+      if (retBtn) {
+        retBtn.style.display = (diagModal && diagModal.classList.contains("active")) ? "inline-flex" : "none";
       }
 
       // 检查并恢复用户偏好的全屏最大化状态
@@ -1709,11 +1716,23 @@
   },
 
   // 跨页面或从搜索结果中打开日志查看器并直达指定行
-  async openViewerAndJump(archiveID, relPath, lineNo, keyword = "") {
-    await this.viewFiles(archiveID);
-    this.ensureParentDirsExpanded(relPath);
-    this.renderFileTree(archiveID, this.browserFiles, this.currentTreeFilter);
-    this.loadFileContent(archiveID, relPath, 0, lineNo, keyword);
+  async openViewerAndJump(archiveID, relPath, lineNo = 0, keyword = "") {
+    if (!archiveID || !relPath) return;
+    const browserModal = document.getElementById("modal-file-browser");
+    if (browserModal && browserModal.classList.contains("active") && this.currentViewingArchiveID === archiveID && this.browserFiles && this.browserFiles.length > 0) {
+      let fileToOpen = this.browserFiles.find(f => !f.is_directory && f.relative_path === relPath);
+      if (!fileToOpen) {
+        fileToOpen = this.browserFiles.find(f => !f.is_directory && (f.relative_path.endsWith(relPath) || relPath.endsWith(f.relative_path)));
+      }
+      const actualPath = fileToOpen ? fileToOpen.relative_path : relPath;
+      const actualSize = fileToOpen ? fileToOpen.size : 0;
+      this.ensureParentDirsExpanded(actualPath);
+      this.renderFileTree(archiveID, this.browserFiles, this.currentTreeFilter);
+      this.loadFileContent(archiveID, actualPath, actualSize, lineNo, keyword);
+      this.openModal("modal-file-browser");
+    } else {
+      await this.viewFiles(archiveID, relPath, lineNo, keyword);
+    }
   },
 
   // 下载指定归档包内的具体日志文件
