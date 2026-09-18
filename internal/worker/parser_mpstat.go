@@ -670,11 +670,163 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 	// 排序 CPU 目标：all 置顶，其余按 cpu0, cpu1, cpu2... 自然数排序
 	sortCPUTargets(finalCPUOrder)
 
+	pureCores := make([]string, 0, len(finalCPUOrder))
+	for _, cpuTarget := range finalCPUOrder {
+		if cpuTarget != "all" {
+			pureCores = append(pureCores, cpuTarget)
+		}
+	}
+
+	rawTotal := len(finalTimestamps)
+	var heatmapData *model.ChartHeatmapData
+	var heatmapAnomalies []model.ChartAnomaly
+
+	// 当存在多个物理/逻辑核心时，构建 128 核时序热力图与全核分位数概览 (保峰时间分桶下采样)
+	if len(pureCores) > 1 && rawTotal > 0 {
+		bucketCount := pCtx.BucketCount
+		if bucketCount <= 0 {
+			bucketCount = 1000 // 默认 1000 桶，兼顾全屏精度与秒级传输
+		}
+		if bucketCount > rawTotal {
+			bucketCount = rawTotal
+		}
+		if bucketCount <= 0 {
+			bucketCount = 1
+		}
+
+		numCores := len(pureCores)
+		matrix := make([][]float64, numCores)
+		for c := 0; c < numCores; c++ {
+			matrix[c] = make([]float64, bucketCount)
+		}
+
+		bucketTimestamps := make([]string, bucketCount)
+		maxList := make([]float64, bucketCount)
+		minList := make([]float64, bucketCount)
+		avgList := make([]float64, bucketCount)
+		p95List := make([]float64, bucketCount)
+
+		for b := 0; b < bucketCount; b++ {
+			sIdx := (b * rawTotal) / bucketCount
+			eIdx := ((b + 1) * rawTotal) / bucketCount
+			if eIdx <= sIdx {
+				eIdx = sIdx + 1
+			}
+			if eIdx > rawTotal {
+				eIdx = rawTotal
+			}
+
+			midIdx := (sIdx + eIdx) / 2
+			if midIdx >= rawTotal {
+				midIdx = rawTotal - 1
+			}
+			tStr := finalTimestamps[midIdx]
+			bucketTimestamps[b] = tStr
+
+			coreValsAtBucket := make([]float64, numCores)
+			sumVal := 0.0
+			minVal := 100.0
+			maxVal := 0.0
+
+			for cIdx, coreName := range pureCores {
+				coreData := finalCPUMetrics[coreName]["%util"]
+				peak := 0.0
+				if len(coreData) > 0 {
+					for i := sIdx; i < eIdx && i < len(coreData); i++ {
+						v := coreData[i]
+						if v > peak {
+							peak = v
+						}
+					}
+				}
+				val := math.Round(peak*10) / 10
+				matrix[cIdx][b] = val
+				coreValsAtBucket[cIdx] = val
+
+				sumVal += val
+				if val > maxVal {
+					maxVal = val
+				}
+				if val < minVal {
+					minVal = val
+				}
+
+				// 保留核心极端满载突变 (>=90%)
+				if val >= 90.0 && len(heatmapAnomalies) < 100 {
+					heatmapAnomalies = append(heatmapAnomalies, model.ChartAnomaly{
+						Time:       tStr,
+						Index:      midIdx,
+						Metric:     fmt.Sprintf("%s 综合利用率", coreName),
+						Value:      val,
+						Severity:   "CRITICAL",
+						Reason:     fmt.Sprintf("%s 综合利用率达到 %.1f%%，处于极端高负荷激光线状态", coreName, val),
+						LineNumber: midIdx + 1,
+					})
+				}
+			}
+
+			avgVal := sumVal / float64(numCores)
+			maxList[b] = math.Round(maxVal*10) / 10
+			minList[b] = math.Round(minVal*10) / 10
+			avgList[b] = math.Round(avgVal*10) / 10
+
+			sorted := make([]float64, numCores)
+			copy(sorted, coreValsAtBucket)
+			sort.Float64s(sorted)
+			p95Idx := int(math.Floor(0.95 * float64(numCores-1)))
+			p95List[b] = math.Round(sorted[p95Idx]*10) / 10
+		}
+
+		heatmapData = &model.ChartHeatmapData{
+			Cores:      pureCores,
+			Timestamps: bucketTimestamps,
+			Matrix:     matrix,
+			Quantiles: model.ChartQuantiles{
+				Max: maxList,
+				P95: p95List,
+				Avg: avgList,
+				Min: minList,
+			},
+			Metric: "%util",
+		}
+	}
+
+	// 确定需要生成折线 Series 的目标范围 (投影剪枝以实现秒级瘦身出图)
+	var targetsToGenerate []string
+	isDrilldown := false
+	viewMode := "heatmap"
+
+	if pCtx.CoreDrilldown != "" {
+		// 单核下钻模式：仅生成该特定单核与整体对比
+		isDrilldown = true
+		viewMode = "line"
+		targetsToGenerate = []string{"all", pCtx.CoreDrilldown}
+	} else if pCtx.ViewMode == "line" {
+		// 显式指定全量折线模式
+		targetsToGenerate = finalCPUOrder
+		viewMode = "line"
+	} else if heatmapData != nil && (len(pureCores) > 8 || pCtx.ViewMode == "heatmap" || pCtx.BucketCount > 0) {
+		// 默认 128 核热力图主视图：仅生成 "all" 汇总系列以极致瘦身传输载荷 (<500KB)
+		targetsToGenerate = []string{"all"}
+		viewMode = "heatmap"
+	} else {
+		// 核心数较少 (<=8核) 时，保留所有核心系列同时附带热力图，兼容性更佳
+		targetsToGenerate = finalCPUOrder
+		if heatmapData != nil {
+			viewMode = "heatmap"
+		} else {
+			viewMode = "line"
+		}
+	}
+
 	// 构建 Series 列表
 	var series []model.ChartSeries
 
-	for _, cpuTarget := range finalCPUOrder {
+	for _, cpuTarget := range targetsToGenerate {
 		cpuData := finalCPUMetrics[cpuTarget]
+		if cpuData == nil {
+			continue
+		}
 		for _, metricKey := range defaultMpstatMetricOrder {
 			meta, ok := defaultMpstatMetricMap[metricKey]
 			if !ok {
@@ -751,18 +903,30 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		}
 	}
 
-	rawTotal := len(finalTimestamps)
+	chartTitle := "Linux mpstat CPU 多核时序性能分析"
+	chartDesc := "Go 原生流式高性能多核 CPU 解析引擎，涵盖全局负载及各独立核心在综合利用率、用户态、内核态、I/O等待及空闲率等多维度呈现"
+	if isDrilldown {
+		chartTitle = fmt.Sprintf("Linux mpstat CPU 单核深度指标分析 (%s)", pCtx.CoreDrilldown)
+		chartDesc = fmt.Sprintf("已下钻深度剖析核心 %s，展示其在综合利用率、用户态、内核态、I/O 等待等细分指标并与整机全局平均对比", pCtx.CoreDrilldown)
+	} else if heatmapData != nil {
+		chartTitle = fmt.Sprintf("Linux mpstat CPU %d 核全景时序热力图", len(pureCores))
+		chartDesc = fmt.Sprintf("Go 原生流式并发引擎，宏观掌控 %d 核心时序冷热分布、突变激光线与上方全核 Max/Avg 分位数趋势带 (支持点击任意核心下钻)", len(pureCores))
+	}
+
 	resp := &model.ChartDataResponse{
-		Title:       "Linux mpstat CPU 多核时序性能分析",
-		Description: "Go 原生流式高性能多核 CPU 解析引擎，涵盖全局负载及各独立核心在综合利用率、用户态、内核态、I/O等待及空闲率等多维度呈现",
+		Title:       chartTitle,
+		Description: chartDesc,
 		XAxis: model.ChartXAxis{
 			Label: "采样时间",
 			Type:  "time",
 			Data:  finalTimestamps,
 		},
-		Groups:      finalGroups,
-		Series:      series,
-		TotalPoints: rawTotal,
+		Groups:       finalGroups,
+		Series:       series,
+		TotalPoints:  rawTotal,
+		Heatmap:      heatmapData,
+		SelectedCore: pCtx.CoreDrilldown,
+		ViewMode:     viewMode,
 	}
 
 	// 1. 基于原始高精数据检测异常突变
@@ -819,7 +983,7 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		}
 	}
 
-	// 补充通用统计学突变检测
+	// 补充通用统计学突变检测与热力图峰值突变
 	groupSeriesMap := make(map[string][]model.ChartSeries)
 	for _, s := range series {
 		groupSeriesMap[s.Group] = append(groupSeriesMap[s.Group], s)
@@ -830,18 +994,27 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 			allRawAnomalies = append(allRawAnomalies, gAnomalies...)
 		}
 	}
+	allRawAnomalies = append(allRawAnomalies, heatmapAnomalies...)
 	resp.Anomalies = allRawAnomalies
 
 	// 2. 极值降采样 (保证 100% 突变保留)
 	if rawTotal > maxPoints {
 		downsampledResp := downsampleMinMax(*resp, maxPoints)
 		downsampledResp.Downsampled = true
-		downsampledResp.Resolution = fmt.Sprintf("Go原生 mpstat 引擎 (多核并行 %d核并发, 降采样全景 %d点)", numWorkers, len(downsampledResp.XAxis.Data))
+		if heatmapData != nil {
+			downsampledResp.Resolution = fmt.Sprintf("Go原生 mpstat 引擎 (多核并行 %d核并发, 128核热力图 %d桶, 极值降采样 %d点)", numWorkers, len(heatmapData.Timestamps), len(downsampledResp.XAxis.Data))
+		} else {
+			downsampledResp.Resolution = fmt.Sprintf("Go原生 mpstat 引擎 (多核并行 %d核并发, 降采样全景 %d点)", numWorkers, len(downsampledResp.XAxis.Data))
+		}
 		resp = &downsampledResp
 	} else {
 		resp.Downsampled = false
 		if rawTotal > 0 {
-			resp.Resolution = fmt.Sprintf("Go原生 mpstat 引擎 (多核并行 %d核并发, 高精原始 %d点)", numWorkers, rawTotal)
+			if heatmapData != nil {
+				resp.Resolution = fmt.Sprintf("Go原生 mpstat 引擎 (多核并行 %d核并发, 128核热力图 %d桶, 高精原始 %d点)", numWorkers, len(heatmapData.Timestamps), rawTotal)
+			} else {
+				resp.Resolution = fmt.Sprintf("Go原生 mpstat 引擎 (多核并行 %d核并发, 高精原始 %d点)", numWorkers, rawTotal)
+			}
 		} else {
 			resp.Resolution = "无数据"
 		}

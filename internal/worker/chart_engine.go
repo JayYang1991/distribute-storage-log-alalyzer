@@ -27,7 +27,7 @@ func init() {
 
 const (
 	defaultMaxChartPoints = 1500
-	chartEngineVersion    = "v1.7.0-strict-metric-pruning"
+	chartEngineVersion    = "v1.8.0-128core-heatmap"
 )
 
 var (
@@ -57,6 +57,17 @@ func getScriptExecTimeout() time.Duration {
 	return defaultScriptExecTimeout
 }
 
+// ChartEngineOptions 时序点位解析与降采样高级控制选项
+type ChartEngineOptions struct {
+	TargetGroup   string // 目标指标分组
+	StartTime     string // 起始时间过滤
+	EndTime       string // 结束时间过滤
+	MaxPoints     int    // 折线图最大采样点数
+	BucketCount   int    // 时间分桶数 (用于 128 核热力图等超大日志的高性能分桶下采样，默认 800~1200)
+	CoreDrilldown string // 单核下钻标识 (如 "cpu37")，指定时仅返回该核心详细指标
+	ViewMode      string // 视图模式 ("heatmap" | "line")
+}
+
 // ChartEngine 时序点位脚本解析与降采样引擎
 type ChartEngine struct{}
 
@@ -70,7 +81,7 @@ func CleanAllChartDiskCaches() {
 	_ = os.RemoveAll(cacheDir)
 }
 
-// ExecuteScript 执行客户自定义脚本并进行视口切片、极值降采样和突变识别
+// ExecuteScript 执行客户自定义脚本并进行视口切片、极值降采样和突变识别 (向后兼容经典调用)
 func (e *ChartEngine) ExecuteScript(
 	ctx context.Context,
 	rule *model.ChartScriptRule,
@@ -79,12 +90,31 @@ func (e *ChartEngine) ExecuteScript(
 	startTime, endTime string,
 	maxPoints int,
 ) (*model.ChartDataResponse, error) {
+	return e.ExecuteScriptWithOptions(ctx, rule, targetFilePath, ChartEngineOptions{
+		TargetGroup: targetGroup,
+		StartTime:   startTime,
+		EndTime:     endTime,
+		MaxPoints:   maxPoints,
+	})
+}
+
+// ExecuteScriptWithOptions 执行图表解析脚本，支持时间窗口、极值降采样、时间分桶与单核下钻高级参数
+func (e *ChartEngine) ExecuteScriptWithOptions(
+	ctx context.Context,
+	rule *model.ChartScriptRule,
+	targetFilePath string,
+	opts ChartEngineOptions,
+) (*model.ChartDataResponse, error) {
 	if rule == nil {
 		return nil, errors.New("rule cannot be nil")
 	}
-	if maxPoints <= 0 {
-		maxPoints = defaultMaxChartPoints
+	if opts.MaxPoints <= 0 {
+		opts.MaxPoints = defaultMaxChartPoints
 	}
+	targetGroup := opts.TargetGroup
+	startTime := opts.StartTime
+	endTime := opts.EndTime
+	maxPoints := opts.MaxPoints
 
 	// 1. 安全校验目标日志文件
 	fileInfo, err := os.Stat(targetFilePath)
@@ -95,35 +125,45 @@ func (e *ChartEngine) ExecuteScript(
 		return nil, errors.New("target path is a directory, not a log file")
 	}
 
-	// 2. 检查持久化缓存 (L1 级加速：文件指纹+规则更新时间+时间窗口+目标分组)
-	cacheKey := computeChartCacheKey(targetFilePath, fileInfo, rule, targetGroup, startTime, endTime, maxPoints)
+	// 2. 检查持久化缓存 (L1 级加速：文件指纹+规则更新时间+时间窗口+目标分组+分桶参数+单核下钻)
+	cacheKey := computeChartCacheKeyOpt(targetFilePath, fileInfo, rule, opts)
 	cacheDir := filepath.Join(os.TempDir(), "dist_chart_cache")
 	cacheFile := filepath.Join(cacheDir, fmt.Sprintf("chart_%s.gob", cacheKey))
 	if cachedData, err := loadChartCache(cacheFile); err == nil && cachedData != nil {
 		return cachedData, nil
 	}
 
-	// 2.1 核心加速：检查全维度全量预降采样缓存 (Full-Dimension Cache，命中即实现 0ms 瞬间换组)
-	fullCacheKey := computeChartCacheKey(targetFilePath, fileInfo, rule, "__all__", startTime, endTime, maxPoints)
-	fullCacheFile := filepath.Join(cacheDir, fmt.Sprintf("chart_%s.gob", fullCacheKey))
-	if cachedFullData, err := loadChartCache(fullCacheFile); err == nil && cachedFullData != nil {
-		if targetGroup != "" && targetGroup != "__all__" {
-			filtered := filterResponseByGroup(cachedFullData, targetGroup)
-			saveChartCache(cacheDir, cacheFile, filtered)
-			return filtered, nil
+	// 2.1 核心加速：若未指定单核下钻且非特定分桶，检查全维度全量预降采样缓存 (Full-Dimension Cache，命中即实现 0ms 瞬间换组)
+	if opts.CoreDrilldown == "" && opts.BucketCount == 0 {
+		fullOpts := opts
+		fullOpts.TargetGroup = "__all__"
+		fullCacheKey := computeChartCacheKeyOpt(targetFilePath, fileInfo, rule, fullOpts)
+		fullCacheFile := filepath.Join(cacheDir, fmt.Sprintf("chart_%s.gob", fullCacheKey))
+		if cachedFullData, err := loadChartCache(fullCacheFile); err == nil && cachedFullData != nil {
+			if targetGroup != "" && targetGroup != "__all__" {
+				filtered := filterResponseByGroup(cachedFullData, targetGroup)
+				saveChartCache(cacheDir, cacheFile, filtered)
+				return filtered, nil
+			}
+			return cachedFullData, nil
 		}
-		return cachedFullData, nil
 	}
 
 	// 3. 检查是否可走 Go 原生微内核插件极速解析旁路 (Fast-Path Native Plugin Engine, 提速 30~50 倍)
 	if nativeParser := FindNativeParser(rule, targetFilePath); nativeParser != nil {
-		// 原生解析器采用一次性全量提取与降采样，一劳永逸生成 9 核心性能维度全集
+		pGroup := targetGroup
+		if opts.CoreDrilldown == "" && opts.BucketCount == 0 {
+			pGroup = "__all__"
+		}
 		nativeResp, nativeErr := nativeParser.ParseStream(ctx, NativeParseContext{
 			TargetFilePath: targetFilePath,
-			TargetGroup:    "__all__", // 始终生成全维度完整集合并降采样
+			TargetGroup:    pGroup,
 			StartTime:      startTime,
 			EndTime:        endTime,
 			MaxPoints:      maxPoints,
+			BucketCount:    opts.BucketCount,
+			CoreDrilldown:  opts.CoreDrilldown,
+			ViewMode:       opts.ViewMode,
 			FileInfo:       fileInfo,
 		})
 		if nativeErr == nil && nativeResp != nil {
@@ -132,18 +172,28 @@ func (e *ChartEngine) ExecuteScript(
 			}
 			nativeResp.MatchedFile = filepath.Base(targetFilePath)
 			nativeResp.ScriptRuleID = rule.ID
+			if opts.CoreDrilldown != "" {
+				nativeResp.SelectedCore = opts.CoreDrilldown
+			}
 			// 自动突变识别：若原生插件返回的数据未自带突变，使用统计学差分算法补全
 			if len(nativeResp.Anomalies) == 0 && len(nativeResp.Series) > 0 && len(nativeResp.XAxis.Data) > 0 {
 				nativeResp.Anomalies = DetectAnomalies(nativeResp.XAxis.Data, nativeResp.Series)
 			}
 			// 将全量预降采样数据持久化至全维度缓存，供后续任意分组 0ms 瞬间秒开！
-			saveChartCache(cacheDir, fullCacheFile, nativeResp)
+			if opts.CoreDrilldown == "" && opts.BucketCount == 0 {
+				fullOpts := opts
+				fullOpts.TargetGroup = "__all__"
+				fullCacheKey := computeChartCacheKeyOpt(targetFilePath, fileInfo, rule, fullOpts)
+				fullCacheFile := filepath.Join(cacheDir, fmt.Sprintf("chart_%s.gob", fullCacheKey))
+				saveChartCache(cacheDir, fullCacheFile, nativeResp)
 
-			if targetGroup != "" && targetGroup != "__all__" {
-				filtered := filterResponseByGroup(nativeResp, targetGroup)
-				saveChartCache(cacheDir, cacheFile, filtered)
-				return filtered, nil
+				if targetGroup != "" && targetGroup != "__all__" {
+					filtered := filterResponseByGroup(nativeResp, targetGroup)
+					saveChartCache(cacheDir, cacheFile, filtered)
+					return filtered, nil
+				}
 			}
+			saveChartCache(cacheDir, cacheFile, nativeResp)
 			return nativeResp, nil
 		}
 	}
@@ -281,8 +331,12 @@ func (e *ChartEngine) ExecuteScript(
 	}
 
 	// 8. 写入持久化缓存：
-	// 若脚本返回了多组数据，沉淀至全维度全量预降采样缓存（后续换组 0ms 瞬间秒开）
-	if len(rawResp.Groups) > 1 {
+	// 若脚本返回了多组数据且未限制单核或分桶，沉淀至全维度全量预降采样缓存（后续换组 0ms 瞬间秒开）
+	if len(rawResp.Groups) > 1 && opts.CoreDrilldown == "" && opts.BucketCount == 0 {
+		fullOpts := opts
+		fullOpts.TargetGroup = "__all__"
+		fullCacheKey := computeChartCacheKeyOpt(targetFilePath, fileInfo, rule, fullOpts)
+		fullCacheFile := filepath.Join(cacheDir, fmt.Sprintf("chart_%s.gob", fullCacheKey))
 		saveChartCache(cacheDir, fullCacheFile, &rawResp)
 	}
 
@@ -296,15 +350,25 @@ func (e *ChartEngine) ExecuteScript(
 	return &rawResp, nil
 }
 
-// computeChartCacheKey 根据文件指纹、规则修改时间、时间窗口、目标分组、最大点位以及引擎版本号计算唯一缓存指纹
-func computeChartCacheKey(targetFilePath string, fileInfo os.FileInfo, rule *model.ChartScriptRule, targetGroup, startTime, endTime string, maxPoints int) string {
+// computeChartCacheKeyOpt 根据高级选项与文件指纹计算唯一缓存指纹
+func computeChartCacheKeyOpt(targetFilePath string, fileInfo os.FileInfo, rule *model.ChartScriptRule, opts ChartEngineOptions) string {
 	hasher := sha256.New()
 	hasher.Write([]byte(chartEngineVersion)) // 引擎版本升级时，旧缓存自动全局失效
 	hasher.Write([]byte(targetFilePath))
 	hasher.Write([]byte(fmt.Sprintf(":%d:%d", fileInfo.Size(), fileInfo.ModTime().UnixNano())))
 	hasher.Write([]byte(fmt.Sprintf(":%s:%d", rule.ID, rule.UpdatedAt.UnixNano())))
-	hasher.Write([]byte(fmt.Sprintf(":%s:%s:%s:%d", targetGroup, startTime, endTime, maxPoints)))
+	hasher.Write([]byte(fmt.Sprintf(":%s:%s:%s:%d:%d:%s:%s", opts.TargetGroup, opts.StartTime, opts.EndTime, opts.MaxPoints, opts.BucketCount, opts.CoreDrilldown, opts.ViewMode)))
 	return hex.EncodeToString(hasher.Sum(nil))
+}
+
+// computeChartCacheKey 根据文件指纹、规则修改时间、时间窗口、目标分组、最大点位以及引擎版本号计算唯一缓存指纹 (向后兼容经典调用)
+func computeChartCacheKey(targetFilePath string, fileInfo os.FileInfo, rule *model.ChartScriptRule, targetGroup, startTime, endTime string, maxPoints int) string {
+	return computeChartCacheKeyOpt(targetFilePath, fileInfo, rule, ChartEngineOptions{
+		TargetGroup: targetGroup,
+		StartTime:   startTime,
+		EndTime:     endTime,
+		MaxPoints:   maxPoints,
+	})
 }
 
 // loadChartCache 从磁盘加载缓存的时序解析数据 (支持高效 Gob 二进制优先与 JSON 向后兼容回退)

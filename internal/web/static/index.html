@@ -2315,17 +2315,17 @@
   </div>
 
   <!-- 模态框 13: 时序点位图表展示器 (图表优先、波形立体渐变、突变高亮与全屏支持) -->
-  <div class="modal-overlay" id="modal-chart-view">
+  <div class="modal-overlay maximized" id="modal-chart-view">
     <div class="modal-content" style="max-width: 1100px; width: 95vw; height: 85vh; max-height: 850px; display: flex; flex-direction: column;">
-      <div class="modal-header" style="flex-shrink: 0;">
+      <div class="modal-header" style="flex-shrink: 0;" ondblclick="app.toggleChartMaximize()">
         <div style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; gap: 8px;">
           <h3 class="modal-title" id="chart-modal-title" style="display: inline-block; margin: 0;">📈 时序性能图表</h3>
           <span id="chart-matched-file-badge" class="badge badge-info" style="font-size: 11px;"></span>
           <span id="chart-resolution-badge" class="badge badge-muted" style="font-size: 11px;">加载中...</span>
         </div>
         <div style="display: flex; align-items: center; gap: 8px;">
-          <button type="button" class="btn-modal-action" id="btn-chart-maximize" onclick="app.toggleChartMaximize()" title="最大化/还原图表窗口">
-            <span id="icon-chart-maximize">⛶</span>
+          <button type="button" class="btn-modal-action" id="btn-chart-maximize" onclick="event.stopPropagation(); app.toggleChartMaximize()" title="最大化/还原图表窗口 (支持双击标题栏切换)">
+            <span id="icon-chart-maximize">🗗</span>
           </button>
           <button class="modal-close" onclick="app.closeModal('modal-chart-view')">&times;</button>
         </div>
@@ -2375,8 +2375,26 @@
             </div>
             <!-- 指标图例 -->
             <div id="chart-legend-container" style="display: flex; gap: 8px; flex-wrap: wrap; font-size: 12px;"></div>
+            <!-- 热力图色阶图例 -->
+            <div id="chart-heatmap-legend-bar" style="display: none; align-items: center; gap: 10px; font-size: 11px;">
+              <span style="color: var(--text-dim);">冷热色阶:</span>
+              <div style="display: flex; align-items: center; gap: 6px;">
+                <span style="color: #64748b;">0% (冷)</span>
+                <div style="width: 140px; height: 10px; border-radius: 5px; background: linear-gradient(to right, #0a192f, #0284c7, #10b981, #eab308, #f97316, #ef4444); border: 1px solid rgba(255,255,255,0.15);"></div>
+                <span style="color: #ef4444; font-weight: 600;">100% (激光线/满载)</span>
+              </div>
+              <span style="color: var(--text-dim); margin-left: 6px;">| 💡 点击矩阵中的任意核心行可立即下钻</span>
+            </div>
           </div>
           <div style="display: flex; align-items: center; gap: 8px;">
+            <div id="chart-view-mode-group" style="display: none; align-items: center; gap: 4px; margin-right: 4px;">
+              <button type="button" class="btn btn-secondary btn-xs" id="btn-view-heatmap" onclick="app.switchChartViewMode('heatmap')" title="切换至128核时序热力图">
+                🔥 128核热力图
+              </button>
+              <button type="button" class="btn btn-secondary btn-xs" id="btn-view-line" onclick="app.switchChartViewMode('line')" title="切换至多核折线图">
+                📈 折线图
+              </button>
+            </div>
             <button id="btn-chart-reset-zoom" class="btn btn-secondary btn-xs" style="display: none;" onclick="app.resetChartZoom()">
               ↩ 恢复全景 (双击空白处)
             </button>
@@ -2427,6 +2445,30 @@
             <span id="chart-time-full-span" style="font-family: monospace;">全景范围: -- ~ --</span>
             <span style="opacity: 0.6;">| 💡 拖动图表或双击空白处亦可缩放/还原</span>
           </div>
+        </div>
+
+        <!-- 🔬 单核下钻提示与返回全景按钮 -->
+        <div id="chart-drilldown-bar" style="display: none; flex-shrink: 0; align-items: center; justify-content: space-between; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: var(--radius-sm); padding: 6px 12px; font-size: 12px; color: #38bdf8;">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span style="font-size: 14px;">🔬</span>
+            <span>已下钻剖析单核详细指标: <strong id="chart-drilldown-core-name" style="color: #f1f5f9; font-family: monospace; font-size: 13px;">cpu0</strong> (展示 %usr, %sys, %iowait, %soft, %steal, %idle 等全状态细分曲线与全局对比)</span>
+          </div>
+          <button type="button" class="btn btn-primary btn-xs" onclick="app.returnToHeatmap()" style="display: flex; align-items: center; gap: 4px;">
+            ◀ 返回 128 核全景热力图
+          </button>
+        </div>
+
+        <!-- 📊 上方概览：全核 Max/Avg/P95 分位数趋势带 (高 68px) -->
+        <div id="chart-heatmap-quantiles-wrapper" style="display: none; flex-shrink: 0; position: relative; width: 100%; height: 68px; background: #070b12; border: 1px solid var(--border-color); border-radius: var(--radius-sm); overflow: hidden;">
+          <div style="position: absolute; left: 10px; top: 4px; font-size: 10px; color: var(--text-dim); z-index: 10; pointer-events: none; display: flex; gap: 12px; align-items: center;">
+            <span style="font-weight: 600; color: #94a3b8;">全核负载概览带:</span>
+            <span style="display: flex; align-items: center; gap: 4px;"><span style="width: 8px; height: 8px; border-radius: 50%; background: #ef4444; display: inline-block;"></span>Max 最高利用率 (峰值突变)</span>
+            <span style="display: flex; align-items: center; gap: 4px;"><span style="width: 8px; height: 8px; border-radius: 50%; background: #f59e0b; display: inline-block;"></span>P95 分位数</span>
+            <span style="display: flex; align-items: center; gap: 4px;"><span style="width: 8px; height: 8px; border-radius: 50%; background: #38bdf8; display: inline-block;"></span>Avg 全核均值</span>
+            <span style="display: flex; align-items: center; gap: 4px;"><span style="width: 12px; height: 6px; background: rgba(56, 189, 248, 0.15); display: inline-block; border-radius: 2px;"></span>Min~Max 核心离散区</span>
+          </div>
+          <canvas id="chart-quantiles-canvas" style="display: block; position: absolute; left: 0; top: 0; width: 100%; height: 100%; cursor: crosshair;"></canvas>
+          <canvas id="chart-quantiles-overlay-canvas" style="display: block; position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none;"></canvas>
         </div>
 
         <!-- 🌟 原生 Canvas 核心时序图表展示区 (分层双缓冲高性能架构) -->

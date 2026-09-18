@@ -933,21 +933,41 @@ type ChartAnomaly struct {
 	Diff       float64 `json:"diff,omitempty"`        // 突变跳变/跃变绝对值 (用于排序 Top 变化)
 }
 
+// ChartQuantiles 全核整体统计分位数时序，供上方概览带渲染
+type ChartQuantiles struct {
+	Max []float64 `json:"max"` // 各时间桶内全核最高利用率 (保留瞬态突变峰值)
+	P95 []float64 `json:"p95"` // 各时间桶内 P95 分位数
+	Avg []float64 `json:"avg"` // 各时间桶内全核平均利用率
+	Min []float64 `json:"min"` // 各时间桶内最低利用率
+}
+
+// ChartHeatmapData 多核 CPU 时序热力图与分位数概览数据
+type ChartHeatmapData struct {
+	Cores      []string       `json:"cores"`      // 核心标识列表，如 ["cpu0", "cpu1", ..., "cpu127"]
+	Timestamps []string       `json:"timestamps"` // 时间分桶序列 (对应矩阵各列)
+	Matrix     [][]float64    `json:"matrix"`     // 矩阵数据: 128 行 × N 列，Matrix[coreIdx][timeIdx] 为对应核心在该分桶内的峰值/利用率 (0.0 ~ 100.0)
+	Quantiles  ChartQuantiles `json:"quantiles"`  // 全核分位数时序，供上方概览带渲染
+	Metric     string         `json:"metric"`     // 当前呈现的主指标名称，如 "%util"
+}
+
 // ChartDataResponse 完整的时序图表响应数据载荷
 type ChartDataResponse struct {
-	Title        string           `json:"title"`                   // 图表主标题
-	Description  string           `json:"description,omitempty"`   // 图表辅助描述
-	XAxis        ChartXAxis       `json:"x_axis"`                  // 横坐标定义
-	Series       []ChartSeries    `json:"series"`                  // 指标系列数据
-	Groups       []ChartGroupMeta `json:"groups,omitempty"`        // 指标分组元数据列表
-	Anomalies    []ChartAnomaly   `json:"anomalies,omitempty"`     // 识别出的突变异常事件列表
-	TotalPoints  int              `json:"total_points"`            // 原始全量点位总数
-	Downsampled  bool             `json:"downsampled"`             // 是否经过了框架自动极值降采样
-	Resolution   string           `json:"resolution,omitempty"`    // 当前分辨率描述 (如 "降采样全景 (1500点)" 或 "高精原始秒级点位")
-	StartTime    string           `json:"start_time,omitempty"`    // 当前视口起始时间
-	EndTime      string           `json:"end_time,omitempty"`      // 当前视口结束时间
-	MatchedFile  string           `json:"matched_file,omitempty"`  // 命中的日志文件相对路径
-	ScriptRuleID string           `json:"script_rule_id,omitempty"`// 执行的脚本规则ID
+	Title        string            `json:"title"`                    // 图表主标题
+	Description  string            `json:"description,omitempty"`    // 图表辅助描述
+	XAxis        ChartXAxis        `json:"x_axis"`                   // 横坐标定义
+	Series       []ChartSeries     `json:"series"`                   // 指标系列数据
+	Groups       []ChartGroupMeta  `json:"groups,omitempty"`         // 指标分组元数据列表
+	Anomalies    []ChartAnomaly    `json:"anomalies,omitempty"`      // 识别出的突变异常事件列表
+	TotalPoints  int               `json:"total_points"`             // 原始全量点位总数
+	Downsampled  bool              `json:"downsampled"`              // 是否经过了框架自动极值降采样
+	Resolution   string            `json:"resolution,omitempty"`     // 当前分辨率描述 (如 "降采样全景 (1500点)" 或 "高精原始秒级点位")
+	StartTime    string            `json:"start_time,omitempty"`     // 当前视口起始时间
+	EndTime      string            `json:"end_time,omitempty"`       // 当前视口结束时间
+	MatchedFile  string            `json:"matched_file,omitempty"`   // 命中的日志文件相对路径
+	ScriptRuleID string            `json:"script_rule_id,omitempty"` // 执行的脚本规则ID
+	Heatmap      *ChartHeatmapData `json:"heatmap,omitempty"`        // 多核 CPU 时序热力图及分位数概览
+	SelectedCore string            `json:"selected_core,omitempty"`   // 当前下钻的特定单核标识 (如 "cpu37")
+	ViewMode     string            `json:"view_mode,omitempty"`       // 建议或当前展示模式 ("heatmap" | "line")
 }
 
 // AIAnalysisResult 大模型深度根因与传播链推导结果

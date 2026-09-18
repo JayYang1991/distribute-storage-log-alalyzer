@@ -596,12 +596,14 @@ tr:hover td {
 }
 
 #modal-file-browser.maximized,
-#modal-diagnosis.maximized {
+#modal-diagnosis.maximized,
+#modal-chart-view.maximized {
   padding: 0 !important;
 }
 
 #modal-file-browser.maximized .modal-content,
-#modal-diagnosis.maximized .modal-content {
+#modal-diagnosis.maximized .modal-content,
+#modal-chart-view.maximized .modal-content {
   width: 100vw !important;
   max-width: 100vw !important;
   height: 100vh !important;

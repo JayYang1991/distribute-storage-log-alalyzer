@@ -422,6 +422,10 @@ print(json.dumps(result))
     this.activeChartState.searchKeyword = "";
     this.activeChartState.isTop5Focus = false;
     this.activeChartState.groupCache = new Map();
+    this.activeChartState.coreDrilldown = "";
+    this.activeChartState.viewMode = "";
+    this.activeChartState.hoverCol = -1;
+    this.activeChartState.hoverRow = -1;
 
     const top5Btn = document.getElementById("btn-chart-top5");
     if (top5Btn) {
@@ -464,29 +468,53 @@ print(json.dumps(result))
       legendContainer.innerHTML = "";
     }
 
+    const chartModal = document.getElementById("modal-chart-view");
+    if (chartModal) {
+      chartModal.classList.add("maximized");
+      const icon = document.getElementById("icon-chart-maximize");
+      if (icon) icon.innerText = "🗗";
+      const btn = document.getElementById("btn-chart-maximize");
+      if (btn) btn.title = "还原窗口大小 (支持双击标题栏切换)";
+      const modalContent = chartModal.querySelector(".modal-content");
+      if (modalContent) {
+        modalContent.classList.add("modal-chart-maximized");
+        modalContent.style.maxWidth = "";
+        modalContent.style.width = "";
+        modalContent.style.height = "";
+        modalContent.style.maxHeight = "";
+      }
+    }
+
     this.openModal("modal-chart-view");
     await this.fetchAndRenderChart();
   },
 
   toggleChartMaximize() {
-    const modalContent = document.querySelector("#modal-chart-view .modal-content");
+    const modal = document.getElementById("modal-chart-view");
+    if (!modal) return;
+    const isMax = modal.classList.toggle("maximized");
     const icon = document.getElementById("icon-chart-maximize");
-    if (!modalContent) return;
-
-    if (modalContent.classList.contains("modal-chart-maximized")) {
-      modalContent.classList.remove("modal-chart-maximized");
-      modalContent.style.maxWidth = "1100px";
-      modalContent.style.width = "95vw";
-      modalContent.style.height = "85vh";
-      modalContent.style.maxHeight = "850px";
-      if (icon) icon.innerText = "⛶";
-    } else {
-      modalContent.classList.add("modal-chart-maximized");
-      modalContent.style.maxWidth = "98vw";
-      modalContent.style.width = "98vw";
-      modalContent.style.height = "96vh";
-      modalContent.style.maxHeight = "96vh";
-      if (icon) icon.innerText = "❐";
+    const btn = document.getElementById("btn-chart-maximize");
+    if (icon) {
+      icon.innerText = isMax ? "🗗" : "⛶";
+    }
+    if (btn) {
+      btn.title = isMax ? "还原窗口大小 (支持双击标题栏切换)" : "最大化图表窗口 (支持双击标题栏切换)";
+    }
+    const modalContent = modal.querySelector(".modal-content");
+    if (modalContent) {
+      modalContent.classList.toggle("modal-chart-maximized", isMax);
+      if (isMax) {
+        modalContent.style.maxWidth = "";
+        modalContent.style.width = "";
+        modalContent.style.height = "";
+        modalContent.style.maxHeight = "";
+      } else {
+        modalContent.style.maxWidth = "1100px";
+        modalContent.style.width = "95vw";
+        modalContent.style.height = "85vh";
+        modalContent.style.maxHeight = "850px";
+      }
     }
     if (this._maximizeResizeTimer) {
       clearTimeout(this._maximizeResizeTimer);
@@ -770,6 +798,9 @@ print(json.dumps(result))
         end_time: state.endTime || "",
         target_group: curGroup,
         max_points: 1500,
+        bucket_count: 1000,
+        core_drilldown: state.coreDrilldown || "",
+        view_mode: state.viewMode || "",
       };
 
       const resBadge = document.getElementById("chart-resolution-badge");
@@ -785,6 +816,80 @@ print(json.dumps(result))
       this.activeChartData = data;
       this._cachedAnomalies = null;
       this._cachedAnomaliesKey = null;
+
+      // 视图模式与单核下钻状态自适应同步
+      if (state.coreDrilldown) {
+        state.viewMode = "line";
+      } else if (data.heatmap) {
+        if (!state.viewMode) {
+          state.viewMode = data.view_mode || "heatmap";
+        }
+      }
+
+      // 控制单核下钻提示栏
+      const drilldownBar = document.getElementById("chart-drilldown-bar");
+      const drilldownName = document.getElementById("chart-drilldown-core-name");
+      if (drilldownBar) {
+        if (state.coreDrilldown) {
+          drilldownBar.style.display = "flex";
+          if (drilldownName) drilldownName.innerText = state.coreDrilldown;
+        } else {
+          drilldownBar.style.display = "none";
+        }
+      }
+
+      // 控制视图切换器、全核概览带与色阶图例
+      const quantilesWrap = document.getElementById("chart-heatmap-quantiles-wrapper");
+      const heatmapLegend = document.getElementById("chart-heatmap-legend-bar");
+      const lineLegend = document.getElementById("chart-legend-container");
+      const viewModeGroup = document.getElementById("chart-view-mode-group");
+      const btnHeatmap = document.getElementById("btn-view-heatmap");
+      const btnLine = document.getElementById("btn-view-line");
+
+      const hasHeatmap = !!(data.heatmap && data.heatmap.cores && data.heatmap.cores.length > 0);
+      if (hasHeatmap && !state.coreDrilldown) {
+        if (viewModeGroup) viewModeGroup.style.display = "flex";
+        if (state.viewMode === "heatmap") {
+          if (quantilesWrap) quantilesWrap.style.display = "block";
+          if (heatmapLegend) heatmapLegend.style.display = "flex";
+          if (lineLegend) lineLegend.style.display = "none";
+          if (btnHeatmap) {
+            btnHeatmap.className = "btn btn-primary btn-xs active";
+            btnHeatmap.style.background = "var(--primary-color)";
+          }
+          if (btnLine) {
+            btnLine.className = "btn btn-secondary btn-xs";
+            btnLine.style.background = "";
+          }
+        } else {
+          if (quantilesWrap) quantilesWrap.style.display = "none";
+          if (heatmapLegend) heatmapLegend.style.display = "none";
+          if (lineLegend) lineLegend.style.display = "flex";
+          if (btnHeatmap) {
+            btnHeatmap.className = "btn btn-secondary btn-xs";
+            btnHeatmap.style.background = "";
+          }
+          if (btnLine) {
+            btnLine.className = "btn btn-primary btn-xs active";
+            btnLine.style.background = "var(--primary-color)";
+          }
+        }
+      } else {
+        if (quantilesWrap) quantilesWrap.style.display = "none";
+        if (heatmapLegend) heatmapLegend.style.display = "none";
+        if (lineLegend) lineLegend.style.display = "flex";
+        if (viewModeGroup) {
+          viewModeGroup.style.display = (hasHeatmap || state.coreDrilldown) ? "flex" : "none";
+          if (btnHeatmap) {
+            btnHeatmap.className = "btn btn-secondary btn-xs";
+            btnHeatmap.style.background = "";
+          }
+          if (btnLine) {
+            btnLine.className = "btn btn-primary btn-xs active";
+            btnLine.style.background = "var(--primary-color)";
+          }
+        }
+      }
 
       // 若初次进入或当前分组在可用分组中不存在，默认对齐返回的第1个分组；否则严格保留当前选择分组
       const groupExists = data.groups && data.groups.some(g => (g.name || g.Name || g.key) === state.currentGroup);
@@ -854,6 +959,27 @@ print(json.dumps(result))
         resBadge.className = "badge badge-danger";
       }
     }
+  },
+
+  drilldownCore(coreName) {
+    if (!coreName) return;
+    this.activeChartState.coreDrilldown = coreName;
+    this.activeChartState.viewMode = "line";
+    this.fetchAndRenderChart();
+  },
+
+  returnToHeatmap() {
+    this.activeChartState.coreDrilldown = "";
+    this.activeChartState.viewMode = "heatmap";
+    this.fetchAndRenderChart();
+  },
+
+  switchChartViewMode(mode) {
+    this.activeChartState.viewMode = mode;
+    if (mode === "heatmap") {
+      this.activeChartState.coreDrilldown = "";
+    }
+    this.fetchAndRenderChart();
   },
 
   renderChartSeriesSelector() {
@@ -1692,6 +1818,7 @@ print(json.dumps(result))
     canvas.addEventListener("mousemove", (e) => {
       const rect = canvas.getBoundingClientRect();
       const curX = e.clientX - rect.left;
+      const curY = e.clientY - rect.top;
 
       if (isBrushing) {
         if (Math.abs(curX - startX) > 4) {
@@ -1703,14 +1830,47 @@ print(json.dumps(result))
         clearTimeout(this.activeChartState.tooltipHideTimer);
         // 若未锁定则即时更新十字探针与提示框
         if (!this.activeChartState.isTooltipPinned) {
-          this.handleCanvasHover(curX);
+          this.handleCanvasHover(curX, curY);
         }
       }
     });
 
-    // 单击画布切换锁定/固定当前提示框
+    // 绑定全核分位数概览带 Canvas 鼠标联动
+    const qCanvas = document.getElementById("chart-quantiles-canvas");
+    if (qCanvas && !qCanvas.dataset.initialized) {
+      qCanvas.dataset.initialized = "true";
+      qCanvas.addEventListener("mousemove", (e) => {
+        const rect = qCanvas.getBoundingClientRect();
+        const curX = e.clientX - rect.left;
+        this.handleCanvasHover(curX);
+      });
+      qCanvas.addEventListener("mouseleave", () => {
+        if (!this.activeChartState.isTooltipPinned) {
+          this.scheduleTooltipHide(250);
+          this.activeChartState.hoverCol = -1;
+          this.drawHeatmapOverlay();
+        }
+      });
+    }
+
+    // 单击画布：在 128 核热力图模式下点击任意核心行立即下钻；折线图下切换锁定提示框
     canvas.addEventListener("click", (e) => {
       if (isClickDrag) return;
+      if (this.activeChartData?.heatmap && this.activeChartState.viewMode === "heatmap") {
+        const layout = this.heatmapLayout;
+        if (layout) {
+          const rect = canvas.getBoundingClientRect();
+          const mouseY = e.clientY - rect.top;
+          const rIdx = Math.floor((mouseY - layout.padding.top) / layout.cellH);
+          if (rIdx >= 0 && rIdx < layout.rows) {
+            const coreName = this.activeChartData.heatmap.cores[rIdx];
+            if (coreName) {
+              this.drilldownCore(coreName);
+              return;
+            }
+          }
+        }
+      }
       if (this.activeChartState.hoverIndex >= 0) {
         this.toggleChartTooltipPin();
       }
@@ -1739,6 +1899,11 @@ print(json.dumps(result))
     canvas.addEventListener("mouseleave", () => {
       if (!isBrushing && !this.activeChartState.isTooltipPinned) {
         this.scheduleTooltipHide(250);
+        if (this.activeChartData?.heatmap && this.activeChartState.viewMode === "heatmap") {
+          this.activeChartState.hoverCol = -1;
+          this.activeChartState.hoverRow = -1;
+          this.drawHeatmapOverlay();
+        }
       }
     });
 
@@ -1754,13 +1919,24 @@ print(json.dumps(result))
     if (this._overlayRafId) return;
     this._overlayRafId = requestAnimationFrame(() => {
       this._overlayRafId = null;
-      this.drawOverlayChart();
+      if (this.activeChartData?.heatmap && this.activeChartState.viewMode === "heatmap") {
+        this.drawHeatmapOverlay();
+      } else {
+        this.drawOverlayChart();
+      }
     });
   },
 
-  handleCanvasHover(mouseX) {
+  handleCanvasHover(mouseX, mouseY) {
     if (this.activeChartState.isTooltipPinned) return;
     const data = this.activeChartData;
+
+    // 热力图模式专用探针与悬停处理
+    if (data?.heatmap && this.activeChartState.viewMode === "heatmap") {
+      this.handleHeatmapHover(mouseX, mouseY);
+      return;
+    }
+
     if (!data || !data.x_axis || !data.x_axis.data || data.x_axis.data.length === 0) return;
 
     const layout = this.chartLayout;
@@ -1788,6 +1964,116 @@ print(json.dumps(result))
     this.activeChartState.hoverIndex = idx;
     this.renderHoverTooltip(idx, mouseX);
     this.scheduleOverlayRender();
+  },
+
+  handleHeatmapHover(mouseX, mouseY) {
+    const layout = this.heatmapLayout;
+    if (!layout) return;
+
+    const { padding, plotW, plotH, cols, rows, cellW, cellH, w } = layout;
+    if (mouseX < padding.left || mouseX > w - padding.right) {
+      this.scheduleTooltipHide(150);
+      this.activeChartState.hoverCol = -1;
+      this.activeChartState.hoverRow = -1;
+      this.drawHeatmapOverlay();
+      return;
+    }
+
+    let col = Math.floor((mouseX - padding.left) / cellW);
+    col = Math.min(cols - 1, Math.max(0, col));
+
+    let row = this.activeChartState.hoverRow >= 0 ? this.activeChartState.hoverRow : 0;
+    if (mouseY !== undefined) {
+      const computedRow = Math.floor((mouseY - padding.top) / cellH);
+      if (computedRow >= 0 && computedRow < rows) {
+        row = computedRow;
+      }
+    }
+
+    if (this.activeChartState.hoverCol === col && this.activeChartState.hoverRow === row) {
+      this.updateTooltipPosition(mouseX);
+      return;
+    }
+
+    this.activeChartState.hoverCol = col;
+    this.activeChartState.hoverRow = row;
+    this.renderHeatmapTooltip(col, row, mouseX, mouseY);
+    this.drawHeatmapOverlay();
+  },
+
+  renderHeatmapTooltip(col, row, mouseX, mouseY) {
+    const data = this.activeChartData;
+    if (!data || !data.heatmap) return;
+    const bubble = document.getElementById("chart-tooltip-bubble");
+    if (!bubble) return;
+
+    const heatmap = data.heatmap;
+    if (col < 0 || col >= heatmap.timestamps.length || row < 0 || row >= heatmap.cores.length) return;
+
+    const timeStr = heatmap.timestamps[col];
+    const coreName = heatmap.cores[row];
+    const utilVal = heatmap.matrix[row] ? (heatmap.matrix[row][col] || 0) : 0;
+    const maxVal = heatmap.quantiles && heatmap.quantiles.max ? (heatmap.quantiles.max[col] || 0) : 0;
+    const p95Val = heatmap.quantiles && heatmap.quantiles.p95 ? (heatmap.quantiles.p95[col] || 0) : 0;
+    const avgVal = heatmap.quantiles && heatmap.quantiles.avg ? (heatmap.quantiles.avg[col] || 0) : 0;
+    const minVal = heatmap.quantiles && heatmap.quantiles.min ? (heatmap.quantiles.min[col] || 0) : 0;
+
+    const timeEl = document.getElementById("chart-tooltip-time");
+    if (timeEl) {
+      timeEl.innerHTML = `<span style="color: #38bdf8; font-family: monospace; font-weight: 700; font-size: 13px;">${this.escape(coreName)}</span> <span style="color: var(--text-dim); font-size: 11px; margin-left: 8px;">${this.escape(timeStr)}</span>`;
+    }
+
+    let statusBadge = `<span class="badge badge-success" style="font-size: 10px;">健康</span>`;
+    let valColor = "#10b981";
+    if (utilVal >= 90) {
+      statusBadge = `<span class="badge badge-danger" style="font-size: 10px; font-weight: bold;">🔥 极端满载 (激光线)</span>`;
+      valColor = "#ef4444";
+    } else if (utilVal >= 70) {
+      statusBadge = `<span class="badge badge-warning" style="font-size: 10px;">⚠️ 高负荷</span>`;
+      valColor = "#f97316";
+    } else if (utilVal >= 40) {
+      statusBadge = `<span class="badge badge-info" style="font-size: 10px;">中度计算</span>`;
+      valColor = "#eab308";
+    }
+
+    const metricsEl = document.getElementById("chart-tooltip-metrics");
+    if (metricsEl) {
+      metricsEl.innerHTML = `
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px solid rgba(255,255,255,0.08);">
+          <span style="color: #f1f5f9; font-weight: 500;">当前核心利用率:</span>
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span style="font-size: 16px; font-weight: 700; font-family: monospace; color: ${valColor};">${utilVal.toFixed(1)}%</span>
+            ${statusBadge}
+          </div>
+        </div>
+        <div style="background: rgba(0,0,0,0.35); border-radius: 6px; padding: 6px 10px; font-size: 11px; margin-bottom: 8px; border: 1px solid rgba(255,255,255,0.05);">
+          <div style="color: #94a3b8; font-weight: 600; margin-bottom: 4px;">📊 当前时刻全核分位数概览:</div>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 4px; font-family: monospace;">
+            <div>最高峰值 (Max): <strong style="color: #ef4444;">${maxVal.toFixed(1)}%</strong></div>
+            <div>P95 分位数: <strong style="color: #f59e0b;">${p95Val.toFixed(1)}%</strong></div>
+            <div>全核均值 (Avg): <strong style="color: #38bdf8;">${avgVal.toFixed(1)}%</strong></div>
+            <div>最低负荷 (Min): <strong style="color: #94a3b8;">${minVal.toFixed(1)}%</strong></div>
+          </div>
+        </div>
+        <div style="text-align: center; margin-top: 4px;">
+          <button type="button" class="btn btn-primary btn-xs" style="width: 100%; font-size: 11px; padding: 4px 8px; display: flex; align-items: center; justify-content: center; gap: 4px;" onclick="app.drilldownCore('${coreName}')">
+            🔬 下钻分析核心 ${this.escape(coreName)} 详细指标 (用户态/内核态/IO等)
+          </button>
+        </div>
+      `;
+    }
+
+    const searchBox = document.getElementById("chart-tooltip-search-box");
+    if (searchBox) searchBox.style.display = "none";
+    const moreBar = document.getElementById("chart-tooltip-more-bar");
+    if (moreBar) moreBar.style.display = "none";
+    const anomalyEl = document.getElementById("chart-tooltip-anomaly");
+    if (anomalyEl) anomalyEl.style.display = "none";
+    const jumpBtn = document.getElementById("chart-tooltip-jump-btn");
+    if (jumpBtn) jumpBtn.style.display = "none";
+
+    bubble.style.display = "block";
+    this.updateTooltipPosition(mouseX);
   },
 
   updateTooltipPosition(mouseX) {
@@ -2003,9 +2289,414 @@ print(json.dumps(result))
     return { date: datePart, time: timePart, full: full };
   },
 
+  initHeatmapColorLUT() {
+    if (this._heatmapLUT) return this._heatmapLUT;
+    const lut = new Array(101);
+    for (let i = 0; i <= 100; i++) {
+      lut[i] = this.calcHeatmapColor(i);
+    }
+    this._heatmapLUT = lut;
+    return lut;
+  },
+
+  calcHeatmapColor(v) {
+    if (v <= 0) return "#07111e";
+    if (v <= 15) {
+      return this.interpolateColor("#07111e", "#0284c7", v / 15);
+    }
+    if (v <= 40) {
+      return this.interpolateColor("#0284c7", "#10b981", (v - 15) / 25);
+    }
+    if (v <= 70) {
+      return this.interpolateColor("#10b981", "#eab308", (v - 40) / 30);
+    }
+    if (v <= 88) {
+      return this.interpolateColor("#eab308", "#f97316", (v - 70) / 18);
+    }
+    return this.interpolateColor("#f97316", "#ef4444", Math.min(1, (v - 88) / 12));
+  },
+
+  interpolateColor(c1, c2, factor) {
+    const r1 = parseInt(c1.slice(1, 3), 16), g1 = parseInt(c1.slice(3, 5), 16), b1 = parseInt(c1.slice(5, 7), 16);
+    const r2 = parseInt(c2.slice(1, 3), 16), g2 = parseInt(c2.slice(3, 5), 16), b2 = parseInt(c2.slice(5, 7), 16);
+    const r = Math.round(r1 + factor * (r2 - r1));
+    const g = Math.round(g1 + factor * (g2 - g1));
+    const b = Math.round(b1 + factor * (b2 - b1));
+    return `#${((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1)}`;
+  },
+
+  drawQuantilesChart() {
+    const canvas = document.getElementById("chart-quantiles-canvas");
+    const container = document.getElementById("chart-heatmap-quantiles-wrapper");
+    if (!canvas || !container) return;
+    const ctx = canvas.getContext("2d");
+
+    const rect = container.getBoundingClientRect();
+    const w = Math.floor(rect.width);
+    const h = Math.floor(rect.height);
+    if (w <= 0 || h <= 0) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = w * dpr;
+    canvas.height = h * dpr;
+    canvas.style.width = `${w}px`;
+    canvas.style.height = `${h}px`;
+
+    const overlayCanvas = document.getElementById("chart-quantiles-overlay-canvas");
+    if (overlayCanvas) {
+      overlayCanvas.width = w * dpr;
+      overlayCanvas.height = h * dpr;
+      overlayCanvas.style.width = `${w}px`;
+      overlayCanvas.style.height = `${h}px`;
+    }
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, w, h);
+
+    const quantiles = this.activeChartData?.heatmap?.quantiles;
+    if (!quantiles || !quantiles.max || quantiles.max.length === 0) return;
+
+    const padding = { top: 22, right: 35, bottom: 12, left: 65 };
+    const plotW = w - padding.left - padding.right;
+    const plotH = h - padding.top - padding.bottom;
+    if (plotW <= 10 || plotH <= 10) return;
+
+    const n = quantiles.max.length;
+
+    // 1. 水平参考虚线 (0%, 50%, 100%)
+    ctx.font = "9px monospace";
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#64748b";
+
+    [0, 50, 100].forEach(p => {
+      const y = padding.top + plotH - (p / 100) * plotH;
+      ctx.fillText(`${p}%`, padding.left - 6, y);
+
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.05)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(padding.left, y);
+      ctx.lineTo(padding.left + plotW, y);
+      ctx.stroke();
+    });
+
+    // 2. Min ~ Max 离散半透明区域填充
+    ctx.beginPath();
+    ctx.moveTo(padding.left, padding.top + plotH - (quantiles.max[0] / 100) * plotH);
+    for (let i = 0; i < n; i++) {
+      const x = padding.left + (i / (n - 1 || 1)) * plotW;
+      const y = padding.top + plotH - (quantiles.max[i] / 100) * plotH;
+      ctx.lineTo(x, y);
+    }
+    for (let i = n - 1; i >= 0; i--) {
+      const x = padding.left + (i / (n - 1 || 1)) * plotW;
+      const y = padding.top + plotH - (quantiles.min[i] / 100) * plotH;
+      ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+    ctx.fillStyle = "rgba(56, 189, 248, 0.12)";
+    ctx.fill();
+
+    // 3. Min 线 (低调暗灰)
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.35)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let i = 0; i < n; i++) {
+      const x = padding.left + (i / (n - 1 || 1)) * plotW;
+      const y = padding.top + plotH - (quantiles.min[i] / 100) * plotH;
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+
+    // 4. Avg 全核均值线 (发光亮青色)
+    ctx.strokeStyle = "#38bdf8";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (let i = 0; i < n; i++) {
+      const x = padding.left + (i / (n - 1 || 1)) * plotW;
+      const y = padding.top + plotH - (quantiles.avg[i] / 100) * plotH;
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+
+    // 5. P95 分位数线 (琥珀黄)
+    ctx.strokeStyle = "#f59e0b";
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    for (let i = 0; i < n; i++) {
+      const x = padding.left + (i / (n - 1 || 1)) * plotW;
+      const y = padding.top + plotH - (quantiles.p95[i] / 100) * plotH;
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+
+    // 6. Max 峰值线 (警示亮红)
+    ctx.strokeStyle = "#ef4444";
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    for (let i = 0; i < n; i++) {
+      const x = padding.left + (i / (n - 1 || 1)) * plotW;
+      const y = padding.top + plotH - (quantiles.max[i] / 100) * plotH;
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+
+    // 7. 外边框
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.12)";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(padding.left, padding.top, plotW, plotH);
+  },
+
+  drawHeatmapChart() {
+    const canvas = document.getElementById("chart-canvas");
+    const overlayCanvas = document.getElementById("chart-overlay-canvas");
+    const container = document.getElementById("chart-canvas-wrapper");
+    if (!canvas || !container) return;
+    const ctx = canvas.getContext("2d");
+
+    const rect = container.getBoundingClientRect();
+    const w = Math.floor(rect.width);
+    const h = Math.floor(rect.height);
+    if (w <= 0 || h <= 0) {
+      setTimeout(() => this.drawChart(), 50);
+      return;
+    }
+
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = w * dpr;
+    canvas.height = h * dpr;
+    canvas.style.width = `${w}px`;
+    canvas.style.height = `${h}px`;
+
+    if (overlayCanvas) {
+      overlayCanvas.width = w * dpr;
+      overlayCanvas.height = h * dpr;
+      overlayCanvas.style.width = `${w}px`;
+      overlayCanvas.style.height = `${h}px`;
+    }
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, w, h);
+
+    const data = this.activeChartData;
+    const heatmap = data?.heatmap;
+    if (!heatmap || !heatmap.cores || heatmap.cores.length === 0 || !heatmap.timestamps || heatmap.timestamps.length === 0) {
+      ctx.fillStyle = "#64748b";
+      ctx.font = "14px sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("暂无有效 128 核热力图数据", w / 2, h / 2);
+      this.heatmapLayout = null;
+      return;
+    }
+
+    const padding = { top: 20, right: 35, bottom: 42, left: 65 };
+    const plotW = w - padding.left - padding.right;
+    const plotH = h - padding.top - padding.bottom;
+    if (plotW <= 10 || plotH <= 10) return;
+
+    const cols = heatmap.timestamps.length;
+    const rows = heatmap.cores.length;
+    const cellW = plotW / cols;
+    const cellH = plotH / rows;
+
+    this.heatmapLayout = {
+      w, h, dpr, padding, plotW, plotH, cols, rows, cellW, cellH
+    };
+
+    const lut = this.initHeatmapColorLUT();
+    const matrix = heatmap.matrix;
+
+    // 1. 快速批量渲染热力图矩阵单元格
+    for (let r = 0; r < rows; r++) {
+      const rowY = padding.top + r * cellH;
+      const rowData = matrix[r];
+      if (!rowData) continue;
+
+      for (let c = 0; c < cols; c++) {
+        const val = rowData[c] || 0;
+        const colX = padding.left + c * cellW;
+        const colorIdx = Math.min(100, Math.max(0, Math.round(val)));
+        ctx.fillStyle = lut[colorIdx];
+        ctx.fillRect(colX, rowY, Math.ceil(cellW), Math.ceil(cellH));
+      }
+    }
+
+    // 2. Y 轴：绘制核心标签与行分割线
+    ctx.font = "10px monospace";
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+
+    let step = 1;
+    if (rows > 64) step = 16;
+    else if (rows > 32) step = 8;
+    else if (rows > 16) step = 4;
+
+    for (let r = 0; r < rows; r++) {
+      const rowY = padding.top + r * cellH + cellH / 2;
+      const isAnchor = (r % step === 0) || (r === rows - 1);
+
+      if (isAnchor) {
+        ctx.fillStyle = "#94a3b8";
+        ctx.fillText(heatmap.cores[r], padding.left - 6, rowY);
+
+        // 微弱横向分隔参考线
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.05)";
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(padding.left, padding.top + r * cellH);
+        ctx.lineTo(padding.left + plotW, padding.top + r * cellH);
+        ctx.stroke();
+      }
+    }
+
+    // 3. X 轴：绘制时间刻度
+    const maxTimeTicks = Math.min(8, Math.floor(plotW / 120));
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+
+    for (let i = 0; i <= maxTimeTicks; i++) {
+      const colIdx = Math.min(cols - 1, Math.round((i / maxTimeTicks) * (cols - 1)));
+      const rawTime = heatmap.timestamps[colIdx];
+      const xPos = padding.left + colIdx * cellW + cellW / 2;
+
+      // 纵向时间辅助网格线
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.06)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(xPos, padding.top);
+      ctx.lineTo(xPos, padding.top + plotH);
+      ctx.stroke();
+
+      const tInfo = this.formatChartXAxisTime(rawTime);
+      if (tInfo && tInfo.date) {
+        ctx.fillStyle = "#64748b";
+        ctx.font = "10px monospace";
+        ctx.fillText(tInfo.date, xPos, padding.top + plotH + 8);
+        ctx.fillStyle = "#cbd5e1";
+        ctx.font = "11px monospace";
+        ctx.fillText(tInfo.time, xPos, padding.top + plotH + 21);
+      } else {
+        ctx.fillStyle = "#cbd5e1";
+        ctx.font = "11px monospace";
+        ctx.fillText(tInfo ? (tInfo.time || tInfo.full) : rawTime, xPos, padding.top + plotH + 12);
+      }
+    }
+
+    // 4. 外边框
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.15)";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(padding.left, padding.top, plotW, plotH);
+  },
+
+  drawHeatmapOverlay() {
+    const overlayCanvas = document.getElementById("chart-overlay-canvas");
+    const quantilesOverlayCanvas = document.getElementById("chart-quantiles-overlay-canvas");
+    const layout = this.heatmapLayout;
+    if (!layout || !overlayCanvas) return;
+
+    const { w, h, dpr, padding, plotW, plotH, cols, rows, cellW, cellH } = layout;
+    const ctx = overlayCanvas.getContext("2d");
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, w, h);
+
+    let qCtx = null;
+    if (quantilesOverlayCanvas) {
+      qCtx = quantilesOverlayCanvas.getContext("2d");
+      qCtx.setTransform(1, 0, 0, 1, 0, 0);
+      qCtx.scale(dpr, dpr);
+      qCtx.clearRect(0, 0, quantilesOverlayCanvas.width, quantilesOverlayCanvas.height);
+    }
+
+    const col = this.activeChartState.hoverCol;
+    const row = this.activeChartState.hoverRow;
+    if (col === undefined || col < 0 || col >= cols) return;
+
+    const colX = padding.left + col * cellW + cellW / 2;
+
+    // 1. 在主热力图上绘制纵向贯穿白色虚线十字光标
+    ctx.save();
+    ctx.setLineDash([3, 3]);
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.7)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(colX, padding.top);
+    ctx.lineTo(colX, padding.top + plotH);
+    ctx.stroke();
+    ctx.restore();
+
+    // 2. 在全核概览带上绘制相同的纵向十字探针与高亮点
+    if (qCtx) {
+      const qTop = 22;
+      const qH = (quantilesOverlayCanvas.height / dpr) - qTop - 12;
+      qCtx.save();
+      qCtx.setLineDash([3, 3]);
+      qCtx.strokeStyle = "rgba(255, 255, 255, 0.7)";
+      qCtx.lineWidth = 1;
+      qCtx.beginPath();
+      qCtx.moveTo(colX, qTop);
+      qCtx.lineTo(colX, qTop + qH);
+      qCtx.stroke();
+      qCtx.restore();
+
+      const quantiles = this.activeChartData?.heatmap?.quantiles;
+      if (quantiles && quantiles.max && col < quantiles.max.length) {
+        const drawDot = (val, color) => {
+          const y = qTop + qH - (val / 100) * qH;
+          qCtx.beginPath();
+          qCtx.arc(colX, y, 3, 0, Math.PI * 2);
+          qCtx.fillStyle = color;
+          qCtx.strokeStyle = "#ffffff";
+          qCtx.lineWidth = 1;
+          qCtx.fill();
+          qCtx.stroke();
+        };
+        drawDot(quantiles.max[col], "#ef4444");
+        drawDot(quantiles.p95[col], "#f59e0b");
+        drawDot(quantiles.avg[col], "#38bdf8");
+      }
+    }
+
+    // 3. 在主热力图上高亮悬浮的核心行与单元格
+    if (row !== undefined && row >= 0 && row < rows) {
+      const rowY = padding.top + row * cellH;
+
+      // 整行半透明光晕带
+      ctx.fillStyle = "rgba(56, 189, 248, 0.12)";
+      ctx.fillRect(padding.left, rowY, plotW, Math.max(2, cellH));
+
+      // 目标单元格霓虹边框
+      const cellX = padding.left + col * cellW;
+      ctx.strokeStyle = "#38bdf8";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(cellX - 1, rowY - 1, Math.max(cellW + 2, 4), Math.max(cellH + 2, 4));
+
+      // Y 轴悬停核心醒目发光徽章
+      const coreName = this.activeChartData.heatmap.cores[row];
+      ctx.font = "bold 10px monospace";
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      const textW = ctx.measureText(coreName).width;
+
+      ctx.fillStyle = "#0284c7";
+      ctx.fillRect(padding.left - textW - 12, rowY + cellH / 2 - 8, textW + 8, 16);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(coreName, padding.left - 8, rowY + cellH / 2);
+    }
+  },
+
   drawChart() {
-    this.drawBaseChart();
-    this.drawOverlayChart();
+    if (this.activeChartData?.heatmap && this.activeChartState.viewMode === "heatmap") {
+      this.drawQuantilesChart();
+      this.drawHeatmapChart();
+      this.drawHeatmapOverlay();
+    } else {
+      this.drawBaseChart();
+      this.drawOverlayChart();
+    }
   },
 
   drawBaseChart() {

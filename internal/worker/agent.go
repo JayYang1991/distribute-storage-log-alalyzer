@@ -1294,13 +1294,16 @@ func (a *Agent) collectSystemResource() model.SystemResource {
 
 // ChartExecReq Worker 接收来自 Manager 的图表解析调度请求
 type ChartExecReq struct {
-	ExtractPath string                `json:"extract_path"`
-	FilePath    string                `json:"file_path"`
-	Rule        *model.ChartScriptRule `json:"rule"`
-	TargetGroup string                `json:"target_group,omitempty"`
-	StartTime   string                `json:"start_time,omitempty"`
-	EndTime     string                `json:"end_time,omitempty"`
-	MaxPoints   int                   `json:"max_points,omitempty"`
+	ExtractPath   string                 `json:"extract_path"`
+	FilePath      string                 `json:"file_path"`
+	Rule          *model.ChartScriptRule `json:"rule"`
+	TargetGroup   string                 `json:"target_group,omitempty"`
+	StartTime     string                 `json:"start_time,omitempty"`
+	EndTime       string                 `json:"end_time,omitempty"`
+	MaxPoints     int                    `json:"max_points,omitempty"`
+	BucketCount   int                    `json:"bucket_count,omitempty"`
+	CoreDrilldown string                 `json:"core_drilldown,omitempty"`
+	ViewMode      string                 `json:"view_mode,omitempty"`
 }
 
 // handleChartExecute 执行客户自定义图表解析脚本并进行降采样与突变识别
@@ -1328,7 +1331,15 @@ func (a *Agent) handleChartExecute(w http.ResponseWriter, r *http.Request) {
 	}
 
 	engine := NewChartEngine()
-	resp, err := engine.ExecuteScript(r.Context(), req.Rule, fullPath, req.TargetGroup, req.StartTime, req.EndTime, req.MaxPoints)
+	resp, err := engine.ExecuteScriptWithOptions(r.Context(), req.Rule, fullPath, ChartEngineOptions{
+		TargetGroup:   req.TargetGroup,
+		StartTime:     req.StartTime,
+		EndTime:       req.EndTime,
+		MaxPoints:     req.MaxPoints,
+		BucketCount:   req.BucketCount,
+		CoreDrilldown: req.CoreDrilldown,
+		ViewMode:      req.ViewMode,
+	})
 	if err != nil {
 		http.Error(w, "图表解析执行失败: "+err.Error(), http.StatusInternalServerError)
 		return
