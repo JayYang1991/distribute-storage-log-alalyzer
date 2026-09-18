@@ -485,6 +485,7 @@
                     <tr>
                       <th>规则名称</th>
                       <th>组件类型</th>
+                      <th>分层/角色</th>
                       <th>严重级别</th>
                       <th>匹配特征 (Pattern)</th>
                       <th>作用文件/路径</th>
@@ -1571,6 +1572,34 @@
               </select>
             </div>
           </div>
+
+          <!-- 分布式架构拓扑分层与故障因果角色 -->
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px; background: rgba(56, 189, 248, 0.03); border: 1px dashed rgba(56, 189, 248, 0.25); border-radius: 6px; padding: 12px; margin-bottom: 14px;">
+            <div class="form-group" style="margin-bottom: 0;">
+              <label class="form-label" style="display: flex; align-items: center; justify-content: space-between;">
+                <span>架构拓扑分层 (Layer) *</span>
+                <span style="font-size: 11px; color: var(--text-dim); font-weight: normal;">用于自底向上级联收敛</span>
+              </label>
+              <select class="form-control" id="rule-layer">
+                <option value="0">⚡ 自动智能推断 (根据组件类型与关键词自动识别)</option>
+                <option value="1">L1 物理硬件层 (Hardware: 磁盘/媒介/阵列卡/物理链路)</option>
+                <option value="2">L2 系统内核层 (Kernel: Block IO Hang/OOM/只读文件系统)</option>
+                <option value="3">L3 存储核心层 (StorageCore: OSD down/PG降级/心跳丢失)</option>
+                <option value="4">L4 协议网关层 (StorageAccess: iSCSI/NFS/S3/网关接入)</option>
+                <option value="5">L5 计算业务层 (Compute: 容器Pod/持久卷挂载/业务写超时)</option>
+              </select>
+            </div>
+            <div class="form-group" style="margin-bottom: 0;">
+              <label class="form-label" style="display: flex; align-items: center; justify-content: space-between;">
+                <span>故障因果角色 (Role) *</span>
+                <span style="font-size: 11px; color: var(--text-dim); font-weight: normal;">区分诱发根因与伴生表象</span>
+              </label>
+              <select class="form-control" id="rule-role">
+                <option value="origin">🎯 诱发根因 (origin) - 自发性故障，可级联抑制上层告警</option>
+                <option value="symptom">🔗 衍生表象 (symptom) - 次生反应，容易被底层根因抑制</option>
+              </select>
+            </div>
+          </div>
           <div class="form-group">
             <label class="form-label">匹配特征表达式 (Pattern) *</label>
             <input type="text" class="form-control" id="rule-pattern" placeholder="例如：(?i)(osd down|heartbeat.*lost)" required>
@@ -1606,6 +1635,14 @@
             </div>
             <div id="rule-mapping-list" style="display: flex; flex-direction: column; gap: 6px; max-height: 160px; overflow-y: auto;">
               <!-- 动态映射键值行 -->
+            </div>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label">显式定向抑制规则 ID 列表 (可选，Suppresses)</label>
+            <input type="text" class="form-control" id="rule-suppresses" placeholder="留空则按分层自动拓扑收敛。如需强制定向抑制特定规则，可填入目标规则 ID，多个用逗号分隔">
+            <div style="font-size: 12px; color: #94a3b8; margin-top: 4px;">
+              💡 当本规则命中时，将强制将指定的下游规则 ID 判定为伴生事件并收敛折叠。
             </div>
           </div>
 

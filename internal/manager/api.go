@@ -3238,6 +3238,18 @@ func (s *Server) handleRuleItem(w http.ResponseWriter, r *http.Request) {
 		rule.Suggestion = req.Suggestion
 		rule.ValueMapping = req.ValueMapping
 		rule.Enabled = req.Enabled
+		if req.Layer <= 0 || req.Role == "" {
+			inferredLayer, inferredRole := model.InferRuleLayerAndRole(reqName, reqPattern, reqStorage, req.Description)
+			if req.Layer <= 0 {
+				req.Layer = inferredLayer
+			}
+			if req.Role == "" {
+				req.Role = inferredRole
+			}
+		}
+		rule.Layer = req.Layer
+		rule.Role = req.Role
+		rule.Suppresses = req.Suppresses
 		rule.UpdatedAt = time.Now()
 		_ = s.store.SaveRule(rule)
 		w.Header().Set("Content-Type", "application/json")

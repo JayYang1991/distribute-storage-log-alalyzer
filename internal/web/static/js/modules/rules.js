@@ -383,7 +383,7 @@
     const pagedList = list.slice(start, start + this.rulesPageSize);
 
     if (pagedList.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="10" style="text-align: center; color: var(--text-dim); padding: 30px;">未找到匹配条件的故障规则</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="11" style="text-align: center; color: var(--text-dim); padding: 30px;">未找到匹配条件的故障规则</td></tr>`;
     } else {
       pagedList.forEach(r => {
         const tr = document.createElement("tr");
@@ -409,9 +409,19 @@
 
         const descText = r.description ? `<div style="font-size: 12px; color: var(--text-primary); margin-bottom: 2px;">${this.escape(r.description)}</div>` : `<span style="color: var(--text-dim); font-size: 11px;">无描述模板</span>`;
 
+        const layerInfo = this.getRuleLayerBadge(r.layer);
+        const roleInfo = r.role === "symptom"
+          ? `<span class="badge" style="background: rgba(148, 163, 184, 0.15); color: #94a3b8; border: 1px solid rgba(148, 163, 184, 0.3); font-size: 10px;">🔗 伴生表象</span>`
+          : `<span class="badge" style="background: rgba(239, 68, 68, 0.15); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.35); font-size: 10px;">🎯 诱发根因</span>`;
+        let layerRoleCell = `<div style="display: flex; flex-direction: column; gap: 4px; align-items: flex-start;">${layerInfo}${roleInfo}</div>`;
+        if (r.suppresses && r.suppresses.length > 0) {
+          layerRoleCell += `<div style="margin-top: 2px;"><span class="badge" style="background: rgba(245, 158, 11, 0.12); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.3); font-size: 9.5px;" title="显式定向抑制: ${this.escape(r.suppresses.join(', '))}">⚡ 抑制 ${r.suppresses.length} 条</span></div>`;
+        }
+
         tr.innerHTML = `
           <td><strong>${this.escape(r.name)}</strong></td>
           <td>${this.splitCategories(r.storage_type || "Generic").map(c => `<span class="badge badge-info" style="margin: 1px 2px;">${this.escape(c)}</span>`).join("")}</td>
+          <td>${layerRoleCell}</td>
           <td><span class="badge badge-${sevClass}">${r.severity}</span></td>
           <td><code style="font-size: 11px;">${this.escape(r.pattern)}</code></td>
           <td>${pathScope}</td>
@@ -494,12 +504,32 @@
     list.appendChild(row);
   },
 
+  getRuleLayerBadge(layer) {
+    switch (layer) {
+      case 1:
+        return '<span class="badge" style="background: rgba(239, 68, 68, 0.15); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.35); font-size: 10px;">L1 物理硬件</span>';
+      case 2:
+        return '<span class="badge" style="background: rgba(249, 115, 22, 0.15); color: #fb923c; border: 1px solid rgba(249, 115, 22, 0.35); font-size: 10px;">L2 系统内核</span>';
+      case 3:
+        return '<span class="badge" style="background: rgba(168, 85, 247, 0.15); color: #c084fc; border: 1px solid rgba(168, 85, 247, 0.35); font-size: 10px;">L3 存储核心</span>';
+      case 4:
+        return '<span class="badge" style="background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.35); font-size: 10px;">L4 协议网关</span>';
+      case 5:
+        return '<span class="badge" style="background: rgba(148, 163, 184, 0.15); color: #94a3b8; border: 1px solid rgba(148, 163, 184, 0.35); font-size: 10px;">L5 计算业务</span>';
+      default:
+        return '<span class="badge badge-muted" style="font-size: 10px;">⚡ 自动推断</span>';
+    }
+  },
+
   openCreateRuleModal() {
     this.renderCategoryOptions();
     document.getElementById("rule-id").value = "";
     document.getElementById("rule-name").value = "";
     this.setCategorySelection('rule', (this.categories && this.categories.length > 0) ? this.categories[0].name : "Generic");
     document.getElementById("rule-severity").value = "FATAL";
+    document.getElementById("rule-layer").value = "0";
+    document.getElementById("rule-role").value = "origin";
+    document.getElementById("rule-suppresses").value = "";
     document.getElementById("rule-pattern").value = "";
     document.getElementById("rule-is-regex").checked = true;
     document.getElementById("rule-file-path-pattern").value = "";
@@ -520,6 +550,9 @@
     document.getElementById("rule-name").value = r.name || "";
     this.setCategorySelection('rule', r.storage_type || "Generic");
     document.getElementById("rule-severity").value = r.severity || "CRITICAL";
+    document.getElementById("rule-layer").value = (r.layer !== undefined && r.layer !== null) ? r.layer : "0";
+    document.getElementById("rule-role").value = r.role || "origin";
+    document.getElementById("rule-suppresses").value = (r.suppresses && Array.isArray(r.suppresses)) ? r.suppresses.join(", ") : "";
     document.getElementById("rule-pattern").value = r.pattern || "";
     document.getElementById("rule-is-regex").checked = !!r.is_regex;
     document.getElementById("rule-file-path-pattern").value = r.file_path_pattern || "";
@@ -544,6 +577,10 @@
     const name = document.getElementById("rule-name").value.trim();
     const storageType = document.getElementById("rule-storage").value;
     const severity = document.getElementById("rule-severity").value;
+    const layer = parseInt(document.getElementById("rule-layer").value, 10) || 0;
+    const role = document.getElementById("rule-role").value || "origin";
+    const suppressesRaw = document.getElementById("rule-suppresses").value.trim();
+    const suppresses = suppressesRaw ? suppressesRaw.split(/[,;\s]+/).map(s => s.trim()).filter(Boolean) : [];
     const pattern = document.getElementById("rule-pattern").value.trim();
     const isRegex = document.getElementById("rule-is-regex").checked;
     const filePathPattern = document.getElementById("rule-file-path-pattern").value.trim();
@@ -594,6 +631,9 @@
       const payload = {
         name,
         storage_type: storageType,
+        layer,
+        role,
+        suppresses,
         severity,
         pattern,
         is_regex: isRegex,
