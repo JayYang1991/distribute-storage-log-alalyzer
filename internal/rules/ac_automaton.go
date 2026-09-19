@@ -114,3 +114,41 @@ func (ac *ACAutomaton) MatchOneLine(line []byte, hitSet []bool) []int {
 
 	return matchedIndices
 }
+
+// MatchOneLineWithGen 使用代际标记（Generation ID）进行 O(1) 去重，
+// 无需在行间遍历重置切片，且复用传入的 matchedIndices 切片实现零堆逃逸。
+func (ac *ACAutomaton) MatchOneLineWithGen(line []byte, hitGen []uint32, curGen uint32, matchedIndices []int) []int {
+	matchedIndices = matchedIndices[:0]
+	if ac == nil || ac.root == nil || len(line) == 0 {
+		return matchedIndices
+	}
+
+	curr := ac.root
+
+	for _, b := range line {
+		for curr != nil {
+			if next, ok := curr.children[b]; ok {
+				curr = next
+				break
+			}
+			curr = curr.fail
+		}
+		if curr == nil {
+			curr = ac.root
+		}
+
+		if len(curr.ruleIDs) > 0 {
+			for _, rIdx := range curr.ruleIDs {
+				if rIdx >= 0 && rIdx < len(hitGen) {
+					if hitGen[rIdx] != curGen {
+						hitGen[rIdx] = curGen
+						matchedIndices = append(matchedIndices, rIdx)
+					}
+				}
+			}
+		}
+	}
+
+	return matchedIndices
+}
+

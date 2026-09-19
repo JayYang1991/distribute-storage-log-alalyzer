@@ -483,5 +483,56 @@ func TestSearchHistogramAndTraceExtraction(t *testing.T) {
 	}
 }
 
+func TestSearchSubstringNoFalseNegativeAndStableSort(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "search_sub_*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	// 创建包含复合 token 的日志文件，例如 device_error_code
+	log1 := filepath.Join(tempDir, "b_file.log")
+	log2 := filepath.Join(tempDir, "a_file.log")
+	content1 := "line 1: healthy\nline 2: dev_error_detected\nline 3: end\n"
+	content2 := "line 1: other error happened\nline 2: normal\n"
+	_ = os.WriteFile(log1, []byte(content1), 0644)
+	_ = os.WriteFile(log2, []byte(content2), 0644)
+
+	// 1. 普通子串检索 "error"：必须命中包含 "dev_error_detected" 和 "other error happened"
+	resp, err := SearchLogs(tempDir, &model.SearchQuery{
+		Keyword:   "error",
+		WholeWord: false,
+	})
+	if err != nil {
+		t.Fatalf("SearchLogs failed: %v", err)
+	}
+	if resp.TotalHits != 2 {
+		t.Fatalf("子串搜索未整词匹配期望命中 2 条，实际: %d", resp.TotalHits)
+	}
+
+	// 2. 验证稳定排序：a_file.log 应排在 b_file.log 之前
+	if len(resp.Hits) >= 2 {
+		if resp.Hits[0].FilePath != "a_file.log" || resp.Hits[1].FilePath != "b_file.log" {
+			t.Fatalf("排序稳定性不符合预期: [%s, %s]", resp.Hits[0].FilePath, resp.Hits[1].FilePath)
+		}
+	}
+
+	// 3. 整词检索 "error"：仅命中 "other error happened"，不命中 "dev_error_detected"
+	respWW, err := SearchLogs(tempDir, &model.SearchQuery{
+		Keyword:   "error",
+		WholeWord: true,
+	})
+	if err != nil {
+		t.Fatalf("SearchLogs wholeword failed: %v", err)
+	}
+	if respWW.TotalHits != 1 {
+		t.Fatalf("整词搜索期望命中 1 条，实际: %d", respWW.TotalHits)
+	}
+	if respWW.Hits[0].FilePath != "a_file.log" {
+		t.Fatalf("整词命中文件应为 a_file.log，实际: %s", respWW.Hits[0].FilePath)
+	}
+}
+
+
 
 

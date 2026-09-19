@@ -68,11 +68,7 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 		totalUsed += n.Resource.DiskUsedMB * 1024 * 1024
 	}
 
-	archives, _ := s.store.ListArchives("", true)
-	var totalArchiveBytes int64
-	for _, arc := range archives {
-		totalArchiveBytes += arc.Size
-	}
+	totalArchives, totalArchiveBytes, _ := s.store.GetArchiveStats()
 
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
@@ -108,7 +104,7 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 
 	fmt.Fprintf(w, "# HELP dist_log_archives_count Total number of stored log archives\n")
 	fmt.Fprintf(w, "# TYPE dist_log_archives_count gauge\n")
-	fmt.Fprintf(w, "dist_log_archives_count %d\n", len(archives))
+	fmt.Fprintf(w, "dist_log_archives_count %d\n", totalArchives)
 
 	fmt.Fprintf(w, "# HELP dist_log_archives_bytes Total compressed size of stored log archives\n")
 	fmt.Fprintf(w, "# TYPE dist_log_archives_bytes gauge\n")

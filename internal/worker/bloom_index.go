@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/binary"
-	"hash/fnv"
 	"io"
 	"os"
 	"sync"
@@ -13,114 +12,105 @@ import (
 )
 
 const (
-	bloomFilterBytes          = 1024            // 每个分块布隆过滤器占 1024 字节 (8192 bits)
+	bloomFilterBytes          = 2048            // 每个分块布隆过滤器扩展至 2048 字节 (16384 bits) 以极低误报容纳 Trigram
 	bloomChunkLines           = 15000           // 每个分块约 15000 行
-	bloomMagic                = "BIDX0002"      // 8 字节文件魔数 (版本 2)
+	bloomMagic                = "BIDX0003"      // 8 字节文件魔数 (版本 3: 3-gram Trigram 架构)
 	minFileSizeBytesForBloom  = 1 * 1024 * 1024 // 1MB 以上的文件开启布隆索引
 )
 
-// BloomFilter 8192-bit 高效布隆过滤器
+// BloomFilter 16384-bit 高效 Trigram 布隆过滤器
 type BloomFilter [bloomFilterBytes]byte
 
-func hashWord(word []byte) (uint32, uint32) {
-	// 使用 FNV-1a 计算基础散列，并构造双重散列 (Kirsch-Mitzenmacher 算法)
-	h := fnv.New32a()
-	_, _ = h.Write(word)
-	h1 := h.Sum32()
+func toLowerByte(b byte) byte {
+	if b >= 'A' && b <= 'Z' {
+		return b + ('a' - 'A')
+	}
+	return b
+}
 
-	// 辅助散列
-	h2 := (h1 * 0x85ebca6b) ^ (h1 >> 13)
+func hashTrigram(tri uint32) (uint32, uint32) {
+	// MurmurHash3 / Avalanche 式高效雪崩散列 (针对 24-bit trigram)
+	h1 := tri * 0xcc9e2d51
+	h1 = (h1 << 15) | (h1 >> 17)
+	h1 *= 0x1b873593
+
+	h2 := (h1 ^ (h1 >> 13)) * 0x85ebca6b
 	if h2 == 0 {
 		h2 = 0x5bd1e995
 	}
 	return h1, h2
 }
 
-// Add 将单词 Token 加入布隆过滤器 (4 个散列函数)
-func (b *BloomFilter) Add(word []byte) {
-	if len(word) == 0 || isLongPureDigits(word) {
+// AddTrigrams 将单行文本中的所有 3 字节滑动窗口 (小写归一化) 写入布隆过滤器
+func (b *BloomFilter) AddTrigrams(line []byte) {
+	if len(line) < 3 {
 		return
 	}
-	h1, h2 := hashWord(word)
 	const numBits = uint32(bloomFilterBytes * 8)
 
-	for i := uint32(0); i < 4; i++ {
-		bitPos := (h1 + i*h2) % numBits
-		b[bitPos/8] |= (1 << (bitPos % 8))
+	b0 := toLowerByte(line[0])
+	b1 := toLowerByte(line[1])
+	tri := (uint32(b0) << 8) | uint32(b1)
+
+	for i := 2; i < len(line); i++ {
+		b2 := toLowerByte(line[i])
+		tri = ((tri << 8) | uint32(b2)) & 0xFFFFFF
+
+		h1, h2 := hashTrigram(tri)
+		p0 := h1 % numBits
+		p1 := (h1 + h2) % numBits
+		p2 := (h1 + 2*h2) % numBits
+
+		b[p0/8] |= 1 << (p0 % 8)
+		b[p1/8] |= 1 << (p1 % 8)
+		b[p2/8] |= 1 << (p2 % 8)
 	}
 }
 
-// MayContain 判断目标词是否可能存在于该布隆过滤器中 (若返回 false 则绝对不存在)
+// Add 向后兼容包装
+func (b *BloomFilter) Add(word []byte) {
+	b.AddTrigrams(word)
+}
+
+// MayContain 判断目标文本是否可能存在于该布隆过滤器中 (向后兼容包装)
 func (b *BloomFilter) MayContain(word []byte) bool {
-	if len(word) == 0 || isLongPureDigits(word) {
-		return true
+	return b.MayContainSearchKeyword(word)
+}
+
+// MayContainSearchKeyword 依据 Trigram 布隆位图判定分块是否可能包含搜索关键字
+// 若 keyword 长度 >= 3，只要其中任意一个 3-gram 在位图中缺失，即百分之百判定不存在 (Zero False Negative)
+// 若 keyword 长度 < 3，Trigram 无法断定，安全返回 true (不跳过)
+func (b *BloomFilter) MayContainSearchKeyword(kw []byte) bool {
+	cleanKw := bytes.TrimSpace(kw)
+	if len(cleanKw) < 3 {
+		return true // 长度小于 3 时无法通过 trigram 排除，保守返回 true 杜绝漏检
 	}
-	h1, h2 := hashWord(word)
+
 	const numBits = uint32(bloomFilterBytes * 8)
 
-	for i := uint32(0); i < 4; i++ {
-		bitPos := (h1 + i*h2) % numBits
-		if (b[bitPos/8] & (1 << (bitPos % 8))) == 0 {
+	b0 := toLowerByte(cleanKw[0])
+	b1 := toLowerByte(cleanKw[1])
+	tri := (uint32(b0) << 8) | uint32(b1)
+
+	for i := 2; i < len(cleanKw); i++ {
+		b2 := toLowerByte(cleanKw[i])
+		tri = ((tri << 8) | uint32(b2)) & 0xFFFFFF
+
+		h1, h2 := hashTrigram(tri)
+		p0 := h1 % numBits
+		if (b[p0/8] & (1 << (p0 % 8))) == 0 {
+			return false
+		}
+		p1 := (h1 + h2) % numBits
+		if (b[p1/8] & (1 << (p1 % 8))) == 0 {
+			return false
+		}
+		p2 := (h1 + 2*h2) % numBits
+		if (b[p2/8] & (1 << (p2 % 8))) == 0 {
 			return false
 		}
 	}
-	return true
-}
 
-func isLongPureDigits(word []byte) bool {
-	if len(word) <= 4 {
-		return false
-	}
-	for i := 0; i < len(word); i++ {
-		if word[i] < '0' || word[i] > '9' {
-			return false
-		}
-	}
-	return true
-}
-
-// MayContainSearchKeyword 针对用户搜索关键字执行分词布隆判定
-func (b *BloomFilter) MayContainSearchKeyword(kw []byte) bool {
-	cleanKw := bytes.ToLower(bytes.TrimSpace(kw))
-	if len(cleanKw) < 2 {
-		return true
-	}
-
-	start := -1
-	hasToken := false
-	for i := 0; i < len(cleanKw); i++ {
-		c := cleanKw[i]
-		isChar := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
-		if isChar {
-			if start == -1 {
-				start = i
-			}
-		} else {
-			if start != -1 {
-				tok := cleanKw[start:i]
-				if len(tok) >= 2 && len(tok) <= 64 {
-					hasToken = true
-					if !b.MayContain(tok) {
-						return false
-					}
-				}
-				start = -1
-			}
-		}
-	}
-	if start != -1 {
-		tok := cleanKw[start:]
-		if len(tok) >= 2 && len(tok) <= 64 {
-			hasToken = true
-			if !b.MayContain(tok) {
-				return false
-			}
-		}
-	}
-
-	if !hasToken && len(cleanKw) >= 2 && len(cleanKw) <= 64 {
-		return b.MayContain(cleanKw)
-	}
 	return true
 }
 
@@ -170,6 +160,56 @@ func getBloomLRUCache() *lru.Cache[string, *ChunkBloomIndex] {
 		}
 	})
 	return bloomLRUCache
+}
+
+var bloomBuildSem = make(chan struct{}, 2) // 全局最多允许 2 个大文件同时在后台构建布隆索引，防 I/O 争抢
+
+// GetExistingBloomIndex 仅尝试从内存 LRU 缓存或磁盘持久化文件快速获取布隆索引。
+// 若未构建或已过期，绝不阻塞当前在线请求，而是返回 nil 并触发后台受控异步构建。
+func GetExistingBloomIndex(filePath string) (*ChunkBloomIndex, error) {
+	fi, err := os.Stat(filePath)
+	if err != nil {
+		return nil, err
+	}
+
+	if fi.Size() < minFileSizeBytesForBloom {
+		return nil, nil // 小于阈值无需布隆索引
+	}
+
+	cache := getBloomLRUCache()
+
+	// 1. 检查内存 LRU 缓存
+	if cache != nil {
+		if idx, ok := cache.Get(filePath); ok && idx != nil && idx.FileSize == fi.Size() && idx.ModTimeNano == fi.ModTime().UnixNano() {
+			return idx, nil
+		}
+	}
+
+	// 2. 检查磁盘持久化文件 (.bidx)
+	bidxPath := filePath + ".bidx"
+	if idx, err := loadBloomIndexFromDisk(bidxPath, fi.Size(), fi.ModTime().UnixNano()); err == nil && idx != nil {
+		if cache != nil {
+			cache.Add(filePath, idx)
+		}
+		return idx, nil
+	}
+
+	// 3. 未就绪，触发受限后台异步构建，避免在线检索同步等待
+	TriggerAsyncBloomBuild(filePath)
+	return nil, nil
+}
+
+// TriggerAsyncBloomBuild 触发受限异步后台构建布隆索引，避免并发爆盘
+func TriggerAsyncBloomBuild(filePath string) {
+	go func() {
+		select {
+		case bloomBuildSem <- struct{}{}:
+			defer func() { <-bloomBuildSem }()
+			_, _ = GetOrBuildBloomIndex(filePath)
+		default:
+			// 信号量已满，避免后台协程无限积压
+		}
+	}()
 }
 
 // GetOrBuildBloomIndex 获取或构建指定大文件的分块布隆索引 (支持多文件并发构建，带 LRU 容量上限)
@@ -255,7 +295,6 @@ func buildChunkBloomIndex(filePath string, fileSize, modTimeNano int64) (*ChunkB
 	currentChunk.StartOffset = 0
 
 	var chunkLineCount int32 = 0
-	lowerTokenBuf := make([]byte, 128)
 
 	for {
 		n, rerr := f.Read(buf)
@@ -265,13 +304,13 @@ func buildChunkBloomIndex(filePath string, fileSize, modTimeNano int64) (*ChunkB
 			for {
 				newlineIdx := bytes.IndexByte(chunkBytes[pos:], '\n')
 				if newlineIdx == -1 {
-					// 行未结束，将本段内容提取 token 加入当前 chunk 的布隆过滤器
-					extractTokensToBloom(&currentChunk.Filter, chunkBytes[pos:], lowerTokenBuf)
+					// 行未结束，将本段内容写入当前 chunk 的 Trigram 布隆过滤器
+					currentChunk.Filter.AddTrigrams(chunkBytes[pos:])
 					break
 				}
 
 				lineSlice := chunkBytes[pos : pos+newlineIdx]
-				extractTokensToBloom(&currentChunk.Filter, lineSlice, lowerTokenBuf)
+				currentChunk.Filter.AddTrigrams(lineSlice)
 
 				lineCount++
 				chunkLineCount++
@@ -312,50 +351,6 @@ func buildChunkBloomIndex(filePath string, fileSize, modTimeNano int64) (*ChunkB
 
 	idx.TotalLines = lineCount
 	return idx, nil
-}
-
-// extractTokensToBloom 极速分词并将纯字母数字及常见标识符加入 BloomFilter
-func extractTokensToBloom(bf *BloomFilter, data []byte, lowerBuf []byte) {
-	start := -1
-	for i := 0; i < len(data); i++ {
-		b := data[i]
-		// 允许 a-z, A-Z, 0-9, _, - 作为 token 字符
-		isTokenChar := (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
-		if isTokenChar {
-			if start == -1 {
-				start = i
-			}
-		} else {
-			if start != -1 {
-				tokenLen := i - start
-				if tokenLen >= 2 && tokenLen <= 64 {
-					token := data[start:i]
-					toLowerASCII(token, lowerBuf[:tokenLen])
-					bf.Add(lowerBuf[:tokenLen])
-				}
-				start = -1
-			}
-		}
-	}
-	if start != -1 {
-		tokenLen := len(data) - start
-		if tokenLen >= 2 && tokenLen <= 64 {
-			token := data[start:]
-			toLowerASCII(token, lowerBuf[:tokenLen])
-			bf.Add(lowerBuf[:tokenLen])
-		}
-	}
-}
-
-func toLowerASCII(src, dst []byte) {
-	for i := 0; i < len(src); i++ {
-		c := src[i]
-		if c >= 'A' && c <= 'Z' {
-			dst[i] = c + ('a' - 'A')
-		} else {
-			dst[i] = c
-		}
-	}
 }
 
 // 磁盘持久化格式:

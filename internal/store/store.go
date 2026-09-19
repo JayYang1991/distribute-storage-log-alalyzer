@@ -33,7 +33,15 @@ var (
 	bucketChartScripts        = []byte("chart_script_rules")
 	bucketShares              = []byte("shares")
 	bucketCategories          = []byte("categories")
+	bucketMetaStats           = []byte("meta_stats")
 )
+
+type ClusterArchiveStats struct {
+	TotalArchives int64 `json:"total_archives"`
+	TotalBytes    int64 `json:"total_bytes"`
+}
+
+var keyArchiveStats = []byte("archive_stats")
 
 type Store struct {
 	db      *bolt.DB
@@ -59,7 +67,7 @@ func NewStore(cfg *config.Config) (*Store, error) {
 
 	// 初始化各 bucket
 	err = db.Update(func(tx *bolt.Tx) error {
-		for _, b := range [][]byte{bucketUsers, bucketNodes, bucketArchives, bucketRules, bucketReports, bucketSettings, bucketAlarms, bucketDecommissionedNodes, bucketPreprocessRules, bucketChartScripts, bucketShares, bucketCategories} {
+		for _, b := range [][]byte{bucketUsers, bucketNodes, bucketArchives, bucketRules, bucketReports, bucketSettings, bucketAlarms, bucketDecommissionedNodes, bucketPreprocessRules, bucketChartScripts, bucketShares, bucketCategories, bucketMetaStats} {
 			if _, err := tx.CreateBucketIfNotExists(b); err != nil {
 				return err
 			}
@@ -88,10 +96,72 @@ func NewStore(cfg *config.Config) (*Store, error) {
 	// 初始化默认时序图表解析脚本
 	_ = s.initDefaultChartScripts()
 
+	// 初始化全局归档聚合元数据读模型
+	_ = s.initArchiveStats()
+
 	// 平滑升级：对历史存量规则执行自适应规范化迁移（补齐 5 层架构、因果角色与启用标志）
 	_, _, _ = s.MigrateAndAdaptiveUpgradeRules()
 
 	return s, nil
+}
+
+func (s *Store) initArchiveStats() error {
+	return s.db.Update(func(tx *bolt.Tx) error {
+		bStats := tx.Bucket(bucketMetaStats)
+		if bStats == nil {
+			return nil
+		}
+		if bStats.Get(keyArchiveStats) != nil {
+			return nil // 已存在聚合元数据，无需重复构建
+		}
+
+		// 首次初始化：从存量 bucketArchives 中汇总初始值
+		bArc := tx.Bucket(bucketArchives)
+		if bArc == nil {
+			return nil
+		}
+		var count int64
+		var totalBytes int64
+		c := bArc.Cursor()
+		for k, v := c.First(); k != nil; k, v = c.Next() {
+			count++
+			var mini struct {
+				Size int64 `json:"size"`
+			}
+			if err := json.Unmarshal(v, &mini); err == nil {
+				totalBytes += mini.Size
+			}
+		}
+
+		stats := ClusterArchiveStats{
+			TotalArchives: count,
+			TotalBytes:    totalBytes,
+		}
+		data, _ := json.Marshal(stats)
+		return bStats.Put(keyArchiveStats, data)
+	})
+}
+
+// GetArchiveStats 极速获取全局归档增量聚合统计值 (时间复杂度 O(1)，免去全库反序列化与遍历)
+func (s *Store) GetArchiveStats() (totalArchives int64, totalBytes int64, err error) {
+	err = s.db.View(func(tx *bolt.Tx) error {
+		bStats := tx.Bucket(bucketMetaStats)
+		if bStats == nil {
+			return errors.New("meta stats bucket not found")
+		}
+		val := bStats.Get(keyArchiveStats)
+		if val == nil {
+			return nil
+		}
+		var stats ClusterArchiveStats
+		if err := json.Unmarshal(val, &stats); err != nil {
+			return err
+		}
+		totalArchives = stats.TotalArchives
+		totalBytes = stats.TotalBytes
+		return nil
+	})
+	return totalArchives, totalBytes, err
 }
 
 func (s *Store) initDefaultPreprocessRules() error {
@@ -716,7 +786,33 @@ func (s *Store) SaveArchive(a *model.LogArchive) error {
 	oldArchive, _ := s.GetArchive(a.ID)
 	err = s.db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketArchives)
-		return b.Put([]byte(a.ID), data)
+		if err := b.Put([]byte(a.ID), data); err != nil {
+			return err
+		}
+
+		// 增量更新元数据聚合读模型
+		bStats := tx.Bucket(bucketMetaStats)
+		if bStats != nil {
+			var stats ClusterArchiveStats
+			if val := bStats.Get(keyArchiveStats); val != nil {
+				_ = json.Unmarshal(val, &stats)
+			}
+			if oldArchive == nil {
+				stats.TotalArchives++
+				stats.TotalBytes += a.Size
+			} else {
+				stats.TotalBytes += (a.Size - oldArchive.Size)
+			}
+			if stats.TotalArchives < 0 {
+				stats.TotalArchives = 0
+			}
+			if stats.TotalBytes < 0 {
+				stats.TotalBytes = 0
+			}
+			statsData, _ := json.Marshal(stats)
+			_ = bStats.Put(keyArchiveStats, statsData)
+		}
+		return nil
 	})
 	if err == nil && oldArchive == nil && a.Size > 0 && a.Username != "" {
 		_ = s.AdjustUserStorageUsage(a.Username, a.Size)
@@ -859,7 +955,29 @@ func (s *Store) DeleteArchive(id, username string, isAdmin bool) error {
 
 	return s.db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketArchives)
-		return b.Delete([]byte(id))
+		if err := b.Delete([]byte(id)); err != nil {
+			return err
+		}
+
+		// 增量扣减元数据聚合读模型
+		bStats := tx.Bucket(bucketMetaStats)
+		if bStats != nil {
+			var stats ClusterArchiveStats
+			if val := bStats.Get(keyArchiveStats); val != nil {
+				_ = json.Unmarshal(val, &stats)
+			}
+			stats.TotalArchives--
+			stats.TotalBytes -= a.Size
+			if stats.TotalArchives < 0 {
+				stats.TotalArchives = 0
+			}
+			if stats.TotalBytes < 0 {
+				stats.TotalBytes = 0
+			}
+			statsData, _ := json.Marshal(stats)
+			_ = bStats.Put(keyArchiveStats, statsData)
+		}
+		return nil
 	})
 }
 

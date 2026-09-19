@@ -576,4 +576,49 @@ func TestCategoryIsolationAndDynamicPlan(t *testing.T) {
 	t.Logf("✔ 端到端按分类执行计划诊断验证通过：仅匹配同分类+Generic规则，其他规则零开销完全隔离！")
 }
 
+func TestACAutomatonGenerationMatching(t *testing.T) {
+	patterns := [][]byte{[]byte("disk_error"), []byte("timeout"), []byte("network_down")}
+	indices := []int{0, 1, 2}
+	ac := NewACAutomaton(patterns, indices)
+	if ac == nil {
+		t.Fatalf("NewACAutomaton failed")
+	}
+
+	hitGen := make([]uint32, len(patterns))
+	var curGen uint32 = 1
+	var out []int
+
+	// 1. 正常单行匹配
+	line1 := []byte("error on sda: disk_error occurred")
+	out = ac.MatchOneLineWithGen(line1, hitGen, curGen, out)
+	if len(out) != 1 || out[0] != 0 {
+		t.Fatalf("期望命中索引 0 (disk_error)，实际: %v", out)
+	}
+
+	// 2. 第二行无匹配，curGen 递增后状态自动失效
+	curGen++
+	line2 := []byte("normal healthy operation")
+	out = ac.MatchOneLineWithGen(line2, hitGen, curGen, out)
+	if len(out) != 0 {
+		t.Fatalf("期望命中 0 条，实际: %v", out)
+	}
+
+	// 3. 第三行命中两个规则
+	curGen++
+	line3 := []byte("warning: network_down and timeout simultaneously")
+	out = ac.MatchOneLineWithGen(line3, hitGen, curGen, out)
+	if len(out) != 2 {
+		t.Fatalf("期望命中 2 条规则，实际命中: %d", len(out))
+	}
+
+	// 4. 重复命中同一规则去重验证
+	curGen++
+	line4 := []byte("timeout timeout timeout")
+	out = ac.MatchOneLineWithGen(line4, hitGen, curGen, out)
+	if len(out) != 1 || out[0] != 1 {
+		t.Fatalf("期望去重后命中 1 条索引 1 (timeout)，实际: %v", out)
+	}
+}
+
+
 

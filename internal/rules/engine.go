@@ -293,40 +293,8 @@ func (e *Engine) DiagnoseDirectory(archiveID, userID, archiveName, rootDir strin
 	// 限制最多记录 2000 条事件以避免极端大日志爆内存，同时保证多规则不被单一规则刷屏挤占
 	maxEvents := 2000
 
-	// 1. 快速遍历收集所有待分析的目标日志文件
-	var tasks []fileTask
-	err := filepath.WalkDir(rootDir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return nil
-		}
-		if !isLogFile(d.Name()) {
-			return nil
-		}
-		relPath, _ := filepath.Rel(rootDir, path)
-		tasks = append(tasks, fileTask{
-			relPath:  relPath,
-			fullPath: path,
-		})
-		return nil
-	})
-
-	if err != nil {
-		report.Status = "failed"
-		return report, err
-	}
-
-	if len(tasks) == 0 {
-		report.Status = "completed"
-		report.SummaryText = "归档包中未包含可供分析的文本日志文件。"
-		report.HealthScore = 100
-		return report, nil
-	}
-
-	// 2. 依据 CPU 核数启动 Worker Pool 并行分析
+	// 依据 CPU 核数启动 Worker Pool 并行流式分析
 	workerCount := runtime.NumCPU()
-	if workerCount > len(tasks) {
-		workerCount = len(tasks)
-	}
 	if workerCount > 16 {
 		workerCount = 16
 	}
@@ -334,12 +302,8 @@ func (e *Engine) DiagnoseDirectory(archiveID, userID, archiveName, rootDir strin
 		workerCount = 1
 	}
 
-	taskChan := make(chan fileTask, len(tasks))
-	for _, t := range tasks {
-		taskChan <- t
-	}
-	close(taskChan)
-
+	// 采用容量为 256 的有界通道实现流式生产-消费，消除大规模日志文件一次性装载带来的内存毛刺
+	taskChan := make(chan fileTask, 256)
 	var (
 		mu          sync.Mutex
 		allEvents   []model.DiagnosisEvent
@@ -357,12 +321,12 @@ func (e *Engine) DiagnoseDirectory(archiveID, userID, archiveName, rootDir strin
 				// 如果已达到上限，快速跳过后续任务
 				currentCount := atomic.LoadInt64(&totalEvents)
 				if currentCount >= int64(maxEvents) {
-					break
+					continue
 				}
 
 				remain := maxEvents - int(currentCount)
 				if remain <= 0 {
-					break
+					continue
 				}
 
 				events, fMin, fMax, err := e.diagnoseFileWithPlan(archiveID, task.relPath, task.fullPath, remain, plan)
@@ -394,7 +358,40 @@ func (e *Engine) DiagnoseDirectory(archiveID, userID, archiveName, rootDir strin
 		}()
 	}
 
+	// 生产者边遍历目录边投递任务到有界 channel，支持达到事件上限后提前终止 WalkDir
+	var totalTasks atomic.Int64
+	walkErr := filepath.WalkDir(rootDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if !isLogFile(d.Name()) {
+			return nil
+		}
+		if atomic.LoadInt64(&totalEvents) >= int64(maxEvents) {
+			return filepath.SkipAll // 提前终止目录遍历
+		}
+		relPath, _ := filepath.Rel(rootDir, path)
+		totalTasks.Add(1)
+		taskChan <- fileTask{
+			relPath:  relPath,
+			fullPath: path,
+		}
+		return nil
+	})
+	close(taskChan)
 	wg.Wait()
+
+	if walkErr != nil {
+		report.Status = "failed"
+		return report, walkErr
+	}
+
+	if totalTasks.Load() == 0 {
+		report.Status = "completed"
+		report.SummaryText = "归档包中未包含可供分析的文本日志文件。"
+		report.HealthScore = 100
+		return report, nil
+	}
 	report.Events = allEvents
 	report.TotalEvents = len(report.Events)
 	report.Status = "completed"
@@ -505,9 +502,13 @@ func (e *Engine) diagnoseFileWithPlan(archiveID, relPath, filePath string, limit
 
 	var lineNum int64 = 0
 	lineLowerBuf := make([]byte, 0, 1024)
-	hitSet := make([]bool, len(plan.CompiledRules))
+	hitGen := make([]uint32, len(plan.CompiledRules))
+	var curGen uint32 = 0
+	matchedIndicesBuf := make([]int, 0, 32)
 	candidateBuf := make([]*compiledRule, 0, 32)
 	ruleHitPerFile := make(map[string]int)
+
+	var lastTrimmedLine []byte
 
 	for scanner.Scan() {
 		lineNum++
@@ -517,14 +518,18 @@ func (e *Engine) diagnoseFileWithPlan(archiveID, relPath, filePath string, limit
 			continue
 		}
 
-		lineStr := string(trimmed)
-		if ts := extractTimestamp(lineStr); ts != "" {
-			if t, ok := parseLogTimeToTime(ts); ok {
-				if fileMin.IsZero() || t.Before(fileMin) {
+		// 记录文件末行，供循环退出后更新 fileMax 采样使用
+		lastTrimmedLine = append(lastTrimmedLine[:0], trimmed...)
+
+		// 优化1：仅在前 50 行内探测首时间，日志文件首部通常在前几十行即可提取起始时间
+		if fileMin.IsZero() && lineNum <= 50 {
+			lineStr := string(trimmed)
+			if ts := extractTimestamp(lineStr); ts != "" {
+				if t, ok := parseLogTimeToTime(ts); ok {
 					fileMin = t
-				}
-				if fileMax.IsZero() || t.After(fileMax) {
-					fileMax = t
+					if fileMax.IsZero() || t.After(fileMax) {
+						fileMax = t
+					}
 				}
 			}
 		}
@@ -535,10 +540,16 @@ func (e *Engine) diagnoseFileWithPlan(archiveID, relPath, filePath string, limit
 		candidateBuf = candidateBuf[:0]
 
 		if plan.AC != nil {
-			for i := range hitSet {
-				hitSet[i] = false
+			curGen++
+			if curGen == 0 {
+				// 42 亿行溢出保护，罕见重置
+				for i := range hitGen {
+					hitGen[i] = 0
+				}
+				curGen = 1
 			}
-			matchedIndices := plan.AC.MatchOneLine(lineLowerBuf, hitSet)
+			matchedIndices := plan.AC.MatchOneLineWithGen(lineLowerBuf, hitGen, curGen, matchedIndicesBuf)
+			matchedIndicesBuf = matchedIndices
 			for _, idx := range matchedIndices {
 				if activeMask[idx] {
 					candidateBuf = append(candidateBuf, plan.CompiledRules[idx])
@@ -554,6 +565,10 @@ func (e *Engine) diagnoseFileWithPlan(archiveID, relPath, filePath string, limit
 			continue
 		}
 
+		var lineStr string // 按需延迟转换为 string
+		var lineTimeChecked bool
+		var lineTs string
+
 		for _, cr := range candidateBuf {
 			matched := false
 			if cr.regex != nil {
@@ -567,12 +582,32 @@ func (e *Engine) diagnoseFileWithPlan(archiveID, relPath, filePath string, limit
 					// 单个文件内同一规则采样 50 条已足够定位首末事件，避免单规则刷屏耗尽全包配额
 					continue
 				}
-				ruleHitPerFile[cr.rule.ID]++
+
+				if lineStr == "" {
+					lineStr = string(trimmed)
+				}
 
 				// 误报过滤：若命中该分类对应的误报过滤白名单，自动抑制告警
 				if plan.NoiseIndex != nil {
 					if hit, _ := plan.NoiseIndex.Match(relPath, lineStr); hit {
 						continue
+					}
+				}
+
+				ruleHitPerFile[cr.rule.ID]++
+
+				if !lineTimeChecked {
+					lineTs = extractTimestamp(lineStr)
+					lineTimeChecked = true
+					if lineTs != "" {
+						if t, ok := parseLogTimeToTime(lineTs); ok {
+							if fileMin.IsZero() || t.Before(fileMin) {
+								fileMin = t
+							}
+							if fileMax.IsZero() || t.After(fileMax) {
+								fileMax = t
+							}
+						}
 					}
 				}
 
@@ -593,12 +628,26 @@ func (e *Engine) diagnoseFileWithPlan(archiveID, relPath, filePath string, limit
 					MatchedContent: truncateString(lineStr, 500),
 					Description:    desc,
 					Suggestion:     cr.rule.Suggestion,
-					Timestamp:      extractTimestamp(lineStr),
+					Timestamp:      lineTs,
 					Layer:          cr.rule.Layer,
 					Role:           cr.rule.Role,
 				})
 				if len(events) >= limit {
 					return events, fileMin, fileMax, nil
+				}
+			}
+		}
+	}
+
+	// 扫描结束：若末尾行存在，尝试提取最后一行的时间戳更新 fileMax
+	if len(lastTrimmedLine) > 0 {
+		if ts := extractTimestamp(string(lastTrimmedLine)); ts != "" {
+			if t, ok := parseLogTimeToTime(ts); ok {
+				if fileMax.IsZero() || t.After(fileMax) {
+					fileMax = t
+				}
+				if fileMin.IsZero() || t.Before(fileMin) {
+					fileMin = t
 				}
 			}
 		}

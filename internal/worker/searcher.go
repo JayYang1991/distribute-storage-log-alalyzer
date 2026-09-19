@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"dist-log-analyzer/internal/indexer"
@@ -41,6 +42,7 @@ const (
 // ================= 短期搜索结果 LRU 缓存 =================
 
 type searchCacheKey struct {
+	extractDir    string
 	archiveID     string
 	filePath      string
 	keyword       string
@@ -132,6 +134,7 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 
 	// 1. 检查短期结果缓存 (0ms 极速响应翻页与模式切换)
 	cacheKey := searchCacheKey{
+		extractDir:    extractDir,
 		archiveID:     q.ArchiveID,
 		filePath:      q.FilePath,
 		keyword:       q.Keyword,
@@ -185,119 +188,126 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 		}
 	}
 
-	// 2. 快速收集所有满足路径过滤条件的文件任务
-	var tasks []searchTask
-	_ = filepath.WalkDir(extractDir, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return nil
-		}
-		rel, _ := filepath.Rel(extractDir, path)
-		if model.IsInternalIndexFile(rel) {
-			return nil
-		}
+	// 2. 流式生产-消费派发与全局并发原子预算控制
+	searchCtx, cancelSearch := context.WithCancel(ctx)
+	defer cancelSearch()
 
-		// 文件路径过滤
-		if q.FilePath != "" && !strings.Contains(strings.ToLower(rel), strings.ToLower(q.FilePath)) {
-			return nil
-		}
+	taskChan := make(chan searchTask, 256)
+	var remainingHits atomic.Int64
+	remainingHits.Store(int64(maxCollectedHits))
 
-		tasks = append(tasks, searchTask{
-			fullPath: path,
-			relPath:  rel,
+	// 生产者协程边遍历边投递，遭遇上下文取消或全局熔断时立即终止遍历
+	go func() {
+		defer close(taskChan)
+		_ = filepath.WalkDir(extractDir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if searchCtx.Err() != nil {
+				return filepath.SkipAll
+			}
+			if d.IsDir() {
+				return nil
+			}
+			rel, _ := filepath.Rel(extractDir, path)
+			if model.IsInternalIndexFile(rel) {
+				return nil
+			}
+
+			// 文件路径过滤
+			if q.FilePath != "" && !strings.Contains(strings.ToLower(rel), strings.ToLower(q.FilePath)) {
+				return nil
+			}
+
+			select {
+			case taskChan <- searchTask{fullPath: path, relPath: rel}:
+				return nil
+			case <-searchCtx.Done():
+				return filepath.SkipAll
+			}
 		})
-		return nil
-	})
+	}()
 
-	if len(tasks) == 0 {
-		resp.CostMS = time.Since(start).Milliseconds()
-		return resp, nil
+	workerCount := runtime.NumCPU()
+	if workerCount > 16 {
+		workerCount = 16
+	}
+	if workerCount < 1 {
+		workerCount = 1
 	}
 
-	var allMatchedHits []model.SearchHit
-	fileSummaryMap := make(map[string]*model.SearchFileSummary)
-	var summaryMu sync.Mutex
+	var (
+		mu             sync.Mutex
+		allMatchedHits []model.SearchHit
+		fileSummaryMap = make(map[string]*model.SearchFileSummary)
+		wg             sync.WaitGroup
+	)
 
-	// 3. 检索各个日志文件（大文件采用多核分块并行；多文件采用文件级并发，每个文件保底配额）
-	if len(tasks) == 1 {
-		t := tasks[0]
-		fi, statErr := os.Stat(t.fullPath)
-		if statErr == nil && fi.Size() >= largeFileParallelThreshold {
-			allMatchedHits, err = searchInSingleFileParallel(ctx, t.fullPath, t.relPath, fi.Size(), reg, literalKw, q.CaseSensitive, q.IsRegex, q.WholeWord, targetLevel, q.ContextLines, maxCollectedHits)
-			if err != nil {
-				return nil, err
-			}
-		} else {
-			allMatchedHits = searchInSingleFile(ctx, t.fullPath, t.relPath, reg, literalKw, q.CaseSensitive, q.IsRegex, q.WholeWord, targetLevel, q.ContextLines, maxCollectedHits)
-		}
-		if len(allMatchedHits) > 0 {
-			fileSummaryMap[t.relPath] = &model.SearchFileSummary{
-				FilePath:  t.relPath,
-				TotalHits: int64(len(allMatchedHits)),
-				MaxLevel:  findMaxLevel(allMatchedHits),
-			}
-		}
-	} else {
-		workerCount := runtime.NumCPU()
-		if workerCount > len(tasks) {
-			workerCount = len(tasks)
-		}
-		if workerCount > 16 {
-			workerCount = 16
-		}
-		if workerCount < 1 {
-			workerCount = 1
-		}
+	// 启动 Worker 池并发消费任务
+	for i := 0; i < workerCount; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for t := range taskChan {
+				if searchCtx.Err() != nil {
+					return
+				}
+				curRemain := remainingHits.Load()
+				if curRemain <= 0 {
+					cancelSearch()
+					return
+				}
+				allocHits := int(curRemain)
+				if allocHits > maxPerFileHits {
+					allocHits = maxPerFileHits
+				}
 
-		taskChan := make(chan searchTask, len(tasks))
-		for _, t := range tasks {
-			taskChan <- t
-		}
-		close(taskChan)
+				var hits []model.SearchHit
+				fi, statErr := os.Stat(t.fullPath)
+				if statErr == nil && fi.Size() >= largeFileParallelThreshold {
+					hits, _ = searchInSingleFileParallel(searchCtx, t.fullPath, t.relPath, fi.Size(), reg, literalKw, q.CaseSensitive, q.IsRegex, q.WholeWord, targetLevel, q.ContextLines, allocHits)
+				} else {
+					hits = searchInSingleFile(searchCtx, t.fullPath, t.relPath, reg, literalKw, q.CaseSensitive, q.IsRegex, q.WholeWord, targetLevel, q.ContextLines, allocHits)
+				}
 
-		var mu sync.Mutex
-		var wg sync.WaitGroup
-
-		for i := 0; i < workerCount; i++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for t := range taskChan {
-					if ctx.Err() != nil {
-						return
-					}
+				if len(hits) > 0 {
 					mu.Lock()
-					currentCount := len(allMatchedHits)
+					fileSummaryMap[t.relPath] = &model.SearchFileSummary{
+						FilePath:  t.relPath,
+						TotalHits: int64(len(hits)),
+						MaxLevel:  findMaxLevel(hits),
+					}
+					allMatchedHits = append(allMatchedHits, hits...)
 					mu.Unlock()
-					if currentCount >= maxCollectedHits {
-						break
-					}
 
-					var hits []model.SearchHit
-					fi, statErr := os.Stat(t.fullPath)
-					if statErr == nil && fi.Size() >= largeFileParallelThreshold {
-						hits, _ = searchInSingleFileParallel(ctx, t.fullPath, t.relPath, fi.Size(), reg, literalKw, q.CaseSensitive, q.IsRegex, q.WholeWord, targetLevel, q.ContextLines, maxPerFileHits)
-					} else {
-						hits = searchInSingleFile(ctx, t.fullPath, t.relPath, reg, literalKw, q.CaseSensitive, q.IsRegex, q.WholeWord, targetLevel, q.ContextLines, maxPerFileHits)
-					}
-
-					if len(hits) > 0 {
-						summaryMu.Lock()
-						fileSummaryMap[t.relPath] = &model.SearchFileSummary{
-							FilePath:  t.relPath,
-							TotalHits: int64(len(hits)),
-							MaxLevel:  findMaxLevel(hits),
-						}
-						allMatchedHits = append(allMatchedHits, hits...)
-						summaryMu.Unlock()
+					// 扣除原子配额，若耗尽则级联熔断所有 Worker 及 WalkDir 生产者
+					if remainingHits.Add(-int64(len(hits))) <= 0 {
+						cancelSearch()
 					}
 				}
-			}()
-		}
-		wg.Wait()
+			}
+		}()
 	}
+	wg.Wait()
 
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
+	}
+
+	// 结果确定性排序：按文件路径升序、行号升序做稳定排序，消除并发乱序抖动
+	sort.Slice(allMatchedHits, func(i, j int) bool {
+		if allMatchedHits[i].FilePath != allMatchedHits[j].FilePath {
+			return allMatchedHits[i].FilePath < allMatchedHits[j].FilePath
+		}
+		return allMatchedHits[i].LineNumber < allMatchedHits[j].LineNumber
+	})
+	if len(allMatchedHits) > maxCollectedHits {
+		allMatchedHits = allMatchedHits[:maxCollectedHits]
+	}
+
+	if len(allMatchedHits) == 0 && len(fileSummaryMap) == 0 {
+		resp.CostMS = time.Since(start).Milliseconds()
+		return resp, nil
 	}
 
 	// 汇总各文件统计并排序 (命中数由高到低)
@@ -706,14 +716,18 @@ func searchInSingleFileParallel(ctx context.Context, fullPath, relPath string, f
 	var chunks []fileChunk
 	var hasPrecomputedStartLines bool
 
-	// 1. 尝试利用分块布隆稀疏索引执行 Skip-Scan 优化 (跳过 90%~99% 的无关分块与磁盘 I/O)
-	bloomIdx, _ := GetOrBuildBloomIndex(fullPath)
+	// 1. 尝试快速获取已有的分块布隆稀疏索引执行 Skip-Scan 优化 (跳过 90%~99% 的无关分块与磁盘 I/O)
+	// 若尚未构建，则不阻塞在线检索，平滑降级为等距分块流式并行扫描，同时后台异步受控构建
+	bloomIdx, _ := GetExistingBloomIndex(fullPath)
 	if bloomIdx != nil && len(bloomIdx.Chunks) > 0 {
 		hasPrecomputedStartLines = true
 		chunks = make([]fileChunk, 0, len(bloomIdx.Chunks))
 		for _, bc := range bloomIdx.Chunks {
-			if len(literalKw) > 0 && !bc.Filter.MayContainSearchKeyword(literalKw) {
-				// 布隆过滤器判定绝对不含该关键字，零磁盘 I/O 直接跳过该分块！
+			// 3-gram (Trigram) 布隆稀疏索引 Skip-Scan 优化：
+			// 无论整词检索还是任意普通子串检索，只要关键字长度 >= 3，
+			// 若当前分块缺少任意一个 trigram，即可断定绝对不含该子串，零磁盘 I/O 安全跳过 (零假阴性保证)！
+			if len(literalKw) >= 3 && !bc.Filter.MayContainSearchKeyword(literalKw) {
+				// Trigram 判定绝对不含该搜索关键字，零磁盘 I/O 直接跳过该分块！
 				continue
 			}
 			chunks = append(chunks, fileChunk{
@@ -785,10 +799,10 @@ func searchInSingleFileParallel(ctx context.Context, fullPath, relPath string, f
 	}
 	wg.Wait()
 
-	if firstErr != nil {
+	if firstErr != nil && firstErr != context.Canceled {
 		return nil, firstErr
 	}
-	if ctx.Err() != nil {
+	if ctx.Err() != nil && ctx.Err() != context.Canceled {
 		return nil, ctx.Err()
 	}
 

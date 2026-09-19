@@ -80,22 +80,30 @@ func TestChunkBloomIndexBuildAndPersist(t *testing.T) {
 		t.Fatalf("分块数量预期为 3 (45000/15000), 实际为 %d", len(idx.Chunks))
 	}
 
-	// 验证罕见关键字过滤效果
+	// 验证罕见关键字与任意子串过滤效果 (Trigram 零假阴性)
 	kw := []byte("sda_error_trigger")
+	subKw := []byte("error_trigger") // 任意子串
+	subKw2 := []byte("disk failed")  // 包含空格的跨词子串
 
-	// Chunk 0 (1..15000) 和 Chunk 1 (15001..30000) 必须 MayContain = false
-	if idx.Chunks[0].Filter.MayContain(kw) {
-		t.Fatalf("Chunk 0 不应包含 sda_error_trigger")
+	// Chunk 0 和 Chunk 1 必须 MayContain = false
+	if idx.Chunks[0].Filter.MayContain(kw) || idx.Chunks[0].Filter.MayContain(subKw) || idx.Chunks[0].Filter.MayContain(subKw2) {
+		t.Fatalf("Chunk 0 不应包含任何目标关键字或子串")
 	}
-	if idx.Chunks[1].Filter.MayContain(kw) {
-		t.Fatalf("Chunk 1 不应包含 sda_error_trigger")
+	if idx.Chunks[1].Filter.MayContain(kw) || idx.Chunks[1].Filter.MayContain(subKw) || idx.Chunks[1].Filter.MayContain(subKw2) {
+		t.Fatalf("Chunk 1 不应包含任何目标关键字或子串")
 	}
-	// Chunk 2 (30001..45000) 必须包含
+	// Chunk 2 必须全部包含 (零假阴性保证)
 	if !idx.Chunks[2].Filter.MayContain(kw) {
-		t.Fatalf("Chunk 2 必须包含 sda_error_trigger")
+		t.Fatalf("Chunk 2 必须包含完整词项 sda_error_trigger")
+	}
+	if !idx.Chunks[2].Filter.MayContain(subKw) {
+		t.Fatalf("Chunk 2 必须包含子串 error_trigger (Trigram 零假阴性)")
+	}
+	if !idx.Chunks[2].Filter.MayContain(subKw2) {
+		t.Fatalf("Chunk 2 必须包含带空格子串 disk failed (Trigram 零假阴性)")
 	}
 
-	t.Logf("✔ 布隆稀疏分块跳过验证通过: 3 个分块成功跳过前 2 个 (跳过率 66.7%%)")
+	t.Logf("✔ Trigram 布隆稀疏分块跳过验证通过: 整词与任意子串均成功跳过前 2 个分块 (跳过率 66.7%%)")
 
 	// 验证磁盘持久化与反序列化
 	bidxPath := logPath + ".bidx"
