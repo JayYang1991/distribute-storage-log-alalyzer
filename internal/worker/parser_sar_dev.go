@@ -572,14 +572,6 @@ func (p *sarDevNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		if c.is12Hour {
 			is12HourGlobal = true
 		}
-		for i, rawTS := range c.timestamps {
-			finalTimestamps = append(finalTimestamps, calibrator.Calibrate(rawTS))
-			if i < len(c.timeLineNumbers) {
-				finalTimeLineNumbers = append(finalTimeLineNumbers, c.timeLineNumbers[i])
-			} else {
-				finalTimeLineNumbers = append(finalTimeLineNumbers, 0)
-			}
-		}
 		for k := range c.headerSeenCols {
 			finalHeaderSeenCols[k] = true
 		}
@@ -588,38 +580,51 @@ func (p *sarDevNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 				ifaceSeen[iface] = true
 				finalIfaceOrder = append(finalIfaceOrder, iface)
 				finalIfaceMetrics[iface] = make(map[string][]float64)
-				finalIfaceLineNumbers[iface] = make([]int, 0, len(finalTimestamps))
+				finalIfaceLineNumbers[iface] = make([]int, 0)
 				for metricKey := range defaultSarDevMetricMap {
-					finalIfaceMetrics[iface][metricKey] = make([]float64, 0, len(finalTimestamps))
+					finalIfaceMetrics[iface][metricKey] = make([]float64, 0)
 				}
 			}
 		}
 	}
 
-	// 拼接各分块中每个网卡的指标序列与物理行号
+	// 拼接各分块中每个网卡的指标序列与物理行号 (实施精准时间窗口过滤与时钟对齐)
 	for _, c := range chunks {
 		if c == nil || len(c.timestamps) == 0 {
 			continue
 		}
-		for _, iface := range finalIfaceOrder {
-			ifaceChunkMetrics := c.ifaceMetrics[iface]
-			targetIfaceMap := finalIfaceMetrics[iface]
-			for metricKey := range defaultSarDevMetricMap {
-				if !finalHeaderSeenCols[metricKey] {
-					continue
-				}
-				if ifaceChunkMetrics != nil && len(ifaceChunkMetrics[metricKey]) > 0 {
-					targetIfaceMap[metricKey] = append(targetIfaceMap[metricKey], ifaceChunkMetrics[metricKey]...)
-				} else {
-					pad := make([]float64, len(c.timestamps))
-					targetIfaceMap[metricKey] = append(targetIfaceMap[metricKey], pad...)
-				}
+		for i, rawTS := range c.timestamps {
+			ts := calibrator.Calibrate(rawTS)
+			if pCtx.StartTime != "" && ts < pCtx.StartTime {
+				continue
 			}
-			if c.ifaceLineNumbers != nil && len(c.ifaceLineNumbers[iface]) > 0 {
-				finalIfaceLineNumbers[iface] = append(finalIfaceLineNumbers[iface], c.ifaceLineNumbers[iface]...)
+			if pCtx.EndTime != "" && ts > pCtx.EndTime {
+				continue
+			}
+			finalTimestamps = append(finalTimestamps, ts)
+			if i < len(c.timeLineNumbers) {
+				finalTimeLineNumbers = append(finalTimeLineNumbers, c.timeLineNumbers[i])
 			} else {
-				pad := make([]int, len(c.timestamps))
-				finalIfaceLineNumbers[iface] = append(finalIfaceLineNumbers[iface], pad...)
+				finalTimeLineNumbers = append(finalTimeLineNumbers, 0)
+			}
+			for _, iface := range finalIfaceOrder {
+				ifaceChunkMetrics := c.ifaceMetrics[iface]
+				targetIfaceMap := finalIfaceMetrics[iface]
+				for metricKey := range defaultSarDevMetricMap {
+					if !finalHeaderSeenCols[metricKey] {
+						continue
+					}
+					if ifaceChunkMetrics != nil && i < len(ifaceChunkMetrics[metricKey]) {
+						targetIfaceMap[metricKey] = append(targetIfaceMap[metricKey], ifaceChunkMetrics[metricKey][i])
+					} else {
+						targetIfaceMap[metricKey] = append(targetIfaceMap[metricKey], 0)
+					}
+				}
+				if c.ifaceLineNumbers != nil && i < len(c.ifaceLineNumbers[iface]) {
+					finalIfaceLineNumbers[iface] = append(finalIfaceLineNumbers[iface], c.ifaceLineNumbers[iface][i])
+				} else {
+					finalIfaceLineNumbers[iface] = append(finalIfaceLineNumbers[iface], 0)
+				}
 			}
 		}
 	}

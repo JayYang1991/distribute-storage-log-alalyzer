@@ -544,22 +544,14 @@ func (p *buddyinfoNativeParser) ParseStream(ctx context.Context, pCtx NativePars
 		if c == nil || len(c.timestamps) == 0 {
 			continue
 		}
-		for i, rawTS := range c.timestamps {
-			finalTimestamps = append(finalTimestamps, calibrator.Calibrate(rawTS))
-			if i < len(c.timeLineNumbers) {
-				finalTimeLineNumbers = append(finalTimeLineNumbers, c.timeLineNumbers[i])
-			} else {
-				finalTimeLineNumbers = append(finalTimeLineNumbers, 0)
-			}
-		}
 		for _, target := range c.targetOrder {
 			if !targetSeen[target] {
 				targetSeen[target] = true
 				finalTargetOrder = append(finalTargetOrder, target)
 				finalTargetMetrics[target] = make(map[string][]float64)
-				finalTargetLineNumbers[target] = make([]int, 0, len(finalTimestamps))
+				finalTargetLineNumbers[target] = make([]int, 0)
 				for metricKey := range defaultBuddyInfoMetricMap {
-					finalTargetMetrics[target][metricKey] = make([]float64, 0, len(finalTimestamps))
+					finalTargetMetrics[target][metricKey] = make([]float64, 0)
 				}
 			}
 		}
@@ -569,22 +561,35 @@ func (p *buddyinfoNativeParser) ParseStream(ctx context.Context, pCtx NativePars
 		if c == nil || len(c.timestamps) == 0 {
 			continue
 		}
-		for _, target := range finalTargetOrder {
-			targetChunkMetrics := c.targetMetrics[target]
-			targetMap := finalTargetMetrics[target]
-			for metricKey := range defaultBuddyInfoMetricMap {
-				if targetChunkMetrics != nil && len(targetChunkMetrics[metricKey]) > 0 {
-					targetMap[metricKey] = append(targetMap[metricKey], targetChunkMetrics[metricKey]...)
-				} else {
-					pad := make([]float64, len(c.timestamps))
-					targetMap[metricKey] = append(targetMap[metricKey], pad...)
-				}
+		for i, rawTS := range c.timestamps {
+			ts := calibrator.Calibrate(rawTS)
+			if pCtx.StartTime != "" && ts < pCtx.StartTime {
+				continue
 			}
-			if c.targetLineNumbers != nil && len(c.targetLineNumbers[target]) > 0 {
-				finalTargetLineNumbers[target] = append(finalTargetLineNumbers[target], c.targetLineNumbers[target]...)
+			if pCtx.EndTime != "" && ts > pCtx.EndTime {
+				continue
+			}
+			finalTimestamps = append(finalTimestamps, ts)
+			if i < len(c.timeLineNumbers) {
+				finalTimeLineNumbers = append(finalTimeLineNumbers, c.timeLineNumbers[i])
 			} else {
-				pad := make([]int, len(c.timestamps))
-				finalTargetLineNumbers[target] = append(finalTargetLineNumbers[target], pad...)
+				finalTimeLineNumbers = append(finalTimeLineNumbers, 0)
+			}
+			for _, target := range finalTargetOrder {
+				targetChunkMetrics := c.targetMetrics[target]
+				targetMap := finalTargetMetrics[target]
+				for metricKey := range defaultBuddyInfoMetricMap {
+					if targetChunkMetrics != nil && i < len(targetChunkMetrics[metricKey]) {
+						targetMap[metricKey] = append(targetMap[metricKey], targetChunkMetrics[metricKey][i])
+					} else {
+						targetMap[metricKey] = append(targetMap[metricKey], 0)
+					}
+				}
+				if c.targetLineNumbers != nil && i < len(c.targetLineNumbers[target]) {
+					finalTargetLineNumbers[target] = append(finalTargetLineNumbers[target], c.targetLineNumbers[target][i])
+				} else {
+					finalTargetLineNumbers[target] = append(finalTargetLineNumbers[target], 0)
+				}
 			}
 		}
 	}

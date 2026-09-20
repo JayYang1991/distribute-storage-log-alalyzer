@@ -687,6 +687,12 @@ func (p *interruptsNativeParser) ParseStream(ctx context.Context, pCtx NativePar
 		}
 		for _, snap := range c.snapshots {
 			calibratedTS := calibrator.Calibrate(snap.timestamp)
+			if pCtx.StartTime != "" && calibratedTS < pCtx.StartTime {
+				continue
+			}
+			if pCtx.EndTime != "" && calibratedTS > pCtx.EndTime {
+				continue
+			}
 			if calibratedTS == lastSeenTS {
 				// 分块交界点去重
 				continue

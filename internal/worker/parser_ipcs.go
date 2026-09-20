@@ -573,13 +573,22 @@ func (p *ipcsNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 	sort.Strings(ownerList)
 
 	calibrator := NewGlobalTimeCalibrator(baseDate)
-	timestamps := make([]string, len(allSamples))
-	finalLineNumbers := make([]int, len(allSamples))
-	for i, s := range allSamples {
+	var timestamps []string
+	var finalLineNumbers []int
+	var filteredSamples []*ipcsRawSample
+	for _, s := range allSamples {
 		s.Timestamp = calibrator.Calibrate(s.Timestamp)
-		timestamps[i] = s.Timestamp
-		finalLineNumbers[i] = s.LineNumber
+		if pCtx.StartTime != "" && s.Timestamp < pCtx.StartTime {
+			continue
+		}
+		if pCtx.EndTime != "" && s.Timestamp > pCtx.EndTime {
+			continue
+		}
+		timestamps = append(timestamps, s.Timestamp)
+		finalLineNumbers = append(finalLineNumbers, s.LineNumber)
+		filteredSamples = append(filteredSamples, s)
 	}
+	allSamples = filteredSamples
 
 	// 构建各组 Series
 	var series []model.ChartSeries

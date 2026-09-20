@@ -679,23 +679,29 @@ func (p *meminfoNativeParser) ParseStream(ctx context.Context, pCtx NativeParseC
 		if c == nil || len(c.timestamps) == 0 {
 			continue
 		}
+		for k := range c.headerSeenCols {
+			finalHeaderSeenCols[k] = true
+		}
 		for i, rawTS := range c.timestamps {
-			finalTimestamps = append(finalTimestamps, calibrator.Calibrate(rawTS))
+			ts := calibrator.Calibrate(rawTS)
+			if pCtx.StartTime != "" && ts < pCtx.StartTime {
+				continue
+			}
+			if pCtx.EndTime != "" && ts > pCtx.EndTime {
+				continue
+			}
+			finalTimestamps = append(finalTimestamps, ts)
 			if i < len(c.lineNumbers) {
 				finalLineNumbers = append(finalLineNumbers, c.lineNumbers[i])
 			} else {
 				finalLineNumbers = append(finalLineNumbers, 0)
 			}
-		}
-		for k := range c.headerSeenCols {
-			finalHeaderSeenCols[k] = true
-		}
-		for _, k := range defaultMeminfoMetricOrder {
-			if vals, ok := c.systemMetrics[k]; ok && len(vals) > 0 {
-				finalMetrics[k] = append(finalMetrics[k], vals...)
-			} else {
-				pad := make([]float64, len(c.timestamps))
-				finalMetrics[k] = append(finalMetrics[k], pad...)
+			for _, k := range defaultMeminfoMetricOrder {
+				if vals, ok := c.systemMetrics[k]; ok && i < len(vals) {
+					finalMetrics[k] = append(finalMetrics[k], vals[i])
+				} else {
+					finalMetrics[k] = append(finalMetrics[k], 0)
+				}
 			}
 		}
 	}

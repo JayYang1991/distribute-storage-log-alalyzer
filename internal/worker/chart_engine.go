@@ -27,7 +27,7 @@ func init() {
 
 const (
 	defaultMaxChartPoints = 1500
-	chartEngineVersion    = "v2.1.0-line-numbers-drilldown"
+	chartEngineVersion    = "v2.2.0-time-window-zoom"
 )
 
 var (
@@ -180,6 +180,13 @@ func (e *ChartEngine) ExecuteScriptWithOptions(
 			// 自动突变识别：若原生插件返回的数据未自带突变，使用统计学差分算法补全
 			if len(nativeResp.Anomalies) == 0 && len(nativeResp.Series) > 0 && len(nativeResp.XAxis.Data) > 0 {
 				nativeResp.Anomalies = DetectAnomalies(nativeResp.XAxis.Data, nativeResp.Series)
+			}
+			// 时间窗口切片兜底保障 (若原生插件返回数据边界未完全卡齐请求窗口，强制执行精密切片)
+			if (startTime != "" || endTime != "") && len(nativeResp.XAxis.Data) > 0 {
+				if (startTime != "" && nativeResp.XAxis.Data[0] < startTime) || (endTime != "" && nativeResp.XAxis.Data[len(nativeResp.XAxis.Data)-1] > endTime) {
+					sliced := sliceByTimeWindow(*nativeResp, startTime, endTime)
+					nativeResp = &sliced
+				}
 			}
 			// 将全量预降采样数据持久化至全维度缓存，供后续任意分组 0ms 瞬间秒开！
 			if opts.CoreDrilldown == "" && opts.BucketCount == 0 {
@@ -564,8 +571,14 @@ func sliceByTimeWindow(resp model.ChartDataResponse, startTime, endTime string) 
 		return resp
 	}
 
-	// 切片横坐标
+	// 切片横坐标与物理行号
 	slicedX := resp.XAxis.Data[startIdx : endIdx+1]
+	var slicedXLines []int
+	if len(resp.XAxis.LineNumbers) >= endIdx+1 {
+		slicedXLines = resp.XAxis.LineNumbers[startIdx : endIdx+1]
+	} else if len(resp.XAxis.LineNumbers) > startIdx {
+		slicedXLines = resp.XAxis.LineNumbers[startIdx:]
+	}
 
 	// 切片指标系列
 	slicedSeries := make([]model.ChartSeries, len(resp.Series))
@@ -584,6 +597,11 @@ func sliceByTimeWindow(resp model.ChartDataResponse, startTime, endTime string) 
 		} else if len(s.Data) > startIdx {
 			slicedSeries[sIdx].Data = s.Data[startIdx:]
 		}
+		if len(s.LineNumbers) >= endIdx+1 {
+			slicedSeries[sIdx].LineNumbers = s.LineNumbers[startIdx : endIdx+1]
+		} else if len(s.LineNumbers) > startIdx {
+			slicedSeries[sIdx].LineNumbers = s.LineNumbers[startIdx:]
+		}
 	}
 
 	// 重新映射与过滤突变列表
@@ -596,8 +614,14 @@ func sliceByTimeWindow(resp model.ChartDataResponse, startTime, endTime string) 
 	}
 
 	resp.XAxis.Data = slicedX
+	resp.XAxis.LineNumbers = slicedXLines
 	resp.Series = slicedSeries
 	resp.Anomalies = slicedAnomalies
+	resp.TotalPoints = len(slicedX)
+	if len(slicedX) > 0 {
+		resp.StartTime = slicedX[0]
+		resp.EndTime = slicedX[len(slicedX)-1]
+	}
 	return resp
 }
 

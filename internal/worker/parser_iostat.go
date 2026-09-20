@@ -712,14 +712,6 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		if c.is12Hour {
 			is12HourGlobal = true
 		}
-		for i, rawTS := range c.timestamps {
-			finalTimestamps = append(finalTimestamps, calibrator.Calibrate(rawTS))
-			if i < len(c.timeLineNumbers) {
-				finalTimeLineNumbers = append(finalTimeLineNumbers, c.timeLineNumbers[i])
-			} else {
-				finalTimeLineNumbers = append(finalTimeLineNumbers, 0)
-			}
-		}
 		for col := range c.headerSeenCols {
 			finalHeaderSeenCols[col] = true
 		}
@@ -728,39 +720,51 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 				deviceSeen[dev] = true
 				finalDeviceOrder = append(finalDeviceOrder, dev)
 				finalDevMetrics[dev] = make(map[string][]float64)
-				finalDevLineNumbers[dev] = make([]int, 0, len(finalTimestamps))
+				finalDevLineNumbers[dev] = make([]int, 0)
 				for metricKey := range defaultIostatMetricMap {
-					finalDevMetrics[dev][metricKey] = make([]float64, 0, len(finalTimestamps))
+					finalDevMetrics[dev][metricKey] = make([]float64, 0)
 				}
 			}
 		}
 	}
 
-	// 拼接各分块中每个设备的指标序列与物理行号
+	// 拼接各分块中每个设备的指标序列与物理行号 (实施精准时间窗口过滤与时钟对齐)
 	for _, c := range chunks {
 		if c == nil || len(c.timestamps) == 0 {
 			continue
 		}
-		for _, dev := range finalDeviceOrder {
-			devChunkMetrics := c.devMetrics[dev]
-			targetDevMap := finalDevMetrics[dev]
-			for metricKey := range defaultIostatMetricMap {
-				if !finalHeaderSeenCols[metricKey] {
-					continue
-				}
-				if devChunkMetrics != nil && len(devChunkMetrics[metricKey]) > 0 {
-					targetDevMap[metricKey] = append(targetDevMap[metricKey], devChunkMetrics[metricKey]...)
-				} else {
-					// 当前分块缺失该设备数据，补全 0
-					pad := make([]float64, len(c.timestamps))
-					targetDevMap[metricKey] = append(targetDevMap[metricKey], pad...)
-				}
+		for i, rawTS := range c.timestamps {
+			ts := calibrator.Calibrate(rawTS)
+			if pCtx.StartTime != "" && ts < pCtx.StartTime {
+				continue
 			}
-			if c.devLineNumbers != nil && len(c.devLineNumbers[dev]) > 0 {
-				finalDevLineNumbers[dev] = append(finalDevLineNumbers[dev], c.devLineNumbers[dev]...)
+			if pCtx.EndTime != "" && ts > pCtx.EndTime {
+				continue
+			}
+			finalTimestamps = append(finalTimestamps, ts)
+			if i < len(c.timeLineNumbers) {
+				finalTimeLineNumbers = append(finalTimeLineNumbers, c.timeLineNumbers[i])
 			} else {
-				pad := make([]int, len(c.timestamps))
-				finalDevLineNumbers[dev] = append(finalDevLineNumbers[dev], pad...)
+				finalTimeLineNumbers = append(finalTimeLineNumbers, 0)
+			}
+			for _, dev := range finalDeviceOrder {
+				devChunkMetrics := c.devMetrics[dev]
+				targetDevMap := finalDevMetrics[dev]
+				for metricKey := range defaultIostatMetricMap {
+					if !finalHeaderSeenCols[metricKey] {
+						continue
+					}
+					if devChunkMetrics != nil && i < len(devChunkMetrics[metricKey]) {
+						targetDevMap[metricKey] = append(targetDevMap[metricKey], devChunkMetrics[metricKey][i])
+					} else {
+						targetDevMap[metricKey] = append(targetDevMap[metricKey], 0)
+					}
+				}
+				if c.devLineNumbers != nil && i < len(c.devLineNumbers[dev]) {
+					finalDevLineNumbers[dev] = append(finalDevLineNumbers[dev], c.devLineNumbers[dev][i])
+				} else {
+					finalDevLineNumbers[dev] = append(finalDevLineNumbers[dev], 0)
+				}
 			}
 		}
 	}
