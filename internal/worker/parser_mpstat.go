@@ -287,6 +287,7 @@ func parseMpstatChunkRange(
 	startLine int,
 	baseDate string,
 	startTimeWindow, endTimeWindow string,
+	drillCore string,
 ) (*mpstatChunkData, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -471,6 +472,11 @@ func parseMpstatChunkRange(
 			continue
 		}
 
+		// 单核下钻模式核心剪枝：仅保留全局汇总 all 与目标单核，跳过其余全部核心的浮点解析与哈希分配
+		if drillCore != "" && cpuTarget != "all" && cpuTarget != drillCore {
+			continue
+		}
+
 		// 验证末尾各列是否为合法的浮点数值
 		valTokens := fields[cpuTokenIdx+1:]
 		metricMap := make(map[string]float64, len(valTokens)+1)
@@ -580,6 +586,16 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		probeFile.Close()
 	}
 
+	// 针对单核下钻模式，提前归一化下钻目标核心标识 (如 "cpu37" 或 "37" 统一为 "cpu37")
+	var drillCore string
+	if pCtx.CoreDrilldown != "" {
+		if dc, ok := normalizeCPUTarget(pCtx.CoreDrilldown); ok {
+			drillCore = dc
+		} else {
+			drillCore = pCtx.CoreDrilldown
+		}
+	}
+
 	// 多核并行切分策略：大文件 16MB 分块极速吞吐
 	ranges := PlanFileChunkRanges(filePath, fileSize, 16*1024*1024, 16)
 	numWorkers := len(ranges)
@@ -597,7 +613,7 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		go func() {
 			defer wg.Done()
 			for task := range taskCh {
-				cData, cErr := parseMpstatChunkRange(ctx, filePath, task.StartOffset, task.EndOffset, task.StartLine, baseDate, startTimeWindow, endTimeWindow)
+				cData, cErr := parseMpstatChunkRange(ctx, filePath, task.StartOffset, task.EndOffset, task.StartLine, baseDate, startTimeWindow, endTimeWindow, drillCore)
 				if cErr != nil {
 					cData = &mpstatChunkData{err: cErr}
 				}
@@ -699,7 +715,8 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 	var heatmapData *model.ChartHeatmapData
 
 	// 当存在多个物理/逻辑核心时，构建 128 核时序热力图与全核分位数概览 (保峰时间分桶下采样)
-	if len(pureCores) > 1 && rawTotal > 0 {
+	// 关键优化：处于单核下钻模式 (drillCore != "") 时，彻底跳过 128 核热力矩阵计算、分桶分位数排序与全核统计汇总
+	if drillCore == "" && len(pureCores) > 1 && rawTotal > 0 {
 		bucketCount := pCtx.BucketCount
 		if bucketCount <= 0 {
 			bucketCount = 1000 // 默认 1000 桶，兼顾全屏精度与秒级传输
@@ -1002,12 +1019,8 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 	isDrilldown := false
 	viewMode := "heatmap"
 
-	if pCtx.CoreDrilldown != "" {
-		// 单核下钻模式：仅生成该特定单核与整体对比 (支持 37 或 cpu37 自动归一化)
-		drillCore, ok := normalizeCPUTarget(pCtx.CoreDrilldown)
-		if !ok {
-			drillCore = pCtx.CoreDrilldown
-		}
+	if drillCore != "" {
+		// 单核下钻模式：仅生成该特定单核与整体对比
 		isDrilldown = true
 		viewMode = "line"
 		targetsToGenerate = []string{"all", drillCore}
@@ -1119,11 +1132,11 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		}
 	}
 
-	chartTitle := "Linux mpstat CPU 多核时序性能分析"
-	chartDesc := "Go 原生流式高性能多核 CPU 解析引擎，涵盖全局负载及各独立核心在综合利用率、用户态、内核态、I/O等待及空闲率等多维度呈现"
+	chartTitle := "Linux mpstat CPU 多核时序性能深度分析"
+	chartDesc := "监控各独立物理/逻辑核心在用户态、内核态、I/O 等待等细分维度的负载表现"
 	if isDrilldown {
-		chartTitle = fmt.Sprintf("Linux mpstat CPU 单核深度指标分析 (%s)", pCtx.CoreDrilldown)
-		chartDesc = fmt.Sprintf("已下钻深度剖析核心 %s，展示其在综合利用率、用户态、内核态、I/O 等待等细分指标并与整机全局平均对比", pCtx.CoreDrilldown)
+		chartTitle = fmt.Sprintf("Linux mpstat CPU 单核深度指标分析 (%s)", drillCore)
+		chartDesc = fmt.Sprintf("已下钻深度剖析核心 %s，展示其在综合利用率、用户态、内核态、I/O 等待等细分指标并与整机全局平均对比", drillCore)
 	} else if heatmapData != nil {
 		chartTitle = fmt.Sprintf("Linux mpstat CPU %d 核全景时序热力图", len(pureCores))
 		chartDesc = fmt.Sprintf("Go 原生流式并发引擎，宏观掌控 %d 核心时序冷热分布、突变激光线与上方全核 Max/Avg 分位数趋势带 (支持点击任意核心下钻)", len(pureCores))

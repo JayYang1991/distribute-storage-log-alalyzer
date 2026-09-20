@@ -198,6 +198,7 @@ func TestMpstatHeatmap128CoresAndDrilldown(t *testing.T) {
 
 	// 5. 测试单核下钻：指定 CoreDrilldown = "cpu37"
 	t.Run("Single Core Drilldown cpu37", func(t *testing.T) {
+		drillStart := time.Now()
 		resp, err := parser.ParseStream(context.Background(), NativeParseContext{
 			TargetFilePath: logFile,
 			CoreDrilldown:  "cpu37",
@@ -206,6 +207,7 @@ func TestMpstatHeatmap128CoresAndDrilldown(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseStream drilldown failed: %v", err)
 		}
+		t.Logf("Single Core Drilldown cpu37 completed in %v", time.Since(drillStart))
 
 		if resp.SelectedCore != "cpu37" {
 			t.Errorf("expected SelectedCore cpu37, got %s", resp.SelectedCore)

@@ -237,12 +237,15 @@ func (e *ChartEngine) ExecuteScriptWithOptions(
 	defer cancel()
 
 	cmd := exec.CommandContext(execCtx, interpreter, tmpScript, targetFilePath)
-	// 计算下推环境变量注入：将目标最大点位、时间区间与目标分组直接下推至脚本层原地过滤/分桶
+	// 计算下推环境变量注入：将目标最大点位、时间区间、目标分组与下钻目标直接下推至脚本层原地过滤/分桶
 	cmd.Env = append(os.Environ(),
 		fmt.Sprintf("CHART_MAX_POINTS=%d", maxPoints),
 		fmt.Sprintf("CHART_START_TIME=%s", startTime),
 		fmt.Sprintf("CHART_END_TIME=%s", endTime),
 		fmt.Sprintf("CHART_TARGET_GROUP=%s", targetGroup),
+		fmt.Sprintf("CHART_TARGET=%s", opts.CoreDrilldown),
+		fmt.Sprintf("CHART_CORE_DRILLDOWN=%s", opts.CoreDrilldown),
+		fmt.Sprintf("CHART_VIEW_MODE=%s", opts.ViewMode),
 	)
 	var stdoutBuf, stderrBuf bytes.Buffer
 	cmd.Stdout = &stdoutBuf
