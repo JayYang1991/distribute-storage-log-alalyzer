@@ -430,6 +430,7 @@ print(json.dumps(result))
     this.activeChartState.isInsightsOpen = false;
     this.activeChartState.hoverCol = -1;
     this.activeChartState.hoverRow = -1;
+    this.unpinChartTooltip();
 
     const sortSelect = document.getElementById("chart-core-sort-select");
     if (sortSelect) sortSelect.value = "index";
@@ -1060,12 +1061,14 @@ print(json.dumps(result))
     if (!coreName) return;
     this.activeChartState.coreDrilldown = coreName;
     this.activeChartState.viewMode = "line";
+    this.unpinChartTooltip();
     this.fetchAndRenderChart();
   },
 
   returnToHeatmap() {
     this.activeChartState.coreDrilldown = "";
     this.activeChartState.viewMode = "heatmap";
+    this.unpinChartTooltip();
     this.fetchAndRenderChart();
   },
 
@@ -1074,6 +1077,7 @@ print(json.dumps(result))
     if (mode === "heatmap") {
       this.activeChartState.coreDrilldown = "";
     }
+    this.unpinChartTooltip();
     this.fetchAndRenderChart();
   },
 
@@ -1090,6 +1094,7 @@ print(json.dumps(result))
     if (groupNameMap[dim]) {
       this.activeChartState.currentGroup = groupNameMap[dim];
     }
+    this.unpinChartTooltip();
     this.fetchAndRenderChart();
   },
 
@@ -1799,12 +1804,8 @@ print(json.dumps(result))
     }
     chipsBox.innerHTML = "";
     this.activeChartState.currentAnomalyIdx = 0;
-    const firstAnomaly = list[0];
-    if (firstAnomaly && typeof firstAnomaly.index === "number") {
-      this.activeChartState.hoverIndex = firstAnomaly.index;
-      // 核心需求：初始定位在变化最大的点上 (TOP 1)
-      this.showAnomalyTooltip(firstAnomaly);
-    }
+    this.activeChartState.hoverIndex = -1;
+    this.unpinChartTooltip();
 
     this.updateCurrentAnomalyDisplay();
 
@@ -2191,6 +2192,7 @@ print(json.dumps(result))
             }
           }
         }
+        return;
       }
       if (this.activeChartState.hoverIndex >= 0) {
         this.toggleChartTooltipPin();
