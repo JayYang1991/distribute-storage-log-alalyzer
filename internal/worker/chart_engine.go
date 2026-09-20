@@ -27,7 +27,7 @@ func init() {
 
 const (
 	defaultMaxChartPoints = 1500
-	chartEngineVersion    = "v2.3.0-remove-idle-group"
+	chartEngineVersion    = "v2.4.0-single-core-all-metrics"
 )
 
 var (
@@ -153,7 +153,7 @@ func (e *ChartEngine) ExecuteScriptWithOptions(
 	// 3. 检查是否可走 Go 原生微内核插件极速解析旁路 (Fast-Path Native Plugin Engine, 提速 30~50 倍)
 	if nativeParser := FindNativeParser(rule, targetFilePath); nativeParser != nil {
 		pGroup := targetGroup
-		if opts.CoreDrilldown == "" && opts.BucketCount == 0 {
+		if opts.CoreDrilldown != "" || (opts.CoreDrilldown == "" && opts.BucketCount == 0) {
 			pGroup = "__all__"
 		}
 		nativeResp, nativeErr := nativeParser.ParseStream(ctx, NativeParseContext{
@@ -352,7 +352,7 @@ func (e *ChartEngine) ExecuteScriptWithOptions(
 		saveChartCache(cacheDir, fullCacheFile, &rawResp)
 	}
 
-	if targetGroup != "" && targetGroup != "__all__" {
+	if opts.CoreDrilldown == "" && targetGroup != "" && targetGroup != "__all__" {
 		filtered := filterResponseByGroup(&rawResp, targetGroup)
 		saveChartCache(cacheDir, cacheFile, filtered)
 		return filtered, nil

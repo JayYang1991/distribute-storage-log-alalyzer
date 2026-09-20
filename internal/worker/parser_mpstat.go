@@ -1049,6 +1049,11 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 				continue
 			}
 
+			// 单核下钻模式下：若为 "all" 整体对比，仅保留综合利用率 %util 作为全局基准线对比，避免混入过多其它干扰指标
+			if isDrilldown && cpuTarget == "all" && metricKey != "%util" {
+				continue
+			}
+
 			vals := cpuData[metricKey]
 			if len(vals) == 0 {
 				continue
@@ -1063,7 +1068,7 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 
 			displayName := fmt.Sprintf("%s %s", cpuTarget, meta.Label)
 			if cpuTarget == "all" {
-				displayName = fmt.Sprintf("整体 %s", meta.Label)
+				displayName = fmt.Sprintf("整体 %s (全局基准)", meta.Label)
 			}
 
 			var seriesLines []int
@@ -1071,9 +1076,14 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 				seriesLines = lines[:len(vals)]
 			}
 
+			sGroup := meta.Group
+			if isDrilldown {
+				sGroup = "单核全量指标"
+			}
+
 			series = append(series, model.ChartSeries{
 				Name:        displayName,
-				Group:       meta.Group,
+				Group:       sGroup,
 				Target:      cpuTarget,
 				Metric:      metricKey,
 				Unit:        meta.Unit,
@@ -1085,38 +1095,57 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		}
 	}
 
-	// 仅保留存在实际 Series 的活跃分组
-	activeGroups := make(map[string]bool)
-	groupMetricNames := make(map[string][]string)
-	groupUnits := make(map[string]string)
-	for _, s := range series {
-		activeGroups[s.Group] = true
-		found := false
-		for _, m := range groupMetricNames[s.Group] {
-			if m == s.Metric {
-				found = true
-				break
-			}
-		}
-		if !found && s.Metric != "" {
-			groupMetricNames[s.Group] = append(groupMetricNames[s.Group], s.Metric)
-		}
-		if s.Unit != "" && groupUnits[s.Group] == "" {
-			groupUnits[s.Group] = s.Unit
-		}
-	}
-
 	var finalGroups []model.ChartGroupMeta
-	for _, g := range defaultMpstatGroups {
-		if activeGroups[g.Name] {
-			gCopy := g
-			if mList := groupMetricNames[g.Name]; len(mList) > 0 {
-				gCopy.Description = fmt.Sprintf("各 CPU 核心%s (%s)", g.Name, strings.Join(mList, ", "))
+	if isDrilldown {
+		// 单核下钻模式：无需按多维度划分分组，统一归并为单个单核全量指标分组
+		var metricList []string
+		for _, s := range series {
+			if s.Target == drillCore && s.Metric != "" {
+				metricList = append(metricList, s.Metric)
 			}
-			if u := groupUnits[g.Name]; u != "" {
-				gCopy.Unit = u
+		}
+		finalGroups = []model.ChartGroupMeta{
+			{
+				ID:          "cpu_drilldown",
+				Name:        "单核全量指标",
+				Unit:        "%",
+				Description: fmt.Sprintf("已下钻剖析 %s 全部细分指标 (%s) 及整机综合利用率全局基准", drillCore, strings.Join(metricList, ", ")),
+				ViewMode:    "line",
+			},
+		}
+	} else {
+		// 仅保留存在实际 Series 的活跃分组
+		activeGroups := make(map[string]bool)
+		groupMetricNames := make(map[string][]string)
+		groupUnits := make(map[string]string)
+		for _, s := range series {
+			activeGroups[s.Group] = true
+			found := false
+			for _, m := range groupMetricNames[s.Group] {
+				if m == s.Metric {
+					found = true
+					break
+				}
 			}
-			finalGroups = append(finalGroups, gCopy)
+			if !found && s.Metric != "" {
+				groupMetricNames[s.Group] = append(groupMetricNames[s.Group], s.Metric)
+			}
+			if s.Unit != "" && groupUnits[s.Group] == "" {
+				groupUnits[s.Group] = s.Unit
+			}
+		}
+
+		for _, g := range defaultMpstatGroups {
+			if activeGroups[g.Name] {
+				gCopy := g
+				if mList := groupMetricNames[g.Name]; len(mList) > 0 {
+					gCopy.Description = fmt.Sprintf("各 CPU 核心%s (%s)", g.Name, strings.Join(mList, ", "))
+				}
+				if u := groupUnits[g.Name]; u != "" {
+					gCopy.Unit = u
+				}
+				finalGroups = append(finalGroups, gCopy)
+			}
 		}
 	}
 
@@ -1200,8 +1229,8 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		}
 	}
 
-	// 3. 若指定了目标分组，按分组做列投影切片过滤与突变 Top 100 降序整理
-	if pCtx.TargetGroup != "" && pCtx.TargetGroup != "__all__" {
+	// 3. 若指定了目标分组，按分组做列投影切片过滤与突变 Top 100 降序整理 (单核下钻模式下保留全量细分指标，不按组过滤)
+	if !isDrilldown && pCtx.TargetGroup != "" && pCtx.TargetGroup != "__all__" {
 		resp = filterResponseByGroup(resp, pCtx.TargetGroup)
 	}
 

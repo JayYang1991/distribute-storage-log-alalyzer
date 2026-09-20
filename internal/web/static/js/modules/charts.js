@@ -460,6 +460,10 @@ print(json.dumps(result))
     const resBadge = document.getElementById("chart-resolution-badge");
     resBadge.className = "badge badge-muted";
     // 立即重置历史残留的 DOM 状态，杜绝展示上一次打开的旧分组与旧指标
+    const groupTabsBar = document.getElementById("chart-group-tabs-bar");
+    if (groupTabsBar) {
+      groupTabsBar.style.display = "flex";
+    }
     const groupTabs = document.getElementById("chart-group-tabs");
     if (groupTabs) {
       groupTabs.innerHTML = `<span class="chart-group-loading-pill" style="color:var(--text-dim); font-size:12px; padding: 4px 10px; display:inline-flex; align-items:center; gap:6px;">
@@ -676,8 +680,9 @@ print(json.dumps(result))
     const data = this.activeChartData;
     if (!data || !data.series) return [];
     let list = data.series.slice();
+    const isDrilldown = !!this.activeChartState.coreDrilldown;
     const curGroup = this.activeChartState.currentGroup || "__all__";
-    if (curGroup !== "__all__") {
+    if (!isDrilldown && curGroup !== "__all__") {
       list = list.filter(s => (s.group || s.Group || "") === curGroup);
     }
     return list;
@@ -688,11 +693,12 @@ print(json.dumps(result))
     if (!data || !data.series) return [];
 
     let list = data.series.slice();
+    const isDrilldown = !!this.activeChartState.coreDrilldown;
     const curGroup = this.activeChartState.currentGroup || "__all__";
     const kw = (this.activeChartState.searchKeyword || "").trim().toLowerCase();
 
-    // 1. 按分组过滤 (量纲隔离)
-    if (curGroup !== "__all__") {
+    // 1. 按分组过滤 (量纲隔离) - 单核下钻时展示该单核全部指标，不进行单组过滤
+    if (!isDrilldown && curGroup !== "__all__") {
       list = list.filter(s => (s.group || s.Group || "") === curGroup);
     }
 
@@ -725,8 +731,16 @@ print(json.dumps(result))
 
   renderChartGroupTabs(groups, series) {
     const container = document.getElementById("chart-group-tabs");
+    const bar = document.getElementById("chart-group-tabs-bar");
     if (!container) return;
     container.innerHTML = "";
+
+    // 单核下钻模式或单分组时隐藏分组选择栏（一次性展示该核心所有指标）
+    if (this.activeChartState.coreDrilldown || !groups || groups.length <= 1) {
+      if (bar) bar.style.display = "none";
+      return;
+    }
+    if (bar) bar.style.display = "flex";
 
     const availableGroups = [];
     if (groups && groups.length > 0) {
@@ -847,9 +861,12 @@ print(json.dumps(result))
     if (!state.archiveID || !state.filePath || !state.ruleID) return;
 
     try {
+      // 若处于单核下钻模式，清空目标分组，确保后端一次性返回单核全部指标；
       // 若首次打开未指定分组，针对 iostat 默认对齐首选分组“读IOPS”，避免首次请求返回 30MB 全维度大包
       let curGroup = state.currentGroup || "";
-      if (!curGroup && (state.ruleID === "chart_script_iostat_default" || (state.filePath && state.filePath.includes("iostat")))) {
+      if (state.coreDrilldown) {
+        curGroup = "";
+      } else if (!curGroup && (state.ruleID === "chart_script_iostat_default" || (state.filePath && state.filePath.includes("iostat")))) {
         curGroup = "读IOPS";
         state.currentGroup = "读IOPS";
       }
@@ -890,9 +907,10 @@ print(json.dumps(result))
         }
       }
 
-      // 控制单核下钻提示栏
+      // 控制单核下钻提示栏与分组药丸栏
       const drilldownBar = document.getElementById("chart-drilldown-bar");
       const drilldownName = document.getElementById("chart-drilldown-core-name");
+      const groupTabsBar = document.getElementById("chart-group-tabs-bar");
       if (drilldownBar) {
         if (state.coreDrilldown) {
           drilldownBar.style.display = "flex";
@@ -900,6 +918,9 @@ print(json.dumps(result))
         } else {
           drilldownBar.style.display = "none";
         }
+      }
+      if (groupTabsBar) {
+        groupTabsBar.style.display = (state.coreDrilldown || !data.groups || data.groups.length <= 1) ? "none" : "flex";
       }
 
       // 控制视图切换器、全核概览带、色阶图例、指标透视栏与分批控制条
@@ -1060,6 +1081,9 @@ print(json.dumps(result))
     if (!coreName) return;
     this.activeChartState.coreDrilldown = coreName;
     this.activeChartState.viewMode = "line";
+    this.activeChartState.currentGroup = "";
+    this.activeChartState.selectedSeries = "__all__";
+    this.activeChartState.searchKeyword = "";
     this.unpinChartTooltip();
     this.fetchAndRenderChart();
   },
@@ -1067,6 +1091,9 @@ print(json.dumps(result))
   returnToHeatmap() {
     this.activeChartState.coreDrilldown = "";
     this.activeChartState.viewMode = "heatmap";
+    this.activeChartState.currentGroup = "";
+    this.activeChartState.selectedSeries = "__all__";
+    this.activeChartState.searchKeyword = "";
     this.unpinChartTooltip();
     this.fetchAndRenderChart();
   },
@@ -1303,10 +1330,14 @@ print(json.dumps(result))
     const groupSeries = this.getGroupAllSeries();
     const visibleSeries = this.getVisibleSeries();
     const currentVal = this.activeChartState.selectedSeries || "__all__";
+    const isDrilldown = !!this.activeChartState.coreDrilldown;
+    const allLabel = isDrilldown 
+      ? `展示${this.activeChartState.coreDrilldown || "单核"}全部指标 (${groupSeries.length})` 
+      : `展示当前组全部指标 (${groupSeries.length})`;
 
     // 1. 同步兜底隐藏的 select 元素
     if (sel) {
-      sel.innerHTML = `<option value="__all__">展示当前组全部指标 (${groupSeries.length})</option>`;
+      sel.innerHTML = `<option value="__all__">${allLabel}</option>`;
       groupSeries.forEach(s => {
         const opt = document.createElement("option");
         opt.value = s.name;
@@ -1323,7 +1354,7 @@ print(json.dumps(result))
         if (this.activeChartState.isTop5Focus) {
           triggerText.innerText = `聚焦 Top 5 峰值指标 (${visibleSeries.length}/${groupSeries.length})`;
         } else {
-          triggerText.innerText = `展示当前组全部指标 (${groupSeries.length})`;
+          triggerText.innerText = allLabel;
         }
       } else {
         triggerText.innerText = currentVal;
@@ -1343,6 +1374,7 @@ print(json.dumps(result))
     const currentVal = this.activeChartState.selectedSeries || "__all__";
     const searchInput = document.getElementById("chart-series-search-input");
     const kw = searchInput ? (searchInput.value || "").trim().toLowerCase() : "";
+    const isDrilldown = !!this.activeChartState.coreDrilldown;
 
     // 过滤选项
     let filtered = groupSeries;
@@ -1355,13 +1387,13 @@ print(json.dumps(result))
       });
     }
 
-    // “展示当前组全部指标”选项
-    if (!kw || "展示当前组全部指标".includes(kw) || "全部".includes(kw) || "all".includes(kw)) {
+    // “展示全部指标”选项
+    if (!kw || "展示当前组全部指标".includes(kw) || "展示全部指标".includes(kw) || "全部".includes(kw) || "all".includes(kw)) {
       const allItem = document.createElement("div");
       allItem.className = `chart-select-option ${currentVal === "__all__" ? "selected" : ""}`;
       allItem.onclick = () => this.selectChartSeries("__all__");
       allItem.innerHTML = `
-        <span style="font-weight: 500;">展示当前组全部指标</span>
+        <span style="font-weight: 500;">${isDrilldown ? `展示${this.activeChartState.coreDrilldown || "单核"}全部指标` : "展示当前组全部指标"}</span>
         <span style="font-size: 11px; color: var(--text-dim);">${groupSeries.length} 个</span>
       `;
       listEl.appendChild(allItem);

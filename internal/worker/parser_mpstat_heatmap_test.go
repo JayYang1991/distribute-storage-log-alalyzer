@@ -231,7 +231,7 @@ func TestMpstatHeatmap128CoresAndDrilldown(t *testing.T) {
 			t.Errorf("all comparison series missing in drilldown")
 		}
 
-		// 验证 cpu37 指标齐全 (%util, %usr, %sys, %idle 等)
+		// 验证 cpu37 指标齐全 (%util, %usr, %sys 等)
 		metricsMap := make(map[string]bool)
 		for _, s := range resp.Series {
 			if s.Target == "cpu37" {
@@ -241,6 +241,43 @@ func TestMpstatHeatmap128CoresAndDrilldown(t *testing.T) {
 		for _, m := range []string{"%util", "%usr", "%sys"} {
 			if !metricsMap[m] {
 				t.Errorf("metric %s missing for drilled-down cpu37", m)
+			}
+		}
+
+		// 验证单核下钻模式下仅有 1 个全量指标分组，所有系列均挂载在该分组下
+		if len(resp.Groups) != 1 {
+			t.Errorf("expected exactly 1 group in drilldown, got %d", len(resp.Groups))
+		} else if resp.Groups[0].Name != "单核全量指标" {
+			t.Errorf("expected group name '单核全量指标', got '%s'", resp.Groups[0].Name)
+		}
+		for _, s := range resp.Series {
+			if s.Group != "单核全量指标" {
+				t.Errorf("expected series %s to have group '单核全量指标', got '%s'", s.Name, s.Group)
+			}
+		}
+
+		// 验证携带任意 TargetGroup 时下钻依然保留全部指标（不被单一分组过滤截断）
+		respWithGroup, err := parser.ParseStream(context.Background(), NativeParseContext{
+			TargetFilePath: logFile,
+			CoreDrilldown:  "cpu37",
+			TargetGroup:    "内核系统态与中断",
+			BucketCount:    20,
+		})
+		if err != nil {
+			t.Fatalf("ParseStream with TargetGroup drilldown failed: %v", err)
+		}
+		if len(respWithGroup.Groups) != 1 || respWithGroup.Groups[0].Name != "单核全量指标" {
+			t.Errorf("expected 1 group '单核全量指标' even with TargetGroup, got %+v", respWithGroup.Groups)
+		}
+		seenWithGroup := make(map[string]bool)
+		for _, s := range respWithGroup.Series {
+			if s.Target == "cpu37" {
+				seenWithGroup[s.Metric] = true
+			}
+		}
+		for _, m := range []string{"%util", "%usr", "%sys"} {
+			if !seenWithGroup[m] {
+				t.Errorf("metric %s missing for drilled-down cpu37 when TargetGroup was set", m)
 			}
 		}
 	})
