@@ -7,7 +7,6 @@ import (
 	"io"
 	"math"
 	"os"
-	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -64,19 +63,6 @@ var defaultInterruptsGroups = []model.ChartGroupMeta{
 	{ID: "irq_cpu_dist", Name: "各CPU核心中断负载分布", Unit: "IRQs/s", Description: "各 CPU 独立核心及全系统总计每秒承受的中断速率，直观反映单核软硬中断绑定倾斜 (Affinity Imbalance)"},
 }
 
-var irqMonthMap = map[string]int{
-	"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
-	"jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
-}
-
-var (
-	irqTimeRegex    = regexp.MustCompile(`(\d{1,2}):(\d{2}):(\d{2})(?:\s*([AP]M))?`)
-	irqIsoDateRegex = regexp.MustCompile(`(\d{4})[-/](\d{1,2})[-/](\d{1,2})`)
-	irqCnDateRegex  = regexp.MustCompile(`(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日`)
-	irqEnDateRegex1 = regexp.MustCompile(`(?i)(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\s+(\d{1,2})\b.*?(\d{4})`)
-	irqEnDateRegex2 = regexp.MustCompile(`(?i)(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b.*?(\d{4})`)
-)
-
 func isNonIrqDateNoiseLine(lower string) bool {
 	noiseKeywords := []string{
 		"kernel:", "systemd", "cron", "[error]", "[warn]", "[info]", "[debug]",
@@ -95,90 +81,10 @@ func isNonIrqDateNoiseLine(lower string) bool {
 func extractInterruptsTimestamp(line string, currDate *string, lastHour *int, is12Hour *bool) (string, bool) {
 	lineTrim := strings.TrimSpace(line)
 	lower := strings.ToLower(lineTrim)
-
 	if isNonIrqDateNoiseLine(lower) {
 		return "", false
 	}
-
-	isDateLine := strings.Contains(lower, "date") ||
-		strings.HasPrefix(lineTrim, "[") ||
-		strings.HasPrefix(lineTrim, "===") ||
-		strings.HasPrefix(lineTrim, "---") ||
-		strings.HasPrefix(lower, "mon ") || strings.HasPrefix(lower, "tue ") ||
-		strings.HasPrefix(lower, "wed ") || strings.HasPrefix(lower, "thu ") ||
-		strings.HasPrefix(lower, "fri ") || strings.HasPrefix(lower, "sat ") ||
-		strings.HasPrefix(lower, "sun ")
-
-	if !isDateLine {
-		if len(lineTrim) >= 19 && lineTrim[4] == '-' && lineTrim[7] == '-' {
-			isDateLine = true
-		}
-	}
-
-	if !isDateLine {
-		return "", false
-	}
-
-	tMatch := irqTimeRegex.FindStringSubmatch(lineTrim)
-	if len(tMatch) == 0 {
-		return "", false
-	}
-
-	hh, _ := strconv.Atoi(tMatch[1])
-	mm, _ := strconv.Atoi(tMatch[2])
-	ss, _ := strconv.Atoi(tMatch[3])
-	ampm := strings.ToUpper(tMatch[4])
-
-	if ampm == "PM" {
-		if is12Hour != nil {
-			*is12Hour = true
-		}
-		if hh < 12 {
-			hh += 12
-		}
-	} else if ampm == "AM" {
-		if is12Hour != nil {
-			*is12Hour = true
-		}
-		if hh == 12 {
-			hh = 0
-		}
-	}
-
-	if m := irqIsoDateRegex.FindStringSubmatch(lineTrim); len(m) == 4 {
-		y, _ := strconv.Atoi(m[1])
-		mo, _ := strconv.Atoi(m[2])
-		d, _ := strconv.Atoi(m[3])
-		*currDate = fmt.Sprintf("%04d-%02d-%02d", y, mo, d)
-	} else if m := irqCnDateRegex.FindStringSubmatch(lineTrim); len(m) == 4 {
-		y, _ := strconv.Atoi(m[1])
-		mo, _ := strconv.Atoi(m[2])
-		d, _ := strconv.Atoi(m[3])
-		*currDate = fmt.Sprintf("%04d-%02d-%02d", y, mo, d)
-	} else if m := irqEnDateRegex1.FindStringSubmatch(lineTrim); len(m) == 4 {
-		mo := irqMonthMap[strings.ToLower(m[1])]
-		d, _ := strconv.Atoi(m[2])
-		y, _ := strconv.Atoi(m[3])
-		if mo > 0 && y > 0 && d > 0 {
-			*currDate = fmt.Sprintf("%04d-%02d-%02d", y, mo, d)
-		}
-	} else if m := irqEnDateRegex2.FindStringSubmatch(lineTrim); len(m) == 4 {
-		d, _ := strconv.Atoi(m[1])
-		mo := irqMonthMap[strings.ToLower(m[2])]
-		y, _ := strconv.Atoi(m[3])
-		if mo > 0 && y > 0 && d > 0 {
-			*currDate = fmt.Sprintf("%04d-%02d-%02d", y, mo, d)
-		}
-	}
-
-	if *lastHour >= 0 && hh < *lastHour && (*lastHour-hh) >= 12 {
-		if d, err := time.Parse("2006-01-02", *currDate); err == nil {
-			*currDate = d.AddDate(0, 0, 1).Format("2006-01-02")
-		}
-	}
-	*lastHour = hh
-
-	return fmt.Sprintf("%s %02d:%02d:%02d", *currDate, hh, mm, ss), true
+	return ParseHeaderOrCommentTimestamp(lineTrim, currDate, lastHour, is12Hour)
 }
 
 // isInterruptsHeaderLine 判定是否为 CPU0 CPU1 ... CPUn 表头行
@@ -613,56 +519,27 @@ func (p *interruptsNativeParser) ParseStream(ctx context.Context, pCtx NativePar
 		numWorkers = 16
 	}
 
-	type chunkTask struct {
-		idx   int
-		start int64
-		end   int64
-	}
-
-	var tasks []chunkTask
-	if fileSize <= chunkSize {
-		tasks = append(tasks, chunkTask{idx: 0, start: 0, end: fileSize})
-	} else {
-		idx := 0
-		for offset := int64(0); offset < fileSize; offset += chunkSize {
-			end := offset + chunkSize
-			if end > fileSize {
-				end = fileSize
-			}
-			tasks = append(tasks, chunkTask{idx: idx, start: offset, end: end})
-			idx++
-		}
-	}
-
-	offsets := make([]int64, len(tasks))
-	for i, t := range tasks {
-		offsets[i] = t.start
-	}
-	startLines := ComputeChunkStartLines(filePath, offsets)
-
-	chunkResults := make([]*interruptsChunkData, len(tasks))
+	ranges := PlanFileChunkRanges(filePath, fileSize, chunkSize, numWorkers)
+	numWorkers = len(ranges)
+	chunkResults := make([]*interruptsChunkData, len(ranges))
 	var wg sync.WaitGroup
-	taskCh := make(chan chunkTask, len(tasks))
-	for _, t := range tasks {
-		taskCh <- t
+	taskCh := make(chan FileChunkRange, len(ranges))
+	for _, r := range ranges {
+		taskCh <- r
 	}
 	close(taskCh)
 
 	workerCount := numWorkers
-	if len(tasks) < workerCount {
-		workerCount = len(tasks)
-	}
-
 	for i := 0; i < workerCount; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for task := range taskCh {
-				cData, cErr := parseInterruptsChunkRange(ctx, filePath, task.start, task.end, startLines[task.idx], baseDate, startTimeWindow, endTimeWindow)
+				cData, cErr := parseInterruptsChunkRange(ctx, filePath, task.StartOffset, task.EndOffset, task.StartLine, baseDate, startTimeWindow, endTimeWindow)
 				if cErr != nil {
 					cData = &interruptsChunkData{err: cErr}
 				}
-				chunkResults[task.idx] = cData
+				chunkResults[task.Index] = cData
 			}
 		}()
 	}
@@ -1053,24 +930,7 @@ func (p *interruptsNativeParser) ParseStream(ctx context.Context, pCtx NativePar
 	resp.Anomalies = allRawAnomalies
 
 	// 降采样
-	if rawTotal > maxPoints {
-		downsampledResp := downsampleMinMax(*resp, maxPoints)
-		downsampledResp.Downsampled = true
-		downsampledResp.Resolution = fmt.Sprintf("Go原生 interrupts 引擎 (多核并行 %d核并发, 降采样全景 %d点)", numWorkers, len(downsampledResp.XAxis.Data))
-		resp = &downsampledResp
-	} else {
-		resp.Downsampled = false
-		if rawTotal > 0 {
-			resp.Resolution = fmt.Sprintf("Go原生 interrupts 引擎 (多核并行 %d核并发, 高精原始 %d点)", numWorkers, rawTotal)
-		} else {
-			resp.Resolution = "无数据"
-		}
-	}
-
-	if len(resp.XAxis.Data) > 0 {
-		resp.StartTime = resp.XAxis.Data[0]
-		resp.EndTime = resp.XAxis.Data[len(resp.XAxis.Data)-1]
-	}
+	resp = FinalizeChartResponse(resp, "interrupts", numWorkers, maxPoints)
 
 	if pCtx.TargetGroup != "" && pCtx.TargetGroup != "__all__" {
 		resp = filterResponseByGroup(resp, pCtx.TargetGroup)

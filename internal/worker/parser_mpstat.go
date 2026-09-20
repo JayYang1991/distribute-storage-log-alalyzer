@@ -8,7 +8,6 @@ import (
 	"math"
 	"os"
 	"regexp"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -582,59 +581,27 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 	}
 
 	// 多核并行切分策略：大文件 16MB 分块极速吞吐
-	const chunkSize = 16 * 1024 * 1024
-	numWorkers := runtime.NumCPU()
-	if numWorkers < 1 {
-		numWorkers = 1
-	}
-	if numWorkers > 16 {
-		numWorkers = 16
-	}
-
-	var tasks []chunkTask
-	if fileSize <= chunkSize {
-		tasks = append(tasks, chunkTask{idx: 0, start: 0, end: fileSize})
-	} else {
-		idx := 0
-		for offset := int64(0); offset < fileSize; offset += chunkSize {
-			end := offset + chunkSize
-			if end > fileSize {
-				end = fileSize
-			}
-			tasks = append(tasks, chunkTask{idx: idx, start: offset, end: end})
-			idx++
-		}
-	}
-
-	offsets := make([]int64, len(tasks))
-	for i, t := range tasks {
-		offsets[i] = t.start
-	}
-	startLines := ComputeChunkStartLines(filePath, offsets)
-
-	chunkResults := make([]*mpstatChunkData, len(tasks))
+	ranges := PlanFileChunkRanges(filePath, fileSize, 16*1024*1024, 16)
+	numWorkers := len(ranges)
+	chunkResults := make([]*mpstatChunkData, len(ranges))
 	var wg sync.WaitGroup
-	taskCh := make(chan chunkTask, len(tasks))
-	for _, t := range tasks {
-		taskCh <- t
+	taskCh := make(chan FileChunkRange, len(ranges))
+	for _, r := range ranges {
+		taskCh <- r
 	}
 	close(taskCh)
 
 	workerCount := numWorkers
-	if len(tasks) < workerCount {
-		workerCount = len(tasks)
-	}
-
 	for i := 0; i < workerCount; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for task := range taskCh {
-				cData, cErr := parseMpstatChunkRange(ctx, filePath, task.start, task.end, startLines[task.idx], baseDate, startTimeWindow, endTimeWindow)
+				cData, cErr := parseMpstatChunkRange(ctx, filePath, task.StartOffset, task.EndOffset, task.StartLine, baseDate, startTimeWindow, endTimeWindow)
 				if cErr != nil {
 					cData = &mpstatChunkData{err: cErr}
 				}
-				chunkResults[task.idx] = cData
+				chunkResults[task.Index] = cData
 			}
 		}()
 	}
@@ -1223,31 +1190,13 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 	resp.Anomalies = highUtilPoints
 
 	// 2. 极值降采样 (保证 100% 突变保留)
-	if rawTotal > maxPoints {
-		downsampledResp := downsampleMinMax(*resp, maxPoints)
-		downsampledResp.Downsampled = true
-		if heatmapData != nil {
-			downsampledResp.Resolution = fmt.Sprintf("Go原生 mpstat 引擎 (多核并行 %d核并发, 128核热力图 %d桶, 极值降采样 %d点)", numWorkers, len(heatmapData.Timestamps), len(downsampledResp.XAxis.Data))
-		} else {
-			downsampledResp.Resolution = fmt.Sprintf("Go原生 mpstat 引擎 (多核并行 %d核并发, 降采样全景 %d点)", numWorkers, len(downsampledResp.XAxis.Data))
+	resp = FinalizeChartResponse(resp, "mpstat", numWorkers, maxPoints)
+	if heatmapData != nil {
+		if resp.Downsampled {
+			resp.Resolution = fmt.Sprintf("Go原生 mpstat 引擎 (多核并行 %d核并发, 128核热力图 %d桶, 极值降采样 %d点)", numWorkers, len(heatmapData.Timestamps), len(resp.XAxis.Data))
+		} else if rawTotal > 0 {
+			resp.Resolution = fmt.Sprintf("Go原生 mpstat 引擎 (多核并行 %d核并发, 128核热力图 %d桶, 高精原始 %d点)", numWorkers, len(heatmapData.Timestamps), rawTotal)
 		}
-		resp = &downsampledResp
-	} else {
-		resp.Downsampled = false
-		if rawTotal > 0 {
-			if heatmapData != nil {
-				resp.Resolution = fmt.Sprintf("Go原生 mpstat 引擎 (多核并行 %d核并发, 128核热力图 %d桶, 高精原始 %d点)", numWorkers, len(heatmapData.Timestamps), rawTotal)
-			} else {
-				resp.Resolution = fmt.Sprintf("Go原生 mpstat 引擎 (多核并行 %d核并发, 高精原始 %d点)", numWorkers, rawTotal)
-			}
-		} else {
-			resp.Resolution = "无数据"
-		}
-	}
-
-	if len(resp.XAxis.Data) > 0 {
-		resp.StartTime = resp.XAxis.Data[0]
-		resp.EndTime = resp.XAxis.Data[len(resp.XAxis.Data)-1]
 	}
 
 	// 3. 若指定了目标分组，按分组做列投影切片过滤与突变 Top 100 降序整理

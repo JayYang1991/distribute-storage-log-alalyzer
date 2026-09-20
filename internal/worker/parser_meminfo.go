@@ -8,7 +8,6 @@ import (
 	"math"
 	"os"
 	"regexp"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -180,19 +179,7 @@ var rawKeyToCanonical = map[string]string{
 	"hugepages_free":    "huge_free",
 }
 
-var meminfoMonthMap = map[string]int{
-	"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
-	"jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
-}
-
-var (
-	meminfoTimeRegex        = regexp.MustCompile(`(\d{1,2}):(\d{2}):(\d{2})`)
-	meminfoIsoDateRegex     = regexp.MustCompile(`(\d{4})[-/](\d{1,2})[-/](\d{1,2})`)
-	meminfoCompactDateRegex = regexp.MustCompile(`\b(20\d{2}|19\d{2})(\d{2})(\d{2})\b`)
-	meminfoCnDateRegex      = regexp.MustCompile(`(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日`)
-	meminfoEnDateRegex1     = regexp.MustCompile(`(?i)(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\s+(\d{1,2})\b.*?(\d{4})`)
-	meminfoEnDateRegex2     = regexp.MustCompile(`(?i)(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b.*?(\d{4})`)
-)
+var meminfoCompactDateRegex = regexp.MustCompile(`\b(20\d{2}|19\d{2})(\d{2})(\d{2})\b`)
 
 func isNonMeminfoNoiseLine(lower string) bool {
 	noiseKeywords := []string{
@@ -240,7 +227,7 @@ func parseMeminfoTimestamp(tsStr string, defaultDate string) string {
 	}
 
 	// 3. 包含时间 hh:mm:ss 的标准/自然格式
-	tMatch := meminfoTimeRegex.FindStringSubmatch(tsStr)
+	tMatch := CommonTimeRegex1224.FindStringSubmatch(tsStr)
 	if len(tMatch) < 4 {
 		return ""
 	}
@@ -250,7 +237,7 @@ func parseMeminfoTimestamp(tsStr string, defaultDate string) string {
 	timeStr := fmt.Sprintf("%02d:%02d:%02d", hh, mm, ss)
 
 	var dateStr string
-	if m := meminfoIsoDateRegex.FindStringSubmatch(tsStr); len(m) >= 4 {
+	if m := CommonIsoDateRegex.FindStringSubmatch(tsStr); len(m) >= 4 {
 		y, _ := strconv.Atoi(m[1])
 		mon, _ := strconv.Atoi(m[2])
 		d, _ := strconv.Atoi(m[3])
@@ -262,21 +249,21 @@ func parseMeminfoTimestamp(tsStr string, defaultDate string) string {
 		if mon >= 1 && mon <= 12 && d >= 1 && d <= 31 {
 			dateStr = fmt.Sprintf("%04d-%02d-%02d", y, mon, d)
 		}
-	} else if m := meminfoCnDateRegex.FindStringSubmatch(tsStr); len(m) >= 4 {
+	} else if m := CommonCnDateRegex.FindStringSubmatch(tsStr); len(m) >= 4 {
 		y, _ := strconv.Atoi(m[1])
 		mon, _ := strconv.Atoi(m[2])
 		d, _ := strconv.Atoi(m[3])
 		dateStr = fmt.Sprintf("%04d-%02d-%02d", y, mon, d)
-	} else if m := meminfoEnDateRegex1.FindStringSubmatch(tsStr); len(m) >= 4 {
-		mon := meminfoMonthMap[strings.ToLower(m[1])]
+	} else if m := CommonEnDateRegex1.FindStringSubmatch(tsStr); len(m) >= 4 {
+		mon := CommonMonthMap[strings.ToLower(m[1])]
 		d, _ := strconv.Atoi(m[2])
 		y, _ := strconv.Atoi(m[3])
 		if mon > 0 && y > 0 && d > 0 {
 			dateStr = fmt.Sprintf("%04d-%02d-%02d", y, mon, d)
 		}
-	} else if m := meminfoEnDateRegex2.FindStringSubmatch(tsStr); len(m) >= 4 {
+	} else if m := CommonEnDateRegex2.FindStringSubmatch(tsStr); len(m) >= 4 {
 		d, _ := strconv.Atoi(m[1])
-		mon := meminfoMonthMap[strings.ToLower(m[2])]
+		mon := CommonMonthMap[strings.ToLower(m[2])]
 		y, _ := strconv.Atoi(m[3])
 		if mon > 0 && y > 0 && d > 0 {
 			dateStr = fmt.Sprintf("%04d-%02d-%02d", y, mon, d)
@@ -598,62 +585,35 @@ func (p *meminfoNativeParser) ParseStream(ctx context.Context, pCtx NativeParseC
 	fileSize := fileInfo.Size()
 	filePath := pCtx.TargetFilePath
 
-	numWorkers := 1
-	const chunkSize = 16 * 1024 * 1024 // 16MB 分块
-	if fileSize >= chunkSize*2 {
-		numWorkers = runtime.NumCPU()
-		if numWorkers > 16 {
-			numWorkers = 16
-		}
-		if int64(numWorkers) > fileSize/chunkSize {
-			numWorkers = int(fileSize / chunkSize)
-		}
-		if numWorkers < 1 {
-			numWorkers = 1
-		}
-	}
-
 	initialCols := findInitialMeminfoHeader(filePath)
-
-	offsets := make([]int64, numWorkers)
-	step := fileSize / int64(numWorkers)
-	for w := 0; w < numWorkers; w++ {
-		offsets[w] = int64(w) * step
-	}
-	startLines := ComputeChunkStartLines(filePath, offsets)
-
+	ranges := PlanFileChunkRanges(filePath, fileSize, 16*1024*1024, 16)
+	numWorkers := len(ranges)
 	chunks := make([]*meminfoChunkData, numWorkers)
 	if numWorkers == 1 {
-		cData, err := parseMeminfoChunkRange(ctx, filePath, 0, fileSize, startLines[0], baseDate, pCtx.StartTime, pCtx.EndTime, initialCols)
+		cData, err := parseMeminfoChunkRange(ctx, filePath, 0, fileSize, ranges[0].StartLine, baseDate, pCtx.StartTime, pCtx.EndTime, initialCols)
 		if err != nil {
 			return nil, err
 		}
 		chunks[0] = cData
 	} else {
 		var wg sync.WaitGroup
-		for w := 0; w < numWorkers; w++ {
+		for _, r := range ranges {
 			if ctx != nil && ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
 			wg.Add(1)
-			start := int64(w) * step
-			end := start + step
-			if w == numWorkers-1 {
-				end = fileSize
-			}
-			idx := w
-			go func(wIdx int, sOff, eOff int64) {
+			go func(cr FileChunkRange) {
 				defer wg.Done()
 				if ctx != nil && ctx.Err() != nil {
-					chunks[wIdx] = &meminfoChunkData{err: ctx.Err()}
+					chunks[cr.Index] = &meminfoChunkData{err: ctx.Err()}
 					return
 				}
-				cData, err := parseMeminfoChunkRange(ctx, filePath, sOff, eOff, startLines[wIdx], baseDate, pCtx.StartTime, pCtx.EndTime, initialCols)
+				cData, err := parseMeminfoChunkRange(ctx, filePath, cr.StartOffset, cr.EndOffset, cr.StartLine, baseDate, pCtx.StartTime, pCtx.EndTime, initialCols)
 				if err != nil {
 					cData = &meminfoChunkData{err: err}
 				}
-				chunks[wIdx] = cData
-			}(idx, start, end)
+				chunks[cr.Index] = cData
+			}(r)
 		}
 		wg.Wait()
 	}
@@ -794,24 +754,7 @@ func (p *meminfoNativeParser) ParseStream(ctx context.Context, pCtx NativeParseC
 	resp.Anomalies = allRawAnomalies
 
 	// 2. 极值降采样 (保证 100% 突变保留)
-	if rawTotal > maxPoints {
-		downsampledResp := downsampleMinMax(*resp, maxPoints)
-		downsampledResp.Downsampled = true
-		downsampledResp.Resolution = fmt.Sprintf("Go原生 meminfo 引擎 (多核并行 %d核并发, 降采样全景 %d点)", numWorkers, len(downsampledResp.XAxis.Data))
-		resp = &downsampledResp
-	} else {
-		resp.Downsampled = false
-		if rawTotal > 0 {
-			resp.Resolution = fmt.Sprintf("Go原生 meminfo 引擎 (多核并行 %d核并发, 高精原始 %d点)", numWorkers, rawTotal)
-		} else {
-			resp.Resolution = "无数据"
-		}
-	}
-
-	if len(resp.XAxis.Data) > 0 {
-		resp.StartTime = resp.XAxis.Data[0]
-		resp.EndTime = resp.XAxis.Data[len(resp.XAxis.Data)-1]
-	}
+	resp = FinalizeChartResponse(resp, "meminfo", numWorkers, maxPoints)
 
 	if pCtx.TargetGroup != "" && pCtx.TargetGroup != "__all__" {
 		resp = filterResponseByGroup(resp, pCtx.TargetGroup)

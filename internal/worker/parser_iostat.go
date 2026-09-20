@@ -8,7 +8,6 @@ import (
 	"io"
 	"math"
 	"os"
-	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -188,139 +187,6 @@ func isValidDeviceName(dev string) bool {
 	return isValidDeviceNameBytes([]byte(dev))
 }
 
-// fastExtractLinuxDateBytes 零拷贝快速提取 Linux 系统头行基准日期，避免正则匹配开销
-func fastExtractLinuxDateBytes(line []byte, currDate *string) bool {
-	if !BytesHasPrefixFold(line, []byte("linux")) {
-		return false
-	}
-	fields := FastSplitFields(line, nil)
-	for _, f := range fields {
-		if bytes.Contains(f, []byte("/")) {
-			parts := bytes.Split(f, []byte("/"))
-			if len(parts) == 3 {
-				mo, ok1 := ParseIntBytes(parts[0])
-				da, ok2 := ParseIntBytes(parts[1])
-				yr, ok3 := ParseIntBytes(parts[2])
-				if ok1 && ok2 && ok3 {
-					if yr < 100 {
-						yr += 2000
-					}
-					*currDate = fmt.Sprintf("%04d-%02d-%02d", yr, mo, da)
-					return true
-				}
-			}
-		} else if len(f) == 10 && f[4] == '-' && f[7] == '-' {
-			*currDate = string(f)
-			return true
-		}
-	}
-	return true
-}
-
-func fastExtractLinuxDate(line string, currDate *string) bool {
-	return fastExtractLinuxDateBytes([]byte(line), currDate)
-}
-
-// fastExtractTimestampBytes 纯字节快速提取并标准化时序采样时间戳，支持方括号清洗、Time前缀与12/24小时制自动换算，0内存堆分配
-func fastExtractTimestampBytes(b []byte, currDate *string, lastHour *int, is12Hour *bool) (string, bool) {
-	s := BytesTrim(b)
-	for len(s) > 0 && (s[0] == '[' || s[0] == ']' || s[0] == ' ' || s[0] == '\t') {
-		s = s[1:]
-	}
-	for len(s) > 0 && (s[len(s)-1] == '[' || s[len(s)-1] == ']' || s[len(s)-1] == ' ' || s[len(s)-1] == '\t' || s[len(s)-1] == '\r' || s[len(s)-1] == '\n') {
-		s = s[:len(s)-1]
-	}
-	if len(s) < 7 {
-		return "", false
-	}
-	if BytesHasPrefixFold(s, []byte("Time:")) {
-		s = bytes.TrimSpace(s[5:])
-	}
-
-	idx := bytes.IndexByte(s, ':')
-	if idx < 1 || idx+6 > len(s) {
-		return "", false
-	}
-
-	var hh, mm, ss int
-	var timeStartIdx int
-	if idx >= 2 && s[idx-2] >= '0' && s[idx-2] <= '9' && s[idx-1] >= '0' && s[idx-1] <= '9' {
-		hh = int(s[idx-2]-'0')*10 + int(s[idx-1]-'0')
-		timeStartIdx = idx - 2
-	} else if s[idx-1] >= '0' && s[idx-1] <= '9' {
-		hh = int(s[idx-1] - '0')
-		timeStartIdx = idx - 1
-	} else {
-		return "", false
-	}
-
-	if idx+5 >= len(s) || s[idx+3] != ':' {
-		return "", false
-	}
-	if s[idx+1] < '0' || s[idx+1] > '9' || s[idx+2] < '0' || s[idx+2] > '9' {
-		return "", false
-	}
-	mm = int(s[idx+1]-'0')*10 + int(s[idx+2]-'0')
-	if s[idx+4] < '0' || s[idx+4] > '9' || s[idx+5] < '0' || s[idx+5] > '9' {
-		return "", false
-	}
-	ss = int(s[idx+4]-'0')*10 + int(s[idx+5]-'0')
-
-	// 提取前缀年月日 (如 09/16/2026 或 2026-09-16)
-	prefix := bytes.TrimSpace(s[:timeStartIdx])
-	if len(prefix) > 0 {
-		if bytes.Contains(prefix, []byte("/")) {
-			parts := bytes.Split(prefix, []byte("/"))
-			if len(parts) == 3 {
-				mo, ok1 := ParseIntBytes(parts[0])
-				da, ok2 := ParseIntBytes(parts[1])
-				yr, ok3 := ParseIntBytes(parts[2])
-				if ok1 && ok2 && ok3 {
-					if yr < 100 {
-						yr += 2000
-					}
-					*currDate = fmt.Sprintf("%04d-%02d-%02d", yr, mo, da)
-				}
-			}
-		} else if len(prefix) == 10 && prefix[4] == '-' && prefix[7] == '-' {
-			*currDate = string(prefix)
-		}
-	}
-
-	// 提取 AM/PM
-	suffix := bytes.TrimSpace(s[idx+6:])
-	if len(suffix) >= 2 {
-		if (suffix[0] == 'P' || suffix[0] == 'p') && (suffix[1] == 'M' || suffix[1] == 'm') {
-			if is12Hour != nil {
-				*is12Hour = true
-			}
-			if hh < 12 {
-				hh += 12
-			}
-		} else if (suffix[0] == 'A' || suffix[0] == 'a') && (suffix[1] == 'M' || suffix[1] == 'm') {
-			if is12Hour != nil {
-				*is12Hour = true
-			}
-			if hh == 12 {
-				hh = 0
-			}
-		}
-	}
-
-	// 自动跨午夜检测
-	if *lastHour >= 0 && hh < *lastHour && (*lastHour-hh) >= 12 {
-		if d, err := time.Parse("2006-01-02", *currDate); err == nil {
-			*currDate = d.AddDate(0, 0, 1).Format("2006-01-02")
-		}
-	}
-	*lastHour = hh
-
-	return fmt.Sprintf("%s %02d:%02d:%02d", *currDate, hh, mm, ss), true
-}
-
-func fastExtractTimestamp(line string, currDate *string, lastHour *int) (string, bool) {
-	return fastExtractTimestampBytes([]byte(line), currDate, lastHour, nil)
-}
 
 type iostatChunkData struct {
 	timestamps      []string
@@ -478,13 +344,13 @@ func parseIostatChunkRange(
 				firstC := line[0]
 
 				// 1. 系统信息头行跳过并更新日期
-				if fastExtractLinuxDateBytes(line, &currDate) {
+				if FastExtractLinuxDateBytes(line, &currDate) {
 					goto checkChunkEnd
 				}
 
 				// 2. 时间戳识别
 				currentPhysicalLine := startLine + linesRead - 1
-				if ts, ok := fastExtractTimestampBytes(line, &currDate, &lastHour, &res.is12Hour); ok {
+				if ts, ok := FastExtractTimestampBytes(line, &currDate, &lastHour, &res.is12Hour); ok {
 					if endOffset > 0 && (startOffset+bytesConsumed) >= endOffset && len(timestamps) > 0 {
 						flushBlock()
 						break
@@ -619,37 +485,13 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 	}
 
 	fileSize := fileInfo.Size()
-	numWorkers := runtime.NumCPU()
-	if numWorkers > 16 {
-		numWorkers = 16
-	}
-	if numWorkers < 1 {
-		numWorkers = 1
-	}
-
-	// 若文件小于 4MB，单核单任务毫秒级读取足矣；若文件 >= 4MB，动态启动多核并行分块流式解析
-	chunkSize := fileSize / int64(numWorkers)
-	if chunkSize < 2*1024*1024 {
-		numWorkers = int(fileSize / (2 * 1024 * 1024))
-		if numWorkers < 1 {
-			numWorkers = 1
-		}
-		if numWorkers > 1 {
-			chunkSize = fileSize / int64(numWorkers)
-		}
-	}
-
-	offsets := make([]int64, numWorkers)
-	for w := 0; w < numWorkers; w++ {
-		offsets[w] = int64(w) * chunkSize
-	}
-	startLines := ComputeChunkStartLines(pCtx.TargetFilePath, offsets)
-
+	ranges := PlanFileChunkRanges(pCtx.TargetFilePath, fileSize, 2*1024*1024, 16)
+	numWorkers := len(ranges)
 	var chunks []*iostatChunkData
 
 	if numWorkers <= 1 {
 		// 单 Worker 极速流式快扫
-		singleChunk, sErr := parseIostatChunkRange(ctx, pCtx.TargetFilePath, 0, 0, startLines[0], currDate, pCtx.StartTime, pCtx.EndTime)
+		singleChunk, sErr := parseIostatChunkRange(ctx, pCtx.TargetFilePath, 0, 0, ranges[0].StartLine, currDate, pCtx.StartTime, pCtx.EndTime)
 		if sErr != nil {
 			return nil, sErr
 		}
@@ -661,30 +503,24 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		var firstErr error
 		var errOnce sync.Once
 
-		for w := 0; w < numWorkers; w++ {
+		for _, r := range ranges {
 			if ctx != nil && ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
 			wg.Add(1)
-			start := int64(w) * chunkSize
-			end := int64(w+1) * chunkSize
-			if w == numWorkers-1 {
-				end = fileSize // 最后一个分块处理到文件末尾
-			}
-
-			go func(workerIdx int, sOff, eOff int64) {
+			go func(cr FileChunkRange) {
 				defer wg.Done()
 				if ctx != nil && ctx.Err() != nil {
 					errOnce.Do(func() { firstErr = ctx.Err() })
 					return
 				}
-				cData, cErr := parseIostatChunkRange(ctx, pCtx.TargetFilePath, sOff, eOff, startLines[workerIdx], currDate, pCtx.StartTime, pCtx.EndTime)
+				cData, cErr := parseIostatChunkRange(ctx, pCtx.TargetFilePath, cr.StartOffset, cr.EndOffset, cr.StartLine, currDate, pCtx.StartTime, pCtx.EndTime)
 				if cErr != nil {
 					errOnce.Do(func() { firstErr = cErr })
 					return
 				}
-				chunks[workerIdx] = cData
-			}(w, start, end)
+				chunks[cr.Index] = cData
+			}(r)
 		}
 
 		wg.Wait()
@@ -861,25 +697,6 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 	}
 	resp.Anomalies = allRawAnomalies
 
-	// 2. 一次性全局极值降采样 (所有突变异常点 100% 全保收录至采样点集合中，无一遗漏)
-	if rawTotal > maxPoints {
-		downsampledResp := downsampleMinMax(*resp, maxPoints)
-		downsampledResp.Downsampled = true
-		downsampledResp.Resolution = fmt.Sprintf("Go原生极速引擎 (多核并行 %d核并发, 降采样全景 %d点)", numWorkers, len(downsampledResp.XAxis.Data))
-		resp = &downsampledResp
-	} else {
-		resp.Downsampled = false
-		if rawTotal > 0 {
-			resp.Resolution = fmt.Sprintf("Go原生极速引擎 (多核并行 %d核并发, %d点)", numWorkers, rawTotal)
-		} else {
-			resp.Resolution = "无数据"
-		}
-	}
-
-	if len(resp.XAxis.Data) > 0 {
-		resp.StartTime = resp.XAxis.Data[0]
-		resp.EndTime = resp.XAxis.Data[len(resp.XAxis.Data)-1]
-	}
-
+	resp = FinalizeChartResponse(resp, "极速", numWorkers, maxPoints)
 	return resp, nil
 }

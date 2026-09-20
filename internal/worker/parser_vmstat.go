@@ -7,8 +7,6 @@ import (
 	"io"
 	"math"
 	"os"
-	"regexp"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -126,18 +124,6 @@ var defaultVmstatMetricMap = map[string]vmstatMetricInfo{
 	"so": {"Swap换页速率", "Swap 换出 (so)", "KB/s"},
 }
 
-var vmstatMonthMap = map[string]int{
-	"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
-	"jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
-}
-
-var (
-	vmstatTimeRegex    = regexp.MustCompile(`(\d{1,2}):(\d{2}):(\d{2})`)
-	vmstatIsoDateRegex = regexp.MustCompile(`(\d{4})[-/](\d{1,2})[-/](\d{1,2})`)
-	vmstatCnDateRegex  = regexp.MustCompile(`(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日`)
-	vmstatEnDateRegex1 = regexp.MustCompile(`(?i)(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\s+(\d{1,2})\b.*?(\d{4})`)
-	vmstatEnDateRegex2 = regexp.MustCompile(`(?i)(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b.*?(\d{4})`)
-)
 
 func isNonVmstatNoiseLine(lower string) bool {
 	noiseKeywords := []string{
@@ -170,7 +156,7 @@ func extractVmstatTimestamp(line string, currDate *string) (string, bool) {
 		return "", false
 	}
 
-	tMatch := vmstatTimeRegex.FindStringSubmatch(lineTrim)
+	tMatch := CommonTimeRegex1224.FindStringSubmatch(lineTrim)
 	if len(tMatch) < 4 {
 		return "", false
 	}
@@ -180,26 +166,26 @@ func extractVmstatTimestamp(line string, currDate *string) (string, bool) {
 	timeStr := fmt.Sprintf("%02d:%02d:%02d", hh, mm, ss)
 
 	var dateStr string
-	if m := vmstatIsoDateRegex.FindStringSubmatch(lineTrim); len(m) >= 4 {
+	if m := CommonIsoDateRegex.FindStringSubmatch(lineTrim); len(m) >= 4 {
 		y, _ := strconv.Atoi(m[1])
 		mon, _ := strconv.Atoi(m[2])
 		d, _ := strconv.Atoi(m[3])
 		dateStr = fmt.Sprintf("%04d-%02d-%02d", y, mon, d)
-	} else if m := vmstatCnDateRegex.FindStringSubmatch(lineTrim); len(m) >= 4 {
+	} else if m := CommonCnDateRegex.FindStringSubmatch(lineTrim); len(m) >= 4 {
 		y, _ := strconv.Atoi(m[1])
 		mon, _ := strconv.Atoi(m[2])
 		d, _ := strconv.Atoi(m[3])
 		dateStr = fmt.Sprintf("%04d-%02d-%02d", y, mon, d)
-	} else if m := vmstatEnDateRegex1.FindStringSubmatch(lineTrim); len(m) >= 4 {
-		mon := vmstatMonthMap[strings.ToLower(m[1])]
+	} else if m := CommonEnDateRegex1.FindStringSubmatch(lineTrim); len(m) >= 4 {
+		mon := CommonMonthMap[strings.ToLower(m[1])]
 		d, _ := strconv.Atoi(m[2])
 		y, _ := strconv.Atoi(m[3])
 		if mon > 0 && y > 0 && d > 0 {
 			dateStr = fmt.Sprintf("%04d-%02d-%02d", y, mon, d)
 		}
-	} else if m := vmstatEnDateRegex2.FindStringSubmatch(lineTrim); len(m) >= 4 {
+	} else if m := CommonEnDateRegex2.FindStringSubmatch(lineTrim); len(m) >= 4 {
 		d, _ := strconv.Atoi(m[1])
-		mon := vmstatMonthMap[strings.ToLower(m[2])]
+		mon := CommonMonthMap[strings.ToLower(m[2])]
 		y, _ := strconv.Atoi(m[3])
 		if mon > 0 && y > 0 && d > 0 {
 			dateStr = fmt.Sprintf("%04d-%02d-%02d", y, mon, d)
@@ -259,9 +245,9 @@ func parseVmstatLine(line string, currDate, currTime string) (string, map[string
 
 	// 解析时间戳部分 (如 vmstat -t 输出 "2026-09-16 17:09:54" 或 "17:09:54")
 	parsedTime := ""
-	if len(remaining) >= 2 && vmstatIsoDateRegex.MatchString(remaining[0]) && vmstatTimeRegex.MatchString(remaining[1]) {
+	if len(remaining) >= 2 && CommonIsoDateRegex.MatchString(remaining[0]) && CommonTimeRegex1224.MatchString(remaining[1]) {
 		parsedTime = remaining[0] + " " + remaining[1]
-	} else if len(remaining) >= 1 && vmstatTimeRegex.MatchString(remaining[len(remaining)-1]) {
+	} else if len(remaining) >= 1 && CommonTimeRegex1224.MatchString(remaining[len(remaining)-1]) {
 		if currDate != "" {
 			parsedTime = currDate + " " + remaining[len(remaining)-1]
 		} else {
@@ -468,60 +454,34 @@ func (p *vmstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 	fileSize := fileInfo.Size()
 	filePath := pCtx.TargetFilePath
 
-	numWorkers := 1
-	const chunkSize = 16 * 1024 * 1024 // 16MB 分块
-	if fileSize >= chunkSize*2 {
-		numWorkers = runtime.NumCPU()
-		if numWorkers > 16 {
-			numWorkers = 16
-		}
-		if int64(numWorkers) > fileSize/chunkSize {
-			numWorkers = int(fileSize / chunkSize)
-		}
-		if numWorkers < 1 {
-			numWorkers = 1
-		}
-	}
-
-	offsets := make([]int64, numWorkers)
-	step := fileSize / int64(numWorkers)
-	for w := 0; w < numWorkers; w++ {
-		offsets[w] = int64(w) * step
-	}
-	startLines := ComputeChunkStartLines(filePath, offsets)
-
+	ranges := PlanFileChunkRanges(filePath, fileSize, 16*1024*1024, 16)
+	numWorkers := len(ranges)
 	chunks := make([]*vmstatChunkData, numWorkers)
 	if numWorkers == 1 {
-		cData, err := parseVmstatChunkRange(ctx, filePath, 0, fileSize, startLines[0], baseDate, pCtx.StartTime, pCtx.EndTime)
+		cData, err := parseVmstatChunkRange(ctx, filePath, 0, fileSize, ranges[0].StartLine, baseDate, pCtx.StartTime, pCtx.EndTime)
 		if err != nil {
 			return nil, err
 		}
 		chunks[0] = cData
 	} else {
 		var wg sync.WaitGroup
-		for w := 0; w < numWorkers; w++ {
+		for _, r := range ranges {
 			if ctx != nil && ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
 			wg.Add(1)
-			start := int64(w) * step
-			end := start + step
-			if w == numWorkers-1 {
-				end = fileSize
-			}
-			idx := w
-			go func(wIdx int, sOff, eOff int64) {
+			go func(cr FileChunkRange) {
 				defer wg.Done()
 				if ctx != nil && ctx.Err() != nil {
-					chunks[wIdx] = &vmstatChunkData{err: ctx.Err()}
+					chunks[cr.Index] = &vmstatChunkData{err: ctx.Err()}
 					return
 				}
-				cData, err := parseVmstatChunkRange(ctx, filePath, sOff, eOff, startLines[wIdx], baseDate, pCtx.StartTime, pCtx.EndTime)
+				cData, err := parseVmstatChunkRange(ctx, filePath, cr.StartOffset, cr.EndOffset, cr.StartLine, baseDate, pCtx.StartTime, pCtx.EndTime)
 				if err != nil {
 					cData = &vmstatChunkData{err: err}
 				}
-				chunks[wIdx] = cData
-			}(idx, start, end)
+				chunks[cr.Index] = cData
+			}(r)
 		}
 		wg.Wait()
 	}
@@ -662,24 +622,7 @@ func (p *vmstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 	resp.Anomalies = allRawAnomalies
 
 	// 2. 极值降采样 (保证 100% 突变保留)
-	if rawTotal > maxPoints {
-		downsampledResp := downsampleMinMax(*resp, maxPoints)
-		downsampledResp.Downsampled = true
-		downsampledResp.Resolution = fmt.Sprintf("Go原生 vmstat 引擎 (多核并行 %d核并发, 降采样全景 %d点)", numWorkers, len(downsampledResp.XAxis.Data))
-		resp = &downsampledResp
-	} else {
-		resp.Downsampled = false
-		if rawTotal > 0 {
-			resp.Resolution = fmt.Sprintf("Go原生 vmstat 引擎 (多核并行 %d核并发, 高精原始 %d点)", numWorkers, rawTotal)
-		} else {
-			resp.Resolution = "无数据"
-		}
-	}
-
-	if len(resp.XAxis.Data) > 0 {
-		resp.StartTime = resp.XAxis.Data[0]
-		resp.EndTime = resp.XAxis.Data[len(resp.XAxis.Data)-1]
-	}
+	resp = FinalizeChartResponse(resp, "vmstat", numWorkers, maxPoints)
 
 	if pCtx.TargetGroup != "" && pCtx.TargetGroup != "__all__" {
 		resp = filterResponseByGroup(resp, pCtx.TargetGroup)

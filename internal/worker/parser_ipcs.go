@@ -8,7 +8,6 @@ import (
 	"math"
 	"os"
 	"regexp"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -64,16 +63,6 @@ var defaultIpcsGroups = []model.ChartGroupMeta{
 }
 
 var (
-	ipcsTimeRegex    = regexp.MustCompile(`(?i)(?:^|[\s\[])(\d{1,2}):(\d{2}):(\d{2})(?:\s*(AM|PM))?`)
-	ipcsIsoDateRegex = regexp.MustCompile(`(\d{4})[-/](\d{1,2})[-/](\d{1,2})`)
-	ipcsCnDateRegex  = regexp.MustCompile(`(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日`)
-	ipcsEnDateRegex1 = regexp.MustCompile(`(?i)(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+(\d{1,2})\b.*?(\d{4})`)
-	ipcsEnDateRegex2 = regexp.MustCompile(`(?i)(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b.*?(\d{4})`)
-	ipcsMonthMap     = map[string]int{
-		"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
-		"jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
-	}
-
 	ipcsSummarySegsRegex   = regexp.MustCompile(`(?i)segments\s+allocated\s+(\d+)`)
 	ipcsSummaryPagesRegex  = regexp.MustCompile(`(?i)pages\s+allocated\s+(\d+)`)
 	ipcsSummaryArraysRegex = regexp.MustCompile(`(?i)used\s+arrays\s*=\s*(\d+)`)
@@ -101,76 +90,10 @@ func isNonIpcsDateNoiseLine(lower string) bool {
 func extractIpcsTimestamp(line string, currDate *string, lastHour *int) (string, bool) {
 	lineTrim := strings.TrimSpace(line)
 	lower := strings.ToLower(lineTrim)
-
 	if isNonIpcsDateNoiseLine(lower) {
 		return "", false
 	}
-
-	isDateLine := strings.Contains(lower, "date") ||
-		strings.HasPrefix(lineTrim, "[") ||
-		strings.HasPrefix(lineTrim, "===") ||
-		strings.HasPrefix(lineTrim, "---") ||
-		strings.HasPrefix(lower, "mon ") || strings.HasPrefix(lower, "tue ") ||
-		strings.HasPrefix(lower, "wed ") || strings.HasPrefix(lower, "thu ") ||
-		strings.HasPrefix(lower, "fri ") || strings.HasPrefix(lower, "sat ") ||
-		strings.HasPrefix(lower, "sun ")
-
-	if !isDateLine {
-		if len(lineTrim) >= 19 && lineTrim[4] == '-' && lineTrim[7] == '-' {
-			isDateLine = true
-		}
-	}
-
-	if !isDateLine {
-		return "", false
-	}
-
-	tMatch := ipcsTimeRegex.FindStringSubmatch(lineTrim)
-	if len(tMatch) == 0 {
-		return "", false
-	}
-
-	hh, _ := strconv.Atoi(tMatch[1])
-	mm, _ := strconv.Atoi(tMatch[2])
-	ss, _ := strconv.Atoi(tMatch[3])
-	ampm := strings.ToUpper(tMatch[4])
-
-	if ampm == "PM" && hh < 12 {
-		hh += 12
-	} else if ampm == "AM" && hh == 12 {
-		hh = 0
-	}
-
-	if m := ipcsIsoDateRegex.FindStringSubmatch(lineTrim); len(m) == 4 {
-		y, _ := strconv.Atoi(m[1])
-		mo, _ := strconv.Atoi(m[2])
-		d, _ := strconv.Atoi(m[3])
-		*currDate = fmt.Sprintf("%04d-%02d-%02d", y, mo, d)
-	} else if m := ipcsCnDateRegex.FindStringSubmatch(lineTrim); len(m) == 4 {
-		y, _ := strconv.Atoi(m[1])
-		mo, _ := strconv.Atoi(m[2])
-		d, _ := strconv.Atoi(m[3])
-		*currDate = fmt.Sprintf("%04d-%02d-%02d", y, mo, d)
-	} else if m := ipcsEnDateRegex1.FindStringSubmatch(lineTrim); len(m) == 4 {
-		mo := ipcsMonthMap[strings.ToLower(m[1])]
-		d, _ := strconv.Atoi(m[2])
-		y, _ := strconv.Atoi(m[3])
-		*currDate = fmt.Sprintf("%04d-%02d-%02d", y, mo, d)
-	} else if m := ipcsEnDateRegex2.FindStringSubmatch(lineTrim); len(m) == 4 {
-		d, _ := strconv.Atoi(m[1])
-		mo := ipcsMonthMap[strings.ToLower(m[2])]
-		y, _ := strconv.Atoi(m[3])
-		*currDate = fmt.Sprintf("%04d-%02d-%02d", y, mo, d)
-	}
-
-	if *lastHour >= 0 && hh < *lastHour && (*lastHour-hh) >= 12 {
-		if d, err := time.Parse("2006-01-02", *currDate); err == nil {
-			*currDate = d.AddDate(0, 0, 1).Format("2006-01-02")
-		}
-	}
-	*lastHour = hh
-
-	return fmt.Sprintf("%s %02d:%02d:%02d", *currDate, hh, mm, ss), true
+	return ParseHeaderOrCommentTimestamp(lineTrim, currDate, lastHour, nil)
 }
 
 const (
@@ -495,53 +418,34 @@ func (p *ipcsNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 	}
 
 	baseDate := time.Now().Format("2006-01-02")
-	chunkSize := int64(16 * 1024 * 1024)
-	numWorkers := 1
-	if fileSize > chunkSize {
-		numWorkers = runtime.NumCPU()
-		if numWorkers > 8 {
-			numWorkers = 8
-		}
-	}
-
-	offsets := make([]int64, numWorkers)
-	step := fileSize / int64(numWorkers)
-	for idx := 0; idx < numWorkers; idx++ {
-		offsets[idx] = int64(idx) * step
-	}
-	startLines := ComputeChunkStartLines(filePath, offsets)
-
+	ranges := PlanFileChunkRanges(filePath, fileSize, 16*1024*1024, 8)
+	numWorkers := len(ranges)
 	chunks := make([]*ipcsChunkData, numWorkers)
 	if numWorkers == 1 {
-		cData, err := parseIpcsChunkRange(ctx, filePath, 0, fileSize, startLines[0], baseDate, pCtx.StartTime, pCtx.EndTime)
+		cData, err := parseIpcsChunkRange(ctx, filePath, 0, fileSize, ranges[0].StartLine, baseDate, pCtx.StartTime, pCtx.EndTime)
 		if err != nil {
 			return nil, err
 		}
 		chunks[0] = cData
 	} else {
 		var wg sync.WaitGroup
-		for idx := 0; idx < numWorkers; idx++ {
+		for _, r := range ranges {
 			if ctx != nil && ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
-			start := int64(idx) * step
-			end := int64(idx+1) * step
-			if idx == numWorkers-1 {
-				end = fileSize
-			}
 			wg.Add(1)
-			go func(wIdx int, sOff, eOff int64) {
+			go func(cr FileChunkRange) {
 				defer wg.Done()
 				if ctx != nil && ctx.Err() != nil {
-					chunks[wIdx] = &ipcsChunkData{err: ctx.Err()}
+					chunks[cr.Index] = &ipcsChunkData{err: ctx.Err()}
 					return
 				}
-				cData, err := parseIpcsChunkRange(ctx, filePath, sOff, eOff, startLines[wIdx], baseDate, pCtx.StartTime, pCtx.EndTime)
+				cData, err := parseIpcsChunkRange(ctx, filePath, cr.StartOffset, cr.EndOffset, cr.StartLine, baseDate, pCtx.StartTime, pCtx.EndTime)
 				if err != nil {
 					cData = &ipcsChunkData{err: err}
 				}
-				chunks[wIdx] = cData
-			}(idx, start, end)
+				chunks[cr.Index] = cData
+			}(r)
 		}
 		wg.Wait()
 	}
@@ -787,24 +691,7 @@ func (p *ipcsNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 	resp.Anomalies = allRawAnomalies
 
 	// 2. 极值降采样 (保证 100% 突变保留)
-	if rawTotal > maxPoints {
-		downsampledResp := downsampleMinMax(*resp, maxPoints)
-		downsampledResp.Downsampled = true
-		downsampledResp.Resolution = fmt.Sprintf("Go原生 ipcs 引擎 (多核并行 %d核并发, 降采样全景 %d点)", numWorkers, len(downsampledResp.XAxis.Data))
-		resp = &downsampledResp
-	} else {
-		resp.Downsampled = false
-		if rawTotal > 0 {
-			resp.Resolution = fmt.Sprintf("Go原生 ipcs 引擎 (多核并行 %d核并发, 高精原始 %d点)", numWorkers, rawTotal)
-		} else {
-			resp.Resolution = "无数据"
-		}
-	}
-
-	if len(resp.XAxis.Data) > 0 {
-		resp.StartTime = resp.XAxis.Data[0]
-		resp.EndTime = resp.XAxis.Data[len(resp.XAxis.Data)-1]
-	}
+	resp = FinalizeChartResponse(resp, "ipcs", numWorkers, maxPoints)
 
 	// 3. 目标分组过滤下推 (支持按 Group ID 或 Group Name 投影)
 	if pCtx.TargetGroup != "" && pCtx.TargetGroup != "__all__" {

@@ -7,8 +7,6 @@ import (
 	"io"
 	"math"
 	"os"
-	"regexp"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -105,19 +103,6 @@ var defaultBuddyInfoMetricMap = map[string]buddyinfoMetricInfo{
 	"frag_ratio":    {"内存碎片化比率", "内存碎片化比率 (%)", "%"},
 }
 
-var buddyMonthMap = map[string]int{
-	"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
-	"jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
-}
-
-var (
-	buddyTimeRegex    = regexp.MustCompile(`(\d{1,2}):(\d{2}):(\d{2})(?:\s*([AP]M))?`)
-	buddyIsoDateRegex = regexp.MustCompile(`(\d{4})[-/](\d{1,2})[-/](\d{1,2})`)
-	buddyCnDateRegex  = regexp.MustCompile(`(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日`)
-	buddyEnDateRegex1 = regexp.MustCompile(`(?i)(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\s+(\d{1,2})\b.*?(\d{4})`)
-	buddyEnDateRegex2 = regexp.MustCompile(`(?i)(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b.*?(\d{4})`)
-)
-
 func isNonDateNoiseLine(lower string) bool {
 	noiseKeywords := []string{
 		"kernel:", "systemd", "cron", "[error]", "[warn]", "[info]", "[debug]",
@@ -136,76 +121,10 @@ func isNonDateNoiseLine(lower string) bool {
 func extractBuddyTimestamp(line string, currDate *string, lastHour *int) (string, bool) {
 	lineTrim := strings.TrimSpace(line)
 	lower := strings.ToLower(lineTrim)
-
 	if isNonDateNoiseLine(lower) {
 		return "", false
 	}
-
-	isDateLine := strings.Contains(lower, "date") ||
-		strings.HasPrefix(lineTrim, "[") ||
-		strings.HasPrefix(lineTrim, "===") ||
-		strings.HasPrefix(lineTrim, "---") ||
-		strings.HasPrefix(lower, "mon ") || strings.HasPrefix(lower, "tue ") ||
-		strings.HasPrefix(lower, "wed ") || strings.HasPrefix(lower, "thu ") ||
-		strings.HasPrefix(lower, "fri ") || strings.HasPrefix(lower, "sat ") ||
-		strings.HasPrefix(lower, "sun ")
-
-	if !isDateLine {
-		if len(lineTrim) >= 19 && lineTrim[4] == '-' && lineTrim[7] == '-' {
-			isDateLine = true
-		}
-	}
-
-	if !isDateLine {
-		return "", false
-	}
-
-	tMatch := buddyTimeRegex.FindStringSubmatch(lineTrim)
-	if len(tMatch) == 0 {
-		return "", false
-	}
-
-	hh, _ := strconv.Atoi(tMatch[1])
-	mm, _ := strconv.Atoi(tMatch[2])
-	ss, _ := strconv.Atoi(tMatch[3])
-	ampm := strings.ToUpper(tMatch[4])
-
-	if ampm == "PM" && hh < 12 {
-		hh += 12
-	} else if ampm == "AM" && hh == 12 {
-		hh = 0
-	}
-
-	if m := buddyIsoDateRegex.FindStringSubmatch(lineTrim); len(m) == 4 {
-		y, _ := strconv.Atoi(m[1])
-		mo, _ := strconv.Atoi(m[2])
-		d, _ := strconv.Atoi(m[3])
-		*currDate = fmt.Sprintf("%04d-%02d-%02d", y, mo, d)
-	} else if m := buddyCnDateRegex.FindStringSubmatch(lineTrim); len(m) == 4 {
-		y, _ := strconv.Atoi(m[1])
-		mo, _ := strconv.Atoi(m[2])
-		d, _ := strconv.Atoi(m[3])
-		*currDate = fmt.Sprintf("%04d-%02d-%02d", y, mo, d)
-	} else if m := buddyEnDateRegex1.FindStringSubmatch(lineTrim); len(m) == 4 {
-		mo := buddyMonthMap[strings.ToLower(m[1])]
-		d, _ := strconv.Atoi(m[2])
-		y, _ := strconv.Atoi(m[3])
-		*currDate = fmt.Sprintf("%04d-%02d-%02d", y, mo, d)
-	} else if m := buddyEnDateRegex2.FindStringSubmatch(lineTrim); len(m) == 4 {
-		d, _ := strconv.Atoi(m[1])
-		mo := buddyMonthMap[strings.ToLower(m[2])]
-		y, _ := strconv.Atoi(m[3])
-		*currDate = fmt.Sprintf("%04d-%02d-%02d", y, mo, d)
-	}
-
-	if *lastHour >= 0 && hh < *lastHour && (*lastHour-hh) >= 12 {
-		if d, err := time.Parse("2006-01-02", *currDate); err == nil {
-			*currDate = d.AddDate(0, 0, 1).Format("2006-01-02")
-		}
-	}
-	*lastHour = hh
-
-	return fmt.Sprintf("%s %02d:%02d:%02d", *currDate, hh, mm, ss), true
+	return ParseHeaderOrCommentTimestamp(lineTrim, currDate, lastHour, nil)
 }
 
 type buddyInfoChunkData struct {
@@ -466,60 +385,34 @@ func (p *buddyinfoNativeParser) ParseStream(ctx context.Context, pCtx NativePars
 	fileSize := fileInfo.Size()
 	filePath := pCtx.TargetFilePath
 
-	numWorkers := 1
-	const chunkSize = 16 * 1024 * 1024 // 16MB 分块
-	if fileSize >= chunkSize*2 {
-		numWorkers = runtime.NumCPU()
-		if numWorkers > 16 {
-			numWorkers = 16
-		}
-		if int64(numWorkers) > fileSize/chunkSize {
-			numWorkers = int(fileSize / chunkSize)
-		}
-		if numWorkers < 1 {
-			numWorkers = 1
-		}
-	}
-
-	offsets := make([]int64, numWorkers)
-	step := fileSize / int64(numWorkers)
-	for w := 0; w < numWorkers; w++ {
-		offsets[w] = int64(w) * step
-	}
-	startLines := ComputeChunkStartLines(filePath, offsets)
-
+	ranges := PlanFileChunkRanges(filePath, fileSize, 16*1024*1024, 16)
+	numWorkers := len(ranges)
 	chunks := make([]*buddyInfoChunkData, numWorkers)
 	if numWorkers == 1 {
-		cData, err := parseBuddyInfoChunkRange(ctx, filePath, 0, fileSize, startLines[0], baseDate, pCtx.StartTime, pCtx.EndTime)
+		cData, err := parseBuddyInfoChunkRange(ctx, filePath, 0, fileSize, ranges[0].StartLine, baseDate, pCtx.StartTime, pCtx.EndTime)
 		if err != nil {
 			return nil, err
 		}
 		chunks[0] = cData
 	} else {
 		var wg sync.WaitGroup
-		for w := 0; w < numWorkers; w++ {
+		for _, r := range ranges {
 			if ctx != nil && ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
 			wg.Add(1)
-			start := int64(w) * step
-			end := start + step
-			if w == numWorkers-1 {
-				end = fileSize
-			}
-			idx := w
-			go func(wIdx int, sOff, eOff int64) {
+			go func(cr FileChunkRange) {
 				defer wg.Done()
 				if ctx != nil && ctx.Err() != nil {
-					chunks[wIdx] = &buddyInfoChunkData{err: ctx.Err()}
+					chunks[cr.Index] = &buddyInfoChunkData{err: ctx.Err()}
 					return
 				}
-				cData, err := parseBuddyInfoChunkRange(ctx, filePath, sOff, eOff, startLines[wIdx], baseDate, pCtx.StartTime, pCtx.EndTime)
+				cData, err := parseBuddyInfoChunkRange(ctx, filePath, cr.StartOffset, cr.EndOffset, cr.StartLine, baseDate, pCtx.StartTime, pCtx.EndTime)
 				if err != nil {
 					cData = &buddyInfoChunkData{err: err}
 				}
-				chunks[wIdx] = cData
-			}(idx, start, end)
+				chunks[cr.Index] = cData
+			}(r)
 		}
 		wg.Wait()
 	}
@@ -679,24 +572,7 @@ func (p *buddyinfoNativeParser) ParseStream(ctx context.Context, pCtx NativePars
 	resp.Anomalies = allRawAnomalies
 
 	// 2. 极值降采样 (保证 100% 突变保留)
-	if rawTotal > maxPoints {
-		downsampledResp := downsampleMinMax(*resp, maxPoints)
-		downsampledResp.Downsampled = true
-		downsampledResp.Resolution = fmt.Sprintf("Go原生 buddyinfo 引擎 (多核并行 %d核并发, 降采样全景 %d点)", numWorkers, len(downsampledResp.XAxis.Data))
-		resp = &downsampledResp
-	} else {
-		resp.Downsampled = false
-		if rawTotal > 0 {
-			resp.Resolution = fmt.Sprintf("Go原生 buddyinfo 引擎 (多核并行 %d核并发, 高精原始 %d点)", numWorkers, rawTotal)
-		} else {
-			resp.Resolution = "无数据"
-		}
-	}
-
-	if len(resp.XAxis.Data) > 0 {
-		resp.StartTime = resp.XAxis.Data[0]
-		resp.EndTime = resp.XAxis.Data[len(resp.XAxis.Data)-1]
-	}
+	resp = FinalizeChartResponse(resp, "buddyinfo", numWorkers, maxPoints)
 
 	if pCtx.TargetGroup != "" && pCtx.TargetGroup != "__all__" {
 		resp = filterResponseByGroup(resp, pCtx.TargetGroup)

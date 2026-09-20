@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -487,61 +486,34 @@ func (p *sarDevNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		baseDate = fileInfo.ModTime().Format("2006-01-02")
 	}
 
-	// 决定多核并发数
-	numWorkers := 1
-	const chunkSize = 16 * 1024 * 1024 // 16MB 分块
-	if fileSize >= chunkSize*2 {
-		numWorkers = runtime.NumCPU()
-		if numWorkers > 16 {
-			numWorkers = 16
-		}
-		if int64(numWorkers) > fileSize/chunkSize {
-			numWorkers = int(fileSize / chunkSize)
-		}
-		if numWorkers < 1 {
-			numWorkers = 1
-		}
-	}
-
-	offsets := make([]int64, numWorkers)
-	step := fileSize / int64(numWorkers)
-	for w := 0; w < numWorkers; w++ {
-		offsets[w] = int64(w) * step
-	}
-	startLines := ComputeChunkStartLines(filePath, offsets)
-
+	ranges := PlanFileChunkRanges(filePath, fileSize, 16*1024*1024, 16)
+	numWorkers := len(ranges)
 	chunks := make([]*sarDevChunkData, numWorkers)
 	if numWorkers == 1 {
-		cData, err := parseSarDevChunkRange(ctx, filePath, 0, fileSize, startLines[0], baseDate, pCtx.StartTime, pCtx.EndTime)
+		cData, err := parseSarDevChunkRange(ctx, filePath, 0, fileSize, ranges[0].StartLine, baseDate, pCtx.StartTime, pCtx.EndTime)
 		if err != nil {
 			return nil, err
 		}
 		chunks[0] = cData
 	} else {
 		var wg sync.WaitGroup
-		for w := 0; w < numWorkers; w++ {
+		for _, r := range ranges {
 			if ctx != nil && ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
 			wg.Add(1)
-			start := int64(w) * step
-			end := start + step
-			if w == numWorkers-1 {
-				end = fileSize
-			}
-			idx := w
-			go func(wIdx int, sOff, eOff int64) {
+			go func(cr FileChunkRange) {
 				defer wg.Done()
 				if ctx != nil && ctx.Err() != nil {
-					chunks[wIdx] = &sarDevChunkData{err: ctx.Err()}
+					chunks[cr.Index] = &sarDevChunkData{err: ctx.Err()}
 					return
 				}
-				cData, err := parseSarDevChunkRange(ctx, filePath, sOff, eOff, startLines[wIdx], baseDate, pCtx.StartTime, pCtx.EndTime)
+				cData, err := parseSarDevChunkRange(ctx, filePath, cr.StartOffset, cr.EndOffset, cr.StartLine, baseDate, pCtx.StartTime, pCtx.EndTime)
 				if err != nil {
 					cData = &sarDevChunkData{err: err}
 				}
-				chunks[wIdx] = cData
-			}(idx, start, end)
+				chunks[cr.Index] = cData
+			}(r)
 		}
 		wg.Wait()
 	}
@@ -744,24 +716,7 @@ func (p *sarDevNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 	resp.Anomalies = allRawAnomalies
 
 	// 2. 极值降采样 (保证 100% 突变保留)
-	if rawTotal > maxPoints {
-		downsampledResp := downsampleMinMax(*resp, maxPoints)
-		downsampledResp.Downsampled = true
-		downsampledResp.Resolution = fmt.Sprintf("Go原生 sar 引擎 (多核并行 %d核并发, 降采样全景 %d点)", numWorkers, len(downsampledResp.XAxis.Data))
-		resp = &downsampledResp
-	} else {
-		resp.Downsampled = false
-		if rawTotal > 0 {
-			resp.Resolution = fmt.Sprintf("Go原生 sar 引擎 (多核并行 %d核并发, %d点)", numWorkers, rawTotal)
-		} else {
-			resp.Resolution = "无数据"
-		}
-	}
-
-	if len(resp.XAxis.Data) > 0 {
-		resp.StartTime = resp.XAxis.Data[0]
-		resp.EndTime = resp.XAxis.Data[len(resp.XAxis.Data)-1]
-	}
+	resp = FinalizeChartResponse(resp, "sar", numWorkers, maxPoints)
 
 	// 3. 若指定了目标分组，按分组做列投影切片过滤与突变 Top 100 降序整理
 	if pCtx.TargetGroup != "" && pCtx.TargetGroup != "__all__" {
