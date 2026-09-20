@@ -608,6 +608,27 @@ print(json.dumps(result))
     return filtered;
   },
 
+  // 智能格式化跳转关键词：根据图表原始时间制式 (12h/24h) 自动换算，匹配日志文件原生文本
+  formatJumpTimeKeyword(timeStr, targetFormat = "") {
+    if (!timeStr) return "";
+    const m = timeStr.match(/(\d{1,2}):(\d{2}):(\d{2})/);
+    if (!m) {
+      return timeStr.split(" ").pop();
+    }
+    const h24 = parseInt(m[1], 10);
+    const mm = m[2];
+    const ss = m[3];
+
+    // 如果日志源数据是 12 小时制，则换算为 12 小时制 (多数 Linux mpstat 12 小时制使用两位补零，如 11:31:59 或 04:20:10)
+    if (targetFormat === "12h") {
+      const h12 = (h24 % 12 === 0) ? 12 : (h24 % 12);
+      const h12Pad = String(h12).padStart(2, "0");
+      return `${h12Pad}:${mm}:${ss}`;
+    }
+
+    return `${String(h24).padStart(2, "0")}:${mm}:${ss}`;
+  },
+
   jumpCurrentAnomalyToLog() {
     const anomalies = this.getActiveAnomalies();
     if (!anomalies || anomalies.length === 0) return;
@@ -618,16 +639,9 @@ print(json.dumps(result))
     const filePath = this.activeChartState.filePath;
     const line = a.line_number || 0;
     const core = this.activeChartState.coreDrilldown || (a.metric ? a.metric.split(" ")[0] : "");
+    const timeFmt = this.activeChartData?.time_format || "";
 
-    let kw = "";
-    if (line <= 0 && a.time) {
-      const timeMatch = a.time.match(/(\d{1,2}:\d{2}:\d{2})/);
-      if (timeMatch) {
-        kw = timeMatch[1];
-      } else {
-        kw = a.time.split(" ").pop();
-      }
-    }
+    const kw = line > 0 ? "" : this.formatJumpTimeKeyword(a.time, timeFmt);
 
     this.closeModal("modal-chart-view");
 
@@ -1940,7 +1954,7 @@ print(json.dumps(result))
       jumpBtn.style.display = "block";
       jumpBtn.dataset.line = a.line_number || "";
       jumpBtn.dataset.time = a.time || "";
-      jumpBtn.dataset.core = this.activeChartState.coreDrilldown || (a.metric ? a.metric.split(" ")[0] : "");
+      jumpBtn.dataset.core = a.target || this.activeChartState.coreDrilldown || (a.metric ? a.metric.split(" ")[0] : "");
     } else {
       jumpBtn.style.display = "none";
     }
@@ -1955,17 +1969,10 @@ print(json.dumps(result))
 
     const archiveID = this.activeChartState.archiveID;
     const filePath = this.activeChartState.filePath;
+    const timeFmt = this.activeChartData?.time_format || "";
     
-    // 提取时间关键词 (优先提取精准的 HH:MM:SS)
-    let kw = "";
-    if (line <= 0 && time) {
-      const timeMatch = time.match(/(\d{1,2}:\d{2}:\d{2})/);
-      if (timeMatch) {
-        kw = timeMatch[1];
-      } else {
-        kw = time.split(" ").pop();
-      }
-    }
+    // 智能格式化时间关键词 (支持 12h/24h 自动对齐)
+    const kw = line > 0 ? "" : this.formatJumpTimeKeyword(time, timeFmt);
 
     this.closeModal("modal-chart-view");
 
@@ -2562,16 +2569,38 @@ print(json.dumps(result))
       }
     }
 
-    // 检查是否有突变事件落在该点
+    // 检查是否有突变事件落在该点，并优先获取精确绝对物理行号
     const anomaly = this.getActiveAnomalies().find(a => a.index === idx);
+    let targetLine = (anomaly && anomaly.line_number) ? anomaly.line_number : 0;
+    if (!targetLine && this.activeChartState.coreDrilldown && data.series) {
+      const drillSeries = data.series.find(s => s.target === this.activeChartState.coreDrilldown && s.line_numbers);
+      if (drillSeries && drillSeries.line_numbers && idx < drillSeries.line_numbers.length) {
+        targetLine = drillSeries.line_numbers[idx];
+      }
+    }
+    // 若无单核下钻，按当前展示指标列表优先取首个有效系列的物理行号
+    if (!targetLine && data.series && displayItems && displayItems.length > 0) {
+      for (const it of displayItems) {
+        const s = data.series.find(ser => ser.name === it.name && ser.line_numbers);
+        if (s && s.line_numbers && idx < s.line_numbers.length && s.line_numbers[idx] > 0) {
+          targetLine = s.line_numbers[idx];
+          break;
+        }
+      }
+    }
+    if (!targetLine && data.x_axis?.line_numbers && idx < data.x_axis.line_numbers.length) {
+      targetLine = data.x_axis.line_numbers[idx];
+    }
+
     const anomDiv = document.getElementById("chart-tooltip-anomaly");
     const jumpBtn = document.getElementById("chart-tooltip-jump-btn");
 
     if (jumpBtn) {
+      const targetName = this.activeChartState.coreDrilldown || (anomaly && anomaly.metric ? anomaly.metric.split(" ")[0] : (displayItems[0]?.name ? displayItems[0].name.split(" ")[0] : ""));
       jumpBtn.style.display = "block";
-      jumpBtn.dataset.line = (anomaly && anomaly.line_number) ? anomaly.line_number : "";
+      jumpBtn.dataset.line = targetLine || "";
       jumpBtn.dataset.time = (anomaly && anomaly.time) ? anomaly.time : (timeStr || "");
-      jumpBtn.dataset.core = this.activeChartState.coreDrilldown || (anomaly && anomaly.metric ? anomaly.metric.split(" ")[0] : "");
+      jumpBtn.dataset.core = targetName;
     }
 
     if (anomaly) {

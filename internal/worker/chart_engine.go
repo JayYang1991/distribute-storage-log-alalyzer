@@ -693,31 +693,46 @@ func downsampleMinMax(resp model.ChartDataResponse, targetPoints int) model.Char
 
 	// 构造新的 X 轴
 	newX := make([]string, len(sortedIndices))
+	var newXLines []int
+	if len(resp.XAxis.LineNumbers) == len(resp.XAxis.Data) {
+		newXLines = make([]int, len(sortedIndices))
+	}
 	for i, origIdx := range sortedIndices {
 		newX[i] = resp.XAxis.Data[origIdx]
+		if newXLines != nil {
+			newXLines[i] = resp.XAxis.LineNumbers[origIdx]
+		}
 	}
 
 	// 构造新的各 Series 数据
 	newSeries := make([]model.ChartSeries, len(resp.Series))
 	for sIdx, s := range resp.Series {
+		var sLines []int
+		if len(s.LineNumbers) == len(s.Data) {
+			sLines = make([]int, len(sortedIndices))
+		}
 		newSeries[sIdx] = model.ChartSeries{
-			Name:      s.Name,
-			Metric:    s.Metric,
-			Group:     s.Group,
-			Target:    s.Target,
-			Unit:      s.Unit,
-			ChartType: s.ChartType,
-			Tags:      s.Tags,
-			Data:      make([]float64, len(sortedIndices)),
+			Name:        s.Name,
+			Metric:      s.Metric,
+			Group:       s.Group,
+			Target:      s.Target,
+			Unit:        s.Unit,
+			ChartType:   s.ChartType,
+			Tags:        s.Tags,
+			Data:        make([]float64, len(sortedIndices)),
+			LineNumbers: sLines,
 		}
 		for i, origIdx := range sortedIndices {
 			if origIdx < len(s.Data) {
 				newSeries[sIdx].Data[i] = s.Data[origIdx]
+				if sLines != nil && origIdx < len(s.LineNumbers) {
+					newSeries[sIdx].LineNumbers[i] = s.LineNumbers[origIdx]
+				}
 			}
 		}
 	}
 
-	// 映射突变点的新索引
+	// 映射突变点的新索引 (保持真实物理行号 a.LineNumber 不变)
 	origToNewIndex := make(map[int]int)
 	for newIdx, origIdx := range sortedIndices {
 		origToNewIndex[origIdx] = newIdx
@@ -732,6 +747,7 @@ func downsampleMinMax(resp model.ChartDataResponse, targetPoints int) model.Char
 	}
 
 	resp.XAxis.Data = newX
+	resp.XAxis.LineNumbers = newXLines
 	resp.Series = newSeries
 	resp.Anomalies = newAnomalies
 	return resp
@@ -781,14 +797,19 @@ func DetectAnomalies(xAxis []string, series []model.ChartSeries) []model.ChartAn
 				return
 			}
 			// 添加启动跳变点
+			startLine := 0
+			if len(s.LineNumbers) > burstStartIdx {
+				startLine = s.LineNumbers[burstStartIdx]
+			}
 			startAnom := model.ChartAnomaly{
-				Time:     xAxis[burstStartIdx],
-				Index:    burstStartIdx,
-				Metric:   s.Name,
-				Value:    burstStartVal,
-				Severity: burstStartSev,
-				Reason:   burstStartReason,
-				Diff:     burstStartDiff,
+				Time:       xAxis[burstStartIdx],
+				Index:      burstStartIdx,
+				Metric:     s.Name,
+				Value:      burstStartVal,
+				Severity:   burstStartSev,
+				Reason:     burstStartReason,
+				Diff:       burstStartDiff,
+				LineNumber: startLine,
 			}
 			if burstStartSev == "CRITICAL" {
 				criticalAnomalies = append(criticalAnomalies, startAnom)
@@ -800,14 +821,19 @@ func DetectAnomalies(xAxis []string, series []model.ChartSeries) []model.ChartAn
 			if burstPointsCount > 1 && burstPeakIdx >= 0 && burstPeakIdx != burstStartIdx {
 				peakReason := fmt.Sprintf("%s 突发高峰极值达 %.1f%s (高负荷持续 %d 个周期)",
 					s.Name, burstPeakVal, s.Unit, burstPointsCount)
+				peakLine := 0
+				if len(s.LineNumbers) > burstPeakIdx {
+					peakLine = s.LineNumbers[burstPeakIdx]
+				}
 				peakAnom := model.ChartAnomaly{
-					Time:     xAxis[burstPeakIdx],
-					Index:    burstPeakIdx,
-					Metric:   s.Name,
-					Value:    burstPeakVal,
-					Severity: burstPeakSev,
-					Reason:   peakReason,
-					Diff:     burstPeakDiff,
+					Time:       xAxis[burstPeakIdx],
+					Index:      burstPeakIdx,
+					Metric:     s.Name,
+					Value:      burstPeakVal,
+					Severity:   burstPeakSev,
+					Reason:     peakReason,
+					Diff:       burstPeakDiff,
+					LineNumber: peakLine,
 				}
 				if burstPeakSev == "CRITICAL" {
 					criticalAnomalies = append(criticalAnomalies, peakAnom)

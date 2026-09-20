@@ -895,21 +895,23 @@ type ChartScriptRule struct {
 
 // ChartXAxis 图表横坐标配置
 type ChartXAxis struct {
-	Label string   `json:"label"` // 横坐标标题，如 "采集时间"
-	Type  string   `json:"type"`  // "time" | "category"
-	Data  []string `json:"data"`  // 时间标签数组，如 ["14:00:01", "14:00:02"]
+	Label       string   `json:"label"`                  // 横坐标标题，如 "采集时间"
+	Type        string   `json:"type"`                   // "time" | "category"
+	Data        []string `json:"data"`                   // 时间标签数组，如 ["14:00:01", "14:00:02"]
+	LineNumbers []int    `json:"line_numbers,omitempty"` // 采样点对应的原始物理行号数组 (用于 100% 精确穿透)
 }
 
 // ChartSeries 图表指标数据系列
 type ChartSeries struct {
-	Name      string            `json:"name"`                 // 展示全名，如 "sda: 最大写时延"
-	Metric    string            `json:"metric,omitempty"`    // 纯指标标识，如 "w_await"
-	Group     string            `json:"group,omitempty"`     // 业务大类分组，如 "时延分析 (ms)"、"IO 大小与队列"
-	Target    string            `json:"target,omitempty"`    // 对应目标对象/设备，如 "sda"、"osd.12"
-	Unit      string            `json:"unit"`                 // 单位，如 "%", "KB/s", "ms", "IOPS"
-	ChartType string            `json:"chart_type,omitempty"` // "line" | "area" | "bar"
-	Tags      map[string]string `json:"tags,omitempty"`      // 灵活维度标签，如 {"device": "sda", "direction": "write"}
-	Data      []float64         `json:"data"`                 // 对应的数值数组
+	Name        string            `json:"name"`                   // 展示全名，如 "sda: 最大写时延"
+	Metric      string            `json:"metric,omitempty"`      // 纯指标标识，如 "w_await"
+	Group       string            `json:"group,omitempty"`       // 业务大类分组，如 "时延分析 (ms)"、"IO 大小与队列"
+	Target      string            `json:"target,omitempty"`      // 对应目标对象/设备，如 "sda"、"osd.12"
+	Unit        string            `json:"unit"`                   // 单位，如 "%", "KB/s", "ms", "IOPS"
+	ChartType   string            `json:"chart_type,omitempty"`   // "line" | "area" | "bar"
+	Tags        map[string]string `json:"tags,omitempty"`        // 灵活维度标签，如 {"device": "sda", "direction": "write"}
+	Data        []float64         `json:"data"`                   // 对应的数值数组
+	LineNumbers []int             `json:"line_numbers,omitempty"` // 该系列每个采样点对应的原始物理行号 (用于精准穿透)
 }
 
 // ChartGroupMeta 时序指标分组元数据
@@ -989,6 +991,7 @@ type ChartDataResponse struct {
 	Heatmap      *ChartHeatmapData `json:"heatmap,omitempty"`        // 多核 CPU 时序热力图及分位数概览
 	SelectedCore string            `json:"selected_core,omitempty"`   // 当前下钻的特定单核标识 (如 "cpu37")
 	ViewMode     string            `json:"view_mode,omitempty"`       // 建议或当前展示模式 ("heatmap" | "line")
+	TimeFormat   string            `json:"time_format,omitempty"`     // 原始日志时间制式 ("12h" | "24h")
 }
 
 // AIAnalysisResult 大模型深度根因与传播链推导结果

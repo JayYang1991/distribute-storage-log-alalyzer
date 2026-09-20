@@ -181,9 +181,11 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 			if err != nil {
 				return nil, err
 			}
-			// 提取正则中的字面量前缀做短路加速
-			if longest := extractLongestSearchLiteral(q.Keyword); len(longest) >= 3 {
-				literalKw = []byte(longest)
+			// 提取正则中的字面量前缀做短路加速 (若包含分支选择 |，则不能用单一边字面量作为全局必须存在的短路过滤)
+			if !strings.Contains(q.Keyword, "|") {
+				if longest := extractLongestSearchLiteral(q.Keyword); len(longest) >= 3 {
+					literalKw = []byte(longest)
+				}
 			}
 		}
 	}

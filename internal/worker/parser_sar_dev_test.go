@@ -82,7 +82,13 @@ Average:         eth1     11.00     16.50      2.25      3.75      0.00      0.0
 	}
 	t.Logf("Detected %d anomalies", len(resp.Anomalies))
 	for _, an := range resp.Anomalies {
-		t.Logf("Anomaly: time=%s metric=%s diff=%.2f reason=%s", an.Time, an.Metric, an.Diff, an.Reason)
+		t.Logf("Anomaly: time=%s line=%d metric=%s diff=%.2f reason=%s", an.Time, an.LineNumber, an.Metric, an.Diff, an.Reason)
+		if an.LineNumber <= 0 {
+			t.Errorf("anomaly %s expected valid LineNumber > 0, got %d", an.Metric, an.LineNumber)
+		}
+	}
+	if len(resp.XAxis.LineNumbers) != len(resp.XAxis.Data) {
+		t.Errorf("expected XAxis.LineNumbers length %d, got %d", len(resp.XAxis.Data), len(resp.XAxis.LineNumbers))
 	}
 }
 

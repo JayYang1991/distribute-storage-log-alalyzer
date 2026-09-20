@@ -209,10 +209,12 @@ func extractBuddyTimestamp(line string, currDate *string, lastHour *int) (string
 }
 
 type buddyInfoChunkData struct {
-	timestamps    []string
-	targetMetrics map[string]map[string][]float64
-	targetOrder   []string
-	err           error
+	timestamps        []string
+	timeLineNumbers   []int
+	targetMetrics     map[string]map[string][]float64
+	targetLineNumbers map[string][]int
+	targetOrder       []string
+	err               error
 }
 
 // parseBuddyInfoLine 校验并解析类似 "Node 0, zone Normal 32064 18872 ..." 的 buddyinfo 行
@@ -283,6 +285,7 @@ func parseBuddyInfoChunkRange(
 	ctx context.Context,
 	filePath string,
 	startOffset, endOffset int64,
+	startLine int,
 	baseDate string,
 	startTimeWindow, endTimeWindow string,
 ) (*buddyInfoChunkData, error) {
@@ -316,16 +319,20 @@ func parseBuddyInfoChunkRange(
 	}
 
 	res := &buddyInfoChunkData{
-		timestamps:    make([]string, 0, 1024),
-		targetMetrics: make(map[string]map[string][]float64),
-		targetOrder:   make([]string, 0, 8),
+		timestamps:        make([]string, 0, 1024),
+		timeLineNumbers:   make([]int, 0, 1024),
+		targetMetrics:     make(map[string]map[string][]float64),
+		targetLineNumbers: make(map[string][]int),
+		targetOrder:       make([]string, 0, 8),
 	}
 
 	targetSeen := make(map[string]bool)
 
 	var (
 		currentTime           = ""
+		lastTimeLine          = 0
 		currentBlock          = make(map[string]map[string]float64)
+		currentBlockLines     = make(map[string]int)
 		inWindow              = true
 		hasSeenFirstTimestamp = (startOffset == 0)
 	)
@@ -333,20 +340,28 @@ func parseBuddyInfoChunkRange(
 	flushBlock := func() {
 		if currentTime == "" || !inWindow || len(currentBlock) == 0 {
 			currentBlock = make(map[string]map[string]float64)
+			currentBlockLines = make(map[string]int)
 			return
 		}
 
 		res.timestamps = append(res.timestamps, currentTime)
+		res.timeLineNumbers = append(res.timeLineNumbers, lastTimeLine)
 		for target, metricVals := range currentBlock {
 			if !targetSeen[target] {
 				targetSeen[target] = true
 				res.targetOrder = append(res.targetOrder, target)
 				res.targetMetrics[target] = make(map[string][]float64)
+				res.targetLineNumbers[target] = make([]int, 0)
 			}
 			targetMap := res.targetMetrics[target]
 			for mKey, val := range metricVals {
 				targetMap[mKey] = append(targetMap[mKey], val)
 			}
+			l := lastTimeLine
+			if cl, ok := currentBlockLines[target]; ok && cl > 0 {
+				l = cl
+			}
+			res.targetLineNumbers[target] = append(res.targetLineNumbers[target], l)
 		}
 
 		// 为该采样时刻未上报数据的其他已发现区补齐 0 值，确保等长对齐
@@ -356,10 +371,12 @@ func parseBuddyInfoChunkRange(
 				for mKey := range defaultBuddyInfoMetricMap {
 					targetMap[mKey] = append(targetMap[mKey], 0.0)
 				}
+				res.targetLineNumbers[target] = append(res.targetLineNumbers[target], lastTimeLine)
 			}
 		}
 
 		currentBlock = make(map[string]map[string]float64)
+		currentBlockLines = make(map[string]int)
 	}
 
 	linesRead := 0
@@ -394,11 +411,14 @@ func parseBuddyInfoChunkRange(
 			continue
 		}
 
+		currentPhysicalLine := startLine + linesRead - 1
+
 		// 1. 尝试解析 buddyinfo 数据行 (以 Node 开头，至少包含 15 个字段)
 		fields := strings.Fields(line)
 		if target, metricVals, ok := parseBuddyInfoLine(fields); ok {
 			if hasSeenFirstTimestamp && inWindow {
 				currentBlock[target] = metricVals
+				currentBlockLines[target] = currentPhysicalLine
 			}
 			continue
 		}
@@ -409,11 +429,13 @@ func parseBuddyInfoChunkRange(
 			if !hasSeenFirstTimestamp {
 				hasSeenFirstTimestamp = true
 				currentTime = tStr
+				lastTimeLine = currentPhysicalLine
 			}
 
 			if tStr != currentTime {
 				flushBlock()
 				currentTime = tStr
+				lastTimeLine = currentPhysicalLine
 			}
 			continue
 		}
@@ -459,16 +481,22 @@ func (p *buddyinfoNativeParser) ParseStream(ctx context.Context, pCtx NativePars
 		}
 	}
 
+	offsets := make([]int64, numWorkers)
+	step := fileSize / int64(numWorkers)
+	for w := 0; w < numWorkers; w++ {
+		offsets[w] = int64(w) * step
+	}
+	startLines := ComputeChunkStartLines(filePath, offsets)
+
 	chunks := make([]*buddyInfoChunkData, numWorkers)
 	if numWorkers == 1 {
-		cData, err := parseBuddyInfoChunkRange(ctx, filePath, 0, fileSize, baseDate, pCtx.StartTime, pCtx.EndTime)
+		cData, err := parseBuddyInfoChunkRange(ctx, filePath, 0, fileSize, startLines[0], baseDate, pCtx.StartTime, pCtx.EndTime)
 		if err != nil {
 			return nil, err
 		}
 		chunks[0] = cData
 	} else {
 		var wg sync.WaitGroup
-		step := fileSize / int64(numWorkers)
 		for w := 0; w < numWorkers; w++ {
 			if ctx != nil && ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -486,7 +514,7 @@ func (p *buddyinfoNativeParser) ParseStream(ctx context.Context, pCtx NativePars
 					chunks[wIdx] = &buddyInfoChunkData{err: ctx.Err()}
 					return
 				}
-				cData, err := parseBuddyInfoChunkRange(ctx, filePath, sOff, eOff, baseDate, pCtx.StartTime, pCtx.EndTime)
+				cData, err := parseBuddyInfoChunkRange(ctx, filePath, sOff, eOff, startLines[wIdx], baseDate, pCtx.StartTime, pCtx.EndTime)
 				if err != nil {
 					cData = &buddyInfoChunkData{err: err}
 				}
@@ -504,9 +532,11 @@ func (p *buddyinfoNativeParser) ParseStream(ctx context.Context, pCtx NativePars
 
 	// 合并分块结果 (带全局跨午夜时钟校准)
 	var finalTimestamps []string
+	var finalTimeLineNumbers []int
 	var finalTargetOrder []string
 	targetSeen := make(map[string]bool)
 	finalTargetMetrics := make(map[string]map[string][]float64)
+	finalTargetLineNumbers := make(map[string][]int)
 
 	calibrator := NewGlobalTimeCalibrator(baseDate)
 
@@ -514,14 +544,20 @@ func (p *buddyinfoNativeParser) ParseStream(ctx context.Context, pCtx NativePars
 		if c == nil || len(c.timestamps) == 0 {
 			continue
 		}
-		for _, rawTS := range c.timestamps {
+		for i, rawTS := range c.timestamps {
 			finalTimestamps = append(finalTimestamps, calibrator.Calibrate(rawTS))
+			if i < len(c.timeLineNumbers) {
+				finalTimeLineNumbers = append(finalTimeLineNumbers, c.timeLineNumbers[i])
+			} else {
+				finalTimeLineNumbers = append(finalTimeLineNumbers, 0)
+			}
 		}
 		for _, target := range c.targetOrder {
 			if !targetSeen[target] {
 				targetSeen[target] = true
 				finalTargetOrder = append(finalTargetOrder, target)
 				finalTargetMetrics[target] = make(map[string][]float64)
+				finalTargetLineNumbers[target] = make([]int, 0, len(finalTimestamps))
 				for metricKey := range defaultBuddyInfoMetricMap {
 					finalTargetMetrics[target][metricKey] = make([]float64, 0, len(finalTimestamps))
 				}
@@ -543,6 +579,12 @@ func (p *buddyinfoNativeParser) ParseStream(ctx context.Context, pCtx NativePars
 					pad := make([]float64, len(c.timestamps))
 					targetMap[metricKey] = append(targetMap[metricKey], pad...)
 				}
+			}
+			if c.targetLineNumbers != nil && len(c.targetLineNumbers[target]) > 0 {
+				finalTargetLineNumbers[target] = append(finalTargetLineNumbers[target], c.targetLineNumbers[target]...)
+			} else {
+				pad := make([]int, len(c.timestamps))
+				finalTargetLineNumbers[target] = append(finalTargetLineNumbers[target], pad...)
 			}
 		}
 	}
@@ -570,15 +612,21 @@ func (p *buddyinfoNativeParser) ParseStream(ctx context.Context, pCtx NativePars
 				vals = vals[:len(finalTimestamps)]
 			}
 
+			var seriesLines []int
+			if lines, okL := finalTargetLineNumbers[target]; okL && len(lines) >= len(vals) {
+				seriesLines = lines[:len(vals)]
+			}
+
 			series = append(series, model.ChartSeries{
-				Name:      fmt.Sprintf("%s %s", target, meta.Label),
-				Group:     meta.Group,
-				Target:    target,
-				Metric:    metricKey,
-				Unit:      meta.Unit,
-				ChartType: "line",
-				Tags:      map[string]string{"zone": target},
-				Data:      vals,
+				Name:        fmt.Sprintf("%s %s", target, meta.Label),
+				Group:       meta.Group,
+				Target:      target,
+				Metric:      metricKey,
+				Unit:        meta.Unit,
+				ChartType:   "line",
+				Tags:        map[string]string{"zone": target},
+				Data:        vals,
+				LineNumbers: seriesLines,
 			})
 		}
 	}
@@ -600,9 +648,10 @@ func (p *buddyinfoNativeParser) ParseStream(ctx context.Context, pCtx NativePars
 		Title:       "Linux buddyinfo 内存碎片多维时序分析",
 		Description: "Go 原生流式伙伴系统内存解析引擎，支持各区空闲容量、高/中/低阶连续内存块及碎片化比率多维呈现",
 		XAxis: model.ChartXAxis{
-			Label: "采样时间",
-			Type:  "time",
-			Data:  finalTimestamps,
+			Label:       "采样时间",
+			Type:        "time",
+			Data:        finalTimestamps,
+			LineNumbers: finalTimeLineNumbers,
 		},
 		Groups:      finalGroups,
 		Series:      series,

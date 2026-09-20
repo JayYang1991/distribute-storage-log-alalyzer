@@ -79,6 +79,15 @@ key        semid      owner      perms      nsems
 		t.Fatalf("unexpected timestamps: %v", resp.XAxis.Data)
 	}
 
+	if len(resp.XAxis.LineNumbers) != len(resp.XAxis.Data) {
+		t.Errorf("expected XAxis.LineNumbers length %d, got %d", len(resp.XAxis.Data), len(resp.XAxis.LineNumbers))
+	}
+	for _, l := range resp.XAxis.LineNumbers {
+		if l <= 0 {
+			t.Errorf("expected valid LineNumber > 0, got %d", l)
+		}
+	}
+
 	// 验证全局总量
 	var shmTotalMbSeries *model.ChartSeries
 	for i := range resp.Series {

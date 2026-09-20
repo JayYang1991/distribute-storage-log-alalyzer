@@ -128,12 +128,18 @@ while true; do echo "tick"; sleep 5; done
 	hasStorm := false
 	hasImbalance := false
 	for _, a := range resp.Anomalies {
+		if a.LineNumber <= 0 {
+			t.Errorf("anomaly %s expected valid LineNumber > 0, got %d", a.Metric, a.LineNumber)
+		}
 		if a.Severity == "CRITICAL" && a.Value >= 50000.0 {
 			hasStorm = true
 		}
 		if a.Severity == "CRITICAL" && (a.Metric == "cpu0 中断负荷" || a.Metric == "cpu0") {
 			hasImbalance = true
 		}
+	}
+	if len(resp.XAxis.LineNumbers) != len(resp.XAxis.Data) {
+		t.Errorf("expected XAxis.LineNumbers length %d, got %d", len(resp.XAxis.Data), len(resp.XAxis.LineNumbers))
 	}
 	if !hasStorm {
 		t.Errorf("expected storm CRITICAL anomaly")

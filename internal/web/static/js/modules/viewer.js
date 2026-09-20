@@ -1402,6 +1402,36 @@
     }, 300);
   },
 
+  // 智能推导时间搜索备选关键词 (12小时制/24小时制互转、补零容错)
+  getAlternateTimeKeywords(kw) {
+    if (!kw) return [];
+    const m = kw.trim().match(/^(\d{1,2}):(\d{2}):(\d{2})$/);
+    if (!m) return [];
+    const h = parseInt(m[1], 10);
+    const mm = m[2];
+    const ss = m[3];
+    const alts = [];
+
+    if (h >= 12) {
+      // 24小时制的下午/晚上 -> 尝试 12小时制 (两位补零与不补零)
+      const h12 = (h % 12 === 0) ? 12 : (h % 12);
+      alts.push(`${String(h12).padStart(2, "0")}:${mm}:${ss}`);
+      alts.push(`${h12}:${mm}:${ss}`);
+    } else {
+      // 当前 h < 12:
+      // 1. 尝试 24小时制的下午 (h + 12)
+      alts.push(`${String(h + 12).padStart(2, "0")}:${mm}:${ss}`);
+      // 2. 若当前是 0 点，对应 12小时制的 12:xx:xx
+      if (h === 0) {
+        alts.push(`12:${mm}:${ss}`);
+      }
+      // 3. 对应不补零的形式 (如 04:20:10 -> 4:20:10) 或补零形式 (4:20:10 -> 04:20:10)
+      alts.push(`${h}:${mm}:${ss}`);
+      alts.push(`${String(h).padStart(2, "0")}:${mm}:${ss}`);
+    }
+    return [...new Set(alts)].filter(a => a !== kw);
+  },
+
   async executeViewerFileSearch(keyword, isCase, isRegex, isWholeWord, isFilter, levelFilter = "") {
     if (!this.currentViewingFile) return;
     const counter = document.getElementById("viewer-search-counter");
@@ -1435,6 +1465,25 @@
       const data = await res.json();
       this.viewerFileSearchHits = data.hits || [];
       this.viewerIsFilterMode = isFilter;
+
+      // 若未搜到且关键词为时间格式，自动尝试 12h/24h 备选格式重试检索
+      if (this.viewerFileSearchHits.length === 0 && !isRegex && !isFilter) {
+        const altKws = this.getAlternateTimeKeywords(keyword);
+        for (const altKw of altKws) {
+          payload.keyword = altKw;
+          const altRes = await this.api("/api/search", "POST", payload, { signal: this.viewerSearchAbortCtrl.signal });
+          if (altRes.ok) {
+            const altData = await altRes.json();
+            if (altData.hits && altData.hits.length > 0) {
+              this.viewerFileSearchHits = altData.hits;
+              keyword = altKw;
+              const input = document.getElementById("viewer-search-kw");
+              if (input) input.value = altKw;
+              break;
+            }
+          }
+        }
+      }
 
       if (this.viewerFileSearchHits.length === 0) {
         this.viewerFileSearchIndex = -1;

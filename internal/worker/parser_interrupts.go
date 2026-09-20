@@ -92,7 +92,7 @@ func isNonIrqDateNoiseLine(lower string) bool {
 }
 
 // extractInterruptsTimestamp 提取周期性时间戳 [ date: $(date) ] 或 ISO 标准时间戳
-func extractInterruptsTimestamp(line string, currDate *string, lastHour *int) (string, bool) {
+func extractInterruptsTimestamp(line string, currDate *string, lastHour *int, is12Hour *bool) (string, bool) {
 	lineTrim := strings.TrimSpace(line)
 	lower := strings.ToLower(lineTrim)
 
@@ -129,10 +129,20 @@ func extractInterruptsTimestamp(line string, currDate *string, lastHour *int) (s
 	ss, _ := strconv.Atoi(tMatch[3])
 	ampm := strings.ToUpper(tMatch[4])
 
-	if ampm == "PM" && hh < 12 {
-		hh += 12
-	} else if ampm == "AM" && hh == 12 {
-		hh = 0
+	if ampm == "PM" {
+		if is12Hour != nil {
+			*is12Hour = true
+		}
+		if hh < 12 {
+			hh += 12
+		}
+	} else if ampm == "AM" {
+		if is12Hour != nil {
+			*is12Hour = true
+		}
+		if hh == 12 {
+			hh = 0
+		}
 	}
 
 	if m := irqIsoDateRegex.FindStringSubmatch(lineTrim); len(m) == 4 {
@@ -149,12 +159,16 @@ func extractInterruptsTimestamp(line string, currDate *string, lastHour *int) (s
 		mo := irqMonthMap[strings.ToLower(m[1])]
 		d, _ := strconv.Atoi(m[2])
 		y, _ := strconv.Atoi(m[3])
-		*currDate = fmt.Sprintf("%04d-%02d-%02d", y, mo, d)
+		if mo > 0 && y > 0 && d > 0 {
+			*currDate = fmt.Sprintf("%04d-%02d-%02d", y, mo, d)
+		}
 	} else if m := irqEnDateRegex2.FindStringSubmatch(lineTrim); len(m) == 4 {
 		d, _ := strconv.Atoi(m[1])
 		mo := irqMonthMap[strings.ToLower(m[2])]
 		y, _ := strconv.Atoi(m[3])
-		*currDate = fmt.Sprintf("%04d-%02d-%02d", y, mo, d)
+		if mo > 0 && y > 0 && d > 0 {
+			*currDate = fmt.Sprintf("%04d-%02d-%02d", y, mo, d)
+		}
 	}
 
 	if *lastHour >= 0 && hh < *lastHour && (*lastHour-hh) >= 12 {
@@ -169,11 +183,7 @@ func extractInterruptsTimestamp(line string, currDate *string, lastHour *int) (s
 
 // isInterruptsHeaderLine 判定是否为 CPU0 CPU1 ... CPUn 表头行
 func isInterruptsHeaderLine(fields []string) (bool, int) {
-	if len(fields) == 0 {
-		return false, 0
-	}
-	// 首字段必须以 CPU 开头
-	if !strings.HasPrefix(strings.ToUpper(fields[0]), "CPU") {
+	if len(fields) < 2 {
 		return false, 0
 	}
 	cpuCount := 0
@@ -199,6 +209,7 @@ type irqLineParsed struct {
 	seriesName string    // 图表显示名称
 	cpuCounts  []float64 // 每个 CPU 核心上的累加计数值
 	totalCount float64   // 全核累加和
+	lineNumber int       // 物理行号
 }
 
 // parseInterruptsDataLine 严格校验并解析一行中断数据
@@ -373,16 +384,18 @@ func extractDriverName(rest string) string {
 
 // interruptsSnapshot 表示某一个采样时刻解析的所有中断快照数据
 type interruptsSnapshot struct {
-	timestamp string
-	items     map[string]*irqLineParsed // key 为 irqID (如 "158", "RES")
-	itemOrder []string
-	cpuTotals []float64 // 各核中断总量
-	grandSum  float64   // 全系统中断总量
+	timestamp  string
+	lineNumber int
+	items      map[string]*irqLineParsed // key 为 irqID (如 "158", "RES")
+	itemOrder  []string
+	cpuTotals  []float64 // 各核中断总量
+	grandSum   float64   // 全系统中断总量
 }
 
 type interruptsChunkData struct {
 	snapshots []interruptsSnapshot
 	cpuCount  int
+	is12Hour  bool
 	err       error
 }
 
@@ -391,6 +404,7 @@ func parseInterruptsChunkRange(
 	ctx context.Context,
 	filePath string,
 	startOffset, endOffset int64,
+	startLine int,
 	baseDate string,
 	startTimeWindow, endTimeWindow string,
 ) (*interruptsChunkData, error) {
@@ -430,6 +444,7 @@ func parseInterruptsChunkRange(
 
 	var (
 		currentTime           = ""
+		lastTimeLine          = 0
 		currentItems          = make(map[string]*irqLineParsed)
 		currentItemOrder      = make([]string, 0, 128)
 		inWindow              = true
@@ -456,11 +471,12 @@ func parseInterruptsChunkRange(
 		}
 
 		res.snapshots = append(res.snapshots, interruptsSnapshot{
-			timestamp: currentTime,
-			items:     currentItems,
-			itemOrder: currentItemOrder,
-			cpuTotals: cpuTotals,
-			grandSum:  grandSum,
+			timestamp:  currentTime,
+			lineNumber: lastTimeLine,
+			items:      currentItems,
+			itemOrder:  currentItemOrder,
+			cpuTotals:  cpuTotals,
+			grandSum:   grandSum,
 		})
 
 		currentItems = make(map[string]*irqLineParsed)
@@ -500,15 +516,18 @@ func parseInterruptsChunkRange(
 		}
 
 		// 1. 尝试提取时间戳
-		if tStr, ok := extractInterruptsTimestamp(line, &currDate, &lastHour); ok {
+		currentPhysicalLine := startLine + linesRead - 1
+		if tStr, ok := extractInterruptsTimestamp(line, &currDate, &lastHour, &res.is12Hour); ok {
 			if !hasSeenFirstTimestamp {
 				hasSeenFirstTimestamp = true
 				currentTime = tStr
+				lastTimeLine = currentPhysicalLine
 			}
 
 			if tStr != currentTime {
 				flushSnapshot()
 				currentTime = tStr
+				lastTimeLine = currentPhysicalLine
 			}
 			continue
 		}
@@ -528,6 +547,7 @@ func parseInterruptsChunkRange(
 
 		// 3. 数据行校验解析
 		if parsed, ok := parseInterruptsDataLine(line, res.cpuCount); ok {
+			parsed.lineNumber = currentPhysicalLine
 			if len(parsed.cpuCounts) > res.cpuCount {
 				res.cpuCount = len(parsed.cpuCounts)
 			}
@@ -572,7 +592,7 @@ func (p *interruptsNativeParser) ParseStream(ctx context.Context, pCtx NativePar
 		for scanner.Scan() && linesChecked < 80 {
 			linesChecked++
 			tLine := scanner.Text()
-			if tStr, ok := extractInterruptsTimestamp(tLine, &baseDate, &probeLastHour); ok && tStr != "" {
+			if tStr, ok := extractInterruptsTimestamp(tLine, &baseDate, &probeLastHour, nil); ok && tStr != "" {
 				// 已成功定位首部基准日期
 			}
 			fields := strings.Fields(tLine)
@@ -614,6 +634,12 @@ func (p *interruptsNativeParser) ParseStream(ctx context.Context, pCtx NativePar
 		}
 	}
 
+	offsets := make([]int64, len(tasks))
+	for i, t := range tasks {
+		offsets[i] = t.start
+	}
+	startLines := ComputeChunkStartLines(filePath, offsets)
+
 	chunkResults := make([]*interruptsChunkData, len(tasks))
 	var wg sync.WaitGroup
 	taskCh := make(chan chunkTask, len(tasks))
@@ -632,7 +658,7 @@ func (p *interruptsNativeParser) ParseStream(ctx context.Context, pCtx NativePar
 		go func() {
 			defer wg.Done()
 			for task := range taskCh {
-				cData, cErr := parseInterruptsChunkRange(ctx, filePath, task.start, task.end, baseDate, startTimeWindow, endTimeWindow)
+				cData, cErr := parseInterruptsChunkRange(ctx, filePath, task.start, task.end, startLines[task.idx], baseDate, startTimeWindow, endTimeWindow)
 				if cErr != nil {
 					cData = &interruptsChunkData{err: cErr}
 				}
@@ -647,10 +673,14 @@ func (p *interruptsNativeParser) ParseStream(ctx context.Context, pCtx NativePar
 	maxObservedCPUs := detectedCPUCount
 	lastSeenTS := ""
 	calibrator := NewGlobalTimeCalibrator(baseDate)
+	is12HourGlobal := false
 
 	for _, c := range chunkResults {
 		if c == nil || c.err != nil {
 			continue
+		}
+		if c.is12Hour {
+			is12HourGlobal = true
 		}
 		if c.cpuCount > maxObservedCPUs {
 			maxObservedCPUs = c.cpuCount
@@ -705,17 +735,26 @@ func (p *interruptsNativeParser) ParseStream(ctx context.Context, pCtx NativePar
 	// 如果快照有 >= 2 个点，则计算相邻时刻的时间差与增量，换算为每秒速率 IRQs/s
 	numPoints := len(allSnapshots)
 	var finalTimestamps []string
+	var finalTimeLineNumbers []int
 	var timeIntervals []float64
 
 	isRateMode := (numPoints >= 2)
 
+	irqLineNumbers := make(map[string][]int, len(globalIrqOrder))
+
 	if isRateMode {
 		finalTimestamps = make([]string, 0, numPoints-1)
+		finalTimeLineNumbers = make([]int, 0, numPoints-1)
 		timeIntervals = make([]float64, 0, numPoints-1)
+		for _, id := range globalIrqOrder {
+			irqLineNumbers[id] = make([]int, numPoints-1)
+		}
 
 		for i := 1; i < numPoints; i++ {
+			outIdx := i - 1
+			currSnap := allSnapshots[i]
 			tPrev, err1 := time.Parse("2006-01-02 15:04:05", allSnapshots[i-1].timestamp)
-			tCurr, err2 := time.Parse("2006-01-02 15:04:05", allSnapshots[i].timestamp)
+			tCurr, err2 := time.Parse("2006-01-02 15:04:05", currSnap.timestamp)
 			interval := 1.0
 			if err1 == nil && err2 == nil {
 				sec := tCurr.Sub(tPrev).Seconds()
@@ -723,12 +762,29 @@ func (p *interruptsNativeParser) ParseStream(ctx context.Context, pCtx NativePar
 					interval = sec
 				}
 			}
-			finalTimestamps = append(finalTimestamps, allSnapshots[i].timestamp)
+			finalTimestamps = append(finalTimestamps, currSnap.timestamp)
+			finalTimeLineNumbers = append(finalTimeLineNumbers, currSnap.lineNumber)
 			timeIntervals = append(timeIntervals, interval)
+
+			for _, irqID := range globalIrqOrder {
+				l := currSnap.lineNumber
+				if cItem, ok := currSnap.items[irqID]; ok && cItem.lineNumber > 0 {
+					l = cItem.lineNumber
+				}
+				irqLineNumbers[irqID][outIdx] = l
+			}
 		}
 	} else {
 		finalTimestamps = []string{allSnapshots[0].timestamp}
+		finalTimeLineNumbers = []int{allSnapshots[0].lineNumber}
 		timeIntervals = []float64{1.0}
+		for _, irqID := range globalIrqOrder {
+			l := allSnapshots[0].lineNumber
+			if item, ok := allSnapshots[0].items[irqID]; ok && item.lineNumber > 0 {
+				l = item.lineNumber
+			}
+			irqLineNumbers[irqID] = []int{l}
+		}
 	}
 
 	// 1. 构建各设备/IRQ 维度的时序指标系列
@@ -815,27 +871,29 @@ func (p *interruptsNativeParser) ParseStream(ctx context.Context, pCtx NativePar
 
 	// 1. 各 CPU 核心及全系统负载分布 Series
 	series = append(series, model.ChartSeries{
-		Name:      "全系统总中断速率 (Total)",
-		Group:     "各CPU核心中断负载分布",
-		Target:    "total",
-		Metric:    "irq_total_rate",
-		Unit:      "IRQs/s",
-		ChartType: "line",
-		Tags:      map[string]string{"target": "total"},
-		Data:      cpuDistData["total"],
+		Name:        "全系统总中断速率 (Total)",
+		Group:       "各CPU核心中断负载分布",
+		Target:      "total",
+		Metric:      "irq_total_rate",
+		Unit:        "IRQs/s",
+		ChartType:   "line",
+		Tags:        map[string]string{"target": "total"},
+		Data:        cpuDistData["total"],
+		LineNumbers: finalTimeLineNumbers,
 	})
 
 	for c := 0; c < maxObservedCPUs; c++ {
 		cpuTarget := fmt.Sprintf("cpu%d", c)
 		series = append(series, model.ChartSeries{
-			Name:      fmt.Sprintf("%s 中断负荷", cpuTarget),
-			Group:     "各CPU核心中断负载分布",
-			Target:    cpuTarget,
-			Metric:    fmt.Sprintf("irq_%s", cpuTarget),
-			Unit:      "IRQs/s",
-			ChartType: "line",
-			Tags:      map[string]string{"cpu": cpuTarget},
-			Data:      cpuDistData[cpuTarget],
+			Name:        fmt.Sprintf("%s 中断负荷", cpuTarget),
+			Group:       "各CPU核心中断负载分布",
+			Target:      cpuTarget,
+			Metric:      fmt.Sprintf("irq_%s", cpuTarget),
+			Unit:        "IRQs/s",
+			ChartType:   "line",
+			Tags:        map[string]string{"cpu": cpuTarget},
+			Data:        cpuDistData[cpuTarget],
+			LineNumbers: finalTimeLineNumbers,
 		})
 	}
 
@@ -862,15 +920,17 @@ func (p *interruptsNativeParser) ParseStream(ctx context.Context, pCtx NativePar
 			unit = "IRQs"
 		}
 
+		seriesLines := irqLineNumbers[irqID]
 		series = append(series, model.ChartSeries{
-			Name:      meta.seriesName,
-			Group:     meta.group,
-			Target:    meta.devName,
-			Metric:    meta.metricKey,
-			Unit:      unit,
-			ChartType: "line",
-			Tags:      map[string]string{"irq": irqID, "device": meta.devName},
-			Data:      data,
+			Name:        meta.seriesName,
+			Group:       meta.group,
+			Target:      meta.devName,
+			Metric:      meta.metricKey,
+			Unit:        unit,
+			ChartType:   "line",
+			Tags:        map[string]string{"irq": irqID, "device": meta.devName},
+			Data:        data,
+			LineNumbers: seriesLines,
 		})
 	}
 
@@ -892,13 +952,15 @@ func (p *interruptsNativeParser) ParseStream(ctx context.Context, pCtx NativePar
 		Title:       "Linux /proc/interrupts 中断性能与核间均衡分析",
 		Description: "Go 原生流式高性能中断解析引擎，支持硬件外设(NVMe/网卡)、CPU核间IPI、系统时钟中断及各核负载分布(IRQs/s)多维度洞察",
 		XAxis: model.ChartXAxis{
-			Label: "采样时间",
-			Type:  "time",
-			Data:  finalTimestamps,
+			Label:       "采样时间",
+			Type:        "time",
+			Data:        finalTimestamps,
+			LineNumbers: finalTimeLineNumbers,
 		},
 		Groups:      finalGroups,
 		Series:      series,
 		TotalPoints: rawTotal,
+		TimeFormat:  func() string { if is12HourGlobal { return "12h" }; return "24h" }(),
 	}
 
 	// ==========================================
@@ -913,6 +975,10 @@ func (p *interruptsNativeParser) ParseStream(ctx context.Context, pCtx NativePar
 				break
 			}
 			tStr := finalTimestamps[idx]
+			lineNo := 0
+			if idx < len(s.LineNumbers) {
+				lineNo = s.LineNumbers[idx]
+			}
 			if (s.Target == "total" || s.Group == "硬件存储与网卡中断") && val >= 50000.0 {
 				allRawAnomalies = append(allRawAnomalies, model.ChartAnomaly{
 					Time:       tStr,
@@ -921,7 +987,7 @@ func (p *interruptsNativeParser) ParseStream(ctx context.Context, pCtx NativePar
 					Value:      val,
 					Severity:   "CRITICAL",
 					Reason:     fmt.Sprintf("%s 爆发中断风暴，瞬时速率高达 %.0f IRQs/s", s.Name, val),
-					LineNumber: 0,
+					LineNumber: lineNo,
 				})
 			} else if (s.Target == "TLB 跨核射落刷新" || s.Metric == "irq_TLB") && val >= 20000.0 {
 				allRawAnomalies = append(allRawAnomalies, model.ChartAnomaly{
@@ -931,7 +997,7 @@ func (p *interruptsNativeParser) ParseStream(ctx context.Context, pCtx NativePar
 					Value:      val,
 					Severity:   "WARNING",
 					Reason:     fmt.Sprintf("TLB shootdown 跨核刷新过高 (%.0f 次/s)，多进程内存竞争激烈", val),
-					LineNumber: 0,
+					LineNumber: lineNo,
 				})
 			}
 		}
@@ -949,6 +1015,10 @@ func (p *interruptsNativeParser) ParseStream(ctx context.Context, pCtx NativePar
 				cRate := cpuDistData[fmt.Sprintf("cpu%d", c)][idx]
 				ratio := cRate / totalRate
 				if ratio >= 0.80 {
+					lineNo := 0
+					if idx < len(finalTimeLineNumbers) {
+						lineNo = finalTimeLineNumbers[idx]
+					}
 					allRawAnomalies = append(allRawAnomalies, model.ChartAnomaly{
 						Time:       finalTimestamps[idx],
 						Index:      idx,
@@ -956,7 +1026,7 @@ func (p *interruptsNativeParser) ParseStream(ctx context.Context, pCtx NativePar
 						Value:      cRate,
 						Severity:   "CRITICAL",
 						Reason:     fmt.Sprintf("CPU%d 存在严重中断亲和性倾斜，单核承担了全系统 %.1f%% 的中断 (%.0f IRQs/s)", c, ratio*100, cRate),
-						LineNumber: 0,
+						LineNumber: lineNo,
 					})
 				}
 			}

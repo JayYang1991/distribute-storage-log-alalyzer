@@ -181,7 +181,8 @@ const (
 )
 
 type ipcsRawSample struct {
-	Timestamp string
+	Timestamp  string
+	LineNumber int
 
 	// System overview
 	ShmTotalMb       float64
@@ -206,9 +207,10 @@ type ipcsRawSample struct {
 	OwnerMsgMessages map[string]float64
 }
 
-func newIpcsRawSample(ts string) *ipcsRawSample {
+func newIpcsRawSample(ts string, line int) *ipcsRawSample {
 	return &ipcsRawSample{
 		Timestamp:        ts,
+		LineNumber:       line,
 		OwnerShmMb:       make(map[string]float64),
 		OwnerShmSegments: make(map[string]float64),
 		OwnerShmNattch:   make(map[string]float64),
@@ -230,6 +232,7 @@ func parseIpcsChunkRange(
 	ctx context.Context,
 	filePath string,
 	startOffset, endOffset int64,
+	startLine int,
 	baseDate string,
 	startTimeWindow, endTimeWindow string,
 ) (*ipcsChunkData, error) {
@@ -320,6 +323,7 @@ func parseIpcsChunkRange(
 		}
 
 		// 检查时间戳
+		currentPhysicalLine := startLine + linesRead - 1
 		if ts, ok := extractIpcsTimestamp(line, &currDate, &lastHour); ok {
 			if endOffset > 0 && startOffset+bytesConsumed >= endOffset {
 				pastEndOffset = true
@@ -332,7 +336,7 @@ func parseIpcsChunkRange(
 
 			flushSample()
 			hasSeenFirstTimestamp = true
-			currentSample = newIpcsRawSample(ts)
+			currentSample = newIpcsRawSample(ts, currentPhysicalLine)
 			currSection = ipcsSecNone
 			continue
 		}
@@ -500,15 +504,21 @@ func (p *ipcsNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 		}
 	}
 
+	offsets := make([]int64, numWorkers)
+	step := fileSize / int64(numWorkers)
+	for idx := 0; idx < numWorkers; idx++ {
+		offsets[idx] = int64(idx) * step
+	}
+	startLines := ComputeChunkStartLines(filePath, offsets)
+
 	chunks := make([]*ipcsChunkData, numWorkers)
 	if numWorkers == 1 {
-		cData, err := parseIpcsChunkRange(ctx, filePath, 0, fileSize, baseDate, pCtx.StartTime, pCtx.EndTime)
+		cData, err := parseIpcsChunkRange(ctx, filePath, 0, fileSize, startLines[0], baseDate, pCtx.StartTime, pCtx.EndTime)
 		if err != nil {
 			return nil, err
 		}
 		chunks[0] = cData
 	} else {
-		step := fileSize / int64(numWorkers)
 		var wg sync.WaitGroup
 		for idx := 0; idx < numWorkers; idx++ {
 			if ctx != nil && ctx.Err() != nil {
@@ -526,7 +536,7 @@ func (p *ipcsNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 					chunks[wIdx] = &ipcsChunkData{err: ctx.Err()}
 					return
 				}
-				cData, err := parseIpcsChunkRange(ctx, filePath, sOff, eOff, baseDate, pCtx.StartTime, pCtx.EndTime)
+				cData, err := parseIpcsChunkRange(ctx, filePath, sOff, eOff, startLines[wIdx], baseDate, pCtx.StartTime, pCtx.EndTime)
 				if err != nil {
 					cData = &ipcsChunkData{err: err}
 				}
@@ -564,9 +574,11 @@ func (p *ipcsNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 
 	calibrator := NewGlobalTimeCalibrator(baseDate)
 	timestamps := make([]string, len(allSamples))
+	finalLineNumbers := make([]int, len(allSamples))
 	for i, s := range allSamples {
 		s.Timestamp = calibrator.Calibrate(s.Timestamp)
 		timestamps[i] = s.Timestamp
+		finalLineNumbers[i] = s.LineNumber
 	}
 
 	// 构建各组 Series
@@ -678,6 +690,11 @@ func (p *ipcsNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 		)
 	}
 
+	// 为每个 series 赋予物理行号
+	for i := range series {
+		series[i].LineNumbers = finalLineNumbers
+	}
+
 	// 仅保留存在实际 Series 的活跃分组
 	activeGroups := make(map[string]bool)
 	for _, s := range series {
@@ -695,9 +712,10 @@ func (p *ipcsNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 		Title:       "Linux ipcs 进程间通信多维时序分析",
 		Description: "Go 原生流式 IPC 解析引擎，深度过滤杂质干扰，按全局总量、共享内存、信号量集与消息队列多维呈现",
 		XAxis: model.ChartXAxis{
-			Label: "采样时间",
-			Type:  "time",
-			Data:  timestamps,
+			Label:       "采样时间",
+			Type:        "time",
+			Data:        timestamps,
+			LineNumbers: finalLineNumbers,
 		},
 		Groups:      finalGroups,
 		Series:      series,
@@ -711,34 +729,37 @@ func (p *ipcsNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 		// 共享内存孤儿泄露检测 (段数较多且挂载连接为0)
 		if s.ShmSegments > 50 && s.ShmTotalNattch == 0 {
 			allRawAnomalies = append(allRawAnomalies, model.ChartAnomaly{
-				Time:     ts,
-				Index:    i,
-				Metric:   "共享内存段数 (total)",
-				Value:    s.ShmSegments,
-				Severity: "WARNING",
-				Reason:   fmt.Sprintf("共享内存段多达 %.0f 个但连接数为 0，疑似存在未释放的孤儿共享内存段泄露", s.ShmSegments),
+				Time:       ts,
+				Index:      i,
+				Metric:     "共享内存段数 (total)",
+				Value:      s.ShmSegments,
+				Severity:   "WARNING",
+				Reason:     fmt.Sprintf("共享内存段多达 %.0f 个但连接数为 0，疑似存在未释放的孤儿共享内存段泄露", s.ShmSegments),
+				LineNumber: s.LineNumber,
 			})
 		}
 		// 信号量数组接近上限检测
 		if s.SemArrays > 500 || s.SemTotalNsems > 5000 {
 			allRawAnomalies = append(allRawAnomalies, model.ChartAnomaly{
-				Time:     ts,
-				Index:    i,
-				Metric:   "信号量集数量 (total)",
-				Value:    s.SemArrays,
-				Severity: "CRITICAL",
-				Reason:   fmt.Sprintf("信号量集多达 %.0f 组 (共 %.0f 个信号量)，存在逼近系统 semmni 导致 ENOSPC 拒绝服务风险", s.SemArrays, s.SemTotalNsems),
+				Time:       ts,
+				Index:      i,
+				Metric:     "信号量集数量 (total)",
+				Value:      s.SemArrays,
+				Severity:   "CRITICAL",
+				Reason:     fmt.Sprintf("信号量集多达 %.0f 组 (共 %.0f 个信号量)，存在逼近系统 semmni 导致 ENOSPC 拒绝服务风险", s.SemArrays, s.SemTotalNsems),
+				LineNumber: s.LineNumber,
 			})
 		}
 		// 消息队列堆积检测
 		if s.MsgTotalMessages > 1000 || s.MsgTotalKb > 51200 {
 			allRawAnomalies = append(allRawAnomalies, model.ChartAnomaly{
-				Time:     ts,
-				Index:    i,
-				Metric:   "消息队列积压总数 (total)",
-				Value:    s.MsgTotalMessages,
-				Severity: "WARNING",
-				Reason:   fmt.Sprintf("消息队列积压消息 %.0f 条 (占用 %.1f MB)，疑似消费端处理停滞或阻塞", s.MsgTotalMessages, s.MsgTotalKb/1024.0),
+				Time:       ts,
+				Index:      i,
+				Metric:     "消息队列积压总数 (total)",
+				Value:      s.MsgTotalMessages,
+				Severity:   "WARNING",
+				Reason:     fmt.Sprintf("消息队列积压消息 %.0f 条 (占用 %.1f MB)，疑似消费端处理停滞或阻塞", s.MsgTotalMessages, s.MsgTotalKb/1024.0),
+				LineNumber: s.LineNumber,
 			})
 		}
 	}

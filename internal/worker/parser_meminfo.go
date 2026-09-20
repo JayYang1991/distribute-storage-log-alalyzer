@@ -319,6 +319,7 @@ func tryParseMeminfoHeader(line string) ([]string, bool) {
 
 type meminfoChunkData struct {
 	timestamps     []string
+	lineNumbers    []int
 	systemMetrics  map[string][]float64
 	headerSeenCols map[string]bool
 	err            error
@@ -347,6 +348,7 @@ func parseMeminfoChunkRange(
 	ctx context.Context,
 	filePath string,
 	startOffset, endOffset int64,
+	startLine int,
 	baseDate string,
 	startTimeWindow, endTimeWindow string,
 	initialCols []string,
@@ -492,8 +494,10 @@ func parseMeminfoChunkRange(
 					}
 
 					if finalTS != "" {
+						currentPhysicalLine := startLine + linesRead - 1
 						res.timestamps = append(res.timestamps, finalTS)
-							rowValues := make(map[string]float64)
+						res.lineNumbers = append(res.lineNumbers, currentPhysicalLine)
+						rowValues := make(map[string]float64)
 
 							for i, key := range colIndexToKey {
 								num := valNums[i]
@@ -611,16 +615,22 @@ func (p *meminfoNativeParser) ParseStream(ctx context.Context, pCtx NativeParseC
 
 	initialCols := findInitialMeminfoHeader(filePath)
 
+	offsets := make([]int64, numWorkers)
+	step := fileSize / int64(numWorkers)
+	for w := 0; w < numWorkers; w++ {
+		offsets[w] = int64(w) * step
+	}
+	startLines := ComputeChunkStartLines(filePath, offsets)
+
 	chunks := make([]*meminfoChunkData, numWorkers)
 	if numWorkers == 1 {
-		cData, err := parseMeminfoChunkRange(ctx, filePath, 0, fileSize, baseDate, pCtx.StartTime, pCtx.EndTime, initialCols)
+		cData, err := parseMeminfoChunkRange(ctx, filePath, 0, fileSize, startLines[0], baseDate, pCtx.StartTime, pCtx.EndTime, initialCols)
 		if err != nil {
 			return nil, err
 		}
 		chunks[0] = cData
 	} else {
 		var wg sync.WaitGroup
-		step := fileSize / int64(numWorkers)
 		for w := 0; w < numWorkers; w++ {
 			if ctx != nil && ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -638,7 +648,7 @@ func (p *meminfoNativeParser) ParseStream(ctx context.Context, pCtx NativeParseC
 					chunks[wIdx] = &meminfoChunkData{err: ctx.Err()}
 					return
 				}
-				cData, err := parseMeminfoChunkRange(ctx, filePath, sOff, eOff, baseDate, pCtx.StartTime, pCtx.EndTime, initialCols)
+				cData, err := parseMeminfoChunkRange(ctx, filePath, sOff, eOff, startLines[wIdx], baseDate, pCtx.StartTime, pCtx.EndTime, initialCols)
 				if err != nil {
 					cData = &meminfoChunkData{err: err}
 				}
@@ -656,6 +666,7 @@ func (p *meminfoNativeParser) ParseStream(ctx context.Context, pCtx NativeParseC
 
 	// 合并分块结果 (带全局跨午夜时钟校准)
 	var finalTimestamps []string
+	var finalLineNumbers []int
 	finalHeaderSeenCols := make(map[string]bool)
 	finalMetrics := make(map[string][]float64)
 	for _, k := range defaultMeminfoMetricOrder {
@@ -668,8 +679,13 @@ func (p *meminfoNativeParser) ParseStream(ctx context.Context, pCtx NativeParseC
 		if c == nil || len(c.timestamps) == 0 {
 			continue
 		}
-		for _, rawTS := range c.timestamps {
+		for i, rawTS := range c.timestamps {
 			finalTimestamps = append(finalTimestamps, calibrator.Calibrate(rawTS))
+			if i < len(c.lineNumbers) {
+				finalLineNumbers = append(finalLineNumbers, c.lineNumbers[i])
+			} else {
+				finalLineNumbers = append(finalLineNumbers, 0)
+			}
 		}
 		for k := range c.headerSeenCols {
 			finalHeaderSeenCols[k] = true
@@ -711,15 +727,21 @@ func (p *meminfoNativeParser) ParseStream(ctx context.Context, pCtx NativeParseC
 			vals = vals[:len(finalTimestamps)]
 		}
 
+		var seriesLines []int
+		if len(finalLineNumbers) >= len(vals) {
+			seriesLines = finalLineNumbers[:len(vals)]
+		}
+
 		series = append(series, model.ChartSeries{
-			Name:      meta.Label,
-			Group:     meta.Group,
-			Target:    target,
-			Metric:    metricKey,
-			Unit:      meta.Unit,
-			ChartType: "line",
-			Tags:      map[string]string{"target": target},
-			Data:      vals,
+			Name:        meta.Label,
+			Group:       meta.Group,
+			Target:      target,
+			Metric:      metricKey,
+			Unit:        meta.Unit,
+			ChartType:   "line",
+			Tags:        map[string]string{"target": target},
+			Data:        vals,
+			LineNumbers: seriesLines,
 		})
 	}
 
@@ -740,9 +762,10 @@ func (p *meminfoNativeParser) ParseStream(ctx context.Context, pCtx NativeParseC
 		Title:       "Linux /proc/meminfo 内存全景时序分析",
 		Description: "Go 原生流式 meminfo 内存全景时序解析引擎，支持物理内存核心水位、页面缓存与脏页刷盘、Slab开销、匿名页、Swap及大页 6 核心维度呈现",
 		XAxis: model.ChartXAxis{
-			Label: "采样时间",
-			Type:  "time",
-			Data:  finalTimestamps,
+			Label:       "采样时间",
+			Type:        "time",
+			Data:        finalTimestamps,
+			LineNumbers: finalLineNumbers,
 		},
 		Groups:      finalGroups,
 		Series:      series,

@@ -83,7 +83,13 @@ Node 0, zone   Normal  45000  25000  15000   1000    100      0      0      0   
 	}
 	t.Logf("Detected %d anomalies:", len(resp.Anomalies))
 	for _, a := range resp.Anomalies {
-		t.Logf("  [%s] metric=%s diff=%.2f reason=%s", a.Time, a.Metric, a.Diff, a.Reason)
+		t.Logf("  [%s] line=%d metric=%s diff=%.2f reason=%s", a.Time, a.LineNumber, a.Metric, a.Diff, a.Reason)
+		if a.LineNumber <= 0 {
+			t.Errorf("anomaly %s expected valid LineNumber > 0, got %d", a.Metric, a.LineNumber)
+		}
+	}
+	if len(resp.XAxis.LineNumbers) != len(resp.XAxis.Data) {
+		t.Errorf("expected XAxis.LineNumbers length %d, got %d", len(resp.XAxis.Data), len(resp.XAxis.LineNumbers))
 	}
 }
 

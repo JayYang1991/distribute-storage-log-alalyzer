@@ -222,7 +222,7 @@ func fastExtractLinuxDate(line string, currDate *string) bool {
 }
 
 // fastExtractTimestampBytes 纯字节快速提取并标准化时序采样时间戳，支持方括号清洗、Time前缀与12/24小时制自动换算，0内存堆分配
-func fastExtractTimestampBytes(b []byte, currDate *string, lastHour *int) (string, bool) {
+func fastExtractTimestampBytes(b []byte, currDate *string, lastHour *int, is12Hour *bool) (string, bool) {
 	s := BytesTrim(b)
 	for len(s) > 0 && (s[0] == '[' || s[0] == ']' || s[0] == ' ' || s[0] == '\t') {
 		s = s[1:]
@@ -290,10 +290,20 @@ func fastExtractTimestampBytes(b []byte, currDate *string, lastHour *int) (strin
 	// 提取 AM/PM
 	suffix := bytes.TrimSpace(s[idx+6:])
 	if len(suffix) >= 2 {
-		if (suffix[0] == 'P' || suffix[0] == 'p') && (suffix[1] == 'M' || suffix[1] == 'm') && hh < 12 {
-			hh += 12
-		} else if (suffix[0] == 'A' || suffix[0] == 'a') && (suffix[1] == 'M' || suffix[1] == 'm') && hh == 12 {
-			hh = 0
+		if (suffix[0] == 'P' || suffix[0] == 'p') && (suffix[1] == 'M' || suffix[1] == 'm') {
+			if is12Hour != nil {
+				*is12Hour = true
+			}
+			if hh < 12 {
+				hh += 12
+			}
+		} else if (suffix[0] == 'A' || suffix[0] == 'a') && (suffix[1] == 'M' || suffix[1] == 'm') {
+			if is12Hour != nil {
+				*is12Hour = true
+			}
+			if hh == 12 {
+				hh = 0
+			}
 		}
 	}
 
@@ -309,15 +319,18 @@ func fastExtractTimestampBytes(b []byte, currDate *string, lastHour *int) (strin
 }
 
 func fastExtractTimestamp(line string, currDate *string, lastHour *int) (string, bool) {
-	return fastExtractTimestampBytes([]byte(line), currDate, lastHour)
+	return fastExtractTimestampBytes([]byte(line), currDate, lastHour, nil)
 }
 
 type iostatChunkData struct {
-	timestamps     []string
-	devMetrics     map[string]map[string][]float64
-	deviceOrder    []string
-	headerSeenCols map[string]bool
-	err            error
+	timestamps      []string
+	timeLineNumbers []int
+	devMetrics      map[string]map[string][]float64
+	devLineNumbers  map[string][]int
+	deviceOrder     []string
+	headerSeenCols  map[string]bool
+	is12Hour        bool
+	err             error
 }
 
 // parseIostatChunkRange 针对超大日志特定字节区间执行高精无锁流式解析 (零堆分配字节切片扫描 + 扁平连续矩阵)
@@ -325,6 +338,7 @@ func parseIostatChunkRange(
 	ctx context.Context,
 	filePath string,
 	startOffset, endOffset int64,
+	startLine int,
 	baseDate string,
 	startTimeWindow, endTimeWindow string,
 ) (*iostatChunkData, error) {
@@ -354,6 +368,7 @@ func parseIostatChunkRange(
 		if err != nil && err != io.EOF {
 			return &iostatChunkData{
 				devMetrics:     make(map[string]map[string][]float64),
+				devLineNumbers:  make(map[string][]int),
 				headerSeenCols: make(map[string]bool),
 			}, nil
 		}
@@ -362,6 +377,7 @@ func parseIostatChunkRange(
 
 	res := &iostatChunkData{
 		headerSeenCols: make(map[string]bool),
+		devLineNumbers: make(map[string][]int),
 	}
 
 	metricCount := len(defaultIostatMetricOrder)
@@ -369,9 +385,13 @@ func parseIostatChunkRange(
 
 	var (
 		timestamps            []string
+		timeLineNumbers       []int
 		deviceOrder           []string
 		deviceIndexMap        = make(map[string]int)
 		devSeries             [][][]float64 // [devIdx][metricID][]float64
+		devLineNumbers        [][]int       // [devIdx][]int
+		devBlockLines         = make(map[int]int)
+		lastTimeLine          = 0
 		blockVals             [][]float64   // [devIdx][metricID]float64
 		blockSeen             []bool        // [devIdx]bool
 		headerColToMetricID   []int
@@ -398,6 +418,7 @@ func parseIostatChunkRange(
 			}
 		}
 		devSeries = append(devSeries, seriesList)
+		devLineNumbers = append(devLineNumbers, make([]int, len(timestamps)))
 		blockVals = append(blockVals, make([]float64, metricCount))
 		blockSeen = append(blockSeen, false)
 		return idx
@@ -411,10 +432,12 @@ func parseIostatChunkRange(
 					blockVals[d][m] = 0
 				}
 			}
+			devBlockLines = make(map[int]int)
 			return
 		}
 
 		timestamps = append(timestamps, currentTime)
+		timeLineNumbers = append(timeLineNumbers, lastTimeLine)
 
 		for d := 0; d < len(deviceOrder); d++ {
 			seen := blockSeen[d]
@@ -428,8 +451,16 @@ func parseIostatChunkRange(
 				dSeries[m] = append(dSeries[m], val)
 				bVals[m] = 0
 			}
+			l := lastTimeLine
+			if seen {
+				if bl, ok := devBlockLines[d]; ok && bl > 0 {
+					l = bl
+				}
+			}
+			devLineNumbers[d] = append(devLineNumbers[d], l)
 			blockSeen[d] = false
 		}
+		devBlockLines = make(map[int]int)
 	}
 
 	linesRead := 0
@@ -452,7 +483,8 @@ func parseIostatChunkRange(
 				}
 
 				// 2. 时间戳识别
-				if ts, ok := fastExtractTimestampBytes(line, &currDate, &lastHour); ok {
+				currentPhysicalLine := startLine + linesRead - 1
+				if ts, ok := fastExtractTimestampBytes(line, &currDate, &lastHour, &res.is12Hour); ok {
 					if endOffset > 0 && (startOffset+bytesConsumed) >= endOffset && len(timestamps) > 0 {
 						flushBlock()
 						break
@@ -461,6 +493,7 @@ func parseIostatChunkRange(
 					flushBlock()
 					hasSeenFirstTimestamp = true
 					currentTime = ts
+					lastTimeLine = currentPhysicalLine
 					goto checkChunkEnd
 				}
 
@@ -534,6 +567,7 @@ func parseIostatChunkRange(
 					}
 				}
 				blockSeen[devIdx] = true
+				devBlockLines[devIdx] = currentPhysicalLine
 			}
 		}
 
@@ -552,14 +586,17 @@ func parseIostatChunkRange(
 	flushBlock()
 
 	res.timestamps = timestamps
+	res.timeLineNumbers = timeLineNumbers
 	res.deviceOrder = deviceOrder
 	res.devMetrics = make(map[string]map[string][]float64, len(deviceOrder))
+	res.devLineNumbers = make(map[string][]int, len(deviceOrder))
 	for d, dev := range deviceOrder {
 		devMap := make(map[string][]float64, metricCount)
 		for m, mKey := range defaultIostatMetricOrder {
 			devMap[mKey] = devSeries[d][m]
 		}
 		res.devMetrics[dev] = devMap
+		res.devLineNumbers[dev] = devLineNumbers[d]
 	}
 
 	return res, nil
@@ -602,11 +639,17 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		}
 	}
 
+	offsets := make([]int64, numWorkers)
+	for w := 0; w < numWorkers; w++ {
+		offsets[w] = int64(w) * chunkSize
+	}
+	startLines := ComputeChunkStartLines(pCtx.TargetFilePath, offsets)
+
 	var chunks []*iostatChunkData
 
 	if numWorkers <= 1 {
 		// 单 Worker 极速流式快扫
-		singleChunk, sErr := parseIostatChunkRange(ctx, pCtx.TargetFilePath, 0, 0, currDate, pCtx.StartTime, pCtx.EndTime)
+		singleChunk, sErr := parseIostatChunkRange(ctx, pCtx.TargetFilePath, 0, 0, startLines[0], currDate, pCtx.StartTime, pCtx.EndTime)
 		if sErr != nil {
 			return nil, sErr
 		}
@@ -635,7 +678,7 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 					errOnce.Do(func() { firstErr = ctx.Err() })
 					return
 				}
-				cData, cErr := parseIostatChunkRange(ctx, pCtx.TargetFilePath, sOff, eOff, currDate, pCtx.StartTime, pCtx.EndTime)
+				cData, cErr := parseIostatChunkRange(ctx, pCtx.TargetFilePath, sOff, eOff, startLines[workerIdx], currDate, pCtx.StartTime, pCtx.EndTime)
 				if cErr != nil {
 					errOnce.Do(func() { firstErr = cErr })
 					return
@@ -652,10 +695,13 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 
 	// 归并各分块结果 (Map-Reduce 极速无锁合并与全局时钟校准)
 	var finalTimestamps []string
+	var finalTimeLineNumbers []int
 	finalDevMetrics := make(map[string]map[string][]float64)
+	finalDevLineNumbers := make(map[string][]int)
 	deviceSeen := make(map[string]bool)
 	var finalDeviceOrder []string
 	finalHeaderSeenCols := make(map[string]bool)
+	is12HourGlobal := false
 
 	calibrator := NewGlobalTimeCalibrator(currDate)
 
@@ -663,8 +709,16 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		if c == nil || len(c.timestamps) == 0 {
 			continue
 		}
-		for _, rawTS := range c.timestamps {
+		if c.is12Hour {
+			is12HourGlobal = true
+		}
+		for i, rawTS := range c.timestamps {
 			finalTimestamps = append(finalTimestamps, calibrator.Calibrate(rawTS))
+			if i < len(c.timeLineNumbers) {
+				finalTimeLineNumbers = append(finalTimeLineNumbers, c.timeLineNumbers[i])
+			} else {
+				finalTimeLineNumbers = append(finalTimeLineNumbers, 0)
+			}
 		}
 		for col := range c.headerSeenCols {
 			finalHeaderSeenCols[col] = true
@@ -674,6 +728,7 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 				deviceSeen[dev] = true
 				finalDeviceOrder = append(finalDeviceOrder, dev)
 				finalDevMetrics[dev] = make(map[string][]float64)
+				finalDevLineNumbers[dev] = make([]int, 0, len(finalTimestamps))
 				for metricKey := range defaultIostatMetricMap {
 					finalDevMetrics[dev][metricKey] = make([]float64, 0, len(finalTimestamps))
 				}
@@ -681,7 +736,7 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		}
 	}
 
-	// 拼接各分块中每个设备的指标序列
+	// 拼接各分块中每个设备的指标序列与物理行号
 	for _, c := range chunks {
 		if c == nil || len(c.timestamps) == 0 {
 			continue
@@ -700,6 +755,12 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 					pad := make([]float64, len(c.timestamps))
 					targetDevMap[metricKey] = append(targetDevMap[metricKey], pad...)
 				}
+			}
+			if c.devLineNumbers != nil && len(c.devLineNumbers[dev]) > 0 {
+				finalDevLineNumbers[dev] = append(finalDevLineNumbers[dev], c.devLineNumbers[dev]...)
+			} else {
+				pad := make([]int, len(c.timestamps))
+				finalDevLineNumbers[dev] = append(finalDevLineNumbers[dev], pad...)
 			}
 		}
 	}
@@ -733,15 +794,21 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 				vals = vals[:len(finalTimestamps)]
 			}
 
+			var seriesLines []int
+			if lines, okL := finalDevLineNumbers[dev]; okL && len(lines) >= len(vals) {
+				seriesLines = lines[:len(vals)]
+			}
+
 			series = append(series, model.ChartSeries{
-				Name:      fmt.Sprintf("%s %s", dev, meta.Label),
-				Group:     meta.Group,
-				Target:    dev,
-				Metric:    metricKey,
-				Unit:      meta.Unit,
-				ChartType: "line",
-				Tags:      map[string]string{"device": dev},
-				Data:      vals,
+				Name:        fmt.Sprintf("%s %s", dev, meta.Label),
+				Group:       meta.Group,
+				Target:      dev,
+				Metric:      metricKey,
+				Unit:        meta.Unit,
+				ChartType:   "line",
+				Tags:        map[string]string{"device": dev},
+				Data:        vals,
+				LineNumbers: seriesLines,
 			})
 		}
 	}
@@ -763,13 +830,15 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		Title:       "iostat 磁盘多维性能时序分析",
 		Description: "内核级多核并行零拷贝流式解析器，支持读写IOPS、读写时延、读写IO大小、磁盘利用率、队列深度及其他指标多维秒级直出",
 		XAxis: model.ChartXAxis{
-			Label: "采样时间",
-			Type:  "time",
-			Data:  finalTimestamps,
+			Label:       "采样时间",
+			Type:        "time",
+			Data:        finalTimestamps,
+			LineNumbers: finalTimeLineNumbers,
 		},
 		Groups:      finalGroups,
 		Series:      series,
 		TotalPoints: rawTotal,
+		TimeFormat:  func() string { if is12HourGlobal { return "12h" }; return "24h" }(),
 	}
 
 	// 1. 核心革新：在全量原始高精采样点位上，按分组分别独立运行突变识别！

@@ -72,7 +72,19 @@ func TestNativeIostat_MultiDiskZeroAllocation(t *testing.T) {
 		}
 	}
 
-	t.Logf("✔ 多盘多指标测试通过，共识别 %d 个设备，%d 个指标系列，%d 个时间点",
+	if len(resp.XAxis.LineNumbers) != len(resp.XAxis.Data) {
+		t.Errorf("expected XAxis.LineNumbers length %d, got %d", len(resp.XAxis.Data), len(resp.XAxis.LineNumbers))
+	}
+	for _, s := range resp.Series {
+		if len(s.LineNumbers) != len(s.Data) {
+			t.Errorf("series %s line numbers length %d != data length %d", s.Name, len(s.LineNumbers), len(s.Data))
+		}
+		if len(s.LineNumbers) > 0 && s.LineNumbers[0] <= 0 {
+			t.Errorf("series %s line number must be > 0, got %d", s.Name, s.LineNumbers[0])
+		}
+	}
+
+	t.Logf("✔ 多盘多指标测试通过，共识别 %d 个设备，%d 个指标系列，%d 个时间点，物理行号全部精确对齐",
 		len(foundDisk), len(resp.Series), len(resp.XAxis.Data))
 }
 

@@ -205,11 +205,14 @@ func defaultFallbackMapping(hasAMPM bool) *sarDevColMapping {
 }
 
 type sarDevChunkData struct {
-	timestamps     []string
-	ifaceMetrics   map[string]map[string][]float64
-	ifaceOrder     []string
-	headerSeenCols map[string]bool
-	err            error
+	timestamps       []string
+	timeLineNumbers  []int
+	ifaceMetrics     map[string]map[string][]float64
+	ifaceLineNumbers map[string][]int
+	ifaceOrder       []string
+	headerSeenCols   map[string]bool
+	is12Hour         bool
+	err              error
 }
 
 // parseSarDevChunkRange 解析指定文件字节区间内的 sar -n DEV 时序数据，具备杂质过滤能力
@@ -217,6 +220,7 @@ func parseSarDevChunkRange(
 	ctx context.Context,
 	filePath string,
 	startOffset, endOffset int64,
+	startLine int,
 	baseDate string,
 	startTimeWindow, endTimeWindow string,
 ) (*sarDevChunkData, error) {
@@ -244,8 +248,9 @@ func parseSarDevChunkRange(
 		discarded, err := reader.ReadString('\n')
 		if err != nil {
 			return &sarDevChunkData{
-				ifaceMetrics:   make(map[string]map[string][]float64),
-				headerSeenCols: make(map[string]bool),
+				ifaceMetrics:     make(map[string]map[string][]float64),
+				ifaceLineNumbers: make(map[string][]int),
+				headerSeenCols:   make(map[string]bool),
 			}, nil
 		}
 		bytesConsumed += int64(len(discarded))
@@ -254,8 +259,9 @@ func parseSarDevChunkRange(
 	}
 
 	res := &sarDevChunkData{
-		ifaceMetrics:   make(map[string]map[string][]float64),
-		headerSeenCols: make(map[string]bool),
+		ifaceMetrics:     make(map[string]map[string][]float64),
+		ifaceLineNumbers: make(map[string][]int),
+		headerSeenCols:   make(map[string]bool),
 	}
 
 	ifaceSeen := make(map[string]bool)
@@ -263,6 +269,8 @@ func parseSarDevChunkRange(
 		currentMapping        *sarDevColMapping
 		currentTime           = ""
 		currentBlock          = make(map[string]map[string]float64)
+		currentBlockLines     = make(map[string]int)
+		lastTimeLine          = 0
 		inWindow              = true
 		hasSeenFirstTimestamp = (startOffset == 0)
 	)
@@ -270,20 +278,29 @@ func parseSarDevChunkRange(
 	flushBlock := func() {
 		if currentTime == "" || !inWindow || len(currentBlock) == 0 {
 			currentBlock = make(map[string]map[string]float64)
+			currentBlockLines = make(map[string]int)
 			return
 		}
 
 		res.timestamps = append(res.timestamps, currentTime)
+		res.timeLineNumbers = append(res.timeLineNumbers, lastTimeLine)
+
 		for iface, metricVals := range currentBlock {
 			if !ifaceSeen[iface] {
 				ifaceSeen[iface] = true
 				res.ifaceOrder = append(res.ifaceOrder, iface)
 				res.ifaceMetrics[iface] = make(map[string][]float64)
+				res.ifaceLineNumbers[iface] = make([]int, 0)
 			}
 			ifaceMap := res.ifaceMetrics[iface]
 			for mKey, val := range metricVals {
 				ifaceMap[mKey] = append(ifaceMap[mKey], val)
 			}
+			l := lastTimeLine
+			if cl, ok := currentBlockLines[iface]; ok && cl > 0 {
+				l = cl
+			}
+			res.ifaceLineNumbers[iface] = append(res.ifaceLineNumbers[iface], l)
 		}
 
 		// 为该采样时刻未上报数据的其他已发现网卡补齐 0 值，确保等长对齐
@@ -295,10 +312,12 @@ func parseSarDevChunkRange(
 						ifaceMap[mKey] = append(ifaceMap[mKey], 0.0)
 					}
 				}
+				res.ifaceLineNumbers[iface] = append(res.ifaceLineNumbers[iface], lastTimeLine)
 			}
 		}
 
 		currentBlock = make(map[string]map[string]float64)
+		currentBlockLines = make(map[string]int)
 	}
 
 	linesRead := 0
@@ -363,6 +382,7 @@ func parseSarDevChunkRange(
 
 		// 4. 提取时间戳并校验是否有效
 		// sar 数据行特征: 首字段必须为有效时间戳 (HH:MM:SS 或前两字段为 HH:MM:SS AM/PM)
+		currentPhysicalLine := startLine + linesRead - 1
 		tStr, ok := fastExtractTimestamp(line, &currDate, &lastHour)
 		if !ok {
 			// 过滤非 sar 时序日志行（如 syslog、系统错误、其他命令输出）
@@ -373,12 +393,14 @@ func parseSarDevChunkRange(
 		if !hasSeenFirstTimestamp {
 			hasSeenFirstTimestamp = true
 			currentTime = tStr
+			lastTimeLine = currentPhysicalLine
 		}
 
 		// 判定时间是否跨步进入下一个采样时刻
 		if tStr != currentTime {
 			flushBlock()
 			currentTime = tStr
+			lastTimeLine = currentPhysicalLine
 		}
 
 		// 5. 提取网卡设备名称与数据列
@@ -388,6 +410,7 @@ func parseSarDevChunkRange(
 			up1 := strings.ToUpper(fields[1])
 			if up1 == "AM" || up1 == "PM" {
 				hasAMPM = true
+				res.is12Hour = true
 			}
 		}
 
@@ -423,6 +446,7 @@ func parseSarDevChunkRange(
 
 		if firstValid {
 			currentBlock[iface] = mMap
+			currentBlockLines[iface] = currentPhysicalLine
 		}
 	}
 
@@ -479,16 +503,22 @@ func (p *sarDevNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		}
 	}
 
+	offsets := make([]int64, numWorkers)
+	step := fileSize / int64(numWorkers)
+	for w := 0; w < numWorkers; w++ {
+		offsets[w] = int64(w) * step
+	}
+	startLines := ComputeChunkStartLines(filePath, offsets)
+
 	chunks := make([]*sarDevChunkData, numWorkers)
 	if numWorkers == 1 {
-		cData, err := parseSarDevChunkRange(ctx, filePath, 0, fileSize, baseDate, pCtx.StartTime, pCtx.EndTime)
+		cData, err := parseSarDevChunkRange(ctx, filePath, 0, fileSize, startLines[0], baseDate, pCtx.StartTime, pCtx.EndTime)
 		if err != nil {
 			return nil, err
 		}
 		chunks[0] = cData
 	} else {
 		var wg sync.WaitGroup
-		step := fileSize / int64(numWorkers)
 		for w := 0; w < numWorkers; w++ {
 			if ctx != nil && ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -506,7 +536,7 @@ func (p *sarDevNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 					chunks[wIdx] = &sarDevChunkData{err: ctx.Err()}
 					return
 				}
-				cData, err := parseSarDevChunkRange(ctx, filePath, sOff, eOff, baseDate, pCtx.StartTime, pCtx.EndTime)
+				cData, err := parseSarDevChunkRange(ctx, filePath, sOff, eOff, startLines[wIdx], baseDate, pCtx.StartTime, pCtx.EndTime)
 				if err != nil {
 					cData = &sarDevChunkData{err: err}
 				}
@@ -525,10 +555,13 @@ func (p *sarDevNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 
 	// 合并各分块结果 (带全局跨午夜时钟校准)
 	var finalTimestamps []string
+	var finalTimeLineNumbers []int
 	finalHeaderSeenCols := make(map[string]bool)
 	var finalIfaceOrder []string
 	ifaceSeen := make(map[string]bool)
 	finalIfaceMetrics := make(map[string]map[string][]float64)
+	finalIfaceLineNumbers := make(map[string][]int)
+	is12HourGlobal := false
 
 	calibrator := NewGlobalTimeCalibrator(baseDate)
 
@@ -536,8 +569,16 @@ func (p *sarDevNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		if c == nil || len(c.timestamps) == 0 {
 			continue
 		}
-		for _, rawTS := range c.timestamps {
+		if c.is12Hour {
+			is12HourGlobal = true
+		}
+		for i, rawTS := range c.timestamps {
 			finalTimestamps = append(finalTimestamps, calibrator.Calibrate(rawTS))
+			if i < len(c.timeLineNumbers) {
+				finalTimeLineNumbers = append(finalTimeLineNumbers, c.timeLineNumbers[i])
+			} else {
+				finalTimeLineNumbers = append(finalTimeLineNumbers, 0)
+			}
 		}
 		for k := range c.headerSeenCols {
 			finalHeaderSeenCols[k] = true
@@ -547,6 +588,7 @@ func (p *sarDevNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 				ifaceSeen[iface] = true
 				finalIfaceOrder = append(finalIfaceOrder, iface)
 				finalIfaceMetrics[iface] = make(map[string][]float64)
+				finalIfaceLineNumbers[iface] = make([]int, 0, len(finalTimestamps))
 				for metricKey := range defaultSarDevMetricMap {
 					finalIfaceMetrics[iface][metricKey] = make([]float64, 0, len(finalTimestamps))
 				}
@@ -554,7 +596,7 @@ func (p *sarDevNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		}
 	}
 
-	// 拼接各分块中每个网卡的指标序列
+	// 拼接各分块中每个网卡的指标序列与物理行号
 	for _, c := range chunks {
 		if c == nil || len(c.timestamps) == 0 {
 			continue
@@ -572,6 +614,12 @@ func (p *sarDevNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 					pad := make([]float64, len(c.timestamps))
 					targetIfaceMap[metricKey] = append(targetIfaceMap[metricKey], pad...)
 				}
+			}
+			if c.ifaceLineNumbers != nil && len(c.ifaceLineNumbers[iface]) > 0 {
+				finalIfaceLineNumbers[iface] = append(finalIfaceLineNumbers[iface], c.ifaceLineNumbers[iface]...)
+			} else {
+				pad := make([]int, len(c.timestamps))
+				finalIfaceLineNumbers[iface] = append(finalIfaceLineNumbers[iface], pad...)
 			}
 		}
 	}
@@ -605,15 +653,21 @@ func (p *sarDevNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 				vals = vals[:len(finalTimestamps)]
 			}
 
+			var seriesLines []int
+			if lines, okL := finalIfaceLineNumbers[iface]; okL && len(lines) >= len(vals) {
+				seriesLines = lines[:len(vals)]
+			}
+
 			series = append(series, model.ChartSeries{
-				Name:      fmt.Sprintf("%s %s", iface, meta.Label),
-				Group:     meta.Group,
-				Target:    iface,
-				Metric:    metricKey,
-				Unit:      meta.Unit,
-				ChartType: "line",
-				Tags:      map[string]string{"iface": iface},
-				Data:      vals,
+				Name:        fmt.Sprintf("%s %s", iface, meta.Label),
+				Group:       meta.Group,
+				Target:      iface,
+				Metric:      metricKey,
+				Unit:        meta.Unit,
+				ChartType:   "line",
+				Tags:        map[string]string{"iface": iface},
+				Data:        vals,
+				LineNumbers: seriesLines,
 			})
 		}
 	}
@@ -658,13 +712,15 @@ func (p *sarDevNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		Title:       "sar DEV 网卡流量与吞吐性能时序分析",
 		Description: "Go 原生流式高性能网卡流量解析引擎，支持接收/发送吞吐、接收/发送数据包速率(PPS)、网卡利用率等多维度呈现",
 		XAxis: model.ChartXAxis{
-			Label: "采样时间",
-			Type:  "time",
-			Data:  finalTimestamps,
+			Label:       "采样时间",
+			Type:        "time",
+			Data:        finalTimestamps,
+			LineNumbers: finalTimeLineNumbers,
 		},
 		Groups:      finalGroups,
 		Series:      series,
 		TotalPoints: rawTotal,
+		TimeFormat:  func() string { if is12HourGlobal { return "12h" }; return "24h" }(),
 	}
 
 	// 1. 在原始高精点位上按组运行突变检测

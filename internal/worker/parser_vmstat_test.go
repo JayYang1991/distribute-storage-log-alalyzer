@@ -86,7 +86,13 @@ procs -----------memory---------- ---swap-- -----io---- -system-- -------cpu----
 	}
 	t.Logf("Detected %d anomalies:", len(res.Anomalies))
 	for _, a := range res.Anomalies {
-		t.Logf("  [%s] metric=%s diff=%.2f reason=%s", a.Time, a.Metric, a.Diff, a.Reason)
+		t.Logf("  [%s] line=%d metric=%s diff=%.2f reason=%s", a.Time, a.LineNumber, a.Metric, a.Diff, a.Reason)
+		if a.LineNumber <= 0 {
+			t.Errorf("anomaly %s expected valid LineNumber > 0, got %d", a.Metric, a.LineNumber)
+		}
+	}
+	if len(res.XAxis.LineNumbers) != len(res.XAxis.Data) {
+		t.Errorf("expected XAxis.LineNumbers length %d, got %d", len(res.XAxis.Data), len(res.XAxis.LineNumbers))
 	}
 }
 

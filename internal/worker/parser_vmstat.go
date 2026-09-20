@@ -305,6 +305,7 @@ func parseVmstatLine(line string, currDate, currTime string) (string, map[string
 
 type vmstatChunkData struct {
 	timestamps     []string
+	lineNumbers    []int
 	systemMetrics  map[string][]float64
 	headerSeenCols map[string]bool
 	err            error
@@ -314,6 +315,7 @@ func parseVmstatChunkRange(
 	ctx context.Context,
 	filePath string,
 	startOffset, endOffset int64,
+	startLine int,
 	baseDate string,
 	startTimeWindow, endTimeWindow string,
 ) (*vmstatChunkData, error) {
@@ -346,6 +348,7 @@ func parseVmstatChunkRange(
 
 	res := &vmstatChunkData{
 		timestamps:     make([]string, 0, 1024),
+		lineNumbers:    make([]int, 0, 1024),
 		systemMetrics:  make(map[string][]float64),
 		headerSeenCols: make(map[string]bool),
 	}
@@ -400,6 +403,8 @@ func parseVmstatChunkRange(
 			continue
 		}
 
+		currentPhysicalLine := startLine + linesRead - 1
+
 		// 1. 尝试作为 vmstat 数据行解析
 		pTime, metrics, isData := parseVmstatLine(lineTrim, currDate, currentTrackerTime)
 		if isData {
@@ -413,6 +418,7 @@ func parseVmstatChunkRange(
 
 			if finalPointTime != "" {
 				res.timestamps = append(res.timestamps, finalPointTime)
+				res.lineNumbers = append(res.lineNumbers, currentPhysicalLine)
 				for k, v := range metrics {
 					res.headerSeenCols[k] = true
 					res.systemMetrics[k] = append(res.systemMetrics[k], v)
@@ -477,16 +483,22 @@ func (p *vmstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		}
 	}
 
+	offsets := make([]int64, numWorkers)
+	step := fileSize / int64(numWorkers)
+	for w := 0; w < numWorkers; w++ {
+		offsets[w] = int64(w) * step
+	}
+	startLines := ComputeChunkStartLines(filePath, offsets)
+
 	chunks := make([]*vmstatChunkData, numWorkers)
 	if numWorkers == 1 {
-		cData, err := parseVmstatChunkRange(ctx, filePath, 0, fileSize, baseDate, pCtx.StartTime, pCtx.EndTime)
+		cData, err := parseVmstatChunkRange(ctx, filePath, 0, fileSize, startLines[0], baseDate, pCtx.StartTime, pCtx.EndTime)
 		if err != nil {
 			return nil, err
 		}
 		chunks[0] = cData
 	} else {
 		var wg sync.WaitGroup
-		step := fileSize / int64(numWorkers)
 		for w := 0; w < numWorkers; w++ {
 			if ctx != nil && ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -504,7 +516,7 @@ func (p *vmstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 					chunks[wIdx] = &vmstatChunkData{err: ctx.Err()}
 					return
 				}
-				cData, err := parseVmstatChunkRange(ctx, filePath, sOff, eOff, baseDate, pCtx.StartTime, pCtx.EndTime)
+				cData, err := parseVmstatChunkRange(ctx, filePath, sOff, eOff, startLines[wIdx], baseDate, pCtx.StartTime, pCtx.EndTime)
 				if err != nil {
 					cData = &vmstatChunkData{err: err}
 				}
@@ -522,6 +534,7 @@ func (p *vmstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 
 	// 合并分块结果 (带全局跨午夜时钟校准)
 	var finalTimestamps []string
+	var finalLineNumbers []int
 	finalHeaderSeenCols := make(map[string]bool)
 	finalMetrics := make(map[string][]float64)
 	for _, k := range defaultVmstatMetricOrder {
@@ -534,8 +547,13 @@ func (p *vmstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		if c == nil || len(c.timestamps) == 0 {
 			continue
 		}
-		for _, rawTS := range c.timestamps {
+		for i, rawTS := range c.timestamps {
 			finalTimestamps = append(finalTimestamps, calibrator.Calibrate(rawTS))
+			if i < len(c.lineNumbers) {
+				finalLineNumbers = append(finalLineNumbers, c.lineNumbers[i])
+			} else {
+				finalLineNumbers = append(finalLineNumbers, 0)
+			}
 		}
 		for k := range c.headerSeenCols {
 			finalHeaderSeenCols[k] = true
@@ -577,15 +595,21 @@ func (p *vmstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 			vals = vals[:len(finalTimestamps)]
 		}
 
+		var seriesLines []int
+		if len(finalLineNumbers) >= len(vals) {
+			seriesLines = finalLineNumbers[:len(vals)]
+		}
+
 		series = append(series, model.ChartSeries{
-			Name:      meta.Label,
-			Group:     meta.Group,
-			Target:    target,
-			Metric:    metricKey,
-			Unit:      meta.Unit,
-			ChartType: "line",
-			Tags:      map[string]string{"target": target},
-			Data:      vals,
+			Name:        meta.Label,
+			Group:       meta.Group,
+			Target:      target,
+			Metric:      metricKey,
+			Unit:        meta.Unit,
+			ChartType:   "line",
+			Tags:        map[string]string{"target": target},
+			Data:        vals,
+			LineNumbers: seriesLines,
 		})
 	}
 
@@ -606,9 +630,10 @@ func (p *vmstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		Title:       "Linux vmstat 系统核心时序分析",
 		Description: "Go 原生流式 vmstat 系统核心性能指标解析引擎，支持 CPU利用率、进程队列、系统中断/上下文切换、内存分布、块设备IO与Swap 6 核心维度呈现",
 		XAxis: model.ChartXAxis{
-			Label: "采样时间",
-			Type:  "time",
-			Data:  finalTimestamps,
+			Label:       "采样时间",
+			Type:        "time",
+			Data:        finalTimestamps,
+			LineNumbers: finalLineNumbers,
 		},
 		Groups:      finalGroups,
 		Series:      series,

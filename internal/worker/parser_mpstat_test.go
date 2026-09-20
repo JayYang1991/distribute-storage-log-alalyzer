@@ -141,6 +141,10 @@ Average:       3   30.77    0.00   11.67   17.50    0.00    9.13    0.00    0.00
 		t.Errorf("all %%util[1] expected 97.30, got %.2f", allUtilSeries.Data[1])
 	}
 
+	if resp.TimeFormat != "12h" {
+		t.Errorf("expected TimeFormat 12h, got %s", resp.TimeFormat)
+	}
+
 	// 6. 验证异常告警检测
 	// 仅利用率 > 95% 触发告警，突变告警（如 iowait, softirq）已按需求移除
 	if len(resp.Anomalies) == 0 {
@@ -306,7 +310,13 @@ func TestNativeMpstatConsecutiveHighUtil(t *testing.T) {
 	if resp.Anomalies[0].Index != 0 {
 		t.Errorf("expected first anomaly at index 0, got %d", resp.Anomalies[0].Index)
 	}
+	if resp.Anomalies[0].LineNumber != 4 {
+		t.Errorf("expected first anomaly at LineNumber 4, got %d", resp.Anomalies[0].LineNumber)
+	}
 	if resp.Anomalies[1].Index != 4 {
 		t.Errorf("expected second anomaly at index 4, got %d", resp.Anomalies[1].Index)
+	}
+	if resp.Anomalies[1].LineNumber != 12 {
+		t.Errorf("expected second anomaly at LineNumber 12, got %d", resp.Anomalies[1].LineNumber)
 	}
 }
