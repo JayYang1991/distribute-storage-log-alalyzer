@@ -1036,10 +1036,14 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 	viewMode := "heatmap"
 
 	if pCtx.CoreDrilldown != "" {
-		// 单核下钻模式：仅生成该特定单核与整体对比
+		// 单核下钻模式：仅生成该特定单核与整体对比 (支持 37 或 cpu37 自动归一化)
+		drillCore, ok := normalizeCPUTarget(pCtx.CoreDrilldown)
+		if !ok {
+			drillCore = pCtx.CoreDrilldown
+		}
 		isDrilldown = true
 		viewMode = "line"
-		targetsToGenerate = []string{"all", pCtx.CoreDrilldown}
+		targetsToGenerate = []string{"all", drillCore}
 	} else if pCtx.ViewMode == "line" {
 		// 显式指定全量折线模式
 		targetsToGenerate = finalCPUOrder

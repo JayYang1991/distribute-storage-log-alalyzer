@@ -2572,19 +2572,34 @@ print(json.dumps(result))
     // 检查是否有突变事件落在该点，并优先获取精确绝对物理行号
     const anomaly = this.getActiveAnomalies().find(a => a.index === idx);
     let targetLine = (anomaly && anomaly.line_number) ? anomaly.line_number : 0;
+    const normCore = (c) => {
+      if (!c) return "";
+      return String(c).trim().toLowerCase().replace(/^cpu\s*/, "");
+    };
+
     if (!targetLine && this.activeChartState.coreDrilldown && data.series) {
-      const drillSeries = data.series.find(s => s.target === this.activeChartState.coreDrilldown && s.line_numbers);
-      if (drillSeries && drillSeries.line_numbers && idx < drillSeries.line_numbers.length) {
+      const drillTarget = normCore(this.activeChartState.coreDrilldown);
+      const drillSeries = data.series.find(s => normCore(s.target) === drillTarget && s.line_numbers && s.line_numbers.length > 0);
+      if (drillSeries && drillSeries.line_numbers && idx < drillSeries.line_numbers.length && drillSeries.line_numbers[idx] > 0) {
         targetLine = drillSeries.line_numbers[idx];
       }
     }
-    // 若无单核下钻，按当前展示指标列表优先取首个有效系列的物理行号
+    // 若无单核下钻或未匹配到，优先按当前展示的非 all 指标/设备提取真实物理行号
     if (!targetLine && data.series && displayItems && displayItems.length > 0) {
       for (const it of displayItems) {
-        const s = data.series.find(ser => ser.name === it.name && ser.line_numbers);
+        const s = data.series.find(ser => (ser.name === it.name || ser.metric === it.name) && ser.line_numbers && ser.target !== "all");
         if (s && s.line_numbers && idx < s.line_numbers.length && s.line_numbers[idx] > 0) {
           targetLine = s.line_numbers[idx];
           break;
+        }
+      }
+      if (!targetLine) {
+        for (const it of displayItems) {
+          const s = data.series.find(ser => (ser.name === it.name || ser.metric === it.name) && ser.line_numbers);
+          if (s && s.line_numbers && idx < s.line_numbers.length && s.line_numbers[idx] > 0) {
+            targetLine = s.line_numbers[idx];
+            break;
+          }
         }
       }
     }
@@ -2596,7 +2611,9 @@ print(json.dumps(result))
     const jumpBtn = document.getElementById("chart-tooltip-jump-btn");
 
     if (jumpBtn) {
-      const targetName = this.activeChartState.coreDrilldown || (anomaly && anomaly.metric ? anomaly.metric.split(" ")[0] : (displayItems[0]?.name ? displayItems[0].name.split(" ")[0] : ""));
+      const targetName = this.activeChartState.coreDrilldown || 
+        (displayItems.find(it => it.name && !it.name.startsWith("整体"))?.name?.split(" ")[0]) ||
+        (anomaly && anomaly.metric ? anomaly.metric.split(" ")[0] : (displayItems[0]?.name ? displayItems[0].name.split(" ")[0] : ""));
       jumpBtn.style.display = "block";
       jumpBtn.dataset.line = targetLine || "";
       jumpBtn.dataset.time = (anomaly && anomaly.time) ? anomaly.time : (timeStr || "");

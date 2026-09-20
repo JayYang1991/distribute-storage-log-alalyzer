@@ -27,7 +27,7 @@ func init() {
 
 const (
 	defaultMaxChartPoints = 1500
-	chartEngineVersion    = "v1.9.0-core-batch-metric-dim"
+	chartEngineVersion    = "v2.1.0-line-numbers-drilldown"
 )
 
 var (

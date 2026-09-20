@@ -832,10 +832,10 @@
       this.csvState.active = false;
     }
 
+    this.viewerTargetLine = targetLine || 0;
     if (targetLine > 0) {
       startLine = Math.max(1, targetLine - 50);
       limit = Math.max(500, targetLine - startLine + 100);
-      this.viewerTargetLine = targetLine;
     }
 
     // 若切换至全新文件且未携带搜索高亮，重置搜索输入框、过滤模式和命中集
@@ -1000,8 +1000,8 @@
         setTimeout(scrollToTarget, 250);
       }
 
-      // 如果有指定的高亮关键词，自动填充至文件内搜索栏并触发匹配
-      if (highlightKeyword) {
+      // 如果有指定的高亮关键词，仅在未提供 targetLine 时自动启动全文搜索跳转；若已有绝对行号，则直接精确定位高亮
+      if (highlightKeyword && targetLine <= 0) {
         const searchInput = document.getElementById("viewer-search-kw");
         if (searchInput && searchInput.value !== highlightKeyword) {
           searchInput.value = highlightKeyword;
@@ -1010,14 +1010,18 @@
           const isCase = !!document.getElementById("viewer-search-case")?.checked;
           const isRegex = !!document.getElementById("viewer-search-regex")?.checked;
           const isWholeWord = !!document.getElementById("viewer-search-whole-word")?.checked;
-          this.applyViewerSearchHighlights(highlightKeyword, isCase, isRegex, isWholeWord);
-          if (targetLine > 0) {
-            const targetEl = document.getElementById(`v-line-${targetLine}`);
-            if (targetEl) {
-              const markEl = targetEl.querySelector("mark.v-match");
-              if (markEl) markEl.classList.add("v-match-active");
-            }
-          }
+          const isFilter = !!document.getElementById("viewer-search-filter-mode")?.checked;
+          this.executeViewerFileSearch(highlightKeyword, isCase, isRegex, isWholeWord, isFilter);
+        }
+      } else if (highlightKeyword && targetLine > 0) {
+        const isCase = !!document.getElementById("viewer-search-case")?.checked;
+        const isRegex = !!document.getElementById("viewer-search-regex")?.checked;
+        const isWholeWord = !!document.getElementById("viewer-search-whole-word")?.checked;
+        this.applyViewerSearchHighlights(highlightKeyword, isCase, isRegex, isWholeWord);
+        const targetEl = document.getElementById(`v-line-${targetLine}`);
+        if (targetEl) {
+          const markEl = targetEl.querySelector("mark.v-match");
+          if (markEl) markEl.classList.add("v-match-active");
         }
       }
     } catch (e) {
@@ -1518,12 +1522,12 @@
         const numPart = sub.toLowerCase().startsWith("cpu") ? sub.substring(3).trim() : sub;
         let subRegex;
         if (/^\d+$/.test(numPart)) {
-          // 精确匹配 CPU 核心列 (如独立单词 37 或 cpu37，避免误匹配 370 或 137)
-          subRegex = new RegExp(`(?:\\s|^)(?:cpu)?0*${numPart}(?:\\s|$)`, "i");
+          // 精确匹配 CPU 核心列 (如独立单词 37, 37: 或 cpu37，避免误匹配 370 或 137)
+          subRegex = new RegExp(`(?:\\s|^)(?:cpu)?0*${numPart}(?:\\s|:|$|\\b)`, "i");
         } else {
-          subRegex = new RegExp(`(?:\\s|^)${this.escapeRegex(sub)}(?:\\s|$)`, "i");
+          subRegex = new RegExp(`(?:\\s|^)${this.escapeRegex(sub)}(?:\\s|:|$|\\b)`, "i");
         }
-        const foundIdx = this.viewerFileSearchHits.findIndex(h => subRegex.test(h.line_content));
+        const foundIdx = this.viewerFileSearchHits.findIndex(h => subRegex.test(h.content || h.line_content || ""));
         if (foundIdx !== -1) {
           activeIndex = foundIdx;
         }
