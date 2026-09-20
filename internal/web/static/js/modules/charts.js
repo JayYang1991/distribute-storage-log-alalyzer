@@ -791,7 +791,6 @@ print(json.dumps(result))
         "用户态与应用负载": "user",
         "内核系统态与中断": "kernel",
         "I/O等待与虚拟化窃取": "io",
-        "空闲率": "idle",
       };
       if (dimMap[groupName]) {
         this.activeChartState.metricDimension = dimMap[groupName];
@@ -1089,7 +1088,6 @@ print(json.dumps(result))
       "user": "用户态与应用负载",
       "kernel": "内核系统态与中断",
       "io": "I/O等待与虚拟化窃取",
-      "idle": "空闲率",
     };
     if (groupNameMap[dim]) {
       this.activeChartState.currentGroup = groupNameMap[dim];

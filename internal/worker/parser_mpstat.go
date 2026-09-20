@@ -32,7 +32,7 @@ func (p *mpstatNativeParser) Name() string {
 }
 
 func (p *mpstatNativeParser) Description() string {
-	return "Go 原生高性能解析 mpstat -P ALL 周期性多核 CPU 监控日志，强力过滤日志杂质与非目标行；支持全局汇总(all)与全量独立 CPU 核心在利用率、用户态、内核态、I/O等待及空闲率等多维度深度分析"
+	return "Go 原生高性能解析 mpstat -P ALL 周期性多核 CPU 监控日志，强力过滤日志杂质与非目标行；支持全局汇总(all)与全量独立 CPU 核心在利用率、用户态、内核态及 I/O 等待等 4 核心维度深度分析"
 }
 
 func (p *mpstatNativeParser) Match(rule *model.ChartScriptRule, filePath string) bool {
@@ -59,13 +59,12 @@ func (p *mpstatNativeParser) Match(rule *model.ChartScriptRule, filePath string)
 	return false
 }
 
-// 5 大核心 CPU 性能分组定义 (支持作为专属热力图维度或细分折线图)
+// 4 大核心 CPU 性能分组定义 (支持作为专属热力图维度或细分折线图)
 var defaultMpstatGroups = []model.ChartGroupMeta{
 	{ID: "cpu_util", Name: "CPU综合利用率", Unit: "%", Description: "整体及各核心实际计算负荷占比 (%util = 100 - %idle)", ViewMode: "heatmap"},
 	{ID: "cpu_user", Name: "用户态与应用负载", Unit: "%", Description: "应用程序代码执行占比 (%usr)、Nice 低优先级进程 (%nice) 及虚拟机访客模式 (%guest, %gnice)", ViewMode: "heatmap"},
 	{ID: "cpu_sys", Name: "内核系统态与中断", Unit: "%", Description: "操作系统内核态与系统调用耗时 (%sys)、硬件中断处理 (%irq) 与软件网络中断处理 (%soft)", ViewMode: "heatmap"},
 	{ID: "cpu_wait_steal", Name: "I/O等待与虚拟化窃取", Unit: "%", Description: "等待磁盘/网络 I/O 阻塞时间占比 (%iowait) 与被 Hypervisor 虚拟化层抢占窃取时间 (%steal)", ViewMode: "heatmap"},
-	{ID: "cpu_idle", Name: "空闲率", Unit: "%", Description: "CPU 处于无任何任务且无等待 I/O 状态的时间比例 (%idle)", ViewMode: "heatmap"},
 }
 
 type mpstatMetricInfo struct {
@@ -86,7 +85,6 @@ var defaultMpstatMetricMap = map[string]mpstatMetricInfo{
 	"%soft":   {"内核系统态与中断", "软中断处理 (%soft)", "%"},
 	"%iowait": {"I/O等待与虚拟化窃取", "I/O等待时间占比 (%iowait)", "%"},
 	"%steal":  {"I/O等待与虚拟化窃取", "虚拟化窃取时间 (%steal)", "%"},
-	"%idle":   {"空闲率", "CPU空闲率 (%idle)", "%"},
 }
 
 var defaultMpstatMetricOrder = []string{
@@ -100,7 +98,6 @@ var defaultMpstatMetricOrder = []string{
 	"%soft",
 	"%iowait",
 	"%steal",
-	"%idle",
 }
 
 var (
@@ -750,8 +747,6 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 				metricDim = "io"
 			case "用户态与应用负载", "cpu_user":
 				metricDim = "user"
-			case "空闲率", "cpu_idle":
-				metricDim = "idle"
 			case "CPU综合利用率", "cpu_util":
 				metricDim = "util"
 			}
@@ -765,8 +760,6 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 			metricLabel = "%iowait_steal"
 		case "user":
 			metricLabel = "%usr"
-		case "idle":
-			metricLabel = "%idle"
 		default:
 			metricDim = "util"
 			metricLabel = "%util"
@@ -818,11 +811,6 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 					v = 100.0
 				}
 				return v
-			case "idle":
-				if idle := cMap["%idle"]; i < len(idle) {
-					return idle[i]
-				}
-				return 0.0
 			default:
 				if util := cMap["%util"]; i < len(util) {
 					return util[i]

@@ -1322,7 +1322,7 @@ func (s *Store) initDefaultChartScripts() error {
 `
 	nativeMpstatNote := `# 内置 Go 原生高性能解析引擎 (微内核插件架构)
 # 针对 mpstat -P ALL 5 等周期性多核 CPU 输出具备零拷贝秒级解析能力。
-# 智能过滤杂乱日志行(Syslog、内核报错、Shell回显、Average汇总统计与各类无关文本)，支持 CPU 综合利用率、用户态、内核系统态、I/O等待及空闲率 5 核心维度分析。
+# 智能过滤杂乱日志行(Syslog、内核报错、Shell回显、Average汇总统计与各类无关文本)，支持 CPU 综合利用率、用户态、内核系统态及 I/O等待 4 核心维度分析。
 `
 	nativeInterruptsNote := `# 内置 Go 原生高性能解析引擎 (微内核插件架构)
 # 针对 echo "[ date: $(date) ]"; cat /proc/interrupts 等周期性输出具备零拷贝秒级解析能力。
@@ -1414,7 +1414,7 @@ func (s *Store) initDefaultChartScripts() error {
 		Interpreter:   "native:mpstat",
 		ScriptContent: nativeMpstatNote,
 		ScriptName:    "builtin:mpstat",
-		Description:   "Go 原生高性能解析 mpstat 周期性时序数据，自动强力过滤夹杂的系统/内核日志与shell回显，按 CPU综合利用率、用户态应用负载、内核态与中断、I/O等待及空闲率 5 核心维度聚合展示",
+		Description:   "Go 原生高性能解析 mpstat 周期性时序数据，自动强力过滤夹杂的系统/内核日志与shell回显，按 CPU综合利用率、用户态应用负载、内核态与中断及 I/O等待 4 核心维度聚合展示",
 		Enabled:       true,
 		CreatedAt:     time.Now(),
 		UpdatedAt:     time.Now(),

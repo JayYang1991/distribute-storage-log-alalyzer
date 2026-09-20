@@ -27,7 +27,7 @@ func init() {
 
 const (
 	defaultMaxChartPoints = 1500
-	chartEngineVersion    = "v2.2.0-time-window-zoom"
+	chartEngineVersion    = "v2.3.0-remove-idle-group"
 )
 
 var (

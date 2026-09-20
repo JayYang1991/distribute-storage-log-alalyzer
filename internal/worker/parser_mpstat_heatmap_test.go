@@ -238,31 +238,31 @@ func TestMpstatHeatmap128CoresAndDrilldown(t *testing.T) {
 				metricsMap[s.Metric] = true
 			}
 		}
-		for _, m := range []string{"%util", "%usr", "%sys", "%idle"} {
+		for _, m := range []string{"%util", "%usr", "%sys"} {
 			if !metricsMap[m] {
 				t.Errorf("metric %s missing for drilled-down cpu37", m)
 			}
 		}
 	})
 
-	// 6. 测试指标维度透视：切换到 "idle" CPU空闲率维度
-	t.Run("Metric Dimension idle (%idle)", func(t *testing.T) {
+	// 6. 验证已彻底移除 "空闲率" (cpu_idle) 重复分组
+	t.Run("Verify idle group is removed", func(t *testing.T) {
 		resp, err := parser.ParseStream(context.Background(), NativeParseContext{
-			TargetFilePath:  logFile,
-			BucketCount:     20,
-			MetricDimension: "idle",
+			TargetFilePath: logFile,
+			BucketCount:    20,
 		})
 		if err != nil {
-			t.Fatalf("ParseStream idle dimension failed: %v", err)
+			t.Fatalf("ParseStream failed: %v", err)
 		}
-		if resp.Heatmap == nil {
-			t.Fatalf("expected Heatmap to be populated, got nil")
+		for _, g := range resp.Groups {
+			if g.ID == "cpu_idle" || g.Name == "空闲率" {
+				t.Errorf("expected cpu_idle group to be removed, but found: %+v", g)
+			}
 		}
-		if resp.Heatmap.Metric != "%idle" {
-			t.Errorf("expected metric '%%idle', got '%s'", resp.Heatmap.Metric)
-		}
-		if resp.Heatmap.MetricDimension != "idle" {
-			t.Errorf("expected metric dimension 'idle', got '%s'", resp.Heatmap.MetricDimension)
+		for _, s := range resp.Series {
+			if s.Metric == "%idle" {
+				t.Errorf("expected %%idle metric to be removed, but found series: %+v", s)
+			}
 		}
 	})
 
