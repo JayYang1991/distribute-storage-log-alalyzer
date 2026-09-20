@@ -142,18 +142,16 @@ Average:       3   30.77    0.00   11.67   17.50    0.00    9.13    0.00    0.00
 	}
 
 	// 6. 验证异常告警检测
-	// 时刻 2 的 %util >= 90% 应该触发 CRITICAL 高利用率告警
-	// 时刻 3 的 %iowait >= 30% 应该触发 WARNING I/O 等待告警
-	// 时刻 3 的 %soft >= 20% 应该触发 WARNING 软中断风暴告警
+	// 仅利用率 > 95% 触发告警，突变告警（如 iowait, softirq）已按需求移除
 	if len(resp.Anomalies) == 0 {
-		t.Fatalf("expected anomalies detected, got 0")
+		t.Fatalf("expected anomalies detected for >95%% utilization, got 0")
 	}
 	hasHighUtil := false
 	hasHighIOWait := false
 	hasHighSoft := false
 
 	for _, a := range resp.Anomalies {
-		if a.Severity == "CRITICAL" && a.Value >= 90.0 {
+		if a.Severity == "CRITICAL" && a.Value > 95.0 {
 			hasHighUtil = true
 		}
 		if a.Severity == "WARNING" && a.Value >= 30.0 {
@@ -165,13 +163,13 @@ Average:       3   30.77    0.00   11.67   17.50    0.00    9.13    0.00    0.00
 	}
 
 	if !hasHighUtil {
-		t.Errorf("expected high util CRITICAL anomaly")
+		t.Errorf("expected high util (>95%%) CRITICAL anomaly")
 	}
-	if !hasHighIOWait {
-		t.Errorf("expected high iowait WARNING anomaly")
+	if hasHighIOWait {
+		t.Errorf("expected no iowait anomaly since mutation alerts are removed")
 	}
-	if !hasHighSoft {
-		t.Errorf("expected high softirq WARNING anomaly")
+	if hasHighSoft {
+		t.Errorf("expected no softirq anomaly since mutation alerts are removed")
 	}
 
 	// 7. 验证目标分组切片投影过滤
@@ -266,5 +264,49 @@ func TestNativeMpstatCrossMidnightCalibration(t *testing.T) {
 		if resp.Heatmap.Timestamps[i] != exp {
 			t.Errorf("idx %d: expected %s, got %s", i, exp, resp.Heatmap.Timestamps[i])
 		}
+	}
+}
+
+func TestNativeMpstatConsecutiveHighUtil(t *testing.T) {
+	// 构造多点连续 >95% 利用率的日志
+	sampleLog := `Linux 5.15.0-89-generic (storage-node-01) 	09/17/2026 	_x86_64_	(1 CPU)
+
+09:10:01 AM  CPU    %usr   %nice    %sys %iowait    %irq   %soft  %steal  %guest  %gnice   %idle
+09:10:01 AM  all   96.00    0.00    2.00    0.00    0.00    0.00    0.00    0.00    0.00    2.00
+09:10:02 AM  CPU    %usr   %nice    %sys %iowait    %irq   %soft  %steal  %guest  %gnice   %idle
+09:10:02 AM  all   97.00    0.00    2.00    0.00    0.00    0.00    0.00    0.00    0.00    1.00
+09:10:03 AM  CPU    %usr   %nice    %sys %iowait    %irq   %soft  %steal  %guest  %gnice   %idle
+09:10:03 AM  all   98.00    0.00    2.00    0.00    0.00    0.00    0.00    0.00    0.00    0.00
+09:10:04 AM  CPU    %usr   %nice    %sys %iowait    %irq   %soft  %steal  %guest  %gnice   %idle
+09:10:04 AM  all   50.00    0.00    2.00    0.00    0.00    0.00    0.00    0.00    0.00   48.00
+09:10:05 AM  CPU    %usr   %nice    %sys %iowait    %irq   %soft  %steal  %guest  %gnice   %idle
+09:10:05 AM  all   96.00    0.00    2.00    0.00    0.00    0.00    0.00    0.00    0.00    2.00
+`
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "mpstat_consec.log")
+	if err := os.WriteFile(logPath, []byte(sampleLog), 0644); err != nil {
+		t.Fatalf("write sample log failed: %v", err)
+	}
+
+	parser := GetNativeParser("native:mpstat")
+	resp, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath: logPath,
+	})
+	if err != nil {
+		t.Fatalf("ParseStream failed: %v", err)
+	}
+
+	// 09:10:01, 09:10:02, 09:10:03 连续3秒 >95%，只应记录最开始的一个 09:10:01
+	// 09:10:04 降为 52%
+	// 09:10:05 再次 >95%，应记录 09:10:05
+	// 总共应该只有 2 个高利用率标记点
+	if len(resp.Anomalies) != 2 {
+		t.Fatalf("expected exactly 2 anomalies for consecutive streaks, got %d: %+v", len(resp.Anomalies), resp.Anomalies)
+	}
+	if resp.Anomalies[0].Index != 0 {
+		t.Errorf("expected first anomaly at index 0, got %d", resp.Anomalies[0].Index)
+	}
+	if resp.Anomalies[1].Index != 4 {
+		t.Errorf("expected second anomaly at index 4, got %d", resp.Anomalies[1].Index)
 	}
 }

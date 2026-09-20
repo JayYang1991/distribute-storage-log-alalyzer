@@ -674,7 +674,6 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 
 	rawTotal := len(finalTimestamps)
 	var heatmapData *model.ChartHeatmapData
-	var heatmapAnomalies []model.ChartAnomaly
 
 	// 当存在多个物理/逻辑核心时，构建 128 核时序热力图与全核分位数概览 (保峰时间分桶下采样)
 	if len(pureCores) > 1 && rawTotal > 0 {
@@ -719,24 +718,18 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		}
 
 		metricLabel := "%util"
-		dimDisplayName := "综合利用率"
 		switch metricDim {
 		case "kernel":
 			metricLabel = "%kernel_irq"
-			dimDisplayName = "内核态与中断"
 		case "io":
 			metricLabel = "%iowait_steal"
-			dimDisplayName = "I/O等待与窃取"
 		case "user":
 			metricLabel = "%usr"
-			dimDisplayName = "用户态业务负载"
 		case "idle":
 			metricLabel = "%idle"
-			dimDisplayName = "CPU空闲率"
 		default:
 			metricDim = "util"
 			metricLabel = "%util"
-			dimDisplayName = "综合利用率"
 		}
 
 		// 根据透视维度动态提取各时刻目标指标点位
@@ -838,24 +831,6 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 				}
 				if val < minVal {
 					minVal = val
-				}
-
-				// 保留核心极端负荷突变 (空闲率 <=10% 或 其它维度负荷 >=90%)
-				isAnomaly := (metricDim != "idle" && val >= 90.0) || (metricDim == "idle" && val <= 10.0)
-				if isAnomaly && len(heatmapAnomalies) < 100 {
-					reason := fmt.Sprintf("%s %s达到 %.1f%%，处于极端高负荷激光线状态", coreName, dimDisplayName, val)
-					if metricDim == "idle" {
-						reason = fmt.Sprintf("%s %s降至 %.1f%%，处于极端严重饱和状态", coreName, dimDisplayName, val)
-					}
-					heatmapAnomalies = append(heatmapAnomalies, model.ChartAnomaly{
-						Time:       tStr,
-						Index:      midIdx,
-						Metric:     fmt.Sprintf("%s %s", coreName, dimDisplayName),
-						Value:      val,
-						Severity:   "CRITICAL",
-						Reason:     reason,
-						LineNumber: midIdx + 1,
-					})
 				}
 			}
 
@@ -1137,73 +1112,43 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		ViewMode:     viewMode,
 	}
 
-	// 1. 基于原始高精数据检测异常突变
-	// 针对 CPU 监控场景，内置业务级阈值巡检（高负载、I/O 瓶颈、软中断风暴、虚拟化 CPU 窃取）
-	var allRawAnomalies []model.ChartAnomaly
+	// 仅标记利用率大于 95% 的点，且连续的多个点只记录最开始的一个；不标记突变
+	var highUtilPoints []model.ChartAnomaly
 	for _, s := range series {
-		// 仅对 overall 或各 core 独立运行业务域阈值告警
+		if s.Metric != "%util" {
+			continue
+		}
+		inStreak := false
 		for idx, val := range s.Data {
 			if idx >= len(finalTimestamps) {
 				break
 			}
-			tStr := finalTimestamps[idx]
-			if s.Metric == "%util" && val >= 90.0 {
-				allRawAnomalies = append(allRawAnomalies, model.ChartAnomaly{
-					Time:       tStr,
-					Index:      idx,
-					Metric:     s.Name,
-					Value:      val,
-					Severity:   "CRITICAL",
-					Reason:     fmt.Sprintf("%s 综合利用率达到 %.2f%%，处于极端高负荷状态", s.Name, val),
-					LineNumber: idx + 1,
-				})
-			} else if s.Metric == "%iowait" && val >= 30.0 {
-				allRawAnomalies = append(allRawAnomalies, model.ChartAnomaly{
-					Time:       tStr,
-					Index:      idx,
-					Metric:     s.Name,
-					Value:      val,
-					Severity:   "WARNING",
-					Reason:     fmt.Sprintf("%s 等待 I/O 耗时占比高达 %.2f%%，存在严重磁盘或存储网络瓶颈", s.Name, val),
-					LineNumber: idx + 1,
-				})
-			} else if s.Metric == "%soft" && val >= 20.0 {
-				allRawAnomalies = append(allRawAnomalies, model.ChartAnomaly{
-					Time:       tStr,
-					Index:      idx,
-					Metric:     s.Name,
-					Value:      val,
-					Severity:   "WARNING",
-					Reason:     fmt.Sprintf("%s 软中断消耗高达 %.2f%%，疑似网卡软中断倾斜或网络报文风暴", s.Name, val),
-					LineNumber: idx + 1,
-				})
-			} else if s.Metric == "%steal" && val >= 15.0 {
-				allRawAnomalies = append(allRawAnomalies, model.ChartAnomaly{
-					Time:       tStr,
-					Index:      idx,
-					Metric:     s.Name,
-					Value:      val,
-					Severity:   "WARNING",
-					Reason:     fmt.Sprintf("%s 被 Hypervisor 窃取 CPU 达到 %.2f%%，宿主机底层计算资源超卖严重", s.Name, val),
-					LineNumber: idx + 1,
-				})
+			if val > 95.0 {
+				if !inStreak {
+					inStreak = true
+					highUtilPoints = append(highUtilPoints, model.ChartAnomaly{
+						Time:       finalTimestamps[idx],
+						Index:      idx,
+						Metric:     s.Name,
+						Value:      val,
+						Severity:   "CRITICAL",
+						Reason:     fmt.Sprintf("%s 综合利用率达到 %.1f%% (>95%%)", s.Name, val),
+						LineNumber: 0,
+					})
+				}
+			} else {
+				inStreak = false
 			}
 		}
 	}
 
-	// 补充通用统计学突变检测与热力图峰值突变
-	groupSeriesMap := make(map[string][]model.ChartSeries)
-	for _, s := range series {
-		groupSeriesMap[s.Group] = append(groupSeriesMap[s.Group], s)
-	}
-	for _, gMeta := range finalGroups {
-		if gSeries, ok := groupSeriesMap[gMeta.Name]; ok && len(gSeries) > 0 {
-			gAnomalies := DetectAnomalies(finalTimestamps, gSeries)
-			allRawAnomalies = append(allRawAnomalies, gAnomalies...)
+	sort.SliceStable(highUtilPoints, func(i, j int) bool {
+		if highUtilPoints[i].Index != highUtilPoints[j].Index {
+			return highUtilPoints[i].Index < highUtilPoints[j].Index
 		}
-	}
-	allRawAnomalies = append(allRawAnomalies, heatmapAnomalies...)
-	resp.Anomalies = allRawAnomalies
+		return highUtilPoints[i].Metric < highUtilPoints[j].Metric
+	})
+	resp.Anomalies = highUtilPoints
 
 	// 2. 极值降采样 (保证 100% 突变保留)
 	if rawTotal > maxPoints {

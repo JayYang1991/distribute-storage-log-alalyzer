@@ -921,7 +921,7 @@ func (p *interruptsNativeParser) ParseStream(ctx context.Context, pCtx NativePar
 					Value:      val,
 					Severity:   "CRITICAL",
 					Reason:     fmt.Sprintf("%s 爆发中断风暴，瞬时速率高达 %.0f IRQs/s", s.Name, val),
-					LineNumber: idx + 1,
+					LineNumber: 0,
 				})
 			} else if (s.Target == "TLB 跨核射落刷新" || s.Metric == "irq_TLB") && val >= 20000.0 {
 				allRawAnomalies = append(allRawAnomalies, model.ChartAnomaly{
@@ -931,7 +931,7 @@ func (p *interruptsNativeParser) ParseStream(ctx context.Context, pCtx NativePar
 					Value:      val,
 					Severity:   "WARNING",
 					Reason:     fmt.Sprintf("TLB shootdown 跨核刷新过高 (%.0f 次/s)，多进程内存竞争激烈", val),
-					LineNumber: idx + 1,
+					LineNumber: 0,
 				})
 			}
 		}
@@ -956,7 +956,7 @@ func (p *interruptsNativeParser) ParseStream(ctx context.Context, pCtx NativePar
 						Value:      cRate,
 						Severity:   "CRITICAL",
 						Reason:     fmt.Sprintf("CPU%d 存在严重中断亲和性倾斜，单核承担了全系统 %.1f%% 的中断 (%.0f IRQs/s)", c, ratio*100, cRate),
-						LineNumber: idx + 1,
+						LineNumber: 0,
 					})
 				}
 			}

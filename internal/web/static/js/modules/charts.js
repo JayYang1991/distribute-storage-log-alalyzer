@@ -617,7 +617,17 @@ print(json.dumps(result))
     const archiveID = this.activeChartState.archiveID;
     const filePath = this.activeChartState.filePath;
     const line = a.line_number || 0;
-    const kw = line > 0 ? "" : (a.time ? a.time.split(" ").pop() : "");
+    const core = this.activeChartState.coreDrilldown || (a.metric ? a.metric.split(" ")[0] : "");
+
+    let kw = "";
+    if (line <= 0 && a.time) {
+      const timeMatch = a.time.match(/(\d{1,2}:\d{2}:\d{2})/);
+      if (timeMatch) {
+        kw = timeMatch[1];
+      } else {
+        kw = a.time.split(" ").pop();
+      }
+    }
 
     this.closeModal("modal-chart-view");
 
@@ -625,9 +635,9 @@ print(json.dumps(result))
     if (browserModal && browserModal.classList.contains("active") && this.currentViewingArchiveID === archiveID) {
       this.ensureParentDirsExpanded(filePath);
       this.renderFileTree(archiveID, this.browserFiles, this.currentTreeFilter);
-      this.loadFileContent(archiveID, filePath, 0, line, kw);
+      this.loadFileContent(archiveID, filePath, 0, line, kw, 1, 500, core);
     } else {
-      this.openViewerAndJump(archiveID, filePath, line, kw);
+      this.openViewerAndJump(archiveID, filePath, line, kw, core);
     }
   },
 
@@ -1930,6 +1940,7 @@ print(json.dumps(result))
       jumpBtn.style.display = "block";
       jumpBtn.dataset.line = a.line_number || "";
       jumpBtn.dataset.time = a.time || "";
+      jumpBtn.dataset.core = this.activeChartState.coreDrilldown || (a.metric ? a.metric.split(" ")[0] : "");
     } else {
       jumpBtn.style.display = "none";
     }
@@ -1939,11 +1950,22 @@ print(json.dumps(result))
     const jumpBtn = document.getElementById("chart-tooltip-jump-btn");
     const line = parseInt(jumpBtn?.dataset?.line) || 0;
     const time = jumpBtn?.dataset?.time || "";
+    const core = jumpBtn?.dataset?.core || this.activeChartState.coreDrilldown || "";
     if (!this.activeChartState.filePath || !this.activeChartState.archiveID) return;
 
     const archiveID = this.activeChartState.archiveID;
     const filePath = this.activeChartState.filePath;
-    const kw = line > 0 ? "" : (time ? time.split(" ").pop() : "");
+    
+    // 提取时间关键词 (优先提取精准的 HH:MM:SS)
+    let kw = "";
+    if (line <= 0 && time) {
+      const timeMatch = time.match(/(\d{1,2}:\d{2}:\d{2})/);
+      if (timeMatch) {
+        kw = timeMatch[1];
+      } else {
+        kw = time.split(" ").pop();
+      }
+    }
 
     this.closeModal("modal-chart-view");
 
@@ -1951,9 +1973,9 @@ print(json.dumps(result))
     if (browserModal && browserModal.classList.contains("active") && this.currentViewingArchiveID === archiveID) {
       this.ensureParentDirsExpanded(filePath);
       this.renderFileTree(archiveID, this.browserFiles, this.currentTreeFilter);
-      this.loadFileContent(archiveID, filePath, 0, line, kw);
+      this.loadFileContent(archiveID, filePath, 0, line, kw, 1, 500, core);
     } else {
-      this.openViewerAndJump(archiveID, filePath, line, kw);
+      this.openViewerAndJump(archiveID, filePath, line, kw, core);
     }
   },
 
@@ -2545,15 +2567,18 @@ print(json.dumps(result))
     const anomDiv = document.getElementById("chart-tooltip-anomaly");
     const jumpBtn = document.getElementById("chart-tooltip-jump-btn");
 
+    if (jumpBtn) {
+      jumpBtn.style.display = "block";
+      jumpBtn.dataset.line = (anomaly && anomaly.line_number) ? anomaly.line_number : "";
+      jumpBtn.dataset.time = (anomaly && anomaly.time) ? anomaly.time : (timeStr || "");
+      jumpBtn.dataset.core = this.activeChartState.coreDrilldown || (anomaly && anomaly.metric ? anomaly.metric.split(" ")[0] : "");
+    }
+
     if (anomaly) {
       anomDiv.style.display = "block";
       anomDiv.innerText = `🚨 ${anomaly.reason}`;
-      jumpBtn.style.display = "block";
-      jumpBtn.dataset.line = anomaly.line_number || "";
-      jumpBtn.dataset.time = anomaly.time || "";
     } else {
       anomDiv.style.display = "none";
-      jumpBtn.style.display = "none";
     }
 
     bubble.style.display = "block";

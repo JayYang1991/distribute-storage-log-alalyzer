@@ -5,7 +5,7 @@
   Object.assign(app, {
   // ================= 在线文件树与日志查看 =================
 
-  async viewFiles(archiveID, targetFilePath = "", targetLine = 0, keyword = "") {
+  async viewFiles(archiveID, targetFilePath = "", targetLine = 0, keyword = "", targetSubMatch = "") {
     this.currentViewingArchiveID = archiveID;
     this.currentViewingFile = null;
     this.browserFiles = [];
@@ -72,11 +72,12 @@
       renderedStartIdx: 0,
       topSpacerHeight: 0,
       isLoadingMore: false,
+      isLoadingPrev: false,
       hasMore: false,
       totalLines: 0,
       batchSize: 500,
-      maxDomLines: 1200,
-      pruneThreshold: 400,
+      maxDomLines: 3000,
+      pruneThreshold: 500,
     };
     this.currentFileLines = [];
 
@@ -137,7 +138,7 @@
       this.renderFileTree(archiveID, this.browserFiles);
 
       if (fileToOpen) {
-        this.loadFileContent(archiveID, fileToOpen.relative_path, fileToOpen.size, targetLine, keyword);
+        this.loadFileContent(archiveID, fileToOpen.relative_path, fileToOpen.size, targetLine, keyword, 1, 500, targetSubMatch);
       }
 
       // 根据是否从诊断报告界面唤起，动态控制“◀ 返回诊断报告”按钮的展示
@@ -794,7 +795,15 @@
   // ================= 极速流式日志查看器 (无限下拉触底加载 + DOM滑动窗口防爆内存) =================
 
   // 加载具体文件内容 (支持跳转至指定行及高亮搜索词)
-  async loadFileContent(archiveID, relPath, size = 0, targetLine = 0, highlightKeyword = "", startLine = 1, limit = 500) {
+  async loadFileContent(archiveID, relPath, size = 0, targetLine = 0, highlightKeyword = "", startLine = 1, limit = 500, targetSubMatch = "") {
+    // 兼容重载：若第 6 个参数传入的是 string 类型的 targetSubMatch (如 loadFileContent(id, path, size, line, kw, core))
+    if (typeof startLine === "string") {
+      targetSubMatch = startLine;
+      startLine = 1;
+      limit = 500;
+    }
+    this.viewerTargetSubMatch = targetSubMatch || "";
+
     const isCsvFile = relPath.toLowerCase().endsWith(".csv");
     const btnToggleCsv = document.getElementById("btn-toggle-csv-view");
     const csvWrapper = document.getElementById("csv-viewer-wrapper");
@@ -870,6 +879,7 @@
       topSpacerHeight: 0,       // 顶部被剪枝行的高度占位 (px)
       rowHeight: 22,            // 单行基准行高
       isLoadingMore: false,
+      isLoadingPrev: false,     // 向上自动加载上一批状态锁
       hasMore: false,
       totalLines: 0,
       batchSize: 500,
@@ -1130,6 +1140,13 @@
     if (distFromRenderedTop < 600 && this.viewerStream.renderedStartIdx > 0) {
       this.restoreTopDomLines();
     }
+
+    // 4. 触顶检测与自动拉取上一批日志 (向上滚动自动翻页加载)
+    if (scrollTop < 400 && this.viewerStream.renderedStartIdx === 0) {
+      if (!this.viewerStream.isLoadingPrev && this.viewerStream.baseStartLine > 1) {
+        this.loadPrevBatchLines();
+      }
+    }
   },
 
   // 加载下一批日志行
@@ -1188,6 +1205,69 @@
       if (sentinel) sentinel.innerHTML = `<span style="color: var(--danger);">自动加载异常: ${this.escape(e.message)}</span>`;
     } finally {
       this.viewerStream.isLoadingMore = false;
+    }
+  },
+
+  // 向上滚动时自动拉取上一批日志行 (无缝向上翻页加载)
+  async loadPrevBatchLines() {
+    if (!this.viewerStream || this.viewerStream.isLoadingPrev || this.viewerStream.baseStartLine <= 1) return;
+    this.viewerStream.isLoadingPrev = true;
+
+    const prevStartLine = Math.max(1, this.viewerStream.baseStartLine - this.viewerStream.batchSize);
+    const limit = this.viewerStream.baseStartLine - prevStartLine;
+    if (limit <= 0) {
+      this.viewerStream.isLoadingPrev = false;
+      return;
+    }
+
+    try {
+      const res = await this.api(`/api/archives/${this.currentViewingFile.archiveID}/file-content?path=${encodeURIComponent(this.currentViewingFile.relPath)}&start_line=${prevStartLine}&limit=${limit}`);
+      if (!res.ok) {
+        return;
+      }
+      const data = await res.json();
+      const newLines = data.lines || [];
+      if (newLines.length > 0) {
+        const viewer = document.getElementById("viewer-content");
+        const container = document.getElementById("v-lines-container");
+        if (!container || !viewer) return;
+
+        const fragment = document.createDocumentFragment();
+        for (let i = 0; i < newLines.length; i++) {
+          const lineNo = prevStartLine + i;
+          const lineDiv = this.createLineElement(lineNo, newLines[i], 0);
+          fragment.appendChild(lineDiv);
+        }
+
+        const oldScrollHeight = viewer.scrollHeight;
+        const oldScrollTop = viewer.scrollTop;
+
+        container.insertBefore(fragment, container.firstChild);
+
+        // 平滑补偿滚动条高度偏移，用户视野保持纹丝不动、无任何闪烁
+        const addedHeight = viewer.scrollHeight - oldScrollHeight;
+        viewer.scrollTop = oldScrollTop + addedHeight;
+
+        this.viewerStream.baseStartLine = prevStartLine;
+        this.viewerStream.loadedLines = newLines.concat(this.viewerStream.loadedLines);
+        this.currentFileLines = this.viewerStream.loadedLines;
+
+        this.updateViewerStatusUI();
+
+        // 若有活跃搜索词，更新高亮
+        if (document.getElementById("viewer-search-kw")?.value) {
+          const isCase = !!document.getElementById("viewer-search-case")?.checked;
+          const isRegex = !!document.getElementById("viewer-search-regex")?.checked;
+          const isWholeWord = !!document.getElementById("viewer-search-whole-word")?.checked;
+          this.applyViewerSearchHighlights(document.getElementById("viewer-search-kw").value, isCase, isRegex, isWholeWord);
+        }
+      }
+    } catch (e) {
+      console.error("向上自动翻页加载日志失败:", e);
+    } finally {
+      if (this.viewerStream) {
+        this.viewerStream.isLoadingPrev = false;
+      }
     }
   },
 
@@ -1383,6 +1463,22 @@
           activeIndex = foundIdx;
         }
         this.viewerTargetLine = 0;
+      } else if (this.viewerTargetSubMatch) {
+        // 如果指定了二次子匹配项 (如 CPU 核心 "cpu37" / "37" 或设备名)
+        const sub = this.viewerTargetSubMatch.trim();
+        const numPart = sub.toLowerCase().startsWith("cpu") ? sub.substring(3).trim() : sub;
+        let subRegex;
+        if (/^\d+$/.test(numPart)) {
+          // 精确匹配 CPU 核心列 (如独立单词 37 或 cpu37，避免误匹配 370 或 137)
+          subRegex = new RegExp(`(?:\\s|^)(?:cpu)?0*${numPart}(?:\\s|$)`, "i");
+        } else {
+          subRegex = new RegExp(`(?:\\s|^)${this.escapeRegex(sub)}(?:\\s|$)`, "i");
+        }
+        const foundIdx = this.viewerFileSearchHits.findIndex(h => subRegex.test(h.line_content));
+        if (foundIdx !== -1) {
+          activeIndex = foundIdx;
+        }
+        this.viewerTargetSubMatch = "";
       } else if (!isFilter && this.viewerStream) {
         // 常规连续模式下，优先定位到当前视口可见区域或紧随其后的第一个匹配项
         const currentTopLine = this.viewerStream.baseStartLine + (this.viewerStream.renderedStartIdx || 0);
@@ -1716,7 +1812,7 @@
   },
 
   // 跨页面或从搜索结果中打开日志查看器并直达指定行
-  async openViewerAndJump(archiveID, relPath, lineNo = 0, keyword = "") {
+  async openViewerAndJump(archiveID, relPath, lineNo = 0, keyword = "", targetSubMatch = "") {
     if (!archiveID || !relPath) return;
     const browserModal = document.getElementById("modal-file-browser");
     if (browserModal && browserModal.classList.contains("active") && this.currentViewingArchiveID === archiveID && this.browserFiles && this.browserFiles.length > 0) {
@@ -1728,10 +1824,10 @@
       const actualSize = fileToOpen ? fileToOpen.size : 0;
       this.ensureParentDirsExpanded(actualPath);
       this.renderFileTree(archiveID, this.browserFiles, this.currentTreeFilter);
-      this.loadFileContent(archiveID, actualPath, actualSize, lineNo, keyword);
+      this.loadFileContent(archiveID, actualPath, actualSize, lineNo, keyword, 1, 500, targetSubMatch);
       this.openModal("modal-file-browser");
     } else {
-      await this.viewFiles(archiveID, relPath, lineNo, keyword);
+      await this.viewFiles(archiveID, relPath, lineNo, keyword, targetSubMatch);
     }
   },
 
