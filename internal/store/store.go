@@ -349,6 +349,7 @@ func (s *Store) initDefaultUser(username, password string) error {
 		SpaceQuotaBytes:  10 * 1024 * 1024 * 1024, // 默认 10GB 配额
 		UsedStorageBytes: 0,
 		Status:           "active",
+		Permissions:      model.DefaultUserPermissions,
 		CreatedAt:        time.Now(),
 		UpdatedAt:        time.Now(),
 	}

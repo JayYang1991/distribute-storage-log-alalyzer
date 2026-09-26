@@ -262,6 +262,7 @@
                       <th>用户名</th>
                       <th>姓名 / 昵称</th>
                       <th>角色</th>
+                      <th>功能细分权限</th>
                       <th>状态</th>
                       <th>已用存储空间</th>
                       <th>空间配额上限</th>
@@ -475,13 +476,13 @@
                 </select>
               </div>
               <div style="display: flex; gap: 8px; flex-wrap: wrap;" id="admin-rule-actions">
-                <button class="btn btn-secondary btn-sm" onclick="app.openCategoryManagementModal();" title="管理组件分类类型与识别规则">🏷️ 组件分类管理</button>
-                <button class="btn btn-secondary btn-sm" onclick="app.exportRules();" title="一键导出全量规则文件（包含正则捕获映射字典）">📥 导出规则</button>
-                <button class="btn btn-secondary btn-sm" onclick="app.triggerImportRules();" title="从本地 CSV/JSON 文件批量导入合并规则（包含正则捕获映射字典）">📤 导入规则</button>
+                <button id="btn-rule-categories" class="btn btn-secondary btn-sm" onclick="app.openCategoryManagementModal();" title="管理组件分类类型与识别规则">🏷️ 组件分类管理</button>
+                <button id="btn-rule-export" class="btn btn-secondary btn-sm" onclick="app.exportRules();" title="一键导出全量规则文件（包含正则捕获映射字典）">📥 导出规则</button>
+                <button id="btn-rule-import" class="btn btn-secondary btn-sm" onclick="app.triggerImportRules();" title="从本地 CSV/JSON 文件批量导入合并规则（包含正则捕获映射字典）">📤 导入规则</button>
                 <input type="file" id="input-import-rules" style="display: none;" accept=".json,.csv" onchange="app.handleImportRulesFile(event)">
-                <button class="btn btn-secondary btn-sm" onclick="app.resetDefaultRules();">🔄 恢复官方预设规则</button>
-                <button class="btn btn-secondary btn-sm" onclick="app.migrateExistingRules();" title="自适应平滑升级现有存量规则，根据特征与组件智能补齐 5 层架构分层与因果角色">⚡ 自适应升级存量规则</button>
-                <button class="btn btn-primary btn-sm" onclick="app.openCreateRuleModal();">➕ 添加自定义规则</button>
+                <button id="btn-rule-reset" class="btn btn-secondary btn-sm" onclick="app.resetDefaultRules();">🔄 恢复官方预设规则</button>
+                <button id="btn-rule-migrate" class="btn btn-secondary btn-sm" onclick="app.migrateExistingRules();" title="自适应平滑升级现有存量规则，根据特征与组件智能补齐 5 层架构分层与因果角色">⚡ 自适应升级存量规则</button>
+                <button id="btn-rule-create" class="btn btn-primary btn-sm" onclick="app.openCreateRuleModal();">➕ 添加自定义规则</button>
               </div>
             </div>
             <div class="card-body">
@@ -1124,41 +1125,64 @@
     </div>
   </div>
 
-  <!-- 模态框 3: 创建/编辑用户 -->
+  <!-- 模态框 3: 创建用户 -->
   <div class="modal-overlay" id="modal-user">
-    <div class="modal-content">
+    <div class="modal-content" style="max-width: 600px;">
       <div class="modal-header">
         <h3 class="modal-title" id="modal-user-title">👥 创建系统用户与分配存储空间</h3>
         <button class="modal-close" onclick="app.closeModal('modal-user')">&times;</button>
       </div>
       <div class="modal-body">
         <form id="form-user" onsubmit="event.preventDefault(); app.submitUser();">
-          <div class="form-group">
-            <label class="form-label">用户名 *</label>
-            <input type="text" class="form-control" id="user-username" required>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+            <div class="form-group">
+              <label class="form-label">用户名 *</label>
+              <input type="text" class="form-control" id="user-username" required placeholder="登录用户名">
+            </div>
+            <div class="form-group">
+              <label class="form-label">登录密码 *</label>
+              <input type="password" class="form-control" id="user-password" placeholder="设置登录密码" required>
+            </div>
           </div>
-          <div class="form-group">
-            <label class="form-label">登录密码 *</label>
-            <input type="password" class="form-control" id="user-password" placeholder="设置登录密码">
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+            <div class="form-group">
+              <label class="form-label">用户角色</label>
+              <select class="form-control" id="user-role-select" onchange="app.onUserRoleChange('user')">
+                <option value="user">普通用户 (自定义细分权限)</option>
+                <option value="admin">管理员 (拥有全量权限)</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label">存储空间配额限制</label>
+              <select class="form-control" id="user-quota-select">
+                <option value="0">无限制</option>
+                <option value="1073741824">1 GB</option>
+                <option value="5368709120">5 GB</option>
+                <option value="10737418240">10 GB</option>
+                <option value="53687091200">50 GB</option>
+                <option value="107374182400">100 GB</option>
+              </select>
+            </div>
           </div>
+
           <div class="form-group">
-            <label class="form-label">用户角色</label>
-            <select class="form-control" id="user-role-select">
-              <option value="user">普通用户 (仅访问自己存储空间)</option>
-              <option value="admin">管理员 (拥有所有权限)</option>
-            </select>
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-wrap: wrap; gap: 6px;">
+              <label class="form-label" style="margin-bottom: 0;">用户功能细分权限设置</label>
+              <div style="display: flex; gap: 4px;" id="user-perm-quick-btns">
+                <button type="button" class="btn btn-secondary btn-xs" onclick="app.setPermCheckboxes('user', 'all')">全选</button>
+                <button type="button" class="btn btn-secondary btn-xs" onclick="app.setPermCheckboxes('user', 'rules_all')">规则专员</button>
+                <button type="button" class="btn btn-secondary btn-xs" onclick="app.setPermCheckboxes('user', 'default')">基础分析</button>
+                <button type="button" class="btn btn-secondary btn-xs" onclick="app.setPermCheckboxes('user', 'none')">清空</button>
+              </div>
+            </div>
+            <div id="user-perms-admin-hint" style="display: none; background: rgba(59,130,246,0.1); border: 1px solid rgba(59,130,246,0.25); border-radius: var(--radius-sm); padding: 8px 12px; font-size: 12px; color: var(--text-secondary); margin-bottom: 8px;">
+              🛡️ <strong>管理员角色</strong> 默认拥有系统全量功能与配置权限，无需单独配置细分权限。
+            </div>
+            <div id="user-perms-wrapper" style="background: rgba(15, 23, 42, 0.45); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px; max-height: 250px; overflow-y: auto;">
+              <!-- 细分权限复选框容器 -->
+            </div>
           </div>
-          <div class="form-group">
-            <label class="form-label">存储空间配额限制</label>
-            <select class="form-control" id="user-quota-select">
-              <option value="0">无限制</option>
-              <option value="1073741824">1 GB</option>
-              <option value="5368709120">5 GB</option>
-              <option value="10737418240">10 GB</option>
-              <option value="53687091200">50 GB</option>
-              <option value="107374182400">100 GB</option>
-            </select>
-          </div>
+
           <div class="modal-footer" style="padding: 14px 0 0 0;">
             <button type="button" class="btn btn-secondary" onclick="app.closeModal('modal-user')">取消</button>
             <button type="submit" class="btn btn-primary">💾 保存用户</button>
@@ -1170,7 +1194,7 @@
 
   <!-- 模态框 3.1: 编辑用户属性 -->
   <div class="modal-overlay" id="modal-edit-user">
-    <div class="modal-content" style="max-width: 540px;">
+    <div class="modal-content" style="max-width: 600px;">
       <div class="modal-header">
         <h3 class="modal-title" id="modal-edit-user-title">✏️ 编辑管理用户属性</h3>
         <button class="modal-close" onclick="app.closeModal('modal-edit-user')">&times;</button>
@@ -1194,8 +1218,8 @@
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
             <div class="form-group">
               <label class="form-label">用户角色 <span id="hint-edit-user-role" style="font-size: 11px; color: var(--warning); display: none;">(管理员锁定)</span></label>
-              <select class="form-control" id="edit-user-role-select">
-                <option value="user">普通用户 (仅个人存储空间)</option>
+              <select class="form-control" id="edit-user-role-select" onchange="app.onUserRoleChange('edit')">
+                <option value="user">普通用户 (自定义细分权限)</option>
                 <option value="admin">管理员 (系统全权限)</option>
               </select>
             </div>
@@ -1225,6 +1249,25 @@
               </div>
             </div>
           </div>
+
+          <div class="form-group">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-wrap: wrap; gap: 6px;">
+              <label class="form-label" style="margin-bottom: 0;">用户功能细分权限设置</label>
+              <div style="display: flex; gap: 4px;" id="edit-user-perm-quick-btns">
+                <button type="button" class="btn btn-secondary btn-xs" onclick="app.setPermCheckboxes('edit', 'all')">全选</button>
+                <button type="button" class="btn btn-secondary btn-xs" onclick="app.setPermCheckboxes('edit', 'rules_all')">规则专员</button>
+                <button type="button" class="btn btn-secondary btn-xs" onclick="app.setPermCheckboxes('edit', 'default')">基础分析</button>
+                <button type="button" class="btn btn-secondary btn-xs" onclick="app.setPermCheckboxes('edit', 'none')">清空</button>
+              </div>
+            </div>
+            <div id="edit-user-perms-admin-hint" style="display: none; background: rgba(59,130,246,0.1); border: 1px solid rgba(59,130,246,0.25); border-radius: var(--radius-sm); padding: 8px 12px; font-size: 12px; color: var(--text-secondary); margin-bottom: 8px;">
+              🛡️ <strong>管理员角色</strong> 默认拥有系统全量功能与配置权限，无需单独配置细分权限。
+            </div>
+            <div id="edit-user-perms-wrapper" style="background: rgba(15, 23, 42, 0.45); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px; max-height: 250px; overflow-y: auto;">
+              <!-- 细分权限复选框容器 -->
+            </div>
+          </div>
+
           <div class="form-group">
             <label class="form-label">备注说明</label>
             <textarea class="form-control" id="edit-user-remark" rows="2" placeholder="可填写所属团队、业务用途等..."></textarea>
@@ -1842,27 +1885,14 @@
         <h3 class="modal-title">🔐 登录系统</h3>
       </div>
       <div class="modal-body">
-        <div style="background: rgba(59,130,246,0.1); border: 1px solid rgba(59,130,246,0.25); border-radius: var(--radius-sm); padding: 10px 12px; margin-bottom: 14px; font-size: 12px; color: var(--text-secondary); line-height: 1.5;">
-          💡 <strong>双视图架构说明</strong>：系统维护两套独立视图：<br>
-          • <strong>管理员</strong>：展示所有运维功能、集群节点、高可用与系统配置；<br>
-          • <strong>业务用户</strong>：仅展示日志上传、文件浏览与全局检索分析，不支持配置。
-        </div>
-        <div style="display: flex; gap: 8px; margin-bottom: 14px;">
-          <button type="button" class="btn btn-secondary btn-sm" style="flex: 1; font-size: 12px; justify-content: center;" onclick="app.fillLoginForm('admin', 'admin123')">
-            🛡️ 管理员 (全量功能)
-          </button>
-          <button type="button" class="btn btn-secondary btn-sm" style="flex: 1; font-size: 12px; justify-content: center;" onclick="app.fillLoginForm('user', 'user123')">
-            👤 业务用户 (纯分析视图)
-          </button>
-        </div>
         <form id="form-login" onsubmit="event.preventDefault(); app.doLogin();">
           <div class="form-group">
             <label class="form-label">用户名</label>
-            <input type="text" class="form-control" id="login-username" value="admin" required>
+            <input type="text" class="form-control" id="login-username" placeholder="请输入登录用户名" required autocomplete="username">
           </div>
           <div class="form-group">
             <label class="form-label">密码</label>
-            <input type="password" class="form-control" id="login-password" value="admin123" required>
+            <input type="password" class="form-control" id="login-password" placeholder="请输入登录密码" required autocomplete="current-password">
           </div>
           <div id="login-error" style="color: var(--danger); font-size: 12px; margin-bottom: 10px; display: none;"></div>
           <button type="submit" class="btn btn-primary" style="width: 100%; justify-content: center;">立即登录</button>

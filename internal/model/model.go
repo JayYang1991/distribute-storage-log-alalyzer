@@ -15,6 +15,56 @@ const (
 	RoleUser  = "user"
 )
 
+// 细分权限常量定义
+const (
+	// 故障规则细分权限
+	PermRuleView   = "rule:view"   // 查询规则 / 查看规则列表及详情
+	PermRuleAdd    = "rule:add"    // 增加规则 / 添加自定义规则
+	PermRuleEdit   = "rule:edit"   // 修改规则 / 编辑规则内容及状态启停
+	PermRuleDelete = "rule:delete" // 删除规则
+	PermRuleImport = "rule:import" // 导入规则 (CSV/JSON)
+	PermRuleExport = "rule:export" // 导出规则
+
+	// 日志分析与操作权限
+	PermArchiveView   = "archive:view"   // 浏览日志归档与文件
+	PermArchiveUpload = "archive:upload" // 上传日志
+	PermArchiveDelete = "archive:delete" // 删除日志归档
+	PermSearchQuery   = "search:query"   // 日志全局检索
+	PermDiffView      = "diff:view"      // 基准差分对比
+)
+
+// PermissionMeta 权限元数据描述
+type PermissionMeta struct {
+	Key         string `json:"key"`
+	Label       string `json:"label"`
+	Group       string `json:"group"`       // 分组名称: "规则管理", "日志与分析"
+	Description string `json:"description"`
+}
+
+// AllPermissionMetas 系统支持的所有细分权限列表
+var AllPermissionMetas = []PermissionMeta{
+	{Key: PermRuleView, Label: "查询规则", Group: "规则管理", Description: "查看系统预设及自定义故障规则列表与详情"},
+	{Key: PermRuleAdd, Label: "增加规则", Group: "规则管理", Description: "新增自定义故障特征规则"},
+	{Key: PermRuleEdit, Label: "修改规则", Group: "规则管理", Description: "编辑已有规则内容、切换启用/禁用状态及升级规则"},
+	{Key: PermRuleDelete, Label: "删除规则", Group: "规则管理", Description: "删除系统中的故障特征规则"},
+	{Key: PermRuleImport, Label: "导入规则", Group: "规则管理", Description: "批量导入规则文件 (JSON/CSV)"},
+	{Key: PermRuleExport, Label: "导出规则", Group: "规则管理", Description: "导出规则库为标准文件 (JSON/CSV)"},
+	{Key: PermArchiveView, Label: "浏览日志", Group: "日志与分析", Description: "在线查看与解包浏览日志归档文件"},
+	{Key: PermArchiveUpload, Label: "上传日志", Group: "日志与分析", Description: "上传日志压缩包进行智能诊断"},
+	{Key: PermArchiveDelete, Label: "删除日志", Group: "日志与分析", Description: "删除个人或指定日志归档包"},
+	{Key: PermSearchQuery, Label: "全局检索", Group: "日志与分析", Description: "在日志归档中执行多维度全文搜索"},
+	{Key: PermDiffView, Label: "差分对比", Group: "日志与分析", Description: "执行基准包与故障包的智能差分对比"},
+}
+
+// DefaultUserPermissions 普通用户初始默认拥有的基础业务权限
+var DefaultUserPermissions = []string{
+	PermArchiveView,
+	PermArchiveUpload,
+	PermArchiveDelete,
+	PermSearchQuery,
+	PermDiffView,
+}
+
 // User 用户实体
 type User struct {
 	ID               string    `json:"id"`
@@ -27,8 +77,26 @@ type User struct {
 	DisplayName      string    `json:"display_name"`       // 真实姓名/昵称
 	Email            string    `json:"email"`              // 联系邮箱
 	Remark           string    `json:"remark"`             // 备注说明
+	Permissions      []string  `json:"permissions"`        // 细分权限列表
 	CreatedAt        time.Time `json:"created_at"`
 	UpdatedAt        time.Time `json:"updated_at"`
+}
+
+// HasPermission 判断用户是否具备某个细分权限
+func (u *User) HasPermission(perm string) bool {
+	if u == nil {
+		return false
+	}
+	// 超级管理员拥有全量所有权限
+	if u.Role == RoleAdmin {
+		return true
+	}
+	for _, p := range u.Permissions {
+		if p == perm || p == "*" {
+			return true
+		}
+	}
+	return false
 }
 
 // SystemResource 节点系统资源上报

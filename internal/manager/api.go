@@ -165,6 +165,7 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/users", s.handleUsers)
 	mux.HandleFunc("/api/users/change-password", s.handleUserChangePassword)
 	mux.HandleFunc("/api/users/", s.handleUserItem)
+	mux.HandleFunc("/api/permissions", s.handlePermissions)
 
 	// 集群与节点管理
 	mux.HandleFunc("/api/nodes", s.handleNodes)
@@ -424,10 +425,11 @@ func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
 
 	case http.MethodPost:
 		var req struct {
-			Username        string `json:"username"`
-			Password        string `json:"password"`
-			Role            string `json:"role"`
-			SpaceQuotaBytes int64  `json:"space_quota_bytes"`
+			Username        string   `json:"username"`
+			Password        string   `json:"password"`
+			Role            string   `json:"role"`
+			SpaceQuotaBytes int64    `json:"space_quota_bytes"`
+			Permissions     []string `json:"permissions"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -447,12 +449,29 @@ func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		var perms []string
+		if req.Role == model.RoleAdmin {
+			perms = nil
+		} else if req.Permissions != nil {
+			seen := make(map[string]bool)
+			for _, p := range req.Permissions {
+				p = strings.TrimSpace(p)
+				if p != "" && !seen[p] {
+					seen[p] = true
+					perms = append(perms, p)
+				}
+			}
+		} else {
+			perms = append([]string{}, model.DefaultUserPermissions...)
+		}
+
 		newUser := &model.User{
 			ID:              fmt.Sprintf("usr_%d", time.Now().UnixNano()),
 			Username:        req.Username,
 			PasswordHash:    string(hash),
 			Role:            req.Role,
 			SpaceQuotaBytes: req.SpaceQuotaBytes,
+			Permissions:     perms,
 			Status:          "active",
 			CreatedAt:       time.Now(),
 		}
@@ -489,13 +508,14 @@ func (s *Server) handleUserItem(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPut:
 		var req struct {
-			Password        string `json:"password"`
-			Role            string `json:"role"`
-			SpaceQuotaBytes *int64 `json:"space_quota_bytes"`
-			Status          string `json:"status"`
-			DisplayName     string `json:"display_name"`
-			Email           string `json:"email"`
-			Remark          string `json:"remark"`
+			Password        string    `json:"password"`
+			Role            string    `json:"role"`
+			SpaceQuotaBytes *int64    `json:"space_quota_bytes"`
+			Status          string    `json:"status"`
+			DisplayName     string    `json:"display_name"`
+			Email           string    `json:"email"`
+			Remark          string    `json:"remark"`
+			Permissions     *[]string `json:"permissions"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -543,6 +563,18 @@ func (s *Server) handleUserItem(w http.ResponseWriter, r *http.Request) {
 			}
 			user.Status = req.Status
 		}
+		if req.Permissions != nil && targetUsername != "admin" {
+			seen := make(map[string]bool)
+			var perms []string
+			for _, p := range *req.Permissions {
+				p = strings.TrimSpace(p)
+				if p != "" && !seen[p] {
+					seen[p] = true
+					perms = append(perms, p)
+				}
+			}
+			user.Permissions = perms
+		}
 		user.DisplayName = strings.TrimSpace(req.DisplayName)
 		user.Email = strings.TrimSpace(req.Email)
 		user.Remark = strings.TrimSpace(req.Remark)
@@ -561,6 +593,21 @@ func (s *Server) handleUserItem(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// handlePermissions 获取系统细分权限列表及说明
+func (s *Server) handlePermissions(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	_, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(model.AllPermissionMetas)
 }
 
 // handleUserChangePassword 处理用户修改密码请求
@@ -3129,6 +3176,10 @@ func (s *Server) handleRules(w http.ResponseWriter, r *http.Request) {
 
 	switch r.Method {
 	case http.MethodGet:
+		if !currentUser.HasPermission(model.PermRuleView) {
+			http.Error(w, "缺少查询规则权限 (rule:view)", http.StatusForbidden)
+			return
+		}
 		ruleList, err := s.store.ListRules()
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -3138,8 +3189,8 @@ func (s *Server) handleRules(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(ruleList)
 
 	case http.MethodPost:
-		if currentUser.Role != model.RoleAdmin {
-			http.Error(w, "仅管理员可配置规则", http.StatusForbidden)
+		if !currentUser.HasPermission(model.PermRuleAdd) {
+			http.Error(w, "缺少增加规则权限 (rule:add)", http.StatusForbidden)
 			return
 		}
 		var rule model.Rule
@@ -3208,8 +3259,8 @@ func (s *Server) handleRules(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleRuleItem(w http.ResponseWriter, r *http.Request) {
 	currentUser, err := s.authenticate(r)
-	if err != nil || currentUser.Role != model.RoleAdmin {
-		http.Error(w, "Forbidden", http.StatusForbidden)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
 		return
 	}
 
@@ -3217,6 +3268,10 @@ func (s *Server) handleRuleItem(w http.ResponseWriter, r *http.Request) {
 
 	switch r.Method {
 	case http.MethodPut:
+		if !currentUser.HasPermission(model.PermRuleEdit) {
+			http.Error(w, "缺少修改规则权限 (rule:edit)", http.StatusForbidden)
+			return
+		}
 		var req model.Rule
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -3288,6 +3343,10 @@ func (s *Server) handleRuleItem(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(rule)
 
 	case http.MethodPatch:
+		if !currentUser.HasPermission(model.PermRuleEdit) {
+			http.Error(w, "缺少修改规则权限 (rule:edit)", http.StatusForbidden)
+			return
+		}
 		var patchReq struct {
 			Enabled *bool `json:"enabled"`
 		}
@@ -3309,6 +3368,10 @@ func (s *Server) handleRuleItem(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(rule)
 
 	case http.MethodDelete:
+		if !currentUser.HasPermission(model.PermRuleDelete) {
+			http.Error(w, "缺少删除规则权限 (rule:delete)", http.StatusForbidden)
+			return
+		}
 		_ = s.store.DeleteRule(ruleID)
 		w.WriteHeader(http.StatusOK)
 	default:
@@ -3317,9 +3380,13 @@ func (s *Server) handleRuleItem(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleExportRules(w http.ResponseWriter, r *http.Request) {
-	_, err := s.authenticate(r)
+	currentUser, err := s.authenticate(r)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+	if !currentUser.HasPermission(model.PermRuleExport) && !currentUser.HasPermission(model.PermRuleView) {
+		http.Error(w, "缺少导出规则权限 (rule:export)", http.StatusForbidden)
 		return
 	}
 
@@ -3741,8 +3808,12 @@ func parseRulesFromBytes(raw []byte, filenameHint string) ([]model.Rule, error) 
 
 func (s *Server) handleImportRules(w http.ResponseWriter, r *http.Request) {
 	currentUser, err := s.authenticate(r)
-	if err != nil || currentUser.Role != model.RoleAdmin {
-		http.Error(w, "仅管理员可导入规则", http.StatusForbidden)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+	if !currentUser.HasPermission(model.PermRuleImport) && !currentUser.HasPermission(model.PermRuleAdd) {
+		http.Error(w, "缺少导入规则权限 (rule:import)", http.StatusForbidden)
 		return
 	}
 
@@ -4022,8 +4093,12 @@ func (s *Server) handleImportRules(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleResetDefaultRules(w http.ResponseWriter, r *http.Request) {
 	currentUser, err := s.authenticate(r)
-	if err != nil || currentUser.Role != model.RoleAdmin {
-		http.Error(w, "Forbidden", http.StatusForbidden)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+	if !currentUser.HasPermission(model.PermRuleEdit) {
+		http.Error(w, "缺少恢复预设规则权限 (rule:edit)", http.StatusForbidden)
 		return
 	}
 	// 清理已废弃的旧预置规则 (仅保留 Generic 通用规则)
@@ -4054,8 +4129,12 @@ func (s *Server) handleMigrateRules(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	currentUser, err := s.authenticate(r)
-	if err != nil || currentUser.Role != model.RoleAdmin {
-		http.Error(w, "仅管理员可执行规则自适应平滑升级操作", http.StatusForbidden)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+	if !currentUser.HasPermission(model.PermRuleEdit) {
+		http.Error(w, "缺少规则升级权限 (rule:edit)", http.StatusForbidden)
 		return
 	}
 

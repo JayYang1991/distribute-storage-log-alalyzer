@@ -615,19 +615,29 @@ const app = {
     this.openModal("modal-login");
   },
 
+  hasPermission(perm) {
+    if (!this.currentUser) return false;
+    if (this.currentUser.role === "admin") return true;
+    const perms = this.currentUser.permissions || [];
+    return perms.includes(perm) || perms.includes("*");
+  },
+
   updateUserUI() {
     if (!this.currentUser) return;
     const isAdmin = this.currentUser.role === "admin";
+    const hasRulePerm = isAdmin || (this.currentUser.permissions && this.currentUser.permissions.some(p => p.startsWith("rule:")));
 
     document.getElementById("user-name").innerText = this.currentUser.username;
     document.getElementById("user-role").innerText = isAdmin ? "系统超级管理员" : "业务分析用户";
     document.getElementById("user-avatar").innerText = this.currentUser.username.substring(0, 1).toUpperCase();
 
-    // 1. 侧边栏导航双视图维护：根据 data-role 控制显隐
-    // 管理员：展示全部功能；普通业务用户：只展示日志上传与分析(archives, search)，不展示运维与配置菜单
+    // 1. 侧边栏导航控制：根据 data-role 与细分权限控制显隐
     document.querySelectorAll(".nav-item").forEach(item => {
+      const tab = item.dataset.tab;
       const requiredRole = item.dataset.role;
-      if (requiredRole === "admin") {
+      if (tab === "rules") {
+        item.style.display = (isAdmin || hasRulePerm) ? "flex" : "none";
+      } else if (requiredRole === "admin") {
         item.style.display = isAdmin ? "flex" : "none";
       } else {
         item.style.display = "flex";
@@ -640,15 +650,30 @@ const app = {
     if (alarmIndicator) alarmIndicator.style.display = isAdmin ? "flex" : "none";
     if (haIndicator) haIndicator.style.display = isAdmin ? "flex" : "none";
 
-    // 3. 页面内配置与修改入口隔离
+    // 3. 规则管理页面内的按钮细分权限控制
     const adminRuleActions = document.getElementById("admin-rule-actions");
-    if (adminRuleActions) adminRuleActions.style.display = isAdmin ? "flex" : "none";
+    if (adminRuleActions) {
+      adminRuleActions.style.display = (isAdmin || hasRulePerm) ? "flex" : "none";
+    }
+    const btnCategories = document.getElementById("btn-rule-categories");
+    if (btnCategories) btnCategories.style.display = isAdmin ? "inline-block" : "none";
+    const btnCreateRule = document.getElementById("btn-rule-create");
+    if (btnCreateRule) btnCreateRule.style.display = this.hasPermission("rule:add") ? "inline-block" : "none";
+    const btnImportRules = document.getElementById("btn-rule-import");
+    if (btnImportRules) btnImportRules.style.display = (this.hasPermission("rule:add") || this.hasPermission("rule:import")) ? "inline-block" : "none";
+    const btnExportRules = document.getElementById("btn-rule-export");
+    if (btnExportRules) btnExportRules.style.display = (this.hasPermission("rule:view") || this.hasPermission("rule:export")) ? "inline-block" : "none";
+    const btnResetRules = document.getElementById("btn-rule-reset");
+    if (btnResetRules) btnResetRules.style.display = this.hasPermission("rule:edit") ? "inline-block" : "none";
+    const btnMigrateRules = document.getElementById("btn-rule-migrate");
+    if (btnMigrateRules) btnMigrateRules.style.display = this.hasPermission("rule:edit") ? "inline-block" : "none";
+
     const btnRetention = document.getElementById("btn-retention-settings");
     if (btnRetention) btnRetention.style.display = isAdmin ? "inline-block" : "none";
 
     // 4. 路由隔离与默认着陆页：
-    // 普通业务用户登录时，自动切换到“日志归档与文件”视图；管理员默认停留在概览仪表盘
-    const allowedUserTabs = ["archives", "search"];
+    const allowedUserTabs = ["archives", "search", "diff"];
+    if (hasRulePerm) allowedUserTabs.push("rules");
     if (!isAdmin && !allowedUserTabs.includes(this.activeTab)) {
       this.switchTab("archives");
     } else if (isAdmin && (!this.activeTab || this.activeTab === "")) {
@@ -661,7 +686,9 @@ const app = {
   switchTab(tabName) {
     // 权限守卫：非管理员试图访问管理/配置视图时，强制拦截并保留在日志分析视图
     const isAdmin = this.currentUser ? this.currentUser.role === "admin" : false;
+    const hasRulePerm = isAdmin || (this.currentUser && this.currentUser.permissions && this.currentUser.permissions.some(p => p.startsWith("rule:")));
     const allowedUserTabs = ["archives", "search", "diff"];
+    if (hasRulePerm) allowedUserTabs.push("rules");
     if (!isAdmin && !allowedUserTabs.includes(tabName)) {
       console.warn(`[Permission Denied] 用户无权访问视图: ${tabName}，自动重定向至日志归档分析视图`);
       tabName = "archives";

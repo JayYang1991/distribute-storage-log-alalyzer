@@ -876,6 +876,36 @@
         <td><strong>${this.escape(u.username)}</strong></td>
         <td>${displayName}</td>
         <td><span class="badge ${u.role === "admin" ? "badge-info" : "badge-muted"}">${u.role === "admin" ? "管理员" : "普通用户"}</span></td>
+        <td>
+          <div style="display: flex; gap: 4px; flex-wrap: wrap; max-width: 220px;">
+            ${(() => {
+              if (u.role === "admin") {
+                return '<span class="badge badge-primary" style="font-size: 11px;">🛡️ 全量权限</span>';
+              }
+              const perms = u.permissions || [];
+              if (perms.length === 0) {
+                return '<span style="color: var(--text-dim); font-size: 11px;">无特殊权限</span>';
+              }
+              const permLabels = {
+                "rule:view": { label: "查规则", color: "rgba(16, 185, 129, 0.2)", textColor: "#34d399", border: "rgba(16, 185, 129, 0.4)" },
+                "rule:add": { label: "加规则", color: "rgba(59, 130, 246, 0.2)", textColor: "#60a5fa", border: "rgba(59, 130, 246, 0.4)" },
+                "rule:edit": { label: "改规则", color: "rgba(245, 158, 11, 0.2)", textColor: "#fbbf24", border: "rgba(245, 158, 11, 0.4)" },
+                "rule:delete": { label: "删规则", color: "rgba(239, 68, 68, 0.2)", textColor: "#f87171", border: "rgba(239, 68, 68, 0.4)" },
+                "rule:import": { label: "导规则", color: "rgba(168, 85, 247, 0.2)", textColor: "#c084fc", border: "rgba(168, 85, 247, 0.4)" },
+                "rule:export": { label: "出规则", color: "rgba(14, 165, 233, 0.2)", textColor: "#38bdf8", border: "rgba(14, 165, 233, 0.4)" },
+                "archive:view": { label: "看日志", color: "rgba(148, 163, 184, 0.2)", textColor: "#cbd5e1", border: "rgba(148, 163, 184, 0.4)" },
+                "archive:upload": { label: "传日志", color: "rgba(148, 163, 184, 0.2)", textColor: "#cbd5e1", border: "rgba(148, 163, 184, 0.4)" },
+                "archive:delete": { label: "删日志", color: "rgba(148, 163, 184, 0.2)", textColor: "#cbd5e1", border: "rgba(148, 163, 184, 0.4)" },
+                "search:query": { label: "搜日志", color: "rgba(148, 163, 184, 0.2)", textColor: "#cbd5e1", border: "rgba(148, 163, 184, 0.4)" },
+                "diff:view": { label: "差分", color: "rgba(148, 163, 184, 0.2)", textColor: "#cbd5e1", border: "rgba(148, 163, 184, 0.4)" },
+              };
+              return perms.map(p => {
+                const item = permLabels[p] || { label: p, color: "rgba(100, 116, 139, 0.2)", textColor: "#94a3b8", border: "rgba(100, 116, 139, 0.4)" };
+                return `<span style="display: inline-block; padding: 1px 5px; font-size: 10px; border-radius: 3px; background: ${item.color}; color: ${item.textColor}; border: 1px solid ${item.border};" title="${this.escape(p)}">${this.escape(item.label)}</span>`;
+              }).join("");
+            })()}
+          </div>
+        </td>
         <td>${statusBadge}</td>
         <td>${usedMB} MB</td>
         <td>${quotaMB === "不限" ? "不限" : quotaMB + " MB"}</td>
@@ -971,9 +1001,114 @@
     }
   },
 
+  permissionDefs: [
+    { key: "rule:view", label: "查询规则", group: "故障规则权限", desc: "查看规则列表与详情" },
+    { key: "rule:add", label: "增加规则", group: "故障规则权限", desc: "添加自定义故障特征规则" },
+    { key: "rule:edit", label: "修改规则", group: "故障规则权限", desc: "编辑规则、启用/禁用及规则升级" },
+    { key: "rule:delete", label: "删除规则", group: "故障规则权限", desc: "删除系统中的故障特征规则" },
+    { key: "rule:import", label: "导入规则", group: "故障规则权限", desc: "批量导入规则文件 (JSON/CSV)" },
+    { key: "rule:export", label: "导出规则", group: "故障规则权限", desc: "导出系统规则为文件" },
+    { key: "archive:view", label: "浏览日志", group: "日志分析权限", desc: "在线浏览与解包日志归档" },
+    { key: "archive:upload", label: "上传日志", group: "日志分析权限", desc: "上传日志压缩包进行诊断" },
+    { key: "archive:delete", label: "删除日志", group: "日志分析权限", desc: "删除归档日志压缩包" },
+    { key: "search:query", label: "全局检索", group: "日志分析权限", desc: "跨日志全文多维度搜索" },
+    { key: "diff:view", label: "基准差分", group: "日志分析权限", desc: "执行基准包与故障包差分对比" }
+  ],
+
+  renderPermissionCheckboxes(modalType, userPerms = []) {
+    const container = document.getElementById(`${modalType}-perms-wrapper`);
+    if (!container) return;
+    const currentSet = new Set(userPerms);
+
+    const groups = {};
+    this.permissionDefs.forEach(p => {
+      if (!groups[p.group]) groups[p.group] = [];
+      groups[p.group].push(p);
+    });
+
+    let html = '';
+    for (const [groupName, items] of Object.entries(groups)) {
+      html += `
+        <div style="margin-bottom: 10px;">
+          <div style="font-size: 12px; font-weight: 600; color: var(--primary); margin-bottom: 6px;">${groupName}</div>
+          <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px;">
+      `;
+      items.forEach(item => {
+        const checked = currentSet.has(item.key) ? 'checked' : '';
+        html += `
+          <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-normal); margin-bottom: 0; cursor: pointer; user-select: none;" title="${this.escape(item.desc)}">
+            <input type="checkbox" class="${modalType}-perm-checkbox" value="${item.key}" ${checked}>
+            <span>${this.escape(item.label)}</span>
+          </label>
+        `;
+      });
+      html += `
+          </div>
+        </div>
+      `;
+    }
+    container.innerHTML = html;
+  },
+
+  setPermCheckboxes(modalType, mode) {
+    const checkboxes = document.querySelectorAll(`.${modalType}-perm-checkbox`);
+    checkboxes.forEach(cb => {
+      if (mode === 'all') {
+        cb.checked = true;
+      } else if (mode === 'none') {
+        cb.checked = false;
+      } else if (mode === 'rules_all') {
+        cb.checked = cb.value.startsWith('rule:');
+      } else if (mode === 'default') {
+        cb.checked = ['archive:view', 'archive:upload', 'archive:delete', 'search:query', 'diff:view'].includes(cb.value);
+      }
+    });
+  },
+
+  onUserRoleChange(modalType) {
+    const roleSelect = document.getElementById(`${modalType}-user-role-select`) || document.getElementById(`user-role-select`);
+    const role = roleSelect ? roleSelect.value : 'user';
+    const hint = document.getElementById(`${modalType}-perms-admin-hint`);
+    const wrapper = document.getElementById(`${modalType}-perms-wrapper`);
+    const quickBtns = document.getElementById(`${modalType}-perm-quick-btns`);
+
+    if (role === 'admin') {
+      if (hint) hint.style.display = 'block';
+      if (wrapper) {
+        wrapper.style.opacity = '0.5';
+        wrapper.style.pointerEvents = 'none';
+      }
+      if (quickBtns) quickBtns.style.display = 'none';
+      const checkboxes = document.querySelectorAll(`.${modalType}-perm-checkbox`);
+      checkboxes.forEach(cb => { cb.checked = true; cb.disabled = true; });
+    } else {
+      if (hint) hint.style.display = 'none';
+      if (wrapper) {
+        wrapper.style.opacity = '1';
+        wrapper.style.pointerEvents = 'auto';
+      }
+      if (quickBtns) quickBtns.style.display = 'flex';
+      const checkboxes = document.querySelectorAll(`.${modalType}-perm-checkbox`);
+      checkboxes.forEach(cb => { cb.disabled = false; });
+    }
+  },
+
+  collectSelectedPermissions(modalType) {
+    const roleSelect = document.getElementById(`${modalType}-user-role-select`) || document.getElementById(`user-role-select`);
+    if (roleSelect && roleSelect.value === 'admin') {
+      return [];
+    }
+    const checkboxes = document.querySelectorAll(`.${modalType}-perm-checkbox:checked`);
+    return Array.from(checkboxes).map(cb => cb.value);
+  },
+
   openCreateUserModal() {
     document.getElementById("user-username").value = "";
     document.getElementById("user-password").value = "";
+    const roleSelect = document.getElementById("user-role-select");
+    if (roleSelect) roleSelect.value = "user";
+    this.renderPermissionCheckboxes('user', ['archive:view', 'archive:upload', 'archive:delete', 'search:query', 'diff:view']);
+    this.onUserRoleChange('user');
     this.openModal("modal-user");
   },
 
@@ -982,6 +1117,7 @@
     const p = document.getElementById("user-password").value;
     const r = document.getElementById("user-role-select").value;
     const q = parseInt(document.getElementById("user-quota-select").value, 10);
+    const perms = this.collectSelectedPermissions('user');
 
     try {
       const res = await this.api("/api/users", "POST", {
@@ -989,6 +1125,7 @@
         password: p,
         role: r,
         space_quota_bytes: q,
+        permissions: perms,
       });
       if (!res.ok) {
         const err = await res.text();
@@ -1042,6 +1179,10 @@
       if (statusHint) statusHint.style.display = "none";
     }
 
+    // 权限列表渲染与回填
+    this.renderPermissionCheckboxes('edit', user.permissions || []);
+    this.onUserRoleChange('edit');
+
     // 配额档位回填
     const quotaSelect = document.getElementById("edit-user-quota-select");
     const customWrapper = document.getElementById("edit-user-custom-quota-wrapper");
@@ -1078,6 +1219,7 @@
     const role = document.getElementById("edit-user-role-select").value;
     const status = document.getElementById("edit-user-status-select").value;
     const remark = document.getElementById("edit-user-remark").value.trim();
+    const perms = this.collectSelectedPermissions('edit');
 
     let quotaBytes = 0;
     const quotaSelectVal = document.getElementById("edit-user-quota-select").value;
@@ -1102,6 +1244,7 @@
         display_name: displayName,
         email: email,
         remark: remark,
+        permissions: perms,
       };
 
       const res = await this.api(`/api/users/${encodeURIComponent(username)}`, "PUT", payload);

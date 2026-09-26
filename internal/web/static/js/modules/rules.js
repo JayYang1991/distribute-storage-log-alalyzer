@@ -459,15 +459,27 @@
           <td style="max-width: 260px; font-size: 12px; color: var(--text-muted);">${this.escape(r.suggestion)}</td>
           <td>${statusBadge}</td>
           <td>
-            ${this.currentUser?.role === "admin" ? `
-              <div style="display: flex; gap: 6px; align-items: center;">
-                <button class="btn ${r.enabled !== false ? 'btn-warning' : 'btn-success'} btn-sm" onclick="app.toggleRuleEnabled('${r.id}', ${r.enabled === false})" title="${r.enabled !== false ? '点击禁用该规则' : '点击启用该规则'}">
-                  ${r.enabled !== false ? '禁用' : '启用'}
-                </button>
-                <button class="btn btn-secondary btn-sm" onclick="app.openEditRuleModal('${r.id}')">编辑</button>
-                <button class="btn btn-danger btn-sm" onclick="app.deleteRule('${r.id}')">删除</button>
-              </div>
-            ` : '-'}
+            ${(() => {
+              const canEdit = this.hasPermission("rule:edit");
+              const canDelete = this.hasPermission("rule:delete");
+              if (!canEdit && !canDelete) {
+                return '<span style="color: var(--text-dim); font-size: 12px;">只读</span>';
+              }
+              let html = '<div style="display: flex; gap: 6px; align-items: center;">';
+              if (canEdit) {
+                html += `
+                  <button class="btn ${r.enabled !== false ? 'btn-warning' : 'btn-success'} btn-sm" onclick="app.toggleRuleEnabled('${r.id}', ${r.enabled === false})" title="${r.enabled !== false ? '点击禁用该规则' : '点击启用该规则'}">
+                    ${r.enabled !== false ? '禁用' : '启用'}
+                  </button>
+                  <button class="btn btn-secondary btn-sm" onclick="app.openEditRuleModal('${r.id}')">编辑</button>
+                `;
+              }
+              if (canDelete) {
+                html += `<button class="btn btn-danger btn-sm" onclick="app.deleteRule('${r.id}')">删除</button>`;
+              }
+              html += '</div>';
+              return html;
+            })()}
           </td>
         `;
         tbody.appendChild(tr);
