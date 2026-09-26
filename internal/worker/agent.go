@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -236,8 +237,65 @@ func (a *Agent) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, "go_memstats_sys_bytes %d\n", m.Sys)
 }
 
+// checkClusterAuth 校验内部集群通信 Token
+func (a *Agent) checkClusterAuth(w http.ResponseWriter, r *http.Request) bool {
+	token := r.Header.Get("X-Cluster-Token")
+	if token == "" || token != a.cfg.ClusterToken {
+		http.Error(w, "集群通信凭证无效或未授权", http.StatusUnauthorized)
+		return false
+	}
+	return true
+}
+
+// isSafeStoragePath 校验解压路径与目标文件路径是否严格受限在 Worker 配置的数据存储目录下
+func (a *Agent) isSafeStoragePath(extractPath, relPath string) (string, error) {
+	if extractPath == "" {
+		return "", errors.New("extract_path is required")
+	}
+	dataDir := a.cfg.DataDir
+	if dataDir == "" {
+		dataDir = "./data"
+	}
+	absData, err := filepath.Abs(dataDir)
+	if err != nil {
+		absData = filepath.Clean(dataDir)
+	}
+	if realData, err := filepath.EvalSymlinks(absData); err == nil {
+		absData = realData
+	}
+
+	absExtract, err := filepath.Abs(extractPath)
+	if err != nil {
+		absExtract = filepath.Clean(extractPath)
+	}
+	if realExtract, err := filepath.EvalSymlinks(absExtract); err == nil {
+		absExtract = realExtract
+	}
+
+	if !model.IsSafeSubpath(absData, absExtract) {
+		return "", fmt.Errorf("extract_path (%s) must reside within worker data dir (%s)", extractPath, dataDir)
+	}
+
+	fullPath := filepath.Join(absExtract, relPath)
+	absFull, err := filepath.Abs(fullPath)
+	if err != nil {
+		absFull = filepath.Clean(fullPath)
+	}
+	if realFull, err := filepath.EvalSymlinks(absFull); err == nil {
+		absFull = realFull
+	}
+
+	if !model.IsSafeSubpath(absExtract, absFull) {
+		return "", fmt.Errorf("illegal subpath traversal (%s)", relPath)
+	}
+	return absFull, nil
+}
+
 // handleStorageUpload 接收定向上传的日志压缩包并在本机硬盘上落地、解包并完成故障匹配
 func (a *Agent) handleStorageUpload(w http.ResponseWriter, r *http.Request) {
+	if !a.checkClusterAuth(w, r) {
+		return
+	}
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -248,6 +306,11 @@ func (a *Agent) handleStorageUpload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("解析上传文件失败: %v", err), http.StatusBadRequest)
 		return
 	}
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+	}()
 
 	file, header, err := r.FormFile("file")
 	if err != nil {
@@ -489,6 +552,9 @@ var contentBufPool = sync.Pool{
 
 // handleStorageFileContent 读取保存在本节点硬盘上的文件内容
 func (a *Agent) handleStorageFileContent(w http.ResponseWriter, r *http.Request) {
+	if !a.checkClusterAuth(w, r) {
+		return
+	}
 	relPath := r.URL.Query().Get("path")
 	extractPath := r.URL.Query().Get("extract_path")
 	if relPath == "" || extractPath == "" {
@@ -500,9 +566,9 @@ func (a *Agent) handleStorageFileContent(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	fullPath := filepath.Join(extractPath, relPath)
-	if !model.IsSafeSubpath(extractPath, fullPath) {
-		http.Error(w, "非法访问路径", http.StatusForbidden)
+	fullPath, err := a.isSafeStoragePath(extractPath, relPath)
+	if err != nil {
+		http.Error(w, "非法访问路径: "+err.Error(), http.StatusForbidden)
 		return
 	}
 
@@ -532,6 +598,9 @@ func (a *Agent) handleStorageFileContent(w http.ResponseWriter, r *http.Request)
 
 // handleStorageDownloadFile 直接下载业务节点硬盘上解压目录中的指定日志文件
 func (a *Agent) handleStorageDownloadFile(w http.ResponseWriter, r *http.Request) {
+	if !a.checkClusterAuth(w, r) {
+		return
+	}
 	relPath := r.URL.Query().Get("path")
 	extractPath := r.URL.Query().Get("extract_path")
 	if relPath == "" || extractPath == "" {
@@ -543,9 +612,9 @@ func (a *Agent) handleStorageDownloadFile(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	fullPath := filepath.Join(extractPath, relPath)
-	if !model.IsSafeSubpath(extractPath, fullPath) {
-		http.Error(w, "非法访问路径", http.StatusForbidden)
+	fullPath, err := a.isSafeStoragePath(extractPath, relPath)
+	if err != nil {
+		http.Error(w, "非法访问路径: "+err.Error(), http.StatusForbidden)
 		return
 	}
 
@@ -571,6 +640,9 @@ func (a *Agent) handleStorageDownloadFile(w http.ResponseWriter, r *http.Request
 
 // handleStorageDownloadArchive 下载业务节点硬盘上暂存的原日志归档压缩包
 func (a *Agent) handleStorageDownloadArchive(w http.ResponseWriter, r *http.Request) {
+	if !a.checkClusterAuth(w, r) {
+		return
+	}
 	username := r.URL.Query().Get("username")
 	filename := r.URL.Query().Get("filename")
 	if username == "" || filename == "" {
@@ -580,7 +652,7 @@ func (a *Agent) handleStorageDownloadArchive(w http.ResponseWriter, r *http.Requ
 
 	archiveDir := filepath.Join(a.cfg.DataDir, "users", username, "archives")
 	fullPath := filepath.Join(archiveDir, filename)
-	if !model.IsSafeSubpath(archiveDir, fullPath) {
+	if !model.IsSafeSubpath(a.cfg.DataDir, fullPath) || !model.IsSafeSubpath(archiveDir, fullPath) {
 		http.Error(w, "非法访问路径", http.StatusForbidden)
 		return
 	}
@@ -606,6 +678,9 @@ func (a *Agent) handleStorageDownloadArchive(w http.ResponseWriter, r *http.Requ
 
 // handleStorageCleanArchive 清理业务节点硬盘上的日志归档文件及解压目录 (用于节点移除时的彻底清理或迁移后的空间释放)
 func (a *Agent) handleStorageCleanArchive(w http.ResponseWriter, r *http.Request) {
+	if !a.checkClusterAuth(w, r) {
+		return
+	}
 	if r.Method != http.MethodPost && r.Method != http.MethodDelete {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -628,22 +703,30 @@ func (a *Agent) handleStorageCleanArchive(w http.ResponseWriter, r *http.Request
 	if username != "" {
 		if filename != "" {
 			archivePath := filepath.Join(a.cfg.DataDir, "users", username, "archives", filename)
-			_ = os.Remove(archivePath)
+			if model.IsSafeSubpath(a.cfg.DataDir, archivePath) {
+				_ = os.Remove(archivePath)
+			}
 		}
 		if archiveID != "" {
 			extractDir := filepath.Join(a.cfg.DataDir, "users", username, "extracted", archiveID)
-			_ = os.RemoveAll(extractDir)
+			if model.IsSafeSubpath(a.cfg.DataDir, extractDir) {
+				_ = os.RemoveAll(extractDir)
+			}
 		}
 	}
 
 	// 支持直接指定 extract_path 清理
 	extractPath := r.URL.Query().Get("extract_path")
 	if extractPath != "" {
-		cleanExtract := filepath.Clean(extractPath)
-		_ = os.RemoveAll(cleanExtract)
-		if filename != "" {
-			siblingArchive := filepath.Join(filepath.Dir(filepath.Dir(cleanExtract)), "archives", filename)
-			_ = os.Remove(siblingArchive)
+		safeExtract, err := a.isSafeStoragePath(extractPath, ".")
+		if err == nil {
+			_ = os.RemoveAll(safeExtract)
+			if filename != "" {
+				siblingArchive := filepath.Join(filepath.Dir(filepath.Dir(safeExtract)), "archives", filename)
+				if model.IsSafeSubpath(a.cfg.DataDir, siblingArchive) {
+					_ = os.Remove(siblingArchive)
+				}
+			}
 		}
 	}
 
@@ -658,12 +741,21 @@ func (a *Agent) handleStorageCleanArchive(w http.ResponseWriter, r *http.Request
 
 // handleStorageFiles 读取指定解压目录的文件树
 func (a *Agent) handleStorageFiles(w http.ResponseWriter, r *http.Request) {
+	if !a.checkClusterAuth(w, r) {
+		return
+	}
 	archiveID := r.URL.Query().Get("archive_id")
 	extractPath := r.URL.Query().Get("extract_path")
 	if extractPath == "" {
 		http.Error(w, "缺少 extract_path", http.StatusBadRequest)
 		return
 	}
+	safeExtract, err := a.isSafeStoragePath(extractPath, ".")
+	if err != nil {
+		http.Error(w, "非法访问路径: "+err.Error(), http.StatusForbidden)
+		return
+	}
+	extractPath = safeExtract
 
 	var files []*model.LogFileItem
 	_ = filepath.Walk(extractPath, func(p string, info os.FileInfo, err error) error {
@@ -690,6 +782,9 @@ func (a *Agent) handleStorageFiles(w http.ResponseWriter, r *http.Request) {
 
 // handleStorageTreeNodes 按需读取指定目录下的直接子节点
 func (a *Agent) handleStorageTreeNodes(w http.ResponseWriter, r *http.Request) {
+	if !a.checkClusterAuth(w, r) {
+		return
+	}
 	archiveID := r.URL.Query().Get("archive_id")
 	extractPath := r.URL.Query().Get("extract_path")
 	subDir := r.URL.Query().Get("dir")
@@ -698,16 +793,17 @@ func (a *Agent) handleStorageTreeNodes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	targetDir := extractPath
+	targetRel := "."
 	if subDir != "" {
-		targetDir = filepath.Join(extractPath, subDir)
+		targetRel = subDir
 	}
-	if !model.IsSafeSubpath(extractPath, targetDir) {
-		http.Error(w, "非法访问路径", http.StatusForbidden)
+	safeTarget, err := a.isSafeStoragePath(extractPath, targetRel)
+	if err != nil {
+		http.Error(w, "非法访问路径: "+err.Error(), http.StatusForbidden)
 		return
 	}
 
-	cleanTarget := filepath.Clean(targetDir)
+	cleanTarget := safeTarget
 	entries, err := os.ReadDir(cleanTarget)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -783,6 +879,9 @@ type AnalyzeTaskRequest struct {
 }
 
 func (a *Agent) handleAnalyzeTask(w http.ResponseWriter, r *http.Request) {
+	if !a.checkClusterAuth(w, r) {
+		return
+	}
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -855,6 +954,9 @@ type DiagnoseTaskRequest struct {
 }
 
 func (a *Agent) handleDiagnoseTask(w http.ResponseWriter, r *http.Request) {
+	if !a.checkClusterAuth(w, r) {
+		return
+	}
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -910,6 +1012,9 @@ func (a *Agent) handleDiagnoseTask(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *Agent) handleSearchTask(w http.ResponseWriter, r *http.Request) {
+	if !a.checkClusterAuth(w, r) {
+		return
+	}
 	startTime := time.Now()
 	defer func() {
 		a.RecordSearchMetrics(time.Since(startTime))
@@ -1309,6 +1414,9 @@ type ChartExecReq struct {
 
 // handleChartExecute 执行客户自定义图表解析脚本并进行降采样与突变识别
 func (a *Agent) handleChartExecute(w http.ResponseWriter, r *http.Request) {
+	if !a.checkClusterAuth(w, r) {
+		return
+	}
 	if r.Method != http.MethodPost {
 		http.Error(w, "仅支持 POST 方法", http.StatusMethodNotAllowed)
 		return
@@ -1325,9 +1433,9 @@ func (a *Agent) handleChartExecute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	fullPath := filepath.Join(req.ExtractPath, req.FilePath)
-	if !model.IsSafeSubpath(req.ExtractPath, fullPath) {
-		http.Error(w, "非法访问路径", http.StatusForbidden)
+	fullPath, err := a.isSafeStoragePath(req.ExtractPath, req.FilePath)
+	if err != nil {
+		http.Error(w, "非法访问路径: "+err.Error(), http.StatusForbidden)
 		return
 	}
 

@@ -119,7 +119,7 @@
     if (traces && traces.length > 0) {
       traceChips.style.display = "block";
       traceList.innerHTML = traces.map(tr => `
-        <button type="button" class="btn btn-secondary btn-xs" style="font-family: monospace; font-size: 11px; padding: 2px 8px; border-radius: 12px; background: rgba(56, 189, 248, 0.15); border-color: #38bdf8; color: #38bdf8;" onclick="app.drillDownTrace('${this.escape(tr)}')">
+        <button type="button" class="btn btn-secondary btn-xs" style="font-family: monospace; font-size: 11px; padding: 2px 8px; border-radius: 12px; background: rgba(56, 189, 248, 0.15); border-color: #38bdf8; color: #38bdf8;" data-trace="${this.escape(tr)}" onclick="app.drillDownTrace(this.dataset.trace)">
           🔗 ${this.escape(tr)}
         </button>
       `).join("");
@@ -195,11 +195,11 @@
           <span><code>${this.escape(h.file_path)} : 第 ${h.line_number} 行</code></span>
           <div style="display: flex; align-items: center; gap: 6px;">
             ${traceID ? `
-              <button class="btn btn-xs" style="background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid #38bdf8;" title="点击穿透下钻此 TraceID 调用链" onclick="app.drillDownTrace('${this.escape(traceID)}')">🔗 Trace: ${this.escape(traceID)}</button>
+              <button class="btn btn-xs" style="background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid #38bdf8;" title="点击穿透下钻此 TraceID 调用链" data-trace="${this.escape(traceID)}" onclick="app.drillDownTrace(this.dataset.trace)">🔗 Trace: ${this.escape(traceID)}</button>
             ` : ''}
             ${searchArchID ? `
               <button class="btn btn-primary btn-xs" title="在解包查看器中定位此行并阅读上下文" onclick="app.openViewerAndJump(this.dataset.arch, this.dataset.path, parseInt(this.dataset.line, 10), this.dataset.kw)" data-arch="${this.escape(searchArchID)}" data-path="${this.escape(h.file_path)}" data-line="${h.line_number || 1}" data-kw="${this.escape(keyword || '')}">👁️ 定位查看</button>
-              <button class="btn btn-secondary btn-xs" title="下载此日志文件" onclick="app.downloadFile('${searchArchID}', '${this.escape(h.file_path)}')">📥 下载日志</button>
+              <button class="btn btn-secondary btn-xs" title="下载此日志文件" data-arch="${this.escape(searchArchID)}" data-path="${this.escape(h.file_path)}" onclick="app.downloadFile(this.dataset.arch, this.dataset.path)">📥 下载日志</button>
             ` : ''}
             <span class="badge ${h.level === "ERROR" || h.level === "FATAL" ? "badge-danger" : h.level === "WARN" ? "badge-warning" : "badge-muted"}">${h.level}</span>
             <span style="color: var(--text-dim); font-size: 11px; margin-left: 4px;">${h.timestamp || ""}</span>

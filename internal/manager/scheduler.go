@@ -23,12 +23,23 @@ import (
 
 // Scheduler 分布式任务调度中心
 type Scheduler struct {
-	store *store.Store
-	mu    sync.RWMutex
+	store        *store.Store
+	clusterToken string
+	mu           sync.RWMutex
 }
 
-func NewScheduler(s *store.Store) *Scheduler {
-	return &Scheduler{store: s}
+func NewScheduler(s *store.Store, clusterToken ...string) *Scheduler {
+	sc := &Scheduler{store: s}
+	if len(clusterToken) > 0 {
+		sc.clusterToken = clusterToken[0]
+	}
+	return sc
+}
+
+func (sc *Scheduler) SetClusterToken(token string) {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	sc.clusterToken = token
 }
 
 // DispatchAnalyzeTask 分发归档包解压与规则匹配任务
@@ -140,7 +151,19 @@ func (sc *Scheduler) callRemoteWorkerAnalyze(node *model.Node, archive *model.Lo
 	url := fmt.Sprintf("http://%s:%d/api/worker/tasks/analyze", node.IP, node.Port)
 
 	client := &http.Client{Timeout: 30 * time.Minute}
-	resp, err := client.Post(url, "application/json", bytes.NewReader(data))
+	req, err := http.NewRequest("POST", url, bytes.NewReader(data))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	sc.mu.RLock()
+	token := sc.clusterToken
+	sc.mu.RUnlock()
+	if token != "" {
+		req.Header.Set("X-Cluster-Token", token)
+	}
+
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}

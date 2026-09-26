@@ -106,7 +106,7 @@ func NewStore(cfg *config.Config) (*Store, error) {
 }
 
 func (s *Store) initArchiveStats() error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		bStats := tx.Bucket(bucketMetaStats)
 		if bStats == nil {
 			return nil
@@ -144,7 +144,7 @@ func (s *Store) initArchiveStats() error {
 
 // GetArchiveStats 极速获取全局归档增量聚合统计值 (时间复杂度 O(1)，免去全库反序列化与遍历)
 func (s *Store) GetArchiveStats() (totalArchives int64, totalBytes int64, err error) {
-	err = s.db.View(func(tx *bolt.Tx) error {
+	err = s.view(func(tx *bolt.Tx) error {
 		bStats := tx.Bucket(bucketMetaStats)
 		if bStats == nil {
 			return errors.New("meta stats bucket not found")
@@ -201,6 +201,26 @@ func (s *Store) initDefaultPreprocessRules() error {
 	return nil
 }
 
+// view 提供受读锁保护的只读事务，确保在快照热重载期间安全挂起并发读操作
+func (s *Store) view(fn func(tx *bolt.Tx) error) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return errors.New("database is closed")
+	}
+	return s.db.View(fn)
+}
+
+// update 提供受读锁保护的写事务（写排他由 bbolt 自身事务机制保证，此锁仅保护 db 实例在热重载时不被替换）
+func (s *Store) update(fn func(tx *bolt.Tx) error) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return errors.New("database is closed")
+	}
+	return s.db.Update(fn)
+}
+
 // BackupSnapshot 将 bbolt 数据库以只读事务流式导出到 writer (零阻塞一致性热快照)
 func (s *Store) BackupSnapshot(w io.Writer) error {
 	s.mu.RLock()
@@ -208,7 +228,7 @@ func (s *Store) BackupSnapshot(w io.Writer) error {
 	if s.db == nil {
 		return errors.New("database is closed")
 	}
-	return s.db.View(func(tx *bolt.Tx) error {
+	return s.view(func(tx *bolt.Tx) error {
 		_, err := tx.WriteTo(w)
 		return err
 	})
@@ -233,7 +253,7 @@ func (s *Store) CurrentTxID() (int, error) {
 	}
 
 	var txID int
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		txID = tx.ID()
 		return nil
 	})
@@ -250,7 +270,7 @@ func (s *Store) ExportSnapshot(w io.Writer) (int64, error) {
 	}
 
 	var written int64
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		n, err := tx.WriteTo(w)
 		written = n
 		return err
@@ -448,7 +468,7 @@ func (s *Store) SaveUser(u *model.User) error {
 	if err != nil {
 		return err
 	}
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketUsers)
 		return b.Put([]byte(u.Username), data)
 	})
@@ -456,7 +476,7 @@ func (s *Store) SaveUser(u *model.User) error {
 
 func (s *Store) GetUserByUsername(username string) (*model.User, error) {
 	var u *model.User
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketUsers)
 		data := b.Get([]byte(username))
 		if data == nil {
@@ -469,7 +489,7 @@ func (s *Store) GetUserByUsername(username string) (*model.User, error) {
 
 func (s *Store) ListUsers() ([]*model.User, error) {
 	var list []*model.User
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketUsers)
 		return b.ForEach(func(k, v []byte) error {
 			var u model.User
@@ -495,11 +515,79 @@ func (s *Store) DeleteUser(username string) error {
 	if username == "admin" {
 		return errors.New("cannot delete default admin")
 	}
-	// 清理物理目录
-	_ = os.RemoveAll(s.GetUserBaseDir(username))
-	return s.db.Update(func(tx *bolt.Tx) error {
-		b := tx.Bucket(bucketUsers)
-		return b.Delete([]byte(username))
+	return s.update(func(tx *bolt.Tx) error {
+		bUsers := tx.Bucket(bucketUsers)
+		bArchives := tx.Bucket(bucketArchives)
+		bReports := tx.Bucket(bucketReports)
+		bShares := tx.Bucket(bucketShares)
+		bStats := tx.Bucket(bucketMetaStats)
+
+		// 1. 扫描并收集该用户所有归档包
+		var userArchiveIDs []string
+		var deletedBytes int64
+		var deletedCount int64
+		if bArchives != nil {
+			c := bArchives.Cursor()
+			for k, v := c.First(); k != nil; k, v = c.Next() {
+				var arc model.LogArchive
+				if err := json.Unmarshal(v, &arc); err == nil && arc.Username == username {
+					userArchiveIDs = append(userArchiveIDs, arc.ID)
+					deletedBytes += arc.Size
+					deletedCount++
+					_ = bArchives.Delete(k)
+				}
+			}
+		}
+
+		// 2. 清理对应诊断报告与分享链接
+		if bReports != nil {
+			for _, arcID := range userArchiveIDs {
+				_ = bReports.Delete([]byte(arcID))
+				_ = os.Remove(s.reportFilePath(arcID))
+			}
+		}
+		if bShares != nil {
+			sCursor := bShares.Cursor()
+			for k, v := sCursor.First(); k != nil; k, v = sCursor.Next() {
+				var sh model.ShareLink
+				if err := json.Unmarshal(v, &sh); err == nil {
+					for _, arcID := range userArchiveIDs {
+						if sh.ArchiveID == arcID {
+							_ = bShares.Delete(k)
+							break
+						}
+					}
+				}
+			}
+		}
+
+		// 3. 校准全局 meta_stats 统计
+		if bStats != nil && deletedCount > 0 {
+			if data := bStats.Get(keyArchiveStats); data != nil {
+				var stats ClusterArchiveStats
+				if err := json.Unmarshal(data, &stats); err == nil {
+					stats.TotalArchives -= deletedCount
+					stats.TotalBytes -= deletedBytes
+					if stats.TotalArchives < 0 {
+						stats.TotalArchives = 0
+					}
+					if stats.TotalBytes < 0 {
+						stats.TotalBytes = 0
+					}
+					newData, _ := json.Marshal(stats)
+					_ = bStats.Put(keyArchiveStats, newData)
+				}
+			}
+		}
+
+		// 4. 清理用户物理目录
+		_ = os.RemoveAll(s.GetUserBaseDir(username))
+
+		// 5. 删除用户数据
+		if bUsers != nil {
+			return bUsers.Delete([]byte(username))
+		}
+		return nil
 	})
 }
 
@@ -510,7 +598,7 @@ func (s *Store) SaveNode(n *model.Node) error {
 	if err != nil {
 		return err
 	}
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketNodes)
 		return b.Put([]byte(n.ID), data)
 	})
@@ -518,7 +606,7 @@ func (s *Store) SaveNode(n *model.Node) error {
 
 func (s *Store) GetNode(id string) (*model.Node, error) {
 	var n *model.Node
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketNodes)
 		data := b.Get([]byte(id))
 		if data == nil {
@@ -532,7 +620,7 @@ func (s *Store) GetNode(id string) (*model.Node, error) {
 // GetNodeByAddr 根据 IP 和 Port 查询业务组件节点 (以 IP+端口 作为唯一标识)
 func (s *Store) GetNodeByAddr(ip string, port int) (*model.Node, error) {
 	var matched *model.Node
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketNodes)
 		if b == nil {
 			return errors.New("bucket not found")
@@ -563,7 +651,7 @@ func (s *Store) GetNodeByAddr(ip string, port int) (*model.Node, error) {
 // CalculateNodeStorageUsage 统计指定业务节点上保存的日志归档总字节数
 func (s *Store) CalculateNodeStorageUsage(nodeID string) (int64, error) {
 	var totalBytes int64
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketArchives)
 		if b == nil {
 			return nil
@@ -584,7 +672,7 @@ func (s *Store) CalculateNodeStorageUsage(nodeID string) (int64, error) {
 // ListArchivesByNode 查询属于指定节点的所有日志归档包
 func (s *Store) ListArchivesByNode(nodeID string) ([]*model.LogArchive, error) {
 	var list []*model.LogArchive
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketArchives)
 		if b == nil {
 			return nil
@@ -605,7 +693,7 @@ func (s *Store) ListArchivesByNode(nodeID string) ([]*model.LogArchive, error) {
 
 func (s *Store) ListNodes() ([]*model.Node, error) {
 	var list []*model.Node
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketNodes)
 		return b.ForEach(func(k, v []byte) error {
 			var n model.Node
@@ -628,7 +716,7 @@ func (s *Store) ListNodes() ([]*model.Node, error) {
 }
 
 func (s *Store) DeleteNode(id string) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketNodes)
 		return b.Delete([]byte(id))
 	})
@@ -636,7 +724,7 @@ func (s *Store) DeleteNode(id string) error {
 
 // DeleteNodeByAddr 根据 IP 和 Port 删除节点
 func (s *Store) DeleteNodeByAddr(ip string, port int) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketNodes)
 		if b == nil {
 			return nil
@@ -660,7 +748,7 @@ func (s *Store) DeleteNodeByAddr(ip string, port int) error {
 
 // DecommissionNode 将节点从活跃列表删除并写入注销/下线黑名单，防止其心跳自动复活
 func (s *Store) DecommissionNode(id string) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		bNodes := tx.Bucket(bucketNodes)
 		var nodeMeta string
 		if bNodes != nil {
@@ -688,7 +776,7 @@ func (s *Store) DecommissionNode(id string) error {
 // IsNodeDecommissioned 检查节点是否属于已注销节点
 func (s *Store) IsNodeDecommissioned(id string) bool {
 	var decommissioned bool
-	_ = s.db.View(func(tx *bolt.Tx) error {
+	_ = s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketDecommissionedNodes)
 		if b != nil && b.Get([]byte(id)) != nil {
 			decommissioned = true
@@ -700,7 +788,7 @@ func (s *Store) IsNodeDecommissioned(id string) bool {
 
 // ClearDecommissionedNode 清理节点的注销标记（当用户显式重新部署/添加该节点时调用）
 func (s *Store) ClearDecommissionedNode(id string) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketDecommissionedNodes)
 		if b != nil {
 			return b.Delete([]byte(id))
@@ -725,7 +813,7 @@ func (s *Store) ClearDecommissionedByAddr(host string, ports ...int) error {
 		}
 	}
 
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketDecommissionedNodes)
 		if b == nil {
 			return nil
@@ -785,7 +873,7 @@ func (s *Store) SaveArchive(a *model.LogArchive) error {
 		return err
 	}
 	oldArchive, _ := s.GetArchive(a.ID)
-	err = s.db.Update(func(tx *bolt.Tx) error {
+	err = s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketArchives)
 		if err := b.Put([]byte(a.ID), data); err != nil {
 			return err
@@ -840,7 +928,7 @@ func normalizeArchive(a *model.LogArchive) {
 
 func (s *Store) GetArchive(id string) (*model.LogArchive, error) {
 	var a *model.LogArchive
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketArchives)
 		data := b.Get([]byte(id))
 		if data == nil {
@@ -880,7 +968,7 @@ func (s *Store) CheckArchiveTagConflict(candidateTags []string, excludeArchiveID
 	var matchedFull *model.LogArchive
 	var foundDup string
 
-	err = s.db.View(func(tx *bolt.Tx) error {
+	err = s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketArchives)
 		if b == nil {
 			return nil
@@ -910,7 +998,7 @@ func (s *Store) CheckArchiveTagConflict(candidateTags []string, excludeArchiveID
 
 func (s *Store) ListArchives(username string, isAdmin bool) ([]*model.LogArchive, error) {
 	var list []*model.LogArchive
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketArchives)
 		return b.ForEach(func(k, v []byte) error {
 			var a model.LogArchive
@@ -954,7 +1042,7 @@ func (s *Store) DeleteArchive(id, username string, isAdmin bool) error {
 		_ = s.AdjustUserStorageUsage(a.Username, -a.Size)
 	}
 
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketArchives)
 		if err := b.Delete([]byte(id)); err != nil {
 			return err
@@ -989,7 +1077,7 @@ func (s *Store) SaveShareLink(share *model.ShareLink) error {
 	if err != nil {
 		return err
 	}
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketShares)
 		return b.Put([]byte(share.ID), data)
 	})
@@ -997,7 +1085,7 @@ func (s *Store) SaveShareLink(share *model.ShareLink) error {
 
 func (s *Store) GetShareLink(id string) (*model.ShareLink, error) {
 	var share model.ShareLink
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketShares)
 		data := b.Get([]byte(id))
 		if data == nil {
@@ -1015,7 +1103,7 @@ func (s *Store) GetShareLink(id string) (*model.ShareLink, error) {
 }
 
 func (s *Store) DeleteShareLink(id string) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketShares)
 		return b.Delete([]byte(id))
 	})
@@ -1029,7 +1117,7 @@ func (s *Store) SaveRule(r *model.Rule) error {
 	if err != nil {
 		return err
 	}
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketRules)
 		return b.Put([]byte(r.ID), data)
 	})
@@ -1037,7 +1125,7 @@ func (s *Store) SaveRule(r *model.Rule) error {
 
 func (s *Store) GetRule(id string) (*model.Rule, error) {
 	var r *model.Rule
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketRules)
 		data := b.Get([]byte(id))
 		if data == nil {
@@ -1050,7 +1138,7 @@ func (s *Store) GetRule(id string) (*model.Rule, error) {
 
 func (s *Store) ListRules() ([]*model.Rule, error) {
 	var list []*model.Rule
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketRules)
 		return b.ForEach(func(k, v []byte) error {
 			var r model.Rule
@@ -1064,7 +1152,7 @@ func (s *Store) ListRules() ([]*model.Rule, error) {
 }
 
 func (s *Store) DeleteRule(id string) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketRules)
 		return b.Delete([]byte(id))
 	})
@@ -1079,7 +1167,7 @@ func (s *Store) MigrateAndAdaptiveUpgradeRules() (int, int, error) {
 	var toUpdate []*model.Rule
 	var total int
 
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketRules)
 		if b == nil {
 			return nil
@@ -1150,7 +1238,7 @@ func (s *Store) MigrateAndAdaptiveUpgradeRules() (int, int, error) {
 		return total, 0, nil
 	}
 
-	err = s.db.Update(func(tx *bolt.Tx) error {
+	err = s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketRules)
 		for _, r := range toUpdate {
 			data, err := json.Marshal(r)
@@ -1178,7 +1266,7 @@ func (s *Store) SavePreprocessRule(r *model.PreprocessRule) error {
 	if err != nil {
 		return err
 	}
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketPreprocessRules)
 		return b.Put([]byte(r.ID), data)
 	})
@@ -1186,7 +1274,7 @@ func (s *Store) SavePreprocessRule(r *model.PreprocessRule) error {
 
 func (s *Store) GetPreprocessRule(id string) (*model.PreprocessRule, error) {
 	var r *model.PreprocessRule
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketPreprocessRules)
 		data := b.Get([]byte(id))
 		if data == nil {
@@ -1199,7 +1287,7 @@ func (s *Store) GetPreprocessRule(id string) (*model.PreprocessRule, error) {
 
 func (s *Store) ListPreprocessRules() ([]*model.PreprocessRule, error) {
 	var list []*model.PreprocessRule
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketPreprocessRules)
 		return b.ForEach(func(k, v []byte) error {
 			var r model.PreprocessRule
@@ -1223,7 +1311,7 @@ func (s *Store) ListPreprocessRules() ([]*model.PreprocessRule, error) {
 }
 
 func (s *Store) DeletePreprocessRule(id string) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketPreprocessRules)
 		return b.Delete([]byte(id))
 	})
@@ -1232,9 +1320,6 @@ func (s *Store) DeletePreprocessRule(id string) error {
 // ================= 时序图表解析脚本管理 =================
 
 func (s *Store) SaveChartScript(rule *model.ChartScriptRule) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	if rule.ID == "" {
 		rule.ID = fmt.Sprintf("chart_script_%d", time.Now().UnixNano())
 	}
@@ -1248,7 +1333,7 @@ func (s *Store) SaveChartScript(rule *model.ChartScriptRule) error {
 		return err
 	}
 
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketChartScripts)
 		return b.Put([]byte(rule.ID), data)
 	})
@@ -1256,7 +1341,7 @@ func (s *Store) SaveChartScript(rule *model.ChartScriptRule) error {
 
 func (s *Store) GetChartScript(id string) (*model.ChartScriptRule, error) {
 	var r *model.ChartScriptRule
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketChartScripts)
 		data := b.Get([]byte(id))
 		if data == nil {
@@ -1269,7 +1354,7 @@ func (s *Store) GetChartScript(id string) (*model.ChartScriptRule, error) {
 
 func (s *Store) ListChartScripts() ([]*model.ChartScriptRule, error) {
 	var list []*model.ChartScriptRule
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketChartScripts)
 		return b.ForEach(func(k, v []byte) error {
 			var r model.ChartScriptRule
@@ -1290,7 +1375,7 @@ func (s *Store) ListChartScripts() ([]*model.ChartScriptRule, error) {
 }
 
 func (s *Store) DeleteChartScript(id string) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketChartScripts)
 		return b.Delete([]byte(id))
 	})
@@ -1510,7 +1595,7 @@ func (s *Store) SaveReport(rep *model.DiagnosisReport) error {
 		return fmt.Errorf("failed to marshal report meta: %w", err)
 	}
 
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketReports)
 		return b.Put([]byte(rep.ArchiveID), metaData)
 	})
@@ -1528,7 +1613,7 @@ func (s *Store) GetReport(archiveID string) (*model.DiagnosisReport, error) {
 
 	// 2. 降级兜底（兼容历史全量存储在 BoltDB 中的旧报告）
 	var rep *model.DiagnosisReport
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketReports)
 		data := b.Get([]byte(archiveID))
 		if data == nil {
@@ -1544,7 +1629,7 @@ func (s *Store) DeleteReport(archiveID string) error {
 	_ = os.Remove(s.reportFilePath(archiveID))
 
 	// 2. 删除 BoltDB 元数据
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketReports)
 		return b.Delete([]byte(archiveID))
 	})
@@ -1562,7 +1647,7 @@ func (s *Store) SaveHAConfig(cfg *config.HAConfig) error {
 	if err != nil {
 		return err
 	}
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketSettings)
 		return b.Put(keyHAConfig, data)
 	})
@@ -1571,7 +1656,7 @@ func (s *Store) SaveHAConfig(cfg *config.HAConfig) error {
 // GetHAConfig 读取持久化的高可用与网络配置
 func (s *Store) GetHAConfig() (*config.HAConfig, error) {
 	var cfg *config.HAConfig
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketSettings)
 		data := b.Get(keyHAConfig)
 		if data == nil {
@@ -1588,7 +1673,7 @@ func (s *Store) SaveRetentionConfig(cfg *model.RetentionConfig) error {
 	if err != nil {
 		return err
 	}
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketSettings)
 		return b.Put(keyRetentionConfig, data)
 	})
@@ -1604,7 +1689,7 @@ func (s *Store) GetRetentionConfig() (*model.RetentionConfig, error) {
 		AutoCleanEnabled:          true,
 		ExemptTags:                []string{"永久保留", "重要故障"},
 	}
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketSettings)
 		data := b.Get(keyRetentionConfig)
 		if data == nil {
@@ -1618,7 +1703,7 @@ func (s *Store) GetRetentionConfig() (*model.RetentionConfig, error) {
 // SetArchivePinned 设置归档包锁定保护状态
 func (s *Store) SetArchivePinned(archiveID string, pinned bool) (*model.LogArchive, error) {
 	var arc *model.LogArchive
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketArchives)
 		data := b.Get([]byte(archiveID))
 		if data == nil {
@@ -1645,7 +1730,7 @@ func (s *Store) SaveAlarm(a *model.Alarm) error {
 	if err != nil {
 		return err
 	}
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketAlarms)
 		return b.Put([]byte(a.ID), data)
 	})
@@ -1654,7 +1739,7 @@ func (s *Store) SaveAlarm(a *model.Alarm) error {
 // GetAlarm 根据 ID 获取告警
 func (s *Store) GetAlarm(id string) (*model.Alarm, error) {
 	var a *model.Alarm
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketAlarms)
 		data := b.Get([]byte(id))
 		if data == nil {
@@ -1668,7 +1753,7 @@ func (s *Store) GetAlarm(id string) (*model.Alarm, error) {
 // FindActiveAlarm 查找指定节点上尚未解除的同类型活跃告警 (用于聚合去重)
 func (s *Store) FindActiveAlarm(nodeID, alarmType string) (*model.Alarm, error) {
 	var target *model.Alarm
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketAlarms)
 		return b.ForEach(func(k, v []byte) error {
 			var a model.Alarm
@@ -1689,72 +1774,119 @@ func (s *Store) FindActiveAlarm(nodeID, alarmType string) (*model.Alarm, error) 
 
 // CreateOrAggregateAlarm 创建新告警，或对已存在的活跃告警执行频次累加与更新 (防止告警风暴)
 func (s *Store) CreateOrAggregateAlarm(in *model.Alarm) (*model.Alarm, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	existing, _ := s.FindActiveAlarm(in.NodeID, in.AlarmType)
-	if existing != nil {
-		// 已存在活跃告警，累加频次并更新最新时间与说明
-		existing.Count++
-		existing.LastOccurAt = time.Now()
-		existing.Message = in.Message
-		if in.Severity != "" {
-			existing.Severity = in.Severity
+	var result *model.Alarm
+	err := s.update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketAlarms)
+		if b == nil {
+			return errors.New("bucket alarms not found")
 		}
-		if in.Title != "" {
-			existing.Title = in.Title
-		}
-		if err := s.SaveAlarm(existing); err != nil {
-			return nil, err
-		}
-		return existing, nil
-	}
 
-	// 首次发生，生成新 ID
-	if in.ID == "" {
-		in.ID = fmt.Sprintf("alm_%d_%s", time.Now().UnixNano()/1e6, in.AlarmType)
-	}
-	if in.Status == "" {
-		in.Status = model.AlarmStatusActive
-	}
-	if in.Count <= 0 {
-		in.Count = 1
-	}
-	now := time.Now()
-	if in.FirstOccurAt.IsZero() {
-		in.FirstOccurAt = now
-	}
-	in.LastOccurAt = now
+		var existing *model.Alarm
+		c := b.Cursor()
+		for k, v := c.First(); k != nil; k, v = c.Next() {
+			var a model.Alarm
+			if err := json.Unmarshal(v, &a); err == nil {
+				if a.NodeID == in.NodeID && a.AlarmType == in.AlarmType && a.Status == model.AlarmStatusActive {
+					existing = &a
+					break
+				}
+			}
+		}
 
-	if err := s.SaveAlarm(in); err != nil {
-		return nil, err
-	}
-	return in, nil
+		now := time.Now()
+		if existing != nil {
+			existing.Count++
+			existing.LastOccurAt = now
+			existing.Message = in.Message
+			if in.Severity != "" {
+				existing.Severity = in.Severity
+			}
+			if in.Title != "" {
+				existing.Title = in.Title
+			}
+			data, err := json.Marshal(existing)
+			if err != nil {
+				return err
+			}
+			if err := b.Put([]byte(existing.ID), data); err != nil {
+				return err
+			}
+			result = existing
+			return nil
+		}
+
+		if in.ID == "" {
+			in.ID = fmt.Sprintf("alm_%d_%s", now.UnixNano()/1e6, in.AlarmType)
+		}
+		if in.Status == "" {
+			in.Status = model.AlarmStatusActive
+		}
+		if in.Count <= 0 {
+			in.Count = 1
+		}
+		if in.FirstOccurAt.IsZero() {
+			in.FirstOccurAt = now
+		}
+		in.LastOccurAt = now
+
+		data, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		if err := b.Put([]byte(in.ID), data); err != nil {
+			return err
+		}
+		result = in
+		return nil
+	})
+	return result, err
 }
 
 // ResolveAlarm 自动消警：将指定节点和类型的未恢复告警标记为 resolved
 func (s *Store) ResolveAlarm(nodeID, alarmType string) (*model.Alarm, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	var result *model.Alarm
+	err := s.update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketAlarms)
+		if b == nil {
+			return errors.New("bucket alarms not found")
+		}
 
-	existing, err := s.FindActiveAlarm(nodeID, alarmType)
-	if err != nil || existing == nil {
-		return nil, nil // 无活跃告警，无需消警
-	}
+		var existing *model.Alarm
+		c := b.Cursor()
+		for k, v := c.First(); k != nil; k, v = c.Next() {
+			var a model.Alarm
+			if err := json.Unmarshal(v, &a); err == nil {
+				if a.NodeID == nodeID && a.AlarmType == alarmType && a.Status == model.AlarmStatusActive {
+					existing = &a
+					break
+				}
+			}
+		}
 
-	now := time.Now()
-	existing.Status = model.AlarmStatusResolved
-	existing.ResolvedAt = &now
-	if err := s.SaveAlarm(existing); err != nil {
-		return nil, err
-	}
-	return existing, nil
+		if existing == nil {
+			return nil
+		}
+
+		now := time.Now()
+		existing.Status = model.AlarmStatusResolved
+		existing.ResolvedAt = &now
+		data, err := json.Marshal(existing)
+		if err != nil {
+			return err
+		}
+		if err := b.Put([]byte(existing.ID), data); err != nil {
+			return err
+		}
+		result = existing
+		return nil
+	})
+	return result, err
 }
 
 // ListAlarms 查询告警列表 (按最后发生时间倒序)，支持 statusFilter (active / resolved / all)
 func (s *Store) ListAlarms(statusFilter string) ([]*model.Alarm, error) {
 	var list []*model.Alarm
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketAlarms)
 		return b.ForEach(func(k, v []byte) error {
 			var a model.Alarm
@@ -1804,7 +1936,7 @@ func (s *Store) ManualResolveAlarm(id string) error {
 
 // DeleteAlarm 删除一条告警
 func (s *Store) DeleteAlarm(id string) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketAlarms)
 		return b.Delete([]byte(id))
 	})
@@ -1812,40 +1944,35 @@ func (s *Store) DeleteAlarm(id string) error {
 
 // ClearResolvedAlarms 清理全部已恢复的历史告警
 func (s *Store) ClearResolvedAlarms() (int, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	var toDelete [][]byte
-	err := s.db.View(func(tx *bolt.Tx) error {
+	var count int
+	err := s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketAlarms)
-		return b.ForEach(func(k, v []byte) error {
+		if b == nil {
+			return errors.New("bucket alarms not found")
+		}
+		var toDelete [][]byte
+		c := b.Cursor()
+		for k, v := c.First(); k != nil; k, v = c.Next() {
 			var a model.Alarm
 			if err := json.Unmarshal(v, &a); err == nil {
 				if a.Status == model.AlarmStatusResolved {
 					toDelete = append(toDelete, k)
 				}
 			}
-			return nil
-		})
-	})
-	if err != nil {
-		return 0, err
-	}
-
-	err = s.db.Update(func(tx *bolt.Tx) error {
-		b := tx.Bucket(bucketAlarms)
+		}
 		for _, k := range toDelete {
 			_ = b.Delete(k)
+			count++
 		}
 		return nil
 	})
-	return len(toDelete), err
+	return count, err
 }
 
 // GetAlarmSummary 统计活跃告警数据
 func (s *Store) GetAlarmSummary() model.AlarmSummary {
 	var sum model.AlarmSummary
-	_ = s.db.View(func(tx *bolt.Tx) error {
+	_ = s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketAlarms)
 		return b.ForEach(func(k, v []byte) error {
 			var a model.Alarm
@@ -1883,7 +2010,7 @@ func (s *Store) SaveAIConfig(cfg *model.AIConfig) error {
 	if err != nil {
 		return err
 	}
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketSettings)
 		return b.Put(keyAIConfig, data)
 	})
@@ -1892,7 +2019,7 @@ func (s *Store) SaveAIConfig(cfg *model.AIConfig) error {
 // GetAIConfig 读取 AI 配置
 func (s *Store) GetAIConfig() (*model.AIConfig, error) {
 	var cfg *model.AIConfig
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketSettings)
 		data := b.Get(keyAIConfig)
 		if data == nil {
@@ -1909,7 +2036,7 @@ func (s *Store) SaveAIGlossary(terms []model.AIGlossaryTerm) error {
 	if err != nil {
 		return err
 	}
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketSettings)
 		return b.Put(keyAIGlossary, data)
 	})
@@ -1918,7 +2045,7 @@ func (s *Store) SaveAIGlossary(terms []model.AIGlossaryTerm) error {
 // GetAIGlossary 读取企业专有术语表
 func (s *Store) GetAIGlossary() ([]model.AIGlossaryTerm, error) {
 	var terms []model.AIGlossaryTerm
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketSettings)
 		data := b.Get(keyAIGlossary)
 		if data == nil {
@@ -1935,7 +2062,7 @@ func (s *Store) SaveAIWorkflows(wfs []model.AIWorkflowDefinition) error {
 	if err != nil {
 		return err
 	}
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketSettings)
 		return b.Put(keyAIWorkflows, data)
 	})
@@ -1944,7 +2071,7 @@ func (s *Store) SaveAIWorkflows(wfs []model.AIWorkflowDefinition) error {
 // GetAIWorkflows 读取业务流程定义
 func (s *Store) GetAIWorkflows() ([]model.AIWorkflowDefinition, error) {
 	var wfs []model.AIWorkflowDefinition
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketSettings)
 		data := b.Get(keyAIWorkflows)
 		if data == nil {
@@ -1961,7 +2088,7 @@ func (s *Store) SaveAINoiseRules(rules []model.AINoiseRule) error {
 	if err != nil {
 		return err
 	}
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketSettings)
 		return b.Put(keyAINoiseRules, data)
 	})
@@ -1970,7 +2097,7 @@ func (s *Store) SaveAINoiseRules(rules []model.AINoiseRule) error {
 // GetAINoiseRules 读取误报过滤规则
 func (s *Store) GetAINoiseRules() ([]model.AINoiseRule, error) {
 	var rules []model.AINoiseRule
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketSettings)
 		data := b.Get(keyAINoiseRules)
 		if data == nil {
@@ -2163,7 +2290,7 @@ func (s *Store) SaveCategory(c *model.ComponentCategory) error {
 	if err != nil {
 		return err
 	}
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketCategories)
 		return b.Put([]byte(c.ID), data)
 	})
@@ -2171,7 +2298,7 @@ func (s *Store) SaveCategory(c *model.ComponentCategory) error {
 
 func (s *Store) GetCategory(id string) (*model.ComponentCategory, error) {
 	var c *model.ComponentCategory
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketCategories)
 		data := b.Get([]byte(id))
 		if data == nil {
@@ -2185,7 +2312,7 @@ func (s *Store) GetCategory(id string) (*model.ComponentCategory, error) {
 func (s *Store) GetCategoryByName(name string) (*model.ComponentCategory, error) {
 	var found *model.ComponentCategory
 	trimmed := strings.ToLower(strings.TrimSpace(name))
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketCategories)
 		if b == nil {
 			return nil
@@ -2212,7 +2339,7 @@ func (s *Store) GetCategoryByName(name string) (*model.ComponentCategory, error)
 
 func (s *Store) ListCategories() ([]*model.ComponentCategory, error) {
 	var list []*model.ComponentCategory
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketCategories)
 		if b == nil {
 			return nil
@@ -2246,7 +2373,7 @@ func (s *Store) DeleteCategory(id string) error {
 	if cat.IsBuiltin || strings.EqualFold(cat.Name, "Generic") {
 		return errors.New("系统内置 Generic 分类禁止删除")
 	}
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketCategories)
 		return b.Delete([]byte(id))
 	})

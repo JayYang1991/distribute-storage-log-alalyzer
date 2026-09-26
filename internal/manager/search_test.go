@@ -173,7 +173,7 @@ func TestFileContentPagingAndHasMore(t *testing.T) {
 	srv.handleArchiveItem(w, req)
 
 	if w.Code != http.StatusOK {
-		t.Fatalf("file-content 预期 200，实际: %d", w.Code)
+		t.Fatalf("file-content 预期 200，实际: %d, body: %s", w.Code, w.Body.String())
 	}
 
 	var data map[string]interface{}

@@ -6,6 +6,7 @@ import (
 	"context"
 	"io"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -697,6 +698,11 @@ func searchChunk(ctx context.Context, fullPath, relPath string, chunk fileChunk,
 		ring.push(lineBytes)
 	}
 
+	if sErr := scanner.Err(); sErr != nil {
+		res.err = sErr
+		log.Printf("[Search] 分块 [%d-%d] 扫描中断/错误: %v", chunk.startOff, chunk.endOff, sErr)
+	}
+
 	for _, p := range pending {
 		res.hits = append(res.hits, p.hit)
 	}
@@ -977,6 +983,10 @@ func searchInSingleFile(ctx context.Context, fullPath, relPath string, reg *rege
 
 		// 5. 将当前行推入前序环形缓冲区
 		ring.push(lineBytes)
+	}
+
+	if sErr := scanner.Err(); sErr != nil {
+		log.Printf("[Search] 文件 %s 扫描中断/错误: %v", relPath, sErr)
 	}
 
 	// 处理尾部未填满的 pending hits

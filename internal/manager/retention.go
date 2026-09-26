@@ -34,6 +34,7 @@ func (s *Server) DeleteArchiveStorageAndMeta(archive *model.LogArchive) error {
 		client := &http.Client{Timeout: 15 * time.Second}
 		req, reqErr := http.NewRequest(http.MethodDelete, cleanURL, nil)
 		if reqErr == nil {
+			req.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
 			resp, respErr := client.Do(req)
 			if respErr == nil {
 				_ = resp.Body.Close()

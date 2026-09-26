@@ -354,7 +354,7 @@ const app = {
     box.innerHTML = `
       <span class="search-recent-title">⏱️ 历史检索:</span>
       ${this.recentSearches.map(kw => `
-        <span class="search-chip" onclick="app.fillAndSearch('${this.escape(kw)}')">${this.escape(kw)}</span>
+        <span class="search-chip" data-kw="${this.escape(kw)}" onclick="app.fillAndSearch(this.dataset.kw)">${this.escape(kw)}</span>
       `).join("")}
       <span class="search-chip-clear" onclick="app.clearRecentSearches()" title="清空搜索历史">清空</span>
     `;

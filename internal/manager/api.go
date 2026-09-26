@@ -37,13 +37,20 @@ import (
 	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
+type SessionInfo struct {
+	Username  string    `json:"username"`
+	Role      string    `json:"role"`
+	CreatedAt time.Time `json:"created_at"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
 type Server struct {
 	cfg                  *config.Config
 	store                *store.Store
 	scheduler            *Scheduler
 	ha                   *HAManager
 	aiSvc                *ai.Service
-	sessions             sync.Map // token -> username
+	sessions             sync.Map // token -> SessionInfo (兼容量化兼容 string)
 	server               *http.Server
 	staticFS             http.FileSystem
 	httpClient           *http.Client
@@ -66,7 +73,7 @@ func NewServer(cfg *config.Config, s *store.Store, staticFS http.FileSystem) *Se
 	srv := &Server{
 		cfg:       cfg,
 		store:     s,
-		scheduler: NewScheduler(s),
+		scheduler: NewScheduler(s, cfg.ClusterToken),
 		ha:        NewHAManager(cfg, s),
 		aiSvc:     aiService,
 		staticFS:  staticFS,
@@ -125,6 +132,9 @@ func (s *Server) Start(ctx context.Context) error {
 
 	// 启动业务计算节点心跳存活与自动故障告警监控协程
 	go s.startNodeHealthAndAlarmMonitor(ctx)
+
+	// 启动登录会话后台过期清理协程 (24h 过期)
+	go s.startSessionCleanup(ctx)
 
 	mux := http.NewServeMux()
 
@@ -240,7 +250,7 @@ func (s *Server) Start(ctx context.Context) error {
 	addr := fmt.Sprintf("%s:%d", s.cfg.ListenHost, s.cfg.Port)
 	s.server = &http.Server{
 		Addr:    addr,
-		Handler: s.corsMiddleware(mux),
+		Handler: s.corsMiddleware(s.haStateGuardMiddleware(mux)),
 	}
 
 	log.Printf("[Manager] 管理组件控制台已启动: http://%s (广播地址: %s)", addr, s.cfg.AdvertiseIP)
@@ -276,6 +286,63 @@ func (s *Server) corsMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+// haStateGuardMiddleware 高可用状态守卫中间件：当本节点为 Standby 备机时，严禁就地写入任何业务数据，防止下次同步被主节点快照冲刷覆盖
+func (s *Server) haStateGuardMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 放行只读方法 (GET, HEAD, OPTIONS)
+		if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		// 放行内部集群通信、探针与 HA 同步控制接口
+		path := r.URL.Path
+		if strings.HasPrefix(path, "/api/ha/") ||
+			strings.HasPrefix(path, "/api/cluster/") ||
+			strings.HasPrefix(path, "/api/alarms/report") ||
+			path == "/healthz" || path == "/readyz" {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		// 检查当前节点是否为 Active 活跃主节点
+		if s.ha != nil && !s.ha.IsActive() {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.Header().Set("X-HA-Role", "standby")
+			w.WriteHeader(http.StatusMisdirectedRequest)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"error":   "当前节点为高可用备用节点 (Standby)，处于只读锁定保护状态，严禁写入数据。请连接活跃管理节点执行操作。",
+				"ha_role": "standby",
+			})
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+
+// startSessionCleanup 定时清理过期的登录 Session Token (默认 24h 有效期)
+func (s *Server) startSessionCleanup(ctx context.Context) {
+	ticker := time.NewTicker(30 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			now := time.Now()
+			s.sessions.Range(func(key, val interface{}) bool {
+				if info, ok := val.(SessionInfo); ok {
+					if now.After(info.ExpiresAt) {
+						s.sessions.Delete(key)
+					}
+				}
+				return true
+			})
+		}
+	}
+}
+
 func (s *Server) authenticate(r *http.Request) (*model.User, error) {
 	token := r.Header.Get("Authorization")
 	token = strings.TrimPrefix(token, "Bearer ")
@@ -299,10 +366,22 @@ func (s *Server) authenticate(r *http.Request) (*model.User, error) {
 
 	val, ok := s.sessions.Load(token)
 	if ok {
-		username := val.(string)
+		var username string
+		if info, isInfo := val.(SessionInfo); isInfo {
+			if time.Now().After(info.ExpiresAt) {
+				s.sessions.Delete(token)
+				return nil, fmt.Errorf("登录会话已过期，请重新登录")
+			}
+			username = info.Username
+		} else if u, isStr := val.(string); isStr {
+			username = u
+		}
 		user, err := s.store.GetUserByUsername(username)
 		if err != nil {
 			return nil, fmt.Errorf("用户不存在")
+		}
+		if user.Status != "" && user.Status != "active" {
+			return nil, fmt.Errorf("该用户已被禁用")
 		}
 		return user, nil
 	}
@@ -353,11 +432,26 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 生成 Session Token
+	// 生成 Session Token (默认 24 小时过期)
 	b := make([]byte, 24)
 	_, _ = rand.Read(b)
 	token := hex.EncodeToString(b)
-	s.sessions.Store(token, user.Username)
+	now := time.Now()
+	s.sessions.Store(token, SessionInfo{
+		Username:  user.Username,
+		Role:      user.Role,
+		CreatedAt: now,
+		ExpiresAt: now.Add(24 * time.Hour),
+	})
+
+	// 设置 session_token Cookie，有效期 24 小时
+	http.SetCookie(w, &http.Cookie{
+		Name:     "session_token",
+		Value:    token,
+		Path:     "/",
+		MaxAge:   86400,
+		HttpOnly: true,
+	})
 
 	// 更新使用量
 	if usage, err := s.store.CalculateUserStorageUsage(user.Username); err == nil {
@@ -376,9 +470,23 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if token == "" {
+		if cookie, err := r.Cookie("session_token"); err == nil {
+			token = cookie.Value
+		}
+	}
 	if token != "" {
 		s.sessions.Delete(token)
 	}
+	// 清理客户端 Cookie
+	http.SetCookie(w, &http.Cookie{
+		Name:     "session_token",
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		Expires:  time.Unix(0, 0),
+		HttpOnly: true,
+	})
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -589,6 +697,15 @@ func (s *Server) handleUserItem(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		// 销毁该被删除用户在内存中的所有活跃登录 Token
+		s.sessions.Range(func(key, val interface{}) bool {
+			if info, ok := val.(SessionInfo); ok && info.Username == targetUsername {
+				s.sessions.Delete(key)
+			} else if u, ok := val.(string); ok && u == targetUsername {
+				s.sessions.Delete(key)
+			}
+			return true
+		})
 		w.WriteHeader(http.StatusOK)
 	default:
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -890,7 +1007,12 @@ func (s *Server) handleRemoveNode(w http.ResponseWriter, r *http.Request, nodeID
 			} else {
 				dlURL := fmt.Sprintf("http://%s:%d/api/worker/storage/download-archive?username=%s&filename=%s",
 					originNode.IP, originNode.Port, url.QueryEscape(arc.Username), url.QueryEscape(arc.Filename))
-				resp, err := s.httpClient.Get(dlURL)
+				req, err := http.NewRequest(http.MethodGet, dlURL, nil)
+				if err != nil {
+					continue
+				}
+				req.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
+				resp, err := s.httpClient.Do(req)
 				if err != nil || resp.StatusCode != http.StatusOK {
 					if resp != nil {
 						resp.Body.Close()
@@ -922,9 +1044,12 @@ func (s *Server) handleRemoveNode(w http.ResponseWriter, r *http.Request, nodeID
 				if originNode.IP != "" && originNode.Port > 0 {
 					cleanURL := fmt.Sprintf("http://%s:%d/api/worker/storage/clean-archive?username=%s&archive_id=%s&filename=%s",
 						originNode.IP, originNode.Port, url.QueryEscape(arc.Username), url.QueryEscape(arc.ID), url.QueryEscape(arc.Filename))
-					cleanReq, _ := http.NewRequest(http.MethodPost, cleanURL, nil)
-					client := &http.Client{Timeout: 5 * time.Second}
-					_, _ = client.Do(cleanReq)
+					cleanReq, err := http.NewRequest(http.MethodPost, cleanURL, nil)
+					if err == nil {
+						cleanReq.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
+						client := &http.Client{Timeout: 5 * time.Second}
+						_, _ = client.Do(cleanReq)
+					}
 				}
 			}
 		}
@@ -956,9 +1081,12 @@ func (s *Server) handleRemoveNode(w http.ResponseWriter, r *http.Request, nodeID
 			if originNode.IP != "" && originNode.Port > 0 {
 				cleanURL := fmt.Sprintf("http://%s:%d/api/worker/storage/clean-archive?username=%s&archive_id=%s&filename=%s",
 					originNode.IP, originNode.Port, url.QueryEscape(arc.Username), url.QueryEscape(arc.ID), url.QueryEscape(arc.Filename))
-				cleanReq, _ := http.NewRequest(http.MethodPost, cleanURL, nil)
-				client := &http.Client{Timeout: 5 * time.Second}
-				_, _ = client.Do(cleanReq)
+				cleanReq, err := http.NewRequest(http.MethodPost, cleanURL, nil)
+				if err == nil {
+					cleanReq.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
+					client := &http.Client{Timeout: 5 * time.Second}
+					_, _ = client.Do(cleanReq)
+				}
 			}
 			_ = s.store.DeleteArchive(arc.ID, arc.Username, true)
 		}
@@ -1579,6 +1707,7 @@ func (s *Server) forwardUploadToWorker(node *model.Node, file io.Reader, filenam
 		return nil, err
 	}
 	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
 
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
@@ -1689,6 +1818,11 @@ func (s *Server) handleUploadArchive(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("上传文件解析失败: %v", err), http.StatusBadRequest)
 		return
 	}
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+	}()
 
 	file, header, err := r.FormFile("file")
 	if err != nil {
@@ -1872,30 +2006,34 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 		if archive.StorageNodeIP != "" && archive.StorageNodePort > 0 && archive.StorageNodeID != "manager_primary" {
 			reqURL := fmt.Sprintf("http://%s:%d/api/worker/storage/tree-nodes?archive_id=%s&extract_path=%s&dir=%s",
 				archive.StorageNodeIP, archive.StorageNodePort, archive.ID, url.QueryEscape(archive.ExtractPath), url.QueryEscape(subDir))
-			resp, err := s.httpClient.Get(reqURL)
+			req, err := http.NewRequest(http.MethodGet, reqURL, nil)
 			if err == nil {
-				if resp.StatusCode == http.StatusOK {
-					var remoteNodes []*model.TreeNodeItem
-					if err := json.NewDecoder(resp.Body).Decode(&remoteNodes); err == nil {
-						resp.Body.Close()
-						remoteSubs := make([]model.SubArchiveItem, 0)
-						for _, rn := range remoteNodes {
-							if rn.IsDirectory {
-								remoteSubs = append(remoteSubs, model.SubArchiveItem{
-									Name:       rn.Name,
-									Path:       rn.RelativePath,
-									TotalFiles: rn.ChildCount,
-									TotalSize:  rn.Size,
-									HasNested:  rn.ChildCount > 0,
-								})
+				req.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
+				resp, err := s.httpClient.Do(req)
+				if err == nil {
+					if resp.StatusCode == http.StatusOK {
+						var remoteNodes []*model.TreeNodeItem
+						if err := json.NewDecoder(resp.Body).Decode(&remoteNodes); err == nil {
+							resp.Body.Close()
+							remoteSubs := make([]model.SubArchiveItem, 0)
+							for _, rn := range remoteNodes {
+								if rn.IsDirectory {
+									remoteSubs = append(remoteSubs, model.SubArchiveItem{
+										Name:       rn.Name,
+										Path:       rn.RelativePath,
+										TotalFiles: rn.ChildCount,
+										TotalSize:  rn.Size,
+										HasNested:  rn.ChildCount > 0,
+									})
+								}
 							}
+							w.Header().Set("Content-Type", "application/json")
+							_ = json.NewEncoder(w).Encode(remoteSubs)
+							return
 						}
-						w.Header().Set("Content-Type", "application/json")
-						_ = json.NewEncoder(w).Encode(remoteSubs)
-						return
 					}
+					resp.Body.Close()
 				}
-				resp.Body.Close()
 			}
 		}
 
@@ -1968,18 +2106,22 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 		if archive.StorageNodeIP != "" && archive.StorageNodePort > 0 && archive.StorageNodeID != "manager_primary" {
 			reqURL := fmt.Sprintf("http://%s:%d/api/worker/storage/tree-nodes?archive_id=%s&extract_path=%s&dir=%s",
 				archive.StorageNodeIP, archive.StorageNodePort, archive.ID, url.QueryEscape(archive.ExtractPath), url.QueryEscape(subDir))
-			resp, err := s.httpClient.Get(reqURL)
+			req, err := http.NewRequest(http.MethodGet, reqURL, nil)
 			if err == nil {
-				if resp.StatusCode == http.StatusOK {
-					var remoteNodes []*model.TreeNodeItem
-					if err := json.NewDecoder(resp.Body).Decode(&remoteNodes); err == nil {
-						resp.Body.Close()
-						w.Header().Set("Content-Type", "application/json")
-						_ = json.NewEncoder(w).Encode(remoteNodes)
-						return
+				req.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
+				resp, err := s.httpClient.Do(req)
+				if err == nil {
+					if resp.StatusCode == http.StatusOK {
+						var remoteNodes []*model.TreeNodeItem
+						if err := json.NewDecoder(resp.Body).Decode(&remoteNodes); err == nil {
+							resp.Body.Close()
+							w.Header().Set("Content-Type", "application/json")
+							_ = json.NewEncoder(w).Encode(remoteNodes)
+							return
+						}
 					}
+					resp.Body.Close()
 				}
-				resp.Body.Close()
 			}
 		}
 
@@ -2153,7 +2295,14 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 			}
 			payloadBytes, _ := json.Marshal(execPayload)
 			url := fmt.Sprintf("http://%s:%d/api/worker/chart/execute", archive.StorageNodeIP, archive.StorageNodePort)
-			postResp, err := s.httpClient.Post(url, "application/json", bytes.NewReader(payloadBytes))
+			postReq, err := http.NewRequestWithContext(r.Context(), http.MethodPost, url, bytes.NewReader(payloadBytes))
+			if err != nil {
+				http.Error(w, "构造请求失败: "+err.Error(), http.StatusInternalServerError)
+				return
+			}
+			postReq.Header.Set("Content-Type", "application/json")
+			postReq.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
+			postResp, err := s.httpClient.Do(postReq)
 			if err != nil {
 				http.Error(w, "业务节点连接失败: "+err.Error(), http.StatusBadGateway)
 				return
@@ -2210,15 +2359,19 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 			url := fmt.Sprintf("http://%s:%d/api/worker/storage/file-content?path=%s&extract_path=%s&start_line=%s&limit=%s",
 				archive.StorageNodeIP, archive.StorageNodePort, url.QueryEscape(relPath), url.QueryEscape(archive.ExtractPath),
 				r.URL.Query().Get("start_line"), r.URL.Query().Get("limit"))
-			resp, err := s.httpClient.Get(url)
+			req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, url, nil)
 			if err == nil {
-				if resp.StatusCode == http.StatusOK {
-					defer resp.Body.Close()
-					w.Header().Set("Content-Type", "application/json")
-					_, _ = io.Copy(w, resp.Body)
-					return
+				req.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
+				resp, err := s.httpClient.Do(req)
+				if err == nil {
+					if resp.StatusCode == http.StatusOK {
+						defer resp.Body.Close()
+						w.Header().Set("Content-Type", "application/json")
+						_, _ = io.Copy(w, resp.Body)
+						return
+					}
+					resp.Body.Close()
 				}
-				resp.Body.Close()
 			}
 		}
 
@@ -2269,28 +2422,32 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 		if archive.StorageNodeIP != "" && archive.StorageNodePort > 0 && archive.StorageNodeID != "manager_primary" {
 			remoteURL := fmt.Sprintf("http://%s:%d/api/worker/storage/download-file?path=%s&extract_path=%s",
 				archive.StorageNodeIP, archive.StorageNodePort, url.QueryEscape(relPath), url.QueryEscape(archive.ExtractPath))
-			resp, err := s.httpClient.Get(remoteURL)
+			req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, remoteURL, nil)
 			if err == nil {
-				if resp.StatusCode == http.StatusOK {
-					defer resp.Body.Close()
-					fileName := filepath.Base(relPath)
-					if cd := resp.Header.Get("Content-Disposition"); cd != "" {
-						w.Header().Set("Content-Disposition", cd)
-					} else {
-						w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, fileName))
+				req.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
+				resp, err := s.httpClient.Do(req)
+				if err == nil {
+					if resp.StatusCode == http.StatusOK {
+						defer resp.Body.Close()
+						fileName := filepath.Base(relPath)
+						if cd := resp.Header.Get("Content-Disposition"); cd != "" {
+							w.Header().Set("Content-Disposition", cd)
+						} else {
+							w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, fileName))
+						}
+						if ct := resp.Header.Get("Content-Type"); ct != "" {
+							w.Header().Set("Content-Type", ct)
+						} else {
+							w.Header().Set("Content-Type", "application/octet-stream")
+						}
+						if cl := resp.Header.Get("Content-Length"); cl != "" {
+							w.Header().Set("Content-Length", cl)
+						}
+						_, _ = io.Copy(w, resp.Body)
+						return
 					}
-					if ct := resp.Header.Get("Content-Type"); ct != "" {
-						w.Header().Set("Content-Type", ct)
-					} else {
-						w.Header().Set("Content-Type", "application/octet-stream")
-					}
-					if cl := resp.Header.Get("Content-Length"); cl != "" {
-						w.Header().Set("Content-Length", cl)
-					}
-					_, _ = io.Copy(w, resp.Body)
-					return
+					resp.Body.Close()
 				}
-				resp.Body.Close()
 			}
 		}
 
@@ -2330,30 +2487,31 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 				archive.StorageNodeIP, archive.StorageNodePort, url.QueryEscape(archive.Username), url.QueryEscape(archive.Filename))
 			proxyReq, pErr := http.NewRequestWithContext(r.Context(), http.MethodGet, remoteURL, nil)
 			if pErr == nil {
+				proxyReq.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
 				resp, err := s.httpClient.Do(proxyReq)
 				if err == nil {
 					if resp.StatusCode == http.StatusOK {
-					defer resp.Body.Close()
-					if cd := resp.Header.Get("Content-Disposition"); cd != "" {
-						w.Header().Set("Content-Disposition", cd)
-					} else {
-						w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, archive.Filename))
+						defer resp.Body.Close()
+						if cd := resp.Header.Get("Content-Disposition"); cd != "" {
+							w.Header().Set("Content-Disposition", cd)
+						} else {
+							w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, archive.Filename))
+						}
+						if ct := resp.Header.Get("Content-Type"); ct != "" {
+							w.Header().Set("Content-Type", ct)
+						} else {
+							w.Header().Set("Content-Type", "application/octet-stream")
+						}
+						if cl := resp.Header.Get("Content-Length"); cl != "" {
+							w.Header().Set("Content-Length", cl)
+						}
+						_, _ = io.Copy(w, resp.Body)
+						return
 					}
-					if ct := resp.Header.Get("Content-Type"); ct != "" {
-						w.Header().Set("Content-Type", ct)
-					} else {
-						w.Header().Set("Content-Type", "application/octet-stream")
-					}
-					if cl := resp.Header.Get("Content-Length"); cl != "" {
-						w.Header().Set("Content-Length", cl)
-					}
-					_, _ = io.Copy(w, resp.Body)
-					return
+					resp.Body.Close()
 				}
-				resp.Body.Close()
 			}
 		}
-	}
 
 		archiveDir := s.store.GetUserArchiveDir(archive.Username)
 		fullPath := filepath.Join(archiveDir, archive.Filename)
@@ -2523,22 +2681,26 @@ func (s *Server) getArchiveFiles(archive *model.LogArchive) []*model.LogFileItem
 	if archive.StorageNodeIP != "" && archive.StorageNodePort > 0 && archive.StorageNodeID != "manager_primary" {
 		reqURL := fmt.Sprintf("http://%s:%d/api/worker/storage/files?archive_id=%s&extract_path=%s",
 			archive.StorageNodeIP, archive.StorageNodePort, archive.ID, url.QueryEscape(archive.ExtractPath))
-		resp, err := s.httpClient.Get(reqURL)
+		req, err := http.NewRequest(http.MethodGet, reqURL, nil)
 		if err == nil {
-			if resp.StatusCode == http.StatusOK {
-				var remoteFiles []*model.LogFileItem
-				if err := json.NewDecoder(resp.Body).Decode(&remoteFiles); err == nil {
-					resp.Body.Close()
-					filtered := make([]*model.LogFileItem, 0, len(remoteFiles))
-					for _, f := range remoteFiles {
-						if !model.IsInternalIndexFile(f.RelativePath) {
-							filtered = append(filtered, f)
+			req.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
+			resp, err := s.httpClient.Do(req)
+			if err == nil {
+				if resp.StatusCode == http.StatusOK {
+					var remoteFiles []*model.LogFileItem
+					if err := json.NewDecoder(resp.Body).Decode(&remoteFiles); err == nil {
+						resp.Body.Close()
+						filtered := make([]*model.LogFileItem, 0, len(remoteFiles))
+						for _, f := range remoteFiles {
+							if !model.IsInternalIndexFile(f.RelativePath) {
+								filtered = append(filtered, f)
+							}
 						}
+						return filtered
 					}
-					return filtered
 				}
+				resp.Body.Close()
 			}
-			resp.Body.Close()
 		}
 	}
 
@@ -2626,7 +2788,16 @@ func (s *Server) ReDiagnoseArchive(archive *model.LogArchive) (*model.DiagnosisR
 		data, _ := json.Marshal(reqBody)
 		url := fmt.Sprintf("http://%s:%d/api/worker/tasks/diagnose", archive.StorageNodeIP, archive.StorageNodePort)
 		client := &http.Client{Timeout: 10 * time.Minute}
-		resp, err := client.Post(url, "application/json", bytes.NewReader(data))
+		req, rErr := http.NewRequest(http.MethodPost, url, bytes.NewReader(data))
+		var resp *http.Response
+		var err error
+		if rErr == nil {
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
+			resp, err = client.Do(req)
+		} else {
+			err = rErr
+		}
 		if err == nil {
 			defer resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
@@ -2864,6 +3035,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		req, reqErr := http.NewRequestWithContext(r.Context(), "POST", url, bytes.NewReader(data))
 		if reqErr == nil {
 			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
 			resp, err := http.DefaultClient.Do(req)
 			if err == nil {
 				if resp.StatusCode == http.StatusOK {
@@ -4415,7 +4587,7 @@ func (s *Server) handleHAHeartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 	// 验证集群通信 Token
 	token := r.Header.Get("X-Cluster-Token")
-	if token != "" && token != s.cfg.ClusterToken {
+	if token != s.cfg.ClusterToken {
 		http.Error(w, "Unauthorized cluster token", http.StatusUnauthorized)
 		return
 	}
@@ -4678,6 +4850,11 @@ func (s *Server) handleAlarms(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAlarmSummary(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	user, err := s.authenticate(r)
+	if err != nil || user == nil {
+		http.Error(w, "请先登录", http.StatusUnauthorized)
 		return
 	}
 	sum := s.store.GetAlarmSummary()
@@ -5072,6 +5249,11 @@ func (s *Server) handleSystemUpgrade(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "解析上传表单失败: "+err.Error(), http.StatusBadRequest)
 		return
 	}
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+	}()
 
 	file, header, err := r.FormFile("package")
 	if err != nil {
@@ -5517,6 +5699,11 @@ func (s *Server) handleChartScripts(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "解析表单数据失败: "+err.Error(), http.StatusBadRequest)
 				return
 			}
+			defer func() {
+				if r.MultipartForm != nil {
+					_ = r.MultipartForm.RemoveAll()
+				}
+			}()
 			rule.Name = strings.TrimSpace(r.FormValue("name"))
 			rule.FilePattern = strings.TrimSpace(r.FormValue("file_pattern"))
 			rule.Interpreter = strings.TrimSpace(r.FormValue("interpreter"))
@@ -6090,6 +6277,11 @@ func (s *Server) handleAINoiseImport(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "文件解析失败: "+err.Error(), http.StatusBadRequest)
 			return
 		}
+		defer func() {
+			if r.MultipartForm != nil {
+				_ = r.MultipartForm.RemoveAll()
+			}
+		}()
 		file, header, err := r.FormFile("file")
 		if err != nil {
 			http.Error(w, "未找到上传的文件(表单字段名需为 file): "+err.Error(), http.StatusBadRequest)

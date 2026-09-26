@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path"
 	"path/filepath"
@@ -330,7 +331,10 @@ func (e *Engine) DiagnoseDirectory(archiveID, userID, archiveName, rootDir strin
 				}
 
 				events, fMin, fMax, err := e.diagnoseFileWithPlan(archiveID, task.relPath, task.fullPath, remain, plan)
-				if err == nil {
+				if err != nil {
+					log.Printf("[Diagnose] 文件 %s 诊断扫描异常/中断 (如单行过长或I/O错误): %v", task.relPath, err)
+				}
+				if len(events) > 0 || !fMin.IsZero() || !fMax.IsZero() {
 					mu.Lock()
 					if !fMin.IsZero() {
 						if arcMinTime.IsZero() || fMin.Before(arcMinTime) {
