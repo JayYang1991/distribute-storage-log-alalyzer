@@ -148,5 +148,9 @@ func LoadConfig(path string) (*Config, error) {
 	if err := json.Unmarshal(data, cfg); err != nil {
 		return nil, err
 	}
+	// 平滑升级防御：若用户旧配置文件中 cluster_token 字段缺失或为空字符串，自动回填默认集群通信 Token
+	if cfg.ClusterToken == "" {
+		cfg.ClusterToken = "dist-log-cluster-secret-token"
+	}
 	return cfg, nil
 }
