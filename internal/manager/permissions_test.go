@@ -274,3 +274,150 @@ func TestFineGrainedPermissions(t *testing.T) {
 
 	t.Log("✔ 用户细分权限控制（增、删、改、查规则）单元测试全量验证通过！")
 }
+
+// TestUserArchiveViewAndSelfDeletePermissions 验证：
+// 1. 普通用户默认具备上传与查看日志权限；
+// 2. 普通用户可以查看其他用户上传的日志；
+// 3. 用户对自己上传的日志默认拥有删除权限；
+// 4. 普通用户无权删除其他用户上传的日志。
+func TestUserArchiveViewAndSelfDeletePermissions(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "archive_perm_test_*")
+	if err != nil {
+		t.Fatalf("Failed to create temp dir: %v", err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	cfg := config.DefaultConfig()
+	cfg.DataDir = tempDir
+	cfg.InitialAdmin.Username = "admin"
+	cfg.InitialAdmin.Password = "admin123"
+
+	st, err := store.NewStore(cfg)
+	if err != nil {
+		t.Fatalf("Failed to init store: %v", err)
+	}
+	defer st.Close()
+
+	server := NewServer(cfg, st, nil)
+
+	// 初始化两个普通用户 alice 和 bob，未显式配置任何特殊 permissions
+	_ = st.SaveUser(&model.User{
+		ID:          "usr_alice",
+		Username:    "alice",
+		Role:        model.RoleUser,
+		Status:      "active",
+		Permissions: nil, // 未显式配置，应默认具备基础查看和上传权限
+	})
+	_ = st.SaveUser(&model.User{
+		ID:          "usr_bob",
+		Username:    "bob",
+		Role:        model.RoleUser,
+		Status:      "active",
+		Permissions: nil,
+	})
+
+	aliceToken := "token-alice"
+	bobToken := "token-bob"
+	adminToken := "token-admin"
+	server.sessions.Store(aliceToken, "alice")
+	server.sessions.Store(bobToken, "bob")
+	server.sessions.Store(adminToken, "admin")
+
+	aliceAuth := "Bearer " + aliceToken
+	adminAuth := "Bearer " + adminToken
+
+	// 创建 3 个日志归档包：一个属于 admin，一个属于 alice，一个属于 bob
+	arcAdmin := &model.LogArchive{
+		ID:          "arc_admin_001",
+		Filename:    "admin_cluster.tar.gz",
+		Username:    "admin",
+		Status:      "ready",
+		ExtractPath: tempDir,
+	}
+	arcAlice := &model.LogArchive{
+		ID:          "arc_alice_002",
+		Filename:    "alice_storage.tar.gz",
+		Username:    "alice",
+		Status:      "ready",
+		ExtractPath: tempDir,
+	}
+	arcBob := &model.LogArchive{
+		ID:          "arc_bob_003",
+		Filename:    "bob_nodes.tar.gz",
+		Username:    "bob",
+		Status:      "ready",
+		ExtractPath: tempDir,
+	}
+	_ = st.SaveArchive(arcAdmin)
+	_ = st.SaveArchive(arcAlice)
+	_ = st.SaveArchive(arcBob)
+
+	// 1. 验证普通用户默认具备日志查看权限，且能够查看其他用户上传的日志
+	reqList := httptest.NewRequest(http.MethodGet, "/api/archives", nil)
+	reqList.Header.Set("Authorization", aliceAuth)
+	recList := httptest.NewRecorder()
+	server.handleArchives(recList, reqList)
+	if recList.Code != http.StatusOK {
+		t.Fatalf("Expected 200 when alice lists archives, got %d", recList.Code)
+	}
+
+	var list []*model.LogArchive
+	_ = json.Unmarshal(recList.Body.Bytes(), &list)
+	if len(list) < 3 {
+		t.Fatalf("Expected alice to see all archives (including admin and bob's), got count: %d", len(list))
+	}
+	seenBob := false
+	for _, a := range list {
+		if a.Username == "bob" {
+			seenBob = true
+			break
+		}
+	}
+	if !seenBob {
+		t.Fatalf("Expected alice to see bob's uploaded archive")
+	}
+
+	// 2. 验证普通用户可以查看其他用户日志包的文件详情
+	reqBobFiles := httptest.NewRequest(http.MethodGet, "/api/archives/arc_bob_003/files", nil)
+	reqBobFiles.Header.Set("Authorization", aliceAuth)
+	recBobFiles := httptest.NewRecorder()
+	server.handleArchiveItem(recBobFiles, reqBobFiles)
+	if recBobFiles.Code != http.StatusOK {
+		t.Fatalf("Expected 200 when alice views bob's archive files, got %d", recBobFiles.Code)
+	}
+
+	// 3. 验证普通用户尝试删除其他用户的日志包 (bob 的日志) -> 应该被 403 Forbidden 拦截
+	reqDelBob := httptest.NewRequest(http.MethodDelete, "/api/archives/arc_bob_003", nil)
+	reqDelBob.Header.Set("Authorization", aliceAuth)
+	recDelBob := httptest.NewRecorder()
+	server.handleArchiveItem(recDelBob, reqDelBob)
+	if recDelBob.Code != http.StatusForbidden {
+		t.Fatalf("Expected 403 when alice attempts to delete bob's archive, got %d", recDelBob.Code)
+	}
+
+	// 4. 验证普通用户对自己上传的日志包 (alice 的日志) 默认具备删除权限 -> 应该 200 OK
+	reqDelAlice := httptest.NewRequest(http.MethodDelete, "/api/archives/arc_alice_002", nil)
+	reqDelAlice.Header.Set("Authorization", aliceAuth)
+	recDelAlice := httptest.NewRecorder()
+	server.handleArchiveItem(recDelAlice, reqDelAlice)
+	if recDelAlice.Code != http.StatusOK {
+		t.Fatalf("Expected 200 when alice deletes her own archive, got %d, body: %s", recDelAlice.Code, recDelAlice.Body.String())
+	}
+
+	// 确认 alice 的日志已被删除
+	_, err = st.GetArchive("arc_alice_002")
+	if err == nil {
+		t.Fatalf("Expected alice's archive to be deleted from store")
+	}
+
+	// 5. 验证管理员可以删除任意用户的日志包 (删除 bob 的日志) -> 应该 200 OK
+	reqAdminDelBob := httptest.NewRequest(http.MethodDelete, "/api/archives/arc_bob_003", nil)
+	reqAdminDelBob.Header.Set("Authorization", adminAuth)
+	recAdminDelBob := httptest.NewRecorder()
+	server.handleArchiveItem(recAdminDelBob, reqAdminDelBob)
+	if recAdminDelBob.Code != http.StatusOK {
+		t.Fatalf("Expected 200 when admin deletes bob's archive, got %d", recAdminDelBob.Code)
+	}
+
+	t.Log("✔ 普通用户默认查看他人日志与自身日志默认删除权限测试全部通过！")
+}

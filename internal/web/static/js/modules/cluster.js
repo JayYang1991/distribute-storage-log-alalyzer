@@ -1008,9 +1008,9 @@
     { key: "rule:delete", label: "删除规则", group: "故障规则权限", desc: "删除系统中的故障特征规则" },
     { key: "rule:import", label: "导入规则", group: "故障规则权限", desc: "批量导入规则文件 (JSON/CSV)" },
     { key: "rule:export", label: "导出规则", group: "故障规则权限", desc: "导出系统规则为文件" },
-    { key: "archive:view", label: "浏览日志", group: "日志分析权限", desc: "在线浏览与解包日志归档" },
-    { key: "archive:upload", label: "上传日志", group: "日志分析权限", desc: "上传日志压缩包进行诊断" },
-    { key: "archive:delete", label: "删除日志", group: "日志分析权限", desc: "删除归档日志压缩包" },
+    { key: "archive:view", label: "浏览日志", group: "日志分析权限", desc: "在线浏览与解包日志归档 (默认开启，可查看包括他人上传的所有日志)" },
+    { key: "archive:upload", label: "上传日志", group: "日志分析权限", desc: "上传日志压缩包进行诊断 (默认开启)" },
+    { key: "archive:delete", label: "删除他人日志", group: "日志分析权限", desc: "删除其他成员上传的日志 (用户对自己上传的日志默认拥有删除权限)" },
     { key: "search:query", label: "全局检索", group: "日志分析权限", desc: "跨日志全文多维度搜索" },
     { key: "diff:view", label: "基准差分", group: "日志分析权限", desc: "执行基准包与故障包差分对比" }
   ],
@@ -1060,7 +1060,7 @@
       } else if (mode === 'rules_all') {
         cb.checked = cb.value.startsWith('rule:');
       } else if (mode === 'default') {
-        cb.checked = ['archive:view', 'archive:upload', 'archive:delete', 'search:query', 'diff:view'].includes(cb.value);
+        cb.checked = ['archive:view', 'archive:upload', 'search:query', 'diff:view'].includes(cb.value);
       }
     });
   },
@@ -1107,7 +1107,7 @@
     document.getElementById("user-password").value = "";
     const roleSelect = document.getElementById("user-role-select");
     if (roleSelect) roleSelect.value = "user";
-    this.renderPermissionCheckboxes('user', ['archive:view', 'archive:upload', 'archive:delete', 'search:query', 'diff:view']);
+    this.renderPermissionCheckboxes('user', ['archive:view', 'archive:upload', 'search:query', 'diff:view']);
     this.onUserRoleChange('user');
     this.openModal("modal-user");
   },

@@ -49,18 +49,17 @@ var AllPermissionMetas = []PermissionMeta{
 	{Key: PermRuleDelete, Label: "删除规则", Group: "规则管理", Description: "删除系统中的故障特征规则"},
 	{Key: PermRuleImport, Label: "导入规则", Group: "规则管理", Description: "批量导入规则文件 (JSON/CSV)"},
 	{Key: PermRuleExport, Label: "导出规则", Group: "规则管理", Description: "导出规则库为标准文件 (JSON/CSV)"},
-	{Key: PermArchiveView, Label: "浏览日志", Group: "日志与分析", Description: "在线查看与解包浏览日志归档文件"},
+	{Key: PermArchiveView, Label: "浏览日志", Group: "日志与分析", Description: "在线查看与解包浏览日志归档文件 (包含他人上传日志)"},
 	{Key: PermArchiveUpload, Label: "上传日志", Group: "日志与分析", Description: "上传日志压缩包进行智能诊断"},
-	{Key: PermArchiveDelete, Label: "删除日志", Group: "日志与分析", Description: "删除个人或指定日志归档包"},
+	{Key: PermArchiveDelete, Label: "删除他人日志", Group: "日志与分析", Description: "删除其他成员上传的日志归档包 (用户默认可删除自己上传的日志)"},
 	{Key: PermSearchQuery, Label: "全局检索", Group: "日志与分析", Description: "在日志归档中执行多维度全文搜索"},
 	{Key: PermDiffView, Label: "差分对比", Group: "日志与分析", Description: "执行基准包与故障包的智能差分对比"},
 }
 
-// DefaultUserPermissions 普通用户初始默认拥有的基础业务权限
+// DefaultUserPermissions 普通用户初始默认拥有的基础业务权限 (上传、查看他人日志、检索、差分)
 var DefaultUserPermissions = []string{
 	PermArchiveView,
 	PermArchiveUpload,
-	PermArchiveDelete,
 	PermSearchQuery,
 	PermDiffView,
 }
@@ -91,12 +90,35 @@ func (u *User) HasPermission(perm string) bool {
 	if u.Role == RoleAdmin {
 		return true
 	}
+	// 普通用户默认具备上传日志和日志查看权限（即使未显式在 permissions 中配置）
+	if perm == PermArchiveView || perm == PermArchiveUpload {
+		if len(u.Permissions) == 0 {
+			return true
+		}
+	}
 	for _, p := range u.Permissions {
 		if p == perm || p == "*" {
 			return true
 		}
 	}
 	return false
+}
+
+// CanDeleteArchive 判断用户是否有权删除指定日志包
+// 规则：管理员可删除任意日志包；用户对自己上传的日志默认拥有删除权限；删除他人日志需要管理员角色或 PermArchiveDelete 权限
+func (u *User) CanDeleteArchive(archiveOwner string) bool {
+	if u == nil {
+		return false
+	}
+	if u.Role == RoleAdmin {
+		return true
+	}
+	// 用户对自己上传的日志默认有删除权限
+	if archiveOwner != "" && u.Username == archiveOwner {
+		return true
+	}
+	// 拥有删除他人日志权限
+	return u.HasPermission(PermArchiveDelete)
 }
 
 // SystemResource 节点系统资源上报

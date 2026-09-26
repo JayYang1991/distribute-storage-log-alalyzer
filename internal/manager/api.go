@@ -1428,6 +1428,10 @@ func (s *Server) handleArchives(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusUnauthorized)
 		return
 	}
+	if !currentUser.HasPermission(model.PermArchiveView) {
+		http.Error(w, "缺少日志查看权限 (archive:view)", http.StatusForbidden)
+		return
+	}
 
 	scope := strings.TrimSpace(r.URL.Query().Get("scope"))
 	filterUser := ""
@@ -1670,6 +1674,10 @@ func (s *Server) handleUploadArchive(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "访客模式无权上传日志包", http.StatusForbidden)
 		return
 	}
+	if !currentUser.HasPermission(model.PermArchiveUpload) {
+		http.Error(w, "缺少上传日志权限 (archive:upload)", http.StatusForbidden)
+		return
+	}
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -1843,6 +1851,11 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 		share, sErr := s.store.GetShareLink(shareToken)
 		if sErr != nil || share == nil || share.ArchiveID != archiveID {
 			http.Error(w, "分享凭证无效或无权访问此日志包", http.StatusForbidden)
+			return
+		}
+	} else if r.Method != http.MethodDelete {
+		if !currentUser.HasPermission(model.PermArchiveView) {
+			http.Error(w, "缺少日志查看权限 (archive:view)", http.StatusForbidden)
 			return
 		}
 	}
@@ -2473,8 +2486,8 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 
 	// 删除归档包
 	if r.Method == http.MethodDelete {
-		if !isAdmin && !isOwner {
-			http.Error(w, "无权删除该日志归档包", http.StatusForbidden)
+		if !currentUser.CanDeleteArchive(archive.Username) {
+			http.Error(w, "无权删除该日志归档包 (仅管理员或日志上传者本人可删除)", http.StatusForbidden)
 			return
 		}
 		if archive.Pinned {
