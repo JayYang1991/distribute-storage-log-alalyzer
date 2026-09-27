@@ -932,15 +932,58 @@
                   </div>
                 </div>
                 <div class="stat-card">
+                  <div class="stat-icon orange" style="background: rgba(239, 68, 68, 0.15); color: #f87171;">🔥</div>
+                  <div>
+                    <div class="stat-label">频次暴增异常模式</div>
+                    <div class="stat-val" id="diff-stat-surging-patterns" style="color: #f87171;">0</div>
+                  </div>
+                </div>
+                <div class="stat-card">
                   <div class="stat-icon purple">🧩</div>
                   <div>
-                    <div class="stat-label">待测包特有异常模式</div>
+                    <div class="stat-label">待测包特有新增模式</div>
                     <div class="stat-val" id="diff-stat-new-patterns">0</div>
+                  </div>
+                </div>
+                <div class="stat-card">
+                  <div class="stat-icon blue" style="background: rgba(56, 189, 248, 0.15); color: #38bdf8;">⚙️</div>
+                  <div>
+                    <div class="stat-label">配置参数漂移项</div>
+                    <div class="stat-val" id="diff-stat-config-drifts" style="color: #38bdf8;">0</div>
+                  </div>
+                </div>
+                <div class="stat-card">
+                  <div class="stat-icon red" style="background: rgba(239, 68, 68, 0.15); color: #ef4444;">🚨</div>
+                  <div>
+                    <div class="stat-label">高危参数警报</div>
+                    <div class="stat-val" id="diff-stat-config-critical" style="color: #ef4444;">0</div>
                   </div>
                 </div>
               </div>
 
               <div id="diff-summary-alert" style="background: rgba(30, 41, 59, 0.7); border-left: 4px solid #38bdf8; padding: 12px 16px; border-radius: 4px; font-size: 13px; margin-bottom: 20px; white-space: pre-line;"></div>
+
+              <!-- 频次暴增异常模式卡片 (Surging Storm Patterns) -->
+              <div id="diff-surging-templates-section" style="margin-bottom: 20px;">
+                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px;">
+                  <h4 style="font-size: 14px; font-weight: 600; margin-bottom: 0; color: #f87171;">💥 待测包频次暴增模式 (Surging Storm Patterns)</h4>
+                  <span style="font-size: 11px; color: var(--text-dim);">已有但在待测目标中出现数量级暴增或风暴突变的特征日志</span>
+                </div>
+                <div class="table-responsive">
+                  <table class="table">
+                    <thead>
+                      <tr>
+                        <th style="width: 90px;">严重级别</th>
+                        <th style="width: 140px;">频次变化 (基准 ➔ 待测)</th>
+                        <th style="width: 110px;">突增倍率</th>
+                        <th>通配模式 (Pattern)</th>
+                        <th>代表性原始样本 (Sample)</th>
+                      </tr>
+                    </thead>
+                    <tbody id="diff-surging-templates-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
 
               <!-- 新增异常模式卡片 -->
               <div id="diff-new-templates-section" style="margin-bottom: 20px;">
@@ -956,6 +999,47 @@
                       </tr>
                     </thead>
                     <tbody id="diff-new-templates-tbody"></tbody>
+                  </table>
+                </div>
+              </div>
+
+              <!-- 配置与系统参数差分比对 (Configuration & System Parameter Drift) -->
+              <div id="diff-config-section" style="margin-bottom: 25px;">
+                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
+                  <div style="display: flex; align-items: center; gap: 8px;">
+                    <h4 style="font-size: 14px; font-weight: 600; margin-bottom: 0; color: #38bdf8;">⚙️ 配置与系统参数差分 (Configuration & System Parameter Drift)</h4>
+                    <span id="diff-config-badge" class="badge badge-info" style="font-size: 11px;">智能嗅探模式</span>
+                  </div>
+                  <div style="display: flex; align-items: center; gap: 8px;">
+                    <input type="text" id="diff-config-search" class="form-control form-control-sm" placeholder="搜索参数名或文件..." style="width: 170px; height: 28px; font-size: 12px;" oninput="app.filterConfigDiffTable()">
+                    <select id="diff-config-filter-risk" class="form-control form-control-sm" style="width: 120px; height: 28px; font-size: 12px;" onchange="app.filterConfigDiffTable()">
+                      <option value="all">全部项</option>
+                      <option value="CRITICAL">🚨 仅高危 (CRITICAL)</option>
+                      <option value="WARNING">⚠️ 仅告警 (WARNING)</option>
+                      <option value="MODIFIED">🔄 仅修改 (MODIFIED)</option>
+                      <option value="ADDED">➕ 仅新增 (ADDED)</option>
+                      <option value="DELETED">➖ 仅删除 (DELETED)</option>
+                    </select>
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="app.openConfigProfileModal()" style="height: 28px; font-size: 12px; display: inline-flex; align-items: center; gap: 4px;">
+                      🛠️ 自研系统规则/调试台
+                    </button>
+                  </div>
+                </div>
+
+                <div class="table-responsive" style="max-height: 480px; overflow-y: auto;">
+                  <table class="table" style="font-size: 12px;">
+                    <thead style="position: sticky; top: 0; background: var(--bg-card); z-index: 1;">
+                      <tr>
+                        <th style="width: 95px;">风险等级</th>
+                        <th style="width: 85px;">变更类型</th>
+                        <th>参数项名称 (Key)</th>
+                        <th>来源文件 (File)</th>
+                        <th>基准端取值 (Base Value)</th>
+                        <th>待测端取值 (Target Value)</th>
+                        <th>SRE 风险分析与处置建议</th>
+                      </tr>
+                    </thead>
+                    <tbody id="diff-config-tbody"></tbody>
                   </table>
                 </div>
               </div>
@@ -1258,17 +1342,17 @@
           <div class="form-group">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-wrap: wrap; gap: 6px;">
               <label class="form-label" style="margin-bottom: 0;">用户功能细分权限设置</label>
-              <div style="display: flex; gap: 4px;" id="edit-user-perm-quick-btns">
+              <div style="display: flex; gap: 4px;" id="edit-perm-quick-btns" class="edit-user-perm-quick-btns">
                 <button type="button" class="btn btn-secondary btn-xs" onclick="app.setPermCheckboxes('edit', 'all')">全选</button>
                 <button type="button" class="btn btn-secondary btn-xs" onclick="app.setPermCheckboxes('edit', 'rules_all')">规则专员</button>
                 <button type="button" class="btn btn-secondary btn-xs" onclick="app.setPermCheckboxes('edit', 'default')">基础分析</button>
                 <button type="button" class="btn btn-secondary btn-xs" onclick="app.setPermCheckboxes('edit', 'none')">清空</button>
               </div>
             </div>
-            <div id="edit-user-perms-admin-hint" style="display: none; background: rgba(59,130,246,0.1); border: 1px solid rgba(59,130,246,0.25); border-radius: var(--radius-sm); padding: 8px 12px; font-size: 12px; color: var(--text-secondary); margin-bottom: 8px;">
+            <div id="edit-perms-admin-hint" class="edit-user-perms-admin-hint" style="display: none; background: rgba(59,130,246,0.1); border: 1px solid rgba(59,130,246,0.25); border-radius: var(--radius-sm); padding: 8px 12px; font-size: 12px; color: var(--text-secondary); margin-bottom: 8px;">
               🛡️ <strong>管理员角色</strong> 默认拥有系统全量功能与配置权限，无需单独配置细分权限。
             </div>
-            <div id="edit-user-perms-wrapper" style="background: rgba(15, 23, 42, 0.45); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px; max-height: 250px; overflow-y: auto;">
+            <div id="edit-perms-wrapper" class="edit-user-perms-wrapper" style="background: rgba(15, 23, 42, 0.45); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px; max-height: 250px; overflow-y: auto;">
               <!-- 细分权限复选框容器 -->
             </div>
           </div>
@@ -1282,6 +1366,125 @@
             <button type="submit" class="btn btn-primary" id="btn-submit-edit-user">💾 保存修改</button>
           </div>
         </form>
+      </div>
+  <!-- 模态框: 自研分布式系统配置差分规则与调试台 -->
+  <div class="modal-overlay" id="modal-config-profile" style="display: none;">
+    <div class="modal-content" style="max-width: 900px; width: 95%; max-height: 90vh; display: flex; flex-direction: column;">
+      <div class="modal-header" style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border-color); padding-bottom: 12px;">
+        <h3 class="modal-title" style="margin: 0; font-size: 16px;">🛠️ 自研分布式系统配置差分规则与调试台 (Config Rule Playground)</h3>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="app.closeModal('modal-config-profile')">✕</button>
+      </div>
+      <div class="modal-body" style="padding: 16px 0; overflow-y: auto; flex: 1;">
+        <!-- Tab 切换 -->
+        <div style="display: flex; gap: 8px; margin-bottom: 16px; border-bottom: 1px solid var(--border-color); padding-bottom: 8px;">
+          <button type="button" class="btn btn-sm btn-primary" id="btn-tab-profile-list" onclick="app.switchConfigProfileTab('list')">📋 规则模板库</button>
+          <button type="button" class="btn btn-sm btn-secondary" id="btn-tab-profile-playground" onclick="app.switchConfigProfileTab('playground')">🧪 规则调试台 (Playground)</button>
+          <button type="button" class="btn btn-sm btn-success" style="margin-left: auto;" onclick="app.openNewConfigProfileForm()">➕ 新增自研系统规则</button>
+        </div>
+
+        <!-- 规则列表面板 -->
+        <div id="panel-profile-list">
+          <div class="table-responsive">
+            <table class="table" style="font-size: 12px;">
+              <thead>
+                <tr>
+                  <th style="width: 140px;">系统名称</th>
+                  <th>目标提取规则 (Targets)</th>
+                  <th>高危判定规则 (Risk Rules)</th>
+                  <th style="width: 70px;">状态</th>
+                  <th style="width: 120px;">操作</th>
+                </tr>
+              </thead>
+              <tbody id="config-profile-list-tbody">
+                <tr><td colspan="5" style="text-align: center; color: var(--text-dim);">加载中...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- 规则编辑/新增面板 -->
+        <div id="panel-profile-form" style="display: none;">
+          <form id="form-config-profile" onsubmit="event.preventDefault(); app.saveConfigProfile();">
+            <input type="hidden" id="profile-edit-id">
+            <div class="form-group" style="margin-bottom: 12px;">
+              <label class="form-label">系统名称与标识</label>
+              <div style="display: flex; gap: 8px;">
+                <input type="text" id="profile-edit-name" class="form-control" placeholder="如: 星云分布式存储系统 (NebulaStore)" required style="flex: 2;">
+                <input type="text" id="profile-edit-desc" class="form-control" placeholder="描述说明 (可选)" style="flex: 3;">
+              </div>
+            </div>
+
+            <div class="form-group" style="margin-bottom: 12px;">
+              <label class="form-label">目标配置提取原语定义 (JSON 数组格式)</label>
+              <textarea id="profile-edit-targets" class="form-control" rows="4" style="font-family: monospace; font-size: 11px;" placeholder='[{"target_name":"主配置","file_path_pattern":"**/nebula*.conf","primitive":"generic_kv","options":{"delimiter":"="}}]'></textarea>
+              <small style="color: var(--text-dim); font-size: 11px;">原语可选: generic_kv (通用键值对), hierarchical_flatten (JSON/YAML拍平), regex_named_capture (正则捕获), log_startup_banner (日志启动横幅逆向), xml_property (HDFS XML)</small>
+            </div>
+
+            <div class="form-group" style="margin-bottom: 12px;">
+              <label class="form-label">高危参数判定规则 (JSON 数组格式)</label>
+              <textarea id="profile-edit-risks" class="form-control" rows="4" style="font-family: monospace; font-size: 11px;" placeholder='[{"key_prefix":"raft.sync_mode","operator":"==","threshold":"false","risk_level":"CRITICAL","description":"物理刷盘被禁用","advice":"请恢复物理刷盘"}]'></textarea>
+            </div>
+
+            <div class="form-group" style="margin-bottom: 16px;">
+              <label class="form-label">环境噪点过滤键 (以逗号分隔，如 *.ip, *.uuid, hostname)</label>
+              <input type="text" id="profile-edit-noise" class="form-control" placeholder="如: *.ip, *.uuid, *.node_id, hostname">
+            </div>
+
+            <div style="display: flex; justify-content: flex-end; gap: 8px;">
+              <button type="button" class="btn btn-secondary btn-sm" onclick="app.switchConfigProfileTab('list')">取消</button>
+              <button type="submit" class="btn btn-primary btn-sm">💾 保存规则模板</button>
+            </div>
+          </form>
+        </div>
+
+        <!-- 规则调试台面板 (Playground) -->
+        <div id="panel-profile-playground" style="display: none;">
+          <div style="display: flex; gap: 12px; margin-bottom: 12px; flex-wrap: wrap;">
+            <div style="flex: 1; min-width: 140px;">
+              <label class="form-label" style="font-size: 11px;">提取原语 (Primitive)</label>
+              <select id="pg-primitive" class="form-control form-control-sm" onchange="app.updatePlaygroundOptions()">
+                <option value="generic_kv">通用键值对 (generic_kv)</option>
+                <option value="hierarchical_flatten">JSON/YAML 拍平 (hierarchical_flatten)</option>
+                <option value="xml_property">XML 属性结构 (xml_property)</option>
+                <option value="regex_named_capture">正则命名捕获 (regex_named_capture)</option>
+                <option value="log_startup_banner">启动日志横幅逆向还原 (log_startup_banner)</option>
+              </select>
+            </div>
+            <div style="flex: 1; min-width: 140px;" id="pg-option-delimiter-wrap">
+              <label class="form-label" style="font-size: 11px;">分隔符 (Delimiter)</label>
+              <input type="text" id="pg-delimiter" class="form-control form-control-sm" value="=" placeholder="如 = 或 :">
+            </div>
+            <div style="flex: 2; min-width: 220px; display: none;" id="pg-option-regex-wrap">
+              <label class="form-label" style="font-size: 11px;">提取正则表达式</label>
+              <input type="text" id="pg-regex" class="form-control form-control-sm" placeholder="如 (?P<key>\w+)=(?P<val>[^\s,]+)">
+            </div>
+            <div style="flex: 2; min-width: 220px; display: none;" id="pg-option-banner-wrap">
+              <label class="form-label" style="font-size: 11px;">启动横幅起始标志 (Start Marker)</label>
+              <input type="text" id="pg-banner-start" class="form-control form-control-sm" placeholder="如 started with config:">
+            </div>
+          </div>
+
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+            <div>
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+                <label class="form-label" style="margin: 0; font-size: 11px;">样本输入 (配置文件或日志内容)</label>
+                <button type="button" class="btn btn-secondary btn-xs" onclick="app.fillPlaygroundSample()">填入示例样本</button>
+              </div>
+              <textarea id="pg-sample-input" class="form-control" rows="12" style="font-family: monospace; font-size: 11px; white-space: pre;" placeholder="在此粘贴任意自研系统的配置文本、XML、JSON 或启动日志..."></textarea>
+              <button type="button" class="btn btn-primary btn-sm" style="width: 100%; margin-top: 8px;" onclick="app.runPlaygroundTest()">⚡ 立即试运行解析测试</button>
+            </div>
+
+            <div>
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+                <label class="form-label" style="margin: 0; font-size: 11px;">实时抽取结果预览 (<span id="pg-result-count">0</span> 项参数)</label>
+              </div>
+              <div id="pg-result-container" style="height: 285px; overflow-y: auto; background: rgba(15, 23, 42, 0.6); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 8px;">
+                <div style="text-align: center; color: var(--text-dim); margin-top: 100px; font-size: 12px;">👈 在左侧粘贴样本并点击“立即试运行”查看抽取效果</div>
+              </div>
+            </div>
+          </div>
+        </div>
+
       </div>
     </div>
   </div>

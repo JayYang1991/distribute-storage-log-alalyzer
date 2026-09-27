@@ -239,6 +239,9 @@ func (s *Server) Start(ctx context.Context) error {
 	// 通用分布式日志分析增强：基准差分对比与模板聚类
 	mux.HandleFunc("/api/analysis/diff", s.handleAnalysisDiff)
 	mux.HandleFunc("/api/analysis/templates", s.handleAnalysisTemplates)
+	mux.HandleFunc("/api/diff/config-profiles", s.handleConfigDiffProfiles)
+	mux.HandleFunc("/api/diff/config-profiles/", s.handleConfigDiffProfileItem)
+	mux.HandleFunc("/api/diff/config-profiles/test", s.handleConfigDiffProfileTest)
 
 	// 管理员文本预处理与变量掩码定制扩展
 	mux.HandleFunc("/api/preprocess/rules", s.handlePreprocessRules)
@@ -5163,10 +5166,18 @@ func (s *Server) handleAnalysisDiff(w http.ResponseWriter, r *http.Request) {
 		EndTimeA   string `json:"end_time_a"`
 		StartTimeB string `json:"start_time_b"`
 		EndTimeB   string `json:"end_time_b"`
+		ProfileID  string `json:"profile_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
+	}
+
+	var customProfile *model.ConfigDiffProfile
+	if req.ProfileID != "" {
+		if p, pErr := s.store.GetConfigProfile(req.ProfileID); pErr == nil {
+			customProfile = p
+		}
 	}
 
 	var report *model.DiffReport
@@ -5181,13 +5192,13 @@ func (s *Server) handleAnalysisDiff(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "archive_id 不能为空", http.StatusBadRequest)
 			return
 		}
-		report, err = s.CompareFileTimeRanges(archID, req.FilePath, req.StartTimeA, req.EndTimeA, req.StartTimeB, req.EndTimeB)
+		report, err = s.CompareFileTimeRanges(archID, req.FilePath, req.StartTimeA, req.EndTimeA, req.StartTimeB, req.EndTimeB, customProfile)
 	} else {
 		if req.ArchiveIDA == "" || req.ArchiveIDB == "" {
 			http.Error(w, "archive_id_a 和 archive_id_b 均不能为空", http.StatusBadRequest)
 			return
 		}
-		report, err = s.CompareArchiveScopes(req.ArchiveIDA, req.SubPathA, req.ArchiveIDB, req.SubPathB)
+		report, err = s.CompareArchiveScopes(req.ArchiveIDA, req.SubPathA, req.ArchiveIDB, req.SubPathB, customProfile)
 	}
 
 	if err != nil {
@@ -5668,6 +5679,163 @@ func (s *Server) handlePreprocessTest(w http.ResponseWriter, r *http.Request) {
 		"cleaned":   cleaned,
 		"level":     level,
 		"timestamp": ts,
+	})
+}
+
+// ================= 自研分布式系统配置差分规则与调试台 API =================
+
+// handleConfigDiffProfiles 列表与新增自研配置差分规则
+func (s *Server) handleConfigDiffProfiles(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.authenticate(r); err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	switch r.Method {
+	case http.MethodGet:
+		profiles, err := s.store.ListConfigProfiles()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if profiles == nil {
+			profiles = []*model.ConfigDiffProfile{}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(profiles)
+
+	case http.MethodPost:
+		var p model.ConfigDiffProfile
+		if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+			http.Error(w, "请求格式错误: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		if strings.TrimSpace(p.Name) == "" {
+			http.Error(w, "规则名称不能为空", http.StatusBadRequest)
+			return
+		}
+		if p.ID == "" {
+			p.ID = fmt.Sprintf("profile_%d", time.Now().UnixNano())
+		}
+		if err := s.store.SaveConfigProfile(&p); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(p)
+
+	default:
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+// handleConfigDiffProfileItem 查询、修改与删除指定自研规则
+func (s *Server) handleConfigDiffProfileItem(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.authenticate(r); err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	prefix := "/api/diff/config-profiles/"
+	id := strings.TrimPrefix(r.URL.Path, prefix)
+	if id == "" {
+		http.Error(w, "缺少 profile_id", http.StatusBadRequest)
+		return
+	}
+
+	switch r.Method {
+	case http.MethodGet:
+		p, err := s.store.GetConfigProfile(id)
+		if err != nil || p == nil {
+			http.Error(w, "未找到指定的配置差分规则", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(p)
+
+	case http.MethodPut:
+		var req model.ConfigDiffProfile
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		existing, err := s.store.GetConfigProfile(id)
+		if err != nil || existing == nil {
+			http.Error(w, "规则未找到", http.StatusNotFound)
+			return
+		}
+		if strings.TrimSpace(req.Name) != "" {
+			existing.Name = req.Name
+		}
+		existing.Description = req.Description
+		existing.Targets = req.Targets
+		existing.NoiseKeys = req.NoiseKeys
+		existing.RiskRules = req.RiskRules
+		existing.Enabled = req.Enabled
+		existing.UpdatedAt = time.Now()
+
+		if err := s.store.SaveConfigProfile(existing); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(existing)
+
+	case http.MethodDelete:
+		if err := s.store.DeleteConfigProfile(id); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]bool{"success": true})
+
+	default:
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+// handleConfigDiffProfileTest 规则在线调试台 (Rule Playground)
+func (s *Server) handleConfigDiffProfileTest(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.authenticate(r); err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req struct {
+		SampleContent string            `json:"sample_content"`
+		Primitive     string            `json:"primitive"`
+		Options       map[string]string `json:"options"`
+		NoiseKeys     []string          `json:"noise_keys"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "请求格式错误: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	kv := parseByPrimitive(req.SampleContent, req.Primitive, req.Options)
+	filteredKV := FilterNoiseKeys(kv, req.NoiseKeys)
+
+	type KeyValItem struct {
+		Key   string `json:"key"`
+		Value string `json:"value"`
+	}
+	var items []KeyValItem
+	for k, v := range filteredKV {
+		items = append(items, KeyValItem{Key: k, Value: v})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		return items[i].Key < items[j].Key
+	})
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"total_keys": len(items),
+		"raw_keys":   len(kv),
+		"items":      items,
 	})
 }
 

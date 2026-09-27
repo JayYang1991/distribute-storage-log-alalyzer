@@ -138,11 +138,11 @@ func (s *Server) CompareArchives(archiveIDA, archiveIDB string) (*model.DiffRepo
 	return s.CompareArchiveScopes(archiveIDA, "", archiveIDB, "")
 }
 
-// CompareArchiveScopes 统一的全维基准差分对比引擎
-// 支持两种核心模式：
-// 1. 跨归档包差分对比：archiveIDA != archiveIDB
-// 2. 同一归档包内多个子压缩包间对比：archiveIDA == archiveIDB 且 subPathA != subPathB
-func (s *Server) CompareArchiveScopes(archiveIDA, subPathA, archiveIDB, subPathB string) (*model.DiffReport, error) {
+func (s *Server) CompareArchiveScopes(archiveIDA, subPathA, archiveIDB, subPathB string, customProfile ...*model.ConfigDiffProfile) (*model.DiffReport, error) {
+	var activeProfile *model.ConfigDiffProfile
+	if len(customProfile) > 0 && customProfile[0] != nil {
+		activeProfile = customProfile[0]
+	}
 	arcA, err := s.store.GetArchive(archiveIDA)
 	if err != nil || arcA == nil {
 		return nil, fmt.Errorf("基准日志包不存在: %s", archiveIDA)
@@ -258,35 +258,17 @@ func (s *Server) CompareArchiveScopes(archiveIDA, subPathA, archiveIDB, subPathB
 		}
 	}
 
-	mineScopedArchiveSamples(arcA.ExtractPath, subPathA, minerA, 1000)
-	mineScopedArchiveSamples(arcB.ExtractPath, subPathB, minerB, 1000)
+	mineScopedArchiveSamples(arcA.ExtractPath, subPathA, minerA, 5000)
+	mineScopedArchiveSamples(arcB.ExtractPath, subPathB, minerB, 5000)
 
 	tplsA := minerA.GetTemplates()
-	patternsA := make(map[string]bool)
-	for _, tpl := range tplsA {
-		patternsA[tpl.Pattern] = true
-	}
-
 	tplsB := minerB.GetTemplates()
-	for _, tpl := range tplsB {
-		if !patternsA[tpl.Pattern] {
-			if tpl.Level == "ERROR" || tpl.Level == "FATAL" || tpl.Count >= 2 {
-				// 转换为相对于归档包解压根目录的相对路径，并附带对应归档包 ID，便于前端日志查看器精准跳转直达
-				if arcB.ExtractPath != "" && tpl.SampleFile != "" {
-					if rel, err := filepath.Rel(arcB.ExtractPath, tpl.SampleFile); err == nil {
-						tpl.SampleFile = rel
-					}
-				}
-				tpl.ArchiveID = arcB.ID
-				report.NewTemplates = append(report.NewTemplates, tpl)
-			}
-		}
-	}
-	if len(report.NewTemplates) > 15 {
-		report.NewTemplates = report.NewTemplates[:15]
-	}
+	report.NewTemplates, report.SurgingTemplates = compareTemplates(tplsA, tplsB, arcB.ID, "", arcB.ExtractPath)
 
-	// 4. 自动生成专家级智能差分诊断结论
+	// 4. 配置与系统参数差分比对 (零代码自研扩展 / 智能自嗅探)
+	report.ConfigDiff = s.CompareScopedConfigs(arcA.ExtractPath, subPathA, arcB.ExtractPath, subPathB, activeProfile)
+
+	// 5. 自动生成专家级智能差分诊断结论
 	diffFatal := report.SeverityB["FATAL"] - report.SeverityA["FATAL"]
 	diffCritical := report.SeverityB["CRITICAL"] - report.SeverityA["CRITICAL"]
 	var summary strings.Builder
@@ -309,8 +291,23 @@ func (s *Server) CompareArchiveScopes(archiveIDA, subPathA, archiveIDB, subPathB
 		summary.WriteString("✔ 告警变化：待测目标未检出新增致命级别故障。\n")
 	}
 
+	if len(report.SurgingTemplates) > 0 {
+		topSurge := report.SurgingTemplates[0]
+		summary.WriteString(fmt.Sprintf("💥 频次暴增：检出 %d 个已有日志模式在待测端异常爆发（最高突增 %.1fx，如 [%s] 从 %d 次激增至 %d 次）！\n",
+			len(report.SurgingTemplates), topSurge.SurgeRatio, topSurge.Pattern, topSurge.CountA, topSurge.CountB))
+	}
+
 	if len(report.NewTemplates) > 0 {
-		summary.WriteString(fmt.Sprintf("🔍 突增模式：检出 %d 个仅在待测目标中突发涌现的异质日志模式（疑似导致异常或版本漂移的关键特征）。", len(report.NewTemplates)))
+		summary.WriteString(fmt.Sprintf("🔍 突增模式：检出 %d 个仅在待测目标中突发涌现的异质日志模式（疑似导致异常或版本漂移的关键特征）。\n", len(report.NewTemplates)))
+	}
+
+	if report.ConfigDiff != nil && report.ConfigDiff.TotalDriftCount > 0 {
+		if report.ConfigDiff.CriticalCount > 0 {
+			summary.WriteString(fmt.Sprintf("🚨 配置高危漂移：检出 %d 项配置参数漂移，其中包含 %d 项 CRITICAL 高危风险！",
+				report.ConfigDiff.TotalDriftCount, report.ConfigDiff.CriticalCount))
+		} else {
+			summary.WriteString(fmt.Sprintf("⚙️ 配置参数漂移：检出 %d 项配置参数发生变更。", report.ConfigDiff.TotalDriftCount))
+		}
 	}
 
 	report.SummaryText = summary.String()
@@ -600,7 +597,11 @@ func DetectFileTimeRange(fullPath string) (string, string, error) {
 }
 
 // CompareFileTimeRanges 针对同一日志文件在两个不同时间窗口执行基准差分对比
-func (s *Server) CompareFileTimeRanges(archiveID, filePath, startTimeA, endTimeA, startTimeB, endTimeB string) (*model.DiffReport, error) {
+func (s *Server) CompareFileTimeRanges(archiveID, filePath, startTimeA, endTimeA, startTimeB, endTimeB string, customProfile ...*model.ConfigDiffProfile) (*model.DiffReport, error) {
+	var activeProfile *model.ConfigDiffProfile
+	if len(customProfile) > 0 && customProfile[0] != nil {
+		activeProfile = customProfile[0]
+	}
 	arc, err := s.store.GetArchive(archiveID)
 	if err != nil || arc == nil {
 		return nil, fmt.Errorf("日志归档包不存在: %s", archiveID)
@@ -722,6 +723,7 @@ func (s *Server) CompareFileTimeRanges(archiveID, filePath, startTimeA, endTimeA
 		}
 	}
 
+	var sampleLinesA, sampleLinesB []string
 	overMaxEndCount := 0
 	for scanner.Scan() {
 		lineNum++
@@ -746,10 +748,16 @@ func (s *Server) CompareFileTimeRanges(archiveID, filePath, startTimeA, endTimeA
 		if inRange(lastTime, startA, endA) {
 			report.TotalLinesA++
 			minerA.AddLogWithLine(line, filePath, lineNum)
+			if len(sampleLinesA) < 1000 {
+				sampleLinesA = append(sampleLinesA, line)
+			}
 		}
 		if inRange(lastTime, startB, endB) {
 			report.TotalLinesB++
 			minerB.AddLogWithLine(line, filePath, lineNum)
+			if len(sampleLinesB) < 1000 {
+				sampleLinesB = append(sampleLinesB, line)
+			}
 		}
 	}
 
@@ -783,26 +791,13 @@ func (s *Server) CompareFileTimeRanges(archiveID, filePath, startTimeA, endTimeA
 		}
 	}
 
-	// Drain 异质突增模式比对
+	// Drain 异质突增模式与频次暴增比对
 	tplsA := minerA.GetTemplates()
-	patternsA := make(map[string]bool)
-	for _, tpl := range tplsA {
-		patternsA[tpl.Pattern] = true
-	}
-
 	tplsB := minerB.GetTemplates()
-	for _, tpl := range tplsB {
-		if !patternsA[tpl.Pattern] {
-			if tpl.Level == "ERROR" || tpl.Level == "FATAL" || tpl.Count >= 2 {
-				tpl.SampleFile = filePath
-				tpl.ArchiveID = archiveID
-				report.NewTemplates = append(report.NewTemplates, tpl)
-			}
-		}
-	}
-	if len(report.NewTemplates) > 15 {
-		report.NewTemplates = report.NewTemplates[:15]
-	}
+	report.NewTemplates, report.SurgingTemplates = compareTemplates(tplsA, tplsB, archiveID, filePath, "")
+
+	// 时间段内运行配置推导差分比对
+	report.ConfigDiff = CompareTimeRangeConfigs(sampleLinesA, sampleLinesB, activeProfile, filePath)
 
 	diffFatal := report.SeverityB["FATAL"] - report.SeverityA["FATAL"]
 	diffCritical := report.SeverityB["CRITICAL"] - report.SeverityA["CRITICAL"]
@@ -819,10 +814,116 @@ func (s *Server) CompareFileTimeRanges(archiveID, filePath, startTimeA, endTimeA
 		summary.WriteString("✔ 告警变化：待测时间段未检出新增致命级别故障。\n")
 	}
 
+	if len(report.SurgingTemplates) > 0 {
+		topSurge := report.SurgingTemplates[0]
+		summary.WriteString(fmt.Sprintf("💥 频次暴增：检出 %d 个已有日志模式在待测时间段异常爆发（最高突增 %.1fx，如 [%s] 从 %d 次激增至 %d 次）！\n",
+			len(report.SurgingTemplates), topSurge.SurgeRatio, topSurge.Pattern, topSurge.CountA, topSurge.CountB))
+	}
+
 	if len(report.NewTemplates) > 0 {
-		summary.WriteString(fmt.Sprintf("🔍 突增模式：检出 %d 个仅在待测时间段中突发涌现的异质日志模式（疑似导致异常的关键特征）。", len(report.NewTemplates)))
+		summary.WriteString(fmt.Sprintf("🔍 突增模式：检出 %d 个仅在待测时间段中突发涌现的异质日志模式（疑似导致异常的关键特征）。\n", len(report.NewTemplates)))
+	}
+
+	if report.ConfigDiff != nil && report.ConfigDiff.TotalDriftCount > 0 {
+		if report.ConfigDiff.CriticalCount > 0 {
+			summary.WriteString(fmt.Sprintf("🚨 配置高危漂移：在两时间段内逆向检出 %d 项配置参数漂移，其中包含 %d 项 CRITICAL 高危风险！",
+				report.ConfigDiff.TotalDriftCount, report.ConfigDiff.CriticalCount))
+		} else {
+			summary.WriteString(fmt.Sprintf("⚙️ 配置参数漂移：在两时间段内逆向检出 %d 项配置参数发生变更。", report.ConfigDiff.TotalDriftCount))
+		}
 	}
 
 	report.SummaryText = summary.String()
 	return report, nil
+}
+
+// compareTemplates 对比两组 Drain 日志挖掘模板，提取独有新增模式 (NewTemplates) 与频次暴增模式 (SurgingTemplates)
+func compareTemplates(tplsA, tplsB []model.LogTemplate, defaultArchiveID, defaultSampleFile string, extractPathB string) ([]model.LogTemplate, []model.DiffTemplateItem) {
+	mapA := make(map[string]model.LogTemplate, len(tplsA))
+	for _, tpl := range tplsA {
+		mapA[tpl.Pattern] = tpl
+	}
+
+	var newTpls []model.LogTemplate
+	var surgingTpls []model.DiffTemplateItem
+
+	for _, tplB := range tplsB {
+		tplA, existsInA := mapA[tplB.Pattern]
+
+		sampleFile := tplB.SampleFile
+		if sampleFile == "" {
+			sampleFile = defaultSampleFile
+		} else if extractPathB != "" {
+			if rel, err := filepath.Rel(extractPathB, sampleFile); err == nil {
+				sampleFile = rel
+			}
+		}
+		archID := tplB.ArchiveID
+		if archID == "" {
+			archID = defaultArchiveID
+		}
+		tplB.SampleFile = sampleFile
+		tplB.ArchiveID = archID
+
+		if !existsInA {
+			// 全新独有模式 (Zero-Shot)
+			if tplB.Level == "ERROR" || tplB.Level == "FATAL" || tplB.Count >= 2 {
+				newTpls = append(newTpls, tplB)
+			}
+		} else {
+			// 已在基准 A 中存在，检测频次暴涨
+			countA := tplA.Count
+			countB := tplB.Count
+			if countA <= 0 {
+				countA = 1
+			}
+			ratio := float64(countB) / float64(countA)
+			diffCount := countB - countA
+
+			isImportantLevel := tplB.Level == "ERROR" || tplB.Level == "FATAL" || tplB.Level == "WARN"
+			// 判定暴增条件:
+			// 1. (重要级别 或 countB >= 5) 且
+			// 2. (ratio >= 2.0 且 diffCount >= 3) 或 (diffCount >= 10)
+			if (isImportantLevel || countB >= 5) && ((ratio >= 2.0 && diffCount >= 3) || diffCount >= 10) {
+				var badge string
+				if ratio >= 10.0 || diffCount >= 100 {
+					badge = fmt.Sprintf("🔴 %.1fx 极端暴增", ratio)
+				} else if ratio >= 3.0 || diffCount >= 20 {
+					badge = fmt.Sprintf("🟠 %.1fx 严重暴增", ratio)
+				} else {
+					badge = fmt.Sprintf("🟡 %.1fx 显著激增", ratio)
+				}
+
+				surgingTpls = append(surgingTpls, model.DiffTemplateItem{
+					LogTemplate: tplB,
+					CountA:      countA,
+					CountB:      countB,
+					SurgeRatio:  ratio,
+					SurgeBadge:  badge,
+					DiffType:    "SURGE",
+				})
+			}
+		}
+	}
+
+	// 排序: newTpls 按频次降序
+	sort.Slice(newTpls, func(i, j int) bool {
+		return newTpls[i].Count > newTpls[j].Count
+	})
+	if len(newTpls) > 15 {
+		newTpls = newTpls[:15]
+	}
+
+	// 排序: surgingTpls 优先按倍率降序，倍率相同按绝对增量降序
+	sort.Slice(surgingTpls, func(i, j int) bool {
+		if surgingTpls[i].SurgeRatio != surgingTpls[j].SurgeRatio {
+			return surgingTpls[i].SurgeRatio > surgingTpls[j].SurgeRatio
+		}
+		return (surgingTpls[i].CountB - surgingTpls[i].CountA) > (surgingTpls[j].CountB - surgingTpls[j].CountA)
+	})
+	if len(surgingTpls) > 15 {
+		surgingTpls = surgingTpls[:15]
+	}
+
+	return newTpls, surgingTpls
 }

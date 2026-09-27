@@ -817,34 +817,105 @@ type SubArchiveItem struct {
 	HasNested  bool   `json:"has_nested"`  // 是否包含更深层的嵌套目录或子包
 }
 
+// DiffTemplateItem 带对比度量的差分日志模式项
+type DiffTemplateItem struct {
+	LogTemplate
+	CountA     int64   `json:"count_a"`     // 基准端出现次数
+	CountB     int64   `json:"count_b"`     // 待测端出现次数
+	SurgeRatio float64 `json:"surge_ratio"` // 突增倍率 (CountB / CountA)
+	SurgeBadge string  `json:"surge_badge"` // 突增标识标签，如 "15x 暴涨"
+	DiffType   string  `json:"diff_type"`   // SURGE (暴增), NEW (独有)
+}
+
 // DiffReport 双日志包横向基准差分对比报告
 type DiffReport struct {
-	ArchiveIDA     string           `json:"archive_id_a"`
-	ArchiveNameA   string           `json:"archive_name_a"`
-	SubPathA       string           `json:"sub_path_a,omitempty"` // 子包相对路径
-	ArchiveIDB     string           `json:"archive_id_b"`
-	ArchiveNameB   string           `json:"archive_name_b"`
-	SubPathB       string           `json:"sub_path_b,omitempty"` // 子包相对路径
-	ScopeType      string           `json:"scope_type,omitempty"` // inter_archive (跨包) 或 intra_archive (同包子包对比) 或 time_range (同文件时间段对比)
-	FilePath       string           `json:"file_path,omitempty"`  // 单文件时间段对比模式下的目标文件相对路径
-	StartTimeA     string           `json:"start_time_a,omitempty"`
-	EndTimeA       string           `json:"end_time_a,omitempty"`
-	StartTimeB     string           `json:"start_time_b,omitempty"`
-	EndTimeB       string           `json:"end_time_b,omitempty"`
-	TotalLinesA    int64            `json:"total_lines_a,omitempty"`
-	TotalLinesB    int64            `json:"total_lines_b,omitempty"`
-	TotalFilesA    int              `json:"total_files_a"`
-	TotalFilesB    int              `json:"total_files_b"`
-	AddedFiles     []string         `json:"added_files,omitempty"`
-	RemovedFiles   []string         `json:"removed_files,omitempty"`
-	TotalEventsA   int              `json:"total_events_a"`
-	TotalEventsB   int              `json:"total_events_b"`
-	SeverityA      map[string]int   `json:"severity_a"`
-	SeverityB      map[string]int   `json:"severity_b"`
-	NewFatalEvents []DiagnosisEvent `json:"new_fatal_events,omitempty"`
-	NewTemplates   []LogTemplate    `json:"new_templates,omitempty"` // 仅在对比包/时间段 B 中出现的新增异常模式
-	SummaryText    string           `json:"summary_text"`
-	AnalyzedAt     time.Time        `json:"analyzed_at"`
+	ArchiveIDA       string             `json:"archive_id_a"`
+	ArchiveNameA     string             `json:"archive_name_a"`
+	SubPathA         string             `json:"sub_path_a,omitempty"` // 子包相对路径
+	ArchiveIDB       string             `json:"archive_id_b"`
+	ArchiveNameB     string             `json:"archive_name_b"`
+	SubPathB         string             `json:"sub_path_b,omitempty"` // 子包相对路径
+	ScopeType        string             `json:"scope_type,omitempty"` // inter_archive (跨包) 或 intra_archive (同包子包对比) 或 time_range (同文件时间段对比)
+	FilePath         string             `json:"file_path,omitempty"`  // 单文件时间段对比模式下的目标文件相对路径
+	StartTimeA       string             `json:"start_time_a,omitempty"`
+	EndTimeA         string             `json:"end_time_a,omitempty"`
+	StartTimeB       string             `json:"start_time_b,omitempty"`
+	EndTimeB         string             `json:"end_time_b,omitempty"`
+	TotalLinesA      int64              `json:"total_lines_a,omitempty"`
+	TotalLinesB      int64              `json:"total_lines_b,omitempty"`
+	TotalFilesA      int                `json:"total_files_a"`
+	TotalFilesB      int                `json:"total_files_b"`
+	AddedFiles       []string           `json:"added_files,omitempty"`
+	RemovedFiles     []string           `json:"removed_files,omitempty"`
+	TotalEventsA     int                `json:"total_events_a"`
+	TotalEventsB     int                `json:"total_events_b"`
+	SeverityA        map[string]int     `json:"severity_a"`
+	SeverityB        map[string]int     `json:"severity_b"`
+	NewFatalEvents   []DiagnosisEvent   `json:"new_fatal_events,omitempty"`
+	NewTemplates     []LogTemplate      `json:"new_templates,omitempty"`     // 仅在对比包/时间段 B 中出现的新增异常模式
+	SurgingTemplates []DiffTemplateItem `json:"surging_templates,omitempty"` // 已在基准中存在但频次急剧暴涨的异常模式
+	ConfigDiff       *ConfigDiffReport  `json:"config_diff,omitempty"`       // 配置与系统参数差分比对子报告
+	SummaryText      string             `json:"summary_text"`
+	AnalyzedAt       time.Time          `json:"analyzed_at"`
+}
+
+// ConfigDiffProfile 自研/标准分布式系统配置差分规则模板
+type ConfigDiffProfile struct {
+	ID          string             `json:"id"`
+	Name        string             `json:"name"`
+	Description string             `json:"description"`
+	Targets     []ConfigTargetRule `json:"targets"`
+	NoiseKeys   []string           `json:"noise_keys"`
+	RiskRules   []DynamicRiskRule  `json:"risk_rules"`
+	Enabled     bool               `json:"enabled"`
+	UpdatedAt   time.Time          `json:"updated_at"`
+}
+
+// ConfigTargetRule 目标文件通配与原语指定
+type ConfigTargetRule struct {
+	TargetName      string            `json:"target_name"`
+	FilePathPattern string            `json:"file_path_pattern"` // 如 "**/ceph*.conf", "**/*_startup.log"
+	Primitive       string            `json:"primitive"`         // generic_kv | hierarchical_flatten | regex_named_capture | log_startup_banner
+	Options         map[string]string `json:"options"`
+}
+
+// DynamicRiskRule 动态高危参数判定表达式
+type DynamicRiskRule struct {
+	KeyPrefix   string `json:"key_prefix"` // 支持前缀或包含，如 "raft.heartbeat_timeout_ms"
+	Operator    string `json:"operator"`   // ==, !=, >, <, >=, <=, in, not_in, contains, regex
+	Threshold   string `json:"threshold"`
+	RiskLevel   string `json:"risk_level"` // CRITICAL | WARNING | NOTICE
+	Description string `json:"description"`
+	Advice      string `json:"advice"`
+}
+
+// ConfigParamDiffItem 单条参数漂移明细
+type ConfigParamDiffItem struct {
+	Key         string `json:"key"`
+	BaseValue   string `json:"base_value"`
+	TargetValue string `json:"target_value"`
+	Status      string `json:"status"`               // MODIFIED | ADDED | DELETED
+	RiskLevel   string `json:"risk_level,omitempty"` // CRITICAL | WARNING | NOTICE
+	RiskReason  string `json:"risk_reason,omitempty"`
+	Advice      string `json:"advice,omitempty"`
+	SourceFile  string `json:"source_file"`
+}
+
+// ConfigFileDiffItem 单文件差异汇总
+type ConfigFileDiffItem struct {
+	FilePath    string `json:"file_path"`
+	DriftCount  int    `json:"drift_count"`
+	BaseExists  bool   `json:"base_exists"`
+	TargetExist bool   `json:"target_exists"`
+}
+
+// ConfigDiffReport 配置差分独立诊断子报告
+type ConfigDiffReport struct {
+	TotalDriftCount int                   `json:"total_drift_count"`
+	CriticalCount   int                   `json:"critical_count"`
+	WarningCount    int                   `json:"warning_count"`
+	Items           []ConfigParamDiffItem `json:"items,omitempty"`
+	FileSummaries   []ConfigFileDiffItem  `json:"file_summaries,omitempty"`
 }
 
 // SearchResponse 检索响应

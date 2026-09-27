@@ -1583,9 +1583,76 @@
       }
 
       document.getElementById("diff-stat-events").innerText = `${data.total_events_a} vs ${data.total_events_b}`;
+      const surgingEl = document.getElementById("diff-stat-surging-patterns");
+      if (surgingEl) surgingEl.innerText = (data.surging_templates ? data.surging_templates.length : 0);
       document.getElementById("diff-stat-new-patterns").innerText = (data.new_templates ? data.new_templates.length : 0);
 
       document.getElementById("diff-summary-alert").innerText = data.summary_text;
+
+      // 渲染频次暴增模式 (Surging Storm Patterns)
+      const surgingTbody = document.getElementById("diff-surging-templates-tbody");
+      if (surgingTbody) {
+        if (data.surging_templates && data.surging_templates.length > 0) {
+          surgingTbody.innerHTML = data.surging_templates.map(t => {
+            const lvl = (t.level || "INFO").toLowerCase();
+            const targetArchID = t.archive_id || data.archive_id_b;
+            const sampleFile = t.sample_file || "";
+            const sampleLine = t.sample_line || 1;
+            const hasJumpTarget = !!(targetArchID && sampleFile);
+
+            let sampleHtml = "";
+            if (hasJumpTarget) {
+              sampleHtml = `
+                <div style="cursor: pointer; padding: 6px 10px; border-radius: 6px; background: rgba(15, 23, 42, 0.5); border: 1px solid rgba(248, 113, 113, 0.25); transition: all 0.2s;"
+                     onmouseover="this.style.background='rgba(248, 113, 113, 0.12)'; this.style.borderColor='rgba(248, 113, 113, 0.6)';"
+                     onmouseout="this.style.background='rgba(15, 23, 42, 0.5)'; this.style.borderColor='rgba(248, 113, 113, 0.25)';"
+                     onclick="app.openViewerAndJump(this.dataset.arch, this.dataset.path, parseInt(this.dataset.line, 10))"
+                     data-arch="${this.escape(targetArchID)}"
+                     data-path="${this.escape(sampleFile)}"
+                     data-line="${sampleLine}"
+                     title="点击在解包查看器中直达 ${this.escape(sampleFile)} 第 ${sampleLine} 行">
+                  <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px;">
+                    <span style="color: #f87171; font-size: 11px; font-weight: 600;">
+                      📄 ${this.escape(sampleFile)} <span style="color: #fbbf24; font-weight: normal;">(第 ${sampleLine} 行)</span>
+                    </span>
+                    <span class="badge badge-danger" style="font-size: 10px; padding: 2px 6px; line-height: 1.2;">👁️ 定位直达</span>
+                  </div>
+                  <div style="color: var(--text-color, #e2e8f0); font-family: monospace; font-size: 11px; white-space: pre-wrap; word-break: break-all; line-height: 1.4;">
+                    ${this.escape(t.sample)}
+                  </div>
+                </div>
+              `;
+            } else {
+              sampleHtml = `<div style="color: var(--text-dim); font-family: monospace; font-size: 11px; white-space: pre-wrap; word-break: break-all;">${this.escape(t.sample)}</div>`;
+            }
+
+            const badgeText = t.surge_badge || `+${t.surge_ratio.toFixed(1)}x`;
+            const badgeBg = t.surge_ratio >= 10.0 ? "background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.5);"
+                          : t.surge_ratio >= 3.0 ? "background: rgba(245, 158, 11, 0.2); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.5);"
+                          : "background: rgba(59, 130, 246, 0.2); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.5);";
+
+            return `
+              <tr>
+                <td><span class="badge badge-${lvl === 'error' || lvl === 'fatal' ? 'danger' : lvl === 'warn' ? 'warning' : 'muted'}">${t.level || 'INFO'}</span></td>
+                <td>
+                  <span style="color: var(--text-dim); font-size: 12px;">${t.count_a} 次</span>
+                  <span style="margin: 0 4px; color: var(--primary);">➔</span>
+                  <strong style="color: #f87171; font-size: 13px;">${t.count_b} 次</strong>
+                </td>
+                <td>
+                  <span style="display: inline-block; padding: 2px 7px; border-radius: 4px; font-size: 11px; font-weight: 600; ${badgeBg}">
+                    ${this.escape(badgeText)}
+                  </span>
+                </td>
+                <td><code style="color: #fbbf24; font-size: 11px; word-break: break-all;">${this.escape(t.pattern)}</code></td>
+                <td>${sampleHtml}</td>
+              </tr>
+            `;
+          }).join("");
+        } else {
+          surgingTbody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: var(--text-dim); padding: 15px;">✔ 未检出显著频次暴增模式 (已有模式频次变化平稳)</td></tr>`;
+        }
+      }
 
       // 渲染独有新增异常模式
       const tbody = document.getElementById("diff-new-templates-tbody");
@@ -1636,6 +1703,16 @@
         tbody.innerHTML = `<tr><td colspan="4" style="text-align: center; color: var(--success); padding: 15px;">✔ 待测目标未见突发异质日志模式！</td></tr>`;
       }
 
+      // 渲染配置与系统参数差分统计卡片与表格
+      const configDiff = data.config_diff;
+      const statDriftsEl = document.getElementById("diff-stat-config-drifts");
+      if (statDriftsEl) statDriftsEl.innerText = (configDiff ? configDiff.total_drift_count : 0);
+      const statCriticalEl = document.getElementById("diff-stat-config-critical");
+      if (statCriticalEl) statCriticalEl.innerText = (configDiff ? configDiff.critical_count : 0);
+
+      this.currentConfigDiffItems = (configDiff && configDiff.items) ? configDiff.items : [];
+      this.renderConfigDiffTable(this.currentConfigDiffItems);
+
       // 渲染文件增减清单
       const addedList = document.getElementById("diff-added-files-list");
       const removedList = document.getElementById("diff-removed-files-list");
@@ -1666,6 +1743,343 @@
       }
     }
   },
+
+  currentConfigDiffItems: [],
+
+  renderConfigDiffTable(items) {
+    const tbody = document.getElementById("diff-config-tbody");
+    if (!tbody) return;
+    if (!items || items.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; color: var(--success); padding: 18px;">✔ 未检出配置参数漂移或内核参数不一致。</td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = items.map(item => {
+      const isCritical = (item.risk_level === "CRITICAL");
+      const isWarning = (item.risk_level === "WARNING");
+      const riskBadge = isCritical
+        ? `<span class="badge badge-danger" style="font-size: 10px; padding: 2px 6px;">🚨 CRITICAL</span>`
+        : isWarning
+        ? `<span class="badge badge-warning" style="font-size: 10px; padding: 2px 6px;">⚠️ WARNING</span>`
+        : `<span class="badge badge-muted" style="font-size: 10px; padding: 2px 6px;">NORMAL</span>`;
+
+      const statusBadge = item.status === "MODIFIED"
+        ? `<span style="color: #fbbf24; font-weight: 600;">🔄 修改</span>`
+        : item.status === "ADDED"
+        ? `<span style="color: #34d399; font-weight: 600;">➕ 新增</span>`
+        : `<span style="color: #f87171; font-weight: 600;">➖ 删除</span>`;
+
+      let adviceHtml = `<span style="color: var(--text-dim);">-</span>`;
+      if (item.advice || item.risk_reason) {
+        adviceHtml = `
+          <div style="font-size: 11px;">
+            ${item.risk_reason ? `<div style="color: #f87171; font-weight: 600; margin-bottom: 2px;">${this.escape(item.risk_reason)}</div>` : ''}
+            ${item.advice ? `<div style="color: var(--text-color, #e2e8f0);">${this.escape(item.advice)}</div>` : ''}
+          </div>
+        `;
+      }
+
+      return `
+        <tr style="${isCritical ? 'background: rgba(239, 68, 68, 0.05);' : ''}">
+          <td>${riskBadge}</td>
+          <td>${statusBadge}</td>
+          <td><strong style="color: #38bdf8; font-family: monospace;">${this.escape(item.key)}</strong></td>
+          <td><code style="font-size: 11px; color: var(--text-dim);">${this.escape(item.source_file || "-")}</code></td>
+          <td style="font-family: monospace; color: var(--text-dim); font-size: 11px;">${this.escape(item.base_value)}</td>
+          <td style="font-family: monospace; font-size: 11px; ${isCritical ? 'color: #f87171; font-weight: 600;' : 'color: #fbbf24;'}">${this.escape(item.target_value)}</td>
+          <td>${adviceHtml}</td>
+        </tr>
+      `;
+    }).join("");
+  },
+
+  filterConfigDiffTable() {
+    const searchVal = (document.getElementById("diff-config-search")?.value || "").toLowerCase().trim();
+    const riskVal = document.getElementById("diff-config-filter-risk")?.value || "all";
+
+    const filtered = (this.currentConfigDiffItems || []).filter(item => {
+      if (riskVal !== "all") {
+        if (riskVal === "CRITICAL" && item.risk_level !== "CRITICAL") return false;
+        if (riskVal === "WARNING" && item.risk_level !== "WARNING") return false;
+        if (riskVal === "MODIFIED" && item.status !== "MODIFIED") return false;
+        if (riskVal === "ADDED" && item.status !== "ADDED") return false;
+        if (riskVal === "DELETED" && item.status !== "DELETED") return false;
+      }
+      if (searchVal) {
+        const k = (item.key || "").toLowerCase();
+        const f = (item.source_file || "").toLowerCase();
+        const a = (item.advice || "").toLowerCase();
+        if (!k.includes(searchVal) && !f.includes(searchVal) && !a.includes(searchVal)) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+    this.renderConfigDiffTable(filtered);
+  },
+
+  // ================= 自研分布式系统规则与调试台 (Playground) =================
+
+  async openConfigProfileModal() {
+    this.openModal("modal-config-profile");
+    this.switchConfigProfileTab("list");
+    await this.loadConfigProfiles();
+  },
+
+  switchConfigProfileTab(tab) {
+    const listPanel = document.getElementById("panel-profile-list");
+    const formPanel = document.getElementById("panel-profile-form");
+    const pgPanel = document.getElementById("panel-profile-playground");
+    const btnList = document.getElementById("btn-tab-profile-list");
+    const btnPg = document.getElementById("btn-tab-profile-playground");
+
+    if (btnList) btnList.className = (tab === 'list' ? 'btn btn-sm btn-primary' : 'btn btn-sm btn-secondary');
+    if (btnPg) btnPg.className = (tab === 'playground' ? 'btn btn-sm btn-primary' : 'btn btn-sm btn-secondary');
+
+    if (listPanel) listPanel.style.display = (tab === 'list' ? 'block' : 'none');
+    if (formPanel) formPanel.style.display = (tab === 'form' ? 'block' : 'none');
+    if (pgPanel) pgPanel.style.display = (tab === 'playground' ? 'block' : 'none');
+  },
+
+  async loadConfigProfiles() {
+    const tbody = document.getElementById("config-profile-list-tbody");
+    if (!tbody) return;
+    try {
+      const resp = await fetch("/api/diff/config-profiles", { credentials: "same-origin" });
+      if (!resp.ok) throw new Error("加载规则失败");
+      const profiles = await resp.json();
+      if (!profiles || profiles.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: var(--text-dim); padding: 15px;">暂无自定义系统规则，当前由零配置引擎智能嗅探各系统配置。</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = profiles.map(p => {
+        const targetSummary = (p.targets || []).map(t => `${t.target_name} (${t.primitive})`).join(", ") || "未指定";
+        const riskSummary = (p.risk_rules || []).map(r => `${r.key_prefix} ${r.operator} ${r.threshold}`).join("; ") || "无";
+        return `
+          <tr>
+            <td><strong>${this.escape(p.name)}</strong></td>
+            <td><code style="font-size: 11px;">${this.escape(targetSummary)}</code></td>
+            <td><span style="font-size: 11px; color: #fbbf24;">${this.escape(riskSummary)}</span></td>
+            <td>${p.enabled ? '<span class="badge badge-success">已启用</span>' : '<span class="badge badge-muted">已禁用</span>'}</td>
+            <td>
+              <button type="button" class="btn btn-secondary btn-xs" onclick="app.editConfigProfile('${this.escape(p.id)}')">编辑</button>
+              <button type="button" class="btn btn-danger btn-xs" onclick="app.deleteConfigProfile('${this.escape(p.id)}')">删除</button>
+            </td>
+          </tr>
+        `;
+      }).join("");
+    } catch (err) {
+      tbody.innerHTML = `<tr><td colspan="5" style="color: var(--danger); text-align: center;">加载失败: ${this.escape(err.message)}</td></tr>`;
+    }
+  },
+
+  openNewConfigProfileForm() {
+    document.getElementById("profile-edit-id").value = "";
+    document.getElementById("profile-edit-name").value = "";
+    document.getElementById("profile-edit-desc").value = "";
+    document.getElementById("profile-edit-targets").value = JSON.stringify([
+      {
+        "target_name": "核心配置",
+        "file_path_pattern": "**/my_storage*.conf",
+        "primitive": "generic_kv",
+        "options": { "delimiter": "=" }
+      }
+    ], null, 2);
+    document.getElementById("profile-edit-risks").value = JSON.stringify([
+      {
+        "key_prefix": "storage.sync_mode",
+        "operator": "==",
+        "threshold": "false",
+        "risk_level": "CRITICAL",
+        "description": "物理刷盘被关闭",
+        "advice": "有丢数据风险，请立即复原配置！"
+      }
+    ], null, 2);
+    document.getElementById("profile-edit-noise").value = "*.ip, *.uuid, *.node_id, hostname";
+    this.switchConfigProfileTab("form");
+  },
+
+  async editConfigProfile(id) {
+    try {
+      const resp = await fetch(`/api/diff/config-profiles/${id}`, { credentials: "same-origin" });
+      if (!resp.ok) throw new Error("获取规则失败");
+      const p = await resp.json();
+      document.getElementById("profile-edit-id").value = p.id;
+      document.getElementById("profile-edit-name").value = p.name;
+      document.getElementById("profile-edit-desc").value = p.description || "";
+      document.getElementById("profile-edit-targets").value = JSON.stringify(p.targets || [], null, 2);
+      document.getElementById("profile-edit-risks").value = JSON.stringify(p.risk_rules || [], null, 2);
+      document.getElementById("profile-edit-noise").value = (p.noise_keys || []).join(", ");
+      this.switchConfigProfileTab("form");
+    } catch (err) {
+      alert("加载失败: " + err.message);
+    }
+  },
+
+  async saveConfigProfile() {
+    const id = document.getElementById("profile-edit-id").value;
+    const name = document.getElementById("profile-edit-name").value.trim();
+    const desc = document.getElementById("profile-edit-desc").value.trim();
+    let targets = [];
+    let risks = [];
+    try {
+      targets = JSON.parse(document.getElementById("profile-edit-targets").value || "[]");
+    } catch (e) {
+      alert("目标提取原语 JSON 格式有误: " + e.message);
+      return;
+    }
+    try {
+      risks = JSON.parse(document.getElementById("profile-edit-risks").value || "[]");
+    } catch (e) {
+      alert("高危判定规则 JSON 格式有误: " + e.message);
+      return;
+    }
+    const noise = (document.getElementById("profile-edit-noise").value || "")
+      .split(",").map(s => s.trim()).filter(Boolean);
+
+    const payload = {
+      id: id || undefined,
+      name,
+      description: desc,
+      targets,
+      risk_rules: risks,
+      noise_keys: noise,
+      enabled: true
+    };
+
+    try {
+      const url = id ? `/api/diff/config-profiles/${id}` : "/api/diff/config-profiles";
+      const method = id ? "PUT" : "POST";
+      const resp = await fetch(url, {
+        method,
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify(payload)
+      });
+      if (!resp.ok) {
+        const text = await resp.text();
+        throw new Error(text || "保存失败");
+      }
+      alert("规则模板保存成功！");
+      this.switchConfigProfileTab("list");
+      await this.loadConfigProfiles();
+    } catch (err) {
+      alert("保存失败: " + err.message);
+    }
+  },
+
+  async deleteConfigProfile(id) {
+    if (!confirm("确定要删除该系统配置差分规则吗？")) return;
+    try {
+      const resp = await fetch(`/api/diff/config-profiles/${id}`, {
+        method: "DELETE",
+        credentials: "same-origin"
+      });
+      if (!resp.ok) throw new Error("删除失败");
+      await this.loadConfigProfiles();
+    } catch (err) {
+      alert("删除失败: " + err.message);
+    }
+  },
+
+  updatePlaygroundOptions() {
+    const prim = document.getElementById("pg-primitive").value;
+    const delWrap = document.getElementById("pg-option-delimiter-wrap");
+    const regWrap = document.getElementById("pg-option-regex-wrap");
+    const banWrap = document.getElementById("pg-option-banner-wrap");
+
+    if (delWrap) delWrap.style.display = (prim === "generic_kv" ? "block" : "none");
+    if (regWrap) regWrap.style.display = (prim === "regex_named_capture" ? "block" : "none");
+    if (banWrap) banWrap.style.display = (prim === "log_startup_banner" ? "block" : "none");
+  },
+
+  fillPlaygroundSample() {
+    const prim = document.getElementById("pg-primitive").value;
+    const ta = document.getElementById("pg-sample-input");
+    if (prim === "hierarchical_flatten") {
+      ta.value = JSON.stringify({
+        "cluster": {
+          "storage": { "pool_size": 3, "wal_sync": true },
+          "network": { "heartbeat_ms": 1000 }
+        }
+      }, null, 2);
+    } else if (prim === "log_startup_banner") {
+      ta.value = `2026-09-27 10:00:00 [BOOT] StorageEngine booting...\n2026-09-27 10:00:01 [INIT] Engine started with config:\ncache_mb = 8192\nmax_threads = 64\nreplica_count = 3\n2026-09-27 10:00:02 [INFO] Boot finished.`;
+      const bannerEl = document.getElementById("pg-banner-start");
+      if (bannerEl) bannerEl.value = "started with config:";
+    } else if (prim === "xml_property") {
+      ta.value = `<?xml version="1.0"?>\n<configuration>\n  <property>\n    <name>dfs.replication</name>\n    <value>3</value>\n  </property>\n</configuration>`;
+    } else {
+      ta.value = `# 自研引擎核心配置\n[storage]\nengine_mode = distributed\nwal_sync = false\nheartbeat_timeout = 20s\nnode_ip = 10.0.0.12`;
+    }
+  },
+
+  async runPlaygroundTest() {
+    const sample = document.getElementById("pg-sample-input").value;
+    const prim = document.getElementById("pg-primitive").value;
+    const container = document.getElementById("pg-result-container");
+    const countEl = document.getElementById("pg-result-count");
+
+    if (!sample.trim()) {
+      alert("请先输入样本内容！");
+      return;
+    }
+
+    const options = {};
+    if (prim === "generic_kv") {
+      options["delimiter"] = document.getElementById("pg-delimiter")?.value || "=";
+    } else if (prim === "regex_named_capture") {
+      options["pattern"] = document.getElementById("pg-regex")?.value || "";
+    } else if (prim === "log_startup_banner") {
+      options["banner_start"] = document.getElementById("pg-banner-start")?.value || "";
+    }
+
+    container.innerHTML = `<div style="text-align: center; color: var(--text-dim); margin-top: 100px;">⚡ 正在解析...</div>`;
+
+    try {
+      const resp = await fetch("/api/diff/config-profiles/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        credentials: "same-origin",
+        body: JSON.stringify({
+          sample_content: sample,
+          primitive: prim,
+          options,
+          noise_keys: ["*.ip", "*.uuid", "hostname"]
+        })
+      });
+      if (!resp.ok) {
+        const text = await resp.text();
+        throw new Error(text || "解析失败");
+      }
+      const data = await resp.json();
+      if (countEl) countEl.innerText = data.total_keys || 0;
+
+      if (!data.items || data.items.length === 0) {
+        container.innerHTML = `<div style="text-align: center; color: var(--warning); margin-top: 100px;">⚠️ 未提取到任何有效配置参数，请检查原语或分隔符设置。</div>`;
+        return;
+      }
+
+      container.innerHTML = `
+        <table class="table" style="font-size: 11px; margin-bottom: 0;">
+          <thead>
+            <tr><th>参数项名称 (Key)</th><th>抽取值 (Value)</th></tr>
+          </thead>
+          <tbody>
+            ${data.items.map(it => `
+              <tr>
+                <td><strong style="color: #38bdf8;">${this.escape(it.key)}</strong></td>
+                <td><code style="color: #fbbf24;">${this.escape(it.value)}</code></td>
+              </tr>
+            `).join("")}
+          </tbody>
+        </table>
+      `;
+    } catch (err) {
+      container.innerHTML = `<div style="color: var(--danger); text-align: center; margin-top: 100px;">解析出错: ${this.escape(err.message)}</div>`;
+    }
+  }
 
   });
 })();

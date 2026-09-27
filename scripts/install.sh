@@ -133,9 +133,30 @@ if [ "$IS_ROOT" = false ] && [[ "$INSTALL_DIR" == "/opt"* ]]; then
     echo "[INFO] 当前为非 root 用户，自动调整安装目录至: $INSTALL_DIR"
 fi
 
-# 初始化安装日志记录 (在任何服务及 systemd 启动前即时开启全链路日志记录，避免异常无法定位)
-INSTALL_LOG="/tmp/dist-log-install.log"
-mkdir -p "$(dirname "$INSTALL_LOG")" 2>/dev/null || true
+# 初始化安装日志记录 (采用当前有效 UID 区分，避免多用户与 sudo 切换时触发 Linux 内核 fs.protected_regular 机制拦截)
+CURRENT_UID="$(id -u 2>/dev/null || echo 0)"
+INSTALL_LOG="/tmp/dist-log-install-${CURRENT_UID}.log"
+
+# 如果为 root 且历史遗留了该文件，先尝试清理保证属主干净
+if [ "$IS_ROOT" = true ] && [ -f "$INSTALL_LOG" ]; then
+    rm -f "$INSTALL_LOG" 2>/dev/null || true
+fi
+
+# 检查日志文件是否可创建写入，若不可写则优雅回退
+if ! touch "$INSTALL_LOG" 2>/dev/null; then
+    INSTALL_LOG="${INSTALL_DIR}/install.log"
+    mkdir -p "$(dirname "$INSTALL_LOG")" 2>/dev/null || true
+    if ! touch "$INSTALL_LOG" 2>/dev/null; then
+        INSTALL_LOG="./dist-log-install.log"
+    fi
+fi
+
+# 尝试维护通用软链接便于日常排查
+if [ "$IS_ROOT" = true ]; then
+    rm -f /tmp/dist-log-install.log 2>/dev/null || true
+fi
+ln -sf "$INSTALL_LOG" /tmp/dist-log-install.log 2>/dev/null || true
+
 {
     echo "=================================================================="
     echo "  分布式系统日志分析系统 安装部署详细日志"

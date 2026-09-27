@@ -1016,7 +1016,8 @@
   ],
 
   renderPermissionCheckboxes(modalType, userPerms = []) {
-    const container = document.getElementById(`${modalType}-perms-wrapper`);
+    const container = document.getElementById(`${modalType}-perms-wrapper`) ||
+                      document.getElementById(`${modalType}-user-perms-wrapper`);
     if (!container) return;
     const currentSet = new Set(userPerms);
 
@@ -1066,11 +1067,16 @@
   },
 
   onUserRoleChange(modalType) {
-    const roleSelect = document.getElementById(`${modalType}-user-role-select`) || document.getElementById(`user-role-select`);
+    const roleSelect = document.getElementById(`${modalType}-user-role-select`) ||
+                       document.getElementById(`${modalType}-role-select`) ||
+                       document.getElementById(`user-role-select`);
     const role = roleSelect ? roleSelect.value : 'user';
-    const hint = document.getElementById(`${modalType}-perms-admin-hint`);
-    const wrapper = document.getElementById(`${modalType}-perms-wrapper`);
-    const quickBtns = document.getElementById(`${modalType}-perm-quick-btns`);
+    const hint = document.getElementById(`${modalType}-perms-admin-hint`) ||
+                 document.getElementById(`${modalType}-user-perms-admin-hint`);
+    const wrapper = document.getElementById(`${modalType}-perms-wrapper`) ||
+                    document.getElementById(`${modalType}-user-perms-wrapper`);
+    const quickBtns = document.getElementById(`${modalType}-perm-quick-btns`) ||
+                      document.getElementById(`${modalType}-user-perm-quick-btns`);
 
     if (role === 'admin') {
       if (hint) hint.style.display = 'block';
@@ -1094,7 +1100,9 @@
   },
 
   collectSelectedPermissions(modalType) {
-    const roleSelect = document.getElementById(`${modalType}-user-role-select`) || document.getElementById(`user-role-select`);
+    const roleSelect = document.getElementById(`${modalType}-user-role-select`) ||
+                       document.getElementById(`${modalType}-role-select`) ||
+                       document.getElementById(`user-role-select`);
     if (roleSelect && roleSelect.value === 'admin') {
       return [];
     }

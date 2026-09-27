@@ -34,6 +34,7 @@ var (
 	bucketShares              = []byte("shares")
 	bucketCategories          = []byte("categories")
 	bucketMetaStats           = []byte("meta_stats")
+	bucketConfigProfiles      = []byte("config_profiles")
 )
 
 type ClusterArchiveStats struct {
@@ -67,7 +68,7 @@ func NewStore(cfg *config.Config) (*Store, error) {
 
 	// 初始化各 bucket
 	err = db.Update(func(tx *bolt.Tx) error {
-		for _, b := range [][]byte{bucketUsers, bucketNodes, bucketArchives, bucketRules, bucketReports, bucketSettings, bucketAlarms, bucketDecommissionedNodes, bucketPreprocessRules, bucketChartScripts, bucketShares, bucketCategories, bucketMetaStats} {
+		for _, b := range [][]byte{bucketUsers, bucketNodes, bucketArchives, bucketRules, bucketReports, bucketSettings, bucketAlarms, bucketDecommissionedNodes, bucketPreprocessRules, bucketChartScripts, bucketShares, bucketCategories, bucketMetaStats, bucketConfigProfiles} {
 			if _, err := tx.CreateBucketIfNotExists(b); err != nil {
 				return err
 			}
@@ -1313,6 +1314,65 @@ func (s *Store) ListPreprocessRules() ([]*model.PreprocessRule, error) {
 func (s *Store) DeletePreprocessRule(id string) error {
 	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketPreprocessRules)
+		return b.Delete([]byte(id))
+	})
+}
+
+// ================= 分布式系统配置差分规则管理 (ConfigDiffProfile) =================
+
+func (s *Store) SaveConfigProfile(p *model.ConfigDiffProfile) error {
+	if p.ID == "" {
+		p.ID = fmt.Sprintf("profile_%d", time.Now().UnixNano())
+	}
+	p.UpdatedAt = time.Now()
+	data, err := json.Marshal(p)
+	if err != nil {
+		return err
+	}
+	return s.update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketConfigProfiles)
+		return b.Put([]byte(p.ID), data)
+	})
+}
+
+func (s *Store) GetConfigProfile(id string) (*model.ConfigDiffProfile, error) {
+	var p *model.ConfigDiffProfile
+	err := s.view(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketConfigProfiles)
+		data := b.Get([]byte(id))
+		if data == nil {
+			return errors.New("config diff profile not found")
+		}
+		return json.Unmarshal(data, &p)
+	})
+	return p, err
+}
+
+func (s *Store) ListConfigProfiles() ([]*model.ConfigDiffProfile, error) {
+	var list []*model.ConfigDiffProfile
+	err := s.view(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketConfigProfiles)
+		return b.ForEach(func(k, v []byte) error {
+			var p model.ConfigDiffProfile
+			if err := json.Unmarshal(v, &p); err == nil {
+				list = append(list, &p)
+			}
+			return nil
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	// 按更新时间降序排序
+	sort.Slice(list, func(i, j int) bool {
+		return list[i].UpdatedAt.After(list[j].UpdatedAt)
+	})
+	return list, nil
+}
+
+func (s *Store) DeleteConfigProfile(id string) error {
+	return s.update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketConfigProfiles)
 		return b.Delete([]byte(id))
 	})
 }
