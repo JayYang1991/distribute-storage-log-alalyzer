@@ -3388,7 +3388,7 @@ print(json.dumps(result))
 
       const strokeColor = this.getSeriesColor(s.name, s.target);
 
-      // A. 面积渐变填充 (仅在指标系列 <= 5 时启用，避免多层重叠造成 GPU Overdraw 与栅格化假死)
+      // A. 面积渐变填充 (仅在指标系列 <= 5 时启用，采用像素列压缩避免多层重叠与 GPU 栅格化假死)
       if (enableAreaFill) {
         const fillAlphaStart = visibleSeries.length > 3 ? "0.15" : "0.32";
         const areaGrad = ctx.createLinearGradient(0, padding.top, 0, padding.top + plotH);
@@ -3397,11 +3397,39 @@ print(json.dumps(result))
 
         ctx.beginPath();
         ctx.moveTo(padding.left, padding.top + plotH);
+
+        let lastPixelX = -1;
+        let pMinY = 0;
+        let pMaxY = 0;
+
         for (let i = 0; i < n; i++) {
           const val = arr[i] !== undefined ? arr[i] : 0;
           const xPos = padding.left + (i / (n - 1 || 1)) * plotW;
           const yPos = padding.top + plotH - ((val - minY) / (maxY - minY)) * plotH;
-          ctx.lineTo(xPos, yPos);
+          const curPixelX = Math.round(xPos);
+
+          if (i === 0) {
+            ctx.lineTo(xPos, yPos);
+            lastPixelX = curPixelX;
+            pMinY = yPos;
+            pMaxY = yPos;
+          } else if (curPixelX === lastPixelX && n > plotW) {
+            if (yPos < pMinY) pMinY = yPos;
+            if (yPos > pMaxY) pMaxY = yPos;
+          } else {
+            if (pMinY !== pMaxY) {
+              ctx.lineTo(lastPixelX, pMinY);
+              ctx.lineTo(lastPixelX, pMaxY);
+            }
+            ctx.lineTo(xPos, yPos);
+            lastPixelX = curPixelX;
+            pMinY = yPos;
+            pMaxY = yPos;
+          }
+        }
+        if (pMinY !== pMaxY) {
+          ctx.lineTo(lastPixelX, pMinY);
+          ctx.lineTo(lastPixelX, pMaxY);
         }
         ctx.lineTo(padding.left + plotW, padding.top + plotH);
         ctx.closePath();
@@ -3413,10 +3441,6 @@ print(json.dumps(result))
       ctx.save();
       ctx.strokeStyle = strokeColor;
       ctx.lineWidth = visibleSeries.length > 8 ? 1.5 : 2.2;
-      if (visibleSeries.length <= 4) {
-        ctx.shadowColor = strokeColor;
-        ctx.shadowBlur = 4;
-      }
       ctx.beginPath();
 
       let lastPixelX = -1;

@@ -629,8 +629,9 @@ func searchChunk(ctx context.Context, fullPath, relPath string, chunk fileChunk,
 			pending = activePending
 		}
 
-		lineLevel := detectLogLevelBytes(lineBytes)
+		var lineLevel string
 		if levelFilter != "" && levelFilter != "ALL" {
+			lineLevel = detectLogLevelBytes(lineBytes)
 			if !matchLogLevel(lineLevel, levelFilter) {
 				ring.push(lineBytes)
 				continue
@@ -675,6 +676,9 @@ func searchChunk(ctx context.Context, fullPath, relPath string, chunk fileChunk,
 
 		lineText := string(lineBytes)
 		contextBefore := ring.toStrings()
+		if lineLevel == "" {
+			lineLevel = detectLogLevelBytes(lineBytes)
+		}
 
 		newHit := model.SearchHit{
 			FilePath:      relPath,
@@ -844,7 +848,7 @@ func searchInSingleFileParallel(ctx context.Context, fullPath, relPath string, f
 func searchInSingleFile(ctx context.Context, fullPath, relPath string, reg *regexp.Regexp, literalKw []byte, caseSensitive, isRegex, wholeWord bool, levelFilter string, contextLines int, maxHits int) []model.SearchHit {
 	// 0. 前置检查布隆过滤器：若所有分块均判定绝对不含该关键字，零磁盘 I/O 直接跳过该文件
 	if len(literalKw) > 0 {
-		if bloomIdx, _ := GetOrBuildBloomIndex(fullPath); bloomIdx != nil && len(bloomIdx.Chunks) > 0 {
+		if bloomIdx, _ := GetExistingBloomIndex(fullPath); bloomIdx != nil && len(bloomIdx.Chunks) > 0 {
 			mayContainAny := false
 			for _, bc := range bloomIdx.Chunks {
 				if bc.Filter.MayContainSearchKeyword(literalKw) {
@@ -908,9 +912,10 @@ func searchInSingleFile(ctx context.Context, fullPath, relPath string, reg *rege
 			}
 		}
 
-		// 2. 判断当前行是否匹配日志级别
-		lineLevel := detectLogLevelBytes(lineBytes)
+		// 2. 判断当前行是否匹配日志级别 (惰性计算，避免对无过滤的大多数行全量扫描)
+		var lineLevel string
 		if levelFilter != "" && levelFilter != "ALL" {
+			lineLevel = detectLogLevelBytes(lineBytes)
 			if !matchLogLevel(lineLevel, levelFilter) {
 				ring.push(lineBytes)
 				continue
@@ -958,6 +963,9 @@ func searchInSingleFile(ctx context.Context, fullPath, relPath string, reg *rege
 		// 4. 命中：此时才分配 string 构造 SearchHit 实体
 		lineText := string(lineBytes)
 		contextBefore := ring.toStrings()
+		if lineLevel == "" {
+			lineLevel = detectLogLevelBytes(lineBytes)
+		}
 
 		newHit := model.SearchHit{
 			FilePath:      relPath,
