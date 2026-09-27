@@ -407,12 +407,20 @@ git push origin v1.0.0
 推送后即可在 GitHub 仓库的 **Releases** 页面查看自动生成的发布包与安装说明。
 
 ### 3. 目标服务器一键安装管理组件 (极简部署)
-将生成的 `dist-log-analyzer-linux-amd64.tar.gz` 拷贝至任意通用 RedHat 衍生 Linux（或 CentOS / Rocky / AlmaLinux / Ubuntu 等）机器：
+在通用 RedHat 衍生 Linux（或 CentOS / Rocky / AlmaLinux / Ubuntu 等）目标服务器上，直接使用 `curl` 下载发布包（或将本地编译生成的包拷贝至目标机）：
 ```bash
+# 步骤 1: 使用 curl 下载最新发布包 (亦可指定具体版本号如 /download/v1.0.0/...)
+curl -LO https://github.com/JayYang1991/distribute-storage-log-alalyzer/releases/latest/download/dist-log-analyzer-linux-amd64.tar.gz
+
+# (可选) 下载 SHA256 校验文件并核对完整性
+curl -LO https://github.com/JayYang1991/distribute-storage-log-alalyzer/releases/latest/download/dist-log-analyzer-linux-amd64.tar.gz.sha256
+sha256sum -c dist-log-analyzer-linux-amd64.tar.gz.sha256
+
+# 步骤 2: 解压并进入安装目录
 tar -zxvf dist-log-analyzer-linux-amd64.tar.gz
 cd dist-log-analyzer-linux-amd64
 
-# 一键极简安装并启动管理组件 (默认端口 8080，无复杂命令行参数交互)
+# 步骤 3: 一键极简安装并启动管理组件 (默认端口 8080，无复杂命令行参数交互)
 sudo ./install.sh
 
 # 或仅按需指定基础系统参数 (如端口与数据存放根目录):
