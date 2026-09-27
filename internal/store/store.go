@@ -1856,7 +1856,7 @@ func (s *Store) ResolveAlarm(nodeID, alarmType string) (*model.Alarm, error) {
 		for k, v := c.First(); k != nil; k, v = c.Next() {
 			var a model.Alarm
 			if err := json.Unmarshal(v, &a); err == nil {
-				if a.NodeID == nodeID && a.AlarmType == alarmType && a.Status == model.AlarmStatusActive {
+				if a.NodeID == nodeID && a.AlarmType == alarmType && a.Status != model.AlarmStatusResolved {
 					existing = &a
 					break
 				}
