@@ -227,6 +227,7 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/reports/ai-copilot/stream", s.handleAICopilotStream)
 	mux.HandleFunc("/api/reports/ai-copilot/history", s.handleAICopilotHistory)
 	mux.HandleFunc("/api/ai/config", s.handleAIConfig)
+	mux.HandleFunc("/api/ai/config/test", s.handleAIConfigTest)
 	mux.HandleFunc("/api/ai/knowledge", s.handleAIKnowledge)
 	mux.HandleFunc("/api/ai/workflows", s.handleAIWorkflows)
 	mux.HandleFunc("/api/ai/workflows/examples", s.handleAIWorkflowExamples)
@@ -6691,6 +6692,47 @@ func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// handleAIConfigTest 针对指定的大模型配置实时探测连通性与模型推理可用性
+func (s *Server) handleAIConfigTest(w http.ResponseWriter, r *http.Request) {
+	currentUser, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	if r.Method != http.MethodPost {
+		http.Error(w, "仅支持 POST 请求", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var testCfg model.AIConfig
+	if err := json.NewDecoder(r.Body).Decode(&testCfg); err != nil {
+		http.Error(w, "参数解析失败: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	// 智能回填脱敏密钥: 若用户前端传过来的 APIKey 包含掩码 ****, 自动使用库中保存的真实未脱敏密钥
+	if strings.Contains(testCfg.APIKey, "****") || (testCfg.APIKey == "" && testCfg.Provider != "mock") {
+		scope := strings.TrimSpace(r.URL.Query().Get("scope"))
+		if scope == "system" && currentUser.Role == model.RoleAdmin {
+			sysCfg := s.aiSvc.GetConfig()
+			testCfg.APIKey = sysCfg.APIKey
+		} else {
+			effCfg, _ := s.aiSvc.GetEffectiveConfig(currentUser.Username)
+			testCfg.APIKey = effCfg.APIKey
+		}
+	}
+
+	result, err := s.aiSvc.TestConfig(r.Context(), testCfg)
+	if err != nil {
+		http.Error(w, "探测执行失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(result)
 }
 
 // handleAIKnowledge 统一管理领域知识库 (专有术语词典、业务流程、误报白名单)

@@ -399,3 +399,9 @@ func (s *Service) StreamAnalyzeWorkflowForUser(
 		cbs,
 	)
 }
+
+// TestConfig 验证指定的大模型配置是否可用
+func (s *Service) TestConfig(ctx context.Context, cfg model.AIConfig) (*TestResult, error) {
+	return TestConnection(ctx, cfg)
+}
+

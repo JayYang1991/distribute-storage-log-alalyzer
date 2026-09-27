@@ -560,6 +560,12 @@
         if (saveBtn) saveBtn.textContent = "💾 保存为个人专属配置";
       }
 
+      const testResultEl = document.getElementById("ai-cfg-test-result");
+      if (testResultEl) {
+        testResultEl.style.display = "none";
+        testResultEl.innerHTML = "";
+      }
+
       this.onAIProviderChange();
       this.openModal("modal-ai-config");
     } catch (e) {
@@ -582,6 +588,13 @@
     const urlInput = document.getElementById("ai-cfg-baseurl");
     const modelInput = document.getElementById("ai-cfg-model");
 
+    // 隐藏可能残留的上一次测试结果
+    const testResultEl = document.getElementById("ai-cfg-test-result");
+    if (testResultEl) {
+      testResultEl.style.display = "none";
+      testResultEl.innerHTML = "";
+    }
+
     if (prov === "mock") {
       urlGroup.style.display = "none";
       keyGroup.style.display = "none";
@@ -597,6 +610,120 @@
       } else if (prov === "openai") {
         if (!urlInput.value || urlInput.value.includes("127.0.0.1")) urlInput.value = "https://api.deepseek.com/v1";
       }
+    }
+  },
+
+  async testAIConfig() {
+    const provider = document.getElementById("ai-cfg-provider").value;
+    const baseURL = document.getElementById("ai-cfg-baseurl").value.trim();
+    const model = document.getElementById("ai-cfg-model").value.trim();
+    const apiKey = document.getElementById("ai-cfg-apikey").value.trim();
+    const timeoutSec = parseInt(document.getElementById("ai-cfg-timeout").value, 10) || 120;
+
+    const testBtn = document.getElementById("btn-ai-cfg-test");
+    const testIcon = document.getElementById("btn-ai-cfg-test-icon");
+    const testText = document.getElementById("btn-ai-cfg-test-text");
+    const resultBox = document.getElementById("ai-cfg-test-result");
+
+    if (provider !== "mock" && !baseURL) {
+      alert("请先填写有效的接口 Base URL");
+      document.getElementById("ai-cfg-baseurl").focus();
+      return;
+    }
+
+    if (testBtn) testBtn.disabled = true;
+    if (testIcon) testIcon.className = "spin";
+    if (testText) testText.textContent = "正在探测响应...";
+
+    if (resultBox) {
+      resultBox.style.display = "block";
+      resultBox.style.background = "rgba(56, 189, 248, 0.08)";
+      resultBox.style.border = "1px solid rgba(56, 189, 248, 0.3)";
+      resultBox.style.color = "#38bdf8";
+      resultBox.innerHTML = `
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <span class="ai-streaming-cursor" style="display: inline-block;"></span>
+          <span>正在发送轻量级探针探测目标服务连通性与推理响应，请稍候...</span>
+        </div>
+      `;
+    }
+
+    const isAdmin = this.currentUser && this.currentUser.role === "admin";
+    const isSystemScope = this._currentAIScope === "system" && isAdmin;
+    const postURL = isSystemScope ? "/api/ai/config/test?scope=system" : "/api/ai/config/test";
+
+    try {
+      const res = await this.api(postURL, "POST", {
+        provider,
+        base_url: baseURL,
+        model,
+        api_key: apiKey,
+        timeout_sec: timeoutSec
+      });
+
+      const ret = await res.json();
+      if (!res.ok) {
+        throw new Error(ret.message || ret.details || (typeof ret === "string" ? ret : "探测请求异常"));
+      }
+
+      if (ret.success) {
+        resultBox.style.background = "rgba(16, 185, 129, 0.12)";
+        resultBox.style.border = "1px solid rgba(16, 185, 129, 0.35)";
+        resultBox.style.color = "#34d399";
+        resultBox.innerHTML = `
+          <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;">
+            <div style="display: flex; align-items: flex-start; gap: 8px;">
+              <span style="font-size: 15px;">✔</span>
+              <div>
+                <strong style="color: #10b981;">连通性测试通过！</strong>
+                <div style="color: var(--text-color); margin-top: 2px;">${this.escape(ret.message)}</div>
+                ${ret.details ? `<div style="font-size: 11px; color: var(--text-dim); margin-top: 4px; font-family: monospace;">${this.escape(ret.details)}</div>` : ""}
+              </div>
+            </div>
+            <span class="badge" style="background: rgba(16, 185, 129, 0.2); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.4); white-space: nowrap; font-size: 11px;">
+              ⏱ 耗时 ${ret.latency_ms} ms
+            </span>
+          </div>
+        `;
+      } else {
+        resultBox.style.background = "rgba(239, 68, 68, 0.12)";
+        resultBox.style.border = "1px solid rgba(239, 68, 68, 0.35)";
+        resultBox.style.color = "#f87171";
+        resultBox.innerHTML = `
+          <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;">
+            <div style="display: flex; align-items: flex-start; gap: 8px;">
+              <span style="font-size: 15px;">❌</span>
+              <div>
+                <strong style="color: #ef4444;">模型连通性探测失败</strong>
+                <div style="color: #fca5a5; margin-top: 2px;">${this.escape(ret.message)}</div>
+                ${ret.details ? `<div style="font-size: 11px; color: var(--text-muted); margin-top: 4px; background: rgba(0,0,0,0.25); padding: 4px 8px; border-radius: 4px; font-family: monospace;">${this.escape(ret.details)}</div>` : ""}
+              </div>
+            </div>
+            <span class="badge" style="background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.4); white-space: nowrap; font-size: 11px;">
+              ⏱ 耗时 ${ret.latency_ms} ms
+            </span>
+          </div>
+        `;
+      }
+    } catch (err) {
+      if (resultBox) {
+        resultBox.style.background = "rgba(239, 68, 68, 0.12)";
+        resultBox.style.border = "1px solid rgba(239, 68, 68, 0.35)";
+        resultBox.style.color = "#f87171";
+        resultBox.innerHTML = `
+          <div style="display: flex; align-items: flex-start; gap: 8px;">
+            <span style="font-size: 15px;">❌</span>
+            <div>
+              <strong style="color: #ef4444;">测试探测网络异常</strong>
+              <div style="color: #fca5a5; margin-top: 2px;">${this.escape(err.message)}</div>
+            </div>
+          </div>
+        `;
+      }
+    } finally {
+      if (testBtn) testBtn.disabled = false;
+      if (testIcon) testIcon.className = "";
+      if (testText) testText.textContent = "测试模型可用性";
     }
   },
 

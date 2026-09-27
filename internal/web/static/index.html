@@ -2841,8 +2841,14 @@
             </div>
           </div>
 
+          <!-- 测试连接状态反馈卡片 -->
+          <div id="ai-cfg-test-result" style="display: none; margin-top: 14px; padding: 10px 14px; border-radius: var(--radius-sm); font-size: 12px; line-height: 1.5;"></div>
+
           <div class="modal-footer" style="padding: 14px 0 0 0; display: flex; align-items: center; justify-content: flex-end; gap: 8px;">
             <button type="button" class="btn btn-warning" id="btn-ai-cfg-reset" style="display: none; margin-right: auto;" onclick="app.resetUserAIConfig()">↺ 恢复系统默认</button>
+            <button type="button" class="btn btn-secondary" id="btn-ai-cfg-test" style="background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.4); display: inline-flex; align-items: center; gap: 5px;" onclick="app.testAIConfig()" title="对当前填写的配置发起探针探测，验证目标模型连通性与响应">
+              <span id="btn-ai-cfg-test-icon">⚡</span> <span id="btn-ai-cfg-test-text">测试模型可用性</span>
+            </button>
             <button type="button" class="btn btn-secondary" onclick="app.closeModal('modal-ai-config')">取消</button>
             <button type="submit" class="btn btn-primary" id="btn-ai-cfg-save">💾 保存 AI 模型配置</button>
           </div>
