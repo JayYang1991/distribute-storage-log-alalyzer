@@ -33,6 +33,8 @@
     if (dlBtn) dlBtn.style.display = "none";
     const shareFileBtn = document.getElementById("btn-share-current-file");
     if (shareFileBtn) shareFileBtn.style.display = "none";
+    const singleFileAiBtn = document.getElementById("btn-single-file-ai");
+    if (singleFileAiBtn) singleFileAiBtn.style.display = "none";
     const statusBadge = document.getElementById("viewer-scroll-status");
     if (statusBadge) statusBadge.style.display = "none";
 
@@ -918,6 +920,11 @@
     const shareCurrentFileBtn = document.getElementById("btn-share-current-file");
     if (shareCurrentFileBtn) {
       shareCurrentFileBtn.style.display = "inline-flex";
+    }
+
+    const singleFileAiBtn = document.getElementById("btn-single-file-ai");
+    if (singleFileAiBtn) {
+      singleFileAiBtn.style.display = "inline-flex";
     }
 
     // 嗅探当前文件是否匹配自定义时序图表解析规则

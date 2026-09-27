@@ -1127,23 +1127,89 @@ type AIGlossaryTerm struct {
 	CommonPatterns []string `json:"common_patterns"` // 日志中出现的常见匹配关键词
 }
 
-// AIWorkflowStage 业务流程单阶段定义
+// AIWorkflowStage 业务流程单阶段定义 (支持多组件日志绑定与预期行为)
 type AIWorkflowStage struct {
-	Step           int      `json:"step"`            // 步骤序号 (1-indexed)
-	Name           string   `json:"name"`            // 阶段名，如 "ALLOC_CHUNK"
-	Description    string   `json:"description"`     // 阶段描述
-	SourceModule   string   `json:"source_module"`   // 发起模块
-	TargetModule   string   `json:"target_module"`   // 目标模块
-	SuccessPattern string   `json:"success_pattern"` // 阶段成功特征正则
-	TimeoutMs      int      `json:"timeout_ms"`      // 预期超时毫秒数
+	Step           int      `json:"step"`                      // 步骤序号 (1-indexed)
+	Name           string   `json:"name"`                      // 阶段名，如 "ALLOC_CHUNK" 或 "元数据分配"
+	Description    string   `json:"description,omitempty"`     // 阶段描述
+	SourceModule   string   `json:"source_module,omitempty"`   // 发起模块
+	TargetModule   string   `json:"target_module,omitempty"`   // 目标模块
+	ComponentName  string   `json:"component_name,omitempty"`  // 对应子组件名称/角色 (如 "Gateway", "MDS", "OSD")
+	FilePath       string   `json:"file_path,omitempty"`       // 指定绑定的日志文件相对路径 (如 "logs/gateway.log")
+	FilePattern    string   `json:"file_pattern,omitempty"`    // 匹配日志文件的通配符/正则 (如 "*gateway*.log", "*osd*.log")
+	ExpectedAction string   `json:"expected_action,omitempty"` // 阶段预期行为说明 (辅助 AI 判定)
+	TargetLevels   []string `json:"target_levels,omitempty"`   // 关注日志级别 (默认 WARN, ERROR)
+	SuccessPattern string   `json:"success_pattern,omitempty"` // 阶段成功特征正则
+	TimeoutMs      int      `json:"timeout_ms,omitempty"`      // 预期超时毫秒数
 }
 
-// AIWorkflowDefinition 企业自定义业务流程状态机
+// AIWorkflowDefinition 企业自定义业务流程模板定义 (与诊断规则 StorageType 配置完全统一)
 type AIWorkflowDefinition struct {
-	ID          string            `json:"id"`          // 流程唯一标识，如 "WRITE_DATA_FLOW"
-	Name        string            `json:"name"`        // 流程名称，如 "多副本数据写入流程"
-	Description string            `json:"description"` // 流程详细说明
-	Stages      []AIWorkflowStage `json:"stages"`      // 流程阶段定义序列
+	ID          string            `json:"id"`                     // 流程唯一标识，如 "wf_ceph_write"
+	Name        string            `json:"name"`                   // 流程名称，如 "Ceph 多副本写数据与落盘流程"
+	StorageType string            `json:"storage_type,omitempty"` // 适用组件类型 (如 "Ceph", "Kubernetes", "ALL")
+	Description string            `json:"description,omitempty"`  // 流程详细说明
+	CreatedBy   string            `json:"created_by,omitempty"`   // 创建者用户
+	CreatedAt   time.Time         `json:"created_at,omitempty"`   // 创建时间
+	UpdatedAt   time.Time         `json:"updated_at,omitempty"`   // 更新时间
+	Stages      []AIWorkflowStage `json:"stages"`                 // 流程阶段定义序列
+}
+
+// MatchesCategory 判断业务流模板是否适用于目标组件分类 (与诊断规则 matchRuleCategory 算法保持 100% 一致)
+func (wf *AIWorkflowDefinition) MatchesCategory(targetCategory string) bool {
+	target := strings.TrimSpace(targetCategory)
+	if target == "" {
+		target = "Generic"
+	}
+	raw := strings.TrimSpace(wf.StorageType)
+	if raw == "" || strings.EqualFold(raw, "ALL") || raw == "*" || strings.EqualFold(raw, "Generic") {
+		return true
+	}
+	parts := strings.Split(raw, ",")
+	for _, p := range parts {
+		trimmed := strings.TrimSpace(p)
+		if strings.EqualFold(trimmed, "ALL") || trimmed == "*" || strings.EqualFold(trimmed, "Generic") || strings.EqualFold(trimmed, target) {
+			return true
+		}
+	}
+	return false
+}
+
+// ComponentSubDiagnosis 单组件局部微推演结论
+type ComponentSubDiagnosis struct {
+	Step           int                   `json:"step"`
+	StageName      string                `json:"stage_name"`
+	ComponentName  string                `json:"component_name"`
+	FilePath       string                `json:"file_path"`
+	Status         string                `json:"status"` // normal, warning, error, blocked, root_cause, skipped
+	DurationMs     int64                 `json:"duration_ms"`
+	ScanStats      SingleFileAIScanStats `json:"scan_stats"`
+	Summary        string                `json:"summary"` // 局部简短结论 (1-2 句话)
+	KeyEvents      []string              `json:"key_events,omitempty"`
+	RawAnalysis    string                `json:"raw_analysis,omitempty"`
+}
+
+// WorkflowAIAnalysisResult 业务流多组件联合 AI 诊断最终结果
+type WorkflowAIAnalysisResult struct {
+	WorkflowID         string                  `json:"workflow_id"`
+	WorkflowName       string                  `json:"workflow_name"`
+	DetectedCategory   string                  `json:"detected_category"`
+	Components         []ComponentSubDiagnosis `json:"components"`
+	RootCauseComponent string                  `json:"root_cause_component"`
+	BrokenStage        string                  `json:"broken_stage"`
+	GlobalSummary      string                  `json:"global_summary"`
+	GlobalReport       string                  `json:"global_report"` // 完整 Markdown 综合诊断正文
+	MermaidTrace       string                  `json:"mermaid_trace"`  // 跨组件 Mermaid 时序因果调用图
+	SuggestedActions   []SuggestedAction       `json:"suggested_actions,omitempty"`
+	Model              string                  `json:"model"`
+	Provider           string                  `json:"provider"`
+	Heuristic          bool                    `json:"heuristic"`
+}
+
+// WorkflowExecutionRequest 业务流执行请求体
+type WorkflowExecutionRequest struct {
+	ArchiveID string               `json:"archive_id"`
+	Workflow  AIWorkflowDefinition `json:"workflow"`
 }
 
 // AINoiseRule 误报与假告警抑制规则
@@ -1168,6 +1234,24 @@ type AIConfig struct {
 	Model               string `json:"model"`                 // 模型名称，如 deepseek-r1:70b, qwen2.5:72b, gpt-4o
 	TimeoutSec          int    `json:"timeout_sec"`           // 请求超时时间 (秒)，默认 120
 	AutoAnalyzeCritical bool   `json:"auto_analyze_critical"`// 是否对 CRITICAL/FATAL 级别日志自动执行后台分析
+}
+
+// SingleFileAIScanStats 单日志文件扫描与消噪统计战报
+type SingleFileAIScanStats struct {
+	ArchiveID            string  `json:"archive_id"`
+	FilePath             string  `json:"file_path"`
+	TotalLinesScanned    int64   `json:"total_lines_scanned"`
+	MatchedLevelLines    int     `json:"matched_level_lines"`
+	SuppressedNoises     int     `json:"suppressed_noises"`
+	FilteredCoreLines    int     `json:"filtered_core_lines"`
+	NoiseSuppressionRate float64 `json:"noise_suppression_rate"` // 消噪率百分比 (0.0 ~ 100.0)
+	DurationMs           int64   `json:"duration_ms"`
+}
+
+// SingleFileAIAnalysisResult 单日志文件 AI 深度分析推演结果
+type SingleFileAIAnalysisResult struct {
+	Stats      SingleFileAIScanStats `json:"stats"`
+	AIAnalysis *AIAnalysisResult     `json:"ai_analysis"`
 }
 
 

@@ -222,10 +222,14 @@ func (s *Server) Start(ctx context.Context) error {
 
 	// AI 大模型智能根因诊断与专有知识库
 	mux.HandleFunc("/api/reports/ai-stream/", s.handleAIDiagnosisStream)
+	mux.HandleFunc("/api/reports/ai-stream-file", s.handleAISingleFileStream)
+	mux.HandleFunc("/api/reports/ai-stream-workflow", s.handleAIWorkflowStream)
 	mux.HandleFunc("/api/reports/ai-copilot/stream", s.handleAICopilotStream)
 	mux.HandleFunc("/api/reports/ai-copilot/history", s.handleAICopilotHistory)
 	mux.HandleFunc("/api/ai/config", s.handleAIConfig)
 	mux.HandleFunc("/api/ai/knowledge", s.handleAIKnowledge)
+	mux.HandleFunc("/api/ai/workflows", s.handleAIWorkflows)
+	mux.HandleFunc("/api/ai/workflows/examples", s.handleAIWorkflowExamples)
 	mux.HandleFunc("/api/ai/noise", s.handleAINoise)
 	mux.HandleFunc("/api/ai/noise/template", s.handleAINoiseTemplate)
 	mux.HandleFunc("/api/ai/noise/export", s.handleAINoiseTemplate)
@@ -5936,6 +5940,517 @@ func (s *Server) handleAIDiagnosisStream(w http.ResponseWriter, r *http.Request)
 	// 将 AI 分析结果持久化到诊断报告中
 	report.AIAnalysis = result
 	_ = s.store.SaveReport(report)
+
+	doneMsg, _ := json.Marshal(map[string]interface{}{
+		"type":   "done",
+		"result": result,
+	})
+	fmt.Fprintf(w, "data: %s\n\n", doneMsg)
+	flusher.Flush()
+}
+
+// handleAISingleFileStream 针对单日志文件执行误报白名单过滤与全量 WARN/ERROR AI 深度推演 (SSE 流式)
+func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request) {
+	currentUser, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	if currentUser.Role == "guest" {
+		http.Error(w, "访客模式不支持触发 AI 单文件深度分析", http.StatusForbidden)
+		return
+	}
+
+	archiveID := strings.TrimSpace(r.URL.Query().Get("archive_id"))
+	if archiveID == "" && r.Method == http.MethodPost {
+		_ = r.ParseForm()
+		archiveID = strings.TrimSpace(r.FormValue("archive_id"))
+	}
+	if archiveID == "" {
+		http.Error(w, "缺少 archive_id 参数", http.StatusBadRequest)
+		return
+	}
+
+	filePath := strings.TrimSpace(r.URL.Query().Get("file_path"))
+	if filePath == "" && r.Method == http.MethodPost {
+		filePath = strings.TrimSpace(r.FormValue("file_path"))
+	}
+	if filePath == "" {
+		http.Error(w, "缺少 file_path 参数", http.StatusBadRequest)
+		return
+	}
+
+	levelsParam := strings.TrimSpace(r.URL.Query().Get("levels"))
+	if levelsParam == "" && r.Method == http.MethodPost {
+		levelsParam = strings.TrimSpace(r.FormValue("levels"))
+	}
+	var targetLevels []string
+	if levelsParam != "" {
+		for _, part := range strings.Split(levelsParam, ",") {
+			trimmed := strings.TrimSpace(part)
+			if trimmed != "" {
+				targetLevels = append(targetLevels, trimmed)
+			}
+		}
+	}
+	if len(targetLevels) == 0 {
+		targetLevels = []string{"WARN", "WARNING", "ERROR", "CRITICAL", "FATAL"}
+	}
+
+	archive, err := s.store.GetArchive(archiveID)
+	if err != nil || archive == nil {
+		http.Error(w, "归档日志不存在", http.StatusNotFound)
+		return
+	}
+
+	if archive.ExtractPath == "" {
+		http.Error(w, "该日志尚未解包或解包目录不存在", http.StatusBadRequest)
+		return
+	}
+
+	// 路径穿越防御 (Prevent Path Traversal)
+	cleanRelPath := filepath.Clean(filePath)
+	if strings.HasPrefix(cleanRelPath, "..") || filepath.IsAbs(cleanRelPath) {
+		http.Error(w, "非法的文件路径参数", http.StatusBadRequest)
+		return
+	}
+
+	cleanBaseDir := filepath.Clean(archive.ExtractPath)
+	fullPath := filepath.Join(cleanBaseDir, cleanRelPath)
+	if !strings.HasPrefix(fullPath, cleanBaseDir) {
+		http.Error(w, "跨目录越权访问被阻止", http.StatusForbidden)
+		return
+	}
+
+	fileInfo, err := os.Stat(fullPath)
+	if err != nil || fileInfo.IsDir() {
+		http.Error(w, fmt.Sprintf("日志文件不存在或为目录: %s", cleanRelPath), http.StatusNotFound)
+		return
+	}
+
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "当前连接不支持流式输出", http.StatusInternalServerError)
+		return
+	}
+
+	// 开启 SSE (显式指定 UTF-8 字符集)
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+
+	cfg, _ := s.aiSvc.GetEffectiveConfig(currentUser.Username)
+	startMsg, _ := json.Marshal(map[string]interface{}{
+		"type":       "start",
+		"archive_id": archiveID,
+		"file_path":  cleanRelPath,
+		"model":      cfg.Model,
+		"provider":   cfg.Provider,
+	})
+	fmt.Fprintf(w, "data: %s\n\n", startMsg)
+	flusher.Flush()
+
+	onStats := func(stats model.SingleFileAIScanStats) error {
+		stats.ArchiveID = archiveID
+		statsMsg, _ := json.Marshal(map[string]interface{}{
+			"type":  "stats",
+			"stats": stats,
+		})
+		fmt.Fprintf(w, "data: %s\n\n", statsMsg)
+		flusher.Flush()
+		return nil
+	}
+
+	onChunk := func(chunk string) error {
+		chunkPayload, _ := json.Marshal(map[string]interface{}{
+			"type":  "chunk",
+			"chunk": chunk,
+		})
+		fmt.Fprintf(w, "data: %s\n\n", chunkPayload)
+		flusher.Flush()
+		return nil
+	}
+
+	result, err := s.aiSvc.StreamAnalyzeSingleFileForUser(
+		r.Context(),
+		currentUser.Username,
+		fullPath,
+		cleanRelPath,
+		targetLevels,
+		onStats,
+		onChunk,
+	)
+
+	if err != nil && result == nil {
+		errMsg, _ := json.Marshal(map[string]interface{}{
+			"type":  "error",
+			"error": err.Error(),
+		})
+		fmt.Fprintf(w, "data: %s\n\n", errMsg)
+		flusher.Flush()
+		return
+	}
+
+	doneMsg, _ := json.Marshal(map[string]interface{}{
+		"type":   "done",
+		"result": result,
+	})
+	fmt.Fprintf(w, "data: %s\n\n", doneMsg)
+	flusher.Flush()
+}
+
+// handleAIWorkflows 业务流程模板管理与基于日志组件匹配自动生效 (GET/POST/DELETE)
+func (s *Server) handleAIWorkflows(w http.ResponseWriter, r *http.Request) {
+	currentUser, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	switch r.Method {
+	case http.MethodGet:
+		archiveID := strings.TrimSpace(r.URL.Query().Get("archive_id"))
+		if archiveID != "" {
+			archive, err := s.store.GetArchive(archiveID)
+			if err != nil || archive == nil {
+				http.Error(w, "归档日志不存在", http.StatusNotFound)
+				return
+			}
+			category := archive.Category
+			if category == "" {
+				categories, _ := s.store.ListCategories()
+				files := s.getArchiveFiles(archive)
+				category = rules.IdentifyArchiveCategory(archive.Filename, files, categories)
+				archive.Category = category
+				_ = s.store.SaveArchive(archive)
+			}
+
+			matchedWorkflows, err := s.store.GetAIWorkflowsByCategory(category)
+			if err != nil || matchedWorkflows == nil {
+				matchedWorkflows = []model.AIWorkflowDefinition{}
+			}
+
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"archive_id":        archiveID,
+				"detected_category": category,
+				"workflows":         matchedWorkflows,
+			})
+			return
+		}
+
+		// 若未提供 archive_id，返回所有客户维护的流程定义
+		allWorkflows, err := s.store.GetAIWorkflows()
+		if err != nil || allWorkflows == nil {
+			allWorkflows = []model.AIWorkflowDefinition{}
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"workflows": allWorkflows,
+		})
+
+	case http.MethodPost:
+		if currentUser.Role == "guest" {
+			http.Error(w, "访客模式不支持修改业务流程", http.StatusForbidden)
+			return
+		}
+
+		var req model.AIWorkflowDefinition
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "请求解析失败: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+
+		req.Name = strings.TrimSpace(req.Name)
+		if req.Name == "" {
+			http.Error(w, "业务流程名称不能为空", http.StatusBadRequest)
+			return
+		}
+
+		if req.ID == "" {
+			req.ID = fmt.Sprintf("wf_%d", time.Now().UnixNano())
+			req.CreatedAt = time.Now()
+		}
+		req.UpdatedAt = time.Now()
+		req.CreatedBy = currentUser.Username
+
+		// 适用组件类型合法性校验 (必须存在于分类字典中或为 ALL，与诊断规则 100% 对齐)
+		rawStorage := strings.TrimSpace(req.StorageType)
+		if rawStorage == "" {
+			rawStorage = "ALL"
+		}
+		normStorage, err := s.validateAndNormalizeRuleCategories(rawStorage, false)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		req.StorageType = normStorage
+
+		// 格式化步骤次序
+		for i := range req.Stages {
+			req.Stages[i].Step = i + 1
+		}
+
+		existing, _ := s.store.GetAIWorkflows()
+		updated := false
+		for i, item := range existing {
+			if item.ID == req.ID {
+				existing[i] = req
+				updated = true
+				break
+			}
+		}
+		if !updated {
+			existing = append(existing, req)
+		}
+
+		if err := s.store.SaveAIWorkflows(existing); err != nil {
+			http.Error(w, "保存业务流程失败: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_ = s.aiSvc.ReloadKnowledge()
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"status":   "ok",
+			"workflow": req,
+		})
+
+	case http.MethodDelete:
+		if currentUser.Role == "guest" {
+			http.Error(w, "访客模式不支持删除业务流程", http.StatusForbidden)
+			return
+		}
+		id := strings.TrimSpace(r.URL.Query().Get("id"))
+		if id == "" {
+			http.Error(w, "缺少业务流程 id 参数", http.StatusBadRequest)
+			return
+		}
+
+		existing, _ := s.store.GetAIWorkflows()
+		var filtered []model.AIWorkflowDefinition
+		found := false
+		for _, item := range existing {
+			if item.ID == id {
+				found = true
+				continue
+			}
+			filtered = append(filtered, item)
+		}
+		if !found {
+			http.Error(w, "未找到目标业务流程", http.StatusNotFound)
+			return
+		}
+
+		if err := s.store.SaveAIWorkflows(filtered); err != nil {
+			http.Error(w, "删除业务流程失败: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_ = s.aiSvc.ReloadKnowledge()
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+
+	default:
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+// handleAIWorkflowExamples 提供行业参考示例业务流程模板
+func (s *Server) handleAIWorkflowExamples(w http.ResponseWriter, r *http.Request) {
+	examples := ai.GetDefaultWorkflows()
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"examples": examples,
+	})
+}
+
+// handleAIWorkflowStream 针对业务流程执行多组件日志分治扫描、白名单消噪与全局因果汇总推演 (SSE 流式)
+func (s *Server) handleAIWorkflowStream(w http.ResponseWriter, r *http.Request) {
+	currentUser, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	if currentUser.Role == "guest" {
+		http.Error(w, "访客模式不支持触发业务流联合 AI 分析", http.StatusForbidden)
+		return
+	}
+
+	var archiveID string
+	var workflow model.AIWorkflowDefinition
+
+	// 支持 POST JSON 载入完整自定义/即席业务流
+	if r.Method == http.MethodPost {
+		contentType := r.Header.Get("Content-Type")
+		if strings.Contains(contentType, "application/json") {
+			var payload struct {
+				ArchiveID  string                       `json:"archive_id"`
+				WorkflowID string                       `json:"workflow_id"`
+				Workflow   *model.AIWorkflowDefinition `json:"workflow"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&payload); err == nil {
+				archiveID = strings.TrimSpace(payload.ArchiveID)
+				if payload.Workflow != nil && len(payload.Workflow.Stages) > 0 {
+					workflow = *payload.Workflow
+				} else if payload.WorkflowID != "" {
+					all, _ := s.store.GetAIWorkflows()
+					for _, item := range all {
+						if item.ID == payload.WorkflowID {
+							workflow = item
+							break
+						}
+					}
+				}
+			}
+		} else {
+			_ = r.ParseForm()
+			archiveID = strings.TrimSpace(r.FormValue("archive_id"))
+			wfID := strings.TrimSpace(r.FormValue("workflow_id"))
+			if wfID != "" {
+				all, _ := s.store.GetAIWorkflows()
+				for _, item := range all {
+					if item.ID == wfID {
+						workflow = item
+						break
+					}
+				}
+			}
+		}
+	} else if r.Method == http.MethodGet {
+		archiveID = strings.TrimSpace(r.URL.Query().Get("archive_id"))
+		wfID := strings.TrimSpace(r.URL.Query().Get("workflow_id"))
+		if wfID != "" {
+			all, _ := s.store.GetAIWorkflows()
+			for _, item := range all {
+				if item.ID == wfID {
+					workflow = item
+					break
+				}
+			}
+		}
+	}
+
+	if archiveID == "" {
+		http.Error(w, "缺少 archive_id 参数", http.StatusBadRequest)
+		return
+	}
+
+	if len(workflow.Stages) == 0 {
+		http.Error(w, "业务流阶段定义为空或未找到目标业务流程", http.StatusBadRequest)
+		return
+	}
+
+	archive, err := s.store.GetArchive(archiveID)
+	if err != nil || archive == nil {
+		http.Error(w, "归档日志不存在", http.StatusNotFound)
+		return
+	}
+
+	if archive.ExtractPath == "" {
+		http.Error(w, "该日志包尚未解包或解包目录不存在", http.StatusBadRequest)
+		return
+	}
+
+	cleanBaseDir := filepath.Clean(archive.ExtractPath)
+	if fi, err := os.Stat(cleanBaseDir); err != nil || !fi.IsDir() {
+		http.Error(w, "解包目录无法访问", http.StatusNotFound)
+		return
+	}
+
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "当前连接不支持流式输出", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+
+	cfg, _ := s.aiSvc.GetEffectiveConfig(currentUser.Username)
+	startMsg, _ := json.Marshal(map[string]interface{}{
+		"type":          "workflow_start",
+		"archive_id":    archiveID,
+		"workflow_id":   workflow.ID,
+		"workflow_name": workflow.Name,
+		"total_stages":  len(workflow.Stages),
+		"model":         cfg.Model,
+		"provider":      cfg.Provider,
+	})
+	fmt.Fprintf(w, "data: %s\n\n", startMsg)
+	flusher.Flush()
+
+	cbs := ai.WorkflowPipelineCallbacks{
+		OnStageStart: func(step int, stage model.AIWorkflowStage, resolvedFile string) error {
+			msg, _ := json.Marshal(map[string]interface{}{
+				"type":           "stage_start",
+				"step":           step,
+				"stage_name":     stage.Name,
+				"component_name": stage.ComponentName,
+				"file_path":      resolvedFile,
+			})
+			fmt.Fprintf(w, "data: %s\n\n", msg)
+			flusher.Flush()
+			return nil
+		},
+		OnStageStats: func(step int, stats model.SingleFileAIScanStats) error {
+			msg, _ := json.Marshal(map[string]interface{}{
+				"type":  "stage_stats",
+				"step":  step,
+				"stats": stats,
+			})
+			fmt.Fprintf(w, "data: %s\n\n", msg)
+			flusher.Flush()
+			return nil
+		},
+		OnStageDone: func(step int, sub model.ComponentSubDiagnosis) error {
+			msg, _ := json.Marshal(map[string]interface{}{
+				"type":       "stage_done",
+				"step":       step,
+				"sub_result": sub,
+			})
+			fmt.Fprintf(w, "data: %s\n\n", msg)
+			flusher.Flush()
+			return nil
+		},
+		OnChunk: func(chunk string) error {
+			msg, _ := json.Marshal(map[string]interface{}{
+				"type":  "chunk",
+				"chunk": chunk,
+			})
+			fmt.Fprintf(w, "data: %s\n\n", msg)
+			flusher.Flush()
+			return nil
+		},
+	}
+
+	result, err := s.aiSvc.StreamAnalyzeWorkflowForUser(
+		r.Context(),
+		currentUser.Username,
+		archive.ExtractPath,
+		workflow,
+		cbs,
+	)
+
+	if err != nil && result == nil {
+		errMsg, _ := json.Marshal(map[string]interface{}{
+			"type":  "error",
+			"error": err.Error(),
+		})
+		fmt.Fprintf(w, "data: %s\n\n", errMsg)
+		flusher.Flush()
+		return
+	}
+
+	if result != nil {
+		result.DetectedCategory = archive.Category
+	}
 
 	doneMsg, _ := json.Marshal(map[string]interface{}{
 		"type":   "done",

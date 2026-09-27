@@ -290,3 +290,112 @@ func (s *Service) ClearCopilotHistoryForUser(username string, archiveID string) 
 
 	copilot.ClearSessionForUser(username, archiveID)
 }
+
+// StreamAnalyzeSingleFileForUser 执行针对单个日志文件的误报白名单过滤与全量告警级别 AI 深度推演
+func (s *Service) StreamAnalyzeSingleFileForUser(
+	ctx context.Context,
+	username string,
+	fullPath string,
+	relPath string,
+	levels []string,
+	onStats func(stats model.SingleFileAIScanStats) error,
+	onChunk StreamCallback,
+) (*model.SingleFileAIAnalysisResult, error) {
+	client, cfg := s.getClientForUser(username)
+
+	s.mu.RLock()
+	noiseIndex := s.assembler.noiseIndex
+	terms := s.assembler.terms
+	workflows := s.assembler.workflows
+	s.mu.RUnlock()
+
+	// 1. 扫描、初筛告警行并联动白名单消噪
+	stats, events, err := ScanAndFilterSingleFile(ctx, fullPath, relPath, levels, noiseIndex, 150)
+	if err != nil {
+		return nil, fmt.Errorf("单日志文件扫描消噪失败: %w", err)
+	}
+
+	// 2. 率先向调用端推送消噪战报统计
+	if onStats != nil {
+		if err := onStats(*stats); err != nil {
+			return nil, err
+		}
+	}
+
+	// 3. 构建单文件专用 Prompt
+	prompt := RenderSingleFilePrompt(relPath, stats, events, terms, workflows)
+
+	var fullOutput strings.Builder
+	streamWrapper := func(chunk string) error {
+		fullOutput.WriteString(chunk)
+		return onChunk(chunk)
+	}
+
+	var aiResult *model.AIAnalysisResult
+
+	// 4. 判断走外部模型还是本地启发式推理
+	if client.cfg.Provider == "mock" || strings.TrimSpace(client.cfg.BaseURL) == "" {
+		aiResult, err = StreamMockHeuristicSingleFile(ctx, relPath, stats, events, streamWrapper)
+	} else {
+		err = client.StreamChat(ctx, prompt, AssemblyResult{Prompt: prompt}, streamWrapper)
+		if err != nil {
+			_ = onChunk("\n\n> ⚠️ [系统提示] 外部模型连接异常，已自动切换至本地内置启发式分析引擎：\n\n")
+			aiResult, err = StreamMockHeuristicSingleFile(ctx, relPath, stats, events, streamWrapper)
+		} else {
+			rawMarkdown := fullOutput.String()
+			actions, confidence := ParseStructuredActions(rawMarkdown)
+			aiResult = &model.AIAnalysisResult{
+				Status:           "completed",
+				ModelName:        cfg.Model,
+				Confidence:       confidence,
+				SuggestedActions: actions,
+				RawMarkdown:      rawMarkdown,
+				AnalyzedAt:       time.Now(),
+				PromptTokens:     len(prompt) / 4,
+				CompletionTokens: len(rawMarkdown) / 4,
+			}
+			if len(events) > 0 {
+				aiResult.RootCause = fmt.Sprintf("单文件异常特征: %s", events[0].Content)
+			} else {
+				aiResult.RootCause = "单文件经消噪后未检出异常"
+			}
+		}
+	}
+
+	if err != nil && aiResult == nil {
+		return nil, err
+	}
+
+	return &model.SingleFileAIAnalysisResult{
+		Stats:      *stats,
+		AIAnalysis: aiResult,
+	}, nil
+}
+
+// StreamAnalyzeWorkflowForUser 针对客户自定义业务流程执行多组件日志分治扫描、白名单消噪与全局因果汇总推演
+func (s *Service) StreamAnalyzeWorkflowForUser(
+	ctx context.Context,
+	username string,
+	archiveExtractPath string,
+	workflow model.AIWorkflowDefinition,
+	cbs WorkflowPipelineCallbacks,
+) (*model.WorkflowAIAnalysisResult, error) {
+	client, cfg := s.getClientForUser(username)
+
+	// 100% 全量复用现有的全局日志过滤规则库 (AINoiseRule)
+	noiseRules, err := s.store.GetAINoiseRules()
+	if err != nil {
+		noiseRules = nil
+	}
+
+	return ExecuteWorkflowPipeline(
+		ctx,
+		archiveExtractPath,
+		workflow,
+		noiseRules,
+		client,
+		cfg.Model,
+		cfg.Provider,
+		cbs,
+	)
+}

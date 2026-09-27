@@ -2143,6 +2143,21 @@ func (s *Store) GetAIWorkflows() ([]model.AIWorkflowDefinition, error) {
 	return wfs, err
 }
 
+// GetAIWorkflowsByCategory 获取适用于特定组件分类的业务流程模板 (根据日志自动匹配的组件名称生效)
+func (s *Store) GetAIWorkflowsByCategory(category string) ([]model.AIWorkflowDefinition, error) {
+	all, err := s.GetAIWorkflows()
+	if err != nil {
+		return nil, err
+	}
+	var matched []model.AIWorkflowDefinition
+	for _, wf := range all {
+		if wf.MatchesCategory(category) {
+			matched = append(matched, wf)
+		}
+	}
+	return matched, nil
+}
+
 // SaveAINoiseRules 保存误报过滤规则
 func (s *Store) SaveAINoiseRules(rules []model.AINoiseRule) error {
 	data, err := json.Marshal(rules)
