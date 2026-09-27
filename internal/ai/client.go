@@ -220,6 +220,37 @@ func (c *Client) streamMockHeuristicChat(ctx context.Context, asm AssemblyResult
 	fullText.WriteString("netstat -s | grep -i retrans\n\n")
 	fullText.WriteString("# 3. 若确认为坏盘导致夯机，手动驱逐并临时降级该副本\n")
 	fullText.WriteString("./dist-log-admin drain-node --node-id <TargetNode> --grace-period=30s\n")
+	fullText.WriteString("```\n\n")
+
+	// 6. 结构化行动清单 JSON
+	fullText.WriteString("### 6. 【结构化行动清单 JSON】\n")
+	fullText.WriteString("```json\n")
+	fullText.WriteString("{\n")
+	fullText.WriteString("  \"confidence\": 0.95,\n")
+	fullText.WriteString("  \"suggested_actions\": [\n")
+	fullText.WriteString("    {\n")
+	fullText.WriteString("      \"title\": \"排查存储物理磁盘I/O队列与延迟\",\n")
+	fullText.WriteString("      \"command\": \"iostat -xz 1 5\",\n")
+	fullText.WriteString("      \"risk_level\": \"low\",\n")
+	fullText.WriteString("      \"description\": \"安全只读探测：查看对应盘号 await 与 %util 是否达到100%瓶颈\",\n")
+	fullText.WriteString("      \"dry_run\": true\n")
+	fullText.WriteString("    },\n")
+	fullText.WriteString("    {\n")
+	fullText.WriteString("      \"title\": \"排查分布式节点间私有 RPC 通信丢包\",\n")
+	fullText.WriteString("      \"command\": \"netstat -s | grep -i retrans\",\n")
+	fullText.WriteString("      \"risk_level\": \"low\",\n")
+	fullText.WriteString("      \"description\": \"安全只读探测：确认是否存在 TCP 协议栈大量重传导致的 RPC 握手超时\",\n")
+	fullText.WriteString("      \"dry_run\": true\n")
+	fullText.WriteString("    },\n")
+	fullText.WriteString("    {\n")
+	fullText.WriteString("      \"title\": \"驱逐并临时降级夯机副本节点\",\n")
+	fullText.WriteString("      \"command\": \"./dist-log-admin drain-node --node-id <TargetNode> --grace-period=30s\",\n")
+	fullText.WriteString("      \"risk_level\": \"medium\",\n")
+	fullText.WriteString("      \"description\": \"变更操作：在副本多数派冗余充足的前提下平滑排空异常节点流量\",\n")
+	fullText.WriteString("      \"dry_run\": false\n")
+	fullText.WriteString("    }\n")
+	fullText.WriteString("  ]\n")
+	fullText.WriteString("}\n")
 	fullText.WriteString("```\n")
 
 	content := fullText.String()
@@ -249,4 +280,77 @@ func (c *Client) streamMockHeuristicChat(ctx context.Context, asm AssemblyResult
 	}
 
 	return nil
+}
+
+// ParseStructuredActions 解析并审查大模型生成的结构化专家处置方案
+func ParseStructuredActions(rawMarkdown string) ([]model.SuggestedAction, float64) {
+	confidence := 0.85
+	var actions []model.SuggestedAction
+
+	if rawMarkdown == "" {
+		return actions, confidence
+	}
+
+	// 1. 尝试从 ```json ... ``` 块中解析结构化 Action
+	startIdx := strings.LastIndex(rawMarkdown, "```json")
+	if startIdx >= 0 {
+		sub := rawMarkdown[startIdx+7:]
+		endIdx := strings.Index(sub, "```")
+		var jsonStr string
+		if endIdx >= 0 {
+			jsonStr = strings.TrimSpace(sub[:endIdx])
+		} else {
+			jsonStr = strings.TrimSpace(sub)
+		}
+
+		var parsed struct {
+			Confidence       float64                 `json:"confidence"`
+			SuggestedActions []model.SuggestedAction `json:"suggested_actions"`
+		}
+		if err := json.Unmarshal([]byte(jsonStr), &parsed); err == nil {
+			if parsed.Confidence > 0 {
+				confidence = parsed.Confidence
+			}
+			actions = parsed.SuggestedActions
+		}
+	}
+
+	// 2. 若未成功提取 JSON 块，尝试从 Markdown 代码块兜底提取命令
+	if len(actions) == 0 {
+		lines := strings.Split(rawMarkdown, "\n")
+		inBash := false
+		for _, line := range lines {
+			t := strings.TrimSpace(line)
+			if strings.HasPrefix(t, "```bash") || strings.HasPrefix(t, "```sh") {
+				inBash = true
+				continue
+			}
+			if inBash && strings.HasPrefix(t, "```") {
+				inBash = false
+				continue
+			}
+			if inBash && t != "" && !strings.HasPrefix(t, "#") {
+				actions = append(actions, model.SuggestedAction{
+					Title:       "排查与处置命令",
+					Command:     t,
+					RiskLevel:   "low",
+					Description: "由分析报告提炼的行动建议",
+					DryRun:      true,
+				})
+			}
+		}
+	}
+
+	// 3. 对所有命令进行 SafetyGuardrail 安全复核
+	for i := range actions {
+		riskLevel, isDangerous, reason := VerifyCommandSafety(actions[i].Command)
+		if isDangerous {
+			actions[i].RiskLevel = "dangerous"
+			actions[i].Description = fmt.Sprintf("⚠️ [安全阻断] %s | %s", reason, actions[i].Description)
+		} else if actions[i].RiskLevel == "" || riskLevel == "high" || riskLevel == "medium" {
+			actions[i].RiskLevel = riskLevel
+		}
+	}
+
+	return actions, confidence
 }

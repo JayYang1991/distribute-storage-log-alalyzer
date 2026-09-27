@@ -2630,6 +2630,20 @@
       </div>
       <div class="modal-body">
         <form id="form-ai-config" onsubmit="event.preventDefault(); app.saveAIConfig();">
+          <div id="ai-cfg-scope-indicator" style="display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; border-radius: var(--radius-sm); margin-bottom: 14px; font-size: 12px; background: rgba(59, 130, 246, 0.08); border: 1px solid rgba(59, 130, 246, 0.25);">
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <span id="ai-cfg-badge" class="badge" style="background: rgba(16, 185, 129, 0.2); color: #10b981; border: 1px solid #10b981;">个人专属隔离配置</span>
+              <span id="ai-cfg-scope-desc" style="color: var(--text-secondary);">此配置仅您个人生效，与其它用户完全隔离</span>
+            </div>
+            <div id="ai-cfg-admin-scope-toggle" style="display: none; align-items: center; gap: 6px;">
+              <label style="font-size: 11px; color: var(--text-dim); margin-bottom: 0;">配置归属:</label>
+              <select id="ai-cfg-scope-select" class="form-control" style="padding: 2px 6px; height: 26px; font-size: 11px; width: auto;" onchange="app.onAIScopeChange()">
+                <option value="user">👤 个人专属配置</option>
+                <option value="system">🏢 系统全局默认</option>
+              </select>
+            </div>
+          </div>
+
           <div style="background: rgba(56, 189, 248, 0.08); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: var(--radius-sm); padding: 10px 14px; margin-bottom: 16px; font-size: 12px; color: var(--text-secondary); line-height: 1.5;">
             💡 <strong>模型接入指南</strong>：系统默认提供【内置自研启发式推理引擎 (开箱即用，无需GPU)】。若需要更高阶的大模型能力，推荐对接企业内网私有部署的 <strong>Ollama</strong> 或 <strong>vLLM (DeepSeek-R1 / Qwen2.5-72B)</strong>，保障所有系统日志与拓扑 100% 不出机房。
           </div>
@@ -2677,9 +2691,10 @@
             </div>
           </div>
 
-          <div class="modal-footer" style="padding: 14px 0 0 0;">
+          <div class="modal-footer" style="padding: 14px 0 0 0; display: flex; align-items: center; justify-content: flex-end; gap: 8px;">
+            <button type="button" class="btn btn-warning" id="btn-ai-cfg-reset" style="display: none; margin-right: auto;" onclick="app.resetUserAIConfig()">↺ 恢复系统默认</button>
             <button type="button" class="btn btn-secondary" onclick="app.closeModal('modal-ai-config')">取消</button>
-            <button type="submit" class="btn btn-primary">💾 保存 AI 模型配置</button>
+            <button type="submit" class="btn btn-primary" id="btn-ai-cfg-save">💾 保存 AI 模型配置</button>
           </div>
         </form>
       </div>

@@ -195,43 +195,95 @@ func (ca *ContextAssembler) renderPrompt(rep *model.DiagnosisReport, asm Assembl
 		sb.WriteString("\n")
 	}
 
-	// 五、高可信时序异常事实
-	sb.WriteString("### 五、高可信时序故障事件清单 (按时间发生顺序)\n")
+	// 五、高可信时序异常事实 (因果加权拓扑排序：优先保障原发性诱因穿透展示)
+	sb.WriteString("### 五、高可信故障事件清单 (经时序因果预排序与拓扑分层)\n")
 	if len(asm.CleanedEvents) == 0 {
 		sb.WriteString("*(当前未检出高危致命事件，日志整体平稳)*\n")
 	} else {
-		// 优先展示 FATAL / CRITICAL 事件
-		sort.SliceStable(asm.CleanedEvents, func(i, j int) bool {
-			sevWeight := map[string]int{"FATAL": 4, "CRITICAL": 3, "ERROR": 2, "WARNING": 1}
-			return sevWeight[asm.CleanedEvents[i].Severity] > sevWeight[asm.CleanedEvents[j].Severity]
+		// 计算因果权重评分并排序 (Causal-First Topological Ranking)
+		type scoredEvent struct {
+			ev    model.DiagnosisEvent
+			score float64
+		}
+		scored := make([]scoredEvent, len(asm.CleanedEvents))
+		for i, ev := range asm.CleanedEvents {
+			score := computeCausalScore(&ev, i)
+			scored[i] = scoredEvent{ev: ev, score: score}
+		}
+
+		sort.SliceStable(scored, func(i, j int) bool {
+			return scored[i].score > scored[j].score
 		})
 
-		maxShow := 15
-		if len(asm.CleanedEvents) < maxShow {
-			maxShow = len(asm.CleanedEvents)
-		}
-		for i := 0; i < maxShow; i++ {
-			ev := asm.CleanedEvents[i]
-			timeStr := ev.Timestamp
-			if timeStr == "" {
-				timeStr = "时序点"
-			}
-			sb.WriteString(fmt.Sprintf("- **[%s] [%s] [%s]** `位置: %s:L%d`\n",
-				timeStr, ev.Severity, ev.RuleName, ev.FilePath, ev.LineNumber))
-			sb.WriteString(fmt.Sprintf("  - 日志特征内容: `%s`\n", strings.TrimSpace(ev.MatchedContent)))
-			if ev.Suggestion != "" {
-				sb.WriteString(fmt.Sprintf("  - 专家预置线索: %s\n", ev.Suggestion))
+		// 分组提取：原发诱因 (Origin) 与次生受害现象 (Symptom)
+		var originEvents []model.DiagnosisEvent
+		var symptomEvents []model.DiagnosisEvent
+
+		for _, item := range scored {
+			if strings.ToLower(item.ev.Role) == model.RuleRoleOrigin || item.ev.IsRootCause || item.ev.Layer <= 3 {
+				originEvents = append(originEvents, item.ev)
+			} else {
+				symptomEvents = append(symptomEvents, item.ev)
 			}
 		}
-		if len(asm.CleanedEvents) > maxShow {
-			sb.WriteString(fmt.Sprintf("- *(其余 %d 处同类或次级事件已聚合)*\n", len(asm.CleanedEvents)-maxShow))
+
+		// 1. 优先展示原发性底层起因 (Origin)
+		if len(originEvents) > 0 {
+			sb.WriteString("#### 1. 【原发起因/底层故障事件 (Origin Events)】(优先排查):\n")
+			maxOrigin := 10
+			if len(originEvents) < maxOrigin {
+				maxOrigin = len(originEvents)
+			}
+			for i := 0; i < maxOrigin; i++ {
+				ev := originEvents[i]
+				timeStr := ev.Timestamp
+				if timeStr == "" {
+					timeStr = "时序点"
+				}
+				layerStr := ""
+				if ev.Layer > 0 {
+					layerStr = fmt.Sprintf(" [L%d分层]", ev.Layer)
+				}
+				sb.WriteString(fmt.Sprintf("- ⚡ **[%s] [%s] [%s%s]** `位置: %s:L%d`\n",
+					timeStr, ev.Severity, ev.RuleName, layerStr, ev.FilePath, ev.LineNumber))
+				sb.WriteString(fmt.Sprintf("  - 日志特征内容: `%s`\n", strings.TrimSpace(ev.MatchedContent)))
+				if ev.Suggestion != "" {
+					sb.WriteString(fmt.Sprintf("  - 专家预置线索: %s\n", ev.Suggestion))
+				}
+			}
+			if len(originEvents) > maxOrigin {
+				sb.WriteString(fmt.Sprintf("  - *(其余 %d 处同类原发事件已收敛)*\n", len(originEvents)-maxOrigin))
+			}
+			sb.WriteString("\n")
+		}
+
+		// 2. 展示次生受害现象 (Symptom)
+		if len(symptomEvents) > 0 {
+			sb.WriteString("#### 2. 【次生反压/级联受害表象 (Symptom Events)】(伴生超时，切勿混淆为根因):\n")
+			maxSymptom := 8
+			if len(symptomEvents) < maxSymptom {
+				maxSymptom = len(symptomEvents)
+			}
+			for i := 0; i < maxSymptom; i++ {
+				ev := symptomEvents[i]
+				timeStr := ev.Timestamp
+				if timeStr == "" {
+					timeStr = "时序点"
+				}
+				sb.WriteString(fmt.Sprintf("- ⚠️ **[%s] [%s] [%s]** `位置: %s:L%d`\n",
+					timeStr, ev.Severity, ev.RuleName, ev.FilePath, ev.LineNumber))
+				sb.WriteString(fmt.Sprintf("  - 日志受损表象: `%s`\n", strings.TrimSpace(ev.MatchedContent)))
+			}
+			if len(symptomEvents) > maxSymptom {
+				sb.WriteString(fmt.Sprintf("  - *(其余 %d 处伴生受害现象已聚合)*\n", len(symptomEvents)-maxSymptom))
+			}
+			sb.WriteString("\n")
 		}
 	}
-	sb.WriteString("\n")
 
 	// 六、严格格式输出指令
 	sb.WriteString("### 六、专家任务要求与输出格式规范\n")
-	sb.WriteString("请严格按照以下四个核心章节输出 Markdown 报告：\n\n")
+	sb.WriteString("请严格按照以下章节输出结构化 Markdown 报告：\n\n")
 	sb.WriteString("#### 1. 【故障时序传播链路】\n")
 	sb.WriteString("以清晰的单向箭头推演故障从起源到波及扩散的完整级联路径。格式样例：\n")
 	sb.WriteString("`底层组件/节点 (源头起因) ➔ 中间复制/协调层 (级联超时) ➔ 上层客户端/网关 (业务受损表象)`\n\n")
@@ -240,7 +292,70 @@ func (ca *ContextAssembler) renderPrompt(rep *model.DiagnosisReport, asm Assembl
 	sb.WriteString("#### 3. 【业务流程受阻评估】\n")
 	sb.WriteString("说明故障在哪一个业务时序阶段卡滞，并解释该卡滞是如何导致上层应用产生不可用超时的。\n\n")
 	sb.WriteString("#### 4. 【可执行的专家处置行动方案】\n")
-	sb.WriteString("给出针对底层根因节点的具体命令行（CLI）排查排障步骤、应急恢复操作及长期架构防范建议。\n")
+	sb.WriteString("给出针对底层根因节点的具体命令行（CLI）排查排障步骤、应急恢复操作及长期架构防范建议。\n\n")
+	sb.WriteString("#### 5. 【结构化行动清单 JSON】\n")
+	sb.WriteString("在报告最末尾，必须输出严格合法的 JSON 代码块（用 ```json 包裹），格式如下：\n")
+	sb.WriteString("```json\n")
+	sb.WriteString("{\n")
+	sb.WriteString("  \"confidence\": 0.95,\n")
+	sb.WriteString("  \"suggested_actions\": [\n")
+	sb.WriteString("    {\n")
+	sb.WriteString("      \"title\": \"排查存储物理磁盘I/O队列\",\n")
+	sb.WriteString("      \"command\": \"iostat -xz 1 5\",\n")
+	sb.WriteString("      \"risk_level\": \"low\",\n")
+	sb.WriteString("      \"description\": \"查看对应盘号 await 与 %util 是否达到100%瓶颈\",\n")
+	sb.WriteString("      \"dry_run\": true\n")
+	sb.WriteString("    }\n")
+	sb.WriteString("  ]\n")
+	sb.WriteString("}\n")
+	sb.WriteString("```\n")
 
 	return sb.String()
+}
+
+func computeCausalScore(ev *model.DiagnosisEvent, idx int) float64 {
+	score := 0.0
+
+	// 1. 显式根因标记权重
+	if ev.IsRootCause {
+		score += 50.0
+	}
+
+	// 2. 因果角色权重：原发性错误 (Origin) 优先于次生受害现象 (Symptom)
+	if strings.ToLower(ev.Role) == model.RuleRoleOrigin || strings.ToLower(ev.Role) == "origin" {
+		score += 30.0
+	} else if strings.ToLower(ev.Role) == model.RuleRoleSymptom || strings.ToLower(ev.Role) == "symptom" {
+		score += 5.0
+	} else {
+		score += 15.0
+	}
+
+	// 3. 严重级别权重
+	switch strings.ToUpper(ev.Severity) {
+	case "FATAL":
+		score += 25.0
+	case "CRITICAL":
+		score += 20.0
+	case "ERROR":
+		score += 15.0
+	case "WARNING", "WARN":
+		score += 10.0
+	default:
+		score += 5.0
+	}
+
+	// 4. 架构分层权重：底层硬件(L1)/系统内核(L2)/持久化(L3) 优先级高于上层业务(L5)
+	if ev.Layer > 0 {
+		score += float64(6-ev.Layer) * 2.0
+	}
+
+	// 5. 次生抑制惩罚
+	if ev.Suppressed {
+		score -= 25.0
+	}
+
+	// 6. 首发时间偏置 (较早出现的事件权重更高，防次生风暴淹没)
+	score -= float64(idx) * 0.1
+
+	return score
 }

@@ -504,9 +504,19 @@
     }
   },
 
+  _currentAIScope: "user",
+
   async openAIConfigModal() {
     try {
-      const res = await this.api("/api/ai/config");
+      const isAdmin = this.currentUser && this.currentUser.role === "admin";
+      const toggle = document.getElementById("ai-cfg-admin-scope-toggle");
+      if (toggle) {
+        toggle.style.display = isAdmin ? "flex" : "none";
+        document.getElementById("ai-cfg-scope-select").value = this._currentAIScope || "user";
+      }
+
+      const url = this._currentAIScope === "system" && isAdmin ? "/api/ai/config?scope=system" : "/api/ai/config";
+      const res = await this.api(url);
       if (!res.ok) throw new Error(await res.text());
       const cfg = await res.json();
 
@@ -518,10 +528,50 @@
       document.getElementById("ai-cfg-timeout").value = cfg.timeout_sec || 120;
       document.getElementById("ai-cfg-auto-critical").checked = !!cfg.auto_analyze_critical;
 
+      // 更新隔离归属徽标与重置按钮状态
+      const badge = document.getElementById("ai-cfg-badge");
+      const desc = document.getElementById("ai-cfg-scope-desc");
+      const resetBtn = document.getElementById("btn-ai-cfg-reset");
+      const saveBtn = document.getElementById("btn-ai-cfg-save");
+
+      if (this._currentAIScope === "system" && isAdmin) {
+        badge.textContent = "⚙️ 系统全局默认配置 (管理员模式)";
+        badge.style.background = "rgba(234, 179, 8, 0.2)";
+        badge.style.color = "#eab308";
+        badge.style.borderColor = "#eab308";
+        desc.textContent = "此处配置将作为未单独配置专属模型的全站用户默认基准。";
+        if (resetBtn) resetBtn.style.display = "none";
+        if (saveBtn) saveBtn.textContent = "💾 保存系统全局配置";
+      } else if (cfg.is_custom) {
+        badge.textContent = "🟢 个人专属隔离配置";
+        badge.style.background = "rgba(16, 185, 129, 0.2)";
+        badge.style.color = "#10b981";
+        badge.style.borderColor = "#10b981";
+        desc.textContent = "此配置仅您个人生效，与其它用户完全隔离。";
+        if (resetBtn) resetBtn.style.display = "inline-block";
+        if (saveBtn) saveBtn.textContent = "💾 保存个人专属配置";
+      } else {
+        badge.textContent = "🏢 继承系统全局默认配置";
+        badge.style.background = "rgba(59, 130, 246, 0.2)";
+        badge.style.color = "#3b82f6";
+        badge.style.borderColor = "#3b82f6";
+        desc.textContent = "当前未设置专属配置，正在继承系统全局基准模型。保存将为您创建专属配置。";
+        if (resetBtn) resetBtn.style.display = "none";
+        if (saveBtn) saveBtn.textContent = "💾 保存为个人专属配置";
+      }
+
       this.onAIProviderChange();
       this.openModal("modal-ai-config");
     } catch (e) {
       alert("获取 AI 配置失败: " + e.message);
+    }
+  },
+
+  onAIScopeChange() {
+    const sel = document.getElementById("ai-cfg-scope-select");
+    if (sel) {
+      this._currentAIScope = sel.value;
+      this.openAIConfigModal();
     }
   },
 
@@ -559,8 +609,12 @@
     const timeoutSec = parseInt(document.getElementById("ai-cfg-timeout").value, 10) || 120;
     const autoCrit = document.getElementById("ai-cfg-auto-critical").checked;
 
+    const isAdmin = this.currentUser && this.currentUser.role === "admin";
+    const isSystemScope = this._currentAIScope === "system" && isAdmin;
+    const postURL = isSystemScope ? "/api/ai/config?scope=system" : "/api/ai/config";
+
     try {
-      const res = await this.api("/api/ai/config", "POST", {
+      const res = await this.api(postURL, "POST", {
         enabled,
         provider,
         base_url: baseURL,
@@ -570,10 +624,27 @@
         auto_analyze_critical: autoCrit
       });
       if (!res.ok) throw new Error(await res.text());
-      alert("✔ AI 大模型服务配置保存成功！");
+      const resData = await res.json();
+      alert("✔ " + (resData.message || "AI 大模型服务配置保存成功！"));
       this.closeModal("modal-ai-config");
     } catch (e) {
       alert("保存失败: " + e.message);
+    }
+  },
+
+  async resetUserAIConfig() {
+    if (!confirm("确定要清除您的个人专属 AI 配置并恢复继承系统全局默认配置吗？")) {
+      return;
+    }
+
+    try {
+      const res = await this.api("/api/ai/config", "DELETE");
+      if (!res.ok) throw new Error(await res.text());
+      const resData = await res.json();
+      alert("✔ " + (resData.message || "已恢复继承系统全局配置"));
+      await this.openAIConfigModal();
+    } catch (e) {
+      alert("重置配置失败: " + e.message);
     }
   },
 
@@ -1357,6 +1428,174 @@
     } catch (e) {
       alert("保存知识库异常: " + e.message);
       throw e;
+    }
+  },
+
+  // ================= AI 排障 Copilot 多轮交互 =================
+
+  sendCopilotQuickMessage(archiveID, msg) {
+    const input = document.getElementById("copilot-input-text");
+    if (input) input.value = msg;
+    this.submitCopilotMessage(archiveID);
+  },
+
+  async loadCopilotHistory(archiveID) {
+    const listEl = document.getElementById("copilot-messages-list");
+    if (!listEl) return;
+
+    try {
+      const res = await this.api(`/api/reports/ai-copilot/history?archive_id=${encodeURIComponent(archiveID)}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      if (!data.history || data.history.length === 0) {
+        listEl.innerHTML = `<div style="color: var(--text-dim); text-align: center; font-size: 11px; padding: 10px;">💡 可点击上方快捷标签或在下方输入框向 AI 发问，深入下钻本次日志故障细节...</div>`;
+        return;
+      }
+
+      listEl.innerHTML = data.history.map(msg => {
+        const isUser = msg.role === "user";
+        const roleBadge = isUser
+          ? '<span style="color: #38bdf8; font-weight: bold;">🧑‍💻 您</span>'
+          : '<span style="color: #4ade80; font-weight: bold;">🤖 AI Copilot</span>';
+        const bgStyle = isUser
+          ? 'background: rgba(56, 189, 248, 0.1); border-left: 3px solid #38bdf8;'
+          : 'background: rgba(30, 41, 59, 0.8); border-left: 3px solid #4ade80;';
+        const formatted = this.formatMarkdown(msg.content);
+        return `
+          <div style="${bgStyle} border-radius: 4px; padding: 8px 12px; font-size: 12px; line-height: 1.5;">
+            <div style="font-size: 11px; margin-bottom: 4px; display: flex; justify-content: space-between;">
+              ${roleBadge}
+              <span style="color: var(--text-dim); font-size: 10px;">${new Date(msg.timestamp).toLocaleTimeString()}</span>
+            </div>
+            <div style="color: #f1f5f9;">${formatted}</div>
+          </div>
+        `;
+      }).join("");
+
+      listEl.scrollTop = listEl.scrollHeight;
+    } catch (e) {
+      console.warn("加载 Copilot 历史失败", e);
+    }
+  },
+
+  async submitCopilotMessage(archiveID) {
+    const input = document.getElementById("copilot-input-text");
+    const sendBtn = document.getElementById("btn-copilot-send");
+    const listEl = document.getElementById("copilot-messages-list");
+    if (!input || !listEl) return;
+
+    const userMsg = input.value.trim();
+    if (!userMsg) return;
+
+    input.value = "";
+    if (sendBtn) {
+      sendBtn.disabled = true;
+      sendBtn.innerHTML = "⏳ 推演中...";
+    }
+
+    // 1. 若当前是占位提示，先清空
+    if (listEl.innerText.includes("💡 可点击上方快捷标签")) {
+      listEl.innerHTML = "";
+    }
+
+    // 2. 渲染用户问题气泡
+    const userBubble = document.createElement("div");
+    userBubble.style.cssText = "background: rgba(56, 189, 248, 0.1); border-left: 3px solid #38bdf8; border-radius: 4px; padding: 8px 12px; font-size: 12px; line-height: 1.5;";
+    userBubble.innerHTML = `
+      <div style="font-size: 11px; margin-bottom: 4px; display: flex; justify-content: space-between;">
+        <span style="color: #38bdf8; font-weight: bold;">🧑‍💻 您</span>
+        <span style="color: var(--text-dim); font-size: 10px;">${new Date().toLocaleTimeString()}</span>
+      </div>
+      <div style="color: #f1f5f9;">${this.escape(userMsg)}</div>
+    `;
+    listEl.appendChild(userBubble);
+
+    // 3. 渲染助手流式气泡容器
+    const assistantBubble = document.createElement("div");
+    assistantBubble.style.cssText = "background: rgba(30, 41, 59, 0.8); border-left: 3px solid #4ade80; border-radius: 4px; padding: 8px 12px; font-size: 12px; line-height: 1.5;";
+    const contentSpan = document.createElement("div");
+    contentSpan.style.color = "#f1f5f9";
+    contentSpan.innerHTML = '<span class="ai-streaming-cursor" style="color: #4ade80;">正在调用排障知识图谱推演中...</span>';
+
+    assistantBubble.innerHTML = `
+      <div style="font-size: 11px; margin-bottom: 4px; display: flex; justify-content: space-between;">
+        <span style="color: #4ade80; font-weight: bold;">🤖 AI Copilot</span>
+        <span style="color: var(--text-dim); font-size: 10px;">${new Date().toLocaleTimeString()}</span>
+      </div>
+    `;
+    assistantBubble.appendChild(contentSpan);
+    listEl.appendChild(assistantBubble);
+    listEl.scrollTop = listEl.scrollHeight;
+
+    // 4. 发起 SSE 流式请求
+    let answerBuffer = "";
+    try {
+      const token = localStorage.getItem("token") || "";
+      const streamUrl = `/api/reports/ai-copilot/stream?archive_id=${encodeURIComponent(archiveID)}&message=${encodeURIComponent(userMsg)}&token=${encodeURIComponent(token)}`;
+      const response = await fetch(streamUrl);
+      if (!response.ok) {
+        throw new Error(await response.text());
+      }
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let partialLine = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        const text = decoder.decode(value, { stream: true });
+        const lines = (partialLine + text).split("\n");
+        partialLine = lines.pop();
+
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed || !trimmed.startsWith("data: ")) continue;
+          const dataStr = trimmed.substring(6).trim();
+          if (dataStr === "[DONE]") break;
+
+          try {
+            const ev = JSON.parse(dataStr);
+            if (ev.type === "chunk" && ev.chunk) {
+              answerBuffer += ev.chunk;
+              contentSpan.innerHTML = this.formatMarkdown(answerBuffer) + '<span class="ai-streaming-cursor"></span>';
+              listEl.scrollTop = listEl.scrollHeight;
+            } else if (ev.type === "error") {
+              answerBuffer += `\n> ❌ **回答错误**: ${this.escape(ev.error)}\n`;
+              contentSpan.innerHTML = this.formatMarkdown(answerBuffer);
+            } else if (ev.type === "done") {
+              contentSpan.innerHTML = this.formatMarkdown(answerBuffer);
+            }
+          } catch (e) {
+            // 非 JSON 数据
+          }
+        }
+      }
+
+      contentSpan.innerHTML = this.formatMarkdown(answerBuffer);
+    } catch (err) {
+      contentSpan.innerHTML = `<span style="color: #ef4444;">❌ 响应异常: ${this.escape(err.message)}</span>`;
+    } finally {
+      if (sendBtn) {
+        sendBtn.disabled = false;
+        sendBtn.innerHTML = "发送追问 🚀";
+      }
+      listEl.scrollTop = listEl.scrollHeight;
+    }
+  },
+
+  async clearCopilotHistory(archiveID) {
+    if (!confirm("确定要清空针对该归档日志的 Copilot 历史会话吗？")) return;
+    try {
+      const res = await this.api(`/api/reports/ai-copilot/history?archive_id=${encodeURIComponent(archiveID)}`, "DELETE");
+      if (!res.ok) throw new Error(await res.text());
+      const listEl = document.getElementById("copilot-messages-list");
+      if (listEl) {
+        listEl.innerHTML = `<div style="color: var(--text-dim); text-align: center; font-size: 11px; padding: 10px;">💡 可点击上方快捷标签或在下方输入框向 AI 发问，深入下钻本次日志故障细节...</div>`;
+      }
+    } catch (e) {
+      alert("清空会话失败: " + e.message);
     }
   },
 

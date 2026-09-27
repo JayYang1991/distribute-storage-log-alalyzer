@@ -2004,7 +2004,7 @@ var (
 	keyAINoiseRules = []byte("ai_noise_rules")
 )
 
-// SaveAIConfig 保存 AI 配置
+// SaveAIConfig 保存系统全局 AI 配置
 func (s *Store) SaveAIConfig(cfg *model.AIConfig) error {
 	data, err := json.Marshal(cfg)
 	if err != nil {
@@ -2016,7 +2016,7 @@ func (s *Store) SaveAIConfig(cfg *model.AIConfig) error {
 	})
 }
 
-// GetAIConfig 读取 AI 配置
+// GetAIConfig 读取系统全局 AI 配置
 func (s *Store) GetAIConfig() (*model.AIConfig, error) {
 	var cfg *model.AIConfig
 	err := s.view(func(tx *bolt.Tx) error {
@@ -2028,6 +2028,67 @@ func (s *Store) GetAIConfig() (*model.AIConfig, error) {
 		return json.Unmarshal(data, &cfg)
 	})
 	return cfg, err
+}
+
+const keyUserAIConfigPrefix = "ai_config_user_"
+
+func getUserAIConfigKey(username string) []byte {
+	return []byte(keyUserAIConfigPrefix + username)
+}
+
+// SaveUserAIConfig 保存指定用户的个性化 AI 配置
+func (s *Store) SaveUserAIConfig(username string, cfg *model.AIConfig) error {
+	if strings.TrimSpace(username) == "" {
+		return errors.New("username cannot be empty")
+	}
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	return s.update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketSettings)
+		return b.Put(getUserAIConfigKey(username), data)
+	})
+}
+
+// GetUserAIConfig 获取指定用户的个性化 AI 配置
+func (s *Store) GetUserAIConfig(username string) (*model.AIConfig, error) {
+	if strings.TrimSpace(username) == "" {
+		return nil, errors.New("username cannot be empty")
+	}
+	var cfg *model.AIConfig
+	err := s.view(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketSettings)
+		data := b.Get(getUserAIConfigKey(username))
+		if data == nil {
+			return errors.New("user ai_config not found")
+		}
+		return json.Unmarshal(data, &cfg)
+	})
+	return cfg, err
+}
+
+// DeleteUserAIConfig 删除指定用户的个性化 AI 配置 (重置为继承系统默认)
+func (s *Store) DeleteUserAIConfig(username string) error {
+	if strings.TrimSpace(username) == "" {
+		return errors.New("username cannot be empty")
+	}
+	return s.update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketSettings)
+		return b.Delete(getUserAIConfigKey(username))
+	})
+}
+
+// GetEffectiveAIConfig 获取指定用户的有效配置 (优先用户隔离配置，若未设置则自动回退至系统默认配置)
+// 返回值: (生效配置, 是否为用户专属配置, 错误)
+func (s *Store) GetEffectiveAIConfig(username string) (*model.AIConfig, bool, error) {
+	if strings.TrimSpace(username) != "" {
+		if userCfg, err := s.GetUserAIConfig(username); err == nil && userCfg != nil {
+			return userCfg, true, nil
+		}
+	}
+	sysCfg, err := s.GetAIConfig()
+	return sysCfg, false, err
 }
 
 // SaveAIGlossary 保存企业专有术语表

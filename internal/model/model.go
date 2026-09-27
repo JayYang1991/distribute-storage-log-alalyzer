@@ -1084,19 +1084,37 @@ type ChartDataResponse struct {
 	TimeFormat   string            `json:"time_format,omitempty"`     // 原始日志时间制式 ("12h" | "24h")
 }
 
+// SuggestedAction AI 建议的可执行专家处置行动
+type SuggestedAction struct {
+	Title       string `json:"title"`                 // 行动标题，如 "排查从节点磁盘队列"
+	Command     string `json:"command"`               // 建议执行的 CLI 命令
+	RiskLevel   string `json:"risk_level"`            // low, medium, high, dangerous
+	Description string `json:"description"`           // 操作目的与安全建议
+	DryRun      bool   `json:"dry_run"`               // 是否支持预检/无害化检测
+}
+
+// AICopilotMessage 多轮交互问答消息
+type AICopilotMessage struct {
+	Role      string    `json:"role"`      // user, assistant, system
+	Content   string    `json:"content"`   // 消息内容 (Markdown 格式)
+	Timestamp time.Time `json:"timestamp"` // 发送时间
+}
+
 // AIAnalysisResult 大模型深度根因与传播链推导结果
 type AIAnalysisResult struct {
-	Status           string    `json:"status"`            // analyzing, completed, failed
-	ModelName        string    `json:"model_name"`        // 使用的模型名称
-	RootCause        string    `json:"root_cause"`        // 推断的根本原因 (RCA)
-	PropagationChain []string  `json:"propagation_chain"` // 故障传播链条 (如 ["从节点磁盘超时", "主节点等待失败", "客户端EIO"])
-	BrokenStage      string    `json:"broken_stage"`      // 中断的业务流程阶段 (如 "PEER_WAL_COMMIT")
-	IgnoredNoises    []string  `json:"ignored_noises"`    // 识别并过滤的误报/良性干扰日志
-	ActionPlan       []string  `json:"action_plan"`       // 建议的专家处置命令与行动方案
-	RawMarkdown      string    `json:"raw_markdown"`      // 生成的完整 Markdown 报告
-	PromptTokens     int       `json:"prompt_tokens"`     // 消耗的 Prompt Token 数
-	CompletionTokens int       `json:"completion_tokens"` // 消耗的输出 Token 数
-	AnalyzedAt       time.Time `json:"analyzed_at"`       // 分析完成时间
+	Status           string            `json:"status"`                      // analyzing, completed, failed
+	ModelName        string            `json:"model_name"`                  // 使用的模型名称
+	Confidence       float64           `json:"confidence"`                  // 根因推断置信度 (0.0 ~ 1.0)
+	RootCause        string            `json:"root_cause"`                  // 推断的根本原因 (RCA)
+	PropagationChain []string          `json:"propagation_chain"`           // 故障传播链条 (如 ["从节点磁盘超时", "主节点等待失败", "客户端EIO"])
+	BrokenStage      string            `json:"broken_stage"`                // 中断的业务流程阶段 (如 "PEER_WAL_COMMIT")
+	IgnoredNoises    []string          `json:"ignored_noises"`              // 识别并过滤的误报/良性干扰日志
+	ActionPlan       []string          `json:"action_plan"`                 // 建议的专家处置命令与行动方案
+	SuggestedActions []SuggestedAction `json:"suggested_actions,omitempty"` // 结构化专家处置方案
+	RawMarkdown      string            `json:"raw_markdown"`                // 生成的完整 Markdown 报告
+	PromptTokens     int               `json:"prompt_tokens"`               // 消耗的 Prompt Token 数
+	CompletionTokens int               `json:"completion_tokens"`           // 消耗的输出 Token 数
+	AnalyzedAt       time.Time         `json:"analyzed_at"`                 // 分析完成时间
 }
 
 // AIGlossaryTerm 企业专有术语与缩写定义

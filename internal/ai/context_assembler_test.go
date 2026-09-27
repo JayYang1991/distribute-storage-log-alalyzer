@@ -349,3 +349,54 @@ func BenchmarkNoiseFiltering_50K_Exact(b *testing.B) {
 		}
 	}
 }
+
+func TestContextAssembler_CausalRanking(t *testing.T) {
+	ca := NewContextAssembler(AssemblerOptions{})
+
+	report := &model.DiagnosisReport{
+		ArchiveID:   "causal-test",
+		ArchiveName: "cluster-io-hang.tar.gz",
+		Events: []model.DiagnosisEvent{
+			// 1. Cascading FATAL symptom (happened later, client timeout)
+			{
+				ID:             "ev-symptom-1",
+				RuleName:       "ClientWriteTimeout",
+				Severity:       "FATAL",
+				Role:           model.RuleRoleSymptom,
+				Layer:          5,
+				Timestamp:      "10:02:00",
+				FilePath:       "client.log",
+				LineNumber:     100,
+				MatchedContent: "client write timeout waiting for ack",
+			},
+			// 2. Origin WARN (happened earlier, disk write latency spike)
+			{
+				ID:             "ev-origin-1",
+				RuleName:       "DiskIOWaitSpike",
+				Severity:       "WARNING",
+				Role:           model.RuleRoleOrigin,
+				Layer:          1,
+				Timestamp:      "10:01:45",
+				FilePath:       "storage-node-2.log",
+				LineNumber:     50,
+				MatchedContent: "slow disk write latency 4500ms on /dev/sdb",
+				IsRootCause:    true,
+			},
+		},
+	}
+
+	res := ca.Assemble(report)
+	if !strings.Contains(res.Prompt, "【原发起因/底层故障事件 (Origin Events)】") {
+		t.Errorf("expected Origin Events section in prompt")
+	}
+	if !strings.Contains(res.Prompt, "slow disk write latency 4500ms on /dev/sdb") {
+		t.Errorf("expected disk latency origin event to be included in prompt")
+	}
+	if !strings.Contains(res.Prompt, "【次生反压/级联受害表象 (Symptom Events)】") {
+		t.Errorf("expected Symptom Events section in prompt")
+	}
+	if !strings.Contains(res.Prompt, "client write timeout waiting for ack") {
+		t.Errorf("expected client write timeout symptom event in prompt")
+	}
+}
+

@@ -2,6 +2,7 @@ package ai
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -12,18 +13,21 @@ import (
 
 // Service AI 分析与领域知识管理中枢
 type Service struct {
-	store     *store.Store
-	mu        sync.RWMutex
-	cfg       model.AIConfig
-	client    *Client
-	assembler *ContextAssembler
+	store       *store.Store
+	mu          sync.RWMutex
+	cfg         model.AIConfig
+	client      *Client
+	userClients sync.Map
+	assembler   *ContextAssembler
+	copilot     *CopilotManager
 }
 
 // NewService 初始化 AI Service
 func NewService(s *store.Store, defaultCfg model.AIConfig) (*Service, error) {
 	svc := &Service{
-		store: s,
-		cfg:   defaultCfg,
+		store:   s,
+		cfg:     defaultCfg,
+		copilot: NewCopilotManager(),
 	}
 
 	// 1. 从 store 尝试加载用户自定义配置，若无则初始化默认值
@@ -95,19 +99,88 @@ func (s *Service) UpdateConfig(cfg model.AIConfig) error {
 	return nil
 }
 
-// GetConfig 获取当前配置
+// GetConfig 获取系统全局默认配置
 func (s *Service) GetConfig() model.AIConfig {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.cfg
 }
 
-// StreamAnalyzeReport 执行针对特定报告的流式 AI 诊断
-func (s *Service) StreamAnalyzeReport(ctx context.Context, rep *model.DiagnosisReport, onChunk StreamCallback) (*model.AIAnalysisResult, error) {
+// GetEffectiveConfig 获取指定用户的生效配置 (优先用户隔离配置，若未设置则回退至系统全局配置)
+func (s *Service) GetEffectiveConfig(username string) (model.AIConfig, bool) {
+	if s.store != nil && strings.TrimSpace(username) != "" {
+		if cfg, isCustom, err := s.store.GetEffectiveAIConfig(username); err == nil && cfg != nil {
+			return *cfg, isCustom
+		}
+	}
 	s.mu.RLock()
-	client := s.client
+	defer s.mu.RUnlock()
+	return s.cfg, false
+}
+
+// UpdateUserConfig 更新指定用户的个性化 AI 配置并刷新客户端缓存
+func (s *Service) UpdateUserConfig(username string, cfg model.AIConfig) error {
+	if strings.TrimSpace(username) == "" {
+		return fmt.Errorf("username cannot be empty")
+	}
+	if s.store != nil {
+		if err := s.store.SaveUserAIConfig(username, &cfg); err != nil {
+			return err
+		}
+	}
+	s.userClients.Store(username, NewClient(cfg))
+	return nil
+}
+
+// DeleteUserConfig 删除指定用户的个性化 AI 配置 (恢复继承系统全局配置)
+func (s *Service) DeleteUserConfig(username string) error {
+	if strings.TrimSpace(username) == "" {
+		return fmt.Errorf("username cannot be empty")
+	}
+	if s.store != nil {
+		if err := s.store.DeleteUserAIConfig(username); err != nil {
+			return err
+		}
+	}
+	s.userClients.Delete(username)
+	return nil
+}
+
+// getClientForUser 获取针对特定用户的专属或兜底 Client 与 Config
+func (s *Service) getClientForUser(username string) (*Client, model.AIConfig) {
+	if strings.TrimSpace(username) != "" {
+		if val, ok := s.userClients.Load(username); ok {
+			if c, ok := val.(*Client); ok {
+				return c, c.cfg
+			}
+		}
+		// 若内存中未缓存，尝试从 store 检索用户配置
+		if s.store != nil {
+			if ucfg, err := s.store.GetUserAIConfig(username); err == nil && ucfg != nil {
+				c := NewClient(*ucfg)
+				s.userClients.Store(username, c)
+				return c, *ucfg
+			}
+		}
+	}
+
+	// 回退至系统全局 Client
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.client, s.cfg
+}
+
+// StreamAnalyzeReport 执行针对特定报告的流式 AI 诊断 (兼容老接口，使用系统全局配置)
+func (s *Service) StreamAnalyzeReport(ctx context.Context, rep *model.DiagnosisReport, onChunk StreamCallback) (*model.AIAnalysisResult, error) {
+	return s.StreamAnalyzeReportForUser(ctx, "", rep, onChunk)
+}
+
+// StreamAnalyzeReportForUser 执行针对特定用户配置与报告的流式 AI 诊断 (多租户配置隔离)
+func (s *Service) StreamAnalyzeReportForUser(ctx context.Context, username string, rep *model.DiagnosisReport, onChunk StreamCallback) (*model.AIAnalysisResult, error) {
+	client, cfg := s.getClientForUser(username)
+
+	s.mu.RLock()
 	assembler := s.assembler
-	cfg := s.cfg
 	s.mu.RUnlock()
 
 	// 1. 装配高纯度上下文与 Prompt
@@ -143,6 +216,18 @@ func (s *Service) StreamAnalyzeReport(ctx context.Context, rep *model.DiagnosisR
 		}
 	}
 
+	// 解析结构化专家行动建议与根因置信度
+	suggestedActions, confidence := ParseStructuredActions(rawMarkdown)
+	result.SuggestedActions = suggestedActions
+	result.Confidence = confidence
+	if len(suggestedActions) > 0 {
+		var actionPlan []string
+		for _, a := range suggestedActions {
+			actionPlan = append(actionPlan, fmt.Sprintf("%s: %s", a.Title, a.Command))
+		}
+		result.ActionPlan = actionPlan
+	}
+
 	// 提取根因推断摘要
 	if len(asm.CleanedEvents) > 0 {
 		result.RootCause = asm.CleanedEvents[0].RuleName + " (" + asm.CleanedEvents[0].MatchedContent + ")"
@@ -159,4 +244,49 @@ func (s *Service) StreamAnalyzeReport(ctx context.Context, rep *model.DiagnosisR
 
 	_ = startTime // 预留指标采集
 	return result, nil
+}
+
+// StreamCopilotChat 触发交互式多轮排障 Copilot 问答 (兼容老接口)
+func (s *Service) StreamCopilotChat(ctx context.Context, archiveID string, userMsg string, onChunk StreamCallback) error {
+	return s.StreamCopilotChatForUser(ctx, "", archiveID, userMsg, onChunk)
+}
+
+// StreamCopilotChatForUser 针对特定用户身份触发交互式多轮排障 Copilot 问答 (会话与模型配置双重隔离)
+func (s *Service) StreamCopilotChatForUser(ctx context.Context, username string, archiveID string, userMsg string, onChunk StreamCallback) error {
+	client, _ := s.getClientForUser(username)
+
+	s.mu.RLock()
+	assembler := s.assembler
+	copilot := s.copilot
+	s.mu.RUnlock()
+
+	return copilot.StreamCopilotChatForUser(ctx, client, s.store, assembler, username, archiveID, userMsg, onChunk)
+}
+
+// GetCopilotHistory 获取指定归档包的历史问答记录 (兼容老接口)
+func (s *Service) GetCopilotHistory(archiveID string) []model.AICopilotMessage {
+	return s.GetCopilotHistoryForUser("", archiveID)
+}
+
+// GetCopilotHistoryForUser 获取指定用户在指定归档包上的历史问答记录
+func (s *Service) GetCopilotHistoryForUser(username string, archiveID string) []model.AICopilotMessage {
+	s.mu.RLock()
+	copilot := s.copilot
+	s.mu.RUnlock()
+
+	return copilot.GetHistoryForUser(username, archiveID)
+}
+
+// ClearCopilotHistory 清空指定归档包的历史对话 (兼容老接口)
+func (s *Service) ClearCopilotHistory(archiveID string) {
+	s.ClearCopilotHistoryForUser("", archiveID)
+}
+
+// ClearCopilotHistoryForUser 清空指定用户在指定归档包上的历史对话
+func (s *Service) ClearCopilotHistoryForUser(username string, archiveID string) {
+	s.mu.RLock()
+	copilot := s.copilot
+	s.mu.RUnlock()
+
+	copilot.ClearSessionForUser(username, archiveID)
 }

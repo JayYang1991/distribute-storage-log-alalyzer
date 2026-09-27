@@ -222,6 +222,8 @@ func (s *Server) Start(ctx context.Context) error {
 
 	// AI 大模型智能根因诊断与专有知识库
 	mux.HandleFunc("/api/reports/ai-stream/", s.handleAIDiagnosisStream)
+	mux.HandleFunc("/api/reports/ai-copilot/stream", s.handleAICopilotStream)
+	mux.HandleFunc("/api/reports/ai-copilot/history", s.handleAICopilotHistory)
 	mux.HandleFunc("/api/ai/config", s.handleAIConfig)
 	mux.HandleFunc("/api/ai/knowledge", s.handleAIKnowledge)
 	mux.HandleFunc("/api/ai/noise", s.handleAINoise)
@@ -5901,7 +5903,7 @@ func (s *Server) handleAIDiagnosisStream(w http.ResponseWriter, r *http.Request)
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 
-	cfg := s.aiSvc.GetConfig()
+	cfg, _ := s.aiSvc.GetEffectiveConfig(currentUser.Username)
 	startMsg, _ := json.Marshal(map[string]interface{}{
 		"type":       "start",
 		"archive_id": archiveID,
@@ -5911,7 +5913,7 @@ func (s *Server) handleAIDiagnosisStream(w http.ResponseWriter, r *http.Request)
 	fmt.Fprintf(w, "data: %s\n\n", startMsg)
 	flusher.Flush()
 
-	result, err := s.aiSvc.StreamAnalyzeReport(r.Context(), report, func(chunk string) error {
+	result, err := s.aiSvc.StreamAnalyzeReportForUser(r.Context(), currentUser.Username, report, func(chunk string) error {
 		chunkPayload, _ := json.Marshal(map[string]interface{}{
 			"type":  "chunk",
 			"chunk": chunk,
@@ -5943,7 +5945,115 @@ func (s *Server) handleAIDiagnosisStream(w http.ResponseWriter, r *http.Request)
 	flusher.Flush()
 }
 
-// handleAIConfig 管理大模型配置
+// handleAICopilotStream SSE 流式交互多轮排障 Copilot 问答
+func (s *Server) handleAICopilotStream(w http.ResponseWriter, r *http.Request) {
+	currentUser, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	if currentUser.Role == "guest" {
+		http.Error(w, "访客模式不支持使用 AI Copilot 交互助手", http.StatusForbidden)
+		return
+	}
+
+	archiveID := strings.TrimSpace(r.URL.Query().Get("archive_id"))
+	if archiveID == "" {
+		http.Error(w, "缺少 archive_id 参数", http.StatusBadRequest)
+		return
+	}
+
+	message := strings.TrimSpace(r.URL.Query().Get("message"))
+	if message == "" {
+		http.Error(w, "缺少 message 参数", http.StatusBadRequest)
+		return
+	}
+
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "当前连接不支持流式输出", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+
+	startMsg, _ := json.Marshal(map[string]interface{}{
+		"type":       "start",
+		"archive_id": archiveID,
+	})
+	fmt.Fprintf(w, "data: %s\n\n", startMsg)
+	flusher.Flush()
+
+	err = s.aiSvc.StreamCopilotChatForUser(r.Context(), currentUser.Username, archiveID, message, func(chunk string) error {
+		chunkPayload, _ := json.Marshal(map[string]interface{}{
+			"type":  "chunk",
+			"chunk": chunk,
+		})
+		fmt.Fprintf(w, "data: %s\n\n", chunkPayload)
+		flusher.Flush()
+		return nil
+	})
+
+	if err != nil {
+		errMsg, _ := json.Marshal(map[string]interface{}{
+			"type":  "error",
+			"error": err.Error(),
+		})
+		fmt.Fprintf(w, "data: %s\n\n", errMsg)
+		flusher.Flush()
+		return
+	}
+
+	doneMsg, _ := json.Marshal(map[string]interface{}{
+		"type":    "done",
+		"history": s.aiSvc.GetCopilotHistoryForUser(currentUser.Username, archiveID),
+	})
+	fmt.Fprintf(w, "data: %s\n\n", doneMsg)
+	flusher.Flush()
+}
+
+// handleAICopilotHistory 获取或清理多轮排障历史会话 (用户级隔离)
+func (s *Server) handleAICopilotHistory(w http.ResponseWriter, r *http.Request) {
+	currentUser, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	archiveID := strings.TrimSpace(r.URL.Query().Get("archive_id"))
+	if archiveID == "" {
+		http.Error(w, "缺少 archive_id 参数", http.StatusBadRequest)
+		return
+	}
+
+	switch r.Method {
+	case http.MethodGet:
+		history := s.aiSvc.GetCopilotHistoryForUser(currentUser.Username, archiveID)
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"archive_id": archiveID,
+			"history":    history,
+		})
+
+	case http.MethodDelete:
+		s.aiSvc.ClearCopilotHistoryForUser(currentUser.Username, archiveID)
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"status":     "ok",
+			"archive_id": archiveID,
+			"message":    "已重置当前排障会话",
+		})
+
+	default:
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+// handleAIConfig 管理大模型配置 (支持用户隔离专属配置与系统全局默认配置)
 func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 	currentUser, err := s.authenticate(r)
 	if err != nil {
@@ -5951,41 +6061,117 @@ func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	scope := strings.TrimSpace(r.URL.Query().Get("scope"))
+
 	switch r.Method {
 	case http.MethodGet:
-		cfg := s.aiSvc.GetConfig()
+		var cfg model.AIConfig
+		var isCustom bool
+		if scope == "system" {
+			if currentUser.Role != model.RoleAdmin {
+				http.Error(w, "仅管理员可查看系统全局默认 AI 配置", http.StatusForbidden)
+				return
+			}
+			cfg = s.aiSvc.GetConfig()
+			isCustom = false
+		} else {
+			cfg, isCustom = s.aiSvc.GetEffectiveConfig(currentUser.Username)
+		}
+
 		// 安全脱敏 API Key
-		if cfg.APIKey != "" && len(cfg.APIKey) > 8 {
-			cfg.APIKey = cfg.APIKey[:4] + "****" + cfg.APIKey[len(cfg.APIKey)-4:]
-		} else if cfg.APIKey != "" {
+		rawKey := cfg.APIKey
+		if rawKey != "" && len(rawKey) > 8 {
+			cfg.APIKey = rawKey[:4] + "****" + rawKey[len(rawKey)-4:]
+		} else if rawKey != "" {
 			cfg.APIKey = "********"
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(cfg)
+
+		resp := map[string]interface{}{
+			"enabled":               cfg.Enabled,
+			"provider":              cfg.Provider,
+			"base_url":              cfg.BaseURL,
+			"model":                 cfg.Model,
+			"api_key":               cfg.APIKey,
+			"timeout_sec":           cfg.TimeoutSec,
+			"auto_analyze_critical": cfg.AutoAnalyzeCritical,
+			"is_custom":             isCustom,
+			"scope":                 "user",
+		}
+		if scope == "system" {
+			resp["scope"] = "system"
+		}
+
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(resp)
 
 	case http.MethodPost:
-		if currentUser.Role != model.RoleAdmin {
-			http.Error(w, "仅管理员可修改 AI 模型配置", http.StatusForbidden)
-			return
-		}
 		var newCfg model.AIConfig
 		if err := json.NewDecoder(r.Body).Decode(&newCfg); err != nil {
 			http.Error(w, "参数解析失败: "+err.Error(), http.StatusBadRequest)
 			return
 		}
 
-		oldCfg := s.aiSvc.GetConfig()
-		// 若传过来的是脱敏的 key，则保留原有的有效 key
+		if scope == "system" {
+			if currentUser.Role != model.RoleAdmin {
+				http.Error(w, "仅管理员可修改系统全局默认 AI 配置", http.StatusForbidden)
+				return
+			}
+			oldCfg := s.aiSvc.GetConfig()
+			if strings.Contains(newCfg.APIKey, "****") {
+				newCfg.APIKey = oldCfg.APIKey
+			}
+			if err := s.aiSvc.UpdateConfig(newCfg); err != nil {
+				http.Error(w, "更新系统全局配置失败: "+err.Error(), http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"status":    "ok",
+				"scope":     "system",
+				"is_custom": false,
+				"message":   "系统全局默认 AI 模型配置更新成功",
+			})
+			return
+		}
+
+		// 用户个人专属隔离配置
+		oldCfg, _ := s.aiSvc.GetEffectiveConfig(currentUser.Username)
 		if strings.Contains(newCfg.APIKey, "****") {
 			newCfg.APIKey = oldCfg.APIKey
 		}
 
-		if err := s.aiSvc.UpdateConfig(newCfg); err != nil {
-			http.Error(w, "更新配置失败: "+err.Error(), http.StatusInternalServerError)
+		if err := s.aiSvc.UpdateUserConfig(currentUser.Username, newCfg); err != nil {
+			http.Error(w, "更新用户专属配置失败: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok", "message": "配置更新成功"})
+
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"status":    "ok",
+			"scope":     "user",
+			"is_custom": true,
+			"message":   "个人专属 AI 模型配置保存成功",
+		})
+
+	case http.MethodDelete:
+		// 重置配置：删除当前用户的个性化配置，恢复继承系统全局默认配置
+		if scope == "system" {
+			http.Error(w, "系统默认配置不支持直接删除", http.StatusBadRequest)
+			return
+		}
+
+		if err := s.aiSvc.DeleteUserConfig(currentUser.Username); err != nil {
+			http.Error(w, "重置配置失败: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"status":    "ok",
+			"scope":     "user",
+			"is_custom": false,
+			"message":   "已恢复继承系统全局默认 AI 配置",
+		})
 
 	default:
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)

@@ -479,6 +479,76 @@
       `;
     }
 
+    let actionsHtml = "";
+    if (aiAnalysis && aiAnalysis.suggested_actions && aiAnalysis.suggested_actions.length > 0) {
+      actionsHtml = `
+        <div class="ai-actions-wrapper" style="margin-top: 14px; background: rgba(30, 41, 59, 0.6); border: 1px solid rgba(255,255,255,0.08); border-radius: 6px; padding: 12px 14px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
+            <div style="display: flex; align-items: center; gap: 6px;">
+              <span style="font-size: 15px;">🛡️</span>
+              <strong style="font-size: 13px; color: #f8fafc;">结构化专家处置行动方案 (经静态安全规则审查)</strong>
+            </div>
+            ${aiAnalysis.confidence ? `<span class="badge badge-info" style="font-size: 10px;">置信度: ${(aiAnalysis.confidence * 100).toFixed(0)}%</span>` : ''}
+          </div>
+          <div style="display: flex; flex-direction: column; gap: 8px;">
+            ${aiAnalysis.suggested_actions.map((act, idx) => {
+              let badge = '<span class="badge badge-success" style="font-size: 10px;">🛡️ 低风险</span>';
+              if (act.risk_level === "dangerous") badge = '<span class="badge badge-fatal" style="font-size: 10px;">⛔ 高危拦截</span>';
+              else if (act.risk_level === "high") badge = '<span class="badge badge-danger" style="font-size: 10px;">⚠️ 高风险</span>';
+              else if (act.risk_level === "medium") badge = '<span class="badge badge-warning" style="font-size: 10px;">⚡ 中风险</span>';
+              const dryRunBadge = act.dry_run ? '<span class="badge badge-info" style="font-size: 10px; margin-left: 4px;">✔ 支持预检</span>' : '';
+              const escCmd = this.escape(act.command);
+              const safeCmd = (act.command || "").replace(/'/g, "\\'").replace(/"/g, '&quot;');
+              return `
+                <div style="background: rgba(15,23,42,0.6); border: 1px solid rgba(255,255,255,0.05); border-radius: 5px; padding: 8px 12px;">
+                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+                    <strong style="font-size: 12px; color: #e2e8f0;">${idx+1}. ${this.escape(act.title)}</strong>
+                    <div>${badge}${dryRunBadge}</div>
+                  </div>
+                  <div style="font-size: 11px; color: var(--text-dim); margin-bottom: 6px;">${this.escape(act.description)}</div>
+                  <div style="display: flex; align-items: center; gap: 8px; background: rgba(0,0,0,0.3); padding: 4px 8px; border-radius: 4px; font-family: monospace; font-size: 11px; color: #38bdf8; overflow-x: auto;">
+                    <span style="flex: 1; white-space: nowrap;">${escCmd}</span>
+                    <button class="btn btn-xs btn-outline" style="padding: 2px 6px; font-size: 10px;" onclick="navigator.clipboard.writeText('${safeCmd}'); alert('已复制命令到剪贴板！')">📋 复制</button>
+                  </div>
+                </div>
+              `;
+            }).join("")}
+          </div>
+        </div>
+      `;
+    }
+
+    const copilotHtml = `
+      <div class="ai-copilot-container" style="margin-top: 14px; border-top: 1px dashed rgba(255,255,255,0.1); padding-top: 12px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+          <div style="display: flex; align-items: center; gap: 6px;">
+            <span style="font-size: 15px;">💬</span>
+            <strong style="font-size: 12.5px; color: #38bdf8;">AI 排障 Copilot 交互工作台</strong>
+            <span style="font-size: 11px; color: var(--text-dim);">(多轮追问、风险评估与现场下钻)</span>
+          </div>
+          <button class="btn btn-xs btn-outline" onclick="app.clearCopilotHistory('${rep.archive_id}')" style="font-size: 11px; color: var(--text-dim);" title="清空对话历史">🧹 重置会话</button>
+        </div>
+
+        <!-- 快捷追问标签 Prompt Chips -->
+        <div class="copilot-chips" style="display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px;">
+          <button class="btn btn-xs" style="background: rgba(56,189,248,0.12); color: #38bdf8; border: 1px solid rgba(56,189,248,0.3); font-size: 11px; border-radius: 12px; padding: 2px 9px;" onclick="app.sendCopilotQuickMessage('${rep.archive_id}', '为什么判定为从节点磁盘阻塞而非网络丢包？')">🔍 为什么断定是此根因？</button>
+          <button class="btn btn-xs" style="background: rgba(245,158,11,0.12); color: #fbbf24; border: 1px solid rgba(245,158,11,0.3); font-size: 11px; border-radius: 12px; padding: 2px 9px;" onclick="app.sendCopilotQuickMessage('${rep.archive_id}', '如果现在剔除或驱逐该故障节点，会有数据丢失或业务中断风险吗？')">🛡️ 评估执行排障的业务风险</button>
+          <button class="btn btn-xs" style="background: rgba(34,197,94,0.12); color: #4ade80; border: 1px solid rgba(34,197,94,0.3); font-size: 11px; border-radius: 12px; padding: 2px 9px;" onclick="app.sendCopilotQuickMessage('${rep.archive_id}', '请列出在存储节点上执行排查的具体步骤和只读命令')">📋 详细现场安全排查命令</button>
+        </div>
+
+        <!-- 消息记录流式展示区 -->
+        <div id="copilot-messages-list" style="max-height: 320px; overflow-y: auto; background: rgba(15,23,42,0.6); border: 1px solid rgba(255,255,255,0.06); border-radius: 6px; padding: 12px; font-size: 12px; margin-bottom: 10px; display: flex; flex-direction: column; gap: 8px;">
+          <div style="color: var(--text-dim); text-align: center; font-size: 11px; padding: 10px;">💡 可点击上方快捷标签或在下方输入框向 AI 发问，深入下钻本次日志故障细节...</div>
+        </div>
+
+        <!-- 追问输入框 -->
+        <div style="display: flex; gap: 8px;">
+          <input type="text" id="copilot-input-text" class="form-control" style="font-size: 12px; background: rgba(30,41,59,0.8);" placeholder="向 AI Copilot 深入追问本次故障（输入后按回车发送）" onkeydown="if(event.key==='Enter') app.submitCopilotMessage('${rep.archive_id}')">
+          <button class="btn btn-sm btn-primary" id="btn-copilot-send" onclick="app.submitCopilotMessage('${rep.archive_id}')" style="white-space: nowrap; font-size: 12px;">发送追问 🚀</button>
+        </div>
+      </div>
+    `;
+
     body.innerHTML = `
       <div class="health-score-container">
         <div class="score-circle" style="border-color: ${scoreColor};">
@@ -522,6 +592,8 @@
         <div class="ai-rca-body" id="diag-ai-content">
           ${aiContentHtml}
         </div>
+        ${actionsHtml}
+        ${copilotHtml}
       </div>
 
       <hr style="border: none; border-top: 1px solid var(--border-color); margin: 20px 0;">
@@ -548,6 +620,11 @@
     `;
 
     this.loadArchiveTemplates(rep.archive_id);
+    setTimeout(() => {
+      if (this.loadCopilotHistory) {
+        this.loadCopilotHistory(rep.archive_id);
+      }
+    }, 120);
   },
 
   getLayerBadge(layer) {
