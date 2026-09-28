@@ -2462,14 +2462,19 @@
 
         <!-- 试算结果区域 -->
         <div id="preprocess-test-result-box" style="display: none; background: rgba(15, 23, 42, 0.6); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 14px 16px;">
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
             <span style="font-size: 13px; font-weight: 600; color: var(--text-color);">试算结果分析</span>
-            <div id="preprocess-test-level-badge"></div>
+            <div id="preprocess-test-level-badge" style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;"></div>
           </div>
 
           <div style="margin-bottom: 12px;">
-            <div style="font-size: 12px; color: var(--text-dim); margin-bottom: 4px;">规范化清洗后模板 (Cleaned Template Text):</div>
+            <div style="font-size: 12px; color: var(--text-dim); margin-bottom: 4px;">1️⃣ 规范化预处理清洗文本 (Preprocessed & Masked Log):</div>
             <pre id="preprocess-test-cleaned" style="background: #090d16; border: 1px solid var(--border-color); border-radius: 4px; padding: 10px; font-size: 12px; color: #38bdf8; white-space: pre-wrap; word-break: break-all; margin: 0;"></pre>
+          </div>
+
+          <div style="margin-bottom: 12px;">
+            <div style="font-size: 12px; color: var(--text-dim); margin-bottom: 4px;">2️⃣ 日志聚类生成模式模板 (Drain Clustered Pattern):</div>
+            <pre id="preprocess-test-pattern" style="background: #090d16; border: 1px solid rgba(99, 102, 241, 0.3); border-radius: 4px; padding: 10px; font-size: 12px; color: #a5b4fc; white-space: pre-wrap; word-break: break-all; margin: 0;"></pre>
           </div>
 
           <div id="preprocess-test-matched-box" style="display: none; font-size: 12px;">

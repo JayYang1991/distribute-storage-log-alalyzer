@@ -83,20 +83,64 @@ func TestPreprocessRulesManagementAndOnlineTest(t *testing.T) {
 	}
 
 	var testRes struct {
-		RawLog    string `json:"raw_log"`
-		Cleaned   string `json:"cleaned"`
-		Level     string `json:"level"`
-		Timestamp string `json:"timestamp"`
+		RawLog         string   `json:"raw_log"`
+		Cleaned        string   `json:"cleaned"`
+		CleanedLog     string   `json:"cleaned_log"`
+		Level          string   `json:"level"`
+		ExtractedLevel string   `json:"extracted_level"`
+		Timestamp      string   `json:"timestamp"`
+		ClusterPattern string   `json:"cluster_pattern"`
+		MatchedRules   []string `json:"matched_rules"`
 	}
 	_ = json.NewDecoder(testW.Body).Decode(&testRes)
 
 	// 验证日志级别缩写 [ERR] 自动转换为 ERROR
-	if testRes.Level != "ERROR" {
-		t.Errorf("expected level to be converted to ERROR, got: %s", testRes.Level)
+	if testRes.Level != "ERROR" || testRes.ExtractedLevel != "ERROR" {
+		t.Errorf("expected level to be converted to ERROR, got: %s / %s", testRes.Level, testRes.ExtractedLevel)
 	}
 	// 验证自定义掩码生效: order_123456 替换为 <*>
 	if bytes.Contains([]byte(testRes.Cleaned), []byte("order_123456")) {
-		t.Errorf("expected order_123456 to be masked, got: %s", testRes.Cleaned)
+		t.Errorf("expected order_123456 to be masked in Cleaned, got: %s", testRes.Cleaned)
+	}
+	if testRes.CleanedLog != testRes.Cleaned {
+		t.Errorf("expected CleanedLog to match Cleaned, got: %s", testRes.CleanedLog)
+	}
+	// 验证命中规则列表中包含添加的规则
+	if len(testRes.MatchedRules) == 0 {
+		t.Errorf("expected matched rules to contain custom rule, got empty")
+	}
+	// 验证聚类模板正确生成
+	if testRes.ClusterPattern == "" || bytes.Contains([]byte(testRes.ClusterPattern), []byte("order_123456")) {
+		t.Errorf("expected valid cluster_pattern without order_123456, got: %s", testRes.ClusterPattern)
+	}
+
+	// 3.1 验证通过 raw_log 传参且不传 use_persisted（默认加载规则）的试算
+	testPayloadRaw := map[string]interface{}{
+		"raw_log": "2026-09-13 14:22:15 [INFO] tenant-882194 executed bucket object flush on cluster-node-1",
+	}
+	testBodyRaw, _ := json.Marshal(testPayloadRaw)
+	testReqRaw := httptest.NewRequest(http.MethodPost, "/api/preprocess/test", bytes.NewReader(testBodyRaw))
+	testWRaw := httptest.NewRecorder()
+	srv.handlePreprocessTest(testWRaw, testReqRaw)
+	if testWRaw.Code != http.StatusOK {
+		t.Fatalf("使用 raw_log 进行在线预处理测试失败: code=%d, body=%s", testWRaw.Code, testWRaw.Body.String())
+	}
+	var testResRaw struct {
+		CleanedLog     string   `json:"cleaned_log"`
+		ExtractedLevel string   `json:"extracted_level"`
+		Timestamp      string   `json:"timestamp"`
+		ClusterPattern string   `json:"cluster_pattern"`
+		MatchedRules   []string `json:"matched_rules"`
+	}
+	_ = json.NewDecoder(testWRaw.Body).Decode(&testResRaw)
+	if testResRaw.CleanedLog == "" || testResRaw.CleanedLog == "(空)" {
+		t.Fatalf("试算结果 CleanedLog 不应为空: %s", testResRaw.CleanedLog)
+	}
+	if bytes.Contains([]byte(testResRaw.CleanedLog), []byte("tenant-882194")) {
+		t.Errorf("tenant-882194 应被内置租户规则掩码替换: %s", testResRaw.CleanedLog)
+	}
+	if testResRaw.ClusterPattern == "" {
+		t.Errorf("ClusterPattern 不应为空")
 	}
 
 	// 4. 普通用户禁止添加规则校验 (403 Forbidden)

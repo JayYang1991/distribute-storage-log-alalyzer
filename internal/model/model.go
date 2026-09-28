@@ -797,15 +797,34 @@ const (
 // PreprocessRule 管理员定制文本预处理与变量掩码规则
 type PreprocessRule struct {
 	ID          string    `json:"id"`
-	Name        string    `json:"name"`                  // 规则名称 (例如: "业务租户ID通配")
-	Type        string    `json:"type"`                  // mask 或 level_mapping
-	Pattern     string    `json:"pattern"`               // 正则表达式
-	Replacement string    `json:"replacement,omitempty"` // 替换占位符 (默认 <*>，或对应目标日志级别)
-	Description string    `json:"description,omitempty"` // 规则说明
-	Enabled     bool      `json:"enabled"`               // 是否启用
-	Order       int       `json:"order"`                 // 执行优先级顺序
+	Name        string    `json:"name"`                     // 规则名称 (例如: "业务租户ID通配")
+	Type        string    `json:"type"`                     // mask 或 level_mapping
+	Pattern     string    `json:"pattern"`                  // 正则表达式
+	Replacement string    `json:"replacement,omitempty"`    // 替换占位符 (默认 <*>，或对应目标日志级别)
+	TargetValue string    `json:"target_value,omitempty"`   // 前端兼容别名字段 (与 Replacement 保持同步)
+	Description string    `json:"description,omitempty"`    // 规则说明
+	Enabled     bool      `json:"enabled"`                  // 是否启用
+	Order       int       `json:"order"`                    // 执行优先级顺序
+	Priority    int       `json:"priority,omitempty"`       // 前端兼容别名字段 (与 Order 保持同步)
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+// Normalize 同步与规整 Replacement/TargetValue 与 Order/Priority 双向字段
+func (r *PreprocessRule) Normalize() {
+	if r == nil {
+		return
+	}
+	if r.Replacement == "" && r.TargetValue != "" {
+		r.Replacement = r.TargetValue
+	} else if r.TargetValue == "" && r.Replacement != "" {
+		r.TargetValue = r.Replacement
+	}
+	if r.Order == 0 && r.Priority != 0 {
+		r.Order = r.Priority
+	} else if r.Priority == 0 && r.Order != 0 {
+		r.Priority = r.Order
+	}
 }
 
 // SubArchiveItem 归档包内嵌套子压缩包/独立子模块元数据

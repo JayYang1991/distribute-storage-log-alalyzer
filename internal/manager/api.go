@@ -5555,6 +5555,7 @@ func (s *Server) handlePreprocessRules(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "请求格式错误: "+err.Error(), http.StatusBadRequest)
 			return
 		}
+		rule.Normalize()
 		if strings.TrimSpace(rule.Name) == "" || strings.TrimSpace(rule.Pattern) == "" {
 			http.Error(w, "规则名称与匹配正则表达式不能为空", http.StatusBadRequest)
 			return
@@ -5569,6 +5570,7 @@ func (s *Server) handlePreprocessRules(w http.ResponseWriter, r *http.Request) {
 		}
 		if rule.Type == model.PreprocessTypeMask && rule.Replacement == "" {
 			rule.Replacement = "<*>"
+			rule.TargetValue = "<*>"
 		}
 		if rule.ID == "" {
 			rule.ID = fmt.Sprintf("prep_rule_%d", time.Now().UnixNano())
@@ -5605,6 +5607,7 @@ func (s *Server) handlePreprocessRuleItem(w http.ResponseWriter, r *http.Request
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		req.Normalize()
 		existing, err := s.store.GetPreprocessRule(ruleID)
 		if err != nil || existing == nil {
 			http.Error(w, "预处理规则未找到", http.StatusNotFound)
@@ -5624,9 +5627,11 @@ func (s *Server) handlePreprocessRuleItem(w http.ResponseWriter, r *http.Request
 			existing.Type = req.Type
 		}
 		existing.Replacement = req.Replacement
+		existing.TargetValue = req.TargetValue
 		existing.Description = req.Description
 		existing.Enabled = req.Enabled
 		existing.Order = req.Order
+		existing.Priority = req.Priority
 
 		if err := s.store.SavePreprocessRule(existing); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -5657,28 +5662,64 @@ func (s *Server) handlePreprocessTest(w http.ResponseWriter, r *http.Request) {
 
 	var req struct {
 		SampleLog    string                  `json:"sample_log"`
+		RawLog       string                  `json:"raw_log"`
 		CustomRules  []*model.PreprocessRule `json:"custom_rules,omitempty"`
-		UsePersisted bool                    `json:"use_persisted"`
+		UsePersisted *bool                   `json:"use_persisted"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
-	rulesToApply := req.CustomRules
-	if req.UsePersisted {
+	logText := req.SampleLog
+	if logText == "" {
+		logText = req.RawLog
+	}
+
+	// 规则集合：若未显式指定 use_persisted 为 false，则默认加载已启用的持久化规则
+	usePersisted := true
+	if req.UsePersisted != nil {
+		usePersisted = *req.UsePersisted
+	}
+
+	var rulesToApply []*model.PreprocessRule
+	if usePersisted {
 		if stored, err := s.store.ListPreprocessRules(); err == nil {
 			rulesToApply = append(rulesToApply, stored...)
 		}
 	}
+	if len(req.CustomRules) > 0 {
+		rulesToApply = append(rulesToApply, req.CustomRules...)
+	}
 
-	cleaned, level, ts := indexer.PreprocessLogWithRules(req.SampleLog, rulesToApply)
+	for _, r := range rulesToApply {
+		r.Normalize()
+	}
+
+	cleaned, level, ts, matchedRules := indexer.PreprocessLogWithRulesDetailed(logText, rulesToApply)
+	if matchedRules == nil {
+		matchedRules = []string{}
+	}
+
+	// 进一步推导进入 Drain 聚类器后的模式模板 (Cluster Pattern)
+	clusterPattern := ""
+	if cleaned != "" {
+		tokens := strings.Fields(cleaned)
+		clusterPattern = strings.Join(tokens, " ")
+	}
+
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
-		"raw_log":   req.SampleLog,
-		"cleaned":   cleaned,
-		"level":     level,
-		"timestamp": ts,
+		"raw_log":         logText,
+		"sample_log":      logText,
+		"cleaned":         cleaned,
+		"cleaned_log":     cleaned,
+		"level":           level,
+		"extracted_level": level,
+		"timestamp":       ts,
+		"matched_rules":   matchedRules,
+		"cluster_pattern": clusterPattern,
+		"pattern":         clusterPattern,
 	})
 }
 

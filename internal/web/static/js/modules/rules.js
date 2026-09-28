@@ -1039,10 +1039,11 @@
 
       let targetHtml = "";
       if (isMask) {
-        targetHtml = `<code style="color: #38bdf8; font-weight: 600;">${this.escape(r.target_value || "<*>")}</code>`;
+        targetHtml = `<code style="color: #38bdf8; font-weight: 600;">${this.escape(r.target_value || r.replacement || "<*>")}</code>`;
       } else {
-        const sevClass = (r.target_value || "ERROR").toLowerCase();
-        targetHtml = `<span class="badge badge-${sevClass}">${this.escape(r.target_value)}</span>`;
+        const targetVal = r.target_value || r.replacement || "ERROR";
+        const sevClass = targetVal.toLowerCase();
+        targetHtml = `<span class="badge badge-${sevClass}">${this.escape(targetVal)}</span>`;
       }
 
       const enabledBadge = r.enabled
@@ -1054,7 +1055,7 @@
         <td>${typeBadge}</td>
         <td><code style="font-size: 11px; color: #a5b4fc; background: rgba(99, 102, 241, 0.1); padding: 2px 6px; border-radius: 4px;">${this.escape(r.pattern)}</code></td>
         <td>${targetHtml}</td>
-        <td><span style="font-family: monospace; font-size: 12px;">${r.priority ?? 10}</span></td>
+        <td><span style="font-family: monospace; font-size: 12px;">${r.priority ?? r.order ?? 10}</span></td>
         <td style="max-width: 260px; font-size: 12px; color: var(--text-muted);">${this.escape(r.description || "-")}</td>
         <td>${enabledBadge}</td>
         <td>
@@ -1112,9 +1113,9 @@
     document.getElementById("preprocess-rule-id").value = r.id;
     document.getElementById("preprocess-rule-name").value = r.name || "";
     document.getElementById("preprocess-rule-type").value = r.type || "mask";
-    document.getElementById("preprocess-rule-priority").value = r.priority ?? 10;
+    document.getElementById("preprocess-rule-priority").value = r.priority ?? r.order ?? 10;
     document.getElementById("preprocess-rule-pattern").value = r.pattern || "";
-    document.getElementById("preprocess-rule-target").value = r.target_value || (r.type === "mask" ? "<*>" : "ERROR");
+    document.getElementById("preprocess-rule-target").value = r.target_value || r.replacement || (r.type === "mask" ? "<*>" : "ERROR");
     document.getElementById("preprocess-rule-desc").value = r.description || "";
     document.getElementById("preprocess-rule-enabled").checked = !!r.enabled;
     this.onPreprocessRuleTypeChange();
@@ -1141,8 +1142,10 @@
         name,
         type,
         priority,
+        order: priority,
         pattern,
         target_value: targetValue,
+        replacement: targetValue,
         description,
         enabled,
       };
@@ -1212,23 +1215,35 @@
     }
 
     try {
-      const res = await this.api("/api/preprocess/test", "POST", { raw_log: rawLog });
+      const res = await this.api("/api/preprocess/test", "POST", {
+        raw_log: rawLog,
+        sample_log: rawLog,
+        use_persisted: true,
+      });
       if (!res.ok) throw new Error(await res.text());
       const data = await res.json();
 
       const resultBox = document.getElementById("preprocess-test-result-box");
       const levelBadge = document.getElementById("preprocess-test-level-badge");
       const cleanedPre = document.getElementById("preprocess-test-cleaned");
+      const patternPre = document.getElementById("preprocess-test-pattern");
       const matchedBox = document.getElementById("preprocess-test-matched-box");
       const matchedList = document.getElementById("preprocess-test-matched-list");
 
       resultBox.style.display = "block";
 
-      const lvl = (data.extracted_level || "UNKNOWN").toUpperCase();
+      const lvl = (data.extracted_level || data.level || "UNKNOWN").toUpperCase();
       const sevClass = lvl.toLowerCase();
-      levelBadge.innerHTML = `<span class="badge badge-${sevClass}" style="font-size: 12px; padding: 4px 10px;">规范化级别: ${lvl}</span>`;
+      let badgesHtml = `<span class="badge badge-${sevClass}" style="font-size: 12px; padding: 4px 10px;">规范化级别: ${lvl}</span>`;
+      if (data.timestamp) {
+        badgesHtml += `<span class="badge badge-secondary" style="font-size: 12px; padding: 4px 10px; background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.3);">⏱️ 提取时间戳: ${this.escape(data.timestamp)}</span>`;
+      }
+      levelBadge.innerHTML = badgesHtml;
 
-      cleanedPre.innerText = data.cleaned_log || "(空)";
+      cleanedPre.innerText = data.cleaned_log || data.cleaned || "(空)";
+      if (patternPre) {
+        patternPre.innerText = data.cluster_pattern || data.pattern || data.cleaned_log || data.cleaned || "(空)";
+      }
 
       if (data.matched_rules && data.matched_rules.length > 0) {
         matchedBox.style.display = "block";

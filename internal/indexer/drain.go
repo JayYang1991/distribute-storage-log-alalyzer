@@ -128,9 +128,15 @@ func PreprocessLog(raw string) (cleaned string, level string, ts string) {
 
 // PreprocessLogWithRules 清洗日志并应用管理员自定义的掩码与级别映射规则
 func PreprocessLogWithRules(raw string, rules []*model.PreprocessRule) (cleaned string, level string, ts string) {
+	cleaned, level, ts, _ = PreprocessLogWithRulesDetailed(raw, rules)
+	return cleaned, level, ts
+}
+
+// PreprocessLogWithRulesDetailed 清洗日志并返回清洗结果、提取级别、时间戳及命中的规则名称列表
+func PreprocessLogWithRulesDetailed(raw string, rules []*model.PreprocessRule) (cleaned string, level string, ts string, matchedRules []string) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return "", "INFO", ""
+		return "", "INFO", "", nil
 	}
 
 	// 1. 提取并剥离时间戳
@@ -185,24 +191,34 @@ func PreprocessLogWithRules(raw string, rules []*model.PreprocessRule) (cleaned 
 			continue
 		}
 
+		rule.Normalize()
+		ruleName := rule.Name
+		if ruleName == "" {
+			ruleName = rule.ID
+		}
+
 		if rule.Type == model.PreprocessTypeLevelMapping {
 			if reg.MatchString(raw) || reg.MatchString(s) {
 				targetLvl := strings.ToUpper(strings.TrimSpace(rule.Replacement))
 				if targetLvl != "" {
 					level = targetLvl
 				}
+				matchedRules = append(matchedRules, ruleName)
 			}
 		} else {
 			// mask 类型替换
-			replacement := rule.Replacement
-			if replacement == "" {
-				replacement = "<*>"
+			if reg.MatchString(s) || reg.MatchString(raw) {
+				replacement := rule.Replacement
+				if replacement == "" {
+					replacement = "<*>"
+				}
+				s = reg.ReplaceAllString(s, replacement)
+				matchedRules = append(matchedRules, ruleName)
 			}
-			s = reg.ReplaceAllString(s, replacement)
 		}
 	}
 
-	return s, level, ts
+	return s, level, ts, matchedRules
 }
 
 // PreprocessLogWithCompiledRules 使用预编译好的规则极速清洗单行日志 (零重复编译与极低内存分配)
