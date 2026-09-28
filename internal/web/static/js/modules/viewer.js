@@ -1903,8 +1903,9 @@
   applyInFilterSearch(searchKw, isCase, isRegex, isWholeWord) {
     const hits = this.viewerFileAllHits || [];
     const counter = document.getElementById("viewer-search-counter");
+    const totalFiltered = this.viewerSearchTotalHits || (hits ? hits.length : 0);
 
-    if (hits.length === 0) {
+    if (totalFiltered === 0) {
       this.viewerFilterSearchMatches = [];
       this.viewerFilterSearchMatchIdx = -1;
       if (counter) counter.innerText = "0 / 0";
@@ -1914,7 +1915,7 @@
     if (!searchKw) {
       this.viewerFilterSearchMatches = [];
       this.viewerFilterSearchMatchIdx = -1;
-      if (counter) counter.innerText = `共 ${hits.length.toLocaleString()} 行`;
+      if (counter) counter.innerText = `共 ${totalFiltered.toLocaleString()} 行`;
       if (this.viewerFilterStream) {
         this.renderFilteredWindow(this.viewerFilterStream.renderedStartIdx, this.viewerFilterStream.renderedEndIdx, -1);
       }
@@ -1931,10 +1932,10 @@
       return;
     }
 
-    // 内存级极速扫描 (毫秒级)
+    // 内存级极速扫描 (严格防御稀疏数组空洞，杜绝未捕获异常)
     const matches = [];
     for (let i = 0; i < hits.length; i++) {
-      if (reg.test(hits[i].content || "")) {
+      if (hits[i] && hits[i].content && reg.test(hits[i].content)) {
         matches.push(i);
       }
     }
@@ -2086,7 +2087,9 @@
     container.innerHTML = "";
     const fragment = document.createDocumentFragment();
     for (let i = startIdx; i < endIdx; i++) {
-      fragment.appendChild(this.createFilteredLineElement(hits[i], i, filterReg, searchReg, i === currentHitIdx));
+      if (hits[i]) {
+        fragment.appendChild(this.createFilteredLineElement(hits[i], i, filterReg, searchReg, i === currentHitIdx));
+      }
     }
     container.appendChild(fragment);
 
@@ -2113,7 +2116,7 @@
       }
     }
 
-    if (activeIdx >= 0 && activeIdx < hits.length) {
+    if (activeIdx >= 0 && activeIdx < hits.length && hits[activeIdx]) {
       this.viewerFileSearchIndex = activeIdx;
       const activeLineNo = hits[activeIdx].line_number;
       const activeEl = document.getElementById(`v-filter-line-${activeLineNo}`);
@@ -2391,20 +2394,28 @@
 
   async viewerSearchNext() {
     if (this.viewerIsFilterMode) {
-      if (!this.viewerFilterSearchMatches || this.viewerFilterSearchMatches.length === 0) {
-        const total = this.viewerSearchTotalHits || (this.viewerFileAllHits ? this.viewerFileAllHits.length : 0);
-        if (total === 0) return;
-        const nextIdx = (this.viewerFileSearchIndex + 1) % total;
-        await this.jumpToFilteredIndex(nextIdx);
+      const searchInput = document.getElementById("viewer-search-kw");
+      const searchKw = (searchInput ? searchInput.value : "").trim();
+      if (searchKw) {
+        if (!this.viewerFilterSearchMatches || this.viewerFilterSearchMatches.length === 0) {
+          const counter = document.getElementById("viewer-search-counter");
+          if (counter) counter.innerText = "0 / 0 (无匹配)";
+          return;
+        }
+        this.viewerFilterSearchMatchIdx = (this.viewerFilterSearchMatchIdx + 1) % this.viewerFilterSearchMatches.length;
+        const targetHitIdx = this.viewerFilterSearchMatches[this.viewerFilterSearchMatchIdx];
+        const counter = document.getElementById("viewer-search-counter");
+        if (counter) {
+          counter.innerText = `${this.viewerFilterSearchMatchIdx + 1} / ${this.viewerFilterSearchMatches.length.toLocaleString()}`;
+        }
+        await this.jumpToFilteredIndex(targetHitIdx);
         return;
       }
-      this.viewerFilterSearchMatchIdx = (this.viewerFilterSearchMatchIdx + 1) % this.viewerFilterSearchMatches.length;
-      const targetHitIdx = this.viewerFilterSearchMatches[this.viewerFilterSearchMatchIdx];
-      const counter = document.getElementById("viewer-search-counter");
-      if (counter) {
-        counter.innerText = `${this.viewerFilterSearchMatchIdx + 1} / ${this.viewerFilterSearchMatches.length.toLocaleString()}`;
-      }
-      await this.jumpToFilteredIndex(targetHitIdx);
+
+      const total = this.viewerSearchTotalHits || (this.viewerFileAllHits ? this.viewerFileAllHits.length : 0);
+      if (total === 0) return;
+      const nextIdx = (this.viewerFileSearchIndex + 1) % total;
+      await this.jumpToFilteredIndex(nextIdx);
       return;
     }
 
@@ -2417,21 +2428,30 @@
 
   async viewerSearchPrev() {
     if (this.viewerIsFilterMode) {
-      if (!this.viewerFilterSearchMatches || this.viewerFilterSearchMatches.length === 0) {
-        const total = this.viewerSearchTotalHits || (this.viewerFileAllHits ? this.viewerFileAllHits.length : 0);
-        if (total === 0) return;
-        // 如果在第 0 条，循环跳至全文件最后一条 (total - 1)
-        const nextIdx = (this.viewerFileSearchIndex - 1 + total) % total;
-        await this.jumpToFilteredIndex(nextIdx);
+      const searchInput = document.getElementById("viewer-search-kw");
+      const searchKw = (searchInput ? searchInput.value : "").trim();
+      if (searchKw) {
+        if (!this.viewerFilterSearchMatches || this.viewerFilterSearchMatches.length === 0) {
+          const counter = document.getElementById("viewer-search-counter");
+          if (counter) counter.innerText = "0 / 0 (无匹配)";
+          return;
+        }
+        this.viewerFilterSearchMatchIdx = (this.viewerFilterSearchMatchIdx - 1 + this.viewerFilterSearchMatches.length) % this.viewerFilterSearchMatches.length;
+        const targetHitIdx = this.viewerFilterSearchMatches[this.viewerFilterSearchMatchIdx];
+        const counter = document.getElementById("viewer-search-counter");
+        if (counter) {
+          counter.innerText = `${this.viewerFilterSearchMatchIdx + 1} / ${this.viewerFilterSearchMatches.length.toLocaleString()}`;
+        }
+        await this.jumpToFilteredIndex(targetHitIdx);
         return;
       }
-      this.viewerFilterSearchMatchIdx = (this.viewerFilterSearchMatchIdx - 1 + this.viewerFilterSearchMatches.length) % this.viewerFilterSearchMatches.length;
-      const targetHitIdx = this.viewerFilterSearchMatches[this.viewerFilterSearchMatchIdx];
-      const counter = document.getElementById("viewer-search-counter");
-      if (counter) {
-        counter.innerText = `${this.viewerFilterSearchMatchIdx + 1} / ${this.viewerFilterSearchMatches.length.toLocaleString()}`;
-      }
-      await this.jumpToFilteredIndex(targetHitIdx);
+
+      const total = this.viewerSearchTotalHits || (this.viewerFileAllHits ? this.viewerFileAllHits.length : 0);
+      if (total === 0) return;
+
+      // 如果在第 0 条，循环跳至全文件最后一条 (total - 1)
+      const nextIdx = (this.viewerFileSearchIndex - 1 + total) % total;
+      await this.jumpToFilteredIndex(nextIdx);
       return;
     }
 
