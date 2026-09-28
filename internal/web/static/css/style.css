@@ -1046,6 +1046,13 @@ mark.v-match.v-match-active {
   box-shadow: 0 0 0 2px #fbbf24;
 }
 
+mark.v-filter-match {
+  background: rgba(59, 130, 246, 0.22);
+  color: #93c5fd;
+  border-radius: 2px;
+  padding: 0 2px;
+}
+
 .v-filter-ctx-btn {
   margin-left: auto;
   flex-shrink: 0;

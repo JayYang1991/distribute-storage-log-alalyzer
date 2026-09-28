@@ -290,27 +290,32 @@ const app = {
     });
 
     const filterCheckbox = document.getElementById("viewer-search-filter-mode");
-    const input = document.getElementById("viewer-search-kw");
-    const keyword = (input ? input.value : "").trim();
-    const isCase = !!document.getElementById("viewer-search-case")?.checked;
-    const isRegex = !!document.getElementById("viewer-search-regex")?.checked;
-    const isWholeWord = !!document.getElementById("viewer-search-whole-word")?.checked;
+    const filterWrap = document.getElementById("viewer-filter-input-wrap");
+    const filterInput = document.getElementById("viewer-filter-kw");
+    const filterKw = (filterInput ? filterInput.value : "").trim();
+    const searchInput = document.getElementById("viewer-search-kw");
 
-    if (lvl === "ALL") {
+    if (lvl === "ALL" && !filterKw && (!filterCheckbox || !filterCheckbox.checked)) {
       this.viewerIsFilterMode = false;
       if (filterCheckbox) filterCheckbox.checked = false;
+      if (filterWrap) filterWrap.style.display = "none";
+      if (searchInput) searchInput.placeholder = "全文件搜索 (Enter 下一个, Shift+Enter 上一个)...";
       let jumpLine = 1;
       if (this.viewerFileSearchHits && this.viewerFileSearchIndex >= 0 && this.viewerFileSearchIndex < this.viewerFileSearchHits.length) {
         jumpLine = this.viewerFileSearchHits[this.viewerFileSearchIndex].line_number;
       }
-      this.loadFileContent(this.currentViewingFile.archiveID, this.currentViewingFile.relPath, this.currentViewingFile.size, jumpLine, keyword);
+      this.loadFileContent(this.currentViewingFile.archiveID, this.currentViewingFile.relPath, this.currentViewingFile.size, jumpLine, searchInput ? searchInput.value.trim() : "");
       return;
     }
 
-    // 激活对应级别的全文件检索与过滤视图
+    // 激活过滤模式
     this.viewerIsFilterMode = true;
     if (filterCheckbox) filterCheckbox.checked = true;
-    this.executeViewerFileSearch(keyword, isCase, isRegex, isWholeWord, true, lvl);
+    if (filterWrap) filterWrap.style.display = "inline-flex";
+    if (searchInput) searchInput.placeholder = "在过滤行中搜索关键字 (Enter 下一个)...";
+    if (this.executeViewerFileFilter) {
+      this.executeViewerFileFilter();
+    }
   },
 
   onLineNumberClick(event, lineNo) {

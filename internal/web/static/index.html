@@ -1686,9 +1686,15 @@
                 <label style="font-size: 11px; display: flex; align-items: center; gap: 3px; cursor: pointer;">
                   <input type="checkbox" id="viewer-search-regex" onchange="app.onViewerSearchInput()"> 正则
                 </label>
-                <label style="font-size: 11px; display: flex; align-items: center; gap: 3px; cursor: pointer; color: var(--primary); font-weight: 600; margin-left: 8px;" title="勾选时仅显示包含关键字的日志行，隐藏不相关的常规日志">
+                <label style="font-size: 11px; display: flex; align-items: center; gap: 3px; cursor: pointer; color: var(--primary); font-weight: 600; margin-left: 8px;" title="勾选开启过滤模式，仅显示符合过滤条件的日志行">
                   <input type="checkbox" id="viewer-search-filter-mode" onchange="app.onViewerFilterModeChange()"> 过滤模式
                 </label>
+                <div id="viewer-filter-input-wrap" style="display: none; align-items: center; gap: 4px; margin-left: 2px;">
+                  <span style="font-size: 11px; color: var(--text-dim);">过滤:</span>
+                  <input type="text" id="viewer-filter-kw" class="form-control form-control-sm" style="width: 150px; font-size: 11px; padding: 2px 6px;" placeholder="过滤行关键字 (如 ERROR)..." oninput="app.onViewerFilterInput()" onkeydown="app.onViewerFilterKeydown(event)">
+                  <button class="btn btn-secondary btn-xs" onclick="app.clearViewerFilter()" title="清空过滤词" style="padding: 1px 5px;">✕</button>
+                  <span id="viewer-filter-badge" class="badge badge-info" style="font-size: 10px; display: none;"></span>
+                </div>
               </div>
               <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0; font-size: 11px;">
                 <div class="viewer-level-pills" title="快捷筛选日志级别">
