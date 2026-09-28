@@ -181,7 +181,7 @@ func RenderSingleFilePrompt(
 ) string {
 	var sb strings.Builder
 
-	sb.WriteString("你是一位分布式存储与系统内核专家级 SRE 架构师。\n")
+	sb.WriteString("你是一位分布式系统架构师与系统内核专家级 SRE 工程师。\n")
 	sb.WriteString("请针对指定的单个关键日志文件，在通过误报白名单过滤已知良性噪声后，对其提炼出的全部真实 WARN/ERROR 级别异常进行深入的根因推演与排查修复指导。\n\n")
 
 	sb.WriteString("### 一、扫描与白名单消噪战报事实背景\n")
@@ -242,8 +242,8 @@ func RenderSingleFilePrompt(
 	sb.WriteString("清晰推演该组件从初期预警 (WARN) 到恶化报错 (ERROR/CRITICAL) 的内部状态转移轨迹，指出最关键的时序突变转折点。\n\n")
 	sb.WriteString("#### 2. 【根本原因深入剖析 (RCA)】\n")
 	sb.WriteString("明确指出最底层的物理或逻辑根因（如磁盘I/O夯死、多数派复制断开、Socket连接超时、死锁等）。\n\n")
-	sb.WriteString("#### 3. 【对存储集群的波及风险评估】\n")
-	sb.WriteString("说明该单点组件的异常是否可能引发集群多数派法定票数丢失、慢I/O扩散或数据降级风险。\n\n")
+	sb.WriteString("#### 3. 【对分布式集群系统的波及风险评估】\n")
+	sb.WriteString("说明该单点组件的异常是否可能引发集群服务可用性下降、节点脑裂/失联、级联雪崩或性能反压扩散风险。\n\n")
 	sb.WriteString("#### 4. 【可执行的现场排查与修复指令】\n")
 	sb.WriteString("针对该单文件所在服务给出具体的命令行排查命令（包含只读检查命令与应急修复操作）。\n\n")
 	sb.WriteString("#### 5. 【结构化行动清单 JSON】\n")
@@ -253,10 +253,10 @@ func RenderSingleFilePrompt(
 	sb.WriteString("  \"confidence\": 0.92,\n")
 	sb.WriteString("  \"suggested_actions\": [\n")
 	sb.WriteString("    {\n")
-	sb.WriteString("      \"title\": \"排查单节点I/O瓶颈\",\n")
+	sb.WriteString("      \"title\": \"排查单节点系统资源与响应瓶颈\",\n")
 	sb.WriteString("      \"command\": \"iostat -xz 1 5\",\n")
 	sb.WriteString("      \"risk_level\": \"low\",\n")
-	sb.WriteString("      \"description\": \"检查节点磁盘繁忙度与等待队列\",\n")
+	sb.WriteString("      \"description\": \"检查节点系统繁忙度与等待队列\",\n")
 	sb.WriteString("      \"dry_run\": true\n")
 	sb.WriteString("    }\n")
 	sb.WriteString("  ]\n")

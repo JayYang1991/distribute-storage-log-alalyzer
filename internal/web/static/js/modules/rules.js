@@ -1199,11 +1199,11 @@
     if (type === "err") {
       input.value = "2026-09-13 14:15:20 [ERR] [client 192.168.1.102:44582] auth token signature invalid (err_code: -1004)";
     } else if (type === "crit") {
-      input.value = "2026-09-13 14:18:02 [CRIT] heartbeat lost on storage osd.12 after 30000ms timeout";
+      input.value = "2026-09-13 14:18:02 [CRIT] heartbeat lost on cluster node.12 after 30000ms timeout";
     } else if (type === "tenant") {
-      input.value = "2026-09-13 14:22:15 [INFO] tenant-882194 executed bucket object flush on cluster-node-1";
-    } else if (type === "ceph") {
-      input.value = "2026-09-13 14:25:01 [WRN] osd.4 reported 12 slow requests (> 30.0 sec) during backfill";
+      input.value = "2026-09-13 14:22:15 [INFO] tenant-882194 executed job flush on cluster-node-1";
+    } else if (type === "cluster" || type === "ceph") {
+      input.value = "2026-09-13 14:25:01 [WRN] worker-node.4 reported 12 slow requests (> 30.0 sec) during sync";
     }
   },
 

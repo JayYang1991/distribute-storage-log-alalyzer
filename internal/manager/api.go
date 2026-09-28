@@ -3638,10 +3638,10 @@ func (s *Server) handleExportRules(w http.ResponseWriter, r *http.Request) {
 	// 1. 若当前不存在规则，导出示例数据
 	if len(ruleList) == 0 {
 		examples := [][]string{
-			{"Ceph OSD 异常下线或退出", "Ceph", "CRITICAL", `osd\.\d+ down|failed to start osd`, "true", "ceph-osd.*\\.log", "Ceph OSD 守护进程异常下线或崩溃退出", "排查对应 OSD 节点物理磁盘状态与内存 OOM 记录", "true", "", "3", "origin"},
-			{"HDFS NameNode 丢失心跳", "HDFS", "FATAL", "NameNode: Lost heartbeat from DataNode", "false", "hadoop-hdfs-namenode.*\\.log", "DataNode 节点失联超过心跳容忍阈值", "检查网络连通性及对应 DataNode 宿主机负荷", "true", "", "3", "origin"},
-			{"MinIO 存储卷 I/O 挂起", "MinIO", "CRITICAL", "drive timeout|disk not found", "true", "minio.*\\.log", "MinIO 存储卷离线或底层硬件挂起", "检查磁盘健康状态 (SMART) 与挂载点读写权限", "true", "", "1", "origin"},
-			{"通用内核硬件 I/O 错误码", "Generic", "FATAL", `Buffer I/O error on dev (\w+), code (0x\w+)`, "true", "kern.log", "操作系统检测到块设备 $1 硬件错误: $map2 ($2)", "紧急检查硬盘坏道并安排硬件更换", "true", `{"0x15":"SCSI链路超时重置","0x20":"坏道ECC无法恢复"}`, "1", "origin"},
+			{"分布式服务节点异常下线或退出", "ClusterNode", "CRITICAL", `node\.\d+ down|failed to start service`, "true", "service.*\\.log", "服务守护进程异常下线或崩溃退出", "排查对应节点系统资源负荷与内存 OOM 记录", "true", "", "3", "origin"},
+			{"集群服务代理丢失心跳", "ServiceBroker", "FATAL", "Broker: Lost heartbeat from node", "false", "broker.*\\.log", "工作节点失联超过心跳容忍阈值", "检查网络连通性及对应节点宿主机负荷", "true", "", "3", "origin"},
+			{"分布式数据库实例 I/O 挂起", "DistributedDB", "CRITICAL", "node timeout|instance not found", "true", "db-instance.*\\.log", "数据实例离线或底层读写挂起", "检查磁盘与存储卷健康状态与读写响应", "true", "", "1", "origin"},
+			{"通用系统底层硬件 I/O 错误码", "Generic", "FATAL", `Buffer I/O error on dev (\w+), code (0x\w+)`, "true", "kern.log", "操作系统检测到块设备 $1 硬件错误: $map2 ($2)", "检查节点底层设备状态并排查故障", "true", `{"0x15":"链路超时重置","0x20":"坏道ECC无法恢复"}`, "1", "origin"},
 		}
 		for _, ex := range examples {
 			_ = writer.Write(ex)

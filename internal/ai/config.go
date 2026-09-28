@@ -12,7 +12,7 @@ func GetDefaultGlossary() []model.AIGlossaryTerm {
 		{
 			Term:          "CHUNK_SEAL",
 			FullName:      "数据分块定稿封装 (Chunk Seal)",
-			Module:        "StorageEngine/ChunkServer",
+			Module:        "DataEngine/WorkerNode",
 			Definition:    "客户端写满一个标准分块（通常64MB）或主动Close文件时触发。将分块状态由追加态(APPENDING)置为只读定稿态(SEALED)，并计算全局校验和提交至元数据服务。",
 			FailureImpact: "定稿失败会导致元数据状态不一致，客户端产生写悬挂 (Write Hang) 或返回 EIO。",
 			CommonPatterns: []string{
@@ -97,7 +97,7 @@ func GetDefaultWorkflows() []model.AIWorkflowDefinition {
 				{
 					Step:           2,
 					Name:           "FORWARD_PRIMARY",
-					Description:    "客户端将写数据包传输给主副本存储节点 (Primary Node)",
+					Description:    "客户端将写数据包传输给主副本节点 (Primary Node)",
 					SourceModule:   "Client",
 					TargetModule:   "PrimaryNode",
 					SuccessPattern: `(?i)(dispatch.*to primary|primary received write)`,
@@ -160,7 +160,7 @@ func GetDefaultWorkflows() []model.AIWorkflowDefinition {
 					Name:           "TRIGGER_RECOVERY",
 					Description:    "触发降级副本的自动补全与数据重新平衡",
 					SourceModule:   "Coordinator",
-					TargetModule:   "StorageEngine",
+					TargetModule:   "WorkerEngine",
 					SuccessPattern: `(?i)(trigger recovery|start backfill|rebalance)`,
 					TimeoutMs:      10000,
 				},

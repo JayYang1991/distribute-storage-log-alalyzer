@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 
 """
-分布式存储日志分析系统 - 故障匹配特征规则与误报过滤转换工具
+分布式系统日志分析系统 - 故障匹配特征规则与误报过滤转换工具
 支持将类似 testdata/test_diagnose_and_noise_rules.json 的诊断与消噪配置提取并转换为可直接在 Web 界面导入的 CSV / JSON 规则库文件。
 
 用法示例:
@@ -41,7 +41,7 @@ def normalize_severity(sev: str) -> str:
 
 
 def infer_storage_type(rule_id: str, rule_name: str, default_type: str = "") -> str:
-    """根据规则 ID 或名称自动推断所属存储组件分类"""
+    """根据规则 ID 或名称自动推断所属组件分类"""
     if default_type:
         return default_type
 
@@ -66,7 +66,7 @@ def infer_storage_type(rule_id: str, rule_name: str, default_type: str = "") -> 
 
 
 def infer_storage_type_from_filter(filter_pattern: str, default_type: str = "") -> str:
-    r"""从初筛正则 (如 \[(WARN|ERR|ERROR|WARNING)\].*\[INDEX\]) 中智能提取存储组件"""
+    r"""从初筛正则 (如 \[(WARN|ERR|ERROR|WARNING)\].*\[INDEX\]) 中智能提取组件分类"""
     if default_type:
         return default_type
     if not filter_pattern:
@@ -152,7 +152,7 @@ def extract_suggestion(conclusion: str, explicit_suggestion: str = "", mappings:
         if match:
             return match.group(1)
 
-    return "请根据诊断结论排查对应存储组件与 I/O 链路状态"
+    return "请根据诊断结论排查对应组件与节点链路状态"
 
 
 def parse_rules_file(
@@ -380,7 +380,7 @@ def main():
     parser.add_argument("-o", "--output", default="", help="输出目标文件路径 (默认输出为同名 .csv 文件)")
     parser.add_argument("-on", "--noise-output", default="", help="误报过滤规则输出路径 (默认: <输出名>_noise.<format>)")
     parser.add_argument("-t", "--type", choices=["all", "diagnose", "noise"], default="all", help="转换类型: all(全部), diagnose(仅诊断规则), noise(仅误报过滤规则)")
-    parser.add_argument("-s", "--storage-type", default="", help="默认适用的存储组件类型 (如 BLOCK, INDEX, Ceph，留空则自动推断)")
+    parser.add_argument("-s", "--storage-type", default="", help="默认适用的组件类型 (如 BLOCK, INDEX, Generic，留空则自动推断)")
     parser.add_argument("-f", "--file-pattern", default="*", help="默认适用的日志文件匹配路径通配符 (默认: *)")
     parser.add_argument("--noise-match-type", default="regex", help="误报过滤规则匹配模式 (默认: regex)")
     parser.add_argument("--format", choices=["csv", "json"], default="csv", help="导出格式: csv 或 json")

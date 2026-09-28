@@ -17,7 +17,7 @@
 
 2. **🚫 误报与假告警过滤规则库转换 (`settings.unmatched_log_exclude_patterns`)**：
    - 提取原始 JSON 中 `settings.unmatched_log_exclude_patterns` 列表中的海量良性日志、驱动抑制打印、非故障警告排除模式。
-   - **组件智能识别**：自动从 `settings.unmatched_log_filter_pattern`（如 `\[INDEX\]`、`\[BLOCK\]`）中提取所属存储组件分类。
+   - **组件智能识别**：自动从 `settings.unmatched_log_filter_pattern`（如 `\[INDEX\]`、`\[BLOCK\]`）中提取所属组件分类。
    - **免检原因提炼**：通过模式前缀函数名（如 `GetGCPlogsFromPriMultiList`）自动生成直观的规则说明：`[INDEX] 过滤已知良性误报与抑制打印日志: GetGCPlogsFromPriMultiList`。
    - 生成符合系统消噪引擎标准的 `AINoiseRule` 格式（`pattern,match_type,file_path_pattern,storage_type,reason,enabled`）。
 
@@ -66,7 +66,7 @@ go build -o bin/convert_rules tools/convert_rules.go
 | `-o` | `--output` | 输出目标文件路径 | 输入文件名同路径 `.csv` |
 | `-on` | `--noise-output` | 误报过滤规则专门输出路径 | 自动附加 `_noise` 后缀 |
 | `-t` | `--type` | 转换模式：`all` (全部转换), `diagnose` (仅诊断规则), `noise` (仅误报过滤规则) | `all` |
-| `-s` | `--storage-type` | 指定适用的存储组件（如 `BLOCK`, `INDEX`, `Ceph`, `Generic`，留空自动推断） | 自动推断 |
+| `-s` | `--storage-type` | 指定适用的组件分类（如 `BLOCK`, `INDEX`, `Generic`，留空自动推断） | 自动推断 |
 | `-f` | `--file-pattern` | 匹配的目标日志文件路径通配符（如 `*` 或 `*.log`） | `*` (全部日志) |
 | `--noise-match-type` | `--noise-match-type` | 误报规则匹配类型 (`regex`, `exact`, `contains`, `prefix`, `normalized`) | `regex` |
 | `--format` | `--format` | 导出文件格式（`csv` 或 `json`） | `csv` |

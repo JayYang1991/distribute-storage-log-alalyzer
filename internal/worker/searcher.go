@@ -1389,7 +1389,7 @@ func isDigit(b byte) bool {
 }
 
 func extractTimestamp(line string) string {
-	// Fast Path: 绝大多数 Linux 存储日志（Ceph/HDFS/MinIO/syslog）以 ISO 8601 或 YYYY-MM-DD 开头
+	// Fast Path: 绝大多数分布式系统与服务日志（分布式组件/应用中间件/syslog）以 ISO 8601 或 YYYY-MM-DD 开头
 	if len(line) >= 19 {
 		b := line[:19]
 		if (b[4] == '-' || b[4] == '/') && (b[7] == '-' || b[7] == '/') &&

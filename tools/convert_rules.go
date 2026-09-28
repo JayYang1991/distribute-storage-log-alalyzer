@@ -115,7 +115,7 @@ func inferStorageType(ruleID, ruleName, defaultType string) string {
 
 var filterModuleRegex = regexp.MustCompile(`\\?\[([A-Za-z0-9_]+)\\?\]`)
 
-// inferStorageTypeFromFilter 从初筛正则 (如 \[(WARN|ERR|ERROR|WARNING)\].*\[INDEX\]) 中智能提取存储组件
+// inferStorageTypeFromFilter 从初筛正则 (如 \[(WARN|ERR|ERROR|WARNING)\].*\[INDEX\]) 中智能提取组件分类
 func inferStorageTypeFromFilter(filterPattern, defaultType string) string {
 	if defaultType != "" {
 		return defaultType
@@ -254,7 +254,7 @@ func extractSuggestion(conclusion, explicitSuggestion string, mappings map[strin
 		return m
 	}
 
-	return "请根据诊断结论排查对应存储组件与 I/O 链路状态"
+	return "请根据诊断结论排查对应组件与节点链路状态"
 }
 
 func main() {
@@ -266,8 +266,8 @@ func main() {
 	noiseOutputLong := flag.String("noise-output", "", "误报过滤规则输出目标路径")
 	typeFlag := flag.String("t", "all", "转换类型: all(全部), diagnose(仅诊断规则), noise(仅误报过滤规则)")
 	typeLong := flag.String("type", "all", "转换类型: all, diagnose, noise")
-	storageTypeFlag := flag.String("s", "", "默认存储组件分类 (如 BLOCK, INDEX, Ceph, Generic)")
-	storageTypeLong := flag.String("storage-type", "", "默认存储组件分类")
+	storageTypeFlag := flag.String("s", "", "默认适用组件分类 (如 BLOCK, INDEX, Generic)")
+	storageTypeLong := flag.String("storage-type", "", "默认适用组件分类")
 	filePatternFlag := flag.String("f", "*", "默认作用日志文件模式 (默认: *)")
 	filePatternLong := flag.String("file-pattern", "*", "默认作用日志文件模式")
 	noiseMatchTypeFlag := flag.String("noise-match-type", "regex", "误报过滤规则匹配类型: regex, exact, contains, prefix, normalized")

@@ -1733,7 +1733,7 @@
 
     const filePath = (document.getElementById("search-filepath")?.value || "").trim();
     if (!filePath) {
-      alert("请在“限定文件路径”输入框中指定要分析的目标单文件相对路径 (例如: logs/node1.log 或 ceph.log)");
+      alert("请在“限定文件路径”输入框中指定要分析的目标单文件相对路径 (例如: logs/node1.log 或 service.log)");
       const fpInput = document.getElementById("search-filepath");
       if (fpInput) fpInput.focus();
       return;

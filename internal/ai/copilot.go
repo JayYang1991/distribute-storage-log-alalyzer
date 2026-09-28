@@ -165,7 +165,7 @@ func (cm *CopilotManager) StreamCopilotChatForUser(
 	}
 
 	var promptBuilder strings.Builder
-	promptBuilder.WriteString("你是一位分布式存储专家级 AI 运维排障助手 (AI SRE Copilot)。\n")
+	promptBuilder.WriteString("你是一位分布式系统专家级 AI 运维排障助手 (AI SRE Copilot)。\n")
 	promptBuilder.WriteString("你正在与一线运维工程师进行实时多轮排障会话，请针对该归档日志的具体诊断事实回答工程师的深入追问。\n\n")
 
 	// 注入背景事实

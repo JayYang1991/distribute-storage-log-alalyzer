@@ -33,7 +33,7 @@
 
 ## 1. 功能概述与核心架构
 
-在分布式存储系统（如 Ceph、GlusterFS、NVMe-oF）与大规模 Linux 集群运维排障中，性能抖动（如磁盘 I/O 夯死、网络丢包突发、内存碎片化、内核锁争用、单核软中断倾斜）具有**高频采样、点位密集、瞬态突变**等特征。常见的系统性能日志（如 `iostat`、`vmstat`、`sar`、`mpstat`、`/proc/buddyinfo`、`/proc/meminfo`、`ipcs`、`/proc/interrupts` 等）采样快照常常达到数万至数十万行。
+在分布式系统集群（如云原生微服务、消息中间件、分布式数据引擎）与大规模 Linux 生产运维排障中，性能抖动（如 I/O 夯死、网络丢包突发、内存碎片化、内核锁争用、单核软中断倾斜）具有**高频采样、点位密集、瞬态突变**等特征。常见的系统性能日志（如 `iostat`、`vmstat`、`sar`、`mpstat`、`/proc/buddyinfo`、`/proc/meminfo`、`ipcs`、`/proc/interrupts` 等）采样快照常常达到数万至数十万行。
 
 ### 1.1 系统核心能力
 1. **双轨解析架构（Dual-Track Parsing Engine）**：

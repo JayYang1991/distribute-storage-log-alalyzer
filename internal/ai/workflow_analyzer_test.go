@@ -161,15 +161,15 @@ func TestExecuteWorkflowPipeline_WithExistingNoiseRules(t *testing.T) {
 	// 客户自定义业务流
 	workflow := model.AIWorkflowDefinition{
 		ID:          "wf_custom_write",
-		Name:        "自研分布式存储多副本写链路",
-		StorageType: "Ceph, CustomStorage",
+		Name:        "自研分布式多副本写链路",
+		StorageType: "CustomCluster",
 		Stages: []model.AIWorkflowStage{
 			{
 				Step:           1,
 				Name:           "网关接入与分发",
 				ComponentName:  "Gateway",
 				FilePattern:    "*gateway*.log",
-				ExpectedAction: "接收客户端写请求并向底层存储转发分块",
+				ExpectedAction: "接收客户端写请求并向底层服务转发分块",
 			},
 			{
 				Step:           2,
@@ -290,7 +290,7 @@ func TestWorkflow_MissingLogFileGracefulHandling(t *testing.T) {
 			},
 			{
 				Step:          2,
-				Name:          "OSD存储阶段",
+				Name:          "分块落盘阶段",
 				ComponentName: "OSD",
 				FilePath:      "ceph-osd.0.log",
 				FilePattern:   "*osd*.log",

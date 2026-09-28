@@ -36,7 +36,7 @@ jobs:
       - name: Create GitHub Release and Upload Assets
         uses: softprops/action-gh-release@v2
         with:
-          name: "分布式存储日志分析系统 ${{ github.ref_name }}"
+          name: "分布式系统日志分析系统 ${{ github.ref_name }}"
           tag_name: ${{ github.ref_name }}
           draft: false
           prerelease: false
@@ -45,7 +45,7 @@ jobs:
             dist/dist-log-analyzer-linux-amd64.tar.gz
             dist/dist-log-analyzer-linux-amd64.tar.gz.sha256
           body: |
-            ## 📦 分布式存储日志分析系统 (Distributed Storage Log Analyzer) 发布包
+            ## 📦 分布式系统日志分析系统 (Distributed System Log Analyzer) 发布包
 
             ### 🚀 核心架构与特性
             - **纯静态单一二进制**：采用 `CGO_ENABLED=0` 静态编译，零外部动态链接库依赖；
@@ -54,7 +54,7 @@ jobs:
             - **防脑裂双重屏障**：默认网关连通性自检 + Worker 业务节点反向多数派法定人数仲裁，彻底杜绝双主；
             - **硬盘智能探测与格式化防呆**：智能探测并排查已有文件系统/系统盘，支持选择挂载硬盘并格式化为 `ext4`/`xfs`；
             - **多用户独立物理空间隔离**：授权用户沙箱隔离，常用压缩包格式 (.tar.gz, .zip 等) 在线文件树浏览与全文/正则检索；
-            - **内置存储故障特征库**：内置 Ceph / HDFS / MinIO / Linux IO 专家级故障预设规则，上传自动诊断出具评分报告；
+            - **内置通用分布式故障特征库与 AI 智能推演**：内置通用分布式系统、微服务、中间件、内核 I/O 专家级故障预设规则与单文件/端到端 AI 根因推演，上传自动诊断出具评分报告；
             - **通用环境兼容**：原生开箱即用于所有通用 RedHat / CentOS 7/8/9、Rocky Linux、AlmaLinux 等主流发行版。
 
             ### 📥 一键安装指南 (目标服务器直接执行)

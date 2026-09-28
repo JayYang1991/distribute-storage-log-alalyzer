@@ -376,7 +376,7 @@ func ArbitrateReportEvents(report *model.DiagnosisReport, availableRules []*mode
 
 // isIndependentRootCause 判断两个候选规则是否为独立的并列根因
 func isIndependentRootCause(r1, r2 *ruleGroup) bool {
-	// 检查是否分属不同的组件分类 (例如 Ceph vs Kubernetes 或 Kafka vs ClickHouse)
+	// 检查是否分属不同的组件分类 (例如微服务 vs Kubernetes 或 Kafka vs ClickHouse)
 	if r1.storageType != "" && r2.storageType != "" &&
 		!strings.EqualFold(r1.storageType, r2.storageType) &&
 		!strings.EqualFold(r1.storageType, "Generic") &&
