@@ -1772,6 +1772,10 @@
       buffer: "",
       stats: null,
       result: null,
+      isExternal: false,
+      llmInfo: null,
+      startTime: Date.now(),
+      finalContent: "",
     };
 
     this.openModal("modal-single-file-ai");
@@ -1882,12 +1886,53 @@
               if (statusText) {
                 statusText.innerText = `消噪完成: 检出 ${s.matchedWarnError} 条告警，白名单消除 ${s.suppressedNoise} 条 (${rate})，保留 ${s.clusterCount} 组聚类送审`;
               }
+            } else if (ev.type === "llm_start") {
+              this.singleFileAIContext.isExternal = !!ev.is_external;
+              this.singleFileAIContext.llmInfo = ev;
+              if (modelBadge && ev.model) {
+                modelBadge.innerText = `${ev.model} (${ev.provider || "external"})`;
+              }
+              if (statusText) {
+                statusText.innerText = ev.is_external
+                  ? `正在与外部大模型 [${ev.model}] 进行实时推演交互...`
+                  : `正在执行内置启发式时序推演...`;
+              }
+              if (ev.is_external && contentEl) {
+                contentEl.innerHTML = `
+                  <div class="ai-interaction-live-box">
+                    <div class="ai-interaction-live-header">
+                      <span style="display: flex; align-items: center;">
+                        <span class="ai-interaction-pulse-dot"></span>
+                        <span>外部大模型实时交互推演进行中 (模型: <strong>${this.escape(ev.model || "")}</strong>)</span>
+                      </span>
+                      <span id="single-ai-live-time" style="font-size: 11px; color: var(--text-dim);">${ev.start_time || ""}</span>
+                    </div>
+                    <div class="ai-interaction-request-meta">
+                      <span>🚀 POST ${this.escape(ev.base_url || "/v1/chat/completions")}</span>
+                      <button type="button" class="btn btn-xs btn-outline" onclick="app.toggleSingleAIPromptDetails()" style="font-size: 10px; padding: 1px 6px;">📋 展开/收起请求 Prompt</button>
+                    </div>
+                    <div id="single-ai-live-prompt-drawer" class="ai-interaction-prompt-box" style="display: none;">${this.escape(ev.prompt || "")}</div>
+                    <div id="single-ai-live-stream-log" class="ai-interaction-stream-log"><span class="ai-streaming-cursor"></span></div>
+                  </div>
+                `;
+              }
             } else if (ev.type === "chunk" && ev.chunk) {
               buffer += ev.chunk;
               this.singleFileAIContext.buffer = buffer;
-              if (contentEl) {
-                contentEl.innerHTML = this.formatMarkdown(buffer) + '<span class="ai-streaming-cursor"></span>';
-                contentEl.scrollTop = contentEl.scrollHeight;
+              if (this.singleFileAIContext.isExternal) {
+                const liveLogEl = document.getElementById("single-ai-live-stream-log");
+                if (liveLogEl) {
+                  liveLogEl.innerHTML = this.escape(buffer) + '<span class="ai-streaming-cursor"></span>';
+                  liveLogEl.scrollTop = liveLogEl.scrollHeight;
+                }
+                if (statusText) {
+                  statusText.innerText = `大模型正在交互推演中... (已输出 ${buffer.length.toLocaleString()} 字符)`;
+                }
+              } else {
+                if (contentEl) {
+                  contentEl.innerHTML = this.formatMarkdown(buffer) + '<span class="ai-streaming-cursor"></span>';
+                  contentEl.scrollTop = contentEl.scrollHeight;
+                }
               }
             } else if (ev.type === "error") {
               buffer += `\n\n> ❌ **分析错误**: ${this.escape(ev.error)}\n`;
@@ -1899,12 +1944,73 @@
             } else if (ev.type === "done" && ev.result) {
               const res = ev.result;
               this.singleFileAIContext.result = res;
-              if (res.content) {
-                buffer = res.content;
-                this.singleFileAIContext.buffer = buffer;
+              const isExternal = ev.is_external || this.singleFileAIContext.isExternal;
+              const promptText = ev.prompt || this.singleFileAIContext.llmInfo?.prompt || "";
+              let finalContent = ev.final_content || res.content || buffer;
+
+              // 如果包含思考标签 <think>...</think>，拆分思考过程与正式报告
+              let thinkContent = "";
+              if (isExternal && buffer.includes("</think>")) {
+                const parts = buffer.split("</think>");
+                thinkContent = parts[0].replace("<think>", "").trim();
+                if (parts[1] && parts[1].trim()) {
+                  finalContent = parts[1].trim();
+                }
               }
+
+              this.singleFileAIContext.finalContent = finalContent;
+
               if (contentEl) {
-                contentEl.innerHTML = this.formatMarkdown(buffer);
+                if (isExternal) {
+                  const durationSec = ((Date.now() - this.singleFileAIContext.startTime) / 1000).toFixed(1);
+                  const modelName = this.singleFileAIContext.llmInfo?.model || res.model || "外部大模型";
+
+                  contentEl.innerHTML = `
+                    <!-- 💬 外部大模型交互过程折叠面板 (完全完成推理后默认折叠) -->
+                    <details class="ai-interaction-details">
+                      <summary class="ai-interaction-summary">
+                        <span style="display: flex; align-items: center; gap: 8px;">
+                          <span>💬 外部大模型完整交互过程 (点击展开查看请求 Prompt 与原始交互响应)</span>
+                          <span class="badge" style="font-size: 10px; background: rgba(99, 102, 241, 0.2); color: #a5b4fc; border: 1px solid rgba(99,102,241,0.3);">${this.escape(modelName)}</span>
+                          <span style="font-size: 11px; color: var(--text-dim); font-weight: normal;">共 ${buffer.length.toLocaleString()} 字符 · 交互耗时 ${durationSec}s</span>
+                        </span>
+                        <span class="ai-interaction-chevron">▼</span>
+                      </summary>
+                      <div class="ai-interaction-body">
+                        ${promptText ? `
+                          <div style="font-weight: 600; color: #a5b4fc; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center;">
+                            <span>📤 发送给大模型的原始 Prompt 上下文:</span>
+                            <button type="button" class="btn btn-xs btn-outline" onclick="event.stopPropagation(); app.copySingleAIPrompt()" style="font-size: 10px; padding: 1px 6px;">复制 Prompt</button>
+                          </div>
+                          <pre class="ai-interaction-prompt-box">${this.escape(promptText)}</pre>
+                        ` : ''}
+                        ${thinkContent ? `
+                          <div style="font-weight: 600; color: #f59e0b; margin: 10px 0 6px 0;">🧠 大模型深度推理思考过程 (Thinking Process):</div>
+                          <div style="padding: 10px; background: rgba(245, 158, 11, 0.05); border: 1px solid rgba(245, 158, 11, 0.2); border-radius: 4px; font-family: monospace; font-size: 11.5px; color: #fef3c7; white-space: pre-wrap; margin-bottom: 10px;">${this.escape(thinkContent)}</div>
+                        ` : ''}
+                        <div style="font-weight: 600; color: #10b981; margin: 10px 0 6px 0; display: flex; justify-content: space-between; align-items: center;">
+                          <span>📥 大模型原始流式响应全文:</span>
+                          <button type="button" class="btn btn-xs btn-outline" onclick="event.stopPropagation(); app.copySingleAIRawResponse()" style="font-size: 10px; padding: 1px 6px;">复制原始响应</button>
+                        </div>
+                        <div class="ai-interaction-stream-log" style="max-height: 260px; background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.06); border-radius: 4px;">${this.escape(buffer)}</div>
+                      </div>
+                    </details>
+
+                    <!-- 🎯 最终推演结论报告正文 (优先展开突出显示) -->
+                    <div class="ai-final-conclusion-box">
+                      <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; padding-bottom: 6px; border-bottom: 1px solid rgba(255, 255, 255, 0.08);">
+                        <div style="font-weight: 700; font-size: 14px; color: var(--text-primary); display: flex; align-items: center; gap: 6px;">
+                          <span>🎯 诊断推演最终结论报告</span>
+                          <span class="badge badge-success" style="font-size: 10px;">推理完成</span>
+                        </div>
+                        <button type="button" class="btn btn-xs btn-outline" onclick="app.copySingleFileAIReport()" style="font-size: 11px;">📋 仅复制结论</button>
+                      </div>
+                      <div class="markdown-body">${this.formatMarkdown(finalContent)}</div>
+                    </div>
+                  `;
+                } else {
+                  contentEl.innerHTML = this.formatMarkdown(buffer);
+                }
               }
 
               if (res.heuristic && heuristicBadge) {
@@ -1921,7 +2027,9 @@
                 `).join("");
               }
 
-              if (statusText) statusText.innerText = "AI 深度推演已完成";
+              if (statusText) {
+                statusText.innerText = isExternal ? "大模型交互推演完成，交互过程已自动折叠" : "AI 深度推演已完成";
+              }
               if (footerInfo) {
                 footerInfo.innerText = `提供商: ${res.provider || "mock"} | 模型: ${res.model || "default"}${res.heuristic ? " (启发式安全保底)" : ""}`;
               }
@@ -1932,7 +2040,7 @@
         }
       }
 
-      if (contentEl && buffer) {
+      if (contentEl && buffer && !this.singleFileAIContext.isExternal) {
         contentEl.innerHTML = this.formatMarkdown(buffer);
       }
     } catch (err) {
@@ -1950,6 +2058,47 @@
     }
   },
 
+  toggleSingleAIPromptDetails() {
+    const el = document.getElementById("single-ai-live-prompt-drawer");
+    if (el) {
+      el.style.display = el.style.display === "none" ? "block" : "none";
+    }
+  },
+
+  copySingleAIPrompt() {
+    const promptText = this.singleFileAIContext?.llmInfo?.prompt || "";
+    if (!promptText) {
+      alert("未获取到当前大模型 Prompt");
+      return;
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(promptText).then(() => {
+        alert("已成功复制发送给大模型的 Prompt 上下文！");
+      }).catch(() => {
+        prompt("请手动复制 Prompt:", promptText);
+      });
+    } else {
+      prompt("请手动复制 Prompt:", promptText);
+    }
+  },
+
+  copySingleAIRawResponse() {
+    const raw = this.singleFileAIContext?.buffer || "";
+    if (!raw) {
+      alert("未获取到大模型原始响应内容");
+      return;
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(raw).then(() => {
+        alert("已成功复制大模型原始流式响应全文！");
+      }).catch(() => {
+        prompt("请手动复制原始响应:", raw);
+      });
+    } else {
+      prompt("请手动复制原始响应:", raw);
+    }
+  },
+
   retrySingleFileAIDiagnosis() {
     if (!this.singleFileAIContext || !this.singleFileAIContext.archiveID || !this.singleFileAIContext.filePath) {
       return;
@@ -1962,8 +2111,8 @@
   },
 
   async copySingleFileAIReport() {
-    const text = (this.singleFileAIContext && this.singleFileAIContext.buffer)
-      ? this.singleFileAIContext.buffer
+    const text = (this.singleFileAIContext && (this.singleFileAIContext.finalContent || this.singleFileAIContext.buffer))
+      ? (this.singleFileAIContext.finalContent || this.singleFileAIContext.buffer)
       : (document.getElementById("single-ai-content")?.innerText || "");
 
     if (!text.trim()) {
@@ -1984,7 +2133,7 @@
         document.execCommand("copy");
         document.body.removeChild(ta);
       }
-      alert("AI 单文件诊断推演报告已成功复制到剪贴板！");
+      alert("AI 单文件诊断推演最终结论已成功复制到剪贴板！");
     } catch (e) {
       alert("复制失败: " + e.message);
     }

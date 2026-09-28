@@ -291,7 +291,23 @@ func (s *Service) ClearCopilotHistoryForUser(username string, archiveID string) 
 	copilot.ClearSessionForUser(username, archiveID)
 }
 
-// StreamAnalyzeSingleFileForUser 执行针对单个日志文件的误报白名单过滤与全量告警级别 AI 深度推演
+// SingleFileLLMStartInfo 描述单文件分析与外部大模型交互的启动信息
+type SingleFileLLMStartInfo struct {
+	IsExternal bool   `json:"is_external"`
+	Provider   string `json:"provider"`
+	Model      string `json:"model"`
+	BaseURL    string `json:"base_url"`
+	Prompt     string `json:"prompt"`
+}
+
+// SingleFileAICallbacks 单文件 AI 分析全生命周期回调
+type SingleFileAICallbacks struct {
+	OnStats    func(stats model.SingleFileAIScanStats) error
+	OnLLMStart func(info SingleFileLLMStartInfo) error
+	OnChunk    StreamCallback
+}
+
+// StreamAnalyzeSingleFileForUser 执行针对单个日志文件的误报白名单过滤与全量告警级别 AI 深度推演 (向下兼容)
 func (s *Service) StreamAnalyzeSingleFileForUser(
 	ctx context.Context,
 	username string,
@@ -300,6 +316,21 @@ func (s *Service) StreamAnalyzeSingleFileForUser(
 	levels []string,
 	onStats func(stats model.SingleFileAIScanStats) error,
 	onChunk StreamCallback,
+) (*model.SingleFileAIAnalysisResult, error) {
+	return s.StreamAnalyzeSingleFileWithCallbacks(ctx, username, fullPath, relPath, levels, SingleFileAICallbacks{
+		OnStats: onStats,
+		OnChunk: onChunk,
+	})
+}
+
+// StreamAnalyzeSingleFileWithCallbacks 执行针对单文件的白名单消噪与大模型/启发式深度推演 (支持交互事件监听)
+func (s *Service) StreamAnalyzeSingleFileWithCallbacks(
+	ctx context.Context,
+	username string,
+	fullPath string,
+	relPath string,
+	levels []string,
+	cbs SingleFileAICallbacks,
 ) (*model.SingleFileAIAnalysisResult, error) {
 	client, cfg := s.getClientForUser(username)
 
@@ -316,8 +347,8 @@ func (s *Service) StreamAnalyzeSingleFileForUser(
 	}
 
 	// 2. 率先向调用端推送消噪战报统计
-	if onStats != nil {
-		if err := onStats(*stats); err != nil {
+	if cbs.OnStats != nil {
+		if err := cbs.OnStats(*stats); err != nil {
 			return nil, err
 		}
 	}
@@ -328,18 +359,35 @@ func (s *Service) StreamAnalyzeSingleFileForUser(
 	var fullOutput strings.Builder
 	streamWrapper := func(chunk string) error {
 		fullOutput.WriteString(chunk)
-		return onChunk(chunk)
+		if cbs.OnChunk != nil {
+			return cbs.OnChunk(chunk)
+		}
+		return nil
 	}
 
 	var aiResult *model.AIAnalysisResult
+	isExternal := client.cfg.Provider != "mock" && strings.TrimSpace(client.cfg.BaseURL) != ""
 
-	// 4. 判断走外部模型还是本地启发式推理
-	if client.cfg.Provider == "mock" || strings.TrimSpace(client.cfg.BaseURL) == "" {
+	// 4. 触发大模型交互启动事件
+	if cbs.OnLLMStart != nil {
+		_ = cbs.OnLLMStart(SingleFileLLMStartInfo{
+			IsExternal: isExternal,
+			Provider:   client.cfg.Provider,
+			Model:      cfg.Model,
+			BaseURL:    client.cfg.BaseURL,
+			Prompt:     prompt,
+		})
+	}
+
+	// 5. 判断走外部模型还是本地启发式推理
+	if !isExternal {
 		aiResult, err = StreamMockHeuristicSingleFile(ctx, relPath, stats, events, streamWrapper)
 	} else {
 		err = client.StreamChat(ctx, prompt, AssemblyResult{Prompt: prompt}, streamWrapper)
 		if err != nil {
-			_ = onChunk("\n\n> ⚠️ [系统提示] 外部模型连接异常，已自动切换至本地内置启发式分析引擎：\n\n")
+			if cbs.OnChunk != nil {
+				_ = cbs.OnChunk("\n\n> ⚠️ [系统提示] 外部模型连接异常，已自动切换至本地内置启发式分析引擎：\n\n")
+			}
 			aiResult, err = StreamMockHeuristicSingleFile(ctx, relPath, stats, events, streamWrapper)
 		} else {
 			rawMarkdown := fullOutput.String()
@@ -366,9 +414,20 @@ func (s *Service) StreamAnalyzeSingleFileForUser(
 		return nil, err
 	}
 
+	finalContent := fullOutput.String()
+	if strings.Contains(finalContent, "</think>") {
+		parts := strings.SplitN(finalContent, "</think>", 2)
+		if len(parts) == 2 && strings.TrimSpace(parts[1]) != "" {
+			finalContent = strings.TrimSpace(parts[1])
+		}
+	}
+
 	return &model.SingleFileAIAnalysisResult{
-		Stats:      *stats,
-		AIAnalysis: aiResult,
+		Stats:        *stats,
+		AIAnalysis:   aiResult,
+		IsExternal:   isExternal,
+		Prompt:       prompt,
+		FinalContent: finalContent,
 	}, nil
 }
 

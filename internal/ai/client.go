@@ -128,15 +128,24 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 			var sseResp struct {
 				Choices []struct {
 					Delta struct {
-						Content string `json:"content"`
+						Content          string `json:"content"`
+						ReasoningContent string `json:"reasoning_content"`
 					} `json:"delta"`
 				} `json:"choices"`
 			}
 
 			if err := json.Unmarshal([]byte(data), &sseResp); err == nil {
-				if len(sseResp.Choices) > 0 && sseResp.Choices[0].Delta.Content != "" {
-					if err := onChunk(sseResp.Choices[0].Delta.Content); err != nil {
-						return err
+				if len(sseResp.Choices) > 0 {
+					delta := sseResp.Choices[0].Delta
+					if delta.ReasoningContent != "" {
+						if err := onChunk(delta.ReasoningContent); err != nil {
+							return err
+						}
+					}
+					if delta.Content != "" {
+						if err := onChunk(delta.Content); err != nil {
+							return err
+						}
 					}
 				}
 			}

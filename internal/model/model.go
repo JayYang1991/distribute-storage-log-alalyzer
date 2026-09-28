@@ -1372,8 +1372,11 @@ type SingleFileAIScanStats struct {
 
 // SingleFileAIAnalysisResult 单日志文件 AI 深度分析推演结果
 type SingleFileAIAnalysisResult struct {
-	Stats      SingleFileAIScanStats `json:"stats"`
-	AIAnalysis *AIAnalysisResult     `json:"ai_analysis"`
+	Stats        SingleFileAIScanStats `json:"stats"`
+	AIAnalysis   *AIAnalysisResult     `json:"ai_analysis"`
+	IsExternal   bool                  `json:"is_external"`
+	Prompt       string                `json:"prompt,omitempty"`
+	FinalContent string                `json:"final_content,omitempty"`
 }
 
 

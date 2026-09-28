@@ -6443,6 +6443,21 @@ func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request
 		return nil
 	}
 
+	onLLMStart := func(info ai.SingleFileLLMStartInfo) error {
+		llmStartMsg, _ := json.Marshal(map[string]interface{}{
+			"type":        "llm_start",
+			"is_external": info.IsExternal,
+			"provider":    info.Provider,
+			"model":       info.Model,
+			"base_url":    info.BaseURL,
+			"prompt":      info.Prompt,
+			"start_time":  time.Now().Format("15:04:05.000"),
+		})
+		fmt.Fprintf(w, "data: %s\n\n", llmStartMsg)
+		flusher.Flush()
+		return nil
+	}
+
 	onChunk := func(chunk string) error {
 		chunkPayload, _ := json.Marshal(map[string]interface{}{
 			"type":  "chunk",
@@ -6453,14 +6468,17 @@ func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request
 		return nil
 	}
 
-	result, err := s.aiSvc.StreamAnalyzeSingleFileForUser(
+	result, err := s.aiSvc.StreamAnalyzeSingleFileWithCallbacks(
 		r.Context(),
 		currentUser.Username,
 		fullPath,
 		cleanRelPath,
 		targetLevels,
-		onStats,
-		onChunk,
+		ai.SingleFileAICallbacks{
+			OnStats:    onStats,
+			OnLLMStart: onLLMStart,
+			OnChunk:    onChunk,
+		},
 	)
 
 	if err != nil && result == nil {
@@ -6473,10 +6491,16 @@ func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	doneMsg, _ := json.Marshal(map[string]interface{}{
+	donePayload := map[string]interface{}{
 		"type":   "done",
 		"result": result,
-	})
+	}
+	if result != nil {
+		donePayload["is_external"] = result.IsExternal
+		donePayload["prompt"] = result.Prompt
+		donePayload["final_content"] = result.FinalContent
+	}
+	doneMsg, _ := json.Marshal(donePayload)
 	fmt.Fprintf(w, "data: %s\n\n", doneMsg)
 	flusher.Flush()
 }

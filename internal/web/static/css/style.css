@@ -3107,4 +3107,143 @@ th.sortable-th.sorted-desc .sort-indicator {
   background: rgba(255, 255, 255, 0.3);
 }
 
+/* ================= 大模型实时交互过程控制台与折叠展示组件 ================= */
+.ai-interaction-live-box {
+  display: flex;
+  flex-direction: column;
+  background: #090d16;
+  border: 1px solid rgba(99, 102, 241, 0.35);
+  border-radius: var(--radius-sm, 6px);
+  overflow: hidden;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+}
+
+.ai-interaction-live-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px 12px;
+  background: rgba(99, 102, 241, 0.12);
+  border-bottom: 1px solid rgba(99, 102, 241, 0.2);
+  font-size: 12px;
+  font-weight: 600;
+  color: #a5b4fc;
+}
+
+.ai-interaction-pulse-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #10b981;
+  box-shadow: 0 0 8px #10b981;
+  animation: pulse-dot 1.5s infinite;
+  margin-right: 6px;
+}
+
+@keyframes pulse-dot {
+  0% { transform: scale(0.9); opacity: 0.7; }
+  50% { transform: scale(1.2); opacity: 1; }
+  100% { transform: scale(0.9); opacity: 0.7; }
+}
+
+.ai-interaction-request-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 12px;
+  background: rgba(0, 0, 0, 0.25);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  font-size: 11px;
+  font-family: monospace;
+  color: var(--text-dim);
+}
+
+.ai-interaction-stream-log {
+  padding: 12px 14px;
+  font-family: 'JetBrains Mono', Consolas, Menlo, Monaco, monospace;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: #e2e8f0;
+  max-height: 380px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.ai-interaction-details {
+  border: 1px solid rgba(99, 102, 241, 0.25);
+  border-radius: var(--radius-sm, 6px);
+  background: rgba(15, 23, 42, 0.5);
+  margin-bottom: 16px;
+  overflow: hidden;
+  transition: border-color 0.2s;
+}
+
+.ai-interaction-details:hover {
+  border-color: rgba(99, 102, 241, 0.45);
+}
+
+.ai-interaction-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 9px 14px;
+  cursor: pointer;
+  background: rgba(99, 102, 241, 0.08);
+  user-select: none;
+  font-size: 12px;
+  font-weight: 600;
+  color: #818cf8;
+  list-style: none;
+}
+
+.ai-interaction-summary::-webkit-details-marker {
+  display: none;
+}
+
+.ai-interaction-summary:hover {
+  background: rgba(99, 102, 241, 0.15);
+}
+
+.ai-interaction-chevron {
+  display: inline-block;
+  transition: transform 0.2s ease;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+
+.ai-interaction-details[open] .ai-interaction-chevron {
+  transform: rotate(180deg);
+}
+
+.ai-interaction-body {
+  padding: 12px 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  background: #090d16;
+  max-height: 400px;
+  overflow-y: auto;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.ai-interaction-prompt-box {
+  background: rgba(0, 0, 0, 0.4);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 4px;
+  padding: 10px;
+  font-family: monospace;
+  font-size: 11px;
+  color: #cbd5e1;
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 200px;
+  overflow-y: auto;
+  margin-bottom: 10px;
+}
+
+.ai-final-conclusion-box {
+  margin-top: 6px;
+}
+
 

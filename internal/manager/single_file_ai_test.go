@@ -298,3 +298,109 @@ func TestAISingleFileStream_PathResolution(t *testing.T) {
 	}
 }
 
+// TestAISingleFileStream_ExternalLLMInteraction 验证配置外部大模型时完整打印交互过程与完成后折叠数据结构
+func TestAISingleFileStream_ExternalLLMInteraction(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	// 1. 模拟外部大模型服务端 (OpenAI 兼容 SSE 流式输出)
+	mockLLMServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/chat/completions" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+
+		// 模拟返回 thinking reasoning_content
+		chunk1 := `{"choices":[{"delta":{"reasoning_content":"正在分析存储副本超时机理..."}}]}`
+		fmt.Fprintf(w, "data: %s\n\n", chunk1)
+		flusher.Flush()
+
+		// 模拟返回正式 content
+		chunk2 := "{\"choices\":[{\"delta\":{\"content\":\"### 1. 【单组件时序状态恶化推演】\\n副本超时导致心跳丢失。\\n\\n### 2. 【根本原因深入剖析 (RCA)】\\n磁盘写入死锁。\\n\\n### 5. 【结构化行动清单 JSON】\\n```json\\n{\\\"confidence\\\":0.95,\\\"suggested_actions\\\":[{\\\"title\\\":\\\"重启服务\\\",\\\"command\\\":\\\"systemctl restart ceph\\\",\\\"risk_level\\\":\\\"medium\\\"}]}\\n```\"}}]}"
+		fmt.Fprintf(w, "data: %s\n\n", chunk2)
+		flusher.Flush()
+
+		fmt.Fprintf(w, "data: [DONE]\n\n")
+		flusher.Flush()
+	}))
+	defer mockLLMServer.Close()
+
+	// 2. 初始化环境
+	extractDir := filepath.Join(tmpDir, "extract")
+	_ = os.MkdirAll(extractDir, 0755)
+	logFileRel := "osd.log"
+	logFilePath := filepath.Join(extractDir, logFileRel)
+	_ = os.WriteFile(logFilePath, []byte("[2026-09-28 10:00:00] [ERROR] storage write hang\n"), 0644)
+
+	cfg := config.DefaultConfig()
+	cfg.DataDir = tmpDir
+	st, _ := store.NewStore(cfg)
+	srv := NewServer(cfg, st, http.Dir(tmpDir))
+
+	adminToken := "test-llm-token"
+	srv.sessions.Store(adminToken, "admin")
+	_ = st.SaveUser(&model.User{Username: "admin", Role: model.RoleAdmin})
+
+	// 配置外部大模型
+	_ = srv.aiSvc.UpdateUserConfig("admin", model.AIConfig{
+		Provider:   "openai",
+		BaseURL:    mockLLMServer.URL,
+		APIKey:     "mock-key",
+		Model:      "deepseek-r1",
+		TimeoutSec: 10,
+	})
+
+	archiveID := "arc_llm_test"
+	_ = st.SaveArchive(&model.LogArchive{
+		ID:          archiveID,
+		Filename:    "test.tar.gz",
+		ExtractPath: extractDir,
+		Status:      "ready",
+	})
+
+	// 3. 发起请求
+	req := httptest.NewRequest(http.MethodGet, "/api/reports/ai-stream-file?archive_id="+archiveID+"&file_path="+logFileRel+"&token="+adminToken, nil)
+	w := httptest.NewRecorder()
+	srv.handleAISingleFileStream(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("请求失败: code=%d, body=%s", w.Code, w.Body.String())
+	}
+
+	bodyStr := w.Body.String()
+
+	// 验证 llm_start 事件
+	if !strings.Contains(bodyStr, `"type":"llm_start"`) {
+		t.Errorf("缺少 llm_start 事件帧: %s", bodyStr)
+	}
+	if !strings.Contains(bodyStr, `"is_external":true`) {
+		t.Errorf("llm_start 未标记 is_external: true")
+	}
+	if !strings.Contains(bodyStr, `"model":"deepseek-r1"`) {
+		t.Errorf("llm_start 未正确传递 model")
+	}
+	if !strings.Contains(bodyStr, `"prompt"`) {
+		t.Errorf("llm_start 未包含 prompt 上下文")
+	}
+
+	// 验证流式 chunk
+	if !strings.Contains(bodyStr, "正在分析存储副本超时机理") {
+		t.Errorf("未流式接收到 reasoning_content: %s", bodyStr)
+	}
+	if !strings.Contains(bodyStr, "单组件时序状态恶化推演") {
+		t.Errorf("未流式接收到 content: %s", bodyStr)
+	}
+
+	// 验证 done 事件包含 is_external 与 final_content
+	if !strings.Contains(bodyStr, `"type":"done"`) {
+		t.Errorf("缺少 done 帧")
+	}
+	if !strings.Contains(bodyStr, `"is_external":true`) {
+		t.Errorf("done 帧缺少 is_external: true")
+	}
+	if !strings.Contains(bodyStr, `"suggested_actions"`) {
+		t.Errorf("done 帧未能正确解析 suggested_actions")
+	}
+}
+
