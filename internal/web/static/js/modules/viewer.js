@@ -1547,15 +1547,34 @@
         return;
       }
       const data = await res.json();
-      this.viewerFileAllHits = data.hits || [];
-      this.viewerFileSearchHits = this.viewerFileAllHits;
-      this.viewerIsFilterMode = isFilter;
-      this.viewerSearchTotalHits = data.total_hits || this.viewerFileAllHits.length;
+      const initialHits = data.hits || [];
+      this.viewerSearchTotalHits = data.total_hits || initialHits.length;
       this.viewerSearchLoadedPage = 1;
       this.viewerSearchPageSize = 5000;
+      this.viewerIsFilterMode = isFilter;
+
+      this.viewerSearchParams = {
+        archiveID: this.currentViewingFile.archiveID,
+        relPath: this.currentViewingFile.relPath,
+        keyword: keyword || "",
+        level: (lvl && lvl !== "ALL") ? lvl : "ALL",
+        is_regex: isRegex,
+        case_sensitive: isCase,
+        whole_word: isWholeWord,
+        context_lines: 0
+      };
+
+      this.viewerSearchPageMap = new Map();
+      this.viewerSearchPageMap.set(1, initialHits);
+
+      this.viewerFileSearchHits = new Array(this.viewerSearchTotalHits);
+      for (let i = 0; i < initialHits.length; i++) {
+        this.viewerFileSearchHits[i] = initialHits[i];
+      }
+      this.viewerFileAllHits = this.viewerFileSearchHits;
 
       // 若未搜到且关键词为时间格式，自动尝试 12h/24h 备选格式重试检索
-      if (this.viewerFileAllHits.length === 0 && !isRegex && !isFilter) {
+      if (initialHits.length === 0 && !isRegex && !isFilter) {
         const altKws = this.getAlternateTimeKeywords(keyword);
         for (const altKw of altKws) {
           payload.keyword = altKw;
@@ -1563,10 +1582,19 @@
           if (altRes.ok) {
             const altData = await altRes.json();
             if (altData.hits && altData.hits.length > 0) {
-              this.viewerFileAllHits = altData.hits;
-              this.viewerFileSearchHits = this.viewerFileAllHits;
-              this.viewerSearchTotalHits = altData.total_hits || this.viewerFileAllHits.length;
+              const altHits = altData.hits;
+              this.viewerSearchTotalHits = altData.total_hits || altHits.length;
               this.viewerSearchLoadedPage = 1;
+              this.viewerSearchParams.keyword = altKw;
+              this.viewerSearchPageMap = new Map();
+              this.viewerSearchPageMap.set(1, altHits);
+
+              this.viewerFileSearchHits = new Array(this.viewerSearchTotalHits);
+              for (let i = 0; i < altHits.length; i++) {
+                this.viewerFileSearchHits[i] = altHits[i];
+              }
+              this.viewerFileAllHits = this.viewerFileSearchHits;
+
               keyword = altKw;
               const input = document.getElementById("viewer-search-kw");
               if (input) input.value = altKw;
@@ -1790,11 +1818,31 @@
         return;
       }
       const data = await res.json();
-      this.viewerFileAllHits = data.hits || [];
-      this.viewerFileSearchHits = this.viewerFileAllHits;
-      this.viewerSearchTotalHits = data.total_hits || this.viewerFileAllHits.length;
+      const initialHits = data.hits || [];
+      this.viewerSearchTotalHits = data.total_hits || initialHits.length;
       this.viewerSearchLoadedPage = 1;
       this.viewerSearchPageSize = 5000;
+      this.viewerIsFilterMode = true;
+
+      this.viewerSearchParams = {
+        archiveID: this.currentViewingFile.archiveID,
+        relPath: this.currentViewingFile.relPath,
+        keyword: filterKw,
+        level: (lvl && lvl !== "ALL") ? lvl : "ALL",
+        is_regex: false,
+        case_sensitive: false,
+        whole_word: false,
+        context_lines: 0
+      };
+
+      this.viewerSearchPageMap = new Map();
+      this.viewerSearchPageMap.set(1, initialHits);
+
+      this.viewerFileSearchHits = new Array(this.viewerSearchTotalHits);
+      for (let i = 0; i < initialHits.length; i++) {
+        this.viewerFileSearchHits[i] = initialHits[i];
+      }
+      this.viewerFileAllHits = this.viewerFileSearchHits;
 
       if (badge) {
         badge.innerText = `共 ${(this.viewerSearchTotalHits || this.viewerFileAllHits.length).toLocaleString()} 行`;
@@ -2077,16 +2125,96 @@
     }
   },
 
-  jumpToFilteredIndex(targetIdx) {
-    const hits = this.viewerFileAllHits || [];
-    if (!hits || targetIdx < 0 || targetIdx >= hits.length) return;
+  async fetchSearchPage(page, pageSize = 5000) {
+    if (!this.viewerSearchParams) return [];
+    if (this.viewerSearchPageMap && this.viewerSearchPageMap.has(page)) {
+      return this.viewerSearchPageMap.get(page);
+    }
+    const payload = {
+      archive_id: this.viewerSearchParams.archiveID,
+      file_path: this.viewerSearchParams.relPath,
+      keyword: this.viewerSearchParams.keyword,
+      level: this.viewerSearchParams.level,
+      is_regex: this.viewerSearchParams.is_regex,
+      case_sensitive: this.viewerSearchParams.case_sensitive,
+      whole_word: this.viewerSearchParams.whole_word,
+      page: page,
+      page_size: pageSize,
+      context_lines: this.viewerSearchParams.context_lines || 0
+    };
+
+    try {
+      const res = await this.api("/api/search", "POST", payload);
+      if (res.ok) {
+        const data = await res.json();
+        const hits = data.hits || [];
+        if (!this.viewerSearchPageMap) this.viewerSearchPageMap = new Map();
+        this.viewerSearchPageMap.set(page, hits);
+        if (data.total_hits) {
+          this.viewerSearchTotalHits = data.total_hits;
+        }
+        if (!this.viewerFileSearchHits || this.viewerFileSearchHits.length !== this.viewerSearchTotalHits) {
+          this.viewerFileSearchHits = new Array(this.viewerSearchTotalHits);
+        }
+        const startIdx = (page - 1) * pageSize;
+        for (let i = 0; i < hits.length; i++) {
+          this.viewerFileSearchHits[startIdx + i] = hits[i];
+        }
+        this.viewerFileAllHits = this.viewerFileSearchHits;
+        return hits;
+      }
+    } catch (e) {
+      console.warn(`拉取搜索分页 ${page} 失败:`, e);
+    }
+    return [];
+  },
+
+  async ensureSearchHitAtIndex(globalIdx) {
+    const total = this.viewerSearchTotalHits || 0;
+    if (globalIdx < 0 || globalIdx >= total) return null;
+
+    if (this.viewerFileSearchHits && this.viewerFileSearchHits[globalIdx]) {
+      return this.viewerFileSearchHits[globalIdx];
+    }
+
+    const pageSize = this.viewerSearchPageSize || 5000;
+    const page = Math.floor(globalIdx / pageSize) + 1;
+    const offset = globalIdx % pageSize;
+
+    const hits = await this.fetchSearchPage(page, pageSize);
+    if (hits && hits.length > offset) {
+      return hits[offset];
+    }
+    return null;
+  },
+
+  async ensureFilterHitsRange(startIdx, endIdx) {
+    const total = this.viewerSearchTotalHits || 0;
+    if (total <= 0) return;
+    const safeStart = Math.max(0, Math.min(startIdx, total));
+    const safeEnd = Math.max(safeStart, Math.min(endIdx, total));
+    if (safeStart >= safeEnd) return;
+
+    const pageSize = this.viewerSearchPageSize || 5000;
+    const startPage = Math.floor(safeStart / pageSize) + 1;
+    const endPage = Math.floor((safeEnd - 1) / pageSize) + 1;
+    for (let p = startPage; p <= endPage; p++) {
+      if (!this.viewerSearchPageMap || !this.viewerSearchPageMap.has(p)) {
+        await this.fetchSearchPage(p, pageSize);
+      }
+    }
+  },
+
+  async jumpToFilteredIndex(targetIdx) {
+    const total = this.viewerSearchTotalHits || (this.viewerFileAllHits ? this.viewerFileAllHits.length : 0);
+    if (total === 0 || targetIdx < 0 || targetIdx >= total) return;
 
     this.viewerFileSearchIndex = targetIdx;
-
     const stream = this.viewerFilterStream;
-    // 1. 如果目标行已在已渲染窗口内，直接居中定位并高亮
-    if (stream && targetIdx >= stream.renderedStartIdx && targetIdx < stream.renderedEndIdx) {
-      const activeLineNo = hits[targetIdx].line_number;
+
+    // 1. 如果目标行已在已渲染窗口内且有实体，直接居中定位并高亮
+    if (stream && targetIdx >= stream.renderedStartIdx && targetIdx < stream.renderedEndIdx && this.viewerFileAllHits && this.viewerFileAllHits[targetIdx]) {
+      const activeLineNo = this.viewerFileAllHits[targetIdx].line_number;
       const targetEl = document.getElementById(`v-filter-line-${activeLineNo}`);
       if (targetEl) {
         document.querySelectorAll("#v-filtered-lines-container .v-line.v-line-highlight").forEach(el => el.classList.remove("v-line-highlight"));
@@ -2101,25 +2229,19 @@
       }
     }
 
-    // 2. 目标行在视口之外：瞬间切出 200 行小窗口渲染
+    // 2. 目标行在视口之外：确保目标批次已载入并渲染新切片
     const batchSize = stream?.batchSize || 200;
-    const startIdx = Math.max(0, Math.min(targetIdx - 50, hits.length - batchSize));
-    const endIdx = Math.min(hits.length, startIdx + batchSize);
+    const startIdx = Math.max(0, Math.min(targetIdx - 50, total - batchSize));
+    const endIdx = Math.min(total, startIdx + batchSize);
+
+    await this.ensureFilterHitsRange(startIdx, endIdx);
     this.renderFilteredWindow(startIdx, endIdx, targetIdx);
   },
 
-  loadNextBatchFilteredLines() {
+  async loadNextBatchFilteredLines() {
     const stream = this.viewerFilterStream;
-    const hits = this.viewerFileAllHits;
-    if (!stream || !hits || stream.isLoadingNext) return;
-
-    // 当已渲染至当前内存列表尾部时，检查是否需要异步分页拉取下一页
-    if (stream.renderedEndIdx >= hits.length) {
-      if (hits.length < (this.viewerSearchTotalHits || 0)) {
-        this.loadNextPageFilterHits();
-      }
-      return;
-    }
+    const total = this.viewerSearchTotalHits || (this.viewerFileAllHits ? this.viewerFileAllHits.length : 0);
+    if (!stream || total === 0 || stream.isLoadingNext || stream.renderedEndIdx >= total) return;
     stream.isLoadingNext = true;
 
     const sentinel = document.getElementById("v-filter-bottom-sentinel");
@@ -2128,8 +2250,11 @@
     }
 
     const fromIdx = stream.renderedEndIdx;
-    const toIdx = Math.min(fromIdx + stream.batchSize, hits.length);
+    const toIdx = Math.min(fromIdx + stream.batchSize, total);
 
+    await this.ensureFilterHitsRange(fromIdx, toIdx);
+
+    const hits = this.viewerFileAllHits || [];
     const { filterReg, searchReg } = this.getFilterAndSearchRegexes();
     const currentHitIdx = (this.viewerFilterSearchMatches && this.viewerFilterSearchMatchIdx >= 0)
       ? this.viewerFilterSearchMatches[this.viewerFilterSearchMatchIdx]
@@ -2139,7 +2264,9 @@
     if (container) {
       const fragment = document.createDocumentFragment();
       for (let i = fromIdx; i < toIdx; i++) {
-        fragment.appendChild(this.createFilteredLineElement(hits[i], i, filterReg, searchReg, i === currentHitIdx));
+        if (hits[i]) {
+          fragment.appendChild(this.createFilteredLineElement(hits[i], i, filterReg, searchReg, i === currentHitIdx));
+        }
       }
       container.appendChild(fragment);
 
@@ -2160,84 +2287,19 @@
     }
 
     if (sentinel) {
-      const totalHits = this.viewerSearchTotalHits || hits.length;
-      if (toIdx < hits.length || hits.length < totalHits) {
-        sentinel.innerHTML = `⬇ 下拉至尾部自动加载更多匹配日志 (已载入 ${toIdx} 行，共 ${totalHits.toLocaleString()} 行)...`;
+      if (toIdx < total) {
+        sentinel.innerHTML = `⬇ 下拉至尾部自动加载更多匹配日志 (已载入 ${toIdx} 行，共 ${total.toLocaleString()} 行)...`;
       } else {
-        sentinel.innerHTML = `✔ 已到达尾部，全部 ${totalHits.toLocaleString()} 行匹配日志已就绪`;
+        sentinel.innerHTML = `✔ 已到达尾部，全部 ${total.toLocaleString()} 行匹配日志已就绪`;
       }
     }
 
     stream.isLoadingNext = false;
   },
 
-  async loadNextPageFilterHits() {
+  async loadPrevBatchFilteredLines() {
     const stream = this.viewerFilterStream;
-    if (!stream || stream.isLoadingNextPage || !this.currentViewingFile) return;
-    if ((this.viewerFileAllHits?.length || 0) >= (this.viewerSearchTotalHits || 0)) return;
-
-    stream.isLoadingNextPage = true;
-    const sentinel = document.getElementById("v-filter-bottom-sentinel");
-    if (sentinel) {
-      sentinel.innerHTML = `<span class="spinner-border spinner-border-sm" style="margin-right: 6px;"></span>正在拉取下一页日志 (已载入 ${this.viewerFileAllHits.length.toLocaleString()} / 共 ${this.viewerSearchTotalHits.toLocaleString()} 行)...`;
-    }
-
-    try {
-      const nextPage = (this.viewerSearchLoadedPage || 1) + 1;
-      const filterInput = document.getElementById("viewer-filter-kw");
-      const filterKw = (filterInput ? filterInput.value : "").trim();
-      const lvl = this.viewerLevelFilter || "ALL";
-
-      const payload = {
-        archive_id: this.currentViewingFile.archiveID,
-        file_path: this.currentViewingFile.relPath,
-        keyword: filterKw,
-        level: (lvl && lvl !== "ALL") ? lvl : "ALL",
-        is_regex: false,
-        case_sensitive: false,
-        whole_word: false,
-        page: nextPage,
-        page_size: this.viewerSearchPageSize || 5000,
-        context_lines: 0
-      };
-
-      const res = await this.api("/api/search", "POST", payload);
-      if (res.ok) {
-        const data = await res.json();
-        if (data.hits && data.hits.length > 0) {
-          this.viewerFileAllHits.push(...data.hits);
-          this.viewerFileSearchHits = this.viewerFileAllHits;
-          this.viewerSearchLoadedPage = nextPage;
-          if (data.total_hits) {
-            this.viewerSearchTotalHits = data.total_hits;
-          }
-
-          // 如果存在行内二次搜索过滤，增量更新
-          const searchInput = document.getElementById("viewer-search-kw");
-          const searchKw = (searchInput ? searchInput.value : "").trim();
-          if (searchKw) {
-            const isCase = !!document.getElementById("viewer-search-case")?.checked;
-            const isRegex = !!document.getElementById("viewer-search-regex")?.checked;
-            const isWholeWord = !!document.getElementById("viewer-search-whole-word")?.checked;
-            this.applyInFilterSearch(searchKw, isCase, isRegex, isWholeWord);
-          }
-
-          stream.isLoadingNextPage = false;
-          this.loadNextBatchFilteredLines();
-          return;
-        }
-      }
-    } catch (e) {
-      console.warn("分页拉取过滤日志失败:", e);
-    } finally {
-      if (stream) stream.isLoadingNextPage = false;
-    }
-  },
-
-  loadPrevBatchFilteredLines() {
-    const stream = this.viewerFilterStream;
-    const hits = this.viewerFileAllHits;
-    if (!stream || !hits || stream.isLoadingPrev || stream.renderedStartIdx <= 0) return;
+    if (!stream || stream.isLoadingPrev || stream.renderedStartIdx <= 0) return;
     stream.isLoadingPrev = true;
 
     const prevStartIdx = Math.max(0, stream.renderedStartIdx - stream.batchSize);
@@ -2248,6 +2310,9 @@
       return;
     }
 
+    await this.ensureFilterHitsRange(prevStartIdx, prevEndIdx);
+
+    const hits = this.viewerFileAllHits || [];
     const { filterReg, searchReg } = this.getFilterAndSearchRegexes();
     const currentHitIdx = (this.viewerFilterSearchMatches && this.viewerFilterSearchMatchIdx >= 0)
       ? this.viewerFilterSearchMatches[this.viewerFilterSearchMatchIdx]
@@ -2258,7 +2323,9 @@
     if (container && viewer) {
       const fragment = document.createDocumentFragment();
       for (let i = prevStartIdx; i < prevEndIdx; i++) {
-        fragment.appendChild(this.createFilteredLineElement(hits[i], i, filterReg, searchReg, i === currentHitIdx));
+        if (hits[i]) {
+          fragment.appendChild(this.createFilteredLineElement(hits[i], i, filterReg, searchReg, i === currentHitIdx));
+        }
       }
 
       const oldScrollHeight = viewer.scrollHeight;
@@ -2274,7 +2341,6 @@
       const topSpacer = document.getElementById("v-filter-top-spacer");
       if (topSpacer) topSpacer.style.height = `${stream.topSpacerHeight}px`;
 
-      // 平滑补偿滚动条高度偏移
       const addedHeight = viewer.scrollHeight - oldScrollHeight;
       viewer.scrollTop = oldScrollTop + addedHeight;
     }
@@ -2284,7 +2350,7 @@
 
   selectFilteredLine(idx) {
     const hits = this.viewerFileAllHits || this.viewerFileSearchHits;
-    if (!hits || idx < 0 || idx >= hits.length) return;
+    if (!hits || idx < 0 || idx >= hits.length || !hits[idx]) return;
     this.viewerFileSearchIndex = idx;
 
     document.querySelectorAll("#viewer-content .v-line.v-line-highlight").forEach(el => el.classList.remove("v-line-highlight"));
@@ -2323,18 +2389,13 @@
     }
   },
 
-  viewerSearchNext() {
+  async viewerSearchNext() {
     if (this.viewerIsFilterMode) {
       if (!this.viewerFilterSearchMatches || this.viewerFilterSearchMatches.length === 0) {
-        const hits = this.viewerFileAllHits || [];
-        if (hits.length === 0) return;
-        // 如果已到当前列表尾部且有下一页，拉取下一页
-        if (this.viewerFileSearchIndex + 1 >= hits.length && hits.length < (this.viewerSearchTotalHits || 0)) {
-          this.loadNextPageFilterHits();
-          return;
-        }
-        this.viewerFileSearchIndex = (this.viewerFileSearchIndex + 1) % hits.length;
-        this.jumpToFilteredIndex(this.viewerFileSearchIndex);
+        const total = this.viewerSearchTotalHits || (this.viewerFileAllHits ? this.viewerFileAllHits.length : 0);
+        if (total === 0) return;
+        const nextIdx = (this.viewerFileSearchIndex + 1) % total;
+        await this.jumpToFilteredIndex(nextIdx);
         return;
       }
       this.viewerFilterSearchMatchIdx = (this.viewerFilterSearchMatchIdx + 1) % this.viewerFilterSearchMatches.length;
@@ -2343,30 +2404,25 @@
       if (counter) {
         counter.innerText = `${this.viewerFilterSearchMatchIdx + 1} / ${this.viewerFilterSearchMatches.length.toLocaleString()}`;
       }
-      this.jumpToFilteredIndex(targetHitIdx);
+      await this.jumpToFilteredIndex(targetHitIdx);
       return;
     }
 
-    const hits = this.viewerFileSearchHits;
-    if (!hits || hits.length === 0) return;
+    const total = this.viewerSearchTotalHits || (this.viewerFileSearchHits ? this.viewerFileSearchHits.length : 0);
+    if (total === 0) return;
 
-    // 常规模式：若到达已载入数据尾部但服务端还有更多，异步拉取下一页
-    if (this.viewerFileSearchIndex + 1 >= hits.length && hits.length < (this.viewerSearchTotalHits || 0)) {
-      this.loadNextPageSearchHits(1);
-      return;
-    }
-
-    this.viewerFileSearchIndex = (this.viewerFileSearchIndex + 1) % hits.length;
-    this.focusCurrentSearchHit();
+    const nextIdx = (this.viewerFileSearchIndex + 1) % total;
+    await this.navigateToSearchHitIndex(nextIdx);
   },
 
-  viewerSearchPrev() {
+  async viewerSearchPrev() {
     if (this.viewerIsFilterMode) {
       if (!this.viewerFilterSearchMatches || this.viewerFilterSearchMatches.length === 0) {
-        const hits = this.viewerFileAllHits || [];
-        if (hits.length === 0) return;
-        this.viewerFileSearchIndex = (this.viewerFileSearchIndex - 1 + hits.length) % hits.length;
-        this.jumpToFilteredIndex(this.viewerFileSearchIndex);
+        const total = this.viewerSearchTotalHits || (this.viewerFileAllHits ? this.viewerFileAllHits.length : 0);
+        if (total === 0) return;
+        // 如果在第 0 条，循环跳至全文件最后一条 (total - 1)
+        const nextIdx = (this.viewerFileSearchIndex - 1 + total) % total;
+        await this.jumpToFilteredIndex(nextIdx);
         return;
       }
       this.viewerFilterSearchMatchIdx = (this.viewerFilterSearchMatchIdx - 1 + this.viewerFilterSearchMatches.length) % this.viewerFilterSearchMatches.length;
@@ -2375,88 +2431,33 @@
       if (counter) {
         counter.innerText = `${this.viewerFilterSearchMatchIdx + 1} / ${this.viewerFilterSearchMatches.length.toLocaleString()}`;
       }
-      this.jumpToFilteredIndex(targetHitIdx);
+      await this.jumpToFilteredIndex(targetHitIdx);
       return;
     }
 
-    const hits = this.viewerFileSearchHits;
-    if (!hits || hits.length === 0) return;
-    this.viewerFileSearchIndex = (this.viewerFileSearchIndex - 1 + hits.length) % hits.length;
-    this.focusCurrentSearchHit();
+    const total = this.viewerSearchTotalHits || (this.viewerFileSearchHits ? this.viewerFileSearchHits.length : 0);
+    if (total === 0) return;
+
+    // 如果在第 0 条，循环跳至全文件最后一条 (total - 1)
+    const nextIdx = (this.viewerFileSearchIndex - 1 + total) % total;
+    await this.navigateToSearchHitIndex(nextIdx);
   },
 
-  focusCurrentSearchHit() {
-    const hits = this.viewerFileSearchHits;
-    const idx = this.viewerFileSearchIndex;
-    if (!hits || idx < 0 || idx >= hits.length) return;
+  async navigateToSearchHitIndex(targetIdx) {
+    const total = this.viewerSearchTotalHits || (this.viewerFileSearchHits ? this.viewerFileSearchHits.length : 0);
+    if (total === 0 || targetIdx < 0 || targetIdx >= total) return;
 
-    const totalDisplay = (this.viewerSearchTotalHits || hits.length).toLocaleString();
+    this.viewerFileSearchIndex = targetIdx;
     const counter = document.getElementById("viewer-search-counter");
     if (counter) {
-      counter.innerText = `${idx + 1} / ${totalDisplay}`;
-    }
-    const targetLine = hits[idx].line_number;
-    const input = document.getElementById("viewer-search-kw");
-    const keyword = (input ? input.value : "").trim();
-    this.jumpToMatchLine(targetLine, keyword);
-  },
-
-  async loadNextPageSearchHits(direction = 1) {
-    if (this.viewerIsLoadingNextSearchPage || !this.currentViewingFile) return;
-    if ((this.viewerFileAllHits?.length || 0) >= (this.viewerSearchTotalHits || 0)) {
-      this.viewerFileSearchIndex = 0;
-      this.focusCurrentSearchHit();
-      return;
+      counter.innerText = `${targetIdx + 1} / ${total.toLocaleString()}`;
     }
 
-    this.viewerIsLoadingNextSearchPage = true;
-    const counter = document.getElementById("viewer-search-counter");
-    if (counter) {
-      counter.innerText = `正在载入第 ${(this.viewerSearchLoadedPage || 1) + 1} 页...`;
-    }
-
-    try {
-      const nextPage = (this.viewerSearchLoadedPage || 1) + 1;
+    const hit = await this.ensureSearchHitAtIndex(targetIdx);
+    if (hit) {
       const input = document.getElementById("viewer-search-kw");
       const keyword = (input ? input.value : "").trim();
-      const isCase = !!document.getElementById("viewer-search-case")?.checked;
-      const isRegex = !!document.getElementById("viewer-search-regex")?.checked;
-      const isWholeWord = !!document.getElementById("viewer-search-whole-word")?.checked;
-      const lvl = this.viewerLevelFilter || "ALL";
-
-      const payload = {
-        archive_id: this.currentViewingFile.archiveID,
-        file_path: this.currentViewingFile.relPath,
-        keyword: keyword || "",
-        level: (lvl && lvl !== "ALL") ? lvl : "ALL",
-        is_regex: isRegex,
-        case_sensitive: isCase,
-        whole_word: isWholeWord,
-        page: nextPage,
-        page_size: this.viewerSearchPageSize || 5000,
-        context_lines: 0
-      };
-
-      const res = await this.api("/api/search", "POST", payload);
-      if (res.ok) {
-        const data = await res.json();
-        if (data.hits && data.hits.length > 0) {
-          const prevLen = this.viewerFileAllHits.length;
-          this.viewerFileAllHits.push(...data.hits);
-          this.viewerFileSearchHits = this.viewerFileAllHits;
-          this.viewerSearchLoadedPage = nextPage;
-          if (data.total_hits) {
-            this.viewerSearchTotalHits = data.total_hits;
-          }
-          this.viewerFileSearchIndex = prevLen;
-          this.focusCurrentSearchHit();
-          return;
-        }
-      }
-    } catch (e) {
-      console.warn("分页拉取搜索日志失败:", e);
-    } finally {
-      this.viewerIsLoadingNextSearchPage = false;
+      this.jumpToMatchLine(hit.line_number, keyword);
     }
   },
 
