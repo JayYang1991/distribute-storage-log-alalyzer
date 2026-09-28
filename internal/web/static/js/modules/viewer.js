@@ -1030,6 +1030,12 @@
           const markEl = targetEl.querySelector("mark.v-match");
           if (markEl) markEl.classList.add("v-match-active");
         }
+        if (this.viewerFileSearchHits && this.viewerFileSearchHits.length > 0) {
+          const counter = document.getElementById("viewer-search-counter");
+          if (counter && this.viewerFileSearchIndex >= 0) {
+            counter.innerText = `${this.viewerFileSearchIndex + 1} / ${this.viewerFileSearchHits.length}`;
+          }
+        }
       }
     } catch (e) {
       const sentinel = document.getElementById("v-bottom-sentinel");
@@ -1129,9 +1135,21 @@
 
   handleViewerScroll() {
     const viewer = document.getElementById("viewer-content");
-    if (!viewer || !this.viewerStream || !this.currentViewingFile) return;
+    if (!viewer || !this.currentViewingFile) return;
 
     const { scrollTop, clientHeight, scrollHeight } = viewer;
+
+    // 0. 过滤模式下的触底自动加载更多匹配行
+    if (this.viewerIsFilterMode) {
+      if (scrollHeight - (scrollTop + clientHeight) < 400) {
+        if (this.viewerFilterStream && !this.viewerFilterStream.isLoading && this.viewerFilterStream.hasMore) {
+          this.loadNextBatchFilteredLines();
+        }
+      }
+      return;
+    }
+
+    if (!this.viewerStream) return;
 
     // 1. 触底检测与自动拉取下一批日志
     if (scrollHeight - (scrollTop + clientHeight) < 400) {
@@ -1206,7 +1224,10 @@
 
         // 若有活跃搜索词，更新高亮
         if (document.getElementById("viewer-search-kw")?.value) {
-          this.onViewerSearchInput();
+          const isCase = !!document.getElementById("viewer-search-case")?.checked;
+          const isRegex = !!document.getElementById("viewer-search-regex")?.checked;
+          const isWholeWord = !!document.getElementById("viewer-search-whole-word")?.checked;
+          this.applyViewerSearchHighlights(document.getElementById("viewer-search-kw").value, isCase, isRegex, isWholeWord);
         }
       } else {
         this.viewerStream.hasMore = false;
@@ -1464,7 +1485,7 @@
         case_sensitive: isCase,
         whole_word: isWholeWord,
         page: 1,
-        page_size: 1000,
+        page_size: 20000,
         context_lines: 0
       };
 
@@ -1474,11 +1495,12 @@
         return;
       }
       const data = await res.json();
-      this.viewerFileSearchHits = data.hits || [];
+      this.viewerFileAllHits = data.hits || [];
+      this.viewerFileSearchHits = this.viewerFileAllHits;
       this.viewerIsFilterMode = isFilter;
 
       // 若未搜到且关键词为时间格式，自动尝试 12h/24h 备选格式重试检索
-      if (this.viewerFileSearchHits.length === 0 && !isRegex && !isFilter) {
+      if (this.viewerFileAllHits.length === 0 && !isRegex && !isFilter) {
         const altKws = this.getAlternateTimeKeywords(keyword);
         for (const altKw of altKws) {
           payload.keyword = altKw;
@@ -1486,7 +1508,8 @@
           if (altRes.ok) {
             const altData = await altRes.json();
             if (altData.hits && altData.hits.length > 0) {
-              this.viewerFileSearchHits = altData.hits;
+              this.viewerFileAllHits = altData.hits;
+              this.viewerFileSearchHits = this.viewerFileAllHits;
               keyword = altKw;
               const input = document.getElementById("viewer-search-kw");
               if (input) input.value = altKw;
@@ -1496,7 +1519,7 @@
         }
       }
 
-      if (this.viewerFileSearchHits.length === 0) {
+      if (this.viewerFileAllHits.length === 0) {
         this.viewerFileSearchIndex = -1;
         if (counter) counter.innerText = "0 / 0";
         this.clearViewerDOMHighlights();
@@ -1518,7 +1541,7 @@
       // 确定首选激活的命中项
       let activeIndex = 0;
       if (this.viewerTargetLine > 0) {
-        const foundIdx = this.viewerFileSearchHits.findIndex(h => h.line_number >= this.viewerTargetLine);
+        const foundIdx = this.viewerFileAllHits.findIndex(h => h.line_number >= this.viewerTargetLine);
         if (foundIdx !== -1) {
           activeIndex = foundIdx;
         }
@@ -1529,12 +1552,11 @@
         const numPart = sub.toLowerCase().startsWith("cpu") ? sub.substring(3).trim() : sub;
         let subRegex;
         if (/^\d+$/.test(numPart)) {
-          // 精确匹配 CPU 核心列 (如独立单词 37, 37: 或 cpu37，避免误匹配 370 或 137)
           subRegex = new RegExp(`(?:\\s|^)(?:cpu)?0*${numPart}(?:\\s|:|$|\\b)`, "i");
         } else {
           subRegex = new RegExp(`(?:\\s|^)${this.escapeRegex(sub)}(?:\\s|:|$|\\b)`, "i");
         }
-        const foundIdx = this.viewerFileSearchHits.findIndex(h => subRegex.test(h.content || h.line_content || ""));
+        const foundIdx = this.viewerFileAllHits.findIndex(h => subRegex.test(h.content || h.line_content || ""));
         if (foundIdx !== -1) {
           activeIndex = foundIdx;
         }
@@ -1542,23 +1564,34 @@
       } else if (!isFilter && this.viewerStream) {
         // 常规连续模式下，优先定位到当前视口可见区域或紧随其后的第一个匹配项
         const currentTopLine = this.viewerStream.baseStartLine + (this.viewerStream.renderedStartIdx || 0);
-        const nextHitIdx = this.viewerFileSearchHits.findIndex(h => h.line_number >= currentTopLine);
+        const nextHitIdx = this.viewerFileAllHits.findIndex(h => h.line_number >= currentTopLine);
         if (nextHitIdx !== -1) {
           activeIndex = nextHitIdx;
         }
       }
       this.viewerFileSearchIndex = activeIndex;
 
-      const totalDisplay = (data.total > this.viewerFileSearchHits.length || this.viewerFileSearchHits.length >= 1000)
-        ? `${this.viewerFileSearchHits.length}+`
-        : `${this.viewerFileSearchHits.length}`;
-
+      const totalDisplay = `${this.viewerFileAllHits.length}`;
       if (counter) {
         counter.innerText = `${activeIndex + 1} / ${totalDisplay}`;
       }
 
       if (isFilter) {
-        // 过滤模式：仅显示包含关键字的日志
+        // 过滤模式：分页/分批加载，先切出首屏 200 行，避免超大 DOM 卡顿并支持平滑触底加载更多
+        const batchSize = 200;
+        this.viewerFileSearchHits = this.viewerFileAllHits.slice(0, Math.min(batchSize, this.viewerFileAllHits.length));
+        this.viewerFilterStream = {
+          renderedCount: this.viewerFileSearchHits.length,
+          batchSize: batchSize,
+          totalHits: this.viewerFileAllHits.length,
+          hasMore: this.viewerFileSearchHits.length < this.viewerFileAllHits.length,
+          isLoading: false,
+          keyword,
+          level: lvl,
+          isCase,
+          isRegex,
+          isWholeWord
+        };
         this.renderViewerFilteredLines(keyword, isCase, isRegex, isWholeWord);
       } else {
         // 常规模式：高亮当前 DOM 视口中的匹配词，并平滑跳转至匹配行
@@ -1602,8 +1635,9 @@
         p.classList.toggle("active", p.id === "pill-level-all");
       });
       let jumpLine = 1;
-      if (this.viewerFileSearchHits && this.viewerFileSearchIndex >= 0 && this.viewerFileSearchIndex < this.viewerFileSearchHits.length) {
-        jumpLine = this.viewerFileSearchHits[this.viewerFileSearchIndex].line_number;
+      const hits = this.viewerFileAllHits || this.viewerFileSearchHits;
+      if (hits && this.viewerFileSearchIndex >= 0 && this.viewerFileSearchIndex < hits.length) {
+        jumpLine = hits[this.viewerFileSearchIndex].line_number;
       }
       if (this.currentViewingFile) {
         this.loadFileContent(this.currentViewingFile.archiveID, this.currentViewingFile.relPath, this.currentViewingFile.size, jumpLine, keyword);
@@ -1616,9 +1650,10 @@
     if (!viewer) return;
 
     const hits = this.viewerFileSearchHits || [];
+    const totalHits = this.viewerFilterStream ? this.viewerFilterStream.totalHits : hits.length;
     const currentLvl = this.viewerLevelFilter || "ALL";
 
-    if (hits.length === 0) {
+    if (totalHits === 0) {
       const desc = keyword ? `包含 “<strong>${this.escape(keyword)}</strong>”` : `级别为 <strong>${this.escape(currentLvl)}</strong>`;
       viewer.innerHTML = `
         <div style="text-align: center; color: var(--text-dim); padding: 50px 20px; font-size: 13px;">
@@ -1641,7 +1676,6 @@
       }
     }
 
-    const totalDisplay = (hits.length >= 1000) ? `${hits.length}+` : `${hits.length}`;
     let filterTip = "";
     if (keyword && currentLvl !== "ALL") {
       filterTip = `级别为 ${this.escape(currentLvl)} 且包含 “${this.escape(keyword)}”`;
@@ -1656,7 +1690,7 @@
     let html = `
       <div class="v-filter-header">
         <span style="color: var(--primary); font-weight: 600;">
-          ✨ 过滤模式生效中（${filterTip}）：全文件共匹配到 <strong>${totalDisplay}</strong> 行日志
+          ✨ 过滤模式生效中（${filterTip}）：全文件共匹配到 <strong>${totalHits.toLocaleString()}</strong> 行日志
         </span>
         <span style="color: var(--text-dim); font-size: 11px;">
           点击行号可快速复制，点击右侧「🔍 上下文」可返回连续视图查看前后日志
@@ -1692,6 +1726,14 @@
     });
 
     html += `</div>`;
+
+    const hasMore = this.viewerFilterStream ? this.viewerFilterStream.hasMore : false;
+    html += `
+      <div id="v-filter-bottom-sentinel" class="v-sentinel" style="padding: 12px; text-align: center; color: var(--text-dim); font-size: 12px;">
+        ${hasMore ? `⬇ 下拉至尾部自动加载更多匹配日志 (已载入 ${hits.length} / ${totalHits.toLocaleString()})...` : `✔ 已加载全部匹配日志 (共 ${totalHits.toLocaleString()} 行)`}
+      </div>
+    `;
+
     viewer.innerHTML = html;
 
     // 视口平滑定位到当前激活行
@@ -1704,17 +1746,167 @@
     }
   },
 
+  loadNextBatchFilteredLines() {
+    if (!this.viewerFilterStream || this.viewerFilterStream.isLoading || !this.viewerFilterStream.hasMore) return;
+    this.viewerFilterStream.isLoading = true;
+
+    const sentinel = document.getElementById("v-filter-bottom-sentinel");
+    if (sentinel) {
+      sentinel.innerHTML = `<span class="spinner-border spinner-border-sm" style="margin-right: 6px;"></span>正在加载更多匹配日志...`;
+    }
+
+    const { renderedCount, batchSize, totalHits, keyword, isCase, isRegex, isWholeWord } = this.viewerFilterStream;
+    const fromIdx = renderedCount;
+    const toIdx = Math.min(fromIdx + batchSize, this.viewerFileAllHits.length);
+    const newHits = this.viewerFileAllHits.slice(fromIdx, toIdx);
+
+    if (newHits.length > 0) {
+      const container = document.getElementById("v-filtered-lines-container");
+      if (container) {
+        let reg = null;
+        if (keyword) {
+          try {
+            let pattern = isRegex ? keyword : this.escapeRegex(keyword);
+            if (isWholeWord) pattern = `\\b(?:${pattern})\\b`;
+            reg = new RegExp(`(${pattern})`, isCase ? "g" : "gi");
+          } catch (e) {
+            reg = null;
+          }
+        }
+
+        const fragment = document.createDocumentFragment();
+        newHits.forEach((h, i) => {
+          const idx = fromIdx + i;
+          let replacedText = this.escape(h.content);
+          if (reg) {
+            reg.lastIndex = 0;
+            replacedText = replacedText.replace(reg, '<mark class="v-match">$1</mark>');
+          }
+          const isCurrentActive = (idx === this.viewerFileSearchIndex);
+          let levelClass = "";
+          const upperContent = (h.content || "").toUpperCase();
+          if (upperContent.includes("ERROR") || upperContent.includes("FATAL") || upperContent.includes("PANIC") || upperContent.includes("ERR") || upperContent.includes("CRIT") || upperContent.includes("EMERG") || upperContent.includes("FAIL")) {
+            levelClass = "v-level-error";
+          } else if (upperContent.includes("WARN")) {
+            levelClass = "v-level-warn";
+          } else if (upperContent.includes("INFO")) {
+            levelClass = "v-level-info";
+          }
+
+          const div = document.createElement("div");
+          div.className = `v-line ${levelClass} ${isCurrentActive ? 'v-line-highlight' : ''}`;
+          div.id = `v-filter-line-${h.line_number}`;
+          div.dataset.line = h.line_number;
+          div.onclick = () => app.selectFilteredLine(idx);
+          div.innerHTML = `
+            <span class="v-line-no" onclick="event.stopPropagation(); app.onLineNumberClick(event, ${h.line_number})" title="点击复制行号">${h.line_number}</span>
+            <span class="v-line-text">${replacedText}</span>
+            <span class="v-filter-ctx-btn" onclick="event.stopPropagation(); app.exitFilterAndJumpToLine(${h.line_number})" title="退出过滤模式并在连续日志中定位到此行">🔍 上下文</span>
+          `;
+          fragment.appendChild(div);
+        });
+
+        container.appendChild(fragment);
+      }
+
+      this.viewerFileSearchHits = this.viewerFileAllHits.slice(0, toIdx);
+      this.viewerFilterStream.renderedCount = toIdx;
+      this.viewerFilterStream.hasMore = toIdx < totalHits;
+    } else {
+      this.viewerFilterStream.hasMore = false;
+    }
+
+    if (sentinel) {
+      if (this.viewerFilterStream.hasMore) {
+        sentinel.innerHTML = `⬇ 下拉至尾部自动加载更多匹配日志 (已载入 ${this.viewerFilterStream.renderedCount} / ${totalHits.toLocaleString()})...`;
+      } else {
+        sentinel.innerHTML = `✔ 已加载全部匹配日志 (共 ${totalHits.toLocaleString()} 行)`;
+      }
+    }
+
+    this.viewerFilterStream.isLoading = false;
+  },
+
+  ensureFilteredLineRendered(targetIdx) {
+    if (!this.viewerFilterStream || !this.viewerFileAllHits) return;
+    if (targetIdx >= this.viewerFilterStream.renderedCount && targetIdx < this.viewerFileAllHits.length) {
+      const container = document.getElementById("v-filtered-lines-container");
+      if (!container) return;
+
+      const fromIdx = this.viewerFilterStream.renderedCount;
+      const toIdx = Math.min(this.viewerFileAllHits.length, targetIdx + 100);
+      const newHits = this.viewerFileAllHits.slice(fromIdx, toIdx);
+      const { keyword, isCase, isRegex, isWholeWord, totalHits } = this.viewerFilterStream;
+
+      let reg = null;
+      if (keyword) {
+        try {
+          let pattern = isRegex ? keyword : this.escapeRegex(keyword);
+          if (isWholeWord) pattern = `\\b(?:${pattern})\\b`;
+          reg = new RegExp(`(${pattern})`, isCase ? "g" : "gi");
+        } catch (e) {
+          reg = null;
+        }
+      }
+
+      const fragment = document.createDocumentFragment();
+      newHits.forEach((h, i) => {
+        const idx = fromIdx + i;
+        let replacedText = this.escape(h.content);
+        if (reg) {
+          reg.lastIndex = 0;
+          replacedText = replacedText.replace(reg, '<mark class="v-match">$1</mark>');
+        }
+        let levelClass = "";
+        const upperContent = (h.content || "").toUpperCase();
+        if (upperContent.includes("ERROR") || upperContent.includes("FATAL") || upperContent.includes("PANIC") || upperContent.includes("ERR") || upperContent.includes("CRIT") || upperContent.includes("EMERG") || upperContent.includes("FAIL")) {
+          levelClass = "v-level-error";
+        } else if (upperContent.includes("WARN")) {
+          levelClass = "v-level-warn";
+        } else if (upperContent.includes("INFO")) {
+          levelClass = "v-level-info";
+        }
+
+        const div = document.createElement("div");
+        div.className = `v-line ${levelClass}`;
+        div.id = `v-filter-line-${h.line_number}`;
+        div.dataset.line = h.line_number;
+        div.onclick = () => app.selectFilteredLine(idx);
+        div.innerHTML = `
+          <span class="v-line-no" onclick="event.stopPropagation(); app.onLineNumberClick(event, ${h.line_number})" title="点击复制行号">${h.line_number}</span>
+          <span class="v-line-text">${replacedText}</span>
+          <span class="v-filter-ctx-btn" onclick="event.stopPropagation(); app.exitFilterAndJumpToLine(${h.line_number})" title="退出过滤模式并在连续日志中定位到此行">🔍 上下文</span>
+        `;
+        fragment.appendChild(div);
+      });
+
+      container.appendChild(fragment);
+      this.viewerFileSearchHits = this.viewerFileAllHits.slice(0, toIdx);
+      this.viewerFilterStream.renderedCount = toIdx;
+      this.viewerFilterStream.hasMore = toIdx < totalHits;
+
+      const sentinel = document.getElementById("v-filter-bottom-sentinel");
+      if (sentinel) {
+        if (this.viewerFilterStream.hasMore) {
+          sentinel.innerHTML = `⬇ 下拉至尾部自动加载更多匹配日志 (已载入 ${toIdx} / ${totalHits.toLocaleString()})...`;
+        } else {
+          sentinel.innerHTML = `✔ 已加载全部匹配日志 (共 ${totalHits.toLocaleString()} 行)`;
+        }
+      }
+    }
+  },
+
   selectFilteredLine(idx) {
-    if (!this.viewerFileSearchHits || idx < 0 || idx >= this.viewerFileSearchHits.length) return;
+    const hits = this.viewerFileAllHits || this.viewerFileSearchHits;
+    if (!hits || idx < 0 || idx >= hits.length) return;
     this.viewerFileSearchIndex = idx;
     const counter = document.getElementById("viewer-search-counter");
     if (counter) {
-      const isCapped = this.viewerFileSearchHits.length >= 1000;
-      counter.innerText = `${idx + 1} / ${this.viewerFileSearchHits.length}${isCapped ? '+' : ''}`;
+      counter.innerText = `${idx + 1} / ${hits.length}`;
     }
 
     document.querySelectorAll("#viewer-content .v-line.v-line-highlight").forEach(el => el.classList.remove("v-line-highlight"));
-    const lineNo = this.viewerFileSearchHits[idx].line_number;
+    const lineNo = hits[idx].line_number;
     const targetEl = document.getElementById(`v-filter-line-${lineNo}`);
     if (targetEl) {
       targetEl.classList.add("v-line-highlight");
@@ -1739,26 +1931,27 @@
   },
 
   viewerSearchNext() {
-    if (!this.viewerFileSearchHits || this.viewerFileSearchHits.length === 0) return;
-    this.viewerFileSearchIndex = (this.viewerFileSearchIndex + 1) % this.viewerFileSearchHits.length;
+    const hits = this.viewerIsFilterMode ? (this.viewerFileAllHits || this.viewerFileSearchHits) : this.viewerFileSearchHits;
+    if (!hits || hits.length === 0) return;
+    this.viewerFileSearchIndex = (this.viewerFileSearchIndex + 1) % hits.length;
     this.focusCurrentSearchHit();
   },
 
   viewerSearchPrev() {
-    if (!this.viewerFileSearchHits || this.viewerFileSearchHits.length === 0) return;
-    this.viewerFileSearchIndex = (this.viewerFileSearchIndex - 1 + this.viewerFileSearchHits.length) % this.viewerFileSearchHits.length;
+    const hits = this.viewerIsFilterMode ? (this.viewerFileAllHits || this.viewerFileSearchHits) : this.viewerFileSearchHits;
+    if (!hits || hits.length === 0) return;
+    this.viewerFileSearchIndex = (this.viewerFileSearchIndex - 1 + hits.length) % hits.length;
     this.focusCurrentSearchHit();
   },
 
   focusCurrentSearchHit() {
-    const hits = this.viewerFileSearchHits;
+    const hits = this.viewerIsFilterMode ? (this.viewerFileAllHits || this.viewerFileSearchHits) : this.viewerFileSearchHits;
     const idx = this.viewerFileSearchIndex;
     if (!hits || idx < 0 || idx >= hits.length) return;
 
     const counter = document.getElementById("viewer-search-counter");
     if (counter) {
-      const isCapped = hits.length >= 1000;
-      counter.innerText = `${idx + 1} / ${hits.length}${isCapped ? '+' : ''}`;
+      counter.innerText = `${idx + 1} / ${hits.length}`;
     }
 
     const targetLine = hits[idx].line_number;
@@ -1766,6 +1959,9 @@
     const keyword = (input ? input.value : "").trim();
 
     if (this.viewerIsFilterMode) {
+      if (this.ensureFilteredLineRendered) {
+        this.ensureFilteredLineRendered(idx);
+      }
       document.querySelectorAll("#viewer-content .v-line.v-line-highlight").forEach(el => el.classList.remove("v-line-highlight"));
       const targetEl = document.getElementById(`v-filter-line-${targetLine}`);
       if (targetEl) {

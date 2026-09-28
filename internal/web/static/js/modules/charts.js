@@ -390,8 +390,14 @@ print(json.dumps(result))
           this.currentMatchedChartRules = matched;
           btn.style.display = "inline-flex";
           const firstRule = matched[0];
-          btn.innerHTML = `📈 运行时序图表 (${this.escape(firstRule.name)})`;
-          btn.title = `点击使用脚本 [${firstRule.name}] 绘制可视化时序折线图`;
+          const isFlame = (firstRule.interpreter === "native:perf" || firstRule.id.includes("perf") || (firstRule.name && (firstRule.name.includes("perf") || firstRule.name.includes("火焰图"))));
+          if (isFlame) {
+            btn.innerHTML = `🔥 性能火焰图 (${this.escape(firstRule.name)})`;
+            btn.title = `点击使用 [${firstRule.name}] 绘制全交互式调用栈性能火焰图 (Flame Graph)`;
+          } else {
+            btn.innerHTML = `📈 运行时序图表 (${this.escape(firstRule.name)})`;
+            btn.title = `点击使用脚本 [${firstRule.name}] 绘制可视化时序折线图`;
+          }
         }
       }
     } catch (e) {
@@ -897,6 +903,74 @@ print(json.dumps(result))
       this.activeChartData = data;
       this._cachedAnomalies = null;
       this._cachedAnomaliesKey = null;
+
+      // 检查是否为火焰图模式 (Linux perf 调用栈)
+      const isFlame = !!(data.flamegraph || data.view_mode === "flamegraph");
+      const flameControls = document.getElementById("chart-flamegraph-controls");
+      const flameWrapper = document.getElementById("chart-flamegraph-wrapper");
+      const canvasWrapper = document.getElementById("chart-canvas-wrapper");
+      const timeRangeBar = document.getElementById("chart-time-range-bar");
+      const modalTitle = document.getElementById("chart-modal-title");
+      const anomaliesBar = document.getElementById("chart-anomalies-container");
+
+      if (isFlame) {
+        if (modalTitle) modalTitle.innerText = "🔥 Linux perf 调用栈性能火焰图";
+        if (flameControls) flameControls.style.display = "flex";
+        if (flameWrapper) flameWrapper.style.display = "flex";
+        if (canvasWrapper) canvasWrapper.style.display = "none";
+        if (timeRangeBar) timeRangeBar.style.display = "none";
+        const gTabs = document.getElementById("chart-group-tabs-bar");
+        if (gTabs) gTabs.style.display = "none";
+        const drillBar = document.getElementById("chart-drilldown-bar");
+        if (drillBar) drillBar.style.display = "none";
+        const qWrap = document.getElementById("chart-heatmap-quantiles-wrapper");
+        if (qWrap) qWrap.style.display = "none";
+        const hmLegend = document.getElementById("chart-heatmap-legend-bar");
+        if (hmLegend) hmLegend.style.display = "none";
+        const bBar = document.getElementById("chart-heatmap-batch-bar");
+        if (bBar) bBar.style.display = "none";
+        const vmGroup = document.getElementById("chart-view-mode-group");
+        if (vmGroup) vmGroup.style.display = "none";
+        const insPanel = document.getElementById("chart-top-insights-panel");
+        if (insPanel) insPanel.style.display = "none";
+        if (anomaliesBar) anomaliesBar.style.display = "none";
+
+        const searchSelect = document.getElementById("chart-series-searchable-select");
+        if (searchSelect && searchSelect.parentElement) searchSelect.parentElement.style.display = "none";
+        const chartSearchInp = document.getElementById("chart-search-input");
+        if (chartSearchInp && chartSearchInp.parentElement) chartSearchInp.parentElement.style.display = "none";
+        const top5Btn = document.getElementById("btn-chart-top5");
+        if (top5Btn) top5Btn.style.display = "none";
+
+        if (resBadge) {
+          resBadge.className = "badge badge-success";
+          const totalSamples = data.flamegraph ? data.flamegraph.total_samples : 0;
+          resBadge.innerText = `采样: ${totalSamples.toLocaleString()} 样本`;
+        }
+
+        const footerDesc = document.getElementById("chart-footer-desc");
+        if (footerDesc) {
+          footerDesc.innerText = data.description || "Linux perf 采样与调用栈火焰图";
+        }
+
+        this.renderFlameGraph(data.flamegraph);
+        return;
+      } else {
+        // 恢复时序折线/热力图常规控件显示
+        if (modalTitle) modalTitle.innerText = "📈 时序性能图表";
+        if (flameControls) flameControls.style.display = "none";
+        if (flameWrapper) flameWrapper.style.display = "none";
+        const flameDrawer = document.getElementById("chart-flame-hotfuncs-drawer");
+        if (flameDrawer) flameDrawer.style.display = "none";
+        if (canvasWrapper) canvasWrapper.style.display = "block";
+        if (timeRangeBar) timeRangeBar.style.display = "flex";
+        const searchSelect = document.getElementById("chart-series-searchable-select");
+        if (searchSelect && searchSelect.parentElement) searchSelect.parentElement.style.display = "flex";
+        const chartSearchInp = document.getElementById("chart-search-input");
+        if (chartSearchInp && chartSearchInp.parentElement) chartSearchInp.parentElement.style.display = "flex";
+        const top5Btn = document.getElementById("btn-chart-top5");
+        if (top5Btn) top5Btn.style.display = "inline-flex";
+      }
 
       // 视图模式与单核下钻状态自适应同步
       if (state.coreDrilldown) {
@@ -3639,6 +3713,279 @@ print(json.dumps(result))
       ctx.fillRect(bStart, padding.top, bEnd - bStart, plotH);
       ctx.strokeRect(bStart, padding.top, bEnd - bStart, plotH);
     }
+  },
+
+  // ================= 性能火焰图 (Flame Graph) 渲染引擎 =================
+
+  activeFlamegraph: null,
+
+  renderFlameGraph(flameData) {
+    if (!flameData || !flameData.root) {
+      const container = document.getElementById("chart-flamegraph-viewport");
+      if (container) container.innerHTML = `<div style="padding: 40px; text-align: center; color: var(--text-dim);">未找到有效的调用栈树数据</div>`;
+      return;
+    }
+
+    this.activeFlamegraph = {
+      data: flameData,
+      currentRoot: flameData.root,
+      isIcicle: false,
+      searchKw: "",
+    };
+
+    // 重置搜索框
+    const searchInp = document.getElementById("chart-flame-search-input");
+    if (searchInp) searchInp.value = "";
+    const searchBadge = document.getElementById("chart-flame-search-badge");
+    if (searchBadge) searchBadge.innerText = "";
+
+    this.drawFlameGraph();
+    this.renderFlameHotFuncsTable(flameData.top_functions || []);
+  },
+
+  drawFlameGraph() {
+    const state = this.activeFlamegraph;
+    if (!state || !state.data || !state.currentRoot) return;
+
+    const viewport = document.getElementById("chart-flamegraph-viewport");
+    if (!viewport) return;
+    viewport.innerHTML = "";
+
+    const currentRoot = state.currentRoot;
+    const isIcicle = state.isIcicle;
+    const searchKw = state.searchKw;
+
+    // 展平当前根节点的各层级
+    const levels = [];
+    function traverse(node, depth, leftPct, widthPct) {
+      if (widthPct < 0.04) return; // 过于细小忽略
+      if (!levels[depth]) levels[depth] = [];
+      levels[depth].push({ node, leftPct, widthPct });
+
+      if (node.children && node.children.length > 0 && node.value > 0) {
+        let childLeft = leftPct;
+        for (const ch of node.children) {
+          const chWidth = (ch.value / node.value) * widthPct;
+          traverse(ch, depth + 1, childLeft, chWidth);
+          childLeft += chWidth;
+        }
+      }
+    }
+
+    traverse(currentRoot, 0, 0, 100);
+
+    const maxDepth = levels.length;
+    viewport.style.height = `${Math.max(280, maxDepth * 22 + 40)}px`;
+
+    const fragment = document.createDocumentFragment();
+
+    for (let d = 0; d < maxDepth; d++) {
+      const rowItems = levels[d] || [];
+      const yIdx = isIcicle ? d : (maxDepth - 1 - d);
+      const topPx = yIdx * 21;
+
+      for (const item of rowItems) {
+        const el = document.createElement("div");
+        el.className = "flame-block";
+        el.style.left = `${item.leftPct}%`;
+        el.style.width = `${Math.max(item.widthPct, 0.08)}%`;
+        el.style.top = `${topPx}px`;
+        el.style.backgroundColor = this.getFlameColor(item.node.name, item.node.module);
+        el.innerText = item.node.name;
+        el.title = `${item.node.name} (${item.node.value.toLocaleString()} 样本, ${item.node.percent}%)`;
+
+        if (searchKw && item.node.name.toLowerCase().includes(searchKw)) {
+          el.classList.add("highlight");
+        }
+
+        el.addEventListener("click", (e) => {
+          e.stopPropagation();
+          state.currentRoot = item.node;
+          this.drawFlameGraph();
+        });
+
+        el.addEventListener("mouseenter", (e) => this.showFlameTooltip(e, item.node));
+        el.addEventListener("mousemove", (e) => this.moveFlameTooltip(e));
+        el.addEventListener("mouseleave", () => this.hideFlameTooltip());
+
+        fragment.appendChild(el);
+      }
+    }
+
+    viewport.appendChild(fragment);
+
+    // 更新重置缩放按钮状态
+    const resetBtn = document.getElementById("btn-flame-reset-zoom");
+    if (resetBtn) {
+      if (currentRoot === state.data.root) {
+        resetBtn.style.opacity = "0.5";
+        resetBtn.title = "已处于全景根调用栈";
+      } else {
+        resetBtn.style.opacity = "1";
+        resetBtn.title = `当前聚焦: ${currentRoot.name}，点击还原至全景`;
+      }
+    }
+  },
+
+  getFlameColor(name, module) {
+    let hash = 0;
+    for (let i = 0; i < name.length; i++) {
+      hash = name.charCodeAt(i) + ((hash << 5) - hash);
+    }
+    const mod = (module || "").toLowerCase();
+    let h, s, l;
+    if (mod.includes("kernel") || mod.includes("vmlinux") || name.startsWith("sys_") || name.startsWith("do_")) {
+      // 内核态：深红至鲜橙色 (Hue: 8 ~ 28)
+      h = Math.abs(hash % 20) + 8;
+      s = 80 + (Math.abs(hash) % 15);
+      l = 44 + (Math.abs(hash >> 2) % 12);
+    } else if (mod.includes("libc") || mod.includes("libpthread")) {
+      // 标准库：琥珀至金黄色 (Hue: 35 ~ 50)
+      h = Math.abs(hash % 16) + 35;
+      s = 85 + (Math.abs(hash) % 12);
+      l = 48 + (Math.abs(hash >> 2) % 10);
+    } else {
+      // 用户态业务应用：暖橙红与珊瑚色 (Hue: 15 ~ 40)
+      h = Math.abs(hash % 26) + 15;
+      s = 78 + (Math.abs(hash) % 18);
+      l = 46 + (Math.abs(hash >> 2) % 12);
+    }
+    return `hsl(${h}, ${s}%, ${l}%)`;
+  },
+
+  showFlameTooltip(e, node) {
+    const tip = document.getElementById("chart-flamegraph-tooltip");
+    if (!tip) return;
+    tip.style.display = "block";
+    tip.innerHTML = `
+      <div style="font-weight: 700; color: #38bdf8; font-size: 13px; margin-bottom: 4px; font-family: monospace; word-break: break-all;">${this.escape(node.name)}</div>
+      ${node.module ? `<div style="color: #94a3b8; font-size: 11px; margin-bottom: 6px;">📦 模块/库: <span style="color: #f1f5f9;">${this.escape(node.module)}</span></div>` : ""}
+      <div style="display: flex; flex-direction: column; gap: 3px; font-size: 11px;">
+        <div>总调用采样 (Total): <strong style="color: #f8fafc;">${node.value.toLocaleString()}</strong> <span style="color: #38bdf8;">(${node.percent}%)</span></div>
+        <div>自身耗时采样 (Self): <strong style="color: #f8fafc;">${node.self.toLocaleString()}</strong> <span style="color: #f59e0b;">(${node.self_percent}%)</span></div>
+      </div>
+      <div style="color: #64748b; margin-top: 6px; font-size: 10px; border-top: 1px dashed rgba(255,255,255,0.12); padding-top: 4px;">💡 点击此函数块可下钻放大此调用栈，点击“重置缩放”还原</div>
+    `;
+    this.moveFlameTooltip(e);
+  },
+
+  moveFlameTooltip(e) {
+    const tip = document.getElementById("chart-flamegraph-tooltip");
+    if (!tip || tip.style.display === "none") return;
+    const x = e.clientX + 14;
+    const y = e.clientY + 14;
+    const winW = window.innerWidth;
+    const winH = window.innerHeight;
+    const tipW = tip.offsetWidth || 300;
+    const tipH = tip.offsetHeight || 120;
+
+    tip.style.left = `${(x + tipW > winW ? Math.max(10, x - tipW - 20) : x)}px`;
+    tip.style.top = `${(y + tipH > winH ? Math.max(10, y - tipH - 20) : y)}px`;
+  },
+
+  hideFlameTooltip() {
+    const tip = document.getElementById("chart-flamegraph-tooltip");
+    if (tip) tip.style.display = "none";
+  },
+
+  resetFlameZoom() {
+    if (!this.activeFlamegraph || !this.activeFlamegraph.data) return;
+    this.activeFlamegraph.currentRoot = this.activeFlamegraph.data.root;
+    this.drawFlameGraph();
+  },
+
+  toggleFlameViewDirection() {
+    if (!this.activeFlamegraph) return;
+    this.activeFlamegraph.isIcicle = !this.activeFlamegraph.isIcicle;
+    const btn = document.getElementById("btn-flame-toggle-view");
+    if (btn) {
+      btn.innerText = this.activeFlamegraph.isIcicle ? "🔥 切换火焰模式" : "❄️ 切换冰柱模式";
+    }
+    this.drawFlameGraph();
+  },
+
+  onFlameSearchInput(e) {
+    if (!this.activeFlamegraph) return;
+    const kw = (e.target.value || "").trim().toLowerCase();
+    this.activeFlamegraph.searchKw = kw;
+
+    const badge = document.getElementById("chart-flame-search-badge");
+    if (!kw) {
+      if (badge) badge.innerText = "";
+    } else {
+      let matchedCount = 0;
+      let matchedSamples = 0;
+      const countMatch = (n) => {
+        if (n.name.toLowerCase().includes(kw)) {
+          matchedCount++;
+          matchedSamples += n.self;
+        }
+        if (n.children) n.children.forEach(countMatch);
+      };
+      countMatch(this.activeFlamegraph.data.root);
+      const total = this.activeFlamegraph.data.total_samples || 1;
+      const pct = ((matchedSamples / total) * 100).toFixed(2);
+      if (badge) {
+        badge.innerText = `命中 ${matchedCount} 节点，累计自身采样: ${matchedSamples.toLocaleString()} (${pct}%)`;
+      }
+    }
+    this.drawFlameGraph();
+  },
+
+  clearFlameSearch() {
+    const inp = document.getElementById("chart-flame-search-input");
+    if (inp) inp.value = "";
+    if (this.activeFlamegraph) {
+      this.activeFlamegraph.searchKw = "";
+    }
+    const badge = document.getElementById("chart-flame-search-badge");
+    if (badge) badge.innerText = "";
+    this.drawFlameGraph();
+  },
+
+  toggleFlameHotFuncsDrawer() {
+    const drawer = document.getElementById("chart-flame-hotfuncs-drawer");
+    const btn = document.getElementById("btn-flame-toggle-hotfuncs");
+    if (!drawer) return;
+    const isShown = drawer.style.display !== "none";
+    drawer.style.display = isShown ? "none" : "block";
+    if (btn) {
+      btn.innerText = isShown ? "📊 热点函数排行 ▾" : "📊 收起热点函数 ▴";
+    }
+  },
+
+  renderFlameHotFuncsTable(hotList) {
+    const tbody = document.getElementById("chart-flame-hotfuncs-tbody");
+    if (!tbody) return;
+    tbody.innerHTML = "";
+
+    if (!hotList || hotList.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="7" style="text-align: center; color: var(--text-dim); padding: 12px;">无热点函数统计数据</td></tr>`;
+      return;
+    }
+
+    hotList.forEach((fn, idx) => {
+      const tr = document.createElement("tr");
+      tr.style.cursor = "pointer";
+      tr.title = `点击在火焰图中快速定位并高亮 [${fn.name}]`;
+      tr.innerHTML = `
+        <td style="color: var(--text-dim); font-weight: 500;">${idx + 1}</td>
+        <td style="font-family: monospace; color: #38bdf8; font-weight: 500;">${this.escape(fn.name)}</td>
+        <td style="color: #94a3b8;">${this.escape(fn.module || "-")}</td>
+        <td><strong>${fn.self_samples.toLocaleString()}</strong></td>
+        <td><span style="color: #f59e0b; font-weight: 600;">${fn.self_percent}%</span></td>
+        <td>${fn.total_samples.toLocaleString()}</td>
+        <td style="color: var(--text-dim);">${fn.total_percent}%</td>
+      `;
+      tr.addEventListener("click", () => {
+        const inp = document.getElementById("chart-flame-search-input");
+        if (inp) {
+          inp.value = fn.name;
+          this.onFlameSearchInput({ target: inp });
+        }
+      });
+      tbody.appendChild(tr);
+    });
   },
 
   });

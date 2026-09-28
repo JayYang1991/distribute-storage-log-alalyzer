@@ -1478,6 +1478,10 @@ func (s *Store) initDefaultChartScripts() error {
 # 针对 echo "[ date: $(date) ]"; cat /proc/interrupts 等周期性输出具备零拷贝秒级解析能力。
 # 智能过滤杂乱日志行(Syslog、内核报错、Shell回显与各类无关文本)，自动计算中断速率(IRQs/s)，支持存储网卡硬件外设、CPU核间IPI、系统架构时钟中断及各核负载分布 4 核心维度分析。
 `
+	nativePerfNote := `# 内置 Go 原生高性能火焰图解析引擎 (微内核插件架构)
+# 支持解析 Linux perf record 抓取并通过 perf script 转储的多行调用栈文本、折叠栈(folded stacks)以及二进制 perf.data。
+# 自动聚合调用链路、逆序构建前缀树(Trie)，计算总耗时占比与自身耗时(Self Time)，一键生成交互式火焰图(Flame Graph)与热点函数排行榜。
+`
 
 	defaultIostatRule := &model.ChartScriptRule{
 		ID:            "chart_script_iostat_default",
@@ -1583,7 +1587,20 @@ func (s *Store) initDefaultChartScripts() error {
 		UpdatedAt:     time.Now(),
 	}
 
-	defaultRules := []*model.ChartScriptRule{defaultIostatRule, defaultSarDevRule, defaultBuddyInfoRule, defaultVmstatRule, defaultMeminfoRule, defaultIpcsRule, defaultMpstatRule, defaultInterruptsRule}
+	defaultPerfRule := &model.ChartScriptRule{
+		ID:            "chart_script_perf_default",
+		Name:          "Linux perf 采样与调用栈火焰图 (Go 原生)",
+		FilePattern:   `(?i).*(?:perf.*\.script|perf.*\.out|perf.*\.txt|\.perf|perf.*\.data|stackcollapse.*)$`,
+		Interpreter:   "native:perf",
+		ScriptContent: nativePerfNote,
+		ScriptName:    "builtin:perf",
+		Description:   "Go 原生高性能流式解析 Linux perf 采样文件 (支持 perf script 导出的调用栈文本、折叠栈及 perf.data)，自动聚合折叠调用链，生成全交互式 CPU/调用栈性能火焰图 (Flame Graph)",
+		Enabled:       true,
+		CreatedAt:     time.Now(),
+		UpdatedAt:     time.Now(),
+	}
+
+	defaultRules := []*model.ChartScriptRule{defaultIostatRule, defaultSarDevRule, defaultBuddyInfoRule, defaultVmstatRule, defaultMeminfoRule, defaultIpcsRule, defaultMpstatRule, defaultInterruptsRule, defaultPerfRule}
 
 	rules, err := s.ListChartScripts()
 	if err == nil && len(rules) > 0 {

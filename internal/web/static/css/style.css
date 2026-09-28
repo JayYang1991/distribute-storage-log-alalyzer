@@ -3041,3 +3041,63 @@ th.sortable-th.sorted-desc .sort-indicator {
   color: var(--text-dim, #94a3b8);
 }
 
+/* ================= 性能火焰图 (Flame Graph) 专属样式 ================= */
+
+.flame-row {
+  position: relative;
+  height: 20px;
+  margin-bottom: 1px;
+}
+
+.flame-block {
+  position: absolute;
+  height: 19px;
+  box-sizing: border-box;
+  border-radius: 2px;
+  cursor: pointer;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 11px;
+  line-height: 19px;
+  padding: 0 4px;
+  color: #fff;
+  border: 1px solid rgba(0, 0, 0, 0.25);
+  transition: opacity 0.15s ease, transform 0.1s ease;
+  user-select: none;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.flame-block:hover {
+  outline: 1.5px solid #ffffff;
+  z-index: 20;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+  transform: translateY(-1px);
+}
+
+.flame-block.highlight {
+  outline: 2px solid #f43f5e !important;
+  background-color: #e11d48 !important;
+  z-index: 10;
+  box-shadow: 0 0 10px rgba(244, 63, 94, 0.7);
+}
+
+.flame-block.dimmed {
+  opacity: 0.35;
+}
+
+#chart-flamegraph-viewport::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+#chart-flamegraph-viewport::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.15);
+  border-radius: 3px;
+}
+
+#chart-flamegraph-viewport::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.3);
+}
+
+

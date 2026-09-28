@@ -88,3 +88,31 @@ go build -o bin/convert_rules tools/convert_rules.go
 3. 方式 A（标准导入）：选择生成的 `rules_noise.csv` 文件。
 4. 方式 B（原生兼容）：亦可**直接选择上传原始配置 JSON 文件**，系统消噪导入接口已具备原生自适应解析能力，将自动提取 `settings.unmatched_log_exclude_patterns` 并完成入库！
 5. 导入成功后，消噪引擎即刻刷新全局白名单索引，后续诊断与单日志文件推演时自动过滤对应的良性日志噪声。
+
+---
+
+# Linux perf 性能分析与调用栈火焰图生成工具 (perf_flamegraph.py)
+
+本目录提供面向 Linux `perf` 工具采样文件的独立解析与交互式火焰图生成工具 [`tools/perf_flamegraph.py`](file:///home/jackwillsion386/distribute-storage-log-alalyzer/tools/perf_flamegraph.py)。
+
+## 🌟 核心特性
+- **支持多种格式输入**：
+  1. `perf script` 导出的多行采样调用栈文本（自动识别进程名并完成 Root-to-Leaf 调用链逆序重构）；
+  2. Brendan Gregg `stackcollapse` 折叠栈文本（格式如 `swapper;start_kernel;default_idle 500`）。
+- **支持多种格式输出**：
+  1. **标准 JSON 格式**：输出符合系统图表渲染规范的 `FlameGraphNode` 层级树与 Top 20 热点函数；
+  2. **自包含交互式 HTML 火焰图**：无需依赖外部网络或第三方库，双击 HTML 即可在浏览器中交互式缩放下钻（Click-to-Zoom）、实时符号搜索过滤、Tooltip 提示以及查看 Top 20 热点函数排行。
+
+## 快速使用示例
+
+```bash
+# 1. 导出 Flame Graph JSON 数据
+python3 tools/perf_flamegraph.py perf.script -o flamegraph.json
+
+# 2. 生成自包含离线交互式 HTML 火焰图（直接双击浏览器查看）
+python3 tools/perf_flamegraph.py perf.script --html -o flamegraph.html
+
+# 3. 将折叠栈转换为交互式 HTML 火焰图
+python3 tools/perf_flamegraph.py folded_stacks.txt --html -o flamegraph.html
+```
+

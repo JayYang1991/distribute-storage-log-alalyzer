@@ -2867,6 +2867,63 @@
           <!-- 默认收起的突变详情清单抽屉 -->
           <div id="chart-anomalies-chips" style="display: none; max-height: 90px; overflow-y: auto; gap: 6px; flex-wrap: wrap; margin-top: 8px; padding-top: 6px; border-top: 1px dashed rgba(239,68,68,0.2);"></div>
         </div>
+
+        <!-- 🔥 火焰图专属控制栏 (在 view_mode === 'flamegraph' 时展示) -->
+        <div id="chart-flamegraph-controls" style="display: none; flex-shrink: 0; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; background: rgba(15, 23, 42, 0.6); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 6px 12px;">
+          <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+            <div style="display: flex; align-items: center; gap: 6px;">
+              <input type="text" id="chart-flame-search-input" class="form-control form-control-sm" placeholder="🔍 搜索函数/符号 (如 vfs_read, malloc)..." style="width: 260px;" oninput="app.onFlameSearchInput(event)">
+              <button type="button" class="btn btn-secondary btn-xs" onclick="app.clearFlameSearch()" title="清空搜索">✕</button>
+            </div>
+            <span id="chart-flame-search-badge" style="font-size: 11px; color: var(--text-dim);"></span>
+          </div>
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <button type="button" class="btn btn-secondary btn-xs" id="btn-flame-reset-zoom" onclick="app.resetFlameZoom()" title="还原至全景根调用栈">
+              ↩ 重置缩放
+            </button>
+            <button type="button" class="btn btn-secondary btn-xs" id="btn-flame-toggle-view" onclick="app.toggleFlameViewDirection()" title="切换火焰图(底向上)与冰柱图(顶向下)">
+              🔄 切换冰柱/火焰模式
+            </button>
+            <button type="button" class="btn btn-secondary btn-xs" id="btn-flame-toggle-hotfuncs" onclick="app.toggleFlameHotFuncsDrawer()" title="展开/收起 Top 性能热点函数排行榜">
+              📊 热点函数排行 ▾
+            </button>
+          </div>
+        </div>
+
+        <!-- 🔥 火焰图核心画布与交互区 (在 view_mode === 'flamegraph' 时展示) -->
+        <div id="chart-flamegraph-wrapper" style="display: none; flex: 1; min-height: 320px; flex-direction: column; gap: 8px; position: relative; overflow: hidden; background: #060911; border: 1px solid var(--border-color); border-radius: var(--radius-sm);">
+          <div id="chart-flamegraph-viewport" style="flex: 1; position: relative; overflow: auto; padding: 12px; box-sizing: border-box;">
+            <!-- 动态渲染层级矩形 -->
+          </div>
+          <!-- 悬浮提示 -->
+          <div id="chart-flamegraph-tooltip" style="display: none; position: fixed; z-index: 100; background: rgba(15, 23, 42, 0.96); border: 1px solid #38bdf8; border-radius: 6px; padding: 8px 12px; font-size: 12px; pointer-events: none; box-shadow: 0 4px 20px rgba(0,0,0,0.6); max-width: 420px; backdrop-filter: blur(8px);"></div>
+        </div>
+
+        <!-- 📊 Top 性能热点函数抽屉面板 -->
+        <div id="chart-flame-hotfuncs-drawer" style="display: none; flex-shrink: 0; max-height: 220px; overflow-y: auto; background: rgba(15, 23, 42, 0.95); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: var(--radius-sm); padding: 8px 12px; font-size: 12px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+            <div style="display: flex; align-items: center; gap: 6px;">
+              <span style="font-size: 13px;">📊</span>
+              <span style="font-weight: 600; color: #f1f5f9;">Top 20 性能热点函数排行榜</span>
+              <span style="font-size: 11px; color: var(--text-dim);">(点击函数名可快速在火焰图中高亮定位)</span>
+            </div>
+            <button type="button" class="btn-modal-action" style="font-size: 10px; padding: 1px 6px;" onclick="app.toggleFlameHotFuncsDrawer()">✕</button>
+          </div>
+          <table class="table" style="width: 100%; font-size: 11px; margin-bottom: 0;">
+            <thead>
+              <tr style="color: var(--text-dim);">
+                <th style="width: 40px;">#</th>
+                <th>函数名称</th>
+                <th>模块/库</th>
+                <th style="width: 110px;">自身采样 (Self)</th>
+                <th style="width: 90px;">自身占比</th>
+                <th style="width: 110px;">总采样 (Total)</th>
+                <th style="width: 90px;">总占比</th>
+              </tr>
+            </thead>
+            <tbody id="chart-flame-hotfuncs-tbody"></tbody>
+          </table>
+        </div>
       </div>
 
       <div class="modal-footer" style="flex-shrink: 0; padding: 10px 18px; border-top: 1px solid var(--border-color); display: flex; justify-content: space-between; align-items: center;">

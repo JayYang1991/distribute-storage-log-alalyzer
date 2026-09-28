@@ -1153,25 +1153,57 @@ type ChartHeatmapData struct {
 	CoreSummaries   []ChartCoreSummary `json:"core_summaries,omitempty"`   // 全核统计汇总，支持前端 0ms 即时排序与根因占比
 }
 
+// FlameGraphNode 火焰图单节点树结构
+type FlameGraphNode struct {
+	Name        string            `json:"name"`                   // 符号/函数名，如 "vfs_write", "fio"
+	Value       int64             `json:"value"`                  // 总采样数 (含自身与子调用)
+	Self        int64             `json:"self"`                   // 自身采样数 (仅当前函数占用)
+	Children    []*FlameGraphNode `json:"children,omitempty"`     // 子调用栈数组
+	Percent     float64           `json:"percent,omitempty"`      // 占全局总采样的百分比 (0~100)
+	SelfPercent float64           `json:"self_percent,omitempty"` // 自身采样占全局的百分比
+	Module      string            `json:"module,omitempty"`       // 所属内核模块或动态库 (如 "[kernel.kallsyms]", "libc.so")
+}
+
+// FlameGraphHotFunc 性能热点函数条目
+type FlameGraphHotFunc struct {
+	Name         string  `json:"name"`          // 函数名
+	Module       string  `json:"module"`        // 所属模块或库
+	SelfSamples  int64   `json:"self_samples"`  // 自身采样数 (Self Time)
+	SelfPercent  float64 `json:"self_percent"`  // 自身占比 (%)
+	TotalSamples int64   `json:"total_samples"` // 总采样数 (Total Time)
+	TotalPercent float64 `json:"total_percent"` // 总占比 (%)
+}
+
+// ChartFlamegraphData 火焰图全景数据载荷
+type ChartFlamegraphData struct {
+	Root         *FlameGraphNode     `json:"root"`                    // 根节点
+	TotalSamples int64               `json:"total_samples"`           // 总采样样本数
+	MaxDepth     int                 `json:"max_depth"`               // 最大栈深度
+	EventName    string              `json:"event_name,omitempty"`    // 采样事件 (如 "cycles", "cpu-clock")
+	TopFunctions []FlameGraphHotFunc `json:"top_functions,omitempty"` // Top 热点函数排行榜
+	Processes    []string            `json:"processes,omitempty"`     // 涉及的进程/命令列表 (COMM)
+}
+
 // ChartDataResponse 完整的时序图表响应数据载荷
 type ChartDataResponse struct {
-	Title        string            `json:"title"`                    // 图表主标题
-	Description  string            `json:"description,omitempty"`    // 图表辅助描述
-	XAxis        ChartXAxis        `json:"x_axis"`                   // 横坐标定义
-	Series       []ChartSeries     `json:"series"`                   // 指标系列数据
-	Groups       []ChartGroupMeta  `json:"groups,omitempty"`         // 指标分组元数据列表
-	Anomalies    []ChartAnomaly    `json:"anomalies,omitempty"`      // 识别出的突变异常事件列表
-	TotalPoints  int               `json:"total_points"`             // 原始全量点位总数
-	Downsampled  bool              `json:"downsampled"`              // 是否经过了框架自动极值降采样
-	Resolution   string            `json:"resolution,omitempty"`     // 当前分辨率描述 (如 "降采样全景 (1500点)" 或 "高精原始秒级点位")
-	StartTime    string            `json:"start_time,omitempty"`     // 当前视口起始时间
-	EndTime      string            `json:"end_time,omitempty"`       // 当前视口结束时间
-	MatchedFile  string            `json:"matched_file,omitempty"`   // 命中的日志文件相对路径
-	ScriptRuleID string            `json:"script_rule_id,omitempty"` // 执行的脚本规则ID
-	Heatmap      *ChartHeatmapData `json:"heatmap,omitempty"`        // 多核 CPU 时序热力图及分位数概览
-	SelectedCore string            `json:"selected_core,omitempty"`   // 当前下钻的特定单核标识 (如 "cpu37")
-	ViewMode     string            `json:"view_mode,omitempty"`       // 建议或当前展示模式 ("heatmap" | "line")
-	TimeFormat   string            `json:"time_format,omitempty"`     // 原始日志时间制式 ("12h" | "24h")
+	Title        string               `json:"title"`                    // 图表主标题
+	Description  string               `json:"description,omitempty"`    // 图表辅助描述
+	XAxis        ChartXAxis           `json:"x_axis"`                   // 横坐标定义
+	Series       []ChartSeries        `json:"series"`                   // 指标系列数据
+	Groups       []ChartGroupMeta     `json:"groups,omitempty"`         // 指标分组元数据列表
+	Anomalies    []ChartAnomaly       `json:"anomalies,omitempty"`      // 识别出的突变异常事件列表
+	TotalPoints  int                  `json:"total_points"`             // 原始全量点位总数
+	Downsampled  bool                 `json:"downsampled"`              // 是否经过了框架自动极值降采样
+	Resolution   string               `json:"resolution,omitempty"`     // 当前分辨率描述 (如 "降采样全景 (1500点)" 或 "高精原始秒级点位")
+	StartTime    string               `json:"start_time,omitempty"`     // 当前视口起始时间
+	EndTime      string               `json:"end_time,omitempty"`       // 当前视口结束时间
+	MatchedFile  string               `json:"matched_file,omitempty"`   // 命中的日志文件相对路径
+	ScriptRuleID string               `json:"script_rule_id,omitempty"` // 执行的脚本规则ID
+	Heatmap      *ChartHeatmapData    `json:"heatmap,omitempty"`        // 多核 CPU 时序热力图及分位数概览
+	Flamegraph   *ChartFlamegraphData `json:"flamegraph,omitempty"`     // 调用栈火焰图全景数据
+	SelectedCore string               `json:"selected_core,omitempty"`   // 当前下钻的特定单核标识 (如 "cpu37")
+	ViewMode     string               `json:"view_mode,omitempty"`       // 建议或当前展示模式 ("heatmap" | "line" | "flamegraph")
+	TimeFormat   string               `json:"time_format,omitempty"`     // 原始日志时间制式 ("12h" | "24h")
 }
 
 // SuggestedAction AI 建议的可执行专家处置行动

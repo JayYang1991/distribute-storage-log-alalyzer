@@ -23,6 +23,9 @@ import (
 
 func init() {
 	gob.Register(model.ChartDataResponse{})
+	gob.Register(model.ChartFlamegraphData{})
+	gob.Register(model.FlameGraphNode{})
+	gob.Register(model.FlameGraphHotFunc{})
 }
 
 const (

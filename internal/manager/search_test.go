@@ -3,6 +3,7 @@ package manager
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -199,5 +200,92 @@ func TestFileContentPagingAndHasMore(t *testing.T) {
 	}
 	if data2["has_more"] != false {
 		t.Errorf("已到文件末尾 has_more 预期为 false，实际: %v", data2["has_more"])
+	}
+}
+
+func TestSingleFileLargeSearchAndLastLineLoop(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("", "large_search_*")
+	if err != nil {
+		t.Fatalf("创建临时目录失败: %v", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	cfg := config.DefaultConfig()
+	cfg.DataDir = tmpDir
+	st, err := store.NewStore(cfg)
+	if err != nil {
+		t.Fatalf("创建 Store 失败: %v", err)
+	}
+	defer st.Close()
+
+	srv := NewServer(cfg, st, nil)
+	adminUser, _ := st.GetUserByUsername("admin")
+	testToken := "test-session-large-001"
+	srv.sessions.Store(testToken, adminUser.Username)
+
+	extractDir := filepath.Join(tmpDir, "extracted", "arc-large-01")
+	_ = os.MkdirAll(extractDir, 0755)
+
+	// 生成 3000 行日志，其中偶数行包含 TARGET_KEYWORD，共 1500 处匹配 (超过原 1000 上限)
+	// 第 2 行为首个匹配行，第 3000 行为末尾最后一个匹配行
+	var buf bytes.Buffer
+	for i := 1; i <= 3000; i++ {
+		if i%2 == 0 {
+			buf.WriteString(fmt.Sprintf("%05d: 2026-09-28 10:00:00 [ERROR] disk timeout TARGET_KEYWORD task-%d\n", i, i))
+		} else {
+			buf.WriteString(fmt.Sprintf("%05d: 2026-09-28 10:00:00 [INFO] normal heartbeat task-%d\n", i, i))
+		}
+	}
+	_ = os.WriteFile(filepath.Join(extractDir, "storage.log"), buf.Bytes(), 0644)
+
+	archive := &model.LogArchive{
+		ID:          "arc-large-01",
+		Filename:    "storage.tar.gz",
+		Username:    adminUser.Username,
+		UserID:      adminUser.ID,
+		Format:      "tar.gz",
+		Status:      "ready",
+		ExtractPath: extractDir,
+		UploadTime:  time.Now(),
+	}
+	_ = st.SaveArchive(archive)
+
+	// 单文件全量检索 (page=1, page_size=20000)
+	q := model.SearchQuery{
+		ArchiveID: archive.ID,
+		Keyword:   "TARGET_KEYWORD",
+		FilePath:  "storage.log",
+		Page:      1,
+		PageSize:  20000,
+	}
+	body, _ := json.Marshal(q)
+	req := httptest.NewRequest(http.MethodPost, "/api/search", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+testToken)
+	w := httptest.NewRecorder()
+
+	srv.handleSearch(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("单文件全量搜索预期 200，实际: %d, body: %s", w.Code, w.Body.String())
+	}
+
+	var resp model.SearchResponse
+	_ = json.Unmarshal(w.Body.Bytes(), &resp)
+
+	if resp.TotalHits != 1500 {
+		t.Fatalf("单文件搜索总命中数预期 1500 处，实际得到: %d (可能被截断)", resp.TotalHits)
+	}
+	if len(resp.Hits) != 1500 {
+		t.Fatalf("单文件大配额检索返回 hits 预期 1500 处，实际得到: %d", len(resp.Hits))
+	}
+
+	// 验证第 1 个匹配行与最后一个匹配行
+	firstHit := resp.Hits[0]
+	lastHit := resp.Hits[len(resp.Hits)-1]
+
+	if firstHit.LineNumber != 2 {
+		t.Errorf("首个匹配行号预期为 2，实际为: %d", firstHit.LineNumber)
+	}
+	if lastHit.LineNumber != 3000 {
+		t.Errorf("全文件最后一个匹配行号预期为 3000，实际为: %d", lastHit.LineNumber)
 	}
 }

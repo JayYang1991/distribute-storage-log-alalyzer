@@ -195,9 +195,17 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 	searchCtx, cancelSearch := context.WithCancel(ctx)
 	defer cancelSearch()
 
+	limitHits := maxCollectedHits
+	limitPerFile := maxPerFileHits
+	if q.FilePath != "" {
+		// 单文件专属搜索时，放宽预算上限至 20,000 条，确保全文件末尾匹配项不被截断丢弃且支持深分页
+		limitHits = 20000
+		limitPerFile = 20000
+	}
+
 	taskChan := make(chan searchTask, 256)
 	var remainingHits atomic.Int64
-	remainingHits.Store(int64(maxCollectedHits))
+	remainingHits.Store(int64(limitHits))
 
 	// 生产者协程边遍历边投递，遭遇上下文取消或全局熔断时立即终止遍历
 	go func() {
@@ -261,8 +269,8 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 					return
 				}
 				allocHits := int(curRemain)
-				if allocHits > maxPerFileHits {
-					allocHits = maxPerFileHits
+				if allocHits > limitPerFile {
+					allocHits = limitPerFile
 				}
 
 				var hits []model.SearchHit
@@ -304,8 +312,8 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 		}
 		return allMatchedHits[i].LineNumber < allMatchedHits[j].LineNumber
 	})
-	if len(allMatchedHits) > maxCollectedHits {
-		allMatchedHits = allMatchedHits[:maxCollectedHits]
+	if len(allMatchedHits) > limitHits {
+		allMatchedHits = allMatchedHits[:limitHits]
 	}
 
 	if len(allMatchedHits) == 0 && len(fileSummaryMap) == 0 {
