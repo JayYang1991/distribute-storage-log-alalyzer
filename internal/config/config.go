@@ -120,7 +120,7 @@ func DefaultConfig() *Config {
 			Provider:            "ollama", // 支持 ollama, vllm, openai
 			BaseURL:             "http://127.0.0.1:11434/v1",
 			Model:               "deepseek-r1:70b",
-			TimeoutSec:          120,
+			TimeoutSec:          600,
 			AutoAnalyzeCritical: false,
 		},
 	}

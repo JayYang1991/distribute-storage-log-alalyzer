@@ -525,7 +525,7 @@
       document.getElementById("ai-cfg-baseurl").value = cfg.base_url || "http://127.0.0.1:11434/v1";
       document.getElementById("ai-cfg-model").value = cfg.model || "deepseek-r1:70b";
       document.getElementById("ai-cfg-apikey").value = cfg.api_key || "";
-      document.getElementById("ai-cfg-timeout").value = cfg.timeout_sec || 120;
+      document.getElementById("ai-cfg-timeout").value = cfg.timeout_sec || 600;
       document.getElementById("ai-cfg-auto-critical").checked = !!cfg.auto_analyze_critical;
 
       // 更新隔离归属徽标与重置按钮状态
@@ -612,7 +612,7 @@
     const baseURL = document.getElementById("ai-cfg-baseurl").value.trim();
     const model = document.getElementById("ai-cfg-model").value.trim();
     const apiKey = document.getElementById("ai-cfg-apikey").value.trim();
-    const timeoutSec = parseInt(document.getElementById("ai-cfg-timeout").value, 10) || 120;
+    const timeoutSec = parseInt(document.getElementById("ai-cfg-timeout").value, 10) || 600;
 
     const testBtn = document.getElementById("btn-ai-cfg-test");
     const testIcon = document.getElementById("btn-ai-cfg-test-icon");
@@ -727,7 +727,7 @@
     const baseURL = document.getElementById("ai-cfg-baseurl").value.trim();
     const model = document.getElementById("ai-cfg-model").value.trim();
     const apiKey = document.getElementById("ai-cfg-apikey").value.trim();
-    const timeoutSec = parseInt(document.getElementById("ai-cfg-timeout").value, 10) || 120;
+    const timeoutSec = parseInt(document.getElementById("ai-cfg-timeout").value, 10) || 600;
     const autoCrit = document.getElementById("ai-cfg-auto-critical").checked;
 
     const isAdmin = this.currentUser && this.currentUser.role === "admin";

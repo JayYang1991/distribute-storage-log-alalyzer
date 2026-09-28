@@ -1354,7 +1354,7 @@ type AIConfig struct {
 	BaseURL             string `json:"base_url"`              // 接口地址，如 http://localhost:11434/v1 或 https://api.deepseek.com/v1
 	APIKey              string `json:"api_key"`               // API 密钥 (本地 Ollama/vLLM 可为空)
 	Model               string `json:"model"`                 // 模型名称，如 deepseek-r1:70b, qwen2.5:72b, gpt-4o
-	TimeoutSec          int    `json:"timeout_sec"`           // 请求超时时间 (秒)，默认 120
+	TimeoutSec          int    `json:"timeout_sec"`           // 请求超时时间 (秒)，默认 600 (10分钟)
 	AutoAnalyzeCritical bool   `json:"auto_analyze_critical"`// 是否对 CRITICAL/FATAL 级别日志自动执行后台分析
 }
 

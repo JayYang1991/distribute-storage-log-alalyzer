@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -32,7 +33,7 @@ type Client struct {
 func NewClient(cfg model.AIConfig) *Client {
 	timeout := time.Duration(cfg.TimeoutSec) * time.Second
 	if timeout <= 0 {
-		timeout = 120 * time.Second
+		timeout = 600 * time.Second
 	}
 	return &Client{
 		cfg: cfg,
@@ -85,21 +86,22 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("外部大模型接口连接失败: %w", err)
+		return formatLLMNetworkError(err, c.getTimeoutSec(), 0)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("外部大模型返回异常状态码 (%d: %s)", resp.StatusCode, string(body))
+		return formatHTTPStatusError(resp.StatusCode, body, modelName)
 	}
 
 	// 读取 SSE 数据流
 	reader := bufio.NewReader(resp.Body)
+	receivedChunks := 0
 	for {
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return formatLLMNetworkError(ctx.Err(), c.getTimeoutSec(), receivedChunks)
 		default:
 		}
 
@@ -108,7 +110,7 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 			if err == io.EOF {
 				break
 			}
-			return err
+			return formatLLMNetworkError(err, c.getTimeoutSec(), receivedChunks)
 		}
 
 		line = strings.TrimSpace(line)
@@ -135,11 +137,13 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 				if len(sseResp.Choices) > 0 {
 					delta := sseResp.Choices[0].Delta
 					if delta.ReasoningContent != "" {
+						receivedChunks++
 						if err := onChunk(delta.ReasoningContent); err != nil {
 							return err
 						}
 					}
 					if delta.Content != "" {
+						receivedChunks++
 						if err := onChunk(delta.Content); err != nil {
 							return err
 						}
@@ -150,6 +154,75 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 	}
 
 	return nil
+}
+
+func (c *Client) getTimeoutSec() int {
+	if c.cfg.TimeoutSec > 0 {
+		return c.cfg.TimeoutSec
+	}
+	return 600
+}
+
+// formatLLMNetworkError 对底层 HTTP 通信与流式超时错误进行人类可读的高精度智能转译
+func formatLLMNetworkError(err error, timeoutSec int, receivedChunks int) error {
+	if err == nil {
+		return nil
+	}
+	errStr := err.Error()
+
+	// 1. 超时判定 (DeadlineExceeded / Client.Timeout)
+	if errors.Is(err, context.DeadlineExceeded) ||
+		strings.Contains(errStr, "Client.Timeout") ||
+		strings.Contains(errStr, "deadline exceeded") ||
+		strings.Contains(errStr, "timeout awaiting headers") {
+		if receivedChunks > 0 {
+			return fmt.Errorf("外部大模型推理超时 (已耗时超过 %d 秒，输出在接收中途中断)。外部模型生成内容过长或推理硬件吞吐算力不足。建议：1. 进入系统【AI 设置】将“单次推演超时时间”调大 (最大支持 1800 秒 / 30 分钟)；2. 提升模型运行宿主机的推理硬件规格或降低模型参数量 (底层错误: %w)", timeoutSec, err)
+		}
+		return fmt.Errorf("外部大模型响应超时 (等待首字响应已超过 %d 秒)。大模型服务端排队积压严重或首字推理计算过慢。建议：1. 进入系统【AI 设置】将“单次推演超时时间”调大 (最大支持 1800 秒 / 30 分钟)；2. 检查大模型服务负荷或改用更轻量快速的模型 (底层错误: %w)", timeoutSec, err)
+	}
+
+	// 2. 取消判定 (Canceled)
+	if errors.Is(err, context.Canceled) || strings.Contains(errStr, "context canceled") {
+		return fmt.Errorf("外部大模型交互连接被客户端或代理提前中断 (context canceled)。可能原因：1. 浏览器页面被刷新或诊断弹窗被关闭；2. 前置反向代理网关 (如 Nginx proxy_read_timeout 默认 60s) 提前切断了连接 (底层错误: %w)", err)
+	}
+
+	// 3. 网络连通性判定
+	if strings.Contains(errStr, "connection refused") {
+		return fmt.Errorf("无法连接至外部大模型服务: 目标端口未监听或服务未启动，请检查 BaseURL 配置与网络连通性 (底层错误: %w)", err)
+	}
+	if strings.Contains(errStr, "no such host") {
+		return fmt.Errorf("无法解析外部大模型域名: DNS 解析失败，请检查 BaseURL 配置与网络连通性 (底层错误: %w)", err)
+	}
+
+	return fmt.Errorf("外部大模型通信异常: %w", err)
+}
+
+// formatHTTPStatusError 对外部大模型服务返回的 HTTP 状态码进行场景化转译指导
+func formatHTTPStatusError(statusCode int, body []byte, modelName string) error {
+	bodyStr := strings.TrimSpace(string(body))
+	lowerBody := strings.ToLower(bodyStr)
+
+	switch statusCode {
+	case http.StatusBadRequest, http.StatusUnprocessableEntity: // 400, 422
+		if strings.Contains(lowerBody, "context_length") ||
+			strings.Contains(lowerBody, "context length") ||
+			strings.Contains(lowerBody, "maximum context") ||
+			(strings.Contains(lowerBody, "token") && strings.Contains(lowerBody, "exceed")) {
+			return fmt.Errorf("外部大模型上下文 Token 窗口超限 (%d: %s)。Prompt 长度超过了当前模型允许的最大上下文窗口，请减少单次诊断范围或选用支持更大上下文的模型 (如 32k/64k/128k)", statusCode, bodyStr)
+		}
+		return fmt.Errorf("外部大模型请求参数无效 (%d: %s)。请检查模型名称与请求参数配置", statusCode, bodyStr)
+	case http.StatusUnauthorized, http.StatusForbidden: // 401, 403
+		return fmt.Errorf("外部大模型身份鉴权失败 (%d: %s)。API Key 无效、已过期或缺少访问权限，请在【AI 设置】中检查 API Key", statusCode, bodyStr)
+	case http.StatusNotFound: // 404
+		return fmt.Errorf("外部大模型未找到目标服务或模型 (%d: %s)。模型名称 '%s' 不存在或 BaseURL 路径有误，请在【AI 设置】中核对", statusCode, bodyStr, modelName)
+	case http.StatusTooManyRequests: // 429
+		return fmt.Errorf("外部大模型请求频次超限或配额耗尽 (429: %s)。已触发服务商速率限制 (Rate Limit) 或账户余额已用尽，请稍后重试或检查账户额度", bodyStr)
+	default:
+		if statusCode >= 500 {
+			return fmt.Errorf("外部大模型服务端异常 (%d: %s)。模型后端服务崩溃或网关异常，请检查大模型部署服务状态", statusCode, bodyStr)
+		}
+		return fmt.Errorf("外部大模型返回异常状态码 (%d: %s)", statusCode, bodyStr)
+	}
 }
 
 
