@@ -800,8 +800,19 @@
                         <label class="form-label" style="font-weight: 600; color: #34d399; margin-bottom: 0;">📗 基准内部子包 / 正常节点 A *</label>
                         <button class="btn btn-secondary btn-xs" id="btn-reset-cascade-a" onclick="app.resetDiffSubCascade('a')" title="重置回到第 1 层目录重新选择" style="display: none; padding: 2px 6px; font-size: 11px;">↩ 重选</button>
                       </div>
+                      <!-- A 快速搜索子包/节点/路径输入框 -->
+                      <div style="position: relative;">
+                        <input type="text" class="form-control form-control-sm" id="diff-sub-search-a" placeholder="🔍 快速搜索子包/节点路径 (输入关键字直接匹配)..." oninput="app.onDiffSubSearchInput('a', this.value)" onfocus="app.onDiffSubSearchFocus('a')" style="font-family: monospace; font-size: 12px; padding-left: 28px;">
+                        <span style="position: absolute; left: 8px; top: 50%; transform: translateY(-50%); font-size: 12px; color: var(--text-dim); pointer-events: none;">🔍</span>
+                        <button type="button" id="btn-clear-sub-search-a" onclick="app.clearDiffSubSearch('a')" style="display: none; position: absolute; right: 8px; top: 50%; transform: translateY(-50%); background: none; border: none; color: var(--text-dim); cursor: pointer; font-size: 14px;">&times;</button>
+                        <div id="diff-sub-search-results-a" class="diff-search-dropdown" style="display: none;"></div>
+                      </div>
                       <div id="diff-sub-path-bar-a" style="display: none; font-size: 12px; padding: 6px 10px; background: rgba(52, 211, 153, 0.08); border: 1px solid rgba(52, 211, 153, 0.3); border-radius: 4px; color: #34d399; word-break: break-all;">
                         选定路径: <strong id="diff-sub-path-text-a">-</strong>
+                      </div>
+                      <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 2px;">
+                        <span style="font-size: 11px; color: var(--text-dim);">或按层级逐级下钻:</span>
+                        <span id="diff-sub-search-count-a" style="font-size: 11px; color: #34d399;"></span>
                       </div>
                       <!-- 动态多层级下拉框容器 -->
                       <div id="diff-sub-levels-a" style="display: flex; flex-direction: column; gap: 8px;">
@@ -816,8 +827,19 @@
                         <label class="form-label" style="font-weight: 600; color: #f87171; margin-bottom: 0;">📕 待测内部子包 / 故障节点 B *</label>
                         <button class="btn btn-secondary btn-xs" id="btn-reset-cascade-b" onclick="app.resetDiffSubCascade('b')" title="重置回到第 1 层目录重新选择" style="display: none; padding: 2px 6px; font-size: 11px;">↩ 重选</button>
                       </div>
+                      <!-- B 快速搜索子包/节点/路径输入框 -->
+                      <div style="position: relative;">
+                        <input type="text" class="form-control form-control-sm" id="diff-sub-search-b" placeholder="🔍 快速搜索子包/节点路径 (输入关键字直接匹配)..." oninput="app.onDiffSubSearchInput('b', this.value)" onfocus="app.onDiffSubSearchFocus('b')" style="font-family: monospace; font-size: 12px; padding-left: 28px;">
+                        <span style="position: absolute; left: 8px; top: 50%; transform: translateY(-50%); font-size: 12px; color: var(--text-dim); pointer-events: none;">🔍</span>
+                        <button type="button" id="btn-clear-sub-search-b" onclick="app.clearDiffSubSearch('b')" style="display: none; position: absolute; right: 8px; top: 50%; transform: translateY(-50%); background: none; border: none; color: var(--text-dim); cursor: pointer; font-size: 14px;">&times;</button>
+                        <div id="diff-sub-search-results-b" class="diff-search-dropdown" style="display: none;"></div>
+                      </div>
                       <div id="diff-sub-path-bar-b" style="display: none; font-size: 12px; padding: 6px 10px; background: rgba(248, 113, 113, 0.08); border: 1px solid rgba(248, 113, 113, 0.3); border-radius: 4px; color: #f87171; word-break: break-all;">
                         选定路径: <strong id="diff-sub-path-text-b">-</strong>
+                      </div>
+                      <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 2px;">
+                        <span style="font-size: 11px; color: var(--text-dim);">或按层级逐级下钻:</span>
+                        <span id="diff-sub-search-count-b" style="font-size: 11px; color: #f87171;"></span>
                       </div>
                       <!-- 动态多层级下拉框容器 -->
                       <div id="diff-sub-levels-b" style="display: flex; flex-direction: column; gap: 8px;">
@@ -846,7 +868,17 @@
                   </div>
                   <!-- 选择日志文件 -->
                   <div class="form-group" style="margin-bottom: 0;">
-                    <label class="form-label" style="font-weight: 600; color: #a78bfa;">📄 选择目标日志文件 *</label>
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                      <label class="form-label" style="font-weight: 600; color: #a78bfa; margin-bottom: 0;">📄 选择目标日志文件 *</label>
+                      <span id="diff-timerange-file-count" style="font-size: 11px; color: var(--text-dim);"></span>
+                    </div>
+                    <!-- 日志文件快速搜索过滤输入框 -->
+                    <div style="position: relative; margin-bottom: 6px;">
+                      <input type="text" class="form-control form-control-sm" id="diff-timerange-file-search" placeholder="🔍 快速搜索日志文件路径 (输入关键字过滤，如 ceph, osd, error)..." oninput="app.filterDiffTimerangeFiles(this.value)" style="font-family: monospace; font-size: 12px; padding-left: 28px;">
+                      <span style="position: absolute; left: 8px; top: 50%; transform: translateY(-50%); font-size: 12px; color: var(--text-dim); pointer-events: none;">🔍</span>
+                      <button type="button" id="diff-timerange-file-clear-btn" onclick="app.clearDiffTimerangeFileSearch()" style="display: none; position: absolute; right: 8px; top: 50%; transform: translateY(-50%); background: none; border: none; color: var(--text-dim); cursor: pointer; font-size: 14px;">&times;</button>
+                      <div id="diff-timerange-file-search-results" class="diff-search-dropdown" style="display: none;"></div>
+                    </div>
                     <select class="form-control" id="diff-timerange-file" onchange="app.onDiffTimerangeFileChange()" style="font-family: monospace; font-size: 12.5px;">
                       <option value="">-- 请先选择日志归档包 --</option>
                     </select>

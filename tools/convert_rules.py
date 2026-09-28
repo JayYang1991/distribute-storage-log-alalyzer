@@ -2,13 +2,18 @@
 # -*- coding: utf-8 -*-
 
 """
-分布式存储日志分析系统 - 故障匹配特征规则转换工具
-支持将类似 testdata/test_diagnose_rules.json 的诊断配置提取并转换为可直接在 Web 界面导入的 CSV / JSON 规则库文件。
+分布式存储日志分析系统 - 故障匹配特征规则与误报过滤转换工具
+支持将类似 testdata/test_diagnose_and_noise_rules.json 的诊断与消噪配置提取并转换为可直接在 Web 界面导入的 CSV / JSON 规则库文件。
 
 用法示例:
-    python3 tools/convert_rules.py -i testdata/test_diagnose_rules.json -o testdata/rules.csv
-    python3 tools/convert_rules.py -i testdata/test_diagnose_rules.json -s BLOCK
-    python3 tools/convert_rules.py -i testdata/test_diagnose_rules.json --format json
+    # 1. 基础转换（默认同时导出诊断规则与误报规则）
+    python3 tools/convert_rules.py -i testdata/test_diagnose_and_noise_rules.json -o testdata/rules.csv
+
+    # 2. 仅转换误报与假告警过滤规则
+    python3 tools/convert_rules.py -i testdata/test_diagnose_and_noise_rules.json -t noise -o testdata/noise_rules.csv
+
+    # 3. 指定组件分类与输出格式为 JSON
+    python3 tools/convert_rules.py -i testdata/test_diagnose_and_noise_rules.json -s INDEX --format json
 """
 
 import argparse
@@ -60,6 +65,49 @@ def infer_storage_type(rule_id: str, rule_name: str, default_type: str = "") -> 
     return "Generic"
 
 
+def infer_storage_type_from_filter(filter_pattern: str, default_type: str = "") -> str:
+    r"""从初筛正则 (如 \[(WARN|ERR|ERROR|WARNING)\].*\[INDEX\]) 中智能提取存储组件"""
+    if default_type:
+        return default_type
+    if not filter_pattern:
+        return "ALL"
+
+    matches = re.findall(r"\\?\[([A-Za-z0-9_]+)\\?\]", filter_pattern)
+    for tag in matches:
+        upper = tag.upper()
+        if upper not in ("WARN", "WARNING", "ERR", "ERROR", "INFO", "FATAL", "DEBUG"):
+            return upper
+
+    lower = filter_pattern.lower()
+    if "index" in lower:
+        return "INDEX"
+    if "block" in lower:
+        return "BLOCK"
+    if "cache" in lower:
+        return "CACHE"
+    if "ceph" in lower or "osd" in lower:
+        return "Ceph"
+    if "hdfs" in lower:
+        return "HDFS"
+    if "minio" in lower or "s3" in lower:
+        return "MinIO"
+    if "gluster" in lower:
+        return "GlusterFS"
+    return "ALL"
+
+
+def extract_noise_reason(pattern: str, storage_type: str = "") -> str:
+    """智能提炼误报/假告警免检原因"""
+    clean_pat = pattern.strip()
+    match = re.match(r"^([a-zA-Z0-9_]{3,})", clean_pat)
+    func_name = match.group(1) if match else ""
+
+    prefix = f"[{storage_type}] " if storage_type and storage_type != "ALL" else ""
+    if func_name:
+        return f"{prefix}过滤已知良性误报与抑制打印日志: {func_name}"
+    return f"{prefix}未匹配日志排除模式 (假告警/误报过滤)"
+
+
 def convert_conclusion_placeholders(conclusion: str, mappings: dict) -> str:
     """
     将 JSON 规则 conclusion 中的变量占位符转换为分析系统支持的标准占位符:
@@ -82,7 +130,6 @@ def convert_conclusion_placeholders(conclusion: str, mappings: dict) -> str:
         else:
             return f"${{{content}}}"
 
-    # 使用原子替换，避免先替换 _raw 产生 ${var} 后又被二次替换成 $${map:var}
     return re.sub(r"(?<!\$)\{([a-zA-Z0-9_]+)\}", replacer, conclusion)
 
 
@@ -108,8 +155,14 @@ def extract_suggestion(conclusion: str, explicit_suggestion: str = "", mappings:
     return "请根据诊断结论排查对应存储组件与 I/O 链路状态"
 
 
-def parse_rules_file(file_path: str, default_storage_type: str = "", default_file_pattern: str = "*"):
-    """解析输入的规则 JSON 文件"""
+def parse_rules_file(
+    file_path: str,
+    target_type: str = "all",
+    default_storage_type: str = "",
+    default_file_pattern: str = "*",
+    noise_match_type: str = "regex"
+):
+    """解析输入的规则 JSON 文件，提取诊断规则与误报过滤规则"""
     encodings = ["utf-8-sig", "utf-8", "gb18030", "gbk"]
     data = None
     for enc in encodings:
@@ -123,8 +176,9 @@ def parse_rules_file(file_path: str, default_storage_type: str = "", default_fil
     if data is None:
         raise ValueError(f"无法解析文件 {file_path}，请确认其为有效的 JSON 格式")
 
-    # 提取规则列表
+    # 1. 提取诊断规则列表
     rules_raw = []
+    settings_raw = {}
     if isinstance(data, list):
         rules_raw = data
     elif isinstance(data, dict):
@@ -140,127 +194,140 @@ def parse_rules_file(file_path: str, default_storage_type: str = "", default_fil
                     rules_raw = v
                     break
 
-    if not rules_raw:
-        raise ValueError(f"未能从 {file_path} 中找到包含规则的列表 (rules/data/items)")
+        if "settings" in data and isinstance(data["settings"], dict):
+            settings_raw = data["settings"]
+        elif "config" in data and isinstance(data["config"], dict):
+            settings_raw = data["config"]
+        elif "unmatched_log_exclude_patterns" in data:
+            settings_raw = data
 
-    converted_rules = []
-    for idx, r in enumerate(rules_raw, start=1):
-        rule_id = str(r.get("id") or f"rule_{idx}").strip()
-        rule_name = str(r.get("name") or rule_id).strip()
-        storage_type = str(r.get("storage_type") or infer_storage_type(rule_id, rule_name, default_storage_type)).strip()
-        severity = normalize_severity(r.get("severity") or r.get("level") or "CRITICAL")
-        file_path_pattern = str(r.get("file_path_pattern") or r.get("file_pattern") or default_file_pattern).strip()
+    converted_diagnose = []
+    if target_type != "noise" and rules_raw:
+        for idx, r in enumerate(rules_raw, start=1):
+            rule_id = str(r.get("id") or f"rule_{idx}").strip()
+            rule_name = str(r.get("name") or rule_id).strip()
+            storage_type = str(r.get("storage_type") or infer_storage_type(rule_id, rule_name, default_storage_type)).strip()
+            severity = normalize_severity(r.get("severity") or r.get("level") or "CRITICAL")
+            file_path_pattern = str(r.get("file_path_pattern") or r.get("file_pattern") or default_file_pattern).strip()
 
-        # 提取匹配特征 (支持 patterns 数组或单个 pattern 字段)
-        patterns = []
-        if "patterns" in r and isinstance(r["patterns"], list):
-            patterns = [str(p) for p in r["patterns"] if str(p).strip()]
-        elif "pattern" in r and str(r["pattern"]).strip():
-            patterns = [str(r["pattern"]).strip()]
+            patterns = []
+            if "patterns" in r and isinstance(r["patterns"], list):
+                patterns = [str(p) for p in r["patterns"] if str(p).strip()]
+            elif "pattern" in r and str(r["pattern"]).strip():
+                patterns = [str(r["pattern"]).strip()]
 
-        if not patterns:
-            continue
-
-        options = r.get("options") or {}
-        ignore_case = bool(options.get("ignore_case", False))
-
-        mappings = r.get("mappings") or r.get("value_mapping") or {}
-        conclusion = str(r.get("conclusion") or r.get("description") or "").strip()
-        description = convert_conclusion_placeholders(conclusion, mappings)
-        suggestion = extract_suggestion(conclusion, str(r.get("suggestion") or ""), mappings=mappings)
-
-        # 序列化 mappings 字典为 JSON 字符串
-        mapping_str = ""
-        if mappings:
-            mapping_str = json.dumps(mappings, ensure_ascii=False)
-
-        # 每个 pattern 生成一条规则，多条时附带序号
-        for p_idx, raw_pattern in enumerate(patterns, start=1):
-            pattern = raw_pattern
-            if ignore_case and not pattern.startswith("(?i)"):
-                pattern = "(?i)" + pattern
-
-            # 自动检测是否正则
-            is_regex = bool(r.get("is_regex", True))
-            if not is_regex and re.search(r"[\(\)\[\]\\\|\.\*\+\?\^]", pattern):
-                is_regex = True
-
-            curr_name = rule_name
-            if len(patterns) > 1:
-                curr_name = f"{rule_name} (模式 {p_idx})"
-
-            if not curr_name.strip():
-                print(f"⚠️ 警告: 第 {idx} 条规则缺少名称！", file=sys.stderr)
-
-            if not pattern.strip():
-                print(f"⚠️ 警告: 规则【{curr_name}】缺少匹配特征，已跳过", file=sys.stderr)
+            if not patterns:
                 continue
 
-            # 校验正则表达式语法合法性
-            if is_regex:
+            options = r.get("options") or {}
+            ignore_case = bool(options.get("ignore_case", False))
+
+            mappings = r.get("mappings") or r.get("value_mapping") or {}
+            conclusion = str(r.get("conclusion") or r.get("description") or "").strip()
+            description = convert_conclusion_placeholders(conclusion, mappings)
+            suggestion = extract_suggestion(conclusion, str(r.get("suggestion") or ""), mappings=mappings)
+
+            mapping_str = ""
+            if mappings:
+                mapping_str = json.dumps(mappings, ensure_ascii=False)
+
+            for p_idx, raw_pattern in enumerate(patterns, start=1):
+                pattern = raw_pattern
+                if ignore_case and not pattern.startswith("(?i)"):
+                    pattern = "(?i)" + pattern
+
+                is_regex = bool(r.get("is_regex", True))
+                if not is_regex and re.search(r"[\(\)\[\]\\\|\.\*\+\?\^]", pattern):
+                    is_regex = True
+
+                curr_name = rule_name
+                if len(patterns) > 1:
+                    curr_name = f"{rule_name} (模式 {p_idx})"
+
+                if not curr_name.strip():
+                    print(f"⚠️ 警告: 第 {idx} 条规则缺少名称！", file=sys.stderr)
+
+                if not pattern.strip():
+                    print(f"⚠️ 警告: 规则【{curr_name}】缺少匹配特征，已跳过", file=sys.stderr)
+                    continue
+
+                if is_regex:
+                    try:
+                        re.compile(pattern)
+                    except re.error as re_err:
+                        print(f"⚠️ 警告: 规则【{curr_name}】正则表达式可能不合法: {re_err}", file=sys.stderr)
+
+                layer = int(r.get("layer", 0)) if str(r.get("layer", "")).isdigit() else 0
+                role = str(r.get("role", "")).strip().lower()
+                if layer <= 0 or not role:
+                    comb = f"{curr_name} {pattern} {storage_type} {description}".lower()
+                    if any(k in comb for k in ["buffer i/o", "medium error", "bad sector", "smart", "disk", "drive timeout", "nic ", "掉盘", "硬件"]):
+                        inferred_layer, inferred_role = 1, "origin"
+                    elif any(k in comb for k in ["scsi", "out of memory", "oom", "kernel", "hung_task"]):
+                        inferred_layer, inferred_role = 2, "origin"
+                    elif any(k in comb for k in ["task blocked", "read-only", "remounted", "mount", "client"]):
+                        inferred_layer, inferred_role = 5, "symptom"
+                    elif any(k in comb for k in ["qos", "token", "concur", "throttle", "限流", "vaai", "timeout", "超时"]):
+                        inferred_layer, inferred_role = 4, "symptom"
+                    else:
+                        inferred_layer, inferred_role = 3, "origin"
+
+                    if layer <= 0:
+                        layer = inferred_layer
+                    if not role:
+                        role = inferred_role
+
+                converted_diagnose.append({
+                    "name": curr_name,
+                    "storage_type": storage_type,
+                    "severity": severity,
+                    "pattern": pattern,
+                    "is_regex": is_regex,
+                    "file_path_pattern": file_path_pattern,
+                    "description": description,
+                    "suggestion": suggestion,
+                    "enabled": bool(r.get("enabled", True)),
+                    "value_mapping": mapping_str,
+                    "layer": layer,
+                    "role": role
+                })
+
+    # 2. 提取误报与假告警过滤规则
+    converted_noise = []
+    exclude_patterns = settings_raw.get("unmatched_log_exclude_patterns") or []
+    if target_type != "diagnose" and isinstance(exclude_patterns, list) and exclude_patterns:
+        filter_pattern = str(settings_raw.get("unmatched_log_filter_pattern") or "")
+        noise_storage_type = infer_storage_type_from_filter(filter_pattern, default_storage_type)
+        m_type = noise_match_type or "regex"
+
+        for idx, pat in enumerate(exclude_patterns, start=1):
+            p = str(pat).strip()
+            if not p:
+                continue
+
+            if m_type == "regex":
                 try:
-                    re.compile(pattern)
+                    re.compile(p)
                 except re.error as re_err:
-                    print(f"⚠️ 警告: 规则【{curr_name}】正则表达式可能不合法: {re_err} (导入系统时将被严格校验拦截)", file=sys.stderr)
+                    print(f"⚠️ 警告: 误报模式 [{idx}] 正则语法可能不合法: {p} ({re_err})", file=sys.stderr)
 
-            # 智能推断架构分层 (Layer 1~5: 1物理硬件层, 2系统内核层, 3持久化层, 4服务层, 5计算业务层) 与角色 (origin / symptom)
-            layer = int(r.get("layer", 0)) if str(r.get("layer", "")).isdigit() else 0
-            role = str(r.get("role", "")).strip().lower()
-            if layer <= 0 or not role:
-                comb = f"{curr_name} {pattern} {storage_type} {description}".lower()
-                if any(k in comb for k in ["buffer i/o", "medium error", "bad sector", "smart", "disk", "drive timeout", "nic ", "掉盘", "硬件"]):
-                    inferred_layer, inferred_role = 1, "origin"
-                elif any(k in comb for k in ["scsi", "out of memory", "oom", "kernel", "hung_task"]):
-                    inferred_layer, inferred_role = 2, "origin"
-                elif any(k in comb for k in ["task blocked", "read-only", "remounted", "mount", "client"]):
-                    inferred_layer, inferred_role = 5, "symptom"
-                elif any(k in comb for k in ["qos", "token", "concur", "throttle", "限流", "vaai", "timeout", "超时"]):
-                    inferred_layer, inferred_role = 4, "symptom"
-                else:
-                    inferred_layer, inferred_role = 3, "origin"
-
-                if layer <= 0:
-                    layer = inferred_layer
-                if not role:
-                    role = inferred_role
-
-            converted_rules.append({
-                "name": curr_name,
-                "storage_type": storage_type,
-                "severity": severity,
-                "pattern": pattern,
-                "is_regex": is_regex,
-                "file_path_pattern": file_path_pattern,
-                "description": description,
-                "suggestion": suggestion,
-                "enabled": bool(r.get("enabled", True)),
-                "value_mapping": mapping_str,
-                "layer": layer,
-                "role": role
+            reason = extract_noise_reason(p, noise_storage_type)
+            converted_noise.append({
+                "pattern": p,
+                "match_type": m_type,
+                "file_path_pattern": default_file_pattern,
+                "storage_type": noise_storage_type,
+                "reason": reason,
+                "enabled": True
             })
 
-    return converted_rules
+    return converted_diagnose, converted_noise
 
 
-def export_to_csv(rules, output_file: str, with_bom: bool = True):
-    """导出规则列表为符合系统导入规范的标准 RFC 4180 CSV 文件"""
-    headers = [
-        "name",
-        "storage_type",
-        "severity",
-        "pattern",
-        "is_regex",
-        "file_path_pattern",
-        "description",
-        "suggestion",
-        "enabled",
-        "value_mapping",
-        "layer",
-        "role"
-    ]
-
+def export_diagnose_to_csv(rules, output_file: str, with_bom: bool = True):
+    """导出诊断规则为标准 CSV"""
+    headers = ["name", "storage_type", "severity", "pattern", "is_regex", "file_path_pattern", "description", "suggestion", "enabled", "value_mapping", "layer", "role"]
     os.makedirs(os.path.dirname(os.path.abspath(output_file)), exist_ok=True)
-
     encoding = "utf-8-sig" if with_bom else "utf-8"
     with open(output_file, "w", encoding=encoding, newline="") as f:
         writer = csv.DictWriter(f, fieldnames=headers, quoting=csv.QUOTE_MINIMAL)
@@ -272,36 +339,53 @@ def export_to_csv(rules, output_file: str, with_bom: bool = True):
             writer.writerow(row)
 
 
-def export_to_json(rules, output_file: str):
-    """导出规则列表为标准 JSON 格式"""
+def export_noise_to_csv(rules, output_file: str, with_bom: bool = True):
+    """导出误报白名单规则为标准 CSV (符合 AINoiseRule 规范)"""
+    headers = ["pattern", "match_type", "file_path_pattern", "storage_type", "reason", "enabled"]
+    os.makedirs(os.path.dirname(os.path.abspath(output_file)), exist_ok=True)
+    encoding = "utf-8-sig" if with_bom else "utf-8"
+    with open(output_file, "w", encoding=encoding, newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=headers, quoting=csv.QUOTE_MINIMAL)
+        writer.writeheader()
+        for rule in rules:
+            row = dict(rule)
+            row["enabled"] = "true" if row["enabled"] else "false"
+            writer.writerow(row)
+
+
+def export_to_json(data, output_file: str):
+    """导出规则为 JSON 格式"""
     os.makedirs(os.path.dirname(os.path.abspath(output_file)), exist_ok=True)
     with open(output_file, "w", encoding="utf-8") as f:
-        json.dump(rules, f, ensure_ascii=False, indent=2)
+        json.dump(data, f, ensure_ascii=False, indent=2)
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description="分布式系统日志分析系统 - 故障特征规则转换导出工具",
+        description="分布式系统日志分析系统 - 故障特征规则与误报过滤转换工具",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 使用示例:
-  1. 将 testdata/test_diagnose_rules.json 转换为 CSV 文件 (默认):
-     python3 tools/convert_rules.py -i testdata/test_diagnose_rules.json -o testdata/rules.csv
+  1. 基础转换（默认同时导出诊断规则与误报规则）:
+     python3 tools/convert_rules.py -i testdata/test_diagnose_and_noise_rules.json -o testdata/rules.csv
 
-  2. 指定组件分类为 BLOCK 并导出:
-     python3 tools/convert_rules.py -i testdata/test_diagnose_rules.json -s BLOCK
+  2. 仅转换误报过滤规则:
+     python3 tools/convert_rules.py -i testdata/test_diagnose_and_noise_rules.json -t noise -o testdata/noise_rules.csv
 
-  3. 转换为平台可直接导入的 JSON 格式:
-     python3 tools/convert_rules.py -i testdata/test_diagnose_rules.json -o testdata/rules.json --format json
+  3. 指定组件分类与输出格式为 JSON:
+     python3 tools/convert_rules.py -i testdata/test_diagnose_and_noise_rules.json -s INDEX --format json
         """
     )
-    parser.add_argument("-i", "--input", required=True, help="输入诊断规则 JSON 文件路径 (如 testdata/test_diagnose_rules.json)")
+    parser.add_argument("-i", "--input", required=True, help="输入规则 JSON 文件路径")
     parser.add_argument("-o", "--output", default="", help="输出目标文件路径 (默认输出为同名 .csv 文件)")
-    parser.add_argument("-s", "--storage-type", default="", help="默认适用的存储组件类型 (如 BLOCK, Ceph, Generic，留空则自动推断)")
+    parser.add_argument("-on", "--noise-output", default="", help="误报过滤规则输出路径 (默认: <输出名>_noise.<format>)")
+    parser.add_argument("-t", "--type", choices=["all", "diagnose", "noise"], default="all", help="转换类型: all(全部), diagnose(仅诊断规则), noise(仅误报过滤规则)")
+    parser.add_argument("-s", "--storage-type", default="", help="默认适用的存储组件类型 (如 BLOCK, INDEX, Ceph，留空则自动推断)")
     parser.add_argument("-f", "--file-pattern", default="*", help="默认适用的日志文件匹配路径通配符 (默认: *)")
-    parser.add_argument("--format", choices=["csv", "json"], default="csv", help="导出格式: csv (默认，方便表格查阅与导入) 或 json")
-    parser.add_argument("--no-bom", action="store_true", help="不添加 UTF-8 BOM 头 (默认添加 BOM 以保证在 Windows Excel 中中文不乱码)")
-    parser.add_argument("-v", "--verbose", action="store_true", help="打印详细转换日志与样例")
+    parser.add_argument("--noise-match-type", default="regex", help="误报过滤规则匹配模式 (默认: regex)")
+    parser.add_argument("--format", choices=["csv", "json"], default="csv", help="导出格式: csv 或 json")
+    parser.add_argument("--no-bom", action="store_true", help="不添加 UTF-8 BOM 头")
+    parser.add_argument("-v", "--verbose", action="store_true", help="打印详细转换日志")
 
     args = parser.parse_args()
 
@@ -316,54 +400,72 @@ def main():
         output_path = f"{base}.{args.format}"
     output_path = os.path.abspath(output_path)
 
-    print(f"🚀 开始解析规则文件: {input_path}")
     try:
-        rules = parse_rules_file(input_path, default_storage_type=args.storage_type, default_file_pattern=args.file_pattern)
+        diagnose_rules, noise_rules = parse_rules_file(
+            input_path,
+            target_type=args.type,
+            default_storage_type=args.storage_type,
+            default_file_pattern=args.file_pattern,
+            noise_match_type=args.noise_match_type
+        )
     except Exception as e:
         print(f"❌ 解析规则失败: {e}", file=sys.stderr)
         sys.exit(1)
 
-    if not rules:
-        print("⚠️ 警告: 未能转换出任何有效规则！", file=sys.stderr)
+    has_diag = bool(diagnose_rules)
+    has_noise = bool(noise_rules)
+
+    if not has_diag and not has_noise:
+        print(f"❌ 未能从 {input_path} 中解析出有效的内容 (目标模式: {args.type})", file=sys.stderr)
         sys.exit(1)
 
-    print(f"✔ 成功解析提取出 {len(rules)} 条规则")
+    # 计算输出路径
+    diag_out = output_path
+    noise_out = os.path.abspath(args.noise_output) if args.noise_output else ""
+    if not noise_out:
+        if has_diag and has_noise:
+            base, ext = os.path.splitext(output_path)
+            noise_out = f"{base}_noise{ext}"
+        else:
+            noise_out = output_path
 
-    if args.format == "csv":
-        export_to_csv(rules, output_path, with_bom=not args.no_bom)
-        print(f"✔ 已生成 Web 匹配特征库可导入的 CSV 文件: {output_path}")
-    else:
-        export_to_json(rules, output_path)
-        print(f"✔ 已生成 Web 匹配特征库可导入的 JSON 文件: {output_path}")
+    # 导出诊断规则
+    if has_diag:
+        if args.format == "csv":
+            export_diagnose_to_csv(diagnose_rules, diag_out, with_bom=not args.no_bom)
+        else:
+            export_to_json(diagnose_rules, diag_out)
+        print(f"✔ [诊断规则] 转换成功: 共 {len(diagnose_rules)} 条，已写入: {diag_out}")
 
-    # 输出规则概览统计
-    component_counts = {}
-    sev_counts = {}
-    for r in rules:
-        c = r["storage_type"]
-        component_counts[c] = component_counts.get(c, 0) + 1
-        s = r["severity"]
-        sev_counts[s] = sev_counts.get(s, 0) + 1
+    # 导出误报白名单规则
+    if has_noise:
+        if args.format == "csv":
+            export_noise_to_csv(noise_rules, noise_out, with_bom=not args.no_bom)
+        else:
+            export_to_json(noise_rules, noise_out)
+        print(f"✔ [误报白名单规则] 转换成功: 共 {len(noise_rules)} 条，已写入: {noise_out}")
 
-    print("\n📊 转换规则统计概览:")
-    print(f"  • 组件分类: {', '.join(f'{k}: {v}条' for k, v in component_counts.items())}")
-    print(f"  • 严重级别: {', '.join(f'{k}: {v}条' for k, v in sev_counts.items())}")
+    # 打印概览
+    print("\n📊 规则转换统计总览:")
+    if has_diag:
+        print(f"  • 故障诊断规则 (Diagnose Rules): {len(diagnose_rules)} 条 -> {diag_out}")
+    if has_noise:
+        print(f"  • 误报过滤白名单 (Noise Rules):   {len(noise_rules)} 条 -> {noise_out}")
+        print(f"    - 适用组件分类: {noise_rules[0]['storage_type']}")
+        print(f"    - 匹配模式类型: {noise_rules[0]['match_type']}")
 
-    if args.verbose or len(rules) <= 5:
-        print("\n🔍 转换样例预览 (前 2 条):")
-        for i, r in enumerate(rules[:2], 1):
-            print(f"  [{i}] {r['name']} ({r['severity']} | {r['storage_type']})")
-            print(f"      Pattern:     {r['pattern']}")
-            print(f"      Description: {r['description']}")
-            print(f"      Suggestion:  {r['suggestion']}")
-            if r["value_mapping"]:
-                print(f"      Mapping:     {r['value_mapping'][:80]}...")
+    if has_noise:
+        print("\n🔍 误报过滤规则样例预览 (前 2 条):")
+        for i, r in enumerate(noise_rules[:2], 1):
+            print(f"  [{i}] {r['reason']} (组件: {r['storage_type']})")
+            print(f"      Pattern: {r['pattern']}")
 
-    print("\n💡 导入方式说明:")
-    print(f"  1. 打开系统 Web 界面 -> 导航至【规则管理】页面")
-    print(f"  2. 点击右上角【导入规则 (CSV / JSON)】按钮")
-    print(f"  3. 选择刚刚生成的文件: {output_path}")
-    print(f"  4. 系统将自动去重合并并立即生效于后续的归档日志故障诊断！\n")
+    print("\n💡 平台导入使用指引:")
+    if has_diag:
+        print(f"  1. 诊断特征规则: 打开 Web 界面 -> 【规则管理】 -> 点击右上角【导入规则】选择 {diag_out}")
+    if has_noise:
+        print(f"  2. 误报过滤规则: 打开 Web 界面 -> 【误报与假告警过滤日志库】 -> 点击【批量导入规则】选择 {noise_out}")
+    print()
 
 
 if __name__ == "__main__":

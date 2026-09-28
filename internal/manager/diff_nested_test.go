@@ -80,6 +80,34 @@ func TestDetectSubArchives(t *testing.T) {
 	if err == nil {
 		t.Fatalf("预期对越界路径返回错误，但未报错")
 	}
+
+	// 测试全量子包/目录一次性扁平化递归探测 DetectAllSubArchives (用于前端快速搜索)
+	allSubs, err := DetectAllSubArchives(tempDir)
+	if err != nil {
+		t.Fatalf("DetectAllSubArchives 探测失败: %v", err)
+	}
+	if len(allSubs) < 2 {
+		t.Fatalf("预期探测出多个全量子包节点，实际只有: %d 个: %+v", len(allSubs), allSubs)
+	}
+
+	// 验证包含叶子层与中间层目录
+	hasLeaf := false
+	hasRootNode := false
+	for _, sub := range allSubs {
+		if sub.Path == "node-01/logs/ceph" {
+			hasLeaf = true
+			if sub.TotalFiles != 2 {
+				t.Errorf("node-01/logs/ceph 文件数预期 2，实际: %d", sub.TotalFiles)
+			}
+		}
+		if sub.Path == "node-01" {
+			hasRootNode = true
+		}
+	}
+	if !hasLeaf || !hasRootNode {
+		t.Errorf("DetectAllSubArchives 结果应同时包含根节点与叶子节点，实际: %+v", allSubs)
+	}
+	t.Logf("✔ DetectAllSubArchives 递归全量探测测试通过: 共 %d 个目录", len(allSubs))
 }
 
 func TestCompareArchiveScopes_IntraArchiveNested(t *testing.T) {

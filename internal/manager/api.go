@@ -2004,13 +2004,14 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 获取内部子压缩包/独立子节点列表 (用于同包内基准差分比对，支持 ?dir= 逐层下钻)
+	// 获取内部子压缩包/独立子节点列表 (用于同包内基准差分比对，支持 ?dir= 逐层下钻，或 ?all=true 全量快速搜索)
 	if len(parts) == 2 && parts[1] == "sub-archives" {
 		if archive.ExtractPath == "" {
 			http.Error(w, "日志包解包尚未完成，请稍后重试", http.StatusBadRequest)
 			return
 		}
 		subDir := r.URL.Query().Get("dir")
+		fetchAll := r.URL.Query().Get("all") == "true" || r.URL.Query().Get("recursive") == "true"
 
 		// 若日志存放在远程业务节点，代理从该业务节点获取目录列表
 		if archive.StorageNodeIP != "" && archive.StorageNodePort > 0 && archive.StorageNodeID != "manager_primary" {
@@ -2045,6 +2046,16 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 					resp.Body.Close()
 				}
 			}
+		}
+
+		if fetchAll {
+			subs, err := DetectAllSubArchives(archive.ExtractPath)
+			if err != nil {
+				subs = []model.SubArchiveItem{}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(subs)
+			return
 		}
 
 		subs, err := DetectSubArchives(archive.ExtractPath, subDir)
@@ -6159,6 +6170,173 @@ func (s *Server) handleAIDiagnosisStream(w http.ResponseWriter, r *http.Request)
 	flusher.Flush()
 }
 
+// resolveSingleLogFile 为单文件 AI 分析解析并准备本地可读取的日志文件全路径
+// 支持：
+// 1. 路径规范化 (自动去除 leading slashes/dots，防止 filepath.IsAbs 误判)
+// 2. 路径穿越与安全防护 (model.IsSafeSubpath)
+// 3. 远程 Worker 节点存储感知：若归档包分配在远程节点，自动通过 Worker Storage 接口下载到本地临时文件
+// 4. 本地 ExtractPath 容错与回退：若 ExtractPath 不存在或被清除，自动尝试使用 GetUserExtractDir 或解压原归档包
+// 5. 单层包裹目录或路径前缀自适应纠偏：若直接拼接不存在，在 ExtractPath 下匹配单层目录或文件相对路径
+func (s *Server) resolveSingleLogFile(ctx context.Context, archive *model.LogArchive, rawFilePath string) (string, string, func(), error) {
+	if archive == nil {
+		return "", "", nil, fmt.Errorf("归档日志不存在")
+	}
+
+	cleanRelPath := filepath.Clean(rawFilePath)
+	for strings.HasPrefix(cleanRelPath, "/") || strings.HasPrefix(cleanRelPath, "\\") || strings.HasPrefix(cleanRelPath, "./") {
+		cleanRelPath = strings.TrimPrefix(cleanRelPath, "/")
+		cleanRelPath = strings.TrimPrefix(cleanRelPath, "\\")
+		cleanRelPath = strings.TrimPrefix(cleanRelPath, "./")
+		cleanRelPath = filepath.Clean(cleanRelPath)
+	}
+
+	if cleanRelPath == "" || cleanRelPath == "." || strings.HasPrefix(cleanRelPath, "..") || filepath.IsAbs(cleanRelPath) {
+		return "", "", nil, fmt.Errorf("非法的文件路径参数")
+	}
+
+	// 1. 远程 Worker 存储感知
+	if archive.StorageNodeIP != "" && archive.StorageNodePort > 0 && archive.StorageNodeID != "manager_primary" {
+		remoteURL := fmt.Sprintf("http://%s:%d/api/worker/storage/download-file?path=%s&extract_path=%s",
+			archive.StorageNodeIP, archive.StorageNodePort, url.QueryEscape(cleanRelPath), url.QueryEscape(archive.ExtractPath))
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, remoteURL, nil)
+		if err != nil {
+			return "", "", nil, fmt.Errorf("创建远程日志拉取请求失败: %w", err)
+		}
+		req.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
+		resp, err := s.httpClient.Do(req)
+		if err != nil {
+			return "", "", nil, fmt.Errorf("无法连接远程存储节点拉取日志: %w", err)
+		}
+		defer resp.Body.Close()
+
+		if resp.StatusCode == http.StatusNotFound {
+			return "", "", nil, fmt.Errorf("日志文件不存在或为目录: %s", cleanRelPath)
+		}
+		if resp.StatusCode != http.StatusOK {
+			b, _ := io.ReadAll(resp.Body)
+			return "", "", nil, fmt.Errorf("从存储节点获取日志失败 (HTTP %d): %s", resp.StatusCode, string(b))
+		}
+
+		baseName := filepath.Base(cleanRelPath)
+		if baseName == "" || baseName == "." {
+			baseName = "single_log.log"
+		}
+		tmpFile, err := os.CreateTemp("", "single_file_ai_*_"+baseName)
+		if err != nil {
+			return "", "", nil, fmt.Errorf("创建本地临时文件失败: %w", err)
+		}
+		tmpPath := tmpFile.Name()
+		cleanup := func() {
+			_ = os.Remove(tmpPath)
+		}
+
+		if _, err := io.Copy(tmpFile, resp.Body); err != nil {
+			_ = tmpFile.Close()
+			cleanup()
+			return "", "", nil, fmt.Errorf("缓存远程日志内容失败: %w", err)
+		}
+		_ = tmpFile.Close()
+
+		return tmpPath, cleanRelPath, cleanup, nil
+	}
+
+	// 2. 本地解包目录解析与容错
+	extractDir := archive.ExtractPath
+	if extractDir == "" && s.store != nil {
+		extractDir = s.store.GetUserExtractDir(archive.Username, archive.ID)
+	}
+
+	info, err := os.Stat(extractDir)
+	if (err != nil || !info.IsDir()) && s.store != nil {
+		archivePath := filepath.Join(s.store.GetUserArchiveDir(archive.Username), archive.Filename)
+		if aInfo, aErr := os.Stat(archivePath); aErr == nil && !aInfo.IsDir() {
+			files, totalLines, exErr := worker.ExtractArchive(archivePath, extractDir, archive.CustomMergePrefixes...)
+			if exErr == nil {
+				archive.ExtractPath = extractDir
+				archive.FileCount = len(files)
+				archive.TotalLines = totalLines
+				_ = s.store.SaveArchive(archive)
+			}
+		}
+	}
+
+	if extractDir == "" {
+		return "", "", nil, fmt.Errorf("该日志尚未解包或解包目录不存在")
+	}
+
+	cleanBaseDir := filepath.Clean(extractDir)
+	if fi, err := os.Stat(cleanBaseDir); err != nil || !fi.IsDir() {
+		return "", "", nil, fmt.Errorf("日志文件不存在或为目录: %s", cleanRelPath)
+	}
+
+	candidatePath := filepath.Join(cleanBaseDir, cleanRelPath)
+	if !model.IsSafeSubpath(cleanBaseDir, candidatePath) {
+		return "", "", nil, fmt.Errorf("跨目录越权访问被阻止")
+	}
+
+	if fi, err := os.Stat(candidatePath); err == nil && !fi.IsDir() {
+		return candidatePath, cleanRelPath, nil, nil
+	}
+
+	// 尝试多级容错定位
+	// 2.1 单层包裹目录穿透
+	entries, err := os.ReadDir(cleanBaseDir)
+	if err == nil {
+		var dirList []string
+		for _, e := range entries {
+			if e.IsDir() {
+				dirList = append(dirList, e.Name())
+			}
+		}
+		if len(dirList) == 1 {
+			wrapperPath := filepath.Join(cleanBaseDir, dirList[0], cleanRelPath)
+			if model.IsSafeSubpath(cleanBaseDir, wrapperPath) {
+				if fi, err := os.Stat(wrapperPath); err == nil && !fi.IsDir() {
+					return wrapperPath, cleanRelPath, nil, nil
+				}
+			}
+		}
+	}
+
+	// 2.2 剥离第一层冗余目录名探测
+	parts := strings.Split(filepath.ToSlash(cleanRelPath), "/")
+	if len(parts) > 1 {
+		strippedRelPath := filepath.FromSlash(strings.Join(parts[1:], "/"))
+		strippedPath := filepath.Join(cleanBaseDir, strippedRelPath)
+		if model.IsSafeSubpath(cleanBaseDir, strippedPath) {
+			if fi, err := os.Stat(strippedPath); err == nil && !fi.IsDir() {
+				return strippedPath, cleanRelPath, nil, nil
+			}
+		}
+	}
+
+	// 2.3 遍历目录下匹配唯一同名文件
+	var matchedPath string
+	matchCount := 0
+	targetBase := filepath.Base(cleanRelPath)
+	_ = filepath.Walk(cleanBaseDir, func(p string, fi os.FileInfo, err error) error {
+		if err != nil || fi.IsDir() {
+			return nil
+		}
+		rel, _ := filepath.Rel(cleanBaseDir, p)
+		slashRel := filepath.ToSlash(rel)
+		slashClean := filepath.ToSlash(cleanRelPath)
+		if slashRel == slashClean || strings.HasSuffix(slashRel, "/"+slashClean) || filepath.Base(p) == targetBase {
+			matchedPath = p
+			matchCount++
+			if matchCount > 1 {
+				return filepath.SkipAll
+			}
+		}
+		return nil
+	})
+	if matchCount == 1 && matchedPath != "" && model.IsSafeSubpath(cleanBaseDir, matchedPath) {
+		return matchedPath, cleanRelPath, nil, nil
+	}
+
+	return "", "", nil, fmt.Errorf("日志文件不存在或为目录: %s", cleanRelPath)
+}
+
 // handleAISingleFileStream 针对单日志文件执行误报白名单过滤与全量 WARN/ERROR AI 深度推演 (SSE 流式)
 func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request) {
 	currentUser, err := s.authenticate(r)
@@ -6214,29 +6392,21 @@ func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	if archive.ExtractPath == "" {
-		http.Error(w, "该日志尚未解包或解包目录不存在", http.StatusBadRequest)
+	fullPath, cleanRelPath, cleanup, resolveErr := s.resolveSingleLogFile(r.Context(), archive, filePath)
+	if resolveErr != nil {
+		if strings.Contains(resolveErr.Error(), "非法") || strings.Contains(resolveErr.Error(), "越权") {
+			http.Error(w, resolveErr.Error(), http.StatusBadRequest)
+			return
+		}
+		if strings.Contains(resolveErr.Error(), "不存在") || strings.Contains(resolveErr.Error(), "目录") {
+			http.Error(w, resolveErr.Error(), http.StatusNotFound)
+			return
+		}
+		http.Error(w, resolveErr.Error(), http.StatusInternalServerError)
 		return
 	}
-
-	// 路径穿越防御 (Prevent Path Traversal)
-	cleanRelPath := filepath.Clean(filePath)
-	if strings.HasPrefix(cleanRelPath, "..") || filepath.IsAbs(cleanRelPath) {
-		http.Error(w, "非法的文件路径参数", http.StatusBadRequest)
-		return
-	}
-
-	cleanBaseDir := filepath.Clean(archive.ExtractPath)
-	fullPath := filepath.Join(cleanBaseDir, cleanRelPath)
-	if !strings.HasPrefix(fullPath, cleanBaseDir) {
-		http.Error(w, "跨目录越权访问被阻止", http.StatusForbidden)
-		return
-	}
-
-	fileInfo, err := os.Stat(fullPath)
-	if err != nil || fileInfo.IsDir() {
-		http.Error(w, fmt.Sprintf("日志文件不存在或为目录: %s", cleanRelPath), http.StatusNotFound)
-		return
+	if cleanup != nil {
+		defer cleanup()
 	}
 
 	flusher, ok := w.(http.Flusher)
@@ -7249,10 +7419,12 @@ func (s *Server) handleAINoiseImport(w http.ResponseWriter, r *http.Request) {
 		rawBytes = decodeToUTF8(rawBytes)
 
 		filename := strings.ToLower(header.Filename)
-		if strings.HasSuffix(filename, ".json") || bytes.HasPrefix(bytes.TrimSpace(rawBytes), []byte("[")) {
-			// JSON 格式解析
-			if err := json.Unmarshal(rawBytes, &importedRules); err != nil {
-				http.Error(w, "JSON 格式解析失败: "+err.Error(), http.StatusBadRequest)
+		if strings.HasSuffix(filename, ".json") || bytes.HasPrefix(bytes.TrimSpace(rawBytes), []byte("[")) || bytes.HasPrefix(bytes.TrimSpace(rawBytes), []byte("{")) {
+			// JSON 格式解析 (自适应支持直接数组、包裹对象及包含 settings.unmatched_log_exclude_patterns 的配置)
+			var errParse error
+			importedRules, errParse = parseAINoiseRulesFromJSON(rawBytes)
+			if errParse != nil {
+				http.Error(w, "JSON 格式解析失败: "+errParse.Error(), http.StatusBadRequest)
 				return
 			}
 		} else {
@@ -7339,8 +7511,15 @@ func (s *Server) handleAINoiseImport(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		// application/json 格式批量导入
-		if err := json.NewDecoder(r.Body).Decode(&importedRules); err != nil {
-			http.Error(w, "JSON 请求体解析失败: "+err.Error(), http.StatusBadRequest)
+		bodyBytes, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, "读取请求体失败: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		var errParse error
+		importedRules, errParse = parseAINoiseRulesFromJSON(bodyBytes)
+		if errParse != nil {
+			http.Error(w, "JSON 请求体解析失败: "+errParse.Error(), http.StatusBadRequest)
 			return
 		}
 	}
@@ -7369,6 +7548,130 @@ func (s *Server) handleAINoiseImport(w http.ResponseWriter, r *http.Request) {
 		"total_imported": added + updated,
 		"message":        fmt.Sprintf("批量导入完成：新增 %d 条，更新 %d 条，去重跳过 %d 条规则，消噪引擎已实时生效！", added, updated, skipped),
 	})
+}
+
+// inferNoiseStorageTypeFromFilter 从初筛正则中推断所属存储分类
+func inferNoiseStorageTypeFromFilter(filterPattern string) string {
+	if filterPattern == "" {
+		return "ALL"
+	}
+	filterModuleRegex := regexp.MustCompile(`\\?\[([A-Za-z0-9_]+)\\?\]`)
+	matches := filterModuleRegex.FindAllStringSubmatch(filterPattern, -1)
+	for _, m := range matches {
+		if len(m) > 1 {
+			tag := strings.ToUpper(m[1])
+			if tag != "WARN" && tag != "WARNING" && tag != "ERR" && tag != "ERROR" && tag != "INFO" && tag != "FATAL" && tag != "DEBUG" {
+				return tag
+			}
+		}
+	}
+	lower := strings.ToLower(filterPattern)
+	switch {
+	case strings.Contains(lower, "index"):
+		return "INDEX"
+	case strings.Contains(lower, "block"):
+		return "BLOCK"
+	case strings.Contains(lower, "cache"):
+		return "CACHE"
+	case strings.Contains(lower, "ceph") || strings.Contains(lower, "osd"):
+		return "Ceph"
+	case strings.Contains(lower, "hdfs"):
+		return "HDFS"
+	case strings.Contains(lower, "minio"):
+		return "MinIO"
+	case strings.Contains(lower, "gluster"):
+		return "GlusterFS"
+	default:
+		return "ALL"
+	}
+}
+
+// parseAINoiseRulesFromJSON 解析 JSON 数据流中的误报规则 (自适应标准列表与 settings 排除模式配置)
+func parseAINoiseRulesFromJSON(rawBytes []byte) ([]model.AINoiseRule, error) {
+	var rules []model.AINoiseRule
+	if err := json.Unmarshal(rawBytes, &rules); err == nil && len(rules) > 0 {
+		return rules, nil
+	}
+
+	var wrapper struct {
+		Settings struct {
+			UnmatchedLogFilterPattern   string   `json:"unmatched_log_filter_pattern"`
+			UnmatchedLogExcludePatterns []string `json:"unmatched_log_exclude_patterns"`
+		} `json:"settings"`
+		Config struct {
+			UnmatchedLogFilterPattern   string   `json:"unmatched_log_filter_pattern"`
+			UnmatchedLogExcludePatterns []string `json:"unmatched_log_exclude_patterns"`
+		} `json:"config"`
+		UnmatchedLogFilterPattern   string             `json:"unmatched_log_filter_pattern"`
+		UnmatchedLogExcludePatterns []string           `json:"unmatched_log_exclude_patterns"`
+		Rules                       []model.AINoiseRule `json:"rules"`
+		Data                        []model.AINoiseRule `json:"data"`
+		Items                       []model.AINoiseRule `json:"items"`
+	}
+
+	if err := json.Unmarshal(rawBytes, &wrapper); err != nil {
+		return nil, err
+	}
+
+	var excludePatterns []string
+	filterPat := ""
+	if len(wrapper.Settings.UnmatchedLogExcludePatterns) > 0 {
+		excludePatterns = wrapper.Settings.UnmatchedLogExcludePatterns
+		filterPat = wrapper.Settings.UnmatchedLogFilterPattern
+	} else if len(wrapper.Config.UnmatchedLogExcludePatterns) > 0 {
+		excludePatterns = wrapper.Config.UnmatchedLogExcludePatterns
+		filterPat = wrapper.Config.UnmatchedLogFilterPattern
+	} else if len(wrapper.UnmatchedLogExcludePatterns) > 0 {
+		excludePatterns = wrapper.UnmatchedLogExcludePatterns
+		filterPat = wrapper.UnmatchedLogFilterPattern
+	}
+
+	if len(excludePatterns) > 0 {
+		storageType := inferNoiseStorageTypeFromFilter(filterPat)
+		now := time.Now()
+		funcNameRe := regexp.MustCompile(`^([a-zA-Z0-9_]{3,})`)
+		for _, p := range excludePatterns {
+			cleanP := strings.TrimSpace(p)
+			if cleanP == "" {
+				continue
+			}
+			reason := fmt.Sprintf("[%s] 未匹配日志排除模式 (假告警/误报过滤)", storageType)
+			if m := funcNameRe.FindStringSubmatch(cleanP); len(m) > 1 {
+				reason = fmt.Sprintf("[%s] 过滤已知良性误报与抑制打印日志: %s", storageType, m[1])
+			}
+			rules = append(rules, model.AINoiseRule{
+				Pattern:         cleanP,
+				MatchType:       "regex",
+				FilePathPattern: "*",
+				StorageType:     storageType,
+				Reason:          reason,
+				Enabled:         true,
+				CreatedAt:       now,
+				UpdatedAt:       now,
+			})
+		}
+		return rules, nil
+	}
+
+	var candidate []model.AINoiseRule
+	if len(wrapper.Rules) > 0 {
+		candidate = wrapper.Rules
+	} else if len(wrapper.Data) > 0 {
+		candidate = wrapper.Data
+	} else if len(wrapper.Items) > 0 {
+		candidate = wrapper.Items
+	}
+
+	for _, r := range candidate {
+		if strings.TrimSpace(r.Pattern) != "" {
+			rules = append(rules, r)
+		}
+	}
+
+	if len(rules) == 0 {
+		return nil, fmt.Errorf("未能从 JSON 中解析出有效的误报过滤规则")
+	}
+	return rules, nil
 }
 
 

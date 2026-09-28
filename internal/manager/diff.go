@@ -132,6 +132,125 @@ func DetectSubArchives(extractPath string, subDir ...string) ([]model.SubArchive
 	return subArchives, nil
 }
 
+// DetectAllSubArchives 递归探测归档解压目录下的所有包含文件的子目录/子包模块 (支持穿透单层顶层包装目录，扁平化输出所有候选节点)
+func DetectAllSubArchives(extractPath string) ([]model.SubArchiveItem, error) {
+	if extractPath == "" {
+		return nil, fmt.Errorf("解压路径为空")
+	}
+	if _, err := os.Stat(extractPath); os.IsNotExist(err) {
+		return nil, fmt.Errorf("归档解压目录不存在: %s", extractPath)
+	}
+
+	entries, err := os.ReadDir(extractPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return []model.SubArchiveItem{}, nil
+		}
+		return nil, fmt.Errorf("读取解压目录失败: %v", err)
+	}
+
+	var dirEntries []fs.DirEntry
+	for _, e := range entries {
+		if e.IsDir() && !model.IsInternalIndexFile(e.Name()) && !strings.HasPrefix(e.Name(), ".") {
+			dirEntries = append(dirEntries, e)
+		}
+	}
+
+	searchBaseDir := extractPath
+	searchPrefix := ""
+
+	// 若在根层级且仅有 1 个单一包装目录（如打包时多包了一层 cluster-dir/），智能穿透下钻一层
+	if len(dirEntries) == 1 {
+		singleSub := filepath.Join(extractPath, dirEntries[0].Name())
+		subEntries, sErr := os.ReadDir(singleSub)
+		if sErr == nil {
+			var subDirs []fs.DirEntry
+			for _, se := range subEntries {
+				if se.IsDir() && !model.IsInternalIndexFile(se.Name()) && !strings.HasPrefix(se.Name(), ".") {
+					subDirs = append(subDirs, se)
+				}
+			}
+			if len(subDirs) >= 2 {
+				// 穿透生效
+				searchBaseDir = singleSub
+				searchPrefix = dirEntries[0].Name()
+			}
+		}
+	}
+
+	var allSubs []model.SubArchiveItem
+	err = filepath.WalkDir(searchBaseDir, func(path string, d fs.DirEntry, wErr error) error {
+		if wErr != nil {
+			return nil
+		}
+		if !d.IsDir() {
+			return nil
+		}
+		if path == searchBaseDir {
+			return nil
+		}
+		if model.IsInternalIndexFile(d.Name()) || strings.HasPrefix(d.Name(), ".") {
+			return filepath.SkipDir
+		}
+
+		rel, rErr := filepath.Rel(searchBaseDir, path)
+		if rErr != nil || rel == "." || rel == "" {
+			return nil
+		}
+		fullRel := rel
+		if searchPrefix != "" {
+			fullRel = filepath.Join(searchPrefix, rel)
+		}
+
+		var totalFiles int
+		var totalSize int64
+		var hasNested bool
+
+		_ = filepath.WalkDir(path, func(subP string, subD fs.DirEntry, subErr error) error {
+			if subErr != nil {
+				return nil
+			}
+			if subD.IsDir() {
+				if subP != path {
+					hasNested = true
+				}
+				return nil
+			}
+			subRel, _ := filepath.Rel(path, subP)
+			if model.IsInternalIndexFile(subRel) {
+				return nil
+			}
+			totalFiles++
+			if info, sErr := subD.Info(); sErr == nil {
+				totalSize += info.Size()
+			}
+			return nil
+		})
+
+		// 仅保留包含文件的目录或具备子嵌套的有效目录
+		if totalFiles > 0 || hasNested {
+			allSubs = append(allSubs, model.SubArchiveItem{
+				Name:       d.Name(),
+				Path:       filepath.ToSlash(fullRel),
+				TotalFiles: totalFiles,
+				TotalSize:  totalSize,
+				HasNested:  hasNested,
+			})
+		}
+		return nil
+	})
+
+	if err != nil {
+		return nil, fmt.Errorf("遍历子目录失败: %v", err)
+	}
+
+	sort.Slice(allSubs, func(i, j int) bool {
+		return allSubs[i].Path < allSubs[j].Path
+	})
+
+	return allSubs, nil
+}
+
 
 // CompareArchives 向前兼容的归档全包差分比对入口
 func (s *Server) CompareArchives(archiveIDA, archiveIDB string) (*model.DiffReport, error) {

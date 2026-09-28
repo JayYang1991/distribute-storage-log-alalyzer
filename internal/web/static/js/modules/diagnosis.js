@@ -1036,7 +1036,8 @@
     previewEl.style.display = "flex";
   },
 
-  // 维护同包内逐层下钻状态
+  // 维护同包内逐层下钻状态与全量子目录快速搜索索引
+  diffAllSubArchives: [],
   diffSubCascade: {
     a: { selectedPath: "", pathStack: [] },
     b: { selectedPath: "", pathStack: [] },
@@ -1077,6 +1078,128 @@
     if (resetBtn) resetBtn.style.display = "none";
     const previewEl = document.getElementById(`diff-sub-preview-${side}`);
     if (previewEl) previewEl.style.display = "none";
+
+    const searchInput = document.getElementById(`diff-sub-search-${side}`);
+    if (searchInput) searchInput.value = "";
+    const searchResBox = document.getElementById(`diff-sub-search-results-${side}`);
+    if (searchResBox) searchResBox.style.display = "none";
+    const clearBtn = document.getElementById(`btn-clear-sub-search-${side}`);
+    if (clearBtn) clearBtn.style.display = "none";
+  },
+
+  onDiffSubSearchFocus(side) {
+    const input = document.getElementById(`diff-sub-search-${side}`);
+    this.onDiffSubSearchInput(side, input ? input.value : "");
+  },
+
+  onDiffSubSearchInput(side, keyword) {
+    const resBox = document.getElementById(`diff-sub-search-results-${side}`);
+    const clearBtn = document.getElementById(`btn-clear-sub-search-${side}`);
+    const countBadge = document.getElementById(`diff-sub-search-count-${side}`);
+    if (!resBox) return;
+
+    const kw = (keyword || "").trim().toLowerCase();
+    if (clearBtn) clearBtn.style.display = kw ? "inline-block" : "none";
+
+    const allSubs = Array.isArray(this.diffAllSubArchives) ? this.diffAllSubArchives : [];
+    if (allSubs.length === 0) {
+      resBox.innerHTML = '<div class="diff-search-empty">正在加载或暂无可用子包目录...</div>';
+      resBox.style.display = "block";
+      return;
+    }
+
+    const filtered = kw 
+      ? allSubs.filter(s => (s.path && s.path.toLowerCase().includes(kw)) || (s.name && s.name.toLowerCase().includes(kw)))
+      : allSubs;
+
+    if (countBadge) {
+      countBadge.innerText = kw ? `匹配 ${filtered.length} / ${allSubs.length}` : `共 ${allSubs.length} 个子目录`;
+    }
+
+    if (filtered.length === 0) {
+      resBox.innerHTML = `<div class="diff-search-empty">未匹配到包含 "${this.escape(kw)}" 的子包或目录</div>`;
+      resBox.style.display = "block";
+      return;
+    }
+
+    const displayList = filtered.slice(0, 50);
+    let html = "";
+    displayList.forEach(s => {
+      const sizeStr = s.total_size > 1024 * 1024 ? `${(s.total_size / (1024 * 1024)).toFixed(1)} MB` : `${(s.total_size / 1024).toFixed(1)} KB`;
+      const icon = s.has_nested ? "📁" : "📄";
+      const parts = s.path.split("/");
+      const depth = parts.length;
+
+      let highlightedPath = this.escape(s.path);
+      if (kw) {
+        const idx = s.path.toLowerCase().indexOf(kw);
+        if (idx !== -1) {
+          const before = s.path.substring(0, idx);
+          const match = s.path.substring(idx, idx + kw.length);
+          const after = s.path.substring(idx + kw.length);
+          highlightedPath = `${this.escape(before)}<span class="diff-search-highlight">${this.escape(match)}</span>${this.escape(after)}`;
+        }
+      }
+
+      html += `
+        <div class="diff-search-item" onclick="app.selectDiffSubSearchResult('${side}', '${this.escape(s.path)}')">
+          <div class="diff-search-item-path">
+            <span style="margin-right: 4px;">${icon}</span>
+            <span>${highlightedPath}</span>
+          </div>
+          <div class="diff-search-item-meta">
+            <span class="badge badge-secondary" style="font-size: 10px; padding: 1px 5px;">第 ${depth} 层</span>
+            <span>${s.total_files} 文件</span>
+            <span>${sizeStr}</span>
+          </div>
+        </div>
+      `;
+    });
+
+    if (filtered.length > 50) {
+      html += `<div style="padding: 6px 12px; font-size: 11px; color: var(--text-dim); text-align: center; border-top: 1px dashed rgba(255,255,255,0.05);">已显示前 50 条匹配，输入更多关键字精确查找</div>`;
+    }
+
+    resBox.innerHTML = html;
+    resBox.style.display = "block";
+  },
+
+  selectDiffSubSearchResult(side, path) {
+    const resBox = document.getElementById(`diff-sub-search-results-${side}`);
+    if (resBox) resBox.style.display = "none";
+
+    const input = document.getElementById(`diff-sub-search-${side}`);
+    if (input) input.value = path;
+    const clearBtn = document.getElementById(`btn-clear-sub-search-${side}`);
+    if (clearBtn) clearBtn.style.display = "inline-block";
+
+    if (!this.diffSubCascade) this.initDiffSubCascade();
+    this.diffSubCascade[side] = {
+      selectedPath: path,
+      pathStack: path.split("/"),
+    };
+
+    const targetSub = (this.diffAllSubArchives || []).find(s => s.path === path);
+    const meta = targetSub ? {
+      totalFiles: targetSub.total_files,
+      totalSize: targetSub.total_size,
+      dirName: targetSub.name,
+    } : null;
+
+    this.updateDiffSubCascadeUI(side, true, meta);
+  },
+
+  clearDiffSubSearch(side) {
+    const input = document.getElementById(`diff-sub-search-${side}`);
+    if (input) input.value = "";
+    const resBox = document.getElementById(`diff-sub-search-results-${side}`);
+    if (resBox) resBox.style.display = "none";
+    const clearBtn = document.getElementById(`btn-clear-sub-search-${side}`);
+    if (clearBtn) clearBtn.style.display = "none";
+    const countBadge = document.getElementById(`diff-sub-search-count-${side}`);
+    if (countBadge) countBadge.innerText = "";
+
+    this.resetDiffSubCascade(side);
   },
 
   updateDiffSubCascadeUI(side, isCurrentScope = false, meta = null) {
@@ -1086,15 +1209,23 @@
     const pathText = document.getElementById(`diff-sub-path-text-${side}`);
     const resetBtn = document.getElementById(`btn-reset-cascade-${side}`);
     const previewEl = document.getElementById(`diff-sub-preview-${side}`);
+    const searchInput = document.getElementById(`diff-sub-search-${side}`);
+    const clearBtn = document.getElementById(`btn-clear-sub-search-${side}`);
 
     if (!curPath) {
       if (pathBar) pathBar.style.display = "none";
       if (resetBtn) resetBtn.style.display = "none";
       if (previewEl) previewEl.style.display = "none";
+      if (searchInput && searchInput !== document.activeElement) searchInput.value = "";
+      if (clearBtn) clearBtn.style.display = "none";
       return;
     }
 
     if (resetBtn) resetBtn.style.display = "inline-block";
+    if (searchInput && searchInput !== document.activeElement) {
+      searchInput.value = curPath;
+      if (clearBtn) clearBtn.style.display = "inline-block";
+    }
 
     const scopeLabel = isCurrentScope ? " [已锁定此层级全部文件]" : "";
     if (pathBar && pathText) {
@@ -1276,12 +1407,23 @@
     }
   },
 
+  diffTimerangeFiles: [],
+
   async onDiffTimerangeArchiveChange() {
     const selArchive = document.getElementById("diff-timerange-archive");
     const archiveID = selArchive?.value;
     const selFile = document.getElementById("diff-timerange-file");
+    const searchInput = document.getElementById("diff-timerange-file-search");
+    const clearBtn = document.getElementById("diff-timerange-file-clear-btn");
+    const countBadge = document.getElementById("diff-timerange-file-count");
+    const searchResBox = document.getElementById("diff-timerange-file-search-results");
     const hintBox = document.getElementById("diff-timerange-hint-box");
     if (hintBox) hintBox.style.display = "none";
+    if (searchInput) searchInput.value = "";
+    if (clearBtn) clearBtn.style.display = "none";
+    if (countBadge) countBadge.innerText = "";
+    if (searchResBox) searchResBox.style.display = "none";
+    this.diffTimerangeFiles = [];
 
     if (!archiveID) {
       if (selFile) selFile.innerHTML = '<option value="">-- 请先选择日志归档包 --</option>';
@@ -1296,26 +1438,165 @@
       const files = await res.json();
 
       const logFiles = (Array.isArray(files) ? files : []).filter(f => !f.is_directory);
+      this.diffTimerangeFiles = logFiles;
+
       if (logFiles.length === 0) {
         if (selFile) selFile.innerHTML = '<option value="">未找到解压后的日志文件</option>';
+        if (countBadge) countBadge.innerText = "0 个文件";
         return;
       }
 
-      let opts = '<option value="">-- 请选择日志文件 --</option>';
-      logFiles.forEach(f => {
-        const sizeStr = f.size > 1024 * 1024 ? `${(f.size / (1024 * 1024)).toFixed(1)} MB` : `${(f.size / 1024).toFixed(1)} KB`;
-        opts += `<option value="${this.escape(f.relative_path)}" title="${this.escape(f.relative_path)} (${sizeStr})">📄 ${this.escape(f.relative_path)} (${sizeStr})</option>`;
-      });
+      if (countBadge) countBadge.innerText = `共 ${logFiles.length} 个文件`;
 
-      if (selFile) {
-        selFile.innerHTML = opts;
-        if (logFiles.length > 0) {
-          selFile.selectedIndex = 1;
-          this.onDiffTimerangeFileChange();
-        }
+      this.renderDiffTimerangeFiles(logFiles);
+
+      if (selFile && logFiles.length > 0) {
+        selFile.selectedIndex = 1;
+        this.onDiffTimerangeFileChange();
       }
     } catch (err) {
       if (selFile) selFile.innerHTML = `<option value="">加载文件列表失败: ${this.escape(err.message)}</option>`;
+    }
+  },
+
+  renderDiffTimerangeFiles(fileList) {
+    const selFile = document.getElementById("diff-timerange-file");
+    if (!selFile) return;
+
+    let opts = '<option value="">-- 请选择日志文件 --</option>';
+    fileList.forEach(f => {
+      const sizeStr = f.size > 1024 * 1024 ? `${(f.size / (1024 * 1024)).toFixed(1)} MB` : `${(f.size / 1024).toFixed(1)} KB`;
+      opts += `<option value="${this.escape(f.relative_path)}" title="${this.escape(f.relative_path)} (${sizeStr})">📄 ${this.escape(f.relative_path)} (${sizeStr})</option>`;
+    });
+    selFile.innerHTML = opts;
+  },
+
+  filterDiffTimerangeFiles(keyword) {
+    const kw = (keyword || "").trim().toLowerCase();
+    const clearBtn = document.getElementById("diff-timerange-file-clear-btn");
+    const countBadge = document.getElementById("diff-timerange-file-count");
+    const selFile = document.getElementById("diff-timerange-file");
+    const searchResBox = document.getElementById("diff-timerange-file-search-results");
+
+    if (clearBtn) clearBtn.style.display = kw ? "inline-block" : "none";
+
+    const allFiles = Array.isArray(this.diffTimerangeFiles) ? this.diffTimerangeFiles : [];
+    if (allFiles.length === 0) return;
+
+    const filtered = kw 
+      ? allFiles.filter(f => f.relative_path && f.relative_path.toLowerCase().includes(kw))
+      : allFiles;
+
+    if (countBadge) {
+      countBadge.innerText = kw ? `匹配 ${filtered.length} / ${allFiles.length} 个文件` : `共 ${allFiles.length} 个文件`;
+    }
+
+    this.renderDiffTimerangeFiles(filtered);
+
+    // 若有匹配项，自动选中第 1 个并触发时间跨度探测
+    if (filtered.length > 0 && selFile) {
+      selFile.selectedIndex = 1;
+      this.onDiffTimerangeFileChange();
+    } else if (selFile) {
+      selFile.selectedIndex = 0;
+      this.onDiffTimerangeFileChange();
+    }
+
+    if (searchResBox) {
+      if (!kw) {
+        searchResBox.style.display = "none";
+        return;
+      }
+      if (filtered.length === 0) {
+        searchResBox.innerHTML = `<div class="diff-search-empty">未匹配到包含 "${this.escape(kw)}" 的日志文件</div>`;
+        searchResBox.style.display = "block";
+        return;
+      }
+
+      const displayList = filtered.slice(0, 30);
+      let html = "";
+      displayList.forEach(f => {
+        const sizeStr = f.size > 1024 * 1024 ? `${(f.size / (1024 * 1024)).toFixed(1)} MB` : `${(f.size / 1024).toFixed(1)} KB`;
+        const linesStr = f.line_count > 0 ? `${f.line_count.toLocaleString()} 行` : "";
+        const idx = f.relative_path.toLowerCase().indexOf(kw);
+        let highlightedPath = this.escape(f.relative_path);
+        if (idx !== -1) {
+          const before = f.relative_path.substring(0, idx);
+          const match = f.relative_path.substring(idx, idx + kw.length);
+          const after = f.relative_path.substring(idx + kw.length);
+          highlightedPath = `${this.escape(before)}<span class="diff-search-highlight">${this.escape(match)}</span>${this.escape(after)}`;
+        }
+
+        html += `
+          <div class="diff-search-item" onclick="app.selectDiffTimerangeFile('${this.escape(f.relative_path)}')">
+            <div class="diff-search-item-path">
+              <span style="margin-right: 4px;">📄</span>
+              <span>${highlightedPath}</span>
+            </div>
+            <div class="diff-search-item-meta">
+              ${linesStr ? `<span>${linesStr}</span>` : ''}
+              <span>${sizeStr}</span>
+            </div>
+          </div>
+        `;
+      });
+
+      if (filtered.length > 30) {
+        html += `<div style="padding: 6px 12px; font-size: 11px; color: var(--text-dim); text-align: center; border-top: 1px dashed rgba(255,255,255,0.05);">已展示前 30 个匹配文件，输入更多关键字精确查找</div>`;
+      }
+
+      searchResBox.innerHTML = html;
+      searchResBox.style.display = "block";
+    }
+  },
+
+  selectDiffTimerangeFile(filePath) {
+    const searchResBox = document.getElementById("diff-timerange-file-search-results");
+    if (searchResBox) searchResBox.style.display = "none";
+
+    const searchInput = document.getElementById("diff-timerange-file-search");
+    if (searchInput) searchInput.value = filePath;
+    const clearBtn = document.getElementById("diff-timerange-file-clear-btn");
+    if (clearBtn) clearBtn.style.display = "inline-block";
+
+    const selFile = document.getElementById("diff-timerange-file");
+    if (selFile) {
+      let found = false;
+      for (let i = 0; i < selFile.options.length; i++) {
+        if (selFile.options[i].value === filePath) {
+          selFile.selectedIndex = i;
+          found = true;
+          break;
+        }
+      }
+      if (!found) {
+        const opt = document.createElement("option");
+        opt.value = filePath;
+        opt.innerText = "📄 " + filePath;
+        selFile.appendChild(opt);
+        selFile.value = filePath;
+      }
+      this.onDiffTimerangeFileChange();
+    }
+  },
+
+  clearDiffTimerangeFileSearch() {
+    const searchInput = document.getElementById("diff-timerange-file-search");
+    if (searchInput) searchInput.value = "";
+    const clearBtn = document.getElementById("diff-timerange-file-clear-btn");
+    if (clearBtn) clearBtn.style.display = "none";
+    const searchResBox = document.getElementById("diff-timerange-file-search-results");
+    if (searchResBox) searchResBox.style.display = "none";
+
+    const allFiles = Array.isArray(this.diffTimerangeFiles) ? this.diffTimerangeFiles : [];
+    const countBadge = document.getElementById("diff-timerange-file-count");
+    if (countBadge) countBadge.innerText = `共 ${allFiles.length} 个文件`;
+
+    this.renderDiffTimerangeFiles(allFiles);
+    const selFile = document.getElementById("diff-timerange-file");
+    if (selFile && allFiles.length > 0) {
+      selFile.selectedIndex = 1;
+      this.onDiffTimerangeFileChange();
     }
   },
 
@@ -1395,11 +1676,14 @@
     const selParent = document.getElementById("diff-parent-archive");
     const archiveID = selParent?.value;
     const hint = document.getElementById("diff-sub-hint");
+    const countA = document.getElementById("diff-sub-search-count-a");
+    const countB = document.getElementById("diff-sub-search-count-b");
 
     this.updateDiffParentPreview();
     this.initDiffSubCascade();
     this.resetDiffSubCascade('a');
     this.resetDiffSubCascade('b');
+    this.diffAllSubArchives = [];
 
     if (!archiveID) {
       const selSubA = document.getElementById("diff-sub-archive-a");
@@ -1407,8 +1691,23 @@
       if (selSubA) selSubA.innerHTML = '<option value="">-- 请先选择外层日志包 --</option>';
       if (selSubB) selSubB.innerHTML = '<option value="">-- 请先选择外层日志包 --</option>';
       if (hint) hint.innerHTML = "";
+      if (countA) countA.innerText = "";
+      if (countB) countB.innerText = "";
       return;
     }
+
+    if (countA) countA.innerText = "⏳ 正在构建搜索索引...";
+    if (countB) countB.innerText = "⏳ 正在构建搜索索引...";
+
+    // 异步加载全量子目录供搜索框毫秒级过滤
+    this.api(`/api/archives/${archiveID}/sub-archives?all=true`).then(async res => {
+      if (res.ok) {
+        this.diffAllSubArchives = await res.json();
+        const cntStr = `共 ${this.diffAllSubArchives.length} 个子目录`;
+        if (countA) countA.innerText = cntStr;
+        if (countB) countB.innerText = cntStr;
+      }
+    }).catch(e => console.warn("加载全量子目录搜索索引失败:", e));
 
     const selSubA = document.getElementById("diff-sub-archive-a");
     const selSubB = document.getElementById("diff-sub-archive-b");
@@ -2082,4 +2381,23 @@
   }
 
   });
+
+  // 全局点击监听：点击搜索输入外部时自动收起所有差分搜索浮层
+  if (!window._diffSearchDropdownListenerBound) {
+    window._diffSearchDropdownListenerBound = true;
+    document.addEventListener("click", e => {
+      if (!e.target.closest("#diff-sub-search-a") && !e.target.closest("#diff-sub-search-results-a")) {
+        const el = document.getElementById("diff-sub-search-results-a");
+        if (el) el.style.display = "none";
+      }
+      if (!e.target.closest("#diff-sub-search-b") && !e.target.closest("#diff-sub-search-results-b")) {
+        const el = document.getElementById("diff-sub-search-results-b");
+        if (el) el.style.display = "none";
+      }
+      if (!e.target.closest("#diff-timerange-file-search") && !e.target.closest("#diff-timerange-file-search-results")) {
+        const el = document.getElementById("diff-timerange-file-search-results");
+        if (el) el.style.display = "none";
+      }
+    });
+  }
 })();
