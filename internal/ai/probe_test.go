@@ -12,20 +12,21 @@ import (
 	"dist-log-analyzer/internal/model"
 )
 
-func TestTestConnection_Mock(t *testing.T) {
+func TestTestConnection_EmptyBaseURL(t *testing.T) {
 	cfg := model.AIConfig{
 		Enabled:  true,
-		Provider: "mock",
+		Provider: "ollama",
+		BaseURL:  "",
 	}
 
 	res, err := TestConnection(context.Background(), cfg)
 	if err != nil {
-		t.Fatalf("TestConnection mock failed: %v", err)
+		t.Fatalf("TestConnection failed: %v", err)
 	}
-	if !res.Success {
-		t.Errorf("expected success for mock, got false")
+	if res.Success {
+		t.Errorf("expected failure for empty BaseURL, got true")
 	}
-	if !strings.Contains(res.Message, "启发式推理引擎已就绪") {
+	if !strings.Contains(res.Message, "未配置外部大模型服务地址") {
 		t.Errorf("unexpected message: %s", res.Message)
 	}
 }

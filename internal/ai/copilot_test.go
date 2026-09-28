@@ -2,6 +2,8 @@ package ai
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -104,12 +106,32 @@ func TestCopilot_StreamChat_Integration(t *testing.T) {
 		t.Fatalf("SaveReport failed: %v", err)
 	}
 
+	// 验证未配置 BaseURL 时直接报错
+	noBaseURLSvc, _ := NewService(s, model.AIConfig{Provider: "ollama", BaseURL: ""})
+	err = noBaseURLSvc.StreamCopilotChat(context.Background(), archiveID, "test", func(chunk string) error { return nil })
+	if err == nil {
+		t.Fatalf("expected error when BaseURL is empty, got nil")
+	}
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"时序分析表明，PEER_WAL_COMMIT 阶段发生阻塞。推荐命令: iostat -xz 1\"}}]}\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer ts.Close()
+
 	aiCfg := model.AIConfig{
-		Provider: "mock",
+		Provider: "ollama",
+		BaseURL:  ts.URL,
+		Model:    "deepseek-r1:70b",
 	}
 	aiService, err := NewService(s, aiCfg)
 	if err != nil {
 		t.Fatalf("NewService failed: %v", err)
+	}
+	if err := aiService.UpdateConfig(aiCfg); err != nil {
+		t.Fatalf("UpdateConfig failed: %v", err)
 	}
 
 	// Round 1: Ask "为什么是磁盘原因？"

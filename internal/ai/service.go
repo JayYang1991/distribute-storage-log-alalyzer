@@ -366,7 +366,7 @@ func (s *Service) StreamAnalyzeSingleFileWithCallbacks(
 	}
 
 	var aiResult *model.AIAnalysisResult
-	isExternal := client.cfg.Provider != "mock" && strings.TrimSpace(client.cfg.BaseURL) != ""
+	isExternal := strings.TrimSpace(client.cfg.BaseURL) != ""
 
 	// 4. 触发大模型交互启动事件
 	if cbs.OnLLMStart != nil {
@@ -379,39 +379,32 @@ func (s *Service) StreamAnalyzeSingleFileWithCallbacks(
 		})
 	}
 
-	// 5. 判断走外部模型还是本地启发式推理
+	// 5. 调用外部大模型推理 (若未配置或推理失败，不做任何兜底直接报错)
 	if !isExternal {
-		aiResult, err = StreamMockHeuristicSingleFile(ctx, relPath, stats, events, streamWrapper)
-	} else {
-		err = client.StreamChat(ctx, prompt, AssemblyResult{Prompt: prompt}, streamWrapper)
-		if err != nil {
-			if cbs.OnChunk != nil {
-				_ = cbs.OnChunk("\n\n> ⚠️ [系统提示] 外部模型连接异常，已自动切换至本地内置启发式分析引擎：\n\n")
-			}
-			aiResult, err = StreamMockHeuristicSingleFile(ctx, relPath, stats, events, streamWrapper)
-		} else {
-			rawMarkdown := fullOutput.String()
-			actions, confidence := ParseStructuredActions(rawMarkdown)
-			aiResult = &model.AIAnalysisResult{
-				Status:           "completed",
-				ModelName:        cfg.Model,
-				Confidence:       confidence,
-				SuggestedActions: actions,
-				RawMarkdown:      rawMarkdown,
-				AnalyzedAt:       time.Now(),
-				PromptTokens:     len(prompt) / 4,
-				CompletionTokens: len(rawMarkdown) / 4,
-			}
-			if len(events) > 0 {
-				aiResult.RootCause = fmt.Sprintf("单文件异常特征: %s", events[0].Content)
-			} else {
-				aiResult.RootCause = "单文件经消噪后未检出异常"
-			}
-		}
+		return nil, fmt.Errorf("未配置外部大模型服务地址 (BaseURL)，请在系统【AI 设置】中配置可用的大模型服务")
 	}
 
-	if err != nil && aiResult == nil {
-		return nil, err
+	err = client.StreamChat(ctx, prompt, AssemblyResult{Prompt: prompt}, streamWrapper)
+	if err != nil {
+		return nil, fmt.Errorf("外部大模型推理失败: %w", err)
+	}
+
+	rawMarkdown := fullOutput.String()
+	actions, confidence := ParseStructuredActions(rawMarkdown)
+	aiResult = &model.AIAnalysisResult{
+		Status:           "completed",
+		ModelName:        cfg.Model,
+		Confidence:       confidence,
+		SuggestedActions: actions,
+		RawMarkdown:      rawMarkdown,
+		AnalyzedAt:       time.Now(),
+		PromptTokens:     len(prompt) / 4,
+		CompletionTokens: len(rawMarkdown) / 4,
+	}
+	if len(events) > 0 {
+		aiResult.RootCause = fmt.Sprintf("单文件异常特征: %s", events[0].Content)
+	} else {
+		aiResult.RootCause = "单文件经消噪后未检出异常"
 	}
 
 	finalContent := fullOutput.String()

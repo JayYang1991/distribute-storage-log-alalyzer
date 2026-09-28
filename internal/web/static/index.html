@@ -2984,7 +2984,6 @@
           <div style="display: flex; align-items: center; gap: 6px;">
             <span style="color: var(--text-dim);">推理模型:</span>
             <span id="single-ai-model-badge" class="badge" style="background: rgba(99, 102, 241, 0.2); color: #818cf8; border: 1px solid #818cf8;">-</span>
-            <span id="single-ai-heuristic-badge" class="badge badge-warning" style="display: none;">内置启发式保底</span>
           </div>
           <div id="single-ai-scan-status-text" style="color: var(--text-secondary); font-size: 11px;">准备推演...</div>
         </div>
@@ -3102,7 +3101,7 @@
           </div>
 
           <div style="background: rgba(56, 189, 248, 0.08); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: var(--radius-sm); padding: 10px 14px; margin-bottom: 16px; font-size: 12px; color: var(--text-secondary); line-height: 1.5;">
-            💡 <strong>模型接入指南</strong>：系统默认提供【内置自研启发式推理引擎 (开箱即用，无需GPU)】。若需要更高阶的大模型能力，推荐对接企业内网私有部署的 <strong>Ollama</strong> 或 <strong>vLLM (DeepSeek-R1 / Qwen2.5-72B)</strong>，保障所有系统日志与拓扑 100% 不出机房。
+            💡 <strong>模型接入指南</strong>：系统全面采用外部大模型驱动。推荐对接企业内网私有部署的 <strong>Ollama</strong> 或 <strong>vLLM (DeepSeek-R1 / Qwen2.5-72B)</strong>，保障所有系统日志与拓扑 100% 不出机房；亦可接入兼容 OpenAI 协议的云端大模型服务。
           </div>
 
           <div class="form-group">
@@ -3114,7 +3113,6 @@
           <div class="form-group">
             <label class="form-label">服务提供商 / 运行架构 *</label>
             <select class="form-control" id="ai-cfg-provider" onchange="app.onAIProviderChange()">
-              <option value="mock">自研内置启发式推理引擎 (推荐: 开箱即用、零GPU依赖、超低延迟)</option>
               <option value="ollama">Ollama (本地私有化 - 内网最简部署 DeepSeek/Qwen)</option>
               <option value="vllm">vLLM / TGI (企业级高吞吐私有推理集群)</option>
               <option value="openai">OpenAI 协议兼容接口 (DeepSeek / 通义千问 / Kimi / 公共云API)</option>

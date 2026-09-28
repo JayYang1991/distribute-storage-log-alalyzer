@@ -2,6 +2,8 @@ package ai
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"testing"
 
@@ -33,13 +35,21 @@ func setupTestStoreForAI(t *testing.T) (*store.Store, func()) {
 }
 
 func TestAIService_LifecycleAndConfig(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"诊断结果: 磁盘介质受损\"}}]}\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer ts.Close()
+
 	s, cleanup := setupTestStoreForAI(t)
 	defer cleanup()
 
 	defaultCfg := model.AIConfig{
 		Enabled:    true,
-		Provider:   "mock",
-		BaseURL:    "http://127.0.0.1:11434/v1",
+		Provider:   "ollama",
+		BaseURL:    ts.URL,
 		Model:      "test-model",
 		TimeoutSec: 30,
 	}
@@ -51,7 +61,7 @@ func TestAIService_LifecycleAndConfig(t *testing.T) {
 	}
 
 	cfg := svc.GetConfig()
-	if cfg.Model != "test-model" || cfg.Provider != "mock" {
+	if cfg.Model != "test-model" || cfg.Provider != "ollama" {
 		t.Errorf("GetConfig returned unexpected config: %+v", cfg)
 	}
 

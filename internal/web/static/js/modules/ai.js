@@ -521,7 +521,7 @@
       const cfg = await res.json();
 
       document.getElementById("ai-cfg-enabled").checked = cfg.enabled !== false;
-      document.getElementById("ai-cfg-provider").value = cfg.provider || "mock";
+      document.getElementById("ai-cfg-provider").value = (cfg.provider && cfg.provider !== "mock") ? cfg.provider : "ollama";
       document.getElementById("ai-cfg-baseurl").value = cfg.base_url || "http://127.0.0.1:11434/v1";
       document.getElementById("ai-cfg-model").value = cfg.model || "deepseek-r1:70b";
       document.getElementById("ai-cfg-apikey").value = cfg.api_key || "";
@@ -595,21 +595,15 @@
       testResultEl.innerHTML = "";
     }
 
-    if (prov === "mock") {
-      urlGroup.style.display = "none";
-      keyGroup.style.display = "none";
-      if (!modelInput.value) modelInput.value = "builtin-heuristic:v2";
-    } else {
-      urlGroup.style.display = "block";
-      keyGroup.style.display = "block";
-      if (prov === "ollama") {
-        if (!urlInput.value || urlInput.value.includes("deepseek.com")) urlInput.value = "http://127.0.0.1:11434/v1";
-        if (!modelInput.value || modelInput.value.includes("builtin")) modelInput.value = "deepseek-r1:70b";
-      } else if (prov === "vllm") {
-        if (!urlInput.value || urlInput.value.includes("11434")) urlInput.value = "http://127.0.0.1:8000/v1";
-      } else if (prov === "openai") {
-        if (!urlInput.value || urlInput.value.includes("127.0.0.1")) urlInput.value = "https://api.deepseek.com/v1";
-      }
+    urlGroup.style.display = "block";
+    keyGroup.style.display = "block";
+    if (prov === "ollama") {
+      if (!urlInput.value || urlInput.value.includes("deepseek.com")) urlInput.value = "http://127.0.0.1:11434/v1";
+      if (!modelInput.value || modelInput.value.includes("builtin")) modelInput.value = "deepseek-r1:70b";
+    } else if (prov === "vllm") {
+      if (!urlInput.value || urlInput.value.includes("11434")) urlInput.value = "http://127.0.0.1:8000/v1";
+    } else if (prov === "openai") {
+      if (!urlInput.value || urlInput.value.includes("127.0.0.1")) urlInput.value = "https://api.deepseek.com/v1";
     }
   },
 
@@ -625,7 +619,7 @@
     const testText = document.getElementById("btn-ai-cfg-test-text");
     const resultBox = document.getElementById("ai-cfg-test-result");
 
-    if (provider !== "mock" && !baseURL) {
+    if (!baseURL) {
       alert("请先填写有效的接口 Base URL");
       document.getElementById("ai-cfg-baseurl").focus();
       return;
@@ -1795,7 +1789,6 @@
     const statDuration = document.getElementById("single-ai-stat-duration");
     const statusText = document.getElementById("single-ai-scan-status-text");
     const modelBadge = document.getElementById("single-ai-model-badge");
-    const heuristicBadge = document.getElementById("single-ai-heuristic-badge");
     const contentEl = document.getElementById("single-ai-content");
     const actionsCard = document.getElementById("single-ai-actions-card");
     const actionsList = document.getElementById("single-ai-actions-list");
@@ -1810,7 +1803,6 @@
     if (statDuration) statDuration.innerText = "0 ms";
 
     if (modelBadge) modelBadge.innerText = "正在获取...";
-    if (heuristicBadge) heuristicBadge.style.display = "none";
     if (actionsCard) actionsCard.style.display = "none";
     if (actionsList) actionsList.innerHTML = "";
     if (statusText) statusText.innerText = "正在扫描并比对白名单特征...";
@@ -1865,7 +1857,7 @@
             const ev = JSON.parse(dataStr);
             if (ev.type === "start") {
               if (modelBadge) {
-                modelBadge.innerText = `${ev.model || "default"} (${ev.provider || "mock"})`;
+                modelBadge.innerText = `${ev.model || "default"} (${ev.provider || "ollama"})`;
               }
               if (statusText) {
                 statusText.innerText = `正在连接大模型推理引擎 (${ev.model})...`;
@@ -1893,9 +1885,7 @@
                 modelBadge.innerText = `${ev.model} (${ev.provider || "external"})`;
               }
               if (statusText) {
-                statusText.innerText = ev.is_external
-                  ? `正在与外部大模型 [${ev.model}] 进行实时推演交互...`
-                  : `正在执行内置启发式时序推演...`;
+                statusText.innerText = `正在与外部大模型 [${ev.model}] 进行实时推演交互...`;
               }
               if (ev.is_external && contentEl) {
                 contentEl.innerHTML = `
@@ -1919,28 +1909,30 @@
             } else if (ev.type === "chunk" && ev.chunk) {
               buffer += ev.chunk;
               this.singleFileAIContext.buffer = buffer;
-              if (this.singleFileAIContext.isExternal) {
-                const liveLogEl = document.getElementById("single-ai-live-stream-log");
-                if (liveLogEl) {
-                  liveLogEl.innerHTML = this.escape(buffer) + '<span class="ai-streaming-cursor"></span>';
-                  liveLogEl.scrollTop = liveLogEl.scrollHeight;
-                }
-                if (statusText) {
-                  statusText.innerText = `大模型正在交互推演中... (已输出 ${buffer.length.toLocaleString()} 字符)`;
-                }
-              } else {
-                if (contentEl) {
-                  contentEl.innerHTML = this.formatMarkdown(buffer) + '<span class="ai-streaming-cursor"></span>';
-                  contentEl.scrollTop = contentEl.scrollHeight;
-                }
+              const liveLogEl = document.getElementById("single-ai-live-stream-log");
+              if (liveLogEl) {
+                liveLogEl.innerHTML = this.escape(buffer) + '<span class="ai-streaming-cursor"></span>';
+                liveLogEl.scrollTop = liveLogEl.scrollHeight;
+              } else if (contentEl) {
+                contentEl.innerHTML = this.formatMarkdown(buffer) + '<span class="ai-streaming-cursor"></span>';
+                contentEl.scrollTop = contentEl.scrollHeight;
+              }
+              if (statusText) {
+                statusText.innerText = `大模型正在交互推演中... (已输出 ${buffer.length.toLocaleString()} 字符)`;
               }
             } else if (ev.type === "error") {
               buffer += `\n\n> ❌ **分析错误**: ${this.escape(ev.error)}\n`;
               this.singleFileAIContext.buffer = buffer;
               if (contentEl) {
-                contentEl.innerHTML = this.formatMarkdown(buffer);
+                contentEl.innerHTML = `
+                  <div style="padding: 16px; border-radius: 6px; background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.4); color: #fca5a5; margin: 10px 0;">
+                    <div style="font-weight: 700; font-size: 14px; margin-bottom: 8px;">❌ 大模型推理失败</div>
+                    <div style="font-size: 13px; line-height: 1.6; word-break: break-all;">${this.escape(ev.error)}</div>
+                    <div style="margin-top: 10px; font-size: 12px; color: var(--text-dim);">系统已取消本地启发式保底机制，请检查大模型网络连通性、BaseURL 配置或 API 密钥后重试。</div>
+                  </div>
+                `;
               }
-              if (statusText) statusText.innerText = "推演过程中出现错误";
+              if (statusText) statusText.innerText = "大模型推理失败";
             } else if (ev.type === "done" && ev.result) {
               const res = ev.result;
               this.singleFileAIContext.result = res;
@@ -2013,10 +2005,6 @@
                 }
               }
 
-              if (res.heuristic && heuristicBadge) {
-                heuristicBadge.style.display = "inline-block";
-              }
-
               if (res.suggestedActions && res.suggestedActions.length > 0 && actionsCard && actionsList) {
                 actionsCard.style.display = "block";
                 actionsList.innerHTML = res.suggestedActions.map((act, idx) => `
@@ -2028,10 +2016,10 @@
               }
 
               if (statusText) {
-                statusText.innerText = isExternal ? "大模型交互推演完成，交互过程已自动折叠" : "AI 深度推演已完成";
+                statusText.innerText = "大模型交互推演完成，交互过程已自动折叠";
               }
               if (footerInfo) {
-                footerInfo.innerText = `提供商: ${res.provider || "mock"} | 模型: ${res.model || "default"}${res.heuristic ? " (启发式安全保底)" : ""}`;
+                footerInfo.innerText = `提供商: ${res.provider || "external"} | 模型: ${res.model || "default"}`;
               }
             }
           } catch (e) {
@@ -2478,7 +2466,7 @@
           try {
             const ev = JSON.parse(dataStr);
             if (ev.type === "workflow_start") {
-              if (modelBadge) modelBadge.innerText = `${ev.model || "default"} (${ev.provider || "mock"})`;
+              if (modelBadge) modelBadge.innerText = `${ev.model || "default"} (${ev.provider || "external"})`;
               if (statusText) statusText.innerText = `正在依次扫描推演 ${ev.total_stages} 个业务流组件日志...`;
             } else if (ev.type === "stage_start") {
               const badge = document.getElementById(`wf-stage-status-${ev.step}`);

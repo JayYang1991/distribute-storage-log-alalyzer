@@ -2,6 +2,8 @@ package ai
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -118,9 +120,20 @@ func TestContextAssembler(t *testing.T) {
 	}
 }
 
-func TestMockStreamingClient(t *testing.T) {
+func TestStreamingClient_ExternalLLM(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"### 故障时序传播链路\\n- 阶段1: IOHang\"}}]}\n\n"))
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"\\n### 根本原因分析\\n磁盘I/O响应超时\"}}]}\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer ts.Close()
+
 	client := NewClient(model.AIConfig{
-		Provider: "mock",
+		Provider: "ollama",
+		BaseURL:  ts.URL,
+		Model:    "deepseek-r1:70b",
 	})
 
 	ca := NewContextAssembler(AssemblerOptions{

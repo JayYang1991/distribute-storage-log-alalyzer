@@ -44,23 +44,27 @@ func TestAIConfig_TestConnectionEndpoint(t *testing.T) {
 		t.Errorf("expected 401 for unauthorized, got %d", wUnauth.Code)
 	}
 
-	// 2. 测试探测内置启发式引擎 (mock)
+	// 2. 测试探测未配置 BaseURL (返回提示需配置大模型端点)
 	mockReqBody, _ := json.Marshal(model.AIConfig{
-		Provider: "mock",
+		Provider: "ollama",
+		BaseURL:  "",
 	})
 	reqMock := httptest.NewRequest(http.MethodPost, "/api/ai/config/test", bytes.NewBuffer(mockReqBody))
 	reqMock.Header.Set("Authorization", "Bearer "+token)
 	wMock := httptest.NewRecorder()
 	srv.handleAIConfigTest(wMock, reqMock)
 	if wMock.Code != http.StatusOK {
-		t.Fatalf("expected 200 for mock test, got %d: %s", wMock.Code, wMock.Body.String())
+		t.Fatalf("expected 200 for empty BaseURL test, got %d: %s", wMock.Code, wMock.Body.String())
 	}
 	var mockResult ai.TestResult
 	if err := json.Unmarshal(wMock.Body.Bytes(), &mockResult); err != nil {
 		t.Fatalf("unmarshal mock result failed: %v", err)
 	}
-	if !mockResult.Success {
-		t.Errorf("expected mock test to succeed")
+	if mockResult.Success {
+		t.Errorf("expected empty BaseURL test to fail")
+	}
+	if !strings.Contains(mockResult.Message, "未配置外部大模型服务地址") {
+		t.Errorf("unexpected message: %s", mockResult.Message)
 	}
 
 	// 3. 测试掩码 Key 自动回填

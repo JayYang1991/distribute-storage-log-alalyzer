@@ -26,14 +26,13 @@ type TestResult struct {
 func TestConnection(ctx context.Context, cfg model.AIConfig) (*TestResult, error) {
 	start := time.Now()
 
-	// 1. 自研内置启发式推理引擎: 纯 Go 离线计算，无需外部网络和 GPU，瞬时就绪
-	if cfg.Provider == "mock" || strings.TrimSpace(cfg.BaseURL) == "" {
+	// 外部大模型必须配置有效的 BaseURL
+	if strings.TrimSpace(cfg.BaseURL) == "" {
 		return &TestResult{
-			Success:   true,
-			LatencyMs: 1,
-			Model:     "builtin-heuristic:v2",
-			Message:   "自研内置启发式推理引擎已就绪 (开箱即用，0延迟，无需GPU)",
-			Details:   "支持离线因果时序分析、Mermaid 流程图投影与标准化排障指令生成。",
+			Success:   false,
+			LatencyMs: 0,
+			Model:     cfg.Model,
+			Message:   "未配置外部大模型服务地址 (BaseURL)，请填写有效的大模型 API 端点",
 		}, nil
 	}
 

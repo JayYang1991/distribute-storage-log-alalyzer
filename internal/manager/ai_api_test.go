@@ -23,11 +23,20 @@ func TestAIAPIsAndStreaming(t *testing.T) {
 	}
 	defer os.RemoveAll(tmpDir)
 
+	mockLLMServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"### 故障时序传播链路\\n- 节点1异常\\n### 根本原因分析\\n磁盘受损\"}}]}\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer mockLLMServer.Close()
+
 	cfg := config.DefaultConfig()
 	cfg.DataDir = tmpDir
 	cfg.AI = model.AIConfig{
 		Enabled:  true,
-		Provider: "mock",
+		Provider: "ollama",
+		BaseURL:  mockLLMServer.URL,
 		Model:    "deepseek-r1:70b",
 	}
 
@@ -60,15 +69,15 @@ func TestAIAPIsAndStreaming(t *testing.T) {
 	if err := json.Unmarshal(wConfig.Body.Bytes(), &curCfg); err != nil {
 		t.Fatalf("Unmarshal AIConfig failed: %v", err)
 	}
-	if curCfg.Provider != "mock" {
-		t.Errorf("Provider = %s, expected mock", curCfg.Provider)
+	if curCfg.Provider != "ollama" {
+		t.Errorf("Provider = %s, expected ollama", curCfg.Provider)
 	}
 
 	// 2. 测试 POST /api/ai/config (更新为本地 ollama)
 	updatePayload := model.AIConfig{
 		Enabled:    true,
-		Provider:   "mock",
-		BaseURL:    "http://127.0.0.1:11434/v1",
+		Provider:   "ollama",
+		BaseURL:    mockLLMServer.URL,
 		Model:      "qwen2.5:72b",
 		TimeoutSec: 60,
 	}

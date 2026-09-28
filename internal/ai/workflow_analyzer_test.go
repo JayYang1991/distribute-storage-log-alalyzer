@@ -2,6 +2,9 @@ package ai
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +12,28 @@ import (
 
 	"dist-log-analyzer/internal/model"
 )
+
+func createWorkflowTestLLMServer() (*httptest.Server, *Client) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		resp := "```mermaid\ngraph TD\n  OSD --> Gateway\n```\n\n```json\n{\n  \"confidence\": 0.95,\n  \"suggested_actions\": [\n    {\n      \"title\": \"排查磁盘\",\n      \"command\": \"iostat -xz 1 5\",\n      \"risk_level\": \"low\"\n    }\n  ]\n}\n```"
+		data := map[string]interface{}{
+			"choices": []map[string]interface{}{
+				{"delta": map[string]string{"content": resp}},
+			},
+		}
+		b, _ := json.Marshal(data)
+		_, _ = w.Write([]byte("data: " + string(b) + "\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	client := NewClient(model.AIConfig{
+		Provider: "ollama",
+		BaseURL:  ts.URL,
+		Model:    "deepseek-r1:70b",
+	})
+	return ts, client
+}
 
 func TestWorkflowMatchesCategory(t *testing.T) {
 	cephWf := model.AIWorkflowDefinition{
@@ -177,14 +202,17 @@ func TestExecuteWorkflowPipeline_WithExistingNoiseRules(t *testing.T) {
 		},
 	}
 
+	ts, llmClient := createWorkflowTestLLMServer()
+	defer ts.Close()
+
 	res, err := ExecuteWorkflowPipeline(
 		context.Background(),
 		tempDir,
 		workflow,
 		existingNoiseRules,
-		nil, // 使用启发式保底
-		"heuristic-test",
-		"mock",
+		llmClient,
+		"deepseek-r1:70b",
+		"ollama",
 		cbs,
 	)
 
@@ -278,14 +306,17 @@ func TestWorkflow_MissingLogFileGracefulHandling(t *testing.T) {
 		},
 	}
 
+	ts, llmClient := createWorkflowTestLLMServer()
+	defer ts.Close()
+
 	res, err := ExecuteWorkflowPipeline(
 		context.Background(),
 		tempDir,
 		workflow,
 		nil,
-		nil,
-		"heuristic-test",
-		"mock",
+		llmClient,
+		"deepseek-r1:70b",
+		"ollama",
 		cbs,
 	)
 
@@ -341,14 +372,17 @@ func TestWorkflow_AllStagesHealthyConclusion(t *testing.T) {
 		},
 	}
 
+	ts, llmClient := createWorkflowTestLLMServer()
+	defer ts.Close()
+
 	res, err := ExecuteWorkflowPipeline(
 		context.Background(),
 		tempDir,
 		workflow,
 		nil,
-		nil,
-		"heuristic-test",
-		"mock",
+		llmClient,
+		"deepseek-r1:70b",
+		"ollama",
 		WorkflowPipelineCallbacks{},
 	)
 
@@ -361,6 +395,33 @@ func TestWorkflow_AllStagesHealthyConclusion(t *testing.T) {
 	}
 	if res.BrokenStage != "正常流转" {
 		t.Errorf("expected BrokenStage '正常流转', got %s", res.BrokenStage)
+	}
+}
+
+func TestExecuteWorkflowPipeline_NoLLMReturnsError(t *testing.T) {
+	tempDir := t.TempDir()
+	workflow := model.AIWorkflowDefinition{
+		ID:          "wf-err",
+		Name:        "测试流程",
+		StorageType: "ALL",
+	}
+
+	// 验证未传 llmClient 时直接报错，绝不兜底
+	_, err := ExecuteWorkflowPipeline(
+		context.Background(),
+		tempDir,
+		workflow,
+		nil,
+		nil,
+		"deepseek-r1:70b",
+		"ollama",
+		WorkflowPipelineCallbacks{},
+	)
+	if err == nil {
+		t.Fatalf("expected error when llmClient is nil, got nil")
+	}
+	if !strings.Contains(err.Error(), "未配置外部大模型服务") {
+		t.Errorf("unexpected error message: %v", err)
 	}
 }
 

@@ -46,11 +46,20 @@ func TestAISingleFileStream_Integration(t *testing.T) {
 		t.Fatalf("写入测试日志失败: %v", err)
 	}
 
+	mockLLMServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"流式推演中: 发现致命IO错误\"}}]}\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer mockLLMServer.Close()
+
 	cfg := config.DefaultConfig()
 	cfg.DataDir = tmpDir
 	cfg.AI = model.AIConfig{
 		Enabled:  true,
-		Provider: "mock",
+		Provider: "ollama",
+		BaseURL:  mockLLMServer.URL,
 		Model:    "mock-single-file-model",
 	}
 
@@ -175,12 +184,21 @@ func TestAISingleFileStream_RemoteWorker(t *testing.T) {
 	workerHost := workerURL.Hostname()
 	workerPort, _ := strconv.Atoi(workerURL.Port())
 
+	mockLLMServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"流式推演中: 远程日志分析\"}}]}\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer mockLLMServer.Close()
+
 	cfg := config.DefaultConfig()
 	cfg.DataDir = tmpDir
 	cfg.ClusterToken = "test-cluster-token"
 	cfg.AI = model.AIConfig{
 		Enabled:  true,
-		Provider: "mock",
+		Provider: "ollama",
+		BaseURL:  mockLLMServer.URL,
 		Model:    "mock-single-file-model",
 	}
 

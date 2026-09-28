@@ -98,20 +98,9 @@ func TestSingleFileAnalyzer_ScanAndFilter(t *testing.T) {
 		t.Errorf("Prompt 未包含关键战报或日志内容: %s", prompt)
 	}
 
-	// 7. 验证内置启发式分析流式推演
-	var streamed strings.Builder
-	res, err := StreamMockHeuristicSingleFile(ctx, "osd.0.log", stats, events, func(chunk string) error {
-		streamed.WriteString(chunk)
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("StreamMockHeuristicSingleFile failed: %v", err)
-	}
-	if res.Status != "completed" || len(res.SuggestedActions) == 0 {
-		t.Errorf("AI 诊断结果状态或行动方案异常: %+v", res)
-	}
-	if !strings.Contains(streamed.String(), "消噪统计战报") {
-		t.Errorf("流式输出缺少消噪统计战报")
+	// 7. 验证 Prompt 包含建议指令与行动方案格式指引
+	if !strings.Contains(prompt, "suggested_actions") || !strings.Contains(prompt, "RCA") {
+		t.Errorf("Prompt 缺少必要的推演指令或结构提示: %s", prompt)
 	}
 }
 
@@ -147,9 +136,9 @@ func TestSingleFileAnalyzer_EmptyAfterNoiseFilter(t *testing.T) {
 		t.Errorf("预期消噪率 100%%, 实际: %.1f", stats.NoiseSuppressionRate)
 	}
 
-	// 验证健康组件分析结果
-	res, err := StreamMockHeuristicSingleFile(context.Background(), "clean.log", stats, events, func(c string) error { return nil })
-	if err != nil || !strings.Contains(res.RootCause, "健康") {
-		t.Errorf("预期返回健康评估，实际: %+v", res)
+	// 验证健康组件 Prompt 包含健康/无异常提示
+	prompt := RenderSingleFilePrompt("clean.log", stats, events, nil, nil)
+	if !strings.Contains(prompt, "消噪率: 100.0%") {
+		t.Errorf("预期 Prompt 展现 100%% 消噪率，实际: %s", prompt)
 	}
 }

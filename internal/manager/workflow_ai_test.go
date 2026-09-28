@@ -23,11 +23,27 @@ func TestAIWorkflow_ComponentActivationAndStreamIntegration(t *testing.T) {
 	}
 	defer os.RemoveAll(tempDir)
 
+	mockLLMServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		resp := "```mermaid\ngraph TD\n  Gateway --> CephOSD\n```\n\n```json\n{\n  \"confidence\": 0.95,\n  \"suggested_actions\": [\n    {\n      \"title\": \"排查底层\",\n      \"command\": \"iostat -xz 1 5\",\n      \"risk_level\": \"low\"\n    }\n  ]\n}\n```"
+		data := map[string]interface{}{
+			"choices": []map[string]interface{}{
+				{"delta": map[string]string{"content": resp}},
+			},
+		}
+		b, _ := json.Marshal(data)
+		_, _ = w.Write([]byte("data: " + string(b) + "\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer mockLLMServer.Close()
+
 	cfg := config.DefaultConfig()
 	cfg.DataDir = tempDir
 	cfg.AI = model.AIConfig{
 		Enabled:  true,
-		Provider: "mock",
+		Provider: "ollama",
+		BaseURL:  mockLLMServer.URL,
 		Model:    "mock-workflow-model",
 	}
 

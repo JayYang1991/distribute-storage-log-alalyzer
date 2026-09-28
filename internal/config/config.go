@@ -117,7 +117,7 @@ func DefaultConfig() *Config {
 		EnableWorkerQuorum:   true,
 		AI: model.AIConfig{
 			Enabled:             true,
-			Provider:            "mock", // 默认开箱即用内置自研推断引擎，亦支持切换为 ollama, vllm, openai
+			Provider:            "ollama", // 支持 ollama, vllm, openai
 			BaseURL:             "http://127.0.0.1:11434/v1",
 			Model:               "deepseek-r1:70b",
 			TimeoutSec:          120,

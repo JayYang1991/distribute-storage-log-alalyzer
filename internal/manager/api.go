@@ -7117,7 +7117,7 @@ func (s *Server) handleAIConfigTest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 智能回填脱敏密钥: 若用户前端传过来的 APIKey 包含掩码 ****, 自动使用库中保存的真实未脱敏密钥
-	if strings.Contains(testCfg.APIKey, "****") || (testCfg.APIKey == "" && testCfg.Provider != "mock") {
+	if strings.Contains(testCfg.APIKey, "****") || testCfg.APIKey == "" {
 		scope := strings.TrimSpace(r.URL.Query().Get("scope"))
 		if scope == "system" && currentUser.Role == model.RoleAdmin {
 			sysCfg := s.aiSvc.GetConfig()

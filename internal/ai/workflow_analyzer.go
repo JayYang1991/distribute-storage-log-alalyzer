@@ -2,7 +2,6 @@ package ai
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -183,19 +182,8 @@ func ExecuteWorkflowPipeline(
 	}
 
 	// 3. 阶段 2: 跨组件时序因果全局汇聚推演 (Reduce Phase)
-	if llmClient == nil || provider == "mock" || provider == "" {
-		heuristicRes, err := StreamMockHeuristicWorkflow(ctx, workflow, result.Components, cbs.OnChunk)
-		if err != nil {
-			return nil, err
-		}
-		result.GlobalReport = heuristicRes.GlobalReport
-		result.GlobalSummary = heuristicRes.GlobalSummary
-		result.RootCauseComponent = heuristicRes.RootCauseComponent
-		result.BrokenStage = heuristicRes.BrokenStage
-		result.MermaidTrace = heuristicRes.MermaidTrace
-		result.SuggestedActions = heuristicRes.SuggestedActions
-		result.Heuristic = true
-		return result, nil
+	if llmClient == nil || strings.TrimSpace(llmClient.cfg.BaseURL) == "" {
+		return nil, fmt.Errorf("未配置外部大模型服务 (BaseURL)，无法执行业务流全局汇总推演")
 	}
 
 	// 调用外部大模型生成全局汇聚报告
@@ -212,22 +200,7 @@ func ExecuteWorkflowPipeline(
 
 	err := llmClient.StreamChat(ctx, globalPrompt, AssemblyResult{Prompt: globalPrompt}, streamWrapper)
 	if err != nil {
-		// 外部大模型调用失败或超时，自动无感降级至内置纯 Go 启发式引擎
-		result.Heuristic = true
-		if cbs.OnChunk != nil {
-			_ = cbs.OnChunk("\n\n> ⚠️ [系统提示] 外部模型推理超时或异常，已自动无感降级至内置业务流因果推演引擎：\n\n")
-		}
-		heuristicRes, hErr := StreamMockHeuristicWorkflow(ctx, workflow, result.Components, cbs.OnChunk)
-		if hErr != nil {
-			return nil, err
-		}
-		result.GlobalReport = heuristicRes.GlobalReport
-		result.GlobalSummary = heuristicRes.GlobalSummary
-		result.RootCauseComponent = heuristicRes.RootCauseComponent
-		result.BrokenStage = heuristicRes.BrokenStage
-		result.MermaidTrace = heuristicRes.MermaidTrace
-		result.SuggestedActions = heuristicRes.SuggestedActions
-		return result, nil
+		return nil, fmt.Errorf("业务流大模型推演失败: %w", err)
 	}
 
 	fullReport := answerBuf.String()
@@ -363,101 +336,9 @@ func renderGlobalWorkflowPrompt(workflow model.AIWorkflowDefinition, components 
 	return sb.String()
 }
 
-// StreamMockHeuristicWorkflow 纯 Go 本地内置业务流启发式推演引擎 (零外部网络依赖)
-func StreamMockHeuristicWorkflow(
-	ctx context.Context,
-	workflow model.AIWorkflowDefinition,
-	components []model.ComponentSubDiagnosis,
-	onChunk StreamCallback,
-) (*model.WorkflowAIAnalysisResult, error) {
-	var resp strings.Builder
 
-	rootComp, brokenStage := inferRootCauseFromComponents(components)
 
-	resp.WriteString(fmt.Sprintf("## 🌊 业务流多组件联合 AI 诊断报告: 【%s】\n\n", workflow.Name))
-	resp.WriteString(fmt.Sprintf("> 💡 **联合推演摘要**：本次针对业务流沿途 **`%d`** 个组件日志进行了逐一独立消噪与分治推演，成功定位根因组件为 **`%s`**（断裂阶段: **`%s`**）。\n\n",
-		len(components), rootComp, brokenStage))
 
-	// 1. 各组件排查矩阵卡片
-	resp.WriteString("### 1. 【各组件时序流转与消噪诊断矩阵】\n\n")
-	resp.WriteString("| 阶段 | 业务节点 | 对应日志 | 消噪前告警 | 白名单免疫 | 最终状态 | 局部诊断 |\n")
-	resp.WriteString("| :---: | :---: | :---: | :---: | :---: | :---: | :--- |\n")
-	for _, c := range components {
-		statusBadge := "🟢 正常"
-		if c.Status == "root_cause" {
-			statusBadge = "🔴 原始根因"
-		} else if c.Status == "blocked" {
-			statusBadge = "🟡 反压受害"
-		} else if c.Status == "warning" {
-			statusBadge = "🟠 预警"
-		} else if c.Status == "skipped" {
-			statusBadge = "⚪ 未配置"
-		}
-		resp.WriteString(fmt.Sprintf("| #%d | **%s** | `%s` | %d | %d (%.0f%%) | %s | %s |\n",
-			c.Step, c.ComponentName, filepath.Base(c.FilePath), c.ScanStats.MatchedLevelLines, c.ScanStats.SuppressedNoises, c.ScanStats.NoiseSuppressionRate, statusBadge, c.Summary))
-	}
-	resp.WriteString("\n")
-
-	// 2. 跨组件因果传导 Mermaid 图
-	resp.WriteString("### 2. 【跨组件时序因果传导链】\n\n")
-	mermaid := generateWorkflowMermaid(workflow, components, rootComp)
-	resp.WriteString("```mermaid\n")
-	resp.WriteString(mermaid)
-	resp.WriteString("\n```\n\n")
-
-	// 3. 根因剖析与自愈处置
-	resp.WriteString("### 3. 【全链路根因综合定责与自愈策略】\n\n")
-	if rootComp == "无明显故障" {
-		resp.WriteString("- 全链路各个组件日志均运行健康或告警已被白名单正常免疫，未发现影响业务流连续性的阻塞故障。\n\n")
-	} else {
-		resp.WriteString(fmt.Sprintf("- **故障根因发源地**: 本次业务流中断的核心发源于 **`%s`** 组件（阶段: `%s`）。\n", rootComp, brokenStage))
-		resp.WriteString("- **因果传导链条**: 上游组件出现的超时或阻塞属于次生级联反压（伴生受害），无需对上游盲目扩容，应重点优先恢复下游根因组件。\n\n")
-	}
-
-	resp.WriteString("### 4. 【推荐运维处置清单 (JSON)】\n\n")
-	resp.WriteString("```json\n")
-	actions := []model.SuggestedAction{
-		{
-			Title:       fmt.Sprintf("深度排查根因组件 [%s] 状态与资源", rootComp),
-			Command:     fmt.Sprintf("systemctl status %s || ps aux | grep -i %s", strings.ToLower(rootComp), strings.ToLower(rootComp)),
-			RiskLevel:   "low",
-			Description: "确认根因服务进程存活与资源占用状态",
-			DryRun:      true,
-		},
-		{
-			Title:       "检查节点磁盘 I/O 阻塞与挂死",
-			Command:     "dmesg -T | grep -E 'hung_task|blocked|I/O error' | tail -n 20",
-			RiskLevel:   "low",
-			Description: "排查内核级 I/O 阻塞特征",
-			DryRun:      true,
-		},
-	}
-	actionsJSON, _ := json.MarshalIndent(map[string]interface{}{
-		"confidence":        0.95,
-		"suggested_actions": actions,
-	}, "", "  ")
-	resp.WriteString(string(actionsJSON))
-	resp.WriteString("\n```\n")
-
-	fullContent := resp.String()
-	if onChunk != nil {
-		_ = onChunk(fullContent)
-	}
-
-	return &model.WorkflowAIAnalysisResult{
-		WorkflowID:         workflow.ID,
-		WorkflowName:       workflow.Name,
-		RootCauseComponent: rootComp,
-		BrokenStage:        brokenStage,
-		GlobalSummary:      fmt.Sprintf("业务流联合诊断完成，根因定责于 [%s] 组件 (阶段: %s)", rootComp, brokenStage),
-		GlobalReport:       fullContent,
-		MermaidTrace:       mermaid,
-		SuggestedActions:   actions,
-		Heuristic:          true,
-		Model:              "builtin-workflow-heuristic:v1",
-		Provider:           "mock",
-	}, nil
-}
 
 // inferRootCauseFromComponents 从所有组件局部结论中推断根因组件与断裂阶段
 func inferRootCauseFromComponents(components []model.ComponentSubDiagnosis) (string, string) {
