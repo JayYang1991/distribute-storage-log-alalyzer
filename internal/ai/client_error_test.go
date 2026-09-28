@@ -184,3 +184,95 @@ func TestStreamChat_EndToEnd_TimeoutFriendlyError(t *testing.T) {
 		t.Errorf("expected friendly timeout error, got: %s", err.Error())
 	}
 }
+
+func TestStreamChat_AdaptiveParsing_NoSpaceAndReasoning(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		// 模拟无空格 SSE 与 reasoning 变体字段
+		_, _ = fmt.Fprint(w, "data:{\"choices\":[{\"delta\":{\"reasoning\":\"thinking step 1\"}}]}\n\n")
+		_, _ = fmt.Fprint(w, "data:{\"choices\":[{\"delta\":{\"content\":\"conclusion text\"}}]}\n\n")
+		_, _ = fmt.Fprint(w, "data:[DONE]\n\n")
+	}))
+	defer server.Close()
+
+	client := NewClient(model.AIConfig{
+		BaseURL:    server.URL,
+		Model:      "test-model",
+		TimeoutSec: 10,
+	})
+
+	var collected []string
+	err := client.StreamChat(context.Background(), "test prompt", AssemblyResult{}, func(chunk string) error {
+		collected = append(collected, chunk)
+		return nil
+	})
+
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	combined := strings.Join(collected, "")
+	if !strings.Contains(combined, "thinking step 1") {
+		t.Errorf("expected reasoning 'thinking step 1', got: %s", combined)
+	}
+	if !strings.Contains(combined, "conclusion text") {
+		t.Errorf("expected content 'conclusion text', got: %s", combined)
+	}
+}
+
+func TestStreamChat_AdaptiveParsing_NonStreamingFallback(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		// 模拟上游直接返回一次性普通 JSON，不走 SSE
+		_, _ = fmt.Fprint(w, `{"choices":[{"message":{"content":"fallback direct answer"}}]}`)
+	}))
+	defer server.Close()
+
+	client := NewClient(model.AIConfig{
+		BaseURL:    server.URL,
+		Model:      "test-model",
+		TimeoutSec: 10,
+	})
+
+	var collected []string
+	err := client.StreamChat(context.Background(), "test prompt", AssemblyResult{}, func(chunk string) error {
+		collected = append(collected, chunk)
+		return nil
+	})
+
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	combined := strings.Join(collected, "")
+	if combined != "fallback direct answer" {
+		t.Errorf("expected fallback content, got: %s", combined)
+	}
+}
+
+func TestStreamChat_EmptyStreamResponseError(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		// 模拟大模型返回 200 OK，但内容全为空
+		_, _ = fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer server.Close()
+
+	client := NewClient(model.AIConfig{
+		BaseURL:    server.URL,
+		Model:      "test-model",
+		TimeoutSec: 10,
+	})
+
+	err := client.StreamChat(context.Background(), "test prompt", AssemblyResult{}, func(chunk string) error {
+		return nil
+	})
+
+	if err == nil {
+		t.Fatalf("expected error for empty stream response, got nil")
+	}
+	if !strings.Contains(err.Error(), "返回内容全文为空") {
+		t.Errorf("expected empty stream warning error, got: %s", err.Error())
+	}
+}

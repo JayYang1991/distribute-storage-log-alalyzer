@@ -98,6 +98,7 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 	// 读取 SSE 数据流
 	reader := bufio.NewReader(resp.Body)
 	receivedChunks := 0
+	var rawBuffer strings.Builder
 	for {
 		select {
 		case <-ctx.Done():
@@ -108,18 +109,33 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 		line, err := reader.ReadString('\n')
 		if err != nil {
 			if err == io.EOF {
+				if len(line) > 0 {
+					rawBuffer.WriteString(line)
+				}
 				break
 			}
 			return formatLLMNetworkError(err, c.getTimeoutSec(), receivedChunks)
 		}
+
+		rawBuffer.WriteString(line)
 
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, ":") {
 			continue // 忽略空行和 SSE 保持连接注释
 		}
 
-		if strings.HasPrefix(line, "data: ") {
-			data := strings.TrimPrefix(line, "data: ")
+		var data string
+		isDataLine := false
+		if strings.HasPrefix(line, "data:") {
+			data = strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+			isDataLine = true
+		} else if strings.HasPrefix(line, "{") && strings.HasSuffix(line, "}") {
+			// 兼容 Ollama / 网关原生 NDJSON 格式 (每行一个独立 JSON，无 data: 前缀)
+			data = line
+			isDataLine = true
+		}
+
+		if isDataLine {
 			if data == "[DONE]" {
 				break
 			}
@@ -129,28 +145,149 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 					Delta struct {
 						Content          string `json:"content"`
 						ReasoningContent string `json:"reasoning_content"`
+						Reasoning        string `json:"reasoning"`
+						Text             string `json:"text"`
 					} `json:"delta"`
+					Message struct {
+						Content          string `json:"content"`
+						ReasoningContent string `json:"reasoning_content"`
+						Reasoning        string `json:"reasoning"`
+					} `json:"message"`
+					Text string `json:"text"`
 				} `json:"choices"`
+				Response string `json:"response"` // Ollama 原生 generate 字段
+				Message  *struct {
+					Content          string `json:"content"`
+					ReasoningContent string `json:"reasoning_content"`
+					Reasoning        string `json:"reasoning"`
+				} `json:"message"` // Ollama 原生 chat 字段
+				Error *struct {
+					Message string `json:"message"`
+				} `json:"error"`
 			}
 
 			if err := json.Unmarshal([]byte(data), &sseResp); err == nil {
+				if sseResp.Error != nil && sseResp.Error.Message != "" {
+					return fmt.Errorf("外部大模型接口返回错误: %s", sseResp.Error.Message)
+				}
 				if len(sseResp.Choices) > 0 {
-					delta := sseResp.Choices[0].Delta
-					if delta.ReasoningContent != "" {
+					c0 := sseResp.Choices[0]
+					// 1. 深度思考推理字段 (Reasoning Content)
+					reasoning := c0.Delta.ReasoningContent
+					if reasoning == "" {
+						reasoning = c0.Delta.Reasoning
+					}
+					if reasoning == "" {
+						reasoning = c0.Message.ReasoningContent
+					}
+					if reasoning == "" {
+						reasoning = c0.Message.Reasoning
+					}
+					if reasoning != "" {
 						receivedChunks++
-						if err := onChunk(delta.ReasoningContent); err != nil {
+						if err := onChunk(reasoning); err != nil {
 							return err
 						}
 					}
-					if delta.Content != "" {
+
+					// 2. 正式文本字段 (Content / Text)
+					content := c0.Delta.Content
+					if content == "" {
+						content = c0.Delta.Text
+					}
+					if content == "" {
+						content = c0.Message.Content
+					}
+					if content == "" {
+						content = c0.Text
+					}
+					if content != "" {
 						receivedChunks++
-						if err := onChunk(delta.Content); err != nil {
+						if err := onChunk(content); err != nil {
+							return err
+						}
+					}
+				} else if sseResp.Response != "" {
+					receivedChunks++
+					if err := onChunk(sseResp.Response); err != nil {
+						return err
+					}
+				} else if sseResp.Message != nil {
+					reasoning := sseResp.Message.ReasoningContent
+					if reasoning == "" {
+						reasoning = sseResp.Message.Reasoning
+					}
+					if reasoning != "" {
+						receivedChunks++
+						if err := onChunk(reasoning); err != nil {
+							return err
+						}
+					}
+					if sseResp.Message.Content != "" {
+						receivedChunks++
+						if err := onChunk(sseResp.Message.Content); err != nil {
 							return err
 						}
 					}
 				}
 			}
 		}
+	}
+
+	// 若未按流式接收到任何 chunk，尝试将整段响应按非流式完整 JSON 解析兜底
+	if receivedChunks == 0 {
+		rawStr := strings.TrimSpace(rawBuffer.String())
+		if rawStr != "" {
+			var nonStreamResp struct {
+				Choices []struct {
+					Message struct {
+						Content          string `json:"content"`
+						ReasoningContent string `json:"reasoning_content"`
+						Reasoning        string `json:"reasoning"`
+					} `json:"message"`
+					Text string `json:"text"`
+				} `json:"choices"`
+				Response string `json:"response"`
+				Error    *struct {
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal([]byte(rawStr), &nonStreamResp); err == nil {
+				if nonStreamResp.Error != nil && nonStreamResp.Error.Message != "" {
+					return fmt.Errorf("外部大模型接口返回错误: %s", nonStreamResp.Error.Message)
+				}
+				if len(nonStreamResp.Choices) > 0 {
+					msg := nonStreamResp.Choices[0].Message
+					fullText := msg.ReasoningContent
+					if fullText == "" {
+						fullText = msg.Reasoning
+					}
+					if fullText != "" && !strings.HasPrefix(fullText, "<think>") {
+						fullText = "<think>\n" + fullText + "\n</think>\n\n"
+					}
+					cText := msg.Content
+					if cText == "" {
+						cText = nonStreamResp.Choices[0].Text
+					}
+					fullText += cText
+					if strings.TrimSpace(fullText) != "" {
+						receivedChunks++
+						if err := onChunk(fullText); err != nil {
+							return err
+						}
+					}
+				} else if nonStreamResp.Response != "" {
+					receivedChunks++
+					if err := onChunk(nonStreamResp.Response); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	}
+
+	if receivedChunks == 0 {
+		return fmt.Errorf("外部大模型接口响应成功 (HTTP 200)，但返回内容全文为空 (未收到有效数据流或字段未匹配)。请检查大模型提示词敏感度、模型上下文限制或输出字段格式")
 	}
 
 	return nil

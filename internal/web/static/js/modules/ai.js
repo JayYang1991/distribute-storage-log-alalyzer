@@ -1772,6 +1772,15 @@
       finalContent: "",
     };
 
+    const modal = document.getElementById("modal-single-file-ai");
+    if (modal) {
+      modal.classList.add("maximized");
+      const icon = document.getElementById("icon-single-ai-maximize");
+      if (icon) icon.textContent = "🗗";
+      const btn = document.getElementById("btn-single-ai-maximize");
+      if (btn) btn.title = "还原窗口大小 (支持双击标题栏切换)";
+    }
+
     this.openModal("modal-single-file-ai");
 
     // 更新界面初始元素
@@ -1938,7 +1947,13 @@
               this.singleFileAIContext.result = res;
               const isExternal = ev.is_external || this.singleFileAIContext.isExternal;
               const promptText = ev.prompt || this.singleFileAIContext.llmInfo?.prompt || "";
-              let finalContent = ev.final_content || res.content || buffer;
+              let finalContent = ev.final_content || res.content || (res.ai_analysis && res.ai_analysis.raw_markdown) || buffer;
+
+              // 如果 buffer 为空但后端返回了 finalContent 或 raw_markdown，自动回退赋值给 buffer
+              if (!buffer && finalContent) {
+                buffer = finalContent;
+              }
+              this.singleFileAIContext.buffer = buffer;
 
               // 如果包含思考标签 <think>...</think>，拆分思考过程与正式报告
               let thinkContent = "";
@@ -1956,6 +1971,9 @@
                 if (isExternal) {
                   const durationSec = ((Date.now() - this.singleFileAIContext.startTime) / 1000).toFixed(1);
                   const modelName = this.singleFileAIContext.llmInfo?.model || res.model || "外部大模型";
+                  const streamLogContent = buffer.trim()
+                    ? this.escape(buffer)
+                    : '<div style="color: var(--text-dim); font-style: italic; padding: 12px; text-align: center;">⚠️ 大模型已返回成功，但未捕获到原始流式文本 (已自动呈现最终推演结论报告)。</div>';
 
                   contentEl.innerHTML = `
                     <!-- 💬 外部大模型交互过程折叠面板 (完全完成推理后默认折叠) -->
@@ -1964,7 +1982,7 @@
                         <span style="display: flex; align-items: center; gap: 8px;">
                           <span>💬 外部大模型完整交互过程 (点击展开查看请求 Prompt 与原始交互响应)</span>
                           <span class="badge" style="font-size: 10px; background: rgba(99, 102, 241, 0.2); color: #a5b4fc; border: 1px solid rgba(99,102,241,0.3);">${this.escape(modelName)}</span>
-                          <span style="font-size: 11px; color: var(--text-dim); font-weight: normal;">共 ${buffer.length.toLocaleString()} 字符 · 交互耗时 ${durationSec}s</span>
+                          <span style="font-size: 11px; color: var(--text-dim); font-weight: normal;">共 ${(buffer || finalContent || "").length.toLocaleString()} 字符 · 交互耗时 ${durationSec}s</span>
                         </span>
                         <span class="ai-interaction-chevron">▼</span>
                       </summary>
@@ -1984,7 +2002,7 @@
                           <span>📥 大模型原始流式响应全文:</span>
                           <button type="button" class="btn btn-xs btn-outline" onclick="event.stopPropagation(); app.copySingleAIRawResponse()" style="font-size: 10px; padding: 1px 6px;">复制原始响应</button>
                         </div>
-                        <div class="ai-interaction-stream-log" style="max-height: 260px; background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.06); border-radius: 4px;">${this.escape(buffer)}</div>
+                        <div class="ai-interaction-stream-log" style="max-height: 260px; background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.06); border-radius: 4px;">${streamLogContent}</div>
                       </div>
                     </details>
 
@@ -2071,7 +2089,7 @@
   },
 
   copySingleAIRawResponse() {
-    const raw = this.singleFileAIContext?.buffer || "";
+    const raw = this.singleFileAIContext?.buffer || this.singleFileAIContext?.finalContent || "";
     if (!raw) {
       alert("未获取到大模型原始响应内容");
       return;
@@ -2096,6 +2114,20 @@
       this.singleFileAIContext.filePath,
       this.singleFileAIContext.levels || "WARN,ERROR"
     );
+  },
+
+  toggleSingleFileAIMaximize() {
+    const modal = document.getElementById("modal-single-file-ai");
+    if (!modal) return;
+    const isMax = modal.classList.toggle("maximized");
+    const icon = document.getElementById("icon-single-ai-maximize");
+    const btn = document.getElementById("btn-single-ai-maximize");
+    if (icon) {
+      icon.textContent = isMax ? "🗗" : "⛶";
+    }
+    if (btn) {
+      btn.title = isMax ? "还原窗口大小 (支持双击标题栏切换)" : "最大化占满浏览器 (支持双击标题栏切换)";
+    }
   },
 
   async copySingleFileAIReport() {
