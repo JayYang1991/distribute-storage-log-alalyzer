@@ -576,6 +576,98 @@ func TestDetectLogLevelAccuracy(t *testing.T) {
 	}
 }
 
+func TestSingleFileUnlimitedSearchAndPagination(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("", "test_unlimited_search_*")
+	if err != nil {
+		t.Fatalf("创建临时目录失败: %v", err)
+	}
+	defer os.RemoveAll(tmpDir)
 
+	targetFile := filepath.Join(tmpDir, "huge_service.log")
+	f, err := os.Create(targetFile)
+	if err != nil {
+		t.Fatalf("创建大日志文件失败: %v", err)
+	}
 
+	w := bufio.NewWriterSize(f, 256*1024)
+	totalTargetHits := 25000
+	for i := 1; i <= totalTargetHits; i++ {
+		fmt.Fprintf(w, "[2026-09-28 10:00:00.000] [INFO] Request id=%d processed successfully with keyword TARGET_KEYWORD\n", i)
+	}
+	w.Flush()
+	f.Close()
 
+	// 1. 查询第 1 页，每页 2000 条
+	q1 := &model.SearchQuery{
+		ArchiveID:    "test_archive",
+		FilePath:     "huge_service.log",
+		Keyword:      "TARGET_KEYWORD",
+		Page:         1,
+		PageSize:     2000,
+		ContextLines: 0,
+	}
+
+	resp1, err := SearchLogsContext(context.Background(), tmpDir, q1)
+	if err != nil {
+		t.Fatalf("检索第 1 页失败: %v", err)
+	}
+
+	if resp1.TotalHits != int64(totalTargetHits) {
+		t.Fatalf("单文件全量检索预期总命中数 %d，实际得到: %d (可能仍被旧限制截断)", totalTargetHits, resp1.TotalHits)
+	}
+	if len(resp1.Hits) != 2000 {
+		t.Fatalf("第 1 页预期切片 2000 条，实际得到: %d", len(resp1.Hits))
+	}
+	if resp1.Hits[0].LineNumber != 1 {
+		t.Errorf("第 1 页首项预期行号 1，实际: %d", resp1.Hits[0].LineNumber)
+	}
+	if resp1.Hits[1999].LineNumber != 2000 {
+		t.Errorf("第 1 页末项预期行号 2000，实际: %d", resp1.Hits[1999].LineNumber)
+	}
+
+	// 2. 查询第 2 页，验证 10 分钟缓存与精准切片 (耗时应近乎 0ms)
+	q2 := &model.SearchQuery{
+		ArchiveID:    "test_archive",
+		FilePath:     "huge_service.log",
+		Keyword:      "TARGET_KEYWORD",
+		Page:         2,
+		PageSize:     2000,
+		ContextLines: 0,
+	}
+	resp2, err := SearchLogsContext(context.Background(), tmpDir, q2)
+	if err != nil {
+		t.Fatalf("检索第 2 页失败: %v", err)
+	}
+	if resp2.TotalHits != int64(totalTargetHits) {
+		t.Errorf("第 2 页缓存命中后 TotalHits 预期 %d，实际得到: %d", totalTargetHits, resp2.TotalHits)
+	}
+	if len(resp2.Hits) != 2000 {
+		t.Fatalf("第 2 页预期切片 2000 条，实际得到: %d", len(resp2.Hits))
+	}
+	if resp2.Hits[0].LineNumber != 2001 {
+		t.Errorf("第 2 页首项预期行号 2001，实际: %d", resp2.Hits[0].LineNumber)
+	}
+	if resp2.Hits[1999].LineNumber != 4000 {
+		t.Errorf("第 2 页末项预期行号 4000，实际: %d", resp2.Hits[1999].LineNumber)
+	}
+
+	// 3. 查询最后一页 (第 13 页，剩余 1000 条)
+	q13 := &model.SearchQuery{
+		ArchiveID:    "test_archive",
+		FilePath:     "huge_service.log",
+		Keyword:      "TARGET_KEYWORD",
+		Page:         13,
+		PageSize:     2000,
+		ContextLines: 0,
+	}
+	resp13, err := SearchLogsContext(context.Background(), tmpDir, q13)
+	if err != nil {
+		t.Fatalf("检索第 13 页失败: %v", err)
+	}
+	if len(resp13.Hits) != 1000 {
+		t.Fatalf("第 13 页预期切片 1000 条，实际得到: %d", len(resp13.Hits))
+	}
+	if resp13.Hits[999].LineNumber != int64(totalTargetHits) {
+		t.Errorf("最后一页末项预期行号 %d，实际: %d", totalTargetHits, resp13.Hits[999].LineNumber)
+	}
+}

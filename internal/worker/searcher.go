@@ -78,7 +78,10 @@ func getCachedHits(key searchCacheKey) (*searchCacheItem, bool) {
 	return nil, false
 }
 
-func setCachedHits(key searchCacheKey, hits []model.SearchHit, summaries []model.SearchFileSummary, hist []model.TimeHistogramBucket, traces []string, facets map[string]map[string]int64) {
+func setCachedHits(key searchCacheKey, hits []model.SearchHit, summaries []model.SearchFileSummary, hist []model.TimeHistogramBucket, traces []string, facets map[string]map[string]int64, ttl time.Duration) {
+	if ttl <= 0 {
+		ttl = 60 * time.Second
+	}
 	queryCacheMu.Lock()
 	defer queryCacheMu.Unlock()
 	// 清理过期或限制大小
@@ -102,7 +105,7 @@ func setCachedHits(key searchCacheKey, hits []model.SearchHit, summaries []model
 		histogram:       hist,
 		extractedTraces: traces,
 		facets:          facets,
-		expiresAt:       now.Add(60 * time.Second),
+		expiresAt:       now.Add(ttl),
 	}
 }
 
@@ -195,17 +198,21 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 	searchCtx, cancelSearch := context.WithCancel(ctx)
 	defer cancelSearch()
 
+	isSingleFileSearch := q.FilePath != ""
 	limitHits := maxCollectedHits
 	limitPerFile := maxPerFileHits
-	if q.FilePath != "" {
-		// 单文件专属搜索时，放宽预算上限至 20,000 条，确保全文件末尾匹配项不被截断丢弃且支持深分页
-		limitHits = 20000
-		limitPerFile = 20000
+	if isSingleFileSearch {
+		// 单文件专属搜索时，彻底解除上限截断（0 代表不限制），全文件 100% 完整扫描不遗漏任何日志行
+		// 配合 10 分钟内存缓存与轻量分页切片返回，兼顾海量命中与零毫秒级翻页
+		limitHits = 0
+		limitPerFile = 0
 	}
 
 	taskChan := make(chan searchTask, 256)
 	var remainingHits atomic.Int64
-	remainingHits.Store(int64(limitHits))
+	if !isSingleFileSearch {
+		remainingHits.Store(int64(limitHits))
+	}
 
 	// 生产者协程边遍历边投递，遭遇上下文取消或全局熔断时立即终止遍历
 	go func() {
@@ -263,14 +270,19 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 				if searchCtx.Err() != nil {
 					return
 				}
-				curRemain := remainingHits.Load()
-				if curRemain <= 0 {
-					cancelSearch()
-					return
-				}
-				allocHits := int(curRemain)
-				if allocHits > limitPerFile {
-					allocHits = limitPerFile
+				var allocHits int
+				if !isSingleFileSearch {
+					curRemain := remainingHits.Load()
+					if curRemain <= 0 {
+						cancelSearch()
+						return
+					}
+					allocHits = int(curRemain)
+					if allocHits > limitPerFile {
+						allocHits = limitPerFile
+					}
+				} else {
+					allocHits = 0 // 0 代表无上限全量检索
 				}
 
 				var hits []model.SearchHit
@@ -291,8 +303,8 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 					allMatchedHits = append(allMatchedHits, hits...)
 					mu.Unlock()
 
-					// 扣除原子配额，若耗尽则级联熔断所有 Worker 及 WalkDir 生产者
-					if remainingHits.Add(-int64(len(hits))) <= 0 {
+					// 扣除原子配额，若耗尽则级联熔断所有 Worker 及 WalkDir 生产者 (单文件搜索不扣减熔断)
+					if !isSingleFileSearch && remainingHits.Add(-int64(len(hits))) <= 0 {
 						cancelSearch()
 					}
 				}
@@ -312,7 +324,7 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 		}
 		return allMatchedHits[i].LineNumber < allMatchedHits[j].LineNumber
 	})
-	if len(allMatchedHits) > limitHits {
+	if limitHits > 0 && len(allMatchedHits) > limitHits {
 		allMatchedHits = allMatchedHits[:limitHits]
 	}
 
@@ -336,8 +348,12 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 	// 4. 构建时序频次直方图、提取 TraceID 与多维分面
 	hist, traces, facets := buildSearchHistogramAndFacets(allMatchedHits)
 
-	// 写入短期缓存
-	setCachedHits(cacheKey, allMatchedHits, fileSummaries, hist, traces, facets)
+	// 写入短期缓存 (单文件专属搜索缓存 10 分钟，常规全局检索缓存 60 秒)
+	cacheTTL := 60 * time.Second
+	if isSingleFileSearch {
+		cacheTTL = 10 * time.Minute
+	}
+	setCachedHits(cacheKey, allMatchedHits, fileSummaries, hist, traces, facets, cacheTTL)
 
 	resp.TotalHits = int64(len(allMatchedHits))
 	resp.FileSummaries = fileSummaries
@@ -842,7 +858,7 @@ func searchInSingleFileParallel(ctx context.Context, fullPath, relPath string, f
 		for _, hit := range res.hits {
 			hit.LineNumber = base + hit.LineNumber - 1
 			allHits = append(allHits, hit)
-			if len(allHits) >= maxHits {
+			if maxHits > 0 && len(allHits) >= maxHits {
 				return allHits, nil
 			}
 		}
@@ -915,7 +931,7 @@ func searchInSingleFile(ctx context.Context, fullPath, relPath string, reg *rege
 			}
 			pending = activePending
 
-			if len(hits) >= maxHits {
+			if maxHits > 0 && len(hits) >= maxHits {
 				break
 			}
 		}
@@ -987,7 +1003,7 @@ func searchInSingleFile(ctx context.Context, fullPath, relPath string, reg *rege
 
 		if contextLines == 0 {
 			hits = append(hits, newHit)
-			if len(hits) >= maxHits {
+			if maxHits > 0 && len(hits) >= maxHits {
 				break
 			}
 		} else {
