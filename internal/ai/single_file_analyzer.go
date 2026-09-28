@@ -421,9 +421,12 @@ func detectLogLevelBytes(b []byte) string {
 	}
 
 	if bytes.Contains(header, []byte("[FATAL]")) || bytes.Contains(header, []byte("[fatal]")) ||
-		bytes.Contains(header, []byte("[CRIT]")) || bytes.Contains(header, []byte("[CRITICAL]")) ||
 		bytes.Contains(header, []byte("[PANIC]")) || bytes.Contains(header, []byte("[EMERG]")) {
 		return "FATAL"
+	}
+	if bytes.Contains(header, []byte("[CRIT]")) || bytes.Contains(header, []byte("[CRITICAL]")) ||
+		bytes.Contains(header, []byte("[crit]")) || bytes.Contains(header, []byte("[critical]")) {
+		return "CRITICAL"
 	}
 	if bytes.Contains(header, []byte("[ERROR]")) || bytes.Contains(header, []byte("[error]")) ||
 		bytes.Contains(header, []byte("[ERR]")) || bytes.Contains(header, []byte("[err]")) {
@@ -438,8 +441,12 @@ func detectLogLevelBytes(b []byte) string {
 		return "INFO"
 	}
 
-	if bytes.Contains(header, []byte("FATAL:")) || bytes.Contains(header, []byte("CRIT:")) || bytes.Contains(header, []byte("CRITICAL:")) {
+	if bytes.Contains(header, []byte("FATAL:")) {
 		return "FATAL"
+	}
+	if bytes.Contains(header, []byte("CRIT:")) || bytes.Contains(header, []byte("CRITICAL:")) ||
+		bytes.Contains(header, []byte("crit:")) || bytes.Contains(header, []byte("critical:")) {
+		return "CRITICAL"
 	}
 	if bytes.Contains(header, []byte("ERROR:")) || bytes.Contains(header, []byte("ERR:")) || bytes.Contains(header, []byte("error:")) {
 		return "ERROR"
