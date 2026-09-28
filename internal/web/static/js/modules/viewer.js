@@ -1055,6 +1055,55 @@
     }
   },
 
+  // 智能高精度日志级别识别器 (优先检测行首结构化标准标签 [INFO]/[WARN]/[ERR]，杜绝因消息体含 failed 导致误着色)
+  detectLineLevel(text) {
+    if (!text) return "v-level-info";
+    const header = text.substring(0, 160);
+
+    // 1. 优先提取由括号、分隔符或冒号界定的标准级别标签
+    // 匹配形如 [INFO], [WARN], [ERR], [ERROR], [FATAL], <WARN>, |INFO|, INFO:, WARN: 等
+    const headerMatch = header.match(/(?:\[|<|\||\b)(FATAL|CRITICAL|CRIT|EMERG|PANIC|ERROR|ERR|WARNING|WARN|INFO|NOTICE|DEBUG|TRACE)(?:\]|>|\||:|\b)/i);
+    if (headerMatch) {
+      const tag = headerMatch[1].toUpperCase();
+      if (tag === "FATAL" || tag === "CRITICAL" || tag === "CRIT" || tag === "EMERG" || tag === "PANIC" || tag === "ERROR" || tag === "ERR") {
+        return "v-level-error";
+      }
+      if (tag === "WARN" || tag === "WARNING") {
+        return "v-level-warn";
+      }
+      return "v-level-info";
+    }
+
+    // 2. 匹配 Google glog 风格的行首级别 (如 I0603, W0603, E0603, F0603)
+    const glogMatch = header.match(/^[ \t]*([IWEF])\d{4}\s/);
+    if (glogMatch) {
+      const ch = glogMatch[1];
+      if (ch === 'E' || ch === 'F') return "v-level-error";
+      if (ch === 'W') return "v-level-warn";
+      return "v-level-info";
+    }
+
+    // 3. 匹配结构化日志 key-value 形式 (如 level=info, "level":"error")
+    const kvMatch = header.match(/(?:level|lvl)["']?\s*[:=]\s*["']?(fatal|crit|error|err|warn|warning|info|debug|trace)/i);
+    if (kvMatch) {
+      const tag = kvMatch[1].toUpperCase();
+      if (tag.startsWith("ERR") || tag.startsWith("CRIT") || tag.startsWith("FATAL")) return "v-level-error";
+      if (tag.startsWith("WARN")) return "v-level-warn";
+      return "v-level-info";
+    }
+
+    // 4. 若无明确头部标记，采用独立全词边界匹配（避免匹配 failed, current, transfer 等单词内的片段）
+    const upper = text.toUpperCase();
+    if (/\b(FATAL|CRITICAL|PANIC|EMERGENCY|ERROR)\b/.test(upper)) {
+      return "v-level-error";
+    }
+    if (/\b(WARNING|WARN)\b/.test(upper)) {
+      return "v-level-warn";
+    }
+
+    return "v-level-info";
+  },
+
   // 创建单行 DOM 节点
   createLineElement(lineNo, text, highlightLine = 0) {
     const lineDiv = document.createElement("div");
@@ -1065,15 +1114,9 @@
       lineDiv.classList.add("v-line-highlight");
     }
 
-    // 智能识别日志级别并添加专属样式与左侧彩色装订边框 (全面支持分布式存储系统的各种错误级别标识)
-    const upper = text.toUpperCase();
-    if (upper.includes("ERROR") || upper.includes("FATAL") || upper.includes("CRIT") || upper.includes("ERR") || upper.includes("PANIC") || upper.includes("EMERG") || upper.includes("FAIL")) {
-      lineDiv.classList.add("v-level-error");
-    } else if (upper.includes("WARN")) {
-      lineDiv.classList.add("v-level-warn");
-    } else if (upper.includes("INFO")) {
-      lineDiv.classList.add("v-level-info");
-    }
+    // 智能精准识别日志级别并添加专属样式与左侧装订边框
+    const levelClass = this.detectLineLevel(text);
+    lineDiv.classList.add(levelClass);
 
     let textHtml = this.escape(text);
     if (!this.viewerIsFilterMode) {
@@ -1902,15 +1945,7 @@
     }
 
     const isHighlight = isCurrentSearchHit || ((!this.viewerFilterSearchMatches || this.viewerFilterSearchMatches.length === 0) && idx === this.viewerFileSearchIndex);
-    let levelClass = "";
-    const upperContent = (h.content || "").toUpperCase();
-    if (upperContent.includes("ERROR") || upperContent.includes("FATAL") || upperContent.includes("PANIC") || upperContent.includes("ERR") || upperContent.includes("CRIT") || upperContent.includes("EMERG") || upperContent.includes("FAIL")) {
-      levelClass = "v-level-error";
-    } else if (upperContent.includes("WARN")) {
-      levelClass = "v-level-warn";
-    } else if (upperContent.includes("INFO")) {
-      levelClass = "v-level-info";
-    }
+    const levelClass = this.detectLineLevel(h.content || "");
 
     const div = document.createElement("div");
     div.className = `v-line ${levelClass} ${isHighlight ? 'v-line-highlight' : ''}`;

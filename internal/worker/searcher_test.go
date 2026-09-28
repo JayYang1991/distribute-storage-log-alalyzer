@@ -533,6 +533,49 @@ func TestSearchSubstringNoFalseNegativeAndStableSort(t *testing.T) {
 	}
 }
 
+func TestDetectLogLevelAccuracy(t *testing.T) {
+	cases := []struct {
+		line     string
+		expected string
+	}{
+		{
+			line:     "[2026-06-03 00:12:03.351][1500003340000][WARN][2283013][INDEX][gc_worker.cc,6179,CheckIsShouldRevertToList]print: 47 messages suppressed.CheckIsShouldRevertToList,line=6179.",
+			expected: "WARN",
+		},
+		{
+			line:     "[2026-06-03 00:12:03.351][1500003340000][WARN][2283013][INDEX][gc_worker.cc,6179,CheckIsShouldRevertToList](T:0 INDEX_PELAGODB) record keyindexSize(362) ratio(58-57) free(57000-57606) plogId(402715676) db(kvs_db_k12_p1) mormalEC(1) StripSize(131072)",
+			expected: "WARN",
+		},
+		{
+			line:     "[2026-06-03 00:12:03.351][1500003340000][INFO][2283013][INDEX][gc_task.cc,1971,OpenPlogAndCalsWorkerNumber](T:0 INDEX_PELAGODB) pre do failed, plog_index:[402715676]",
+			expected: "INFO",
+		},
+		{
+			line:     "[2026-06-03 00:12:03.352][1500003340000][ERR][2283013][INDEX][gc_task.cc,2102,GeneralSceneBigPlogGcHandle](T:0 INDEX_PELAGODB) fail to create migrate id=402715676, type=5, sum_=0.",
+			expected: "ERROR",
+		},
+		{
+			line:     "[2026-06-03 00:12:03.351] [INFO] operation succeeded without error, error_code=0",
+			expected: "INFO",
+		},
+		{
+			line:     "[2026-06-03 00:12:03.351] [INFO] current status is active, carrier=eth0",
+			expected: "INFO",
+		},
+	}
+
+	for _, c := range cases {
+		lvlBytes := detectLogLevelBytes([]byte(c.line))
+		if lvlBytes != c.expected {
+			t.Errorf("detectLogLevelBytes(%q) = %s, expected %s", c.line, lvlBytes, c.expected)
+		}
+		lvlStr := detectLogLevel(c.line)
+		if lvlStr != c.expected {
+			t.Errorf("detectLogLevel(%q) = %s, expected %s", c.line, lvlStr, c.expected)
+		}
+	}
+}
+
 
 
 

@@ -413,15 +413,51 @@ func StreamMockHeuristicSingleFile(
 	return result, nil
 }
 
-// detectLogLevelBytes 快速检测日志级别
+// detectLogLevelBytes 快速检测日志级别，优先检测行首结构化标准标签 [INFO]/[WARN]/[ERR]
 func detectLogLevelBytes(b []byte) string {
-	if bytes.Contains(b, []byte("FATAL")) || bytes.Contains(b, []byte("fatal")) || bytes.Contains(b, []byte("EMERG")) {
+	header := b
+	if len(header) > 160 {
+		header = header[:160]
+	}
+
+	if bytes.Contains(header, []byte("[FATAL]")) || bytes.Contains(header, []byte("[fatal]")) ||
+		bytes.Contains(header, []byte("[CRIT]")) || bytes.Contains(header, []byte("[CRITICAL]")) ||
+		bytes.Contains(header, []byte("[PANIC]")) || bytes.Contains(header, []byte("[EMERG]")) {
+		return "FATAL"
+	}
+	if bytes.Contains(header, []byte("[ERROR]")) || bytes.Contains(header, []byte("[error]")) ||
+		bytes.Contains(header, []byte("[ERR]")) || bytes.Contains(header, []byte("[err]")) {
+		return "ERROR"
+	}
+	if bytes.Contains(header, []byte("[WARN]")) || bytes.Contains(header, []byte("[warn]")) ||
+		bytes.Contains(header, []byte("[WARNING]")) || bytes.Contains(header, []byte("[warning]")) {
+		return "WARN"
+	}
+	if bytes.Contains(header, []byte("[INFO]")) || bytes.Contains(header, []byte("[info]")) ||
+		bytes.Contains(header, []byte("[NOTICE]")) || bytes.Contains(header, []byte("[notice]")) {
+		return "INFO"
+	}
+
+	if bytes.Contains(header, []byte("FATAL:")) || bytes.Contains(header, []byte("CRIT:")) || bytes.Contains(header, []byte("CRITICAL:")) {
+		return "FATAL"
+	}
+	if bytes.Contains(header, []byte("ERROR:")) || bytes.Contains(header, []byte("ERR:")) || bytes.Contains(header, []byte("error:")) {
+		return "ERROR"
+	}
+	if bytes.Contains(header, []byte("WARN:")) || bytes.Contains(header, []byte("WARNING:")) || bytes.Contains(header, []byte("warning:")) {
+		return "WARN"
+	}
+	if bytes.Contains(header, []byte("INFO:")) || bytes.Contains(header, []byte("info:")) || bytes.Contains(header, []byte("NOTICE:")) {
+		return "INFO"
+	}
+
+	if bytes.Contains(b, []byte("FATAL")) || bytes.Contains(b, []byte("fatal")) || bytes.Contains(b, []byte("EMERG")) || bytes.Contains(b, []byte("PANIC")) {
 		return "FATAL"
 	}
 	if bytes.Contains(b, []byte("CRIT")) || bytes.Contains(b, []byte("critical")) || bytes.Contains(b, []byte("CRITICAL")) {
 		return "CRITICAL"
 	}
-	if bytes.Contains(b, []byte("ERR")) || bytes.Contains(b, []byte("error")) || bytes.Contains(b, []byte("ERROR")) || bytes.Contains(b, []byte("Error")) {
+	if bytes.Contains(b, []byte("ERROR")) || bytes.Contains(b, []byte("Error")) || bytes.Contains(b, []byte("error")) {
 		return "ERROR"
 	}
 	if bytes.Contains(b, []byte("WARN")) || bytes.Contains(b, []byte("warning")) || bytes.Contains(b, []byte("WARNING")) || bytes.Contains(b, []byte("Warn")) {

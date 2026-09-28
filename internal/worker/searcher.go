@@ -1152,19 +1152,68 @@ func extractLongestSearchLiteral(pattern string) string {
 	return longest
 }
 
-// detectLogLevelBytes 零内存分配快速检测日志级别，避免 string 堆分配
+// detectLogLevelBytes 零内存分配快速检测日志级别，优先检测行首结构化标准标签 [INFO]/[WARN]/[ERR]
 func detectLogLevelBytes(b []byte) string {
-	if bytes.Contains(b, []byte("FATAL")) || bytes.Contains(b, []byte("fatal")) || bytes.Contains(b, []byte("EMERG")) {
+	header := b
+	if len(header) > 160 {
+		header = header[:160]
+	}
+
+	// 1. 优先检测行首结构化括号标签 (如 [INFO], [WARN], [ERR], [ERROR], [FATAL], <WARN>, |INFO| 等)
+	if bytes.Contains(header, []byte("[FATAL]")) || bytes.Contains(header, []byte("[fatal]")) ||
+		bytes.Contains(header, []byte("[CRIT]")) || bytes.Contains(header, []byte("[CRITICAL]")) ||
+		bytes.Contains(header, []byte("[PANIC]")) || bytes.Contains(header, []byte("[EMERG]")) {
+		return "FATAL"
+	}
+	if bytes.Contains(header, []byte("[ERROR]")) || bytes.Contains(header, []byte("[error]")) ||
+		bytes.Contains(header, []byte("[ERR]")) || bytes.Contains(header, []byte("[err]")) {
+		return "ERROR"
+	}
+	if bytes.Contains(header, []byte("[WARN]")) || bytes.Contains(header, []byte("[warn]")) ||
+		bytes.Contains(header, []byte("[WARNING]")) || bytes.Contains(header, []byte("[warning]")) {
+		return "WARN"
+	}
+	if bytes.Contains(header, []byte("[INFO]")) || bytes.Contains(header, []byte("[info]")) ||
+		bytes.Contains(header, []byte("[NOTICE]")) || bytes.Contains(header, []byte("[notice]")) {
+		return "INFO"
+	}
+	if bytes.Contains(header, []byte("[DEBUG]")) || bytes.Contains(header, []byte("[debug]")) ||
+		bytes.Contains(header, []byte("[TRACE]")) || bytes.Contains(header, []byte("[trace]")) {
+		return "DEBUG"
+	}
+
+	// 2. 优先检测冒号分隔的标准标签 (如 FATAL:, ERROR:, ERR:, WARN:, INFO:, DEBUG:)
+	if bytes.Contains(header, []byte("FATAL:")) || bytes.Contains(header, []byte("CRIT:")) || bytes.Contains(header, []byte("CRITICAL:")) {
+		return "FATAL"
+	}
+	if bytes.Contains(header, []byte("ERROR:")) || bytes.Contains(header, []byte("ERR:")) || bytes.Contains(header, []byte("error:")) {
+		return "ERROR"
+	}
+	if bytes.Contains(header, []byte("WARN:")) || bytes.Contains(header, []byte("WARNING:")) || bytes.Contains(header, []byte("warning:")) {
+		return "WARN"
+	}
+	if bytes.Contains(header, []byte("INFO:")) || bytes.Contains(header, []byte("info:")) || bytes.Contains(header, []byte("NOTICE:")) {
+		return "INFO"
+	}
+	if bytes.Contains(header, []byte("DEBUG:")) || bytes.Contains(header, []byte("debug:")) || bytes.Contains(header, []byte("TRACE:")) {
+		return "DEBUG"
+	}
+
+	// 3. 通用关键字检测 (避免匹配到非独立子串)
+	if bytes.Contains(b, []byte("FATAL")) || bytes.Contains(b, []byte("fatal")) || bytes.Contains(b, []byte("EMERG")) || bytes.Contains(b, []byte("PANIC")) {
 		return "FATAL"
 	}
 	if bytes.Contains(b, []byte("CRIT")) || bytes.Contains(b, []byte("critical")) || bytes.Contains(b, []byte("CRITICAL")) {
 		return "CRITICAL"
 	}
-	if bytes.Contains(b, []byte("ERR")) || bytes.Contains(b, []byte("error")) || bytes.Contains(b, []byte("ERROR")) || bytes.Contains(b, []byte("Error")) {
+	if bytes.Contains(b, []byte("ERROR")) || bytes.Contains(b, []byte("Error")) || bytes.Contains(b, []byte("error")) {
 		return "ERROR"
 	}
 	if bytes.Contains(b, []byte("WARN")) || bytes.Contains(b, []byte("warning")) || bytes.Contains(b, []byte("WARNING")) || bytes.Contains(b, []byte("Warn")) {
 		return "WARN"
+	}
+	if bytes.Contains(b, []byte("INFO")) || bytes.Contains(b, []byte("info")) {
+		return "INFO"
 	}
 	if bytes.Contains(b, []byte("DEBUG")) || bytes.Contains(b, []byte("debug")) || bytes.Contains(b, []byte("Debug")) {
 		return "DEBUG"
@@ -1237,17 +1286,63 @@ func pushToRing(ring *[]string, line string, maxCap int) {
 
 // detectLogLevel 零内存分配快速检测日志级别，避免 strings.ToUpper 全量字符串堆分配
 func detectLogLevel(line string) string {
-	if strings.Contains(line, "FATAL") || strings.Contains(line, "fatal") || strings.Contains(line, "EMERG") {
+	header := line
+	if len(header) > 160 {
+		header = header[:160]
+	}
+
+	if strings.Contains(header, "[FATAL]") || strings.Contains(header, "[fatal]") ||
+		strings.Contains(header, "[CRIT]") || strings.Contains(header, "[CRITICAL]") ||
+		strings.Contains(header, "[PANIC]") || strings.Contains(header, "[EMERG]") {
+		return "FATAL"
+	}
+	if strings.Contains(header, "[ERROR]") || strings.Contains(header, "[error]") ||
+		strings.Contains(header, "[ERR]") || strings.Contains(header, "[err]") {
+		return "ERROR"
+	}
+	if strings.Contains(header, "[WARN]") || strings.Contains(header, "[warn]") ||
+		strings.Contains(header, "[WARNING]") || strings.Contains(header, "[warning]") {
+		return "WARN"
+	}
+	if strings.Contains(header, "[INFO]") || strings.Contains(header, "[info]") ||
+		strings.Contains(header, "[NOTICE]") || strings.Contains(header, "[notice]") {
+		return "INFO"
+	}
+	if strings.Contains(header, "[DEBUG]") || strings.Contains(header, "[debug]") ||
+		strings.Contains(header, "[TRACE]") || strings.Contains(header, "[trace]") {
+		return "DEBUG"
+	}
+
+	if strings.Contains(header, "FATAL:") || strings.Contains(header, "CRIT:") || strings.Contains(header, "CRITICAL:") {
+		return "FATAL"
+	}
+	if strings.Contains(header, "ERROR:") || strings.Contains(header, "ERR:") || strings.Contains(header, "error:") {
+		return "ERROR"
+	}
+	if strings.Contains(header, "WARN:") || strings.Contains(header, "WARNING:") || strings.Contains(header, "warning:") {
+		return "WARN"
+	}
+	if strings.Contains(header, "INFO:") || strings.Contains(header, "info:") || strings.Contains(header, "NOTICE:") {
+		return "INFO"
+	}
+	if strings.Contains(header, "DEBUG:") || strings.Contains(header, "debug:") || strings.Contains(header, "TRACE:") {
+		return "DEBUG"
+	}
+
+	if strings.Contains(line, "FATAL") || strings.Contains(line, "fatal") || strings.Contains(line, "EMERG") || strings.Contains(line, "PANIC") {
 		return "FATAL"
 	}
 	if strings.Contains(line, "CRIT") || strings.Contains(line, "critical") || strings.Contains(line, "CRITICAL") {
 		return "CRITICAL"
 	}
-	if strings.Contains(line, "ERR") || strings.Contains(line, "error") || strings.Contains(line, "ERROR") || strings.Contains(line, "Error") {
+	if strings.Contains(line, "ERROR") || strings.Contains(line, "Error") || strings.Contains(line, "error") {
 		return "ERROR"
 	}
 	if strings.Contains(line, "WARN") || strings.Contains(line, "warning") || strings.Contains(line, "WARNING") || strings.Contains(line, "Warn") {
 		return "WARN"
+	}
+	if strings.Contains(line, "INFO") || strings.Contains(line, "info") {
+		return "INFO"
 	}
 	if strings.Contains(line, "DEBUG") || strings.Contains(line, "debug") || strings.Contains(line, "Debug") {
 		return "DEBUG"
