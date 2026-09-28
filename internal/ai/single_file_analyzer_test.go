@@ -142,3 +142,102 @@ func TestSingleFileAnalyzer_EmptyAfterNoiseFilter(t *testing.T) {
 		t.Errorf("预期 Prompt 展现 100%% 消噪率，实际: %s", prompt)
 	}
 }
+
+// TestSingleFileAnalyzer_ThreeStagePipeline 深度验证三阶段流水线:
+// 阶段 1: "误报与假告警过滤日志"规则全面过滤 (包含 Glob 文件通配与剥离时间戳后的正文匹配)
+// 阶段 2: 剩余真实异常送入 Drain 聚类分析 (动态泛化 <*> 参数、首末行号聚合、时序保全)
+// 阶段 3: 聚类结果装配入 Prompt 送入大模型
+func TestSingleFileAnalyzer_ThreeStagePipeline(t *testing.T) {
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "ceph-worker-01.log")
+
+	logLines := []string{
+		"[2026-09-28 10:00:01] INFO: worker bootstrap starting",
+		"[2026-09-28 10:00:02] WARN: [BENIGN] connection to peer dropped during restart",
+		"[2026-09-28 10:00:03] WARN: [BENIGN] connection to peer dropped during restart",
+		"[2026-09-28 10:00:04] ERROR: disk /dev/sda1 read timeout after 30s",
+		"[2026-09-28 10:00:05] ERROR: disk /dev/sdb1 read timeout after 30s",
+		"[2026-09-28 10:00:06] ERROR: disk /dev/sdc1 read timeout after 30s",
+		"[2026-09-28 10:00:07] CRITICAL: corrupted segment header at offset 1024",
+	}
+	if err := os.WriteFile(logPath, []byte(strings.Join(logLines, "\n")), 0644); err != nil {
+		t.Fatalf("写入测试日志失败: %v", err)
+	}
+
+	// 规则 1: 使用 glob 文件作用域 "*worker*.log"，使用 contains 匹配
+	// 规则 2: 使用纯正文 (剥离时间戳与 WARN 标签后的正文) 精确匹配
+	noiseRules := []model.AINoiseRule{
+		{
+			ID:              "noise-glob-restart",
+			Pattern:         "connection to peer dropped during restart",
+			MatchType:       "contains",
+			FilePathPattern: "*worker*.log",
+			Reason:          "节点重启时正常断连",
+			Enabled:         true,
+		},
+	}
+	noiseIndex := NewNoiseIndex(noiseRules)
+
+	ctx := context.Background()
+	stats, events, err := ScanAndFilterSingleFile(ctx, logPath, "ceph-worker-01.log", []string{"WARN", "ERROR", "CRITICAL"}, noiseIndex, 50)
+	if err != nil {
+		t.Fatalf("ScanAndFilterSingleFile 执行失败: %v", err)
+	}
+
+	// 阶段 1 验证:
+	// 总扫描 7 行，告警行 6 行 (2 条断连 WARN + 3 条磁盘 ERROR + 1 条段头 CRITICAL)
+	if stats.MatchedLevelLines != 6 {
+		t.Errorf("MatchedLevelLines = %d, expected 6", stats.MatchedLevelLines)
+	}
+	// 2 条断连 WARN 应全部被 Glob 误报规则过滤
+	if stats.SuppressedNoises != 2 {
+		t.Errorf("SuppressedNoises = %d, expected 2", stats.SuppressedNoises)
+	}
+	// 验证驼峰命名兼容性
+	if stats.SuppressedNoise != 2 || stats.MatchedWarnError != 6 {
+		t.Errorf("驼峰兼容字段未正确同步: SuppressedNoise=%d, MatchedWarnError=%d", stats.SuppressedNoise, stats.MatchedWarnError)
+	}
+
+	// 阶段 2 验证 (Drain 聚类分析):
+	// 3 条磁盘读超时异常 (分别位于 sda1, sdb1, sdc1) 应该被 Drain 自动聚类为 1 个带有 <*> 的模式
+	// 1 条段头破坏 CRITICAL 异常为第 2 个模式
+	// 总聚类数应为 2
+	if len(events) != 2 {
+		t.Fatalf("len(events) = %d, expected 2", len(events))
+	}
+	if stats.FilteredCoreLines != 2 || stats.ClusterCount != 2 {
+		t.Errorf("FilteredCoreLines / ClusterCount = %d / %d, expected 2", stats.FilteredCoreLines, stats.ClusterCount)
+	}
+
+	// 验证磁盘超时聚类簇
+	diskEvent := events[0]
+	if diskEvent.Count != 3 {
+		t.Errorf("磁盘超时聚类次数 Count = %d, expected 3", diskEvent.Count)
+	}
+	if diskEvent.LineNumber != 4 {
+		t.Errorf("磁盘超时首行 LineNumber = %d, expected 4", diskEvent.LineNumber)
+	}
+	if diskEvent.LastLine != 6 {
+		t.Errorf("磁盘超时末行 LastLine = %d, expected 6", diskEvent.LastLine)
+	}
+	if !strings.Contains(diskEvent.Template, "<*>") {
+		t.Errorf("预期 Drain 聚类模式包含 <*> 通配泛化，实际模式: %s", diskEvent.Template)
+	}
+
+	// 验证时序严格递增
+	if events[0].LineNumber >= events[1].LineNumber {
+		t.Errorf("聚类事件时序未保持先后递增: ev[0]=%d, ev[1]=%d", events[0].LineNumber, events[1].LineNumber)
+	}
+
+	// 阶段 3 验证:
+	prompt := RenderSingleFilePrompt("ceph-worker-01.log", stats, events, nil, nil)
+	// 确保误报日志不会进入 Prompt
+	if strings.Contains(prompt, "connection to peer dropped during restart") {
+		t.Errorf("Prompt 中泄漏了已被白名单过滤的误报日志")
+	}
+	// 确保包含聚类模式模板与样本
+	if !strings.Contains(prompt, "聚类模式模板") || !strings.Contains(prompt, "corrupted segment header") {
+		t.Errorf("Prompt 未包含聚类模式模板或核心异常样本: %s", prompt)
+	}
+}
+

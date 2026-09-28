@@ -40,6 +40,7 @@ type Cluster struct {
 	Sample     string
 	SampleFile string
 	SampleLine int64
+	LastLine   int64
 	Count      int64
 	Level      string
 	FirstSeen  string
@@ -380,6 +381,9 @@ func (d *DrainMiner) AddLogWithLine(raw string, file string, lineNo int64) {
 		// 命中已有聚类，更新通配模板与频次
 		cluster.Count++
 		cluster.LastSeen = ts
+		if lineNo > cluster.LastLine {
+			cluster.LastLine = lineNo
+		}
 		if file != "" {
 			cluster.Files[file] = true
 		}
@@ -408,6 +412,7 @@ func (d *DrainMiner) AddLogWithLine(raw string, file string, lineNo int64) {
 			Sample:     raw,
 			SampleFile: file,
 			SampleLine: lineNo,
+			LastLine:   lineNo,
 			Count:      1,
 			Level:      level,
 			FirstSeen:  ts,
@@ -555,6 +560,7 @@ func (d *DrainMiner) GetTemplates() []model.LogTemplate {
 			Sample:     c.Sample,
 			SampleFile: c.SampleFile,
 			SampleLine: c.SampleLine,
+			LastLine:   c.LastLine,
 			Count:      c.Count,
 			Level:      c.Level,
 			FirstSeen:  c.FirstSeen,
@@ -567,6 +573,16 @@ func (d *DrainMiner) GetTemplates() []model.LogTemplate {
 		return res[i].Count > res[j].Count
 	})
 
+	return res
+}
+
+// GetClusters 返回挖掘出的聚类簇浅拷贝列表 (保留聚类器内部结构)
+func (d *DrainMiner) GetClusters() []*Cluster {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	res := make([]*Cluster, len(d.clusters))
+	copy(res, d.clusters)
 	return res
 }
 
@@ -589,6 +605,9 @@ func (d *DrainMiner) Merge(other *DrainMiner) {
 			cluster.Count += oc.Count
 			if oc.LastSeen != "" {
 				cluster.LastSeen = oc.LastSeen
+			}
+			if oc.LastLine > cluster.LastLine {
+				cluster.LastLine = oc.LastLine
 			}
 			for f := range oc.Files {
 				cluster.Files[f] = true

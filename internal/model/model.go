@@ -785,6 +785,7 @@ type LogTemplate struct {
 	Level      string   `json:"level,omitempty"`       // 聚合最高级别 (INFO/WARN/ERROR/FATAL)
 	FirstSeen  string   `json:"first_seen,omitempty"`  // 首次出现时间
 	LastSeen   string   `json:"last_seen,omitempty"`   // 最后出现时间
+	LastLine   int64    `json:"last_line,omitempty"`    // 最后出现的物理行号
 	Files      []string `json:"files,omitempty"`       // 关联文件列表
 }
 
@@ -1368,6 +1369,13 @@ type SingleFileAIScanStats struct {
 	FilteredCoreLines    int     `json:"filtered_core_lines"`
 	NoiseSuppressionRate float64 `json:"noise_suppression_rate"` // 消噪率百分比 (0.0 ~ 100.0)
 	DurationMs           int64   `json:"duration_ms"`
+
+	// 前端驼峰兼容字段
+	TotalLines       int64 `json:"totalLines,omitempty"`
+	MatchedWarnError int   `json:"matchedWarnError,omitempty"`
+	SuppressedNoise  int   `json:"suppressedNoise,omitempty"`
+	ClusterCount     int   `json:"clusterCount,omitempty"`
+	ScanDurationMs   int64 `json:"scanDurationMs,omitempty"`
 }
 
 // SingleFileAIAnalysisResult 单日志文件 AI 深度分析推演结果

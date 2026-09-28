@@ -1874,18 +1874,24 @@
             } else if (ev.type === "stats" && ev.stats) {
               const s = ev.stats;
               this.singleFileAIContext.stats = s;
-              if (statTotal) statTotal.innerText = s.totalLines.toLocaleString();
-              if (statWarnError) statWarnError.innerText = s.matchedWarnError.toLocaleString();
-              if (statSuppressed) statSuppressed.innerText = s.suppressedNoise.toLocaleString();
-              const rate = s.matchedWarnError > 0
-                ? ((s.suppressedNoise / s.matchedWarnError) * 100).toFixed(1) + "%"
-                : "0.0%";
-              if (statRate) statRate.innerText = rate;
-              if (statClusters) statClusters.innerText = s.clusterCount.toLocaleString();
-              if (statDuration) statDuration.innerText = `${s.scanDurationMs} ms`;
+              const totalLines = s.totalLines ?? s.total_lines_scanned ?? 0;
+              const matchedWarnError = s.matchedWarnError ?? s.matched_level_lines ?? 0;
+              const suppressedNoise = s.suppressedNoise ?? s.suppressed_noises ?? 0;
+              const clusterCount = s.clusterCount ?? s.filtered_core_lines ?? 0;
+              const scanDurationMs = s.scanDurationMs ?? s.duration_ms ?? 0;
+              const noiseRate = s.noise_suppression_rate !== undefined
+                ? s.noise_suppression_rate.toFixed(1) + "%"
+                : (matchedWarnError > 0 ? ((suppressedNoise / matchedWarnError) * 100).toFixed(1) + "%" : "0.0%");
+
+              if (statTotal) statTotal.innerText = totalLines.toLocaleString();
+              if (statWarnError) statWarnError.innerText = matchedWarnError.toLocaleString();
+              if (statSuppressed) statSuppressed.innerText = suppressedNoise.toLocaleString();
+              if (statRate) statRate.innerText = noiseRate;
+              if (statClusters) statClusters.innerText = clusterCount.toLocaleString();
+              if (statDuration) statDuration.innerText = `${scanDurationMs} ms`;
 
               if (statusText) {
-                statusText.innerText = `消噪完成: 检出 ${s.matchedWarnError} 条告警，白名单消除 ${s.suppressedNoise} 条 (${rate})，保留 ${s.clusterCount} 组聚类送审`;
+                statusText.innerText = `三阶段流水线: ① 误报规则过滤消除 ${suppressedNoise} 条 (${noiseRate}) -> ② Drain 聚类提炼 ${clusterCount} 组核心模式 -> ③ 正在送入大模型深度推演...`;
               }
             } else if (ev.type === "llm_start") {
               this.singleFileAIContext.isExternal = !!ev.is_external;

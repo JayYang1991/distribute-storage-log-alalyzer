@@ -340,7 +340,14 @@ func (s *Service) StreamAnalyzeSingleFileWithCallbacks(
 	workflows := s.assembler.workflows
 	s.mu.RUnlock()
 
-	// 1. 扫描、初筛告警行并联动白名单消噪
+	// 动态确保加载最新存储的“误报与假告警过滤日志”规则库
+	if s.store != nil {
+		if freshRules, rErr := s.store.GetAINoiseRules(); rErr == nil {
+			noiseIndex = NewNoiseIndex(freshRules)
+		}
+	}
+
+	// 1. 扫描、初筛告警行并联动白名单消噪，随后执行 Drain 模式聚类分析
 	stats, events, err := ScanAndFilterSingleFile(ctx, fullPath, relPath, levels, noiseIndex, 150)
 	if err != nil {
 		return nil, fmt.Errorf("单日志文件扫描消噪失败: %w", err)

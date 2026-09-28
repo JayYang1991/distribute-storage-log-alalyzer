@@ -8,9 +8,11 @@ import (
 	"math"
 	"os"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
+	"dist-log-analyzer/internal/indexer"
 	"dist-log-analyzer/internal/model"
 )
 
@@ -83,9 +85,8 @@ func ScanAndFilterSingleFile(
 	buf := make([]byte, 64*1024)
 	scanner.Buffer(buf, 1024*1024) // 单行最高支持 1MB
 
+	miner := indexer.NewDrainMiner(0.55, 4)
 	var currentLine int64 = 0
-	eventMap := make(map[string]*SingleFileEvent)
-	eventOrder := make([]string, 0)
 
 	for scanner.Scan() {
 		currentLine++
@@ -108,7 +109,7 @@ func ScanAndFilterSingleFile(
 
 		lineStr := string(lineBytes)
 
-		// 联动误报白名单过滤 (Noise Filtering)
+		// 阶段 1：按照"误报与假告警过滤日志"规则过滤掉误报日志 (Noise Shield 白名单过滤)
 		if noiseIndex != nil {
 			if hit, _ := noiseIndex.Match(relPath, lineStr); hit {
 				stats.SuppressedNoises++
@@ -116,49 +117,49 @@ func ScanAndFilterSingleFile(
 			}
 		}
 
-		// 提取时间戳
-		ts := ""
-		if m := timestampRegex.FindStringSubmatch(lineStr); len(m) > 1 {
-			ts = m[1]
-		}
-
-		// 模板指纹聚类 (归一化 IP、UUID 与数字，避免同类报错刷屏导致 Token 溢出)
-		tmpl := lineStr
-		if len(tmpl) > 250 {
-			tmpl = tmpl[:250]
-		}
-		tmpl = ipRegex.ReplaceAllString(tmpl, "<IP>")
-		tmpl = uuidRegex.ReplaceAllString(tmpl, "<UUID>")
-		tmpl = numberRegex.ReplaceAllString(tmpl, "<NUM>")
-		clusterKey := lineLevel + ":" + strings.TrimSpace(tmpl)
-
-		if existing, ok := eventMap[clusterKey]; ok {
-			existing.Count++
-			existing.LastLine = currentLine
-		} else {
-			if len(eventOrder) < maxEvents {
-				ev := &SingleFileEvent{
-					LineNumber: currentLine,
-					LastLine:   currentLine,
-					Level:      lineLevel,
-					Timestamp:  ts,
-					Content:    strings.TrimSpace(lineStr),
-					Template:   clusterKey,
-					Count:      1,
-				}
-				eventMap[clusterKey] = ev
-				eventOrder = append(eventOrder, clusterKey)
-			}
-		}
+		// 阶段 2：未被误报过滤的真实异常日志，送入 Drain 模式聚类器执行聚类分析
+		miner.AddLogWithLine(lineStr, relPath, currentLine)
 	}
 
 	if err := scanner.Err(); err != nil {
 		return nil, nil, fmt.Errorf("读取日志文件失败: %w", err)
 	}
 
-	resultEvents := make([]SingleFileEvent, 0, len(eventOrder))
-	for _, key := range eventOrder {
-		resultEvents = append(resultEvents, *eventMap[key])
+	rawClusters := miner.GetClusters()
+
+	// 聚类簇严格按照首次出现物理行号 (SampleLine) 升序排列，保全系统时序恶化因果链
+	sort.Slice(rawClusters, func(i, j int) bool {
+		return rawClusters[i].SampleLine < rawClusters[j].SampleLine
+	})
+
+	if len(rawClusters) > maxEvents {
+		rawClusters = rawClusters[:maxEvents]
+	}
+
+	resultEvents := make([]SingleFileEvent, 0, len(rawClusters))
+	for _, c := range rawClusters {
+		ts := c.FirstSeen
+		if ts == "" {
+			if m := timestampRegex.FindStringSubmatch(c.Sample); len(m) > 1 {
+				ts = m[1]
+			}
+		}
+		lvl := c.Level
+		if lvl == "" || lvl == "INFO" {
+			lvl = detectLogLevelBytes([]byte(c.Sample))
+		}
+
+		templatePattern := strings.Join(c.Tokens, " ")
+		ev := SingleFileEvent{
+			LineNumber: c.SampleLine,
+			LastLine:   c.LastLine,
+			Level:      lvl,
+			Timestamp:  ts,
+			Content:    strings.TrimSpace(c.Sample),
+			Template:   templatePattern,
+			Count:      int(c.Count),
+		}
+		resultEvents = append(resultEvents, ev)
 	}
 
 	stats.FilteredCoreLines = len(resultEvents)
@@ -167,6 +168,13 @@ func ScanAndFilterSingleFile(
 		stats.NoiseSuppressionRate = math.Round(rate*10) / 10
 	}
 	stats.DurationMs = time.Since(startTime).Milliseconds()
+
+	// 填充前端驼峰命名兼容字段
+	stats.TotalLines = stats.TotalLinesScanned
+	stats.MatchedWarnError = stats.MatchedLevelLines
+	stats.SuppressedNoise = stats.SuppressedNoises
+	stats.ClusterCount = stats.FilteredCoreLines
+	stats.ScanDurationMs = stats.DurationMs
 
 	return stats, resultEvents, nil
 }
@@ -230,8 +238,12 @@ func RenderSingleFilePrompt(
 			if ev.Count > 1 {
 				repeatStr = fmt.Sprintf(" *(发生 %d 次)*", ev.Count)
 			}
-			sb.WriteString(fmt.Sprintf("%d. [%s] **[%s]** `%s`: `%s`%s\n",
-				i+1, timeStr, ev.Level, lineSpan, ev.Content, repeatStr))
+			templateStr := ""
+			if ev.Template != "" && ev.Template != ev.Content {
+				templateStr = fmt.Sprintf("\n   - 聚类模式模板: `%s`", ev.Template)
+			}
+			sb.WriteString(fmt.Sprintf("%d. [%s] **[%s]** `%s`: `%s`%s%s\n",
+				i+1, timeStr, ev.Level, lineSpan, ev.Content, repeatStr, templateStr))
 		}
 		sb.WriteString("\n")
 	}

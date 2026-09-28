@@ -130,6 +130,15 @@ type NoiseIndex struct {
 	// Regex 兜底正则匹配
 	globalRegex []*compiledNoise
 	fileRegex   map[string][]*compiledNoise
+
+	// Glob 文件通配匹配规则 (如 *.log, *osd*.log)
+	globRules []*globNoiseRule
+}
+
+type globNoiseRule struct {
+	filePattern string
+	rule        *model.AINoiseRule
+	reg         *regexp.Regexp
 }
 
 // NewNoiseIndex 构建消噪引擎多级索引
@@ -157,12 +166,7 @@ func NewNoiseIndex(rules []model.AINoiseRule) *NoiseIndex {
 
 		scope := strings.TrimSpace(r.FilePathPattern)
 		isGlobal := (scope == "" || scope == "*" || strings.EqualFold(scope, "ALL"))
-		cleanScope := ""
-		baseScope := ""
-		if !isGlobal {
-			cleanScope = filepath.Clean(scope)
-			baseScope = filepath.Base(cleanScope)
-		}
+		isGlob := !isGlobal && strings.ContainsAny(scope, "*?[]")
 
 		mType := strings.ToLower(strings.TrimSpace(r.MatchType))
 		if mType == "" {
@@ -175,6 +179,26 @@ func NewNoiseIndex(rules []model.AINoiseRule) *NoiseIndex {
 		}
 
 		pat := strings.TrimSpace(r.Pattern)
+
+		if isGlob {
+			var reg *regexp.Regexp
+			if mType == "regex" {
+				reg, _ = regexp.Compile(pat)
+			}
+			idx.globRules = append(idx.globRules, &globNoiseRule{
+				filePattern: scope,
+				rule:        r,
+				reg:         reg,
+			})
+			continue
+		}
+
+		cleanScope := ""
+		baseScope := ""
+		if !isGlobal {
+			cleanScope = filepath.Clean(scope)
+			baseScope = filepath.Base(cleanScope)
+		}
 
 		switch mType {
 		case "exact":
@@ -271,8 +295,25 @@ func (idx *NoiseIndex) ensureNormMap(scope string) map[string]*model.AINoiseRule
 	return idx.fileNorm[scope]
 }
 
+var (
+	reLeadingTimestamp = regexp.MustCompile(`^\[?\d{4}[-/]\d{2}[-/]\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[+-]\d{2}:?\d{2}|Z)?\]?\s*`)
+	reLeadingLevel     = regexp.MustCompile(`^(?:\[?(?:FATAL|FTL|CRIT(?:ICAL)?|ERROR|ERR|WARN(?:ING)?|WRN|INFO|INF|DEBUG|DBG|TRACE|TRC|NOTICE)\]?[:\s]+)+`)
+)
+
+func stripLogTimestampAndLevel(s string) string {
+	s = strings.TrimSpace(s)
+	if loc := reLeadingTimestamp.FindStringIndex(s); loc != nil && loc[0] == 0 {
+		s = strings.TrimSpace(s[loc[1]:])
+	}
+	if loc := reLeadingLevel.FindStringIndex(s); loc != nil && loc[0] == 0 {
+		s = strings.TrimSpace(s[loc[1]:])
+	}
+	return s
+}
+
 // Match 判定某条日志事件是否被抑制。
 // 针对数万条规则，绝大多数命中与非命中都将在 O(1) 时间内完成哈希检索。
+// 匹配时优先匹配原始整行；若未命中，自动剥离行首时间戳与日志级别标签进行消息体二次匹配。
 func (idx *NoiseIndex) Match(filePath, content string) (bool, *model.AINoiseRule) {
 	if idx == nil {
 		return false, nil
@@ -282,6 +323,23 @@ func (idx *NoiseIndex) Match(filePath, content string) (bool, *model.AINoiseRule
 		return false, nil
 	}
 
+	// 1. 尝试直接整行匹配 (包含时间戳/前缀，适配整行正则或包含时间戳的模式)
+	if hit, r := idx.matchSingleContent(filePath, cleanContent); hit {
+		return true, r
+	}
+
+	// 2. 剥离时间戳与日志级别前缀，尝试日志纯正文匹配 (适配仅录入异常正文的精确/归一化/前缀模式)
+	stripped := stripLogTimestampAndLevel(cleanContent)
+	if stripped != "" && stripped != cleanContent {
+		if hit, r := idx.matchSingleContent(filePath, stripped); hit {
+			return true, r
+		}
+	}
+
+	return false, nil
+}
+
+func (idx *NoiseIndex) matchSingleContent(filePath, cleanContent string) (bool, *model.AINoiseRule) {
 	baseName := filepath.Base(filePath)
 	cleanPath := filepath.Clean(filePath)
 
@@ -376,6 +434,39 @@ func (idx *NoiseIndex) Match(filePath, content string) (bool, *model.AINoiseRule
 	for _, cn := range idx.globalRegex {
 		if cn.reg.MatchString(cleanContent) {
 			return true, cn.rule
+		}
+	}
+
+	// 6. Glob 通配文件作用域匹配 (如 *.log, *osd*.log)
+	for _, gr := range idx.globRules {
+		matched, _ := filepath.Match(gr.filePattern, baseName)
+		if !matched && cleanPath != baseName {
+			matched, _ = filepath.Match(gr.filePattern, cleanPath)
+		}
+		if !matched {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(gr.rule.MatchType)) {
+		case "exact":
+			if cleanContent == gr.rule.Pattern {
+				return true, gr.rule
+			}
+		case "normalized":
+			if NormalizeLogContent(cleanContent) == NormalizeLogContent(gr.rule.Pattern) {
+				return true, gr.rule
+			}
+		case "prefix":
+			if strings.HasPrefix(cleanContent, gr.rule.Pattern) {
+				return true, gr.rule
+			}
+		case "contains":
+			if strings.Contains(cleanContent, gr.rule.Pattern) {
+				return true, gr.rule
+			}
+		case "regex":
+			if gr.reg != nil && gr.reg.MatchString(cleanContent) {
+				return true, gr.rule
+			}
 		}
 	}
 
