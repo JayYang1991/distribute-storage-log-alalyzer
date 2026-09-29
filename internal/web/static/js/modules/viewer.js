@@ -143,11 +143,18 @@
         this.loadFileContent(archiveID, fileToOpen.relative_path, fileToOpen.size, targetLine, keyword, 1, 500, targetSubMatch);
       }
 
-      // 根据是否从诊断报告界面唤起，动态控制“◀ 返回诊断报告”按钮的展示
-      const retBtn = document.getElementById("btn-return-diagnosis");
+      // 根据是否从诊断报告界面或单文件推演唤起，动态控制“◀ 返回诊断报告”或“◀ 返回单文件 AI 推演”按钮展示
+      const retDiagBtn = document.getElementById("btn-return-diagnosis");
       const diagModal = document.getElementById("modal-diagnosis");
-      if (retBtn) {
-        retBtn.style.display = (diagModal && diagModal.classList.contains("active")) ? "inline-flex" : "none";
+      const retSingleAiBtn = document.getElementById("btn-return-single-ai");
+      const singleAiModal = document.getElementById("modal-single-file-ai");
+
+      const isFromSingleAi = !!this.fromSingleFileAI || (singleAiModal && singleAiModal.classList.contains("active"));
+      if (retSingleAiBtn) {
+        retSingleAiBtn.style.display = isFromSingleAi ? "inline-flex" : "none";
+      }
+      if (retDiagBtn) {
+        retDiagBtn.style.display = (!isFromSingleAi && diagModal && diagModal.classList.contains("active")) ? "inline-flex" : "none";
       }
 
       // 检查并恢复用户偏好的全屏最大化状态

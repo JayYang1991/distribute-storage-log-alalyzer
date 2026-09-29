@@ -1786,7 +1786,7 @@
     const level = (document.getElementById("search-level")?.value || "").trim();
     const targetLevels = (level && (level === "ERROR" || level === "WARN" || level === "FATAL")) ? level : "WARN,ERROR";
 
-    this.triggerSingleFileAIDiagnosis(archiveID, filePath, targetLevels);
+    this.openSingleFileAIModal(archiveID, filePath, targetLevels);
   },
 
   triggerSingleFileAIDiagnosisFromViewer() {
@@ -1795,14 +1795,39 @@
       return;
     }
 
-    this.triggerSingleFileAIDiagnosis(
+    this.openSingleFileAIModal(
       this.currentViewingFile.archiveID,
       this.currentViewingFile.relPath,
       "WARN,ERROR"
     );
   },
 
-  async triggerSingleFileAIDiagnosis(archiveID, filePath, levels = "WARN,ERROR", options = null) {
+  triggerSingleFileAIDiagnosis(archiveID, filePath, levels = "WARN,ERROR", options = null) {
+    this.openSingleFileAIModal(archiveID, filePath, levels, options);
+  },
+
+  async openSingleFileAIModal(archiveID, filePath, levels = "WARN,ERROR", options = null) {
+    // 检查是否已有相同文件的分析上下文（分析报告已出或聚类已出），且未要求强制重置
+    const isSameFile = this.singleFileAIContext &&
+      this.singleFileAIContext.archiveID === archiveID &&
+      this.singleFileAIContext.filePath === filePath;
+    const hasExistingAnalysis = isSameFile && (
+      (this.singleFileAIContext.events && this.singleFileAIContext.events.length > 0) ||
+      this.singleFileAIContext.buffer ||
+      this.singleFileAIContext.finalContent ||
+      this.singleFileAIContext.result
+    );
+
+    if (hasExistingAnalysis && (!options || !options.forceReset)) {
+      // 保持当前所有分析报告与 DOM 渲染内容不变，直接唤起并置顶
+      const modal = document.getElementById("modal-single-file-ai");
+      if (modal) {
+        modal.classList.add("maximized");
+      }
+      this.openModal("modal-single-file-ai");
+      return;
+    }
+
     const startInput = document.getElementById("single-ai-filter-start");
     const endInput = document.getElementById("single-ai-filter-end");
     const tailInput = document.getElementById("single-ai-filter-tail");
@@ -1862,6 +1887,7 @@
     const contentEl = document.getElementById("single-ai-content");
     const actionsCard = document.getElementById("single-ai-actions-card");
     const actionsList = document.getElementById("single-ai-actions-list");
+    const startToolbarBtn = document.getElementById("btn-single-ai-start-toolbar");
     const retryBtn = document.getElementById("btn-single-ai-retry");
     const footerInfo = document.getElementById("single-ai-footer-info");
 
@@ -1885,15 +1911,134 @@
     if (statClusters) statClusters.innerText = "0";
     if (statDuration) statDuration.innerText = "0 ms";
 
-    if (modelBadge) modelBadge.innerText = "正在获取...";
+    if (modelBadge) modelBadge.innerText = "就绪";
     if (actionsCard) actionsCard.style.display = "none";
     if (actionsList) actionsList.innerHTML = "";
-    if (statusText) statusText.innerText = "正在扫描并比对白名单特征...";
     if (footerInfo) footerInfo.innerText = "";
+    if (startToolbarBtn) {
+      startToolbarBtn.disabled = false;
+      startToolbarBtn.innerHTML = "🚀 开始分析";
+    }
+    if (retryBtn) {
+      retryBtn.disabled = false;
+      retryBtn.innerHTML = "🚀 开始分析";
+    }
+
+    if (contentEl) {
+      contentEl.innerHTML = `
+        <div id="single-ai-ready-placeholder" style="text-align: center; padding: 48px 20px; color: var(--text-secondary);">
+          <div style="font-size: 36px; margin-bottom: 12px;">🤖</div>
+          <h4 style="margin: 0 0 8px 0; color: var(--text-primary); font-size: 16px; font-weight: 600;">单日志文件 AI 智能降噪与根因推演已就绪</h4>
+          <p style="font-size: 12px; color: var(--text-dim); max-width: 600px; margin: 0 auto 18px auto; line-height: 1.6;">
+            已为您自动探测并预填日志首尾时间戳。请在上方检查采样深度与时间窗口配置，确认无误后点击下方或工具栏的【🚀 开始分析】执行深度推演。
+          </p>
+          <button type="button" class="btn btn-primary" onclick="app.executeSingleFileAIAnalysis()" style="padding: 7px 22px; font-size: 13px; font-weight: 600; background: linear-gradient(135deg, #6366f1, #8b5cf6); border: none; box-shadow: 0 4px 12px rgba(99, 102, 241, 0.3);">
+            🚀 开始分析
+          </button>
+        </div>
+      `;
+    }
+
+    // 若未显式指定起止时间，自动探测并预填日志文件的起止时间
+    if (!options || (!options.startTime && !options.endTime)) {
+      if (startInput) startInput.value = "";
+      if (endInput) endInput.value = "";
+      if (statusText) statusText.innerText = "⏱️ 正在探测日志起止时间...";
+      this.detectAndFillSingleFileTimerange(archiveID, filePath);
+    } else {
+      if (statusText) statusText.innerText = "已就绪，请核对采样窗口后点击【开始分析】";
+    }
+  },
+
+  async detectAndFillSingleFileTimerange(archiveID, filePath) {
+    const statusText = document.getElementById("single-ai-scan-status-text");
+    const startInput = document.getElementById("single-ai-filter-start");
+    const endInput = document.getElementById("single-ai-filter-end");
+    try {
+      const res = await this.api(`/api/archives/${encodeURIComponent(archiveID)}/file-timerange?file=${encodeURIComponent(filePath)}`);
+      if (!res.ok) throw new Error(await res.text());
+      const data = await res.json();
+      if (this.singleFileAIContext?.archiveID === archiveID && this.singleFileAIContext?.filePath === filePath) {
+        if (data.start_time && startInput) {
+          startInput.value = data.start_time;
+        }
+        if (data.end_time && endInput) {
+          endInput.value = data.end_time;
+        }
+        if (statusText) {
+          if (data.start_time && data.end_time) {
+            statusText.innerText = `已就绪：已自动填充日志起止时间 (${data.start_time} 至 ${data.end_time})，点击【开始分析】启动推演`;
+          } else if (data.start_time || data.end_time) {
+            statusText.innerText = `已就绪：仅探测到部分时间戳，请核对后点击【开始分析】启动推演`;
+          } else {
+            statusText.innerText = `已就绪：未在首尾探测到标准时间戳，请手动输入或点击【开始分析】`;
+          }
+        }
+      }
+    } catch (e) {
+      console.warn("探测单文件起止时间失败:", e);
+      if (this.singleFileAIContext?.archiveID === archiveID && this.singleFileAIContext?.filePath === filePath) {
+        if (statusText) {
+          statusText.innerText = `已就绪：时间探测跳过，请核对起止时间与采样深度，点击【开始分析】`;
+        }
+      }
+    }
+  },
+
+  async executeSingleFileAIAnalysis() {
+    if (!this.singleFileAIContext || !this.singleFileAIContext.archiveID || !this.singleFileAIContext.filePath) {
+      return;
+    }
+
+    const archiveID = this.singleFileAIContext.archiveID;
+    const filePath = this.singleFileAIContext.filePath;
+    const levels = this.singleFileAIContext.levels || "WARN,ERROR";
+
+    const startInput = document.getElementById("single-ai-filter-start");
+    const endInput = document.getElementById("single-ai-filter-end");
+    const tailInput = document.getElementById("single-ai-filter-tail");
+
+    const startTime = (startInput?.value || "").trim();
+    const endTime = (endInput?.value || "").trim();
+    const tailLines = (tailInput?.value || "0").trim();
+
+    const currentOpts = { startTime, endTime, tailLines };
+    this.singleFileAIContext.options = currentOpts;
+    this.singleFileAIContext.startTime = Date.now();
+    this.singleFileAIContext.events = [];
+    this.singleFileAIContext.buffer = "";
+    this.singleFileAIContext.finalContent = "";
+    this.singleFileAIContext.isExternal = false;
+
+    const startToolbarBtn = document.getElementById("btn-single-ai-start-toolbar");
+    const retryBtn = document.getElementById("btn-single-ai-retry");
+    const statusText = document.getElementById("single-ai-scan-status-text");
+    const modelBadge = document.getElementById("single-ai-model-badge");
+    const contentEl = document.getElementById("single-ai-content");
+    const actionsCard = document.getElementById("single-ai-actions-card");
+    const actionsList = document.getElementById("single-ai-actions-list");
+    const eventsCard = document.getElementById("single-ai-events-card");
+    const eventsCount = document.getElementById("single-ai-events-count");
+    const eventsList = document.getElementById("single-ai-events-list");
+    const footerInfo = document.getElementById("single-ai-footer-info");
+
+    if (startToolbarBtn) {
+      startToolbarBtn.disabled = true;
+      startToolbarBtn.innerHTML = "⏳ 分析中...";
+    }
     if (retryBtn) {
       retryBtn.disabled = true;
       retryBtn.innerHTML = "⏳ 推演中...";
     }
+
+    if (eventsCard) eventsCard.style.display = "none";
+    if (eventsCount) eventsCount.innerText = "0";
+    if (eventsList) eventsList.innerHTML = "";
+    if (actionsCard) actionsCard.style.display = "none";
+    if (actionsList) actionsList.innerHTML = "";
+    if (statusText) statusText.innerText = "正在扫描并比对白名单特征...";
+    if (modelBadge) modelBadge.innerText = "正在获取...";
+    if (footerInfo) footerInfo.innerText = "";
 
     if (contentEl) {
       contentEl.innerHTML = `<div style="color: var(--text-dim); text-align: center; padding: 40px 0;">
@@ -2148,6 +2293,11 @@
       }
       if (statusText) statusText.innerText = "网络或推演异常";
     } finally {
+      const startToolbarBtn = document.getElementById("btn-single-ai-start-toolbar");
+      if (startToolbarBtn) {
+        startToolbarBtn.disabled = false;
+        startToolbarBtn.innerHTML = "⚡ 重新分析";
+      }
       if (retryBtn) {
         retryBtn.disabled = false;
         retryBtn.innerHTML = "🔄 重新推演";
@@ -2197,31 +2347,11 @@
   },
 
   retrySingleFileAIDiagnosis() {
-    if (!this.singleFileAIContext || !this.singleFileAIContext.archiveID || !this.singleFileAIContext.filePath) {
-      return;
-    }
-    this.triggerSingleFileAIDiagnosis(
-      this.singleFileAIContext.archiveID,
-      this.singleFileAIContext.filePath,
-      this.singleFileAIContext.levels || "WARN,ERROR",
-      this.singleFileAIContext.options
-    );
+    this.executeSingleFileAIAnalysis();
   },
 
   applySingleFileFilters() {
-    if (!this.singleFileAIContext || !this.singleFileAIContext.archiveID || !this.singleFileAIContext.filePath) {
-      return;
-    }
-    const startTime = (document.getElementById("single-ai-filter-start")?.value || "").trim();
-    const endTime = (document.getElementById("single-ai-filter-end")?.value || "").trim();
-    const tailLines = (document.getElementById("single-ai-filter-tail")?.value || "0").trim();
-
-    this.triggerSingleFileAIDiagnosis(
-      this.singleFileAIContext.archiveID,
-      this.singleFileAIContext.filePath,
-      this.singleFileAIContext.levels || "WARN,ERROR",
-      { startTime, endTime, tailLines }
-    );
+    this.executeSingleFileAIAnalysis();
   },
 
   renderSingleFileEvents(events) {
@@ -2291,11 +2421,23 @@
     if (!this.singleFileAIContext || !this.singleFileAIContext.archiveID || !this.singleFileAIContext.filePath) return;
     const archiveID = this.singleFileAIContext.archiveID;
     const filePath = this.singleFileAIContext.filePath;
+    this.fromSingleFileAI = true;
     if (typeof this.viewFiles === "function") {
       this.viewFiles(archiveID, filePath, lineNo);
     } else if (typeof app.viewFiles === "function") {
       app.viewFiles(archiveID, filePath, lineNo);
     }
+  },
+
+  returnToSingleFileAI() {
+    this.closeModal("modal-file-browser");
+    const singleAiModal = document.getElementById("modal-single-file-ai");
+    if (singleAiModal) {
+      this.openModal("modal-single-file-ai");
+    }
+    const retSingleAiBtn = document.getElementById("btn-return-single-ai");
+    if (retSingleAiBtn) retSingleAiBtn.style.display = "none";
+    this.fromSingleFileAI = false;
   },
 
   quickSuppressSingleFileEvent(idx) {

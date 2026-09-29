@@ -831,6 +831,11 @@ const app = {
       el.classList.remove("active");
       el.style.zIndex = "";
     }
+    if (id === "modal-file-browser") {
+      const retSingleAiBtn = document.getElementById("btn-return-single-ai");
+      if (retSingleAiBtn) retSingleAiBtn.style.display = "none";
+      this.fromSingleFileAI = false;
+    }
     if (!document.querySelector(".modal-overlay.active")) {
       document.body.style.overflow = "";
     }
