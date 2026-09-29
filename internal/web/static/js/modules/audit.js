@@ -9,6 +9,37 @@ Object.assign(window.app, {
   upgradeLogs: [],
   activeAuditSubTab: 'audit',
 
+  // 日期时间格式化工具 (YYYY-MM-DD HH:mm:ss)
+  formatDateTime(val) {
+    if (!val) return '-';
+    try {
+      const d = new Date(val);
+      if (isNaN(d.getTime())) return String(val);
+      const pad = n => String(n).padStart(2, '0');
+      const year = d.getFullYear();
+      const month = pad(d.getMonth() + 1);
+      const day = pad(d.getDate());
+      const hours = pad(d.getHours());
+      const minutes = pad(d.getMinutes());
+      const seconds = pad(d.getSeconds());
+      return `${year}-${month}-${day} ${hours}:${minutes}:${seconds}`;
+    } catch {
+      return String(val);
+    }
+  },
+
+  // HTML字符转义工具 (防 XSS 及异常防御)
+  escapeHtml(str) {
+    if (str === null || str === undefined) return '';
+    return String(str).replace(/[&<>"']/g, m => ({
+      '&': '&amp;',
+      '<': '&lt;',
+      '>': '&gt;',
+      '"': '&quot;',
+      "'": '&#39;',
+    }[m]));
+  },
+
   // 切换审计中心子标签页 (操作审计 vs 系统升级历史)
   switchAuditSubTab(subTab) {
     this.activeAuditSubTab = subTab;
@@ -49,9 +80,11 @@ Object.assign(window.app, {
         const currentVal = sel.value;
         sel.innerHTML = '<option value="">全部模块</option>';
         modules.forEach(m => {
+          const modName = typeof m === 'object' && m !== null ? (m.name || m.module || '') : m;
+          if (!modName) return;
           const opt = document.createElement('option');
-          opt.value = m;
-          opt.textContent = m;
+          opt.value = modName;
+          opt.textContent = modName;
           sel.appendChild(opt);
         });
         if (currentVal) sel.value = currentVal;
@@ -114,7 +147,9 @@ Object.assign(window.app, {
       this.renderAuditPagination();
     } catch (err) {
       if (tbody) {
-        tbody.innerHTML = `<tr><td colspan="9" style="text-align: center; padding: 24px; color: #ef4444;">❌ 加载审计日志失败: ${this.escapeHtml(err.message)}</td></tr>`;
+        const msg = (err && err.message) ? err.message : String(err || '未知错误');
+        const safeMsg = this.escapeHtml ? this.escapeHtml(msg) : msg;
+        tbody.innerHTML = `<tr><td colspan="9" style="text-align: center; padding: 24px; color: #ef4444;">❌ 加载审计日志失败: ${safeMsg}</td></tr>`;
       }
     }
   },
@@ -153,9 +188,12 @@ Object.assign(window.app, {
       const modColor = moduleColors[item.module] || '#64748b';
       const modBadge = `<span class="badge" style="background: ${modColor}22; color: ${modColor}; border: 1px solid ${modColor}55;">${this.escapeHtml(item.module || '-')}</span>`;
 
-      const timeStr = item.created_at ? this.formatDateTime(item.created_at) : '-';
-      const roleStr = item.role === 'admin' ? '<span style="color: #f59e0b; font-size: 11px;">[管理员]</span>' : '<span style="color: var(--text-dim); font-size: 11px;">[用户]</span>';
-      const targetStr = item.target_name ? `${this.escapeHtml(item.target_name)} <span style="font-size:11px;color:var(--text-dim);font-family:monospace;">(${this.escapeHtml(item.target_id || '')})</span>` : this.escapeHtml(item.target_id || '-');
+      const timeVal = item.timestamp || item.created_at;
+      const timeStr = timeVal ? this.formatDateTime(timeVal) : '-';
+      const userRole = item.user_role || item.role || '';
+      const roleStr = userRole === 'admin' ? '<span style="color: #f59e0b; font-size: 11px;">[管理员]</span>' : '<span style="color: var(--text-dim); font-size: 11px;">[用户]</span>';
+      const targetDesc = item.target_desc || item.target_name || '';
+      const targetStr = targetDesc ? `${this.escapeHtml(targetDesc)} <span style="font-size:11px;color:var(--text-dim);font-family:monospace;">(${this.escapeHtml(item.target_id || '')})</span>` : this.escapeHtml(item.target_id || '-');
 
       const detailPreview = item.detail ? (item.detail.length > 50 ? item.detail.substring(0, 48) + '...' : item.detail) : '-';
 
@@ -165,7 +203,7 @@ Object.assign(window.app, {
         <td style="font-family: monospace; font-size: 12px; color: var(--text-muted);">${this.escapeHtml(item.client_ip || '-')}</td>
         <td>${modBadge}</td>
         <td><code style="font-size: 12px;">${this.escapeHtml(item.action || '-')}</code></td>
-        <td style="max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${this.escapeHtml(item.target_name || item.target_id || '')}">${targetStr}</td>
+        <td style="max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${this.escapeHtml(targetDesc || item.target_id || '')}">${targetStr}</td>
         <td style="max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--text-dim);" title="${this.escapeHtml(item.detail || '')}">${this.escapeHtml(detailPreview)}</td>
         <td>${statusBadge}</td>
         <td style="white-space: nowrap;">
@@ -251,15 +289,19 @@ Object.assign(window.app, {
     const item = this.auditLogs.find(x => x.id === logId);
     if (!item) return;
 
+    const timeVal = item.timestamp || item.created_at;
+    const userRole = item.user_role || item.role || '-';
+    const targetDesc = item.target_desc || item.target_name || '-';
+
     document.getElementById('audit-detail-id').innerText = item.id || '-';
-    document.getElementById('audit-detail-time').innerText = item.created_at ? this.formatDateTime(item.created_at) : '-';
-    document.getElementById('audit-detail-user').innerText = `${item.username || '-'} (${item.role || '-'})`;
+    document.getElementById('audit-detail-time').innerText = timeVal ? this.formatDateTime(timeVal) : '-';
+    document.getElementById('audit-detail-user').innerText = `${item.username || '-'} (${userRole})`;
     document.getElementById('audit-detail-ip').innerText = item.client_ip || '-';
     document.getElementById('audit-detail-ua').innerText = item.user_agent || '-';
     document.getElementById('audit-detail-module').innerText = item.module || '-';
     document.getElementById('audit-detail-action').innerText = item.action || '-';
     document.getElementById('audit-detail-target-id').innerText = item.target_id || '-';
-    document.getElementById('audit-detail-target-desc').innerText = item.target_name || '-';
+    document.getElementById('audit-detail-target-desc').innerText = targetDesc;
     document.getElementById('audit-detail-duration').innerText = `${item.duration_ms || 0} ms`;
 
     const statusEl = document.getElementById('audit-detail-status');
@@ -298,7 +340,9 @@ Object.assign(window.app, {
       this.updateUpgradeOverviewStats(this.upgradeLogs);
     } catch (err) {
       if (tbody) {
-        tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; padding: 24px; color: #ef4444;">❌ 加载系统升级历史失败: ${this.escapeHtml(err.message)}</td></tr>`;
+        const msg = (err && err.message) ? err.message : String(err || '未知错误');
+        const safeMsg = this.escapeHtml ? this.escapeHtml(msg) : msg;
+        tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; padding: 24px; color: #ef4444;">❌ 加载系统升级历史失败: ${safeMsg}</td></tr>`;
       }
     }
   },
@@ -313,7 +357,7 @@ Object.assign(window.app, {
     const successCount = logs.filter(l => l.status === 'success').length;
     if (statSuccess) statSuccess.innerText = `${successCount} / ${logs.length}`;
     if (statLastTime) {
-      statLastTime.innerText = logs.length > 0 ? this.formatDateTime(logs[0].upgrade_time || logs[0].start_time) : '无记录';
+      statLastTime.innerText = logs.length > 0 ? this.formatDateTime(logs[0].upgrade_time || logs[0].start_time || logs[0].created_at) : '无记录';
     }
 
     // 渲染升级弹窗内的简要最近升级记录
@@ -328,7 +372,7 @@ Object.assign(window.app, {
           const statusCol = l.status === 'success' ? '#10b981' : (l.status === 'partial_success' ? '#f59e0b' : '#ef4444');
           const statusText = l.status === 'success' ? '全集群成功' : (l.status === 'partial_success' ? '部分成功' : '失败');
           rHtml += `<div style="display: flex; justify-content: space-between; align-items: center; font-size: 12px; padding: 4px 8px; background: rgba(0,0,0,0.2); border-radius: 4px;">
-            <span>⏱️ ${this.formatDateTime(l.upgrade_time || l.start_time)} (${this.escapeHtml(l.operator || 'system')})</span>
+            <span>⏱️ ${this.formatDateTime(l.upgrade_time || l.start_time || l.created_at)} (${this.escapeHtml(l.operator || 'system')})</span>
             <span style="color: ${statusCol}; font-weight: 500;">${statusText}</span>
           </div>`;
         });
@@ -374,7 +418,7 @@ Object.assign(window.app, {
       const md5Short = md5 ? md5.substring(0, 10) + '...' : '-';
 
       html += `<tr>
-        <td style="font-size: 12px; font-family: monospace; white-space: nowrap;">${this.formatDateTime(item.upgrade_time || item.start_time)}</td>
+        <td style="font-size: 12px; font-family: monospace; white-space: nowrap;">${this.formatDateTime(item.upgrade_time || item.start_time || item.created_at)}</td>
         <td><strong>${this.escapeHtml(item.operator || '-')}</strong> <span style="font-size:11px;color:var(--text-dim);font-family:monospace;">(${this.escapeHtml(item.client_ip || '-')})</span></td>
         <td style="font-family: monospace; font-size: 12px;" title="${this.escapeHtml(item.package_name)}">${this.escapeHtml(item.package_name || '-')}</td>
         <td style="font-size: 12px;">${sizeStr} <span style="font-size:11px;color:var(--text-dim);font-family:monospace;" title="${this.escapeHtml(md5)}">[${md5Short}]</span></td>
