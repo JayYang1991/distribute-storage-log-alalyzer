@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -35,10 +36,24 @@ func NewClient(cfg model.AIConfig) *Client {
 	if timeout <= 0 {
 		timeout = 600 * time.Second
 	}
+	tr := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{
+			Timeout:   30 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          100,
+		IdleConnTimeout:       120 * time.Second,
+		TLSHandshakeTimeout:   15 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+		ResponseHeaderTimeout: timeout,
+	}
 	return &Client{
 		cfg: cfg,
 		httpClient: &http.Client{
-			Timeout: timeout,
+			Transport: tr,
+			Timeout:   timeout,
 		},
 	}
 }
@@ -173,7 +188,14 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 
 			if err := json.Unmarshal([]byte(data), &sseResp); err == nil {
 				if sseResp.Error != nil && sseResp.Error.Message != "" {
-					return fmt.Errorf("外部大模型接口返回错误: %s", sseResp.Error.Message)
+					errMsg := sseResp.Error.Message
+					if strings.Contains(errMsg, "Client.Timeout") ||
+						strings.Contains(errMsg, "deadline exceeded") ||
+						strings.Contains(errMsg, "Stream error") ||
+						strings.Contains(errMsg, "context canceled") {
+						return formatLLMNetworkError(fmt.Errorf("%s", errMsg), c.getTimeoutSec(), receivedChunks)
+					}
+					return fmt.Errorf("外部大模型接口返回错误: %s", errMsg)
 				}
 				if len(sseResp.Choices) > 0 {
 					c0 := sseResp.Choices[0]
@@ -259,7 +281,14 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 			}
 			if err := json.Unmarshal([]byte(rawStr), &nonStreamResp); err == nil {
 				if nonStreamResp.Error != nil && nonStreamResp.Error.Message != "" {
-					return fmt.Errorf("外部大模型接口返回错误: %s", nonStreamResp.Error.Message)
+					errMsg := nonStreamResp.Error.Message
+					if strings.Contains(errMsg, "Client.Timeout") ||
+						strings.Contains(errMsg, "deadline exceeded") ||
+						strings.Contains(errMsg, "Stream error") ||
+						strings.Contains(errMsg, "context canceled") {
+						return formatLLMNetworkError(fmt.Errorf("%s", errMsg), c.getTimeoutSec(), receivedChunks)
+					}
+					return fmt.Errorf("外部大模型接口返回错误: %s", errMsg)
 				}
 				if len(nonStreamResp.Choices) > 0 {
 					msg := nonStreamResp.Choices[0].Message
@@ -312,13 +341,14 @@ func formatLLMNetworkError(err error, timeoutSec int, receivedChunks int) error 
 	}
 	errStr := err.Error()
 
-	// 1. 超时判定 (DeadlineExceeded / Client.Timeout)
+	// 1. 超时判定 (DeadlineExceeded / Client.Timeout / Stream error)
 	if errors.Is(err, context.DeadlineExceeded) ||
 		strings.Contains(errStr, "Client.Timeout") ||
 		strings.Contains(errStr, "deadline exceeded") ||
-		strings.Contains(errStr, "timeout awaiting headers") {
+		strings.Contains(errStr, "timeout awaiting headers") ||
+		strings.Contains(errStr, "Stream error") {
 		if receivedChunks > 0 {
-			return fmt.Errorf("外部大模型推理超时 (已耗时超过 %d 秒，输出在接收中途中断)。外部模型生成内容过长或推理硬件吞吐算力不足。建议：1. 进入系统【AI 设置】将“单次推演超时时间”调大 (最大支持 1800 秒 / 30 分钟)；2. 提升模型运行宿主机的推理硬件规格或降低模型参数量 (底层错误: %w)", timeoutSec, err)
+			return fmt.Errorf("外部大模型推理超时 (已耗时超过 %d 秒，输出在接收中途中断)。外部模型生成长文本内容耗时过长，或上游代理/网关超时设置过短。建议：1. 检查并调大前置反向代理或 AI 网关 (如 OneAPI/NewAPI/Nginx) 的 read_timeout 配置；2. 进入系统【AI 设置】将“单次推演超时时间”调大 (最大支持 1800 秒 / 30 分钟)；3. 提升模型运行宿主机的推理硬件规格或降低模型参数量 (底层错误: %w)", timeoutSec, err)
 		}
 		return fmt.Errorf("外部大模型响应超时 (等待首字响应已超过 %d 秒)。大模型服务端排队积压严重或首字推理计算过慢。建议：1. 进入系统【AI 设置】将“单次推演超时时间”调大 (最大支持 1800 秒 / 30 分钟)；2. 检查大模型服务负荷或改用更轻量快速的模型 (底层错误: %w)", timeoutSec, err)
 	}

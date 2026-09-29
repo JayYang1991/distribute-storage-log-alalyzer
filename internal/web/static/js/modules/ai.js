@@ -2177,18 +2177,22 @@
                 statusText.innerText = `大模型正在交互推演中... (已输出 ${buffer.length.toLocaleString()} 字符)`;
               }
             } else if (ev.type === "error") {
-              buffer += `\n\n> ❌ **分析错误**: ${this.escape(ev.error)}\n`;
-              this.singleFileAIContext.buffer = buffer;
-              if (contentEl) {
-                contentEl.innerHTML = `
-                  <div style="padding: 16px; border-radius: 6px; background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.4); color: #fca5a5; margin: 10px 0;">
-                    <div style="font-weight: 700; font-size: 14px; margin-bottom: 8px;">❌ 大模型推理失败</div>
-                    <div style="font-size: 13px; line-height: 1.6; word-break: break-all;">${this.escape(ev.error)}</div>
-                    <div style="margin-top: 10px; font-size: 12px; color: var(--text-dim);">系统已取消本地启发式保底机制，请检查大模型网络连通性、BaseURL 配置或 API 密钥后重试。</div>
-                  </div>
-                `;
+              if (buffer && buffer.trim()) {
+                this.renderSingleFileAIInterrupted(ev.error, buffer);
+              } else {
+                buffer += `\n\n> ❌ **分析错误**: ${this.escape(ev.error)}\n`;
+                this.singleFileAIContext.buffer = buffer;
+                if (contentEl) {
+                  contentEl.innerHTML = `
+                    <div style="padding: 16px; border-radius: 6px; background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.4); color: #fca5a5; margin: 10px 0;">
+                      <div style="font-weight: 700; font-size: 14px; margin-bottom: 8px;">❌ 大模型推理失败</div>
+                      <div style="font-size: 13px; line-height: 1.6; word-break: break-all;">${this.escape(ev.error)}</div>
+                      <div style="margin-top: 10px; font-size: 12px; color: var(--text-dim);">系统已取消本地启发式保底机制，请检查大模型网络连通性、BaseURL 配置或 API 密钥后重试。</div>
+                    </div>
+                  `;
+                }
+                if (statusText) statusText.innerText = "大模型推理失败";
               }
-              if (statusText) statusText.innerText = "大模型推理失败";
             } else if (ev.type === "done" && ev.result) {
               const res = ev.result;
               this.singleFileAIContext.result = res;
@@ -2302,12 +2306,16 @@
         contentEl.innerHTML = this.formatMarkdown(buffer);
       }
     } catch (err) {
-      if (contentEl) {
-        contentEl.innerHTML = `<div style="color: #ef4444; padding: 14px; background: rgba(239, 68, 68, 0.1); border-radius: 4px; border: 1px solid rgba(239, 68, 68, 0.25);">
-          <strong>❌ 单文件 AI 分析请求失败:</strong> ${this.escape(err.message)}
-        </div>`;
+      if (buffer && buffer.trim()) {
+        this.renderSingleFileAIInterrupted(err.message, buffer);
+      } else {
+        if (contentEl) {
+          contentEl.innerHTML = `<div style="color: #ef4444; padding: 14px; background: rgba(239, 68, 68, 0.1); border-radius: 4px; border: 1px solid rgba(239, 68, 68, 0.25);">
+            <strong>❌ 单文件 AI 分析请求失败:</strong> ${this.escape(err.message)}
+          </div>`;
+        }
+        if (statusText) statusText.innerText = "网络或推演异常";
       }
-      if (statusText) statusText.innerText = "网络或推演异常";
     } finally {
       const startToolbarBtn = document.getElementById("btn-single-ai-start-toolbar");
       if (startToolbarBtn) {
@@ -2318,6 +2326,102 @@
         retryBtn.disabled = false;
         retryBtn.innerHTML = "🔄 重新推演";
       }
+    }
+  },
+
+  renderSingleFileAIInterrupted(errorMsg, buffer) {
+    const contentEl = document.getElementById("single-ai-content");
+    const statusText = document.getElementById("single-ai-scan-status-text");
+    if (!contentEl) return;
+
+    buffer = buffer || "";
+    this.singleFileAIContext.buffer = buffer;
+
+    // 分离 <think>...</think> 思考链与正式结论
+    let thinkContent = "";
+    let finalContent = buffer;
+    if (buffer.includes("</think>")) {
+      const parts = buffer.split("</think>");
+      thinkContent = parts[0].replace("<think>", "").trim();
+      if (parts[1] && parts[1].trim()) {
+        finalContent = parts[1].trim();
+      }
+    }
+    this.singleFileAIContext.finalContent = finalContent;
+
+    const charCount = buffer.length;
+    const promptText = this.singleFileAIContext.llmInfo?.prompt || "";
+    const modelName = this.singleFileAIContext.llmInfo?.model || "外部大模型";
+    const durationSec = this.singleFileAIContext.startTime
+      ? ((Date.now() - this.singleFileAIContext.startTime) / 1000).toFixed(1)
+      : "0";
+
+    const bannerHTML = `
+      <div style="padding: 14px 16px; border-radius: 6px; background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.4); color: #fca5a5; margin-bottom: 16px;">
+        <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap;">
+          <div style="flex: 1; min-width: 280px;">
+            <div style="font-weight: 700; font-size: 13px; color: #f87171; display: flex; align-items: center; gap: 6px;">
+              <span>⚠️ 大模型推理中途异常中断</span>
+              <span class="badge" style="font-size: 10px; background: rgba(16, 185, 129, 0.2); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.4); font-weight: normal;">已完整保留 ${charCount.toLocaleString()} 字符历史报告</span>
+            </div>
+            <div style="font-size: 12.5px; line-height: 1.6; margin-top: 6px; color: #fecaca; word-break: break-all;">
+              ${this.escape(errorMsg || "外部大模型连接中断")}
+            </div>
+            <div style="margin-top: 8px; font-size: 11px; color: var(--text-dim); line-height: 1.5;">
+              💡 <strong>排障与续写建议：</strong><br>
+              1. <strong>查阅与导出</strong>：下方已为您完整保留中断前已推导出的全部时序分析与因果结论，可直接阅读或点击右侧复制；<br>
+              2. <strong>AI 助手无缝追问</strong>：右侧 AI 对话框已自动继承中断前的全部推演报告，您可以直接在右侧向 AI 提问让其继续补全后续风险评估；<br>
+              3. <strong>调大超时时间</strong>：进入系统【AI 设置】将超时时间调大 (支持最大 3600 秒 / 60 分钟)，或检查前置反向代理网关 (如 OneAPI/NewAPI/Nginx) 的 read_timeout 配置后重新推演。
+            </div>
+          </div>
+          <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+            <button type="button" class="btn btn-xs btn-outline-warning" onclick="event.stopPropagation(); app.copySingleAIRawResponse()" style="padding: 4px 10px; font-size: 11px;">📋 复制已输出报告</button>
+            <button type="button" class="btn btn-xs btn-outline-info" onclick="app.retrySingleFileAIDiagnosis()" style="padding: 4px 10px; font-size: 11px;">🔄 重新分析</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const interactionDetailsHTML = `
+      <details class="ai-interaction-details" style="margin-bottom: 16px;">
+        <summary class="ai-interaction-summary">
+          <span style="display: flex; align-items: center; gap: 8px;">
+            <span>💬 外部大模型原始交互过程 (含 Prompt 与中断前完整流式响应)</span>
+            <span class="badge" style="font-size: 10px; background: rgba(99, 102, 241, 0.2); color: #a5b4fc; border: 1px solid rgba(99,102,241,0.3);">${this.escape(modelName)}</span>
+            <span style="font-size: 11px; color: var(--text-dim); font-weight: normal;">已接收 ${charCount.toLocaleString()} 字符 · 持续 ${durationSec}s</span>
+          </span>
+          <span class="ai-interaction-chevron">▼</span>
+        </summary>
+        <div class="ai-interaction-body">
+          ${promptText ? `
+            <div style="font-weight: 600; color: #a5b4fc; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center;">
+              <span>📤 发送给大模型的原始 Prompt 上下文:</span>
+              <button type="button" class="btn btn-xs btn-outline" onclick="event.stopPropagation(); app.copySingleAIPrompt()" style="font-size: 10px; padding: 1px 6px;">复制 Prompt</button>
+            </div>
+            <pre class="ai-interaction-prompt-box">${this.escape(promptText)}</pre>
+          ` : ''}
+          ${thinkContent ? `
+            <div style="font-weight: 600; color: #f59e0b; margin: 10px 0 6px 0;">🧠 大模型深度推理思考过程 (Thinking Process):</div>
+            <div style="padding: 10px; background: rgba(245, 158, 11, 0.05); border: 1px solid rgba(245, 158, 11, 0.2); border-radius: 4px; font-family: monospace; font-size: 11.5px; color: #fef3c7; white-space: pre-wrap; margin-bottom: 10px;">${this.escape(thinkContent)}</div>
+          ` : ''}
+          <div style="font-weight: 600; color: #10b981; margin: 10px 0 6px 0; display: flex; justify-content: space-between; align-items: center;">
+            <span>📥 中断前已接收的原始流式响应:</span>
+            <button type="button" class="btn btn-xs btn-outline" onclick="event.stopPropagation(); app.copySingleAIRawResponse()" style="font-size: 10px; padding: 1px 6px;">复制原始响应</button>
+          </div>
+          <div class="ai-interaction-stream-log" style="max-height: 260px; background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.06); border-radius: 4px;">${this.escape(buffer)}</div>
+        </div>
+      </details>
+    `;
+
+    const reportHTML = `
+      <div class="ai-markdown-body" style="line-height: 1.7; font-size: 13.5px; padding: 4px 2px;">
+        ${this.formatMarkdown(finalContent)}
+      </div>
+    `;
+
+    contentEl.innerHTML = bannerHTML + interactionDetailsHTML + reportHTML;
+    if (statusText) {
+      statusText.innerText = `⚠️ 推理中途中断 (已保留 ${charCount.toLocaleString()} 字符历史报告)`;
     }
   },
 

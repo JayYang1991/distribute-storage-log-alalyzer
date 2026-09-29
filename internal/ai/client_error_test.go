@@ -276,3 +276,50 @@ func TestStreamChat_EmptyStreamResponseError(t *testing.T) {
 		t.Errorf("expected empty stream warning error, got: %s", err.Error())
 	}
 }
+
+func TestStreamChat_SSEStreamErrorTranslation(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			t.Fatal("expected flusher")
+		}
+
+		// 模拟先成功吐出几个有效 chunk (类似输出了 10000+ 字符)
+		_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"历史输出第一段...\"}}]}\n\n")
+		flusher.Flush()
+
+		// 模拟上游网关超时报错
+		_, _ = fmt.Fprint(w, "data: {\"error\":{\"message\":\"Stream error: context deadline exceeded (Client.Timeout or context cancellation while reading body)\"}}\n\n")
+		flusher.Flush()
+	}))
+	defer server.Close()
+
+	client := NewClient(model.AIConfig{
+		BaseURL:    server.URL,
+		Model:      "test-model",
+		TimeoutSec: 120,
+	})
+
+	var collected []string
+	err := client.StreamChat(context.Background(), "test prompt", AssemblyResult{}, func(chunk string) error {
+		collected = append(collected, chunk)
+		return nil
+	})
+
+	if err == nil {
+		t.Fatalf("expected error from SSE stream timeout, got nil")
+	}
+
+	// 验证收集到了中断前的历史内容
+	if len(collected) == 0 || collected[0] != "历史输出第一段..." {
+		t.Errorf("expected historical chunks preserved, got: %v", collected)
+	}
+
+	// 验证转译后的友好提示
+	errStr := err.Error()
+	if !strings.Contains(errStr, "外部大模型推理超时") || !strings.Contains(errStr, "上游代理/网关超时设置过短") {
+		t.Errorf("expected friendly gateway timeout explanation, got: %s", errStr)
+	}
+}
