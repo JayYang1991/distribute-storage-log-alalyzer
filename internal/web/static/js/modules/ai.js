@@ -1898,6 +1898,13 @@
     if (eventsCard) eventsCard.style.display = "none";
     if (eventsCount) eventsCount.innerText = "0";
     if (eventsList) eventsList.innerHTML = "";
+    const searchInput = document.getElementById("single-ai-events-search");
+    if (searchInput) searchInput.value = "";
+    const clearBtn = document.getElementById("btn-clear-single-ai-search");
+    if (clearBtn) clearBtn.style.display = "none";
+    const filterBadge = document.getElementById("single-ai-events-filter-badge");
+    if (filterBadge) filterBadge.style.display = "none";
+    this.initSingleAIEventsResizer();
 
     const chatMessages = document.getElementById("single-ai-chat-messages");
     if (chatMessages) {
@@ -2034,6 +2041,13 @@
     if (eventsCard) eventsCard.style.display = "none";
     if (eventsCount) eventsCount.innerText = "0";
     if (eventsList) eventsList.innerHTML = "";
+    const searchInput = document.getElementById("single-ai-events-search");
+    if (searchInput) searchInput.value = "";
+    const clearBtn = document.getElementById("btn-clear-single-ai-search");
+    if (clearBtn) clearBtn.style.display = "none";
+    const filterBadge = document.getElementById("single-ai-events-filter-badge");
+    if (filterBadge) filterBadge.style.display = "none";
+    this.initSingleAIEventsResizer();
     if (actionsCard) actionsCard.style.display = "none";
     if (actionsList) actionsList.innerHTML = "";
     if (statusText) statusText.innerText = "正在扫描并比对白名单特征...";
@@ -2095,25 +2109,27 @@
               }
             } else if (ev.type === "stats" && ev.stats) {
               const s = ev.stats;
-              this.singleFileAIContext.stats = s;
               const totalLines = s.totalLines ?? s.total_lines_scanned ?? 0;
               const matchedWarnError = s.matchedWarnError ?? s.matched_level_lines ?? 0;
               const suppressedNoise = s.suppressedNoise ?? s.suppressed_noises ?? 0;
+              const knownFaults = s.matchedKnownFault ?? s.matched_known_faults ?? 0;
               const clusterCount = s.clusterCount ?? s.filtered_core_lines ?? 0;
               const scanDurationMs = s.scanDurationMs ?? s.duration_ms ?? 0;
               const noiseRate = s.noise_suppression_rate !== undefined
                 ? s.noise_suppression_rate.toFixed(1) + "%"
                 : (matchedWarnError > 0 ? ((suppressedNoise / matchedWarnError) * 100).toFixed(1) + "%" : "0.0%");
 
+              const statKnownFaults = document.getElementById("single-ai-stat-known-faults");
               if (statTotal) statTotal.innerText = totalLines.toLocaleString();
               if (statWarnError) statWarnError.innerText = matchedWarnError.toLocaleString();
               if (statSuppressed) statSuppressed.innerText = suppressedNoise.toLocaleString();
               if (statRate) statRate.innerText = noiseRate;
+              if (statKnownFaults) statKnownFaults.innerText = knownFaults.toLocaleString();
               if (statClusters) statClusters.innerText = clusterCount.toLocaleString();
               if (statDuration) statDuration.innerText = `${scanDurationMs} ms`;
 
               if (statusText) {
-                statusText.innerText = `三阶段流水线: ① 误报规则过滤消除 ${suppressedNoise} 条 (${noiseRate}) -> ② Drain 聚类提炼 ${clusterCount} 组核心模式 -> ③ 正在送入大模型深度推演...`;
+                statusText.innerText = `四阶段流水线: ① 误报白名单过滤消除 ${suppressedNoise} 条 (${noiseRate}) -> ② 故障规则匹配识别 ${knownFaults} 条已知故障 -> ③ Drain 聚类提炼 ${clusterCount} 组核心模式 -> ④ 正在送入大模型深度推演...`;
               }
             } else if (ev.type === "events" && Array.isArray(ev.events)) {
               this.singleFileAIContext.events = ev.events;
@@ -2354,20 +2370,45 @@
     this.executeSingleFileAIAnalysis();
   },
 
-  renderSingleFileEvents(events) {
+  renderSingleFileEvents(events, isFiltered = false) {
     const cardEl = document.getElementById("single-ai-events-card");
     const countEl = document.getElementById("single-ai-events-count");
     const listEl = document.getElementById("single-ai-events-list");
+    const filterBadge = document.getElementById("single-ai-events-filter-badge");
     if (!cardEl || !listEl) return;
 
+    this.initSingleAIEventsResizer();
+
+    const totalCount = this.singleFileAIContext?.events?.length || 0;
+
     if (!events || events.length === 0) {
+      if (isFiltered) {
+        cardEl.style.display = "block";
+        if (countEl) countEl.innerText = `0 / ${totalCount}`;
+        if (filterBadge) filterBadge.style.display = "inline-block";
+        listEl.innerHTML = `
+          <div style="text-align: center; color: var(--text-dim); padding: 24px 10px; font-size: 12px;">
+            <div style="font-size: 16px; margin-bottom: 6px;">🔍</div>
+            未找到与当前搜索关键字匹配的异常聚类模式
+            <div style="margin-top: 8px;">
+              <button type="button" class="btn btn-xs btn-outline-secondary" onclick="app.clearSingleAIEventsSearch()">清空搜索条件</button>
+            </div>
+          </div>
+        `;
+        return;
+      }
       cardEl.style.display = "none";
       listEl.innerHTML = "";
       return;
     }
 
     cardEl.style.display = "block";
-    if (countEl) countEl.innerText = events.length;
+    if (countEl) {
+      countEl.innerText = isFiltered ? `${events.length} / ${totalCount}` : events.length;
+    }
+    if (filterBadge) {
+      filterBadge.style.display = isFiltered ? "inline-block" : "none";
+    }
 
     listEl.innerHTML = events.map((ev, idx) => {
       let badgeHTML = "";
@@ -2379,6 +2420,24 @@
         badgeHTML = `<span class="badge" style="background: rgba(107, 114, 128, 0.15); color: #9ca3af; border: 1px solid rgba(107, 114, 128, 0.3);">常态分布</span>`;
       }
 
+      let knownFaultHTML = "";
+      if (ev.is_known_fault || ev.rule_name) {
+        const roleName = (ev.role === "origin") ? "原发" : ((ev.role === "symptom") ? "次生" : "");
+        const layerStr = ev.layer ? `L${ev.layer}` : "";
+        const tagExtra = (roleName || layerStr) ? ` [${[layerStr, roleName].filter(Boolean).join(" ")}]` : "";
+        knownFaultHTML = `<span class="badge" style="background: rgba(236, 72, 153, 0.15); color: #ec4899; border: 1px solid rgba(236, 72, 153, 0.35); font-weight: bold;">🎯 已知故障: ${this.escape(ev.rule_name)}${tagExtra}</span>`;
+      }
+
+      let suggestionHTML = "";
+      if (ev.suggestion) {
+        suggestionHTML = `
+          <div style="font-size: 11px; color: #38bdf8; background: rgba(56, 189, 248, 0.08); border-left: 2px solid #38bdf8; padding: 3px 8px; border-radius: 2px; margin-top: 4px; display: flex; align-items: flex-start; gap: 4px;">
+            <span style="font-weight: bold; white-space: nowrap;">💡 专家线索:</span>
+            <span>${this.escape(ev.suggestion)}</span>
+          </div>
+        `;
+      }
+
       const levelColor = (ev.level === "ERROR" || ev.level === "FATAL" || ev.level === "CRITICAL") ? "#ef4444" : "#f59e0b";
       const lineSpan = ev.last_line && ev.last_line > ev.line_number
         ? `L${ev.line_number}-L${ev.last_line}`
@@ -2386,34 +2445,122 @@
 
       const samplePreview = this.escape(ev.template || ev.content || "").replace(/&lt;\*&gt;|<\*>/g, '<strong style="color: #60a5fa;">&lt;*&gt;</strong>');
 
+      // 准确定位原始数组索引，避免过滤后误报关联错位
+      const originalIdx = (this.singleFileAIContext?.events || []).indexOf(ev);
+      const actionIdx = originalIdx >= 0 ? originalIdx : idx;
+
       return `
         <div style="display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; background: rgba(0, 0, 0, 0.2); border: 1px solid var(--border-color); border-radius: 4px; font-size: 12px;">
           <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;">
-            <div style="display: flex; align-items: center; gap: 6px;">
+            <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
               <span class="badge" style="background: ${levelColor}22; color: ${levelColor}; border: 1px solid ${levelColor}55; font-weight: bold;">${this.escape(ev.level || "ERR")}</span>
+              ${knownFaultHTML}
               ${badgeHTML}
               <button type="button" class="btn btn-xs btn-outline-info" onclick="app.drillDownSingleFileLine(${ev.line_number})" title="一键下钻穿透到日志实际位置" style="padding: 1px 7px; font-size: 11px; font-family: monospace;">📍 ${lineSpan}</button>
               <span style="color: var(--text-dim); font-size: 11px;">(频次: <strong style="color: var(--text-primary);">${ev.count || 1}</strong> 次)</span>
             </div>
             <div style="display: flex; align-items: center; gap: 6px;">
               <span style="color: var(--text-dim); font-size: 11px; font-family: monospace;">${this.escape(ev.timestamp || "")}</span>
-              <button type="button" class="btn btn-xs btn-outline-warning" onclick="app.quickSuppressSingleFileEvent(${idx})" title="将此异常特征一键录入误报白名单，未来分析中自动屏蔽" style="padding: 1px 8px; font-size: 11px;">🛡️ 标记误报</button>
+              <button type="button" class="btn btn-xs btn-outline-warning" onclick="app.quickSuppressSingleFileEvent(${actionIdx})" title="将此异常特征一键录入误报白名单，未来分析中自动屏蔽" style="padding: 1px 8px; font-size: 11px;">🛡️ 标记误报</button>
             </div>
           </div>
           <div style="font-family: monospace; font-size: 11px; color: var(--text-secondary); word-break: break-all; margin-top: 2px; line-height: 1.4; max-height: 60px; overflow-y: auto;">
             ${samplePreview}
           </div>
+          ${suggestionHTML}
         </div>
       `;
     }).join("");
   },
 
+  filterSingleAIEvents(query) {
+    query = (query || "").trim().toLowerCase();
+    const clearBtn = document.getElementById("btn-clear-single-ai-search");
+    if (clearBtn) {
+      clearBtn.style.display = query ? "block" : "none";
+    }
+
+    const allEvents = this.singleFileAIContext?.events || [];
+    if (!query) {
+      this.renderSingleFileEvents(allEvents, false);
+      return;
+    }
+
+    const filtered = allEvents.filter(ev => {
+      const content = (ev.content || "").toLowerCase();
+      const template = (ev.template || "").toLowerCase();
+      const ruleName = (ev.rule_name || "").toLowerCase();
+      const desc = (ev.description || "").toLowerCase();
+      const sugg = (ev.suggestion || "").toLowerCase();
+      const level = (ev.level || "").toLowerCase();
+      const anomaly = (ev.anomaly_type || "").toLowerCase();
+      const lineStr = String(ev.line_number || "");
+      const lastLineStr = String(ev.last_line || "");
+
+      return content.includes(query) ||
+             template.includes(query) ||
+             ruleName.includes(query) ||
+             desc.includes(query) ||
+             sugg.includes(query) ||
+             level.includes(query) ||
+             anomaly.includes(query) ||
+             lineStr.includes(query) ||
+             lastLineStr.includes(query);
+    });
+
+    this.renderSingleFileEvents(filtered, true);
+  },
+
+  clearSingleAIEventsSearch() {
+    const searchInput = document.getElementById("single-ai-events-search");
+    if (searchInput) {
+      searchInput.value = "";
+    }
+    this.filterSingleAIEvents("");
+  },
+
+  initSingleAIEventsResizer() {
+    if (this._singleAIEventsResizerInitialized) return;
+    const resizer = document.getElementById("single-ai-events-resizer");
+    const listEl = document.getElementById("single-ai-events-list");
+    if (!resizer || !listEl) return;
+
+    this._singleAIEventsResizerInitialized = true;
+    let startY = 0;
+    let startHeight = 0;
+
+    const onMouseMove = (e) => {
+      const deltaY = e.clientY - startY;
+      const newHeight = Math.max(100, Math.min(800, startHeight + deltaY));
+      listEl.style.height = `${newHeight}px`;
+    };
+
+    const onMouseUp = () => {
+      window.removeEventListener("mousemove", onMouseMove);
+      window.removeEventListener("mouseup", onMouseUp);
+      document.body.style.userSelect = "";
+      document.body.style.cursor = "";
+    };
+
+    resizer.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      startY = e.clientY;
+      startHeight = listEl.getBoundingClientRect().height;
+      document.body.style.userSelect = "none";
+      document.body.style.cursor = "row-resize";
+      window.addEventListener("mousemove", onMouseMove);
+      window.addEventListener("mouseup", onMouseUp);
+    });
+  },
+
   toggleSingleAIEventsList() {
     const listEl = document.getElementById("single-ai-events-list");
     const iconEl = document.getElementById("single-ai-events-toggle-icon");
+    const resizerEl = document.getElementById("single-ai-events-resizer");
     if (!listEl) return;
     const isHidden = listEl.style.display === "none";
     listEl.style.display = isHidden ? "flex" : "none";
+    if (resizerEl) resizerEl.style.display = isHidden ? "flex" : "none";
     if (iconEl) iconEl.innerText = isHidden ? "▼ 收起" : "▶ 展开";
   },
 

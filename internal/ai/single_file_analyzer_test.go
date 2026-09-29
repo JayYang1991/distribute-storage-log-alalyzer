@@ -98,9 +98,145 @@ func TestSingleFileAnalyzer_ScanAndFilter(t *testing.T) {
 		t.Errorf("Prompt 未包含关键战报或日志内容: %s", prompt)
 	}
 
-	// 7. 验证 Prompt 包含建议指令与行动方案格式指引
-	if !strings.Contains(prompt, "suggested_actions") || !strings.Contains(prompt, "RCA") {
-		t.Errorf("Prompt 缺少必要的推演指令或结构提示: %s", prompt)
+	// 7. 验证 Prompt 包含核心三章节推演指令，且彻底去除了现场排查与结构化行动清单 JSON
+	if !strings.Contains(prompt, "RCA") || !strings.Contains(prompt, "单组件时序状态恶化推演") || !strings.Contains(prompt, "对分布式集群系统的波及风险评估") {
+		t.Errorf("Prompt 缺少核心微观推演指令或结构提示: %s", prompt)
+	}
+	if strings.Contains(prompt, "suggested_actions") || strings.Contains(prompt, "可执行的现场排查与修复指令") || strings.Contains(prompt, "结构化行动清单 JSON") {
+		t.Errorf("Prompt 违规包含了已废弃的排查指令或结构化 JSON 清单: %s", prompt)
+	}
+
+	// 8. 验证 RenderSingleFileSystemPrompt 包含角色、事实锚定与三章节规范，且无 CLI/JSON 冗余要求
+	sysPrompt := RenderSingleFileSystemPrompt()
+	if !strings.Contains(sysPrompt, "【核心准则与防幻觉铁律】") || !strings.Contains(sysPrompt, "【输出规范与结构约束】") {
+		t.Errorf("RenderSingleFileSystemPrompt 缺少防幻觉铁律或输出规范: %s", sysPrompt)
+	}
+	if strings.Contains(sysPrompt, "suggested_actions") || strings.Contains(sysPrompt, "CLI 命令安全红线") {
+		t.Errorf("RenderSingleFileSystemPrompt 违规包含了已废弃的 CLI 或 suggested_actions JSON 规范: %s", sysPrompt)
+	}
+}
+
+// TestSingleFileAnalyzer_FourStagePipeline_KnownFaultMatching 深度验证四阶段流水线:
+// 阶段 1: 误报白名单过滤消噪 (Noise Shield)
+// 阶段 2: 故障规则匹配识别已知故障 (Fault Rule Matching)
+// 阶段 3: Drain 聚类模式分析与时序突变检测 (Pattern Clustering & Mutation)
+// 阶段 4: 提示词装配（突出确定性已知故障锚点）与大模型深度推演 (无 CLI / JSON 行动清单)
+func TestSingleFileAnalyzer_FourStagePipeline_KnownFaultMatching(t *testing.T) {
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "ceph-osd-known-fault.log")
+
+	logLines := []string{
+		"[2026-09-29 10:00:01] INFO: osd peer handshake initiated",
+		"[2026-09-29 10:00:02] WARN: benign probe ping timeout to 10.0.0.2 after 3s", // 应被阶段 1 误报白名单过滤
+		"[2026-09-29 10:00:03] ERROR: disk /dev/sdb write timeout after 45000ms latency", // 应被阶段 2 命中已知故障规则 DiskTimeout
+		"[2026-09-29 10:00:04] ERROR: disk /dev/sdb write timeout after 45000ms latency", // 重复行，同样命中已知故障
+		"[2026-09-29 10:00:05] CRITICAL: unknown unexpected segment header corruption 0xdeadbeef", // 未知高危异常
+	}
+	if err := os.WriteFile(logPath, []byte(strings.Join(logLines, "\n")), 0644); err != nil {
+		t.Fatalf("写入测试日志失败: %v", err)
+	}
+
+	// 白名单消噪规则
+	noiseRules := []model.AINoiseRule{
+		{
+			ID:              "probe-noise",
+			Pattern:         "benign probe ping timeout",
+			MatchType:       "contains",
+			FilePathPattern: "*osd*.log",
+			Reason:          "探测微抖动",
+			Enabled:         true,
+		},
+	}
+	noiseIndex := NewNoiseIndex(noiseRules)
+
+	// 系统故障诊断规则
+	faultRules := []*model.Rule{
+		{
+			ID:              "rule-disk-timeout",
+			Name:            "磁盘写超时与响应夯死",
+			StorageType:     "Ceph",
+			Severity:        "CRITICAL",
+			Pattern:         `disk (?P<disk>\S+) write timeout after (?P<lat>\d+)ms latency`,
+			IsRegex:         true,
+			FilePathPattern: "*osd*.log",
+			Description:     "检测到物理磁盘 ${disk} 写入严重夯死 (延迟高达 ${lat}ms)",
+			Suggestion:      "立即使用 iostat 检查磁盘物理健康，确认坏道并排查背板连线",
+			Layer:           1, // 硬件层
+			Role:            model.RuleRoleOrigin,
+			Enabled:         true,
+		},
+	}
+
+	ctx := context.Background()
+	stats, events, err := ScanAndFilterSingleFileWithOptions(
+		ctx,
+		logPath,
+		"ceph-osd-known-fault.log",
+		[]string{"WARN", "ERROR", "CRITICAL"},
+		noiseIndex,
+		50,
+		model.SingleFileAIScanOptions{
+			FaultRules: faultRules,
+		},
+	)
+	if err != nil {
+		t.Fatalf("ScanAndFilterSingleFileWithOptions failed: %v", err)
+	}
+
+	// 1. 验证阶段 1: 白名单消噪
+	if stats.SuppressedNoises != 1 {
+		t.Errorf("SuppressedNoises = %d, expected 1", stats.SuppressedNoises)
+	}
+
+	// 2. 验证阶段 2: 故障规则匹配识别已知故障
+	if stats.MatchedKnownFaults != 2 {
+		t.Errorf("MatchedKnownFaults = %d, expected 2 (2 disk timeout lines)", stats.MatchedKnownFaults)
+	}
+	if stats.MatchedKnownFault != 2 {
+		t.Errorf("MatchedKnownFault (驼峰) = %d, expected 2", stats.MatchedKnownFault)
+	}
+
+	// 3. 验证阶段 3: 聚类结果继承已知故障元数据
+	if len(events) != 2 {
+		t.Fatalf("len(events) = %d, expected 2 clusters", len(events))
+	}
+
+	diskEvent := events[0]
+	if !diskEvent.IsKnownFault {
+		t.Fatalf("diskEvent expected IsKnownFault = true")
+	}
+	if diskEvent.RuleID != "rule-disk-timeout" || diskEvent.RuleName != "磁盘写超时与响应夯死" {
+		t.Errorf("diskEvent RuleID/RuleName mismatch: %s / %s", diskEvent.RuleID, diskEvent.RuleName)
+	}
+	if !strings.Contains(diskEvent.Description, "/dev/sdb") || !strings.Contains(diskEvent.Description, "45000") {
+		t.Errorf("diskEvent Description did not resolve submatches: %s", diskEvent.Description)
+	}
+	if diskEvent.Layer != 1 || diskEvent.Role != model.RuleRoleOrigin {
+		t.Errorf("diskEvent Layer/Role mismatch: Layer=%d, Role=%s", diskEvent.Layer, diskEvent.Role)
+	}
+	if !strings.Contains(diskEvent.Suggestion, "iostat") {
+		t.Errorf("diskEvent Suggestion mismatch: %s", diskEvent.Suggestion)
+	}
+
+	unknownEvent := events[1]
+	if unknownEvent.IsKnownFault {
+		t.Errorf("unknownEvent expected IsKnownFault = false")
+	}
+
+	// 4. 验证阶段 4: Prompt 装配展示确凿已知故障，且不含 CLI / JSON 行动清单
+	prompt := RenderSingleFilePrompt("ceph-osd-known-fault.log", stats, events, nil, nil)
+	if !strings.Contains(prompt, "已通过规则引擎识别的确凿已知故障") {
+		t.Errorf("Prompt 未包含已识别确凿已知故障章节: %s", prompt)
+	}
+	if !strings.Contains(prompt, "磁盘写超时与响应夯死") || !strings.Contains(prompt, "原发起因 (Origin)") {
+		t.Errorf("Prompt 缺少已知故障规则名称或角色: %s", prompt)
+	}
+	if !strings.Contains(prompt, "🎯 已知故障: 磁盘写超时与响应夯死") {
+		t.Errorf("Prompt 聚类时序中缺少已知故障醒目标识: %s", prompt)
+	}
+	// 确保严格移除了排查指令与 JSON 代码块
+	if strings.Contains(prompt, "suggested_actions") || strings.Contains(prompt, "可执行的现场排查与修复指令") || strings.Contains(prompt, "结构化行动清单 JSON") {
+		t.Errorf("Prompt 错误包含了已废除的排查指令或 JSON 行动清单: %s", prompt)
 	}
 }
 

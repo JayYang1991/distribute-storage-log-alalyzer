@@ -3310,7 +3310,11 @@
             <div id="single-ai-stat-rate" style="font-size: 18px; font-weight: 700; color: #10b981; margin-top: 2px;">0.0%</div>
           </div>
           <div style="text-align: center;">
-            <div style="font-size: 11px; color: var(--text-dim);">聚合故障事件聚类</div>
+            <div style="font-size: 11px; color: var(--text-dim);">识别已知故障</div>
+            <div id="single-ai-stat-known-faults" style="font-size: 18px; font-weight: 700; color: #ec4899; margin-top: 2px;">0</div>
+          </div>
+          <div style="text-align: center;">
+            <div style="font-size: 11px; color: var(--text-dim);">聚合核心异常聚类</div>
             <div id="single-ai-stat-clusters" style="font-size: 18px; font-weight: 700; color: #6366f1; margin-top: 2px;">0</div>
           </div>
           <div style="text-align: center;">
@@ -3333,11 +3337,25 @@
           <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; background: rgba(255, 255, 255, 0.04); border-bottom: 1px solid var(--border-color); cursor: pointer;" onclick="app.toggleSingleAIEventsList()">
             <span style="font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 6px;">
               <span>🚨 提炼核心异常聚类 (<span id="single-ai-events-count">0</span> 类)</span>
+              <span id="single-ai-events-filter-badge" class="badge" style="display: none; font-size: 10px; background: rgba(99, 102, 241, 0.2); color: #818cf8; border: 1px solid rgba(99,102,241,0.3);">已过滤</span>
               <span style="font-size: 11px; color: var(--text-dim); font-weight: normal;">(支持行号穿透下钻与误报一键屏蔽)</span>
             </span>
-            <span id="single-ai-events-toggle-icon" style="font-size: 11px; color: var(--text-dim);">▼ 收起</span>
+
+            <div style="display: flex; align-items: center; gap: 8px;" onclick="event.stopPropagation()">
+              <div style="position: relative; display: flex; align-items: center;">
+                <input type="text" id="single-ai-events-search" placeholder="🔍 搜索聚类模式 / 规则 / 内容..." oninput="app.filterSingleAIEvents(this.value)" style="width: 220px; font-size: 11px; padding: 3px 22px 3px 8px; background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 4px; color: var(--text-primary);">
+                <button type="button" id="btn-clear-single-ai-search" onclick="app.clearSingleAIEventsSearch()" title="清空搜索" style="display: none; position: absolute; right: 4px; border: none; background: transparent; color: var(--text-dim); cursor: pointer; font-size: 12px; padding: 0 4px; line-height: 1;">&times;</button>
+              </div>
+              <span id="single-ai-events-toggle-icon" style="font-size: 11px; color: var(--text-dim); cursor: pointer;" onclick="app.toggleSingleAIEventsList()">▼ 收起</span>
+            </div>
           </div>
-          <div id="single-ai-events-list" style="display: flex; flex-direction: column; gap: 6px; padding: 10px; max-height: 220px; overflow-y: auto;"></div>
+
+          <div id="single-ai-events-list" style="display: flex; flex-direction: column; gap: 6px; padding: 10px; min-height: 120px; height: 220px; max-height: 800px; overflow-y: auto; resize: vertical;"></div>
+
+          <!-- 底部上下拖拽拉伸条 -->
+          <div id="single-ai-events-resizer" class="panel-v-resizer" title="按住上下拖拽调整列表高度" style="height: 9px; cursor: row-resize; display: flex; align-items: center; justify-content: center; background: rgba(255, 255, 255, 0.03); border-top: 1px solid var(--border-color); user-select: none;">
+            <div style="width: 36px; height: 3px; border-radius: 2px; background: var(--text-dim); opacity: 0.5;"></div>
+          </div>
         </div>
 
         <!-- 推演分析 Markdown 渲染区域 -->

@@ -226,6 +226,17 @@ func ScanAndFilterSingleFileWithOptions(
 		FilePath: relPath,
 	}
 
+	var faultIndex *FaultRuleIndex
+	if len(opts.FaultRules) > 0 {
+		faultIndex = NewFaultRuleIndex(opts.FaultRules)
+	}
+
+	type matchedRuleData struct {
+		rule *model.Rule
+		desc string
+	}
+	lineRuleMap := make(map[int64]*matchedRuleData)
+
 	scanner := bufio.NewScanner(f)
 	buf := make([]byte, 64*1024)
 	scanner.Buffer(buf, 1024*1024) // 单行最高支持 1MB
@@ -251,7 +262,18 @@ func ScanAndFilterSingleFileWithOptions(
 			}
 		}
 
-		// 阶段 2：未被误报过滤的真实异常日志，送入 Drain 模式聚类器执行聚类分析
+		// 阶段 2：未被误报过滤的真实异常日志，送入故障规则匹配引擎识别已知故障 (Fault Rule Matching)
+		if faultIndex != nil {
+			if hit, rule, desc := faultIndex.Match(relPath, fullContent); hit {
+				stats.MatchedKnownFaults++
+				lineRuleMap[currentBlock.firstLine] = &matchedRuleData{
+					rule: rule,
+					desc: desc,
+				}
+			}
+		}
+
+		// 阶段 3：未被误报过滤的真实异常日志，送入 Drain 模式聚类器执行聚类分析
 		miner.AddLogWithLineSpan(fullContent, relPath, currentBlock.firstLine, currentBlock.lastLine)
 		currentBlock = nil
 	}
@@ -376,6 +398,18 @@ func ScanAndFilterSingleFileWithOptions(
 			}
 		}
 
+		var matchedRule *model.Rule
+		var matchedDesc string
+		if info, ok := lineRuleMap[c.SampleLine]; ok && info != nil {
+			matchedRule = info.rule
+			matchedDesc = info.desc
+		} else if faultIndex != nil {
+			if hit, r, d := faultIndex.Match(relPath, c.Sample); hit {
+				matchedRule = r
+				matchedDesc = d
+			}
+		}
+
 		ev := SingleFileEvent{
 			LineNumber:    c.SampleLine,
 			LastLine:      c.LastLine,
@@ -387,6 +421,15 @@ func ScanAndFilterSingleFileWithOptions(
 			Count:         int(c.Count),
 			BurstVelocity: velocity,
 			AnomalyType:   anomalyType,
+		}
+		if matchedRule != nil {
+			ev.IsKnownFault = true
+			ev.RuleID = matchedRule.ID
+			ev.RuleName = matchedRule.Name
+			ev.Description = matchedDesc
+			ev.Suggestion = matchedRule.Suggestion
+			ev.Layer = matchedRule.Layer
+			ev.Role = matchedRule.Role
 		}
 		resultEvents = append(resultEvents, ev)
 	}
@@ -402,6 +445,7 @@ func ScanAndFilterSingleFileWithOptions(
 	stats.TotalLines = stats.TotalLinesScanned
 	stats.MatchedWarnError = stats.MatchedLevelLines
 	stats.SuppressedNoise = stats.SuppressedNoises
+	stats.MatchedKnownFault = stats.MatchedKnownFaults
 	stats.ClusterCount = stats.FilteredCoreLines
 	stats.ScanDurationMs = stats.DurationMs
 
@@ -419,14 +463,58 @@ func RenderSingleFilePrompt(
 	var sb strings.Builder
 
 	sb.WriteString("你是一位分布式系统架构师与系统内核专家级 SRE 工程师。\n")
-	sb.WriteString("请针对指定的单个关键日志文件，在通过误报白名单过滤已知良性噪声后，对其提炼出的全部真实 WARN/ERROR 级别异常进行深入的根因推演与排查修复指导。\n\n")
+	sb.WriteString("请针对指定的单个关键日志文件，在通过误报白名单过滤已知良性噪声并识别已知故障后，对其提炼出的全部真实 WARN/ERROR 级别异常进行深入的根因推演与集群风险评估。\n\n")
 
 	sb.WriteString("### 一、扫描与白名单消噪战报事实背景\n")
 	sb.WriteString(fmt.Sprintf("- 目标日志文件: `%s`\n", relPath))
 	sb.WriteString(fmt.Sprintf("- 累计扫描物理行数: %d 行 (耗时 %d ms)\n", stats.TotalLinesScanned, stats.DurationMs))
 	sb.WriteString(fmt.Sprintf("- 检出告警级别原始行: %d 行\n", stats.MatchedLevelLines))
 	sb.WriteString(fmt.Sprintf("- 误报白名单过滤良性噪声: %d 行 (**有效消噪率: %.1f%%**)\n", stats.SuppressedNoises, stats.NoiseSuppressionRate))
+	if stats.MatchedKnownFaults > 0 {
+		sb.WriteString(fmt.Sprintf("- 规则引擎匹配已知确诊故障: %d 处 (**高置信规则命中**)\n", stats.MatchedKnownFaults))
+	}
 	sb.WriteString(fmt.Sprintf("- 最终提炼核心异常聚类: %d 类真实故障特征\n\n", len(events)))
+
+	// 提取并展示已识别的确凿已知故障
+	var knownFaults []SingleFileEvent
+	for _, ev := range events {
+		if ev.IsKnownFault {
+			knownFaults = append(knownFaults, ev)
+		}
+	}
+	if len(knownFaults) > 0 {
+		sb.WriteString("### 二、已通过规则引擎识别的确凿已知故障 (规则库 100% 确诊，请作为根因推演与因果链首要依据)\n")
+		for idx, kf := range knownFaults {
+			roleStr := "未知"
+			if strings.EqualFold(kf.Role, "origin") {
+				roleStr = "原发起因 (Origin)"
+			} else if strings.EqualFold(kf.Role, "symptom") {
+				roleStr = "次生反压 (Symptom)"
+			}
+			layerStr := ""
+			if kf.Layer > 0 {
+				layerStr = fmt.Sprintf(" | L%d 分层", kf.Layer)
+			}
+			lineSpan := fmt.Sprintf("L%d", kf.LineNumber)
+			if kf.LastLine > kf.LineNumber {
+				lineSpan = fmt.Sprintf("L%d-L%d", kf.LineNumber, kf.LastLine)
+			}
+			repeatStr := ""
+			if kf.Count > 1 {
+				repeatStr = fmt.Sprintf(" (发生 %d 次)", kf.Count)
+			}
+
+			sb.WriteString(fmt.Sprintf("%d. ⚡ **[%s]** 规则: **【%s】** `[%s%s]` 位置: `%s`%s\n",
+				idx+1, kf.Level, kf.RuleName, roleStr, layerStr, lineSpan, repeatStr))
+			if kf.Description != "" {
+				sb.WriteString(fmt.Sprintf("   - 故障描述结论: %s\n", kf.Description))
+			}
+			if kf.Suggestion != "" {
+				sb.WriteString(fmt.Sprintf("   - 专家排查线索: %s\n", kf.Suggestion))
+			}
+		}
+		sb.WriteString("\n")
+	}
 
 	// 匹配专业术语
 	allText := relPath + " "
@@ -442,7 +530,7 @@ func RenderSingleFilePrompt(
 		}
 	}
 	if len(matchedTerms) > 0 {
-		sb.WriteString("### 二、相关企业专有领域知识 (领域术语基线)\n")
+		sb.WriteString("### 三、相关企业专有领域知识 (领域术语基线)\n")
 		for _, t := range matchedTerms {
 			sb.WriteString(fmt.Sprintf("- **%s** (%s) [%s]: %s (异常影响: %s)\n",
 				t.Term, t.FullName, t.Module, t.Definition, t.FailureImpact))
@@ -450,7 +538,7 @@ func RenderSingleFilePrompt(
 		sb.WriteString("\n")
 	}
 
-	sb.WriteString("### 三、提炼后的核心真实异常时序轨迹 (已消噪与模板聚类去重)\n")
+	sb.WriteString("### 四、提炼后的核心真实异常时序轨迹 (已消噪与模板聚类去重)\n")
 	if len(events) == 0 {
 		sb.WriteString("*(经误报白名单过滤后，该单文件中未检出任何高危真实异常日志。该组件运行健康稳定)*\n\n")
 	} else {
@@ -485,38 +573,48 @@ func RenderSingleFilePrompt(
 				anomalyBadge = " **[🔄 常态偶发]**"
 			}
 
-			sb.WriteString(fmt.Sprintf("%d. [%s] **[%s]**%s `%s`: `%s`%s%s\n",
-				i+1, timeStr, ev.Level, anomalyBadge, lineSpan, ev.Content, repeatStr, templateStr))
+			knownFaultBadge := ""
+			if ev.IsKnownFault && ev.RuleName != "" {
+				knownFaultBadge = fmt.Sprintf(" **[🎯 已知故障: %s]**", ev.RuleName)
+			}
+
+			sb.WriteString(fmt.Sprintf("%d. [%s] **[%s]**%s%s `%s`: `%s`%s%s\n",
+				i+1, timeStr, ev.Level, knownFaultBadge, anomalyBadge, lineSpan, ev.Content, repeatStr, templateStr))
 		}
 		sb.WriteString("\n")
 	}
 
-	sb.WriteString("### 四、专家任务要求与输出格式规范\n")
+	sb.WriteString("### 五、专家任务要求与输出格式规范\n")
 	sb.WriteString("请严格按照以下章节输出结构化 Markdown 报告：\n\n")
 	sb.WriteString("#### 1. 【单组件时序状态恶化推演】\n")
-	sb.WriteString("清晰推演该组件从初期预警 (WARN) 到恶化报错 (ERROR/CRITICAL) 的内部状态转移轨迹，指出最关键的时序突变转折点。\n\n")
+	sb.WriteString("清晰推演该组件从初期预警 (WARN) 到恶化报错 (ERROR/CRITICAL) 的内部状态转移轨迹，指出最关键的时序突变转折点，并标明行号引用 [出处: L...]。\n\n")
 	sb.WriteString("#### 2. 【根本原因深入剖析 (RCA)】\n")
-	sb.WriteString("明确指出最底层的物理或逻辑根因（如磁盘I/O夯死、多数派复制断开、Socket连接超时、死锁等）。\n\n")
+	sb.WriteString("明确指出最底层的物理或逻辑根因（如磁盘I/O夯死、多数派复制断开、Socket连接超时、死锁等），并结合领域术语与确凿已知故障剖析机理。\n\n")
 	sb.WriteString("#### 3. 【对分布式集群系统的波及风险评估】\n")
 	sb.WriteString("说明该单点组件的异常是否可能引发集群服务可用性下降、节点脑裂/失联、级联雪崩或性能反压扩散风险。\n\n")
-	sb.WriteString("#### 4. 【可执行的现场排查与修复指令】\n")
-	sb.WriteString("针对该单文件所在服务给出具体的命令行排查命令（包含只读检查命令与应急修复操作）。\n\n")
-	sb.WriteString("#### 5. 【结构化行动清单 JSON】\n")
-	sb.WriteString("在报告最后必须输出合法的 JSON 代码块：\n")
-	sb.WriteString("```json\n")
-	sb.WriteString("{\n")
-	sb.WriteString("  \"confidence\": 0.92,\n")
-	sb.WriteString("  \"suggested_actions\": [\n")
-	sb.WriteString("    {\n")
-	sb.WriteString("      \"title\": \"排查单节点系统资源与响应瓶颈\",\n")
-	sb.WriteString("      \"command\": \"iostat -xz 1 5\",\n")
-	sb.WriteString("      \"risk_level\": \"low\",\n")
-	sb.WriteString("      \"description\": \"检查节点系统繁忙度与等待队列\",\n")
-	sb.WriteString("      \"dry_run\": true\n")
-	sb.WriteString("    }\n")
-	sb.WriteString("  ]\n")
-	sb.WriteString("}\n")
-	sb.WriteString("```\n")
+
+	return sb.String()
+}
+
+// RenderSingleFileSystemPrompt 渲染单文件 AI 分析专用系统提示词 (SRE 微观推演角色、事实锚定、输出规范)
+func RenderSingleFileSystemPrompt() string {
+	var sb strings.Builder
+	sb.WriteString("你是一位专精于企业自研分布式存储与分布式系统单组件微观时序诊断的顶级 SRE 内核专家。\n\n")
+
+	sb.WriteString("【核心准则与防幻觉铁律】\n")
+	sb.WriteString("1. 严禁捏造事实：所有分析必须完全基于提供的单文件扫描事实、时序聚合聚类与领域术语基线，严禁主观凭空臆测不存在的报错或指标。\n")
+	sb.WriteString("2. 优先采信已知故障：若事实中包含规则引擎已识别的确凿已知故障，必须将其作为因果溯源与根因定性的确定性基石，不得将原发故障误判为次生反压。\n")
+	sb.WriteString("3. 行号出处引用：在时序推演与根因分析中，凡涉及关键异常日志，必须严格标注其在文件中的真实行号范围，例如 [出处: L102-L105]。\n")
+	sb.WriteString("4. 突变特征敏感：重点剖析【💥 突发雪崩】、【🌱 首发涌现】等异常突变标签的时序转折点，阐明从诱因到恶化的内在转移机理。\n\n")
+
+	sb.WriteString("【输出规范与结构约束】\n")
+	sb.WriteString("请严格按照以下章节输出纯净、高质量的结构化 Markdown 深度推演报告：\n")
+	sb.WriteString("#### 1. 【单组件时序状态恶化推演】\n")
+	sb.WriteString("清晰推演该组件从初期预警 (WARN) 到恶化报错 (ERROR/CRITICAL) 的内部状态转移轨迹，指出最关键的时序突变转折点，并标明行号引用 [出处: L...]。\n\n")
+	sb.WriteString("#### 2. 【根本原因深入剖析 (RCA)】\n")
+	sb.WriteString("明确指出最底层的物理或逻辑根因（如磁盘I/O夯死、多数派复制断开、Socket连接超时、死锁等），并结合领域术语与确凿已知故障剖析机理。\n\n")
+	sb.WriteString("#### 3. 【对分布式集群系统的波及风险评估】\n")
+	sb.WriteString("评估单点故障在集群内的扩散风险（如多数派受损、选主震荡、反压雪崩）。\n")
 
 	return sb.String()
 }

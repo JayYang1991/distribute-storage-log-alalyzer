@@ -1408,19 +1408,21 @@ type SingleFileAIScanStats struct {
 	TotalLinesScanned    int64   `json:"total_lines_scanned"`
 	MatchedLevelLines    int     `json:"matched_level_lines"`
 	SuppressedNoises     int     `json:"suppressed_noises"`
+	MatchedKnownFaults   int     `json:"matched_known_faults"`   // 已识别已知故障总行数/频次
 	FilteredCoreLines    int     `json:"filtered_core_lines"`
 	NoiseSuppressionRate float64 `json:"noise_suppression_rate"` // 消噪率百分比 (0.0 ~ 100.0)
 	DurationMs           int64   `json:"duration_ms"`
 
 	// 前端驼峰兼容字段
-	TotalLines       int64 `json:"totalLines,omitempty"`
-	MatchedWarnError int   `json:"matchedWarnError,omitempty"`
-	SuppressedNoise  int   `json:"suppressedNoise,omitempty"`
-	ClusterCount     int   `json:"clusterCount,omitempty"`
-	ScanDurationMs   int64 `json:"scanDurationMs,omitempty"`
+	TotalLines         int64 `json:"totalLines,omitempty"`
+	MatchedWarnError   int   `json:"matchedWarnError,omitempty"`
+	SuppressedNoise    int   `json:"suppressedNoise,omitempty"`
+	MatchedKnownFault  int   `json:"matchedKnownFault,omitempty"`
+	ClusterCount       int   `json:"clusterCount,omitempty"`
+	ScanDurationMs     int64 `json:"scanDurationMs,omitempty"`
 }
 
-// SingleFileEvent 表示经清洗、消噪、聚类后的单文件核心异常事件
+// SingleFileEvent 表示经清洗、消噪、规则匹配与聚类后的单文件核心异常事件
 type SingleFileEvent struct {
 	LineNumber    int64   `json:"line_number"`
 	LastLine      int64   `json:"last_line"`
@@ -1432,13 +1434,23 @@ type SingleFileEvent struct {
 	Count         int     `json:"count"`
 	BurstVelocity float64 `json:"burst_velocity,omitempty"` // 突发速率 (次/分)
 	AnomalyType   string  `json:"anomaly_type,omitempty"`   // SURGE (突发雪崩), EMERGING (首发涌现), PERIODIC (常态分布)
+
+	// 已知故障规则识别关联字段
+	RuleID       string `json:"rule_id,omitempty"`
+	RuleName     string `json:"rule_name,omitempty"`
+	Description  string `json:"description,omitempty"`
+	Suggestion   string `json:"suggestion,omitempty"`
+	Layer        int    `json:"layer,omitempty"`
+	Role         string `json:"role,omitempty"` // origin / symptom
+	IsKnownFault bool   `json:"is_known_fault,omitempty"`
 }
 
 // SingleFileAIScanOptions 单文件流式扫描与聚类配置选项
 type SingleFileAIScanOptions struct {
-	StartTime string `json:"start_time,omitempty"` // 起始时间过滤 (如 "2026-09-28 10:00:00")
-	EndTime   string `json:"end_time,omitempty"`   // 结束时间过滤 (如 "2026-09-28 10:30:00")
-	TailLines int    `json:"tail_lines,omitempty"` // 仅采样末尾最新 N 行 (0 为全量扫描)
+	StartTime  string  `json:"start_time,omitempty"` // 起始时间过滤 (如 "2026-09-28 10:00:00")
+	EndTime    string  `json:"end_time,omitempty"`   // 结束时间过滤 (如 "2026-09-28 10:30:00")
+	TailLines  int     `json:"tail_lines,omitempty"` // 仅采样末尾最新 N 行 (0 为全量扫描)
+	FaultRules []*Rule `json:"-"`                    // 可选：传入系统故障规则库进行已知故障匹配
 }
 
 // SingleFileAIAnalysisResult 单日志文件 AI 深度分析推演结果

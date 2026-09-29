@@ -2,6 +2,7 @@ package ai
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -108,7 +109,7 @@ func TestContextAssembler(t *testing.T) {
 		t.Errorf("断裂阶段识别不符: %s (预期 PEER_WAL_COMMIT)", res.BrokenStage)
 	}
 
-	// 5. 验证 Prompt 内容完整度
+	// 5. 验证 Prompt 与 SystemPrompt 内容完整度
 	if !strings.Contains(res.Prompt, "CHUNK_SEAL") {
 		t.Errorf("Prompt 未包含术语释义")
 	}
@@ -118,10 +119,31 @@ func TestContextAssembler(t *testing.T) {
 	if !strings.Contains(res.Prompt, "已排除的【误打/良性干扰日志】") {
 		t.Errorf("Prompt 未包含消噪说明")
 	}
+	if !strings.Contains(res.SystemPrompt, "【核心准则与防幻觉铁律】") || !strings.Contains(res.SystemPrompt, "【SRE 思维链 (CoT) 四步推演框架】") {
+		t.Errorf("SystemPrompt 缺少防幻觉铁律或 CoT 推演框架: %s", res.SystemPrompt)
+	}
+	if !strings.Contains(res.SystemPrompt, "suggested_actions") {
+		t.Errorf("SystemPrompt 缺少结构化行动清单 JSON 规范")
+	}
 }
 
 func TestStreamingClient_ExternalLLM(t *testing.T) {
+	var receivedSystemRole string
+	var receivedSystemContent string
+
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var reqPayload struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&reqPayload)
+		if len(reqPayload.Messages) > 0 {
+			receivedSystemRole = reqPayload.Messages[0].Role
+			receivedSystemContent = reqPayload.Messages[0].Content
+		}
+
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"### 故障时序传播链路\\n- 阶段1: IOHang\"}}]}\n\n"))
@@ -171,6 +193,12 @@ func TestStreamingClient_ExternalLLM(t *testing.T) {
 	}
 	if !strings.Contains(result, "根本原因分析") {
 		t.Errorf("输出未包含根因分析: %s", result)
+	}
+	if receivedSystemRole != "system" {
+		t.Errorf("expected received system role 'system', got '%s'", receivedSystemRole)
+	}
+	if !strings.Contains(receivedSystemContent, "【核心准则与防幻觉铁律】") {
+		t.Errorf("expected received system content to contain anti-hallucination rules, got: %s", receivedSystemContent)
 	}
 }
 

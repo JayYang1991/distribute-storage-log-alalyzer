@@ -164,10 +164,14 @@ func (cm *CopilotManager) StreamCopilotChatForUser(
 		pastHistory = history[:len(history)-1]
 	}
 
-	var promptBuilder strings.Builder
-	promptBuilder.WriteString("你是一位分布式系统专家级 AI 运维排障助手 (AI SRE Copilot)。\n")
-	promptBuilder.WriteString("你正在与一线运维工程师进行实时多轮排障会话，请针对该归档日志的具体诊断事实回答工程师的深入追问。\n\n")
+	copilotSystemPrompt := "你是一位分布式系统专家级 AI 运维排障助手 (AI SRE Copilot)。\n" +
+		"你正在与一线运维工程师进行实时多轮排障会话，请严格针对该归档日志的具体诊断事实回答工程师的深入追问。\n\n" +
+		"【回答规范与红线】\n" +
+		"1. 严谨求实：严禁凭空臆造日志内容或集群状态，必须紧扣提供的诊断报告事实背景。\n" +
+		"2. 命令安全防护：凡涉及 CLI 命令，必须明确注明操作风险等级 (只读观测/有状态变更/高危破坏)，并给出预检或回滚建议。\n" +
+		"3. 语气干练专业：回答切中要害，逻辑严密，提供深度的机理解释或精准排障建议。"
 
+	var promptBuilder strings.Builder
 	// 注入背景事实
 	promptBuilder.WriteString("### 当前诊断报告基础事实背景:\n")
 	promptBuilder.WriteString(fmt.Sprintf("- 日志归档: `%s` (ID: %s)\n", report.ArchiveName, archiveID))
@@ -217,6 +221,7 @@ func (cm *CopilotManager) StreamCopilotChatForUser(
 	}
 
 	asm := assembler.Assemble(report)
+	asm.SystemPrompt = copilotSystemPrompt
 	err = client.StreamChat(ctx, finalPrompt, asm, streamWrapper)
 	if err != nil {
 		return fmt.Errorf("AI Copilot 外部大模型交互失败: %w", err)

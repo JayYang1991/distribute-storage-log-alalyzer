@@ -58,10 +58,15 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 		modelName = "deepseek-r1:70b"
 	}
 
+	systemPrompt := strings.TrimSpace(asm.SystemPrompt)
+	if systemPrompt == "" {
+		systemPrompt = "你是一位专注于企业自研分布式系统故障分析的顶级内核专家与SRE架构师。"
+	}
+
 	payload := map[string]interface{}{
 		"model": modelName,
 		"messages": []map[string]string{
-			{"role": "system", "content": "你是一位专注于企业自研分布式系统故障分析的顶级内核专家与SRE架构师。"},
+			{"role": "system", "content": systemPrompt},
 			{"role": "user", "content": prompt},
 		},
 		"stream":      true,

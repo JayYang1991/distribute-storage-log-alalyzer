@@ -361,7 +361,14 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 		}
 	}
 
-	// 1. 扫描、初筛告警行并联动白名单消噪，随后执行 Drain 模式聚类分析
+	// 动态加载系统故障诊断规则库进行已知故障匹配
+	if s.store != nil && len(opts.FaultRules) == 0 {
+		if rulesList, rErr := s.store.ListRules(); rErr == nil && len(rulesList) > 0 {
+			opts.FaultRules = rulesList
+		}
+	}
+
+	// 1. 扫描、初筛告警行并联动白名单消噪，随后匹配已知故障与 Drain 聚类分析
 	stats, events, err := ScanAndFilterSingleFileWithOptions(ctx, fullPath, relPath, levels, noiseIndex, 150, opts)
 	if err != nil {
 		return nil, fmt.Errorf("单日志文件扫描消噪失败: %w", err)
@@ -412,7 +419,10 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 		return nil, fmt.Errorf("未配置外部大模型服务地址 (BaseURL)，请在系统【AI 设置】中配置可用的大模型服务")
 	}
 
-	err = client.StreamChat(ctx, prompt, AssemblyResult{Prompt: prompt}, streamWrapper)
+	err = client.StreamChat(ctx, prompt, AssemblyResult{
+		Prompt:       prompt,
+		SystemPrompt: RenderSingleFileSystemPrompt(),
+	}, streamWrapper)
 	if err != nil {
 		return nil, fmt.Errorf("外部大模型推理失败: %w", err)
 	}

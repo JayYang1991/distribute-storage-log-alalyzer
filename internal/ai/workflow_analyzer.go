@@ -198,7 +198,11 @@ func ExecuteWorkflowPipeline(
 		return nil
 	}
 
-	err := llmClient.StreamChat(ctx, globalPrompt, AssemblyResult{Prompt: globalPrompt}, streamWrapper)
+	globalSystemPrompt := renderGlobalWorkflowSystemPrompt()
+	err := llmClient.StreamChat(ctx, globalPrompt, AssemblyResult{
+		Prompt:       globalPrompt,
+		SystemPrompt: globalSystemPrompt,
+	}, streamWrapper)
 	if err != nil {
 		return nil, fmt.Errorf("业务流大模型推演失败: %w", err)
 	}
@@ -332,6 +336,23 @@ func renderGlobalWorkflowPrompt(workflow model.AIWorkflowDefinition, components 
 	sb.WriteString("2. 清晰阐明故障在组件间的传导因果链（区分主谋 vs 受害反压）；\n")
 	sb.WriteString("3. 绘制 Mermaid 跨组件时序因果调用图 (`sequenceDiagram` 或 `flowchart TD`)；\n")
 	sb.WriteString("4. 提供跨组件联合自愈与应急处理命令建议。\n")
+
+	return sb.String()
+}
+
+// renderGlobalWorkflowSystemPrompt 渲染跨组件业务流联合推演专用系统提示词 (架构师全局视角、Mermaid合规与安全红线)
+func renderGlobalWorkflowSystemPrompt() string {
+	var sb strings.Builder
+	sb.WriteString("你是一位专精于大规模企业级分布式存储与计算集群架构的顶级 SRE 架构师。\n\n")
+
+	sb.WriteString("【全局业务流因果诊断核心铁律】\n")
+	sb.WriteString("1. 严禁断章取义：必须结合端到端各阶段组件的状态，区分真正引发业务中断的【原始根因组件】与受波及反压的【次生受害组件】。\n")
+	sb.WriteString("2. 因果链严格保真：每项因果结论必须结合对应阶段的日志样本与消噪事实，给出明确依据。\n")
+	sb.WriteString("3. Mermaid 图表语法合规：必须输出合法可解析的 Mermaid 代码块（```mermaid ... ```），推荐使用 `flowchart LR` 或 `sequenceDiagram`，节点名称避免包含未转义的特殊字符或 HTML 标签。\n\n")
+
+	sb.WriteString("【CLI 与自愈处置要求】\n")
+	sb.WriteString("- 针对根因组件与受阻阶段提供明确的分级处置措施，优先推荐低风险只读检查命令 (dry_run: true)。\n")
+	sb.WriteString("- 在报告最后输出标准的结构化行动清单 JSON 代码块 (```json ... ```)。\n")
 
 	return sb.String()
 }
