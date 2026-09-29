@@ -78,19 +78,7 @@ func (ca *ContextAssembler) Assemble(rep *model.DiagnosisReport) AssemblyResult 
 	allTextUpper := strings.ToUpper(allText)
 
 	for _, t := range ca.terms {
-		matched := false
-		if strings.Contains(allTextUpper, strings.ToUpper(t.Term)) {
-			matched = true
-		}
-		if !matched {
-			for _, pat := range t.CommonPatterns {
-				if strings.Contains(allTextUpper, strings.ToUpper(pat)) {
-					matched = true
-					break
-				}
-			}
-		}
-		if matched && !termSet[t.Term] {
+		if MatchGlossaryTerm(allTextUpper, t) && !termSet[t.Term] {
 			termSet[t.Term] = true
 			res.MatchedTerms = append(res.MatchedTerms, t)
 		}
@@ -414,4 +402,63 @@ func computeCausalScore(ev *model.DiagnosisEvent, idx int) float64 {
 	score -= float64(idx) * 0.1
 
 	return score
+}
+
+// isAlphaNum 判断字符是否为英文字母或数字 (用于分词边界判断)
+func isAlphaNum(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9')
+}
+
+// ContainsWithBoundary 安全地检测 target 是否在 text 中作为独立的 token 出现 (防止任意长度的子串误伤)
+// 边界定义：位于首尾，或者紧邻字符为非字母数字字符 (如空格、标点、下划线、括号、冒号、中文等)
+func ContainsWithBoundary(text, target string) bool {
+	if target == "" || text == "" {
+		return false
+	}
+	targetLen := len(target)
+	textLen := len(text)
+	if targetLen > textLen {
+		return false
+	}
+
+	start := 0
+	for {
+		idx := strings.Index(text[start:], target)
+		if idx == -1 {
+			return false
+		}
+		actualIdx := start + idx
+		endIdx := actualIdx + targetLen
+
+		// 检查左边界 (左侧无字符或左侧为非字母数字)
+		leftOK := actualIdx == 0 || !isAlphaNum(text[actualIdx-1])
+		// 检查右边界 (右侧无字符或右侧为非字母数字)
+		rightOK := endIdx == textLen || !isAlphaNum(text[endIdx])
+
+		if leftOK && rightOK {
+			return true
+		}
+
+		start = actualIdx + 1
+		if start >= textLen {
+			break
+		}
+	}
+	return false
+}
+
+// MatchGlossaryTerm 判断指定的专有术语是否在给定的文本中命中 (统一采用日志分词边界安全匹配，大小写无关)
+func MatchGlossaryTerm(text string, term model.AIGlossaryTerm) bool {
+	textUpper := strings.ToUpper(text)
+	termUpper := strings.ToUpper(strings.TrimSpace(term.Term))
+	if termUpper != "" && ContainsWithBoundary(textUpper, termUpper) {
+		return true
+	}
+	for _, pat := range term.CommonPatterns {
+		patUpper := strings.ToUpper(strings.TrimSpace(pat))
+		if patUpper != "" && ContainsWithBoundary(textUpper, patUpper) {
+			return true
+		}
+	}
+	return false
 }

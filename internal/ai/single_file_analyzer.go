@@ -524,8 +524,10 @@ func RenderSingleFilePrompt(
 	allTextUpper := strings.ToUpper(allText)
 
 	var matchedTerms []model.AIGlossaryTerm
+	termSet := make(map[string]bool)
 	for _, t := range terms {
-		if strings.Contains(allTextUpper, strings.ToUpper(t.Term)) {
+		if MatchGlossaryTerm(allTextUpper, t) && !termSet[t.Term] {
+			termSet[t.Term] = true
 			matchedTerms = append(matchedTerms, t)
 		}
 	}
