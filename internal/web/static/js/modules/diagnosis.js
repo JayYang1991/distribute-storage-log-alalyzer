@@ -178,7 +178,7 @@
                       <span class="badge badge-${sevClass}">${rc.severity || 'CRITICAL'}</span>
                       ${this.getLayerBadge(rc.layer)}
                       <strong style="font-size: 14px; color: #f8fafc;">${this.escape(rc.rule_name)}</strong>
-                      <span style="color: var(--text-dim); font-size: 11px;">[组件: ${this.escape(rc.storage_type || 'Generic')}]</span>
+                      <span style="color: var(--text-dim); font-size: 11px;">[服务: ${this.escape(rc.storage_type || 'Generic')}]</span>
                     </div>
                     <div style="display: flex; align-items: center; gap: 8px;">
                       ${rep.archive_id && rc.file_path ? `
@@ -253,7 +253,7 @@
                 <span class="badge badge-${itemSevClass}">${ev.severity || g.severity}</span>
                 ${timingBadge}
                 <strong style="margin-left: 8px;">#${subIdx + 1} ${this.escape(ev.rule_name || g.rule_name)}</strong>
-                <span style="color: var(--text-dim); font-size: 11px; margin-left: 6px;">[组件: ${this.escape(ev.storage_type || g.storage_type)}]</span>
+                <span style="color: var(--text-dim); font-size: 11px; margin-left: 6px;">[服务: ${this.escape(ev.storage_type || g.storage_type)}]</span>
               </div>
               <div style="display: flex; align-items: center; gap: 8px;">
                 ${rep.archive_id && ev.file_path ? `
@@ -335,7 +335,7 @@
                 ${g.is_root_cause ? `<span class="badge badge-danger" style="font-size: 11px; padding: 2px 7px;">🎯 核心根因</span>` : ''}
                 ${g.suppressed ? `<span class="badge" style="background: rgba(148, 163, 184, 0.15); color: #94a3b8; border: 1px solid rgba(148, 163, 184, 0.3); font-size: 10px;" title="${this.escape(g.supp_reason || '')}">💤 次生抑制: 由【${this.escape(g.suppressed_by || '底层故障')}】收敛</span>` : ''}
                 <strong style="font-size: 14px; color: #f8fafc;">${this.escape(g.rule_name)}</strong>
-                <span style="color: var(--text-dim); font-size: 11px;">[组件: ${this.escape(g.storage_type)}]</span>
+                <span style="color: var(--text-dim); font-size: 11px;">[服务: ${this.escape(g.storage_type)}]</span>
                 <span class="badge badge-primary" style="font-size: 11px; padding: 2px 7px;">${hitBadgeText}</span>
                 <span style="font-size: 11px; color: var(--text-muted);">涉及 ${g.files.size} 个日志文件</span>
               </div>
@@ -559,7 +559,7 @@
           <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap; margin-bottom: 6px;">
             <h3 style="font-size: 16px; margin: 0; display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
               归档日志: ${this.escape(rep.archive_name)}
-              <span class="badge badge-primary" style="font-size: 11px; font-weight: normal;">🏷️ 组件分类: ${this.escape(rep.category || 'Generic')}</span>
+              <span class="badge badge-primary" style="font-size: 11px; font-weight: normal;">🏷️ 服务分类: ${this.escape(rep.category || 'Generic')}</span>
             </h3>
             <button class="btn btn-secondary btn-sm btn-re-diagnose-action" onclick="app.reDiagnoseCurrentReport()" style="display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; font-size: 12px; white-space: nowrap;" title="使用最新的规则库与误报过滤配置重新分析当前日志包并即时刷新报告">
               <span class="btn-re-diag-subicon">🔄</span> 重新诊断

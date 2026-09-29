@@ -385,7 +385,7 @@
   },
 
   async redetectAllArchiveCategories() {
-    const confirmed = confirm("确定要重新检测所有已上传日志包的组件分类吗？\n系统将根据最新的组件分类识别特征（DetectPattern）对历史日志包重新匹配。");
+    const confirmed = confirm("确定要重新检测所有已上传日志包的服务分类吗？\n系统将根据最新的服务分类识别特征（DetectPattern）对历史日志包重新匹配。");
     if (!confirmed) return;
 
     try {

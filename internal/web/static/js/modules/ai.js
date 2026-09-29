@@ -946,7 +946,10 @@
 
       item.innerHTML = `
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-          <strong style="font-size: 14px; color: #34d399;">${this.escape(wf.name)} <code style="color: #94a3b8; font-size: 12px;">(${this.escape(wf.id)})</code></strong>
+          <div>
+            <strong style="font-size: 14px; color: #34d399;">${this.escape(wf.name)} <code style="color: #94a3b8; font-size: 12px;">(${this.escape(wf.id)})</code></strong>
+            <span class="badge badge-info" style="font-size: 11px; margin-left: 6px;">🏷️ 服务: ${this.escape(wf.storage_type || 'ALL')}</span>
+          </div>
           <div style="display: flex; gap: 8px;">
             <button class="btn btn-secondary btn-xs" onclick="app.openEditWorkflowModal(${idx})">✏ 编辑</button>
             <button class="btn btn-danger btn-xs" onclick="app.deleteWorkflow(${idx})">🗑 删除</button>
@@ -971,6 +974,8 @@
     }
     const nameEl = document.getElementById("workflow-edit-name");
     if (nameEl) nameEl.value = "";
+    const stEl = document.getElementById("workflow-edit-storage-type");
+    if (stEl) stEl.value = "ALL";
     const descEl = document.getElementById("workflow-edit-desc");
     if (descEl) descEl.value = "";
 
@@ -1000,6 +1005,8 @@
     }
     const nameEl = document.getElementById("workflow-edit-name");
     if (nameEl) nameEl.value = wf.name || "";
+    const stEl = document.getElementById("workflow-edit-storage-type");
+    if (stEl) stEl.value = wf.storage_type || "ALL";
     const descEl = document.getElementById("workflow-edit-desc");
     if (descEl) descEl.value = wf.description || "";
 
@@ -1080,6 +1087,7 @@
   async submitWorkflowForm() {
     const id = (document.getElementById("workflow-edit-id").value || "").trim();
     const name = (document.getElementById("workflow-edit-name").value || "").trim();
+    const storageType = (document.getElementById("workflow-edit-storage-type")?.value || "").trim() || "ALL";
     const description = (document.getElementById("workflow-edit-desc").value || "").trim();
     const origId = (document.getElementById("workflow-edit-original-id").value || "").trim();
 
@@ -1127,6 +1135,7 @@
     const newWorkflow = {
       id: id,
       name: name,
+      storage_type: storageType,
       description: description,
       stages: stages
     };
@@ -1277,7 +1286,7 @@
       return samePattern && sameFile && sameStorage;
     });
     if (dup) {
-      alert(`已存在相同匹配特征与作用范围的误报抑制规则 (ID: ${dup.id}, 组件: ${dup.storage_type || "ALL"})`);
+      alert(`已存在相同匹配特征与作用范围的误报抑制规则 (ID: ${dup.id}, 服务: ${dup.storage_type || "ALL"})`);
       return;
     }
 
@@ -2960,7 +2969,7 @@
     const contentEl = document.getElementById("wf-ai-content");
     const startBtn = document.getElementById("btn-start-wf-ai");
 
-    if (categoryBadge) categoryBadge.innerText = "组件: 正在匹配...";
+    if (categoryBadge) categoryBadge.innerText = "服务: 正在匹配...";
     if (statusBanner) statusBanner.style.display = "none";
     if (reportCard) reportCard.style.display = "none";
     if (contentEl) contentEl.innerHTML = "";
@@ -2983,7 +2992,7 @@
       console.warn("读取日志包文件列表异常:", e);
     }
 
-    // 2. 根据日志组件分类获取生效的业务流模板列表
+    // 2. 根据日志服务分类获取生效的业务流模板列表
     try {
       const wfRes = await this.api(`/api/ai/workflows?archive_id=${encodeURIComponent(archiveID)}`);
       if (wfRes.ok) {
@@ -2992,7 +3001,7 @@
         this.workflowAIContext.availableWorkflows = wfData.workflows || [];
 
         if (categoryBadge) {
-          categoryBadge.innerText = `组件: ${this.workflowAIContext.detectedCategory}`;
+          categoryBadge.innerText = `服务: ${this.workflowAIContext.detectedCategory}`;
         }
 
         if (tplSelect) {
@@ -3017,7 +3026,7 @@
         }
       }
     } catch (e) {
-      alert("加载组件业务流模板失败: " + e.message);
+      alert("加载服务业务流模板失败: " + e.message);
     }
   },
 
@@ -3043,7 +3052,7 @@
     if (!tpl) return;
 
     if (descEl) {
-      descEl.innerText = `💡 ${tpl.description || '已自动加载当前组件生效的业务流模板。各阶段日志已根据特征完成自适应绑定。'}`;
+      descEl.innerText = `💡 ${tpl.description || '已自动加载当前服务生效的业务流模板。各阶段日志已根据特征完成自适应绑定。'}`;
     }
 
     this.workflowAIContext.currentStages = JSON.parse(JSON.stringify(tpl.stages || []));
@@ -3371,7 +3380,7 @@
       const payload = {
         name: name.trim(),
         storage_type: this.workflowAIContext.detectedCategory || "ALL",
-        description: `针对 ${this.workflowAIContext.detectedCategory || '通用'} 组件的自定义业务流时序模板`,
+        description: `针对 ${this.workflowAIContext.detectedCategory || '通用'} 服务的自定义业务流时序模板`,
         stages: stages
       };
 

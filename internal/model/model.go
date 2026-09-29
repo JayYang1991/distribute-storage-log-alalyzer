@@ -545,7 +545,7 @@ func (r *Rule) UnmarshalJSON(data []byte) error {
 		}
 	}
 
-	// 3. 平滑升级：补齐默认系统组件类型
+	// 3. 平滑升级：补齐默认系统服务类型
 	if strings.TrimSpace(r.StorageType) == "" {
 		r.StorageType = "Generic"
 	}
@@ -553,7 +553,7 @@ func (r *Rule) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// InferRuleLayerAndRole 针对未打标规则根据名称、特征、组件类型与描述进行智能层级与角色推断
+// InferRuleLayerAndRole 针对未打标规则根据名称、特征、服务类型与描述进行智能层级与角色推断
 func InferRuleLayerAndRole(name, pattern, storageType, desc string) (int, string) {
 	combined := strings.ToLower(fmt.Sprintf("%s %s %s %s", name, pattern, storageType, desc))
 
@@ -1289,7 +1289,7 @@ type AIWorkflowStage struct {
 type AIWorkflowDefinition struct {
 	ID          string            `json:"id"`                     // 流程唯一标识，如 "wf_ceph_write"
 	Name        string            `json:"name"`                   // 流程名称，如 "Ceph 多副本写数据与落盘流程"
-	StorageType string            `json:"storage_type,omitempty"` // 适用组件类型 (如 "Ceph", "Kubernetes", "ALL")
+	StorageType string            `json:"storage_type,omitempty"` // 适用服务类型 (如 "Ceph", "Kubernetes", "ALL")
 	Description string            `json:"description,omitempty"`  // 流程详细说明
 	CreatedBy   string            `json:"created_by,omitempty"`   // 创建者用户
 	CreatedAt   time.Time         `json:"created_at,omitempty"`   // 创建时间
@@ -1297,7 +1297,7 @@ type AIWorkflowDefinition struct {
 	Stages      []AIWorkflowStage `json:"stages"`                 // 流程阶段定义序列
 }
 
-// MatchesCategory 判断业务流模板是否适用于目标组件分类 (与诊断规则 matchRuleCategory 算法保持 100% 一致)
+// MatchesCategory 判断业务流模板是否适用于目标服务分类 (与诊断规则 matchRuleCategory 算法保持 100% 一致)
 func (wf *AIWorkflowDefinition) MatchesCategory(targetCategory string) bool {
 	target := strings.TrimSpace(targetCategory)
 	if target == "" {
@@ -1361,7 +1361,7 @@ type AINoiseRule struct {
 	MatchType       string    `json:"match_type"`        // exact(精确匹配-O(1)), normalized(模板指纹-O(1)), contains(子串), prefix(前缀), regex(正则)
 	FilePathPattern string    `json:"file_path_pattern"` // 指定限定文件名或文件全路径 (支持通配符与逗号分隔，留空为全部)
 	Reason          string    `json:"reason"`            // 排除原因说明
-	StorageType     string    `json:"storage_type"`      // 适用组件类型 (ALL, Ceph, HDFS, Generic 等)
+	StorageType     string    `json:"storage_type"`      // 适用服务类型 (ALL, Ceph, HDFS, Generic 等)
 	Enabled         bool      `json:"enabled"`           // 是否启用
 	CreatedAt       time.Time `json:"created_at"`        // 创建时间
 	UpdatedAt       time.Time `json:"updated_at"`        // 更新时间

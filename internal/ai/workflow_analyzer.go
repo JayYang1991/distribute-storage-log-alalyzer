@@ -309,7 +309,7 @@ func renderGlobalWorkflowPrompt(workflow model.AIWorkflowDefinition, components 
 		sb.WriteString(fmt.Sprintf("- 业务流程说明: %s\n", workflow.Description))
 	}
 	if workflow.StorageType != "" {
-		sb.WriteString(fmt.Sprintf("- 适用组件类型: %s\n", workflow.StorageType))
+		sb.WriteString(fmt.Sprintf("- 适用服务类型: %s\n", workflow.StorageType))
 	}
 	sb.WriteString(fmt.Sprintf("- 涉及业务阶段总数: %d\n\n", len(components)))
 

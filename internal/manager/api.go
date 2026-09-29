@@ -226,7 +226,7 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/rules/", s.handleRuleItem)
 	mux.HandleFunc("/api/reports/", s.handleReports)
 
-	// 组件类型分类管理 (Generic 与自定义类型)
+	// 服务分类管理 (Generic 与自定义类型)
 	mux.HandleFunc("/api/categories", s.handleCategories)
 	mux.HandleFunc("/api/categories/", s.handleCategoryItem)
 
@@ -3246,7 +3246,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
-// ================= 组件分类管理 =================
+// ================= 服务分类管理 =================
 
 func (s *Server) handleCategories(w http.ResponseWriter, r *http.Request) {
 	currentUser, err := s.authenticate(r)
@@ -3267,7 +3267,7 @@ func (s *Server) handleCategories(w http.ResponseWriter, r *http.Request) {
 
 	case http.MethodPost:
 		if currentUser.Role != model.RoleAdmin {
-			http.Error(w, "仅管理员可添加或管理组件分类", http.StatusForbidden)
+			http.Error(w, "仅管理员可添加或管理服务分类", http.StatusForbidden)
 			return
 		}
 		var cat model.ComponentCategory
@@ -3290,7 +3290,7 @@ func (s *Server) handleCategories(w http.ResponseWriter, r *http.Request) {
 
 		existing, _ := s.store.GetCategoryByName(cat.Name)
 		if existing != nil {
-			http.Error(w, fmt.Sprintf("已存在相同名称的组件分类: %s", cat.Name), http.StatusBadRequest)
+			http.Error(w, fmt.Sprintf("已存在相同名称的服务分类: %s", cat.Name), http.StatusBadRequest)
 			return
 		}
 
@@ -3302,7 +3302,7 @@ func (s *Server) handleCategories(w http.ResponseWriter, r *http.Request) {
 		cat.UpdatedAt = time.Now()
 
 		if err := s.store.SaveCategory(&cat); err != nil {
-			http.Error(w, fmt.Sprintf("保存组件分类失败: %v", err), http.StatusInternalServerError)
+			http.Error(w, fmt.Sprintf("保存服务分类失败: %v", err), http.StatusInternalServerError)
 			return
 		}
 
@@ -3335,7 +3335,7 @@ func (s *Server) handleCategoryItem(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		cat, err := s.store.GetCategory(catID)
 		if err != nil || cat == nil {
-			http.Error(w, "组件分类不存在", http.StatusNotFound)
+			http.Error(w, "服务分类不存在", http.StatusNotFound)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -3343,7 +3343,7 @@ func (s *Server) handleCategoryItem(w http.ResponseWriter, r *http.Request) {
 
 	case http.MethodPut:
 		if currentUser.Role != model.RoleAdmin {
-			http.Error(w, "仅管理员可修改组件分类", http.StatusForbidden)
+			http.Error(w, "仅管理员可修改服务分类", http.StatusForbidden)
 			return
 		}
 		var update model.ComponentCategory
@@ -3353,7 +3353,7 @@ func (s *Server) handleCategoryItem(w http.ResponseWriter, r *http.Request) {
 		}
 		existing, err := s.store.GetCategory(catID)
 		if err != nil || existing == nil {
-			http.Error(w, "组件分类不存在", http.StatusNotFound)
+			http.Error(w, "服务分类不存在", http.StatusNotFound)
 			return
 		}
 
@@ -3378,7 +3378,7 @@ func (s *Server) handleCategoryItem(w http.ResponseWriter, r *http.Request) {
 			if !strings.EqualFold(update.Name, existing.Name) {
 				dup, _ := s.store.GetCategoryByName(update.Name)
 				if dup != nil && dup.ID != existing.ID {
-					http.Error(w, fmt.Sprintf("已存在相同名称的组件分类: %s", update.Name), http.StatusBadRequest)
+					http.Error(w, fmt.Sprintf("已存在相同名称的服务分类: %s", update.Name), http.StatusBadRequest)
 					return
 				}
 			}
@@ -3390,7 +3390,7 @@ func (s *Server) handleCategoryItem(w http.ResponseWriter, r *http.Request) {
 		existing.UpdatedAt = time.Now()
 
 		if err := s.store.SaveCategory(existing); err != nil {
-			http.Error(w, fmt.Sprintf("更新组件分类失败: %v", err), http.StatusInternalServerError)
+			http.Error(w, fmt.Sprintf("更新服务分类失败: %v", err), http.StatusInternalServerError)
 			return
 		}
 
@@ -3403,12 +3403,12 @@ func (s *Server) handleCategoryItem(w http.ResponseWriter, r *http.Request) {
 
 	case http.MethodDelete:
 		if currentUser.Role != model.RoleAdmin {
-			http.Error(w, "仅管理员可删除组件分类", http.StatusForbidden)
+			http.Error(w, "仅管理员可删除服务分类", http.StatusForbidden)
 			return
 		}
 		existing, err := s.store.GetCategory(catID)
 		if err != nil || existing == nil {
-			http.Error(w, "组件分类不存在", http.StatusNotFound)
+			http.Error(w, "服务分类不存在", http.StatusNotFound)
 			return
 		}
 		if existing.IsBuiltin || strings.EqualFold(existing.Name, "Generic") || catID == "cat_generic" {
@@ -3421,7 +3421,7 @@ func (s *Server) handleCategoryItem(w http.ResponseWriter, r *http.Request) {
 		}
 
 		s.RecordAuditLog(r, currentUser, "category", "delete", catID, existing.Name,
-			"删除组件分类", "success", "", 0)
+			"删除服务分类", "success", "", 0)
 
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
@@ -3431,7 +3431,7 @@ func (s *Server) handleCategoryItem(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// validateAndNormalizeRuleCategories 验证规则的适用组件类型（支持逗号分隔多选），必须为分类管理中定义的分类或 ALL
+// validateAndNormalizeRuleCategories 验证规则的适用服务类型（支持逗号分隔多选），必须为分类管理中定义的分类或 ALL
 func (s *Server) validateAndNormalizeRuleCategories(rawStorage string, isNoise bool) (string, error) {
 	validCats, err := s.store.ListCategories()
 	if err != nil {
@@ -3462,9 +3462,9 @@ func (s *Server) validateAndNormalizeRuleCategories(rawStorage string, isNoise b
 		canonical, ok := validCatMap[strings.ToLower(name)]
 		if !ok {
 			if isNoise {
-				return "", fmt.Errorf("组件类型 [%s] 未在组件分类管理中定义，只能选择“组件分类管理”定义的分类或选择 ALL", name)
+				return "", fmt.Errorf("服务类型 [%s] 未在服务分类管理中定义，只能选择“服务分类管理”定义的分类或选择 ALL", name)
 			}
-			return "", fmt.Errorf("组件类型 [%s] 未在组件分类管理中定义，只能选择“组件分类管理”定义的分类", name)
+			return "", fmt.Errorf("服务类型 [%s] 未在服务分类管理中定义，只能选择“服务分类管理”定义的分类", name)
 		}
 		if !seen[canonical] {
 			seen[canonical] = true
@@ -4158,7 +4158,7 @@ func parseRulesFromBytes(raw []byte, filenameHint string) ([]model.Rule, error) 
 		isRegex := isRegexStr == "true" || strings.Contains(isRegexStr, "正则")
 		enabledStr := strings.ToLower(getCol(row, "enabled", "状态", "启用", "enable", "is_enabled", "是否启用"))
 		enabled := enabledStr != "false" && !strings.Contains(enabledStr, "禁用")
-		storageType := getCol(row, "storage_type", "组件类型", "组件", "分类", "组件分类", "category", "component", "storagetype", "type")
+		storageType := getCol(row, "storage_type", "服务类型", "服务分类", "服务", "组件类型", "组件", "分类", "组件分类", "category", "component", "storagetype", "type")
 		if storageType == "" {
 			storageType = "Generic"
 		}
@@ -4288,7 +4288,7 @@ func (s *Server) handleImportRules(w http.ResponseWriter, r *http.Request) {
 	updatedCount := 0
 	skippedCount := 0
 
-	// 1. 深度校验导入规则的字段合法性（组件类型、规则名称、匹配特征、正则表达式、严重级别等）
+	// 1. 深度校验导入规则的字段合法性（服务类型、规则名称、匹配特征、正则表达式、严重级别等）
 	type validatedRule struct {
 		rule        model.Rule
 		normStorage string
@@ -4322,10 +4322,10 @@ func (s *Server) handleImportRules(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		// 组件类型合法性校验 (必须存在于组件分类管理中，支持 ALL 或逗号分隔多选)
+		// 服务类型合法性校验 (必须存在于服务分类管理中，支持 ALL 或逗号分隔多选)
 		normStorage, err := s.validateAndNormalizeRuleCategories(ir.StorageType, false)
 		if err != nil {
-			http.Error(w, fmt.Sprintf("导入规则校验失败：第 %d 条规则【%s】组件类型不合法: %v", idx+1, irName, err), http.StatusBadRequest)
+			http.Error(w, fmt.Sprintf("导入规则校验失败：第 %d 条规则【%s】服务类型不合法: %v", idx+1, irName, err), http.StatusBadRequest)
 			return
 		}
 
@@ -5737,7 +5737,7 @@ func (s *Server) handleAuditModules(w http.ResponseWriter, r *http.Request) {
 		{"name": "日志归档", "actions": []string{"上传日志包", "删除日志包", "重新分析归档", "修改归档标签"}},
 		{"name": "集群节点", "actions": []string{"注册计算节点", "注销计算节点", "切换维护模式", "迁移节点归档"}},
 		{"name": "告警运维", "actions": []string{"确认告警", "解除告警", "删除告警", "清理已解除告警"}},
-		{"name": "组件分类", "actions": []string{"新增分类", "修改分类", "删除分类"}},
+		{"name": "服务分类", "actions": []string{"新增分类", "修改分类", "删除分类"}},
 		{"name": "预处理清洗", "actions": []string{"新增预处理规则", "修改预处理规则", "删除预处理规则"}},
 		{"name": "AI知识库", "actions": []string{"更新AI知识库", "更新模型配置"}},
 		{"name": "认证授权", "actions": []string{"用户登录", "退出登录"}},
@@ -7213,7 +7213,7 @@ func (s *Server) handleAIWorkflows(w http.ResponseWriter, r *http.Request) {
 		req.UpdatedAt = time.Now()
 		req.CreatedBy = currentUser.Username
 
-		// 适用组件类型合法性校验 (必须存在于分类字典中或为 ALL，与诊断规则 100% 对齐)
+		// 适用服务类型合法性校验 (必须存在于分类字典中或为 ALL，与诊断规则 100% 对齐)
 		rawStorage := strings.TrimSpace(req.StorageType)
 		if rawStorage == "" {
 			rawStorage = "ALL"
@@ -8332,20 +8332,25 @@ func (s *Server) handleAINoiseImport(w http.ResponseWriter, r *http.Request) {
 				colMap[cleanStr(h)] = i
 			}
 
-			getCol := func(row []string, name string) string {
-				if idx, ok := colMap[cleanStr(name)]; ok && idx < len(row) {
-					return strings.TrimSpace(row[idx])
+			getCol := func(row []string, names ...string) string {
+				for _, name := range names {
+					if idx, ok := colMap[cleanStr(name)]; ok && idx < len(row) {
+						val := strings.TrimSpace(row[idx])
+						if val != "" {
+							return val
+						}
+					}
 				}
 				return ""
 			}
 
 			now := time.Now()
 			for lineIdx, row := range records[1:] {
-				pattern := getCol(row, "pattern")
+				pattern := getCol(row, "pattern", "特征", "匹配特征", "误报特征")
 				if pattern == "" {
 					continue
 				}
-				matchType := strings.ToLower(getCol(row, "match_type"))
+				matchType := strings.ToLower(getCol(row, "match_type", "匹配类型", "类型", "模式"))
 				if matchType == "" {
 					matchType = "exact"
 				}
@@ -8362,14 +8367,14 @@ func (s *Server) handleAINoiseImport(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 
-				enabledStr := strings.ToLower(getCol(row, "enabled"))
+				enabledStr := strings.ToLower(getCol(row, "enabled", "状态", "启用", "是否启用"))
 				enabled := enabledStr != "false" && enabledStr != "0"
 
-				storageType := getCol(row, "storage_type")
+				storageType := getCol(row, "storage_type", "服务类型", "服务分类", "服务", "组件类型", "组件", "分类", "组件分类", "category", "component")
 				if storageType == "" {
 					storageType = "ALL"
 				}
-				reason := getCol(row, "reason")
+				reason := getCol(row, "reason", "原因", "误报原因", "免检说明", "说明")
 				if reason == "" {
 					reason = fmt.Sprintf("由工程师 %s 批量导入", currentUser.Username)
 				}

@@ -641,7 +641,7 @@ func TestImportDiagnoseRulesConvertedCSV(t *testing.T) {
 		t.Fatalf("读取 test_diagnose_rules.csv 失败: %v", err)
 	}
 
-	// 1. 未在系统创建 BLOCK 组件分类前，导入必须被严格拦截并报错 400
+	// 1. 未在系统创建 BLOCK 服务分类前，导入必须被严格拦截并报错 400
 	var b1 bytes.Buffer
 	mw1 := multipart.NewWriter(&b1)
 	part1, _ := mw1.CreateFormFile("file", "test_diagnose_rules.csv")
@@ -654,12 +654,12 @@ func TestImportDiagnoseRulesConvertedCSV(t *testing.T) {
 	w1 := httptest.NewRecorder()
 	srv.handleImportRules(w1, req1)
 
-	if w1.Code != http.StatusBadRequest || !strings.Contains(w1.Body.String(), "未在组件分类管理中定义") {
-		t.Fatalf("期望未定义组件分类时导入拦截返回 400，实际: code=%d, body=%s", w1.Code, w1.Body.String())
+	if w1.Code != http.StatusBadRequest || !strings.Contains(w1.Body.String(), "未在服务分类管理中定义") {
+		t.Fatalf("期望未定义服务分类时导入拦截返回 400，实际: code=%d, body=%s", w1.Code, w1.Body.String())
 	}
-	t.Logf("✔ 未定义组件分类导入拦截验证通过: %s", strings.TrimSpace(w1.Body.String()))
+	t.Logf("✔ 未定义服务分类导入拦截验证通过: %s", strings.TrimSpace(w1.Body.String()))
 
-	// 2. 管理员在组件分类管理中增加 BLOCK 分类
+	// 2. 管理员在服务分类管理中增加 BLOCK 分类
 	_ = st.SaveCategory(&model.ComponentCategory{
 		ID:     "cat-block",
 		Name:   "BLOCK",
@@ -680,7 +680,7 @@ func TestImportDiagnoseRulesConvertedCSV(t *testing.T) {
 	srv.handleImportRules(w2, req2)
 
 	if w2.Code != http.StatusOK {
-		t.Fatalf("增加组件分类后导入 test_diagnose_rules.csv 失败: code=%d, body=%s", w2.Code, w2.Body.String())
+		t.Fatalf("增加服务分类后导入 test_diagnose_rules.csv 失败: code=%d, body=%s", w2.Code, w2.Body.String())
 	}
 
 	rulesList, _ := st.ListRules()
@@ -751,21 +751,21 @@ func TestImportRulesFieldValidation(t *testing.T) {
 		return w.Code, w.Body.String()
 	}
 
-	// 1. 校验不存在的组件类型 (NonExistentType) -> 必须报错 400
+	// 1. 校验不存在的服务类型 (NonExistentType) -> 必须报错 400
 	code, body := importCSV("name,storage_type,severity,pattern,is_regex\n" +
 		"测试非法组件,NonExistentType,CRITICAL,some-pattern,false\n")
-	if code != http.StatusBadRequest || !strings.Contains(body, "未在组件分类管理中定义") {
-		t.Fatalf("期望非法组件类型拦截并返回 400，实际 code=%d, body=%s", code, body)
+	if code != http.StatusBadRequest || !strings.Contains(body, "未在服务分类管理中定义") {
+		t.Fatalf("期望非法服务类型拦截并返回 400，实际 code=%d, body=%s", code, body)
 	}
-	t.Logf("✔ 成功拦截不存在的组件类型: %s", strings.TrimSpace(body))
+	t.Logf("✔ 成功拦截不存在的服务类型: %s", strings.TrimSpace(body))
 
 	// 2. 校验多分类中包含非法组件 (Ceph, UnknownStorage) -> 必须报错 400
 	code, body = importCSV("name,storage_type,severity,pattern,is_regex\n" +
 		"测试多分类包含非法组件,\"Ceph, UnknownStorage\",CRITICAL,some-pattern,false\n")
-	if code != http.StatusBadRequest || !strings.Contains(body, "未在组件分类管理中定义") {
+	if code != http.StatusBadRequest || !strings.Contains(body, "未在服务分类管理中定义") {
 		t.Fatalf("期望多分类含未知分类拦截并返回 400，实际 code=%d, body=%s", code, body)
 	}
-	t.Logf("✔ 成功拦截多分类中的未知组件类型: %s", strings.TrimSpace(body))
+	t.Logf("✔ 成功拦截多分类中的未知服务类型: %s", strings.TrimSpace(body))
 
 	// 3. 校验不合法的正则表达式 (括号未闭合) -> 必须报错 400
 	code, body = importCSV("name,storage_type,severity,pattern,is_regex\n" +

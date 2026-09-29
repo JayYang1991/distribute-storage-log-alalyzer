@@ -477,7 +477,7 @@
                 <span class="card-title">🛡️ 分布式系统预设故障匹配特征库</span>
                 <input type="text" id="rules-search-input" class="form-control form-control-sm" style="width: 180px; font-size: 12px;" placeholder="🔍 搜索规则名称/特征..." oninput="app.onRulesSearchInput(this.value)">
                 <select id="rules-category-filter" class="form-control form-control-sm" style="width: 150px; font-size: 12px;" onchange="app.onRulesCategoryFilter(this.value)">
-                  <option value="">全部组件分类</option>
+                  <option value="">全部服务分类</option>
                 </select>
                 <select id="rules-status-filter" class="form-control form-control-sm" style="width: 120px; font-size: 12px;" onchange="app.onRulesStatusFilter(this.value)">
                   <option value="">全部状态</option>
@@ -486,7 +486,7 @@
                 </select>
               </div>
               <div style="display: flex; gap: 8px; flex-wrap: wrap;" id="admin-rule-actions">
-                <button id="btn-rule-categories" class="btn btn-secondary btn-sm" onclick="app.openCategoryManagementModal();" title="管理组件分类类型与识别规则">🏷️ 组件分类管理</button>
+                <button id="btn-rule-categories" class="btn btn-secondary btn-sm" onclick="app.openCategoryManagementModal();" title="管理服务分类类型与识别规则">🏷️ 服务分类管理</button>
                 <button id="btn-rule-export" class="btn btn-secondary btn-sm" onclick="app.exportRules();" title="一键导出全量规则文件（包含正则捕获映射字典）">📥 导出规则</button>
                 <button id="btn-rule-import" class="btn btn-secondary btn-sm" onclick="app.triggerImportRules();" title="从本地 CSV/JSON 文件批量导入合并规则（包含正则捕获映射字典）">📤 导入规则</button>
                 <input type="file" id="input-import-rules" style="display: none;" accept=".json,.csv" onchange="app.handleImportRulesFile(event)">
@@ -501,7 +501,7 @@
                   <thead>
                     <tr>
                       <th>规则名称</th>
-                      <th>组件类型</th>
+                      <th>服务类型</th>
                       <th>分层/角色</th>
                       <th>严重级别</th>
                       <th>匹配特征 (Pattern)</th>
@@ -565,7 +565,7 @@
                         <th>误报日志特征 (Pattern)</th>
                         <th>作用文件/路径</th>
                         <th>误报原因与免检说明</th>
-                        <th>适用组件</th>
+                        <th>适用服务</th>
                         <th>状态</th>
                         <th style="width: 120px;">操作</th>
                       </tr>
@@ -591,7 +591,7 @@
                         <th>误报特征 (Pattern)</th>
                         <th style="width: 110px;">匹配类型</th>
                         <th>作用文件/路径</th>
-                        <th>适用组件</th>
+                        <th>适用服务</th>
                         <th>提报原因 / 审核批注</th>
                         <th style="width: 140px;">时间</th>
                         <th style="width: 130px;">操作</th>
@@ -2079,11 +2079,11 @@
           </div>
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
             <div class="form-group">
-              <label class="form-label">适用组件类型 (支持多选)</label>
+              <label class="form-label">适用服务类型 (支持多选)</label>
               <div class="multi-cat-select" id="rule-storage-wrapper">
                 <input type="hidden" id="rule-storage" value="Generic">
                 <div class="multi-cat-trigger" id="rule-storage-trigger" onclick="app.toggleCategoryDropdown('rule', event)" tabindex="0">
-                  <span class="multi-cat-placeholder" style="color: var(--text-muted); font-size: 12px;">点击选择组件类型...</span>
+                  <span class="multi-cat-placeholder" style="color: var(--text-muted); font-size: 12px;">点击选择服务类型...</span>
                   <span class="multi-cat-arrow">▼</span>
                 </div>
                 <div class="multi-cat-dropdown" id="rule-storage-dropdown" style="display: none;"></div>
@@ -2108,7 +2108,7 @@
                 <span style="font-size: 11px; color: var(--text-dim); font-weight: normal;">用于自底向上级联收敛</span>
               </label>
               <select class="form-control" id="rule-layer">
-                <option value="0">⚡ 自动智能推断 (根据组件类型与关键词自动识别)</option>
+                <option value="0">⚡ 自动智能推断 (根据服务类型与关键词自动识别)</option>
                 <option value="1">L1 物理硬件层 (Hardware: 磁盘/媒介/阵列卡/物理网卡/物理链路)</option>
                 <option value="2">L2 系统内核层 (Kernel: SCSI链路/OOM/内核Panic/驱动异常)</option>
                 <option value="3">L3 持久化层 (Persistence: OSD/Chunk/元数据/WAL/Journal/状态协商)</option>
@@ -2189,17 +2189,17 @@
     </div>
   </div>
 
-  <!-- 模态框: 组件分类管理 -->
+  <!-- 模态框: 服务分类管理 -->
   <div class="modal-overlay" id="modal-categories">
     <div class="modal-content" style="max-width: 860px;">
       <div class="modal-header">
-        <h3 class="modal-title">🏷️ 系统组件分类管理</h3>
+        <h3 class="modal-title">🏷️ 系统服务分类管理</h3>
         <button class="modal-close" onclick="app.closeModal('modal-categories')">&times;</button>
       </div>
       <div class="modal-body">
         <div style="font-size: 13px; color: var(--text-dim); margin-bottom: 14px; line-height: 1.6; background: rgba(56, 189, 248, 0.06); border: 1px solid rgba(56, 189, 248, 0.2); border-radius: var(--radius-sm); padding: 10px 14px;">
           💡 <strong>分类隔离与自动识别机制说明：</strong>
-          <br>• <strong>规则隔离</strong>：系统基于组件分类构建专有执行计划。每个日志包在诊断时<strong>仅匹配同类型与 Generic 基础规则</strong>，排除无关规则干扰，避免正则表达式过多拖慢吞吐；
+          <br>• <strong>规则隔离</strong>：系统基于服务分类构建专有执行计划。每个日志包在诊断时<strong>仅匹配同类型与 Generic 基础规则</strong>，排除无关规则干扰，避免正则表达式过多拖慢吞吐；
           <br>• <strong>自动识别</strong>：解压归档包时，系统自动按照设置的识别规则（包名或内部文件路径通配/正则）识别当前压缩包所属分类；如未命中则默认为 <code>Generic</code>（通用 Linux 操作系统与底层硬件）；
           <br>• <strong>过滤日志库隔离</strong>：误报过滤白名单同样按分类隔离生效，单包仅触发自身分类与 ALL/Generic 白名单。
         </div>
@@ -2228,11 +2228,11 @@
     </div>
   </div>
 
-  <!-- 模态框: 添加/编辑组件分类 -->
+  <!-- 模态框: 添加/编辑服务分类 -->
   <div class="modal-overlay" id="modal-category-edit" style="z-index: 1100;">
     <div class="modal-content" style="max-width: 520px;">
       <div class="modal-header">
-        <h3 class="modal-title" id="category-modal-title">➕ 新建组件分类</h3>
+        <h3 class="modal-title" id="category-modal-title">➕ 新建服务分类</h3>
         <button class="modal-close" onclick="app.closeModal('modal-category-edit')">&times;</button>
       </div>
       <div class="modal-body">
@@ -2241,7 +2241,7 @@
           <div class="form-group">
             <label class="form-label">分类标识名称 *</label>
             <input type="text" class="form-control" id="category-name" placeholder="例如：Kubernetes, Kafka, ClickHouse" required>
-            <div style="font-size: 11px; color: var(--text-dim); margin-top: 4px;">用于规则库与误报库的组件分类标识</div>
+            <div style="font-size: 11px; color: var(--text-dim); margin-top: 4px;">用于规则库与误报库的服务分类标识</div>
           </div>
           <div class="form-group">
             <label class="form-label">备注说明</label>
@@ -2453,10 +2453,10 @@
           </div>
           <div class="form-group">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
-              <label class="form-label" style="margin-bottom: 0;">匹配组件分类</label>
+              <label class="form-label" style="margin-bottom: 0;">匹配服务分类</label>
               <button type="button" class="btn btn-secondary btn-xs" id="btn-redetect-meta-category" onclick="app.redetectArchiveCategoryFromModal()" title="根据最新分类规则重新检测当前日志包分类">🔄 重新检测</button>
             </div>
-            <input type="text" class="form-control" id="archive-meta-category" disabled style="opacity: 0.85; cursor: not-allowed; background: var(--bg-tertiary);" title="基于日志路径和特征规则自动识别匹配的组件分类">
+            <input type="text" class="form-control" id="archive-meta-category" disabled style="opacity: 0.85; cursor: not-allowed; background: var(--bg-tertiary);" title="基于日志路径和特征规则自动识别匹配的服务分类">
           </div>
           <div class="form-group">
             <label class="form-label">归档唯一标签 <span style="color: #ef4444; font-size: 11px;">* (必填且唯一)</span></label>
@@ -3416,7 +3416,7 @@
       <div class="modal-header" style="flex-shrink: 0; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border-color); padding: 12px 18px;">
         <div style="display: flex; align-items: center; gap: 10px; overflow: hidden; flex-wrap: wrap;">
           <h3 class="modal-title" style="margin: 0; font-size: 16px; white-space: nowrap;">🌊 业务流多组件联合 AI 智能诊断</h3>
-          <span id="wf-ai-detected-category-badge" class="badge badge-primary" style="font-size: 11px;" title="根据日志特征自动匹配出的组件名称">组件: 正在识别...</span>
+          <span id="wf-ai-detected-category-badge" class="badge badge-primary" style="font-size: 11px;" title="根据日志特征自动匹配出的服务类型">服务: 正在识别...</span>
           <span id="wf-ai-noise-reuse-badge" class="badge" style="background: rgba(16, 185, 129, 0.15); color: #10b981; border: 1px solid #10b981; font-size: 11px;" title="100% 全量复用系统中现存的日志误报过滤白名单库">🛡️ 自动复用全局消噪规则</span>
         </div>
         <button class="modal-close" onclick="app.closeModal('modal-workflow-ai')">&times;</button>
@@ -3429,7 +3429,7 @@
             <div style="display: flex; align-items: center; gap: 8px; flex: 1; min-width: 280px;">
               <label style="font-size: 13px; font-weight: 600; color: var(--text-primary); margin: 0; white-space: nowrap;">生效业务流模板:</label>
               <select id="wf-ai-template-select" class="form-control" style="flex: 1; height: 32px; font-size: 12px;" onchange="app.onWorkflowTemplateSelected()">
-                <option value="">-- 请选择当前组件生效的业务流模板 --</option>
+                <option value="">-- 请选择当前服务生效的业务流模板 --</option>
               </select>
             </div>
             <div style="display: flex; gap: 6px;">
@@ -3439,7 +3439,7 @@
             </div>
           </div>
           <div id="wf-ai-template-desc" style="font-size: 11px; color: var(--text-dim); line-height: 1.4;">
-            💡 系统已根据当前日志匹配到的组件名称，自动筛选出适用的业务流模板。各阶段日志文件已根据特征自动嗅探绑定，可按需微调。
+            💡 系统已根据当前日志匹配到的服务类型，自动筛选出适用的业务流模板。各阶段日志文件已根据特征自动嗅探绑定，可按需微调。
           </div>
         </div>
 
@@ -3646,7 +3646,7 @@
           </div>
           <div style="flex: 1;">
             <label style="font-size: 12px; font-weight: bold; color: var(--text-secondary); margin-bottom: 4px; display: block;">
-              所属组件 / 模块
+              所属服务内组件 / 模块 (Component / Module)
             </label>
             <input type="text" id="glossary-edit-module" class="form-control" style="width: 100%;" placeholder="如 StorageEngine, Raft, Metadata" />
           </div>
@@ -3712,11 +3712,11 @@
             </select>
           </div>
           <div style="flex: 1;">
-            <label style="font-size: 12px; font-weight: bold; color: var(--text-secondary); margin-bottom: 4px; display: block;">组件类型 (仅限已有分类或 ALL，支持多选)</label>
+            <label style="font-size: 12px; font-weight: bold; color: var(--text-secondary); margin-bottom: 4px; display: block;">服务类型 (仅限已有分类或 ALL，支持多选)</label>
             <div class="multi-cat-select" id="noise-storage-wrapper">
               <input type="hidden" id="noise-edit-storage-type" value="ALL">
               <div class="multi-cat-trigger" id="noise-storage-trigger" onclick="app.toggleCategoryDropdown('noise', event)" tabindex="0">
-                <span class="multi-cat-placeholder" style="color: var(--text-muted); font-size: 12px;">点击选择组件分类...</span>
+                <span class="multi-cat-placeholder" style="color: var(--text-muted); font-size: 12px;">点击选择服务类型...</span>
                 <span class="multi-cat-arrow">▼</span>
               </div>
               <div class="multi-cat-dropdown" id="noise-storage-dropdown" style="display: none;"></div>
@@ -3789,7 +3789,7 @@
         <input type="hidden" id="workflow-edit-original-id" />
         
         <div style="display: flex; gap: 14px; margin-bottom: 12px;">
-          <div style="width: 320px;">
+          <div style="width: 260px;">
             <label style="font-size: 12px; font-weight: bold; color: var(--text-secondary); margin-bottom: 4px; display: block;">
               流程唯一标识 (ID) <span style="color: #f87171;">*</span>
             </label>
@@ -3800,6 +3800,12 @@
               流程名称 <span style="color: #f87171;">*</span>
             </label>
             <input type="text" id="workflow-edit-name" class="form-control" style="width: 100%;" placeholder="例如 多副本强一致写入流程" />
+          </div>
+          <div style="width: 240px;">
+            <label style="font-size: 12px; font-weight: bold; color: var(--text-secondary); margin-bottom: 4px; display: block;">
+              适用服务类型 (Service Type)
+            </label>
+            <input type="text" id="workflow-edit-storage-type" class="form-control" style="width: 100%; font-family: monospace;" placeholder="如 Ceph, Kubernetes, ALL" value="ALL" />
           </div>
         </div>
 

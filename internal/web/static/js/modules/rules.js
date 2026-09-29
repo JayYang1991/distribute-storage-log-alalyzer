@@ -3,7 +3,7 @@
 (function() {
   const app = window.app || {};
   Object.assign(app, {
-  // ================= 组件分类管理 =================
+  // ================= 服务分类管理 =================
 
   async loadCategories() {
     try {
@@ -14,7 +14,7 @@
         this.renderCategoriesTable();
       }
     } catch (e) {
-      console.error("加载组件分类异常:", e);
+      console.error("加载服务分类异常:", e);
     }
   },
 
@@ -24,7 +24,7 @@
 
     if (filterSelect) {
       const currentVal = filterSelect.value;
-      let opts = `<option value="">全部组件分类</option>`;
+      let opts = `<option value="">全部服务分类</option>`;
       opts += cats.map(c => `<option value="${this.escape(c.name)}">${this.escape(c.name)}</option>`).join("");
       filterSelect.innerHTML = opts;
       if (currentVal) filterSelect.value = currentVal;
@@ -172,7 +172,7 @@
 
     const selectedList = Array.from(set);
     if (selectedList.length === 0) {
-      trigger.innerHTML = `<span class="multi-cat-placeholder" style="color: var(--text-muted); font-size: 12px;">点击选择组件分类...</span><span class="multi-cat-arrow">▼</span>`;
+      trigger.innerHTML = `<span class="multi-cat-placeholder" style="color: var(--text-muted); font-size: 12px;">点击选择服务类型...</span><span class="multi-cat-arrow">▼</span>`;
     } else {
       const tagsHtml = selectedList.map(name => {
         return `<span class="multi-cat-tag">` +
@@ -193,7 +193,7 @@
       html += `
         <label class="multi-cat-option">
           <input type="checkbox" ${isAllChecked ? 'checked' : ''} onchange="app.toggleCategorySelect('noise', 'ALL', event)">
-          <span><strong>ALL</strong> <span style="color: #34d399; font-size: 11px;">(全部组件通用白名单)</span></span>
+          <span><strong>ALL</strong> <span style="color: #34d399; font-size: 11px;">(全部服务通用白名单)</span></span>
         </label>
       `;
     }
@@ -250,7 +250,7 @@
     document.getElementById("category-name").disabled = false;
     document.getElementById("category-remark").value = "";
     document.getElementById("category-detect-pattern").value = "";
-    document.getElementById("category-modal-title").innerText = "➕ 添加自定义组件分类";
+    document.getElementById("category-modal-title").innerText = "➕ 添加自定义服务分类";
     this.openModal("modal-category-edit");
   },
 
@@ -262,7 +262,7 @@
     document.getElementById("category-name").disabled = (cat.is_builtin || cat.name === "Generic");
     document.getElementById("category-remark").value = cat.remark || "";
     document.getElementById("category-detect-pattern").value = cat.detect_pattern || "";
-    document.getElementById("category-modal-title").innerText = "✏️ 编辑组件分类";
+    document.getElementById("category-modal-title").innerText = "✏️ 编辑服务分类";
     this.openModal("modal-category-edit");
   },
 
@@ -273,7 +273,7 @@
     const detectPattern = document.getElementById("category-detect-pattern").value.trim();
 
     if (!name) {
-      alert("组件分类名称不能为空");
+      alert("服务分类名称不能为空");
       return;
     }
 
@@ -296,16 +296,16 @@
         await this.loadCategories();
       } else {
         const text = await res.text();
-        alert("保存组件分类失败: " + text);
+        alert("保存服务分类失败: " + text);
       }
     } catch (e) {
       console.error(e);
-      alert("保存组件分类发生网络异常: " + e.message);
+      alert("保存服务分类发生网络异常: " + e.message);
     }
   },
 
   async deleteCategory(id, name) {
-    if (!confirm(`确定要删除组件分类【${name}】吗？删除后属于该分类的规则依然保留，但解压归档包将不会自动归为此分类。`)) {
+    if (!confirm(`确定要删除服务分类【${name}】吗？删除后属于该分类的规则依然保留，但解压归档包将不会自动归为此分类。`)) {
       return;
     }
     try {
@@ -1258,7 +1258,7 @@
       summaryEl.innerHTML = `
         <div style="margin-bottom: 4px;"><strong>提报人：</strong>${this.escape(p.submitted_by || '')} (${this.escape(p.submitter_role || '')})</div>
         <div style="margin-bottom: 4px;"><strong>作用文件：</strong>${this.escape(r.file_path_pattern || '<全局免检>')}</div>
-        <div style="margin-bottom: 4px;"><strong>适用组件：</strong>${this.escape(r.storage_type || 'ALL')}</div>
+        <div style="margin-bottom: 4px;"><strong>适用服务：</strong>${this.escape(r.storage_type || 'ALL')}</div>
         <div style="margin-bottom: 4px;"><strong>提报理由：</strong>${this.escape(r.reason || '无')}</div>
         <div style="margin-top: 6px; padding: 6px; background: rgba(0,0,0,0.3); border-radius: 4px; font-family: monospace; font-size: 11px; color: #f87171; word-break: break-all;">
           ${this.escape(r.pattern || '')}
@@ -1577,7 +1577,7 @@
 
   });
 
-  // 全局点击监听：点击下拉外部时收起组件分类下拉框
+  // 全局点击监听：点击下拉外部时收起服务分类下拉框
   if (!window._multiCatDropdownListenerBound) {
     window._multiCatDropdownListenerBound = true;
     document.addEventListener("click", e => {
