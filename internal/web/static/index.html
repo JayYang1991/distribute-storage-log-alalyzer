@@ -44,7 +44,7 @@
         </div>
         <div class="nav-item" data-tab="rules" data-role="admin">
           <span class="icon">🛡️</span>
-          <span>故障规则与诊断</span>
+          <span>规则与引擎中心</span>
         </div>
         <div class="nav-item" data-tab="diff" data-role="all">
           <span class="icon">⚖️</span>
@@ -469,9 +469,71 @@
           </div>
         </section>
 
-        <!-- 6. 故障规则与诊断 Tab -->
+        <!-- 6. 规则与引擎中心 Tab -->
         <section class="tab-pane" id="pane-rules" style="display: none;">
-          <div class="card">
+          <!-- 规则与引擎中心 顶部分段子导航 (Segmented Sub-Tabs) -->
+          <div class="rules-subtab-bar" style="display: flex; gap: 8px; margin-bottom: 16px; border-bottom: 1px solid var(--border-color); padding-bottom: 10px; flex-wrap: wrap; align-items: center;">
+            <button type="button" id="rules-subtab-btn-service-categories" class="btn btn-sm btn-primary rules-subtab-btn" onclick="app.switchRulesSubTab('service-categories')">
+              🏷️ 系统服务定义 (<span id="subtab-services-count">0</span>)
+            </button>
+            <button type="button" id="rules-subtab-btn-fault-rules" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('fault-rules')">
+              🎯 故障匹配特征库 (<span id="subtab-fault-rules-count">0</span>)
+            </button>
+            <button type="button" id="rules-subtab-btn-noise-shield" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('noise-shield')">
+              🚫 误报消噪白名单 (<span id="subtab-noise-count">0</span>)
+            </button>
+            <button type="button" id="rules-subtab-btn-preprocess" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('preprocess')">
+              ⚙️ 日志清洗与预处理 (<span id="subtab-preprocess-count">0</span>)
+            </button>
+            <button type="button" id="rules-subtab-btn-chart-scripts" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('chart-scripts')">
+              📈 时序图表脚本库 (<span id="subtab-chart-scripts-count">0</span>)
+            </button>
+            <button type="button" id="rules-subtab-btn-ai-knowledge" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('ai-knowledge')">
+              🤖 AI 知识与模型配置
+            </button>
+          </div>
+
+          <!-- 子视图 0: 系统服务定义与分类管理 -->
+          <div id="rules-view-service-categories" class="rules-subview" style="display: block;">
+            <div class="card">
+              <div class="card-header" style="flex-wrap: wrap; gap: 10px;">
+                <div>
+                  <span class="card-title">🏷️ 系统服务分类与识别特征管理 (全局领域命名空间)</span>
+                  <p style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">定义系统纳管的分布式服务类型，为归档识别、故障规则、消噪白名单及 AI 时序状态机提供统一隔离作用域</p>
+                </div>
+                <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                  <button class="btn btn-secondary btn-sm" onclick="app.redetectAllArchiveCategories()" title="当新增或调整分类识别特征规则后，一键对历史所有已上传日志包重新执行分类识别">🔄 重新检测全部日志包分类</button>
+                  <button class="btn btn-primary btn-sm" onclick="app.openCreateCategoryModal();">➕ 新建自定义服务分类</button>
+                </div>
+              </div>
+              <div class="card-body">
+                <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 14px; line-height: 1.6; background: rgba(56, 189, 248, 0.06); border: 1px solid rgba(56, 189, 248, 0.2); border-radius: var(--radius-sm); padding: 10px 14px;">
+                  💡 <strong>分类隔离与自动识别机制说明：</strong><br>
+                  • <strong>规则隔离与执行计划</strong>：系统基于服务分类构建专有执行计划。每个日志包在诊断时<strong>仅匹配同类型与 Generic/ALL 基础规则</strong>，排除无关规则干扰，避免正则表达式过多拖慢吞吐；<br>
+                  • <strong>智能自动识别</strong>：解压归档包时，系统自动按照设置的识别特征（包名或内部文件路径通配/正则）识别当前压缩包所属分类；未命中则归为 <code>Generic</code> 通用类型；<br>
+                  • <strong>消噪与状态机作用域</strong>：误报白名单与 AI 时序业务流均以服务分类为命名空间生效。
+                </div>
+                <div class="table-responsive">
+                  <table id="table-categories">
+                    <thead>
+                      <tr>
+                        <th style="width: 140px;">服务分类名称</th>
+                        <th>备注说明</th>
+                        <th>自动识别特征 (DetectPattern)</th>
+                        <th style="width: 130px;">属性</th>
+                        <th style="width: 130px;">操作</th>
+                      </tr>
+                    </thead>
+                    <tbody></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 子视图 1: 故障匹配特征库 -->
+          <div id="rules-view-fault-rules" class="rules-subview" style="display: none;">
+            <div class="card">
             <div class="card-header" style="flex-wrap: wrap; gap: 10px;">
               <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
                 <span class="card-title">🛡️ 分布式系统预设故障匹配特征库</span>
@@ -486,7 +548,6 @@
                 </select>
               </div>
               <div style="display: flex; gap: 8px; flex-wrap: wrap;" id="admin-rule-actions">
-                <button id="btn-rule-categories" class="btn btn-secondary btn-sm" onclick="app.openCategoryManagementModal();" title="管理服务分类类型与识别规则">🏷️ 服务分类管理</button>
                 <button id="btn-rule-export" class="btn btn-secondary btn-sm" onclick="app.exportRules();" title="一键导出全量规则文件（包含正则捕获映射字典）">📥 导出规则</button>
                 <button id="btn-rule-import" class="btn btn-secondary btn-sm" onclick="app.triggerImportRules();" title="从本地 CSV/JSON 文件批量导入合并规则（包含正则捕获映射字典）">📤 导入规则</button>
                 <input type="file" id="input-import-rules" style="display: none;" accept=".json,.csv" onchange="app.handleImportRulesFile(event)">
@@ -519,9 +580,11 @@
               <div id="rules-pagination" style="display: flex; justify-content: space-between; align-items: center; margin-top: 14px; padding-top: 8px; font-size: 13px; color: var(--text-muted); flex-wrap: wrap; gap: 10px;"></div>
             </div>
           </div>
+        </div>
 
-          <!-- 误报与假告警过滤日志库 (Noise Shield 白名单) 卡片 -->
-          <div class="card" style="margin-top: 20px;">
+        <!-- 子视图 2: 误报消噪白名单 (Noise Shield) -->
+        <div id="rules-view-noise-shield" class="rules-subview" style="display: none;">
+          <div class="card">
             <div class="card-header" style="flex-wrap: wrap; gap: 10px;">
               <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
                 <span class="card-title">🚫 误报与假告警过滤日志库 (Noise Shield 白名单)</span>
@@ -603,9 +666,11 @@
               </div>
             </div>
           </div>
+        </div>
 
-          <!-- 预处理与模式泛化定制卡片 -->
-          <div class="card" style="margin-top: 20px;">
+        <!-- 子视图 3: 日志预处理定制与级别映射规则 (Drain 聚合预处理) -->
+        <div id="rules-view-preprocess" class="rules-subview" style="display: none;">
+          <div class="card">
             <div class="card-header">
               <span class="card-title">⚙️ 日志预处理定制与级别映射规则 (Drain 聚合预处理)</span>
               <div style="display: flex; gap: 10px;" id="admin-preprocess-actions">
@@ -639,9 +704,11 @@
               </div>
             </div>
           </div>
+        </div>
 
-          <!-- 时序点位图表与自定义脚本库卡片 -->
-          <div class="card" style="margin-top: 20px;">
+        <!-- 子视图 4: 时序点位图表与自定义脚本库 -->
+        <div id="rules-view-chart-scripts" class="rules-subview" style="display: none;">
+          <div class="card">
             <div class="card-header">
               <span class="card-title">📈 时序点位图表与自定义解析脚本库 (动态可视化引擎)</span>
               <div style="display: flex; gap: 10px;" id="admin-chart-script-actions">
@@ -674,9 +741,11 @@
               </div>
             </div>
           </div>
+        </div>
 
-          <!-- AI 大模型增强根因分析 (RCA) 与企业专有知识库卡片 -->
-          <div class="card" style="margin-top: 20px; border: 1px solid rgba(56, 189, 248, 0.35); background: linear-gradient(135deg, rgba(30, 41, 59, 0.5) 0%, rgba(15, 23, 42, 0.8) 100%);">
+        <!-- 子视图 5: AI 大模型增强根因分析 (RCA) 与企业专有知识库 -->
+        <div id="rules-view-ai-knowledge" class="rules-subview" style="display: none;">
+          <div class="card" style="border: 1px solid rgba(56, 189, 248, 0.35); background: linear-gradient(135deg, rgba(30, 41, 59, 0.5) 0%, rgba(15, 23, 42, 0.8) 100%);">
             <div class="card-header" style="background: rgba(56, 189, 248, 0.08);">
               <div>
                 <span class="card-title" style="color: #38bdf8;">🤖 AI 大模型增强根因分析 (RCA) 与企业专有知识库</span>
@@ -710,7 +779,8 @@
               </div>
             </div>
           </div>
-        </section>
+        </div>
+      </section>
 
         <!-- 7. 实时告警中心 Tab -->
         <section class="tab-pane" id="pane-alarms" style="display: none;">
@@ -2185,45 +2255,6 @@
             <button type="submit" class="btn btn-primary">💾 保存规则</button>
           </div>
         </form>
-      </div>
-    </div>
-  </div>
-
-  <!-- 模态框: 服务分类管理 -->
-  <div class="modal-overlay" id="modal-categories">
-    <div class="modal-content" style="max-width: 860px;">
-      <div class="modal-header">
-        <h3 class="modal-title">🏷️ 系统服务分类管理</h3>
-        <button class="modal-close" onclick="app.closeModal('modal-categories')">&times;</button>
-      </div>
-      <div class="modal-body">
-        <div style="font-size: 13px; color: var(--text-dim); margin-bottom: 14px; line-height: 1.6; background: rgba(56, 189, 248, 0.06); border: 1px solid rgba(56, 189, 248, 0.2); border-radius: var(--radius-sm); padding: 10px 14px;">
-          💡 <strong>分类隔离与自动识别机制说明：</strong>
-          <br>• <strong>规则隔离</strong>：系统基于服务分类构建专有执行计划。每个日志包在诊断时<strong>仅匹配同类型与 Generic 基础规则</strong>，排除无关规则干扰，避免正则表达式过多拖慢吞吐；
-          <br>• <strong>自动识别</strong>：解压归档包时，系统自动按照设置的识别规则（包名或内部文件路径通配/正则）识别当前压缩包所属分类；如未命中则默认为 <code>Generic</code>（通用 Linux 操作系统与底层硬件）；
-          <br>• <strong>过滤日志库隔离</strong>：误报过滤白名单同样按分类隔离生效，单包仅触发自身分类与 ALL/Generic 白名单。
-        </div>
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; flex-wrap: wrap; gap: 8px;">
-          <button class="btn btn-secondary btn-sm" onclick="app.redetectAllArchiveCategories()" title="当新增或调整分类识别特征规则后，一键对历史所有已上传日志包重新执行分类识别">🔄 重新检测全部日志包分类</button>
-          <button class="btn btn-primary btn-sm" onclick="app.openCreateCategoryModal();">➕ 新建自定义分类</button>
-        </div>
-        <div class="table-responsive" style="max-height: 380px; overflow-y: auto; border: 1px solid var(--border-color); border-radius: var(--radius-sm);">
-          <table id="table-categories">
-            <thead>
-              <tr>
-                <th style="width: 140px;">分类名称</th>
-                <th>备注说明</th>
-                <th>自动识别特征 (DetectPattern)</th>
-                <th style="width: 120px;">属性</th>
-                <th style="width: 110px;">操作</th>
-              </tr>
-            </thead>
-            <tbody></tbody>
-          </table>
-        </div>
-      </div>
-      <div class="modal-footer">
-        <button class="btn btn-secondary btn-sm" onclick="app.closeModal('modal-categories')">关闭</button>
       </div>
     </div>
   </div>

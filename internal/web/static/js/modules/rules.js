@@ -3,6 +3,41 @@
 (function() {
   const app = window.app || {};
   Object.assign(app, {
+  // ================= 规则与引擎中心 分段子导航切换 =================
+
+  switchRulesSubTab(tabId) {
+    const validTabs = ['service-categories', 'fault-rules', 'noise-shield', 'preprocess', 'chart-scripts', 'ai-knowledge'];
+    if (!validTabs.includes(tabId)) tabId = 'service-categories';
+    this.activeRulesSubTab = tabId;
+
+    validTabs.forEach(t => {
+      const btn = document.getElementById(`rules-subtab-btn-${t}`);
+      if (btn) {
+        btn.classList.toggle('btn-primary', t === tabId);
+        btn.classList.toggle('btn-secondary', t !== tabId);
+      }
+      const view = document.getElementById(`rules-view-${t}`);
+      if (view) {
+        view.style.display = t === tabId ? 'block' : 'none';
+      }
+    });
+
+    // 触发对应子视图的按需刷新
+    if (tabId === 'service-categories') {
+      if (typeof this.renderCategoriesTable === 'function') this.renderCategoriesTable();
+    } else if (tabId === 'fault-rules') {
+      if (typeof this.renderRules === 'function') this.renderRules();
+    } else if (tabId === 'noise-shield') {
+      if (typeof this.renderNoisePageRules === 'function') this.renderNoisePageRules();
+    } else if (tabId === 'preprocess') {
+      if (typeof this.renderPreprocessRules === 'function') this.renderPreprocessRules();
+    } else if (tabId === 'chart-scripts') {
+      if (typeof this.renderChartScripts === 'function') this.renderChartScripts();
+    } else if (tabId === 'ai-knowledge') {
+      if (typeof this.updateKnowledgeBadges === 'function') this.updateKnowledgeBadges();
+    }
+  },
+
   // ================= 服务分类管理 =================
 
   async loadCategories() {
@@ -212,11 +247,14 @@
   },
 
   openCategoryManagementModal() {
-    this.openModal("modal-categories");
-    this.renderCategoriesTable();
+    this.switchTab("rules");
+    this.switchRulesSubTab("service-categories");
   },
 
   renderCategoriesTable() {
+    const countEl = document.getElementById("subtab-services-count");
+    if (countEl) countEl.innerText = (this.categories || []).length;
+
     const tbody = document.querySelector("#table-categories tbody");
     if (!tbody) return;
     tbody.innerHTML = "";
@@ -356,6 +394,9 @@
   },
 
   renderRules() {
+    const countEl = document.getElementById("subtab-fault-rules-count");
+    if (countEl) countEl.innerText = (this.rules || []).length;
+
     const tbody = document.querySelector("#table-rules tbody");
     if (!tbody) return;
     tbody.innerHTML = "";
@@ -836,6 +877,9 @@
   },
 
   renderNoisePageRules() {
+    const countEl = document.getElementById("subtab-noise-count");
+    if (countEl) countEl.innerText = (this.cachedNoiseRules || []).length;
+
     const tbody = document.querySelector("#table-noise-page tbody");
     if (!tbody) return;
     tbody.innerHTML = "";
@@ -1337,6 +1381,9 @@
   },
 
   renderPreprocessRules() {
+    const countEl = document.getElementById("subtab-preprocess-count");
+    if (countEl) countEl.innerText = (this.preprocessRules || []).length;
+
     const tbody = document.querySelector("#table-preprocess-rules tbody");
     if (!tbody) return;
     tbody.innerHTML = "";

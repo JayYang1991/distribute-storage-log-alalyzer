@@ -18,6 +18,9 @@
   },
 
   renderChartScripts() {
+    const countEl = document.getElementById("subtab-chart-scripts-count");
+    if (countEl) countEl.innerText = (this.chartScripts || []).length;
+
     const tbody = document.querySelector("#table-chart-scripts tbody");
     if (!tbody) return;
     tbody.innerHTML = "";
