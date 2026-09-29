@@ -31,13 +31,24 @@ const (
 	PermArchiveDelete = "archive:delete" // 删除日志归档
 	PermSearchQuery   = "search:query"   // 日志全局检索
 	PermDiffView      = "diff:view"      // 基准差分对比
+
+	// 误报白名单与工单审核权限
+	PermNoiseView   = "noise:view"   // 查看误报白名单与工单
+	PermNoiseAdd    = "noise:add"    // 免审直接新增/编辑误报规则
+	PermNoiseReview = "noise:review" // 审批/驳回误报规则提案
+	PermNoiseDelete = "noise:delete" // 删除误报规则
+
+	// 系统审计与平滑升级权限
+	PermAuditView   = "audit:view"   // 查看操作审计日志
+	PermAuditExport = "audit:export" // 导出操作审计日志
+	PermUpgradeView = "upgrade:view" // 查看系统升级历史日志
 )
 
 // PermissionMeta 权限元数据描述
 type PermissionMeta struct {
 	Key         string `json:"key"`
 	Label       string `json:"label"`
-	Group       string `json:"group"`       // 分组名称: "规则管理", "日志与分析"
+	Group       string `json:"group"`       // 分组名称: "规则管理", "日志与分析", "误报治理", "系统与安全审计"
 	Description string `json:"description"`
 }
 
@@ -54,14 +65,22 @@ var AllPermissionMetas = []PermissionMeta{
 	{Key: PermArchiveDelete, Label: "删除他人日志", Group: "日志与分析", Description: "删除其他成员上传的日志归档包 (用户默认可删除自己上传的日志)"},
 	{Key: PermSearchQuery, Label: "全局检索", Group: "日志与分析", Description: "在日志归档中执行多维度全文搜索"},
 	{Key: PermDiffView, Label: "差分对比", Group: "日志与分析", Description: "执行基准包与故障包的智能差分对比"},
+	{Key: PermNoiseView, Label: "查看误报库", Group: "误报治理", Description: "查看系统误报与假告警规则库列表及自身提报记录"},
+	{Key: PermNoiseAdd, Label: "免审直接添加", Group: "误报治理", Description: "点击标记误报或新增规则时可直接生效入库，无需管理员审核"},
+	{Key: PermNoiseReview, Label: "审核误报工单", Group: "误报治理", Description: "审核并批准/驳回普通工程师提交的误报规则工单"},
+	{Key: PermNoiseDelete, Label: "删除误报规则", Group: "误报治理", Description: "删除已入库生效的误报白名单规则"},
+	{Key: PermAuditView, Label: "查看操作审计", Group: "系统与安全审计", Description: "查看系统全量用户变更类操作的审计日志"},
+	{Key: PermAuditExport, Label: "导出审计日志", Group: "系统与安全审计", Description: "导出用户变更操作审计日志为标准 CSV 报表"},
+	{Key: PermUpgradeView, Label: "查看升级历史", Group: "系统与安全审计", Description: "查看系统平滑升级全链路记录与各节点协同升级详情"},
 }
 
-// DefaultUserPermissions 普通用户初始默认拥有的基础业务权限 (上传、查看他人日志、检索、差分)
+// DefaultUserPermissions 普通用户初始默认拥有的基础业务权限 (上传、查看他人日志、检索、差分、查看误报库)
 var DefaultUserPermissions = []string{
 	PermArchiveView,
 	PermArchiveUpload,
 	PermSearchQuery,
 	PermDiffView,
+	PermNoiseView,
 }
 
 // User 用户实体
@@ -1348,6 +1367,29 @@ type AINoiseRule struct {
 	UpdatedAt       time.Time `json:"updated_at"`        // 更新时间
 }
 
+// 误报提案状态常量
+const (
+	ProposalStatusPending  = "pending"
+	ProposalStatusApproved = "approved"
+	ProposalStatusRejected = "rejected"
+)
+
+// AINoiseProposal 误报抑制规则审核工单/提案
+type AINoiseProposal struct {
+	ID            string      `json:"id"`
+	Rule          AINoiseRule `json:"rule"`
+	SubmittedBy   string      `json:"submitted_by"`             // 提交人用户名
+	SubmitterRole string      `json:"submitter_role"`           // 提交人角色 (admin | user)
+	ArchiveID     string      `json:"archive_id,omitempty"`     // 来源归档日志包ID
+	SourceLogFile string      `json:"source_log_file,omitempty"` // 来源具体日志文件
+	Status        string      `json:"status"`                   // pending (待审核), approved (已通过), rejected (已驳回)
+	ReviewComment string      `json:"review_comment,omitempty"` // 审核意见/批注
+	ReviewedBy    string      `json:"reviewed_by,omitempty"`    // 审核管理员用户名
+	ReviewedAt    time.Time   `json:"reviewed_at,omitempty"`    // 审核时间
+	CreatedAt     time.Time   `json:"created_at"`               // 提报时间
+	UpdatedAt     time.Time   `json:"updated_at"`               // 更新时间
+}
+
 // AIConfig 大模型配置
 type AIConfig struct {
 	Enabled             bool   `json:"enabled"`               // 是否启用 AI 分析
@@ -1378,13 +1420,113 @@ type SingleFileAIScanStats struct {
 	ScanDurationMs   int64 `json:"scanDurationMs,omitempty"`
 }
 
+// SingleFileEvent 表示经清洗、消噪、聚类后的单文件核心异常事件
+type SingleFileEvent struct {
+	LineNumber    int64   `json:"line_number"`
+	LastLine      int64   `json:"last_line"`
+	Level         string  `json:"level"`
+	Timestamp     string  `json:"timestamp"`
+	EndTimestamp  string  `json:"end_timestamp,omitempty"`
+	Content       string  `json:"content"`
+	Template      string  `json:"template"`
+	Count         int     `json:"count"`
+	BurstVelocity float64 `json:"burst_velocity,omitempty"` // 突发速率 (次/分)
+	AnomalyType   string  `json:"anomaly_type,omitempty"`   // SURGE (突发雪崩), EMERGING (首发涌现), PERIODIC (常态分布)
+}
+
+// SingleFileAIScanOptions 单文件流式扫描与聚类配置选项
+type SingleFileAIScanOptions struct {
+	StartTime string `json:"start_time,omitempty"` // 起始时间过滤 (如 "2026-09-28 10:00:00")
+	EndTime   string `json:"end_time,omitempty"`   // 结束时间过滤 (如 "2026-09-28 10:30:00")
+	TailLines int    `json:"tail_lines,omitempty"` // 仅采样末尾最新 N 行 (0 为全量扫描)
+}
+
 // SingleFileAIAnalysisResult 单日志文件 AI 深度分析推演结果
 type SingleFileAIAnalysisResult struct {
 	Stats        SingleFileAIScanStats `json:"stats"`
+	Events       []SingleFileEvent     `json:"events,omitempty"`
 	AIAnalysis   *AIAnalysisResult     `json:"ai_analysis"`
 	IsExternal   bool                  `json:"is_external"`
 	Prompt       string                `json:"prompt,omitempty"`
 	FinalContent string                `json:"final_content,omitempty"`
+}
+
+// SingleFileAIChatRequest 单文件推演报告对话追问请求
+type SingleFileAIChatRequest struct {
+	ArchiveID      string             `json:"archive_id"`
+	FilePath       string             `json:"file_path"`
+	Question       string             `json:"question"`
+	History        []AICopilotMessage `json:"history,omitempty"`
+	ContextSummary string             `json:"context_summary,omitempty"`
+}
+
+// WorkerUpgradeItem 记录单个 Worker 节点协同升级的反馈结果
+type WorkerUpgradeItem struct {
+	NodeID   string `json:"node_id"`
+	NodeName string `json:"node_name"`
+	IP       string `json:"ip"`
+	Port     int    `json:"port"`
+	Status   string `json:"status"` // "success" | "skipped" | "failed"
+	Message  string `json:"message"`
+}
+
+// ManagerUpgradeResult 记录 Manager 管理节点主程序自身升级结果
+type ManagerUpgradeResult struct {
+	Status     string `json:"status"` // "success" | "failed"
+	TargetBin  string `json:"target_bin"`
+	BackupFile string `json:"backup_file"`
+	Error      string `json:"error,omitempty"`
+}
+
+// UpgradeLog 系统平滑升级全链路审计日志
+type UpgradeLog struct {
+	ID             string               `json:"id"`
+	UpgradeTime    time.Time            `json:"upgrade_time"`
+	Operator       string               `json:"operator"`       // 操作人 (用户名)
+	OperatorRole   string               `json:"operator_role"`  // 角色
+	ClientIP       string               `json:"client_ip"`
+	PackageName    string               `json:"package_name"`   // 上传包文件名
+	PackageSize    int64                `json:"package_size"`   // 包大小 (字节)
+	PackageMD5     string               `json:"package_md5"`    // MD5 哈希校验码
+	TargetVersion  string               `json:"target_version,omitempty"` // 目标版本
+	Status         string               `json:"status"`         // "success" | "partial_success" | "failed"
+	Message        string               `json:"message"`
+	ManagerUpgrade ManagerUpgradeResult `json:"manager_upgrade"`
+	WorkerUpgrades []WorkerUpgradeItem  `json:"worker_upgrades"`
+	BackupFile     string               `json:"backup_file"`
+	DurationMs     int64                `json:"duration_ms"`
+	CreatedAt      time.Time            `json:"created_at"`
+}
+
+// AuditLog 用户变更类操作审计日志
+type AuditLog struct {
+	ID         string    `json:"id"`
+	Timestamp  time.Time `json:"timestamp"`
+	Username   string    `json:"username"`
+	UserRole   string    `json:"user_role"`
+	ClientIP   string    `json:"client_ip"`
+	UserAgent  string    `json:"user_agent,omitempty"`
+	Module     string    `json:"module"`       // 用户管理 / 故障规则 / 误报治理 / 系统升级 / 日志归档 / 集群节点 / 告警运维 / 预处理清洗 / AI知识库 / 认证授权
+	Action     string    `json:"action"`       // 创建 / 更新 / 删除 / 导入 / 导出 / 审核批准 / 审核驳回 / 升级 / 恢复 / 标记误报 / 确认告警 / 解除告警 / 登录 / 登出
+	TargetID   string    `json:"target_id"`    // 资源标识 (ID/名称/文件名)
+	TargetDesc string    `json:"target_desc"`  // 资源描述或摘要
+	Detail     string    `json:"detail"`       // 变更具体详情或关键参数 (JSON/文本)
+	Status     string    `json:"status"`       // "success" | "failed"
+	ErrorMsg   string    `json:"error_msg,omitempty"`
+	DurationMs int64     `json:"duration_ms"`  // 操作耗时 (毫秒)
+}
+
+// AuditLogFilter 审计日志多维条件查询过滤器
+type AuditLogFilter struct {
+	Module    string
+	Action    string
+	Username  string
+	Status    string
+	Keyword   string
+	StartTime *time.Time
+	EndTime   *time.Time
+	Page      int
+	PageSize  int
 }
 
 

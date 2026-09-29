@@ -241,3 +241,172 @@ func TestSingleFileAnalyzer_ThreeStagePipeline(t *testing.T) {
 	}
 }
 
+// TestSingleFileAnalyzer_MultilineFolding 验证多行异常堆栈智能折叠
+func TestSingleFileAnalyzer_MultilineFolding(t *testing.T) {
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "java-service.log")
+
+	logContent := `2026-09-28 12:00:00.100 [main] INFO  c.e.s.Bootstrap - Application starting
+2026-09-28 12:00:01.200 [http-nio-8080-exec-1] ERROR c.e.s.OrderController - Failed to process order 1001
+java.lang.NullPointerException: user profile is null
+	at com.example.service.UserService.getUser(UserService.java:42)
+	at com.example.controller.OrderController.process(OrderController.java:88)
+Caused by: java.lang.IllegalStateException: cache connection lost
+	at com.example.cache.RedisClient.get(RedisClient.java:15)
+2026-09-28 12:00:02.300 [http-nio-8080-exec-2] INFO  c.e.s.OrderController - Health check OK
+`
+	if err := os.WriteFile(logPath, []byte(logContent), 0644); err != nil {
+		t.Fatalf("write log failed: %v", err)
+	}
+
+	stats, events, err := ScanAndFilterSingleFileWithOptions(
+		context.Background(),
+		logPath,
+		"java-service.log",
+		[]string{"ERROR"},
+		nil,
+		50,
+		model.SingleFileAIScanOptions{},
+	)
+	if err != nil {
+		t.Fatalf("ScanAndFilterSingleFileWithOptions failed: %v", err)
+	}
+
+	if stats.MatchedLevelLines != 1 {
+		t.Errorf("MatchedLevelLines = %d, expected 1 (multiline collapsed)", stats.MatchedLevelLines)
+	}
+	if len(events) != 1 {
+		t.Fatalf("len(events) = %d, expected 1 collapsed stacktrace event", len(events))
+	}
+
+	ev := events[0]
+	if ev.LineNumber != 2 {
+		t.Errorf("ev.LineNumber = %d, expected 2", ev.LineNumber)
+	}
+	if ev.LastLine < 7 {
+		t.Errorf("ev.LastLine = %d, expected >= 7 (folded lines)", ev.LastLine)
+	}
+	if !strings.Contains(ev.Content, "java.lang.NullPointerException") || !strings.Contains(ev.Content, "Caused by") {
+		t.Errorf("ev.Content did not retain multiline stacktrace: %s", ev.Content)
+	}
+}
+
+// TestSingleFileAnalyzer_VelocityAndAnomalyTagging 验证突发速率度量与突变标签分类
+func TestSingleFileAnalyzer_VelocityAndAnomalyTagging(t *testing.T) {
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "storage-surge.log")
+
+	// 构造在短时间窗口内密集爆发的错误日志
+	var sb strings.Builder
+	// 50 条在 2026-09-28 15:00:00 到 15:00:10 之间爆发的突发错误
+	for i := 0; i < 50; i++ {
+		sec := i / 5
+		sb.WriteString("2026-09-28 15:00:")
+		if sec < 10 {
+			sb.WriteString("0")
+		}
+		sb.WriteString(strings.TrimSpace(string(rune('0'+sec))) + " ERROR: write journal failed to commit I/O error\n")
+	}
+	if err := os.WriteFile(logPath, []byte(sb.String()), 0644); err != nil {
+		t.Fatalf("write log failed: %v", err)
+	}
+
+	stats, events, err := ScanAndFilterSingleFileWithOptions(
+		context.Background(),
+		logPath,
+		"storage-surge.log",
+		[]string{"ERROR"},
+		nil,
+		50,
+		model.SingleFileAIScanOptions{},
+	)
+	if err != nil {
+		t.Fatalf("ScanAndFilterSingleFileWithOptions failed: %v", err)
+	}
+
+	if len(events) != 1 {
+		t.Fatalf("len(events) = %d, expected 1 clustered event", len(events))
+	}
+
+	ev := events[0]
+	if ev.Count != 50 {
+		t.Errorf("ev.Count = %d, expected 50", ev.Count)
+	}
+	if ev.BurstVelocity <= 0 {
+		t.Errorf("ev.BurstVelocity = %.2f, expected > 0", ev.BurstVelocity)
+	}
+	if ev.AnomalyType != "SURGE" {
+		t.Errorf("ev.AnomalyType = %s, expected SURGE", ev.AnomalyType)
+	}
+
+	prompt := RenderSingleFilePrompt("storage-surge.log", stats, events, nil, nil)
+	if !strings.Contains(prompt, "突发雪崩") {
+		t.Errorf("Prompt did not contain 突发雪崩 badge: %s", prompt)
+	}
+}
+
+// TestSingleFileAnalyzer_TimeWindowAndTailSampling 验证时间窗口过滤与尾部采样
+func TestSingleFileAnalyzer_TimeWindowAndTailSampling(t *testing.T) {
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "window-tail.log")
+
+	lines := []string{
+		"2026-09-28 08:00:01 ERROR: old morning error",
+		"2026-09-28 09:00:01 ERROR: target error 1 in window",
+		"2026-09-28 09:30:00 ERROR: target error 2 in window",
+		"2026-09-28 10:00:00 ERROR: target error 3 in window",
+		"2026-09-28 11:00:00 ERROR: late afternoon error",
+	}
+	if err := os.WriteFile(logPath, []byte(strings.Join(lines, "\n")+"\n"), 0644); err != nil {
+		t.Fatalf("write log failed: %v", err)
+	}
+
+	// 1. 测试时间窗口: 09:00:00 至 10:30:00
+	stats, events, err := ScanAndFilterSingleFileWithOptions(
+		context.Background(),
+		logPath,
+		"window-tail.log",
+		[]string{"ERROR"},
+		nil,
+		50,
+		model.SingleFileAIScanOptions{
+			StartTime: "2026-09-28 09:00:00",
+			EndTime:   "2026-09-28 10:30:00",
+		},
+	)
+	if err != nil {
+		t.Fatalf("ScanAndFilterSingleFileWithOptions failed: %v", err)
+	}
+
+	if stats.MatchedLevelLines != 3 {
+		t.Errorf("MatchedLevelLines in time window = %d, expected 3", stats.MatchedLevelLines)
+	}
+	// 3条 target error 会被 Drain 聚类为 1 个 cluster，count=3
+	if len(events) != 1 || events[0].Count != 3 {
+		t.Errorf("events in time window: expected 1 cluster with count=3, got len=%d", len(events))
+	}
+
+	// 2. 测试尾部采样: 仅采最后 2 行
+	statsTail, eventsTail, err := ScanAndFilterSingleFileWithOptions(
+		context.Background(),
+		logPath,
+		"window-tail.log",
+		[]string{"ERROR"},
+		nil,
+		50,
+		model.SingleFileAIScanOptions{
+			TailLines: 2,
+		},
+	)
+	if err != nil {
+		t.Fatalf("TailLines Scan failed: %v", err)
+	}
+	if statsTail.TotalLinesScanned != 2 {
+		t.Errorf("TotalLinesScanned for tail = %d, expected 2", statsTail.TotalLinesScanned)
+	}
+	if len(eventsTail) != 2 {
+		t.Errorf("eventsTail = %d, expected 2", len(eventsTail))
+	}
+}
+
+

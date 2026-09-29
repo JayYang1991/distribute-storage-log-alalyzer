@@ -239,6 +239,10 @@
     const cancelBtn = document.getElementById("btn-upgrade-cancel");
     if (cancelBtn) cancelBtn.disabled = false;
 
+    if (typeof this.loadUpgradeLogs === "function") {
+      this.loadUpgradeLogs();
+    }
+
     this.openModal("modal-upgrade");
   },
 
@@ -1221,6 +1225,28 @@
     const enabledEl = document.getElementById("noise-edit-enabled");
     if (enabledEl) enabledEl.checked = true;
 
+    // 权限检测与提示横幅
+    const canDirect = (this.currentUser?.role === 'admin' || (typeof this.hasPermission === 'function' && this.hasPermission('noise:add')));
+    const noticeEl = document.getElementById("noise-edit-perm-notice");
+    const saveBtn = document.getElementById("btn-save-noise-rule");
+    if (noticeEl) {
+      if (canDirect) {
+        noticeEl.innerHTML = `<div style="padding: 8px 12px; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.3); border-radius: 6px; color: #10b981; display: flex; align-items: center; gap: 8px;">
+          <span>🛡️</span>
+          <span><strong>直接生效权限：</strong>您拥有直接添加/更新误报规则权限，保存后将直接注入生产规则库热加载生效。</span>
+        </div>`;
+      } else {
+        noticeEl.innerHTML = `<div style="padding: 8px 12px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.3); border-radius: 6px; color: #f59e0b; display: flex; align-items: center; gap: 8px;">
+          <span>📋</span>
+          <span><strong>需管理员审核：</strong>您当前账户无直接修改生产规则库权限，提交后将生成<strong>待审核提案</strong>，经管理员审核批准后正式生效。</span>
+        </div>`;
+      }
+    }
+    if (saveBtn) {
+      saveBtn.disabled = false;
+      saveBtn.textContent = canDirect ? "直接保存生效" : "提交管理员审核";
+    }
+
     this.onNoiseMatchTypeChange();
     this.openModal("modal-ai-noise-edit");
   },
@@ -1266,8 +1292,9 @@
     };
 
     const btn = document.getElementById("btn-save-noise-rule");
+    const canDirect = (this.currentUser?.role === 'admin' || (typeof this.hasPermission === 'function' && this.hasPermission('noise:add')));
     btn.disabled = true;
-    btn.textContent = "保存中...";
+    btn.textContent = canDirect ? "正在直接生效..." : "正在提交审核...";
 
     try {
       const res = await this.api("/api/ai/noise", "POST", payload);
@@ -1277,25 +1304,42 @@
       const data = await res.json();
       this.closeModal("modal-ai-noise-edit");
 
-      // 更新前端本地缓存
-      if (!this._currentKnowledgeData) this._currentKnowledgeData = {};
-      if (!this._currentKnowledgeData.noise_rules) this._currentKnowledgeData.noise_rules = [];
-      const idx = this._currentKnowledgeData.noise_rules.findIndex(item => item.id === data.rule.id);
-      if (idx >= 0) {
-        this._currentKnowledgeData.noise_rules[idx] = data.rule;
+      if (data.direct) {
+        // 更新前端本地缓存
+        if (data.rule) {
+          if (!this._currentKnowledgeData) this._currentKnowledgeData = {};
+          if (!this._currentKnowledgeData.noise_rules) this._currentKnowledgeData.noise_rules = [];
+          const idx = this._currentKnowledgeData.noise_rules.findIndex(item => item.id === data.rule.id);
+          if (idx >= 0) {
+            this._currentKnowledgeData.noise_rules[idx] = data.rule;
+          } else {
+            this._currentKnowledgeData.noise_rules.push(data.rule);
+          }
+        }
+        if (typeof this.loadNoiseRules === 'function') {
+          this.loadNoiseRules();
+        }
+        if (typeof this.showToast === 'function') {
+          this.showToast(data.message || "误报规则保存成功并已生效！", "success");
+        } else {
+          alert("✔ " + (data.message || "误报规则保存成功并已生效！"));
+        }
       } else {
-        this._currentKnowledgeData.noise_rules.push(data.rule);
+        // 需管理员审核的提案
+        if (typeof this.loadNoiseProposals === 'function') {
+          this.loadNoiseProposals();
+        }
+        if (typeof this.showToast === 'function') {
+          this.showToast(data.message || "已为您提交误报屏蔽申请，待管理员审核通过后生效！", "info");
+        } else {
+          alert("📋 " + (data.message || "已为您提交误报屏蔽申请，待管理员审核通过后生效！"));
+        }
       }
-      if (typeof this.loadNoiseRules === 'function') {
-        this.loadNoiseRules();
-      }
-
-      alert("✔ " + (data.message || "误报规则保存成功！"));
     } catch (e) {
       alert("保存规则失败: " + e.message);
     } finally {
       btn.disabled = false;
-      btn.textContent = "保存规则";
+      btn.textContent = canDirect ? "直接保存生效" : "提交管理员审核";
     }
   },
 
@@ -1758,11 +1802,28 @@
     );
   },
 
-  async triggerSingleFileAIDiagnosis(archiveID, filePath, levels = "WARN,ERROR") {
+  async triggerSingleFileAIDiagnosis(archiveID, filePath, levels = "WARN,ERROR", options = null) {
+    const startInput = document.getElementById("single-ai-filter-start");
+    const endInput = document.getElementById("single-ai-filter-end");
+    const tailInput = document.getElementById("single-ai-filter-tail");
+
+    if (options && options.startTime !== undefined && startInput) startInput.value = options.startTime;
+    if (options && options.endTime !== undefined && endInput) endInput.value = options.endTime;
+    if (options && options.tailLines !== undefined && tailInput) tailInput.value = options.tailLines;
+
+    const currentOpts = options || {
+      startTime: (startInput?.value || "").trim(),
+      endTime: (endInput?.value || "").trim(),
+      tailLines: (tailInput?.value || "0").trim()
+    };
+
     this.singleFileAIContext = {
       archiveID,
       filePath,
       levels,
+      options: currentOpts,
+      events: [],
+      chatHistory: [],
       buffer: "",
       stats: null,
       result: null,
@@ -1804,6 +1865,19 @@
     const retryBtn = document.getElementById("btn-single-ai-retry");
     const footerInfo = document.getElementById("single-ai-footer-info");
 
+    // 重置聚类事件区域与 Copilot 对话
+    const eventsCard = document.getElementById("single-ai-events-card");
+    const eventsCount = document.getElementById("single-ai-events-count");
+    const eventsList = document.getElementById("single-ai-events-list");
+    if (eventsCard) eventsCard.style.display = "none";
+    if (eventsCount) eventsCount.innerText = "0";
+    if (eventsList) eventsList.innerHTML = "";
+
+    const chatMessages = document.getElementById("single-ai-chat-messages");
+    if (chatMessages) {
+      chatMessages.innerHTML = `<div style="color: var(--text-dim); text-align: center; padding: 16px 0;">报告生成后，可在此向 AI 追问具体细节或排障命令</div>`;
+    }
+
     if (statTotal) statTotal.innerText = "0";
     if (statWarnError) statWarnError.innerText = "0";
     if (statSuppressed) statSuppressed.innerText = "0";
@@ -1832,7 +1906,10 @@
 
     try {
       const token = localStorage.getItem("token") || "";
-      const url = `/api/reports/ai-stream-file?archive_id=${encodeURIComponent(archiveID)}&file_path=${encodeURIComponent(filePath)}&levels=${encodeURIComponent(levels)}&token=${encodeURIComponent(token)}`;
+      let url = `/api/reports/ai-stream-file?archive_id=${encodeURIComponent(archiveID)}&file_path=${encodeURIComponent(filePath)}&levels=${encodeURIComponent(levels)}&token=${encodeURIComponent(token)}`;
+      if (currentOpts.startTime) url += `&start_time=${encodeURIComponent(currentOpts.startTime)}`;
+      if (currentOpts.endTime) url += `&end_time=${encodeURIComponent(currentOpts.endTime)}`;
+      if (currentOpts.tailLines && currentOpts.tailLines !== "0") url += `&tail_lines=${encodeURIComponent(currentOpts.tailLines)}`;
 
       const response = await fetch(url, {
         headers: {
@@ -1893,6 +1970,9 @@
               if (statusText) {
                 statusText.innerText = `三阶段流水线: ① 误报规则过滤消除 ${suppressedNoise} 条 (${noiseRate}) -> ② Drain 聚类提炼 ${clusterCount} 组核心模式 -> ③ 正在送入大模型深度推演...`;
               }
+            } else if (ev.type === "events" && Array.isArray(ev.events)) {
+              this.singleFileAIContext.events = ev.events;
+              this.renderSingleFileEvents(ev.events);
             } else if (ev.type === "llm_start") {
               this.singleFileAIContext.isExternal = !!ev.is_external;
               this.singleFileAIContext.llmInfo = ev;
@@ -1951,6 +2031,11 @@
             } else if (ev.type === "done" && ev.result) {
               const res = ev.result;
               this.singleFileAIContext.result = res;
+              const eventsList = ev.events || res.events;
+              if (Array.isArray(eventsList) && (!this.singleFileAIContext.events || this.singleFileAIContext.events.length === 0)) {
+                this.singleFileAIContext.events = eventsList;
+                this.renderSingleFileEvents(eventsList);
+              }
               const isExternal = ev.is_external || this.singleFileAIContext.isExternal;
               const promptText = ev.prompt || this.singleFileAIContext.llmInfo?.prompt || "";
               let finalContent = ev.final_content || res.content || (res.ai_analysis && res.ai_analysis.raw_markdown) || buffer;
@@ -2118,8 +2203,266 @@
     this.triggerSingleFileAIDiagnosis(
       this.singleFileAIContext.archiveID,
       this.singleFileAIContext.filePath,
-      this.singleFileAIContext.levels || "WARN,ERROR"
+      this.singleFileAIContext.levels || "WARN,ERROR",
+      this.singleFileAIContext.options
     );
+  },
+
+  applySingleFileFilters() {
+    if (!this.singleFileAIContext || !this.singleFileAIContext.archiveID || !this.singleFileAIContext.filePath) {
+      return;
+    }
+    const startTime = (document.getElementById("single-ai-filter-start")?.value || "").trim();
+    const endTime = (document.getElementById("single-ai-filter-end")?.value || "").trim();
+    const tailLines = (document.getElementById("single-ai-filter-tail")?.value || "0").trim();
+
+    this.triggerSingleFileAIDiagnosis(
+      this.singleFileAIContext.archiveID,
+      this.singleFileAIContext.filePath,
+      this.singleFileAIContext.levels || "WARN,ERROR",
+      { startTime, endTime, tailLines }
+    );
+  },
+
+  renderSingleFileEvents(events) {
+    const cardEl = document.getElementById("single-ai-events-card");
+    const countEl = document.getElementById("single-ai-events-count");
+    const listEl = document.getElementById("single-ai-events-list");
+    if (!cardEl || !listEl) return;
+
+    if (!events || events.length === 0) {
+      cardEl.style.display = "none";
+      listEl.innerHTML = "";
+      return;
+    }
+
+    cardEl.style.display = "block";
+    if (countEl) countEl.innerText = events.length;
+
+    listEl.innerHTML = events.map((ev, idx) => {
+      let badgeHTML = "";
+      if (ev.anomaly_type === "SURGE") {
+        badgeHTML = `<span class="badge" style="background: rgba(239, 68, 68, 0.15); color: #ef4444; border: 1px solid rgba(239, 68, 68, 0.3);">💥 突发雪崩 (${ev.burst_velocity || 0}次/分)</span>`;
+      } else if (ev.anomaly_type === "EMERGING") {
+        badgeHTML = `<span class="badge" style="background: rgba(245, 158, 11, 0.15); color: #f59e0b; border: 1px solid rgba(245, 158, 11, 0.3);">⚠️ 首发涌现</span>`;
+      } else {
+        badgeHTML = `<span class="badge" style="background: rgba(107, 114, 128, 0.15); color: #9ca3af; border: 1px solid rgba(107, 114, 128, 0.3);">常态分布</span>`;
+      }
+
+      const levelColor = (ev.level === "ERROR" || ev.level === "FATAL" || ev.level === "CRITICAL") ? "#ef4444" : "#f59e0b";
+      const lineSpan = ev.last_line && ev.last_line > ev.line_number
+        ? `L${ev.line_number}-L${ev.last_line}`
+        : `L${ev.line_number}`;
+
+      const samplePreview = this.escape(ev.template || ev.content || "").replace(/&lt;\*&gt;|<\*>/g, '<strong style="color: #60a5fa;">&lt;*&gt;</strong>');
+
+      return `
+        <div style="display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; background: rgba(0, 0, 0, 0.2); border: 1px solid var(--border-color); border-radius: 4px; font-size: 12px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;">
+            <div style="display: flex; align-items: center; gap: 6px;">
+              <span class="badge" style="background: ${levelColor}22; color: ${levelColor}; border: 1px solid ${levelColor}55; font-weight: bold;">${this.escape(ev.level || "ERR")}</span>
+              ${badgeHTML}
+              <button type="button" class="btn btn-xs btn-outline-info" onclick="app.drillDownSingleFileLine(${ev.line_number})" title="一键下钻穿透到日志实际位置" style="padding: 1px 7px; font-size: 11px; font-family: monospace;">📍 ${lineSpan}</button>
+              <span style="color: var(--text-dim); font-size: 11px;">(频次: <strong style="color: var(--text-primary);">${ev.count || 1}</strong> 次)</span>
+            </div>
+            <div style="display: flex; align-items: center; gap: 6px;">
+              <span style="color: var(--text-dim); font-size: 11px; font-family: monospace;">${this.escape(ev.timestamp || "")}</span>
+              <button type="button" class="btn btn-xs btn-outline-warning" onclick="app.quickSuppressSingleFileEvent(${idx})" title="将此异常特征一键录入误报白名单，未来分析中自动屏蔽" style="padding: 1px 8px; font-size: 11px;">🛡️ 标记误报</button>
+            </div>
+          </div>
+          <div style="font-family: monospace; font-size: 11px; color: var(--text-secondary); word-break: break-all; margin-top: 2px; line-height: 1.4; max-height: 60px; overflow-y: auto;">
+            ${samplePreview}
+          </div>
+        </div>
+      `;
+    }).join("");
+  },
+
+  toggleSingleAIEventsList() {
+    const listEl = document.getElementById("single-ai-events-list");
+    const iconEl = document.getElementById("single-ai-events-toggle-icon");
+    if (!listEl) return;
+    const isHidden = listEl.style.display === "none";
+    listEl.style.display = isHidden ? "flex" : "none";
+    if (iconEl) iconEl.innerText = isHidden ? "▼ 收起" : "▶ 展开";
+  },
+
+  drillDownSingleFileLine(lineNo) {
+    if (!this.singleFileAIContext || !this.singleFileAIContext.archiveID || !this.singleFileAIContext.filePath) return;
+    const archiveID = this.singleFileAIContext.archiveID;
+    const filePath = this.singleFileAIContext.filePath;
+    if (typeof this.viewFiles === "function") {
+      this.viewFiles(archiveID, filePath, lineNo);
+    } else if (typeof app.viewFiles === "function") {
+      app.viewFiles(archiveID, filePath, lineNo);
+    }
+  },
+
+  quickSuppressSingleFileEvent(idx) {
+    const ev = (this.singleFileAIContext?.events || [])[idx];
+    if (!ev) return;
+    const filePath = this.singleFileAIContext.filePath || "";
+    let pattern = (ev.template || ev.content || "").trim();
+    if (pattern.includes("\n")) {
+      pattern = pattern.split("\n")[0].trim();
+    }
+    this.openAddNoiseModal({
+      filePath: filePath,
+      pattern: pattern,
+      reason: `单文件[${filePath}]自动标记误报 (聚类模式: L${ev.line_number})`
+    });
+  },
+
+  async sendSingleFileCopilotChat() {
+    const inputEl = document.getElementById("single-ai-chat-input");
+    const sendBtn = document.getElementById("btn-single-ai-chat-send");
+    const msgContainer = document.getElementById("single-ai-chat-messages");
+    if (!inputEl || !this.singleFileAIContext) return;
+
+    const question = inputEl.value.trim();
+    if (!question) return;
+
+    inputEl.value = "";
+    if (sendBtn) sendBtn.disabled = true;
+
+    if (!this.singleFileAIContext.chatHistory) {
+      this.singleFileAIContext.chatHistory = [];
+    }
+
+    this.singleFileAIContext.chatHistory.push({ role: "user", content: question });
+
+    if (msgContainer.children.length === 1 && msgContainer.innerText.includes("报告生成后")) {
+      msgContainer.innerHTML = "";
+    }
+
+    const assistantMsgId = "copilot-msg-ai-" + Date.now();
+
+    const userDiv = document.createElement("div");
+    userDiv.style.alignSelf = "flex-end";
+    userDiv.style.maxWidth = "85%";
+    userDiv.style.padding = "8px 12px";
+    userDiv.style.borderRadius = "8px 8px 0 8px";
+    userDiv.style.background = "#4f46e5";
+    userDiv.style.color = "#ffffff";
+    userDiv.style.lineHeight = "1.5";
+    userDiv.innerHTML = `<strong>👤 追问:</strong> ${this.escape(question)}`;
+    msgContainer.appendChild(userDiv);
+
+    const aiDiv = document.createElement("div");
+    aiDiv.id = assistantMsgId;
+    aiDiv.style.alignSelf = "flex-start";
+    aiDiv.style.maxWidth = "90%";
+    aiDiv.style.padding = "8px 12px";
+    aiDiv.style.borderRadius = "8px 8px 8px 0";
+    aiDiv.style.background = "var(--bg-primary)";
+    aiDiv.style.border = "1px solid var(--border-color)";
+    aiDiv.style.lineHeight = "1.6";
+    aiDiv.innerHTML = `<strong>🤖 AI 专家:</strong> <span class="ai-streaming-cursor"></span>`;
+    msgContainer.appendChild(aiDiv);
+    msgContainer.scrollTop = msgContainer.scrollHeight;
+
+    const token = localStorage.getItem("token") || "";
+    let aiBuffer = "";
+
+    try {
+      const payload = {
+        archive_id: this.singleFileAIContext.archiveID,
+        file_path: this.singleFileAIContext.filePath,
+        question: question,
+        history: this.singleFileAIContext.chatHistory.slice(0, -1),
+        context_summary: (this.singleFileAIContext.finalContent || this.singleFileAIContext.buffer || "").slice(0, 1500)
+      };
+
+      const res = await fetch(`/api/reports/ai-stream-file/chat?token=${encodeURIComponent(token)}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": token ? `Bearer ${token}` : ""
+        },
+        body: JSON.stringify(payload)
+      });
+
+      if (!res.ok) {
+        throw new Error(await res.text());
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let partialLine = "";
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        const text = decoder.decode(value, { stream: true });
+        const lines = (partialLine + text).split("\n");
+        partialLine = lines.pop();
+
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed || !trimmed.startsWith("data: ")) continue;
+          const dataStr = trimmed.substring(6).trim();
+          if (dataStr === "[DONE]") break;
+
+          try {
+            const ev = JSON.parse(dataStr);
+            if (ev.type === "chunk" && ev.chunk) {
+              aiBuffer += ev.chunk;
+              aiDiv.innerHTML = `<strong>🤖 AI 专家:</strong> ` + this.formatMarkdown(aiBuffer) + `<span class="ai-streaming-cursor"></span>`;
+              msgContainer.scrollTop = msgContainer.scrollHeight;
+            } else if (ev.type === "error") {
+              aiBuffer += `\n❌ 追问失败: ${ev.error}`;
+              aiDiv.innerHTML = `<strong>🤖 AI 专家:</strong> ` + this.formatMarkdown(aiBuffer);
+            }
+          } catch (e) {
+            // ignore non-json
+          }
+        }
+      }
+
+      aiDiv.innerHTML = `<strong>🤖 AI 专家:</strong> ` + this.formatMarkdown(aiBuffer);
+      this.singleFileAIContext.chatHistory.push({ role: "assistant", content: aiBuffer });
+    } catch (err) {
+      aiDiv.innerHTML = `<strong>🤖 AI 专家:</strong> <span style="color: #ef4444;">❌ 追问请求失败: ${this.escape(err.message)}</span>`;
+    } finally {
+      if (sendBtn) sendBtn.disabled = false;
+      msgContainer.scrollTop = msgContainer.scrollHeight;
+    }
+  },
+
+  exportSingleFileReportMarkdown() {
+    if (!this.singleFileAIContext) {
+      alert("当前暂无可导出的推演报告");
+      return;
+    }
+    const filePath = this.singleFileAIContext.filePath || "unknown.log";
+    const archiveID = this.singleFileAIContext.archiveID || "";
+    const s = this.singleFileAIContext.stats || {};
+    const finalContent = this.singleFileAIContext.finalContent || this.singleFileAIContext.buffer || "(暂无分析内容)";
+
+    const header = [
+      `# 单日志文件 AI 智能深度分析与根因推演事故报告`,
+      `- **目标日志**: \`${filePath}\``,
+      `- **所属归档**: \`${archiveID}\``,
+      `- **扫描行数**: ${(s.total_lines_scanned || s.totalLines || 0).toLocaleString()} 行 (耗时: ${s.duration_ms || s.scanDurationMs || 0} ms)`,
+      `- **检出告警**: ${(s.matched_level_lines || s.matchedWarnError || 0).toLocaleString()} 行`,
+      `- **白名单消噪**: ${(s.suppressed_noises || s.suppressedNoise || 0).toLocaleString()} 行 (消噪率: ${(s.noise_suppression_rate || 0).toFixed(1)}%)`,
+      `- **提炼核心聚类**: ${(s.filtered_core_lines || s.clusterCount || 0).toLocaleString()} 类`,
+      `- **报告导出时间**: ${new Date().toLocaleString()}`,
+      `\n---\n`
+    ].join("\n");
+
+    const fullMarkdown = header + "\n" + finalContent;
+    const blob = new Blob([fullMarkdown], { type: "text/markdown;charset=utf-8" });
+    const blobURL = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const baseName = filePath.split("/").pop() || "log";
+    a.download = `${baseName}_ai_diagnosis_report.md`;
+    a.href = blobURL;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(blobURL);
   },
 
   toggleSingleFileAIMaximize() {

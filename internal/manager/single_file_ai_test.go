@@ -1,6 +1,8 @@
 package manager
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -421,4 +423,114 @@ func TestAISingleFileStream_ExternalLLMInteraction(t *testing.T) {
 		t.Errorf("done 帧未能正确解析 suggested_actions")
 	}
 }
+
+// TestAISingleFileStream_OptionsAndChat 验证选项过滤与 Copilot 对话追问接口
+func TestAISingleFileStream_OptionsAndChat(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("", "single_file_ai_chat_test_*")
+	if err != nil {
+		t.Fatalf("创建临时目录失败: %v", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"建议立即检查数据库连接池配置与网络延迟。\"}}]}\n\n"))
+		if flusher != nil {
+			flusher.Flush()
+		}
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}))
+	defer mockServer.Close()
+
+	cfg := config.DefaultConfig()
+	cfg.DataDir = tmpDir
+	cfg.AI = model.AIConfig{
+		Enabled:  true,
+		Provider: "openai",
+		BaseURL:  mockServer.URL,
+		APIKey:   "sk-mock",
+		Model:    "deepseek-chat",
+	}
+
+	st, err := store.NewStore(cfg)
+	if err != nil {
+		t.Fatalf("创建存储失败: %v", err)
+	}
+	defer st.Close()
+
+	srv := NewServer(cfg, st, http.Dir(tmpDir))
+
+	adminToken := "test-admin-chat-token"
+	srv.sessions.Store(adminToken, "admin")
+	_ = st.SaveUser(&model.User{Username: "admin", Role: model.RoleAdmin})
+
+	// 准备日志
+	archiveID := "arc-tail-chat"
+	extractDir := filepath.Join(tmpDir, "extracted", archiveID)
+	_ = os.MkdirAll(extractDir, 0755)
+
+	logRel := "test-app.log"
+	logFull := filepath.Join(extractDir, logRel)
+	logLines := []string{
+		"2026-09-28 10:00:00 INFO: app start",
+		"2026-09-28 10:00:01 ERROR: initial setup error 1",
+		"2026-09-28 10:00:02 ERROR: database timeout error 2",
+		"2026-09-28 10:00:03 ERROR: database timeout error 3",
+	}
+	_ = os.WriteFile(logFull, []byte(strings.Join(logLines, "\n")+"\n"), 0644)
+
+	_ = st.SaveArchive(&model.LogArchive{
+		ID:          archiveID,
+		Filename:    "test-app.tar.gz",
+		ExtractPath: extractDir,
+		Status:      "ready",
+	})
+
+	// 1. 测试带 tail_lines 的流式分析，验证 events 帧推送
+	streamURL := fmt.Sprintf("/api/reports/ai-stream-file?archive_id=%s&file_path=%s&tail_lines=2&token=%s", archiveID, logRel, adminToken)
+	streamReq := httptest.NewRequest(http.MethodGet, streamURL, nil)
+	streamW := httptest.NewRecorder()
+	srv.handleAISingleFileStream(streamW, streamReq)
+
+	if streamW.Code != http.StatusOK {
+		t.Fatalf("handleAISingleFileStream failed: code=%d, body=%s", streamW.Code, streamW.Body.String())
+	}
+	streamResp := streamW.Body.String()
+	if !strings.Contains(streamResp, `"type":"events"`) {
+		t.Errorf("缺少 type:events 帧: %s", streamResp)
+	}
+	if !strings.Contains(streamResp, `"type":"done"`) {
+		t.Errorf("缺少 type:done 帧: %s", streamResp)
+	}
+
+	// 2. 测试 Copilot Chat 对话追问
+	chatReqBody := model.SingleFileAIChatRequest{
+		ArchiveID:      archiveID,
+		FilePath:       logRel,
+		Question:       "为什么会出现 database timeout 报错？",
+		ContextSummary: "日志末尾存在多次 database timeout 异常",
+	}
+	jsonBytes, _ := json.Marshal(chatReqBody)
+
+	chatReq := httptest.NewRequest(http.MethodPost, "/api/reports/ai-stream-file/chat?token="+adminToken, bytes.NewReader(jsonBytes))
+	chatW := httptest.NewRecorder()
+	srv.handleAISingleFileChat(chatW, chatReq)
+
+	if chatW.Code != http.StatusOK {
+		t.Fatalf("handleAISingleFileChat failed: code=%d, body=%s", chatW.Code, chatW.Body.String())
+	}
+
+	chatResp := chatW.Body.String()
+	if !strings.Contains(chatResp, "建议立即检查数据库连接池配置与网络延迟") {
+		t.Errorf("Copilot 追问回复未包含预期内容: %s", chatResp)
+	}
+	if !strings.Contains(chatResp, `"type":"done"`) {
+		t.Errorf("Copilot 追问回复缺少 done 帧: %s", chatResp)
+	}
+}
+
 

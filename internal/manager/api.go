@@ -3,6 +3,7 @@ package manager
 import (
 	"bytes"
 	"context"
+	"crypto/md5"
 	"crypto/rand"
 	"encoding/csv"
 	"encoding/hex"
@@ -11,6 +12,7 @@ import (
 	"io"
 	"log"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -189,6 +191,14 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/agent/install.sh", s.handleAgentInstallScript)
 	mux.HandleFunc("/api/system/backup", s.handleSystemBackup)
 	mux.HandleFunc("/api/system/upgrade", s.handleSystemUpgrade)
+	mux.HandleFunc("/api/system/upgrade/logs", s.handleSystemUpgradeLogs)
+	mux.HandleFunc("/api/system/upgrade/logs/detail", s.handleSystemUpgradeLogDetail)
+
+	// 操作审计日志
+	mux.HandleFunc("/api/audit/logs", s.handleAuditLogs)
+	mux.HandleFunc("/api/audit/modules", s.handleAuditModules)
+	mux.HandleFunc("/api/audit/export", s.handleAuditExport)
+	mux.HandleFunc("/api/audit/clear", s.handleAuditClear)
 
 	// 日志归档管理
 	mux.HandleFunc("/api/archives", s.handleArchives)
@@ -223,6 +233,7 @@ func (s *Server) Start(ctx context.Context) error {
 	// AI 大模型智能根因诊断与专有知识库
 	mux.HandleFunc("/api/reports/ai-stream/", s.handleAIDiagnosisStream)
 	mux.HandleFunc("/api/reports/ai-stream-file", s.handleAISingleFileStream)
+	mux.HandleFunc("/api/reports/ai-stream-file/chat", s.handleAISingleFileChat)
 	mux.HandleFunc("/api/reports/ai-stream-workflow", s.handleAIWorkflowStream)
 	mux.HandleFunc("/api/reports/ai-copilot/stream", s.handleAICopilotStream)
 	mux.HandleFunc("/api/reports/ai-copilot/history", s.handleAICopilotHistory)
@@ -232,6 +243,8 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/ai/workflows", s.handleAIWorkflows)
 	mux.HandleFunc("/api/ai/workflows/examples", s.handleAIWorkflowExamples)
 	mux.HandleFunc("/api/ai/noise", s.handleAINoise)
+	mux.HandleFunc("/api/ai/noise/proposals", s.handleAINoiseProposals)
+	mux.HandleFunc("/api/ai/noise/proposals/review", s.handleAINoiseProposalReview)
 	mux.HandleFunc("/api/ai/noise/template", s.handleAINoiseTemplate)
 	mux.HandleFunc("/api/ai/noise/export", s.handleAINoiseTemplate)
 	mux.HandleFunc("/api/ai/noise/import", s.handleAINoiseImport)
@@ -410,9 +423,84 @@ func (s *Server) authenticate(r *http.Request) (*model.User, error) {
 	return nil, fmt.Errorf("登录会话已过期，请重新登录")
 }
 
+// ================= 客户端元数据与审计助手 =================
+
+func getClientIP(r *http.Request) string {
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		parts := strings.Split(xff, ",")
+		if len(parts) > 0 {
+			ip := strings.TrimSpace(parts[0])
+			if ip != "" {
+				return ip
+			}
+		}
+	}
+	if xri := r.Header.Get("X-Real-IP"); xri != "" {
+		return strings.TrimSpace(xri)
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err == nil && host != "" {
+		return host
+	}
+	return r.RemoteAddr
+}
+
+func parseFlexTime(s string) (time.Time, error) {
+	s = strings.TrimSpace(s)
+	formats := []string{
+		time.RFC3339,
+		"2006-01-02 15:04:05",
+		"2006-01-02T15:04:05",
+		"2006-01-02 15:04",
+		"2006-01-02",
+		"2006/01/02 15:04:05",
+		"2006/01/02",
+	}
+	for _, f := range formats {
+		if t, err := time.ParseInLocation(f, s, time.Local); err == nil {
+			return t, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("无法解析时间: %s", s)
+}
+
+// RecordAuditLog 记录一条用户变更类操作审计日志
+func (s *Server) RecordAuditLog(r *http.Request, user *model.User, module, action, targetID, targetDesc, detail, status, errorMsg string, durationMs int64) {
+	username := "anonymous"
+	userRole := "guest"
+	if user != nil {
+		username = user.Username
+		userRole = user.Role
+	}
+	clientIP := getClientIP(r)
+	userAgent := r.UserAgent()
+
+	logItem := &model.AuditLog{
+		ID:         fmt.Sprintf("audit_%d_%d", time.Now().UnixNano(), time.Now().Nanosecond()%10000),
+		Timestamp:  time.Now(),
+		Username:   username,
+		UserRole:   userRole,
+		ClientIP:   clientIP,
+		UserAgent:  userAgent,
+		Module:     module,
+		Action:     action,
+		TargetID:   targetID,
+		TargetDesc: targetDesc,
+		Detail:     detail,
+		Status:     status,
+		ErrorMsg:   errorMsg,
+		DurationMs: durationMs,
+	}
+
+	if err := s.store.SaveAuditLog(logItem); err != nil {
+		log.Printf("⚠️ 记录审计日志失败: %v", err)
+	}
+}
+
 // ================= 认证接口 =================
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	startTime := time.Now()
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -428,16 +516,19 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	user, err := s.store.GetUserByUsername(req.Username)
 	if err != nil || user == nil {
+		s.RecordAuditLog(r, nil, "认证授权", "用户登录", req.Username, fmt.Sprintf("用户 %s 登录失败", req.Username), "用户名不存在", "failed", "用户名或密码错误", time.Since(startTime).Milliseconds())
 		http.Error(w, "用户名或密码错误", http.StatusUnauthorized)
 		return
 	}
 
 	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(req.Password)); err != nil {
+		s.RecordAuditLog(r, user, "认证授权", "用户登录", req.Username, fmt.Sprintf("用户 %s 登录密码错误", req.Username), "密码校验失败", "failed", "用户名或密码错误", time.Since(startTime).Milliseconds())
 		http.Error(w, "用户名或密码错误", http.StatusUnauthorized)
 		return
 	}
 
 	if user.Status != "active" {
+		s.RecordAuditLog(r, user, "认证授权", "用户登录", req.Username, fmt.Sprintf("被禁用用户 %s 尝试登录", req.Username), "账号已被禁用", "failed", "该用户已被禁用", time.Since(startTime).Milliseconds())
 		http.Error(w, "该用户已被禁用", http.StatusForbidden)
 		return
 	}
@@ -471,6 +562,8 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	sanitized := *user
 	sanitized.PasswordHash = ""
 
+	s.RecordAuditLog(r, user, "认证授权", "用户登录", user.Username, fmt.Sprintf("用户 %s 成功登录系统", user.Username), fmt.Sprintf("角色: %s", user.Role), "success", "", time.Since(startTime).Milliseconds())
+
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"token": token,
@@ -479,6 +572,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	currentUser, _ := s.authenticate(r)
 	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if token == "" {
 		if cookie, err := r.Cookie("session_token"); err == nil {
@@ -494,10 +588,18 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		Value:    "",
 		Path:     "/",
 		MaxAge:   -1,
-		Expires:  time.Unix(0, 0),
 		HttpOnly: true,
 	})
-	w.WriteHeader(http.StatusOK)
+
+	if currentUser != nil {
+		s.RecordAuditLog(r, currentUser, "认证授权", "退出登录", currentUser.Username, fmt.Sprintf("用户 %s 退出系统登录", currentUser.Username), "", "success", "", 0)
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"status":  "ok",
+		"message": "已成功登出",
+	})
 }
 
 func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
@@ -599,6 +701,11 @@ func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = s.store.EnsureUserDirectories(req.Username)
 
+		s.RecordAuditLog(r, currentUser, "用户管理", "创建用户", newUser.Username,
+			fmt.Sprintf("创建新用户 %s (%s)", newUser.Username, newUser.Role),
+			fmt.Sprintf("角色: %s, 配额: %d, 权限数: %d", newUser.Role, newUser.SpaceQuotaBytes, len(newUser.Permissions)),
+			"success", "", 0)
+
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(newUser)
 	default:
@@ -699,6 +806,12 @@ func (s *Server) handleUserItem(w http.ResponseWriter, r *http.Request) {
 		user.UpdatedAt = time.Now()
 
 		_ = s.store.SaveUser(user)
+
+		s.RecordAuditLog(r, currentUser, "用户管理", "修改用户", targetUsername,
+			fmt.Sprintf("修改用户 %s 资料", targetUsername),
+			fmt.Sprintf("角色: %s, 状态: %s, 配额: %d, 权限数: %d", user.Role, user.Status, user.SpaceQuotaBytes, len(user.Permissions)),
+			"success", "", 0)
+
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(user)
 
@@ -716,6 +829,11 @@ func (s *Server) handleUserItem(w http.ResponseWriter, r *http.Request) {
 			}
 			return true
 		})
+
+		s.RecordAuditLog(r, currentUser, "用户管理", "删除用户", targetUsername,
+			fmt.Sprintf("删除用户 %s", targetUsername),
+			"", "success", "", 0)
+
 		w.WriteHeader(http.StatusOK)
 	default:
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -822,6 +940,9 @@ func (s *Server) handleUserChangePassword(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	s.RecordAuditLog(r, currentUser, "用户管理", "修改密码", targetUsername,
+		fmt.Sprintf("修改用户 %s 的密码", targetUsername), "", "success", "", 0)
+
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"status":  "ok",
@@ -915,6 +1036,10 @@ func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		s.RecordAuditLog(r, currentUser, "node", "add", newNode.ID, newNode.Name,
+			fmt.Sprintf("地址: %s:%d, 挂载点: %s, 磁盘: %s", newNode.IP, newNode.Port, newNode.MountPoint, newNode.DiskDevice),
+			"success", "", 0)
+
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(newNode)
 
@@ -949,8 +1074,13 @@ func (s *Server) handleNodeItem(w http.ResponseWriter, r *http.Request) {
 
 	if r.Method == http.MethodDelete {
 		originNode, _ := s.store.GetNode(id)
+		nodeName := id
+		if originNode != nil && originNode.Name != "" {
+			nodeName = originNode.Name
+		}
 		_ = s.store.DecommissionNode(id)
 		_, _ = s.store.ResolveAlarm(id, model.AlarmTypeNodeOffline)
+		s.RecordAuditLog(r, currentUser, "node", "delete", id, nodeName, "下线并注销节点", "success", "", 0)
 		if originNode != nil && originNode.IP != "" && originNode.Port > 0 {
 			go func(ip string, port int, token string) {
 				decomURL := fmt.Sprintf("http://%s:%d/api/worker/decommission", ip, port)
@@ -1078,6 +1208,10 @@ func (s *Server) handleRemoveNode(w http.ResponseWriter, r *http.Request, nodeID
 			}(originNode.IP, originNode.Port, s.cfg.ClusterToken)
 		}
 
+		currentUser, _ := s.authenticate(r)
+		s.RecordAuditLog(r, currentUser, "node", "remove_migrate", nodeID, originNode.Name,
+			fmt.Sprintf("迁移 %d 个日志包至节点 %s", migratedCount, req.TargetNodeID), "success", "", 0)
+
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"status":         "ok",
@@ -1114,6 +1248,10 @@ func (s *Server) handleRemoveNode(w http.ResponseWriter, r *http.Request, nodeID
 			}(originNode.IP, originNode.Port, s.cfg.ClusterToken)
 		}
 
+		currentUser, _ := s.authenticate(r)
+		s.RecordAuditLog(r, currentUser, "node", "remove_delete", nodeID, originNode.Name,
+			fmt.Sprintf("彻底注销节点并删除关联 %d 个日志包", len(archives)), "success", "", 0)
+
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"status":  "ok",
@@ -1137,6 +1275,11 @@ func (s *Server) handleRemoveNode(w http.ResponseWriter, r *http.Request, nodeID
 				}
 			}(originNode.IP, originNode.Port, s.cfg.ClusterToken)
 		}
+
+		currentUser, _ := s.authenticate(r)
+		s.RecordAuditLog(r, currentUser, "node", "remove_retain", nodeID, originNode.Name,
+			fmt.Sprintf("从集群注销节点并保留物理存储 %d 个日志包", len(archives)), "success", "", 0)
+
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"status":  "ok",
@@ -1956,6 +2099,10 @@ func (s *Server) handleUploadArchive(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = s.store.SaveArchive(archive)
 
+	s.RecordAuditLog(r, currentUser, "archive", "upload", archiveID, header.Filename,
+		fmt.Sprintf("大小: %d 字节, 分配节点: %s, 标签: %s", header.Size, targetWorker.Name, strings.Join(tags, ",")),
+		"success", "", 0)
+
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(archive)
 }
@@ -2598,6 +2745,9 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		s.RecordAuditLog(r, currentUser, "archive", "update", archive.ID, archive.Filename,
+			fmt.Sprintf("更新标签: %s, 备注: %s", strings.Join(archive.Tags, ","), archive.Remark),
+			"success", "", 0)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(archive)
 		return
@@ -2615,6 +2765,9 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "重新检测分类失败: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
+		s.RecordAuditLog(r, currentUser, "archive", "redetect_category", archive.ID, archive.Filename,
+			fmt.Sprintf("原分类: %s -> 新分类: %s", oldCat, newCat),
+			"success", "", 0)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"status":       "ok",
@@ -2639,6 +2792,8 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "重新诊断失败: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
+		s.RecordAuditLog(r, currentUser, "report", "rediagnose", archive.ID, archive.Filename,
+			"重新触发规则匹配与诊断", "success", "", 0)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(report)
 		return
@@ -2654,6 +2809,8 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 		archive.ErrorMsg = ""
 		_ = s.store.SaveArchive(archive)
 		s.scheduler.DispatchAnalyzeTask(archive)
+		s.RecordAuditLog(r, currentUser, "archive", "retry", archive.ID, archive.Filename,
+			"重新触发解包与分析调度", "success", "", 0)
 
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -2675,9 +2832,14 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if err := s.DeleteArchiveStorageAndMeta(archive); err != nil {
+			s.RecordAuditLog(r, currentUser, "archive", "delete", archive.ID, archive.Filename,
+				"删除归档包及磁盘数据失败: "+err.Error(), "failed", err.Error(), 0)
 			http.Error(w, fmt.Sprintf("清理失败: %v", err), http.StatusInternalServerError)
 			return
 		}
+
+		s.RecordAuditLog(r, currentUser, "archive", "delete", archive.ID, archive.Filename,
+			fmt.Sprintf("彻底清理归档包 (大小: %d 字节)", archive.Size), "success", "", 0)
 
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -3144,6 +3306,10 @@ func (s *Server) handleCategories(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		s.RecordAuditLog(r, currentUser, "category", "add", cat.ID, cat.Name,
+			fmt.Sprintf("探测规则: %s, 备注: %s", cat.DetectPattern, cat.Remark),
+			"success", "", 0)
+
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(cat)
 
@@ -3228,6 +3394,10 @@ func (s *Server) handleCategoryItem(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		s.RecordAuditLog(r, currentUser, "category", "update", existing.ID, existing.Name,
+			fmt.Sprintf("探测规则: %s, 备注: %s", existing.DetectPattern, existing.Remark),
+			"success", "", 0)
+
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(existing)
 
@@ -3249,6 +3419,10 @@ func (s *Server) handleCategoryItem(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, fmt.Sprintf("删除分类失败: %v", err), http.StatusInternalServerError)
 			return
 		}
+
+		s.RecordAuditLog(r, currentUser, "category", "delete", catID, existing.Name,
+			"删除组件分类", "success", "", 0)
+
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 
@@ -3456,6 +3630,12 @@ func (s *Server) handleRules(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+
+		s.RecordAuditLog(r, currentUser, "故障规则", "新增规则", rule.ID,
+			fmt.Sprintf("新增规则 %s (特征: %s)", rule.Name, rule.Pattern),
+			fmt.Sprintf("组件: %s, 级别: %s, 分层: L%d", rule.StorageType, rule.Severity, rule.Layer),
+			"success", "", 0)
+
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(rule)
 	default:
@@ -3545,6 +3725,12 @@ func (s *Server) handleRuleItem(w http.ResponseWriter, r *http.Request) {
 		rule.Suppresses = req.Suppresses
 		rule.UpdatedAt = time.Now()
 		_ = s.store.SaveRule(rule)
+
+		s.RecordAuditLog(r, currentUser, "故障规则", "修改规则", rule.ID,
+			fmt.Sprintf("修改规则 %s (特征: %s)", rule.Name, rule.Pattern),
+			fmt.Sprintf("启用: %v, 组件: %s, 级别: %s, 分层: L%d", rule.Enabled, rule.StorageType, rule.Severity, rule.Layer),
+			"success", "", 0)
+
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(rule)
 
@@ -3570,6 +3756,11 @@ func (s *Server) handleRuleItem(w http.ResponseWriter, r *http.Request) {
 		}
 		rule.UpdatedAt = time.Now()
 		_ = s.store.SaveRule(rule)
+
+		s.RecordAuditLog(r, currentUser, "故障规则", "修改规则", rule.ID,
+			fmt.Sprintf("切换规则 %s 启用状态为 %v", rule.Name, rule.Enabled),
+			"", "success", "", 0)
+
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(rule)
 
@@ -3579,6 +3770,11 @@ func (s *Server) handleRuleItem(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_ = s.store.DeleteRule(ruleID)
+
+		s.RecordAuditLog(r, currentUser, "故障规则", "删除规则", ruleID,
+			fmt.Sprintf("删除规则 %s", ruleID),
+			"", "success", "", 0)
+
 		w.WriteHeader(http.StatusOK)
 	default:
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -4287,6 +4483,10 @@ func (s *Server) handleImportRules(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	s.RecordAuditLog(r, currentUser, "rule", "import", "batch", filename,
+		fmt.Sprintf("导入规则完成: 新增 %d 条, 更新 %d 条, 跳过 %d 条", addedCount, updatedCount, skippedCount),
+		"success", "", 0)
+
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"status":  "ok",
@@ -4326,6 +4526,10 @@ func (s *Server) handleResetDefaultRules(w http.ResponseWriter, r *http.Request)
 	for _, rule := range rules.DefaultPresets() {
 		_ = s.store.SaveRule(rule)
 	}
+
+	s.RecordAuditLog(r, currentUser, "rule", "reset_defaults", "all_preset_rules", "恢复预设规则",
+		"清理废弃规则并重新加载系统默认预设规则", "success", "", 0)
+
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -4349,6 +4553,10 @@ func (s *Server) handleMigrateRules(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("规则自适应升级失败: %v", err), http.StatusInternalServerError)
 		return
 	}
+
+	s.RecordAuditLog(r, currentUser, "rule", "migrate", "adaptive_upgrade", "规则自适应升级",
+		fmt.Sprintf("全量检测 %d 条存量规则，规范化并持久化更新 %d 条规则", total, migrated),
+		"success", "", 0)
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -4410,6 +4618,8 @@ func (s *Server) handleReports(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "重新诊断失败: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
+		s.RecordAuditLog(r, currentUser, "report", "rediagnose", archive.ID, archive.Filename,
+			"重新触发故障诊断", "success", "", 0)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(report)
 		return
@@ -4899,6 +5109,9 @@ func (s *Server) handleClearResolvedAlarms(w http.ResponseWriter, r *http.Reques
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+	s.RecordAuditLog(r, user, "alarm", "clear_resolved", "all_resolved", "已恢复告警",
+		fmt.Sprintf("清理历史已恢复告警 %d 条", count), "success", "", 0)
+
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"message": fmt.Sprintf("已成功清理 %d 条已恢复的历史告警", count),
@@ -4929,6 +5142,7 @@ func (s *Server) handleAlarmItem(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
+			s.RecordAuditLog(r, user, "alarm", "ack", alarmID, "", "确认系统告警", "success", "", 0)
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]string{"message": "告警已标记为已确认"})
 			return
@@ -4937,6 +5151,7 @@ func (s *Server) handleAlarmItem(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
+			s.RecordAuditLog(r, user, "alarm", "resolve", alarmID, "", "手动解除系统告警", "success", "", 0)
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]string{"message": "告警已标记为已解除"})
 			return
@@ -4948,6 +5163,7 @@ func (s *Server) handleAlarmItem(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		s.RecordAuditLog(r, user, "alarm", "delete", alarmID, "", "删除系统告警", "success", "", 0)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{"message": "告警已删除"})
 		return
@@ -4992,6 +5208,12 @@ func (s *Server) handleArchivePin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+
+	pinDesc := "锁定日志包(防自动清理与防误删)"
+	if !req.Pinned {
+		pinDesc = "解除日志包锁定保护"
+	}
+	s.RecordAuditLog(r, currentUser, "archive", "pin", archive.ID, archive.Filename, pinDesc, "success", "", 0)
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(updated)
@@ -5071,6 +5293,11 @@ func (s *Server) handleRetentionSettings(w http.ResponseWriter, r *http.Request)
 			return
 		}
 
+		s.RecordAuditLog(r, currentUser, "system", "retention_update", "retention_config", "生命周期与高水位配置",
+			fmt.Sprintf("保留天数: %d, 高水位: %d%%, 紧急水位: %d%%, 目标水位: %d%%",
+				newCfg.RetentionDays, newCfg.HighWatermarkPercent, newCfg.EmergencyWatermarkPercent, newCfg.TargetWatermarkPercent),
+			"success", "", 0)
+
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(newCfg)
 		return
@@ -5107,6 +5334,8 @@ func (s *Server) handleSystemBackup(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("备份失败: %v", err), http.StatusInternalServerError)
 		return
 	}
+
+	s.RecordAuditLog(r, currentUser, "system", "backup", "snapshot", filename, "导出系统数据库热快照", "success", "", 0)
 }
 
 // handleNodeMaintenance 设置节点维护模式 (Drain / Maintenance Mode)
@@ -5136,12 +5365,14 @@ func (s *Server) handleNodeMaintenance(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	mDesc := "设置节点维护模式(暂停新任务调度)"
 	if req.Maintenance {
 		node.Status = "maintenance"
 		log.Printf("[Maintenance] 管理员 %s 将节点 %s (%s:%d) 置为维护模式 (Drain: 暂停新日志调度分配)",
 			currentUser.Username, node.Name, node.IP, node.Port)
 	} else {
 		node.Status = "online"
+		mDesc = "恢复节点上线(恢复新任务调度)"
 		log.Printf("[Maintenance] 管理员 %s 将节点 %s (%s:%d) 恢复上线 (恢复新日志调度分配)",
 			currentUser.Username, node.Name, node.IP, node.Port)
 	}
@@ -5150,6 +5381,8 @@ func (s *Server) handleNodeMaintenance(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+
+	s.RecordAuditLog(r, currentUser, "node", "maintenance", node.ID, node.Name, mDesc, "success", "", 0)
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(node)
@@ -5264,6 +5497,7 @@ func (s *Server) handleAnalysisTemplates(w http.ResponseWriter, r *http.Request)
 
 // handleSystemUpgrade 管理员上传新版安装包执行一键平滑升级
 func (s *Server) handleSystemUpgrade(w http.ResponseWriter, r *http.Request) {
+	startTime := time.Now()
 	currentUser, err := s.authenticate(r)
 	if err != nil || currentUser == nil || currentUser.Role != model.RoleAdmin {
 		http.Error(w, "仅系统管理员可执行在线平滑升级", http.StatusForbidden)
@@ -5303,8 +5537,15 @@ func (s *Server) handleSystemUpgrade(w http.ResponseWriter, r *http.Request) {
 	targetBin, err := extractUpgradeBinary(tempDir, header.Filename, file)
 	if err != nil {
 		_ = os.RemoveAll(tempDir)
+		s.RecordAuditLog(r, currentUser, "系统升级", "平滑升级系统", header.Filename, "校验安装包", "升级包校验失败: "+err.Error(), "failed", err.Error(), time.Since(startTime).Milliseconds())
 		http.Error(w, "升级包校验失败: "+err.Error(), http.StatusBadRequest)
 		return
+	}
+
+	// 计算目标程序二进制 MD5 校验码
+	var packageMD5 string
+	if binBytes, readErr := os.ReadFile(targetBin); readErr == nil {
+		packageMD5 = fmt.Sprintf("%x", md5.Sum(binBytes))
 	}
 
 	currentBin := getSystemInstallBinPath()
@@ -5317,6 +5558,7 @@ func (s *Server) handleSystemUpgrade(w http.ResponseWriter, r *http.Request) {
 	if err := copyFile(targetBin, tmpBin); err != nil {
 		_ = os.Remove(tmpBin)
 		_ = os.RemoveAll(tempDir)
+		s.RecordAuditLog(r, currentUser, "系统升级", "平滑升级系统", header.Filename, "写入目标程序", "写入程序失败: "+err.Error(), "failed", err.Error(), time.Since(startTime).Milliseconds())
 		http.Error(w, "写入目标程序目录失败: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -5334,6 +5576,7 @@ func (s *Server) handleSystemUpgrade(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = os.Remove(tmpBin)
 		_ = os.RemoveAll(tempDir)
+		s.RecordAuditLog(r, currentUser, "系统升级", "平滑升级系统", header.Filename, "原子替换程序", "原子替换失败: "+err.Error(), "failed", err.Error(), time.Since(startTime).Milliseconds())
 		http.Error(w, "原子替换目标程序文件失败: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -5344,16 +5587,60 @@ func (s *Server) handleSystemUpgrade(w http.ResponseWriter, r *http.Request) {
 
 	// 第二阶段：在 Manager 完成本地升级后，自动协同向各纳管 Worker 节点分发最新二进制并执行平滑升级
 	workerResults := s.dispatchUpgradeToWorkers(currentBin)
+	durationMs := time.Since(startTime).Milliseconds()
+
+	overallStatus := "success"
+	for _, wr := range workerResults {
+		if wr.Status == "failed" {
+			overallStatus = "partial_success"
+			break
+		}
+	}
+
+	upgradeMessage := fmt.Sprintf("系统已先完成 Manager 管理节点升级，并已协同向 %d 个 Worker 节点推送新版本，集群正在平滑重启生效...", len(workerResults))
+
+	// 持久化存储 UpgradeLog
+	upgradeLog := &model.UpgradeLog{
+		ID:             fmt.Sprintf("upg_%d", startTime.UnixNano()),
+		UpgradeTime:    startTime,
+		Operator:       currentUser.Username,
+		OperatorRole:   currentUser.Role,
+		ClientIP:       getClientIP(r),
+		PackageName:    header.Filename,
+		PackageSize:    header.Size,
+		PackageMD5:     packageMD5,
+		Status:         overallStatus,
+		Message:        upgradeMessage,
+		ManagerUpgrade: model.ManagerUpgradeResult{
+			Status:     "success",
+			TargetBin:  currentBin,
+			BackupFile: binBak,
+		},
+		WorkerUpgrades: workerResults,
+		BackupFile:     binBak,
+		DurationMs:     durationMs,
+		CreatedAt:      time.Now(),
+	}
+	if saveErr := s.store.SaveUpgradeLog(upgradeLog); saveErr != nil {
+		log.Printf("⚠️ 保存系统升级日志失败: %v", saveErr)
+	}
+
+	// 记录系统升级操作审计日志
+	s.RecordAuditLog(r, currentUser, "系统升级", "平滑升级系统", header.Filename,
+		fmt.Sprintf("平滑升级系统 (包: %s)", header.Filename),
+		fmt.Sprintf("包大小: %d 字节, MD5: %s, 协同节点数: %d, 综合结果: %s", header.Size, packageMD5, len(workerResults), overallStatus),
+		"success", "", durationMs)
 
 	// 立即向浏览器客户端返回成功状态，告知客户端全集群已进入升级与重连等待流程
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"status":          "upgrading",
-		"message":         "系统已先完成 Manager 管理节点升级，并已协同向各 Worker 节点推送新版本，集群正在平滑重启生效...",
+		"message":         upgradeMessage,
 		"package":         header.Filename,
 		"backup_file":     binBak,
 		"manager_upgrade": map[string]interface{}{"status": "success", "target_bin": currentBin, "backup_file": binBak},
 		"worker_upgrades": workerResults,
+		"upgrade_log_id":  upgradeLog.ID,
 	})
 
 	// 延迟 800ms 触发滚动重启，确保当前 HTTP 响应已完整交付客户端网络栈
@@ -5379,15 +5666,243 @@ func (s *Server) handleSystemUpgrade(w http.ResponseWriter, r *http.Request) {
 	}()
 }
 
-// WorkerUpgradeItem 记录单个 Worker 节点协同升级的反馈结果
-type WorkerUpgradeItem struct {
-	NodeID   string `json:"node_id"`
-	NodeName string `json:"node_name"`
-	IP       string `json:"ip"`
-	Port     int    `json:"port"`
-	Status   string `json:"status"` // "success" | "skipped" | "failed"
-	Message  string `json:"message"`
+// handleAuditLogs 查询用户变更操作审计日志 (支持多维条件过滤与分页)
+func (s *Server) handleAuditLogs(w http.ResponseWriter, r *http.Request) {
+	currentUser, err := s.authenticate(r)
+	if err != nil || currentUser == nil {
+		http.Error(w, "未登录或登录已过期", http.StatusUnauthorized)
+		return
+	}
+	if currentUser.Role != model.RoleAdmin && !currentUser.HasPermission(model.PermAuditView) {
+		http.Error(w, "缺少查看审计日志权限 (audit:view)", http.StatusForbidden)
+		return
+	}
+
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	pageSize, _ := strconv.Atoi(r.URL.Query().Get("page_size"))
+	module := r.URL.Query().Get("module")
+	action := r.URL.Query().Get("action")
+	username := r.URL.Query().Get("username")
+	status := r.URL.Query().Get("status")
+	keyword := r.URL.Query().Get("keyword")
+	startTimeStr := r.URL.Query().Get("start_time")
+	endTimeStr := r.URL.Query().Get("end_time")
+
+	filter := model.AuditLogFilter{
+		Module:   module,
+		Action:   action,
+		Username: username,
+		Status:   status,
+		Keyword:  keyword,
+		Page:     page,
+		PageSize: pageSize,
+	}
+
+	if startTimeStr != "" {
+		if t, err := parseFlexTime(startTimeStr); err == nil {
+			filter.StartTime = &t
+		}
+	}
+	if endTimeStr != "" {
+		if t, err := parseFlexTime(endTimeStr); err == nil {
+			filter.EndTime = &t
+		}
+	}
+
+	logs, total, err := s.store.GetAuditLogs(filter)
+	if err != nil {
+		http.Error(w, "获取审计日志失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if logs == nil {
+		logs = []model.AuditLog{}
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"logs":      logs,
+		"total":     total,
+		"page":      filter.Page,
+		"page_size": filter.PageSize,
+	})
 }
+
+// handleAuditModules 返回审计模块与常见动作字典供前端过滤
+func (s *Server) handleAuditModules(w http.ResponseWriter, r *http.Request) {
+	modules := []map[string]interface{}{
+		{"name": "用户管理", "actions": []string{"创建用户", "修改用户", "删除用户", "修改密码"}},
+		{"name": "故障规则", "actions": []string{"新增规则", "修改规则", "删除规则", "批量导入规则", "重置预设规则", "自适应升级规则"}},
+		{"name": "误报治理", "actions": []string{"新增误报规则", "提交误报提案", "删除误报规则", "批准误报提案", "驳回误报提案", "删除误报提案"}},
+		{"name": "系统升级", "actions": []string{"平滑升级系统"}},
+		{"name": "日志归档", "actions": []string{"上传日志包", "删除日志包", "重新分析归档", "修改归档标签"}},
+		{"name": "集群节点", "actions": []string{"注册计算节点", "注销计算节点", "切换维护模式", "迁移节点归档"}},
+		{"name": "告警运维", "actions": []string{"确认告警", "解除告警", "删除告警", "清理已解除告警"}},
+		{"name": "组件分类", "actions": []string{"新增分类", "修改分类", "删除分类"}},
+		{"name": "预处理清洗", "actions": []string{"新增预处理规则", "修改预处理规则", "删除预处理规则"}},
+		{"name": "AI知识库", "actions": []string{"更新AI知识库", "更新模型配置"}},
+		{"name": "认证授权", "actions": []string{"用户登录", "退出登录"}},
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(modules)
+}
+
+// handleAuditExport 导出审计日志为标准 CSV 文件
+func (s *Server) handleAuditExport(w http.ResponseWriter, r *http.Request) {
+	currentUser, err := s.authenticate(r)
+	if err != nil || currentUser == nil {
+		http.Error(w, "未登录或登录已过期", http.StatusUnauthorized)
+		return
+	}
+	if currentUser.Role != model.RoleAdmin && !currentUser.HasPermission(model.PermAuditExport) {
+		http.Error(w, "缺少导出审计日志权限 (audit:export)", http.StatusForbidden)
+		return
+	}
+
+	module := r.URL.Query().Get("module")
+	action := r.URL.Query().Get("action")
+	username := r.URL.Query().Get("username")
+	status := r.URL.Query().Get("status")
+	keyword := r.URL.Query().Get("keyword")
+	startTimeStr := r.URL.Query().Get("start_time")
+	endTimeStr := r.URL.Query().Get("end_time")
+
+	filter := model.AuditLogFilter{
+		Module:   module,
+		Action:   action,
+		Username: username,
+		Status:   status,
+		Keyword:  keyword,
+	}
+
+	if startTimeStr != "" {
+		if t, err := parseFlexTime(startTimeStr); err == nil {
+			filter.StartTime = &t
+		}
+	}
+	if endTimeStr != "" {
+		if t, err := parseFlexTime(endTimeStr); err == nil {
+			filter.EndTime = &t
+		}
+	}
+
+	csvData, err := s.store.ExportAuditLogsCSV(filter)
+	if err != nil {
+		http.Error(w, "导出审计日志失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	// 记录导出审计日志动作本身
+	s.RecordAuditLog(r, currentUser, "系统与安全审计", "导出审计日志", "CSV", "导出用户变更操作审计日志", fmt.Sprintf("模块: %s, 关键字: %s", module, keyword), "success", "", 0)
+
+	filename := fmt.Sprintf("audit_logs_%s.csv", time.Now().Format("20060102_150405"))
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", filename))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(csvData)
+}
+
+// handleAuditClear 管理员按时间清理旧审计日志
+func (s *Server) handleAuditClear(w http.ResponseWriter, r *http.Request) {
+	currentUser, err := s.authenticate(r)
+	if err != nil || currentUser == nil || currentUser.Role != model.RoleAdmin {
+		http.Error(w, "仅超级管理员可清理审计日志", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req struct {
+		Before string `json:"before"` // 截止时间，如 "2026-01-01"
+		Days   int    `json:"days"`   // 或者保留天数，如清理 90 天前的日志
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+
+	var beforeTime time.Time
+	if req.Days > 0 {
+		beforeTime = time.Now().AddDate(0, 0, -req.Days)
+	} else if req.Before != "" {
+		if t, err := parseFlexTime(req.Before); err == nil {
+			beforeTime = t
+		}
+	}
+
+	if beforeTime.IsZero() {
+		http.Error(w, "请提供合法的清理截止时间 (before) 或保留天数 (days)", http.StatusBadRequest)
+		return
+	}
+
+	deleted, err := s.store.ClearAuditLogs(beforeTime)
+	if err != nil {
+		http.Error(w, "清理审计日志失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	s.RecordAuditLog(r, currentUser, "系统与安全审计", "清理审计日志", "audit_logs", fmt.Sprintf("清理 %s 之前的旧审计日志", beforeTime.Format("2006-01-02 15:04:05")), fmt.Sprintf("清理条数: %d", deleted), "success", "", 0)
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"deleted": deleted,
+		"message": fmt.Sprintf("已成功清理 %s 之前的 %d 条旧审计日志", beforeTime.Format("2006-01-02 15:04:05"), deleted),
+	})
+}
+
+// handleSystemUpgradeLogs 查询系统历次升级日志列表
+func (s *Server) handleSystemUpgradeLogs(w http.ResponseWriter, r *http.Request) {
+	currentUser, err := s.authenticate(r)
+	if err != nil || currentUser == nil {
+		http.Error(w, "未登录或登录已过期", http.StatusUnauthorized)
+		return
+	}
+	if currentUser.Role != model.RoleAdmin && !currentUser.HasPermission(model.PermUpgradeView) {
+		http.Error(w, "缺少查看系统升级日志权限 (upgrade:view)", http.StatusForbidden)
+		return
+	}
+
+	logs, err := s.store.GetUpgradeLogs()
+	if err != nil {
+		http.Error(w, "获取系统升级日志失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if logs == nil {
+		logs = []model.UpgradeLog{}
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(logs)
+}
+
+// handleSystemUpgradeLogDetail 查询单次升级日志详情
+func (s *Server) handleSystemUpgradeLogDetail(w http.ResponseWriter, r *http.Request) {
+	currentUser, err := s.authenticate(r)
+	if err != nil || currentUser == nil {
+		http.Error(w, "未登录或登录已过期", http.StatusUnauthorized)
+		return
+	}
+	if currentUser.Role != model.RoleAdmin && !currentUser.HasPermission(model.PermUpgradeView) {
+		http.Error(w, "缺少查看系统升级日志权限 (upgrade:view)", http.StatusForbidden)
+		return
+	}
+
+	id := r.URL.Query().Get("id")
+	if id == "" {
+		http.Error(w, "缺少升级日志 ID 参数", http.StatusBadRequest)
+		return
+	}
+
+	logItem, err := s.store.GetUpgradeLog(id)
+	if err != nil {
+		http.Error(w, "未检索到对应的升级日志: "+err.Error(), http.StatusNotFound)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(logItem)
+}
+
+// WorkerUpgradeItem 记录单个 Worker 节点协同升级的反馈结果 (别名兼容 model.WorkerUpgradeItem)
+type WorkerUpgradeItem = model.WorkerUpgradeItem
 
 // dispatchUpgradeToWorkers 将最新版二进制程序协同分发至所有远端纳管的 Worker 节点执行平滑升级
 func (s *Server) dispatchUpgradeToWorkers(binPath string) []WorkerUpgradeItem {
@@ -5590,6 +6105,10 @@ func (s *Server) handlePreprocessRules(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+
+		s.RecordAuditLog(r, currentUser, "preprocess", "add", rule.ID, rule.Name,
+			fmt.Sprintf("模式: %s, 替换目标: %s", rule.Pattern, rule.Replacement), "success", "", 0)
+
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(rule)
 
@@ -5648,14 +6167,27 @@ func (s *Server) handlePreprocessRuleItem(w http.ResponseWriter, r *http.Request
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+
+		s.RecordAuditLog(r, currentUser, "preprocess", "update", existing.ID, existing.Name,
+			fmt.Sprintf("模式: %s, 启用: %v", existing.Pattern, existing.Enabled), "success", "", 0)
+
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(existing)
 
 	case http.MethodDelete:
+		existing, _ := s.store.GetPreprocessRule(ruleID)
+		ruleName := ruleID
+		if existing != nil && existing.Name != "" {
+			ruleName = existing.Name
+		}
 		if err := s.store.DeletePreprocessRule(ruleID); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+
+		s.RecordAuditLog(r, currentUser, "preprocess", "delete", ruleID, ruleName,
+			"删除预处理清洗规则", "success", "", 0)
+
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 
@@ -6386,6 +6918,26 @@ func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request
 		targetLevels = []string{"WARN", "WARNING", "ERROR", "CRITICAL", "FATAL"}
 	}
 
+	startTime := strings.TrimSpace(r.URL.Query().Get("start_time"))
+	if startTime == "" && r.Method == http.MethodPost {
+		startTime = strings.TrimSpace(r.FormValue("start_time"))
+	}
+	endTime := strings.TrimSpace(r.URL.Query().Get("end_time"))
+	if endTime == "" && r.Method == http.MethodPost {
+		endTime = strings.TrimSpace(r.FormValue("end_time"))
+	}
+	tailLinesStr := strings.TrimSpace(r.URL.Query().Get("tail_lines"))
+	if tailLinesStr == "" && r.Method == http.MethodPost {
+		tailLinesStr = strings.TrimSpace(r.FormValue("tail_lines"))
+	}
+	tailLines, _ := strconv.Atoi(tailLinesStr)
+
+	options := model.SingleFileAIScanOptions{
+		StartTime: startTime,
+		EndTime:   endTime,
+		TailLines: tailLines,
+	}
+
 	archive, err := s.store.GetArchive(archiveID)
 	if err != nil || archive == nil {
 		http.Error(w, "归档日志不存在", http.StatusNotFound)
@@ -6443,6 +6995,16 @@ func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request
 		return nil
 	}
 
+	onEvents := func(events []ai.SingleFileEvent) error {
+		eventsMsg, _ := json.Marshal(map[string]interface{}{
+			"type":   "events",
+			"events": events,
+		})
+		fmt.Fprintf(w, "data: %s\n\n", eventsMsg)
+		flusher.Flush()
+		return nil
+	}
+
 	onLLMStart := func(info ai.SingleFileLLMStartInfo) error {
 		llmStartMsg, _ := json.Marshal(map[string]interface{}{
 			"type":        "llm_start",
@@ -6468,14 +7030,16 @@ func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request
 		return nil
 	}
 
-	result, err := s.aiSvc.StreamAnalyzeSingleFileWithCallbacks(
+	result, err := s.aiSvc.StreamAnalyzeSingleFileWithOptions(
 		r.Context(),
 		currentUser.Username,
 		fullPath,
 		cleanRelPath,
 		targetLevels,
+		options,
 		ai.SingleFileAICallbacks{
 			OnStats:    onStats,
+			OnEvents:   onEvents,
 			OnLLMStart: onLLMStart,
 			OnChunk:    onChunk,
 		},
@@ -6499,8 +7063,76 @@ func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request
 		donePayload["is_external"] = result.IsExternal
 		donePayload["prompt"] = result.Prompt
 		donePayload["final_content"] = result.FinalContent
+		donePayload["events"] = result.Events
 	}
 	doneMsg, _ := json.Marshal(donePayload)
+	fmt.Fprintf(w, "data: %s\n\n", doneMsg)
+	flusher.Flush()
+}
+
+// handleAISingleFileChat 针对已生成的单文件分析推演报告提供多轮智能排障 Copilot 追问 (SSE 流式输出)
+func (s *Server) handleAISingleFileChat(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	currentUser, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	if currentUser.Role == "guest" {
+		http.Error(w, "访客模式不支持触发 AI 单文件 Copilot", http.StatusForbidden)
+		return
+	}
+
+	var req model.SingleFileAIChatRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "无效的 JSON 请求体: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	if strings.TrimSpace(req.Question) == "" {
+		http.Error(w, "提问内容 question 不能为空", http.StatusBadRequest)
+		return
+	}
+
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "当前连接不支持流式输出", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+
+	onChunk := func(chunk string) error {
+		chunkPayload, _ := json.Marshal(map[string]interface{}{
+			"type":  "chunk",
+			"chunk": chunk,
+		})
+		fmt.Fprintf(w, "data: %s\n\n", chunkPayload)
+		flusher.Flush()
+		return nil
+	}
+
+	err = s.aiSvc.StreamSingleFileChat(r.Context(), currentUser.Username, req, onChunk)
+	if err != nil {
+		errMsg, _ := json.Marshal(map[string]interface{}{
+			"type":  "error",
+			"error": err.Error(),
+		})
+		fmt.Fprintf(w, "data: %s\n\n", errMsg)
+		flusher.Flush()
+		return
+	}
+
+	doneMsg, _ := json.Marshal(map[string]interface{}{
+		"type": "done",
+	})
 	fmt.Fprintf(w, "data: %s\n\n", doneMsg)
 	flusher.Flush()
 }
@@ -7043,6 +7675,9 @@ func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "更新系统全局配置失败: "+err.Error(), http.StatusInternalServerError)
 				return
 			}
+			s.RecordAuditLog(r, currentUser, "ai", "config_update", "system", "系统全局AI模型配置",
+				fmt.Sprintf("Provider: %s, 模型: %s, BaseURL: %s", newCfg.Provider, newCfg.Model, newCfg.BaseURL),
+				"success", "", 0)
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{
 				"status":    "ok",
@@ -7064,6 +7699,10 @@ func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		s.RecordAuditLog(r, currentUser, "ai", "config_update", currentUser.Username, "个人专属AI模型配置",
+			fmt.Sprintf("Provider: %s, 模型: %s, BaseURL: %s", newCfg.Provider, newCfg.Model, newCfg.BaseURL),
+			"success", "", 0)
+
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"status":    "ok",
@@ -7083,6 +7722,9 @@ func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "重置配置失败: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
+
+		s.RecordAuditLog(r, currentUser, "ai", "config_reset", currentUser.Username, "恢复继承全局AI配置",
+			"重置个人配置并继承全局默认", "success", "", 0)
 
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -7185,6 +7827,10 @@ func (s *Server) handleAIKnowledge(w http.ResponseWriter, r *http.Request) {
 		}
 
 		_ = s.aiSvc.ReloadKnowledge()
+
+		s.RecordAuditLog(r, currentUser, "ai", "knowledge_update", "knowledge_base", "领域知识库",
+			fmt.Sprintf("术语数: %d, 流程数: %d, 误报白名单数: %d", len(payload.Glossary), len(payload.Workflows), len(payload.NoiseRules)),
+			"success", "", 0)
 
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok", "message": "知识库已保存并生效"})
@@ -7299,20 +7945,64 @@ func (s *Server) handleAINoise(w http.ResponseWriter, r *http.Request) {
 			UpdatedAt:       now,
 		}
 
-		if err := s.store.SaveSingleAINoiseRule(rule); err != nil {
-			http.Error(w, "保存误报规则失败: "+err.Error(), http.StatusInternalServerError)
+		canDirectAdd := currentUser.Role == model.RoleAdmin || currentUser.HasPermission(model.PermNoiseAdd)
+		if canDirectAdd {
+			if err := s.store.SaveSingleAINoiseRule(rule); err != nil {
+				http.Error(w, "保存误报规则失败: "+err.Error(), http.StatusInternalServerError)
+				return
+			}
+			_ = s.aiSvc.ReloadKnowledge()
+
+			s.RecordAuditLog(r, currentUser, "noise", "add", rule.ID, rule.Pattern,
+				fmt.Sprintf("组件: %s, 作用路径: %s, 原因: %s", rule.StorageType, rule.FilePathPattern, rule.Reason),
+				"success", "", 0)
+
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"status":  "ok",
+				"direct":  true,
+				"message": "已成功保存误报抑制规则，消噪引擎已实时更新生效！",
+				"rule":    rule,
+			})
 			return
 		}
-		_ = s.aiSvc.ReloadKnowledge()
+
+		// 普通用户无免审直接添加权限：自动转入提案审核流
+		proposal := model.AINoiseProposal{
+			ID:            fmt.Sprintf("prop_%d", time.Now().UnixNano()),
+			Rule:          rule,
+			SubmittedBy:   currentUser.Username,
+			SubmitterRole: currentUser.Role,
+			ArchiveID:     strings.TrimSpace(r.URL.Query().Get("archive_id")),
+			SourceLogFile: strings.TrimSpace(req.FilePathPattern),
+			Status:        "pending",
+			CreatedAt:     now,
+			UpdatedAt:     now,
+		}
+		if err := s.store.SaveSingleAINoiseProposal(proposal); err != nil {
+			http.Error(w, "提交误报审核工单失败: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+
+		s.RecordAuditLog(r, currentUser, "noise", "propose", proposal.ID, proposal.Rule.Pattern,
+			fmt.Sprintf("提报误报工单: 组件 %s, 归档包 %s", proposal.Rule.StorageType, proposal.ArchiveID),
+			"success", "", 0)
 
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
-			"status":  "ok",
-			"message": "已成功保存误报抑制规则，消噪引擎已实时更新生效！",
-			"rule":    rule,
+			"status":   "pending",
+			"direct":   false,
+			"pending":  true,
+			"message":  "您当前暂无免审直接添加权限，已为您提交误报屏蔽申请，待管理员审核通过后生效！",
+			"proposal": proposal,
 		})
 
 	case http.MethodDelete:
+		if !(currentUser.Role == model.RoleAdmin || currentUser.HasPermission(model.PermNoiseDelete)) {
+			http.Error(w, "您没有删除误报规则的权限", http.StatusForbidden)
+			return
+		}
+
 		id := strings.TrimSpace(r.URL.Query().Get("id"))
 		if id == "" {
 			var body struct {
@@ -7333,6 +8023,8 @@ func (s *Server) handleAINoise(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = s.aiSvc.ReloadKnowledge()
 
+		s.RecordAuditLog(r, currentUser, "noise", "delete", id, "", "删除误报过滤规则", "success", "", 0)
+
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"status":  "ok",
@@ -7342,6 +8034,168 @@ func (s *Server) handleAINoise(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// handleAINoiseProposals 误报审核提案管理接口 (GET / POST / DELETE)
+func (s *Server) handleAINoiseProposals(w http.ResponseWriter, r *http.Request) {
+	currentUser, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	isReviewer := currentUser.Role == model.RoleAdmin || currentUser.HasPermission(model.PermNoiseReview)
+
+	switch r.Method {
+	case http.MethodGet:
+		statusFilter := strings.TrimSpace(r.URL.Query().Get("status"))
+		proposals, err := s.store.GetAINoiseProposals()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		filtered := make([]model.AINoiseProposal, 0, len(proposals))
+		for _, p := range proposals {
+			// 普通用户只能查看自己提报的工单
+			if !isReviewer && p.SubmittedBy != currentUser.Username {
+				continue
+			}
+			if statusFilter != "" && p.Status != statusFilter {
+				continue
+			}
+			filtered = append(filtered, p)
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(filtered)
+
+	case http.MethodPost:
+		var proposal model.AINoiseProposal
+		if err := json.NewDecoder(r.Body).Decode(&proposal); err != nil || strings.TrimSpace(proposal.Rule.Pattern) == "" {
+			http.Error(w, "无效的工单请求体或 Pattern 为空", http.StatusBadRequest)
+			return
+		}
+		proposal.SubmittedBy = currentUser.Username
+		proposal.SubmitterRole = currentUser.Role
+		proposal.Status = "pending"
+		if proposal.ID == "" {
+			proposal.ID = fmt.Sprintf("prop_%d", time.Now().UnixNano())
+		}
+		now := time.Now()
+		proposal.CreatedAt = now
+		proposal.UpdatedAt = now
+
+		if err := s.store.SaveSingleAINoiseProposal(proposal); err != nil {
+			http.Error(w, "保存工单失败: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"status":   "ok",
+			"message":  "误报审核工单已成功提报，等待管理员审批！",
+			"proposal": proposal,
+		})
+
+	case http.MethodDelete:
+		id := strings.TrimSpace(r.URL.Query().Get("id"))
+		if id == "" {
+			var body struct {
+				ID string `json:"id"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err == nil {
+				id = strings.TrimSpace(body.ID)
+			}
+		}
+		if id == "" {
+			http.Error(w, "必须提供工单 ID", http.StatusBadRequest)
+			return
+		}
+
+		prop, err := s.store.GetAINoiseProposal(id)
+		if err != nil {
+			http.Error(w, "工单不存在: "+err.Error(), http.StatusNotFound)
+			return
+		}
+		// 校验删除权限：管理员、审批人，或本人在 pending 状态下撤回
+		canDelete := isReviewer || (prop.SubmittedBy == currentUser.Username && prop.Status == "pending")
+		if !canDelete {
+			http.Error(w, "您无权撤回或删除此工单", http.StatusForbidden)
+			return
+		}
+
+		if err := s.store.DeleteAINoiseProposal(id); err != nil {
+			http.Error(w, "删除工单失败: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+
+		s.RecordAuditLog(r, currentUser, "noise", "proposal_delete", id, prop.Rule.Pattern,
+			fmt.Sprintf("撤回/删除工单状态: %s", prop.Status), "success", "", 0)
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"status":  "ok",
+			"message": "已成功删除/撤回该误报工单！",
+		})
+
+	default:
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+// handleAINoiseProposalReview 管理员审核误报工单 (POST)
+func (s *Server) handleAINoiseProposalReview(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	currentUser, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	isReviewer := currentUser.Role == model.RoleAdmin || currentUser.HasPermission(model.PermNoiseReview)
+	if !isReviewer {
+		http.Error(w, "您没有审核误报工单的权限，需要管理员或审核员权限", http.StatusForbidden)
+		return
+	}
+
+	var req struct {
+		ID      string `json:"id"`
+		Action  string `json:"action"` // approve | reject
+		Comment string `json:"comment"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.ID) == "" {
+		http.Error(w, "缺少必要参数 id", http.StatusBadRequest)
+		return
+	}
+
+	action := strings.ToLower(strings.TrimSpace(req.Action))
+	if action != "approve" && action != "reject" {
+		http.Error(w, "无效的审核动作 action，仅支持 approve 或 reject", http.StatusBadRequest)
+		return
+	}
+
+	approvedRule, err := s.store.ReviewAINoiseProposal(req.ID, action == "approve", currentUser.Username, strings.TrimSpace(req.Comment))
+	if err != nil {
+		http.Error(w, "审核处理失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	if action == "approve" {
+		_ = s.aiSvc.ReloadKnowledge()
+	}
+
+	s.RecordAuditLog(r, currentUser, "noise", "proposal_review", req.ID, action,
+		fmt.Sprintf("动作: %s, 审批意见: %s", action, req.Comment), "success", "", 0)
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"status":  "ok",
+		"action":  action,
+		"message": fmt.Sprintf("工单审核完成: %s", map[bool]string{true: "已批准生效并入库", false: "已驳回"}[action == "approve"]),
+		"rule":    approvedRule,
+	})
 }
 
 // handleAINoiseTemplate 供用户导出误报过滤规则 (CSV 格式，带 UTF-8 BOM 兼容 Excel)
@@ -7562,6 +8416,10 @@ func (s *Server) handleAINoiseImport(w http.ResponseWriter, r *http.Request) {
 
 	// 重新加载 AI 消噪索引引擎
 	_ = s.aiSvc.ReloadKnowledge()
+
+	s.RecordAuditLog(r, currentUser, "noise", "import", "batch", "",
+		fmt.Sprintf("批量导入误报规则完成: 新增 %d 条, 更新 %d 条, 跳过 %d 条", added, updated, skipped),
+		"success", "", 0)
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{

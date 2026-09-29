@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"regexp"
@@ -17,15 +18,7 @@ import (
 )
 
 // SingleFileEvent 表示经清洗、消噪、聚类后的单文件核心异常事件
-type SingleFileEvent struct {
-	LineNumber int64  `json:"line_number"`
-	LastLine   int64  `json:"last_line"`
-	Level      string `json:"level"`
-	Timestamp  string `json:"timestamp"`
-	Content    string `json:"content"`
-	Template   string `json:"template"`
-	Count      int    `json:"count"`
-}
+type SingleFileEvent = model.SingleFileEvent
 
 var (
 	timestampRegex = regexp.MustCompile(`^\[?(\d{4}[-/]\d{2}[-/]\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?)\]?`)
@@ -34,7 +27,131 @@ var (
 	numberRegex    = regexp.MustCompile(`\b\d+\b`)
 )
 
-// ScanAndFilterSingleFile 流式扫描单个日志文件，执行日志级别初筛与误报白名单过滤
+func parseLogTimeToTime(tsStr string) (time.Time, bool) {
+	if tsStr == "" {
+		return time.Time{}, false
+	}
+	tsStr = strings.Trim(tsStr, "[]")
+	layouts := []string{
+		"2006-01-02 15:04:05.000000",
+		"2006-01-02 15:04:05.000",
+		"2006-01-02 15:04:05",
+		"2006-01-02T15:04:05.000000Z07:00",
+		"2006-01-02T15:04:05Z07:00",
+		"2006-01-02T15:04:05",
+		"2006/01/02 15:04:05",
+		time.RFC3339,
+		time.RFC3339Nano,
+	}
+	for _, layout := range layouts {
+		if t, err := time.Parse(layout, tsStr); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// seekTailOffset 针对日志文件倒序寻找倒数第 tailLines 行的起始偏移
+func seekTailOffset(f *os.File, tailLines int) int64 {
+	stat, err := f.Stat()
+	if err != nil || tailLines <= 0 {
+		return 0
+	}
+	size := stat.Size()
+	if size == 0 {
+		return 0
+	}
+
+	const bufSize = 32 * 1024
+	buf := make([]byte, bufSize)
+	linesFound := 0
+	offset := size
+
+	for offset > 0 {
+		readSize := int64(bufSize)
+		if offset < readSize {
+			readSize = offset
+		}
+		offset -= readSize
+
+		if _, err := f.Seek(offset, io.SeekStart); err != nil {
+			return 0
+		}
+		n, err := f.Read(buf[:readSize])
+		if err != nil || n == 0 {
+			break
+		}
+
+		for i := n - 1; i >= 0; i-- {
+			if offset+int64(i) == size-1 && buf[i] == '\n' {
+				continue
+			}
+			if buf[i] == '\n' {
+				linesFound++
+				if linesFound == tailLines {
+					targetPos := offset + int64(i) + 1
+					_, _ = f.Seek(targetPos, io.SeekStart)
+					return targetPos
+				}
+			}
+		}
+	}
+
+	_, _ = f.Seek(0, io.SeekStart)
+	return 0
+}
+
+func isMultilineContinuation(b []byte) bool {
+	if len(b) == 0 {
+		return false
+	}
+	if b[0] == '\t' || (len(b) >= 2 && b[0] == ' ' && b[1] == ' ') {
+		return true
+	}
+	trimmed := bytes.TrimSpace(b)
+	if bytes.HasPrefix(trimmed, []byte("at ")) ||
+		bytes.HasPrefix(trimmed, []byte("Caused by:")) ||
+		bytes.HasPrefix(trimmed, []byte("Suppressed:")) ||
+		bytes.HasPrefix(trimmed, []byte("... ")) ||
+		bytes.HasPrefix(trimmed, []byte("goroutine ")) ||
+		bytes.HasPrefix(trimmed, []byte("panic:")) ||
+		bytes.HasPrefix(trimmed, []byte("Traceback (most recent call last):")) ||
+		bytes.HasPrefix(trimmed, []byte("File \"")) ||
+		bytes.HasPrefix(trimmed, []byte("During handling of the above exception")) {
+		return true
+	}
+	if !timestampRegex.Match(trimmed) && !hasExplicitLogLevel(trimmed) {
+		return true
+	}
+	return false
+}
+
+func hasExplicitLogLevel(b []byte) bool {
+	header := b
+	if len(header) > 80 {
+		header = header[:80]
+	}
+	return bytes.Contains(header, []byte("[FATAL]")) || bytes.Contains(header, []byte("[fatal]")) ||
+		bytes.Contains(header, []byte("[CRIT")) || bytes.Contains(header, []byte("[crit")) ||
+		bytes.Contains(header, []byte("[ERROR]")) || bytes.Contains(header, []byte("[error]")) ||
+		bytes.Contains(header, []byte("[ERR]")) || bytes.Contains(header, []byte("[err]")) ||
+		bytes.Contains(header, []byte("[WARN")) || bytes.Contains(header, []byte("[warn")) ||
+		bytes.Contains(header, []byte("[INFO]")) || bytes.Contains(header, []byte("[info]")) ||
+		bytes.Contains(header, []byte("[DEBUG]")) || bytes.Contains(header, []byte("[debug]")) ||
+		bytes.Contains(header, []byte("[TRACE]")) || bytes.Contains(header, []byte("[trace]")) ||
+		bytes.Contains(header, []byte("ERROR:")) || bytes.Contains(header, []byte("ERR:")) ||
+		bytes.Contains(header, []byte("WARN:")) || bytes.Contains(header, []byte("INFO:")) ||
+		bytes.Contains(header, []byte("FATAL:"))
+}
+
+type logBlock struct {
+	firstLine int64
+	lastLine  int64
+	level     string
+	lines     []string
+}
+
+// ScanAndFilterSingleFile 流式扫描单个日志文件 (默认全量向后兼容接口)
 func ScanAndFilterSingleFile(
 	ctx context.Context,
 	fullPath string,
@@ -42,6 +159,19 @@ func ScanAndFilterSingleFile(
 	targetLevels []string,
 	noiseIndex *NoiseIndex,
 	maxEvents int,
+) (*model.SingleFileAIScanStats, []SingleFileEvent, error) {
+	return ScanAndFilterSingleFileWithOptions(ctx, fullPath, relPath, targetLevels, noiseIndex, maxEvents, model.SingleFileAIScanOptions{})
+}
+
+// ScanAndFilterSingleFileWithOptions 支持时间窗口过滤、尾部采样与多行异常堆栈折叠的高性能分析器
+func ScanAndFilterSingleFileWithOptions(
+	ctx context.Context,
+	fullPath string,
+	relPath string,
+	targetLevels []string,
+	noiseIndex *NoiseIndex,
+	maxEvents int,
+	opts model.SingleFileAIScanOptions,
 ) (*model.SingleFileAIScanStats, []SingleFileEvent, error) {
 	startTime := time.Now()
 
@@ -77,6 +207,21 @@ func ScanAndFilterSingleFile(
 		}
 	}
 
+	// 时间窗口解析
+	var startT, endT time.Time
+	hasStartT, hasEndT := false, false
+	if opts.StartTime != "" {
+		startT, hasStartT = parseLogTimeToTime(opts.StartTime)
+	}
+	if opts.EndTime != "" {
+		endT, hasEndT = parseLogTimeToTime(opts.EndTime)
+	}
+
+	// 尾部快速采样 Seek 定位
+	if opts.TailLines > 0 {
+		_ = seekTailOffset(f, opts.TailLines)
+	}
+
 	stats := &model.SingleFileAIScanStats{
 		FilePath: relPath,
 	}
@@ -87,6 +232,29 @@ func ScanAndFilterSingleFile(
 
 	miner := indexer.NewDrainMiner(0.55, 4)
 	var currentLine int64 = 0
+
+	var currentBlock *logBlock
+
+	flushBlock := func() {
+		if currentBlock == nil {
+			return
+		}
+		stats.MatchedLevelLines++
+		fullContent := strings.Join(currentBlock.lines, "\n")
+
+		// 阶段 1：按照"误报与假告警过滤日志"规则过滤掉误报日志 (Noise Shield 白名单过滤)
+		if noiseIndex != nil {
+			if hit, _ := noiseIndex.Match(relPath, fullContent); hit {
+				stats.SuppressedNoises++
+				currentBlock = nil
+				return
+			}
+		}
+
+		// 阶段 2：未被误报过滤的真实异常日志，送入 Drain 模式聚类器执行聚类分析
+		miner.AddLogWithLineSpan(fullContent, relPath, currentBlock.firstLine, currentBlock.lastLine)
+		currentBlock = nil
+	}
 
 	for scanner.Scan() {
 		currentLine++
@@ -101,25 +269,54 @@ func ScanAndFilterSingleFile(
 		lineBytes := scanner.Bytes()
 		stats.TotalLinesScanned++
 
+		// 检查多行堆栈延续行
+		if currentBlock != nil && isMultilineContinuation(lineBytes) {
+			lineStr := string(lineBytes)
+			if len(currentBlock.lines) < 25 {
+				currentBlock.lines = append(currentBlock.lines, lineStr)
+			} else if len(currentBlock.lines) == 25 {
+				currentBlock.lines = append(currentBlock.lines, "\t... [堆栈过长已自动折叠省略] ...")
+			}
+			currentBlock.lastLine = currentLine
+			continue
+		}
+
+		// 遇到新的日志首行，提交前一个累积的 block
+		flushBlock()
+
+		// 判定日志级别
 		lineLevel := detectLogLevelBytes(lineBytes)
 		if !levelSet[lineLevel] {
 			continue
 		}
-		stats.MatchedLevelLines++
 
 		lineStr := string(lineBytes)
 
-		// 阶段 1：按照"误报与假告警过滤日志"规则过滤掉误报日志 (Noise Shield 白名单过滤)
-		if noiseIndex != nil {
-			if hit, _ := noiseIndex.Match(relPath, lineStr); hit {
-				stats.SuppressedNoises++
-				continue
+		// 时间窗口过滤
+		if hasStartT || hasEndT {
+			if m := timestampRegex.FindStringSubmatch(lineStr); len(m) > 1 {
+				if t, ok := parseLogTimeToTime(m[1]); ok {
+					if hasStartT && t.Before(startT) {
+						continue
+					}
+					if hasEndT && t.After(endT) {
+						continue
+					}
+				}
 			}
 		}
 
-		// 阶段 2：未被误报过滤的真实异常日志，送入 Drain 模式聚类器执行聚类分析
-		miner.AddLogWithLine(lineStr, relPath, currentLine)
+		// 开启新的日志 Block
+		currentBlock = &logBlock{
+			firstLine: currentLine,
+			lastLine:  currentLine,
+			level:     lineLevel,
+			lines:     []string{lineStr},
+		}
 	}
+
+	// 扫描结束，刷新最后一个 block
+	flushBlock()
 
 	if err := scanner.Err(); err != nil {
 		return nil, nil, fmt.Errorf("读取日志文件失败: %w", err)
@@ -150,14 +347,46 @@ func ScanAndFilterSingleFile(
 		}
 
 		templatePattern := strings.Join(c.Tokens, " ")
+
+		// 计算突发速率与异常类型
+		var velocity float64 = 0
+		anomalyType := "PERIODIC" // 默认常态分布
+
+		t1, ok1 := parseLogTimeToTime(c.FirstSeen)
+		t2, ok2 := parseLogTimeToTime(c.LastSeen)
+		if ok1 && ok2 && !t1.IsZero() && !t2.IsZero() {
+			diffSec := t2.Sub(t1).Seconds()
+			if diffSec > 0 {
+				velocity = math.Round((float64(c.Count)/(diffSec/60.0))*10) / 10
+			} else {
+				velocity = float64(c.Count) * 60.0
+			}
+
+			// 突变分类规则：
+			// 1. 若在短时间内 (<= 2分钟) 爆发 >= 5 次，或速率 >= 10 次/分：判定为突发雪崩 (SURGE)
+			if (diffSec <= 120 && c.Count >= 5) || velocity >= 10.0 {
+				anomalyType = "SURGE"
+			} else if stats.TotalLinesScanned > 0 && float64(c.SampleLine)/float64(stats.TotalLinesScanned) >= 0.7 && c.Count <= 5 {
+				// 2. 若发生位置在末尾 30% 且频次较小：判定为首发涌现 (EMERGING)
+				anomalyType = "EMERGING"
+			}
+		} else {
+			if stats.TotalLinesScanned > 0 && float64(c.SampleLine)/float64(stats.TotalLinesScanned) >= 0.7 {
+				anomalyType = "EMERGING"
+			}
+		}
+
 		ev := SingleFileEvent{
-			LineNumber: c.SampleLine,
-			LastLine:   c.LastLine,
-			Level:      lvl,
-			Timestamp:  ts,
-			Content:    strings.TrimSpace(c.Sample),
-			Template:   templatePattern,
-			Count:      int(c.Count),
+			LineNumber:    c.SampleLine,
+			LastLine:      c.LastLine,
+			Level:         lvl,
+			Timestamp:     ts,
+			EndTimestamp:  c.LastSeen,
+			Content:       strings.TrimSpace(c.Sample),
+			Template:      templatePattern,
+			Count:         int(c.Count),
+			BurstVelocity: velocity,
+			AnomalyType:   anomalyType,
 		}
 		resultEvents = append(resultEvents, ev)
 	}
@@ -242,8 +471,22 @@ func RenderSingleFilePrompt(
 			if ev.Template != "" && ev.Template != ev.Content {
 				templateStr = fmt.Sprintf("\n   - 聚类模式模板: `%s`", ev.Template)
 			}
-			sb.WriteString(fmt.Sprintf("%d. [%s] **[%s]** `%s`: `%s`%s%s\n",
-				i+1, timeStr, ev.Level, lineSpan, ev.Content, repeatStr, templateStr))
+
+			anomalyBadge := ""
+			if ev.AnomalyType == "SURGE" {
+				if ev.BurstVelocity > 0 {
+					anomalyBadge = fmt.Sprintf(" **[💥 突发雪崩 | 速率: %.1f次/分]**", ev.BurstVelocity)
+				} else {
+					anomalyBadge = " **[💥 突发雪崩]**"
+				}
+			} else if ev.AnomalyType == "EMERGING" {
+				anomalyBadge = " **[🌱 首发涌现]**"
+			} else if ev.AnomalyType == "PERIODIC" {
+				anomalyBadge = " **[🔄 常态偶发]**"
+			}
+
+			sb.WriteString(fmt.Sprintf("%d. [%s] **[%s]**%s `%s`: `%s`%s%s\n",
+				i+1, timeStr, ev.Level, anomalyBadge, lineSpan, ev.Content, repeatStr, templateStr))
 		}
 		sb.WriteString("\n")
 	}

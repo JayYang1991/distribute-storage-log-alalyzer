@@ -631,6 +631,7 @@ const app = {
     if (!this.currentUser) return;
     const isAdmin = this.currentUser.role === "admin";
     const hasRulePerm = isAdmin || (this.currentUser.permissions && this.currentUser.permissions.some(p => p.startsWith("rule:")));
+    const hasAuditPerm = isAdmin || this.hasPermission("audit:view") || this.hasPermission("upgrade:view");
 
     document.getElementById("user-name").innerText = this.currentUser.username;
     document.getElementById("user-role").innerText = isAdmin ? "系统超级管理员" : "业务分析用户";
@@ -642,6 +643,8 @@ const app = {
       const requiredRole = item.dataset.role;
       if (tab === "rules") {
         item.style.display = (isAdmin || hasRulePerm) ? "flex" : "none";
+      } else if (tab === "audit") {
+        item.style.display = hasAuditPerm ? "flex" : "none";
       } else if (requiredRole === "admin") {
         item.style.display = isAdmin ? "flex" : "none";
       } else {
@@ -679,6 +682,7 @@ const app = {
     // 4. 路由隔离与默认着陆页：
     const allowedUserTabs = ["archives", "search", "diff"];
     if (hasRulePerm) allowedUserTabs.push("rules");
+    if (hasAuditPerm) allowedUserTabs.push("audit");
     if (!isAdmin && !allowedUserTabs.includes(this.activeTab)) {
       this.switchTab("archives");
     } else if (isAdmin && (!this.activeTab || this.activeTab === "")) {
@@ -692,8 +696,10 @@ const app = {
     // 权限守卫：非管理员试图访问管理/配置视图时，强制拦截并保留在日志分析视图
     const isAdmin = this.currentUser ? this.currentUser.role === "admin" : false;
     const hasRulePerm = isAdmin || (this.currentUser && this.currentUser.permissions && this.currentUser.permissions.some(p => p.startsWith("rule:")));
+    const hasAuditPerm = isAdmin || this.hasPermission("audit:view") || this.hasPermission("upgrade:view");
     const allowedUserTabs = ["archives", "search", "diff"];
     if (hasRulePerm) allowedUserTabs.push("rules");
+    if (hasAuditPerm) allowedUserTabs.push("audit");
     if (!isAdmin && !allowedUserTabs.includes(tabName)) {
       console.warn(`[Permission Denied] 用户无权访问视图: ${tabName}，自动重定向至日志归档分析视图`);
       tabName = "archives";
@@ -714,6 +720,7 @@ const app = {
       noise: ["误报过滤日志库", "维护良性/偶发错误日志抑制规则，防止误打印干扰智能诊断与异常检测"],
       diff: ["基准差分对比", "双日志包横向对比，全方位定位文件增减、告警激增及全新异常日志模式 (Zero-Shot Patterns)"],
       alarms: ["实时告警中心", "业务计算节点异常自检、硬件磁盘故障、节点失联与系统告警全生命周期监控"],
+      audit: ["运维审计中心", "全面追踪系统用户变更类操作行为与全集群平滑升级历史全生命周期记录"],
     };
 
     if (titles[tabName]) {
@@ -739,6 +746,9 @@ const app = {
         this.loadPreprocessRules();
         this.loadChartScripts();
       }
+    } else if (tabName === "audit") {
+      this.loadAuditModules();
+      this.switchAuditSubTab(this.activeAuditSubTab || 'audit');
     }
   },
 

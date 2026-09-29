@@ -303,6 +303,7 @@ type SingleFileLLMStartInfo struct {
 // SingleFileAICallbacks 单文件 AI 分析全生命周期回调
 type SingleFileAICallbacks struct {
 	OnStats    func(stats model.SingleFileAIScanStats) error
+	OnEvents   func(events []SingleFileEvent) error
 	OnLLMStart func(info SingleFileLLMStartInfo) error
 	OnChunk    StreamCallback
 }
@@ -323,13 +324,26 @@ func (s *Service) StreamAnalyzeSingleFileForUser(
 	})
 }
 
-// StreamAnalyzeSingleFileWithCallbacks 执行针对单文件的白名单消噪与大模型/启发式深度推演 (支持交互事件监听)
+// StreamAnalyzeSingleFileWithCallbacks 执行针对单文件的白名单消噪与大模型深度推演 (支持交互事件监听)
 func (s *Service) StreamAnalyzeSingleFileWithCallbacks(
 	ctx context.Context,
 	username string,
 	fullPath string,
 	relPath string,
 	levels []string,
+	cbs SingleFileAICallbacks,
+) (*model.SingleFileAIAnalysisResult, error) {
+	return s.StreamAnalyzeSingleFileWithOptions(ctx, username, fullPath, relPath, levels, model.SingleFileAIScanOptions{}, cbs)
+}
+
+// StreamAnalyzeSingleFileWithOptions 支持时间范围过滤、尾部采样与多行折叠的高级单文件 AI 推演
+func (s *Service) StreamAnalyzeSingleFileWithOptions(
+	ctx context.Context,
+	username string,
+	fullPath string,
+	relPath string,
+	levels []string,
+	opts model.SingleFileAIScanOptions,
 	cbs SingleFileAICallbacks,
 ) (*model.SingleFileAIAnalysisResult, error) {
 	client, cfg := s.getClientForUser(username)
@@ -348,14 +362,21 @@ func (s *Service) StreamAnalyzeSingleFileWithCallbacks(
 	}
 
 	// 1. 扫描、初筛告警行并联动白名单消噪，随后执行 Drain 模式聚类分析
-	stats, events, err := ScanAndFilterSingleFile(ctx, fullPath, relPath, levels, noiseIndex, 150)
+	stats, events, err := ScanAndFilterSingleFileWithOptions(ctx, fullPath, relPath, levels, noiseIndex, 150, opts)
 	if err != nil {
 		return nil, fmt.Errorf("单日志文件扫描消噪失败: %w", err)
 	}
 
-	// 2. 率先向调用端推送消噪战报统计
+	// 2. 向调用端推送消噪战报统计
 	if cbs.OnStats != nil {
 		if err := cbs.OnStats(*stats); err != nil {
+			return nil, err
+		}
+	}
+
+	// 2.1 向调用端推送完整聚类事件列表 (供前端下钻穿透与一键标记误报)
+	if cbs.OnEvents != nil {
+		if err := cbs.OnEvents(events); err != nil {
 			return nil, err
 		}
 	}
@@ -424,11 +445,55 @@ func (s *Service) StreamAnalyzeSingleFileWithCallbacks(
 
 	return &model.SingleFileAIAnalysisResult{
 		Stats:        *stats,
+		Events:       events,
 		AIAnalysis:   aiResult,
 		IsExternal:   isExternal,
 		Prompt:       prompt,
 		FinalContent: finalContent,
 	}, nil
+}
+
+// StreamSingleFileChat 针对单文件 AI 诊断推演报告进行多轮 Copilot 交互追问
+func (s *Service) StreamSingleFileChat(
+	ctx context.Context,
+	username string,
+	req model.SingleFileAIChatRequest,
+	onChunk StreamCallback,
+) error {
+	client, _ := s.getClientForUser(username)
+	isExternal := strings.TrimSpace(client.cfg.BaseURL) != ""
+	if !isExternal {
+		return fmt.Errorf("未配置外部大模型服务地址 (BaseURL)，请在系统【AI 设置】中配置可用的大模型服务")
+	}
+
+	var sb strings.Builder
+	sb.WriteString("你是一位分布式系统架构师与系统内核专家级 SRE 运维工程师。\n")
+	sb.WriteString(fmt.Sprintf("用户正在针对日志文件 `%s` 刚刚生成的单文件 AI 深度推演报告进行多轮排障追问。\n\n", req.FilePath))
+
+	if strings.TrimSpace(req.ContextSummary) != "" {
+		sb.WriteString("### 当前单文件诊断推演背景事实摘要\n")
+		sb.WriteString(strings.TrimSpace(req.ContextSummary))
+		sb.WriteString("\n\n")
+	}
+
+	if len(req.History) > 0 {
+		sb.WriteString("### 此前的追问与解答历史\n")
+		for _, h := range req.History {
+			role := "运维工程师"
+			if h.Role == "assistant" {
+				role = "AI专家助手"
+			}
+			sb.WriteString(fmt.Sprintf("**%s**: %s\n\n", role, h.Content))
+		}
+	}
+
+	sb.WriteString("### 运维工程师当前最新追问\n")
+	sb.WriteString(strings.TrimSpace(req.Question))
+	sb.WriteString("\n\n")
+	sb.WriteString("请严格基于该日志文件的实际异常特征与排查上下文，给出深入、客观、具备高可操作性的专业指导与排查命令。\n")
+
+	prompt := sb.String()
+	return client.StreamChat(ctx, prompt, AssemblyResult{Prompt: prompt}, onChunk)
 }
 
 // StreamAnalyzeWorkflowForUser 针对客户自定义业务流程执行多组件日志分治扫描、白名单消噪与全局因果汇总推演

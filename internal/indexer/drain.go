@@ -351,6 +351,11 @@ func (d *DrainMiner) AddLog(raw string, file string) {
 
 // AddLogWithLine 向聚类器投递一条日志，并携带该行在文件中的具体物理行号
 func (d *DrainMiner) AddLogWithLine(raw string, file string, lineNo int64) {
+	d.AddLogWithLineSpan(raw, file, lineNo, lineNo)
+}
+
+// AddLogWithLineSpan 向聚类器投递一条日志，并携带物理起止行号 (全面支持多行堆栈折叠)
+func (d *DrainMiner) AddLogWithLineSpan(raw string, file string, startLine, endLine int64) {
 	d.mu.Lock()
 	rules := d.compiledCustomRules
 	d.mu.Unlock()
@@ -381,8 +386,8 @@ func (d *DrainMiner) AddLogWithLine(raw string, file string, lineNo int64) {
 		// 命中已有聚类，更新通配模板与频次
 		cluster.Count++
 		cluster.LastSeen = ts
-		if lineNo > cluster.LastLine {
-			cluster.LastLine = lineNo
+		if endLine > cluster.LastLine {
+			cluster.LastLine = endLine
 		}
 		if file != "" {
 			cluster.Files[file] = true
@@ -411,8 +416,8 @@ func (d *DrainMiner) AddLogWithLine(raw string, file string, lineNo int64) {
 			Tokens:     rawTokens,
 			Sample:     raw,
 			SampleFile: file,
-			SampleLine: lineNo,
-			LastLine:   lineNo,
+			SampleLine: startLine,
+			LastLine:   endLine,
 			Count:      1,
 			Level:      level,
 			FirstSeen:  ts,

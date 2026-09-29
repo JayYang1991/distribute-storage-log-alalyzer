@@ -1,0 +1,471 @@
+/**
+ * 运维审计与系统升级日志模块 (Audit & Upgrade Logs Module)
+ */
+Object.assign(window.app, {
+  auditCurrentPage: 1,
+  auditPageSize: 20,
+  auditTotal: 0,
+  auditLogs: [],
+  upgradeLogs: [],
+  activeAuditSubTab: 'audit',
+
+  // 切换审计中心子标签页 (操作审计 vs 系统升级历史)
+  switchAuditSubTab(subTab) {
+    this.activeAuditSubTab = subTab;
+    const isAudit = subTab === 'audit';
+
+    const btnAudit = document.getElementById('btn-subtab-audit-logs');
+    const btnUpgrade = document.getElementById('btn-subtab-upgrade-logs');
+    if (btnAudit && btnUpgrade) {
+      btnAudit.classList.toggle('active', isAudit);
+      btnAudit.classList.toggle('btn-primary', isAudit);
+      btnAudit.classList.toggle('btn-secondary', !isAudit);
+
+      btnUpgrade.classList.toggle('active', !isAudit);
+      btnUpgrade.classList.toggle('btn-primary', !isAudit);
+      btnUpgrade.classList.toggle('btn-secondary', isAudit);
+    }
+
+    const paneAudit = document.getElementById('audit-subpane-audit');
+    const paneUpgrade = document.getElementById('audit-subpane-upgrade');
+    if (paneAudit) paneAudit.style.display = isAudit ? 'block' : 'none';
+    if (paneUpgrade) paneUpgrade.style.display = !isAudit ? 'block' : 'none';
+
+    if (isAudit) {
+      this.loadAuditLogs(this.auditCurrentPage);
+    } else {
+      this.loadUpgradeLogs();
+    }
+  },
+
+  // 加载审计模块列表
+  async loadAuditModules() {
+    const sel = document.getElementById('audit-filter-module');
+    if (!sel) return;
+    try {
+      const res = await this.api('/api/audit/modules');
+      if (res.ok) {
+        const modules = await res.json();
+        const currentVal = sel.value;
+        sel.innerHTML = '<option value="">全部模块</option>';
+        modules.forEach(m => {
+          const opt = document.createElement('option');
+          opt.value = m;
+          opt.textContent = m;
+          sel.appendChild(opt);
+        });
+        if (currentVal) sel.value = currentVal;
+      }
+    } catch (e) {
+      console.warn('加载审计模块列表失败:', e);
+    }
+  },
+
+  // 获取审计日志筛选参数
+  getAuditFilterParams(page = 1) {
+    const params = new URLSearchParams();
+    params.set('page', page);
+    params.set('page_size', this.auditPageSize);
+
+    const moduleVal = document.getElementById('audit-filter-module')?.value?.trim();
+    if (moduleVal) params.set('module', moduleVal);
+
+    const actionVal = document.getElementById('audit-filter-action')?.value?.trim();
+    if (actionVal) params.set('action', actionVal);
+
+    const userVal = document.getElementById('audit-filter-user')?.value?.trim();
+    if (userVal) params.set('username', userVal);
+
+    const statusVal = document.getElementById('audit-filter-status')?.value?.trim();
+    if (statusVal) params.set('status', statusVal);
+
+    const startTimeVal = document.getElementById('audit-filter-start')?.value?.trim();
+    if (startTimeVal) params.set('start_time', startTimeVal);
+
+    const endTimeVal = document.getElementById('audit-filter-end')?.value?.trim();
+    if (endTimeVal) params.set('end_time', endTimeVal);
+
+    const kwVal = document.getElementById('audit-filter-keyword')?.value?.trim();
+    if (kwVal) params.set('keyword', kwVal);
+
+    return params;
+  },
+
+  // 加载用户变更操作审计日志
+  async loadAuditLogs(page = 1) {
+    this.auditCurrentPage = page;
+    const tbody = document.querySelector('#table-audit-logs tbody');
+    if (tbody) {
+      tbody.innerHTML = '<tr><td colspan="9" style="text-align: center; padding: 28px; color: var(--text-dim);">⏳ 正在检索审计日志...</td></tr>';
+    }
+
+    try {
+      const params = this.getAuditFilterParams(page);
+      const res = await this.api(`/api/audit/logs?${params.toString()}`);
+      if (!res.ok) {
+        const errTxt = await res.text();
+        throw new Error(errTxt || '获取审计日志失败');
+      }
+
+      const data = await res.json();
+      this.auditLogs = data.list || [];
+      this.auditTotal = data.total || 0;
+      this.renderAuditLogs(this.auditLogs);
+      this.renderAuditPagination();
+    } catch (err) {
+      if (tbody) {
+        tbody.innerHTML = `<tr><td colspan="9" style="text-align: center; padding: 24px; color: #ef4444;">❌ 加载审计日志失败: ${this.escapeHtml(err.message)}</td></tr>`;
+      }
+    }
+  },
+
+  // 渲染操作审计日志列表
+  renderAuditLogs(logs) {
+    const tbody = document.querySelector('#table-audit-logs tbody');
+    if (!tbody) return;
+
+    if (!logs || logs.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="9" style="text-align: center; padding: 32px; color: var(--text-dim);">🍃 暂无符合筛选条件的操作审计记录</td></tr>';
+      return;
+    }
+
+    const moduleColors = {
+      auth: '#6366f1',
+      user: '#8b5cf6',
+      rule: '#ec4899',
+      archive: '#0ea5e9',
+      node: '#10b981',
+      alarm: '#f59e0b',
+      category: '#14b8a6',
+      preprocess: '#06b6d4',
+      ai: '#a855f7',
+      noise: '#f97316',
+      system: '#64748b',
+    };
+
+    let html = '';
+    logs.forEach(item => {
+      const isSuccess = item.status === 'success';
+      const statusBadge = isSuccess
+        ? '<span class="badge" style="background: rgba(16,185,129,0.15); color: #10b981; border: 1px solid rgba(16,185,129,0.3);">成功</span>'
+        : '<span class="badge" style="background: rgba(239,68,68,0.15); color: #ef4444; border: 1px solid rgba(239,68,68,0.3);">失败</span>';
+
+      const modColor = moduleColors[item.module] || '#64748b';
+      const modBadge = `<span class="badge" style="background: ${modColor}22; color: ${modColor}; border: 1px solid ${modColor}55;">${this.escapeHtml(item.module || '-')}</span>`;
+
+      const timeStr = item.created_at ? this.formatDateTime(item.created_at) : '-';
+      const roleStr = item.role === 'admin' ? '<span style="color: #f59e0b; font-size: 11px;">[管理员]</span>' : '<span style="color: var(--text-dim); font-size: 11px;">[用户]</span>';
+      const targetStr = item.target_name ? `${this.escapeHtml(item.target_name)} <span style="font-size:11px;color:var(--text-dim);font-family:monospace;">(${this.escapeHtml(item.target_id || '')})</span>` : this.escapeHtml(item.target_id || '-');
+
+      const detailPreview = item.detail ? (item.detail.length > 50 ? item.detail.substring(0, 48) + '...' : item.detail) : '-';
+
+      html += `<tr>
+        <td style="font-size: 12px; font-family: monospace; white-space: nowrap;">${timeStr}</td>
+        <td><strong>${this.escapeHtml(item.username || '-')}</strong> ${roleStr}</td>
+        <td style="font-family: monospace; font-size: 12px; color: var(--text-muted);">${this.escapeHtml(item.client_ip || '-')}</td>
+        <td>${modBadge}</td>
+        <td><code style="font-size: 12px;">${this.escapeHtml(item.action || '-')}</code></td>
+        <td style="max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${this.escapeHtml(item.target_name || item.target_id || '')}">${targetStr}</td>
+        <td style="max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--text-dim);" title="${this.escapeHtml(item.detail || '')}">${this.escapeHtml(detailPreview)}</td>
+        <td>${statusBadge}</td>
+        <td style="white-space: nowrap;">
+          <button class="btn btn-secondary btn-xs" onclick="app.openAuditDetailModal('${item.id}')" title="查看完整操作详情与请求元数据">🔍 详情</button>
+        </td>
+      </tr>`;
+    });
+
+    tbody.innerHTML = html;
+  },
+
+  // 渲染分页控件
+  renderAuditPagination() {
+    const totalPages = Math.ceil(this.auditTotal / this.auditPageSize) || 1;
+    const cur = this.auditCurrentPage;
+
+    const pageInfo = document.getElementById('audit-pagination-info');
+    if (pageInfo) {
+      pageInfo.innerText = `第 ${cur} / ${totalPages} 页 (共 ${this.auditTotal} 条记录)`;
+    }
+
+    const btnPrev = document.getElementById('btn-audit-prev');
+    const btnNext = document.getElementById('btn-audit-next');
+    if (btnPrev) btnPrev.disabled = cur <= 1;
+    if (btnNext) btnNext.disabled = cur >= totalPages;
+  },
+
+  // 切换审计日志分页
+  onAuditPageChange(delta) {
+    const totalPages = Math.ceil(this.auditTotal / this.auditPageSize) || 1;
+    const targetPage = this.auditCurrentPage + delta;
+    if (targetPage >= 1 && targetPage <= totalPages) {
+      this.loadAuditLogs(targetPage);
+    }
+  },
+
+  // 重置审计筛选条件
+  resetAuditFilters() {
+    const fields = ['audit-filter-module', 'audit-filter-action', 'audit-filter-user', 'audit-filter-status', 'audit-filter-start', 'audit-filter-end', 'audit-filter-keyword'];
+    fields.forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.value = '';
+    });
+    this.loadAuditLogs(1);
+  },
+
+  // 导出审计日志为 CSV 文件
+  exportAuditLogs() {
+    const params = this.getAuditFilterParams(1);
+    params.delete('page');
+    params.delete('page_size');
+    const token = localStorage.getItem('token') || '';
+    const exportUrl = `/api/audit/export?${params.toString()}&token=${encodeURIComponent(token)}`;
+    const a = document.createElement('a');
+    a.href = exportUrl;
+    a.download = `audit_logs_${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  },
+
+  // 清空历史审计日志
+  async clearAuditLogsConfirm() {
+    if (!confirm('⚠️ 警告：确定要清空所有操作审计日志吗？清空后历史操作记录将不可恢复！')) {
+      return;
+    }
+    try {
+      const res = await this.api('/api/audit/clear', 'POST');
+      if (!res.ok) {
+        const txt = await res.text();
+        throw new Error(txt || '清空失败');
+      }
+      const data = await res.json();
+      alert(data.message || '历史审计日志已清空');
+      this.loadAuditLogs(1);
+    } catch (e) {
+      alert('清空审计日志失败: ' + e.message);
+    }
+  },
+
+  // 打开单条审计日志详情弹窗
+  openAuditDetailModal(logId) {
+    const item = this.auditLogs.find(x => x.id === logId);
+    if (!item) return;
+
+    document.getElementById('audit-detail-id').innerText = item.id || '-';
+    document.getElementById('audit-detail-time').innerText = item.created_at ? this.formatDateTime(item.created_at) : '-';
+    document.getElementById('audit-detail-user').innerText = `${item.username || '-'} (${item.role || '-'})`;
+    document.getElementById('audit-detail-ip').innerText = item.client_ip || '-';
+    document.getElementById('audit-detail-ua').innerText = item.user_agent || '-';
+    document.getElementById('audit-detail-module').innerText = item.module || '-';
+    document.getElementById('audit-detail-action').innerText = item.action || '-';
+    document.getElementById('audit-detail-target-id').innerText = item.target_id || '-';
+    document.getElementById('audit-detail-target-desc').innerText = item.target_name || '-';
+    document.getElementById('audit-detail-duration').innerText = `${item.duration_ms || 0} ms`;
+
+    const statusEl = document.getElementById('audit-detail-status');
+    if (statusEl) {
+      statusEl.innerHTML = item.status === 'success'
+        ? '<span style="color: #10b981; font-weight: bold;">✅ 执行成功 (SUCCESS)</span>'
+        : `<span style="color: #ef4444; font-weight: bold;">❌ 执行失败 (FAILED) - ${this.escapeHtml(item.error_msg || '')}</span>`;
+    }
+
+    const detailBox = document.getElementById('audit-detail-content');
+    if (detailBox) {
+      detailBox.textContent = item.detail || '(无详细参数)';
+    }
+
+    this.openModal('modal-audit-detail');
+  },
+
+  // ================= 系统升级历史模块 =================
+
+  // 加载系统升级历史记录
+  async loadUpgradeLogs() {
+    const tbody = document.querySelector('#table-upgrade-logs tbody');
+    if (tbody) {
+      tbody.innerHTML = '<tr><td colspan="8" style="text-align: center; padding: 28px; color: var(--text-dim);">⏳ 正在加载系统平滑升级历史...</td></tr>';
+    }
+
+    try {
+      const res = await this.api('/api/system/upgrade/logs?limit=50');
+      if (!res.ok) {
+        const errTxt = await res.text();
+        throw new Error(errTxt || '获取升级历史失败');
+      }
+
+      this.upgradeLogs = await res.json() || [];
+      this.renderUpgradeLogs(this.upgradeLogs);
+      this.updateUpgradeOverviewStats(this.upgradeLogs);
+    } catch (err) {
+      if (tbody) {
+        tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; padding: 24px; color: #ef4444;">❌ 加载系统升级历史失败: ${this.escapeHtml(err.message)}</td></tr>`;
+      }
+    }
+  },
+
+  // 渲染系统升级概览统计卡片
+  updateUpgradeOverviewStats(logs) {
+    const statTotal = document.getElementById('upgrade-stat-total');
+    const statSuccess = document.getElementById('upgrade-stat-success');
+    const statLastTime = document.getElementById('upgrade-stat-last-time');
+
+    if (statTotal) statTotal.innerText = logs.length;
+    const successCount = logs.filter(l => l.status === 'success').length;
+    if (statSuccess) statSuccess.innerText = `${successCount} / ${logs.length}`;
+    if (statLastTime) {
+      statLastTime.innerText = logs.length > 0 ? this.formatDateTime(logs[0].upgrade_time || logs[0].start_time) : '无记录';
+    }
+
+    // 渲染升级弹窗内的简要最近升级记录
+    const recentBox = document.getElementById('upgrade-recent-summary');
+    if (recentBox) {
+      if (logs.length === 0) {
+        recentBox.innerHTML = '<span style="color: var(--text-dim); font-size: 12px;">暂无历史升级记录</span>';
+      } else {
+        const top3 = logs.slice(0, 3);
+        let rHtml = '<div style="display: flex; flex-direction: column; gap: 6px;">';
+        top3.forEach(l => {
+          const statusCol = l.status === 'success' ? '#10b981' : (l.status === 'partial_success' ? '#f59e0b' : '#ef4444');
+          const statusText = l.status === 'success' ? '全集群成功' : (l.status === 'partial_success' ? '部分成功' : '失败');
+          rHtml += `<div style="display: flex; justify-content: space-between; align-items: center; font-size: 12px; padding: 4px 8px; background: rgba(0,0,0,0.2); border-radius: 4px;">
+            <span>⏱️ ${this.formatDateTime(l.upgrade_time || l.start_time)} (${this.escapeHtml(l.operator || 'system')})</span>
+            <span style="color: ${statusCol}; font-weight: 500;">${statusText}</span>
+          </div>`;
+        });
+        rHtml += '</div>';
+        recentBox.innerHTML = rHtml;
+      }
+    }
+  },
+
+  // 渲染系统升级历史表格
+  renderUpgradeLogs(logs) {
+    const tbody = document.querySelector('#table-upgrade-logs tbody');
+    if (!tbody) return;
+
+    if (!logs || logs.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="8" style="text-align: center; padding: 32px; color: var(--text-dim);">🌱 系统目前暂无升级历史记录</td></tr>';
+      return;
+    }
+
+    let html = '';
+    logs.forEach(item => {
+      let statusBadge = '<span class="badge" style="background: rgba(16,185,129,0.15); color: #10b981; border: 1px solid rgba(16,185,129,0.3);">全量成功</span>';
+      if (item.status === 'partial_success') {
+        statusBadge = '<span class="badge" style="background: rgba(245,158,11,0.15); color: #f59e0b; border: 1px solid rgba(245,158,11,0.3);">部分节点成功</span>';
+      } else if (item.status === 'failed') {
+        statusBadge = '<span class="badge" style="background: rgba(239,68,68,0.15); color: #ef4444; border: 1px solid rgba(239,68,68,0.3);">升级失败</span>';
+      }
+
+      const mgrSuccess = item.manager_upgrade && (item.manager_upgrade.status === 'success' || item.manager_upgrade.success);
+      const mgrBadge = mgrSuccess
+        ? '<span style="color: #10b981; font-size: 12px;">✅ 成功</span>'
+        : '<span style="color: #ef4444; font-size: 12px;">❌ 失败</span>';
+
+      const totalWorkers = (item.worker_upgrades || []).length;
+      const succWorkers = (item.worker_upgrades || []).filter(w => w.status === 'success').length;
+      let workerSummary = `${succWorkers}/${totalWorkers} 成功`;
+      if (totalWorkers === 0) workerSummary = '<span style="color: var(--text-dim);">无 Worker</span>';
+      else if (succWorkers === totalWorkers) workerSummary = `<span style="color: #10b981;">✅ ${workerSummary}</span>`;
+      else workerSummary = `<span style="color: #f59e0b;">⚠️ ${workerSummary}</span>`;
+
+      const sizeStr = item.package_size ? (item.package_size / (1024 * 1024)).toFixed(2) + ' MB' : '-';
+      const md5 = item.package_md5 || item.checksum_md5 || '';
+      const md5Short = md5 ? md5.substring(0, 10) + '...' : '-';
+
+      html += `<tr>
+        <td style="font-size: 12px; font-family: monospace; white-space: nowrap;">${this.formatDateTime(item.upgrade_time || item.start_time)}</td>
+        <td><strong>${this.escapeHtml(item.operator || '-')}</strong> <span style="font-size:11px;color:var(--text-dim);font-family:monospace;">(${this.escapeHtml(item.client_ip || '-')})</span></td>
+        <td style="font-family: monospace; font-size: 12px;" title="${this.escapeHtml(item.package_name)}">${this.escapeHtml(item.package_name || '-')}</td>
+        <td style="font-size: 12px;">${sizeStr} <span style="font-size:11px;color:var(--text-dim);font-family:monospace;" title="${this.escapeHtml(md5)}">[${md5Short}]</span></td>
+        <td>${mgrBadge}</td>
+        <td>${workerSummary}</td>
+        <td>${statusBadge}</td>
+        <td style="white-space: nowrap;">
+          <button class="btn btn-secondary btn-xs" onclick="app.openUpgradeDetailModal('${item.id}')" title="查看 Manager 与全节点分发升级明细">📋 升级明细</button>
+        </td>
+      </tr>`;
+    });
+
+    tbody.innerHTML = html;
+  },
+
+  // 打开单次升级历史详情弹窗
+  async openUpgradeDetailModal(logId) {
+    try {
+      const res = await this.api(`/api/system/upgrade/logs/detail?id=${encodeURIComponent(logId)}`);
+      if (!res.ok) {
+        throw new Error('获取升级详情失败');
+      }
+      const log = await res.json();
+
+      document.getElementById('upgrade-detail-id').innerText = log.id || '-';
+      document.getElementById('upgrade-detail-time').innerText = this.formatDateTime(log.upgrade_time || log.start_time || log.created_at);
+      document.getElementById('upgrade-detail-operator').innerText = `${log.operator || '-'} (${log.client_ip || '-'})`;
+      document.getElementById('upgrade-detail-package').innerText = `${log.package_name || '-'} (${(log.package_size / 1024 / 1024).toFixed(2)} MB)`;
+      document.getElementById('upgrade-detail-md5').innerText = log.package_md5 || log.checksum_md5 || '-';
+
+      const statusEl = document.getElementById('upgrade-detail-status');
+      if (statusEl) {
+        if (log.status === 'success') {
+          statusEl.innerHTML = '<span style="color: #10b981; font-weight: bold;">✅ 全集群平滑升级成功</span>';
+        } else if (log.status === 'partial_success') {
+          statusEl.innerHTML = '<span style="color: #f59e0b; font-weight: bold;">⚠️ 部分节点升级成功</span>';
+        } else {
+          statusEl.innerHTML = '<span style="color: #ef4444; font-weight: bold;">❌ 升级失败</span>';
+        }
+      }
+
+      // Manager 升级结果
+      const mgrBox = document.getElementById('upgrade-detail-manager');
+      if (mgrBox && log.manager_upgrade) {
+        const mgr = log.manager_upgrade;
+        const isMgrSucc = mgr.status === 'success' || mgr.success;
+        mgrBox.innerHTML = `
+          <div style="font-size: 13px; line-height: 1.8;">
+            <div>状态: ${isMgrSucc ? '<strong style="color: #10b981;">✅ 升级成功</strong>' : '<strong style="color: #ef4444;">❌ 升级失败</strong>'}</div>
+            <div>目标程序路径: <code style="font-size: 12px;">${this.escapeHtml(mgr.target_bin || mgr.target_binary_path || '-')}</code></div>
+            <div>旧版本备份路径: <code style="font-size: 12px;">${this.escapeHtml(mgr.backup_file || mgr.backup_path || '-')}</code></div>
+            ${mgr.error ? `<div style="color: #ef4444;">错误提示: ${this.escapeHtml(mgr.error)}</div>` : ''}
+          </div>
+        `;
+      }
+
+      // Worker 节点列表
+      const workerTbody = document.querySelector('#table-upgrade-workers tbody');
+      if (workerTbody) {
+        const workers = log.worker_upgrades || [];
+        if (workers.length === 0) {
+          workerTbody.innerHTML = '<tr><td colspan="6" style="text-align: center; color: var(--text-dim); padding: 16px;">无分布式 Worker 计算节点联动升级记录</td></tr>';
+        } else {
+          let wHtml = '';
+          workers.forEach(w => {
+            const isSucc = w.status === 'success';
+            const wStatus = isSucc
+              ? '<span class="badge" style="background: rgba(16,185,129,0.15); color: #10b981;">成功</span>'
+              : '<span class="badge" style="background: rgba(239,68,68,0.15); color: #ef4444;">失败</span>';
+
+            const wIP = w.ip || w.node_ip || '-';
+            const wPort = w.port || w.node_port || '';
+            const wMsg = w.message || w.error || '正常';
+            const wBackup = w.backup_file || w.backup_path || '-';
+
+            wHtml += `<tr>
+              <td><strong>${this.escapeHtml(w.node_name || '-')}</strong></td>
+              <td style="font-family: monospace; font-size: 12px;">${this.escapeHtml(wIP)}:${wPort}</td>
+              <td style="font-family: monospace; font-size: 11px; max-width: 180px; overflow: hidden; text-overflow: ellipsis;" title="${this.escapeHtml(wBackup)}">${this.escapeHtml(wBackup)}</td>
+              <td>${wStatus}</td>
+              <td style="font-size: 12px; color: ${isSucc ? 'var(--text-dim)' : '#ef4444'};">${this.escapeHtml(wMsg)}</td>
+              <td style="font-size: 12px; font-family: monospace;">${w.duration_ms || 0} ms</td>
+            </tr>`;
+          });
+          workerTbody.innerHTML = wHtml;
+        }
+      }
+
+      this.openModal('modal-upgrade-detail');
+    } catch (e) {
+      alert('加载升级详情失败: ' + e.message);
+    }
+  },
+});

@@ -1,6 +1,8 @@
 package store
 
 import (
+	"bytes"
+	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,6 +37,8 @@ var (
 	bucketCategories          = []byte("categories")
 	bucketMetaStats           = []byte("meta_stats")
 	bucketConfigProfiles      = []byte("config_profiles")
+	bucketAuditLogs           = []byte("audit_logs")
+	bucketUpgradeLogs         = []byte("upgrade_logs")
 )
 
 type ClusterArchiveStats struct {
@@ -68,7 +72,7 @@ func NewStore(cfg *config.Config) (*Store, error) {
 
 	// 初始化各 bucket
 	err = db.Update(func(tx *bolt.Tx) error {
-		for _, b := range [][]byte{bucketUsers, bucketNodes, bucketArchives, bucketRules, bucketReports, bucketSettings, bucketAlarms, bucketDecommissionedNodes, bucketPreprocessRules, bucketChartScripts, bucketShares, bucketCategories, bucketMetaStats, bucketConfigProfiles} {
+		for _, b := range [][]byte{bucketUsers, bucketNodes, bucketArchives, bucketRules, bucketReports, bucketSettings, bucketAlarms, bucketDecommissionedNodes, bucketPreprocessRules, bucketChartScripts, bucketShares, bucketCategories, bucketMetaStats, bucketConfigProfiles, bucketAuditLogs, bucketUpgradeLogs} {
 			if _, err := tx.CreateBucketIfNotExists(b); err != nil {
 				return err
 			}
@@ -2081,8 +2085,9 @@ func (s *Store) GetAlarmSummary() model.AlarmSummary {
 var (
 	keyAIConfig     = []byte("ai_config")
 	keyAIGlossary   = []byte("ai_glossary")
-	keyAIWorkflows  = []byte("ai_workflows")
-	keyAINoiseRules = []byte("ai_noise_rules")
+	keyAIWorkflows      = []byte("ai_workflows")
+	keyAINoiseRules     = []byte("ai_noise_rules")
+	keyAINoiseProposals = []byte("ai_noise_proposals")
 )
 
 // SaveAIConfig 保存系统全局 AI 配置
@@ -2415,6 +2420,149 @@ func (s *Store) ImportBatchAINoiseRules(newRules []model.AINoiseRule) (int, int,
 	return added, updated, skipped, nil
 }
 
+// SaveAINoiseProposals 全量保存误报工单列表
+func (s *Store) SaveAINoiseProposals(proposals []model.AINoiseProposal) error {
+	data, err := json.Marshal(proposals)
+	if err != nil {
+		return err
+	}
+	return s.update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketSettings)
+		return b.Put(keyAINoiseProposals, data)
+	})
+}
+
+// GetAINoiseProposals 读取误报审核工单列表
+func (s *Store) GetAINoiseProposals() ([]model.AINoiseProposal, error) {
+	var proposals []model.AINoiseProposal
+	err := s.view(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketSettings)
+		data := b.Get(keyAINoiseProposals)
+		if data == nil {
+			return nil
+		}
+		return json.Unmarshal(data, &proposals)
+	})
+	return proposals, err
+}
+
+// SaveSingleAINoiseProposal 保存或更新单条误报工单
+func (s *Store) SaveSingleAINoiseProposal(proposal model.AINoiseProposal) error {
+	proposals, err := s.GetAINoiseProposals()
+	if err != nil && !errors.Is(err, bolt.ErrBucketNotFound) {
+		return err
+	}
+	now := time.Now()
+	if proposal.CreatedAt.IsZero() {
+		proposal.CreatedAt = now
+	}
+	proposal.UpdatedAt = now
+	if proposal.Status == "" {
+		proposal.Status = "pending"
+	}
+
+	found := false
+	for i, p := range proposals {
+		if proposal.ID != "" && p.ID == proposal.ID {
+			proposal.CreatedAt = p.CreatedAt
+			proposals[i] = proposal
+			found = true
+			break
+		}
+	}
+	if !found {
+		if proposal.ID == "" {
+			proposal.ID = fmt.Sprintf("prop_%d", time.Now().UnixNano())
+		}
+		proposals = append([]model.AINoiseProposal{proposal}, proposals...)
+	}
+	return s.SaveAINoiseProposals(proposals)
+}
+
+// GetAINoiseProposal 获取指定 ID 的误报工单
+func (s *Store) GetAINoiseProposal(id string) (*model.AINoiseProposal, error) {
+	proposals, err := s.GetAINoiseProposals()
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range proposals {
+		if p.ID == id {
+			return &p, nil
+		}
+	}
+	return nil, fmt.Errorf("未找到 ID 为 %s 的误报工单", id)
+}
+
+// ReviewAINoiseProposal 审核误报提案并决定是否合流生效
+func (s *Store) ReviewAINoiseProposal(id string, approve bool, reviewer string, comment string) (*model.AINoiseRule, error) {
+	proposals, err := s.GetAINoiseProposals()
+	if err != nil && !errors.Is(err, bolt.ErrBucketNotFound) {
+		return nil, err
+	}
+	var targetProp *model.AINoiseProposal
+	targetIdx := -1
+	for i, p := range proposals {
+		if p.ID == id {
+			targetProp = &proposals[i]
+			targetIdx = i
+			break
+		}
+	}
+	if targetProp == nil {
+		return nil, fmt.Errorf("未找到 ID 为 %s 的审核工单", id)
+	}
+
+	now := time.Now()
+	targetProp.ReviewedBy = reviewer
+	targetProp.ReviewedAt = now
+	targetProp.ReviewComment = comment
+	targetProp.UpdatedAt = now
+
+	var approvedRule *model.AINoiseRule
+	if approve {
+		targetProp.Status = "approved"
+		rule := targetProp.Rule
+		if rule.ID == "" {
+			rule.ID = fmt.Sprintf("NOISE-CUSTOM-%d", now.UnixNano())
+		}
+		rule.Enabled = true
+		rule.UpdatedAt = now
+		if rule.CreatedAt.IsZero() {
+			rule.CreatedAt = now
+		}
+		if rule.Reason == "" {
+			rule.Reason = fmt.Sprintf("由工程师 %s 提交，经管理员 %s 审核通过生效", targetProp.SubmittedBy, reviewer)
+		}
+		if err := s.SaveSingleAINoiseRule(rule); err != nil {
+			return nil, fmt.Errorf("规则合流入库失败: %w", err)
+		}
+		approvedRule = &rule
+	} else {
+		targetProp.Status = "rejected"
+	}
+
+	proposals[targetIdx] = *targetProp
+	if err := s.SaveAINoiseProposals(proposals); err != nil {
+		return nil, err
+	}
+	return approvedRule, nil
+}
+
+// DeleteAINoiseProposal 删除误报审核工单
+func (s *Store) DeleteAINoiseProposal(id string) error {
+	proposals, err := s.GetAINoiseProposals()
+	if err != nil && !errors.Is(err, bolt.ErrBucketNotFound) {
+		return err
+	}
+	filtered := make([]model.AINoiseProposal, 0, len(proposals))
+	for _, p := range proposals {
+		if p.ID != id {
+			filtered = append(filtered, p)
+		}
+	}
+	return s.SaveAINoiseProposals(filtered)
+}
+
 // ================= 系统组件分类管理 =================
 
 func (s *Store) initDefaultCategories() error {
@@ -2535,6 +2683,361 @@ func (s *Store) DeleteCategory(id string) error {
 		return b.Delete([]byte(id))
 	})
 }
+
+// ================= 运维操作审计日志与系统升级日志 =================
+
+// SaveAuditLog 保存用户变更操作审计日志
+func (s *Store) SaveAuditLog(log *model.AuditLog) error {
+	if log == nil {
+		return errors.New("audit log is nil")
+	}
+	now := time.Now()
+	if log.Timestamp.IsZero() {
+		log.Timestamp = now
+	}
+	if log.ID == "" {
+		log.ID = fmt.Sprintf("audit_%d_%d", log.Timestamp.UnixNano(), now.Nanosecond()%10000)
+	}
+
+	data, err := json.Marshal(log)
+	if err != nil {
+		return err
+	}
+
+	key := []byte(fmt.Sprintf("%019d_%s", log.Timestamp.UnixNano(), log.ID))
+
+	return s.update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketAuditLogs)
+		if b == nil {
+			var err error
+			b, err = tx.CreateBucketIfNotExists(bucketAuditLogs)
+			if err != nil {
+				return err
+			}
+		}
+		return b.Put(key, data)
+	})
+}
+
+// GetAuditLogs 多维组合过滤与分页检索审计日志 (时间倒序)
+func (s *Store) GetAuditLogs(filter model.AuditLogFilter) ([]model.AuditLog, int, error) {
+	page := filter.Page
+	if page < 1 {
+		page = 1
+	}
+	pageSize := filter.PageSize
+	if pageSize < 1 {
+		pageSize = 20
+	} else if pageSize > 500 {
+		pageSize = 500
+	}
+	offset := (page - 1) * pageSize
+
+	kw := strings.ToLower(strings.TrimSpace(filter.Keyword))
+	reqModule := strings.TrimSpace(filter.Module)
+	reqAction := strings.TrimSpace(filter.Action)
+	reqUsername := strings.TrimSpace(filter.Username)
+	reqStatus := strings.ToLower(strings.TrimSpace(filter.Status))
+
+	var list []model.AuditLog
+	var total int
+
+	err := s.view(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketAuditLogs)
+		if b == nil {
+			return nil
+		}
+
+		c := b.Cursor()
+		for k, v := c.Last(); k != nil; k, v = c.Prev() {
+			var item model.AuditLog
+			if err := json.Unmarshal(v, &item); err != nil {
+				continue
+			}
+
+			// 时间过滤
+			if filter.EndTime != nil && item.Timestamp.After(*filter.EndTime) {
+				continue
+			}
+			if filter.StartTime != nil && item.Timestamp.Before(*filter.StartTime) {
+				// 既然是倒序扫描，如果当前条目早于 StartTime，后续条目一定也更早，可提前终止
+				break
+			}
+
+			// 字段精确过滤
+			if reqModule != "" && !strings.EqualFold(item.Module, reqModule) {
+				continue
+			}
+			if reqAction != "" && !strings.EqualFold(item.Action, reqAction) {
+				continue
+			}
+			if reqUsername != "" && !strings.EqualFold(item.Username, reqUsername) {
+				continue
+			}
+			if reqStatus != "" && !strings.EqualFold(item.Status, reqStatus) {
+				continue
+			}
+
+			// 关键字全局模糊匹配
+			if kw != "" {
+				matched := strings.Contains(strings.ToLower(item.Username), kw) ||
+					strings.Contains(strings.ToLower(item.ClientIP), kw) ||
+					strings.Contains(strings.ToLower(item.Module), kw) ||
+					strings.Contains(strings.ToLower(item.Action), kw) ||
+					strings.Contains(strings.ToLower(item.TargetID), kw) ||
+					strings.Contains(strings.ToLower(item.TargetDesc), kw) ||
+					strings.Contains(strings.ToLower(item.Detail), kw) ||
+					strings.Contains(strings.ToLower(item.ErrorMsg), kw)
+				if !matched {
+					continue
+				}
+			}
+
+			total++
+			if total > offset && len(list) < pageSize {
+				list = append(list, item)
+			}
+		}
+		return nil
+	})
+
+	if err != nil {
+		return nil, 0, err
+	}
+	return list, total, nil
+}
+
+// ExportAuditLogsCSV 导出审计日志为标准带 UTF-8 BOM 的 CSV 格式
+func (s *Store) ExportAuditLogsCSV(filter model.AuditLogFilter) ([]byte, error) {
+	kw := strings.ToLower(strings.TrimSpace(filter.Keyword))
+	reqModule := strings.TrimSpace(filter.Module)
+	reqAction := strings.TrimSpace(filter.Action)
+	reqUsername := strings.TrimSpace(filter.Username)
+	reqStatus := strings.ToLower(strings.TrimSpace(filter.Status))
+
+	var buf bytes.Buffer
+	// 写入 UTF-8 BOM 防止 Excel 打开乱码
+	buf.WriteString("\xef\xbb\xbf")
+	w := csv.NewWriter(&buf)
+
+	// CSV 头部
+	header := []string{
+		"操作流水号", "记录时间", "操作用户", "用户角色", "客户端IP",
+		"功能模块", "操作动作", "目标资源ID", "变更说明摘要", "详细参数/报文",
+		"执行状态", "错误信息", "耗时(ms)",
+	}
+	if err := w.Write(header); err != nil {
+		return nil, err
+	}
+
+	err := s.view(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketAuditLogs)
+		if b == nil {
+			return nil
+		}
+
+		c := b.Cursor()
+		count := 0
+		maxExport := 10000 // 最大导出 10,000 条，保护内存
+
+		for k, v := c.Last(); k != nil; k, v = c.Prev() {
+			if count >= maxExport {
+				break
+			}
+			var item model.AuditLog
+			if err := json.Unmarshal(v, &item); err != nil {
+				continue
+			}
+
+			if filter.EndTime != nil && item.Timestamp.After(*filter.EndTime) {
+				continue
+			}
+			if filter.StartTime != nil && item.Timestamp.Before(*filter.StartTime) {
+				break
+			}
+			if reqModule != "" && !strings.EqualFold(item.Module, reqModule) {
+				continue
+			}
+			if reqAction != "" && !strings.EqualFold(item.Action, reqAction) {
+				continue
+			}
+			if reqUsername != "" && !strings.EqualFold(item.Username, reqUsername) {
+				continue
+			}
+			if reqStatus != "" && !strings.EqualFold(item.Status, reqStatus) {
+				continue
+			}
+			if kw != "" {
+				matched := strings.Contains(strings.ToLower(item.Username), kw) ||
+					strings.Contains(strings.ToLower(item.ClientIP), kw) ||
+					strings.Contains(strings.ToLower(item.Module), kw) ||
+					strings.Contains(strings.ToLower(item.Action), kw) ||
+					strings.Contains(strings.ToLower(item.TargetID), kw) ||
+					strings.Contains(strings.ToLower(item.TargetDesc), kw) ||
+					strings.Contains(strings.ToLower(item.Detail), kw) ||
+					strings.Contains(strings.ToLower(item.ErrorMsg), kw)
+				if !matched {
+					continue
+				}
+			}
+
+			statusText := "成功"
+			if strings.EqualFold(item.Status, "failed") {
+				statusText = "失败"
+			}
+
+			row := []string{
+				item.ID,
+				item.Timestamp.Format("2006-01-02 15:04:05"),
+				item.Username,
+				item.UserRole,
+				item.ClientIP,
+				item.Module,
+				item.Action,
+				item.TargetID,
+				item.TargetDesc,
+				item.Detail,
+				statusText,
+				item.ErrorMsg,
+				fmt.Sprintf("%d", item.DurationMs),
+			}
+			_ = w.Write(row)
+			count++
+		}
+		return nil
+	})
+
+	if err != nil {
+		return nil, err
+	}
+	w.Flush()
+	return buf.Bytes(), w.Error()
+}
+
+// ClearAuditLogs 清理指定截止时间之前的旧审计日志
+func (s *Store) ClearAuditLogs(before time.Time) (int, error) {
+	deleted := 0
+	err := s.update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketAuditLogs)
+		if b == nil {
+			return nil
+		}
+
+		c := b.Cursor()
+		var keysToDelete [][]byte
+		for k, v := c.First(); k != nil; k, v = c.Next() {
+			if before.IsZero() {
+				keysToDelete = append(keysToDelete, append([]byte(nil), k...))
+				continue
+			}
+			var item model.AuditLog
+			if err := json.Unmarshal(v, &item); err == nil {
+				if item.Timestamp.Before(before) {
+					keysToDelete = append(keysToDelete, append([]byte(nil), k...))
+				} else {
+					// 顺序遍历，一旦到达 >= before，后续无需继续扫描
+					break
+				}
+			}
+		}
+
+		for _, k := range keysToDelete {
+			if err := b.Delete(k); err == nil {
+				deleted++
+			}
+		}
+		return nil
+	})
+	return deleted, err
+}
+
+// SaveUpgradeLog 保存系统平滑升级全链路审计日志
+func (s *Store) SaveUpgradeLog(log *model.UpgradeLog) error {
+	if log == nil {
+		return errors.New("upgrade log is nil")
+	}
+	now := time.Now()
+	if log.UpgradeTime.IsZero() {
+		log.UpgradeTime = now
+	}
+	if log.CreatedAt.IsZero() {
+		log.CreatedAt = now
+	}
+	if log.ID == "" {
+		log.ID = fmt.Sprintf("upg_%d", log.UpgradeTime.UnixNano())
+	}
+
+	data, err := json.Marshal(log)
+	if err != nil {
+		return err
+	}
+
+	key := []byte(fmt.Sprintf("%019d_%s", log.UpgradeTime.UnixNano(), log.ID))
+
+	return s.update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketUpgradeLogs)
+		if b == nil {
+			var err error
+			b, err = tx.CreateBucketIfNotExists(bucketUpgradeLogs)
+			if err != nil {
+				return err
+			}
+		}
+		return b.Put(key, data)
+	})
+}
+
+// GetUpgradeLogs 查询系统历次平滑升级日志 (时间倒序)
+func (s *Store) GetUpgradeLogs() ([]model.UpgradeLog, error) {
+	var list []model.UpgradeLog
+	err := s.view(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketUpgradeLogs)
+		if b == nil {
+			return nil
+		}
+
+		c := b.Cursor()
+		for k, v := c.Last(); k != nil; k, v = c.Prev() {
+			var item model.UpgradeLog
+			if err := json.Unmarshal(v, &item); err == nil {
+				list = append(list, item)
+			}
+		}
+		return nil
+	})
+	return list, err
+}
+
+// GetUpgradeLog 根据 ID 获取单次平滑升级详情
+func (s *Store) GetUpgradeLog(id string) (*model.UpgradeLog, error) {
+	var found *model.UpgradeLog
+	err := s.view(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketUpgradeLogs)
+		if b == nil {
+			return errors.New("upgrade logs bucket not found")
+		}
+
+		c := b.Cursor()
+		for k, v := c.Last(); k != nil; k, v = c.Prev() {
+			var item model.UpgradeLog
+			if err := json.Unmarshal(v, &item); err == nil {
+				if item.ID == id {
+					found = &item
+					return nil
+				}
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if found == nil {
+		return nil, errors.New("upgrade log not found")
+	}
+	return found, nil
+}
+
 
 
 

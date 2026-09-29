@@ -853,6 +853,12 @@
     }
 
     const totalCount = list.length;
+    const rulesCountEl = document.getElementById("noise-rules-count");
+    if (rulesCountEl) rulesCountEl.innerText = (this.cachedNoiseRules || []).length;
+    if (typeof this.loadNoiseProposals === "function") {
+      this.loadNoiseProposals();
+    }
+
     const totalPages = Math.max(1, Math.ceil(totalCount / this.noisePageSize));
     if (this.noiseCurrentPage > totalPages) this.noiseCurrentPage = totalPages;
     if (this.noiseCurrentPage < 1) this.noiseCurrentPage = 1;
@@ -888,14 +894,15 @@
           <td style="font-size: 12px; color: var(--text-muted);">${this.escape(r.reason)}</td>
           <td>${this.splitCategories(r.storage_type || 'ALL').map(c => `<span class="badge ${c.toUpperCase() === 'ALL' ? 'badge-primary' : 'badge-muted'}" style="margin: 1px 2px;">${this.escape(c)}</span>`).join("")}</td>
           <td>
-            <span class="badge ${r.enabled !== false ? 'badge-success' : 'badge-danger'}" style="font-size:10px; cursor:pointer;" onclick="app.toggleNoiseRuleEnabled('${this.escape(r.id || '')}', ${r.enabled === false})" title="点击切换启用状态">
+            <span class="badge ${r.enabled !== false ? 'badge-success' : 'badge-danger'}" style="font-size:10px; ${(this.currentUser?.role === 'admin' || (typeof this.hasPermission === 'function' && this.hasPermission('noise:add'))) ? 'cursor:pointer;' : 'cursor:default;'}" onclick="${(this.currentUser?.role === 'admin' || (typeof this.hasPermission === 'function' && this.hasPermission('noise:add'))) ? `app.toggleNoiseRuleEnabled('${this.escape(r.id || '')}', ${r.enabled === false})` : ''}" title="${(this.currentUser?.role === 'admin' || (typeof this.hasPermission === 'function' && this.hasPermission('noise:add'))) ? '点击切换启用状态' : '当前用户无修改权限'}">
               ${r.enabled !== false ? '已启用' : '已禁用'}
             </span>
           </td>
           <td>
             <div style="display: flex; gap: 4px;">
-              <button class="btn btn-secondary btn-xs" onclick="app.openEditNoiseModalById('${this.escape(r.id || '')}')">编辑</button>
-              <button class="btn btn-danger btn-xs" onclick="app.deleteNoiseRuleById('${this.escape(r.id || '')}')">删除</button>
+              ${(this.currentUser?.role === 'admin' || (typeof this.hasPermission === 'function' && this.hasPermission('noise:add'))) ? `<button class="btn btn-secondary btn-xs" onclick="app.openEditNoiseModalById('${this.escape(r.id || '')}')">编辑</button>` : ''}
+              ${(this.currentUser?.role === 'admin' || (typeof this.hasPermission === 'function' && this.hasPermission('noise:delete'))) ? `<button class="btn btn-danger btn-xs" onclick="app.deleteNoiseRuleById('${this.escape(r.id || '')}')">删除</button>` : ''}
+              ${!(this.currentUser?.role === 'admin' || (typeof this.hasPermission === 'function' && (this.hasPermission('noise:add') || this.hasPermission('noise:delete')))) ? `<span style="font-size: 11px; color: var(--text-dim);">只读</span>` : ''}
             </div>
           </td>
         `;
@@ -960,11 +967,38 @@
     const enabledEl = document.getElementById("noise-edit-enabled");
     if (enabledEl) enabledEl.checked = r.enabled !== false;
 
+    // 权限检测与提示横幅
+    const canDirect = (this.currentUser?.role === 'admin' || (typeof this.hasPermission === 'function' && this.hasPermission('noise:add')));
+    const noticeEl = document.getElementById("noise-edit-perm-notice");
+    const saveBtn = document.getElementById("btn-save-noise-rule");
+    if (noticeEl) {
+      if (canDirect) {
+        noticeEl.innerHTML = `<div style="padding: 8px 12px; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.3); border-radius: 6px; color: #10b981; display: flex; align-items: center; gap: 8px;">
+          <span>🛡️</span>
+          <span><strong>直接修改权限：</strong>正在编辑已生效规则，保存后将直接更新生产规则库并热加载生效。</span>
+        </div>`;
+      } else {
+        noticeEl.innerHTML = `<div style="padding: 8px 12px; background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.3); border-radius: 6px; color: #ef4444; display: flex; align-items: center; gap: 8px;">
+          <span>⚠️</span>
+          <span><strong>无直接修改权限：</strong>您无权直接修改已生效规则。请联系管理员，或在单文件分析中提报新的屏蔽申请。</span>
+        </div>`;
+      }
+    }
+    if (saveBtn) {
+      saveBtn.disabled = !canDirect;
+      saveBtn.textContent = canDirect ? "保存修改" : "无权限修改";
+    }
+
     this.onNoiseMatchTypeChange();
     this.openModal("modal-ai-noise-edit");
   },
 
   async deleteNoiseRuleById(id) {
+    const canDelete = this.currentUser?.role === 'admin' || (typeof this.hasPermission === 'function' && this.hasPermission('noise:delete'));
+    if (!canDelete) {
+      alert("您没有删除生产误报规则的权限 (需要 noise:delete 或管理员权限)");
+      return;
+    }
     if (!id || !confirm(`确定要删除该误报抑制规则吗？\nID: ${id}\n删除后此特征将重新参与故障诊断与突变告警。`)) return;
     try {
       const res = await this.api(`/api/ai/noise?id=${encodeURIComponent(id)}`, "DELETE");
@@ -976,6 +1010,11 @@
   },
 
   async toggleNoiseRuleEnabled(id, enabled) {
+    const canEdit = this.currentUser?.role === 'admin' || (typeof this.hasPermission === 'function' && this.hasPermission('noise:add'));
+    if (!canEdit) {
+      alert("您没有修改生产误报规则的权限 (需要 noise:add 或管理员权限)");
+      return;
+    }
     const r = this.cachedNoiseRules.find(item => item.id === id);
     if (!r) return;
     try {
@@ -1004,6 +1043,283 @@
 
   importNoiseRules(event) {
     this.handleNoiseFileImport(event);
+  },
+
+  // ================= 误报规则审核工单与提报管理 =================
+
+  currentNoiseTab: "rules",
+  cachedNoiseProposals: [],
+
+  switchNoiseTab(tab) {
+    this.currentNoiseTab = tab;
+    const btnRules = document.getElementById("btn-noise-tab-rules");
+    const btnPending = document.getElementById("btn-noise-tab-pending");
+    const btnMy = document.getElementById("btn-noise-tab-my");
+
+    if (btnRules) {
+      btnRules.className = tab === "rules" ? "btn btn-sm btn-primary" : "btn btn-sm btn-secondary";
+    }
+    if (btnPending) {
+      btnPending.className = tab === "pending" ? "btn btn-sm btn-primary" : "btn btn-sm btn-secondary";
+    }
+    if (btnMy) {
+      btnMy.className = tab === "my" ? "btn btn-sm btn-primary" : "btn btn-sm btn-secondary";
+    }
+
+    const rulesView = document.getElementById("noise-rules-view");
+    const proposalsView = document.getElementById("noise-proposals-view");
+    const tipEl = document.getElementById("noise-proposals-tip");
+
+    if (tab === "rules") {
+      if (rulesView) rulesView.style.display = "block";
+      if (proposalsView) proposalsView.style.display = "none";
+    } else {
+      if (rulesView) rulesView.style.display = "none";
+      if (proposalsView) proposalsView.style.display = "block";
+      if (tipEl) {
+        if (tab === "pending") {
+          tipEl.innerText = "⏳ 待审核提案列表：由研发或运维工程师提报，需由系统管理员或审核员核准后注入生产规则库。";
+        } else {
+          tipEl.innerText = "📝 我的提报记录：展示您当前提交的全部误报屏蔽提案及其审核流转状态。";
+        }
+      }
+      this.renderNoiseProposals();
+    }
+  },
+
+  async loadNoiseProposals() {
+    try {
+      const res = await this.api("/api/ai/noise/proposals");
+      if (res.ok) {
+        this.cachedNoiseProposals = (await res.json()) || [];
+        this.updateNoiseProposalBadges();
+        if (this.currentNoiseTab !== "rules") {
+          this.renderNoiseProposals();
+        }
+      }
+    } catch (e) {
+      console.warn("加载误报审核提案失败:", e);
+    }
+  },
+
+  updateNoiseProposalBadges() {
+    const list = this.cachedNoiseProposals || [];
+    const pendingList = list.filter(p => p.status === "pending");
+    const badgeEl = document.getElementById("noise-pending-badge");
+    if (badgeEl) {
+      badgeEl.innerText = pendingList.length;
+      badgeEl.style.display = pendingList.length > 0 ? "inline-block" : "none";
+    }
+    const myCountEl = document.getElementById("noise-my-count");
+    if (myCountEl) {
+      const myCount = list.filter(p => p.submitted_by === this.currentUser?.username).length;
+      myCountEl.innerText = myCount;
+    }
+  },
+
+  async refreshNoiseProposals() {
+    await this.loadNoiseProposals();
+    if (typeof this.showToast === "function") {
+      this.showToast("提案列表已刷新", "info");
+    }
+  },
+
+  renderNoiseProposals() {
+    const tbody = document.querySelector("#table-noise-proposals tbody");
+    if (!tbody) return;
+
+    const list = this.cachedNoiseProposals || [];
+    let filtered = list;
+
+    if (this.currentNoiseTab === "pending") {
+      filtered = filtered.filter(p => p.status === "pending");
+    } else if (this.currentNoiseTab === "my") {
+      filtered = filtered.filter(p => p.submitted_by === this.currentUser?.username);
+    }
+
+    // 搜索过滤
+    const searchInput = document.getElementById("noise-search");
+    const q = (searchInput ? searchInput.value : "").trim().toLowerCase();
+    if (q) {
+      filtered = filtered.filter(p => {
+        const r = p.rule || {};
+        return (r.pattern && r.pattern.toLowerCase().includes(q)) ||
+               (r.file_path_pattern && r.file_path_pattern.toLowerCase().includes(q)) ||
+               (r.reason && r.reason.toLowerCase().includes(q)) ||
+               (p.submitted_by && p.submitted_by.toLowerCase().includes(q)) ||
+               (p.review_comment && p.review_comment.toLowerCase().includes(q));
+      });
+    }
+
+    if (filtered.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="9" style="text-align: center; color: var(--text-dim); padding: 30px;">暂无匹配的误报审核提案</td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = "";
+    const isAdmin = this.currentUser?.role === "admin";
+    const canReview = isAdmin || (typeof this.hasPermission === "function" && this.hasPermission("noise:review"));
+
+    filtered.forEach(p => {
+      const r = p.rule || {};
+      const tr = document.createElement("tr");
+
+      // 状态标签
+      let statusHtml = '<span class="badge badge-warning">待审核</span>';
+      if (p.status === "approved") {
+        statusHtml = '<span class="badge badge-success">已通过生效</span>';
+      } else if (p.status === "rejected") {
+        statusHtml = '<span class="badge badge-danger">已驳回</span>';
+      }
+
+      // 匹配类型
+      const mType = (r.match_type || 'exact').toLowerCase();
+      let badgeHtml = '<span class="badge badge-success" style="font-size:10px;">exact O(1)</span>';
+      if (mType === 'normalized') badgeHtml = '<span class="badge badge-primary" style="font-size:10px;">norm O(1)</span>';
+      else if (mType === 'contains') badgeHtml = '<span class="badge badge-warning" style="font-size:10px;">contains</span>';
+      else if (mType === 'prefix') badgeHtml = '<span class="badge badge-info" style="font-size:10px;">prefix</span>';
+      else if (mType === 'regex') badgeHtml = '<span class="badge badge-secondary" style="font-size:10px;">regex</span>';
+
+      // 作用文件
+      const fileScope = (r.file_path_pattern && r.file_path_pattern.trim())
+        ? `<code style="font-size: 11px; color: #60a5fa;" title="${this.escape(r.file_path_pattern)}">${this.escape(r.file_path_pattern)}</code>`
+        : `<span style="color: var(--text-dim); font-size: 11px;">&lt;全局免检&gt;</span>`;
+
+      // 适用组件
+      const storageHtml = this.splitCategories(r.storage_type || 'ALL').map(c => `<span class="badge ${c.toUpperCase() === 'ALL' ? 'badge-primary' : 'badge-muted'}" style="margin: 1px 2px;">${this.escape(c)}</span>`).join("");
+
+      // 原因与审核批注
+      let reasonDetail = `<div><strong>原因:</strong> ${this.escape(r.reason || '无')}</div>`;
+      if (p.review_comment) {
+        reasonDetail += `<div style="margin-top: 3px; color: ${p.status === 'approved' ? '#34d399' : '#f87171'}; font-size: 11px;"><strong>批注:</strong> ${this.escape(p.review_comment)}</div>`;
+      }
+
+      // 时间格式化
+      const timeStr = p.created_at ? new Date(p.created_at).toLocaleString() : '-';
+
+      // 提报人
+      const submitterHtml = `<div><strong>${this.escape(p.submitted_by || '匿名')}</strong></div><div style="font-size: 10px; color: var(--text-dim);">${this.escape(p.submitter_role || '')}</div>`;
+
+      // 操作按钮
+      let actionsHtml = `<div style="display: flex; gap: 4px; flex-wrap: wrap;">`;
+      if (p.status === "pending" && canReview) {
+        actionsHtml += `<button class="btn btn-success btn-xs" onclick="app.openNoiseReviewModal('${this.escape(p.id)}', 'approve')">批准</button>`;
+        actionsHtml += `<button class="btn btn-danger btn-xs" onclick="app.openNoiseReviewModal('${this.escape(p.id)}', 'reject')">驳回</button>`;
+      }
+      const canDeleteProposal = isAdmin || (this.currentUser?.username === p.submitted_by && p.status !== "approved");
+      if (canDeleteProposal) {
+        actionsHtml += `<button class="btn btn-secondary btn-xs" onclick="app.deleteNoiseProposal('${this.escape(p.id)}')">删除</button>`;
+      }
+      actionsHtml += `</div>`;
+
+      tr.innerHTML = `
+        <td>${statusHtml}</td>
+        <td>${submitterHtml}</td>
+        <td>
+          <div style="max-height: 48px; overflow: hidden; text-overflow: ellipsis; white-space: pre-wrap; font-family: monospace; font-size: 11px; color: #f87171;" title="${this.escape(r.pattern || '')}">${this.escape(r.pattern || '')}</div>
+        </td>
+        <td>${badgeHtml}</td>
+        <td>${fileScope}</td>
+        <td>${storageHtml}</td>
+        <td style="font-size: 12px; color: var(--text-muted);">${reasonDetail}</td>
+        <td style="font-size: 11px; color: var(--text-dim);">${timeStr}</td>
+        <td>${actionsHtml}</td>
+      `;
+      tbody.appendChild(tr);
+    });
+  },
+
+  openNoiseReviewModal(id, action) {
+    const p = (this.cachedNoiseProposals || []).find(item => item.id === id);
+    if (!p) return;
+
+    const r = p.rule || {};
+    const idEl = document.getElementById("noise-review-id");
+    const actionEl = document.getElementById("noise-review-action");
+    const titleEl = document.getElementById("noise-review-modal-title");
+    const summaryEl = document.getElementById("noise-review-summary");
+    const commentEl = document.getElementById("noise-review-comment");
+    const btnSubmit = document.getElementById("btn-submit-noise-review");
+
+    if (idEl) idEl.value = id;
+    if (actionEl) actionEl.value = action;
+    if (commentEl) commentEl.value = "";
+
+    const isApprove = action === "approve";
+    if (titleEl) {
+      titleEl.innerHTML = isApprove ? "✅ 批准误报抑制提案" : "❌ 驳回误报抑制提案";
+    }
+    if (btnSubmit) {
+      btnSubmit.textContent = isApprove ? "确认批准并生效" : "确认驳回申请";
+      btnSubmit.className = isApprove ? "btn btn-success btn-sm" : "btn btn-danger btn-sm";
+    }
+
+    if (summaryEl) {
+      summaryEl.innerHTML = `
+        <div style="margin-bottom: 4px;"><strong>提报人：</strong>${this.escape(p.submitted_by || '')} (${this.escape(p.submitter_role || '')})</div>
+        <div style="margin-bottom: 4px;"><strong>作用文件：</strong>${this.escape(r.file_path_pattern || '<全局免检>')}</div>
+        <div style="margin-bottom: 4px;"><strong>适用组件：</strong>${this.escape(r.storage_type || 'ALL')}</div>
+        <div style="margin-bottom: 4px;"><strong>提报理由：</strong>${this.escape(r.reason || '无')}</div>
+        <div style="margin-top: 6px; padding: 6px; background: rgba(0,0,0,0.3); border-radius: 4px; font-family: monospace; font-size: 11px; color: #f87171; word-break: break-all;">
+          ${this.escape(r.pattern || '')}
+        </div>
+      `;
+    }
+
+    this.openModal("modal-noise-review-action");
+  },
+
+  async confirmNoiseReview() {
+    const id = document.getElementById("noise-review-id")?.value;
+    const action = document.getElementById("noise-review-action")?.value;
+    const comment = document.getElementById("noise-review-comment")?.value.trim();
+
+    if (!id || !action) return;
+
+    const btn = document.getElementById("btn-submit-noise-review");
+    if (btn) btn.disabled = true;
+
+    try {
+      const res = await this.api("/api/ai/noise/proposals/review", "POST", {
+        id,
+        action,
+        comment
+      });
+      if (!res.ok) throw new Error(await res.text());
+
+      const data = await res.json();
+      this.closeModal("modal-noise-review-action");
+
+      // 刷新规则列表与提案列表
+      await this.loadNoiseProposals();
+      if (action === "approve") {
+        await this.loadNoiseRules();
+      }
+
+      if (typeof this.showToast === "function") {
+        this.showToast(data.message || (action === "approve" ? "提案已批准并立即生效！" : "提案已成功驳回"), "success");
+      } else {
+        alert(data.message || "审核操作成功！");
+      }
+    } catch (e) {
+      alert("审核提交失败: " + e.message);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  },
+
+  async deleteNoiseProposal(id) {
+    if (!id || !confirm("确定要删除该误报审核提案记录吗？")) return;
+    try {
+      const res = await this.api(`/api/ai/noise/proposals?id=${encodeURIComponent(id)}`, "DELETE");
+      if (!res.ok) throw new Error(await res.text());
+      await this.loadNoiseProposals();
+      if (typeof this.showToast === "function") {
+        this.showToast("提案记录已删除", "success");
+      }
+    } catch (e) {
+      alert("删除提案失败: " + e.message);
+    }
   },
 
   // ================= 预处理与模式泛化定制规则管理 =================
