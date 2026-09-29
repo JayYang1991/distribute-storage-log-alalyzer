@@ -111,3 +111,38 @@ func TestMatchGlossaryTerm(t *testing.T) {
 		t.Errorf("Expected 'port binding error' to match term PORT")
 	}
 }
+
+func TestAIGlossaryTerm_MatchesCategory(t *testing.T) {
+	cases := []struct {
+		name        string
+		storageType string
+		targetCat   string
+		expected    bool
+	}{
+		{"Generic matches generic", "Generic", "Generic", true},
+		{"Generic matches Ceph", "Generic", "Ceph", true},
+		{"Empty storage_type matches anything", "", "Ceph", true},
+		{"ALL matches anything", "ALL", "Kubernetes", true},
+		{"Exact single match", "Ceph", "Ceph", true},
+		{"Single mismatch", "Ceph", "Kubernetes", false},
+		{"Multi-category match first", "Ceph, Kubernetes", "Ceph", true},
+		{"Multi-category match second", "Ceph, Kubernetes", "Kubernetes", true},
+		{"Multi-category mismatch", "Ceph, Kubernetes", "Kafka", false},
+		{"Case insensitive", "ceph, kubernetes", "CEPH", true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			term := model.AIGlossaryTerm{
+				Term:        "TEST",
+				StorageType: tc.storageType,
+			}
+			res := term.MatchesCategory(tc.targetCat)
+			if res != tc.expected {
+				t.Errorf("MatchesCategory(%q) with StorageType %q = %v, expected %v",
+					tc.targetCat, tc.storageType, res, tc.expected)
+			}
+		})
+	}
+}
+

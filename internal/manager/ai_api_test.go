@@ -112,6 +112,91 @@ func TestAIAPIsAndStreaming(t *testing.T) {
 		t.Errorf("默认知识库未能正确初始化: glossary=%d, workflows=%d, noise=%d",
 			len(knowRes.Glossary), len(knowRes.Workflows), len(knowRes.NoiseRules))
 	}
+	// 验证默认术语的 storage_type 均为 Generic
+	for _, term := range knowRes.Glossary {
+		if term.StorageType != "Generic" {
+			t.Errorf("期望默认术语 storage_type 为 Generic, 实际得到: %s", term.StorageType)
+		}
+	}
+
+	// 3.1 测试 POST /api/ai/knowledge: 术语缺少 storage_type 应被 400 拦截
+	badGlossaryPayload := map[string]interface{}{
+		"glossary": []model.AIGlossaryTerm{
+			{Term: "TEST_BAD", FullName: "测试无服务术语", StorageType: "", Definition: "机理描述"},
+		},
+	}
+	bgData, _ := json.Marshal(badGlossaryPayload)
+	reqBadG := httptest.NewRequest(http.MethodPost, "/api/ai/knowledge", bytes.NewReader(bgData))
+	reqBadG.Header.Set("Authorization", "Bearer "+testToken)
+	wBadG := httptest.NewRecorder()
+	srv.handleAIKnowledge(wBadG, reqBadG)
+	if wBadG.Code != http.StatusBadRequest {
+		t.Fatalf("期望缺少 storage_type 的术语返回 400, 实际得到: %d", wBadG.Code)
+	}
+
+	// 3.2 测试 POST /api/ai/knowledge: 术语包含未配置服务应被 400 拦截
+	unknownCatPayload := map[string]interface{}{
+		"glossary": []model.AIGlossaryTerm{
+			{Term: "TEST_UNKNOWN", FullName: "测试未知服务术语", StorageType: "UnknownService123", Definition: "机理描述"},
+		},
+	}
+	ukData, _ := json.Marshal(unknownCatPayload)
+	reqUk := httptest.NewRequest(http.MethodPost, "/api/ai/knowledge", bytes.NewReader(ukData))
+	reqUk.Header.Set("Authorization", "Bearer "+testToken)
+	wUk := httptest.NewRecorder()
+	srv.handleAIKnowledge(wUk, reqUk)
+	if wUk.Code != http.StatusBadRequest {
+		t.Fatalf("期望未配置服务的术语返回 400, 实际得到: %d", wUk.Code)
+	}
+
+	// 3.3 测试 POST /api/ai/knowledge: 业务流程缺少 storage_type 应被 400 拦截
+	badWfPayload := map[string]interface{}{
+		"workflows": []model.AIWorkflowDefinition{
+			{ID: "wf_bad", Name: "测试无服务流程", StorageType: ""},
+		},
+	}
+	bwData, _ := json.Marshal(badWfPayload)
+	reqBadWf := httptest.NewRequest(http.MethodPost, "/api/ai/knowledge", bytes.NewReader(bwData))
+	reqBadWf.Header.Set("Authorization", "Bearer "+testToken)
+	wBadWf := httptest.NewRecorder()
+	srv.handleAIKnowledge(wBadWf, reqBadWf)
+	if wBadWf.Code != http.StatusBadRequest {
+		t.Fatalf("期望缺少 storage_type 的流程返回 400, 实际得到: %d", wBadWf.Code)
+	}
+
+	// 3.4 保存一个测试服务分类
+	_ = st.SaveCategory(&model.ComponentCategory{ID: "cat-ceph", Name: "Ceph"})
+
+	// 3.5 测试 POST /api/ai/knowledge: 合法多选服务保存成功
+	validPayload := map[string]interface{}{
+		"glossary": []model.AIGlossaryTerm{
+			{
+				Term:        "TEST_TERM_MULTI",
+				FullName:    "测试多选服务术语",
+				StorageType: "Generic, Ceph",
+				Module:      "StorageEngine",
+				Definition:  "测试定义说明",
+			},
+		},
+		"workflows": []model.AIWorkflowDefinition{
+			{
+				ID:          "wf_test_multi",
+				Name:        "测试多选服务流程",
+				StorageType: "Generic, Ceph",
+				Stages: []model.AIWorkflowStage{
+					{Step: 1, Name: "STAGE_1"},
+				},
+			},
+		},
+	}
+	vpData, _ := json.Marshal(validPayload)
+	reqVp := httptest.NewRequest(http.MethodPost, "/api/ai/knowledge", bytes.NewReader(vpData))
+	reqVp.Header.Set("Authorization", "Bearer "+testToken)
+	wVp := httptest.NewRecorder()
+	srv.handleAIKnowledge(wVp, reqVp)
+	if wVp.Code != http.StatusOK {
+		t.Fatalf("期望合法多选服务保存返回 200, 实际得到: %d, body: %s", wVp.Code, wVp.Body.String())
+	}
 
 	// 4. 测试 POST /api/ai/noise (添加误报规则)
 	noisePayload := map[string]string{

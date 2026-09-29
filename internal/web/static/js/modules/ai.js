@@ -776,15 +776,21 @@
   _currentKnowledgeData: null,
 
   async openAIKnowledgeModal() {
+    this.switchTab("rules");
+    this.switchRulesSubTab("ai-knowledge");
+  },
+
+  async loadAIKnowledgeInline() {
     try {
+      if (!this.categories || this.categories.length === 0) {
+        await this.loadCategories();
+      }
       const res = await this.api("/api/ai/knowledge");
       if (!res.ok) throw new Error(await res.text());
       this._currentKnowledgeData = await res.json();
-
-      this.switchKnowledgeTab("glossary");
-      this.openModal("modal-ai-knowledge");
+      this.switchKnowledgeTab(this._currentKnowledgeTab || "glossary");
     } catch (e) {
-      alert("加载专有知识库失败: " + e.message);
+      console.error("加载专有知识库失败:", e);
     }
   },
 
@@ -795,11 +801,22 @@
       const btn = document.getElementById(`btn-know-tab-${t}`);
       const pane = document.getElementById(`know-pane-${t}`);
       if (btn) {
-        if (t === tab) btn.classList.add("active");
-        else btn.classList.remove("active");
+        btn.classList.toggle("btn-primary", t === tab);
+        btn.classList.toggle("btn-secondary", t !== tab);
       }
       if (pane) pane.style.display = (t === tab ? 'block' : 'none');
     });
+
+    const addBtn = document.getElementById("btn-know-add-action");
+    if (addBtn) {
+      if (tab === "glossary") {
+        addBtn.innerHTML = "➕ 新增专有术语";
+        addBtn.onclick = () => app.openAddGlossaryModal();
+      } else {
+        addBtn.innerHTML = "➕ 新增业务流程";
+        addBtn.onclick = () => app.openAddWorkflowModal();
+      }
+    }
 
     this.updateKnowledgeBadges();
 
@@ -815,8 +832,13 @@
 
     const bGlossary = document.getElementById("badge-know-count-glossary");
     if (bGlossary) bGlossary.textContent = glossaryCount;
+    const bGlossaryTab = document.getElementById("badge-know-count-glossary-tab");
+    if (bGlossaryTab) bGlossaryTab.textContent = glossaryCount;
+
     const bWorkflows = document.getElementById("badge-know-count-workflows");
     if (bWorkflows) bWorkflows.textContent = workflowsCount;
+    const bWorkflowsTab = document.getElementById("badge-know-count-workflows-tab");
+    if (bWorkflowsTab) bWorkflowsTab.textContent = workflowsCount;
   },
 
   filterKnowledgeContent(query) {
@@ -830,6 +852,7 @@
         list = list.filter(item => {
           return (item.term && item.term.toLowerCase().includes(q)) ||
                  (item.full_name && item.full_name.toLowerCase().includes(q)) ||
+                 (item.storage_type && item.storage_type.toLowerCase().includes(q)) ||
                  (item.module && item.module.toLowerCase().includes(q)) ||
                  (item.definition && item.definition.toLowerCase().includes(q)) ||
                  (item.failure_impact && item.failure_impact.toLowerCase().includes(q)) ||
@@ -843,6 +866,7 @@
         list = list.filter(item => {
           const inBasic = (item.name && item.name.toLowerCase().includes(q)) ||
                           (item.id && item.id.toLowerCase().includes(q)) ||
+                          (item.storage_type && item.storage_type.toLowerCase().includes(q)) ||
                           (item.description && item.description.toLowerCase().includes(q));
           const inStages = item.stages && item.stages.some(st =>
             (st.name && st.name.toLowerCase().includes(q)) ||
@@ -885,13 +909,20 @@
         patternsHtml = t.common_patterns.map(p => `<span class="kb-tag-chip">${this.escape(p)}</span>`).join("");
       }
 
+      // 适用服务徽标
+      const svcList = (t.storage_type || 'Generic').split(/[,;/]+/).map(s => s.trim()).filter(Boolean);
+      const svcBadgesHtml = svcList.map(s => `<span class="badge badge-info" style="font-size: 10px; padding: 2px 6px;">🏷️ ${this.escape(s)}</span>`).join(" ");
+
       tr.innerHTML = `
         <td style="vertical-align: top; padding: 10px 8px;">
           <strong style="color: #38bdf8; font-family: monospace; font-size: 13px;">${this.escape(t.term)}</strong>
         </td>
         <td style="vertical-align: top; padding: 10px 8px;">
-          <div style="font-weight: 500; color: #f1f5f9; font-size: 12px; margin-bottom: 4px;">${this.escape(t.full_name || '-')}</div>
-          <span class="kb-module-badge">${this.escape(t.module || '通用模块')}</span>
+          <div style="font-weight: 500; color: #f1f5f9; font-size: 12px; margin-bottom: 5px;">${this.escape(t.full_name || '-')}</div>
+          <div style="display: flex; gap: 4px; align-items: center; flex-wrap: wrap;">
+            ${svcBadgesHtml}
+            ${t.module ? `<span class="kb-module-badge">📦 ${this.escape(t.module)}</span>` : ''}
+          </div>
         </td>
         <td style="vertical-align: top; padding: 10px 8px;">
           <div style="font-size: 12px; color: var(--text-secondary); line-height: 1.5;">${this.escape(t.definition || '-')}</div>
@@ -944,11 +975,14 @@
         stagesHtml = `<div style="font-size: 12px; color: var(--text-dim);">未定义流转阶段步骤</div>`;
       }
 
+      const wfSvcList = (wf.storage_type || 'Generic').split(/[,;/]+/).map(s => s.trim()).filter(Boolean);
+      const wfSvcBadges = wfSvcList.map(s => `<span class="badge badge-info" style="font-size: 11px; margin-left: 4px;">🏷️ ${this.escape(s)}</span>`).join("");
+
       item.innerHTML = `
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
           <div>
             <strong style="font-size: 14px; color: #34d399;">${this.escape(wf.name)} <code style="color: #94a3b8; font-size: 12px;">(${this.escape(wf.id)})</code></strong>
-            <span class="badge badge-info" style="font-size: 11px; margin-left: 6px;">🏷️ 服务: ${this.escape(wf.storage_type || 'ALL')}</span>
+            ${wfSvcBadges}
           </div>
           <div style="display: flex; gap: 8px;">
             <button class="btn btn-secondary btn-xs" onclick="app.openEditWorkflowModal(${idx})">✏ 编辑</button>
@@ -974,8 +1008,7 @@
     }
     const nameEl = document.getElementById("workflow-edit-name");
     if (nameEl) nameEl.value = "";
-    const stEl = document.getElementById("workflow-edit-storage-type");
-    if (stEl) stEl.value = "ALL";
+    this.setCategorySelection("workflow", "Generic");
     const descEl = document.getElementById("workflow-edit-desc");
     if (descEl) descEl.value = "";
 
@@ -1005,8 +1038,7 @@
     }
     const nameEl = document.getElementById("workflow-edit-name");
     if (nameEl) nameEl.value = wf.name || "";
-    const stEl = document.getElementById("workflow-edit-storage-type");
-    if (stEl) stEl.value = wf.storage_type || "ALL";
+    this.setCategorySelection("workflow", wf.storage_type || "Generic");
     const descEl = document.getElementById("workflow-edit-desc");
     if (descEl) descEl.value = wf.description || "";
 
@@ -1087,7 +1119,7 @@
   async submitWorkflowForm() {
     const id = (document.getElementById("workflow-edit-id").value || "").trim();
     const name = (document.getElementById("workflow-edit-name").value || "").trim();
-    const storageType = (document.getElementById("workflow-edit-storage-type")?.value || "").trim() || "ALL";
+    const storageType = (document.getElementById("workflow-edit-storage-type")?.value || "").trim();
     const description = (document.getElementById("workflow-edit-desc").value || "").trim();
     const origId = (document.getElementById("workflow-edit-original-id").value || "").trim();
 
@@ -1097,6 +1129,10 @@
     }
     if (!name) {
       alert("流程名称不能为空");
+      return;
+    }
+    if (!storageType) {
+      alert("适用服务类型为必选项，请至少勾选一个已配置服务");
       return;
     }
 
@@ -1481,6 +1517,7 @@
     if (impEl) impEl.value = "";
     const patEl = document.getElementById("glossary-edit-patterns");
     if (patEl) patEl.value = "";
+    this.setCategorySelection("glossary", "Generic");
 
     this.openModal("modal-ai-glossary-edit");
   },
@@ -1501,6 +1538,7 @@
     }
     const fnEl = document.getElementById("glossary-edit-fullname");
     if (fnEl) fnEl.value = t.full_name || "";
+    this.setCategorySelection("glossary", t.storage_type || "Generic");
     const modEl = document.getElementById("glossary-edit-module");
     if (modEl) modEl.value = t.module || "";
     const defEl = document.getElementById("glossary-edit-definition");
@@ -1516,6 +1554,7 @@
   async submitGlossaryForm() {
     const term = (document.getElementById("glossary-edit-term").value || "").trim();
     const fullName = (document.getElementById("glossary-edit-fullname").value || "").trim();
+    const storageType = (document.getElementById("glossary-edit-storage-type")?.value || "").trim();
     const module = (document.getElementById("glossary-edit-module").value || "").trim();
     const definition = (document.getElementById("glossary-edit-definition").value || "").trim();
     const failureImpact = (document.getElementById("glossary-edit-impact").value || "").trim();
@@ -1524,6 +1563,10 @@
 
     if (!term) {
       alert("术语或技术缩写 (Term) 不能为空");
+      return;
+    }
+    if (!storageType) {
+      alert("适用服务类型为必选项，请至少勾选一个已配置服务");
       return;
     }
     if (!definition) {
@@ -1539,6 +1582,7 @@
     const newItem = {
       term: term,
       full_name: fullName,
+      storage_type: storageType,
       module: module,
       definition: definition,
       failure_impact: failureImpact,

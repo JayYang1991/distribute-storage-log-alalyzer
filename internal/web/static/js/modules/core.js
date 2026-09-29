@@ -10,11 +10,11 @@ const app = {
   users: [],
   rules: [],
   rulesCurrentPage: 1,
-  rulesPageSize: 10,
+  rulesPageSize: 15,
   rulesSearchQuery: "",
   cachedNoiseRules: [],
   noiseCurrentPage: 1,
-  noisePageSize: 10,
+  noisePageSize: 15,
   noiseSearchQuery: "",
   preprocessRules: [],
   chartScripts: [],
@@ -663,8 +663,6 @@ const app = {
     if (adminRuleActions) {
       adminRuleActions.style.display = (isAdmin || hasRulePerm) ? "flex" : "none";
     }
-    const btnCategories = document.getElementById("btn-rule-categories");
-    if (btnCategories) btnCategories.style.display = isAdmin ? "inline-block" : "none";
     const btnCreateRule = document.getElementById("btn-rule-create");
     if (btnCreateRule) btnCreateRule.style.display = this.hasPermission("rule:add") ? "inline-block" : "none";
     const btnImportRules = document.getElementById("btn-rule-import");
@@ -673,8 +671,6 @@ const app = {
     if (btnExportRules) btnExportRules.style.display = (this.hasPermission("rule:view") || this.hasPermission("rule:export")) ? "inline-block" : "none";
     const btnResetRules = document.getElementById("btn-rule-reset");
     if (btnResetRules) btnResetRules.style.display = this.hasPermission("rule:edit") ? "inline-block" : "none";
-    const btnMigrateRules = document.getElementById("btn-rule-migrate");
-    if (btnMigrateRules) btnMigrateRules.style.display = this.hasPermission("rule:edit") ? "inline-block" : "none";
 
     const btnRetention = document.getElementById("btn-retention-settings");
     if (btnRetention) btnRetention.style.display = isAdmin ? "inline-block" : "none";

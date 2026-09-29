@@ -56,7 +56,7 @@ type PermissionMeta struct {
 var AllPermissionMetas = []PermissionMeta{
 	{Key: PermRuleView, Label: "查询规则", Group: "规则管理", Description: "查看系统预设及自定义故障规则列表与详情"},
 	{Key: PermRuleAdd, Label: "增加规则", Group: "规则管理", Description: "新增自定义故障特征规则"},
-	{Key: PermRuleEdit, Label: "修改规则", Group: "规则管理", Description: "编辑已有规则内容、切换启用/禁用状态及升级规则"},
+	{Key: PermRuleEdit, Label: "修改规则", Group: "规则管理", Description: "编辑已有规则内容与切换启用/禁用状态"},
 	{Key: PermRuleDelete, Label: "删除规则", Group: "规则管理", Description: "删除系统中的故障特征规则"},
 	{Key: PermRuleImport, Label: "导入规则", Group: "规则管理", Description: "批量导入规则文件 (JSON/CSV)"},
 	{Key: PermRuleExport, Label: "导出规则", Group: "规则管理", Description: "导出规则库为标准文件 (JSON/CSV)"},
@@ -1261,12 +1261,33 @@ type AIAnalysisResult struct {
 
 // AIGlossaryTerm 企业专有术语与缩写定义
 type AIGlossaryTerm struct {
-	Term           string   `json:"term"`            // 缩写或术语名称，如 "CHUNK_SEAL"
-	FullName       string   `json:"full_name"`       // 全称，如 "数据分块定稿封装"
-	Module         string   `json:"module"`          // 所属模块，如 "StorageEngine", "MDS", "Raft"
-	Definition     string   `json:"definition"`      // 核心业务机理定义
-	FailureImpact  string   `json:"failure_impact"`  // 异常时的连锁反应与影响
-	CommonPatterns []string `json:"common_patterns"` // 日志中出现的常见匹配关键词
+	Term           string   `json:"term"`                      // 缩写或术语名称，如 "CHUNK_SEAL"
+	FullName       string   `json:"full_name"`                 // 全称，如 "数据分块定稿封装"
+	StorageType    string   `json:"storage_type,omitempty"`   // 适用服务类型 (如 "Generic", "Ceph, MinIO", 逗号分隔)
+	Module         string   `json:"module"`                    // 所属服务内组件/模块，如 "StorageEngine", "MDS", "Raft"
+	Definition     string   `json:"definition"`                // 核心业务机理定义
+	FailureImpact  string   `json:"failure_impact"`            // 异常时的连锁反应与影响
+	CommonPatterns []string `json:"common_patterns"`           // 日志中出现的常见匹配关键词
+}
+
+// MatchesCategory 判断专有术语是否适用于目标服务分类 (支持多服务逗号切分)
+func (t *AIGlossaryTerm) MatchesCategory(targetCategory string) bool {
+	target := strings.TrimSpace(targetCategory)
+	if target == "" {
+		target = "Generic"
+	}
+	raw := strings.TrimSpace(t.StorageType)
+	if raw == "" || strings.EqualFold(raw, "ALL") || raw == "*" || strings.EqualFold(raw, "Generic") {
+		return true
+	}
+	parts := strings.Split(raw, ",")
+	for _, p := range parts {
+		trimmed := strings.TrimSpace(p)
+		if strings.EqualFold(trimmed, "ALL") || trimmed == "*" || strings.EqualFold(trimmed, "Generic") || strings.EqualFold(trimmed, target) {
+			return true
+		}
+	}
+	return false
 }
 
 // AIWorkflowStage 业务流程单阶段定义 (支持多组件日志绑定与预期行为)

@@ -12,6 +12,7 @@ func GetDefaultGlossary() []model.AIGlossaryTerm {
 		{
 			Term:          "CHUNK_SEAL",
 			FullName:      "数据分块定稿封装 (Chunk Seal)",
+			StorageType:   "Generic",
 			Module:        "DataEngine/WorkerNode",
 			Definition:    "客户端写满一个标准分块（通常64MB）或主动Close文件时触发。将分块状态由追加态(APPENDING)置为只读定稿态(SEALED)，并计算全局校验和提交至元数据服务。",
 			FailureImpact: "定稿失败会导致元数据状态不一致，客户端产生写悬挂 (Write Hang) 或返回 EIO。",
@@ -25,6 +26,7 @@ func GetDefaultGlossary() []model.AIGlossaryTerm {
 		{
 			Term:          "BUMP_VER",
 			FullName:      "集群视图拓扑版本递增 (Epoch Version Bumping)",
+			StorageType:   "Generic",
 			Module:        "Coordinator/MDS/Monitor",
 			Definition:    "分布式集群拓扑视图或心跳租约发生变更（如检测到节点失联、宕机或网络分区）时，协调节点自增集群版本号并向全网广播最新 Map。",
 			FailureImpact: "频繁触发 BUMP_VER 说明集群存在网络抖动或节点震荡（Flapping），会导致客户端频繁刷新路由并重发 RPC。",
@@ -38,6 +40,7 @@ func GetDefaultGlossary() []model.AIGlossaryTerm {
 		{
 			Term:          "PEER_WAL_COMMIT",
 			FullName:      "多副本对端预写日志落盘 (Peer WAL Commit)",
+			StorageType:   "Generic",
 			Module:        "Replication/Raft",
 			Definition:    "主节点将写请求并发扇出（Fan-out）复制到从节点时，从节点将数据或操作日志写入本地 WAL/RocksDB 成功的确认确认阶段。",
 			FailureImpact: "该阶段超时通常由从副本节点物理磁盘 I/O 夯死、写入延迟飙升或从节点 GC 停顿引起。",
@@ -51,6 +54,7 @@ func GetDefaultGlossary() []model.AIGlossaryTerm {
 		{
 			Term:          "MDS_LEASE",
 			FullName:      "元数据主备同步租约 (MDS Lease)",
+			StorageType:   "Generic",
 			Module:        "MetadataService",
 			Definition:    "分布式元数据目录树或子树分区在多个 MDS 节点间动态负载均衡时分配的排他访问租约，包含心跳保活机制，超时通常为 3~5 秒。",
 			FailureImpact: "租约超时会触发子树迁移紧急回滚，客户端在此期间对该目录的元数据请求将被阻塞等待。",
@@ -64,6 +68,7 @@ func GetDefaultGlossary() []model.AIGlossaryTerm {
 		{
 			Term:          "QUORUM_ACK",
 			FullName:      "多数派达成确认 (Quorum Acknowledge)",
+			StorageType:   "Generic",
 			Module:        "Consensus/Replication",
 			Definition:    "强一致性写入流程中，主节点等待超过半数（N/2+1）副本完成落盘后，判定写入成功并向客户端返回 ACK 的阶段。",
 			FailureImpact: "未能达成 Quorum 会导致写请求阻塞直至客户端产生 15s/30s 超时报错。",
@@ -83,6 +88,7 @@ func GetDefaultWorkflows() []model.AIWorkflowDefinition {
 		{
 			ID:          "WRITE_DATA_FLOW",
 			Name:        "多副本数据分块写入与强一致提交流程",
+			StorageType: "Generic",
 			Description: "客户端发起数据写入至全副本落盘并响应确认的标准分布式写事务时序流程",
 			Stages: []model.AIWorkflowStage{
 				{
@@ -135,6 +141,7 @@ func GetDefaultWorkflows() []model.AIWorkflowDefinition {
 		{
 			ID:          "FAILOVER_FLOW",
 			Name:        "节点心跳故障转移与视图版本演进流程",
+			StorageType: "Generic",
 			Description: "节点心跳丢失引发故障探测器告警并触发集群版本递增与主备切换的流程",
 			Stages: []model.AIWorkflowStage{
 				{

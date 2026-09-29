@@ -222,7 +222,6 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/rules/import", s.handleImportRules)
 	mux.HandleFunc("/api/rules/reset", s.handleResetDefaultRules)
 	mux.HandleFunc("/api/rules/reset-defaults", s.handleResetDefaultRules)
-	mux.HandleFunc("/api/rules/migrate", s.handleMigrateRules)
 	mux.HandleFunc("/api/rules/", s.handleRuleItem)
 	mux.HandleFunc("/api/reports/", s.handleReports)
 
@@ -4533,40 +4532,6 @@ func (s *Server) handleResetDefaultRules(w http.ResponseWriter, r *http.Request)
 	w.WriteHeader(http.StatusOK)
 }
 
-func (s *Server) handleMigrateRules(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	currentUser, err := s.authenticate(r)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusUnauthorized)
-		return
-	}
-	if !currentUser.HasPermission(model.PermRuleEdit) {
-		http.Error(w, "缺少规则升级权限 (rule:edit)", http.StatusForbidden)
-		return
-	}
-
-	total, migrated, err := s.store.MigrateAndAdaptiveUpgradeRules()
-	if err != nil {
-		http.Error(w, fmt.Sprintf("规则自适应升级失败: %v", err), http.StatusInternalServerError)
-		return
-	}
-
-	s.RecordAuditLog(r, currentUser, "rule", "migrate", "adaptive_upgrade", "规则自适应升级",
-		fmt.Sprintf("全量检测 %d 条存量规则，规范化并持久化更新 %d 条规则", total, migrated),
-		"success", "", 0)
-
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]interface{}{
-		"success":  true,
-		"total":    total,
-		"migrated": migrated,
-		"message":  fmt.Sprintf("平滑升级完成：全量检测 %d 条存量规则，成功自适应规范化并持久化更新 %d 条规则（补齐 5 层架构分层与因果角色）", total, migrated),
-	})
-}
-
 func (s *Server) handleReports(w http.ResponseWriter, r *http.Request) {
 	currentUser, err := s.authenticate(r)
 	if err != nil {
@@ -5731,7 +5696,7 @@ func (s *Server) handleAuditLogs(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleAuditModules(w http.ResponseWriter, r *http.Request) {
 	modules := []map[string]interface{}{
 		{"name": "用户管理", "actions": []string{"创建用户", "修改用户", "删除用户", "修改密码"}},
-		{"name": "故障规则", "actions": []string{"新增规则", "修改规则", "删除规则", "批量导入规则", "重置预设规则", "自适应升级规则"}},
+		{"name": "故障规则", "actions": []string{"新增规则", "修改规则", "删除规则", "批量导入规则", "重置预设规则"}},
 		{"name": "误报治理", "actions": []string{"新增误报规则", "提交误报提案", "删除误报规则", "批准误报提案", "驳回误报提案", "删除误报提案"}},
 		{"name": "系统升级", "actions": []string{"平滑升级系统"}},
 		{"name": "日志归档", "actions": []string{"上传日志包", "删除日志包", "重新分析归档", "修改归档标签"}},
@@ -7817,9 +7782,55 @@ func (s *Server) handleAIKnowledge(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if payload.Glossary != nil {
+			for i := range payload.Glossary {
+				term := &payload.Glossary[i]
+				term.StorageType = strings.TrimSpace(term.StorageType)
+				if term.StorageType == "" {
+					http.Error(w, fmt.Sprintf("专有术语 [%s] 必须选择适用服务类型", term.Term), http.StatusBadRequest)
+					return
+				}
+				cats := strings.Split(term.StorageType, ",")
+				for _, c := range cats {
+					cTrim := strings.TrimSpace(c)
+					if cTrim == "" {
+						continue
+					}
+					if strings.EqualFold(cTrim, "ALL") || strings.EqualFold(cTrim, "Generic") || cTrim == "*" {
+						continue
+					}
+					catObj, _ := s.store.GetCategoryByName(cTrim)
+					if catObj == nil {
+						http.Error(w, fmt.Sprintf("专有术语 [%s] 所选适用服务类型 [%s] 不在已配置服务列表中", term.Term, cTrim), http.StatusBadRequest)
+						return
+					}
+				}
+			}
 			_ = s.store.SaveAIGlossary(payload.Glossary)
 		}
 		if payload.Workflows != nil {
+			for i := range payload.Workflows {
+				wf := &payload.Workflows[i]
+				wf.StorageType = strings.TrimSpace(wf.StorageType)
+				if wf.StorageType == "" {
+					http.Error(w, fmt.Sprintf("业务流程 [%s] 必须选择适用服务类型", wf.Name), http.StatusBadRequest)
+					return
+				}
+				cats := strings.Split(wf.StorageType, ",")
+				for _, c := range cats {
+					cTrim := strings.TrimSpace(c)
+					if cTrim == "" {
+						continue
+					}
+					if strings.EqualFold(cTrim, "ALL") || strings.EqualFold(cTrim, "Generic") || cTrim == "*" {
+						continue
+					}
+					catObj, _ := s.store.GetCategoryByName(cTrim)
+					if catObj == nil {
+						http.Error(w, fmt.Sprintf("业务流程 [%s] 所选适用服务类型 [%s] 不在已配置服务列表中", wf.Name, cTrim), http.StatusBadRequest)
+						return
+					}
+				}
+			}
 			_ = s.store.SaveAIWorkflows(payload.Workflows)
 		}
 		if payload.NoiseRules != nil {

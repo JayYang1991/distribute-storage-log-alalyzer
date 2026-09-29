@@ -34,7 +34,11 @@
     } else if (tabId === 'chart-scripts') {
       if (typeof this.renderChartScripts === 'function') this.renderChartScripts();
     } else if (tabId === 'ai-knowledge') {
-      if (typeof this.updateKnowledgeBadges === 'function') this.updateKnowledgeBadges();
+      if (typeof this.loadAIKnowledgeInline === 'function') {
+        this.loadAIKnowledgeInline();
+      } else if (typeof this.updateKnowledgeBadges === 'function') {
+        this.updateKnowledgeBadges();
+      }
     }
   },
 
@@ -68,6 +72,8 @@
     if (this.selectedCategories) {
       this.renderCategoryMultiSelect('rule');
       this.renderCategoryMultiSelect('noise');
+      this.renderCategoryMultiSelect('glossary');
+      this.renderCategoryMultiSelect('workflow');
     }
   },
 
@@ -105,14 +111,14 @@
 
   setCategorySelection(type, valStr) {
     if (!this.selectedCategories) {
-      this.selectedCategories = { rule: new Set(['Generic']), noise: new Set(['ALL']) };
+      this.selectedCategories = { rule: new Set(['Generic']), noise: new Set(['ALL']), glossary: new Set(['Generic']), workflow: new Set(['Generic']) };
     }
     const parts = this.splitCategories(valStr);
-    if (type === 'rule') {
+    if (type === 'rule' || type === 'glossary' || type === 'workflow') {
       if (parts.length === 0) {
-        this.selectedCategories.rule = new Set(['Generic']);
+        this.selectedCategories[type] = new Set(['Generic']);
       } else {
-        this.selectedCategories.rule = new Set(parts);
+        this.selectedCategories[type] = new Set(parts);
       }
     } else {
       if (parts.length === 0 || parts.some(p => p.toUpperCase() === 'ALL' || p === '*')) {
@@ -131,16 +137,22 @@
     if (type === 'rule') {
       const el = document.getElementById("rule-storage");
       if (el) el.value = val;
-    } else {
+    } else if (type === 'noise') {
       const el = document.getElementById("noise-edit-storage-type");
+      if (el) el.value = val;
+    } else if (type === 'glossary') {
+      const el = document.getElementById("glossary-edit-storage-type");
+      if (el) el.value = val;
+    } else if (type === 'workflow') {
+      const el = document.getElementById("workflow-edit-storage-type");
       if (el) el.value = val;
     }
   },
 
   toggleCategoryDropdown(type, event) {
     if (event) event.stopPropagation();
-    const dropdownId = type === 'rule' ? 'rule-storage-dropdown' : 'noise-storage-dropdown';
-    const triggerId = type === 'rule' ? 'rule-storage-trigger' : 'noise-storage-trigger';
+    const dropdownId = `${type}-storage-dropdown`;
+    const triggerId = `${type}-storage-trigger`;
     const dropdown = document.getElementById(dropdownId);
     const trigger = document.getElementById(triggerId);
     if (!dropdown || !trigger) return;
@@ -159,9 +171,10 @@
   toggleCategorySelect(type, catName, event) {
     if (event) event.stopPropagation();
     if (!this.selectedCategories) {
-      this.selectedCategories = { rule: new Set(['Generic']), noise: new Set(['ALL']) };
+      this.selectedCategories = { rule: new Set(['Generic']), noise: new Set(['ALL']), glossary: new Set(['Generic']), workflow: new Set(['Generic']) };
     }
-    const set = this.selectedCategories[type];
+    const set = this.selectedCategories[type] || new Set(['Generic']);
+    this.selectedCategories[type] = set;
     if (type === 'noise') {
       if (catName === 'ALL') {
         set.clear();
@@ -196,11 +209,12 @@
 
   renderCategoryMultiSelect(type) {
     if (!this.selectedCategories) {
-      this.selectedCategories = { rule: new Set(['Generic']), noise: new Set(['ALL']) };
+      this.selectedCategories = { rule: new Set(['Generic']), noise: new Set(['ALL']), glossary: new Set(['Generic']), workflow: new Set(['Generic']) };
     }
-    const set = this.selectedCategories[type];
-    const triggerId = type === 'rule' ? 'rule-storage-trigger' : 'noise-storage-trigger';
-    const dropdownId = type === 'rule' ? 'rule-storage-dropdown' : 'noise-storage-dropdown';
+    const set = this.selectedCategories[type] || new Set(['Generic']);
+    this.selectedCategories[type] = set;
+    const triggerId = `${type}-storage-trigger`;
+    const dropdownId = `${type}-storage-dropdown`;
     const trigger = document.getElementById(triggerId);
     const dropdown = document.getElementById(dropdownId);
     if (!trigger) return;
@@ -254,6 +268,17 @@
   renderCategoriesTable() {
     const countEl = document.getElementById("subtab-services-count");
     if (countEl) countEl.innerText = (this.categories || []).length;
+
+    // 更新系统服务定义顶部 Stats Grid 指标
+    const catCount = (this.categories || []).length;
+    const ruleCount = (this.rules || []).length;
+    const arcCount = (this.archives || []).length;
+    const elCatTotal = document.getElementById("stat-cat-total");
+    if (elCatTotal) elCatTotal.innerText = catCount;
+    const elCatRules = document.getElementById("stat-cat-rules");
+    if (elCatRules) elCatRules.innerText = ruleCount;
+    const elCatArchives = document.getElementById("stat-cat-archives");
+    if (elCatArchives) elCatArchives.innerText = arcCount;
 
     const tbody = document.querySelector("#table-categories tbody");
     if (!tbody) return;
@@ -397,6 +422,25 @@
     const countEl = document.getElementById("subtab-fault-rules-count");
     if (countEl) countEl.innerText = (this.rules || []).length;
 
+    // 更新特征库顶部 Stats Grid 指标
+    const allRules = this.rules || [];
+    let originCount = 0;
+    let symptomCount = 0;
+    let enabledCount = 0;
+    allRules.forEach(r => {
+      if (!r.role || r.role === 'origin') originCount++;
+      else if (r.role === 'symptom') symptomCount++;
+      if (r.enabled !== false) enabledCount++;
+    });
+    const elTotal = document.getElementById("stat-rules-total");
+    if (elTotal) elTotal.innerText = allRules.length;
+    const elOrigin = document.getElementById("stat-rules-origin");
+    if (elOrigin) elOrigin.innerText = originCount;
+    const elSymptom = document.getElementById("stat-rules-symptom");
+    if (elSymptom) elSymptom.innerText = symptomCount;
+    const elEnabled = document.getElementById("stat-rules-enabled");
+    if (elEnabled) elEnabled.innerText = allRules.length > 0 ? `${enabledCount} / ${allRules.length}` : "0";
+
     const tbody = document.querySelector("#table-rules tbody");
     if (!tbody) return;
     tbody.innerHTML = "";
@@ -489,17 +533,17 @@
           : `<span class="badge ${r.enabled !== false ? "badge-success" : "badge-muted"}">${r.enabled !== false ? "已启用" : "已禁用"}</span>`;
 
         tr.innerHTML = `
-          <td><strong>${this.escape(r.name)}</strong></td>
-          <td>${this.splitCategories(r.storage_type || "Generic").map(c => `<span class="badge badge-info" style="margin: 1px 2px;">${this.escape(c)}</span>`).join("")}</td>
-          <td>${layerRoleCell}</td>
-          <td><span class="badge badge-${sevClass}">${r.severity}</span></td>
-          <td><code style="font-size: 11px;">${this.escape(r.pattern)}</code></td>
-          <td>${pathScope}</td>
-          <td><span class="badge badge-muted">${r.is_regex ? "正则" : "关键词"}</span></td>
-          <td style="max-width: 260px;">${descText}${mappingBadge}</td>
-          <td style="max-width: 260px; font-size: 12px; color: var(--text-muted);">${this.escape(r.suggestion)}</td>
-          <td>${statusBadge}</td>
-          <td>
+          <td style="min-width: 140px;"><strong>${this.escape(r.name)}</strong></td>
+          <td style="min-width: 90px;">${this.splitCategories(r.storage_type || "Generic").map(c => `<span class="badge badge-info" style="margin: 1px 2px;">${this.escape(c)}</span>`).join("")}</td>
+          <td style="min-width: 110px;">${layerRoleCell}</td>
+          <td style="width: 80px;"><span class="badge badge-${sevClass}">${r.severity}</span></td>
+          <td style="min-width: 180px;"><code style="font-size: 11px;">${this.escape(r.pattern)}</code></td>
+          <td style="min-width: 110px;">${pathScope}</td>
+          <td style="width: 70px;"><span class="badge badge-muted">${r.is_regex ? "正则" : "关键词"}</span></td>
+          <td style="min-width: 220px;">${descText}${mappingBadge}</td>
+          <td style="min-width: 220px; font-size: 12px; color: var(--text-muted);">${this.escape(r.suggestion)}</td>
+          <td style="width: 80px;">${statusBadge}</td>
+          <td style="min-width: 120px;">
             ${(() => {
               const canEdit = this.hasPermission("rule:edit");
               const canDelete = this.hasPermission("rule:delete");
@@ -540,10 +584,11 @@
         <span>第 <strong>${this.rulesCurrentPage}</strong> / <strong>${totalPages}</strong> 页</span>
         <label style="display: inline-flex; align-items: center; gap: 4px; font-size: 12px; margin-bottom: 0;">
           每页显示:
-          <select class="form-control form-control-sm" style="width: 75px; display: inline-block; padding: 2px 6px; height: 26px;" onchange="app.changeRulesPageSize(this.value)">
-            <option value="10" ${this.rulesPageSize === 10 ? 'selected' : ''}>10 条</option>
-            <option value="20" ${this.rulesPageSize === 20 ? 'selected' : ''}>20 条</option>
+          <select class="form-control form-control-sm" style="width: 80px; display: inline-block; padding: 2px 6px; height: 26px;" onchange="app.changeRulesPageSize(this.value)">
+            <option value="15" ${this.rulesPageSize === 15 ? 'selected' : ''}>15 条</option>
+            <option value="30" ${this.rulesPageSize === 30 ? 'selected' : ''}>30 条</option>
             <option value="50" ${this.rulesPageSize === 50 ? 'selected' : ''}>50 条</option>
+            <option value="100" ${this.rulesPageSize === 100 ? 'selected' : ''}>100 条</option>
           </select>
         </label>
       </div>
@@ -560,7 +605,7 @@
   },
 
   changeRulesPageSize(size) {
-    this.rulesPageSize = parseInt(size, 10) || 10;
+    this.rulesPageSize = parseInt(size, 10) || 15;
     this.rulesCurrentPage = 1;
     this.renderRules();
   },
@@ -834,23 +879,6 @@
     this.loadRules();
   },
 
-  async migrateExistingRules() {
-    if (!confirm("确定要对系统中所有已有存量规则执行自适应平滑升级吗？\n系统将自动检测并补齐 5 层架构分层（L1~L5）与因果角色，并持久化保存。")) return;
-    try {
-      const res = await this.api("/api/rules/migrate", "POST");
-      if (res && res.ok) {
-        const data = await res.json();
-        alert(data.message || `已成功自适应检查 ${data.total} 条规则，平滑升级并规范化 ${data.migrated} 条规则！`);
-        this.loadRules();
-      } else {
-        const errText = res ? await res.text() : "网络请求失败";
-        alert("自适应升级失败: " + errText);
-      }
-    } catch (e) {
-      alert("自适应升级规则异常: " + e.message);
-    }
-  },
-
   // ================= 误报过滤规则独立页面管理 =================
 
   onNoiseSearchInput(q) {
@@ -902,6 +930,16 @@
     if (typeof this.loadNoiseProposals === "function") {
       this.loadNoiseProposals();
     }
+
+    // 更新消噪白名单顶部 Stats Grid 指标
+    const noiseCount = (this.cachedNoiseRules || []).length;
+    const pendingCount = (this.noiseProposals || []).filter(p => p.status === 'pending').length;
+    const elNoiseActive = document.getElementById("stat-noise-active");
+    if (elNoiseActive) elNoiseActive.innerText = noiseCount;
+    const elNoisePending = document.getElementById("stat-noise-pending");
+    if (elNoisePending) elNoisePending.innerText = pendingCount;
+    const elNoiseEngines = document.getElementById("stat-noise-engines");
+    if (elNoiseEngines) elNoiseEngines.innerText = "5 级引擎";
 
     const totalPages = Math.max(1, Math.ceil(totalCount / this.noisePageSize));
     if (this.noiseCurrentPage > totalPages) this.noiseCurrentPage = totalPages;
@@ -967,10 +1005,11 @@
         <span>第 <strong>${this.noiseCurrentPage}</strong> / <strong>${totalPages}</strong> 页</span>
         <label style="display: inline-flex; align-items: center; gap: 4px; font-size: 12px; margin-bottom: 0;">
           每页显示:
-          <select class="form-control form-control-sm" style="width: 75px; display: inline-block; padding: 2px 6px; height: 26px;" onchange="app.changeNoisePageSize(this.value)">
-            <option value="10" ${this.noisePageSize === 10 ? 'selected' : ''}>10 条</option>
-            <option value="20" ${this.noisePageSize === 20 ? 'selected' : ''}>20 条</option>
+          <select class="form-control form-control-sm" style="width: 80px; display: inline-block; padding: 2px 6px; height: 26px;" onchange="app.changeNoisePageSize(this.value)">
+            <option value="15" ${this.noisePageSize === 15 ? 'selected' : ''}>15 条</option>
+            <option value="30" ${this.noisePageSize === 30 ? 'selected' : ''}>30 条</option>
             <option value="50" ${this.noisePageSize === 50 ? 'selected' : ''}>50 条</option>
+            <option value="100" ${this.noisePageSize === 100 ? 'selected' : ''}>100 条</option>
           </select>
         </label>
       </div>
@@ -987,7 +1026,7 @@
   },
 
   changeNoisePageSize(size) {
-    this.noisePageSize = parseInt(size, 10) || 10;
+    this.noisePageSize = parseInt(size, 10) || 15;
     this.noiseCurrentPage = 1;
     this.renderNoisePageRules();
   },
