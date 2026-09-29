@@ -582,7 +582,82 @@ func normalizeEventPath(eventFilePath, subPath string) string {
 	return filepath.Base(eventFilePath)
 }
 
-var reLogTimePrefix = regexp.MustCompile(`(?i)^\[?(\d{4}[-/]\d{2}[-/]\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[+-]\d{2}:?\d{2}|Z)?|(?:\d{2}[-/]\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?)|(?:[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}))\]?`)
+var (
+	reLogTimePrefix        = regexp.MustCompile(`(?i)^\[?(\d{4}[-/]\d{2}[-/]\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[+-]\d{2}:?\d{2}|Z)?|(?:\d{2}[-/]\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?)|(?:[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}))\]?`)
+	reEmbeddedTimeISO      = regexp.MustCompile(`(?i)(\d{4}[-/]\d{2}[-/]\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:[+-]\d{2}:?\d{2}|Z)?)`)
+	reEmbeddedTimeCLF      = regexp.MustCompile(`(\d{2}/[A-Za-z]{3}/\d{4}:\d{2}:\d{2}:\d{2}(?:\s+[+-]\d{4})?)`)
+	reEmbeddedTimeGlog     = regexp.MustCompile(`\b[IWEF](\d{4}\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?)`)
+	reEmbeddedTimeSyslog   = regexp.MustCompile(`\b((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\b`)
+	reEmbeddedTimeMonthDay = regexp.MustCompile(`(\d{2}[-/]\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?)`)
+)
+
+func parseRawTimestamp(raw string) (time.Time, bool) {
+	rawTS := strings.Trim(strings.TrimSpace(raw), "[]\"'()<>,;")
+	rawTS = strings.Replace(rawTS, "T", " ", -1)
+	rawTS = strings.Replace(rawTS, "/", "-", -1)
+	if idx := strings.Index(rawTS, ","); idx > 0 && idx+1 < len(rawTS) {
+		rawTS = rawTS[:idx] + "." + rawTS[idx+1:]
+	}
+
+	layouts := []string{
+		"2006-01-02 15:04:05.999999999 -07:00",
+		"2006-01-02 15:04:05.999999999-07:00",
+		"2006-01-02 15:04:05.999999999Z07:00",
+		"2006-01-02 15:04:05.999999999Z",
+		"2006-01-02 15:04:05.999999999",
+		"2006-01-02 15:04:05.999",
+		"2006-01-02 15:04:05",
+		"2006-01-02 15:04",
+	}
+	for _, l := range layouts {
+		if t, err := time.ParseInLocation(l, rawTS, time.Local); err == nil {
+			return t, true
+		}
+	}
+
+	clfLayouts := []string{
+		"02-Jan-2006:15:04:05 -0700",
+		"02-Jan-2006:15:04:05",
+	}
+	for _, l := range clfLayouts {
+		if t, err := time.ParseInLocation(l, rawTS, time.Local); err == nil {
+			return t, true
+		}
+	}
+
+	monthDayLayouts := []string{
+		"01-02 15:04:05.999999999",
+		"01-02 15:04:05",
+		"01-02 15:04",
+	}
+	for _, l := range monthDayLayouts {
+		if t, err := time.ParseInLocation(l, rawTS, time.Local); err == nil {
+			now := time.Now()
+			fullT := time.Date(now.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.Local)
+			return fullT, true
+		}
+	}
+
+	if t, err := time.ParseInLocation("Jan _2 15:04:05", rawTS, time.Local); err == nil {
+		now := time.Now()
+		fullT := time.Date(now.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.Local)
+		return fullT, true
+	}
+
+	glogLayouts := []string{
+		"0102 15:04:05.999999",
+		"0102 15:04:05",
+	}
+	for _, l := range glogLayouts {
+		if t, err := time.ParseInLocation(l, rawTS, time.Local); err == nil {
+			now := time.Now()
+			fullT := time.Date(now.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.Local)
+			return fullT, true
+		}
+	}
+
+	return time.Time{}, false
+}
 
 // parseUserTimeString 解析用户前端传入的时间字符串
 func parseUserTimeString(s string, isEnd bool) (time.Time, error) {
@@ -611,55 +686,48 @@ func parseUserTimeString(s string, isEnd bool) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("无法识别的时间格式: %s (支持 YYYY-MM-DD HH:mm:ss)", s)
 }
 
-// extractAndParseLineTime 提取并解析单行日志中的时间戳
+// extractAndParseLineTime 提取并解析单行日志中的时间戳 (支持行首及行内任意位置嵌入时间戳)
 func extractAndParseLineTime(line string) (time.Time, bool) {
 	s := strings.TrimSpace(line)
 	if s == "" {
 		return time.Time{}, false
 	}
-	m := reLogTimePrefix.FindStringSubmatch(s)
-	if len(m) < 2 {
-		return time.Time{}, false
-	}
-	rawTS := strings.Trim(m[1], "[]")
-	rawTS = strings.Replace(rawTS, "T", " ", -1)
-	rawTS = strings.Replace(rawTS, "/", "-", -1)
-
-	layouts := []string{
-		"2006-01-02 15:04:05.999999999 -07:00",
-		"2006-01-02 15:04:05.999999999-07:00",
-		"2006-01-02 15:04:05.999999999Z07:00",
-		"2006-01-02 15:04:05.999999999Z",
-		"2006-01-02 15:04:05.999999999",
-		"2006-01-02 15:04:05.999",
-		"2006-01-02 15:04:05",
-		"2006-01-02 15:04",
-	}
-	for _, l := range layouts {
-		if t, err := time.ParseInLocation(l, rawTS, time.Local); err == nil {
+	// 1. 尝试行首前缀时间戳 (Fast Path)
+	if m := reLogTimePrefix.FindStringSubmatch(s); len(m) >= 2 {
+		if t, ok := parseRawTimestamp(m[1]); ok {
 			return t, true
 		}
 	}
-
-	monthDayLayouts := []string{
-		"01-02 15:04:05.999999999",
-		"01-02 15:04:05",
-		"01-02 15:04",
-	}
-	for _, l := range monthDayLayouts {
-		if t, err := time.ParseInLocation(l, rawTS, time.Local); err == nil {
-			now := time.Now()
-			fullT := time.Date(now.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.Local)
-			return fullT, true
+	// 2. 尝试行内任意标准 ISO / 年月日时间戳 (涵盖 [INFO] 2026-09-29..., JSON time 等)
+	if m := reEmbeddedTimeISO.FindStringSubmatch(s); len(m) >= 2 {
+		if t, ok := parseRawTimestamp(m[1]); ok {
+			return t, true
 		}
 	}
-
-	if t, err := time.ParseInLocation("Jan _2 15:04:05", rawTS, time.Local); err == nil {
-		now := time.Now()
-		fullT := time.Date(now.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), time.Local)
-		return fullT, true
+	// 3. 尝试 Common Log Format (Nginx / Apache: 29/Sep/2026:10:00:00)
+	if m := reEmbeddedTimeCLF.FindStringSubmatch(s); len(m) >= 2 {
+		if t, ok := parseRawTimestamp(m[1]); ok {
+			return t, true
+		}
 	}
-
+	// 4. 尝试 Glog/K8s 格式 (I0929 10:00:00.123456)
+	if m := reEmbeddedTimeGlog.FindStringSubmatch(s); len(m) >= 2 {
+		if t, ok := parseRawTimestamp(m[1]); ok {
+			return t, true
+		}
+	}
+	// 5. 尝试标准 Syslog (Sep 29 10:00:00)
+	if m := reEmbeddedTimeSyslog.FindStringSubmatch(s); len(m) >= 2 {
+		if t, ok := parseRawTimestamp(m[1]); ok {
+			return t, true
+		}
+	}
+	// 6. 尝试月日格式 (09-29 10:00:00)
+	if m := reEmbeddedTimeMonthDay.FindStringSubmatch(s); len(m) >= 2 {
+		if t, ok := parseRawTimestamp(m[1]); ok {
+			return t, true
+		}
+	}
 	return time.Time{}, false
 }
 
@@ -676,9 +744,15 @@ func DetectFileTimeRange(fullPath string) (string, string, error) {
 	buf := make([]byte, 64*1024)
 	scanner.Buffer(buf, 10*1024*1024)
 
+	scanLineLimit := 5000
+	scannedLines := 0
 	for scanner.Scan() {
+		scannedLines++
 		if t, ok := extractAndParseLineTime(scanner.Text()); ok {
 			firstTime = t
+			break
+		}
+		if scannedLines >= scanLineLimit {
 			break
 		}
 	}
@@ -686,22 +760,35 @@ func DetectFileTimeRange(fullPath string) (string, string, error) {
 	var lastTime time.Time
 	fi, _ := f.Stat()
 	if fi != nil && fi.Size() > 0 {
-		var offset int64 = 0
-		readSize := int64(128 * 1024)
-		if fi.Size() > readSize {
-			offset = fi.Size() - readSize
-		}
-		_, _ = f.Seek(offset, io.SeekStart)
-		tailScanner := bufio.NewScanner(f)
-		tailScanner.Buffer(make([]byte, 64*1024), 10*1024*1024)
-		if offset > 0 {
-			tailScanner.Scan() // 跳过可能的半行
-		}
-		for tailScanner.Scan() {
-			if t, ok := extractAndParseLineTime(tailScanner.Text()); ok {
-				lastTime = t
+		scanTail := func(readSize int64) bool {
+			var offset int64 = 0
+			if fi.Size() > readSize {
+				offset = fi.Size() - readSize
 			}
+			_, _ = f.Seek(offset, io.SeekStart)
+			tailScanner := bufio.NewScanner(f)
+			tailScanner.Buffer(make([]byte, 64*1024), 10*1024*1024)
+			if offset > 0 {
+				tailScanner.Scan() // 跳过可能的半行
+			}
+			found := false
+			for tailScanner.Scan() {
+				if t, ok := extractAndParseLineTime(tailScanner.Text()); ok {
+					lastTime = t
+					found = true
+				}
+			}
+			return found
 		}
+
+		// 默认读取末尾 512KB，若未捕获时间戳且文件较大，向前拓展到 2MB 重试
+		if !scanTail(512 * 1024) && fi.Size() > 512*1024 {
+			scanTail(2 * 1024 * 1024)
+		}
+	}
+
+	if lastTime.IsZero() && !firstTime.IsZero() {
+		lastTime = firstTime
 	}
 
 	firstStr := ""

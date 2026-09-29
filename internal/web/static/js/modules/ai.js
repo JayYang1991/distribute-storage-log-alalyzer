@@ -1832,11 +1832,27 @@
     const endInput = document.getElementById("single-ai-filter-end");
     const tailInput = document.getElementById("single-ai-filter-tail");
 
-    if (options && options.startTime !== undefined && startInput) startInput.value = options.startTime;
-    if (options && options.endTime !== undefined && endInput) endInput.value = options.endTime;
-    if (options && options.tailLines !== undefined && tailInput) tailInput.value = options.tailLines;
+    if (startInput) {
+      if (options && options.startTime !== undefined) {
+        startInput.value = options.startTime;
+      } else {
+        startInput.value = "";
+        startInput.placeholder = "正在探测起始时间...";
+      }
+    }
+    if (endInput) {
+      if (options && options.endTime !== undefined) {
+        endInput.value = options.endTime;
+      } else {
+        endInput.value = "";
+        endInput.placeholder = "正在探测结束时间...";
+      }
+    }
+    if (tailInput && options && options.tailLines !== undefined) {
+      tailInput.value = options.tailLines;
+    }
 
-    const currentOpts = options || {
+    const currentOpts = {
       startTime: (startInput?.value || "").trim(),
       endTime: (endInput?.value || "").trim(),
       tailLines: (tailInput?.value || "0").trim()
@@ -1965,13 +1981,21 @@
       const res = await this.api(`/api/archives/${encodeURIComponent(archiveID)}/file-timerange?file=${encodeURIComponent(filePath)}`);
       if (!res.ok) throw new Error(await res.text());
       const data = await res.json();
-      if (this.singleFileAIContext?.archiveID === archiveID && this.singleFileAIContext?.filePath === filePath) {
+      const ctx = this.singleFileAIContext;
+      const isMatchingCtx = ctx && ctx.archiveID === archiveID &&
+        (ctx.filePath === filePath || ctx.filePath.endsWith(filePath) || filePath.endsWith(ctx.filePath));
+      if (isMatchingCtx) {
         if (data.start_time && startInput) {
           startInput.value = data.start_time;
+          if (ctx.options) ctx.options.startTime = data.start_time;
         }
         if (data.end_time && endInput) {
           endInput.value = data.end_time;
+          if (ctx.options) ctx.options.endTime = data.end_time;
         }
+        if (startInput) startInput.placeholder = "YYYY-MM-DD HH:mm:ss";
+        if (endInput) endInput.placeholder = "YYYY-MM-DD HH:mm:ss";
+
         if (statusText) {
           if (data.start_time && data.end_time) {
             statusText.innerText = `已就绪：已自动填充日志起止时间 (${data.start_time} 至 ${data.end_time})，点击【开始分析】启动推演`;
@@ -1984,10 +2008,13 @@
       }
     } catch (e) {
       console.warn("探测单文件起止时间失败:", e);
-      if (this.singleFileAIContext?.archiveID === archiveID && this.singleFileAIContext?.filePath === filePath) {
-        if (statusText) {
-          statusText.innerText = `已就绪：时间探测跳过，请核对起止时间与采样深度，点击【开始分析】`;
-        }
+      if (startInput) startInput.placeholder = "YYYY-MM-DD HH:mm:ss";
+      if (endInput) endInput.placeholder = "YYYY-MM-DD HH:mm:ss";
+      const ctx = this.singleFileAIContext;
+      const isMatchingCtx = ctx && ctx.archiveID === archiveID &&
+        (ctx.filePath === filePath || ctx.filePath.endsWith(filePath) || filePath.endsWith(ctx.filePath));
+      if (isMatchingCtx && statusText) {
+        statusText.innerText = `已就绪：时间探测跳过，请核对起止时间与采样深度，点击【开始分析】`;
       }
     }
   },
@@ -2554,7 +2581,7 @@
       const actionIdx = originalIdx >= 0 ? originalIdx : idx;
 
       return `
-        <div style="display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; background: rgba(0, 0, 0, 0.2); border: 1px solid var(--border-color); border-radius: 4px; font-size: 12px;">
+        <div style="display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; background: rgba(0, 0, 0, 0.2); border: 1px solid var(--border-color); border-radius: 4px; font-size: 12px; box-sizing: border-box; flex-shrink: 0;">
           <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;">
             <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
               <span class="badge" style="background: ${levelColor}22; color: ${levelColor}; border: 1px solid ${levelColor}55; font-weight: bold;">${this.escape(ev.level || "ERR")}</span>
@@ -2568,13 +2595,13 @@
               <button type="button" class="btn btn-xs btn-outline-warning" onclick="app.quickSuppressSingleFileEvent(${actionIdx})" title="将此异常特征一键录入误报白名单，未来分析中自动屏蔽" style="padding: 1px 8px; font-size: 11px;">🛡️ 标记误报</button>
             </div>
           </div>
-          <div style="font-family: monospace; font-size: 11px; color: var(--text-secondary); word-break: break-all; margin-top: 2px; line-height: 1.4; max-height: 60px; overflow-y: auto;">
+          <div style="font-family: monospace; font-size: 11px; color: var(--text-secondary); word-break: break-all; margin-top: 2px; line-height: 1.5; max-height: 90px; overflow-y: auto; padding: 2px 0;">
             ${samplePreview}
           </div>
           ${suggestionHTML}
         </div>
       `;
-    }).join("");
+    }).join("") + '<div style="height: 10px; flex-shrink: 0;"></div>';
   },
 
   filterSingleAIEvents(query) {

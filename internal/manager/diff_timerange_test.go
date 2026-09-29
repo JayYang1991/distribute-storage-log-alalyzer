@@ -42,6 +42,30 @@ func TestDetectFileTimeRange(t *testing.T) {
 	if endStr != "2026-09-15 18:00:00" {
 		t.Errorf("expected end time 2026-09-15 18:00:00, got: %s", endStr)
 	}
+
+	// 测试带前置 Banner、级别前缀、逗号毫秒与 JSON 格式日志
+	complexLog := filepath.Join(tmpDir, "complex.log")
+	complexContent := "=== Service Boot Banner: No Timestamp ===\n" +
+		"# Config loaded from /etc/storage.conf\n" +
+		"[INFO] 2026-09-20 10:15:30.500 [worker-1] service started\n" +
+		"{\"time\":\"2026-09-20T11:20:00Z\",\"level\":\"info\",\"msg\":\"heartbeat ok\"}\n" +
+		"2026-09-20 12:45:00,123 [thread-main] storage pool synced\n" +
+		"[ERROR] 2026-09-20 14:00:00,999 connection timeout\n" +
+		"Traceback (most recent call last):\n" +
+		"  File \"main.py\", line 10, in <module>\n"
+	if err := os.WriteFile(complexLog, []byte(complexContent), 0644); err != nil {
+		t.Fatalf("failed to write complex log: %v", err)
+	}
+	cStart, cEnd, err := DetectFileTimeRange(complexLog)
+	if err != nil {
+		t.Fatalf("DetectFileTimeRange for complexLog failed: %v", err)
+	}
+	if cStart != "2026-09-20 10:15:30" {
+		t.Errorf("expected start time 2026-09-20 10:15:30, got: %s", cStart)
+	}
+	if cEnd != "2026-09-20 14:00:00" {
+		t.Errorf("expected end time 2026-09-20 14:00:00, got: %s", cEnd)
+	}
 }
 
 func TestCompareFileTimeRanges_Core(t *testing.T) {

@@ -2232,27 +2232,27 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 
 	// 快速探测目标日志文件的时间跨度 (起始时间与结束时间)
 	if len(parts) == 2 && parts[1] == "file-timerange" {
-		if archive.ExtractPath == "" {
-			http.Error(w, "日志仍在解包分析中，请稍后刷新", http.StatusBadRequest)
-			return
-		}
 		targetFile := r.URL.Query().Get("file")
 		if targetFile == "" {
 			http.Error(w, "缺少 file 参数", http.StatusBadRequest)
 			return
 		}
-		fullPath := filepath.Join(archive.ExtractPath, targetFile)
-		if !model.IsSafeSubpath(archive.ExtractPath, fullPath) {
-			http.Error(w, "非法访问路径", http.StatusForbidden)
+		localPath, cleanRelPath, cleanup, err := s.resolveSingleLogFile(r.Context(), archive, targetFile)
+		if err != nil {
+			http.Error(w, "无法获取或定位目标日志文件: "+err.Error(), http.StatusNotFound)
 			return
 		}
-		startTime, endTime, err := DetectFileTimeRange(fullPath)
+		if cleanup != nil {
+			defer cleanup()
+		}
+
+		startTime, endTime, err := DetectFileTimeRange(localPath)
 		if err != nil {
 			http.Error(w, fmt.Sprintf("探测文件时间跨度失败: %v", err), http.StatusInternalServerError)
 			return
 		}
 		resp := map[string]string{
-			"file":       targetFile,
+			"file":       cleanRelPath,
 			"start_time": startTime,
 			"end_time":   endTime,
 		}
