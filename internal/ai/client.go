@@ -84,8 +84,10 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 			{"role": "system", "content": systemPrompt},
 			{"role": "user", "content": prompt},
 		},
-		"stream":      true,
-		"temperature": 0.2, // 保持高度确定性与严谨性
+		"stream":            true,
+		"temperature":       0.2, // 保持高度确定性与严谨性
+		"frequency_penalty": 0.3, // 频率惩罚，抑制高频重复 Token
+		"presence_penalty":  0.3, // 存在惩罚，鼓励模型转向新的词汇与深度机理
 	}
 
 	bodyData, err := json.Marshal(payload)
@@ -119,6 +121,23 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 	reader := bufio.NewReader(resp.Body)
 	receivedChunks := 0
 	var rawBuffer strings.Builder
+	detector := NewStreamLoopDetector()
+
+	// deliverChunk 包装 onChunk 并由 StreamLoopDetector 监控大模型自回归退化死循环
+	deliverChunk := func(chunk string) error {
+		if chunk == "" {
+			return nil
+		}
+		if isLoop, alertMsg := detector.Feed(chunk); isLoop {
+			if alertMsg != "" {
+				_ = onChunk(alertMsg)
+			}
+			return io.EOF // 触发熔断保护，提前终止流读取
+		}
+		receivedChunks++
+		return onChunk(chunk)
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -211,8 +230,10 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 						reasoning = c0.Message.Reasoning
 					}
 					if reasoning != "" {
-						receivedChunks++
-						if err := onChunk(reasoning); err != nil {
+						if err := deliverChunk(reasoning); err != nil {
+							if err == io.EOF {
+								return nil // 熔断保护正常退出
+							}
 							return err
 						}
 					}
@@ -229,14 +250,18 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 						content = c0.Text
 					}
 					if content != "" {
-						receivedChunks++
-						if err := onChunk(content); err != nil {
+						if err := deliverChunk(content); err != nil {
+							if err == io.EOF {
+								return nil // 熔断保护正常退出
+							}
 							return err
 						}
 					}
 				} else if sseResp.Response != "" {
-					receivedChunks++
-					if err := onChunk(sseResp.Response); err != nil {
+					if err := deliverChunk(sseResp.Response); err != nil {
+						if err == io.EOF {
+							return nil
+						}
 						return err
 					}
 				} else if sseResp.Message != nil {
@@ -245,14 +270,18 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 						reasoning = sseResp.Message.Reasoning
 					}
 					if reasoning != "" {
-						receivedChunks++
-						if err := onChunk(reasoning); err != nil {
+						if err := deliverChunk(reasoning); err != nil {
+							if err == io.EOF {
+								return nil
+							}
 							return err
 						}
 					}
 					if sseResp.Message.Content != "" {
-						receivedChunks++
-						if err := onChunk(sseResp.Message.Content); err != nil {
+						if err := deliverChunk(sseResp.Message.Content); err != nil {
+							if err == io.EOF {
+								return nil
+							}
 							return err
 						}
 					}

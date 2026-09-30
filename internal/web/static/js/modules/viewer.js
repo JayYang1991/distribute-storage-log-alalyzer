@@ -455,8 +455,23 @@
       const spacer = `<span class="tree-spacer"></span>`;
       const ext = node.name.split('.').pop().toLowerCase();
       let icon = "📄";
-      if (["conf", "cfg", "ini", "yaml", "yml", "json", "toml", "xml"].includes(ext)) {
+
+      // 检查当前文件是否匹配时序图表解析规则
+      const matchedChartScript = this.chartScripts && this.chartScripts.find(s => {
+        if (!s.enabled || !s.file_pattern) return false;
+        try {
+          const re = new RegExp(s.file_pattern);
+          return re.test(node.path) || re.test(node.name);
+        } catch (_) { return false; }
+      });
+
+      if (matchedChartScript) {
+        const isFlame = (matchedChartScript.interpreter === "native:perf" || matchedChartScript.id.includes("perf") || (matchedChartScript.name && (matchedChartScript.name.includes("perf") || matchedChartScript.name.includes("火焰图"))));
+        icon = isFlame ? "🔥" : "📈";
+      } else if (["conf", "cfg", "ini", "yaml", "yml", "json", "toml", "xml"].includes(ext)) {
         icon = "⚙️";
+      } else if (ext === "csv") {
+        icon = "📊";
       } else if (["log", "txt", "out", "err"].includes(ext)) {
         icon = "📝";
       } else if (["tar", "gz", "zip", "bz2", "xz"].includes(ext)) {
@@ -945,8 +960,9 @@
       singleFileAiBtn.style.display = "inline-flex";
     }
 
-    // 嗅探当前文件是否匹配自定义时序图表解析规则
-    this.checkFileChartRule(archiveID, relPath);
+    // 嗅探当前文件是否匹配自定义时序图表解析规则 (默认打开时展示图表；若携带特定行号/关键字跳转则展示文本日志)
+    const shouldAutoOpenChart = (targetLine === 0 && !highlightKeyword && !targetSubMatch);
+    this.checkFileChartRule(archiveID, relPath, shouldAutoOpenChart);
 
     try {
       const res = await this.api(`/api/archives/${archiveID}/file-content?path=${encodeURIComponent(relPath)}&start_line=${startLine}&limit=${limit}`);

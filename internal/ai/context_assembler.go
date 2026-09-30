@@ -117,6 +117,10 @@ func (ca *ContextAssembler) renderSystemPrompt(rep *model.DiagnosisReport) strin
 	sb.WriteString("- 必须优先提供无破坏性的只读排查与观测命令 (如 iostat, dmesg, ping, ss 等)，标明 dry_run: true。\n")
 	sb.WriteString("- 若涉及变更、服务重启或磁盘格式化等高危操作，必须强制标注 dry_run: false、风险级别 (risk_level: high) 以及回滚预案。\n\n")
 
+	sb.WriteString("【防循环退化与深度剖析铁律】\n")
+	sb.WriteString("- 严禁机械复述与死循环：严禁在不同章节重复复制相同句子或段落；每个章节必须有独立的新信息与分析增量，严禁陷入相同内容或标题的重复打印死循环。\n")
+	sb.WriteString("- 深化根因机理：【根本原因分析 (RCA)】必须直击最底层的物理、网络、系统或代码级机理（如套接字缓冲区满、心跳超时阈值、多数派断联等），严禁机械复述【故障时序传播链路】中的现象级描述。\n\n")
+
 	sb.WriteString("【输出规范与 Schema 约束】\n")
 	sb.WriteString("请严格按照以下章节输出结构化 Markdown 报告：\n")
 	sb.WriteString("#### 1. 【故障时序传播链路】\n")

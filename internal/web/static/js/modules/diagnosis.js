@@ -544,6 +544,7 @@
         <!-- 追问输入框 -->
         <div style="display: flex; gap: 8px;">
           <input type="text" id="copilot-input-text" class="form-control" style="font-size: 12px; background: rgba(30,41,59,0.8);" placeholder="向 AI Copilot 深入追问本次故障（输入后按回车发送）" onkeydown="if(event.key==='Enter') app.submitCopilotMessage('${rep.archive_id}')">
+          <button class="btn btn-sm btn-danger" id="btn-copilot-stop" onclick="app.stopCopilotMessage()" style="display: none; white-space: nowrap; font-size: 12px; background: #ef4444; border: none; color: #fff; font-weight: 600;">⏹️ 停止</button>
           <button class="btn btn-sm btn-primary" id="btn-copilot-send" onclick="app.submitCopilotMessage('${rep.archive_id}')" style="white-space: nowrap; font-size: 12px;">发送追问 🚀</button>
         </div>
       </div>
@@ -585,9 +586,14 @@
             <strong style="font-size: 13.5px; color: #f8fafc;">AI 专家深度根因与时序传播链推导 (RCA)</strong>
             <span class="badge badge-info" style="font-size: 10px; background: rgba(56, 189, 248, 0.15); color: #38bdf8;">消噪免疫 + 专有术语 + 状态机投影</span>
           </div>
-          <button class="btn btn-sm btn-primary btn-ai-sparkle" id="btn-trigger-ai" onclick="app.startAIDiagnosisStream('${rep.archive_id}')">
-            ${aiAnalysis ? '🔄 重新发起 AI 深度推演' : '✨ 启动 AI 根因推演'}
-          </button>
+          <div style="display: flex; gap: 6px; align-items: center;">
+            <button class="btn btn-sm btn-danger" id="btn-stop-ai" style="display: none; background: #ef4444; border: none; color: #fff; font-weight: 600;" onclick="app.stopAIDiagnosisStream()">
+              ⏹️ 中断推演
+            </button>
+            <button class="btn btn-sm btn-primary btn-ai-sparkle" id="btn-trigger-ai" onclick="app.startAIDiagnosisStream('${rep.archive_id}')">
+              ${aiAnalysis ? '🔄 重新发起 AI 深度推演' : '✨ 启动 AI 根因推演'}
+            </button>
+          </div>
         </div>
         <div class="ai-rca-body" id="diag-ai-content">
           ${aiContentHtml}

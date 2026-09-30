@@ -2059,7 +2059,7 @@
                   📊 切换至表格模式
                 </button>
                 <button id="btn-view-file-chart" class="btn btn-warning btn-sm" style="display: none;" onclick="app.openMatchedChartForCurrentFile()">
-                  📈 运行时序图表
+                  📈 切换至时序图表
                 </button>
                 <button id="btn-single-file-ai" class="btn btn-primary btn-sm" style="display: none; background: linear-gradient(135deg, #6366f1, #8b5cf6); border: none; color: #fff; align-items: center; gap: 4px;" onclick="app.triggerSingleFileAIDiagnosisFromViewer()" title="对当前打开的日志文件执行误报白名单过滤与全量 WARN/ERROR 深度 AI 根因推演">
                   🤖 AI 降噪诊断
@@ -3078,6 +3078,9 @@
           <span id="chart-resolution-badge" class="badge badge-muted" style="font-size: 11px;">加载中...</span>
         </div>
         <div style="display: flex; align-items: center; gap: 8px;">
+          <button type="button" class="btn btn-secondary btn-xs" id="btn-chart-switch-to-log" onclick="app.closeModal('modal-chart-view')" title="切换到底层原始文本日志阅读">
+            📄 切换至文本日志
+          </button>
           <button type="button" class="btn-modal-action" id="btn-chart-maximize" onclick="event.stopPropagation(); app.toggleChartMaximize()" title="最大化/还原图表窗口 (支持双击标题栏切换)">
             <span id="icon-chart-maximize">🗗</span>
           </button>
@@ -3394,7 +3397,10 @@
 
       <div class="modal-footer" style="flex-shrink: 0; padding: 10px 18px; border-top: 1px solid var(--border-color); display: flex; justify-content: space-between; align-items: center;">
         <span id="chart-footer-desc" style="font-size: 12px; color: var(--text-dim);"></span>
-        <button type="button" class="btn btn-secondary btn-sm" onclick="app.closeModal('modal-chart-view')">关闭</button>
+        <div style="display: flex; gap: 8px; align-items: center;">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="app.closeModal('modal-chart-view')">📄 切换至文本日志</button>
+          <button type="button" class="btn btn-primary btn-sm" onclick="app.closeModal('modal-chart-view')">关闭</button>
+        </div>
       </div>
     </div>
   </div>
@@ -3440,6 +3446,7 @@
             </select>
           </div>
           <button type="button" id="btn-single-ai-start-toolbar" class="btn btn-primary btn-sm" onclick="app.executeSingleFileAIAnalysis()" style="padding: 2px 12px; font-size: 11px; background: linear-gradient(135deg, #6366f1, #8b5cf6); border: none; color: #fff;">🚀 开始分析</button>
+          <button type="button" id="btn-single-ai-stop-toolbar" class="btn btn-danger btn-sm" onclick="app.stopSingleFileAIAnalysis()" style="display: none; padding: 2px 12px; font-size: 11px; background: #ef4444; border: none; color: #fff; font-weight: 600;">⏹️ 中断分析</button>
         </div>
 
         <!-- 统计面板仪表盘 -->
@@ -3544,6 +3551,7 @@
           </div>
           <div style="display: flex; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--border-color); background: var(--bg-primary);">
             <input type="text" id="single-ai-chat-input" placeholder="针对当前单文件推演报告向 SRE AI 专家追问（例如：如何验证该 I/O 错误？给出排查步骤）..." style="flex: 1; font-size: 12px; padding: 6px 10px; background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 4px; color: var(--text-primary);" onkeydown="if(event.key==='Enter') app.sendSingleFileCopilotChat()">
+            <button type="button" id="btn-single-ai-chat-stop" class="btn btn-danger btn-sm" onclick="app.stopSingleFileCopilotChat()" style="display: none; background: #ef4444; border: none; color: #fff; font-weight: 600;">⏹️ 停止</button>
             <button type="button" id="btn-single-ai-chat-send" class="btn btn-primary btn-sm" onclick="app.sendSingleFileCopilotChat()">发送</button>
           </div>
         </div>
@@ -3552,6 +3560,7 @@
       <div class="modal-footer" style="flex-shrink: 0; padding: 12px 18px; border-top: 1px solid var(--border-color); display: flex; justify-content: space-between; align-items: center;">
         <span id="single-ai-footer-info" style="font-size: 12px; color: var(--text-dim);"></span>
         <div style="display: flex; gap: 8px;">
+          <button type="button" id="btn-single-ai-stop-footer" class="btn btn-danger btn-sm" style="display: none; background: #ef4444; border: none; color: #fff; font-weight: 600;" onclick="app.stopSingleFileAIAnalysis()">⏹️ 中断推演</button>
           <button type="button" id="btn-single-ai-retry" class="btn btn-secondary btn-sm" onclick="app.retrySingleFileAIDiagnosis()">🔄 重新推演</button>
           <button type="button" class="btn btn-secondary btn-sm" onclick="app.copySingleFileAIReport()">📋 复制分析报告</button>
           <button type="button" class="btn btn-secondary btn-sm" onclick="app.exportSingleFileReportMarkdown()">📥 导出 Markdown 报告</button>
@@ -3586,6 +3595,7 @@
             <div style="display: flex; gap: 6px;">
               <button type="button" class="btn btn-secondary btn-sm" onclick="app.addNewWorkflowStage()" title="在流程末尾添加一个自定义流转阶段">+ 添加阶段</button>
               <button type="button" class="btn btn-secondary btn-sm" onclick="app.saveCurrentWorkflowAsTemplate()" title="将当前编辑的阶段编排保存为业务流模板">💾 存为模板</button>
+              <button type="button" class="btn btn-danger btn-sm" id="btn-stop-wf-ai" style="display: none; background: #ef4444; border: none; color: #fff; font-weight: 600;" onclick="app.stopWorkflowAIDiagnosis()">⏹️ 中断推演</button>
               <button type="button" class="btn btn-primary btn-sm" id="btn-start-wf-ai" style="background: linear-gradient(135deg, #0ea5e9, #6366f1); border: none; color: #fff; font-weight: 600;" onclick="app.triggerWorkflowAIDiagnosis()">🚀 发起联合推演</button>
             </div>
           </div>

@@ -415,14 +415,44 @@
     }, 1200);
   },
 
+  // AI 推演中断控制器
+  mainAIAbortCtrl: null,
+  singleFileAIAbortCtrl: null,
+  workflowAIAbortCtrl: null,
+  copilotAbortCtrl: null,
+  singleFileChatAbortCtrl: null,
+
+  stopAIDiagnosisStream() {
+    if (this.mainAIAbortCtrl) {
+      this.mainAIAbortCtrl.abort();
+      this.mainAIAbortCtrl = null;
+    }
+    const stopBtn = document.getElementById("btn-stop-ai");
+    if (stopBtn) stopBtn.style.display = "none";
+    const triggerBtn = document.getElementById("btn-trigger-ai");
+    if (triggerBtn) {
+      triggerBtn.disabled = false;
+      triggerBtn.innerHTML = "🔄 重新发起 AI 深度推演";
+    }
+  },
+
   async startAIDiagnosisStream(archiveID) {
     const contentEl = document.getElementById("diag-ai-content");
     const triggerBtn = document.getElementById("btn-trigger-ai");
+    const stopBtn = document.getElementById("btn-stop-ai");
     if (!contentEl) return;
+
+    if (this.mainAIAbortCtrl) {
+      this.mainAIAbortCtrl.abort();
+    }
+    this.mainAIAbortCtrl = new AbortController();
 
     if (triggerBtn) {
       triggerBtn.disabled = true;
       triggerBtn.innerHTML = "⏳ AI 正在深度推演中...";
+    }
+    if (stopBtn) {
+      stopBtn.style.display = "inline-flex";
     }
 
     contentEl.innerHTML = `<div class="ai-streaming-cursor" style="color: #38bdf8; font-family: monospace;">正在启动企业级消噪免疫引擎并装配专有时序状态机...</div>`;
@@ -430,7 +460,9 @@
     let buffer = "";
     try {
       const token = localStorage.getItem("token") || "";
-      const response = await fetch(`/api/reports/ai-stream/?archive_id=${encodeURIComponent(archiveID)}&token=${encodeURIComponent(token)}`);
+      const response = await fetch(`/api/reports/ai-stream/?archive_id=${encodeURIComponent(archiveID)}&token=${encodeURIComponent(token)}`, {
+        signal: this.mainAIAbortCtrl.signal
+      });
       if (!response.ok) {
         throw new Error(await response.text());
       }
@@ -477,11 +509,23 @@
         triggerBtn.innerHTML = "🔄 重新发起 AI 深度推演";
       }
     } catch (err) {
-      contentEl.innerHTML = `<div style="color: #ef4444; padding: 12px; background: rgba(239,68,68,0.1); border-radius: 4px;">❌ AI 流式分析异常: ${this.escape(err.message)}</div>`;
+      if (err.name === "AbortError") {
+        if (buffer && buffer.trim()) {
+          buffer += `\n\n> ⚠️ **用户已手动中断 AI 推演** (已保留中断前输出内容)`;
+          contentEl.innerHTML = this.formatMarkdown(buffer);
+        } else {
+          contentEl.innerHTML = `<div style="color: #f59e0b; padding: 12px; background: rgba(245,158,11,0.1); border: 1px solid rgba(245,158,11,0.3); border-radius: 4px;">⚠️ 用户已手动中断 AI 推演</div>`;
+        }
+      } else {
+        contentEl.innerHTML = `<div style="color: #ef4444; padding: 12px; background: rgba(239,68,68,0.1); border-radius: 4px;">❌ AI 流式分析异常: ${this.escape(err.message)}</div>`;
+      }
       if (triggerBtn) {
         triggerBtn.disabled = false;
         triggerBtn.innerHTML = "✨ 重试 AI 根因推演";
       }
+    } finally {
+      this.mainAIAbortCtrl = null;
+      if (stopBtn) stopBtn.style.display = "none";
     }
   },
 
@@ -1792,19 +1836,42 @@
     }
   },
 
+  stopCopilotMessage() {
+    if (this.copilotAbortCtrl) {
+      this.copilotAbortCtrl.abort();
+      this.copilotAbortCtrl = null;
+    }
+    const stopBtn = document.getElementById("btn-copilot-stop");
+    if (stopBtn) stopBtn.style.display = "none";
+    const sendBtn = document.getElementById("btn-copilot-send");
+    if (sendBtn) {
+      sendBtn.disabled = false;
+      sendBtn.innerHTML = "发送追问 🚀";
+    }
+  },
+
   async submitCopilotMessage(archiveID) {
     const input = document.getElementById("copilot-input-text");
     const sendBtn = document.getElementById("btn-copilot-send");
+    const stopBtn = document.getElementById("btn-copilot-stop");
     const listEl = document.getElementById("copilot-messages-list");
     if (!input || !listEl) return;
 
     const userMsg = input.value.trim();
     if (!userMsg) return;
 
+    if (this.copilotAbortCtrl) {
+      this.copilotAbortCtrl.abort();
+    }
+    this.copilotAbortCtrl = new AbortController();
+
     input.value = "";
     if (sendBtn) {
       sendBtn.disabled = true;
       sendBtn.innerHTML = "⏳ 推演中...";
+    }
+    if (stopBtn) {
+      stopBtn.style.display = "inline-flex";
     }
 
     // 1. 若当前是占位提示，先清空
@@ -1846,7 +1913,9 @@
     try {
       const token = localStorage.getItem("token") || "";
       const streamUrl = `/api/reports/ai-copilot/stream?archive_id=${encodeURIComponent(archiveID)}&message=${encodeURIComponent(userMsg)}&token=${encodeURIComponent(token)}`;
-      const response = await fetch(streamUrl);
+      const response = await fetch(streamUrl, {
+        signal: this.copilotAbortCtrl.signal
+      });
       if (!response.ok) {
         throw new Error(await response.text());
       }
@@ -1889,8 +1958,21 @@
 
       contentSpan.innerHTML = this.formatMarkdown(answerBuffer);
     } catch (err) {
-      contentSpan.innerHTML = `<span style="color: #ef4444;">❌ 响应异常: ${this.escape(err.message)}</span>`;
+      if (err.name === "AbortError") {
+        if (answerBuffer && answerBuffer.trim()) {
+          answerBuffer += `\n\n> ⚠️ **用户已停止生成**`;
+          contentSpan.innerHTML = this.formatMarkdown(answerBuffer);
+        } else {
+          contentSpan.innerHTML = `<span style="color: #f59e0b;">⚠️ 用户已停止生成</span>`;
+        }
+      } else {
+        contentSpan.innerHTML = `<span style="color: #ef4444;">❌ 响应异常: ${this.escape(err.message)}</span>`;
+      }
     } finally {
+      this.copilotAbortCtrl = null;
+      if (stopBtn) {
+        stopBtn.style.display = "none";
+      }
       if (sendBtn) {
         sendBtn.disabled = false;
         sendBtn.innerHTML = "发送追问 🚀";
@@ -2090,10 +2172,16 @@
     if (startToolbarBtn) {
       startToolbarBtn.disabled = false;
       startToolbarBtn.innerHTML = "🚀 开始分析";
+      startToolbarBtn.style.display = "inline-flex";
     }
+    const stopToolbarBtn = document.getElementById("btn-single-ai-stop-toolbar");
+    if (stopToolbarBtn) stopToolbarBtn.style.display = "none";
+    const stopFooterBtn = document.getElementById("btn-single-ai-stop-footer");
+    if (stopFooterBtn) stopFooterBtn.style.display = "none";
     if (retryBtn) {
       retryBtn.disabled = false;
       retryBtn.innerHTML = "🚀 开始分析";
+      retryBtn.style.display = "inline-flex";
     }
 
     if (contentEl) {
@@ -2168,10 +2256,36 @@
     }
   },
 
+  stopSingleFileAIAnalysis() {
+    if (this.singleFileAIAbortCtrl) {
+      this.singleFileAIAbortCtrl.abort();
+      this.singleFileAIAbortCtrl = null;
+    }
+    const stopToolbarBtn = document.getElementById("btn-single-ai-stop-toolbar");
+    if (stopToolbarBtn) stopToolbarBtn.style.display = "none";
+    const stopFooterBtn = document.getElementById("btn-single-ai-stop-footer");
+    if (stopFooterBtn) stopFooterBtn.style.display = "none";
+    const startToolbarBtn = document.getElementById("btn-single-ai-start-toolbar");
+    if (startToolbarBtn) {
+      startToolbarBtn.disabled = false;
+      startToolbarBtn.innerHTML = "⚡ 重新分析";
+    }
+    const retryBtn = document.getElementById("btn-single-ai-retry");
+    if (retryBtn) {
+      retryBtn.disabled = false;
+      retryBtn.innerHTML = "🔄 重新推演";
+    }
+  },
+
   async executeSingleFileAIAnalysis() {
     if (!this.singleFileAIContext || !this.singleFileAIContext.archiveID || !this.singleFileAIContext.filePath) {
       return;
     }
+
+    if (this.singleFileAIAbortCtrl) {
+      this.singleFileAIAbortCtrl.abort();
+    }
+    this.singleFileAIAbortCtrl = new AbortController();
 
     const archiveID = this.singleFileAIContext.archiveID;
     const filePath = this.singleFileAIContext.filePath;
@@ -2194,6 +2308,8 @@
     this.singleFileAIContext.isExternal = false;
 
     const startToolbarBtn = document.getElementById("btn-single-ai-start-toolbar");
+    const stopToolbarBtn = document.getElementById("btn-single-ai-stop-toolbar");
+    const stopFooterBtn = document.getElementById("btn-single-ai-stop-footer");
     const retryBtn = document.getElementById("btn-single-ai-retry");
     const statusText = document.getElementById("single-ai-scan-status-text");
     const modelBadge = document.getElementById("single-ai-model-badge");
@@ -2208,6 +2324,12 @@
     if (startToolbarBtn) {
       startToolbarBtn.disabled = true;
       startToolbarBtn.innerHTML = "⏳ 分析中...";
+    }
+    if (stopToolbarBtn) {
+      stopToolbarBtn.style.display = "inline-flex";
+    }
+    if (stopFooterBtn) {
+      stopFooterBtn.style.display = "inline-flex";
     }
     if (retryBtn) {
       retryBtn.disabled = true;
@@ -2249,7 +2371,8 @@
       const response = await fetch(url, {
         headers: {
           "Authorization": token ? `Bearer ${token}` : ""
-        }
+        },
+        signal: this.singleFileAIAbortCtrl.signal
       });
 
       if (!response.ok) {
@@ -2482,8 +2605,10 @@
         contentEl.innerHTML = this.formatMarkdown(buffer);
       }
     } catch (err) {
-      if (buffer && buffer.trim()) {
-        this.renderSingleFileAIInterrupted(err.message, buffer);
+      if (err.name === "AbortError") {
+        this.renderSingleFileAIInterrupted("用户已手动中断本次单文件 AI 推演", buffer, true);
+      } else if (buffer && buffer.trim()) {
+        this.renderSingleFileAIInterrupted(err.message, buffer, false);
       } else {
         if (contentEl) {
           contentEl.innerHTML = `<div style="color: #ef4444; padding: 14px; background: rgba(239, 68, 68, 0.1); border-radius: 4px; border: 1px solid rgba(239, 68, 68, 0.25);">
@@ -2493,6 +2618,12 @@
         if (statusText) statusText.innerText = "网络或推演异常";
       }
     } finally {
+      this.singleFileAIAbortCtrl = null;
+      const stopToolbarBtn = document.getElementById("btn-single-ai-stop-toolbar");
+      if (stopToolbarBtn) stopToolbarBtn.style.display = "none";
+      const stopFooterBtn = document.getElementById("btn-single-ai-stop-footer");
+      if (stopFooterBtn) stopFooterBtn.style.display = "none";
+
       const startToolbarBtn = document.getElementById("btn-single-ai-start-toolbar");
       if (startToolbarBtn) {
         startToolbarBtn.disabled = false;
@@ -2505,7 +2636,7 @@
     }
   },
 
-  renderSingleFileAIInterrupted(errorMsg, buffer) {
+  renderSingleFileAIInterrupted(errorMsg, buffer, isUserAborted = false) {
     const contentEl = document.getElementById("single-ai-content");
     const statusText = document.getElementById("single-ai-scan-status-text");
     if (!contentEl) return;
@@ -2532,16 +2663,21 @@
       ? ((Date.now() - this.singleFileAIContext.startTime) / 1000).toFixed(1)
       : "0";
 
+    const titleText = isUserAborted ? "⚠️ 用户已手动中断本次 AI 推演" : "⚠️ 大模型推理中途异常中断";
+    const bannerBg = isUserAborted ? "rgba(245, 158, 11, 0.12)" : "rgba(239, 68, 68, 0.12)";
+    const bannerBorder = isUserAborted ? "rgba(245, 158, 11, 0.4)" : "rgba(239, 68, 68, 0.4)";
+    const titleColor = isUserAborted ? "#fbbf24" : "#f87171";
+
     const bannerHTML = `
-      <div style="padding: 14px 16px; border-radius: 6px; background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.4); color: #fca5a5; margin-bottom: 16px;">
+      <div style="padding: 14px 16px; border-radius: 6px; background: ${bannerBg}; border: 1px solid ${bannerBorder}; color: #fca5a5; margin-bottom: 16px;">
         <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap;">
           <div style="flex: 1; min-width: 280px;">
-            <div style="font-weight: 700; font-size: 13px; color: #f87171; display: flex; align-items: center; gap: 6px;">
-              <span>⚠️ 大模型推理中途异常中断</span>
+            <div style="font-weight: 700; font-size: 13px; color: ${titleColor}; display: flex; align-items: center; gap: 6px;">
+              <span>${titleText}</span>
               <span class="badge" style="font-size: 10px; background: rgba(16, 185, 129, 0.2); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.4); font-weight: normal;">已完整保留 ${charCount.toLocaleString()} 字符历史报告</span>
             </div>
             <div style="font-size: 12.5px; line-height: 1.6; margin-top: 6px; color: #fecaca; word-break: break-all;">
-              ${this.escape(errorMsg || "外部大模型连接中断")}
+              ${this.escape(errorMsg || (isUserAborted ? "用户已主动终止推演" : "外部大模型连接中断"))}
             </div>
             <div style="margin-top: 8px; font-size: 11px; color: var(--text-dim); line-height: 1.5;">
               💡 <strong>排障与续写建议：</strong><br>
@@ -2884,17 +3020,42 @@
     });
   },
 
+  stopSingleFileCopilotChat() {
+    if (this.singleFileChatAbortCtrl) {
+      this.singleFileChatAbortCtrl.abort();
+      this.singleFileChatAbortCtrl = null;
+    }
+    const stopBtn = document.getElementById("btn-single-ai-chat-stop");
+    if (stopBtn) stopBtn.style.display = "none";
+    const sendBtn = document.getElementById("btn-single-ai-chat-send");
+    if (sendBtn) {
+      sendBtn.disabled = false;
+      sendBtn.innerHTML = "发送";
+    }
+  },
+
   async sendSingleFileCopilotChat() {
     const inputEl = document.getElementById("single-ai-chat-input");
     const sendBtn = document.getElementById("btn-single-ai-chat-send");
+    const stopBtn = document.getElementById("btn-single-ai-chat-stop");
     const msgContainer = document.getElementById("single-ai-chat-messages");
     if (!inputEl || !this.singleFileAIContext) return;
 
     const question = inputEl.value.trim();
     if (!question) return;
 
+    if (this.singleFileChatAbortCtrl) {
+      this.singleFileChatAbortCtrl.abort();
+    }
+    this.singleFileChatAbortCtrl = new AbortController();
+
     inputEl.value = "";
-    if (sendBtn) sendBtn.disabled = true;
+    if (sendBtn) {
+      sendBtn.disabled = true;
+    }
+    if (stopBtn) {
+      stopBtn.style.display = "inline-flex";
+    }
 
     if (!this.singleFileAIContext.chatHistory) {
       this.singleFileAIContext.chatHistory = [];
@@ -2950,7 +3111,8 @@
           "Content-Type": "application/json",
           "Authorization": token ? `Bearer ${token}` : ""
         },
-        body: JSON.stringify(payload)
+        body: JSON.stringify(payload),
+        signal: this.singleFileChatAbortCtrl.signal
       });
 
       if (!res.ok) {
@@ -2994,8 +3156,19 @@
       aiDiv.innerHTML = `<strong>🤖 AI 专家:</strong> ` + this.formatMarkdown(aiBuffer);
       this.singleFileAIContext.chatHistory.push({ role: "assistant", content: aiBuffer });
     } catch (err) {
-      aiDiv.innerHTML = `<strong>🤖 AI 专家:</strong> <span style="color: #ef4444;">❌ 追问请求失败: ${this.escape(err.message)}</span>`;
+      if (err.name === "AbortError") {
+        if (aiBuffer && aiBuffer.trim()) {
+          aiBuffer += `\n\n> ⚠️ **用户已停止追问生成**`;
+          aiDiv.innerHTML = `<strong>🤖 AI 专家:</strong> ` + this.formatMarkdown(aiBuffer);
+        } else {
+          aiDiv.innerHTML = `<strong>🤖 AI 专家:</strong> <span style="color: #f59e0b;">⚠️ 用户已停止生成</span>`;
+        }
+      } else {
+        aiDiv.innerHTML = `<strong>🤖 AI 专家:</strong> <span style="color: #ef4444;">❌ 追问请求失败: ${this.escape(err.message)}</span>`;
+      }
     } finally {
+      this.singleFileChatAbortCtrl = null;
+      if (stopBtn) stopBtn.style.display = "none";
       if (sendBtn) sendBtn.disabled = false;
       msgContainer.scrollTop = msgContainer.scrollHeight;
     }
@@ -3110,11 +3283,13 @@
     const reportCard = document.getElementById("wf-ai-report-card");
     const contentEl = document.getElementById("wf-ai-content");
     const startBtn = document.getElementById("btn-start-wf-ai");
+    const stopBtn = document.getElementById("btn-stop-wf-ai");
 
     if (categoryBadge) categoryBadge.innerText = "服务: 正在匹配...";
     if (statusBanner) statusBanner.style.display = "none";
     if (reportCard) reportCard.style.display = "none";
     if (contentEl) contentEl.innerHTML = "";
+    if (stopBtn) stopBtn.style.display = "none";
     if (startBtn) {
       startBtn.disabled = false;
       startBtn.innerHTML = "🚀 发起联合推演";
@@ -3324,6 +3499,20 @@
     this.renderWorkflowStages();
   },
 
+  stopWorkflowAIDiagnosis() {
+    if (this.workflowAIAbortCtrl) {
+      this.workflowAIAbortCtrl.abort();
+      this.workflowAIAbortCtrl = null;
+    }
+    const stopBtn = document.getElementById("btn-stop-wf-ai");
+    if (stopBtn) stopBtn.style.display = "none";
+    const startBtn = document.getElementById("btn-start-wf-ai");
+    if (startBtn) {
+      startBtn.disabled = false;
+      startBtn.innerHTML = "🔄 重新发起联合推演";
+    }
+  },
+
   async triggerWorkflowAIDiagnosis() {
     if (!this.workflowAIContext) return;
     const stages = this.workflowAIContext.currentStages || [];
@@ -3338,7 +3527,13 @@
       return;
     }
 
+    if (this.workflowAIAbortCtrl) {
+      this.workflowAIAbortCtrl.abort();
+    }
+    this.workflowAIAbortCtrl = new AbortController();
+
     const startBtn = document.getElementById("btn-start-wf-ai");
+    const stopBtn = document.getElementById("btn-stop-wf-ai");
     const statusBanner = document.getElementById("wf-ai-status-banner");
     const statusText = document.getElementById("wf-ai-status-text");
     const modelBadge = document.getElementById("wf-ai-model-badge");
@@ -3348,6 +3543,9 @@
     if (startBtn) {
       startBtn.disabled = true;
       startBtn.innerHTML = "⏳ 推演执行中...";
+    }
+    if (stopBtn) {
+      stopBtn.style.display = "inline-flex";
     }
     if (statusBanner) statusBanner.style.display = "flex";
     if (statusText) statusText.innerText = "正在初始化多组件时序因果流水线...";
@@ -3390,7 +3588,8 @@
         body: JSON.stringify({
           archive_id: this.workflowAIContext.archiveID,
           workflow: workflowObj
-        })
+        }),
+        signal: this.workflowAIAbortCtrl.signal
       });
 
       if (!response.ok) {
@@ -3495,11 +3694,27 @@
         contentEl.innerHTML = this.formatMarkdown(buffer);
       }
     } catch (err) {
-      if (contentEl) {
-        contentEl.innerHTML = `<div style="color: #ef4444; padding: 12px; background: rgba(239,68,68,0.1); border-radius: 4px;">❌ 业务流推演异常: ${this.escape(err.message)}</div>`;
+      if (err.name === "AbortError") {
+        if (buffer && buffer.trim()) {
+          buffer += `\n\n> ⚠️ **用户已手动中断本次业务流推演** (已保留已输出报告与阶段诊断)`;
+          if (contentEl) contentEl.innerHTML = this.formatMarkdown(buffer);
+        } else {
+          if (contentEl) {
+            contentEl.innerHTML = `<div style="color: #f59e0b; padding: 12px; background: rgba(245,158,11,0.1); border: 1px solid rgba(245,158,11,0.3); border-radius: 4px;">⚠️ 用户已手动中断业务流推演 (已保留中断前扫描统计)</div>`;
+          }
+        }
+        if (statusText) statusText.innerText = "⚠️ 用户已手动中断业务流推演";
+      } else {
+        if (contentEl) {
+          contentEl.innerHTML = `<div style="color: #ef4444; padding: 12px; background: rgba(239,68,68,0.1); border-radius: 4px;">❌ 业务流推演异常: ${this.escape(err.message)}</div>`;
+        }
+        if (statusText) statusText.innerText = "推演异常中断";
       }
-      if (statusText) statusText.innerText = "推演异常中断";
     } finally {
+      this.workflowAIAbortCtrl = null;
+      if (stopBtn) {
+        stopBtn.style.display = "none";
+      }
       if (startBtn) {
         startBtn.disabled = false;
         startBtn.innerHTML = "🔄 重新发起联合推演";

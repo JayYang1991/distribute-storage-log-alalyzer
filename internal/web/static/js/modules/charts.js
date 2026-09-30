@@ -377,7 +377,8 @@ print(json.dumps(result))
   },
 
   // 嗅探当前选中的日志文件是否匹配图表脚本
-  async checkFileChartRule(archiveID, relPath) {
+  // 嗅探当前选中的日志文件是否匹配图表脚本 (支持 autoOpen 默认展示图表)
+  async checkFileChartRule(archiveID, relPath, autoOpen = false) {
     const btn = document.getElementById("btn-view-file-chart");
     if (!btn) return;
     btn.style.display = "none";
@@ -388,6 +389,11 @@ print(json.dumps(result))
     try {
       const res = await this.api(`/api/archives/${archiveID}/chart-match?file=${encodeURIComponent(relPath)}`);
       if (res.ok) {
+        // 防抖校验：确保异步响应返回时，当前查看的依然是该文件
+        if (!this.currentViewingFile || this.currentViewingFile.archiveID !== archiveID || this.currentViewingFile.relPath !== relPath) {
+          return;
+        }
+
         const matched = await res.json();
         if (matched && matched.length > 0) {
           this.currentMatchedChartRules = matched;
@@ -395,11 +401,15 @@ print(json.dumps(result))
           const firstRule = matched[0];
           const isFlame = (firstRule.interpreter === "native:perf" || firstRule.id.includes("perf") || (firstRule.name && (firstRule.name.includes("perf") || firstRule.name.includes("火焰图"))));
           if (isFlame) {
-            btn.innerHTML = `🔥 性能火焰图 (${this.escape(firstRule.name)})`;
+            btn.innerHTML = `🔥 切换至性能火焰图 (${this.escape(firstRule.name)})`;
             btn.title = `点击使用 [${firstRule.name}] 绘制全交互式调用栈性能火焰图 (Flame Graph)`;
           } else {
-            btn.innerHTML = `📈 运行时序图表 (${this.escape(firstRule.name)})`;
-            btn.title = `点击使用脚本 [${firstRule.name}] 绘制可视化时序折线图`;
+            btn.innerHTML = `📈 切换至时序图表 (${this.escape(firstRule.name)})`;
+            btn.title = `点击切换至可视化时序折线图 (${this.escape(firstRule.name)})`;
+          }
+
+          if (autoOpen) {
+            this.openChartView(archiveID, relPath, firstRule.id);
           }
         }
       }
