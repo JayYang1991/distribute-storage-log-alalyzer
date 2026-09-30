@@ -1095,9 +1095,14 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 	}
 	resp.Anomalies = allRawAnomalies
 
-	// 5. 若为非下钻模式且用户显式指定了 TargetGroup，进行毫秒级切片过滤
-	if !isDrilldown && pCtx.TargetGroup != "" && pCtx.TargetGroup != "__all__" {
-		resp = filterResponseByGroup(resp, pCtx.TargetGroup)
+	// 5. 若为非下钻模式，进行毫秒级切片过滤
+	// 针对 iostat 默认全景视图，若未指定 TargetGroup，自动默认过滤为“磁盘利用率”，杜绝读写IOPS/时延等其他维度指标在利用率图上残留
+	effectiveGroup := pCtx.TargetGroup
+	if !isDrilldown && (effectiveGroup == "" || effectiveGroup == "磁盘利用率") {
+		effectiveGroup = "磁盘利用率"
+	}
+	if !isDrilldown && effectiveGroup != "" && effectiveGroup != "__all__" {
+		resp = filterResponseByGroup(resp, effectiveGroup)
 	}
 
 	resp = FinalizeChartResponse(resp, "极速", numWorkers, maxPoints)

@@ -448,7 +448,8 @@ print(json.dumps(result))
     this.activeChartState.isZoomed = !!(startTime || endTime);
     this.activeChartState.hoverIndex = -1;
     this.activeChartState.currentAnomalyIdx = 0;
-    this.activeChartState.currentGroup = targetGroup || "";
+    const isDisk = (scriptRuleID === "chart_script_iostat_default" || (filePath && filePath.includes("iostat")));
+    this.activeChartState.currentGroup = targetGroup || (isDisk ? "磁盘利用率" : "");
     this.activeChartState.selectedSeries = "__all__";
     this.activeChartState.searchKeyword = "";
     this.activeChartState.isTop5Focus = false;
@@ -639,9 +640,17 @@ print(json.dumps(result))
 
     let filtered = data.anomalies;
 
+    // 若当前为特定分组（非全量），严格对齐当前组系列指标，杜绝其他维度（如读写IOPS）突变事件泄露残留
+    if (curGroup !== "__all__" && data.series && data.series.length > 0) {
+      filtered = filtered.filter(a => {
+        if (!a.metric) return false;
+        return data.series.some(s => s.name === a.metric || s.metric === a.metric || a.metric.includes(s.name) || s.name.includes(a.metric));
+      });
+    }
+
     // 若用户在下拉框中选定了具体设备/指标系列，则过滤为仅展示该设备的突变
     if (sel !== "__all__") {
-      filtered = data.anomalies.filter(a => {
+      filtered = filtered.filter(a => {
         if (!a.metric) return false;
         return a.metric === sel || sel.startsWith(a.metric) || a.metric.startsWith(sel);
       });
@@ -844,9 +853,15 @@ print(json.dumps(result))
     if (this.activeChartState.viewMode === "heatmap" || (this.activeChartData?.heatmap && !this.activeChartState.coreDrilldown)) {
       const dimMap = {
         "CPU综合利用率": "util",
+        "磁盘利用率": "util",
         "用户态与应用负载": "user",
         "内核系统态与中断": "kernel",
         "I/O等待与虚拟化窃取": "io",
+        "读时延": "read_latency",
+        "写时延": "write_latency",
+        "读IOPS": "read_iops",
+        "写IOPS": "write_iops",
+        "队列深度": "queue",
       };
       if (dimMap[groupName]) {
         this.activeChartState.metricDimension = dimMap[groupName];
@@ -917,11 +932,15 @@ print(json.dumps(result))
     try {
       // 若处于单核/单盘下钻模式，清空目标分组，确保后端一次性返回单实体全部指标；
       let curGroup = state.currentGroup || "";
+      const isDiskMode = (state.ruleID === "chart_script_iostat_default" || (state.filePath && state.filePath.includes("iostat")));
       if (state.coreDrilldown) {
         curGroup = "";
-      } else if (!curGroup && (state.ruleID === "chart_script_iostat_default" || (state.filePath && state.filePath.includes("iostat")))) {
-        // 不论盘数多少，iostat 统一默认全景热力图模式
-        curGroup = "";
+      } else if (isDiskMode) {
+        // 不论盘数多少，iostat 统一默认全景热力图模式，且默认对齐“磁盘利用率”
+        if (!curGroup) {
+          curGroup = "磁盘利用率";
+          state.currentGroup = "磁盘利用率";
+        }
         if (!state.viewMode) {
           state.viewMode = "heatmap";
         }
@@ -1043,8 +1062,6 @@ print(json.dumps(result))
         if (top5Btn) top5Btn.style.display = "inline-flex";
       }
 
-      const isDiskMode = (state.ruleID === "chart_script_iostat_default" || (state.filePath && state.filePath.includes("iostat")));
-
       // 视图模式与单盘/单核下钻状态自适应同步
       if (state.coreDrilldown) {
         state.viewMode = "line";
@@ -1071,13 +1088,19 @@ print(json.dumps(result))
           drilldownBar.style.display = "none";
         }
       }
+      const isHeatmap = (state.viewMode === "heatmap");
       if (groupTabsBar) {
-        // 下钻模式下或单分组时彻底隐藏顶层分组药丸栏
-        groupTabsBar.style.display = (state.coreDrilldown || !data.groups || data.groups.length <= 1) ? "none" : "flex";
+        // 在热力图全景模式下，或单盘/单核下钻模式下，或单分组时，彻底隐藏顶层分组药丸栏，杜绝折线图多指标分组残留！
+        groupTabsBar.style.display = (isHeatmap || state.coreDrilldown || !data.groups || data.groups.length <= 1) ? "none" : "flex";
       }
       if (top5Btn) {
-        // 单盘下钻模式下隐藏 Top 5 按钮
-        top5Btn.style.display = state.coreDrilldown ? "none" : "inline-flex";
+        // 热力图模式与单盘下钻模式下隐藏 Top 5 按钮 (仅常规多指标折线图时展示)
+        top5Btn.style.display = (isHeatmap || state.coreDrilldown) ? "none" : "inline-flex";
+      }
+      const searchSelect = document.getElementById("chart-series-searchable-select");
+      if (searchSelect && searchSelect.parentElement) {
+        // 热力图全景模式下隐藏单系列下拉选择器（热力图通过设备搜索框过滤），折线图与下钻模式下展示
+        searchSelect.parentElement.style.display = isHeatmap ? "none" : "flex";
       }
 
       // 控制视图切换器、全核/全盘概览带、色阶图例、指标透视栏与分批控制条
@@ -1174,7 +1197,11 @@ print(json.dumps(result))
       // 若初次进入或当前分组在可用分组中不存在，默认对齐返回的第1个分组；否则严格保留当前选择分组
       const groupExists = data.groups && data.groups.some(g => (g.name || g.Name || g.key) === state.currentGroup);
       if ((!state.currentGroup || state.currentGroup === "__all__" || !groupExists) && data.groups && data.groups.length > 0) {
-        state.currentGroup = data.groups[0].name || data.groups[0].Name;
+        if (isDiskMode && !state.coreDrilldown && data.groups.some(g => (g.name || g.Name) === "磁盘利用率")) {
+          state.currentGroup = "磁盘利用率";
+        } else {
+          state.currentGroup = data.groups[0].name || data.groups[0].Name;
+        }
       }
 
       // 缓存当前分组数据
@@ -1253,9 +1280,10 @@ print(json.dumps(result))
   },
 
   returnToHeatmap() {
+    const isDiskMode = (this.activeChartState.ruleID === "chart_script_iostat_default" || (this.activeChartState.filePath && this.activeChartState.filePath.includes("iostat")));
     this.activeChartState.coreDrilldown = "";
     this.activeChartState.viewMode = "heatmap";
-    this.activeChartState.currentGroup = "";
+    this.activeChartState.currentGroup = isDiskMode ? "磁盘利用率" : "";
     this.activeChartState.selectedSeries = "__all__";
     this.activeChartState.searchKeyword = "";
     this.unpinChartTooltip();
@@ -1274,8 +1302,9 @@ print(json.dumps(result))
   switchMetricDimension(dim) {
     if (!dim) return;
     this.activeChartState.metricDimension = dim;
+    const isDiskMode = (this.activeChartState.ruleID === "chart_script_iostat_default" || (this.activeChartState.filePath && this.activeChartState.filePath.includes("iostat")));
     const groupNameMap = {
-      "util": "CPU综合利用率",
+      "util": isDiskMode ? "磁盘利用率" : "CPU综合利用率",
       "user": "用户态与应用负载",
       "kernel": "内核系统态与中断",
       "io": "I/O等待与虚拟化窃取",
