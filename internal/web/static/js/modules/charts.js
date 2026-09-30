@@ -462,6 +462,8 @@ print(json.dumps(result))
     this.activeChartState.isInsightsOpen = false;
     this.activeChartState.hoverCol = -1;
     this.activeChartState.hoverRow = -1;
+    this.activeChartState.targetTime = "";
+    this.activeChartState.locatedTimeIndex = -1;
     this.unpinChartTooltip();
 
     const sortSelect = document.getElementById("chart-core-sort-select");
@@ -1080,9 +1082,13 @@ print(json.dumps(result))
         if (state.coreDrilldown) {
           drilldownBar.style.display = "flex";
           if (drilldownLabel) {
-            drilldownLabel.innerHTML = isDiskMode 
+            let labelHtml = isDiskMode 
               ? `已下钻剖析磁盘详细指标: <strong id="chart-drilldown-core-name" style="color: #f1f5f9; font-family: monospace; font-size: 13px;">${this.escape(state.coreDrilldown)}</strong> (展示读写IOPS/时延/吞吐/利用率/队列全部指标)`
               : `已下钻剖析单核详细指标: <strong id="chart-drilldown-core-name" style="color: #f1f5f9; font-family: monospace; font-size: 13px;">${this.escape(state.coreDrilldown)}</strong> (一次性展示单核所有指标，便于瓶颈快速归因分析)`;
+            if (state.targetTime) {
+              labelHtml += ` <span style="margin-left: 8px; color: #38bdf8; background: rgba(56, 189, 248, 0.15); border: 1px solid rgba(56, 189, 248, 0.3); padding: 1px 6px; border-radius: 4px; font-size: 11px;">📍 定位时刻: ${this.escape(state.targetTime)}</span>`;
+            }
+            drilldownLabel.innerHTML = labelHtml;
           }
         } else {
           drilldownBar.style.display = "none";
@@ -1257,7 +1263,12 @@ print(json.dumps(result))
 
       // 触发原生 Canvas 绘制
       this.initChartCanvas();
-      setTimeout(() => this.drawChart(), 50);
+      setTimeout(() => {
+        this.drawChart();
+        if (state.targetTime) {
+          this.locateChartTime(state.targetTime);
+        }
+      }, 50);
     } catch (e) {
       alert("执行图表脚本失败: " + e.message);
       const resBadge = document.getElementById("chart-resolution-badge");
@@ -1268,13 +1279,15 @@ print(json.dumps(result))
     }
   },
 
-  drilldownCore(coreName) {
+  drilldownCore(coreName, targetTime) {
     if (!coreName) return;
     this.activeChartState.coreDrilldown = coreName;
     this.activeChartState.viewMode = "line";
     this.activeChartState.currentGroup = "";
     this.activeChartState.selectedSeries = "__all__";
     this.activeChartState.searchKeyword = "";
+    this.activeChartState.targetTime = targetTime || "";
+    this.activeChartState.locatedTimeIndex = -1;
     this.unpinChartTooltip();
     this.fetchAndRenderChart();
   },
@@ -1286,6 +1299,8 @@ print(json.dumps(result))
     this.activeChartState.currentGroup = isDiskMode ? "磁盘利用率" : "";
     this.activeChartState.selectedSeries = "__all__";
     this.activeChartState.searchKeyword = "";
+    this.activeChartState.targetTime = "";
+    this.activeChartState.locatedTimeIndex = -1;
     this.unpinChartTooltip();
     this.fetchAndRenderChart();
   },
@@ -2363,6 +2378,8 @@ print(json.dumps(result))
     this.activeChartState.isTooltipPinned = false;
     this.activeChartState.isHoveringBubble = false;
     this.activeChartState.hoverIndex = -1;
+    this.activeChartState.locatedTimeIndex = -1;
+    this.activeChartState.targetTime = "";
     this.activeChartState.tooltipFilterKeyword = "";
     const searchInp = document.getElementById("chart-tooltip-search-input");
     if (searchInp) searchInp.value = "";
@@ -2495,6 +2512,7 @@ print(json.dumps(result))
         const layout = this.heatmapLayout;
         if (layout) {
           const rect = canvas.getBoundingClientRect();
+          const mouseX = e.clientX - rect.left;
           const mouseY = e.clientY - rect.top;
           const rIdx = Math.floor((mouseY - layout.padding.top) / layout.cellH);
           if (rIdx >= 0 && rIdx < layout.rows) {
@@ -2503,7 +2521,12 @@ print(json.dumps(result))
               : rIdx;
             const coreName = this.activeChartData.heatmap.cores[origCoreIdx];
             if (coreName) {
-              this.drilldownCore(coreName);
+              let col = Math.floor((mouseX - layout.padding.left) / layout.cellW);
+              col = Math.min(layout.cols - 1, Math.max(0, col));
+              const targetTime = (this.activeChartData.heatmap.timestamps && this.activeChartData.heatmap.timestamps[col])
+                ? this.activeChartData.heatmap.timestamps[col]
+                : "";
+              this.drilldownCore(coreName, targetTime);
               return;
             }
           }
@@ -2823,7 +2846,7 @@ print(json.dumps(result))
           </div>
         </div>
         <div style="text-align: center; margin-top: 4px;">
-          <button type="button" class="btn btn-primary btn-xs" style="width: 100%; font-size: 11px; padding: 4px 8px; display: flex; align-items: center; justify-content: center; gap: 4px;" onclick="app.drilldownCore('${coreName}')">
+          <button type="button" class="btn btn-primary btn-xs" style="width: 100%; font-size: 11px; padding: 4px 8px; display: flex; align-items: center; justify-content: center; gap: 4px;" onclick="app.drilldownCore('${coreName}', '${this.escape(timeStr)}')">
             🔬 下钻分析 ${ds ? '磁盘' : '核心'} ${this.escape(coreName)} 全部指标 (读写IOPS/时延/利用率/队列)
           </button>
         </div>
@@ -2878,7 +2901,11 @@ print(json.dumps(result))
     const timeStr = (tInfo && tInfo.full) ? tInfo.full : (rawTime || "");
     const timeEl = document.getElementById("chart-tooltip-time");
     if (timeEl) {
-      timeEl.innerText = timeStr || `点位 #${idx + 1}`;
+      if (idx === this.activeChartState.locatedTimeIndex) {
+        timeEl.innerHTML = `<span style="color: #38bdf8; font-weight: 700;">📍 下钻定位时刻: ${this.escape(timeStr || `点位 #${idx + 1}`)}</span>`;
+      } else {
+        timeEl.innerText = timeStr || `点位 #${idx + 1}`;
+      }
       timeEl.title = timeStr || "";
     }
 
@@ -3096,6 +3123,80 @@ print(json.dumps(result))
     }
     const full = datePart ? `${datePart} ${timePart}` : timePart;
     return { date: datePart, time: timePart, full: full };
+  },
+
+  parseTimeToEpochSeconds(raw) {
+    if (!raw) return null;
+    const tInfo = this.formatChartXAxisTime(raw);
+    if (tInfo && tInfo.full) {
+      const ts = Date.parse(tInfo.full);
+      if (!isNaN(ts)) return ts / 1000;
+    }
+    const m = String(raw).match(/(\d{1,2}):(\d{2}):(\d{2})/);
+    if (m) {
+      return parseInt(m[1], 10) * 3600 + parseInt(m[2], 10) * 60 + parseInt(m[3], 10);
+    }
+    return null;
+  },
+
+  findClosestTimeIndex(timeList, targetTime) {
+    if (!timeList || timeList.length === 0 || !targetTime) return -1;
+    const exactIdx = timeList.indexOf(targetTime);
+    if (exactIdx !== -1) return exactIdx;
+
+    const targetSeconds = this.parseTimeToEpochSeconds(targetTime);
+    if (targetSeconds === null) {
+      for (let i = 0; i < timeList.length; i++) {
+        if (timeList[i].includes(targetTime) || targetTime.includes(timeList[i])) {
+          return i;
+        }
+      }
+      return -1;
+    }
+
+    let closestIdx = 0;
+    let minDiff = Infinity;
+    for (let i = 0; i < timeList.length; i++) {
+      const p = this.parseTimeToEpochSeconds(timeList[i]);
+      if (p !== null) {
+        const diff = Math.abs(p - targetSeconds);
+        if (diff < minDiff) {
+          minDiff = diff;
+          closestIdx = i;
+        }
+      }
+    }
+    return closestIdx;
+  },
+
+  locateChartTime(targetTime) {
+    const data = this.activeChartData;
+    if (!data || !data.x_axis || !data.x_axis.data || data.x_axis.data.length === 0) return;
+    const targetIdx = this.findClosestTimeIndex(data.x_axis.data, targetTime);
+    if (targetIdx < 0 || targetIdx >= data.x_axis.data.length) return;
+
+    this.activeChartState.hoverIndex = targetIdx;
+    this.activeChartState.locatedTimeIndex = targetIdx;
+    this.activeChartState.isTooltipPinned = true;
+
+    const layout = this.chartLayout;
+    const n = data.x_axis.data.length;
+    const xPos = layout
+      ? layout.padding.left + (targetIdx / (n - 1 || 1)) * layout.plotW
+      : 100;
+
+    this.renderHoverTooltip(targetIdx, xPos);
+    this.drawOverlayChart();
+
+    const pinBtn = document.getElementById("chart-tooltip-pin-btn");
+    const closeBtn = document.getElementById("chart-tooltip-close-btn");
+    const bubble = document.getElementById("chart-tooltip-bubble");
+    if (bubble) {
+      bubble.classList.add("chart-tooltip-pinned");
+      bubble.style.display = "block";
+    }
+    if (pinBtn) pinBtn.innerText = "📌 已固定";
+    if (closeBtn) closeBtn.style.display = "inline-block";
   },
 
   initHeatmapColorLUT() {
@@ -3976,20 +4077,69 @@ print(json.dumps(result))
     const hoverIdx = this.activeChartState.hoverIndex;
     if (hoverIdx >= 0 && hoverIdx < n) {
       const hoverX = padding.left + (hoverIdx / (n - 1 || 1)) * plotW;
+      const isLocated = (this.activeChartState.locatedTimeIndex === hoverIdx);
+
       ctx.save();
-      ctx.setLineDash([2, 2]);
-      ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
-      ctx.lineWidth = 1;
+      if (isLocated) {
+        ctx.setLineDash([4, 2]);
+        ctx.strokeStyle = "#38bdf8";
+        ctx.lineWidth = 1.5;
+      } else {
+        ctx.setLineDash([2, 2]);
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.9)";
+        ctx.lineWidth = 1;
+      }
       ctx.beginPath();
       ctx.moveTo(hoverX, padding.top);
       ctx.lineTo(hoverX, padding.top + plotH);
       ctx.stroke();
 
-      // 探针底部小圆点高亮
-      ctx.fillStyle = "#38bdf8";
-      ctx.beginPath();
-      ctx.arc(hoverX, padding.top + plotH, 2.5, 0, Math.PI * 2);
-      ctx.fill();
+      if (isLocated) {
+        // 顶部醒目定位小微标: 📍 下钻定位
+        const badgeText = "📍 下钻定位";
+        ctx.font = "bold 10px monospace";
+        const textW = ctx.measureText(badgeText).width;
+        const badgeW = textW + 12;
+        const badgeH = 18;
+        let badgeX = hoverX - badgeW / 2;
+        badgeX = Math.max(padding.left, Math.min(w - padding.right - badgeW, badgeX));
+        const badgeY = Math.max(4, padding.top - 20);
+
+        ctx.fillStyle = "#0284c7";
+        ctx.beginPath();
+        if (ctx.roundRect) {
+          ctx.roundRect(badgeX, badgeY, badgeW, badgeH, 4);
+        } else {
+          ctx.rect(badgeX, badgeY, badgeW, badgeH);
+        }
+        ctx.fill();
+        ctx.strokeStyle = "#38bdf8";
+        ctx.lineWidth = 1;
+        ctx.setLineDash([]);
+        ctx.stroke();
+
+        ctx.fillStyle = "#ffffff";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(badgeText, badgeX + badgeW / 2, badgeY + badgeH / 2);
+
+        // 探针底部双层高亮光环
+        ctx.beginPath();
+        ctx.arc(hoverX, padding.top + plotH, 5, 0, Math.PI * 2);
+        ctx.fillStyle = "rgba(56, 189, 248, 0.35)";
+        ctx.fill();
+
+        ctx.fillStyle = "#38bdf8";
+        ctx.beginPath();
+        ctx.arc(hoverX, padding.top + plotH, 3, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        // 探针底部小圆点高亮
+        ctx.fillStyle = "#38bdf8";
+        ctx.beginPath();
+        ctx.arc(hoverX, padding.top + plotH, 2.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
       ctx.restore();
     }
 

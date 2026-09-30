@@ -182,9 +182,9 @@ func TestAuditGlossaryOperations(t *testing.T) {
 	})
 
 	// ----------------------------------------------------
-	// 测试用例 4: 审计模块中英文双向兼容查询 API
+	// 测试用例 4: 审计模块中英文双向兼容与 list/logs 兼容返回
 	// ----------------------------------------------------
-	t.Run("Audit Logs API Query With Module AI知识库", func(t *testing.T) {
+	t.Run("Audit Logs API Query With Module AI知识库 and Compatibility", func(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/api/audit/logs?module=AI%E7%9F%A5%E8%AF%86%E5%BA%93", nil)
 		req.Header.Set("Authorization", "Bearer "+adminToken)
 		w := httptest.NewRecorder()
@@ -196,12 +196,46 @@ func TestAuditGlossaryOperations(t *testing.T) {
 
 		var resp struct {
 			Logs  []model.AuditLog `json:"logs"`
+			List  []model.AuditLog `json:"list"`
 			Total int              `json:"total"`
 		}
 		_ = json.Unmarshal(w.Body.Bytes(), &resp)
 
 		if resp.Total < 3 {
 			t.Fatalf("期望查询到至少 3 条 AI知识库审计日志 (新增、修改、删除), 实际: %d 条", resp.Total)
+		}
+		if len(resp.Logs) != len(resp.List) || len(resp.List) == 0 {
+			t.Fatalf("期望 list 字段与 logs 字段均有值且长度一致, logs: %d, list: %d", len(resp.Logs), len(resp.List))
+		}
+	})
+
+	// ----------------------------------------------------
+	// 测试用例 5: 动作别名匹配 (action=add, action=新增, action=新增术语)
+	// ----------------------------------------------------
+	t.Run("Audit Logs Query Action Aliases Matching", func(t *testing.T) {
+		testActions := []string{"新增术语", "add", "新增", "create", "add_term"}
+		for _, act := range testActions {
+			req := httptest.NewRequest(http.MethodGet, "/api/audit/logs?module=AI%E7%9F%A5%E8%AF%86%E5%BA%93&action="+act, nil)
+			req.Header.Set("Authorization", "Bearer "+adminToken)
+			w := httptest.NewRecorder()
+			srv.handleAuditLogs(w, req)
+
+			if w.Code != http.StatusOK {
+				t.Fatalf("查询 action=%s 失败: %d", act, w.Code)
+			}
+			var resp struct {
+				Logs  []model.AuditLog `json:"logs"`
+				List  []model.AuditLog `json:"list"`
+				Total int              `json:"total"`
+			}
+			_ = json.Unmarshal(w.Body.Bytes(), &resp)
+			if resp.Total == 0 || len(resp.Logs) == 0 {
+				t.Errorf("期望通过动作别名 [%s] 检索出新增术语日志，实际为空", act)
+			} else {
+				if resp.Logs[0].Action != "新增术语" {
+					t.Errorf("检索结果首条动作期望为 '新增术语', 实际为 '%s'", resp.Logs[0].Action)
+				}
+			}
 		}
 	})
 }

@@ -1747,7 +1747,7 @@
     }
 
     try {
-      await this.saveCurrentKnowledge();
+      await this.saveGlossaryTerms(list);
       this.closeModal("modal-ai-glossary-edit");
       const searchInput = document.getElementById("input-know-filter");
       const q = searchInput ? searchInput.value.trim() : "";
@@ -1771,12 +1771,25 @@
     if (!confirm(`确定要删除专有术语【${item.term}】吗？\n删除后 AI 诊断将不再自动关联其机理释义。`)) return;
 
     this._currentKnowledgeData.glossary.splice(index, 1);
-    await this.saveCurrentKnowledge();
+    await this.saveGlossaryTerms(this._currentKnowledgeData.glossary);
     const searchInput = document.getElementById("input-know-filter");
     const q = searchInput ? searchInput.value.trim() : "";
     this.filterKnowledgeContent(q);
     this.updateKnowledgeBadges();
     this.showToast("专有术语已删除", "success");
+  },
+
+  async saveGlossaryTerms(list) {
+    try {
+      const res = await this.api("/api/ai/knowledge", "POST", { glossary: list });
+      if (!res.ok) throw new Error(await res.text());
+      if (this._currentKnowledgeData) {
+        this._currentKnowledgeData.glossary = list;
+      }
+    } catch (e) {
+      alert("保存专有术语异常: " + e.message);
+      throw e;
+    }
   },
 
   async saveCurrentKnowledge() {

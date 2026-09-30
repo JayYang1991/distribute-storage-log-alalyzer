@@ -3045,24 +3045,49 @@ func MatchAuditModule(itemModule, filterModule string) bool {
 	return false
 }
 
-// MatchAuditAction 校验日志动作字段与检索条件是否匹配 (支持中英文别名兼容)
+// MatchAuditAction 校验日志动作字段与检索条件是否匹配 (支持中英文双向别名与模糊匹配兼容)
 func MatchAuditAction(itemAction, filterAction string) bool {
 	if filterAction == "" {
 		return true
 	}
-	if strings.EqualFold(itemAction, filterAction) {
+	lowerItem := strings.ToLower(strings.TrimSpace(itemAction))
+	lowerFilter := strings.ToLower(strings.TrimSpace(filterAction))
+	if lowerItem == "" {
+		return false
+	}
+	if lowerItem == lowerFilter {
 		return true
 	}
-	actionAliases := map[string][]string{
-		"更新ai知识库": {"更新ai知识库", "knowledge_update"},
-		"更新模型配置":   {"更新模型配置", "config_update", "config_reset"},
-		"批量导入术语":   {"批量导入术语", "glossary_import"},
+	// 支持双向包含模糊匹配 (例如过滤 "新增" 或 "术语" 能自动匹配 "新增术语")
+	if strings.Contains(lowerItem, lowerFilter) || strings.Contains(lowerFilter, lowerItem) {
+		return true
 	}
-	lowerFilter := strings.ToLower(strings.TrimSpace(filterAction))
+
+	actionAliases := map[string][]string{
+		"更新ai知识库": {"更新ai知识库", "knowledge_update", "update_knowledge"},
+		"更新模型配置":   {"更新模型配置", "config_update", "config_reset"},
+		"批量导入术语":   {"批量导入术语", "glossary_import", "import_terms", "batch_import"},
+		"新增术语":     {"新增术语", "add_term", "create_term", "term_add", "add", "create"},
+		"修改术语":     {"修改术语", "update_term", "edit_term", "modify_term", "update", "edit", "modify"},
+		"删除术语":     {"删除术语", "delete_term", "remove_term", "delete", "remove"},
+		"新增业务流程":   {"新增业务流程", "add_workflow", "create_workflow", "workflow_add"},
+		"修改业务流程":   {"修改业务流程", "update_workflow", "edit_workflow"},
+		"删除业务流程":   {"删除业务流程", "delete_workflow", "remove_workflow"},
+		"add":        {"新增术语", "新增规则", "创建用户", "新增业务流程", "新增误报规则", "新增分类", "新增预处理规则", "add"},
+		"create":     {"新增术语", "新增规则", "创建用户", "新增业务流程", "新增误报规则", "新增分类", "新增预处理规则", "create"},
+		"update":     {"修改术语", "修改规则", "修改用户", "修改业务流程", "修改分类", "修改预处理规则", "update"},
+		"delete":     {"删除术语", "删除规则", "删除用户", "删除业务流程", "删除误报规则", "删除分类", "删除预处理规则", "delete"},
+	}
 	if aliases, ok := actionAliases[lowerFilter]; ok {
-		lowerItem := strings.ToLower(strings.TrimSpace(itemAction))
 		for _, a := range aliases {
-			if lowerItem == a {
+			if lowerItem == a || strings.Contains(lowerItem, a) || strings.Contains(a, lowerItem) {
+				return true
+			}
+		}
+	}
+	if aliases, ok := actionAliases[lowerItem]; ok {
+		for _, a := range aliases {
+			if lowerFilter == a || strings.Contains(lowerFilter, a) || strings.Contains(a, lowerFilter) {
 				return true
 			}
 		}

@@ -225,3 +225,31 @@ func TestStoreAuditAndUpgradeLogs(t *testing.T) {
 		t.Fatalf("清空后日志总数应为 0, 实际: %d", clearedTotal)
 	}
 }
+
+func TestMatchAuditAction(t *testing.T) {
+	cases := []struct {
+		itemAction   string
+		filterAction string
+		expected     bool
+	}{
+		{"新增术语", "新增术语", true},
+		{"新增术语", "add", true},
+		{"新增术语", "create", true},
+		{"新增术语", "新增", true},
+		{"新增术语", "术语", true},
+		{"新增术语", "add_term", true},
+		{"修改术语", "update", true},
+		{"删除术语", "delete", true},
+		{"批量导入术语", "import", true},
+		{"新增术语", "login", false},
+		{"", "add", false},
+		{"新增术语", "", true},
+	}
+
+	for _, c := range cases {
+		actual := MatchAuditAction(c.itemAction, c.filterAction)
+		if actual != c.expected {
+			t.Errorf("MatchAuditAction(%q, %q) = %v, expected %v", c.itemAction, c.filterAction, actual, c.expected)
+		}
+	}
+}

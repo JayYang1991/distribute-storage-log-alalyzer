@@ -69,6 +69,8 @@ Object.assign(window.app, {
     }
   },
 
+  _auditModuleActionsMap: {},
+
   // 加载审计模块列表
   async loadAuditModules() {
     const sel = document.getElementById('audit-filter-module');
@@ -78,6 +80,7 @@ Object.assign(window.app, {
       if (res.ok) {
         const modules = await res.json();
         const currentVal = sel.value;
+        this._auditModuleActionsMap = {};
         sel.innerHTML = '<option value="">全部模块</option>';
         modules.forEach(m => {
           const modName = typeof m === 'object' && m !== null ? (m.name || m.module || '') : m;
@@ -86,12 +89,46 @@ Object.assign(window.app, {
           opt.value = modName;
           opt.textContent = modName;
           sel.appendChild(opt);
+          if (m.actions && Array.isArray(m.actions)) {
+            this._auditModuleActionsMap[modName] = m.actions;
+          }
         });
         if (currentVal) sel.value = currentVal;
+
+        if (!sel.dataset.boundActionSync) {
+          sel.dataset.boundActionSync = "true";
+          sel.addEventListener("change", () => this.updateAuditActionDatalist());
+        }
+        this.updateAuditActionDatalist();
       }
     } catch (e) {
       console.warn('加载审计模块列表失败:', e);
     }
+  },
+
+  updateAuditActionDatalist() {
+    const modSel = document.getElementById('audit-filter-module');
+    const actionInp = document.getElementById('audit-filter-action');
+    if (!actionInp) return;
+    let datalist = document.getElementById('audit-action-datalist');
+    if (!datalist) {
+      datalist = document.createElement('datalist');
+      datalist.id = 'audit-action-datalist';
+      document.body.appendChild(datalist);
+      actionInp.setAttribute('list', 'audit-action-datalist');
+    }
+    const curMod = modSel?.value || '';
+    let actions = [];
+    if (curMod && this._auditModuleActionsMap[curMod]) {
+      actions = this._auditModuleActionsMap[curMod];
+    } else {
+      const set = new Set();
+      Object.values(this._auditModuleActionsMap || {}).forEach(arr => {
+        if (Array.isArray(arr)) arr.forEach(a => set.add(a));
+      });
+      actions = Array.from(set);
+    }
+    datalist.innerHTML = actions.map(a => `<option value="${a}">`).join('');
   },
 
   // 获取审计日志筛选参数
@@ -141,7 +178,7 @@ Object.assign(window.app, {
       }
 
       const data = await res.json();
-      this.auditLogs = data.list || [];
+      this.auditLogs = data.logs || data.list || [];
       this.auditTotal = data.total || 0;
       this.renderAuditLogs(this.auditLogs);
       this.renderAuditPagination();

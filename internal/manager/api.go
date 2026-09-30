@@ -5695,6 +5695,7 @@ func (s *Server) handleAuditLogs(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"logs":      logs,
+		"list":      logs,
 		"total":     total,
 		"page":      filter.Page,
 		"page_size": filter.PageSize,
