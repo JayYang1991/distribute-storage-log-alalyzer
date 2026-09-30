@@ -478,7 +478,8 @@ print(json.dumps(result))
     const searchInput = document.getElementById("chart-search-input");
     if (searchInput) searchInput.value = "";
 
-    const matchedRule = (this.chartScripts || []).find(r => r.id === ruleID);
+    const matchedRule = (this.chartScripts || []).find(r => r.id === scriptRuleID) ||
+                        (this.currentMatchedChartRules || []).find(r => r.id === scriptRuleID);
     this.activeChartState.deviceExcludePattern = matchedRule?.device_exclude_pattern || "";
     this.activeChartState.deviceIncludePattern = matchedRule?.device_include_pattern || "";
     const devFilterInp = document.getElementById("chart-device-filter-input");
@@ -963,6 +964,14 @@ print(json.dumps(result))
           filteredBadge.title = `生效模式: ${data.device_exclude_pattern || data.device_include_pattern}`;
         } else {
           filteredBadge.style.display = "none";
+        }
+      }
+
+      if (!this.activeChartState.deviceExcludePattern && data.device_exclude_pattern) {
+        this.activeChartState.deviceExcludePattern = data.device_exclude_pattern;
+        const devFilterInp = document.getElementById("chart-device-filter-input");
+        if (devFilterInp && !devFilterInp.value) {
+          devFilterInp.value = data.device_exclude_pattern;
         }
       }
 
