@@ -2125,6 +2125,119 @@ func (s *Store) GetAIGlossaryByCategory(category string) ([]model.AIGlossaryTerm
 	return matched, nil
 }
 
+// ImportBatchAIGlossary 批量导入专有术语词典，支持基于 Term (不区分大小写) 的原子去重与更新
+func (s *Store) ImportBatchAIGlossary(newTerms []model.AIGlossaryTerm) (added, updated, skipped int, err error) {
+	if len(newTerms) == 0 {
+		return 0, 0, 0, nil
+	}
+
+	err = s.update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketSettings)
+		var existingTerms []model.AIGlossaryTerm
+		if data := b.Get(keyAIGlossary); data != nil {
+			_ = json.Unmarshal(data, &existingTerms)
+		}
+
+		termIndex := make(map[string]int, len(existingTerms))
+		for idx, t := range existingTerms {
+			key := strings.ToUpper(strings.TrimSpace(t.Term))
+			if key != "" {
+				termIndex[key] = idx
+			}
+		}
+
+		for _, nt := range newTerms {
+			cleanTerm := strings.TrimSpace(nt.Term)
+			if cleanTerm == "" {
+				continue
+			}
+			termKey := strings.ToUpper(cleanTerm)
+
+			cleanFullName := strings.TrimSpace(nt.FullName)
+			cleanStorageType := strings.TrimSpace(nt.StorageType)
+			if cleanStorageType == "" {
+				cleanStorageType = "Generic"
+			}
+			cleanModule := strings.TrimSpace(nt.Module)
+			cleanDef := strings.TrimSpace(nt.Definition)
+			cleanImpact := strings.TrimSpace(nt.FailureImpact)
+
+			// 清洗并去重 CommonPatterns
+			var cleanPatterns []string
+			patSet := make(map[string]bool)
+			for _, p := range nt.CommonPatterns {
+				cp := strings.TrimSpace(p)
+				if cp != "" && !patSet[cp] {
+					patSet[cp] = true
+					cleanPatterns = append(cleanPatterns, cp)
+				}
+			}
+
+			normTerm := model.AIGlossaryTerm{
+				Term:           cleanTerm,
+				FullName:       cleanFullName,
+				StorageType:    cleanStorageType,
+				Module:         cleanModule,
+				Definition:     cleanDef,
+				FailureImpact:  cleanImpact,
+				CommonPatterns: cleanPatterns,
+			}
+
+			if existingIdx, found := termIndex[termKey]; found {
+				old := existingTerms[existingIdx]
+				oldStorageType := strings.TrimSpace(old.StorageType)
+				if oldStorageType == "" {
+					oldStorageType = "Generic"
+				}
+
+				// 检查所有字段是否完全相同
+				patternsEqual := func(a, b []string) bool {
+					if len(a) != len(b) {
+						return false
+					}
+					m := make(map[string]bool, len(a))
+					for _, v := range a {
+						m[v] = true
+					}
+					for _, v := range b {
+						if !m[v] {
+							return false
+						}
+					}
+					return true
+				}
+
+				if strings.TrimSpace(old.FullName) == cleanFullName &&
+					oldStorageType == cleanStorageType &&
+					strings.TrimSpace(old.Module) == cleanModule &&
+					strings.TrimSpace(old.Definition) == cleanDef &&
+					strings.TrimSpace(old.FailureImpact) == cleanImpact &&
+					patternsEqual(old.CommonPatterns, cleanPatterns) {
+					skipped++
+					continue
+				}
+
+				// 字段有变更，覆盖更新
+				existingTerms[existingIdx] = normTerm
+				updated++
+			} else {
+				// 新术语追加
+				existingTerms = append(existingTerms, normTerm)
+				termIndex[termKey] = len(existingTerms) - 1
+				added++
+			}
+		}
+
+		data, err := json.Marshal(existingTerms)
+		if err != nil {
+			return err
+		}
+		return b.Put(keyAIGlossary, data)
+	})
+
+	return added, updated, skipped, err
+}
+
 // SaveAIWorkflows 保存业务流程定义
 func (s *Store) SaveAIWorkflows(wfs []model.AIWorkflowDefinition) error {
 	data, err := json.Marshal(wfs)

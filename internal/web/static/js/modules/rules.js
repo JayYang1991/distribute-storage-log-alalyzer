@@ -955,7 +955,8 @@
         const tr = document.createElement("tr");
         const mType = (r.match_type || 'exact').toLowerCase();
         let badgeHtml = '<span class="badge badge-success" style="font-size:10px;">exact O(1)</span>';
-        if (mType === 'normalized') badgeHtml = '<span class="badge badge-primary" style="font-size:10px;">norm O(1)</span>';
+        if (mType === 'template') badgeHtml = '<span class="badge" style="font-size:10px; background: rgba(14,165,233,0.18); color: #38bdf8; border: 1px solid rgba(14,165,233,0.35);">template &lt;*&gt;</span>';
+        else if (mType === 'normalized') badgeHtml = '<span class="badge badge-primary" style="font-size:10px;">norm O(1)</span>';
         else if (mType === 'contains') badgeHtml = '<span class="badge badge-warning" style="font-size:10px;">contains</span>';
         else if (mType === 'prefix') badgeHtml = '<span class="badge badge-info" style="font-size:10px;">prefix</span>';
         else if (mType === 'regex') badgeHtml = '<span class="badge badge-secondary" style="font-size:10px;">regex</span>';
@@ -1258,7 +1259,8 @@
       // 匹配类型
       const mType = (r.match_type || 'exact').toLowerCase();
       let badgeHtml = '<span class="badge badge-success" style="font-size:10px;">exact O(1)</span>';
-      if (mType === 'normalized') badgeHtml = '<span class="badge badge-primary" style="font-size:10px;">norm O(1)</span>';
+      if (mType === 'template') badgeHtml = '<span class="badge" style="font-size:10px; background: rgba(14,165,233,0.18); color: #38bdf8; border: 1px solid rgba(14,165,233,0.35);">template &lt;*&gt;</span>';
+      else if (mType === 'normalized') badgeHtml = '<span class="badge badge-primary" style="font-size:10px;">norm O(1)</span>';
       else if (mType === 'contains') badgeHtml = '<span class="badge badge-warning" style="font-size:10px;">contains</span>';
       else if (mType === 'prefix') badgeHtml = '<span class="badge badge-info" style="font-size:10px;">prefix</span>';
       else if (mType === 'regex') badgeHtml = '<span class="badge badge-secondary" style="font-size:10px;">regex</span>';

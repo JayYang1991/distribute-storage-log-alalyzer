@@ -861,6 +861,9 @@
               </div>
               <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
                 <input type="text" id="input-know-filter" class="form-control form-control-sm" style="width: 220px; font-size: 12px;" placeholder="🔍 检索当前知识库..." oninput="app.filterKnowledgeContent(this.value)" />
+                <button class="btn btn-secondary btn-sm" onclick="app.exportAIGlossary()" title="导出术语词典为 CSV 格式 (支持 Excel 打开)">📥 导出词典</button>
+                <button class="btn btn-secondary btn-sm" onclick="app.triggerGlossaryFileImport()" title="批量导入 CSV/JSON 格式术语词典 (智能去重)">📤 批量导入</button>
+                <input type="file" id="input-glossary-import-file" style="display: none;" accept=".csv,.json" onchange="app.handleGlossaryFileImport(event)" />
                 <button class="btn btn-primary btn-sm" id="btn-know-add-action" onclick="app.openAddGlossaryModal()">➕ 新增专有术语</button>
               </div>
             </div>
@@ -3498,7 +3501,7 @@
             </div>
           </div>
 
-          <div id="single-ai-events-list" style="display: flex; flex-direction: column; gap: 8px; padding: 10px 10px 16px 10px; min-height: 120px; height: 240px; max-height: 800px; overflow-y: auto; box-sizing: border-box;"></div>
+          <div id="single-ai-events-list" style="display: flex; flex-direction: column; gap: 8px; padding: 10px 10px 16px 10px; min-height: 120px; height: 240px; max-height: 800px; overflow-y: auto; box-sizing: border-box; overscroll-behavior: contain;"></div>
 
           <!-- 底部上下拖拽拉伸条 -->
           <div id="single-ai-events-resizer" class="panel-v-resizer" title="按住上下拖拽调整列表高度" style="height: 9px; cursor: row-resize; display: flex; align-items: center; justify-content: center; background: rgba(255, 255, 255, 0.03); border-top: 1px solid var(--border-color); user-select: none;">
@@ -3705,8 +3708,6 @@
     </div>
   </div>
 
-
-
   <!-- 专有术语全属性编辑模态框 -->
   <div class="modal-overlay" id="modal-ai-glossary-edit" style="z-index: 1100;">
     <div class="modal-content" style="max-width: 680px;">
@@ -3798,6 +3799,7 @@
             <label style="font-size: 12px; font-weight: bold; color: var(--text-secondary); margin-bottom: 4px; display: block;">匹配算法模式 (支持 O(1) 纳秒级引擎)</label>
             <select id="noise-edit-match-type" class="form-control" style="width: 100%;" onchange="app.onNoiseMatchTypeChange()">
               <option value="exact">exact (精确匹配 - 推荐 O(1) 纳秒级)</option>
+              <option value="template">template (聚类模式通配 - 支持 &lt;*&gt; 变量通配，开箱即用)</option>
               <option value="normalized">normalized (模板指纹归一化 - 忽略数字/IP，O(1) 微秒级)</option>
               <option value="contains">contains (子串包含 - AC 自动机单遍流式检索)</option>
               <option value="prefix">prefix (前缀匹配)</option>

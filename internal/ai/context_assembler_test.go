@@ -289,6 +289,12 @@ func TestNoiseIndex_MatchTypes(t *testing.T) {
 			MatchType: "prefix",
 			Enabled:   true,
 		},
+		{
+			ID:        "r-template",
+			Pattern:   "[<*>][ERR][<*>][BAIZE][opflow_optimizer.c,<*>,OfoIsUpdateParamValid]print: <*> messages suppressed.OfoIsUpdateParamValid,line=<*>.",
+			MatchType: "template",
+			Enabled:   true,
+		},
 	}
 
 	idx := NewNoiseIndex(rules)
@@ -315,6 +321,70 @@ func TestNoiseIndex_MatchTypes(t *testing.T) {
 	hit, _ = idx.Match("app.log", "INFO: [PROBE] checking disk health")
 	if !hit {
 		t.Errorf("prefix 匹配失败")
+	}
+
+	// Template (Drain聚类模板原生通配)
+	hit, r = idx.Match("app.log", "[2026-09-30 08:00:00.123][ERR][14023][BAIZE][opflow_optimizer.c,120,OfoIsUpdateParamValid]print: 15 messages suppressed.OfoIsUpdateParamValid,line=120.")
+	if !hit || r.ID != "r-template" {
+		t.Errorf("template 聚类模板通配匹配失败, hit=%v", hit)
+	}
+}
+
+// TestNoiseIndex_DrainClusterTemplateMatching 测试用户提出的聚类模板不经修改直接加入误报库的完整能力
+func TestNoiseIndex_DrainClusterTemplateMatching(t *testing.T) {
+	clusterTemplate := "[<*>][ERR][<*>][BAIZE][opflow_optimizer.c,<*>,OfoIsUpdateParamValid]print: <*> messages suppressed.OfoIsUpdateParamValid,line=<*>."
+
+	rules := []model.AINoiseRule{
+		{
+			ID:              "rule-template-explicit",
+			Pattern:         clusterTemplate,
+			MatchType:       "template",
+			FilePathPattern: "opflow*.log",
+			Enabled:         true,
+		},
+		{
+			ID:              "rule-template-auto-detect",
+			Pattern:         "[<*>][WARN][<*>][STORAGE][cache.c,<*>] failed to flush key=<*>",
+			MatchType:       "exact", // 用户若误选了 exact，系统检测到 <*> 也会智能自动兼容为 template
+			FilePathPattern: "*",
+			Enabled:         true,
+		},
+	}
+
+	idx := NewNoiseIndex(rules)
+
+	// 1. 验证目标日志文件完全命中（包含动态时间、动态线程号、动态行号、动态打印条数）
+	realLog1 := "[2026-09-30 08:00:00.123][ERR][14023][BAIZE][opflow_optimizer.c,120,OfoIsUpdateParamValid]print: 15 messages suppressed.OfoIsUpdateParamValid,line=120."
+	hit1, r1 := idx.Match("opflow_worker.log", realLog1)
+	if !hit1 || r1.ID != "rule-template-explicit" {
+		t.Fatalf("聚类模板直接添加到误报库应能精准命中真实日志，实际 hit=%v, rule=%+v", hit1, r1)
+	}
+
+	// 2. 验证另一条不同变量参数但属于同一聚类的真实日志同样命中
+	realLog2 := "[2026-10-01 15:20:30.999][ERR][8888][BAIZE][opflow_optimizer.c,350,OfoIsUpdateParamValid]print: 999 messages suppressed.OfoIsUpdateParamValid,line=350."
+	hit2, r2 := idx.Match("opflow_worker.log", realLog2)
+	if !hit2 || r2.ID != "rule-template-explicit" {
+		t.Fatalf("不同参数的同类日志应同样命中聚类模板规则，实际 hit=%v, rule=%+v", hit2, r2)
+	}
+
+	// 3. 验证作用文件过滤（匹配特定文件，不影响其他无关日志）
+	hitOtherFile, _ := idx.Match("network.log", realLog1)
+	if hitOtherFile {
+		t.Fatalf("文件作用域限制在 opflow*.log，network.log 不应命中")
+	}
+
+	// 4. 验证误选 exact 时的自动识别与命中
+	realWarnLog := "[2026-09-30 08:00:01][WARN][1001][STORAGE][cache.c,88] failed to flush key=session_abc_123"
+	hitWarn, rWarn := idx.Match("any.log", realWarnLog)
+	if !hitWarn || rWarn.ID != "rule-template-auto-detect" {
+		t.Fatalf("包含 <*> 的规则在任何 match_type 下都应被智能升级为 template，实际 hit=%v, rule=%+v", hitWarn, rWarn)
+	}
+
+	// 5. 验证不相关日志绝不误判
+	unrelatedLog := "[2026-09-30 08:00:00.123][ERR][14023][BAIZE][disk_manager.c,50,DiskInit] failed to initialize disk /dev/sdb"
+	hitUnrelated, _ := idx.Match("opflow_worker.log", unrelatedLog)
+	if hitUnrelated {
+		t.Fatalf("无关日志不应命中聚类模板规则")
 	}
 }
 

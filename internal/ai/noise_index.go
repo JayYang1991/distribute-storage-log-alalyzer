@@ -1,6 +1,7 @@
 package ai
 
 import (
+	"errors"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -26,6 +27,21 @@ func NormalizeLogContent(s string) string {
 	s = reNum.ReplaceAllString(s, "#NUM#")
 	s = reSpaces.ReplaceAllString(s, " ")
 	return s
+}
+
+// CompileDrainTemplateToRegex 将 Drain 聚类算法提炼的模板（包含 <*> 变量槽）安全编译为非贪婪通配正则
+func CompileDrainTemplateToRegex(pattern string) (*regexp.Regexp, error) {
+	pattern = strings.TrimSpace(pattern)
+	if pattern == "" {
+		return nil, errors.New("empty pattern")
+	}
+	parts := strings.Split(pattern, "<*>")
+	escapedParts := make([]string, len(parts))
+	for i, part := range parts {
+		escapedParts[i] = regexp.QuoteMeta(part)
+	}
+	regexStr := "(?s)" + strings.Join(escapedParts, ".*?")
+	return regexp.Compile(regexStr)
 }
 
 // Aho-Corasick 算法节点
@@ -131,6 +147,10 @@ type NoiseIndex struct {
 	globalRegex []*compiledNoise
 	fileRegex   map[string][]*compiledNoise
 
+	// Template 聚类模式通配匹配 (包含 <*> 变量槽)
+	globalTemplate []*compiledNoise
+	fileTemplate   map[string][]*compiledNoise
+
 	// Glob 文件通配匹配规则 (如 *.log, *osd*.log)
 	globRules []*globNoiseRule
 }
@@ -144,13 +164,14 @@ type globNoiseRule struct {
 // NewNoiseIndex 构建消噪引擎多级索引
 func NewNoiseIndex(rules []model.AINoiseRule) *NoiseIndex {
 	idx := &NoiseIndex{
-		globalExact:  make(map[string]*model.AINoiseRule),
-		fileExact:    make(map[string]map[string]*model.AINoiseRule),
-		globalNorm:   make(map[string]*model.AINoiseRule),
-		fileNorm:     make(map[string]map[string]*model.AINoiseRule),
-		filePrefix:   make(map[string][]*model.AINoiseRule),
-		fileAC:       make(map[string]*ahoCorasick),
-		fileRegex:    make(map[string][]*compiledNoise),
+		globalExact:    make(map[string]*model.AINoiseRule),
+		fileExact:      make(map[string]map[string]*model.AINoiseRule),
+		globalNorm:     make(map[string]*model.AINoiseRule),
+		fileNorm:       make(map[string]map[string]*model.AINoiseRule),
+		filePrefix:     make(map[string][]*model.AINoiseRule),
+		fileAC:         make(map[string]*ahoCorasick),
+		fileRegex:      make(map[string][]*compiledNoise),
+		fileTemplate:   make(map[string][]*compiledNoise),
 	}
 
 	globalACBuilder := newAhoCorasick()
@@ -171,18 +192,25 @@ func NewNoiseIndex(rules []model.AINoiseRule) *NoiseIndex {
 		mType := strings.ToLower(strings.TrimSpace(r.MatchType))
 		if mType == "" {
 			// 智能推导类型
-			if strings.ContainsAny(r.Pattern, `^$()[]{}*+?|\`) {
+			if strings.Contains(r.Pattern, "<*>") {
+				mType = "template"
+			} else if strings.ContainsAny(r.Pattern, `^$()[]{}*+?|\`) {
 				mType = "regex"
 			} else {
 				mType = "exact"
 			}
+		} else if mType != "template" && strings.Contains(r.Pattern, "<*>") {
+			// 若规则特征明确包含 <*> 变量通配符，自动智能升级为 template 模式
+			mType = "template"
 		}
 
 		pat := strings.TrimSpace(r.Pattern)
 
 		if isGlob {
 			var reg *regexp.Regexp
-			if mType == "regex" {
+			if mType == "template" {
+				reg, _ = CompileDrainTemplateToRegex(pat)
+			} else if mType == "regex" {
 				reg, _ = regexp.Compile(pat)
 			}
 			idx.globRules = append(idx.globRules, &globNoiseRule{
@@ -201,6 +229,19 @@ func NewNoiseIndex(rules []model.AINoiseRule) *NoiseIndex {
 		}
 
 		switch mType {
+		case "template":
+			if reg, err := CompileDrainTemplateToRegex(pat); err == nil {
+				cn := &compiledNoise{rule: r, reg: reg}
+				if isGlobal {
+					idx.globalTemplate = append(idx.globalTemplate, cn)
+				} else {
+					idx.fileTemplate[baseScope] = append(idx.fileTemplate[baseScope], cn)
+					if cleanScope != baseScope {
+						idx.fileTemplate[cleanScope] = append(idx.fileTemplate[cleanScope], cn)
+					}
+				}
+			}
+
 		case "exact":
 			if isGlobal {
 				idx.globalExact[pat] = r
@@ -437,7 +478,26 @@ func (idx *NoiseIndex) matchSingleContent(filePath, cleanContent string) (bool, 
 		}
 	}
 
-	// 6. Glob 通配文件作用域匹配 (如 *.log, *osd*.log)
+	// 6. 聚类模板通配匹配 (Template，含 <*> 动态变量)
+	for _, cn := range idx.fileTemplate[baseName] {
+		if cn.reg.MatchString(cleanContent) {
+			return true, cn.rule
+		}
+	}
+	if cleanPath != baseName {
+		for _, cn := range idx.fileTemplate[cleanPath] {
+			if cn.reg.MatchString(cleanContent) {
+				return true, cn.rule
+			}
+		}
+	}
+	for _, cn := range idx.globalTemplate {
+		if cn.reg.MatchString(cleanContent) {
+			return true, cn.rule
+		}
+	}
+
+	// 7. Glob 通配文件作用域匹配 (如 *.log, *osd*.log)
 	for _, gr := range idx.globRules {
 		matched, _ := filepath.Match(gr.filePattern, baseName)
 		if !matched && cleanPath != baseName {
@@ -463,7 +523,7 @@ func (idx *NoiseIndex) matchSingleContent(filePath, cleanContent string) (bool, 
 			if strings.Contains(cleanContent, gr.rule.Pattern) {
 				return true, gr.rule
 			}
-		case "regex":
+		case "regex", "template":
 			if gr.reg != nil && gr.reg.MatchString(cleanContent) {
 				return true, gr.rule
 			}

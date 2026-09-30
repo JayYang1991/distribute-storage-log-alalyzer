@@ -1379,7 +1379,7 @@ type WorkflowExecutionRequest struct {
 type AINoiseRule struct {
 	ID              string    `json:"id"`                // 规则ID
 	Pattern         string    `json:"pattern"`           // 匹配模式/特征文本
-	MatchType       string    `json:"match_type"`        // exact(精确匹配-O(1)), normalized(模板指纹-O(1)), contains(子串), prefix(前缀), regex(正则)
+	MatchType       string    `json:"match_type"`        // exact(精确匹配-O(1)), template(聚类模式通配-支持<*>), normalized(模板指纹-O(1)), contains(子串), prefix(前缀), regex(正则)
 	FilePathPattern string    `json:"file_path_pattern"` // 指定限定文件名或文件全路径 (支持通配符与逗号分隔，留空为全部)
 	Reason          string    `json:"reason"`            // 排除原因说明
 	StorageType     string    `json:"storage_type"`      // 适用服务类型 (ALL, Ceph, HDFS, Generic 等)

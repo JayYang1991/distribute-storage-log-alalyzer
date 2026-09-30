@@ -1241,6 +1241,7 @@
     const hint = document.getElementById("noise-pattern-hint");
     if (!hint) return;
     if (mType === "exact") hint.textContent = "✔ 纯哈希精准比对，O(1) 常数级纳秒响应";
+    else if (mType === "template") hint.textContent = "✔ 聚类模板通配匹配，原生支持 Drain 提取的 <*> 动态变量，无需修改直接生效";
     else if (mType === "normalized") hint.textContent = "✔ 自动提取模板指纹，忽略数字/IP/ID，O(1) 微秒级响应";
     else if (mType === "contains") hint.textContent = "✔ AC 自动机流式子串搜索，单遍扫描与规则总数解耦";
     else if (mType === "prefix") hint.textContent = "✔ 日志行前缀快速匹配";
@@ -1253,7 +1254,15 @@
     const idEl = document.getElementById("noise-edit-id");
     if (idEl) idEl.value = "";
     const matchTypeEl = document.getElementById("noise-edit-match-type");
-    if (matchTypeEl) matchTypeEl.value = "exact";
+    if (matchTypeEl) {
+      if (preload && preload.matchType) {
+        matchTypeEl.value = preload.matchType;
+      } else if (preload && preload.pattern && preload.pattern.includes("<*>")) {
+        matchTypeEl.value = "template";
+      } else {
+        matchTypeEl.value = "exact";
+      }
+    }
     const fileEl = document.getElementById("noise-edit-filepath");
     if (fileEl) fileEl.value = (preload && preload.filePath) ? preload.filePath : "";
     const patternEl = document.getElementById("noise-edit-pattern");
@@ -1490,6 +1499,93 @@
       this.loadNoiseRules();
 
       alert("✔ " + (data.message || `批量导入完成：新增 ${data.added_count || 0} 条，更新 ${data.updated_count || 0} 条，去重跳过 ${data.skipped_count || 0} 条规则！`));
+    } catch (err) {
+      alert("批量导入失败: " + err.message);
+    } finally {
+      event.target.value = "";
+    }
+  },
+
+  async exportAIGlossary() {
+    try {
+      const res = await this.api("/api/ai/glossary/export");
+      if (!res.ok) {
+        const text = await res.text();
+        alert("导出词典失败: " + (text || res.statusText));
+        return;
+      }
+      const blob = await res.blob();
+      const disposition = res.headers.get("Content-Disposition") || "";
+      let filename = "ai_glossary.csv";
+      const match = disposition.match(/filename="?([^";]+)"?/);
+      if (match && match[1]) {
+        filename = match[1];
+      }
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.style.display = "none";
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      window.URL.revokeObjectURL(url);
+      document.body.removeChild(a);
+    } catch (e) {
+      // 兜底方案：通过携带 token 参数的链接直接触发下载
+      const tokenParam = this.token ? `?token=${encodeURIComponent(this.token)}` : "";
+      const a = document.createElement("a");
+      a.href = `/api/ai/glossary/export${tokenParam}`;
+      a.download = "ai_glossary.csv";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    }
+  },
+
+  triggerGlossaryFileImport() {
+    const input = document.getElementById("input-glossary-import-file");
+    if (input) {
+      input.value = "";
+      input.click();
+    }
+  },
+
+  async handleGlossaryFileImport(event) {
+    const file = event.target.files && event.target.files[0];
+    if (!file) return;
+
+    if (!confirm(`确定要从文件【${file.name}】批量导入专有术语词典吗？\n同名术语将根据最新内容自动去重与合并。`)) {
+      event.target.value = "";
+      return;
+    }
+
+    const formData = new FormData();
+    formData.append("file", file);
+
+    try {
+      const res = await fetch("/api/ai/glossary/import", {
+        method: "POST",
+        body: formData,
+        headers: {
+          "Authorization": "Bearer " + this.token
+        }
+      });
+      if (!res.ok) {
+        throw new Error(await res.text());
+      }
+      const data = await res.json();
+
+      // 重新拉取最新知识库数据并刷新 UI 表格
+      const knowRes = await this.api("/api/ai/knowledge");
+      if (knowRes.ok) {
+        this._currentKnowledgeData = await knowRes.json();
+        const searchInput = document.getElementById("input-know-filter");
+        const q = searchInput ? searchInput.value.trim() : "";
+        this.filterKnowledgeContent(q);
+        this.updateKnowledgeBadges();
+      }
+
+      alert("✔ " + (data.message || `批量导入完成：新增 ${data.added_count || 0} 条，更新 ${data.updated_count || 0} 条，去重跳过 ${data.skipped_count || 0} 条术语！`));
     } catch (err) {
       alert("批量导入失败: " + err.message);
     } finally {
@@ -2648,7 +2744,7 @@
               <button type="button" class="btn btn-xs btn-outline-warning" onclick="app.quickSuppressSingleFileEvent(${actionIdx})" title="将此异常特征一键录入误报白名单，未来分析中自动屏蔽" style="padding: 1px 8px; font-size: 11px;">🛡️ 标记误报</button>
             </div>
           </div>
-          <div style="font-family: monospace; font-size: 11px; color: var(--text-secondary); word-break: break-all; margin-top: 2px; line-height: 1.5; max-height: 90px; overflow-y: auto; padding: 2px 0;">
+          <div style="font-family: monospace; font-size: 11px; color: var(--text-secondary); word-break: break-all; margin-top: 2px; line-height: 1.4; max-height: 64px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;" title="${this.escape(ev.template || ev.content || '')}">
             ${samplePreview}
           </div>
           ${suggestionHTML}
@@ -2779,10 +2875,12 @@
     if (pattern.includes("\n")) {
       pattern = pattern.split("\n")[0].trim();
     }
+    const isTemplate = pattern.includes("<*>");
     this.openAddNoiseModal({
       filePath: filePath,
       pattern: pattern,
-      reason: `单文件[${filePath}]自动标记误报 (聚类模式: L${ev.line_number})`
+      matchType: isTemplate ? "template" : "exact",
+      reason: `单文件[${filePath}]自动标记误报 (${isTemplate ? '聚类模式通配' : '特征行'}: L${ev.line_number})`
     });
   },
 

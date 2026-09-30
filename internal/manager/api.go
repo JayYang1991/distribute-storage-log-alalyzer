@@ -239,6 +239,9 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/ai/config", s.handleAIConfig)
 	mux.HandleFunc("/api/ai/config/test", s.handleAIConfigTest)
 	mux.HandleFunc("/api/ai/knowledge", s.handleAIKnowledge)
+	mux.HandleFunc("/api/ai/glossary/export", s.handleAIGlossaryExport)
+	mux.HandleFunc("/api/ai/glossary/template", s.handleAIGlossaryExport)
+	mux.HandleFunc("/api/ai/glossary/import", s.handleAIGlossaryImport)
 	mux.HandleFunc("/api/ai/workflows", s.handleAIWorkflows)
 	mux.HandleFunc("/api/ai/workflows/examples", s.handleAIWorkflowExamples)
 	mux.HandleFunc("/api/ai/noise", s.handleAINoise)
@@ -7851,6 +7854,286 @@ func (s *Server) handleAIKnowledge(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// handleAIGlossaryExport 导出专业术语词典为 CSV (带 UTF-8 BOM，Excel 打开无乱码；词库为空时导出默认示例)
+func (s *Server) handleAIGlossaryExport(w http.ResponseWriter, r *http.Request) {
+	_, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", "attachment; filename=\"ai_glossary.csv\"")
+
+	// 写入 UTF-8 BOM 避免 Excel/WPS 打开中文乱码
+	_, _ = w.Write([]byte{0xEF, 0xBB, 0xBF})
+
+	writer := csv.NewWriter(w)
+	defer writer.Flush()
+
+	// 表头
+	_ = writer.Write([]string{"term", "full_name", "module", "definition", "failure_impact", "common_patterns"})
+
+	var terms []model.AIGlossaryTerm
+	if s.store != nil {
+		terms, _ = s.store.GetAIGlossary()
+	}
+
+	// 若当前词典为空，导出默认领域词典作为模板与示例
+	if len(terms) == 0 {
+		terms = ai.GetDefaultGlossary()
+	}
+
+	for _, t := range terms {
+		pats := strings.Join(t.CommonPatterns, "; ")
+		_ = writer.Write([]string{
+			t.Term,
+			t.FullName,
+			t.Module,
+			t.Definition,
+			t.FailureImpact,
+			pats,
+		})
+	}
+}
+
+// handleAIGlossaryImport 批量导入专业术语词典 (支持 CSV、JSON 文件及 JSON Body 上传，基于 Term 不区分大小写原子去重与更新)
+func (s *Server) handleAIGlossaryImport(w http.ResponseWriter, r *http.Request) {
+	currentUser, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+	if currentUser.Role != model.RoleAdmin {
+		http.Error(w, "仅管理员可批量导入专业术语词典", http.StatusForbidden)
+		return
+	}
+
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var importedTerms []model.AIGlossaryTerm
+	contentType := r.Header.Get("Content-Type")
+
+	if strings.HasPrefix(contentType, "multipart/form-data") {
+		err := r.ParseMultipartForm(10 << 20) // 最大 10MB
+		if err != nil {
+			http.Error(w, "文件解析失败: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		defer func() {
+			if r.MultipartForm != nil {
+				_ = r.MultipartForm.RemoveAll()
+			}
+		}()
+		file, header, err := r.FormFile("file")
+		if err != nil {
+			http.Error(w, "未找到上传的文件(表单字段名需为 file): "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		defer file.Close()
+
+		rawBytes, err := io.ReadAll(file)
+		if err != nil {
+			http.Error(w, "读取文件失败: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		rawBytes = decodeToUTF8(rawBytes)
+
+		filename := strings.ToLower(header.Filename)
+		if strings.HasSuffix(filename, ".json") || bytes.HasPrefix(bytes.TrimSpace(rawBytes), []byte("[")) || bytes.HasPrefix(bytes.TrimSpace(rawBytes), []byte("{")) {
+			var errParse error
+			importedTerms, errParse = parseAIGlossaryFromJSON(rawBytes)
+			if errParse != nil {
+				http.Error(w, "JSON 格式解析失败: "+errParse.Error(), http.StatusBadRequest)
+				return
+			}
+		} else {
+			var errParse error
+			importedTerms, errParse = parseAIGlossaryFromCSV(rawBytes)
+			if errParse != nil {
+				http.Error(w, errParse.Error(), http.StatusBadRequest)
+				return
+			}
+		}
+	} else {
+		// application/json 格式
+		bodyBytes, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, "读取请求体失败: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		var errParse error
+		importedTerms, errParse = parseAIGlossaryFromJSON(bodyBytes)
+		if errParse != nil {
+			http.Error(w, "JSON 请求体解析失败: "+errParse.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+
+	if len(importedTerms) == 0 {
+		http.Error(w, "未能从导入内容中解析出有效的术语记录 (请检查 term 列是否为空)", http.StatusBadRequest)
+		return
+	}
+
+	added, updated, skipped, err := s.store.ImportBatchAIGlossary(importedTerms)
+	if err != nil {
+		http.Error(w, "批量导入入库失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	// 重新加载 AI 知识库
+	if s.aiSvc != nil {
+		_ = s.aiSvc.ReloadKnowledge()
+	}
+
+	s.RecordAuditLog(r, currentUser, "ai", "glossary_import", "batch", "",
+		fmt.Sprintf("批量导入专业术语词典完成: 新增 %d 条, 更新 %d 条, 跳过 %d 条", added, updated, skipped),
+		"success", "", 0)
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"status":         "ok",
+		"added_count":    added,
+		"updated_count":  updated,
+		"skipped_count":  skipped,
+		"total_imported": added + updated,
+		"message":        fmt.Sprintf("批量导入完成：新增 %d 条，更新 %d 条，去重跳过 %d 条术语，AI 知识库已实时生效！", added, updated, skipped),
+	})
+}
+
+// parseAIGlossaryFromCSV 从 CSV 字节流解析专业术语列表 (智能容错表头中英文别名、多模式分隔符)
+func parseAIGlossaryFromCSV(rawBytes []byte) ([]model.AIGlossaryTerm, error) {
+	reader := csv.NewReader(bytes.NewReader(rawBytes))
+	reader.FieldsPerRecord = -1
+	reader.LazyQuotes = true
+
+	records, err := reader.ReadAll()
+	if err != nil {
+		return nil, fmt.Errorf("CSV 格式读取失败: %w", err)
+	}
+	if len(records) < 2 {
+		return nil, fmt.Errorf("CSV 文件内容为空或仅包含表头")
+	}
+
+	cleanStr := func(s string) string {
+		s = strings.TrimPrefix(s, "\ufeff")
+		return strings.Trim(strings.ToLower(strings.TrimSpace(s)), "\ufeff \t\r\n\"'")
+	}
+
+	headerRow := records[0]
+	colMap := make(map[string]int)
+	for i, h := range headerRow {
+		colMap[cleanStr(h)] = i
+	}
+
+	findCol := func(names ...string) int {
+		for _, name := range names {
+			if idx, ok := colMap[cleanStr(name)]; ok {
+				return idx
+			}
+		}
+		return -1
+	}
+
+	termIdx := findCol("term", "术语", "缩写", "专有名词", "名称", "name")
+	fullNameIdx := findCol("full_name", "fullname", "全称", "英文全称")
+	moduleIdx := findCol("module", "所属模块", "模块", "组件")
+	defIdx := findCol("definition", "定义", "机理定义", "核心业务机理定义", "解释", "说明", "desc", "description")
+	impactIdx := findCol("failure_impact", "failureimpact", "impact", "故障影响", "影响", "异常影响", "连锁反应与影响", "异常连锁反应与影响")
+	patternIdx := findCol("common_patterns", "commonpatterns", "patterns", "常见特征模式", "特征模式", "特征词", "日志常见匹配词", "匹配词", "匹配模式")
+
+	var terms []model.AIGlossaryTerm
+	for _, row := range records[1:] {
+		getVal := func(idx int) string {
+			if idx >= 0 && idx < len(row) {
+				return strings.TrimSpace(row[idx])
+			}
+			return ""
+		}
+
+		term := getVal(termIdx)
+		if term == "" {
+			continue
+		}
+
+		patStr := getVal(patternIdx)
+		var patterns []string
+		if patStr != "" {
+			splitFn := func(c rune) bool {
+				return c == ';' || c == '；' || c == ',' || c == '，' || c == '|' || c == '\n' || c == '\r'
+			}
+			for _, part := range strings.FieldsFunc(patStr, splitFn) {
+				p := strings.TrimSpace(part)
+				if p != "" {
+					patterns = append(patterns, p)
+				}
+			}
+		}
+
+		terms = append(terms, model.AIGlossaryTerm{
+			Term:           term,
+			FullName:       getVal(fullNameIdx),
+			Module:         getVal(moduleIdx),
+			Definition:     getVal(defIdx),
+			FailureImpact:  getVal(impactIdx),
+			CommonPatterns: patterns,
+		})
+	}
+
+	return terms, nil
+}
+
+// parseAIGlossaryFromJSON 从 JSON 字节流解析专业术语列表 (支持纯数组或带 glossary/terms/data/items 包装的对象)
+func parseAIGlossaryFromJSON(rawBytes []byte) ([]model.AIGlossaryTerm, error) {
+	var directList []model.AIGlossaryTerm
+	if err := json.Unmarshal(rawBytes, &directList); err == nil && len(directList) > 0 {
+		var valid []model.AIGlossaryTerm
+		for _, t := range directList {
+			if strings.TrimSpace(t.Term) != "" {
+				valid = append(valid, t)
+			}
+		}
+		if len(valid) > 0 {
+			return valid, nil
+		}
+	}
+
+	var wrapper struct {
+		Glossary []model.AIGlossaryTerm `json:"glossary"`
+		Terms    []model.AIGlossaryTerm `json:"terms"`
+		Data     []model.AIGlossaryTerm `json:"data"`
+		Items    []model.AIGlossaryTerm `json:"items"`
+	}
+	if err := json.Unmarshal(rawBytes, &wrapper); err != nil {
+		return nil, err
+	}
+
+	var candidate []model.AIGlossaryTerm
+	if len(wrapper.Glossary) > 0 {
+		candidate = wrapper.Glossary
+	} else if len(wrapper.Terms) > 0 {
+		candidate = wrapper.Terms
+	} else if len(wrapper.Data) > 0 {
+		candidate = wrapper.Data
+	} else if len(wrapper.Items) > 0 {
+		candidate = wrapper.Items
+	}
+
+	var valid []model.AIGlossaryTerm
+	for _, t := range candidate {
+		if strings.TrimSpace(t.Term) != "" {
+			valid = append(valid, t)
+		}
+	}
+	if len(valid) == 0 {
+		return nil, fmt.Errorf("未能从 JSON 中解析出包含有效 term 字段的术语列表")
+	}
+	return valid, nil
+}
+
 // handleAINoise 误报规则增删改查与标记接口
 func (s *Server) handleAINoise(w http.ResponseWriter, r *http.Request) {
 	currentUser, err := s.authenticate(r)
@@ -7893,9 +8176,9 @@ func (s *Server) handleAINoise(w http.ResponseWriter, r *http.Request) {
 		}
 		// 验证合法 match_type
 		switch matchType {
-		case "exact", "normalized", "contains", "prefix", "regex":
+		case "exact", "template", "normalized", "contains", "prefix", "regex":
 		default:
-			http.Error(w, "不支持的匹配类型: "+matchType+"，可选: exact, normalized, contains, prefix, regex", http.StatusBadRequest)
+			http.Error(w, "不支持的匹配类型: "+matchType+"，可选: exact, template, normalized, contains, prefix, regex", http.StatusBadRequest)
 			return
 		}
 
@@ -7903,6 +8186,11 @@ func (s *Server) handleAINoise(w http.ResponseWriter, r *http.Request) {
 		if matchType == "regex" {
 			if _, err := regexp.Compile(pattern); err != nil {
 				http.Error(w, "无效的正则表达式: "+err.Error(), http.StatusBadRequest)
+				return
+			}
+		} else if matchType == "template" {
+			if _, err := ai.CompileDrainTemplateToRegex(pattern); err != nil {
+				http.Error(w, "无效的聚类模板: "+err.Error(), http.StatusBadRequest)
 				return
 			}
 		}
@@ -8366,7 +8654,7 @@ func (s *Server) handleAINoiseImport(w http.ResponseWriter, r *http.Request) {
 					matchType = "exact"
 				}
 				switch matchType {
-				case "exact", "normalized", "contains", "prefix", "regex":
+				case "exact", "template", "normalized", "contains", "prefix", "regex":
 				default:
 					matchType = "exact"
 				}
@@ -8374,6 +8662,11 @@ func (s *Server) handleAINoiseImport(w http.ResponseWriter, r *http.Request) {
 				if matchType == "regex" {
 					if _, err := regexp.Compile(pattern); err != nil {
 						log.Printf("[NoiseImport] 第 %d 行正则无效，已跳过: %s (%v)", lineIdx+2, pattern, err)
+						continue
+					}
+				} else if matchType == "template" {
+					if _, err := ai.CompileDrainTemplateToRegex(pattern); err != nil {
+						log.Printf("[NoiseImport] 第 %d 行聚类模板无效，已跳过: %s (%v)", lineIdx+2, pattern, err)
 						continue
 					}
 				}
