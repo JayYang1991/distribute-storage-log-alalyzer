@@ -16,10 +16,16 @@ func TestClassifyDeviceMedia(t *testing.T) {
 		t.Errorf("expected reason to contain nvme, got %s", r1)
 	}
 
-	// Case 2: sd device with low latency min (< 1.8ms) -> SSD
-	m2, _ := ClassifyDeviceMedia("sda", 0.45, 300, nil)
-	if m2 != model.MediaSATASSD {
-		t.Errorf("expected MediaSATASSD for low latency, got %s", m2)
+	// Case 2: sd device with low latency min (< 1.8ms) without explicit metadata -> SATA/SAS SSD
+	m2, r2 := ClassifyDeviceMedia("sda", 0.45, 300, nil)
+	if m2 != model.MediaSATASASSSD {
+		t.Errorf("expected MediaSATASASSSD for low latency without metadata, got %s", m2)
+	}
+	if formatMediaName(m2) != "SATA/SAS SSD" {
+		t.Errorf("expected formatMediaName 'SATA/SAS SSD', got %s", formatMediaName(m2))
+	}
+	if !contains(r2, "SATA/SAS") {
+		t.Errorf("expected reason to contain SATA/SAS, got %s", r2)
 	}
 
 	// Case 3: sd device with mechanical latency (>= 4.0ms) -> HDD
@@ -28,11 +34,18 @@ func TestClassifyDeviceMedia(t *testing.T) {
 		t.Errorf("expected MediaSATAHDD for mechanical latency, got %s", m3)
 	}
 
-	// Case 4: Hardware metadata explicit matching
-	meta := map[string]string{"ROTA": "0", "TRAN": "sas"}
-	m4, _ := ClassifyDeviceMedia("sdc", 5.0, 50, meta)
+	// Case 4: Hardware metadata explicit SAS matching
+	metaSAS := map[string]string{"ROTA": "0", "TRAN": "sas"}
+	m4, _ := ClassifyDeviceMedia("sdc", 5.0, 50, metaSAS)
 	if m4 != model.MediaSASSSD {
 		t.Errorf("expected MediaSASSSD with metadata, got %s", m4)
+	}
+
+	// Case 5: Hardware metadata explicit SATA matching
+	metaSATA := map[string]string{"ROTA": "0", "TRAN": "sata"}
+	m5, _ := ClassifyDeviceMedia("sdd", 0.45, 300, metaSATA)
+	if m5 != model.MediaSATASSD {
+		t.Errorf("expected MediaSATASSD with TRAN=sata, got %s", m5)
 	}
 }
 

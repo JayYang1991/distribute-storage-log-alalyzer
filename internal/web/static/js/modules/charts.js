@@ -1501,6 +1501,7 @@ print(json.dumps(result))
         if (ds.media_type === "nvme_ssd") mediaLabel = "⚡ NVMe SSD";
         else if (ds.media_type === "sas_ssd") mediaLabel = "⚡ SAS SSD";
         else if (ds.media_type === "sata_ssd") mediaLabel = "⚡ SATA SSD";
+        else if (ds.media_type === "sata_sas_ssd") mediaLabel = "⚡ SATA/SAS SSD";
         else if (ds.media_type === "sas_hdd") mediaLabel = "💽 SAS HDD";
 
         const awaitVal = Math.max(ds.avg_r_await || 0, ds.avg_w_await || 0);
@@ -2731,6 +2732,7 @@ print(json.dumps(result))
       if (ds.media_type === "nvme_ssd") mName = "NVMe SSD";
       else if (ds.media_type === "sas_ssd") mName = "SAS SSD";
       else if (ds.media_type === "sata_ssd") mName = "SATA SSD";
+      else if (ds.media_type === "sata_sas_ssd") mName = "SATA/SAS SSD";
       else if (ds.media_type === "sas_hdd") mName = "SAS HDD";
 
       stackedBarHtml = `

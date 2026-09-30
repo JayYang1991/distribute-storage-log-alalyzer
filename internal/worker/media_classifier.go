@@ -26,12 +26,13 @@ type MediaThresholds struct {
 }
 
 var defaultMediaThresholds = map[model.DiskMediaType]MediaThresholds{
-	model.MediaNVMeSSD: {WarnLatency: 2.0, CritLatency: 10.0, WarnUtil: 85.0, CritUtil: 95.0},
-	model.MediaSASSSD:  {WarnLatency: 5.0, CritLatency: 20.0, WarnUtil: 85.0, CritUtil: 95.0},
-	model.MediaSATASSD: {WarnLatency: 8.0, CritLatency: 30.0, WarnUtil: 85.0, CritUtil: 95.0},
-	model.MediaSASHDD:  {WarnLatency: 20.0, CritLatency: 60.0, WarnUtil: 85.0, CritUtil: 95.0},
-	model.MediaSATAHDD: {WarnLatency: 50.0, CritLatency: 150.0, WarnUtil: 85.0, CritUtil: 95.0},
-	model.MediaGeneric: {WarnLatency: 25.0, CritLatency: 80.0, WarnUtil: 85.0, CritUtil: 95.0},
+	model.MediaNVMeSSD:    {WarnLatency: 2.0, CritLatency: 10.0, WarnUtil: 85.0, CritUtil: 95.0},
+	model.MediaSASSSD:     {WarnLatency: 5.0, CritLatency: 20.0, WarnUtil: 85.0, CritUtil: 95.0},
+	model.MediaSATASSD:    {WarnLatency: 8.0, CritLatency: 30.0, WarnUtil: 85.0, CritUtil: 95.0},
+	model.MediaSATASASSSD: {WarnLatency: 8.0, CritLatency: 30.0, WarnUtil: 85.0, CritUtil: 95.0},
+	model.MediaSASHDD:     {WarnLatency: 20.0, CritLatency: 60.0, WarnUtil: 85.0, CritUtil: 95.0},
+	model.MediaSATAHDD:    {WarnLatency: 50.0, CritLatency: 150.0, WarnUtil: 85.0, CritUtil: 95.0},
+	model.MediaGeneric:    {WarnLatency: 25.0, CritLatency: 80.0, WarnUtil: 85.0, CritUtil: 95.0},
 }
 
 // GetMediaThresholds 获取特定介质的时延与饱和度阈值
@@ -61,12 +62,18 @@ func ClassifyDeviceMedia(devName string, minLatency, maxIOPS float64, meta map[s
 			if tran == "sas" {
 				return model.MediaSASSSD, "硬件元数据匹配: SAS SSD (ROTA=0, TRAN=sas)"
 			}
-			return model.MediaSATASSD, "硬件元数据匹配: SATA SSD (ROTA=0)"
+			if tran == "sata" || tran == "ata" {
+				return model.MediaSATASSD, "硬件元数据匹配: SATA SSD (ROTA=0, TRAN=" + tran + ")"
+			}
+			return model.MediaSATASASSSD, "硬件元数据匹配: 固态硬盘 (ROTA=0, 接口未明确)"
 		} else if rota == "1" {
 			if tran == "sas" {
 				return model.MediaSASHDD, "硬件元数据匹配: SAS HDD (ROTA=1, TRAN=sas)"
 			}
-			return model.MediaSATAHDD, "硬件元数据匹配: SATA HDD (ROTA=1)"
+			if tran == "sata" || tran == "ata" {
+				return model.MediaSATAHDD, "硬件元数据匹配: SATA HDD (ROTA=1, TRAN=" + tran + ")"
+			}
+			return model.MediaSATAHDD, "硬件元数据匹配: 机械硬盘 (ROTA=1)"
 		}
 	}
 
@@ -84,11 +91,12 @@ func ClassifyDeviceMedia(devName string, minLatency, maxIOPS float64, meta map[s
 	// Level 3: I/O 运行动态指纹推断 (针对 sd* 命名)
 	if sdRegex.MatchString(lowerName) {
 		// 若低负载时延谷值稳定小于 1.8ms，或者突发 IOPS 突破 1000，必然是固态介质
+		// 当缺乏排他性硬件元数据时，客观显示为 SATA/SAS SSD，不武断确定为其中一个
 		if minLatency > 0 && minLatency < 1.8 {
-			return model.MediaSATASSD, fmt.Sprintf("I/O动态指纹: 寻道谷值时延 %.2fms < 1.8ms (固态闪存特征)", minLatency)
+			return model.MediaSATASASSSD, fmt.Sprintf("I/O动态指纹: 寻道谷值时延 %.2fms < 1.8ms (SATA/SAS 固态闪存特征)", minLatency)
 		}
 		if maxIOPS >= 1000.0 {
-			return model.MediaSATASSD, fmt.Sprintf("I/O动态指纹: 峰值 IOPS %.0f 突破机械盘极限 (固态闪存特征)", maxIOPS)
+			return model.MediaSATASASSSD, fmt.Sprintf("I/O动态指纹: 峰值 IOPS %.0f 突破机械盘极限 (SATA/SAS 固态闪存特征)", maxIOPS)
 		}
 		if minLatency >= 4.0 {
 			return model.MediaSATAHDD, fmt.Sprintf("I/O动态指纹: 寻道谷值时延 %.2fms >= 4.0ms (机械物理寻道特征)", minLatency)
@@ -230,6 +238,8 @@ func formatMediaName(m model.DiskMediaType) string {
 		return "SAS SSD"
 	case model.MediaSATASSD:
 		return "SATA SSD"
+	case model.MediaSATASASSSD:
+		return "SATA/SAS SSD"
 	case model.MediaSASHDD:
 		return "SAS HDD"
 	case model.MediaSATAHDD:

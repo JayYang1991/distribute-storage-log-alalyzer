@@ -1168,12 +1168,13 @@ type ChartCoreSummary struct {
 type DiskMediaType string
 
 const (
-	MediaNVMeSSD DiskMediaType = "nvme_ssd" // NVMe 固态硬盘 (时延基线 0.05~0.5ms)
-	MediaSASSSD  DiskMediaType = "sas_ssd"  // SAS 固态硬盘 (时延基线 0.2~1.5ms)
-	MediaSATASSD DiskMediaType = "sata_ssd" // SATA 固态硬盘 (时延基线 0.5~2.5ms)
-	MediaSASHDD  DiskMediaType = "sas_hdd"  // SAS 机械硬盘 10k/15k (时延基线 3~8ms)
-	MediaSATAHDD DiskMediaType = "sata_hdd" // SATA 机械硬盘 7.2k (时延基线 8~18ms)
-	MediaGeneric DiskMediaType = "generic"  // 通用/虚拟介质
+	MediaNVMeSSD    DiskMediaType = "nvme_ssd"     // NVMe 固态硬盘 (时延基线 0.05~0.5ms)
+	MediaSASSSD     DiskMediaType = "sas_ssd"      // SAS 固态硬盘 (时延基线 0.2~1.5ms)
+	MediaSATASSD    DiskMediaType = "sata_ssd"     // SATA 固态硬盘 (时延基线 0.5~2.5ms)
+	MediaSATASASSSD DiskMediaType = "sata_sas_ssd" // SATA/SAS 固态硬盘 (未区分子类型，时延基线 0.5~2.5ms)
+	MediaSASHDD     DiskMediaType = "sas_hdd"      // SAS 机械硬盘 10k/15k (时延基线 3~8ms)
+	MediaSATAHDD    DiskMediaType = "sata_hdd"     // SATA 机械硬盘 7.2k (时延基线 8~18ms)
+	MediaGeneric    DiskMediaType = "generic"      // 通用/虚拟介质
 )
 
 // ChartDeviceSummary 记录单个磁盘全局负载峰值、均值与慢盘根因诊断
