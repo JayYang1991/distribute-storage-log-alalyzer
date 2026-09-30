@@ -2806,11 +2806,11 @@ func (s *Store) GetAuditLogs(filter model.AuditLogFilter) ([]model.AuditLog, int
 				break
 			}
 
-			// 字段精确过滤
-			if reqModule != "" && !strings.EqualFold(item.Module, reqModule) {
+			// 字段精确过滤 (支持中英文别名兼容)
+			if reqModule != "" && !MatchAuditModule(item.Module, reqModule) {
 				continue
 			}
-			if reqAction != "" && !strings.EqualFold(item.Action, reqAction) {
+			if reqAction != "" && !MatchAuditAction(item.Action, reqAction) {
 				continue
 			}
 			if reqUsername != "" && !strings.EqualFold(item.Username, reqUsername) {
@@ -2897,10 +2897,10 @@ func (s *Store) ExportAuditLogsCSV(filter model.AuditLogFilter) ([]byte, error) 
 			if filter.StartTime != nil && item.Timestamp.Before(*filter.StartTime) {
 				break
 			}
-			if reqModule != "" && !strings.EqualFold(item.Module, reqModule) {
+			if reqModule != "" && !MatchAuditModule(item.Module, reqModule) {
 				continue
 			}
-			if reqAction != "" && !strings.EqualFold(item.Action, reqAction) {
+			if reqAction != "" && !MatchAuditAction(item.Action, reqAction) {
 				continue
 			}
 			if reqUsername != "" && !strings.EqualFold(item.Username, reqUsername) {
@@ -2991,6 +2991,77 @@ func (s *Store) ClearAuditLogs(before time.Time) (int, error) {
 		return nil
 	})
 	return deleted, err
+}
+
+// MatchAuditModule 校验日志模块字段与检索条件是否匹配 (支持中英文双向别名自适应映射)
+func MatchAuditModule(itemModule, filterModule string) bool {
+	if filterModule == "" {
+		return true
+	}
+	if strings.EqualFold(itemModule, filterModule) {
+		return true
+	}
+	moduleAliases := map[string][]string{
+		"ai":            {"ai", "ai知识库"},
+		"ai知识库":         {"ai", "ai知识库"},
+		"noise":         {"noise", "误报治理"},
+		"误报治理":          {"noise", "误报治理"},
+		"rule":          {"rule", "故障规则"},
+		"故障规则":          {"rule", "故障规则"},
+		"node":          {"node", "集群节点"},
+		"集群节点":          {"node", "集群节点"},
+		"archive":       {"archive", "日志归档"},
+		"日志归档":          {"archive", "日志归档"},
+		"category":      {"category", "服务分类"},
+		"服务分类":          {"category", "服务分类"},
+		"alarm":         {"alarm", "告警运维"},
+		"告警运维":          {"alarm", "告警运维"},
+		"preprocess":     {"preprocess", "预处理清洗"},
+		"预处理清洗":        {"preprocess", "预处理清洗"},
+		"user":          {"user", "用户管理"},
+		"用户管理":          {"user", "用户管理"},
+		"auth":          {"auth", "认证授权"},
+		"认证授权":          {"auth", "认证授权"},
+		"system":        {"system", "系统升级", "系统运维", "系统与安全审计"},
+		"系统升级":          {"system", "系统升级"},
+		"系统运维":          {"system", "系统运维"},
+		"系统与安全审计":      {"system", "系统与安全审计"},
+	}
+	lowerFilter := strings.ToLower(strings.TrimSpace(filterModule))
+	if aliases, ok := moduleAliases[lowerFilter]; ok {
+		lowerItem := strings.ToLower(strings.TrimSpace(itemModule))
+		for _, a := range aliases {
+			if lowerItem == a {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// MatchAuditAction 校验日志动作字段与检索条件是否匹配 (支持中英文别名兼容)
+func MatchAuditAction(itemAction, filterAction string) bool {
+	if filterAction == "" {
+		return true
+	}
+	if strings.EqualFold(itemAction, filterAction) {
+		return true
+	}
+	actionAliases := map[string][]string{
+		"更新ai知识库": {"更新ai知识库", "knowledge_update"},
+		"更新模型配置":   {"更新模型配置", "config_update", "config_reset"},
+		"批量导入术语":   {"批量导入术语", "glossary_import"},
+	}
+	lowerFilter := strings.ToLower(strings.TrimSpace(filterAction))
+	if aliases, ok := actionAliases[lowerFilter]; ok {
+		lowerItem := strings.ToLower(strings.TrimSpace(itemAction))
+		for _, a := range aliases {
+			if lowerItem == a {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // SaveUpgradeLog 保存系统平滑升级全链路审计日志

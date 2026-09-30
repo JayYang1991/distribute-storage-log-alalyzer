@@ -5707,7 +5707,7 @@ func (s *Server) handleAuditModules(w http.ResponseWriter, r *http.Request) {
 		{"name": "告警运维", "actions": []string{"确认告警", "解除告警", "删除告警", "清理已解除告警"}},
 		{"name": "服务分类", "actions": []string{"新增分类", "修改分类", "删除分类"}},
 		{"name": "预处理清洗", "actions": []string{"新增预处理规则", "修改预处理规则", "删除预处理规则"}},
-		{"name": "AI知识库", "actions": []string{"更新AI知识库", "更新模型配置"}},
+		{"name": "AI知识库", "actions": []string{"新增术语", "修改术语", "删除术语", "批量导入术语", "新增业务流程", "修改业务流程", "删除业务流程", "更新AI知识库", "更新模型配置"}},
 		{"name": "认证授权", "actions": []string{"用户登录", "退出登录"}},
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -7643,7 +7643,7 @@ func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "更新系统全局配置失败: "+err.Error(), http.StatusInternalServerError)
 				return
 			}
-			s.RecordAuditLog(r, currentUser, "ai", "config_update", "system", "系统全局AI模型配置",
+			s.RecordAuditLog(r, currentUser, "AI知识库", "更新模型配置", "system", "系统全局AI模型配置",
 				fmt.Sprintf("Provider: %s, 模型: %s, BaseURL: %s", newCfg.Provider, newCfg.Model, newCfg.BaseURL),
 				"success", "", 0)
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -7667,7 +7667,7 @@ func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		s.RecordAuditLog(r, currentUser, "ai", "config_update", currentUser.Username, "个人专属AI模型配置",
+		s.RecordAuditLog(r, currentUser, "AI知识库", "更新模型配置", currentUser.Username, "个人专属AI模型配置",
 			fmt.Sprintf("Provider: %s, 模型: %s, BaseURL: %s", newCfg.Provider, newCfg.Model, newCfg.BaseURL),
 			"success", "", 0)
 
@@ -7691,7 +7691,7 @@ func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		s.RecordAuditLog(r, currentUser, "ai", "config_reset", currentUser.Username, "恢复继承全局AI配置",
+		s.RecordAuditLog(r, currentUser, "AI知识库", "更新模型配置", currentUser.Username, "恢复继承全局AI配置",
 			"重置个人配置并继承全局默认", "success", "", 0)
 
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -7784,7 +7784,19 @@ func (s *Server) handleAIKnowledge(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		var specificAuditCount int
+
 		if payload.Glossary != nil {
+			oldGlossary, _ := s.store.GetAIGlossary()
+			oldGlossaryMap := make(map[string]model.AIGlossaryTerm, len(oldGlossary))
+			for _, t := range oldGlossary {
+				key := strings.ToUpper(strings.TrimSpace(t.Term))
+				if key != "" {
+					oldGlossaryMap[key] = t
+				}
+			}
+
+			newGlossaryMap := make(map[string]model.AIGlossaryTerm, len(payload.Glossary))
 			for i := range payload.Glossary {
 				term := &payload.Glossary[i]
 				term.StorageType = strings.TrimSpace(term.StorageType)
@@ -7807,10 +7819,75 @@ func (s *Server) handleAIKnowledge(w http.ResponseWriter, r *http.Request) {
 						return
 					}
 				}
+				key := strings.ToUpper(strings.TrimSpace(term.Term))
+				if key != "" {
+					newGlossaryMap[key] = *term
+				}
 			}
+
 			_ = s.store.SaveAIGlossary(payload.Glossary)
+
+			// 智能比对新旧专有术语记录细粒度变更审计日志
+			for key, newTerm := range newGlossaryMap {
+				oldTerm, exists := oldGlossaryMap[key]
+				if !exists {
+					specificAuditCount++
+					s.RecordAuditLog(r, currentUser, "AI知识库", "新增术语", newTerm.Term,
+						fmt.Sprintf("新增专有术语 [%s] (%s)", newTerm.Term, newTerm.FullName),
+						fmt.Sprintf("适用服务: %s, 所属模块: %s, 业务机理: %s, 连锁影响: %s", newTerm.StorageType, newTerm.Module, newTerm.Definition, newTerm.FailureImpact),
+						"success", "", 0)
+				} else {
+					patternsEqual := func(a, b []string) bool {
+						if len(a) != len(b) {
+							return false
+						}
+						m := make(map[string]bool, len(a))
+						for _, v := range a {
+							m[v] = true
+						}
+						for _, v := range b {
+							if !m[v] {
+								return false
+							}
+						}
+						return true
+					}
+					if strings.TrimSpace(oldTerm.FullName) != strings.TrimSpace(newTerm.FullName) ||
+						strings.TrimSpace(oldTerm.StorageType) != strings.TrimSpace(newTerm.StorageType) ||
+						strings.TrimSpace(oldTerm.Module) != strings.TrimSpace(newTerm.Module) ||
+						strings.TrimSpace(oldTerm.Definition) != strings.TrimSpace(newTerm.Definition) ||
+						strings.TrimSpace(oldTerm.FailureImpact) != strings.TrimSpace(newTerm.FailureImpact) ||
+						!patternsEqual(oldTerm.CommonPatterns, newTerm.CommonPatterns) {
+						specificAuditCount++
+						s.RecordAuditLog(r, currentUser, "AI知识库", "修改术语", newTerm.Term,
+							fmt.Sprintf("修改专有术语 [%s] (%s)", newTerm.Term, newTerm.FullName),
+							fmt.Sprintf("适用服务: %s, 所属模块: %s, 业务机理: %s, 连锁影响: %s", newTerm.StorageType, newTerm.Module, newTerm.Definition, newTerm.FailureImpact),
+							"success", "", 0)
+					}
+				}
+			}
+			for key, oldTerm := range oldGlossaryMap {
+				if _, exists := newGlossaryMap[key]; !exists {
+					specificAuditCount++
+					s.RecordAuditLog(r, currentUser, "AI知识库", "删除术语", oldTerm.Term,
+						fmt.Sprintf("删除专有术语 [%s] (%s)", oldTerm.Term, oldTerm.FullName),
+						fmt.Sprintf("已从专有知识库中移除该术语定义 (所属模块: %s)", oldTerm.Module),
+						"success", "", 0)
+				}
+			}
 		}
+
 		if payload.Workflows != nil {
+			oldWorkflows, _ := s.store.GetAIWorkflows()
+			oldWfMap := make(map[string]model.AIWorkflowDefinition, len(oldWorkflows))
+			for _, wf := range oldWorkflows {
+				key := strings.ToLower(strings.TrimSpace(wf.ID))
+				if key != "" {
+					oldWfMap[key] = wf
+				}
+			}
+
+			newWfMap := make(map[string]model.AIWorkflowDefinition, len(payload.Workflows))
 			for i := range payload.Workflows {
 				wf := &payload.Workflows[i]
 				wf.StorageType = strings.TrimSpace(wf.StorageType)
@@ -7833,18 +7910,56 @@ func (s *Server) handleAIKnowledge(w http.ResponseWriter, r *http.Request) {
 						return
 					}
 				}
+				key := strings.ToLower(strings.TrimSpace(wf.ID))
+				if key != "" {
+					newWfMap[key] = *wf
+				}
 			}
+
 			_ = s.store.SaveAIWorkflows(payload.Workflows)
+
+			// 智能比对新旧流程状态机记录变更审计日志
+			for key, newWf := range newWfMap {
+				oldWf, exists := oldWfMap[key]
+				if !exists {
+					specificAuditCount++
+					s.RecordAuditLog(r, currentUser, "AI知识库", "新增业务流程", newWf.ID,
+						fmt.Sprintf("新增业务流程状态机 [%s] (%s)", newWf.Name, newWf.ID),
+						fmt.Sprintf("适用服务: %s, 阶段数: %d, 描述: %s", newWf.StorageType, len(newWf.Stages), newWf.Description),
+						"success", "", 0)
+				} else {
+					if oldWf.Name != newWf.Name || oldWf.StorageType != newWf.StorageType || oldWf.Description != newWf.Description || len(oldWf.Stages) != len(newWf.Stages) {
+						specificAuditCount++
+						s.RecordAuditLog(r, currentUser, "AI知识库", "修改业务流程", newWf.ID,
+							fmt.Sprintf("修改业务流程状态机 [%s] (%s)", newWf.Name, newWf.ID),
+							fmt.Sprintf("适用服务: %s, 阶段数: %d, 描述: %s", newWf.StorageType, len(newWf.Stages), newWf.Description),
+							"success", "", 0)
+					}
+				}
+			}
+			for key, oldWf := range oldWfMap {
+				if _, exists := newWfMap[key]; !exists {
+					specificAuditCount++
+					s.RecordAuditLog(r, currentUser, "AI知识库", "删除业务流程", oldWf.ID,
+						fmt.Sprintf("删除业务流程状态机 [%s] (%s)", oldWf.Name, oldWf.ID),
+						"已从知识库中移除该业务流程状态机定义",
+						"success", "", 0)
+				}
+			}
 		}
+
 		if payload.NoiseRules != nil {
 			_ = s.store.SaveAINoiseRules(payload.NoiseRules)
 		}
 
 		_ = s.aiSvc.ReloadKnowledge()
 
-		s.RecordAuditLog(r, currentUser, "ai", "knowledge_update", "knowledge_base", "领域知识库",
-			fmt.Sprintf("术语数: %d, 流程数: %d, 误报白名单数: %d", len(payload.Glossary), len(payload.Workflows), len(payload.NoiseRules)),
-			"success", "", 0)
+		// 若未发生单个术语或流程的具体增删改，记录通用兜底日志
+		if specificAuditCount == 0 {
+			s.RecordAuditLog(r, currentUser, "AI知识库", "更新AI知识库", "knowledge_base", "领域知识库",
+				fmt.Sprintf("术语数: %d, 流程数: %d, 误报白名单数: %d", len(payload.Glossary), len(payload.Workflows), len(payload.NoiseRules)),
+				"success", "", 0)
+		}
 
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok", "message": "知识库已保存并生效"})
@@ -7989,7 +8104,7 @@ func (s *Server) handleAIGlossaryImport(w http.ResponseWriter, r *http.Request) 
 		_ = s.aiSvc.ReloadKnowledge()
 	}
 
-	s.RecordAuditLog(r, currentUser, "ai", "glossary_import", "batch", "",
+	s.RecordAuditLog(r, currentUser, "AI知识库", "批量导入术语", "batch", "专业术语词典",
 		fmt.Sprintf("批量导入专业术语词典完成: 新增 %d 条, 更新 %d 条, 跳过 %d 条", added, updated, skipped),
 		"success", "", 0)
 
