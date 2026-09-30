@@ -2425,8 +2425,10 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 			MaxPoints     int    `json:"max_points,omitempty"`
 			BucketCount     int    `json:"bucket_count,omitempty"`
 			CoreDrilldown   string `json:"core_drilldown,omitempty"`
-			ViewMode        string `json:"view_mode,omitempty"`
-			MetricDimension string `json:"metric_dimension,omitempty"`
+			ViewMode             string `json:"view_mode,omitempty"`
+			MetricDimension      string `json:"metric_dimension,omitempty"`
+			DeviceExcludePattern string `json:"device_exclude_pattern,omitempty"`
+			DeviceIncludePattern string `json:"device_include_pattern,omitempty"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "请求格式错误: "+err.Error(), http.StatusBadRequest)
@@ -2451,17 +2453,19 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 		// 若日志存放在远程业务节点，代理转发至 Worker 节点执行
 		if archive.StorageNodeIP != "" && archive.StorageNodePort > 0 && archive.StorageNodeID != "manager_primary" {
 			execPayload := worker.ChartExecReq{
-				ExtractPath:     archive.ExtractPath,
-				FilePath:        req.FilePath,
-				Rule:            rule,
-				TargetGroup:     req.TargetGroup,
-				StartTime:       req.StartTime,
-				EndTime:         req.EndTime,
-				MaxPoints:       req.MaxPoints,
-				BucketCount:     req.BucketCount,
-				CoreDrilldown:   req.CoreDrilldown,
-				ViewMode:        req.ViewMode,
-				MetricDimension: req.MetricDimension,
+				ExtractPath:          archive.ExtractPath,
+				FilePath:             req.FilePath,
+				Rule:                 rule,
+				TargetGroup:          req.TargetGroup,
+				StartTime:            req.StartTime,
+				EndTime:              req.EndTime,
+				MaxPoints:            req.MaxPoints,
+				BucketCount:          req.BucketCount,
+				CoreDrilldown:        req.CoreDrilldown,
+				ViewMode:             req.ViewMode,
+				MetricDimension:      req.MetricDimension,
+				DeviceExcludePattern: req.DeviceExcludePattern,
+				DeviceIncludePattern: req.DeviceIncludePattern,
 			}
 			payloadBytes, _ := json.Marshal(execPayload)
 			url := fmt.Sprintf("http://%s:%d/api/worker/chart/execute", archive.StorageNodeIP, archive.StorageNodePort)
@@ -2493,14 +2497,16 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 
 		engine := worker.NewChartEngine()
 		dataResp, err := engine.ExecuteScriptWithOptions(r.Context(), rule, fullPath, worker.ChartEngineOptions{
-			TargetGroup:     req.TargetGroup,
-			StartTime:       req.StartTime,
-			EndTime:         req.EndTime,
-			MaxPoints:       req.MaxPoints,
-			BucketCount:     req.BucketCount,
-			CoreDrilldown:   req.CoreDrilldown,
-			ViewMode:        req.ViewMode,
-			MetricDimension: req.MetricDimension,
+			TargetGroup:          req.TargetGroup,
+			StartTime:            req.StartTime,
+			EndTime:              req.EndTime,
+			MaxPoints:            req.MaxPoints,
+			BucketCount:          req.BucketCount,
+			CoreDrilldown:        req.CoreDrilldown,
+			ViewMode:             req.ViewMode,
+			MetricDimension:      req.MetricDimension,
+			DeviceExcludePattern: req.DeviceExcludePattern,
+			DeviceIncludePattern: req.DeviceIncludePattern,
 		})
 		if err != nil {
 			http.Error(w, "图表解析执行失败: "+err.Error(), http.StatusInternalServerError)
@@ -6435,6 +6441,8 @@ func (s *Server) handleChartScripts(w http.ResponseWriter, r *http.Request) {
 			rule.FilePattern = strings.TrimSpace(r.FormValue("file_pattern"))
 			rule.Interpreter = strings.TrimSpace(r.FormValue("interpreter"))
 			rule.Description = strings.TrimSpace(r.FormValue("description"))
+			rule.DeviceExcludePattern = strings.TrimSpace(r.FormValue("device_exclude_pattern"))
+			rule.DeviceIncludePattern = strings.TrimSpace(r.FormValue("device_include_pattern"))
 			rule.Enabled = r.FormValue("enabled") == "true" || r.FormValue("enabled") == "on" || r.FormValue("enabled") == "1"
 
 			file, header, err := r.FormFile("script_file")
@@ -6554,6 +6562,8 @@ func (s *Server) handleChartScriptItem(w http.ResponseWriter, r *http.Request) {
 			existing.ScriptName = updated.ScriptName
 		}
 		existing.Description = updated.Description
+		existing.DeviceExcludePattern = updated.DeviceExcludePattern
+		existing.DeviceIncludePattern = updated.DeviceIncludePattern
 		existing.Enabled = updated.Enabled
 		existing.UpdatedAt = time.Now()
 

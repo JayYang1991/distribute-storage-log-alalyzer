@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"dist-log-analyzer/internal/model"
 )
 
 func TestNativeIostat_MultiDiskZeroAllocation(t *testing.T) {
@@ -177,3 +180,232 @@ func BenchmarkNativeIostatParser(b *testing.B) {
 		}
 	}
 }
+
+func TestNativeIostat_HeatmapAndSlowDiskDetection(t *testing.T) {
+	tmpDir := t.TempDir()
+	logFile := filepath.Join(tmpDir, "32disks_iostat.log")
+
+	var buf []byte
+	buf = append(buf, []byte("Linux 5.15.0-generic (node-1) \t09/16/2026 \t_x86_64_\t(64 CPU)\n\n")...)
+
+	baseTime := time.Date(2026, 9, 16, 12, 0, 0, 0, time.UTC)
+	var disks []string
+	for i := 0; i < 26; i++ {
+		disks = append(disks, fmt.Sprintf("sd%c", 'a'+i))
+	}
+	disks = append(disks, "sdaa", "sdab") // 28 sd disks
+	disks = append(disks, "nvme0n1", "nvme1n1", "nvme2n1", "nvme3n1") // + 4 nvme = 32 disks
+
+	for s := 0; s < 30; s++ {
+		curT := baseTime.Add(time.Duration(s) * time.Second)
+		buf = append(buf, []byte(fmt.Sprintf("Time: %s\n", curT.Format("15:04:05")))...)
+		buf = append(buf, []byte("Device            r/s     w/s     rkB/s     wkB/s   rrqm/s   wrqm/s  %rrqm  %wrqm r_await w_await aqu-sz rareq-sz wareq-sz  svctm  %util\n")...)
+		for _, d := range disks {
+			rAwait := 12.0
+			wAwait := 14.0
+			util := 35.0
+			iops := 150.0
+			queue := 0.8
+
+			// 模拟 sdm 为严重慢盘: 时延 280ms, 队列堆积 4.5, 但 IOPS 萎缩至 10
+			if d == "sdm" {
+				rAwait = 280.0
+				wAwait = 320.0
+				util = 40.0
+				iops = 10.0
+				queue = 4.5
+			}
+			// 模拟 nvme0n1 为极度饱和盘: 利用率 99.5%, 队列 8.0
+			if d == "nvme0n1" {
+				rAwait = 1.2
+				wAwait = 1.5
+				util = 99.5
+				iops = 35000.0
+				queue = 8.0
+			}
+
+			line := fmt.Sprintf("%-12s   %7.2f %7.2f  %8.2f  %8.2f   %6.2f   %6.2f  %5.2f  %5.2f %7.2f %7.2f %6.2f %8.2f %8.2f %6.2f %6.2f\n",
+				d, iops/2, iops/2, 1024.0, 2048.0, 0.0, 0.0, 0.0, 0.0, rAwait, wAwait, queue, 16.0, 16.0, 0.1, util,
+			)
+			buf = append(buf, []byte(line)...)
+		}
+		buf = append(buf, '\n')
+	}
+
+	if err := os.WriteFile(logFile, buf, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	parser := &iostatNativeParser{}
+	resp, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath: logFile,
+		BucketCount:    120,
+	})
+	if err != nil {
+		t.Fatalf("ParseStream failed: %v", err)
+	}
+
+	if resp.ViewMode != "heatmap" {
+		t.Errorf("expected ViewMode heatmap, got %s", resp.ViewMode)
+	}
+	if resp.Heatmap == nil {
+		t.Fatalf("expected Heatmap to be populated")
+	}
+	if len(resp.Heatmap.Cores) != 32 {
+		t.Errorf("expected 32 disks in heatmap, got %d", len(resp.Heatmap.Cores))
+	}
+	if len(resp.Heatmap.DeviceSummaries) != 32 {
+		t.Errorf("expected 32 device summaries, got %d", len(resp.Heatmap.DeviceSummaries))
+	}
+
+	// 验证 sdm 置顶排在最前或第二，且诊断为 slow_disk
+	topSummary := resp.Heatmap.DeviceSummaries[0]
+	if topSummary.Device != "sdm" {
+		t.Errorf("expected top anomalous device to be sdm, got %s", topSummary.Device)
+	}
+	if topSummary.DominantCause != "slow_disk" {
+		t.Errorf("expected sdm dominant cause slow_disk, got %s (%s)", topSummary.DominantCause, topSummary.DiagnosisDesc)
+	}
+	if topSummary.SlowDiskScore < 70 {
+		t.Errorf("expected sdm slow disk score >= 70, got %f", topSummary.SlowDiskScore)
+	}
+	t.Logf("✔ 全盘热力图与慢盘诊断测试通过: %s 成功诊断为 %s, 评分 %.1f, 描述: %s",
+		topSummary.Device, topSummary.DominantCause, topSummary.SlowDiskScore, topSummary.DiagnosisDesc)
+}
+
+func TestNativeIostat_SingleDiskDrilldown(t *testing.T) {
+	tmpDir := t.TempDir()
+	logFile := filepath.Join(tmpDir, "drilldown_iostat.log")
+
+	var buf []byte
+	buf = append(buf, []byte("Linux 5.15.0-generic (node-1) \t09/16/2026 \t_x86_64_\t(64 CPU)\n\n")...)
+
+	baseTime := time.Date(2026, 9, 16, 12, 0, 0, 0, time.UTC)
+	disks := []string{"sda", "sdb", "sdm", "nvme0n1"}
+
+	for s := 0; s < 10; s++ {
+		curT := baseTime.Add(time.Duration(s) * time.Second)
+		buf = append(buf, []byte(fmt.Sprintf("Time: %s\n", curT.Format("15:04:05")))...)
+		buf = append(buf, []byte("Device            r/s     w/s     rkB/s     wkB/s   rrqm/s   wrqm/s  %rrqm  %wrqm r_await w_await aqu-sz rareq-sz wareq-sz  svctm  %util\n")...)
+		for _, d := range disks {
+			line := fmt.Sprintf("%-12s   10.00   20.00   100.00    200.00     0.00     0.00   0.00   0.00    1.50    2.50   0.50    16.00    16.00   0.10   20.00\n", d)
+			buf = append(buf, []byte(line)...)
+		}
+		buf = append(buf, '\n')
+	}
+
+	if err := os.WriteFile(logFile, buf, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	parser := &iostatNativeParser{}
+	// 指定对 sdm 进行单盘下钻
+	resp, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath: logFile,
+		CoreDrilldown:  "sdm",
+	})
+	if err != nil {
+		t.Fatalf("ParseStream drilldown failed: %v", err)
+	}
+
+	if resp.ViewMode != "line" {
+		t.Errorf("expected ViewMode line for drilldown, got %s", resp.ViewMode)
+	}
+	if resp.SelectedCore != "sdm" {
+		t.Errorf("expected SelectedCore sdm, got %s", resp.SelectedCore)
+	}
+	if len(resp.Groups) != 1 || resp.Groups[0].Name != "单盘全量指标" {
+		t.Errorf("expected 1 group '单盘全量指标', got %+v", resp.Groups)
+	}
+
+	// 验证所有 Series 全部属于 sdm，且包含读写IOPS、时延、util等
+	if len(resp.Series) < 7 {
+		t.Errorf("expected at least 7 metrics for sdm, got %d", len(resp.Series))
+	}
+	foundMetrics := make(map[string]bool)
+	for _, s := range resp.Series {
+		if s.Target != "sdm" {
+			t.Errorf("expected all series target sdm, got %s (%s)", s.Target, s.Name)
+		}
+		if s.Group != "单盘全量指标" {
+			t.Errorf("expected series group '单盘全量指标', got %s", s.Group)
+		}
+		foundMetrics[s.Metric] = true
+	}
+
+	requiredMetrics := []string{"r/s", "w/s", "r_await", "w_await", "%util", "aqu-sz"}
+	for _, m := range requiredMetrics {
+		if !foundMetrics[m] {
+			t.Errorf("missing metric %s for drilled-down sdm", m)
+		}
+	}
+	t.Logf("✔ 单盘下钻测试通过: 成功下钻 sdm，共包含 %d 条专属性能指标，分组统一为 '单盘全量指标'", len(resp.Series))
+}
+
+func TestNativeIostat_DeviceFiltering(t *testing.T) {
+	// 构造含物理盘与虚拟盘(loop, dm)的日志内容
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "iostat_filter.log")
+
+	var sb strings.Builder
+	timestamps := []string{"10:00:00", "10:00:01", "10:00:02"}
+	for _, ts := range timestamps {
+		sb.WriteString(fmt.Sprintf("%s\n", ts))
+		sb.WriteString("Device:            r/s     w/s     rkB/s     wkB/s   rrqm/s   wrqm/s  %rrqm  %wrqm r_await w_await aqu-sz rareq-sz wareq-sz  svctm  %util\n")
+		sb.WriteString("sda              10.00   20.00    100.00    200.00     0.00     0.00   0.00   0.00    1.20    2.50   0.50    10.00    10.00   0.10  15.00\n")
+		sb.WriteString("sdb              15.00   25.00    150.00    250.00     0.00     0.00   0.00   0.00    1.00    2.00   0.40    10.00    10.00   0.08  12.00\n")
+		sb.WriteString("loop0             0.00    0.00      0.00      0.00     0.00     0.00   0.00   0.00    0.00    0.00   0.00     0.00     0.00   0.00   0.00\n")
+		sb.WriteString("loop1             0.00    0.00      0.00      0.00     0.00     0.00   0.00   0.00    0.00    0.00   0.00     0.00     0.00   0.00   0.00\n")
+		sb.WriteString("dm-0             50.00   50.00    500.00    500.00     0.00     0.00   0.00   0.00    0.50    0.50   0.10    10.00    10.00   0.01   5.00\n")
+		sb.WriteString("nvme0n1         100.00  200.00   1000.00   2000.00     0.00     0.00   0.00   0.00    0.10    0.20   0.20    10.00    10.00   0.01  20.00\n\n")
+	}
+
+	if err := os.WriteFile(logPath, []byte(sb.String()), 0644); err != nil {
+		t.Fatalf("failed to write log: %v", err)
+	}
+
+	engine := NewChartEngine()
+	rule := &model.ChartScriptRule{
+		ID:          "chart_script_iostat_default",
+		Name:        "iostat",
+		Interpreter: "native:iostat",
+	}
+
+	// 1. 设置排除模式: "loop*, dm-*"
+	resp, err := engine.ExecuteScriptWithOptions(context.Background(), rule, logPath, ChartEngineOptions{
+		DeviceExcludePattern: "loop*, dm-*",
+		MaxPoints:            100,
+	})
+	if err != nil {
+		t.Fatalf("ExecuteScriptWithOptions failed: %v", err)
+	}
+
+	if resp.Heatmap == nil {
+		t.Fatalf("expected heatmap to be populated")
+	}
+	// 期望只保留 sda, sdb, nvme0n1
+	expectedDevs := map[string]bool{"sda": true, "sdb": true, "nvme0n1": true}
+	if len(resp.Heatmap.Cores) != 3 {
+		t.Errorf("expected 3 devices in heatmap, got %d: %v", len(resp.Heatmap.Cores), resp.Heatmap.Cores)
+	}
+	for _, dev := range resp.Heatmap.Cores {
+		if !expectedDevs[dev] {
+			t.Errorf("unexpected device '%s' survived filter", dev)
+		}
+	}
+
+	// 2. 设置包含模式: "^nvme"
+	resp2, err := engine.ExecuteScriptWithOptions(context.Background(), rule, logPath, ChartEngineOptions{
+		DeviceIncludePattern: "^nvme",
+		MaxPoints:            100,
+	})
+	if err != nil {
+		t.Fatalf("ExecuteScriptWithOptions 2 failed: %v", err)
+	}
+	if len(resp2.Heatmap.Cores) != 1 || resp2.Heatmap.Cores[0] != "nvme0n1" {
+		t.Errorf("expected only nvme0n1, got: %v", resp2.Heatmap.Cores)
+	}
+	t.Logf("✔ iostat 设备过滤测试成功: 正确阻断 loop*, dm-*，仅保留物理与NVMe设备")
+}
+
+

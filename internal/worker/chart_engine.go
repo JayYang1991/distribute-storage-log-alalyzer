@@ -68,8 +68,10 @@ type ChartEngineOptions struct {
 	MaxPoints       int    // 折线图最大采样点数
 	BucketCount     int    // 时间分桶数 (用于 128 核热力图等超大日志的高性能分桶下采样，默认 800~1200)
 	CoreDrilldown   string // 单核下钻标识 (如 "cpu37")，指定时仅返回该核心详细指标
-	ViewMode        string // 视图模式 ("heatmap" | "line")
-	MetricDimension string // 指标透视维度 ("util" | "kernel" | "io" | "user")
+	ViewMode             string // 视图模式 ("heatmap" | "line")
+	MetricDimension      string // 指标透视维度 ("util" | "kernel" | "io" | "user")
+	DeviceExcludePattern string // 排除设备模式 (优先于规则配置)
+	DeviceIncludePattern string // 包含设备模式 (优先于规则配置)
 }
 
 // ChartEngine 时序点位脚本解析与降采样引擎
@@ -120,6 +122,15 @@ func (e *ChartEngine) ExecuteScriptWithOptions(
 	endTime := opts.EndTime
 	maxPoints := opts.MaxPoints
 
+	// 0. 规则级默认设备过滤继承与匹配器构建
+	if opts.DeviceExcludePattern == "" && rule.DeviceExcludePattern != "" {
+		opts.DeviceExcludePattern = rule.DeviceExcludePattern
+	}
+	if opts.DeviceIncludePattern == "" && rule.DeviceIncludePattern != "" {
+		opts.DeviceIncludePattern = rule.DeviceIncludePattern
+	}
+	deviceMatcher, _ := CompileDeviceMatcher(opts.DeviceIncludePattern, opts.DeviceExcludePattern)
+
 	// 1. 安全校验目标日志文件
 	fileInfo, err := os.Stat(targetFilePath)
 	if err != nil {
@@ -160,18 +171,23 @@ func (e *ChartEngine) ExecuteScriptWithOptions(
 			pGroup = "__all__"
 		}
 		nativeResp, nativeErr := nativeParser.ParseStream(ctx, NativeParseContext{
-			TargetFilePath: targetFilePath,
-			TargetGroup:    pGroup,
-			StartTime:      startTime,
-			EndTime:        endTime,
-			MaxPoints:      maxPoints,
-			BucketCount:     opts.BucketCount,
-			CoreDrilldown:   opts.CoreDrilldown,
-			ViewMode:        opts.ViewMode,
-			MetricDimension: opts.MetricDimension,
-			FileInfo:        fileInfo,
+			TargetFilePath:       targetFilePath,
+			TargetGroup:          pGroup,
+			StartTime:            startTime,
+			EndTime:              endTime,
+			MaxPoints:            maxPoints,
+			BucketCount:          opts.BucketCount,
+			CoreDrilldown:        opts.CoreDrilldown,
+			ViewMode:             opts.ViewMode,
+			MetricDimension:      opts.MetricDimension,
+			DeviceExcludePattern: opts.DeviceExcludePattern,
+			DeviceIncludePattern: opts.DeviceIncludePattern,
+			FileInfo:             fileInfo,
 		})
 		if nativeErr == nil && nativeResp != nil {
+			if deviceMatcher != nil && deviceMatcher.IsActive() {
+				nativeResp = FilterChartResponseByDevice(nativeResp, deviceMatcher)
+			}
 			if nativeResp.Title == "" {
 				nativeResp.Title = rule.Name
 			}
@@ -249,6 +265,8 @@ func (e *ChartEngine) ExecuteScriptWithOptions(
 		fmt.Sprintf("CHART_TARGET=%s", opts.CoreDrilldown),
 		fmt.Sprintf("CHART_CORE_DRILLDOWN=%s", opts.CoreDrilldown),
 		fmt.Sprintf("CHART_VIEW_MODE=%s", opts.ViewMode),
+		fmt.Sprintf("CHART_DEVICE_EXCLUDE_PATTERN=%s", opts.DeviceExcludePattern),
+		fmt.Sprintf("CHART_DEVICE_INCLUDE_PATTERN=%s", opts.DeviceIncludePattern),
 	)
 	var stdoutBuf, stderrBuf bytes.Buffer
 	cmd.Stdout = &stdoutBuf
@@ -300,6 +318,11 @@ func (e *ChartEngine) ExecuteScriptWithOptions(
 
 	// 自动分组推导与元数据归纳 (Auto-Grouping Heuristic)
 	enrichAndGroupSeries(&rawResp)
+
+	// 设备/监控对象过滤清洗 (支持规则默认配置与运行时动态覆盖)
+	if deviceMatcher != nil && deviceMatcher.IsActive() {
+		FilterChartResponseByDevice(&rawResp, deviceMatcher)
+	}
 
 	totalPoints := len(rawResp.XAxis.Data)
 	rawResp.TotalPoints = totalPoints
@@ -372,7 +395,7 @@ func computeChartCacheKeyOpt(targetFilePath string, fileInfo os.FileInfo, rule *
 	hasher.Write([]byte(targetFilePath))
 	hasher.Write([]byte(fmt.Sprintf(":%d:%d", fileInfo.Size(), fileInfo.ModTime().UnixNano())))
 	hasher.Write([]byte(fmt.Sprintf(":%s:%d", rule.ID, rule.UpdatedAt.UnixNano())))
-	hasher.Write([]byte(fmt.Sprintf(":%s:%s:%s:%d:%d:%s:%s:%s", opts.TargetGroup, opts.StartTime, opts.EndTime, opts.MaxPoints, opts.BucketCount, opts.CoreDrilldown, opts.ViewMode, opts.MetricDimension)))
+	hasher.Write([]byte(fmt.Sprintf(":%s:%s:%s:%d:%d:%s:%s:%s:%s:%s", opts.TargetGroup, opts.StartTime, opts.EndTime, opts.MaxPoints, opts.BucketCount, opts.CoreDrilldown, opts.ViewMode, opts.MetricDimension, opts.DeviceExcludePattern, opts.DeviceIncludePattern)))
 	return hex.EncodeToString(hasher.Sum(nil))
 }
 

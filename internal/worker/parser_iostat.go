@@ -207,6 +207,7 @@ func parseIostatChunkRange(
 	startLine int,
 	baseDate string,
 	startTimeWindow, endTimeWindow string,
+	matcher *DeviceMatcher,
 ) (*iostatChunkData, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -406,6 +407,9 @@ func parseIostatChunkRange(
 				if !isValidDeviceNameBytes(devBytes) {
 					goto checkChunkEnd
 				}
+				if matcher != nil && matcher.IsActive() && !matcher.Matches(string(devBytes)) {
+					goto checkChunkEnd
+				}
 
 				hasValidNum := false
 				for i := 1; i < len(parts); i++ {
@@ -489,9 +493,11 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 	numWorkers := len(ranges)
 	var chunks []*iostatChunkData
 
+	deviceMatcher, _ := CompileDeviceMatcher(pCtx.DeviceIncludePattern, pCtx.DeviceExcludePattern)
+
 	if numWorkers <= 1 {
 		// 单 Worker 极速流式快扫
-		singleChunk, sErr := parseIostatChunkRange(ctx, pCtx.TargetFilePath, 0, 0, ranges[0].StartLine, currDate, pCtx.StartTime, pCtx.EndTime)
+		singleChunk, sErr := parseIostatChunkRange(ctx, pCtx.TargetFilePath, 0, 0, ranges[0].StartLine, currDate, pCtx.StartTime, pCtx.EndTime, deviceMatcher)
 		if sErr != nil {
 			return nil, sErr
 		}
@@ -514,7 +520,7 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 					errOnce.Do(func() { firstErr = ctx.Err() })
 					return
 				}
-				cData, cErr := parseIostatChunkRange(ctx, pCtx.TargetFilePath, cr.StartOffset, cr.EndOffset, cr.StartLine, currDate, pCtx.StartTime, pCtx.EndTime)
+				cData, cErr := parseIostatChunkRange(ctx, pCtx.TargetFilePath, cr.StartOffset, cr.EndOffset, cr.StartLine, currDate, pCtx.StartTime, pCtx.EndTime, deviceMatcher)
 				if cErr != nil {
 					errOnce.Do(func() { firstErr = cErr })
 					return
@@ -605,19 +611,389 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		}
 	}
 
-	// 构建存在于日志中的核心性能维度 series
-	var series []model.ChartSeries
+	// 1. 全盘统计与异构介质特征分析
 	sort.Strings(finalDeviceOrder)
+	rawTotal := len(finalTimestamps)
+
+	statsMap := make(map[string]*DeviceRuntimeStats, len(finalDeviceOrder))
+	var totalClusterIOPS float64
 
 	for _, dev := range finalDeviceOrder {
 		devData := finalDevMetrics[dev]
+		st := &DeviceRuntimeStats{
+			Device:   dev,
+			MinAwait: 99999.0,
+		}
+		if devData == nil {
+			statsMap[dev] = st
+			continue
+		}
+
+		utils := devData["%util"]
+		rAwaits := devData["r_await"]
+		wAwaits := devData["w_await"]
+		awaits := devData["await"]
+		rIOPS := devData["r/s"]
+		wIOPS := devData["w/s"]
+		queues := devData["aqu-sz"]
+		if len(queues) == 0 {
+			queues = devData["avgqu-sz"]
+		}
+
+		var sumUtil, sumRAwait, sumWAwait, sumAwait, sumIOPS, sumQueue float64
+		count := len(finalTimestamps)
+
+		for i := 0; i < count; i++ {
+			u, ra, wa, aw, r, w, q := 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+			if i < len(utils) {
+				u = utils[i]
+			}
+			if i < len(rAwaits) {
+				ra = rAwaits[i]
+			}
+			if i < len(wAwaits) {
+				wa = wAwaits[i]
+			}
+			if i < len(awaits) {
+				aw = awaits[i]
+			} else {
+				aw = math.Max(ra, wa)
+			}
+			if i < len(rIOPS) {
+				r = rIOPS[i]
+			}
+			if i < len(wIOPS) {
+				w = wIOPS[i]
+			}
+			if i < len(queues) {
+				q = queues[i]
+			}
+
+			iops := r + w
+
+			if u > st.PeakUtil {
+				st.PeakUtil = u
+			}
+			if ra > st.PeakReadAwait {
+				st.PeakReadAwait = ra
+			}
+			if wa > st.PeakWriteAwait {
+				st.PeakWriteAwait = wa
+			}
+			if aw > st.PeakAwait {
+				st.PeakAwait = aw
+			}
+			if iops > st.PeakIOPS {
+				st.PeakIOPS = iops
+			}
+			if q > st.PeakQueue {
+				st.PeakQueue = q
+			}
+
+			// 低队列时延谷值采样 (判断介质寻道硬墙)
+			if q <= 1.5 && aw > 0 && aw < st.MinAwait {
+				st.MinAwait = aw
+			}
+
+			sumUtil += u
+			sumRAwait += ra
+			sumWAwait += wa
+			sumAwait += aw
+			sumIOPS += iops
+			sumQueue += q
+		}
+
+		if count > 0 {
+			st.AvgUtil = sumUtil / float64(count)
+			st.AvgReadAwait = sumRAwait / float64(count)
+			st.AvgWriteAwait = sumWAwait / float64(count)
+			st.AvgAwait = sumAwait / float64(count)
+			st.AvgIOPS = sumIOPS / float64(count)
+			st.AvgQueue = sumQueue / float64(count)
+		}
+		if st.MinAwait > 90000.0 {
+			st.MinAwait = st.AvgAwait
+		}
+
+		totalClusterIOPS += st.AvgIOPS
+
+		mType, mReason := ClassifyDeviceMedia(dev, st.MinAwait, st.PeakIOPS, nil)
+		st.MediaType = mType
+		st.MediaReason = mReason
+		statsMap[dev] = st
+	}
+
+	peerBaselines := ComputePeerBaselines(statsMap)
+	var avgClusterIOPS float64
+	if len(finalDeviceOrder) > 0 {
+		avgClusterIOPS = totalClusterIOPS / float64(len(finalDeviceOrder))
+	}
+
+	var devSummaries []model.ChartDeviceSummary
+	for _, dev := range finalDeviceOrder {
+		st := statsMap[dev]
+		if st == nil {
+			continue
+		}
+		pBase := peerBaselines[st.MediaType]
+		score, skew, cause, desc := EvaluateSlowDiskScore(st, pBase, avgClusterIOPS)
+		devSummaries = append(devSummaries, model.ChartDeviceSummary{
+			Device:         dev,
+			MediaType:      st.MediaType,
+			MediaReason:    st.MediaReason,
+			PeakUtil:       st.PeakUtil,
+			AvgUtil:        st.AvgUtil,
+			PeakReadAwait:  st.PeakReadAwait,
+			AvgReadAwait:   st.AvgReadAwait,
+			PeakWriteAwait: st.PeakWriteAwait,
+			AvgWriteAwait:  st.AvgWriteAwait,
+			PeakIOPS:       st.PeakIOPS,
+			AvgIOPS:        st.AvgIOPS,
+			PeakQueue:      st.PeakQueue,
+			AvgQueue:       st.AvgQueue,
+			PeerSkewRatio:  skew,
+			SlowDiskScore:  score,
+			DominantCause:  cause,
+			DiagnosisDesc:  desc,
+		})
+	}
+
+	// 慢盘评分降序，将潜在故障盘置顶
+	sort.Slice(devSummaries, func(i, j int) bool {
+		if math.Abs(devSummaries[i].SlowDiskScore-devSummaries[j].SlowDiskScore) > 0.01 {
+			return devSummaries[i].SlowDiskScore > devSummaries[j].SlowDiskScore
+		}
+		return devSummaries[i].PeakUtil > devSummaries[j].PeakUtil
+	})
+
+	// 2. 生成全盘时序热力图矩阵与分位数概览 (默认 120 桶)
+	var heatmapData *model.ChartHeatmapData
+	if rawTotal > 0 && len(finalDeviceOrder) > 0 {
+		bucketCount := pCtx.BucketCount
+		if bucketCount <= 0 {
+			bucketCount = 120
+		}
+		if bucketCount > rawTotal {
+			bucketCount = rawTotal
+		}
+		if bucketCount <= 0 {
+			bucketCount = 1
+		}
+
+		numDevs := len(finalDeviceOrder)
+		matrix := make([][]float64, numDevs)
+		for d := 0; d < numDevs; d++ {
+			matrix[d] = make([]float64, bucketCount)
+		}
+
+		bucketTimestamps := make([]string, bucketCount)
+		maxList := make([]float64, bucketCount)
+		minList := make([]float64, bucketCount)
+		avgList := make([]float64, bucketCount)
+		p95List := make([]float64, bucketCount)
+
+		metricDim := strings.ToLower(strings.TrimSpace(pCtx.MetricDimension))
+		if metricDim == "" && pCtx.TargetGroup != "" {
+			switch pCtx.TargetGroup {
+			case "读时延":
+				metricDim = "read_latency"
+			case "写时延":
+				metricDim = "write_latency"
+			case "读IOPS":
+				metricDim = "read_iops"
+			case "写IOPS":
+				metricDim = "write_iops"
+			case "队列深度":
+				metricDim = "queue"
+			default:
+				metricDim = "util"
+			}
+		}
+		if metricDim == "" {
+			metricDim = "util"
+		}
+
+		metricNameMap := map[string]string{
+			"util":          "%util",
+			"read_latency":  "r_await",
+			"write_latency": "w_await",
+			"read_iops":     "r/s",
+			"write_iops":    "w/s",
+			"queue":         "aqu-sz",
+		}
+		mainMetricKey := metricNameMap[metricDim]
+		if mainMetricKey == "" {
+			mainMetricKey = "%util"
+		}
+
+		getMetricValAt := func(dev string, i int) float64 {
+			dMap := finalDevMetrics[dev]
+			if dMap == nil {
+				return 0.0
+			}
+			switch metricDim {
+			case "read_latency":
+				if s := dMap["r_await"]; i < len(s) {
+					return s[i]
+				}
+				if s := dMap["await"]; i < len(s) {
+					return s[i]
+				}
+			case "write_latency":
+				if s := dMap["w_await"]; i < len(s) {
+					return s[i]
+				}
+				if s := dMap["await"]; i < len(s) {
+					return s[i]
+				}
+			case "read_iops":
+				if s := dMap["r/s"]; i < len(s) {
+					return s[i]
+				}
+			case "write_iops":
+				if s := dMap["w/s"]; i < len(s) {
+					return s[i]
+				}
+			case "queue":
+				if s := dMap["aqu-sz"]; i < len(s) {
+					return s[i]
+				}
+				if s := dMap["avgqu-sz"]; i < len(s) {
+					return s[i]
+				}
+			default: // "util"
+				if s := dMap["%util"]; i < len(s) {
+					return s[i]
+				}
+			}
+			return 0.0
+		}
+
+		for b := 0; b < bucketCount; b++ {
+			sIdx := (b * rawTotal) / bucketCount
+			eIdx := ((b + 1) * rawTotal) / bucketCount
+			if eIdx <= sIdx {
+				eIdx = sIdx + 1
+			}
+			if eIdx > rawTotal {
+				eIdx = rawTotal
+			}
+
+			midIdx := (sIdx + eIdx) / 2
+			if midIdx >= rawTotal {
+				midIdx = rawTotal - 1
+			}
+			bucketTimestamps[b] = finalTimestamps[midIdx]
+
+			devValsAtBucket := make([]float64, numDevs)
+			sumVal := 0.0
+			minVal := 1e9
+			maxVal := 0.0
+
+			for dIdx, devName := range finalDeviceOrder {
+				peak := 0.0
+				for i := sIdx; i < eIdx && i < rawTotal; i++ {
+					v := getMetricValAt(devName, i)
+					if v > peak {
+						peak = v
+					}
+				}
+				matrix[dIdx][b] = math.Round(peak*100) / 100
+				devValsAtBucket[dIdx] = peak
+
+				sumVal += peak
+				if peak > maxVal {
+					maxVal = peak
+				}
+				if peak < minVal {
+					minVal = peak
+				}
+			}
+
+			if minVal > 1e8 {
+				minVal = 0.0
+			}
+			maxList[b] = math.Round(maxVal*100) / 100
+			minList[b] = math.Round(minVal*100) / 100
+			if numDevs > 0 {
+				avgList[b] = math.Round((sumVal/float64(numDevs))*100) / 100
+			}
+
+			// P95 计算
+			sortedVals := append([]float64(nil), devValsAtBucket...)
+			sort.Float64s(sortedVals)
+			p95Idx := int(math.Ceil(float64(numDevs)*0.95)) - 1
+			if p95Idx >= numDevs {
+				p95Idx = numDevs - 1
+			}
+			if p95Idx < 0 {
+				p95Idx = 0
+			}
+			p95List[b] = math.Round(sortedVals[p95Idx]*100) / 100
+		}
+
+		heatmapData = &model.ChartHeatmapData{
+			Cores:           finalDeviceOrder,
+			Timestamps:      bucketTimestamps,
+			Matrix:          matrix,
+			Metric:          mainMetricKey,
+			MetricDimension: metricDim,
+			Quantiles: model.ChartQuantiles{
+				Max: maxList,
+				Min: minList,
+				Avg: avgList,
+				P95: p95List,
+			},
+			DeviceSummaries: devSummaries,
+		}
+	}
+
+	// 3. 处理单盘下钻模式与全景系列生成
+	drillDisk := strings.TrimSpace(pCtx.CoreDrilldown)
+	isDrilldown := false
+	var targetsToGenerate []string
+	viewMode := "heatmap"
+
+	if drillDisk != "" {
+		// 单盘全量指标下钻模式: 一次性生成该盘在日志中存在的全部 9 大核心性能维度
+		isDrilldown = true
+		viewMode = "line"
+		targetsToGenerate = []string{drillDisk}
+	} else if pCtx.ViewMode == "line" || pCtx.TargetGroup == "__all__" {
+		// 显式指定全盘折线图或全量 __all__ 指标
+		targetsToGenerate = finalDeviceOrder
+		if pCtx.ViewMode == "line" {
+			viewMode = "line"
+		} else {
+			viewMode = "heatmap"
+		}
+	} else {
+		// 统一默认: 全盘时序热力图主视图 (极致轻量载荷, <150KB 毫秒直出)
+		viewMode = "heatmap"
+		if len(finalDeviceOrder) <= 4 {
+			targetsToGenerate = finalDeviceOrder
+		} else {
+			// 保留 Top 3 异常盘作为折线备选
+			for i := 0; i < len(devSummaries) && i < 3; i++ {
+				targetsToGenerate = append(targetsToGenerate, devSummaries[i].Device)
+			}
+		}
+	}
+
+	var series []model.ChartSeries
+
+	for _, dev := range targetsToGenerate {
+		devData := finalDevMetrics[dev]
+		if devData == nil {
+			continue
+		}
 		for _, metricKey := range defaultIostatMetricOrder {
 			meta, ok := defaultIostatMetricMap[metricKey]
 			if !ok {
 				continue
 			}
 
-			// 日志中压根未出现过的指标项不要展示
+			// 日志中完全不存在该指标列时跳过
 			if !finalHeaderSeenCols[metricKey] {
 				continue
 			}
@@ -639,9 +1015,17 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 				seriesLines = lines[:len(vals)]
 			}
 
+			displayName := fmt.Sprintf("%s %s", dev, meta.Label)
+			sGroup := meta.Group
+			if isDrilldown {
+				// 单盘下钻模式：统一收拢至单个组
+				sGroup = "单盘全量指标"
+				displayName = meta.Label
+			}
+
 			series = append(series, model.ChartSeries{
-				Name:        fmt.Sprintf("%s %s", dev, meta.Label),
-				Group:       meta.Group,
+				Name:        displayName,
+				Group:       sGroup,
 				Target:      dev,
 				Metric:      metricKey,
 				Unit:        meta.Unit,
@@ -653,19 +1037,31 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		}
 	}
 
-	// 仅保留存在实际 Series 的活跃分组，日志中没有该维度指标的分组不予展示
-	activeGroups := make(map[string]bool)
-	for _, s := range series {
-		activeGroups[s.Group] = true
-	}
 	var finalGroups []model.ChartGroupMeta
-	for _, g := range defaultIostatGroups {
-		if activeGroups[g.Name] {
-			finalGroups = append(finalGroups, g)
+	if isDrilldown {
+		// 单盘下钻模式：专属单组
+		finalGroups = []model.ChartGroupMeta{
+			{
+				ID:          "disk_drilldown",
+				Name:        "单盘全量指标",
+				Unit:        "",
+				Description: fmt.Sprintf("已下钻剖析磁盘 %s 全部性能指标 (读写IOPS/时延/吞吐/利用率/队列深度)", drillDisk),
+				ViewMode:    "line",
+			},
+		}
+	} else {
+		// 仅保留存在实际 Series 的活跃分组
+		activeGroups := make(map[string]bool)
+		for _, s := range series {
+			activeGroups[s.Group] = true
+		}
+		for _, g := range defaultIostatGroups {
+			if activeGroups[g.Name] || heatmapData != nil {
+				finalGroups = append(finalGroups, g)
+			}
 		}
 	}
 
-	rawTotal := len(finalTimestamps)
 	resp := &model.ChartDataResponse{
 		Title:       "iostat 磁盘多维性能时序分析",
 		Description: "内核级多核并行零拷贝流式解析器，支持读写IOPS、读写时延、读写IO大小、磁盘利用率、队列深度及其他指标多维秒级直出",
@@ -675,14 +1071,16 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 			Data:        finalTimestamps,
 			LineNumbers: finalTimeLineNumbers,
 		},
-		Groups:      finalGroups,
-		Series:      series,
-		TotalPoints: rawTotal,
-		TimeFormat:  func() string { if is12HourGlobal { return "12h" }; return "24h" }(),
+		Groups:       finalGroups,
+		Series:       series,
+		TotalPoints:  rawTotal,
+		TimeFormat:   func() string { if is12HourGlobal { return "12h" }; return "24h" }(),
+		Heatmap:      heatmapData,
+		ViewMode:     viewMode,
+		SelectedCore: drillDisk,
 	}
 
-	// 1. 核心革新：在全量原始高精采样点位上，按分组分别独立运行突变识别！
-	// 彻底消除由于降采样抹平离群值导致的漏报，确保全景模式下每个分组（读写IOPS/时延/大小/利用率/队列）前中后段所有突变 100% 完整捕获
+	// 4. 突变异常识别
 	groupSeriesMap := make(map[string][]model.ChartSeries)
 	for _, s := range series {
 		groupSeriesMap[s.Group] = append(groupSeriesMap[s.Group], s)
@@ -697,6 +1095,19 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 	}
 	resp.Anomalies = allRawAnomalies
 
+	// 5. 若为非下钻模式且用户显式指定了 TargetGroup，进行毫秒级切片过滤
+	if !isDrilldown && pCtx.TargetGroup != "" && pCtx.TargetGroup != "__all__" {
+		resp = filterResponseByGroup(resp, pCtx.TargetGroup)
+	}
+
 	resp = FinalizeChartResponse(resp, "极速", numWorkers, maxPoints)
+	if heatmapData != nil {
+		if resp.Downsampled {
+			resp.Resolution = fmt.Sprintf("Go原生极速引擎 (多核并行 %d核并发, 全盘热力图 %d桶, 极值降采样 %d点)", numWorkers, len(heatmapData.Timestamps), len(resp.XAxis.Data))
+		} else {
+			resp.Resolution = fmt.Sprintf("Go原生极速引擎 (多核并行 %d核并发, 全盘热力图 %d桶, 高精原始 %d点)", numWorkers, len(heatmapData.Timestamps), rawTotal)
+		}
+	}
 	return resp, nil
 }
+

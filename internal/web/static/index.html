@@ -3053,6 +3053,19 @@
             <input type="text" class="form-control" id="chart-script-desc" placeholder="简要说明该图表监控的指标与业务意义">
           </div>
 
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+            <div class="form-group">
+              <label class="form-label">默认排除设备/对象 (Exclude Pattern)</label>
+              <input type="text" class="form-control" id="chart-script-device-exclude" placeholder="如 loop*, dm-*, ram* 或 ^(loop|dm-|ram|sr)">
+              <div style="font-size: 11px; color: var(--text-dim); margin-top: 4px;">支持逗号分隔通配符或正则，命中设备将被过滤不加载</div>
+            </div>
+            <div class="form-group">
+              <label class="form-label">默认只看设备/对象 (Include Pattern，选填)</label>
+              <input type="text" class="form-control" id="chart-script-device-include" placeholder="如 sd*, nvme* 或 ^(sd|nvme)">
+              <div style="font-size: 11px; color: var(--text-dim); margin-top: 4px;">留空则显示全部未被排除的设备；配置后仅展示匹配设备</div>
+            </div>
+          </div>
+
           <div class="form-group">
             <label style="display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer;">
               <input type="checkbox" id="chart-script-enabled" checked> 启用该图表解析规则
@@ -3076,6 +3089,7 @@
           <h3 class="modal-title" id="chart-modal-title" style="display: inline-block; margin: 0;">📈 时序性能图表</h3>
           <span id="chart-matched-file-badge" class="badge badge-info" style="font-size: 11px;"></span>
           <span id="chart-resolution-badge" class="badge badge-muted" style="font-size: 11px;">加载中...</span>
+          <span id="chart-filtered-device-badge" class="badge badge-warning" style="display: none; font-size: 11px;" title="根据过滤规则已忽略的设备数量"></span>
         </div>
         <div style="display: flex; align-items: center; gap: 8px;">
           <button type="button" class="btn btn-secondary btn-xs" id="btn-chart-switch-to-log" onclick="app.closeModal('modal-chart-view')" title="切换到底层原始文本日志阅读">
@@ -3106,7 +3120,12 @@
           <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
             <!-- 快速模糊搜索设备/指标 -->
             <div style="display: flex; align-items: center; gap: 6px;">
-              <input type="text" id="chart-search-input" class="form-control form-control-sm" placeholder="🔍 搜索设备 (如 sda, nvme)..." style="width: 170px;" oninput="app.onChartSearchInput(event)">
+              <input type="text" id="chart-search-input" class="form-control form-control-sm" placeholder="🔍 搜索设备 (如 sda, nvme)..." style="width: 160px;" oninput="app.onChartSearchInput(event)">
+            </div>
+            <!-- 设备即时排除/过滤 -->
+            <div style="display: flex; align-items: center; gap: 4px;">
+              <input type="text" id="chart-device-filter-input" class="form-control form-control-sm" placeholder="🚫 排除设备 (如 loop*, dm-*)" title="输入排除设备通配符或正则，回车即时过滤" style="width: 170px;" onkeydown="if(event.key==='Enter') app.applyChartDeviceFilter()">
+              <button type="button" class="btn btn-secondary btn-xs" onclick="app.applyChartDeviceFilter()" title="应用当前设备过滤">过滤</button>
             </div>
             <div style="display: flex; align-items: center; gap: 6px;">
               <span style="font-size: 12px; color: var(--text-dim);">设备/系列:</span>
@@ -3205,21 +3224,21 @@
           </div>
         </div>
 
-        <!-- 🔬 单核下钻提示与返回全景按钮 -->
+        <!-- 🔬 单核/单盘下钻提示与返回全景按钮 -->
         <div id="chart-drilldown-bar" style="display: none; flex-shrink: 0; align-items: center; justify-content: space-between; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: var(--radius-sm); padding: 6px 12px; font-size: 12px; color: #38bdf8;">
           <div style="display: flex; align-items: center; gap: 8px;">
             <span style="font-size: 14px;">🔬</span>
-            <span>已下钻剖析单核详细指标: <strong id="chart-drilldown-core-name" style="color: #f1f5f9; font-family: monospace; font-size: 13px;">cpu0</strong> (一次性展示单核所有指标，便于瓶颈快速归因分析)</span>
+            <span id="chart-drilldown-label">已下钻剖析详细指标: <strong id="chart-drilldown-core-name" style="color: #f1f5f9; font-family: monospace; font-size: 13px;">cpu0</strong> (一次性展示全部细分指标)</span>
           </div>
           <button type="button" class="btn btn-primary btn-xs" onclick="app.returnToHeatmap()" style="display: flex; align-items: center; gap: 4px;">
             ◀ 返回全景热力图
           </button>
         </div>
 
-        <!-- 📊 上方概览：全核 Max/Avg/P95 分位数趋势带 (高 68px) -->
+        <!-- 📊 上方概览：全核/全盘 Max/Avg/P95 分位数趋势带 (高 68px) -->
         <div id="chart-heatmap-quantiles-wrapper" style="display: none; flex-shrink: 0; position: relative; width: 100%; height: 68px; background: #070b12; border: 1px solid var(--border-color); border-radius: var(--radius-sm); overflow: hidden;">
           <div style="position: absolute; left: 10px; top: 4px; font-size: 10px; color: var(--text-dim); z-index: 10; pointer-events: none; display: flex; gap: 12px; align-items: center;">
-            <span style="font-weight: 600; color: #94a3b8;">全核负载概览带:</span>
+            <span id="chart-heatmap-quantiles-title" style="font-weight: 600; color: #94a3b8;">全盘/全核负载概览带:</span>
             <span style="display: flex; align-items: center; gap: 4px;"><span style="width: 8px; height: 8px; border-radius: 50%; background: #ef4444; display: inline-block;"></span>Max 最高利用率 (峰值突变)</span>
             <span style="display: flex; align-items: center; gap: 4px;"><span style="width: 8px; height: 8px; border-radius: 50%; background: #f59e0b; display: inline-block;"></span>P95 分位数</span>
             <span style="display: flex; align-items: center; gap: 4px;"><span style="width: 8px; height: 8px; border-radius: 50%; background: #38bdf8; display: inline-block;"></span>Avg 全核均值</span>

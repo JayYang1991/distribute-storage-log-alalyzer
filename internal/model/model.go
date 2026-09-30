@@ -1087,10 +1087,12 @@ type ChartScriptRule struct {
 	Interpreter   string    `json:"interpreter"`    // 解释器，如 "/usr/bin/python3" 或 "/bin/bash"
 	ScriptContent string    `json:"script_content"` // 脚本源码文本
 	ScriptName    string    `json:"script_name"`    // 上传原始文件名，如 "parse_iostat.py"
-	Description   string    `json:"description"`    // 规则描述与指标说明
-	Enabled       bool      `json:"enabled"`        // 是否启用
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	Description          string    `json:"description"`                      // 规则描述与指标说明
+	DeviceExcludePattern string    `json:"device_exclude_pattern,omitempty"` // 默认排除设备/对象正则或逗号通配符，如 "^(loop|dm-|ram|sr).*$" 或 "loop*,dm-*"
+	DeviceIncludePattern string    `json:"device_include_pattern,omitempty"` // 默认只看设备/对象正则或逗号通配符，如 "^(sd|nvme).*$" 或 "sd*,nvme*"
+	Enabled              bool      `json:"enabled"`                          // 是否启用
+	CreatedAt            time.Time `json:"created_at"`
+	UpdatedAt            time.Time `json:"updated_at"`
 }
 
 // ChartXAxis 图表横坐标配置
@@ -1162,15 +1164,49 @@ type ChartCoreSummary struct {
 	DominantCause string  `json:"dominant_cause"`           // 主要瓶颈根因: "soft" | "iowait" | "sys" | "usr" | "steal" | "normal"
 }
 
-// ChartHeatmapData 多核 CPU 时序热力图与分位数概览数据
+// DiskMediaType 存储介质分类
+type DiskMediaType string
+
+const (
+	MediaNVMeSSD DiskMediaType = "nvme_ssd" // NVMe 固态硬盘 (时延基线 0.05~0.5ms)
+	MediaSASSSD  DiskMediaType = "sas_ssd"  // SAS 固态硬盘 (时延基线 0.2~1.5ms)
+	MediaSATASSD DiskMediaType = "sata_ssd" // SATA 固态硬盘 (时延基线 0.5~2.5ms)
+	MediaSASHDD  DiskMediaType = "sas_hdd"  // SAS 机械硬盘 10k/15k (时延基线 3~8ms)
+	MediaSATAHDD DiskMediaType = "sata_hdd" // SATA 机械硬盘 7.2k (时延基线 8~18ms)
+	MediaGeneric DiskMediaType = "generic"  // 通用/虚拟介质
+)
+
+// ChartDeviceSummary 记录单个磁盘全局负载峰值、均值与慢盘根因诊断
+type ChartDeviceSummary struct {
+	Device         string        `json:"device"`                    // 磁盘名，如 "sda", "nvme0n1"
+	MediaType      DiskMediaType `json:"media_type"`                // 推断或匹配到的介质类型
+	MediaReason    string        `json:"media_reason,omitempty"`    // 介质判定依据 (如 "命名匹配: nvme", "动态指纹: 谷值时延0.4ms")
+	PeakUtil       float64       `json:"peak_util"`                 // 峰值利用率 (%)
+	AvgUtil        float64       `json:"avg_util"`                  // 平均利用率 (%)
+	PeakReadAwait  float64       `json:"peak_r_await"`              // 峰值读时延 (ms)
+	AvgReadAwait   float64       `json:"avg_r_await"`               // 平均读时延 (ms)
+	PeakWriteAwait float64       `json:"peak_w_await"`             // 峰值写时延 (ms)
+	AvgWriteAwait  float64       `json:"avg_w_await"`              // 平均写时延 (ms)
+	PeakIOPS       float64       `json:"peak_iops"`                 // 峰值总 IOPS
+	AvgIOPS        float64       `json:"avg_iops"`                  // 平均总 IOPS
+	PeakQueue      float64       `json:"peak_queue"`                // 峰值队列深度 (aqu-sz)
+	AvgQueue       float64       `json:"avg_queue"`                 // 平均队列深度
+	PeerSkewRatio  float64       `json:"peer_skew_ratio"`           // 同侪偏斜倍数 (相比同类组中位数的倍数)
+	SlowDiskScore  float64       `json:"slow_disk_score"`           // 综合慢盘偏斜指数 (0.0~100.0)
+	DominantCause  string        `json:"dominant_cause"`            // "slow_disk" | "saturated" | "skew" | "normal"
+	DiagnosisDesc  string        `json:"diagnosis_desc,omitempty"`  // 人类可读诊断结论 (如 "NVMe 读时延 12.8ms 超标严重, 疑为坏道/GC卡死")
+}
+
+// ChartHeatmapData 多核 CPU / 磁盘阵列时序热力图与分位数概览数据
 type ChartHeatmapData struct {
-	Cores           []string           `json:"cores"`                      // 核心标识列表，如 ["cpu0", "cpu1", ..., "cpu127"]
-	Timestamps      []string           `json:"timestamps"`                 // 时间分桶序列 (对应矩阵各列)
-	Matrix          [][]float64        `json:"matrix"`                     // 矩阵数据: 128 行 × N 列，Matrix[coreIdx][timeIdx] 为对应核心在该分桶内的峰值/利用率 (0.0 ~ 100.0)
-	Quantiles       ChartQuantiles     `json:"quantiles"`                  // 全核分位数时序，供上方概览带渲染
-	Metric          string             `json:"metric"`                     // 当前呈现的主指标名称，如 "%util"
-	MetricDimension string             `json:"metric_dimension,omitempty"` // 当前透视维度: "util" | "kernel" | "io" | "user"
-	CoreSummaries   []ChartCoreSummary `json:"core_summaries,omitempty"`   // 全核统计汇总，支持前端 0ms 即时排序与根因占比
+	Cores           []string             `json:"cores"`                      // 核心/设备标识列表，如 ["sda", "sdb"] 或 ["cpu0", "cpu1"]
+	Timestamps      []string             `json:"timestamps"`                 // 时间分桶序列 (对应矩阵各列)
+	Matrix          [][]float64          `json:"matrix"`                     // 矩阵数据: M 行 × N 列，Matrix[devIdx][timeIdx]
+	Quantiles       ChartQuantiles       `json:"quantiles"`                  // 全局分位数时序，供上方概览带渲染
+	Metric          string               `json:"metric"`                     // 当前呈现的主指标名称，如 "%util"
+	MetricDimension string               `json:"metric_dimension,omitempty"` // 当前透视维度: "util" | "read_latency" | "write_latency" | "read_iops" | "write_iops"
+	CoreSummaries   []ChartCoreSummary   `json:"core_summaries,omitempty"`   // 全核统计汇总
+	DeviceSummaries []ChartDeviceSummary `json:"device_summaries,omitempty"` // 全盘统计与慢盘诊断汇总
 }
 
 // FlameGraphNode 火焰图单节点树结构
@@ -1222,8 +1258,11 @@ type ChartDataResponse struct {
 	Heatmap      *ChartHeatmapData    `json:"heatmap,omitempty"`        // 多核 CPU 时序热力图及分位数概览
 	Flamegraph   *ChartFlamegraphData `json:"flamegraph,omitempty"`     // 调用栈火焰图全景数据
 	SelectedCore string               `json:"selected_core,omitempty"`   // 当前下钻的特定单核标识 (如 "cpu37")
-	ViewMode     string               `json:"view_mode,omitempty"`       // 建议或当前展示模式 ("heatmap" | "line" | "flamegraph")
-	TimeFormat   string               `json:"time_format,omitempty"`     // 原始日志时间制式 ("12h" | "24h")
+	ViewMode             string               `json:"view_mode,omitempty"`              // 建议或当前展示模式 ("heatmap" | "line" | "flamegraph")
+	TimeFormat           string               `json:"time_format,omitempty"`            // 原始日志时间制式 ("12h" | "24h")
+	DeviceExcludePattern string               `json:"device_exclude_pattern,omitempty"` // 当前生效的设备排除模式
+	DeviceIncludePattern string               `json:"device_include_pattern,omitempty"` // 当前生效的设备包含模式
+	FilteredDeviceCount  int                  `json:"filtered_device_count,omitempty"`  // 本次过滤掉的设备/对象数量
 }
 
 // SuggestedAction AI 建议的可执行专家处置行动

@@ -222,6 +222,7 @@ func parseSarDevChunkRange(
 	startLine int,
 	baseDate string,
 	startTimeWindow, endTimeWindow string,
+	matcher *DeviceMatcher,
 ) (*sarDevChunkData, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -426,6 +427,9 @@ func parseSarDevChunkRange(
 		if !isValidInterfaceName(iface) {
 			continue
 		}
+		if matcher != nil && matcher.IsActive() && !matcher.Matches(iface) {
+			continue
+		}
 
 		// 6. 提取各指标浮点数值并验证
 		// 校验第一个指标列是否能解析为浮点数，若不能说明非有效数据行（杂质过滤）
@@ -489,8 +493,10 @@ func (p *sarDevNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 	ranges := PlanFileChunkRanges(filePath, fileSize, 16*1024*1024, 16)
 	numWorkers := len(ranges)
 	chunks := make([]*sarDevChunkData, numWorkers)
+	deviceMatcher, _ := CompileDeviceMatcher(pCtx.DeviceIncludePattern, pCtx.DeviceExcludePattern)
+
 	if numWorkers == 1 {
-		cData, err := parseSarDevChunkRange(ctx, filePath, 0, fileSize, ranges[0].StartLine, baseDate, pCtx.StartTime, pCtx.EndTime)
+		cData, err := parseSarDevChunkRange(ctx, filePath, 0, fileSize, ranges[0].StartLine, baseDate, pCtx.StartTime, pCtx.EndTime, deviceMatcher)
 		if err != nil {
 			return nil, err
 		}
@@ -508,7 +514,7 @@ func (p *sarDevNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 					chunks[cr.Index] = &sarDevChunkData{err: ctx.Err()}
 					return
 				}
-				cData, err := parseSarDevChunkRange(ctx, filePath, cr.StartOffset, cr.EndOffset, cr.StartLine, baseDate, pCtx.StartTime, pCtx.EndTime)
+				cData, err := parseSarDevChunkRange(ctx, filePath, cr.StartOffset, cr.EndOffset, cr.StartLine, baseDate, pCtx.StartTime, pCtx.EndTime, deviceMatcher)
 				if err != nil {
 					cData = &sarDevChunkData{err: err}
 				}

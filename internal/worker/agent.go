@@ -1408,8 +1408,10 @@ type ChartExecReq struct {
 	MaxPoints     int                    `json:"max_points,omitempty"`
 	BucketCount     int                    `json:"bucket_count,omitempty"`
 	CoreDrilldown   string                 `json:"core_drilldown,omitempty"`
-	ViewMode        string                 `json:"view_mode,omitempty"`
-	MetricDimension string                 `json:"metric_dimension,omitempty"`
+	ViewMode             string                 `json:"view_mode,omitempty"`
+	MetricDimension      string                 `json:"metric_dimension,omitempty"`
+	DeviceExcludePattern string                 `json:"device_exclude_pattern,omitempty"`
+	DeviceIncludePattern string                 `json:"device_include_pattern,omitempty"`
 }
 
 // handleChartExecute 执行客户自定义图表解析脚本并进行降采样与突变识别
@@ -1441,14 +1443,16 @@ func (a *Agent) handleChartExecute(w http.ResponseWriter, r *http.Request) {
 
 	engine := NewChartEngine()
 	resp, err := engine.ExecuteScriptWithOptions(r.Context(), req.Rule, fullPath, ChartEngineOptions{
-		TargetGroup:     req.TargetGroup,
-		StartTime:       req.StartTime,
-		EndTime:         req.EndTime,
-		MaxPoints:       req.MaxPoints,
-		BucketCount:     req.BucketCount,
-		CoreDrilldown:   req.CoreDrilldown,
-		ViewMode:        req.ViewMode,
-		MetricDimension: req.MetricDimension,
+		TargetGroup:          req.TargetGroup,
+		StartTime:            req.StartTime,
+		EndTime:              req.EndTime,
+		MaxPoints:            req.MaxPoints,
+		BucketCount:          req.BucketCount,
+		CoreDrilldown:        req.CoreDrilldown,
+		ViewMode:             req.ViewMode,
+		MetricDimension:      req.MetricDimension,
+		DeviceExcludePattern: req.DeviceExcludePattern,
+		DeviceIncludePattern: req.DeviceIncludePattern,
 	})
 	if err != nil {
 		http.Error(w, "图表解析执行失败: "+err.Error(), http.StatusInternalServerError)

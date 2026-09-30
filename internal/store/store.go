@@ -1388,29 +1388,31 @@ func (s *Store) initDefaultChartScripts() error {
 `
 
 	defaultIostatRule := &model.ChartScriptRule{
-		ID:            "chart_script_iostat_default",
-		Name:          "Linux iostat 全盘多维度性能时序分析 (Go 原生)",
-		FilePattern:   `(?i).*iostat.*\.log$`,
-		Interpreter:   "native:iostat",
-		ScriptContent: nativeIostatNote,
-		ScriptName:    "builtin:iostat",
-		Description:   "Go 原生流式高性能解析 iostat -xz 多磁盘全指标数据，100M+ 秒级响应；兼容新老内核，按读写IOPS/时延/大小、磁盘利用率与队列深度等 9 核心性能维度展示",
-		Enabled:       true,
-		CreatedAt:     time.Now(),
-		UpdatedAt:     time.Now(),
+		ID:                   "chart_script_iostat_default",
+		Name:                 "Linux iostat 全盘多维度性能时序分析 (Go 原生)",
+		FilePattern:          `(?i).*iostat.*\.log$`,
+		Interpreter:          "native:iostat",
+		ScriptContent:        nativeIostatNote,
+		ScriptName:           "builtin:iostat",
+		Description:          "Go 原生流式高性能解析 iostat -xz 多磁盘全指标数据，100M+ 秒级响应；兼容新老内核，按读写IOPS/时延/大小、磁盘利用率与队列深度等 9 核心性能维度展示",
+		DeviceExcludePattern: `^(loop|dm-|ram|sr).*$`,
+		Enabled:              true,
+		CreatedAt:            time.Now(),
+		UpdatedAt:            time.Now(),
 	}
 
 	defaultSarDevRule := &model.ChartScriptRule{
-		ID:            "chart_script_sar_dev_default",
-		Name:          "Linux sar -n DEV 网卡流量多维时序分析 (Go 原生)",
-		FilePattern:   `(?i).*(?:sar.*dev|network|nic|net).*\.log$`,
-		Interpreter:   "native:sar_dev",
-		ScriptContent: nativeSarDevNote,
-		ScriptName:    "builtin:sar_dev",
-		Description:   "Go 原生高性能解析 sar -n DEV 周期性网卡日志，自动过滤各类无关杂质日志，按吞吐/报文数/丢包/错包等 6 核心网络性能维度聚合展示",
-		Enabled:       true,
-		CreatedAt:     time.Now(),
-		UpdatedAt:     time.Now(),
+		ID:                   "chart_script_sar_dev_default",
+		Name:                 "Linux sar -n DEV 网卡流量多维时序分析 (Go 原生)",
+		FilePattern:          `(?i).*(?:sar.*dev|network|nic|net).*\.log$`,
+		Interpreter:          "native:sar_dev",
+		ScriptContent:        nativeSarDevNote,
+		ScriptName:           "builtin:sar_dev",
+		Description:          "Go 原生高性能解析 sar -n DEV 周期性网卡日志，自动过滤各类无关杂质日志，按吞吐/报文数/丢包/错包等 6 核心网络性能维度聚合展示",
+		DeviceExcludePattern: `^(lo|docker|veth|cali|br-).*$`,
+		Enabled:              true,
+		CreatedAt:            time.Now(),
+		UpdatedAt:            time.Now(),
 	}
 
 	defaultBuddyInfoRule := &model.ChartScriptRule{
@@ -1519,11 +1521,12 @@ func (s *Store) initDefaultChartScripts() error {
 				continue
 			}
 
-			// 通用内置规则声明式同步升级：当解释器、脚本说明或核心描述更新时自动平滑同步
+			// 通用内置规则声明式同步升级：当解释器、脚本说明、核心描述或设备排除规则更新时自动平滑同步
 			needUpgrade := existing.Interpreter != def.Interpreter ||
 				existing.ScriptName != def.ScriptName ||
 				existing.ScriptContent != def.ScriptContent ||
-				existing.Description != def.Description
+				existing.Description != def.Description ||
+				(existing.DeviceExcludePattern == "" && def.DeviceExcludePattern != "")
 
 			if needUpgrade {
 				existing.Interpreter = def.Interpreter
@@ -1531,6 +1534,9 @@ func (s *Store) initDefaultChartScripts() error {
 				existing.ScriptContent = def.ScriptContent
 				existing.Name = def.Name
 				existing.Description = def.Description
+				if existing.DeviceExcludePattern == "" && def.DeviceExcludePattern != "" {
+					existing.DeviceExcludePattern = def.DeviceExcludePattern
+				}
 				existing.UpdatedAt = time.Now()
 				_ = s.SaveChartScript(existing)
 			}

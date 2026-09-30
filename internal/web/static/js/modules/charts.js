@@ -76,6 +76,10 @@
     document.getElementById("chart-script-interpreter").value = "native:iostat";
     document.getElementById("chart-script-content").value = "# 内置 Go 原生高性能解析引擎 (微内核插件架构)\n# 具备零拷贝流式秒级解析能力，无需编写 Python 脚本。\n";
     document.getElementById("chart-script-desc").value = "";
+    const devExc = document.getElementById("chart-script-device-exclude");
+    if (devExc) devExc.value = "";
+    const devInc = document.getElementById("chart-script-device-include");
+    if (devInc) devInc.value = "";
     document.getElementById("chart-script-enabled").checked = true;
     document.getElementById("chart-script-file-name").style.display = "none";
     document.getElementById("chart-script-file-input").value = "";
@@ -91,6 +95,10 @@
     document.getElementById("chart-script-interpreter").value = r.interpreter || "/usr/bin/python3";
     document.getElementById("chart-script-content").value = r.script_content || "";
     document.getElementById("chart-script-desc").value = r.description || "";
+    const devExc = document.getElementById("chart-script-device-exclude");
+    if (devExc) devExc.value = r.device_exclude_pattern || "";
+    const devInc = document.getElementById("chart-script-device-include");
+    if (devInc) devInc.value = r.device_include_pattern || "";
     document.getElementById("chart-script-enabled").checked = !!r.enabled;
     const nameBox = document.getElementById("chart-script-file-name");
     if (r.script_name) {
@@ -320,6 +328,8 @@ print(json.dumps(result))
     const interpreter = document.getElementById("chart-script-interpreter").value;
     const content = document.getElementById("chart-script-content").value.trim();
     const desc = document.getElementById("chart-script-desc").value.trim();
+    const devExclude = (document.getElementById("chart-script-device-exclude")?.value || "").trim();
+    const devInclude = (document.getElementById("chart-script-device-include")?.value || "").trim();
     const enabled = document.getElementById("chart-script-enabled").checked;
     const fileInput = document.getElementById("chart-script-file-input");
     const scriptName = (fileInput && fileInput.files && fileInput.files[0]) ? fileInput.files[0].name : "";
@@ -337,6 +347,8 @@ print(json.dumps(result))
         script_content: content,
         script_name: scriptName,
         description: desc,
+        device_exclude_pattern: devExclude,
+        device_include_pattern: devInclude,
         enabled,
       };
 
@@ -465,6 +477,16 @@ print(json.dumps(result))
     }
     const searchInput = document.getElementById("chart-search-input");
     if (searchInput) searchInput.value = "";
+
+    const matchedRule = (this.chartScripts || []).find(r => r.id === ruleID);
+    this.activeChartState.deviceExcludePattern = matchedRule?.device_exclude_pattern || "";
+    this.activeChartState.deviceIncludePattern = matchedRule?.device_include_pattern || "";
+    const devFilterInp = document.getElementById("chart-device-filter-input");
+    if (devFilterInp) {
+      devFilterInp.value = this.activeChartState.deviceExcludePattern;
+    }
+    const devBadge = document.getElementById("chart-filtered-device-badge");
+    if (devBadge) devBadge.style.display = "none";
 
     this.activeChartState.fullStartTime = null;
     this.activeChartState.fullEndTime = null;
@@ -859,6 +881,18 @@ print(json.dumps(result))
     this.drawChart();
   },
 
+  applyChartDeviceFilter() {
+    const inp = document.getElementById("chart-device-filter-input");
+    if (!inp) return;
+    const val = (inp.value || "").trim();
+    this.activeChartState.deviceExcludePattern = val;
+    // 清除局部缓存并重新拉取与渲染
+    if (this.activeChartState.groupCache) {
+      this.activeChartState.groupCache.clear();
+    }
+    this.fetchAndRenderChart();
+  },
+
   toggleChartTop5Focus() {
     this.activeChartState.isTop5Focus = !this.activeChartState.isTop5Focus;
     const btn = document.getElementById("btn-chart-top5");
@@ -880,14 +914,16 @@ print(json.dumps(result))
     if (!state.archiveID || !state.filePath || !state.ruleID) return;
 
     try {
-      // 若处于单核下钻模式，清空目标分组，确保后端一次性返回单核全部指标；
-      // 若首次打开未指定分组，针对 iostat 默认对齐首选分组“读IOPS”，避免首次请求返回 30MB 全维度大包
+      // 若处于单核/单盘下钻模式，清空目标分组，确保后端一次性返回单实体全部指标；
       let curGroup = state.currentGroup || "";
       if (state.coreDrilldown) {
         curGroup = "";
       } else if (!curGroup && (state.ruleID === "chart_script_iostat_default" || (state.filePath && state.filePath.includes("iostat")))) {
-        curGroup = "读IOPS";
-        state.currentGroup = "读IOPS";
+        // 不论盘数多少，iostat 统一默认全景热力图模式
+        curGroup = "";
+        if (!state.viewMode) {
+          state.viewMode = "heatmap";
+        }
       }
 
       const payload = {
@@ -901,6 +937,8 @@ print(json.dumps(result))
         core_drilldown: state.coreDrilldown || "",
         view_mode: state.viewMode || "",
         metric_dimension: state.metricDimension || "util",
+        device_exclude_pattern: state.deviceExcludePattern || "",
+        device_include_pattern: state.deviceIncludePattern || "",
       };
 
       const resBadge = document.getElementById("chart-resolution-badge");
@@ -916,6 +954,17 @@ print(json.dumps(result))
       this.activeChartData = data;
       this._cachedAnomalies = null;
       this._cachedAnomaliesKey = null;
+
+      const filteredBadge = document.getElementById("chart-filtered-device-badge");
+      if (filteredBadge) {
+        if (data.filtered_device_count > 0) {
+          filteredBadge.style.display = "inline-block";
+          filteredBadge.innerText = `已过滤 ${data.filtered_device_count} 个干扰设备`;
+          filteredBadge.title = `生效模式: ${data.device_exclude_pattern || data.device_include_pattern}`;
+        } else {
+          filteredBadge.style.display = "none";
+        }
+      }
 
       // 检查是否为火焰图模式 (Linux perf 调用栈)
       const isFlame = !!(data.flamegraph || data.view_mode === "flamegraph");
@@ -985,7 +1034,9 @@ print(json.dumps(result))
         if (top5Btn) top5Btn.style.display = "inline-flex";
       }
 
-      // 视图模式与单核下钻状态自适应同步
+      const isDiskMode = (state.ruleID === "chart_script_iostat_default" || (state.filePath && state.filePath.includes("iostat")));
+
+      // 视图模式与单盘/单核下钻状态自适应同步
       if (state.coreDrilldown) {
         state.viewMode = "line";
       } else if (data.heatmap) {
@@ -994,24 +1045,38 @@ print(json.dumps(result))
         }
       }
 
-      // 控制单核下钻提示栏与分组药丸栏
+      // 控制单盘/单核下钻提示栏与分组药丸栏
       const drilldownBar = document.getElementById("chart-drilldown-bar");
-      const drilldownName = document.getElementById("chart-drilldown-core-name");
+      const drilldownLabel = document.getElementById("chart-drilldown-label");
       const groupTabsBar = document.getElementById("chart-group-tabs-bar");
+      const top5Btn = document.getElementById("btn-chart-top5");
       if (drilldownBar) {
         if (state.coreDrilldown) {
           drilldownBar.style.display = "flex";
-          if (drilldownName) drilldownName.innerText = state.coreDrilldown;
+          if (drilldownLabel) {
+            drilldownLabel.innerHTML = isDiskMode 
+              ? `已下钻剖析磁盘详细指标: <strong id="chart-drilldown-core-name" style="color: #f1f5f9; font-family: monospace; font-size: 13px;">${this.escape(state.coreDrilldown)}</strong> (展示读写IOPS/时延/吞吐/利用率/队列全部指标)`
+              : `已下钻剖析单核详细指标: <strong id="chart-drilldown-core-name" style="color: #f1f5f9; font-family: monospace; font-size: 13px;">${this.escape(state.coreDrilldown)}</strong> (一次性展示单核所有指标，便于瓶颈快速归因分析)`;
+          }
         } else {
           drilldownBar.style.display = "none";
         }
       }
       if (groupTabsBar) {
+        // 下钻模式下或单分组时彻底隐藏顶层分组药丸栏
         groupTabsBar.style.display = (state.coreDrilldown || !data.groups || data.groups.length <= 1) ? "none" : "flex";
       }
+      if (top5Btn) {
+        // 单盘下钻模式下隐藏 Top 5 按钮
+        top5Btn.style.display = state.coreDrilldown ? "none" : "inline-flex";
+      }
 
-      // 控制视图切换器、全核概览带、色阶图例、指标透视栏与分批控制条
+      // 控制视图切换器、全核/全盘概览带、色阶图例、指标透视栏与分批控制条
       const quantilesWrap = document.getElementById("chart-heatmap-quantiles-wrapper");
+      const quantilesTitle = document.getElementById("chart-heatmap-quantiles-title");
+      if (quantilesTitle) {
+        quantilesTitle.innerText = isDiskMode ? "全盘负载概览带:" : "全核负载概览带:";
+      }
       const heatmapLegend = document.getElementById("chart-heatmap-legend-bar");
       const metricDimGroup = document.getElementById("chart-metric-dimension-group");
       const batchBar = document.getElementById("chart-heatmap-batch-bar");
@@ -1020,6 +1085,9 @@ print(json.dumps(result))
       const viewModeGroup = document.getElementById("chart-view-mode-group");
       const btnHeatmap = document.getElementById("btn-view-heatmap");
       const btnLine = document.getElementById("btn-view-line");
+      if (btnHeatmap) {
+        btnHeatmap.innerText = isDiskMode ? "🔥 全盘热力图" : "🔥 128核热力图";
+      }
 
       const hasHeatmap = !!(data.heatmap && data.heatmap.cores && data.heatmap.cores.length > 0);
       if (hasHeatmap && !state.coreDrilldown) {
@@ -1202,6 +1270,11 @@ print(json.dumps(result))
       "user": "用户态与应用负载",
       "kernel": "内核系统态与中断",
       "io": "I/O等待与虚拟化窃取",
+      "read_latency": "读时延",
+      "write_latency": "写时延",
+      "read_iops": "读IOPS",
+      "write_iops": "写IOPS",
+      "queue": "队列深度",
     };
     if (groupNameMap[dim]) {
       this.activeChartState.currentGroup = groupNameMap[dim];
@@ -1245,17 +1318,28 @@ print(json.dumps(result))
       indices.push(i);
     }
 
+    const isDisk = !!(heatmap.device_summaries && heatmap.device_summaries.length > 0);
+
     // 1. 分批过滤 (Batching)
     const batch = this.activeChartState.coreBatch || "all";
     const summaries = heatmap.core_summaries || [];
+    const devSummaries = heatmap.device_summaries || [];
+
     if (batch === "top16") {
-      // 提取综合峰值或偏斜最高的 16 颗核心
       indices.sort((a, b) => {
-        const sa = summaries[a];
-        const sb = summaries[b];
-        const scoreA = sa ? Math.max(sa.peak_soft * 1.5, sa.peak_iowait * 1.5, sa.peak_util) : 0;
-        const scoreB = sb ? Math.max(sb.peak_soft * 1.5, sb.peak_iowait * 1.5, sb.peak_util) : 0;
-        return scoreB - scoreA;
+        if (isDisk) {
+          const sa = devSummaries[a];
+          const sb = devSummaries[b];
+          const scoreA = sa ? (sa.slow_disk_score || sa.peak_util) : 0;
+          const scoreB = sb ? (sb.slow_disk_score || sb.peak_util) : 0;
+          return scoreB - scoreA;
+        } else {
+          const sa = summaries[a];
+          const sb = summaries[b];
+          const scoreA = sa ? Math.max(sa.peak_soft * 1.5, sa.peak_iowait * 1.5, sa.peak_util) : 0;
+          const scoreB = sb ? Math.max(sb.peak_soft * 1.5, sb.peak_iowait * 1.5, sb.peak_util) : 0;
+          return scoreB - scoreA;
+        }
       });
       indices = indices.slice(0, Math.min(16, indices.length));
     } else if (batch.startsWith("batch_")) {
@@ -1268,18 +1352,31 @@ print(json.dumps(result))
       }
     }
 
-    // 2. 核心排序 (Sorting)
+    // 2. 核心/磁盘排序 (Sorting)
     const sortMode = this.activeChartState.coreSortMode || "index";
     if (sortMode === "peak") {
-      indices.sort((a, b) => (summaries[b]?.peak_util || 0) - (summaries[a]?.peak_util || 0));
+      indices.sort((a, b) => {
+        if (isDisk) return (devSummaries[b]?.peak_util || 0) - (devSummaries[a]?.peak_util || 0);
+        return (summaries[b]?.peak_util || 0) - (summaries[a]?.peak_util || 0);
+      });
     } else if (sortMode === "avg") {
-      indices.sort((a, b) => (summaries[b]?.avg_util || 0) - (summaries[a]?.avg_util || 0));
-    } else if (sortMode === "soft") {
-      indices.sort((a, b) => (summaries[b]?.peak_soft || 0) - (summaries[a]?.peak_soft || 0));
+      indices.sort((a, b) => {
+        if (isDisk) return (devSummaries[b]?.avg_util || 0) - (devSummaries[a]?.avg_util || 0);
+        return (summaries[b]?.avg_util || 0) - (summaries[a]?.avg_util || 0);
+      });
+    } else if (sortMode === "soft" || sortMode === "latency") {
+      indices.sort((a, b) => {
+        if (isDisk) {
+          const lA = Math.max(devSummaries[a]?.peak_r_await || 0, devSummaries[a]?.peak_w_await || 0);
+          const lB = Math.max(devSummaries[b]?.peak_r_await || 0, devSummaries[b]?.peak_w_await || 0);
+          return lB - lA;
+        }
+        return (summaries[b]?.peak_soft || 0) - (summaries[a]?.peak_soft || 0);
+      });
     } else if (sortMode === "iowait") {
       indices.sort((a, b) => (summaries[b]?.peak_iowait || 0) - (summaries[a]?.peak_iowait || 0));
     } else {
-      // 默认按物理核心序号
+      // 默认按序号
       indices.sort((a, b) => a - b);
     }
 
@@ -1296,15 +1393,17 @@ print(json.dumps(result))
     }
     const total = heatmap.cores.length;
     const curBatch = this.activeChartState.coreBatch || "all";
+    const isDisk = !!(heatmap.device_summaries && heatmap.device_summaries.length > 0);
+    const unitLabel = isDisk ? "盘" : "核";
     const pills = [];
 
     pills.push({
       key: "all",
-      label: `🔥 全部 ${total}核`,
-      title: `展示全部 ${total} 颗核心宏观全景`
+      label: `🔥 全部 ${total}${unitLabel}`,
+      title: `展示全部 ${total} ${unitLabel}宏观全景`
     });
 
-    // 按 16 核分批
+    // 按 16 分批
     const batchSize = 16;
     const numBatches = Math.ceil(total / batchSize);
     for (let b = 0; b < numBatches; b++) {
@@ -1312,15 +1411,15 @@ print(json.dumps(result))
       const e = Math.min(total - 1, (b + 1) * batchSize - 1);
       pills.push({
         key: `batch_${s}-${e}`,
-        label: `核心 ${s}~${e}`,
-        title: `切换到核心 ${s} ~ ${e}（共 ${e - s + 1} 颗核心），行高超宽阔且逐行显式标注核心号`
+        label: `${isDisk ? '磁盘' : '核心'} ${s}~${e}`,
+        title: `切换到 ${s} ~ ${e}（共 ${e - s + 1} 个），行高超宽阔且逐行显式标注名称`
       });
     }
 
     pills.push({
       key: "top16",
-      label: "🚨 异常 Top 16",
-      title: "仅展示峰值与异常度最高的 16 颗核心，行高宽阔，一眼排障"
+      label: `🚨 异常 Top 16`,
+      title: `仅展示峰值与异常度最高的 16 个${unitLabel}，行高宽阔，一眼排障`
     });
 
     container.innerHTML = pills.map(p => `
@@ -1336,6 +1435,67 @@ print(json.dumps(result))
     if (!container) return;
 
     const heatmap = this.activeChartData?.heatmap;
+
+    // 1. 优先检测存储磁盘汇总与慢盘巡检 (iostat 磁盘阵列场景)
+    if (heatmap?.device_summaries && heatmap.device_summaries.length > 0) {
+      const devSummaries = heatmap.device_summaries;
+      const abnormalCount = devSummaries.filter(s => s.dominant_cause !== "normal" || s.slow_disk_score >= 50 || s.peak_util >= 85).length;
+      if (summaryEl) {
+        summaryEl.innerText = `全盘体检: 已检出 ${abnormalCount} / ${devSummaries.length} 块异常或高负荷磁盘 (点击任意卡片立即单盘全量下钻)`;
+      }
+
+      const topDisks = devSummaries.slice(0, 8);
+      container.innerHTML = topDisks.map((ds, idx) => {
+        let badgeClass = "chart-diag-badge-normal";
+        let badgeText = "✅ 运行平稳";
+        if (ds.dominant_cause === "slow_disk" || ds.slow_disk_score >= 70) {
+          badgeClass = "chart-diag-badge-soft";
+          badgeText = `🚨 严重慢盘 (${ds.slow_disk_score.toFixed(0)}分)`;
+        } else if (ds.dominant_cause === "saturated" || ds.peak_util >= 90) {
+          badgeClass = "chart-diag-badge-usr";
+          badgeText = "🔥 I/O饱和瓶颈";
+        } else if (ds.dominant_cause === "skew") {
+          badgeClass = "chart-diag-badge-sys";
+          badgeText = "⚖️ 负载严重倾斜";
+        }
+
+        let mediaLabel = "💽 SATA HDD";
+        if (ds.media_type === "nvme_ssd") mediaLabel = "⚡ NVMe SSD";
+        else if (ds.media_type === "sas_ssd") mediaLabel = "⚡ SAS SSD";
+        else if (ds.media_type === "sata_ssd") mediaLabel = "⚡ SATA SSD";
+        else if (ds.media_type === "sas_hdd") mediaLabel = "💽 SAS HDD";
+
+        const awaitVal = Math.max(ds.avg_r_await || 0, ds.avg_w_await || 0);
+        const peakAwait = Math.max(ds.peak_r_await || 0, ds.peak_w_await || 0);
+
+        return `
+          <div class="chart-insight-card" onclick="app.drilldownCore('${ds.device}')" title="点击立即单盘下钻剖析 ${ds.device} 全部指标">
+            <div style="display: flex; justify-content: space-between; align-items: center;">
+              <div style="display: flex; align-items: center; gap: 6px;">
+                <strong style="color: #38bdf8; font-family: monospace; font-size: 13px;">${ds.device}</strong>
+                <span style="font-size: 10px; color: #a5b4fc; background: rgba(99, 102, 241, 0.15); padding: 1px 5px; border-radius: 3px;">${mediaLabel}</span>
+                <span style="font-size: 10px; color: var(--text-dim);">#${idx + 1}</span>
+              </div>
+              <span class="chart-diag-badge ${badgeClass}">${badgeText}</span>
+            </div>
+            <div style="display: flex; justify-content: space-between; font-size: 11px; font-family: monospace; color: #cbd5e1; margin-top: 5px;">
+              <span>均时延: <strong style="color: ${awaitVal >= 20 ? '#ef4444' : '#38bdf8'};">${awaitVal.toFixed(1)}ms</strong> (顶 ${peakAwait.toFixed(1)}ms)</span>
+              <span>利用率: <strong style="color: ${ds.peak_util >= 90 ? '#ef4444' : '#f59e0b'};">${ds.avg_util.toFixed(1)}%</strong> (顶 ${ds.peak_util.toFixed(1)}%)</span>
+            </div>
+            <div style="font-size: 10px; color: var(--text-dim); margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;" title="${this.escape(ds.diagnosis_desc || '')}">
+              ${this.escape(ds.diagnosis_desc) || `IOPS: ${ds.avg_iops.toFixed(0)} | 队列: ${ds.avg_queue.toFixed(1)} | 同侪偏斜: ${(ds.peer_skew_ratio || 1.0).toFixed(1)}x`}
+            </div>
+            <div style="font-size: 10px; color: #38bdf8; margin-top: 4px; display: flex; justify-content: space-between; align-items: center;">
+              <span style="color: var(--text-dim); font-size: 9px;">${this.escape(ds.media_reason || '')}</span>
+              <span>🔍 点击下钻全量指标 ➔</span>
+            </div>
+          </div>
+        `;
+      }).join("");
+      return;
+    }
+
+    // 2. 多核 CPU 场景 (mpstat)
     const summaries = heatmap?.core_summaries;
     if (!summaries || summaries.length === 0) {
       container.innerHTML = `<div style="color: var(--text-dim); font-size: 11px;">暂无核心统计汇总数据</div>`;
@@ -2483,14 +2643,76 @@ print(json.dumps(result))
       valColor = "#eab308";
     }
 
+    const ds = heatmap.device_summaries ? heatmap.device_summaries[origCoreIdx] : null;
+
     let metricTitle = "当前核心利用率";
+    let valUnit = "%";
     const dim = heatmap.metric_dimension || this.activeChartState.metricDimension;
-    if (dim === "kernel") metricTitle = "内核态与中断 (%sys+%soft)";
-    else if (dim === "io") metricTitle = "I/O等待与窃取 (%iowait+%steal)";
-    else if (dim === "user") metricTitle = "用户态业务计算负载 (%usr)";
+    if (ds) {
+      if (dim === "read_latency") {
+        metricTitle = "读响应时延 (r_await)";
+        valUnit = "ms";
+      } else if (dim === "write_latency") {
+        metricTitle = "写响应时延 (w_await)";
+        valUnit = "ms";
+      } else if (dim === "read_iops") {
+        metricTitle = "读操作请求率 (r/s)";
+        valUnit = "IOPS";
+      } else if (dim === "write_iops") {
+        metricTitle = "写操作请求率 (w/s)";
+        valUnit = "IOPS";
+      } else if (dim === "queue") {
+        metricTitle = "请求队列积压深度 (aqu-sz)";
+        valUnit = "ops";
+      } else {
+        metricTitle = "磁盘设备利用率 (%util)";
+        valUnit = "%";
+      }
+    } else {
+      if (dim === "kernel") metricTitle = "内核态与中断 (%sys+%soft)";
+      else if (dim === "io") metricTitle = "I/O等待与窃取 (%iowait+%steal)";
+      else if (dim === "user") metricTitle = "用户态业务计算负载 (%usr)";
+    }
 
     let stackedBarHtml = "";
-    if (cs) {
+    if (ds) {
+      let bClass = "chart-diag-badge-normal";
+      let bText = "✅ 运行平稳";
+      if (ds.dominant_cause === "slow_disk" || ds.slow_disk_score >= 70) {
+        bClass = "chart-diag-badge-soft";
+        bText = `🚨 严重慢盘 (${ds.slow_disk_score.toFixed(0)}分)`;
+      } else if (ds.dominant_cause === "saturated" || ds.peak_util >= 90) {
+        bClass = "chart-diag-badge-usr";
+        bText = "🔥 I/O饱和打满";
+      } else if (ds.dominant_cause === "skew") {
+        bClass = "chart-diag-badge-sys";
+        bText = "⚖️ 负载严重倾斜";
+      }
+
+      let mName = "SATA HDD";
+      if (ds.media_type === "nvme_ssd") mName = "NVMe SSD";
+      else if (ds.media_type === "sas_ssd") mName = "SAS SSD";
+      else if (ds.media_type === "sata_ssd") mName = "SATA SSD";
+      else if (ds.media_type === "sas_hdd") mName = "SAS HDD";
+
+      stackedBarHtml = `
+        <div style="background: rgba(0,0,0,0.4); border-radius: 6px; padding: 6px 10px; font-size: 11px; margin-bottom: 8px; border: 1px solid rgba(255,255,255,0.08);">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+            <span style="color: #94a3b8; font-weight: 600;">💽 介质与慢盘诊断: <span style="color:#38bdf8;">${mName}</span></span>
+            <span class="chart-diag-badge ${bClass}">${bText}</span>
+          </div>
+          <div style="color: #cbd5e1; font-size: 10px; line-height: 1.4; margin-top: 2px;">
+            ${this.escape(ds.diagnosis_desc || '')}
+          </div>
+          <div style="display: flex; justify-content: space-between; font-size: 10px; color: var(--text-dim); margin-top: 4px; font-family: monospace;">
+            <span>时延: ${Math.max(ds.avg_r_await || 0, ds.avg_w_await || 0).toFixed(1)}ms</span>
+            <span>IOPS: ${ds.avg_iops.toFixed(0)}</span>
+            <span>队列: ${ds.avg_queue.toFixed(1)}</span>
+            <span>同侪偏斜: ${(ds.peer_skew_ratio || 1.0).toFixed(1)}x</span>
+          </div>
+        </div>
+      `;
+    } else if (cs) {
       let bClass = "chart-diag-badge-normal";
       let bText = "✅ 核心运行健康";
       if (cs.dominant_cause === "soft" || cs.peak_soft >= 30) {
@@ -2546,23 +2768,23 @@ print(json.dumps(result))
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px solid rgba(255,255,255,0.08);">
           <span style="color: #f1f5f9; font-weight: 500;">${metricTitle}:</span>
           <div style="display: flex; align-items: center; gap: 8px;">
-            <span style="font-size: 16px; font-weight: 700; font-family: monospace; color: ${valColor};">${utilVal.toFixed(1)}%</span>
+            <span style="font-size: 16px; font-weight: 700; font-family: monospace; color: ${valColor};">${utilVal.toFixed(1)}${valUnit}</span>
             ${statusBadge}
           </div>
         </div>
         ${stackedBarHtml}
         <div style="background: rgba(0,0,0,0.35); border-radius: 6px; padding: 6px 10px; font-size: 11px; margin-bottom: 8px; border: 1px solid rgba(255,255,255,0.05);">
-          <div style="color: #94a3b8; font-weight: 600; margin-bottom: 4px;">📊 当前时刻全核分位数概览:</div>
+          <div style="color: #94a3b8; font-weight: 600; margin-bottom: 4px;">📊 当前时刻全盘分位数概览:</div>
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 4px; font-family: monospace;">
-            <div>最高峰值 (Max): <strong style="color: #ef4444;">${maxVal.toFixed(1)}%</strong></div>
-            <div>P95 分位数: <strong style="color: #f59e0b;">${p95Val.toFixed(1)}%</strong></div>
-            <div>全核均值 (Avg): <strong style="color: #38bdf8;">${avgVal.toFixed(1)}%</strong></div>
-            <div>最低负荷 (Min): <strong style="color: #94a3b8;">${minVal.toFixed(1)}%</strong></div>
+            <div>最高峰值 (Max): <strong style="color: #ef4444;">${maxVal.toFixed(1)}${valUnit}</strong></div>
+            <div>P95 分位数: <strong style="color: #f59e0b;">${p95Val.toFixed(1)}${valUnit}</strong></div>
+            <div>全盘均值 (Avg): <strong style="color: #38bdf8;">${avgVal.toFixed(1)}${valUnit}</strong></div>
+            <div>最低负荷 (Min): <strong style="color: #94a3b8;">${minVal.toFixed(1)}${valUnit}</strong></div>
           </div>
         </div>
         <div style="text-align: center; margin-top: 4px;">
           <button type="button" class="btn btn-primary btn-xs" style="width: 100%; font-size: 11px; padding: 4px 8px; display: flex; align-items: center; justify-content: center; gap: 4px;" onclick="app.drilldownCore('${coreName}')">
-            🔬 下钻分析核心 ${this.escape(coreName)} 详细指标 (用户态/内核态/IO等)
+            🔬 下钻分析 ${ds ? '磁盘' : '核心'} ${this.escape(coreName)} 全部指标 (读写IOPS/时延/利用率/队列)
           </button>
         </div>
       `;
@@ -3093,14 +3315,29 @@ print(json.dumps(result))
 
       if (isAnchor) {
         const cs = heatmap.core_summaries ? heatmap.core_summaries[origCoreIdx] : null;
-        if (cs && (cs.dominant_cause === "soft" || cs.peak_soft >= 30)) {
-          ctx.fillStyle = "#ef4444";
-        } else if (cs && (cs.dominant_cause === "iowait" || cs.peak_iowait >= 25)) {
-          ctx.fillStyle = "#c084fc";
-        } else if (cs && (cs.dominant_cause === "steal" || cs.peak_steal >= 10)) {
-          ctx.fillStyle = "#f43f5e";
-        } else if (cs && cs.peak_util >= 90) {
-          ctx.fillStyle = "#f59e0b";
+        const ds = heatmap.device_summaries ? heatmap.device_summaries[origCoreIdx] : null;
+        if (ds) {
+          if (ds.dominant_cause === "slow_disk" || ds.slow_disk_score >= 70) {
+            ctx.fillStyle = "#ef4444";
+          } else if (ds.dominant_cause === "saturated" || ds.peak_util >= 90) {
+            ctx.fillStyle = "#f59e0b";
+          } else if (ds.dominant_cause === "skew") {
+            ctx.fillStyle = "#c084fc";
+          } else {
+            ctx.fillStyle = "#94a3b8";
+          }
+        } else if (cs) {
+          if (cs.dominant_cause === "soft" || cs.peak_soft >= 30) {
+            ctx.fillStyle = "#ef4444";
+          } else if (cs.dominant_cause === "iowait" || cs.peak_iowait >= 25) {
+            ctx.fillStyle = "#c084fc";
+          } else if (cs.dominant_cause === "steal" || cs.peak_steal >= 10) {
+            ctx.fillStyle = "#f43f5e";
+          } else if (cs.peak_util >= 90) {
+            ctx.fillStyle = "#f59e0b";
+          } else {
+            ctx.fillStyle = "#94a3b8";
+          }
         } else {
           ctx.fillStyle = "#94a3b8";
         }
