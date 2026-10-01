@@ -918,19 +918,18 @@ nvme0n1        100.00  200.00   10.00    5.00  1024.00  2048.00   512.00   2048.
 	}
 
 	expectedGroups := []string{
-		"读IOPS", "写IOPS", "读时延", "写时延",
-		"读IO大小", "写IO大小", "磁盘利用率", "队列深度", "其他指标",
+		"IOPS（读+写）", "带宽（读+写）", "读时延", "写时延", "磁盘利用率", "队列深度",
 	}
 
 	if len(respAll.Groups) != len(expectedGroups) {
-		t.Fatalf("预期包含严格的 9 个分组，实际包含 %d 个: %+v", len(respAll.Groups), respAll.Groups)
+		t.Fatalf("预期包含严格的 6 个标准分组，实际包含 %d 个: %+v", len(respAll.Groups), respAll.Groups)
 	}
 	for i, gName := range expectedGroups {
 		if respAll.Groups[i].Name != gName {
 			t.Errorf("分组 [%d] 期望 '%s'，实际 '%s'", i, gName, respAll.Groups[i].Name)
 		}
 	}
-	t.Logf("✔ Groups 元数据严格包含 9 个核心性能分组: %v", expectedGroups)
+	t.Logf("✔ Groups 元数据严格包含 6 个核心性能分组: %v", expectedGroups)
 
 	// 2. 核心验证：下推列投影剪枝 (Column Projection Pruning)
 	// 仅请求 "写时延" (TargetGroup = "写时延")
@@ -939,9 +938,9 @@ nvme0n1        100.00  200.00   10.00    5.00  1024.00  2048.00   512.00   2048.
 		t.Fatalf("执行下推列剪枝查询失败: %v", err)
 	}
 
-	// 验证 Groups 依然无损提供 9 维度的 Tab 元数据，但 Series 仅返回 "写时延" 相关的指标
-	if len(respPruned.Groups) != 9 {
-		t.Fatalf("列剪枝模式下 Groups 元数据应保持全量 9 组，实际: %d", len(respPruned.Groups))
+	// 验证 Groups 依然无损提供 6 维度的 Tab 元数据，但 Series 仅返回 "写时延" 相关的指标
+	if len(respPruned.Groups) != 6 {
+		t.Fatalf("列剪枝模式下 Groups 元数据应保持全量 6 组，实际: %d", len(respPruned.Groups))
 	}
 	if len(respPruned.Series) == 0 {
 		t.Fatalf("下推列剪枝后未能获取到'写时延'系列")
@@ -1204,10 +1203,10 @@ func TestChartEngine_MultiCoreChunkParallelAndZeroMsGroupSwitch(t *testing.T) {
 		t.Fatalf("磁盘利用率系列未生成")
 	}
 
-	// 4. 验证全部 9 大核心性能分组元数据完备
-	expectedGroups := []string{"读IOPS", "写IOPS", "读时延", "写时延", "读IO大小", "写IO大小", "磁盘利用率", "队列深度", "其他指标"}
+	// 4. 验证全部 6 大核心性能分组元数据完备
+	expectedGroups := []string{"IOPS（读+写）", "带宽（读+写）", "读时延", "写时延", "磁盘利用率", "队列深度"}
 	if len(respUtil.Groups) != len(expectedGroups) {
-		t.Errorf("分组数量不符合 9 核心性能维度: %v", respUtil.Groups)
+		t.Errorf("分组数量不符合 6 核心性能维度: %v", respUtil.Groups)
 	}
 }
 

@@ -18,9 +18,10 @@ import (
 
 var (
 	metricKeyToID = func() map[string]int {
-		m := make(map[string]int, len(defaultIostatMetricOrder))
+		m := make(map[string]int, len(defaultIostatMetricOrder)*2)
 		for i, k := range defaultIostatMetricOrder {
 			m[k] = i
+			m[strings.ToLower(k)] = i
 		}
 		return m
 	}()
@@ -59,27 +60,24 @@ func (p *iostatNativeParser) Match(rule *model.ChartScriptRule, filePath string)
 }
 
 var defaultIostatGroups = []model.ChartGroupMeta{
-	{ID: "read_iops", Name: "读IOPS", Unit: "IOPS", Description: "每秒读操作请求次数 (r/s)"},
-	{ID: "write_iops", Name: "写IOPS", Unit: "IOPS", Description: "每秒写操作请求次数 (w/s)"},
-	{ID: "read_latency", Name: "读时延", Unit: "ms", Description: "读请求响应耗时与等待时延 (r_await)"},
-	{ID: "write_latency", Name: "写时延", Unit: "ms", Description: "写请求响应耗时与等待时延 (w_await)"},
-	{ID: "read_io_size", Name: "读IO大小", Unit: "KB", Description: "读请求平均尺寸 (rareq-sz)"},
-	{ID: "write_io_size", Name: "写IO大小", Unit: "KB", Description: "写请求平均尺寸 (wareq-sz)"},
-	{ID: "disk_util", Name: "磁盘利用率", Unit: "%", Description: "磁盘设备时间占用比与利用率 (%util)"},
-	{ID: "queue_depth", Name: "队列深度", Unit: "ops", Description: "请求队列积压深度 (aqu-sz, avgqu-sz)"},
-	{ID: "other_metrics", Name: "其他指标", Unit: "", Description: "带宽、丢弃/刷盘、扇区率、综合耗时及合并率等其他指标"},
+	{ID: "iops", Name: "IOPS（读+写）", Unit: "IOPS", Description: "每秒总读写请求次数 (r/s + w/s)", ViewMode: "heatmap"},
+	{ID: "throughput", Name: "带宽（读+写）", Unit: "MB/s", Description: "每秒总读写吞吐带宽 (rMB/s + wMB/s 或 rkB/s + wkB/s)", ViewMode: "heatmap"},
+	{ID: "read_latency", Name: "读时延", Unit: "ms", Description: "读请求响应耗时与等待时延 (r_await)", ViewMode: "heatmap"},
+	{ID: "write_latency", Name: "写时延", Unit: "ms", Description: "写请求响应耗时与等待时延 (w_await)", ViewMode: "heatmap"},
+	{ID: "disk_util", Name: "磁盘利用率", Unit: "%", Description: "磁盘设备时间占用比与利用率 (%util)", ViewMode: "heatmap"},
+	{ID: "queue_depth", Name: "队列深度", Unit: "ops", Description: "请求队列积压深度 (aqu-sz, avgqu-sz)", ViewMode: "heatmap"},
 }
 
 var defaultIostatMetricOrder = []string{
 	"r/s", "w/s",
 	"r_await", "w_await",
-	"rareq-sz", "wareq-sz",
+	"rkB/s", "wkB/s",
+	"rMB/s", "wMB/s",
 	"%util",
 	"aqu-sz", "avgqu-sz",
-	// 其他指标
-	"d/s", "f/s",
-	"rkB/s", "wkB/s", "dkB/s",
-	"rMB/s", "wMB/s", "dMB/s",
+	// 其他可选指标
+	"rareq-sz", "wareq-sz",
+	"d/s", "f/s", "dkB/s", "dMB/s",
 	"rsec/s", "wsec/s",
 	"d_await", "f_await", "await", "svctm",
 	"dareq-sz", "avgrq-sz",
@@ -94,11 +92,15 @@ type iostatMetricInfo struct {
 }
 
 var defaultIostatMetricMap = map[string]iostatMetricInfo{
-	// 1. 读IOPS
-	"r/s": {"读IOPS", "读 IOPS (r/s)", "IOPS"},
+	// 1. IOPS (读+写)
+	"r/s": {"IOPS（读+写）", "读 IOPS (r/s)", "IOPS"},
+	"w/s": {"IOPS（读+写）", "写 IOPS (w/s)", "IOPS"},
 
-	// 2. 写IOPS
-	"w/s": {"写IOPS", "写 IOPS (w/s)", "IOPS"},
+	// 2. 带宽 (读+写)
+	"rkB/s": {"带宽（读+写）", "读吞吐 (rkB/s)", "KB/s"},
+	"rMB/s": {"带宽（读+写）", "读吞吐 (rMB/s)", "MB/s"},
+	"wkB/s": {"带宽（读+写）", "写吞吐 (wkB/s)", "KB/s"},
+	"wMB/s": {"带宽（读+写）", "写吞吐 (wMB/s)", "MB/s"},
 
 	// 3. 读时延
 	"r_await": {"读时延", "读时延 (r_await)", "ms"},
@@ -106,26 +108,18 @@ var defaultIostatMetricMap = map[string]iostatMetricInfo{
 	// 4. 写时延
 	"w_await": {"写时延", "写时延 (w_await)", "ms"},
 
-	// 5. 读IO大小
-	"rareq-sz": {"读IO大小", "读请求大小 (rareq-sz)", "KB"},
-
-	// 6. 写IO大小
-	"wareq-sz": {"写IO大小", "写请求大小 (wareq-sz)", "KB"},
-
-	// 7. 磁盘利用率
+	// 5. 磁盘利用率
 	"%util": {"磁盘利用率", "磁盘利用率 (%util)", "%"},
 
-	// 8. 队列深度
+	// 6. 队列深度
 	"aqu-sz":   {"队列深度", "队列深度 (aqu-sz)", "ops"},
 	"avgqu-sz": {"队列深度", "平均队列深度 (avgqu-sz)", "ops"},
 
-	// 9. 其他指标
+	// 其他指标
+	"rareq-sz": {"其他指标", "读请求大小 (rareq-sz)", "KB"},
+	"wareq-sz": {"其他指标", "写请求大小 (wareq-sz)", "KB"},
 	"d/s":     {"其他指标", "丢弃 IOPS (d/s)", "IOPS"},
 	"f/s":     {"其他指标", "刷盘 IOPS (f/s)", "IOPS"},
-	"rkB/s":   {"其他指标", "读吞吐 (rkB/s)", "KB/s"},
-	"rMB/s":   {"其他指标", "读吞吐 (rMB/s)", "MB/s"},
-	"wkB/s":   {"其他指标", "写吞吐 (wkB/s)", "KB/s"},
-	"wMB/s":   {"其他指标", "写吞吐 (wMB/s)", "MB/s"},
 	"rsec/s":  {"其他指标", "读扇区率 (rsec/s)", "sec/s"},
 	"wsec/s":  {"其他指标", "写扇区率 (wsec/s)", "sec/s"},
 	"dkB/s":   {"其他指标", "丢弃吞吐 (dkB/s)", "KB/s"},
@@ -766,7 +760,29 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		return devSummaries[i].PeakUtil > devSummaries[j].PeakUtil
 	})
 
-	// 2. 生成全盘时序热力图矩阵与分位数概览 (默认 120 桶)
+	// 2. 确定指标透视维度 (util, iops, throughput, read_latency, write_latency, queue)
+	metricDim := strings.ToLower(strings.TrimSpace(pCtx.MetricDimension))
+	if metricDim == "" && pCtx.TargetGroup != "" {
+		switch pCtx.TargetGroup {
+		case "IOPS（读+写）", "读写IOPS", "iops", "读IOPS", "写IOPS":
+			metricDim = "iops"
+		case "带宽（读+写）", "读写带宽", "吞吐带宽", "throughput":
+			metricDim = "throughput"
+		case "读时延":
+			metricDim = "read_latency"
+		case "写时延":
+			metricDim = "write_latency"
+		case "队列深度":
+			metricDim = "queue"
+		default:
+			metricDim = "util"
+		}
+	}
+	if metricDim == "" {
+		metricDim = "util"
+	}
+
+	// 3. 生成全盘时序热力图矩阵与分位数概览 (默认 120 桶)
 	var heatmapData *model.ChartHeatmapData
 	if rawTotal > 0 && len(finalDeviceOrder) > 0 {
 		bucketCount := pCtx.BucketCount
@@ -792,29 +808,10 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		avgList := make([]float64, bucketCount)
 		p95List := make([]float64, bucketCount)
 
-		metricDim := strings.ToLower(strings.TrimSpace(pCtx.MetricDimension))
-		if metricDim == "" && pCtx.TargetGroup != "" {
-			switch pCtx.TargetGroup {
-			case "读时延":
-				metricDim = "read_latency"
-			case "写时延":
-				metricDim = "write_latency"
-			case "读IOPS":
-				metricDim = "read_iops"
-			case "写IOPS":
-				metricDim = "write_iops"
-			case "队列深度":
-				metricDim = "queue"
-			default:
-				metricDim = "util"
-			}
-		}
-		if metricDim == "" {
-			metricDim = "util"
-		}
-
 		metricNameMap := map[string]string{
 			"util":          "%util",
+			"iops":          "iops",
+			"throughput":    "throughput",
 			"read_latency":  "r_await",
 			"write_latency": "w_await",
 			"read_iops":     "r/s",
@@ -832,6 +829,35 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 				return 0.0
 			}
 			switch metricDim {
+			case "iops":
+				total := 0.0
+				if s := dMap["r/s"]; i < len(s) {
+					total += s[i]
+				}
+				if s := dMap["w/s"]; i < len(s) {
+					total += s[i]
+				}
+				return total
+			case "throughput":
+				// 优先 rMB/s + wMB/s，若无则 rkB/s + wkB/s 除以 1024
+				if sR := dMap["rMB/s"]; len(sR) > 0 {
+					total := 0.0
+					if i < len(sR) {
+						total += sR[i]
+					}
+					if sW := dMap["wMB/s"]; i < len(sW) {
+						total += sW[i]
+					}
+					return total
+				}
+				totalKB := 0.0
+				if sR := dMap["rkB/s"]; i < len(sR) {
+					totalKB += sR[i]
+				}
+				if sW := dMap["wkB/s"]; i < len(sW) {
+					totalKB += sW[i]
+				}
+				return totalKB / 1024.0
 			case "read_latency":
 				if s := dMap["r_await"]; i < len(s) {
 					return s[i]
@@ -954,11 +980,66 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 	var targetsToGenerate []string
 	viewMode := "heatmap"
 
+	var drillMetrics []string
+	var drillGroupName string
+	var drillGroupUnit string
+	var drillGroupDesc string
+
 	if drillDisk != "" {
-		// 单盘全量指标下钻模式: 一次性生成该盘在日志中存在的全部 9 大核心性能维度
+		// 单盘维度指标下钻模式: 精准生成该盘在当前指标维度下的专属折线
 		isDrilldown = true
 		viewMode = "line"
 		targetsToGenerate = []string{drillDisk}
+
+		switch metricDim {
+		case "iops":
+			drillMetrics = []string{"r/s", "w/s"}
+			drillGroupName = "IOPS（读+写）"
+			drillGroupUnit = "IOPS"
+			drillGroupDesc = fmt.Sprintf("已下钻剖析磁盘 %s 读写 IOPS 指标 (读IOPS与写IOPS)", drillDisk)
+		case "throughput":
+			if finalHeaderSeenCols["rMB/s"] || finalHeaderSeenCols["wMB/s"] {
+				drillMetrics = []string{"rMB/s", "wMB/s"}
+				drillGroupUnit = "MB/s"
+			} else {
+				drillMetrics = []string{"rkB/s", "wkB/s"}
+				drillGroupUnit = "KB/s"
+			}
+			drillGroupName = "带宽（读+写）"
+			drillGroupDesc = fmt.Sprintf("已下钻剖析磁盘 %s 读写吞吐带宽指标", drillDisk)
+		case "read_latency":
+			if finalHeaderSeenCols["r_await"] {
+				drillMetrics = []string{"r_await"}
+			} else {
+				drillMetrics = []string{"await"}
+			}
+			drillGroupName = "读时延"
+			drillGroupUnit = "ms"
+			drillGroupDesc = fmt.Sprintf("已下钻剖析磁盘 %s 读响应时延 (r_await)", drillDisk)
+		case "write_latency":
+			if finalHeaderSeenCols["w_await"] {
+				drillMetrics = []string{"w_await"}
+			} else {
+				drillMetrics = []string{"await"}
+			}
+			drillGroupName = "写时延"
+			drillGroupUnit = "ms"
+			drillGroupDesc = fmt.Sprintf("已下钻剖析磁盘 %s 写响应时延 (w_await)", drillDisk)
+		case "queue":
+			if finalHeaderSeenCols["aqu-sz"] {
+				drillMetrics = []string{"aqu-sz"}
+			} else {
+				drillMetrics = []string{"avgqu-sz"}
+			}
+			drillGroupName = "队列深度"
+			drillGroupUnit = "ops"
+			drillGroupDesc = fmt.Sprintf("已下钻剖析磁盘 %s 队列深度 (aqu-sz)", drillDisk)
+		default: // "util"
+			drillMetrics = []string{"%util"}
+			drillGroupName = "磁盘利用率"
+			drillGroupUnit = "%"
+			drillGroupDesc = fmt.Sprintf("已下钻剖析磁盘 %s 磁盘利用率 (%%util)", drillDisk)
+		}
 	} else if pCtx.ViewMode == "line" || pCtx.TargetGroup == "__all__" {
 		// 显式指定全盘折线图或全量 __all__ 指标
 		targetsToGenerate = finalDeviceOrder
@@ -987,7 +1068,11 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		if devData == nil {
 			continue
 		}
-		for _, metricKey := range defaultIostatMetricOrder {
+		metricsToIterate := defaultIostatMetricOrder
+		if isDrilldown {
+			metricsToIterate = drillMetrics
+		}
+		for _, metricKey := range metricsToIterate {
 			meta, ok := defaultIostatMetricMap[metricKey]
 			if !ok {
 				continue
@@ -1018,8 +1103,7 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 			displayName := fmt.Sprintf("%s %s", dev, meta.Label)
 			sGroup := meta.Group
 			if isDrilldown {
-				// 单盘下钻模式：统一收拢至单个组
-				sGroup = "单盘全量指标"
+				sGroup = drillGroupName
 				displayName = meta.Label
 			}
 
@@ -1039,13 +1123,13 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 
 	var finalGroups []model.ChartGroupMeta
 	if isDrilldown {
-		// 单盘下钻模式：专属单组
+		// 单盘下钻模式：专属单组，精准匹配当前所选维度
 		finalGroups = []model.ChartGroupMeta{
 			{
 				ID:          "disk_drilldown",
-				Name:        "单盘全量指标",
-				Unit:        "",
-				Description: fmt.Sprintf("已下钻剖析磁盘 %s 全部性能指标 (读写IOPS/时延/吞吐/利用率/队列深度)", drillDisk),
+				Name:        drillGroupName,
+				Unit:        drillGroupUnit,
+				Description: drillGroupDesc,
 				ViewMode:    "line",
 			},
 		}

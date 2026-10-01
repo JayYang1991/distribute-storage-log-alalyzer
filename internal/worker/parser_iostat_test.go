@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -299,47 +300,69 @@ func TestNativeIostat_SingleDiskDrilldown(t *testing.T) {
 	}
 
 	parser := &iostatNativeParser{}
-	// 指定对 sdm 进行单盘下钻
-	resp, err := parser.ParseStream(context.Background(), NativeParseContext{
+
+	// Case 1: 默认/util 下钻模式
+	respUtil, err := parser.ParseStream(context.Background(), NativeParseContext{
 		TargetFilePath: logFile,
 		CoreDrilldown:  "sdm",
 	})
 	if err != nil {
-		t.Fatalf("ParseStream drilldown failed: %v", err)
+		t.Fatalf("ParseStream drilldown util failed: %v", err)
+	}
+	if respUtil.ViewMode != "line" {
+		t.Errorf("expected ViewMode line for drilldown, got %s", respUtil.ViewMode)
+	}
+	if respUtil.SelectedCore != "sdm" {
+		t.Errorf("expected SelectedCore sdm, got %s", respUtil.SelectedCore)
+	}
+	if len(respUtil.Groups) != 1 || respUtil.Groups[0].Name != "磁盘利用率" {
+		t.Errorf("expected 1 group '磁盘利用率', got %+v", respUtil.Groups)
+	}
+	if len(respUtil.Series) != 1 || respUtil.Series[0].Metric != "%util" {
+		t.Errorf("expected 1 series '%%util' for util drilldown, got %+v", respUtil.Series)
 	}
 
-	if resp.ViewMode != "line" {
-		t.Errorf("expected ViewMode line for drilldown, got %s", resp.ViewMode)
+	// Case 2: IOPS 维度下钻模式，必须仅包含读IOPS和写IOPS
+	respIOPS, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath:  logFile,
+		CoreDrilldown:   "sdm",
+		MetricDimension: "iops",
+	})
+	if err != nil {
+		t.Fatalf("ParseStream drilldown iops failed: %v", err)
 	}
-	if resp.SelectedCore != "sdm" {
-		t.Errorf("expected SelectedCore sdm, got %s", resp.SelectedCore)
+	if len(respIOPS.Groups) != 1 || respIOPS.Groups[0].Name != "IOPS（读+写）" {
+		t.Errorf("expected 1 group 'IOPS（读+写）', got %+v", respIOPS.Groups)
 	}
-	if len(resp.Groups) != 1 || resp.Groups[0].Name != "单盘全量指标" {
-		t.Errorf("expected 1 group '单盘全量指标', got %+v", resp.Groups)
+	if len(respIOPS.Series) != 2 {
+		t.Errorf("expected exactly 2 series (r/s, w/s) for iops drilldown, got %d", len(respIOPS.Series))
+	}
+	for _, s := range respIOPS.Series {
+		if s.Metric != "r/s" && s.Metric != "w/s" {
+			t.Errorf("unexpected metric %s in iops drilldown", s.Metric)
+		}
+		if s.Group != "IOPS（读+写）" {
+			t.Errorf("expected group 'IOPS（读+写）', got %s", s.Group)
+		}
 	}
 
-	// 验证所有 Series 全部属于 sdm，且包含读写IOPS、时延、util等
-	if len(resp.Series) < 7 {
-		t.Errorf("expected at least 7 metrics for sdm, got %d", len(resp.Series))
+	// Case 3: 读时延维度下钻模式，必须仅包含对应盘读时延
+	respLat, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath:  logFile,
+		CoreDrilldown:   "sdm",
+		MetricDimension: "read_latency",
+	})
+	if err != nil {
+		t.Fatalf("ParseStream drilldown read_latency failed: %v", err)
 	}
-	foundMetrics := make(map[string]bool)
-	for _, s := range resp.Series {
-		if s.Target != "sdm" {
-			t.Errorf("expected all series target sdm, got %s (%s)", s.Target, s.Name)
-		}
-		if s.Group != "单盘全量指标" {
-			t.Errorf("expected series group '单盘全量指标', got %s", s.Group)
-		}
-		foundMetrics[s.Metric] = true
+	if len(respLat.Groups) != 1 || respLat.Groups[0].Name != "读时延" {
+		t.Errorf("expected 1 group '读时延', got %+v", respLat.Groups)
+	}
+	if len(respLat.Series) != 1 || respLat.Series[0].Metric != "r_await" {
+		t.Errorf("expected 1 series 'r_await' for read_latency drilldown, got %+v", respLat.Series)
 	}
 
-	requiredMetrics := []string{"r/s", "w/s", "r_await", "w_await", "%util", "aqu-sz"}
-	for _, m := range requiredMetrics {
-		if !foundMetrics[m] {
-			t.Errorf("missing metric %s for drilled-down sdm", m)
-		}
-	}
-	t.Logf("✔ 单盘下钻测试通过: 成功下钻 sdm，共包含 %d 条专属性能指标，分组统一为 '单盘全量指标'", len(resp.Series))
+	t.Logf("✔ 单盘维度下钻测试全部通过: 各维度下钻严格仅保留对应指标 (util: %%util, iops: r/s+w/s, read_latency: r_await)")
 }
 
 func TestNativeIostat_DeviceFiltering(t *testing.T) {
@@ -406,6 +429,85 @@ func TestNativeIostat_DeviceFiltering(t *testing.T) {
 		t.Errorf("expected only nvme0n1, got: %v", resp2.Heatmap.Cores)
 	}
 	t.Logf("✔ iostat 设备过滤测试成功: 正确阻断 loop*, dm-*，仅保留物理与NVMe设备")
+}
+
+func TestNativeIostat_SixHeatmapDimensionsAndThroughputIOPS(t *testing.T) {
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "iostat_6dims.log")
+
+	var sb strings.Builder
+	sb.WriteString("09/30/2026 10:00:00 AM\n")
+	sb.WriteString("Device:            r/s     w/s     rkB/s     wkB/s   rrqm/s   wrqm/s  %rrqm  %wrqm r_await w_await aqu-sz rareq-sz wareq-sz  svctm  %util\n")
+	sb.WriteString("sda             100.00  400.00   2048.00   4096.00     0.00     0.00   0.00   0.00    1.50    2.50   1.20    20.48    10.24   0.10  35.00\n")
+	sb.WriteString("sdb              50.00   50.00   1024.00   1024.00     0.00     0.00   0.00   0.00    0.80    1.00   0.50    20.48    20.48   0.05  15.00\n")
+
+	if err := os.WriteFile(logPath, []byte(sb.String()), 0644); err != nil {
+		t.Fatalf("failed to write test log: %v", err)
+	}
+
+	parser := &iostatNativeParser{}
+
+	// 1. 验证默认热力图返回的 6 个标准分组
+	respDefault, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath: logPath,
+	})
+	if err != nil {
+		t.Fatalf("ParseStream failed: %v", err)
+	}
+
+	expectedGroupIDs := []string{"iops", "throughput", "read_latency", "write_latency", "disk_util", "queue_depth"}
+	if len(respDefault.Groups) != len(expectedGroupIDs) {
+		t.Fatalf("expected exactly %d groups, got %d: %+v", len(expectedGroupIDs), len(respDefault.Groups), respDefault.Groups)
+	}
+	for i, gid := range expectedGroupIDs {
+		if respDefault.Groups[i].ID != gid {
+			t.Errorf("group %d expected ID %s, got %s", i, gid, respDefault.Groups[i].ID)
+		}
+	}
+
+	// 2. 验证 IOPS 维度热力图聚合 (sda: 100 r/s + 400 w/s = 500 IOPS)
+	respIOPS, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath:  logPath,
+		MetricDimension: "iops",
+		BucketCount:     1,
+	})
+	if err != nil {
+		t.Fatalf("ParseStream iops failed: %v", err)
+	}
+	if respIOPS.Heatmap == nil || len(respIOPS.Heatmap.Matrix) == 0 {
+		t.Fatalf("expected populated heatmap for iops")
+	}
+	// sda IOPS should be 500.00
+	sdaIdx := -1
+	for idx, dev := range respIOPS.Heatmap.Cores {
+		if dev == "sda" {
+			sdaIdx = idx
+			break
+		}
+	}
+	if sdaIdx == -1 {
+		t.Fatalf("sda not found in heatmap cores: %v", respIOPS.Heatmap.Cores)
+	}
+	sdaIOPS := respIOPS.Heatmap.Matrix[sdaIdx][0]
+	if math.Abs(sdaIOPS-500.0) > 0.01 {
+		t.Errorf("expected sda IOPS 500.0, got %.2f", sdaIOPS)
+	}
+
+	// 3. 验证吞吐带宽维度热力图聚合 (sda: 2048 kB/s + 4096 kB/s = 6144 kB/s = 6.00 MB/s)
+	respThroughput, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath:  logPath,
+		MetricDimension: "throughput",
+		BucketCount:     1,
+	})
+	if err != nil {
+		t.Fatalf("ParseStream throughput failed: %v", err)
+	}
+	sdaThroughput := respThroughput.Heatmap.Matrix[sdaIdx][0]
+	if math.Abs(sdaThroughput-6.0) > 0.05 {
+		t.Errorf("expected sda throughput ~6.0 MB/s, got %.2f", sdaThroughput)
+	}
+
+	t.Logf("✔ 6大标准维度与读写合并聚合测试通过: IOPS(500.0) 与 带宽(6.0MB/s) 聚合计算精准无误")
 }
 
 

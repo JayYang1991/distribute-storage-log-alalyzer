@@ -808,11 +808,27 @@ print(json.dumps(result))
       });
     }
 
-    const curGroup = this.activeChartState.currentGroup;
+    let curGroup = this.activeChartState.currentGroup;
+    if (!curGroup && this.activeChartData?.heatmap) {
+      const dim = this.activeChartData.heatmap.metric_dimension || this.activeChartState.metricDimension;
+      const dimToGroup = {
+        "util": "磁盘利用率",
+        "iops": "IOPS（读+写）",
+        "throughput": "带宽（读+写）",
+        "read_latency": "读时延",
+        "write_latency": "写时延",
+        "queue": "队列深度"
+      };
+      if (dimToGroup[dim]) curGroup = dimToGroup[dim];
+    }
 
-    // 渲染各分组药丸（严格支持各核心维度分组，注入专属语义图标）
+    // 渲染各分组药丸（严格支持各核心/各存储维度分组，注入专属语义图标）
     const getGroupIcon = (name) => {
       if (name.includes("利用率") || name.includes("综合")) return "🔥 ";
+      if (name.includes("IOPS")) return "⚡ ";
+      if (name.includes("带宽") || name.includes("吞吐")) return "🚀 ";
+      if (name.includes("时延") || name.includes("延迟")) return "⏱️ ";
+      if (name.includes("队列")) return "📊 ";
       if (name.includes("用户态") || name.includes("应用")) return "🚀 ";
       if (name.includes("内核") || name.includes("中断")) return "⚡ ";
       if (name.includes("I/O") || name.includes("等待") || name.includes("窃取")) return "💾 ";
@@ -859,10 +875,12 @@ print(json.dumps(result))
         "用户态与应用负载": "user",
         "内核系统态与中断": "kernel",
         "I/O等待与虚拟化窃取": "io",
+        "IOPS（读+写）": "iops",
+        "带宽（读+写）": "throughput",
         "读时延": "read_latency",
         "写时延": "write_latency",
-        "读IOPS": "read_iops",
-        "写IOPS": "write_iops",
+        "读IOPS": "iops",
+        "写IOPS": "iops",
         "队列深度": "queue",
       };
       if (dimMap[groupName]) {
@@ -1082,8 +1100,16 @@ print(json.dumps(result))
         if (state.coreDrilldown) {
           drilldownBar.style.display = "flex";
           if (drilldownLabel) {
+            const curDim = state.metricDimension || "util";
+            let dimLabel = "磁盘利用率 (%util)";
+            if (curDim === "iops" || curDim === "read_iops" || curDim === "write_iops") dimLabel = "读写 IOPS (读IOPS与写IOPS)";
+            else if (curDim === "throughput") dimLabel = "读写吞吐带宽";
+            else if (curDim === "read_latency") dimLabel = "读时延 (r_await)";
+            else if (curDim === "write_latency") dimLabel = "写时延 (w_await)";
+            else if (curDim === "queue") dimLabel = "队列深度 (aqu-sz)";
+
             let labelHtml = isDiskMode 
-              ? `已下钻剖析磁盘详细指标: <strong id="chart-drilldown-core-name" style="color: #f1f5f9; font-family: monospace; font-size: 13px;">${this.escape(state.coreDrilldown)}</strong> (展示读写IOPS/时延/吞吐/利用率/队列全部指标)`
+              ? `已下钻剖析磁盘指标: <strong id="chart-drilldown-core-name" style="color: #f1f5f9; font-family: monospace; font-size: 13px;">${this.escape(state.coreDrilldown)}</strong> (展示${dimLabel})`
               : `已下钻剖析单核详细指标: <strong id="chart-drilldown-core-name" style="color: #f1f5f9; font-family: monospace; font-size: 13px;">${this.escape(state.coreDrilldown)}</strong> (一次性展示单核所有指标，便于瓶颈快速归因分析)`;
             if (state.targetTime) {
               labelHtml += ` <span style="margin-left: 8px; color: #38bdf8; background: rgba(56, 189, 248, 0.15); border: 1px solid rgba(56, 189, 248, 0.3); padding: 1px 6px; border-radius: 4px; font-size: 11px;">📍 定位时刻: ${this.escape(state.targetTime)}</span>`;
@@ -1096,8 +1122,8 @@ print(json.dumps(result))
       }
       const isHeatmap = (state.viewMode === "heatmap");
       if (groupTabsBar) {
-        // 在热力图全景模式下，或单盘/单核下钻模式下，或单分组时，彻底隐藏顶层分组药丸栏，杜绝折线图多指标分组残留！
-        groupTabsBar.style.display = (isHeatmap || state.coreDrilldown || !data.groups || data.groups.length <= 1) ? "none" : "flex";
+        // 单盘/单核下钻模式下，或单分组时隐藏顶层分组药丸栏；在多维度热力图时展示分组药丸供用户切换透视维度！
+        groupTabsBar.style.display = (state.coreDrilldown || !data.groups || data.groups.length <= 1) ? "none" : "flex";
       }
       if (top5Btn) {
         // 热力图模式与单盘下钻模式下隐藏 Top 5 按钮 (仅常规多指标折线图时展示)
@@ -1281,6 +1307,7 @@ print(json.dumps(result))
 
   drilldownCore(coreName, targetTime) {
     if (!coreName) return;
+    this.unpinChartTooltip();
     this.activeChartState.coreDrilldown = coreName;
     this.activeChartState.viewMode = "line";
     this.activeChartState.currentGroup = "";
@@ -1288,7 +1315,6 @@ print(json.dumps(result))
     this.activeChartState.searchKeyword = "";
     this.activeChartState.targetTime = targetTime || "";
     this.activeChartState.locatedTimeIndex = -1;
-    this.unpinChartTooltip();
     this.fetchAndRenderChart();
   },
 
@@ -1323,10 +1349,12 @@ print(json.dumps(result))
       "user": "用户态与应用负载",
       "kernel": "内核系统态与中断",
       "io": "I/O等待与虚拟化窃取",
+      "iops": "IOPS（读+写）",
+      "throughput": "带宽（读+写）",
       "read_latency": "读时延",
       "write_latency": "写时延",
-      "read_iops": "读IOPS",
-      "write_iops": "写IOPS",
+      "read_iops": "IOPS（读+写）",
+      "write_iops": "IOPS（读+写）",
       "queue": "队列深度",
     };
     if (groupNameMap[dim]) {
@@ -2692,37 +2720,38 @@ print(json.dumps(result))
       timeEl.innerHTML = `<span style="color: #38bdf8; font-family: monospace; font-weight: 700; font-size: 13px;">${this.escape(coreName)}</span> <span style="font-size: 11px; color: var(--text-dim); margin-left: 4px;">(#${origCoreIdx})</span> <span style="color: var(--text-dim); font-size: 11px; margin-left: 8px;">${this.escape(timeStr)}</span>`;
     }
 
-    let statusBadge = `<span class="badge badge-success" style="font-size: 10px;">健康</span>`;
+    const ds = heatmap.device_summaries ? heatmap.device_summaries[origCoreIdx] : null;
+    const dim = heatmap.metric_dimension || this.activeChartState.metricDimension || "util";
+
+    const normVal = this.getNormalizedHeatmapValue(utilVal, dim, ds);
+    let statusBadge = `<span class="badge badge-success" style="font-size: 10px;">✅ 负载平稳</span>`;
     let valColor = "#10b981";
-    if (utilVal >= 90) {
-      statusBadge = `<span class="badge badge-danger" style="font-size: 10px; font-weight: bold;">🔥 极端满载 (激光线)</span>`;
+    if (normVal >= 90) {
+      statusBadge = `<span class="badge badge-danger" style="font-size: 10px; font-weight: bold;">🔥 极高负荷</span>`;
       valColor = "#ef4444";
-    } else if (utilVal >= 70) {
-      statusBadge = `<span class="badge badge-warning" style="font-size: 10px;">⚠️ 高负荷</span>`;
+    } else if (normVal >= 70) {
+      statusBadge = `<span class="badge badge-warning" style="font-size: 10px;">⚠️ 偏高负荷</span>`;
       valColor = "#f97316";
-    } else if (utilVal >= 40) {
-      statusBadge = `<span class="badge badge-info" style="font-size: 10px;">中度计算</span>`;
+    } else if (normVal >= 40) {
+      statusBadge = `<span class="badge badge-info" style="font-size: 10px;">中度负荷</span>`;
       valColor = "#eab308";
     }
 
-    const ds = heatmap.device_summaries ? heatmap.device_summaries[origCoreIdx] : null;
-
     let metricTitle = "当前核心利用率";
     let valUnit = "%";
-    const dim = heatmap.metric_dimension || this.activeChartState.metricDimension;
     if (ds) {
-      if (dim === "read_latency") {
+      if (dim === "iops" || dim === "read_iops" || dim === "write_iops") {
+        metricTitle = "总读写请求率 (r/s + w/s)";
+        valUnit = "IOPS";
+      } else if (dim === "throughput") {
+        metricTitle = "总读写吞吐带宽";
+        valUnit = "MB/s";
+      } else if (dim === "read_latency") {
         metricTitle = "读响应时延 (r_await)";
         valUnit = "ms";
       } else if (dim === "write_latency") {
         metricTitle = "写响应时延 (w_await)";
         valUnit = "ms";
-      } else if (dim === "read_iops") {
-        metricTitle = "读操作请求率 (r/s)";
-        valUnit = "IOPS";
-      } else if (dim === "write_iops") {
-        metricTitle = "写操作请求率 (w/s)";
-        valUnit = "IOPS";
       } else if (dim === "queue") {
         metricTitle = "请求队列积压深度 (aqu-sz)";
         valUnit = "ops";
@@ -3179,6 +3208,9 @@ print(json.dumps(result))
     this.activeChartState.locatedTimeIndex = targetIdx;
     this.activeChartState.isTooltipPinned = true;
 
+    if (!this.chartLayout) {
+      this.drawBaseChart();
+    }
     const layout = this.chartLayout;
     const n = data.x_axis.data.length;
     const xPos = layout
@@ -3197,6 +3229,78 @@ print(json.dumps(result))
     }
     if (pinBtn) pinBtn.innerText = "📌 已固定";
     if (closeBtn) closeBtn.style.display = "inline-block";
+  },
+
+  getNormalizedHeatmapValue(val, metricDim, ds) {
+    if (!val || val <= 0) return 0;
+
+    // CPU 模式或利用率模式：直接是 0..100 的百分比
+    if (!ds || metricDim === "util" || metricDim === "kernel" || metricDim === "io" || metricDim === "user") {
+      return Math.min(100, Math.max(0, val));
+    }
+
+    // 磁盘专属维度：基于介质类型与物理基线自适应归一化 (0..100)
+    const media = (ds.media_type || "").toLowerCase();
+    const isSSD = media.includes("ssd");
+    const isNVMe = media === "nvme_ssd";
+
+    switch (metricDim) {
+      case "iops":
+      case "read_iops":
+      case "write_iops": {
+        // IOPS 基准饱和参考线 (Red=100分位)：
+        // NVMe SSD: 100,000 IOPS
+        // SATA/SAS SSD: 30,000 IOPS
+        // SAS HDD: 300 IOPS
+        // SATA HDD: 200 IOPS
+        let baseIOPS = 30000;
+        if (isNVMe) baseIOPS = 100000;
+        else if (isSSD) baseIOPS = 30000;
+        else if (media === "sas_hdd") baseIOPS = 300;
+        else if (media === "sata_hdd") baseIOPS = 200;
+        else baseIOPS = 10000;
+
+        return Math.min(100, Math.max(0, (val / baseIOPS) * 100));
+      }
+      case "throughput": {
+        // 吞吐带宽基准参考线 (MB/s)：
+        // NVMe SSD: 2500 MB/s
+        // SAS SSD: 1100 MB/s
+        // SATA SSD: 550 MB/s
+        // HDD: 200 MB/s
+        let baseMB = 550;
+        if (isNVMe) baseMB = 2500;
+        else if (media === "sas_ssd") baseMB = 1100;
+        else if (isSSD) baseMB = 550;
+        else baseMB = 200;
+
+        return Math.min(100, Math.max(0, (val / baseMB) * 100));
+      }
+      case "read_latency":
+      case "write_latency": {
+        // 时延基准参考线 (ms, 超过 CritLatency 即为严重标红)：
+        // NVMe SSD: 10ms
+        // SAS SSD: 20ms
+        // SATA/SAS SSD: 30ms
+        // SAS HDD: 60ms
+        // SATA HDD: 150ms
+        let critLat = 30;
+        if (isNVMe) critLat = 10;
+        else if (media === "sas_ssd") critLat = 20;
+        else if (isSSD) critLat = 30;
+        else if (media === "sas_hdd") critLat = 60;
+        else critLat = 150;
+
+        return Math.min(100, Math.max(0, (val / critLat) * 100));
+      }
+      case "queue": {
+        // 队列深度参考线 (ops)
+        const baseQueue = isNVMe ? 64 : (isSSD ? 32 : 16);
+        return Math.min(100, Math.max(0, (val / baseQueue) * 100));
+      }
+      default:
+        return Math.min(100, Math.max(0, val));
+    }
   },
 
   initHeatmapColorLUT() {
@@ -3273,16 +3377,37 @@ print(json.dumps(result))
     if (plotW <= 10 || plotH <= 10) return;
 
     const n = quantiles.max.length;
+    const dim = this.activeChartData?.heatmap?.metric_dimension || this.activeChartState.metricDimension || "util";
+    const isPercent = (dim === "util" || dim === "kernel" || dim === "io" || dim === "user");
 
-    // 1. 水平参考虚线 (0%, 50%, 100%)
+    let peakY = 100;
+    if (isPercent) {
+      peakY = 100;
+    } else {
+      let maxVal = 0;
+      for (let i = 0; i < n; i++) {
+        if (quantiles.max[i] > maxVal) maxVal = quantiles.max[i];
+      }
+      if (maxVal <= 0) maxVal = 10;
+      peakY = maxVal * 1.15;
+    }
+
+    // 1. 水平参考虚线
     ctx.font = "9px monospace";
     ctx.textAlign = "right";
     ctx.textBaseline = "middle";
     ctx.fillStyle = "#64748b";
 
-    [0, 50, 100].forEach(p => {
-      const y = padding.top + plotH - (p / 100) * plotH;
-      ctx.fillText(`${p}%`, padding.left - 6, y);
+    [0, 0.5, 1.0].forEach(ratio => {
+      const y = padding.top + plotH - ratio * plotH;
+      const tickVal = ratio * peakY;
+      let label = `${Math.round(tickVal)}%`;
+      if (!isPercent) {
+        if (tickVal >= 10000) label = `${(tickVal / 1000).toFixed(0)}k`;
+        else if (tickVal >= 1000) label = `${(tickVal / 1000).toFixed(1)}k`;
+        else label = tickVal.toFixed(tickVal < 10 && tickVal > 0 ? 1 : 0);
+      }
+      ctx.fillText(label, padding.left - 6, y);
 
       ctx.strokeStyle = "rgba(255, 255, 255, 0.05)";
       ctx.lineWidth = 1;
@@ -3294,15 +3419,15 @@ print(json.dumps(result))
 
     // 2. Min ~ Max 离散半透明区域填充
     ctx.beginPath();
-    ctx.moveTo(padding.left, padding.top + plotH - (quantiles.max[0] / 100) * plotH);
+    ctx.moveTo(padding.left, padding.top + plotH - (quantiles.max[0] / peakY) * plotH);
     for (let i = 0; i < n; i++) {
       const x = padding.left + (i / (n - 1 || 1)) * plotW;
-      const y = padding.top + plotH - (quantiles.max[i] / 100) * plotH;
+      const y = padding.top + plotH - (quantiles.max[i] / peakY) * plotH;
       ctx.lineTo(x, y);
     }
     for (let i = n - 1; i >= 0; i--) {
       const x = padding.left + (i / (n - 1 || 1)) * plotW;
-      const y = padding.top + plotH - (quantiles.min[i] / 100) * plotH;
+      const y = padding.top + plotH - (quantiles.min[i] / peakY) * plotH;
       ctx.lineTo(x, y);
     }
     ctx.closePath();
@@ -3315,7 +3440,7 @@ print(json.dumps(result))
     ctx.beginPath();
     for (let i = 0; i < n; i++) {
       const x = padding.left + (i / (n - 1 || 1)) * plotW;
-      const y = padding.top + plotH - (quantiles.min[i] / 100) * plotH;
+      const y = padding.top + plotH - (quantiles.min[i] / peakY) * plotH;
       if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     }
     ctx.stroke();
@@ -3326,7 +3451,7 @@ print(json.dumps(result))
     ctx.beginPath();
     for (let i = 0; i < n; i++) {
       const x = padding.left + (i / (n - 1 || 1)) * plotW;
-      const y = padding.top + plotH - (quantiles.avg[i] / 100) * plotH;
+      const y = padding.top + plotH - (quantiles.avg[i] / peakY) * plotH;
       if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     }
     ctx.stroke();
@@ -3337,7 +3462,7 @@ print(json.dumps(result))
     ctx.beginPath();
     for (let i = 0; i < n; i++) {
       const x = padding.left + (i / (n - 1 || 1)) * plotW;
-      const y = padding.top + plotH - (quantiles.p95[i] / 100) * plotH;
+      const y = padding.top + plotH - (quantiles.p95[i] / peakY) * plotH;
       if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     }
     ctx.stroke();
@@ -3348,7 +3473,7 @@ print(json.dumps(result))
     ctx.beginPath();
     for (let i = 0; i < n; i++) {
       const x = padding.left + (i / (n - 1 || 1)) * plotW;
-      const y = padding.top + plotH - (quantiles.max[i] / 100) * plotH;
+      const y = padding.top + plotH - (quantiles.max[i] / peakY) * plotH;
       if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     }
     ctx.stroke();
@@ -3420,6 +3545,7 @@ print(json.dumps(result))
 
     const lut = this.initHeatmapColorLUT();
     const matrix = heatmap.matrix;
+    const metricDim = heatmap.metric_dimension || this.activeChartState.metricDimension || "util";
 
     // 1. 快速批量渲染热力图矩阵单元格
     for (let r = 0; r < rows; r++) {
@@ -3427,11 +3553,13 @@ print(json.dumps(result))
       const rowY = padding.top + r * cellH;
       const rowData = matrix[origCoreIdx];
       if (!rowData) continue;
+      const ds = heatmap.device_summaries ? heatmap.device_summaries[origCoreIdx] : null;
 
       for (let c = 0; c < cols; c++) {
         const val = rowData[c] || 0;
         const colX = padding.left + c * cellW;
-        const colorIdx = Math.min(100, Math.max(0, Math.round(val)));
+        const normVal = this.getNormalizedHeatmapValue(val, metricDim, ds);
+        const colorIdx = Math.min(100, Math.max(0, Math.round(normVal)));
         ctx.fillStyle = lut[colorIdx];
         ctx.fillRect(colX, rowY, Math.ceil(cellW), Math.ceil(cellH));
       }
