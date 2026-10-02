@@ -258,23 +258,33 @@ func extractSuggestion(conclusion, explicitSuggestion string, mappings map[strin
 }
 
 func main() {
-	inputFlag := flag.String("i", "", "输入诊断规则 JSON 文件路径 (如 testdata/test_diagnose_rules.json)")
-	inputLong := flag.String("input", "", "输入诊断规则 JSON 文件路径")
-	outputFlag := flag.String("o", "", "输出目标 CSV / JSON 文件路径 (默认同名 .csv)")
-	outputLong := flag.String("output", "", "输出目标文件路径")
-	noiseOutputFlag := flag.String("on", "", "误报过滤规则输出目标路径 (默认: <输出名>_noise.<format>)")
-	noiseOutputLong := flag.String("noise-output", "", "误报过滤规则输出目标路径")
-	typeFlag := flag.String("t", "all", "转换类型: all(全部), diagnose(仅诊断规则), noise(仅误报过滤规则)")
-	typeLong := flag.String("type", "all", "转换类型: all, diagnose, noise")
-	storageTypeFlag := flag.String("s", "", "默认适用组件分类 (如 BLOCK, INDEX, Generic)")
-	storageTypeLong := flag.String("storage-type", "", "默认适用组件分类")
-	filePatternFlag := flag.String("f", "*", "默认作用日志文件模式 (默认: *)")
-	filePatternLong := flag.String("file-pattern", "*", "默认作用日志文件模式")
-	noiseMatchTypeFlag := flag.String("noise-match-type", "regex", "误报过滤规则匹配类型: regex, exact, contains, prefix, normalized")
-	formatFlag := flag.String("format", "csv", "输出格式: csv 或 json")
-	bomFlag := flag.Bool("bom", true, "输出 CSV 时是否添加 UTF-8 BOM 头以适配 Windows Excel")
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
 
-	flag.Parse()
+func run(args []string) error {
+	fs := flag.NewFlagSet("convert_rules", flag.ContinueOnError)
+	inputFlag := fs.String("i", "", "输入诊断规则 JSON 文件路径 (如 testdata/test_diagnose_rules.json)")
+	inputLong := fs.String("input", "", "输入诊断规则 JSON 文件路径")
+	outputFlag := fs.String("o", "", "输出目标 CSV / JSON 文件路径 (默认同名 .csv)")
+	outputLong := fs.String("output", "", "输出目标文件路径")
+	noiseOutputFlag := fs.String("on", "", "误报过滤规则输出目标路径 (默认: <输出名>_noise.<format>)")
+	noiseOutputLong := fs.String("noise-output", "", "误报过滤规则输出目标路径")
+	typeFlag := fs.String("t", "all", "转换类型: all(全部), diagnose(仅诊断规则), noise(仅误报过滤规则)")
+	typeLong := fs.String("type", "all", "转换类型: all, diagnose, noise")
+	storageTypeFlag := fs.String("s", "", "默认适用组件分类 (如 BLOCK, INDEX, Generic)")
+	storageTypeLong := fs.String("storage-type", "", "默认适用组件分类")
+	filePatternFlag := fs.String("f", "*", "默认作用日志文件模式 (默认: *)")
+	filePatternLong := fs.String("file-pattern", "*", "默认作用日志文件模式")
+	noiseMatchTypeFlag := fs.String("noise-match-type", "regex", "误报过滤规则匹配类型: regex, exact, contains, prefix, normalized")
+	formatFlag := fs.String("format", "csv", "输出格式: csv 或 json")
+	bomFlag := fs.Bool("bom", true, "输出 CSV 时是否添加 UTF-8 BOM 头以适配 Windows Excel")
+
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
 
 	inputFile := *inputFlag
 	if inputFile == "" {
@@ -283,7 +293,7 @@ func main() {
 	if inputFile == "" {
 		fmt.Fprintln(os.Stderr, "错误: 必须通过 -i 或 -input 指定输入的规则 JSON 文件路径")
 		fmt.Fprintln(os.Stderr, "示例: go run tools/convert_rules.go -i testdata/test_diagnose_rules.json -o testdata/rules.csv")
-		os.Exit(1)
+		return fmt.Errorf("必须通过 -i 或 -input 指定输入的规则 JSON 文件路径")
 	}
 
 	outputFile := *outputFlag
@@ -321,7 +331,7 @@ func main() {
 	rawBytes, err := os.ReadFile(inputFile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "读取规则文件失败: %v\n", err)
-		os.Exit(1)
+		return fmt.Errorf("读取规则文件失败: %w", err)
 	}
 
 	// 移除 UTF-8 BOM (如果存在)
@@ -373,7 +383,7 @@ func main() {
 	if !hasDiagnose && !hasNoise {
 		fmt.Fprintf(os.Stderr, "❌ 未能从 %s 中解析出有效的内容 (有效诊断规则数: %d, 排除模式数: %d, 转换目标模式: %s)\n",
 			inputFile, len(rawRules), len(rawSettings.UnmatchedLogExcludePatterns), targetType)
-		os.Exit(1)
+		return fmt.Errorf("未能从 %s 中解析出有效的内容", inputFile)
 	}
 
 	// 1. 转换诊断规则
@@ -576,7 +586,7 @@ func main() {
 			f, err := os.Create(diagOut)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "创建诊断规则输出文件失败: %v\n", err)
-				os.Exit(1)
+				return fmt.Errorf("创建诊断规则输出文件失败: %w", err)
 			}
 			defer f.Close()
 			enc := json.NewEncoder(f)
@@ -587,7 +597,7 @@ func main() {
 			f, err := os.Create(diagOut)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "创建诊断规则输出文件失败: %v\n", err)
-				os.Exit(1)
+				return fmt.Errorf("创建诊断规则输出文件失败: %w", err)
 			}
 			defer f.Close()
 			if *bomFlag {
@@ -622,7 +632,7 @@ func main() {
 			f, err := os.Create(noiseOut)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "创建误报规则输出文件失败: %v\n", err)
-				os.Exit(1)
+				return fmt.Errorf("创建误报规则输出文件失败: %w", err)
 			}
 			defer f.Close()
 			enc := json.NewEncoder(f)
@@ -633,7 +643,7 @@ func main() {
 			f, err := os.Create(noiseOut)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "创建误报规则输出文件失败: %v\n", err)
-				os.Exit(1)
+				return fmt.Errorf("创建误报规则输出文件失败: %w", err)
 			}
 			defer f.Close()
 			if *bomFlag {
@@ -684,6 +694,7 @@ func main() {
 		fmt.Printf("  2. 误报过滤规则: 打开 Web 界面 -> 【误报与假告警过滤日志库】 -> 点击【批量导入规则】选择 %s\n", noiseOut)
 	}
 	fmt.Println()
+	return nil
 }
 
 func min(a, b int) int {

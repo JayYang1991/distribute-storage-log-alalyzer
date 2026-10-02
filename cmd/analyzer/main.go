@@ -65,7 +65,15 @@ func printHelp() {
 }
 
 func runManager(args []string) {
-	fs := flag.NewFlagSet("manager", flag.ExitOnError)
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	if err := runManagerWithContext(ctx, args); err != nil {
+		log.Fatalf("管理组件启动失败: %v", err)
+	}
+}
+
+func runManagerWithContext(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("manager", flag.ContinueOnError)
 	port := fs.Int("port", 8080, "管理节点 HTTP 监听端口")
 	host := fs.String("host", "0.0.0.0", "监听地址")
 	dataDir := fs.String("data-dir", "./data", "数据存储与用户隔离根目录")
@@ -80,7 +88,9 @@ func runManager(args []string) {
 	vip := fs.String("vip", "", "高可用虚拟 IP (例如 192.168.1.200/24)")
 	vipInterface := fs.String("vip-interface", "", "虚拟 IP 绑定网卡 (默认自动探测)")
 	gatewayIP := fs.String("gateway-ip", "", "默认网关 IP (用于防脑裂自检，默认自动探测)")
-	_ = fs.Parse(args)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
 
 	cfg := config.DefaultConfig()
 	cfg.Role = "manager"
@@ -104,7 +114,7 @@ func runManager(args []string) {
 
 	st, err := store.NewStore(cfg)
 	if err != nil {
-		log.Fatalf("初始化数据存储引擎失败: %v", err)
+		return fmt.Errorf("初始化数据存储引擎失败: %w", err)
 	}
 	defer st.Close()
 
@@ -128,9 +138,6 @@ func runManager(args []string) {
 	}
 	_ = st.SaveNode(mgrNode)
 
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
-
 	staticFS := web.GetFileSystem()
 	server := manager.NewServer(cfg, st, staticFS)
 
@@ -149,13 +156,19 @@ func runManager(args []string) {
 	fmt.Printf(" 默认管理员初始账号: %s / %s\n", cfg.InitialAdmin.Username, cfg.InitialAdmin.Password)
 	fmt.Println("==================================================================")
 
-	if err := server.Start(ctx); err != nil {
-		log.Fatalf("管理组件启动失败: %v", err)
-	}
+	return server.Start(ctx)
 }
 
 func runWorker(args []string) {
-	fs := flag.NewFlagSet("worker", flag.ExitOnError)
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	if err := runWorkerWithContext(ctx, args); err != nil {
+		log.Fatalf("业务组件启动失败: %v", err)
+	}
+}
+
+func runWorkerWithContext(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("worker", flag.ContinueOnError)
 	port := fs.Int("port", 8081, "业务节点 HTTP 监听端口")
 	host := fs.String("host", "0.0.0.0", "监听地址")
 	managerURL := fs.String("manager-url", "http://127.0.0.1:8080", "管理节点访问 URL")
@@ -163,7 +176,9 @@ func runWorker(args []string) {
 	nodeName := fs.String("node-name", "", "节点名称 (默认主机名)")
 	advertiseIP := fs.String("advertise-ip", "", "业务节点对外 IP (默认自动探测)")
 	dataDir := fs.String("data-dir", "./worker_data", "工作数据目录")
-	_ = fs.Parse(args)
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
 
 	cfg := config.DefaultConfig()
 	cfg.Role = "worker"
@@ -183,9 +198,6 @@ func runWorker(args []string) {
 		cfg.NodeName = *nodeName
 	}
 
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancel()
-
 	agent := worker.NewAgent(cfg)
 
 	fmt.Println("==================================================================")
@@ -195,7 +207,5 @@ func runWorker(args []string) {
 	fmt.Printf(" 目标管理节点 URL: %s\n", cfg.ManagerURL)
 	fmt.Println("==================================================================")
 
-	if err := agent.Start(ctx); err != nil {
-		log.Fatalf("业务组件启动失败: %v", err)
-	}
+	return agent.Start(ctx)
 }

@@ -19,4 +19,4 @@ __pycache__/
 *.pyc
 
 # Go executable
-analyzer
+/analyzer

@@ -11,9 +11,6 @@ var staticFS embed.FS
 
 // GetFileSystem 获取内嵌的 HTTP 静态文件系统
 func GetFileSystem() http.FileSystem {
-	sub, err := fs.Sub(staticFS, "static")
-	if err != nil {
-		panic(err)
-	}
+	sub, _ := fs.Sub(staticFS, "static")
 	return http.FS(sub)
 }
