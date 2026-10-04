@@ -1734,6 +1734,8 @@ func startMockSSHServer(t *testing.T) (string, int, func()) {
 									_, _ = ch.Write([]byte("ok\n"))
 								}
 								_, _ = ch.SendRequest("exit-status", false, []byte{0, 0, 0, 0})
+								_ = ch.CloseWrite()
+								time.Sleep(5 * time.Millisecond)
 								_ = ch.Close()
 							default:
 								_ = req.Reply(false, nil)

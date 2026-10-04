@@ -3,6 +3,9 @@ package ai
 import (
 	"context"
 	"fmt"
+	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -177,14 +180,25 @@ func (s *Service) StreamAnalyzeReport(ctx context.Context, rep *model.DiagnosisR
 
 // StreamAnalyzeReportForUser 执行针对特定用户配置与报告的流式 AI 诊断 (多租户配置隔离)
 func (s *Service) StreamAnalyzeReportForUser(ctx context.Context, username string, rep *model.DiagnosisReport, onChunk StreamCallback) (*model.AIAnalysisResult, error) {
+	var anomalies []model.MetricAnomaly
+	if s.store != nil && rep != nil && rep.ArchiveID != "" {
+		if arc, err := s.store.GetArchive(rep.ArchiveID); err == nil && arc != nil && arc.ExtractPath != "" {
+			anomalies = s.scanMetricAnomalies(arc.ExtractPath)
+		}
+	}
+	return s.StreamAnalyzeReportWithOptions(ctx, username, rep, anomalies, onChunk)
+}
+
+// StreamAnalyzeReportWithOptions 结合关联指标毛刺执行流式 AI 诊断
+func (s *Service) StreamAnalyzeReportWithOptions(ctx context.Context, username string, rep *model.DiagnosisReport, anomalies []model.MetricAnomaly, onChunk StreamCallback) (*model.AIAnalysisResult, error) {
 	client, cfg := s.getClientForUser(username)
 
 	s.mu.RLock()
 	assembler := s.assembler
 	s.mu.RUnlock()
 
-	// 1. 装配高纯度上下文与 Prompt
-	asm := assembler.Assemble(rep)
+	// 1. 装配高纯度上下文与 Prompt (集成指标毛刺与缓存友好结构)
+	asm := assembler.AssembleWithOptions(rep, anomalies)
 
 	var fullOutput strings.Builder
 	streamWrapper := func(chunk string) error {
@@ -197,16 +211,29 @@ func (s *Service) StreamAnalyzeReportForUser(ctx context.Context, username strin
 
 	rawMarkdown := fullOutput.String()
 
+	// 读取真实 Token 统计与 Prompt Cache 命中指标
+	usage := client.GetLastUsage()
+	promptTokens := len(asm.Prompt) / 4
+	if usage.PromptTokens > 0 {
+		promptTokens = usage.PromptTokens
+	}
+	completionTokens := len(rawMarkdown) / 4
+	if usage.CompletionTokens > 0 {
+		completionTokens = usage.CompletionTokens
+	}
+
 	// 构造持久化分析结果
 	result := &model.AIAnalysisResult{
 		Status:           "completed",
 		ModelName:        cfg.Model,
 		BrokenStage:      asm.BrokenStage,
 		IgnoredNoises:    asm.IgnoredNoises,
+		MetricAnomalies:  anomalies,
+		CacheHitTokens:   usage.PromptCacheHitTokens,
 		RawMarkdown:      rawMarkdown,
 		AnalyzedAt:       time.Now(),
-		PromptTokens:     len(asm.Prompt) / 4,
-		CompletionTokens: len(rawMarkdown) / 4,
+		PromptTokens:     promptTokens,
+		CompletionTokens: completionTokens,
 	}
 
 	if err != nil {
@@ -244,6 +271,31 @@ func (s *Service) StreamAnalyzeReportForUser(ctx context.Context, username strin
 
 	_ = startTime // 预留指标采集
 	return result, nil
+}
+
+// scanMetricAnomalies 遍历日志归档解压目录扫描潜在的指标时序突变 (如 iostat 瓶颈)
+func (s *Service) scanMetricAnomalies(extractPath string) []model.MetricAnomaly {
+	var results []model.MetricAnomaly
+	if extractPath == "" {
+		return results
+	}
+	_ = filepath.Walk(extractPath, func(path string, info os.FileInfo, err error) error {
+		if err != nil || info == nil || info.IsDir() {
+			return nil
+		}
+		name := strings.ToLower(info.Name())
+		if strings.Contains(name, "iostat") {
+			spikes, err := ExtractCriticalSpikesFromFile(path, 10)
+			if err == nil && len(spikes) > 0 {
+				results = append(results, spikes...)
+			}
+			if len(results) >= 20 {
+				return io.EOF
+			}
+		}
+		return nil
+	})
+	return results
 }
 
 // StreamCopilotChat 触发交互式多轮排障 Copilot 问答 (兼容老接口)

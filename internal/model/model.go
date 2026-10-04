@@ -1282,6 +1282,17 @@ type AICopilotMessage struct {
 	Timestamp time.Time `json:"timestamp"` // 发送时间
 }
 
+// MetricAnomaly 描述特定时段内的底层硬件/系统指标突变区段 (用于多模态时空对齐)
+type MetricAnomaly struct {
+	Timestamp  string  `json:"timestamp"`   // 突变发生时段 (如 "2026-10-02 00:15:30")
+	Device     string  `json:"device"`      // 异常设备名 (如 "/dev/sdb")
+	MetricType string  `json:"metric_type"` // "await", "%util", "retrans_rate"
+	PeakValue  float64 `json:"peak_value"`  // 突变峰值
+	Baseline   float64 `json:"baseline"`    // 正常基线值
+	Unit       string  `json:"unit"`        // 单位 (ms, %)
+	Severity   string  `json:"severity"`    // CRITICAL / WARN
+}
+
 // AIAnalysisResult 大模型深度根因与传播链推导结果
 type AIAnalysisResult struct {
 	Status           string            `json:"status"`                      // analyzing, completed, failed
@@ -1296,6 +1307,8 @@ type AIAnalysisResult struct {
 	RawMarkdown      string            `json:"raw_markdown"`                // 生成的完整 Markdown 报告
 	PromptTokens     int               `json:"prompt_tokens"`               // 消耗的 Prompt Token 数
 	CompletionTokens int               `json:"completion_tokens"`           // 消耗的输出 Token 数
+	CacheHitTokens   int               `json:"cache_hit_tokens,omitempty"`   // Prompt Caching 命中的 Token 数量
+	MetricAnomalies  []MetricAnomaly   `json:"metric_anomalies,omitempty"`  // 对齐抽取的底层指标异动
 	AnalyzedAt       time.Time         `json:"analyzed_at"`                 // 分析完成时间
 }
 

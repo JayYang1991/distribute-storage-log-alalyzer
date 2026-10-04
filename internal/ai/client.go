@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"dist-log-analyzer/internal/model"
@@ -24,10 +25,34 @@ type LLMClient interface {
 	StreamChat(ctx context.Context, prompt string, asm AssemblyResult, onChunk StreamCallback) error
 }
 
+// TokenUsage 大模型单次推理 Token 消耗与缓存命中统计
+type TokenUsage struct {
+	PromptTokens        int `json:"prompt_tokens"`
+	CompletionTokens    int `json:"completion_tokens"`
+	TotalTokens         int `json:"total_tokens"`
+	PromptCacheHitTokens int `json:"prompt_cache_hit_tokens"`
+}
+
 // Client 统一大模型流式通信客户端
 type Client struct {
 	cfg        model.AIConfig
 	httpClient *http.Client
+	usageMu    sync.RWMutex
+	lastUsage  TokenUsage
+}
+
+// GetLastUsage 获取最近一次调用的 Token 消耗与缓存命中详情
+func (c *Client) GetLastUsage() TokenUsage {
+	c.usageMu.RLock()
+	defer c.usageMu.RUnlock()
+	return c.lastUsage
+}
+
+// setLastUsage 记录 Token 消耗统计
+func (c *Client) setLastUsage(u TokenUsage) {
+	c.usageMu.Lock()
+	c.lastUsage = u
+	c.usageMu.Unlock()
 }
 
 // NewClient 实例化 LLMClient
@@ -73,16 +98,24 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 		modelName = "deepseek-r1:70b"
 	}
 
-	systemPrompt := strings.TrimSpace(asm.SystemPrompt)
+	systemPrompt := strings.TrimSpace(asm.StaticSystemPrompt)
+	if systemPrompt == "" {
+		systemPrompt = strings.TrimSpace(asm.SystemPrompt)
+	}
 	if systemPrompt == "" {
 		systemPrompt = "你是一位专注于企业自研分布式系统故障分析的顶级内核专家与SRE架构师。"
+	}
+
+	userPrompt := strings.TrimSpace(asm.DynamicUserPrompt)
+	if userPrompt == "" {
+		userPrompt = strings.TrimSpace(prompt)
 	}
 
 	payload := map[string]interface{}{
 		"model": modelName,
 		"messages": []map[string]string{
 			{"role": "system", "content": systemPrompt},
-			{"role": "user", "content": prompt},
+			{"role": "user", "content": userPrompt},
 		},
 		"stream":            true,
 		"temperature":       0.2, // 保持高度确定性与严谨性
@@ -200,12 +233,26 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 					ReasoningContent string `json:"reasoning_content"`
 					Reasoning        string `json:"reasoning"`
 				} `json:"message"` // Ollama 原生 chat 字段
+				Usage *struct {
+					PromptTokens         int `json:"prompt_tokens"`
+					CompletionTokens     int `json:"completion_tokens"`
+					TotalTokens          int `json:"total_tokens"`
+					PromptCacheHitTokens int `json:"prompt_cache_hit_tokens"`
+				} `json:"usage"`
 				Error *struct {
 					Message string `json:"message"`
 				} `json:"error"`
 			}
 
 			if err := json.Unmarshal([]byte(data), &sseResp); err == nil {
+				if sseResp.Usage != nil {
+					c.setLastUsage(TokenUsage{
+						PromptTokens:         sseResp.Usage.PromptTokens,
+						CompletionTokens:     sseResp.Usage.CompletionTokens,
+						TotalTokens:          sseResp.Usage.TotalTokens,
+						PromptCacheHitTokens: sseResp.Usage.PromptCacheHitTokens,
+					})
+				}
 				if sseResp.Error != nil && sseResp.Error.Message != "" {
 					errMsg := sseResp.Error.Message
 					if strings.Contains(errMsg, "Client.Timeout") ||
@@ -304,11 +351,25 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 					Text string `json:"text"`
 				} `json:"choices"`
 				Response string `json:"response"`
+				Usage    *struct {
+					PromptTokens         int `json:"prompt_tokens"`
+					CompletionTokens     int `json:"completion_tokens"`
+					TotalTokens          int `json:"total_tokens"`
+					PromptCacheHitTokens int `json:"prompt_cache_hit_tokens"`
+				} `json:"usage"`
 				Error    *struct {
 					Message string `json:"message"`
 				} `json:"error"`
 			}
 			if err := json.Unmarshal([]byte(rawStr), &nonStreamResp); err == nil {
+				if nonStreamResp.Usage != nil {
+					c.setLastUsage(TokenUsage{
+						PromptTokens:         nonStreamResp.Usage.PromptTokens,
+						CompletionTokens:     nonStreamResp.Usage.CompletionTokens,
+						TotalTokens:          nonStreamResp.Usage.TotalTokens,
+						PromptCacheHitTokens: nonStreamResp.Usage.PromptCacheHitTokens,
+					})
+				}
 				if nonStreamResp.Error != nil && nonStreamResp.Error.Message != "" {
 					errMsg := nonStreamResp.Error.Message
 					if strings.Contains(errMsg, "Client.Timeout") ||

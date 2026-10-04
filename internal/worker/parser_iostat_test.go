@@ -510,4 +510,57 @@ func TestNativeIostat_SixHeatmapDimensionsAndThroughputIOPS(t *testing.T) {
 	t.Logf("✔ 6大标准维度与读写合并聚合测试通过: IOPS(500.0) 与 带宽(6.0MB/s) 聚合计算精准无误")
 }
 
+func TestExtractCriticalSpikes(t *testing.T) {
+	sampleIostat := `
+Linux 5.15.0-generic (node-1) 	10/02/2026 	_x86_64_	(32 CPU)
+
+Time: 00:15:30
+Device            r/s     w/s     rkB/s     wkB/s   rrqm/s   wrqm/s  %rrqm  %wrqm r_await w_await aqu-sz rareq-sz wareq-sz  svctm  %util
+sda             10.00   20.00    512.00   1024.00     0.00     0.00   0.00   0.00    0.10    0.20   0.05    16.00    16.00   0.05  15.00
+sdb            100.00  300.00   4096.00  16384.00     0.00     0.00   0.00   0.00 4820.00 5200.00  88.50    16.00    16.00   0.50  99.80
+
+Time: 00:15:35
+Device            r/s     w/s     rkB/s     wkB/s   rrqm/s   wrqm/s  %rrqm  %wrqm r_await w_await aqu-sz rareq-sz wareq-sz  svctm  %util
+sda             12.00   22.00    512.00   1024.00     0.00     0.00   0.00   0.00    0.12    0.22   0.05    16.00    16.00   0.05  18.00
+sdb             80.00  250.00   3072.00  12288.00     0.00     0.00   0.00   0.00  620.00  750.00  12.50    16.00    16.00   0.20  96.50
+`
+	spikes, err := ExtractCriticalSpikesFromReader(strings.NewReader(sampleIostat), 5)
+	if err != nil {
+		t.Fatalf("ExtractCriticalSpikesFromReader failed: %v", err)
+	}
+	if len(spikes) == 0 {
+		t.Fatal("expected anomalies detected, got 0")
+	}
+
+	foundAwait := false
+	foundUtil := false
+	for _, s := range spikes {
+		if s.Device == "/dev/sdb" && s.MetricType == "await" && s.PeakValue >= 4000 {
+			foundAwait = true
+		}
+		if s.Device == "/dev/sdb" && s.MetricType == "%util" && s.PeakValue >= 99.0 {
+			foundUtil = true
+		}
+	}
+	if !foundAwait || !foundUtil {
+		t.Errorf("expected await and util spikes for /dev/sdb, got: %+v", spikes)
+	}
+
+	// Test file version
+	tmpFile := filepath.Join(t.TempDir(), "test_iostat_spikes.log")
+	if err := os.WriteFile(tmpFile, []byte(sampleIostat), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fileSpikes, err := ExtractCriticalSpikesFromFile(tmpFile, 3)
+	if err != nil || len(fileSpikes) == 0 {
+		t.Fatalf("ExtractCriticalSpikesFromFile failed: %v", err)
+	}
+
+	// Test non-existent file
+	if _, err := ExtractCriticalSpikesFromFile("/nonexistent/file.log", 3); err == nil {
+		t.Error("expected error for non-existent file")
+	}
+}
+
+
 
