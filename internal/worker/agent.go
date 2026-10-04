@@ -76,8 +76,11 @@ func (a *Agent) Start(ctx context.Context) error {
 
 	addr := fmt.Sprintf("%s:%d", a.cfg.ListenHost, a.cfg.Port)
 	a.server = &http.Server{
-		Addr:    addr,
-		Handler: mux,
+		Addr:              addr,
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
 
 	log.Printf("[Worker Agent] 启动监听: %s (NodeID: %s, 磁盘存储目录: %s)", addr, a.nodeID, a.cfg.DataDir)

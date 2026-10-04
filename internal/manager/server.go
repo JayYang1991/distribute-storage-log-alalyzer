@@ -1,0 +1,340 @@
+package manager
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"dist-log-analyzer/internal/ai"
+	"dist-log-analyzer/internal/config"
+	"dist-log-analyzer/internal/rules"
+	"dist-log-analyzer/internal/store"
+)
+
+type SessionInfo struct {
+	Username  string    `json:"username"`
+	Role      string    `json:"role"`
+	CreatedAt time.Time `json:"created_at"`
+	ExpiresAt time.Time `json:"expires_at"`
+}
+
+type Server struct {
+	cfg                 *config.Config
+	store               *store.Store
+	scheduler           *Scheduler
+	ha                  *HAManager
+	aiSvc               *ai.Service
+	sessions            sync.Map // token -> SessionInfo (兼容量化兼容 string)
+	server              *http.Server
+	staticFS            http.FileSystem
+	httpClient          *http.Client
+	controlClient       *http.Client // 控制面轻量调用客户端 (15秒超时)
+	searchRequestsTotal uint64
+	searchLatencySumMs  uint64
+}
+
+func NewServer(cfg *config.Config, s *store.Store, staticFS http.FileSystem) *Server {
+	transport := &http.Transport{
+		MaxIdleConns:        200,
+		MaxIdleConnsPerHost: 50,
+		IdleConnTimeout:     90 * time.Second,
+	}
+
+	controlTransport := &http.Transport{
+		MaxIdleConns:        100,
+		MaxIdleConnsPerHost: 20,
+		IdleConnTimeout:     60 * time.Second,
+	}
+
+	aiService, err := ai.NewService(s, cfg.AI)
+	if err != nil {
+		log.Printf("⚠️ 初始化 AI 智能服务失败: %v", err)
+	}
+
+	srv := &Server{
+		cfg:       cfg,
+		store:     s,
+		scheduler: NewScheduler(s, cfg.ClusterToken),
+		ha:        NewHAManager(cfg, s),
+		aiSvc:     aiService,
+		staticFS:  staticFS,
+		httpClient: &http.Client{
+			Transport: transport,
+			Timeout:   30 * time.Minute,
+		},
+		controlClient: &http.Client{
+			Transport: controlTransport,
+			Timeout:   15 * time.Second,
+		},
+	}
+	// 清理已废弃的旧预置规则 (Ceph, HDFS, MinIO 以及原 DistributedSystem 专用规则，仅保留 Generic 通用规则)
+	if existingRules, err := s.ListRules(); err == nil {
+		for _, er := range existingRules {
+			if strings.EqualFold(er.StorageType, "DistributedSystem") ||
+				strings.EqualFold(er.StorageType, "Ceph") ||
+				strings.EqualFold(er.StorageType, "HDFS") ||
+				strings.EqualFold(er.StorageType, "MinIO") ||
+				strings.EqualFold(er.StorageType, "GlusterFS") ||
+				strings.HasPrefix(er.ID, "rule_dist_") ||
+				strings.HasPrefix(er.ID, "rule_ceph_") ||
+				strings.HasPrefix(er.ID, "rule_hdfs_") ||
+				strings.HasPrefix(er.ID, "rule_minio_") {
+				_ = s.DeleteRule(er.ID)
+			}
+		}
+	}
+
+	// 初始化或增量补充内置通用分布式系统预设规则 (自动平滑迁移已有规则的限定范围、5层架构分层与因果角色)
+	for _, r := range rules.DefaultPresets() {
+		existing, _ := s.GetRule(r.ID)
+		if existing == nil {
+			_ = s.SaveRule(r)
+		} else {
+			updated := false
+			if existing.FilePathPattern == "" && r.FilePathPattern != "" {
+				existing.FilePathPattern = r.FilePathPattern
+				updated = true
+			}
+			if existing.Layer <= 0 && r.Layer > 0 {
+				existing.Layer = r.Layer
+				updated = true
+			}
+			if existing.Role == "" && r.Role != "" {
+				existing.Role = r.Role
+				updated = true
+			}
+			if updated {
+				_ = s.SaveRule(existing)
+			}
+		}
+	}
+	return srv
+}
+
+func (s *Server) Start(ctx context.Context) error {
+	// 启动 HA 状态机与数据同步
+	s.ha.Start(ctx)
+
+	// 启动业务计算节点心跳存活与自动故障告警监控协程
+	go s.startNodeHealthAndAlarmMonitor(ctx)
+
+	// 启动登录会话后台过期清理协程 (24h 过期)
+	go s.startSessionCleanup(ctx)
+
+	mux := http.NewServeMux()
+
+	// 静态前端文件托管
+	if s.staticFS != nil {
+		fileServer := http.FileServer(s.staticFS)
+		mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+			p := r.URL.Path
+			if strings.HasSuffix(p, ".js") || strings.HasSuffix(p, ".css") || strings.HasSuffix(p, ".html") || p == "/" {
+				w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+			} else if strings.HasSuffix(p, ".svg") || strings.HasSuffix(p, ".png") || strings.HasSuffix(p, ".woff2") {
+				w.Header().Set("Cache-Control", "public, max-age=86400")
+			}
+			fileServer.ServeHTTP(w, r)
+		})
+	}
+
+	// 高可用 HA 路由
+	mux.HandleFunc("/api/ha/status", s.handleHAStatus)
+	mux.HandleFunc("/api/ha/config", s.handleHAConfig)
+	mux.HandleFunc("/api/ha/heartbeat", s.handleHAHeartbeat)
+	mux.HandleFunc("/api/ha/snapshot", s.handleHASnapshot)
+	mux.HandleFunc("/api/ha/switchover", s.handleHASwitchover)
+	mux.HandleFunc("/api/ha/promote", s.handleHAPromote)
+	mux.HandleFunc("/api/ha/demote", s.handleHADemote)
+
+	// 告警管理路由
+	mux.HandleFunc("/api/alarms", s.handleAlarms)
+	mux.HandleFunc("/api/alarms/report", s.handleAlarmReport)
+	mux.HandleFunc("/api/alarms/summary", s.handleAlarmSummary)
+	mux.HandleFunc("/api/alarms/clear-resolved", s.handleClearResolvedAlarms)
+	mux.HandleFunc("/api/alarms/", s.handleAlarmItem)
+
+	// 认证与用户管理
+	mux.HandleFunc("/api/auth/login", s.handleLogin)
+	mux.HandleFunc("/api/auth/logout", s.handleLogout)
+	mux.HandleFunc("/api/auth/me", s.handleAuthMe)
+	mux.HandleFunc("/api/users", s.handleUsers)
+	mux.HandleFunc("/api/users/change-password", s.handleUserChangePassword)
+	mux.HandleFunc("/api/users/", s.handleUserItem)
+	mux.HandleFunc("/api/permissions", s.handlePermissions)
+
+	// 集群与节点管理
+	mux.HandleFunc("/api/nodes", s.handleNodes)
+	mux.HandleFunc("/api/nodes/maintenance", s.handleNodeMaintenance)
+	mux.HandleFunc("/api/nodes/", s.handleNodeItem)
+	mux.HandleFunc("/api/nodes/deploy", s.handleDeployWorker)
+	mux.HandleFunc("/api/nodes/detect-disks", s.handleDetectDisks)
+	mux.HandleFunc("/api/cluster/heartbeat", s.handleClusterHeartbeat)
+	mux.HandleFunc("/api/cluster/archive-callback", s.handleClusterArchiveCallback)
+	mux.HandleFunc("/api/cluster/binary", s.handleDownloadBinary)
+	mux.HandleFunc("/api/agent/install.sh", s.handleAgentInstallScript)
+	mux.HandleFunc("/api/system/backup", s.handleSystemBackup)
+	mux.HandleFunc("/api/system/upgrade", s.handleSystemUpgrade)
+	mux.HandleFunc("/api/system/upgrade/logs", s.handleSystemUpgradeLogs)
+	mux.HandleFunc("/api/system/upgrade/logs/detail", s.handleSystemUpgradeLogDetail)
+
+	// 操作审计日志
+	mux.HandleFunc("/api/audit/logs", s.handleAuditLogs)
+	mux.HandleFunc("/api/audit/modules", s.handleAuditModules)
+	mux.HandleFunc("/api/audit/export", s.handleAuditExport)
+	mux.HandleFunc("/api/audit/clear", s.handleAuditClear)
+
+	// 日志归档管理
+	mux.HandleFunc("/api/archives", s.handleArchives)
+	mux.HandleFunc("/api/archives/check-tag", s.handleCheckArchiveTag)
+	mux.HandleFunc("/api/archives/upload", s.handleUploadArchive)
+	mux.HandleFunc("/api/archives/pin", s.handleArchivePin)
+	mux.HandleFunc("/api/archives/redetect-categories", s.handleRedetectArchiveCategories)
+	mux.HandleFunc("/api/archives/", s.handleArchiveItem)
+	mux.HandleFunc("/api/settings/retention", s.handleRetentionSettings)
+
+	// 日志快速分享
+	mux.HandleFunc("/api/shares", s.handleShares)
+	mux.HandleFunc("/api/shares/", s.handleShareItem)
+
+	// 检索
+	mux.HandleFunc("/api/search", s.handleSearch)
+
+	// 规则与诊断报告
+	mux.HandleFunc("/api/rules", s.handleRules)
+	mux.HandleFunc("/api/rules/export", s.handleExportRules)
+	mux.HandleFunc("/api/rules/import", s.handleImportRules)
+	mux.HandleFunc("/api/rules/reset", s.handleResetDefaultRules)
+	mux.HandleFunc("/api/rules/reset-defaults", s.handleResetDefaultRules)
+	mux.HandleFunc("/api/rules/", s.handleRuleItem)
+	mux.HandleFunc("/api/reports/", s.handleReports)
+
+	// 服务分类管理 (Generic 与自定义类型)
+	mux.HandleFunc("/api/categories", s.handleCategories)
+	mux.HandleFunc("/api/categories/", s.handleCategoryItem)
+
+	// AI 大模型智能根因诊断与专有知识库
+	mux.HandleFunc("/api/reports/ai-stream/", s.handleAIDiagnosisStream)
+	mux.HandleFunc("/api/reports/ai-stream-file", s.handleAISingleFileStream)
+	mux.HandleFunc("/api/reports/ai-stream-file/chat", s.handleAISingleFileChat)
+	mux.HandleFunc("/api/reports/ai-stream-workflow", s.handleAIWorkflowStream)
+	mux.HandleFunc("/api/reports/ai-copilot/stream", s.handleAICopilotStream)
+	mux.HandleFunc("/api/reports/ai-copilot/history", s.handleAICopilotHistory)
+	mux.HandleFunc("/api/ai/config", s.handleAIConfig)
+	mux.HandleFunc("/api/ai/config/test", s.handleAIConfigTest)
+	mux.HandleFunc("/api/ai/knowledge", s.handleAIKnowledge)
+	mux.HandleFunc("/api/ai/glossary/export", s.handleAIGlossaryExport)
+	mux.HandleFunc("/api/ai/glossary/template", s.handleAIGlossaryExport)
+	mux.HandleFunc("/api/ai/glossary/import", s.handleAIGlossaryImport)
+	mux.HandleFunc("/api/ai/workflows", s.handleAIWorkflows)
+	mux.HandleFunc("/api/ai/workflows/examples", s.handleAIWorkflowExamples)
+	mux.HandleFunc("/api/ai/noise", s.handleAINoise)
+	mux.HandleFunc("/api/ai/noise/proposals", s.handleAINoiseProposals)
+	mux.HandleFunc("/api/ai/noise/proposals/review", s.handleAINoiseProposalReview)
+	mux.HandleFunc("/api/ai/noise/template", s.handleAINoiseTemplate)
+	mux.HandleFunc("/api/ai/noise/export", s.handleAINoiseTemplate)
+	mux.HandleFunc("/api/ai/noise/import", s.handleAINoiseImport)
+
+	// 通用分布式日志分析增强：基准差分对比与模板聚类
+	mux.HandleFunc("/api/analysis/diff", s.handleAnalysisDiff)
+	mux.HandleFunc("/api/analysis/templates", s.handleAnalysisTemplates)
+	mux.HandleFunc("/api/diff/config-profiles", s.handleConfigDiffProfiles)
+	mux.HandleFunc("/api/diff/config-profiles/", s.handleConfigDiffProfileItem)
+	mux.HandleFunc("/api/diff/config-profiles/test", s.handleConfigDiffProfileTest)
+
+	// 管理员文本预处理与变量掩码定制扩展
+	mux.HandleFunc("/api/preprocess/rules", s.handlePreprocessRules)
+	mux.HandleFunc("/api/preprocess/rules/", s.handlePreprocessRuleItem)
+	mux.HandleFunc("/api/preprocess/test", s.handlePreprocessTest)
+
+	// 自定义时序图表解析脚本管理与执行
+	mux.HandleFunc("/api/chart-scripts", s.handleChartScripts)
+	mux.HandleFunc("/api/chart-scripts/", s.handleChartScriptItem)
+
+	// 运维监控度量与微服务标准探针
+	mux.HandleFunc("/healthz", s.handleHealthz)
+	mux.HandleFunc("/readyz", s.handleReadyz)
+	mux.HandleFunc("/metrics", s.handleMetrics)
+
+	addr := fmt.Sprintf("%s:%d", s.cfg.ListenHost, s.cfg.Port)
+	s.server = &http.Server{
+		Addr:              addr,
+		Handler:           s.corsMiddleware(s.haStateGuardMiddleware(mux)),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    1 << 20,
+	}
+
+	log.Printf("[Manager] 管理组件控制台已启动: http://%s (广播地址: %s)", addr, s.cfg.AdvertiseIP)
+
+	// 启动后台日志生命周期与磁盘容量自愈巡检协程
+	go s.StartRetentionLoop(ctx)
+
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = s.server.Shutdown(shutdownCtx)
+	}()
+
+	if err := s.server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		return err
+	}
+	return nil
+}
+
+// ================= 中间件与认证辅助 =================
+
+func (s *Server) corsMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Cluster-Token")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// haStateGuardMiddleware 高可用状态守卫中间件：当本节点为 Standby 备机时，严禁就地写入任何业务数据，防止下次同步被主节点快照冲刷覆盖
+func (s *Server) haStateGuardMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 放行只读方法 (GET, HEAD, OPTIONS)
+		if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodOptions {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		// 放行内部集群通信、探针与 HA 同步控制接口
+		path := r.URL.Path
+		if strings.HasPrefix(path, "/api/ha/") ||
+			strings.HasPrefix(path, "/api/cluster/") ||
+			strings.HasPrefix(path, "/api/alarms/report") ||
+			path == "/healthz" || path == "/readyz" {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		// 检查当前节点是否为 Active 活跃主节点
+		if s.ha != nil && !s.ha.IsActive() {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.Header().Set("X-HA-Role", "standby")
+			w.WriteHeader(http.StatusMisdirectedRequest)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"error":   "当前节点为高可用备用节点 (Standby)，处于只读锁定保护状态，严禁写入数据。请连接活跃管理节点执行操作。",
+				"ha_role": "standby",
+			})
+			return
+		}
+
+		next.ServeHTTP(w, r)
+	})
+}
+
+// startSessionCleanup 定时清理过期的登录 Session Token (默认 24h 有效期)

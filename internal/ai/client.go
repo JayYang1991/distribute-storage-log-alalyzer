@@ -168,6 +168,9 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 			return io.EOF // 触发熔断保护，提前终止流读取
 		}
 		receivedChunks++
+		if rawBuffer.Len() > 0 {
+			rawBuffer.Reset() // 一旦进入正常流式递交，立即清空兜底缓冲区，防止长文本堆内存膨胀
+		}
 		return onChunk(chunk)
 	}
 
@@ -181,7 +184,7 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 		line, err := reader.ReadString('\n')
 		if err != nil {
 			if err == io.EOF {
-				if len(line) > 0 {
+				if len(line) > 0 && receivedChunks == 0 {
 					rawBuffer.WriteString(line)
 				}
 				break
@@ -189,7 +192,10 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 			return formatLLMNetworkError(err, c.getTimeoutSec(), receivedChunks)
 		}
 
-		rawBuffer.WriteString(line)
+		// 仅在尚未接收到任何有效流式块时缓冲原始文本，用于后续非流式兜底；一旦流式启动则跳过内存累积
+		if receivedChunks == 0 {
+			rawBuffer.WriteString(line)
+		}
 
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, ":") {

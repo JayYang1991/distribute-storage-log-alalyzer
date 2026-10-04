@@ -1,0 +1,292 @@
+package manager
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"strings"
+	"time"
+
+	"dist-log-analyzer/internal/model"
+
+	"golang.org/x/crypto/bcrypt"
+)
+
+func (s *Server) startSessionCleanup(ctx context.Context) {
+	ticker := time.NewTicker(30 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			now := time.Now()
+			s.sessions.Range(func(key, val interface{}) bool {
+				if info, ok := val.(SessionInfo); ok {
+					if now.After(info.ExpiresAt) {
+						s.sessions.Delete(key)
+					}
+				}
+				return true
+			})
+		}
+	}
+}
+
+func (s *Server) authenticate(r *http.Request) (*model.User, error) {
+	token := r.Header.Get("Authorization")
+	token = strings.TrimPrefix(token, "Bearer ")
+	if token == "" {
+		if cookie, err := r.Cookie("session_token"); err == nil {
+			token = cookie.Value
+		}
+	}
+	if token == "" {
+		token = r.URL.Query().Get("token")
+	}
+	if token == "" {
+		token = r.Header.Get("X-Share-Token")
+	}
+	if token == "" {
+		token = r.URL.Query().Get("share")
+	}
+	if token == "" {
+		return nil, fmt.Errorf("未登录或 Token 缺失")
+	}
+
+	val, ok := s.sessions.Load(token)
+	if ok {
+		var username string
+		if info, isInfo := val.(SessionInfo); isInfo {
+			if time.Now().After(info.ExpiresAt) {
+				s.sessions.Delete(token)
+				return nil, fmt.Errorf("登录会话已过期，请重新登录")
+			}
+			username = info.Username
+		} else if u, isStr := val.(string); isStr {
+			username = u
+		}
+		user, err := s.store.GetUserByUsername(username)
+		if err != nil {
+			return nil, fmt.Errorf("用户不存在")
+		}
+		if user.Status != "" && user.Status != "active" {
+			return nil, fmt.Errorf("该用户已被禁用")
+		}
+		return user, nil
+	}
+
+	// 检查是否是有效的分享凭证 (Share Token，用于免登录只读浏览日志)
+	if share, err := s.store.GetShareLink(token); err == nil && share != nil {
+		return &model.User{
+			ID:          "guest_" + share.ID,
+			Username:    "guest",
+			Role:        "guest",
+			DisplayName: "访客 (分享链接)",
+			Status:      "active",
+		}, nil
+	}
+
+	return nil, fmt.Errorf("登录会话已过期，请重新登录")
+}
+
+// ================= 客户端元数据与审计助手 =================
+
+func getClientIP(r *http.Request) string {
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		parts := strings.Split(xff, ",")
+		if len(parts) > 0 {
+			ip := strings.TrimSpace(parts[0])
+			if ip != "" {
+				return ip
+			}
+		}
+	}
+	if xri := r.Header.Get("X-Real-IP"); xri != "" {
+		return strings.TrimSpace(xri)
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err == nil && host != "" {
+		return host
+	}
+	return r.RemoteAddr
+}
+
+func parseFlexTime(s string) (time.Time, error) {
+	s = strings.TrimSpace(s)
+	formats := []string{
+		time.RFC3339,
+		"2006-01-02 15:04:05",
+		"2006-01-02T15:04:05",
+		"2006-01-02 15:04",
+		"2006-01-02",
+		"2006/01/02 15:04:05",
+		"2006/01/02",
+	}
+	for _, f := range formats {
+		if t, err := time.ParseInLocation(f, s, time.Local); err == nil {
+			return t, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("无法解析时间: %s", s)
+}
+
+// RecordAuditLog 记录一条用户变更类操作审计日志
+func (s *Server) RecordAuditLog(r *http.Request, user *model.User, module, action, targetID, targetDesc, detail, status, errorMsg string, durationMs int64) {
+	username := "anonymous"
+	userRole := "guest"
+	if user != nil {
+		username = user.Username
+		userRole = user.Role
+	}
+	clientIP := getClientIP(r)
+	userAgent := r.UserAgent()
+
+	logItem := &model.AuditLog{
+		ID:         fmt.Sprintf("audit_%d_%d", time.Now().UnixNano(), time.Now().Nanosecond()%10000),
+		Timestamp:  time.Now(),
+		Username:   username,
+		UserRole:   userRole,
+		ClientIP:   clientIP,
+		UserAgent:  userAgent,
+		Module:     module,
+		Action:     action,
+		TargetID:   targetID,
+		TargetDesc: targetDesc,
+		Detail:     detail,
+		Status:     status,
+		ErrorMsg:   errorMsg,
+		DurationMs: durationMs,
+	}
+
+	if err := s.store.SaveAuditLog(logItem); err != nil {
+		log.Printf("⚠️ 记录审计日志失败: %v", err)
+	}
+}
+
+// ================= 认证接口 =================
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	startTime := time.Now()
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	user, err := s.store.GetUserByUsername(req.Username)
+	if err != nil || user == nil {
+		s.RecordAuditLog(r, nil, "认证授权", "用户登录", req.Username, fmt.Sprintf("用户 %s 登录失败", req.Username), "用户名不存在", "failed", "用户名或密码错误", time.Since(startTime).Milliseconds())
+		http.Error(w, "用户名或密码错误", http.StatusUnauthorized)
+		return
+	}
+
+	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(req.Password)); err != nil {
+		s.RecordAuditLog(r, user, "认证授权", "用户登录", req.Username, fmt.Sprintf("用户 %s 登录密码错误", req.Username), "密码校验失败", "failed", "用户名或密码错误", time.Since(startTime).Milliseconds())
+		http.Error(w, "用户名或密码错误", http.StatusUnauthorized)
+		return
+	}
+
+	if user.Status != "active" {
+		s.RecordAuditLog(r, user, "认证授权", "用户登录", req.Username, fmt.Sprintf("被禁用用户 %s 尝试登录", req.Username), "账号已被禁用", "failed", "该用户已被禁用", time.Since(startTime).Milliseconds())
+		http.Error(w, "该用户已被禁用", http.StatusForbidden)
+		return
+	}
+
+	// 生成 Session Token (默认 24 小时过期)
+	b := make([]byte, 24)
+	_, _ = rand.Read(b)
+	token := hex.EncodeToString(b)
+	now := time.Now()
+	s.sessions.Store(token, SessionInfo{
+		Username:  user.Username,
+		Role:      user.Role,
+		CreatedAt: now,
+		ExpiresAt: now.Add(24 * time.Hour),
+	})
+
+	// 设置 session_token Cookie，有效期 24 小时
+	http.SetCookie(w, &http.Cookie{
+		Name:     "session_token",
+		Value:    token,
+		Path:     "/",
+		MaxAge:   86400,
+		HttpOnly: true,
+	})
+
+	// 更新使用量
+	if usage, err := s.store.CalculateUserStorageUsage(user.Username); err == nil {
+		user.UsedStorageBytes = usage
+	}
+
+	sanitized := *user
+	sanitized.PasswordHash = ""
+
+	s.RecordAuditLog(r, user, "认证授权", "用户登录", user.Username, fmt.Sprintf("用户 %s 成功登录系统", user.Username), fmt.Sprintf("角色: %s", user.Role), "success", "", time.Since(startTime).Milliseconds())
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"token": token,
+		"user":  sanitized,
+	})
+}
+
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
+	currentUser, _ := s.authenticate(r)
+	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if token == "" {
+		if cookie, err := r.Cookie("session_token"); err == nil {
+			token = cookie.Value
+		}
+	}
+	if token != "" {
+		s.sessions.Delete(token)
+	}
+	// 清理客户端 Cookie
+	http.SetCookie(w, &http.Cookie{
+		Name:     "session_token",
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+	})
+
+	if currentUser != nil {
+		s.RecordAuditLog(r, currentUser, "认证授权", "退出登录", currentUser.Username, fmt.Sprintf("用户 %s 退出系统登录", currentUser.Username), "", "success", "", 0)
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"status":  "ok",
+		"message": "已成功登出",
+	})
+}
+
+func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
+	user, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+	if usage, err := s.store.CalculateUserStorageUsage(user.Username); err == nil {
+		user.UsedStorageBytes = usage
+	}
+	sanitized := *user
+	sanitized.PasswordHash = ""
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(sanitized)
+}
+
+// ================= 用户管理接口 =================

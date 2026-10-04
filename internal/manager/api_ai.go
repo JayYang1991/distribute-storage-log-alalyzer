@@ -1,0 +1,1688 @@
+package manager
+
+import (
+	"bytes"
+	"context"
+	"encoding/csv"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"dist-log-analyzer/internal/ai"
+	"dist-log-analyzer/internal/model"
+	"dist-log-analyzer/internal/rules"
+	"dist-log-analyzer/internal/worker"
+)
+
+func (s *Server) handleAIDiagnosisStream(w http.ResponseWriter, r *http.Request) {
+	currentUser, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	archiveID := r.URL.Query().Get("archive_id")
+	if archiveID == "" {
+		archiveID = strings.TrimPrefix(r.URL.Path, "/api/reports/ai-stream/")
+	}
+	archiveID = strings.TrimSpace(archiveID)
+
+	archive, err := s.store.GetArchive(archiveID)
+	if err != nil {
+		http.Error(w, "归档日志不存在", http.StatusNotFound)
+		return
+	}
+	_ = archive
+
+	if currentUser.Role == "guest" {
+		http.Error(w, "访客模式不支持触发 AI 分析", http.StatusForbidden)
+		return
+	}
+
+	report, err := s.store.GetReport(archiveID)
+	if err != nil || report == nil {
+		http.Error(w, "该日志尚未完成基础规则诊断，请等待解包与规则初筛完成", http.StatusBadRequest)
+		return
+	}
+
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "当前连接不支持流式输出 (Streaming unsupported)", http.StatusInternalServerError)
+		return
+	}
+
+	// 开启 SSE (显式指定 UTF-8 字符集)
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+
+	cfg, _ := s.aiSvc.GetEffectiveConfig(currentUser.Username)
+	startMsg, _ := json.Marshal(map[string]interface{}{
+		"type":       "start",
+		"archive_id": archiveID,
+		"model":      cfg.Model,
+		"provider":   cfg.Provider,
+	})
+	fmt.Fprintf(w, "data: %s\n\n", startMsg)
+	flusher.Flush()
+
+	result, err := s.aiSvc.StreamAnalyzeReportForUser(r.Context(), currentUser.Username, report, func(chunk string) error {
+		chunkPayload, _ := json.Marshal(map[string]interface{}{
+			"type":  "chunk",
+			"chunk": chunk,
+		})
+		fmt.Fprintf(w, "data: %s\n\n", chunkPayload)
+		flusher.Flush()
+		return nil
+	})
+
+	if err != nil && result == nil {
+		errMsg, _ := json.Marshal(map[string]interface{}{
+			"type":  "error",
+			"error": err.Error(),
+		})
+		fmt.Fprintf(w, "data: %s\n\n", errMsg)
+		flusher.Flush()
+		return
+	}
+
+	// 将 AI 分析结果持久化到诊断报告中
+	report.AIAnalysis = result
+	_ = s.store.SaveReport(report)
+
+	doneMsg, _ := json.Marshal(map[string]interface{}{
+		"type":   "done",
+		"result": result,
+	})
+	fmt.Fprintf(w, "data: %s\n\n", doneMsg)
+	flusher.Flush()
+}
+
+// resolveSingleLogFile 为单文件 AI 分析解析并准备本地可读取的日志文件全路径
+// 支持：
+// 1. 路径规范化 (自动去除 leading slashes/dots，防止 filepath.IsAbs 误判)
+// 2. 路径穿越与安全防护 (model.IsSafeSubpath)
+// 3. 远程 Worker 节点存储感知：若归档包分配在远程节点，自动通过 Worker Storage 接口下载到本地临时文件
+// 4. 本地 ExtractPath 容错与回退：若 ExtractPath 不存在或被清除，自动尝试使用 GetUserExtractDir 或解压原归档包
+// 5. 单层包裹目录或路径前缀自适应纠偏：若直接拼接不存在，在 ExtractPath 下匹配单层目录或文件相对路径
+func (s *Server) resolveSingleLogFile(ctx context.Context, archive *model.LogArchive, rawFilePath string) (string, string, func(), error) {
+	if archive == nil {
+		return "", "", nil, fmt.Errorf("归档日志不存在")
+	}
+
+	cleanRelPath := filepath.Clean(rawFilePath)
+	for strings.HasPrefix(cleanRelPath, "/") || strings.HasPrefix(cleanRelPath, "\\") || strings.HasPrefix(cleanRelPath, "./") {
+		cleanRelPath = strings.TrimPrefix(cleanRelPath, "/")
+		cleanRelPath = strings.TrimPrefix(cleanRelPath, "\\")
+		cleanRelPath = strings.TrimPrefix(cleanRelPath, "./")
+		cleanRelPath = filepath.Clean(cleanRelPath)
+	}
+
+	if cleanRelPath == "" || cleanRelPath == "." || strings.HasPrefix(cleanRelPath, "..") || filepath.IsAbs(cleanRelPath) {
+		return "", "", nil, fmt.Errorf("非法的文件路径参数")
+	}
+
+	// 1. 远程 Worker 存储感知
+	if archive.StorageNodeIP != "" && archive.StorageNodePort > 0 && archive.StorageNodeID != "manager_primary" {
+		remoteURL := fmt.Sprintf("http://%s:%d/api/worker/storage/download-file?path=%s&extract_path=%s",
+			archive.StorageNodeIP, archive.StorageNodePort, url.QueryEscape(cleanRelPath), url.QueryEscape(archive.ExtractPath))
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, remoteURL, nil)
+		if err != nil {
+			return "", "", nil, fmt.Errorf("创建远程日志拉取请求失败: %w", err)
+		}
+		req.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
+		resp, err := s.httpClient.Do(req)
+		if err != nil {
+			return "", "", nil, fmt.Errorf("无法连接远程存储节点拉取日志: %w", err)
+		}
+		defer resp.Body.Close()
+
+		if resp.StatusCode == http.StatusNotFound {
+			return "", "", nil, fmt.Errorf("日志文件不存在或为目录: %s", cleanRelPath)
+		}
+		if resp.StatusCode != http.StatusOK {
+			b, _ := io.ReadAll(resp.Body)
+			return "", "", nil, fmt.Errorf("从存储节点获取日志失败 (HTTP %d): %s", resp.StatusCode, string(b))
+		}
+
+		baseName := filepath.Base(cleanRelPath)
+		if baseName == "" || baseName == "." {
+			baseName = "single_log.log"
+		}
+		tmpFile, err := os.CreateTemp("", "single_file_ai_*_"+baseName)
+		if err != nil {
+			return "", "", nil, fmt.Errorf("创建本地临时文件失败: %w", err)
+		}
+		tmpPath := tmpFile.Name()
+		cleanup := func() {
+			_ = os.Remove(tmpPath)
+		}
+
+		if _, err := io.Copy(tmpFile, resp.Body); err != nil {
+			_ = tmpFile.Close()
+			cleanup()
+			return "", "", nil, fmt.Errorf("缓存远程日志内容失败: %w", err)
+		}
+		_ = tmpFile.Close()
+
+		return tmpPath, cleanRelPath, cleanup, nil
+	}
+
+	// 2. 本地解包目录解析与容错
+	extractDir := archive.ExtractPath
+	if extractDir == "" && s.store != nil {
+		extractDir = s.store.GetUserExtractDir(archive.Username, archive.ID)
+	}
+
+	info, err := os.Stat(extractDir)
+	if (err != nil || !info.IsDir()) && s.store != nil {
+		archivePath := filepath.Join(s.store.GetUserArchiveDir(archive.Username), archive.Filename)
+		if aInfo, aErr := os.Stat(archivePath); aErr == nil && !aInfo.IsDir() {
+			files, totalLines, exErr := worker.ExtractArchive(archivePath, extractDir, archive.CustomMergePrefixes...)
+			if exErr == nil {
+				archive.ExtractPath = extractDir
+				archive.FileCount = len(files)
+				archive.TotalLines = totalLines
+				_ = s.store.SaveArchive(archive)
+			}
+		}
+	}
+
+	if extractDir == "" {
+		return "", "", nil, fmt.Errorf("该日志尚未解包或解包目录不存在")
+	}
+
+	cleanBaseDir := filepath.Clean(extractDir)
+	if fi, err := os.Stat(cleanBaseDir); err != nil || !fi.IsDir() {
+		return "", "", nil, fmt.Errorf("日志文件不存在或为目录: %s", cleanRelPath)
+	}
+
+	candidatePath := filepath.Join(cleanBaseDir, cleanRelPath)
+	if !model.IsSafeSubpath(cleanBaseDir, candidatePath) {
+		return "", "", nil, fmt.Errorf("跨目录越权访问被阻止")
+	}
+
+	if fi, err := os.Stat(candidatePath); err == nil && !fi.IsDir() {
+		return candidatePath, cleanRelPath, nil, nil
+	}
+
+	// 尝试多级容错定位
+	// 2.1 单层包裹目录穿透
+	entries, err := os.ReadDir(cleanBaseDir)
+	if err == nil {
+		var dirList []string
+		for _, e := range entries {
+			if e.IsDir() {
+				dirList = append(dirList, e.Name())
+			}
+		}
+		if len(dirList) == 1 {
+			wrapperPath := filepath.Join(cleanBaseDir, dirList[0], cleanRelPath)
+			if model.IsSafeSubpath(cleanBaseDir, wrapperPath) {
+				if fi, err := os.Stat(wrapperPath); err == nil && !fi.IsDir() {
+					return wrapperPath, cleanRelPath, nil, nil
+				}
+			}
+		}
+	}
+
+	// 2.2 剥离第一层冗余目录名探测
+	parts := strings.Split(filepath.ToSlash(cleanRelPath), "/")
+	if len(parts) > 1 {
+		strippedRelPath := filepath.FromSlash(strings.Join(parts[1:], "/"))
+		strippedPath := filepath.Join(cleanBaseDir, strippedRelPath)
+		if model.IsSafeSubpath(cleanBaseDir, strippedPath) {
+			if fi, err := os.Stat(strippedPath); err == nil && !fi.IsDir() {
+				return strippedPath, cleanRelPath, nil, nil
+			}
+		}
+	}
+
+	// 2.3 遍历目录下匹配唯一同名文件
+	var matchedPath string
+	matchCount := 0
+	targetBase := filepath.Base(cleanRelPath)
+	_ = filepath.Walk(cleanBaseDir, func(p string, fi os.FileInfo, err error) error {
+		if err != nil || fi.IsDir() {
+			return nil
+		}
+		rel, _ := filepath.Rel(cleanBaseDir, p)
+		slashRel := filepath.ToSlash(rel)
+		slashClean := filepath.ToSlash(cleanRelPath)
+		if slashRel == slashClean || strings.HasSuffix(slashRel, "/"+slashClean) || filepath.Base(p) == targetBase {
+			matchedPath = p
+			matchCount++
+			if matchCount > 1 {
+				return filepath.SkipAll
+			}
+		}
+		return nil
+	})
+	if matchCount == 1 && matchedPath != "" && model.IsSafeSubpath(cleanBaseDir, matchedPath) {
+		return matchedPath, cleanRelPath, nil, nil
+	}
+
+	return "", "", nil, fmt.Errorf("日志文件不存在或为目录: %s", cleanRelPath)
+}
+
+// handleAISingleFileStream 针对单日志文件执行误报白名单过滤与全量 WARN/ERROR AI 深度推演 (SSE 流式)
+func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request) {
+	currentUser, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	if currentUser.Role == "guest" {
+		http.Error(w, "访客模式不支持触发 AI 单文件深度分析", http.StatusForbidden)
+		return
+	}
+
+	archiveID := strings.TrimSpace(r.URL.Query().Get("archive_id"))
+	if archiveID == "" && r.Method == http.MethodPost {
+		_ = r.ParseForm()
+		archiveID = strings.TrimSpace(r.FormValue("archive_id"))
+	}
+	if archiveID == "" {
+		http.Error(w, "缺少 archive_id 参数", http.StatusBadRequest)
+		return
+	}
+
+	filePath := strings.TrimSpace(r.URL.Query().Get("file_path"))
+	if filePath == "" && r.Method == http.MethodPost {
+		filePath = strings.TrimSpace(r.FormValue("file_path"))
+	}
+	if filePath == "" {
+		http.Error(w, "缺少 file_path 参数", http.StatusBadRequest)
+		return
+	}
+
+	levelsParam := strings.TrimSpace(r.URL.Query().Get("levels"))
+	if levelsParam == "" && r.Method == http.MethodPost {
+		levelsParam = strings.TrimSpace(r.FormValue("levels"))
+	}
+	var targetLevels []string
+	if levelsParam != "" {
+		for _, part := range strings.Split(levelsParam, ",") {
+			trimmed := strings.TrimSpace(part)
+			if trimmed != "" {
+				targetLevels = append(targetLevels, trimmed)
+			}
+		}
+	}
+	if len(targetLevels) == 0 {
+		targetLevels = []string{"WARN", "WARNING", "ERROR", "CRITICAL", "FATAL"}
+	}
+
+	startTime := strings.TrimSpace(r.URL.Query().Get("start_time"))
+	if startTime == "" && r.Method == http.MethodPost {
+		startTime = strings.TrimSpace(r.FormValue("start_time"))
+	}
+	endTime := strings.TrimSpace(r.URL.Query().Get("end_time"))
+	if endTime == "" && r.Method == http.MethodPost {
+		endTime = strings.TrimSpace(r.FormValue("end_time"))
+	}
+	tailLinesStr := strings.TrimSpace(r.URL.Query().Get("tail_lines"))
+	if tailLinesStr == "" && r.Method == http.MethodPost {
+		tailLinesStr = strings.TrimSpace(r.FormValue("tail_lines"))
+	}
+	tailLines, _ := strconv.Atoi(tailLinesStr)
+
+	options := model.SingleFileAIScanOptions{
+		StartTime: startTime,
+		EndTime:   endTime,
+		TailLines: tailLines,
+	}
+
+	archive, err := s.store.GetArchive(archiveID)
+	if err != nil || archive == nil {
+		http.Error(w, "归档日志不存在", http.StatusNotFound)
+		return
+	}
+
+	fullPath, cleanRelPath, cleanup, resolveErr := s.resolveSingleLogFile(r.Context(), archive, filePath)
+	if resolveErr != nil {
+		if strings.Contains(resolveErr.Error(), "非法") || strings.Contains(resolveErr.Error(), "越权") {
+			http.Error(w, resolveErr.Error(), http.StatusBadRequest)
+			return
+		}
+		if strings.Contains(resolveErr.Error(), "不存在") || strings.Contains(resolveErr.Error(), "目录") {
+			http.Error(w, resolveErr.Error(), http.StatusNotFound)
+			return
+		}
+		http.Error(w, resolveErr.Error(), http.StatusInternalServerError)
+		return
+	}
+	if cleanup != nil {
+		defer cleanup()
+	}
+
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "当前连接不支持流式输出", http.StatusInternalServerError)
+		return
+	}
+
+	// 开启 SSE (显式指定 UTF-8 字符集)
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+
+	cfg, _ := s.aiSvc.GetEffectiveConfig(currentUser.Username)
+	startMsg, _ := json.Marshal(map[string]interface{}{
+		"type":       "start",
+		"archive_id": archiveID,
+		"file_path":  cleanRelPath,
+		"model":      cfg.Model,
+		"provider":   cfg.Provider,
+	})
+	fmt.Fprintf(w, "data: %s\n\n", startMsg)
+	flusher.Flush()
+
+	onStats := func(stats model.SingleFileAIScanStats) error {
+		stats.ArchiveID = archiveID
+		statsMsg, _ := json.Marshal(map[string]interface{}{
+			"type":  "stats",
+			"stats": stats,
+		})
+		fmt.Fprintf(w, "data: %s\n\n", statsMsg)
+		flusher.Flush()
+		return nil
+	}
+
+	onEvents := func(events []ai.SingleFileEvent) error {
+		eventsMsg, _ := json.Marshal(map[string]interface{}{
+			"type":   "events",
+			"events": events,
+		})
+		fmt.Fprintf(w, "data: %s\n\n", eventsMsg)
+		flusher.Flush()
+		return nil
+	}
+
+	onLLMStart := func(info ai.SingleFileLLMStartInfo) error {
+		llmStartMsg, _ := json.Marshal(map[string]interface{}{
+			"type":        "llm_start",
+			"is_external": info.IsExternal,
+			"provider":    info.Provider,
+			"model":       info.Model,
+			"base_url":    info.BaseURL,
+			"prompt":      info.Prompt,
+			"start_time":  time.Now().Format("15:04:05.000"),
+		})
+		fmt.Fprintf(w, "data: %s\n\n", llmStartMsg)
+		flusher.Flush()
+		return nil
+	}
+
+	onChunk := func(chunk string) error {
+		chunkPayload, _ := json.Marshal(map[string]interface{}{
+			"type":  "chunk",
+			"chunk": chunk,
+		})
+		fmt.Fprintf(w, "data: %s\n\n", chunkPayload)
+		flusher.Flush()
+		return nil
+	}
+
+	result, err := s.aiSvc.StreamAnalyzeSingleFileWithOptions(
+		r.Context(),
+		currentUser.Username,
+		fullPath,
+		cleanRelPath,
+		targetLevels,
+		options,
+		ai.SingleFileAICallbacks{
+			OnStats:    onStats,
+			OnEvents:   onEvents,
+			OnLLMStart: onLLMStart,
+			OnChunk:    onChunk,
+		},
+	)
+
+	if err != nil && result == nil {
+		errMsg, _ := json.Marshal(map[string]interface{}{
+			"type":  "error",
+			"error": err.Error(),
+		})
+		fmt.Fprintf(w, "data: %s\n\n", errMsg)
+		flusher.Flush()
+		return
+	}
+
+	donePayload := map[string]interface{}{
+		"type":   "done",
+		"result": result,
+	}
+	if result != nil {
+		donePayload["is_external"] = result.IsExternal
+		donePayload["prompt"] = result.Prompt
+		donePayload["final_content"] = result.FinalContent
+		donePayload["events"] = result.Events
+	}
+	doneMsg, _ := json.Marshal(donePayload)
+	fmt.Fprintf(w, "data: %s\n\n", doneMsg)
+	flusher.Flush()
+}
+
+// handleAISingleFileChat 针对已生成的单文件分析推演报告提供多轮智能排障 Copilot 追问 (SSE 流式输出)
+func (s *Server) handleAISingleFileChat(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	currentUser, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	if currentUser.Role == "guest" {
+		http.Error(w, "访客模式不支持触发 AI 单文件 Copilot", http.StatusForbidden)
+		return
+	}
+
+	var req model.SingleFileAIChatRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "无效的 JSON 请求体: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	if strings.TrimSpace(req.Question) == "" {
+		http.Error(w, "提问内容 question 不能为空", http.StatusBadRequest)
+		return
+	}
+
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "当前连接不支持流式输出", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+
+	onChunk := func(chunk string) error {
+		chunkPayload, _ := json.Marshal(map[string]interface{}{
+			"type":  "chunk",
+			"chunk": chunk,
+		})
+		fmt.Fprintf(w, "data: %s\n\n", chunkPayload)
+		flusher.Flush()
+		return nil
+	}
+
+	err = s.aiSvc.StreamSingleFileChat(r.Context(), currentUser.Username, req, onChunk)
+	if err != nil {
+		errMsg, _ := json.Marshal(map[string]interface{}{
+			"type":  "error",
+			"error": err.Error(),
+		})
+		fmt.Fprintf(w, "data: %s\n\n", errMsg)
+		flusher.Flush()
+		return
+	}
+
+	doneMsg, _ := json.Marshal(map[string]interface{}{
+		"type": "done",
+	})
+	fmt.Fprintf(w, "data: %s\n\n", doneMsg)
+	flusher.Flush()
+}
+
+// handleAIWorkflows 业务流程模板管理与基于日志组件匹配自动生效 (GET/POST/DELETE)
+func (s *Server) handleAIWorkflows(w http.ResponseWriter, r *http.Request) {
+	currentUser, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	switch r.Method {
+	case http.MethodGet:
+		archiveID := strings.TrimSpace(r.URL.Query().Get("archive_id"))
+		if archiveID != "" {
+			archive, err := s.store.GetArchive(archiveID)
+			if err != nil || archive == nil {
+				http.Error(w, "归档日志不存在", http.StatusNotFound)
+				return
+			}
+			category := archive.Category
+			if category == "" {
+				categories, _ := s.store.ListCategories()
+				files := s.getArchiveFiles(archive)
+				category = rules.IdentifyArchiveCategory(archive.Filename, files, categories)
+				archive.Category = category
+				_ = s.store.SaveArchive(archive)
+			}
+
+			matchedWorkflows, err := s.store.GetAIWorkflowsByCategory(category)
+			if err != nil || matchedWorkflows == nil {
+				matchedWorkflows = []model.AIWorkflowDefinition{}
+			}
+
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"archive_id":        archiveID,
+				"detected_category": category,
+				"workflows":         matchedWorkflows,
+			})
+			return
+		}
+
+		// 若未提供 archive_id，返回所有客户维护的流程定义
+		allWorkflows, err := s.store.GetAIWorkflows()
+		if err != nil || allWorkflows == nil {
+			allWorkflows = []model.AIWorkflowDefinition{}
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"workflows": allWorkflows,
+		})
+
+	case http.MethodPost:
+		if currentUser.Role == "guest" {
+			http.Error(w, "访客模式不支持修改业务流程", http.StatusForbidden)
+			return
+		}
+
+		var req model.AIWorkflowDefinition
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "请求解析失败: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+
+		req.Name = strings.TrimSpace(req.Name)
+		if req.Name == "" {
+			http.Error(w, "业务流程名称不能为空", http.StatusBadRequest)
+			return
+		}
+
+		if req.ID == "" {
+			req.ID = fmt.Sprintf("wf_%d", time.Now().UnixNano())
+			req.CreatedAt = time.Now()
+		}
+		req.UpdatedAt = time.Now()
+		req.CreatedBy = currentUser.Username
+
+		// 适用服务类型合法性校验 (必须存在于分类字典中或为 ALL，与诊断规则 100% 对齐)
+		rawStorage := strings.TrimSpace(req.StorageType)
+		if rawStorage == "" {
+			rawStorage = "ALL"
+		}
+		normStorage, err := s.validateAndNormalizeRuleCategories(rawStorage, false)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		req.StorageType = normStorage
+
+		// 格式化步骤次序
+		for i := range req.Stages {
+			req.Stages[i].Step = i + 1
+		}
+
+		existing, _ := s.store.GetAIWorkflows()
+		updated := false
+		for i, item := range existing {
+			if item.ID == req.ID {
+				existing[i] = req
+				updated = true
+				break
+			}
+		}
+		if !updated {
+			existing = append(existing, req)
+		}
+
+		if err := s.store.SaveAIWorkflows(existing); err != nil {
+			http.Error(w, "保存业务流程失败: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_ = s.aiSvc.ReloadKnowledge()
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"status":   "ok",
+			"workflow": req,
+		})
+
+	case http.MethodDelete:
+		if currentUser.Role == "guest" {
+			http.Error(w, "访客模式不支持删除业务流程", http.StatusForbidden)
+			return
+		}
+		id := strings.TrimSpace(r.URL.Query().Get("id"))
+		if id == "" {
+			http.Error(w, "缺少业务流程 id 参数", http.StatusBadRequest)
+			return
+		}
+
+		existing, _ := s.store.GetAIWorkflows()
+		var filtered []model.AIWorkflowDefinition
+		found := false
+		for _, item := range existing {
+			if item.ID == id {
+				found = true
+				continue
+			}
+			filtered = append(filtered, item)
+		}
+		if !found {
+			http.Error(w, "未找到目标业务流程", http.StatusNotFound)
+			return
+		}
+
+		if err := s.store.SaveAIWorkflows(filtered); err != nil {
+			http.Error(w, "删除业务流程失败: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_ = s.aiSvc.ReloadKnowledge()
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+
+	default:
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+// handleAIWorkflowExamples 提供行业参考示例业务流程模板
+func (s *Server) handleAIWorkflowExamples(w http.ResponseWriter, r *http.Request) {
+	examples := ai.GetDefaultWorkflows()
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"examples": examples,
+	})
+}
+
+// handleAIWorkflowStream 针对业务流程执行多组件日志分治扫描、白名单消噪与全局因果汇总推演 (SSE 流式)
+func (s *Server) handleAIWorkflowStream(w http.ResponseWriter, r *http.Request) {
+	currentUser, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	if currentUser.Role == "guest" {
+		http.Error(w, "访客模式不支持触发业务流联合 AI 分析", http.StatusForbidden)
+		return
+	}
+
+	var archiveID string
+	var workflow model.AIWorkflowDefinition
+
+	// 支持 POST JSON 载入完整自定义/即席业务流
+	if r.Method == http.MethodPost {
+		contentType := r.Header.Get("Content-Type")
+		if strings.Contains(contentType, "application/json") {
+			var payload struct {
+				ArchiveID  string                      `json:"archive_id"`
+				WorkflowID string                      `json:"workflow_id"`
+				Workflow   *model.AIWorkflowDefinition `json:"workflow"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&payload); err == nil {
+				archiveID = strings.TrimSpace(payload.ArchiveID)
+				if payload.Workflow != nil && len(payload.Workflow.Stages) > 0 {
+					workflow = *payload.Workflow
+				} else if payload.WorkflowID != "" {
+					all, _ := s.store.GetAIWorkflows()
+					for _, item := range all {
+						if item.ID == payload.WorkflowID {
+							workflow = item
+							break
+						}
+					}
+				}
+			}
+		} else {
+			_ = r.ParseForm()
+			archiveID = strings.TrimSpace(r.FormValue("archive_id"))
+			wfID := strings.TrimSpace(r.FormValue("workflow_id"))
+			if wfID != "" {
+				all, _ := s.store.GetAIWorkflows()
+				for _, item := range all {
+					if item.ID == wfID {
+						workflow = item
+						break
+					}
+				}
+			}
+		}
+	} else if r.Method == http.MethodGet {
+		archiveID = strings.TrimSpace(r.URL.Query().Get("archive_id"))
+		wfID := strings.TrimSpace(r.URL.Query().Get("workflow_id"))
+		if wfID != "" {
+			all, _ := s.store.GetAIWorkflows()
+			for _, item := range all {
+				if item.ID == wfID {
+					workflow = item
+					break
+				}
+			}
+		}
+	}
+
+	if archiveID == "" {
+		http.Error(w, "缺少 archive_id 参数", http.StatusBadRequest)
+		return
+	}
+
+	if len(workflow.Stages) == 0 {
+		http.Error(w, "业务流阶段定义为空或未找到目标业务流程", http.StatusBadRequest)
+		return
+	}
+
+	archive, err := s.store.GetArchive(archiveID)
+	if err != nil || archive == nil {
+		http.Error(w, "归档日志不存在", http.StatusNotFound)
+		return
+	}
+
+	if archive.ExtractPath == "" {
+		http.Error(w, "该日志包尚未解包或解包目录不存在", http.StatusBadRequest)
+		return
+	}
+
+	cleanBaseDir := filepath.Clean(archive.ExtractPath)
+	if fi, err := os.Stat(cleanBaseDir); err != nil || !fi.IsDir() {
+		http.Error(w, "解包目录无法访问", http.StatusNotFound)
+		return
+	}
+
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "当前连接不支持流式输出", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+
+	cfg, _ := s.aiSvc.GetEffectiveConfig(currentUser.Username)
+	startMsg, _ := json.Marshal(map[string]interface{}{
+		"type":          "workflow_start",
+		"archive_id":    archiveID,
+		"workflow_id":   workflow.ID,
+		"workflow_name": workflow.Name,
+		"total_stages":  len(workflow.Stages),
+		"model":         cfg.Model,
+		"provider":      cfg.Provider,
+	})
+	fmt.Fprintf(w, "data: %s\n\n", startMsg)
+	flusher.Flush()
+
+	cbs := ai.WorkflowPipelineCallbacks{
+		OnStageStart: func(step int, stage model.AIWorkflowStage, resolvedFile string) error {
+			msg, _ := json.Marshal(map[string]interface{}{
+				"type":           "stage_start",
+				"step":           step,
+				"stage_name":     stage.Name,
+				"component_name": stage.ComponentName,
+				"file_path":      resolvedFile,
+			})
+			fmt.Fprintf(w, "data: %s\n\n", msg)
+			flusher.Flush()
+			return nil
+		},
+		OnStageStats: func(step int, stats model.SingleFileAIScanStats) error {
+			msg, _ := json.Marshal(map[string]interface{}{
+				"type":  "stage_stats",
+				"step":  step,
+				"stats": stats,
+			})
+			fmt.Fprintf(w, "data: %s\n\n", msg)
+			flusher.Flush()
+			return nil
+		},
+		OnStageDone: func(step int, sub model.ComponentSubDiagnosis) error {
+			msg, _ := json.Marshal(map[string]interface{}{
+				"type":       "stage_done",
+				"step":       step,
+				"sub_result": sub,
+			})
+			fmt.Fprintf(w, "data: %s\n\n", msg)
+			flusher.Flush()
+			return nil
+		},
+		OnChunk: func(chunk string) error {
+			msg, _ := json.Marshal(map[string]interface{}{
+				"type":  "chunk",
+				"chunk": chunk,
+			})
+			fmt.Fprintf(w, "data: %s\n\n", msg)
+			flusher.Flush()
+			return nil
+		},
+	}
+
+	result, err := s.aiSvc.StreamAnalyzeWorkflowForUser(
+		r.Context(),
+		currentUser.Username,
+		archive.ExtractPath,
+		workflow,
+		cbs,
+	)
+
+	if err != nil && result == nil {
+		errMsg, _ := json.Marshal(map[string]interface{}{
+			"type":  "error",
+			"error": err.Error(),
+		})
+		fmt.Fprintf(w, "data: %s\n\n", errMsg)
+		flusher.Flush()
+		return
+	}
+
+	if result != nil {
+		result.DetectedCategory = archive.Category
+	}
+
+	doneMsg, _ := json.Marshal(map[string]interface{}{
+		"type":   "done",
+		"result": result,
+	})
+	fmt.Fprintf(w, "data: %s\n\n", doneMsg)
+	flusher.Flush()
+}
+
+// handleAICopilotStream SSE 流式交互多轮排障 Copilot 问答
+func (s *Server) handleAICopilotStream(w http.ResponseWriter, r *http.Request) {
+	currentUser, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	if currentUser.Role == "guest" {
+		http.Error(w, "访客模式不支持使用 AI Copilot 交互助手", http.StatusForbidden)
+		return
+	}
+
+	archiveID := strings.TrimSpace(r.URL.Query().Get("archive_id"))
+	if archiveID == "" {
+		http.Error(w, "缺少 archive_id 参数", http.StatusBadRequest)
+		return
+	}
+
+	message := strings.TrimSpace(r.URL.Query().Get("message"))
+	if message == "" {
+		http.Error(w, "缺少 message 参数", http.StatusBadRequest)
+		return
+	}
+
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "当前连接不支持流式输出", http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+
+	startMsg, _ := json.Marshal(map[string]interface{}{
+		"type":       "start",
+		"archive_id": archiveID,
+	})
+	fmt.Fprintf(w, "data: %s\n\n", startMsg)
+	flusher.Flush()
+
+	err = s.aiSvc.StreamCopilotChatForUser(r.Context(), currentUser.Username, archiveID, message, func(chunk string) error {
+		chunkPayload, _ := json.Marshal(map[string]interface{}{
+			"type":  "chunk",
+			"chunk": chunk,
+		})
+		fmt.Fprintf(w, "data: %s\n\n", chunkPayload)
+		flusher.Flush()
+		return nil
+	})
+
+	if err != nil {
+		errMsg, _ := json.Marshal(map[string]interface{}{
+			"type":  "error",
+			"error": err.Error(),
+		})
+		fmt.Fprintf(w, "data: %s\n\n", errMsg)
+		flusher.Flush()
+		return
+	}
+
+	doneMsg, _ := json.Marshal(map[string]interface{}{
+		"type":    "done",
+		"history": s.aiSvc.GetCopilotHistoryForUser(currentUser.Username, archiveID),
+	})
+	fmt.Fprintf(w, "data: %s\n\n", doneMsg)
+	flusher.Flush()
+}
+
+// handleAICopilotHistory 获取或清理多轮排障历史会话 (用户级隔离)
+func (s *Server) handleAICopilotHistory(w http.ResponseWriter, r *http.Request) {
+	currentUser, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	archiveID := strings.TrimSpace(r.URL.Query().Get("archive_id"))
+	if archiveID == "" {
+		http.Error(w, "缺少 archive_id 参数", http.StatusBadRequest)
+		return
+	}
+
+	switch r.Method {
+	case http.MethodGet:
+		history := s.aiSvc.GetCopilotHistoryForUser(currentUser.Username, archiveID)
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"archive_id": archiveID,
+			"history":    history,
+		})
+
+	case http.MethodDelete:
+		s.aiSvc.ClearCopilotHistoryForUser(currentUser.Username, archiveID)
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"status":     "ok",
+			"archive_id": archiveID,
+			"message":    "已重置当前排障会话",
+		})
+
+	default:
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+// handleAIConfig 管理大模型配置 (支持用户隔离专属配置与系统全局默认配置)
+func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
+	currentUser, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	scope := strings.TrimSpace(r.URL.Query().Get("scope"))
+
+	switch r.Method {
+	case http.MethodGet:
+		var cfg model.AIConfig
+		var isCustom bool
+		if scope == "system" {
+			if currentUser.Role != model.RoleAdmin {
+				http.Error(w, "仅管理员可查看系统全局默认 AI 配置", http.StatusForbidden)
+				return
+			}
+			cfg = s.aiSvc.GetConfig()
+			isCustom = false
+		} else {
+			cfg, isCustom = s.aiSvc.GetEffectiveConfig(currentUser.Username)
+		}
+
+		// 安全脱敏 API Key
+		rawKey := cfg.APIKey
+		if rawKey != "" && len(rawKey) > 8 {
+			cfg.APIKey = rawKey[:4] + "****" + rawKey[len(rawKey)-4:]
+		} else if rawKey != "" {
+			cfg.APIKey = "********"
+		}
+
+		resp := map[string]interface{}{
+			"enabled":               cfg.Enabled,
+			"provider":              cfg.Provider,
+			"base_url":              cfg.BaseURL,
+			"model":                 cfg.Model,
+			"api_key":               cfg.APIKey,
+			"timeout_sec":           cfg.TimeoutSec,
+			"auto_analyze_critical": cfg.AutoAnalyzeCritical,
+			"is_custom":             isCustom,
+			"scope":                 "user",
+		}
+		if scope == "system" {
+			resp["scope"] = "system"
+		}
+
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(resp)
+
+	case http.MethodPost:
+		var newCfg model.AIConfig
+		if err := json.NewDecoder(r.Body).Decode(&newCfg); err != nil {
+			http.Error(w, "参数解析失败: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+
+		if scope == "system" {
+			if currentUser.Role != model.RoleAdmin {
+				http.Error(w, "仅管理员可修改系统全局默认 AI 配置", http.StatusForbidden)
+				return
+			}
+			oldCfg := s.aiSvc.GetConfig()
+			if strings.Contains(newCfg.APIKey, "****") {
+				newCfg.APIKey = oldCfg.APIKey
+			}
+			if err := s.aiSvc.UpdateConfig(newCfg); err != nil {
+				http.Error(w, "更新系统全局配置失败: "+err.Error(), http.StatusInternalServerError)
+				return
+			}
+			s.RecordAuditLog(r, currentUser, "AI知识库", "更新模型配置", "system", "系统全局AI模型配置",
+				fmt.Sprintf("Provider: %s, 模型: %s, BaseURL: %s", newCfg.Provider, newCfg.Model, newCfg.BaseURL),
+				"success", "", 0)
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"status":    "ok",
+				"scope":     "system",
+				"is_custom": false,
+				"message":   "系统全局默认 AI 模型配置更新成功",
+			})
+			return
+		}
+
+		// 用户个人专属隔离配置
+		oldCfg, _ := s.aiSvc.GetEffectiveConfig(currentUser.Username)
+		if strings.Contains(newCfg.APIKey, "****") {
+			newCfg.APIKey = oldCfg.APIKey
+		}
+
+		if err := s.aiSvc.UpdateUserConfig(currentUser.Username, newCfg); err != nil {
+			http.Error(w, "更新用户专属配置失败: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+
+		s.RecordAuditLog(r, currentUser, "AI知识库", "更新模型配置", currentUser.Username, "个人专属AI模型配置",
+			fmt.Sprintf("Provider: %s, 模型: %s, BaseURL: %s", newCfg.Provider, newCfg.Model, newCfg.BaseURL),
+			"success", "", 0)
+
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"status":    "ok",
+			"scope":     "user",
+			"is_custom": true,
+			"message":   "个人专属 AI 模型配置保存成功",
+		})
+
+	case http.MethodDelete:
+		// 重置配置：删除当前用户的个性化配置，恢复继承系统全局默认配置
+		if scope == "system" {
+			http.Error(w, "系统默认配置不支持直接删除", http.StatusBadRequest)
+			return
+		}
+
+		if err := s.aiSvc.DeleteUserConfig(currentUser.Username); err != nil {
+			http.Error(w, "重置配置失败: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+
+		s.RecordAuditLog(r, currentUser, "AI知识库", "更新模型配置", currentUser.Username, "恢复继承全局AI配置",
+			"重置个人配置并继承全局默认", "success", "", 0)
+
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"status":    "ok",
+			"scope":     "user",
+			"is_custom": false,
+			"message":   "已恢复继承系统全局默认 AI 配置",
+		})
+
+	default:
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+// handleAIConfigTest 针对指定的大模型配置实时探测连通性与模型推理可用性
+func (s *Server) handleAIConfigTest(w http.ResponseWriter, r *http.Request) {
+	currentUser, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	if r.Method != http.MethodPost {
+		http.Error(w, "仅支持 POST 请求", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var testCfg model.AIConfig
+	if err := json.NewDecoder(r.Body).Decode(&testCfg); err != nil {
+		http.Error(w, "参数解析失败: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	// 智能回填脱敏密钥: 若用户前端传过来的 APIKey 包含掩码 ****, 自动使用库中保存的真实未脱敏密钥
+	if strings.Contains(testCfg.APIKey, "****") || testCfg.APIKey == "" {
+		scope := strings.TrimSpace(r.URL.Query().Get("scope"))
+		if scope == "system" && currentUser.Role == model.RoleAdmin {
+			sysCfg := s.aiSvc.GetConfig()
+			testCfg.APIKey = sysCfg.APIKey
+		} else {
+			effCfg, _ := s.aiSvc.GetEffectiveConfig(currentUser.Username)
+			testCfg.APIKey = effCfg.APIKey
+		}
+	}
+
+	result, err := s.aiSvc.TestConfig(r.Context(), testCfg)
+	if err != nil {
+		http.Error(w, "探测执行失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(result)
+}
+
+// handleAIKnowledge 统一管理领域知识库 (专有术语词典、业务流程、误报白名单)
+func (s *Server) handleAIKnowledge(w http.ResponseWriter, r *http.Request) {
+	currentUser, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	switch r.Method {
+	case http.MethodGet:
+		glossary, _ := s.store.GetAIGlossary()
+		workflows, _ := s.store.GetAIWorkflows()
+		noiseRules, _ := s.store.GetAINoiseRules()
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"glossary":    glossary,
+			"workflows":   workflows,
+			"noise_rules": noiseRules,
+		})
+
+	case http.MethodPost:
+		if currentUser.Role != model.RoleAdmin {
+			http.Error(w, "仅管理员可修改专有知识库与业务流程", http.StatusForbidden)
+			return
+		}
+		var payload struct {
+			Glossary   []model.AIGlossaryTerm       `json:"glossary"`
+			Workflows  []model.AIWorkflowDefinition `json:"workflows"`
+			NoiseRules []model.AINoiseRule          `json:"noise_rules"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			http.Error(w, "参数解析失败: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+
+		var specificAuditCount int
+
+		if payload.Glossary != nil {
+			oldGlossary, _ := s.store.GetAIGlossary()
+			oldGlossaryMap := make(map[string]model.AIGlossaryTerm, len(oldGlossary))
+			for _, t := range oldGlossary {
+				key := strings.ToUpper(strings.TrimSpace(t.Term))
+				if key != "" {
+					oldGlossaryMap[key] = t
+				}
+			}
+
+			newGlossaryMap := make(map[string]model.AIGlossaryTerm, len(payload.Glossary))
+			for i := range payload.Glossary {
+				term := &payload.Glossary[i]
+				term.StorageType = strings.TrimSpace(term.StorageType)
+				if term.StorageType == "" {
+					http.Error(w, fmt.Sprintf("专有术语 [%s] 必须选择适用服务类型", term.Term), http.StatusBadRequest)
+					return
+				}
+				cats := strings.Split(term.StorageType, ",")
+				for _, c := range cats {
+					cTrim := strings.TrimSpace(c)
+					if cTrim == "" {
+						continue
+					}
+					if strings.EqualFold(cTrim, "ALL") || strings.EqualFold(cTrim, "Generic") || cTrim == "*" {
+						continue
+					}
+					catObj, _ := s.store.GetCategoryByName(cTrim)
+					if catObj == nil {
+						http.Error(w, fmt.Sprintf("专有术语 [%s] 所选适用服务类型 [%s] 不在已配置服务列表中", term.Term, cTrim), http.StatusBadRequest)
+						return
+					}
+				}
+				key := strings.ToUpper(strings.TrimSpace(term.Term))
+				if key != "" {
+					newGlossaryMap[key] = *term
+				}
+			}
+
+			_ = s.store.SaveAIGlossary(payload.Glossary)
+
+			// 智能比对新旧专有术语记录细粒度变更审计日志
+			for key, newTerm := range newGlossaryMap {
+				oldTerm, exists := oldGlossaryMap[key]
+				if !exists {
+					specificAuditCount++
+					s.RecordAuditLog(r, currentUser, "AI知识库", "新增术语", newTerm.Term,
+						fmt.Sprintf("新增专有术语 [%s] (%s)", newTerm.Term, newTerm.FullName),
+						fmt.Sprintf("适用服务: %s, 所属模块: %s, 业务机理: %s, 连锁影响: %s", newTerm.StorageType, newTerm.Module, newTerm.Definition, newTerm.FailureImpact),
+						"success", "", 0)
+				} else {
+					patternsEqual := func(a, b []string) bool {
+						if len(a) != len(b) {
+							return false
+						}
+						m := make(map[string]bool, len(a))
+						for _, v := range a {
+							m[v] = true
+						}
+						for _, v := range b {
+							if !m[v] {
+								return false
+							}
+						}
+						return true
+					}
+					if strings.TrimSpace(oldTerm.FullName) != strings.TrimSpace(newTerm.FullName) ||
+						strings.TrimSpace(oldTerm.StorageType) != strings.TrimSpace(newTerm.StorageType) ||
+						strings.TrimSpace(oldTerm.Module) != strings.TrimSpace(newTerm.Module) ||
+						strings.TrimSpace(oldTerm.Definition) != strings.TrimSpace(newTerm.Definition) ||
+						strings.TrimSpace(oldTerm.FailureImpact) != strings.TrimSpace(newTerm.FailureImpact) ||
+						!patternsEqual(oldTerm.CommonPatterns, newTerm.CommonPatterns) {
+						specificAuditCount++
+						s.RecordAuditLog(r, currentUser, "AI知识库", "修改术语", newTerm.Term,
+							fmt.Sprintf("修改专有术语 [%s] (%s)", newTerm.Term, newTerm.FullName),
+							fmt.Sprintf("适用服务: %s, 所属模块: %s, 业务机理: %s, 连锁影响: %s", newTerm.StorageType, newTerm.Module, newTerm.Definition, newTerm.FailureImpact),
+							"success", "", 0)
+					}
+				}
+			}
+			for key, oldTerm := range oldGlossaryMap {
+				if _, exists := newGlossaryMap[key]; !exists {
+					specificAuditCount++
+					s.RecordAuditLog(r, currentUser, "AI知识库", "删除术语", oldTerm.Term,
+						fmt.Sprintf("删除专有术语 [%s] (%s)", oldTerm.Term, oldTerm.FullName),
+						fmt.Sprintf("已从专有知识库中移除该术语定义 (所属模块: %s)", oldTerm.Module),
+						"success", "", 0)
+				}
+			}
+		}
+
+		if payload.Workflows != nil {
+			oldWorkflows, _ := s.store.GetAIWorkflows()
+			oldWfMap := make(map[string]model.AIWorkflowDefinition, len(oldWorkflows))
+			for _, wf := range oldWorkflows {
+				key := strings.ToLower(strings.TrimSpace(wf.ID))
+				if key != "" {
+					oldWfMap[key] = wf
+				}
+			}
+
+			newWfMap := make(map[string]model.AIWorkflowDefinition, len(payload.Workflows))
+			for i := range payload.Workflows {
+				wf := &payload.Workflows[i]
+				wf.StorageType = strings.TrimSpace(wf.StorageType)
+				if wf.StorageType == "" {
+					http.Error(w, fmt.Sprintf("业务流程 [%s] 必须选择适用服务类型", wf.Name), http.StatusBadRequest)
+					return
+				}
+				cats := strings.Split(wf.StorageType, ",")
+				for _, c := range cats {
+					cTrim := strings.TrimSpace(c)
+					if cTrim == "" {
+						continue
+					}
+					if strings.EqualFold(cTrim, "ALL") || strings.EqualFold(cTrim, "Generic") || cTrim == "*" {
+						continue
+					}
+					catObj, _ := s.store.GetCategoryByName(cTrim)
+					if catObj == nil {
+						http.Error(w, fmt.Sprintf("业务流程 [%s] 所选适用服务类型 [%s] 不在已配置服务列表中", wf.Name, cTrim), http.StatusBadRequest)
+						return
+					}
+				}
+				key := strings.ToLower(strings.TrimSpace(wf.ID))
+				if key != "" {
+					newWfMap[key] = *wf
+				}
+			}
+
+			_ = s.store.SaveAIWorkflows(payload.Workflows)
+
+			// 智能比对新旧流程状态机记录变更审计日志
+			for key, newWf := range newWfMap {
+				oldWf, exists := oldWfMap[key]
+				if !exists {
+					specificAuditCount++
+					s.RecordAuditLog(r, currentUser, "AI知识库", "新增业务流程", newWf.ID,
+						fmt.Sprintf("新增业务流程状态机 [%s] (%s)", newWf.Name, newWf.ID),
+						fmt.Sprintf("适用服务: %s, 阶段数: %d, 描述: %s", newWf.StorageType, len(newWf.Stages), newWf.Description),
+						"success", "", 0)
+				} else {
+					if oldWf.Name != newWf.Name || oldWf.StorageType != newWf.StorageType || oldWf.Description != newWf.Description || len(oldWf.Stages) != len(newWf.Stages) {
+						specificAuditCount++
+						s.RecordAuditLog(r, currentUser, "AI知识库", "修改业务流程", newWf.ID,
+							fmt.Sprintf("修改业务流程状态机 [%s] (%s)", newWf.Name, newWf.ID),
+							fmt.Sprintf("适用服务: %s, 阶段数: %d, 描述: %s", newWf.StorageType, len(newWf.Stages), newWf.Description),
+							"success", "", 0)
+					}
+				}
+			}
+			for key, oldWf := range oldWfMap {
+				if _, exists := newWfMap[key]; !exists {
+					specificAuditCount++
+					s.RecordAuditLog(r, currentUser, "AI知识库", "删除业务流程", oldWf.ID,
+						fmt.Sprintf("删除业务流程状态机 [%s] (%s)", oldWf.Name, oldWf.ID),
+						"已从知识库中移除该业务流程状态机定义",
+						"success", "", 0)
+				}
+			}
+		}
+
+		if payload.NoiseRules != nil {
+			_ = s.store.SaveAINoiseRules(payload.NoiseRules)
+		}
+
+		_ = s.aiSvc.ReloadKnowledge()
+
+		// 若未发生单个术语或流程的具体增删改，记录通用兜底日志
+		if specificAuditCount == 0 {
+			s.RecordAuditLog(r, currentUser, "AI知识库", "更新AI知识库", "knowledge_base", "领域知识库",
+				fmt.Sprintf("术语数: %d, 流程数: %d, 误报白名单数: %d", len(payload.Glossary), len(payload.Workflows), len(payload.NoiseRules)),
+				"success", "", 0)
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok", "message": "知识库已保存并生效"})
+
+	default:
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+// handleAIGlossaryExport 导出专业术语词典为 CSV (带 UTF-8 BOM，Excel 打开无乱码；词库为空时导出默认示例)
+func (s *Server) handleAIGlossaryExport(w http.ResponseWriter, r *http.Request) {
+	_, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", "attachment; filename=\"ai_glossary.csv\"")
+
+	// 写入 UTF-8 BOM 避免 Excel/WPS 打开中文乱码
+	_, _ = w.Write([]byte{0xEF, 0xBB, 0xBF})
+
+	writer := csv.NewWriter(w)
+	defer writer.Flush()
+
+	// 表头
+	_ = writer.Write([]string{"term", "full_name", "module", "definition", "failure_impact", "common_patterns"})
+
+	var terms []model.AIGlossaryTerm
+	if s.store != nil {
+		terms, _ = s.store.GetAIGlossary()
+	}
+
+	// 若当前词典为空，导出默认领域词典作为模板与示例
+	if len(terms) == 0 {
+		terms = ai.GetDefaultGlossary()
+	}
+
+	for _, t := range terms {
+		pats := strings.Join(t.CommonPatterns, "; ")
+		_ = writer.Write([]string{
+			t.Term,
+			t.FullName,
+			t.Module,
+			t.Definition,
+			t.FailureImpact,
+			pats,
+		})
+	}
+}
+
+// handleAIGlossaryImport 批量导入专业术语词典 (支持 CSV、JSON 文件及 JSON Body 上传，基于 Term 不区分大小写原子去重与更新)
+func (s *Server) handleAIGlossaryImport(w http.ResponseWriter, r *http.Request) {
+	currentUser, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+	if currentUser.Role != model.RoleAdmin {
+		http.Error(w, "仅管理员可批量导入专业术语词典", http.StatusForbidden)
+		return
+	}
+
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var importedTerms []model.AIGlossaryTerm
+	contentType := r.Header.Get("Content-Type")
+
+	if strings.HasPrefix(contentType, "multipart/form-data") {
+		err := r.ParseMultipartForm(10 << 20) // 最大 10MB
+		if err != nil {
+			http.Error(w, "文件解析失败: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		defer func() {
+			if r.MultipartForm != nil {
+				_ = r.MultipartForm.RemoveAll()
+			}
+		}()
+		file, header, err := r.FormFile("file")
+		if err != nil {
+			http.Error(w, "未找到上传的文件(表单字段名需为 file): "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		defer file.Close()
+
+		rawBytes, err := io.ReadAll(file)
+		if err != nil {
+			http.Error(w, "读取文件失败: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		rawBytes = decodeToUTF8(rawBytes)
+
+		filename := strings.ToLower(header.Filename)
+		if strings.HasSuffix(filename, ".json") || bytes.HasPrefix(bytes.TrimSpace(rawBytes), []byte("[")) || bytes.HasPrefix(bytes.TrimSpace(rawBytes), []byte("{")) {
+			var errParse error
+			importedTerms, errParse = parseAIGlossaryFromJSON(rawBytes)
+			if errParse != nil {
+				http.Error(w, "JSON 格式解析失败: "+errParse.Error(), http.StatusBadRequest)
+				return
+			}
+		} else {
+			var errParse error
+			importedTerms, errParse = parseAIGlossaryFromCSV(rawBytes)
+			if errParse != nil {
+				http.Error(w, errParse.Error(), http.StatusBadRequest)
+				return
+			}
+		}
+	} else {
+		// application/json 格式
+		bodyBytes, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, "读取请求体失败: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		var errParse error
+		importedTerms, errParse = parseAIGlossaryFromJSON(bodyBytes)
+		if errParse != nil {
+			http.Error(w, "JSON 请求体解析失败: "+errParse.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+
+	if len(importedTerms) == 0 {
+		http.Error(w, "未能从导入内容中解析出有效的术语记录 (请检查 term 列是否为空)", http.StatusBadRequest)
+		return
+	}
+
+	added, updated, skipped, err := s.store.ImportBatchAIGlossary(importedTerms)
+	if err != nil {
+		http.Error(w, "批量导入入库失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	// 重新加载 AI 知识库
+	if s.aiSvc != nil {
+		_ = s.aiSvc.ReloadKnowledge()
+	}
+
+	s.RecordAuditLog(r, currentUser, "AI知识库", "批量导入术语", "batch", "专业术语词典",
+		fmt.Sprintf("批量导入专业术语词典完成: 新增 %d 条, 更新 %d 条, 跳过 %d 条", added, updated, skipped),
+		"success", "", 0)
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"status":         "ok",
+		"added_count":    added,
+		"updated_count":  updated,
+		"skipped_count":  skipped,
+		"total_imported": added + updated,
+		"message":        fmt.Sprintf("批量导入完成：新增 %d 条，更新 %d 条，去重跳过 %d 条术语，AI 知识库已实时生效！", added, updated, skipped),
+	})
+}
+
+// parseAIGlossaryFromCSV 从 CSV 字节流解析专业术语列表 (智能容错表头中英文别名、多模式分隔符)
+func parseAIGlossaryFromCSV(rawBytes []byte) ([]model.AIGlossaryTerm, error) {
+	reader := csv.NewReader(bytes.NewReader(rawBytes))
+	reader.FieldsPerRecord = -1
+	reader.LazyQuotes = true
+
+	records, err := reader.ReadAll()
+	if err != nil {
+		return nil, fmt.Errorf("CSV 格式读取失败: %w", err)
+	}
+	if len(records) < 2 {
+		return nil, fmt.Errorf("CSV 文件内容为空或仅包含表头")
+	}
+
+	cleanStr := func(s string) string {
+		s = strings.TrimPrefix(s, "\ufeff")
+		return strings.Trim(strings.ToLower(strings.TrimSpace(s)), "\ufeff \t\r\n\"'")
+	}
+
+	headerRow := records[0]
+	colMap := make(map[string]int)
+	for i, h := range headerRow {
+		colMap[cleanStr(h)] = i
+	}
+
+	findCol := func(names ...string) int {
+		for _, name := range names {
+			if idx, ok := colMap[cleanStr(name)]; ok {
+				return idx
+			}
+		}
+		return -1
+	}
+
+	termIdx := findCol("term", "术语", "缩写", "专有名词", "名称", "name")
+	fullNameIdx := findCol("full_name", "fullname", "全称", "英文全称")
+	moduleIdx := findCol("module", "所属模块", "模块", "组件")
+	defIdx := findCol("definition", "定义", "机理定义", "核心业务机理定义", "解释", "说明", "desc", "description")
+	impactIdx := findCol("failure_impact", "failureimpact", "impact", "故障影响", "影响", "异常影响", "连锁反应与影响", "异常连锁反应与影响")
+	patternIdx := findCol("common_patterns", "commonpatterns", "patterns", "常见特征模式", "特征模式", "特征词", "日志常见匹配词", "匹配词", "匹配模式")
+
+	var terms []model.AIGlossaryTerm
+	for _, row := range records[1:] {
+		getVal := func(idx int) string {
+			if idx >= 0 && idx < len(row) {
+				return strings.TrimSpace(row[idx])
+			}
+			return ""
+		}
+
+		term := getVal(termIdx)
+		if term == "" {
+			continue
+		}
+
+		patStr := getVal(patternIdx)
+		var patterns []string
+		if patStr != "" {
+			splitFn := func(c rune) bool {
+				return c == ';' || c == '；' || c == ',' || c == '，' || c == '|' || c == '\n' || c == '\r'
+			}
+			for _, part := range strings.FieldsFunc(patStr, splitFn) {
+				p := strings.TrimSpace(part)
+				if p != "" {
+					patterns = append(patterns, p)
+				}
+			}
+		}
+
+		terms = append(terms, model.AIGlossaryTerm{
+			Term:           term,
+			FullName:       getVal(fullNameIdx),
+			Module:         getVal(moduleIdx),
+			Definition:     getVal(defIdx),
+			FailureImpact:  getVal(impactIdx),
+			CommonPatterns: patterns,
+		})
+	}
+
+	return terms, nil
+}
+
+// parseAIGlossaryFromJSON 从 JSON 字节流解析专业术语列表 (支持纯数组或带 glossary/terms/data/items 包装的对象)
+func parseAIGlossaryFromJSON(rawBytes []byte) ([]model.AIGlossaryTerm, error) {
+	var directList []model.AIGlossaryTerm
+	if err := json.Unmarshal(rawBytes, &directList); err == nil && len(directList) > 0 {
+		var valid []model.AIGlossaryTerm
+		for _, t := range directList {
+			if strings.TrimSpace(t.Term) != "" {
+				valid = append(valid, t)
+			}
+		}
+		if len(valid) > 0 {
+			return valid, nil
+		}
+	}
+
+	var wrapper struct {
+		Glossary []model.AIGlossaryTerm `json:"glossary"`
+		Terms    []model.AIGlossaryTerm `json:"terms"`
+		Data     []model.AIGlossaryTerm `json:"data"`
+		Items    []model.AIGlossaryTerm `json:"items"`
+	}
+	if err := json.Unmarshal(rawBytes, &wrapper); err != nil {
+		return nil, err
+	}
+
+	var candidate []model.AIGlossaryTerm
+	if len(wrapper.Glossary) > 0 {
+		candidate = wrapper.Glossary
+	} else if len(wrapper.Terms) > 0 {
+		candidate = wrapper.Terms
+	} else if len(wrapper.Data) > 0 {
+		candidate = wrapper.Data
+	} else if len(wrapper.Items) > 0 {
+		candidate = wrapper.Items
+	}
+
+	var valid []model.AIGlossaryTerm
+	for _, t := range candidate {
+		if strings.TrimSpace(t.Term) != "" {
+			valid = append(valid, t)
+		}
+	}
+	if len(valid) == 0 {
+		return nil, fmt.Errorf("未能从 JSON 中解析出包含有效 term 字段的术语列表")
+	}
+	return valid, nil
+}
+
+// handleAINoise 误报规则增删改查与标记接口

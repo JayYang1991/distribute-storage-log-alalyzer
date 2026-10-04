@@ -229,11 +229,6 @@ func (s *Store) update(fn func(tx *bolt.Tx) error) error {
 
 // BackupSnapshot 将 bbolt 数据库以只读事务流式导出到 writer (零阻塞一致性热快照)
 func (s *Store) BackupSnapshot(w io.Writer) error {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.db == nil {
-		return errors.New("database is closed")
-	}
 	return s.view(func(tx *bolt.Tx) error {
 		_, err := tx.WriteTo(w)
 		return err
@@ -251,13 +246,6 @@ func (s *Store) Close() error {
 
 // CurrentTxID 获取 bbolt 当前最新事务版本号 (只读视图并发安全)
 func (s *Store) CurrentTxID() (int, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	if s.db == nil {
-		return 0, errors.New("database is not open")
-	}
-
 	var txID int
 	err := s.view(func(tx *bolt.Tx) error {
 		txID = tx.ID()
@@ -268,13 +256,6 @@ func (s *Store) CurrentTxID() (int, error) {
 
 // ExportSnapshot 导出 bbolt 当前数据快照流 (并发安全)
 func (s *Store) ExportSnapshot(w io.Writer) (int64, error) {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	if s.db == nil {
-		return 0, errors.New("database is not open")
-	}
-
 	var written int64
 	err := s.view(func(tx *bolt.Tx) error {
 		n, err := tx.WriteTo(w)
@@ -282,6 +263,21 @@ func (s *Store) ExportSnapshot(w io.Writer) (int64, error) {
 		return err
 	})
 	return written, err
+}
+
+// Compact 将当前数据库在线压缩整理至目标文件，回收已被删除数据的碎片空间
+func (s *Store) Compact(targetPath string) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return errors.New("database is closed")
+	}
+	dst, err := bolt.Open(targetPath, 0600, &bolt.Options{Timeout: 5 * time.Second})
+	if err != nil {
+		return fmt.Errorf("failed to open compact target db: %w", err)
+	}
+	defer dst.Close()
+	return bolt.Compact(dst, s.db, 65536)
 }
 
 // ReloadFromSnapshot 从快照流原子重载数据库 (备节点数据同步专用)

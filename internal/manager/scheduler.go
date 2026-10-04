@@ -26,10 +26,14 @@ type Scheduler struct {
 	store        *store.Store
 	clusterToken string
 	mu           sync.RWMutex
+	analyzeSem   chan struct{} // 本地任务并发信号量
 }
 
 func NewScheduler(s *store.Store, clusterToken ...string) *Scheduler {
-	sc := &Scheduler{store: s}
+	sc := &Scheduler{
+		store:      s,
+		analyzeSem: make(chan struct{}, 4), // 限制最多 4 个并发本地分析任务，防止高并发上传击穿内存
+	}
 	if len(clusterToken) > 0 {
 		sc.clusterToken = clusterToken[0]
 	}
@@ -74,6 +78,11 @@ func (sc *Scheduler) DispatchAnalyzeTask(archive *model.LogArchive) {
 }
 
 func (sc *Scheduler) runLocalAnalyze(archive *model.LogArchive, archivePath, extractDir string, ruleList []*model.Rule) {
+	if sc.analyzeSem != nil {
+		sc.analyzeSem <- struct{}{}
+		defer func() { <-sc.analyzeSem }()
+	}
+
 	log.Printf("[Scheduler] 本地引擎开始解压分析: %s", archive.Filename)
 
 	files, totalLines, err := worker.ExtractArchive(archivePath, extractDir, archive.CustomMergePrefixes...)
@@ -281,6 +290,105 @@ func isWorkerCapacityLower(a, b *model.Node) bool {
 	}
 
 	return a.ActiveTasks < b.ActiveTasks
+}
+
+// CalculateWorkerScore 综合多维度计算 Worker 节点健康调度评分 (0~100)
+// 权重：磁盘空闲比例 (35%) + CPU空闲比例 (25%) + 内存空闲比例 (20%) + 活跃任务负载比例 (20%)
+func CalculateWorkerScore(n *model.Node) float64 {
+	if n == nil {
+		return 0
+	}
+	// 1. 磁盘空闲得分 (0~35)
+	var diskScore float64 = 35.0
+	if n.Resource.DiskTotalMB > 0 {
+		freeRatio := float64(n.Resource.DiskFreeMB) / float64(n.Resource.DiskTotalMB)
+		if freeRatio < 0 {
+			freeRatio = 0
+		} else if freeRatio > 1 {
+			freeRatio = 1
+		}
+		diskScore = freeRatio * 35.0
+	} else if n.Resource.DiskUsedPercent > 0 {
+		freeRatio := (100.0 - n.Resource.DiskUsedPercent) / 100.0
+		if freeRatio < 0 {
+			freeRatio = 0
+		} else if freeRatio > 1 {
+			freeRatio = 1
+		}
+		diskScore = freeRatio * 35.0
+	}
+
+	// 2. CPU 空闲得分 (0~25)
+	cpuUsage := n.Resource.CPUPercent
+	if cpuUsage < 0 {
+		cpuUsage = 0
+	} else if cpuUsage > 100 {
+		cpuUsage = 100
+	}
+	cpuScore := (100.0 - cpuUsage) / 100.0 * 25.0
+
+	// 3. 内存空闲得分 (0~20)
+	var memScore float64 = 20.0
+	if n.Resource.MemTotalMB > 0 {
+		memFreeRatio := float64(n.Resource.MemTotalMB-n.Resource.MemUsedMB) / float64(n.Resource.MemTotalMB)
+		if memFreeRatio < 0 {
+			memFreeRatio = 0
+		} else if memFreeRatio > 1 {
+			memFreeRatio = 1
+		}
+		memScore = memFreeRatio * 20.0
+	}
+
+	// 4. 活跃任务数负载得分 (0~20)
+	taskScore := 20.0 / (1.0 + float64(n.ActiveTasks))
+
+	return diskScore + cpuScore + memScore + taskScore
+}
+
+// PickOptimalWorker 基于多维动态加权评分挑选最优业务节点 (综合 CPU、内存、磁盘与活跃任务)
+func (sc *Scheduler) PickOptimalWorker(requiredBytes int64) *model.Node {
+	nodes, err := sc.store.ListNodes()
+	if err != nil || len(nodes) == 0 {
+		return nil
+	}
+
+	now := time.Now()
+	var candidates []*model.Node
+
+	for _, n := range nodes {
+		if n.Role != "worker" || n.Status != "online" {
+			continue
+		}
+		if now.Sub(n.LastHeartbeat) > 15*time.Second {
+			continue
+		}
+		if requiredBytes > 0 && n.Resource.DiskFreeMB > 0 {
+			reqMB := requiredBytes / (1024 * 1024)
+			if n.Resource.DiskFreeMB <= reqMB {
+				continue
+			}
+		}
+		if a, _ := sc.store.FindActiveAlarm(n.ID, model.AlarmTypeDiskReadOnly); a != nil {
+			continue
+		}
+		candidates = append(candidates, n)
+	}
+
+	if len(candidates) == 0 {
+		return nil
+	}
+
+	best := candidates[0]
+	bestScore := CalculateWorkerScore(best)
+	for i := 1; i < len(candidates); i++ {
+		cur := candidates[i]
+		curScore := CalculateWorkerScore(cur)
+		if curScore > bestScore {
+			best = cur
+			bestScore = curScore
+		}
+	}
+	return best
 }
 
 // prewarmChartCaches 在后台静默预执行图表解析并生成持久化全局缓存，消除用户首次访问 100M+ 文件的等待

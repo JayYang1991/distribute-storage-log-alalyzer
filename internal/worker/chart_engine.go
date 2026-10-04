@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"dist-log-analyzer/internal/model"
@@ -256,8 +257,24 @@ func (e *ChartEngine) ExecuteScriptWithOptions(
 	defer cancel()
 
 	cmd := exec.CommandContext(execCtx, interpreter, tmpScript, targetFilePath)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process != nil && cmd.Process.Pid > 0 {
+			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
+		return nil
+	}
+
+	// 环境变量脱敏白名单过滤：严禁向自定义脚本透传宿主机全量敏感环境变量 (如集群通信 Token、密钥与密码)
+	var safeEnv []string
+	for _, envKey := range []string{"PATH", "LANG", "LC_ALL", "TMPDIR", "SYSTEMROOT"} {
+		if val, ok := os.LookupEnv(envKey); ok {
+			safeEnv = append(safeEnv, fmt.Sprintf("%s=%s", envKey, val))
+		}
+	}
+
 	// 计算下推环境变量注入：将目标最大点位、时间区间、目标分组与下钻目标直接下推至脚本层原地过滤/分桶
-	cmd.Env = append(os.Environ(),
+	cmd.Env = append(safeEnv,
 		fmt.Sprintf("CHART_MAX_POINTS=%d", maxPoints),
 		fmt.Sprintf("CHART_START_TIME=%s", startTime),
 		fmt.Sprintf("CHART_END_TIME=%s", endTime),

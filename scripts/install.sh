@@ -339,7 +339,7 @@ fi
 
 # 6. 配置并启动服务 (多盘多进程支持)
 SYSTEMD_ENABLED=false
-if [ "$IS_ROOT" = true ] && command -v systemctl >/dev/null 2>&1 && [ -d "/etc/systemd/system" ]; then
+if [ "$IS_ROOT" = true ] && command -v systemctl >/dev/null 2>&1 && [ -d "/etc/systemd/system" ] && [ -d "/run/systemd/system" ]; then
     SYSTEMD_ENABLED=true
 fi
 

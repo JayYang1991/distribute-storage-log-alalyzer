@@ -177,3 +177,63 @@ func TestIsWorkerCapacityLower(t *testing.T) {
 		t.Errorf("nG(8000MB free) 应该比 nH(5000MB free) 更优先")
 	}
 }
+
+func TestCalculateWorkerScoreAndPickOptimal(t *testing.T) {
+	nodeHealthy := &model.Node{
+		ID:     "node-healthy",
+		Role:   "worker",
+		Status: "online",
+		Resource: model.SystemResource{
+			DiskTotalMB: 100000,
+			DiskFreeMB:  90000,
+			CPUPercent:  10.0,
+			MemTotalMB:  64000,
+			MemUsedMB:   8000,
+		},
+		ActiveTasks: 0,
+	}
+
+	nodeLoaded := &model.Node{
+		ID:     "node-loaded",
+		Role:   "worker",
+		Status: "online",
+		Resource: model.SystemResource{
+			DiskTotalMB: 100000,
+			DiskFreeMB:  95000, // 磁盘虽然稍微空一点
+			CPUPercent:  95.0,  // 但 CPU 几乎打满
+			MemTotalMB:  64000,
+			MemUsedMB:   60000, // 内存几乎耗尽
+		},
+		ActiveTasks: 5, // 且已有 5 个并发任务
+	}
+
+	scoreHealthy := CalculateWorkerScore(nodeHealthy)
+	scoreLoaded := CalculateWorkerScore(nodeLoaded)
+
+	if scoreHealthy <= scoreLoaded {
+		t.Fatalf("健康空闲节点评分 (%.2f) 应高于高负荷节点 (%.2f)", scoreHealthy, scoreLoaded)
+	}
+
+	// 验证 PickOptimalWorker
+	tmpDir := t.TempDir()
+	cfg := config.DefaultConfig()
+	cfg.DataDir = tmpDir
+	st, err := store.NewStore(cfg)
+	if err != nil {
+		t.Fatalf("创建 Store 失败: %v", err)
+	}
+	defer st.Close()
+
+	now := time.Now()
+	nodeHealthy.LastHeartbeat = now
+	nodeLoaded.LastHeartbeat = now
+
+	_ = st.SaveNode(nodeHealthy)
+	_ = st.SaveNode(nodeLoaded)
+
+	sc := NewScheduler(st)
+	optimal := sc.PickOptimalWorker(1024 * 1024)
+	if optimal == nil || optimal.ID != "node-healthy" {
+		t.Fatalf("多维加权调度预期选中 node-healthy，实际得到: %v", optimal)
+	}
+}

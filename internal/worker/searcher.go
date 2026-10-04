@@ -3,6 +3,7 @@ package worker
 import (
 	"bufio"
 	"bytes"
+	"container/list"
 	"context"
 	"io"
 	"io/fs"
@@ -63,19 +64,33 @@ type searchCacheItem struct {
 	expiresAt       time.Time
 }
 
+type searchLRUEntry struct {
+	key   searchCacheKey
+	value *searchCacheItem
+}
+
 var (
-	queryCacheMu sync.RWMutex
-	queryCache   = make(map[searchCacheKey]*searchCacheItem)
+	queryCacheMu   sync.Mutex
+	queryCacheMap  = make(map[searchCacheKey]*list.Element)
+	queryCacheList = list.New()
+	maxLRUEntries  = 100
 )
 
 func getCachedHits(key searchCacheKey) (*searchCacheItem, bool) {
-	queryCacheMu.RLock()
-	item, found := queryCache[key]
-	queryCacheMu.RUnlock()
-	if found && time.Now().Before(item.expiresAt) {
-		return item, true
+	queryCacheMu.Lock()
+	defer queryCacheMu.Unlock()
+	elem, found := queryCacheMap[key]
+	if !found {
+		return nil, false
 	}
-	return nil, false
+	entry := elem.Value.(*searchLRUEntry)
+	if time.Now().After(entry.value.expiresAt) {
+		queryCacheList.Remove(elem)
+		delete(queryCacheMap, key)
+		return nil, false
+	}
+	queryCacheList.MoveToFront(elem)
+	return entry.value, true
 }
 
 func setCachedHits(key searchCacheKey, hits []model.SearchHit, summaries []model.SearchFileSummary, hist []model.TimeHistogramBucket, traces []string, facets map[string]map[string]int64, ttl time.Duration) {
@@ -84,22 +99,9 @@ func setCachedHits(key searchCacheKey, hits []model.SearchHit, summaries []model
 	}
 	queryCacheMu.Lock()
 	defer queryCacheMu.Unlock()
-	// 清理过期或限制大小
+
 	now := time.Now()
-	if len(queryCache) > 50 {
-		for k, v := range queryCache {
-			if now.After(v.expiresAt) {
-				delete(queryCache, k)
-			}
-		}
-		if len(queryCache) > 50 {
-			for k := range queryCache {
-				delete(queryCache, k)
-				break
-			}
-		}
-	}
-	queryCache[key] = &searchCacheItem{
+	item := &searchCacheItem{
 		allHits:         hits,
 		fileSummaries:   summaries,
 		histogram:       hist,
@@ -107,6 +109,27 @@ func setCachedHits(key searchCacheKey, hits []model.SearchHit, summaries []model
 		facets:          facets,
 		expiresAt:       now.Add(ttl),
 	}
+
+	if elem, exists := queryCacheMap[key]; exists {
+		queryCacheList.MoveToFront(elem)
+		elem.Value.(*searchLRUEntry).value = item
+		return
+	}
+
+	// 达到容量上限时，淘汰最久未使用的尾部条目
+	if queryCacheList.Len() >= maxLRUEntries {
+		oldest := queryCacheList.Back()
+		if oldest != nil {
+			queryCacheList.Remove(oldest)
+			delete(queryCacheMap, oldest.Value.(*searchLRUEntry).key)
+		}
+	}
+
+	elem := queryCacheList.PushFront(&searchLRUEntry{
+		key:   key,
+		value: item,
+	})
+	queryCacheMap[key] = elem
 }
 
 // SearchLogs 保持向后兼容的检索入口
