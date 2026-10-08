@@ -576,6 +576,21 @@ func (s *Server) handleExportRules(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Disposition", "attachment; filename=\"rules.json\"")
 		enc := json.NewEncoder(w)
 		enc.SetIndent("", "  ")
+		// 确保导出的每一条规则均规范包含架构分层 (layer) 与因果角色 (role)
+		for _, rule := range ruleList {
+			if rule != nil {
+				if rule.Layer <= 0 || rule.Role == "" {
+					il, ir := model.InferRuleLayerAndRole(rule.Name, rule.Pattern, rule.StorageType, rule.Description)
+					if rule.Layer <= 0 {
+						rule.Layer = il
+					}
+					if rule.Role == "" {
+						rule.Role = ir
+					}
+				}
+				rule.Role = model.NormalizeRole(rule.Role, model.RuleRoleOrigin)
+			}
+		}
 		_ = enc.Encode(ruleList)
 		return
 	}
@@ -638,7 +653,7 @@ func (s *Server) handleExportRules(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		layerVal := rule.Layer
-		roleVal := rule.Role
+		roleVal := model.NormalizeRole(rule.Role, "")
 		if layerVal <= 0 || roleVal == "" {
 			il, ir := model.InferRuleLayerAndRole(rule.Name, rule.Pattern, rule.StorageType, rule.Description)
 			if layerVal <= 0 {
@@ -648,6 +663,7 @@ func (s *Server) handleExportRules(w http.ResponseWriter, r *http.Request) {
 				roleVal = ir
 			}
 		}
+		roleVal = model.NormalizeRole(roleVal, model.RuleRoleOrigin)
 		_ = writer.Write([]string{
 			rule.Name,
 			rule.StorageType,
@@ -878,6 +894,8 @@ func parseRulesFromBytes(raw []byte, filenameHint string) ([]model.Rule, error) 
 		colMap["suggestion"] = 7
 		colMap["enabled"] = 8
 		colMap["value_mapping"] = 9
+		colMap["layer"] = 10
+		colMap["role"] = 11
 	}
 
 	getCol := func(row []string, names ...string) string {
@@ -942,13 +960,10 @@ func parseRulesFromBytes(raw []byte, filenameHint string) ([]model.Rule, error) 
 		mappingStr := getCol(row, "value_mapping", "valuemapping", "mapping", "value_map", "捕获映射", "映射字典", "正则表达式捕获映射字典", "捕获映射字典", "valuemappings", "mappings")
 		valMapping := model.ParseValueMapping(mappingStr)
 
-		rawLayer := getCol(row, "layer", "架构分层", "分层", "层级", "架构层", "技术分层")
-		rawRole := strings.ToLower(getCol(row, "role", "规则角色", "角色", "性质", "类型角色"))
+		rawLayer := getCol(row, "layer", "架构分层", "分层", "层级", "架构层", "技术分层", "拓扑分层", "架构拓扑分层", "分层/角色", "layer/role", "分层(layer)", "架构分层(layer)", "层")
+		rawRole := getCol(row, "role", "规则角色", "角色", "因果角色", "性质", "类型角色", "故障角色", "规则角色(role)", "角色(role)")
 		layer := model.NormalizeLayer(rawLayer, 0)
-		role := rawRole
-		if role != model.RuleRoleOrigin && role != model.RuleRoleSymptom {
-			role = ""
-		}
+		role := model.NormalizeRole(rawRole, "")
 		if layer <= 0 || role == "" {
 			inferredLayer, inferredRole := model.InferRuleLayerAndRole(name, pattern, storageType, getCol(row, "description", "故障描述", "描述"))
 			if layer <= 0 {
@@ -958,6 +973,7 @@ func parseRulesFromBytes(raw []byte, filenameHint string) ([]model.Rule, error) 
 				role = inferredRole
 			}
 		}
+		role = model.NormalizeRole(role, model.RuleRoleOrigin)
 
 		importedRules = append(importedRules, model.Rule{
 			ID:              fmt.Sprintf("rule_%d", time.Now().UnixNano()),
@@ -1184,6 +1200,8 @@ func (s *Server) handleImportRules(w http.ResponseWriter, r *http.Request) {
 				strings.TrimSpace(targetRule.Description) == strings.TrimSpace(ir.Description) &&
 				strings.TrimSpace(targetRule.Suggestion) == strings.TrimSpace(ir.Suggestion) &&
 				targetRule.Enabled == ir.Enabled &&
+				targetRule.Layer == ir.Layer &&
+				targetRule.Role == ir.Role &&
 				sameMapping {
 				skippedCount++
 				continue
@@ -1203,8 +1221,18 @@ func (s *Server) handleImportRules(w http.ResponseWriter, r *http.Request) {
 				targetRule.Layer = ir.Layer
 			}
 			if ir.Role != "" {
-				targetRule.Role = ir.Role
+				targetRule.Role = model.NormalizeRole(ir.Role, targetRule.Role)
 			}
+			if targetRule.Layer <= 0 || targetRule.Role == "" {
+				il, irRole := model.InferRuleLayerAndRole(targetRule.Name, targetRule.Pattern, targetRule.StorageType, targetRule.Description)
+				if targetRule.Layer <= 0 {
+					targetRule.Layer = il
+				}
+				if targetRule.Role == "" {
+					targetRule.Role = irRole
+				}
+			}
+			targetRule.Role = model.NormalizeRole(targetRule.Role, model.RuleRoleOrigin)
 			targetRule.Enabled = ir.Enabled
 			targetRule.UpdatedAt = time.Now()
 
@@ -1221,7 +1249,7 @@ func (s *Server) handleImportRules(w http.ResponseWriter, r *http.Request) {
 			}
 			now := time.Now()
 			ruleLayer := ir.Layer
-			ruleRole := ir.Role
+			ruleRole := model.NormalizeRole(ir.Role, "")
 			if ruleLayer <= 0 || ruleRole == "" {
 				il, irRole := model.InferRuleLayerAndRole(irName, irPattern, storageType, ir.Description)
 				if ruleLayer <= 0 {
@@ -1231,6 +1259,7 @@ func (s *Server) handleImportRules(w http.ResponseWriter, r *http.Request) {
 					ruleRole = irRole
 				}
 			}
+			ruleRole = model.NormalizeRole(ruleRole, model.RuleRoleOrigin)
 			newRule := &model.Rule{
 				ID:              newID,
 				Name:            irName,

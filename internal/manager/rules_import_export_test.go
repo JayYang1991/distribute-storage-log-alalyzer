@@ -78,6 +78,9 @@ func TestRulesExportAndImport(t *testing.T) {
 	if !strings.Contains(csvBody, "name,storage_type,severity,pattern") || !strings.Contains(csvBody, "value_mapping") {
 		t.Errorf("Exported CSV missing headers: %s", csvBody)
 	}
+	if !strings.Contains(csvBody, "layer,role") {
+		t.Errorf("Exported CSV missing layer,role in header: %s", csvBody)
+	}
 	if !strings.Contains(csvBody, "自定义磁盘慢警告") || !strings.Contains(csvBody, "SCSI链路超时重置") {
 		t.Errorf("Exported CSV missing rule name or value mapping: %s", csvBody)
 	}
@@ -107,6 +110,9 @@ func TestRulesExportAndImport(t *testing.T) {
 			foundCustom = true
 			if r.ValueMapping["0x15"] != "SCSI链路超时重置" {
 				t.Errorf("ValueMapping export mismatch: %v", r.ValueMapping)
+			}
+			if r.Layer <= 0 || r.Role == "" {
+				t.Errorf("Exported rule missing layer or role: layer=%d, role=%s", r.Layer, r.Role)
 			}
 		}
 	}
@@ -798,6 +804,190 @@ func TestImportRulesFieldValidation(t *testing.T) {
 		t.Fatalf("期望合法规则导入成功 200，实际 code=%d, body=%s", code, body)
 	}
 	t.Logf("✔ 合法规则导入成功: %s", strings.TrimSpace(body))
+}
+
+func TestRulesImportExportLayerAndRole(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("", "rules_layer_role_test_*")
+	if err != nil {
+		t.Fatalf("failed to create temp dir: %v", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	cfg := config.DefaultConfig()
+	cfg.DataDir = tmpDir
+	st, err := store.NewStore(cfg)
+	if err != nil {
+		t.Fatalf("failed to create store: %v", err)
+	}
+	defer st.Close()
+
+	srv := NewServer(cfg, st, http.Dir(tmpDir))
+	token := "test-admin-layer-role-token"
+	srv.sessions.Store(token, "admin")
+	_ = st.SaveUser(&model.User{Username: "admin", Role: model.RoleAdmin})
+	_ = st.SaveCategory(&model.ComponentCategory{ID: "cat-ceph", Name: "Ceph"})
+	_ = st.SaveCategory(&model.ComponentCategory{ID: "cat-generic", Name: "Generic"})
+
+	// 1. 保存显式带有分层与角色的规则
+	rHardware := &model.Rule{
+		ID:          "rule_test_l1",
+		Name:        "磁盘扇区坏道告警",
+		StorageType: "Generic",
+		Severity:    model.SeverityCritical,
+		Pattern:     "bad sector detected",
+		Layer:       model.LayerHardware, // 1
+		Role:        model.RuleRoleOrigin, // origin
+		Enabled:     true,
+		CreatedAt:   time.Now(),
+		UpdatedAt:   time.Now(),
+	}
+	rService := &model.Rule{
+		ID:          "rule_test_l4",
+		Name:        "网关QoS限流反压",
+		StorageType: "Generic",
+		Severity:    model.SeverityWarning,
+		Pattern:     "qos limit reached",
+		Layer:       model.LayerService,   // 4
+		Role:        model.RuleRoleSymptom, // symptom
+		Enabled:     true,
+		CreatedAt:   time.Now(),
+		UpdatedAt:   time.Now(),
+	}
+	_ = st.SaveRule(rHardware)
+	_ = st.SaveRule(rService)
+
+	// 2. 验证 CSV 导出
+	reqExpCSV := httptest.NewRequest(http.MethodGet, "/api/rules/export", nil)
+	reqExpCSV.Header.Set("Authorization", "Bearer "+token)
+	wExpCSV := httptest.NewRecorder()
+	srv.handleExportRules(wExpCSV, reqExpCSV)
+	if wExpCSV.Code != http.StatusOK {
+		t.Fatalf("Export CSV failed: %d", wExpCSV.Code)
+	}
+	csvBody := wExpCSV.Body.String()
+	if !strings.Contains(csvBody, "layer,role") {
+		t.Fatalf("Exported CSV missing layer,role in header: %s", csvBody)
+	}
+	if !strings.Contains(csvBody, ",1,origin") || !strings.Contains(csvBody, ",4,symptom") {
+		t.Fatalf("Exported CSV missing expected layer and role values: %s", csvBody)
+	}
+
+	// 3. 验证 JSON 导出
+	reqExpJSON := httptest.NewRequest(http.MethodGet, "/api/rules/export?format=json", nil)
+	reqExpJSON.Header.Set("Authorization", "Bearer "+token)
+	wExpJSON := httptest.NewRecorder()
+	srv.handleExportRules(wExpJSON, reqExpJSON)
+	if wExpJSON.Code != http.StatusOK {
+		t.Fatalf("Export JSON failed: %d", wExpJSON.Code)
+	}
+	var jsonRules []model.Rule
+	if err := json.NewDecoder(wExpJSON.Body).Decode(&jsonRules); err != nil {
+		t.Fatalf("Failed to decode exported JSON: %v", err)
+	}
+	var foundL1, foundL4 bool
+	for _, jr := range jsonRules {
+		if jr.ID == "rule_test_l1" {
+			foundL1 = true
+			if jr.Layer != 1 || jr.Role != "origin" {
+				t.Errorf("JSON rule_test_l1 layer/role mismatch: layer=%d, role=%s", jr.Layer, jr.Role)
+			}
+		}
+		if jr.ID == "rule_test_l4" {
+			foundL4 = true
+			if jr.Layer != 4 || jr.Role != "symptom" {
+				t.Errorf("JSON rule_test_l4 layer/role mismatch: layer=%d, role=%s", jr.Layer, jr.Role)
+			}
+		}
+	}
+	if !foundL1 || !foundL4 {
+		t.Fatalf("Exported JSON missing rules: foundL1=%v, foundL4=%v", foundL1, foundL4)
+	}
+
+	// 4. 测试使用中文表头与中文分层/角色值的 CSV 导入
+	cnCSV := "规则名称,服务类型,严重级别,匹配特征,是否正则,作用文件,故障描述,处置建议,启用,架构分层,规则角色\n" +
+		"CephOSD掉盘,Ceph,CRITICAL,osd disk dropped,false,ceph*.log,OSD对应物理硬盘离线,检查背板与硬盘连接,true,物理硬件层,诱发根因\n" +
+		"应用端挂载超时,Generic,WARNING,mount point io blocked,false,syslog,业务读写因底层故障超时,排查存储链路,true,5,伴生表象\n"
+	reqImpCN := httptest.NewRequest(http.MethodPost, "/api/rules/import", strings.NewReader(cnCSV))
+	reqImpCN.Header.Set("Authorization", "Bearer "+token)
+	wImpCN := httptest.NewRecorder()
+	srv.handleImportRules(wImpCN, reqImpCN)
+	if wImpCN.Code != http.StatusOK {
+		t.Fatalf("Import Chinese CSV failed: code=%d, body=%s", wImpCN.Code, wImpCN.Body.String())
+	}
+
+	importedRules, _ := st.ListRules()
+	var rOSD, rMount *model.Rule
+	for _, ir := range importedRules {
+		if ir.Name == "CephOSD掉盘" {
+			rOSD = ir
+		}
+		if ir.Name == "应用端挂载超时" {
+			rMount = ir
+		}
+	}
+	if rOSD == nil {
+		t.Fatalf("CephOSD掉盘 was not saved")
+	}
+	if rOSD.Layer != 1 || rOSD.Role != "origin" {
+		t.Errorf("CephOSD掉盘 layer/role mismatch: Layer=%d, Role=%s (expected 1, origin)", rOSD.Layer, rOSD.Role)
+	}
+	if rMount == nil {
+		t.Fatalf("应用端挂载超时 was not saved")
+	}
+	if rMount.Layer != 5 || rMount.Role != "symptom" {
+		t.Errorf("应用端挂载超时 layer/role mismatch: Layer=%d, Role=%s (expected 5, symptom)", rMount.Layer, rMount.Role)
+	}
+
+	// 5. 验证更新现有规则的分层与角色 (确保不被去重机制误跳过)
+	updateCSV := "name,storage_type,severity,pattern,is_regex,file_path_pattern,description,suggestion,enabled,value_mapping,layer,role\n" +
+		"磁盘扇区坏道告警,Generic,CRITICAL,bad sector detected,false,,,,true,,2,symptom\n" // 将 Layer 1 改为 2, Role origin 改为 symptom
+	reqUpdate := httptest.NewRequest(http.MethodPost, "/api/rules/import", strings.NewReader(updateCSV))
+	reqUpdate.Header.Set("Authorization", "Bearer "+token)
+	wUpdate := httptest.NewRecorder()
+	srv.handleImportRules(wUpdate, reqUpdate)
+	if wUpdate.Code != http.StatusOK {
+		t.Fatalf("Update rule layer/role CSV failed: code=%d, body=%s", wUpdate.Code, wUpdate.Body.String())
+	}
+	rUpdated, _ := st.GetRule("rule_test_l1")
+	if rUpdated.Layer != 2 || rUpdated.Role != "symptom" {
+		t.Errorf("Failed to update existing rule layer/role: Layer=%d, Role=%s (expected 2, symptom)", rUpdated.Layer, rUpdated.Role)
+	}
+
+	// 6. 测试 JSON 导入（包含中文键名、字符串分层如 L2，及角色中文名）
+	jsonPayload := `[
+		{
+			"规则名称": "内核内存OOM杀进程",
+			"服务类型": "Generic",
+			"严重级别": "FATAL",
+			"匹配特征": "oom-killer invoked",
+			"架构分层": "L2 系统内核层",
+			"规则角色": "原发根因",
+			"是否启用": true
+		}
+	]`
+	reqImpJSON := httptest.NewRequest(http.MethodPost, "/api/rules/import", strings.NewReader(jsonPayload))
+	reqImpJSON.Header.Set("Authorization", "Bearer "+token)
+	wImpJSON := httptest.NewRecorder()
+	srv.handleImportRules(wImpJSON, reqImpJSON)
+	if wImpJSON.Code != http.StatusOK {
+		t.Fatalf("Import Chinese JSON failed: code=%d, body=%s", wImpJSON.Code, wImpJSON.Body.String())
+	}
+
+	allRules, _ := st.ListRules()
+	var rOOM *model.Rule
+	for _, ar := range allRules {
+		if ar.Name == "内核内存OOM杀进程" {
+			rOOM = ar
+		}
+	}
+	if rOOM == nil {
+		t.Fatalf("内核内存OOM杀进程 was not saved")
+	}
+	if rOOM.Layer != 2 || rOOM.Role != "origin" {
+		t.Errorf("内核内存OOM杀进程 layer/role mismatch: Layer=%d, Role=%s (expected 2, origin)", rOOM.Layer, rOOM.Role)
+	}
+
+	t.Logf("✔ 规则导入导出分层与角色全链路测试全部通过！")
 }
 
 

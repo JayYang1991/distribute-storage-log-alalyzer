@@ -505,12 +505,26 @@ type Rule struct {
 	UpdatedAt       time.Time         `json:"updated_at"`
 }
 
-// UnmarshalJSON 兼容处理 JSON 中 value_mapping 字段既可为对象映射也可为序列化字符串，并实现历史存量规则自适应平滑升级
+// UnmarshalJSON 兼容处理 JSON 中 value_mapping 字段既可为对象映射也可为序列化字符串，并实现历史存量规则自适应平滑升级与架构分层/角色识别
 func (r *Rule) UnmarshalJSON(data []byte) error {
 	type Alias Rule
 	aux := &struct {
 		RawMapping json.RawMessage `json:"value_mapping,omitempty"`
 		Enabled    *bool           `json:"enabled,omitempty"`
+		Layer      json.RawMessage `json:"layer,omitempty"`
+		Role       json.RawMessage `json:"role,omitempty"`
+		// 支持中文键名直接解析
+		NameZH     string          `json:"规则名称,omitempty"`
+		StorageZH  string          `json:"服务类型,omitempty"`
+		SevZH      string          `json:"严重级别,omitempty"`
+		PatternZH  string          `json:"匹配特征,omitempty"`
+		IsRegexZH  *bool           `json:"是否正则,omitempty"`
+		FilePathZH string          `json:"作用文件,omitempty"`
+		DescZH     string          `json:"故障描述,omitempty"`
+		SuggZH     string          `json:"处置建议,omitempty"`
+		EnabledZH  *bool           `json:"是否启用,omitempty"`
+		LayerZH    json.RawMessage `json:"架构分层,omitempty"`
+		RoleZH     json.RawMessage `json:"规则角色,omitempty"`
 		*Alias
 	}{
 		Alias: (*Alias)(r),
@@ -527,14 +541,63 @@ func (r *Rule) UnmarshalJSON(data []byte) error {
 		}
 	}
 
+	// 中文别名回填兜底
+	if r.Name == "" && aux.NameZH != "" {
+		r.Name = aux.NameZH
+	}
+	if r.StorageType == "" && aux.StorageZH != "" {
+		r.StorageType = aux.StorageZH
+	}
+	if r.Severity == "" && aux.SevZH != "" {
+		r.Severity = aux.SevZH
+	}
+	if r.Pattern == "" && aux.PatternZH != "" {
+		r.Pattern = aux.PatternZH
+	}
+	if aux.IsRegexZH != nil {
+		r.IsRegex = *aux.IsRegexZH
+	}
+	if r.FilePathPattern == "" && aux.FilePathZH != "" {
+		r.FilePathPattern = aux.FilePathZH
+	}
+	if r.Description == "" && aux.DescZH != "" {
+		r.Description = aux.DescZH
+	}
+	if r.Suggestion == "" && aux.SuggZH != "" {
+		r.Suggestion = aux.SuggZH
+	}
+
 	// 1. 平滑升级：历史老数据若未包含 enabled 字段，默认为启用状态 (true)，避免老规则被误禁用
 	if aux.Enabled != nil {
 		r.Enabled = *aux.Enabled
+	} else if aux.EnabledZH != nil {
+		r.Enabled = *aux.EnabledZH
 	} else {
 		r.Enabled = true
 	}
 
-	// 2. 平滑升级：自适应推断补全缺失的架构分层 (Layer 1~5) 与因果角色 (Role)
+	// 2. 解析分层 (layer) 与因果角色 (role)
+	var rawLayerVal interface{}
+	if len(aux.Layer) > 0 {
+		_ = json.Unmarshal(aux.Layer, &rawLayerVal)
+	} else if len(aux.LayerZH) > 0 {
+		_ = json.Unmarshal(aux.LayerZH, &rawLayerVal)
+	}
+	if rawLayerVal != nil {
+		r.Layer = NormalizeLayer(rawLayerVal, 0)
+	}
+
+	var rawRoleVal interface{}
+	if len(aux.Role) > 0 {
+		_ = json.Unmarshal(aux.Role, &rawRoleVal)
+	} else if len(aux.RoleZH) > 0 {
+		_ = json.Unmarshal(aux.RoleZH, &rawRoleVal)
+	}
+	if rawRoleVal != nil {
+		r.Role = NormalizeRole(rawRoleVal, "")
+	}
+
+	// 3. 自适应推断补全缺失的架构分层 (Layer 1~5) 与因果角色 (Role)
 	if r.Layer <= 0 || r.Role == "" {
 		il, ir := InferRuleLayerAndRole(r.Name, r.Pattern, r.StorageType, r.Description)
 		if r.Layer <= 0 {
@@ -544,8 +607,9 @@ func (r *Rule) UnmarshalJSON(data []byte) error {
 			r.Role = ir
 		}
 	}
+	r.Role = NormalizeRole(r.Role, RuleRoleOrigin)
 
-	// 3. 平滑升级：补齐默认系统服务类型
+	// 4. 平滑升级：补齐默认系统服务类型
 	if strings.TrimSpace(r.StorageType) == "" {
 		r.StorageType = "Generic"
 	}
@@ -667,6 +731,38 @@ func NormalizeLayer(raw interface{}, defaultLayer int) int {
 		}
 	}
 	return defaultLayer
+}
+
+// NormalizeRole 格式化角色输入 (兼容 "origin", "原发", "根因", "诱发根因", "symptom", "次生", "伴生", "伴生表象" 等多种中英文表达)
+func NormalizeRole(raw interface{}, defaultRole string) string {
+	if raw == nil {
+		return defaultRole
+	}
+	var s string
+	switch v := raw.(type) {
+	case string:
+		s = strings.TrimSpace(strings.ToLower(v))
+	case []byte:
+		s = strings.TrimSpace(strings.ToLower(string(v)))
+	default:
+		s = strings.TrimSpace(strings.ToLower(fmt.Sprintf("%v", raw)))
+	}
+	if s == "" {
+		return defaultRole
+	}
+	switch {
+	case s == "origin" || s == "root" || s == "cause" || s == "root_cause" || s == "1" ||
+		strings.Contains(s, "原发") || strings.Contains(s, "根因") || strings.Contains(s, "诱发"):
+		return RuleRoleOrigin
+	case s == "symptom" || s == "phenomenon" || s == "2" ||
+		strings.Contains(s, "次生") || strings.Contains(s, "伴生") || strings.Contains(s, "表象") || strings.Contains(s, "反压"):
+		return RuleRoleSymptom
+	default:
+		if s == RuleRoleOrigin || s == RuleRoleSymptom {
+			return s
+		}
+		return defaultRole
+	}
 }
 
 // DiagnosisEvent 诊断命中的故障事件

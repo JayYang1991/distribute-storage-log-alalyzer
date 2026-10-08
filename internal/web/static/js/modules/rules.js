@@ -863,8 +863,24 @@
     }
   },
 
+  toggleRuleExportMenu(event) {
+    if (event) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+    const menu = document.getElementById("rule-export-menu");
+    if (!menu) return;
+    const isShown = menu.style.display === "block";
+    menu.style.display = isShown ? "none" : "block";
+  },
+
+  closeRuleExportMenu() {
+    const menu = document.getElementById("rule-export-menu");
+    if (menu) menu.style.display = "none";
+  },
+
   exportRulesTemplate() {
-    this.exportRules();
+    this.exportRules('csv');
   },
 
   triggerImportRules() {
@@ -882,7 +898,12 @@
       const res = await this.api("/api/rules/import", "POST", formData);
       if (!res.ok) throw new Error(await res.text());
       const data = await res.json();
-      alert(`✔ 规则导入完成！新增 ${data.added || 0} 条，更新 ${data.updated || 0} 条，去重跳过 ${data.skipped || 0} 条规则`);
+      const msg = `规则导入完成！新增 ${data.added || 0} 条，更新 ${data.updated || 0} 条，去重跳过 ${data.skipped || 0} 条规则`;
+      if (typeof this.toastSuccess === 'function') {
+        this.toastSuccess(msg);
+      } else {
+        alert("✔ " + msg);
+      }
       this.loadRules();
     } catch (e) {
       alert("导入规则失败: " + e.message);
@@ -1729,6 +1750,10 @@
       if (!e.target.closest(".multi-cat-select")) {
         document.querySelectorAll(".multi-cat-dropdown").forEach(d => d.style.display = "none");
         document.querySelectorAll(".multi-cat-trigger").forEach(t => t.classList.remove("active"));
+      }
+      if (!e.target.closest("#dropdown-rule-export-container")) {
+        const menu = document.getElementById("rule-export-menu");
+        if (menu) menu.style.display = "none";
       }
     });
   }

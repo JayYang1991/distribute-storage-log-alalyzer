@@ -603,8 +603,14 @@
                 </select>
               </div>
               <div style="display: flex; gap: 8px; flex-wrap: wrap;" id="admin-rule-actions">
-                <button id="btn-rule-export" class="btn btn-secondary btn-sm" onclick="app.exportRules();" title="一键导出全量规则文件（包含正则捕获映射字典）">📥 导出规则</button>
-                <button id="btn-rule-import" class="btn btn-secondary btn-sm" onclick="app.triggerImportRules();" title="从本地 CSV/JSON 文件批量导入合并规则（包含正则捕获映射字典）">📤 导入规则</button>
+                <div class="dropdown" style="display: inline-block; position: relative;" id="dropdown-rule-export-container">
+                  <button id="btn-rule-export" class="btn btn-secondary btn-sm dropdown-toggle" onclick="app.toggleRuleExportMenu(event);" title="导出全量规则文件（支持 CSV 表格与 JSON 配置，完整包含架构分层与因果角色）">📥 导出规则 ▾</button>
+                  <div id="rule-export-menu" class="dropdown-menu" style="display: none; position: absolute; left: 0; top: 100%; margin-top: 4px; min-width: 170px; z-index: 1050; background: var(--bg-card, #1e293b); border: 1px solid var(--border-color, #334155); border-radius: 4px; box-shadow: 0 4px 12px rgba(0,0,0,0.35); padding: 4px 0;">
+                    <a href="javascript:void(0)" onclick="app.exportRules('csv'); app.closeRuleExportMenu();" style="display: flex; align-items: center; gap: 6px; padding: 6px 12px; color: var(--text-primary, #f1f5f9); text-decoration: none; font-size: 12px;">📊 导出 CSV (含分层/角色)</a>
+                    <a href="javascript:void(0)" onclick="app.exportRules('json'); app.closeRuleExportMenu();" style="display: flex; align-items: center; gap: 6px; padding: 6px 12px; color: var(--text-primary, #f1f5f9); text-decoration: none; font-size: 12px;">📄 导出 JSON (含分层/角色)</a>
+                  </div>
+                </div>
+                <button id="btn-rule-import" class="btn btn-secondary btn-sm" onclick="app.triggerImportRules();" title="从本地 CSV/JSON 文件批量导入合并规则（自动识别并映射架构分层 Layer 与因果角色 Role）">📤 导入规则</button>
                 <input type="file" id="input-import-rules" style="display: none;" accept=".json,.csv" onchange="app.handleImportRulesFile(event)">
                 <button id="btn-rule-reset" class="btn btn-secondary btn-sm" onclick="app.resetDefaultRules();">🔄 恢复官方预设规则</button>
                 <button id="btn-rule-create" class="btn btn-primary btn-sm" onclick="app.openCreateRuleModal();">➕ 添加自定义规则</button>

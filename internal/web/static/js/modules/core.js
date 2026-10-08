@@ -764,7 +764,12 @@ const app = {
     const btnImportRules = document.getElementById("btn-rule-import");
     if (btnImportRules) btnImportRules.style.display = (this.hasPermission("rule:add") || this.hasPermission("rule:import")) ? "inline-block" : "none";
     const btnExportRules = document.getElementById("btn-rule-export");
-    if (btnExportRules) btnExportRules.style.display = (this.hasPermission("rule:view") || this.hasPermission("rule:export")) ? "inline-block" : "none";
+    if (btnExportRules) {
+      const expDisp = (this.hasPermission("rule:view") || this.hasPermission("rule:export")) ? "inline-block" : "none";
+      btnExportRules.style.display = expDisp;
+      const exportContainer = document.getElementById("dropdown-rule-export-container");
+      if (exportContainer) exportContainer.style.display = expDisp;
+    }
     const btnResetRules = document.getElementById("btn-rule-reset");
     if (btnResetRules) btnResetRules.style.display = this.hasPermission("rule:edit") ? "inline-block" : "none";
 
