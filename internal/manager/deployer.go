@@ -612,7 +612,8 @@ func DeployWorkerViaSSH(opts SSHDeployOptions, logWriter io.Writer) error {
 			idx+1, len(disks), diskDev, instPort, instMount)
 
 		if opts.FormatDisk {
-			// 1. 彻底强制卸载该磁盘及其所有可能挂载的子分区
+			// 1. 深度清理占用：终止占用该磁盘的残留进程，并强制卸载可能残留的子分区
+			_ = runRemoteCmd(client, fmt.Sprintf("%sfuser -km %s 2>/dev/null || true", sudoPrefix, diskDev), logWriter)
 			_ = runRemoteCmd(client, fmt.Sprintf("%sumount -f %s* 2>/dev/null || true", sudoPrefix, diskDev), logWriter)
 			// 2. 清除该磁盘上的旧 MBR/GPT 分区表签名和旧文件系统特征，防止 4T 以上大盘被旧 MBR 限制在 2TB 寻址空间
 			_ = runRemoteCmd(client, fmt.Sprintf("%swipefs -a -f %s 2>/dev/null || true", sudoPrefix, diskDev), logWriter)
@@ -620,10 +621,10 @@ func DeployWorkerViaSSH(opts SSHDeployOptions, logWriter io.Writer) error {
 			var formatCmd string
 			if strings.ToLower(opts.FSType) == "xfs" {
 				// xfs 原生 64 位大盘支持，使用 4KB 扇区对齐优化，支持 4T~100T+ 超大存储
-				formatCmd = fmt.Sprintf("%smkfs.xfs -f -b size=4096 %s", sudoPrefix, diskDev)
+				formatCmd = fmt.Sprintf("%smkfs.xfs -f -b size=4096 %s || %smkfs.xfs -f %s", sudoPrefix, diskDev, sudoPrefix, diskDev)
 			} else {
 				// ext4 针对 4T+ 大盘必须启用 64bit 特性（突破 32 位块寻址 2TB/16TB 限制）
-				formatCmd = fmt.Sprintf("%smkfs.ext4 -F -O 64bit %s", sudoPrefix, diskDev)
+				formatCmd = fmt.Sprintf("%smkfs.ext4 -F -O 64bit %s || %smkfs.ext4 -F %s", sudoPrefix, diskDev, sudoPrefix, diskDev)
 			}
 			if err := runRemoteCmd(client, formatCmd, logWriter); err != nil {
 				return fmt.Errorf("格式化硬盘 %s 失败: %w", diskDev, err)
@@ -641,6 +642,15 @@ func DeployWorkerViaSSH(opts SSHDeployOptions, logWriter io.Writer) error {
 
 		// 创建该盘的专用挂载目录与数据目录
 		_ = runRemoteCmd(client, fmt.Sprintf("%smkdir -p %s %s && %schown -R %s %s 2>/dev/null || true", sudoPrefix, instMount, instDataDir, sudoPrefix, opts.Username, instMount), logWriter)
+
+		// 执行前置挂载可用性测试，确保物理盘在启动 Worker 之前已可成功挂载
+		mountOpts := "defaults,noatime"
+		if strings.ToLower(opts.FSType) == "xfs" {
+			mountOpts = "defaults,noatime,allocsize=64M"
+		}
+		mountTestCmd := fmt.Sprintf("if ! mountpoint -q %s; then %smount -o %s %s %s 2>/dev/null || %smount %s %s 2>/dev/null || true; fi",
+			instMount, sudoPrefix, mountOpts, diskDev, instMount, sudoPrefix, diskDev, instMount)
+		_ = runRemoteCmd(client, mountTestCmd, logWriter)
 
 		// 优先配置并启动 Systemd 守护服务（配置故障 3 秒自动拉起，保障高可用与健康管理）
 		// 注意：完全解耦静态开机挂载，数据盘挂载由 Worker 进程在磁盘就绪后动态探测并挂载

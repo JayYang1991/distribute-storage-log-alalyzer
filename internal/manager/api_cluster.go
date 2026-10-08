@@ -572,7 +572,7 @@ func (s *Server) handleClusterHeartbeat(w http.ResponseWriter, r *http.Request) 
 			}
 			if existing.Status == "maintenance" {
 				node.Status = "maintenance"
-			} else {
+			} else if node.Status != "disk_waiting" {
 				node.Status = "online"
 			}
 		}
@@ -591,7 +591,9 @@ func (s *Server) handleClusterHeartbeat(w http.ResponseWriter, r *http.Request) 
 			node.ID = fmt.Sprintf("worker_%s_%d", strings.ReplaceAll(node.IP, ".", "_"), node.Port)
 		}
 		node.JoinedAt = time.Now()
-		node.Status = "online"
+		if node.Status != "disk_waiting" {
+			node.Status = "online"
+		}
 	}
 
 	node.LastHeartbeat = time.Now()

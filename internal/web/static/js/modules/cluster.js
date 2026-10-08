@@ -317,8 +317,11 @@
       const tr = document.createElement("tr");
       const isOnline = n.status === "online";
       const isMaintenance = n.status === "maintenance";
+      const isDiskWaiting = n.status === "disk_waiting";
       const statusBadge = isOnline
         ? '<span class="badge badge-success">在线</span>'
+        : isDiskWaiting
+        ? '<span class="badge badge-warning" style="background:#f59e0b; color:#fff;" title="磁盘未就绪或挂载失败，已暂停写入并保护系统盘">💾 磁盘未就绪</span>'
         : isMaintenance
         ? '<span class="badge badge-warning" title="维护模式 (Drain)：暂停新日志分配，存量查询正常">🛠️ 维护中</span>'
         : n.status === "installing"
@@ -333,9 +336,14 @@
       const freeStr = n.resource?.disk_free_mb ? this.formatDiskSizeMB(n.resource.disk_free_mb) : "-";
       const pctStr = n.resource?.disk_used_percent ? `${n.resource.disk_used_percent.toFixed(1)}%` : "";
       
-      const diskHtml = (n.resource && n.resource.disk_total_mb > 0)
-        ? `<div><strong>${freeStr} 可用</strong></div><div style="font-size: 11px; color: var(--text-muted);">已用 ${usedStr} (${pctStr})</div>`
-        : `<div>${freeStr} 可用</div><div style="font-size: 11px; color: var(--text-muted);">日志占用: ${usedStr}</div>`;
+      let diskHtml = "";
+      if (isDiskWaiting || (n.disk_device && (!n.resource || n.resource.disk_total_mb === 0))) {
+        diskHtml = `<div style="color: #ef4444; font-weight: 600;">⚠️ 磁盘未就绪 (0 MB)</div><div style="font-size: 11px; color: var(--text-muted);">挂载点异常，等待动态挂载</div>`;
+      } else if (n.resource && n.resource.disk_total_mb > 0) {
+        diskHtml = `<div><strong>${freeStr} 可用</strong></div><div style="font-size: 11px; color: var(--text-muted);">已用 ${usedStr} (${pctStr})</div>`;
+      } else {
+        diskHtml = `<div>${freeStr} 可用</div><div style="font-size: 11px; color: var(--text-muted);">日志占用: ${usedStr}</div>`;
+      }
 
       const lastHb = n.last_heartbeat ? new Date(n.last_heartbeat).toLocaleTimeString() : "-";
       const diskBadge = n.disk_device ? `<span style="font-size: 11px; color: var(--primary); display: block;">💾 ${this.escape(n.disk_device)} (${n.fs_type || 'ext4'})</span>` : '';

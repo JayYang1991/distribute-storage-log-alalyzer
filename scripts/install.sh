@@ -370,12 +370,27 @@ if [ "$ROLE" == "manager" ]; then
 
             if [ "$FORMAT_DISK" = true ]; then
                 echo "     ⚡ 正在执行 Manager 专用数据盘格式化与旧签名清理 ($current_fs: $mgr_disk)..."
-                umount -f "$mgr_disk"* 2>/dev/null || true
-                wipefs -a -f "$mgr_disk" 2>/dev/null || true
+                fuser -km "$mgr_disk" >/dev/null 2>&1 || true
+                umount -f "$mgr_disk"* >/dev/null 2>&1 || true
+                wipefs -a -f "$mgr_disk" >/dev/null 2>&1 || true
+                mgr_format_ok=false
                 if [ "$current_fs" == "xfs" ]; then
-                    mkfs.xfs -f -b size=4096 "$mgr_disk" >/dev/null 2>&1 || mkfs.xfs -f "$mgr_disk" >/dev/null 2>&1 || true
+                    if mkfs.xfs -f -b size=4096 "$mgr_disk"; then
+                        mgr_format_ok=true
+                    elif mkfs.xfs -f "$mgr_disk"; then
+                        mgr_format_ok=true
+                    fi
                 else
-                    mkfs.ext4 -F -O 64bit "$mgr_disk" >/dev/null 2>&1 || mkfs.ext4 -F "$mgr_disk" >/dev/null 2>&1 || true
+                    if mkfs.ext4 -F -O 64bit "$mgr_disk"; then
+                        mgr_format_ok=true
+                    elif mkfs.ext4 -F "$mgr_disk"; then
+                        mgr_format_ok=true
+                    fi
+                fi
+
+                if [ "$mgr_format_ok" != true ]; then
+                    echo "     ❌ [严重错误] Manager 专用磁盘 $mgr_disk 格式化失败！"
+                    exit 1
                 fi
             fi
 
@@ -383,6 +398,20 @@ if [ "$ROLE" == "manager" ]; then
             mgr_disk_uuid=$(blkid -s UUID -o value "$mgr_disk" 2>/dev/null || true)
             mgr_bound_dev="$mgr_disk"
             [ -n "$mgr_disk_uuid" ] && mgr_bound_dev="UUID=$mgr_disk_uuid"
+
+            # 前置挂载验证
+            echo "     ⚡ 正在验证 Manager 专用存储盘挂载可用性 ($mgr_bound_dev -> $mgr_mount)..."
+            mgr_mount_opts="defaults,noatime"
+            [ "$current_fs" == "xfs" ] && mgr_mount_opts="defaults,noatime,allocsize=64M"
+            if ! mountpoint -q "$mgr_mount"; then
+                if mount -o "$mgr_mount_opts" "$mgr_disk" "$mgr_mount" 2>/dev/null || mount "$mgr_disk" "$mgr_mount" 2>/dev/null; then
+                    echo "     ✔ [挂载验证通过] Manager 磁盘 $mgr_disk 已成功挂载至专用目录 $mgr_mount"
+                else
+                    echo "     ⚠️ [警告] 磁盘 $mgr_disk 暂无法直接挂载至 $mgr_mount，Manager 将在启动时尝试挂载"
+                fi
+            else
+                echo "     ✔ [挂载点已就绪] 专用目录 $mgr_mount 当前已处于挂载状态"
+            fi
             echo "     ✔ 磁盘绑定标识: $mgr_bound_dev (挂载点: $mgr_mount, 由 Manager 守护进程在启动时安全动态挂载)"
         else
             mgr_bound_dev="$mgr_disk"
@@ -489,12 +518,29 @@ else
 
             if [ "$FORMAT_DISK" = true ]; then
                 echo "     ⚡ 正在执行大容量磁盘专业格式化与旧签名清理 ($current_fs: $disk_dev)..."
-                umount -f "$disk_dev"* 2>/dev/null || true
-                wipefs -a -f "$disk_dev" 2>/dev/null || true
+                # 释放可能占用该设备的残留进程与挂载
+                fuser -km "$disk_dev" >/dev/null 2>&1 || true
+                umount -f "$disk_dev"* >/dev/null 2>&1 || true
+                wipefs -a -f "$disk_dev" >/dev/null 2>&1 || true
+
+                format_ok=false
                 if [ "$current_fs" == "xfs" ]; then
-                    mkfs.xfs -f -b size=4096 "$disk_dev" >/dev/null 2>&1 || mkfs.xfs -f "$disk_dev" >/dev/null 2>&1 || true
+                    if mkfs.xfs -f -b size=4096 "$disk_dev"; then
+                        format_ok=true
+                    elif mkfs.xfs -f "$disk_dev"; then
+                        format_ok=true
+                    fi
                 else
-                    mkfs.ext4 -F -O 64bit "$disk_dev" >/dev/null 2>&1 || mkfs.ext4 -F "$disk_dev" >/dev/null 2>&1 || true
+                    if mkfs.ext4 -F -O 64bit "$disk_dev"; then
+                        format_ok=true
+                    elif mkfs.ext4 -F "$disk_dev"; then
+                        format_ok=true
+                    fi
+                fi
+
+                if [ "$format_ok" != true ]; then
+                    echo "     ❌ [严重错误] 磁盘 $disk_dev 格式化为 $current_fs 失败！可能设备被占用、存在坏道或处于只读状态"
+                    exit 1
                 fi
             fi
 
@@ -502,7 +548,21 @@ else
             disk_uuid=$(blkid -s UUID -o value "$disk_dev" 2>/dev/null || true)
             bound_dev="$disk_dev"
             [ -n "$disk_uuid" ] && bound_dev="UUID=$disk_uuid"
-            echo "     ✔ 磁盘绑定标识: $bound_dev (挂载点: $inst_mount, 由 Worker 守护进程就绪后动态挂载)"
+
+            # 执行前置挂载验证测试，确保物理设备可正常挂载到 inst_mount
+            echo "     ⚡ 正在验证目标磁盘挂载可用性 ($bound_dev -> $inst_mount)..."
+            mount_test_opts="defaults,noatime"
+            [ "$current_fs" == "xfs" ] && mount_test_opts="defaults,noatime,allocsize=64M"
+            if ! mountpoint -q "$inst_mount"; then
+                if mount -o "$mount_test_opts" "$disk_dev" "$inst_mount" 2>/dev/null || mount "$disk_dev" "$inst_mount" 2>/dev/null; then
+                    echo "     ✔ [挂载验证通过] 磁盘 $disk_dev 已成功挂载至专用目录 $inst_mount"
+                else
+                    echo "     ⚠️ [警告] 磁盘 $disk_dev 暂无法直接挂载至 $inst_mount，Worker 守护进程将在启动后持续重试动态挂载"
+                fi
+            else
+                echo "     ✔ [挂载点已就绪] 专用目录 $inst_mount 当前已处于挂载状态"
+            fi
+            echo "     ✔ 磁盘绑定标识: $bound_dev (挂载点: $inst_mount)"
         fi
 
         mkdir -p "$inst_data_dir"

@@ -178,6 +178,11 @@ func (a *Agent) handleReadyz(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *Agent) getDiskCapacity() (totalBytes, usedBytes, freeBytes int64) {
+	// 防穿透防护：若 Worker 绑定了专用存储盘/挂载点，但磁盘尚未就绪（未实际挂载），严禁读取系统根分区容量伪装为正常空间
+	if (a.cfg.DiskDev != "" || a.cfg.MountPoint != "") && !a.isDiskReady() {
+		return 0, 0, 0
+	}
+
 	var stat syscall.Statfs_t
 	if err := syscall.Statfs(a.cfg.DataDir, &stat); err == nil {
 		totalBytes = int64(stat.Blocks * uint64(stat.Bsize))
@@ -1311,6 +1316,21 @@ func (a *Agent) ResolveAlarm(alarmType string) {
 
 // checkSelfHealth 检查业务组件健康状态，发现异常及时上报告警；恢复后自动触发自愈消警
 func (a *Agent) checkSelfHealth(res model.SystemResource) {
+	// 0. 专用物理存储盘挂载就绪状态检查与告警
+	if a.cfg.DiskDev != "" || a.cfg.MountPoint != "" {
+		if !a.isDiskReady() {
+			a.ReportAlarm(
+				model.AlarmTypeDiskReadOnly,
+				model.SeverityCritical,
+				fmt.Sprintf("专用存储磁盘 (%s) 尚未就绪或挂载失败", a.cfg.DiskDev),
+				fmt.Sprintf("计算节点 %s 绑定物理磁盘 %s (挂载点: %s) 当前未挂载成功，容量上报置0并已暂停写入以保护系统盘", a.cfg.NodeName, a.cfg.DiskDev, a.cfg.MountPoint),
+			)
+		} else {
+			// 磁盘恢复正常就绪挂载：触发自愈消警
+			a.ResolveAlarm(model.AlarmTypeDiskReadOnly)
+		}
+	}
+
 	// 1. 磁盘空间严重不足检测与自愈
 	if res.DiskFreeMB > 0 {
 		if res.DiskFreeMB < 1024 {
@@ -1380,19 +1400,27 @@ func (a *Agent) collectSystemResource() model.SystemResource {
 	}
 
 	// 磁盘空间 (采集总容量、已用容量、可用容量与使用率)
-	var stat syscall.Statfs_t
-	if err := syscall.Statfs(a.cfg.DataDir, &stat); err == nil {
-		totalMB := int64(stat.Blocks * uint64(stat.Bsize) / (1024 * 1024))
-		freeMB := int64(stat.Bavail * uint64(stat.Bsize) / (1024 * 1024))
-		usedMB := totalMB - freeMB
-		if usedMB < 0 {
-			usedMB = 0
-		}
-		res.DiskTotalMB = totalMB
-		res.DiskUsedMB = usedMB
-		res.DiskFreeMB = freeMB
-		if totalMB > 0 {
-			res.DiskUsedPercent = float64(usedMB) / float64(totalMB) * 100
+	// 防穿透防护：若配置了专用物理存储盘但当前未处于就绪挂载状态，容量置 0，严禁穿透采集宿主机系统根分区
+	if (a.cfg.DiskDev != "" || a.cfg.MountPoint != "") && !a.isDiskReady() {
+		res.DiskTotalMB = 0
+		res.DiskUsedMB = 0
+		res.DiskFreeMB = 0
+		res.DiskUsedPercent = 0
+	} else {
+		var stat syscall.Statfs_t
+		if err := syscall.Statfs(a.cfg.DataDir, &stat); err == nil {
+			totalMB := int64(stat.Blocks * uint64(stat.Bsize) / (1024 * 1024))
+			freeMB := int64(stat.Bavail * uint64(stat.Bsize) / (1024 * 1024))
+			usedMB := totalMB - freeMB
+			if usedMB < 0 {
+				usedMB = 0
+			}
+			res.DiskTotalMB = totalMB
+			res.DiskUsedMB = usedMB
+			res.DiskFreeMB = freeMB
+			if totalMB > 0 {
+				res.DiskUsedPercent = float64(usedMB) / float64(totalMB) * 100
+			}
 		}
 	}
 

@@ -232,3 +232,68 @@ func TestAgent_CheckSelfHealth_ReadOnlyDisk(t *testing.T) {
 		t.Fatalf("expected DISK_READONLY alarm report, got %+v", reports)
 	}
 }
+
+func TestAgent_DiskNotReady_CapacityAndAlarm(t *testing.T) {
+	mockServer := &mockAlarmServer{}
+	ts := httptest.NewServer(mockServer)
+	defer ts.Close()
+
+	tmpDir := t.TempDir()
+	cfg := config.DefaultConfig()
+	cfg.NodeName = "test-worker-disk"
+	cfg.DataDir = tmpDir
+	cfg.DiskDev = "/dev/sdz"
+	cfg.MountPoint = "/data/dist-log-storage/disk-sdz"
+	cfg.ManagerURL = ts.URL
+	cfg.ClusterToken = "test-token"
+
+	agent := NewAgent(cfg)
+	// 初始状态下物理盘未就绪 (未挂载)
+	agent.setDiskReady(false)
+
+	// 1. 验证容量采集防穿透：必须返回 0，禁止读取系统盘
+	total, used, free := agent.getDiskCapacity()
+	if total != 0 || used != 0 || free != 0 {
+		t.Fatalf("expected 0 capacity when disk is not ready, got total=%d used=%d free=%d", total, used, free)
+	}
+
+	sysRes := agent.collectSystemResource()
+	if sysRes.DiskTotalMB != 0 || sysRes.DiskFreeMB != 0 {
+		t.Fatalf("expected 0 MB in collectSystemResource when disk not ready, got total=%d free=%d", sysRes.DiskTotalMB, sysRes.DiskFreeMB)
+	}
+
+	// 2. 验证健康检查上报未就绪告警
+	agent.checkSelfHealth(sysRes)
+	reports := mockServer.getReports()
+	foundAlarm := false
+	for _, r := range reports {
+		if r.AlarmType == model.AlarmTypeDiskReadOnly && r.Action != "resolve" {
+			foundAlarm = true
+		}
+	}
+	if !foundAlarm {
+		t.Fatalf("expected alarm for unmounted disk, got %+v", reports)
+	}
+
+	mockServer.clearReports()
+
+	// 3. 模拟磁盘挂载就绪后，恢复正常采集并自愈消警
+	agent.setDiskReady(true)
+	total, _, _ = agent.getDiskCapacity()
+	if total <= 0 {
+		t.Fatalf("expected positive capacity when disk is ready on tmpDir, got %d", total)
+	}
+
+	agent.checkSelfHealth(model.SystemResource{DiskFreeMB: 10000, MemTotalMB: 1000, MemUsedMB: 500})
+	reports = mockServer.getReports()
+	foundResolve := false
+	for _, r := range reports {
+		if r.AlarmType == model.AlarmTypeDiskReadOnly && r.Action == "resolve" {
+			foundResolve = true
+		}
+	}
+	if !foundResolve {
+		t.Fatalf("expected resolve alarm when disk becomes ready, got %+v", reports)
+	}
+}
+
