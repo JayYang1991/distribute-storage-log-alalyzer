@@ -380,9 +380,8 @@ if [ "$ROLE" == "manager" ]; then
             fi
 
             # 探测物理磁盘持久化 UUID，优先使用 UUID= 绑定以规避盘符漂移风险
-            local mgr_disk_uuid
             mgr_disk_uuid=$(blkid -s UUID -o value "$mgr_disk" 2>/dev/null || true)
-            local mgr_bound_dev="$mgr_disk"
+            mgr_bound_dev="$mgr_disk"
             [ -n "$mgr_disk_uuid" ] && mgr_bound_dev="UUID=$mgr_disk_uuid"
             echo "     ✔ 磁盘绑定标识: $mgr_bound_dev (挂载点: $mgr_mount, 由 Manager 守护进程在启动时安全动态挂载)"
         else
@@ -500,9 +499,8 @@ else
             fi
 
             # 探测物理磁盘持久化 UUID，优先使用 UUID= 绑定以规避盘符漂移风险
-            local disk_uuid
             disk_uuid=$(blkid -s UUID -o value "$disk_dev" 2>/dev/null || true)
-            local bound_dev="$disk_dev"
+            bound_dev="$disk_dev"
             [ -n "$disk_uuid" ] && bound_dev="UUID=$disk_uuid"
             echo "     ✔ 磁盘绑定标识: $bound_dev (挂载点: $inst_mount, 由 Worker 守护进程就绪后动态挂载)"
         fi
