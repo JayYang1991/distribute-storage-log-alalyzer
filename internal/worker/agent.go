@@ -23,6 +23,8 @@ import (
 	"syscall"
 	"time"
 
+	"dist-log-analyzer/internal/diskutil"
+
 	"dist-log-analyzer/internal/config"
 	"dist-log-analyzer/internal/model"
 	"dist-log-analyzer/internal/rules"
@@ -49,7 +51,7 @@ func NewAgent(cfg *config.Config) *Agent {
 	nodeID := fmt.Sprintf("worker_%s_%d", cfg.NodeName, cfg.Port)
 	diskReady := true
 	if cfg.DiskDev != "" || cfg.MountPoint != "" {
-		diskReady = isMountPointMounted(cfg.MountPoint)
+		diskReady = diskutil.IsMountPointMounted(cfg.MountPoint)
 	}
 	return &Agent{
 		cfg:           cfg,

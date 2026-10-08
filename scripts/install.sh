@@ -92,10 +92,10 @@ while [[ $# -gt 0 ]]; do
             echo "  --node-name=<名称>         节点显示名称 (默认: 本机主机名)"
             echo "  --no-start                 安装完成后不立即启动服务"
             echo ""
-            echo "业务存储盘选项 (仅 worker 角色支持):"
-            echo "  --disk=<设备路径>          指定存放日志的物理硬盘 (例如: /dev/sdb)"
+            echo "存储盘选项 (Worker 角色强制要求，Manager 角色推荐可选):"
+            echo "  --disk=<设备路径>          指定存放数据的物理硬盘 (例如: /dev/sdb，worker 支持逗号分隔多盘)"
             echo "  --fstype=ext4|xfs          硬盘文件系统格式 (默认: ext4)"
-            echo "  --format                   自动格式化该指定硬盘并配置开机自动挂载"
+            echo "  --format                   自动格式化该指定硬盘并由程序后台安全守护挂载 (无需静态配置挂载表)"
             echo ""
             echo "💡 提示: 高可用 HA 架构、对端节点同步、网关防脑裂自检 (--gateway-ip)、虚拟 IP (VIP) 等高级参数，"
             echo "         均已全部移至 Web 管理控制台进行图形化配置并支持在线热生效，无需在安装时复杂指定！"
@@ -221,10 +221,20 @@ else
     exit 1
 fi
 
-# 2. Worker 角色强制物理磁盘安全检查与多盘解析
+# 2. 物理磁盘解析与系统盘安全防呆检查 (Worker 强制，Manager 可选支持)
 DISK_LIST=()
+if [ -n "$DISK_DEVICE" ]; then
+    IFS=',' read -r -a RAW_DISKS <<< "$DISK_DEVICE"
+    for d in "${RAW_DISKS[@]}"; do
+        clean_d=$(echo "$d" | xargs)
+        if [ -n "$clean_d" ]; then
+            DISK_LIST+=("$clean_d")
+        fi
+    done
+fi
+
 if [ "$ROLE" == "worker" ]; then
-    if [ -z "$DISK_DEVICE" ]; then
+    if [ ${#DISK_LIST[@]} -eq 0 ]; then
         echo "=================================================================="
         echo "  ❌ [安全策略拦截] 严禁使用系统盘存放日志！"
         echo "=================================================================="
@@ -237,22 +247,15 @@ if [ "$ROLE" == "worker" ]; then
         echo "=================================================================="
         exit 1
     fi
-
-    # 解析可能以逗号分隔的多块物理硬盘
-    IFS=',' read -r -a RAW_DISKS <<< "$DISK_DEVICE"
-    for d in "${RAW_DISKS[@]}"; do
-        clean_d=$(echo "$d" | xargs)
-        if [ -n "$clean_d" ]; then
-            DISK_LIST+=("$clean_d")
-        fi
-    done
-
-    if [ ${#DISK_LIST[@]} -eq 0 ]; then
-        echo "[ERROR] 未解析到有效的物理硬盘设备路径！"
-        exit 1
+elif [ "$ROLE" == "manager" ]; then
+    if [ ${#DISK_LIST[@]} -gt 1 ]; then
+        echo "[WARN] Manager 节点当前使用首块指定的存储盘: ${DISK_LIST[0]}"
+        DISK_LIST=("${DISK_LIST[0]}")
     fi
+fi
 
-    # 逐一执行系统盘防呆检测
+# 逐一执行系统盘防呆检测 (无论是 Worker 还是 Manager，只要选了磁盘就绝不能包含系统盘)
+if [ ${#DISK_LIST[@]} -gt 0 ]; then
     for d in "${DISK_LIST[@]}"; do
         if command -v lsblk >/dev/null 2>&1; then
             for mp in $(lsblk -n -o MOUNTPOINT "$d" 2>/dev/null); do
@@ -261,7 +264,7 @@ if [ "$ROLE" == "worker" ]; then
                     echo "  🚫 [安全防呆拦截] 严禁使用系统关键磁盘！"
                     echo "=================================================================="
                     echo "  检测到目标设备 $d 关联系统关键分区 ($mp)！"
-                    echo "  为保证操作系统稳定与数据安全，严禁使用系统盘作为日志存储盘。"
+                    echo "  为保证操作系统稳定与数据安全，严禁使用系统盘作为数据存储盘。"
                     echo "  请选择未被操作系统占用的独立物理数据盘 (如 /dev/sdb)。"
                     echo "=================================================================="
                     exit 1
@@ -347,13 +350,56 @@ INSTALLED_INSTANCES=()
 
 if [ "$ROLE" == "manager" ]; then
     echo "[3/4] 注册 Manager Systemd 守护服务..."
+
+    MGR_DISK_ARGS=""
+    if [ ${#DISK_LIST[@]} -gt 0 ]; then
+        mgr_disk="${DISK_LIST[0]}"
+        mgr_mount="/data/dist-log-manager"
+        echo "  ▶ 正在为 Manager 配置专用物理存储盘: $mgr_disk (专用挂载点: $mgr_mount)"
+
+        if [ "$IS_ROOT" = true ]; then
+            mkdir -p "$mgr_mount"
+
+            current_fs="$FS_TYPE"
+            if [ -z "$current_fs" ]; then
+                current_fs=$(blkid -s TYPE -o value "$mgr_disk" 2>/dev/null || true)
+            fi
+            if [ -z "$current_fs" ]; then
+                current_fs="ext4"
+            fi
+
+            if [ "$FORMAT_DISK" = true ]; then
+                echo "     ⚡ 正在执行 Manager 专用数据盘格式化与旧签名清理 ($current_fs: $mgr_disk)..."
+                umount -f "$mgr_disk"* 2>/dev/null || true
+                wipefs -a -f "$mgr_disk" 2>/dev/null || true
+                if [ "$current_fs" == "xfs" ]; then
+                    mkfs.xfs -f -b size=4096 "$mgr_disk" >/dev/null 2>&1 || mkfs.xfs -f "$mgr_disk" >/dev/null 2>&1 || true
+                else
+                    mkfs.ext4 -F -O 64bit "$mgr_disk" >/dev/null 2>&1 || mkfs.ext4 -F "$mgr_disk" >/dev/null 2>&1 || true
+                fi
+            fi
+
+            # 探测物理磁盘持久化 UUID，优先使用 UUID= 绑定以规避盘符漂移风险
+            local mgr_disk_uuid
+            mgr_disk_uuid=$(blkid -s UUID -o value "$mgr_disk" 2>/dev/null || true)
+            local mgr_bound_dev="$mgr_disk"
+            [ -n "$mgr_disk_uuid" ] && mgr_bound_dev="UUID=$mgr_disk_uuid"
+            echo "     ✔ 磁盘绑定标识: $mgr_bound_dev (挂载点: $mgr_mount, 由 Manager 守护进程在启动时安全动态挂载)"
+        else
+            mgr_bound_dev="$mgr_disk"
+        fi
+
+        MGR_DISK_ARGS="--disk-dev=$mgr_bound_dev --mount-point=$mgr_mount --fs-type=$current_fs"
+        DATA_DIR="$mgr_mount/data"
+    fi
+
     mkdir -p "$DATA_DIR"
     MGR_HA_ARGS="--ha-mode=$HA_MODE"
     if [ -n "$PEER_URL" ]; then MGR_HA_ARGS="$MGR_HA_ARGS --peer-url=$PEER_URL"; fi
     if [ -n "$VIP" ]; then MGR_HA_ARGS="$MGR_HA_ARGS --vip=$VIP"; fi
     if [ -n "$VIP_INTERFACE" ]; then MGR_HA_ARGS="$MGR_HA_ARGS --vip-interface=$VIP_INTERFACE"; fi
     if [ -n "$GATEWAY_IP" ]; then MGR_HA_ARGS="$MGR_HA_ARGS --gateway-ip=$GATEWAY_IP"; fi
-    EXEC_CMD="$INSTALL_DIR/bin/dist-log-analyzer manager --port=$PORT --data-dir=$DATA_DIR --advertise-ip=$LOCAL_IP --cluster-token=$CLUSTER_TOKEN $MGR_HA_ARGS"
+    EXEC_CMD="$INSTALL_DIR/bin/dist-log-analyzer manager --port=$PORT --data-dir=$DATA_DIR --advertise-ip=$LOCAL_IP --cluster-token=$CLUSTER_TOKEN $MGR_HA_ARGS $MGR_DISK_ARGS"
 
     if [ "$SYSTEMD_ENABLED" = true ]; then
         SERVICE_NAME="dist-log-manager.service"

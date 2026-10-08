@@ -544,8 +544,12 @@ func TestWorkerServiceTemplateDecoupledFstabAndDynamicMount(t *testing.T) {
 	if strings.Contains(scriptStr, "/etc/fstab") {
 		t.Errorf("scripts/install.sh 中不应再包含写入 /etc/fstab 的逻辑")
 	}
-	if !strings.Contains(scriptStr, "UUID=$disk_uuid") {
-		t.Errorf("scripts/install.sh 中未包含 UUID 持久化绑定逻辑")
+	// 验证 install.sh 中 Manager 角色支持配置独立存储盘与 UUID 动态挂载
+	if !strings.Contains(scriptStr, "MGR_DISK_ARGS=\"--disk-dev=$mgr_bound_dev --mount-point=$mgr_mount --fs-type=$current_fs\"") {
+		t.Errorf("scripts/install.sh 中 Manager 服务未配置 --disk-dev 与 --mount-point 动态挂载参数")
+	}
+	if !strings.Contains(scriptStr, "UUID=$mgr_disk_uuid") {
+		t.Errorf("scripts/install.sh 中 Manager 服务未包含 UUID 持久化绑定逻辑")
 	}
 }
 

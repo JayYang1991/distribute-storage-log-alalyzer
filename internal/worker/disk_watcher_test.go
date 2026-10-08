@@ -10,23 +10,24 @@ import (
 	"time"
 
 	"dist-log-analyzer/internal/config"
+	"dist-log-analyzer/internal/diskutil"
 )
 
 func TestResolveDiskDevice(t *testing.T) {
 	// 1. 空目标返回已就绪
-	dev, ready := resolveDiskDevice("")
+	dev, ready := diskutil.ResolveDiskDevice("")
 	if !ready || dev != "" {
 		t.Errorf("空目标预期 ready=true, dev='', 实际 dev=%s, ready=%v", dev, ready)
 	}
 
 	// 2. 不存在的 UUID 返回未就绪
-	dev, ready = resolveDiskDevice("UUID=00000000-0000-0000-0000-000000000000")
+	dev, ready = diskutil.ResolveDiskDevice("UUID=00000000-0000-0000-0000-000000000000")
 	if ready || dev != "" {
 		t.Errorf("不存在的 UUID 预期 ready=false, 实际 dev=%s, ready=%v", dev, ready)
 	}
 
 	// 3. 不存在的设备绝对路径返回未就绪
-	dev, ready = resolveDiskDevice("/dev/non_existent_disk_device_xyz")
+	dev, ready = diskutil.ResolveDiskDevice("/dev/non_existent_disk_device_xyz")
 	if ready || dev != "" {
 		t.Errorf("不存在设备绝对路径预期 ready=false, 实际 dev=%s, ready=%v", dev, ready)
 	}
@@ -39,7 +40,7 @@ func TestResolveDiskDevice(t *testing.T) {
 	defer os.Remove(tmpFile.Name())
 	_ = tmpFile.Close()
 
-	dev, ready = resolveDiskDevice(tmpFile.Name())
+	dev, ready = diskutil.ResolveDiskDevice(tmpFile.Name())
 	if !ready || dev != tmpFile.Name() {
 		t.Errorf("已存在文件预期 ready=true, dev=%s, 实际 dev=%s, ready=%v", tmpFile.Name(), dev, ready)
 	}
@@ -47,13 +48,13 @@ func TestResolveDiskDevice(t *testing.T) {
 
 func TestIsMountPointMounted(t *testing.T) {
 	// 根路径 / 在正常 Linux 环境下必然处于挂载状态
-	if !isMountPointMounted("/") {
+	if !diskutil.IsMountPointMounted("/") {
 		t.Logf("注意: 当前容器/沙箱环境下 / 检查可能受虚拟环境限制")
 	}
 
 	// 随机非挂载目录必然返回 false
 	randomDir := "/tmp/definitely_not_mounted_dir_123456"
-	if isMountPointMounted(randomDir) {
+	if diskutil.IsMountPointMounted(randomDir) {
 		t.Errorf("随机未挂载目录不应返回 true: %s", randomDir)
 	}
 }

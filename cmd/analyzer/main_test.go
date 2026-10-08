@@ -86,7 +86,24 @@ func TestRunManagerWithContext(t *testing.T) {
 		}
 	})
 
-	// 2. Invalid flag error
+	// 2. Success execution with disk mounted on already-mounted directory (root /)
+	ctxDisk, cancelDisk := context.WithTimeout(context.Background(), 250*time.Millisecond)
+	defer cancelDisk()
+	_ = captureOutput(func() {
+		err := runManagerWithContext(ctxDisk, []string{
+			"--port=28082",
+			"--data-dir=" + tmpDir + "/disk_data",
+			"--disk-dev=/dev/dummy",
+			"--mount-point=/",
+			"--ha-mode=standalone",
+			"--advertise-ip=127.0.0.1",
+		})
+		if err != nil {
+			t.Errorf("runManagerWithContext with mounted disk failed: %v", err)
+		}
+	})
+
+	// 3. Invalid flag error
 	err := runManagerWithContext(context.Background(), []string{"--invalid-flag-xyz"})
 	if err == nil {
 		t.Error("expected error for invalid flag")

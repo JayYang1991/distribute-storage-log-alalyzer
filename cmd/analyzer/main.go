@@ -7,9 +7,12 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
+	"time"
 
 	"dist-log-analyzer/internal/config"
+	"dist-log-analyzer/internal/diskutil"
 	"dist-log-analyzer/internal/manager"
 	"dist-log-analyzer/internal/model"
 	"dist-log-analyzer/internal/store"
@@ -88,6 +91,11 @@ func runManagerWithContext(ctx context.Context, args []string) error {
 	vip := fs.String("vip", "", "高可用虚拟 IP (例如 192.168.1.200/24)")
 	vipInterface := fs.String("vip-interface", "", "虚拟 IP 绑定网卡 (默认自动探测)")
 	gatewayIP := fs.String("gateway-ip", "", "默认网关 IP (用于防脑裂自检，默认自动探测)")
+
+	// 专用物理存储盘挂载参数
+	diskDev := fs.String("disk-dev", "", "绑定的物理磁盘设备或唯一标识 (如 UUID=xxxx 或 /dev/sdb)")
+	mountPoint := fs.String("mount-point", "", "磁盘专用挂载目录 (如 /data/dist-log-manager)")
+	fsType := fs.String("fs-type", "ext4", "文件系统类型 (ext4/xfs)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -105,11 +113,26 @@ func runManagerWithContext(ctx context.Context, args []string) error {
 	cfg.VIP = *vip
 	cfg.VIPInterface = *vipInterface
 	cfg.GatewayIP = *gatewayIP
+	cfg.DiskDev = *diskDev
+	cfg.MountPoint = *mountPoint
+	cfg.FSType = *fsType
 
 	if *advertiseIP != "" {
 		cfg.AdvertiseIP = *advertiseIP
 	} else {
 		cfg.AdvertiseIP = manager.GetOutboundIP()
+	}
+
+	// 若配置了独立存储盘与专用挂载点，必须在打开 BoltDB 前确保磁盘安全挂载就绪
+	if cfg.DiskDev != "" && cfg.MountPoint != "" {
+		log.Printf("[Manager] 检测到配置了专用独立数据盘 %s -> %s，正在执行就绪检查与挂载...", cfg.DiskDev, cfg.MountPoint)
+		if err := diskutil.EnsureDiskReadyAndMounted(ctx, cfg.DiskDev, cfg.MountPoint, cfg.FSType, 30*time.Second); err != nil {
+			return fmt.Errorf("管理节点专用数据盘挂载未就绪: %w", err)
+		}
+		// 若用户未自定义子路径（仍为默认相对路径 ./data），自动将数据目录修正至专用挂载盘子目录下
+		if cfg.DataDir == "./data" || cfg.DataDir == "data" {
+			cfg.DataDir = filepath.Join(cfg.MountPoint, "data")
+		}
 	}
 
 	st, err := store.NewStore(cfg)
@@ -151,6 +174,9 @@ func runManagerWithContext(ctx context.Context, args []string) error {
 	}
 	if cfg.VIP != "" {
 		fmt.Printf(" 虚拟高可用 IP: %s\n", cfg.VIP)
+	}
+	if cfg.DiskDev != "" {
+		fmt.Printf(" 专用数据磁盘: %s (挂载点: %s, 文件系统: %s)\n", cfg.DiskDev, cfg.MountPoint, cfg.FSType)
 	}
 	fmt.Printf(" 本机数据存储隔离目录: %s\n", cfg.DataDir)
 	fmt.Printf(" 默认管理员初始账号: %s / %s\n", cfg.InitialAdmin.Username, cfg.InitialAdmin.Password)
