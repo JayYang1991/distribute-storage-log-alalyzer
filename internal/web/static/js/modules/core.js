@@ -148,6 +148,17 @@ const app = {
   toastError(msg, dur) { this.toast(msg, "error", dur || 5000); },
   toastWarning(msg, dur) { this.toast(msg, "warning", dur || 4000); },
   toastInfo(msg, dur) { this.toast(msg, "info", dur || 3500); },
+  showToast(message, type = "info", duration = 3500) {
+    const typeMap = {
+      success: "success",
+      danger: "error",
+      error: "error",
+      warning: "warning",
+      warn: "warning",
+      info: "info"
+    };
+    return this.toast(message, typeMap[type] || "info", duration);
+  },
 
   // 全局键盘快捷键总线
   handleGlobalKeyDown(e) {

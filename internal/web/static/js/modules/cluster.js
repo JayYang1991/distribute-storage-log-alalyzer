@@ -1367,7 +1367,13 @@
       }
       const data = await res.json();
       this.closeModal("modal-change-password");
-      this.showToast(data.message || "密码修改成功！", "success");
+      if (typeof this.toastSuccess === "function") {
+        this.toastSuccess(data.message || "密码修改成功！");
+      } else if (typeof this.showToast === "function") {
+        this.showToast(data.message || "密码修改成功！", "success");
+      } else {
+        alert(data.message || "密码修改成功！");
+      }
     } catch (e) {
       alert("修改密码失败: " + e.message);
     } finally {
