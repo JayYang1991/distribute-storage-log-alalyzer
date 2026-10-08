@@ -49,6 +49,39 @@ sudo ./install.sh --disk=/dev/sdb --format
 sudo ./install.sh --port=8080 --disk=/dev/sdb --fstype=ext4 --format
 ```
 
+#### 方案 C：双机主备高可用 (HA) 模式部署 (企业级高可靠架构 ⭐️⭐️)
+针对企业级生产环境，系统支持双机主备部署（1主1备），保障单节点故障时管理服务秒级平滑自愈。
+
+假设两台管理节点规划如下：
+- **主节点 (Node A)**: IP 为 `192.168.1.10`
+- **备节点 (Node B)**: IP 为 `192.168.1.11`
+- **虚拟高可用 IP (VIP)**: `192.168.1.200/24`（可选，用于外部统一访问）
+
+##### 步骤 1：部署主管理节点 (Node A)
+```bash
+# 部署主节点 (推荐配合独立数据盘)
+sudo ./install.sh --role=manager \
+  --ha-mode=primary \
+  --peer-url=http://192.168.1.11:8080 \
+  --vip=192.168.1.200/24 \
+  --disk=/dev/sdb --format
+```
+
+##### 步骤 2：部署备管理节点 (Node B)
+```bash
+# 部署备节点 (对端指向主节点)
+sudo ./install.sh --role=manager \
+  --ha-mode=backup \
+  --peer-url=http://192.168.1.10:8080 \
+  --vip=192.168.1.200/24 \
+  --disk=/dev/sdb --format
+```
+
+> 💡 **主备架构运维特性与安全保障**：
+> 1. **双重防脑裂仲裁机制**：节点在对端失联时会自动结合默认网关探活与 Worker 节点多数派仲裁，网络孤岛时主动阻断误晋升，杜绝双主脑裂；
+> 2. **Standby 备机登录放行**：备机处于 Standby 状态时，允许管理员在备机 Web 界面正常登录并只读巡检，对所有修改操作自动返回 `421 Misdirected Request` 实施写保护；
+> 3. **图形化热调整**：若部署时使用了默认单机模式，后续亦可在 Web 控制台【集群节点】->【⚙️ 高可用与网络配置】中一键热切换为主备模式并在线热生效！
+
 > 🛡️ **生产安全机制保障**：
 > - **严格防呆拦截**：严禁将操作系统关键分区（`/`, `/boot`, `/home`, `/var`, `/usr`, `swap` 等）作为数据盘，命中直接安全拦截报错；
 > - **解耦 `/etc/fstab` 静态挂载**：绝对不向 `/etc/fstab` 写入任何条目，彻底杜绝因磁盘离线导致操作系统开机挂死（Emergency Mode）；
@@ -57,12 +90,9 @@ sudo ./install.sh --port=8080 --disk=/dev/sdb --fstype=ext4 --format
 > - **开机自动拉起**：自动注册 Systemd 服务并配置 `multi-user.target` 与 `Restart=always`，确保节点宿主机重启后管理界面 100% 自动拉起。
 
 安装完成后在浏览器打开 Web 控制台：
-- **访问地址**: `http://<服务器IP>:8080`
+- **访问地址**: `http://<服务器IP>:8080` (或 `http://<虚拟VIP>:8080`)
 - **默认管理员账号**: `admin`
 - **默认管理员密码**: `admin123`
-
-> 💡 **高可用 (HA) 免复杂传参设计**：
-> 双机热备 (HA Primary / HA Backup)、虚拟 IP (VIP)、对端同步地址、默认网关 IP (`--gateway-ip`) 等高级参数，**已全部移至 Web 控制台可视化配置**。登录后进入【集群节点】->【⚙️ 高可用与网络配置】即可随时调整并**在线热生效**。
 
 ---
 
@@ -72,11 +102,14 @@ sudo ./install.sh --port=8080 --disk=/dev/sdb --fstype=ext4 --format
 
 #### 命令行一键安装 (支持单盘或多盘隔离部署)
 ```bash
-# 单盘示例: 指定一块独立物理数据盘并自动格式化
-sudo ./install.sh --role=worker --manager-url=http://<Manager-IP>:8080 --disk=/dev/sdb --format
+# 单盘示例: 指定一块独立物理数据盘并自动格式化 (单机或主备VIP均可作为 manager-url)
+sudo ./install.sh --role=worker --manager-url=http://<Manager-IP-or-VIP>:8080 --disk=/dev/sdb --format
+
+# 主备双机多地址示例 (若未配置 VIP，可指定逗号分隔的主备对端地址，自动故障转移):
+sudo ./install.sh --role=worker --manager-url=http://192.168.1.10:8080,http://192.168.1.11:8080 --disk=/dev/sdb --format
 
 # 多盘示例: 指定多块物理盘 (自动为每块盘启动独立的隔离 Worker 进程实例与专属挂载点)
-sudo ./install.sh --role=worker --manager-url=http://<Manager-IP>:8080 --disk=/dev/sdb,/dev/sdc --format
+sudo ./install.sh --role=worker --manager-url=http://<Manager-IP-or-VIP>:8080 --disk=/dev/sdb,/dev/sdc --format
 ```
 
 #### Web 控制台一键远程推送部署 (免手动登录 Worker)
