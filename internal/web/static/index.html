@@ -1581,7 +1581,7 @@
             </div>
             <div style="margin-top: 10px;">
               <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer; color: var(--warning);">
-                <input type="checkbox" id="deploy-format-disk" checked> ⚡ 部署时自动格式化选中的物理盘并写入开机自动挂载 (/etc/fstab)
+                <input type="checkbox" id="deploy-format-disk" checked> ⚡ 部署时自动格式化选中的物理盘（由 Worker 守护就绪状态并动态挂载，无需 fstab）
               </label>
             </div>
           </div>

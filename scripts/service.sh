@@ -16,8 +16,8 @@ mkdir -p "$BASE_DIR/run" "$BASE_DIR/logs" "$BASE_DIR/data"
 ROLE="${1:-manager}"
 ACTION="${2:-status}"
 
-# 如果第一个参数是 start/stop/restart/status
-if [[ "$ROLE" =~ ^(start|stop|restart|status)$ ]]; then
+# 如果第一个参数是动作指令 start/stop/restart/status/enable/disable
+if [[ "$ROLE" =~ ^(start|stop|restart|status|enable|disable)$ ]]; then
     ACTION="$ROLE"
     ROLE="manager"
 fi
@@ -95,6 +95,62 @@ status_service() {
     fi
 }
 
+enable_service() {
+    if command -v systemctl >/dev/null 2>&1; then
+        if [ "$ROLE" == "manager" ]; then
+            if [ -f "/etc/systemd/system/dist-log-manager.service" ]; then
+                systemctl enable dist-log-manager.service
+                echo "[OK] 已启用 dist-log-manager.service 开机自动拉起"
+            else
+                echo "[WARN] /etc/systemd/system/dist-log-manager.service 不存在，请先运行 install.sh 安装服务"
+            fi
+        else
+            matched=0
+            for svc in /etc/systemd/system/dist-log-worker-*.service; do
+                if [ -f "$svc" ]; then
+                    s_name=$(basename "$svc")
+                    systemctl enable "$s_name"
+                    echo "[OK] 已启用 $s_name 开机自动拉起"
+                    matched=1
+                fi
+            done
+            if [ $matched -eq 0 ]; then
+                echo "[WARN] 未发现 Worker 相关 systemd 服务文件"
+            fi
+        fi
+    else
+        echo "[WARN] 当前环境未安装或不支持 systemctl，无法设置 systemd 开机自启"
+    fi
+}
+
+disable_service() {
+    if command -v systemctl >/dev/null 2>&1; then
+        if [ "$ROLE" == "manager" ]; then
+            if [ -f "/etc/systemd/system/dist-log-manager.service" ]; then
+                systemctl disable dist-log-manager.service
+                echo "[OK] 已禁用 dist-log-manager.service 开机自启"
+            else
+                echo "[WARN] /etc/systemd/system/dist-log-manager.service 不存在"
+            fi
+        else
+            matched=0
+            for svc in /etc/systemd/system/dist-log-worker-*.service; do
+                if [ -f "$svc" ]; then
+                    s_name=$(basename "$svc")
+                    systemctl disable "$s_name"
+                    echo "[OK] 已禁用 $s_name 开机自启"
+                    matched=1
+                fi
+            done
+            if [ $matched -eq 0 ]; then
+                echo "[WARN] 未发现 Worker 相关 systemd 服务文件"
+            fi
+        fi
+    else
+        echo "[WARN] 当前环境未安装或不支持 systemctl"
+    fi
+}
+
 case "$ACTION" in
     start)
         start_service
@@ -109,8 +165,14 @@ case "$ACTION" in
     status)
         status_service
         ;;
+    enable)
+        enable_service
+        ;;
+    disable)
+        disable_service
+        ;;
     *)
-        echo "使用方法: $0 [manager|worker] {start|stop|restart|status}"
+        echo "使用方法: $0 [manager|worker] {start|stop|restart|status|enable|disable}"
         exit 1
         ;;
 esac

@@ -38,6 +38,8 @@ type Agent struct {
 	alarmCooldown        map[string]time.Time
 	alarmMu              sync.Mutex
 	isDecommissioned     bool
+	diskReady            bool
+	diskMu               sync.RWMutex
 	lastDiskCheck        time.Time
 	searchTasksTotal     uint64
 	searchLatencySumMs   uint64
@@ -45,10 +47,15 @@ type Agent struct {
 
 func NewAgent(cfg *config.Config) *Agent {
 	nodeID := fmt.Sprintf("worker_%s_%d", cfg.NodeName, cfg.Port)
+	diskReady := true
+	if cfg.DiskDev != "" || cfg.MountPoint != "" {
+		diskReady = isMountPointMounted(cfg.MountPoint)
+	}
 	return &Agent{
 		cfg:           cfg,
 		nodeID:        nodeID,
 		alarmCooldown: make(map[string]time.Time),
+		diskReady:     diskReady,
 	}
 }
 
@@ -84,6 +91,9 @@ func (a *Agent) Start(ctx context.Context) error {
 	}
 
 	log.Printf("[Worker Agent] 启动监听: %s (NodeID: %s, 磁盘存储目录: %s)", addr, a.nodeID, a.cfg.DataDir)
+
+	// 启动物理磁盘监控与动态就绪挂载协程
+	go a.startDiskWatcher(ctx)
 
 	// 后台定期向 Manager 注册并发送心跳
 	go a.heartbeatLoop(ctx)
@@ -134,7 +144,17 @@ func (a *Agent) handleHealthz(w http.ResponseWriter, r *http.Request) {
 func (a *Agent) handleReadyz(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 
-	// 检查存储目录是否存在且可写
+	// 1. 检查物理磁盘是否处于就绪状态
+	if !a.isDiskReady() {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status": "waiting_disk",
+			"error":  fmt.Sprintf("storage disk (%s) is not ready or mounting", a.cfg.DiskDev),
+		})
+		return
+	}
+
+	// 2. 检查存储目录是否存在且可写
 	testFile := filepath.Join(a.cfg.DataDir, ".probe_readyz")
 	if err := os.WriteFile(testFile, []byte("ok"), 0644); err != nil {
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -297,6 +317,10 @@ func (a *Agent) isSafeStoragePath(extractPath, relPath string) (string, error) {
 // handleStorageUpload 接收定向上传的日志压缩包并在本机硬盘上落地、解包并完成故障匹配
 func (a *Agent) handleStorageUpload(w http.ResponseWriter, r *http.Request) {
 	if !a.checkClusterAuth(w, r) {
+		return
+	}
+	if !a.isDiskReady() {
+		http.Error(w, fmt.Sprintf("存储磁盘 (%s) 尚未就绪或正在等待挂载，暂不接受写入", a.cfg.DiskDev), http.StatusServiceUnavailable)
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -1084,7 +1108,10 @@ func (a *Agent) sendHeartbeat() {
 	res := a.collectSystemResource()
 
 	// 业务组件健康自检与主动上报告警 (磁盘满、只读挂载、内存超高)
-	a.checkSelfHealth(res)
+	status := "online"
+	if !a.isDiskReady() {
+		status = "disk_waiting"
+	}
 
 	node := &model.Node{
 		ID:            a.nodeID,
@@ -1092,7 +1119,7 @@ func (a *Agent) sendHeartbeat() {
 		IP:            a.cfg.AdvertiseIP,
 		Port:          a.cfg.Port,
 		Role:          "worker",
-		Status:        "online",
+		Status:        status,
 		Resource:      res,
 		MountPoint:    a.cfg.DataDir,
 		ActiveTasks:   tasks,
@@ -1576,5 +1603,7 @@ func getWorkerInstallBinPath() string {
 	}
 	return "/opt/dist-log-analyzer/bin/dist-log-analyzer"
 }
+
+
 
 

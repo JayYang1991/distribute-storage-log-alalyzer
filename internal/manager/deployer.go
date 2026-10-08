@@ -630,32 +630,29 @@ func DeployWorkerViaSSH(opts SSHDeployOptions, logWriter io.Writer) error {
 			}
 		}
 
-		mountOpts := "defaults,noatime"
-		if strings.ToLower(opts.FSType) == "xfs" {
-			mountOpts = "defaults,noatime,allocsize=64M"
-		}
-		mountCmd := fmt.Sprintf("%smkdir -p %s && (%smount | grep -q 'on %s ' || %smount -o %s %s %s || %smount %s %s) && %schown -R %s %s 2>/dev/null || true",
-			sudoPrefix, instMount, sudoPrefix, instMount, sudoPrefix, mountOpts, diskDev, instMount, sudoPrefix, diskDev, instMount, sudoPrefix, opts.Username, instMount)
-		if err := runRemoteCmd(client, mountCmd, logWriter); err != nil {
-			return fmt.Errorf("挂载硬盘 %s 失败: %w", diskDev, err)
+		// 探测物理磁盘持久化 UUID，优先使用 UUID= 绑定以规避盘符漂移风险
+		var uuidBuf bytes.Buffer
+		_ = runRemoteCmd(client, fmt.Sprintf("%sblkid -s UUID -o value %s 2>/dev/null", sudoPrefix, diskDev), &uuidBuf)
+		diskUUID := strings.TrimSpace(uuidBuf.String())
+		boundDisk := diskDev
+		if diskUUID != "" {
+			boundDisk = fmt.Sprintf("UUID=%s", diskUUID)
 		}
 
-		fstabCmd := fmt.Sprintf("%sbash -c \"grep -v '%s' /etc/fstab > /tmp/fstab.tmp && mv -f /tmp/fstab.tmp /etc/fstab && echo '%s %s %s %s 0 0' >> /etc/fstab\" 2>/dev/null || true",
-			sudoPrefix, diskDev, diskDev, instMount, opts.FSType, mountOpts)
-		_ = runRemoteCmd(client, fstabCmd, logWriter)
-
-		// 创建该盘的数据目录并赋予当前用户权限
-		_ = runRemoteCmd(client, fmt.Sprintf("%smkdir -p %s && %schown -R %s %s 2>/dev/null || true", sudoPrefix, instDataDir, sudoPrefix, opts.Username, instDataDir), logWriter)
+		// 创建该盘的专用挂载目录与数据目录
+		_ = runRemoteCmd(client, fmt.Sprintf("%smkdir -p %s %s && %schown -R %s %s 2>/dev/null || true", sudoPrefix, instMount, instDataDir, sudoPrefix, opts.Username, instMount), logWriter)
 
 		// 优先配置并启动 Systemd 守护服务（配置故障 3 秒自动拉起，保障高可用与健康管理）
+		// 注意：完全解耦静态开机挂载，数据盘挂载由 Worker 进程在磁盘就绪后动态探测并挂载
 		svcFile := fmt.Sprintf("dist-log-worker-%s.service", diskName)
 		svcPath := fmt.Sprintf("/etc/systemd/system/%s", svcFile)
-		workerExec := fmt.Sprintf("%s/bin/dist-log-analyzer worker --port=%d --manager-url=%s --cluster-token=%s --node-name=%s --advertise-ip=%s --data-dir=%s",
-			opts.InstallDir, instPort, opts.ManagerURL, opts.ClusterToken, instName, opts.Host, instDataDir)
+		workerExec := fmt.Sprintf("%s/bin/dist-log-analyzer worker --port=%d --manager-url=%s --cluster-token=%s --node-name=%s --advertise-ip=%s --data-dir=%s --disk-dev=%s --mount-point=%s --fs-type=%s",
+			opts.InstallDir, instPort, opts.ManagerURL, opts.ClusterToken, instName, opts.Host, instDataDir, boundDisk, instMount, opts.FSType)
 
 		svcContent := fmt.Sprintf(`[Unit]
 Description=Distributed Storage Log Analyzer Worker (Disk: %s, Port: %d)
-After=network.target
+After=network.target network-online.target
+Wants=network-online.target
 StartLimitIntervalSec=60s
 StartLimitBurst=10
 

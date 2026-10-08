@@ -360,7 +360,8 @@ if [ "$ROLE" == "manager" ]; then
         cat > "/etc/systemd/system/$SERVICE_NAME" <<EOF
 [Unit]
 Description=Distributed Storage Log Analyzer (manager)
-After=network.target
+After=network.target network-online.target
+Wants=network-online.target
 StartLimitIntervalSec=60s
 StartLimitBurst=10
 
@@ -379,7 +380,11 @@ KillMode=mixed
 WantedBy=multi-user.target
 EOF
         systemctl daemon-reload
-        systemctl enable "$SERVICE_NAME" >/dev/null 2>&1 || true
+        if systemctl enable "$SERVICE_NAME" >/dev/null 2>&1; then
+            echo "  ✔ [开机自启已配置] 已成功将 $SERVICE_NAME 注册为开机自动拉起服务 (systemctl enable)"
+        else
+            echo "  ⚠️ [警告] 设置开机自启失败，请手动执行: systemctl enable $SERVICE_NAME"
+        fi
         if [ "$AUTO_START" = true ]; then
             echo "[4/4] 启动 Manager 服务并验证健康状态..."
             systemctl restart "$SERVICE_NAME"
@@ -437,45 +442,35 @@ else
                 current_fs="ext4"
             fi
 
-            # 检查该磁盘是否已被挂载
-            if ! grep -qs "$inst_mount" /proc/mounts; then
-                if [ "$FORMAT_DISK" = true ]; then
-                    echo "     ⚡ 正在执行大容量磁盘专业格式化与旧签名清理 ($current_fs: $disk_dev)..."
-                    umount -f "$disk_dev"* 2>/dev/null || true
-                    wipefs -a -f "$disk_dev" 2>/dev/null || true
-                    if [ "$current_fs" == "xfs" ]; then
-                        mkfs.xfs -f -b size=4096 "$disk_dev" >/dev/null 2>&1 || mkfs.xfs -f "$disk_dev" >/dev/null 2>&1 || true
-                    else
-                        mkfs.ext4 -F -O 64bit "$disk_dev" >/dev/null 2>&1 || mkfs.ext4 -F "$disk_dev" >/dev/null 2>&1 || true
-                    fi
-                fi
-                echo "     正在挂载磁盘 $disk_dev 到 $inst_mount..."
-                local mount_opts="defaults,noatime"
-                [ "$current_fs" == "xfs" ] && mount_opts="defaults,noatime,allocsize=64M"
-                mount -o "$mount_opts" "$disk_dev" "$inst_mount" 2>/dev/null || mount "$disk_dev" "$inst_mount" 2>/dev/null || mount -t "$current_fs" "$disk_dev" "$inst_mount" 2>/dev/null || true
-
-                # 写入 /etc/fstab (若未存在)
-                if ! grep -qs "$inst_mount" /etc/fstab; then
-                    echo "$disk_dev $inst_mount $current_fs $mount_opts 0 0" >> /etc/fstab
-                fi
-            else
-                echo "     ✔ 磁盘已处于挂载状态 ($inst_mount)"
-                # 即使已被挂载，若 /etc/fstab 缺失则自动补全，防止机器重启后失效
-                if ! grep -qs "$inst_mount" /etc/fstab; then
-                    echo "$disk_dev $inst_mount $current_fs defaults 0 0" >> /etc/fstab
+            if [ "$FORMAT_DISK" = true ]; then
+                echo "     ⚡ 正在执行大容量磁盘专业格式化与旧签名清理 ($current_fs: $disk_dev)..."
+                umount -f "$disk_dev"* 2>/dev/null || true
+                wipefs -a -f "$disk_dev" 2>/dev/null || true
+                if [ "$current_fs" == "xfs" ]; then
+                    mkfs.xfs -f -b size=4096 "$disk_dev" >/dev/null 2>&1 || mkfs.xfs -f "$disk_dev" >/dev/null 2>&1 || true
+                else
+                    mkfs.ext4 -F -O 64bit "$disk_dev" >/dev/null 2>&1 || mkfs.ext4 -F "$disk_dev" >/dev/null 2>&1 || true
                 fi
             fi
+
+            # 探测物理磁盘持久化 UUID，优先使用 UUID= 绑定以规避盘符漂移风险
+            local disk_uuid
+            disk_uuid=$(blkid -s UUID -o value "$disk_dev" 2>/dev/null || true)
+            local bound_dev="$disk_dev"
+            [ -n "$disk_uuid" ] && bound_dev="UUID=$disk_uuid"
+            echo "     ✔ 磁盘绑定标识: $bound_dev (挂载点: $inst_mount, 由 Worker 守护进程就绪后动态挂载)"
         fi
 
         mkdir -p "$inst_data_dir"
-        inst_exec="$INSTALL_DIR/bin/dist-log-analyzer worker --port=$inst_port --manager-url=$MANAGER_URL --data-dir=$inst_data_dir --advertise-ip=$LOCAL_IP --cluster-token=$CLUSTER_TOKEN --node-name=$inst_name"
+        inst_exec="$INSTALL_DIR/bin/dist-log-analyzer worker --port=$inst_port --manager-url=$MANAGER_URL --data-dir=$inst_data_dir --advertise-ip=$LOCAL_IP --cluster-token=$CLUSTER_TOKEN --node-name=$inst_name --disk-dev=$bound_dev --mount-point=$inst_mount --fs-type=$current_fs"
 
         if [ "$SYSTEMD_ENABLED" = true ]; then
             svc_file="dist-log-worker-$disk_name.service"
             cat > "/etc/systemd/system/$svc_file" <<EOF
 [Unit]
 Description=Distributed Storage Log Analyzer Worker (Disk: $disk_dev, Port: $inst_port)
-After=network.target
+After=network.target network-online.target
+Wants=network-online.target
 StartLimitIntervalSec=60s
 StartLimitBurst=10
 
@@ -494,7 +489,11 @@ KillMode=mixed
 WantedBy=multi-user.target
 EOF
             systemctl daemon-reload
-            systemctl enable "$svc_file" >/dev/null 2>&1 || true
+            if systemctl enable "$svc_file" >/dev/null 2>&1; then
+                echo "     ✔ [开机自启已配置] 已成功将 $svc_file 注册为开机自动拉起服务 (systemctl enable)"
+            else
+                echo "     ⚠️ [警告] 设置开机自启失败，请手动执行: systemctl enable $svc_file"
+            fi
             if [ "$AUTO_START" = true ]; then
                 systemctl restart "$svc_file"
             fi

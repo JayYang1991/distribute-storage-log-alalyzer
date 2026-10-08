@@ -515,6 +515,41 @@ func TestDiskSafetyAndFormattingCanFormat(t *testing.T) {
 	}
 }
 
+func TestWorkerServiceTemplateDecoupledFstabAndDynamicMount(t *testing.T) {
+	// 验证 deployer.go 中生成的 Worker 启动参数已解耦 /etc/fstab，且包含动态挂载绑定参数
+	deployerContent, err := os.ReadFile("deployer.go")
+	if err != nil {
+		t.Fatalf("读取 deployer.go 失败: %v", err)
+	}
+	contentStr := string(deployerContent)
+	if !strings.Contains(contentStr, "--disk-dev=%s --mount-point=%s --fs-type=%s") {
+		t.Errorf("deployer.go 中 Worker 服务未配置 --disk-dev 与 --mount-point 动态挂载参数")
+	}
+	if strings.Contains(contentStr, "/etc/fstab") {
+		t.Errorf("deployer.go 中不应再包含写入 /etc/fstab 的逻辑")
+	}
+	if !strings.Contains(contentStr, "UUID=%s") {
+		t.Errorf("deployer.go 中未包含 UUID 持久化绑定逻辑")
+	}
+
+	// 验证 install.sh 中已解耦 /etc/fstab 并配置动态挂载绑定
+	installScript, err := os.ReadFile("../../scripts/install.sh")
+	if err != nil {
+		t.Fatalf("读取 scripts/install.sh 失败: %v", err)
+	}
+	scriptStr := string(installScript)
+	if !strings.Contains(scriptStr, "--disk-dev=$bound_dev --mount-point=$inst_mount --fs-type=$current_fs") {
+		t.Errorf("scripts/install.sh 中 Worker 服务未配置 --disk-dev 动态挂载参数")
+	}
+	if strings.Contains(scriptStr, "/etc/fstab") {
+		t.Errorf("scripts/install.sh 中不应再包含写入 /etc/fstab 的逻辑")
+	}
+	if !strings.Contains(scriptStr, "UUID=$disk_uuid") {
+		t.Errorf("scripts/install.sh 中未包含 UUID 持久化绑定逻辑")
+	}
+}
+
+
 
 
 

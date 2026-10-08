@@ -176,6 +176,9 @@ func runWorkerWithContext(ctx context.Context, args []string) error {
 	nodeName := fs.String("node-name", "", "节点名称 (默认主机名)")
 	advertiseIP := fs.String("advertise-ip", "", "业务节点对外 IP (默认自动探测)")
 	dataDir := fs.String("data-dir", "./worker_data", "工作数据目录")
+	diskDev := fs.String("disk-dev", "", "绑定的物理磁盘设备或唯一标识 (如 UUID=xxxx 或 /dev/sdb)")
+	mountPoint := fs.String("mount-point", "", "磁盘专用挂载目录 (如 /data/dist-log-storage/disk-sdb)")
+	fsType := fs.String("fs-type", "ext4", "文件系统类型 (ext4/xfs)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -187,6 +190,9 @@ func runWorkerWithContext(ctx context.Context, args []string) error {
 	cfg.ManagerURL = *managerURL
 	cfg.ClusterToken = *token
 	cfg.DataDir = *dataDir
+	cfg.DiskDev = *diskDev
+	cfg.MountPoint = *mountPoint
+	cfg.FSType = *fsType
 
 	if *advertiseIP != "" {
 		cfg.AdvertiseIP = *advertiseIP

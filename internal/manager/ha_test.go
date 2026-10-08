@@ -3,7 +3,10 @@ package manager
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -12,6 +15,7 @@ import (
 	"dist-log-analyzer/internal/config"
 	"dist-log-analyzer/internal/model"
 	"dist-log-analyzer/internal/store"
+	"golang.org/x/crypto/bcrypt"
 )
 
 func TestSnapshotExportAndReload(t *testing.T) {
@@ -350,5 +354,87 @@ func TestDynamicHAConfigAndGatewayUpdate(t *testing.T) {
 
 	t.Logf("高可用与网关配置动态热更新测试通过: 模式=%s, 网关=%s, 对端=%s, VIP=%s",
 		status.Mode, status.GatewayIP, status.PeerURL, status.VIP)
+}
+
+func TestHALoginOnStandby(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("", "ha_login_standby_test_*")
+	if err != nil {
+		t.Fatalf("创建临时目录失败: %v", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	cfg := config.DefaultConfig()
+	cfg.DataDir = tmpDir
+	cfg.HAMode = "backup"
+	cfg.PeerURL = "http://127.0.0.1:9999"
+
+	st, err := store.NewStore(cfg)
+	if err != nil {
+		t.Fatalf("初始化 Store 失败: %v", err)
+	}
+	defer st.Close()
+
+	srv := NewServer(cfg, st, nil)
+
+	// 确认当前 HA 处于非 Active (Standby) 状态
+	if srv.ha.IsActive() {
+		t.Fatalf("预期节点状态为 Standby (非 Active)，但 IsActive() 返回 true")
+	}
+
+	// 构造测试用户
+	pwdHash, _ := bcrypt.GenerateFromPassword([]byte("admin123"), bcrypt.DefaultCost)
+	testUser := &model.User{
+		ID:           "usr_standby_admin",
+		Username:     "standby_admin",
+		PasswordHash: string(pwdHash),
+		Role:         model.RoleAdmin,
+		Status:       "active",
+	}
+	if err := st.SaveUser(testUser); err != nil {
+		t.Fatalf("保存测试用户失败: %v", err)
+	}
+
+	// 模拟请求穿过完整的 haStateGuardMiddleware 和路由中间件链
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/auth/login", srv.handleLogin)
+	mux.HandleFunc("/api/rules", srv.handleRules)
+	handler := srv.haStateGuardMiddleware(srv.corsMiddleware(mux))
+
+	// 1. 发送 POST /api/auth/login，验证 Standby 节点允许登录并获取 Token (不会被拦截为 421)
+	loginBody, _ := json.Marshal(map[string]string{
+		"username": "standby_admin",
+		"password": "admin123",
+	})
+	reqLogin := httptest.NewRequest(http.MethodPost, "/api/auth/login", bytes.NewReader(loginBody))
+	reqLogin.Header.Set("Content-Type", "application/json")
+	wLogin := httptest.NewRecorder()
+	handler.ServeHTTP(wLogin, reqLogin)
+
+	if wLogin.Code != http.StatusOK {
+		t.Fatalf("Standby 节点登录失败，状态码: %d, 响应: %s", wLogin.Code, wLogin.Body.String())
+	}
+
+	var resp struct {
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(wLogin.Body.Bytes(), &resp); err != nil || resp.Token == "" {
+		t.Fatalf("登录响应中未获取到有效 Token: %s", wLogin.Body.String())
+	}
+	t.Logf("Standby 节点成功登录并获取 Token: %s", resp.Token)
+
+	// 2. 发送 POST /api/rules (写操作)，验证 Standby 节点仍能正确拦截非法写操作 (返回 421)
+	ruleBody, _ := json.Marshal(map[string]string{
+		"name": "illegal_write_rule",
+	})
+	reqWrite := httptest.NewRequest(http.MethodPost, "/api/rules", bytes.NewReader(ruleBody))
+	reqWrite.Header.Set("Authorization", "Bearer "+resp.Token)
+	reqWrite.Header.Set("Content-Type", "application/json")
+	wWrite := httptest.NewRecorder()
+	handler.ServeHTTP(wWrite, reqWrite)
+
+	if wWrite.Code != http.StatusMisdirectedRequest {
+		t.Fatalf("Standby 节点写操作预期被拦截为 421 Misdirected Request，实际状态码: %d, 响应: %s", wWrite.Code, wWrite.Body.String())
+	}
+	t.Logf("Standby 节点正确拦截写操作: %d %s", wWrite.Code, wWrite.Body.String())
 }
 

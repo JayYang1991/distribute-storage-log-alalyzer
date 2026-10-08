@@ -18,6 +18,9 @@ type Config struct {
 	NodeName     string `json:"node_name"`      // 当前节点名称
 	AdvertiseIP  string `json:"advertise_ip"`   // 对外广播 IP
 	DataDir      string `json:"data_dir"`       // 数据主目录，默认 ./data
+	DiskDev      string `json:"disk_dev,omitempty"`    // 绑定的物理磁盘设备或唯一标识 (如 UUID=xxxx 或 /dev/sdb)
+	MountPoint   string `json:"mount_point,omitempty"` // 专用挂载目录 (如 /data/dist-log-storage/disk-sdb)
+	FSType       string `json:"fs_type,omitempty"`     // 文件系统类型，默认 ext4
 	JWTSecret    string `json:"jwt_secret"`     // JWT 密钥
 
 	// HA 高可用主备配置

@@ -311,11 +311,13 @@ func (s *Server) haStateGuardMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
-		// 放行内部集群通信、探针与 HA 同步控制接口
+		// 放行内部集群通信、探针、HA 同步控制接口与用户认证接口 (登录/退出)
 		path := r.URL.Path
 		if strings.HasPrefix(path, "/api/ha/") ||
 			strings.HasPrefix(path, "/api/cluster/") ||
 			strings.HasPrefix(path, "/api/alarms/report") ||
+			path == "/api/auth/login" ||
+			path == "/api/auth/logout" ||
 			path == "/healthz" || path == "/readyz" {
 			next.ServeHTTP(w, r)
 			return
