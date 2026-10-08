@@ -449,6 +449,134 @@ func DetectRemoteDisks(opts SSHDeployOptions) ([]model.DiskInfo, error) {
 	return disks, nil
 }
 
+// PortConflictDetail 单个端口冲突详情
+type PortConflictDetail struct {
+	Port    int    `json:"port"`
+	Reason  string `json:"reason"`
+	Process string `json:"process,omitempty"`
+}
+
+// CheckRemotePortsResult 端口探测结果
+type CheckRemotePortsResult struct {
+	AllAvailable    bool                 `json:"all_available"`
+	Conflicts       []PortConflictDetail `json:"conflicts"`
+	RecommendedPort int                  `json:"recommended_port"`
+}
+
+// CheckRemotePortsInHost 探测目标主机指定端口列表的实际占用情况 (结合远程 SSH ss/netstat/fuser 与 TCP 拨号)
+func CheckRemotePortsInHost(opts SSHDeployOptions, portsToCheck []int) CheckRemotePortsResult {
+	result := CheckRemotePortsResult{
+		AllAvailable:    true,
+		Conflicts:       []PortConflictDetail{},
+		RecommendedPort: 0,
+	}
+	if len(portsToCheck) == 0 {
+		return result
+	}
+
+	occupiedMap := make(map[int]string)
+
+	// 1. 若提供了有效 SSH 凭据，尝试通过 SSH 执行系统命令深度探测物理监听
+	client, err := createSSHClient(opts)
+	if err == nil && client != nil {
+		defer client.Close()
+
+		var portsStrList []string
+		for _, p := range portsToCheck {
+			portsStrList = append(portsStrList, strconv.Itoa(p))
+		}
+
+		// 构建兼容 Linux ss / netstat / fuser 的快速探测脚本
+		cmd := fmt.Sprintf(`for p in %s; do
+			if command -v ss >/dev/null 2>&1; then
+				out=$(ss -tulpn "sport = :$p" 2>/dev/null | grep ":$p\b" || true)
+				if [ -n "$out" ]; then echo "$p:OCCUPIED:ss"; continue; fi
+			fi
+			if command -v netstat >/dev/null 2>&1; then
+				out=$(netstat -tulpn 2>/dev/null | grep ":$p\b" || true)
+				if [ -n "$out" ]; then echo "$p:OCCUPIED:netstat"; continue; fi
+			fi
+			if command -v fuser >/dev/null 2>&1; then
+				if fuser "$p/tcp" >/dev/null 2>&1; then echo "$p:OCCUPIED:fuser"; continue; fi
+			fi
+		done`, strings.Join(portsStrList, " "))
+
+		var outBuf bytes.Buffer
+		if errRun := runRemoteCmd(client, cmd, &outBuf); errRun == nil {
+			lines := strings.Split(outBuf.String(), "\n")
+			for _, line := range lines {
+				line = strings.TrimSpace(line)
+				if strings.Contains(line, ":OCCUPIED") {
+					parts := strings.Split(line, ":")
+					if len(parts) >= 1 {
+						if p, errP := strconv.Atoi(parts[0]); errP == nil {
+							occupiedMap[p] = "目标主机底层已被进程占用监听"
+						}
+					}
+				}
+			}
+		}
+	} else {
+		// 若无法建立 SSH，回退使用标准 TCP 外部连通性拨号探测 (连通说明端口被监听)
+		for _, p := range portsToCheck {
+			addr := fmt.Sprintf("%s:%d", opts.Host, p)
+			conn, dErr := net.DialTimeout("tcp", addr, 600*time.Millisecond)
+			if dErr == nil && conn != nil {
+				conn.Close()
+				occupiedMap[p] = "目标主机端口处于监听状态"
+			}
+		}
+	}
+
+	for _, p := range portsToCheck {
+		if reason, exists := occupiedMap[p]; exists {
+			result.AllAvailable = false
+			result.Conflicts = append(result.Conflicts, PortConflictDetail{
+				Port:   p,
+				Reason: reason,
+			})
+		}
+	}
+
+	// 2. 若发现冲突，寻找下一个连续空闲的推荐起始端口
+	startPort := portsToCheck[0]
+	span := len(portsToCheck)
+	if !result.AllAvailable {
+		cand := startPort + 1
+		for tryCount := 0; tryCount < 200; tryCount++ {
+			candPorts := make([]int, span)
+			for i := 0; i < span; i++ {
+				candPorts[i] = cand + i
+			}
+
+			// 检查 candPorts 是否与已检测的 occupied 重叠
+			hasOverlap := false
+			for _, cp := range candPorts {
+				if _, occ := occupiedMap[cp]; occ {
+					hasOverlap = true
+					break
+				}
+				// 快速 TCP 探测
+				addr := fmt.Sprintf("%s:%d", opts.Host, cp)
+				c, errDial := net.DialTimeout("tcp", addr, 200*time.Millisecond)
+				if errDial == nil && c != nil {
+					c.Close()
+					hasOverlap = true
+					break
+				}
+			}
+
+			if !hasOverlap {
+				result.RecommendedPort = cand
+				break
+			}
+			cand++
+		}
+	}
+
+	return result
+}
+
 // DeployWorkerViaSSH 通过纯 Go SSH 远程登录并在目标机器上一键部署 Worker 业务组件（包含磁盘格式化挂载与多盘多进程）
 func DeployWorkerViaSSH(opts SSHDeployOptions, logWriter io.Writer) error {
 	disks := opts.GetDiskList()

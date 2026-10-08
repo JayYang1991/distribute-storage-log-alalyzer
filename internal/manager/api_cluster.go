@@ -397,6 +397,103 @@ func (s *Server) handleDetectDisks(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(disks)
 }
 
+// CheckPortsReq 端口检测请求结构
+type CheckPortsReq struct {
+	Host       string `json:"host"`
+	Port       int    `json:"port"`
+	Username   string `json:"username"`
+	Password   string `json:"password"`
+	PrivateKey string `json:"private_key"`
+	CheckPorts []int  `json:"check_ports"`
+}
+
+// handleCheckPorts 探测目标主机指定端口列表的物理监听占用以及 Manager 集群冲突，并推荐空闲端口
+func (s *Server) handleCheckPorts(w http.ResponseWriter, r *http.Request) {
+	currentUser, err := s.authenticate(r)
+	if err != nil || currentUser.Role != model.RoleAdmin {
+		http.Error(w, "只有管理员可检测远程端口", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req CheckPortsReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	req.Host = strings.TrimSpace(req.Host)
+	if req.Host == "" || len(req.CheckPorts) == 0 {
+		http.Error(w, "目标主机 IP 与待检测端口列表不能为空", http.StatusBadRequest)
+		return
+	}
+	if req.Port <= 0 {
+		req.Port = 22
+	}
+
+	opts := SSHDeployOptions{
+		Host:       req.Host,
+		Port:       req.Port,
+		Username:   req.Username,
+		Password:   req.Password,
+		PrivateKey: req.PrivateKey,
+	}
+
+	// 1. 底层系统物理监听探测
+	res := CheckRemotePortsInHost(opts, req.CheckPorts)
+
+	// 2. 结合 Manager 数据库现有集群节点进行比对防重
+	for _, p := range req.CheckPorts {
+		if existing, err := s.store.GetNodeByAddr(req.Host, p); err == nil && existing != nil && existing.Status != "failed" {
+			conflictExists := false
+			for i := range res.Conflicts {
+				if res.Conflicts[i].Port == p {
+					res.Conflicts[i].Reason = fmt.Sprintf("已存在于本集群节点列表 (名称: %s, 状态: %s)", existing.Name, existing.Status)
+					conflictExists = true
+					break
+				}
+			}
+			if !conflictExists {
+				res.AllAvailable = false
+				res.Conflicts = append(res.Conflicts, PortConflictDetail{
+					Port:   p,
+					Reason: fmt.Sprintf("已存在于本集群节点列表 (名称: %s, 状态: %s)", existing.Name, existing.Status),
+				})
+			}
+		}
+	}
+
+	// 3. 若发生冲突，修正 RecommendedPort 确保在集群库中也不存在
+	if !res.AllAvailable {
+		cand := res.RecommendedPort
+		if cand <= 0 {
+			cand = req.CheckPorts[0] + 1
+		}
+		span := len(req.CheckPorts)
+		for tryCount := 0; tryCount < 200; tryCount++ {
+			hasClusterConflict := false
+			for i := 0; i < span; i++ {
+				cp := cand + i
+				if existing, err := s.store.GetNodeByAddr(req.Host, cp); err == nil && existing != nil && existing.Status != "failed" {
+					hasClusterConflict = true
+					break
+				}
+			}
+			if !hasClusterConflict {
+				res.RecommendedPort = cand
+				break
+			}
+			cand++
+		}
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(res)
+}
+
 // handleDeployWorker Web 界面上一键 SSH 远程部署安装业务组件
 func (s *Server) handleDeployWorker(w http.ResponseWriter, r *http.Request) {
 	currentUser, err := s.authenticate(r)
@@ -432,14 +529,31 @@ func (s *Server) handleDeployWorker(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 核心唯一性防呆校验：以 IP 和端口作为唯一标识，检查所有待部署实例的端口是否重复，禁止重复添加！
+	var portsToCheck []int
 	for idx := range disks {
 		targetPort := opts.WorkerPort + idx
+		portsToCheck = append(portsToCheck, targetPort)
 		if existing, err := s.store.GetNodeByAddr(opts.Host, targetPort); err == nil && existing != nil {
 			if existing.Status != "failed" {
 				http.Error(w, fmt.Sprintf("分布式业务组件节点添加失败：节点 [%s:%d] 已存在于集群中 (名称: %s, 状态: %s)，禁止重复添加！", opts.Host, targetPort, existing.Name, existing.Status), http.StatusBadRequest)
 				return
 			}
 		}
+	}
+
+	// 核心防呆拦截：调用远程底层探测，若目标主机物理端口已被占用，严禁部署！
+	portCheckRes := CheckRemotePortsInHost(opts, portsToCheck)
+	if !portCheckRes.AllAvailable && len(portCheckRes.Conflicts) > 0 {
+		var conflictMsgs []string
+		for _, c := range portCheckRes.Conflicts {
+			conflictMsgs = append(conflictMsgs, fmt.Sprintf("端口 %d (%s)", c.Port, c.Reason))
+		}
+		recMsg := ""
+		if portCheckRes.RecommendedPort > 0 {
+			recMsg = fmt.Sprintf("，推荐使用起始空闲端口: %d", portCheckRes.RecommendedPort)
+		}
+		http.Error(w, fmt.Sprintf("【端口占用拦截】目标主机 %s 的以下端口已被占用不可选择: %s%s", opts.Host, strings.Join(conflictMsgs, "; "), recMsg), http.StatusBadRequest)
+		return
 	}
 
 	// 自动补充 Manager 接入地址与集群凭据

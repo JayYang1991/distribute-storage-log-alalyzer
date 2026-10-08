@@ -442,8 +442,136 @@
     if (hint) {
       hint.style.display = "none";
     }
+    const portStatus = document.getElementById("deploy-port-status");
+    if (portStatus) {
+      portStatus.style.display = "none";
+      portStatus.innerHTML = "";
+    }
     this._lastDetectedDisks = [];
+    this._portCheckTimer = null;
     this.openModal("modal-deploy");
+  },
+
+  // ================= 端口占用防呆探测与智能推荐 =================
+  _portCheckTimer: null,
+  _lastPortCheckAvailable: true,
+
+  onDeployPortInput() {
+    clearTimeout(this._portCheckTimer);
+    this._portCheckTimer = setTimeout(() => {
+      this.checkDeployPorts();
+    }, 450);
+  },
+
+  async checkDeployPorts() {
+    const host = document.getElementById("deploy-host")?.value.trim();
+    const port = parseInt(document.getElementById("deploy-port")?.value, 10) || 22;
+    const workerPortInput = document.getElementById("deploy-worker-port");
+    const workerPort = parseInt(workerPortInput ? workerPortInput.value : "8081", 10);
+    const username = document.getElementById("deploy-user")?.value.trim() || "root";
+    const password = document.getElementById("deploy-pass")?.value || "";
+    const statusEl = document.getElementById("deploy-port-status");
+    const btnSubmit = document.getElementById("btn-deploy-submit");
+
+    if (!workerPort || workerPort < 1024 || workerPort > 65535) {
+      if (statusEl) {
+        statusEl.style.display = "block";
+        statusEl.style.color = "#ef4444";
+        statusEl.innerHTML = "⚠️ 业务组件端口必须在 1024 ~ 65535 范围内！";
+      }
+      this._lastPortCheckAvailable = false;
+      if (btnSubmit) btnSubmit.disabled = true;
+      return;
+    }
+
+    if (!host) {
+      if (statusEl) {
+        statusEl.style.display = "block";
+        statusEl.style.color = "var(--text-dim)";
+        statusEl.innerHTML = "💡 填写目标主机 IP 后可自动检测端口是否被占用";
+      }
+      return;
+    }
+
+    // 计算待检测端口列表 (根据勾选的物理盘数量顺延递增)
+    const diskInputVal = document.getElementById("deploy-disk-input")?.value.trim();
+    const selectedDisks = diskInputVal ? diskInputVal.split(',').map(s => s.trim()).filter(Boolean) : [];
+    const diskCount = Math.max(1, selectedDisks.length);
+
+    const checkPorts = [];
+    for (let i = 0; i < diskCount; i++) {
+      checkPorts.push(workerPort + i);
+    }
+
+    if (statusEl) {
+      statusEl.style.display = "block";
+      statusEl.style.color = "var(--text-muted)";
+      statusEl.innerHTML = `🔄 正在探测目标主机 ${host} 端口 [${checkPorts.join(", ")}] 占用状态...`;
+    }
+
+    try {
+      const res = await this.api("/api/nodes/check-ports", "POST", {
+        host,
+        port,
+        username,
+        password,
+        check_ports: checkPorts
+      });
+
+      if (!res.ok) {
+        throw new Error(await res.text());
+      }
+
+      const result = await res.json();
+      const portRangeStr = checkPorts.length > 1 ? `${checkPorts[0]} ~ ${checkPorts[checkPorts.length - 1]}` : `${checkPorts[0]}`;
+
+      if (result.all_available) {
+        this._lastPortCheckAvailable = true;
+        if (btnSubmit) btnSubmit.disabled = false;
+        if (statusEl) {
+          statusEl.style.display = "block";
+          statusEl.style.color = "#10b981";
+          statusEl.innerHTML = `✔ 业务端口 <strong>${portRangeStr}</strong> (${checkPorts.length} 个实例) 全部空闲可用！无冲突`;
+        }
+        if (workerPortInput) {
+          workerPortInput.style.borderColor = "#10b981";
+        }
+      } else {
+        this._lastPortCheckAvailable = false;
+        if (btnSubmit) btnSubmit.disabled = true;
+        if (workerPortInput) {
+          workerPortInput.style.borderColor = "#ef4444";
+        }
+
+        const conflictDescs = (result.conflicts || []).map(c => `<code>${c.port}</code>: ${c.reason}`).join("<br>");
+        let recHtml = "";
+        if (result.recommended_port && result.recommended_port > 0) {
+          recHtml = ` <a href="javascript:void(0)" onclick="app.applyRecommendedPort(${result.recommended_port})" style="color: #38bdf8; text-decoration: underline; margin-left: 6px; font-weight: 600;">👉 一键应用推荐空闲端口 ${result.recommended_port}</a>`;
+        }
+
+        if (statusEl) {
+          statusEl.style.display = "block";
+          statusEl.style.color = "#ef4444";
+          statusEl.innerHTML = `🚫 <strong>端口冲突不可用：</strong><br>${conflictDescs}<br>⚠️ 该端口已被占用，请更换端口！${recHtml}`;
+        }
+      }
+    } catch (e) {
+      // 探测异常时不阻断但提示警告
+      if (statusEl) {
+        statusEl.style.display = "block";
+        statusEl.style.color = "#f59e0b";
+        statusEl.innerHTML = `⚠️ 端口自动探测异常: ${e.message}，提交时将进行后置校验`;
+      }
+    }
+  },
+
+  applyRecommendedPort(port) {
+    const input = document.getElementById("deploy-worker-port");
+    if (input) {
+      input.value = port;
+      input.style.borderColor = "";
+      this.checkDeployPorts();
+    }
   },
 
   async detectDisks() {
@@ -635,6 +763,12 @@
         hint.innerHTML = `<strong>⚠️ 选盘提示：</strong>尚未选择任何独立数据盘！系统严禁使用系统盘存放日志，请通过上方列表勾选至少一块独立数据盘。`;
       }
     }
+
+    // 选盘数量改变后，自动联动触发一次端口占用范围检测
+    if (this._portCheckTimer) clearTimeout(this._portCheckTimer);
+    this._portCheckTimer = setTimeout(() => {
+      this.checkDeployPorts();
+    }, 200);
   },
 
   onDiskCheckboxChange() {
@@ -682,6 +816,13 @@
       return;
     }
 
+    // 强制校验：端口占用拦截防呆
+    if (this._lastPortCheckAvailable === false) {
+      alert(`【端口占用冲突】所填写的端口已被占用不可用！请查看端口输入框下方的冲突说明或更换端口。`);
+      if (workerPortInput) workerPortInput.focus();
+      return;
+    }
+
     // 核心唯一性防呆校验：以 IP 和端口作为唯一标识，禁止重复添加！
     if (this.nodes && this.nodes.length > 0) {
       const diskCount = Math.max(1, selectedDisks.length);
@@ -690,6 +831,7 @@
         const exists = this.nodes.find(n => n.role === "worker" && n.ip === host && n.port === checkPort && n.status !== "failed");
         if (exists) {
           alert(`【禁止重复添加】业务组件节点 [${host}:${checkPort}] 已存在于集群中 (名称: ${exists.name}, 状态: ${exists.status})，禁止重复添加！`);
+          if (workerPortInput) workerPortInput.focus();
           return;
         }
       }

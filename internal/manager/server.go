@@ -173,6 +173,7 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/nodes/", s.handleNodeItem)
 	mux.HandleFunc("/api/nodes/deploy", s.handleDeployWorker)
 	mux.HandleFunc("/api/nodes/detect-disks", s.handleDetectDisks)
+	mux.HandleFunc("/api/nodes/check-ports", s.handleCheckPorts)
 	mux.HandleFunc("/api/cluster/heartbeat", s.handleClusterHeartbeat)
 	mux.HandleFunc("/api/cluster/archive-callback", s.handleClusterArchiveCallback)
 	mux.HandleFunc("/api/cluster/binary", s.handleDownloadBinary)

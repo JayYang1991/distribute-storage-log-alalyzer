@@ -3,6 +3,7 @@ package manager
 import (
 	"bytes"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -453,5 +454,81 @@ func TestNodeLogs_ProxyAndInstallLog(t *testing.T) {
 		t.Fatalf("expected proxy worker log output, got: %s", recService.Body.String())
 	}
 }
+
+func TestCheckPorts_OccupiedAndRecommendation(t *testing.T) {
+	srv, st, token, cleanup := setupTestNodeUniqueServer(t)
+	defer cleanup()
+
+	// 1. 本地启动一个模拟已监听端口的 TCP Server (模拟目标主机端口被物理占用)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("创建本地监听失败: %v", err)
+	}
+	defer ln.Close()
+
+	occupiedPort := ln.Addr().(*net.TCPAddr).Port
+
+	// 2. 存入一个集群内已占用节点
+	clusterPort := occupiedPort + 1
+	_ = st.SaveNode(&model.Node{
+		ID:     "cluster-node-occ",
+		Name:   "Occupied-In-Cluster",
+		IP:     "127.0.0.1",
+		Port:   clusterPort,
+		Role:   "worker",
+		Status: "online",
+	})
+
+	// 3. 测试端口检测接口: POST /api/nodes/check-ports
+	checkBody, _ := json.Marshal(map[string]any{
+		"host":        "127.0.0.1",
+		"port":        22,
+		"check_ports": []int{occupiedPort, clusterPort},
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/nodes/check-ports", bytes.NewReader(checkBody))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	srv.handleCheckPorts(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK from handleCheckPorts, got %d, body: %s", rec.Code, rec.Body.String())
+	}
+
+	var res CheckRemotePortsResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+		t.Fatalf("解析响应失败: %v", err)
+	}
+
+	if res.AllAvailable {
+		t.Fatalf("expected AllAvailable=false when ports are occupied, got true")
+	}
+	if len(res.Conflicts) < 2 {
+		t.Fatalf("expected at least 2 conflicts (TCP listen & cluster db), got %d", len(res.Conflicts))
+	}
+	if res.RecommendedPort <= 0 || res.RecommendedPort == occupiedPort || res.RecommendedPort == clusterPort {
+		t.Fatalf("expected valid non-conflicting recommended port, got %d", res.RecommendedPort)
+	}
+
+	// 4. 测试 handleDeployWorker 被占用时直接拦截 (返回 400 Bad Request)
+	deployBody, _ := json.Marshal(map[string]any{
+		"host":         "127.0.0.1",
+		"port":         22,
+		"worker_port":  occupiedPort,
+		"username":     "test",
+		"disk_devices": []string{"/dev/sdb"},
+	})
+	depReq := httptest.NewRequest(http.MethodPost, "/api/nodes/deploy", bytes.NewReader(deployBody))
+	depReq.Header.Set("Authorization", "Bearer "+token)
+	depRec := httptest.NewRecorder()
+	srv.handleDeployWorker(depRec, depReq)
+
+	if depRec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 Bad Request when deploying on occupied port, got %d, body: %s", depRec.Code, depRec.Body.String())
+	}
+	if !strings.Contains(depRec.Body.String(), "端口占用拦截") {
+		t.Fatalf("expected error message to contain '端口占用拦截', got: %s", depRec.Body.String())
+	}
+}
+
 
 
