@@ -417,6 +417,12 @@
     if (workerPortInput) workerPortInput.value = 8081;
     document.getElementById("deploy-disk-input").value = "";
     document.getElementById("deploy-disk-select").innerHTML = '<option value="">-- 请点击“探测目标磁盘”或手动在下方输入设备路径 --</option>';
+    const toolbar = document.getElementById("deploy-disk-toolbar");
+    if (toolbar) toolbar.style.display = "none";
+    const searchInput = document.getElementById("deploy-disk-search");
+    if (searchInput) searchInput.value = "";
+    const badge = document.getElementById("deploy-disk-count-badge");
+    if (badge) badge.innerText = "已选: 0 块";
     const listBox = document.getElementById("deploy-disk-list-box");
     if (listBox) {
       listBox.innerHTML = "";
@@ -455,12 +461,16 @@
       const select = document.getElementById("deploy-disk-select");
       const diskInput = document.getElementById("deploy-disk-input");
       const listBox = document.getElementById("deploy-disk-list-box");
+      const toolbar = document.getElementById("deploy-disk-toolbar");
+      const searchInput = document.getElementById("deploy-disk-search");
+      if (searchInput) searchInput.value = "";
 
       select.innerHTML = '<option value="">-- 请选择检测到的物理硬盘 (亦可上方多选) --</option>';
 
       if (!disks || disks.length === 0) {
         select.innerHTML = '<option value="">未检测到物理磁盘，请检查目标主机权限</option>';
         if (listBox) listBox.style.display = "none";
+        if (toolbar) toolbar.style.display = "none";
         if (hint) {
           hint.style.display = "block";
           hint.style.background = "rgba(245, 158, 11, 0.15)";
@@ -477,13 +487,14 @@
           const isSys = d.is_system;
           const isClean = !d.has_fs && !isSys;
           const hasFS = d.has_fs && !isSys;
+          const searchKeywords = `${d.path} ${d.name || ''} ${d.size || ''} ${d.model || ''} ${d.status_text || ''}`.toLowerCase();
           
           if (isClean) {
             checkedDisks.push(d.path);
           }
 
           listHtml += `
-            <label style="display: flex; align-items: center; justify-content: space-between; padding: 6px 8px; margin-bottom: 4px; border-radius: 4px; background: ${isSys ? 'rgba(239, 68, 68, 0.1)' : (hasFS ? 'rgba(245, 158, 11, 0.08)' : 'rgba(255, 255, 255, 0.04)')}; cursor: ${isSys ? 'not-allowed' : 'pointer'};">
+            <label class="deploy-disk-item" data-disk-path="${d.path}" data-search="${searchKeywords}" data-is-system="${isSys}" style="display: flex; align-items: center; justify-content: space-between; padding: 6px 8px; margin-bottom: 4px; border-radius: 4px; background: ${isSys ? 'rgba(239, 68, 68, 0.1)' : (hasFS ? 'rgba(245, 158, 11, 0.08)' : 'rgba(255, 255, 255, 0.04)')}; cursor: ${isSys ? 'not-allowed' : 'pointer'};">
               <span style="display: flex; align-items: center; gap: 8px;">
                 <input type="checkbox" name="deploy_disk_cb" value="${d.path}" ${isSys ? 'disabled' : (isClean ? 'checked' : '')} onchange="app.onDiskCheckboxChange()">
                 <strong style="color: ${isSys ? '#f87171' : (isClean ? '#34d399' : '#fbbf24')}">${d.path}</strong>
@@ -508,23 +519,11 @@
           listBox.innerHTML = listHtml;
           listBox.style.display = "block";
         }
-
-        diskInput.value = checkedDisks.join(", ");
-
-        if (hint) {
-          hint.style.display = "block";
-          if (checkedDisks.length > 0) {
-            hint.style.background = "rgba(16, 185, 129, 0.15)";
-            hint.style.border = "1px solid #10b981";
-            hint.style.color = "#34d399";
-            hint.innerHTML = `<strong>✅ 智能多盘防呆已就绪：</strong>已优选 ${checkedDisks.length} 块纯净裸物理盘 (<code>${checkedDisks.join(", ")}</code>)。系统盘已被自动标红锁定，系统将为勾选的各盘分别启动独立 Worker 进程。`;
-          } else {
-            hint.style.background = "rgba(239, 68, 68, 0.15)";
-            hint.style.border = "1px solid #ef4444";
-            hint.style.color = "#f87171";
-            hint.innerHTML = `<strong>⚠️ 保护提示：</strong>未检测到纯净裸盘，系统关键分区已被强制锁定！请勾选独立数据盘，或手动提供专用存储盘设备路径。`;
-          }
+        if (toolbar) {
+          toolbar.style.display = "flex";
         }
+
+        this.updateDiskSelectionSummary();
       }
     } catch (e) {
       alert("探测目标主机磁盘失败: " + e.message);
@@ -534,10 +533,102 @@
     }
   },
 
+  filterDetectedDisks() {
+    const input = document.getElementById("deploy-disk-search");
+    const query = input ? input.value.trim().toLowerCase() : "";
+    const items = document.querySelectorAll("#deploy-disk-list-box .deploy-disk-item");
+    let matchCount = 0;
+
+    items.forEach(item => {
+      const searchData = item.getAttribute("data-search") || "";
+      if (!query || searchData.includes(query)) {
+        item.style.display = "flex";
+        matchCount++;
+      } else {
+        item.style.display = "none";
+      }
+    });
+
+    const listBox = document.getElementById("deploy-disk-list-box");
+    let emptyNotice = document.getElementById("deploy-disk-empty-search");
+    if (matchCount === 0 && query) {
+      if (!emptyNotice) {
+        emptyNotice = document.createElement("div");
+        emptyNotice.id = "deploy-disk-empty-search";
+        emptyNotice.style.cssText = "font-size: 12px; color: var(--text-muted); text-align: center; padding: 12px;";
+        emptyNotice.innerText = `未找到与 “${query}” 匹配的物理磁盘设备`;
+        if (listBox) listBox.appendChild(emptyNotice);
+      } else {
+        emptyNotice.innerText = `未找到与 “${query}” 匹配的物理磁盘设备`;
+        emptyNotice.style.display = "block";
+      }
+    } else if (emptyNotice) {
+      emptyNotice.style.display = "none";
+    }
+  },
+
+  selectAllDisks() {
+    // 仅选中非系统盘 (未被 disabled 的项)
+    const items = document.querySelectorAll("#deploy-disk-list-box .deploy-disk-item");
+    items.forEach(item => {
+      if (item.style.display !== "none") {
+        const cb = item.querySelector('input[name="deploy_disk_cb"]:not([disabled])');
+        if (cb) cb.checked = true;
+      }
+    });
+    this.updateDiskSelectionSummary();
+  },
+
+  invertSelectDisks() {
+    // 仅针对非系统盘进行反选
+    const items = document.querySelectorAll("#deploy-disk-list-box .deploy-disk-item");
+    items.forEach(item => {
+      if (item.style.display !== "none") {
+        const cb = item.querySelector('input[name="deploy_disk_cb"]:not([disabled])');
+        if (cb) cb.checked = !cb.checked;
+      }
+    });
+    this.updateDiskSelectionSummary();
+  },
+
+  clearSelectDisks() {
+    const cbs = document.querySelectorAll('input[name="deploy_disk_cb"]:not([disabled])');
+    cbs.forEach(cb => { cb.checked = false; });
+    this.updateDiskSelectionSummary();
+  },
+
+  updateDiskSelectionSummary() {
+    const allAvailable = document.querySelectorAll('input[name="deploy_disk_cb"]:not([disabled])');
+    const checked = document.querySelectorAll('input[name="deploy_disk_cb"]:checked');
+    const checkedVals = Array.from(checked).map(c => c.value);
+
+    const diskInput = document.getElementById("deploy-disk-input");
+    if (diskInput) diskInput.value = checkedVals.join(", ");
+
+    const badge = document.getElementById("deploy-disk-count-badge");
+    if (badge) {
+      badge.innerText = `已选: ${checkedVals.length} / ${allAvailable.length} 块`;
+    }
+
+    const hint = document.getElementById("deploy-disk-hint");
+    if (hint) {
+      hint.style.display = "block";
+      if (checkedVals.length > 0) {
+        hint.style.background = "rgba(16, 185, 129, 0.15)";
+        hint.style.border = "1px solid #10b981";
+        hint.style.color = "#34d399";
+        hint.innerHTML = `<strong>✅ 智能多盘部署已就绪：</strong>已勾选 ${checkedVals.length} 块独立物理盘 (<code>${checkedVals.join(", ")}</code>)。系统盘已被自动锁定，安装时将为勾选的各盘分别启动独立 Worker 进程。`;
+      } else {
+        hint.style.background = "rgba(239, 68, 68, 0.15)";
+        hint.style.border = "1px solid #ef4444";
+        hint.style.color = "#f87171";
+        hint.innerHTML = `<strong>⚠️ 选盘提示：</strong>尚未选择任何独立数据盘！系统严禁使用系统盘存放日志，请通过上方列表勾选至少一块独立数据盘。`;
+      }
+    }
+  },
+
   onDiskCheckboxChange() {
-    const cbs = document.querySelectorAll('input[name="deploy_disk_cb"]:checked');
-    const vals = Array.from(cbs).map(c => c.value);
-    document.getElementById("deploy-disk-input").value = vals.join(", ");
+    this.updateDiskSelectionSummary();
   },
 
   onDiskSelectChange() {
@@ -555,6 +646,11 @@
       const set = new Set(cur ? cur.split(",").map(s => s.trim()).filter(Boolean) : []);
       set.add(val);
       document.getElementById("deploy-disk-input").value = Array.from(set).join(", ");
+      
+      // 同步勾选对应的 checkbox
+      const cb = document.querySelector(`input[name="deploy_disk_cb"][value="${val}"]:not([disabled])`);
+      if (cb) cb.checked = true;
+      this.updateDiskSelectionSummary();
     }
   },
 

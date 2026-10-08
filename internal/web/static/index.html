@@ -1553,8 +1553,23 @@
             <div style="font-size: 11px; color: var(--warning); margin-bottom: 8px; line-height: 1.4;">
               ⚠️ 架构安全规范：严禁使用系统盘存放日志！必须至少勾选一块独立物理盘。勾选多块盘时将自动启动多 Worker 进程实现 I/O 隔离与容量均衡调度。
             </div>
+            <!-- 多盘快捷操作工具栏 (搜索、全选、反选、统计) -->
+            <div id="deploy-disk-toolbar" style="display: none; margin-bottom: 8px; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap;">
+              <div style="flex: 1; min-width: 140px; position: relative;">
+                <input type="text" class="form-control" id="deploy-disk-search" 
+                       placeholder="🔍 搜索盘符/容量/型号 (如 sdb, 4T, nvme)..." 
+                       style="padding: 4px 10px; font-size: 12px; height: 28px;"
+                       oninput="app.filterDetectedDisks()">
+              </div>
+              <div style="display: flex; gap: 6px; align-items: center;">
+                <button type="button" class="btn btn-secondary btn-sm" style="padding: 3px 8px; font-size: 11px;" onclick="app.selectAllDisks()">全选</button>
+                <button type="button" class="btn btn-secondary btn-sm" style="padding: 3px 8px; font-size: 11px;" onclick="app.invertSelectDisks()">反选</button>
+                <button type="button" class="btn btn-secondary btn-sm" style="padding: 3px 8px; font-size: 11px;" onclick="app.clearSelectDisks()">清空</button>
+                <span id="deploy-disk-count-badge" class="badge" style="background: rgba(16, 185, 129, 0.2); color: #34d399; font-size: 11px; padding: 4px 8px; border: 1px solid rgba(16, 185, 129, 0.3);">已选: 0 块</span>
+              </div>
+            </div>
             <!-- 多盘复选列表容器 -->
-            <div id="deploy-disk-list-box" style="max-height: 160px; overflow-y: auto; background: rgba(0,0,0,0.2); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 8px; margin-bottom: 8px; display: none;">
+            <div id="deploy-disk-list-box" style="max-height: 180px; overflow-y: auto; background: rgba(0,0,0,0.2); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 8px; margin-bottom: 8px; display: none;">
               <!-- 由 JS 动态填充多盘复选框 -->
             </div>
             <div class="form-group" style="margin-bottom: 8px;">
