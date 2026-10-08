@@ -3,11 +3,13 @@ package manager
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -527,6 +529,30 @@ func TestCheckPorts_OccupiedAndRecommendation(t *testing.T) {
 	}
 	if !strings.Contains(depRec.Body.String(), "端口占用拦截") {
 		t.Fatalf("expected error message to contain '端口占用拦截', got: %s", depRec.Body.String())
+	}
+}
+
+// 7. 测试并发安全日志写入器与多 Worker 并发初始化执行器
+func TestParallelWorkerDeploy_LogWriterAndSafety(t *testing.T) {
+	var buf bytes.Buffer
+	sw := newSafeLogWriter(&buf)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			sw.Printf("[SSH Deploy] [disk-sd%c:%d] 正在处理物理磁盘...\n", 'a'+idx, 8080+idx)
+		}(i)
+	}
+	wg.Wait()
+
+	out := buf.String()
+	for i := 0; i < 20; i++ {
+		expectedTag := fmt.Sprintf("[disk-sd%c:%d]", 'a'+i, 8080+i)
+		if !strings.Contains(out, expectedTag) {
+			t.Errorf("缺少并发日志输出标签: %s", expectedTag)
+		}
 	}
 }
 

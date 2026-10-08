@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"dist-log-analyzer/internal/model"
@@ -577,6 +578,184 @@ func CheckRemotePortsInHost(opts SSHDeployOptions, portsToCheck []int) CheckRemo
 	return result
 }
 
+// safeLogWriter 包装 io.Writer 并加上互斥锁，保障多 Worker 实例并行初始化时的流式日志输出线程安全
+type safeLogWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func newSafeLogWriter(w io.Writer) *safeLogWriter {
+	if sw, ok := w.(*safeLogWriter); ok {
+		return sw
+	}
+	return &safeLogWriter{w: w}
+}
+
+func (s *safeLogWriter) Write(p []byte) (n int, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.w.Write(p)
+}
+
+func (s *safeLogWriter) Printf(format string, a ...interface{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fmt.Fprintf(s.w, format, a...)
+}
+
+func (s *safeLogWriter) Println(a ...interface{}) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fmt.Fprintln(s.w, a...)
+}
+
+// deploySingleWorkerDisk 针对单个磁盘执行深度清理、格式化、挂载测试、Systemd服务注册与启动健康检查
+func deploySingleWorkerDisk(
+	client *ssh.Client,
+	opts SSHDeployOptions,
+	idx int,
+	diskDev string,
+	totalDisks int,
+	hasSystemd bool,
+	sudoPrefix string,
+	logWriter *safeLogWriter,
+) error {
+	diskName := filepath.Base(diskDev)
+	instPort := opts.WorkerPort + idx
+	instName := fmt.Sprintf("%s-%s", opts.NodeName, diskName)
+	instMount := fmt.Sprintf("%s/disk-%s", opts.MountPoint, diskName)
+	instDataDir := fmt.Sprintf("%s/data", instMount)
+	tag := fmt.Sprintf("[%s:%d]", diskName, instPort)
+
+	logWriter.Printf("[SSH Deploy] %s [%d/%d] 正在处理物理磁盘: %s (挂载点: %s)...\n",
+		tag, idx+1, totalDisks, diskDev, instMount)
+
+	if opts.FormatDisk {
+		// 1. 深度清理占用：终止占用该磁盘的残留进程，并强制卸载可能残留的子分区
+		_ = runRemoteCmd(client, fmt.Sprintf("%sfuser -km %s 2>/dev/null || true", sudoPrefix, diskDev), logWriter)
+		_ = runRemoteCmd(client, fmt.Sprintf("%sumount -f %s* 2>/dev/null || true", sudoPrefix, diskDev), logWriter)
+		// 2. 清除该磁盘上的旧 MBR/GPT 分区表签名和旧文件系统特征，防止 4T 以上大盘被旧 MBR 限制在 2TB 寻址空间
+		_ = runRemoteCmd(client, fmt.Sprintf("%swipefs -a -f %s 2>/dev/null || true", sudoPrefix, diskDev), logWriter)
+
+		var formatCmd string
+		if strings.ToLower(opts.FSType) == "xfs" {
+			// xfs 原生 64 位大盘支持，使用 4KB 扇区对齐优化，支持 4T~100T+ 超大存储
+			formatCmd = fmt.Sprintf("%smkfs.xfs -f -b size=4096 %s || %smkfs.xfs -f %s", sudoPrefix, diskDev, sudoPrefix, diskDev)
+		} else {
+			// ext4 针对 4T+ 大盘必须启用 64bit 特性（突破 32 位块寻址 2TB/16TB 限制）
+			formatCmd = fmt.Sprintf("%smkfs.ext4 -F -O 64bit %s || %smkfs.ext4 -F %s", sudoPrefix, diskDev, sudoPrefix, diskDev)
+		}
+		if err := runRemoteCmd(client, formatCmd, logWriter); err != nil {
+			return fmt.Errorf("格式化硬盘 %s 失败: %w", diskDev, err)
+		}
+		logWriter.Printf("[SSH Deploy] %s 物理磁盘已成功格式化为 %s\n", tag, opts.FSType)
+	}
+
+	// 探测物理磁盘持久化 UUID，优先使用 UUID= 绑定以规避盘符漂移风险
+	var uuidBuf bytes.Buffer
+	_ = runRemoteCmd(client, fmt.Sprintf("%sblkid -s UUID -o value %s 2>/dev/null", sudoPrefix, diskDev), &uuidBuf)
+	diskUUID := strings.TrimSpace(uuidBuf.String())
+	boundDisk := diskDev
+	if diskUUID != "" {
+		boundDisk = fmt.Sprintf("UUID=%s", diskUUID)
+	}
+
+	// 创建该盘的专用挂载目录与数据目录
+	_ = runRemoteCmd(client, fmt.Sprintf("%smkdir -p %s %s && %schown -R %s %s 2>/dev/null || true", sudoPrefix, instMount, instDataDir, sudoPrefix, opts.Username, instMount), logWriter)
+
+	// 执行前置挂载可用性测试，确保物理盘在启动 Worker 之前已可成功挂载
+	mountOpts := "defaults,noatime"
+	if strings.ToLower(opts.FSType) == "xfs" {
+		mountOpts = "defaults,noatime,allocsize=64M"
+	}
+	mountTestCmd := fmt.Sprintf("if ! mountpoint -q %s; then %smount -o %s %s %s 2>/dev/null || %smount %s %s 2>/dev/null || true; fi",
+		instMount, sudoPrefix, mountOpts, diskDev, instMount, sudoPrefix, diskDev, instMount)
+	_ = runRemoteCmd(client, mountTestCmd, logWriter)
+
+	// 优先配置并启动 Systemd 守护服务（配置故障 3 秒自动拉起，保障高可用与健康管理）
+	// 注意：完全解耦静态开机挂载，数据盘挂载由 Worker 进程在磁盘就绪后动态探测并挂载
+	svcFile := fmt.Sprintf("dist-log-worker-%s.service", diskName)
+	svcPath := fmt.Sprintf("/etc/systemd/system/%s", svcFile)
+	workerExec := fmt.Sprintf("%s/bin/dist-log-analyzer worker --port=%d --manager-url=%s --cluster-token=%s --node-name=%s --advertise-ip=%s --data-dir=%s --disk-dev=%s --mount-point=%s --fs-type=%s",
+		opts.InstallDir, instPort, opts.ManagerURL, opts.ClusterToken, instName, opts.Host, instDataDir, boundDisk, instMount, opts.FSType)
+
+	svcContent := fmt.Sprintf(`[Unit]
+Description=Distributed Storage Log Analyzer Worker (Disk: %s, Port: %d)
+After=network.target network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=60s
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=%s
+ExecStart=%s
+Restart=always
+RestartSec=3s
+LimitNOFILE=65536
+TimeoutStopSec=15s
+KillMode=mixed
+
+[Install]
+WantedBy=multi-user.target
+`, diskDev, instPort, opts.InstallDir, workerExec)
+
+	if hasSystemd {
+		tmpSvcPath := fmt.Sprintf("/tmp/%s", svcFile)
+		if err := copyBytesToRemote(client, []byte(svcContent), tmpSvcPath, 0644, logWriter); err != nil {
+			return fmt.Errorf("传输 Systemd 服务配置失败 (%s): %w", diskDev, err)
+		}
+
+		startSvcCmd := fmt.Sprintf("%smv -f %s %s && %schown root:root %s && %schmod 644 %s && %ssystemctl daemon-reload && %ssystemctl enable %s 2>/dev/null || true && %ssystemctl restart %s",
+			sudoPrefix, tmpSvcPath, svcPath, sudoPrefix, svcPath, sudoPrefix, svcPath, sudoPrefix, sudoPrefix, svcFile, sudoPrefix, svcFile)
+		if err := runRemoteCmd(client, startSvcCmd, logWriter); err != nil {
+			return fmt.Errorf("启动 Systemd 服务 (%s) 失败: %w", svcFile, err)
+		}
+
+		// 循环验证服务健康状态 (最多等待 4 秒，确保 systemd 从 activating 过渡到 active)
+		actState := ""
+		for retries := 0; retries < 8; retries++ {
+			time.Sleep(500 * time.Millisecond)
+			var activeBuf bytes.Buffer
+			_ = runRemoteCmd(client, fmt.Sprintf("%ssystemctl is-active %s 2>/dev/null || true", sudoPrefix, svcFile), &activeBuf)
+			actState = strings.TrimSpace(activeBuf.String())
+			if actState == "active" {
+				break
+			}
+		}
+		if actState == "active" {
+			logWriter.Printf("[SSH Deploy] ✔ %s Worker Systemd 服务 [%s] 健康检查通过 (active)！已配置故障 3 秒自动拉起 (Restart=always)\n", tag, svcFile)
+		} else {
+			var diagBuf bytes.Buffer
+			_ = runRemoteCmd(client, fmt.Sprintf("%ssystemctl status %s --no-pager || true", sudoPrefix, svcFile), &diagBuf)
+			_ = runRemoteCmd(client, fmt.Sprintf("%sjournalctl -u %s -n 50 --no-pager || true", sudoPrefix, svcFile), &diagBuf)
+			logWriter.Printf("[SSH Deploy] ❌ %s Worker Systemd 服务 [%s] 启动诊断信息:\n%s\n", tag, svcFile, diagBuf.String())
+			return fmt.Errorf("Worker Systemd 服务 [%s] 启动健康检查失败 (状态: %s)", svcFile, actState)
+		}
+	} else {
+		// 降级：后台守护进程
+		startCmd := fmt.Sprintf("nohup %s </dev/null > %s/logs/worker-%s.log 2>&1 &",
+			workerExec, opts.InstallDir, diskName)
+		if err := runRemoteCmd(client, startCmd, logWriter); err != nil {
+			return fmt.Errorf("启动 Worker 进程 (磁盘: %s) 失败: %w", diskDev, err)
+		}
+		time.Sleep(1 * time.Second)
+		var checkBuf bytes.Buffer
+		_ = runRemoteCmd(client, fmt.Sprintf("pgrep -f '%s.*--port=%d' >/dev/null && echo 'OK' || echo 'FAIL'", opts.InstallDir, instPort), &checkBuf)
+		if strings.TrimSpace(checkBuf.String()) == "OK" {
+			logWriter.Printf("[SSH Deploy] ✔ %s Worker 实例 [%s] 启动成功 (无 Systemd 环境，已通过 nohup 托管)\n", tag, instName)
+		} else {
+			var failLog bytes.Buffer
+			_ = runRemoteCmd(client, fmt.Sprintf("tail -n 30 %s/logs/worker-%s.log 2>/dev/null || true", opts.InstallDir, diskName), &failLog)
+			logWriter.Printf("[SSH Deploy] ❌ %s Worker 实例 [%s] 进程启动失败，日志如下:\n%s\n", tag, instName, failLog.String())
+			return fmt.Errorf("Worker 实例 [%s] 进程启动失败", instName)
+		}
+	}
+
+	return nil
+}
+
 // DeployWorkerViaSSH 通过纯 Go SSH 远程登录并在目标机器上一键部署 Worker 业务组件（包含磁盘格式化挂载与多盘多进程）
 func DeployWorkerViaSSH(opts SSHDeployOptions, logWriter io.Writer) error {
 	disks := opts.GetDiskList()
@@ -728,142 +907,42 @@ func DeployWorkerViaSSH(opts SSHDeployOptions, logWriter io.Writer) error {
 		fmt.Fprintln(logWriter, "[SSH Deploy] 检测到目标节点支持 Systemd，将为每个磁盘 Worker 注册系统守护服务并开启故障 3 秒自动拉起 (Restart=always)")
 	}
 
-	// 5. 为每块选定的物理硬盘格式化挂载，并分别启动一个专属 Worker 进程 (多进程隔离架构)
+	// 5. 并行化初始化各选定物理硬盘 Worker 实例 (多进程隔离架构)
+	safeWriter := newSafeLogWriter(logWriter)
+	totalDisks := len(disks)
+
+	if totalDisks > 1 {
+		endPort := opts.WorkerPort + totalDisks - 1
+		safeWriter.Printf("[SSH Deploy] ⚡ 启动多盘 Worker 并行初始化流水线 (共 %d 块物理存储盘, 端口段: %d ~ %d)...\n",
+			totalDisks, opts.WorkerPort, endPort)
+	}
+
+	var wg sync.WaitGroup
+	var errMu sync.Mutex
+	var deployErrors []string
+
 	for idx, diskDev := range disks {
-		diskName := filepath.Base(diskDev)
-		instPort := opts.WorkerPort + idx
-		instName := fmt.Sprintf("%s-%s", opts.NodeName, diskName)
-		instMount := fmt.Sprintf("%s/disk-%s", opts.MountPoint, diskName)
-		instDataDir := fmt.Sprintf("%s/data", instMount)
-
-		fmt.Fprintf(logWriter, "[SSH Deploy] [%d/%d] 正在处理物理磁盘: %s (服务端口: %d, 挂载点: %s)...\n",
-			idx+1, len(disks), diskDev, instPort, instMount)
-
-		if opts.FormatDisk {
-			// 1. 深度清理占用：终止占用该磁盘的残留进程，并强制卸载可能残留的子分区
-			_ = runRemoteCmd(client, fmt.Sprintf("%sfuser -km %s 2>/dev/null || true", sudoPrefix, diskDev), logWriter)
-			_ = runRemoteCmd(client, fmt.Sprintf("%sumount -f %s* 2>/dev/null || true", sudoPrefix, diskDev), logWriter)
-			// 2. 清除该磁盘上的旧 MBR/GPT 分区表签名和旧文件系统特征，防止 4T 以上大盘被旧 MBR 限制在 2TB 寻址空间
-			_ = runRemoteCmd(client, fmt.Sprintf("%swipefs -a -f %s 2>/dev/null || true", sudoPrefix, diskDev), logWriter)
-
-			var formatCmd string
-			if strings.ToLower(opts.FSType) == "xfs" {
-				// xfs 原生 64 位大盘支持，使用 4KB 扇区对齐优化，支持 4T~100T+ 超大存储
-				formatCmd = fmt.Sprintf("%smkfs.xfs -f -b size=4096 %s || %smkfs.xfs -f %s", sudoPrefix, diskDev, sudoPrefix, diskDev)
-			} else {
-				// ext4 针对 4T+ 大盘必须启用 64bit 特性（突破 32 位块寻址 2TB/16TB 限制）
-				formatCmd = fmt.Sprintf("%smkfs.ext4 -F -O 64bit %s || %smkfs.ext4 -F %s", sudoPrefix, diskDev, sudoPrefix, diskDev)
+		wg.Add(1)
+		go func(i int, dev string) {
+			defer wg.Done()
+			if err := deploySingleWorkerDisk(client, opts, i, dev, totalDisks, hasSystemd, sudoPrefix, safeWriter); err != nil {
+				errMu.Lock()
+				deployErrors = append(deployErrors, fmt.Sprintf("磁盘 %s (端口 %d): %v", dev, opts.WorkerPort+i, err))
+				errMu.Unlock()
 			}
-			if err := runRemoteCmd(client, formatCmd, logWriter); err != nil {
-				return fmt.Errorf("格式化硬盘 %s 失败: %w", diskDev, err)
-			}
-		}
+		}(idx, diskDev)
+	}
 
-		// 探测物理磁盘持久化 UUID，优先使用 UUID= 绑定以规避盘符漂移风险
-		var uuidBuf bytes.Buffer
-		_ = runRemoteCmd(client, fmt.Sprintf("%sblkid -s UUID -o value %s 2>/dev/null", sudoPrefix, diskDev), &uuidBuf)
-		diskUUID := strings.TrimSpace(uuidBuf.String())
-		boundDisk := diskDev
-		if diskUUID != "" {
-			boundDisk = fmt.Sprintf("UUID=%s", diskUUID)
-		}
+	wg.Wait()
 
-		// 创建该盘的专用挂载目录与数据目录
-		_ = runRemoteCmd(client, fmt.Sprintf("%smkdir -p %s %s && %schown -R %s %s 2>/dev/null || true", sudoPrefix, instMount, instDataDir, sudoPrefix, opts.Username, instMount), logWriter)
-
-		// 执行前置挂载可用性测试，确保物理盘在启动 Worker 之前已可成功挂载
-		mountOpts := "defaults,noatime"
-		if strings.ToLower(opts.FSType) == "xfs" {
-			mountOpts = "defaults,noatime,allocsize=64M"
-		}
-		mountTestCmd := fmt.Sprintf("if ! mountpoint -q %s; then %smount -o %s %s %s 2>/dev/null || %smount %s %s 2>/dev/null || true; fi",
-			instMount, sudoPrefix, mountOpts, diskDev, instMount, sudoPrefix, diskDev, instMount)
-		_ = runRemoteCmd(client, mountTestCmd, logWriter)
-
-		// 优先配置并启动 Systemd 守护服务（配置故障 3 秒自动拉起，保障高可用与健康管理）
-		// 注意：完全解耦静态开机挂载，数据盘挂载由 Worker 进程在磁盘就绪后动态探测并挂载
-		svcFile := fmt.Sprintf("dist-log-worker-%s.service", diskName)
-		svcPath := fmt.Sprintf("/etc/systemd/system/%s", svcFile)
-		workerExec := fmt.Sprintf("%s/bin/dist-log-analyzer worker --port=%d --manager-url=%s --cluster-token=%s --node-name=%s --advertise-ip=%s --data-dir=%s --disk-dev=%s --mount-point=%s --fs-type=%s",
-			opts.InstallDir, instPort, opts.ManagerURL, opts.ClusterToken, instName, opts.Host, instDataDir, boundDisk, instMount, opts.FSType)
-
-		svcContent := fmt.Sprintf(`[Unit]
-Description=Distributed Storage Log Analyzer Worker (Disk: %s, Port: %d)
-After=network.target network-online.target
-Wants=network-online.target
-StartLimitIntervalSec=60s
-StartLimitBurst=10
-
-[Service]
-Type=simple
-User=root
-WorkingDirectory=%s
-ExecStart=%s
-Restart=always
-RestartSec=3s
-LimitNOFILE=65536
-TimeoutStopSec=15s
-KillMode=mixed
-
-[Install]
-WantedBy=multi-user.target
-`, diskDev, instPort, opts.InstallDir, workerExec)
-
-		if hasSystemd {
-			tmpSvcPath := fmt.Sprintf("/tmp/%s", svcFile)
-			if err := copyBytesToRemote(client, []byte(svcContent), tmpSvcPath, 0644, logWriter); err != nil {
-				return fmt.Errorf("传输 Systemd 服务配置失败: %w", err)
-			}
-
-			startSvcCmd := fmt.Sprintf("%smv -f %s %s && %schown root:root %s && %schmod 644 %s && %ssystemctl daemon-reload && %ssystemctl enable %s 2>/dev/null || true && %ssystemctl restart %s",
-				sudoPrefix, tmpSvcPath, svcPath, sudoPrefix, svcPath, sudoPrefix, svcPath, sudoPrefix, sudoPrefix, svcFile, sudoPrefix, svcFile)
-			if err := runRemoteCmd(client, startSvcCmd, logWriter); err != nil {
-				return fmt.Errorf("启动 Systemd 服务 (%s) 失败: %w", svcFile, err)
-			}
-
-			// 循环验证服务健康状态 (最多等待 4 秒，确保 systemd 从 activating 过渡到 active)
-			actState := ""
-			for retries := 0; retries < 8; retries++ {
-				time.Sleep(500 * time.Millisecond)
-				var activeBuf bytes.Buffer
-				_ = runRemoteCmd(client, fmt.Sprintf("%ssystemctl is-active %s 2>/dev/null || true", sudoPrefix, svcFile), &activeBuf)
-				actState = strings.TrimSpace(activeBuf.String())
-				if actState == "active" {
-					break
-				}
-			}
-			if actState == "active" {
-				fmt.Fprintf(logWriter, "[SSH Deploy] ✔ Worker Systemd 服务 [%s] 健康检查通过 (active)！已配置故障 3 秒自动拉起 (Restart=always)\n", svcFile)
-			} else {
-				var diagBuf bytes.Buffer
-				_ = runRemoteCmd(client, fmt.Sprintf("%ssystemctl status %s --no-pager || true", sudoPrefix, svcFile), &diagBuf)
-				_ = runRemoteCmd(client, fmt.Sprintf("%sjournalctl -u %s -n 50 --no-pager || true", sudoPrefix, svcFile), &diagBuf)
-				fmt.Fprintf(logWriter, "[SSH Deploy] ❌ Worker Systemd 服务 [%s] 启动诊断信息:\n%s\n", svcFile, diagBuf.String())
-				return fmt.Errorf("Worker Systemd 服务 [%s] 启动健康检查失败 (状态: %s), 详细诊断日志已输出", svcFile, actState)
-			}
-		} else {
-			// 降级：后台守护进程
-			startCmd := fmt.Sprintf("nohup %s </dev/null > %s/logs/worker-%s.log 2>&1 &",
-				workerExec, opts.InstallDir, diskName)
-			if err := runRemoteCmd(client, startCmd, logWriter); err != nil {
-				return fmt.Errorf("启动 Worker 进程 (磁盘: %s) 失败: %w", diskDev, err)
-			}
-			time.Sleep(1 * time.Second)
-			var checkBuf bytes.Buffer
-			_ = runRemoteCmd(client, fmt.Sprintf("pgrep -f '%s.*--port=%d' >/dev/null && echo 'OK' || echo 'FAIL'", opts.InstallDir, instPort), &checkBuf)
-			if strings.TrimSpace(checkBuf.String()) == "OK" {
-				fmt.Fprintf(logWriter, "[SSH Deploy] ✔ Worker 实例 [%s] 启动成功 (无 Systemd 环境，已通过 nohup 托管)\n", instName)
-			} else {
-				var failLog bytes.Buffer
-				_ = runRemoteCmd(client, fmt.Sprintf("tail -n 30 %s/logs/worker-%s.log 2>/dev/null || true", opts.InstallDir, diskName), &failLog)
-				fmt.Fprintf(logWriter, "[SSH Deploy] ❌ Worker 实例 [%s] 进程启动失败，日志如下:\n%s\n", instName, failLog.String())
-				return fmt.Errorf("Worker 实例 [%s] 进程启动失败", instName)
-			}
-		}
+	if len(deployErrors) > 0 {
+		errMsg := fmt.Sprintf("部署存在 %d 个磁盘 Worker 实例初始化失败:\n%s", len(deployErrors), strings.Join(deployErrors, "\n"))
+		safeWriter.Printf("[SSH Deploy] ❌ %s\n", errMsg)
+		return fmt.Errorf("%s", errMsg)
 	}
 
 	time.Sleep(1500 * time.Millisecond)
-	fmt.Fprintf(logWriter, "[SSH Deploy] 全部 %d 个物理磁盘的 Worker 实例已成功拉起并接入集群，多进程 I/O 隔离与容量调度生效！\n", len(disks))
+	safeWriter.Printf("[SSH Deploy] ✔ 全部 %d 个物理磁盘的 Worker 实例已并行初始化成功并接入集群，多进程 I/O 隔离与容量调度生效！\n", totalDisks)
 	return nil
 }
 
