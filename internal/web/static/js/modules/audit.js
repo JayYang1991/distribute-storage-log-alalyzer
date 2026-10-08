@@ -316,9 +316,16 @@ Object.assign(window.app, {
 
   // 清空历史审计日志
   async clearAuditLogsConfirm() {
-    if (!confirm('⚠️ 警告：确定要清空所有操作审计日志吗？清空后历史操作记录将不可恢复！')) {
-      return;
-    }
+    const ok = await this.confirmModal({
+      title: "清空审计日志",
+      message: "⚠️ 警告：确定要清空系统中所有操作审计日志吗？",
+      description: "清空后系统全部历史用户操作、变更跟踪与安全事件记录将永久被物理抹除，不可撤回！",
+      type: "danger",
+      confirmText: "清空所有记录",
+      cancelText: "取消"
+    });
+    if (!ok) return;
+
     try {
       const res = await this.api('/api/audit/clear', 'POST');
       if (!res.ok) {
@@ -326,7 +333,7 @@ Object.assign(window.app, {
         throw new Error(txt || '清空失败');
       }
       const data = await res.json();
-      alert(data.message || '历史审计日志已清空');
+      this.toastSuccess(data.message || '历史审计日志已成功清空！');
       this.loadAuditLogs(1);
     } catch (e) {
       alert('清空审计日志失败: ' + e.message);

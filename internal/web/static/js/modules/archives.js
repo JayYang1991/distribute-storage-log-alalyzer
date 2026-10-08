@@ -385,7 +385,14 @@
   },
 
   async redetectAllArchiveCategories() {
-    const confirmed = confirm("确定要重新检测所有已上传日志包的服务分类吗？\n系统将根据最新的服务分类识别特征（DetectPattern）对历史日志包重新匹配。");
+    const confirmed = await this.confirmModal({
+      title: "重新匹配全量日志服务分类",
+      message: "确定要重新检测所有已上传日志包的服务分类吗？",
+      description: "系统将根据最新的服务分类识别特征（DetectPattern）对历史日志包重新进行自动匹配与归类。",
+      type: "info",
+      confirmText: "开始全量检测",
+      cancelText: "取消"
+    });
     if (!confirmed) return;
 
     try {
@@ -730,7 +737,15 @@
       return;
     }
     const name = a ? a.filename : "该日志包";
-    if (!confirm(`确定要彻底删除日志归档包 [${name}] 吗？\n\n注意：此操作将永久清理该归档包及其解压缩产生的所有日志文件、索引文件并释放占用的磁盘空间。`)) return;
+    const ok = await this.confirmModal({
+      title: "删除日志归档包",
+      message: `确定要彻底删除日志归档包【<strong style="color: #f87171;">${this.escape(name)}</strong>】吗？`,
+      description: "⚠️ <strong>高危破坏性操作：</strong>此操作将永久清理目标分布式节点上的归档包、解压缩生成的原始文本日志与时序索引，不可撤回并释放对应物理磁盘空间！",
+      type: "danger",
+      confirmText: "彻底删除",
+      cancelText: "取消"
+    });
+    if (!ok) return;
 
     try {
       const res = await this.api(`/api/archives/${id}`, "DELETE");
@@ -738,6 +753,7 @@
         alert("删除失败: " + (await res.text()));
         return;
       }
+      this.toastSuccess(`日志归档包【${name}】已彻底删除并清理空间！`);
       this.loadArchives();
       // 延迟 1 秒后刷新节点列表与用户存储容量，展示释放后的最新磁盘空间
       setTimeout(() => {

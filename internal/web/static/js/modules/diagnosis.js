@@ -2275,13 +2275,23 @@
   },
 
   async deleteConfigProfile(id) {
-    if (!confirm("确定要删除该系统配置差分规则吗？")) return;
+    const ok = await this.confirmModal({
+      title: "删除配置差分规则",
+      message: "确定要删除该系统配置差分规则吗？",
+      description: "删除后分布式系统配置差分对比时将不再依此规则进行参数核对与异常预警。",
+      type: "warning",
+      confirmText: "确定删除",
+      cancelText: "取消"
+    });
+    if (!ok) return;
+
     try {
       const resp = await fetch(`/api/diff/config-profiles/${id}`, {
         method: "DELETE",
         credentials: "same-origin"
       });
       if (!resp.ok) throw new Error("删除失败");
+      this.toastSuccess("配置差分规则已成功删除！");
       await this.loadConfigProfiles();
     } catch (err) {
       alert("删除失败: " + err.message);

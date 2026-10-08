@@ -368,12 +368,20 @@
   },
 
   async deleteCategory(id, name) {
-    if (!confirm(`确定要删除服务分类【${name}】吗？删除后属于该分类的规则依然保留，但解压归档包将不会自动归为此分类。`)) {
-      return;
-    }
+    const ok = await this.confirmModal({
+      title: "删除服务分类",
+      message: `确定要删除服务分类【<strong style="color: #38bdf8;">${this.escape(name)}</strong>】吗？`,
+      description: "⚠️ 说明：删除后属于该分类的规则依然保留，但解压归档包将不会自动归为此分类。",
+      type: "warning",
+      confirmText: "确定删除",
+      cancelText: "取消"
+    });
+    if (!ok) return;
+
     try {
       const res = await this.api(`/api/categories/${id}`, "DELETE");
       if (res.ok) {
+        this.toastSuccess(`服务分类【${name}】已成功删除！`);
         await this.loadCategories();
       } else {
         const text = await res.text();
@@ -808,8 +816,18 @@
   },
 
   async deleteRule(id) {
-    if (!confirm("确定要删除该故障规则吗？")) return;
+    const ok = await this.confirmModal({
+      title: "删除故障规则",
+      message: `确定要删除该故障特征规则吗？<br><code style="color: #f87171;">规则ID: ${this.escape(id)}</code>`,
+      description: "⚠️ 警告：删除后系统将不再自动匹配并报警此故障特征！",
+      type: "danger",
+      confirmText: "确定删除",
+      cancelText: "取消"
+    });
+    if (!ok) return;
+
     await this.api(`/api/rules/${id}`, "DELETE");
+    this.toastSuccess("故障特征规则已成功删除！");
     this.loadRules();
   },
 
@@ -874,8 +892,18 @@
   },
 
   async resetDefaultRules() {
-    if (!confirm("确定要恢复系统内置的通用分布式故障预设规则库吗？")) return;
+    const ok = await this.confirmModal({
+      title: "恢复预设规则库",
+      message: "确定要恢复系统内置的通用分布式故障预设规则库吗？",
+      description: "系统将自动补齐缺失的官方通用规则，已有同名自定义规则将得到妥善保留与合并更新。",
+      type: "warning",
+      confirmText: "确认恢复",
+      cancelText: "取消"
+    });
+    if (!ok) return;
+
     await this.api("/api/rules/reset-defaults", "POST");
+    this.toastSuccess("系统内置规则库已成功恢复！");
     this.loadRules();
   },
 
@@ -1083,10 +1111,21 @@
       alert("您没有删除生产误报规则的权限 (需要 noise:delete 或管理员权限)");
       return;
     }
-    if (!id || !confirm(`确定要删除该误报抑制规则吗？\nID: ${id}\n删除后此特征将重新参与故障诊断与突变告警。`)) return;
+    if (!id) return;
+    const ok = await this.confirmModal({
+      title: "删除误报抑制规则",
+      message: `确定要删除该误报抑制规则吗？<br><code style="color: #f87171; font-weight: 600;">ID: ${this.escape(id)}</code>`,
+      description: "⚠️ 警告：删除后此特征将立即重新参与系统故障诊断与突变告警，不再享有白名单免除！",
+      type: "danger",
+      confirmText: "确定删除",
+      cancelText: "取消"
+    });
+    if (!ok) return;
+
     try {
       const res = await this.api(`/api/ai/noise?id=${encodeURIComponent(id)}`, "DELETE");
       if (!res.ok) throw new Error(await res.text());
+      this.toastSuccess("误报抑制规则已成功删除！");
       this.loadNoiseRules();
     } catch (e) {
       alert("删除误报规则失败: " + e.message);
@@ -1394,14 +1433,22 @@
   },
 
   async deleteNoiseProposal(id) {
-    if (!id || !confirm("确定要删除该误报审核提案记录吗？")) return;
+    if (!id) return;
+    const ok = await this.confirmModal({
+      title: "删除提案记录",
+      message: "确定要删除该误报审核提案记录吗？",
+      description: "删除后该条待审或历史审核提案记录将被永久移除。",
+      type: "warning",
+      confirmText: "确定删除",
+      cancelText: "取消"
+    });
+    if (!ok) return;
+
     try {
       const res = await this.api(`/api/ai/noise/proposals?id=${encodeURIComponent(id)}`, "DELETE");
       if (!res.ok) throw new Error(await res.text());
       await this.loadNoiseProposals();
-      if (typeof this.showToast === "function") {
-        this.showToast("提案记录已删除", "success");
-      }
+      this.toastSuccess("提案记录已删除！");
     } catch (e) {
       alert("删除提案失败: " + e.message);
     }
@@ -1580,10 +1627,20 @@
   },
 
   async deletePreprocessRule(id) {
-    if (!confirm("确定要删除该预处理规则吗？删除后将不再对新聚类生效。")) return;
+    const ok = await this.confirmModal({
+      title: "删除预处理规则",
+      message: "确定要删除该预处理特征归一化规则吗？",
+      description: "⚠️ 说明：删除后将不再对新解析日志和聚类模板生效。",
+      type: "warning",
+      confirmText: "确定删除",
+      cancelText: "取消"
+    });
+    if (!ok) return;
+
     try {
       const res = await this.api(`/api/preprocess/rules/${id}`, "DELETE");
       if (!res.ok) throw new Error(await res.text());
+      this.toastSuccess("预处理规则已成功删除！");
       this.loadPreprocessRules();
     } catch (e) {
       alert("删除规则失败: " + e.message);

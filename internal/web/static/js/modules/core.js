@@ -160,6 +160,91 @@ const app = {
     return this.toast(message, typeMap[type] || "info", duration);
   },
 
+  // 全局非阻塞 Promise 确认对话框 (替代原生 window.confirm)
+  _confirmResolver: null,
+  confirmModal(options = {}) {
+    const title = options.title || "操作确认";
+    const message = options.message || "确定要继续执行此操作吗？";
+    const desc = options.desc || options.description || "";
+    const type = options.type || "warning"; // danger | warning | info
+    const confirmText = options.confirmText || "确认";
+    const cancelText = options.cancelText || "取消";
+
+    const modal = document.getElementById("modal-generic-confirm");
+    if (!modal) {
+      // 容错兜底
+      return Promise.resolve(window.confirm ? window.confirm(message.replace(/<[^>]+>/g, '')) : true);
+    }
+
+    const box = document.getElementById("modal-generic-confirm-box");
+    const titleText = document.getElementById("modal-generic-confirm-title-text");
+    const iconEl = document.getElementById("modal-generic-confirm-icon");
+    const msgEl = document.getElementById("modal-generic-confirm-message");
+    const descEl = document.getElementById("modal-generic-confirm-desc");
+    const btnOk = document.getElementById("btn-generic-confirm-ok");
+    const btnCancel = document.getElementById("btn-generic-confirm-cancel");
+
+    if (titleText) titleText.textContent = title;
+    if (msgEl) msgEl.innerHTML = message;
+
+    if (descEl) {
+      if (desc) {
+        descEl.innerHTML = desc;
+        descEl.style.display = "block";
+      } else {
+        descEl.style.display = "none";
+      }
+    }
+
+    // 根据不同风险等级定制图标与按钮样式
+    if (iconEl && box && btnOk) {
+      if (type === "danger") {
+        iconEl.textContent = "🗑️";
+        box.style.border = "1px solid #ef4444";
+        btnOk.className = "btn btn-danger btn-sm";
+        btnOk.style.background = "#dc2626";
+        btnOk.style.borderColor = "#ef4444";
+      } else if (type === "warning") {
+        iconEl.textContent = "⚠️";
+        box.style.border = "1px solid #f59e0b";
+        btnOk.className = "btn btn-warning btn-sm";
+        btnOk.style.background = "#d97706";
+        btnOk.style.borderColor = "#f59e0b";
+      } else {
+        iconEl.textContent = "ℹ️";
+        box.style.border = "1px solid #38bdf8";
+        btnOk.className = "btn btn-primary btn-sm";
+        btnOk.style.background = "#0284c7";
+        btnOk.style.borderColor = "#38bdf8";
+      }
+    }
+
+    if (btnOk) btnOk.textContent = confirmText;
+    if (btnCancel) btnCancel.textContent = cancelText;
+
+    if (this._confirmResolver) {
+      this._confirmResolver(false);
+      this._confirmResolver = null;
+    }
+
+    return new Promise((resolve) => {
+      this._confirmResolver = resolve;
+      this.openModal("modal-generic-confirm");
+      setTimeout(() => {
+        if (btnCancel) btnCancel.focus();
+      }, 60);
+    });
+  },
+
+  _resolveGenericConfirm(result) {
+    this.closeModal("modal-generic-confirm");
+    if (typeof this._confirmResolver === "function") {
+      const res = this._confirmResolver;
+      this._confirmResolver = null;
+      res(!!result);
+    }
+  },
+
   // 全局键盘快捷键总线
   handleGlobalKeyDown(e) {
     // 1. Esc: 优先关闭最上层模态弹窗 / 退出全屏 / 关闭下拉菜单 / 解除提示框锁定

@@ -123,9 +123,16 @@
   },
 
   async doHASwitchover() {
-    if (!confirm("⚠️ 确定要执行管理组件主备平滑倒换吗？\n当前主节点将降级为备用待命节点，对端备节点将晋升为主节点接管全部读写调度。")) {
-      return;
-    }
+    const ok = await this.confirmModal({
+      title: "高可用主备倒换",
+      message: "⚠️ 确定要执行管理组件主备平滑倒换吗？",
+      description: "当前主节点将降级为备用待命节点，对端备节点将晋升为 Active 主节点接管全部集群读写调度。",
+      type: "warning",
+      confirmText: "确认倒换",
+      cancelText: "取消"
+    });
+    if (!ok) return;
+
     const btn = document.getElementById("btn-ha-switchover");
     btn.disabled = true;
     btn.innerText = "倒换中...";
@@ -133,7 +140,7 @@
       const res = await this.api("/api/ha/switchover", "POST");
       if (!res.ok) throw new Error(await res.text());
       const data = await res.json();
-      alert("✅ " + data.message);
+      this.toastSuccess("✅ " + data.message);
       await this.fetchHAStatus();
     } catch (e) {
       alert("❌ 主备倒换失败: " + e.message);
@@ -372,13 +379,23 @@
 
   async toggleNodeMaintenance(nodeID, maintenance) {
     const actionName = maintenance ? "进入维护模式 (暂停分配新日志包)" : "恢复正常上线";
-    if (!confirm(`确定要将该节点设为【${actionName}】吗？`)) return;
+    const ok = await this.confirmModal({
+      title: "节点维护模式变更",
+      message: `确定要将节点【<strong style="color: #38bdf8;">${this.escape(nodeID)}</strong>】设为【${actionName}】吗？`,
+      description: maintenance ? "进入维护模式后，系统调度器将暂时停止向该存储节点派发新日志包，现有存量日志检索不受影响。" : "恢复上线后，该节点将重新参与集群容量调度与日志均衡分发。",
+      type: maintenance ? "warning" : "info",
+      confirmText: "确认变更",
+      cancelText: "取消"
+    });
+    if (!ok) return;
+
     try {
       const res = await this.api("/api/nodes/maintenance", "POST", { node_id: nodeID, maintenance });
       if (!res.ok) {
         alert("操作失败: " + (await res.text()));
         return;
       }
+      this.toastSuccess(`节点已成功设置为【${actionName}】！`);
       this.loadNodes();
     } catch (e) {
       alert("网络异常: " + e.message);
@@ -386,7 +403,15 @@
   },
 
   async downloadDatabaseBackup() {
-    if (!confirm("确定要导出当前元数据库 (bbolt) 实时一致性热快照吗？")) return;
+    const ok = await this.confirmModal({
+      title: "导出数据库热快照",
+      message: "确定要导出当前元数据库 (bbolt) 实时一致性热快照吗？",
+      description: "系统将在线生成不中断读写的轻量事务一致性备份，并以 .db 数据库文件形式下载至本地。",
+      type: "info",
+      confirmText: "生成并下载",
+      cancelText: "取消"
+    });
+    if (!ok) return;
     try {
       const token = localStorage.getItem("token") || "";
       const res = await fetch(`/api/system/backup?token=${encodeURIComponent(token)}`, {
@@ -1530,8 +1555,18 @@
   },
 
   async deleteUser(username) {
-    if (!confirm(`确定要彻底删除用户 ${username} 及其专属存储空间中的所有日志吗？`)) return;
+    const ok = await this.confirmModal({
+      title: "删除用户账号",
+      message: `确定要彻底删除用户【<strong style="color: #f87171;">${this.escape(username)}</strong>】吗？`,
+      description: "⚠️ 警告：删除该用户将同时级联清理其上传的所有历史日志包和会话数据，操作不可撤回！",
+      type: "danger",
+      confirmText: "确定删除",
+      cancelText: "取消"
+    });
+    if (!ok) return;
+
     await this.api(`/api/users/${username}`, "DELETE");
+    this.toastSuccess(`用户【${username}】已彻底删除！`);
     this.loadUsers();
   },
 

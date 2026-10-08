@@ -378,10 +378,20 @@ print(json.dumps(result))
   },
 
   async deleteChartScript(id) {
-    if (!confirm("确定要删除该图表解析脚本吗？删除后将不再对匹配的文件展示图表按钮。")) return;
+    const ok = await this.confirmModal({
+      title: "删除图表解析脚本",
+      message: "确定要删除该时序指标图表解析脚本吗？",
+      description: "⚠️ 说明：删除后系统将不再对此类格式的日志文件提供自动指标可视化图表与波峰嗅探。",
+      type: "warning",
+      confirmText: "确定删除",
+      cancelText: "取消"
+    });
+    if (!ok) return;
+
     try {
       const res = await this.api(`/api/chart-scripts/${id}`, "DELETE");
       if (!res.ok) throw new Error(await res.text());
+      this.toastSuccess("图表解析脚本已成功删除！");
       this.loadChartScripts();
     } catch (e) {
       alert("删除脚本失败: " + e.message);

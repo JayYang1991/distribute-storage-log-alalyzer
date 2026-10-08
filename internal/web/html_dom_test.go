@@ -382,6 +382,7 @@ func TestHTML_DOM_CriticalModalsAndUniqueIDs(t *testing.T) {
 		"modal-upgrade",        // 系统平滑升级
 		"modal-ha-config",      // 高可用 HA 配置
 		"modal-change-password",// 修改密码
+		"modal-generic-confirm",// 全局操作确认模态框
 	}
 
 	for _, reqID := range criticalModals {

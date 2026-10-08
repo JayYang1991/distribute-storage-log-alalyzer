@@ -4065,6 +4065,30 @@
     </div>
   </div>
 
+  <!-- 模态框: 全局通用操作确认对话框 (替代原生 window.confirm) -->
+  <div class="modal-overlay" id="modal-generic-confirm" style="z-index: 12000;">
+    <div class="modal-content" id="modal-generic-confirm-box" style="max-width: 460px; border-radius: var(--radius-md); box-shadow: 0 10px 40px rgba(0, 0, 0, 0.65); transition: all 0.2s ease;">
+      <div class="modal-header" id="modal-generic-confirm-header" style="padding: 14px 20px;">
+        <h3 class="modal-title" id="modal-generic-confirm-title" style="display: flex; align-items: center; gap: 8px; font-size: 15px;">
+          <span id="modal-generic-confirm-icon">⚠️</span> <span id="modal-generic-confirm-title-text">操作确认</span>
+        </h3>
+        <button class="modal-close" onclick="app._resolveGenericConfirm(false)">&times;</button>
+      </div>
+      <div class="modal-body" style="padding: 18px 20px;">
+        <div id="modal-generic-confirm-message" style="font-size: 13px; line-height: 1.6; color: var(--text-main); margin-bottom: 10px;">
+          <!-- 动态提示主要内容 -->
+        </div>
+        <div id="modal-generic-confirm-desc" style="display: none; background: rgba(0, 0, 0, 0.25); border: 1px solid var(--border-color); border-radius: 4px; padding: 10px 12px; font-size: 12px; line-height: 1.5; color: var(--text-muted);">
+          <!-- 动态补充说明/影响范围 -->
+        </div>
+      </div>
+      <div class="modal-footer" style="padding: 12px 20px; display: flex; justify-content: flex-end; gap: 10px; border-top: 1px solid var(--border-color);">
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-generic-confirm-cancel" onclick="app._resolveGenericConfirm(false)">取消</button>
+        <button type="button" class="btn btn-danger btn-sm" id="btn-generic-confirm-ok" onclick="app._resolveGenericConfirm(true)">确认</button>
+      </div>
+    </div>
+  </div>
+
   <!-- 核心基座模块 (首先加载，构建 app 基础全局对象与通用工具) -->
   <script src="/js/modules/core.js?v=20260917"></script>
   <!-- 各业务子模块 (挂载方法至 window.app) -->

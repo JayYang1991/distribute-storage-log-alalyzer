@@ -173,10 +173,19 @@
   },
 
   async manualResolveAlarm(id) {
-    if (!confirm("确定要手动将该告警标记为已解除恢复吗？")) return;
+    const ok = await this.confirmModal({
+      title: "标记解除告警",
+      message: "确定要手动将该告警标记为已解除恢复吗？",
+      type: "info",
+      confirmText: "标记恢复",
+      cancelText: "取消"
+    });
+    if (!ok) return;
+
     try {
       const res = await this.api(`/api/alarms/${id}/resolve`, "POST");
       if (!res.ok) throw new Error(await res.text());
+      this.toastSuccess("告警已标记为已恢复！");
       await this.fetchAlarms();
       await this.fetchAlarmSummary();
     } catch (e) {
@@ -185,10 +194,19 @@
   },
 
   async deleteAlarm(id) {
-    if (!confirm("确定删除该告警记录吗？")) return;
+    const ok = await this.confirmModal({
+      title: "删除告警记录",
+      message: "确定删除该条告警记录吗？",
+      type: "danger",
+      confirmText: "确定删除",
+      cancelText: "取消"
+    });
+    if (!ok) return;
+
     try {
       const res = await this.api(`/api/alarms/${id}`, "DELETE");
       if (!res.ok) throw new Error(await res.text());
+      this.toastSuccess("告警记录已删除！");
       await this.fetchAlarms();
       await this.fetchAlarmSummary();
     } catch (e) {
@@ -197,12 +215,21 @@
   },
 
   async clearResolvedAlarms() {
-    if (!confirm("确定要清空所有状态为【已恢复】的历史告警记录吗？")) return;
+    const ok = await this.confirmModal({
+      title: "清空已恢复告警",
+      message: "确定要清空所有状态为【已恢复】的历史告警记录吗？",
+      description: "清空后这些已解除恢复的历史告警日志将从列表中移除。",
+      type: "warning",
+      confirmText: "清空记录",
+      cancelText: "取消"
+    });
+    if (!ok) return;
+
     try {
       const res = await this.api(`/api/alarms/clear-resolved`, "POST");
       if (!res.ok) throw new Error(await res.text());
       const data = await res.json();
-      alert("✅ " + data.message);
+      this.toastSuccess("✅ " + data.message);
       await this.fetchAlarms();
       await this.fetchAlarmSummary();
     } catch (e) {
@@ -246,7 +273,7 @@
     this.openModal("modal-upgrade");
   },
 
-  submitUpgradePackage(event) {
+  async submitUpgradePackage(event) {
     if (event) event.preventDefault();
     const fileInput = document.getElementById("upgrade-file-input");
     if (!fileInput || !fileInput.files || fileInput.files.length === 0) {
@@ -255,9 +282,15 @@
     }
 
     const file = fileInput.files[0];
-    if (!confirm(`确认要将管理节点升级为安装包 [${file.name}] 吗？\n升级过程中将自动备份旧版本并执行平滑热重启。`)) {
-      return;
-    }
+    const ok = await this.confirmModal({
+      title: "系统平滑升级确认",
+      message: `确认要将系统升级为安装包【<strong style="color: #38bdf8;">${this.escape(file.name)}</strong>】吗？`,
+      description: "⚠️ 说明：升级流程将自动备份旧版本程序，解包校验后执行平滑热重启与集群节点协同更新。",
+      type: "warning",
+      confirmText: "确认开始升级",
+      cancelText: "取消"
+    });
+    if (!ok) return;
 
     const progressBox = document.getElementById("upgrade-progress-box");
     const statusText = document.getElementById("upgrade-status-text");
@@ -531,9 +564,15 @@
 
   async markLogAsNoise(content, ruleName) {
     const preview = content.length > 80 ? content.substring(0, 80) + "..." : content;
-    if (!confirm(`确定要将以下日志特征标记为【非致命误报】并加入白名单吗？\n\n“${preview}”\n\n标记后，后续 AI 大模型分析将自动对此类日志进行消噪免疫，绝不会将其误判为故障根因！`)) {
-      return;
-    }
+    const ok = await this.confirmModal({
+      title: "标记误报白名单",
+      message: `确定要将以下日志特征标记为【非致命误报】并加入白名单吗？<br><code style="color: #38bdf8; display: block; margin-top: 6px; padding: 6px; background: rgba(0,0,0,0.3); border-radius: 4px; font-size: 11px;">${this.escape(preview)}</code>`,
+      description: "标记后，后续 AI 大模型分析将自动对此类日志进行消噪免疫，绝不会将其误判为故障根因！",
+      type: "info",
+      confirmText: "加入白名单",
+      cancelText: "取消"
+    });
+    if (!ok) return;
 
     try {
       const res = await this.api("/api/ai/noise", "POST", {
@@ -802,9 +841,15 @@
   },
 
   async resetUserAIConfig() {
-    if (!confirm("确定要清除您的个人专属 AI 配置并恢复继承系统全局默认配置吗？")) {
-      return;
-    }
+    const ok = await this.confirmModal({
+      title: "重置个人 AI 配置",
+      message: "确定要清除您的个人专属 AI 配置并恢复继承系统全局默认配置吗？",
+      description: "清除后将恢复使用管理员配置的全局默认 LLM 服务接入点与密钥。",
+      type: "warning",
+      confirmText: "确认重置",
+      cancelText: "取消"
+    });
+    if (!ok) return;
 
     try {
       const res = await this.api("/api/ai/config", "DELETE");
@@ -1261,9 +1306,15 @@
     if (!this._currentKnowledgeData || !this._currentKnowledgeData.workflows) return;
     const wf = this._currentKnowledgeData.workflows[index];
     if (!wf) return;
-    if (!confirm(`确定要删除状态机流程【${wf.name} (${wf.id})】吗？\n删除后AI将不再依此流程进行时序断裂点匹配。`)) {
-      return;
-    }
+    const ok = await this.confirmModal({
+      title: "删除业务状态机流程",
+      message: `确定要删除状态机流程【<strong style="color: #38bdf8;">${this.escape(wf.name || '')} (${this.escape(wf.id || '')})</strong>】吗？`,
+      description: "⚠️ 警告：删除后 AI 将不再依此流程进行时序断裂点匹配与阶段超时根因推演。",
+      type: "warning",
+      confirmText: "确定删除",
+      cancelText: "取消"
+    });
+    if (!ok) return;
 
     const workflowsList = this._currentKnowledgeData.workflows.filter((_, i) => i !== index);
     try {
@@ -1274,7 +1325,7 @@
       this._currentKnowledgeData.workflows = workflowsList;
       this.renderAIWorkflows(workflowsList);
       this.updateKnowledgeBadges();
-      this.showToast("状态机流程已删除", "success");
+      this.toastSuccess("状态机流程已成功删除！");
     } catch (e) {
       alert("删除失败: " + e.message);
     }
@@ -1442,7 +1493,17 @@
   },
 
   async deleteNoiseRule(id, index) {
-    if (!confirm(`确定要彻底删除该误报抑制规则吗？\nID: ${id}`)) return;
+    if (!id) return;
+    const ok = await this.confirmModal({
+      title: "删除误报抑制规则",
+      message: `确定要彻底删除该误报抑制规则吗？<br><code style="color: #f87171; font-weight: 600;">ID: ${this.escape(id)}</code>`,
+      description: "⚠️ 警告：删除后此特征将立即重新参与系统故障诊断与突变告警！",
+      type: "danger",
+      confirmText: "确定删除",
+      cancelText: "取消"
+    });
+    if (!ok) return;
+
     try {
       const res = await this.api(`/api/ai/noise?id=${encodeURIComponent(id)}`, "DELETE");
       if (!res.ok) throw new Error(await res.text());
@@ -1450,6 +1511,7 @@
       if (this._currentKnowledgeData && this._currentKnowledgeData.noise_rules) {
         this._currentKnowledgeData.noise_rules.splice(index, 1);
       }
+      this.toastSuccess("误报抑制规则已彻底删除！");
       if (typeof this.loadNoiseRules === 'function') {
         this.loadNoiseRules();
       }
@@ -1510,7 +1572,15 @@
     const file = event.target.files && event.target.files[0];
     if (!file) return;
 
-    if (!confirm(`确定要从文件【${file.name}】批量导入误报抑制规则吗？\n同特征规则将自动合并更新。`)) {
+    const ok = await this.confirmModal({
+      title: "批量导入误报抑制规则",
+      message: `确定要从文件【<strong style="color: #38bdf8;">${this.escape(file.name)}</strong>】批量导入误报抑制规则吗？`,
+      description: "同特征规则将自动合并更新，已存在的冲突规则将安全去重并同步生效。",
+      type: "info",
+      confirmText: "确认导入",
+      cancelText: "取消"
+    });
+    if (!ok) {
       event.target.value = "";
       return;
     }
@@ -1542,7 +1612,7 @@
       }
       this.loadNoiseRules();
 
-      alert("✔ " + (data.message || `批量导入完成：新增 ${data.added_count || 0} 条，更新 ${data.updated_count || 0} 条，去重跳过 ${data.skipped_count || 0} 条规则！`));
+      this.toastSuccess(data.message || `批量导入完成：新增 ${data.added_count || 0} 条，更新 ${data.updated_count || 0} 条，去重跳过 ${data.skipped_count || 0} 条规则！`);
     } catch (err) {
       alert("批量导入失败: " + err.message);
     } finally {
@@ -1598,7 +1668,15 @@
     const file = event.target.files && event.target.files[0];
     if (!file) return;
 
-    if (!confirm(`确定要从文件【${file.name}】批量导入专有术语词典吗？\n同名术语将根据最新内容自动去重与合并。`)) {
+    const ok = await this.confirmModal({
+      title: "批量导入专有术语词典",
+      message: `确定要从文件【<strong style="color: #38bdf8;">${this.escape(file.name)}</strong>】批量导入专有术语词典吗？`,
+      description: "同名术语将根据最新文件内容自动去重与合并覆盖。",
+      type: "info",
+      confirmText: "确认导入",
+      cancelText: "取消"
+    });
+    if (!ok) {
       event.target.value = "";
       return;
     }
@@ -1768,7 +1846,15 @@
     if (!this._currentKnowledgeData || !this._currentKnowledgeData.glossary) return;
     const item = this._currentKnowledgeData.glossary[index];
     if (!item) return;
-    if (!confirm(`确定要删除专有术语【${item.term}】吗？\n删除后 AI 诊断将不再自动关联其机理释义。`)) return;
+    const ok = await this.confirmModal({
+      title: "删除专有术语",
+      message: `确定要删除专有术语【<strong style="color: #38bdf8;">${this.escape(item.term || '')}</strong>】吗？`,
+      description: "删除后 AI 诊断将不再自动关联此专业术语的深层机理释义与排障指引。",
+      type: "warning",
+      confirmText: "确定删除",
+      cancelText: "取消"
+    });
+    if (!ok) return;
 
     this._currentKnowledgeData.glossary.splice(index, 1);
     await this.saveGlossaryTerms(this._currentKnowledgeData.glossary);
@@ -1776,7 +1862,7 @@
     const q = searchInput ? searchInput.value.trim() : "";
     this.filterKnowledgeContent(q);
     this.updateKnowledgeBadges();
-    this.showToast("专有术语已删除", "success");
+    this.toastSuccess("专有术语已成功删除！");
   },
 
   async saveGlossaryTerms(list) {
@@ -1995,7 +2081,16 @@
   },
 
   async clearCopilotHistory(archiveID) {
-    if (!confirm("确定要清空针对该归档日志的 Copilot 历史会话吗？")) return;
+    const ok = await this.confirmModal({
+      title: "清空 AI 会话历史",
+      message: "确定要清空针对该归档日志的所有 AI Copilot 问答与追问历史吗？",
+      description: "清空后本日志包对话记录将被永久清除，大模型上下文将重置为初始状态。",
+      type: "warning",
+      confirmText: "清空历史",
+      cancelText: "取消"
+    });
+    if (!ok) return;
+
     try {
       const res = await this.api(`/api/reports/ai-copilot/history?archive_id=${encodeURIComponent(archiveID)}`, "DELETE");
       if (!res.ok) throw new Error(await res.text());
@@ -2003,6 +2098,7 @@
       if (listEl) {
         listEl.innerHTML = `<div style="color: var(--text-dim); text-align: center; font-size: 11px; padding: 10px;">💡 可点击上方快捷标签或在下方输入框向 AI 发问，深入下钻本次日志故障细节...</div>`;
       }
+      this.toastSuccess("AI 问答会话历史已清空！");
     } catch (e) {
       alert("清空会话失败: " + e.message);
     }
