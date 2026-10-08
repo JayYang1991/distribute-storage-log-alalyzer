@@ -2,63 +2,168 @@
 
 一套专为分布式系统（涵盖分布式存储、计算、共识协调服务以及通用 Linux 基础设施）设计的轻量级、高性能分布式日志分析与智能故障诊断框架。
 
+---
+
+## 🚀 快速安装部署 (Quick Start)
+
+> 💡 **零外部依赖 & 免安装环境**：
+> 系统采用纯 Go 语言静态编译（`CGO_ENABLED=0`，目标 `linux/amd64`），彻底脱离系统 glibc 版本限制。无需预装 Python、Node.js、Java、Docker、Elasticsearch 或外部数据库，在 RHEL / CentOS 7/8/9、Rocky Linux、AlmaLinux、Ubuntu、Debian 等任何 Linux 环境下**解压即可一键运行**。
+
+### 1. 下载发布包
+在目标服务器上直接下载最新预编译发布包（或将编译生成的发布包拷贝至目标机）：
+
+```bash
+# 步骤 1: 使用 curl 下载最新发布包 (亦可指定具体版本号如 /download/v1.1.1/...)
+curl -LO https://github.com/JayYang1991/distribute-storage-log-alalyzer/releases/latest/download/dist-log-analyzer-linux-amd64.tar.gz
+
+# (可选) 下载 SHA256 校验文件并核对完整性
+curl -LO https://github.com/JayYang1991/distribute-storage-log-alalyzer/releases/latest/download/dist-log-analyzer-linux-amd64.tar.gz.sha256
+sha256sum -c dist-log-analyzer-linux-amd64.tar.gz.sha256
+
+# 步骤 2: 解压并进入解压目录
+tar -zxvf dist-log-analyzer-linux-amd64.tar.gz
+cd dist-log-analyzer-linux-amd64
+```
+
+---
+
+### 2. 管理组件 (Manager) 一键极简部署
+
+管理组件提供全功能 Web 控制台、多用户空间隔离、集群调度、故障规则库与任务分派。
+
+#### 方案 A：默认极简部署 (推荐体验与测试环境)
+```bash
+sudo ./install.sh
+```
+- **默认监听端口**: `8080`
+- **默认安装目录**: `/opt/dist-log-analyzer`
+- **默认数据存放**: `/opt/dist-log-analyzer/data`
+
+#### 方案 B：挂载独立数据盘部署 (生产环境强烈推荐 ⭐️)
+为防止元数据库 BoltDB、用户上传的巨量归档日志包将操作系统根分区写满导致主机宕机，Manager 支持选择独立物理存储盘部署：
+```bash
+# 指定独立物理硬盘并自动格式化（自动解耦 /etc/fstab，开机安全挂载至 /data/dist-log-manager）
+sudo ./install.sh --disk=/dev/sdb --format
+
+# 亦可按需指定文件系统类型 (ext4 或 xfs) 与监听端口:
+sudo ./install.sh --port=8080 --disk=/dev/sdb --fstype=ext4 --format
+```
+
+> 🛡️ **生产安全机制保障**：
+> - **严格防呆拦截**：严禁将操作系统关键分区（`/`, `/boot`, `/home`, `/var`, `/usr`, `swap` 等）作为数据盘，命中直接安全拦截报错；
+> - **解耦 `/etc/fstab` 静态挂载**：绝对不向 `/etc/fstab` 写入任何条目，彻底杜绝因磁盘离线导致操作系统开机挂死（Emergency Mode）；
+> - **持久化 UUID 绑定**：提取磁盘持久化 `UUID=` 注入守护参数，完全免疫系统重启可能发生的盘符漂移（如 `/dev/sdb` 变为 `/dev/sdc`）；
+> - **时序一致性防护**：Manager 启动时在初始化 BoltDB 存储引擎前同步等待并探测挂载独立盘，彻底避免在宿主机空目录建库后被挂载点覆盖产生文件遮蔽（Shadowing）与数据丢失；
+> - **开机自动拉起**：自动注册 Systemd 服务并配置 `multi-user.target` 与 `Restart=always`，确保节点宿主机重启后管理界面 100% 自动拉起。
+
+安装完成后在浏览器打开 Web 控制台：
+- **访问地址**: `http://<服务器IP>:8080`
+- **默认管理员账号**: `admin`
+- **默认管理员密码**: `admin123`
+
+> 💡 **高可用 (HA) 免复杂传参设计**：
+> 双机热备 (HA Primary / HA Backup)、虚拟 IP (VIP)、对端同步地址、默认网关 IP (`--gateway-ip`) 等高级参数，**已全部移至 Web 控制台可视化配置**。登录后进入【集群节点】->【⚙️ 高可用与网络配置】即可随时调整并**在线热生效**。
+
+---
+
+### 3. 业务计算节点 (Worker) 极简一键部署
+
+业务组件负责分布式解压、全文检索、硬件打点时序解析与故障诊断。为确保业务计算与海量解压安全，Worker **强制要求**指定独立物理数据盘。
+
+#### 命令行一键安装 (支持单盘或多盘隔离部署)
+```bash
+# 单盘示例: 指定一块独立物理数据盘并自动格式化
+sudo ./install.sh --role=worker --manager-url=http://<Manager-IP>:8080 --disk=/dev/sdb --format
+
+# 多盘示例: 指定多块物理盘 (自动为每块盘启动独立的隔离 Worker 进程实例与专属挂载点)
+sudo ./install.sh --role=worker --manager-url=http://<Manager-IP>:8080 --disk=/dev/sdb,/dev/sdc --format
+```
+
+#### Web 控制台一键远程推送部署 (免手动登录 Worker)
+1. 登录 Manager Web 控制台，进入左侧导航【集群节点】；
+2. 点击【➕ 一键安装业务组件 (SSH)】，填写目标业务服务器 IP、端口及 SSH 账号密码；
+3. 点击【开始一键安装并接入】，管理节点通过内置纯 Go SSH/SFTP 自动完成传输与服务启动，业务节点秒级自动向管理节点注册上线！
+4. 亦可点击【离线接入命令】，复制生成的 curl 命令行在目标机器终端直接执行。
+
+---
+
+### 4. 一键卸载与环境清理
+
+系统提供全自动安全卸载脚本，自动注销 Systemd 守护服务并清理进程：
+
+```bash
+# 1. 安全卸载 (注销服务并清理程序二进制，默认安全保留历史分析数据与数据库):
+sudo ./uninstall.sh
+
+# 2. 彻底卸载 (连同数据目录 data/、用户上传的归档日志包及数据库一并清空):
+sudo ./uninstall.sh --purge -y
+
+# 3. 指定自定义安装目录卸载:
+sudo ./uninstall.sh --install-dir=/opt/dist-log-analyzer
+```
+
+---
+
 ## ✨ 核心特性
 
-1. **多节点分布式部署**：
-   - 采用 Manager-Worker 分布式主从架构，支持 1 个管理节点与 N 个业务分析节点水平横向扩展。
-   - 业务节点实时上报心跳、CPU、内存与磁盘负载，管理节点自动感知健康状态并进行任务调度分派。
+1. **管理节点与业务节点独立存储盘部署与安全防呆 (⭐️ 全新特性)**：
+   - Manager 与 Worker 均支持指定独立物理存储盘（`--disk`）、自动格式化（`--format`）与指定文件系统类型（`--fstype`）；
+   - 彻底避免元数据（BoltDB）与海量归档日志将操作系统根分区写满导致主机宕机；
+   - **严苛的系统盘防呆安全拦截**：系统自动扫描磁盘关联挂载点，严禁将系统关键分区（`/`, `/boot`, `/home`, `/var`, `/usr`, `swap` 等）配置为数据盘。
+
+2. **完全解耦 `/etc/fstab` 静态挂载与磁盘 UUID 动态就绪守护 (⭐️ 全新特性)**：
+   - **解耦开机挂载表**：坚决不向宿主机 `/etc/fstab` 写入任何持久化条目，消除物理盘离线或未就绪导致操作系统开机挂死（Emergency Mode）的严重隐患；
+   - **持久化 UUID 绑定**：基于 `UUID=` 识别设备，免疫 Linux 节点重启可能发生的盘符漂移；
+   - **Go 进程动态挂载守护**：Worker 协程与 Manager 启动引擎自动探测底层设备出现并动态执行安全挂载，就绪后无缝激活服务与健康检查（`/readyz`）。
+   - **公共磁盘工具库 (`internal/diskutil`)**：统一封装磁盘探测、`/proc/mounts` 挂载点检查与挂载执行能力，保障全架构一致性与高可靠性。
+
+3. **宿主机重启开机自启守护强化 (⭐️ 全新特性)**：
+   - 适配 Systemd `multi-user.target`，关联 `network-online.target`；
+   - 配置 `Restart=always` 与 `RestartSec=3s` 故障自愈重试，确保节点宿主机重启后管理界面 100% 自动拉起，彻底消除重启后无法登录的隐患。
+
+4. **双机高可用 (HA) 架构与 Standby 备节点登录放行 (⭐️ 全新特性)**：
+   - 点击【高可用与网络配置】即可在 Web 界面热切换单机模式与双机主备模式（HA Primary / HA Backup），支持虚拟高可用 IP (VIP)；
+   - **防脑裂双重仲裁**：集成网关孤岛探活与 Worker 多数派仲裁机制，网络分区时自动阻断误晋升；
+   - **Standby 备机登录放行**：备节点处于 Standby 状态时，允许管理员正常登录 Web 控制台查看集群状态与只读巡检，对所有配置修改与数据写入请求严格执行 421 Misdirected Request 安全拦截。
+
+5. **多节点分布式部署与弹性调度**：
+   - 采用 Manager-Worker 分布式主从架构，支持 1 个管理节点与 N 个业务分析节点水平横向扩展；
+   - 业务节点实时上报心跳、CPU、内存与磁盘负载，管理节点自动感知健康状态并进行任务调度分派；
    - 支持单节点自闭环运行（无 Worker 时 Manager 自动以本地引擎处理），亦支持多节点分布式并发处理。
 
-2. **零外部依赖 & 原生适配通用 RedHat 衍生 Linux**：
-   - **完全采用 Go 语言静态编译（`CGO_ENABLED=0`，目标 `linux/amd64`）**，彻底脱离系统 glibc 版本限制。
-   - 无须在目标机预装 Python 运行环境、Node.js、Java、Docker、Elasticsearch 或外部数据库。
-   - 前端 Web 资产通过 Go `embed.FS` 打包进单一 ELF 二进制文件，可在 RHEL / CentOS 7/8/9、Rocky Linux、AlmaLinux 等任何 Linux 环境下**直接解压一键运行**。
+6. **零外部依赖 & 原生适配通用 RedHat 衍生 Linux**：
+   - **完全采用 Go 语言静态编译（`CGO_ENABLED=0`，目标 `linux/amd64`）**，脱离系统 glibc 限制；
+   - 前端 Web 资产通过 Go `embed.FS` 打包进单一 ELF 二进制文件，可在任何主流 Linux 环境下直接解压一键运行。
 
-3. **一键安装管理组件 (Manager)**：
-   - 安装包根目录下提供 `install.sh` 脚本，运行一条命令即可完成管理组件安装与开机自启配置。
-   - 自动适配 Systemd 守护服务（root 用户）或便携常驻进程（非 root 用户）。
-   - 初始化系统内置管理员账号 `admin / admin123`，并打印清晰的 Web 访问地址。
-
-4. **Web 界面一键安装业务组件 (Worker)**：
-   - 管理员登录 Web 控制台后，在【集群节点与安装】页面直接输入目标主机 IP、SSH 端口及凭据，点击【一键安装】；
-   - 管理节点通过内置纯 Go SSH/SFTP 客户端自动推送业务二进制组件并启动服务，自动接入集群！
-   - 同时支持生成离线一键命令（`curl http://<manager-ip>:<port>/api/agent/install.sh | bash`），方便在无密码环境下快速接入。
-
-5. **多用户管理与独立存储空间物理隔离**：
-   - 完整的 RBAC 权限控制，管理员可创建多用户并分配独立存储配额（如 1GB、10GB、50GB 或不限制）。
+7. **多用户管理与独立存储空间物理隔离**：
+   - 完整的 RBAC 权限控制，管理员可创建多用户并分配独立存储配额（如 1GB、10GB、50GB 或不限制）；
    - **物理目录与逻辑沙箱隔离**：每个用户拥有独立的数据目录（`data/users/<username>/archives/` 和 `data/users/<username>/extracted/`），日志包、解压文件树、检索结果与诊断报告互不干扰。
 
-6. **常用压缩包格式支持、多层嵌套解压与在线文件树浏览**：
+8. **常用压缩包格式支持、多层嵌套解压与在线文件树浏览**：
    - 原生支持 `.tar.gz`, `.tgz`, `.zip`, `.7z`, `.tar`, `.gz`, `.bz2` 等常见系统日志压缩格式与多层嵌套压缩包自动递归解压；
    - 解压后完整保留多层级目录结构与嵌套日志包展开目录，提供双栏式文件树浏览器，支持在线大文本分页高亮阅读。
 
-7. **高性能分布式全文与正则检索**：
+9. **高性能分布式全文与正则检索**：
    - 支持在归档日志中进行关键词匹配、正则表达式匹配、日志级别（DEBUG/INFO/WARN/ERROR/FATAL）过滤以及文件路径过滤；
-   - 支持**上下文展开查看（Context View）**，点击即可查看命中行前后的关联日志，快速定位故障上下文；
-   - 任务支持分派至分布式 Worker 并发执行。
+   - 支持**上下文展开查看（Context View）**，点击即可查看命中行前后的关联日志，快速定位故障上下文。
 
-8. **预设通用分布式系统故障规则库与自动化诊断引擎**：
-   - 内置针对各类通用分布式组件及核心基础设施的专业特征库，涵盖：Linux 内核内存耗尽强杀 (OOM Killer)、进程致命崩溃与死锁 (Panic/Deadlock/Segmentation Fault)、JVM 堆溢出与 Full GC 假死 (OutOfMemoryError/FullGC STW)、分布式一致性共识频繁选主震荡 (Raft/Paxos/Etcd Election Flapping)、分布式 RPC 调用超时与熔断降级 (RPC Timeout/Circuit Breaker Open)、分布式网络分区与集群脑裂风险 (Split-brain/Network Partition)、数据库与网络连接池耗尽 (Connection Pool Exhausted)、DNS 解析失败与证书握手异常 (DNS Timeout/SSL Handshake Failure)、分布式任务调度租约失效 (Task Lease Expired)、节点底层物理磁盘 I/O 错误与只读文件系统等；
-   - 管理员可在 Web 界面新增/编辑/启用/禁用自定义规则，支持导入/导出 CSV 规则与防重复拦截去重；
-   - 用户上传日志后自动触发异步智能诊断，生成直观的可视化【故障诊断报告】，包含系统健康评分（0-100分）、严重程度分类统计、故障时序流水、代码/日志精准定位与专家排查处置建议。
+10. **预设通用分布式系统故障规则库与自动化诊断引擎**：
+    - 内置针对 Linux 内核内存耗尽强杀 (OOM Killer)、进程致命崩溃与死锁 (Panic/Deadlock)、JVM 堆溢出 (Full GC)、分布式共识选主震荡 (Raft/Paxos)、RPC 调用超时与熔断降级、网络分区脑裂、连接池耗尽、底层磁盘 I/O 错误等通用分布式故障的专业特征库；
+    - 支持导入/导出 CSV 规则，支持**自然语言值转换映射 (Value Mapping)**；
+    - 用户上传日志后自动触发异步智能诊断，生成直观的可视化【故障诊断报告】，包含系统健康评分（0-100分）、严重程度分类统计、故障时序流水与专家处置建议。
 
-9. **业务组件异常监控与实时告警中心**：
-   - **业务组件自主健康巡检**：Worker 节点持续对存储挂载盘可用空间（<1GB 触发 `DISK_FULL` 严重告警）、文件系统写入与只读异常（触发 `DISK_READONLY` 严重告警）、系统高内存过载（>92% 触发 `HIGH_MEMORY` 警告）以及任务执行失败进行检测；
-   - **异常事件主动上报与聚合消抖**：异常发生时实时上报至管理节点，支持多 Manager 故障自动转移与 30 秒限频聚合防风暴；
-   - **节点失联探测与心跳自愈消警**：管理节点持续监控 Worker 节点存活性，失联超时自动生成 `NODE_OFFLINE` 严重告警；节点网络恢复并重新上报心跳时自动触发消警自愈；
-   - **Web 控制台全生命周期管理**：顶部栏实时告警角标联动、仪表盘未解除告警大屏，独立【实时告警中心】支持按级别过滤、管理员确认、手动解除与一键清理历史。
+11. **业务组件异常监控与实时告警中心**：
+    - **Worker 自主健康巡检**：持续对存储挂载盘可用空间（<1GB 触发 `DISK_FULL`）、文件系统只读（`DISK_READONLY`）、高内存（>92% 触发 `HIGH_MEMORY`）进行检测并主动上报；
+    - **节点失联探测与消警自愈**：管理节点持续监控 Worker 存活性，失联超时生成 `NODE_OFFLINE` 告警，网络恢复重新上报心跳时自动消警自愈；
+    - **全生命周期告警大屏**：顶部栏实时告警角标联动，独立【实时告警中心】支持过滤、确认、手动解除与一键清理。
 
-10. **一键打包生成发布包**：
-    - 项目提供 `package.sh` 脚本，一键构建静态二进制并打包为自包含的 `dist-log-analyzer-linux-amd64.tar.gz`（体积仅 ~3.0MB）与 SHA256 校验和。
-
-11. **自定义时序图表脚本引擎与突变定位穿透 (Zero-Code Dynamic Charting)**：
-    - **特定文件名规则绑定与本地脚本上传**：管理员在 Web 端可针对特定打点文件（如 `(?i).*iostat.*\.log$`、`**/vmstat*.txt`）配置解析脚本，支持**直接选择本地脚本文件（.py / .sh / .awk）一键上传导入**或在线编写微调；
-    - **海量多指标分组隔离展示 (Multi-Group Isolation)**：原生支持接入数百个指标与数十块磁盘设备，顶部提供现代化药丸导航（Pills）按量纲维度（时延 ms、IO大小与队列 KB、吞吐量/IOPS、利用率 %）隔离展示，**彻底解决不同量纲指标混画导致的 Y 轴数值挤压与波形失真**；
-    - **实时模糊搜索与 Top 5 重点设备聚焦**：支持输入设备/指标名（如 `sda`, `nvme`）毫秒级过滤，并提供一键【🔥 聚焦 Top 5】自动锁定峰值最高的核心负荷设备；
-    - **海量点位极值降采样 (LTTB / Min-Max)**：面对数十万长期打点日志，框架自动分桶压缩至 1500 点以内，**100% 保证瞬时高负荷毛刺（如利用率 100% 尖峰）绝不失真**；
-    - **鼠标框选视口动态自适应提升精度**：在全景图上用鼠标拉框选中局部时段（如 14:20~14:25），系统自动从本地缓存无缝切片，**瞬间展开为未压缩的秒级原始高精度波动波形**；
-    - **突变点双轨识别与一键平滑聚焦**：支持脚本主动返回或框架一阶差分斜率跃变（$|\Delta y| > 3\sigma$）自动识别突变点，顶部提供导航胶囊一键平滑聚焦；
-    - **直达案发现场**：点击突变点悬浮气泡，一键穿透直达底层日志查看器并精准高亮对应的原始日志行号。
+12. **自定义时序图表脚本引擎与突变定位穿透 (Zero-Code Dynamic Charting)**：
+    - **特定规则绑定与本地脚本上传**：支持管理员直接上传本地解析脚本（.py / .sh / .awk）或在线编辑；
+    - **海量多指标分组隔离展示**：顶部现代化药丸导航（Pills）按量纲维度（时延 ms、IO 大小与队列 KB、吞吐量/IOPS、利用率 %）隔离展示，彻底解决不同量纲指标混画导致的波形失真；
+    - **实时模糊搜索与 Top 5 重点设备聚焦**：支持输入设备/指标名毫秒级过滤，并提供一键【🔥 聚焦 Top 5】自动锁定峰值最高的设备；
+    - **海量点位极值降采样 (LTTB / Min-Max)**：面对数十万长期打点日志，框架自动分桶压缩至 1500 点以内，100% 保证瞬时高负荷毛刺绝不失真；
+    - **鼠标框选视口动态自适应提升精度**：框选局部时段毫秒级展开未压缩的秒级原始高精度波动波形；
+    - **突变点双轨识别与直达案发现场**：自动识别突变跃变点，点击突变气泡一键穿透直达底层日志查看器并精准高亮原始日志行号。
 
 ---
 
@@ -168,19 +273,6 @@
 
 ---
 
-### 7. 集群节点部署、高可用与多用户管理
-- **业务节点管理**：
-  - 在【集群节点与安装】页面输入目标主机 IP、SSH 端口与凭据，点击【一键安装】，系统通过内置纯 Go SSH/SFTP 自动完成传输与开机自启；
-  - 亦可点击【离线接入命令】，在目标服务器终端直接运行生成的 curl/bash 命令；
-- **双机热备 (HA) 配置**：
-  - 点击【高可用与网络配置】即可在 Web 界面热切换单机模式与双机主备模式（HA Primary / HA Backup）；
-  - 支持配置虚拟高可用 IP (VIP)、心跳超时与双重防脑裂仲裁，配置保存即时热生效；
-- **多用户与物理沙箱隔离**：
-  - 管理员可创建普通用户并分配独立的存储空间配额（如 10GB、50GB 或不限制）；
-  - 各用户的数据归档目录、解包文件树与诊断报告在底层磁盘上实现物理路径沙箱隔离，保障租户数据安全。
-
----
-
 ## 📈 自定义时序图表解析脚本引擎开发指南
 
 > 💡 **详细开发指南**：针对脚本编写规范、前后端通信架构、时序交互时序图、降采样机制以及多场景范例，请参阅专用文档：[自定义时序解析脚本开发指南与前后端交互原理](docs/CUSTOM_CHART_SCRIPT_GUIDE.md)。
@@ -237,7 +329,6 @@
   ]
 }
 ```
-*(注：如果旧脚本未输出 `groups` 或 `group` 字段，系统内置启发式引擎会自动根据名称中的前缀、单位或关键字推导并完成分组，100% 向下兼容)*
 
 ### 2. Python 实战样例：解析 `iostat -xz 1` 全量磁盘多维度指标
 ```python
@@ -324,7 +415,6 @@ with open(log_file, "r", encoding="utf-8", errors="ignore") as f:
             continue
         if len(parts) >= 2 and not parts[0].isdigit() and not parts[0].startswith("avg-cpu"):
             dev = parts[0]
-            # 过滤 loop/ram 等无用虚拟设备
             if dev.startswith("loop") or dev.startswith("ram"): continue
             if current_headers and len(current_headers) >= len(parts):
                 for i, val_str in enumerate(parts[1:]):
@@ -366,22 +456,11 @@ print(json.dumps({
 }))
 ```
 
-> 💡 **海量日志 (>100MB/GB 级) 时序解析与加载速度保障体系**：
-> - **平台级通用两级缓存 (秒开 < 1ms)**：系统内置自动指纹磁盘持久化缓存（自动绑定日志文件大小、修改时间与规则版本），首次冷启动解析后，二次访问直接 **< 1ms 极速秒开**，对所有第三方及客户自定义脚本全局通用生效。
-> - **全维度预降采样缓存 (0ms 瞬间换组)**：只要脚本输出了多维度指标（如读IOPS、写IOPS、时延等），框架首次解析后自动沉淀全量预降采样缓存。用户在前端切换不同分组 Tab 时，由框架内存层以 **0.1ms 快速切片过滤返回，不再重复拉起外部脚本**。
-> - **计算下推原地剪枝 (Push-Down)**：执行引擎向脚本自动注入环境变量：
->   - `CHART_TARGET_GROUP`：支持脚本做**列投影剪枝**，只解析目标列；
->   - `CHART_START_TIME` / `CHART_END_TIME`：支持脚本在文件流扫描时做**行过滤与提前退出（Early Exit）**，后续非选定区间直接 `break`，毫秒级响应；
->   - `CHART_MAX_POINTS`：支持脚本原地抽样，输出体积恒定在 1~3MB。
-> - **平台级极值降采样 (Min-Max Bucket) 兜底**：即使脚本输出几十万点，框架在 Go 原生层微秒级压缩至 1500 点，100% 完好保留尖峰，防止前端卡死崩溃。
-> - **微内核 Go 原生插件扩展 (NativeChartParser)**：系统内置 6 大工业级 Go 原生流式时序解析引擎（`native:iostat`、`native:sar_dev`、`native:buddyinfo`、`native:vmstat`、`native:meminfo`、`native:ipcs`），多核 CPU 并行分块 Map-Reduce 流式加速，吞吐突破 **> 500MB/s**。针对特有专有超大规模高频日志，开发者亦可遵循 `NativeChartParser` 规范便捷扩展。
-> - 完整开发指南与最佳实践详见：[docs/CUSTOM_CHART_SCRIPT_GUIDE.md](docs/CUSTOM_CHART_SCRIPT_GUIDE.md)。
-
 ---
 
-## 🚀 快速上手
+## 🛠️ 编译打包与 CI/CD 自动发布
 
-### 1. 一键本地生成安装包
+### 1. 一键本地构建与生成发布包
 在开发环境或编译机执行：
 ```bash
 ./package.sh
@@ -397,63 +476,12 @@ print(json.dumps({
 ```bash
 # 1. 提交当前代码
 git add .
-git commit -m "feat: 发布 v1.0.0 正式版"
+git commit -m "feat: 发布 v1.1.1 正式版"
 git push origin main
 
 # 2. 打上版本标签并推送 (自动触发 GitHub Actions 自动构建与发布)
-git tag v1.0.0
-git push origin v1.0.0
-```
-推送后即可在 GitHub 仓库的 **Releases** 页面查看自动生成的发布包与安装说明。
-
-### 3. 目标服务器一键安装管理组件 (极简部署)
-在通用 RedHat 衍生 Linux（或 CentOS / Rocky / AlmaLinux / Ubuntu 等）目标服务器上，直接使用 `curl` 下载发布包（或将本地编译生成的包拷贝至目标机）：
-```bash
-# 步骤 1: 使用 curl 下载最新发布包 (亦可指定具体版本号如 /download/v1.0.0/...)
-curl -LO https://github.com/JayYang1991/distribute-storage-log-alalyzer/releases/latest/download/dist-log-analyzer-linux-amd64.tar.gz
-
-# (可选) 下载 SHA256 校验文件并核对完整性
-curl -LO https://github.com/JayYang1991/distribute-storage-log-alalyzer/releases/latest/download/dist-log-analyzer-linux-amd64.tar.gz.sha256
-sha256sum -c dist-log-analyzer-linux-amd64.tar.gz.sha256
-
-# 步骤 2: 解压并进入安装目录
-tar -zxvf dist-log-analyzer-linux-amd64.tar.gz
-cd dist-log-analyzer-linux-amd64
-
-# 步骤 3: 一键极简安装并启动管理组件 (默认端口 8080，无复杂命令行参数交互)
-sudo ./install.sh
-
-# 或仅按需指定基础系统参数 (如端口与数据存放根目录):
-sudo ./install.sh --port=8080 --data-dir=/opt/dist-log/data
-```
-
-安装完成后即可在浏览器打开 Web 控制台：
-- **访问地址**: `http://<服务器IP>:8080`
-- **默认管理员账号**: `admin`
-- **默认管理员密码**: `admin123`
-
-> 💡 **免安装复杂传参设计**：
-> 高可用架构模式切换 (单机 Standalone / HA Primary / HA Backup)、对端管理节点同步地址、默认网关 IP (`--gateway-ip`)、双重防脑裂仲裁开关、虚拟高可用 IP (VIP) 以及心跳超时等所有高级参数，**均已全面集成在 Web 控制台进行可视化配置**！
-> 登录 Web 控制台后，点击【集群节点与安装】->【⚙️ 高可用与网络配置】即可随时调整，点击保存立即**热生效**，无需在终端安装时指定繁杂参数或重启服务。
-
-### 4. 在 Web 界面安装业务计算节点
-1. 登录 Web 控制台，点击左侧导航【集群节点与安装】；
-2. 点击【➕ 一键安装业务组件 (SSH)】，填写目标业务服务器 IP、端口及 SSH 账号密码；
-3. 点击【开始一键安装并接入】，系统通过内置 SSH 自动完成传输与服务启动，业务节点自动向管理节点注册上线！
-4. 亦可点击【离线接入命令】，在目标机器终端粘贴运行一键脚本接入。
-
-### 5. 一键卸载与环境清理
-系统提供全自动安全卸载脚本，可自动停止与注销 Systemd 守护服务、清理运行进程并清除程序文件：
-
-```bash
-# 1. 安全卸载 (注销服务并清理程序二进制，默认安全保留历史分析数据与数据库):
-sudo ./uninstall.sh
-
-# 2. 彻底卸载 (连同数据目录 data/、用户上传的归档日志包及 SQLite 数据库一并清空):
-sudo ./uninstall.sh --purge -y
-
-# 3. 指定自定义安装目录卸载:
-sudo ./uninstall.sh --install-dir=/opt/dist-log-analyzer-manager
+git tag v1.1.1
+git push origin v1.1.1
 ```
 
 ---
@@ -468,14 +496,15 @@ sudo ./uninstall.sh --install-dir=/opt/dist-log-analyzer-manager
 │   └── analyzer/               # 主入口程序 (manager / worker / version 子命令)
 ├── internal/
 │   ├── config/                 # 系统配置管理
+│   ├── diskutil/               # 公共磁盘工具包 (UUID探测, 挂载检查, 安全动态挂载)
 │   ├── manager/                # 管理节点核心 (Web API, 调度器, 内置 SSH 远程部署器)
 │   ├── model/                  # 数据结构定义 (用户, 节点, 归档包, 规则, 诊断事件)
 │   ├── rules/                  # 故障诊断规则库与匹配引擎
 │   ├── store/                  # 纯 Go 本地数据存储与用户沙箱物理空间隔离
 │   ├── web/                    # 现代化深色响应式 Web 前端 (embed 嵌入)
-│   └── worker/                 # 业务计算节点核心 (解压缩, 全文检索, 资源上报)
+│   └── worker/                 # 业务计算节点核心 (解压缩, 全文检索, 资源上报, 磁盘守护)
 ├── scripts/
-│   ├── install.sh              # 统一安装脚本 (适配 manager 与 worker)
+│   ├── install.sh              # 统一安装脚本 (适配 manager 与 worker, 解耦 fstab)
 │   ├── uninstall.sh            # 一键安全/彻底卸载与环境清理脚本
 │   └── service.sh              # 服务管理与进程守护控制脚本
 ├── package.sh                  # 一键打包生成免依赖发布压缩包脚本
