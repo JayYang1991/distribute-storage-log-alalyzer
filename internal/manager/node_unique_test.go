@@ -385,3 +385,73 @@ func TestNodeDecommissionAndRedeploy_HeartbeatSuccess(t *testing.T) {
 	t.Logf("✔ 节点注销后重新部署/添加并成功上报心跳测试全部通过！")
 }
 
+func TestNodeLogs_ProxyAndInstallLog(t *testing.T) {
+	srv, st, token, cleanup := setupTestNodeUniqueServer(t)
+	defer cleanup()
+
+	// 1. 模拟一个带有安装日志的 Worker 节点
+	mockWorker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/worker/logs" {
+			token := r.Header.Get("X-Cluster-Token")
+			if token != "test-cluster-token" {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			_, _ = w.Write([]byte("2026-10-08 19:10:00 [Worker Proxy Test] Running ok"))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer mockWorker.Close()
+
+	// 从 mockWorker URL 中提取 IP 和端口
+	parts := strings.Split(strings.TrimPrefix(mockWorker.URL, "http://"), ":")
+	workerIP := parts[0]
+	workerPort := 0
+	if len(parts) > 1 {
+		_, _ = strings.NewReader(parts[1]).Read(nil)
+		var p int
+		for _, c := range parts[1] {
+			p = p*10 + int(c-'0')
+		}
+		workerPort = p
+	}
+
+	node := &model.Node{
+		ID:         "worker-test-logs",
+		Name:       "Worker-With-Logs",
+		IP:         workerIP,
+		Port:       workerPort,
+		Role:       "worker",
+		Status:     "online",
+		InstallLog: "[Install Trace] Format completed, worker service active",
+	}
+	_ = st.SaveNode(node)
+
+	// 2. 测试获取安装日志: GET /api/nodes/{id}/logs?type=install
+	reqInstall := httptest.NewRequest(http.MethodGet, "/api/nodes/worker-test-logs/logs?type=install", nil)
+	reqInstall.Header.Set("Authorization", "Bearer "+token)
+	recInstall := httptest.NewRecorder()
+	srv.handleNodeItem(recInstall, reqInstall)
+	if recInstall.Code != http.StatusOK {
+		t.Fatalf("expected 200 for install logs, got %d", recInstall.Code)
+	}
+	if !strings.Contains(recInstall.Body.String(), "[Install Trace]") {
+		t.Fatalf("expected install log content, got: %s", recInstall.Body.String())
+	}
+
+	// 3. 测试获取运行日志（代理到 Worker）: GET /api/nodes/{id}/logs?type=service
+	reqService := httptest.NewRequest(http.MethodGet, "/api/nodes/worker-test-logs/logs?type=service", nil)
+	reqService.Header.Set("Authorization", "Bearer "+token)
+	recService := httptest.NewRecorder()
+	srv.handleNodeItem(recService, reqService)
+	if recService.Code != http.StatusOK {
+		t.Fatalf("expected 200 for proxy service logs, got %d", recService.Code)
+	}
+	if !strings.Contains(recService.Body.String(), "[Worker Proxy Test]") {
+		t.Fatalf("expected proxy worker log output, got: %s", recService.Body.String())
+	}
+}
+
+

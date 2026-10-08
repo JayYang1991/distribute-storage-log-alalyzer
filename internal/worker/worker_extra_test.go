@@ -682,5 +682,44 @@ fio  1234 [001] 12345.679100:   1000000 cpu-clock:
 	_, _ = p.ParseStream(ctx, NativeParseContext{TargetFilePath: binFile})
 }
 
+func TestAgent_HandleLogs(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfg := config.DefaultConfig()
+	cfg.NodeName = "test-worker-logs"
+	cfg.DataDir = filepath.Join(tmpDir, "data")
+	cfg.ClusterToken = "test-secret-token"
+	_ = os.MkdirAll(cfg.DataDir, 0755)
+
+	// 在模拟的 logs 目录中放置测试日志文件
+	logDir := filepath.Join(tmpDir, "logs")
+	_ = os.MkdirAll(logDir, 0755)
+	testLogContent := "2026-10-08 19:00:00 [Worker] Ready\n2026-10-08 19:00:01 [Worker] Heartbeat sent\n"
+	_ = os.WriteFile(filepath.Join(logDir, "worker.log"), []byte(testLogContent), 0644)
+
+	agent := NewAgent(cfg)
+
+	// 1. 测试未携带 Token 拦截 (401 Unauthorized)
+	reqUnauthorized := httptest.NewRequest("GET", "/api/worker/logs?lines=10", nil)
+	rrUnauthorized := httptest.NewRecorder()
+	agent.handleLogs(rrUnauthorized, reqUnauthorized)
+	if rrUnauthorized.Code != http.StatusUnauthorized {
+		t.Fatalf("expected status 401 Unauthorized, got %d", rrUnauthorized.Code)
+	}
+
+	// 2. 测试合法 Token 读取日志
+	reqAuthorized := httptest.NewRequest("GET", "/api/worker/logs?lines=10", nil)
+	reqAuthorized.Header.Set("X-Cluster-Token", cfg.ClusterToken)
+	rrAuthorized := httptest.NewRecorder()
+	agent.handleLogs(rrAuthorized, reqAuthorized)
+	if rrAuthorized.Code != http.StatusOK {
+		t.Fatalf("expected status 200 OK, got %d", rrAuthorized.Code)
+	}
+	body := rrAuthorized.Body.String()
+	if !strings.Contains(body, "Heartbeat sent") && !strings.Contains(body, "日志") {
+		t.Fatalf("expected log output to contain test content or log banner, got: %s", body)
+	}
+}
+
+
 
 

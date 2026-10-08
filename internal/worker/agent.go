@@ -82,6 +82,7 @@ func (a *Agent) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/worker/chart/execute", a.handleChartExecute)
 	mux.HandleFunc("/api/worker/decommission", a.handleDecommission)
 	mux.HandleFunc("/api/worker/upgrade", a.handleUpgrade)
+	mux.HandleFunc("/api/worker/logs", a.handleLogs)
 
 	addr := fmt.Sprintf("%s:%d", a.cfg.ListenHost, a.cfg.Port)
 	a.server = &http.Server{
@@ -1632,6 +1633,93 @@ func getWorkerInstallBinPath() string {
 		}
 	}
 	return "/opt/dist-log-analyzer/bin/dist-log-analyzer"
+}
+
+// handleLogs 获取 Worker 实例的实时运行日志（支持 systemd journal 与本地日志文件）
+func (a *Agent) handleLogs(w http.ResponseWriter, r *http.Request) {
+	if !a.checkClusterAuth(w, r) {
+		return
+	}
+
+	linesStr := r.URL.Query().Get("lines")
+	lines := 200
+	if n, err := strconv.Atoi(linesStr); err == nil && n > 0 {
+		if n > 2000 {
+			n = 2000
+		}
+		lines = n
+	}
+
+	diskName := ""
+	if a.cfg.DiskDev != "" {
+		diskName = filepath.Base(a.cfg.DiskDev)
+	}
+
+	var logs strings.Builder
+
+	// 1. 优先尝试从 systemd journal 获取精准专属服务日志
+	svcCandidates := []string{}
+	if diskName != "" {
+		svcCandidates = append(svcCandidates, fmt.Sprintf("dist-log-worker-%s.service", diskName))
+	}
+	svcCandidates = append(svcCandidates, "dist-log-worker.service")
+
+	journalFound := false
+	for _, svc := range svcCandidates {
+		out, err := exec.Command("journalctl", "-u", svc, "-n", strconv.Itoa(lines), "--no-pager").Output()
+		if err == nil && len(bytes.TrimSpace(out)) > 0 {
+			logs.WriteString(fmt.Sprintf("# [Systemd Service: %s] 最近 %d 行运行日志:\n", svc, lines))
+			logs.Write(out)
+			journalFound = true
+			break
+		}
+	}
+
+	// 2. 若未从 journalctl 采集到，则从本地日志目录回退读取
+	if !journalFound {
+		logDirs := []string{
+			filepath.Join(filepath.Dir(a.cfg.DataDir), "logs"),
+			"/opt/dist-log-worker/logs",
+			"/opt/dist-log-analyzer/logs",
+			"./logs",
+		}
+
+		fileCandidates := []string{}
+		if diskName != "" {
+			fileCandidates = append(fileCandidates, fmt.Sprintf("worker-%s.log", diskName))
+		}
+		fileCandidates = append(fileCandidates, "worker.log", "install.log")
+
+		var targetLogFile string
+		for _, dir := range logDirs {
+			for _, fn := range fileCandidates {
+				fp := filepath.Join(dir, fn)
+				if fi, err := os.Stat(fp); err == nil && !fi.IsDir() {
+					targetLogFile = fp
+					break
+				}
+			}
+			if targetLogFile != "" {
+				break
+			}
+		}
+
+		if targetLogFile != "" {
+			out, err := exec.Command("tail", "-n", strconv.Itoa(lines), targetLogFile).Output()
+			if err == nil {
+				logs.WriteString(fmt.Sprintf("# [Log File: %s] 最近 %d 行日志:\n", targetLogFile, lines))
+				logs.Write(out)
+			} else {
+				logs.WriteString(fmt.Sprintf("读取日志文件失败: %v\n", err))
+			}
+		} else {
+			logs.WriteString(fmt.Sprintf("当前节点未检测到 systemd 守护日志或专属日志文件 (Node: %s, 端口: %d, 磁盘: %s)\n",
+				a.cfg.NodeName, a.cfg.Port, a.cfg.DiskDev))
+		}
+	}
+
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	_, _ = w.Write([]byte(logs.String()))
 }
 
 

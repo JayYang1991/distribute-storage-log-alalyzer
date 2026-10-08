@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -134,6 +135,12 @@ func (s *Server) handleNodeItem(w http.ResponseWriter, r *http.Request) {
 		var req RemoveNodeRequest
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		s.handleRemoveNode(w, r, id, req)
+		return
+	}
+
+	// 支持 GET /api/nodes/{id}/logs
+	if len(parts) >= 2 && parts[1] == "logs" && r.Method == http.MethodGet {
+		s.handleGetNodeLogs(w, r, id)
 		return
 	}
 
@@ -482,7 +489,36 @@ func (s *Server) handleDeployWorker(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = s.store.SaveNode(node)
 
-	// 异步执行远程 SSH 部署
+	// 支持客户端流式监听安装进度 (例如浏览器界面实时控制台)
+	flusher, isStream := w.(http.Flusher)
+	if isStream {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.Header().Set("Transfer-Encoding", "chunked")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.WriteHeader(http.StatusOK)
+		flusher.Flush()
+
+		flushWriter := &flushSyncWriter{w: w, f: flusher}
+		var logBuf bytes.Buffer
+		mw := io.MultiWriter(os.Stdout, &logBuf, flushWriter)
+
+		deployErr := DeployWorkerViaSSH(opts, mw)
+		node.InstallLog = logBuf.String()
+		if deployErr != nil {
+			node.Status = "failed"
+			log.Printf("[Manager] 节点 %s 远程一键部署失败: %v", opts.Host, deployErr)
+			_ = s.store.SaveNode(node)
+			fmt.Fprintf(flushWriter, "\n❌ [部署异常终止] 安装失败: %v\n", deployErr)
+		} else {
+			_ = s.store.DeleteNode(nodeID)
+			log.Printf("[Manager] 节点 %s 远程一键部署成功，各磁盘独立 Worker 实例已接管服务", opts.Host)
+			fmt.Fprintf(flushWriter, "\n✔ [部署顺利完成] 全部磁盘 Worker 实例已拉起，正在接入集群并上报状态！\n")
+		}
+		flusher.Flush()
+		return
+	}
+
+	// 降级模式：异步执行远程 SSH 部署
 	go func() {
 		var logBuf bytes.Buffer
 		mw := io.MultiWriter(os.Stdout, &logBuf)
@@ -505,6 +541,88 @@ func (s *Server) handleDeployWorker(w http.ResponseWriter, r *http.Request) {
 		"message": "远程安装任务已下发，正在进行 SSH 自动化推包与部署",
 		"node_id": nodeID,
 	})
+}
+
+type flushSyncWriter struct {
+	w io.Writer
+	f http.Flusher
+}
+
+func (fw *flushSyncWriter) Write(p []byte) (n int, err error) {
+	n, err = fw.w.Write(p)
+	if fw.f != nil {
+		fw.f.Flush()
+	}
+	return
+}
+
+// handleGetNodeLogs 提供单个业务节点的日志查看（支持查看服务实时日志或安装部署日志）
+func (s *Server) handleGetNodeLogs(w http.ResponseWriter, r *http.Request, nodeID string) {
+	targetNode, err := s.store.GetNode(nodeID)
+	if err != nil || targetNode == nil {
+		http.Error(w, "未找到指定节点", http.StatusNotFound)
+		return
+	}
+
+	logType := r.URL.Query().Get("type")
+	if logType == "" {
+		logType = "service"
+	}
+	lines := r.URL.Query().Get("lines")
+	if lines == "" {
+		lines = "200"
+	}
+
+	// 1. 若请求安装部署日志
+	if logType == "install" {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		if targetNode.InstallLog != "" {
+			_, _ = w.Write([]byte(targetNode.InstallLog))
+		} else {
+			_, _ = w.Write([]byte(fmt.Sprintf("暂无节点 [%s] 的一键部署安装过程日志（可能通过离线脚本方式接入或历史日志已归档）\n", targetNode.Name)))
+		}
+		return
+	}
+
+	// 2. 若请求服务实时运行日志
+	if targetNode.Role == "manager" {
+		// Manager 自身：尝试从本地 journalctl 读取
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		out, err := exec.Command("journalctl", "-u", "dist-log-manager.service", "-n", lines, "--no-pager").Output()
+		if err == nil && len(bytes.TrimSpace(out)) > 0 {
+			_, _ = w.Write(out)
+		} else {
+			_, _ = w.Write([]byte(fmt.Sprintf("管理节点 (Manager) 运行在进程内或未配置专用 systemd 服务: %v\n", err)))
+		}
+		return
+	}
+
+	// Worker 节点：Manager 代理请求 Worker 的 /api/worker/logs
+	workerURL := fmt.Sprintf("http://%s:%d/api/worker/logs?lines=%s", targetNode.IP, targetNode.Port, url.QueryEscape(lines))
+	req, err := http.NewRequest(http.MethodGet, workerURL, nil)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("创建代理请求失败: %v", err), http.StatusInternalServerError)
+		return
+	}
+	req.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
+
+	client := &http.Client{Timeout: 6 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		errMsg := fmt.Sprintf("无法连接业务节点 %s:%d 采集实时日志: %v\n\n[提示] 若该节点处于离线或正在启动中，请尝试切换至【安装日志】查看安装诊断记录。\n",
+			targetNode.IP, targetNode.Port, err)
+		if targetNode.InstallLog != "" {
+			errMsg += "\n================ 历史安装日志摘要 ================\n" + targetNode.InstallLog
+		}
+		_, _ = w.Write([]byte(errMsg))
+		return
+	}
+	defer resp.Body.Close()
+
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
 }
 
 // handleClusterHeartbeat Worker 心跳接收

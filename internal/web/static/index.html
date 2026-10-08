@@ -1664,6 +1664,34 @@
     </div>
   </div>
 
+  <!-- 模态框: 单个节点日志实时查看控制台 -->
+  <div class="modal-overlay" id="modal-node-log" style="z-index: 10002;">
+    <div class="modal-content" style="max-width: 860px; width: 92%;">
+      <div class="modal-header" style="display: flex; justify-content: space-between; align-items: center;">
+        <div style="display: flex; align-items: center; gap: 10px;">
+          <h3 class="modal-title" id="node-log-modal-title">📋 节点实时运行日志</h3>
+          <span id="node-log-status-badge" class="badge badge-success">在线</span>
+        </div>
+        <button class="modal-close" onclick="app.closeModal('modal-node-log')">&times;</button>
+      </div>
+      <div class="modal-body" style="padding: 16px 20px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
+          <div style="display: flex; gap: 8px;">
+            <button type="button" class="btn btn-sm btn-primary" id="btn-node-log-service" onclick="app.switchNodeLogType('service')">⚡ 服务运行日志 (最近200行)</button>
+            <button type="button" class="btn btn-sm btn-secondary" id="btn-node-log-install" onclick="app.switchNodeLogType('install')">📦 部署安装日志</button>
+          </div>
+          <div style="display: flex; gap: 8px; align-items: center;">
+            <span id="node-log-info-hint" style="font-size: 11px; color: var(--text-dim);">加载中...</span>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="app.refreshCurrentNodeLogs()">🔄 刷新</button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="app.copyCurrentNodeLogs()">📋 复制全部</button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="app.downloadCurrentNodeLogs()">⬇️ 下载</button>
+          </div>
+        </div>
+        <div class="terminal-output" id="node-log-terminal" style="height: 460px; font-size: 12px; line-height: 1.5; background: #080c14; border: 1px solid #1e293b; color: #38bdf8;">正在拉取节点日志，请稍候...</div>
+      </div>
+    </div>
+  </div>
+
   <!-- 模态框 3: 创建用户 -->
   <div class="modal-overlay" id="modal-user">
     <div class="modal-content" style="max-width: 600px;">

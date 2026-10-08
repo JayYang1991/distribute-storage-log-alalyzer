@@ -357,11 +357,13 @@
         <td>${memStr}</td>
         <td>${diskHtml}</td>
         <td>${lastHb}</td>
-        <td>
-          ${n.role !== "manager" && this.currentUser?.role === "admin" ? `
-            <button class="btn btn-sm ${isMaintenance ? 'btn-success' : 'btn-warning'}" onclick="app.toggleNodeMaintenance('${n.id}', ${!isMaintenance})" title="${isMaintenance ? '点击恢复正常上线' : '点击进入维护模式 (暂停新日志调度分配)'}">${isMaintenance ? '✅ 上线' : '🛠️ 维护'}</button>
-            <button class="btn btn-danger btn-sm" onclick="app.openRemoveNodeModal('${n.id}')">移除</button>
-          ` : '<span style="color: var(--text-dim); font-size: 11px;">核心管理节点</span>'}
+          <div style="display: flex; gap: 4px; align-items: center; flex-wrap: wrap;">
+            <button class="btn btn-secondary btn-sm" onclick="app.openNodeLogModal('${n.id}')" title="查看该节点实时运行日志与安装部署记录">📋 日志</button>
+            ${n.role !== "manager" && this.currentUser?.role === "admin" ? `
+              <button class="btn btn-sm ${isMaintenance ? 'btn-success' : 'btn-warning'}" onclick="app.toggleNodeMaintenance('${n.id}', ${!isMaintenance})" title="${isMaintenance ? '点击恢复正常上线' : '点击进入维护模式 (暂停新日志调度分配)'}">${isMaintenance ? '✅ 上线' : '🛠️ 维护'}</button>
+              <button class="btn btn-danger btn-sm" onclick="app.openRemoveNodeModal('${n.id}')">移除</button>
+            ` : (n.role === "manager" ? '<span style="color: var(--text-dim); font-size: 11px;">核心管理节点</span>' : '')}
+          </div>
         </td>
       `;
       tbody.appendChild(tr);
@@ -777,27 +779,156 @@
     term.innerText = `[1/4] 准备向目标 ${payload.host}:${payload.port} 发起 SSH 远程一键部署 (业务服务端口: ${portRangeStr})...\n` +
       `[多盘配置] 共选定 ${selectedDisks.length} 块物理硬盘: ${selectedDisks.join(', ')}\n` +
       `[架构机制] 将为各盘分别拉起独立 Worker 进程实例 (服务端口: ${portRangeStr}) 实现 I/O 隔离\n` +
-      `[2/4] 正在传输安装包并执行磁盘格式化与挂载，请稍候...\n`;
+      `[2/4] 正在建立 SSH 终端通道并实时流式推送安装包与执行磁盘格式化...\n`;
     btn.disabled = true;
 
     try {
-      const res = await this.api("/api/nodes/deploy", "POST", payload);
+      const token = localStorage.getItem("token") || "";
+      const res = await fetch("/api/nodes/deploy", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${token}`
+        },
+        body: JSON.stringify(payload)
+      });
+
       if (!res.ok) {
         const err = await res.text();
         throw new Error(err);
       }
-      term.innerText += `[3/4] 远程磁盘配置与多 Worker 实例启动指令执行成功，等待各实例注册上线...\n`;
-      
-      setTimeout(() => this.loadNodes(), 2500);
+
+      // 实时流式读取服务端标准输出与执行诊断日志 (Transfer-Encoding: chunked)
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const text = decoder.decode(value, { stream: true });
+        if (text) {
+          term.innerText += text;
+          term.scrollTop = term.scrollHeight;
+        }
+      }
+
+      term.innerText += `\n[3/4] 远程执行完毕，正在刷新节点集群状态...\n`;
+      setTimeout(() => this.loadNodes(), 2000);
       setTimeout(() => {
-        term.innerText += `[4/4] 部署完成！请关闭窗口查看节点状态与硬盘信息。\n`;
+        term.innerText += `[4/4] 部署全部完成！请查看下方节点列表。\n`;
         btn.disabled = false;
         this.loadNodes();
-      }, 5000);
+      }, 4000);
     } catch (e) {
-      term.innerText += `❌ 安装失败: ${e.message}\n`;
+      term.innerText += `\n❌ 部署失败: ${e.message}\n`;
       btn.disabled = false;
     }
+  },
+
+  // ================= 单个节点日志实时查看 =================
+  _currentNodeLogId: null,
+  _currentNodeLogType: "service",
+
+  async openNodeLogModal(nodeId) {
+    const nodes = Array.isArray(this.nodes) ? this.nodes : [];
+    const node = nodes.find(n => n && n.id === nodeId);
+    if (!node) return;
+
+    this._currentNodeLogId = nodeId;
+    this._currentNodeLogType = "service";
+
+    const titleEl = document.getElementById("node-log-modal-title");
+    const badgeEl = document.getElementById("node-log-status-badge");
+    const hintEl = document.getElementById("node-log-info-hint");
+    const term = document.getElementById("node-log-terminal");
+
+    const diskStr = node.disk_device ? ` | 💾 ${node.disk_device}` : '';
+    if (titleEl) titleEl.innerText = `📋 节点日志 - ${node.name} (${node.ip}:${node.port}${diskStr})`;
+    if (badgeEl) {
+      const isOnline = node.status === "online";
+      badgeEl.className = isOnline ? "badge badge-success" : (node.status === "disk_waiting" ? "badge badge-warning" : "badge badge-danger");
+      badgeEl.innerText = isOnline ? "在线" : (node.status === "disk_waiting" ? "磁盘未就绪" : "离线");
+    }
+    if (hintEl) hintEl.innerText = `角色: ${node.role} | 路径: ${node.mount_point || '-'}`;
+
+    this.updateNodeLogTabButtons();
+    term.innerText = "正在拉取节点日志，请稍候...";
+    this.openModal("modal-node-log");
+
+    await this.fetchCurrentNodeLogs();
+  },
+
+  updateNodeLogTabButtons() {
+    const btnSvc = document.getElementById("btn-node-log-service");
+    const btnIns = document.getElementById("btn-node-log-install");
+    if (btnSvc && btnIns) {
+      if (this._currentNodeLogType === "service") {
+        btnSvc.className = "btn btn-sm btn-primary";
+        btnIns.className = "btn btn-sm btn-secondary";
+      } else {
+        btnSvc.className = "btn btn-sm btn-secondary";
+        btnIns.className = "btn btn-sm btn-primary";
+      }
+    }
+  },
+
+  async switchNodeLogType(type) {
+    if (this._currentNodeLogType === type) return;
+    this._currentNodeLogType = type;
+    this.updateNodeLogTabButtons();
+    await this.fetchCurrentNodeLogs();
+  },
+
+  async fetchCurrentNodeLogs() {
+    if (!this._currentNodeLogId) return;
+    const term = document.getElementById("node-log-terminal");
+    term.innerText = `正在加载【${this._currentNodeLogType === 'service' ? '服务运行日志' : '部署安装日志'}】...`;
+
+    try {
+      const res = await this.api(`/api/nodes/${encodeURIComponent(this._currentNodeLogId)}/logs?type=${this._currentNodeLogType}&lines=200`);
+      if (!res.ok) {
+        throw new Error(await res.text());
+      }
+      const logText = await res.text();
+      term.innerText = logText || "(暂无日志输出)";
+      term.scrollTop = term.scrollHeight;
+    } catch (e) {
+      term.innerText = `❌ 获取日志失败: ${e.message}`;
+    }
+  },
+
+  refreshCurrentNodeLogs() {
+    return this.fetchCurrentNodeLogs();
+  },
+
+  copyCurrentNodeLogs() {
+    const term = document.getElementById("node-log-terminal");
+    if (!term || !term.innerText) return;
+    navigator.clipboard.writeText(term.innerText).then(() => {
+      alert("✔ 日志已复制到剪贴板");
+    }).catch(() => {
+      const ta = document.createElement("textarea");
+      ta.value = term.innerText;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+      alert("✔ 日志已复制到剪贴板");
+    });
+  },
+
+  downloadCurrentNodeLogs() {
+    const term = document.getElementById("node-log-terminal");
+    if (!term || !term.innerText) return;
+    const blob = new Blob([term.innerText], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${this._currentNodeLogId || 'worker'}_${this._currentNodeLogType}_${new Date().toISOString().slice(0,10)}.log`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
   },
 
   openRemoveNodeModal(id) {
