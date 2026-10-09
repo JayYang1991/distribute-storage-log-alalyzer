@@ -15,7 +15,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"dist-log-analyzer/internal/indexer"
@@ -217,25 +216,15 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 		}
 	}
 
-	// 2. 流式生产-消费派发与全局并发原子预算控制
+	// 2. 流式生产-消费派发与全局并发控制
 	searchCtx, cancelSearch := context.WithCancel(ctx)
 	defer cancelSearch()
 
 	isSingleFileSearch := q.FilePath != ""
-	limitHits := maxCollectedHits
-	limitPerFile := maxPerFileHits
-	if isSingleFileSearch {
-		// 单文件专属搜索时，彻底解除上限截断（0 代表不限制），全文件 100% 完整扫描不遗漏任何日志行
-		// 配合 10 分钟内存缓存与轻量分页切片返回，兼顾海量命中与零毫秒级翻页
-		limitHits = 0
-		limitPerFile = 0
-	}
-
+	// 全包检索与单文件检索均解除 5000 条硬编码截断限制（0 代表不设限制），实现 100% 完整扫描全包日志
+	// 配合内存短期 LRU 缓存与分页切片返回，兼顾海量命中完整性与 0ms 翻页速度
 	taskChan := make(chan searchTask, 256)
-	var remainingHits atomic.Int64
-	if !isSingleFileSearch {
-		remainingHits.Store(int64(limitHits))
-	}
+
 
 	// 生产者协程边遍历边投递，遭遇上下文取消或全局熔断时立即终止遍历
 	go func() {
@@ -293,21 +282,7 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 				if searchCtx.Err() != nil {
 					return
 				}
-				var allocHits int
-				if !isSingleFileSearch {
-					curRemain := remainingHits.Load()
-					if curRemain <= 0 {
-						cancelSearch()
-						return
-					}
-					allocHits = int(curRemain)
-					if allocHits > limitPerFile {
-						allocHits = limitPerFile
-					}
-				} else {
-					allocHits = 0 // 0 代表无上限全量检索
-				}
-
+				allocHits := 0 // 0 代表无上限全量检索，100% 完整扫描全包日志
 				var hits []model.SearchHit
 				fi, statErr := os.Stat(t.fullPath)
 				if statErr == nil && fi.Size() >= largeFileParallelThreshold {
@@ -325,11 +300,6 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 					}
 					allMatchedHits = append(allMatchedHits, hits...)
 					mu.Unlock()
-
-					// 扣除原子配额，若耗尽则级联熔断所有 Worker 及 WalkDir 生产者 (单文件搜索不扣减熔断)
-					if !isSingleFileSearch && remainingHits.Add(-int64(len(hits))) <= 0 {
-						cancelSearch()
-					}
 				}
 			}
 		}()
@@ -347,9 +317,6 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 		}
 		return allMatchedHits[i].LineNumber < allMatchedHits[j].LineNumber
 	})
-	if limitHits > 0 && len(allMatchedHits) > limitHits {
-		allMatchedHits = allMatchedHits[:limitHits]
-	}
 
 	if len(allMatchedHits) == 0 && len(fileSummaryMap) == 0 {
 		resp.CostMS = time.Since(start).Milliseconds()
@@ -371,8 +338,8 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 	// 4. 构建时序频次直方图、提取 TraceID 与多维分面
 	hist, traces, facets := buildSearchHistogramAndFacets(allMatchedHits)
 
-	// 写入短期缓存 (单文件专属搜索缓存 10 分钟，常规全局检索缓存 60 秒)
-	cacheTTL := 60 * time.Second
+	// 写入短期缓存 (全包检索缓存 5 分钟，单文件专属搜索缓存 10 分钟，支持用户连续下拉翻页极速响应)
+	cacheTTL := 5 * time.Minute
 	if isSingleFileSearch {
 		cacheTTL = 10 * time.Minute
 	}

@@ -2084,7 +2084,7 @@
             </div>
 
             <!-- 内嵌全包全局检索视图容器 -->
-            <div class="file-viewer-content viewer-search-wrapper" id="viewer-search-view" style="display: none; overflow-y: auto;">
+            <div class="file-viewer-content viewer-search-wrapper" id="viewer-search-view" style="display: none; overflow-y: auto;" onscroll="app.onSearchScroll()">
               <div class="viewer-search-hero-bar">
                 <form id="form-viewer-archive-search" onsubmit="event.preventDefault(); app.doSearch();">
                   <div class="viewer-search-form-grid">
@@ -2162,7 +2162,7 @@
                         <span style="color: var(--text-dim); margin-left: 8px;">💡 点击柱状条可聚焦缩放该时段</span>
                       </div>
                     </div>
-                    <div id="search-histogram-chart" style="height: 100px; width: 100%; position: relative;"></div>
+                    <div id="search-histogram-chart" style="height: 115px; width: 100%; position: relative;"></div>
                     <div id="search-trace-chips" style="display: none; margin-top: 10px; padding-top: 8px; border-top: 1px dashed rgba(255,255,255,0.1); font-size: 12px;">
                       <span style="color: var(--text-muted); font-weight: 500;">🔗 自动识别到分布式调用链路 TraceID (点击一键穿透下钻):</span>
                       <div id="search-trace-list" style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px;"></div>
@@ -2170,6 +2170,8 @@
                   </div>
 
                   <div id="search-hits-container"></div>
+                  <!-- 流式触底自动翻页加载哨兵 -->
+                  <div id="search-scroll-sentinel" style="display: none; padding: 14px; text-align: center; color: var(--text-dim); font-size: 12px;"></div>
                   <div id="search-pagination" style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px;"></div>
                 </div>
               </div>

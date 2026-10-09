@@ -671,3 +671,95 @@ func TestSingleFileUnlimitedSearchAndPagination(t *testing.T) {
 		t.Errorf("最后一页末项预期行号 %d，实际: %d", totalTargetHits, resp13.Hits[999].LineNumber)
 	}
 }
+
+func TestSearchLogsGlobalArchiveUnlimitedHits(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "search_unlimited_test_*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	// 创建 4 个日志文件，每个文件包含 3,000 条匹配行，总共 12,000 条命中 (原上限为 5,000 条)
+	totalFiles := 4
+	linesPerFile := 3000
+	expectedTotalHits := totalFiles * linesPerFile // 12,000
+
+	for i := 0; i < totalFiles; i++ {
+		filePath := filepath.Join(tempDir, fmt.Sprintf("cluster_node_%d.log", i))
+		f, err := os.Create(filePath)
+		if err != nil {
+			t.Fatalf("创建测试文件失败: %v", err)
+		}
+		w := bufio.NewWriterSize(f, 64*1024)
+		for j := 1; j <= linesPerFile; j++ {
+			fmt.Fprintf(w, "[2026-10-09 10:%02d:%02d.000] [ERROR] node=%d disk_slow_heartbeat req_id=REQ_%d_%d\n",
+				(j/60)%60, j%60, i, i, j)
+		}
+		w.Flush()
+		f.Close()
+	}
+
+	// 1. 全包检索（FilePath 为空），请求第 1 页，每页 50 条
+	query := &model.SearchQuery{
+		ArchiveID:    "archive_unlimited",
+		Keyword:      "disk_slow_heartbeat",
+		Page:         1,
+		PageSize:     50,
+		ContextLines: 0,
+	}
+
+	resp, err := SearchLogsContext(context.Background(), tempDir, query)
+	if err != nil {
+		t.Fatalf("全包全量检索执行失败: %v", err)
+	}
+
+	if resp.TotalHits != int64(expectedTotalHits) {
+		t.Fatalf("全包检索总命中数期望 %d，实际得到: %d (不应被旧 5000 限制截断)", expectedTotalHits, resp.TotalHits)
+	}
+
+	if len(resp.Hits) != 50 {
+		t.Fatalf("第 1 页预期返回 50 条，实际得到: %d", len(resp.Hits))
+	}
+
+	if len(resp.FileSummaries) != totalFiles {
+		t.Fatalf("预期 4 个文件摘要全部完整保留，实际得到: %d", len(resp.FileSummaries))
+	}
+
+	for _, fs := range resp.FileSummaries {
+		if fs.TotalHits != int64(linesPerFile) {
+			t.Errorf("文件 %s 命中数期望 %d，实际: %d", fs.FilePath, linesPerFile, fs.TotalHits)
+		}
+	}
+
+	// 2. 验证时序直方图覆盖全量 12,000 条
+	var histTotal int64 = 0
+	for _, b := range resp.Histogram {
+		histTotal += b.TotalCount
+	}
+	if histTotal != int64(expectedTotalHits) {
+		t.Errorf("时序直方图总数期望 %d，实际: %d", expectedTotalHits, histTotal)
+	}
+
+	// 3. 验证翻页缓存有效性 (第 100 页，偏移量 4950~5000，跨过旧 5000 阈值)
+	queryPage100 := &model.SearchQuery{
+		ArchiveID:    "archive_unlimited",
+		Keyword:      "disk_slow_heartbeat",
+		Page:         100,
+		PageSize:     50,
+		ContextLines: 0,
+	}
+	respPage100, err := SearchLogsContext(context.Background(), tempDir, queryPage100)
+	if err != nil {
+		t.Fatalf("全包检索翻页失败: %v", err)
+	}
+	if respPage100.TotalHits != int64(expectedTotalHits) {
+		t.Errorf("翻页 TotalHits 期望 %d，实际: %d", expectedTotalHits, respPage100.TotalHits)
+	}
+	if len(respPage100.Hits) != 50 {
+		t.Fatalf("第 100 页预期返回 50 条，实际得到: %d", len(respPage100.Hits))
+	}
+	if respPage100.CostMS > 50 {
+		t.Logf("缓存切片翻页耗时 %d ms (预期近乎 0ms)", respPage100.CostMS)
+	}
+}
+

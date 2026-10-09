@@ -16,7 +16,26 @@
     });
   },
 
-  async doSearch(page = 1) {
+  // 检索全局状态（支撑无限滚动流式加载与触底自动翻页）
+  searchState: {
+    archiveID: "",
+    keyword: "",
+    level: "ALL",
+    filePath: "",
+    isRegex: false,
+    caseSensitive: false,
+    wholeWord: false,
+    contextLines: 2,
+    currentPage: 1,
+    pageSize: 50,
+    totalHits: 0,
+    renderedCount: 0,
+    isLoadingMore: false,
+    hasMore: false,
+  },
+  _searchScrollTicking: false,
+
+  async doSearch(page = 1, append = false) {
     const sel = document.getElementById("search-archive-select");
     const archiveID = (this.currentViewingArchiveID) || (sel ? sel.value : "");
     if (!archiveID) {
@@ -33,13 +52,42 @@
     const contextLines = parseInt(document.getElementById("search-context-lines").value, 10);
 
     const btn = document.getElementById("btn-exec-search");
-    if (btn) {
-      btn.disabled = true;
-      btn.innerText = "检索中...";
-    }
-
     const resCard = document.getElementById("search-results-card");
     const hitsContainer = document.getElementById("search-hits-container");
+    const sentinel = document.getElementById("search-scroll-sentinel");
+
+    if (!append) {
+      if (btn) {
+        btn.disabled = true;
+        btn.innerText = "检索中...";
+      }
+      this.searchState = {
+        archiveID,
+        keyword,
+        level,
+        filePath,
+        isRegex,
+        caseSensitive,
+        wholeWord,
+        contextLines,
+        currentPage: 1,
+        pageSize: 50,
+        totalHits: 0,
+        renderedCount: 0,
+        isLoadingMore: false,
+        hasMore: false,
+      };
+      if (sentinel) {
+        sentinel.style.display = "none";
+        sentinel.innerHTML = "";
+      }
+    } else {
+      this.searchState.isLoadingMore = true;
+      if (sentinel) {
+        sentinel.style.display = "block";
+        sentinel.innerHTML = `<span class="spinner-border spinner-border-sm" style="margin-right: 6px;"></span>正在自动加载第 ${page} 页结果...`;
+      }
+    }
 
     try {
       const res = await this.api("/api/search", "POST", {
@@ -63,24 +111,98 @@
       if (resCard) resCard.style.display = "block";
       const costBadge = document.getElementById("search-cost-badge");
       if (costBadge) costBadge.innerText = `耗时 ${data.cost_ms} ms`;
-      const titleBadge = document.getElementById("search-result-title");
-      if (titleBadge) titleBadge.innerText = `全包检索结果 (共 ${data.total_hits.toLocaleString()} 处匹配)`;
 
-      if (keyword) {
+      this.searchState.totalHits = data.total_hits || 0;
+      this.searchState.currentPage = page;
+      const hits = data.hits || [];
+      this.searchState.renderedCount = append ? (this.searchState.renderedCount + hits.length) : hits.length;
+      this.searchState.hasMore = this.searchState.renderedCount < this.searchState.totalHits;
+
+      const titleBadge = document.getElementById("search-result-title");
+      if (titleBadge) {
+        if (this.searchState.totalHits > 50) {
+          titleBadge.innerText = `全包检索结果 (共 ${this.searchState.totalHits.toLocaleString()} 处匹配，已呈现 ${this.searchState.renderedCount.toLocaleString()} 条)`;
+        } else {
+          titleBadge.innerText = `全包检索结果 (共 ${this.searchState.totalHits.toLocaleString()} 处匹配)`;
+        }
+      }
+
+      if (!append && keyword) {
         this.saveRecentSearch(keyword);
       }
 
-      this.renderSearchHistogram(data.histogram, data.extracted_traces);
-      this.renderSearchHits(data.hits, keyword, isRegex, caseSensitive, wholeWord);
-      this.renderSearchPagination(data.total_hits, page, 50);
+      if (!append) {
+        this.renderSearchHistogram(data.histogram, data.extracted_traces);
+        this.renderSearchHits(hits, keyword, isRegex, caseSensitive, wholeWord, false);
+      } else {
+        this.renderSearchHits(hits, keyword, isRegex, caseSensitive, wholeWord, true);
+      }
+
+      this.updateSearchSentinel();
+      this.renderSearchPagination(this.searchState.totalHits, page, 50);
     } catch (e) {
       this.toastError("检索失败: " + e.message);
+      if (sentinel) {
+        sentinel.style.display = "block";
+        sentinel.innerHTML = `<span style="color: var(--danger);">加载失败: ${this.escape(e.message)}</span>`;
+      }
     } finally {
-      if (btn) {
+      this.searchState.isLoadingMore = false;
+      if (btn && !append) {
         btn.disabled = false;
         btn.innerText = "🔎 执行全包检索";
       }
     }
+  },
+
+  updateSearchSentinel() {
+    const sentinel = document.getElementById("search-scroll-sentinel");
+    if (!sentinel) return;
+    if (this.searchState.totalHits === 0) {
+      sentinel.style.display = "none";
+      return;
+    }
+    sentinel.style.display = "block";
+    if (this.searchState.hasMore) {
+      sentinel.innerHTML = `
+        <div style="display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--text-dim); cursor: pointer;" onclick="app.loadNextSearchPage()">
+          <span>🔽 向下滚动自动翻页，或点击直接加载下一批 (第 ${this.searchState.currentPage + 1} 页)</span>
+        </div>
+      `;
+    } else {
+      sentinel.innerHTML = `
+        <div style="color: var(--text-muted); font-size: 11.5px; padding: 4px 0;">
+          ✔ 已完整加载全部 ${this.searchState.totalHits.toLocaleString()} 处匹配结果
+        </div>
+      `;
+    }
+  },
+
+  onSearchScroll() {
+    if (this._searchScrollTicking) return;
+    this._searchScrollTicking = true;
+    requestAnimationFrame(() => {
+      this._searchScrollTicking = false;
+      this.handleSearchScroll();
+    });
+  },
+
+  handleSearchScroll() {
+    const view = document.getElementById("viewer-search-view");
+    if (!view || !this.searchState) return;
+    if (!this.searchState.hasMore || this.searchState.isLoadingMore) return;
+
+    const { scrollTop, clientHeight, scrollHeight } = view;
+    // 离底部小于 450px 时提前预加载下一批，实现无缝连贯滚动
+    if (scrollHeight - (scrollTop + clientHeight) < 450) {
+      this.loadNextSearchPage();
+    }
+  },
+
+  loadNextSearchPage() {
+    if (!this.searchState || !this.searchState.hasMore || this.searchState.isLoadingMore) return;
+    const nextPage = this.searchState.currentPage + 1;
+    this.doSearch(nextPage, true);
   },
 
   renderSearchHistogram(histogram, traces) {
@@ -101,22 +223,58 @@
       if (b.total_count > maxCount) maxCount = b.total_count;
     });
 
-    let barsHtml = `<div style="display: flex; align-items: flex-end; width: 100%; height: 80px; gap: 3px; padding-bottom: 20px; box-sizing: border-box; position: relative;">`;
+    const totalBuckets = histogram.length;
+    // 动态确定刻度标签显示步长，确保展示 4~5 个关键时间点且每个点有充裕宽度排版年月日
+    const labelStep = totalBuckets <= 4 ? 1 : Math.max(1, Math.floor((totalBuckets - 1) / 4));
+
+    let barsHtml = `<div style="display: flex; align-items: flex-end; width: 100%; height: 110px; gap: 3px; padding-bottom: 35px; box-sizing: border-box; position: relative;">`;
 
     histogram.forEach((b, i) => {
       const heightPercent = Math.max(8, Math.round((b.total_count / maxCount) * 100));
-      const timeShort = b.timestamp.length >= 16 ? b.timestamp.substring(11, 16) : b.timestamp;
+      
+      // 提取完整的年月日 (YYYY-MM-DD) 与具体时间 (HH:mm)
+      let datePart = "";
+      let timePart = "";
+      if (b.timestamp && b.timestamp.length >= 10) {
+        datePart = b.timestamp.substring(0, 10);
+        if (b.timestamp.length >= 16) {
+          timePart = b.timestamp.substring(11, 16);
+        } else if (b.timestamp.length > 10) {
+          timePart = b.timestamp.substring(11);
+        }
+      } else {
+        datePart = b.timestamp || "";
+      }
+
+      // 是否在当前柱子下方渲染刻度标签 (首个、按步长间隔、以及最后一个)
+      const shouldShowLabel = (i === 0) || (i % labelStep === 0 && i < totalBuckets - 1) || (i === totalBuckets - 1 && (totalBuckets - 1) % labelStep !== 0);
+
+      let labelTransform = "translateX(-50%)";
+      let labelLeft = "50%";
+      if (i === 0) {
+        labelTransform = "translateX(0)";
+        labelLeft = "0";
+      } else if (i === totalBuckets - 1) {
+        labelTransform = "translateX(-100%)";
+        labelLeft = "100%";
+      }
+
       barsHtml += `
         <div style="flex: 1; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; position: relative; cursor: pointer;" 
-             title="时间: ${b.timestamp}\n总计: ${b.total_count} 条\nFATAL: ${b.fatal_count} | ERROR: ${b.error_count} | WARN: ${b.warn_count} | INFO: ${b.info_count}\n点击快速聚焦" 
+             title="📅 时间: ${b.timestamp}\n📊 总计: ${b.total_count} 条\n🔴 FATAL: ${b.fatal_count} | 🟠 ERROR: ${b.error_count} | 🟡 WARN: ${b.warn_count} | 🔵 INFO: ${b.info_count}\n💡 点击快速聚焦此波峰时段" 
              onclick="app.zoomHistogram('${b.timestamp}')">
-          <div style="width: 100%; height: ${heightPercent}%; display: flex; flex-direction: column; border-radius: 2px; overflow: hidden; background: #334155;">
+          <div style="width: 100%; height: ${heightPercent}%; display: flex; flex-direction: column; border-radius: 2px; overflow: hidden; background: #334155; transition: opacity 0.15s;" onmouseover="this.style.opacity='0.8'" onmouseout="this.style.opacity='1'">
             ${b.fatal_count > 0 ? `<div style="height: ${(b.fatal_count / b.total_count)*100}%; background: #ef4444;"></div>` : ''}
             ${b.error_count > 0 ? `<div style="height: ${(b.error_count / b.total_count)*100}%; background: #f59e0b;"></div>` : ''}
             ${b.warn_count > 0 ? `<div style="height: ${(b.warn_count / b.total_count)*100}%; background: #fbbf24;"></div>` : ''}
             ${b.info_count > 0 ? `<div style="height: ${(b.info_count / b.total_count)*100}%; background: #38bdf8;"></div>` : ''}
           </div>
-          ${i % Math.ceil(histogram.length / 6) === 0 ? `<span style="position: absolute; bottom: 0; left: 0; font-size: 10px; color: var(--text-dim); white-space: nowrap;">${timeShort}</span>` : ''}
+          ${shouldShowLabel ? `
+            <div style="position: absolute; bottom: 0; left: ${labelLeft}; transform: ${labelTransform}; font-size: 10px; line-height: 1.25; color: var(--text-dim); text-align: center; white-space: nowrap; pointer-events: none; padding-top: 4px;">
+              <div style="color: var(--text-main); font-weight: 500; font-family: monospace;">${this.escape(datePart)}</div>
+              ${timePart ? `<div style="color: var(--text-muted); font-size: 9.5px; font-family: monospace;">${this.escape(timePart)}</div>` : ''}
+            </div>
+          ` : ''}
         </div>
       `;
     });
@@ -159,15 +317,22 @@
     }
   },
 
-  renderSearchHits(hits, keyword, isRegex = false, caseSensitive = false, wholeWord = false) {
+  renderSearchHits(hits, keyword, isRegex = false, caseSensitive = false, wholeWord = false, append = false) {
     const container = document.getElementById("search-hits-container");
-    container.innerHTML = "";
+    if (!container) return;
+
+    if (!append) {
+      container.innerHTML = "";
+    }
 
     if (!hits || hits.length === 0) {
-      container.innerHTML = `<p style="text-align: center; color: var(--text-dim); padding: 30px;">未匹配到符合条件的日志行</p>`;
+      if (!append) {
+        container.innerHTML = `<p style="text-align: center; color: var(--text-dim); padding: 30px;">未匹配到符合条件的日志行</p>`;
+      }
       return;
     }
 
+    const frag = document.createDocumentFragment();
     hits.forEach(h => {
       const div = document.createElement("div");
       div.className = "search-hit-item";
@@ -215,8 +380,9 @@
         </div>
         ${ctxHtml}
       `;
-      container.appendChild(div);
+      frag.appendChild(div);
     });
+    container.appendChild(frag);
   },
 
   renderSearchPagination(totalHits, currentPage, pageSize = 50) {
@@ -229,10 +395,19 @@
     }
 
     container.innerHTML = `
-      <div style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-dim);">
-        <span>第 ${currentPage} / ${totalPages} 页</span>
-        <button class="btn btn-secondary btn-xs" ${currentPage <= 1 ? 'disabled' : ''} onclick="app.doSearch(${currentPage - 1})">◀ 上一页</button>
-        <button class="btn btn-secondary btn-xs" ${currentPage >= totalPages ? 'disabled' : ''} onclick="app.doSearch(${currentPage + 1})">下一页 ▶</button>
+      <div style="display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 12px; font-size: 12px; color: var(--text-dim); padding-top: 8px; border-top: 1px solid rgba(255, 255, 255, 0.06);">
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <span>当前已加载至第 <b>${currentPage}</b> / ${totalPages} 页</span>
+          <span style="color: var(--text-muted); font-size: 11px;">(已呈现 ${this.searchState ? this.searchState.renderedCount.toLocaleString() : 0} / ${totalHits.toLocaleString()} 条)</span>
+        </div>
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <button class="btn btn-secondary btn-xs" onclick="document.getElementById('viewer-search-view')?.scrollTo({top: 0, behavior: 'smooth'})" title="平滑滚动回到顶部">⬆ 回到顶部</button>
+          ${currentPage < totalPages ? `
+            <button class="btn btn-primary btn-xs" onclick="app.loadNextSearchPage()">加载下一批 (第 ${currentPage + 1} 页) ▶</button>
+          ` : `
+            <span class="badge badge-success" style="font-size: 11px;">已加载到底</span>
+          `}
+        </div>
       </div>
     `;
   },
