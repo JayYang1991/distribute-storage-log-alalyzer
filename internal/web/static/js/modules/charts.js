@@ -2783,6 +2783,19 @@ print(json.dumps(result))
     const minVal = heatmap.quantiles && heatmap.quantiles.min ? (heatmap.quantiles.min[col] || 0) : 0;
     const cs = heatmap.core_summaries ? heatmap.core_summaries[origCoreIdx] : null;
 
+    // 动态提取当前时间采样点/桶内贡献最高值的具体设备或核心
+    let maxCoreName = "";
+    if (heatmap.matrix && heatmap.cores && heatmap.cores.length > 0) {
+      let curPeak = -1;
+      for (let i = 0; i < heatmap.cores.length; i++) {
+        const rowData = heatmap.matrix[i];
+        if (rowData && rowData[col] !== undefined && rowData[col] > curPeak) {
+          curPeak = rowData[col];
+          maxCoreName = heatmap.cores[i];
+        }
+      }
+    }
+
     const timeEl = document.getElementById("chart-tooltip-time");
     if (timeEl) {
       timeEl.innerHTML = `<span style="color: #38bdf8; font-family: monospace; font-weight: 700; font-size: 13px;">${this.escape(coreName)}</span> <span style="font-size: 11px; color: var(--text-dim); margin-left: 4px;">(#${origCoreIdx})</span> <span style="color: var(--text-dim); font-size: 11px; margin-left: 8px;">${this.escape(timeStr)}</span>`;
@@ -2945,9 +2958,12 @@ print(json.dumps(result))
         ` : ''}
         ${stackedBarHtml}
         <div style="background: rgba(0,0,0,0.35); border-radius: 6px; padding: 6px 10px; font-size: 11px; margin-bottom: 8px; border: 1px solid rgba(255,255,255,0.05);">
-          <div style="color: #94a3b8; font-weight: 600; margin-bottom: 4px;">🌐 当前采样点 · ${ds ? '全盘' : '全核'}横向同侪分布:</div>
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+            <span style="color: #94a3b8; font-weight: 600;">🌐 当前采样点 · ${ds ? '全盘' : '全核'}横向同侪分布:</span>
+            ${maxCoreName ? `<span style="font-size: 10px; color: #38bdf8; font-family: monospace;" title="该采样区间内峰值由此设备产生">👑 峰值盘: ${this.escape(maxCoreName)}</span>` : ''}
+          </div>
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 4px; font-family: monospace;">
-            <div title="当前时间切片下所有设备中的同侪最高值">同侪最高 (Max): <strong style="color: #ef4444;">${maxVal.toFixed(1)}${valUnit}</strong></div>
+            <div title="当前时间桶采样区间下所有设备中的同侪最高值">同侪最高 (Max): <strong style="color: #ef4444;">${maxVal.toFixed(1)}${valUnit}</strong>${maxCoreName ? ` <span style="font-size: 9px; color: #94a3b8;">(${this.escape(maxCoreName)})</span>` : ''}</div>
             <div title="当前时间切片下 95% 设备处于该值以下">P95 分位: <strong style="color: #f59e0b;">${p95Val.toFixed(1)}${valUnit}</strong></div>
             <div title="当前时间切片下所有设备的平均值">全盘均值 (Avg): <strong style="color: #38bdf8;">${avgVal.toFixed(1)}${valUnit}</strong></div>
             <div title="当前时间切片下所有设备中的同侪最低值">同侪最低 (Min): <strong style="color: #94a3b8;">${minVal.toFixed(1)}${valUnit}</strong></div>
