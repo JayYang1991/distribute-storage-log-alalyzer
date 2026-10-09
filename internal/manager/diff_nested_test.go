@@ -1,8 +1,14 @@
 package manager
 
 import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -221,4 +227,82 @@ func TestCompareArchiveScopes_IntraArchiveNested(t *testing.T) {
 		t.Errorf("深层目录文件数对齐统计错误: A=%d, B=%d", reportDeep.TotalFilesA, reportDeep.TotalFilesB)
 	}
 	t.Logf("✔ 逐层下钻深度子包差分测试通过! 文件数: %d vs %d, 模式数: %d", reportDeep.TotalFilesA, reportDeep.TotalFilesB, len(reportDeep.NewTemplates))
+
+	// 3. 验证带有顶层单层包裹目录 (Single Wrapper Dir) 的穿透差分对比
+	extractDirWrapper := filepath.Join(tempDataDir, "extracted", "arc_wrapper_test")
+	wrappedSubA := filepath.Join(extractDirWrapper, "sosreport-cluster-root", "node-01", "logs")
+	wrappedSubB := filepath.Join(extractDirWrapper, "sosreport-cluster-root", "node-02", "logs")
+	_ = os.MkdirAll(wrappedSubA, 0755)
+	_ = os.MkdirAll(wrappedSubB, 0755)
+	_ = os.WriteFile(filepath.Join(wrappedSubA, "daemon.log"), []byte("2026-09-13 10:00:00 [INF] daemon ok\n"), 0644)
+	_ = os.WriteFile(filepath.Join(wrappedSubB, "daemon.log"), []byte("2026-09-13 10:00:00 [ERR] daemon failed\n"), 0644)
+
+	arcWrapper := &model.LogArchive{
+		ID:          "arc_wrapper_test",
+		Filename:    "sosreport-wrapped.tar.gz",
+		ExtractPath: extractDirWrapper,
+		Status:      "ready",
+		UploadTime:  time.Now(),
+		Username:    "admin",
+	}
+	_ = st.SaveArchive(arcWrapper)
+
+	// 测试：前端传入不带包装前缀的子路径 node-01 vs node-02
+	reportWrapped, err := server.CompareArchiveScopes("arc_wrapper_test", "node-01", "arc_wrapper_test", "node-02")
+	if err != nil {
+		t.Fatalf("包裹目录单层穿透对比失败: %v", err)
+	}
+	if reportWrapped.TotalFilesA != 1 || reportWrapped.TotalFilesB != 1 {
+		t.Errorf("包裹目录单层穿透文件数错误: A=%d, B=%d (预期各为 1)", reportWrapped.TotalFilesA, reportWrapped.TotalFilesB)
+	}
+	t.Logf("✔ 包裹目录单层穿透子包差分测试通过! 文件数: %d vs %d", reportWrapped.TotalFilesA, reportWrapped.TotalFilesB)
+
+	// 4. 验证分布式 Worker 存储节点上的同包多子目录差分对比
+	mockWorker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/worker/storage/files") {
+			remoteFiles := []*model.LogFileItem{
+				{RelativePath: "worker-node-1/app.log", Size: 1024, IsDirectory: false},
+				{RelativePath: "worker-node-1/sys.log", Size: 2048, IsDirectory: false},
+				{RelativePath: "worker-node-2/app.log", Size: 1024, IsDirectory: false},
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(remoteFiles)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/worker/storage/download-file") {
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write([]byte("2026-09-13 10:00:00 [INFO] remote worker log entry\n"))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer mockWorker.Close()
+
+	u, _ := url.Parse(mockWorker.URL)
+	port := 80
+	if p := u.Port(); p != "" {
+		fmt.Sscanf(p, "%d", &port)
+	}
+
+	arcRemote := &model.LogArchive{
+		ID:              "arc_remote_intra_test",
+		Filename:        "remote-cluster.tar.gz",
+		ExtractPath:     "/remote/worker/extracted/remote-cluster",
+		StorageNodeID:   "worker-01",
+		StorageNodeIP:   u.Hostname(),
+		StorageNodePort: port,
+		Status:          "ready",
+		UploadTime:      time.Now(),
+		Username:        "admin",
+	}
+	_ = st.SaveArchive(arcRemote)
+
+	reportRemote, err := server.CompareArchiveScopes("arc_remote_intra_test", "worker-node-1", "arc_remote_intra_test", "worker-node-2")
+	if err != nil {
+		t.Fatalf("分布式 Worker 存储同包子包对比失败: %v", err)
+	}
+	if reportRemote.TotalFilesA != 2 || reportRemote.TotalFilesB != 1 {
+		t.Errorf("分布式 Worker 存储文件数统计错误: A=%d, B=%d (预期 2 vs 1)", reportRemote.TotalFilesA, reportRemote.TotalFilesB)
+	}
+	t.Logf("✔ 分布式 Worker 存储同包子包差分测试通过! 文件数: %d vs %d", reportRemote.TotalFilesA, reportRemote.TotalFilesB)
 }

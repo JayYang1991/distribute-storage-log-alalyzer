@@ -1100,63 +1100,95 @@
                   <div id="diff-parent-preview" class="diff-selection-card" style="display: none;"></div>
                 </div>
                 <div id="diff-sub-archives-box">
+                  <!-- 提示栏与辅助工具条 -->
+                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
+                    <div id="diff-sub-hint" style="font-size: 12px; color: var(--text-dim);"></div>
+                    <div style="display: flex; gap: 8px;">
+                      <button type="button" class="btn btn-secondary btn-xs" id="btn-diff-sub-swap" onclick="app.swapDiffSubSides()" title="快速互换对比基准 A 与待测 B 的选定子包" style="display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px; font-size: 11.5px; border-color: rgba(56, 189, 248, 0.4); color: #38bdf8;">
+                        ⇄ 对调 A / B
+                      </button>
+                    </div>
+                  </div>
+
                   <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 20px; margin-bottom: 16px;">
-                    <!-- A 方逐层下钻选择器 -->
+                    <!-- A 方现代极简复合选择器 -->
                     <div class="form-group" style="margin-bottom: 0; display: flex; flex-direction: column; gap: 6px;">
                       <div style="display: flex; justify-content: space-between; align-items: center;">
                         <label class="form-label" style="font-weight: 600; color: #34d399; margin-bottom: 0;">📗 基准内部子包 / 正常节点 A *</label>
-                        <button class="btn btn-secondary btn-xs" id="btn-reset-cascade-a" onclick="app.resetDiffSubCascade('a')" title="重置回到第 1 层目录重新选择" style="display: none; padding: 2px 6px; font-size: 11px;">↩ 重选</button>
+                        <span id="diff-sub-count-a" style="font-size: 11px; color: #34d399;"></span>
                       </div>
-                      <!-- A 快速搜索子包/节点/路径输入框 -->
-                      <div style="position: relative;">
-                        <input type="text" class="form-control form-control-sm" id="diff-sub-search-a" placeholder="🔍 快速搜索子包/节点路径 (输入关键字直接匹配)..." oninput="app.onDiffSubSearchInput('a', this.value)" onfocus="app.onDiffSubSearchFocus('a')" style="font-family: monospace; font-size: 12px; padding-left: 28px;">
-                        <span style="position: absolute; left: 8px; top: 50%; transform: translateY(-50%); font-size: 12px; color: var(--text-dim); pointer-events: none;">🔍</span>
-                        <button type="button" id="btn-clear-sub-search-a" onclick="app.clearDiffSubSearch('a')" style="display: none; position: absolute; right: 8px; top: 50%; transform: translateY(-50%); background: none; border: none; color: var(--text-dim); cursor: pointer; font-size: 14px;">&times;</button>
-                        <div id="diff-sub-search-results-a" class="diff-search-dropdown" style="display: none;"></div>
+
+                      <!-- A 复合选择控件触发区 (含搜索输入与浮层) -->
+                      <div class="diff-picker-wrapper" id="diff-picker-wrap-a" style="position: relative;">
+                        <div class="diff-picker-control" id="diff-picker-ctrl-a" onclick="app.toggleDiffSubPicker('a', event)">
+                          <span class="diff-picker-icon">📁</span>
+                          <input type="text" class="diff-picker-input" id="diff-sub-search-a" placeholder="点击浏览目录或输入关键字即搜即选..." oninput="app.onDiffSubPickerInput('a', this.value)" onfocus="app.openDiffSubPicker('a')" autocomplete="off">
+                          <button type="button" class="diff-picker-clear-btn" id="btn-clear-sub-search-a" onclick="app.clearDiffSubPicker('a', event)" title="清空已选项" style="display: none;">&times;</button>
+                          <span class="diff-picker-arrow">▾</span>
+                        </div>
+
+                        <!-- A 下拉统一交互浮层 (即搜即选 + 面包屑分级浏览) -->
+                        <div id="diff-sub-picker-dropdown-a" class="diff-picker-dropdown" style="display: none;">
+                          <!-- 面包屑导航与当前目录操作条 -->
+                          <div class="diff-picker-header" id="diff-picker-header-a">
+                            <div class="diff-picker-breadcrumb" id="diff-picker-breadcrumb-a">
+                              <span class="breadcrumb-item root" onclick="app.navDiffSubBreadcrumb('a', '')">根目录</span>
+                            </div>
+                            <button type="button" class="btn btn-xs btn-primary diff-picker-select-current-btn" id="btn-select-curr-a" onclick="app.selectCurrentDiffSubDir('a')" style="display: none; padding: 2px 8px; font-size: 11px;">
+                              🎯 选定当前层
+                            </button>
+                          </div>
+
+                          <!-- 列表容器 (平铺搜索匹配项 或 当前层级子目录) -->
+                          <div class="diff-picker-body" id="diff-picker-body-a">
+                            <div class="diff-search-empty">正在扫描包内子包与节点...</div>
+                          </div>
+                        </div>
                       </div>
-                      <div id="diff-sub-path-bar-a" style="display: none; font-size: 12px; padding: 6px 10px; background: rgba(52, 211, 153, 0.08); border: 1px solid rgba(52, 211, 153, 0.3); border-radius: 4px; color: #34d399; word-break: break-all;">
-                        选定路径: <strong id="diff-sub-path-text-a">-</strong>
-                      </div>
-                      <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 2px;">
-                        <span style="font-size: 11px; color: var(--text-dim);">或按层级逐级下钻:</span>
-                        <span id="diff-sub-search-count-a" style="font-size: 11px; color: #34d399;"></span>
-                      </div>
-                      <!-- 动态多层级下拉框容器 -->
-                      <div id="diff-sub-levels-a" style="display: flex; flex-direction: column; gap: 8px;">
-                        <select class="form-control" id="diff-sub-archive-a" onchange="app.onDiffSubLevelChange('a', 0)" style="font-family: monospace; font-size: 12px;"></select>
-                      </div>
+
                       <div id="diff-sub-preview-a" class="diff-selection-card" style="display: none;"></div>
                     </div>
 
-                    <!-- B 方逐层下钻选择器 -->
+                    <!-- B 方现代极简复合选择器 -->
                     <div class="form-group" style="margin-bottom: 0; display: flex; flex-direction: column; gap: 6px;">
                       <div style="display: flex; justify-content: space-between; align-items: center;">
                         <label class="form-label" style="font-weight: 600; color: #f87171; margin-bottom: 0;">📕 待测内部子包 / 故障节点 B *</label>
-                        <button class="btn btn-secondary btn-xs" id="btn-reset-cascade-b" onclick="app.resetDiffSubCascade('b')" title="重置回到第 1 层目录重新选择" style="display: none; padding: 2px 6px; font-size: 11px;">↩ 重选</button>
+                        <span id="diff-sub-count-b" style="font-size: 11px; color: #f87171;"></span>
                       </div>
-                      <!-- B 快速搜索子包/节点/路径输入框 -->
-                      <div style="position: relative;">
-                        <input type="text" class="form-control form-control-sm" id="diff-sub-search-b" placeholder="🔍 快速搜索子包/节点路径 (输入关键字直接匹配)..." oninput="app.onDiffSubSearchInput('b', this.value)" onfocus="app.onDiffSubSearchFocus('b')" style="font-family: monospace; font-size: 12px; padding-left: 28px;">
-                        <span style="position: absolute; left: 8px; top: 50%; transform: translateY(-50%); font-size: 12px; color: var(--text-dim); pointer-events: none;">🔍</span>
-                        <button type="button" id="btn-clear-sub-search-b" onclick="app.clearDiffSubSearch('b')" style="display: none; position: absolute; right: 8px; top: 50%; transform: translateY(-50%); background: none; border: none; color: var(--text-dim); cursor: pointer; font-size: 14px;">&times;</button>
-                        <div id="diff-sub-search-results-b" class="diff-search-dropdown" style="display: none;"></div>
+
+                      <!-- B 复合选择控件触发区 (含搜索输入与浮层) -->
+                      <div class="diff-picker-wrapper" id="diff-picker-wrap-b" style="position: relative;">
+                        <div class="diff-picker-control ctrl-b" id="diff-picker-ctrl-b" onclick="app.toggleDiffSubPicker('b', event)">
+                          <span class="diff-picker-icon">📁</span>
+                          <input type="text" class="diff-picker-input" id="diff-sub-search-b" placeholder="点击浏览目录或输入关键字即搜即选..." oninput="app.onDiffSubPickerInput('b', this.value)" onfocus="app.openDiffSubPicker('b')" autocomplete="off">
+                          <button type="button" class="diff-picker-clear-btn" id="btn-clear-sub-search-b" onclick="app.clearDiffSubPicker('b', event)" title="清空已选项" style="display: none;">&times;</button>
+                          <span class="diff-picker-arrow">▾</span>
+                        </div>
+
+                        <!-- B 下拉统一交互浮层 (即搜即选 + 面包屑分级浏览) -->
+                        <div id="diff-sub-picker-dropdown-b" class="diff-picker-dropdown" style="display: none;">
+                          <!-- 面包屑导航与当前目录操作条 -->
+                          <div class="diff-picker-header" id="diff-picker-header-b">
+                            <div class="diff-picker-breadcrumb" id="diff-picker-breadcrumb-b">
+                              <span class="breadcrumb-item root" onclick="app.navDiffSubBreadcrumb('b', '')">根目录</span>
+                            </div>
+                            <button type="button" class="btn btn-xs btn-primary diff-picker-select-current-btn" id="btn-select-curr-b" onclick="app.selectCurrentDiffSubDir('b')" style="display: none; padding: 2px 8px; font-size: 11px;">
+                              🎯 选定当前层
+                            </button>
+                          </div>
+
+                          <!-- 列表容器 (平铺搜索匹配项 或 当前层级子目录) -->
+                          <div class="diff-picker-body" id="diff-picker-body-b">
+                            <div class="diff-search-empty">正在扫描包内子包与节点...</div>
+                          </div>
+                        </div>
                       </div>
-                      <div id="diff-sub-path-bar-b" style="display: none; font-size: 12px; padding: 6px 10px; background: rgba(248, 113, 113, 0.08); border: 1px solid rgba(248, 113, 113, 0.3); border-radius: 4px; color: #f87171; word-break: break-all;">
-                        选定路径: <strong id="diff-sub-path-text-b">-</strong>
-                      </div>
-                      <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 2px;">
-                        <span style="font-size: 11px; color: var(--text-dim);">或按层级逐级下钻:</span>
-                        <span id="diff-sub-search-count-b" style="font-size: 11px; color: #f87171;"></span>
-                      </div>
-                      <!-- 动态多层级下拉框容器 -->
-                      <div id="diff-sub-levels-b" style="display: flex; flex-direction: column; gap: 8px;">
-                        <select class="form-control" id="diff-sub-archive-b" onchange="app.onDiffSubLevelChange('b', 0)" style="font-family: monospace; font-size: 12px;"></select>
-                      </div>
+
                       <div id="diff-sub-preview-b" class="diff-selection-card card-b" style="display: none;"></div>
                     </div>
                   </div>
-                  <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
-                    <div id="diff-sub-hint" style="font-size: 12px; color: var(--text-dim);"></div>
+
+                  <div style="display: flex; justify-content: flex-end; align-items: center; margin-top: 10px;">
                     <button class="btn btn-primary" id="btn-run-diff-intra" onclick="app.executeDiffAnalysis();" style="height: 38px; padding: 0 24px;">
                       🚀 开始执行包内深度差分比对
                     </button>

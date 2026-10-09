@@ -305,9 +305,9 @@ func (s *Server) CompareArchiveScopes(archiveIDA, subPathA, archiveIDB, subPathB
 		AnalyzedAt:   time.Now(),
 	}
 
-	// 1. 递归收集并归一化对齐两作用域内的所有解压文件 (自动穿透多层嵌套压缩包和深层目录)
-	normFilesA, rawFilesA := collectScopedFiles(arcA.ExtractPath, subPathA)
-	normFilesB, rawFilesB := collectScopedFiles(arcB.ExtractPath, subPathB)
+	// 1. 递归收集并归一化对齐两作用域内的所有解压文件 (自动穿透多层嵌套压缩包和深层目录，支持远程 Worker 节点)
+	normFilesA, rawFilesA := s.collectScopedFiles(arcA, subPathA)
+	normFilesB, rawFilesB := s.collectScopedFiles(arcB, subPathB)
 
 	report.TotalFilesA = len(normFilesA)
 	report.TotalFilesB = len(normFilesB)
@@ -378,8 +378,8 @@ func (s *Server) CompareArchiveScopes(archiveIDA, subPathA, archiveIDB, subPathB
 		}
 	}
 
-	mineScopedArchiveSamples(arcA.ExtractPath, subPathA, minerA, 5000)
-	mineScopedArchiveSamples(arcB.ExtractPath, subPathB, minerB, 5000)
+	s.mineScopedArchiveSamples(arcA, subPathA, minerA, 5000)
+	s.mineScopedArchiveSamples(arcB, subPathB, minerB, 5000)
 
 	tplsA := minerA.GetTemplates()
 	tplsB := minerB.GetTemplates()
@@ -434,22 +434,119 @@ func (s *Server) CompareArchiveScopes(archiveIDA, subPathA, archiveIDB, subPathB
 	return report, nil
 }
 
-// collectScopedFiles 收集指定子路径范围内的所有解压文件
-// 返回:
-// 1. normMap: 键为归一化路径 (去掉 subPath 前缀，例如 "logs/ceph.log")
-// 2. rawMap: 键为在全包中的完整相对路径 (例如 "node-01/logs/ceph.log")
-func collectScopedFiles(extractDir, subPath string) (map[string]int64, map[string]int64) {
-	normMap := make(map[string]int64)
-	rawMap := make(map[string]int64)
+// resolveScopedLocalDir 智能解析解压目录下子路径的物理真实路径 (支持单层包装目录穿透与冗余前缀容错)
+func resolveScopedLocalDir(extractDir, subPath string) string {
 	if extractDir == "" {
-		return normMap, rawMap
+		return ""
+	}
+	cleanSub := filepath.Clean(filepath.FromSlash(subPath))
+	if cleanSub == "." || cleanSub == "/" || cleanSub == "\\" {
+		cleanSub = ""
 	}
 
 	targetDir := extractDir
-	if subPath != "" {
-		targetDir = filepath.Join(extractDir, subPath)
+	if cleanSub != "" {
+		targetDir = filepath.Join(extractDir, cleanSub)
 	}
 
+	if fi, err := os.Stat(targetDir); err == nil && fi.IsDir() {
+		return targetDir
+	}
+
+	// 容错 1：若 extractDir 下有单层包裹目录，尝试在其内部拼接 cleanSub
+	entries, err := os.ReadDir(extractDir)
+	if err == nil {
+		var dirList []string
+		for _, e := range entries {
+			if e.IsDir() && !model.IsInternalIndexFile(e.Name()) && !strings.HasPrefix(e.Name(), ".") {
+				dirList = append(dirList, e.Name())
+			}
+		}
+		if len(dirList) == 1 {
+			wrapperTarget := filepath.Join(extractDir, dirList[0], cleanSub)
+			if fi, err := os.Stat(wrapperTarget); err == nil && fi.IsDir() {
+				return wrapperTarget
+			}
+		}
+	}
+
+	// 容错 2：若 cleanSub 本身带有第一层前缀但与实际目录脱节，尝试剥离首层目录名
+	parts := strings.Split(filepath.ToSlash(cleanSub), "/")
+	if len(parts) > 1 {
+		strippedSub := filepath.FromSlash(strings.Join(parts[1:], "/"))
+		strippedTarget := filepath.Join(extractDir, strippedSub)
+		if fi, err := os.Stat(strippedTarget); err == nil && fi.IsDir() {
+			return strippedTarget
+		}
+		// 若有包装目录，结合剥离后的路径再探测一次
+		if len(entries) == 1 && len(parts) > 1 {
+			wrapperStripped := filepath.Join(extractDir, entries[0].Name(), strippedSub)
+			if fi, err := os.Stat(wrapperStripped); err == nil && fi.IsDir() {
+				return wrapperStripped
+			}
+		}
+	}
+
+	return targetDir
+}
+
+// collectScopedFiles 收集指定子路径范围内的所有解压文件 (支持远程 Worker 节点代理拉取与本地单层包裹目录自适应穿透)
+// 返回:
+// 1. normMap: 键为归一化路径 (去掉 subPath 前缀，例如 "logs/ceph.log")
+// 2. rawMap: 键为在全包中的完整相对路径 (例如 "node-01/logs/ceph.log")
+func (s *Server) collectScopedFiles(arc *model.LogArchive, subPath string) (map[string]int64, map[string]int64) {
+	normMap := make(map[string]int64)
+	rawMap := make(map[string]int64)
+	if arc == nil || arc.ExtractPath == "" {
+		return normMap, rawMap
+	}
+
+	cleanSub := filepath.Clean(filepath.ToSlash(subPath))
+	if cleanSub == "." || cleanSub == "/" {
+		cleanSub = ""
+	}
+
+	// 1. 远程 Worker 存储感知支持：通过 s.getArchiveFiles 代理获取文件列表
+	if arc.StorageNodeIP != "" && arc.StorageNodePort > 0 && arc.StorageNodeID != "manager_primary" {
+		allFiles := s.getArchiveFiles(arc)
+		for _, f := range allFiles {
+			if f.IsDirectory || model.IsInternalIndexFile(f.RelativePath) {
+				continue
+			}
+			fRel := filepath.Clean(filepath.ToSlash(f.RelativePath))
+			if cleanSub == "" {
+				normMap[fRel] = f.Size
+				rawMap[fRel] = f.Size
+				continue
+			}
+
+			// 检查文件是否处于 cleanSub 目录下 (支持直接匹配或穿透包裹目录匹配)
+			prefix := cleanSub + "/"
+			if strings.HasPrefix(fRel, prefix) {
+				normRel := strings.TrimPrefix(fRel, prefix)
+				normMap[normRel] = f.Size
+				rawMap[fRel] = f.Size
+			} else if fRel == cleanSub {
+				normMap[filepath.Base(fRel)] = f.Size
+				rawMap[fRel] = f.Size
+			} else {
+				// 容错：若 fRel 包含了单层顶层包装目录如 "wrapper/subPath/..."
+				parts := strings.Split(fRel, "/")
+				if len(parts) > 1 {
+					strippedFRel := strings.Join(parts[1:], "/")
+					if strings.HasPrefix(strippedFRel, prefix) {
+						normRel := strings.TrimPrefix(strippedFRel, prefix)
+						normMap[normRel] = f.Size
+						rawMap[fRel] = f.Size
+					}
+				}
+			}
+		}
+		return normMap, rawMap
+	}
+
+	// 2. 本地存储：智能解析有效物理目录
+	targetDir := resolveScopedLocalDir(arc.ExtractPath, subPath)
 	if _, err := os.Stat(targetDir); os.IsNotExist(err) {
 		return normMap, rawMap
 	}
@@ -463,16 +560,16 @@ func collectScopedFiles(extractDir, subPath string) (map[string]int64, map[strin
 		if nErr != nil || model.IsInternalIndexFile(normRel) {
 			return nil
 		}
-		// 相对 extractDir 的全包相对路径
-		fullRel, fErr := filepath.Rel(extractDir, path)
+		// 相对 arc.ExtractPath 的全包相对路径
+		fullRel, fErr := filepath.Rel(arc.ExtractPath, path)
 		if fErr != nil || model.IsInternalIndexFile(fullRel) {
 			return nil
 		}
 
 		fi, sErr := os.Stat(path)
 		if sErr == nil {
-			normMap[normRel] = fi.Size()
-			rawMap[fullRel] = fi.Size()
+			normMap[filepath.ToSlash(normRel)] = fi.Size()
+			rawMap[filepath.ToSlash(fullRel)] = fi.Size()
 		}
 		return nil
 	})
@@ -481,22 +578,13 @@ func collectScopedFiles(extractDir, subPath string) (map[string]int64, map[strin
 }
 
 func mineArchiveSamples(extractDir string, miner *indexer.DrainMiner, maxLinesPerFile int) {
-	mineScopedArchiveSamples(extractDir, "", miner, maxLinesPerFile)
-}
-
-func mineScopedArchiveSamples(extractDir, subPath string, miner *indexer.DrainMiner, maxLinesPerFile int) {
 	if extractDir == "" {
 		return
 	}
-	targetDir := extractDir
-	if subPath != "" {
-		targetDir = filepath.Join(extractDir, subPath)
-	}
-
+	targetDir := resolveScopedLocalDir(extractDir, "")
 	if _, err := os.Stat(targetDir); os.IsNotExist(err) {
 		return
 	}
-
 	var fileList []string
 	_ = filepath.WalkDir(targetDir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
@@ -509,6 +597,102 @@ func mineScopedArchiveSamples(extractDir, subPath string, miner *indexer.DrainMi
 		fileList = append(fileList, path)
 		return nil
 	})
+	for _, fp := range fileList {
+		_ = miner.MineFile(fp, maxLinesPerFile)
+	}
+}
+
+func mineScopedArchiveSamples(extractDir, subPath string, miner *indexer.DrainMiner, maxLinesPerFile int) {
+	if extractDir == "" {
+		return
+	}
+	targetDir := resolveScopedLocalDir(extractDir, subPath)
+	if _, err := os.Stat(targetDir); os.IsNotExist(err) {
+		return
+	}
+	var fileList []string
+	_ = filepath.WalkDir(targetDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		rel, _ := filepath.Rel(targetDir, path)
+		if model.IsInternalIndexFile(rel) {
+			return nil
+		}
+		fileList = append(fileList, path)
+		return nil
+	})
+	for _, fp := range fileList {
+		_ = miner.MineFile(fp, maxLinesPerFile)
+	}
+}
+
+func (s *Server) mineScopedArchiveSamples(arc *model.LogArchive, subPath string, miner *indexer.DrainMiner, maxLinesPerFile int) {
+	if arc == nil || arc.ExtractPath == "" {
+		return
+	}
+
+	var fileList []string
+	var cleanups []func()
+
+	defer func() {
+		for _, cleanup := range cleanups {
+			if cleanup != nil {
+				cleanup()
+			}
+		}
+	}()
+
+	// 远程存储节点：若为远程节点，按需拉取至多 20 个具有代表性的日志文件作为 Drain 样本
+	if arc.StorageNodeIP != "" && arc.StorageNodePort > 0 && arc.StorageNodeID != "manager_primary" {
+		allFiles := s.getArchiveFiles(arc)
+		cleanSub := filepath.Clean(filepath.ToSlash(subPath))
+		if cleanSub == "." || cleanSub == "/" {
+			cleanSub = ""
+		}
+		prefix := cleanSub + "/"
+
+		var targetRemoteFiles []string
+		for _, f := range allFiles {
+			if f.IsDirectory || model.IsInternalIndexFile(f.RelativePath) {
+				continue
+			}
+			fRel := filepath.Clean(filepath.ToSlash(f.RelativePath))
+			if cleanSub == "" || strings.HasPrefix(fRel, prefix) || fRel == cleanSub {
+				targetRemoteFiles = append(targetRemoteFiles, f.RelativePath)
+			}
+			if len(targetRemoteFiles) >= 20 {
+				break
+			}
+		}
+
+		for _, rf := range targetRemoteFiles {
+			tmpPath, _, cleanup, err := s.resolveSingleLogFile(context.Background(), arc, rf)
+			if err == nil && tmpPath != "" {
+				fileList = append(fileList, tmpPath)
+				if cleanup != nil {
+					cleanups = append(cleanups, cleanup)
+				}
+			}
+		}
+	} else {
+		targetDir := resolveScopedLocalDir(arc.ExtractPath, subPath)
+		if _, err := os.Stat(targetDir); os.IsNotExist(err) {
+			return
+		}
+
+		_ = filepath.WalkDir(targetDir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return nil
+			}
+			rel, _ := filepath.Rel(targetDir, path)
+			if model.IsInternalIndexFile(rel) {
+				return nil
+			}
+			fileList = append(fileList, path)
+			return nil
+		})
+	}
 
 	if len(fileList) == 0 {
 		return
@@ -563,23 +747,55 @@ func isEventInScope(eventFilePath, subPath string, rawFiles map[string]int64) bo
 	if subPath == "" {
 		return true
 	}
-	if _, exists := rawFiles[eventFilePath]; exists {
+	slashEvent := filepath.ToSlash(eventFilePath)
+	slashSub := filepath.ToSlash(subPath)
+
+	if _, exists := rawFiles[slashEvent]; exists {
 		return true
 	}
-	cleanSub := filepath.Clean(subPath)
-	cleanEvent := filepath.Clean(eventFilePath)
-	return cleanEvent == cleanSub || strings.HasPrefix(cleanEvent, cleanSub+string(filepath.Separator))
+	if _, exists := rawFiles[filepath.FromSlash(eventFilePath)]; exists {
+		return true
+	}
+
+	cleanSub := filepath.Clean(slashSub)
+	cleanEvent := filepath.Clean(slashEvent)
+	if cleanEvent == cleanSub || strings.HasPrefix(cleanEvent, cleanSub+"/") {
+		return true
+	}
+
+	// 容错：事件路径包含外层包裹目录
+	parts := strings.Split(cleanEvent, "/")
+	if len(parts) > 1 {
+		strippedEvent := strings.Join(parts[1:], "/")
+		if strippedEvent == cleanSub || strings.HasPrefix(strippedEvent, cleanSub+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 func normalizeEventPath(eventFilePath, subPath string) string {
 	if subPath == "" {
-		return eventFilePath
+		return filepath.ToSlash(eventFilePath)
 	}
-	cleanSub := filepath.Clean(subPath)
-	cleanEvent := filepath.Clean(eventFilePath)
-	if strings.HasPrefix(cleanEvent, cleanSub+string(filepath.Separator)) {
-		return strings.TrimPrefix(cleanEvent, cleanSub+string(filepath.Separator))
+	slashEvent := filepath.ToSlash(eventFilePath)
+	slashSub := filepath.ToSlash(subPath)
+
+	cleanSub := filepath.Clean(slashSub)
+	cleanEvent := filepath.Clean(slashEvent)
+
+	if strings.HasPrefix(cleanEvent, cleanSub+"/") {
+		return strings.TrimPrefix(cleanEvent, cleanSub+"/")
 	}
+
+	parts := strings.Split(cleanEvent, "/")
+	if len(parts) > 1 {
+		strippedEvent := strings.Join(parts[1:], "/")
+		if strings.HasPrefix(strippedEvent, cleanSub+"/") {
+			return strings.TrimPrefix(strippedEvent, cleanSub+"/")
+		}
+	}
+
 	return filepath.Base(eventFilePath)
 }
 

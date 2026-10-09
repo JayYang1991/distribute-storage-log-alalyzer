@@ -763,14 +763,8 @@ func CompareParamMaps(baseKV, targetKV map[string]string, riskRules []model.Dyna
 
 // CompareScopedConfigs 扫描两端作用域目录，执行配置项与系统参数差分对比
 func (s *Server) CompareScopedConfigs(extractA, subPathA, extractB, subPathB string, profile *model.ConfigDiffProfile) *model.ConfigDiffReport {
-	dirA := extractA
-	if subPathA != "" {
-		dirA = filepath.Join(extractA, subPathA)
-	}
-	dirB := extractB
-	if subPathB != "" {
-		dirB = filepath.Join(extractB, subPathB)
-	}
+	dirA := resolveScopedLocalDir(extractA, subPathA)
+	dirB := resolveScopedLocalDir(extractB, subPathB)
 
 	report := &model.ConfigDiffReport{
 		Items:         make([]model.ConfigParamDiffItem, 0),

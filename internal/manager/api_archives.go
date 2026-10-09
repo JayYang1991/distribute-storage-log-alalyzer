@@ -1277,7 +1277,11 @@ func (s *Server) getArchiveFiles(archive *model.LogArchive) []*model.LogFileItem
 		req, err := http.NewRequest(http.MethodGet, reqURL, nil)
 		if err == nil {
 			req.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
-			resp, err := s.controlClient.Do(req)
+			client := s.controlClient
+			if client == nil {
+				client = http.DefaultClient
+			}
+			resp, err := client.Do(req)
 			if err == nil {
 				if resp.StatusCode == http.StatusOK {
 					var remoteFiles []*model.LogFileItem
