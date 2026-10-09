@@ -139,7 +139,11 @@ func (s *Server) resolveSingleLogFile(ctx context.Context, archive *model.LogArc
 			return "", "", nil, fmt.Errorf("创建远程日志拉取请求失败: %w", err)
 		}
 		req.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
-		resp, err := s.httpClient.Do(req)
+		client := s.httpClient
+		if client == nil {
+			client = http.DefaultClient
+		}
+		resp, err := client.Do(req)
 		if err != nil {
 			return "", "", nil, fmt.Errorf("无法连接远程存储节点拉取日志: %w", err)
 		}
@@ -1031,9 +1035,15 @@ func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 			isCustom = false
 		} else {
 			cfg, isCustom = s.aiSvc.GetEffectiveConfig(currentUser.Username)
+			// 强安全隔离：若为个人继承系统默认配置，绝不向前端暴露系统全局的真实 BaseURL、APIKey 和 Model 敏感信息！
+			if !isCustom {
+				cfg.BaseURL = ""
+				cfg.APIKey = ""
+				cfg.Model = ""
+			}
 		}
 
-		// 安全脱敏 API Key
+		// 安全脱敏 API Key (用户专属配置时进行掩码脱敏)
 		rawKey := cfg.APIKey
 		if rawKey != "" && len(rawKey) > 8 {
 			cfg.APIKey = rawKey[:4] + "****" + rawKey[len(rawKey)-4:]

@@ -2,6 +2,7 @@ package manager
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"io"
 	"io/fs"
@@ -816,13 +817,19 @@ func (s *Server) CompareFileTimeRanges(archiveID, filePath, startTimeA, endTimeA
 		return nil, fmt.Errorf("必须指定要对比的目标日志文件")
 	}
 
-	fullPath := filepath.Join(arc.ExtractPath, filePath)
-	if !model.IsSafeSubpath(arc.ExtractPath, fullPath) {
-		return nil, fmt.Errorf("非法的文件访问路径: %s", filePath)
+	// 通过 resolveSingleLogFile 全面兼容：
+	// 1. 远程 Worker 存储节点感知与按需同步
+	// 2. 多层解压目录/单层包裹目录自适应穿透
+	// 3. 本地解压目录生命周期自动回退与自愈
+	localPath, cleanRelPath, cleanup, resolveErr := s.resolveSingleLogFile(context.Background(), arc, filePath)
+	if resolveErr != nil {
+		return nil, fmt.Errorf("目标日志文件不存在或为目录: %s (%v)", filePath, resolveErr)
 	}
-	if fi, err := os.Stat(fullPath); err != nil || fi.IsDir() {
-		return nil, fmt.Errorf("目标日志文件不存在或为目录: %s", filePath)
+	if cleanup != nil {
+		defer cleanup()
 	}
+	fullPath := localPath
+	filePath = cleanRelPath
 
 	startA, err := parseUserTimeString(startTimeA, false)
 	if err != nil {

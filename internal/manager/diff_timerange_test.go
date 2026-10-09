@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -335,6 +337,54 @@ func TestCompareFileTimeRanges_API(t *testing.T) {
 	srv.handleAnalysisDiff(wInv, rInv)
 	if wInv.Code != http.StatusBadRequest {
 		t.Errorf("expected 400 for inverted time range, got %d", wInv.Code)
+	}
+
+	// 5. 测试远程 Worker 节点存储感知与单文件时间段差分
+	mockLogContent := "2026-09-15 08:00:00 [INFO] remote worker service init\n2026-09-15 14:30:00 [ERR] remote worker critical disk fail\n"
+	workerServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/download-file") {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(mockLogContent))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer workerServer.Close()
+
+	wURL, _ := url.Parse(workerServer.URL)
+	wPort, _ := strconv.Atoi(wURL.Port())
+
+	_ = s.SaveArchive(&model.LogArchive{
+		ID:              "arc_remote_diff_test",
+		Filename:        "remote_bundle.tar.gz",
+		Username:        "admin",
+		ExtractPath:     "/non/existent/remote/path",
+		StorageNodeID:   "worker-99",
+		StorageNodeIP:   wURL.Hostname(),
+		StorageNodePort: wPort,
+	})
+
+	remotePayload := map[string]interface{}{
+		"mode":         "timerange",
+		"archive_id":   "arc_remote_diff_test",
+		"file_path":    "worker/service.log",
+		"start_time_a": "2026-09-15 07:00:00",
+		"end_time_a":   "2026-09-15 09:00:00",
+		"start_time_b": "2026-09-15 14:00:00",
+		"end_time_b":   "2026-09-15 15:00:00",
+	}
+	remBytes, _ := json.Marshal(remotePayload)
+	wRem := httptest.NewRecorder()
+	rRem := httptest.NewRequest(http.MethodPost, "/api/analysis/diff", bytes.NewReader(remBytes))
+	rRem.Header.Set("Authorization", "Bearer "+testToken)
+	srv.handleAnalysisDiff(wRem, rRem)
+	if wRem.Code != http.StatusOK {
+		t.Fatalf("远程 Worker 日志单文件时间段差分对比预期 200 OK, 实际: %d, body: %s", wRem.Code, wRem.Body.String())
+	}
+	var remReport model.DiffReport
+	_ = json.Unmarshal(wRem.Body.Bytes(), &remReport)
+	if remReport.TotalLinesA != 1 || remReport.TotalLinesB != 1 {
+		t.Errorf("远程日志差分结果不符合预期: %+v", remReport)
 	}
 
 	t.Logf("✔ 时间段差分对比 API 端到端测试与异常防御校验全部通过！")

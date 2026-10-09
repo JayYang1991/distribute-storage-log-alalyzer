@@ -621,11 +621,12 @@
 
       document.getElementById("ai-cfg-enabled").checked = cfg.enabled !== false;
       document.getElementById("ai-cfg-provider").value = (cfg.provider && cfg.provider !== "mock") ? cfg.provider : "ollama";
-      document.getElementById("ai-cfg-baseurl").value = cfg.base_url || "http://127.0.0.1:11434/v1";
-      document.getElementById("ai-cfg-model").value = cfg.model || "deepseek-r1:70b";
-      document.getElementById("ai-cfg-apikey").value = cfg.api_key || "";
       document.getElementById("ai-cfg-timeout").value = cfg.timeout_sec || 600;
       document.getElementById("ai-cfg-auto-critical").checked = !!cfg.auto_analyze_critical;
+
+      const urlInput = document.getElementById("ai-cfg-baseurl");
+      const modelInput = document.getElementById("ai-cfg-model");
+      const keyInput = document.getElementById("ai-cfg-apikey");
 
       // 更新隔离归属徽标与重置按钮状态
       const badge = document.getElementById("ai-cfg-badge");
@@ -633,7 +634,9 @@
       const resetBtn = document.getElementById("btn-ai-cfg-reset");
       const saveBtn = document.getElementById("btn-ai-cfg-save");
 
-      if (this._currentAIScope === "system" && isAdmin) {
+      const isSystemMode = this._currentAIScope === "system" && isAdmin;
+
+      if (isSystemMode) {
         badge.textContent = "⚙️ 系统全局默认配置 (管理员模式)";
         badge.style.background = "rgba(234, 179, 8, 0.2)";
         badge.style.color = "#eab308";
@@ -641,6 +644,15 @@
         desc.textContent = "此处配置将作为未单独配置专属模型的全站用户默认基准。";
         if (resetBtn) resetBtn.style.display = "none";
         if (saveBtn) saveBtn.textContent = "💾 保存系统全局配置";
+
+        urlInput.value = cfg.base_url || "http://127.0.0.1:11434/v1";
+        modelInput.value = cfg.model || "deepseek-r1:70b";
+        keyInput.value = cfg.api_key || "";
+        urlInput.placeholder = "例如: http://127.0.0.1:11434/v1 或 https://api.deepseek.com/v1";
+        modelInput.placeholder = "例如: deepseek-r1:70b 或 qwen2.5:72b 或 deepseek-chat";
+        keyInput.placeholder = "sk-... (私有 Ollama 可留空)";
+        urlInput.setAttribute("required", "required");
+        modelInput.setAttribute("required", "required");
       } else if (cfg.is_custom) {
         badge.textContent = "🟢 个人专属隔离配置";
         badge.style.background = "rgba(16, 185, 129, 0.2)";
@@ -649,14 +661,34 @@
         desc.textContent = "此配置仅您个人生效，与其它用户完全隔离。";
         if (resetBtn) resetBtn.style.display = "inline-block";
         if (saveBtn) saveBtn.textContent = "💾 保存个人专属配置";
+
+        urlInput.value = cfg.base_url || "";
+        modelInput.value = cfg.model || "";
+        keyInput.value = cfg.api_key || "";
+        urlInput.placeholder = "例如: http://127.0.0.1:11434/v1 或 https://api.deepseek.com/v1";
+        modelInput.placeholder = "例如: deepseek-r1:70b 或 qwen2.5:72b 或 deepseek-chat";
+        keyInput.placeholder = "sk-... (私有 Ollama 可留空)";
+        urlInput.setAttribute("required", "required");
+        modelInput.setAttribute("required", "required");
       } else {
-        badge.textContent = "🏢 继承系统全局默认配置";
+        badge.textContent = "🏢 继承系统全局默认配置 (已安全脱敏保护)";
         badge.style.background = "rgba(59, 130, 246, 0.2)";
         badge.style.color = "#3b82f6";
         badge.style.borderColor = "#3b82f6";
-        desc.textContent = "当前未设置专属配置，正在继承系统全局基准模型。保存将为您创建专属配置。";
+        desc.textContent = "当前未设置专属配置，正继承系统全局默认模型。系统内网地址与凭据已隐蔽保护。如需自定义，请直接输入或点击快捷填入模板。";
         if (resetBtn) resetBtn.style.display = "none";
         if (saveBtn) saveBtn.textContent = "💾 保存为个人专属配置";
+
+        // 强安全脱敏：继承状态下清空真实值，显示清晰的示例 placeholder
+        urlInput.value = "";
+        modelInput.value = "";
+        keyInput.value = "";
+        urlInput.placeholder = "当前正在继承系统团队默认配置 (如需自定义请输入，例如: http://127.0.0.1:11434/v1)";
+        modelInput.placeholder = "当前正在继承系统团队默认模型 (如需自定义请输入，例如: deepseek-r1:70b)";
+        keyInput.placeholder = "当前正在继承系统团队默认凭据 (如需自定义请输入您的 API Key)";
+        // 允许在继承模式下不强制输入以避免阻断弹窗关闭
+        urlInput.removeAttribute("required");
+        modelInput.removeAttribute("required");
       }
 
       const testResultEl = document.getElementById("ai-cfg-test-result");
@@ -878,6 +910,25 @@
 
     const isAdmin = this.currentUser && this.currentUser.role === "admin";
     const isSystemScope = this._currentAIScope === "system" && isAdmin;
+
+    if (!isSystemScope && !baseURL && !model) {
+      alert("您当前处于继承系统默认配置状态。如需自定义个人专属模型，请填写接口 Base URL 与模型名称，或直接点击上方的【⚡ 快捷填入】模板。");
+      document.getElementById("ai-cfg-baseurl").focus();
+      return;
+    }
+
+    if (!baseURL) {
+      alert("请填写有效的接口 Base URL");
+      document.getElementById("ai-cfg-baseurl").focus();
+      return;
+    }
+
+    if (!model) {
+      alert("请填写推理模型名称 (Model ID)");
+      document.getElementById("ai-cfg-model").focus();
+      return;
+    }
+
     const postURL = isSystemScope ? "/api/ai/config?scope=system" : "/api/ai/config";
 
     try {

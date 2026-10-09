@@ -380,7 +380,7 @@ func TestAIConfig_MultiUserIsolation(t *testing.T) {
 	_ = st.SaveUser(&model.User{Username: "alice", Role: model.RoleUser})
 	_ = st.SaveUser(&model.User{Username: "bob", Role: model.RoleUser})
 
-	// 1. Alice 初始读取配置：继承系统全局默认，is_custom=false
+	// 1. Alice 初始读取配置：继承系统全局默认，is_custom=false，且敏感信息(BaseURL, APIKey, Model)安全置空防泄露
 	reqAliceGet1 := httptest.NewRequest(http.MethodGet, "/api/ai/config", nil)
 	reqAliceGet1.Header.Set("Authorization", "Bearer "+aliceToken)
 	wAliceGet1 := httptest.NewRecorder()
@@ -390,8 +390,12 @@ func TestAIConfig_MultiUserIsolation(t *testing.T) {
 	}
 	var aliceCfg1 map[string]interface{}
 	_ = json.Unmarshal(wAliceGet1.Body.Bytes(), &aliceCfg1)
-	if aliceCfg1["is_custom"] != false || aliceCfg1["model"] != "global-system-default-model" {
-		t.Errorf("Alice 初始配置预期为系统默认, 实际: %+v", aliceCfg1)
+	if aliceCfg1["is_custom"] != false {
+		t.Errorf("Alice 初始配置预期 is_custom=false, 实际: %+v", aliceCfg1)
+	}
+	if aliceCfg1["base_url"] != "" || aliceCfg1["api_key"] != "" || aliceCfg1["model"] != "" {
+		t.Errorf("Alice 初始继承状态下敏感字段必须置空防泄露, 实际: base_url=%v, api_key=%v, model=%v",
+			aliceCfg1["base_url"], aliceCfg1["api_key"], aliceCfg1["model"])
 	}
 
 	// 2. Alice 尝试修改系统全局配置 (?scope=system)，非管理员应被 403 拦截
@@ -435,15 +439,18 @@ func TestAIConfig_MultiUserIsolation(t *testing.T) {
 		t.Errorf("Alice APIKey 未正确脱敏: %v", aliceCfg2["api_key"])
 	}
 
-	// 5. Bob 读取配置：验证强隔离，Bob 绝对不能看到 Alice 的专属配置与密钥
+	// 5. Bob 读取配置：验证强隔离，Bob 绝对不能看到 Alice 的专属配置与密钥，且敏感字段置空
 	reqBobGet := httptest.NewRequest(http.MethodGet, "/api/ai/config", nil)
 	reqBobGet.Header.Set("Authorization", "Bearer "+bobToken)
 	wBobGet := httptest.NewRecorder()
 	srv.handleAIConfig(wBobGet, reqBobGet)
 	var bobCfg map[string]interface{}
 	_ = json.Unmarshal(wBobGet.Body.Bytes(), &bobCfg)
-	if bobCfg["is_custom"] != false || bobCfg["model"] != "global-system-default-model" {
-		t.Errorf("Bob 受到 Alice 配置污染: %+v", bobCfg)
+	if bobCfg["is_custom"] != false {
+		t.Errorf("Bob 预期为继承系统配置, 实际: %+v", bobCfg)
+	}
+	if bobCfg["base_url"] != "" || bobCfg["api_key"] != "" || bobCfg["model"] != "" {
+		t.Errorf("Bob 继承状态下敏感字段必须置空防泄露: %+v", bobCfg)
 	}
 
 	// 6. Admin 通过 ?scope=system 更新系统全局基准配置
@@ -461,15 +468,15 @@ func TestAIConfig_MultiUserIsolation(t *testing.T) {
 		t.Fatalf("Admin POST /api/ai/config?scope=system failed: %d", wAdminSysPost.Code)
 	}
 
-	// 验证 Bob 自动继承更新后的全局系统基准
+	// 验证 Bob 读取个人配置依然安全脱敏 (is_custom=false)
 	reqBobGet2 := httptest.NewRequest(http.MethodGet, "/api/ai/config", nil)
 	reqBobGet2.Header.Set("Authorization", "Bearer "+bobToken)
 	wBobGet2 := httptest.NewRecorder()
 	srv.handleAIConfig(wBobGet2, reqBobGet2)
 	var bobCfg2 map[string]interface{}
 	_ = json.Unmarshal(wBobGet2.Body.Bytes(), &bobCfg2)
-	if bobCfg2["model"] != "system-model-v2" {
-		t.Errorf("Bob 未继承系统更新后基准: %+v", bobCfg2)
+	if bobCfg2["is_custom"] != false || bobCfg2["base_url"] != "" {
+		t.Errorf("Bob 依然处于脱敏继承状态: %+v", bobCfg2)
 	}
 
 	// 验证 Alice 的专属配置依然独立存在，不受系统全局更新影响
@@ -498,7 +505,7 @@ func TestAIConfig_MultiUserIsolation(t *testing.T) {
 	srv.handleAIConfig(wAliceGet4, reqAliceGet4)
 	var aliceCfg4 map[string]interface{}
 	_ = json.Unmarshal(wAliceGet4.Body.Bytes(), &aliceCfg4)
-	if aliceCfg4["is_custom"] != false || aliceCfg4["model"] != "system-model-v2" {
-		t.Errorf("Alice 删除专属配置后未成功恢复系统默认: %+v", aliceCfg4)
+	if aliceCfg4["is_custom"] != false || aliceCfg4["base_url"] != "" || aliceCfg4["api_key"] != "" {
+		t.Errorf("Alice 删除专属配置后未成功恢复脱敏系统默认: %+v", aliceCfg4)
 	}
 }
