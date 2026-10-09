@@ -596,10 +596,22 @@
   async openAIConfigModal() {
     try {
       const isAdmin = this.currentUser && this.currentUser.role === "admin";
+      // 非管理员强制锁定在个人专属 user scope
+      if (!isAdmin) {
+        this._currentAIScope = "user";
+      }
+
       const toggle = document.getElementById("ai-cfg-admin-scope-toggle");
       if (toggle) {
         toggle.style.display = isAdmin ? "flex" : "none";
-        document.getElementById("ai-cfg-scope-select").value = this._currentAIScope || "user";
+        const scopeSel = document.getElementById("ai-cfg-scope-select");
+        if (scopeSel) scopeSel.value = this._currentAIScope || "user";
+      }
+
+      // 系统后台自动分析开关：仅超级管理员可见，普通用户严格隐藏
+      const autoCritGroup = document.getElementById("ai-cfg-auto-critical-group");
+      if (autoCritGroup) {
+        autoCritGroup.style.display = isAdmin ? "flex" : "none";
       }
 
       const url = this._currentAIScope === "system" && isAdmin ? "/api/ai/config?scope=system" : "/api/ai/config";
@@ -657,6 +669,53 @@
       this.openModal("modal-ai-config");
     } catch (e) {
       alert("获取 AI 配置失败: " + e.message);
+    }
+  },
+
+  applyAIPreset(type) {
+    const provSel = document.getElementById("ai-cfg-provider");
+    const urlInput = document.getElementById("ai-cfg-baseurl");
+    const modelInput = document.getElementById("ai-cfg-model");
+    const keyInput = document.getElementById("ai-cfg-apikey");
+
+    // 隐藏上一次测试结果
+    const testResultEl = document.getElementById("ai-cfg-test-result");
+    if (testResultEl) {
+      testResultEl.style.display = "none";
+      testResultEl.innerHTML = "";
+    }
+
+    if (type === "ollama") {
+      if (provSel) provSel.value = "ollama";
+      if (urlInput) urlInput.value = "http://127.0.0.1:11434/v1";
+      if (modelInput) modelInput.value = "deepseek-r1:70b";
+      if (keyInput) keyInput.placeholder = "本地私有 Ollama 无需填写 Token";
+    } else if (type === "deepseek") {
+      if (provSel) provSel.value = "openai";
+      if (urlInput) urlInput.value = "https://api.deepseek.com/v1";
+      if (modelInput) modelInput.value = "deepseek-chat";
+      if (keyInput) {
+        keyInput.placeholder = "请输入 DeepSeek API Key (sk-...)";
+        keyInput.focus();
+      }
+    } else if (type === "qwen") {
+      if (provSel) provSel.value = "openai";
+      if (urlInput) urlInput.value = "https://dashscope.aliyuncs.com/compatible-mode/v1";
+      if (modelInput) modelInput.value = "qwen-plus";
+      if (keyInput) {
+        keyInput.placeholder = "请输入阿里云 DashScope API Key (sk-...)";
+        keyInput.focus();
+      }
+    } else if (type === "vllm") {
+      if (provSel) provSel.value = "vllm";
+      if (urlInput) urlInput.value = "http://127.0.0.1:8000/v1";
+      if (modelInput) modelInput.value = "Qwen/Qwen2.5-72B-Instruct";
+      if (keyInput) keyInput.placeholder = "若私有集群启用 Bearer Token 请填入，否则留空";
+    }
+
+    this.onAIProviderChange();
+    if (this.toastInfo) {
+      this.toastInfo(`已套用【${type}】推荐模板，请确认地址与模型名`);
     }
   },
 

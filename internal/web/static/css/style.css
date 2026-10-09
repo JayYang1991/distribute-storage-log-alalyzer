@@ -3287,9 +3287,21 @@ th.sortable-th.sorted-desc .sort-indicator {
   background: rgba(56, 189, 248, 0.08) !important;
 }
 
-.viewer-tab-search-item.active {
-  background: rgba(30, 41, 59, 0.98) !important;
-  border-bottom: 2px solid var(--primary) !important;
+.ai-preset-btn {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: var(--text-secondary);
+  border-radius: 14px;
+  padding: 3px 10px;
+  font-size: 11px;
+  transition: all 0.2s ease;
+}
+
+.ai-preset-btn:hover {
+  background: rgba(56, 189, 248, 0.15);
+  border-color: rgba(56, 189, 248, 0.4);
+  color: #38bdf8;
+  transform: translateY(-1px);
 }
 
 

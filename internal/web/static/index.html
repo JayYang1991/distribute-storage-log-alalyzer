@@ -65,6 +65,7 @@
             <span class="user-role" id="user-role">Administrator</span>
           </div>
         </div>
+        <button class="btn btn-secondary btn-sm" id="btn-sidebar-ai-config" onclick="app.openAIConfigModal()" title="设置我的专属外部大模型 (Ollama/DeepSeek/OpenAI等)">🤖</button>
         <button class="btn btn-secondary btn-sm" onclick="app.openChangePasswordModal()" title="修改登录密码">🔑</button>
         <button class="btn btn-secondary btn-sm" id="btn-logout" title="退出登录">🚪</button>
         <button class="btn btn-secondary btn-sm" id="btn-sidebar-collapse" onclick="app.toggleSidebarCollapse()" title="收起/展开侧边栏">◀</button>
@@ -2241,6 +2242,9 @@
           </button>
         </div>
         <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0;">
+          <button class="btn btn-secondary btn-xs" id="btn-diag-open-cfg" onclick="event.stopPropagation(); app.openAIConfigModal()" title="设置或更换外部 AI 推理模型 (Ollama/DeepSeek/OpenAI等)" style="display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; font-size: 11px;">
+            <span>⚙️ 模型设置</span>
+          </button>
           <button class="btn-modal-action" id="btn-diag-maximize" onclick="event.stopPropagation(); app.toggleDiagnosisMaximize()" title="最大化/还原窗口 (支持双击标题栏切换)">
             <span id="icon-diag-maximize">🗗</span>
           </button>
@@ -3431,6 +3435,9 @@
           <span id="single-ai-file-path-badge" class="badge badge-info" style="font-family: monospace; font-size: 11px; max-width: 450px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="">-</span>
         </div>
         <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0;">
+          <button class="btn btn-secondary btn-xs" id="btn-single-ai-open-cfg" onclick="event.stopPropagation(); app.openAIConfigModal()" title="设置或更换外部 AI 推理模型 (Ollama/DeepSeek/OpenAI等)" style="display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; font-size: 11px;">
+            <span>⚙️ 模型设置</span>
+          </button>
           <button class="btn-modal-action" id="btn-single-ai-maximize" onclick="event.stopPropagation(); app.toggleSingleFileAIMaximize()" title="最大化/还原窗口 (支持双击标题栏切换)">
             <span id="icon-single-ai-maximize">🗗</span>
           </button>
@@ -3682,6 +3689,28 @@
             </label>
           </div>
 
+          <!-- 常用大模型开箱即用快捷接入模板 -->
+          <div class="form-group" style="margin-bottom: 14px;">
+            <label class="form-label" style="display: flex; justify-content: space-between; align-items: center;">
+              <span>⚡ 常用推理端点快捷填入</span>
+              <span style="font-size: 11px; font-weight: normal; color: var(--text-dim);">点击自动填入推荐参数</span>
+            </label>
+            <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+              <button type="button" class="btn btn-secondary btn-xs ai-preset-btn" onclick="app.applyAIPreset('ollama')" title="内网本地私有化部署 Ollama (默认端口 11434)">
+                🦙 Ollama (本地私有)
+              </button>
+              <button type="button" class="btn btn-secondary btn-xs ai-preset-btn" onclick="app.applyAIPreset('deepseek')" title="DeepSeek 官方 API (deepseek-chat)">
+                🐳 DeepSeek 官方
+              </button>
+              <button type="button" class="btn btn-secondary btn-xs ai-preset-btn" onclick="app.applyAIPreset('qwen')" title="阿里云百炼通义千问 (兼容 OpenAI 接口规范)">
+                ☁️ 阿里通义千问 (Qwen)
+              </button>
+              <button type="button" class="btn btn-secondary btn-xs ai-preset-btn" onclick="app.applyAIPreset('vllm')" title="企业内网 vLLM / TGI 私有高吞吐推理集群">
+                🚀 内网 vLLM 集群
+              </button>
+            </div>
+          </div>
+
           <div class="form-group">
             <label class="form-label">服务提供商 / 运行架构 *</label>
             <select class="form-control" id="ai-cfg-provider" onchange="app.onAIProviderChange()">
@@ -3712,7 +3741,7 @@
               <input type="number" class="form-control" id="ai-cfg-timeout" min="10" max="3600" value="600" placeholder="默认 600 秒 (10 分钟)，最大 3600 秒 (60 分钟)">
               <small style="color: var(--text-dim); font-size: 11px;">默认 600 秒 (10 分钟)，最大支持 3600 秒 (60 分钟)。针对大参数量或深度思考长文本模型 (如 DeepSeek-R1) 建议设置 900 秒以上；若使用中转网关 (如 OneAPI/NewAPI/Nginx)，请确保网关读超时亦同步调大以防中断。</small>
             </div>
-            <div class="form-group" style="display: flex; align-items: center; margin-top: 24px;">
+            <div class="form-group" id="ai-cfg-auto-critical-group" style="display: flex; align-items: center; margin-top: 24px;">
               <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer;">
                 <input type="checkbox" id="ai-cfg-auto-critical"> 对致命故障自动执行后台分析
               </label>
