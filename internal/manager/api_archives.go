@@ -566,6 +566,69 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 
 		// 若日志存放在远程业务节点，代理从该业务节点获取目录列表
 		if archive.StorageNodeIP != "" && archive.StorageNodePort > 0 && archive.StorageNodeID != "manager_primary" {
+			if fetchAll {
+				// 远程节点全量探测：拉取全量文件并聚合各层级子目录信息
+				files := s.getArchiveFiles(archive)
+				dirMap := make(map[string]*model.SubArchiveItem)
+				for _, f := range files {
+					if f.IsDirectory || model.IsInternalIndexFile(f.RelativePath) {
+						continue
+					}
+					// 遍历该文件的所有祖先目录
+					cleanRel := filepath.ToSlash(filepath.Clean(f.RelativePath))
+					parts := strings.Split(cleanRel, "/")
+					if len(parts) <= 1 {
+						continue
+					}
+					// 累加所有父级路径
+					var curDir string
+					for i := 0; i < len(parts)-1; i++ {
+						if curDir == "" {
+							curDir = parts[i]
+						} else {
+							curDir = curDir + "/" + parts[i]
+						}
+						item, exists := dirMap[curDir]
+						if !exists {
+							dirName := parts[i]
+							item = &model.SubArchiveItem{
+								Name:       dirName,
+								Path:       curDir,
+								TotalFiles: 0,
+								TotalSize:  0,
+								HasNested:  false,
+							}
+							dirMap[curDir] = item
+						}
+						item.TotalFiles++
+						item.TotalSize += f.Size
+					}
+				}
+
+				// 计算 HasNested
+				for dPath, item := range dirMap {
+					prefix := dPath + "/"
+					for otherPath := range dirMap {
+						if strings.HasPrefix(otherPath, prefix) {
+							item.HasNested = true
+							break
+						}
+					}
+				}
+
+				remoteSubs := make([]model.SubArchiveItem, 0, len(dirMap))
+				for _, item := range dirMap {
+					remoteSubs = append(remoteSubs, *item)
+				}
+				sort.Slice(remoteSubs, func(i, j int) bool {
+					return remoteSubs[i].Path < remoteSubs[j].Path
+				})
+
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(remoteSubs)
+				return
+			}
+
 			reqURL := fmt.Sprintf("http://%s:%d/api/worker/storage/tree-nodes?archive_id=%s&extract_path=%s&dir=%s",
 				archive.StorageNodeIP, archive.StorageNodePort, archive.ID, url.QueryEscape(archive.ExtractPath), url.QueryEscape(subDir))
 			req, err := http.NewRequest(http.MethodGet, reqURL, nil)

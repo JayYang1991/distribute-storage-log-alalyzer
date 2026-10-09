@@ -1044,6 +1044,8 @@
 
   // 维护同包内子包复合选择器状态 (单一下拉面板、即搜即选、面包屑逐级浏览)
   diffAllSubArchives: [],
+  diffAllSubArchivesLoading: false,
+  diffAllSubArchivesPromise: null,
   diffSubPickerState: {
     a: { selectedPath: "", browsingDir: "", isOpen: false, meta: null },
     b: { selectedPath: "", browsingDir: "", isOpen: false, meta: null },
@@ -1163,6 +1165,9 @@
       if (this.diffSubPickerState?.[side]) this.diffSubPickerState[side].isOpen = true;
     }
 
+    const bodyEl = document.getElementById(`diff-picker-body-${side}`);
+    if (bodyEl) bodyEl.scrollTop = 0;
+
     if (!kw) {
       // 关键字清空时，回到当前浏览的目录层级
       const browsing = this.diffSubPickerState?.[side]?.browsingDir || "";
@@ -1179,11 +1184,36 @@
       breadcrumbEl.innerHTML = `<span style="color: #38bdf8; font-weight: 500;">🔍 正在全包深层匹配包含 "${this.escape(kw)}" 的模块:</span>`;
     }
 
-    const allSubs = Array.isArray(this.diffAllSubArchives) ? this.diffAllSubArchives : [];
-    const bodyEl = document.getElementById(`diff-picker-body-${side}`);
     if (!bodyEl) return;
 
-    const filtered = allSubs.filter(s => (s.path && s.path.toLowerCase().includes(kw)) || (s.name && s.name.toLowerCase().includes(kw)));
+    // 若全量子目录仍在加载中，提示并等待加载完成后自动刷新搜索
+    if (this.diffAllSubArchivesLoading) {
+      bodyEl.innerHTML = `<div class="diff-search-empty"><span class="spinner" style="display:inline-block; margin-right:6px;"></span>⏳ 正在加载全包深层目录索引，请稍候...</div>`;
+      if (this.diffAllSubArchivesPromise) {
+        this.diffAllSubArchivesPromise.then(() => {
+          const currentKw = (document.getElementById(`diff-sub-search-${side}`)?.value || "").trim().toLowerCase();
+          if (currentKw === kw) {
+            this.onDiffSubPickerInput(side, kw);
+          }
+        });
+      }
+      return;
+    }
+
+    const allSubs = Array.isArray(this.diffAllSubArchives) ? this.diffAllSubArchives : [];
+
+    const filtered = allSubs.filter(s => {
+      const p = (s.path || "").toLowerCase();
+      const n = (s.name || "").toLowerCase();
+      if (p.includes(kw) || n.includes(kw)) return true;
+      // 支持按空格分割多词匹配
+      const terms = kw.split(/\s+/).filter(Boolean);
+      if (terms.length > 1) {
+        return terms.every(t => p.includes(t) || n.includes(t));
+      }
+      return false;
+    });
+
     if (filtered.length === 0) {
       bodyEl.innerHTML = `<div class="diff-search-empty">未匹配到包含 "${this.escape(kw)}" 的子包或目录</div>`;
       return;
@@ -1316,7 +1346,10 @@
         `;
       });
 
-      if (bodyEl) bodyEl.innerHTML = html;
+      if (bodyEl) {
+        bodyEl.innerHTML = html;
+        bodyEl.scrollTop = 0;
+      }
     } catch (err) {
       if (bodyEl) bodyEl.innerHTML = `<div class="diff-search-empty" style="color: var(--danger);">加载失败: ${this.escape(err.message)}</div>`;
     }
@@ -1707,8 +1740,11 @@
     this.clearDiffSubPicker('a');
     this.clearDiffSubPicker('b');
     this.diffAllSubArchives = [];
+    this.diffAllSubArchivesLoading = true;
 
     if (!archiveID) {
+      this.diffAllSubArchivesLoading = false;
+      this.diffAllSubArchivesPromise = null;
       if (hint) hint.innerHTML = "";
       if (countA) countA.innerText = "";
       if (countB) countB.innerText = "";
@@ -1720,14 +1756,18 @@
     if (hint) hint.innerHTML = "⏳ 正在扫描该压缩包内所有解压出来的独立子压缩包、多层嵌套包与子模块目录...";
 
     // 异步加载全量子目录供搜索框毫秒级过滤
-    this.api(`/api/archives/${archiveID}/sub-archives?all=true`).then(async res => {
+    this.diffAllSubArchivesPromise = this.api(`/api/archives/${archiveID}/sub-archives?all=true`).then(async res => {
       if (res.ok) {
         this.diffAllSubArchives = await res.json();
         const cntStr = `共 ${this.diffAllSubArchives.length} 个子模块`;
         if (countA) countA.innerText = cntStr;
         if (countB) countB.innerText = cntStr;
       }
-    }).catch(e => console.warn("加载全量子目录搜索索引失败:", e));
+    }).catch(e => {
+      console.warn("加载全量子目录搜索索引失败:", e);
+    }).finally(() => {
+      this.diffAllSubArchivesLoading = false;
+    });
 
     try {
       const res = await this.api(`/api/archives/${archiveID}/sub-archives`);
