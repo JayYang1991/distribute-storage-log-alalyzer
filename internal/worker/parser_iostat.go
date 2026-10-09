@@ -69,10 +69,12 @@ var defaultIostatGroups = []model.ChartGroupMeta{
 }
 
 var defaultIostatMetricOrder = []string{
-	"r/s", "w/s",
+	"r/s", "w/s", "tps",
 	"r_await", "w_await",
 	"rkB/s", "wkB/s",
 	"rMB/s", "wMB/s",
+	"kb_read/s", "kb_wrtn/s",
+	"mb_read/s", "mb_wrtn/s",
 	"%util",
 	"aqu-sz", "avgqu-sz",
 	// 其他可选指标
@@ -95,12 +97,17 @@ var defaultIostatMetricMap = map[string]iostatMetricInfo{
 	// 1. IOPS (读+写)
 	"r/s": {"IOPS（读+写）", "读 IOPS (r/s)", "IOPS"},
 	"w/s": {"IOPS（读+写）", "写 IOPS (w/s)", "IOPS"},
+	"tps": {"IOPS（读+写）", "总 IOPS (tps)", "IOPS"},
 
 	// 2. 带宽 (读+写)
-	"rkB/s": {"带宽（读+写）", "读吞吐 (rkB/s)", "KB/s"},
-	"rMB/s": {"带宽（读+写）", "读吞吐 (rMB/s)", "MB/s"},
-	"wkB/s": {"带宽（读+写）", "写吞吐 (wkB/s)", "KB/s"},
-	"wMB/s": {"带宽（读+写）", "写吞吐 (wMB/s)", "MB/s"},
+	"rkB/s":     {"带宽（读+写）", "读吞吐 (rkB/s)", "KB/s"},
+	"rMB/s":     {"带宽（读+写）", "读吞吐 (rMB/s)", "MB/s"},
+	"wkB/s":     {"带宽（读+写）", "写吞吐 (wkB/s)", "KB/s"},
+	"wMB/s":     {"带宽（读+写）", "写吞吐 (wMB/s)", "MB/s"},
+	"kb_read/s": {"带宽（读+写）", "读吞吐 (kB_read/s)", "KB/s"},
+	"kb_wrtn/s": {"带宽（读+写）", "写吞吐 (kB_wrtn/s)", "KB/s"},
+	"mb_read/s": {"带宽（读+写）", "读吞吐 (MB_read/s)", "MB/s"},
+	"mb_wrtn/s": {"带宽（读+写）", "写吞吐 (MB_wrtn/s)", "MB/s"},
 
 	// 3. 读时延
 	"r_await": {"读时延", "读时延 (r_await)", "ms"},
@@ -629,6 +636,7 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		awaits := devData["await"]
 		rIOPS := devData["r/s"]
 		wIOPS := devData["w/s"]
+		tpsIOPS := devData["tps"]
 		queues := devData["aqu-sz"]
 		if len(queues) == 0 {
 			queues = devData["avgqu-sz"]
@@ -664,6 +672,9 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 			}
 
 			iops := r + w
+			if iops == 0 && i < len(tpsIOPS) && tpsIOPS[i] > 0 {
+				iops = tpsIOPS[i]
+			}
 
 			if u > st.PeakUtil {
 				st.PeakUtil = u
@@ -797,16 +808,6 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		}
 
 		numDevs := len(finalDeviceOrder)
-		matrix := make([][]float64, numDevs)
-		for d := 0; d < numDevs; d++ {
-			matrix[d] = make([]float64, bucketCount)
-		}
-
-		bucketTimestamps := make([]string, bucketCount)
-		maxList := make([]float64, bucketCount)
-		minList := make([]float64, bucketCount)
-		avgList := make([]float64, bucketCount)
-		p95List := make([]float64, bucketCount)
 
 		metricNameMap := map[string]string{
 			"util":          "%util",
@@ -823,12 +824,37 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 			mainMetricKey = "%util"
 		}
 
-		getMetricValAt := func(dev string, i int) float64 {
+		dimKeys := []string{"util", "iops", "throughput", "read_latency", "write_latency", "queue"}
+		type dimCollector struct {
+			matrix  [][]float64
+			maxList []float64
+			minList []float64
+			avgList []float64
+			p95List []float64
+		}
+		dimCollectors := make(map[string]*dimCollector, len(dimKeys))
+		for _, dKey := range dimKeys {
+			dMat := make([][]float64, numDevs)
+			for d := 0; d < numDevs; d++ {
+				dMat[d] = make([]float64, bucketCount)
+			}
+			dimCollectors[dKey] = &dimCollector{
+				matrix:  dMat,
+				maxList: make([]float64, bucketCount),
+				minList: make([]float64, bucketCount),
+				avgList: make([]float64, bucketCount),
+				p95List: make([]float64, bucketCount),
+			}
+		}
+
+		bucketTimestamps := make([]string, bucketCount)
+
+		getMetricValAt := func(dev string, i int, dim string) float64 {
 			dMap := finalDevMetrics[dev]
 			if dMap == nil {
 				return 0.0
 			}
-			switch metricDim {
+			switch dim {
 			case "iops":
 				total := 0.0
 				if s := dMap["r/s"]; i < len(s) {
@@ -837,9 +863,14 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 				if s := dMap["w/s"]; i < len(s) {
 					total += s[i]
 				}
+				if total == 0 {
+					if s := dMap["tps"]; i < len(s) {
+						total = s[i]
+					}
+				}
 				return total
 			case "throughput":
-				// 优先 rMB/s + wMB/s，若无则 rkB/s + wkB/s 除以 1024
+				// 优先 rMB/s + wMB/s，若无则 rkB/s + wkB/s 除以 1024，再降级 kb_read/s + kb_wrtn/s
 				if sR := dMap["rMB/s"]; len(sR) > 0 {
 					total := 0.0
 					if i < len(sR) {
@@ -850,12 +881,30 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 					}
 					return total
 				}
+				if sR := dMap["mb_read/s"]; len(sR) > 0 {
+					total := 0.0
+					if i < len(sR) {
+						total += sR[i]
+					}
+					if sW := dMap["mb_wrtn/s"]; i < len(sW) {
+						total += sW[i]
+					}
+					return total
+				}
 				totalKB := 0.0
 				if sR := dMap["rkB/s"]; i < len(sR) {
 					totalKB += sR[i]
 				}
 				if sW := dMap["wkB/s"]; i < len(sW) {
 					totalKB += sW[i]
+				}
+				if totalKB == 0 {
+					if sR := dMap["kb_read/s"]; i < len(sR) {
+						totalKB += sR[i]
+					}
+					if sW := dMap["kb_wrtn/s"]; i < len(sW) {
+						totalKB += sW[i]
+					}
 				}
 				return totalKB / 1024.0
 			case "read_latency":
@@ -911,66 +960,91 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 			}
 			bucketTimestamps[b] = finalTimestamps[midIdx]
 
-			devValsAtBucket := make([]float64, numDevs)
-			sumVal := 0.0
-			minVal := 1e9
-			maxVal := 0.0
+			for _, dKey := range dimKeys {
+				col := dimCollectors[dKey]
+				devValsAtBucket := make([]float64, numDevs)
+				sumVal := 0.0
+				minVal := 1e9
+				maxVal := 0.0
 
-			for dIdx, devName := range finalDeviceOrder {
-				peak := 0.0
-				for i := sIdx; i < eIdx && i < rawTotal; i++ {
-					v := getMetricValAt(devName, i)
-					if v > peak {
-						peak = v
+				for dIdx, devName := range finalDeviceOrder {
+					peak := 0.0
+					for i := sIdx; i < eIdx && i < rawTotal; i++ {
+						v := getMetricValAt(devName, i, dKey)
+						if v > peak {
+							peak = v
+						}
+					}
+					col.matrix[dIdx][b] = math.Round(peak*100) / 100
+					devValsAtBucket[dIdx] = peak
+
+					sumVal += peak
+					if peak > maxVal {
+						maxVal = peak
+					}
+					if peak < minVal {
+						minVal = peak
 					}
 				}
-				matrix[dIdx][b] = math.Round(peak*100) / 100
-				devValsAtBucket[dIdx] = peak
 
-				sumVal += peak
-				if peak > maxVal {
-					maxVal = peak
+				if minVal > 1e8 {
+					minVal = 0.0
 				}
-				if peak < minVal {
-					minVal = peak
+				col.maxList[b] = math.Round(maxVal*100) / 100
+				col.minList[b] = math.Round(minVal*100) / 100
+				if numDevs > 0 {
+					col.avgList[b] = math.Round((sumVal/float64(numDevs))*100) / 100
 				}
-			}
 
-			if minVal > 1e8 {
-				minVal = 0.0
+				// P95 计算
+				sortedVals := append([]float64(nil), devValsAtBucket...)
+				sort.Float64s(sortedVals)
+				p95Idx := int(math.Ceil(float64(numDevs)*0.95)) - 1
+				if p95Idx >= numDevs {
+					p95Idx = numDevs - 1
+				}
+				if p95Idx < 0 {
+					p95Idx = 0
+				}
+				col.p95List[b] = math.Round(sortedVals[p95Idx]*100) / 100
 			}
-			maxList[b] = math.Round(maxVal*100) / 100
-			minList[b] = math.Round(minVal*100) / 100
-			if numDevs > 0 {
-				avgList[b] = math.Round((sumVal/float64(numDevs))*100) / 100
-			}
+		}
 
-			// P95 计算
-			sortedVals := append([]float64(nil), devValsAtBucket...)
-			sort.Float64s(sortedVals)
-			p95Idx := int(math.Ceil(float64(numDevs)*0.95)) - 1
-			if p95Idx >= numDevs {
-				p95Idx = numDevs - 1
+		// 组装全部维度的 Dimensions 映射表
+		dimPayloads := make(map[string]model.ChartHeatmapDimension, len(dimKeys))
+		for _, dKey := range dimKeys {
+			col := dimCollectors[dKey]
+			dimPayloads[dKey] = model.ChartHeatmapDimension{
+				Metric: metricNameMap[dKey],
+				Matrix: col.matrix,
+				Quantiles: model.ChartQuantiles{
+					Max: col.maxList,
+					Min: col.minList,
+					Avg: col.avgList,
+					P95: col.p95List,
+				},
 			}
-			if p95Idx < 0 {
-				p95Idx = 0
-			}
-			p95List[b] = math.Round(sortedVals[p95Idx]*100) / 100
+		}
+
+		activeCol := dimCollectors[metricDim]
+		if activeCol == nil {
+			activeCol = dimCollectors["util"]
 		}
 
 		heatmapData = &model.ChartHeatmapData{
 			Cores:           finalDeviceOrder,
 			Timestamps:      bucketTimestamps,
-			Matrix:          matrix,
+			Matrix:          activeCol.matrix,
 			Metric:          mainMetricKey,
 			MetricDimension: metricDim,
 			Quantiles: model.ChartQuantiles{
-				Max: maxList,
-				Min: minList,
-				Avg: avgList,
-				P95: p95List,
+				Max: activeCol.maxList,
+				Min: activeCol.minList,
+				Avg: activeCol.avgList,
+				P95: activeCol.p95List,
 			},
 			DeviceSummaries: devSummaries,
+			Dimensions:      dimPayloads,
 		}
 	}
 
@@ -993,14 +1067,26 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 
 		switch metricDim {
 		case "iops":
-			drillMetrics = []string{"r/s", "w/s"}
+			if finalHeaderSeenCols["r/s"] || finalHeaderSeenCols["w/s"] {
+				drillMetrics = []string{"r/s", "w/s"}
+			} else if finalHeaderSeenCols["tps"] {
+				drillMetrics = []string{"tps"}
+			} else {
+				drillMetrics = []string{"r/s", "w/s"}
+			}
 			drillGroupName = "IOPS（读+写）"
 			drillGroupUnit = "IOPS"
-			drillGroupDesc = fmt.Sprintf("已下钻剖析磁盘 %s 读写 IOPS 指标 (读IOPS与写IOPS)", drillDisk)
+			drillGroupDesc = fmt.Sprintf("已下钻剖析磁盘 %s 读写 IOPS 指标", drillDisk)
 		case "throughput":
 			if finalHeaderSeenCols["rMB/s"] || finalHeaderSeenCols["wMB/s"] {
 				drillMetrics = []string{"rMB/s", "wMB/s"}
 				drillGroupUnit = "MB/s"
+			} else if finalHeaderSeenCols["mb_read/s"] || finalHeaderSeenCols["mb_wrtn/s"] {
+				drillMetrics = []string{"mb_read/s", "mb_wrtn/s"}
+				drillGroupUnit = "MB/s"
+			} else if finalHeaderSeenCols["kb_read/s"] || finalHeaderSeenCols["kb_wrtn/s"] {
+				drillMetrics = []string{"kb_read/s", "kb_wrtn/s"}
+				drillGroupUnit = "KB/s"
 			} else {
 				drillMetrics = []string{"rkB/s", "wkB/s"}
 				drillGroupUnit = "KB/s"
@@ -1107,6 +1193,10 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 				displayName = meta.Label
 			}
 
+			mediaTypeStr := ""
+			if st := statsMap[dev]; st != nil {
+				mediaTypeStr = string(st.MediaType)
+			}
 			series = append(series, model.ChartSeries{
 				Name:        displayName,
 				Group:       sGroup,
@@ -1114,7 +1204,10 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 				Metric:      metricKey,
 				Unit:        meta.Unit,
 				ChartType:   "line",
-				Tags:        map[string]string{"device": dev},
+				Tags: map[string]string{
+					"device":     dev,
+					"media_type": mediaTypeStr,
+				},
 				Data:        vals,
 				LineNumbers: seriesLines,
 			})

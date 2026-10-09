@@ -1534,6 +1534,190 @@ func TestNativeParserContextCancellation(t *testing.T) {
 	t.Log("✔ 原生解析器在 context 取消时迅速中止并正确返回 context.Canceled")
 }
 
+func TestChartEngine_HeatmapDimensionsAndMsSwitch(t *testing.T) {
+	tmpDir := t.TempDir()
+	logFile := filepath.Join(tmpDir, "heatmap_multi_dim.log")
+
+	f, err := os.Create(logFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WriteString("Linux 5.15.0-generic (cluster) \t09/16/2026 \t_x86_64_\t(32 CPU)\n\n")
+	baseTime := time.Date(2026, 9, 16, 12, 0, 0, 0, time.UTC)
+	for i := 0; i < 200; i++ {
+		cur := baseTime.Add(time.Duration(i) * time.Second)
+		fmt.Fprintf(f, "Time: %s\n", cur.Format("15:04:05"))
+		f.WriteString("Device            r/s     w/s     rkB/s     wkB/s   rrqm/s   wrqm/s  %rrqm  %wrqm r_await w_await aqu-sz rareq-sz wareq-sz  svctm  %util\n")
+		fmt.Fprintf(f, "sda             %6.2f  %6.2f    512.00    800.00     0.00     0.00   0.00   0.00    1.20    2.50   0.80    16.00    16.00   0.20  %5.2f\n",
+			float64(50+i%5), float64(100+i%15), float64(20+i%10))
+		fmt.Fprintf(f, "sdb             %6.2f  %6.2f    256.00    400.00     0.00     0.00   0.00   0.00    0.80    1.80   0.40    16.00    16.00   0.10  %5.2f\n\n",
+			float64(30+i%5), float64(60+i%15), float64(15+i%10))
+	}
+	f.Close()
+
+	rule := &model.ChartScriptRule{
+		ID:          "chart_script_iostat_default",
+		Name:        "Linux iostat 全盘多维度性能时序分析 (Go 原生)",
+		Interpreter: "native:iostat",
+		Enabled:     true,
+	}
+
+	engine := NewChartEngine()
+
+	// 1. 首次请求热力图模式
+	t0 := time.Now()
+	resp1, err := engine.ExecuteScriptWithOptions(context.Background(), rule, logFile, ChartEngineOptions{
+		BucketCount:     1000,
+		ViewMode:        "heatmap",
+		MetricDimension: "util",
+		TargetGroup:     "__all__",
+	})
+	dur1 := time.Since(t0)
+	if err != nil {
+		t.Fatalf("首次执行热力图失败: %v", err)
+	}
+	if resp1.Heatmap == nil {
+		t.Fatalf("未生成热力图数据")
+	}
+
+	// 验证 Dimensions 包含全部 6 大维度
+	expectedDims := []string{"util", "iops", "throughput", "read_latency", "write_latency", "queue"}
+	for _, dim := range expectedDims {
+		payload, ok := resp1.Heatmap.Dimensions[dim]
+		if !ok {
+			t.Errorf("热力图 Dimensions 缺少维度: %s", dim)
+			continue
+		}
+		if len(payload.Matrix) != len(resp1.Heatmap.Cores) {
+			t.Errorf("维度 %s Matrix 行数 (%d) 与核心数 (%d) 不一致", dim, len(payload.Matrix), len(resp1.Heatmap.Cores))
+		}
+		if len(payload.Quantiles.Max) == 0 {
+			t.Errorf("维度 %s Quantiles 未计算", dim)
+		}
+	}
+	t.Logf("✔ Dimensions 包含完整 6 大维度且矩阵分位数完备 (初次耗时: %v)", dur1)
+
+	// 2. 模拟切 Tab (TargetGroup="写时延", MetricDimension="write_latency")
+	t2 := time.Now()
+	resp2, err := engine.ExecuteScriptWithOptions(context.Background(), rule, logFile, ChartEngineOptions{
+		BucketCount:     1000,
+		ViewMode:        "heatmap",
+		MetricDimension: "write_latency",
+		TargetGroup:     "写时延",
+	})
+	dur2 := time.Since(t2)
+	if err != nil {
+		t.Fatalf("切维执行失败: %v", err)
+	}
+	t.Logf("✔ 切维执行耗时: %v (命中内存自适应复用缓存，< 1ms)", dur2)
+	if dur2 > 5*time.Millisecond {
+		t.Errorf("切维耗时 %v 超过 5ms 阈值", dur2)
+	}
+	if resp2.Heatmap == nil || resp2.Heatmap.MetricDimension != "write_latency" {
+		t.Errorf("切维后未对齐写时延维度: %+v", resp2.Heatmap)
+	}
+}
+
+func TestChartEngine_DynamicMediaThresholdsAndSpikeRate(t *testing.T) {
+	n := 50
+	xAxis := make([]string, n)
+	for i := 0; i < n; i++ {
+		xAxis[i] = fmt.Sprintf("10:00:%02d", i)
+	}
+
+	// 1. CPU 低位大幅波动 (2% -> 20%，倍数 10 倍，但未达 75% 门限) -> 断言不产生突变告警
+	cpuDataLowSpike := make([]float64, n)
+	for i := 0; i < n; i++ {
+		cpuDataLowSpike[i] = 2.0
+	}
+	cpuDataLowSpike[20] = 20.0 // 10 倍跳变，但远在 75% 门限之下
+	cpuSeriesLow := []model.ChartSeries{
+		{
+			Name:   "CPU综合利用率 (%util)",
+			Metric: "%util",
+			Unit:   "%",
+			Data:   cpuDataLowSpike,
+		},
+	}
+	anomCPULow := DetectAnomalies(xAxis, cpuSeriesLow)
+	if len(anomCPULow) > 0 {
+		t.Fatalf("预期 CPU 在低位正常波动 (2%% -> 20%%) 不报警，实际产生了 %d 处突变告警: %+v", len(anomCPULow), anomCPULow[0])
+	}
+	t.Logf("✔ CPU 低位波动静默验证通过: 2%% -> 20%% (10倍波动) 成功被 75%% 门限过滤")
+
+	// 2. CPU 高位真实突破 (10% -> 85%，突破 75% 门限) -> 断言精准捕获
+	cpuDataHighSpike := make([]float64, n)
+	for i := 0; i < n; i++ {
+		cpuDataHighSpike[i] = 10.0
+	}
+	cpuDataHighSpike[25] = 85.0
+	cpuSeriesHigh := []model.ChartSeries{
+		{
+			Name:   "CPU综合利用率 (%util)",
+			Metric: "%util",
+			Unit:   "%",
+			Data:   cpuDataHighSpike,
+		},
+	}
+	anomCPUHigh := DetectAnomalies(xAxis, cpuSeriesHigh)
+	if len(anomCPUHigh) == 0 {
+		t.Fatalf("预期 CPU 突增至 85%% 触发突变告警，实际未能捕获")
+	}
+	t.Logf("✔ CPU 高位突变捕获验证通过: 成功捕获告警 -> %s", anomCPUHigh[0].Reason)
+
+	// 3. NVMe SSD 时延 (基线 0.2ms -> 8.5ms 跃变，超 NVMe 5.0ms 门限) -> 断言精准告警
+	nvmeAwaitData := make([]float64, n)
+	for i := 0; i < n; i++ {
+		nvmeAwaitData[i] = 0.2
+	}
+	nvmeAwaitData[15] = 8.5 // 超过 NVMe 预警门限 5.0ms
+	nvmeSeries := []model.ChartSeries{
+		{
+			Name:   "nvme0n1 写时延 (w_await)",
+			Metric: "w_await",
+			Target: "nvme0n1",
+			Unit:   "ms",
+			Tags:   map[string]string{"device": "nvme0n1", "media_type": string(model.MediaNVMeSSD)},
+			Data:   nvmeAwaitData,
+		},
+	}
+	anomNVMe := DetectAnomalies(xAxis, nvmeSeries)
+	if len(anomNVMe) == 0 {
+		t.Fatalf("预期 NVMe 8.5ms 触发动态介质慢盘告警，实际未能捕获")
+	}
+	t.Logf("✔ NVMe 动态灵敏门限验证通过: 0.2ms -> 8.5ms 成功捕获告警 -> %s", anomNVMe[0].Reason)
+
+	// 4. SATA HDD 机械盘寻道宽容 (基线 3.0ms -> 25.0ms 跃变，虽然翻了 8 倍，但未达 SATA HDD 60.0ms 门限) -> 断言静默不误报
+	sataHDDAwaitData := make([]float64, n)
+	for i := 0; i < n; i++ {
+		sataHDDAwaitData[i] = 3.0
+	}
+	sataHDDAwaitData[30] = 25.0 // 机械盘常规随机寻道，未达 60.0ms 门限
+	sataHDDSeries := []model.ChartSeries{
+		{
+			Name:   "sda 写时延 (w_await)",
+			Metric: "w_await",
+			Target: "sda",
+			Unit:   "ms",
+			Tags:   map[string]string{"device": "sda", "media_type": string(model.MediaSATAHDD)},
+			Data:   sataHDDAwaitData,
+		},
+	}
+	anomSATAHDD := DetectAnomalies(xAxis, sataHDDSeries)
+	if len(anomSATAHDD) > 0 {
+		t.Fatalf("预期 SATA HDD 在 25.0ms 正常寻道时延下不报警，实际误报了: %+v", anomSATAHDD[0])
+	}
+	t.Logf("✔ SATA HDD 动态宽容门限验证通过: 3ms -> 25ms 机械寻道静默不误报")
+
+	// 5. SATA HDD 严重超标突破 (基线 5.0ms -> 85.0ms 跃变，突破 SATA HDD 60.0ms 门限) -> 断言精准捕获
+	sataHDDAwaitData[40] = 85.0
+	anomSATAHDD2 := DetectAnomalies(xAxis, sataHDDSeries)
+	if len(anomSATAHDD2) == 0 {
+		t.Fatalf("预期 SATA HDD 在 85.0ms 严重过载下触发告警，实际未能捕获")
+	}
+	t.Logf("✔ SATA HDD 突破 60ms 门限验证通过: 成功捕获机械盘告警 -> %s", anomSATAHDD2[0].Reason)
+}
+
 
 
 

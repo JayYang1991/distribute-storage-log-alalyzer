@@ -1294,16 +1294,24 @@ type ChartDeviceSummary struct {
 	DiagnosisDesc  string        `json:"diagnosis_desc,omitempty"`  // 人类可读诊断结论 (如 "NVMe 读时延 12.8ms 超标严重, 疑为坏道/GC卡死")
 }
 
+// ChartHeatmapDimension 单个指标维度的预分桶热力矩阵与分位数
+type ChartHeatmapDimension struct {
+	Metric    string         `json:"metric"`              // 指标标签 (如 "%util", "r_await")
+	Matrix    [][]float64    `json:"matrix"`              // M 设备/核 × N 分桶数据矩阵
+	Quantiles ChartQuantiles `json:"quantiles"`           // 对应的时序分位数曲线
+}
+
 // ChartHeatmapData 多核 CPU / 磁盘阵列时序热力图与分位数概览数据
 type ChartHeatmapData struct {
-	Cores           []string             `json:"cores"`                      // 核心/设备标识列表，如 ["sda", "sdb"] 或 ["cpu0", "cpu1"]
-	Timestamps      []string             `json:"timestamps"`                 // 时间分桶序列 (对应矩阵各列)
-	Matrix          [][]float64          `json:"matrix"`                     // 矩阵数据: M 行 × N 列，Matrix[devIdx][timeIdx]
-	Quantiles       ChartQuantiles       `json:"quantiles"`                  // 全局分位数时序，供上方概览带渲染
-	Metric          string               `json:"metric"`                     // 当前呈现的主指标名称，如 "%util"
-	MetricDimension string               `json:"metric_dimension,omitempty"` // 当前透视维度: "util" | "read_latency" | "write_latency" | "read_iops" | "write_iops"
-	CoreSummaries   []ChartCoreSummary   `json:"core_summaries,omitempty"`   // 全核统计汇总
-	DeviceSummaries []ChartDeviceSummary `json:"device_summaries,omitempty"` // 全盘统计与慢盘诊断汇总
+	Cores           []string                          `json:"cores"`                      // 核心/设备标识列表，如 ["sda", "sdb"] 或 ["cpu0", "cpu1"]
+	Timestamps      []string                          `json:"timestamps"`                 // 时间分桶序列 (对应矩阵各列)
+	Matrix          [][]float64                       `json:"matrix"`                     // 矩阵数据: M 行 × N 列，Matrix[devIdx][timeIdx]
+	Quantiles       ChartQuantiles                    `json:"quantiles"`                  // 全局分位数时序，供上方概览带渲染
+	Metric          string                            `json:"metric"`                     // 当前呈现的主指标名称，如 "%util"
+	MetricDimension string                            `json:"metric_dimension,omitempty"` // 当前透视维度: "util" | "read_latency" | "write_latency" | "read_iops" | "write_iops"
+	CoreSummaries   []ChartCoreSummary                `json:"core_summaries,omitempty"`   // 全核统计汇总
+	DeviceSummaries []ChartDeviceSummary              `json:"device_summaries,omitempty"` // 全盘统计与慢盘诊断汇总
+	Dimensions      map[string]ChartHeatmapDimension `json:"dimensions,omitempty"`       // 所有指标维度预分桶数据字典 (支持前端 0ms 本地切换)
 }
 
 // FlameGraphNode 火焰图单节点树结构

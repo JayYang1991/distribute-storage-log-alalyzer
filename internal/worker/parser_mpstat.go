@@ -593,8 +593,8 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		}
 	}
 
-	// 多核并行切分策略：大文件 16MB 分块极速吞吐
-	ranges := PlanFileChunkRanges(filePath, fileSize, 16*1024*1024, 16)
+	// 多核并行切分策略：大文件 4MB 分块极速吞吐
+	ranges := PlanFileChunkRanges(filePath, fileSize, 4*1024*1024, 16)
 	numWorkers := len(ranges)
 	chunkResults := make([]*mpstatChunkData, len(ranges))
 	var wg sync.WaitGroup
@@ -726,16 +726,6 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		}
 
 		numCores := len(pureCores)
-		matrix := make([][]float64, numCores)
-		for c := 0; c < numCores; c++ {
-			matrix[c] = make([]float64, bucketCount)
-		}
-
-		bucketTimestamps := make([]string, bucketCount)
-		maxList := make([]float64, bucketCount)
-		minList := make([]float64, bucketCount)
-		avgList := make([]float64, bucketCount)
-		p95List := make([]float64, bucketCount)
 
 		// 确定当前透视度量维度 (若未显式指定 metric_dimension，自适应由 target_group 映射)
 		metricDim := strings.ToLower(strings.TrimSpace(pCtx.MetricDimension))
@@ -752,26 +742,51 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 			}
 		}
 
-		metricLabel := "%util"
-		switch metricDim {
-		case "kernel":
-			metricLabel = "%kernel_irq"
-		case "io":
-			metricLabel = "%iowait_steal"
-		case "user":
-			metricLabel = "%usr"
-		default:
+		dimMetricMap := map[string]string{
+			"util":   "%util",
+			"user":   "%usr",
+			"kernel": "%kernel_irq",
+			"io":     "%iowait_steal",
+		}
+
+		metricLabel := dimMetricMap[metricDim]
+		if metricLabel == "" {
 			metricDim = "util"
 			metricLabel = "%util"
 		}
 
+		dimKeys := []string{"util", "user", "kernel", "io"}
+		type cpuDimCollector struct {
+			matrix  [][]float64
+			maxList []float64
+			minList []float64
+			avgList []float64
+			p95List []float64
+		}
+		dimCollectors := make(map[string]*cpuDimCollector, len(dimKeys))
+		for _, dKey := range dimKeys {
+			dMat := make([][]float64, numCores)
+			for c := 0; c < numCores; c++ {
+				dMat[c] = make([]float64, bucketCount)
+			}
+			dimCollectors[dKey] = &cpuDimCollector{
+				matrix:  dMat,
+				maxList: make([]float64, bucketCount),
+				minList: make([]float64, bucketCount),
+				avgList: make([]float64, bucketCount),
+				p95List: make([]float64, bucketCount),
+			}
+		}
+
+		bucketTimestamps := make([]string, bucketCount)
+
 		// 根据透视维度动态提取各时刻目标指标点位
-		getMetricValAt := func(coreName string, i int) float64 {
+		getMetricValAt := func(coreName string, i int, dim string) float64 {
 			cMap := finalCPUMetrics[coreName]
 			if cMap == nil {
 				return 0.0
 			}
-			switch metricDim {
+			switch dim {
 			case "kernel":
 				v := 0.0
 				if sys := cMap["%sys"]; i < len(sys) {
@@ -836,42 +851,45 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 			tStr := finalTimestamps[midIdx]
 			bucketTimestamps[b] = tStr
 
-			coreValsAtBucket := make([]float64, numCores)
-			sumVal := 0.0
-			minVal := 100.0
-			maxVal := 0.0
+			for _, dKey := range dimKeys {
+				col := dimCollectors[dKey]
+				coreValsAtBucket := make([]float64, numCores)
+				sumVal := 0.0
+				minVal := 100.0
+				maxVal := 0.0
 
-			for cIdx, coreName := range pureCores {
-				peak := 0.0
-				for i := sIdx; i < eIdx && i < rawTotal; i++ {
-					v := getMetricValAt(coreName, i)
-					if v > peak {
-						peak = v
+				for cIdx, coreName := range pureCores {
+					peak := 0.0
+					for i := sIdx; i < eIdx && i < rawTotal; i++ {
+						v := getMetricValAt(coreName, i, dKey)
+						if v > peak {
+							peak = v
+						}
+					}
+					val := math.Round(peak*10) / 10
+					col.matrix[cIdx][b] = val
+					coreValsAtBucket[cIdx] = val
+
+					sumVal += val
+					if val > maxVal {
+						maxVal = val
+					}
+					if val < minVal {
+						minVal = val
 					}
 				}
-				val := math.Round(peak*10) / 10
-				matrix[cIdx][b] = val
-				coreValsAtBucket[cIdx] = val
 
-				sumVal += val
-				if val > maxVal {
-					maxVal = val
-				}
-				if val < minVal {
-					minVal = val
-				}
+				avgVal := sumVal / float64(numCores)
+				col.maxList[b] = math.Round(maxVal*10) / 10
+				col.minList[b] = math.Round(minVal*10) / 10
+				col.avgList[b] = math.Round(avgVal*10) / 10
+
+				sorted := make([]float64, numCores)
+				copy(sorted, coreValsAtBucket)
+				sort.Float64s(sorted)
+				p95Idx := int(math.Floor(0.95 * float64(numCores-1)))
+				col.p95List[b] = math.Round(sorted[p95Idx]*10) / 10
 			}
-
-			avgVal := sumVal / float64(numCores)
-			maxList[b] = math.Round(maxVal*10) / 10
-			minList[b] = math.Round(minVal*10) / 10
-			avgList[b] = math.Round(avgVal*10) / 10
-
-			sorted := make([]float64, numCores)
-			copy(sorted, coreValsAtBucket)
-			sort.Float64s(sorted)
-			p95Idx := int(math.Floor(0.95 * float64(numCores-1)))
-			p95List[b] = math.Round(sorted[p95Idx]*10) / 10
 		}
 
 		// 计算全核全局统计汇总与主要故障根因定性 (供前端 0ms 即时排序与根因占比看板)
@@ -986,19 +1004,41 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 			}
 		}
 
+		// 组装全部维度的 Dimensions 映射表
+		dimPayloads := make(map[string]model.ChartHeatmapDimension, len(dimKeys))
+		for _, dKey := range dimKeys {
+			col := dimCollectors[dKey]
+			dimPayloads[dKey] = model.ChartHeatmapDimension{
+				Metric: dimMetricMap[dKey],
+				Matrix: col.matrix,
+				Quantiles: model.ChartQuantiles{
+					Max: col.maxList,
+					P95: col.p95List,
+					Avg: col.avgList,
+					Min: col.minList,
+				},
+			}
+		}
+
+		activeCol := dimCollectors[metricDim]
+		if activeCol == nil {
+			activeCol = dimCollectors["util"]
+		}
+
 		heatmapData = &model.ChartHeatmapData{
 			Cores:           pureCores,
 			Timestamps:      bucketTimestamps,
-			Matrix:          matrix,
+			Matrix:          activeCol.matrix,
 			Quantiles: model.ChartQuantiles{
-				Max: maxList,
-				P95: p95List,
-				Avg: avgList,
-				Min: minList,
+				Max: activeCol.maxList,
+				P95: activeCol.p95List,
+				Avg: activeCol.avgList,
+				Min: activeCol.minList,
 			},
 			Metric:          metricLabel,
 			MetricDimension: metricDim,
 			CoreSummaries:   coreSummaries,
+			Dimensions:      dimPayloads,
 		}
 	}
 

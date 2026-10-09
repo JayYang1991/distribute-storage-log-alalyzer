@@ -47,6 +47,33 @@ func TestClassifyDeviceMedia(t *testing.T) {
 	if m5 != model.MediaSATASSD {
 		t.Errorf("expected MediaSATASSD with TRAN=sata, got %s", m5)
 	}
+
+	// Case 6: High IOPS (5000+) sd device without metadata -> must be SSD
+	m6, r6 := ClassifyDeviceMedia("sda", 2.5, 5500, nil)
+	if m6 != model.MediaSATASASSSD {
+		t.Errorf("expected MediaSATASASSSD for 5500 IOPS, got %s", m6)
+	}
+	if !contains(r6, "5500") || !contains(r6, "突破机械盘极限") {
+		t.Errorf("expected reason to mention 5500 IOPS, got %s", r6)
+	}
+
+	// Case 7: Virtual disk vda with 6000 IOPS -> MediaGeneric with cloud flash description
+	m7, r7 := ClassifyDeviceMedia("vda", 0.8, 6000, nil)
+	if m7 != model.MediaGeneric {
+		t.Errorf("expected MediaGeneric for vda, got %s", m7)
+	}
+	if !contains(r7, "高吞吐") || !contains(r7, "6000") || !contains(r7, "闪存特征") {
+		t.Errorf("expected reason to mention high throughput flash, got %s", r7)
+	}
+
+	// Case 8: Device-mapper dm-0 with 8000 IOPS -> MediaGeneric with high throughput reason
+	m8, r8 := ClassifyDeviceMedia("dm-0", 1.2, 8000, nil)
+	if m8 != model.MediaGeneric {
+		t.Errorf("expected MediaGeneric for dm-0, got %s", m8)
+	}
+	if !contains(r8, "高吞吐") || !contains(r8, "8000") || !contains(r8, "闪存特征") {
+		t.Errorf("expected reason to mention high throughput flash for dm-0, got %s", r8)
+	}
 }
 
 func TestEvaluateSlowDiskScore_MediaSensitivity(t *testing.T) {

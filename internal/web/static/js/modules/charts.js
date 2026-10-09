@@ -893,9 +893,22 @@ print(json.dumps(result))
         "写IOPS": "iops",
         "队列深度": "queue",
       };
-      if (dimMap[groupName]) {
-        this.activeChartState.metricDimension = dimMap[groupName];
+      const targetDim = dimMap[groupName] || "util";
+      this.activeChartState.metricDimension = targetDim;
+
+      // ⚡ 核心提速：若当前内存已预置多维度矩阵字典 (hm.dimensions[targetDim])，纯本地 0ms 秒切重绘！
+      const hm = this.activeChartData?.heatmap;
+      if (hm && hm.dimensions && hm.dimensions[targetDim]) {
+        const dimPayload = hm.dimensions[targetDim];
+        hm.matrix = dimPayload.matrix;
+        hm.quantiles = dimPayload.quantiles;
+        hm.metric = dimPayload.metric;
+        hm.metric_dimension = targetDim;
+        this.updateMetricDimButtons(targetDim);
+        this.drawChart();
+        return;
       }
+
       await this.fetchAndRenderChart();
       return;
     }
@@ -1172,18 +1185,7 @@ print(json.dumps(result))
           if (metricDimGroup) {
             metricDimGroup.style.display = "flex";
             const curDim = state.metricDimension || "util";
-            ["util", "kernel", "io", "user"].forEach(d => {
-              const b = document.getElementById(`btn-dim-${d}`);
-              if (b) {
-                if (d === curDim) {
-                  b.className = "btn btn-primary btn-xs active";
-                  b.style.background = "var(--primary-color)";
-                } else {
-                  b.className = "btn btn-secondary btn-xs";
-                  b.style.background = "";
-                }
-              }
-            });
+            this.updateMetricDimButtons(curDim);
           }
           if (batchBar) batchBar.style.display = "flex";
           this.renderCoreBatchPills();
@@ -1350,6 +1352,22 @@ print(json.dumps(result))
     this.fetchAndRenderChart();
   },
 
+  updateMetricDimButtons(curDim) {
+    if (!curDim) curDim = "util";
+    ["util", "kernel", "io", "user"].forEach(d => {
+      const b = document.getElementById(`btn-dim-${d}`);
+      if (b) {
+        if (d === curDim) {
+          b.className = "btn btn-primary btn-xs active";
+          b.style.background = "var(--primary-color)";
+        } else {
+          b.className = "btn btn-secondary btn-xs";
+          b.style.background = "";
+        }
+      }
+    });
+  },
+
   switchMetricDimension(dim) {
     if (!dim) return;
     this.activeChartState.metricDimension = dim;
@@ -1369,8 +1387,29 @@ print(json.dumps(result))
     };
     if (groupNameMap[dim]) {
       this.activeChartState.currentGroup = groupNameMap[dim];
+      const container = document.getElementById("chart-group-tabs");
+      if (container) {
+        container.querySelectorAll(".chart-group-pill").forEach(p => {
+          const targetName = p.dataset.groupName || p.innerText.trim();
+          p.classList.toggle("active", targetName === groupNameMap[dim]);
+        });
+      }
     }
     this.unpinChartTooltip();
+
+    // ⚡ 核心提速：若当前内存已预置多维度矩阵字典 (hm.dimensions[dim])，纯本地 0ms 秒切重绘！
+    const hm = this.activeChartData?.heatmap;
+    if (hm && hm.dimensions && hm.dimensions[dim]) {
+      const dimPayload = hm.dimensions[dim];
+      hm.matrix = dimPayload.matrix;
+      hm.quantiles = dimPayload.quantiles;
+      hm.metric = dimPayload.metric;
+      hm.metric_dimension = dim;
+      this.updateMetricDimButtons(dim);
+      this.drawChart();
+      return;
+    }
+
     this.fetchAndRenderChart();
   },
 
@@ -1400,6 +1439,22 @@ print(json.dumps(result))
     }
   },
 
+  getDeviceSummaryByName(devName) {
+    if (!devName) return null;
+    const heatmap = this.activeChartData?.heatmap;
+    if (!heatmap?.device_summaries) return null;
+    if (!this._devSummaryCache || this._devSummaryCacheHeatmap !== heatmap) {
+      this._devSummaryCache = new Map();
+      this._devSummaryCacheHeatmap = heatmap;
+      for (const s of heatmap.device_summaries) {
+        if (s && s.device) {
+          this._devSummaryCache.set(s.device, s);
+        }
+      }
+    }
+    return this._devSummaryCache.get(devName) || null;
+  },
+
   getFilteredAndSortedHeatmapRows() {
     const heatmap = this.activeChartData?.heatmap;
     if (!heatmap || !heatmap.cores) return [];
@@ -1414,13 +1469,14 @@ print(json.dumps(result))
     // 1. 分批过滤 (Batching)
     const batch = this.activeChartState.coreBatch || "all";
     const summaries = heatmap.core_summaries || [];
-    const devSummaries = heatmap.device_summaries || [];
 
     if (batch === "top16") {
       indices.sort((a, b) => {
         if (isDisk) {
-          const sa = devSummaries[a];
-          const sb = devSummaries[b];
+          const devA = heatmap.cores ? heatmap.cores[a] : "";
+          const devB = heatmap.cores ? heatmap.cores[b] : "";
+          const sa = this.getDeviceSummaryByName(devA);
+          const sb = this.getDeviceSummaryByName(devB);
           const scoreA = sa ? (sa.slow_disk_score || sa.peak_util) : 0;
           const scoreB = sb ? (sb.slow_disk_score || sb.peak_util) : 0;
           return scoreB - scoreA;
@@ -1550,12 +1606,14 @@ print(json.dumps(result))
           badgeText = "⚖️ 负载严重倾斜";
         }
 
-        let mediaLabel = "💽 SATA HDD";
+        let mediaLabel = "📦 通用设备";
         if (ds.media_type === "nvme_ssd") mediaLabel = "⚡ NVMe SSD";
         else if (ds.media_type === "sas_ssd") mediaLabel = "⚡ SAS SSD";
         else if (ds.media_type === "sata_ssd") mediaLabel = "⚡ SATA SSD";
         else if (ds.media_type === "sata_sas_ssd") mediaLabel = "⚡ SATA/SAS SSD";
         else if (ds.media_type === "sas_hdd") mediaLabel = "💽 SAS HDD";
+        else if (ds.media_type === "sata_hdd") mediaLabel = "💽 SATA HDD";
+        else if (ds.media_type === "generic") mediaLabel = "☁️ 虚拟/云硬盘";
 
         const awaitVal = Math.max(ds.avg_r_await || 0, ds.avg_w_await || 0);
         const peakAwait = Math.max(ds.peak_r_await || 0, ds.peak_w_await || 0);
@@ -2730,7 +2788,7 @@ print(json.dumps(result))
       timeEl.innerHTML = `<span style="color: #38bdf8; font-family: monospace; font-weight: 700; font-size: 13px;">${this.escape(coreName)}</span> <span style="font-size: 11px; color: var(--text-dim); margin-left: 4px;">(#${origCoreIdx})</span> <span style="color: var(--text-dim); font-size: 11px; margin-left: 8px;">${this.escape(timeStr)}</span>`;
     }
 
-    const ds = heatmap.device_summaries ? heatmap.device_summaries[origCoreIdx] : null;
+    const ds = this.getDeviceSummaryByName(coreName);
     const dim = heatmap.metric_dimension || this.activeChartState.metricDimension || "util";
 
     const normVal = this.getNormalizedHeatmapValue(utilVal, dim, ds);
@@ -2790,12 +2848,14 @@ print(json.dumps(result))
         bText = "⚖️ 负载严重倾斜";
       }
 
-      let mName = "SATA HDD";
+      let mName = "通用介质";
       if (ds.media_type === "nvme_ssd") mName = "NVMe SSD";
       else if (ds.media_type === "sas_ssd") mName = "SAS SSD";
       else if (ds.media_type === "sata_ssd") mName = "SATA SSD";
       else if (ds.media_type === "sata_sas_ssd") mName = "SATA/SAS SSD";
       else if (ds.media_type === "sas_hdd") mName = "SAS HDD";
+      else if (ds.media_type === "sata_hdd") mName = "SATA HDD";
+      else if (ds.media_type === "generic") mName = "通用/虚拟磁盘";
 
       stackedBarHtml = `
         <div style="background: rgba(0,0,0,0.4); border-radius: 6px; padding: 6px 10px; font-size: 11px; margin-bottom: 8px; border: 1px solid rgba(255,255,255,0.08);">
@@ -3563,7 +3623,8 @@ print(json.dumps(result))
       const rowY = padding.top + r * cellH;
       const rowData = matrix[origCoreIdx];
       if (!rowData) continue;
-      const ds = heatmap.device_summaries ? heatmap.device_summaries[origCoreIdx] : null;
+      const coreName = heatmap.cores ? heatmap.cores[origCoreIdx] : "";
+      const ds = this.getDeviceSummaryByName(coreName);
 
       for (let c = 0; c < cols; c++) {
         const val = rowData[c] || 0;
@@ -3594,7 +3655,7 @@ print(json.dumps(result))
 
       if (isAnchor) {
         const cs = heatmap.core_summaries ? heatmap.core_summaries[origCoreIdx] : null;
-        const ds = heatmap.device_summaries ? heatmap.device_summaries[origCoreIdx] : null;
+        const ds = this.getDeviceSummaryByName(coreName);
         if (ds) {
           if (ds.dominant_cause === "slow_disk" || ds.slow_disk_score >= 70) {
             ctx.fillStyle = "#ef4444";

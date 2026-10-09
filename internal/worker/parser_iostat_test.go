@@ -562,5 +562,122 @@ sdb             80.00  250.00   3072.00  12288.00     0.00     0.00   0.00   0.0
 	}
 }
 
+func TestNativeIostat_TPSMetricFallback(t *testing.T) {
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "iostat_tps.log")
+
+	// 模拟 Linux 标准无 -x 的默认 iostat 输出 (通过 tps 承载 IOPS)
+	content := `Linux 5.15.0-generic (node-1) 	10/09/2026 	_x86_64_	(32 CPU)
+
+Time: 10:00:00
+Device             tps    kB_read/s    kB_wrtn/s    kB_dscd/s    kB_read    kB_wrtn    kB_dscd
+sda            5200.00      1024.00     20480.00         0.00       1024      20480          0
+sdb             150.00       512.00       512.00         0.00        512        512          0
+
+Time: 10:00:01
+Device             tps    kB_read/s    kB_wrtn/s    kB_dscd/s    kB_read    kB_wrtn    kB_dscd
+sda            5300.00      2048.00     24576.00         0.00       2048      24576          0
+sdb             120.00       256.00       256.00         0.00        256        256          0
+`
+	if err := os.WriteFile(logPath, []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write test log: %v", err)
+	}
+
+	parser := &iostatNativeParser{}
+	resp, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath:  logPath,
+		MetricDimension: "iops",
+		BucketCount:     2,
+	})
+	if err != nil {
+		t.Fatalf("ParseStream failed: %v", err)
+	}
+
+	if resp.Heatmap == nil {
+		t.Fatalf("expected heatmap to be populated")
+	}
+
+	// 验证 sda 的峰值 IOPS 正确提取为 5300 左右，并且没有被判定为 SATA HDD
+	var sdaSummary *model.ChartDeviceSummary
+	for i := range resp.Heatmap.DeviceSummaries {
+		if resp.Heatmap.DeviceSummaries[i].Device == "sda" {
+			sdaSummary = &resp.Heatmap.DeviceSummaries[i]
+			break
+		}
+	}
+	if sdaSummary == nil {
+		t.Fatalf("sda summary not found in heatmap device_summaries")
+	}
+
+	if sdaSummary.PeakIOPS < 5200.0 {
+		t.Errorf("expected sda PeakIOPS >= 5200, got %.2f", sdaSummary.PeakIOPS)
+	}
+	if sdaSummary.MediaType != model.MediaSATASASSSD {
+		t.Errorf("expected sda with 5000+ IOPS to be MediaSATASASSSD, got %s (reason: %s)",
+			sdaSummary.MediaType, sdaSummary.MediaReason)
+	}
+	t.Logf("✔ tps 回退测试通过: sda PeakIOPS=%.0f, 介质成功识别为 %s (%s)",
+		sdaSummary.PeakIOPS, sdaSummary.MediaType, sdaSummary.MediaReason)
+}
+
+func TestNativeIostat_DeviceSummariesOrderAndLookupSafety(t *testing.T) {
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "iostat_hetero.log")
+
+	// 模拟混合盘环境：nvme0n1 (5000 IOPS, 极低时延), sda (100 IOPS, 200ms 超级慢盘)
+	content := `Linux 5.15.0-generic (node-1) 	10/09/2026 	_x86_64_	(32 CPU)
+
+Time: 10:00:00
+Device            r/s     w/s     rkB/s     wkB/s   rrqm/s   wrqm/s  %rrqm  %wrqm r_await w_await aqu-sz rareq-sz wareq-sz  svctm  %util
+nvme0n1       2500.00 2500.00  32768.00  32768.00     0.00     0.00   0.00   0.00    0.20    0.30   1.00    13.10    13.10   0.05  40.00
+sda             50.00   50.00   1024.00   1024.00     0.00     0.00   0.00   0.00  180.00  220.00  25.00    20.48    20.48   2.00  99.50
+
+Time: 10:00:01
+Device            r/s     w/s     rkB/s     wkB/s   rrqm/s   wrqm/s  %rrqm  %wrqm r_await w_await aqu-sz rareq-sz wareq-sz  svctm  %util
+nvme0n1       2600.00 2500.00  32768.00  32768.00     0.00     0.00   0.00   0.00    0.22    0.28   1.10    12.60    13.10   0.05  42.00
+sda             40.00   40.00    512.00    512.00     0.00     0.00   0.00   0.00  190.00  250.00  28.00    12.80    12.80   2.50  99.80
+`
+	if err := os.WriteFile(logPath, []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write test log: %v", err)
+	}
+
+	parser := &iostatNativeParser{}
+	resp, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath:  logPath,
+		MetricDimension: "util",
+		BucketCount:     2,
+	})
+	if err != nil {
+		t.Fatalf("ParseStream failed: %v", err)
+	}
+
+	if resp.Heatmap == nil || len(resp.Heatmap.DeviceSummaries) != 2 {
+		t.Fatalf("expected 2 device summaries, got: %+v", resp.Heatmap)
+	}
+
+	// 慢盘 sda 应排在 DeviceSummaries[0] (因为慢盘评分更高)
+	if resp.Heatmap.DeviceSummaries[0].Device != "sda" {
+		t.Errorf("expected sda to be top ranked slow disk, got %s", resp.Heatmap.DeviceSummaries[0].Device)
+	}
+	if resp.Heatmap.DeviceSummaries[0].MediaType != model.MediaSATAHDD {
+		t.Errorf("expected sda to be MediaSATAHDD, got %s", resp.Heatmap.DeviceSummaries[0].MediaType)
+	}
+
+	// nvme0n1 应在 DeviceSummaries[1]
+	if resp.Heatmap.DeviceSummaries[1].Device != "nvme0n1" {
+		t.Errorf("expected nvme0n1 at index 1, got %s", resp.Heatmap.DeviceSummaries[1].Device)
+	}
+	if resp.Heatmap.DeviceSummaries[1].MediaType != model.MediaNVMeSSD {
+		t.Errorf("expected nvme0n1 to be MediaNVMeSSD, got %s", resp.Heatmap.DeviceSummaries[1].MediaType)
+	}
+	if resp.Heatmap.DeviceSummaries[1].PeakIOPS < 5000.0 {
+		t.Errorf("expected nvme0n1 PeakIOPS >= 5000, got %.2f", resp.Heatmap.DeviceSummaries[1].PeakIOPS)
+	}
+	t.Logf("✔ 异构盘汇总排序验证通过: sda (评分=%.0f, %s) 置顶，nvme0n1 (PeakIOPS=%.0f, %s) 保留真实介质与指标",
+		resp.Heatmap.DeviceSummaries[0].SlowDiskScore, resp.Heatmap.DeviceSummaries[0].MediaType,
+		resp.Heatmap.DeviceSummaries[1].PeakIOPS, resp.Heatmap.DeviceSummaries[1].MediaType)
+}
+
+
 
 

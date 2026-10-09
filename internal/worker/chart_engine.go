@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -82,8 +83,118 @@ func NewChartEngine() *ChartEngine {
 	return &ChartEngine{}
 }
 
+type memoryChartCacheItem struct {
+	data      *model.ChartDataResponse
+	fileMod   int64
+	fileSize  int64
+	ruleMod   int64
+	createdAt time.Time
+}
+
+var (
+	memoryChartCache    sync.Map // key string -> *memoryChartCacheItem
+	memoryChartCacheTTL = 30 * time.Minute
+)
+
+func getMemoryChartCache(key string, fileInfo os.FileInfo, rule *model.ChartScriptRule) *model.ChartDataResponse {
+	val, ok := memoryChartCache.Load(key)
+	if !ok {
+		return nil
+	}
+	item, ok := val.(*memoryChartCacheItem)
+	if !ok || item == nil {
+		return nil
+	}
+	if time.Since(item.createdAt) > memoryChartCacheTTL {
+		memoryChartCache.Delete(key)
+		return nil
+	}
+	if item.fileMod != fileInfo.ModTime().UnixNano() || item.fileSize != fileInfo.Size() || item.ruleMod != rule.UpdatedAt.UnixNano() {
+		memoryChartCache.Delete(key)
+		return nil
+	}
+	return item.data
+}
+
+func putMemoryChartCache(key string, fileInfo os.FileInfo, rule *model.ChartScriptRule, data *model.ChartDataResponse) {
+	if data == nil {
+		return
+	}
+	memoryChartCache.Store(key, &memoryChartCacheItem{
+		data:      data,
+		fileMod:   fileInfo.ModTime().UnixNano(),
+		fileSize:  fileInfo.Size(),
+		ruleMod:   rule.UpdatedAt.UnixNano(),
+		createdAt: time.Now(),
+	})
+}
+
+// adaptHeatmapResponse 根据请求的 TargetGroup / MetricDimension 调整返回的热力图主视图维度，确保全维度缓存复用
+func adaptHeatmapResponse(baseResp *model.ChartDataResponse, opts ChartEngineOptions) *model.ChartDataResponse {
+	if baseResp == nil || baseResp.Heatmap == nil || len(baseResp.Heatmap.Dimensions) == 0 {
+		if baseResp != nil && opts.TargetGroup != "" && opts.TargetGroup != "__all__" {
+			return filterResponseByGroup(baseResp, opts.TargetGroup)
+		}
+		return baseResp
+	}
+	targetDim := strings.ToLower(strings.TrimSpace(opts.MetricDimension))
+	if targetDim == "" && opts.TargetGroup != "" {
+		targetDim = mapTargetGroupToMetricDim(opts.TargetGroup)
+	}
+	if targetDim == "" {
+		targetDim = "util"
+	}
+	dimPayload, ok := baseResp.Heatmap.Dimensions[targetDim]
+	if !ok {
+		if opts.TargetGroup != "" && opts.TargetGroup != "__all__" && baseResp.Heatmap == nil {
+			return filterResponseByGroup(baseResp, opts.TargetGroup)
+		}
+		return baseResp
+	}
+	// 创建浅拷贝响应，仅替换当前主透视维度与矩阵指针
+	respCopy := *baseResp
+	if opts.TargetGroup != "" && opts.TargetGroup != "__all__" {
+		filtered := filterResponseByGroup(baseResp, opts.TargetGroup)
+		respCopy.Series = filtered.Series
+		respCopy.Anomalies = filtered.Anomalies
+	}
+	hmCopy := *baseResp.Heatmap
+	hmCopy.Matrix = dimPayload.Matrix
+	hmCopy.Quantiles = dimPayload.Quantiles
+	hmCopy.Metric = dimPayload.Metric
+	hmCopy.MetricDimension = targetDim
+	respCopy.Heatmap = &hmCopy
+	return &respCopy
+}
+
+func mapTargetGroupToMetricDim(tg string) string {
+	switch tg {
+	case "IOPS（读+写）", "读写IOPS", "iops", "读IOPS", "写IOPS":
+		return "iops"
+	case "带宽（读+写）", "读写带宽", "吞吐带宽", "throughput":
+		return "throughput"
+	case "读时延":
+		return "read_latency"
+	case "写时延":
+		return "write_latency"
+	case "队列深度":
+		return "queue"
+	case "用户态与应用负载", "cpu_user":
+		return "user"
+	case "内核系统态与中断", "cpu_sys":
+		return "kernel"
+	case "I/O等待与虚拟化窃取", "cpu_wait_steal":
+		return "io"
+	case "CPU综合利用率", "cpu_util", "磁盘利用率":
+		return "util"
+	default:
+		return "util"
+	}
+}
+
 // CleanAllChartDiskCaches 清理所有磁盘时序缓存，保障升级后数据 100% 刷新
 func CleanAllChartDiskCaches() {
+	memoryChartCache = sync.Map{}
 	cacheDir := filepath.Join(os.TempDir(), "dist_chart_cache")
 	_ = os.RemoveAll(cacheDir)
 }
@@ -141,27 +252,40 @@ func (e *ChartEngine) ExecuteScriptWithOptions(
 		return nil, errors.New("target path is a directory, not a log file")
 	}
 
-	// 2. 检查持久化缓存 (L1 级加速：文件指纹+规则更新时间+时间窗口+目标分组+分桶参数+单核下钻)
+	// 2. 检查内存级缓存 (< 0.1ms 瞬时直出) 与 持久化磁盘缓存
 	cacheKey := computeChartCacheKeyOpt(targetFilePath, fileInfo, rule, opts)
+	if memData := getMemoryChartCache(cacheKey, fileInfo, rule); memData != nil {
+		return memData, nil
+	}
+
 	cacheDir := filepath.Join(os.TempDir(), "dist_chart_cache")
 	cacheFile := filepath.Join(cacheDir, fmt.Sprintf("chart_%s.gob", cacheKey))
 	if cachedData, err := loadChartCache(cacheFile); err == nil && cachedData != nil {
+		putMemoryChartCache(cacheKey, fileInfo, rule, cachedData)
 		return cachedData, nil
 	}
 
-	// 2.1 核心加速：若未指定单核下钻且非特定分桶，检查全维度全量预降采样缓存 (Full-Dimension Cache，命中即实现 0ms 瞬间换组)
-	if opts.CoreDrilldown == "" && opts.BucketCount == 0 {
+	// 2.1 核心加速：检查全维度全量预降采样/多维热力图缓存 (Full-Dimension Cache，命中即实现 0ms 瞬间换组或换维)
+	if opts.CoreDrilldown == "" {
 		fullOpts := opts
 		fullOpts.TargetGroup = "__all__"
+		fullOpts.MetricDimension = ""
+		if fullOpts.BucketCount <= 0 {
+			fullOpts.BucketCount = 1000
+		}
 		fullCacheKey := computeChartCacheKeyOpt(targetFilePath, fileInfo, rule, fullOpts)
+		if cachedFullData := getMemoryChartCache(fullCacheKey, fileInfo, rule); cachedFullData != nil {
+			adapted := adaptHeatmapResponse(cachedFullData, opts)
+			putMemoryChartCache(cacheKey, fileInfo, rule, adapted)
+			return adapted, nil
+		}
 		fullCacheFile := filepath.Join(cacheDir, fmt.Sprintf("chart_%s.gob", fullCacheKey))
 		if cachedFullData, err := loadChartCache(fullCacheFile); err == nil && cachedFullData != nil {
-			if targetGroup != "" && targetGroup != "__all__" {
-				filtered := filterResponseByGroup(cachedFullData, targetGroup)
-				saveChartCache(cacheDir, cacheFile, filtered)
-				return filtered, nil
-			}
-			return cachedFullData, nil
+			putMemoryChartCache(fullCacheKey, fileInfo, rule, cachedFullData)
+			adapted := adaptHeatmapResponse(cachedFullData, opts)
+			putMemoryChartCache(cacheKey, fileInfo, rule, adapted)
+			saveChartCache(cacheDir, cacheFile, adapted)
+			return adapted, nil
 		}
 	}
 
@@ -208,21 +332,29 @@ func (e *ChartEngine) ExecuteScriptWithOptions(
 					nativeResp = &sliced
 				}
 			}
-			// 将全量预降采样数据持久化至全维度缓存，供后续任意分组 0ms 瞬间秒开！
-			if opts.CoreDrilldown == "" && opts.BucketCount == 0 {
+			// 将全量预降采样/多维热力图数据持久化至全维度缓存与内存缓存，供后续任意分组与维度 0ms 瞬间秒开！
+			if opts.CoreDrilldown == "" {
 				fullOpts := opts
 				fullOpts.TargetGroup = "__all__"
+				fullOpts.MetricDimension = ""
+				if fullOpts.BucketCount <= 0 {
+					fullOpts.BucketCount = 1000
+				}
 				fullCacheKey := computeChartCacheKeyOpt(targetFilePath, fileInfo, rule, fullOpts)
 				fullCacheFile := filepath.Join(cacheDir, fmt.Sprintf("chart_%s.gob", fullCacheKey))
 				saveChartCache(cacheDir, fullCacheFile, nativeResp)
+				putMemoryChartCache(fullCacheKey, fileInfo, rule, nativeResp)
+				putMemoryChartCache(cacheKey, fileInfo, rule, nativeResp)
 
-				if targetGroup != "" && targetGroup != "__all__" {
-					filtered := filterResponseByGroup(nativeResp, targetGroup)
-					saveChartCache(cacheDir, cacheFile, filtered)
-					return filtered, nil
+				if (targetGroup != "" && targetGroup != "__all__") || (opts.MetricDimension != "" && opts.MetricDimension != "util") {
+					adapted := adaptHeatmapResponse(nativeResp, opts)
+					saveChartCache(cacheDir, cacheFile, adapted)
+					putMemoryChartCache(cacheKey, fileInfo, rule, adapted)
+					return adapted, nil
 				}
 			}
 			saveChartCache(cacheDir, cacheFile, nativeResp)
+			putMemoryChartCache(cacheKey, fileInfo, rule, nativeResp)
 			return nativeResp, nil
 		}
 	}
@@ -823,6 +955,135 @@ func downsampleMinMax(resp model.ChartDataResponse, targetPoints int) model.Char
 	return resp
 }
 
+// SeriesAnomalyThreshold 针对具体指标系列动态计算的突变判定门限
+type SeriesAnomalyThreshold struct {
+	WarnThreshold float64 // 突破此异常门限方可认定为突变告警 (val >= WarnThreshold)
+	CritThreshold float64 // 严重过载打满硬墙 (val >= CritThreshold)
+	MinDiff       float64 // 跃变跳变最小差值起步门槛
+	ThresholdDesc string  // 门限来源与依据说明 (如 "NVMe SSD 动态时延门限 5.0ms")
+}
+
+// resolveSeriesAnomalyThreshold 依据系列元数据 (介质类型、单位、指标名、时序基线) 动态派发异常门限
+func resolveSeriesAnomalyThreshold(s model.ChartSeries, baseline float64) SeriesAnomalyThreshold {
+	lowerName := strings.ToLower(s.Name)
+	lowerMetric := strings.ToLower(s.Metric)
+	lowerUnit := strings.ToLower(s.Unit)
+	lowerGroup := strings.ToLower(s.Group)
+
+	// 1. 检查是否为磁盘设备相关系列
+	mediaTypeStr := ""
+	if s.Tags != nil {
+		mediaTypeStr = s.Tags["media_type"]
+	}
+	// 若无显式 Tag 但属于常规磁盘命名 (如 nvme0n1, sda, vda 等)
+	target := strings.ToLower(s.Target)
+	if mediaTypeStr == "" && target != "" {
+		if strings.HasPrefix(target, "nvme") || strings.HasPrefix(target, "pmem") {
+			mediaTypeStr = string(model.MediaNVMeSSD)
+		} else if strings.HasPrefix(target, "vd") || strings.HasPrefix(target, "xvd") {
+			mediaTypeStr = string(model.MediaGeneric)
+		} else if strings.HasPrefix(target, "sd") {
+			mediaTypeStr = string(model.MediaSATAHDD) // 默认机械盘宽容模板
+		}
+	}
+
+	// 1.1 磁盘指标体系
+	if mediaTypeStr != "" || strings.Contains(lowerGroup, "磁盘") || strings.Contains(lowerGroup, "iops") || strings.Contains(lowerGroup, "时延") || strings.Contains(lowerGroup, "带宽") {
+		mType := model.DiskMediaType(mediaTypeStr)
+		if mType == "" {
+			mType = model.MediaGeneric
+		}
+		mTh := GetMediaThresholds(mType)
+		mediaLabel := formatMediaName(mType)
+
+		// A. 响应时延指标 (r_await, w_await, await, latency 等)
+		if lowerUnit == "ms" || strings.Contains(lowerMetric, "await") || strings.Contains(lowerName, "await") || strings.Contains(lowerName, "时延") || strings.Contains(lowerGroup, "时延") {
+			warn := mTh.WarnLatency
+			// 自适应微调：若该盘平稳基线较低（如 NVMe 0.2ms），门限不低于 baseline*2.5 与介质预警值之间合理取舍
+			if baseline > 0 && baseline*3.0 > warn {
+				warn = math.Round(baseline*3.0*10) / 10
+			}
+			crit := math.Max(mTh.CritLatency, warn*2.0)
+			return SeriesAnomalyThreshold{
+				WarnThreshold: warn,
+				CritThreshold: crit,
+				MinDiff:       mTh.MinLatencyDiff,
+				ThresholdDesc: fmt.Sprintf("%s 动态时延门限 %.1fms", mediaLabel, warn),
+			}
+		}
+
+		// B. 读写 IOPS 指标 (r/s, w/s, iops, tps 等)
+		if lowerUnit == "iops" || strings.Contains(lowerMetric, "r/s") || strings.Contains(lowerMetric, "w/s") || strings.Contains(lowerMetric, "tps") || strings.Contains(lowerName, "iops") || strings.Contains(lowerGroup, "iops") {
+			warn := mTh.WarnIOPS
+			if baseline > 0 && baseline*2.5 > warn {
+				warn = math.Round(baseline * 2.5)
+			}
+			crit := math.Max(mTh.CritIOPS, warn*2.5)
+			return SeriesAnomalyThreshold{
+				WarnThreshold: warn,
+				CritThreshold: crit,
+				MinDiff:       mTh.MinIOPSDiff,
+				ThresholdDesc: fmt.Sprintf("%s 动态 IOPS 门限 %.0f", mediaLabel, warn),
+			}
+		}
+
+		// C. 队列深度 (aqu-sz, avgqu-sz, queue 等)
+		if strings.Contains(lowerMetric, "aqu-sz") || strings.Contains(lowerMetric, "avgqu-sz") || strings.Contains(lowerName, "队列") || strings.Contains(lowerGroup, "队列") {
+			warn := mTh.WarnQueue
+			crit := math.Max(mTh.CritQueue, warn*2.0)
+			return SeriesAnomalyThreshold{
+				WarnThreshold: warn,
+				CritThreshold: crit,
+				MinDiff:       mTh.MinQueueDiff,
+				ThresholdDesc: fmt.Sprintf("%s 动态队列深度门限 %.1f", mediaLabel, warn),
+			}
+		}
+
+		// D. 磁盘利用率 (%util)
+		if lowerUnit == "%" || strings.Contains(lowerMetric, "util") || strings.Contains(lowerName, "利用率") || strings.Contains(lowerGroup, "利用率") {
+			return SeriesAnomalyThreshold{
+				WarnThreshold: mTh.WarnUtil,
+				CritThreshold: mTh.CritUtil,
+				MinDiff:       mTh.MinUtilDiff,
+				ThresholdDesc: fmt.Sprintf("%s 动态利用率门限 %.0f%%", mediaLabel, mTh.WarnUtil),
+			}
+		}
+
+		// E. 吞吐带宽 (rkB/s, wkB/s, throughput 等)
+		if strings.Contains(lowerUnit, "kb/s") || strings.Contains(lowerName, "吞吐") || strings.Contains(lowerName, "带宽") || strings.Contains(lowerGroup, "带宽") {
+			// 默认以 30MB/s (30720 KB/s) 作为基础突发预警线
+			baseThroughput := 30.0 * 1024.0
+			if mType == model.MediaNVMeSSD {
+				baseThroughput = 100.0 * 1024.0 // NVMe 100MB/s 预警
+			}
+			return SeriesAnomalyThreshold{
+				WarnThreshold: baseThroughput,
+				CritThreshold: baseThroughput * 3.0,
+				MinDiff:       baseThroughput * 0.4,
+				ThresholdDesc: fmt.Sprintf("%s 动态带宽门限 %.0f KB/s", mediaLabel, baseThroughput),
+			}
+		}
+	}
+
+	// 2. CPU 与系统级指标体系 (mpstat, vmstat, sar 等)
+	if lowerUnit == "%" || strings.Contains(lowerName, "cpu") || strings.Contains(lowerGroup, "cpu") || strings.Contains(lowerMetric, "%") {
+		return SeriesAnomalyThreshold{
+			WarnThreshold: 75.0, // CPU 利用率必须达到 75% 以上方认定为突变告警
+			CritThreshold: 90.0, // 90% 以上或突破 95% 极为严重
+			MinDiff:       10.0, // 跳变跨度至少 10%
+			ThresholdDesc: "CPU 综合利用率预警门限 75.0%",
+		}
+	}
+
+	// 3. 通用兜底
+	return SeriesAnomalyThreshold{
+		WarnThreshold: 50.0,
+		CritThreshold: 100.0,
+		MinDiff:       5.0,
+		ThresholdDesc: "通用指标基线门限 50.0",
+	}
+}
+
 // DetectAnomalies 框架通用突变识别：稳健基线跃变比率 + 高水位阈值突破 (全面支持IOPS、时延、大小、利用率与队列深度)
 func DetectAnomalies(xAxis []string, series []model.ChartSeries) []model.ChartAnomaly {
 	n := len(xAxis)
@@ -847,7 +1108,10 @@ func DetectAnomalies(xAxis []string, series []model.ChartSeries) []model.ChartAn
 		}
 		baseline := FastMedian(sortedVals)
 
-		// 2. 状态机：时段事件聚类 (Burst Window Clustering)
+		// 2. 动态生成针对当前系列的异常门限配置 (基于磁盘介质与时序健康基线)
+		thCfg := resolveSeriesAnomalyThreshold(s, baseline)
+
+		// 3. 状态机：时段事件聚类 (Burst Window Clustering)
 		inBurst := false
 		burstStartIdx := -1
 		burstStartVal := 0.0
@@ -923,30 +1187,33 @@ func DetectAnomalies(xAxis []string, series []model.ChartSeries) []model.ChartAn
 			prev := s.Data[i-1]
 			diff := math.Abs(val - prev)
 
-			// 条件 A: 相邻点剧烈跃变
-			isRatioSpike := false
+			// 核心准入条件：
+			// 1. 高位断崖式掉零 (高负荷下瞬间骤降至 0，典型掉盘宕机)
+			isDropToZero := (prev >= thCfg.WarnThreshold && val == 0)
+
+			// 2. 剧烈跃变 (相对变化率超标且达到最小差值跨度)
 			refBase := math.Max(baseline, math.Max(prev, 1.0))
-			if diff >= 5.0 && (diff/refBase >= 1.5 || val >= refBase*2.5) {
-				isRatioSpike = true
-			} else if prev >= 50.0 && val == 0 {
-				isRatioSpike = true // 陡降为 0
-			}
+			isRatioSpike := diff >= thCfg.MinDiff && (diff/refBase >= 1.5 || val >= refBase*2.0)
 
-			// 条件 B: 业务高水位与过载阈值突破
-			isCriticalUtil := val >= 85.0 && (s.Unit == "%" || strings.Contains(s.Name, "util") || strings.Contains(s.Name, "利用率"))
-			isCriticalAwait := val >= 100.0 && (s.Unit == "ms" || strings.Contains(s.Name, "await") || strings.Contains(s.Name, "时延"))
-			isCriticalQueue := val >= 10.0 && (strings.Contains(s.Name, "aqu-sz") || strings.Contains(s.Name, "队列"))
+			// 3. 数值超越动态异常门限 (避免低水位正常波动被误报为突变)
+			isAboveWarnThreshold := (val >= thCfg.WarnThreshold)
 
-			isAnomaly := isRatioSpike || isCriticalUtil || isCriticalAwait || isCriticalQueue
+			// 4. 突破严重过载硬墙 (即使平稳爬坡，但数值达到临界危险水位)
+			isCriticalWall := (val >= thCfg.CritThreshold)
+
+			// 复合判定：突增必须同时满足 (变化率超标 AND 突破动态异常门限)，或突破严重硬墙，或高位断崖式掉零
+			isAnomaly := isDropToZero || (isRatioSpike && isAboveWarnThreshold) || isCriticalWall
 			if isAnomaly {
 				sev := "WARNING"
-				if (isCriticalUtil && val >= 95.0) || (isCriticalAwait && val >= 200.0) || diff >= 1000.0 || (prev >= 50.0 && val == 0) {
+				if isCriticalWall || isDropToZero || diff >= (thCfg.CritThreshold*1.5) {
 					sev = "CRITICAL"
 				}
 
-				reason := fmt.Sprintf("%s 突增至 %.1f%s (前值: %.1f%s, 波动: +%.1f)", s.Name, val, s.Unit, prev, s.Unit, diff)
+				reason := fmt.Sprintf("%s 突增至 %.1f%s (超动态门限 %.1f, 前值: %.1f%s, 波动: +%.1f)",
+					s.Name, val, s.Unit, thCfg.WarnThreshold, prev, s.Unit, diff)
 				if val < prev {
-					reason = fmt.Sprintf("%s 骤降至 %.1f%s (前值: %.1f%s, 跌落: -%.1f)", s.Name, val, s.Unit, prev, s.Unit, diff)
+					reason = fmt.Sprintf("%s 骤降至 %.1f%s (前值: %.1f%s, 跌落: -%.1f)",
+						s.Name, val, s.Unit, prev, s.Unit, diff)
 				}
 
 				if !inBurst {

@@ -17,22 +17,68 @@ var (
 	sdRegex   = regexp.MustCompile(`(?i)^sd[a-z]+`)
 )
 
-// MediaThresholds 存储介质专属性能与慢盘判定阈值
+// MediaThresholds 存储介质专属性能与慢盘/突变判定阈值门限
 type MediaThresholds struct {
-	WarnLatency float64 // 预警时延 (ms)
-	CritLatency float64 // 严重慢盘时延 (ms)
+	WarnLatency    float64 // 预警时延 (ms)
+	CritLatency    float64 // 严重慢盘时延 (ms)
+	MinLatencyDiff float64 // 时延跳变起步门槛 (ms)
+
 	WarnUtil    float64 // 高负荷利用率 (%)
 	CritUtil    float64 // 极度饱和利用率 (%)
+	MinUtilDiff float64 // 利用率跳变起步门槛 (%)
+
+	WarnIOPS    float64 // 吞吐突发预警 IOPS
+	CritIOPS    float64 // 严重过载 IOPS
+	MinIOPSDiff float64 // IOPS 跳变起步门槛
+
+	WarnQueue    float64 // 队列积压预警深度
+	CritQueue    float64 // 队列阻塞严重深度
+	MinQueueDiff float64 // 队列跳变起步门槛
 }
 
 var defaultMediaThresholds = map[model.DiskMediaType]MediaThresholds{
-	model.MediaNVMeSSD:    {WarnLatency: 2.0, CritLatency: 10.0, WarnUtil: 85.0, CritUtil: 95.0},
-	model.MediaSASSSD:     {WarnLatency: 5.0, CritLatency: 20.0, WarnUtil: 85.0, CritUtil: 95.0},
-	model.MediaSATASSD:    {WarnLatency: 8.0, CritLatency: 30.0, WarnUtil: 85.0, CritUtil: 95.0},
-	model.MediaSATASASSSD: {WarnLatency: 8.0, CritLatency: 30.0, WarnUtil: 85.0, CritUtil: 95.0},
-	model.MediaSASHDD:     {WarnLatency: 20.0, CritLatency: 60.0, WarnUtil: 85.0, CritUtil: 95.0},
-	model.MediaSATAHDD:    {WarnLatency: 50.0, CritLatency: 150.0, WarnUtil: 85.0, CritUtil: 95.0},
-	model.MediaGeneric:    {WarnLatency: 25.0, CritLatency: 80.0, WarnUtil: 85.0, CritUtil: 95.0},
+	model.MediaNVMeSSD: {
+		WarnLatency: 5.0, CritLatency: 15.0, MinLatencyDiff: 2.0,
+		WarnUtil: 80.0, CritUtil: 92.0, MinUtilDiff: 10.0,
+		WarnIOPS: 5000.0, CritIOPS: 15000.0, MinIOPSDiff: 2000.0,
+		WarnQueue: 16.0, CritQueue: 32.0, MinQueueDiff: 4.0,
+	},
+	model.MediaSASSSD: {
+		WarnLatency: 8.0, CritLatency: 25.0, MinLatencyDiff: 3.0,
+		WarnUtil: 80.0, CritUtil: 92.0, MinUtilDiff: 10.0,
+		WarnIOPS: 2500.0, CritIOPS: 8000.0, MinIOPSDiff: 1000.0,
+		WarnQueue: 12.0, CritQueue: 24.0, MinQueueDiff: 3.0,
+	},
+	model.MediaSATASSD: {
+		WarnLatency: 12.0, CritLatency: 35.0, MinLatencyDiff: 5.0,
+		WarnUtil: 80.0, CritUtil: 92.0, MinUtilDiff: 10.0,
+		WarnIOPS: 1500.0, CritIOPS: 5000.0, MinIOPSDiff: 800.0,
+		WarnQueue: 8.0, CritQueue: 16.0, MinQueueDiff: 2.0,
+	},
+	model.MediaSATASASSSD: {
+		WarnLatency: 12.0, CritLatency: 35.0, MinLatencyDiff: 5.0,
+		WarnUtil: 80.0, CritUtil: 92.0, MinUtilDiff: 10.0,
+		WarnIOPS: 1500.0, CritIOPS: 5000.0, MinIOPSDiff: 800.0,
+		WarnQueue: 8.0, CritQueue: 16.0, MinQueueDiff: 2.0,
+	},
+	model.MediaSASHDD: {
+		WarnLatency: 30.0, CritLatency: 80.0, MinLatencyDiff: 15.0,
+		WarnUtil: 75.0, CritUtil: 90.0, MinUtilDiff: 10.0,
+		WarnIOPS: 350.0, CritIOPS: 800.0, MinIOPSDiff: 150.0,
+		WarnQueue: 4.0, CritQueue: 8.0, MinQueueDiff: 2.0,
+	},
+	model.MediaSATAHDD: {
+		WarnLatency: 60.0, CritLatency: 150.0, MinLatencyDiff: 25.0,
+		WarnUtil: 75.0, CritUtil: 90.0, MinUtilDiff: 10.0,
+		WarnIOPS: 200.0, CritIOPS: 450.0, MinIOPSDiff: 100.0,
+		WarnQueue: 4.0, CritQueue: 8.0, MinQueueDiff: 2.0,
+	},
+	model.MediaGeneric: {
+		WarnLatency: 25.0, CritLatency: 80.0, MinLatencyDiff: 10.0,
+		WarnUtil: 80.0, CritUtil: 92.0, MinUtilDiff: 10.0,
+		WarnIOPS: 1000.0, CritIOPS: 4000.0, MinIOPSDiff: 500.0,
+		WarnQueue: 8.0, CritQueue: 20.0, MinQueueDiff: 3.0,
+	},
 }
 
 // GetMediaThresholds 获取特定介质的时延与饱和度阈值
@@ -85,6 +131,15 @@ func ClassifyDeviceMedia(devName string, minLatency, maxIOPS float64, meta map[s
 		return model.MediaNVMeSSD, "内核命名匹配: pmem 前缀 (持久内存/闪存)"
 	}
 	if vdRegex.MatchString(lowerName) {
+		if maxIOPS >= 1000.0 && minLatency > 0 && minLatency < 1.8 {
+			return model.MediaGeneric, fmt.Sprintf("内核命名匹配: 虚拟化/云硬盘 (低时延 %.2fms, 高吞吐 %.0f IOPS 闪存特征)", minLatency, maxIOPS)
+		}
+		if maxIOPS >= 1000.0 {
+			return model.MediaGeneric, fmt.Sprintf("内核命名匹配: 虚拟化/云硬盘 (高吞吐闪存特征 %.0f IOPS)", maxIOPS)
+		}
+		if minLatency > 0 && minLatency < 1.8 {
+			return model.MediaGeneric, fmt.Sprintf("内核命名匹配: 虚拟化/云硬盘 (低时延动态特征 %.2fms)", minLatency)
+		}
 		return model.MediaGeneric, "内核命名匹配: 虚拟化/云硬盘"
 	}
 
@@ -105,6 +160,15 @@ func ClassifyDeviceMedia(devName string, minLatency, maxIOPS float64, meta map[s
 		return model.MediaSATAHDD, "通用存储设备 (按主流机械盘模板判定)"
 	}
 
+	if maxIOPS >= 1000.0 && minLatency > 0 && minLatency < 1.8 {
+		return model.MediaGeneric, fmt.Sprintf("通用块设备 (低时延 %.2fms, 高吞吐 %.0f IOPS 闪存特征)", minLatency, maxIOPS)
+	}
+	if maxIOPS >= 1000.0 {
+		return model.MediaGeneric, fmt.Sprintf("通用块设备 (高吞吐闪存特征 %.0f IOPS)", maxIOPS)
+	}
+	if minLatency > 0 && minLatency < 1.8 {
+		return model.MediaGeneric, fmt.Sprintf("通用块设备 (低时延动态特征 %.2fms)", minLatency)
+	}
 	return model.MediaGeneric, "通用块设备"
 }
 
@@ -205,8 +269,12 @@ func EvaluateSlowDiskScore(
 		cause = "saturated"
 		desc = fmt.Sprintf("🔥 极度饱和: 利用率持续 %.1f%%(峰值 %.1f%%), 队列堆积 %.1f, 触碰物理带宽/IOPS瓶颈",
 			stats.AvgUtil, stats.PeakUtil, stats.AvgQueue)
-		if score < 50.0 {
-			score = 50.0 + (stats.AvgUtil-th.WarnUtil)*3.0
+		satScore := 50.0 + (stats.AvgUtil-th.WarnUtil)*1.5
+		if satScore > 69.0 {
+			satScore = 69.0 // 饱和盘上限 69 分，确保慢盘故障 (>=70 分) 永远置顶排在最前
+		}
+		if score < satScore {
+			score = satScore
 		}
 		return
 	}
