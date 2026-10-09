@@ -38,10 +38,6 @@
           <span class="icon">📦</span>
           <span>日志归档与文件</span>
         </div>
-        <div class="nav-item" data-tab="search" data-role="all" style="display: none;">
-          <span class="icon">🔍</span>
-          <span>日志全局检索</span>
-        </div>
         <div class="nav-item" data-tab="rules" data-role="admin">
           <span class="icon">🛡️</span>
           <span>规则与引擎中心</span>
@@ -366,27 +362,6 @@
                   </thead>
                   <tbody></tbody>
                 </table>
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <!-- 5. 日志检索 Tab (已深度整合至各日志包查看器多标签页中，此处保留极速直达入口与兼容引导) -->
-        <section class="tab-pane" id="pane-search" style="display: none;">
-          <div class="card">
-            <div class="card-header">
-              <span class="card-title">🔍 分布式日志智能检索中心</span>
-            </div>
-            <div class="card-body" style="padding: 30px; text-align: center;">
-              <div style="font-size: 40px; margin-bottom: 12px;">🔍</div>
-              <h3 style="font-size: 16px; font-weight: 600; margin-bottom: 8px;">全局检索引擎已深度融入日志浏览多标签工作区</h3>
-              <p style="color: var(--text-muted); font-size: 13px; max-width: 600px; margin: 0 auto 20px auto; line-height: 1.6;">
-                为了提供沉浸式的排障与分析体验，全包检索、时序事件直方图、TraceID 链路追踪及上下文高亮已整体整合至每个日志包的<b>「在线浏览查看器」</b>中。您可以在标签栏自由穿梭于全包检索和具体日志文件之间，免去频繁选包与窗口切换。
-              </p>
-              <div style="display: flex; justify-content: center; gap: 12px; align-items: center; flex-wrap: wrap;">
-                <button class="btn btn-primary" onclick="app.switchTab('archives')" style="padding: 8px 18px;">
-                  📦 前往日志归档列表选择浏览与检索
-                </button>
               </div>
             </div>
           </div>
@@ -1931,65 +1906,17 @@
       </div>
       <div class="modal-body" style="padding: 0; flex: 1; min-height: 0; overflow: hidden;">
         <div class="file-browser" style="height: 100%; display: flex;">
-          <!-- 左侧侧边栏: 支持目录树与包内全局检索 Tab 切换 -->
+          <!-- 左侧侧边栏: 文件目录树与快速过滤 -->
           <div class="file-browser-sidebar">
-            <div class="browser-sidebar-tabs">
-              <button id="tab-btn-tree" class="browser-tab-btn active" onclick="app.switchBrowserTab('tree')">
-                📁 文件目录 (<span id="browser-file-count">0</span>)
-              </button>
-              <button id="tab-btn-search" class="browser-tab-btn" onclick="app.switchBrowserTab('search')">
-                🔍 包内全局搜索
-              </button>
+            <div class="file-browser-sidebar-header">
+              <span class="file-browser-sidebar-title">📁 文件目录 (<span id="browser-file-count">0</span>)</span>
             </div>
-
-            <!-- Tab 1: 目录树 -->
-            <div id="browser-tab-tree" class="browser-tab-content active">
-              <div style="padding: 8px 10px; border-bottom: 1px solid var(--border-color); display: flex; gap: 6px; align-items: center;">
-                <input type="text" class="form-control form-control-sm" id="browser-tree-filter" placeholder="🔍 快速过滤文件或目录..." oninput="app.filterFileTree(this.value)" style="flex: 1; min-width: 0;">
-                <button class="btn btn-secondary btn-sm" onclick="app.expandAllTreeDirs()" title="全部展开" style="padding: 3px 8px; font-size: 11px; white-space: nowrap; flex-shrink: 0;">展开</button>
-                <button class="btn btn-secondary btn-sm" onclick="app.collapseAllTreeDirs()" title="全部折叠" style="padding: 3px 8px; font-size: 11px; white-space: nowrap; flex-shrink: 0;">折叠</button>
-              </div>
-              <div class="file-tree" id="file-tree-container"></div>
+            <div style="padding: 8px 10px; border-bottom: 1px solid var(--border-color); display: flex; gap: 6px; align-items: center; background: rgba(15, 23, 42, 0.4);">
+              <input type="text" class="form-control form-control-sm" id="browser-tree-filter" placeholder="🔍 快速过滤文件或目录..." oninput="app.filterFileTree(this.value)" style="flex: 1; min-width: 0;">
+              <button class="btn btn-secondary btn-sm" onclick="app.expandAllTreeDirs()" title="全部展开" style="padding: 3px 8px; font-size: 11px; white-space: nowrap; flex-shrink: 0;">展开</button>
+              <button class="btn btn-secondary btn-sm" onclick="app.collapseAllTreeDirs()" title="全部折叠" style="padding: 3px 8px; font-size: 11px; white-space: nowrap; flex-shrink: 0;">折叠</button>
             </div>
-
-            <!-- Tab 2: 压缩包内全局检索 -->
-            <div id="browser-tab-search" class="browser-tab-content" style="display: none;">
-              <div class="archive-search-box">
-                <div style="display: flex; gap: 6px; margin-bottom: 8px;">
-                  <input type="text" class="form-control form-control-sm" id="archive-search-keyword" placeholder="输入搜索关键词，回车检索..." onkeydown="if(event.key==='Enter') app.searchInsideArchive()">
-                  <button class="btn btn-primary btn-sm" onclick="app.searchInsideArchive()" style="flex-shrink: 0;">检索</button>
-                </div>
-                <div style="display: flex; flex-wrap: wrap; gap: 8px; font-size: 11px; align-items: center;">
-                  <select id="archive-search-level" class="form-control form-control-sm" style="width: auto; padding: 2px 6px;">
-                    <option value="ALL">全部级别</option>
-                    <option value="ERROR">ERROR / FATAL</option>
-                    <option value="WARN">WARN</option>
-                    <option value="INFO">INFO</option>
-                  </select>
-                  <label style="display: flex; align-items: center; gap: 3px; cursor: pointer;">
-                    <input type="checkbox" id="archive-search-regex"> 正则
-                  </label>
-                  <label style="display: flex; align-items: center; gap: 3px; cursor: pointer;">
-                    <input type="checkbox" id="archive-search-case"> 大小写
-                  </label>
-                  <label style="display: flex; align-items: center; gap: 3px; cursor: pointer;">
-                    <input type="checkbox" id="archive-search-whole-word"> 全词
-                  </label>
-                </div>
-              </div>
-              <div id="archive-search-summary" style="padding: 6px 12px; font-size: 11px; color: var(--text-dim); border-bottom: 1px solid var(--border-color); display: none; align-items: center; justify-content: space-between;">
-                <span id="archive-search-summary-text"></span>
-                <div id="archive-search-summary-actions" style="display: flex; gap: 6px;">
-                  <button class="btn btn-secondary btn-sm" onclick="app.toggleAllArchiveFileGroups(true)" style="padding: 2px 6px; font-size: 10px;">全部展开</button>
-                  <button class="btn btn-secondary btn-sm" onclick="app.toggleAllArchiveFileGroups(false)" style="padding: 2px 6px; font-size: 10px;">全部折叠</button>
-                </div>
-              </div>
-              <div id="archive-search-results" class="archive-search-hits">
-                <div style="text-align: center; color: var(--text-dim); padding: 30px 10px; font-size: 12px;">
-                  输入关键词并在当前日志压缩包内执行全局搜索
-                </div>
-              </div>
-            </div>
+            <div class="file-tree" id="file-tree-container"></div>
           </div>
 
           <!-- 右侧查看器 -->

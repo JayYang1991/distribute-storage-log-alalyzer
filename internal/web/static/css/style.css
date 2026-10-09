@@ -697,47 +697,23 @@ tr:hover td {
   flex-shrink: 0;
 }
 
-.browser-sidebar-tabs {
-  display: flex;
+.file-browser-sidebar-header {
+  padding: 10px 14px;
   background: #0b1120;
   border-bottom: 1px solid var(--border-color);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   flex-shrink: 0;
 }
 
-.browser-tab-btn {
-  flex: 1;
-  padding: 10px 8px;
-  background: transparent;
-  border: none;
-  border-bottom: 2px solid transparent;
-  color: var(--text-muted);
+.file-browser-sidebar-title {
   font-size: 12px;
-  cursor: pointer;
-  transition: all 0.2s;
+  font-weight: 600;
+  color: var(--text-main, #f1f5f9);
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 4px;
-}
-
-.browser-tab-btn:hover {
-  color: var(--text-main);
-  background: rgba(255, 255, 255, 0.03);
-}
-
-.browser-tab-btn.active {
-  color: var(--primary);
-  border-bottom-color: var(--primary);
-  font-weight: bold;
-  background: rgba(56, 189, 248, 0.05);
-}
-
-.browser-tab-content {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
+  gap: 6px;
 }
 
 .file-tree {

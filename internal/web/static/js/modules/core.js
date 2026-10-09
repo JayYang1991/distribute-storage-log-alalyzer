@@ -801,7 +801,7 @@ const app = {
     const isAdmin = this.currentUser ? this.currentUser.role === "admin" : false;
     const hasRulePerm = isAdmin || (this.currentUser && this.currentUser.permissions && this.currentUser.permissions.some(p => p.startsWith("rule:")));
     const hasAuditPerm = isAdmin || this.hasPermission("audit:view") || this.hasPermission("upgrade:view");
-    const allowedUserTabs = ["archives", "search", "diff"];
+    const allowedUserTabs = ["archives", "diff"];
     if (hasRulePerm) allowedUserTabs.push("rules");
     if (hasAuditPerm) allowedUserTabs.push("audit");
     if (!isAdmin && !allowedUserTabs.includes(tabName)) {
@@ -819,7 +819,6 @@ const app = {
       nodes: ["集群节点与安装", "管理分布式计算节点与一键 SSH 远程部署业务组件"],
       users: ["用户与存储空间", "多租户权限控制与用户独立存储空间沙箱配额管理"],
       archives: ["日志归档与文件", "常用格式压缩包上传、解包文件树目录与日志在线查看"],
-      search: ["日志全局检索", "毫秒级正则与全文检索引擎，时序直方图与 TraceID 链路下钻穿透"],
       rules: ["规则与引擎中心", "统一配置分布式系统故障特征库、消噪白名单、预处理流水线及 AI 智能模型"],
       noise: ["误报过滤日志库", "维护良性/偶发错误日志抑制规则，防止误打印干扰智能诊断与异常检测"],
       diff: ["基准差分对比", "双日志包横向对比，全方位定位文件增减、告警激增及全新异常日志模式 (Zero-Shot Patterns)"],
