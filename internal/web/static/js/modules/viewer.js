@@ -139,7 +139,15 @@
 
       this.renderFileTree(archiveID, this.browserFiles);
 
-      if (fileToOpen) {
+      if (targetFilePath === "__search__") {
+        this.switchToArchiveSearchTab();
+        if (keyword) {
+          const kwEl = document.getElementById("search-keyword");
+          if (kwEl) kwEl.value = keyword;
+          this.doSearch(1);
+        }
+      } else if (fileToOpen) {
+        this.isArchiveSearchTabActive = false;
         this.loadFileContent(archiveID, fileToOpen.relative_path, fileToOpen.size, targetLine, keyword, 1, 500, targetSubMatch);
       }
 
@@ -833,6 +841,9 @@
     const csvWrapper = document.getElementById("csv-viewer-wrapper");
     const txtViewer = document.getElementById("viewer-content");
     const txtSearch = document.getElementById("viewer-search-bar");
+    const searchView = document.getElementById("viewer-search-view");
+
+    if (searchView) searchView.style.display = "none";
 
     if (isCsvFile) {
       if (btnToggleCsv) {
@@ -2856,9 +2867,18 @@
     if (totalCount) totalCount.innerText = tabLen;
 
     const currentFile = this.currentViewingFile;
-    let html = "";
+    const isSearchActive = this.isArchiveSearchTabActive === true;
+
+    // 前置注入固定常驻的「🔍 全包检索」专属标签项
+    let html = `
+      <div class="viewer-tab-item viewer-tab-search-item${isSearchActive ? ' active' : ''}" onclick="app.switchToArchiveSearchTab()" title="打开全包关键词与时序事件智能检索引擎">
+        <span class="viewer-tab-icon">🔍</span>
+        <span class="viewer-tab-title">全包检索与分析</span>
+      </div>
+    `;
+
     this.openedTabs.forEach((tab, idx) => {
-      const isActive = currentFile && currentFile.archiveID === tab.archiveID && currentFile.relPath === tab.relPath;
+      const isActive = !isSearchActive && currentFile && currentFile.archiveID === tab.archiveID && currentFile.relPath === tab.relPath;
       const isCsv = tab.relPath.toLowerCase().endsWith(".csv");
       const isLog = tab.relPath.toLowerCase().includes(".log");
       const icon = isCsv ? "📊" : (isLog ? "📋" : "📄");
@@ -2892,11 +2912,58 @@
     }, 50);
   },
 
-  // 快速切换至指定标签
+  // 切换至内嵌「🔍 全包检索与分析」标签页
+  switchToArchiveSearchTab() {
+    this.isArchiveSearchTabActive = true;
+    const txtViewer = document.getElementById("viewer-content");
+    const csvWrapper = document.getElementById("csv-viewer-wrapper");
+    const txtSearch = document.getElementById("viewer-search-bar");
+    const searchView = document.getElementById("viewer-search-view");
+    const pathEl = document.getElementById("viewer-filepath");
+    const metaEl = document.getElementById("viewer-meta");
+    const btnToggleCsv = document.getElementById("btn-toggle-csv-view");
+    const btnChart = document.getElementById("btn-view-file-chart");
+    const dlBtn = document.getElementById("btn-download-current-file");
+    const statusBadge = document.getElementById("viewer-scroll-status");
+
+    if (txtViewer) txtViewer.style.display = "none";
+    if (csvWrapper) csvWrapper.style.display = "none";
+    if (txtSearch) txtSearch.style.display = "none";
+    if (btnToggleCsv) btnToggleCsv.style.display = "none";
+    if (btnChart) btnChart.style.display = "none";
+    if (dlBtn) dlBtn.style.display = "none";
+    if (statusBadge) statusBadge.style.display = "none";
+
+    if (pathEl) pathEl.innerText = "🔍 全包关键词与时序事件智能检索";
+    if (metaEl) metaEl.innerText = "跨文件毫秒级检索，包含时序直方图与 TraceID 链路下钻";
+
+    if (searchView) {
+      searchView.style.display = "block";
+      setTimeout(() => {
+        const kw = document.getElementById("search-keyword");
+        if (kw) {
+          kw.focus();
+          kw.select();
+        }
+      }, 50);
+    }
+
+    this.renderViewerTabs();
+  },
+
+  // 快速切换至指定文件标签
   switchToTab(index) {
+    this.isArchiveSearchTabActive = false;
     if (!this.openedTabs || index < 0 || index >= this.openedTabs.length) return;
     const tab = this.openedTabs[index];
     if (this.currentViewingFile && this.currentViewingFile.archiveID === tab.archiveID && this.currentViewingFile.relPath === tab.relPath) {
+      const searchView = document.getElementById("viewer-search-view");
+      if (searchView) searchView.style.display = "none";
+      const txtViewer = document.getElementById("viewer-content");
+      if (txtViewer) txtViewer.style.display = "flex";
+      const txtSearch = document.getElementById("viewer-search-bar");
+      if (txtSearch) txtSearch.style.display = "flex";
+      this.renderViewerTabs();
       return;
     }
     this.loadFileContent(tab.archiveID, tab.relPath, tab.size || 0);

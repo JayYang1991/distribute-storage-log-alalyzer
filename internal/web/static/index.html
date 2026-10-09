@@ -38,7 +38,7 @@
           <span class="icon">📦</span>
           <span>日志归档与文件</span>
         </div>
-        <div class="nav-item" data-tab="search" data-role="all">
+        <div class="nav-item" data-tab="search" data-role="all" style="display: none;">
           <span class="icon">🔍</span>
           <span>日志全局检索</span>
         </div>
@@ -371,100 +371,23 @@
           </div>
         </section>
 
-        <!-- 5. 日志检索 Tab -->
+        <!-- 5. 日志检索 Tab (已深度整合至各日志包查看器多标签页中，此处保留极速直达入口与兼容引导) -->
         <section class="tab-pane" id="pane-search" style="display: none;">
           <div class="card">
             <div class="card-header">
               <span class="card-title">🔍 分布式日志智能检索中心</span>
             </div>
-            <div class="card-body">
-              <form id="form-search" onsubmit="event.preventDefault(); app.doSearch();">
-                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; margin-bottom: 14px;">
-                  <div class="form-group">
-                    <label class="form-label">目标日志归档包 *</label>
-                    <select class="form-control" id="search-archive-select" required></select>
-                  </div>
-                  <div class="form-group">
-                    <label class="form-label">关键词或搜索模式</label>
-                    <input type="text" class="form-control" id="search-keyword" placeholder="例如：osd down, slow request, ChecksumException">
-                    <div id="search-recent-chips" class="search-recent-container" style="display: none;"></div>
-                  </div>
-                  <div class="form-group">
-                    <label class="form-label">日志级别过滤</label>
-                    <select class="form-control" id="search-level">
-                      <option value="ALL">全部级别 (ALL)</option>
-                      <option value="ERROR">错误与崩溃 (ERROR / FATAL)</option>
-                      <option value="WARN">警告与降级 (WARN)</option>
-                      <option value="INFO">常规信息 (INFO)</option>
-                      <option value="DEBUG">调试跟踪 (DEBUG)</option>
-                    </select>
-                  </div>
-                  <div class="form-group">
-                    <label class="form-label">指定文件路径过滤</label>
-                    <input type="text" class="form-control" id="search-filepath" placeholder="例如：service.log 或 app.log">
-                  </div>
-                </div>
-
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 10px;">
-                  <div style="display: flex; gap: 20px; font-size: 12px;">
-                    <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
-                      <input type="checkbox" id="search-is-regex"> 启用正则表达式匹配
-                    </label>
-                    <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
-                      <input type="checkbox" id="search-case-sensitive"> 区分大小写
-                    </label>
-                    <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
-                      <input type="checkbox" id="search-whole-word"> 全词匹配
-                    </label>
-                    <label style="display: flex; align-items: center; gap: 6px; cursor: pointer;">
-                      上下文展开:
-                      <select id="search-context-lines" class="form-control" style="width: 105px; padding: 2px 8px; font-size: 12px; height: 28px; cursor: pointer;">
-                        <option value="0">无</option>
-                        <option value="2" selected>前后 2 行</option>
-                        <option value="5">前后 5 行</option>
-                        <option value="10">前后 10 行</option>
-                      </select>
-                    </label>
-                  </div>
-                  <div style="display: flex; gap: 8px;">
-                    <button type="submit" class="btn btn-primary" id="btn-exec-search">🔎 执行检索</button>
-                    <button type="button" class="btn btn-warning" id="btn-search-single-file-ai" style="background: linear-gradient(135deg, #6366f1, #8b5cf6); border: none; color: #fff; display: inline-flex; align-items: center; gap: 4px;" onclick="app.triggerSingleFileAIDiagnosisFromSearch()" title="针对上方选定的单日志文件执行误报白名单过滤与全量 WARN/ERROR 深度 AI 根因推演">
-                      🤖 单文件 AI 降噪诊断
-                    </button>
-                  </div>
-                </div>
-              </form>
-            </div>
-          </div>
-
-          <!-- 检索结果区 -->
-          <div class="card" id="search-results-card" style="display: none;">
-            <div class="card-header">
-              <span class="card-title" id="search-result-title">检索结果</span>
-              <span id="search-cost-badge" class="badge badge-info">耗时 0 ms</span>
-            </div>
-            <div class="card-body">
-              <!-- 检索时序频次直方图卡片 -->
-              <div id="search-histogram-card" style="display: none; background: rgba(15, 23, 42, 0.6); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px 16px; margin-bottom: 16px;">
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-                  <span style="font-size: 13px; font-weight: 600; color: var(--text-color);">📈 检索事件时序分布直方图</span>
-                  <div style="display: flex; gap: 12px; font-size: 11px; align-items: center;">
-                    <span style="display: flex; align-items: center; gap: 4px;"><span style="display:inline-block; width:8px; height:8px; background:#ef4444; border-radius:2px;"></span> FATAL/CRITICAL</span>
-                    <span style="display: flex; align-items: center; gap: 4px;"><span style="display:inline-block; width:8px; height:8px; background:#f59e0b; border-radius:2px;"></span> ERROR</span>
-                    <span style="display: flex; align-items: center; gap: 4px;"><span style="display:inline-block; width:8px; height:8px; background:#fbbf24; border-radius:2px;"></span> WARN</span>
-                    <span style="display: flex; align-items: center; gap: 4px;"><span style="display:inline-block; width:8px; height:8px; background:#38bdf8; border-radius:2px;"></span> INFO</span>
-                    <span style="color: var(--text-dim); margin-left: 8px;">💡 点击柱状条可聚焦缩放该时段</span>
-                  </div>
-                </div>
-                <div id="search-histogram-chart" style="height: 100px; width: 100%; position: relative;"></div>
-                <div id="search-trace-chips" style="display: none; margin-top: 10px; padding-top: 8px; border-top: 1px dashed rgba(255,255,255,0.1); font-size: 12px;">
-                  <span style="color: var(--text-muted); font-weight: 500;">🔗 自动识别到分布式调用链路 TraceID (点击一键穿透下钻):</span>
-                  <div id="search-trace-list" style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px;"></div>
-                </div>
+            <div class="card-body" style="padding: 30px; text-align: center;">
+              <div style="font-size: 40px; margin-bottom: 12px;">🔍</div>
+              <h3 style="font-size: 16px; font-weight: 600; margin-bottom: 8px;">全局检索引擎已深度融入日志浏览多标签工作区</h3>
+              <p style="color: var(--text-muted); font-size: 13px; max-width: 600px; margin: 0 auto 20px auto; line-height: 1.6;">
+                为了提供沉浸式的排障与分析体验，全包检索、时序事件直方图、TraceID 链路追踪及上下文高亮已整体整合至每个日志包的<b>「在线浏览查看器」</b>中。您可以在标签栏自由穿梭于全包检索和具体日志文件之间，免去频繁选包与窗口切换。
+              </p>
+              <div style="display: flex; justify-content: center; gap: 12px; align-items: center; flex-wrap: wrap;">
+                <button class="btn btn-primary" onclick="app.switchTab('archives')" style="padding: 8px 18px;">
+                  📦 前往日志归档列表选择浏览与检索
+                </button>
               </div>
-
-              <div id="search-hits-container"></div>
-              <div id="search-pagination" style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px;"></div>
             </div>
           </div>
         </section>
@@ -2229,6 +2152,98 @@
                   </span>
                   <button class="btn btn-secondary btn-xs" id="btn-csv-next" onclick="app.setCsvPage(app.csvState.currentPage + 1)" title="下一页">下一页 ▶</button>
                   <button class="btn btn-secondary btn-xs" id="btn-csv-last" onclick="app.setCsvPage(app.csvState.totalPages)" title="末页">末页 ⏭</button>
+                </div>
+              </div>
+            </div>
+
+            <!-- 内嵌全包全局检索视图容器 -->
+            <div class="file-viewer-content viewer-search-wrapper" id="viewer-search-view" style="display: none; overflow-y: auto;">
+              <div class="viewer-search-hero-bar">
+                <form id="form-viewer-archive-search" onsubmit="event.preventDefault(); app.doSearch();">
+                  <div class="viewer-search-form-grid">
+                    <div class="form-group" style="margin-bottom: 0;">
+                      <label class="form-label" style="font-size: 12px; margin-bottom: 4px;">🔍 关键词或正则表达式</label>
+                      <input type="text" class="form-control form-control-sm" id="search-keyword" placeholder="例如：osd down, slow request, ChecksumException..." onkeydown="if(event.key==='Enter') app.doSearch()">
+                      <div id="search-recent-chips" class="search-recent-container" style="display: none; margin-top: 6px;"></div>
+                    </div>
+                    <div class="form-group" style="margin-bottom: 0;">
+                      <label class="form-label" style="font-size: 12px; margin-bottom: 4px;">📁 指定文件路径/通配</label>
+                      <input type="text" class="form-control form-control-sm" id="search-filepath" placeholder="例如：service.log 或 osd/">
+                    </div>
+                    <div class="form-group" style="margin-bottom: 0;">
+                      <label class="form-label" style="font-size: 12px; margin-bottom: 4px;">🏷️ 日志级别</label>
+                      <select class="form-control form-control-sm" id="search-level">
+                        <option value="ALL">全部级别 (ALL)</option>
+                        <option value="ERROR">错误与崩溃 (ERROR / FATAL)</option>
+                        <option value="WARN">警告与降级 (WARN)</option>
+                        <option value="INFO">常规信息 (INFO)</option>
+                        <option value="DEBUG">调试跟踪 (DEBUG)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 10px; flex-wrap: wrap; gap: 10px;">
+                    <div style="display: flex; gap: 16px; font-size: 12px; align-items: center; flex-wrap: wrap;">
+                      <label style="display: flex; align-items: center; gap: 5px; cursor: pointer;">
+                        <input type="checkbox" id="search-is-regex"> 正则表达式
+                      </label>
+                      <label style="display: flex; align-items: center; gap: 5px; cursor: pointer;">
+                        <input type="checkbox" id="search-case-sensitive"> 区分大小写
+                      </label>
+                      <label style="display: flex; align-items: center; gap: 5px; cursor: pointer;">
+                        <input type="checkbox" id="search-whole-word"> 全词匹配
+                      </label>
+                      <label style="display: flex; align-items: center; gap: 5px; cursor: pointer;">
+                        上下文展开:
+                        <select id="search-context-lines" class="form-control form-control-sm" style="width: 95px; padding: 2px 6px; font-size: 11px; height: 26px;">
+                          <option value="0">无</option>
+                          <option value="2" selected>前后 2 行</option>
+                          <option value="5">前后 5 行</option>
+                          <option value="10">前后 10 行</option>
+                        </select>
+                      </label>
+                    </div>
+                    <div style="display: flex; gap: 8px;">
+                      <button type="submit" class="btn btn-primary btn-sm" id="btn-exec-search">🔎 执行全包检索</button>
+                      <button type="button" class="btn btn-warning btn-sm" id="btn-search-single-file-ai" style="background: linear-gradient(135deg, #6366f1, #8b5cf6); border: none; color: #fff; display: inline-flex; align-items: center; gap: 4px;" onclick="app.triggerSingleFileAIDiagnosisFromSearch()" title="针对上方选定的日志文件执行误报白名单过滤与全量 WARN/ERROR 深度 AI 根因推演">
+                        🤖 单文件 AI 降噪诊断
+                      </button>
+                    </div>
+                  </div>
+                </form>
+              </div>
+
+              <!-- 隐藏的归档包选择器 (兼容全局检索脚本直接读取或指定) -->
+              <select id="search-archive-select" style="display: none;"></select>
+
+              <!-- 检索结果与时序直方图卡片 -->
+              <div class="card" id="search-results-card" style="display: none; background: rgba(15, 23, 42, 0.6); border: 1px solid var(--border-color);">
+                <div class="card-header" style="background: rgba(30, 41, 59, 0.7); padding: 10px 16px;">
+                  <span class="card-title" id="search-result-title" style="font-size: 13px;">检索结果</span>
+                  <span id="search-cost-badge" class="badge badge-info">耗时 0 ms</span>
+                </div>
+                <div class="card-body" style="padding: 14px 16px;">
+                  <!-- 检索时序频次直方图卡片 -->
+                  <div id="search-histogram-card" style="display: none; background: rgba(15, 23, 42, 0.8); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px 16px; margin-bottom: 16px;">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+                      <span style="font-size: 13px; font-weight: 600; color: var(--text-color);">📈 检索事件时序分布直方图</span>
+                      <div style="display: flex; gap: 12px; font-size: 11px; align-items: center;">
+                        <span style="display: flex; align-items: center; gap: 4px;"><span style="display:inline-block; width:8px; height:8px; background:#ef4444; border-radius:2px;"></span> FATAL/CRITICAL</span>
+                        <span style="display: flex; align-items: center; gap: 4px;"><span style="display:inline-block; width:8px; height:8px; background:#f59e0b; border-radius:2px;"></span> ERROR</span>
+                        <span style="display: flex; align-items: center; gap: 4px;"><span style="display:inline-block; width:8px; height:8px; background:#fbbf24; border-radius:2px;"></span> WARN</span>
+                        <span style="display: flex; align-items: center; gap: 4px;"><span style="display:inline-block; width:8px; height:8px; background:#38bdf8; border-radius:2px;"></span> INFO</span>
+                        <span style="color: var(--text-dim); margin-left: 8px;">💡 点击柱状条可聚焦缩放该时段</span>
+                      </div>
+                    </div>
+                    <div id="search-histogram-chart" style="height: 100px; width: 100%; position: relative;"></div>
+                    <div id="search-trace-chips" style="display: none; margin-top: 10px; padding-top: 8px; border-top: 1px dashed rgba(255,255,255,0.1); font-size: 12px;">
+                      <span style="color: var(--text-muted); font-weight: 500;">🔗 自动识别到分布式调用链路 TraceID (点击一键穿透下钻):</span>
+                      <div id="search-trace-list" style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px;"></div>
+                    </div>
+                  </div>
+
+                  <div id="search-hits-container"></div>
+                  <div id="search-pagination" style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px;"></div>
                 </div>
               </div>
             </div>

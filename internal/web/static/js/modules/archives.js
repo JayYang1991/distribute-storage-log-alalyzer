@@ -164,6 +164,7 @@
             <td>
               ${isReady ? `
                 <button class="btn btn-secondary btn-sm" onclick="app.viewFiles('${a.id}')">📁 浏览</button>
+                <button class="btn btn-secondary btn-sm" onclick="app.viewFiles('${a.id}', '__search__')" title="打开该日志包的全包检索与时序分析">🔍 检索</button>
                 ${reportBtn}
                 <button class="btn btn-secondary btn-sm" title="一键生成整包分享链接" onclick="app.shareArchive('${a.id}')">🔗 分享</button>
                 <button class="btn btn-secondary btn-sm" title="下载原日志压缩包" onclick="app.downloadArchive('${a.id}')">📥 下载</button>
@@ -211,6 +212,7 @@
             <td>
               ${isReady ? `
                 <button class="btn btn-secondary btn-sm" onclick="app.viewFiles('${a.id}')">📁 浏览</button>
+                <button class="btn btn-secondary btn-sm" onclick="app.viewFiles('${a.id}', '__search__')" title="打开该日志包的全包检索与时序分析">🔍 检索</button>
                 ${reportBtn}
                 <button class="btn btn-secondary btn-sm" title="一键生成整包分享链接" onclick="app.shareArchive('${a.id}')">🔗 分享</button>
                 <button class="btn btn-secondary btn-sm" title="下载原日志压缩包" onclick="app.downloadArchive('${a.id}')">📥 下载</button>

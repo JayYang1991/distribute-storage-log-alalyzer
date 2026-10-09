@@ -306,11 +306,18 @@ const app = {
     const isInputActive = targetTag === "input" || targetTag === "textarea" || targetTag === "select";
     if (!isInputActive && (e.key === "/" || ((e.ctrlKey || e.metaKey) && (e.key === "k" || e.key === "K")))) {
       e.preventDefault();
-      this.switchTab("search");
-      const kw = document.getElementById("search-keyword");
-      if (kw) {
-        kw.focus();
-        kw.select();
+      const fileBrowserModal = document.getElementById("modal-file-browser");
+      if (fileBrowserModal && fileBrowserModal.classList.contains("active") && typeof this.switchToArchiveSearchTab === "function") {
+        this.switchToArchiveSearchTab();
+      } else if (this.currentViewingArchiveID && typeof this.viewFiles === "function") {
+        this.viewFiles(this.currentViewingArchiveID, "__search__");
+      } else if (this.archives && this.archives.length > 0) {
+        const readyArch = this.archives.find(a => a.status === "ready") || this.archives[0];
+        if (readyArch && typeof this.viewFiles === "function") {
+          this.viewFiles(readyArch.id, "__search__");
+        }
+      } else {
+        this.switchTab("archives");
       }
     }
   },

@@ -17,7 +17,8 @@
   },
 
   async doSearch(page = 1) {
-    const archiveID = document.getElementById("search-archive-select").value;
+    const sel = document.getElementById("search-archive-select");
+    const archiveID = (this.currentViewingArchiveID) || (sel ? sel.value : "");
     if (!archiveID) {
       alert("请先选择目标日志包");
       return;
@@ -32,8 +33,10 @@
     const contextLines = parseInt(document.getElementById("search-context-lines").value, 10);
 
     const btn = document.getElementById("btn-exec-search");
-    btn.disabled = true;
-    btn.innerText = "检索中...";
+    if (btn) {
+      btn.disabled = true;
+      btn.innerText = "检索中...";
+    }
 
     const resCard = document.getElementById("search-results-card");
     const hitsContainer = document.getElementById("search-hits-container");
@@ -57,9 +60,11 @@
       }
 
       const data = await res.json();
-      resCard.style.display = "block";
-      document.getElementById("search-cost-badge").innerText = `耗时 ${data.cost_ms} ms`;
-      document.getElementById("search-result-title").innerText = `检索结果 (找到 ${data.total_hits} 处匹配)`;
+      if (resCard) resCard.style.display = "block";
+      const costBadge = document.getElementById("search-cost-badge");
+      if (costBadge) costBadge.innerText = `耗时 ${data.cost_ms} ms`;
+      const titleBadge = document.getElementById("search-result-title");
+      if (titleBadge) titleBadge.innerText = `全包检索结果 (共 ${data.total_hits.toLocaleString()} 处匹配)`;
 
       if (keyword) {
         this.saveRecentSearch(keyword);
@@ -67,11 +72,14 @@
 
       this.renderSearchHistogram(data.histogram, data.extracted_traces);
       this.renderSearchHits(data.hits, keyword, isRegex, caseSensitive, wholeWord);
+      this.renderSearchPagination(data.total_hits, page, 50);
     } catch (e) {
       this.toastError("检索失败: " + e.message);
     } finally {
-      btn.disabled = false;
-      btn.innerText = "🔎 执行检索";
+      if (btn) {
+        btn.disabled = false;
+        btn.innerText = "🔎 执行全包检索";
+      }
     }
   },
 
@@ -209,6 +217,24 @@
       `;
       container.appendChild(div);
     });
+  },
+
+  renderSearchPagination(totalHits, currentPage, pageSize = 50) {
+    const container = document.getElementById("search-pagination");
+    if (!container) return;
+    const totalPages = Math.ceil(totalHits / pageSize);
+    if (totalPages <= 1) {
+      container.innerHTML = "";
+      return;
+    }
+
+    container.innerHTML = `
+      <div style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-dim);">
+        <span>第 ${currentPage} / ${totalPages} 页</span>
+        <button class="btn btn-secondary btn-xs" ${currentPage <= 1 ? 'disabled' : ''} onclick="app.doSearch(${currentPage - 1})">◀ 上一页</button>
+        <button class="btn btn-secondary btn-xs" ${currentPage >= totalPages ? 'disabled' : ''} onclick="app.doSearch(${currentPage + 1})">下一页 ▶</button>
+      </div>
+    `;
   },
 
   });

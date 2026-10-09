@@ -3276,4 +3276,44 @@ th.sortable-th.sorted-desc .sort-indicator {
   margin-top: 6px;
 }
 
+/* ================= 在线查看器内嵌全包检索面板 ================= */
+.viewer-search-wrapper {
+  background: var(--bg-main, #0b0f19);
+  padding: 16px 20px;
+}
+
+.viewer-search-hero-bar {
+  background: rgba(15, 23, 42, 0.7);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  padding: 14px 18px;
+  margin-bottom: 16px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
+}
+
+.viewer-search-form-grid {
+  display: grid;
+  grid-template-columns: 2fr 1.2fr 1fr;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+@media (max-width: 900px) {
+  .viewer-search-form-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.viewer-tab-search-item {
+  border-right: 1px solid rgba(255, 255, 255, 0.12) !important;
+  font-weight: 600;
+  color: #38bdf8 !important;
+  background: rgba(56, 189, 248, 0.08) !important;
+}
+
+.viewer-tab-search-item.active {
+  background: rgba(30, 41, 59, 0.98) !important;
+  border-bottom: 2px solid var(--primary) !important;
+}
+
 
