@@ -678,6 +678,77 @@ sda             40.00   40.00    512.00    512.00     0.00     0.00   0.00   0.0
 		resp.Heatmap.DeviceSummaries[1].PeakIOPS, resp.Heatmap.DeviceSummaries[1].MediaType)
 }
 
+func TestNativeIostat_SoftRaidHighUtilUnclamped(t *testing.T) {
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "iostat_softraid.log")
+
+	// 模拟软 RAID / 多通道并发场景：
+	// md0 (并发聚合软RAID卷，利用率达到 266.2%)，sdd (单成员机械盘，利用率 35.5%)
+	content := `Linux 5.15.0-generic (node-1) 	10/09/2026 	_x86_64_	(32 CPU)
+
+Time: 12:00:00
+Device            r/s     w/s     rkB/s     wkB/s   rrqm/s   wrqm/s  %rrqm  %wrqm r_await w_await aqu-sz rareq-sz wareq-sz  svctm  %util
+md0           4500.00 4500.00 131072.00 131072.00     0.00     0.00   0.00   0.00    0.50    0.80   4.20    29.10    29.10   0.30 266.20
+sdd             80.00   40.00   1024.00    512.00     0.00     0.00   0.00   0.00    8.50   12.00   1.10    12.80    12.80   2.90  35.50
+
+Time: 12:00:01
+Device            r/s     w/s     rkB/s     wkB/s   rrqm/s   wrqm/s  %rrqm  %wrqm r_await w_await aqu-sz rareq-sz wareq-sz  svctm  %util
+md0           4200.00 4300.00 120000.00 120000.00     0.00     0.00   0.00   0.00    0.55    0.85   4.00    28.50    28.50   0.31 250.00
+sdd             70.00   30.00    800.00    400.00     0.00     0.00   0.00   0.00    8.00   11.50   0.90    11.40    13.30   2.80  30.00
+`
+	if err := os.WriteFile(logPath, []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write test log: %v", err)
+	}
+
+	parser := &iostatNativeParser{}
+	resp, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath:  logPath,
+		MetricDimension: "util",
+		BucketCount:     2,
+	})
+	if err != nil {
+		t.Fatalf("ParseStream failed: %v", err)
+	}
+
+	if resp.Heatmap == nil {
+		t.Fatalf("Heatmap should not be nil")
+	}
+
+	// 1. 验证 md0 的真实利用率 266.2% 得到忠实保留，未被暴力截断为 100.0
+	var md0Summary, sddSummary *model.ChartDeviceSummary
+	for i := range resp.Heatmap.DeviceSummaries {
+		if resp.Heatmap.DeviceSummaries[i].Device == "md0" {
+			md0Summary = &resp.Heatmap.DeviceSummaries[i]
+		} else if resp.Heatmap.DeviceSummaries[i].Device == "sdd" {
+			sddSummary = &resp.Heatmap.DeviceSummaries[i]
+		}
+	}
+	if md0Summary == nil || sddSummary == nil {
+		t.Fatalf("expected both md0 and sdd summaries, got %+v", resp.Heatmap.DeviceSummaries)
+	}
+
+	if md0Summary.PeakUtil < 266.0 {
+		t.Errorf("md0 PeakUtil should faithfully preserve high concurrent util 266.2, got %.2f", md0Summary.PeakUtil)
+	}
+	if sddSummary.PeakUtil > 50.0 || sddSummary.PeakUtil < 35.0 {
+		t.Errorf("sdd PeakUtil should be 35.5, got %.2f", sddSummary.PeakUtil)
+	}
+
+	// 2. 验证分位数中，当前时刻全盘同侪最高分位数 (Quantiles.Max) 正确反映了集群最高盘 md0 的 266.2%
+	if len(resp.Heatmap.Quantiles.Max) == 0 || resp.Heatmap.Quantiles.Max[0] < 266.0 {
+		t.Errorf("Quantiles.Max[0] should be 266.2 (reflecting peer max disk md0), got %v", resp.Heatmap.Quantiles.Max)
+	}
+
+	// 3. 验证同侪最低 (Quantiles.Min) 反映了 sdd 盘的 35.5%
+	if len(resp.Heatmap.Quantiles.Min) == 0 || resp.Heatmap.Quantiles.Min[0] > 40.0 {
+		t.Errorf("Quantiles.Min[0] should be around 35.5, got %v", resp.Heatmap.Quantiles.Min)
+	}
+
+	t.Logf("✔ 软 RAID / 并发盘指标保真测试通过: md0 峰值=%.1f%%, sdd 峰值=%.1f%%, 同侪分位数 Max=%.1f%%, Min=%.1f%%",
+		md0Summary.PeakUtil, sddSummary.PeakUtil, resp.Heatmap.Quantiles.Max[0], resp.Heatmap.Quantiles.Min[0])
+}
+
+
 
 
 

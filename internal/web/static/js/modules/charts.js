@@ -2794,7 +2794,10 @@ print(json.dumps(result))
     const normVal = this.getNormalizedHeatmapValue(utilVal, dim, ds);
     let statusBadge = `<span class="badge badge-success" style="font-size: 10px;">✅ 负载平稳</span>`;
     let valColor = "#10b981";
-    if (normVal >= 90) {
+    if (utilVal > 100 && (dim === "util" || !dim)) {
+      statusBadge = `<span class="badge badge-danger" style="font-size: 10px; font-weight: bold;">⚡ 并发饱和打满</span>`;
+      valColor = "#ef4444";
+    } else if (normVal >= 90) {
       statusBadge = `<span class="badge badge-danger" style="font-size: 10px; font-weight: bold;">🔥 极高负荷</span>`;
       valColor = "#ef4444";
     } else if (normVal >= 70) {
@@ -2934,14 +2937,20 @@ print(json.dumps(result))
             ${statusBadge}
           </div>
         </div>
+        ${ds ? `
+        <div style="background: rgba(255,255,255,0.03); border-radius: 6px; padding: 5px 10px; font-size: 11px; margin-bottom: 8px; border: 1px solid rgba(255,255,255,0.06); font-family: monospace; display: flex; justify-content: space-between; align-items: center;">
+          <span style="color: #94a3b8;"><span style="color: #38bdf8; font-weight: 600;">${this.escape(coreName)}</span> 全时段峰值:</span>
+          <span><strong style="color: #f1f5f9;">${(ds.peak_util || 0).toFixed(1)}%</strong> <span style="color: var(--text-dim); margin-left: 6px;">(均值: ${(ds.avg_util || 0).toFixed(1)}%)</span></span>
+        </div>
+        ` : ''}
         ${stackedBarHtml}
         <div style="background: rgba(0,0,0,0.35); border-radius: 6px; padding: 6px 10px; font-size: 11px; margin-bottom: 8px; border: 1px solid rgba(255,255,255,0.05);">
-          <div style="color: #94a3b8; font-weight: 600; margin-bottom: 4px;">📊 当前时刻全盘分位数概览:</div>
+          <div style="color: #94a3b8; font-weight: 600; margin-bottom: 4px;">🌐 当前采样点 · ${ds ? '全盘' : '全核'}横向同侪分布:</div>
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 4px; font-family: monospace;">
-            <div>最高峰值 (Max): <strong style="color: #ef4444;">${maxVal.toFixed(1)}${valUnit}</strong></div>
-            <div>P95 分位数: <strong style="color: #f59e0b;">${p95Val.toFixed(1)}${valUnit}</strong></div>
-            <div>全盘均值 (Avg): <strong style="color: #38bdf8;">${avgVal.toFixed(1)}${valUnit}</strong></div>
-            <div>最低负荷 (Min): <strong style="color: #94a3b8;">${minVal.toFixed(1)}${valUnit}</strong></div>
+            <div title="当前时间切片下所有设备中的同侪最高值">同侪最高 (Max): <strong style="color: #ef4444;">${maxVal.toFixed(1)}${valUnit}</strong></div>
+            <div title="当前时间切片下 95% 设备处于该值以下">P95 分位: <strong style="color: #f59e0b;">${p95Val.toFixed(1)}${valUnit}</strong></div>
+            <div title="当前时间切片下所有设备的平均值">全盘均值 (Avg): <strong style="color: #38bdf8;">${avgVal.toFixed(1)}${valUnit}</strong></div>
+            <div title="当前时间切片下所有设备中的同侪最低值">同侪最低 (Min): <strong style="color: #94a3b8;">${minVal.toFixed(1)}${valUnit}</strong></div>
           </div>
         </div>
         <div style="text-align: center; margin-top: 4px;">
