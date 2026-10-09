@@ -1049,7 +1049,7 @@
               </div>
 
               <!-- 差分对比模式选择器 -->
-              <div style="display: flex; flex-wrap: wrap; gap: 20px; align-items: center; margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px solid var(--border-color);">
+              <div style="display: flex; flex-wrap: wrap; gap: 20px; align-items: center; margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--border-color);">
                 <span style="font-weight: 600; font-size: 13px; color: var(--text-primary);">对比分析维度:</span>
                 <label style="display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer;">
                   <input type="radio" name="diff-mode" id="diff-mode-inter" value="inter" checked onchange="app.onDiffModeChange()">
@@ -1063,6 +1063,34 @@
                   <input type="radio" name="diff-mode" id="diff-mode-timerange" value="timerange" onchange="app.onDiffModeChange()">
                   <span style="color: #a78bfa; font-weight: 500;">⏱️ 同一日志文件不同时间段对比 (基准区间 vs 异常区间)</span>
                 </label>
+              </div>
+
+              <!-- ⚙️ 差分日志级别过滤控制条 (默认过滤: WARN, ERR, CRITIC) -->
+              <div class="diff-level-filter-bar" style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; padding: 8px 14px; background: rgba(30, 41, 59, 0.45); border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
+                <div style="display: flex; align-items: center; gap: 14px; flex-wrap: wrap;">
+                  <span style="font-size: 12.5px; font-weight: 600; color: var(--text-primary); display: flex; align-items: center; gap: 4px;">
+                    <span>⚙️ 差分日志级别过滤:</span>
+                  </span>
+                  <label class="level-chk-label" style="display: inline-flex; align-items: center; gap: 4px; font-size: 12px; cursor: pointer; color: #f87171;" title="包含 CRITICAL、FATAL、FTL 等致命与紧急级别日志">
+                    <input type="checkbox" id="diff-lvl-critical" value="CRITICAL" checked> <strong>CRITIC / FATAL</strong>
+                  </label>
+                  <label class="level-chk-label" style="display: inline-flex; align-items: center; gap: 4px; font-size: 12px; cursor: pointer; color: #fb923c;" title="包含 ERROR、ERR 等错误级别日志">
+                    <input type="checkbox" id="diff-lvl-error" value="ERROR" checked> <strong>ERR / ERROR</strong>
+                  </label>
+                  <label class="level-chk-label" style="display: inline-flex; align-items: center; gap: 4px; font-size: 12px; cursor: pointer; color: #facc15;" title="包含 WARN、WARNING、WRN 等告警级别日志">
+                    <input type="checkbox" id="diff-lvl-warn" value="WARN" checked> <strong>WARN / WARNING</strong>
+                  </label>
+                  <label class="level-chk-label" style="display: inline-flex; align-items: center; gap: 4px; font-size: 12px; cursor: pointer; color: #38bdf8;" title="普通 INFO 信息日志">
+                    <input type="checkbox" id="diff-lvl-info" value="INFO"> INFO
+                  </label>
+                  <label class="level-chk-label" style="display: inline-flex; align-items: center; gap: 4px; font-size: 12px; cursor: pointer; color: #94a3b8;" title="DEBUG 调试与 TRACE 追踪日志">
+                    <input type="checkbox" id="diff-lvl-debug" value="DEBUG"> DEBUG / TRACE
+                  </label>
+                </div>
+                <div style="display: flex; gap: 8px;">
+                  <button type="button" class="btn btn-secondary btn-xs" onclick="app.resetDiffLogLevels('default')" title="重置为默认高危过滤 (WARN、ERR、CRITIC)" style="padding: 2px 8px; font-size: 11px;">重置默认 (高危)</button>
+                  <button type="button" class="btn btn-secondary btn-xs" onclick="app.resetDiffLogLevels('all')" title="全选所有级别" style="padding: 2px 8px; font-size: 11px;">全选</button>
+                </div>
               </div>
 
               <!-- 模式 1: 跨日志包对比选择器 (默认) -->

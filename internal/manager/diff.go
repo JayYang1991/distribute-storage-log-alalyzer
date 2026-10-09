@@ -253,12 +253,85 @@ func DetectAllSubArchives(extractPath string) ([]model.SubArchiveItem, error) {
 }
 
 
+// DefaultDiffLogLevels 默认差分对比日志级别 (高危级别：WARN, ERR, CRITIC)
+var DefaultDiffLogLevels = []string{"WARN", "ERROR", "CRITICAL", "FATAL"}
+
+// NormalizeLogLevelSet 将用户传入的日志级别数组规范化为大写匹配集合
+func NormalizeLogLevelSet(levels []string) (map[string]bool, []string) {
+	if len(levels) == 0 {
+		levels = DefaultDiffLogLevels
+	}
+	set := make(map[string]bool)
+	var activeCanonical []string
+	seenCanonical := make(map[string]bool)
+
+	for _, l := range levels {
+		u := strings.ToUpper(strings.TrimSpace(l))
+		if u == "" {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(u, "CRIT") || u == "FATAL" || u == "FTL":
+			set["FATAL"] = true
+			set["CRITICAL"] = true
+			set["CRIT"] = true
+			set["FTL"] = true
+			if !seenCanonical["CRITIC"] {
+				seenCanonical["CRITIC"] = true
+				activeCanonical = append(activeCanonical, "CRITIC")
+			}
+		case strings.HasPrefix(u, "ERR"):
+			set["ERROR"] = true
+			set["ERR"] = true
+			if !seenCanonical["ERR"] {
+				seenCanonical["ERR"] = true
+				activeCanonical = append(activeCanonical, "ERR")
+			}
+		case strings.HasPrefix(u, "WARN") || u == "WRN":
+			set["WARN"] = true
+			set["WARNING"] = true
+			set["WRN"] = true
+			if !seenCanonical["WARN"] {
+				seenCanonical["WARN"] = true
+				activeCanonical = append(activeCanonical, "WARN")
+			}
+		case strings.HasPrefix(u, "INF"):
+			set["INFO"] = true
+			set["INF"] = true
+			if !seenCanonical["INFO"] {
+				seenCanonical["INFO"] = true
+				activeCanonical = append(activeCanonical, "INFO")
+			}
+		case strings.HasPrefix(u, "DBG") || u == "DEBUG" || strings.HasPrefix(u, "TRC") || u == "TRACE":
+			set["DEBUG"] = true
+			set["DBG"] = true
+			set["TRACE"] = true
+			set["TRC"] = true
+			if !seenCanonical["DEBUG"] {
+				seenCanonical["DEBUG"] = true
+				activeCanonical = append(activeCanonical, "DEBUG")
+			}
+		default:
+			set[u] = true
+			if !seenCanonical[u] {
+				seenCanonical[u] = true
+				activeCanonical = append(activeCanonical, u)
+			}
+		}
+	}
+	return set, activeCanonical
+}
+
 // CompareArchives 向前兼容的归档全包差分比对入口
 func (s *Server) CompareArchives(archiveIDA, archiveIDB string) (*model.DiffReport, error) {
 	return s.CompareArchiveScopes(archiveIDA, "", archiveIDB, "")
 }
 
 func (s *Server) CompareArchiveScopes(archiveIDA, subPathA, archiveIDB, subPathB string, customProfile ...*model.ConfigDiffProfile) (*model.DiffReport, error) {
+	return s.CompareArchiveScopesWithOptions(archiveIDA, subPathA, archiveIDB, subPathB, nil, customProfile...)
+}
+
+func (s *Server) CompareArchiveScopesWithOptions(archiveIDA, subPathA, archiveIDB, subPathB string, logLevels []string, customProfile ...*model.ConfigDiffProfile) (*model.DiffReport, error) {
 	var activeProfile *model.ConfigDiffProfile
 	if len(customProfile) > 0 && customProfile[0] != nil {
 		activeProfile = customProfile[0]
@@ -292,17 +365,20 @@ func (s *Server) CompareArchiveScopes(archiveIDA, subPathA, archiveIDB, subPathB
 		nameB = fmt.Sprintf("%s [%s]", arcB.Filename, subPathB)
 	}
 
+	levelSet, canonicalLevels := NormalizeLogLevelSet(logLevels)
+
 	report := &model.DiffReport{
-		ArchiveIDA:   archiveIDA,
-		ArchiveNameA: nameA,
-		SubPathA:     subPathA,
-		ArchiveIDB:   archiveIDB,
-		ArchiveNameB: nameB,
-		SubPathB:     subPathB,
-		ScopeType:    scopeType,
-		SeverityA:    make(map[string]int),
-		SeverityB:    make(map[string]int),
-		AnalyzedAt:   time.Now(),
+		ArchiveIDA:     archiveIDA,
+		ArchiveNameA:   nameA,
+		SubPathA:       subPathA,
+		ArchiveIDB:     archiveIDB,
+		ArchiveNameB:   nameB,
+		SubPathB:       subPathB,
+		ScopeType:      scopeType,
+		FilteredLevels: canonicalLevels,
+		SeverityA:      make(map[string]int),
+		SeverityB:      make(map[string]int),
+		AnalyzedAt:     time.Now(),
 	}
 
 	// 1. 递归收集并归一化对齐两作用域内的所有解压文件 (自动穿透多层嵌套压缩包和深层目录，支持远程 Worker 节点)
@@ -325,7 +401,7 @@ func (s *Server) CompareArchiveScopes(archiveIDA, subPathA, archiveIDB, subPathB
 	sort.Strings(report.AddedFiles)
 	sort.Strings(report.RemovedFiles)
 
-	// 2. 对比作用域内的诊断告警与严重事件
+	// 2. 对比作用域内的诊断告警与严重事件 (仅统计符合日志级别过滤条件的事件)
 	diagA, _ := s.store.GetReport(archiveIDA)
 	diagB, _ := s.store.GetReport(archiveIDB)
 
@@ -333,8 +409,12 @@ func (s *Server) CompareArchiveScopes(archiveIDA, subPathA, archiveIDB, subPathB
 	if diagA != nil {
 		for _, ev := range diagA.Events {
 			if isEventInScope(ev.FilePath, subPathA, rawFilesA) {
+				sevStr := string(ev.Severity)
+				if len(levelSet) > 0 && !levelSet[strings.ToUpper(sevStr)] {
+					continue
+				}
 				report.TotalEventsA++
-				report.SeverityA[string(ev.Severity)]++
+				report.SeverityA[sevStr]++
 				// 归一化 key: RuleName + 归一化路径
 				normPath := normalizeEventPath(ev.FilePath, subPathA)
 				eventsAKeys[fmt.Sprintf("%s:%s", ev.RuleName, normPath)] = true
@@ -345,8 +425,12 @@ func (s *Server) CompareArchiveScopes(archiveIDA, subPathA, archiveIDB, subPathB
 	if diagB != nil {
 		for _, ev := range diagB.Events {
 			if isEventInScope(ev.FilePath, subPathB, rawFilesB) {
+				sevStr := string(ev.Severity)
+				if len(levelSet) > 0 && !levelSet[strings.ToUpper(sevStr)] {
+					continue
+				}
 				report.TotalEventsB++
-				report.SeverityB[string(ev.Severity)]++
+				report.SeverityB[sevStr]++
 				normPath := normalizeEventPath(ev.FilePath, subPathB)
 				key := fmt.Sprintf("%s:%s", ev.RuleName, normPath)
 				if !eventsAKeys[key] {
@@ -363,6 +447,10 @@ func (s *Server) CompareArchiveScopes(archiveIDA, subPathA, archiveIDB, subPathB
 	// 3. 基于 Drain 算法挖掘 B 相对 A 全新突发异质日志模式 (Zero-Shot Patterns)
 	minerA := indexer.NewDrainMiner(0.55, 4)
 	minerB := indexer.NewDrainMiner(0.55, 4)
+	if len(levelSet) > 0 {
+		minerA.SetAllowedLevels(levelSet)
+		minerB.SetAllowedLevels(levelSet)
+	}
 
 	// 注入管理员启用的定制文本预处理与变量掩码规则
 	if prepRules, pErr := s.store.ListPreprocessRules(); pErr == nil {
@@ -717,6 +805,7 @@ func (s *Server) mineScopedArchiveSamples(arc *model.LogArchive, subPath string,
 	close(taskChan)
 
 	customRules := miner.GetCustomRules()
+	allowedLevels := miner.GetAllowedLevels()
 	localMiners := make([]*indexer.DrainMiner, workerCount)
 	var wg sync.WaitGroup
 
@@ -724,6 +813,9 @@ func (s *Server) mineScopedArchiveSamples(arc *model.LogArchive, subPath string,
 		lm := indexer.NewDrainMiner(0.55, 4)
 		if len(customRules) > 0 {
 			lm.SetPreprocessRules(customRules)
+		}
+		if len(allowedLevels) > 0 {
+			lm.SetAllowedLevels(allowedLevels)
 		}
 		localMiners[i] = lm
 
@@ -1021,6 +1113,10 @@ func DetectFileTimeRange(fullPath string) (string, string, error) {
 
 // CompareFileTimeRanges 针对同一日志文件在两个不同时间窗口执行基准差分对比
 func (s *Server) CompareFileTimeRanges(archiveID, filePath, startTimeA, endTimeA, startTimeB, endTimeB string, customProfile ...*model.ConfigDiffProfile) (*model.DiffReport, error) {
+	return s.CompareFileTimeRangesWithOptions(archiveID, filePath, startTimeA, endTimeA, startTimeB, endTimeB, nil, customProfile...)
+}
+
+func (s *Server) CompareFileTimeRangesWithOptions(archiveID, filePath, startTimeA, endTimeA, startTimeB, endTimeB string, logLevels []string, customProfile ...*model.ConfigDiffProfile) (*model.DiffReport, error) {
 	var activeProfile *model.ConfigDiffProfile
 	if len(customProfile) > 0 && customProfile[0] != nil {
 		activeProfile = customProfile[0]
@@ -1082,26 +1178,33 @@ func (s *Server) CompareFileTimeRanges(archiveID, filePath, startTimeA, endTimeA
 	nameA := fmt.Sprintf("%s [%s (%s ~ %s)]", arc.Filename, fileName, startTimeA, endTimeA)
 	nameB := fmt.Sprintf("%s [%s (%s ~ %s)]", arc.Filename, fileName, startTimeB, endTimeB)
 
+	levelSet, canonicalLevels := NormalizeLogLevelSet(logLevels)
+
 	report := &model.DiffReport{
-		ArchiveIDA:   archiveID,
-		ArchiveNameA: nameA,
-		ArchiveIDB:   archiveID,
-		ArchiveNameB: nameB,
-		ScopeType:    "time_range",
-		FilePath:     filePath,
-		StartTimeA:   startTimeA,
-		EndTimeA:     endTimeA,
-		StartTimeB:   startTimeB,
-		EndTimeB:     endTimeB,
-		TotalFilesA:  1,
-		TotalFilesB:  1,
-		SeverityA:    make(map[string]int),
-		SeverityB:    make(map[string]int),
-		AnalyzedAt:   time.Now(),
+		ArchiveIDA:     archiveID,
+		ArchiveNameA:   nameA,
+		ArchiveIDB:     archiveID,
+		ArchiveNameB:   nameB,
+		ScopeType:      "time_range",
+		FilePath:       filePath,
+		StartTimeA:     startTimeA,
+		EndTimeA:       endTimeA,
+		StartTimeB:     startTimeB,
+		EndTimeB:       endTimeB,
+		TotalFilesA:    1,
+		TotalFilesB:    1,
+		FilteredLevels: canonicalLevels,
+		SeverityA:      make(map[string]int),
+		SeverityB:      make(map[string]int),
+		AnalyzedAt:     time.Now(),
 	}
 
 	minerA := indexer.NewDrainMiner(0.55, 4)
 	minerB := indexer.NewDrainMiner(0.55, 4)
+	if len(levelSet) > 0 {
+		minerA.SetAllowedLevels(levelSet)
+		minerB.SetAllowedLevels(levelSet)
+	}
 
 	if prepRules, pErr := s.store.ListPreprocessRules(); pErr == nil {
 		var activeRules []*model.PreprocessRule
@@ -1203,14 +1306,19 @@ func (s *Server) CompareFileTimeRanges(archiveID, filePath, startTimeA, endTimeA
 				evTime, _ = extractAndParseLineTime(ev.MatchedContent)
 			}
 
+			sevStr := string(ev.Severity)
+			if len(levelSet) > 0 && !levelSet[strings.ToUpper(sevStr)] {
+				continue
+			}
+
 			if inRange(evTime, startA, endA) {
 				report.TotalEventsA++
-				report.SeverityA[string(ev.Severity)]++
+				report.SeverityA[sevStr]++
 				eventsAKeys[ev.RuleName] = true
 			}
 			if inRange(evTime, startB, endB) {
 				report.TotalEventsB++
-				report.SeverityB[string(ev.Severity)]++
+				report.SeverityB[sevStr]++
 				if !eventsAKeys[ev.RuleName] {
 					if ev.Severity == model.SeverityFatal || ev.Severity == model.SeverityCritical {
 						report.NewFatalEvents = append(report.NewFatalEvents, ev)
@@ -1295,8 +1403,8 @@ func compareTemplates(tplsA, tplsB []model.LogTemplate, defaultArchiveID, defaul
 		tplB.ArchiveID = archID
 
 		if !existsInA {
-			// 全新独有模式 (Zero-Shot)
-			if tplB.Level == "ERROR" || tplB.Level == "FATAL" || tplB.Count >= 2 {
+			// 全新独有模式 (Zero-Shot): 若为异常级别 (WARN, ERROR, FATAL) 或频次 >= 2
+			if tplB.Level == "ERROR" || tplB.Level == "FATAL" || tplB.Level == "WARN" || tplB.Count >= 2 {
 				newTpls = append(newTpls, tplB)
 			}
 		} else {

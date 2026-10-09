@@ -23,18 +23,19 @@ func (s *Server) handleAnalysisDiff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Mode       string `json:"mode"`
-		ArchiveIDA string `json:"archive_id_a"`
-		SubPathA   string `json:"sub_path_a"`
-		ArchiveIDB string `json:"archive_id_b"`
-		SubPathB   string `json:"sub_path_b"`
-		ArchiveID  string `json:"archive_id"`
-		FilePath   string `json:"file_path"`
-		StartTimeA string `json:"start_time_a"`
-		EndTimeA   string `json:"end_time_a"`
-		StartTimeB string `json:"start_time_b"`
-		EndTimeB   string `json:"end_time_b"`
-		ProfileID  string `json:"profile_id"`
+		Mode       string   `json:"mode"`
+		ArchiveIDA string   `json:"archive_id_a"`
+		SubPathA   string   `json:"sub_path_a"`
+		ArchiveIDB string   `json:"archive_id_b"`
+		SubPathB   string   `json:"sub_path_b"`
+		ArchiveID  string   `json:"archive_id"`
+		FilePath   string   `json:"file_path"`
+		StartTimeA string   `json:"start_time_a"`
+		EndTimeA   string   `json:"end_time_a"`
+		StartTimeB string   `json:"start_time_b"`
+		EndTimeB   string   `json:"end_time_b"`
+		ProfileID  string   `json:"profile_id"`
+		LogLevels  []string `json:"log_levels"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -60,13 +61,13 @@ func (s *Server) handleAnalysisDiff(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "archive_id 不能为空", http.StatusBadRequest)
 			return
 		}
-		report, err = s.CompareFileTimeRanges(archID, req.FilePath, req.StartTimeA, req.EndTimeA, req.StartTimeB, req.EndTimeB, customProfile)
+		report, err = s.CompareFileTimeRangesWithOptions(archID, req.FilePath, req.StartTimeA, req.EndTimeA, req.StartTimeB, req.EndTimeB, req.LogLevels, customProfile)
 	} else {
 		if req.ArchiveIDA == "" || req.ArchiveIDB == "" {
 			http.Error(w, "archive_id_a 和 archive_id_b 均不能为空", http.StatusBadRequest)
 			return
 		}
-		report, err = s.CompareArchiveScopes(req.ArchiveIDA, req.SubPathA, req.ArchiveIDB, req.SubPathB, customProfile)
+		report, err = s.CompareArchiveScopesWithOptions(req.ArchiveIDA, req.SubPathA, req.ArchiveIDB, req.SubPathB, req.LogLevels, customProfile)
 	}
 
 	if err != nil {

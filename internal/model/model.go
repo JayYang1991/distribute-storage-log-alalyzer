@@ -990,6 +990,7 @@ type DiffReport struct {
 	NewTemplates     []LogTemplate      `json:"new_templates,omitempty"`     // 仅在对比包/时间段 B 中出现的新增异常模式
 	SurgingTemplates []DiffTemplateItem `json:"surging_templates,omitempty"` // 已在基准中存在但频次急剧暴涨的异常模式
 	ConfigDiff       *ConfigDiffReport  `json:"config_diff,omitempty"`       // 配置与系统参数差分比对子报告
+	FilteredLevels   []string           `json:"filtered_levels,omitempty"`   // 差分对比时生效的日志级别过滤列表 (如 WARN, ERR, CRITIC)
 	SummaryText      string             `json:"summary_text"`
 	AnalyzedAt       time.Time          `json:"analyzed_at"`
 }

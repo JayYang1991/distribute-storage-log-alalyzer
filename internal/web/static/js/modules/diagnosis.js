@@ -1763,9 +1763,49 @@
     }
   },
 
+  getDiffSelectedLogLevels() {
+    const levels = [];
+    if (document.getElementById("diff-lvl-critical")?.checked) levels.push("CRITICAL");
+    if (document.getElementById("diff-lvl-error")?.checked) levels.push("ERROR");
+    if (document.getElementById("diff-lvl-warn")?.checked) levels.push("WARN");
+    if (document.getElementById("diff-lvl-info")?.checked) levels.push("INFO");
+    if (document.getElementById("diff-lvl-debug")?.checked) levels.push("DEBUG");
+    return levels;
+  },
+
+  resetDiffLogLevels(mode = "default") {
+    const chkCrit = document.getElementById("diff-lvl-critical");
+    const chkErr = document.getElementById("diff-lvl-error");
+    const chkWarn = document.getElementById("diff-lvl-warn");
+    const chkInfo = document.getElementById("diff-lvl-info");
+    const chkDebug = document.getElementById("diff-lvl-debug");
+
+    if (mode === "all") {
+      if (chkCrit) chkCrit.checked = true;
+      if (chkErr) chkErr.checked = true;
+      if (chkWarn) chkWarn.checked = true;
+      if (chkInfo) chkInfo.checked = true;
+      if (chkDebug) chkDebug.checked = true;
+    } else {
+      // 默认推荐过滤高危级别: WARN, ERR, CRITIC
+      if (chkCrit) chkCrit.checked = true;
+      if (chkErr) chkErr.checked = true;
+      if (chkWarn) chkWarn.checked = true;
+      if (chkInfo) chkInfo.checked = false;
+      if (chkDebug) chkDebug.checked = false;
+    }
+  },
+
   async executeDiffAnalysis() {
     const mode = document.querySelector('input[name="diff-mode"]:checked')?.value || "inter";
-    let payload = {};
+    const selectedLevels = this.getDiffSelectedLogLevels();
+    if (selectedLevels.length === 0) {
+      alert("请至少勾选一个需要对比的日志级别！推荐勾选 WARN、ERR、CRITIC。");
+      return;
+    }
+    let payload = {
+      log_levels: selectedLevels,
+    };
 
     const btnInter = document.getElementById("btn-run-diff-inter");
     const btnIntra = document.getElementById("btn-run-diff-intra");
@@ -1800,6 +1840,7 @@
       }
 
       payload = {
+        ...payload,
         mode: "timerange",
         archive_id: archID,
         file_path: filePath,
@@ -1826,6 +1867,7 @@
         return;
       }
       payload = {
+        ...payload,
         archive_id_a: parentID,
         sub_path_a: subA,
         archive_id_b: parentID,
@@ -1843,6 +1885,7 @@
         return;
       }
       payload = {
+        ...payload,
         archive_id_a: idA,
         archive_id_b: idB,
       };
@@ -1861,7 +1904,10 @@
       }
       const data = await res.json();
       resCard.style.display = "block";
-      document.getElementById("diff-analyzed-at").innerText = `对比时间: ${new Date(data.analyzed_at).toLocaleTimeString()}`;
+      const lvlBadge = data.filtered_levels && data.filtered_levels.length > 0 
+        ? ` <span style="font-size: 11px; background: rgba(56, 189, 248, 0.2); color: #38bdf8; padding: 2px 6px; border-radius: 4px; margin-left: 6px;">🎯 级别过滤: ${data.filtered_levels.join(', ')}</span>`
+        : "";
+      document.getElementById("diff-analyzed-at").innerHTML = `对比时间: ${new Date(data.analyzed_at).toLocaleTimeString()}${lvlBadge}`;
 
       const isTimeRange = data.scope_type === "time_range";
       const filesSection = document.getElementById("diff-files-section");

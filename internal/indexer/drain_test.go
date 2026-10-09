@@ -116,3 +116,43 @@ func TestPreprocessCustomRules(t *testing.T) {
 		t.Errorf("expected level overridden to FATAL, got %s", lvl2)
 	}
 }
+
+func TestDrainAllowedLevelsFilter(t *testing.T) {
+	miner := NewDrainMiner(0.5, 4)
+	miner.SetAllowedLevels(map[string]bool{
+		"WARN":  true,
+		"ERROR": true,
+		"FATAL": true,
+	})
+
+	logs := []string{
+		"2026-09-12 14:00:01.123 [ERROR] Disk write failure /dev/sda1",
+		"2026-09-12 14:00:02.456 [INFO] Heartbeat ping received from node-2",
+		"2026-09-12 14:00:03.789 [DEBUG] Trace packet dump 0x1234",
+		"2026-09-12 14:01:00.000 [WARN] Memory usage above 80%",
+		"2026-09-12 14:01:05.000 [CRIT] Unrecoverable kernel fault",
+	}
+
+	for _, l := range logs {
+		miner.AddLog(l, "test.log")
+	}
+
+	templates := miner.GetTemplates()
+	// 期望只收录 ERROR, WARN, CRIT (FATAL) 共 3 条模板，INFO 和 DEBUG 被过滤
+	if len(templates) != 3 {
+		t.Fatalf("expected 3 clusters filtered by levels, got %d", len(templates))
+	}
+
+	foundLevels := make(map[string]bool)
+	for _, tpl := range templates {
+		foundLevels[tpl.Level] = true
+	}
+
+	if foundLevels["INFO"] || foundLevels["DEBUG"] {
+		t.Errorf("found unwanted INFO or DEBUG templates: %+v", foundLevels)
+	}
+	if !foundLevels["ERROR"] || !foundLevels["WARN"] || !foundLevels["FATAL"] {
+		t.Errorf("missing expected high severity templates: %+v", foundLevels)
+	}
+}
+

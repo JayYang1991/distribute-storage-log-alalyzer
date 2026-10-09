@@ -154,17 +154,18 @@ func TestCompareFileTimeRanges_Core(t *testing.T) {
 		},
 	})
 
-	// 执行时间段差分对比
-	report, err := srv.CompareFileTimeRanges(
+	// 执行时间段差分对比 (指定纳入 INFO, ERROR, FATAL 级别验证全链路诊断事件与模式挖掘)
+	report, err := srv.CompareFileTimeRangesWithOptions(
 		"arc_time_diff_01",
 		"cluster/osd.log",
 		"2026-09-15 08:00:00",
 		"2026-09-15 10:00:00",
 		"2026-09-15 14:00:00",
 		"2026-09-15 16:00:00",
+		[]string{"INFO", "ERROR", "FATAL"},
 	)
 	if err != nil {
-		t.Fatalf("CompareFileTimeRanges failed: %v", err)
+		t.Fatalf("CompareFileTimeRangesWithOptions failed: %v", err)
 	}
 
 	// 验证模式与基础信息

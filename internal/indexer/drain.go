@@ -77,6 +77,7 @@ type DrainMiner struct {
 	clusters            []*Cluster
 	customRules         []*model.PreprocessRule
 	compiledCustomRules []*CompiledPreprocessRule
+	allowedLevels       map[string]bool // 为空表示不过滤级别；非空时仅保留在集合内的日志级别
 }
 
 // NewDrainMiner 创建 Drain 挖掘器
@@ -120,6 +121,36 @@ func (d *DrainMiner) GetCustomRules() []*model.PreprocessRule {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return d.customRules
+}
+
+// SetAllowedLevels 设置允许纳入聚类挖掘的日志级别集合 (如 WARN, ERROR, FATAL, CRITICAL)；为空或 nil 时不过滤
+func (d *DrainMiner) SetAllowedLevels(levels map[string]bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(levels) == 0 {
+		d.allowedLevels = nil
+		return
+	}
+	d.allowedLevels = make(map[string]bool, len(levels))
+	for k, v := range levels {
+		if v {
+			d.allowedLevels[strings.ToUpper(strings.TrimSpace(k))] = true
+		}
+	}
+}
+
+// GetAllowedLevels 获取当前配置的日志级别过滤集合
+func (d *DrainMiner) GetAllowedLevels() map[string]bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.allowedLevels == nil {
+		return nil
+	}
+	cp := make(map[string]bool, len(d.allowedLevels))
+	for k, v := range d.allowedLevels {
+		cp[k] = v
+	}
+	return cp
 }
 
 // PreprocessLog 清洗原始单行日志，剥离时间戳、提取级别并泛化动态变量
@@ -369,6 +400,28 @@ func (d *DrainMiner) AddLogWithLineSpan(raw string, file string, startLine, endL
 	if cleaned == "" {
 		return
 	}
+
+	// 检查是否受日志级别过滤约束 (如设置了仅允许 WARN, ERROR, FATAL 等)
+	d.mu.Lock()
+	if len(d.allowedLevels) > 0 {
+		uLevel := strings.ToUpper(level)
+		// 容错别名对齐
+		match := d.allowedLevels[uLevel]
+		if !match {
+			if uLevel == "ERROR" && d.allowedLevels["ERR"] {
+				match = true
+			} else if uLevel == "FATAL" && (d.allowedLevels["CRITICAL"] || d.allowedLevels["CRITIC"]) {
+				match = true
+			} else if uLevel == "WARN" && d.allowedLevels["WARNING"] {
+				match = true
+			}
+		}
+		if !match {
+			d.mu.Unlock()
+			return
+		}
+	}
+	d.mu.Unlock()
 
 	// 按空白切分 Token
 	rawTokens := strings.Fields(cleaned)
