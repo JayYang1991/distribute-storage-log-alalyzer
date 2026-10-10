@@ -1697,18 +1697,93 @@ func (a *Agent) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *Agent) restartWorkerService() {
+	// 1. 先探测是否处于真实活跃且运行中的 systemd 环境
+	systemdActive := false
 	if _, err := exec.LookPath("systemctl"); err == nil {
+		if checkOut, checkErr := exec.Command("systemctl", "is-system-running").CombinedOutput(); checkErr == nil {
+			systemdActive = true
+		} else {
+			str := string(checkOut)
+			if strings.Contains(str, "running") || strings.Contains(str, "degraded") {
+				systemdActive = true
+			}
+		}
+	}
+
+	if systemdActive {
+		// 收集所有匹配的 Worker 服务清单，优先重启当前专属磁盘服务
+		var targetServices []string
+		diskName := ""
+		if a.cfg.DiskDev != "" {
+			diskName = filepath.Base(a.cfg.DiskDev)
+		}
+		if diskName != "" {
+			targetServices = append(targetServices, fmt.Sprintf("dist-log-worker-%s.service", diskName))
+		}
+
 		out, _ := exec.Command("systemctl", "list-units", "--type=service", "--state=running", "--no-pager").Output()
 		for _, line := range strings.Split(string(out), "\n") {
 			if strings.Contains(line, "dist-log-worker") {
-				parts := strings.Fields(line)
-				if len(parts) > 0 {
-					_ = exec.Command("systemctl", "restart", parts[0]).Run()
-					return
+				fields := strings.Fields(line)
+				for _, f := range fields {
+					if strings.HasSuffix(f, ".service") && strings.Contains(f, "dist-log-worker") {
+						targetServices = append(targetServices, f)
+						break
+					}
 				}
 			}
 		}
-		_ = exec.Command("systemctl", "restart", "dist-log-worker").Run()
+		targetServices = append(targetServices, "dist-log-worker.service")
+
+		restarted := false
+		for _, svc := range targetServices {
+			if err := exec.Command("systemctl", "restart", svc).Run(); err == nil {
+				log.Printf("[Worker Agent] 成功通过 systemctl 重启服务: %s", svc)
+				restarted = true
+			}
+		}
+		if restarted {
+			return
+		}
+	}
+
+	// 2. 兜底平滑自重启保障 (非 systemd / 容器 / 脚本直接启动场景)
+	log.Printf("[Worker Agent] 未检测到活跃 systemd 守护服务或 systemctl 重启未生效，执行原地自重启...")
+
+	currentBin := getWorkerInstallBinPath()
+	cmdArgs := os.Args
+	if cmdlineBytes, err := os.ReadFile("/proc/self/cmdline"); err == nil {
+		parts := strings.Split(string(cmdlineBytes), "\x00")
+		var cleanArgs []string
+		for _, p := range parts {
+			if p != "" {
+				cleanArgs = append(cleanArgs, p)
+			}
+		}
+		if len(cleanArgs) > 0 {
+			cmdArgs = cleanArgs
+		}
+	}
+
+	// 优雅关闭当前老 HTTP 服务器释放端口
+	if a.server != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = a.server.Shutdown(ctx)
+		cancel()
+	}
+
+	// 在独立进程组中拉起新版本二进制
+	newCmd := exec.Command(currentBin, cmdArgs[1:]...)
+	newCmd.Env = os.Environ()
+	newCmd.Stdout = os.Stdout
+	newCmd.Stderr = os.Stderr
+	newCmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := newCmd.Start(); err == nil {
+		log.Printf("[Worker Agent] 成功平滑拉起新版本 Worker 进程 (PID: %d)，旧进程退出", newCmd.Process.Pid)
+		os.Exit(0)
+	} else {
+		log.Printf("[Worker Agent] 原地拉起新进程失败: %v，尝试退出当前进程由守护程序拉起", err)
+		os.Exit(0)
 	}
 }
 

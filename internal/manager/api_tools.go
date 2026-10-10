@@ -551,7 +551,7 @@ func (s *Server) sendToolToWorker(node *model.Node, tool *model.ToolProgram, fil
 	if resp.StatusCode != http.StatusOK {
 		res.Status = "failed"
 		if resp.StatusCode == http.StatusNotFound {
-			res.Message = fmt.Sprintf("Worker 接口未找到 (HTTP 404): 目标节点运行的 Worker 版本过低未注册工具接口或端口配置错误 (请升级 Worker 至最新版)")
+			res.Message = fmt.Sprintf("Worker 接口未找到 (HTTP 404): 目标节点 [%s:%d] 运行的 Worker 进程版本过低未支持工具同步 (若已升级请在节点执行重启以生效新进程: sudo systemctl restart 'dist-log-worker*' 或 ./scripts/service.sh restart worker)", node.IP, node.Port)
 		} else {
 			res.Message = fmt.Sprintf("Worker 返回错误 (HTTP %d): %s", resp.StatusCode, string(respData))
 		}
