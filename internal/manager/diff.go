@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"dist-log-analyzer/internal/ai"
 	"dist-log-analyzer/internal/indexer"
 	"dist-log-analyzer/internal/model"
 )
@@ -422,6 +423,12 @@ func (s *Server) CompareArchiveScopesWithOptions(archiveIDA, subPathA, archiveID
 		}
 	}
 
+	// 加载系统当前生效的误报过滤规则库
+	var noiseIdx *ai.NoiseIndex
+	if noiseRules, nErr := s.store.GetAINoiseRules(); nErr == nil && len(noiseRules) > 0 {
+		noiseIdx = ai.NewNoiseIndex(noiseRules)
+	}
+
 	if diagB != nil {
 		for _, ev := range diagB.Events {
 			if isEventInScope(ev.FilePath, subPathB, rawFilesB) {
@@ -435,6 +442,12 @@ func (s *Server) CompareArchiveScopesWithOptions(archiveIDA, subPathA, archiveID
 				key := fmt.Sprintf("%s:%s", ev.RuleName, normPath)
 				if !eventsAKeys[key] {
 					if ev.Severity == model.SeverityFatal || ev.Severity == model.SeverityCritical {
+						if noiseIdx != nil {
+							if hit, _ := noiseIdx.Match(normPath, ev.MatchedContent); hit {
+								report.SuppressedNoises++
+								continue
+							}
+						}
 						scopedEv := ev
 						scopedEv.FilePath = normPath // 呈现归一化相对路径，更易辨识
 						report.NewFatalEvents = append(report.NewFatalEvents, scopedEv)
@@ -471,7 +484,9 @@ func (s *Server) CompareArchiveScopesWithOptions(archiveIDA, subPathA, archiveID
 
 	tplsA := minerA.GetTemplates()
 	tplsB := minerB.GetTemplates()
-	report.NewTemplates, report.SurgingTemplates = compareTemplates(tplsA, tplsB, arcB.ID, "", arcB.ExtractPath)
+	var suppressedTemplates int
+	report.NewTemplates, report.SurgingTemplates, suppressedTemplates = compareTemplates(tplsA, tplsB, arcB.ID, "", arcB.ExtractPath, noiseIdx)
+	report.SuppressedNoises += suppressedTemplates
 
 	// 4. 配置与系统参数差分比对 (零代码自研扩展 / 智能自嗅探)
 	report.ConfigDiff = s.CompareScopedConfigs(arcA.ExtractPath, subPathA, arcB.ExtractPath, subPathB, activeProfile)
@@ -507,6 +522,10 @@ func (s *Server) CompareArchiveScopesWithOptions(archiveIDA, subPathA, archiveID
 
 	if len(report.NewTemplates) > 0 {
 		summary.WriteString(fmt.Sprintf("🔍 突增模式：检出 %d 个仅在待测目标中突发涌现的异质日志模式（疑似导致异常或版本漂移的关键特征）。\n", len(report.NewTemplates)))
+	}
+
+	if report.SuppressedNoises > 0 {
+		summary.WriteString(fmt.Sprintf("🛡️ 误报免疫：误报规则库已自动过滤 %d 个已知良性干扰/假告警模式。\n", report.SuppressedNoises))
 	}
 
 	if report.ConfigDiff != nil && report.ConfigDiff.TotalDriftCount > 0 {
@@ -1294,6 +1313,12 @@ func (s *Server) CompareFileTimeRangesWithOptions(archiveID, filePath, startTime
 	}
 
 	// 告警事件比对
+	// 加载系统当前生效的误报过滤规则库
+	var noiseIdx *ai.NoiseIndex
+	if noiseRules, nErr := s.store.GetAINoiseRules(); nErr == nil && len(noiseRules) > 0 {
+		noiseIdx = ai.NewNoiseIndex(noiseRules)
+	}
+
 	diag, _ := s.store.GetReport(archiveID)
 	eventsAKeys := make(map[string]bool)
 	if diag != nil {
@@ -1321,6 +1346,12 @@ func (s *Server) CompareFileTimeRangesWithOptions(archiveID, filePath, startTime
 				report.SeverityB[sevStr]++
 				if !eventsAKeys[ev.RuleName] {
 					if ev.Severity == model.SeverityFatal || ev.Severity == model.SeverityCritical {
+						if noiseIdx != nil {
+							if hit, _ := noiseIdx.Match(filePath, ev.MatchedContent); hit {
+								report.SuppressedNoises++
+								continue
+							}
+						}
 						report.NewFatalEvents = append(report.NewFatalEvents, ev)
 					}
 				}
@@ -1331,7 +1362,9 @@ func (s *Server) CompareFileTimeRangesWithOptions(archiveID, filePath, startTime
 	// Drain 异质突增模式与频次暴增比对
 	tplsA := minerA.GetTemplates()
 	tplsB := minerB.GetTemplates()
-	report.NewTemplates, report.SurgingTemplates = compareTemplates(tplsA, tplsB, archiveID, filePath, "")
+	var suppressedTemplates int
+	report.NewTemplates, report.SurgingTemplates, suppressedTemplates = compareTemplates(tplsA, tplsB, archiveID, filePath, "", noiseIdx)
+	report.SuppressedNoises += suppressedTemplates
 
 	// 时间段内运行配置推导差分比对
 	report.ConfigDiff = CompareTimeRangeConfigs(sampleLinesA, sampleLinesB, activeProfile, filePath)
@@ -1361,6 +1394,10 @@ func (s *Server) CompareFileTimeRangesWithOptions(archiveID, filePath, startTime
 		summary.WriteString(fmt.Sprintf("🔍 突增模式：检出 %d 个仅在待测时间段中突发涌现的异质日志模式（疑似导致异常的关键特征）。\n", len(report.NewTemplates)))
 	}
 
+	if report.SuppressedNoises > 0 {
+		summary.WriteString(fmt.Sprintf("🛡️ 误报免疫：误报规则库已自动过滤 %d 个已知良性干扰/假告警模式。\n", report.SuppressedNoises))
+	}
+
 	if report.ConfigDiff != nil && report.ConfigDiff.TotalDriftCount > 0 {
 		if report.ConfigDiff.CriticalCount > 0 {
 			summary.WriteString(fmt.Sprintf("🚨 配置高危漂移：在两时间段内逆向检出 %d 项配置参数漂移，其中包含 %d 项 CRITICAL 高危风险！",
@@ -1375,7 +1412,13 @@ func (s *Server) CompareFileTimeRangesWithOptions(archiveID, filePath, startTime
 }
 
 // compareTemplates 对比两组 Drain 日志挖掘模板，提取独有新增模式 (NewTemplates) 与频次暴增模式 (SurgingTemplates)
-func compareTemplates(tplsA, tplsB []model.LogTemplate, defaultArchiveID, defaultSampleFile string, extractPathB string) ([]model.LogTemplate, []model.DiffTemplateItem) {
+// 支持根据已生效的误报白名单规则 (noiseIdx) 自动免疫假告警模式并累加消噪统计计数
+func compareTemplates(tplsA, tplsB []model.LogTemplate, defaultArchiveID, defaultSampleFile string, extractPathB string, noiseIdx ...*ai.NoiseIndex) ([]model.LogTemplate, []model.DiffTemplateItem, int) {
+	var activeNoiseIdx *ai.NoiseIndex
+	if len(noiseIdx) > 0 && noiseIdx[0] != nil {
+		activeNoiseIdx = noiseIdx[0]
+	}
+
 	mapA := make(map[string]model.LogTemplate, len(tplsA))
 	for _, tpl := range tplsA {
 		mapA[tpl.Pattern] = tpl
@@ -1383,10 +1426,9 @@ func compareTemplates(tplsA, tplsB []model.LogTemplate, defaultArchiveID, defaul
 
 	var newTpls []model.LogTemplate
 	var surgingTpls []model.DiffTemplateItem
+	var suppressedCount int
 
 	for _, tplB := range tplsB {
-		tplA, existsInA := mapA[tplB.Pattern]
-
 		sampleFile := tplB.SampleFile
 		if sampleFile == "" {
 			sampleFile = defaultSampleFile
@@ -1401,6 +1443,18 @@ func compareTemplates(tplsA, tplsB []model.LogTemplate, defaultArchiveID, defaul
 		}
 		tplB.SampleFile = sampleFile
 		tplB.ArchiveID = archID
+
+		// 若配置了误报规则库索引，对假告警模式执行免疫过滤
+		if activeNoiseIdx != nil {
+			hitPattern, _ := activeNoiseIdx.Match(sampleFile, tplB.Pattern)
+			hitSample, _ := activeNoiseIdx.Match(sampleFile, tplB.Sample)
+			if hitPattern || hitSample {
+				suppressedCount++
+				continue
+			}
+		}
+
+		tplA, existsInA := mapA[tplB.Pattern]
 
 		if !existsInA {
 			// 全新独有模式 (Zero-Shot): 若为异常级别 (WARN, ERROR, FATAL) 或频次 >= 2
@@ -1462,5 +1516,6 @@ func compareTemplates(tplsA, tplsB []model.LogTemplate, defaultArchiveID, defaul
 		surgingTpls = surgingTpls[:15]
 	}
 
-	return newTpls, surgingTpls
+	return newTpls, surgingTpls, suppressedCount
 }
+

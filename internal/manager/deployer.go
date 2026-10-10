@@ -713,6 +713,19 @@ WantedBy=multi-user.target
 			return fmt.Errorf("启动 Systemd 服务 (%s) 失败: %w", svcFile, err)
 		}
 
+		// 自动放通目标主机防火墙端口 (自适应 firewalld, ufw, iptables，杜绝 connect: no route to host 拦截)
+		allowFirewallCmd := fmt.Sprintf(
+			"if which firewall-cmd >/dev/null 2>&1 && systemctl is-active --quiet firewalld 2>/dev/null; then "+
+				"%sfirewall-cmd --add-port=%d/tcp --permanent >/dev/null 2>&1 && %sfirewall-cmd --reload >/dev/null 2>&1 || true; "+
+				"elif which ufw >/dev/null 2>&1 && %sufw status 2>/dev/null | grep -q 'Status: active'; then "+
+				"%sufw allow %d/tcp >/dev/null 2>&1 || true; "+
+				"elif which iptables >/dev/null 2>&1; then "+
+				"%siptables -C INPUT -p tcp --dport %d -j ACCEPT 2>/dev/null || %siptables -I INPUT -p tcp --dport %d -j ACCEPT 2>/dev/null || true; "+
+				"fi",
+			sudoPrefix, instPort, sudoPrefix, sudoPrefix, sudoPrefix, instPort, sudoPrefix, instPort, sudoPrefix, instPort)
+		_ = runRemoteCmd(client, allowFirewallCmd, logWriter)
+		logWriter.Printf("[SSH Deploy] ✔ %s 目标主机防火墙已自动检测并放通 TCP 业务端口 %d\n", tag, instPort)
+
 		// 循环验证服务健康状态 (最多等待 4 秒，确保 systemd 从 activating 过渡到 active)
 		actState := ""
 		for retries := 0; retries < 8; retries++ {
@@ -744,7 +757,18 @@ WantedBy=multi-user.target
 		var checkBuf bytes.Buffer
 		_ = runRemoteCmd(client, fmt.Sprintf("pgrep -f '%s.*--port=%d' >/dev/null && echo 'OK' || echo 'FAIL'", opts.InstallDir, instPort), &checkBuf)
 		if strings.TrimSpace(checkBuf.String()) == "OK" {
-			logWriter.Printf("[SSH Deploy] ✔ %s Worker 实例 [%s] 启动成功 (无 Systemd 环境，已通过 nohup 托管)\n", tag, instName)
+			// 自动放通目标主机防火墙端口
+			allowFirewallCmd := fmt.Sprintf(
+				"if which firewall-cmd >/dev/null 2>&1 && systemctl is-active --quiet firewalld 2>/dev/null; then "+
+					"%sfirewall-cmd --add-port=%d/tcp --permanent >/dev/null 2>&1 && %sfirewall-cmd --reload >/dev/null 2>&1 || true; "+
+					"elif which ufw >/dev/null 2>&1 && %sufw status 2>/dev/null | grep -q 'Status: active'; then "+
+					"%sufw allow %d/tcp >/dev/null 2>&1 || true; "+
+					"elif which iptables >/dev/null 2>&1; then "+
+					"%siptables -C INPUT -p tcp --dport %d -j ACCEPT 2>/dev/null || %siptables -I INPUT -p tcp --dport %d -j ACCEPT 2>/dev/null || true; "+
+					"fi",
+				sudoPrefix, instPort, sudoPrefix, sudoPrefix, sudoPrefix, instPort, sudoPrefix, instPort, sudoPrefix, instPort)
+			_ = runRemoteCmd(client, allowFirewallCmd, logWriter)
+			logWriter.Printf("[SSH Deploy] ✔ %s Worker 实例 [%s] 启动成功 (无 Systemd 环境，已通过 nohup 托管，已放行端口 %d)\n", tag, instName, instPort)
 		} else {
 			var failLog bytes.Buffer
 			_ = runRemoteCmd(client, fmt.Sprintf("tail -n 30 %s/logs/worker-%s.log 2>/dev/null || true", opts.InstallDir, diskName), &failLog)

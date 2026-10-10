@@ -131,7 +131,9 @@ func (s *Server) handleAINoise(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "保存误报规则失败: "+err.Error(), http.StatusInternalServerError)
 				return
 			}
-			_ = s.aiSvc.ReloadKnowledge()
+			if s.aiSvc != nil {
+				_ = s.aiSvc.ReloadKnowledge()
+			}
 
 			s.RecordAuditLog(r, currentUser, "noise", "add", rule.ID, rule.Pattern,
 				fmt.Sprintf("组件: %s, 作用路径: %s, 原因: %s", rule.StorageType, rule.FilePathPattern, rule.Reason),
@@ -201,7 +203,9 @@ func (s *Server) handleAINoise(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "删除误报规则失败: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
-		_ = s.aiSvc.ReloadKnowledge()
+		if s.aiSvc != nil {
+			_ = s.aiSvc.ReloadKnowledge()
+		}
 
 		s.RecordAuditLog(r, currentUser, "noise", "delete", id, "", "删除误报过滤规则", "success", "", 0)
 
@@ -362,7 +366,7 @@ func (s *Server) handleAINoiseProposalReview(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	if action == "approve" {
+	if action == "approve" && s.aiSvc != nil {
 		_ = s.aiSvc.ReloadKnowledge()
 	}
 
@@ -605,7 +609,9 @@ func (s *Server) handleAINoiseImport(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 重新加载 AI 消噪索引引擎
-	_ = s.aiSvc.ReloadKnowledge()
+	if s.aiSvc != nil {
+		_ = s.aiSvc.ReloadKnowledge()
+	}
 
 	s.RecordAuditLog(r, currentUser, "noise", "import", "batch", "",
 		fmt.Sprintf("批量导入误报规则完成: 新增 %d 条, 更新 %d 条, 跳过 %d 条", added, updated, skipped),

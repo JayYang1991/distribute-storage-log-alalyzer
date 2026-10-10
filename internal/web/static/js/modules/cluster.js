@@ -1058,7 +1058,15 @@
       }
       const logText = await res.text();
       term.innerText = logText || "(暂无日志输出)";
-      term.scrollTop = term.scrollHeight;
+      const hintEl = document.getElementById("node-log-info-hint");
+      if (logText && logText.includes("无法连接业务节点")) {
+        term.scrollTop = 0;
+        if (hintEl) {
+          hintEl.innerHTML = `<span style="color: #f87171; font-weight: 500;">⚠️ 节点端口直连受阻</span> <a href="javascript:void(0)" onclick="app.switchNodeLogType('install')" style="color: #38bdf8; text-decoration: underline; margin-left: 4px;">切换至安装日志</a>`;
+        }
+      } else {
+        term.scrollTop = term.scrollHeight;
+      }
     } catch (e) {
       term.innerText = `❌ 获取日志失败: ${e.message}`;
     }

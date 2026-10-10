@@ -1359,15 +1359,29 @@
                     <div class="stat-val" id="diff-stat-config-critical" style="color: #ef4444;">0</div>
                   </div>
                 </div>
+                <div class="stat-card" id="diff-stat-noise-card" style="display: none;">
+                  <div class="stat-icon green" style="background: rgba(34, 197, 94, 0.15); color: #22c55e;">🛡️</div>
+                  <div>
+                    <div class="stat-label">误报库免疫过滤模式</div>
+                    <div class="stat-val" id="diff-stat-suppressed-noises" style="color: #22c55e;">0</div>
+                  </div>
+                </div>
               </div>
 
               <div id="diff-summary-alert" style="background: rgba(30, 41, 59, 0.7); border-left: 4px solid #38bdf8; padding: 12px 16px; border-radius: 4px; font-size: 13px; margin-bottom: 20px; white-space: pre-line;"></div>
 
               <!-- 频次暴增异常模式卡片 (Surging Storm Patterns) -->
               <div id="diff-surging-templates-section" style="margin-bottom: 20px;">
-                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px;">
-                  <h4 style="font-size: 14px; font-weight: 600; margin-bottom: 0; color: #f87171;">💥 待测包频次暴增模式 (Surging Storm Patterns)</h4>
-                  <span style="font-size: 11px; color: var(--text-dim);">已有但在待测目标中出现数量级暴增或风暴突变的特征日志</span>
+                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; flex-wrap: wrap; gap: 8px;">
+                  <div style="display: flex; align-items: center; gap: 8px;">
+                    <h4 style="font-size: 14px; font-weight: 600; margin-bottom: 0; color: #f87171;">💥 待测包频次暴增模式 (Surging Storm Patterns)</h4>
+                    <span style="font-size: 11px; color: var(--text-dim);">已有但在待测目标中出现数量级暴增或风暴突变的特征日志</span>
+                  </div>
+                  <div id="diff-surging-actions" style="display: none; align-items: center; gap: 8px;">
+                    <button type="button" class="btn btn-outline-warning btn-xs" onclick="app.batchAddDiffPatternsToNoise('surging')" style="font-size: 11px; padding: 2px 8px; display: inline-flex; align-items: center; gap: 4px;" title="将当前检出的所有频次暴增模式一键加入误报库">
+                      🛡️ 一键全部标记误报
+                    </button>
+                  </div>
                 </div>
                 <div class="table-responsive">
                   <table class="table">
@@ -1378,6 +1392,7 @@
                         <th style="width: 110px;">突增倍率</th>
                         <th>通配模式 (Pattern)</th>
                         <th>代表性原始样本 (Sample)</th>
+                        <th style="width: 130px; text-align: center;">操作</th>
                       </tr>
                     </thead>
                     <tbody id="diff-surging-templates-tbody"></tbody>
@@ -1387,7 +1402,17 @@
 
               <!-- 新增异常模式卡片 -->
               <div id="diff-new-templates-section" style="margin-bottom: 20px;">
-                <h4 style="font-size: 14px; font-weight: 600; margin-bottom: 10px; color: #fbbf24;">🔍 待测包独有的新增异常日志模式 (Zero-Shot Patterns)</h4>
+                <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; flex-wrap: wrap; gap: 8px;">
+                  <div style="display: flex; align-items: center; gap: 8px;">
+                    <h4 style="font-size: 14px; font-weight: 600; margin-bottom: 0; color: #fbbf24;">🔍 待测包独有的新增异常日志模式 (Zero-Shot Patterns)</h4>
+                    <span style="font-size: 11px; color: var(--text-dim);">待测目标特有的全新异质日志特征模式</span>
+                  </div>
+                  <div id="diff-new-actions" style="display: none; align-items: center; gap: 8px;">
+                    <button type="button" class="btn btn-outline-warning btn-xs" onclick="app.batchAddDiffPatternsToNoise('new')" style="font-size: 11px; padding: 2px 8px; display: inline-flex; align-items: center; gap: 4px;" title="将当前检出的所有独有新增异常模式一键加入误报库">
+                      🛡️ 一键全部标记误报
+                    </button>
+                  </div>
+                </div>
                 <div class="table-responsive">
                   <table class="table">
                     <thead>
@@ -1396,6 +1421,7 @@
                         <th style="width: 80px;">频次</th>
                         <th>通配模式 (Pattern)</th>
                         <th>代表性原始样本 (Sample)</th>
+                        <th style="width: 130px; text-align: center;">操作</th>
                       </tr>
                     </thead>
                     <tbody id="diff-new-templates-tbody"></tbody>

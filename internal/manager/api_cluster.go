@@ -724,8 +724,39 @@ func (s *Server) handleGetNodeLogs(w http.ResponseWriter, r *http.Request, nodeI
 	resp, err := client.Do(req)
 	if err != nil {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-		errMsg := fmt.Sprintf("无法连接业务节点 %s:%d 采集实时日志: %v\n\n[提示] 若该节点处于离线或正在启动中，请尝试切换至【安装日志】查看安装诊断记录。\n",
-			targetNode.IP, targetNode.Port, err)
+		errStr := err.Error()
+		var diagAdvice string
+		if strings.Contains(errStr, "no route to host") {
+			diagAdvice = fmt.Sprintf("\n================ 💡 网络与防火墙根因诊断 (connect: no route to host) ================\n"+
+				"• 故障根因：目标主机 %s 的操作系统防火墙（如 firewalld/iptables/ufw）拦截了端口 %d，\n"+
+				"  或目标机器所在的云平台安全组未放通入方向流量，导致主机内核拒绝连接并回送 ICMP host-prohibited 包。\n\n"+
+				"• 快速排查与一键自愈方法（请 SSH 登录目标主机 %s 执行）：\n"+
+				"  ▶ firewalld 防火墙环境 (CentOS / RHEL / Rocky / EulerOS / AlmaLinux):\n"+
+				"     sudo firewall-cmd --add-port=%d/tcp --permanent && sudo firewall-cmd --reload\n\n"+
+				"  ▶ ufw 防火墙环境 (Ubuntu / Debian):\n"+
+				"     sudo ufw allow %d/tcp\n\n"+
+				"  ▶ 云服务商安全组 (阿里云 / 腾讯云 / 华为云 / AWS / 机房路由 ACL):\n"+
+				"     请前往云控制台【安全组】配置页面，在入方向规则中添加放行 TCP 端口 %d。\n"+
+				"========================================================================================\n",
+				targetNode.IP, targetNode.Port, targetNode.IP, targetNode.Port, targetNode.Port, targetNode.Port)
+		} else if strings.Contains(errStr, "connection refused") {
+			diagAdvice = fmt.Sprintf("\n================ 💡 服务运行状态诊断 (connect: connection refused) ================\n"+
+				"• 故障根因：目标主机 %s 网络可达，但端口 %d 暂无进程监听，Worker 服务可能正在启动中、已崩溃或被手动停止。\n\n"+
+				"• 解决建议：\n"+
+				"  1. 切换至上方【部署安装日志】检查部署过程或服务启动是否报错；\n"+
+				"  2. 登录目标机器 %s 运行：sudo systemctl status dist-log-worker* 或 sudo journalctl -u dist-log-worker* -n 50 查看进程状态。\n"+
+				"========================================================================================\n",
+				targetNode.IP, targetNode.Port, targetNode.IP)
+		} else if strings.Contains(errStr, "timeout") || strings.Contains(errStr, "deadline exceeded") {
+			diagAdvice = fmt.Sprintf("\n================ 💡 网络连通性超时诊断 (连接超时) ================\n"+
+				"• 故障根因：管理节点向 %s:%d 发送请求超过 6 秒未收到响应，通常为跨网段路由受阻或云安全组静默丢包 (DROP)。\n\n"+
+				"• 解决建议：检查 Manager 与 %s 之间的网络互通性，并在云安全组入方向放通端口 %d。\n"+
+				"========================================================================================\n",
+				targetNode.IP, targetNode.Port, targetNode.IP, targetNode.Port)
+		}
+
+		errMsg := fmt.Sprintf("无法连接业务节点 %s:%d 采集实时日志: %v\n%s\n[提示] 若该节点处于离线或正在启动中，请尝试切换至上方【部署安装日志】查看安装诊断记录。\n",
+			targetNode.IP, targetNode.Port, err, diagAdvice)
 		if targetNode.InstallLog != "" {
 			errMsg += "\n================ 历史安装日志摘要 ================\n" + targetNode.InstallLog
 		}

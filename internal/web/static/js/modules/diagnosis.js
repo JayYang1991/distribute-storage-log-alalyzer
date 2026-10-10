@@ -1943,6 +1943,23 @@
         throw new Error(await res.text());
       }
       const data = await res.json();
+      this.currentDiffData = data;
+      this.markedDiffNoisePatterns = this.markedDiffNoisePatterns || new Set();
+
+      // 获取已有生效的误报白名单规则
+      let existingNoisePatterns = new Set();
+      try {
+        const noiseResp = await this.api("/api/ai/noise");
+        if (noiseResp.ok) {
+          const rules = await noiseResp.json();
+          (rules || []).forEach(r => {
+            if (r && r.pattern) existingNoisePatterns.add(r.pattern.trim());
+          });
+        }
+      } catch (e) {
+        // 容错降级
+      }
+
       resCard.style.display = "block";
       const lvlBadge = data.filtered_levels && data.filtered_levels.length > 0 
         ? ` <span style="font-size: 11px; background: rgba(56, 189, 248, 0.2); color: #38bdf8; padding: 2px 6px; border-radius: 4px; margin-left: 6px;">🎯 级别过滤: ${data.filtered_levels.join(', ')}</span>`
@@ -1968,13 +1985,35 @@
       if (surgingEl) surgingEl.innerText = (data.surging_templates ? data.surging_templates.length : 0);
       document.getElementById("diff-stat-new-patterns").innerText = (data.new_templates ? data.new_templates.length : 0);
 
+      // 误报免疫模式统计卡片
+      const noiseCard = document.getElementById("diff-stat-noise-card");
+      const noiseVal = document.getElementById("diff-stat-suppressed-noises");
+      if (noiseCard && noiseVal) {
+        if (data.suppressed_noises > 0) {
+          noiseCard.style.display = "flex";
+          noiseVal.innerText = data.suppressed_noises;
+        } else {
+          noiseCard.style.display = "none";
+        }
+      }
+
+      // 批量标记操作工具栏展示/隐藏
+      const surgingActions = document.getElementById("diff-surging-actions");
+      if (surgingActions) {
+        surgingActions.style.display = (data.surging_templates && data.surging_templates.length > 0) ? "flex" : "none";
+      }
+      const newActions = document.getElementById("diff-new-actions");
+      if (newActions) {
+        newActions.style.display = (data.new_templates && data.new_templates.length > 0) ? "flex" : "none";
+      }
+
       document.getElementById("diff-summary-alert").innerText = data.summary_text;
 
       // 渲染频次暴增模式 (Surging Storm Patterns)
       const surgingTbody = document.getElementById("diff-surging-templates-tbody");
       if (surgingTbody) {
         if (data.surging_templates && data.surging_templates.length > 0) {
-          surgingTbody.innerHTML = data.surging_templates.map(t => {
+          surgingTbody.innerHTML = data.surging_templates.map((t, idx) => {
             const lvl = (t.level || "INFO").toLowerCase();
             const targetArchID = t.archive_id || data.archive_id_b;
             const sampleFile = t.sample_file || "";
@@ -2012,6 +2051,19 @@
                           : t.surge_ratio >= 3.0 ? "background: rgba(245, 158, 11, 0.2); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.5);"
                           : "background: rgba(59, 130, 246, 0.2); color: #60a5fa; border: 1px solid rgba(59, 130, 246, 0.5);";
 
+            const patKey = (t.pattern || "").trim();
+            const isMarked = existingNoisePatterns.has(patKey) || this.markedDiffNoisePatterns.has(patKey);
+            const actionBtn = `
+              <button type="button" 
+                      class="btn btn-xs ${isMarked ? 'btn-secondary' : 'btn-outline-warning'}" 
+                      style="padding: 3px 8px; font-size: 11px; white-space: nowrap; ${isMarked ? 'opacity: 0.65; cursor: not-allowed;' : ''}"
+                      ${isMarked ? 'disabled' : ''}
+                      onclick="app.quickAddDiffPatternToNoise(${idx}, 'surging')"
+                      title="${isMarked ? '该故障模式已在误报规则库中' : '一键将此频次暴增模式标记为误报并加入误报库'}">
+                ${isMarked ? '🛡️ 已在误报库' : '🚫 标记误报'}
+              </button>
+            `;
+
             return `
               <tr>
                 <td><span class="badge badge-${lvl === 'error' || lvl === 'fatal' ? 'danger' : lvl === 'warn' ? 'warning' : 'muted'}">${t.level || 'INFO'}</span></td>
@@ -2027,18 +2079,19 @@
                 </td>
                 <td><code style="color: #fbbf24; font-size: 11px; word-break: break-all;">${this.escape(t.pattern)}</code></td>
                 <td>${sampleHtml}</td>
+                <td style="text-align: center; vertical-align: middle;">${actionBtn}</td>
               </tr>
             `;
           }).join("");
         } else {
-          surgingTbody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: var(--text-dim); padding: 15px;">✔ 未检出显著频次暴增模式 (已有模式频次变化平稳)</td></tr>`;
+          surgingTbody.innerHTML = `<tr><td colspan="6" style="text-align: center; color: var(--text-dim); padding: 15px;">✔ 未检出显著频次暴增模式 (已有模式频次变化平稳)</td></tr>`;
         }
       }
 
       // 渲染独有新增异常模式
       const tbody = document.getElementById("diff-new-templates-tbody");
       if (data.new_templates && data.new_templates.length > 0) {
-        tbody.innerHTML = data.new_templates.map(t => {
+        tbody.innerHTML = data.new_templates.map((t, idx) => {
           const lvl = (t.level || "INFO").toLowerCase();
           const targetArchID = t.archive_id || data.archive_id_b;
           const sampleFile = t.sample_file || "";
@@ -2071,17 +2124,31 @@
             sampleHtml = `<div style="color: var(--text-dim); font-family: monospace; font-size: 11px; white-space: pre-wrap; word-break: break-all;">${this.escape(t.sample)}</div>`;
           }
 
+          const patKey = (t.pattern || "").trim();
+          const isMarked = existingNoisePatterns.has(patKey) || this.markedDiffNoisePatterns.has(patKey);
+          const actionBtn = `
+            <button type="button" 
+                    class="btn btn-xs ${isMarked ? 'btn-secondary' : 'btn-outline-warning'}" 
+                    style="padding: 3px 8px; font-size: 11px; white-space: nowrap; ${isMarked ? 'opacity: 0.65; cursor: not-allowed;' : ''}"
+                    ${isMarked ? 'disabled' : ''}
+                    onclick="app.quickAddDiffPatternToNoise(${idx}, 'new')"
+                    title="${isMarked ? '该故障模式已在误报规则库中' : '一键将此独有异常模式标记为误报并加入误报库'}">
+              ${isMarked ? '🛡️ 已在误报库' : '🚫 标记误报'}
+            </button>
+          `;
+
           return `
             <tr>
               <td><span class="badge badge-${lvl === 'error' || lvl === 'fatal' ? 'danger' : lvl === 'warn' ? 'warning' : 'muted'}">${t.level || 'INFO'}</span></td>
               <td><strong>${t.count}</strong> 次</td>
               <td><code style="color: #fbbf24; font-size: 11px; word-break: break-all;">${this.escape(t.pattern)}</code></td>
               <td>${sampleHtml}</td>
+              <td style="text-align: center; vertical-align: middle;">${actionBtn}</td>
             </tr>
           `;
         }).join("");
       } else {
-        tbody.innerHTML = `<tr><td colspan="4" style="text-align: center; color: var(--success); padding: 15px;">✔ 待测目标未见突发异质日志模式！</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="5" style="text-align: center; color: var(--success); padding: 15px;">✔ 待测目标未见突发异质日志模式！</td></tr>`;
       }
 
       // 渲染配置与系统参数差分统计卡片与表格
@@ -2122,6 +2189,175 @@
           activeBtn.innerText = "🚀 开始执行跨包基准差分比对";
         }
       }
+    }
+  },
+
+  async quickAddDiffPatternToNoise(idx, type) {
+    const list = type === 'surging' ? (this.currentDiffData?.surging_templates || []) : (this.currentDiffData?.new_templates || []);
+    const item = list[idx];
+    if (!item) return;
+
+    const pattern = (item.pattern || item.sample || "").trim();
+    if (!pattern) return;
+
+    const filePath = item.sample_file || this.currentDiffData?.file_path || "";
+    const archID = item.archive_id || this.currentDiffData?.archive_id_b || "";
+    const isTemplate = pattern.includes("<*>");
+    const matchType = isTemplate ? "template" : "exact";
+
+    const ok = await this.confirmModal({
+      title: "标记故障模式为误报",
+      message: `确定要将以下识别的故障模式标记为【非致命误报】并加入误报库吗？<br>
+        <div style="margin-top: 8px; padding: 8px; background: rgba(0,0,0,0.3); border-radius: 4px; font-size: 11.5px; font-family: monospace; color: #38bdf8; word-break: break-all;">
+          ${this.escape(pattern)}
+        </div>
+        <div style="margin-top: 6px; font-size: 11px; color: var(--text-dim); display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px;">
+          <span>匹配类型: <strong>${matchType === 'template' ? '聚类模式通配 (template)' : '精确匹配 (exact)'}</strong></span>
+          <span>${filePath ? `作用文件: <code>${this.escape(filePath)}</code>` : '作用范围: 全局日志'}</span>
+        </div>`,
+      description: "标记后，后续智能诊断、基准差分对比与 AI 分析将自动对此故障模式进行消噪免疫，绝不会将其误判为异常告警！",
+      type: "warning",
+      confirmText: "加入误报库",
+      cancelText: "取消"
+    });
+    if (!ok) return;
+
+    try {
+      const payload = {
+        pattern: pattern,
+        match_type: matchType,
+        file_path_pattern: filePath,
+        storage_type: "ALL",
+        reason: `基准差分对比一键标记误报: ${pattern.length > 50 ? pattern.substring(0, 50) + '...' : pattern}`,
+        enabled: true
+      };
+      const url = archID ? `/api/ai/noise?archive_id=${encodeURIComponent(archID)}` : "/api/ai/noise";
+      const res = await this.api(url, "POST", payload);
+      if (!res.ok) {
+        const errText = await res.text();
+        alert("标记误报失败: " + errText);
+        return;
+      }
+      const data = await res.json();
+      this.markedDiffNoisePatterns = this.markedDiffNoisePatterns || new Set();
+      this.markedDiffNoisePatterns.add(pattern);
+
+      // 更新按钮状态
+      const btn = document.querySelector(`button[onclick="app.quickAddDiffPatternToNoise(${idx}, '${type}')"]`);
+      if (btn) {
+        if (data.pending) {
+          btn.className = "btn btn-xs btn-secondary";
+          btn.style.opacity = "0.75";
+          btn.style.cursor = "not-allowed";
+          btn.disabled = true;
+          btn.innerText = "📋 提案待审核";
+          btn.title = "已提交误报审核工单，待管理员审核通过后生效";
+        } else {
+          btn.className = "btn btn-xs btn-secondary";
+          btn.style.opacity = "0.65";
+          btn.style.cursor = "not-allowed";
+          btn.disabled = true;
+          btn.innerText = "🛡️ 已在误报库";
+          btn.title = "该故障模式已在误报规则库中生效";
+        }
+      }
+
+      if (typeof this.showToast === "function") {
+        this.showToast(data.message || "误报规则已成功保存并生效！", data.pending ? "info" : "success");
+      } else {
+        alert("✔ " + (data.message || "误报规则已成功保存并生效！"));
+      }
+    } catch (e) {
+      alert("网络异常: " + e.message);
+    }
+  },
+
+  async batchAddDiffPatternsToNoise(type) {
+    const list = type === 'surging' ? (this.currentDiffData?.surging_templates || []) : (this.currentDiffData?.new_templates || []);
+    if (!list || list.length === 0) return;
+
+    this.markedDiffNoisePatterns = this.markedDiffNoisePatterns || new Set();
+    const unadded = list.filter(item => {
+      const p = (item.pattern || item.sample || "").trim();
+      return p && !this.markedDiffNoisePatterns.has(p);
+    });
+
+    if (unadded.length === 0) {
+      if (typeof this.showToast === "function") {
+        this.showToast("列表中所有模式均已在误报库中！", "info");
+      } else {
+        alert("列表中所有模式均已在误报库中！");
+      }
+      return;
+    }
+
+    const typeLabel = type === 'surging' ? '频次暴增模式' : '独有新增模式';
+    const ok = await this.confirmModal({
+      title: "一键全部标记误报",
+      message: `确定要将当前未标记的 <strong>${unadded.length}</strong> 个【${typeLabel}】一键批量加入误报库吗？`,
+      description: "批量入库后，消噪引擎将自动对这些模式进行免疫过滤，避免误打印干扰未来的差分对比与故障定位。",
+      type: "warning",
+      confirmText: `全部加入误报库 (${unadded.length})`,
+      cancelText: "取消"
+    });
+    if (!ok) return;
+
+    let successCount = 0;
+    let pendingCount = 0;
+    let failCount = 0;
+
+    for (let i = 0; i < unadded.length; i++) {
+      const item = unadded[i];
+      const pattern = (item.pattern || item.sample || "").trim();
+      const filePath = item.sample_file || this.currentDiffData?.file_path || "";
+      const archID = item.archive_id || this.currentDiffData?.archive_id_b || "";
+      const isTemplate = pattern.includes("<*>");
+      const matchType = isTemplate ? "template" : "exact";
+
+      try {
+        const payload = {
+          pattern: pattern,
+          match_type: matchType,
+          file_path_pattern: filePath,
+          storage_type: "ALL",
+          reason: `基准差分对比一键批量标记误报: ${pattern.length > 50 ? pattern.substring(0, 50) + '...' : pattern}`,
+          enabled: true
+        };
+        const url = archID ? `/api/ai/noise?archive_id=${encodeURIComponent(archID)}` : "/api/ai/noise";
+        const res = await this.api(url, "POST", payload);
+        if (res.ok) {
+          const ret = await res.json();
+          this.markedDiffNoisePatterns.add(pattern);
+          if (ret.pending) pendingCount++;
+          else successCount++;
+        } else {
+          failCount++;
+        }
+      } catch (err) {
+        failCount++;
+      }
+    }
+
+    // 刷新按钮状态
+    list.forEach((item, idx) => {
+      const p = (item.pattern || item.sample || "").trim();
+      if (this.markedDiffNoisePatterns.has(p)) {
+        const btn = document.querySelector(`button[onclick="app.quickAddDiffPatternToNoise(${idx}, '${type}')"]`);
+        if (btn) {
+          btn.className = "btn btn-xs btn-secondary";
+          btn.style.opacity = "0.65";
+          btn.style.cursor = "not-allowed";
+          btn.disabled = true;
+          btn.innerText = pendingCount > 0 && successCount === 0 ? "📋 提案待审核" : "🛡️ 已在误报库";
+        }
+      }
+    });
+
+    const msg = `批量操作完成！成功生效: ${successCount} 条，提交审核: ${pendingCount} 条${failCount > 0 ? `，失败/已存在: ${failCount} 条` : ''}`;
+    if (typeof this.showToast === "function") {
+      this.showToast(msg, failCount === 0 ? "success" : "info");
+    } else {
+      alert("✔ " + msg);
     }
   },
 

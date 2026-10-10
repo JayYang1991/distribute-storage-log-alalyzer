@@ -993,7 +993,9 @@ type DiffReport struct {
 	FilteredLevels   []string           `json:"filtered_levels,omitempty"`   // 差分对比时生效的日志级别过滤列表 (如 WARN, ERR, CRITIC)
 	SummaryText      string             `json:"summary_text"`
 	AnalyzedAt       time.Time          `json:"analyzed_at"`
+	SuppressedNoises int                `json:"suppressed_noises,omitempty"` // 误报库过滤的已知良性/假告警模式数
 }
+
 
 // ConfigDiffProfile 自研/标准分布式系统配置差分规则模板
 type ConfigDiffProfile struct {
