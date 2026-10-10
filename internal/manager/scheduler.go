@@ -85,7 +85,8 @@ func (sc *Scheduler) runLocalAnalyze(archive *model.LogArchive, archivePath, ext
 
 	log.Printf("[Scheduler] 本地引擎开始解压分析: %s", archive.Filename)
 
-	files, totalLines, err := worker.ExtractArchive(archivePath, extractDir, archive.CustomMergePrefixes...)
+	extractRules, _ := sc.store.ListExtractScripts()
+	files, totalLines, appliedRule, err := worker.ExtractArchiveWithCustomRules(archivePath, extractDir, extractRules, archive.CustomMergePrefixes...)
 	if err != nil {
 		archive.Status = "failed"
 		errMsg := err.Error()
@@ -96,6 +97,11 @@ func (sc *Scheduler) runLocalAnalyze(archive *model.LogArchive, archivePath, ext
 		_ = sc.store.SaveArchive(archive)
 		_ = os.RemoveAll(extractDir)
 		return
+	}
+
+	if appliedRule != nil {
+		archive.AppliedExtractScriptID = appliedRule.ID
+		archive.AppliedExtractScriptName = appliedRule.Name
 	}
 
 	// 自动识别组件分类 (默认为 Generic)
@@ -146,6 +152,7 @@ func (sc *Scheduler) runLocalAnalyze(archive *model.LogArchive, archivePath, ext
 func (sc *Scheduler) callRemoteWorkerAnalyze(node *model.Node, archive *model.LogArchive, archivePath, extractDir string, ruleList []*model.Rule) error {
 	categories, _ := sc.store.ListCategories()
 	noiseRules, _ := sc.store.GetAINoiseRules()
+	extractRules, _ := sc.store.ListExtractScripts()
 	reqBody := worker.AnalyzeTaskRequest{
 		ArchiveID:           archive.ID,
 		UserID:              archive.UserID,
@@ -153,6 +160,7 @@ func (sc *Scheduler) callRemoteWorkerAnalyze(node *model.Node, archive *model.Lo
 		ExtractDir:          extractDir,
 		Rules:               ruleList,
 		CustomMergePrefixes: archive.CustomMergePrefixes,
+		ExtractRules:        extractRules,
 		Categories:          categories,
 		NoiseRules:          noiseRules,
 	}
@@ -184,10 +192,12 @@ func (sc *Scheduler) callRemoteWorkerAnalyze(node *model.Node, archive *model.Lo
 	}
 
 	var res struct {
-		Files      []*model.LogFileItem   `json:"files"`
-		TotalLines int64                  `json:"total_lines"`
-		Report     *model.DiagnosisReport `json:"report"`
-		Category   string                 `json:"category"`
+		Files                    []*model.LogFileItem   `json:"files"`
+		TotalLines               int64                  `json:"total_lines"`
+		Report                   *model.DiagnosisReport `json:"report"`
+		Category                 string                 `json:"category"`
+		AppliedExtractScriptID   string                 `json:"applied_extract_script_id,omitempty"`
+		AppliedExtractScriptName string                 `json:"applied_extract_script_name,omitempty"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
 		return err
@@ -197,6 +207,11 @@ func (sc *Scheduler) callRemoteWorkerAnalyze(node *model.Node, archive *model.Lo
 		archive.Category = res.Category
 	} else if res.Report != nil && res.Report.Category != "" {
 		archive.Category = res.Report.Category
+	}
+
+	if res.AppliedExtractScriptID != "" {
+		archive.AppliedExtractScriptID = res.AppliedExtractScriptID
+		archive.AppliedExtractScriptName = res.AppliedExtractScriptName
 	}
 
 	if res.Report != nil {

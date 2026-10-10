@@ -18,6 +18,8 @@ const app = {
   noiseSearchQuery: "",
   preprocessRules: [],
   chartScripts: [],
+  extractScripts: [],
+  tools: [],
   currentMatchedChartRules: [],
   activeChartData: null,
   activeChartState: {
@@ -848,6 +850,8 @@ const app = {
         this.loadNoiseRules();
         this.loadPreprocessRules();
         this.loadChartScripts();
+        this.loadExtractScripts();
+        this.loadTools();
       }
       this.switchRulesSubTab(this.activeRulesSubTab || 'service-categories');
     } else if (tabName === "audit") {
@@ -867,6 +871,8 @@ const app = {
         this.loadRules(),
         this.loadPreprocessRules(),
         this.loadChartScripts(),
+        this.loadExtractScripts(),
+        this.loadTools(),
         this.loadNoiseRules(),
         this.fetchHAStatus(),
         this.fetchAlarmSummary(),

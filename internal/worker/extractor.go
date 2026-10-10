@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"bytes"
 	"compress/bzip2"
+	"context"
 	"fmt"
 	"io"
 	"io/fs"
@@ -138,8 +139,35 @@ func getCleanArchiveBase(fileName string, aType archiveType) string {
 	case archSingleBz2:
 		return strings.TrimSuffix(fileName, ".bz2")
 	default:
+		if aType == archNone {
+			return fileName
+		}
+		// 支持常见非标扩展名自动剔除
+		for _, ext := range []string{".tar.zst", ".tzst", ".zst", ".tar.xz", ".txz", ".xz", ".rar", ".pkg", ".dmp"} {
+			if strings.HasSuffix(lower, ext) {
+				return fileName[:len(fileName)-len(ext)]
+			}
+		}
+		if ext := filepath.Ext(fileName); ext != "" {
+			return strings.TrimSuffix(fileName, ext)
+		}
 		return fileName
 	}
+}
+
+func getCleanArchiveBaseWithRule(fileName string, aType archiveType, rule *model.ExtractScriptRule) string {
+	if rule != nil {
+		lower := strings.ToLower(fileName)
+		for _, ext := range []string{".tar.zst", ".tzst", ".zst", ".tar.xz", ".txz", ".xz", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar", ".zip", ".7z", ".rar", ".pkg", ".dmp", ".custom"} {
+			if strings.HasSuffix(lower, ext) {
+				return fileName[:len(fileName)-len(ext)]
+			}
+		}
+		if ext := filepath.Ext(fileName); ext != "" {
+			return strings.TrimSuffix(fileName, ext)
+		}
+	}
+	return getCleanArchiveBase(fileName, aType)
 }
 
 func extractOneArchive(aType archiveType, src, dest string, lineMap map[string]int64) error {
@@ -837,6 +865,10 @@ func mergeLogFilesIntoOne(targetFile string, srcFiles []string, lineMap map[stri
 // 规则 1：当同一个子目录下有多个同前缀（支持客户自定义前缀优先，否则为“点”之前的字符串）的子压缩包时，合并解压到以前缀命名的文件夹中。
 // 规则 2：所有同前缀压缩包解压完成后，需要按照时间先后顺序逐级合并同前缀的文件。
 func unpackNestedArchives(targetDir string, lineMap map[string]int64, customPrefixes ...string) {
+	unpackNestedArchivesWithRules(targetDir, lineMap, nil, customPrefixes...)
+}
+
+func unpackNestedArchivesWithRules(targetDir string, lineMap map[string]int64, extractRules []*model.ExtractScriptRule, customPrefixes ...string) {
 	cleanCustomPrefixes := cleanPrefixList(customPrefixes)
 	compiledCustomRules := compileCustomRules(cleanCustomPrefixes)
 	const maxDepth = 15
@@ -845,7 +877,7 @@ func unpackNestedArchives(targetDir string, lineMap map[string]int64, customPref
 	for depth < maxDepth {
 		depth++
 
-		// 1. 扫描当前目录下存在的直接包含压缩包的目录
+		// 1. 扫描当前目录下存在的直接包含压缩包的目录 (包含内置格式及命中自定义规则的非标压缩包)
 		dirArchivesMap := make(map[string][]string)
 		_ = filepath.WalkDir(targetDir, func(path string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() {
@@ -855,7 +887,8 @@ func unpackNestedArchives(targetDir string, lineMap map[string]int64, customPref
 				return nil
 			}
 			aType := getArchiveType(path)
-			if aType != archNone {
+			matchedRule := FindMatchingExtractRule(d.Name(), extractRules)
+			if aType != archNone || matchedRule != nil {
 				pDir := filepath.Dir(path)
 				dirArchivesMap[pDir] = append(dirArchivesMap[pDir], path)
 			}
@@ -901,7 +934,7 @@ func unpackNestedArchives(targetDir string, lineMap map[string]int64, customPref
 					continue
 				}
 				fullSrc := filepath.Join(dir, e.Name())
-				if getArchiveType(fullSrc) == archNone {
+				if getArchiveType(fullSrc) == archNone && FindMatchingExtractRule(e.Name(), extractRules) == nil {
 					if matchedKey, ok := matchCustomPrefixKeyCompiled(e.Name(), compiledCustomRules); ok {
 						prefixPlainFiles[matchedKey] = append(prefixPlainFiles[matchedKey], fullSrc)
 					} else {
@@ -954,10 +987,11 @@ func unpackNestedArchives(targetDir string, lineMap map[string]int64, customPref
 						}
 					}
 
-					// 解压所有同前缀压缩包到 destDir
+					// 解压所有同前缀压缩包到 destDir (优先匹配定制脚本，路径规则严格沿用原系统规范)
 					for _, archPath := range archPaths {
+						matchedRule := FindMatchingExtractRule(filepath.Base(archPath), extractRules)
 						aType := getArchiveType(archPath)
-						if aType == archSingleGz || aType == archSingleBz2 {
+						if matchedRule == nil && (aType == archSingleGz || aType == archSingleBz2) {
 							var extractErr error
 							if aType == archSingleGz {
 								extractErr = extractSingleGz(archPath, destDir, lineMap)
@@ -976,7 +1010,12 @@ func unpackNestedArchives(targetDir string, lineMap map[string]int64, customPref
 							if err != nil {
 								continue
 							}
-							extractErr := extractOneArchive(aType, archPath, tmpDir, lineMap)
+							var extractErr error
+							if matchedRule != nil {
+								extractErr = ExecuteCustomExtractScript(context.Background(), matchedRule, archPath, tmpDir, "nested")
+							} else {
+								extractErr = extractOneArchive(aType, archPath, tmpDir, lineMap)
+							}
 							if extractErr == nil {
 								// 检查内部是否包含同名前缀目录，直接提升
 								entries, _ := os.ReadDir(tmpDir)
@@ -1004,12 +1043,13 @@ func unpackNestedArchives(targetDir string, lineMap map[string]int64, customPref
 						}
 					}
 				} else {
-					// 仅有 1 个压缩包且无同前缀未压缩日志：执行标准单包解压
+					// 仅有 1 个压缩包且无同前缀未压缩日志：执行标准单包解压 (路径规则严格沿用 cleanName 与内层提升)
 					archPath := archPaths[0]
+					matchedRule := FindMatchingExtractRule(filepath.Base(archPath), extractRules)
 					aType := getArchiveType(archPath)
 					fileName := filepath.Base(archPath)
 
-					if aType == archSingleGz || aType == archSingleBz2 {
+					if matchedRule == nil && (aType == archSingleGz || aType == archSingleBz2) {
 						cleanBase := getCleanArchiveBase(fileName, aType)
 						targetFile := filepath.Join(dir, cleanBase)
 						if targetFile == archPath {
@@ -1029,13 +1069,18 @@ func unpackNestedArchives(targetDir string, lineMap map[string]int64, customPref
 							processedAny = true
 						}
 					} else {
-						cleanName := getCleanArchiveBase(fileName, aType)
+						cleanName := getCleanArchiveBaseWithRule(fileName, aType, matchedRule)
 						tmpDir, err := os.MkdirTemp(dir, ".tmp_extract_*")
 						if err != nil {
 							continue
 						}
-						err = extractOneArchive(aType, archPath, tmpDir, lineMap)
-						if err == nil {
+						var extractErr error
+						if matchedRule != nil {
+							extractErr = ExecuteCustomExtractScript(context.Background(), matchedRule, archPath, tmpDir, "nested")
+						} else {
+							extractErr = extractOneArchive(aType, archPath, tmpDir, lineMap)
+						}
+						if extractErr == nil {
 							entries, _ := os.ReadDir(tmpDir)
 							var sameNameDirEntry os.DirEntry
 							for _, entry := range entries {
@@ -1217,19 +1262,81 @@ func consolidateRotatedLogsRecursively(targetDir string, lineMap map[string]int6
 	}
 }
 
-// ExtractArchive 根据压缩包后缀自动选择解压格式并解压至 targetDir，同时自动递归解压多层压缩包
-// 支持通过 customPrefixes 传入用户自定义合并前缀
-func ExtractArchive(archivePath, targetDir string, customPrefixes ...string) ([]*model.LogFileItem, int64, error) {
+// scanExtractedFiles 遍历解压目录生成文件树列表及统计物理总行数
+func scanExtractedFiles(targetDir string, lineMap map[string]int64) ([]*model.LogFileItem, int64) {
+	var fileList []*model.LogFileItem
+	var totalLines int64
+
+	_ = filepath.Walk(targetDir, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return nil
+		}
+		rel, _ := filepath.Rel(targetDir, path)
+		if rel == "." {
+			return nil
+		}
+		// 隐藏系统内部生成的索引文件
+		if model.IsInternalIndexFile(info.Name()) {
+			return nil
+		}
+
+		item := &model.LogFileItem{
+			RelativePath: rel,
+			Size:         info.Size(),
+			ModTime:      info.ModTime(),
+			IsDirectory:  info.IsDir(),
+		}
+
+		if !info.IsDir() {
+			lines, ok := lineMap[path]
+			if !ok {
+				// 容错降级：若有漏统文件则单独计算
+				lines = countFileLines(path)
+			}
+			item.LineCount = lines
+			totalLines += lines
+		}
+
+		fileList = append(fileList, item)
+		return nil
+	})
+
+	return fileList, totalLines
+}
+
+// ExtractArchiveWithCustomRules 根据压缩包后缀自动选择解压格式并解压至 targetDir，
+// 优先匹配传入的定制解压脚本规则 extractRules，同时自动递归解压多层嵌套子压缩包并应用规则
+func ExtractArchiveWithCustomRules(archivePath, targetDir string, extractRules []*model.ExtractScriptRule, customPrefixes ...string) ([]*model.LogFileItem, int64, *model.ExtractScriptRule, error) {
 	cleanCustomPrefixes := cleanPrefixList(customPrefixes)
 	compiledCustomRules := compileCustomRules(cleanCustomPrefixes)
 
 	if err := os.MkdirAll(targetDir, 0755); err != nil {
-		return nil, 0, err
+		return nil, 0, nil, err
 	}
 
+	lineMap := make(map[string]int64)
+
+	// 1. 优先检查主压缩包是否命中定制解压脚本规则
+	topRule := FindMatchingExtractRule(filepath.Base(archivePath), extractRules)
+	if topRule != nil {
+		err := ExecuteCustomExtractScript(context.Background(), topRule, archivePath, targetDir, filepath.Base(archivePath))
+		if err != nil {
+			_ = os.RemoveAll(targetDir)
+			return nil, 0, topRule, fmt.Errorf("定制解压脚本执行失败: %w", err)
+		}
+
+		// 自动递归解压多层嵌套压缩包并逐级合并 (透传 extractRules)
+		if topRule.AutoUnpackNested {
+			unpackNestedArchivesWithRules(targetDir, lineMap, extractRules, cleanCustomPrefixes...)
+		}
+
+		fileList, totalLines := scanExtractedFiles(targetDir, lineMap)
+		return fileList, totalLines, topRule, nil
+	}
+
+	// 2. 未命中定制脚本，走系统内置标准解压
 	lower := strings.ToLower(archivePath)
 	var err error
-	lineMap := make(map[string]int64)
 
 	if strings.HasSuffix(lower, ".tar.gz") || strings.HasSuffix(lower, ".tgz") {
 		err = extractTarGz(archivePath, targetDir, lineMap)
@@ -1301,51 +1408,20 @@ func ExtractArchive(archivePath, targetDir string, customPrefixes ...string) ([]
 
 	if err != nil {
 		_ = os.RemoveAll(targetDir)
-		return nil, 0, fmt.Errorf("解压缩失败: %w", err)
+		return nil, 0, nil, fmt.Errorf("解压缩失败: %w", err)
 	}
 
-	// 自动递归解压多层嵌套压缩包并逐级合并
-	unpackNestedArchives(targetDir, lineMap, cleanCustomPrefixes...)
+	// 自动递归解压多层嵌套压缩包并逐级合并 (透传 extractRules)
+	unpackNestedArchivesWithRules(targetDir, lineMap, extractRules, cleanCustomPrefixes...)
 
-	// 遍历解压目录生成文件树列表及统计总行数（直接从 lineMap 中获取行数，无需再次全量读盘）
-	var fileList []*model.LogFileItem
-	var totalLines int64
+	fileList, totalLines := scanExtractedFiles(targetDir, lineMap)
+	return fileList, totalLines, nil, nil
+}
 
-	_ = filepath.Walk(targetDir, func(path string, info os.FileInfo, err error) error {
-		if err != nil {
-			return nil
-		}
-		rel, _ := filepath.Rel(targetDir, path)
-		if rel == "." {
-			return nil
-		}
-		// 隐藏系统内部生成的索引文件
-		if model.IsInternalIndexFile(info.Name()) {
-			return nil
-		}
-
-		item := &model.LogFileItem{
-			RelativePath: rel,
-			Size:         info.Size(),
-			ModTime:      info.ModTime(),
-			IsDirectory:  info.IsDir(),
-		}
-
-		if !info.IsDir() {
-			lines, ok := lineMap[path]
-			if !ok {
-				// 容错降级：若有漏统文件则单独计算
-				lines = countFileLines(path)
-			}
-			item.LineCount = lines
-			totalLines += lines
-		}
-
-		fileList = append(fileList, item)
-		return nil
-	})
-
-	return fileList, totalLines, nil
+// ExtractArchive 默认解包函数，向后兼容原有调用
+func ExtractArchive(archivePath, targetDir string, customPrefixes ...string) ([]*model.LogFileItem, int64, error) {
+	files, totalLines, _, err := ExtractArchiveWithCustomRules(archivePath, targetDir, nil, customPrefixes...)
+	return files, totalLines, err
 }
 
 func extractTarGz(src, dest string, lineMap map[string]int64) error {

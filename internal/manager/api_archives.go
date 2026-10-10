@@ -180,13 +180,15 @@ func (s *Server) handleArchives(w http.ResponseWriter, r *http.Request) {
 }
 
 type workerUploadResult struct {
-	Status      string                 `json:"status"`
-	ArchiveID   string                 `json:"archive_id"`
-	Category    string                 `json:"category,omitempty"`
-	Files       []*model.LogFileItem   `json:"files,omitempty"`
-	TotalLines  int64                  `json:"total_lines,omitempty"`
-	ExtractPath string                 `json:"extract_path"`
-	Report      *model.DiagnosisReport `json:"report,omitempty"`
+	Status                   string                 `json:"status"`
+	ArchiveID                string                 `json:"archive_id"`
+	Category                 string                 `json:"category,omitempty"`
+	Files                    []*model.LogFileItem   `json:"files,omitempty"`
+	TotalLines               int64                  `json:"total_lines,omitempty"`
+	ExtractPath              string                 `json:"extract_path"`
+	Report                   *model.DiagnosisReport `json:"report,omitempty"`
+	AppliedExtractScriptID   string                 `json:"applied_extract_script_id,omitempty"`
+	AppliedExtractScriptName string                 `json:"applied_extract_script_name,omitempty"`
 }
 
 func (s *Server) forwardUploadToWorker(node *model.Node, file io.Reader, filename string, archiveID, username, userID string, rulesList []*model.Rule, noiseRules []model.AINoiseRule, customPrefixes []string) (*workerUploadResult, error) {
@@ -197,6 +199,8 @@ func (s *Server) forwardUploadToWorker(node *model.Node, file io.Reader, filenam
 	noiseData, _ := json.Marshal(noiseRules)
 	categories, _ := s.store.ListCategories()
 	categoriesData, _ := json.Marshal(categories)
+	extractRules, _ := s.store.ListExtractScripts()
+	extractRulesData, _ := json.Marshal(extractRules)
 
 	go func() {
 		var copyErr error
@@ -232,6 +236,12 @@ func (s *Server) forwardUploadToWorker(node *model.Node, file io.Reader, filenam
 		}
 		if len(categories) > 0 {
 			if err := mw.WriteField("categories", string(categoriesData)); err != nil {
+				copyErr = err
+				return
+			}
+		}
+		if len(extractRules) > 0 {
+			if err := mw.WriteField("extract_rules", string(extractRulesData)); err != nil {
 				copyErr = err
 				return
 			}
@@ -327,6 +337,10 @@ func (s *Server) handleClusterArchiveCallback(w http.ResponseWriter, r *http.Req
 		archive.FinishTime = time.Now()
 		if req.ExtractPath != "" {
 			archive.ExtractPath = req.ExtractPath
+		}
+		if req.AppliedExtractScriptID != "" {
+			archive.AppliedExtractScriptID = req.AppliedExtractScriptID
+			archive.AppliedExtractScriptName = req.AppliedExtractScriptName
 		}
 	}
 
@@ -471,30 +485,41 @@ func (s *Server) handleUploadArchive(w http.ResponseWriter, r *http.Request) {
 		category = wRes.Report.Category
 	}
 
+	appliedScriptID := wRes.AppliedExtractScriptID
+	appliedScriptName := wRes.AppliedExtractScriptName
+	if appliedScriptID == "" {
+		if matchedRule, _ := s.store.FindMatchingExtractScript(header.Filename); matchedRule != nil {
+			appliedScriptID = matchedRule.ID
+			appliedScriptName = matchedRule.Name
+		}
+	}
+
 	archive := &model.LogArchive{
-		ID:                  archiveID,
-		UserID:              currentUser.ID,
-		Username:            currentUser.Username,
-		Filename:            header.Filename,
-		Category:            category,
-		Size:                header.Size,
-		Format:              detectArchiveFormat(header.Filename),
-		Status:              status,
-		DiagnoseStatus:      "running",
-		HasReport:           wRes.Report != nil,
-		FileCount:           len(wRes.Files),
-		TotalLines:          wRes.TotalLines,
-		ExtractPath:         wRes.ExtractPath,
-		StorageNodeID:       targetWorker.ID,
-		StorageNodeName:     targetWorker.Name,
-		StorageNodeIP:       targetWorker.IP,
-		StorageNodePort:     targetWorker.Port,
-		AssignedWorker:      targetWorker.Name,
-		Tags:                tags,
-		Remark:              strings.TrimSpace(remark),
-		CustomMergePrefixes: customPrefixes,
-		UploadTime:          time.Now(),
-		FinishTime:          time.Now(),
+		ID:                       archiveID,
+		UserID:                   currentUser.ID,
+		Username:                 currentUser.Username,
+		Filename:                 header.Filename,
+		Category:                 category,
+		Size:                     header.Size,
+		Format:                   detectArchiveFormat(header.Filename),
+		Status:                   status,
+		DiagnoseStatus:           "running",
+		HasReport:                wRes.Report != nil,
+		FileCount:                len(wRes.Files),
+		TotalLines:               wRes.TotalLines,
+		ExtractPath:              wRes.ExtractPath,
+		StorageNodeID:            targetWorker.ID,
+		StorageNodeName:          targetWorker.Name,
+		StorageNodeIP:            targetWorker.IP,
+		StorageNodePort:          targetWorker.Port,
+		AssignedWorker:           targetWorker.Name,
+		Tags:                     tags,
+		Remark:                   strings.TrimSpace(remark),
+		CustomMergePrefixes:      customPrefixes,
+		AppliedExtractScriptID:   appliedScriptID,
+		AppliedExtractScriptName: appliedScriptName,
+		UploadTime:               time.Now(),
+		FinishTime:               time.Now(),
 	}
 
 	if wRes.Report != nil {
@@ -1250,6 +1275,30 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 			"category":     newCat,
 			"changed":      oldCat != newCat,
 			"message":      fmt.Sprintf("重新检测完成，分类为: %s", newCat),
+		})
+		return
+	}
+
+	// 重新执行定制解包与全链路诊断 (仅管理员可触发)
+	if len(parts) == 2 && (parts[1] == "re-extract" || parts[1] == "reextract") && (r.Method == http.MethodPost || r.Method == http.MethodPut) {
+		if !isAdmin {
+			http.Error(w, "仅管理员可触发重新定制解压操作", http.StatusForbidden)
+			return
+		}
+		archive.Status = "extracting"
+		archive.ErrorMsg = ""
+		_ = s.store.SaveArchive(archive)
+
+		go s.scheduler.DispatchAnalyzeTask(archive)
+
+		s.RecordAuditLog(r, currentUser, "archive", "re-extract", archive.ID, archive.Filename,
+			"管理员触发重新定制解压与全链路诊断", "success", "", 0)
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"status":     "extracting",
+			"archive_id": archive.ID,
+			"message":    "已触发重新定制解包与全链路分析任务",
 		})
 		return
 	}

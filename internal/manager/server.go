@@ -256,6 +256,16 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/chart-scripts", s.handleChartScripts)
 	mux.HandleFunc("/api/chart-scripts/", s.handleChartScriptItem)
 
+	// 定制解压脚本规则管理 (仅管理员可配置)
+	mux.HandleFunc("/api/extract-scripts", s.handleExtractScripts)
+	mux.HandleFunc("/api/extract-scripts/", s.handleExtractScriptItem)
+	mux.HandleFunc("/api/extract-scripts/test", s.handleExtractScriptTest)
+
+	// 集群工具程序管理与多节点分发 (仅管理员可配置)
+	mux.HandleFunc("/api/tools", s.handleTools)
+	mux.HandleFunc("/api/tools/", s.handleToolItem)
+	mux.HandleFunc("/api/tools/sync-all", s.handleToolsSyncAll)
+
 	// 运维监控度量与微服务标准探针
 	mux.HandleFunc("/healthz", s.handleHealthz)
 	mux.HandleFunc("/readyz", s.handleReadyz)

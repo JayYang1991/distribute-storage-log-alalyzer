@@ -399,10 +399,23 @@ func (e *ChartEngine) ExecuteScriptWithOptions(
 
 	// 环境变量脱敏白名单过滤：严禁向自定义脚本透传宿主机全量敏感环境变量 (如集群通信 Token、密钥与密码)
 	var safeEnv []string
+	toolsDir := os.Getenv("TOOLS_DIR")
+	if toolsDir == "" {
+		if fi, err := os.Stat("./data/tools/bin"); err == nil && fi.IsDir() {
+			toolsDir, _ = filepath.Abs("./data/tools/bin")
+		}
+	}
+
 	for _, envKey := range []string{"PATH", "LANG", "LC_ALL", "TMPDIR", "SYSTEMROOT"} {
 		if val, ok := os.LookupEnv(envKey); ok {
+			if envKey == "PATH" && toolsDir != "" {
+				val = fmt.Sprintf("%s:%s", toolsDir, val)
+			}
 			safeEnv = append(safeEnv, fmt.Sprintf("%s=%s", envKey, val))
 		}
+	}
+	if toolsDir != "" {
+		safeEnv = append(safeEnv, fmt.Sprintf("TOOLS_DIR=%s", toolsDir))
 	}
 
 	// 计算下推环境变量注入：将目标最大点位、时间区间、目标分组与下钻目标直接下推至脚本层原地过滤/分桶

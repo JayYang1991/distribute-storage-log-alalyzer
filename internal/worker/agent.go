@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -83,6 +85,9 @@ func (a *Agent) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/worker/decommission", a.handleDecommission)
 	mux.HandleFunc("/api/worker/upgrade", a.handleUpgrade)
 	mux.HandleFunc("/api/worker/logs", a.handleLogs)
+	mux.HandleFunc("/api/worker/tools/sync", a.handleWorkerToolSync)
+	mux.HandleFunc("/api/worker/tools/", a.handleWorkerToolItem)
+	mux.HandleFunc("/api/worker/tools", a.handleWorkerTools)
 
 	addr := fmt.Sprintf("%s:%d", a.cfg.ListenHost, a.cfg.Port)
 	a.server = &http.Server{
@@ -381,6 +386,12 @@ func (a *Agent) handleStorageUpload(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal([]byte(categoriesJSON), &categoryList)
 	}
 
+	extractRulesJSON := r.FormValue("extract_rules")
+	var extractRules []*model.ExtractScriptRule
+	if extractRulesJSON != "" {
+		_ = json.Unmarshal([]byte(extractRulesJSON), &extractRules)
+	}
+
 	a.mu.Lock()
 	a.activeTask++
 	a.mu.Unlock()
@@ -421,7 +432,7 @@ func (a *Agent) handleStorageUpload(w http.ResponseWriter, r *http.Request) {
 	customPrefixesStr := r.FormValue("custom_prefixes")
 
 	// 2. 后台异步执行大文件解包、行数统计与规则诊断
-	go a.asyncProcessArchive(archiveID, userID, header.Filename, destPath, extractDir, ruleList, noiseList, categoryList, customPrefixesStr)
+	go a.asyncProcessArchive(archiveID, userID, header.Filename, destPath, extractDir, ruleList, noiseList, categoryList, extractRules, customPrefixesStr)
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -432,7 +443,7 @@ func (a *Agent) handleStorageUpload(w http.ResponseWriter, r *http.Request) {
 }
 
 // asyncProcessArchive 业务节点后台异步解包与规则匹配诊断
-func (a *Agent) asyncProcessArchive(archiveID, userID, filename, destPath, extractDir string, ruleList []*model.Rule, noiseList []model.AINoiseRule, categoryList []*model.ComponentCategory, customPrefixes ...string) {
+func (a *Agent) asyncProcessArchive(archiveID, userID, filename, destPath, extractDir string, ruleList []*model.Rule, noiseList []model.AINoiseRule, categoryList []*model.ComponentCategory, extractRules []*model.ExtractScriptRule, customPrefixes ...string) {
 	a.mu.Lock()
 	a.activeTask++
 	a.mu.Unlock()
@@ -444,7 +455,7 @@ func (a *Agent) asyncProcessArchive(archiveID, userID, filename, destPath, extra
 	}()
 
 	log.Printf("[Worker Storage] 后台开始异步解包: %s -> %s", filename, extractDir)
-	files, totalLines, err := ExtractArchive(destPath, extractDir, customPrefixes...)
+	files, totalLines, appliedRule, err := ExtractArchiveWithCustomRules(destPath, extractDir, extractRules, customPrefixes...)
 	if err != nil {
 		errMsg := err.Error()
 		if strings.Contains(strings.ToLower(errMsg), "no space left on device") {
@@ -465,16 +476,24 @@ func (a *Agent) asyncProcessArchive(archiveID, userID, filename, destPath, extra
 
 	log.Printf("[Worker Storage] 异步解包完成: %s (总行数: %d, 文件数: %d, 分类: %s)，立即上报 Manager 就绪状态，启动后台异步诊断与索引预热...", filename, totalLines, len(files), category)
 
-	// 第一阶段：解包完成，立刻向 Manager 回调就绪状态 (ready)，包含识别出的组件分类
+	var appliedScriptID, appliedScriptName string
+	if appliedRule != nil {
+		appliedScriptID = appliedRule.ID
+		appliedScriptName = appliedRule.Name
+	}
+
+	// 第一阶段：解包完成，立刻向 Manager 回调就绪状态 (ready)，包含识别出的组件分类及定制解压脚本信息
 	a.reportArchiveCallback(&model.ArchiveCallbackReq{
-		ArchiveID:      archiveID,
-		Category:       category,
-		Status:         "ready",
-		DiagnoseStatus: "running",
-		Files:          files,
-		FileCount:      len(files),
-		TotalLines:     totalLines,
-		ExtractPath:    extractDir,
+		ArchiveID:                archiveID,
+		Category:                 category,
+		Status:                   "ready",
+		DiagnoseStatus:           "running",
+		Files:                    files,
+		FileCount:                len(files),
+		TotalLines:               totalLines,
+		ExtractPath:              extractDir,
+		AppliedExtractScriptID:   appliedScriptID,
+		AppliedExtractScriptName: appliedScriptName,
 	})
 
 	// 第二阶段：后台异步进行索引预热与规则匹配诊断，不阻塞用户日志浏览
@@ -909,6 +928,7 @@ type AnalyzeTaskRequest struct {
 	ExtractDir          string                     `json:"extract_dir"`
 	Rules               []*model.Rule              `json:"rules"`
 	CustomMergePrefixes []string                   `json:"custom_merge_prefixes,omitempty"`
+	ExtractRules        []*model.ExtractScriptRule `json:"extract_rules,omitempty"`
 	Categories          []*model.ComponentCategory `json:"categories,omitempty"`
 	NoiseRules          []model.AINoiseRule        `json:"noise_rules,omitempty"`
 }
@@ -938,7 +958,7 @@ func (a *Agent) handleAnalyzeTask(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	log.Printf("[Worker] 开始解压并分析归档包: %s -> %s", req.ArchivePath, req.ExtractDir)
-	files, totalLines, err := ExtractArchive(req.ArchivePath, req.ExtractDir, req.CustomMergePrefixes...)
+	files, totalLines, appliedRule, err := ExtractArchiveWithCustomRules(req.ArchivePath, req.ExtractDir, req.ExtractRules, req.CustomMergePrefixes...)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("解压失败: %v", err), http.StatusInternalServerError)
 		return
@@ -968,12 +988,20 @@ func (a *Agent) handleAnalyzeTask(w http.ResponseWriter, r *http.Request) {
 	}
 	report.Category = category
 
+	var appliedScriptID, appliedScriptName string
+	if appliedRule != nil {
+		appliedScriptID = appliedRule.ID
+		appliedScriptName = appliedRule.Name
+	}
+
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
-		"files":       files,
-		"total_lines": totalLines,
-		"report":      report,
-		"category":    category,
+		"files":                       files,
+		"total_lines":                 totalLines,
+		"report":                      report,
+		"category":                    category,
+		"applied_extract_script_id":   appliedScriptID,
+		"applied_extract_script_name": appliedScriptName,
 	})
 }
 
@@ -1720,6 +1748,193 @@ func (a *Agent) handleLogs(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	_, _ = w.Write([]byte(logs.String()))
+}
+
+// handleWorkerToolSync 接收管理节点推送分发的集群工具程序
+func (a *Agent) handleWorkerToolSync(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	token := r.Header.Get("X-Cluster-Token")
+	if token != a.cfg.ClusterToken {
+		http.Error(w, "Token 验证失败", http.StatusUnauthorized)
+		return
+	}
+
+	// 限制单个工具文件上传最大 300MB
+	r.Body = http.MaxBytesReader(w, r.Body, 300<<20)
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		http.Error(w, "解析上传数据失败: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+	}()
+
+	fileName := strings.TrimSpace(r.FormValue("filename"))
+	expectedHash := strings.TrimSpace(r.FormValue("file_hash"))
+	if expectedHash == "" {
+		expectedHash = strings.TrimSpace(r.FormValue("sha256"))
+	}
+	file, header, err := r.FormFile("tool_file")
+	if err != nil {
+		file, header, err = r.FormFile("file")
+	}
+	if err != nil {
+		http.Error(w, "未获取到工具二进制文件: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	defer file.Close()
+
+	if fileName == "" && header != nil {
+		fileName = header.Filename
+	}
+	fileName = strings.TrimSpace(fileName)
+
+	// 安全校验文件名
+	if !model.IsValidToolFileName(fileName) {
+		http.Error(w, fmt.Sprintf("非法或系统保留工具文件名: %s", fileName), http.StatusBadRequest)
+		return
+	}
+
+	toolsDir := model.GetToolsBinDir(a.cfg.DataDir)
+	if err := os.MkdirAll(toolsDir, 0755); err != nil {
+		http.Error(w, "创建工具目录失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	targetPath := filepath.Join(toolsDir, fileName)
+	if !model.IsSafeSubpath(toolsDir, targetPath) {
+		http.Error(w, "非法目标存储路径", http.StatusBadRequest)
+		return
+	}
+
+	tmpPath := targetPath + fmt.Sprintf(".sync_tmp_%d", time.Now().UnixNano())
+	outFile, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
+	if err != nil {
+		http.Error(w, "创建临时写入文件失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	hasher := sha256.New()
+	writer := io.MultiWriter(outFile, hasher)
+	written, err := io.Copy(writer, file)
+	_ = outFile.Close()
+
+	if err != nil {
+		_ = os.Remove(tmpPath)
+		http.Error(w, "写入文件内容失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	actualHash := hex.EncodeToString(hasher.Sum(nil))
+	if expectedHash != "" && !strings.EqualFold(expectedHash, actualHash) {
+		_ = os.Remove(tmpPath)
+		http.Error(w, fmt.Sprintf("SHA256 哈希校验不匹配 (预期: %s, 实际: %s)", expectedHash, actualHash), http.StatusBadRequest)
+		return
+	}
+
+	_ = os.Chmod(tmpPath, 0755)
+	if err := os.Rename(tmpPath, targetPath); err != nil {
+		_ = os.Remove(tmpPath)
+		http.Error(w, "原子更新工具程序失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	log.Printf("[Worker Tool] 成功同步工具程序: %s (大小: %d 字节, SHA256: %s, 路径: %s)", fileName, written, actualHash, targetPath)
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"status":    "ok",
+		"filename":  fileName,
+		"file_size": written,
+		"file_hash": actualHash,
+		"path":      targetPath,
+	})
+}
+
+// handleWorkerToolItem 处理单个工具程序的操作 (DELETE/GET)
+func (a *Agent) handleWorkerToolItem(w http.ResponseWriter, r *http.Request) {
+	token := r.Header.Get("X-Cluster-Token")
+	if token != a.cfg.ClusterToken {
+		http.Error(w, "Token 验证失败", http.StatusUnauthorized)
+		return
+	}
+
+	fileName := strings.TrimPrefix(r.URL.Path, "/api/worker/tools/")
+	fileName = strings.TrimSpace(fileName)
+	if !model.IsValidToolFileName(fileName) {
+		http.Error(w, "非法工具文件名", http.StatusBadRequest)
+		return
+	}
+
+	toolsDir := model.GetToolsBinDir(a.cfg.DataDir)
+	targetPath := filepath.Join(toolsDir, fileName)
+	if !model.IsSafeSubpath(toolsDir, targetPath) {
+		http.Error(w, "非法路径", http.StatusBadRequest)
+		return
+	}
+
+	switch r.Method {
+	case http.MethodDelete:
+		_ = os.Remove(targetPath)
+		log.Printf("[Worker Tool] 成功移除工具程序: %s", fileName)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "ok", "message": "deleted"})
+	case http.MethodGet:
+		fi, err := os.Stat(targetPath)
+		if err != nil {
+			http.Error(w, "工具程序未找到", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"filename":  fileName,
+			"file_size": fi.Size(),
+			"mod_time":  fi.ModTime(),
+		})
+	default:
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+// handleWorkerTools 列出 Worker 节点本地已有工具清单
+func (a *Agent) handleWorkerTools(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	token := r.Header.Get("X-Cluster-Token")
+	if token != a.cfg.ClusterToken {
+		http.Error(w, "Token 验证失败", http.StatusUnauthorized)
+		return
+	}
+
+	toolsDir := model.GetToolsBinDir(a.cfg.DataDir)
+	var list []map[string]interface{}
+	entries, err := os.ReadDir(toolsDir)
+	if err == nil {
+		for _, e := range entries {
+			if e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+				continue
+			}
+			info, err := e.Info()
+			if err != nil {
+				continue
+			}
+			list = append(list, map[string]interface{}{
+				"filename":  e.Name(),
+				"file_size": info.Size(),
+				"mod_time":  info.ModTime(),
+			})
+		}
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(list)
 }
 
 

@@ -6,7 +6,7 @@
   // ================= 规则与引擎中心 分段子导航切换 =================
 
   switchRulesSubTab(tabId) {
-    const validTabs = ['service-categories', 'fault-rules', 'noise-shield', 'preprocess', 'chart-scripts', 'ai-knowledge'];
+    const validTabs = ['service-categories', 'fault-rules', 'noise-shield', 'preprocess', 'chart-scripts', 'extract-scripts', 'tools', 'ai-knowledge'];
     if (!validTabs.includes(tabId)) tabId = 'service-categories';
     this.activeRulesSubTab = tabId;
 
@@ -33,6 +33,10 @@
       if (typeof this.renderPreprocessRules === 'function') this.renderPreprocessRules();
     } else if (tabId === 'chart-scripts') {
       if (typeof this.renderChartScripts === 'function') this.renderChartScripts();
+    } else if (tabId === 'extract-scripts') {
+      if (typeof this.renderExtractScripts === 'function') this.renderExtractScripts();
+    } else if (tabId === 'tools') {
+      if (typeof this.renderTools === 'function') this.renderTools();
     } else if (tabId === 'ai-knowledge') {
       if (typeof this.loadAIKnowledgeInline === 'function') {
         this.loadAIKnowledgeInline();
@@ -1739,6 +1743,733 @@
     } catch (e) {
       alert("清洗试算失败: " + e.message);
     }
+  },
+
+  // ================= 压缩包定制解压脚本管理 =================
+
+  async loadExtractScripts() {
+    try {
+      const res = await this.api("/api/extract-scripts");
+      if (res.ok) {
+        this.extractScripts = await res.json();
+        this.renderExtractScripts();
+      }
+    } catch (e) {
+      console.error("加载定制解压脚本规则失败:", e);
+    }
+  },
+
+  renderExtractScripts() {
+    const countEl = document.getElementById("subtab-extract-count");
+    if (countEl) countEl.innerText = (this.extractScripts || []).length;
+
+    const tbody = document.querySelector("#table-extract-scripts tbody");
+    if (!tbody) return;
+    tbody.innerHTML = "";
+
+    if (!this.extractScripts || this.extractScripts.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="9" style="text-align: center; color: var(--text-dim); padding: 20px;">暂无定制解压脚本，点击右上角“添加定制解压脚本”创建</td></tr>`;
+      return;
+    }
+
+    // 按优先级降序排序展示
+    const list = [...this.extractScripts].sort((a, b) => (b.priority || 0) - (a.priority || 0));
+
+    list.forEach(r => {
+      const tr = document.createElement("tr");
+      const enabledBadge = r.enabled
+        ? `<span class="badge badge-success" style="cursor: pointer;" onclick="app.toggleExtractScript('${r.id}', false)" title="点击快速禁用">已启用</span>`
+        : `<span class="badge badge-muted" style="cursor: pointer;" onclick="app.toggleExtractScript('${r.id}', true)" title="点击快速启用">已禁用</span>`;
+
+      const scriptTag = r.script_name 
+        ? `<code style="color: #38bdf8; font-size: 11px;">${this.escape(r.script_name)}</code>`
+        : `<span class="badge badge-info" style="font-size: 11px;">内联脚本</span>`;
+
+      const nestedBadge = r.auto_unpack_nested
+        ? `<span class="badge badge-info" style="font-size: 11px;" title="解包后自动递归解压内部释放的子压缩包">递归子包</span>`
+        : `<span class="badge badge-muted" style="font-size: 11px;" title="仅解压外层，不对内部嵌套包递归">单层解压</span>`;
+
+      tr.innerHTML = `
+        <td><strong style="color: #f59e0b; font-size: 13px;">${r.priority || 0}</strong></td>
+        <td>
+          <div style="font-weight: 600; color: var(--text-primary);">${this.escape(r.name)}</div>
+          ${r.description ? `<div style="font-size: 11px; color: var(--text-muted); margin-top: 2px;">${this.escape(r.description)}</div>` : ''}
+        </td>
+        <td><code style="font-size: 11px; color: #a5b4fc; background: rgba(99, 102, 241, 0.1); padding: 2px 6px; border-radius: 4px;">${this.escape(r.archive_pattern)}</code></td>
+        <td><span class="badge badge-muted" style="font-size: 11px;">${this.escape(r.interpreter || "/bin/bash")}</span></td>
+        <td>${scriptTag}</td>
+        <td>${nestedBadge}</td>
+        <td><span style="font-size: 12px; color: var(--text-dim);">${r.timeout_seconds || 600}s</span></td>
+        <td>${enabledBadge}</td>
+        <td>
+          ${this.currentUser?.role === "admin" ? `
+            <div style="display: flex; gap: 6px;">
+              <button class="btn btn-secondary btn-sm" onclick="app.openEditExtractScriptModal('${r.id}')">编辑</button>
+              <button class="btn btn-danger btn-sm" onclick="app.deleteExtractScript('${r.id}')">删除</button>
+            </div>
+          ` : '-'}
+        </td>
+      `;
+      tbody.appendChild(tr);
+    });
+  },
+
+  openCreateExtractScriptModal() {
+    document.getElementById("extract-script-id").value = "";
+    document.getElementById("extract-script-name").value = "";
+    document.getElementById("extract-script-pattern").value = "(?i).*\\.tar\\.zst$";
+    document.getElementById("extract-script-priority").value = "10";
+    document.getElementById("extract-script-interpreter").value = "/bin/bash";
+    document.getElementById("extract-script-content").value = `#!/bin/bash\nARCHIVE=$1\nOUT_DIR=$2\n\n# 检查解压工具\nif ! command -v zstd &>/dev/null; then\n  echo "zstd 未安装，请在节点安装 zstd 软件包" >&2\n  exit 1\nfi\n\n# 解压到指定目录\ntar --zstd -xf "$ARCHIVE" -C "$OUT_DIR"\n`;
+    document.getElementById("extract-script-desc").value = "";
+    document.getElementById("extract-script-timeout").value = "600";
+    document.getElementById("extract-script-nested").checked = true;
+    document.getElementById("extract-script-merge-prefixes").checked = true;
+    document.getElementById("extract-script-enabled").checked = true;
+
+    const fileInput = document.getElementById("extract-script-file-input");
+    if (fileInput) fileInput.value = "";
+    const fileNameDiv = document.getElementById("extract-script-file-name");
+    if (fileNameDiv) { fileNameDiv.style.display = "none"; fileNameDiv.innerText = ""; }
+
+    this.openModal("modal-extract-script");
+  },
+
+  openEditExtractScriptModal(id) {
+    const r = (this.extractScripts || []).find(x => x.id === id);
+    if (!r) return;
+
+    document.getElementById("extract-script-id").value = r.id;
+    document.getElementById("extract-script-name").value = r.name || "";
+    document.getElementById("extract-script-pattern").value = r.archive_pattern || "";
+    document.getElementById("extract-script-priority").value = r.priority ?? 10;
+    document.getElementById("extract-script-interpreter").value = r.interpreter || "/bin/bash";
+    document.getElementById("extract-script-content").value = r.script_content || "";
+    document.getElementById("extract-script-desc").value = r.description || "";
+    document.getElementById("extract-script-timeout").value = r.timeout_seconds || 600;
+    document.getElementById("extract-script-nested").checked = r.auto_unpack_nested !== false;
+    document.getElementById("extract-script-merge-prefixes").checked = r.auto_merge_prefixes !== false;
+    document.getElementById("extract-script-enabled").checked = r.enabled !== false;
+
+    const fileNameDiv = document.getElementById("extract-script-file-name");
+    if (fileNameDiv) {
+      if (r.script_name) {
+        fileNameDiv.innerText = `当前已挂载脚本: ${r.script_name}`;
+        fileNameDiv.style.display = "block";
+      } else {
+        fileNameDiv.style.display = "none";
+        fileNameDiv.innerText = "";
+      }
+    }
+
+    this.openModal("modal-extract-script");
+  },
+
+  onExtractScriptFileSelected(e) {
+    const file = e.target.files && e.target.files[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = (evt) => {
+      document.getElementById("extract-script-content").value = evt.target.result;
+      const fileNameDiv = document.getElementById("extract-script-file-name");
+      if (fileNameDiv) {
+        fileNameDiv.innerText = `已导入本地文件: ${file.name} (${(file.size / 1024).toFixed(1)} KB)`;
+        fileNameDiv.style.display = "block";
+      }
+      if (!document.getElementById("extract-script-name").value) {
+        document.getElementById("extract-script-name").value = file.name.replace(/\.[^/.]+$/, "");
+      }
+      this.toast(`成功导入脚本文件: ${file.name}`, "success");
+    };
+    reader.onerror = () => {
+      this.toast("读取脚本文件失败", "error");
+    };
+    reader.readAsText(file);
+  },
+
+  insertExtractScriptSample(type) {
+    const area = document.getElementById("extract-script-content");
+    if (type === 'zst') {
+      area.value = `#!/bin/bash\nARCHIVE=$1\nOUT_DIR=$2\n\nif ! command -v zstd &>/dev/null; then\n  echo "zstd 未安装，请在节点安装 zstd 软件包" >&2\n  exit 1\nfi\n\ntar --zstd -xf "$ARCHIVE" -C "$OUT_DIR"\n`;
+      document.getElementById("extract-script-pattern").value = "(?i).*\\.tar\\.zst$";
+    } else if (type === 'xz') {
+      area.value = `#!/bin/bash\nARCHIVE=$1\nOUT_DIR=$2\n\ntar -xJf "$ARCHIVE" -C "$OUT_DIR"\n`;
+      document.getElementById("extract-script-pattern").value = "(?i).*\\.tar\\.xz$";
+    }
+    this.toast("已填入标准模板", "info");
+  },
+
+  async submitExtractScript() {
+    const id = document.getElementById("extract-script-id").value;
+    const name = document.getElementById("extract-script-name").value.trim();
+    const pattern = document.getElementById("extract-script-pattern").value.trim();
+    const priority = parseInt(document.getElementById("extract-script-priority").value, 10) || 0;
+    const interpreter = document.getElementById("extract-script-interpreter").value;
+    const content = document.getElementById("extract-script-content").value;
+    const desc = document.getElementById("extract-script-desc").value.trim();
+    const timeout = parseInt(document.getElementById("extract-script-timeout").value, 10) || 600;
+    const nested = document.getElementById("extract-script-nested").checked;
+    const merge = document.getElementById("extract-script-merge-prefixes").checked;
+    const enabled = document.getElementById("extract-script-enabled").checked;
+
+    if (!name || !pattern || !content) {
+      this.toast("规则名称、匹配正则表达式与脚本代码不能为空", "warning");
+      return;
+    }
+
+    const payload = {
+      name,
+      archive_pattern: pattern,
+      priority,
+      interpreter,
+      script_content: content,
+      description: desc,
+      timeout_seconds: timeout,
+      auto_unpack_nested: nested,
+      auto_merge_prefixes: merge,
+      enabled,
+    };
+
+    try {
+      const url = id ? `/api/extract-scripts/${id}` : "/api/extract-scripts";
+      const method = id ? "PUT" : "POST";
+      const res = await this.api(url, method, payload);
+      if (res.ok) {
+        this.toast(id ? "定制解压脚本规则已更新" : "定制解压脚本规则已添加", "success");
+        this.closeModal("modal-extract-script");
+        this.loadExtractScripts();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        this.toast(err.error || "保存失败", "error");
+      }
+    } catch (e) {
+      this.toast("保存定制解压脚本发生网络错误: " + e.message, "error");
+    }
+  },
+
+  async toggleExtractScript(id, state) {
+    try {
+      const res = await this.api(`/api/extract-scripts/${id}`, "PUT", { enabled: state });
+      if (res.ok) {
+        this.toast(`解压规则已${state ? '启用' : '禁用'}`, "success");
+        this.loadExtractScripts();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        this.toast(err.error || "状态切换失败", "error");
+      }
+    } catch (e) {
+      this.toast("切换状态异常: " + e.message, "error");
+    }
+  },
+
+  async deleteExtractScript(id) {
+    if (!confirm("确定要删除该定制解压脚本规则吗？删除后匹配该规则的压缩包将无法使用此自定义脚本解压。")) return;
+    try {
+      const res = await this.api(`/api/extract-scripts/${id}`, "DELETE");
+      if (res.ok) {
+        this.toast("定制解压脚本规则已删除", "success");
+        this.loadExtractScripts();
+      } else {
+        const err = await res.json().catch(() => ({}));
+        this.toast(err.error || "删除失败", "error");
+      }
+    } catch (e) {
+      this.toast("删除失败: " + e.message, "error");
+    }
+  },
+
+  openTestExtractScriptModal() {
+    document.getElementById("test-extract-filename").value = "storage_cluster_dump.tar.zst";
+    const resultBox = document.getElementById("test-extract-result");
+    if (resultBox) {
+      resultBox.style.display = "none";
+      resultBox.innerHTML = "";
+    }
+    this.openModal("modal-extract-script-test");
+  },
+
+  async runExtractScriptTest() {
+    const filename = document.getElementById("test-extract-filename").value.trim();
+    if (!filename) {
+      this.toast("请输入待测试压缩包文件名", "warning");
+      return;
+    }
+
+    const resultBox = document.getElementById("test-extract-result");
+    resultBox.style.display = "block";
+    resultBox.innerHTML = `<div style="text-align: center; color: var(--text-muted); padding: 12px;">⏳ 正在匹配系统已生效解压规则库...</div>`;
+
+    try {
+      const res = await this.api("/api/extract-scripts/test", "POST", { filename });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.matched && data.rule) {
+          const r = data.rule;
+          resultBox.innerHTML = `
+            <div style="background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(16, 185, 129, 0.3); border-radius: 6px; padding: 14px;">
+              <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px;">
+                <span style="font-weight: 600; color: #10b981; font-size: 14px;">🎯 匹配成功！命中规则</span>
+                <span class="badge badge-success">优先级: ${r.priority}</span>
+              </div>
+              <div style="font-size: 13px; margin-bottom: 6px;"><strong>规则名称:</strong> ${this.escape(r.name)}</div>
+              <div style="font-size: 12px; margin-bottom: 4px;"><strong>匹配正则:</strong> <code style="color: #a5b4fc;">${this.escape(r.archive_pattern)}</code></div>
+              <div style="font-size: 12px; margin-bottom: 4px;"><strong>执行解释器:</strong> ${this.escape(r.interpreter)}</div>
+              <div style="font-size: 12px; margin-bottom: 4px;"><strong>超时限制:</strong> ${r.timeout_seconds} 秒</div>
+              <div style="font-size: 12px; margin-bottom: 4px;"><strong>嵌套子包递归:</strong> ${r.auto_unpack_nested ? '✅ 是' : '❌ 否'}</div>
+              <div style="font-size: 12px;"><strong>状态:</strong> ${r.enabled ? '🟢 已启用' : '🔴 已禁用'}</div>
+            </div>
+          `;
+        } else {
+          resultBox.innerHTML = `
+            <div style="background: rgba(148, 163, 184, 0.1); border: 1px solid rgba(148, 163, 184, 0.2); border-radius: 6px; padding: 14px;">
+              <div style="color: var(--text-muted); font-size: 13px; margin-bottom: 6px;">⚪ 未命中任何定制解压脚本规则</div>
+              <div style="font-size: 12px; color: var(--text-dim);">该包名将走系统默认内置解压流程（支持 .zip, .tar, .tar.gz, .tgz, .tar.bz2 等基础格式）。</div>
+            </div>
+          `;
+        }
+      } else {
+        const err = await res.json().catch(() => ({}));
+        resultBox.innerHTML = `<div style="color: #ef4444; font-size: 12px;">测试失败: ${this.escape(err.error || "未知错误")}</div>`;
+      }
+    } catch (e) {
+      resultBox.innerHTML = `<div style="color: #ef4444; font-size: 12px;">网络错误: ${this.escape(e.message)}</div>`;
+    }
+  },
+
+  // ================= 自定义工具程序库与节点分发管理 =================
+
+  async loadTools() {
+    try {
+      const res = await this.api("/api/tools");
+      if (res.ok) {
+        this.tools = await res.json();
+        this.renderTools();
+      }
+    } catch (e) {
+      console.error("加载自定义工具列表失败:", e);
+    }
+  },
+
+  renderTools() {
+    const countEl = document.getElementById("subtab-tools-count");
+    if (countEl) countEl.innerText = (this.tools || []).length;
+
+    const totalEl = document.getElementById("stat-tool-total");
+    if (totalEl) totalEl.innerText = (this.tools || []).length;
+
+    // 统计同步正常与全节点覆盖
+    let syncedCount = 0;
+    let allScopeCount = 0;
+    (this.tools || []).forEach(t => {
+      if (t.target_scope === "all" || !t.target_scope) allScopeCount++;
+      const statuses = Object.values(t.sync_status || {});
+      if (statuses.length > 0 && statuses.every(s => s.status === "synced")) {
+        syncedCount++;
+      }
+    });
+
+    const statSyncedEl = document.getElementById("stat-tool-synced");
+    if (statSyncedEl) statSyncedEl.innerText = syncedCount;
+
+    const statAllScopeEl = document.getElementById("stat-tool-all-scope");
+    if (statAllScopeEl) statAllScopeEl.innerText = allScopeCount;
+
+    const tbody = document.querySelector("#table-tools tbody");
+    if (!tbody) return;
+    tbody.innerHTML = "";
+
+    if (!this.tools || this.tools.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; color: var(--text-dim); padding: 20px;">暂无工具程序，点击右上角“上传工具程序”进行添加与集群分发</td></tr>`;
+      return;
+    }
+
+    const formatBytes = (bytes) => {
+      if (!bytes || bytes === 0) return "0 B";
+      const k = 1024;
+      const sizes = ["B", "KB", "MB", "GB"];
+      const i = Math.floor(Math.log(bytes) / Math.log(k));
+      return (bytes / Math.pow(k, i)).toFixed(1) + " " + sizes[i];
+    };
+
+    const scopeLabels = {
+      all: '<span class="badge badge-info" style="font-size: 11px;">全部节点 (默认)</span>',
+      manager: '<span class="badge badge-purple" style="font-size: 11px;">仅 Manager</span>',
+      workers: '<span class="badge badge-warning" style="font-size: 11px;">全部 Worker</span>',
+      custom: '<span class="badge badge-muted" style="font-size: 11px;">指定 Worker</span>',
+    };
+
+    this.tools.forEach(t => {
+      const tr = document.createElement("tr");
+
+      const enabledBadge = t.enabled
+        ? `<span class="badge badge-success" style="cursor: pointer;" onclick="app.toggleTool('${t.id}', false)" title="点击快速禁用">已启用</span>`
+        : `<span class="badge badge-muted" style="cursor: pointer;" onclick="app.toggleTool('${t.id}', true)" title="点击快速启用">已禁用</span>`;
+
+      // 计算节点同步状态概览
+      const syncStatuses = Object.values(t.sync_status || {});
+      const totalNodes = syncStatuses.length;
+      const successNodes = syncStatuses.filter(s => s.status === "synced").length;
+      const failedNodes = syncStatuses.filter(s => s.status === "failed").length;
+
+      let syncBadge = "";
+      if (totalNodes === 0) {
+        syncBadge = `<span class="badge badge-muted" style="font-size: 11px; cursor: pointer;" onclick="app.showToolSyncDetails('${t.id}')">未分发</span>`;
+      } else if (failedNodes > 0) {
+        syncBadge = `<span class="badge badge-danger" style="font-size: 11px; cursor: pointer;" onclick="app.showToolSyncDetails('${t.id}')" title="${failedNodes} 个节点分发失败">${successNodes}/${totalNodes} 异常</span>`;
+      } else if (successNodes === totalNodes) {
+        syncBadge = `<span class="badge badge-success" style="font-size: 11px; cursor: pointer;" onclick="app.showToolSyncDetails('${t.id}')" title="全部节点分发正常">${successNodes}/${totalNodes} 已就绪</span>`;
+      } else {
+        syncBadge = `<span class="badge badge-warning" style="font-size: 11px; cursor: pointer;" onclick="app.showToolSyncDetails('${t.id}')">${successNodes}/${totalNodes} 同步中</span>`;
+      }
+
+      const updatedStr = t.updated_at ? new Date(t.updated_at).toLocaleString() : "-";
+
+      tr.innerHTML = `
+        <td>
+          <div style="font-weight: 600; color: var(--text-primary);">${this.escape(t.name)}</div>
+          ${t.description ? `<div style="font-size: 11px; color: var(--text-muted); margin-top: 2px;">${this.escape(t.description)}</div>` : ''}
+          ${t.version ? `<div style="font-size: 10px; color: #a5b4fc; margin-top: 1px;">版本: ${this.escape(t.version)}</div>` : ''}
+        </td>
+        <td><code style="font-size: 12px; color: #38bdf8; background: rgba(56, 189, 248, 0.1); padding: 2px 6px; border-radius: 4px;">${this.escape(t.filename)}</code></td>
+        <td><span style="font-size: 12px; color: var(--text-dim);">${formatBytes(t.file_size)}</span></td>
+        <td>${scopeLabels[t.target_scope] || scopeLabels.all}</td>
+        <td>
+          <div style="display: flex; align-items: center; gap: 6px;">
+            ${syncBadge}
+            <a href="javascript:void(0)" onclick="app.showToolSyncDetails('${t.id}')" style="font-size: 11px; color: #38bdf8; text-decoration: underline;">详情</a>
+          </div>
+        </td>
+        <td>${enabledBadge}</td>
+        <td><span style="font-size: 11px; color: var(--text-dim);">${updatedStr}</span></td>
+        <td>
+          ${this.currentUser?.role === "admin" ? `
+            <div style="display: flex; gap: 4px; flex-wrap: wrap;">
+              <button class="btn btn-secondary btn-xs" onclick="app.syncTool('${t.id}')" title="立即重新向目标节点分发">分发</button>
+              <button class="btn btn-secondary btn-xs" onclick="app.openEditToolModal('${t.id}')">编辑</button>
+              <button class="btn btn-danger btn-xs" onclick="app.deleteTool('${t.id}')">删除</button>
+            </div>
+          ` : '-'}
+        </td>
+      `;
+      tbody.appendChild(tr);
+    });
+  },
+
+  openUploadToolModal() {
+    document.getElementById("modal-tool-title").innerText = "📤 上传自定义工具程序";
+    document.getElementById("tool-id").value = "";
+    document.getElementById("tool-name").value = "";
+    document.getElementById("tool-filename").value = "";
+    document.getElementById("tool-filename").removeAttribute("readonly");
+    document.getElementById("tool-desc").value = "";
+    document.getElementById("tool-version").value = "";
+    document.getElementById("tool-target-scope").value = "all";
+    document.getElementById("tool-custom-nodes").value = "";
+    document.getElementById("tool-custom-nodes-group").style.display = "none";
+    document.getElementById("tool-enabled").checked = true;
+
+    const fileInput = document.getElementById("tool-file-input");
+    if (fileInput) fileInput.value = "";
+    const fileNameSpan = document.getElementById("tool-file-selected-name");
+    if (fileNameSpan) fileNameSpan.innerText = "未选择文件";
+    const reqMark = document.getElementById("tool-file-required-mark");
+    if (reqMark) reqMark.style.display = "inline";
+
+    this.openModal("modal-tool-upload");
+  },
+
+  openEditToolModal(id) {
+    const t = (this.tools || []).find(x => x.id === id);
+    if (!t) return;
+
+    document.getElementById("modal-tool-title").innerText = "✏️ 编辑工具程序配置";
+    document.getElementById("tool-id").value = t.id;
+    document.getElementById("tool-name").value = t.name || "";
+    document.getElementById("tool-filename").value = t.filename || "";
+    document.getElementById("tool-filename").setAttribute("readonly", "readonly");
+    document.getElementById("tool-desc").value = t.description || "";
+    document.getElementById("tool-version").value = t.version || "";
+    document.getElementById("tool-target-scope").value = t.target_scope || "all";
+    document.getElementById("tool-custom-nodes").value = (t.target_nodes || []).join(", ");
+    document.getElementById("tool-custom-nodes-group").style.display = t.target_scope === "custom" ? "block" : "none";
+    document.getElementById("tool-enabled").checked = !!t.enabled;
+
+    const fileInput = document.getElementById("tool-file-input");
+    if (fileInput) fileInput.value = "";
+    const fileNameSpan = document.getElementById("tool-file-selected-name");
+    if (fileNameSpan) fileNameSpan.innerText = "已保留原文件 (重新上传将覆盖)";
+    const reqMark = document.getElementById("tool-file-required-mark");
+    if (reqMark) reqMark.style.display = "none";
+
+    this.openModal("modal-tool-upload");
+  },
+
+  onToolScopeChange(val) {
+    const group = document.getElementById("tool-custom-nodes-group");
+    if (group) {
+      group.style.display = val === "custom" ? "block" : "none";
+    }
+  },
+
+  onToolFileSelected(e) {
+    const file = e.target.files && e.target.files[0];
+    const nameSpan = document.getElementById("tool-file-selected-name");
+    if (!file) {
+      if (nameSpan) nameSpan.innerText = "未选择文件";
+      return;
+    }
+    if (nameSpan) {
+      nameSpan.innerText = `${file.name} (${(file.size / 1024).toFixed(1)} KB)`;
+    }
+
+    // 若名称或目标文件名为空，自动以文件名预填充
+    const toolNameInput = document.getElementById("tool-name");
+    const filenameInput = document.getElementById("tool-filename");
+    if (toolNameInput && !toolNameInput.value.trim()) {
+      toolNameInput.value = file.name;
+    }
+    if (filenameInput && !filenameInput.value.trim() && !filenameInput.hasAttribute("readonly")) {
+      filenameInput.value = file.name;
+    }
+  },
+
+  async submitTool() {
+    const id = document.getElementById("tool-id").value;
+    const name = document.getElementById("tool-name").value.trim();
+    const filename = document.getElementById("tool-filename").value.trim();
+    const desc = document.getElementById("tool-desc").value.trim();
+    const version = document.getElementById("tool-version").value.trim();
+    const targetScope = document.getElementById("tool-target-scope").value;
+    const customNodesStr = document.getElementById("tool-custom-nodes").value.trim();
+    const enabled = document.getElementById("tool-enabled").checked;
+    const fileInput = document.getElementById("tool-file-input");
+    const file = fileInput && fileInput.files && fileInput.files[0];
+
+    if (!name) {
+      alert("请输入工具名称");
+      return;
+    }
+    if (!filename) {
+      alert("请输入目标文件名");
+      return;
+    }
+
+    const customNodes = customNodesStr
+      ? customNodesStr.split(",").map(s => s.trim()).filter(Boolean)
+      : [];
+
+    const submitBtn = document.getElementById("btn-submit-tool");
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.innerText = "正在保存并分发...";
+    }
+
+    try {
+      if (!id) {
+        // 新增上传：必须有文件
+        if (!file) {
+          alert("请选择要上传的工具程序文件");
+          if (submitBtn) { submitBtn.disabled = false; submitBtn.innerText = "💾 保存并分发"; }
+          return;
+        }
+
+        const formData = new FormData();
+        formData.append("file", file);
+        formData.append("name", name);
+        formData.append("filename", filename);
+        formData.append("description", desc);
+        formData.append("version", version);
+        formData.append("target_scope", targetScope);
+        formData.append("target_nodes", JSON.stringify(customNodes));
+        formData.append("enabled", String(enabled));
+
+        const res = await this.api("/api/tools", {
+          method: "POST",
+          body: formData,
+        });
+
+        if (!res.ok) {
+          const errText = await res.text();
+          throw new Error(errText || "上传失败");
+        }
+
+        this.closeModal("modal-tool-upload");
+        await this.loadTools();
+        alert("工具程序上传成功，后台正向各节点执行并发分发！");
+      } else {
+        // 编辑：调用 PUT 更新元数据
+        const payload = {
+          name: name,
+          description: desc,
+          version: version,
+          target_scope: targetScope,
+          target_nodes: customNodes,
+          enabled: enabled,
+        };
+
+        const res = await this.api(`/api/tools/${encodeURIComponent(id)}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+
+        if (!res.ok) {
+          const errText = await res.text();
+          throw new Error(errText || "更新失败");
+        }
+
+        this.closeModal("modal-tool-upload");
+        await this.loadTools();
+      }
+    } catch (e) {
+      alert("操作失败: " + e.message);
+    } finally {
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.innerText = "💾 保存并分发";
+      }
+    }
+  },
+
+  async toggleTool(id, state) {
+    try {
+      const res = await this.api(`/api/tools/${encodeURIComponent(id)}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enabled: state }),
+      });
+      if (res.ok) {
+        await this.loadTools();
+      } else {
+        const err = await res.text();
+        alert("操作失败: " + err);
+      }
+    } catch (e) {
+      alert("网络错误: " + e.message);
+    }
+  },
+
+  async deleteTool(id) {
+    const t = (this.tools || []).find(x => x.id === id);
+    const tip = t ? `确定要删除工具程序「${t.name} (${t.filename})」吗？删除后将同时从 Manager 及各 Worker 节点移除该可执行文件！` : "确定要删除该工具程序吗？";
+    if (!confirm(tip)) return;
+
+    try {
+      const res = await this.api(`/api/tools/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
+      if (res.ok) {
+        await this.loadTools();
+      } else {
+        const err = await res.text();
+        alert("删除失败: " + err);
+      }
+    } catch (e) {
+      alert("网络错误: " + e.message);
+    }
+  },
+
+  async syncTool(id) {
+    const t = (this.tools || []).find(x => x.id === id);
+    if (!t) return;
+    try {
+      const res = await this.api(`/api/tools/${encodeURIComponent(id)}/sync`, {
+        method: "POST",
+      });
+      if (res.ok) {
+        alert(`已触发「${t.name}」向所有目标节点的重新分发同步！`);
+        await this.loadTools();
+      } else {
+        const err = await res.text();
+        alert("分发失败: " + err);
+      }
+    } catch (e) {
+      alert("网络错误: " + e.message);
+    }
+  },
+
+  async syncAllTools() {
+    if (!confirm("确定要向所有目标节点触发重新同步所有已启用的工具程序吗？")) return;
+    try {
+      const res = await this.api("/api/tools/sync-all", {
+        method: "POST",
+      });
+      if (res.ok) {
+        const data = await res.json();
+        alert(data.message || "全量重新分发任务已触发！");
+        await this.loadTools();
+      } else {
+        const err = await res.text();
+        alert("触发全量同步失败: " + err);
+      }
+    } catch (e) {
+      alert("网络错误: " + e.message);
+    }
+  },
+
+  showToolSyncDetails(id) {
+    const t = (this.tools || []).find(x => x.id === id);
+    if (!t) return;
+
+    document.getElementById("sync-detail-tool-name").innerText = t.name || "-";
+    document.getElementById("sync-detail-tool-filename").innerText = t.filename || "-";
+
+    const scopeLabels = {
+      all: "全部节点",
+      manager: "仅 Manager",
+      workers: "全部 Worker",
+      custom: "指定 Worker",
+    };
+    const scopeEl = document.getElementById("sync-detail-tool-scope");
+    if (scopeEl) scopeEl.innerText = scopeLabels[t.target_scope] || t.target_scope || "全部节点";
+
+    const btnResync = document.getElementById("btn-resync-single-tool");
+    if (btnResync) {
+      btnResync.onclick = async () => {
+        await app.syncTool(t.id);
+        app.showToolSyncDetails(t.id);
+      };
+    }
+
+    const tbody = document.querySelector("#table-tool-sync-detail tbody");
+    if (!tbody) return;
+    tbody.innerHTML = "";
+
+    const syncMap = t.sync_status || {};
+    const keys = Object.keys(syncMap);
+
+    if (keys.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="6" style="text-align: center; color: var(--text-dim); padding: 14px;">暂无节点同步记录，可点击上方“立即重新分发”触发同步</td></tr>`;
+    } else {
+      keys.forEach(k => {
+        const s = syncMap[k];
+        const tr = document.createElement("tr");
+
+        let statusBadge = "";
+        if (s.status === "synced") {
+          statusBadge = '<span class="badge badge-success">已同步</span>';
+        } else if (s.status === "failed") {
+          statusBadge = '<span class="badge badge-danger">失败</span>';
+        } else {
+          statusBadge = '<span class="badge badge-warning">同步中</span>';
+        }
+
+        const syncedAtStr = s.synced_at ? new Date(s.synced_at).toLocaleString() : "-";
+
+        tr.innerHTML = `
+          <td><strong>${this.escape(s.node_id || k)}</strong></td>
+          <td><span class="badge badge-muted">${this.escape(s.node_role || "-")}</span></td>
+          <td><span style="font-family: monospace; font-size: 11px;">${this.escape(s.node_addr || "-")}</span></td>
+          <td>${statusBadge}</td>
+          <td><span style="font-size: 12px; color: ${s.status === 'failed' ? '#ef4444' : 'var(--text-muted)'};">${this.escape(s.message || "-")}</span></td>
+          <td><span style="font-size: 11px; color: var(--text-dim);">${syncedAtStr}</span></td>
+        `;
+        tbody.appendChild(tr);
+      });
+    }
+
+    this.openModal("modal-tool-sync-detail");
   },
 
   });

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -42,6 +43,12 @@ const (
 	PermAuditView   = "audit:view"   // 查看操作审计日志
 	PermAuditExport = "audit:export" // 导出操作审计日志
 	PermUpgradeView = "upgrade:view" // 查看系统升级历史日志
+
+	// 定制解压脚本管理权限 (仅管理员配置)
+	PermExtractScriptManage = "extract_script:manage" // 管理与配置自定义日志解压脚本
+
+	// 工具程序管理权限 (仅管理员配置)
+	PermToolManage = "tool:manage" // 上传与分发集群自定义工具程序
 )
 
 // PermissionMeta 权限元数据描述
@@ -60,6 +67,8 @@ var AllPermissionMetas = []PermissionMeta{
 	{Key: PermRuleDelete, Label: "删除规则", Group: "规则管理", Description: "删除系统中的故障特征规则"},
 	{Key: PermRuleImport, Label: "导入规则", Group: "规则管理", Description: "批量导入规则文件 (JSON/CSV)"},
 	{Key: PermRuleExport, Label: "导出规则", Group: "规则管理", Description: "导出规则库为标准文件 (JSON/CSV)"},
+	{Key: PermExtractScriptManage, Label: "定制解压脚本", Group: "规则管理", Description: "配置与管理压缩包自定义解压脚本规则 (仅管理员)"},
+	{Key: PermToolManage, Label: "工具程序管理", Group: "规则管理", Description: "上传与分发集群自定义工具程序 (仅管理员)"},
 	{Key: PermArchiveView, Label: "浏览日志", Group: "日志与分析", Description: "在线查看与解包浏览日志归档文件 (包含他人上传日志)"},
 	{Key: PermArchiveUpload, Label: "上传日志", Group: "日志与分析", Description: "上传日志压缩包进行智能诊断"},
 	{Key: PermArchiveDelete, Label: "删除他人日志", Group: "日志与分析", Description: "删除其他成员上传的日志归档包 (用户默认可删除自己上传的日志)"},
@@ -211,6 +220,8 @@ type LogArchive struct {
 	Category        string    `json:"category,omitempty"`          // 解包识别出的系统组件分类 (如 "Generic", "Kubernetes" 等)
 	Remark          string    `json:"remark,omitempty"`            // 备注说明信息
 	CustomMergePrefixes []string `json:"custom_merge_prefixes,omitempty"` // 客户自定义合并字符串前缀
+	AppliedExtractScriptID   string   `json:"applied_extract_script_id,omitempty"`   // 命中的定制解压脚本规则ID (若使用了定制脚本)
+	AppliedExtractScriptName string   `json:"applied_extract_script_name,omitempty"` // 命中的定制解压脚本名称
 	Pinned          bool      `json:"pinned"`                      // 保护锁定标记（锁定后禁止自动生命周期清理）
 	DiagnoseStatus  string    `json:"diagnose_status"`             // pending, running, completed, failed
 	HasReport       bool      `json:"has_report"`                  // 是否已生成就绪诊断报告
@@ -842,6 +853,8 @@ type ArchiveCallbackReq struct {
 	TotalLines     int64            `json:"total_lines"`
 	ExtractPath    string           `json:"extract_path"`
 	Report         *DiagnosisReport `json:"report,omitempty"`
+	AppliedExtractScriptID   string `json:"applied_extract_script_id,omitempty"`
+	AppliedExtractScriptName string `json:"applied_extract_script_name,omitempty"`
 }
 
 // SearchQuery 日志检索请求
@@ -1176,6 +1189,95 @@ func IsSafeSubpath(base, target string) bool {
 		return false
 	}
 	return true
+}
+
+// GetToolsBinDir 返回集群工具程序的可执行存放目录: <dataDir>/tools/bin
+func GetToolsBinDir(dataDir string) string {
+	return filepath.Join(dataDir, "tools", "bin")
+}
+
+var validToolNameRegex = regexp.MustCompile(`^[a-zA-Z0-9_\-\.]+$`)
+
+var reservedToolCommands = map[string]bool{
+	"sudo": true, "su": true, "sh": true, "bash": true,
+	"rm": true, "mv": true, "cp": true, "chmod": true,
+	"chown": true, "systemctl": true, "journalctl": true,
+	"init": true, "reboot": true, "shutdown": true, "passwd": true,
+}
+
+// IsValidToolFileName 校验用户上传工具程序文件名的合法性 (防止路径穿越与系统核心关键指令劫持)
+func IsValidToolFileName(name string) bool {
+	if name == "" || len(name) > 100 {
+		return false
+	}
+	if filepath.Base(name) != name || strings.Contains(name, "..") || strings.Contains(name, "/") || strings.Contains(name, "\\") {
+		return false
+	}
+	if !validToolNameRegex.MatchString(name) {
+		return false
+	}
+	lower := strings.ToLower(name)
+	if reservedToolCommands[lower] {
+		return false
+	}
+	return true
+}
+
+// ExtractScriptRule 压缩包定制解压脚本规则 (仅管理员可配置)
+type ExtractScriptRule struct {
+	ID                string    `json:"id"`
+	Name              string    `json:"name"`              // 规则名称，例如 "Ceph Zstandard 日志解包"
+	ArchivePattern    string    `json:"archive_pattern"`   // 目标压缩包文件名通配符/正则表达式，例如 "(?i).*\.tar\.zst$"
+	Priority          int       `json:"priority"`          // 优先级 (数值越大越优先，默认 10)
+	Interpreter       string    `json:"interpreter"`       // 解释器，如 "/bin/bash", "/usr/bin/python3"
+	ScriptContent     string    `json:"script_content"`    // 脚本源码文本
+	ScriptName        string    `json:"script_name,omitempty"` // 上传原始脚本文件名，如 "unpack_zst.sh"
+	TimeoutSec        int       `json:"timeout_sec"`       // 执行超时时间 (秒)，默认 300
+	Description       string    `json:"description,omitempty"` // 规则说明
+	AutoUnpackNested  bool      `json:"auto_unpack_nested"`  // 是否继续内置嵌套解压 (默认 true)
+	AutoMergePrefixes bool      `json:"auto_merge_prefixes"` // 是否继续内置前缀合并 (默认 true)
+	Enabled           bool      `json:"enabled"`           // 是否启用
+	CreatedAt         time.Time `json:"created_at"`
+	UpdatedAt         time.Time `json:"updated_at"`
+}
+
+// ToolTargetScope 工具程序分发目标范围
+type ToolTargetScope string
+
+const (
+	ToolTargetAll     ToolTargetScope = "all"     // 全部节点 (Manager + 全部活跃 Worker, 默认)
+	ToolTargetManager ToolTargetScope = "manager" // 仅 Manager 管理节点
+	ToolTargetWorkers ToolTargetScope = "workers" // 全部 Worker 节点
+	ToolTargetCustom  ToolTargetScope = "custom"  // 指定具体节点列表
+)
+
+// ToolSyncNodeStatus 单节点分发同步状态
+type ToolSyncNodeStatus struct {
+	NodeID   string    `json:"node_id"`
+	NodeName string    `json:"node_name"`
+	NodeRole string    `json:"node_role"` // manager | worker
+	NodeAddr string    `json:"node_addr"`
+	Status   string    `json:"status"`    // synced | failed | pending | skipped
+	Message  string    `json:"message,omitempty"`
+	SyncedAt time.Time `json:"synced_at"`
+}
+
+// ToolProgram 用户/管理员上传的工具程序元数据模型
+type ToolProgram struct {
+	ID          string                        `json:"id"`                     // 工具唯一ID，如 "tool_zstd"
+	Name        string                        `json:"name"`                   // 工具显示名称，如 "Zstandard 压缩加速 CLI"
+	FileName    string                        `json:"filename"`               // 可执行文件名，如 "zstd" 或 "mytool.sh"
+	FileSize    int64                         `json:"file_size"`              // 文件字节大小
+	FileHash    string                        `json:"file_hash"`              // SHA256 哈希值
+	TargetScope ToolTargetScope               `json:"target_scope"`           // all | manager | workers | custom
+	TargetNodes []string                      `json:"target_nodes,omitempty"` // 当 target_scope 为 custom 时的指定节点ID列表
+	Description string                        `json:"description,omitempty"`  // 用途描述及在脚本中的调用示例
+	Version     string                        `json:"version,omitempty"`      // 工具版本号
+	Enabled     bool                          `json:"enabled"`                // 是否启用 (启用时才注入 PATH)
+	SyncStatus  map[string]ToolSyncNodeStatus `json:"sync_status,omitempty"`  // 各节点同步状态字典
+	CreatedBy   string                        `json:"created_by"`             // 上传者 (管理员用户名)
+	CreatedAt   time.Time                     `json:"created_at"`
+	UpdatedAt   time.Time                     `json:"updated_at"`
 }
 
 // ChartScriptRule 客户自定义时序图表解析脚本规则

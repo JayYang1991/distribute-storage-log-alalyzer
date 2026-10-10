@@ -192,11 +192,16 @@
             ? `<span class="badge badge-warning" style="${isManagerOrOwner ? 'cursor: pointer;' : ''}" onclick="${isManagerOrOwner ? `app.toggleArchivePin('${a.id}', false)` : ''}" title="已锁定保护：免除生命周期超期和磁盘高水位自愈清理。${isManagerOrOwner ? '点击可解除锁定' : ''}">🔒 已保护</span>`
             : `<span class="badge badge-muted" style="${isManagerOrOwner ? 'cursor: pointer;' : ''}" onclick="${isManagerOrOwner ? `app.toggleArchivePin('${a.id}', true)` : ''}" title="未锁定：受保留天数与紧急水位自愈清理管理。${isManagerOrOwner ? '点击可开启保护锁定' : ''}">未保护</span>`;
 
+          const extractScriptBadge = a.applied_extract_script_name
+            ? `<span class="badge badge-info" style="font-size: 10px; margin-top: 2px;" title="使用定制脚本解压: ${this.escape(a.applied_extract_script_name)}">📦 脚本: ${this.escape(a.applied_extract_script_name)}</span>`
+            : "";
+
           tr.innerHTML = `
             <td>
               <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
                 ${pinBadge}
                 <strong>${this.escape(a.filename)}</strong>
+                ${extractScriptBadge}
               </div>
             </td>
             <td>${categoryBadge}</td>
@@ -223,6 +228,7 @@
               ` : ''}
               ${isManagerOrOwner ? `
                 <button class="btn btn-sm ${a.pinned ? 'btn-warning' : 'btn-secondary'}" title="${a.pinned ? '点击解除保护锁定' : '点击开启保护锁定 (免除自动清理)'}" onclick="app.toggleArchivePin('${a.id}', ${!a.pinned})">${a.pinned ? '🔓 解锁' : '🔒 保护'}</button>
+                ${this.currentUser?.role === 'admin' ? `<button class="btn btn-secondary btn-sm" title="使用最新定制解压脚本重新解压归档包" onclick="app.reExtractArchive('${a.id}')">📦 重新解压</button>` : ''}
                 <button class="btn btn-secondary btn-sm" title="根据最新分类规则重新检测当前日志包分类" onclick="app.redetectArchiveCategory('${a.id}')">🔄 重新分类</button>
                 <button class="btn btn-secondary btn-sm" title="修改标签与备注" onclick="app.openEditArchiveMetaModal('${a.id}')">🏷️ 标记</button>
                 <button class="btn btn-danger btn-sm" onclick="app.deleteArchive('${a.id}')">删除</button>
@@ -347,6 +353,28 @@
       this.loadArchives();
     } catch (e) {
       alert(`❌ 重新检测分类网络异常: ${e.message}`);
+    }
+  },
+
+  async reExtractArchive(id) {
+    const a = this.archives.find(item => item.id === id);
+    const fname = a ? a.filename : id;
+    if (!confirm(`确定要使用最新定制解压脚本重新解压归档包 [${fname}] 吗？\n该操作将清除历史解压目录并重新调度解压与分析流水线。`)) return;
+
+    try {
+      const res = await this.api(`/api/archives/${id}/re-extract`, "POST");
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        this.toast(`重新解压调度失败: ${err.error || "未知错误"}`, "error");
+        return;
+      }
+      const data = await res.json();
+      this.toast(`✔ 已重新触发定制解压流水线: ${data.message || '调度成功'}`, "success");
+      this.loadArchives();
+      setTimeout(() => this.loadArchives(), 2000);
+      setTimeout(() => this.loadArchives(), 5000);
+    } catch (e) {
+      this.toast("重新解压调度网络异常: " + e.message, "error");
     }
   },
 

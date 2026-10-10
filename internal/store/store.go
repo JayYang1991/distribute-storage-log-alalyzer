@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -33,6 +34,8 @@ var (
 	bucketDecommissionedNodes = []byte("decommissioned_nodes")
 	bucketPreprocessRules     = []byte("preprocess_rules")
 	bucketChartScripts        = []byte("chart_script_rules")
+	bucketExtractScripts      = []byte("extract_script_rules")
+	bucketTools               = []byte("tool_programs")
 	bucketShares              = []byte("shares")
 	bucketCategories          = []byte("categories")
 	bucketMetaStats           = []byte("meta_stats")
@@ -72,7 +75,7 @@ func NewStore(cfg *config.Config) (*Store, error) {
 
 	// 初始化各 bucket
 	err = db.Update(func(tx *bolt.Tx) error {
-		for _, b := range [][]byte{bucketUsers, bucketNodes, bucketArchives, bucketRules, bucketReports, bucketSettings, bucketAlarms, bucketDecommissionedNodes, bucketPreprocessRules, bucketChartScripts, bucketShares, bucketCategories, bucketMetaStats, bucketConfigProfiles, bucketAuditLogs, bucketUpgradeLogs} {
+		for _, b := range [][]byte{bucketUsers, bucketNodes, bucketArchives, bucketRules, bucketReports, bucketSettings, bucketAlarms, bucketDecommissionedNodes, bucketPreprocessRules, bucketChartScripts, bucketExtractScripts, bucketTools, bucketShares, bucketCategories, bucketMetaStats, bucketConfigProfiles, bucketAuditLogs, bucketUpgradeLogs} {
 			if _, err := tx.CreateBucketIfNotExists(b); err != nil {
 				return err
 			}
@@ -100,6 +103,9 @@ func NewStore(cfg *config.Config) (*Store, error) {
 
 	// 初始化默认时序图表解析脚本
 	_ = s.initDefaultChartScripts()
+
+	// 初始化默认定制解压脚本规则
+	_ = s.initDefaultExtractScripts()
 
 	// 初始化全局归档聚合元数据读模型
 	_ = s.initArchiveStats()
@@ -1544,6 +1550,270 @@ func (s *Store) initDefaultChartScripts() error {
 		_ = s.SaveChartScript(def)
 	}
 	return nil
+}
+
+// ================= 定制解压脚本管理 (仅管理员配置) =================
+
+func (s *Store) SaveExtractScript(rule *model.ExtractScriptRule) error {
+	if rule.ID == "" {
+		rule.ID = fmt.Sprintf("extract_script_%d", time.Now().UnixNano())
+	}
+	if rule.CreatedAt.IsZero() {
+		rule.CreatedAt = time.Now()
+	}
+	if rule.Priority == 0 {
+		rule.Priority = 10
+	}
+	if rule.TimeoutSec <= 0 {
+		rule.TimeoutSec = 300
+	}
+	rule.UpdatedAt = time.Now()
+
+	data, err := json.Marshal(rule)
+	if err != nil {
+		return err
+	}
+
+	return s.update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketExtractScripts)
+		return b.Put([]byte(rule.ID), data)
+	})
+}
+
+func (s *Store) GetExtractScript(id string) (*model.ExtractScriptRule, error) {
+	var r *model.ExtractScriptRule
+	err := s.view(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketExtractScripts)
+		data := b.Get([]byte(id))
+		if data == nil {
+			return errors.New("extract script rule not found")
+		}
+		return json.Unmarshal(data, &r)
+	})
+	return r, err
+}
+
+func (s *Store) ListExtractScripts() ([]*model.ExtractScriptRule, error) {
+	var list []*model.ExtractScriptRule
+	err := s.view(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketExtractScripts)
+		return b.ForEach(func(k, v []byte) error {
+			var r model.ExtractScriptRule
+			if err := json.Unmarshal(v, &r); err == nil {
+				list = append(list, &r)
+			}
+			return nil
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	// 按优先级降序，次按创建时间升序排序
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].Priority != list[j].Priority {
+			return list[i].Priority > list[j].Priority
+		}
+		return list[i].CreatedAt.Before(list[j].CreatedAt)
+	})
+	return list, nil
+}
+
+func (s *Store) DeleteExtractScript(id string) error {
+	return s.update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketExtractScripts)
+		return b.Delete([]byte(id))
+	})
+}
+
+func (s *Store) FindMatchingExtractScript(filename string) (*model.ExtractScriptRule, error) {
+	rules, err := s.ListExtractScripts()
+	if err != nil {
+		return nil, err
+	}
+
+	for _, r := range rules {
+		if !r.Enabled || strings.TrimSpace(r.ArchivePattern) == "" {
+			continue
+		}
+		pattern := strings.TrimSpace(r.ArchivePattern)
+		re, err := regexp.Compile(pattern)
+		if err != nil {
+			// 若非有效正则，尝试通配或大小写不敏感后缀匹配
+			if strings.EqualFold(pattern, filename) || strings.HasSuffix(strings.ToLower(filename), strings.ToLower(pattern)) {
+				return r, nil
+			}
+			continue
+		}
+		if re.MatchString(filename) {
+			return r, nil
+		}
+	}
+	return nil, nil
+}
+
+func (s *Store) initDefaultExtractScripts() error {
+	zstdScript := `#!/bin/bash
+set -e
+# $1: 压缩包路径, $2: 目标解压目录
+ARCHIVE_PATH="$1"
+EXTRACT_DIR="$2"
+
+mkdir -p "$EXTRACT_DIR"
+if command -v zstd &>/dev/null; then
+    tar --zstd -xf "$ARCHIVE_PATH" -C "$EXTRACT_DIR"
+elif command -v unzstd &>/dev/null; then
+    unzstd -c "$ARCHIVE_PATH" | tar -xf - -C "$EXTRACT_DIR"
+else
+    tar -xf "$ARCHIVE_PATH" -C "$EXTRACT_DIR"
+fi
+`
+	tarXzScript := `#!/bin/bash
+set -e
+# $1: 压缩包路径, $2: 目标解压目录
+ARCHIVE_PATH="$1"
+EXTRACT_DIR="$2"
+
+mkdir -p "$EXTRACT_DIR"
+tar -Jxf "$ARCHIVE_PATH" -C "$EXTRACT_DIR"
+`
+
+	defaultZstd := &model.ExtractScriptRule{
+		ID:                "extract_script_zstd_default",
+		Name:              "Zstandard 高速解包 (.tar.zst)",
+		ArchivePattern:    `(?i).*\.(tar\.zst|tzst)$`,
+		Priority:          10,
+		Interpreter:       "/bin/bash",
+		ScriptContent:     zstdScript,
+		ScriptName:        "unpack_zstd.sh",
+		TimeoutSec:        300,
+		Description:       "针对分布式存储 (如 Ceph/RocksDB) 常用 Zstandard 高性能压缩日志包的定制解包脚本",
+		AutoUnpackNested:  true,
+		AutoMergePrefixes: true,
+		Enabled:           true,
+		CreatedAt:         time.Now(),
+		UpdatedAt:         time.Now(),
+	}
+
+	defaultTarXz := &model.ExtractScriptRule{
+		ID:                "extract_script_tar_xz_default",
+		Name:              "XZ 压缩包通用解压 (.tar.xz)",
+		ArchivePattern:    `(?i).*\.(tar\.xz|txz)$`,
+		Priority:          10,
+		Interpreter:       "/bin/bash",
+		ScriptContent:     tarXzScript,
+		ScriptName:        "unpack_tar_xz.sh",
+		TimeoutSec:        300,
+		Description:       "针对高压缩比 .tar.xz / .txz 日志归档包的标准解包脚本",
+		AutoUnpackNested:  true,
+		AutoMergePrefixes: true,
+		Enabled:           true,
+		CreatedAt:         time.Now(),
+		UpdatedAt:         time.Now(),
+	}
+
+	defaults := []*model.ExtractScriptRule{defaultZstd, defaultTarXz}
+
+	existingRules, err := s.ListExtractScripts()
+	if err == nil && len(existingRules) > 0 {
+		return nil
+	}
+
+	for _, def := range defaults {
+		_ = s.SaveExtractScript(def)
+	}
+	return nil
+}
+
+// ================= 工具程序管理 (仅管理员配置) =================
+
+func (s *Store) SaveTool(tool *model.ToolProgram) error {
+	if tool.ID == "" {
+		tool.ID = fmt.Sprintf("tool_%d", time.Now().UnixNano())
+	}
+	if tool.CreatedAt.IsZero() {
+		tool.CreatedAt = time.Now()
+	}
+	tool.UpdatedAt = time.Now()
+
+	data, err := json.Marshal(tool)
+	if err != nil {
+		return err
+	}
+	return s.update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketTools)
+		return b.Put([]byte(tool.ID), data)
+	})
+}
+
+func (s *Store) GetTool(id string) (*model.ToolProgram, error) {
+	var tool *model.ToolProgram
+	err := s.view(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketTools)
+		v := b.Get([]byte(id))
+		if v == nil {
+			return nil
+		}
+		var t model.ToolProgram
+		if err := json.Unmarshal(v, &t); err != nil {
+			return err
+		}
+		tool = &t
+		return nil
+	})
+	return tool, err
+}
+
+func (s *Store) ListTools() ([]*model.ToolProgram, error) {
+	var list []*model.ToolProgram
+	err := s.view(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketTools)
+		c := b.Cursor()
+		for k, v := c.First(); k != nil; k, v = c.Next() {
+			var t model.ToolProgram
+			if err := json.Unmarshal(v, &t); err == nil {
+				list = append(list, &t)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(list, func(i, j int) bool {
+		return list[i].CreatedAt.After(list[j].CreatedAt)
+	})
+	return list, nil
+}
+
+func (s *Store) DeleteTool(id string) error {
+	return s.update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketTools)
+		return b.Delete([]byte(id))
+	})
+}
+
+func (s *Store) UpdateToolSyncStatus(id string, nodeID string, status model.ToolSyncNodeStatus) error {
+	return s.update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketTools)
+		v := b.Get([]byte(id))
+		if v == nil {
+			return fmt.Errorf("tool %s not found", id)
+		}
+		var t model.ToolProgram
+		if err := json.Unmarshal(v, &t); err != nil {
+			return err
+		}
+		if t.SyncStatus == nil {
+			t.SyncStatus = make(map[string]model.ToolSyncNodeStatus)
+		}
+		t.SyncStatus[nodeID] = status
+		t.UpdatedAt = time.Now()
+		data, err := json.Marshal(&t)
+		if err != nil {
+			return err
+		}
+		return b.Put([]byte(id), data)
+	})
 }
 
 // ================= 诊断报告 (冷热分离) =================
