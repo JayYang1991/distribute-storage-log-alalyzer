@@ -300,7 +300,7 @@ func (s *Server) handleClusterArchiveCallback(w http.ResponseWriter, r *http.Req
 		return
 	}
 	token := r.Header.Get("X-Cluster-Token")
-	if token != s.cfg.ClusterToken {
+	if !s.VerifyClusterToken(token) {
 		http.Error(w, "集群通信 Token 验证失败", http.StatusUnauthorized)
 		return
 	}
@@ -1327,6 +1327,11 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "无权重新调度该日志归档包", http.StatusForbidden)
 			return
 		}
+		// 防并发重复重试：若任务已处于解包或分析中，拒绝重复触发
+		if archive.Status == "extracting" || archive.Status == "analyzing" {
+			http.Error(w, "该日志归档包正在解包或分析中，无需重复触发", http.StatusConflict)
+			return
+		}
 		archive.Status = "extracting"
 		archive.ErrorMsg = ""
 		_ = s.store.SaveArchive(archive)
@@ -1391,7 +1396,7 @@ func (s *Server) getArchiveFiles(archive *model.LogArchive) []*model.LogFileItem
 			req.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
 			client := s.controlClient
 			if client == nil {
-				client = http.DefaultClient
+				client = &http.Client{Timeout: 15 * time.Second}
 			}
 			resp, err := client.Do(req)
 			if err == nil {
@@ -1745,7 +1750,11 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		if reqErr == nil {
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
-			resp, err := http.DefaultClient.Do(req)
+			client := s.controlClient
+			if client == nil {
+				client = &http.Client{Timeout: 30 * time.Second}
+			}
+			resp, err := client.Do(req)
 			if err == nil {
 				if resp.StatusCode == http.StatusOK {
 					defer resp.Body.Close()

@@ -220,6 +220,14 @@ func TestManager_HAEndpoints(t *testing.T) {
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/ha/status", nil)
 	server.handleHAStatus(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("handleHAStatus GET without auth should be 401, got: %d", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/ha/status", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	server.handleHAStatus(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Errorf("handleHAStatus GET failed: %d", rec.Code)
 	}
@@ -234,6 +242,14 @@ func TestManager_HAEndpoints(t *testing.T) {
 	// 2. handleHAConfig GET & POST
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/api/ha/config", nil)
+	server.handleHAConfig(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("handleHAConfig GET without auth should be 401, got: %d", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/ha/config", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
 	server.handleHAConfig(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Errorf("handleHAConfig GET failed: %d", rec.Code)
@@ -580,12 +596,28 @@ func TestManager_SystemMaintenanceAndNodes(t *testing.T) {
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/api/cluster/binary", nil)
 	server.handleDownloadBinary(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("handleDownloadBinary without auth should be 401, got: %d", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/cluster/binary", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	server.handleDownloadBinary(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Errorf("handleDownloadBinary failed: %d", rec.Code)
 	}
 
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/api/agent/install.sh", nil)
+	server.handleAgentInstallScript(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("handleAgentInstallScript without auth should be 401, got: %d", rec.Code)
+	}
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/agent/install.sh", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
 	server.handleAgentInstallScript(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "INSTALL_DIR") {
 		t.Errorf("handleAgentInstallScript failed: %d", rec.Code)

@@ -39,8 +39,8 @@ func TestPrintHelp(t *testing.T) {
 }
 
 func TestVersion(t *testing.T) {
-	if Version != "1.0.0" {
-		t.Errorf("expected Version 1.0.0, got %s", Version)
+	if Version != "1.1.1" {
+		t.Errorf("expected Version 1.1.1, got %s", Version)
 	}
 }
 

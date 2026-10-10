@@ -3,8 +3,10 @@ package model
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"path/filepath"
 	"regexp"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -1079,6 +1081,7 @@ type SearchResponse struct {
 	Histogram       []TimeHistogramBucket       `json:"histogram,omitempty"`        // 检索命中事件的时序分布直方图
 	ExtractedTraces []string                    `json:"extracted_traces,omitempty"` // 从检索结果中提取到的 TraceID / RequestID
 	Facets          map[string]map[string]int64 `json:"facets,omitempty"`           // 多维分面统计 (如 level, file)
+	Truncated       bool                        `json:"truncated,omitempty"`        // 检索命中是否触发防 DoS 阈值截断
 	CostMS          int64                       `json:"cost_ms"`
 }
 
@@ -1822,6 +1825,18 @@ type AuditLogFilter struct {
 	EndTime   *time.Time
 	Page      int
 	PageSize  int
+}
+
+// SafeGo 安全运行后台协程，自动捕获并记录 panic，杜绝未捕获恐慌导致整进程崩溃
+func SafeGo(name string, fn func()) {
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("[PANIC RECOVERED] 后台协程 [%s] 发生严重异常: %v\n堆栈跟踪:\n%s", name, r, debug.Stack())
+			}
+		}()
+		fn()
+	}()
 }
 
 

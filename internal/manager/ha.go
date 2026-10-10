@@ -88,9 +88,7 @@ func (h *HAManager) GetStatus() model.HAStatus {
 	var lastSyncTime time.Time
 	var lastSyncBytes int64
 	if h.syncEngine != nil {
-		syncStatus = h.syncEngine.syncStatus
-		lastSyncTime = h.syncEngine.lastSyncTime
-		lastSyncBytes = h.syncEngine.lastSyncBytes
+		syncStatus, lastSyncTime, lastSyncBytes = h.syncEngine.GetStatus()
 	}
 
 	localAddr := fmt.Sprintf("http://%s:%d", h.cfg.AdvertiseIP, h.cfg.Port)
@@ -219,28 +217,48 @@ func (h *HAManager) UpdateConfig(newCfg config.HAConfig) error {
 
 	// 异步探测一次网关连通性
 	if h.cfg.EnableGatewayCheck && h.gatewayIP != "" {
-		go func() {
+		model.SafeGo("ha_gateway_probe", func() {
 			online := CheckGatewayPing(h.gatewayIP, 2*time.Second)
 			h.mu.Lock()
 			h.gatewayOnline = online
 			h.mu.Unlock()
-		}()
+		})
 	}
 
 	// 异步探测一次对端
 	if h.peerURL != "" {
-		go h.probePeer(3)
+		model.SafeGo("ha_peer_probe", func() {
+			h.probePeer(3)
+		})
 	}
 
 	// 如果从 standalone 动态转为 HA 主备模式，且之前未启动循环
 	if oldMode == "standalone" && newMode != "standalone" && ctx != nil {
-		go h.syncEngine.Start(ctx)
-		go h.heartbeatLoop(ctx)
+		h.startLoops(ctx)
 	}
 
 	log.Printf("[HA Manager] 网页动态更新高可用与网关配置成功: 模式=%s, 角色=%s, 网关=%s, 对端=%s, VIP=%s",
 		h.mode, h.role, h.gatewayIP, h.peerURL, h.cfg.VIP)
 	return nil
+}
+
+// startLoops 统一管理并启动心跳与同步循环，避免重复 spawn
+func (h *HAManager) startLoops(parentCtx context.Context) {
+	h.mu.Lock()
+	if h.cancel != nil {
+		h.cancel()
+		h.cancel = nil
+	}
+	loopCtx, cancel := context.WithCancel(parentCtx)
+	h.cancel = cancel
+	h.mu.Unlock()
+
+	model.SafeGo("ha_sync_loop", func() {
+		h.syncEngine.Start(loopCtx)
+	})
+	model.SafeGo("ha_heartbeat_loop", func() {
+		h.heartbeatLoop(loopCtx)
+	})
 }
 
 // Start 启动 HA 心跳探测与数据同步引擎
@@ -261,20 +279,22 @@ func (h *HAManager) Start(ctx context.Context) {
 		h.bindVIP()
 	}
 
-	// 启动数据同步引擎 (在 Standby 模式下定时从 Active 拉取快照)
-	go h.syncEngine.Start(ctx)
-
-	// 启动心跳探测主循环
-	go h.heartbeatLoop(ctx)
+	h.startLoops(ctx)
 }
 
 // heartbeatLoop 定时探测对端健康状态
 func (h *HAManager) heartbeatLoop(ctx context.Context) {
-	interval := time.Duration(h.cfg.HeartbeatIntervalSec) * time.Second
-	if interval <= 0 {
-		interval = 2 * time.Second
+	intervalSec := h.cfg.HeartbeatIntervalSec
+	if intervalSec <= 0 {
+		intervalSec = 2
 	}
-	failoverLimit := h.cfg.FailoverTimeoutSec / h.cfg.HeartbeatIntervalSec
+	interval := time.Duration(intervalSec) * time.Second
+
+	timeoutSec := h.cfg.FailoverTimeoutSec
+	if timeoutSec <= 0 {
+		timeoutSec = 6
+	}
+	failoverLimit := timeoutSec / intervalSec
 	if failoverLimit < 2 {
 		failoverLimit = 3
 	}
@@ -341,14 +361,16 @@ func (h *HAManager) probePeer(failoverLimit int) {
 	h.consecutiveFailures = 0
 
 	// 脑裂保护机制：
-	// 如果本节点原是 primary/active，但重启上线后发现对端已经是 active，自适应降级为 standby！
-	if h.role == "active" && res.Role == "active" && h.mode == "primary" {
-		log.Printf("[HA Manager] 脑裂防护触发：检测到对端 %s 已经是 Active 状态，本节点自适应降级为 Standby", h.peerURL)
+	// 检测到对端已经是 active，本节点也是 active，说明存在双主或脑裂，本节点主动降级让位并同步！
+	if h.role == "active" && res.Role == "active" {
+		log.Printf("[HA Manager] 脑裂防护触发：检测到对端 %s 已经是 Active 状态，本节点自适应降级为 Standby 并释放 VIP", h.peerURL)
 		h.role = "standby"
 		h.releaseVIPLocked()
 		h.mu.Unlock()
 		// 触发立即全量同步
-		go h.syncEngine.TriggerSyncNow()
+		model.SafeGo("ha_split_brain_sync", func() {
+			h.syncEngine.TriggerSyncNow()
+		})
 		return
 	}
 	h.mu.Unlock()
@@ -457,30 +479,48 @@ func (h *HAManager) Switchover() error {
 	}
 
 	if isAct {
-		// 主节点发起倒换：通知备节点晋升，然后自身降级
+		// 主节点发起倒换：先降级自身释放 VIP 并切为 Standby，消除双写窗口
+		if err := h.DemoteToStandby("管理员手动发起主备倒换"); err != nil {
+			return fmt.Errorf("主节点降级失败: %w", err)
+		}
+
+		// 通知对端备节点晋升
 		promoteURL := fmt.Sprintf("%s/api/ha/promote", peerURL)
-		req, _ := http.NewRequest("POST", promoteURL, nil)
+		req, err := http.NewRequest("POST", promoteURL, nil)
+		if err != nil {
+			_ = h.PromoteToActive("构建晋升请求失败，回滚主节点")
+			return fmt.Errorf("构建晋升请求失败: %v", err)
+		}
 		req.Header.Set("X-Cluster-Token", h.cfg.ClusterToken)
 		resp, err := h.client.Do(req)
 		if err != nil || resp.StatusCode != http.StatusOK {
-			return fmt.Errorf("通知对端备节点晋升失败: %v", err)
+			// 对端晋升失败，回滚本机角色
+			_ = h.PromoteToActive("对端晋升失败，回滚主节点")
+			if err != nil {
+				return fmt.Errorf("通知对端备节点晋升失败: %v", err)
+			}
+			return fmt.Errorf("对端备节点晋升响应异常状态码: %d", resp.StatusCode)
 		}
 		resp.Body.Close()
-
-		// 自身降级
-		return h.DemoteToStandby("管理员手动发起主备倒换")
+		return nil
 	} else {
-		// 备节点发起倒换：通知主节点降级，然后自身晋升
+		// 备节点发起倒换：先通知对端主节点降级并释放 VIP
 		demoteURL := fmt.Sprintf("%s/api/ha/demote", peerURL)
-		req, _ := http.NewRequest("POST", demoteURL, nil)
+		req, err := http.NewRequest("POST", demoteURL, nil)
+		if err != nil {
+			return fmt.Errorf("构建降级请求失败: %v", err)
+		}
 		req.Header.Set("X-Cluster-Token", h.cfg.ClusterToken)
 		resp, err := h.client.Do(req)
 		if err != nil || resp.StatusCode != http.StatusOK {
-			return fmt.Errorf("通知对端主节点降级失败: %v", err)
+			if err != nil {
+				return fmt.Errorf("通知对端主节点降级失败: %v", err)
+			}
+			return fmt.Errorf("对端主节点降级响应异常状态码: %d", resp.StatusCode)
 		}
 		resp.Body.Close()
 
-		// 自身晋升
+		// 对端主节点降级成功后，自身晋升为 Active 并绑定 VIP
 		return h.PromoteToActive("管理员手动发起主备倒换")
 	}
 }

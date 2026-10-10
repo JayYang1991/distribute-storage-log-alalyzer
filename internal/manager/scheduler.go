@@ -48,24 +48,28 @@ func (sc *Scheduler) SetClusterToken(token string) {
 
 // DispatchAnalyzeTask 分发归档包解压与规则匹配任务
 func (sc *Scheduler) DispatchAnalyzeTask(archive *model.LogArchive) {
-	go func() {
-		archive.Status = "extracting"
-		_ = sc.store.SaveArchive(archive)
+	if archive == nil {
+		return
+	}
+	arcCopy := *archive
+	model.SafeGo("SchedulerDispatchTask", func() {
+		arcCopy.Status = "extracting"
+		_ = sc.store.SaveArchive(&arcCopy)
 
 		// 选取最适合的 Worker 节点
 		workerNode := sc.pickAvailableWorker()
 
 		ruleList, _ := sc.store.ListRules()
-		archivePath := filepath.Join(sc.store.GetUserArchiveDir(archive.Username), archive.Filename)
-		extractDir := sc.store.GetUserExtractDir(archive.Username, archive.ID)
+		archivePath := filepath.Join(sc.store.GetUserArchiveDir(arcCopy.Username), arcCopy.Filename)
+		extractDir := sc.store.GetUserExtractDir(arcCopy.Username, arcCopy.ID)
 
 		if workerNode != nil {
 			// 分发给远程 Worker
-			log.Printf("[Scheduler] 将任务 %s 分派给业务节点 %s (%s:%d)", archive.ID, workerNode.Name, workerNode.IP, workerNode.Port)
-			archive.AssignedWorker = workerNode.Name
-			_ = sc.store.SaveArchive(archive)
+			log.Printf("[Scheduler] 将任务 %s 分派给业务节点 %s (%s:%d)", arcCopy.ID, workerNode.Name, workerNode.IP, workerNode.Port)
+			arcCopy.AssignedWorker = workerNode.Name
+			_ = sc.store.SaveArchive(&arcCopy)
 
-			err := sc.callRemoteWorkerAnalyze(workerNode, archive, archivePath, extractDir, ruleList)
+			err := sc.callRemoteWorkerAnalyze(workerNode, &arcCopy, archivePath, extractDir, ruleList)
 			if err == nil {
 				return
 			}
@@ -73,8 +77,8 @@ func (sc *Scheduler) DispatchAnalyzeTask(archive *model.LogArchive) {
 		}
 
 		// 本地降级处理或单机模式
-		sc.runLocalAnalyze(archive, archivePath, extractDir, ruleList)
-	}()
+		sc.runLocalAnalyze(&arcCopy, archivePath, extractDir, ruleList)
+	})
 }
 
 func (sc *Scheduler) runLocalAnalyze(archive *model.LogArchive, archivePath, extractDir string, ruleList []*model.Rule) {

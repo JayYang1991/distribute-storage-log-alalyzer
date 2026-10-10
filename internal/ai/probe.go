@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -38,13 +40,38 @@ func TestConnection(ctx context.Context, cfg model.AIConfig) (*TestResult, error
 
 	// 2. 外部大模型接口探测 (Ollama / vLLM / OpenAI 兼容接口)
 	baseURL := strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
-	if !strings.HasPrefix(baseURL, "http://") && !strings.HasPrefix(baseURL, "https://") {
+	parsedURL, err := url.Parse(baseURL)
+	if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") {
 		return &TestResult{
 			Success:   false,
 			LatencyMs: 0,
 			Model:     cfg.Model,
 			Message:   "Base URL 格式无效: 必须以 http:// 或 https:// 开头",
 		}, nil
+	}
+
+	// SSRF 防护：拦截云元数据地址与内网基础设施敏感端口
+	hostname := parsedURL.Hostname()
+	if hostname == "169.254.169.254" || strings.HasPrefix(hostname, "169.254.") {
+		return &TestResult{
+			Success:   false,
+			LatencyMs: 0,
+			Model:     cfg.Model,
+			Message:   "SSRF 安全拦截：禁止向链路本地或云元数据服务 (169.254.x.x) 发送探针请求",
+		}, nil
+	}
+
+	if portStr := parsedURL.Port(); portStr != "" {
+		if p, errP := strconv.Atoi(portStr); errP == nil {
+			if p == 22 || p == 23 || p == 25 || p == 3306 || p == 6379 || p == 2379 || p == 9200 {
+				return &TestResult{
+					Success:   false,
+					LatencyMs: 0,
+					Model:     cfg.Model,
+					Message:   fmt.Sprintf("SSRF 安全拦截：目标端口 %d 为敏感内网基础设施端口，禁止探测", p),
+				}, nil
+			}
+		}
 	}
 
 	modelName := strings.TrimSpace(cfg.Model)
@@ -89,6 +116,9 @@ func TestConnection(ctx context.Context, cfg model.AIConfig) (*TestResult, error
 
 	client := &http.Client{
 		Timeout: probeTimeout,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
 	}
 
 	resp, err := client.Do(req)

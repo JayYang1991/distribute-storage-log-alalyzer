@@ -2,6 +2,7 @@ package manager
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -12,6 +13,7 @@ import (
 
 	"dist-log-analyzer/internal/ai"
 	"dist-log-analyzer/internal/config"
+	"dist-log-analyzer/internal/model"
 	"dist-log-analyzer/internal/rules"
 	"dist-log-analyzer/internal/store"
 )
@@ -121,10 +123,10 @@ func (s *Server) Start(ctx context.Context) error {
 	s.ha.Start(ctx)
 
 	// 启动业务计算节点心跳存活与自动故障告警监控协程
-	go s.startNodeHealthAndAlarmMonitor(ctx)
+	model.SafeGo("NodeHealthAndAlarmMonitor", func() { s.startNodeHealthAndAlarmMonitor(ctx) })
 
 	// 启动登录会话后台过期清理协程 (24h 过期)
-	go s.startSessionCleanup(ctx)
+	model.SafeGo("SessionCleanup", func() { s.startSessionCleanup(ctx) })
 
 	mux := http.NewServeMux()
 
@@ -276,6 +278,8 @@ func (s *Server) Start(ctx context.Context) error {
 		Addr:              addr,
 		Handler:           s.corsMiddleware(s.haStateGuardMiddleware(mux)),
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		MaxHeaderBytes:    1 << 20,
 	}
@@ -283,7 +287,7 @@ func (s *Server) Start(ctx context.Context) error {
 	log.Printf("[Manager] 管理组件控制台已启动: http://%s (广播地址: %s)", addr, s.cfg.AdvertiseIP)
 
 	// 启动后台日志生命周期与磁盘容量自愈巡检协程
-	go s.StartRetentionLoop(ctx)
+	model.SafeGo("RetentionLoop", func() { s.StartRetentionLoop(ctx) })
 
 	go func() {
 		<-ctx.Done()
@@ -298,13 +302,28 @@ func (s *Server) Start(ctx context.Context) error {
 	return nil
 }
 
+// VerifyClusterToken 常数时间比对集群凭证，防时序侧信道攻击
+func (s *Server) VerifyClusterToken(token string) bool {
+	if s.cfg == nil || s.cfg.ClusterToken == "" || token == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(token), []byte(s.cfg.ClusterToken)) == 1
+}
+
 // ================= 中间件与认证辅助 =================
 
 func (s *Server) corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
+		origin := r.Header.Get("Origin")
+		if origin != "" {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Vary", "Origin")
+		} else {
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+		}
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Cluster-Token")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Cluster-Token, X-Share-Token")
+		w.Header().Set("Access-Control-Allow-Credentials", "true")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusOK)
 			return

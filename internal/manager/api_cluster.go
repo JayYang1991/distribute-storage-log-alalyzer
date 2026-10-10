@@ -777,7 +777,7 @@ func (s *Server) handleClusterHeartbeat(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	token := r.Header.Get("X-Cluster-Token")
-	if token != s.cfg.ClusterToken {
+	if !s.VerifyClusterToken(token) {
 		http.Error(w, "集群通信 Token 验证失败", http.StatusUnauthorized)
 		return
 	}
@@ -868,8 +868,19 @@ func (s *Server) handleClusterHeartbeat(w http.ResponseWriter, r *http.Request) 
 	w.WriteHeader(http.StatusOK)
 }
 
-// handleDownloadBinary 供 Worker 节点远程下载的二进制
+// handleDownloadBinary 供 Worker 节点远程下载的二进制 (要求合法 ClusterToken 或管理员会话)
 func (s *Server) handleDownloadBinary(w http.ResponseWriter, r *http.Request) {
+	token := r.Header.Get("X-Cluster-Token")
+	if token == "" {
+		token = r.URL.Query().Get("token")
+	}
+	if !s.VerifyClusterToken(token) {
+		user, err := s.authenticate(r)
+		if err != nil || (user.Role != model.RoleAdmin && user.Role != "admin") {
+			http.Error(w, "未授权访问：请携带有效的集群通信凭证或管理员登录会话", http.StatusUnauthorized)
+			return
+		}
+	}
 	execPath, err := os.Executable()
 	if err != nil {
 		http.Error(w, "Binary not found", http.StatusNotFound)
@@ -878,9 +889,22 @@ func (s *Server) handleDownloadBinary(w http.ResponseWriter, r *http.Request) {
 	http.ServeFile(w, r, execPath)
 }
 
-// handleAgentInstallScript 返回一键安装业务组件的 Shell 脚本
+// handleAgentInstallScript 返回一键安装业务组件的 Shell 脚本 (要求管理员会话或集群凭证)
 func (s *Server) handleAgentInstallScript(w http.ResponseWriter, r *http.Request) {
+	token := r.Header.Get("X-Cluster-Token")
+	if token == "" {
+		token = r.URL.Query().Get("token")
+	}
+	if !s.VerifyClusterToken(token) {
+		user, err := s.authenticate(r)
+		if err != nil || (user.Role != model.RoleAdmin && user.Role != "admin") {
+			http.Error(w, "未授权访问：获取业务组件接入脚本需要管理员身份或集群凭证", http.StatusUnauthorized)
+			return
+		}
+	}
+
 	mgrURL := fmt.Sprintf("http://%s:%d", s.cfg.AdvertiseIP, s.cfg.Port)
+	clusterToken := s.cfg.ClusterToken
 	script := fmt.Sprintf(`#!/usr/bin/env bash
 set -e
 
@@ -918,7 +942,7 @@ INSTALL_DIR="/opt/dist-log-worker"
 mkdir -p "$INSTALL_DIR/bin" "$INSTALL_DIR/data" "$INSTALL_DIR/logs"
 
 echo "[1/3] 正在下载业务组件可执行程序..."
-curl -sSL -o "$INSTALL_DIR/bin/dist-log-analyzer" "%s/api/cluster/binary" || wget -qO "$INSTALL_DIR/bin/dist-log-analyzer" "%s/api/cluster/binary"
+curl -sSL -H "X-Cluster-Token: %s" -o "$INSTALL_DIR/bin/dist-log-analyzer" "%s/api/cluster/binary" || wget --header="X-Cluster-Token: %s" -qO "$INSTALL_DIR/bin/dist-log-analyzer" "%s/api/cluster/binary"
 chmod +x "$INSTALL_DIR/bin/dist-log-analyzer"
 
 echo "[2/3] 配置后台常驻服务并启动..."
@@ -941,7 +965,7 @@ else
     echo ">>> 启动可能出现异常，请查看日志: $INSTALL_DIR/logs/worker.log 或 $INSTALL_LOG"
     exit 1
 fi
-`, mgrURL, mgrURL, mgrURL, s.cfg.ClusterToken)
+`, clusterToken, mgrURL, clusterToken, mgrURL, mgrURL, clusterToken)
 
 	w.Header().Set("Content-Type", "text/x-shellscript")
 	_, _ = w.Write([]byte(script))
@@ -999,7 +1023,7 @@ func (s *Server) handleAlarmReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := r.Header.Get("X-Cluster-Token")
-	if token != s.cfg.ClusterToken {
+	if !s.VerifyClusterToken(token) {
 		http.Error(w, "集群通信凭证无效", http.StatusUnauthorized)
 		return
 	}

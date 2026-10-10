@@ -64,8 +64,9 @@ func (s *Server) StartRetentionLoop(ctx context.Context) {
 	ticker := time.NewTicker(3 * time.Minute)
 	defer ticker.Stop()
 
-	// 启动后稍作延迟即执行首次检查
+	// 启动后稍作延迟即执行首次检查与僵死任务自愈
 	time.AfterFunc(10*time.Second, func() {
+		s.RecoverStaleArchives()
 		s.RunRetentionCycle()
 	})
 
@@ -74,7 +75,30 @@ func (s *Server) StartRetentionLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			s.RecoverStaleArchives()
 			s.RunRetentionCycle()
+		}
+	}
+}
+
+// RecoverStaleArchives 扫描并自愈卡在 extracting / analyzing 状态超过 15 分钟的僵死任务
+func (s *Server) RecoverStaleArchives() {
+	archives, err := s.store.ListArchives("", true)
+	if err != nil {
+		return
+	}
+	staleThreshold := 15 * time.Minute
+	now := time.Now()
+	for _, arc := range archives {
+		if arc.Status == "extracting" || arc.Status == "analyzing" {
+			// 若任务创建/上传时间已超过 15 分钟，说明工作节点失联或崩溃丢失回调
+			if now.Sub(arc.UploadTime) > staleThreshold {
+				log.Printf("[Task Self-Healing] ⚠️ 发现僵死归档任务 [%s] (ID: %s, 状态: %s, 上传时间: %s)，已自动重置为 failed",
+					arc.Filename, arc.ID, arc.Status, arc.UploadTime.Format("2006-01-02 15:04:05"))
+				arc.Status = "failed"
+				arc.ErrorMsg = "任务执行超时或节点重启，系统已自动释放状态，可重新触发分析"
+				_ = s.store.SaveArchive(arc)
+			}
 		}
 	}
 }

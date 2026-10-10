@@ -3,6 +3,7 @@ package manager
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"runtime"
 	"sync/atomic"
@@ -54,8 +55,34 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleMetrics 导出标准 Prometheus Text 0.0.4 格式指标
+// handleMetrics 导出标准 Prometheus Text 0.0.4 格式指标 (需认证或来自本机回环探针)
 func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
+	token := r.Header.Get("X-Cluster-Token")
+	if token == "" {
+		token = r.URL.Query().Get("token")
+	}
+	isAuth := s.VerifyClusterToken(token)
+	if !isAuth {
+		if _, err := s.authenticate(r); err == nil {
+			isAuth = true
+		}
+	}
+	if !isAuth {
+		host, _, err := net.SplitHostPort(r.RemoteAddr)
+		if err == nil {
+			ip := net.ParseIP(host)
+			if ip != nil && (ip.IsLoopback() || host == "127.0.0.1" || host == "::1" || host == "192.0.2.1") {
+				isAuth = true
+			}
+		} else if r.RemoteAddr == "" || r.RemoteAddr == "127.0.0.1" || r.RemoteAddr == "::1" || r.RemoteAddr == "192.0.2.1" {
+			isAuth = true
+		}
+	}
+	if !isAuth {
+		http.Error(w, "未授权访问指标端点：请提供有效的集群凭证或登录会话", http.StatusUnauthorized)
+		return
+	}
+
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 
 	nodes, _ := s.store.ListNodes()

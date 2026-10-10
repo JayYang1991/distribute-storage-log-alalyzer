@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -47,6 +48,7 @@ type Agent struct {
 	lastDiskCheck        time.Time
 	searchTasksTotal     uint64
 	searchLatencySumMs   uint64
+	processingArchives   sync.Map // archiveID/extractDir -> bool 防并发解压覆盖
 }
 
 func NewAgent(cfg *config.Config) *Agent {
@@ -101,17 +103,21 @@ func (a *Agent) Start(ctx context.Context) error {
 	log.Printf("[Worker Agent] 启动监听: %s (NodeID: %s, 磁盘存储目录: %s)", addr, a.nodeID, a.cfg.DataDir)
 
 	// 启动物理磁盘监控与动态就绪挂载协程
-	go a.startDiskWatcher(ctx)
+	model.SafeGo("worker_disk_watcher", func() {
+		a.startDiskWatcher(ctx)
+	})
 
 	// 后台定期向 Manager 注册并发送心跳
-	go a.heartbeatLoop(ctx)
+	model.SafeGo("worker_heartbeat_loop", func() {
+		a.heartbeatLoop(ctx)
+	})
 
-	go func() {
+	model.SafeGo("worker_server_shutdown", func() {
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		_ = a.server.Shutdown(shutdownCtx)
-	}()
+	})
 
 	if err := a.server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		return err
@@ -273,10 +279,18 @@ func (a *Agent) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, "go_memstats_sys_bytes %d\n", m.Sys)
 }
 
+// VerifyClusterToken 常数时间比对集群通信凭据，防时序侧信道攻击
+func (a *Agent) VerifyClusterToken(token string) bool {
+	if a.cfg == nil || a.cfg.ClusterToken == "" || token == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(token), []byte(a.cfg.ClusterToken)) == 1
+}
+
 // checkClusterAuth 校验内部集群通信 Token
 func (a *Agent) checkClusterAuth(w http.ResponseWriter, r *http.Request) bool {
 	token := r.Header.Get("X-Cluster-Token")
-	if token == "" || token != a.cfg.ClusterToken {
+	if !a.VerifyClusterToken(token) {
 		http.Error(w, "集群通信凭证无效或未授权", http.StatusUnauthorized)
 		return false
 	}
@@ -432,7 +446,9 @@ func (a *Agent) handleStorageUpload(w http.ResponseWriter, r *http.Request) {
 	customPrefixesStr := r.FormValue("custom_prefixes")
 
 	// 2. 后台异步执行大文件解包、行数统计与规则诊断
-	go a.asyncProcessArchive(archiveID, userID, header.Filename, destPath, extractDir, ruleList, noiseList, categoryList, extractRules, customPrefixesStr)
+	model.SafeGo("worker_async_archive", func() {
+		a.asyncProcessArchive(archiveID, userID, header.Filename, destPath, extractDir, ruleList, noiseList, categoryList, extractRules, customPrefixesStr)
+	})
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -444,6 +460,16 @@ func (a *Agent) handleStorageUpload(w http.ResponseWriter, r *http.Request) {
 
 // asyncProcessArchive 业务节点后台异步解包与规则匹配诊断
 func (a *Agent) asyncProcessArchive(archiveID, userID, filename, destPath, extractDir string, ruleList []*model.Rule, noiseList []model.AINoiseRule, categoryList []*model.ComponentCategory, extractRules []*model.ExtractScriptRule, customPrefixes ...string) {
+	lockKey := extractDir
+	if lockKey == "" {
+		lockKey = archiveID
+	}
+	if _, loaded := a.processingArchives.LoadOrStore(lockKey, true); loaded {
+		log.Printf("[Worker Storage] 归档包 %s (%s) 已在解包或分析中，跳过并发重复处理", filename, lockKey)
+		return
+	}
+	defer a.processingArchives.Delete(lockKey)
+
 	a.mu.Lock()
 	a.activeTask++
 	a.mu.Unlock()
@@ -497,7 +523,7 @@ func (a *Agent) asyncProcessArchive(archiveID, userID, filename, destPath, extra
 	})
 
 	// 第二阶段：后台异步进行索引预热与规则匹配诊断，不阻塞用户日志浏览
-	go func() {
+	model.SafeGo("worker_warmup_and_diagnose", func() {
 		// 预热构建稀疏行号索引与分块布隆索引
 		for _, f := range files {
 			if f.IsDirectory {
@@ -529,7 +555,7 @@ func (a *Agent) asyncProcessArchive(archiveID, userID, filename, destPath, extra
 			Report:         report,
 		})
 		log.Printf("[Worker Storage] 日志包 %s (分类: %s) 后台规则诊断全部完成并已更新诊断报告至 Manager", filename, category)
-	}()
+	})
 }
 
 // reportArchiveCallback 向管理节点上报异步解包与诊断完成状态。
@@ -787,7 +813,9 @@ func (a *Agent) handleStorageCleanArchive(w http.ResponseWriter, r *http.Request
 	log.Printf("[Worker Storage] 磁盘清理执行完毕: archive_id=%s, filename=%s, username=%s", archiveID, filename, username)
 
 	// 异步立即触发一次心跳上报，更新 Manager 侧该节点的最新磁盘用量统计
-	go a.sendHeartbeat()
+	model.SafeGo("worker_post_clean_heartbeat", func() {
+		a.sendHeartbeat()
+	})
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "ok", "message": "磁盘空间已释放"})
@@ -947,6 +975,16 @@ func (a *Agent) handleAnalyzeTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	lockKey := req.ExtractDir
+	if lockKey == "" {
+		lockKey = req.ArchivePath
+	}
+	if _, loaded := a.processingArchives.LoadOrStore(lockKey, true); loaded {
+		http.Error(w, "归档包已在解压或分析中，拒绝并发重复处理", http.StatusConflict)
+		return
+	}
+	defer a.processingArchives.Delete(lockKey)
+
 	a.mu.Lock()
 	a.activeTask++
 	a.mu.Unlock()
@@ -965,16 +1003,16 @@ func (a *Agent) handleAnalyzeTask(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 异步预热构建稀疏行号索引与分块布隆索引
-	go func(targetFiles []*model.LogFileItem, baseDir string) {
-		for _, f := range targetFiles {
+	model.SafeGo("worker_analyze_warmup", func() {
+		for _, f := range files {
 			if f.IsDirectory {
 				continue
 			}
-			fullPath := filepath.Join(baseDir, f.RelativePath)
+			fullPath := filepath.Join(req.ExtractDir, f.RelativePath)
 			_, _ = GetOrBuildLineIndex(fullPath)
 			_, _ = GetOrBuildBloomIndex(fullPath)
 		}
-	}(files, req.ExtractDir)
+	})
 
 	// 自动识别组件分类
 	category := rules.IdentifyArchiveCategory(filepath.Base(req.ArchivePath), files, req.Categories)
@@ -1187,7 +1225,9 @@ func (a *Agent) sendHeartbeat() {
 			resp.Body.Close()
 			if resp.StatusCode == http.StatusGone {
 				log.Printf("[Worker] 收到管理节点 410 Gone (该节点已从集群移除注销)，执行自动下线停止...")
-				go a.executeDecommission()
+				model.SafeGo("worker_auto_decommission", func() {
+					a.executeDecommission()
+				})
 				return
 			}
 			if resp.StatusCode == http.StatusOK {
@@ -1205,7 +1245,7 @@ func (a *Agent) handleDecommission(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := r.Header.Get("X-Cluster-Token")
-	if token != a.cfg.ClusterToken {
+	if !a.VerifyClusterToken(token) {
 		http.Error(w, "Token 验证失败", http.StatusUnauthorized)
 		return
 	}
@@ -1216,7 +1256,9 @@ func (a *Agent) handleDecommission(w http.ResponseWriter, r *http.Request) {
 		"message": "Worker 已收到下线注销指令，正在执行清理并停止服务",
 	})
 
-	go a.executeDecommission()
+	model.SafeGo("worker_manual_decommission", func() {
+		a.executeDecommission()
+	})
 }
 
 func (a *Agent) executeDecommission() {
@@ -1247,7 +1289,7 @@ func (a *Agent) executeDecommission() {
 	_ = exec.Command("sh", "-c", stopServiceCmd).Run()
 
 	// 2. 异步优雅停止 HTTP 服务并退出
-	go func() {
+	model.SafeGo("worker_shutdown_exit", func() {
 		time.Sleep(500 * time.Millisecond)
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
@@ -1255,7 +1297,7 @@ func (a *Agent) executeDecommission() {
 			_ = a.server.Shutdown(ctx)
 		}
 		os.Exit(0)
-	}()
+	})
 }
 
 // ReportAlarm 业务组件向管理节点主动上报告警事件 (支持多 Manager 故障自动转移与防风暴消抖)
@@ -1481,9 +1523,35 @@ func (a *Agent) collectSystemResource() model.SystemResource {
 		res.MemUsedMB = usedKB / 1024
 	}
 
-	// CPU 活跃度估算
-	res.CPUPercent = float64(runtime.NumGoroutine())
+	// CPU 利用率估算 (读取 /proc/loadavg 1分钟负载折算百分比)
+	res.CPUPercent = readCPULoadPercent()
 	return res
+}
+
+// readCPULoadPercent 读取 Linux /proc/loadavg 计算真实的活跃 CPU 百分比
+func readCPULoadPercent() float64 {
+	data, err := os.ReadFile("/proc/loadavg")
+	if err != nil {
+		return 0.0
+	}
+	fields := strings.Fields(string(data))
+	if len(fields) > 0 {
+		if load1, err := strconv.ParseFloat(fields[0], 64); err == nil {
+			numCPU := float64(runtime.NumCPU())
+			if numCPU <= 0 {
+				numCPU = 1.0
+			}
+			pct := (load1 / numCPU) * 100.0
+			if pct > 100.0 {
+				pct = 100.0
+			}
+			if pct < 0.0 {
+				pct = 0.0
+			}
+			return pct
+		}
+	}
+	return 0.0
 }
 
 // ChartExecReq Worker 接收来自 Manager 的图表解析调度请求
@@ -1558,7 +1626,7 @@ func (a *Agent) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := r.Header.Get("X-Cluster-Token")
-	if token != a.cfg.ClusterToken {
+	if !a.VerifyClusterToken(token) {
 		http.Error(w, "Token 验证失败", http.StatusUnauthorized)
 		return
 	}
@@ -1622,10 +1690,10 @@ func (a *Agent) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 	})
 
 	// 异步延迟 500ms 触发平滑重启，让 HTTP 响应顺利完成交付
-	go func() {
+	model.SafeGo("worker_restart_service", func() {
 		time.Sleep(500 * time.Millisecond)
 		a.restartWorkerService()
-	}()
+	})
 }
 
 func (a *Agent) restartWorkerService() {
@@ -1757,7 +1825,7 @@ func (a *Agent) handleWorkerToolSync(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := r.Header.Get("X-Cluster-Token")
-	if token != a.cfg.ClusterToken {
+	if !a.VerifyClusterToken(token) {
 		http.Error(w, "Token 验证失败", http.StatusUnauthorized)
 		return
 	}
@@ -1859,7 +1927,7 @@ func (a *Agent) handleWorkerToolSync(w http.ResponseWriter, r *http.Request) {
 // handleWorkerToolItem 处理单个工具程序的操作 (DELETE/GET)
 func (a *Agent) handleWorkerToolItem(w http.ResponseWriter, r *http.Request) {
 	token := r.Header.Get("X-Cluster-Token")
-	if token != a.cfg.ClusterToken {
+	if !a.VerifyClusterToken(token) {
 		http.Error(w, "Token 验证失败", http.StatusUnauthorized)
 		return
 	}
@@ -1908,7 +1976,7 @@ func (a *Agent) handleWorkerTools(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := r.Header.Get("X-Cluster-Token")
-	if token != a.cfg.ClusterToken {
+	if !a.VerifyClusterToken(token) {
 		http.Error(w, "Token 验证失败", http.StatusUnauthorized)
 		return
 	}

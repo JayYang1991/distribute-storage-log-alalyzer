@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -141,7 +142,10 @@ func (s *Server) resolveSingleLogFile(ctx context.Context, archive *model.LogArc
 		req.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
 		client := s.httpClient
 		if client == nil {
-			client = http.DefaultClient
+			client = s.controlClient
+		}
+		if client == nil {
+			client = &http.Client{Timeout: 30 * time.Second}
 		}
 		resp, err := client.Do(req)
 		if err != nil {
@@ -1170,6 +1174,22 @@ func (s *Server) handleAIConfigTest(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&testCfg); err != nil {
 		http.Error(w, "参数解析失败: "+err.Error(), http.StatusBadRequest)
 		return
+	}
+
+	// SSRF 防护：非管理员用户禁止任意探测未授权私有内网地址 (仅允许系统配置的端点或用户已保存的配置端点)
+	if currentUser.Role != model.RoleAdmin && currentUser.Role != "admin" {
+		sysCfg := s.aiSvc.GetConfig()
+		effCfg, _ := s.aiSvc.GetEffectiveConfig(currentUser.Username)
+		if testCfg.BaseURL != "" && testCfg.BaseURL != sysCfg.BaseURL && testCfg.BaseURL != effCfg.BaseURL {
+			if u, err := url.Parse(testCfg.BaseURL); err == nil {
+				host := u.Hostname()
+				ip := net.ParseIP(host)
+				if host == "localhost" || host == "127.0.0.1" || (ip != nil && (ip.IsLoopback() || ip.IsPrivate())) {
+					http.Error(w, "权限不足：普通用户禁止探测自定义私有内网大模型服务，请使用系统默认地址或联系管理员", http.StatusForbidden)
+					return
+				}
+			}
+		}
 	}
 
 	// 智能回填脱敏密钥: 若用户前端传过来的 APIKey 包含掩码 ****, 自动使用库中保存的真实未脱敏密钥

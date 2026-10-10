@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"dist-log-analyzer/internal/model"
@@ -169,7 +170,41 @@ func (s *Server) RecordAuditLog(r *http.Request, user *model.User, module, actio
 	}
 }
 
-// ================= 认证接口 =================
+// ================= 认证接口与防爆破限流 =================
+
+var (
+	loginFailuresMu sync.Mutex
+	loginFailures   = make(map[string][]time.Time)
+)
+
+func isLoginLocked(key string) bool {
+	loginFailuresMu.Lock()
+	defer loginFailuresMu.Unlock()
+
+	now := time.Now()
+	cutoff := now.Add(-5 * time.Minute)
+	attempts := loginFailures[key]
+	var recent []time.Time
+	for _, t := range attempts {
+		if t.After(cutoff) {
+			recent = append(recent, t)
+		}
+	}
+	loginFailures[key] = recent
+	return len(recent) >= 5
+}
+
+func recordLoginFailure(key string) {
+	loginFailuresMu.Lock()
+	defer loginFailuresMu.Unlock()
+	loginFailures[key] = append(loginFailures[key], time.Now())
+}
+
+func recordLoginSuccess(key string) {
+	loginFailuresMu.Lock()
+	defer loginFailuresMu.Unlock()
+	delete(loginFailures, key)
+}
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	startTime := time.Now()
@@ -186,14 +221,22 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	lockKey := getClientIP(r) + ":" + req.Username
+	if isLoginLocked(lockKey) {
+		http.Error(w, "登录失败次数过多，该 IP/账号已临时锁定，请 5 分钟后再试", http.StatusTooManyRequests)
+		return
+	}
+
 	user, err := s.store.GetUserByUsername(req.Username)
 	if err != nil || user == nil {
+		recordLoginFailure(lockKey)
 		s.RecordAuditLog(r, nil, "认证授权", "用户登录", req.Username, fmt.Sprintf("用户 %s 登录失败", req.Username), "用户名不存在", "failed", "用户名或密码错误", time.Since(startTime).Milliseconds())
 		http.Error(w, "用户名或密码错误", http.StatusUnauthorized)
 		return
 	}
 
 	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(req.Password)); err != nil {
+		recordLoginFailure(lockKey)
 		s.RecordAuditLog(r, user, "认证授权", "用户登录", req.Username, fmt.Sprintf("用户 %s 登录密码错误", req.Username), "密码校验失败", "failed", "用户名或密码错误", time.Since(startTime).Milliseconds())
 		http.Error(w, "用户名或密码错误", http.StatusUnauthorized)
 		return
@@ -204,6 +247,8 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "该用户已被禁用", http.StatusForbidden)
 		return
 	}
+
+	recordLoginSuccess(lockKey)
 
 	// 生成 Session Token (默认 24 小时过期)
 	b := make([]byte, 24)
@@ -218,12 +263,15 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	})
 
 	// 设置 session_token Cookie，有效期 24 小时
+	isSecure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
 	http.SetCookie(w, &http.Cookie{
 		Name:     "session_token",
 		Value:    token,
 		Path:     "/",
 		MaxAge:   86400,
 		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   isSecure,
 	})
 
 	// 更新使用量

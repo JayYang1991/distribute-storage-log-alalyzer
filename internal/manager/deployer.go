@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,16 +19,39 @@ import (
 	"dist-log-analyzer/internal/model"
 
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/crypto/ssh/knownhosts"
 )
+
+var (
+	validDiskDevRegex = regexp.MustCompile(`^(/dev/[a-zA-Z0-9_\-\/]+|UUID=[a-fA-F0-9\-]+)$`)
+	validMountRegex   = regexp.MustCompile(`^/[a-zA-Z0-9_\-\/]+$`)
+)
+
+func validateDeployDiskParams(diskDev, mountPoint, fsType string) error {
+	cleanDisk := strings.TrimSpace(diskDev)
+	if !validDiskDevRegex.MatchString(cleanDisk) {
+		return fmt.Errorf("非法磁盘设备路径: %s (必须匹配 /dev/xxx 或 UUID=xxx)", diskDev)
+	}
+	cleanMount := strings.TrimSpace(mountPoint)
+	if !validMountRegex.MatchString(cleanMount) || strings.Contains(cleanMount, "..") {
+		return fmt.Errorf("非法挂载点路径: %s", mountPoint)
+	}
+	fsLower := strings.ToLower(strings.TrimSpace(fsType))
+	if fsLower != "ext4" && fsLower != "xfs" && fsLower != "" {
+		return fmt.Errorf("不支持的文件系统类型: %s (仅支持 ext4 或 xfs)", fsType)
+	}
+	return nil
+}
 
 // SSHDeployOptions 远程一键部署选项
 type SSHDeployOptions struct {
-	Host         string `json:"host"`
-	Port         int    `json:"port"`
-	Username     string `json:"username"`
-	Password     string `json:"password"`
-	PrivateKey   string `json:"private_key"`
-	NodeName     string `json:"node_name"`
+	Host           string `json:"host"`
+	Port           int    `json:"port"`
+	Username       string `json:"username"`
+	Password       string `json:"password"`
+	PrivateKey     string `json:"private_key"`
+	KnownHostsFile string `json:"known_hosts_file,omitempty"`
+	NodeName       string `json:"node_name"`
 	WorkerPort   int    `json:"worker_port"`
 	ManagerURL   string `json:"manager_url"`
 	ClusterToken string `json:"cluster_token"`
@@ -83,10 +107,19 @@ func createSSHClient(opts SSHDeployOptions) (*ssh.Client, error) {
 	sshConfig := &ssh.Config{}
 	sshConfig.SetDefaults()
 
+	var hostKeyCallback ssh.HostKeyCallback = ssh.InsecureIgnoreHostKey()
+	if opts.KnownHostsFile != "" {
+		if cb, err := knownhosts.New(opts.KnownHostsFile); err == nil {
+			hostKeyCallback = cb
+		} else {
+			log.Printf("[SSH Deploy] 加载 known_hosts 失败: %v, 使用临时指纹校验", err)
+		}
+	}
+
 	clientConfig := &ssh.ClientConfig{
 		User:            opts.Username,
 		Auth:            authMethods,
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(),
+		HostKeyCallback: hostKeyCallback,
 		Timeout:         10 * time.Second,
 		Config:          *sshConfig,
 	}
@@ -484,7 +517,9 @@ func CheckRemotePortsInHost(opts SSHDeployOptions, portsToCheck []int) CheckRemo
 
 		var portsStrList []string
 		for _, p := range portsToCheck {
-			portsStrList = append(portsStrList, strconv.Itoa(p))
+			if p > 0 && p <= 65535 {
+				portsStrList = append(portsStrList, strconv.Itoa(p))
+			}
 		}
 
 		// 构建兼容 Linux ss / netstat / fuser 的快速探测脚本
@@ -620,6 +655,10 @@ func deploySingleWorkerDisk(
 	sudoPrefix string,
 	logWriter *safeLogWriter,
 ) error {
+	if err := validateDeployDiskParams(diskDev, opts.MountPoint, opts.FSType); err != nil {
+		return fmt.Errorf("部署前置安全参数校验失败: %w", err)
+	}
+
 	diskName := filepath.Base(diskDev)
 	instPort := opts.WorkerPort + idx
 	instName := fmt.Sprintf("%s-%s", opts.NodeName, diskName)

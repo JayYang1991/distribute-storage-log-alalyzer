@@ -1,7 +1,9 @@
 package manager
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"crypto/md5"
 	"encoding/json"
 	"fmt"
@@ -12,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,6 +30,13 @@ func (s *Server) handleHAStatus(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	token := r.Header.Get("X-Cluster-Token")
+	if !s.VerifyClusterToken(token) {
+		if _, err := s.authenticate(r); err != nil {
+			http.Error(w, "未授权访问", http.StatusUnauthorized)
+			return
+		}
+	}
 	status := s.ha.GetStatus()
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(status)
@@ -35,6 +45,13 @@ func (s *Server) handleHAStatus(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleHAConfig(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
+		token := r.Header.Get("X-Cluster-Token")
+		if !s.VerifyClusterToken(token) {
+			if _, err := s.authenticate(r); err != nil {
+				http.Error(w, "未授权访问", http.StatusUnauthorized)
+				return
+			}
+		}
 		cfg := s.ha.GetConfig()
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(cfg)
@@ -80,7 +97,7 @@ func (s *Server) handleHAHeartbeat(w http.ResponseWriter, r *http.Request) {
 	}
 	// 验证集群通信 Token
 	token := r.Header.Get("X-Cluster-Token")
-	if token != s.cfg.ClusterToken {
+	if !s.VerifyClusterToken(token) {
 		http.Error(w, "Unauthorized cluster token", http.StatusUnauthorized)
 		return
 	}
@@ -101,7 +118,7 @@ func (s *Server) handleHASnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := r.Header.Get("X-Cluster-Token")
-	if token != s.cfg.ClusterToken {
+	if !s.VerifyClusterToken(token) {
 		http.Error(w, "Unauthorized cluster token", http.StatusUnauthorized)
 		return
 	}
@@ -163,7 +180,7 @@ func (s *Server) handleHAPromote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := r.Header.Get("X-Cluster-Token")
-	if token != s.cfg.ClusterToken {
+	if !s.VerifyClusterToken(token) {
 		http.Error(w, "Unauthorized cluster token", http.StatusUnauthorized)
 		return
 	}
@@ -182,7 +199,7 @@ func (s *Server) handleHADemote(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := r.Header.Get("X-Cluster-Token")
-	if token != s.cfg.ClusterToken {
+	if !s.VerifyClusterToken(token) {
 		http.Error(w, "Unauthorized cluster token", http.StatusUnauthorized)
 		return
 	}
@@ -553,6 +570,10 @@ func (s *Server) handleAuditLogs(w http.ResponseWriter, r *http.Request) {
 
 // handleAuditModules 返回审计模块与常见动作字典供前端过滤
 func (s *Server) handleAuditModules(w http.ResponseWriter, r *http.Request) {
+	if _, err := s.authenticate(r); err != nil {
+		http.Error(w, "未授权访问", http.StatusUnauthorized)
+		return
+	}
 	modules := []map[string]interface{}{
 		{"name": "用户管理", "actions": []string{"创建用户", "修改用户", "删除用户", "修改密码"}},
 		{"name": "故障规则", "actions": []string{"新增规则", "修改规则", "删除规则", "批量导入规则", "重置预设规则"}},
@@ -811,17 +832,60 @@ func extractUpgradeBinary(tempDir, filename string, reader io.Reader) (string, e
 
 	var targetBin string
 	if strings.HasSuffix(filename, ".tar.gz") || strings.HasSuffix(filename, ".tgz") {
-		cmd := exec.Command("tar", "-zxvf", pkgPath, "-C", tempDir)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return "", fmt.Errorf("解包安装包失败: %v, 输出: %s", err, string(out))
+		f, err := os.Open(pkgPath)
+		if err != nil {
+			return "", fmt.Errorf("打开升级安装包失败: %w", err)
 		}
-		// 递归遍历解压目录，定位 dist-log-analyzer 二进制程序
-		_ = filepath.WalkDir(tempDir, func(path string, d os.DirEntry, walkErr error) error {
-			if walkErr == nil && !d.IsDir() && d.Name() == "dist-log-analyzer" {
-				targetBin = path
+		defer f.Close()
+
+		gzr, err := gzip.NewReader(f)
+		if err != nil {
+			return "", fmt.Errorf("解析 gzip 压缩流失败: %w", err)
+		}
+		defer gzr.Close()
+
+		tr := tar.NewReader(gzr)
+		cleanTempDir := filepath.Clean(tempDir) + string(os.PathSeparator)
+
+		for {
+			header, err := tr.Next()
+			if err == io.EOF {
+				break
 			}
-			return nil
-		})
+			if err != nil {
+				return "", fmt.Errorf("解包 tar 失败: %w", err)
+			}
+
+			target := filepath.Join(tempDir, header.Name)
+			cleanTarget := filepath.Clean(target)
+			if !strings.HasPrefix(cleanTarget, cleanTempDir) && cleanTarget != filepath.Clean(tempDir) {
+				return "", fmt.Errorf("Zip-Slip 路径安全拦截：检测到非法跨目录越界路径: %s", header.Name)
+			}
+
+			switch header.Typeflag {
+			case tar.TypeDir:
+				if err := os.MkdirAll(cleanTarget, 0755); err != nil {
+					return "", err
+				}
+			case tar.TypeReg:
+				if err := os.MkdirAll(filepath.Dir(cleanTarget), 0755); err != nil {
+					return "", err
+				}
+				destFile, err := os.OpenFile(cleanTarget, os.O_CREATE|os.O_RDWR|os.O_TRUNC, header.FileInfo().Mode())
+				if err != nil {
+					return "", err
+				}
+				if _, err := io.Copy(destFile, tr); err != nil {
+					_ = destFile.Close()
+					return "", err
+				}
+				_ = destFile.Close()
+
+				if header.Name == "dist-log-analyzer" || filepath.Base(header.Name) == "dist-log-analyzer" {
+					targetBin = cleanTarget
+				}
+			}
+		}
 	} else {
 		targetBin = pkgPath
 	}
@@ -831,6 +895,21 @@ func extractUpgradeBinary(tempDir, filename string, reader io.Reader) (string, e
 	}
 
 	_ = os.Chmod(targetBin, 0755)
+
+	// 校验二进制是否为合法可执行文件 (Linux 下验证 ELF 4 字节魔数或合规可执行脚本)
+	if runtime.GOOS == "linux" {
+		binF, err := os.Open(targetBin)
+		if err == nil {
+			magic := make([]byte, 4)
+			n, _ := binF.Read(magic)
+			_ = binF.Close()
+			isELF := n >= 4 && bytes.Equal(magic, []byte{0x7f, 'E', 'L', 'F'})
+			isShebang := n >= 2 && bytes.Equal(magic[:2], []byte("#!"))
+			if !isELF && !isShebang {
+				return "", fmt.Errorf("新版本程序文件非法：未通过 Linux 可执行文件格式校验")
+			}
+		}
+	}
 
 	// 执行架构兼容性与执行探针自检
 	testCmd := exec.Command(targetBin, "--help")

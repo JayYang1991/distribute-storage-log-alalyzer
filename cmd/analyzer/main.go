@@ -20,7 +20,7 @@ import (
 	"dist-log-analyzer/internal/worker"
 )
 
-var Version = "1.0.0"
+var Version = "1.1.1"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -179,7 +179,10 @@ func runManagerWithContext(ctx context.Context, args []string) error {
 		fmt.Printf(" 专用数据磁盘: %s (挂载点: %s, 文件系统: %s)\n", cfg.DiskDev, cfg.MountPoint, cfg.FSType)
 	}
 	fmt.Printf(" 本机数据存储隔离目录: %s\n", cfg.DataDir)
-	fmt.Printf(" 默认管理员初始账号: %s / %s\n", cfg.InitialAdmin.Username, cfg.InitialAdmin.Password)
+	fmt.Printf(" 默认管理员初始账号: %s\n", cfg.InitialAdmin.Username)
+	if cfg.InitialAdmin.Password == "admin123" {
+		fmt.Println(" ⚠️  [安全警告] 当前使用默认初始密码 admin123，生产环境请立即登录系统修改！")
+	}
 	fmt.Println("==================================================================")
 
 	return server.Start(ctx)

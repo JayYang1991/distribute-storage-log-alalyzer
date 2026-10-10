@@ -266,11 +266,13 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 		workerCount = 1
 	}
 
+	const defaultMaxSearchHitCap = 50000
 	var (
 		mu             sync.Mutex
 		allMatchedHits []model.SearchHit
 		fileSummaryMap = make(map[string]*model.SearchFileSummary)
 		wg             sync.WaitGroup
+		isTruncated    bool
 	)
 
 	// 启动 Worker 池并发消费任务
@@ -282,7 +284,7 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 				if searchCtx.Err() != nil {
 					return
 				}
-				allocHits := 0 // 0 代表无上限全量检索，100% 完整扫描全包日志
+				allocHits := 0 // 0 代表单文件无硬编码截断，由外层 defaultMaxSearchHitCap 统一熔断保护
 				var hits []model.SearchHit
 				fi, statErr := os.Stat(t.fullPath)
 				if statErr == nil && fi.Size() >= largeFileParallelThreshold {
@@ -298,7 +300,19 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 						TotalHits: int64(len(hits)),
 						MaxLevel:  findMaxLevel(hits),
 					}
-					allMatchedHits = append(allMatchedHits, hits...)
+					if len(allMatchedHits) < defaultMaxSearchHitCap {
+						remaining := defaultMaxSearchHitCap - len(allMatchedHits)
+						if len(hits) > remaining {
+							allMatchedHits = append(allMatchedHits, hits[:remaining]...)
+							isTruncated = true
+							cancelSearch() // 触发防 DoS 阈值截断，快速释放并发工作协程
+						} else {
+							allMatchedHits = append(allMatchedHits, hits...)
+						}
+					} else {
+						isTruncated = true
+						cancelSearch()
+					}
 					mu.Unlock()
 				}
 			}
@@ -350,6 +364,7 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 	resp.Histogram = hist
 	resp.ExtractedTraces = traces
 	resp.Facets = facets
+	resp.Truncated = isTruncated
 
 	// 进行分页切片
 	offset := (resp.Page - 1) * resp.PageSize
