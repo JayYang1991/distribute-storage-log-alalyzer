@@ -1244,6 +1244,35 @@ type ExtractScriptRule struct {
 	UpdatedAt         time.Time `json:"updated_at"`
 }
 
+// ExtractScriptExecRecord 记录每次自定义解压脚本运行的审计与排障细节
+type ExtractScriptExecRecord struct {
+	ID          string    `json:"id"`
+	ArchiveID   string    `json:"archive_id"`
+	ScriptID    string    `json:"script_id"`
+	ScriptName  string    `json:"script_name"`
+	TargetFile  string    `json:"target_file"`
+	Interpreter string    `json:"interpreter"`
+	Command     string    `json:"command"`
+	StartTime   time.Time `json:"start_time"`
+	EndTime     time.Time `json:"end_time"`
+	DurationMs  int64     `json:"duration_ms"`
+	ExitCode    int       `json:"exit_code"`
+	Status      string    `json:"status"` // "success", "failed", "timeout"
+	Stdout      string    `json:"stdout"`
+	Stderr      string    `json:"stderr"`
+	ErrorMsg    string    `json:"error_msg,omitempty"`
+	SecurityOK  bool      `json:"security_ok"`
+}
+
+// ArchiveExtractLogResponse 返回归档包解压综合运行记录与流水线日志
+type ArchiveExtractLogResponse struct {
+	ArchiveID     string                     `json:"archive_id"`
+	Filename      string                     `json:"filename"`
+	Status        string                     `json:"status"`
+	ExtractLog    string                     `json:"extract_log"`
+	ScriptRecords []*ExtractScriptExecRecord `json:"script_records,omitempty"`
+}
+
 // ToolTargetScope 工具程序分发目标范围
 type ToolTargetScope string
 

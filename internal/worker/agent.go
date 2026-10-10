@@ -82,6 +82,7 @@ func (a *Agent) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/worker/storage/download-file", a.handleStorageDownloadFile)
 	mux.HandleFunc("/api/worker/storage/download-archive", a.handleStorageDownloadArchive)
 	mux.HandleFunc("/api/worker/storage/clean-archive", a.handleStorageCleanArchive)
+	mux.HandleFunc("/api/worker/storage/extract-logs", a.handleStorageExtractLogs)
 	mux.HandleFunc("/api/worker/storage/files", a.handleStorageFiles)
 	mux.HandleFunc("/api/worker/storage/tree-nodes", a.handleStorageTreeNodes)
 	mux.HandleFunc("/api/worker/chart/execute", a.handleChartExecute)
@@ -448,7 +449,7 @@ func (a *Agent) handleStorageUpload(w http.ResponseWriter, r *http.Request) {
 
 	// 2. 后台异步执行大文件解包、行数统计与规则诊断
 	model.SafeGo("worker_async_archive", func() {
-		a.asyncProcessArchive(archiveID, userID, header.Filename, destPath, extractDir, ruleList, noiseList, categoryList, extractRules, customPrefixesStr)
+		a.asyncProcessArchive(archiveID, userID, username, header.Filename, destPath, extractDir, ruleList, noiseList, categoryList, extractRules, customPrefixesStr)
 	})
 
 	w.Header().Set("Content-Type", "application/json")
@@ -460,7 +461,7 @@ func (a *Agent) handleStorageUpload(w http.ResponseWriter, r *http.Request) {
 }
 
 // asyncProcessArchive 业务节点后台异步解包与规则匹配诊断
-func (a *Agent) asyncProcessArchive(archiveID, userID, filename, destPath, extractDir string, ruleList []*model.Rule, noiseList []model.AINoiseRule, categoryList []*model.ComponentCategory, extractRules []*model.ExtractScriptRule, customPrefixes ...string) {
+func (a *Agent) asyncProcessArchive(archiveID, userID, username, filename, destPath, extractDir string, ruleList []*model.Rule, noiseList []model.AINoiseRule, categoryList []*model.ComponentCategory, extractRules []*model.ExtractScriptRule, customPrefixes ...string) {
 	lockKey := extractDir
 	if lockKey == "" {
 		lockKey = archiveID
@@ -481,8 +482,11 @@ func (a *Agent) asyncProcessArchive(archiveID, userID, filename, destPath, extra
 		a.mu.Unlock()
 	}()
 
+	logger := NewExtractProcessLogger(a.cfg.DataDir, username, archiveID)
+	logger.StartSection("日志包上传成功，后台启动异步解包与规则诊断")
+
 	log.Printf("[Worker Storage] 后台开始异步解包: %s -> %s", filename, extractDir)
-	files, totalLines, appliedRule, err := ExtractArchiveWithCustomRules(destPath, extractDir, extractRules, customPrefixes...)
+	files, totalLines, appliedRule, err := ExtractArchiveWithCustomRulesAndLogger(destPath, extractDir, extractRules, logger, customPrefixes...)
 	if err != nil {
 		errMsg := err.Error()
 		if strings.Contains(strings.ToLower(errMsg), "no space left on device") {
@@ -793,6 +797,7 @@ func (a *Agent) handleStorageCleanArchive(w http.ResponseWriter, r *http.Request
 			if model.IsSafeSubpath(a.cfg.DataDir, extractDir) {
 				_ = os.RemoveAll(extractDir)
 			}
+			_ = RemoveExtractLogs(a.cfg.DataDir, username, archiveID)
 		}
 	}
 
@@ -820,6 +825,32 @@ func (a *Agent) handleStorageCleanArchive(w http.ResponseWriter, r *http.Request
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "ok", "message": "磁盘空间已释放"})
+}
+
+// handleStorageExtractLogs 读取归档包解压流水线日志与自定义解压脚本执行审计记录
+func (a *Agent) handleStorageExtractLogs(w http.ResponseWriter, r *http.Request) {
+	if !a.checkClusterAuth(w, r) {
+		return
+	}
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	username := r.URL.Query().Get("username")
+	archiveID := r.URL.Query().Get("archive_id")
+	if username == "" || archiveID == "" {
+		http.Error(w, "缺少必要参数 username 或 archive_id", http.StatusBadRequest)
+		return
+	}
+
+	processLog, scriptRecords, _ := ReadExtractLogs(a.cfg.DataDir, username, archiveID)
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(model.ArchiveExtractLogResponse{
+		ArchiveID:     archiveID,
+		ExtractLog:    processLog,
+		ScriptRecords: scriptRecords,
+	})
 }
 
 // handleStorageFiles 读取指定解压目录的文件树
@@ -1047,10 +1078,30 @@ func (a *Agent) handleAnalyzeTask(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	log.Printf("[Worker] 开始解压并分析归档包: %s -> %s", archivePath, extractDir)
-	files, totalLines, appliedRule, err := ExtractArchiveWithCustomRules(archivePath, extractDir, req.ExtractRules, req.CustomMergePrefixes...)
+	var extractLogger *ExtractProcessLogger
+	if req.ArchiveID != "" && a.cfg.DataDir != "" {
+		logUser := username
+		if logUser == "" {
+			logUser = req.UserID
+		}
+		if logUser == "" {
+			logUser = "default"
+		}
+		extractLogger = NewExtractProcessLogger(a.cfg.DataDir, logUser, req.ArchiveID)
+		extractLogger.StartSection("调度重新解包分析流水线")
+		extractLogger.Info("开始执行解包分析任务: archiveID=%s, filename=%s", req.ArchiveID, filename)
+	}
+
+	files, totalLines, appliedRule, err := ExtractArchiveWithCustomRulesAndLogger(archivePath, extractDir, req.ExtractRules, extractLogger, req.CustomMergePrefixes...)
 	if err != nil {
+		if extractLogger != nil {
+			extractLogger.Error("解压缩执行失败: %v", err)
+		}
 		http.Error(w, fmt.Sprintf("解压失败: %v", err), http.StatusInternalServerError)
 		return
+	}
+	if extractLogger != nil {
+		extractLogger.Success("解压流程完成，进入规则诊断阶段 (提取文件数: %d, 总有效行数: %d)", len(files), totalLines)
 	}
 
 	// 异步预热构建稀疏行号索引与分块布隆索引

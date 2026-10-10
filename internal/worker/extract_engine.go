@@ -85,8 +85,13 @@ func FindMatchingExtractRule(filename string, rules []*model.ExtractScriptRule) 
 	return nil
 }
 
-// ExecuteCustomExtractScript 在受控安全沙箱中执行定制解压脚本
+// ExecuteCustomExtractScript 在受控安全沙箱中执行定制解压脚本 (向后兼容)
 func ExecuteCustomExtractScript(ctx context.Context, rule *model.ExtractScriptRule, archivePath, extractDir, archiveID string) error {
+	return ExecuteCustomExtractScriptWithLogger(ctx, rule, archivePath, extractDir, archiveID, nil)
+}
+
+// ExecuteCustomExtractScriptWithLogger 在受控安全沙箱中执行定制解压脚本并记录执行审计
+func ExecuteCustomExtractScriptWithLogger(ctx context.Context, rule *model.ExtractScriptRule, archivePath, extractDir, archiveID string, logger *ExtractProcessLogger) error {
 	if rule == nil {
 		return errors.New("extract script rule is nil")
 	}
@@ -221,19 +226,61 @@ func ExecuteCustomExtractScript(ctx context.Context, rule *model.ExtractScriptRu
 	cmd.Stderr = &stderrBuf
 
 	log.Printf("[ExtractEngine] 启动定制解压脚本 [%s] (解释器: %s, 目标: %s)", rule.Name, interpreter, extractDir)
+	if logger != nil {
+		logger.Infof("[CustomScript] 启动定制解压脚本 [%s] (解释器: %s, 目标包: %s)", rule.Name, interpreter, filepath.Base(archivePath))
+	}
 
-	if err := cmd.Run(); err != nil {
+	startTime := time.Now()
+	runErr := cmd.Run()
+	endTime := time.Now()
+	durationMs := endTime.Sub(startTime).Milliseconds()
+
+	exitCode := 0
+	if cmd.ProcessState != nil {
+		exitCode = cmd.ProcessState.ExitCode()
+	}
+
+	stdoutStr := stdoutBuf.String()
+	stderrStr := stderrBuf.String()
+
+	rec := &model.ExtractScriptExecRecord{
+		ID:          fmt.Sprintf("run_%d", time.Now().UnixNano()),
+		ArchiveID:   archiveID,
+		ScriptID:    rule.ID,
+		ScriptName:  rule.Name,
+		TargetFile:  filepath.Base(archivePath),
+		Interpreter: interpreter,
+		Command:     fmt.Sprintf("%s %s %s %s", interpreter, tmpScript, archivePath, extractDir),
+		StartTime:   startTime,
+		EndTime:     endTime,
+		DurationMs:  durationMs,
+		ExitCode:    exitCode,
+		Status:      "success",
+		Stdout:      stdoutStr,
+		Stderr:      stderrStr,
+		SecurityOK:  true,
+	}
+
+	if runErr != nil {
 		if execCtx.Err() == context.DeadlineExceeded {
-			return fmt.Errorf("定制解压脚本执行超时 (超过 %v)", timeout)
+			rec.Status = "timeout"
+			rec.ErrorMsg = fmt.Sprintf("定制解压脚本执行超时 (超过 %v)", timeout)
+		} else {
+			rec.Status = "failed"
+			errMsg := strings.TrimSpace(stderrStr)
+			if errMsg == "" {
+				errMsg = strings.TrimSpace(stdoutStr)
+			}
+			if errMsg == "" {
+				errMsg = runErr.Error()
+			}
+			rec.ErrorMsg = fmt.Sprintf("定制解压脚本执行失败 (退出码: %d): %s", exitCode, errMsg)
 		}
-		errMsg := strings.TrimSpace(stderrBuf.String())
-		if errMsg == "" {
-			errMsg = strings.TrimSpace(stdoutBuf.String())
+		if logger != nil {
+			logger.RecordScriptRun(rec)
+			logger.Errorf("[CustomScript] 脚本 [%s] 执行失败: %s (耗时: %dms, 退出码: %d)", rule.Name, rec.ErrorMsg, durationMs, exitCode)
 		}
-		if errMsg == "" {
-			errMsg = err.Error()
-		}
-		return fmt.Errorf("定制解压脚本执行失败: %s", errMsg)
+		return errors.New(rec.ErrorMsg)
 	}
 
 	// 6. 解压后产物安全性遍历审查 (Zip-Slip 相对路径穿越与软链接逃逸拦截)
@@ -277,9 +324,21 @@ func ExecuteCustomExtractScript(ctx context.Context, rule *model.ExtractScriptRu
 	})
 
 	if traversalErr != nil {
+		rec.SecurityOK = false
+		rec.Status = "failed"
+		rec.ErrorMsg = traversalErr.Error()
+		if logger != nil {
+			logger.RecordScriptRun(rec)
+			logger.Errorf("[CustomScript] 脚本 [%s] 产物安全拦截: %v", rule.Name, traversalErr)
+		}
 		// 触发安全熔断：清理可能越界的文件并报错
 		log.Printf("[ExtractEngine] 严重安全拦截: %v", traversalErr)
 		return traversalErr
+	}
+
+	if logger != nil {
+		logger.RecordScriptRun(rec)
+		logger.Successf("[CustomScript] 脚本 [%s] 执行成功 (耗时: %dms, 退出码: 0)", rule.Name, durationMs)
 	}
 
 	return nil

@@ -183,6 +183,11 @@ func (s *Store) DeleteArchive(id, username string, isAdmin bool) error {
 		_ = os.Remove(archiveFile)
 	}
 
+	// 清理归档解压流水线与脚本审计日志
+	if a.Username != "" && id != "" {
+		_ = os.RemoveAll(filepath.Join(s.dataDir, "users", a.Username, "logs", id))
+	}
+
 	// 2. 删除关联的诊断报告
 	_ = s.DeleteReport(id)
 

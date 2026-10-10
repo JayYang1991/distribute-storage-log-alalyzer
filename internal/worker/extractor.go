@@ -869,6 +869,10 @@ func unpackNestedArchives(targetDir string, lineMap map[string]int64, customPref
 }
 
 func unpackNestedArchivesWithRules(targetDir string, lineMap map[string]int64, extractRules []*model.ExtractScriptRule, customPrefixes ...string) {
+	unpackNestedArchivesWithRulesAndLogger(targetDir, lineMap, extractRules, nil, customPrefixes...)
+}
+
+func unpackNestedArchivesWithRulesAndLogger(targetDir string, lineMap map[string]int64, extractRules []*model.ExtractScriptRule, logger *ExtractProcessLogger, customPrefixes ...string) {
 	cleanCustomPrefixes := cleanPrefixList(customPrefixes)
 	compiledCustomRules := compileCustomRules(cleanCustomPrefixes)
 	const maxDepth = 15
@@ -1012,7 +1016,10 @@ func unpackNestedArchivesWithRules(targetDir string, lineMap map[string]int64, e
 							}
 							var extractErr error
 							if matchedRule != nil {
-								extractErr = ExecuteCustomExtractScript(context.Background(), matchedRule, archPath, tmpDir, "nested")
+								if logger != nil {
+									logger.Infof("[NESTED] 嵌套子包命中定制脚本 [%s]: %s", matchedRule.Name, filepath.Base(archPath))
+								}
+								extractErr = ExecuteCustomExtractScriptWithLogger(context.Background(), matchedRule, archPath, tmpDir, "nested", logger)
 							} else {
 								extractErr = extractOneArchive(aType, archPath, tmpDir, lineMap)
 							}
@@ -1076,7 +1083,10 @@ func unpackNestedArchivesWithRules(targetDir string, lineMap map[string]int64, e
 						}
 						var extractErr error
 						if matchedRule != nil {
-							extractErr = ExecuteCustomExtractScript(context.Background(), matchedRule, archPath, tmpDir, "nested")
+							if logger != nil {
+								logger.Infof("[NESTED] 嵌套子包命中定制脚本 [%s]: %s", matchedRule.Name, filepath.Base(archPath))
+							}
+							extractErr = ExecuteCustomExtractScriptWithLogger(context.Background(), matchedRule, archPath, tmpDir, "nested", logger)
 						} else {
 							extractErr = extractOneArchive(aType, archPath, tmpDir, lineMap)
 						}
@@ -1304,13 +1314,24 @@ func scanExtractedFiles(targetDir string, lineMap map[string]int64) ([]*model.Lo
 	return fileList, totalLines
 }
 
-// ExtractArchiveWithCustomRules 根据压缩包后缀自动选择解压格式并解压至 targetDir，
-// 优先匹配传入的定制解压脚本规则 extractRules，同时自动递归解压多层嵌套子压缩包并应用规则
+// ExtractArchiveWithCustomRules 根据压缩包后缀自动选择解压格式并解压至 targetDir (保持原有签名向后兼容)
 func ExtractArchiveWithCustomRules(archivePath, targetDir string, extractRules []*model.ExtractScriptRule, customPrefixes ...string) ([]*model.LogFileItem, int64, *model.ExtractScriptRule, error) {
+	return ExtractArchiveWithCustomRulesAndLogger(archivePath, targetDir, extractRules, nil, customPrefixes...)
+}
+
+// ExtractArchiveWithCustomRulesAndLogger 支持传入 ExtractProcessLogger 记录流水线与定制脚本审计
+func ExtractArchiveWithCustomRulesAndLogger(archivePath, targetDir string, extractRules []*model.ExtractScriptRule, logger *ExtractProcessLogger, customPrefixes ...string) ([]*model.LogFileItem, int64, *model.ExtractScriptRule, error) {
+	if logger != nil {
+		logger.Infof("[START] 开始解压日志归档包: %s -> %s", filepath.Base(archivePath), targetDir)
+	}
+
 	cleanCustomPrefixes := cleanPrefixList(customPrefixes)
 	compiledCustomRules := compileCustomRules(cleanCustomPrefixes)
 
 	if err := os.MkdirAll(targetDir, 0755); err != nil {
+		if logger != nil {
+			logger.Errorf("[FAILED] 创建解压目标目录失败: %v", err)
+		}
 		return nil, 0, nil, err
 	}
 
@@ -1319,36 +1340,73 @@ func ExtractArchiveWithCustomRules(archivePath, targetDir string, extractRules [
 	// 1. 优先检查主压缩包是否命中定制解压脚本规则
 	topRule := FindMatchingExtractRule(filepath.Base(archivePath), extractRules)
 	if topRule != nil {
-		err := ExecuteCustomExtractScript(context.Background(), topRule, archivePath, targetDir, filepath.Base(archivePath))
+		if logger != nil {
+			logger.Infof("[MATCH] 命中定制解压脚本规则: [%s] (ID: %s, 优先级: %d)", topRule.Name, topRule.ID, topRule.Priority)
+		}
+		err := ExecuteCustomExtractScriptWithLogger(context.Background(), topRule, archivePath, targetDir, filepath.Base(archivePath), logger)
 		if err != nil {
+			if logger != nil {
+				logger.Errorf("[FAILED] 定制解压脚本执行失败: %v", err)
+			}
 			_ = os.RemoveAll(targetDir)
 			return nil, 0, topRule, fmt.Errorf("定制解压脚本执行失败: %w", err)
 		}
 
 		// 自动递归解压多层嵌套压缩包并逐级合并 (透传 extractRules)
 		if topRule.AutoUnpackNested {
-			unpackNestedArchivesWithRules(targetDir, lineMap, extractRules, cleanCustomPrefixes...)
+			if logger != nil {
+				logger.Infof("[NESTED] 开启自动嵌套解压，开始扫描解压产物中的内层压缩包...")
+			}
+			unpackNestedArchivesWithRulesAndLogger(targetDir, lineMap, extractRules, logger, cleanCustomPrefixes...)
 		}
 
 		fileList, totalLines := scanExtractedFiles(targetDir, lineMap)
+		if logger != nil {
+			logger.Successf("[SUMMARY] 定制解压完成！共计解压提取 %d 个文件，总行数 %d 行", len(fileList), totalLines)
+		}
 		return fileList, totalLines, topRule, nil
 	}
 
 	// 2. 未命中定制脚本，走系统内置标准解压
 	lower := strings.ToLower(archivePath)
 	var err error
+	var formatName string
 
 	if strings.HasSuffix(lower, ".tar.gz") || strings.HasSuffix(lower, ".tgz") {
+		formatName = "tar.gz/tgz"
+		if logger != nil {
+			logger.Infof("[FORMAT] 识别为标准 tar.gz / tgz 压缩归档")
+		}
 		err = extractTarGz(archivePath, targetDir, lineMap)
 	} else if strings.HasSuffix(lower, ".zip") {
+		formatName = "zip"
+		if logger != nil {
+			logger.Infof("[FORMAT] 识别为标准 zip 压缩归档")
+		}
 		err = extractZip(archivePath, targetDir, lineMap)
 	} else if strings.HasSuffix(lower, ".7z") {
+		formatName = "7z"
+		if logger != nil {
+			logger.Infof("[FORMAT] 识别为标准 7z 高压缩比归档")
+		}
 		err = extract7z(archivePath, targetDir, lineMap)
 	} else if strings.HasSuffix(lower, ".tar.bz2") || strings.HasSuffix(lower, ".tbz2") {
+		formatName = "tar.bz2/tbz2"
+		if logger != nil {
+			logger.Infof("[FORMAT] 识别为标准 tar.bz2 / tbz2 压缩归档")
+		}
 		err = extractTarBz2(archivePath, targetDir, lineMap)
 	} else if strings.HasSuffix(lower, ".tar") {
+		formatName = "tar"
+		if logger != nil {
+			logger.Infof("[FORMAT] 识别为标准 tar 打包归档")
+		}
 		err = extractTar(archivePath, targetDir, lineMap)
 	} else if strings.HasSuffix(lower, ".gz") || strings.HasSuffix(lower, ".bz2") {
+		formatName = "single-gz/bz2"
+		if logger != nil {
+			logger.Infof("[FORMAT] 识别为单个文件 gzip/bzip2 压缩流")
+		}
 		fileName := filepath.Base(archivePath)
 		var aType archiveType
 		if strings.HasSuffix(lower, ".gz") {
@@ -1401,20 +1459,32 @@ func ExtractArchiveWithCustomRules(archivePath, targetDir string, extractRules [
 			}
 		}
 	} else {
-		// 单个纯文本日志文件或未压缩包，直接拷贝
+		formatName = "plain-file"
+		if logger != nil {
+			logger.Infof("[FORMAT] 单个纯文本日志文件或未压缩包，直接同步拷贝")
+		}
 		dest := filepath.Join(targetDir, filepath.Base(archivePath))
 		err = copyFile(archivePath, dest, lineMap)
 	}
 
 	if err != nil {
+		if logger != nil {
+			logger.Errorf("[FAILED] 内置解压引擎 (%s) 解压失败: %v", formatName, err)
+		}
 		_ = os.RemoveAll(targetDir)
 		return nil, 0, nil, fmt.Errorf("解压缩失败: %w", err)
 	}
 
 	// 自动递归解压多层嵌套压缩包并逐级合并 (透传 extractRules)
-	unpackNestedArchivesWithRules(targetDir, lineMap, extractRules, cleanCustomPrefixes...)
+	if logger != nil {
+		logger.Infof("[NESTED] 开始扫描并递归解包多层嵌套子压缩包...")
+	}
+	unpackNestedArchivesWithRulesAndLogger(targetDir, lineMap, extractRules, logger, cleanCustomPrefixes...)
 
 	fileList, totalLines := scanExtractedFiles(targetDir, lineMap)
+	if logger != nil {
+		logger.Successf("[SUMMARY] 解压完成！共计解压提取 %d 个文件，扫描总行数 %d 行", len(fileList), totalLines)
+	}
 	return fileList, totalLines, nil, nil
 }
 

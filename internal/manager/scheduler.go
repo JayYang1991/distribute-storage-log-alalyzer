@@ -137,9 +137,26 @@ func (sc *Scheduler) runLocalAnalyze(archive *model.LogArchive, archivePath, ext
 
 	log.Printf("[Scheduler] 本地引擎开始解压分析: %s", archive.Filename)
 
+	var extractLogger *worker.ExtractProcessLogger
+	if sc.store != nil && sc.store.GetDataDir() != "" && archive.ID != "" {
+		uname := archive.Username
+		if uname == "" {
+			uname = archive.UserID
+		}
+		if uname == "" {
+			uname = "default"
+		}
+		extractLogger = worker.NewExtractProcessLogger(sc.store.GetDataDir(), uname, archive.ID)
+		extractLogger.StartSection("本地调度解包分析流水线")
+		extractLogger.Info("开始本地解包: archiveID=%s, filename=%s", archive.ID, archive.Filename)
+	}
+
 	extractRules, _ := sc.store.ListExtractScripts()
-	files, totalLines, appliedRule, err := worker.ExtractArchiveWithCustomRules(archivePath, extractDir, extractRules, archive.CustomMergePrefixes...)
+	files, totalLines, appliedRule, err := worker.ExtractArchiveWithCustomRulesAndLogger(archivePath, extractDir, extractRules, extractLogger, archive.CustomMergePrefixes...)
 	if err != nil {
+		if extractLogger != nil {
+			extractLogger.Error("解压缩执行失败: %v", err)
+		}
 		archive.Status = "failed"
 		errMsg := err.Error()
 		if strings.Contains(strings.ToLower(errMsg), "no space left on device") {
@@ -149,6 +166,9 @@ func (sc *Scheduler) runLocalAnalyze(archive *model.LogArchive, archivePath, ext
 		_ = sc.store.SaveArchive(archive)
 		_ = os.RemoveAll(extractDir)
 		return
+	}
+	if extractLogger != nil {
+		extractLogger.Success("解压流程完成，进入规则诊断阶段 (提取文件数: %d, 总有效行数: %d)", len(files), totalLines)
 	}
 
 	if appliedRule != nil {

@@ -2861,9 +2861,68 @@
         </div>
 
         <div class="modal-footer" style="padding: 16px 0 0 0; margin-top: 14px; display: flex; justify-content: space-between; align-items: center;">
-          <button type="button" class="btn btn-secondary" onclick="app.closeModal('modal-archive-error')">关闭</button>
+          <div style="display: flex; gap: 8px;">
+            <button type="button" class="btn btn-secondary" onclick="app.closeModal('modal-archive-error')">关闭</button>
+            <button type="button" class="btn btn-secondary" onclick="app.viewExtractLogs(app.currentErrorArchiveID)">📋 查看解压日志</button>
+          </div>
           <button type="button" class="btn btn-warning" id="btn-archive-error-retry" onclick="app.retryArchiveFromModal()">🔄 重新调度分析</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 模态框: 日志包解包与自定义脚本执行实时日志 -->
+  <div class="modal-overlay" id="modal-archive-extract-log" style="z-index: 10003;">
+    <div class="modal-content" style="max-width: 960px; width: 94vw; max-height: 90vh; display: flex; flex-direction: column;">
+      <div class="modal-header" style="flex-shrink: 0; padding-bottom: 12px;">
+        <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+          <h3 class="modal-title" style="margin: 0; display: flex; align-items: center; gap: 8px; font-size: 16px;">
+            <span>📋</span> <span id="extract-log-title">日志包解压流水线与脚本审计</span>
+          </h3>
+          <span id="extract-log-status-badge" class="badge badge-secondary" style="font-size: 11px;">加载中</span>
+        </div>
+        <div style="display: flex; align-items: center; gap: 10px;">
+          <label style="font-size: 12px; color: var(--text-dim); display: flex; align-items: center; gap: 4px; cursor: pointer; user-select: none;">
+            <input type="checkbox" id="extract-log-auto-refresh" checked onchange="app.toggleExtractLogAutoRefresh(this.checked)">
+            <span>自动刷新 (1.5s)</span>
+          </label>
+          <button class="btn btn-sm btn-secondary" onclick="app.refreshExtractLogs()" title="立即刷新">🔄 刷新</button>
+          <button class="modal-close" onclick="app.closeExtractLogModal()">&times;</button>
+        </div>
+      </div>
+      <div class="modal-body" style="flex: 1; overflow-y: auto; display: flex; flex-direction: column; padding: 14px 18px; gap: 12px;">
+        <!-- Tabs 切换 -->
+        <div style="display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--border-color); padding-bottom: 8px; flex-wrap: wrap; gap: 8px;">
+          <div style="display: flex; gap: 8px;">
+            <button class="btn btn-sm btn-primary" id="tab-btn-extract-pipeline" onclick="app.switchExtractLogTab('pipeline')">
+              📜 流水线日志 (Extract Pipeline)
+            </button>
+            <button class="btn btn-sm btn-secondary" id="tab-btn-extract-scripts" onclick="app.switchExtractLogTab('scripts')">
+              ⚙️ 自定义解压脚本审计 (<span id="extract-script-count">0</span>)
+            </button>
+          </div>
+          <div style="font-size: 11px; color: var(--text-dim); font-family: monospace;" id="extract-log-meta-info"></div>
+        </div>
+
+        <!-- Tab 1: 流水线黑底终端日志 -->
+        <div id="tab-pane-extract-pipeline" style="flex: 1; display: flex; flex-direction: column;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+            <span style="font-size: 11px; color: var(--text-dim);">实时标准输出与解压各个阶段事件记录：</span>
+            <button class="btn btn-sm btn-secondary" style="font-size: 11px; padding: 2px 8px;" onclick="app.copyExtractPipelineLogs()">📋 复制日志</button>
+          </div>
+          <pre id="extract-pipeline-log-content" style="flex: 1; background: #080c14; border: 1px solid #1e293b; border-radius: 6px; padding: 12px 14px; font-family: 'JetBrains Mono', 'Fira Code', Menlo, Consolas, monospace; font-size: 12px; line-height: 1.6; color: #94a3b8; overflow-y: auto; white-space: pre-wrap; word-break: break-all; margin: 0; min-height: 380px; max-height: 520px;"></pre>
+        </div>
+
+        <!-- Tab 2: 自定义解压脚本执行记录 -->
+        <div id="tab-pane-extract-scripts" style="display: none; flex-direction: column; gap: 12px;">
+          <div id="extract-scripts-list" style="display: flex; flex-direction: column; gap: 12px;">
+            <!-- 动态渲染脚本执行卡片 -->
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer" style="flex-shrink: 0; display: flex; justify-content: space-between; align-items: center; padding-top: 10px;">
+        <span style="font-size: 11px; color: var(--text-dim);">💡 提示：在此终端可实时观测格式识别、嵌套解包进度及自定义脚本的标准输出/错误。</span>
+        <button type="button" class="btn btn-secondary" onclick="app.closeExtractLogModal()">关闭</button>
       </div>
     </div>
   </div>

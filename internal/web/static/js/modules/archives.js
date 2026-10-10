@@ -168,10 +168,14 @@
                 ${reportBtn}
                 <button class="btn btn-secondary btn-sm" title="一键生成整包分享链接" onclick="app.shareArchive('${a.id}')">🔗 分享</button>
                 <button class="btn btn-secondary btn-sm" title="下载原日志压缩包" onclick="app.downloadArchive('${a.id}')">📥 下载</button>
+                <button class="btn btn-secondary btn-sm" title="查看解包流水线与脚本审计日志" onclick="app.viewExtractLogs('${a.id}')">📋 日志</button>
               ` : (a.status === 'failed' ? `
                 <button class="btn btn-danger btn-sm" title="查看详细失败原因与解决方案" onclick="app.showArchiveError('${a.id}')">❓ 原因</button>
+                <button class="btn btn-secondary btn-sm" title="查看解包流水线与脚本审计日志" onclick="app.viewExtractLogs('${a.id}')">📋 日志</button>
                 ${isManagerOrOwner ? `<button class="btn btn-warning btn-sm" title="重新尝试解包与分析" onclick="app.retryArchive('${a.id}')">🔄 重试</button>` : ''}
-              ` : '-')}
+              ` : `
+                <button class="btn btn-secondary btn-sm" title="查看解包流水线实时日志" onclick="app.viewExtractLogs('${a.id}')">📋 日志</button>
+              `)}
             </td>
           `;
         } else {
@@ -226,6 +230,7 @@
                 <button class="btn btn-danger btn-sm" title="查看详细失败原因与解决方案" onclick="app.showArchiveError('${a.id}')">❓ 原因</button>
                 ${isManagerOrOwner ? `<button class="btn btn-warning btn-sm" title="重新尝试解包与分析" onclick="app.retryArchive('${a.id}')">🔄 重试</button>` : ''}
               ` : ''}
+              <button class="btn btn-secondary btn-sm" title="查看解包全过程流水线日志与自定义脚本执行记录" onclick="app.viewExtractLogs('${a.id}')">📋 解压日志</button>
               ${isManagerOrOwner ? `
                 <button class="btn btn-sm ${a.pinned ? 'btn-warning' : 'btn-secondary'}" title="${a.pinned ? '点击解除保护锁定' : '点击开启保护锁定 (免除自动清理)'}" onclick="app.toggleArchivePin('${a.id}', ${!a.pinned})">${a.pinned ? '🔓 解锁' : '🔒 保护'}</button>
                 ${this.currentUser?.role === 'admin' ? `<button class="btn btn-secondary btn-sm" title="使用最新定制解压脚本重新解压归档包" onclick="app.reExtractArchive('${a.id}')">📦 重新解压</button>` : ''}
@@ -989,6 +994,235 @@
 
   openLoginFromShare() {
     this.openModal("modal-login");
+  },
+
+  currentExtractLogArchiveID: null,
+  extractLogTimer: null,
+  currentExtractLogTab: "pipeline",
+
+  async viewExtractLogs(archiveID) {
+    if (!archiveID) return;
+    this.currentExtractLogArchiveID = archiveID;
+    const a = this.archives.find(item => item.id === archiveID);
+    const fname = a ? a.filename : archiveID;
+
+    const titleEl = document.getElementById("extract-log-title");
+    if (titleEl) {
+      titleEl.innerText = `解压日志与审计: ${fname}`;
+    }
+    const metaEl = document.getElementById("extract-log-meta-info");
+    if (metaEl) {
+      metaEl.innerText = a ? `节点: ${a.storage_node_name || a.assigned_worker || '本地'} | 状态: ${a.status || 'unknown'}` : "";
+    }
+
+    this.switchExtractLogTab("pipeline");
+    this.openModal("modal-archive-extract-log");
+    await this.refreshExtractLogs();
+
+    this.toggleExtractLogAutoRefresh(document.getElementById("extract-log-auto-refresh")?.checked ?? true);
+  },
+
+  closeExtractLogModal() {
+    if (this.extractLogTimer) {
+      clearInterval(this.extractLogTimer);
+      this.extractLogTimer = null;
+    }
+    this.closeModal("modal-archive-extract-log");
+  },
+
+  toggleExtractLogAutoRefresh(enabled) {
+    if (this.extractLogTimer) {
+      clearInterval(this.extractLogTimer);
+      this.extractLogTimer = null;
+    }
+    if (enabled && this.currentExtractLogArchiveID) {
+      this.extractLogTimer = setInterval(() => {
+        this.refreshExtractLogs();
+      }, 1500);
+    }
+  },
+
+  switchExtractLogTab(tab) {
+    this.currentExtractLogTab = tab;
+    const btnPipe = document.getElementById("tab-btn-extract-pipeline");
+    const btnScript = document.getElementById("tab-btn-extract-scripts");
+    const panePipe = document.getElementById("tab-pane-extract-pipeline");
+    const paneScript = document.getElementById("tab-pane-extract-scripts");
+
+    if (tab === "scripts") {
+      if (btnPipe) { btnPipe.className = "btn btn-sm btn-secondary"; }
+      if (btnScript) { btnScript.className = "btn btn-sm btn-primary"; }
+      if (panePipe) panePipe.style.display = "none";
+      if (paneScript) paneScript.style.display = "flex";
+    } else {
+      if (btnPipe) { btnPipe.className = "btn btn-sm btn-primary"; }
+      if (btnScript) { btnScript.className = "btn btn-sm btn-secondary"; }
+      if (panePipe) panePipe.style.display = "flex";
+      if (paneScript) paneScript.style.display = "none";
+    }
+  },
+
+  async refreshExtractLogs() {
+    const id = this.currentExtractLogArchiveID;
+    if (!id) return;
+
+    try {
+      const res = await this.api(`/api/archives/${id}/extract-logs`);
+      if (!res.ok) {
+        return;
+      }
+      const data = await res.json();
+
+      // 更新流水线日志终端
+      const pipePre = document.getElementById("extract-pipeline-log-content");
+      if (pipePre) {
+        const wasScrolledToBottom = pipePre.scrollHeight - pipePre.clientHeight <= pipePre.scrollTop + 30;
+        pipePre.textContent = data.extract_log || "（暂无解压流水线日志或解压尚未启动）";
+        if (wasScrolledToBottom) {
+          pipePre.scrollTop = pipePre.scrollHeight;
+        }
+      }
+
+      // 更新状态徽章
+      const badge = document.getElementById("extract-log-status-badge");
+      if (badge) {
+        const a = this.archives.find(item => item.id === id);
+        if (a) {
+          if (a.status === "ready") {
+            badge.className = "badge badge-success";
+            badge.innerText = "解包就绪";
+          } else if (a.status === "failed") {
+            badge.className = "badge badge-danger";
+            badge.innerText = "解包失败";
+          } else {
+            badge.className = "badge badge-warning";
+            badge.innerText = "解包中...";
+          }
+        } else {
+          badge.className = "badge badge-info";
+          badge.innerText = "正常";
+        }
+      }
+
+      // 更新脚本执行记录
+      const scriptRecords = data.script_records || [];
+      const countEl = document.getElementById("extract-script-count");
+      if (countEl) countEl.innerText = scriptRecords.length;
+
+      this.renderExtractScriptRecords(scriptRecords);
+    } catch (e) {
+      console.warn("刷新解压日志失败:", e);
+    }
+  },
+
+  renderExtractScriptRecords(records) {
+    const container = document.getElementById("extract-scripts-list");
+    if (!container) return;
+
+    if (!records || records.length === 0) {
+      container.innerHTML = `
+        <div style="text-align: center; padding: 40px 20px; color: var(--text-dim); background: #080c14; border: 1px dashed #1e293b; border-radius: 6px;">
+          <div style="font-size: 28px; margin-bottom: 8px;">⚙️</div>
+          <div style="font-size: 13px;">当前归档包未命中或未执行自定义解压脚本规则</div>
+          <div style="font-size: 11px; margin-top: 4px; color: var(--text-muted);">系统已采用内置引擎或默认标准规则完成解压处理</div>
+        </div>
+      `;
+      return;
+    }
+
+    container.innerHTML = records.map((rec, idx) => {
+      const isSuccess = rec.exit_code === 0;
+      const statusTag = isSuccess
+        ? `<span class="badge badge-success" style="font-size: 11px;">✔ 成功 (Exit 0)</span>`
+        : `<span class="badge badge-danger" style="font-size: 11px;">❌ 异常退出 (Exit ${rec.exit_code})</span>`;
+      const durationSec = (rec.duration_ms / 1000).toFixed(2);
+      const stdoutSafe = this.escape(rec.stdout || "（无标准输出）");
+      const stderrSafe = this.escape(rec.stderr || "（无标准错误）");
+
+      return `
+        <div style="background: #0f172a; border: 1px solid ${isSuccess ? '#1e293b' : 'rgba(239, 68, 68, 0.4)'}; border-radius: 6px; padding: 14px 16px;">
+          <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 10px; flex-wrap: wrap; gap: 8px;">
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+              <span style="font-weight: 600; font-size: 14px; color: #f1f5f9;">#${idx + 1} ${this.escape(rec.script_name || '自定义脚本')}</span>
+              ${statusTag}
+              <span class="badge badge-muted" style="font-size: 11px;">解释器: ${this.escape(rec.interpreter || 'bash')}</span>
+              <span class="badge badge-info" style="font-size: 11px;">匹配模式: ${this.escape(rec.file_pattern || '*')}</span>
+            </div>
+            <div style="font-size: 11px; color: var(--text-dim); display: flex; align-items: center; gap: 10px;">
+              <span>⏱️ 耗时: <strong>${durationSec}s</strong></span>
+              <span>🕒 ${new Date(rec.start_time).toLocaleTimeString()} ~ ${new Date(rec.end_time).toLocaleTimeString()}</span>
+            </div>
+          </div>
+
+          <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px; font-family: monospace; background: #080c14; padding: 6px 10px; border-radius: 4px; border: 1px solid #1e293b;">
+            <span style="color: #64748b;">$</span> ${this.escape(rec.command_line || '-')}
+          </div>
+
+          <!-- Stdout / Stderr 分栏展示 -->
+          <div style="display: flex; flex-direction: column; gap: 8px; margin-top: 10px;">
+            <div>
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+                <span style="font-size: 11px; font-weight: 600; color: #38bdf8;">📤 标准输出 (Stdout):</span>
+                <button class="btn btn-sm btn-secondary" style="font-size: 10px; padding: 1px 6px;" onclick="app.copyText(decodeURIComponent('${encodeURIComponent(rec.stdout || "")}'), this)">复制 Stdout</button>
+              </div>
+              <pre style="background: #080c14; border: 1px solid #1e293b; border-radius: 4px; padding: 8px 10px; font-size: 11px; color: #cbd5e1; max-height: 180px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; margin: 0;">${stdoutSafe}</pre>
+            </div>
+
+            ${rec.stderr ? `
+            <div>
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+                <span style="font-size: 11px; font-weight: 600; color: #f87171;">⚠️ 标准错误 (Stderr):</span>
+                <button class="btn btn-sm btn-secondary" style="font-size: 10px; padding: 1px 6px;" onclick="app.copyText(decodeURIComponent('${encodeURIComponent(rec.stderr || "")}'), this)">复制 Stderr</button>
+              </div>
+              <pre style="background: #1c1017; border: 1px solid rgba(239, 68, 68, 0.3); border-radius: 4px; padding: 8px 10px; font-size: 11px; color: #fca5a5; max-height: 180px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; margin: 0;">${stderrSafe}</pre>
+            </div>
+            ` : ''}
+          </div>
+        </div>
+      `;
+    }).join("");
+  },
+
+  copyExtractPipelineLogs() {
+    const el = document.getElementById("extract-pipeline-log-content");
+    if (!el || !el.textContent) return;
+    this.copyText(el.textContent);
+  },
+
+  copyText(text, btnElement) {
+    if (!text) {
+      this.toast("无内容可复制", "warning");
+      return;
+    }
+    const oldText = btnElement ? btnElement.innerText : null;
+    const doFeedback = () => {
+      if (btnElement) {
+        btnElement.innerText = "✔ 已复制";
+        setTimeout(() => { if (btnElement) btnElement.innerText = oldText; }, 2000);
+      } else {
+        this.toast("✔ 已复制到剪贴板", "success");
+      }
+    };
+
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(doFeedback).catch(() => {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+        doFeedback();
+      });
+    } else {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+      doFeedback();
+    }
   },
 
   });

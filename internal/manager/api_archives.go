@@ -1347,6 +1347,49 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 获取解包流水线日志与自定义脚本执行审计记录
+	if len(parts) == 2 && (parts[1] == "extract-logs" || parts[1] == "extract-log") && r.Method == http.MethodGet {
+		uname := archive.Username
+		if uname == "" {
+			uname = archive.UserID
+		}
+		if uname == "" {
+			uname = "default"
+		}
+
+		// 1. 若日志存放在远程业务 Worker 节点，优先从远程 Worker 节点拉取
+		if archive.StorageNodeIP != "" && archive.StorageNodePort > 0 && archive.StorageNodeID != "manager_primary" {
+			reqURL := fmt.Sprintf("http://%s:%d/api/worker/storage/extract-logs?archive_id=%s&username=%s",
+				archive.StorageNodeIP, archive.StorageNodePort, url.QueryEscape(archive.ID), url.QueryEscape(uname))
+			req, err := http.NewRequest(http.MethodGet, reqURL, nil)
+			if err == nil {
+				req.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
+				resp, err := s.controlClient.Do(req)
+				if err == nil {
+					defer resp.Body.Close()
+					if resp.StatusCode == http.StatusOK {
+						var workerResp model.ArchiveExtractLogResponse
+						if err := json.NewDecoder(resp.Body).Decode(&workerResp); err == nil {
+							w.Header().Set("Content-Type", "application/json")
+							_ = json.NewEncoder(w).Encode(workerResp)
+							return
+						}
+					}
+				}
+			}
+		}
+
+		// 2. 本地回退读取（Manager 本机解压或单机模式）
+		processLog, scriptRecords, _ := worker.ReadExtractLogs(s.cfg.DataDir, uname, archive.ID)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(model.ArchiveExtractLogResponse{
+			ArchiveID:     archive.ID,
+			ExtractLog:    processLog,
+			ScriptRecords: scriptRecords,
+		})
+		return
+	}
+
 	// 删除归档包
 	if r.Method == http.MethodDelete {
 		if !currentUser.CanDeleteArchive(archive.Username) {
