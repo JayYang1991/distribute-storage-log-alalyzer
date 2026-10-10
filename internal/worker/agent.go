@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -1697,6 +1698,12 @@ func (a *Agent) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *Agent) restartWorkerService() {
+	// 若当前处于测试环境 (go test)，禁止触发实际服务重启或进程退出
+	if strings.Contains(os.Args[0], ".test") || flag.Lookup("test.v") != nil {
+		log.Printf("[Worker Agent] 当前处于单元测试环境，跳过真实服务重启")
+		return
+	}
+
 	// 1. 先探测是否处于真实活跃且运行中的 systemd 环境
 	systemdActive := false
 	if _, err := exec.LookPath("systemctl"); err == nil {
