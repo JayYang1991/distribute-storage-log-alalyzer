@@ -106,6 +106,12 @@ func NewStore(cfg *config.Config) (*Store, error) {
 	return s, nil
 }
 
+func (s *Store) GetDataDir() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.dataDir
+}
+
 func (s *Store) initArchiveStats() error {
 	return s.update(func(tx *bolt.Tx) error {
 		bStats := tx.Bucket(bucketMetaStats)

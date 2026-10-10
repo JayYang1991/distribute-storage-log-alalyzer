@@ -56,12 +56,28 @@ func (sc *Scheduler) DispatchAnalyzeTask(archive *model.LogArchive) {
 		arcCopy.Status = "extracting"
 		_ = sc.store.SaveArchive(&arcCopy)
 
-		// 选取最适合的 Worker 节点
-		workerNode := sc.pickAvailableWorker()
-
 		ruleList, _ := sc.store.ListRules()
-		archivePath := filepath.Join(sc.store.GetUserArchiveDir(arcCopy.Username), arcCopy.Filename)
-		extractDir := sc.store.GetUserExtractDir(arcCopy.Username, arcCopy.ID)
+
+		// 选取目标 Worker 节点：
+		// 1. 若该日志已有记录的远程存储节点 (StorageNode)，说明原始压缩包存放在该节点，必须分派给该节点
+		var workerNode *model.Node
+		if arcCopy.StorageNodeIP != "" && arcCopy.StorageNodePort > 0 && arcCopy.StorageNodeID != "manager_primary" {
+			if n, err := sc.store.GetNode(arcCopy.StorageNodeID); err == nil && n != nil && n.Status == "online" {
+				workerNode = n
+			} else {
+				workerNode = &model.Node{
+					ID:   arcCopy.StorageNodeID,
+					Name: arcCopy.StorageNodeName,
+					IP:   arcCopy.StorageNodeIP,
+					Port: arcCopy.StorageNodePort,
+					Role: "worker",
+				}
+			}
+		}
+		// 2. 若未指定存储节点且非本地存储模式，挑选可用 Worker
+		if workerNode == nil && arcCopy.StorageNodeID != "manager_primary" {
+			workerNode = sc.pickAvailableWorker()
+		}
 
 		if workerNode != nil {
 			// 分发给远程 Worker
@@ -69,15 +85,47 @@ func (sc *Scheduler) DispatchAnalyzeTask(archive *model.LogArchive) {
 			arcCopy.AssignedWorker = workerNode.Name
 			_ = sc.store.SaveArchive(&arcCopy)
 
-			err := sc.callRemoteWorkerAnalyze(workerNode, &arcCopy, archivePath, extractDir, ruleList)
+			// 计算目标 Worker 节点的 archivePath 和 extractDir
+			// 避免将 Manager 本地数据目录 (例如 /data/dist-log-manager/...) 传递给 Worker 导致 Worker 报 "no such file or directory"
+			var workerArchivePath, workerExtractDir string
+			isManagerPath := func(p string) bool {
+				if p == "" {
+					return false
+				}
+				if sc.store != nil && strings.HasPrefix(p, sc.store.GetDataDir()) {
+					return true
+				}
+				return strings.Contains(p, "dist-log-manager")
+			}
+
+			if arcCopy.ExtractPath != "" && !isManagerPath(arcCopy.ExtractPath) {
+				workerExtractDir = arcCopy.ExtractPath
+				userDir := filepath.Dir(filepath.Dir(arcCopy.ExtractPath))
+				workerArchivePath = filepath.Join(userDir, "archives", arcCopy.Filename)
+			}
+
+			err := sc.callRemoteWorkerAnalyze(workerNode, &arcCopy, workerArchivePath, workerExtractDir, ruleList)
 			if err == nil {
 				return
 			}
-			log.Printf("[Scheduler] 远程 Worker 任务执行异常: %v，降级由 Manager 本地引擎处理", err)
+			log.Printf("[Scheduler] 远程 Worker 任务执行异常: %v", err)
+
+			// 检查 Manager 本地是否存在归档文件
+			localArchivePath := filepath.Join(sc.store.GetUserArchiveDir(arcCopy.Username), arcCopy.Filename)
+			if _, statErr := os.Stat(localArchivePath); statErr != nil {
+				// Manager 本地无此文件 (文件在远程业务存储节点上)，不可盲目本地降级，直接记录 Worker 真实错误
+				arcCopy.Status = "failed"
+				arcCopy.ErrorMsg = fmt.Sprintf("解压失败: %v", err)
+				_ = sc.store.SaveArchive(&arcCopy)
+				return
+			}
+			log.Printf("[Scheduler] Manager 本地存在归档文件，降级由 Manager 本地引擎处理")
 		}
 
 		// 本地降级处理或单机模式
-		sc.runLocalAnalyze(&arcCopy, archivePath, extractDir, ruleList)
+		localArchivePath := filepath.Join(sc.store.GetUserArchiveDir(arcCopy.Username), arcCopy.Filename)
+		localExtractDir := sc.store.GetUserExtractDir(arcCopy.Username, arcCopy.ID)
+		sc.runLocalAnalyze(&arcCopy, localArchivePath, localExtractDir, ruleList)
 	})
 }
 
@@ -160,6 +208,8 @@ func (sc *Scheduler) callRemoteWorkerAnalyze(node *model.Node, archive *model.Lo
 	reqBody := worker.AnalyzeTaskRequest{
 		ArchiveID:           archive.ID,
 		UserID:              archive.UserID,
+		Username:            archive.Username,
+		Filename:            archive.Filename,
 		ArchivePath:         archivePath,
 		ExtractDir:          extractDir,
 		Rules:               ruleList,
@@ -200,6 +250,7 @@ func (sc *Scheduler) callRemoteWorkerAnalyze(node *model.Node, archive *model.Lo
 		TotalLines               int64                  `json:"total_lines"`
 		Report                   *model.DiagnosisReport `json:"report"`
 		Category                 string                 `json:"category"`
+		ExtractPath              string                 `json:"extract_path,omitempty"`
 		AppliedExtractScriptID   string                 `json:"applied_extract_script_id,omitempty"`
 		AppliedExtractScriptName string                 `json:"applied_extract_script_name,omitempty"`
 	}
@@ -225,7 +276,11 @@ func (sc *Scheduler) callRemoteWorkerAnalyze(node *model.Node, archive *model.Lo
 	archive.Status = "ready"
 	archive.FileCount = len(res.Files)
 	archive.TotalLines = res.TotalLines
-	archive.ExtractPath = extractDir
+	if res.ExtractPath != "" {
+		archive.ExtractPath = res.ExtractPath
+	} else if extractDir != "" {
+		archive.ExtractPath = extractDir
+	}
 	archive.FinishTime = time.Now()
 	_ = sc.store.SaveArchive(archive)
 	return nil

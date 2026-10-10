@@ -953,6 +953,8 @@ func (a *Agent) handleStorageTreeNodes(w http.ResponseWriter, r *http.Request) {
 type AnalyzeTaskRequest struct {
 	ArchiveID           string                     `json:"archive_id"`
 	UserID              string                     `json:"user_id"`
+	Username            string                     `json:"username,omitempty"`
+	Filename            string                     `json:"filename,omitempty"`
 	ArchivePath         string                     `json:"archive_path"`
 	ExtractDir          string                     `json:"extract_dir"`
 	Rules               []*model.Rule              `json:"rules"`
@@ -976,9 +978,57 @@ func (a *Agent) handleAnalyzeTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	lockKey := req.ExtractDir
+	// 1. 规范化与自适应解析归档包文件路径与解压目录 (兼容分布式 Worker 本地存储与 Manager 传参)
+	filename := req.Filename
+	if filename == "" && req.ArchivePath != "" {
+		filename = filepath.Base(req.ArchivePath)
+	}
+	username := req.Username
+	if username == "" && req.ArchivePath != "" {
+		if idx := strings.Index(req.ArchivePath, "/users/"); idx != -1 {
+			rest := req.ArchivePath[idx+len("/users/"):]
+			parts := strings.Split(rest, "/")
+			if len(parts) > 0 && parts[0] != "" {
+				username = parts[0]
+			}
+		}
+	}
+	if username == "" && req.ExtractDir != "" {
+		if idx := strings.Index(req.ExtractDir, "/users/"); idx != -1 {
+			rest := req.ExtractDir[idx+len("/users/"):]
+			parts := strings.Split(rest, "/")
+			if len(parts) > 0 && parts[0] != "" {
+				username = parts[0]
+			}
+		}
+	}
+
+	archivePath := req.ArchivePath
+	// 若传入的 archivePath 为相对路径、在本地不存在、或包含非本机 Manager 目录前缀，自动推导 Worker 本地存储路径
+	if archivePath == "" || !filepath.IsAbs(archivePath) {
+		if username != "" && filename != "" {
+			archivePath = filepath.Join(a.cfg.DataDir, "users", username, "archives", filename)
+		}
+	} else if _, err := os.Stat(archivePath); err != nil {
+		if username != "" && filename != "" {
+			candidate := filepath.Join(a.cfg.DataDir, "users", username, "archives", filename)
+			if _, candErr := os.Stat(candidate); candErr == nil {
+				archivePath = candidate
+			}
+		}
+	}
+
+	extractDir := req.ExtractDir
+	// 若传入的 extractDir 为空、非绝对路径、或包含远程 Manager 目录前缀，自动推导 Worker 本地解压目录
+	if extractDir == "" || !filepath.IsAbs(extractDir) || (!strings.HasPrefix(extractDir, a.cfg.DataDir) && strings.Contains(extractDir, "dist-log-manager")) {
+		if username != "" && req.ArchiveID != "" {
+			extractDir = filepath.Join(a.cfg.DataDir, "users", username, "extracted", req.ArchiveID)
+		}
+	}
+
+	lockKey := extractDir
 	if lockKey == "" {
-		lockKey = req.ArchivePath
+		lockKey = archivePath
 	}
 	if _, loaded := a.processingArchives.LoadOrStore(lockKey, true); loaded {
 		http.Error(w, "归档包已在解压或分析中，拒绝并发重复处理", http.StatusConflict)
@@ -996,8 +1046,8 @@ func (a *Agent) handleAnalyzeTask(w http.ResponseWriter, r *http.Request) {
 		a.mu.Unlock()
 	}()
 
-	log.Printf("[Worker] 开始解压并分析归档包: %s -> %s", req.ArchivePath, req.ExtractDir)
-	files, totalLines, appliedRule, err := ExtractArchiveWithCustomRules(req.ArchivePath, req.ExtractDir, req.ExtractRules, req.CustomMergePrefixes...)
+	log.Printf("[Worker] 开始解压并分析归档包: %s -> %s", archivePath, extractDir)
+	files, totalLines, appliedRule, err := ExtractArchiveWithCustomRules(archivePath, extractDir, req.ExtractRules, req.CustomMergePrefixes...)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("解压失败: %v", err), http.StatusInternalServerError)
 		return
@@ -1009,18 +1059,18 @@ func (a *Agent) handleAnalyzeTask(w http.ResponseWriter, r *http.Request) {
 			if f.IsDirectory {
 				continue
 			}
-			fullPath := filepath.Join(req.ExtractDir, f.RelativePath)
+			fullPath := filepath.Join(extractDir, f.RelativePath)
 			_, _ = GetOrBuildLineIndex(fullPath)
 			_, _ = GetOrBuildBloomIndex(fullPath)
 		}
 	})
 
 	// 自动识别组件分类
-	category := rules.IdentifyArchiveCategory(filepath.Base(req.ArchivePath), files, req.Categories)
+	category := rules.IdentifyArchiveCategory(filepath.Base(archivePath), files, req.Categories)
 
 	// 规则诊断：按分类隔离执行
 	engine := rules.NewEngineWithNoise(req.Rules, req.NoiseRules)
-	report, err := engine.DiagnoseDirectory(req.ArchiveID, req.UserID, req.ArchivePath, req.ExtractDir, category)
+	report, err := engine.DiagnoseDirectory(req.ArchiveID, req.UserID, archivePath, extractDir, category)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("规则分析失败: %v", err), http.StatusInternalServerError)
 		return
@@ -1039,6 +1089,7 @@ func (a *Agent) handleAnalyzeTask(w http.ResponseWriter, r *http.Request) {
 		"total_lines":                 totalLines,
 		"report":                      report,
 		"category":                    category,
+		"extract_path":                extractDir,
 		"applied_extract_script_id":   appliedScriptID,
 		"applied_extract_script_name": appliedScriptName,
 	})
@@ -1080,11 +1131,21 @@ func (a *Agent) handleDiagnoseTask(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	log.Printf("[Worker] 收到日志包重新诊断请求: archiveID=%s, dir=%s, category=%s", req.ArchiveID, req.ExtractDir, req.Category)
-	if req.ExtractDir == "" {
+	extractDir := req.ExtractDir
+	if extractDir == "" {
 		http.Error(w, "extract_dir is required", http.StatusBadRequest)
 		return
 	}
-	if _, err := os.Stat(req.ExtractDir); err != nil {
+	if _, err := os.Stat(extractDir); err != nil {
+		if idx := strings.Index(extractDir, "/users/"); idx != -1 {
+			rest := extractDir[idx+len("/users/"):]
+			candDir := filepath.Join(a.cfg.DataDir, "users", rest)
+			if _, candErr := os.Stat(candDir); candErr == nil {
+				extractDir = candDir
+			}
+		}
+	}
+	if _, err := os.Stat(extractDir); err != nil {
 		http.Error(w, fmt.Sprintf("解压目录不存在: %v", err), http.StatusNotFound)
 		return
 	}
@@ -1099,7 +1160,7 @@ func (a *Agent) handleDiagnoseTask(w http.ResponseWriter, r *http.Request) {
 	if archiveName == "" || archiveName == "." {
 		archiveName = req.ArchiveID
 	}
-	report, err := engine.DiagnoseDirectory(req.ArchiveID, req.UserID, archiveName, req.ExtractDir, category)
+	report, err := engine.DiagnoseDirectory(req.ArchiveID, req.UserID, archiveName, extractDir, category)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("规则分析失败: %v", err), http.StatusInternalServerError)
 		return
@@ -1108,8 +1169,9 @@ func (a *Agent) handleDiagnoseTask(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
-		"status": "ok",
-		"report": report,
+		"status":       "ok",
+		"report":       report,
+		"extract_path": extractDir,
 	})
 }
 

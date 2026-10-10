@@ -1516,8 +1516,9 @@ func (s *Server) ReDiagnoseArchive(archive *model.LogArchive) (*model.DiagnosisR
 			defer resp.Body.Close()
 			if resp.StatusCode == http.StatusOK {
 				var res struct {
-					Status string                 `json:"status"`
-					Report *model.DiagnosisReport `json:"report"`
+					Status      string                 `json:"status"`
+					Report      *model.DiagnosisReport `json:"report"`
+					ExtractPath string                 `json:"extract_path,omitempty"`
 				}
 				if err := json.NewDecoder(resp.Body).Decode(&res); err == nil && res.Report != nil {
 					if res.Report.Category == "" {
@@ -1526,6 +1527,9 @@ func (s *Server) ReDiagnoseArchive(archive *model.LogArchive) (*model.DiagnosisR
 					// 保留既有 AI 根因推演结果（若有）
 					if existing, _ := s.store.GetReport(archive.ID); existing != nil && existing.AIAnalysis != nil && res.Report.AIAnalysis == nil {
 						res.Report.AIAnalysis = existing.AIAnalysis
+					}
+					if res.ExtractPath != "" {
+						archive.ExtractPath = res.ExtractPath
 					}
 					archive.HasReport = true
 					archive.DiagnoseStatus = "completed"
