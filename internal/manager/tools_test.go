@@ -3,11 +3,13 @@ package manager
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"dist-log-analyzer/internal/config"
@@ -304,3 +306,155 @@ func TestToolManagement_PermissionsAndUpload(t *testing.T) {
 		}
 	}
 }
+
+func TestToolDistribution_Worker404AndSelfCheck(t *testing.T) {
+	srv, s, cleanup := setupToolTestServer(t)
+	defer cleanup()
+
+	srv.cfg.Port = 18080
+	srv.cfg.AdvertiseIP = "127.0.0.1"
+
+	// 1. 模拟旧版本 Worker 节点：未注册 /api/worker/tools/sync，请求直接返回 404
+	oldWorkerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.NotFound(w, r)
+	}))
+	defer oldWorkerSrv.Close()
+
+	// 2. 模拟新版本 Worker 节点：正常接收 /api/worker/tools/sync
+	var receivedSync bool
+	newWorkerSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/worker/tools/sync" && r.Method == http.MethodPost {
+			receivedSync = true
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"ok"}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer newWorkerSrv.Close()
+
+	// 提取端口
+	var oldPort, newPort int
+	_, _ = fmt.Sscanf(oldWorkerSrv.URL, "http://127.0.0.1:%d", &oldPort)
+	_, _ = fmt.Sscanf(newWorkerSrv.URL, "http://127.0.0.1:%d", &newPort)
+
+	// 保存三个节点到 store：
+	// - old_worker: 运行旧二进制返回 404
+	// - new_worker: 运行新二进制返回 200
+	// - manager_self: 登记为 Manager 本身的 IP 和端口
+	_ = s.SaveNode(&model.Node{
+		ID:     "node_old_worker",
+		Name:   "old-worker",
+		IP:     "127.0.0.1",
+		Port:   oldPort,
+		Role:   "worker",
+		Status: "online",
+	})
+	_ = s.SaveNode(&model.Node{
+		ID:     "node_new_worker",
+		Name:   "new-worker",
+		IP:     "127.0.0.1",
+		Port:   newPort,
+		Role:   "worker",
+		Status: "online",
+	})
+	_ = s.SaveNode(&model.Node{
+		ID:     "node_manager_self",
+		Name:   "manager-self",
+		IP:     "127.0.0.1",
+		Port:   18080,
+		Role:   "worker",
+		Status: "online",
+	})
+
+	testTool := &model.ToolProgram{
+		ID:          "tool_dist_test_1",
+		Name:        "测试分发工具",
+		FileName:    "test-dist-tool",
+		TargetScope: model.ToolTargetAll,
+		Enabled:     true,
+		SyncStatus:  make(map[string]model.ToolSyncNodeStatus),
+	}
+	_ = s.SaveTool(testTool)
+
+	payload := []byte("#!/bin/sh\necho dist\n")
+	srv.distributeToolToWorkers(testTool, payload)
+
+	// 检查数据库中更新的节点同步状态
+	toolInDB, err := s.GetTool("tool_dist_test_1")
+	if err != nil || toolInDB == nil {
+		t.Fatalf("查询工具失败: %v", err)
+	}
+
+	// 验证 old_worker 节点返回了友好的 404 升级引导信息
+	oldStatus, ok := toolInDB.SyncStatus["node_old_worker"]
+	if !ok {
+		t.Fatalf("未找到 old_worker 的同步状态")
+	}
+	if oldStatus.Status != "failed" || !strings.Contains(oldStatus.Message, "Worker 接口未找到 (HTTP 404)") {
+		t.Errorf("old_worker 状态预期 failed 且包含 404 升级引导，实际: %+v", oldStatus)
+	}
+
+	// 验证 new_worker 成功同步
+	newStatus, ok := toolInDB.SyncStatus["node_new_worker"]
+	if !ok {
+		t.Fatalf("未找到 new_worker 的同步状态")
+	}
+	if !receivedSync || newStatus.Status != "synced" {
+		t.Errorf("new_worker 状态预期 synced，实际: %+v", newStatus)
+	}
+
+	// 验证 manager_self 本地自动就绪，不发 HTTP 请求
+	mgrSelfStatus, ok := toolInDB.SyncStatus["node_manager_self"]
+	if !ok {
+		t.Fatalf("未找到 manager_self 的同步状态")
+	}
+	if mgrSelfStatus.Status != "synced" || !strings.Contains(mgrSelfStatus.Message, "管理节点本地已同步就绪") {
+		t.Errorf("manager_self 状态预期 synced 且为本地就绪，实际: %+v", mgrSelfStatus)
+	}
+
+	// 3. 测试 Manager 自身的 Worker 工具代理端点
+	{
+		body := new(bytes.Buffer)
+		mw := multipart.NewWriter(body)
+		_ = mw.WriteField("filename", "manager-proxy-tool")
+		part, _ := mw.CreateFormFile("tool_file", "manager-proxy-tool")
+		_, _ = part.Write(payload)
+		_ = mw.Close()
+
+		reqProxy := httptest.NewRequest(http.MethodPost, "/api/worker/tools/sync", body)
+		reqProxy.Header.Set("Content-Type", mw.FormDataContentType())
+		reqProxy.Header.Set("X-Cluster-Token", srv.cfg.ClusterToken)
+
+		wProxy := httptest.NewRecorder()
+		srv.handleWorkerToolSyncProxy(wProxy, reqProxy)
+		if wProxy.Code != http.StatusOK {
+			t.Fatalf("发往 Manager 的工具同步代理端点应返回 200，实际: %d (响应: %s)", wProxy.Code, wProxy.Body.String())
+		}
+
+		// 验证文件在 Manager 本地成功保存
+		proxyFilePath := filepath.Join(model.GetToolsBinDir(srv.cfg.DataDir), "manager-proxy-tool")
+		if _, err := os.Stat(proxyFilePath); err != nil {
+			t.Fatalf("Manager 代理保存工具文件失败: %v", err)
+		}
+	}
+
+	// 4. 测试防止误将 Manager 自身添加为 Worker 节点
+	{
+		addSelfReq := httptest.NewRequest(http.MethodPost, "/api/nodes", bytes.NewBufferString(`{"ip":"127.0.0.1","port":18080,"name":"bad-self-node"}`))
+		addSelfReq.Header.Set("Authorization", "Bearer test_admin_token")
+		srv.sessions.Store("test_admin_token", "admin_user_2")
+		_ = s.SaveUser(&model.User{
+			ID:       "user_admin_2",
+			Username: "admin_user_2",
+			Role:     model.RoleAdmin,
+			Status:   "active",
+		})
+		wAddSelf := httptest.NewRecorder()
+		srv.handleNodes(wAddSelf, addSelfReq)
+		if wAddSelf.Code != http.StatusBadRequest || !strings.Contains(wAddSelf.Body.String(), "为当前管理节点 Manager 自身监听服务") {
+			t.Fatalf("添加 Manager 自身端口为 Worker 节点应被 400 拦截，实际: %d, %s", wAddSelf.Code, wAddSelf.Body.String())
+		}
+	}
+}
+

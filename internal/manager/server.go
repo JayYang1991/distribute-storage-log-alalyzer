@@ -268,6 +268,11 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/tools/", s.handleToolItem)
 	mux.HandleFunc("/api/tools/sync-all", s.handleToolsSyncAll)
 
+	// 兼容处理单机一体化模式或发往管理节点本地的 Worker 工具接口 (杜绝 404)
+	mux.HandleFunc("/api/worker/tools/sync", s.handleWorkerToolSyncProxy)
+	mux.HandleFunc("/api/worker/tools/", s.handleWorkerToolItemProxy)
+	mux.HandleFunc("/api/worker/tools", s.handleWorkerToolsProxy)
+
 	// 运维监控度量与微服务标准探针
 	mux.HandleFunc("/healthz", s.handleHealthz)
 	mux.HandleFunc("/readyz", s.handleReadyz)

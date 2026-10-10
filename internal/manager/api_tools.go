@@ -414,6 +414,19 @@ func (s *Server) distributeToolToWorkers(tool *model.ToolProgram, fileBytes []by
 		if n.Role != "worker" && n.Role != "" {
 			continue
 		}
+		// 若该节点其实是 Manager 自身 (例如单机部署或节点登记了 Manager 本身)，本地已有工具落地，直接更新状态避免发往非 Worker 服务造成 404
+		if s.isManagerSelf(n) {
+			_ = s.store.UpdateToolSyncStatus(tool.ID, n.ID, model.ToolSyncNodeStatus{
+				NodeID:   n.ID,
+				NodeName: n.Name,
+				NodeRole: n.Role,
+				NodeAddr: fmt.Sprintf("http://%s:%d", n.IP, n.Port),
+				Status:   "synced",
+				Message:  "管理节点本地已同步就绪",
+				SyncedAt: time.Now(),
+			})
+			continue
+		}
 		// 检查节点是否在目标分发范围中
 		if !s.isNodeInToolScope(n, tool) {
 			continue
@@ -427,6 +440,35 @@ func (s *Server) distributeToolToWorkers(tool *model.ToolProgram, fileBytes []by
 		}(n)
 	}
 	wg.Wait()
+}
+
+// isManagerSelfAddr 判断指定的 IP 和端口是否属于 Manager 自身
+func (s *Server) isManagerSelfAddr(ip string, port int) bool {
+	if s.cfg == nil || port != s.cfg.Port {
+		return false
+	}
+	ip = strings.TrimSpace(ip)
+	if ip == "127.0.0.1" || ip == "localhost" || ip == "::1" || ip == "0.0.0.0" {
+		return true
+	}
+	if s.cfg.AdvertiseIP != "" && ip == s.cfg.AdvertiseIP {
+		return true
+	}
+	if s.cfg.ListenHost != "" && ip == s.cfg.ListenHost {
+		return true
+	}
+	return false
+}
+
+// isManagerSelf 判断节点是否为 Manager 节点自身
+func (s *Server) isManagerSelf(node *model.Node) bool {
+	if node == nil {
+		return false
+	}
+	if node.Role == "manager" {
+		return true
+	}
+	return s.isManagerSelfAddr(node.IP, node.Port)
 }
 
 // isNodeInToolScope 判断节点是否符合工具分发目标范围
@@ -508,7 +550,11 @@ func (s *Server) sendToolToWorker(node *model.Node, tool *model.ToolProgram, fil
 	respData, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
 		res.Status = "failed"
-		res.Message = fmt.Sprintf("Worker 返回错误 (HTTP %d): %s", resp.StatusCode, string(respData))
+		if resp.StatusCode == http.StatusNotFound {
+			res.Message = fmt.Sprintf("Worker 接口未找到 (HTTP 404): 目标节点运行的 Worker 版本过低未注册工具接口或端口配置错误 (请升级 Worker 至最新版)")
+		} else {
+			res.Message = fmt.Sprintf("Worker 返回错误 (HTTP %d): %s", resp.StatusCode, string(respData))
+		}
 		return res
 	}
 
@@ -529,6 +575,9 @@ func (s *Server) cleanToolFromWorkers(fileName string) {
 		if n.Role != "worker" && n.Role != "" {
 			continue
 		}
+		if s.isManagerSelf(n) {
+			continue
+		}
 		wg.Add(1)
 		go func(node *model.Node) {
 			defer wg.Done()
@@ -545,3 +594,177 @@ func (s *Server) cleanToolFromWorkers(fileName string) {
 	}
 	wg.Wait()
 }
+
+// handleWorkerToolSyncProxy 兼容处理发往 Manager 本地端口的 Worker 工具同步请求 (如单机一体化模式或测试场景)
+func (s *Server) handleWorkerToolSyncProxy(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	token := r.Header.Get("X-Cluster-Token")
+	if !s.VerifyClusterToken(token) {
+		http.Error(w, "Token 验证失败", http.StatusUnauthorized)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 300<<20)
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		http.Error(w, "解析上传数据失败: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+	}()
+
+	fileName := strings.TrimSpace(r.FormValue("filename"))
+	expectedHash := strings.TrimSpace(r.FormValue("file_hash"))
+	if expectedHash == "" {
+		expectedHash = strings.TrimSpace(r.FormValue("sha256"))
+	}
+	file, header, err := r.FormFile("tool_file")
+	if err != nil {
+		file, header, err = r.FormFile("file")
+	}
+	if err != nil {
+		http.Error(w, "未获取到工具二进制文件: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	defer file.Close()
+
+	if fileName == "" && header != nil {
+		fileName = header.Filename
+	}
+	fileName = strings.TrimSpace(fileName)
+	if !model.IsValidToolFileName(fileName) {
+		http.Error(w, fmt.Sprintf("非法或系统保留工具文件名: %s", fileName), http.StatusBadRequest)
+		return
+	}
+
+	toolsDir := model.GetToolsBinDir(s.cfg.DataDir)
+	if err := os.MkdirAll(toolsDir, 0755); err != nil {
+		http.Error(w, "创建工具目录失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	targetPath := filepath.Join(toolsDir, fileName)
+	if !model.IsSafeSubpath(toolsDir, targetPath) {
+		http.Error(w, "非法目标存储路径", http.StatusBadRequest)
+		return
+	}
+
+	tmpPath := targetPath + fmt.Sprintf(".sync_tmp_%d", time.Now().UnixNano())
+	outFile, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
+	if err != nil {
+		http.Error(w, "创建临时写入文件失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	hasher := sha256.New()
+	writer := io.MultiWriter(outFile, hasher)
+	written, err := io.Copy(writer, file)
+	_ = outFile.Close()
+	if err != nil {
+		_ = os.Remove(tmpPath)
+		http.Error(w, "写入文件内容失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	actualHash := hex.EncodeToString(hasher.Sum(nil))
+	if expectedHash != "" && !strings.EqualFold(expectedHash, actualHash) {
+		_ = os.Remove(tmpPath)
+		http.Error(w, fmt.Sprintf("SHA256 哈希校验不匹配 (预期: %s, 实际: %s)", expectedHash, actualHash), http.StatusBadRequest)
+		return
+	}
+
+	_ = os.Chmod(tmpPath, 0755)
+	if err := os.Rename(tmpPath, targetPath); err != nil {
+		_ = os.Remove(tmpPath)
+		http.Error(w, "原子更新工具程序失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"status":    "ok",
+		"filename":  fileName,
+		"file_size": written,
+		"file_hash": actualHash,
+		"path":      targetPath,
+	})
+}
+
+// handleWorkerToolItemProxy 兼容处理发往 Manager 的单工具删除/查看请求
+func (s *Server) handleWorkerToolItemProxy(w http.ResponseWriter, r *http.Request) {
+	token := r.Header.Get("X-Cluster-Token")
+	if !s.VerifyClusterToken(token) {
+		http.Error(w, "Token 验证失败", http.StatusUnauthorized)
+		return
+	}
+	fileName := strings.TrimPrefix(r.URL.Path, "/api/worker/tools/")
+	fileName = strings.TrimSpace(fileName)
+	if !model.IsValidToolFileName(fileName) {
+		http.Error(w, "非法工具文件名", http.StatusBadRequest)
+		return
+	}
+	toolsDir := model.GetToolsBinDir(s.cfg.DataDir)
+	targetPath := filepath.Join(toolsDir, fileName)
+	if !model.IsSafeSubpath(toolsDir, targetPath) {
+		http.Error(w, "非法路径", http.StatusBadRequest)
+		return
+	}
+
+	switch r.Method {
+	case http.MethodDelete:
+		_ = os.Remove(targetPath)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "ok", "message": "deleted"})
+	case http.MethodGet:
+		fi, err := os.Stat(targetPath)
+		if err != nil {
+			http.Error(w, "工具程序未找到", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"filename":  fileName,
+			"file_size": fi.Size(),
+			"mod_time":  fi.ModTime(),
+		})
+	default:
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+// handleWorkerToolsProxy 兼容处理发往 Manager 的工具列表查询
+func (s *Server) handleWorkerToolsProxy(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	token := r.Header.Get("X-Cluster-Token")
+	if !s.VerifyClusterToken(token) {
+		http.Error(w, "Token 验证失败", http.StatusUnauthorized)
+		return
+	}
+	toolsDir := model.GetToolsBinDir(s.cfg.DataDir)
+	var list []map[string]interface{}
+	entries, err := os.ReadDir(toolsDir)
+	if err == nil {
+		for _, e := range entries {
+			if e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+				continue
+			}
+			info, err := e.Info()
+			if err != nil {
+				continue
+			}
+			list = append(list, map[string]interface{}{
+				"filename":  e.Name(),
+				"file_size": info.Size(),
+				"mod_time":  info.ModTime(),
+			})
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(list)
+}
+

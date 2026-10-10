@@ -69,6 +69,12 @@ func (s *Server) handleNodes(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		// 防呆校验：禁止添加 Manager 自身的监听地址与端口作为 Worker 节点
+		if s.isManagerSelfAddr(req.IP, req.Port) {
+			http.Error(w, fmt.Sprintf("添加节点失败：[%s:%d] 为当前管理节点 Manager 自身监听服务，禁止将其作为业务 Worker 节点添加！", req.IP, req.Port), http.StatusBadRequest)
+			return
+		}
+
 		// 核心唯一性防呆校验：以 IP 和端口作为唯一标识，禁止重复添加！
 		if existing, err := s.store.GetNodeByAddr(req.IP, req.Port); err == nil && existing != nil {
 			if existing.Status != "failed" {
