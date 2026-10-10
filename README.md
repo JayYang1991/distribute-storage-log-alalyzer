@@ -491,6 +491,202 @@ print(json.dumps({
 
 ---
 
+## 📦 定制压缩包解压脚本规则规范与编写指南 (Custom Extract Script Guide)
+
+系统除原生支持 `.tar.gz`, `.tgz`, `.zip`, `.7z`, `.tar`, `.gz`, `.bz2` 等常见压缩格式外，专为分布式存储与特定业务系统（如 Ceph、RocksDB、TiKV 等大量采用 **Zstandard (`.tar.zst`)**、**XZ (`.tar.xz`)** 或自研专用打包格式的场景）提供了**插件化定制解压脚本引擎**。
+
+管理员可在 Web 控制台【系统设置】->【定制解压脚本】中在线编写、调试或上传解压脚本。解压引擎采用微内核沙箱设计，在保证秒级极速响应的同时提供企业级安全防御。
+
+---
+
+### 1. 触发机制与配置属性
+
+当用户上传归档日志包时，Worker 节点会优先在规则库中查找是否有命中的定制解压规则：
+
+| 配置属性 | 类型 | 必填 | 默认值 | 作用说明 |
+| :--- | :--- | :---: | :---: | :--- |
+| **规则名称 (`name`)** | string | 是 | - | 直观标识规则用途，如 `Ceph Zstandard 高速解包` |
+| **匹配正则 (`archive_pattern`)** | string | 是 | - | 目标文件名正则表达式（不区分大小写），如 `(?i).*\.(tar\.zst\|tzst)$` 或 `.*\.custom\.pkg$` |
+| **优先级 (`priority`)** | int | 否 | `10` | 规则冲突时的仲裁优先级，**数值越大越优先匹配** |
+| **解释器 (`interpreter`)** | string | 否 | `/bin/bash` | 脚本执行器绝对路径或系统命令，支持 `/bin/bash`、`/usr/bin/python3`、`/bin/sh` 等 |
+| **执行超时 (`timeout_sec`)** | int | 否 | `300` | 脚本运行超时上限（秒），超时后看门狗强制杀除进程组 |
+| **自动嵌套解压 (`auto_unpack_nested`)** | bool | 否 | `true` | 定制脚本解包完成后，是否由系统继续递归扫描并解压子目录中的嵌套压缩包（如 `.tar.gz`、`.zip` 等） |
+| **自动前缀合并 (`auto_merge_prefixes`)** | bool | 否 | `true` | 是否对多节点/轮转分块日志自动进行前缀归并展示 |
+| **启停状态 (`enabled`)** | bool | 否 | `true` | 开关控制，禁用后系统回退至标准内置解压引擎 |
+
+---
+
+### 2. 脚本调用契约规范 (Execution Contract)
+
+系统调用定制脚本时遵循简洁且严格的 POSIX CLI 契约：
+
+#### 2.1 命令行位置参数
+执行命令格式为：`<interpreter> <tmp_script_path> $1 $2`
+- **`$1` (`ARCHIVE_PATH`)**：宿主机上待解压文件的**绝对路径**（只读访问，如 `/opt/dist-log-analyzer/data/users/admin/archives/storage_node.tar.zst`）；
+- **`$2` (`EXTRACT_DIR`)**：解压输出的**目标目录绝对路径**（如 `/opt/dist-log-analyzer/data/users/admin/extracted/arc_12345`）。
+
+#### 2.2 工作目录锁定原则 (Cwd)
+- 脚本执行前，系统的子进程工作目录（`cmd.Dir`）强制锁定为 **`$2`（即目标解压目录）**；
+- 脚本可直接在当前工作目录（`.`）输出文件，亦可通过 `-C "$2"` 显式指定解压输出目录。
+
+#### 2.3 白名单注入系统环境变量
+除命令行参数外，系统向脚本沙箱注入了完备的上下文环境变量：
+
+| 环境变量名 | 说明 | 取值范例 |
+| :--- | :--- | :--- |
+| **`ARCHIVE_PATH`** | 待解压文件绝对路径 (同 `$1`) | `/data/users/admin/archives/ceph_node.tar.zst` |
+| **`EXTRACT_DIR`** | 解压目标输出目录绝对路径 (同 `$2`) | `/data/users/admin/extracted/arc_9876` |
+| **`ARCHIVE_FILENAME`**| 压缩包原始文件名 | `ceph_node.tar.zst` |
+| **`ARCHIVE_ID`** | 系统内部归档任务唯一标识 | `arc_9876` |
+| **`TOOLS_DIR`** | 集群自定义工具库目录 (`<dataDir>/tools/bin`) | `/opt/dist-log-analyzer/data/tools/bin` |
+| **`TIMEOUT_SEC`** | 当前设定的最长超时秒数 | `300` |
+| **`TMPDIR`** | 隔离的局部临时文件目录 (执行完毕自动清理) | `/data/users/admin/extracted/arc_9876/.tmp` |
+| **`PATH`** | 包含基础系统路径，且已**将 `$TOOLS_DIR` 自动前置到第一优先级** | `/opt/dist-log-analyzer/data/tools/bin:/usr/local/bin:/usr/bin:...` |
+| **`LANG` / `LC_ALL`**| 统一 UTF-8 编码环境 | `en_US.UTF-8` |
+
+---
+
+### 3. 安全沙箱与防御机制 (Security Hardening)
+
+为防止恶意脚本提权或越界破坏宿主机文件系统，系统内置了严格的安全审查机制：
+
+1. **静态高危指令黑名单拦截 (Static Audit)**：
+   脚本在保存和执行前会自动进行全量敏感指令词法扫描，**严禁包含以下危险指令**（命中直接报错拦截）：
+   - 提权操作：`sudo`, `su -`, `su root`
+   - 底层设备覆写与格式化：`mkfs`, `dd if=`, `> /dev/sd*`, `> /dev/nvme*`, `> /dev/vd*`
+   - 全局权限篡改与根目录强删：`chmod -R 777 /`, `chown`, `rm -rf /`, `rm -rf /*`
+   - 宿主机停机重启与 Fork 炸弹：`shutdown`, `reboot`, `:(){ :|:& };:`
+2. **防 Zip-Slip 路径穿越与软链接逃逸审计 (Dynamic Sandbox Audit)**：
+   - 脚本执行完成后，系统自动 Walk 递归遍历目标解压目录中的全部文件及目录；
+   - 严格审查相对路径，任何试图使用 `../` 跳出 `$EXTRACT_DIR` 的越界行为将触发安全熔断；
+   - 严格审查符号链接（Symlink），**若软链接解析后的真实路径（`EvalSymlinks`）指向 `$EXTRACT_DIR` 之外的宿主机目录**，系统立即强制删除该非法软链接并报错拦截！
+3. **隔离临时脚本权限与目录**：
+   - 脚本源码在执行时写入 `0700` 专用临时沙箱目录（如 `/tmp/.sec_extract_script_*`），执行完毕无论成功失败立即从磁盘安全抹除。
+4. **进程组看门狗与超时清理 (Process Group Watchdog)**：
+   - 执行脚本时启用独立进程组（`Setpgid: true`）；
+   - 一旦达到超时限制或用户主动取消任务，系统直接向进程组发送 `SIGKILL`（`-PGID`），彻底连带清理所有子命令与孙子进程，严防后台孤儿进程驻留。
+
+---
+
+### 4. 脚本编写规范与最佳实践 (Best Practices)
+
+为编写高可用、高健壮性的解压脚本，建议遵循以下最佳工程规范：
+
+- 💡 **开启 Bash 严苛错误捕获**：Shell 脚本头部务必开启 `set -e`（遇到首个非 0 错误立刻退出）与 `set -o pipefail`（管道任一阶段报错即视为失败）；
+- 💡 **前置创建目标目录**：脚本第一步执行 `mkdir -p "$2"`（或 `mkdir -p "$EXTRACT_DIR"`），确保解压输出目录就绪；
+- 💡 **工具探测与优雅降级 (Fallback)**：由于 Worker 节点环境可能存在差异，建议采用 `command -v <tool>` 探测，优先使用快速原生工具，备选通用工具或 `$TOOLS_DIR` 中的集群分发工具；
+- 💡 **精准解压至目标目录**：使用 `-C "$2"` 或直接解压到当前工作目录（当前目录已被系统锁定在 `$2`），切勿写死解压路径到 `/tmp` 或宿主机其他目录；
+- 💡 **标准错误输出与退出状态码**：
+  - 解压成功必须以退出码 `0` 退出（`exit 0`）；
+  - 遇到解压错误或格式不支持时，输出明确的错误原因到标准错误流（`echo "..." >&2`），并返回非 0 退出码（如 `exit 1`）。系统会自动捕获 stderr 并在 Web 控制台任务状态中友好提示。
+
+---
+
+### 5. 生产级实战脚本范例
+
+#### 范例 A：Shell 实现 Zstandard (.tar.zst / .tzst) 高速解包与多引擎降级
+适用于 Ceph、RocksDB、高频分布式日志流：
+```bash
+#!/bin/bash
+set -e
+set -o pipefail
+
+# 获取调用参数
+ARCHIVE_PATH="$1"
+EXTRACT_DIR="$2"
+
+if [ -z "$ARCHIVE_PATH" ] || [ -z "$EXTRACT_DIR" ]; then
+    echo "错误: 缺少必要参数 (参数1: 压缩包路径, 参数2: 目标目录)" >&2
+    exit 1
+fi
+
+mkdir -p "$EXTRACT_DIR"
+
+# 多层级优雅降级探测
+if command -v zstd &>/dev/null; then
+    tar --zstd -xf "$ARCHIVE_PATH" -C "$EXTRACT_DIR"
+elif command -v unzstd &>/dev/null; then
+    unzstd -c "$ARCHIVE_PATH" | tar -xf - -C "$EXTRACT_DIR"
+elif [ -n "$TOOLS_DIR" ] && [ -x "$TOOLS_DIR/zstd" ]; then
+    "$TOOLS_DIR/zstd" -dc "$ARCHIVE_PATH" | tar -xf - -C "$EXTRACT_DIR"
+else
+    echo "错误: Worker 节点未安装 zstd/unzstd 解压工具，且集群工具目录无对应二进制" >&2
+    exit 2
+fi
+
+echo "Zstandard 归档解压成功"
+exit 0
+```
+
+#### 范例 B：Shell 实现 XZ (.tar.xz / .txz) 定制解包
+适用于高压缩比分布式归档：
+```bash
+#!/bin/bash
+set -e
+set -o pipefail
+
+ARCHIVE_PATH="$1"
+EXTRACT_DIR="$2"
+
+mkdir -p "$EXTRACT_DIR"
+
+if command -v xz &>/dev/null; then
+    tar -Jxf "$ARCHIVE_PATH" -C "$EXTRACT_DIR"
+elif command -v unxz &>/dev/null; then
+    unxz -c "$ARCHIVE_PATH" | tar -xf - -C "$EXTRACT_DIR"
+else
+    echo "错误: Worker 节点未安装 xz/unxz 解压工具" >&2
+    exit 2
+fi
+
+echo "XZ 归档解压成功"
+exit 0
+```
+
+#### 范例 C：Python 实现智能自适应解包脚本
+适用于复杂特殊格式识别与自定义校验：
+```python
+#!/usr/bin/env python3
+import sys, os, tarfile, zipfile
+
+if len(sys.argv) < 3:
+    sys.stderr.write("错误: 参数不足 (需要 archive_path 和 extract_dir)\n")
+    sys.exit(1)
+
+archive_path = sys.argv[1]
+extract_dir = sys.argv[2]
+
+os.makedirs(extract_dir, exist_ok=True)
+
+try:
+    if tarfile.is_tarfile(archive_path):
+        with tarfile.open(archive_path, "r:*") as tar:
+            # 防御 Zip-Slip 安全检查
+            for member in tar.getmembers():
+                target_path = os.path.realpath(os.path.join(extract_dir, member.name))
+                if not target_path.startswith(os.path.realpath(extract_dir) + os.sep) and target_path != os.path.realpath(extract_dir):
+                    raise Exception(f"非法路径穿越越界文件: {member.name}")
+            tar.extractall(path=extract_dir)
+    elif zipfile.is_zipfile(archive_path):
+        with zipfile.ZipFile(archive_path, "r") as zf:
+            for member in zf.namelist():
+                target_path = os.path.realpath(os.path.join(extract_dir, member))
+                if not target_path.startswith(os.path.realpath(extract_dir) + os.sep) and target_path != os.path.realpath(extract_dir):
+                    raise Exception(f"非法路径穿越越界文件: {member}")
+            zf.extractall(path=extract_dir)
+    else:
+        sys.stderr.write(f"错误: 无法识别的压缩包格式: {archive_path}\n")
+        sys.exit(2)
+except Exception as e:
+    sys.stderr.write(f"解压发生异常: {e}\n")
+    sys.exit(1)
+
+print("Python 智能解包完成")
+sys.exit(0)
+```
+
+---
+
 ## 🛠️ 编译打包与 CI/CD 自动发布
 
 ### 1. 一键本地构建与生成发布包
