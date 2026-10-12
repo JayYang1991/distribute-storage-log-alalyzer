@@ -483,9 +483,10 @@ var (
 )
 
 type customRuleCompiled struct {
-	rawPattern string
-	regex      *regexp.Regexp
-	hasVars    bool
+	rawPattern     string
+	regex          *regexp.Regexp
+	hasVars        bool
+	targetTemplate string
 }
 
 func compileCustomRule(raw string) *customRuleCompiled {
@@ -494,7 +495,21 @@ func compileCustomRule(raw string) *customRuleCompiled {
 		return nil
 	}
 
-	normalized := trimmed
+	var targetTemplate string
+	patternPart := trimmed
+	if idx := strings.Index(trimmed, "->"); idx != -1 {
+		patternPart = strings.TrimSpace(trimmed[:idx])
+		targetTemplate = strings.TrimSpace(trimmed[idx+2:])
+	} else if idx := strings.Index(trimmed, "=>"); idx != -1 {
+		patternPart = strings.TrimSpace(trimmed[:idx])
+		targetTemplate = strings.TrimSpace(trimmed[idx+2:])
+	}
+
+	if patternPart == "" {
+		return nil
+	}
+
+	normalized := patternPart
 	// 统一处理通配符 * (支持 * 与 {*} 互通)
 	if strings.Contains(normalized, "*") {
 		normalized = strings.ReplaceAll(normalized, "{*}", "__GENERIC_STAR__")
@@ -504,8 +519,9 @@ func compileCustomRule(raw string) *customRuleCompiled {
 
 	if !strings.Contains(normalized, "{") {
 		return &customRuleCompiled{
-			rawPattern: trimmed,
-			hasVars:    false,
+			rawPattern:     patternPart,
+			hasVars:        false,
+			targetTemplate: targetTemplate,
 		}
 	}
 
@@ -520,8 +536,15 @@ func compileCustomRule(raw string) *customRuleCompiled {
 
 		innerContent := normalized[m[2]:m[3]]
 		format := strings.TrimSpace(innerContent)
+		var varName string
 		if idx := strings.Index(format, ":"); idx != -1 {
+			varName = strings.TrimSpace(format[:idx])
 			format = strings.TrimSpace(format[idx+1:])
+		} else {
+			lower := strings.ToLower(format)
+			if lower == "pid" || lower == "int" || lower == "instance" || lower == "node" || lower == "host" || lower == "word" {
+				varName = lower
+			}
 		}
 
 		lowerFmt := strings.ToLower(format)
@@ -536,9 +559,17 @@ func compileCustomRule(raw string) *customRuleCompiled {
 			}
 		}
 
-		regexBuilder.WriteString("(")
-		regexBuilder.WriteString(pattern)
-		regexBuilder.WriteString(")")
+		if varName != "" {
+			regexBuilder.WriteString("(?P<")
+			regexBuilder.WriteString(varName)
+			regexBuilder.WriteString(">")
+			regexBuilder.WriteString(pattern)
+			regexBuilder.WriteString(")")
+		} else {
+			regexBuilder.WriteString("(")
+			regexBuilder.WriteString(pattern)
+			regexBuilder.WriteString(")")
+		}
 		lastIdx = m[1]
 	}
 
@@ -549,16 +580,82 @@ func compileCustomRule(raw string) *customRuleCompiled {
 	re, err := regexp.Compile(regexBuilder.String())
 	if err != nil {
 		return &customRuleCompiled{
-			rawPattern: trimmed,
-			hasVars:    false,
+			rawPattern:     patternPart,
+			hasVars:        false,
+			targetTemplate: targetTemplate,
 		}
 	}
 
 	return &customRuleCompiled{
-		rawPattern: trimmed,
-		regex:      re,
-		hasVars:    true,
+		rawPattern:     patternPart,
+		regex:          re,
+		hasVars:        true,
+		targetTemplate: targetTemplate,
 	}
+}
+
+// renderTargetFileName 根据命中的自定义规则及提取的变量，渲染最终合并文件名
+func renderTargetFileName(prefix, targetExt string, rule *customRuleCompiled, vars map[string]string) string {
+	if rule == nil || strings.TrimSpace(rule.targetTemplate) == "" {
+		finalFileName := prefix
+		if targetExt != "" && !strings.HasSuffix(strings.ToLower(prefix), strings.ToLower(targetExt)) {
+			if strings.HasSuffix(prefix, ".") {
+				finalFileName = prefix + strings.TrimPrefix(targetExt, ".")
+			} else {
+				finalFileName = prefix + targetExt
+			}
+		}
+		return finalFileName
+	}
+
+	tpl := strings.TrimSpace(rule.targetTemplate)
+
+	// 1. 替换主体前缀占位符
+	if strings.Contains(tpl, "{prefix}") {
+		tpl = strings.ReplaceAll(tpl, "{prefix}", prefix)
+	} else if strings.Contains(tpl, "{matched}") {
+		tpl = strings.ReplaceAll(tpl, "{matched}", prefix)
+	} else if strings.Contains(tpl, "{0}") {
+		tpl = strings.ReplaceAll(tpl, "{0}", prefix)
+	} else if strings.Contains(tpl, "{") {
+		// 模板包含其他自定义变量占位符 (如 {pid})，保持模板原样待后续变量替换
+	} else {
+		// 快捷后缀形式 (如 _show.ios, .show.ios, show.ios)
+		if strings.HasPrefix(tpl, "_") || strings.HasPrefix(tpl, ".") || strings.HasPrefix(tpl, "-") {
+			tpl = prefix + tpl
+		} else {
+			if strings.HasSuffix(prefix, ".") || strings.HasSuffix(prefix, "_") || strings.HasSuffix(prefix, "-") {
+				tpl = prefix + tpl
+			} else {
+				tpl = prefix + "." + tpl
+			}
+		}
+	}
+
+	// 2. 替换原文件扩展名占位符 {ext}
+	if strings.Contains(tpl, "{ext}") {
+		tpl = strings.ReplaceAll(tpl, "{ext}", targetExt)
+	}
+
+	// 3. 替换命名捕获变量 (如 {pid})
+	for k, v := range vars {
+		if k != "" && v != "" {
+			tpl = strings.ReplaceAll(tpl, "{"+k+"}", v)
+		}
+	}
+
+	// 4. 若模板中完全没有指定扩展名（未含 .），且原文件有有效扩展名，自动追加扩展名
+	if !strings.Contains(rule.targetTemplate, ".") && targetExt != "" {
+		if !strings.HasSuffix(strings.ToLower(tpl), strings.ToLower(targetExt)) {
+			if strings.HasSuffix(tpl, ".") {
+				tpl = tpl + strings.TrimPrefix(targetExt, ".")
+			} else {
+				tpl = tpl + targetExt
+			}
+		}
+	}
+
+	return tpl
 }
 
 // compileCustomRules 一次性批量预编译自定义前缀规则，避免对数万个小文件重复编译
@@ -575,10 +672,10 @@ func compileCustomRules(cleanCustomPrefixes []string) []*customRuleCompiled {
 	return compiled
 }
 
-// matchCustomPrefixKeyCompiled 检查文件名是否命中已预编译的用户自定义规则列表 (零动态正则编译开销)
-func matchCustomPrefixKeyCompiled(fileName string, compiledRules []*customRuleCompiled) (string, bool) {
+// matchCustomPrefixKeyCompiledDetailed 检查文件名是否命中已预编译的用户自定义规则列表，并返回命中前缀、对应规则与捕获变量
+func matchCustomPrefixKeyCompiledDetailed(fileName string, compiledRules []*customRuleCompiled) (string, *customRuleCompiled, map[string]string, bool) {
 	if len(compiledRules) == 0 {
-		return "", false
+		return "", nil, nil, false
 	}
 
 	targetExt := extractFileExtension(fileName)
@@ -599,27 +696,43 @@ func matchCustomPrefixKeyCompiled(fileName string, compiledRules []*customRuleCo
 				matchedPrefix := baseWithoutExt[:matchEnd]
 				rest := baseWithoutExt[matchEnd:]
 				if rest == "" || strings.HasPrefix(rest, "_") || strings.HasPrefix(rest, ".") || strings.HasPrefix(rest, "-") {
-					return matchedPrefix, true
+					vars := make(map[string]string)
+					subnames := cr.regex.SubexpNames()
+					submatches := cr.regex.FindStringSubmatch(baseWithoutExt)
+					for i, name := range subnames {
+						if i > 0 && i < len(submatches) && name != "" {
+							vars[name] = submatches[i]
+						}
+					}
+					return matchedPrefix, cr, vars, true
 				}
 			}
 		} else {
 			// 普通静态前缀
 			if strings.HasPrefix(baseWithoutExt, cr.rawPattern) {
 				rest := strings.TrimPrefix(baseWithoutExt, cr.rawPattern)
+				vars := make(map[string]string)
 				// 检查 rest 是否符合 <动态PID>_<时间戳> 结构 (如 12345_20260602233500)
 				if m := rePidAndTimestamp.FindStringSubmatch(rest); len(m) > 1 {
 					pid := m[1]
 					// 排除 19xx/20xx 开头的纯年份，避免将纯日期误判为 PID
 					if !reYearDatePrefix.MatchString(pid) {
-						return cr.rawPattern + pid, true
+						vars["pid"] = pid
+						return cr.rawPattern + pid, cr, vars, true
 					}
 				}
-				return cr.rawPattern, true
+				return cr.rawPattern, cr, vars, true
 			}
 		}
 	}
 
-	return "", false
+	return "", nil, nil, false
+}
+
+// matchCustomPrefixKeyCompiled 检查文件名是否命中已预编译的用户自定义规则列表 (向下兼容零动态正则编译开销入口)
+func matchCustomPrefixKeyCompiled(fileName string, compiledRules []*customRuleCompiled) (string, bool) {
+	key, _, _, ok := matchCustomPrefixKeyCompiledDetailed(fileName, compiledRules)
+	return key, ok
 }
 
 // matchCustomPrefixKey 检查文件名是否命中用户自定义规则列表 (向下兼容入口)
@@ -1237,6 +1350,9 @@ func consolidateRotatedLogsRecursively(targetDir string, lineMap map[string]int6
 
 		// 按前缀分组 (优先匹配客户自定义前缀，否则为“点”之前的字符串，排除以 IP 格式开头的文件)
 		prefixFiles := make(map[string][]string)
+		prefixRules := make(map[string]*customRuleCompiled)
+		prefixVars := make(map[string]map[string]string)
+
 		for _, e := range entries {
 			if e.IsDir() || strings.HasPrefix(e.Name(), ".") || model.IsInternalIndexFile(e.Name()) {
 				continue
@@ -1244,8 +1360,12 @@ func consolidateRotatedLogsRecursively(targetDir string, lineMap map[string]int6
 			if startsWithIP(e.Name()) {
 				continue
 			}
-			if matchedKey, ok := matchCustomPrefixKeyCompiled(e.Name(), compiledCustomRules); ok {
+			if matchedKey, rule, vars, ok := matchCustomPrefixKeyCompiledDetailed(e.Name(), compiledCustomRules); ok {
 				prefixFiles[matchedKey] = append(prefixFiles[matchedKey], filepath.Join(curDir, e.Name()))
+				if prefixRules[matchedKey] == nil {
+					prefixRules[matchedKey] = rule
+					prefixVars[matchedKey] = vars
+				}
 			} else {
 				prefix := getLogPrefixBeforeDot(e.Name())
 				if prefix != "" {
@@ -1255,18 +1375,14 @@ func consolidateRotatedLogsRecursively(targetDir string, lineMap map[string]int6
 		}
 
 		for prefix, files := range prefixFiles {
+			rule := prefixRules[prefix]
+			vars := prefixVars[prefix]
+
 			if len(files) < 2 {
-				// 单个文件：若当前目录名正好等于 prefix，且文件名不等于 prefix，规范化保留后缀
+				// 单个文件：若当前目录名正好等于 prefix，且文件名不等于 targetName，规范化保留后缀
 				if len(files) == 1 && filepath.Base(curDir) == prefix {
 					targetExt := extractFileExtension(filepath.Base(files[0]))
-					targetName := prefix
-					if targetExt != "" && !strings.HasSuffix(strings.ToLower(prefix), strings.ToLower(targetExt)) {
-						if strings.HasSuffix(prefix, ".") {
-							targetName = prefix + strings.TrimPrefix(targetExt, ".")
-						} else {
-							targetName = prefix + targetExt
-						}
-					}
+					targetName := renderTargetFileName(prefix, targetExt, rule, vars)
 					finalFile := filepath.Join(curDir, targetName)
 					if files[0] != finalFile {
 						_ = os.Rename(files[0], finalFile)
@@ -1301,7 +1417,6 @@ func consolidateRotatedLogsRecursively(targetDir string, lineMap map[string]int6
 			}
 
 			// 规则 2：合并同前缀的文件为单一文件，保留有效后缀名（如果有的话）
-			finalFileName := prefix
 			var targetExt string
 			for i := len(sortedPaths) - 1; i >= 0; i-- {
 				ext := extractFileExtension(filepath.Base(sortedPaths[i]))
@@ -1310,14 +1425,8 @@ func consolidateRotatedLogsRecursively(targetDir string, lineMap map[string]int6
 					break
 				}
 			}
-			if targetExt != "" && !strings.HasSuffix(strings.ToLower(prefix), strings.ToLower(targetExt)) {
-				if strings.HasSuffix(prefix, ".") {
-					finalFileName = prefix + strings.TrimPrefix(targetExt, ".")
-				} else {
-					finalFileName = prefix + targetExt
-				}
-			}
 
+			finalFileName := renderTargetFileName(prefix, targetExt, rule, vars)
 			finalFile := filepath.Join(curDir, finalFileName)
 
 			if err := mergeLogFilesIntoOne(finalFile, sortedPaths, lineMap); err != nil {
@@ -1477,23 +1586,20 @@ func ExtractArchiveWithCustomRulesAndLogger(archivePath, targetDir string, extra
 			finalFileName = cleanBase
 		} else {
 			var prefix string
-			if matchedKey, ok := matchCustomPrefixKeyCompiled(fileName, compiledCustomRules); ok {
+			var rule *customRuleCompiled
+			var vars map[string]string
+			if matchedKey, r, v, ok := matchCustomPrefixKeyCompiledDetailed(fileName, compiledCustomRules); ok {
 				prefix = matchedKey
+				rule = r
+				vars = v
 			} else {
 				prefix = getLogPrefixBeforeDot(fileName)
 				if prefix == "" {
 					prefix = cleanBase
 				}
 			}
-			finalFileName = prefix
 			targetExt := extractFileExtension(cleanBase)
-			if targetExt != "" && !strings.HasSuffix(strings.ToLower(prefix), strings.ToLower(targetExt)) {
-				if strings.HasSuffix(prefix, ".") {
-					finalFileName = prefix + strings.TrimPrefix(targetExt, ".")
-				} else {
-					finalFileName = prefix + targetExt
-				}
-			}
+			finalFileName = renderTargetFileName(prefix, targetExt, rule, vars)
 			destDir = filepath.Join(targetDir, prefix)
 		}
 		_ = os.MkdirAll(destDir, 0755)

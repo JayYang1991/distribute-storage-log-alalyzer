@@ -1242,3 +1242,180 @@ func TestExtractArchiveCustomPrefixes_OSDClientRule(t *testing.T) {
 	t.Logf("✔ 两个不同时间戳的 OSD 日志成功依据 {pid:\\d+} 规则合并为 1 个文件！总行数: %d, 文件数: %d", totalLines, len(files))
 }
 
+// TestExtractArchiveCustomPrefixes_TargetNamingTemplates 测试使用 -> 或 => 指定生成合并文件命名及特定后缀（如 show.ios）
+func TestExtractArchiveCustomPrefixes_TargetNamingTemplates(t *testing.T) {
+	testCases := []struct {
+		name         string
+		rule         string
+		expectedName string
+	}{
+		{
+			name:         "完整模板语法 {prefix}_show.ios",
+			rule:         `DFV_FTDS_client_dsware-osd_{pid:\d+} -> {prefix}_show.ios`,
+			expectedName: "DFV_FTDS_client_dsware-osd_1343471_show.ios",
+		},
+		{
+			name:         "点号开头快捷后缀 .show.ios",
+			rule:         `DFV_FTDS_client_dsware-osd_{pid:\d+} -> .show.ios`,
+			expectedName: "DFV_FTDS_client_dsware-osd_1343471.show.ios",
+		},
+		{
+			name:         "下划线开头快捷后缀 _show.ios",
+			rule:         `DFV_FTDS_client_dsware-osd_{pid:\d+} -> _show.ios`,
+			expectedName: "DFV_FTDS_client_dsware-osd_1343471_show.ios",
+		},
+		{
+			name:         "纯后缀快捷语法 => show.ios",
+			rule:         `DFV_FTDS_client_dsware-osd_{pid:\d+} => show.ios`,
+			expectedName: "DFV_FTDS_client_dsware-osd_1343471.show.ios",
+		},
+		{
+			name:         "捕获变量模板 {pid}_custom_show.ios",
+			rule:         `DFV_FTDS_client_dsware-osd_{pid:\d+} -> {pid}_custom_show.ios`,
+			expectedName: "1343471_custom_show.ios",
+		},
+		{
+			name:         "扩展名占位符 {prefix}_show{ext}",
+			rule:         `DFV_FTDS_client_dsware-osd_{pid:\d+} -> {prefix}_show{ext}`,
+			expectedName: "DFV_FTDS_client_dsware-osd_1343471_show.ios",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			tempDir, err := os.MkdirTemp("", "osd_target_test_*")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer os.RemoveAll(tempDir)
+
+			archivePath := filepath.Join(tempDir, "osd_test.tar.gz")
+			targetDir := filepath.Join(tempDir, "extracted")
+
+			outFile, err := os.Create(archivePath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gw := gzip.NewWriter(outFile)
+			tw := tar.NewWriter(gw)
+
+			filesData := map[string]string{
+				"DFV_FTDS_client_dsware-osd_1343471_20260603184130_show.ios": "[2026-06-03 18:41:30] OSD 1343471 metric part 1\n",
+				"DFV_FTDS_client_dsware-osd_1343471_20260603194200_show.ios": "[2026-06-03 19:42:00] OSD 1343471 metric part 2\n",
+			}
+
+			for name, content := range filesData {
+				hdr := &tar.Header{
+					Name: name,
+					Mode: 0644,
+					Size: int64(len(content)),
+				}
+				if err := tw.WriteHeader(hdr); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := tw.Write([]byte(content)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_ = tw.Close()
+			_ = gw.Close()
+			_ = outFile.Close()
+
+			files, totalLines, _, err := ExtractArchiveWithCustomRules(archivePath, targetDir, nil, tc.rule)
+			if err != nil {
+				t.Fatalf("解包失败: %v", err)
+			}
+
+			expectedFile := filepath.Join(targetDir, tc.expectedName)
+			if _, err := os.Stat(expectedFile); err != nil {
+				t.Fatalf("[%s] 预期合并生成的文件 %s 不存在: %v", tc.name, tc.expectedName, err)
+			}
+
+			data, err := os.ReadFile(expectedFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			content := string(data)
+			if !strings.Contains(content, "metric part 1") || !strings.Contains(content, "metric part 2") {
+				t.Fatalf("[%s] 文件内容不完整: %s", tc.name, content)
+			}
+
+			// 验证原始文件已被清理
+			f1 := filepath.Join(targetDir, "DFV_FTDS_client_dsware-osd_1343471_20260603184130_show.ios")
+			f2 := filepath.Join(targetDir, "DFV_FTDS_client_dsware-osd_1343471_20260603194200_show.ios")
+			if _, err := os.Stat(f1); err == nil {
+				t.Errorf("[%s] 碎片文件 %s 应已被删除", tc.name, f1)
+			}
+			if _, err := os.Stat(f2); err == nil {
+				t.Errorf("[%s] 碎片文件 %s 应已被删除", tc.name, f2)
+			}
+
+			t.Logf("✔ [%s] 成功合并生成指定文件: %s, 行数: %d, 总项数: %d", tc.name, tc.expectedName, totalLines, len(files))
+		})
+	}
+}
+
+// TestExtractArchiveCustomPrefixes_StaticPrefixTargetTemplate 测试静态前缀规则搭配目标命名模板
+func TestExtractArchiveCustomPrefixes_StaticPrefixTargetTemplate(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "static_target_test_*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	archivePath := filepath.Join(tempDir, "static_test.tar.gz")
+	targetDir := filepath.Join(tempDir, "extracted")
+
+	outFile, err := os.Create(archivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw := gzip.NewWriter(outFile)
+	tw := tar.NewWriter(gw)
+
+	filesData := map[string]string{
+		"cluster/app_2026-06-01_10-00.log": "[2026-06-01 10:00:00] task A\n",
+		"cluster/app_2026-06-01_11-00.log": "[2026-06-01 11:00:00] task B\n",
+	}
+
+	for name, content := range filesData {
+		hdr := &tar.Header{
+			Name: name,
+			Mode: 0644,
+			Size: int64(len(content)),
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = tw.Close()
+	_ = gw.Close()
+	_ = outFile.Close()
+
+	// 传入静态前缀规则 app_ -> {prefix}_show.ios
+	_, totalLines, _, err := ExtractArchiveWithCustomRules(archivePath, targetDir, nil, `app_ -> {prefix}_show.ios`)
+	if err != nil {
+		t.Fatalf("解包失败: %v", err)
+	}
+
+	expectedFile := filepath.Join(targetDir, "cluster", "app__show.ios")
+	if _, err := os.Stat(expectedFile); err != nil {
+		t.Fatalf("预期合并文件 %s 不存在: %v", expectedFile, err)
+	}
+
+	data, err := os.ReadFile(expectedFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "task A") || !strings.Contains(string(data), "task B") {
+		t.Fatalf("合并内容不符合预期: %s", string(data))
+	}
+
+	t.Logf("✔ 静态前缀自定义命名模板测试通过！总行数: %d", totalLines)
+}
+
+
+

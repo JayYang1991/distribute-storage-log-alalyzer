@@ -2964,8 +2964,8 @@
 
           <div class="form-group">
             <label class="form-label" style="font-weight: 600;">🔗 全局默认文件合并自定义前缀 (逗号分隔，可选)</label>
-            <input type="text" class="form-control" id="retention-custom-prefixes" placeholder="例如: service_{\d+}, app_{pid:int}, worker_">
-            <small style="color: var(--text-dim); font-size: 11px;">设置全局默认自定义合并规则：支持静态前缀（如 <code>app_</code>）及通用 <code>{}</code> 占位符（如 <code>dsware_vbs_{\d+}</code>、<code>dsware_vbs_{int}</code>、<code>app_{pid:\d+}</code>、<code>storage_{instance:word}</code>）。同一目录下同标识文件将按时间先后合并，不同标识文件相互隔离不合并，合并后自动保留原文件扩展名（如 <code>.ios</code>、<code>.log</code>）。</small>
+            <input type="text" class="form-control" id="retention-custom-prefixes" placeholder="例如: osd_{pid:\d+} -> {prefix}_show.ios, service_{\d+}, app_ -> _merged.log">
+            <small style="color: var(--text-dim); font-size: 11px;">设置全局默认自定义合并规则：支持静态前缀（如 <code>app_</code>）及通用 <code>{}</code> 占位符（如 <code>dsware_vbs_{\d+}</code>、<code>app_{pid:\d+}</code>）。支持使用 <code>-> 目标命名模板</code>（或 <code>=></code>）显式指定合并生成的文件名或特定后缀（如 <code>osd_{pid:\d+} -> {prefix}_show.ios</code>、<code>app_{pid} -> .show.ios</code> 或 <code>worker_ -> _merged.log</code>）。未指定时自动保留原文件扩展名（如 <code>.ios</code>、<code>.log</code>）。</small>
           </div>
 
           <div class="form-group">
