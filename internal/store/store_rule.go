@@ -284,6 +284,11 @@ func (s *Store) initDefaultChartScripts() error {
 # 支持解析 Linux perf record 抓取并通过 perf script 转储的多行调用栈文本、折叠栈(folded stacks)以及二进制 perf.data。
 # 自动聚合调用链路、逆序构建前缀树(Trie)，计算总耗时占比与自身耗时(Self Time)，一键生成交互式火焰图(Flame Graph)与热点函数排行榜。
 `
+	nativePUMPNote := `# 内置 Go 原生高性能解析引擎 (PUMP 通用性能打点引擎)
+# 针对 300M+ 巨型 pump 日志 (单采样点 100+ 异构点位) 具备流式零拷贝多核秒级解析能力。
+# 支持基于文件名特征动态匹配服务聚类规则，未配置点位自动提取前缀聚类或兜底 Others。
+# 支持异构指标行内相对波动归一化热力图呈现。
+`
 
 	defaultIostatRule := &model.ChartScriptRule{
 		ID:                   "chart_script_iostat_default",
@@ -404,7 +409,20 @@ func (s *Store) initDefaultChartScripts() error {
 		UpdatedAt:     time.Now(),
 	}
 
-	defaultRules := []*model.ChartScriptRule{defaultIostatRule, defaultSarDevRule, defaultBuddyInfoRule, defaultVmstatRule, defaultMeminfoRule, defaultIpcsRule, defaultMpstatRule, defaultInterruptsRule, defaultPerfRule}
+	defaultPUMPRule := &model.ChartScriptRule{
+		ID:            "chart_script_pump_default",
+		Name:          "PUMP 通用性能打点多维时序分析 (Go 原生)",
+		FilePattern:   `(?i).*pump\.log.*$`,
+		Interpreter:   "native:pump",
+		ScriptContent: nativePUMPNote,
+		ScriptName:    "builtin:pump",
+		Description:   "Go 原生流式多核高性能解析 PUMP 性能打点日志，基于文件名特征动态匹配服务聚类，未配置点位自动前缀聚类/兜底Others，支持异构热力图",
+		Enabled:       true,
+		CreatedAt:     time.Now(),
+		UpdatedAt:     time.Now(),
+	}
+
+	defaultRules := []*model.ChartScriptRule{defaultIostatRule, defaultSarDevRule, defaultBuddyInfoRule, defaultVmstatRule, defaultMeminfoRule, defaultIpcsRule, defaultMpstatRule, defaultInterruptsRule, defaultPerfRule, defaultPUMPRule}
 
 	rules, err := s.ListChartScripts()
 	if err == nil && len(rules) > 0 {

@@ -62,11 +62,152 @@
 
   onChartScriptInterpreterChange(val) {
     const contentArea = document.getElementById("chart-script-content");
-    if (val.startsWith("native:")) {
+    const codeGroup = document.getElementById("chart-script-code-group");
+    const fileGroup = document.getElementById("chart-script-file-input-group");
+    const pumpSection = document.getElementById("chart-script-pump-section");
+
+    if (val === "native:pump") {
+      if (codeGroup) codeGroup.style.display = "none";
+      if (fileGroup) fileGroup.style.display = "none";
+      if (pumpSection) {
+        pumpSection.style.display = "block";
+        const list = document.getElementById("chart-pump-mappings-list");
+        if (list && list.children.length === 0) {
+          this.renderPumpMappings([
+            {
+              file_pattern: "(?i).*osd.*pump\\.log.*$",
+              service_name: "OSD 存储守护进程",
+              clusters: [
+                { name: "关键时延", pattern: "^OSD_.*lat$", description: "OSD 读写时延指标" }
+              ]
+            }
+          ]);
+        }
+      }
       if (!contentArea.value.trim() || contentArea.value.includes("#!/usr/bin/env python")) {
-        contentArea.value = `# 内置 Go 原生高性能解析引擎 (微内核插件架构)\n# 具备零拷贝流式秒级解析能力，无需编写 Python 脚本。\n`;
+        contentArea.value = `# 内置 Go 原生 PUMP 通用性能打点引擎\n# 基于文件名特征匹配服务聚类，未配置点位自动按前缀归类并排列在自定义分组之后。\n`;
+      }
+    } else {
+      if (codeGroup) codeGroup.style.display = "block";
+      if (fileGroup) fileGroup.style.display = "block";
+      if (pumpSection) pumpSection.style.display = "none";
+      if (val.startsWith("native:")) {
+        if (!contentArea.value.trim() || contentArea.value.includes("#!/usr/bin/env python")) {
+          contentArea.value = `# 内置 Go 原生高性能解析引擎 (微内核插件架构)\n# 具备零拷贝流式秒级解析能力，无需编写 Python 脚本。\n`;
+        }
       }
     }
+  },
+
+  renderPumpMappings(mappings) {
+    const list = document.getElementById("chart-pump-mappings-list");
+    if (!list) return;
+    list.innerHTML = "";
+    if (!mappings || mappings.length === 0) {
+      list.innerHTML = `<div style="text-align:center; color:var(--text-dim); font-size:12px; padding:12px;">暂无服务映射，点击右上角「➕ 新增服务映射」配置</div>`;
+      return;
+    }
+
+    mappings.forEach((m, sIdx) => {
+      const card = document.createElement("div");
+      card.className = "pump-mapping-card";
+      card.dataset.serviceIndex = sIdx;
+      card.style.cssText = "background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.08); border-radius: 6px; padding: 10px;";
+
+      let clustersHtml = "";
+      (m.clusters || []).forEach((c, cIdx) => {
+        clustersHtml += `
+          <div class="pump-cluster-row" data-cluster-index="${cIdx}" style="display: grid; grid-template-columns: 140px 1fr 1fr 30px; gap: 6px; align-items: center; margin-bottom: 4px;">
+            <input type="text" class="form-control form-control-sm pump-cluster-name" placeholder="分组名称 (如 关键时延)" value="${this.escape(c.name || '')}">
+            <input type="text" class="form-control form-control-sm pump-cluster-pattern" placeholder="包含点位正则 (如 ^OSD_.*lat$)" value="${this.escape(c.pattern || '')}">
+            <input type="text" class="form-control form-control-sm pump-cluster-desc" placeholder="说明 (选填)" value="${this.escape(c.description || '')}">
+            <button type="button" class="btn btn-xs btn-danger" onclick="app.removePumpClusterRow(${sIdx}, ${cIdx})" title="删除分组">×</button>
+          </div>
+        `;
+      });
+
+      card.innerHTML = `
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+          <div style="display: flex; gap: 8px; align-items: center; flex: 1;">
+            <input type="text" class="form-control form-control-sm pump-service-name" placeholder="服务名称 (如 OSD 存储进程)" value="${this.escape(m.service_name || '')}" style="width: 160px; font-weight: 600; color: #38bdf8;">
+            <input type="text" class="form-control form-control-sm pump-service-pattern" placeholder="文件名匹配正则 (如 (?i).*osd.*pump\\.log.*$)" value="${this.escape(m.file_pattern || '')}" style="flex: 1;">
+          </div>
+          <button type="button" class="btn btn-xs btn-danger" onclick="app.removePumpServiceMapping(${sIdx})" style="margin-left: 8px;">🗑️ 删除服务</button>
+        </div>
+        <div style="margin-left: 8px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+            <span style="font-size: 11px; color: var(--text-dim);">🌟 自定义核心分组 (未匹配点位将自动提取前缀聚类):</span>
+            <button type="button" class="btn btn-xs btn-secondary" onclick="app.addPumpClusterRow(${sIdx})">➕ 添加分组</button>
+          </div>
+          <div class="pump-clusters-container" id="pump-clusters-${sIdx}">
+            ${clustersHtml}
+          </div>
+        </div>
+      `;
+      list.appendChild(card);
+    });
+  },
+
+  addPumpServiceMapping() {
+    const cur = this.collectPumpMappings();
+    cur.push({
+      service_name: "新服务进程",
+      file_pattern: "(?i).*pump\\.log.*$",
+      clusters: [
+        { name: "关键时延", pattern: "^.*lat.*$", description: "时延相关指标" }
+      ]
+    });
+    this.renderPumpMappings(cur);
+  },
+
+  removePumpServiceMapping(sIdx) {
+    const cur = this.collectPumpMappings();
+    cur.splice(sIdx, 1);
+    this.renderPumpMappings(cur);
+  },
+
+  addPumpClusterRow(sIdx) {
+    const cur = this.collectPumpMappings();
+    if (cur[sIdx]) {
+      cur[sIdx].clusters = cur[sIdx].clusters || [];
+      cur[sIdx].clusters.push({ name: "", pattern: "", description: "" });
+      this.renderPumpMappings(cur);
+    }
+  },
+
+  removePumpClusterRow(sIdx, cIdx) {
+    const cur = this.collectPumpMappings();
+    if (cur[sIdx] && cur[sIdx].clusters) {
+      cur[sIdx].clusters.splice(cIdx, 1);
+      this.renderPumpMappings(cur);
+    }
+  },
+
+  collectPumpMappings() {
+    const list = document.getElementById("chart-pump-mappings-list");
+    if (!list) return [];
+    const mappings = [];
+    list.querySelectorAll(".pump-mapping-card").forEach(card => {
+      const sName = card.querySelector(".pump-service-name")?.value.trim() || "";
+      const sPattern = card.querySelector(".pump-service-pattern")?.value.trim() || "";
+      const clusters = [];
+      card.querySelectorAll(".pump-cluster-row").forEach(row => {
+        const cName = row.querySelector(".pump-cluster-name")?.value.trim() || "";
+        const cPattern = row.querySelector(".pump-cluster-pattern")?.value.trim() || "";
+        const cDesc = row.querySelector(".pump-cluster-desc")?.value.trim() || "";
+        if (cName && cPattern) {
+          clusters.push({ name: cName, pattern: cPattern, description: cDesc });
+        }
+      });
+      if (sPattern) {
+        mappings.push({
+          service_name: sName,
+          file_pattern: sPattern,
+          clusters: clusters
+        });
+      }
+    });
+    return mappings;
   },
 
   openCreateChartScriptModal() {
@@ -83,6 +224,7 @@
     document.getElementById("chart-script-enabled").checked = true;
     document.getElementById("chart-script-file-name").style.display = "none";
     document.getElementById("chart-script-file-input").value = "";
+    this.onChartScriptInterpreterChange("native:iostat");
     this.openModal("modal-chart-script");
   },
 
@@ -108,6 +250,12 @@
       nameBox.style.display = "none";
     }
     document.getElementById("chart-script-file-input").value = "";
+
+    this.onChartScriptInterpreterChange(r.interpreter || "");
+    if (r.interpreter === "native:pump") {
+      this.renderPumpMappings(r.cluster_mappings || []);
+    }
+
     this.openModal("modal-chart-script");
   },
 
@@ -326,7 +474,7 @@ print(json.dumps(result))
     const name = document.getElementById("chart-script-name").value.trim();
     const pattern = document.getElementById("chart-script-pattern").value.trim();
     const interpreter = document.getElementById("chart-script-interpreter").value;
-    const content = document.getElementById("chart-script-content").value.trim();
+    let content = document.getElementById("chart-script-content").value.trim();
     const desc = document.getElementById("chart-script-desc").value.trim();
     const devExclude = (document.getElementById("chart-script-device-exclude")?.value || "").trim();
     const devInclude = (document.getElementById("chart-script-device-include")?.value || "").trim();
@@ -334,8 +482,16 @@ print(json.dumps(result))
     const fileInput = document.getElementById("chart-script-file-input");
     const scriptName = (fileInput && fileInput.files && fileInput.files[0]) ? fileInput.files[0].name : "";
 
-    if (!name || !pattern || !content) {
-      alert("请填写完整的规则名称、目标匹配正则与脚本代码！");
+    let clusterMappings = [];
+    if (interpreter === "native:pump") {
+      clusterMappings = this.collectPumpMappings();
+      if (!content) {
+        content = `# 内置 Go 原生 PUMP 通用性能打点引擎\n# 基于文件名特征匹配服务聚类，未配置点位自动按前缀归类并排列在自定义分组之后。\n`;
+      }
+    }
+
+    if (!name || !pattern || (!content && interpreter !== "native:pump")) {
+      alert("请填写完整的规则名称与目标匹配正则！");
       return;
     }
 
@@ -349,6 +505,7 @@ print(json.dumps(result))
         description: desc,
         device_exclude_pattern: devExclude,
         device_include_pattern: devInclude,
+        cluster_mappings: clusterMappings,
         enabled,
       };
 
@@ -805,6 +962,15 @@ print(json.dumps(result))
     }
     if (bar) bar.style.display = "flex";
 
+    const isPump = (this.activeChartData?.matched_file && this.activeChartData.matched_file.includes("pump")) ||
+                    (this.activeChartData?.script_rule_id && this.activeChartData.script_rule_id.includes("pump")) ||
+                    (groups && groups.some(g => g.is_user_defined));
+
+    const pumpAdjustBtn = document.getElementById("btn-chart-pump-adjust");
+    if (pumpAdjustBtn) {
+      pumpAdjustBtn.style.display = isPump ? "inline-block" : "none";
+    }
+
     const availableGroups = [];
     if (groups && groups.length > 0) {
       groups.forEach(g => {
@@ -813,7 +979,9 @@ print(json.dumps(result))
           id: g.id || g.ID || gName,
           name: gName,
           unit: g.unit || g.Unit || "",
-          desc: g.description || g.Description || ""
+          desc: g.description || g.Description || "",
+          count: g.count || g.Count || 0,
+          isUserDefined: g.is_user_defined ?? g.IsUserDefined ?? false
         });
       });
     }
@@ -832,30 +1000,187 @@ print(json.dumps(result))
       if (dimToGroup[dim]) curGroup = dimToGroup[dim];
     }
 
-    // 渲染各分组药丸（严格支持各核心/各存储维度分组，注入专属语义图标）
-    const getGroupIcon = (name) => {
-      if (name.includes("利用率") || name.includes("综合")) return "🔥 ";
-      if (name.includes("IOPS")) return "⚡ ";
-      if (name.includes("带宽") || name.includes("吞吐")) return "🚀 ";
-      if (name.includes("时延") || name.includes("延迟")) return "⏱️ ";
-      if (name.includes("队列")) return "📊 ";
-      if (name.includes("用户态") || name.includes("应用")) return "🚀 ";
-      if (name.includes("内核") || name.includes("中断")) return "⚡ ";
-      if (name.includes("I/O") || name.includes("等待") || name.includes("窃取")) return "💾 ";
-      if (name.includes("空闲")) return "💤 ";
-      return "";
-    };
-
+    // 渲染各分组药丸（严格按照后端输出的优先级：全部 -> 用户定义 -> 自动前缀 -> 其他）
     availableGroups.forEach(g => {
       const pill = document.createElement("div");
-      pill.className = `chart-group-pill ${curGroup === g.name ? "active" : ""}`;
+      let extraClass = "";
+      let borderStyle = "";
+      if (g.isUserDefined) {
+        extraClass = "pump-pill-user";
+        borderStyle = "border-color: rgba(245, 158, 11, 0.6); background: rgba(245, 158, 11, 0.12); color: #fbbf24;";
+      }
+      pill.className = `chart-group-pill ${extraClass} ${curGroup === g.name ? "active" : ""}`;
       pill.dataset.groupName = g.name;
+      if (borderStyle && curGroup !== g.name) {
+        pill.style.cssText = borderStyle;
+      }
       pill.title = g.desc ? `${g.desc} (${g.unit})` : (g.unit ? `量纲单位: ${g.unit}` : g.name);
-      const icon = getGroupIcon(g.name);
-      pill.innerHTML = `<span style="margin-right: 3px;">${icon}</span>${this.escape(g.name)}`;
+      const countLabel = g.count > 0 ? `<span style="font-size: 10px; opacity: 0.8; margin-left: 4px;">(${g.count})</span>` : "";
+      pill.innerHTML = `<span>${this.escape(g.name)}</span>${countLabel}`;
       pill.onclick = () => this.selectChartGroup(g.name);
       container.appendChild(pill);
     });
+  },
+
+  openPumpClusterAdjustModal() {
+    const data = this.activeChartData;
+    if (!data) return;
+
+    const fileName = data.matched_file || "pump.log";
+    document.getElementById("pump-adjust-file-name").innerText = `(${fileName})`;
+    document.getElementById("pump-adjust-service-name").innerText = data.title || "PUMP 服务";
+
+    const container = document.getElementById("pump-adjust-groups-container");
+    container.innerHTML = "";
+
+    // 提取当前图表中所有的用户分组
+    const userGroups = (data.groups || []).filter(g => g.is_user_defined);
+    if (userGroups.length === 0) {
+      this.addPumpAdjustGroupRow("关键时延", "^.*lat.*$");
+    } else {
+      userGroups.forEach(g => {
+        const cleanName = g.name.replace(/^🌟\s*/, "");
+        this.addPumpAdjustGroupRow(cleanName, `^${cleanName}.*`);
+      });
+    }
+
+    // 提取当前图表中系统自动识别的前缀分组
+    const autoPrefixContainer = document.getElementById("pump-adjust-auto-prefixes");
+    autoPrefixContainer.innerHTML = "";
+    const autoGroups = (data.groups || []).filter(g => !g.is_user_defined && g.id !== "all" && g.id !== "others");
+    if (autoGroups.length === 0) {
+      autoPrefixContainer.innerHTML = `<span style="color:var(--text-dim); font-size:11px;">无自动前缀分组</span>`;
+    } else {
+      autoGroups.forEach(ag => {
+        const pName = ag.name.replace(/^📁\s*/, "").replace(/\s*\(自动\)$/, "");
+        const pill = document.createElement("button");
+        pill.type = "button";
+        pill.className = "btn btn-xs btn-secondary";
+        pill.innerHTML = `📁 ${this.escape(pName)} (${ag.count}) ➕`;
+        pill.title = "点击直接将该前缀转换为用户自定义分组";
+        pill.onclick = () => {
+          this.addPumpAdjustGroupRow(pName, `^${pName}_.*`);
+          pill.style.display = "none";
+        };
+        autoPrefixContainer.appendChild(pill);
+      });
+    }
+
+    this.openModal("modal-chart-pump-adjust");
+  },
+
+  addPumpAdjustGroupRow(name = "", pattern = "") {
+    const container = document.getElementById("pump-adjust-groups-container");
+    if (!container) return;
+    const row = document.createElement("div");
+    row.className = "pump-adjust-row";
+    row.style.cssText = "display: grid; grid-template-columns: 160px 1fr 30px; gap: 6px; align-items: center;";
+    row.innerHTML = `
+      <input type="text" class="form-control form-control-sm pump-adj-name" placeholder="分组名 (如 写时延)" value="${this.escape(name)}">
+      <input type="text" class="form-control form-control-sm pump-adj-pattern" placeholder="包含点位正则 (如 ^.*write_lat.*$)" value="${this.escape(pattern)}">
+      <button type="button" class="btn btn-xs btn-danger" onclick="this.parentElement.remove()" title="删除分组">×</button>
+    `;
+    container.appendChild(row);
+  },
+
+  applyPumpAdjustLocally() {
+    const container = document.getElementById("pump-adjust-groups-container");
+    if (!container || !this.activeChartData) return;
+
+    const newGroups = [];
+    container.querySelectorAll(".pump-adjust-row").forEach(r => {
+      const name = r.querySelector(".pump-adj-name")?.value.trim();
+      const pattern = r.querySelector(".pump-adj-pattern")?.value.trim();
+      if (name && pattern) {
+        try {
+          newGroups.push({ name, regex: new RegExp(pattern) });
+        } catch (e) {}
+      }
+    });
+
+    if (newGroups.length === 0) {
+      alert("请至少配置一个有效的分组名称和正则！");
+      return;
+    }
+
+    // 本地对系列重新打标 Group
+    (this.activeChartData.series || []).forEach(s => {
+      let matched = false;
+      for (const ng of newGroups) {
+        if (ng.regex.test(s.name) || ng.regex.test(s.target)) {
+          s.group = ng.name;
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) {
+        const idx = s.name.indexOf("_");
+        if (idx > 0) {
+          s.group = s.name.substring(0, idx) + " (自动)";
+        } else {
+          s.group = "其他指标 (Others)";
+        }
+      }
+    });
+
+    this.closeModal("modal-chart-pump-adjust");
+    this.renderChartGroupTabs(this.activeChartData.groups, this.activeChartData.series);
+    this.refreshChart(false);
+  },
+
+  async savePumpAdjustGlobally() {
+    const container = document.getElementById("pump-adjust-groups-container");
+    if (!container || !this.activeChartData) return;
+
+    const clusters = [];
+    container.querySelectorAll(".pump-adjust-row").forEach(r => {
+      const name = r.querySelector(".pump-adj-name")?.value.trim();
+      const pattern = r.querySelector(".pump-adj-pattern")?.value.trim();
+      if (name && pattern) {
+        clusters.push({ name, pattern, description: "" });
+      }
+    });
+
+    const ruleId = this.activeChartData.script_rule_id || "chart_script_pump_default";
+    const rule = this.chartScripts.find(r => r.id === ruleId);
+    if (!rule) {
+      alert("未找到当前生效的脚本规则记录，无法保存！");
+      return;
+    }
+
+    const fileName = this.activeChartData.matched_file || "pump.log";
+    let mappings = rule.cluster_mappings || [];
+    let found = false;
+    for (const m of mappings) {
+      if (m.file_pattern && new RegExp(m.file_pattern).test(fileName)) {
+        m.clusters = clusters;
+        found = true;
+        break;
+      }
+    }
+    if (!found) {
+      mappings.push({
+        file_pattern: `(?i).*${fileName.replace(/\./g, "\\.")}.*`,
+        service_name: this.activeChartData.title || "服务进程",
+        clusters: clusters
+      });
+    }
+
+    try {
+      const payload = { ...rule, cluster_mappings: mappings };
+      const res = await this.api(`/api/chart-scripts/${rule.id}`, "PUT", payload);
+      if (!res.ok) throw new Error(await res.text());
+
+      alert("已成功保存并同步至全局服务聚类规则！");
+      this.closeModal("modal-chart-pump-adjust");
+      this.loadChartScripts();
+      // 重新触发图表请求
+      if (this.activeChartState.filePath) {
+        this.openChartView(this.activeChartState.filePath);
+      }
+    } catch (e) {
+      alert("保存全局规则失败: " + e.message);
+    }
   },
 
   async selectChartGroup(groupName) {

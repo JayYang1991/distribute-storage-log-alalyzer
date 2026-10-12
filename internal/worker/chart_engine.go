@@ -308,6 +308,7 @@ func (e *ChartEngine) ExecuteScriptWithOptions(
 			DeviceExcludePattern: opts.DeviceExcludePattern,
 			DeviceIncludePattern: opts.DeviceIncludePattern,
 			FileInfo:             fileInfo,
+			Rule:                 rule,
 		})
 		if nativeErr == nil && nativeResp != nil {
 			if deviceMatcher != nil && deviceMatcher.IsActive() {

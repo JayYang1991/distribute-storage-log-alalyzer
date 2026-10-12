@@ -3330,12 +3330,13 @@
                 <option value="native:ipcs">⚡ Go 原生 ipcs 进程间通信引擎 (内置, 极速)</option>
                 <option value="native:mpstat">⚡ Go 原生 mpstat CPU 多核引擎 (内置, 极速)</option>
                 <option value="native:interrupts">⚡ Go 原生 interrupts 中断分析引擎 (内置, 极速)</option>
+                <option value="native:pump">⚡ Go 原生 PUMP 通用性能打点引擎 (内置, 极速)</option>
                 <option value="/usr/bin/python3">Python 3 (/usr/bin/python3)</option>
                 <option value="/bin/bash">Bash Shell (/bin/bash)</option>
                 <option value="/usr/bin/python">Python 2 (/usr/bin/python)</option>
               </select>
             </div>
-            <div class="form-group">
+            <div class="form-group" id="chart-script-file-input-group">
               <label class="form-label">从本地导入脚本文件</label>
               <div style="display: flex; gap: 8px; align-items: center;">
                 <input type="file" id="chart-script-file-input" accept=".py,.sh,.awk,.txt" style="display: none;" onchange="app.onChartScriptFileSelected(event)">
@@ -3347,7 +3348,25 @@
             </div>
           </div>
 
-          <div class="form-group">
+          <!-- PUMP 专属：服务进程文件名映射与点位聚类配置矩阵 -->
+          <div id="chart-script-pump-section" style="display: none; background: rgba(15, 23, 42, 0.7); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 8px; padding: 12px; margin-bottom: 14px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
+              <div>
+                <span style="font-weight: 600; font-size: 13px; color: #38bdf8;">🎯 服务进程文件名映射与点位聚类规则</span>
+                <div style="font-size: 11px; color: var(--text-dim); margin-top: 2px;">
+                  根据日志文件名特征匹配服务进程。您只需配置关注的核心分组，未配置点位将自动按前缀聚类或兜底 Others，并在前端排列在您的分组之后。
+                </div>
+              </div>
+              <div style="display: flex; gap: 6px;">
+                <button type="button" class="btn btn-xs btn-secondary" onclick="app.addPumpServiceMapping()">➕ 新增服务映射</button>
+              </div>
+            </div>
+            <div id="chart-pump-mappings-list" style="display: flex; flex-direction: column; gap: 10px; max-height: 260px; overflow-y: auto;">
+              <!-- 动态渲染各服务映射卡片 -->
+            </div>
+          </div>
+
+          <div class="form-group" id="chart-script-code-group">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
               <label class="form-label" style="margin-bottom: 0;">解析脚本代码 (接收参数 $1 为日志路径，输出标准 JSON) *</label>
               <button type="button" class="btn btn-xs btn-secondary" onclick="app.insertChartScriptSample()">📋 填入标准 iostat 样例代码</button>
@@ -3647,6 +3666,9 @@
           <div style="flex-shrink: 0; display: flex; align-items: center; gap: 6px;">
             <button type="button" id="btn-chart-top5" class="btn btn-secondary btn-xs" onclick="app.toggleChartTop5Focus()" title="一键聚焦峰值最高的 Top 5 重点设备">
               🔥 聚焦 Top 5
+            </button>
+            <button type="button" id="btn-chart-pump-adjust" class="btn btn-secondary btn-xs" style="display: none; border-color: rgba(56, 189, 248, 0.4); color: #38bdf8;" onclick="app.openPumpClusterAdjustModal()" title="查看并就地调整当前文件匹配的点位聚类分组">
+              ⚙️ 调整点位分组
             </button>
           </div>
         </div>
@@ -3956,6 +3978,44 @@
           <button type="button" class="btn btn-secondary btn-sm" onclick="app.closeModal('modal-chart-view')">📄 切换至文本日志</button>
           <button type="button" class="btn btn-primary btn-sm" onclick="app.closeModal('modal-chart-view')">关闭</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 模态框 13-B: PUMP 点位聚类分组就地微调面板 -->
+  <div class="modal-overlay" id="modal-chart-pump-adjust">
+    <div class="modal-content" style="max-width: 680px; width: 90vw; max-height: 85vh; display: flex; flex-direction: column;">
+      <div class="modal-header">
+        <h3 class="modal-title">⚙️ 调整点位聚类分组 (PUMP 引擎)</h3>
+        <button class="modal-close" onclick="app.closeModal('modal-chart-pump-adjust')">&times;</button>
+      </div>
+      <div class="modal-body" style="flex: 1; overflow-y: auto; padding: 14px 18px; display: flex; flex-direction: column; gap: 12px;">
+        <div style="background: rgba(56, 189, 248, 0.08); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 6px; padding: 8px 12px; font-size: 12px;">
+          <div><strong style="color: #38bdf8;">当前服务进程:</strong> <span id="pump-adjust-service-name">-</span> <span style="color: var(--text-dim);" id="pump-adjust-file-name"></span></div>
+          <div style="font-size: 11px; color: var(--text-dim); margin-top: 2px;">未匹配用户规则的点位将自动按前缀提取归类，排在您的分组之后。</div>
+        </div>
+
+        <div>
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+            <label class="form-label" style="margin-bottom: 0; font-weight: 600;">🌟 我的自定义核心分组 (User Defined)</label>
+            <button type="button" class="btn btn-xs btn-secondary" onclick="app.addPumpAdjustGroupRow()">➕ 添加自定义分组</button>
+          </div>
+          <div id="pump-adjust-groups-container" style="display: flex; flex-direction: column; gap: 6px;">
+            <!-- 动态渲染各自定义分组输入行 -->
+          </div>
+        </div>
+
+        <div>
+          <label class="form-label" style="font-weight: 600; margin-bottom: 4px;">📁 系统自动识别出的未配置点位前缀 (点击可一键固化)</label>
+          <div id="pump-adjust-auto-prefixes" style="display: flex; flex-wrap: wrap; gap: 6px; padding: 8px; background: rgba(0,0,0,0.3); border-radius: 6px;">
+            <!-- 动态渲染自动前缀药丸，点击一键转为用户组 -->
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer" style="padding: 10px 18px; border-top: 1px solid var(--border-color); display: flex; justify-content: flex-end; gap: 8px;">
+        <button type="button" class="btn btn-secondary" onclick="app.closeModal('modal-chart-pump-adjust')">取消</button>
+        <button type="button" class="btn btn-secondary" onclick="app.applyPumpAdjustLocally()">⚡ 仅当前图表生效</button>
+        <button type="button" class="btn btn-primary" onclick="app.savePumpAdjustGlobally()">💾 保存并同步至全局规则</button>
       </div>
     </div>
   </div>

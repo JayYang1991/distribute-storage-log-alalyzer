@@ -1327,9 +1327,24 @@ type ChartScriptRule struct {
 	Description          string    `json:"description"`                      // 规则描述与指标说明
 	DeviceExcludePattern string    `json:"device_exclude_pattern,omitempty"` // 默认排除设备/对象正则或逗号通配符，如 "^(loop|dm-|ram|sr).*$" 或 "loop*,dm-*"
 	DeviceIncludePattern string    `json:"device_include_pattern,omitempty"` // 默认只看设备/对象正则或逗号通配符，如 "^(sd|nvme).*$" 或 "sd*,nvme*"
-	Enabled              bool      `json:"enabled"`                          // 是否启用
-	CreatedAt            time.Time `json:"created_at"`
-	UpdatedAt            time.Time `json:"updated_at"`
+	ClusterMappings      []FileClusterMapping `json:"cluster_mappings,omitempty"`      // 基于文件名特征匹配的用户自定义服务点位聚类分组
+	Enabled              bool                 `json:"enabled"`                          // 是否启用
+	CreatedAt            time.Time            `json:"created_at"`
+	UpdatedAt            time.Time            `json:"updated_at"`
+}
+
+// PointClusterGroup 用户点位聚类分组定义
+type PointClusterGroup struct {
+	Name        string `json:"name"`                  // 聚类组名称，如 "关键时延分析"
+	Pattern     string `json:"pattern"`               // 正则表达式，如 "^(WRITE_LATENCY|COMMIT_LATENCY).*"
+	Description string `json:"description,omitempty"` // 说明
+}
+
+// FileClusterMapping 基于文件名特征的服务进程点位聚类映射
+type FileClusterMapping struct {
+	FilePattern string              `json:"file_pattern"`           // 文件名正则，如 "(?i).*osd.*pump\.log.*$"
+	ServiceName string              `json:"service_name"`           // 服务名称，如 "OSD 存储守护进程"
+	Clusters    []PointClusterGroup `json:"clusters"`               // 用户显式配置的聚类列表
 }
 
 // ChartXAxis 图表横坐标配置
@@ -1355,12 +1370,13 @@ type ChartSeries struct {
 
 // ChartGroupMeta 时序指标分组元数据
 type ChartGroupMeta struct {
-	ID          string `json:"id"`                    // 分组标识，如 "latency"
-	Name        string `json:"name"`                  // 分组名称，如 "时延分析 (ms)"
-	Unit        string `json:"unit"`                  // 该分组统一单位，如 "ms"
-	Count       int    `json:"count"`                 // 包含的系列数量
-	Description string `json:"description,omitempty"`// 分组说明
-	ViewMode    string `json:"view_mode,omitempty"`  // 该分组推荐的视图模式 ("line" | "heatmap" | "bar")
+	ID            string `json:"id"`                      // 分组标识，如 "latency"
+	Name          string `json:"name"`                    // 分组名称，如 "时延分析 (ms)"
+	Unit          string `json:"unit"`                    // 该分组统一单位，如 "ms"
+	Count         int    `json:"count"`                   // 包含的系列数量
+	Description   string `json:"description,omitempty"`  // 分组说明
+	ViewMode      string `json:"view_mode,omitempty"`    // 该分组推荐的视图模式 ("line" | "heatmap" | "bar")
+	IsUserDefined bool   `json:"is_user_defined,omitempty"` // 是否为用户显式配置的聚类组 (前端优先展示与高光标记)
 }
 
 // ChartAnomaly 突变异常点

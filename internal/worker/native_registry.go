@@ -22,6 +22,7 @@ type NativeParseContext struct {
 	DeviceExcludePattern string // 排除设备模式 (正则或通配符列表)
 	DeviceIncludePattern string // 包含设备模式 (正则或通配符列表)
 	FileInfo             os.FileInfo
+	Rule                 *model.ChartScriptRule // 当前匹配命中的图表规则 (包含 ClusterMappings 等配置)
 }
 
 // NativeChartParser 所有 Go 原生时序解析插件必须遵循的接口契约
