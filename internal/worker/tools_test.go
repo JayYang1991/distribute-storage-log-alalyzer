@@ -336,3 +336,73 @@ fi
 	}
 }
 
+// TestDirectDiskRootToolsDiscoveryAndExecution 测试工具文件直接放置在 <disk>/tools/bin 下（无 data/ 目录）时的精准识别与注入
+func TestDirectDiskRootToolsDiscoveryAndExecution(t *testing.T) {
+	storageRoot := t.TempDir()
+
+	// 1. 模拟 disk-sdo 直接挂载路径下的 tools/bin (即 /data/dist-log-storage/disk-sdo/tools/bin)
+	directDiskTools := filepath.Join(storageRoot, "disk-sdo", "tools", "bin")
+	if err := os.MkdirAll(directDiskTools, 0755); err != nil {
+		t.Fatalf("创建 direct tools 目录失败: %v", err)
+	}
+	toolScriptPath := filepath.Join(directDiskTools, "statFileTool_stream.py")
+	toolContent := "#!/bin/sh\necho \"DIRECT_DISK_ROOT_TOOL_SUCCESS\" > \"$2\"\n"
+	if err := os.WriteFile(toolScriptPath, []byte(toolContent), 0755); err != nil {
+		t.Fatalf("写入 statFileTool_stream.py 失败: %v", err)
+	}
+
+	// 2. 模拟深层嵌套解包路径
+	extractDir := filepath.Join(storageRoot, "disk-sdo", "data", "users", "admin", "extracted", "arc_1791462487675100498", "DataCollect", "log", "10.191.3.12_20260604105907", "oam-ftds", "data", "stat")
+	if err := os.MkdirAll(extractDir, 0755); err != nil {
+		t.Fatalf("创建 extractDir 失败: %v", err)
+	}
+	archivePath := filepath.Join(extractDir, "ftds.stat.data.2026-06-03_01.tar.gz")
+	_ = os.WriteFile(archivePath, []byte("tar-content"), 0644)
+
+	// 3. 测试 ResolveToolsDirs 能直接精准命中 directDiskTools
+	primaryDir, allDirs := ResolveToolsDirs(extractDir, filepath.Dir(archivePath))
+	if primaryDir != directDiskTools {
+		t.Errorf("expected primaryDir to be %s, got: %s (all: %v)", directDiskTools, primaryDir, allDirs)
+	}
+
+	// 4. 执行定制解压脚本并验证
+	outDir := filepath.Join(extractDir, "out")
+	_ = os.MkdirAll(outDir, 0755)
+
+	scriptContent := `#!/bin/bash
+set -e
+if [ -n "$TOOLS_DIR" ] && [ -f "$TOOLS_DIR/statFileTool_stream.py" ]; then
+    /bin/sh "$TOOLS_DIR/statFileTool_stream.py" "$1" "$2/_show.ios"
+elif command -v statFileTool_stream.py >/dev/null 2>&1; then
+    statFileTool_stream.py "$1" "$2/_show.ios"
+else
+    >&2 echo "WARN: 未找到 statFileTool_stream.py"
+    exit 1
+fi
+`
+	rule := &model.ExtractScriptRule{
+		ID:             "rule_direct_disk_tools",
+		Name:           "ftds解压测试",
+		ArchivePattern: `(?i).*ftds.*`,
+		Interpreter:    "/bin/bash",
+		ScriptContent:  scriptContent,
+		TimeoutSec:     10,
+		Enabled:        true,
+	}
+
+	err := ExecuteCustomExtractScript(context.Background(), rule, archivePath, outDir, "test_arc")
+	if err != nil {
+		t.Fatalf("ExecuteCustomExtractScript 失败: %v", err)
+	}
+
+	resFile := filepath.Join(outDir, "_show.ios")
+	bs, err := os.ReadFile(resFile)
+	if err != nil {
+		t.Fatalf("读取输出文件失败: %v", err)
+	}
+	if !strings.Contains(string(bs), "DIRECT_DISK_ROOT_TOOL_SUCCESS") {
+		t.Fatalf("输出内容不匹配: %s", string(bs))
+	}
+}
+
+

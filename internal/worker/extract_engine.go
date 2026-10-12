@@ -422,6 +422,7 @@ func ResolveToolsDirs(hintDirs ...string) (string, []string) {
 	// 4. 筛选实际存在且为有效目录的候选集合，并检测目录内是否有可用工具程序
 	var existingDirs []string
 	var dirsWithFiles []string
+	var dirsWithTargetTool []string
 
 	for _, c := range candidates {
 		// 严禁将业务解压工作区作为 tools/bin
@@ -434,11 +435,17 @@ func ResolveToolsDirs(hintDirs ...string) (string, []string) {
 			existingDirs = append(existingDirs, c)
 			if files, err := os.ReadDir(c); err == nil {
 				hasFile := false
+				hasTarget := false
 				for _, f := range files {
 					if !f.IsDir() && !strings.HasPrefix(f.Name(), ".") {
 						hasFile = true
-						break
+						if f.Name() == "statFileTool_stream.py" || strings.HasSuffix(f.Name(), ".py") || strings.HasSuffix(f.Name(), ".sh") {
+							hasTarget = true
+						}
 					}
+				}
+				if hasTarget {
+					dirsWithTargetTool = append(dirsWithTargetTool, c)
 				}
 				if hasFile {
 					dirsWithFiles = append(dirsWithFiles, c)
@@ -451,8 +458,10 @@ func ResolveToolsDirs(hintDirs ...string) (string, []string) {
 	allDirs := existingDirs
 
 	// 5. 确定主 TOOLS_DIR
-	// 优先选包含实际工具文件的目录（例如已存放 statFileTool_stream.py 的 disk-sdaa）
-	if len(dirsWithFiles) > 0 {
+	// 5.1 极高优先级：包含 statFileTool_stream.py 或脚本工具的目录
+	if len(dirsWithTargetTool) > 0 {
+		primaryDir = dirsWithTargetTool[0]
+	} else if len(dirsWithFiles) > 0 {
 		primaryDir = dirsWithFiles[0]
 	} else if len(existingDirs) > 0 {
 		primaryDir = existingDirs[0]
@@ -462,9 +471,12 @@ func ResolveToolsDirs(hintDirs ...string) (string, []string) {
 	}
 
 	// 6. 跨兄弟目录自动互补复制/硬链接：
-	// 若发现某个目录（如 disk-sdaa）存在工具文件，但当前工作区或兄弟磁盘缺少这些工具，自动创建目录并同步互补
+	// 若发现某个目录（如 disk-sdo 或 disk-sdaa）存在工具文件，但当前工作区或兄弟磁盘缺少这些工具，自动创建目录并同步互补
 	if len(dirsWithFiles) > 0 {
 		srcDir := dirsWithFiles[0]
+		if len(dirsWithTargetTool) > 0 {
+			srcDir = dirsWithTargetTool[0]
+		}
 		srcFiles, _ := os.ReadDir(srcDir)
 
 		for _, targetDir := range candidates {

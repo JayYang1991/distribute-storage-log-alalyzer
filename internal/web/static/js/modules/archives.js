@@ -364,7 +364,16 @@
   async reExtractArchive(id) {
     const a = this.archives.find(item => item.id === id);
     const fname = a ? a.filename : id;
-    if (!confirm(`确定要使用最新定制解压脚本重新解压归档包 [${fname}] 吗？\n该操作将清除历史解压目录并重新调度解压与分析流水线。`)) return;
+
+    const ok = await this.confirmModal({
+      title: "重新定制解包与全链路诊断",
+      message: `确定要对日志归档包【<strong style="color: #38bdf8;">${this.escape(fname)}</strong>】执行重新解包分析吗？`,
+      description: "⚠️ <strong>操作说明与影响：</strong>系统将清空当前节点的历史解包工作区，应用最新的定制解压脚本规则重新解包，并自动调度全链路故障诊断与时序索引构建。",
+      type: "warning",
+      confirmText: "确定重新解压",
+      cancelText: "取消"
+    });
+    if (!ok) return;
 
     try {
       const res = await this.api(`/api/archives/${id}/re-extract`, "POST");
@@ -378,6 +387,11 @@
       this.loadArchives();
       setTimeout(() => this.loadArchives(), 2000);
       setTimeout(() => this.loadArchives(), 5000);
+
+      // 联动打开解压流水线与脚本审计终端，让用户实时观测流水线进度
+      if (typeof this.viewExtractLogs === 'function') {
+        this.viewExtractLogs(id);
+      }
     } catch (e) {
       this.toast("重新解压调度网络异常: " + e.message, "error");
     }

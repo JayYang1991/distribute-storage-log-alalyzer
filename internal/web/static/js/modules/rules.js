@@ -1964,7 +1964,15 @@
   },
 
   async deleteExtractScript(id) {
-    if (!confirm("确定要删除该定制解压脚本规则吗？删除后匹配该规则的压缩包将无法使用此自定义脚本解压。")) return;
+    const ok = await this.confirmModal({
+      title: "删除定制解压脚本规则",
+      message: "确定要删除该定制解压脚本规则吗？",
+      description: "⚠️ 删除后匹配该规则的压缩包将无法继续使用此自定义脚本解压，系统将回退使用默认内置引擎解压。",
+      type: "danger",
+      confirmText: "删除规则",
+      cancelText: "取消"
+    });
+    if (!ok) return;
     try {
       const res = await this.api(`/api/extract-scripts/${id}`, "DELETE");
       if (res.ok) {
@@ -2352,8 +2360,16 @@
 
   async deleteTool(id) {
     const t = (this.tools || []).find(x => x.id === id);
-    const tip = t ? `确定要删除工具程序「${t.name} (${t.filename})」吗？删除后将同时从 Manager 及各 Worker 节点移除该可执行文件！` : "确定要删除该工具程序吗？";
-    if (!confirm(tip)) return;
+    const toolDesc = t ? `【<strong style="color: #f87171;">${this.escape(t.name)} (${this.escape(t.filename)})</strong>】` : "该工具程序";
+    const ok = await this.confirmModal({
+      title: "删除自定义工具程序",
+      message: `确定要彻底删除工具程序 ${toolDesc} 吗？`,
+      description: "⚠️ 删除后将同时从管理节点以及所有业务 Worker 节点物理移除该工具可执行文件！",
+      type: "danger",
+      confirmText: "彻底删除",
+      cancelText: "取消"
+    });
+    if (!ok) return;
 
     try {
       const res = await this.api(`/api/tools/${encodeURIComponent(id)}`, {
@@ -2378,30 +2394,38 @@
         method: "POST",
       });
       if (res.ok) {
-        alert(`已触发「${t.name}」向所有目标节点的重新分发同步！`);
+        this.toast(`已触发「${t.name}」向所有目标节点的重新分发同步！`, "success");
         await this.loadTools();
       } else {
         const err = await res.text();
-        alert("分发失败: " + err);
+        this.toast("分发失败: " + err, "error");
       }
     } catch (e) {
-      alert("网络错误: " + e.message);
+      this.toast("网络错误: " + e.message, "error");
     }
   },
 
   async syncAllTools() {
-    if (!confirm("确定要向所有目标节点触发重新同步所有已启用的工具程序吗？")) return;
+    const ok = await this.confirmModal({
+      title: "全量重新分发工具程序",
+      message: "确定要向所有目标节点触发重新同步所有已启用的工具程序吗？",
+      description: "系统将向集群内所有在线 Worker 节点并发推送最新版本的自定义工具文件并验证 SHA256 哈希完整性。",
+      type: "info",
+      confirmText: "开始全量分发",
+      cancelText: "取消"
+    });
+    if (!ok) return;
     try {
       const res = await this.api("/api/tools/sync-all", {
         method: "POST",
       });
       if (res.ok) {
         const data = await res.json();
-        alert(data.message || "全量重新分发任务已触发！");
+        this.toast(data.message || "全量重新分发任务已触发！", "success");
         await this.loadTools();
       } else {
         const err = await res.text();
-        alert("触发全量同步失败: " + err);
+        this.toast("触发全量同步失败: " + err, "error");
       }
     } catch (e) {
       alert("网络错误: " + e.message);
