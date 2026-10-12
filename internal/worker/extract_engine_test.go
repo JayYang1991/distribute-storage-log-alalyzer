@@ -3,6 +3,7 @@ package worker
 import (
 	"archive/tar"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -289,3 +290,90 @@ func TestExtractArchiveWithCustomRules_OuterAndNested(t *testing.T) {
 		t.Fatalf("总解析行数不符合预期，预期 3，实际: %d", totalLines)
 	}
 }
+
+// TestExtractArchiveWithCustomRules_TransformerNoLoop 测试脚本定位为“转换器”而非单纯解包器场景：
+// 即使脚本执行后保留了原始源压缩包，系统防重机制（visitedArchives）也能确保源包绝对不会被重复解压，杜绝递归死循环。
+func TestExtractArchiveWithCustomRules_TransformerNoLoop(t *testing.T) {
+	baseDir := t.TempDir()
+	extractedRootDir := filepath.Join(baseDir, "extracted")
+
+	// 1. 构造内层数据文件
+	innerSubArchive := filepath.Join(baseDir, "inner_stream.dat")
+	createSampleTarArchive(t, innerSubArchive, map[string]string{
+		"data.log": "line1\nline2\n",
+	})
+	innerData, err := os.ReadFile(innerSubArchive)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. 构造外层归档包
+	outerArchive := filepath.Join(baseDir, "outer_test.tar")
+	createSampleTarArchive(t, outerArchive, map[string]string{
+		"outer.log":        "outer line\n",
+		"inner_stream.dat": string(innerData),
+	})
+
+	// 3. 构造计数器文件，以验证脚本被执行的次数
+	counterFile := filepath.Join(baseDir, "script_run_counter.txt")
+	_ = os.WriteFile(counterFile, []byte("0"), 0644)
+
+	// 4. 配置“转换器”解压规则：
+	// 脚本将数据转换为 output.txt 写入目标目录，并递增计数器。
+	// 重要：脚本把原始 $1 也拷贝到输出目录中（模拟源文件依然残留存在的情况）
+	rules := []*model.ExtractScriptRule{
+		{
+			ID:                "rule_transformer",
+			Name:              "数据流转换器规则 (.dat)",
+			ArchivePattern:    `(?i).*\.dat$`,
+			Priority:          100,
+			Interpreter:       "/bin/bash",
+			ScriptContent: fmt.Sprintf(`
+# 计数器 +1
+count=$(cat "%s")
+echo $((count + 1)) > "%s"
+# 模拟转换器输出
+echo "converted data line" > "$2/output.txt"
+# 模拟转换器保留或回写原文件到输出目录
+cp "$1" "$2/inner_stream.dat"
+`, counterFile, counterFile),
+			TimeoutSec:        60,
+			AutoUnpackNested:  true,
+			AutoMergePrefixes: false,
+			Enabled:           true,
+		},
+	}
+
+	destDir := filepath.Join(extractedRootDir, "transformer_test_123")
+
+	// 5. 执行解压与分析
+	files, totalLines, appliedRule, err := ExtractArchiveWithCustomRules(outerArchive, destDir, rules)
+	if err != nil {
+		t.Fatalf("ExtractArchiveWithCustomRules 执行失败: %v", err)
+	}
+	_ = appliedRule
+
+	// 6. 验证执行次数：即便原始 inner_stream.dat 残留，嵌套循环也只能执行 1 次，绝不能触发 depth 循环（执行 15 次）！
+	runCountData, _ := os.ReadFile(counterFile)
+	runCountStr := strings.TrimSpace(string(runCountData))
+	if runCountStr != "1" {
+		t.Fatalf("转换器脚本被重复执行了！预期执行 1 次，实际执行: %s 次 (死循环防重机制失效)", runCountStr)
+	}
+
+	// 7. 验证转换生成的文件被正确识别
+	var foundOutput bool
+	for _, f := range files {
+		if strings.Contains(f.RelativePath, "output.txt") {
+			foundOutput = true
+		}
+	}
+	if !foundOutput {
+		t.Fatalf("未能检索到转换器生成的 output.txt 文件！文件树: %+v", files)
+	}
+
+	// 8. 校验保留的二进制文件未污染文本统计
+	if totalLines <= 0 {
+		t.Fatalf("总行数统计异常: %d", totalLines)
+	}
+}
+

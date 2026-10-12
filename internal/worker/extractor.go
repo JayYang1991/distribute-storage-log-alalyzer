@@ -878,6 +878,10 @@ func unpackNestedArchivesWithRulesAndLogger(targetDir string, lineMap map[string
 	const maxDepth = 15
 	depth := 0
 
+	// visitedArchives 记录整个解压生命周期中已经处理过的压缩包路径，
+	// 彻底杜绝因“转换器”脚本保留原始源包或清理失败而导致的递归重复执行/死循环
+	visitedArchives := make(map[string]bool)
+
 	for depth < maxDepth {
 		depth++
 
@@ -888,6 +892,10 @@ func unpackNestedArchivesWithRulesAndLogger(targetDir string, lineMap map[string
 				return nil
 			}
 			if model.IsInternalIndexFile(d.Name()) {
+				return nil
+			}
+			// 若该文件此前已被处理过（例如作为转换源文件被保留），直接跳过防重
+			if visitedArchives[path] {
 				return nil
 			}
 			aType := getArchiveType(path)
@@ -993,6 +1001,7 @@ func unpackNestedArchivesWithRulesAndLogger(targetDir string, lineMap map[string
 
 					// 解压所有同前缀压缩包到 destDir (优先匹配定制脚本，路径规则严格沿用原系统规范)
 					for _, archPath := range archPaths {
+						visitedArchives[archPath] = true // 标记已处理，防止后续重复调用
 						matchedRule := FindMatchingExtractRule(filepath.Base(archPath), extractRules)
 						aType := getArchiveType(archPath)
 						if matchedRule == nil && (aType == archSingleGz || aType == archSingleBz2) {
@@ -1003,7 +1012,11 @@ func unpackNestedArchivesWithRulesAndLogger(targetDir string, lineMap map[string
 								extractErr = extractSingleBz2(archPath, destDir, lineMap)
 							}
 							if extractErr == nil {
-								_ = os.Remove(archPath)
+								if rmErr := os.Remove(archPath); rmErr == nil {
+									if logger != nil {
+										logger.Infof("[CLEANUP] 内置单包解压完成，已清理原始归档: %s", filepath.Base(archPath))
+									}
+								}
 								if lineMap != nil {
 									delete(lineMap, archPath)
 								}
@@ -1040,7 +1053,25 @@ func unpackNestedArchivesWithRulesAndLogger(targetDir string, lineMap map[string
 									_ = os.RemoveAll(innerSrc)
 								}
 								_ = moveDirContents(tmpDir, destDir)
-								_ = os.Remove(archPath)
+								if rmErr := os.Remove(archPath); rmErr == nil {
+									if logger != nil {
+										if matchedRule != nil {
+											logger.Infof("[CLEANUP] 定制脚本处理完成，已自动清理原始子压缩包: %s", filepath.Base(archPath))
+										} else {
+											logger.Infof("[CLEANUP] 内置解包完成，已自动清理原始子压缩包: %s", filepath.Base(archPath))
+										}
+									}
+								} else {
+									if logger != nil {
+										logger.Infof("[KEEP] 原始子压缩包未删除或由脚本保留: %s", filepath.Base(archPath))
+									}
+									visitedArchives[archPath] = true
+								}
+								// 关键防护：如果转换器/解压脚本将原压缩包也输出或复制到了 destDir 目录下，
+								// 必须同时将 destDir 目录下的该包标记为已访问，杜绝递归进入并重复执行！
+								if newCopiedArchive := filepath.Join(destDir, filepath.Base(archPath)); newCopiedArchive != archPath {
+									visitedArchives[newCopiedArchive] = true
+								}
 								if lineMap != nil {
 									delete(lineMap, archPath)
 								}
@@ -1052,6 +1083,7 @@ func unpackNestedArchivesWithRulesAndLogger(targetDir string, lineMap map[string
 				} else {
 					// 仅有 1 个压缩包且无同前缀未压缩日志：执行标准单包解压 (路径规则严格沿用 cleanName 与内层提升)
 					archPath := archPaths[0]
+					visitedArchives[archPath] = true // 标记已处理，防止后续重复调用
 					matchedRule := FindMatchingExtractRule(filepath.Base(archPath), extractRules)
 					aType := getArchiveType(archPath)
 					fileName := filepath.Base(archPath)
@@ -1069,7 +1101,11 @@ func unpackNestedArchivesWithRulesAndLogger(targetDir string, lineMap map[string
 							extractErr = extractSingleBz2(archPath, dir, lineMap)
 						}
 						if extractErr == nil {
-							_ = os.Remove(archPath)
+							if rmErr := os.Remove(archPath); rmErr == nil {
+								if logger != nil {
+									logger.Infof("[CLEANUP] 内置单包解压完成，已清理原始归档: %s", filepath.Base(archPath))
+								}
+							}
 							if lineMap != nil {
 								delete(lineMap, archPath)
 							}
@@ -1122,7 +1158,26 @@ func unpackNestedArchivesWithRulesAndLogger(targetDir string, lineMap map[string
 									_ = moveDirContents(tmpDir, finalDest)
 								}
 							}
-							_ = os.Remove(archPath)
+							if rmErr := os.Remove(archPath); rmErr == nil {
+								if logger != nil {
+									if matchedRule != nil {
+										logger.Infof("[CLEANUP] 定制脚本处理完成，已自动清理原始子压缩包: %s", filepath.Base(archPath))
+									} else {
+										logger.Infof("[CLEANUP] 内置解包完成，已自动清理原始子压缩包: %s", filepath.Base(archPath))
+									}
+								}
+							} else {
+								if logger != nil {
+									logger.Infof("[KEEP] 原始子压缩包未删除或由脚本保留: %s", filepath.Base(archPath))
+								}
+								// 若原包在原位置仍存在，确保已标记
+								visitedArchives[archPath] = true
+							}
+							// 关键防护：如果转换器/解压脚本将原压缩包也输出或复制到了 finalDest 目录下，
+							// 必须同时将 finalDest 目录下的该包标记为已访问，杜绝递归进入并重复执行！
+							if newCopiedArchive := filepath.Join(finalDest, filepath.Base(archPath)); newCopiedArchive != archPath {
+								visitedArchives[newCopiedArchive] = true
+							}
 							if lineMap != nil {
 								delete(lineMap, archPath)
 							}
