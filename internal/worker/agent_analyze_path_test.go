@@ -119,3 +119,78 @@ func TestHandleAnalyzeTask_ForeignManagerPathAdaptation(t *testing.T) {
 		t.Errorf("Worker 本地解压目录下未找到 ceph.log: %v", err)
 	}
 }
+
+func TestHandleAnalyzeTask_CustomMergeTargetTemplate(t *testing.T) {
+	tempWorkerDir := t.TempDir()
+
+	cfg := config.DefaultConfig()
+	cfg.ClusterToken = "test-cluster-token"
+	cfg.DataDir = tempWorkerDir
+	agent := NewAgent(cfg)
+
+	archiveName := "dsware_osd_bundle.tar.gz"
+	localArchivePath := filepath.Join(tempWorkerDir, "users", "admin", "archives", archiveName)
+
+	var buf bytes.Buffer
+	gw := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gw)
+
+	file1 := "DFV_FTDS_client_dsware-osd_1343471_20260603.ios"
+	content1 := []byte("[2026-06-03 10:00:00] osd part 1\n")
+	_ = tw.WriteHeader(&tar.Header{Name: file1, Mode: 0644, Size: int64(len(content1))})
+	_, _ = tw.Write(content1)
+
+	file2 := "DFV_FTDS_client_dsware-osd_1343471_20260604.ios"
+	content2 := []byte("[2026-06-04 10:00:00] osd part 2\n")
+	_ = tw.WriteHeader(&tar.Header{Name: file2, Mode: 0644, Size: int64(len(content2))})
+	_, _ = tw.Write(content2)
+
+	_ = tw.Close()
+	_ = gw.Close()
+
+	_ = os.MkdirAll(filepath.Dir(localArchivePath), 0755)
+	_ = os.WriteFile(localArchivePath, buf.Bytes(), 0644)
+
+	reqBody := AnalyzeTaskRequest{
+		ArchiveID:           "arc_osd_001",
+		UserID:              "usr_admin",
+		Username:            "admin",
+		Filename:            archiveName,
+		CustomMergePrefixes: []string{`DFV_FTDS_client_dsware-osd_{pid:\d+} -> {prefix}_show.ios`},
+	}
+
+	bodyData, _ := json.Marshal(reqBody)
+	req := httptest.NewRequest(http.MethodPost, "/api/worker/tasks/analyze", bytes.NewReader(bodyData))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Cluster-Token", cfg.ClusterToken)
+
+	w := httptest.NewRecorder()
+	agent.handleAnalyzeTask(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("预期返回 200 OK，实际返回 %d: %s", w.Code, w.Body.String())
+	}
+
+	var res struct {
+		Files []*model.LogFileItem `json:"files"`
+	}
+	_ = json.NewDecoder(w.Body).Decode(&res)
+
+	t.Logf("Worker 返回文件列表: %d 个", len(res.Files))
+	for _, f := range res.Files {
+		t.Logf("  - %s (isDir: %v)", f.RelativePath, f.IsDirectory)
+	}
+
+	expectedName := "DFV_FTDS_client_dsware-osd_1343471_show.ios"
+	found := false
+	for _, f := range res.Files {
+		if !f.IsDirectory && filepath.Base(f.RelativePath) == expectedName {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("未找到符合命名规则的文件 %s, 实际列表为: %v", expectedName, res.Files)
+	}
+}
+

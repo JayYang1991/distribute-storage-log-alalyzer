@@ -1560,10 +1560,62 @@ func TestExtractArchiveCustomPrefixes_LoggerAuditOutput(t *testing.T) {
 	if !strings.Contains(logContent, "[PREFIX-RULES]") {
 		t.Errorf("未能记录 [PREFIX-RULES] 规则加载日志: %s", logContent)
 	}
-	if !strings.Contains(logContent, "[MERGE]") || !strings.Contains(logContent, "DFV_FTDS_client_dsware-osd_1343471_show.ios") {
-		t.Errorf("未能记录 [MERGE] 合并命中日志: %s", logContent)
+	if !strings.Contains(logContent, "[RULE-MATCH]") || !strings.Contains(logContent, "规则 #1") {
+		t.Errorf("未能记录 [RULE-MATCH] 规则编号日志: %s", logContent)
+	}
+	if !strings.Contains(logContent, "[MERGE-EXEC]") || !strings.Contains(logContent, "DFV_FTDS_client_dsware-osd_1343471_show.ios") {
+		t.Errorf("未能记录 [MERGE-EXEC] 合并命中日志: %s", logContent)
 	}
 }
+
+// TestExtractArchiveCustomPrefixes_VariousFileFormats 测试真实环境下不同的文件轮转后缀形态
+func TestExtractArchiveCustomPrefixes_VariousFileFormats(t *testing.T) {
+	testScenarios := []struct {
+		name     string
+		files    []string
+		expected string
+	}{
+		{
+			name:     "后缀为 .ios.1 轮转",
+			files:    []string{"DFV_FTDS_client_dsware-osd_1343471.ios", "DFV_FTDS_client_dsware-osd_1343471.ios.1"},
+			expected: "DFV_FTDS_client_dsware-osd_1343471_show.ios",
+		},
+		{
+			name:     "后缀为 .1.ios 轮转",
+			files:    []string{"DFV_FTDS_client_dsware-osd_1343471.ios", "DFV_FTDS_client_dsware-osd_1343471.1.ios"},
+			expected: "DFV_FTDS_client_dsware-osd_1343471_show.ios",
+		},
+		{
+			name:     "单文件 .ios",
+			files:    []string{"DFV_FTDS_client_dsware-osd_1343471.ios"},
+			expected: "DFV_FTDS_client_dsware-osd_1343471_show.ios",
+		},
+	}
+
+	rule := `DFV_FTDS_client_dsware-osd_{pid:\d+} -> {prefix}_show.ios`
+
+	for _, sc := range testScenarios {
+		t.Run(sc.name, func(t *testing.T) {
+			tempDir := t.TempDir()
+			for _, fn := range sc.files {
+				_ = os.WriteFile(filepath.Join(tempDir, fn), []byte("content line\n"), 0644)
+			}
+
+			consolidateRotatedLogsRecursively(tempDir, nil, rule)
+
+			expPath := filepath.Join(tempDir, sc.expected)
+			if _, err := os.Stat(expPath); err != nil {
+				entries, _ := os.ReadDir(tempDir)
+				var actual []string
+				for _, e := range entries {
+					actual = append(actual, e.Name())
+				}
+				t.Fatalf("[%s] 预期生成 %s 不存在！实际目录中的文件为: %v", sc.name, sc.expected, actual)
+			}
+		})
+	}
+}
+
 
 
 

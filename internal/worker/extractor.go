@@ -462,6 +462,11 @@ var genericPlaceholderTypes = map[string]string{
 	"digits":       `\d+`,
 	"num":          `\d+`,
 	"d":            `\d+`,
+	"d+":           `\d+`,
+	"\\d+":         `\d+`,
+	"\\d":          `\d+`,
+	"[0-9]+":       `\d+`,
+	"[0-9]":        `\d+`,
 	"pid":          `\d+`,
 	"word":         `[a-zA-Z0-9_-]+`,
 	"str":          `[a-zA-Z0-9_-]+`,
@@ -483,7 +488,9 @@ var (
 )
 
 type customRuleCompiled struct {
-	rawPattern     string
+	ruleIndex      int    // 规则序号 (从 1 开始)
+	rawRule        string // 完整原始规则文本
+	rawPattern     string // 前缀匹配模式部分
 	regex          *regexp.Regexp
 	hasVars        bool
 	targetTemplate string
@@ -545,6 +552,7 @@ func compileCustomRule(raw string) *customRuleCompiled {
 
 	if !strings.Contains(normalized, "{") {
 		return &customRuleCompiled{
+			rawRule:        raw,
 			rawPattern:     patternPart,
 			hasVars:        false,
 			targetTemplate: targetTemplate,
@@ -606,6 +614,7 @@ func compileCustomRule(raw string) *customRuleCompiled {
 	re, err := regexp.Compile(regexBuilder.String())
 	if err != nil {
 		return &customRuleCompiled{
+			rawRule:        raw,
 			rawPattern:     patternPart,
 			hasVars:        false,
 			targetTemplate: targetTemplate,
@@ -613,6 +622,7 @@ func compileCustomRule(raw string) *customRuleCompiled {
 	}
 
 	return &customRuleCompiled{
+		rawRule:        raw,
 		rawPattern:     patternPart,
 		regex:          re,
 		hasVars:        true,
@@ -690,8 +700,10 @@ func compileCustomRules(cleanCustomPrefixes []string) []*customRuleCompiled {
 		return nil
 	}
 	var compiled []*customRuleCompiled
-	for _, rawRule := range cleanCustomPrefixes {
+	for i, rawRule := range cleanCustomPrefixes {
 		if cr := compileCustomRule(rawRule); cr != nil {
+			cr.ruleIndex = i + 1
+			cr.rawRule = rawRule
 			compiled = append(compiled, cr)
 		}
 	}
@@ -1349,10 +1361,21 @@ func consolidateRotatedLogsRecursivelyWithLogger(targetDir string, lineMap map[s
 	compiledCustomRules := compileCustomRules(cleanCustomPrefixes)
 
 	if logger != nil {
-		if len(cleanCustomPrefixes) > 0 {
-			logger.Infof("[PREFIX-RULES] 当前加载的自定义合并规则 (%d条): %v", len(cleanCustomPrefixes), cleanCustomPrefixes)
+		if len(compiledCustomRules) > 0 {
+			logger.Infof("[PREFIX-RULES] 当前加载的自定义合并规则 (共 %d 条):", len(compiledCustomRules))
+			for _, cr := range compiledCustomRules {
+				var targetDesc string
+				if cr.targetTemplate != "" {
+					targetDesc = fmt.Sprintf(" -> 目标命名模板: \"%s\"", cr.targetTemplate)
+				}
+				if cr.hasVars && cr.regex != nil {
+					logger.Infof("  ▶ 规则 #%d: 源匹配模式: \"%s\"%s [底层正则: %s]", cr.ruleIndex, cr.rawPattern, targetDesc, cr.regex.String())
+				} else {
+					logger.Infof("  ▶ 规则 #%d: 静态前缀: \"%s\"%s", cr.ruleIndex, cr.rawPattern, targetDesc)
+				}
+			}
 		} else {
-			logger.Infof("[PREFIX-RULES] 未配置自定义合并规则，将采用系统默认点前缀规则合并")
+			logger.Infof("[PREFIX-RULES] 未配置自定义合并规则，将采用系统默认点号前缀规则 (如 file.1.ios -> file.ios)")
 		}
 	}
 
@@ -1406,10 +1429,17 @@ func consolidateRotatedLogsRecursivelyWithLogger(targetDir string, lineMap map[s
 					prefixRules[matchedKey] = rule
 					prefixVars[matchedKey] = vars
 				}
+				if logger != nil && rule != nil {
+					logger.Infof("[RULE-MATCH] 文件 \"%s\" 命中规则 #%d [%s -> %s] (提取变量: %v, 归组前缀: %s)",
+						e.Name(), rule.ruleIndex, rule.rawPattern, rule.targetTemplate, vars, matchedKey)
+				}
 			} else {
 				prefix := getLogPrefixBeforeDot(e.Name())
 				if prefix != "" {
 					prefixFiles[prefix] = append(prefixFiles[prefix], filepath.Join(curDir, e.Name()))
+				}
+				if logger != nil && len(compiledCustomRules) > 0 {
+					logger.Infof("[RULE-FALLBACK] 文件 \"%s\" 未命中任何自定义前缀规则，回退采用默认点号前缀: \"%s\"", e.Name(), prefix)
 				}
 			}
 		}
@@ -1434,7 +1464,13 @@ func consolidateRotatedLogsRecursivelyWithLogger(targetDir string, lineMap map[s
 								delete(lineMap, files[0])
 							}
 							if logger != nil {
-								logger.Infof("[RENAME] 单文件命中自定义命名规则 [%s]: %s -> %s", rule.rawPattern, filepath.Base(files[0]), targetName)
+								if rule != nil {
+									logger.Infof("[RENAME-EXEC] 单文件命中规则 #%d [%s -> %s]: 原文件 \"%s\" -> 成功重命名为目标文件: \"%s\"",
+										rule.ruleIndex, rule.rawPattern, rule.targetTemplate, filepath.Base(files[0]), targetName)
+								} else {
+									logger.Infof("[RENAME-DEFAULT] 单文件规范化保留后缀: 原文件 \"%s\" -> 目标文件: \"%s\"",
+										filepath.Base(files[0]), targetName)
+								}
 							}
 						}
 					}
@@ -1477,12 +1513,13 @@ func consolidateRotatedLogsRecursivelyWithLogger(targetDir string, lineMap map[s
 			finalFile := filepath.Join(curDir, finalFileName)
 
 			if logger != nil {
-				ruleInfo := "系统默认同前缀规则"
 				if rule != nil {
-					ruleInfo = fmt.Sprintf("自定义规则 [%s -> %s]", rule.rawPattern, rule.targetTemplate)
+					logger.Infof("[MERGE-EXEC] 依据规则 #%d [%s -> %s] 执行时序合并: 归组前缀=\"%s\", 参与合并源文件 (%d个) -> 成功生成目标文件: \"%s\"",
+						rule.ruleIndex, rule.rawPattern, rule.targetTemplate, prefix, len(sortedPaths), finalFileName)
+				} else {
+					logger.Infof("[MERGE-DEFAULT] 未命中自定义规则，按系统默认同前缀规则执行合并: 点号前缀=\"%s\", 参与合并源文件 (%d个) -> 生成目标文件: \"%s\"",
+						prefix, len(sortedPaths), finalFileName)
 				}
-				logger.Infof("[MERGE] 命中%s: 合并同前缀文件 (前缀: %s, 共 %d 个源文件) -> 目标文件: %s",
-					ruleInfo, prefix, len(sortedPaths), finalFileName)
 			}
 
 			if err := mergeLogFilesIntoOne(finalFile, sortedPaths, lineMap); err != nil {
