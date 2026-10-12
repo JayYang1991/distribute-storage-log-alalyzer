@@ -233,3 +233,81 @@ func TestDefaultTTLAndExemptTagsRetention(t *testing.T) {
 		t.Errorf("archive arc_exempt with exempt tag should NOT be cleaned by auto retention")
 	}
 }
+
+// TestRecoverStaleArchives_ReextractNoFalseAlarm 测试重新解压历史日志包场景：
+// 即使 UploadTime 发生在 5 天前，只要本轮触发了重新解压并刷新了 ExtractStartTime，
+// 巡检自愈协程绝对不能误杀该任务将其置为 failed。
+func TestRecoverStaleArchives_ReextractNoFalseAlarm(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("", "retention_stale_test_*")
+	if err != nil {
+		t.Fatalf("failed to create temp dir: %v", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	cfg := config.DefaultConfig()
+	cfg.DataDir = tmpDir
+	s, err := store.NewStore(cfg)
+	if err != nil {
+		t.Fatalf("failed to create store: %v", err)
+	}
+	defer s.Close()
+
+	srv := &Server{
+		cfg:   cfg,
+		store: s,
+	}
+
+	// 1. 模拟一个 5 天前上传的归档包，此时刚刚触发重新解压，状态为 extracting，
+	// UploadTime 是 5 天前，但 ExtractStartTime 刷新为了当前时间
+	arcReextracting := &model.LogArchive{
+		ID:               "arc_reextract_recent",
+		Filename:         "historical_logs.tar.gz",
+		Username:         "admin",
+		Status:           "extracting",
+		UploadTime:       time.Now().AddDate(0, 0, -5), // 5 天前上传
+		ExtractStartTime: time.Now().Add(-1 * time.Minute), // 1 分钟前刚触发重新解压
+	}
+
+	// 2. 模拟一个真正卡死超过 35 分钟的僵死任务（没有更新或真正超时）
+	arcTrulyStale := &model.LogArchive{
+		ID:               "arc_truly_stale",
+		Filename:         "crashed_worker.tar.gz",
+		Username:         "admin",
+		Status:           "extracting",
+		UploadTime:       time.Now().Add(-40 * time.Minute),
+		ExtractStartTime: time.Now().Add(-35 * time.Minute), // 启动已超时 35 分钟
+	}
+
+	if err := s.SaveArchive(arcReextracting); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveArchive(arcTrulyStale); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. 执行僵死巡检
+	srv.RecoverStaleArchives()
+
+	// 4. 校验结果：
+	// a. 正在重新解压的历史日志包绝对不能被重置为 failed，状态必须依然为 extracting
+	a1, err := s.GetArchive("arc_reextract_recent")
+	if err != nil || a1 == nil {
+		t.Fatal("找不到归档包 arc_reextract_recent")
+	}
+	if a1.Status != "extracting" {
+		t.Fatalf("重新解压中的任务被后台巡检误杀了！当前状态: %s, 错误信息: %s", a1.Status, a1.ErrorMsg)
+	}
+
+	// b. 真正超时的僵死任务必须被正确自愈标记为 failed
+	a2, err := s.GetArchive("arc_truly_stale")
+	if err != nil || a2 == nil {
+		t.Fatal("找不到归档包 arc_truly_stale")
+	}
+	if a2.Status != "failed" {
+		t.Fatalf("超时的僵死任务未能被自愈标记为 failed！当前状态: %s", a2.Status)
+	}
+	if a2.ErrorMsg != "任务执行超时或节点重启，系统已自动释放状态，可重新触发分析" {
+		t.Fatalf("自愈错误提示不符合预期: %s", a2.ErrorMsg)
+	}
+}
+

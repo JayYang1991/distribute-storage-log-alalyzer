@@ -228,6 +228,7 @@ type LogArchive struct {
 	DiagnoseStatus  string    `json:"diagnose_status"`             // pending, running, completed, failed
 	HasReport       bool      `json:"has_report"`                  // 是否已生成就绪诊断报告
 	UploadTime      time.Time `json:"upload_time"`
+	ExtractStartTime time.Time `json:"extract_start_time,omitempty"` // 本轮解压/分析实际启动时间，避免重新解压时被后台巡检依据历史 UploadTime 误杀
 	FinishTime      time.Time `json:"finish_time"`
 }
 

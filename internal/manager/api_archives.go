@@ -519,6 +519,7 @@ func (s *Server) handleUploadArchive(w http.ResponseWriter, r *http.Request) {
 		AppliedExtractScriptID:   appliedScriptID,
 		AppliedExtractScriptName: appliedScriptName,
 		UploadTime:               time.Now(),
+		ExtractStartTime:         time.Now(),
 		FinishTime:               time.Now(),
 	}
 
@@ -1287,6 +1288,7 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 		}
 		archive.Status = "extracting"
 		archive.ErrorMsg = ""
+		archive.ExtractStartTime = time.Now()
 		_ = s.store.SaveArchive(archive)
 
 		// 提前清理 Manager 本地针对该归档包的历史解压日志，确保前端轮询立即看到干净的新一轮解压状态
@@ -1344,6 +1346,7 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 		}
 		archive.Status = "extracting"
 		archive.ErrorMsg = ""
+		archive.ExtractStartTime = time.Now()
 		_ = s.store.SaveArchive(archive)
 		s.scheduler.DispatchAnalyzeTask(archive)
 		s.RecordAuditLog(r, currentUser, "archive", "retry", archive.ID, archive.Filename,

@@ -54,6 +54,7 @@ func (sc *Scheduler) DispatchAnalyzeTask(archive *model.LogArchive) {
 	arcCopy := *archive
 	model.SafeGo("SchedulerDispatchTask", func() {
 		arcCopy.Status = "extracting"
+		arcCopy.ExtractStartTime = time.Now()
 		_ = sc.store.SaveArchive(&arcCopy)
 
 		ruleList, _ := sc.store.ListRules()

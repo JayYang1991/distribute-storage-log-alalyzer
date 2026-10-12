@@ -81,20 +81,26 @@ func (s *Server) StartRetentionLoop(ctx context.Context) {
 	}
 }
 
-// RecoverStaleArchives 扫描并自愈卡在 extracting / analyzing 状态超过 15 分钟的僵死任务
+// RecoverStaleArchives 扫描并自愈卡在 extracting / analyzing 状态超过阈值的僵死任务
 func (s *Server) RecoverStaleArchives() {
 	archives, err := s.store.ListArchives("", true)
 	if err != nil {
 		return
 	}
-	staleThreshold := 15 * time.Minute
+	staleThreshold := 30 * time.Minute
 	now := time.Now()
 	for _, arc := range archives {
 		if arc.Status == "extracting" || arc.Status == "analyzing" {
-			// 若任务创建/上传时间已超过 15 分钟，说明工作节点失联或崩溃丢失回调
-			if now.Sub(arc.UploadTime) > staleThreshold {
-				log.Printf("[Task Self-Healing] ⚠️ 发现僵死归档任务 [%s] (ID: %s, 状态: %s, 上传时间: %s)，已自动重置为 failed",
-					arc.Filename, arc.ID, arc.Status, arc.UploadTime.Format("2006-01-02 15:04:05"))
+			// 优先使用本轮解压/分析任务实际启动时间；若历史旧数据未记录该字段，回退使用 UploadTime
+			taskStartTime := arc.ExtractStartTime
+			if taskStartTime.IsZero() {
+				taskStartTime = arc.UploadTime
+			}
+
+			// 若本轮任务实际启动时间超过 30 分钟，说明工作节点确实失联或崩溃丢失回调
+			if !taskStartTime.IsZero() && now.Sub(taskStartTime) > staleThreshold {
+				log.Printf("[Task Self-Healing] ⚠️ 发现僵死归档任务 [%s] (ID: %s, 状态: %s, 任务启动时间: %s)，已自动重置为 failed",
+					arc.Filename, arc.ID, arc.Status, taskStartTime.Format("2006-01-02 15:04:05"))
 				arc.Status = "failed"
 				arc.ErrorMsg = "任务执行超时或节点重启，系统已自动释放状态，可重新触发分析"
 				_ = s.store.SaveArchive(arc)
