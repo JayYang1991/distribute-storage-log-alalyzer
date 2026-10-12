@@ -2109,6 +2109,11 @@ func (a *Agent) handleWorkerToolSync(w http.ResponseWriter, r *http.Request) {
 
 	log.Printf("[Worker Tool] 成功同步工具程序: %s (大小: %d 字节, SHA256: %s, 路径: %s)", fileName, written, actualHash, targetPath)
 
+	// 异步级联同步至同机兄弟磁盘实例的 tools/bin (如 /data/dist-log-storage/disk-*/data/tools/bin)
+	model.SafeGo("worker_tool_sibling_sync", func() {
+		syncToolToSiblingDisks(a.cfg.DataDir, fileName, targetPath)
+	})
+
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"status":    "ok",
@@ -2117,6 +2122,73 @@ func (a *Agent) handleWorkerToolSync(w http.ResponseWriter, r *http.Request) {
 		"file_hash": actualHash,
 		"path":      targetPath,
 	})
+}
+
+// syncToolToSiblingDisks 在多磁盘实例物理机部署场景下，将工具程序自动复制/硬链接至同机其他兄弟磁盘实例的 tools/bin
+func syncToolToSiblingDisks(currentDataDir, fileName, srcPath string) {
+	if currentDataDir == "" || fileName == "" || srcPath == "" {
+		return
+	}
+	curr := currentDataDir
+	for i := 0; i < 4; i++ {
+		parent := filepath.Dir(curr)
+		if parent == curr || parent == "/" || parent == "." {
+			break
+		}
+		if entries, err := os.ReadDir(parent); err == nil {
+			for _, entry := range entries {
+				if !entry.IsDir() {
+					continue
+				}
+				name := entry.Name()
+				for _, sub := range []string{
+					filepath.Join(parent, name, "data", "tools", "bin"),
+					filepath.Join(parent, name, "tools", "bin"),
+				} {
+					if sub == filepath.Dir(srcPath) {
+						continue
+					}
+					if strings.HasPrefix(name, "disk-") || strings.HasPrefix(name, "worker-") {
+						_ = os.MkdirAll(sub, 0755)
+						destPath := filepath.Join(sub, fileName)
+						if lErr := os.Link(srcPath, destPath); lErr != nil {
+							if data, rErr := os.ReadFile(srcPath); rErr == nil {
+								_ = os.WriteFile(destPath, data, 0755)
+							}
+						}
+					}
+				}
+			}
+		}
+		curr = parent
+	}
+}
+
+// cleanToolFromSiblingDisks 从同机兄弟磁盘中级联移除工具文件
+func cleanToolFromSiblingDisks(currentDataDir, fileName string) {
+	if currentDataDir == "" || fileName == "" {
+		return
+	}
+	curr := currentDataDir
+	for i := 0; i < 4; i++ {
+		parent := filepath.Dir(curr)
+		if parent == curr || parent == "/" || parent == "." {
+			break
+		}
+		if entries, err := os.ReadDir(parent); err == nil {
+			for _, entry := range entries {
+				if !entry.IsDir() {
+					continue
+				}
+				name := entry.Name()
+				if strings.HasPrefix(name, "disk-") || strings.HasPrefix(name, "worker-") {
+					_ = os.Remove(filepath.Join(parent, name, "data", "tools", "bin", fileName))
+					_ = os.Remove(filepath.Join(parent, name, "tools", "bin", fileName))
+				}
+			}
+		}
+		curr = parent
+	}
 }
 
 // handleWorkerToolItem 处理单个工具程序的操作 (DELETE/GET)
@@ -2144,6 +2216,7 @@ func (a *Agent) handleWorkerToolItem(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodDelete:
 		_ = os.Remove(targetPath)
+		cleanToolFromSiblingDisks(a.cfg.DataDir, fileName)
 		log.Printf("[Worker Tool] 成功移除工具程序: %s", fileName)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "ok", "message": "deleted"})

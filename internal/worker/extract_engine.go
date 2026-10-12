@@ -177,35 +177,15 @@ func ExecuteCustomExtractScriptWithLogger(ctx context.Context, rule *model.Extra
 	}
 
 	// 注入集群自定义工具沙箱目录 (<dataDir>/tools/bin)
-	toolsDir := os.Getenv("TOOLS_DIR")
-	if toolsDir == "" {
-		// 从 extractDir 及 archivePath 向上逐级探测 tools/bin
-		for _, startDir := range []string{extractDir, filepath.Dir(archivePath)} {
-			curr := startDir
-			for i := 0; i < 5; i++ {
-				candidateTools := model.GetToolsBinDir(curr)
-				if fi, err := os.Stat(candidateTools); err == nil && fi.IsDir() {
-					toolsDir = candidateTools
-					break
-				}
-				parent := filepath.Dir(curr)
-				if parent == curr {
-					break
-				}
-				curr = parent
-			}
-			if toolsDir != "" {
-				break
-			}
-		}
-		if toolsDir == "" {
-			if fi, err := os.Stat("./data/tools/bin"); err == nil && fi.IsDir() {
-				toolsDir, _ = filepath.Abs("./data/tools/bin")
-			}
+	primaryToolsDir, allToolsDirs := ResolveToolsDirs(extractDir, filepath.Dir(archivePath))
+	for i := len(allToolsDirs) - 1; i >= 0; i-- {
+		tDir := allToolsDirs[i]
+		if tDir != "" {
+			basePath = fmt.Sprintf("%s:%s", tDir, basePath)
 		}
 	}
-	if toolsDir != "" {
-		basePath = fmt.Sprintf("%s:%s", toolsDir, basePath)
+	if primaryToolsDir != "" && !strings.Contains(basePath, primaryToolsDir) {
+		basePath = fmt.Sprintf("%s:%s", primaryToolsDir, basePath)
 	}
 
 	cmd.Env = []string{
@@ -217,17 +197,23 @@ func ExecuteCustomExtractScriptWithLogger(ctx context.Context, rule *model.Extra
 		fmt.Sprintf("ARCHIVE_FILENAME=%s", filepath.Base(archivePath)),
 		fmt.Sprintf("ARCHIVE_ID=%s", archiveID),
 		fmt.Sprintf("EXTRACT_DIR=%s", extractDir),
-		fmt.Sprintf("TOOLS_DIR=%s", toolsDir),
+		fmt.Sprintf("TOOLS_DIR=%s", primaryToolsDir),
+		fmt.Sprintf("TOOLS_BIN_DIR=%s", primaryToolsDir),
+		fmt.Sprintf("TOOL_DIR=%s", primaryToolsDir),
+		fmt.Sprintf("CLUSTER_TOOLS_DIR=%s", primaryToolsDir),
 		fmt.Sprintf("TIMEOUT_SEC=%d", timeoutSec),
+	}
+	if primaryToolsDir != "" {
+		cmd.Env = append(cmd.Env, fmt.Sprintf("PYTHONPATH=%s:%s", primaryToolsDir, os.Getenv("PYTHONPATH")))
 	}
 
 	var stdoutBuf, stderrBuf bytes.Buffer
 	cmd.Stdout = &stdoutBuf
 	cmd.Stderr = &stderrBuf
 
-	log.Printf("[ExtractEngine] 启动定制解压脚本 [%s] (解释器: %s, 目标: %s)", rule.Name, interpreter, extractDir)
+	log.Printf("[ExtractEngine] 启动定制解压脚本 [%s] (解释器: %s, 目标: %s, TOOLS_DIR: %s)", rule.Name, interpreter, extractDir, primaryToolsDir)
 	if logger != nil {
-		logger.Infof("[CustomScript] 启动定制解压脚本 [%s] (解释器: %s, 目标包: %s)", rule.Name, interpreter, filepath.Base(archivePath))
+		logger.Infof("[CustomScript] 启动定制解压脚本 [%s] (解释器: %s, 目标包: %s, TOOLS_DIR: %s)", rule.Name, interpreter, filepath.Base(archivePath), primaryToolsDir)
 	}
 
 	startTime := time.Now()
@@ -243,22 +229,28 @@ func ExecuteCustomExtractScriptWithLogger(ctx context.Context, rule *model.Extra
 	stdoutStr := stdoutBuf.String()
 	stderrStr := stderrBuf.String()
 
+	cmdDisplay := fmt.Sprintf("%s %s %s %s", interpreter, rule.Name, filepath.Base(archivePath), extractDir)
+	rawCmdLine := fmt.Sprintf("%s %s %s %s", interpreter, tmpScript, archivePath, extractDir)
+
 	rec := &model.ExtractScriptExecRecord{
-		ID:          fmt.Sprintf("run_%d", time.Now().UnixNano()),
-		ArchiveID:   archiveID,
-		ScriptID:    rule.ID,
-		ScriptName:  rule.Name,
-		TargetFile:  filepath.Base(archivePath),
-		Interpreter: interpreter,
-		Command:     fmt.Sprintf("%s %s %s %s", interpreter, tmpScript, archivePath, extractDir),
-		StartTime:   startTime,
-		EndTime:     endTime,
-		DurationMs:  durationMs,
-		ExitCode:    exitCode,
-		Status:      "success",
-		Stdout:      stdoutStr,
-		Stderr:      stderrStr,
-		SecurityOK:  true,
+		ID:             fmt.Sprintf("run_%d", time.Now().UnixNano()),
+		ArchiveID:      archiveID,
+		ScriptID:       rule.ID,
+		ScriptName:     rule.Name,
+		TargetFile:     filepath.Base(archivePath),
+		ArchivePattern: rule.ArchivePattern,
+		FilePattern:    rule.ArchivePattern,
+		Interpreter:    interpreter,
+		Command:        cmdDisplay,
+		CommandLine:    rawCmdLine,
+		StartTime:      startTime,
+		EndTime:        endTime,
+		DurationMs:     durationMs,
+		ExitCode:       exitCode,
+		Status:         "success",
+		Stdout:         stdoutStr,
+		Stderr:         stderrStr,
+		SecurityOK:     true,
 	}
 
 	if runErr != nil {
@@ -342,4 +334,169 @@ func ExecuteCustomExtractScriptWithLogger(ctx context.Context, rule *model.Extra
 	}
 
 	return nil
+}
+
+// ResolveToolsDirs 深度探测并解析本地物理机上所有可用的自定义工具目录 (支持深层嵌套归档、多磁盘实例兄弟目录及全局标准路径)
+func ResolveToolsDirs(hintDirs ...string) (string, []string) {
+	seen := make(map[string]bool)
+	var candidates []string
+
+	addCandidate := func(dir string) {
+		if dir == "" {
+			return
+		}
+		clean := filepath.Clean(dir)
+		if !seen[clean] {
+			seen[clean] = true
+			candidates = append(candidates, clean)
+		}
+	}
+
+	// 1. 若宿主进程显式配置了 TOOLS_DIR，优先录入
+	if envTools := strings.TrimSpace(os.Getenv("TOOLS_DIR")); envTools != "" {
+		addCandidate(envTools)
+	}
+
+	// 2. 从 hintDirs（包括 extractDir, archivePath 等）向上深层探测（最高 25 层，直至根目录）
+	for _, hint := range hintDirs {
+		if hint == "" {
+			continue
+		}
+		curr := filepath.Clean(hint)
+		for i := 0; i < 25; i++ {
+			// 仅当 curr 已经脱离 users/ 或 extracted/ 业务归档目录层级时，才探测当前级别的 tools/bin
+			isUserWorkspace := strings.Contains(curr, string(filepath.Separator)+"users"+string(filepath.Separator)) ||
+				strings.Contains(curr, string(filepath.Separator)+"extracted"+string(filepath.Separator)) ||
+				strings.HasSuffix(curr, string(filepath.Separator)+"users") ||
+				strings.HasSuffix(curr, string(filepath.Separator)+"extracted")
+
+			if !isUserWorkspace {
+				// curr/tools/bin 及 curr/data/tools/bin
+				addCandidate(filepath.Join(curr, "tools", "bin"))
+				addCandidate(filepath.Join(curr, "data", "tools", "bin"))
+
+				// 检查当前目录下的子目录 (例如 /data/dist-log-storage/ 下的各磁盘挂载点 disk-*/data/tools/bin)
+				if entries, err := os.ReadDir(curr); err == nil {
+					for _, entry := range entries {
+						if entry.IsDir() {
+							name := entry.Name()
+							if strings.HasPrefix(name, "disk-") || strings.HasPrefix(name, "worker-") || name == "data" {
+								addCandidate(filepath.Join(curr, name, "data", "tools", "bin"))
+								addCandidate(filepath.Join(curr, name, "tools", "bin"))
+							}
+						}
+					}
+				}
+			}
+
+			parent := filepath.Dir(curr)
+			if parent == curr || parent == "/" || parent == "." {
+				break
+			}
+			curr = parent
+		}
+	}
+
+	// 3. 常见标准部署根路径通配
+	commonPatterns := []string{
+		"/data/dist-log-storage/*/data/tools/bin",
+		"/data/dist-log-storage/*/tools/bin",
+		"/data/dist-log-storage/tools/bin",
+		"/data/dist-log-manager/data/tools/bin",
+		"/data/dist-log-manager/tools/bin",
+		"/data/dist-log-analyzer/data/tools/bin",
+		"/data/dist-log-analyzer/tools/bin",
+		"/opt/dist-log-*/data/tools/bin",
+		"/opt/dist-log-*/tools/bin",
+		"/data/tools/bin",
+		"./data/tools/bin",
+	}
+	for _, pattern := range commonPatterns {
+		if matches, err := filepath.Glob(pattern); err == nil {
+			for _, m := range matches {
+				addCandidate(m)
+			}
+		}
+	}
+
+	// 4. 筛选实际存在且为有效目录的候选集合，并检测目录内是否有可用工具程序
+	var existingDirs []string
+	var dirsWithFiles []string
+
+	for _, c := range candidates {
+		// 严禁将业务解压工作区作为 tools/bin
+		if strings.Contains(c, string(filepath.Separator)+"extracted"+string(filepath.Separator)) ||
+			strings.Contains(c, string(filepath.Separator)+"users"+string(filepath.Separator)) {
+			continue
+		}
+		fi, err := os.Stat(c)
+		if err == nil && fi.IsDir() {
+			existingDirs = append(existingDirs, c)
+			if files, err := os.ReadDir(c); err == nil {
+				hasFile := false
+				for _, f := range files {
+					if !f.IsDir() && !strings.HasPrefix(f.Name(), ".") {
+						hasFile = true
+						break
+					}
+				}
+				if hasFile {
+					dirsWithFiles = append(dirsWithFiles, c)
+				}
+			}
+		}
+	}
+
+	primaryDir := ""
+	allDirs := existingDirs
+
+	// 5. 确定主 TOOLS_DIR
+	// 优先选包含实际工具文件的目录（例如已存放 statFileTool_stream.py 的 disk-sdaa）
+	if len(dirsWithFiles) > 0 {
+		primaryDir = dirsWithFiles[0]
+	} else if len(existingDirs) > 0 {
+		primaryDir = existingDirs[0]
+	} else if len(candidates) > 0 {
+		primaryDir = candidates[0]
+		allDirs = []string{primaryDir}
+	}
+
+	// 6. 跨兄弟目录自动互补复制/硬链接：
+	// 若发现某个目录（如 disk-sdaa）存在工具文件，但当前工作区或兄弟磁盘缺少这些工具，自动创建目录并同步互补
+	if len(dirsWithFiles) > 0 {
+		srcDir := dirsWithFiles[0]
+		srcFiles, _ := os.ReadDir(srcDir)
+
+		for _, targetDir := range candidates {
+			if targetDir == srcDir || !strings.HasSuffix(targetDir, filepath.Join("tools", "bin")) {
+				continue
+			}
+			// 排除用户日志解压目录内部
+			if strings.Contains(targetDir, string(filepath.Separator)+"extracted"+string(filepath.Separator)) ||
+				strings.Contains(targetDir, string(filepath.Separator)+"users"+string(filepath.Separator)) {
+				continue
+			}
+			// 检查宿主父级目录是否存在（例如 disk-sdo/data 必须存在才创建其下的 tools/bin）
+			parentOfTarget := filepath.Dir(filepath.Dir(targetDir)) // 如 disk-sdo/data
+			if fi, err := os.Stat(parentOfTarget); err == nil && fi.IsDir() {
+				_ = os.MkdirAll(targetDir, 0755)
+				for _, sf := range srcFiles {
+					if sf.IsDir() || strings.HasPrefix(sf.Name(), ".") {
+						continue
+					}
+					destPath := filepath.Join(targetDir, sf.Name())
+					if _, err := os.Stat(destPath); os.IsNotExist(err) {
+						srcPath := filepath.Join(srcDir, sf.Name())
+						if lErr := os.Link(srcPath, destPath); lErr != nil {
+							if data, rErr := os.ReadFile(srcPath); rErr == nil {
+								_ = os.WriteFile(destPath, data, 0755)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	return primaryDir, allDirs
 }

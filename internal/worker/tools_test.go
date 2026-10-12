@@ -238,3 +238,101 @@ echo "log content from custom extract tool" > "$OUT_DIR/system.log"
 		t.Fatalf("未在输出中找到 TOOLS_DIR 环境变量: %s", content)
 	}
 }
+
+func TestMultiDiskSiblingToolsDiscoveryAndExecution(t *testing.T) {
+	storageRoot := t.TempDir()
+
+	// 1. 模拟 disk-sdaa 磁盘已同步工具程序 statFileTool_stream.py
+	diskSdaaTools := filepath.Join(storageRoot, "disk-sdaa", "data", "tools", "bin")
+	if err := os.MkdirAll(diskSdaaTools, 0755); err != nil {
+		t.Fatalf("创建 disk-sdaa tools 失败: %v", err)
+	}
+	toolScriptPath := filepath.Join(diskSdaaTools, "statFileTool_stream.py")
+	toolContent := "#!/bin/sh\necho \"STAT_FILE_TOOL_STREAM_SUCCESS: $1\" > \"$2\"\n"
+	if err := os.WriteFile(toolScriptPath, []byte(toolContent), 0755); err != nil {
+		t.Fatalf("写入 statFileTool_stream.py 失败: %v", err)
+	}
+
+	// 2. 模拟 disk-sdo 磁盘上的深层嵌套解包路径 (12 层目录深度)
+	diskSdoExtractDir := filepath.Join(storageRoot, "disk-sdo", "data", "users", "admin", "extracted", "arc_1791462487675100498", "DataCollect", "log", "10.191.3.12_20260604105907", "oam-ftds", "data", "stat")
+	if err := os.MkdirAll(diskSdoExtractDir, 0755); err != nil {
+		t.Fatalf("创建 disk-sdo 嵌套解压目录失败: %v", err)
+	}
+
+	diskSdoArchive := filepath.Join(diskSdoExtractDir, "ftds.stat.data.2026-06-03_01.tar.gz")
+	if err := os.WriteFile(diskSdoArchive, []byte("fake-tar-gz"), 0644); err != nil {
+		t.Fatalf("写入 dummy archive 失败: %v", err)
+	}
+
+	// 3. 验证 ResolveToolsDirs 能够跨 12 层目录深度并从兄弟磁盘 disk-sdaa 中自动解析出 TOOLS_DIR
+	primaryDir, allDirs := ResolveToolsDirs(diskSdoExtractDir, filepath.Dir(diskSdoArchive))
+	if primaryDir == "" {
+		t.Fatalf("ResolveToolsDirs 未能解析出任何 primaryDir")
+	}
+	if !strings.Contains(primaryDir, "disk-sdaa") {
+		t.Errorf("expected primaryDir to point to disk-sdaa tools, got: %s", primaryDir)
+	}
+	foundSdaa := false
+	for _, d := range allDirs {
+		if strings.Contains(d, "disk-sdaa") {
+			foundSdaa = true
+			break
+		}
+	}
+	if !foundSdaa {
+		t.Errorf("expected allDirs to contain disk-sdaa tools dir, got: %v", allDirs)
+	}
+
+	// 4. 模拟用户的 ftds 解压脚本：检测 $TOOLS_DIR 下的 statFileTool_stream.py
+	scriptContent := `#!/bin/bash
+set -e
+ARCHIVE_PATH="$1"
+EXTRACT_DIR="$2"
+
+if [ -n "$TOOLS_DIR" ] && [ -f "$TOOLS_DIR/statFileTool_stream.py" ]; then
+    /bin/sh "$TOOLS_DIR/statFileTool_stream.py" "from_tools_dir" "$EXTRACT_DIR/_show.ios"
+elif command -v statFileTool_stream.py >/dev/null 2>&1; then
+    statFileTool_stream.py "from_path" "$EXTRACT_DIR/_show.ios"
+else
+    >&2 echo "WARN: 未找到 statFileTool_stream.py，跳过 _show.ios 生成: $ARCHIVE_PATH"
+    exit 1
+fi
+`
+
+	rule := &model.ExtractScriptRule{
+		ID:             "rule_ftds_test",
+		Name:           "ftds解压",
+		ArchivePattern: `(?i).*ftds\.stat.*`,
+		Interpreter:    "/bin/bash",
+		ScriptContent:  scriptContent,
+		TimeoutSec:     10,
+		Enabled:        true,
+	}
+
+	outDir := filepath.Join(diskSdoExtractDir, "unpacked_result")
+	_ = os.MkdirAll(outDir, 0755)
+
+	logger := NewExtractProcessLogger(storageRoot, "admin", "arc_1791462487675100498")
+
+	err := ExecuteCustomExtractScriptWithLogger(context.Background(), rule, diskSdoArchive, outDir, "arc_1791462487675100498", logger)
+	if err != nil {
+		t.Fatalf("ExecuteCustomExtractScriptWithLogger 失败: %v", err)
+	}
+
+	// 5. 验证 _show.ios 文件成功生成
+	showIosFile := filepath.Join(outDir, "_show.ios")
+	contentBytes, err := os.ReadFile(showIosFile)
+	if err != nil {
+		t.Fatalf("未能读取生成的 _show.ios: %v", err)
+	}
+	if !strings.Contains(string(contentBytes), "STAT_FILE_TOOL_STREAM_SUCCESS") {
+		t.Errorf("unexpected content in _show.ios: %s", string(contentBytes))
+	}
+
+	// 6. 验证 disk-sdo 本地也已自动复制/硬链接该工具
+	diskSdoTool := filepath.Join(storageRoot, "disk-sdo", "data", "tools", "bin", "statFileTool_stream.py")
+	if fi, err := os.Stat(diskSdoTool); err != nil || fi.Size() == 0 {
+		t.Errorf("expected disk-sdo to also have synced statFileTool_stream.py, stat err: %v", err)
+	}
+}
+

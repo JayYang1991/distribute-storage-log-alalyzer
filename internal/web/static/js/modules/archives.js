@@ -1146,7 +1146,7 @@
               <span style="font-weight: 600; font-size: 14px; color: #f1f5f9;">#${idx + 1} ${this.escape(rec.script_name || '自定义脚本')}</span>
               ${statusTag}
               <span class="badge badge-muted" style="font-size: 11px;">解释器: ${this.escape(rec.interpreter || 'bash')}</span>
-              <span class="badge badge-info" style="font-size: 11px;">匹配模式: ${this.escape(rec.file_pattern || '*')}</span>
+              <span class="badge badge-info" style="font-size: 11px;">匹配模式: ${this.escape(rec.file_pattern || rec.archive_pattern || rec.target_file || '*')}</span>
             </div>
             <div style="font-size: 11px; color: var(--text-dim); display: flex; align-items: center; gap: 10px;">
               <span>⏱️ 耗时: <strong>${durationSec}s</strong></span>
@@ -1154,8 +1154,8 @@
             </div>
           </div>
 
-          <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px; font-family: monospace; background: #080c14; padding: 6px 10px; border-radius: 4px; border: 1px solid #1e293b;">
-            <span style="color: #64748b;">$</span> ${this.escape(rec.command_line || '-')}
+          <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px; font-family: monospace; background: #080c14; padding: 6px 10px; border-radius: 4px; border: 1px solid #1e293b; overflow-x: auto;">
+            <span style="color: #64748b;">$</span> ${this.escape(rec.command || rec.command_line || '-')}
           </div>
 
           <!-- Stdout / Stderr 分栏展示 -->
