@@ -1391,6 +1391,8 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 					if resp.StatusCode == http.StatusOK {
 						var workerResp model.ArchiveExtractLogResponse
 						if err := json.NewDecoder(resp.Body).Decode(&workerResp); err == nil {
+							workerResp.Filename = archive.Filename
+							workerResp.Status = archive.Status
 							w.Header().Set("Content-Type", "application/json")
 							_ = json.NewEncoder(w).Encode(workerResp)
 							return
@@ -1405,6 +1407,8 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(model.ArchiveExtractLogResponse{
 			ArchiveID:     archive.ID,
+			Filename:      archive.Filename,
+			Status:        archive.Status,
 			ExtractLog:    processLog,
 			ScriptRecords: scriptRecords,
 		})
