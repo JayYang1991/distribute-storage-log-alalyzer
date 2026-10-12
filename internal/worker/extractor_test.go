@@ -1472,6 +1472,100 @@ func TestExtractArchiveCustomPrefixes_QuotedRules(t *testing.T) {
 	t.Logf("✔ 带引号规则容错合并测试通过！行数: %d", totalLines)
 }
 
+// TestExtractArchiveCustomPrefixes_ChineseArrowAndFullWidth 测试中文全角字符、全角括号与中文输入法各种箭头变体
+func TestExtractArchiveCustomPrefixes_ChineseArrowAndFullWidth(t *testing.T) {
+	rules := []string{
+		`DFV_FTDS_client_dsware-osd_{pid:\d+} → {prefix}_show.ios`,
+		`DFV_FTDS_client_dsware-osd_{pid:\d+} —> {prefix}_show.ios`,
+		`DFV_FTDS_client_dsware-osd_{pid:\d+} －> {prefix}_show.ios`,
+		`DFV_FTDS_client_dsware-osd_{pid:\d+} ＝> {prefix}_show.ios`,
+		`DFV_FTDS_client_dsware-osd_{pid:\d+} ⇒ {prefix}_show.ios`,
+		`DFV_FTDS_client_dsware-osd_｛pid：\d+｝ → ｛prefix｝_show.ios`,
+	}
+
+	for _, rule := range rules {
+		t.Run(rule, func(t *testing.T) {
+			tempDir, err := os.MkdirTemp("", "osd_cn_arrow_*")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer os.RemoveAll(tempDir)
+
+			targetDir := filepath.Join(tempDir, "extracted")
+			_ = os.MkdirAll(targetDir, 0755)
+
+			f1 := filepath.Join(targetDir, "DFV_FTDS_client_dsware-osd_1343471_20260603184130_show.ios")
+			f2 := filepath.Join(targetDir, "DFV_FTDS_client_dsware-osd_1343471_20260603194200_show.ios")
+			_ = os.WriteFile(f1, []byte("[2026-06-03 18:41:30] part 1\n"), 0644)
+			_ = os.WriteFile(f2, []byte("[2026-06-03 19:42:00] part 2\n"), 0644)
+
+			consolidateRotatedLogsRecursively(targetDir, nil, rule)
+
+			expected := filepath.Join(targetDir, "DFV_FTDS_client_dsware-osd_1343471_show.ios")
+			if _, statErr := os.Stat(expected); statErr != nil {
+				t.Fatalf("使用规则 %s 未生成预期文件 %s", rule, expected)
+			}
+		})
+	}
+}
+
+// TestExtractArchiveCustomPrefixes_SingleFileRename 测试只有单个文件命中目标命名规则时也能自动规范命名为目标格式
+func TestExtractArchiveCustomPrefixes_SingleFileRename(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "osd_single_rename_*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	targetDir := filepath.Join(tempDir, "extracted")
+	_ = os.MkdirAll(targetDir, 0755)
+
+	singleFile := filepath.Join(targetDir, "DFV_FTDS_client_dsware-osd_1343471_part1.ios")
+	_ = os.WriteFile(singleFile, []byte("[2026-06-03 18:41:30] single part\n"), 0644)
+
+	rule := `DFV_FTDS_client_dsware-osd_{pid:\d+} -> {prefix}_show.ios`
+	consolidateRotatedLogsRecursively(targetDir, nil, rule)
+
+	expected := filepath.Join(targetDir, "DFV_FTDS_client_dsware-osd_1343471_show.ios")
+	if _, statErr := os.Stat(expected); statErr != nil {
+		t.Fatalf("单文件命中目标规则未自动规范命名为 %s: %v", expected, statErr)
+	}
+}
+
+// TestExtractArchiveCustomPrefixes_LoggerAuditOutput 测试合并流程中的流水线审计日志输出
+func TestExtractArchiveCustomPrefixes_LoggerAuditOutput(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "osd_logger_audit_*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	logger := NewExtractProcessLogger(tempDir, "testuser", "arc_001")
+	targetDir := filepath.Join(tempDir, "extracted")
+	_ = os.MkdirAll(targetDir, 0755)
+
+	f1 := filepath.Join(targetDir, "DFV_FTDS_client_dsware-osd_1343471_20260603184130.ios")
+	f2 := filepath.Join(targetDir, "DFV_FTDS_client_dsware-osd_1343471_20260603194200.ios")
+	_ = os.WriteFile(f1, []byte("[2026-06-03 18:41:30] line 1\n"), 0644)
+	_ = os.WriteFile(f2, []byte("[2026-06-03 19:42:00] line 2\n"), 0644)
+
+	rule := `DFV_FTDS_client_dsware-osd_{pid:\d+} -> {prefix}_show.ios`
+	consolidateRotatedLogsRecursivelyWithLogger(targetDir, nil, logger, rule)
+
+	logContent, _, err := logger.GetLogs()
+	if err != nil || logContent == "" {
+		t.Fatalf("预期产生审计日志，实际为空或失败: %v", err)
+	}
+
+	if !strings.Contains(logContent, "[PREFIX-RULES]") {
+		t.Errorf("未能记录 [PREFIX-RULES] 规则加载日志: %s", logContent)
+	}
+	if !strings.Contains(logContent, "[MERGE]") || !strings.Contains(logContent, "DFV_FTDS_client_dsware-osd_1343471_show.ios") {
+		t.Errorf("未能记录 [MERGE] 合并命中日志: %s", logContent)
+	}
+}
+
+
 
 
 

@@ -1078,7 +1078,7 @@ func (a *Agent) handleAnalyzeTask(w http.ResponseWriter, r *http.Request) {
 		a.mu.Unlock()
 	}()
 
-	log.Printf("[Worker] 开始解压并分析归档包: %s -> %s", archivePath, extractDir)
+	log.Printf("[Worker] 开始解压并分析归档包: %s -> %s (自定义合并规则: %v)", archivePath, extractDir, req.CustomMergePrefixes)
 	var extractLogger *ExtractProcessLogger
 	if req.ArchiveID != "" && a.cfg.DataDir != "" {
 		logUser := username

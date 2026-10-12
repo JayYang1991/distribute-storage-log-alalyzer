@@ -489,6 +489,24 @@ type customRuleCompiled struct {
 	targetTemplate string
 }
 
+// splitRulePatternAndTarget 拆分自定义规则中的源匹配模式与目标命名模板
+// 强力兼容各种中英文箭头形式：->, =>, →, ⇒, —>, –, －>, ＝>, －＞, ＝＞ 等
+func splitRulePatternAndTarget(trimmed string) (string, string) {
+	arrows := []string{
+		"->", "=>", "→", "⇒",
+		"—>", "–>", "－>", "＝>",
+		"－＞", "＝＞",
+	}
+	for _, arr := range arrows {
+		if idx := strings.Index(trimmed, arr); idx != -1 {
+			patternPart := strings.TrimSpace(trimmed[:idx])
+			targetTemplate := strings.TrimSpace(trimmed[idx+len(arr):])
+			return patternPart, targetTemplate
+		}
+	}
+	return trimmed, ""
+}
+
 func compileCustomRule(raw string) *customRuleCompiled {
 	trimmed := strings.TrimSpace(raw)
 	trimmed = strings.Trim(trimmed, "\"'`“”‘’")
@@ -496,21 +514,26 @@ func compileCustomRule(raw string) *customRuleCompiled {
 		return nil
 	}
 
-	var targetTemplate string
-	patternPart := trimmed
-	if idx := strings.Index(trimmed, "->"); idx != -1 {
-		patternPart = strings.TrimSpace(trimmed[:idx])
-		targetTemplate = strings.TrimSpace(trimmed[idx+2:])
-	} else if idx := strings.Index(trimmed, "=>"); idx != -1 {
-		patternPart = strings.TrimSpace(trimmed[:idx])
-		targetTemplate = strings.TrimSpace(trimmed[idx+2:])
-	}
+	patternPart, targetTemplate := splitRulePatternAndTarget(trimmed)
 	patternPart = strings.Trim(patternPart, "\"'`“”‘’")
 	targetTemplate = strings.Trim(targetTemplate, "\"'`“”‘’")
 
 	if patternPart == "" {
 		return nil
 	}
+
+	// 统一规范化全角标点符号至 ASCII (防止中文输入法误输入 ｛｝： 等导致正则或变量解析失败)
+	normalizeFullWidth := func(s string) string {
+		r := strings.NewReplacer(
+			"｛", "{", "｝", "}",
+			"：", ":",
+			"（", "(", "）", ")",
+			"＼", "\\",
+		)
+		return r.Replace(s)
+	}
+	patternPart = normalizeFullWidth(patternPart)
+	targetTemplate = normalizeFullWidth(targetTemplate)
 
 	normalized := patternPart
 	// 统一处理通配符 * (支持 * 与 {*} 互通)
@@ -1312,13 +1335,26 @@ func unpackNestedArchivesWithRulesAndLogger(targetDir string, lineMap map[string
 	}
 
 	// 规则 2：所有同前缀压缩包解压完成后，需要按照时间先后顺序逐级合并同前缀的文件
-	consolidateRotatedLogsRecursively(targetDir, lineMap, cleanCustomPrefixes...)
+	consolidateRotatedLogsRecursivelyWithLogger(targetDir, lineMap, logger, cleanCustomPrefixes...)
 }
 
-// consolidateRotatedLogsRecursively 自底向上逐级合并同前缀日志文件
+// consolidateRotatedLogsRecursively 自底向上逐级合并同前缀日志文件 (向后兼容无 logger 调用)
 func consolidateRotatedLogsRecursively(targetDir string, lineMap map[string]int64, customPrefixes ...string) {
+	consolidateRotatedLogsRecursivelyWithLogger(targetDir, lineMap, nil, customPrefixes...)
+}
+
+// consolidateRotatedLogsRecursivelyWithLogger 自底向上逐级合并同前缀日志文件，并输出终端审计日志
+func consolidateRotatedLogsRecursivelyWithLogger(targetDir string, lineMap map[string]int64, logger *ExtractProcessLogger, customPrefixes ...string) {
 	cleanCustomPrefixes := cleanPrefixList(customPrefixes)
 	compiledCustomRules := compileCustomRules(cleanCustomPrefixes)
+
+	if logger != nil {
+		if len(cleanCustomPrefixes) > 0 {
+			logger.Infof("[PREFIX-RULES] 当前加载的自定义合并规则 (%d条): %v", len(cleanCustomPrefixes), cleanCustomPrefixes)
+		} else {
+			logger.Infof("[PREFIX-RULES] 未配置自定义合并规则，将采用系统默认点前缀规则合并")
+		}
+	}
 
 	// 1. 收集 targetDir 及其所有子目录
 	var allDirs []string
@@ -1383,16 +1419,23 @@ func consolidateRotatedLogsRecursively(targetDir string, lineMap map[string]int6
 			vars := prefixVars[prefix]
 
 			if len(files) < 2 {
-				// 单个文件：若当前目录名正好等于 prefix，且文件名不等于 targetName，规范化保留后缀
-				if len(files) == 1 && filepath.Base(curDir) == prefix {
+				// 单个文件：
+				// 情况 A: 若当前目录名正好等于 prefix，且文件名不等于 targetName，规范化保留后缀
+				// 情况 B: 若命中带目标命名模板的自定义规则 (如 {prefix}_show.ios)，无论所在目录，自动规范化重命名
+				if len(files) == 1 {
 					targetExt := extractFileExtension(filepath.Base(files[0]))
 					targetName := renderTargetFileName(prefix, targetExt, rule, vars)
-					finalFile := filepath.Join(curDir, targetName)
-					if files[0] != finalFile {
-						_ = os.Rename(files[0], finalFile)
-						if lineMap != nil {
-							lineMap[finalFile] = lineMap[files[0]]
-							delete(lineMap, files[0])
+					if (rule != nil && strings.TrimSpace(rule.targetTemplate) != "") || filepath.Base(curDir) == prefix {
+						finalFile := filepath.Join(curDir, targetName)
+						if files[0] != finalFile {
+							_ = os.Rename(files[0], finalFile)
+							if lineMap != nil {
+								lineMap[finalFile] = lineMap[files[0]]
+								delete(lineMap, files[0])
+							}
+							if logger != nil {
+								logger.Infof("[RENAME] 单文件命中自定义命名规则 [%s]: %s -> %s", rule.rawPattern, filepath.Base(files[0]), targetName)
+							}
 						}
 					}
 				}
@@ -1433,8 +1476,20 @@ func consolidateRotatedLogsRecursively(targetDir string, lineMap map[string]int6
 			finalFileName := renderTargetFileName(prefix, targetExt, rule, vars)
 			finalFile := filepath.Join(curDir, finalFileName)
 
+			if logger != nil {
+				ruleInfo := "系统默认同前缀规则"
+				if rule != nil {
+					ruleInfo = fmt.Sprintf("自定义规则 [%s -> %s]", rule.rawPattern, rule.targetTemplate)
+				}
+				logger.Infof("[MERGE] 命中%s: 合并同前缀文件 (前缀: %s, 共 %d 个源文件) -> 目标文件: %s",
+					ruleInfo, prefix, len(sortedPaths), finalFileName)
+			}
+
 			if err := mergeLogFilesIntoOne(finalFile, sortedPaths, lineMap); err != nil {
 				log.Printf("[Extractor] 逐级合并同前缀日志失败 %s: %v", finalFile, err)
+				if logger != nil {
+					logger.Errorf("[MERGE-FAIL] 合并同前缀日志失败 %s: %v", finalFile, err)
+				}
 			}
 		}
 	}

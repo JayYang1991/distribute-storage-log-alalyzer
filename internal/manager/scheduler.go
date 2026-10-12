@@ -61,6 +61,7 @@ func (sc *Scheduler) DispatchAnalyzeTask(archive *model.LogArchive) {
 				arcCopy.CustomMergePrefixes = retCfg.DefaultMergePrefixes
 			}
 		}
+		log.Printf("[Scheduler] 任务 %s (文件: %s) 携带自定义合并规则: %v", arcCopy.ID, arcCopy.Filename, arcCopy.CustomMergePrefixes)
 		_ = sc.store.SaveArchive(&arcCopy)
 
 		ruleList, _ := sc.store.ListRules()
@@ -251,6 +252,7 @@ func (sc *Scheduler) callRemoteWorkerAnalyze(node *model.Node, archive *model.Lo
 		NoiseRules:          noiseRules,
 	}
 	data, _ := json.Marshal(reqBody)
+	log.Printf("[Scheduler] 派发任务 %s 至远程 Worker %s (%s:%d), 携带自定义合并规则: %v", archive.ID, node.Name, node.IP, node.Port, reqBody.CustomMergePrefixes)
 	url := fmt.Sprintf("http://%s:%d/api/worker/tasks/analyze", node.IP, node.Port)
 
 	client := &http.Client{Timeout: 30 * time.Minute}
