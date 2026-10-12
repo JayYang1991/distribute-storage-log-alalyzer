@@ -1606,10 +1606,16 @@ func (s *Server) ReDiagnoseArchive(archive *model.LogArchive) (*model.DiagnosisR
 
 	info, err := os.Stat(extractDir)
 	if err != nil || !info.IsDir() {
-		// 若解压目录不存在但压缩包在，尝试本地解压
+		// 严密检查：若日志包记录在远程业务存储节点上且非本地单机模式，严禁在 Manager 端盲目解压 (因原包不在本地)
+		if archive.StorageNodeIP != "" && archive.StorageNodePort > 0 && archive.StorageNodeID != "manager_primary" {
+			return nil, fmt.Errorf("日志包位于远程存储节点 (%s:%d)，本地无解压目录且无法在管理节点本地解压", archive.StorageNodeIP, archive.StorageNodePort)
+		}
+
+		// 若解压目录不存在但压缩包在本地，使用带规则定制解压引擎进行恢复
 		archivePath := filepath.Join(s.store.GetUserArchiveDir(archive.Username), archive.Filename)
 		if aInfo, aErr := os.Stat(archivePath); aErr == nil && !aInfo.IsDir() {
-			files, totalLines, exErr := worker.ExtractArchive(archivePath, extractDir, archive.CustomMergePrefixes...)
+			extractRules, _ := s.store.ListExtractScripts()
+			files, totalLines, appliedRule, exErr := worker.ExtractArchiveWithCustomRules(archivePath, extractDir, extractRules, archive.CustomMergePrefixes...)
 			if exErr != nil {
 				return nil, fmt.Errorf("解压目录不存在且重新解压失败: %w", exErr)
 			}
@@ -1617,6 +1623,10 @@ func (s *Server) ReDiagnoseArchive(archive *model.LogArchive) (*model.DiagnosisR
 			archive.FileCount = len(files)
 			archive.TotalLines = totalLines
 			archive.Status = "ready"
+			if appliedRule != nil {
+				archive.AppliedExtractScriptID = appliedRule.ID
+				archive.AppliedExtractScriptName = appliedRule.Name
+			}
 		} else {
 			return nil, fmt.Errorf("未找到解压目录或归档文件: %s", extractDir)
 		}

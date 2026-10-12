@@ -19,7 +19,6 @@ import (
 	"dist-log-analyzer/internal/ai"
 	"dist-log-analyzer/internal/model"
 	"dist-log-analyzer/internal/rules"
-	"dist-log-analyzer/internal/worker"
 )
 
 func (s *Server) handleAIDiagnosisStream(w http.ResponseWriter, r *http.Request) {
@@ -184,33 +183,19 @@ func (s *Server) resolveSingleLogFile(ctx context.Context, archive *model.LogArc
 		return tmpPath, cleanRelPath, cleanup, nil
 	}
 
-	// 2. 本地解包目录解析与容错
+	// 2. 本地解包目录解析与只读定位
 	extractDir := archive.ExtractPath
 	if extractDir == "" && s.store != nil {
 		extractDir = s.store.GetUserExtractDir(archive.Username, archive.ID)
 	}
 
-	info, err := os.Stat(extractDir)
-	if (err != nil || !info.IsDir()) && s.store != nil {
-		archivePath := filepath.Join(s.store.GetUserArchiveDir(archive.Username), archive.Filename)
-		if aInfo, aErr := os.Stat(archivePath); aErr == nil && !aInfo.IsDir() {
-			files, totalLines, exErr := worker.ExtractArchive(archivePath, extractDir, archive.CustomMergePrefixes...)
-			if exErr == nil {
-				archive.ExtractPath = extractDir
-				archive.FileCount = len(files)
-				archive.TotalLines = totalLines
-				_ = s.store.SaveArchive(archive)
-			}
-		}
-	}
-
 	if extractDir == "" {
-		return "", "", nil, fmt.Errorf("该日志尚未解包或解包目录不存在")
+		return "", "", nil, fmt.Errorf("该日志尚未解包或解包目录不存在，请在归档列表重新触发解压")
 	}
 
 	cleanBaseDir := filepath.Clean(extractDir)
 	if fi, err := os.Stat(cleanBaseDir); err != nil || !fi.IsDir() {
-		return "", "", nil, fmt.Errorf("日志文件不存在或为目录: %s", cleanRelPath)
+		return "", "", nil, fmt.Errorf("归档日志解包目录不存在或已被清理，请在归档列表点击【重新解压】后重试")
 	}
 
 	candidatePath := filepath.Join(cleanBaseDir, cleanRelPath)

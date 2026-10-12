@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"dist-log-analyzer/internal/config"
 	"dist-log-analyzer/internal/model"
@@ -219,3 +222,73 @@ tar -xf "$1" -C "$2"`
 		t.Fatalf("未在审计日志中检测到定制解压脚本操作记录")
 	}
 }
+
+// TestReDiagnose_LocalFallbackUsesExtractRules 验证当重新诊断或AI单文件分析进行本地降级解包时，
+// 必须严格加载系统已配置的 ExtractScriptRule 并执行，绝不可退化走无规则默认解压，
+// 杜绝产生原始内部文件与脚本目标产物并存混杂的问题。
+func TestReDiagnose_LocalFallbackUsesExtractRules(t *testing.T) {
+	srv, s, cleanup := setupExtractScriptTestServer(t)
+	defer cleanup()
+
+	adminUser := &model.User{ID: "u_admin", Username: "admin", Role: model.RoleAdmin}
+	_ = s.SaveUser(adminUser)
+
+	// 1. 配置一条针对 .custom 归档包的定制解压脚本规则 (将内部数据转换为 custom_out.log)
+	customRule := &model.ExtractScriptRule{
+		ID:                "rule_recheck_custom",
+		Name:              "专用分析转换器",
+		ArchivePattern:    `(?i).*\.custom$`,
+		Priority:          100,
+		Interpreter:       "/bin/bash",
+		ScriptContent:     `echo "custom converted line 1" > "$2/custom_out.log"`,
+		TimeoutSec:        30,
+		Enabled:           true,
+	}
+	if err := s.SaveExtractScript(customRule); err != nil {
+		t.Fatalf("保存定制解压脚本失败: %v", err)
+	}
+
+	// 2. 在本地归档目录写入一个模拟的归档包文件
+	userArchiveDir := s.GetUserArchiveDir("admin")
+	_ = os.MkdirAll(userArchiveDir, 0755)
+	archivePath := filepath.Join(userArchiveDir, "test_device.custom")
+	if err := os.WriteFile(archivePath, []byte("fake archive binary content"), 0644); err != nil {
+		t.Fatalf("创建测试归档文件失败: %v", err)
+	}
+
+	// 3. 构建归档元数据 (ExtractPath 初始不存在，模拟需要本地兜底解包的场景)
+	userExtractDir := filepath.Join(s.GetDataDir(), "users", "admin", "extracted", "arc_recheck_1")
+	arc := &model.LogArchive{
+		ID:             "arc_recheck_1",
+		Filename:       "test_device.custom",
+		Username:       "admin",
+		UserID:         "u_admin",
+		Status:         "ready",
+		ExtractPath:    userExtractDir, // 此时该物理目录尚未创建
+		Category:       "Generic",
+		UploadTime:     time.Now(),
+	}
+	_ = s.SaveArchive(arc)
+
+	// 4. 调用 ReDiagnoseArchive 触发本地兜底解压诊断
+	report, err := srv.ReDiagnoseArchive(arc)
+	if err != nil {
+		t.Fatalf("ReDiagnoseArchive 失败: %v", err)
+	}
+	if report == nil {
+		t.Fatalf("未生成诊断报告")
+	}
+
+	// 5. 校验：解压产物必须包含定制脚本生成的 custom_out.log
+	targetFile := filepath.Join(userExtractDir, "custom_out.log")
+	if _, statErr := os.Stat(targetFile); os.IsNotExist(statErr) {
+		t.Fatalf("本地降级解包未能命中定制解压脚本！未找到预期产物 custom_out.log: %s", targetFile)
+	}
+
+	// 6. 校验元数据中是否记录了命中的定制脚本信息
+	updatedArc, _ := s.GetArchive("arc_recheck_1")
+	if updatedArc.AppliedExtractScriptID != "rule_recheck_custom" {
+		t.Fatalf("归档包 AppliedExtractScriptID 未正确更新，预期 rule_recheck_custom，实际: %s", updatedArc.AppliedExtractScriptID)
+	}
+}
+
