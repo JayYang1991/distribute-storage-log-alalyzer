@@ -341,3 +341,134 @@ func TestReExtractArchive_RemoteFailureNoBogusManagerDegradation(t *testing.T) {
 		t.Errorf("预期保留 Worker 真实错误 (crc checksum mismatch)，实际为: %s", updatedArc.ErrorMsg)
 	}
 }
+
+func TestReExtractArchive_SyncsGlobalDefaultMergePrefixes(t *testing.T) {
+	managerTmpDir := t.TempDir()
+
+	cfg := config.DefaultConfig()
+	cfg.ClusterToken = "test-cluster-token"
+	cfg.DataDir = managerTmpDir
+	st, err := store.NewStore(cfg)
+	if err != nil {
+		t.Fatalf("Failed to create store: %v", err)
+	}
+	defer st.Close()
+
+	srv := NewServer(cfg, st, http.Dir(managerTmpDir))
+	adminToken := "tok_admin_prefix_sync"
+	srv.sessions.Store(adminToken, "admin")
+	_ = st.SaveUser(&model.User{ID: "u_admin", Username: "admin", Role: model.RoleAdmin})
+
+	// 1. 设置系统全局默认文件合并自定义前缀
+	expectedPrefixes := []string{
+		`DFV_FTDS_client_dsware-vbs_{pid:\d+}`,
+		`DFV_FTDS_client_dsware-eds_{pid:\d+}`,
+		`DFV_FTDS_client_dsware-osd_{pid:\d+}`,
+	}
+	retCfg := &model.RetentionConfig{
+		AutoCleanEnabled:     false,
+		RetentionDays:        180,
+		DefaultMergePrefixes: expectedPrefixes,
+	}
+	if err := st.SaveRetentionConfig(retCfg); err != nil {
+		t.Fatalf("保存 RetentionConfig 失败: %v", err)
+	}
+
+	var receivedReq worker.AnalyzeTaskRequest
+	mockWorker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/worker/tasks/analyze" {
+			_ = json.NewDecoder(r.Body).Decode(&receivedReq)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"status":       "ready",
+				"category":     "DSware",
+				"total_lines":  200,
+				"extract_path": "/data/worker-storage/data/users/admin/extracted/arc_prefix_test",
+				"files": []*model.LogFileItem{
+					{RelativePath: "DFV_FTDS_client_dsware-osd_1343471.ios", LineCount: 200},
+				},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer mockWorker.Close()
+
+	u := strings.TrimPrefix(mockWorker.URL, "http://")
+	host, portStr, _ := net.SplitHostPort(u)
+	port, _ := strconv.Atoi(portStr)
+
+	workerNode := &model.Node{
+		ID:            "worker_prefix",
+		Name:          "Worker-Prefix",
+		IP:            host,
+		Port:          port,
+		Role:          "worker",
+		Status:        "online",
+		LastHeartbeat: time.Now(),
+		Resource: model.SystemResource{
+			DiskUsedMB: 100,
+			DiskFreeMB: 50000,
+		},
+	}
+	_ = st.SaveNode(workerNode)
+
+	// 2. 模拟一个历史上传的归档包，其 CustomMergePrefixes 初始为空
+	arc := &model.LogArchive{
+		ID:                  "arc_prefix_test",
+		UserID:              "u_admin",
+		Username:            "admin",
+		Filename:            "dsware_logs.tar.gz",
+		Category:            "DSware",
+		Status:              "ready",
+		CustomMergePrefixes: nil, // 历史空规则
+		StorageNodeID:       workerNode.ID,
+		StorageNodeName:     workerNode.Name,
+		StorageNodeIP:       workerNode.IP,
+		StorageNodePort:     workerNode.Port,
+		ExtractPath:         "/data/worker-storage/data/users/admin/extracted/arc_prefix_test",
+	}
+	_ = st.SaveArchive(arc)
+
+	// 3. 触发重新解压
+	req := httptest.NewRequest(http.MethodPost, "/api/archives/arc_prefix_test/re-extract", nil)
+	req.Header.Set("Authorization", "Bearer "+adminToken)
+	w := httptest.NewRecorder()
+	srv.handleArchiveItem(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("re-extract 请求预期 200，实际返回 %d: %s", w.Code, w.Body.String())
+	}
+
+	// 4. 等待调度器异步派发完成
+	deadline := time.Now().Add(5 * time.Second)
+	var updatedArc *model.LogArchive
+	for time.Now().Before(deadline) {
+		time.Sleep(50 * time.Millisecond)
+		updatedArc, _ = st.GetArchive("arc_prefix_test")
+		if updatedArc != nil && updatedArc.Status == "ready" {
+			break
+		}
+	}
+
+	if updatedArc == nil || updatedArc.Status != "ready" {
+		t.Fatalf("预期重新解压后状态为 ready，实际为: %v", updatedArc)
+	}
+
+	// 5. 校验 Worker 收到的 Analyze 请求中已自动同步并携带有全局自定义前缀规则
+	if len(receivedReq.CustomMergePrefixes) != len(expectedPrefixes) {
+		t.Fatalf("Worker 收到的 CustomMergePrefixes 长度预期 %d，实际为: %v", len(expectedPrefixes), receivedReq.CustomMergePrefixes)
+	}
+	for i, exp := range expectedPrefixes {
+		if receivedReq.CustomMergePrefixes[i] != exp {
+			t.Errorf("Worker 接收到的规则第 %d 项预期 %s，实际 %s", i, exp, receivedReq.CustomMergePrefixes[i])
+		}
+	}
+
+	// 6. 校验 Store 中归档包记录的 CustomMergePrefixes 也已被持久化同步更新
+	if len(updatedArc.CustomMergePrefixes) != len(expectedPrefixes) {
+		t.Fatalf("Store 中持久化的 CustomMergePrefixes 长度预期 %d，实际为: %v", len(expectedPrefixes), updatedArc.CustomMergePrefixes)
+	}
+	t.Logf("✔ 重新解压自动继承并同步全局自定义前缀规则验证全部通过！")
+}
+

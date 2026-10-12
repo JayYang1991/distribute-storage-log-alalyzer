@@ -1094,6 +1094,11 @@ func (a *Agent) handleAnalyzeTask(w http.ResponseWriter, r *http.Request) {
 		extractLogger.Info("开始执行解包分析任务: archiveID=%s, filename=%s", req.ArchiveID, filename)
 	}
 
+	// 重新解包前清空历史解包工作区，彻底消除历史未合并碎片遗留
+	if extractDir != "" {
+		_ = os.RemoveAll(extractDir)
+	}
+
 	files, totalLines, appliedRule, err := ExtractArchiveWithCustomRulesAndLogger(archivePath, extractDir, req.ExtractRules, extractLogger, req.CustomMergePrefixes...)
 	if err != nil {
 		if extractLogger != nil {

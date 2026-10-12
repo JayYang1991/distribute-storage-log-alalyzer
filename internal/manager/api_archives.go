@@ -1289,6 +1289,10 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 		archive.Status = "extracting"
 		archive.ErrorMsg = ""
 		archive.ExtractStartTime = time.Now()
+		// 重新定制解压时，自动同步应用系统最新的“全局默认文件合并自定义前缀”
+		if retCfg, _ := s.store.GetRetentionConfig(); retCfg != nil {
+			archive.CustomMergePrefixes = retCfg.DefaultMergePrefixes
+		}
 		_ = s.store.SaveArchive(archive)
 
 		// 提前清理 Manager 本地针对该归档包的历史解压日志，确保前端轮询立即看到干净的新一轮解压状态
@@ -1347,6 +1351,12 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 		archive.Status = "extracting"
 		archive.ErrorMsg = ""
 		archive.ExtractStartTime = time.Now()
+		// 若历史自定义前缀为空，自动从系统全局配置中兜底同步
+		if len(archive.CustomMergePrefixes) == 0 {
+			if retCfg, _ := s.store.GetRetentionConfig(); retCfg != nil && len(retCfg.DefaultMergePrefixes) > 0 {
+				archive.CustomMergePrefixes = retCfg.DefaultMergePrefixes
+			}
+		}
 		_ = s.store.SaveArchive(archive)
 		s.scheduler.DispatchAnalyzeTask(archive)
 		s.RecordAuditLog(r, currentUser, "archive", "retry", archive.ID, archive.Filename,

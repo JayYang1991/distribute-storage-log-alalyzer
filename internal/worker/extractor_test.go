@@ -1162,3 +1162,83 @@ func TestCustomPrefixGenericPlaceholderRules(t *testing.T) {
 
 	t.Logf("✔ 用户自定义合并规则通用 {} 占位符全部场景验证通过！")
 }
+
+func TestExtractArchiveCustomPrefixes_OSDClientRule(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "osd_custom_prefix_test_*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	archivePath := filepath.Join(tempDir, "osd_test.tar.gz")
+	targetDir := filepath.Join(tempDir, "extracted")
+
+	outFile, err := os.Create(archivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw := gzip.NewWriter(outFile)
+	tw := tar.NewWriter(gw)
+
+	filesData := map[string]string{
+		"DFV_FTDS_client_dsware-osd_1343471_20260603184130_show.ios": "[2026-06-03 18:41:30] OSD 1343471 metric part 1\n",
+		"DFV_FTDS_client_dsware-osd_1343471_20260603194200_show.ios": "[2026-06-03 19:42:00] OSD 1343471 metric part 2\n",
+	}
+
+	for name, content := range filesData {
+		hdr := &tar.Header{
+			Name: name,
+			Mode: 0644,
+			Size: int64(len(content)),
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = tw.Close()
+	_ = gw.Close()
+	_ = outFile.Close()
+
+	// 传入用户配置的规则
+	customRules := []string{
+		`DFV_FTDS_client_dsware-vbs_{pid:\d+}`,
+		`DFV_FTDS_client_dsware-eds_{pid:\d+}`,
+		`DFV_FTDS_client_dsware-osd_{pid:\d+}`,
+	}
+
+	files, totalLines, _, err := ExtractArchiveWithCustomRules(archivePath, targetDir, nil, customRules...)
+	if err != nil {
+		t.Fatalf("解包失败: %v", err)
+	}
+
+	// 验证合并产物：应仅存在 1 个合并后的 .ios 文件
+	expectedMergedFile := filepath.Join(targetDir, "DFV_FTDS_client_dsware-osd_1343471.ios")
+	if _, err := os.Stat(expectedMergedFile); err != nil {
+		t.Fatalf("预期合并后的文件 %s 不存在: %v", expectedMergedFile, err)
+	}
+
+	data, err := os.ReadFile(expectedMergedFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := string(data)
+	if !strings.Contains(content, "metric part 1") || !strings.Contains(content, "metric part 2") {
+		t.Fatalf("合并文件内容不完整: %s", content)
+	}
+
+	// 原始带时间戳的碎片文件必须被清理
+	file1 := filepath.Join(targetDir, "DFV_FTDS_client_dsware-osd_1343471_20260603184130_show.ios")
+	file2 := filepath.Join(targetDir, "DFV_FTDS_client_dsware-osd_1343471_20260603194200_show.ios")
+	if _, err := os.Stat(file1); err == nil {
+		t.Errorf("原始碎片文件 %s 应该已被清理但仍然存在", file1)
+	}
+	if _, err := os.Stat(file2); err == nil {
+		t.Errorf("原始碎片文件 %s 应该已被清理但仍然存在", file2)
+	}
+
+	t.Logf("✔ 两个不同时间戳的 OSD 日志成功依据 {pid:\\d+} 规则合并为 1 个文件！总行数: %d, 文件数: %d", totalLines, len(files))
+}
+

@@ -55,6 +55,12 @@ func (sc *Scheduler) DispatchAnalyzeTask(archive *model.LogArchive) {
 	model.SafeGo("SchedulerDispatchTask", func() {
 		arcCopy.Status = "extracting"
 		arcCopy.ExtractStartTime = time.Now()
+		// 兜底保障：若任务中自定义合并前缀为空，尝试从系统全局配置中自动补齐
+		if len(arcCopy.CustomMergePrefixes) == 0 && sc.store != nil {
+			if retCfg, _ := sc.store.GetRetentionConfig(); retCfg != nil && len(retCfg.DefaultMergePrefixes) > 0 {
+				arcCopy.CustomMergePrefixes = retCfg.DefaultMergePrefixes
+			}
+		}
 		_ = sc.store.SaveArchive(&arcCopy)
 
 		ruleList, _ := sc.store.ListRules()
@@ -154,6 +160,10 @@ func (sc *Scheduler) runLocalAnalyze(archive *model.LogArchive, archivePath, ext
 	}
 
 	extractRules, _ := sc.store.ListExtractScripts()
+	// 重新解包前清空历史解包工作区，彻底消除历史未合并碎片遗留
+	if extractDir != "" {
+		_ = os.RemoveAll(extractDir)
+	}
 	files, totalLines, appliedRule, err := worker.ExtractArchiveWithCustomRulesAndLogger(archivePath, extractDir, extractRules, extractLogger, archive.CustomMergePrefixes...)
 	if err != nil {
 		if extractLogger != nil {
