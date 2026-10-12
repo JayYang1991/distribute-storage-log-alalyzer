@@ -859,7 +859,7 @@
     const exemptTags = Array.from(new Set(rawTags.map(t => t.trim()).filter(t => t.length > 0)));
 
     const rawPrefixes = (document.getElementById("retention-custom-prefixes")?.value || "").split(/[,，;\n]+/);
-    const defaultMergePrefixes = Array.from(new Set(rawPrefixes.map(p => p.trim()).filter(p => p.length > 0)));
+    const defaultMergePrefixes = Array.from(new Set(rawPrefixes.map(p => p.trim().replace(/^["'`“”‘’]+|["'`“”‘’]+$/g, '')).filter(p => p.length > 0)));
 
     const payload = {
       auto_clean_enabled: document.getElementById("retention-auto-clean").checked,

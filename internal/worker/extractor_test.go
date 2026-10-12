@@ -1417,5 +1417,61 @@ func TestExtractArchiveCustomPrefixes_StaticPrefixTargetTemplate(t *testing.T) {
 	t.Logf("✔ 静态前缀自定义命名模板测试通过！总行数: %d", totalLines)
 }
 
+// TestExtractArchiveCustomPrefixes_QuotedRules 测试用户配置规则带外层引号（如从文档复制粘贴时误带引号）的容错能力
+func TestExtractArchiveCustomPrefixes_QuotedRules(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "quoted_rule_test_*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	archivePath := filepath.Join(tempDir, "quoted_test.tar.gz")
+	targetDir := filepath.Join(tempDir, "extracted")
+
+	outFile, err := os.Create(archivePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw := gzip.NewWriter(outFile)
+	tw := tar.NewWriter(gw)
+
+	filesData := map[string]string{
+		"DFV_FTDS_client_dsware-osd_1343471_20260603184130_show.ios": "line 1\n",
+		"DFV_FTDS_client_dsware-osd_1343471_20260603194200_show.ios": "line 2\n",
+	}
+
+	for name, content := range filesData {
+		hdr := &tar.Header{
+			Name: name,
+			Mode: 0644,
+			Size: int64(len(content)),
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tw.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = tw.Close()
+	_ = gw.Close()
+	_ = outFile.Close()
+
+	// 传入用户带双引号配置的规则："DFV_FTDS_client_dsware-osd_{pid:\d+} -> {prefix}_show.ios"
+	quotedRule := `"DFV_FTDS_client_dsware-osd_{pid:\d+} -> {prefix}_show.ios"`
+	_, totalLines, _, err := ExtractArchiveWithCustomRules(archivePath, targetDir, nil, quotedRule)
+	if err != nil {
+		t.Fatalf("解包失败: %v", err)
+	}
+
+	expectedFile := filepath.Join(targetDir, "DFV_FTDS_client_dsware-osd_1343471_show.ios")
+	if _, err := os.Stat(expectedFile); err != nil {
+		t.Fatalf("带引号规则合并后预期文件 %s 不存在: %v", expectedFile, err)
+	}
+
+	t.Logf("✔ 带引号规则容错合并测试通过！行数: %d", totalLines)
+}
+
+
 
 

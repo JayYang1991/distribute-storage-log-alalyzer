@@ -276,6 +276,7 @@ func (s *Server) handleRetentionSettings(w http.ResponseWriter, r *http.Request)
 				return r == ',' || r == '，' || r == ';' || r == '；'
 			}) {
 				trimmed := strings.TrimSpace(part)
+				trimmed = strings.Trim(trimmed, "\"'`“”‘’")
 				if trimmed != "" && !prefixSeen[trimmed] {
 					prefixSeen[trimmed] = true
 					cleanPrefixes = append(cleanPrefixes, trimmed)

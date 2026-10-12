@@ -491,6 +491,7 @@ type customRuleCompiled struct {
 
 func compileCustomRule(raw string) *customRuleCompiled {
 	trimmed := strings.TrimSpace(raw)
+	trimmed = strings.Trim(trimmed, "\"'`“”‘’")
 	if trimmed == "" {
 		return nil
 	}
@@ -504,6 +505,8 @@ func compileCustomRule(raw string) *customRuleCompiled {
 		patternPart = strings.TrimSpace(trimmed[:idx])
 		targetTemplate = strings.TrimSpace(trimmed[idx+2:])
 	}
+	patternPart = strings.Trim(patternPart, "\"'`“”‘’")
+	targetTemplate = strings.Trim(targetTemplate, "\"'`“”‘’")
 
 	if patternPart == "" {
 		return nil
@@ -753,6 +756,7 @@ func cleanPrefixList(rawPrefixes []string) []string {
 			return r == ',' || r == '，' || r == ';' || r == '；'
 		}) {
 			trimmed := strings.TrimSpace(part)
+			trimmed = strings.Trim(trimmed, "\"'`“”‘’")
 			if trimmed != "" {
 				result = append(result, trimmed)
 			}
