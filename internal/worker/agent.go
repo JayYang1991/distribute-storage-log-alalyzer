@@ -483,6 +483,7 @@ func (a *Agent) asyncProcessArchive(archiveID, userID, username, filename, destP
 	}()
 
 	logger := NewExtractProcessLogger(a.cfg.DataDir, username, archiveID)
+	logger.ResetLogs() // 首次或覆盖解包时重置清空历史日志
 	logger.StartSection("日志包上传成功，后台启动异步解包与规则诊断")
 
 	log.Printf("[Worker Storage] 后台开始异步解包: %s -> %s", filename, extractDir)
@@ -1088,6 +1089,7 @@ func (a *Agent) handleAnalyzeTask(w http.ResponseWriter, r *http.Request) {
 			logUser = "default"
 		}
 		extractLogger = NewExtractProcessLogger(a.cfg.DataDir, logUser, req.ArchiveID)
+		extractLogger.ResetLogs() // 重新解压或重新分析时重置清空历史日志，避免持续追加膨胀
 		extractLogger.StartSection("调度重新解包分析流水线")
 		extractLogger.Info("开始执行解包分析任务: archiveID=%s, filename=%s", req.ArchiveID, filename)
 	}

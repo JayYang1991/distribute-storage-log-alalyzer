@@ -147,6 +147,7 @@ func (sc *Scheduler) runLocalAnalyze(archive *model.LogArchive, archivePath, ext
 			uname = "default"
 		}
 		extractLogger = worker.NewExtractProcessLogger(sc.store.GetDataDir(), uname, archive.ID)
+		extractLogger.ResetLogs() // 重新解压或重新分析时重置清空历史日志，避免持续追加膨胀
 		extractLogger.StartSection("本地调度解包分析流水线")
 		extractLogger.Info("开始本地解包: archiveID=%s, filename=%s", archive.ID, archive.Filename)
 	}

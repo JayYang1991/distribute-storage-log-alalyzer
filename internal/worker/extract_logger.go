@@ -42,6 +42,19 @@ func NewExtractProcessLogger(dataDir, username, archiveID string) *ExtractProces
 	}
 }
 
+// ResetLogs 彻底重置清空当前归档包的历史解压流水线日志与脚本执行记录，防止重新解包时日志无限追加膨胀
+func (l *ExtractProcessLogger) ResetLogs() {
+	if l == nil || l.logDir == "" {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	_ = os.Remove(l.processLog)
+	_ = os.Remove(l.scriptRuns)
+	_ = os.MkdirAll(l.logDir, 0755)
+}
+
 // Log 格式化写入一条流水线日志
 func (l *ExtractProcessLogger) Log(level, format string, args ...interface{}) {
 	if l == nil || l.logDir == "" {

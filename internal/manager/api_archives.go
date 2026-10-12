@@ -1289,6 +1289,16 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 		archive.ErrorMsg = ""
 		_ = s.store.SaveArchive(archive)
 
+		// 提前清理 Manager 本地针对该归档包的历史解压日志，确保前端轮询立即看到干净的新一轮解压状态
+		uname := archive.Username
+		if uname == "" {
+			uname = archive.UserID
+		}
+		if uname == "" {
+			uname = "default"
+		}
+		_ = worker.RemoveExtractLogs(s.store.GetDataDir(), uname, archive.ID)
+
 		go s.scheduler.DispatchAnalyzeTask(archive)
 
 		s.RecordAuditLog(r, currentUser, "archive", "re-extract", archive.ID, archive.Filename,

@@ -193,3 +193,89 @@ exit 0`,
 		t.Errorf("expected stderr in record, got: %s", records[0].Stderr)
 	}
 }
+
+// TestExtractProcessLogger_ResetLogs 测试同一个压缩包重新解压时清理掉上一次解压日志，避免持续膨胀
+func TestExtractProcessLogger_ResetLogs(t *testing.T) {
+	tempDir := t.TempDir()
+	username := "admin"
+	archiveID := "arc_reextract_clean_test"
+
+	logger := NewExtractProcessLogger(tempDir, username, archiveID)
+
+	// 1. 第一轮解压：写入流水线日志与两个脚本执行记录
+	logger.StartSection("第一轮解压流水线")
+	logger.Info("解压旧包文件 A")
+	logger.RecordScriptRun(&model.ExtractScriptExecRecord{
+		ScriptID:   "run_round_1_a",
+		ScriptName: "解压脚本1",
+		Command:    "bash r1.sh",
+		ExitCode:   0,
+		Stdout:     "round 1 stdout A",
+	})
+	logger.RecordScriptRun(&model.ExtractScriptExecRecord{
+		ScriptID:   "run_round_1_b",
+		ScriptName: "解压脚本2",
+		Command:    "bash r2.sh",
+		ExitCode:   0,
+		Stdout:     "round 1 stdout B",
+	})
+
+	procLog1, recs1, err := logger.GetLogs()
+	if err != nil {
+		t.Fatalf("第一轮 GetLogs 失败: %v", err)
+	}
+	if !strings.Contains(procLog1, "第一轮解压流水线") {
+		t.Fatalf("第一轮 procLog 未包含预期内容")
+	}
+	if len(recs1) != 2 {
+		t.Fatalf("第一轮预期 2 条脚本执行记录，实际: %d", len(recs1))
+	}
+
+	// 2. 模拟用户触发重新解压：调用 ResetLogs()
+	logger.ResetLogs()
+
+	// 3. 验证重置后为空
+	procLogEmpty, recsEmpty, err := logger.GetLogs()
+	if err != nil {
+		t.Fatalf("ResetLogs 后 GetLogs 失败: %v", err)
+	}
+	if procLogEmpty != "" {
+		t.Fatalf("ResetLogs 后预期流水线日志为空，实际为: %s", procLogEmpty)
+	}
+	if len(recsEmpty) != 0 {
+		t.Fatalf("ResetLogs 后预期脚本记录为空，实际为: %d 条", len(recsEmpty))
+	}
+
+	// 4. 第二轮解压：写入全新的流水线日志与全新的一条脚本执行记录
+	logger.StartSection("第二轮重新解压流水线")
+	logger.Info("解压新包文件 B")
+	logger.RecordScriptRun(&model.ExtractScriptExecRecord{
+		ScriptID:   "run_round_2_new",
+		ScriptName: "最新解压脚本",
+		Command:    "bash r_new.sh",
+		ExitCode:   0,
+		Stdout:     "round 2 new output",
+	})
+
+	procLog2, recs2, err := logger.GetLogs()
+	if err != nil {
+		t.Fatalf("第二轮 GetLogs 失败: %v", err)
+	}
+
+	// 5. 验证绝对不包含第一轮历史残余日志
+	if strings.Contains(procLog2, "第一轮解压流水线") || strings.Contains(procLog2, "解压旧包文件 A") {
+		t.Errorf("第二轮流水线日志中残留了第一轮历史内容: %s", procLog2)
+	}
+	if !strings.Contains(procLog2, "第二轮重新解压流水线") || !strings.Contains(procLog2, "解压新包文件 B") {
+		t.Errorf("第二轮流水线日志缺少第二轮新内容: %s", procLog2)
+	}
+
+	// 6. 验证脚本记录列表仅包含第二轮的 1 条记录，未累积第一轮的历史 2 条记录
+	if len(recs2) != 1 {
+		t.Fatalf("第二轮预期仅有 1 条脚本记录，实际有 %d 条（历史记录未被清理）", len(recs2))
+	}
+	if recs2[0].ScriptID != "run_round_2_new" || recs2[0].Stdout != "round 2 new output" {
+		t.Errorf("第二轮脚本记录内容不匹配: %+v", recs2[0])
+	}
+}
+
