@@ -1218,6 +1218,7 @@ func (s *Server) handleChartScripts(w http.ResponseWriter, r *http.Request) {
 			rule.DeviceExcludePattern = strings.TrimSpace(r.FormValue("device_exclude_pattern"))
 			rule.DeviceIncludePattern = strings.TrimSpace(r.FormValue("device_include_pattern"))
 			rule.Enabled = r.FormValue("enabled") == "true" || r.FormValue("enabled") == "on" || r.FormValue("enabled") == "1"
+			rule.EnableCompare = r.FormValue("enable_compare") == "true" || r.FormValue("enable_compare") == "on" || r.FormValue("enable_compare") == "1"
 
 			file, header, err := r.FormFile("script_file")
 			if err == nil && header != nil {
@@ -1357,6 +1358,7 @@ func (s *Server) handleChartScriptItem(w http.ResponseWriter, r *http.Request) {
 		existing.DeviceExcludePattern = updated.DeviceExcludePattern
 		existing.DeviceIncludePattern = updated.DeviceIncludePattern
 		existing.Enabled = updated.Enabled
+		existing.EnableCompare = updated.EnableCompare
 		existing.ClusterMappings = updated.ClusterMappings
 
 		// 校验更新的 ClusterMappings 中正则合法性

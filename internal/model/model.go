@@ -1328,6 +1328,7 @@ type ChartScriptRule struct {
 	DeviceExcludePattern string    `json:"device_exclude_pattern,omitempty"` // 默认排除设备/对象正则或逗号通配符，如 "^(loop|dm-|ram|sr).*$" 或 "loop*,dm-*"
 	DeviceIncludePattern string    `json:"device_include_pattern,omitempty"` // 默认只看设备/对象正则或逗号通配符，如 "^(sd|nvme).*$" 或 "sd*,nvme*"
 	ClusterMappings      []FileClusterMapping `json:"cluster_mappings,omitempty"`      // 基于文件名特征匹配的用户自定义服务点位聚类分组
+	EnableCompare        bool                 `json:"enable_compare"`                   // 是否允许跨节点共图对比 (默认关闭)
 	Enabled              bool                 `json:"enabled"`                          // 是否启用
 	CreatedAt            time.Time            `json:"created_at"`
 	UpdatedAt            time.Time            `json:"updated_at"`
@@ -1566,6 +1567,7 @@ type ChartFamily struct {
 	ViewMode       string               `json:"view_mode"`       // "line" | "heatmap" | "flamegraph"
 	SupportedModes []string             `json:"supported_modes"` // ["overlay", "delta"]
 	MetricOptions  []string             `json:"metric_options"`  // 适合对比的核心指标清单
+	CompareEnabled bool                 `json:"compare_enabled"` // 对应规则是否开启了跨节点共图对比
 	NodeCount      int                  `json:"node_count"`      // 覆盖节点数
 	NodeItems      []AvailableChartItem `json:"node_items"`      // 各节点对应的文件条目
 }

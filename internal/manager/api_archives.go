@@ -2406,6 +2406,7 @@ func (s *Server) detectArchiveAvailableCharts(archive *model.LogArchive) (*model
 				ViewMode:       item.ViewMode,
 				SupportedModes: []string{"overlay", "delta"},
 				MetricOptions:  options,
+				CompareEnabled: targetRule != nil && targetRule.EnableCompare,
 				NodeItems:      []model.AvailableChartItem{},
 			}
 			familyMap[item.RuleID] = fam
@@ -2527,6 +2528,10 @@ func (s *Server) handleChartCompare(w http.ResponseWriter, r *http.Request, arch
 	}
 	if !rule.Enabled {
 		http.Error(w, "图表解析规则已被禁用", http.StatusBadRequest)
+		return
+	}
+	if !rule.EnableCompare {
+		http.Error(w, fmt.Sprintf("图表规则「%s」未开启跨节点共图对比功能", rule.Name), http.StatusBadRequest)
 		return
 	}
 

@@ -128,12 +128,18 @@ func TestArchive_AvailableCharts_DetectionAndClustering(t *testing.T) {
 	if len(iostatFam.MetricOptions) == 0 {
 		t.Fatalf("iostat 家族预期提供候选对比指标维度")
 	}
+	if iostatFam.CompareEnabled {
+		t.Fatalf("iostat 家族预期默认关闭共图对比 (CompareEnabled 默认为 false)")
+	}
 
 	if vmstatFam == nil {
 		t.Fatalf("未找到 vmstat 图表家族")
 	}
 	if vmstatFam.NodeCount != 2 {
 		t.Fatalf("vmstat 家族预期覆盖 2 个节点，实际为: %d", vmstatFam.NodeCount)
+	}
+	if vmstatFam.CompareEnabled {
+		t.Fatalf("vmstat 家族预期默认关闭共图对比 (CompareEnabled 默认为 false)")
 	}
 }
 
@@ -176,13 +182,35 @@ func TestArchive_ChartCompare_MultiNodeExecution(t *testing.T) {
 	adminToken := "test_admin_token"
 	srv.sessions.Store(adminToken, "admin")
 
+	// 1. 负向测试：默认未开启共图对比时，预期接口直接拦截返回 400 Bad Request
+	reqNeg := httptest.NewRequest(http.MethodPost, "/api/archives/arc_compare_test/chart-compare", bytes.NewReader(bodyBytes))
+	reqNeg.Header.Set("Authorization", "Bearer "+adminToken)
+	wNeg := httptest.NewRecorder()
+	srv.handleArchiveItem(wNeg, reqNeg)
+	if wNeg.Code != http.StatusBadRequest {
+		t.Fatalf("未开启共图时预期拦截返回 400 Bad Request，实际状态码: %d", wNeg.Code)
+	}
+	if !strings.Contains(wNeg.Body.String(), "未开启跨节点共图对比功能") {
+		t.Fatalf("未开启共图时的错误提示不符合预期: %s", wNeg.Body.String())
+	}
+
+	// 2. 正向测试：管理员显式配置开启该规则的共图对比
+	iostatRule, err := s.GetChartScript("chart_script_iostat_default")
+	if err != nil {
+		t.Fatalf("获取规则失败: %v", err)
+	}
+	iostatRule.EnableCompare = true
+	if err := s.SaveChartScript(iostatRule); err != nil {
+		t.Fatalf("保存开启共图的规则失败: %v", err)
+	}
+
 	req := httptest.NewRequest(http.MethodPost, "/api/archives/arc_compare_test/chart-compare", bytes.NewReader(bodyBytes))
 	req.Header.Set("Authorization", "Bearer "+adminToken)
 	w := httptest.NewRecorder()
 	srv.handleArchiveItem(w, req)
 
 	if w.Code != http.StatusOK {
-		t.Fatalf("chart-compare 接口返回非 200: %d, %s", w.Code, w.Body.String())
+		t.Fatalf("开启共图后 chart-compare 接口返回非 200: %d, %s", w.Code, w.Body.String())
 	}
 
 	var resp model.MultiNodeChartResponse
@@ -318,6 +346,13 @@ func TestArchive_AvailableCharts_DivergentDirectoryNaming(t *testing.T) {
 	}
 
 	// 3. 测试 chart-compare 多节点对比时自动计算的最开始差异级别
+	iostatRule, err := s.GetChartScript("chart_script_iostat_default")
+	if err != nil {
+		t.Fatalf("获取 iostat 规则失败: %v", err)
+	}
+	iostatRule.EnableCompare = true
+	_ = s.SaveChartScript(iostatRule)
+
 	compareReq := model.ChartCompareRequest{
 		RuleID: "chart_script_iostat_default",
 		FilePaths: []string{
@@ -395,6 +430,12 @@ func TestArchive_ChartCompare_MultiMetricLineSelection(t *testing.T) {
 
 	adminToken := "test_admin_token"
 	srv.sessions.Store(adminToken, "admin")
+
+	// 开启共图对比权限
+	if rule, err := s.GetChartScript("chart_script_iostat_default"); err == nil {
+		rule.EnableCompare = true
+		_ = s.SaveChartScript(rule)
+	}
 
 	// 勾选指定的多个指标: %util 和 w_await
 	compareReq := model.ChartCompareRequest{
@@ -498,6 +539,12 @@ func TestArchive_ChartCompare_GroupReuseAndTargetGroup(t *testing.T) {
 
 	adminToken := "admin_token_group"
 	srv.sessions.Store(adminToken, "admin")
+
+	// 开启共图对比权限
+	if rule, err := s.GetChartScript("chart_script_iostat_default"); err == nil {
+		rule.EnableCompare = true
+		_ = s.SaveChartScript(rule)
+	}
 
 	// 1. 测试未指定 target_group 和 metrics，验证自动对齐首个分组 (如 "磁盘利用率")
 	reqDefault := model.ChartCompareRequest{

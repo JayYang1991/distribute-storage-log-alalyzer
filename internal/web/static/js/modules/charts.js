@@ -36,6 +36,10 @@
         ? `<span class="badge badge-success" style="cursor: pointer;" onclick="app.toggleChartScript('${r.id}', false)" title="点击快速禁用">已启用</span>`
         : `<span class="badge badge-muted" style="cursor: pointer;" onclick="app.toggleChartScript('${r.id}', true)" title="点击快速启用">已禁用</span>`;
 
+      const compareBadge = r.enable_compare
+        ? `<span class="badge badge-warning" style="font-size: 10px; margin-left: 4px;" title="该解析器已开启跨节点共图对比">🔥 共图开启</span>`
+        : `<span class="badge badge-muted" style="font-size: 10px; margin-left: 4px;" title="未开启共图对比，仅单节点独立查看">共图关闭</span>`;
+
       const scriptTag = r.script_name 
         ? `<code style="color: #38bdf8; font-size: 11px;">${this.escape(r.script_name)}</code>`
         : `<span class="badge badge-info" style="font-size: 11px;">内联脚本</span>`;
@@ -46,7 +50,7 @@
         <td><span class="badge ${r.interpreter && r.interpreter.startsWith('native:') ? 'badge-success' : 'badge-muted'}" style="font-size: 11px;">${r.interpreter && r.interpreter.startsWith('native:') ? '⚡ ' + r.interpreter : this.escape(r.interpreter || "python3")}</span></td>
         <td>${scriptTag}</td>
         <td style="max-width: 260px; font-size: 12px; color: var(--text-muted);">${this.escape(r.description || "-")}</td>
-        <td>${enabledBadge}</td>
+        <td><div style="display: flex; align-items: center; gap: 4px; flex-wrap: wrap;">${enabledBadge} ${compareBadge}</div></td>
         <td>
           ${this.currentUser?.role === "admin" ? `
             <div style="display: flex; gap: 6px;">
@@ -236,6 +240,8 @@
     const devInc = document.getElementById("chart-script-device-include");
     if (devInc) devInc.value = "";
     document.getElementById("chart-script-enabled").checked = true;
+    const cmpAddChk = document.getElementById("chart-script-enable-compare");
+    if (cmpAddChk) cmpAddChk.checked = false;
     document.getElementById("chart-script-file-name").style.display = "none";
     document.getElementById("chart-script-file-input").value = "";
     this.onChartScriptInterpreterChange("native:iostat");
@@ -256,6 +262,8 @@
     const devInc = document.getElementById("chart-script-device-include");
     if (devInc) devInc.value = r.device_include_pattern || "";
     document.getElementById("chart-script-enabled").checked = !!r.enabled;
+    const cmpEditChk = document.getElementById("chart-script-enable-compare");
+    if (cmpEditChk) cmpEditChk.checked = !!r.enable_compare;
     const nameBox = document.getElementById("chart-script-file-name");
     if (r.script_name) {
       nameBox.style.display = "block";
@@ -493,6 +501,7 @@ print(json.dumps(result))
     const devExclude = (document.getElementById("chart-script-device-exclude")?.value || "").trim();
     const devInclude = (document.getElementById("chart-script-device-include")?.value || "").trim();
     const enabled = document.getElementById("chart-script-enabled").checked;
+    const enableCompare = !!document.getElementById("chart-script-enable-compare")?.checked;
     const fileInput = document.getElementById("chart-script-file-input");
     const scriptName = (fileInput && fileInput.files && fileInput.files[0]) ? fileInput.files[0].name : "";
 
@@ -521,6 +530,7 @@ print(json.dumps(result))
         device_include_pattern: devInclude,
         cluster_mappings: clusterMappings,
         enabled,
+        enable_compare: enableCompare,
       };
 
       const url = id ? `/api/chart-scripts/${id}` : "/api/chart-scripts";
@@ -5883,10 +5893,14 @@ print(json.dumps(result))
         return true;
       });
 
-      const canCompare = displayNodeItems.length >= 2;
+      const isCompareEnabled = !!fam.compare_enabled;
+      const canCompare = isCompareEnabled && displayNodeItems.length >= 2;
       const viewModeBadge = fam.view_mode === "heatmap"
         ? `<span class="badge badge-warning" style="font-size: 10px;">多核热力图</span>`
         : (fam.view_mode === "flamegraph" ? `<span class="badge badge-danger" style="font-size: 10px;">性能火焰图</span>` : `<span class="badge badge-info" style="font-size: 10px;">时序折线图</span>`);
+      const compareStatusBadge = isCompareEnabled
+        ? `<span class="badge badge-warning" style="font-size: 10px;" title="该解析器已开启跨节点共图对比">🔥 支持共图</span>`
+        : `<span class="badge badge-muted" style="font-size: 10px;" title="未开启共图对比，仅单节点独立查看 (可在图表脚本规则中按需开启)">单节点模式</span>`;
 
       // 推荐对比指标标签
       const metricPills = (fam.metric_options || []).slice(0, 4).map(m =>
@@ -5897,7 +5911,7 @@ print(json.dumps(result))
       const nodeItemsHtml = displayNodeItems.map((ni, idx) => `
         <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; background: rgba(30, 41, 59, 0.5); padding: 6px 10px; border-radius: var(--radius-sm); border: 1px solid rgba(255,255,255,0.04);">
           <div style="display: flex; align-items: center; gap: 8px; min-width: 0;">
-            <input type="checkbox" class="fam-node-checkbox-${fam.rule_id}" value="${this.escape(ni.file_relative_path)}" data-node="${this.escape(ni.host_or_node)}" checked style="cursor: pointer;">
+            ${isCompareEnabled ? `<input type="checkbox" class="fam-node-checkbox-${fam.rule_id}" value="${this.escape(ni.file_relative_path)}" data-node="${this.escape(ni.host_or_node)}" checked style="cursor: pointer;">` : ''}
             <span class="badge badge-primary" style="font-size: 11px; flex-shrink: 0;">🖥️ ${this.escape(ni.host_or_node)}</span>
             <div style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: #cbd5e1;" title="${this.escape(ni.file_relative_path)}">
               ${this.escape(ni.file_name)}
@@ -5918,10 +5932,11 @@ print(json.dumps(result))
       card.innerHTML = `
         <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; border-bottom: 1px solid rgba(255,255,255,0.06); padding-bottom: 8px;">
           <div>
-            <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 4px;">
+            <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 4px; flex-wrap: wrap;">
               <span style="font-size: 16px;">${fam.category_icon || "📈"}</span>
               <strong style="font-size: 14px; color: #f1f5f9;">${this.escape(fam.rule_name)}</strong>
               ${viewModeBadge}
+              ${compareStatusBadge}
             </div>
             <div style="font-size: 11px; color: var(--text-dim);">
               涵盖 <strong style="color: #38bdf8;">${fam.node_count}</strong> 个节点，当前筛选可见 <strong style="color: #4ade80;">${displayNodeItems.length}</strong> 个实例
@@ -6009,6 +6024,9 @@ print(json.dumps(result))
     const q = this.galleryState.searchQuery;
 
     return (this.galleryState.families || []).filter(fam => {
+      // 0. 仅包含显式配置了开启跨节点共图对比的图表族 (默认关闭)
+      if (!fam.compare_enabled) return false;
+
       // 1. 分类筛选
       if (cat !== "__all__" && fam.category !== cat) return false;
 
@@ -6147,6 +6165,33 @@ print(json.dumps(result))
     if (view === "compare") {
       // 跨节点共图对比默认最大化铺满屏幕
       this.setGalleryMaximized(true);
+
+      // 检查当前归档包是否有启用了共图对比的图表族 (默认全部关闭，需按需开启)
+      const hasAnyCompareEnabled = (this.galleryState.families || []).some(f => f.compare_enabled);
+      if (!hasAnyCompareEnabled) {
+        this.galleryState.currentFamily = null;
+        this.galleryState.compareData = null;
+        this.renderCompareFamilySelect();
+        const container = document.getElementById("compare-charts-container");
+        if (container) {
+          container.innerHTML = `
+            <div style="grid-column: 1 / -1; text-align: center; color: var(--text-dim); padding: 60px 20px; max-width: 600px; margin: 0 auto;">
+              <div style="font-size: 40px; margin-bottom: 12px;">🛡️</div>
+              <div style="font-size: 16px; font-weight: 600; color: #f1f5f9; margin-bottom: 8px;">当前归档包暂无启用跨节点共图对比的图表规则</div>
+              <div style="font-size: 13px; color: var(--text-muted); line-height: 1.6; margin-bottom: 20px;">
+                为保障集群分析精准度与性能，系统对所有内置解析器<strong>默认关闭共图对比</strong>。<br>
+                如需在当前归档中进行多节点同轴对比，请前往「图表脚本规则」管理面板，为您需要的时序解析器（如 iostat、vmstat 等）勾选开启「🔥 允许跨节点共图对比」。
+              </div>
+              <div>
+                <button type="button" class="btn btn-primary btn-sm" onclick="app.closeModal('modal-archive-charts-gallery'); app.switchTab('rules'); app.switchRulesSubTab('chart-scripts');">
+                  ⚙️ 前往配置图表脚本规则
+                </button>
+              </div>
+            </div>
+          `;
+        }
+        return;
+      }
 
       // 检查当前是否有选中的图表族，若无则智能自选首个匹配图表族
       if (!this.galleryState.currentFamily) {

@@ -3398,6 +3398,15 @@
             </label>
           </div>
 
+          <div class="form-group" style="background: rgba(245, 158, 11, 0.05); border: 1px dashed rgba(245, 158, 11, 0.25); border-radius: 6px; padding: 10px 14px; margin-top: 6px; margin-bottom: 8px;">
+            <label style="display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; cursor: pointer; margin-bottom: 4px; color: #f1f5f9;">
+              <input type="checkbox" id="chart-script-enable-compare"> 🔥 允许跨节点共图对比 (Multi-Node Co-plotting)
+            </label>
+            <div style="font-size: 11px; color: var(--text-dim); line-height: 1.5;">
+              <strong>默认关闭</strong>。开启后，该解析器在图表全景工作台中将支持把多个节点的同类指标拉入同一时间轴共图对比与集群偏斜分析。建议仅对同构时序指标（如 iostat 磁盘利用率、vmstat CPU 等）按需开启，避免异构或非时序数据同轴混淆。
+            </div>
+          </div>
+
           <div class="modal-footer" style="padding: 14px 0 0 0; display: flex; justify-content: flex-end; gap: 8px;">
             <button type="button" class="btn btn-secondary" onclick="app.closeModal('modal-chart-script')">取消</button>
             <button type="submit" class="btn btn-primary">💾 保存脚本规则</button>
