@@ -258,10 +258,8 @@ func GetOrBuildBloomIndex(filePath string) (*ChunkBloomIndex, error) {
 		return nil, err
 	}
 
-	// 异步固化到磁盘
-	go func(p string, data *ChunkBloomIndex) {
-		_ = saveBloomIndexToDisk(p, data)
-	}(bidxPath, idx)
+	// 固化到磁盘 (索引体积极小，同步写入以避免异步协程与外部目录清理引发竞态冲突)
+	_ = saveBloomIndexToDisk(bidxPath, idx)
 
 	if cache != nil {
 		cache.Add(filePath, idx)

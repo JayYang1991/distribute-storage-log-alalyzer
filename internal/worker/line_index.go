@@ -101,10 +101,8 @@ func GetOrBuildLineIndex(filePath string) (*SparseLineIndex, error) {
 		return nil, err
 	}
 
-	// 异步持久化到磁盘
-	go func(p string, data *SparseLineIndex) {
-		_ = saveLineIndexToDisk(p, data)
-	}(idxPath, idx)
+	// 持久化到磁盘 (索引体积极小，同步写入以避免异步协程与外部目录清理引发竞态冲突)
+	_ = saveLineIndexToDisk(idxPath, idx)
 
 	if cache != nil {
 		cache.Add(filePath, idx)
