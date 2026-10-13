@@ -1624,6 +1624,8 @@ print(json.dumps(result))
       const insightsPanel = document.getElementById("chart-top-insights-panel");
       const lineLegend = document.getElementById("chart-legend-container");
       const viewModeGroup = document.getElementById("chart-view-mode-group");
+      const btnHeatmap = document.getElementById("btn-view-heatmap");
+      const btnLine = document.getElementById("btn-view-line");
       const isFilteredGroup = !!(state.currentGroup && state.currentGroup.includes("过滤"));
       if (btnHeatmap) {
         if (isFilteredGroup) {
