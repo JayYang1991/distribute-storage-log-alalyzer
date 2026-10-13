@@ -4977,5 +4977,818 @@ print(json.dumps(result))
     });
   },
 
+  // ================= 归档包图表全景工作台与多节点共图对比系统 =================
+
+  galleryState: {
+    archiveID: null,
+    archiveName: "",
+    totalCharts: 0,
+    categories: [],
+    nodes: [],
+    families: [],
+    charts: [],
+    activeCategory: "__all__",
+    selectedNodes: new Set(),
+    searchQuery: "",
+    activeView: "families", // "families" | "compare"
+    isMaximized: false,
+
+    // 多节点共图对比状态
+    currentFamily: null,
+    compareFilePaths: [],
+    compareNodes: [],
+    compareData: null,
+    compareMetric: "",
+    compareMode: "overlay", // "overlay" | "delta"
+    compareLayout: null,
+    hoverIndex: -1,
+    colorPalette: [
+      "#38bdf8", "#f97316", "#10b981", "#a855f7",
+      "#f43f5e", "#eab308", "#06b6d4", "#6366f1"
+    ],
+  },
+
+  async openArchiveChartsGallery(archiveID) {
+    if (!archiveID) return;
+    this.galleryState.archiveID = archiveID;
+    this.galleryState.activeCategory = "__all__";
+    this.galleryState.selectedNodes.clear();
+    this.galleryState.searchQuery = "";
+    this.galleryState.activeView = "families";
+    this.galleryState.compareData = null;
+    this.galleryState.currentFamily = null;
+
+    const modal = document.getElementById("modal-archive-charts-gallery");
+    if (!modal) return;
+    modal.classList.add("active");
+    modal.style.display = "flex";
+
+    const searchInp = document.getElementById("gallery-search-input");
+    if (searchInp) searchInp.value = "";
+
+    this.switchGalleryActiveView("families");
+    this.bindCompareCanvasEvents();
+
+    await this.loadArchiveAvailableCharts(archiveID);
+  },
+
+  toggleGalleryMaximize() {
+    const modal = document.getElementById("modal-archive-charts-gallery");
+    const icon = document.getElementById("icon-gallery-maximize");
+    if (!modal) return;
+    modal.classList.toggle("maximized");
+    this.galleryState.isMaximized = modal.classList.contains("maximized");
+    if (icon) icon.innerText = this.galleryState.isMaximized ? "🗗" : "⛶";
+
+    if (this.galleryState.activeView === "compare" && this.galleryState.compareData) {
+      setTimeout(() => this.drawCompareChart(), 50);
+    }
+  },
+
+  async loadArchiveAvailableCharts(archiveID) {
+    const container = document.getElementById("gallery-families-container");
+    if (container) {
+      container.innerHTML = `
+        <div style="grid-column: 1 / -1; text-align: center; color: var(--text-dim); padding: 40px;">
+          <span style="display:inline-block; width:18px; height:18px; border:2px solid var(--primary); border-right-color:transparent; border-radius:50%; animation:spin 1s linear infinite; vertical-align:middle; margin-right:8px;"></span>
+          正在流式嗅探全包图表与多节点分布...
+        </div>
+      `;
+    }
+
+    try {
+      const res = await this.api(`/api/archives/${archiveID}/available-charts`);
+      if (!res.ok) throw new Error(await res.text());
+      const data = await res.json();
+
+      this.galleryState.archiveName = data.archive_name || "";
+      this.galleryState.totalCharts = data.total_charts || 0;
+      this.galleryState.categories = data.categories || [];
+      this.galleryState.nodes = data.nodes || [];
+      this.galleryState.families = data.families || [];
+      this.galleryState.charts = data.charts || [];
+
+      // 更新顶部 Badge
+      const nameBadge = document.getElementById("gallery-archive-name-badge");
+      if (nameBadge) {
+        nameBadge.innerText = this.galleryState.archiveName;
+        nameBadge.title = this.galleryState.archiveName;
+      }
+      const totalBadge = document.getElementById("gallery-total-count-badge");
+      if (totalBadge) totalBadge.innerText = `${this.galleryState.totalCharts} 个图表`;
+      const nodesBadge = document.getElementById("gallery-nodes-count-badge");
+      if (nodesBadge) nodesBadge.innerText = `${(this.galleryState.nodes || []).length} 个节点`;
+
+      this.renderGalleryFilters();
+      this.renderGalleryFamilies();
+    } catch (e) {
+      console.error("加载归档可用图表失败:", e);
+      if (container) {
+        container.innerHTML = `<div style="grid-column: 1 / -1; color: #f87171; text-align: center; padding: 30px;">加载可用图表失败: ${this.escape(e.message)}</div>`;
+      }
+    }
+  },
+
+  renderGalleryFilters() {
+    // 1. 渲染分类 Pills
+    const pillsContainer = document.getElementById("gallery-category-pills");
+    if (pillsContainer) {
+      pillsContainer.innerHTML = "";
+      const allBtn = document.createElement("button");
+      allBtn.type = "button";
+      allBtn.className = `btn btn-xs ${this.galleryState.activeCategory === "__all__" ? "btn-primary active" : "btn-secondary"}`;
+      allBtn.innerText = `全部 (${this.galleryState.totalCharts})`;
+      allBtn.onclick = () => this.filterGalleryCategory("__all__");
+      pillsContainer.appendChild(allBtn);
+
+      (this.galleryState.categories || []).forEach(cat => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `btn btn-xs ${this.galleryState.activeCategory === cat.key ? "btn-primary active" : "btn-secondary"}`;
+        btn.innerHTML = `${cat.icon || "📈"} ${this.escape(cat.label)} (${cat.count})`;
+        btn.onclick = () => this.filterGalleryCategory(cat.key);
+        pillsContainer.appendChild(btn);
+      });
+    }
+
+    // 2. 渲染节点 Tags
+    const nodeTagsContainer = document.getElementById("gallery-node-tags");
+    if (nodeTagsContainer) {
+      nodeTagsContainer.innerHTML = "";
+      const isAllNodes = this.galleryState.selectedNodes.size === 0;
+
+      const allNodeBtn = document.createElement("button");
+      allNodeBtn.type = "button";
+      allNodeBtn.className = `btn btn-xs ${isAllNodes ? "btn-primary active" : "btn-secondary"}`;
+      allNodeBtn.innerText = `全部节点 (${(this.galleryState.nodes || []).length})`;
+      allNodeBtn.onclick = () => {
+        this.galleryState.selectedNodes.clear();
+        this.renderGalleryFilters();
+        this.renderGalleryFamilies();
+      };
+      nodeTagsContainer.appendChild(allNodeBtn);
+
+      (this.galleryState.nodes || []).forEach(node => {
+        const isSelected = this.galleryState.selectedNodes.has(node);
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `btn btn-xs ${isSelected ? "btn-warning active" : "btn-secondary"}`;
+        btn.innerHTML = `🖥️ ${this.escape(node)}`;
+        btn.onclick = () => {
+          if (this.galleryState.selectedNodes.has(node)) {
+            this.galleryState.selectedNodes.delete(node);
+          } else {
+            this.galleryState.selectedNodes.add(node);
+          }
+          this.renderGalleryFilters();
+          this.renderGalleryFamilies();
+        };
+        nodeTagsContainer.appendChild(btn);
+      });
+    }
+  },
+
+  filterGalleryCategory(catKey) {
+    this.galleryState.activeCategory = catKey;
+    this.renderGalleryFilters();
+    this.renderGalleryFamilies();
+  },
+
+  onGallerySearchInput(e) {
+    this.galleryState.searchQuery = (e.target.value || "").trim().toLowerCase();
+    this.renderGalleryFamilies();
+  },
+
+  clearGalleryFilters() {
+    this.galleryState.activeCategory = "__all__";
+    this.galleryState.selectedNodes.clear();
+    this.galleryState.searchQuery = "";
+    const inp = document.getElementById("gallery-search-input");
+    if (inp) inp.value = "";
+    this.renderGalleryFilters();
+    this.renderGalleryFamilies();
+  },
+
+  renderGalleryFamilies() {
+    const container = document.getElementById("gallery-families-container");
+    const emptyTip = document.getElementById("gallery-empty-tip");
+    if (!container) return;
+    container.innerHTML = "";
+
+    const q = this.galleryState.searchQuery;
+    const cat = this.galleryState.activeCategory;
+    const selectedNodes = this.galleryState.selectedNodes;
+
+    // 过滤图表家族
+    const filtered = (this.galleryState.families || []).filter(fam => {
+      // 分类筛选
+      if (cat !== "__all__" && fam.category !== cat) return false;
+
+      // 节点筛选 (家族中需包含至少一个被选中的节点)
+      if (selectedNodes.size > 0) {
+        const hasNode = (fam.node_items || []).some(ni => selectedNodes.has(ni.host_or_node));
+        if (!hasNode) return false;
+      }
+
+      // 搜索关键字
+      if (q) {
+        const matchName = fam.rule_name && fam.rule_name.toLowerCase().includes(q);
+        const matchCat = fam.category_label && fam.category_label.toLowerCase().includes(q);
+        const matchNodes = (fam.node_items || []).some(ni =>
+          ni.host_or_node.toLowerCase().includes(q) ||
+          ni.file_name.toLowerCase().includes(q) ||
+          ni.file_relative_path.toLowerCase().includes(q)
+        );
+        if (!matchName && !matchCat && !matchNodes) return false;
+      }
+
+      return true;
+    });
+
+    if (filtered.length === 0) {
+      if (emptyTip) emptyTip.style.display = "block";
+      return;
+    }
+    if (emptyTip) emptyTip.style.display = "none";
+
+    filtered.forEach(fam => {
+      const card = document.createElement("div");
+      card.style.cssText = `
+        background: rgba(15, 23, 42, 0.7);
+        border: 1px solid var(--border-color);
+        border-radius: var(--radius-md);
+        padding: 14px 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        box-shadow: 0 4px 20px rgba(0,0,0,0.3);
+        transition: transform 0.15s ease, border-color 0.15s ease;
+      `;
+      card.onmouseenter = () => { card.style.borderColor = "rgba(99, 102, 241, 0.6)"; };
+      card.onmouseleave = () => { card.style.borderColor = "var(--border-color)"; };
+
+      // 过滤该家族下展示的节点项
+      const displayNodeItems = (fam.node_items || []).filter(ni => {
+        if (selectedNodes.size > 0 && !selectedNodes.has(ni.host_or_node)) return false;
+        if (q && !ni.host_or_node.toLowerCase().includes(q) && !ni.file_name.toLowerCase().includes(q) && !ni.file_relative_path.toLowerCase().includes(q) && !fam.rule_name.toLowerCase().includes(q)) {
+          return false;
+        }
+        return true;
+      });
+
+      const canCompare = displayNodeItems.length >= 2;
+      const viewModeBadge = fam.view_mode === "heatmap"
+        ? `<span class="badge badge-warning" style="font-size: 10px;">多核热力图</span>`
+        : (fam.view_mode === "flamegraph" ? `<span class="badge badge-danger" style="font-size: 10px;">性能火焰图</span>` : `<span class="badge badge-info" style="font-size: 10px;">时序折线图</span>`);
+
+      // 推荐对比指标标签
+      const metricPills = (fam.metric_options || []).slice(0, 4).map(m =>
+        `<span style="font-size: 11px; background: rgba(56, 189, 248, 0.1); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.2); padding: 1px 6px; border-radius: 4px;">${this.escape(m)}</span>`
+      ).join(" ");
+
+      // 构建节点列表 HTML
+      const nodeItemsHtml = displayNodeItems.map((ni, idx) => `
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; background: rgba(30, 41, 59, 0.5); padding: 6px 10px; border-radius: var(--radius-sm); border: 1px solid rgba(255,255,255,0.04);">
+          <div style="display: flex; align-items: center; gap: 8px; min-width: 0;">
+            <input type="checkbox" class="fam-node-checkbox-${fam.rule_id}" value="${this.escape(ni.file_relative_path)}" data-node="${this.escape(ni.host_or_node)}" checked style="cursor: pointer;">
+            <span class="badge badge-primary" style="font-size: 11px; flex-shrink: 0;">🖥️ ${this.escape(ni.host_or_node)}</span>
+            <div style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: #cbd5e1;" title="${this.escape(ni.file_relative_path)}">
+              ${this.escape(ni.file_name)}
+              <span style="font-size: 11px; color: var(--text-dim); margin-left: 4px;">(${ni.file_size_formatted})</span>
+            </div>
+          </div>
+          <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0;">
+            <button type="button" class="btn btn-secondary btn-xs" onclick="app.openSingleNodeChartFromGallery('${this.escape(ni.file_relative_path)}', '${fam.rule_id}')" title="打开此节点的独立时序/热力图">
+              🔍 独立查看
+            </button>
+            <button type="button" class="btn btn-secondary btn-xs" onclick="app.openViewerAndJump('${this.galleryState.archiveID}', '${this.escape(ni.file_relative_path)}', 1)" title="在文本阅读器中浏览原始日志">
+              📄 日志
+            </button>
+          </div>
+        </div>
+      `).join("");
+
+      card.innerHTML = `
+        <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; border-bottom: 1px solid rgba(255,255,255,0.06); padding-bottom: 8px;">
+          <div>
+            <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 4px;">
+              <span style="font-size: 16px;">${fam.category_icon || "📈"}</span>
+              <strong style="font-size: 14px; color: #f1f5f9;">${this.escape(fam.rule_name)}</strong>
+              ${viewModeBadge}
+            </div>
+            <div style="font-size: 11px; color: var(--text-dim);">
+              涵盖 <strong style="color: #38bdf8;">${fam.node_count}</strong> 个节点，当前筛选可见 <strong style="color: #4ade80;">${displayNodeItems.length}</strong> 个实例
+            </div>
+          </div>
+          <div style="flex-shrink: 0;">
+            ${canCompare ? `
+              <button type="button" class="btn btn-warning btn-xs" style="font-weight: 600; padding: 4px 10px; display: inline-flex; align-items: center; gap: 4px;" onclick="app.triggerFamilyCompare('${fam.rule_id}')" title="将当前所有勾选的节点拉入同一时间轴共图对比，分析集群偏斜与差异">
+                🔥 一键共图对比 (${displayNodeItems.length}节点)
+              </button>
+            ` : ''}
+          </div>
+        </div>
+
+        <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+          <span style="font-size: 11px; color: var(--text-dim);">关键指标:</span>
+          ${metricPills || '<span style="font-size: 11px; color: var(--text-dim);">-</span>'}
+        </div>
+
+        <div style="display: flex; flex-direction: column; gap: 6px; max-height: 240px; overflow-y: auto;">
+          ${nodeItemsHtml}
+        </div>
+
+        ${canCompare ? `
+          <div style="display: flex; justify-content: space-between; align-items: center; pt: 4px; border-top: 1px solid rgba(255,255,255,0.04); font-size: 11px;">
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <a href="javascript:void(0)" onclick="app.selectAllFamilyCheckboxes('${fam.rule_id}', true)" style="color: var(--primary);">全选</a>
+              <span style="color: var(--text-dim);">|</span>
+              <a href="javascript:void(0)" onclick="app.selectAllFamilyCheckboxes('${fam.rule_id}', false)" style="color: var(--text-dim);">清空</a>
+            </div>
+            <button type="button" class="btn btn-secondary btn-xs" onclick="app.triggerCheckedFamilyCompare('${fam.rule_id}')" title="仅对比勾选的节点">
+              ⚡ 对比勾选节点
+            </button>
+          </div>
+        ` : ''}
+      `;
+
+      container.appendChild(card);
+    });
+  },
+
+  selectAllFamilyCheckboxes(ruleId, checked) {
+    const boxes = document.querySelectorAll(`.fam-node-checkbox-${ruleId}`);
+    boxes.forEach(b => { b.checked = checked; });
+  },
+
+  openSingleNodeChartFromGallery(filePath, ruleID) {
+    if (!filePath || !ruleID) return;
+    this.openChartView(this.galleryState.archiveID, filePath, ruleID);
+  },
+
+  triggerFamilyCompare(ruleId) {
+    const fam = (this.galleryState.families || []).find(f => f.rule_id === ruleId);
+    if (!fam) return;
+    const paths = (fam.node_items || []).map(ni => ni.file_relative_path);
+    this.startMultiNodeCompare(fam, paths);
+  },
+
+  triggerCheckedFamilyCompare(ruleId) {
+    const fam = (this.galleryState.families || []).find(f => f.rule_id === ruleId);
+    if (!fam) return;
+    const boxes = document.querySelectorAll(`.fam-node-checkbox-${ruleId}:checked`);
+    const paths = Array.from(boxes).map(b => b.value);
+    if (paths.length === 0) {
+      alert("请至少勾选 1 个节点参与对比！");
+      return;
+    }
+    this.startMultiNodeCompare(fam, paths);
+  },
+
+  switchGalleryActiveView(view) {
+    this.galleryState.activeView = view;
+    const btnFam = document.getElementById("btn-gallery-view-families");
+    const btnCmp = document.getElementById("btn-gallery-view-compare");
+    const viewFam = document.getElementById("gallery-view-families");
+    const viewCmp = document.getElementById("gallery-view-compare");
+
+    if (btnFam) btnFam.classList.toggle("active", view === "families");
+    if (btnCmp) btnCmp.classList.toggle("active", view === "compare");
+
+    if (viewFam) viewFam.style.display = view === "families" ? "flex" : "none";
+    if (viewCmp) viewCmp.style.display = view === "compare" ? "flex" : "none";
+
+    if (view === "compare" && this.galleryState.compareData) {
+      setTimeout(() => this.drawCompareChart(), 50);
+    }
+  },
+
+  async startMultiNodeCompare(fam, filePaths) {
+    this.galleryState.currentFamily = fam;
+    this.galleryState.compareFilePaths = filePaths;
+    this.galleryState.compareMetric = (fam.metric_options && fam.metric_options.length > 0) ? fam.metric_options[0] : "";
+    this.galleryState.compareMode = "overlay";
+
+    this.switchGalleryActiveView("compare");
+
+    const famTitle = document.getElementById("compare-family-title");
+    if (famTitle) {
+      famTitle.innerHTML = `${fam.category_icon || "📈"} ${this.escape(fam.rule_name)} (${filePaths.length} 节点)`;
+    }
+
+    await this.loadAndRenderMultiNodeCompare();
+  },
+
+  async loadAndRenderMultiNodeCompare() {
+    const fam = this.galleryState.currentFamily;
+    const paths = this.galleryState.compareFilePaths;
+    const statusBadge = document.getElementById("compare-status-badge");
+    if (statusBadge) {
+      statusBadge.className = "badge badge-warning";
+      statusBadge.innerText = "正在多机对齐计算...";
+    }
+
+    try {
+      const payload = {
+        archive_id: this.galleryState.archiveID,
+        rule_id: fam.rule_id,
+        file_paths: paths,
+        metric: this.galleryState.compareMetric,
+        compare_mode: this.galleryState.compareMode,
+      };
+
+      const res = await this.api(`/api/archives/${this.galleryState.archiveID}/chart-compare`, "POST", payload);
+      if (!res.ok) throw new Error(await res.text());
+      const data = await res.json();
+      this.galleryState.compareData = data;
+
+      if (statusBadge) {
+        statusBadge.className = "badge badge-success";
+        statusBadge.innerText = data.downsampled ? "对齐就绪 (降采样)" : "对齐就绪 (秒级高精)";
+      }
+
+      // 渲染指标选择下拉
+      const metricSelect = document.getElementById("compare-metric-select");
+      if (metricSelect) {
+        metricSelect.innerHTML = "";
+        const allMetrics = data.available_metrics || fam.metric_options || [];
+        if (allMetrics.length === 0) allMetrics.push(data.metric || "默认指标");
+        allMetrics.forEach(m => {
+          const opt = document.createElement("option");
+          opt.value = m;
+          opt.innerText = m;
+          if (m === data.metric || m === this.galleryState.compareMetric) opt.selected = true;
+          metricSelect.appendChild(opt);
+        });
+      }
+
+      // 校验偏斜离群节点
+      const outlierBanner = document.getElementById("compare-outlier-banner");
+      const outlierText = document.getElementById("compare-outlier-text");
+      const outliers = (data.node_skews || []).filter(ns => ns.is_outlier);
+
+      if (outlierBanner && outlierText) {
+        if (outliers.length > 0) {
+          outlierBanner.style.display = "flex";
+          const desc = outliers.map(o => `<strong>[${this.escape(o.node)}]</strong> 峰值 ${o.peak_value}${data.unit}，偏斜超集群中位数 <strong>${o.skew_ratio}x</strong>`).join("；");
+          outlierText.innerHTML = `⚠️ <strong>检测到同侪离群偏斜：</strong>${desc}`;
+        } else {
+          outlierBanner.style.display = "none";
+        }
+      }
+
+      // 渲染图例
+      this.renderCompareLegend();
+      this.drawCompareChart();
+    } catch (e) {
+      console.error("多节点共图对比失败:", e);
+      if (statusBadge) {
+        statusBadge.className = "badge badge-danger";
+        statusBadge.innerText = "对齐失败";
+      }
+      alert("多节点共图对比失败: " + e.message);
+    }
+  },
+
+  onCompareMetricChange(val) {
+    this.galleryState.compareMetric = val;
+    this.loadAndRenderMultiNodeCompare();
+  },
+
+  switchCompareMode(mode) {
+    this.galleryState.compareMode = mode;
+    const btnOver = document.getElementById("btn-compare-mode-overlay");
+    const btnDelta = document.getElementById("btn-compare-mode-delta");
+    if (btnOver) btnOver.classList.toggle("active", mode === "overlay");
+    if (btnDelta) btnDelta.classList.toggle("active", mode === "delta");
+
+    this.renderCompareLegend();
+    this.drawCompareChart();
+  },
+
+  reloadCurrentCompare() {
+    this.loadAndRenderMultiNodeCompare();
+  },
+
+  renderCompareLegend() {
+    const legendContainer = document.getElementById("compare-legend-items");
+    if (!legendContainer || !this.galleryState.compareData) return;
+    legendContainer.innerHTML = "";
+
+    const data = this.galleryState.compareData;
+    const isDelta = this.galleryState.compareMode === "delta";
+    const seriesList = isDelta ? (data.delta_series || []) : (data.series || []);
+    const colors = this.galleryState.colorPalette;
+
+    seriesList.forEach((s, idx) => {
+      const color = colors[idx % colors.length];
+      const item = document.createElement("div");
+      item.style.cssText = "display: flex; align-items: center; gap: 5px; white-space: nowrap;";
+      item.innerHTML = `
+        <span style="display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: ${color};"></span>
+        <span style="color: #cbd5e1;">${this.escape(s.name)}</span>
+      `;
+      legendContainer.appendChild(item);
+    });
+
+    if (!isDelta && data.baseline_series) {
+      const baseItem = document.createElement("div");
+      baseItem.style.cssText = "display: flex; align-items: center; gap: 5px; white-space: nowrap;";
+      baseItem.innerHTML = `
+        <span style="display: inline-block; width: 12px; height: 0; border-top: 2px dashed #e879f9;"></span>
+        <span style="color: #e879f9; font-weight: 500;">[集群中位数基线]</span>
+      `;
+      legendContainer.appendChild(baseItem);
+    }
+  },
+
+  drawCompareChart() {
+    const canvas = document.getElementById("chart-compare-canvas");
+    const overlay = document.getElementById("chart-compare-overlay-canvas");
+    const container = document.getElementById("compare-canvas-wrapper");
+    if (!canvas || !container) return;
+
+    const ctx = canvas.getContext("2d");
+    const rect = container.getBoundingClientRect();
+    const w = Math.floor(rect.width);
+    const h = Math.floor(rect.height);
+    if (w <= 0 || h <= 0) return;
+
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = w * dpr;
+    canvas.height = h * dpr;
+    canvas.style.width = `${w}px`;
+    canvas.style.height = `${h}px`;
+
+    if (overlay) {
+      overlay.width = w * dpr;
+      overlay.height = h * dpr;
+      overlay.style.width = `${w}px`;
+      overlay.style.height = `${h}px`;
+    }
+
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.scale(dpr, dpr);
+    ctx.clearRect(0, 0, w, h);
+
+    const data = this.galleryState.compareData;
+    if (!data || !data.x_axis || !data.x_axis.data || data.x_axis.data.length === 0) {
+      ctx.fillStyle = "#64748b";
+      ctx.font = "14px sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("暂无有效时序对比数据", w / 2, h / 2);
+      this.galleryState.compareLayout = null;
+      return;
+    }
+
+    const padding = { top: 25, right: 35, bottom: 40, left: 60 };
+    const plotW = w - padding.left - padding.right;
+    const plotH = h - padding.top - padding.bottom;
+    if (plotW <= 10 || plotH <= 10) return;
+
+    const isDelta = this.galleryState.compareMode === "delta";
+    const seriesList = isDelta ? (data.delta_series || []) : (data.series || []);
+    const colors = this.galleryState.colorPalette;
+    const pointsCount = data.x_axis.data.length;
+
+    // 确定 Y 轴极值
+    let minY = isDelta ? 0 : 0;
+    let maxY = 0;
+
+    seriesList.forEach(s => {
+      (s.data || []).forEach(v => {
+        if (!isNaN(v)) {
+          if (v > maxY) maxY = v;
+          if (isDelta && v < minY) minY = v;
+        }
+      });
+    });
+
+    if (!isDelta && data.baseline_series) {
+      (data.baseline_series.data || []).forEach(v => {
+        if (!isNaN(v) && v > maxY) maxY = v;
+      });
+    }
+
+    if (maxY <= minY) maxY = minY + 10;
+    const yRange = (maxY - minY) * 1.15;
+    maxY = minY + yRange;
+
+    this.galleryState.compareLayout = {
+      w, h, dpr, padding, plotW, plotH, pointsCount, minY, maxY
+    };
+
+    // 1. 绘制网格线与 Y 轴刻度
+    const ySteps = 5;
+    ctx.font = "10px monospace";
+    ctx.textAlign = "right";
+    ctx.textBaseline = "middle";
+
+    for (let i = 0; i <= ySteps; i++) {
+      const ratio = i / ySteps;
+      const yVal = minY + (maxY - minY) * (1 - ratio);
+      const py = padding.top + plotH * ratio;
+
+      ctx.strokeStyle = (isDelta && Math.abs(yVal) < (maxY - minY) * 0.02)
+        ? "rgba(255, 255, 255, 0.4)"
+        : "rgba(255, 255, 255, 0.06)";
+      ctx.lineWidth = 1;
+      ctx.setLineDash(isDelta && Math.abs(yVal) < (maxY - minY) * 0.02 ? [4, 4] : []);
+      ctx.beginPath();
+      ctx.moveTo(padding.left, py);
+      ctx.lineTo(padding.left + plotW, py);
+      ctx.stroke();
+
+      ctx.fillStyle = "#64748b";
+      ctx.fillText(yVal.toFixed(1) + (data.unit ? " " + data.unit : ""), padding.left - 8, py);
+    }
+    ctx.setLineDash([]);
+
+    // 2. 绘制 X 轴时间标签
+    const xSteps = Math.min(8, pointsCount);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    ctx.fillStyle = "#64748b";
+    for (let i = 0; i < xSteps; i++) {
+      const idx = Math.floor((i / (xSteps - 1)) * (pointsCount - 1));
+      const px = padding.left + (idx / (pointsCount - 1)) * plotW;
+      const label = data.x_axis.data[idx] || "";
+      ctx.fillText(label, px, padding.top + plotH + 8);
+    }
+
+    const getYCoord = (val) => {
+      const r = (val - minY) / (maxY - minY);
+      return padding.top + plotH * (1 - r);
+    };
+
+    // 3. 绘制各节点曲线
+    seriesList.forEach((s, sIdx) => {
+      const color = colors[sIdx % colors.length];
+      const sData = s.data || [];
+      if (sData.length === 0) return;
+
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+
+      for (let i = 0; i < pointsCount; i++) {
+        const px = padding.left + (i / (pointsCount - 1)) * plotW;
+        const val = i < sData.length ? sData[i] : 0;
+        const py = getYCoord(val);
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+    });
+
+    // 4. 绘制集群基线中位数曲线 (仅在 Overlay 模式)
+    if (!isDelta && data.baseline_series && data.baseline_series.data) {
+      const baseData = data.baseline_series.data;
+      ctx.strokeStyle = "#e879f9";
+      ctx.lineWidth = 2.5;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      for (let i = 0; i < pointsCount; i++) {
+        const px = padding.left + (i / (pointsCount - 1)) * plotW;
+        const val = i < baseData.length ? baseData[i] : 0;
+        const py = getYCoord(val);
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+  },
+
+  bindCompareCanvasEvents() {
+    const overlay = document.getElementById("chart-compare-overlay-canvas");
+    if (!overlay || overlay._hasCompareEvents) return;
+    overlay._hasCompareEvents = true;
+
+    overlay.addEventListener("mousemove", (e) => this.onCompareMouseMove(e));
+    overlay.addEventListener("mouseleave", () => this.onCompareMouseLeave());
+  },
+
+  onCompareMouseMove(e) {
+    const layout = this.galleryState.compareLayout;
+    const overlay = document.getElementById("chart-compare-overlay-canvas");
+    const tooltip = document.getElementById("chart-compare-tooltip");
+    if (!layout || !overlay || !tooltip || !this.galleryState.compareData) return;
+
+    const rect = overlay.getBoundingClientRect();
+    const mouseX = e.clientX - rect.left;
+    const mouseY = e.clientY - rect.top;
+
+    if (mouseX < layout.padding.left || mouseX > layout.padding.left + layout.plotW ||
+        mouseY < layout.padding.top || mouseY > layout.padding.top + layout.plotH) {
+      this.onCompareMouseLeave();
+      return;
+    }
+
+    const ratio = (mouseX - layout.padding.left) / layout.plotW;
+    const ptIdx = Math.round(ratio * (layout.pointsCount - 1));
+    if (ptIdx < 0 || ptIdx >= layout.pointsCount) return;
+
+    this.galleryState.hoverIndex = ptIdx;
+
+    // 绘制十字参考线
+    const ctx = overlay.getContext("2d");
+    const w = layout.w;
+    const h = layout.h;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.scale(layout.dpr, layout.dpr);
+    ctx.clearRect(0, 0, w, h);
+
+    const crossX = layout.padding.left + (ptIdx / (layout.pointsCount - 1)) * layout.plotW;
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.4)";
+    ctx.lineWidth = 1;
+    ctx.setLineDash([3, 3]);
+    ctx.beginPath();
+    ctx.moveTo(crossX, layout.padding.top);
+    ctx.lineTo(crossX, layout.padding.top + layout.plotH);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // 渲染悬浮提示 Tooltip
+    const data = this.galleryState.compareData;
+    const isDelta = this.galleryState.compareMode === "delta";
+    const seriesList = isDelta ? (data.delta_series || []) : (data.series || []);
+    const timeLabel = data.x_axis.data[ptIdx] || "";
+    const colors = this.galleryState.colorPalette;
+
+    // 排序各节点数值
+    const rows = seriesList.map((s, idx) => {
+      const val = (s.data && ptIdx < s.data.length) ? s.data[ptIdx] : 0;
+      const nodeName = s.Tags ? s.Tags.node : s.name;
+      const file = s.Tags ? s.Tags.file : "";
+      const lineNo = (s.LineNumbers && ptIdx < s.LineNumbers.length) ? s.LineNumbers[ptIdx] : 1;
+      return {
+        name: s.name,
+        node: nodeName,
+        val,
+        color: colors[idx % colors.length],
+        file,
+        lineNo
+      };
+    }).sort((a, b) => b.val - a.val);
+
+    const baseVal = (!isDelta && data.baseline_series && ptIdx < data.baseline_series.data.length)
+      ? data.baseline_series.data[ptIdx]
+      : null;
+
+    let rowsHtml = rows.map(r => `
+      <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 4px 0;">
+        <div style="display: flex; align-items: center; gap: 6px; min-width: 0;">
+          <span style="display: inline-block; width: 8px; height: 8px; border-radius: 2px; background: ${r.color}; flex-shrink: 0;"></span>
+          <span style="color: #cbd5e1; font-weight: 500; font-size: 11px;">[${this.escape(r.node)}]</span>
+        </div>
+        <div style="display: flex; align-items: center; gap: 6px;">
+          <strong style="color: #f8fafc; font-family: monospace;">${r.val.toFixed(2)}${data.unit || ""}</strong>
+          ${r.file ? `<button type="button" class="btn btn-secondary btn-xs" style="padding: 1px 4px; font-size: 10px;" onclick="app.openViewerAndJump('${this.galleryState.archiveID}', '${this.escape(r.file)}', ${r.lineNo})" title="直达原始日志第 ${r.lineNo} 行">📄</button>` : ''}
+        </div>
+      </div>
+    `).join("");
+
+    if (baseVal !== null) {
+      rowsHtml += `
+        <div style="margin-top: 6px; padding-top: 6px; border-top: 1px dashed rgba(255,255,255,0.15); display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: #e879f9;">
+          <span>🟣 集群中位数基线:</span>
+          <strong style="font-family: monospace;">${baseVal.toFixed(2)}${data.unit || ""}</strong>
+        </div>
+      `;
+    }
+
+    tooltip.innerHTML = `
+      <div style="border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 4px; margin-bottom: 6px; font-weight: 600; color: #38bdf8;">
+        ⏱ ${timeLabel}
+      </div>
+      <div style="display: flex; flex-direction: column;">
+        ${rowsHtml}
+      </div>
+    `;
+
+    tooltip.style.display = "block";
+    let ttX = mouseX + 16;
+    let ttY = mouseY + 16;
+    if (ttX + 280 > w) ttX = mouseX - 290;
+    if (ttY + 220 > h) ttY = mouseY - 230;
+    tooltip.style.left = `${Math.max(10, ttX)}px`;
+    tooltip.style.top = `${Math.max(10, ttY)}px`;
+  },
+
+  onCompareMouseLeave() {
+    this.galleryState.hoverIndex = -1;
+    const overlay = document.getElementById("chart-compare-overlay-canvas");
+    const tooltip = document.getElementById("chart-compare-tooltip");
+    if (overlay) {
+      const ctx = overlay.getContext("2d");
+      ctx.clearRect(0, 0, overlay.width, overlay.height);
+    }
+    if (tooltip) {
+      tooltip.style.display = "none";
+    }
+  },
+
   });
 })();
+

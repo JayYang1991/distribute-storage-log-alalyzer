@@ -1527,6 +1527,96 @@ type ChartDataResponse struct {
 	FilteredDeviceCount  int                  `json:"filtered_device_count,omitempty"`  // 本次过滤掉的设备/对象数量
 }
 
+// AvailableChartItem 归档包中嗅探识别到的单个可用图表项
+type AvailableChartItem struct {
+	FileRelativePath  string   `json:"file_relative_path"`  // 归档内相对路径，如 "storage-node-01/var/log/iostat.log"
+	FileName          string   `json:"file_name"`           // 文件名，如 "iostat.log"
+	FileSize          int64    `json:"file_size"`           // 文件字节大小
+	FileSizeFormatted string   `json:"file_size_formatted"`  // 人类可读大小，如 "42.5 MB"
+	HostOrNode        string   `json:"host_or_node"`        // 推断出的主机或节点名，如 "storage-node-01"
+	RuleID            string   `json:"rule_id"`             // 匹配命中的图表解析规则ID
+	RuleName          string   `json:"rule_name"`           // 规则显示名称
+	Category          string   `json:"category"`            // 指标分类: "disk" | "cpu" | "memory" | "network" | "interrupts" | "perf" | "pump" | "custom"
+	CategoryLabel     string   `json:"category_label"`      // 分类标签: "磁盘 I/O" | "CPU 与负载" 等
+	CategoryIcon      string   `json:"category_icon"`       // 图标，如 "💽", "⚡", "🧠", "🌐", "🔀", "🔥", "📊"
+	Interpreter       string   `json:"interpreter"`         // 解释器 ("native:iostat" 等)
+	ViewMode          string   `json:"view_mode"`           // 建议视图 ("line" | "heatmap" | "flamegraph")
+	Description       string   `json:"description"`        // 规则描述
+	MetricTags        []string `json:"metric_tags"`         // 典型指标标签预览
+}
+
+// ChartCategoryCount 分类统计元数据
+type ChartCategoryCount struct {
+	Key   string `json:"key"`   // "disk", "cpu", etc.
+	Label string `json:"label"` // "磁盘 I/O"
+	Icon  string `json:"icon"`  // "💽"
+	Count int    `json:"count"`
+}
+
+// ChartFamily 相同图表类型在多节点间的聚类家族定义 (支持按图表分类展示不同节点)
+type ChartFamily struct {
+	FamilyID       string               `json:"family_id"`       // 家族唯一代号，如 "family_chart_script_iostat_default"
+	RuleID         string               `json:"rule_id"`         // 对应规则ID
+	RuleName       string               `json:"rule_name"`       // 规则名称
+	Category       string               `json:"category"`        // 分类代码
+	CategoryLabel  string               `json:"category_label"`  // 分类标签
+	CategoryIcon   string               `json:"category_icon"`   // 分类图标
+	ViewMode       string               `json:"view_mode"`       // "line" | "heatmap" | "flamegraph"
+	SupportedModes []string             `json:"supported_modes"` // ["overlay", "delta"]
+	MetricOptions  []string             `json:"metric_options"`  // 适合对比的核心指标清单
+	NodeCount      int                  `json:"node_count"`      // 覆盖节点数
+	NodeItems      []AvailableChartItem `json:"node_items"`      // 各节点对应的文件条目
+}
+
+// AvailableChartsResponse 归档包可用图表发现清单完整响应载荷
+type AvailableChartsResponse struct {
+	ArchiveID   string               `json:"archive_id"`
+	ArchiveName string               `json:"archive_name"`
+	TotalCharts int                  `json:"total_charts"`
+	Categories  []ChartCategoryCount `json:"categories"`
+	Nodes       []string             `json:"nodes"`
+	Families    []ChartFamily        `json:"families"`
+	Charts      []AvailableChartItem `json:"charts"`
+}
+
+// ChartCompareRequest 多节点共图对比请求载荷
+type ChartCompareRequest struct {
+	ArchiveID    string   `json:"archive_id"`
+	RuleID       string   `json:"rule_id"`
+	FilePaths    []string `json:"file_paths"`
+	Nodes        []string `json:"nodes,omitempty"`
+	Metric       string   `json:"metric"`
+	TargetDevice string   `json:"target_device,omitempty"`
+	StartTime    string   `json:"start_time,omitempty"`
+	EndTime      string   `json:"end_time,omitempty"`
+	MaxPoints    int      `json:"max_points,omitempty"`
+	CompareMode  string   `json:"compare_mode,omitempty"` // "overlay" | "delta"
+}
+
+// NodeComparisonSkew 记录各节点在对比周期内的离群偏斜度统计
+type NodeComparisonSkew struct {
+	Node      string  `json:"node"`
+	PeakValue float64 `json:"peak_value"`
+	AvgValue  float64 `json:"avg_value"`
+	SkewRatio float64 `json:"skew_ratio"`
+	IsOutlier bool    `json:"is_outlier"`
+	SlowScore float64 `json:"slow_score"`
+}
+
+// MultiNodeChartResponse 多节点共图对比响应数据载荷
+type MultiNodeChartResponse struct {
+	Title            string               `json:"title"`
+	Metric           string               `json:"metric"`
+	Unit             string               `json:"unit"`
+	XAxis            ChartXAxis           `json:"x_axis"`
+	Series           []ChartSeries        `json:"series"`
+	BaselineSeries   *ChartSeries         `json:"baseline_series,omitempty"`
+	DeltaSeries      []ChartSeries        `json:"delta_series,omitempty"`
+	NodeSkews        []NodeComparisonSkew `json:"node_skews"`
+	AvailableMetrics []string             `json:"available_metrics"`
+	Downsampled      bool                 `json:"downsampled"`
+}
+
 // SuggestedAction AI 建议的可执行专家处置行动
 type SuggestedAction struct {
 	Title       string `json:"title"`                 // 行动标题，如 "排查从节点磁盘队列"

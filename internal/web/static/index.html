@@ -3982,6 +3982,132 @@
     </div>
   </div>
 
+  <!-- 模态框 13-C: 归档包图表全景工作台与多节点共图对比 -->
+  <div class="modal-overlay" id="modal-archive-charts-gallery" style="z-index: 10009;">
+    <div class="modal-content" style="max-width: 1280px; width: 96vw; height: 90vh; display: flex; flex-direction: column;">
+      <!-- 模态框 Header -->
+      <div class="modal-header" style="flex-shrink: 0; user-select: none; cursor: pointer;" ondblclick="app.toggleGalleryMaximize()" title="双击标题栏切换最大化">
+        <div style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; gap: 10px; min-width: 0;">
+          <h3 class="modal-title" style="margin: 0; font-size: 16px; display: inline-flex; align-items: center; gap: 6px;">
+            <span>📈</span> <span>日志归档图表全景工作台</span>
+          </h3>
+          <span id="gallery-archive-name-badge" class="badge badge-info" style="font-size: 12px; max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"></span>
+          <span id="gallery-total-count-badge" class="badge badge-success" style="font-size: 11px;">0 个图表</span>
+          <span id="gallery-nodes-count-badge" class="badge badge-primary" style="font-size: 11px;">0 个节点</span>
+        </div>
+        <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;">
+          <div class="btn-group" style="display: inline-flex; border-radius: var(--radius-sm); overflow: hidden; border: 1px solid var(--border-color);">
+            <button type="button" id="btn-gallery-view-families" class="btn btn-secondary btn-xs active" onclick="app.switchGalleryActiveView('families')" style="padding: 4px 10px;">⊞ 图表分类与节点</button>
+            <button type="button" id="btn-gallery-view-compare" class="btn btn-secondary btn-xs" onclick="app.switchGalleryActiveView('compare')" style="padding: 4px 10px;">🔥 跨节点共图对比</button>
+          </div>
+          <button type="button" class="btn-modal-action" id="btn-gallery-maximize" onclick="event.stopPropagation(); app.toggleGalleryMaximize()" title="最大化/还原窗口">
+            <span id="icon-gallery-maximize">⛶</span>
+          </button>
+          <button class="modal-close" onclick="app.closeModal('modal-archive-charts-gallery')">&times;</button>
+        </div>
+      </div>
+
+      <!-- 模态框 Body -->
+      <div class="modal-body" style="flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 12px 18px; gap: 10px; overflow: hidden;">
+        <!-- 顶栏双轴过滤工具条 -->
+        <div style="flex-shrink: 0; display: flex; flex-direction: column; gap: 8px; background: rgba(15, 23, 42, 0.6); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 8px 12px;">
+          <!-- 维度 A: 图表分类 Pills -->
+          <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <span style="font-size: 12px; color: var(--text-dim); font-weight: 500; flex-shrink: 0;">图表分类:</span>
+            <div id="gallery-category-pills" style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+              <!-- 动态渲染分类 Pills -->
+            </div>
+          </div>
+          <!-- 维度 B: 主机节点过滤 + 关键词搜索 -->
+          <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; border-top: 1px solid rgba(255,255,255,0.06); padding-top: 6px;">
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+              <span style="font-size: 12px; color: var(--text-dim); font-weight: 500; flex-shrink: 0;">主机节点:</span>
+              <div id="gallery-node-tags" style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                <!-- 动态渲染节点筛选 Tags -->
+              </div>
+            </div>
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <input type="text" id="gallery-search-input" class="form-control form-control-sm" placeholder="🔍 搜索图表/指标/文件..." style="width: 200px;" oninput="app.onGallerySearchInput(event)">
+              <button class="btn btn-secondary btn-xs" onclick="app.clearGalleryFilters()" title="清空所有分类与筛选条件">清空筛选</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 视图 1: 图表家族与节点卡片流 (Families View) -->
+        <div id="gallery-view-families" style="flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px;">
+          <div id="gallery-families-container" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 14px; padding-bottom: 12px;">
+            <!-- 动态渲染图表家族卡片 -->
+          </div>
+          <div id="gallery-empty-tip" style="display: none; text-align: center; color: var(--text-dim); padding: 40px;">
+            未找到匹配当前筛选条件的图表，请尝试清空筛选
+          </div>
+        </div>
+
+        <!-- 视图 2: 跨节点共图对比工作台 (Compare View) -->
+        <div id="gallery-view-compare" style="display: none; flex: 1; min-height: 0; flex-direction: column; gap: 10px; overflow: hidden;">
+          <!-- 对比控制顶栏 -->
+          <div style="flex-shrink: 0; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; background: rgba(30, 41, 59, 0.7); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 6px 12px;">
+            <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+              <button type="button" class="btn btn-secondary btn-xs" onclick="app.switchGalleryActiveView('families')">◀ 返回图表列表</button>
+              <span id="compare-family-title" style="font-weight: 600; font-size: 13px; color: var(--primary);">未选定对比</span>
+              <!-- 聚焦指标选择 -->
+              <div style="display: flex; align-items: center; gap: 4px;">
+                <span style="font-size: 11px; color: var(--text-dim);">对比指标:</span>
+                <select id="compare-metric-select" class="form-control form-control-sm" style="width: auto; padding: 2px 8px; font-size: 12px;" onchange="app.onCompareMetricChange(this.value)">
+                  <!-- 动态指标选项 -->
+                </select>
+              </div>
+              <!-- 对比模式切换 -->
+              <div class="btn-group" style="display: inline-flex; border-radius: var(--radius-sm); overflow: hidden; border: 1px solid var(--border-color);">
+                <button type="button" id="btn-compare-mode-overlay" class="btn btn-secondary btn-xs active" onclick="app.switchCompareMode('overlay')">📈 多曲线叠图 (Overlay)</button>
+                <button type="button" id="btn-compare-mode-delta" class="btn btn-secondary btn-xs" onclick="app.switchCompareMode('delta')">Δ 相对基线偏差 (Delta)</button>
+              </div>
+            </div>
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <span id="compare-status-badge" class="badge badge-info" style="font-size: 11px;">对齐就绪</span>
+              <button type="button" class="btn btn-secondary btn-xs" onclick="app.reloadCurrentCompare()" title="刷新当前共图对比">🔄 刷新</button>
+            </div>
+          </div>
+
+          <!-- 离群偏斜异常警示条 (Outlier Skew Alert Banner) -->
+          <div id="compare-outlier-banner" style="display: none; flex-shrink: 0; background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(239, 68, 68, 0.4); border-radius: var(--radius-sm); padding: 6px 12px; font-size: 12px; color: #fca5a5; display: flex; align-items: center; justify-content: space-between;">
+            <span id="compare-outlier-text"></span>
+            <span class="badge badge-danger" style="font-size: 10px;">木桶短板告警</span>
+          </div>
+
+          <!-- Canvas 绘图主视口与悬浮层 -->
+          <div id="compare-canvas-wrapper" style="flex: 1; min-height: 0; position: relative; background: #0b1120; border: 1px solid var(--border-color); border-radius: var(--radius-sm); overflow: hidden;">
+            <canvas id="chart-compare-canvas" style="position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block;"></canvas>
+            <canvas id="chart-compare-overlay-canvas" style="position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; cursor: crosshair;"></canvas>
+
+            <!-- 悬浮数据卡片 (Tooltip) -->
+            <div id="chart-compare-tooltip" style="position: absolute; display: none; background: rgba(15, 23, 42, 0.95); border: 1px solid rgba(99, 102, 241, 0.5); border-radius: var(--radius-sm); padding: 8px 12px; pointer-events: auto; z-index: 100; box-shadow: 0 10px 25px rgba(0,0,0,0.7); max-width: 380px; font-size: 12px;">
+              <!-- 动态呈现对比节点数值、基线与日志穿透链接 -->
+            </div>
+          </div>
+
+          <!-- 底部图例与节点统计栏 -->
+          <div id="compare-legend-bar" style="flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--text-dim); overflow-x: auto; padding: 4px 6px;">
+            <div id="compare-legend-items" style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+              <!-- 动态图例项 -->
+            </div>
+            <div style="flex-shrink: 0;">
+              <span>💡 提示：悬浮数据点可查看多节点数值对比与基线偏斜，点击「📄」可穿透直达目标节点日志物理行</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 模态框 Footer -->
+      <div class="modal-footer" style="flex-shrink: 0; padding: 10px 18px; border-top: 1px solid var(--border-color); display: flex; justify-content: space-between; align-items: center;">
+        <span style="font-size: 12px; color: var(--text-dim);">支持跨机多节点时序秒级对齐与同侪偏斜分析 (Peer Skew Detection)</span>
+        <div style="display: flex; gap: 8px; align-items: center;">
+          <button type="button" class="btn btn-primary btn-sm" onclick="app.closeModal('modal-archive-charts-gallery')">关闭</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- 模态框 13-B: PUMP 点位聚类分组就地微调面板 -->
   <div class="modal-overlay" id="modal-chart-pump-adjust">
     <div class="modal-content" style="max-width: 680px; width: 90vw; max-height: 85vh; display: flex; flex-direction: column;">

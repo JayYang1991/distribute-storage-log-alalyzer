@@ -163,6 +163,7 @@
             <td>${statusBadge}</td>
             <td>
               ${isReady ? `
+                <button class="btn btn-warning btn-sm" onclick="app.openArchiveChartsGallery('${a.id}')" title="一览该日志包支持的所有系统时序与火焰图表，支持多节点跨机共图对比">📈 图表全景</button>
                 <button class="btn btn-secondary btn-sm" onclick="app.viewFiles('${a.id}')">📁 浏览</button>
                 <button class="btn btn-secondary btn-sm" onclick="app.viewFiles('${a.id}', '__search__')" title="打开该日志包的全包检索与时序分析">🔍 检索</button>
                 ${reportBtn}
@@ -220,6 +221,7 @@
             <td>${new Date(a.upload_time).toLocaleString()}</td>
             <td>
               ${isReady ? `
+                <button class="btn btn-warning btn-sm" onclick="app.openArchiveChartsGallery('${a.id}')" title="一览该日志包支持的所有系统时序与火焰图表，支持多节点跨机共图对比">📈 图表全景</button>
                 <button class="btn btn-secondary btn-sm" onclick="app.viewFiles('${a.id}')">📁 浏览</button>
                 <button class="btn btn-secondary btn-sm" onclick="app.viewFiles('${a.id}', '__search__')" title="打开该日志包的全包检索与时序分析">🔍 检索</button>
                 ${reportBtn}
