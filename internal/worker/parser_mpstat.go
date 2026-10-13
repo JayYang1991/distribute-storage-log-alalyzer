@@ -1263,9 +1263,9 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 	resp = FinalizeChartResponse(resp, "mpstat", numWorkers, maxPoints)
 	if heatmapData != nil {
 		if resp.Downsampled {
-			resp.Resolution = fmt.Sprintf("Go原生 mpstat 引擎 (多核并行 %d核并发, 128核热力图 %d桶, 极值降采样 %d点)", numWorkers, len(heatmapData.Timestamps), len(resp.XAxis.Data))
+			resp.Resolution = fmt.Sprintf("Go原生 mpstat 引擎 (多核并行 %d核并发, %d核热力图 %d桶, 极值降采样 %d点)", numWorkers, len(pureCores), len(heatmapData.Timestamps), len(resp.XAxis.Data))
 		} else if rawTotal > 0 {
-			resp.Resolution = fmt.Sprintf("Go原生 mpstat 引擎 (多核并行 %d核并发, 128核热力图 %d桶, 高精原始 %d点)", numWorkers, len(heatmapData.Timestamps), rawTotal)
+			resp.Resolution = fmt.Sprintf("Go原生 mpstat 引擎 (多核并行 %d核并发, %d核热力图 %d桶, 高精原始 %d点)", numWorkers, len(pureCores), len(heatmapData.Timestamps), rawTotal)
 		}
 	}
 

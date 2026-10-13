@@ -902,8 +902,14 @@ print(json.dumps(result))
     let list = data.series.slice();
     const isDrilldown = !!this.activeChartState.coreDrilldown;
     const curGroup = this.activeChartState.currentGroup || "__all__";
-    if (!isDrilldown && curGroup !== "__all__") {
-      list = list.filter(s => (s.group || s.Group || "") === curGroup);
+    const isAllGroup = curGroup === "__all__" || curGroup === "all" || curGroup.includes("全部");
+    if (!isDrilldown && !isAllGroup) {
+      const cleanCur = curGroup.replace(/^[🔥🌟📁📦]\s*/, "").trim();
+      list = list.filter(s => {
+        const sg = (s.group || s.Group || "").trim();
+        const cleanSg = sg.replace(/^[🔥🌟📁📦]\s*/, "").trim();
+        return sg === curGroup || cleanSg === cleanCur || sg === cleanCur;
+      });
     }
     return list;
   },
@@ -916,10 +922,16 @@ print(json.dumps(result))
     const isDrilldown = !!this.activeChartState.coreDrilldown;
     const curGroup = this.activeChartState.currentGroup || "__all__";
     const kw = (this.activeChartState.searchKeyword || "").trim().toLowerCase();
+    const isAllGroup = curGroup === "__all__" || curGroup === "all" || curGroup.includes("全部");
 
-    // 1. 按分组过滤 (量纲隔离) - 单核下钻时展示该单核全部指标，不进行单组过滤
-    if (!isDrilldown && curGroup !== "__all__") {
-      list = list.filter(s => (s.group || s.Group || "") === curGroup);
+    // 1. 按分组过滤 (量纲隔离) - 单核下钻时或全部点位组时展示全部指标，不进行单组过滤
+    if (!isDrilldown && !isAllGroup) {
+      const cleanCur = curGroup.replace(/^[🔥🌟📁📦]\s*/, "").trim();
+      list = list.filter(s => {
+        const sg = (s.group || s.Group || "").trim();
+        const cleanSg = sg.replace(/^[🔥🌟📁📦]\s*/, "").trim();
+        return sg === curGroup || cleanSg === cleanCur || sg === cleanCur;
+      });
     }
 
     // 2. 按搜索词模糊过滤 (匹配设备名称 target、全名 name 或 metric)
@@ -1203,6 +1215,20 @@ print(json.dumps(result))
     }
 
     // 若当前是热力图模式 (或该分组建议为 heatmap)，自动映射切换热力图指标透视维度
+    const isPump = (this.activeChartData?.matched_file && this.activeChartData.matched_file.includes("pump")) ||
+                   (this.activeChartData?.script_rule_id && this.activeChartData.script_rule_id.includes("pump"));
+    if (isPump) {
+      const isAllGroup = groupName === "__all__" || groupName === "all" || groupName.includes("全部");
+      // 全部点位时默认热力图全景，特定业务分组默认折线图呈现
+      this.activeChartState.viewMode = isAllGroup ? "heatmap" : "line";
+      this.updateChartControls();
+      this.renderChartSeriesSelector();
+      this.renderChartLegends();
+      this.renderChartAnomalies();
+      this.drawChart();
+      return;
+    }
+
     if (this.activeChartState.viewMode === "heatmap" || (this.activeChartData?.heatmap && !this.activeChartState.coreDrilldown)) {
       const dimMap = {
         "CPU综合利用率": "util",
@@ -1469,6 +1495,10 @@ print(json.dumps(result))
         }
       }
       const isHeatmap = (state.viewMode === "heatmap");
+      const isPump = (data.matched_file && data.matched_file.includes("pump")) ||
+                     (state.ruleID && state.ruleID.includes("pump")) ||
+                     (data.groups && data.groups.some(g => g.is_user_defined));
+
       if (groupTabsBar) {
         // 单盘/单核下钻模式下，或单分组时隐藏顶层分组药丸栏；在多维度热力图时展示分组药丸供用户切换透视维度！
         groupTabsBar.style.display = (state.coreDrilldown || !data.groups || data.groups.length <= 1) ? "none" : "flex";
@@ -1479,8 +1509,19 @@ print(json.dumps(result))
       }
       const searchSelect = document.getElementById("chart-series-searchable-select");
       if (searchSelect && searchSelect.parentElement) {
-        // 热力图全景模式下隐藏单系列下拉选择器（热力图通过设备搜索框过滤），折线图与下钻模式下展示
-        searchSelect.parentElement.style.display = isHeatmap ? "none" : "flex";
+        // PUMP 性能打点下无论热力图还是折线图均展示下拉选择器；mpstat/iostat 仅折线图下展示
+        searchSelect.parentElement.style.display = (isHeatmap && !isPump) ? "none" : "flex";
+      }
+
+      const chartSearchInp = document.getElementById("chart-search-input");
+      if (chartSearchInp) {
+        if (isPump) {
+          chartSearchInp.placeholder = "🔍 搜索点位名 (如 OSD, lat)...";
+        } else if (isDiskMode) {
+          chartSearchInp.placeholder = "🔍 搜索磁盘 (如 sda, nvme)...";
+        } else {
+          chartSearchInp.placeholder = "🔍 搜索设备 (如 cpu0, sda)...";
+        }
       }
 
       // 控制视图切换器、全核/全盘概览带、色阶图例、指标透视栏与分批控制条
@@ -1489,6 +1530,35 @@ print(json.dumps(result))
       if (quantilesTitle) {
         quantilesTitle.innerText = isDiskMode ? "全盘负载概览带:" : "全核负载概览带:";
       }
+      const qAvgLabel = document.getElementById("chart-heatmap-quantiles-avg-label");
+      if (qAvgLabel) {
+        qAvgLabel.innerText = isDiskMode ? "Avg 全盘均值" : "Avg 全核均值";
+      }
+      const qDispLabel = document.getElementById("chart-heatmap-quantiles-dispersion-label");
+      if (qDispLabel) {
+        qDispLabel.innerText = isDiskMode ? "Min~Max 磁盘离散区" : "Min~Max 核心离散区";
+      }
+      const batchTitle = document.getElementById("chart-batch-bar-title");
+      if (batchTitle) {
+        batchTitle.innerText = isDiskMode ? "📦 磁盘分批:" : "📦 核心分批:";
+      }
+      const sortTitle = document.getElementById("chart-sort-bar-title");
+      if (sortTitle) {
+        sortTitle.innerText = isDiskMode ? "📶 磁盘排序:" : "📶 核心排序:";
+      }
+
+      const totalCores = (data.heatmap && data.heatmap.cores) ? data.heatmap.cores.length : 0;
+      const sortSelect = document.getElementById("chart-core-sort-select");
+      if (sortSelect && sortSelect.options && sortSelect.options.length > 0) {
+        if (isDiskMode) {
+          sortSelect.options[0].text = "默认物理序号 (设备自然序)";
+        } else {
+          sortSelect.options[0].text = totalCores > 0 
+            ? `默认物理序号 (cpu0 ~ cpu${totalCores - 1})` 
+            : "默认物理序号";
+        }
+      }
+
       const heatmapLegend = document.getElementById("chart-heatmap-legend-bar");
       const metricDimGroup = document.getElementById("chart-metric-dimension-group");
       const batchBar = document.getElementById("chart-heatmap-batch-bar");
@@ -1498,7 +1568,8 @@ print(json.dumps(result))
       const btnHeatmap = document.getElementById("btn-view-heatmap");
       const btnLine = document.getElementById("btn-view-line");
       if (btnHeatmap) {
-        btnHeatmap.innerText = isDiskMode ? "🔥 全盘热力图" : "🔥 128核热力图";
+        btnHeatmap.innerText = isDiskMode ? "🔥 全盘热力图" : (isPump ? "🔥 全点位热力图" : (totalCores > 0 ? `🔥 ${totalCores}核热力图` : "🔥 多核热力图"));
+        btnHeatmap.title = isDiskMode ? "切换至全盘时序热力图" : (isPump ? "切换至全点位时序热力图" : (totalCores > 0 ? `切换至 ${totalCores} 核时序热力图` : "切换至时序热力图"));
       }
 
       const hasHeatmap = !!(data.heatmap && data.heatmap.cores && data.heatmap.cores.length > 0);
@@ -1508,12 +1579,17 @@ print(json.dumps(result))
           if (quantilesWrap) quantilesWrap.style.display = "block";
           if (heatmapLegend) heatmapLegend.style.display = "flex";
           if (metricDimGroup) {
-            metricDimGroup.style.display = "flex";
+            metricDimGroup.style.display = isPump ? "none" : "flex";
             const curDim = state.metricDimension || "util";
             this.updateMetricDimButtons(curDim);
           }
-          if (batchBar) batchBar.style.display = "flex";
-          this.renderCoreBatchPills();
+          if (batchBar) {
+            // PUMP 性能打点分析中取消分批药丸，由业务/聚类分组完全代替
+            batchBar.style.display = isPump ? "none" : "flex";
+          }
+          if (!isPump) {
+            this.renderCoreBatchPills();
+          }
           if (insightsPanel && state.isInsightsOpen) {
             insightsPanel.style.display = "block";
             this.renderTopInsightsPanel();
@@ -1852,6 +1928,21 @@ print(json.dumps(result))
       indices.sort((a, b) => a - b);
     }
 
+    // 3. 点位/设备精确过滤与模糊检索 (支持指定点位与搜索词)
+    const selSeries = this.activeChartState.selectedSeries;
+    const kw = (this.activeChartState.searchKeyword || "").trim().toLowerCase();
+    if (selSeries && selSeries !== "__all__") {
+      indices = indices.filter(idx => {
+        const cName = heatmap.cores ? heatmap.cores[idx] : "";
+        return cName === selSeries;
+      });
+    } else if (kw) {
+      indices = indices.filter(idx => {
+        const cName = (heatmap.cores ? heatmap.cores[idx] : "").toLowerCase();
+        return cName.includes(kw);
+      });
+    }
+
     return indices;
   },
 
@@ -2053,9 +2144,12 @@ print(json.dumps(result))
     const visibleSeries = this.getVisibleSeries();
     const currentVal = this.activeChartState.selectedSeries || "__all__";
     const isDrilldown = !!this.activeChartState.coreDrilldown;
+    const isPump = (this.activeChartData?.matched_file && this.activeChartData.matched_file.includes("pump")) ||
+                   (this.activeChartData?.script_rule_id && this.activeChartData.script_rule_id.includes("pump"));
+    const entityUnit = isPump ? "点位" : "指标";
     const allLabel = isDrilldown 
-      ? `展示${this.activeChartState.coreDrilldown || "单核"}全部指标 (${groupSeries.length})` 
-      : `展示当前组全部指标 (${groupSeries.length})`;
+      ? `展示${this.activeChartState.coreDrilldown || "单核"}全部${entityUnit} (${groupSeries.length})` 
+      : `展示当前组全部${entityUnit} (${groupSeries.length})`;
 
     // 1. 同步兜底隐藏的 select 元素
     if (sel) {
@@ -2074,7 +2168,7 @@ print(json.dumps(result))
     if (triggerText) {
       if (currentVal === "__all__") {
         if (this.activeChartState.isTop5Focus) {
-          triggerText.innerText = `聚焦 Top 5 峰值指标 (${visibleSeries.length}/${groupSeries.length})`;
+          triggerText.innerText = `聚焦 Top 5 峰值${entityUnit} (${visibleSeries.length}/${groupSeries.length})`;
         } else {
           triggerText.innerText = allLabel;
         }
@@ -2097,6 +2191,13 @@ print(json.dumps(result))
     const searchInput = document.getElementById("chart-series-search-input");
     const kw = searchInput ? (searchInput.value || "").trim().toLowerCase() : "";
     const isDrilldown = !!this.activeChartState.coreDrilldown;
+    const isPump = (this.activeChartData?.matched_file && this.activeChartData.matched_file.includes("pump")) ||
+                   (this.activeChartData?.script_rule_id && this.activeChartData.script_rule_id.includes("pump"));
+    const entityUnit = isPump ? "点位" : "指标";
+
+    if (searchInput) {
+      searchInput.placeholder = isPump ? "输入点位名称快速过滤..." : "输入名称或设备快速过滤...";
+    }
 
     // 过滤选项
     let filtered = groupSeries;
@@ -2109,13 +2210,13 @@ print(json.dumps(result))
       });
     }
 
-    // “展示全部指标”选项
-    if (!kw || "展示当前组全部指标".includes(kw) || "展示全部指标".includes(kw) || "全部".includes(kw) || "all".includes(kw)) {
+    // “展示全部指标/点位”选项
+    if (!kw || "展示当前组全部指标".includes(kw) || "展示当前组全部点位".includes(kw) || "展示全部指标".includes(kw) || "展示全部点位".includes(kw) || "全部".includes(kw) || "all".includes(kw)) {
       const allItem = document.createElement("div");
       allItem.className = `chart-select-option ${currentVal === "__all__" ? "selected" : ""}`;
       allItem.onclick = () => this.selectChartSeries("__all__");
       allItem.innerHTML = `
-        <span style="font-weight: 500;">${isDrilldown ? `展示${this.activeChartState.coreDrilldown || "单核"}全部指标` : "展示当前组全部指标"}</span>
+        <span style="font-weight: 500;">${isDrilldown ? `展示${this.activeChartState.coreDrilldown || "单核"}全部${entityUnit}` : `展示当前组全部${entityUnit}`}</span>
         <span style="font-size: 11px; color: var(--text-dim);">${groupSeries.length} 个</span>
       `;
       listEl.appendChild(allItem);
@@ -2124,7 +2225,7 @@ print(json.dumps(result))
     if (filtered.length === 0) {
       const emptyItem = document.createElement("div");
       emptyItem.className = "chart-select-option-empty";
-      emptyItem.innerText = `未找到匹配 "${kw}" 的设备或系列`;
+      emptyItem.innerText = `未找到匹配 "${kw}" 的${isPump ? "打点点位" : "设备或系列"}`;
       listEl.appendChild(emptyItem);
       return;
     }
@@ -2202,12 +2303,15 @@ print(json.dumps(result))
     const triggerText = document.getElementById("chart-series-trigger-text");
     const groupSeries = this.getGroupAllSeries();
     const visibleSeries = this.getVisibleSeries();
+    const isPump = (this.activeChartData?.matched_file && this.activeChartData.matched_file.includes("pump")) ||
+                   (this.activeChartData?.script_rule_id && this.activeChartData.script_rule_id.includes("pump"));
+    const entityUnit = isPump ? "点位" : "指标";
     if (triggerText) {
       if (seriesName === "__all__") {
         if (this.activeChartState.isTop5Focus) {
-          triggerText.innerText = `聚焦 Top 5 峰值指标 (${visibleSeries.length}/${groupSeries.length})`;
+          triggerText.innerText = `聚焦 Top 5 峰值${entityUnit} (${visibleSeries.length}/${groupSeries.length})`;
         } else {
-          triggerText.innerText = `展示当前组全部指标 (${groupSeries.length})`;
+          triggerText.innerText = `展示当前组全部${entityUnit} (${groupSeries.length})`;
         }
       } else {
         triggerText.innerText = seriesName;
@@ -3131,6 +3235,17 @@ print(json.dumps(result))
     }
 
     const ds = this.getDeviceSummaryByName(coreName);
+    const isDisk = !!(heatmap.device_summaries && heatmap.device_summaries.length > 0) ||
+                   (this.activeChartState.ruleID && this.activeChartState.ruleID.includes("iostat"));
+    const isCpu = !isDisk && (
+      !!(heatmap.core_summaries && heatmap.core_summaries.length > 0) ||
+      (this.activeChartState.ruleID && this.activeChartState.ruleID.includes("mpstat")) ||
+      (this.activeChartState.filePath && this.activeChartState.filePath.includes("mpstat"))
+    );
+    const entityNoun = isDisk ? "磁盘" : (isCpu ? "核心" : "设备/点位");
+    const entityUnit = isDisk ? "盘" : (isCpu ? "核" : "点");
+    const drilldownSubtext = isDisk ? "(读写IOPS/时延/利用率/队列)" : (isCpu ? "(用户态/内核态/中断/I/O等待/时序)" : "(全部细分指标)");
+
     const dim = heatmap.metric_dimension || this.activeChartState.metricDimension || "util";
 
     const normVal = this.getNormalizedHeatmapValue(utilVal, dim, ds);
@@ -3150,9 +3265,9 @@ print(json.dumps(result))
       valColor = "#eab308";
     }
 
-    let metricTitle = "当前核心利用率";
+    let metricTitle = isDisk ? "磁盘设备利用率 (%util)" : (isCpu ? "当前核心利用率" : "当前点位指标值");
     let valUnit = "%";
-    if (ds) {
+    if (ds || isDisk) {
       if (dim === "iops" || dim === "read_iops" || dim === "write_iops") {
         metricTitle = "总读写请求率 (r/s + w/s)";
         valUnit = "IOPS";
@@ -3288,19 +3403,19 @@ print(json.dumps(result))
         ${stackedBarHtml}
         <div style="background: rgba(0,0,0,0.35); border-radius: 6px; padding: 6px 10px; font-size: 11px; margin-bottom: 8px; border: 1px solid rgba(255,255,255,0.05);">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
-            <span style="color: #94a3b8; font-weight: 600;">🌐 当前采样点 · ${ds ? '全盘' : '全核'}横向同侪分布:</span>
-            ${maxCoreName ? `<span style="font-size: 10px; color: #38bdf8; font-family: monospace;" title="该采样区间内峰值由此设备产生">👑 峰值盘: ${this.escape(maxCoreName)}</span>` : ''}
+            <span style="color: #94a3b8; font-weight: 600;">🌐 当前采样点 · 全${entityUnit}横向同侪分布:</span>
+            ${maxCoreName ? `<span style="font-size: 10px; color: #38bdf8; font-family: monospace;" title="该采样区间内峰值由此${entityNoun}产生">👑 峰值${entityUnit}: ${this.escape(maxCoreName)}</span>` : ''}
           </div>
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 4px; font-family: monospace;">
-            <div title="当前时间桶采样区间下所有设备中的同侪最高值">同侪最高 (Max): <strong style="color: #ef4444;">${maxVal.toFixed(1)}${valUnit}</strong>${maxCoreName ? ` <span style="font-size: 9px; color: #94a3b8;">(${this.escape(maxCoreName)})</span>` : ''}</div>
-            <div title="当前时间切片下 95% 设备处于该值以下">P95 分位: <strong style="color: #f59e0b;">${p95Val.toFixed(1)}${valUnit}</strong></div>
-            <div title="当前时间切片下所有设备的平均值">全盘均值 (Avg): <strong style="color: #38bdf8;">${avgVal.toFixed(1)}${valUnit}</strong></div>
-            <div title="当前时间切片下所有设备中的同侪最低值">同侪最低 (Min): <strong style="color: #94a3b8;">${minVal.toFixed(1)}${valUnit}</strong></div>
+            <div title="当前时间桶采样区间下所有${entityNoun}中的同侪最高值">同侪最高 (Max): <strong style="color: #ef4444;">${maxVal.toFixed(1)}${valUnit}</strong>${maxCoreName ? ` <span style="font-size: 9px; color: #94a3b8;">(${this.escape(maxCoreName)})</span>` : ''}</div>
+            <div title="当前时间切片下 95% ${entityNoun}处于该值以下">P95 分位: <strong style="color: #f59e0b;">${p95Val.toFixed(1)}${valUnit}</strong></div>
+            <div title="当前时间切片下所有${entityNoun}的平均值">全${entityUnit}均值 (Avg): <strong style="color: #38bdf8;">${avgVal.toFixed(1)}${valUnit}</strong></div>
+            <div title="当前时间切片下所有${entityNoun}中的同侪最低值">同侪最低 (Min): <strong style="color: #94a3b8;">${minVal.toFixed(1)}${valUnit}</strong></div>
           </div>
         </div>
         <div style="text-align: center; margin-top: 4px;">
           <button type="button" class="btn btn-primary btn-xs" style="width: 100%; font-size: 11px; padding: 4px 8px; display: flex; align-items: center; justify-content: center; gap: 4px;" onclick="app.drilldownCore('${coreName}', '${this.escape(timeStr)}')">
-            🔬 下钻分析 ${ds ? '磁盘' : '核心'} ${this.escape(coreName)} 全部指标 (读写IOPS/时延/利用率/队列)
+            🔬 下钻分析 ${entityNoun} ${this.escape(coreName)} 全部指标 ${drilldownSubtext}
           </button>
         </div>
       `;

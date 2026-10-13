@@ -3723,8 +3723,8 @@
           </div>
           <div style="display: flex; align-items: center; gap: 8px;">
             <div id="chart-view-mode-group" style="display: none; align-items: center; gap: 4px; margin-right: 4px;">
-              <button type="button" class="btn btn-secondary btn-xs" id="btn-view-heatmap" onclick="app.switchChartViewMode('heatmap')" title="切换至128核时序热力图">
-                🔥 128核热力图
+              <button type="button" class="btn btn-secondary btn-xs" id="btn-view-heatmap" onclick="app.switchChartViewMode('heatmap')" title="切换至时序热力图">
+                🔥 时序热力图
               </button>
               <button type="button" class="btn btn-secondary btn-xs" id="btn-view-line" onclick="app.switchChartViewMode('line')" title="切换至多核折线图">
                 📈 折线图
@@ -3799,8 +3799,8 @@
             <span id="chart-heatmap-quantiles-title" style="font-weight: 600; color: #94a3b8;">全盘/全核负载概览带:</span>
             <span style="display: flex; align-items: center; gap: 4px;"><span style="width: 8px; height: 8px; border-radius: 50%; background: #ef4444; display: inline-block;"></span>Max 最高利用率 (峰值突变)</span>
             <span style="display: flex; align-items: center; gap: 4px;"><span style="width: 8px; height: 8px; border-radius: 50%; background: #f59e0b; display: inline-block;"></span>P95 分位数</span>
-            <span style="display: flex; align-items: center; gap: 4px;"><span style="width: 8px; height: 8px; border-radius: 50%; background: #38bdf8; display: inline-block;"></span>Avg 全核均值</span>
-            <span style="display: flex; align-items: center; gap: 4px;"><span style="width: 12px; height: 6px; background: rgba(56, 189, 248, 0.15); display: inline-block; border-radius: 2px;"></span>Min~Max 核心离散区</span>
+            <span style="display: flex; align-items: center; gap: 4px;"><span style="width: 8px; height: 8px; border-radius: 50%; background: #38bdf8; display: inline-block;"></span><span id="chart-heatmap-quantiles-avg-label">Avg 全核均值</span></span>
+            <span style="display: flex; align-items: center; gap: 4px;"><span style="width: 12px; height: 6px; background: rgba(56, 189, 248, 0.15); display: inline-block; border-radius: 2px;"></span><span id="chart-heatmap-quantiles-dispersion-label">Min~Max 核心离散区</span></span>
           </div>
           <canvas id="chart-quantiles-canvas" style="display: block; position: absolute; left: 0; top: 0; width: 100%; height: 100%; cursor: crosshair;"></canvas>
           <canvas id="chart-quantiles-overlay-canvas" style="display: block; position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none;"></canvas>
@@ -3809,15 +3809,15 @@
         <!-- 📦 核心分批切片与异常排序控制条 -->
         <div id="chart-heatmap-batch-bar" style="display: none; flex-shrink: 0; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; background: rgba(15, 23, 42, 0.6); border: 1px solid rgba(255,255,255,0.08); border-radius: var(--radius-sm); padding: 5px 12px; font-size: 12px;">
           <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
-            <span style="font-size: 11px; color: var(--text-muted); font-weight: 500;">📦 核心分批:</span>
+            <span id="chart-batch-bar-title" style="font-size: 11px; color: var(--text-muted); font-weight: 500;">📦 核心分批:</span>
             <div id="chart-core-batch-pills" style="display: flex; gap: 4px; flex-wrap: wrap;">
-              <!-- 动态插入: [🔥 全部 128核] [NUMA 0 (0~31)] ... [🚨 异常 Top 16] -->
+              <!-- 动态插入: [🔥 全部 96核] [NUMA 0 (0~31)] ... [🚨 异常 Top 16] -->
             </div>
           </div>
           <div style="display: flex; align-items: center; gap: 8px;">
-            <span style="font-size: 11px; color: var(--text-muted); font-weight: 500;">📶 核心排序:</span>
+            <span id="chart-sort-bar-title" style="font-size: 11px; color: var(--text-muted); font-weight: 500;">📶 核心排序:</span>
             <select id="chart-core-sort-select" class="form-control form-control-sm" style="height: 24px; font-size: 11px; padding: 1px 6px; background: rgba(0,0,0,0.5); color: #f1f5f9; border-color: rgba(255,255,255,0.18);" onchange="app.onCoreSortChange(this.value)">
-              <option value="index">默认物理序号 (cpu0 ~ cpu127)</option>
+              <option value="index">默认物理序号</option>
               <option value="peak">🔥 按峰值利用率倒序 (Top 异常置顶)</option>
               <option value="avg">📊 按平均负载倒序</option>
               <option value="soft">⚡ 按软中断倒序 (网络绑核诊断)</option>

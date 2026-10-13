@@ -2292,7 +2292,7 @@ func (s *Server) detectArchiveAvailableCharts(archive *model.LogArchive) (*model
 		}
 		if strings.Contains(idLower, "mpstat") || strings.Contains(nameLower, "mpstat") || strings.Contains(inter, "mpstat") {
 			return "cpu", "CPU 与负载", "⚡", "heatmap",
-				[]string{"%usr", "%sys", "%iowait", "128核热力图"},
+				[]string{"%usr", "%sys", "%iowait", "多核时序热力图"},
 				[]string{"%usr", "%sys", "%iowait", "%soft", "%util"}
 		}
 		if strings.Contains(idLower, "sar_dev") || strings.Contains(nameLower, "sar") || strings.Contains(inter, "sar_dev") {

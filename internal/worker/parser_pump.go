@@ -385,15 +385,15 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 	seriesList := make([]model.ChartSeries, 0, len(allPointNames))
 
 	// 检查目标分组过滤
-	filterGroup := pCtx.TargetGroup
-	if filterGroup == "__all__" {
+	filterGroup := strings.TrimSpace(pCtx.TargetGroup)
+	if filterGroup == "__all__" || filterGroup == "all" || strings.Contains(filterGroup, "全部") {
 		filterGroup = ""
 	}
 
 	for _, pt := range allPointNames {
 		grp := pointToGroup[pt]
 		// 如果前端请求下钻指定了分组，且不是全量组，则进行流式列投影过滤
-		if filterGroup != "" && filterGroup != "all" && filterGroup != grp && filterGroup != ("🌟 "+grp) && filterGroup != ("📁 "+grp) && filterGroup != ("📦 "+grp) {
+		if filterGroup != "" && filterGroup != grp && filterGroup != ("🌟 "+grp) && filterGroup != ("📁 "+grp) && filterGroup != ("📦 "+grp) {
 			continue
 		}
 
