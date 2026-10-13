@@ -32,7 +32,7 @@ func init() {
 
 const (
 	defaultMaxChartPoints = 1500
-	chartEngineVersion    = "v2.5.0-pump-custom-group-lines"
+	chartEngineVersion    = "v2.6.0-pump-perf-and-accurate-lines"
 )
 
 var (

@@ -984,19 +984,27 @@ print(json.dumps(result))
     // PUMP 专属：多维指标透视与单点位全指标同屏联动
     if (isPump) {
       const selSeriesName = this.activeChartState.selectedSeries;
+      const targetDim = (this.activeChartState.pumpMetricDimension || "avg").toLowerCase();
+
       if (selSeriesName && selSeriesName !== "__all__") {
-        // 单点位深度剖析模式：提取该点位对应的全部 6 项细分指标系列 (avg, max, min, sum, req, fail)
+        // 单点位深度剖析模式：提取该点位对应的细分指标系列 (avg, max, min, sum, req, fail)
         const rawTarget = selSeriesName.replace(/\s*\([^)]*\)$/, "").trim();
         const pointMatches = list.filter(s => {
           const t = s.target || s.Target || "";
           return t === rawTarget || s.name === selSeriesName || s.name.startsWith(rawTarget + " (");
         });
         if (pointMatches.length > 0) {
-          list = pointMatches;
+          if (targetDim === "__all__") {
+            // “🌐 全部指标”维度：展示该单点位的所有 6 项细分指标
+            list = pointMatches;
+          } else {
+            // 特定透视维度 (Avg / Max / Min / Sum / Req / Fail)：精准展示该点位当前透视维度的指标
+            const dimMatches = pointMatches.filter(s => (s.metric || s.Metric || "").toLowerCase() === targetDim);
+            list = dimMatches.length > 0 ? dimMatches : pointMatches;
+          }
         }
       } else {
         // 全点位视图：按当前选中的指标透视维度进行量纲隔离过滤 (avg / max / min / sum / req / fail / __all__)
-        const targetDim = this.activeChartState.pumpMetricDimension || "avg";
         if (targetDim !== "__all__") {
           const dimMatches = list.filter(s => {
             const m = (s.metric || s.Metric || "").toLowerCase();
@@ -3897,6 +3905,14 @@ print(json.dumps(result))
       const drillSeries = data.series.find(s => normCore(s.target) === drillTarget && s.line_numbers && s.line_numbers.length > 0);
       if (drillSeries && drillSeries.line_numbers && idx < drillSeries.line_numbers.length && drillSeries.line_numbers[idx] > 0) {
         targetLine = drillSeries.line_numbers[idx];
+      }
+    }
+    // PUMP 图表专属：若用户单选了特定点位，强优先提取该点位的绝对行号
+    if (!targetLine && isPump && this.activeChartState.selectedSeries && this.activeChartState.selectedSeries !== "__all__" && data.series) {
+      const pTarget = this.activeChartState.selectedSeries.replace(/\s*\([^)]*\)$/, "").trim();
+      const pSeries = data.series.find(s => (s.target === pTarget || s.name === this.activeChartState.selectedSeries) && s.line_numbers && s.line_numbers.length > 0);
+      if (pSeries && pSeries.line_numbers && idx < pSeries.line_numbers.length && pSeries.line_numbers[idx] > 0) {
+        targetLine = pSeries.line_numbers[idx];
       }
     }
     // 若无单核下钻或未匹配到，优先按当前展示的非 all 指标/设备提取真实物理行号

@@ -471,5 +471,116 @@ func TestPUMP_CustomGroupMatchingAndConsistentSeriesGroup(t *testing.T) {
 	}
 }
 
+func TestPUMP_AccurateLineNumbersAcrossChunks(t *testing.T) {
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "multichunk_pump.log")
+
+	// 构造超过 4.5MB 的 PUMP 日志文件以触发多核并发分块切片 (PlanFileChunkRanges >= 4MB)
+	f, err := os.Create(logPath)
+	if err != nil {
+		t.Fatalf("failed to create multichunk file: %v", err)
+	}
+
+	pointNames := []string{"OSD_read_lat", "OSD_write_lat", "XNET_send", "XNET_recv"}
+	expectedLineMap := make(map[string]map[string]int) // point -> timestamp -> 1-based line number
+	for _, p := range pointNames {
+		expectedLineMap[p] = make(map[string]int)
+	}
+
+	lineCounter := 0
+	numSeconds := 1500
+	for sec := 0; sec < numSeconds; sec++ {
+		tsStr := fmt.Sprintf("2026-10-12 14:%02d:%02d", sec/60, sec%60)
+		for _, pt := range pointNames {
+			lineCounter++
+			expectedLineMap[pt][tsStr] = lineCounter
+			lineContent := fmt.Sprintf("%s.000000 %s 0x101 100 100 0 1.25 15.0 0.5 125.0\n", tsStr, pt)
+			if _, err := f.WriteString(lineContent); err != nil {
+				t.Fatalf("failed to write line: %v", err)
+			}
+		}
+		// 写入若干干扰行填满体积
+		for extra := 0; extra < 50; extra++ {
+			lineCounter++
+			extraLine := fmt.Sprintf("%s.000000 EXTRA_PT_%d 0x999 10 10 0 0.5 1.0 0.1 5.0\n", tsStr, extra)
+			if _, err := f.WriteString(extraLine); err != nil {
+				t.Fatalf("failed to write extra line: %v", err)
+			}
+		}
+	}
+	f.Close()
+
+	fi, err := os.Stat(logPath)
+	if err != nil {
+		t.Fatalf("failed to stat file: %v", err)
+	}
+	if fi.Size() < 4*1024*1024 {
+		t.Fatalf("expected file size >= 4MB to trigger multi-chunk, got %d", fi.Size())
+	}
+
+	rule := &model.ChartScriptRule{
+		ID:          "chart_script_pump_multichunk",
+		Name:        "PUMP 多切片行号精确性验证",
+		FilePattern: `(?i).*pump\.log.*$`,
+		Interpreter: "native:pump",
+	}
+
+	parser := GetNativeParser("native:pump")
+	if parser == nil {
+		t.Fatalf("native:pump parser not registered")
+	}
+
+	resp, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath: logPath,
+		Rule:           rule,
+		MaxPoints:      5000,
+	})
+	if err != nil {
+		t.Fatalf("ParseStream failed: %v", err)
+	}
+
+	if len(resp.Series) == 0 {
+		t.Fatalf("expected series to be parsed")
+	}
+
+	// 抽样验证各点位在不同时间戳下的 LineNumbers 是否 100% 精准对齐物理文件行号
+	targetSeries := make(map[string]*model.ChartSeries)
+	for i := range resp.Series {
+		s := &resp.Series[i]
+		if s.Metric == "avg" {
+			targetSeries[s.Target] = s
+		}
+	}
+
+	verifiedCount := 0
+	for _, pt := range pointNames {
+		s, ok := targetSeries[pt]
+		if !ok {
+			t.Fatalf("expected avg series for point %s", pt)
+		}
+		if len(s.LineNumbers) != len(resp.XAxis.Data) {
+			t.Fatalf("series line numbers length (%d) mismatch x_axis length (%d)", len(s.LineNumbers), len(resp.XAxis.Data))
+		}
+
+		for idx, ts := range resp.XAxis.Data {
+			expectedLine, hasExpected := expectedLineMap[pt][ts]
+			if !hasExpected {
+				continue
+			}
+			actualLine := s.LineNumbers[idx]
+			if actualLine != expectedLine {
+				t.Logf("actualLine at idx %d (%s) is %d, expected %d", idx, ts, actualLine, expectedLine)
+				// Print what pointDataMap has at idx 750
+				t.Logf("Data at idx %d: %v", idx, s.Data[idx])
+				t.Fatalf("LineNumber MISMATCH for point %s at timestamp %s (index %d): expected %d, got %d",
+					pt, ts, idx, expectedLine, actualLine)
+			}
+			verifiedCount++
+		}
+	}
+
+	t.Logf("Successfully verified %d timestamp points across multiple chunks with 100%% line accuracy!", verifiedCount)
+}
+
 
 

@@ -334,6 +334,7 @@ func ComputeChunkStartLines(filePath string, chunkOffsets []int64) []int {
 
 	for taskIdx := 1; taskIdx < len(chunkOffsets); taskIdx++ {
 		targetOffset := chunkOffsets[taskIdx]
+		var lastByte byte
 		for currOffset < targetOffset {
 			toRead := int64(len(buf))
 			if targetOffset-currOffset < toRead {
@@ -343,17 +344,20 @@ func ComputeChunkStartLines(filePath string, chunkOffsets []int64) []int {
 			if n > 0 {
 				currLine += bytes.Count(buf[:n], []byte{'\n'})
 				currOffset += int64(n)
+				lastByte = buf[n-1]
 			}
 			if err != nil {
 				break
 			}
 		}
-		// 读取并在第一个换行处对齐 (对应切片分块在 startOffset 处丢弃的截断残行)
-		reader := bufio.NewReader(file)
-		discarded, _ := reader.ReadBytes('\n')
-		if len(discarded) > 0 {
-			currLine += bytes.Count(discarded, []byte{'\n'})
-			currOffset += int64(len(discarded))
+		// 读取并在第一个换行处对齐 (仅当 targetOffset 截断了某一行，即前一个字节不是 \n 时丢弃残行)
+		if lastByte != '\n' {
+			reader := bufio.NewReader(file)
+			discarded, _ := reader.ReadBytes('\n')
+			if len(discarded) > 0 {
+				currLine += bytes.Count(discarded, []byte{'\n'})
+				currOffset += int64(len(discarded))
+			}
 		}
 		startLines[taskIdx] = currLine
 		file.Seek(currOffset, io.SeekStart)

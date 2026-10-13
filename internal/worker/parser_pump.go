@@ -477,7 +477,7 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 		maxPts = 1500
 	}
 
-	FinalizeChartResponse(resp, "native:pump", numWorkers, maxPts)
+	resp = FinalizeChartResponse(resp, "native:pump", numWorkers, maxPts)
 	return resp, nil
 }
 
@@ -534,15 +534,29 @@ func parsePumpChunkRange(
 	var bytesConsumed int64
 
 	if startOffset > 0 {
-		if _, err := file.Seek(startOffset, io.SeekStart); err != nil {
-			return nil, err
+		var prevByte [1]byte
+		if _, err := file.Seek(startOffset-1, io.SeekStart); err == nil {
+			if _, err := file.Read(prevByte[:]); err == nil && prevByte[0] != '\n' {
+				// 前一个字节不是换行符，说明 startOffset 截断了某一行，需跳过该破损残行
+				reader.Reset(file)
+				discarded, err := reader.ReadBytes('\n')
+				if err != nil && err != io.EOF {
+					return &pumpChunkData{}, nil
+				}
+				bytesConsumed += int64(len(discarded))
+			} else {
+				// 前一个字节是换行符，当前 startOffset 正好在新行首，无需丢弃
+				if _, err := file.Seek(startOffset, io.SeekStart); err != nil {
+					return nil, err
+				}
+				reader.Reset(file)
+			}
+		} else {
+			if _, err := file.Seek(startOffset, io.SeekStart); err != nil {
+				return nil, err
+			}
+			reader.Reset(file)
 		}
-		reader.Reset(file)
-		discarded, err := reader.ReadBytes('\n')
-		if err != nil && err != io.EOF {
-			return &pumpChunkData{}, nil
-		}
-		bytesConsumed += int64(len(discarded))
 	}
 
 	res := &pumpChunkData{
@@ -550,7 +564,7 @@ func parsePumpChunkRange(
 	}
 
 	fieldsBuf := make([][]byte, 32)
-	lineNum := startLine
+	lineNum := startLine - 1
 
 	for {
 		if ctx != nil && ctx.Err() != nil {
