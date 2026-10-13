@@ -2140,6 +2140,93 @@ func (s *Server) executeChartForFile(ctx context.Context, archive *model.LogArch
 	return engine.ExecuteScriptWithOptions(ctx, rule, fullPath, opts)
 }
 
+// extractMeaningfulNodeName 从单个相对路径中推断有意义的节点名称
+func extractMeaningfulNodeName(relPath string) string {
+	norm := filepath.ToSlash(relPath)
+	reNode := regexp.MustCompile(`(?i)(?:^|/)(node[-_]?\d+|host[-_]?\d+|osd[._]?\d+|server[-_]?\d+|\d{1,3}(?:\.\d{1,3}){3}[^/]*)`)
+	if m := reNode.FindStringSubmatch(norm); len(m) > 1 {
+		return m[1]
+	}
+	dir := filepath.Dir(norm)
+	if dir != "." && dir != "/" && dir != "" {
+		parts := strings.Split(dir, "/")
+		for i := len(parts) - 1; i >= 0; i-- {
+			p := parts[i]
+			if p == "" || p == "." {
+				continue
+			}
+			lower := strings.ToLower(p)
+			if lower != "var" && lower != "etc" && lower != "usr" && lower != "tmp" && lower != "log" && lower != "logs" {
+				return p
+			}
+		}
+	}
+	base := filepath.Base(norm)
+	if base != "" && base != "." {
+		return strings.TrimSuffix(base, filepath.Ext(base))
+	}
+	return "单机/默认节点"
+}
+
+// InferDivergentNodeNames 计算一组文件路径中最开始不一样的那一级目录作为节点名称
+func InferDivergentNodeNames(paths []string) map[string]string {
+	result := make(map[string]string, len(paths))
+	if len(paths) == 0 {
+		return result
+	}
+	if len(paths) == 1 {
+		result[paths[0]] = extractMeaningfulNodeName(paths[0])
+		return result
+	}
+
+	type pathDirs struct {
+		raw  string
+		dirs []string
+	}
+	parsed := make([]pathDirs, len(paths))
+	maxDepth := 0
+	for i, p := range paths {
+		norm := filepath.ToSlash(p)
+		dir := filepath.Dir(norm)
+		var dirs []string
+		if dir != "." && dir != "/" && dir != "" {
+			dirs = strings.Split(dir, "/")
+		}
+		parsed[i] = pathDirs{raw: p, dirs: dirs}
+		if len(dirs) > maxDepth {
+			maxDepth = len(dirs)
+		}
+	}
+
+	// 逐层扫描，寻找最开始出现不同目录名的层级
+	divergentLevel := -1
+	for lvl := 0; lvl < maxDepth; lvl++ {
+		seen := make(map[string]bool)
+		hasMissing := false
+		for _, pd := range parsed {
+			if lvl < len(pd.dirs) {
+				seen[pd.dirs[lvl]] = true
+			} else {
+				hasMissing = true
+			}
+		}
+		// 若当前层级出现了多个不同目录名，或者有些路径在此层已终止而有些还有更深目录 -> 当前层级为最开始不一样的目录层级
+		if len(seen) > 1 || (len(seen) == 1 && hasMissing) {
+			divergentLevel = lvl
+			break
+		}
+	}
+
+	for _, pd := range parsed {
+		if divergentLevel >= 0 && divergentLevel < len(pd.dirs) {
+			result[pd.raw] = pd.dirs[divergentLevel]
+		} else {
+			result[pd.raw] = extractMeaningfulNodeName(pd.raw)
+		}
+	}
+	return result
+}
+
 // detectArchiveAvailableCharts 嗅探归档包内所有匹配的时序/火焰图表文件，按图表类型聚类并提取多节点分布
 func (s *Server) detectArchiveAvailableCharts(archive *model.LogArchive) (*model.AvailableChartsResponse, error) {
 	if archive == nil {
@@ -2175,24 +2262,6 @@ func (s *Server) detectArchiveAvailableCharts(archive *model.LogArchive) (*model
 			cr.regex = reg
 		}
 		cRules = append(cRules, cr)
-	}
-
-	// 启发式提取主机节点名称
-	reNode := regexp.MustCompile(`(?i)(?:^|/)(node[-_]?\d+|host[-_]?\d+|osd[._]?\d+|server[-_]?\d+|\d{1,3}(?:\.\d{1,3}){3}[^/]*)`)
-	inferHostOrNode := func(relPath string) string {
-		norm := filepath.ToSlash(relPath)
-		parts := strings.Split(norm, "/")
-		if len(parts) > 1 {
-			first := parts[0]
-			lower := strings.ToLower(first)
-			if lower != "var" && lower != "etc" && lower != "usr" && lower != "tmp" && lower != "log" && lower != "logs" {
-				return first
-			}
-		}
-		if m := reNode.FindStringSubmatch(norm); len(m) > 1 {
-			return m[1]
-		}
-		return "单机/默认节点"
 	}
 
 	formatSize := func(b int64) string {
@@ -2267,7 +2336,6 @@ func (s *Server) detectArchiveAvailableCharts(archive *model.LogArchive) (*model
 	}
 
 	var matchedItems []model.AvailableChartItem
-	nodeSet := make(map[string]bool)
 	categoryCounts := make(map[string]int)
 
 	for _, f := range files {
@@ -2290,8 +2358,7 @@ func (s *Server) detectArchiveAvailableCharts(archive *model.LogArchive) (*model
 			}
 
 			if isMatched {
-				host := inferHostOrNode(f.RelativePath)
-				nodeSet[host] = true
+				host := extractMeaningfulNodeName(f.RelativePath)
 
 				cat, label, icon, viewMode, tags, _ := enrichCategoryAndMeta(cr.rule)
 				categoryCounts[cat]++
@@ -2347,13 +2414,35 @@ func (s *Server) detectArchiveAvailableCharts(archive *model.LogArchive) (*model
 	}
 
 	var families []model.ChartFamily
+	nodeSet := make(map[string]bool)
+	chartNodeMap := make(map[string]string)
+
 	for _, fam := range familyMap {
-		nodeDedup := make(map[string]bool)
+		var famPaths []string
 		for _, ni := range fam.NodeItems {
-			nodeDedup[ni.HostOrNode] = true
+			famPaths = append(famPaths, ni.FileRelativePath)
+		}
+		divergentNames := InferDivergentNodeNames(famPaths)
+		nodeDedup := make(map[string]bool)
+		for idx := range fam.NodeItems {
+			path := fam.NodeItems[idx].FileRelativePath
+			if name, ok := divergentNames[path]; ok && name != "" {
+				fam.NodeItems[idx].HostOrNode = name
+			}
+			chartNodeMap[fam.RuleID+"#"+path] = fam.NodeItems[idx].HostOrNode
+			nodeDedup[fam.NodeItems[idx].HostOrNode] = true
+			nodeSet[fam.NodeItems[idx].HostOrNode] = true
 		}
 		fam.NodeCount = len(nodeDedup)
 		families = append(families, *fam)
+	}
+
+	// 同步更新 matchedItems 里的 HostOrNode
+	for i := range matchedItems {
+		key := matchedItems[i].RuleID + "#" + matchedItems[i].FileRelativePath
+		if n, ok := chartNodeMap[key]; ok {
+			matchedItems[i].HostOrNode = n
+		}
 	}
 
 	// 排序 families：覆盖节点数降序，相同按规则名称升序
@@ -2451,18 +2540,13 @@ func (s *Server) handleChartCompare(w http.ResponseWriter, r *http.Request, arch
 	results := make([]nodeParseResult, len(req.FilePaths))
 	var wg sync.WaitGroup
 
+	divergentMap := InferDivergentNodeNames(req.FilePaths)
 	inferNodeFromPath := func(idx int, p string) string {
 		if idx < len(req.Nodes) && req.Nodes[idx] != "" {
 			return req.Nodes[idx]
 		}
-		norm := filepath.ToSlash(p)
-		parts := strings.Split(norm, "/")
-		if len(parts) > 1 {
-			first := parts[0]
-			lower := strings.ToLower(first)
-			if lower != "var" && lower != "etc" && lower != "usr" && lower != "tmp" && lower != "log" && lower != "logs" {
-				return first
-			}
+		if name, ok := divergentMap[p]; ok && name != "" {
+			return name
 		}
 		return fmt.Sprintf("节点 %d", idx+1)
 	}

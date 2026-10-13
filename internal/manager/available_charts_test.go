@@ -218,3 +218,154 @@ func TestArchive_ChartCompare_MultiNodeExecution(t *testing.T) {
 		t.Fatalf("节点偏斜度统计数量应为 2")
 	}
 }
+
+func TestInferDivergentNodeNames(t *testing.T) {
+	paths := []string{
+		"cluster_dump/20261012/node-alpha/var/log/iostat.log",
+		"cluster_dump/20261012/node-beta/var/log/iostat.log",
+		"cluster_dump/20261012/node-gamma/var/log/iostat.log",
+	}
+
+	names := InferDivergentNodeNames(paths)
+	if names[paths[0]] != "node-alpha" {
+		t.Errorf("expected node-alpha, got %s", names[paths[0]])
+	}
+	if names[paths[1]] != "node-beta" {
+		t.Errorf("expected node-beta, got %s", names[paths[1]])
+	}
+	if names[paths[2]] != "node-gamma" {
+		t.Errorf("expected node-gamma, got %s", names[paths[2]])
+	}
+
+	// 路径长度不完全相同时
+	diffDepthPaths := []string{
+		"root/logs/nodeA/app.log",
+		"root/logs/nodeB/sub/app.log",
+	}
+	diffDepthNames := InferDivergentNodeNames(diffDepthPaths)
+	if diffDepthNames[diffDepthPaths[0]] != "nodeA" || diffDepthNames[diffDepthPaths[1]] != "nodeB" {
+		t.Errorf("expected nodeA and nodeB, got %v", diffDepthNames)
+	}
+}
+
+func TestArchive_AvailableCharts_DivergentDirectoryNaming(t *testing.T) {
+	srv, s, cleanup := setupChartTestServer(t)
+	defer cleanup()
+
+	tmpExtractDir := t.TempDir()
+	// 创建多层嵌套目录结构，前两级目录相同 (nested_dump/incident_20261012)，第三级才出现不同的主机节点
+	node1Dir := filepath.Join(tmpExtractDir, "nested_dump", "incident_20261012", "node-alpha", "var", "log")
+	node2Dir := filepath.Join(tmpExtractDir, "nested_dump", "incident_20261012", "node-beta", "var", "log")
+	_ = os.MkdirAll(node1Dir, 0755)
+	_ = os.MkdirAll(node2Dir, 0755)
+
+	_ = os.WriteFile(filepath.Join(node1Dir, "iostat.log"), generateMockIostatContent("node-alpha", 10, 20.0), 0644)
+	_ = os.WriteFile(filepath.Join(node2Dir, "iostat.log"), generateMockIostatContent("node-beta", 10, 85.0), 0644)
+
+	archive := &model.LogArchive{
+		ID:          "arc_divergent_test",
+		Filename:    "nested_cluster.tar.gz",
+		ExtractPath: tmpExtractDir,
+		Status:      "ready",
+		UploadTime:  time.Now(),
+	}
+	_ = s.SaveArchive(archive)
+
+	adminToken := "test_admin_token"
+	srv.sessions.Store(adminToken, "admin")
+
+	// 1. 发起 GET /available-charts 请求
+	req := httptest.NewRequest(http.MethodGet, "/api/archives/arc_divergent_test/available-charts", nil)
+	req.Header.Set("Authorization", "Bearer "+adminToken)
+	w := httptest.NewRecorder()
+	srv.handleArchiveItem(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("available-charts 接口返回非 200: %d, %s", w.Code, w.Body.String())
+	}
+
+	var resp model.AvailableChartsResponse
+	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+		t.Fatalf("JSON 解析失败: %v", err)
+	}
+
+	// 2. 校验节点命名：必须是最开始不一样的那一级目录 (node-alpha, node-beta)，不能是 nested_dump 或 incident_20261012
+	if len(resp.Nodes) != 2 {
+		t.Fatalf("预期识别出 2 个主机节点，实际得到: %v", resp.Nodes)
+	}
+	foundAlpha := false
+	foundBeta := false
+	for _, n := range resp.Nodes {
+		if n == "nested_dump" || n == "incident_20261012" {
+			t.Fatalf("错误地将公共前缀目录识别为节点名: %s", n)
+		}
+		if n == "node-alpha" {
+			foundAlpha = true
+		}
+		if n == "node-beta" {
+			foundBeta = true
+		}
+	}
+	if !foundAlpha || !foundBeta {
+		t.Fatalf("未能正确以最开始不一样的目录级别命名节点，节点列表为: %v", resp.Nodes)
+	}
+
+	// 校验图表条目中的 HostOrNode
+	for _, ch := range resp.Charts {
+		if ch.HostOrNode != "node-alpha" && ch.HostOrNode != "node-beta" {
+			t.Fatalf("ChartItem.HostOrNode 预期为 node-alpha 或 node-beta，实际为: %s", ch.HostOrNode)
+		}
+	}
+
+	// 3. 测试 chart-compare 多节点对比时自动计算的最开始差异级别
+	compareReq := model.ChartCompareRequest{
+		RuleID: "chart_script_iostat_default",
+		FilePaths: []string{
+			"nested_dump/incident_20261012/node-alpha/var/log/iostat.log",
+			"nested_dump/incident_20261012/node-beta/var/log/iostat.log",
+		},
+		Metric: "%util",
+	}
+	bodyBytes, _ := json.Marshal(compareReq)
+	reqComp := httptest.NewRequest(http.MethodPost, "/api/archives/arc_divergent_test/chart-compare", bytes.NewReader(bodyBytes))
+	reqComp.Header.Set("Authorization", "Bearer "+adminToken)
+	wComp := httptest.NewRecorder()
+	srv.handleArchiveItem(wComp, reqComp)
+
+	if wComp.Code != http.StatusOK {
+		t.Fatalf("chart-compare 接口返回非 200: %d, %s", wComp.Code, wComp.Body.String())
+	}
+
+	var compResp model.MultiNodeChartResponse
+	if err := json.NewDecoder(wComp.Body).Decode(&compResp); err != nil {
+		t.Fatalf("JSON 解析失败: %v", err)
+	}
+
+	if len(compResp.Series) != 2 {
+		t.Fatalf("预期 2 条系列，实际得到: %d", len(compResp.Series))
+	}
+	hasAlphaSeries := false
+	hasBetaSeries := false
+	for _, s := range compResp.Series {
+		if strings.HasPrefix(s.Name, "[node-alpha]") {
+			hasAlphaSeries = true
+		}
+		if strings.HasPrefix(s.Name, "[node-beta]") {
+			hasBetaSeries = true
+		}
+	}
+	if !hasAlphaSeries || !hasBetaSeries {
+		t.Fatalf("对比系列名未正确采用最开始不一样的目录名: %s, %s", compResp.Series[0].Name, compResp.Series[1].Name)
+	}
+
+	// 校验 NodeSkews
+	if len(compResp.NodeSkews) != 2 {
+		t.Fatalf("NodeSkews 长度预期为 2")
+	}
+	for _, sk := range compResp.NodeSkews {
+		if sk.Node != "node-alpha" && sk.Node != "node-beta" {
+			t.Fatalf("NodeSkews.Node 预期为 node-alpha 或 node-beta，实际为: %s", sk.Node)
+		}
+	}
+}
+
