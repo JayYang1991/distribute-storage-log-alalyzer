@@ -5025,7 +5025,6 @@ print(json.dumps(result))
     if (searchInp) searchInp.value = "";
 
     this.switchGalleryActiveView("families");
-    this.bindCompareCanvasEvents();
 
     await this.loadArchiveAvailableCharts(archiveID);
   },
@@ -5039,7 +5038,7 @@ print(json.dumps(result))
     if (icon) icon.innerText = this.galleryState.isMaximized ? "🗗" : "⛶";
 
     if (this.galleryState.activeView === "compare" && this.galleryState.compareData) {
-      setTimeout(() => this.drawCompareChart(), 50);
+      setTimeout(() => this.renderCompareCharts(), 50);
     }
   },
 
@@ -5356,8 +5355,21 @@ print(json.dumps(result))
     if (viewFam) viewFam.style.display = view === "families" ? "flex" : "none";
     if (viewCmp) viewCmp.style.display = view === "compare" ? "flex" : "none";
 
-    if (view === "compare" && this.galleryState.compareData) {
-      setTimeout(() => this.renderCompareCharts(), 50);
+    if (view === "compare") {
+      if (this.galleryState.compareData) {
+        setTimeout(() => this.renderCompareCharts(), 50);
+      } else {
+        const container = document.getElementById("compare-charts-container");
+        if (container) {
+          container.innerHTML = `
+            <div style="grid-column: 1 / -1; text-align: center; color: var(--text-dim); padding: 50px 20px;">
+              <div style="font-size: 32px; margin-bottom: 10px;">📊</div>
+              <div style="font-size: 14px; font-weight: 500; margin-bottom: 6px;">尚未选择需要对比的指标族</div>
+              <div style="font-size: 12px; color: var(--text-muted);">请返回「图表分类与节点」标签页，在对应指标族卡片中点击「🔥 一键共图对比」或勾选节点发起对比分析</div>
+            </div>
+          `;
+        }
+      }
     }
   },
 
