@@ -3983,7 +3983,7 @@
   </div>
 
   <!-- 模态框 13-C: 归档包图表全景工作台与多节点共图对比 -->
-  <div class="modal-overlay" id="modal-archive-charts-gallery" style="z-index: 10009;">
+  <div class="modal-overlay maximized" id="modal-archive-charts-gallery" style="z-index: 10009;">
     <div class="modal-content" style="max-width: 1280px; width: 96vw; height: 90vh; display: flex; flex-direction: column;">
       <!-- 模态框 Header -->
       <div class="modal-header" style="flex-shrink: 0; user-select: none; cursor: pointer;" ondblclick="app.toggleGalleryMaximize()" title="双击标题栏切换最大化">
@@ -4000,8 +4000,8 @@
             <button type="button" id="btn-gallery-view-families" class="btn btn-secondary btn-xs active" onclick="app.switchGalleryActiveView('families')" style="padding: 4px 10px;">⊞ 图表分类与节点</button>
             <button type="button" id="btn-gallery-view-compare" class="btn btn-secondary btn-xs" onclick="app.switchGalleryActiveView('compare')" style="padding: 4px 10px;">🔥 跨节点共图对比</button>
           </div>
-          <button type="button" class="btn-modal-action" id="btn-gallery-maximize" onclick="event.stopPropagation(); app.toggleGalleryMaximize()" title="最大化/还原窗口">
-            <span id="icon-gallery-maximize">⛶</span>
+          <button type="button" class="btn-modal-action" id="btn-gallery-maximize" onclick="event.stopPropagation(); app.toggleGalleryMaximize()" title="还原窗口大小 (支持双击标题栏切换)">
+            <span id="icon-gallery-maximize">🗗</span>
           </button>
           <button class="modal-close" onclick="app.closeModal('modal-archive-charts-gallery')">&times;</button>
         </div>

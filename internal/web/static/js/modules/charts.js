@@ -2995,6 +2995,10 @@ print(json.dumps(result))
       if (modal && modal.classList.contains("active")) {
         this.drawChart();
       }
+      const galleryModal = document.getElementById("modal-archive-charts-gallery");
+      if (galleryModal && galleryModal.classList.contains("active") && this.galleryState.activeView === "compare" && this.galleryState.compareData) {
+        this.renderCompareCharts();
+      }
     });
   },
 
@@ -4991,7 +4995,7 @@ print(json.dumps(result))
     selectedNodes: new Set(),
     searchQuery: "",
     activeView: "families", // "families" | "compare"
-    isMaximized: false,
+    isMaximized: true,
 
     // 多节点共图对比状态
     currentFamily: null,
@@ -5023,6 +5027,9 @@ print(json.dumps(result))
     modal.classList.add("active");
     modal.style.display = "flex";
 
+    // 默认全屏最大化打开
+    this.setGalleryMaximized(true);
+
     const searchInp = document.getElementById("gallery-search-input");
     if (searchInp) searchInp.value = "";
 
@@ -5031,17 +5038,31 @@ print(json.dumps(result))
     await this.loadArchiveAvailableCharts(archiveID);
   },
 
-  toggleGalleryMaximize() {
+  setGalleryMaximized(maximized = true) {
     const modal = document.getElementById("modal-archive-charts-gallery");
     const icon = document.getElementById("icon-gallery-maximize");
+    const btn = document.getElementById("btn-gallery-maximize");
     if (!modal) return;
-    modal.classList.toggle("maximized");
+
+    if (maximized) {
+      modal.classList.add("maximized");
+    } else {
+      modal.classList.remove("maximized");
+    }
     this.galleryState.isMaximized = modal.classList.contains("maximized");
     if (icon) icon.innerText = this.galleryState.isMaximized ? "🗗" : "⛶";
+    if (btn) btn.title = this.galleryState.isMaximized ? "还原窗口大小 (支持双击标题栏切换)" : "最大化/还原窗口";
 
     if (this.galleryState.activeView === "compare" && this.galleryState.compareData) {
       setTimeout(() => this.renderCompareCharts(), 50);
     }
+  },
+
+  toggleGalleryMaximize() {
+    const modal = document.getElementById("modal-archive-charts-gallery");
+    if (!modal) return;
+    const isCurrentlyMax = modal.classList.contains("maximized");
+    this.setGalleryMaximized(!isCurrentlyMax);
   },
 
   async loadArchiveAvailableCharts(archiveID) {
@@ -5512,6 +5533,9 @@ print(json.dumps(result))
     if (viewCmp) viewCmp.style.display = view === "compare" ? "flex" : "none";
 
     if (view === "compare") {
+      // 跨节点共图对比默认最大化铺满屏幕
+      this.setGalleryMaximized(true);
+
       // 检查当前是否有选中的图表族，若无则智能自选首个匹配图表族
       if (!this.galleryState.currentFamily) {
         const matchedFams = this.getMatchedFamiliesForCompare();
@@ -5529,6 +5553,9 @@ print(json.dumps(result))
   },
 
   async startMultiNodeCompare(fam, filePaths) {
+    // 确保共图对比处于全屏最大化
+    this.setGalleryMaximized(true);
+
     this.galleryState.currentFamily = fam;
     this.galleryState.compareFilePaths = filePaths;
     this.galleryState.compareGroup = "";
