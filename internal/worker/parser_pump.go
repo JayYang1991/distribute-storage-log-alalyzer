@@ -86,15 +86,21 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 
 	fileName := filepath.Base(pCtx.TargetFilePath)
 
-	// 1. 查找匹配当前文件名的服务聚类配置
+	// 1. 查找匹配当前文件名的服务聚类配置 (支持匹配纯文件名或包含上级目录的完整路径)
 	var matchedMapping *model.FileClusterMapping
 	if pCtx.Rule != nil && len(pCtx.Rule.ClusterMappings) > 0 {
 		for i := range pCtx.Rule.ClusterMappings {
 			m := &pCtx.Rule.ClusterMappings[i]
 			if m.FilePattern != "" {
-				if re, err := regexp.Compile(m.FilePattern); err == nil && re.MatchString(fileName) {
-					matchedMapping = m
-					break
+				pat := m.FilePattern
+				if !strings.HasPrefix(pat, "(?i)") {
+					pat = "(?i)" + pat
+				}
+				if re, err := regexp.Compile(pat); err == nil {
+					if re.MatchString(fileName) || (pCtx.TargetFilePath != "" && re.MatchString(pCtx.TargetFilePath)) {
+						matchedMapping = m
+						break
+					}
 				}
 			}
 		}
@@ -619,9 +625,17 @@ func parsePumpChunkRange(
 
 func cleanPumpGroupPrefix(name string) string {
 	name = strings.TrimSpace(name)
-	for _, p := range []string{"🌟", "🔥", "🚫", "📁", "📦"} {
-		name = strings.TrimPrefix(name, p)
-		name = strings.TrimSpace(name)
+	prefixes := []string{"🌟", "🔥", "🚫", "📁", "📦"}
+	changed := true
+	for changed {
+		changed = false
+		for _, p := range prefixes {
+			if strings.HasPrefix(name, p) {
+				name = strings.TrimPrefix(name, p)
+				name = strings.TrimSpace(name)
+				changed = true
+			}
+		}
 	}
 	return name
 }

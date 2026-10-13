@@ -916,6 +916,11 @@ print(json.dumps(result))
     return palette[idx];
   },
 
+  cleanGroupEmoji(s) {
+    if (!s) return "";
+    return String(s).replace(/^[🔥🌟📁📦🚫\s]+/u, "").trim();
+  },
+
   getGroupAllSeries() {
     const data = this.activeChartData;
     if (!data || !data.series) return [];
@@ -924,10 +929,10 @@ print(json.dumps(result))
     const curGroup = this.activeChartState.currentGroup || "__all__";
     const isAllGroup = curGroup === "__all__" || curGroup === "all" || curGroup.includes("全部");
     if (!isDrilldown && !isAllGroup) {
-      const cleanCur = curGroup.replace(/^[🔥🌟📁📦🚫]\s*/, "").trim();
+      const cleanCur = this.cleanGroupEmoji(curGroup);
       list = list.filter(s => {
         const sg = (s.group || s.Group || "").trim();
-        const cleanSg = sg.replace(/^[🔥🌟📁📦🚫]\s*/, "").trim();
+        const cleanSg = this.cleanGroupEmoji(sg);
         return sg === curGroup || cleanSg === cleanCur || sg === cleanCur;
       });
     }
@@ -947,10 +952,10 @@ print(json.dumps(result))
 
     // 1. 按分组过滤 (量纲隔离) - 单核下钻时或全部点位组时展示全部指标，不进行单组过滤
     if (!isDrilldown && !isAllGroup) {
-      const cleanCur = curGroup.replace(/^[🔥🌟📁📦🚫]\s*/, "").trim();
+      const cleanCur = this.cleanGroupEmoji(curGroup);
       list = list.filter(s => {
         const sg = (s.group || s.Group || "").trim();
-        const cleanSg = sg.replace(/^[🔥🌟📁📦🚫]\s*/, "").trim();
+        const cleanSg = this.cleanGroupEmoji(sg);
         return sg === curGroup || cleanSg === cleanCur || sg === cleanCur;
       });
     }
@@ -1130,12 +1135,12 @@ print(json.dumps(result))
     container.innerHTML = "";
 
     // 提取当前图表中所有的用户分组
-    const userGroups = (data.groups || []).filter(g => g.is_user_defined);
+    const userGroups = (data.groups || []).filter(g => g.is_user_defined || g.IsUserDefined);
     if (userGroups.length === 0) {
       this.addPumpAdjustGroupRow("关键时延", "^.*lat.*$");
     } else {
       userGroups.forEach(g => {
-        const cleanName = g.name.replace(/^🌟\s*/, "");
+        const cleanName = this.cleanGroupEmoji(g.name || g.Name || "");
         this.addPumpAdjustGroupRow(cleanName, `^${cleanName}.*`);
       });
     }
@@ -1296,11 +1301,11 @@ print(json.dumps(result))
   },
 
   async selectChartGroup(groupName) {
-    if (this.activeChartState.currentGroup === groupName && this.activeChartData) {
-      return;
-    }
+    const isSameGroup = (this.activeChartState.currentGroup === groupName);
     this.activeChartState.currentGroup = groupName;
-    this.activeChartState.selectedSeries = "__all__";
+    if (!isSameGroup) {
+      this.activeChartState.selectedSeries = "__all__";
+    }
     this.activeChartState.currentAnomalyIdx = 0;
     this._cachedAnomaliesKey = null;
     this._cachedAnomalies = null;
@@ -1696,10 +1701,10 @@ print(json.dumps(result))
         data.groups.forEach(g => {
           const gName = g.name || g.Name || g.key;
           const gKey = `${gName}_${state.startTime}_${state.endTime}`;
-          const cleanGName = gName.replace(/^[🔥🌟📁📦🚫]\s*/, "").trim();
+          const cleanGName = this.cleanGroupEmoji(gName);
           const gSeries = data.series.filter(s => {
             const sg = (s.group || s.Group || "").trim();
-            const cleanSg = sg.replace(/^[🔥🌟📁📦🚫]\s*/, "").trim();
+            const cleanSg = this.cleanGroupEmoji(sg);
             return sg === gName || cleanSg === cleanGName || sg === cleanGName;
           });
           const gAnomalies = (data.anomalies || []).filter(a => {

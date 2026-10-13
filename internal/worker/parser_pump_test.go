@@ -451,6 +451,25 @@ func TestPUMP_CustomGroupMatchingAndConsistentSeriesGroup(t *testing.T) {
 	if len(respDrillRaw.Series) != 12 {
 		t.Fatalf("expected 12 series in drilldown raw, got %d", len(respDrillRaw.Series))
 	}
+	// 3. 验证 ChartEngine.ExecuteScriptWithOptions 端到端调用
+	engine := NewChartEngine()
+	respEngine, err := engine.ExecuteScriptWithOptions(context.Background(), rule, logPath, ChartEngineOptions{
+		TargetGroup: "",
+		BucketCount: 1000,
+	})
+	if err != nil {
+		t.Fatalf("engine ExecuteScriptWithOptions failed: %v", err)
+	}
+	t.Logf("respEngine Series count: %d, Groups count: %d", len(respEngine.Series), len(respEngine.Groups))
+	for _, g := range respEngine.Groups {
+		t.Logf("Group: name=%s, count=%d, isUserDefined=%t", g.Name, g.Count, g.IsUserDefined)
+	}
+	for i, s := range respEngine.Series {
+		if i < 6 {
+			t.Logf("Series[%d]: name=%s, group=%s, target=%s, metric=%s", i, s.Name, s.Group, s.Target, s.Metric)
+		}
+	}
 }
+
 
 
