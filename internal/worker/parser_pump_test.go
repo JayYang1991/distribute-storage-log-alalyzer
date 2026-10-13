@@ -99,62 +99,27 @@ func TestPUMP_FileNameMatchingAndClustering(t *testing.T) {
 
 	// 验证 Group 数量与顺序
 	// 期望结构：
-	// 0: 🔥 全部点位 (All)
-	// 1: 🌟 核心时延 (用户自定义，严格排在第一位)
-	// 2, 3: 📁 DB (自动) 和 📁 XNET (自动) (自动前缀分组，排在用户定义之后)
-	// 4: 📦 其他指标 (Others) (兜底)
+	// 0: 🌟 核心时延 (用户自定义，严格排在第一位)
+	// 1: 🔥 全部点位 (All) (固定排在最后)
 	t.Logf("Returned Groups: %+v", resp.Groups)
-	if len(resp.Groups) != 5 {
-		t.Fatalf("expected 5 groups, got %d", len(resp.Groups))
+	if len(resp.Groups) != 2 {
+		t.Fatalf("expected 2 groups (user defined + all at end), got %d", len(resp.Groups))
 	}
 
-	if resp.Groups[0].Name != "🔥 全部点位 (All)" {
-		t.Errorf("group 0 should be all, got %s", resp.Groups[0].Name)
+	if resp.Groups[0].Name != "🌟 核心时延" || !resp.Groups[0].IsUserDefined {
+		t.Errorf("group 0 should be user defined '🌟 核心时延', got %s, isUser=%v", resp.Groups[0].Name, resp.Groups[0].IsUserDefined)
 	}
 
-	// 核心要求：用户定义分组必须紧随其后且排在自动分组之前！
-	if resp.Groups[1].Name != "🌟 核心时延" || !resp.Groups[1].IsUserDefined {
-		t.Errorf("group 1 should be user defined '🌟 核心时延', got %s, isUser=%v", resp.Groups[1].Name, resp.Groups[1].IsUserDefined)
+	if resp.Groups[1].Name != "🔥 全部点位 (All)" || resp.Groups[1].IsUserDefined {
+		t.Errorf("group 1 should be '🔥 全部点位 (All)' at the end, got %s", resp.Groups[1].Name)
 	}
 
-	// 其余自动分组必须排在用户自定义分组之后
-	autoPrefixSeen := false
-	for i := 2; i < 4; i++ {
-		grp := resp.Groups[i]
-		if grp.IsUserDefined {
-			t.Errorf("group %d (%s) should not be user defined", i, grp.Name)
-		}
-		if grp.Name == "📁 DB (自动)" || grp.Name == "📁 XNET (自动)" {
-			autoPrefixSeen = true
-		}
+	// 验证响应为纯折线图模式，无热力图数据
+	if resp.ViewMode != "line" {
+		t.Errorf("expected ViewMode to be line, got %s", resp.ViewMode)
 	}
-	if !autoPrefixSeen {
-		t.Errorf("expected auto prefix groups in positions 2 and 3")
-	}
-
-	// 最后一项是 Others
-	lastGroup := resp.Groups[4]
-	if lastGroup.Name != "📦 其他指标 (Others)" || lastGroup.IsUserDefined {
-		t.Errorf("group 4 should be others, got %s", lastGroup.Name)
-	}
-
-	// 验证热力图行内归一化：由于每个指标有两个时间点，min 点波动为 0%，max 点波动为 100%
-	if resp.Heatmap == nil || len(resp.Heatmap.Matrix) != 7 {
-		t.Fatalf("expected 7 rows in heatmap matrix")
-	}
-
-	for rIdx, row := range resp.Heatmap.Matrix {
-		if len(row) != 2 {
-			t.Errorf("row %d expected 2 time points, got %d", rIdx, len(row))
-		}
-		// 验证波动值在 0 ~ 100 之间
-		if row[0] < 0 || row[0] > 100 || row[1] < 0 || row[1] > 100 {
-			t.Errorf("normalized score out of [0, 100] range: %v", row)
-		}
-		// 并且两点递增的情况下，第一点为 0，第二点为 100
-		if row[0] != 0 || row[1] != 100 {
-			t.Errorf("expected [0, 100], got %v", row)
-		}
+	if resp.Heatmap != nil {
+		t.Errorf("expected nil Heatmap in pure line mode")
 	}
 }
 
@@ -269,17 +234,18 @@ func TestPUMP_ExcludePointPatternAndFilteredGroup(t *testing.T) {
 		t.Errorf("expected all group to be present in groups list")
 	}
 
-	// 2. 验证热力图 Cores 剔除了过滤点位
-	if resp.Heatmap == nil {
-		t.Fatalf("expected heatmap data")
+	// 2. 验证纯折线图模式且无热力图
+	if resp.Heatmap != nil {
+		t.Errorf("expected Heatmap to be nil in pure line chart mode")
 	}
-	if len(resp.Heatmap.Cores) != 4 {
-		t.Errorf("expected heatmap cores length 4, got %d (%v)", len(resp.Heatmap.Cores), resp.Heatmap.Cores)
+	if resp.ViewMode != "line" {
+		t.Errorf("expected ViewMode line, got %s", resp.ViewMode)
 	}
-	for _, core := range resp.Heatmap.Cores {
-		if core == "XNET_msg_in" || core == "XNET_msg_out" || core == "solo_random_stat" {
-			t.Errorf("unexpected filtered point in heatmap cores: %s", core)
-		}
+
+	// 验证最后一项为 all
+	lastIdx := len(resp.Groups) - 1
+	if resp.Groups[lastIdx].ID != "all" {
+		t.Errorf("expected last group to be 'all', got %s", resp.Groups[lastIdx].ID)
 	}
 
 	// 3. 验证下钻投影过滤 TargetGroup = "filtered"
@@ -300,3 +266,76 @@ func TestPUMP_ExcludePointPatternAndFilteredGroup(t *testing.T) {
 		}
 	}
 }
+
+func TestPUMP_ZeroCountUserGroupPreserved(t *testing.T) {
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "node1_osd_pump.log")
+
+	// 模拟日志：包含常规点位，但不包含匹配 "^SCSI_IO_LOC_.*_d_all$" 的点位
+	content := `2026-10-12 14:00:01.000000 OSD_read_lat 0x101 100 100 0 1.25 15.0 0.5 125.0
+2026-10-12 14:00:01.000000 OSD_write_lat 0x102 200 200 0 3.50 25.0 1.0 700.0
+2026-10-12 14:00:02.000000 OSD_read_lat 0x101 120 120 0 2.50 20.0 0.8 300.0
+2026-10-12 14:00:02.000000 OSD_write_lat 0x102 220 220 0 5.00 35.0 1.2 1100.0
+`
+	if err := os.WriteFile(logPath, []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write test pump file: %v", err)
+	}
+
+	rule := &model.ChartScriptRule{
+		ID:          "chart_script_pump_zero_test",
+		Name:        "PUMP 零点位测试规则",
+		FilePattern: `(?i).*pump\.log.*$`,
+		Interpreter: "native:pump",
+		ClusterMappings: []model.FileClusterMapping{
+			{
+				FilePattern: `(?i).*osd.*pump\.log.*$`,
+				ServiceName: "OSD 守护进程",
+				Clusters: []model.PointClusterGroup{
+					{
+						Name:        "核心时延",
+						Pattern:     `^OSD_.*lat$`,
+						Description: "OSD 读写核心时延指标",
+					},
+					{
+						Name:        "SCSI时延统计",
+						Pattern:     `^SCSI_IO_LOC_.*_d_all$`,
+						Description: "SCSI 阶段性时延点位",
+					},
+				},
+			},
+		},
+	}
+
+	parser := GetNativeParser("native:pump")
+	if parser == nil {
+		t.Fatalf("native:pump parser not registered")
+	}
+	resp, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath: logPath,
+		Rule:           rule,
+	})
+	if err != nil {
+		t.Fatalf("ParseStream failed: %v", err)
+	}
+
+	var foundZeroGroup bool
+	for _, g := range resp.Groups {
+		if g.Name == "🌟 SCSI时延统计" {
+			foundZeroGroup = true
+			if g.Count != 0 {
+				t.Errorf("expected group count to be 0, got %d", g.Count)
+			}
+			if !g.IsUserDefined {
+				t.Errorf("expected IsUserDefined to be true")
+			}
+			if g.ViewMode != "line" {
+				t.Errorf("expected ViewMode to be line, got %s", g.ViewMode)
+			}
+		}
+	}
+
+	if !foundZeroGroup {
+		t.Fatalf("expected zero-count user group '🌟 SCSI时延统计' to be preserved in groups list, but it was discarded")
+	}
+}
+

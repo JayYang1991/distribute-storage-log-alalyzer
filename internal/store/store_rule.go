@@ -416,7 +416,7 @@ func (s *Store) initDefaultChartScripts() error {
 		Interpreter:   "native:pump",
 		ScriptContent: nativePUMPNote,
 		ScriptName:    "builtin:pump",
-		Description:   "Go 原生流式多核高性能解析 PUMP 性能打点日志，基于文件名特征动态匹配服务聚类，未配置点位自动前缀聚类/兜底Others，支持异构热力图",
+		Description:   "Go 原生流式多核高性能解析 PUMP 性能打点日志，基于文件名特征动态匹配服务聚类，全量点位支持下拉搜索勾选展示，纯折线图模式",
 		Enabled:       true,
 		CreatedAt:     time.Now(),
 		UpdatedAt:     time.Now(),

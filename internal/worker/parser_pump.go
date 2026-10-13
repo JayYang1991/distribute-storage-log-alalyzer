@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -217,13 +216,13 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 	}
 
 	// 4. 三层聚类打标算法：
+	// 4. 双层分组打标算法：
 	//    第零层：命中过滤排除正则的点位，直接归入 🚫 过滤点位 (Filtered) 隔离组
-	//    第一层：优先匹配用户显式定义的规则
-	//    第二层：未命中点位按首个下划线前缀提取自动聚类；孤立/无前缀点位归入 Others
+	//    第一层：匹配用户显式定义的规则 (IsUserDefined = true)
+	//    未命中点位：不切分自动前缀组，统一保留在全部点位中
 	pointToGroup := make(map[string]string, len(allPointNames))
 	pointIsUserDefined := make(map[string]bool, len(allPointNames))
 	isFilteredPoint := make(map[string]bool, len(allPointNames))
-	unmatchedPoints := make([]string, 0)
 
 	for _, pt := range allPointNames {
 		if excludePointRe != nil && excludePointRe.MatchString(pt) {
@@ -241,46 +240,19 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 			}
 		}
 		if !matched {
-			unmatchedPoints = append(unmatchedPoints, pt)
+			// 未命中用户配置的点位，不建立自动前缀分组，不打标特殊独立组
+			pointToGroup[pt] = ""
+			pointIsUserDefined[pt] = false
 		}
 	}
 
-	// 统计未命中点位的前缀分布
-	prefixCountMap := make(map[string]int)
-	prefixPointsMap := make(map[string][]string)
-	for _, pt := range unmatchedPoints {
-		idx := strings.IndexByte(pt, '_')
-		if idx > 0 {
-			prefix := pt[:idx]
-			prefixCountMap[prefix]++
-			prefixPointsMap[prefix] = append(prefixPointsMap[prefix], pt)
-		}
-	}
-
-	for _, pt := range unmatchedPoints {
-		idx := strings.IndexByte(pt, '_')
-		if idx > 0 {
-			prefix := pt[:idx]
-			if prefixCountMap[prefix] >= 2 {
-				pointToGroup[pt] = prefix + " (自动)"
-				pointIsUserDefined[pt] = false
-				continue
-			}
-		}
-		pointToGroup[pt] = "其他指标 (Others)"
-		pointIsUserDefined[pt] = false
-	}
-
-	// 5. 按照严格规定组装 Groups 列表及其排序：
-	//    1) 🔥 全部点位 (All)
-	//    2) 用户自定义分组：严格保留用户在 Clusters 中定义的顺序 (IsUserDefined = true)
-	//    3) 自动前缀分组：所有自动生成的 xxx (自动) 分组，按点位系列数倒序排列 (IsUserDefined = false)
-	//    4) 📦 其他指标 (Others)
-	//    5) 🚫 过滤点位 (Filtered)
+	// 统计各分组匹配点位数
 	groupPointCount := make(map[string]int)
 	for _, pt := range allPointNames {
 		grp := pointToGroup[pt]
-		groupPointCount[grp]++
+		if grp != "" {
+			groupPointCount[grp]++
+		}
 	}
 
 	filteredCount := groupPointCount["过滤点位 (Filtered)"]
@@ -289,86 +261,36 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 		effectiveAllCount = 0
 	}
 
+	// 5. 按照严格规定组装 Groups 列表及其排序：
+	//    1) 用户自定义分组：严格保留用户在 Clusters 中定义的顺序 (IsUserDefined = true)
+	//    2) 🚫 过滤点位 (Filtered) (若有过滤点位)
+	//    3) 🔥 全部点位 (All) —— 固定排在最后！
 	var groups []model.ChartGroupMeta
-	groups = append(groups, model.ChartGroupMeta{
-		ID:            "all",
-		Name:          "🔥 全部点位 (All)",
-		Unit:          "val",
-		Count:         effectiveAllCount,
-		Description:   "包含当前服务文件的所有性能打点点位（已剔除次要过滤点位）",
-		ViewMode:      "heatmap",
-		IsUserDefined: false,
-	})
 
-	// 加入用户定义分组
+	// 首先加入用户定义分组（即使匹配点位数为 0 也完整保留，杜绝静默丢弃，供前端呈现诊断信息）
 	userGroupSeen := make(map[string]bool)
 	for _, uc := range userClusters {
 		cnt := groupPointCount[uc.name]
-		if cnt > 0 && !userGroupSeen[uc.name] {
+		if !userGroupSeen[uc.name] {
 			userGroupSeen[uc.name] = true
+			desc := uc.description
+			if cnt == 0 {
+				if desc != "" {
+					desc += " (当前日志未匹配到该点位)"
+				} else {
+					desc = "用户配置分组 (当前日志未匹配到该点位)"
+				}
+			}
 			groups = append(groups, model.ChartGroupMeta{
 				ID:            "ug_" + uc.name,
 				Name:          "🌟 " + uc.name,
 				Unit:          "val",
 				Count:         cnt,
-				Description:   uc.description,
+				Description:   desc,
 				ViewMode:      "line",
 				IsUserDefined: true,
 			})
 		}
-	}
-
-	// 收集并排序自动前缀分组
-	type autoGroupItem struct {
-		name  string
-		count int
-	}
-	var autoGroups []autoGroupItem
-	hasOthers := false
-
-	for grp, cnt := range groupPointCount {
-		if grp == "其他指标 (Others)" || grp == "过滤点位 (Filtered)" {
-			if grp == "其他指标 (Others)" {
-				hasOthers = true
-			}
-			continue
-		}
-		if userGroupSeen[grp] {
-			continue
-		}
-		autoGroups = append(autoGroups, autoGroupItem{name: grp, count: cnt})
-	}
-	// 按包含点位数量降序排列
-	sort.Slice(autoGroups, func(i, j int) bool {
-		if autoGroups[i].count != autoGroups[j].count {
-			return autoGroups[i].count > autoGroups[j].count
-		}
-		return autoGroups[i].name < autoGroups[j].name
-	})
-
-	for _, ag := range autoGroups {
-		groups = append(groups, model.ChartGroupMeta{
-			ID:            "auto_" + ag.name,
-			Name:          "📁 " + ag.name,
-			Unit:          "val",
-			Count:         ag.count,
-			Description:   "按点位名称前缀自动聚类发现的指标组",
-			ViewMode:      "line",
-			IsUserDefined: false,
-		})
-	}
-
-	// 兜底 Others
-	if hasOthers && groupPointCount["其他指标 (Others)"] > 0 {
-		groups = append(groups, model.ChartGroupMeta{
-			ID:            "others",
-			Name:          "📦 其他指标 (Others)",
-			Unit:          "val",
-			Count:         groupPointCount["其他指标 (Others)"],
-			Description:   "未命中用户自定义规则且无法识别独立前缀的其他指标点位",
-			ViewMode:      "line",
-			IsUserDefined: false,
-		})
 	}
 
 	// 专属隔离过滤分组
@@ -383,6 +305,17 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 			IsUserDefined: false,
 		})
 	}
+
+	// 最后加入全部点位（固定排在最后位，供用户在全量点位中按需搜索勾选）
+	groups = append(groups, model.ChartGroupMeta{
+		ID:            "all",
+		Name:          "🔥 全部点位 (All)",
+		Unit:          "val",
+		Count:         effectiveAllCount,
+		Description:   "包含当前服务文件的所有性能打点点位（已剔除次要过滤点位），默认不渲染图表，支持下拉搜索勾选展示",
+		ViewMode:      "line",
+		IsUserDefined: false,
+	})
 
 	// 6. 对齐时间戳序列并组装各 Series
 	numTimes := len(allTimestamps)
@@ -460,94 +393,7 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 		})
 	}
 
-	// 7. 构建异构热力图数据 (Row-wise Min-Max 波动归一化)
-	// 针对 100+ 异构指标解决无统一基线的问题，每行独立计算波动百分比 (0.0% ~ 100.0%)
-	// 排除过滤点位，避免次要低频点位冲淡全盘波动
-	heatmapPoints := make([]string, 0, len(allPointNames))
-	for _, pt := range allPointNames {
-		if !isFilteredPoint[pt] {
-			heatmapPoints = append(heatmapPoints, pt)
-		}
-	}
-	if len(heatmapPoints) == 0 {
-		heatmapPoints = allPointNames
-	}
-
-	matrixNormalized := make([][]float64, len(heatmapPoints))
-	matrixMax := make([][]float64, len(heatmapPoints))
-	matrixSum := make([][]float64, len(heatmapPoints))
-	matrixReq := make([][]float64, len(heatmapPoints))
-	matrixFail := make([][]float64, len(heatmapPoints))
-
-	for i, pt := range heatmapPoints {
-		avgVals := pointDataMap[pt]
-		matrixNormalized[i] = make([]float64, numTimes)
-		matrixMax[i] = pointMaxMap[pt]
-		matrixSum[i] = pointSumMap[pt]
-		matrixReq[i] = pointReqMap[pt]
-		matrixFail[i] = pointFailMap[pt]
-
-		var minV, maxV float64 = math.MaxFloat64, -math.MaxFloat64
-		for _, v := range avgVals {
-			if v < minV {
-				minV = v
-			}
-			if v > maxV {
-				maxV = v
-			}
-		}
-
-		diff := maxV - minV
-		for t := 0; t < numTimes; t++ {
-			if diff > 1e-9 {
-				score := ((avgVals[t] - minV) / diff) * 100.0
-				matrixNormalized[i][t] = math.Round(score*10) / 10
-			} else {
-				matrixNormalized[i][t] = 0.0
-			}
-		}
-	}
-
-	// 计算全局中位数与分位数 (以归一化波动率为基准)
-	quantiles := calculateQuantiles(matrixNormalized, numTimes)
-
-	heatmapData := &model.ChartHeatmapData{
-		Cores:           heatmapPoints,
-		Timestamps:      allTimestamps,
-		Matrix:          matrixNormalized,
-		Quantiles:       quantiles,
-		Metric:          "行内相对波动 (%)",
-		MetricDimension: "normalized_wave",
-		Dimensions: map[string]model.ChartHeatmapDimension{
-			"normalized_wave": {
-				Metric:    "行内相对波动 (%)",
-				Matrix:    matrixNormalized,
-				Quantiles: quantiles,
-			},
-			"max": {
-				Metric:    "指标最大值 (max)",
-				Matrix:    matrixMax,
-				Quantiles: calculateQuantiles(matrixMax, numTimes),
-			},
-			"req": {
-				Metric:    "下发请求数 (req)",
-				Matrix:    matrixReq,
-				Quantiles: calculateQuantiles(matrixReq, numTimes),
-			},
-			"fail": {
-				Metric:    "失败请求数 (fail)",
-				Matrix:    matrixFail,
-				Quantiles: calculateQuantiles(matrixFail, numTimes),
-			},
-			"sum": {
-				Metric:    "周期求和 (sum)",
-				Matrix:    matrixSum,
-				Quantiles: calculateQuantiles(matrixSum, numTimes),
-			},
-		},
-	}
-
-	// 8. 组装响应对象并调用统一降采样
+	// 7. 组装响应对象并调用统一降采样 (PUMP 纯折线图架构，无热力图)
 	title := "PUMP 性能打点分析"
 	if matchedMapping != nil && matchedMapping.ServiceName != "" {
 		title = fmt.Sprintf("PUMP 性能打点分析 - %s (%s)", matchedMapping.ServiceName, fileName)
@@ -563,8 +409,8 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 		},
 		Groups:      groups,
 		Series:      seriesList,
-		Heatmap:     heatmapData,
-		ViewMode:    "heatmap",
+		Heatmap:     nil,
+		ViewMode:    "line",
 		MatchedFile: fileName,
 	}
 

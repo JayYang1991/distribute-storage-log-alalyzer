@@ -1,0 +1,109 @@
+package web
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// TestJavaScript_SyntaxAndIntegrity 深度校验前端所有内嵌 JavaScript 脚本的语法与变量作用域完整性
+func TestJavaScript_SyntaxAndIntegrity(t *testing.T) {
+	nodePath, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("本地环境未安装 Node.js，跳过静态 JavaScript 语法深度体检")
+		return
+	}
+
+	// 定位 tools/js_linter/check_js.js
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("无法获取当前工作目录: %v", err)
+	}
+
+	// 向上查找仓库根目录中的 tools/js_linter/check_js.js
+	rootDir := wd
+	for i := 0; i < 4; i++ {
+		if _, err := os.Stat(filepath.Join(rootDir, "tools", "js_linter", "check_js.js")); err == nil {
+			break
+		}
+		rootDir = filepath.Dir(rootDir)
+	}
+
+	linterScript := filepath.Join(rootDir, "tools", "js_linter", "check_js.js")
+	if _, err := os.Stat(linterScript); err != nil {
+		t.Fatalf("未找到 JS 静态体检脚本: %s", linterScript)
+	}
+
+	// 执行严格模式语法与未定义变量扫描
+	cmd := exec.Command(nodePath, linterScript, "--strict")
+	cmd.Dir = rootDir
+	out, err := cmd.CombinedOutput()
+	outputStr := string(out)
+
+	if err != nil {
+		t.Fatalf("❌ 前端 JavaScript 静态校验失败 (SyntaxError 或 ReferenceError):\n%s", outputStr)
+	}
+
+	t.Logf("✔ 前端 JavaScript 脚本语法与作用域体检 100%% 通过:\n%s", outputStr)
+}
+
+// TestJavaScript_NegativeMutationSensitivity 负向测试：故意构造错误 JS 样本，确保体检工具 100% 能够灵敏阻断
+func TestJavaScript_NegativeMutationSensitivity(t *testing.T) {
+	nodePath, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("本地环境未安装 Node.js，跳过负向敏锐度测试")
+		return
+	}
+
+	wd, _ := os.Getwd()
+	rootDir := wd
+	for i := 0; i < 4; i++ {
+		if _, err := os.Stat(filepath.Join(rootDir, "tools", "js_linter", "check_js.js")); err == nil {
+			break
+		}
+		rootDir = filepath.Dir(rootDir)
+	}
+	linterScript := filepath.Join(rootDir, "tools", "js_linter", "check_js.js")
+
+	tmpDir := t.TempDir()
+
+	// 样本 1: 语法错误 (漏掉括号)
+	badSyntaxFile := filepath.Join(tmpDir, "bad_syntax.js")
+	if err := os.WriteFile(badSyntaxFile, []byte("function broken(a { return a + 1; }"), 0644); err != nil {
+		t.Fatalf("写入测试样本失败: %v", err)
+	}
+
+	cmd1 := exec.Command(nodePath, linterScript, badSyntaxFile)
+	out1, err1 := cmd1.CombinedOutput()
+	if err1 == nil {
+		t.Errorf("负向测试失败: 语法错误文件应该被拦截，但返回了 success:\n%s", string(out1))
+	} else if !strings.Contains(string(out1), "语法错误") && !strings.Contains(string(out1), "SyntaxError") {
+		t.Errorf("负向测试异常: 未能准确识别 SyntaxError: %s", string(out1))
+	} else {
+		t.Logf("✔ 负向测试 1 通过: 语法错误被成功拦截")
+	}
+
+	// 样本 2: 作用域未声明变量直接读取 (复现 btnHeatmap 未声明问题)
+	badRefFile := filepath.Join(tmpDir, "bad_ref.js")
+	refContent := `function render() {
+  const isOk = true;
+  if (btnHeatmap) {
+    console.log("hello");
+  }
+}`
+	if err := os.WriteFile(badRefFile, []byte(refContent), 0644); err != nil {
+		t.Fatalf("写入测试样本失败: %v", err)
+	}
+
+	cmd2 := exec.Command(nodePath, linterScript, "--strict", badRefFile)
+	out2, err2 := cmd2.CombinedOutput()
+	if err2 == nil {
+		t.Errorf("负向测试失败: 未定义变量应该在 strict 模式下被拦截，但返回了 success:\n%s", string(out2))
+	} else if !strings.Contains(string(out2), "未定义变量错误") && !strings.Contains(string(out2), "btnHeatmap") {
+		t.Errorf("负向测试异常: 未能准确捕获未声明变量 btnHeatmap: %s", string(out2))
+	} else {
+		t.Logf("✔ 负向测试 2 通过: 未定义变量 (ReferenceError) 在严格模式下被成功拦截")
+	}
+}
