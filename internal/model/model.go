@@ -1585,6 +1585,7 @@ type ChartCompareRequest struct {
 	RuleID       string   `json:"rule_id"`
 	FilePaths    []string `json:"file_paths"`
 	Nodes        []string `json:"nodes,omitempty"`
+	TargetGroup  string   `json:"target_group,omitempty"`    // 目标指标分组 (复用单节点独立查看的 Groups，如 "磁盘利用率"、"CPU利用率分布")
 	Metric       string   `json:"metric,omitempty"`          // 单指标 (向后兼容)
 	Metrics      []string `json:"metrics,omitempty"`         // 用户勾选指定的 1 个或多个指标
 	TargetDevice string   `json:"target_device,omitempty"`   // 可选设备过滤 (针对 iostat 等多盘文件)
@@ -1623,6 +1624,10 @@ type MultiNodeChartResponse struct {
 	BaselineSeries   *ChartSeries         `json:"baseline_series,omitempty"`
 	DeltaSeries      []ChartSeries        `json:"delta_series,omitempty"`
 	NodeSkews        []NodeComparisonSkew `json:"node_skews,omitempty"`
+	Groups           []ChartGroupMeta     `json:"groups,omitempty"`         // 所有节点汇总的指标性能分组 (复用独立查看)
+	TargetGroup      string               `json:"target_group,omitempty"`   // 当前生效的指标分组
+	GroupMetrics     map[string][]string  `json:"group_metrics,omitempty"`  // 各分组包含的指标标识列表 (Group -> []Metric)
+	MetricLabels     map[string]string    `json:"metric_labels,omitempty"`  // 指标展示名映射 (Metric -> Label)
 	AvailableMetrics []string             `json:"available_metrics"`
 	AvailableDevices []string             `json:"available_devices,omitempty"` // 可选设备清单 (如 sda, sdb 等)
 	Downsampled      bool                 `json:"downsampled"`

@@ -4997,6 +4997,7 @@ print(json.dumps(result))
     currentFamily: null,
     compareFilePaths: [],
     compareNodes: [],
+    compareGroup: "",
     compareData: null,
     compareMetrics: new Set(),
     compareDevice: "",
@@ -5015,6 +5016,7 @@ print(json.dumps(result))
     this.galleryState.activeView = "families";
     this.galleryState.compareData = null;
     this.galleryState.currentFamily = null;
+    this.galleryState.compareGroup = "";
 
     const modal = document.getElementById("modal-archive-charts-gallery");
     if (!modal) return;
@@ -5376,10 +5378,8 @@ print(json.dumps(result))
   async startMultiNodeCompare(fam, filePaths) {
     this.galleryState.currentFamily = fam;
     this.galleryState.compareFilePaths = filePaths;
+    this.galleryState.compareGroup = "";
     this.galleryState.compareMetrics.clear();
-    if (fam.metric_options && fam.metric_options.length > 0) {
-      this.galleryState.compareMetrics.add(fam.metric_options[0]);
-    }
     this.galleryState.compareDevice = "";
 
     this.switchGalleryActiveView("compare");
@@ -5406,6 +5406,7 @@ print(json.dumps(result))
         archive_id: this.galleryState.archiveID,
         rule_id: fam.rule_id,
         file_paths: paths,
+        target_group: this.galleryState.compareGroup || "",
         metrics: Array.from(this.galleryState.compareMetrics),
         target_device: this.galleryState.compareDevice || "",
       };
@@ -5414,28 +5415,70 @@ print(json.dumps(result))
       if (!res.ok) throw new Error(await res.text());
       const data = await res.json();
       this.galleryState.compareData = data;
+      this.galleryState.compareGroup = data.target_group || this.galleryState.compareGroup || "";
 
       if (statusBadge) {
         statusBadge.className = "badge badge-success";
         statusBadge.innerText = data.downsampled ? "对齐就绪 (分桶峰值)" : "对齐就绪 (全量秒级)";
       }
 
-      // 1. 渲染指标多选复选勾选栏 (#compare-metric-chips)
+      // 1. 渲染性能分组药丸导航栏 (#compare-group-tabs-bar & #compare-group-tabs)
+      const groupTabsBar = document.getElementById("compare-group-tabs-bar");
+      const groupTabs = document.getElementById("compare-group-tabs");
+      if (groupTabsBar && groupTabs) {
+        if (data.groups && data.groups.length > 0) {
+          groupTabsBar.style.display = "flex";
+          groupTabs.innerHTML = "";
+          data.groups.forEach(g => {
+            const gName = g.name || g.Name || g.id || g.ID;
+            const isActive = (gName === this.galleryState.compareGroup);
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = `btn btn-xs ${isActive ? "btn-primary active" : "btn-secondary"}`;
+            btn.style.cssText = "font-size: 11px; padding: 2px 10px; border-radius: 12px; display: inline-flex; align-items: center; gap: 4px;";
+            btn.innerHTML = `${isActive ? "●" : "○"} ${this.escape(gName)}`;
+            btn.onclick = () => {
+              if (this.galleryState.compareGroup === gName) return;
+              this.galleryState.compareGroup = gName;
+              this.galleryState.compareMetrics.clear(); // 切换分组时清空指标，由新分组自适应对齐
+              this.loadAndRenderMultiNodeCompare();
+            };
+            groupTabs.appendChild(btn);
+          });
+        } else {
+          groupTabsBar.style.display = "none";
+        }
+      }
+
+      // 2. 渲染当前分组归属的指标复选勾选栏 (#compare-metric-chips)
       const chipsContainer = document.getElementById("compare-metric-chips");
       if (chipsContainer) {
         chipsContainer.innerHTML = "";
-        const allMetrics = data.available_metrics || fam.metric_options || [];
-        if (this.galleryState.compareMetrics.size === 0 && allMetrics.length > 0) {
-          this.galleryState.compareMetrics.add(allMetrics[0]);
+        let groupMetrics = [];
+        if (data.group_metrics && this.galleryState.compareGroup && data.group_metrics[this.galleryState.compareGroup]) {
+          groupMetrics = data.group_metrics[this.galleryState.compareGroup];
+        } else {
+          groupMetrics = data.available_metrics || fam.metric_options || [];
         }
 
-        allMetrics.forEach(m => {
+        // 若当前未勾选指标，默认采用后端返回的 metrics 或该组前 4 项指标
+        if (this.galleryState.compareMetrics.size === 0) {
+          if (data.metrics && data.metrics.length > 0) {
+            data.metrics.forEach(m => this.galleryState.compareMetrics.add(m));
+          } else {
+            groupMetrics.slice(0, 4).forEach(m => this.galleryState.compareMetrics.add(m));
+          }
+        }
+
+        groupMetrics.forEach(m => {
           const isChecked = this.galleryState.compareMetrics.has(m);
+          const label = (data.metric_labels && data.metric_labels[m]) ? data.metric_labels[m] : m;
           const btn = document.createElement("button");
           btn.type = "button";
           btn.className = `btn btn-xs ${isChecked ? "btn-primary active" : "btn-secondary"}`;
           btn.style.cssText = "font-size: 11px; padding: 2px 8px; border-radius: 4px; display: inline-flex; align-items: center; gap: 4px;";
-          btn.innerHTML = `${isChecked ? "✓" : "+"} ${this.escape(m)}`;
+          btn.innerHTML = `${isChecked ? "✓" : "+"} ${this.escape(label)}`;
+          btn.title = `指标代号: ${m}`;
           btn.onclick = () => {
             if (this.galleryState.compareMetrics.has(m)) {
               if (this.galleryState.compareMetrics.size > 1) {
@@ -5453,7 +5496,7 @@ print(json.dumps(result))
         });
       }
 
-      // 2. 渲染设备选择下拉栏 (若存在设备维度)
+      // 3. 渲染设备选择下拉栏 (若存在设备维度)
       const devWrap = document.getElementById("compare-device-wrap");
       const devSelect = document.getElementById("compare-device-select");
       if (devWrap && devSelect) {
@@ -5472,7 +5515,7 @@ print(json.dumps(result))
         }
       }
 
-      // 3. 渲染勾选指标的多节点对比折线图
+      // 4. 渲染勾选指标的多节点对比折线图
       this.renderCompareCharts();
     } catch (e) {
       console.error("多节点共图对比失败:", e);
@@ -5510,7 +5553,7 @@ print(json.dumps(result))
 
     const colors = this.galleryState.colorPalette;
 
-    metricGroups.forEach((grp, grpIdx) => {
+    metricGroups.forEach((grp) => {
       const card = document.createElement("div");
       card.className = "compare-chart-card";
       card.style.cssText = `
@@ -5527,7 +5570,8 @@ print(json.dumps(result))
       // 顶部指标名与节点图例
       const nodeBadgesHtml = (grp.series || []).map((s, idx) => {
         const color = colors[idx % colors.length];
-        const nodeName = (s.Tags && s.Tags.node) ? s.Tags.node : s.name;
+        const tags = s.tags || s.Tags || {};
+        const nodeName = tags.node || s.target || s.Target || s.name || s.Name;
         return `
           <div style="display: flex; align-items: center; gap: 4px; font-size: 11px;">
             <span style="display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: ${color};"></span>
@@ -5536,10 +5580,14 @@ print(json.dumps(result))
         `;
       }).join("");
 
+      const metricLabel = (data.metric_labels && data.metric_labels[grp.metric])
+        ? data.metric_labels[grp.metric]
+        : grp.metric;
+
       card.innerHTML = `
         <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; border-bottom: 1px solid rgba(255,255,255,0.06); padding-bottom: 6px;">
           <div style="display: flex; align-items: center; gap: 8px;">
-            <strong style="font-size: 13px; color: #f1f5f9;">📈 ${this.escape(grp.metric)}</strong>
+            <strong style="font-size: 13px; color: #f1f5f9;">📈 ${this.escape(metricLabel)}</strong>
             ${grp.unit ? `<span class="badge badge-secondary" style="font-size: 10px;">${this.escape(grp.unit)}</span>` : ""}
           </div>
           <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
@@ -5549,12 +5597,12 @@ print(json.dumps(result))
         <div class="chart-canvas-wrapper" style="position: relative; width: 100%; height: 260px; background: #0b1120; border-radius: var(--radius-sm); overflow: hidden;">
           <canvas class="metric-chart-canvas" style="position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block;"></canvas>
           <canvas class="metric-overlay-canvas" style="position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; cursor: crosshair;"></canvas>
-          <div class="metric-chart-tooltip" style="position: absolute; display: none; background: rgba(15, 23, 42, 0.95); border: 1px solid rgba(99, 102, 241, 0.5); border-radius: var(--radius-sm); padding: 8px 12px; pointer-events: auto; z-index: 100; box-shadow: 0 10px 25px rgba(0,0,0,0.7); max-width: 360px; font-size: 12px;"></div>
+          <div class="metric-chart-tooltip" style="position: absolute; display: none; background: rgba(15, 23, 42, 0.95); border: 1px solid rgba(99, 102, 241, 0.5); border-radius: var(--radius-sm); padding: 8px 12px; pointer-events: auto; z-index: 100; box-shadow: 0 10px 25px rgba(0,0,0,0.7); max-width: 380px; font-size: 12px;"></div>
         </div>
       `;
 
       container.appendChild(card);
-      this.drawSingleMetricLineChart(grp, card, data.x_axis);
+      this.drawSingleMetricLineChart(grp, card, data.x_axis || data.XAxis);
     });
   },
 
@@ -5587,7 +5635,7 @@ print(json.dumps(result))
     ctx.clearRect(0, 0, w, h);
 
     const seriesList = grp.series || [];
-    const timestamps = (xAxis && xAxis.Data) ? xAxis.Data : [];
+    const timestamps = (xAxis && (xAxis.data || xAxis.Data)) ? (xAxis.data || xAxis.Data) : [];
     const pointsCount = timestamps.length;
     if (pointsCount === 0 || seriesList.length === 0) {
       ctx.fillStyle = "#64748b";
@@ -5602,11 +5650,12 @@ print(json.dumps(result))
     const plotH = h - padding.top - padding.bottom;
     if (plotW <= 10 || plotH <= 10) return;
 
-    // 确定 Y 轴极值
+    // 确定 Y 轴极值 (兼容 data 与 Data 大小写)
     let minY = 0;
     let maxY = 0;
     seriesList.forEach(s => {
-      (s.Data || []).forEach(v => {
+      const sData = s.data || s.Data || [];
+      sData.forEach(v => {
         if (!isNaN(v) && v > maxY) maxY = v;
       });
     });
@@ -5642,7 +5691,7 @@ print(json.dumps(result))
     ctx.fillStyle = "#64748b";
     for (let i = 0; i < xSteps; i++) {
       const idx = Math.floor((i / (xSteps - 1)) * (pointsCount - 1));
-      const px = padding.left + (idx / (pointsCount - 1)) * plotW;
+      const px = padding.left + (pointsCount > 1 ? (idx / (pointsCount - 1)) * plotW : plotW / 2);
       const label = timestamps[idx] || "";
       ctx.fillText(label, px, padding.top + plotH + 8);
     }
@@ -5652,11 +5701,11 @@ print(json.dumps(result))
       return padding.top + plotH * (1 - r);
     };
 
-    // 3. 绘制各节点折线
+    // 3. 绘制各节点折线 (兼容 data 与 Data)
     const colors = this.galleryState.colorPalette;
     seriesList.forEach((s, sIdx) => {
       const color = colors[sIdx % colors.length];
-      const sData = s.Data || [];
+      const sData = s.data || s.Data || [];
       if (sData.length === 0) return;
 
       ctx.strokeStyle = color;
@@ -5664,7 +5713,7 @@ print(json.dumps(result))
       ctx.beginPath();
 
       for (let i = 0; i < pointsCount; i++) {
-        const px = padding.left + (i / (pointsCount - 1)) * plotW;
+        const px = padding.left + (pointsCount > 1 ? (i / (pointsCount - 1)) * plotW : plotW / 2);
         const val = i < sData.length ? sData[i] : 0;
         const py = getYCoord(val);
         if (i === 0) ctx.moveTo(px, py);
@@ -5694,7 +5743,7 @@ print(json.dumps(result))
       oCtx.scale(dpr, dpr);
       oCtx.clearRect(0, 0, w, h);
 
-      const crossX = padding.left + (ptIdx / (pointsCount - 1)) * plotW;
+      const crossX = padding.left + (pointsCount > 1 ? (ptIdx / (pointsCount - 1)) * plotW : plotW / 2);
       oCtx.strokeStyle = "rgba(255, 255, 255, 0.4)";
       oCtx.lineWidth = 1;
       oCtx.setLineDash([3, 3]);
@@ -5706,10 +5755,13 @@ print(json.dumps(result))
 
       const timeLabel = timestamps[ptIdx] || "";
       const rows = seriesList.map((s, idx) => {
-        const val = (s.Data && ptIdx < s.Data.length) ? s.Data[ptIdx] : 0;
-        const nodeName = (s.Tags && s.Tags.node) ? s.Tags.node : s.name;
-        const file = (s.Tags && s.Tags.file) ? s.Tags.file : "";
-        const lineNo = (s.LineNumbers && ptIdx < s.LineNumbers.length) ? s.LineNumbers[ptIdx] : 1;
+        const sData = s.data || s.Data || [];
+        const sTags = s.tags || s.Tags || {};
+        const sLines = s.line_numbers || s.LineNumbers || [];
+        const val = (ptIdx < sData.length) ? sData[ptIdx] : 0;
+        const nodeName = sTags.node || s.target || s.Target || s.name || s.Name;
+        const file = sTags.file || "";
+        const lineNo = (ptIdx < sLines.length) ? sLines[ptIdx] : 1;
         return {
           node: nodeName,
           val,
@@ -5732,9 +5784,13 @@ print(json.dumps(result))
         </div>
       `).join("");
 
+      const headerLabel = (this.galleryState.compareData?.metric_labels && this.galleryState.compareData.metric_labels[grp.metric])
+        ? this.galleryState.compareData.metric_labels[grp.metric]
+        : grp.metric;
+
       tooltip.innerHTML = `
         <div style="border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 4px; margin-bottom: 6px; font-weight: 600; color: #38bdf8;">
-          ⏱ ${timeLabel} · ${this.escape(grp.metric)}
+          ⏱ ${timeLabel} · ${this.escape(headerLabel)}
         </div>
         <div style="display: flex; flex-direction: column;">
           ${rowsHtml}

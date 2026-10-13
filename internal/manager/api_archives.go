@@ -2283,37 +2283,37 @@ func (s *Server) detectArchiveAvailableCharts(archive *model.LogArchive) (*model
 		if strings.Contains(idLower, "iostat") || strings.Contains(nameLower, "iostat") || strings.Contains(inter, "iostat") {
 			return "disk", "磁盘 I/O", "💽", "line",
 				[]string{"%util", "r_await", "w_await", "IOPS", "aqu-sz"},
-				[]string{"%util", "w_await", "r_await", "r/s+w/s"}
+				[]string{"%util", "w_await", "r_await", "r/s", "w/s", "rkB/s", "wkB/s"}
 		}
 		if strings.Contains(idLower, "vmstat") || strings.Contains(nameLower, "vmstat") || strings.Contains(inter, "vmstat") {
 			return "cpu", "CPU 与负载", "⚡", "line",
 				[]string{"cpu_util", "run_queue", "free_mem", "context_switch", "iowait"},
-				[]string{"cpu_util", "r (运行队列)", "wa (IO等待)", "free_mem"}
+				[]string{"cpu_util", "us", "sy", "wa", "r", "free_mb", "cs", "in"}
 		}
 		if strings.Contains(idLower, "mpstat") || strings.Contains(nameLower, "mpstat") || strings.Contains(inter, "mpstat") {
 			return "cpu", "CPU 与负载", "⚡", "heatmap",
 				[]string{"%usr", "%sys", "%iowait", "128核热力图"},
-				[]string{"%usr", "%sys", "%iowait", "%util"}
+				[]string{"%usr", "%sys", "%iowait", "%soft", "%util"}
 		}
 		if strings.Contains(idLower, "sar_dev") || strings.Contains(nameLower, "sar") || strings.Contains(inter, "sar_dev") {
 			return "network", "网络流量", "🌐", "line",
 				[]string{"rxkB/s", "txkB/s", "rxpck/s", "txpck/s", "drop/err"},
-				[]string{"rxkB/s (下行)", "txkB/s (上行)", "rxpck/s"}
+				[]string{"rxkB/s", "txkB/s", "rxpck/s", "txpck/s", "%ifutil"}
 		}
 		if strings.Contains(idLower, "meminfo") || strings.Contains(nameLower, "meminfo") || strings.Contains(inter, "meminfo") {
 			return "memory", "内存全景", "🧠", "line",
 				[]string{"MemAvailable", "MemFree", "Dirty", "Slab", "AnonPages"},
-				[]string{"MemAvailable", "Dirty (脏页)", "Slab"}
+				[]string{"MemAvailable", "MemFree", "Dirty", "Slab"}
 		}
 		if strings.Contains(idLower, "buddyinfo") || strings.Contains(nameLower, "buddyinfo") || strings.Contains(inter, "buddyinfo") {
 			return "memory", "内存全景", "🧠", "line",
 				[]string{"碎片化比率", "Order 0~10", "高阶空闲"},
-				[]string{"碎片化比率", "Normal空闲", "DMA32空闲"}
+				[]string{"碎片化比率", "Order 0", "Order 10"}
 		}
 		if strings.Contains(idLower, "interrupt") || strings.Contains(nameLower, "interrupt") || strings.Contains(inter, "interrupt") {
 			return "interrupts", "中断调度", "🔀", "line",
 				[]string{"IRQs/s", "IPI核间", "LOC时钟", "网卡中断"},
-				[]string{"总中断速率", "IPI", "LOC"}
+				[]string{"总中断速率", "LOC", "RES"}
 		}
 		if strings.Contains(idLower, "perf") || strings.Contains(nameLower, "perf") || strings.Contains(inter, "perf") {
 			return "perf", "性能火焰图", "🔥", "flamegraph",
@@ -2592,6 +2592,11 @@ func (s *Server) handleChartCompare(w http.ResponseWriter, r *http.Request, arch
 	wg.Wait()
 
 	var validResults []nodeParseResult
+	var orderedGroups []model.ChartGroupMeta
+	groupSeen := make(map[string]bool)
+	groupMetricsMap := make(map[string][]string)
+	metricLabelsMap := make(map[string]string)
+	groupMetricSeen := make(map[string]map[string]bool)
 	availableMetricsMap := make(map[string]bool)
 	availableDevicesMap := make(map[string]bool)
 
@@ -2599,13 +2604,34 @@ func (s *Server) handleChartCompare(w http.ResponseWriter, r *http.Request, arch
 		if res.err == nil && res.chart != nil {
 			validResults = append(validResults, res)
 			for _, grp := range res.chart.Groups {
-				if grp.Name != "" {
-					availableMetricsMap[grp.Name] = true
+				if grp.Name != "" && !groupSeen[grp.Name] {
+					groupSeen[grp.Name] = true
+					orderedGroups = append(orderedGroups, grp)
 				}
 			}
 			for _, s := range res.chart.Series {
-				if s.Metric != "" {
-					availableMetricsMap[s.Metric] = true
+				grpName := s.Group
+				if grpName == "" && len(res.chart.Groups) > 0 {
+					grpName = res.chart.Groups[0].Name
+				}
+				mKey := s.Metric
+				if mKey == "" {
+					mKey = s.Name
+				}
+				if mKey != "" {
+					availableMetricsMap[mKey] = true
+					if _, exists := metricLabelsMap[mKey]; !exists && s.Name != "" {
+						metricLabelsMap[mKey] = s.Name
+					}
+					if grpName != "" {
+						if groupMetricSeen[grpName] == nil {
+							groupMetricSeen[grpName] = make(map[string]bool)
+						}
+						if !groupMetricSeen[grpName][mKey] {
+							groupMetricSeen[grpName][mKey] = true
+							groupMetricsMap[grpName] = append(groupMetricsMap[grpName], mKey)
+						}
+					}
 				}
 				if s.Target != "" && !strings.EqualFold(s.Target, "baseline") && !strings.EqualFold(s.Target, "all") && !strings.Contains(s.Target, " ") {
 					availableDevicesMap[s.Target] = true
@@ -2626,8 +2652,24 @@ func (s *Server) handleChartCompare(w http.ResponseWriter, r *http.Request, arch
 		return
 	}
 
+	// 确定当前生效的指标分组 (优先使用请求指定的 TargetGroup，默认取第 1 个分组)
+	effectiveGroup := strings.TrimSpace(req.TargetGroup)
+	if effectiveGroup == "" || !groupSeen[effectiveGroup] {
+		if len(orderedGroups) > 0 {
+			effectiveGroup = orderedGroups[0].Name
+		}
+	}
+
+	// 若未显式传入 metrics，优先选取当前分组下的前 1~4 个指标
 	if len(targetMetrics) == 0 {
-		if len(validResults[0].chart.Series) > 0 {
+		if effectiveGroup != "" && len(groupMetricsMap[effectiveGroup]) > 0 {
+			for idx, m := range groupMetricsMap[effectiveGroup] {
+				if idx >= 4 {
+					break
+				}
+				targetMetrics = append(targetMetrics, m)
+			}
+		} else if len(validResults[0].chart.Series) > 0 {
 			m := validResults[0].chart.Series[0].Metric
 			if m == "" {
 				m = validResults[0].chart.Series[0].Name
@@ -2692,7 +2734,7 @@ func (s *Server) handleChartCompare(w http.ResponseWriter, r *http.Request, arch
 		}
 	}
 
-	// 2. 针对用户勾选的每个指标，分别构建多节点折线图组 (MetricCompareGroup)
+	// 2. 针对勾选的每个指标，分别构建多节点折线图组 (MetricCompareGroup)
 	var metricCharts []model.MetricCompareGroup
 
 	for _, curMetric := range targetMetrics {
@@ -2701,27 +2743,72 @@ func (s *Server) handleChartCompare(w http.ResponseWriter, r *http.Request, arch
 
 		for _, res := range validResults {
 			var matchedSeries *model.ChartSeries
-			// 优先匹配设备与指标
-			for _, s := range res.chart.Series {
-				if req.TargetDevice != "" && s.Target != "" && !strings.EqualFold(s.Target, req.TargetDevice) {
-					continue
+
+			// 筛选候选系列：若指定了 TargetDevice，优先筛选对应设备的系列
+			candidateSeries := res.chart.Series
+			if req.TargetDevice != "" {
+				var devSeries []model.ChartSeries
+				for _, s := range res.chart.Series {
+					if strings.EqualFold(s.Target, req.TargetDevice) {
+						devSeries = append(devSeries, s)
+					}
 				}
-				if strings.EqualFold(s.Metric, curMetric) || strings.EqualFold(s.Name, curMetric) || strings.Contains(s.Name, curMetric) {
-					matchedSeries = &s
-					break
+				if len(devSeries) > 0 {
+					candidateSeries = devSeries
 				}
 			}
+
+			// 第 1 轮：优先在 effectiveGroup 下严格匹配 Metric 或 Name
+			if effectiveGroup != "" {
+				for _, s := range candidateSeries {
+					if strings.EqualFold(s.Group, effectiveGroup) {
+						if strings.EqualFold(s.Metric, curMetric) || strings.EqualFold(s.Name, curMetric) {
+							matchedSeries = &s
+							break
+						}
+					}
+				}
+			}
+
+			// 第 2 轮：跨分组严格匹配 Metric 或 Name
 			if matchedSeries == nil {
-				for _, s := range res.chart.Series {
-					if strings.EqualFold(s.Metric, curMetric) || strings.EqualFold(s.Name, curMetric) || strings.Contains(s.Name, curMetric) {
+				for _, s := range candidateSeries {
+					if strings.EqualFold(s.Metric, curMetric) || strings.EqualFold(s.Name, curMetric) {
 						matchedSeries = &s
 						break
 					}
 				}
 			}
-			if matchedSeries == nil && len(res.chart.Series) > 0 && len(targetMetrics) == 1 {
-				matchedSeries = &res.chart.Series[0]
+
+			// 第 3 轮：在 effectiveGroup 下包含匹配
+			if matchedSeries == nil && effectiveGroup != "" {
+				for _, s := range candidateSeries {
+					if strings.EqualFold(s.Group, effectiveGroup) {
+						if strings.Contains(strings.ToLower(s.Name), strings.ToLower(curMetric)) ||
+							(s.Metric != "" && strings.Contains(strings.ToLower(curMetric), strings.ToLower(s.Metric))) {
+							matchedSeries = &s
+							break
+						}
+					}
+				}
 			}
+
+			// 第 4 轮：全局包含匹配
+			if matchedSeries == nil {
+				for _, s := range candidateSeries {
+					if strings.Contains(strings.ToLower(s.Name), strings.ToLower(curMetric)) ||
+						(s.Metric != "" && strings.Contains(strings.ToLower(curMetric), strings.ToLower(s.Metric))) {
+						matchedSeries = &s
+						break
+					}
+				}
+			}
+
+			// 第 5 轮：兜底匹配
+			if matchedSeries == nil && len(candidateSeries) > 0 && len(targetMetrics) == 1 {
+				matchedSeries = &candidateSeries[0]
+			}
+
 			if matchedSeries == nil {
 				continue
 			}
@@ -2894,6 +2981,10 @@ func (s *Server) handleChartCompare(w http.ResponseWriter, r *http.Request, arch
 		BaselineSeries:   baselineSeries,
 		DeltaSeries:      deltaSeries,
 		NodeSkews:        nodeSkews,
+		Groups:           orderedGroups,
+		TargetGroup:      effectiveGroup,
+		GroupMetrics:     groupMetricsMap,
+		MetricLabels:     metricLabelsMap,
 		AvailableMetrics: availableMetrics,
 		AvailableDevices: availableDevices,
 		Downsampled:      len(unifiedTimestamps) < len(timeSet),

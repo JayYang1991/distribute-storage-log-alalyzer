@@ -460,6 +460,125 @@ func TestArchive_ChartCompare_MultiMetricLineSelection(t *testing.T) {
 	if len(grp2.Series) != 2 {
 		t.Fatalf("第 2 组预期包含 2 个节点的折线系列，实际为: %d", len(grp2.Series))
 	}
+
+	// 校验复用的 Groups 分组元数据
+	if len(resp.Groups) == 0 {
+		t.Fatalf("预期返回各节点汇总的 Groups 指标分组元数据，实际为空")
+	}
+	if resp.TargetGroup == "" {
+		t.Errorf("预期返回生效的 TargetGroup，实际为空")
+	}
+	if len(resp.GroupMetrics) == 0 {
+		t.Errorf("预期返回各分组包含的指标映射 GroupMetrics，实际为空")
+	}
+}
+
+func TestArchive_ChartCompare_GroupReuseAndTargetGroup(t *testing.T) {
+	srv, s, cleanup := setupChartTestServer(t)
+	defer cleanup()
+
+	tmpDir := t.TempDir()
+	tmpExtractDir := filepath.Join(tmpDir, "extracted_group_test")
+	node1Dir := filepath.Join(tmpExtractDir, "cluster-node-01", "var", "log")
+	node2Dir := filepath.Join(tmpExtractDir, "cluster-node-02", "var", "log")
+	_ = os.MkdirAll(node1Dir, 0755)
+	_ = os.MkdirAll(node2Dir, 0755)
+
+	_ = os.WriteFile(filepath.Join(node1Dir, "iostat.log"), generateMockIostatContent("cluster-node-01", 20, 25.0), 0644)
+	_ = os.WriteFile(filepath.Join(node2Dir, "iostat.log"), generateMockIostatContent("cluster-node-02", 20, 65.0), 0644)
+
+	archive := &model.LogArchive{
+		ID:          "arc_group_compare_test",
+		Filename:    "group_cluster.tar.gz",
+		ExtractPath: tmpExtractDir,
+		Status:      "ready",
+		UploadTime:  time.Now(),
+	}
+	_ = s.SaveArchive(archive)
+
+	adminToken := "admin_token_group"
+	srv.sessions.Store(adminToken, "admin")
+
+	// 1. 测试未指定 target_group 和 metrics，验证自动对齐首个分组 (如 "磁盘利用率")
+	reqDefault := model.ChartCompareRequest{
+		RuleID: "chart_script_iostat_default",
+		FilePaths: []string{
+			"cluster-node-01/var/log/iostat.log",
+			"cluster-node-02/var/log/iostat.log",
+		},
+	}
+	bDefault, _ := json.Marshal(reqDefault)
+	httpReq := httptest.NewRequest(http.MethodPost, "/api/archives/arc_group_compare_test/chart-compare", bytes.NewReader(bDefault))
+	httpReq.Header.Set("Authorization", "Bearer "+adminToken)
+	wDefault := httptest.NewRecorder()
+	srv.handleArchiveItem(wDefault, httpReq)
+
+	if wDefault.Code != http.StatusOK {
+		t.Fatalf("默认对比请求非 200: %d (%s)", wDefault.Code, wDefault.Body.String())
+	}
+
+	var respDefault model.MultiNodeChartResponse
+	if err := json.NewDecoder(wDefault.Body).Decode(&respDefault); err != nil {
+		t.Fatalf("JSON decode 失败: %v", err)
+	}
+
+	if len(respDefault.Groups) == 0 {
+		t.Errorf("期望返回与独立查看一致的 Groups 列表，实际为空")
+	}
+	if respDefault.TargetGroup == "" {
+		t.Errorf("期望默认激活首个性能分组，实际为空")
+	}
+	if len(respDefault.MetricCharts) == 0 {
+		t.Fatalf("期望默认展示首个性能分组下的指标图表，实际为空")
+	}
+	if len(respDefault.XAxis.Data) == 0 {
+		t.Errorf("期望 XAxis.Data 包含时间戳序列")
+	}
+
+	// 2. 测试显式指定 TargetGroup 为 "写时延"
+	reqLatency := model.ChartCompareRequest{
+		RuleID: "chart_script_iostat_default",
+		FilePaths: []string{
+			"cluster-node-01/var/log/iostat.log",
+			"cluster-node-02/var/log/iostat.log",
+		},
+		TargetGroup: "写时延",
+	}
+	bLatency, _ := json.Marshal(reqLatency)
+	httpReq2 := httptest.NewRequest(http.MethodPost, "/api/archives/arc_group_compare_test/chart-compare", bytes.NewReader(bLatency))
+	httpReq2.Header.Set("Authorization", "Bearer "+adminToken)
+	wLatency := httptest.NewRecorder()
+	srv.handleArchiveItem(wLatency, httpReq2)
+
+	if wLatency.Code != http.StatusOK {
+		t.Fatalf("指定 TargetGroup 请求非 200: %d (%s)", wLatency.Code, wLatency.Body.String())
+	}
+
+	var respLatency model.MultiNodeChartResponse
+	if err := json.NewDecoder(wLatency.Body).Decode(&respLatency); err != nil {
+		t.Fatalf("JSON decode 失败: %v", err)
+	}
+
+	if respLatency.TargetGroup != "写时延" {
+		t.Errorf("期望 TargetGroup 为 '写时延'，实际为 '%s'", respLatency.TargetGroup)
+	}
+	if len(respLatency.MetricCharts) == 0 {
+		t.Fatalf("期望包含 '写时延' 分组下的指标图表，实际为空")
+	}
+	// 验证包含 w_await
+	matchedWAwait := false
+	for _, mc := range respLatency.MetricCharts {
+		if mc.Metric == "w_await" || strings.Contains(mc.Metric, "w_await") {
+			matchedWAwait = true
+			if len(mc.Series) != 2 {
+				t.Errorf("预期包含 2 个节点的折线系列，实际: %d", len(mc.Series))
+			}
+			break
+		}
+	}
+	if !matchedWAwait {
+		t.Errorf("写时延分组下期望命中 w_await 指标图")
+	}
 }
 
 
