@@ -1254,6 +1254,24 @@ func (s *Server) handleChartScripts(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		// 若为 PUMP 规则，校验服务映射与聚类分组正则表达式合法性
+		for _, m := range rule.ClusterMappings {
+			if m.FilePattern != "" {
+				if _, err := regexp.Compile(m.FilePattern); err != nil {
+					http.Error(w, fmt.Sprintf("服务映射 [%s] 文件名正则不合法: %s", m.ServiceName, err.Error()), http.StatusBadRequest)
+					return
+				}
+			}
+			for _, c := range m.Clusters {
+				if c.Pattern != "" {
+					if _, err := regexp.Compile(c.Pattern); err != nil {
+						http.Error(w, fmt.Sprintf("聚类分组 [%s] 点位正则不合法: %s", c.Name, err.Error()), http.StatusBadRequest)
+						return
+					}
+				}
+			}
+		}
+
 		if rule.ID == "" {
 			rule.ID = fmt.Sprintf("chart_script_%d", time.Now().UnixNano())
 		}
@@ -1339,6 +1357,26 @@ func (s *Server) handleChartScriptItem(w http.ResponseWriter, r *http.Request) {
 		existing.DeviceExcludePattern = updated.DeviceExcludePattern
 		existing.DeviceIncludePattern = updated.DeviceIncludePattern
 		existing.Enabled = updated.Enabled
+		existing.ClusterMappings = updated.ClusterMappings
+
+		// 校验更新的 ClusterMappings 中正则合法性
+		for _, m := range existing.ClusterMappings {
+			if m.FilePattern != "" {
+				if _, err := regexp.Compile(m.FilePattern); err != nil {
+					http.Error(w, fmt.Sprintf("服务映射 [%s] 文件名正则不合法: %s", m.ServiceName, err.Error()), http.StatusBadRequest)
+					return
+				}
+			}
+			for _, c := range m.Clusters {
+				if c.Pattern != "" {
+					if _, err := regexp.Compile(c.Pattern); err != nil {
+						http.Error(w, fmt.Sprintf("聚类分组 [%s] 点位正则不合法: %s", c.Name, err.Error()), http.StatusBadRequest)
+						return
+					}
+				}
+			}
+		}
+
 		existing.UpdatedAt = time.Now()
 
 		if err := s.store.SaveChartScript(existing); err != nil {

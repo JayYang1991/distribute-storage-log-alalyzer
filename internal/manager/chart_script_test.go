@@ -104,8 +104,17 @@ func TestChartScriptRules_ManagementAndPermissions(t *testing.T) {
 		t.Fatalf("解析创建的规则失败: %v", err)
 	}
 
-	// 4. 管理员修改脚本 -> 预期 200 OK
+	// 4. 管理员修改脚本 (包含 ClusterMappings 聚类映射更新) -> 预期 200 OK
 	created.Name = "修改后的 vmstat 分析"
+	created.ClusterMappings = []model.FileClusterMapping{
+		{
+			ServiceName: "OSD 存储守护进程",
+			FilePattern: `(?i).*osd.*pump\.log.*$`,
+			Clusters: []model.PointClusterGroup{
+				{Name: "核心时延", Pattern: `^OSD_.*lat$`, Description: "OSD 读写时延"},
+			},
+		},
+	}
 	updateBody, _ := json.Marshal(created)
 	reqUpdate := httptest.NewRequest(http.MethodPut, "/api/chart-scripts/"+created.ID, bytes.NewReader(updateBody))
 	reqUpdate.Header.Set("Authorization", "Bearer "+adminToken)
@@ -113,7 +122,31 @@ func TestChartScriptRules_ManagementAndPermissions(t *testing.T) {
 	wUpdate := httptest.NewRecorder()
 	srv.handleChartScriptItem(wUpdate, reqUpdate)
 	if wUpdate.Code != http.StatusOK {
-		t.Fatalf("修改脚本失败: %d", wUpdate.Code)
+		t.Fatalf("修改脚本失败: %d, 输出: %s", wUpdate.Code, wUpdate.Body.String())
+	}
+
+	// 验证 ClusterMappings 是否真正持久化落盘
+	savedRule, err := s.GetChartScript(created.ID)
+	if err != nil {
+		t.Fatalf("读取已更新脚本规则失败: %v", err)
+	}
+	if len(savedRule.ClusterMappings) != 1 || savedRule.ClusterMappings[0].ServiceName != "OSD 存储守护进程" {
+		t.Fatalf("ClusterMappings 未成功持久化! 得到: %+v", savedRule.ClusterMappings)
+	}
+	if len(savedRule.ClusterMappings[0].Clusters) != 1 || savedRule.ClusterMappings[0].Clusters[0].Name != "核心时延" {
+		t.Fatalf("ClusterMappings 内部 Clusters 未成功持久化! 得到: %+v", savedRule.ClusterMappings[0].Clusters)
+	}
+
+	// 4.1 负向测试：提交非法正则表达式的 ClusterMappings -> 预期 400 Bad Request
+	created.ClusterMappings[0].FilePattern = `[a-z` // 语法错误的正则表达式
+	badUpdateBody, _ := json.Marshal(created)
+	reqBadUpdate := httptest.NewRequest(http.MethodPut, "/api/chart-scripts/"+created.ID, bytes.NewReader(badUpdateBody))
+	reqBadUpdate.Header.Set("Authorization", "Bearer "+adminToken)
+	reqBadUpdate.Header.Set("Content-Type", "application/json")
+	wBadUpdate := httptest.NewRecorder()
+	srv.handleChartScriptItem(wBadUpdate, reqBadUpdate)
+	if wBadUpdate.Code != http.StatusBadRequest {
+		t.Fatalf("提交非法正则表达式预期返回 400，实际得到: %d", wBadUpdate.Code)
 	}
 
 	// 5. 管理员删除脚本 -> 预期 204

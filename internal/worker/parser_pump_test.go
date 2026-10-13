@@ -197,3 +197,106 @@ func TestPUMP_LargeFileChunking(t *testing.T) {
 		t.Errorf("expected 20 series, got %d", len(resp.Series))
 	}
 }
+
+func TestPUMP_ExcludePointPatternAndFilteredGroup(t *testing.T) {
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "node1_osd_pump.log")
+
+	content := `2026-10-12 14:00:01.000000 OSD_read_lat 0x101 100 100 0 1.25 15.0 0.5 125.0
+2026-10-12 14:00:01.000000 OSD_write_lat 0x102 200 200 0 3.50 25.0 1.0 700.0
+2026-10-12 14:00:01.000000 XNET_msg_in 0x201 5000 5000 0 0.05 0.1 0.01 250.0
+2026-10-12 14:00:01.000000 XNET_msg_out 0x202 4800 4800 0 0.06 0.12 0.01 288.0
+2026-10-12 14:00:01.000000 DB_commit 0x301 50 50 0 10.5 50.0 5.0 525.0
+2026-10-12 14:00:01.000000 DB_wal 0x302 60 60 0 8.0 40.0 4.0 480.0
+2026-10-12 14:00:01.000000 solo_random_stat 0x999 1 1 0 100.0 100.0 100.0 100.0
+`
+	if err := os.WriteFile(logPath, []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write test pump file: %v", err)
+	}
+
+	rule := &model.ChartScriptRule{
+		ID:          "chart_script_pump_test_filtered",
+		Name:        "PUMP 过滤规则测试",
+		FilePattern: `(?i).*pump\.log.*$`,
+		Interpreter: "native:pump",
+		ClusterMappings: []model.FileClusterMapping{
+			{
+				FilePattern:         `(?i).*osd.*pump\.log.*$`,
+				ServiceName:         "OSD 存储守护进程",
+				ExcludePointPattern: `^(XNET_.*|solo_random_stat)$`,
+				Clusters: []model.PointClusterGroup{
+					{
+						Name:    "核心时延",
+						Pattern: `^OSD_.*lat$`,
+					},
+				},
+			},
+		},
+	}
+
+	parser := GetNativeParser("native:pump")
+	resp, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath: logPath,
+		Rule:           rule,
+	})
+	if err != nil {
+		t.Fatalf("ParseStream failed: %v", err)
+	}
+
+	// 1. 验证 Groups
+	var foundFilteredGroup, foundAllGroup bool
+	for _, g := range resp.Groups {
+		if g.ID == "filtered" {
+			foundFilteredGroup = true
+			if g.Count != 3 {
+				t.Errorf("expected filtered group count to be 3, got %d", g.Count)
+			}
+			if g.ViewMode != "line" {
+				t.Errorf("expected filtered group view mode to be line, got %s", g.ViewMode)
+			}
+		}
+		if g.ID == "all" {
+			foundAllGroup = true
+			if g.Count != 4 {
+				t.Errorf("expected all group count (effective) to be 4, got %d", g.Count)
+			}
+		}
+	}
+	if !foundFilteredGroup {
+		t.Errorf("expected filtered group to be present in groups list")
+	}
+	if !foundAllGroup {
+		t.Errorf("expected all group to be present in groups list")
+	}
+
+	// 2. 验证热力图 Cores 剔除了过滤点位
+	if resp.Heatmap == nil {
+		t.Fatalf("expected heatmap data")
+	}
+	if len(resp.Heatmap.Cores) != 4 {
+		t.Errorf("expected heatmap cores length 4, got %d (%v)", len(resp.Heatmap.Cores), resp.Heatmap.Cores)
+	}
+	for _, core := range resp.Heatmap.Cores {
+		if core == "XNET_msg_in" || core == "XNET_msg_out" || core == "solo_random_stat" {
+			t.Errorf("unexpected filtered point in heatmap cores: %s", core)
+		}
+	}
+
+	// 3. 验证下钻投影过滤 TargetGroup = "filtered"
+	respDrill, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath: logPath,
+		Rule:           rule,
+		TargetGroup:    "filtered",
+	})
+	if err != nil {
+		t.Fatalf("ParseStream with TargetGroup failed: %v", err)
+	}
+	if len(respDrill.Series) != 3 {
+		t.Errorf("expected drilldown series count 3, got %d", len(respDrill.Series))
+	}
+	for _, s := range respDrill.Series {
+		if s.Tags["is_filtered"] != "true" {
+			t.Errorf("expected series %s tag is_filtered=true, got %s", s.Name, s.Tags["is_filtered"])
+		}
+	}
+}

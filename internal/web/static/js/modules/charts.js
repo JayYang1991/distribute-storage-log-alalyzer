@@ -127,12 +127,16 @@
       });
 
       card.innerHTML = `
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
           <div style="display: flex; gap: 8px; align-items: center; flex: 1;">
             <input type="text" class="form-control form-control-sm pump-service-name" placeholder="服务名称 (如 OSD 存储进程)" value="${this.escape(m.service_name || '')}" style="width: 160px; font-weight: 600; color: #38bdf8;">
             <input type="text" class="form-control form-control-sm pump-service-pattern" placeholder="文件名匹配正则 (如 (?i).*osd.*pump\\.log.*$)" value="${this.escape(m.file_pattern || '')}" style="flex: 1;">
           </div>
           <button type="button" class="btn btn-xs btn-danger" onclick="app.removePumpServiceMapping(${sIdx})" style="margin-left: 8px;">🗑️ 删除服务</button>
+        </div>
+        <div style="display: flex; gap: 8px; align-items: center; margin-bottom: 8px;">
+          <span style="font-size: 11px; color: var(--text-dim); white-space: nowrap;">🚫 排除点位正则:</span>
+          <input type="text" class="form-control form-control-sm pump-exclude-pattern" placeholder="过滤点位正则 (选填，匹配点位单独隔离至过滤分组且不计入热力图，如 (debug|tick|heartbeat))" value="${this.escape(m.exclude_point_pattern || '')}" style="flex: 1;">
         </div>
         <div style="margin-left: 8px;">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
@@ -153,6 +157,7 @@
     cur.push({
       service_name: "新服务进程",
       file_pattern: "(?i).*pump\\.log.*$",
+      exclude_point_pattern: "",
       clusters: [
         { name: "关键时延", pattern: "^.*lat.*$", description: "时延相关指标" }
       ]
@@ -188,21 +193,30 @@
     if (!list) return [];
     const mappings = [];
     list.querySelectorAll(".pump-mapping-card").forEach(card => {
-      const sName = card.querySelector(".pump-service-name")?.value.trim() || "";
-      const sPattern = card.querySelector(".pump-service-pattern")?.value.trim() || "";
+      let sName = card.querySelector(".pump-service-name")?.value.trim() || "";
+      let sPattern = card.querySelector(".pump-service-pattern")?.value.trim() || "";
+      let sExclude = card.querySelector(".pump-exclude-pattern")?.value.trim() || "";
       const clusters = [];
       card.querySelectorAll(".pump-cluster-row").forEach(row => {
         const cName = row.querySelector(".pump-cluster-name")?.value.trim() || "";
         const cPattern = row.querySelector(".pump-cluster-pattern")?.value.trim() || "";
         const cDesc = row.querySelector(".pump-cluster-desc")?.value.trim() || "";
-        if (cName && cPattern) {
-          clusters.push({ name: cName, pattern: cPattern, description: cDesc });
+        if (cName || cPattern) {
+          clusters.push({
+            name: cName || "未命名分组",
+            pattern: cPattern || ".*",
+            description: cDesc
+          });
         }
       });
-      if (sPattern) {
+      // 容错处理：若填写了服务名或聚类但遗漏文件名正则，提供缺省匹配正则
+      if (sName || sPattern || sExclude || clusters.length > 0) {
+        if (!sPattern) sPattern = "(?i).*pump\\.log.*$";
+        if (!sName) sName = "自定义服务进程";
         mappings.push({
           service_name: sName,
           file_pattern: sPattern,
+          exclude_point_pattern: sExclude,
           clusters: clusters
         });
       }
@@ -515,7 +529,12 @@ print(json.dumps(result))
       if (!res.ok) throw new Error(await res.text());
 
       this.closeModal("modal-chart-script");
-      this.loadChartScripts();
+      await this.loadChartScripts();
+      if (typeof this.showToast === "function") {
+        this.showToast("已成功保存图表脚本与服务点位聚类规则！", "success");
+      } else {
+        alert("已成功保存图表脚本与服务点位聚类规则！");
+      }
     } catch (e) {
       alert("保存图表脚本失败: " + e.message);
     }
@@ -904,10 +923,10 @@ print(json.dumps(result))
     const curGroup = this.activeChartState.currentGroup || "__all__";
     const isAllGroup = curGroup === "__all__" || curGroup === "all" || curGroup.includes("全部");
     if (!isDrilldown && !isAllGroup) {
-      const cleanCur = curGroup.replace(/^[🔥🌟📁📦]\s*/, "").trim();
+      const cleanCur = curGroup.replace(/^[🔥🌟📁📦🚫]\s*/, "").trim();
       list = list.filter(s => {
         const sg = (s.group || s.Group || "").trim();
-        const cleanSg = sg.replace(/^[🔥🌟📁📦]\s*/, "").trim();
+        const cleanSg = sg.replace(/^[🔥🌟📁📦🚫]\s*/, "").trim();
         return sg === curGroup || cleanSg === cleanCur || sg === cleanCur;
       });
     }
@@ -923,15 +942,25 @@ print(json.dumps(result))
     const curGroup = this.activeChartState.currentGroup || "__all__";
     const kw = (this.activeChartState.searchKeyword || "").trim().toLowerCase();
     const isAllGroup = curGroup === "__all__" || curGroup === "all" || curGroup.includes("全部");
+    const isFilteredGroup = curGroup.includes("过滤");
 
     // 1. 按分组过滤 (量纲隔离) - 单核下钻时或全部点位组时展示全部指标，不进行单组过滤
     if (!isDrilldown && !isAllGroup) {
-      const cleanCur = curGroup.replace(/^[🔥🌟📁📦]\s*/, "").trim();
+      const cleanCur = curGroup.replace(/^[🔥🌟📁📦🚫]\s*/, "").trim();
       list = list.filter(s => {
         const sg = (s.group || s.Group || "").trim();
-        const cleanSg = sg.replace(/^[🔥🌟📁📦]\s*/, "").trim();
+        const cleanSg = sg.replace(/^[🔥🌟📁📦🚫]\s*/, "").trim();
         return sg === curGroup || cleanSg === cleanCur || sg === cleanCur;
       });
+    }
+
+    // 专属过滤点位隔离分组控制：默认不展示图表，必须由用户下拉勾选确认后才展示
+    if (isFilteredGroup) {
+      const confirmed = this.activeChartState.filteredConfirmedSeries;
+      if (!confirmed || confirmed.size === 0) {
+        return [];
+      }
+      list = list.filter(s => confirmed.has(s.name));
     }
 
     // 2. 按搜索词模糊过滤 (匹配设备名称 target、全名 name 或 metric)
@@ -1042,6 +1071,21 @@ print(json.dumps(result))
     document.getElementById("pump-adjust-file-name").innerText = `(${fileName})`;
     document.getElementById("pump-adjust-service-name").innerText = data.title || "PUMP 服务";
 
+    // 回填排除正则
+    const ruleId = data.script_rule_id || "chart_script_pump_default";
+    const rule = this.chartScripts.find(r => r.id === ruleId);
+    let matchedExclude = "";
+    if (rule && rule.cluster_mappings) {
+      for (const m of rule.cluster_mappings) {
+        if (m.file_pattern && new RegExp(m.file_pattern).test(fileName)) {
+          matchedExclude = m.exclude_point_pattern || "";
+          break;
+        }
+      }
+    }
+    const excludeInput = document.getElementById("pump-adjust-exclude-pattern");
+    if (excludeInput) excludeInput.value = matchedExclude;
+
     const container = document.getElementById("pump-adjust-groups-container");
     container.innerHTML = "";
 
@@ -1059,7 +1103,7 @@ print(json.dumps(result))
     // 提取当前图表中系统自动识别的前缀分组
     const autoPrefixContainer = document.getElementById("pump-adjust-auto-prefixes");
     autoPrefixContainer.innerHTML = "";
-    const autoGroups = (data.groups || []).filter(g => !g.is_user_defined && g.id !== "all" && g.id !== "others");
+    const autoGroups = (data.groups || []).filter(g => !g.is_user_defined && g.id !== "all" && g.id !== "others" && g.id !== "filtered");
     if (autoGroups.length === 0) {
       autoPrefixContainer.innerHTML = `<span style="color:var(--text-dim); font-size:11px;">无自动前缀分组</span>`;
     } else {
@@ -1110,13 +1154,23 @@ print(json.dumps(result))
       }
     });
 
-    if (newGroups.length === 0) {
-      alert("请至少配置一个有效的分组名称和正则！");
+    const excludePattern = document.getElementById("pump-adjust-exclude-pattern")?.value.trim() || "";
+    let excludeRe = null;
+    if (excludePattern) {
+      try { excludeRe = new RegExp(excludePattern); } catch (e) {}
+    }
+
+    if (newGroups.length === 0 && !excludeRe) {
+      alert("请至少配置一个有效的分组名称和正则或过滤正则！");
       return;
     }
 
     // 本地对系列重新打标 Group
     (this.activeChartData.series || []).forEach(s => {
+      if (excludeRe && (excludeRe.test(s.name) || excludeRe.test(s.target))) {
+        s.group = "过滤点位 (Filtered)";
+        return;
+      }
       let matched = false;
       for (const ng of newGroups) {
         if (ng.regex.test(s.name) || ng.regex.test(s.target)) {
@@ -1153,6 +1207,8 @@ print(json.dumps(result))
       }
     });
 
+    const excludePattern = document.getElementById("pump-adjust-exclude-pattern")?.value.trim() || "";
+
     const ruleId = this.activeChartData.script_rule_id || "chart_script_pump_default";
     const rule = this.chartScripts.find(r => r.id === ruleId);
     if (!rule) {
@@ -1166,6 +1222,7 @@ print(json.dumps(result))
     for (const m of mappings) {
       if (m.file_pattern && new RegExp(m.file_pattern).test(fileName)) {
         m.clusters = clusters;
+        m.exclude_point_pattern = excludePattern;
         found = true;
         break;
       }
@@ -1174,6 +1231,7 @@ print(json.dumps(result))
       mappings.push({
         file_pattern: `(?i).*${fileName.replace(/\./g, "\\.")}.*`,
         service_name: this.activeChartData.title || "服务进程",
+        exclude_point_pattern: excludePattern,
         clusters: clusters
       });
     }
@@ -1219,8 +1277,9 @@ print(json.dumps(result))
                    (this.activeChartData?.script_rule_id && this.activeChartData.script_rule_id.includes("pump"));
     if (isPump) {
       const isAllGroup = groupName === "__all__" || groupName === "all" || groupName.includes("全部");
-      // 全部点位时默认热力图全景，特定业务分组默认折线图呈现
-      this.activeChartState.viewMode = isAllGroup ? "heatmap" : "line";
+      const isFilteredGroup = groupName.includes("过滤");
+      // 全部点位时默认热力图全景，特定业务分组与过滤分组默认折线图呈现
+      this.activeChartState.viewMode = (isAllGroup && !isFilteredGroup) ? "heatmap" : "line";
       this.updateChartControls();
       this.renderChartSeriesSelector();
       this.renderChartLegends();
@@ -1565,11 +1624,15 @@ print(json.dumps(result))
       const insightsPanel = document.getElementById("chart-top-insights-panel");
       const lineLegend = document.getElementById("chart-legend-container");
       const viewModeGroup = document.getElementById("chart-view-mode-group");
-      const btnHeatmap = document.getElementById("btn-view-heatmap");
-      const btnLine = document.getElementById("btn-view-line");
+      const isFilteredGroup = !!(state.currentGroup && state.currentGroup.includes("过滤"));
       if (btnHeatmap) {
-        btnHeatmap.innerText = isDiskMode ? "🔥 全盘热力图" : (isPump ? "🔥 全点位热力图" : (totalCores > 0 ? `🔥 ${totalCores}核热力图` : "🔥 多核热力图"));
-        btnHeatmap.title = isDiskMode ? "切换至全盘时序热力图" : (isPump ? "切换至全点位时序热力图" : (totalCores > 0 ? `切换至 ${totalCores} 核时序热力图` : "切换至时序热力图"));
+        if (isFilteredGroup) {
+          btnHeatmap.style.display = "none";
+        } else {
+          btnHeatmap.style.display = "";
+          btnHeatmap.innerText = isDiskMode ? "🔥 全盘热力图" : (isPump ? "🔥 全点位热力图" : (totalCores > 0 ? `🔥 ${totalCores}核热力图` : "🔥 多核热力图"));
+          btnHeatmap.title = isDiskMode ? "切换至全盘时序热力图" : (isPump ? "切换至全点位时序热力图" : (totalCores > 0 ? `切换至 ${totalCores} 核时序热力图` : "切换至时序热力图"));
+        }
       }
 
       const hasHeatmap = !!(data.heatmap && data.heatmap.cores && data.heatmap.cores.length > 0);
@@ -1745,6 +1808,10 @@ print(json.dumps(result))
   },
 
   switchChartViewMode(mode) {
+    const curGroup = this.activeChartState.currentGroup || "";
+    if (mode === "heatmap" && curGroup.includes("过滤")) {
+      return; // 过滤分组严禁切换热力图
+    }
     this.activeChartState.viewMode = mode;
     if (mode === "heatmap") {
       this.activeChartState.coreDrilldown = "";
@@ -2143,6 +2210,8 @@ print(json.dumps(result))
     const groupSeries = this.getGroupAllSeries();
     const visibleSeries = this.getVisibleSeries();
     const currentVal = this.activeChartState.selectedSeries || "__all__";
+    const curGroup = this.activeChartState.currentGroup || "";
+    const isFilteredGroup = curGroup.includes("过滤");
     const isDrilldown = !!this.activeChartState.coreDrilldown;
     const isPump = (this.activeChartData?.matched_file && this.activeChartData.matched_file.includes("pump")) ||
                    (this.activeChartData?.script_rule_id && this.activeChartData.script_rule_id.includes("pump"));
@@ -2166,14 +2235,23 @@ print(json.dumps(result))
     // 2. 更新自定义搜索选择器的触发器文案
     const triggerText = document.getElementById("chart-series-trigger-text");
     if (triggerText) {
-      if (currentVal === "__all__") {
-        if (this.activeChartState.isTop5Focus) {
-          triggerText.innerText = `聚焦 Top 5 峰值${entityUnit} (${visibleSeries.length}/${groupSeries.length})`;
+      if (isFilteredGroup) {
+        const confirmedCount = this.activeChartState.filteredConfirmedSeries ? this.activeChartState.filteredConfirmedSeries.size : 0;
+        if (confirmedCount > 0) {
+          triggerText.innerText = `✔ 已展示勾选的 ${confirmedCount} 个过滤点位 (点击调整)`;
         } else {
-          triggerText.innerText = allLabel;
+          triggerText.innerText = `🔍 点击勾选过滤点位展示 (共 ${groupSeries.length} 个)`;
         }
       } else {
-        triggerText.innerText = currentVal;
+        if (currentVal === "__all__") {
+          if (this.activeChartState.isTop5Focus) {
+            triggerText.innerText = `聚焦 Top 5 峰值${entityUnit} (${visibleSeries.length}/${groupSeries.length})`;
+          } else {
+            triggerText.innerText = allLabel;
+          }
+        } else {
+          triggerText.innerText = currentVal;
+        }
       }
     }
 
@@ -2187,6 +2265,8 @@ print(json.dumps(result))
     listEl.innerHTML = "";
 
     const groupSeries = this.getGroupAllSeries();
+    const curGroup = this.activeChartState.currentGroup || "";
+    const isFilteredGroup = curGroup.includes("过滤");
     const currentVal = this.activeChartState.selectedSeries || "__all__";
     const searchInput = document.getElementById("chart-series-search-input");
     const kw = searchInput ? (searchInput.value || "").trim().toLowerCase() : "";
@@ -2196,7 +2276,7 @@ print(json.dumps(result))
     const entityUnit = isPump ? "点位" : "指标";
 
     if (searchInput) {
-      searchInput.placeholder = isPump ? "输入点位名称快速过滤..." : "输入名称或设备快速过滤...";
+      searchInput.placeholder = isFilteredGroup ? "搜索过滤点位名称并勾选..." : (isPump ? "输入点位名称快速过滤..." : "输入名称或设备快速过滤...");
     }
 
     // 过滤选项
@@ -2209,6 +2289,96 @@ print(json.dumps(result))
         return name.includes(kw) || target.includes(kw) || metric.includes(kw);
       });
     }
+
+    if (isFilteredGroup) {
+      // 专属过滤点位分组：多选 Checkbox 模式 + 快捷操作条
+      if (!this._tempFilteredChecked) {
+        this._tempFilteredChecked = new Set(this.activeChartState.filteredConfirmedSeries || []);
+      }
+
+      const toolbar = document.createElement("div");
+      toolbar.style.cssText = "display: flex; justify-content: space-between; align-items: center; padding: 6px 10px; background: rgba(0,0,0,0.3); border-bottom: 1px solid rgba(255,255,255,0.08); font-size: 11px; position: sticky; top: 0; z-index: 10;";
+      toolbar.innerHTML = `
+        <div style="display: flex; gap: 6px; align-items: center;">
+          <button type="button" class="btn btn-xs btn-secondary" id="btn-filtered-select-all" title="勾选当前匹配的全部点位">全选</button>
+          <button type="button" class="btn btn-xs btn-secondary" id="btn-filtered-clear-all" title="清空所有已勾选点位">清空</button>
+          <span style="color: var(--text-dim); margin-left: 2px;">已选: <strong style="color: #38bdf8;">${this._tempFilteredChecked.size}</strong>/${groupSeries.length}</span>
+        </div>
+        <button type="button" class="btn btn-xs btn-primary" id="btn-filtered-confirm" style="font-weight: 600;">✔ 确认展示</button>
+      `;
+      listEl.appendChild(toolbar);
+
+      toolbar.querySelector("#btn-filtered-select-all").onclick = (e) => {
+        e.stopPropagation();
+        filtered.forEach(s => this._tempFilteredChecked.add(s.name));
+        this.renderSeriesDropdownOptions();
+      };
+      toolbar.querySelector("#btn-filtered-clear-all").onclick = (e) => {
+        e.stopPropagation();
+        this._tempFilteredChecked.clear();
+        this.renderSeriesDropdownOptions();
+      };
+      toolbar.querySelector("#btn-filtered-confirm").onclick = (e) => {
+        e.stopPropagation();
+        this.activeChartState.filteredConfirmedSeries = new Set(this._tempFilteredChecked);
+        this.closeSeriesDropdown();
+        this.renderChartSeriesSelector();
+        this.renderChartLegends();
+        this.drawChart();
+      };
+
+      if (filtered.length === 0) {
+        const emptyItem = document.createElement("div");
+        emptyItem.className = "chart-select-option-empty";
+        emptyItem.innerText = `未找到匹配 "${kw}" 的过滤点位`;
+        listEl.appendChild(emptyItem);
+        return;
+      }
+
+      const maxDisplay = 100;
+      const toRender = filtered.slice(0, maxDisplay);
+
+      toRender.forEach(s => {
+        const item = document.createElement("div");
+        const isChecked = this._tempFilteredChecked.has(s.name);
+        item.className = `chart-select-option ${isChecked ? "selected" : ""}`;
+        item.style.cursor = "pointer";
+        const color = this.getSeriesColor(s.name, s.target);
+        item.onclick = (e) => {
+          e.stopPropagation();
+          if (this._tempFilteredChecked.has(s.name)) {
+            this._tempFilteredChecked.delete(s.name);
+          } else {
+            this._tempFilteredChecked.add(s.name);
+          }
+          this.renderSeriesDropdownOptions();
+        };
+        item.innerHTML = `
+          <div style="display: flex; align-items: center; gap: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+            <input type="checkbox" ${isChecked ? "checked" : ""} style="cursor: pointer; pointer-events: none; margin: 0;">
+            <span style="display: inline-block; width: 8px; height: 8px; border-radius: 2px; background: ${color}; flex-shrink: 0;"></span>
+            <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${this.escape(s.name)}</span>
+          </div>
+          <span style="font-size: 11px; color: var(--text-dim); flex-shrink: 0;">${this.escape(s.unit || "")}</span>
+        `;
+        listEl.appendChild(item);
+      });
+
+      if (filtered.length > maxDisplay) {
+        const moreHint = document.createElement("div");
+        moreHint.className = "chart-select-option-empty";
+        moreHint.style.borderTop = "1px dashed var(--border-color, #e2e8f0)";
+        moreHint.style.fontSize = "11px";
+        moreHint.style.color = "var(--text-dim, #94a3b8)";
+        moreHint.style.padding = "6px 10px";
+        moreHint.innerText = `已展示前 ${maxDisplay} 项（共 ${filtered.length} 项），输入关键词可快速搜索定位其余项`;
+        listEl.appendChild(moreHint);
+      }
+      return;
+    }
+
+    // 非过滤分组：经典单选模式
+    this._tempFilteredChecked = null;
 
     // “展示全部指标/点位”选项
     if (!kw || "展示当前组全部指标".includes(kw) || "展示当前组全部点位".includes(kw) || "展示全部指标".includes(kw) || "展示全部点位".includes(kw) || "全部".includes(kw) || "all".includes(kw)) {
@@ -2274,6 +2444,10 @@ print(json.dumps(result))
     } else {
       dropdown.classList.add("open");
       trigger.classList.add("active");
+      const curGroup = this.activeChartState.currentGroup || "";
+      if (curGroup.includes("过滤")) {
+        this._tempFilteredChecked = new Set(this.activeChartState.filteredConfirmedSeries || []);
+      }
       const searchInput = document.getElementById("chart-series-search-input");
       if (searchInput) {
         searchInput.value = "";
@@ -4376,6 +4550,27 @@ print(json.dumps(result))
 
     // 计算当前可见系列的独立 Y 轴极值 (量纲隔离)
     const curGroup = this.activeChartState.currentGroup || "";
+
+    if (visibleSeries.length === 0) {
+      if (curGroup.includes("过滤")) {
+        const groupAll = this.getGroupAllSeries();
+        ctx.fillStyle = "#94a3b8";
+        ctx.font = "bold 15px sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(`已过滤 ${groupAll.length} 个次要/低频指标点位`, w / 2, h / 2 - 14);
+        ctx.fillStyle = "#64748b";
+        ctx.font = "12px sans-serif";
+        ctx.fillText("该分组默认不渲染图表。请在上方下拉搜索框中勾选目标点位，勾选后点击「✔ 确认展示」绘制折线图", w / 2, h / 2 + 14);
+      } else {
+        ctx.fillStyle = "#64748b";
+        ctx.font = "14px sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText("未找到匹配指标系列", w / 2, h / 2);
+      }
+      this.chartLayout = null;
+      return;
+    }
+
     const isPurePercentage = visibleSeries.length > 0 && (
       curGroup.includes("%") || 
       curGroup.includes("利用率") || 

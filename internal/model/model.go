@@ -1342,9 +1342,10 @@ type PointClusterGroup struct {
 
 // FileClusterMapping 基于文件名特征的服务进程点位聚类映射
 type FileClusterMapping struct {
-	FilePattern string              `json:"file_pattern"`           // 文件名正则，如 "(?i).*osd.*pump\.log.*$"
-	ServiceName string              `json:"service_name"`           // 服务名称，如 "OSD 存储守护进程"
-	Clusters    []PointClusterGroup `json:"clusters"`               // 用户显式配置的聚类列表
+	FilePattern         string              `json:"file_pattern"`                     // 文件名正则，如 "(?i).*osd.*pump\.log.*$"
+	ServiceName         string              `json:"service_name"`                     // 服务名称，如 "OSD 存储守护进程"
+	ExcludePointPattern string              `json:"exclude_point_pattern,omitempty"` // 该服务下需过滤/排除的点位正则，如 "(?i).*(debug|trace|tick|heartbeat|verbose).*"
+	Clusters            []PointClusterGroup `json:"clusters"`                         // 用户显式配置的聚类列表
 }
 
 // ChartXAxis 图表横坐标配置

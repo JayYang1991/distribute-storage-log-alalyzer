@@ -101,14 +101,21 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 		}
 	}
 
-	// 预编译用户配置的聚类正则
+	// 预编译用户配置的聚类正则及过滤正则
 	type compiledUserCluster struct {
 		name        string
 		re          *regexp.Regexp
 		description string
 	}
 	var userClusters []compiledUserCluster
+	var excludePointRe *regexp.Regexp
+
 	if matchedMapping != nil {
+		if matchedMapping.ExcludePointPattern != "" {
+			if re, err := regexp.Compile(matchedMapping.ExcludePointPattern); err == nil {
+				excludePointRe = re
+			}
+		}
 		for _, c := range matchedMapping.Clusters {
 			if c.Pattern != "" {
 				if re, err := regexp.Compile(c.Pattern); err == nil {
@@ -119,6 +126,11 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 					})
 				}
 			}
+		}
+	}
+	if excludePointRe == nil && pCtx.Rule != nil && pCtx.Rule.DeviceExcludePattern != "" {
+		if re, err := regexp.Compile(pCtx.Rule.DeviceExcludePattern); err == nil {
+			excludePointRe = re
 		}
 	}
 
@@ -204,14 +216,21 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 		timeIndexMap[ts] = idx
 	}
 
-	// 4. 双层聚类打标算法：
+	// 4. 三层聚类打标算法：
+	//    第零层：命中过滤排除正则的点位，直接归入 🚫 过滤点位 (Filtered) 隔离组
 	//    第一层：优先匹配用户显式定义的规则
 	//    第二层：未命中点位按首个下划线前缀提取自动聚类；孤立/无前缀点位归入 Others
 	pointToGroup := make(map[string]string, len(allPointNames))
 	pointIsUserDefined := make(map[string]bool, len(allPointNames))
+	isFilteredPoint := make(map[string]bool, len(allPointNames))
 	unmatchedPoints := make([]string, 0)
 
 	for _, pt := range allPointNames {
+		if excludePointRe != nil && excludePointRe.MatchString(pt) {
+			pointToGroup[pt] = "过滤点位 (Filtered)"
+			isFilteredPoint[pt] = true
+			continue
+		}
 		matched := false
 		for _, uc := range userClusters {
 			if uc.re != nil && uc.re.MatchString(pt) {
@@ -257,10 +276,17 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 	//    2) 用户自定义分组：严格保留用户在 Clusters 中定义的顺序 (IsUserDefined = true)
 	//    3) 自动前缀分组：所有自动生成的 xxx (自动) 分组，按点位系列数倒序排列 (IsUserDefined = false)
 	//    4) 📦 其他指标 (Others)
+	//    5) 🚫 过滤点位 (Filtered)
 	groupPointCount := make(map[string]int)
 	for _, pt := range allPointNames {
 		grp := pointToGroup[pt]
 		groupPointCount[grp]++
+	}
+
+	filteredCount := groupPointCount["过滤点位 (Filtered)"]
+	effectiveAllCount := len(allPointNames) - filteredCount
+	if effectiveAllCount < 0 {
+		effectiveAllCount = 0
 	}
 
 	var groups []model.ChartGroupMeta
@@ -268,8 +294,8 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 		ID:            "all",
 		Name:          "🔥 全部点位 (All)",
 		Unit:          "val",
-		Count:         len(allPointNames),
-		Description:   "包含当前服务文件的所有性能打点点位",
+		Count:         effectiveAllCount,
+		Description:   "包含当前服务文件的所有性能打点点位（已剔除次要过滤点位）",
 		ViewMode:      "heatmap",
 		IsUserDefined: false,
 	})
@@ -301,8 +327,10 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 	hasOthers := false
 
 	for grp, cnt := range groupPointCount {
-		if grp == "其他指标 (Others)" {
-			hasOthers = true
+		if grp == "其他指标 (Others)" || grp == "过滤点位 (Filtered)" {
+			if grp == "其他指标 (Others)" {
+				hasOthers = true
+			}
 			continue
 		}
 		if userGroupSeen[grp] {
@@ -338,6 +366,19 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 			Unit:          "val",
 			Count:         groupPointCount["其他指标 (Others)"],
 			Description:   "未命中用户自定义规则且无法识别独立前缀的其他指标点位",
+			ViewMode:      "line",
+			IsUserDefined: false,
+		})
+	}
+
+	// 专属隔离过滤分组
+	if filteredCount > 0 {
+		groups = append(groups, model.ChartGroupMeta{
+			ID:            "filtered",
+			Name:          "🚫 过滤点位 (Filtered)",
+			Unit:          "val",
+			Count:         filteredCount,
+			Description:   "已被规则过滤的次要/低频指标点位，默认不展示图表，可在组内按需勾选查看",
 			ViewMode:      "line",
 			IsUserDefined: false,
 		})
@@ -393,7 +434,10 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 	for _, pt := range allPointNames {
 		grp := pointToGroup[pt]
 		// 如果前端请求下钻指定了分组，且不是全量组，则进行流式列投影过滤
-		if filterGroup != "" && filterGroup != grp && filterGroup != ("🌟 "+grp) && filterGroup != ("📁 "+grp) && filterGroup != ("📦 "+grp) {
+		if filterGroup != "" && filterGroup != grp &&
+			filterGroup != ("🌟 "+grp) && filterGroup != ("📁 "+grp) &&
+			filterGroup != ("📦 "+grp) && filterGroup != ("🚫 "+grp) &&
+			!(filterGroup == "filtered" && grp == "过滤点位 (Filtered)") {
 			continue
 		}
 
@@ -408,6 +452,7 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 			Tags: map[string]string{
 				"point_id":        pID,
 				"is_user_defined": fmt.Sprintf("%t", pointIsUserDefined[pt]),
+				"is_filtered":     fmt.Sprintf("%t", isFilteredPoint[pt]),
 				"service":         func() string { if matchedMapping != nil { return matchedMapping.ServiceName }; return "通用服务" }(),
 			},
 			Data:        pointDataMap[pt],
@@ -417,13 +462,24 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 
 	// 7. 构建异构热力图数据 (Row-wise Min-Max 波动归一化)
 	// 针对 100+ 异构指标解决无统一基线的问题，每行独立计算波动百分比 (0.0% ~ 100.0%)
-	matrixNormalized := make([][]float64, len(allPointNames))
-	matrixMax := make([][]float64, len(allPointNames))
-	matrixSum := make([][]float64, len(allPointNames))
-	matrixReq := make([][]float64, len(allPointNames))
-	matrixFail := make([][]float64, len(allPointNames))
+	// 排除过滤点位，避免次要低频点位冲淡全盘波动
+	heatmapPoints := make([]string, 0, len(allPointNames))
+	for _, pt := range allPointNames {
+		if !isFilteredPoint[pt] {
+			heatmapPoints = append(heatmapPoints, pt)
+		}
+	}
+	if len(heatmapPoints) == 0 {
+		heatmapPoints = allPointNames
+	}
 
-	for i, pt := range allPointNames {
+	matrixNormalized := make([][]float64, len(heatmapPoints))
+	matrixMax := make([][]float64, len(heatmapPoints))
+	matrixSum := make([][]float64, len(heatmapPoints))
+	matrixReq := make([][]float64, len(heatmapPoints))
+	matrixFail := make([][]float64, len(heatmapPoints))
+
+	for i, pt := range heatmapPoints {
 		avgVals := pointDataMap[pt]
 		matrixNormalized[i] = make([]float64, numTimes)
 		matrixMax[i] = pointMaxMap[pt]
@@ -456,7 +512,7 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 	quantiles := calculateQuantiles(matrixNormalized, numTimes)
 
 	heatmapData := &model.ChartHeatmapData{
-		Cores:           allPointNames,
+		Cores:           heatmapPoints,
 		Timestamps:      allTimestamps,
 		Matrix:          matrixNormalized,
 		Quantiles:       quantiles,

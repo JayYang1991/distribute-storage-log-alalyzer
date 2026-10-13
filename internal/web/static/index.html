@@ -4128,6 +4128,11 @@
         </div>
 
         <div>
+          <label class="form-label" style="font-weight: 600; margin-bottom: 4px;">🚫 排除/过滤点位正则 (选填，匹配点位单独隔离至过滤分组且不计入热力图)</label>
+          <input type="text" class="form-control form-control-sm" id="pump-adjust-exclude-pattern" placeholder="点位过滤正则，例如: (debug|trace|tick|heartbeat|verbose)">
+        </div>
+
+        <div>
           <label class="form-label" style="font-weight: 600; margin-bottom: 4px;">📁 系统自动识别出的未配置点位前缀 (点击可一键固化)</label>
           <div id="pump-adjust-auto-prefixes" style="display: flex; flex-wrap: wrap; gap: 6px; padding: 8px; background: rgba(0,0,0,0.3); border-radius: 6px;">
             <!-- 动态渲染自动前缀药丸，点击一键转为用户组 -->
