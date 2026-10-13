@@ -415,19 +415,20 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 			"service":         serviceName,
 		}
 
-		// 为每个点位完整生成 6 项核心指标系列 (Avg/Max/Min/Sum/Req/Fail)，提供全维度可观测性
+		// 为每个点位完整生成 6 项核心指标系列 (Avg/Max/Min/Sum/Req/Fail)，提供全维度可观测性与鲜明区分色
 		metricDefs := []struct {
 			metric   string
 			nameSuff string
 			unit     string
+			color    string
 			data     []float64
 		}{
-			{metric: "avg", nameSuff: " (avg)", unit: "val", data: pointDataMap[pt]},
-			{metric: "max", nameSuff: " (max)", unit: "val", data: pointMaxMap[pt]},
-			{metric: "min", nameSuff: " (min)", unit: "val", data: pointMinMap[pt]},
-			{metric: "sum", nameSuff: " (sum)", unit: "val", data: pointSumMap[pt]},
-			{metric: "req", nameSuff: " (req)", unit: "count", data: pointReqMap[pt]},
-			{metric: "fail", nameSuff: " (fail)", unit: "count", data: pointFailMap[pt]},
+			{metric: "avg", nameSuff: " (avg)", unit: "val", color: "#38bdf8", data: pointDataMap[pt]},
+			{metric: "max", nameSuff: " (max)", unit: "val", color: "#f43f5e", data: pointMaxMap[pt]},
+			{metric: "min", nameSuff: " (min)", unit: "val", color: "#34d399", data: pointMinMap[pt]},
+			{metric: "sum", nameSuff: " (sum)", unit: "val", color: "#a78bfa", data: pointSumMap[pt]},
+			{metric: "req", nameSuff: " (req)", unit: "count", color: "#f59e0b", data: pointReqMap[pt]},
+			{metric: "fail", nameSuff: " (fail)", unit: "count", color: "#ef4444", data: pointFailMap[pt]},
 		}
 
 		for _, mDef := range metricDefs {
@@ -444,6 +445,7 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 				Target:      pt,
 				Unit:        mDef.unit,
 				ChartType:   "line",
+				Color:       mDef.color,
 				Tags:        mTags,
 				Data:        mDef.data,
 				LineNumbers: pointLineMap[pt],

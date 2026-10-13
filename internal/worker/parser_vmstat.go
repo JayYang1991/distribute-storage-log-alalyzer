@@ -67,6 +67,7 @@ type vmstatMetricInfo struct {
 	Group string
 	Label string
 	Unit  string
+	Color string
 }
 
 var defaultVmstatMetricOrder = []string{
@@ -98,30 +99,30 @@ var defaultVmstatMetricOrder = []string{
 }
 
 var defaultVmstatMetricMap = map[string]vmstatMetricInfo{
-	"cpu_util": {"CPU利用率分布", "总 CPU 使用率 (%)", "%"},
-	"us":       {"CPU利用率分布", "用户态 CPU (us)", "%"},
-	"sy":       {"CPU利用率分布", "系统态 CPU (sy)", "%"},
-	"wa":       {"CPU利用率分布", "IO等待 CPU (wa)", "%"},
-	"id":       {"CPU利用率分布", "空闲 CPU (id)", "%"},
-	"st":       {"CPU利用率分布", "虚拟机偷取 CPU (st)", "%"},
-	"gu":       {"CPU利用率分布", "虚拟机 Guest CPU (gu)", "%"},
+	"cpu_util": {"CPU利用率分布", "总 CPU 使用率 (%)", "%", "#ec4899"},
+	"us":       {"CPU利用率分布", "用户态 CPU (us)", "%", "#38bdf8"},
+	"sy":       {"CPU利用率分布", "系统态 CPU (sy)", "%", "#f59e0b"},
+	"wa":       {"CPU利用率分布", "IO等待 CPU (wa)", "%", "#ef4444"},
+	"id":       {"CPU利用率分布", "空闲 CPU (id)", "%", "#34d399"},
+	"st":       {"CPU利用率分布", "虚拟机偷取 CPU (st)", "%", "#a855f7"},
+	"gu":       {"CPU利用率分布", "虚拟机 Guest CPU (gu)", "%", "#3b82f6"},
 
-	"r": {"进程队列与阻塞状态", "运行队列就绪进程 (r)", "个"},
-	"b": {"进程队列与阻塞状态", "不可中断阻塞进程 (b)", "个"},
+	"r": {"进程队列与阻塞状态", "运行队列就绪进程 (r)", "个", "#38bdf8"},
+	"b": {"进程队列与阻塞状态", "不可中断阻塞进程 (b)", "个", "#ef4444"},
 
-	"cs": {"中断与上下文切换", "上下文切换 (cs)", "次/s"},
-	"in": {"中断与上下文切换", "系统中断数 (in)", "次/s"},
+	"cs": {"中断与上下文切换", "上下文切换 (cs)", "次/s", "#06b6d4"},
+	"in": {"中断与上下文切换", "系统中断数 (in)", "次/s", "#f97316"},
 
-	"free_mb":  {"物理与虚拟内存分布", "空闲物理内存 (MB)", "MB"},
-	"buff_mb":  {"物理与虚拟内存分布", "Buffer 缓冲区 (MB)", "MB"},
-	"cache_mb": {"物理与虚拟内存分布", "Page Cache 缓存 (MB)", "MB"},
-	"swpd_mb":  {"物理与虚拟内存分布", "已用 Swap 容量 (MB)", "MB"},
+	"free_mb":  {"物理与虚拟内存分布", "空闲物理内存 (MB)", "MB", "#34d399"},
+	"buff_mb":  {"物理与虚拟内存分布", "Buffer 缓冲区 (MB)", "MB", "#38bdf8"},
+	"cache_mb": {"物理与虚拟内存分布", "Page Cache 缓存 (MB)", "MB", "#a855f7"},
+	"swpd_mb":  {"物理与虚拟内存分布", "已用 Swap 容量 (MB)", "MB", "#f59e0b"},
 
-	"bi": {"块设备IO读写", "块设备读 (bi)", "blocks/s"},
-	"bo": {"块设备IO读写", "块设备写 (bo)", "blocks/s"},
+	"bi": {"块设备IO读写", "块设备读 (bi)", "blocks/s", "#38bdf8"},
+	"bo": {"块设备IO读写", "块设备写 (bo)", "blocks/s", "#f59e0b"},
 
-	"si": {"Swap换页速率", "Swap 换入 (si)", "KB/s"},
-	"so": {"Swap换页速率", "Swap 换出 (so)", "KB/s"},
+	"si": {"Swap换页速率", "Swap 换入 (si)", "KB/s", "#06b6d4"},
+	"so": {"Swap换页速率", "Swap 换出 (so)", "KB/s", "#f97316"},
 }
 
 
@@ -573,6 +574,7 @@ func (p *vmstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 			Metric:      metricKey,
 			Unit:        meta.Unit,
 			ChartType:   "line",
+			Color:       meta.Color,
 			Tags:        map[string]string{"target": target},
 			Data:        vals,
 			LineNumbers: seriesLines,

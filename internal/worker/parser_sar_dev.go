@@ -67,6 +67,7 @@ type sarDevMetricInfo struct {
 	Group string
 	Label string
 	Unit  string
+	Color string
 }
 
 var defaultSarDevMetricOrder = []string{
@@ -81,16 +82,16 @@ var defaultSarDevMetricOrder = []string{
 }
 
 var defaultSarDevMetricMap = map[string]sarDevMetricInfo{
-	"rxkB/s":   {"接收吞吐", "接收吞吐 (rxkB/s)", "KB/s"},
-	"rxMB/s":   {"接收吞吐", "接收吞吐 (rxMB/s)", "MB/s"},
-	"txkB/s":   {"发送吞吐", "发送吞吐 (txkB/s)", "KB/s"},
-	"txMB/s":   {"发送吞吐", "发送吞吐 (txMB/s)", "MB/s"},
-	"rxpck/s":  {"接收PPS", "接收数据包率 (rxpck/s)", "pck/s"},
-	"txpck/s":  {"发送PPS", "发送数据包率 (txpck/s)", "pck/s"},
-	"%ifutil":  {"网卡利用率", "网卡利用率 (%ifutil)", "%"},
-	"rxmcst/s": {"其他网络指标", "多播包接收率 (rxmcst/s)", "pck/s"},
-	"rxcmp/s":  {"其他网络指标", "压缩包接收率 (rxcmp/s)", "pck/s"},
-	"txcmp/s":  {"其他网络指标", "压缩包发送率 (txcmp/s)", "pck/s"},
+	"rxkB/s":   {"接收吞吐", "接收吞吐 (rxkB/s)", "KB/s", "#0284c7"},
+	"rxMB/s":   {"接收吞吐", "接收吞吐 (rxMB/s)", "MB/s", "#0284c7"},
+	"txkB/s":   {"发送吞吐", "发送吞吐 (txkB/s)", "KB/s", "#f59e0b"},
+	"txMB/s":   {"发送吞吐", "发送吞吐 (txMB/s)", "MB/s", "#f59e0b"},
+	"rxpck/s":  {"接收PPS", "接收数据包率 (rxpck/s)", "pck/s", "#06b6d4"},
+	"txpck/s":  {"发送PPS", "发送数据包率 (txpck/s)", "pck/s", "#f97316"},
+	"%ifutil":  {"网卡利用率", "网卡利用率 (%ifutil)", "%", "#8b5cf6"},
+	"rxmcst/s": {"其他网络指标", "多播包接收率 (rxmcst/s)", "pck/s", "#10b981"},
+	"rxcmp/s":  {"其他网络指标", "压缩包接收率 (rxcmp/s)", "pck/s", "#14b8a6"},
+	"txcmp/s":  {"其他网络指标", "压缩包发送率 (txcmp/s)", "pck/s", "#eab308"},
 }
 
 var reservedSarWords = map[string]bool{
@@ -647,6 +648,7 @@ func (p *sarDevNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 				Target:      iface,
 				Metric:      metricKey,
 				Unit:        meta.Unit,
+				Color:       meta.Color,
 				ChartType:   "line",
 				Tags:        map[string]string{"iface": iface},
 				Data:        vals,

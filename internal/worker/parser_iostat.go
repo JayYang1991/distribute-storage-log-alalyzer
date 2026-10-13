@@ -91,58 +91,59 @@ type iostatMetricInfo struct {
 	Group string
 	Label string
 	Unit  string
+	Color string
 }
 
 var defaultIostatMetricMap = map[string]iostatMetricInfo{
 	// 1. IOPS (读+写)
-	"r/s": {"IOPS（读+写）", "读 IOPS (r/s)", "IOPS"},
-	"w/s": {"IOPS（读+写）", "写 IOPS (w/s)", "IOPS"},
-	"tps": {"IOPS（读+写）", "总 IOPS (tps)", "IOPS"},
+	"r/s": {"IOPS（读+写）", "读 IOPS (r/s)", "IOPS", "#06b6d4"},
+	"w/s": {"IOPS（读+写）", "写 IOPS (w/s)", "IOPS", "#f97316"},
+	"tps": {"IOPS（读+写）", "总 IOPS (tps)", "IOPS", "#3b82f6"},
 
 	// 2. 带宽 (读+写)
-	"rkB/s":     {"带宽（读+写）", "读吞吐 (rkB/s)", "KB/s"},
-	"rMB/s":     {"带宽（读+写）", "读吞吐 (rMB/s)", "MB/s"},
-	"wkB/s":     {"带宽（读+写）", "写吞吐 (wkB/s)", "KB/s"},
-	"wMB/s":     {"带宽（读+写）", "写吞吐 (wMB/s)", "MB/s"},
-	"kb_read/s": {"带宽（读+写）", "读吞吐 (kB_read/s)", "KB/s"},
-	"kb_wrtn/s": {"带宽（读+写）", "写吞吐 (kB_wrtn/s)", "KB/s"},
-	"mb_read/s": {"带宽（读+写）", "读吞吐 (MB_read/s)", "MB/s"},
-	"mb_wrtn/s": {"带宽（读+写）", "写吞吐 (MB_wrtn/s)", "MB/s"},
+	"rkB/s":     {"带宽（读+写）", "读吞吐 (rkB/s)", "KB/s", "#38bdf8"},
+	"rMB/s":     {"带宽（读+写）", "读吞吐 (rMB/s)", "MB/s", "#38bdf8"},
+	"wkB/s":     {"带宽（读+写）", "写吞吐 (wkB/s)", "KB/s", "#f59e0b"},
+	"wMB/s":     {"带宽（读+写）", "写吞吐 (wMB/s)", "MB/s", "#f59e0b"},
+	"kb_read/s": {"带宽（读+写）", "读吞吐 (kB_read/s)", "KB/s", "#38bdf8"},
+	"kb_wrtn/s": {"带宽（读+写）", "写吞吐 (kB_wrtn/s)", "KB/s", "#f59e0b"},
+	"mb_read/s": {"带宽（读+写）", "读吞吐 (MB_read/s)", "MB/s", "#38bdf8"},
+	"mb_wrtn/s": {"带宽（读+写）", "写吞吐 (MB_wrtn/s)", "MB/s", "#f59e0b"},
 
 	// 3. 读时延
-	"r_await": {"读时延", "读时延 (r_await)", "ms"},
+	"r_await": {"读时延", "读时延 (r_await)", "ms", "#38bdf8"},
 
 	// 4. 写时延
-	"w_await": {"写时延", "写时延 (w_await)", "ms"},
+	"w_await": {"写时延", "写时延 (w_await)", "ms", "#ef4444"},
 
 	// 5. 磁盘利用率
-	"%util": {"磁盘利用率", "磁盘利用率 (%util)", "%"},
+	"%util": {"磁盘利用率", "磁盘利用率 (%util)", "%", "#ec4899"},
 
 	// 6. 队列深度
-	"aqu-sz":   {"队列深度", "队列深度 (aqu-sz)", "ops"},
-	"avgqu-sz": {"队列深度", "平均队列深度 (avgqu-sz)", "ops"},
+	"aqu-sz":   {"队列深度", "队列深度 (aqu-sz)", "ops", "#a855f7"},
+	"avgqu-sz": {"队列深度", "平均队列深度 (avgqu-sz)", "ops", "#8b5cf6"},
 
 	// 其他指标
-	"rareq-sz": {"其他指标", "读请求大小 (rareq-sz)", "KB"},
-	"wareq-sz": {"其他指标", "写请求大小 (wareq-sz)", "KB"},
-	"d/s":     {"其他指标", "丢弃 IOPS (d/s)", "IOPS"},
-	"f/s":     {"其他指标", "刷盘 IOPS (f/s)", "IOPS"},
-	"rsec/s":  {"其他指标", "读扇区率 (rsec/s)", "sec/s"},
-	"wsec/s":  {"其他指标", "写扇区率 (wsec/s)", "sec/s"},
-	"dkB/s":   {"其他指标", "丢弃吞吐 (dkB/s)", "KB/s"},
-	"dMB/s":   {"其他指标", "丢弃吞吐 (dMB/s)", "MB/s"},
-	"d_await": {"其他指标", "丢弃时延 (d_await)", "ms"},
-	"f_await": {"其他指标", "刷盘时延 (f_await)", "ms"},
-	"await":   {"其他指标", "平均响应时延 (await)", "ms"},
-	"svctm":   {"其他指标", "服务耗时 (svctm)", "ms"},
-	"dareq-sz": {"其他指标", "丢弃请求大小 (dareq-sz)", "KB"},
-	"avgrq-sz": {"其他指标", "平均扇区大小 (avgrq-sz)", "sectors"},
-	"rrqm/s":  {"其他指标", "读合并请求数 (rrqm/s)", "reqs/s"},
-	"wrqm/s":  {"其他指标", "写合并请求数 (wrqm/s)", "reqs/s"},
-	"drqm/s":  {"其他指标", "丢弃合并请求数 (drqm/s)", "reqs/s"},
-	"%rrqm":   {"其他指标", "读合并百分比 (%rrqm)", "%"},
-	"%wrqm":   {"其他指标", "写合并百分比 (%wrqm)", "%"},
-	"%drqm":   {"其他指标", "丢弃合并百分比 (%drqm)", "%"},
+	"rareq-sz": {"其他指标", "读请求大小 (rareq-sz)", "KB", "#22d3ee"},
+	"wareq-sz": {"其他指标", "写请求大小 (wareq-sz)", "KB", "#fb923c"},
+	"d/s":      {"其他指标", "丢弃 IOPS (d/s)", "IOPS", "#64748b"},
+	"f/s":      {"其他指标", "刷盘 IOPS (f/s)", "IOPS", "#10b981"},
+	"rsec/s":   {"其他指标", "读扇区率 (rsec/s)", "sec/s", "#38bdf8"},
+	"wsec/s":   {"其他指标", "写扇区率 (wsec/s)", "sec/s", "#f59e0b"},
+	"dkB/s":    {"其他指标", "丢弃吞吐 (dkB/s)", "KB/s", "#94a3b8"},
+	"dMB/s":    {"其他指标", "丢弃吞吐 (dMB/s)", "MB/s", "#94a3b8"},
+	"d_await":  {"其他指标", "丢弃时延 (d_await)", "ms", "#e11d48"},
+	"f_await":  {"其他指标", "刷盘时延 (f_await)", "ms", "#f43f5e"},
+	"await":    {"其他指标", "平均响应时延 (await)", "ms", "#d946ef"},
+	"svctm":    {"其他指标", "服务耗时 (svctm)", "ms", "#10b981"},
+	"dareq-sz": {"其他指标", "丢弃请求大小 (dareq-sz)", "KB", "#cbd5e1"},
+	"avgrq-sz": {"其他指标", "平均扇区大小 (avgrq-sz)", "sectors", "#c084fc"},
+	"rrqm/s":   {"其他指标", "读合并请求数 (rrqm/s)", "reqs/s", "#818cf8"},
+	"wrqm/s":   {"其他指标", "写合并请求数 (wrqm/s)", "reqs/s", "#a78bfa"},
+	"drqm/s":   {"其他指标", "丢弃合并请求数 (drqm/s)", "reqs/s", "#94a3b8"},
+	"%rrqm":    {"其他指标", "读合并百分比 (%rrqm)", "%", "#818cf8"},
+	"%wrqm":    {"其他指标", "写合并百分比 (%wrqm)", "%", "#a78bfa"},
+	"%drqm":    {"其他指标", "丢弃合并百分比 (%drqm)", "%", "#94a3b8"},
 }
 
 var reservedDeviceNames = map[string]bool{
@@ -1204,6 +1205,7 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 				Metric:      metricKey,
 				Unit:        meta.Unit,
 				ChartType:   "line",
+				Color:       meta.Color,
 				Tags: map[string]string{
 					"device":     dev,
 					"media_type": mediaTypeStr,

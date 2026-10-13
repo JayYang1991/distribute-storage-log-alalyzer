@@ -70,6 +70,7 @@ type meminfoMetricInfo struct {
 	Group string
 	Label string
 	Unit  string
+	Color string
 }
 
 var defaultMeminfoMetricOrder = []string{
@@ -111,41 +112,41 @@ var defaultMeminfoMetricOrder = []string{
 }
 
 var defaultMeminfoMetricMap = map[string]meminfoMetricInfo{
-	"mem_total_mb": {"物理内存核心水位", "总物理内存 (MB)", "MB"},
-	"mem_avail_mb": {"物理内存核心水位", "可用物理内存 (MB)", "MB"},
-	"mem_used_mb":  {"物理内存核心水位", "实际已用内存 (MB)", "MB"},
-	"mem_free_mb":  {"物理内存核心水位", "空闲物理内存 (MB)", "MB"},
-	"mem_util_pct": {"物理内存核心水位", "物理内存使用率 (%)", "%"},
+	"mem_total_mb": {"物理内存核心水位", "总物理内存 (MB)", "MB", "#64748b"},
+	"mem_avail_mb": {"物理内存核心水位", "可用物理内存 (MB)", "MB", "#38bdf8"},
+	"mem_used_mb":  {"物理内存核心水位", "实际已用内存 (MB)", "MB", "#f59e0b"},
+	"mem_free_mb":  {"物理内存核心水位", "空闲物理内存 (MB)", "MB", "#34d399"},
+	"mem_util_pct": {"物理内存核心水位", "物理内存使用率 (%)", "%", "#ec4899"},
 
-	"cached_mb":    {"页面缓存与脏页刷盘", "文件页面缓存 (Cached, MB)", "MB"},
-	"buffers_mb":   {"页面缓存与脏页刷盘", "块设备缓冲 (Buffers, MB)", "MB"},
-	"dirty_mb":     {"页面缓存与脏页刷盘", "待刷盘脏页 (Dirty, MB)", "MB"},
-	"writeback_mb": {"页面缓存与脏页刷盘", "正在回写脏页 (Writeback, MB)", "MB"},
-	"shmem_mb":     {"页面缓存与脏页刷盘", "共享内存/tmpfs (Shmem, MB)", "MB"},
+	"cached_mb":    {"页面缓存与脏页刷盘", "文件页面缓存 (Cached, MB)", "MB", "#38bdf8"},
+	"buffers_mb":   {"页面缓存与脏页刷盘", "块设备缓冲 (Buffers, MB)", "MB", "#06b6d4"},
+	"dirty_mb":     {"页面缓存与脏页刷盘", "待刷盘脏页 (Dirty, MB)", "MB", "#ef4444"},
+	"writeback_mb": {"页面缓存与脏页刷盘", "正在回写脏页 (Writeback, MB)", "MB", "#f97316"},
+	"shmem_mb":     {"页面缓存与脏页刷盘", "共享内存/tmpfs (Shmem, MB)", "MB", "#a855f7"},
 
-	"slab_mb":         {"内核与Slab内存开销", "Slab 缓存总量 (MB)", "MB"},
-	"sreclaim_mb":     {"内核与Slab内存开销", "可回收 Slab (SReclaimable, MB)", "MB"},
-	"sunreclaim_mb":   {"内核与Slab内存开销", "不可回收 Slab (SUnreclaim, MB)", "MB"},
-	"kreclaim_mb":     {"内核与Slab内存开销", "内核可回收总计 (KReclaimable, MB)", "MB"},
-	"pagetables_mb":   {"内核与Slab内存开销", "进程页表开销 (PageTables, MB)", "MB"},
-	"kernel_stack_mb": {"内核与Slab内存开销", "内核栈开销 (KernelStack, MB)", "MB"},
-	"vmalloc_used_mb": {"内核与Slab内存开销", "Vmalloc 开销 (VmallocUsed, MB)", "MB"},
+	"slab_mb":         {"内核与Slab内存开销", "Slab 缓存总量 (MB)", "MB", "#a855f7"},
+	"sreclaim_mb":     {"内核与Slab内存开销", "可回收 Slab (SReclaimable, MB)", "MB", "#34d399"},
+	"sunreclaim_mb":   {"内核与Slab内存开销", "不可回收 Slab (SUnreclaim, MB)", "MB", "#ef4444"},
+	"kreclaim_mb":     {"内核与Slab内存开销", "内核可回收总计 (KReclaimable, MB)", "MB", "#06b6d4"},
+	"pagetables_mb":   {"内核与Slab内存开销", "进程页表开销 (PageTables, MB)", "MB", "#f59e0b"},
+	"kernel_stack_mb": {"内核与Slab内存开销", "内核栈开销 (KernelStack, MB)", "MB", "#ec4899"},
+	"vmalloc_used_mb": {"内核与Slab内存开销", "Vmalloc 开销 (VmallocUsed, MB)", "MB", "#3b82f6"},
 
-	"anon_mb":          {"匿名页与进程内存", "匿名页内存 (AnonPages, MB)", "MB"},
-	"mapped_mb":        {"匿名页与进程内存", "映射文件内存 (Mapped, MB)", "MB"},
-	"active_anon_mb":   {"匿名页与进程内存", "活跃匿名页 Active(anon) (MB)", "MB"},
-	"inactive_anon_mb": {"匿名页与进程内存", "非活跃匿名页 Inactive(anon) (MB)", "MB"},
-	"active_file_mb":   {"匿名页与进程内存", "活跃文件页 Active(file) (MB)", "MB"},
-	"inactive_file_mb": {"匿名页与进程内存", "非活跃文件页 Inactive(file) (MB)", "MB"},
+	"anon_mb":          {"匿名页与进程内存", "匿名页内存 (AnonPages, MB)", "MB", "#38bdf8"},
+	"mapped_mb":        {"匿名页与进程内存", "映射文件内存 (Mapped, MB)", "MB", "#06b6d4"},
+	"active_anon_mb":   {"匿名页与进程内存", "活跃匿名页 Active(anon) (MB)", "MB", "#f59e0b"},
+	"inactive_anon_mb": {"匿名页与进程内存", "非活跃匿名页 Inactive(anon) (MB)", "MB", "#fb923c"},
+	"active_file_mb":   {"匿名页与进程内存", "活跃文件页 Active(file) (MB)", "MB", "#34d399"},
+	"inactive_file_mb": {"匿名页与进程内存", "非活跃文件页 Inactive(file) (MB)", "MB", "#a3e635"},
 
-	"swap_total_mb":  {"Swap交换分区监控", "Swap 总容量 (MB)", "MB"},
-	"swap_used_mb":   {"Swap交换分区监控", "Swap 已用容量 (MB)", "MB"},
-	"swap_free_mb":   {"Swap交换分区监控", "Swap 空闲容量 (MB)", "MB"},
-	"swap_cached_mb": {"Swap交换分区监控", "Swap 换入缓存 (SwapCached, MB)", "MB"},
+	"swap_total_mb":  {"Swap交换分区监控", "Swap 总容量 (MB)", "MB", "#64748b"},
+	"swap_used_mb":   {"Swap交换分区监控", "Swap 已用容量 (MB)", "MB", "#ef4444"},
+	"swap_free_mb":   {"Swap交换分区监控", "Swap 空闲容量 (MB)", "MB", "#34d399"},
+	"swap_cached_mb": {"Swap交换分区监控", "Swap 换入缓存 (SwapCached, MB)", "MB", "#a855f7"},
 
-	"anon_huge_mb": {"大页与巨页内存", "透明大页 (AnonHugePages, MB)", "MB"},
-	"huge_total":   {"大页与巨页内存", "预留巨页总数 (HugePages_Total)", "pages"},
-	"huge_free":    {"大页与巨页内存", "空闲巨页数 (HugePages_Free)", "pages"},
+	"anon_huge_mb": {"大页与巨页内存", "透明大页 (AnonHugePages, MB)", "MB", "#38bdf8"},
+	"huge_total":   {"大页与巨页内存", "预留巨页总数 (HugePages_Total)", "pages", "#64748b"},
+	"huge_free":    {"大页与巨页内存", "空闲巨页数 (HugePages_Free)", "pages", "#34d399"},
 }
 
 // 原始 /proc/meminfo key 到规范化 key 映射
@@ -704,6 +705,7 @@ func (p *meminfoNativeParser) ParseStream(ctx context.Context, pCtx NativeParseC
 			Target:      target,
 			Metric:      metricKey,
 			Unit:        meta.Unit,
+			Color:       meta.Color,
 			ChartType:   "line",
 			Tags:        map[string]string{"target": target},
 			Data:        vals,

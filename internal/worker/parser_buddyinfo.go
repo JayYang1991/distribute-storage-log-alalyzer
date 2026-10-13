@@ -67,6 +67,7 @@ type buddyinfoMetricInfo struct {
 	Group string
 	Label string
 	Unit  string
+	Color string
 }
 
 var defaultBuddyInfoMetricOrder = []string{
@@ -87,20 +88,20 @@ var defaultBuddyInfoMetricOrder = []string{
 }
 
 var defaultBuddyInfoMetricMap = map[string]buddyinfoMetricInfo{
-	"free_mb":       {"各区总空闲容量", "总空闲容量 (MB)", "MB"},
-	"high_order_mb": {"高阶连续内存", "高阶大块容量 (MB, >=1MB)", "MB"},
-	"order_10":      {"高阶连续内存", "Order 10 (4MB块数)", "blocks"},
-	"order_9":       {"高阶连续内存", "Order 9 (2MB块数)", "blocks"},
-	"order_8":       {"高阶连续内存", "Order 8 (1MB块数)", "blocks"},
-	"order_7":       {"中阶连续内存", "Order 7 (512KB块数)", "blocks"},
-	"order_6":       {"中阶连续内存", "Order 6 (256KB块数)", "blocks"},
-	"order_5":       {"中阶连续内存", "Order 5 (128KB块数)", "blocks"},
-	"order_4":       {"中阶连续内存", "Order 4 (64KB块数)", "blocks"},
-	"order_3":       {"低阶小页内存", "Order 3 (32KB块数)", "blocks"},
-	"order_2":       {"低阶小页内存", "Order 2 (16KB块数)", "blocks"},
-	"order_1":       {"低阶小页内存", "Order 1 (8KB块数)", "blocks"},
-	"order_0":       {"低阶小页内存", "Order 0 (4KB小页数)", "blocks"},
-	"frag_ratio":    {"内存碎片化比率", "内存碎片化比率 (%)", "%"},
+	"free_mb":       {"各区总空闲容量", "总空闲容量 (MB)", "MB", "#10b981"},
+	"high_order_mb": {"高阶连续内存", "高阶大块容量 (MB, >=1MB)", "MB", "#0284c7"},
+	"order_10":      {"高阶连续内存", "Order 10 (4MB块数)", "blocks", "#2563eb"},
+	"order_9":       {"高阶连续内存", "Order 9 (2MB块数)", "blocks", "#0284c7"},
+	"order_8":       {"高阶连续内存", "Order 8 (1MB块数)", "blocks", "#06b6d4"},
+	"order_7":       {"中阶连续内存", "Order 7 (512KB块数)", "blocks", "#10b981"},
+	"order_6":       {"中阶连续内存", "Order 6 (256KB块数)", "blocks", "#22c55e"},
+	"order_5":       {"中阶连续内存", "Order 5 (128KB块数)", "blocks", "#84cc16"},
+	"order_4":       {"中阶连续内存", "Order 4 (64KB块数)", "blocks", "#eab308"},
+	"order_3":       {"低阶小页内存", "Order 3 (32KB块数)", "blocks", "#f59e0b"},
+	"order_2":       {"低阶小页内存", "Order 2 (16KB块数)", "blocks", "#f97316"},
+	"order_1":       {"低阶小页内存", "Order 1 (8KB块数)", "blocks", "#ea580c"},
+	"order_0":       {"低阶小页内存", "Order 0 (4KB小页数)", "blocks", "#dc2626"},
+	"frag_ratio":    {"内存碎片化比率", "内存碎片化比率 (%)", "%", "#ef4444"},
 }
 
 func isNonDateNoiseLine(lower string) bool {
@@ -521,6 +522,7 @@ func (p *buddyinfoNativeParser) ParseStream(ctx context.Context, pCtx NativePars
 				Target:      target,
 				Metric:      metricKey,
 				Unit:        meta.Unit,
+				Color:       meta.Color,
 				ChartType:   "line",
 				Tags:        map[string]string{"zone": target},
 				Data:        vals,

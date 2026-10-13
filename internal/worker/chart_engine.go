@@ -32,7 +32,7 @@ func init() {
 
 const (
 	defaultMaxChartPoints = 1500
-	chartEngineVersion    = "v2.6.0-pump-perf-and-accurate-lines"
+	chartEngineVersion    = "v2.7.0-multi-metric-distinct-colors"
 )
 
 var (
@@ -782,6 +782,7 @@ func sliceByTimeWindow(resp model.ChartDataResponse, startTime, endTime string) 
 			Target:    s.Target,
 			Unit:      s.Unit,
 			ChartType: s.ChartType,
+			Color:     s.Color,
 			Tags:      s.Tags,
 		}
 		if len(s.Data) >= endIdx+1 {
@@ -934,6 +935,7 @@ func downsampleMinMax(resp model.ChartDataResponse, targetPoints int) model.Char
 			Target:      s.Target,
 			Unit:        s.Unit,
 			ChartType:   s.ChartType,
+			Color:       s.Color,
 			Tags:        s.Tags,
 			Data:        make([]float64, len(sortedIndices)),
 			LineNumbers: sLines,

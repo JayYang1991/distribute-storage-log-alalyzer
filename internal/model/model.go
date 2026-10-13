@@ -1364,6 +1364,7 @@ type ChartSeries struct {
 	Target      string            `json:"target,omitempty"`      // 对应目标对象/设备，如 "sda"、"osd.12"
 	Unit        string            `json:"unit"`                   // 单位，如 "%", "KB/s", "ms", "IOPS"
 	ChartType   string            `json:"chart_type,omitempty"`   // "line" | "area" | "bar"
+	Color       string            `json:"color,omitempty"`        // 专属折线与图例颜色 (如 "#38bdf8")，为空则由前端智能调色盘渲染
 	Tags        map[string]string `json:"tags,omitempty"`        // 灵活维度标签，如 {"device": "sda", "direction": "write"}
 	Data        []float64         `json:"data"`                   // 对应的数值数组
 	LineNumbers []int             `json:"line_numbers,omitempty"` // 该系列每个采样点对应的原始物理行号 (用于精准穿透)

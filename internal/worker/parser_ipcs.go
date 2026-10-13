@@ -522,14 +522,14 @@ func (p *ipcsNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 
 	overviewGroup := "IPC资源总量概览"
 	series = append(series,
-		model.ChartSeries{Name: "共享内存总量 (MB)", Group: overviewGroup, Target: "system", Metric: "shm_total_mb", Unit: "MB", ChartType: "line", Data: shmTotalMbVals},
-		model.ChartSeries{Name: "共享内存段总数", Group: overviewGroup, Target: "system", Metric: "shm_segments", Unit: "segments", ChartType: "line", Data: shmSegsVals},
-		model.ChartSeries{Name: "共享内存连接总数", Group: overviewGroup, Target: "system", Metric: "shm_total_nattch", Unit: "attachments", ChartType: "line", Data: shmNattchVals},
-		model.ChartSeries{Name: "信号量集总数", Group: overviewGroup, Target: "system", Metric: "sem_arrays", Unit: "arrays", ChartType: "line", Data: semArraysVals},
-		model.ChartSeries{Name: "信号量总数", Group: overviewGroup, Target: "system", Metric: "sem_total_nsems", Unit: "semaphores", ChartType: "line", Data: semTotalNsemsVals},
-		model.ChartSeries{Name: "消息队列总数", Group: overviewGroup, Target: "system", Metric: "msg_queues", Unit: "queues", ChartType: "line", Data: msgQueuesVals},
-		model.ChartSeries{Name: "消息队列占用量 (KB)", Group: overviewGroup, Target: "system", Metric: "msg_total_kb", Unit: "KB", ChartType: "line", Data: msgTotalKbVals},
-		model.ChartSeries{Name: "消息队列消息总数", Group: overviewGroup, Target: "system", Metric: "msg_total_messages", Unit: "messages", ChartType: "line", Data: msgTotalMsgsVals},
+		model.ChartSeries{Name: "共享内存总量 (MB)", Group: overviewGroup, Target: "system", Metric: "shm_total_mb", Unit: "MB", Color: "#0284c7", ChartType: "line", Data: shmTotalMbVals},
+		model.ChartSeries{Name: "共享内存段总数", Group: overviewGroup, Target: "system", Metric: "shm_segments", Unit: "segments", Color: "#06b6d4", ChartType: "line", Data: shmSegsVals},
+		model.ChartSeries{Name: "共享内存连接总数", Group: overviewGroup, Target: "system", Metric: "shm_total_nattch", Unit: "attachments", Color: "#10b981", ChartType: "line", Data: shmNattchVals},
+		model.ChartSeries{Name: "信号量集总数", Group: overviewGroup, Target: "system", Metric: "sem_arrays", Unit: "arrays", Color: "#f59e0b", ChartType: "line", Data: semArraysVals},
+		model.ChartSeries{Name: "信号量总数", Group: overviewGroup, Target: "system", Metric: "sem_total_nsems", Unit: "semaphores", Color: "#ea580c", ChartType: "line", Data: semTotalNsemsVals},
+		model.ChartSeries{Name: "消息队列总数", Group: overviewGroup, Target: "system", Metric: "msg_queues", Unit: "queues", Color: "#8b5cf6", ChartType: "line", Data: msgQueuesVals},
+		model.ChartSeries{Name: "消息队列占用量 (KB)", Group: overviewGroup, Target: "system", Metric: "msg_total_kb", Unit: "KB", Color: "#ec4899", ChartType: "line", Data: msgTotalKbVals},
+		model.ChartSeries{Name: "消息队列消息总数", Group: overviewGroup, Target: "system", Metric: "msg_total_messages", Unit: "messages", Color: "#ef4444", ChartType: "line", Data: msgTotalMsgsVals},
 	)
 
 	// ----------------------------------------------------
@@ -537,9 +537,9 @@ func (p *ipcsNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 	// ----------------------------------------------------
 	shmGroup := "共享内存段与容量"
 	series = append(series,
-		model.ChartSeries{Name: "total 共享内存容量 (MB)", Group: shmGroup, Target: "total", Metric: "shm_mb", Unit: "MB", ChartType: "line", Data: shmTotalMbVals},
-		model.ChartSeries{Name: "total 共享内存段数", Group: shmGroup, Target: "total", Metric: "segments", Unit: "segments", ChartType: "line", Data: shmSegsVals},
-		model.ChartSeries{Name: "total 进程连接数", Group: shmGroup, Target: "total", Metric: "nattch", Unit: "attachments", ChartType: "line", Data: shmNattchVals},
+		model.ChartSeries{Name: "total 共享内存容量 (MB)", Group: shmGroup, Target: "total", Metric: "shm_mb", Unit: "MB", Color: "#0284c7", ChartType: "line", Data: shmTotalMbVals},
+		model.ChartSeries{Name: "total 共享内存段数", Group: shmGroup, Target: "total", Metric: "segments", Unit: "segments", Color: "#06b6d4", ChartType: "line", Data: shmSegsVals},
+		model.ChartSeries{Name: "total 进程连接数", Group: shmGroup, Target: "total", Metric: "nattch", Unit: "attachments", Color: "#10b981", ChartType: "line", Data: shmNattchVals},
 	)
 	for _, owner := range ownerList {
 		ownerMbVals := make([]float64, len(allSamples))
@@ -551,9 +551,9 @@ func (p *ipcsNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 			ownerNattchVals[i] = s.OwnerShmNattch[owner]
 		}
 		series = append(series,
-			model.ChartSeries{Name: fmt.Sprintf("%s 共享内存容量 (MB)", owner), Group: shmGroup, Target: owner, Metric: "shm_mb", Unit: "MB", ChartType: "line", Tags: map[string]string{"owner": owner}, Data: ownerMbVals},
-			model.ChartSeries{Name: fmt.Sprintf("%s 共享内存段数", owner), Group: shmGroup, Target: owner, Metric: "segments", Unit: "segments", ChartType: "line", Tags: map[string]string{"owner": owner}, Data: ownerSegsVals},
-			model.ChartSeries{Name: fmt.Sprintf("%s 进程连接数", owner), Group: shmGroup, Target: owner, Metric: "nattch", Unit: "attachments", ChartType: "line", Tags: map[string]string{"owner": owner}, Data: ownerNattchVals},
+			model.ChartSeries{Name: fmt.Sprintf("%s 共享内存容量 (MB)", owner), Group: shmGroup, Target: owner, Metric: "shm_mb", Unit: "MB", Color: "#0284c7", ChartType: "line", Tags: map[string]string{"owner": owner}, Data: ownerMbVals},
+			model.ChartSeries{Name: fmt.Sprintf("%s 共享内存段数", owner), Group: shmGroup, Target: owner, Metric: "segments", Unit: "segments", Color: "#06b6d4", ChartType: "line", Tags: map[string]string{"owner": owner}, Data: ownerSegsVals},
+			model.ChartSeries{Name: fmt.Sprintf("%s 进程连接数", owner), Group: shmGroup, Target: owner, Metric: "nattch", Unit: "attachments", Color: "#10b981", ChartType: "line", Tags: map[string]string{"owner": owner}, Data: ownerNattchVals},
 		)
 	}
 
@@ -562,8 +562,8 @@ func (p *ipcsNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 	// ----------------------------------------------------
 	semGroup := "信号量集与数量"
 	series = append(series,
-		model.ChartSeries{Name: "total 信号量集数量", Group: semGroup, Target: "total", Metric: "arrays", Unit: "arrays", ChartType: "line", Data: semArraysVals},
-		model.ChartSeries{Name: "total 信号量总数", Group: semGroup, Target: "total", Metric: "nsems", Unit: "semaphores", ChartType: "line", Data: semTotalNsemsVals},
+		model.ChartSeries{Name: "total 信号量集数量", Group: semGroup, Target: "total", Metric: "arrays", Unit: "arrays", Color: "#f59e0b", ChartType: "line", Data: semArraysVals},
+		model.ChartSeries{Name: "total 信号量总数", Group: semGroup, Target: "total", Metric: "nsems", Unit: "semaphores", Color: "#ea580c", ChartType: "line", Data: semTotalNsemsVals},
 	)
 	for _, owner := range ownerList {
 		ownerArraysVals := make([]float64, len(allSamples))
@@ -573,8 +573,8 @@ func (p *ipcsNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 			ownerNsemsVals[i] = s.OwnerSemNsems[owner]
 		}
 		series = append(series,
-			model.ChartSeries{Name: fmt.Sprintf("%s 信号量集数量", owner), Group: semGroup, Target: owner, Metric: "arrays", Unit: "arrays", ChartType: "line", Tags: map[string]string{"owner": owner}, Data: ownerArraysVals},
-			model.ChartSeries{Name: fmt.Sprintf("%s 信号量总数", owner), Group: semGroup, Target: owner, Metric: "nsems", Unit: "semaphores", ChartType: "line", Tags: map[string]string{"owner": owner}, Data: ownerNsemsVals},
+			model.ChartSeries{Name: fmt.Sprintf("%s 信号量集数量", owner), Group: semGroup, Target: owner, Metric: "arrays", Unit: "arrays", Color: "#f59e0b", ChartType: "line", Tags: map[string]string{"owner": owner}, Data: ownerArraysVals},
+			model.ChartSeries{Name: fmt.Sprintf("%s 信号量总数", owner), Group: semGroup, Target: owner, Metric: "nsems", Unit: "semaphores", Color: "#ea580c", ChartType: "line", Tags: map[string]string{"owner": owner}, Data: ownerNsemsVals},
 		)
 	}
 
@@ -583,9 +583,9 @@ func (p *ipcsNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 	// ----------------------------------------------------
 	msgGroup := "消息队列与积压"
 	series = append(series,
-		model.ChartSeries{Name: "total 消息队列数量", Group: msgGroup, Target: "total", Metric: "queues", Unit: "queues", ChartType: "line", Data: msgQueuesVals},
-		model.ChartSeries{Name: "total 队列空间占用 (KB)", Group: msgGroup, Target: "total", Metric: "used_kb", Unit: "KB", ChartType: "line", Data: msgTotalKbVals},
-		model.ChartSeries{Name: "total 消息积压总数", Group: msgGroup, Target: "total", Metric: "messages", Unit: "messages", ChartType: "line", Data: msgTotalMsgsVals},
+		model.ChartSeries{Name: "total 消息队列数量", Group: msgGroup, Target: "total", Metric: "queues", Unit: "queues", Color: "#8b5cf6", ChartType: "line", Data: msgQueuesVals},
+		model.ChartSeries{Name: "total 队列空间占用 (KB)", Group: msgGroup, Target: "total", Metric: "used_kb", Unit: "KB", Color: "#ec4899", ChartType: "line", Data: msgTotalKbVals},
+		model.ChartSeries{Name: "total 消息积压总数", Group: msgGroup, Target: "total", Metric: "messages", Unit: "messages", Color: "#ef4444", ChartType: "line", Data: msgTotalMsgsVals},
 	)
 	for _, owner := range ownerList {
 		ownerQueuesVals := make([]float64, len(allSamples))
@@ -597,9 +597,9 @@ func (p *ipcsNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 			ownerMsgsVals[i] = s.OwnerMsgMessages[owner]
 		}
 		series = append(series,
-			model.ChartSeries{Name: fmt.Sprintf("%s 消息队列数量", owner), Group: msgGroup, Target: owner, Metric: "queues", Unit: "queues", ChartType: "line", Tags: map[string]string{"owner": owner}, Data: ownerQueuesVals},
-			model.ChartSeries{Name: fmt.Sprintf("%s 队列空间占用 (KB)", owner), Group: msgGroup, Target: owner, Metric: "used_kb", Unit: "KB", ChartType: "line", Tags: map[string]string{"owner": owner}, Data: ownerKbVals},
-			model.ChartSeries{Name: fmt.Sprintf("%s 消息积压总数", owner), Group: msgGroup, Target: owner, Metric: "messages", Unit: "messages", ChartType: "line", Tags: map[string]string{"owner": owner}, Data: ownerMsgsVals},
+			model.ChartSeries{Name: fmt.Sprintf("%s 消息队列数量", owner), Group: msgGroup, Target: owner, Metric: "queues", Unit: "queues", Color: "#8b5cf6", ChartType: "line", Tags: map[string]string{"owner": owner}, Data: ownerQueuesVals},
+			model.ChartSeries{Name: fmt.Sprintf("%s 队列空间占用 (KB)", owner), Group: msgGroup, Target: owner, Metric: "used_kb", Unit: "KB", Color: "#ec4899", ChartType: "line", Tags: map[string]string{"owner": owner}, Data: ownerKbVals},
+			model.ChartSeries{Name: fmt.Sprintf("%s 消息积压总数", owner), Group: msgGroup, Target: owner, Metric: "messages", Unit: "messages", Color: "#ef4444", ChartType: "line", Tags: map[string]string{"owner": owner}, Data: ownerMsgsVals},
 		)
 	}
 

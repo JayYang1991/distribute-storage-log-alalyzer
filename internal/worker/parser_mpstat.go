@@ -71,20 +71,21 @@ type mpstatMetricInfo struct {
 	Group string
 	Label string
 	Unit  string
+	Color string
 }
 
 // 核心指标映射与展示元数据
 var defaultMpstatMetricMap = map[string]mpstatMetricInfo{
-	"%util":   {"CPU综合利用率", "综合利用率 (%util)", "%"},
-	"%usr":    {"用户态与应用负载", "用户态占比 (%usr)", "%"},
-	"%nice":   {"用户态与应用负载", "低优先级用户态 (%nice)", "%"},
-	"%guest":  {"用户态与应用负载", "虚拟化访客模式 (%guest)", "%"},
-	"%gnice":  {"用户态与应用负载", "Nice访客模式 (%gnice)", "%"},
-	"%sys":    {"内核系统态与中断", "系统内核态占比 (%sys)", "%"},
-	"%irq":    {"内核系统态与中断", "硬中断处理 (%irq)", "%"},
-	"%soft":   {"内核系统态与中断", "软中断处理 (%soft)", "%"},
-	"%iowait": {"I/O等待与虚拟化窃取", "I/O等待时间占比 (%iowait)", "%"},
-	"%steal":  {"I/O等待与虚拟化窃取", "虚拟化窃取时间 (%steal)", "%"},
+	"%util":   {"CPU综合利用率", "综合利用率 (%util)", "%", "#ec4899"},
+	"%usr":    {"用户态与应用负载", "用户态占比 (%usr)", "%", "#38bdf8"},
+	"%nice":   {"用户态与应用负载", "低优先级用户态 (%nice)", "%", "#06b6d4"},
+	"%guest":  {"用户态与应用负载", "虚拟化访客模式 (%guest)", "%", "#3b82f6"},
+	"%gnice":  {"用户态与应用负载", "Nice访客模式 (%gnice)", "%", "#6366f1"},
+	"%sys":    {"内核系统态与中断", "系统内核态占比 (%sys)", "%", "#f59e0b"},
+	"%irq":    {"内核系统态与中断", "硬中断处理 (%irq)", "%", "#fb923c"},
+	"%soft":   {"内核系统态与中断", "软中断处理 (%soft)", "%", "#a855f7"},
+	"%iowait": {"I/O等待与虚拟化窃取", "I/O等待时间占比 (%iowait)", "%", "#ef4444"},
+	"%steal":  {"I/O等待与虚拟化窃取", "虚拟化窃取时间 (%steal)", "%", "#dc2626"},
 }
 
 var defaultMpstatMetricOrder = []string{
@@ -1128,6 +1129,7 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 				Metric:      metricKey,
 				Unit:        meta.Unit,
 				ChartType:   "line",
+				Color:       meta.Color,
 				Tags:        map[string]string{"cpu": cpuTarget},
 				Data:        vals,
 				LineNumbers: seriesLines,

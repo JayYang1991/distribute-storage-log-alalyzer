@@ -759,6 +759,7 @@ func (p *interruptsNativeParser) ParseStream(ctx context.Context, pCtx NativePar
 		Target:      "total",
 		Metric:      "irq_total_rate",
 		Unit:        "IRQs/s",
+		Color:       "#ef4444",
 		ChartType:   "line",
 		Tags:        map[string]string{"target": "total"},
 		Data:        cpuDistData["total"],

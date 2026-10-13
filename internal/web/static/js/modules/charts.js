@@ -900,16 +900,101 @@ print(json.dumps(result))
     }
   },
 
-  getSeriesColor(name, target) {
+  getSeriesColor(seriesOrName, target, metric, explicitColor) {
+    let name = "";
+    let tgt = "";
+    let met = "";
+    let col = "";
+
+    if (seriesOrName && typeof seriesOrName === "object") {
+      name = seriesOrName.name || seriesOrName.Name || "";
+      tgt = seriesOrName.target || seriesOrName.Target || "";
+      met = seriesOrName.metric || seriesOrName.Metric || "";
+      col = seriesOrName.color || seriesOrName.Color || "";
+    } else {
+      name = seriesOrName || "";
+      tgt = target || "";
+      met = metric || "";
+      col = explicitColor || "";
+    }
+
+    // 1. 若后端或调用方显式指定了颜色，最高优先级使用
+    if (col && typeof col === "string" && (col.startsWith("#") || col.startsWith("rgb"))) {
+      return col;
+    }
+
+    // 2. SRE 标准语义色映射 (读/用户态天蓝、写/系统态琥珀橙、失败/IO等待警示红、峰值玫瑰红、空闲翠绿等)
+    const mLow = (met || "").toLowerCase();
+    const nLow = (name || "").toLowerCase();
+
+    const semanticMap = {
+      // 性能维度
+      "avg": "#0284c7",
+      "max": "#ec4899",
+      "min": "#10b981",
+      "sum": "#8b5cf6",
+      "req": "#6366f1",
+      "reqs": "#6366f1",
+      "fail": "#ef4444",
+      "count": "#6366f1",
+      "frag_ratio": "#ef4444",
+      // IO 延时与吞吐
+      "r_await": "#0284c7",
+      "w_await": "#f59e0b",
+      "rkB/s": "#0284c7",
+      "wkB/s": "#f59e0b",
+      "r/s": "#06b6d4",
+      "w/s": "#ea580c",
+      "%util": "#dc2626",
+      "aqu-sz": "#8b5cf6",
+      // CPU 与操作系统状态
+      "%usr": "#0284c7",
+      "%sys": "#f59e0b",
+      "%iowait": "#dc2626",
+      "%idle": "#10b981",
+      "%soft": "#a855f7",
+      "%irq": "#8b5cf6",
+      "%steal": "#f97316",
+      "usr": "#0284c7",
+      "sys": "#f59e0b",
+      "iowait": "#dc2626",
+      "idle": "#10b981",
+      "soft": "#a855f7",
+      // 网络 DEV
+      "rxkB/s": "#0284c7",
+      "txkB/s": "#f59e0b",
+      "rxpck/s": "#06b6d4",
+      "txpck/s": "#f97316",
+      "%ifutil": "#8b5cf6",
+    };
+
+    if (mLow && semanticMap[mLow]) {
+      return semanticMap[mLow];
+    }
+    if (semanticMap[met]) {
+      return semanticMap[met];
+    }
+
+    // 3. 兜底高对比度 24 色工业调色板 (结合 name 与 metric 计算 hash，杜绝同设备/同系统不同指标撞色)
     const palette = [
-      "#38bdf8", "#34d399", "#f59e0b", "#a78bfa", "#f472b6", 
-      "#fb923c", "#4ade80", "#22d3ee", "#e879f9", "#facc15",
-      "#60a5fa", "#818cf8", "#2dd4bf", "#fb7185", "#a3e635"
+      "#0284c7", "#f59e0b", "#10b981", "#ec4899", "#8b5cf6",
+      "#06b6d4", "#f97316", "#22c55e", "#d946ef", "#6366f1",
+      "#14b8a6", "#eab308", "#84cc16", "#f43f5e", "#a855f7",
+      "#38bdf8", "#fb923c", "#4ade80", "#fb7185", "#c084fc",
+      "#2dd4bf", "#facc15", "#a3e635", "#e879f9"
     ];
-    const str = target || name || "default";
+
+    // 关键修复：绝不能只按 target 哈希，必须融合 name 与 metric 以保证不同指标线颜色不同
+    let hashKey = "";
+    if (tgt && met && tgt !== "system" && tgt !== "total") {
+      hashKey = `${tgt}::${met}`;
+    } else {
+      hashKey = name || met || tgt || "default";
+    }
+
     let hash = 0;
-    for (let i = 0; i < str.length; i++) {
-      hash = (hash << 5) - hash + str.charCodeAt(i);
+    for (let i = 0; i < hashKey.length; i++) {
+      hash = (hash << 5) - hash + hashKey.charCodeAt(i);
       hash |= 0;
     }
     const idx = Math.abs(hash) % palette.length;
@@ -2501,7 +2586,7 @@ print(json.dumps(result))
         const isChecked = this._tempMultiChecked.has(s.name);
         item.className = `chart-select-option ${isChecked ? "selected" : ""}`;
         item.style.cursor = "pointer";
-        const color = this.getSeriesColor(s.name, s.target);
+        const color = this.getSeriesColor(s);
         item.onclick = (e) => {
           e.stopPropagation();
           if (this._tempMultiChecked.has(s.name)) {
@@ -2580,7 +2665,7 @@ print(json.dumps(result))
       const item = document.createElement("div");
       const isSel = (s.name === currentVal);
       item.className = `chart-select-option ${isSel ? "selected" : ""}`;
-      const color = this.getSeriesColor(s.name, s.target);
+      const color = this.getSeriesColor(s);
       item.onclick = () => this.selectChartSeries(s.name);
       const subLabel = isPump ? "🔍 全指标剖析" : this.escape(s.unit || "");
       item.innerHTML = `
@@ -2695,7 +2780,7 @@ print(json.dumps(result))
     const displayList = visibleSeries.slice(0, maxLegend);
 
     displayList.forEach(s => {
-      const color = this.getSeriesColor(s.name, s.target);
+      const color = this.getSeriesColor(s);
       const item = document.createElement("div");
       item.style.display = "flex";
       item.style.alignItems = "center";
@@ -3837,7 +3922,8 @@ print(json.dumps(result))
         items.push({
           name: s.name,
           val: val,
-          unit: s.unit || ""
+          unit: s.unit || "",
+          color: this.getSeriesColor(s),
         });
       }
     });
@@ -3865,8 +3951,11 @@ print(json.dumps(result))
 
     let metricsHtml = displayItems.map(it => 
       `<div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:2px 0; border-bottom:1px solid rgba(255,255,255,0.04);">
-         <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:210px; color:#cbd5e1;" title="${this.escape(it.name)}">${this.escape(it.name)}:</span>
-         <span style="flex-shrink:0; font-family:monospace; color:#38bdf8;"><strong>${it.val.toFixed(1)}</strong> <span style="font-size:11px;color:var(--text-dim);">${it.unit}</span></span>
+         <span style="display:flex; align-items:center; gap:6px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:210px; color:#cbd5e1;" title="${this.escape(it.name)}">
+           <span style="display:inline-block; width:8px; height:8px; border-radius:2px; background:${it.color}; flex-shrink:0;"></span>
+           <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${this.escape(it.name)}:</span>
+         </span>
+         <span style="flex-shrink:0; font-family:monospace; color:${it.color};"><strong>${it.val.toFixed(1)}</strong> <span style="font-size:11px;color:var(--text-dim);">${it.unit}</span></span>
        </div>`
     ).join("");
 
@@ -4927,7 +5016,7 @@ print(json.dumps(result))
       const arr = s.Data || s.data || [];
       if (arr.length === 0) return;
 
-      const strokeColor = this.getSeriesColor(s.name, s.target);
+      const strokeColor = this.getSeriesColor(s);
 
       // A. 面积渐变填充 (仅在指标系列 <= 5 时启用，采用像素列压缩避免多层重叠与 GPU 栅格化假死)
       if (enableAreaFill) {
