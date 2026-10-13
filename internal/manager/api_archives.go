@@ -2556,6 +2556,18 @@ func (s *Server) handleChartCompare(w http.ResponseWriter, r *http.Request, arch
 		maxPoints = 1200
 	}
 
+	targetMetrics := []string{}
+	if len(req.Metrics) > 0 {
+		for _, m := range req.Metrics {
+			m = strings.TrimSpace(m)
+			if m != "" {
+				targetMetrics = append(targetMetrics, m)
+			}
+		}
+	} else if strings.TrimSpace(req.Metric) != "" {
+		targetMetrics = append(targetMetrics, strings.TrimSpace(req.Metric))
+	}
+
 	for i, fp := range req.FilePaths {
 		wg.Add(1)
 		go func(idx int, path string) {
@@ -2565,7 +2577,8 @@ func (s *Server) handleChartCompare(w http.ResponseWriter, r *http.Request, arch
 				StartTime:   req.StartTime,
 				EndTime:     req.EndTime,
 				MaxPoints:   maxPoints,
-				TargetGroup: req.Metric,
+				TargetGroup: "__all__",
+				ViewMode:    "line",
 			}
 			chartData, err := s.executeChartForFile(r.Context(), archive, rule, path, opts)
 			results[idx] = nodeParseResult{
@@ -2580,6 +2593,7 @@ func (s *Server) handleChartCompare(w http.ResponseWriter, r *http.Request, arch
 
 	var validResults []nodeParseResult
 	availableMetricsMap := make(map[string]bool)
+	availableDevicesMap := make(map[string]bool)
 
 	for _, res := range results {
 		if res.err == nil && res.chart != nil {
@@ -2592,6 +2606,9 @@ func (s *Server) handleChartCompare(w http.ResponseWriter, r *http.Request, arch
 			for _, s := range res.chart.Series {
 				if s.Metric != "" {
 					availableMetricsMap[s.Metric] = true
+				}
+				if s.Target != "" && !strings.EqualFold(s.Target, "baseline") && !strings.EqualFold(s.Target, "all") && !strings.Contains(s.Target, " ") {
+					availableDevicesMap[s.Target] = true
 				}
 			}
 		}
@@ -2609,17 +2626,19 @@ func (s *Server) handleChartCompare(w http.ResponseWriter, r *http.Request, arch
 		return
 	}
 
-	targetMetric := strings.TrimSpace(req.Metric)
-	if targetMetric == "" {
+	if len(targetMetrics) == 0 {
 		if len(validResults[0].chart.Series) > 0 {
-			targetMetric = validResults[0].chart.Series[0].Metric
-			if targetMetric == "" {
-				targetMetric = validResults[0].chart.Series[0].Name
+			m := validResults[0].chart.Series[0].Metric
+			if m == "" {
+				m = validResults[0].chart.Series[0].Name
 			}
+			targetMetrics = append(targetMetrics, m)
+		} else {
+			targetMetrics = append(targetMetrics, "default")
 		}
 	}
 
-	// 1. 构建时间轴对齐网格 (Union Timestamps)
+	// 1. 构建时间轴对齐网格与分桶 (Peak-Preserving Bucketing)
 	timeSet := make(map[string]bool)
 	for _, res := range validResults {
 		if res.chart.XAxis.Data != nil {
@@ -2629,135 +2648,165 @@ func (s *Server) handleChartCompare(w http.ResponseWriter, r *http.Request, arch
 		}
 	}
 
-	var unifiedTimestamps []string
+	var allTimestamps []string
 	for t := range timeSet {
-		unifiedTimestamps = append(unifiedTimestamps, t)
+		allTimestamps = append(allTimestamps, t)
 	}
-	sort.Strings(unifiedTimestamps)
+	sort.Strings(allTimestamps)
 
-	if len(unifiedTimestamps) > maxPoints {
-		step := float64(len(unifiedTimestamps)) / float64(maxPoints)
-		var downsampled []string
+	var unifiedTimestamps []string
+	type bucketRange struct {
+		startIdx int
+		endIdx   int
+	}
+	var buckets []bucketRange
+
+	if len(allTimestamps) > maxPoints {
+		step := float64(len(allTimestamps)) / float64(maxPoints)
+		buckets = make([]bucketRange, maxPoints)
+		unifiedTimestamps = make([]string, maxPoints)
 		for i := 0; i < maxPoints; i++ {
-			idx := int(float64(i) * step)
-			if idx < len(unifiedTimestamps) {
-				downsampled = append(downsampled, unifiedTimestamps[idx])
+			s := int(float64(i) * step)
+			e := int(float64(i+1) * step)
+			if e > len(allTimestamps) {
+				e = len(allTimestamps)
 			}
+			if s >= len(allTimestamps) {
+				s = len(allTimestamps) - 1
+			}
+			buckets[i] = bucketRange{startIdx: s, endIdx: e}
+			unifiedTimestamps[i] = allTimestamps[s]
 		}
-		unifiedTimestamps = downsampled
+	} else {
+		unifiedTimestamps = allTimestamps
+		buckets = make([]bucketRange, len(allTimestamps))
+		for i := range allTimestamps {
+			buckets[i] = bucketRange{startIdx: i, endIdx: i + 1}
+		}
 	}
 
-	timeIndexMap := make(map[string]int, len(unifiedTimestamps))
-	for idx, t := range unifiedTimestamps {
-		timeIndexMap[t] = idx
+	timeToBucket := make(map[string]int, len(allTimestamps))
+	for bIdx, b := range buckets {
+		for i := b.startIdx; i < b.endIdx; i++ {
+			timeToBucket[allTimestamps[i]] = bIdx
+		}
 	}
 
-	// 2. 将各节点对应指标的系列对齐到时间网格
-	var alignedSeries []model.ChartSeries
-	var nodeSkews []model.NodeComparisonSkew
-	unit := ""
+	// 2. 针对用户勾选的每个指标，分别构建多节点折线图组 (MetricCompareGroup)
+	var metricCharts []model.MetricCompareGroup
 
-	type nodePointData struct {
-		values []float64
-	}
-	nodeDataMap := make(map[string]nodePointData)
+	for _, curMetric := range targetMetrics {
+		var curSeries []model.ChartSeries
+		curUnit := ""
 
-	for _, res := range validResults {
-		var matchedSeries *model.ChartSeries
-		for _, s := range res.chart.Series {
-			if req.TargetDevice != "" && s.Target != "" && !strings.EqualFold(s.Target, req.TargetDevice) {
-				continue
+		for _, res := range validResults {
+			var matchedSeries *model.ChartSeries
+			// 优先匹配设备与指标
+			for _, s := range res.chart.Series {
+				if req.TargetDevice != "" && s.Target != "" && !strings.EqualFold(s.Target, req.TargetDevice) {
+					continue
+				}
+				if strings.EqualFold(s.Metric, curMetric) || strings.EqualFold(s.Name, curMetric) || strings.Contains(s.Name, curMetric) {
+					matchedSeries = &s
+					break
+				}
 			}
-			if targetMetric != "" && (strings.EqualFold(s.Metric, targetMetric) || strings.EqualFold(s.Name, targetMetric) || strings.Contains(s.Name, targetMetric)) {
-				matchedSeries = &s
-				break
-			}
-		}
-		if matchedSeries == nil && len(res.chart.Series) > 0 {
-			matchedSeries = &res.chart.Series[0]
-		}
-		if matchedSeries == nil {
-			continue
-		}
-
-		if unit == "" && matchedSeries.Unit != "" {
-			unit = matchedSeries.Unit
-		}
-
-		alignedVals := make([]float64, len(unifiedTimestamps))
-		alignedLines := make([]int, len(unifiedTimestamps))
-		srcTimes := res.chart.XAxis.Data
-		srcLines := matchedSeries.LineNumbers
-		if len(srcLines) == 0 {
-			srcLines = res.chart.XAxis.LineNumbers
-		}
-
-		hasVal := make([]bool, len(unifiedTimestamps))
-		for srcIdx, t := range srcTimes {
-			if targetIdx, ok := timeIndexMap[t]; ok {
-				if srcIdx < len(matchedSeries.Data) {
-					alignedVals[targetIdx] = matchedSeries.Data[srcIdx]
-					hasVal[targetIdx] = true
-					if srcIdx < len(srcLines) {
-						alignedLines[targetIdx] = srcLines[srcIdx]
+			if matchedSeries == nil {
+				for _, s := range res.chart.Series {
+					if strings.EqualFold(s.Metric, curMetric) || strings.EqualFold(s.Name, curMetric) || strings.Contains(s.Name, curMetric) {
+						matchedSeries = &s
+						break
 					}
 				}
 			}
-		}
-
-		var lastVal float64
-		var lastLine int
-		for i := 0; i < len(unifiedTimestamps); i++ {
-			if hasVal[i] {
-				lastVal = alignedVals[i]
-				lastLine = alignedLines[i]
-			} else {
-				alignedVals[i] = lastVal
-				alignedLines[i] = lastLine
+			if matchedSeries == nil && len(res.chart.Series) > 0 && len(targetMetrics) == 1 {
+				matchedSeries = &res.chart.Series[0]
 			}
-		}
-
-		var sumVal, peakVal float64
-		for _, v := range alignedVals {
-			sumVal += v
-			if v > peakVal {
-				peakVal = v
+			if matchedSeries == nil {
+				continue
 			}
+
+			if curUnit == "" && matchedSeries.Unit != "" {
+				curUnit = matchedSeries.Unit
+			}
+
+			alignedVals := make([]float64, len(unifiedTimestamps))
+			alignedLines := make([]int, len(unifiedTimestamps))
+			hasBucketVal := make([]bool, len(unifiedTimestamps))
+			srcTimes := res.chart.XAxis.Data
+			srcLines := matchedSeries.LineNumbers
+			if len(srcLines) == 0 {
+				srcLines = res.chart.XAxis.LineNumbers
+			}
+
+			for srcIdx, t := range srcTimes {
+				if bIdx, ok := timeToBucket[t]; ok {
+					if srcIdx < len(matchedSeries.Data) {
+						v := matchedSeries.Data[srcIdx]
+						// 桶内保留峰值 (Peak-preserving: 最大值)
+						if !hasBucketVal[bIdx] || v > alignedVals[bIdx] {
+							alignedVals[bIdx] = v
+							if srcIdx < len(srcLines) {
+								alignedLines[bIdx] = srcLines[srcIdx]
+							}
+							hasBucketVal[bIdx] = true
+						}
+					}
+				}
+			}
+
+			var lastVal float64
+			var lastLine int
+			for i := 0; i < len(unifiedTimestamps); i++ {
+				if hasBucketVal[i] {
+					lastVal = alignedVals[i]
+					lastLine = alignedLines[i]
+				} else {
+					alignedVals[i] = lastVal
+					alignedLines[i] = lastLine
+				}
+			}
+
+			seriesName := fmt.Sprintf("[%s] %s", res.nodeName, matchedSeries.Name)
+			curSeries = append(curSeries, model.ChartSeries{
+				Name:        seriesName,
+				Metric:      curMetric,
+				Group:       "多节点对比",
+				Target:      res.nodeName,
+				Unit:        matchedSeries.Unit,
+				ChartType:   "line",
+				Tags:        map[string]string{"node": res.nodeName, "file": res.filePath, "metric": curMetric},
+				Data:        alignedVals,
+				LineNumbers: alignedLines,
+			})
 		}
-		avgVal := 0.0
-		if len(alignedVals) > 0 {
-			avgVal = sumVal / float64(len(alignedVals))
+
+		if len(curSeries) > 0 {
+			metricCharts = append(metricCharts, model.MetricCompareGroup{
+				Metric: curMetric,
+				Unit:   curUnit,
+				Series: curSeries,
+			})
 		}
-
-		nodeDataMap[res.nodeName] = nodePointData{values: alignedVals}
-
-		seriesName := fmt.Sprintf("[%s] %s", res.nodeName, matchedSeries.Name)
-		alignedSeries = append(alignedSeries, model.ChartSeries{
-			Name:        seriesName,
-			Metric:      targetMetric,
-			Group:       "多节点对比",
-			Target:      res.nodeName,
-			Unit:        matchedSeries.Unit,
-			ChartType:   "line",
-			Tags:        map[string]string{"node": res.nodeName, "file": res.filePath},
-			Data:        alignedVals,
-			LineNumbers: alignedLines,
-		})
-
-		nodeSkews = append(nodeSkews, model.NodeComparisonSkew{
-			Node:      res.nodeName,
-			PeakValue: math.Round(peakVal*100) / 100,
-			AvgValue:  math.Round(avgVal*100) / 100,
-		})
 	}
 
-	// 3. 计算集群基线 (Median Baseline)
+	// 兼容原单系列输出 (使用首个指标的系列)
+	var alignedSeries []model.ChartSeries
+	var primaryUnit string
+	primaryMetric := targetMetrics[0]
+	if len(metricCharts) > 0 {
+		alignedSeries = metricCharts[0].Series
+		primaryUnit = metricCharts[0].Unit
+		primaryMetric = metricCharts[0].Metric
+	}
+
+	// 3. 计算首指标集群基线与偏斜度 (兼容保留)
 	baselineVals := make([]float64, len(unifiedTimestamps))
 	for tIdx := range unifiedTimestamps {
 		var slotVals []float64
-		for _, nd := range nodeDataMap {
-			if tIdx < len(nd.values) {
-				slotVals = append(slotVals, nd.values[tIdx])
+		for _, s := range alignedSeries {
+			if tIdx < len(s.Data) {
+				slotVals = append(slotVals, s.Data[tIdx])
 			}
 		}
 		if len(slotVals) > 0 {
@@ -2772,40 +2821,36 @@ func (s *Server) handleChartCompare(w http.ResponseWriter, r *http.Request, arch
 	}
 
 	baselineSeries := &model.ChartSeries{
-		Name:      fmt.Sprintf("[集群基线中位数] %s", targetMetric),
-		Metric:    targetMetric,
+		Name:      fmt.Sprintf("[集群基线中位数] %s", primaryMetric),
+		Metric:    primaryMetric,
 		Group:     "集群基线",
 		Target:    "baseline",
-		Unit:      unit,
+		Unit:      primaryUnit,
 		ChartType: "line",
 		Data:      baselineVals,
 	}
 
-	var baselineSum float64
-	for _, v := range baselineVals {
-		baselineSum += v
-	}
-	baselineAvg := 0.0
-	if len(baselineVals) > 0 {
-		baselineAvg = baselineSum / float64(len(baselineVals))
-	}
-	if baselineAvg <= 0.001 {
-		baselineAvg = 1.0
+	var nodeSkews []model.NodeComparisonSkew
+	for _, s := range alignedSeries {
+		nodeName := s.Tags["node"]
+		var sumVal, peakVal float64
+		for _, v := range s.Data {
+			sumVal += v
+			if v > peakVal {
+				peakVal = v
+			}
+		}
+		avgVal := 0.0
+		if len(s.Data) > 0 {
+			avgVal = sumVal / float64(len(s.Data))
+		}
+		nodeSkews = append(nodeSkews, model.NodeComparisonSkew{
+			Node:      nodeName,
+			PeakValue: math.Round(peakVal*100) / 100,
+			AvgValue:  math.Round(avgVal*100) / 100,
+		})
 	}
 
-	for i := range nodeSkews {
-		skew := nodeSkews[i].AvgValue / baselineAvg
-		if skew < 1.0 {
-			skew = baselineAvg / math.Max(nodeSkews[i].AvgValue, 0.001)
-		}
-		nodeSkews[i].SkewRatio = math.Round(skew*10) / 10
-		if nodeSkews[i].SkewRatio >= 2.5 && nodeSkews[i].PeakValue > 10.0 {
-			nodeSkews[i].IsOutlier = true
-			nodeSkews[i].SlowScore = math.Min(100.0, nodeSkews[i].SkewRatio*20.0)
-		}
-	}
-
-	// 4. 生成 Delta 系列
 	var deltaSeries []model.ChartSeries
 	for _, s := range alignedSeries {
 		nodeName := s.Tags["node"]
@@ -2815,10 +2860,10 @@ func (s *Server) handleChartCompare(w http.ResponseWriter, r *http.Request, arch
 		}
 		deltaSeries = append(deltaSeries, model.ChartSeries{
 			Name:        fmt.Sprintf("[%s] 相对基线偏差 Δ", nodeName),
-			Metric:      targetMetric,
+			Metric:      primaryMetric,
 			Group:       "相对偏差",
 			Target:      nodeName,
-			Unit:        unit,
+			Unit:        primaryUnit,
 			ChartType:   "line",
 			Tags:        s.Tags,
 			Data:        deltaVals,
@@ -2832,16 +2877,25 @@ func (s *Server) handleChartCompare(w http.ResponseWriter, r *http.Request, arch
 	}
 	sort.Strings(availableMetrics)
 
+	var availableDevices []string
+	for d := range availableDevicesMap {
+		availableDevices = append(availableDevices, d)
+	}
+	sort.Strings(availableDevices)
+
 	response := &model.MultiNodeChartResponse{
-		Title:            fmt.Sprintf("多节点 %s 性能共图对比 (%d 节点)", targetMetric, len(validResults)),
-		Metric:           targetMetric,
-		Unit:             unit,
+		Title:            fmt.Sprintf("多节点 %s 性能共图对比 (%d 节点)", primaryMetric, len(validResults)),
+		Metric:           primaryMetric,
+		Metrics:          targetMetrics,
+		Unit:             primaryUnit,
 		XAxis:            model.ChartXAxis{Label: "采集时间", Type: "time", Data: unifiedTimestamps},
 		Series:           alignedSeries,
+		MetricCharts:     metricCharts,
 		BaselineSeries:   baselineSeries,
 		DeltaSeries:      deltaSeries,
 		NodeSkews:        nodeSkews,
 		AvailableMetrics: availableMetrics,
+		AvailableDevices: availableDevices,
 		Downsampled:      len(unifiedTimestamps) < len(timeSet),
 	}
 

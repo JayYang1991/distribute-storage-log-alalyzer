@@ -1585,12 +1585,20 @@ type ChartCompareRequest struct {
 	RuleID       string   `json:"rule_id"`
 	FilePaths    []string `json:"file_paths"`
 	Nodes        []string `json:"nodes,omitempty"`
-	Metric       string   `json:"metric"`
-	TargetDevice string   `json:"target_device,omitempty"`
+	Metric       string   `json:"metric,omitempty"`          // 单指标 (向后兼容)
+	Metrics      []string `json:"metrics,omitempty"`         // 用户勾选指定的 1 个或多个指标
+	TargetDevice string   `json:"target_device,omitempty"`   // 可选设备过滤 (针对 iostat 等多盘文件)
 	StartTime    string   `json:"start_time,omitempty"`
 	EndTime      string   `json:"end_time,omitempty"`
 	MaxPoints    int      `json:"max_points,omitempty"`
 	CompareMode  string   `json:"compare_mode,omitempty"` // "overlay" | "delta"
+}
+
+// MetricCompareGroup 单个指标在多个节点上的时序折线对比组
+type MetricCompareGroup struct {
+	Metric string        `json:"metric"` // 指标名称，如 "%util"
+	Unit   string        `json:"unit"`   // 指标单位，如 "%" 或 "ms"
+	Series []ChartSeries `json:"series"` // 该指标下各节点的折线系列
 }
 
 // NodeComparisonSkew 记录各节点在对比周期内的离群偏斜度统计
@@ -1607,13 +1615,16 @@ type NodeComparisonSkew struct {
 type MultiNodeChartResponse struct {
 	Title            string               `json:"title"`
 	Metric           string               `json:"metric"`
+	Metrics          []string             `json:"metrics,omitempty"`
 	Unit             string               `json:"unit"`
 	XAxis            ChartXAxis           `json:"x_axis"`
 	Series           []ChartSeries        `json:"series"`
+	MetricCharts     []MetricCompareGroup `json:"metric_charts,omitempty"` // 用户勾选的 1 个或多个指标对应的多节点对比折线图组
 	BaselineSeries   *ChartSeries         `json:"baseline_series,omitempty"`
 	DeltaSeries      []ChartSeries        `json:"delta_series,omitempty"`
-	NodeSkews        []NodeComparisonSkew `json:"node_skews"`
+	NodeSkews        []NodeComparisonSkew `json:"node_skews,omitempty"`
 	AvailableMetrics []string             `json:"available_metrics"`
+	AvailableDevices []string             `json:"available_devices,omitempty"` // 可选设备清单 (如 sda, sdb 等)
 	Downsampled      bool                 `json:"downsampled"`
 }
 

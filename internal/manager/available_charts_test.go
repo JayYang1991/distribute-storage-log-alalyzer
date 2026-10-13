@@ -369,3 +369,97 @@ func TestArchive_AvailableCharts_DivergentDirectoryNaming(t *testing.T) {
 	}
 }
 
+func TestArchive_ChartCompare_MultiMetricLineSelection(t *testing.T) {
+	srv, s, cleanup := setupChartTestServer(t)
+	defer cleanup()
+
+	tmpExtractDir := t.TempDir()
+	node1Dir := filepath.Join(tmpExtractDir, "node-01", "var", "log")
+	node2Dir := filepath.Join(tmpExtractDir, "node-02", "var", "log")
+	_ = os.MkdirAll(node1Dir, 0755)
+	_ = os.MkdirAll(node2Dir, 0755)
+
+	// node-01 正常利用率 (15%)
+	_ = os.WriteFile(filepath.Join(node1Dir, "iostat.log"), generateMockIostatContent("node-01", 30, 15.0), 0644)
+	// node-02 峰值高利用率 (92.5%)，测试峰值保留分桶
+	_ = os.WriteFile(filepath.Join(node2Dir, "iostat.log"), generateMockIostatContent("node-02", 30, 92.5), 0644)
+
+	archive := &model.LogArchive{
+		ID:          "arc_multimetric_test",
+		Filename:    "multi_metric_cluster.tar.gz",
+		ExtractPath: tmpExtractDir,
+		Status:      "ready",
+		UploadTime:  time.Now(),
+	}
+	_ = s.SaveArchive(archive)
+
+	adminToken := "test_admin_token"
+	srv.sessions.Store(adminToken, "admin")
+
+	// 勾选指定的多个指标: %util 和 w_await
+	compareReq := model.ChartCompareRequest{
+		RuleID: "chart_script_iostat_default",
+		FilePaths: []string{
+			"node-01/var/log/iostat.log",
+			"node-02/var/log/iostat.log",
+		},
+		Metrics:   []string{"%util", "w_await"},
+		MaxPoints: 10, // 强制分桶降采样 (30 点 -> 10 点)，检验峰值是否被保留
+	}
+	bodyBytes, _ := json.Marshal(compareReq)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/archives/arc_multimetric_test/chart-compare", bytes.NewReader(bodyBytes))
+	req.Header.Set("Authorization", "Bearer "+adminToken)
+	w := httptest.NewRecorder()
+	srv.handleArchiveItem(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("chart-compare 多指标请求返回非 200: %d, %s", w.Code, w.Body.String())
+	}
+
+	var resp model.MultiNodeChartResponse
+	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+		t.Fatalf("JSON 解析失败: %v", err)
+	}
+
+	// 校验返回的指标组数量
+	if len(resp.MetricCharts) != 2 {
+		t.Fatalf("预期返回 2 个指标折线图组，实际得到: %d", len(resp.MetricCharts))
+	}
+
+	// 校验第 1 组 (%util)
+	grp1 := resp.MetricCharts[0]
+	if grp1.Metric != "%util" {
+		t.Errorf("第 1 组指标预期为 %%util，实际为: %s", grp1.Metric)
+	}
+	if len(grp1.Series) != 2 {
+		t.Fatalf("第 1 组预期包含 2 个节点的折线系列，实际为: %d", len(grp1.Series))
+	}
+
+	// 检验 node-02 在分桶后是否完整保留了 92.5% 的峰值（杜绝被抹平）
+	hasPeak := false
+	for _, s := range grp1.Series {
+		if strings.Contains(s.Name, "node-02") {
+			for _, v := range s.Data {
+				if v >= 92.0 {
+					hasPeak = true
+					break
+				}
+			}
+		}
+	}
+	if !hasPeak {
+		t.Fatalf("分桶降采样未能保留 node-02 的峰值毛刺 (>= 92.0)")
+	}
+
+	// 校验第 2 组 (w_await)
+	grp2 := resp.MetricCharts[1]
+	if grp2.Metric != "w_await" {
+		t.Errorf("第 2 组指标预期为 w_await，实际为: %s", grp2.Metric)
+	}
+	if len(grp2.Series) != 2 {
+		t.Fatalf("第 2 组预期包含 2 个节点的折线系列，实际为: %d", len(grp2.Series))
+	}
+}
+
+

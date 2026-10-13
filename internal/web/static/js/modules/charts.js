@@ -4998,10 +4998,8 @@ print(json.dumps(result))
     compareFilePaths: [],
     compareNodes: [],
     compareData: null,
-    compareMetric: "",
-    compareMode: "overlay", // "overlay" | "delta"
-    compareLayout: null,
-    hoverIndex: -1,
+    compareMetrics: new Set(),
+    compareDevice: "",
     colorPalette: [
       "#38bdf8", "#f97316", "#10b981", "#a855f7",
       "#f43f5e", "#eab308", "#06b6d4", "#6366f1"
@@ -5359,15 +5357,18 @@ print(json.dumps(result))
     if (viewCmp) viewCmp.style.display = view === "compare" ? "flex" : "none";
 
     if (view === "compare" && this.galleryState.compareData) {
-      setTimeout(() => this.drawCompareChart(), 50);
+      setTimeout(() => this.renderCompareCharts(), 50);
     }
   },
 
   async startMultiNodeCompare(fam, filePaths) {
     this.galleryState.currentFamily = fam;
     this.galleryState.compareFilePaths = filePaths;
-    this.galleryState.compareMetric = (fam.metric_options && fam.metric_options.length > 0) ? fam.metric_options[0] : "";
-    this.galleryState.compareMode = "overlay";
+    this.galleryState.compareMetrics.clear();
+    if (fam.metric_options && fam.metric_options.length > 0) {
+      this.galleryState.compareMetrics.add(fam.metric_options[0]);
+    }
+    this.galleryState.compareDevice = "";
 
     this.switchGalleryActiveView("compare");
 
@@ -5393,8 +5394,8 @@ print(json.dumps(result))
         archive_id: this.galleryState.archiveID,
         rule_id: fam.rule_id,
         file_paths: paths,
-        metric: this.galleryState.compareMetric,
-        compare_mode: this.galleryState.compareMode,
+        metrics: Array.from(this.galleryState.compareMetrics),
+        target_device: this.galleryState.compareDevice || "",
       };
 
       const res = await this.api(`/api/archives/${this.galleryState.archiveID}/chart-compare`, "POST", payload);
@@ -5404,42 +5405,63 @@ print(json.dumps(result))
 
       if (statusBadge) {
         statusBadge.className = "badge badge-success";
-        statusBadge.innerText = data.downsampled ? "对齐就绪 (降采样)" : "对齐就绪 (秒级高精)";
+        statusBadge.innerText = data.downsampled ? "对齐就绪 (分桶峰值)" : "对齐就绪 (全量秒级)";
       }
 
-      // 渲染指标选择下拉
-      const metricSelect = document.getElementById("compare-metric-select");
-      if (metricSelect) {
-        metricSelect.innerHTML = "";
+      // 1. 渲染指标多选复选勾选栏 (#compare-metric-chips)
+      const chipsContainer = document.getElementById("compare-metric-chips");
+      if (chipsContainer) {
+        chipsContainer.innerHTML = "";
         const allMetrics = data.available_metrics || fam.metric_options || [];
-        if (allMetrics.length === 0) allMetrics.push(data.metric || "默认指标");
+        if (this.galleryState.compareMetrics.size === 0 && allMetrics.length > 0) {
+          this.galleryState.compareMetrics.add(allMetrics[0]);
+        }
+
         allMetrics.forEach(m => {
-          const opt = document.createElement("option");
-          opt.value = m;
-          opt.innerText = m;
-          if (m === data.metric || m === this.galleryState.compareMetric) opt.selected = true;
-          metricSelect.appendChild(opt);
+          const isChecked = this.galleryState.compareMetrics.has(m);
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = `btn btn-xs ${isChecked ? "btn-primary active" : "btn-secondary"}`;
+          btn.style.cssText = "font-size: 11px; padding: 2px 8px; border-radius: 4px; display: inline-flex; align-items: center; gap: 4px;";
+          btn.innerHTML = `${isChecked ? "✓" : "+"} ${this.escape(m)}`;
+          btn.onclick = () => {
+            if (this.galleryState.compareMetrics.has(m)) {
+              if (this.galleryState.compareMetrics.size > 1) {
+                this.galleryState.compareMetrics.delete(m);
+              } else {
+                alert("请至少保留 1 个对比指标！");
+                return;
+              }
+            } else {
+              this.galleryState.compareMetrics.add(m);
+            }
+            this.loadAndRenderMultiNodeCompare();
+          };
+          chipsContainer.appendChild(btn);
         });
       }
 
-      // 校验偏斜离群节点
-      const outlierBanner = document.getElementById("compare-outlier-banner");
-      const outlierText = document.getElementById("compare-outlier-text");
-      const outliers = (data.node_skews || []).filter(ns => ns.is_outlier);
-
-      if (outlierBanner && outlierText) {
-        if (outliers.length > 0) {
-          outlierBanner.style.display = "flex";
-          const desc = outliers.map(o => `<strong>[${this.escape(o.node)}]</strong> 峰值 ${o.peak_value}${data.unit}，偏斜超集群中位数 <strong>${o.skew_ratio}x</strong>`).join("；");
-          outlierText.innerHTML = `⚠️ <strong>检测到同侪离群偏斜：</strong>${desc}`;
+      // 2. 渲染设备选择下拉栏 (若存在设备维度)
+      const devWrap = document.getElementById("compare-device-wrap");
+      const devSelect = document.getElementById("compare-device-select");
+      if (devWrap && devSelect) {
+        if (data.available_devices && data.available_devices.length > 0) {
+          devWrap.style.display = "inline-flex";
+          devSelect.innerHTML = `<option value="">全部 / 默认设备</option>`;
+          data.available_devices.forEach(d => {
+            const opt = document.createElement("option");
+            opt.value = d;
+            opt.innerText = d;
+            if (d === this.galleryState.compareDevice) opt.selected = true;
+            devSelect.appendChild(opt);
+          });
         } else {
-          outlierBanner.style.display = "none";
+          devWrap.style.display = "none";
         }
       }
 
-      // 渲染图例
-      this.renderCompareLegend();
-      this.drawCompareChart();
+      // 3. 渲染勾选指标的多节点对比折线图
+      this.renderCompareCharts();
     } catch (e) {
       console.error("多节点共图对比失败:", e);
       if (statusBadge) {
@@ -5450,66 +5472,89 @@ print(json.dumps(result))
     }
   },
 
-  onCompareMetricChange(val) {
-    this.galleryState.compareMetric = val;
+  onCompareDeviceChange(val) {
+    this.galleryState.compareDevice = val;
     this.loadAndRenderMultiNodeCompare();
-  },
-
-  switchCompareMode(mode) {
-    this.galleryState.compareMode = mode;
-    const btnOver = document.getElementById("btn-compare-mode-overlay");
-    const btnDelta = document.getElementById("btn-compare-mode-delta");
-    if (btnOver) btnOver.classList.toggle("active", mode === "overlay");
-    if (btnDelta) btnDelta.classList.toggle("active", mode === "delta");
-
-    this.renderCompareLegend();
-    this.drawCompareChart();
   },
 
   reloadCurrentCompare() {
     this.loadAndRenderMultiNodeCompare();
   },
 
-  renderCompareLegend() {
-    const legendContainer = document.getElementById("compare-legend-items");
-    if (!legendContainer || !this.galleryState.compareData) return;
-    legendContainer.innerHTML = "";
+  renderCompareCharts() {
+    const container = document.getElementById("compare-charts-container");
+    if (!container || !this.galleryState.compareData) return;
+    container.innerHTML = "";
 
     const data = this.galleryState.compareData;
-    const isDelta = this.galleryState.compareMode === "delta";
-    const seriesList = isDelta ? (data.delta_series || []) : (data.series || []);
+    const metricGroups = (data.metric_charts && data.metric_charts.length > 0)
+      ? data.metric_charts
+      : [{ metric: data.metric, unit: data.unit, series: data.series }];
+
+    if (metricGroups.length === 0) {
+      container.innerHTML = `<div style="text-align: center; color: var(--text-dim); padding: 40px;">暂无可对比的指标数据</div>`;
+      return;
+    }
+
     const colors = this.galleryState.colorPalette;
 
-    seriesList.forEach((s, idx) => {
-      const color = colors[idx % colors.length];
-      const item = document.createElement("div");
-      item.style.cssText = "display: flex; align-items: center; gap: 5px; white-space: nowrap;";
-      item.innerHTML = `
-        <span style="display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: ${color};"></span>
-        <span style="color: #cbd5e1;">${this.escape(s.name)}</span>
+    metricGroups.forEach((grp, grpIdx) => {
+      const card = document.createElement("div");
+      card.className = "compare-chart-card";
+      card.style.cssText = `
+        background: rgba(15, 23, 42, 0.7);
+        border: 1px solid var(--border-color);
+        border-radius: var(--radius-sm);
+        padding: 10px 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        box-shadow: 0 4px 15px rgba(0,0,0,0.25);
       `;
-      legendContainer.appendChild(item);
-    });
 
-    if (!isDelta && data.baseline_series) {
-      const baseItem = document.createElement("div");
-      baseItem.style.cssText = "display: flex; align-items: center; gap: 5px; white-space: nowrap;";
-      baseItem.innerHTML = `
-        <span style="display: inline-block; width: 12px; height: 0; border-top: 2px dashed #e879f9;"></span>
-        <span style="color: #e879f9; font-weight: 500;">[集群中位数基线]</span>
+      // 顶部指标名与节点图例
+      const nodeBadgesHtml = (grp.series || []).map((s, idx) => {
+        const color = colors[idx % colors.length];
+        const nodeName = (s.Tags && s.Tags.node) ? s.Tags.node : s.name;
+        return `
+          <div style="display: flex; align-items: center; gap: 4px; font-size: 11px;">
+            <span style="display: inline-block; width: 10px; height: 10px; border-radius: 2px; background: ${color};"></span>
+            <span style="color: #cbd5e1; font-weight: 500;">${this.escape(nodeName)}</span>
+          </div>
+        `;
+      }).join("");
+
+      card.innerHTML = `
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; border-bottom: 1px solid rgba(255,255,255,0.06); padding-bottom: 6px;">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <strong style="font-size: 13px; color: #f1f5f9;">📈 ${this.escape(grp.metric)}</strong>
+            ${grp.unit ? `<span class="badge badge-secondary" style="font-size: 10px;">${this.escape(grp.unit)}</span>` : ""}
+          </div>
+          <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+            ${nodeBadgesHtml}
+          </div>
+        </div>
+        <div class="chart-canvas-wrapper" style="position: relative; width: 100%; height: 260px; background: #0b1120; border-radius: var(--radius-sm); overflow: hidden;">
+          <canvas class="metric-chart-canvas" style="position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block;"></canvas>
+          <canvas class="metric-overlay-canvas" style="position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; cursor: crosshair;"></canvas>
+          <div class="metric-chart-tooltip" style="position: absolute; display: none; background: rgba(15, 23, 42, 0.95); border: 1px solid rgba(99, 102, 241, 0.5); border-radius: var(--radius-sm); padding: 8px 12px; pointer-events: auto; z-index: 100; box-shadow: 0 10px 25px rgba(0,0,0,0.7); max-width: 360px; font-size: 12px;"></div>
+        </div>
       `;
-      legendContainer.appendChild(baseItem);
-    }
+
+      container.appendChild(card);
+      this.drawSingleMetricLineChart(grp, card, data.x_axis);
+    });
   },
 
-  drawCompareChart() {
-    const canvas = document.getElementById("chart-compare-canvas");
-    const overlay = document.getElementById("chart-compare-overlay-canvas");
-    const container = document.getElementById("compare-canvas-wrapper");
-    if (!canvas || !container) return;
+  drawSingleMetricLineChart(grp, card, xAxis) {
+    const canvas = card.querySelector(".metric-chart-canvas");
+    const overlay = card.querySelector(".metric-overlay-canvas");
+    const tooltip = card.querySelector(".metric-chart-tooltip");
+    const wrapper = card.querySelector(".chart-canvas-wrapper");
+    if (!canvas || !overlay || !wrapper) return;
 
     const ctx = canvas.getContext("2d");
-    const rect = container.getBoundingClientRect();
+    const rect = wrapper.getBoundingClientRect();
     const w = Math.floor(rect.width);
     const h = Math.floor(rect.height);
     if (w <= 0 || h <= 0) return;
@@ -5520,66 +5565,44 @@ print(json.dumps(result))
     canvas.style.width = `${w}px`;
     canvas.style.height = `${h}px`;
 
-    if (overlay) {
-      overlay.width = w * dpr;
-      overlay.height = h * dpr;
-      overlay.style.width = `${w}px`;
-      overlay.style.height = `${h}px`;
-    }
+    overlay.width = w * dpr;
+    overlay.height = h * dpr;
+    overlay.style.width = `${w}px`;
+    overlay.style.height = `${h}px`;
 
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.scale(dpr, dpr);
     ctx.clearRect(0, 0, w, h);
 
-    const data = this.galleryState.compareData;
-    if (!data || !data.x_axis || !data.x_axis.data || data.x_axis.data.length === 0) {
+    const seriesList = grp.series || [];
+    const timestamps = (xAxis && xAxis.Data) ? xAxis.Data : [];
+    const pointsCount = timestamps.length;
+    if (pointsCount === 0 || seriesList.length === 0) {
       ctx.fillStyle = "#64748b";
-      ctx.font = "14px sans-serif";
+      ctx.font = "13px sans-serif";
       ctx.textAlign = "center";
-      ctx.fillText("暂无有效时序对比数据", w / 2, h / 2);
-      this.galleryState.compareLayout = null;
+      ctx.fillText("暂无该指标的时序数据", w / 2, h / 2);
       return;
     }
 
-    const padding = { top: 25, right: 35, bottom: 40, left: 60 };
+    const padding = { top: 20, right: 25, bottom: 35, left: 55 };
     const plotW = w - padding.left - padding.right;
     const plotH = h - padding.top - padding.bottom;
     if (plotW <= 10 || plotH <= 10) return;
 
-    const isDelta = this.galleryState.compareMode === "delta";
-    const seriesList = isDelta ? (data.delta_series || []) : (data.series || []);
-    const colors = this.galleryState.colorPalette;
-    const pointsCount = data.x_axis.data.length;
-
     // 确定 Y 轴极值
-    let minY = isDelta ? 0 : 0;
+    let minY = 0;
     let maxY = 0;
-
     seriesList.forEach(s => {
-      (s.data || []).forEach(v => {
-        if (!isNaN(v)) {
-          if (v > maxY) maxY = v;
-          if (isDelta && v < minY) minY = v;
-        }
-      });
-    });
-
-    if (!isDelta && data.baseline_series) {
-      (data.baseline_series.data || []).forEach(v => {
+      (s.Data || []).forEach(v => {
         if (!isNaN(v) && v > maxY) maxY = v;
       });
-    }
-
-    if (maxY <= minY) maxY = minY + 10;
-    const yRange = (maxY - minY) * 1.15;
-    maxY = minY + yRange;
-
-    this.galleryState.compareLayout = {
-      w, h, dpr, padding, plotW, plotH, pointsCount, minY, maxY
-    };
+    });
+    if (maxY <= minY) maxY = 10;
+    maxY = minY + (maxY - minY) * 1.15;
 
     // 1. 绘制网格线与 Y 轴刻度
-    const ySteps = 5;
+    const ySteps = 4;
     ctx.font = "10px monospace";
     ctx.textAlign = "right";
     ctx.textBaseline = "middle";
@@ -5589,30 +5612,26 @@ print(json.dumps(result))
       const yVal = minY + (maxY - minY) * (1 - ratio);
       const py = padding.top + plotH * ratio;
 
-      ctx.strokeStyle = (isDelta && Math.abs(yVal) < (maxY - minY) * 0.02)
-        ? "rgba(255, 255, 255, 0.4)"
-        : "rgba(255, 255, 255, 0.06)";
+      ctx.strokeStyle = "rgba(255, 255, 255, 0.06)";
       ctx.lineWidth = 1;
-      ctx.setLineDash(isDelta && Math.abs(yVal) < (maxY - minY) * 0.02 ? [4, 4] : []);
       ctx.beginPath();
       ctx.moveTo(padding.left, py);
       ctx.lineTo(padding.left + plotW, py);
       ctx.stroke();
 
       ctx.fillStyle = "#64748b";
-      ctx.fillText(yVal.toFixed(1) + (data.unit ? " " + data.unit : ""), padding.left - 8, py);
+      ctx.fillText(yVal.toFixed(1) + (grp.unit ? " " + grp.unit : ""), padding.left - 6, py);
     }
-    ctx.setLineDash([]);
 
     // 2. 绘制 X 轴时间标签
-    const xSteps = Math.min(8, pointsCount);
+    const xSteps = Math.min(6, pointsCount);
     ctx.textAlign = "center";
     ctx.textBaseline = "top";
     ctx.fillStyle = "#64748b";
     for (let i = 0; i < xSteps; i++) {
       const idx = Math.floor((i / (xSteps - 1)) * (pointsCount - 1));
       const px = padding.left + (idx / (pointsCount - 1)) * plotW;
-      const label = data.x_axis.data[idx] || "";
+      const label = timestamps[idx] || "";
       ctx.fillText(label, px, padding.top + plotH + 8);
     }
 
@@ -5621,10 +5640,11 @@ print(json.dumps(result))
       return padding.top + plotH * (1 - r);
     };
 
-    // 3. 绘制各节点曲线
+    // 3. 绘制各节点折线
+    const colors = this.galleryState.colorPalette;
     seriesList.forEach((s, sIdx) => {
       const color = colors[sIdx % colors.length];
-      const sData = s.data || [];
+      const sData = s.Data || [];
       if (sData.length === 0) return;
 
       ctx.strokeStyle = color;
@@ -5641,152 +5661,87 @@ print(json.dumps(result))
       ctx.stroke();
     });
 
-    // 4. 绘制集群基线中位数曲线 (仅在 Overlay 模式)
-    if (!isDelta && data.baseline_series && data.baseline_series.data) {
-      const baseData = data.baseline_series.data;
-      ctx.strokeStyle = "#e879f9";
-      ctx.lineWidth = 2.5;
-      ctx.setLineDash([6, 4]);
-      ctx.beginPath();
-      for (let i = 0; i < pointsCount; i++) {
-        const px = padding.left + (i / (pointsCount - 1)) * plotW;
-        const val = i < baseData.length ? baseData[i] : 0;
-        const py = getYCoord(val);
-        if (i === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
+    // 4. 绑定交互悬浮 Crosshair
+    overlay.onmousemove = (e) => {
+      const oRect = overlay.getBoundingClientRect();
+      const mouseX = e.clientX - oRect.left;
+      const mouseY = e.clientY - oRect.top;
+
+      if (mouseX < padding.left || mouseX > padding.left + plotW ||
+          mouseY < padding.top || mouseY > padding.top + plotH) {
+        overlay.onmouseleave();
+        return;
       }
-      ctx.stroke();
-      ctx.setLineDash([]);
-    }
-  },
 
-  bindCompareCanvasEvents() {
-    const overlay = document.getElementById("chart-compare-overlay-canvas");
-    if (!overlay || overlay._hasCompareEvents) return;
-    overlay._hasCompareEvents = true;
+      const ratio = (mouseX - padding.left) / plotW;
+      const ptIdx = Math.round(ratio * (pointsCount - 1));
+      if (ptIdx < 0 || ptIdx >= pointsCount) return;
 
-    overlay.addEventListener("mousemove", (e) => this.onCompareMouseMove(e));
-    overlay.addEventListener("mouseleave", () => this.onCompareMouseLeave());
-  },
+      const oCtx = overlay.getContext("2d");
+      oCtx.setTransform(1, 0, 0, 1, 0, 0);
+      oCtx.scale(dpr, dpr);
+      oCtx.clearRect(0, 0, w, h);
 
-  onCompareMouseMove(e) {
-    const layout = this.galleryState.compareLayout;
-    const overlay = document.getElementById("chart-compare-overlay-canvas");
-    const tooltip = document.getElementById("chart-compare-tooltip");
-    if (!layout || !overlay || !tooltip || !this.galleryState.compareData) return;
+      const crossX = padding.left + (ptIdx / (pointsCount - 1)) * plotW;
+      oCtx.strokeStyle = "rgba(255, 255, 255, 0.4)";
+      oCtx.lineWidth = 1;
+      oCtx.setLineDash([3, 3]);
+      oCtx.beginPath();
+      oCtx.moveTo(crossX, padding.top);
+      oCtx.lineTo(crossX, padding.top + plotH);
+      oCtx.stroke();
+      oCtx.setLineDash([]);
 
-    const rect = overlay.getBoundingClientRect();
-    const mouseX = e.clientX - rect.left;
-    const mouseY = e.clientY - rect.top;
+      const timeLabel = timestamps[ptIdx] || "";
+      const rows = seriesList.map((s, idx) => {
+        const val = (s.Data && ptIdx < s.Data.length) ? s.Data[ptIdx] : 0;
+        const nodeName = (s.Tags && s.Tags.node) ? s.Tags.node : s.name;
+        const file = (s.Tags && s.Tags.file) ? s.Tags.file : "";
+        const lineNo = (s.LineNumbers && ptIdx < s.LineNumbers.length) ? s.LineNumbers[ptIdx] : 1;
+        return {
+          node: nodeName,
+          val,
+          color: colors[idx % colors.length],
+          file,
+          lineNo
+        };
+      }).sort((a, b) => b.val - a.val);
 
-    if (mouseX < layout.padding.left || mouseX > layout.padding.left + layout.plotW ||
-        mouseY < layout.padding.top || mouseY > layout.padding.top + layout.plotH) {
-      this.onCompareMouseLeave();
-      return;
-    }
-
-    const ratio = (mouseX - layout.padding.left) / layout.plotW;
-    const ptIdx = Math.round(ratio * (layout.pointsCount - 1));
-    if (ptIdx < 0 || ptIdx >= layout.pointsCount) return;
-
-    this.galleryState.hoverIndex = ptIdx;
-
-    // 绘制十字参考线
-    const ctx = overlay.getContext("2d");
-    const w = layout.w;
-    const h = layout.h;
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.scale(layout.dpr, layout.dpr);
-    ctx.clearRect(0, 0, w, h);
-
-    const crossX = layout.padding.left + (ptIdx / (layout.pointsCount - 1)) * layout.plotW;
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.4)";
-    ctx.lineWidth = 1;
-    ctx.setLineDash([3, 3]);
-    ctx.beginPath();
-    ctx.moveTo(crossX, layout.padding.top);
-    ctx.lineTo(crossX, layout.padding.top + layout.plotH);
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    // 渲染悬浮提示 Tooltip
-    const data = this.galleryState.compareData;
-    const isDelta = this.galleryState.compareMode === "delta";
-    const seriesList = isDelta ? (data.delta_series || []) : (data.series || []);
-    const timeLabel = data.x_axis.data[ptIdx] || "";
-    const colors = this.galleryState.colorPalette;
-
-    // 排序各节点数值
-    const rows = seriesList.map((s, idx) => {
-      const val = (s.data && ptIdx < s.data.length) ? s.data[ptIdx] : 0;
-      const nodeName = s.Tags ? s.Tags.node : s.name;
-      const file = s.Tags ? s.Tags.file : "";
-      const lineNo = (s.LineNumbers && ptIdx < s.LineNumbers.length) ? s.LineNumbers[ptIdx] : 1;
-      return {
-        name: s.name,
-        node: nodeName,
-        val,
-        color: colors[idx % colors.length],
-        file,
-        lineNo
-      };
-    }).sort((a, b) => b.val - a.val);
-
-    const baseVal = (!isDelta && data.baseline_series && ptIdx < data.baseline_series.data.length)
-      ? data.baseline_series.data[ptIdx]
-      : null;
-
-    let rowsHtml = rows.map(r => `
-      <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 4px 0;">
-        <div style="display: flex; align-items: center; gap: 6px; min-width: 0;">
-          <span style="display: inline-block; width: 8px; height: 8px; border-radius: 2px; background: ${r.color}; flex-shrink: 0;"></span>
-          <span style="color: #cbd5e1; font-weight: 500; font-size: 11px;">[${this.escape(r.node)}]</span>
+      const rowsHtml = rows.map(r => `
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 4px 0;">
+          <div style="display: flex; align-items: center; gap: 6px; min-width: 0;">
+            <span style="display: inline-block; width: 8px; height: 8px; border-radius: 2px; background: ${r.color}; flex-shrink: 0;"></span>
+            <span style="color: #cbd5e1; font-weight: 500; font-size: 11px;">[${this.escape(r.node)}]</span>
+          </div>
+          <div style="display: flex; align-items: center; gap: 6px;">
+            <strong style="color: #f8fafc; font-family: monospace;">${r.val.toFixed(2)}${grp.unit || ""}</strong>
+            ${r.file ? `<button type="button" class="btn btn-secondary btn-xs" style="padding: 1px 4px; font-size: 10px;" onclick="app.openViewerAndJump('${this.galleryState.archiveID}', '${this.escape(r.file)}', ${r.lineNo})" title="直达原始日志第 ${r.lineNo} 行">📄</button>` : ""}
+          </div>
         </div>
-        <div style="display: flex; align-items: center; gap: 6px;">
-          <strong style="color: #f8fafc; font-family: monospace;">${r.val.toFixed(2)}${data.unit || ""}</strong>
-          ${r.file ? `<button type="button" class="btn btn-secondary btn-xs" style="padding: 1px 4px; font-size: 10px;" onclick="app.openViewerAndJump('${this.galleryState.archiveID}', '${this.escape(r.file)}', ${r.lineNo})" title="直达原始日志第 ${r.lineNo} 行">📄</button>` : ''}
-        </div>
-      </div>
-    `).join("");
+      `).join("");
 
-    if (baseVal !== null) {
-      rowsHtml += `
-        <div style="margin-top: 6px; padding-top: 6px; border-top: 1px dashed rgba(255,255,255,0.15); display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: #e879f9;">
-          <span>🟣 集群中位数基线:</span>
-          <strong style="font-family: monospace;">${baseVal.toFixed(2)}${data.unit || ""}</strong>
+      tooltip.innerHTML = `
+        <div style="border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 4px; margin-bottom: 6px; font-weight: 600; color: #38bdf8;">
+          ⏱ ${timeLabel} · ${this.escape(grp.metric)}
+        </div>
+        <div style="display: flex; flex-direction: column;">
+          ${rowsHtml}
         </div>
       `;
-    }
+      tooltip.style.display = "block";
+      let ttX = mouseX + 16;
+      let ttY = mouseY + 16;
+      if (ttX + 260 > w) ttX = mouseX - 270;
+      if (ttY + 180 > h) ttY = mouseY - 190;
+      tooltip.style.left = `${Math.max(10, ttX)}px`;
+      tooltip.style.top = `${Math.max(10, ttY)}px`;
+    };
 
-    tooltip.innerHTML = `
-      <div style="border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 4px; margin-bottom: 6px; font-weight: 600; color: #38bdf8;">
-        ⏱ ${timeLabel}
-      </div>
-      <div style="display: flex; flex-direction: column;">
-        ${rowsHtml}
-      </div>
-    `;
-
-    tooltip.style.display = "block";
-    let ttX = mouseX + 16;
-    let ttY = mouseY + 16;
-    if (ttX + 280 > w) ttX = mouseX - 290;
-    if (ttY + 220 > h) ttY = mouseY - 230;
-    tooltip.style.left = `${Math.max(10, ttX)}px`;
-    tooltip.style.top = `${Math.max(10, ttY)}px`;
-  },
-
-  onCompareMouseLeave() {
-    this.galleryState.hoverIndex = -1;
-    const overlay = document.getElementById("chart-compare-overlay-canvas");
-    const tooltip = document.getElementById("chart-compare-tooltip");
-    if (overlay) {
-      const ctx = overlay.getContext("2d");
-      ctx.clearRect(0, 0, overlay.width, overlay.height);
-    }
-    if (tooltip) {
+    overlay.onmouseleave = () => {
+      const oCtx = overlay.getContext("2d");
+      oCtx.clearRect(0, 0, overlay.width, overlay.height);
       tooltip.style.display = "none";
-    }
+    };
   },
 
   });

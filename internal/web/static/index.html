@@ -4046,54 +4046,36 @@
         <!-- 视图 2: 跨节点共图对比工作台 (Compare View) -->
         <div id="gallery-view-compare" style="display: none; flex: 1; min-height: 0; flex-direction: column; gap: 10px; overflow: hidden;">
           <!-- 对比控制顶栏 -->
-          <div style="flex-shrink: 0; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; background: rgba(30, 41, 59, 0.7); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 6px 12px;">
-            <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
-              <button type="button" class="btn btn-secondary btn-xs" onclick="app.switchGalleryActiveView('families')">◀ 返回图表列表</button>
-              <span id="compare-family-title" style="font-weight: 600; font-size: 13px; color: var(--primary);">未选定对比</span>
-              <!-- 聚焦指标选择 -->
-              <div style="display: flex; align-items: center; gap: 4px;">
-                <span style="font-size: 11px; color: var(--text-dim);">对比指标:</span>
-                <select id="compare-metric-select" class="form-control form-control-sm" style="width: auto; padding: 2px 8px; font-size: 12px;" onchange="app.onCompareMetricChange(this.value)">
-                  <!-- 动态指标选项 -->
-                </select>
+          <div style="flex-shrink: 0; display: flex; flex-direction: column; gap: 8px; background: rgba(30, 41, 59, 0.7); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 8px 12px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+              <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                <button type="button" class="btn btn-secondary btn-xs" onclick="app.switchGalleryActiveView('families')">◀ 返回图表列表</button>
+                <span id="compare-family-title" style="font-weight: 600; font-size: 13px; color: var(--primary);">未选定对比</span>
+                <!-- 设备选择器 (如果存在多个设备) -->
+                <div id="compare-device-wrap" style="display: none; align-items: center; gap: 4px;">
+                  <span style="font-size: 11px; color: var(--text-dim);">设备:</span>
+                  <select id="compare-device-select" class="form-control form-control-sm" style="width: auto; padding: 2px 6px; font-size: 11px;" onchange="app.onCompareDeviceChange(this.value)">
+                  </select>
+                </div>
               </div>
-              <!-- 对比模式切换 -->
-              <div class="btn-group" style="display: inline-flex; border-radius: var(--radius-sm); overflow: hidden; border: 1px solid var(--border-color);">
-                <button type="button" id="btn-compare-mode-overlay" class="btn btn-secondary btn-xs active" onclick="app.switchCompareMode('overlay')">📈 多曲线叠图 (Overlay)</button>
-                <button type="button" id="btn-compare-mode-delta" class="btn btn-secondary btn-xs" onclick="app.switchCompareMode('delta')">Δ 相对基线偏差 (Delta)</button>
+              <div style="display: flex; align-items: center; gap: 8px;">
+                <span id="compare-status-badge" class="badge badge-info" style="font-size: 11px;">对齐就绪</span>
+                <button type="button" class="btn btn-secondary btn-xs" onclick="app.reloadCurrentCompare()" title="刷新当前共图对比">🔄 刷新</button>
               </div>
             </div>
-            <div style="display: flex; align-items: center; gap: 8px;">
-              <span id="compare-status-badge" class="badge badge-info" style="font-size: 11px;">对齐就绪</span>
-              <button type="button" class="btn btn-secondary btn-xs" onclick="app.reloadCurrentCompare()" title="刷新当前共图对比">🔄 刷新</button>
+
+            <!-- 用户勾选指定的对比指标 (支持 1 个或多个) -->
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; border-top: 1px solid rgba(255,255,255,0.06); padding-top: 6px;">
+              <span style="font-size: 11px; color: var(--text-dim); font-weight: 600; flex-shrink: 0;">对比指标 (勾选展示):</span>
+              <div id="compare-metric-chips" style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                <!-- 动态渲染指标复选勾选按钮 -->
+              </div>
             </div>
           </div>
 
-          <!-- 离群偏斜异常警示条 (Outlier Skew Alert Banner) -->
-          <div id="compare-outlier-banner" style="display: none; flex-shrink: 0; background: rgba(239, 68, 68, 0.15); border: 1px solid rgba(239, 68, 68, 0.4); border-radius: var(--radius-sm); padding: 6px 12px; font-size: 12px; color: #fca5a5; display: flex; align-items: center; justify-content: space-between;">
-            <span id="compare-outlier-text"></span>
-            <span class="badge badge-danger" style="font-size: 10px;">木桶短板告警</span>
-          </div>
-
-          <!-- Canvas 绘图主视口与悬浮层 -->
-          <div id="compare-canvas-wrapper" style="flex: 1; min-height: 0; position: relative; background: #0b1120; border: 1px solid var(--border-color); border-radius: var(--radius-sm); overflow: hidden;">
-            <canvas id="chart-compare-canvas" style="position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block;"></canvas>
-            <canvas id="chart-compare-overlay-canvas" style="position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; cursor: crosshair;"></canvas>
-
-            <!-- 悬浮数据卡片 (Tooltip) -->
-            <div id="chart-compare-tooltip" style="position: absolute; display: none; background: rgba(15, 23, 42, 0.95); border: 1px solid rgba(99, 102, 241, 0.5); border-radius: var(--radius-sm); padding: 8px 12px; pointer-events: auto; z-index: 100; box-shadow: 0 10px 25px rgba(0,0,0,0.7); max-width: 380px; font-size: 12px;">
-              <!-- 动态呈现对比节点数值、基线与日志穿透链接 -->
-            </div>
-          </div>
-
-          <!-- 底部图例与节点统计栏 -->
-          <div id="compare-legend-bar" style="flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--text-dim); overflow-x: auto; padding: 4px 6px;">
-            <div id="compare-legend-items" style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
-              <!-- 动态图例项 -->
-            </div>
-            <div style="flex-shrink: 0;">
-              <span>💡 提示：悬浮数据点可查看多节点数值对比与基线偏斜，点击「📄」可穿透直达目标节点日志物理行</span>
-            </div>
+          <!-- 折线图展示容器 (按勾选的指标垂直呈现各自独立的节点对比折线图) -->
+          <div id="compare-charts-container" style="flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 14px; padding-right: 4px;">
+            <!-- 动态呈现各勾选指标的折线图卡片 -->
           </div>
         </div>
       </div>
