@@ -4051,6 +4051,12 @@
               <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
                 <button type="button" class="btn btn-secondary btn-xs" onclick="app.switchGalleryActiveView('families')">◀ 返回图表列表</button>
                 <span id="compare-family-title" style="font-weight: 600; font-size: 13px; color: var(--primary);">未选定对比</span>
+                <!-- 图表族快捷切换选择器 -->
+                <div id="compare-family-select-wrap" style="display: none; align-items: center; gap: 4px;">
+                  <span style="font-size: 11px; color: var(--text-dim);">图表族:</span>
+                  <select id="compare-family-select" class="form-control form-control-sm" style="width: auto; max-width: 220px; padding: 2px 6px; font-size: 11px;" onchange="app.onCompareFamilySelectChange(this.value)">
+                  </select>
+                </div>
                 <!-- 设备选择器 (如果存在多个设备) -->
                 <div id="compare-device-wrap" style="display: none; align-items: center; gap: 4px;">
                   <span style="font-size: 11px; color: var(--text-dim);">设备:</span>

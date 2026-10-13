@@ -5124,6 +5124,9 @@ print(json.dumps(result))
         this.galleryState.selectedNodes.clear();
         this.renderGalleryFilters();
         this.renderGalleryFamilies();
+        if (this.galleryState.activeView === "compare") {
+          this.syncCompareViewFilters("nodes");
+        }
       };
       nodeTagsContainer.appendChild(allNodeBtn);
 
@@ -5141,6 +5144,9 @@ print(json.dumps(result))
           }
           this.renderGalleryFilters();
           this.renderGalleryFamilies();
+          if (this.galleryState.activeView === "compare") {
+            this.syncCompareViewFilters("nodes");
+          }
         };
         nodeTagsContainer.appendChild(btn);
       });
@@ -5151,11 +5157,17 @@ print(json.dumps(result))
     this.galleryState.activeCategory = catKey;
     this.renderGalleryFilters();
     this.renderGalleryFamilies();
+    if (this.galleryState.activeView === "compare") {
+      this.syncCompareViewFilters("category");
+    }
   },
 
   onGallerySearchInput(e) {
     this.galleryState.searchQuery = (e.target.value || "").trim().toLowerCase();
     this.renderGalleryFamilies();
+    if (this.galleryState.activeView === "compare") {
+      this.syncCompareViewFilters("search");
+    }
   },
 
   clearGalleryFilters() {
@@ -5166,6 +5178,9 @@ print(json.dumps(result))
     if (inp) inp.value = "";
     this.renderGalleryFilters();
     this.renderGalleryFamilies();
+    if (this.galleryState.activeView === "compare") {
+      this.syncCompareViewFilters("clear");
+    }
   },
 
   renderGalleryFamilies() {
@@ -5344,6 +5359,145 @@ print(json.dumps(result))
     this.startMultiNodeCompare(fam, paths);
   },
 
+  getFilteredNodePathsForFamily(fam) {
+    if (!fam || !fam.node_items) return [];
+    const selectedNodes = this.galleryState.selectedNodes;
+    if (selectedNodes.size === 0) {
+      return fam.node_items.map(ni => ni.file_relative_path);
+    }
+    return fam.node_items
+      .filter(ni => selectedNodes.has(ni.host_or_node))
+      .map(ni => ni.file_relative_path);
+  },
+
+  getMatchedFamiliesForCompare() {
+    const cat = this.galleryState.activeCategory;
+    const selectedNodes = this.galleryState.selectedNodes;
+    const q = this.galleryState.searchQuery;
+
+    return (this.galleryState.families || []).filter(fam => {
+      // 1. 分类筛选
+      if (cat !== "__all__" && fam.category !== cat) return false;
+
+      // 2. 节点筛选 (家族中需包含至少一个被选中的节点)
+      if (selectedNodes.size > 0) {
+        const hasNode = (fam.node_items || []).some(ni => selectedNodes.has(ni.host_or_node));
+        if (!hasNode) return false;
+      }
+
+      // 3. 搜索关键词
+      if (q) {
+        const matchName = fam.rule_name && fam.rule_name.toLowerCase().includes(q);
+        const matchCat = fam.category_label && fam.category_label.toLowerCase().includes(q);
+        const matchNodes = (fam.node_items || []).some(ni =>
+          ni.host_or_node.toLowerCase().includes(q) ||
+          ni.file_name.toLowerCase().includes(q) ||
+          ni.file_relative_path.toLowerCase().includes(q)
+        );
+        if (!matchName && !matchCat && !matchNodes) return false;
+      }
+
+      return true;
+    });
+  },
+
+  renderCompareFamilySelect() {
+    const wrap = document.getElementById("compare-family-select-wrap");
+    const select = document.getElementById("compare-family-select");
+    const titleSpan = document.getElementById("compare-family-title");
+    if (!wrap || !select) return;
+
+    const matchedFams = this.getMatchedFamiliesForCompare();
+    if (matchedFams.length === 0) {
+      wrap.style.display = "none";
+      if (titleSpan) titleSpan.style.display = "inline";
+      return;
+    }
+
+    wrap.style.display = "inline-flex";
+    if (titleSpan) titleSpan.style.display = "none";
+
+    select.innerHTML = "";
+    matchedFams.forEach(fam => {
+      const opt = document.createElement("option");
+      opt.value = fam.rule_id;
+      const nodeCount = this.getFilteredNodePathsForFamily(fam).length;
+      opt.innerText = `${fam.category_icon || "📈"} ${fam.rule_name} (${nodeCount}节点)`;
+      if (this.galleryState.currentFamily && this.galleryState.currentFamily.rule_id === fam.rule_id) {
+        opt.selected = true;
+      }
+      select.appendChild(opt);
+    });
+  },
+
+  onCompareFamilySelectChange(ruleId) {
+    const fam = (this.galleryState.families || []).find(f => f.rule_id === ruleId);
+    if (!fam) return;
+    const paths = this.getFilteredNodePathsForFamily(fam);
+    this.startMultiNodeCompare(fam, paths);
+  },
+
+  syncCompareViewFilters(changedType) {
+    if (this.galleryState.activeView !== "compare") return;
+
+    const curFam = this.galleryState.currentFamily;
+    const matchedFams = this.getMatchedFamiliesForCompare();
+
+    // 1. 若当前图表族不存在，或当前图表族不再匹配当前的分类/节点筛选条件
+    const isCurFamStillMatched = curFam && matchedFams.some(f => f.rule_id === curFam.rule_id);
+    if (!isCurFamStillMatched) {
+      if (matchedFams.length > 0) {
+        // 自动智能切换为匹配的首个图表族并拉取对比
+        const newFam = matchedFams[0];
+        const paths = this.getFilteredNodePathsForFamily(newFam);
+        this.startMultiNodeCompare(newFam, paths);
+        return;
+      } else {
+        // 当前筛选条件下无可用图表族
+        this.galleryState.currentFamily = null;
+        this.galleryState.compareData = null;
+        this.renderCompareFamilySelect();
+        const container = document.getElementById("compare-charts-container");
+        if (container) {
+          container.innerHTML = `
+            <div style="grid-column: 1 / -1; text-align: center; color: var(--text-dim); padding: 50px 20px;">
+              <div style="font-size: 32px; margin-bottom: 10px;">🔍</div>
+              <div style="font-size: 14px; font-weight: 500; margin-bottom: 6px;">当前筛选条件下未发现可用图表族</div>
+              <div style="font-size: 12px; color: var(--text-muted);">所选的「图表分类」或「主机节点」在当前归档中未找到匹配的时序日志，请尝试调整筛选条件</div>
+            </div>
+          `;
+        }
+        return;
+      }
+    }
+
+    // 2. 当前图表族依然有效，按选中的节点重新计算路径
+    const paths = this.getFilteredNodePathsForFamily(curFam);
+    if (paths.length === 0) {
+      const container = document.getElementById("compare-charts-container");
+      if (container) {
+        container.innerHTML = `
+          <div style="grid-column: 1 / -1; text-align: center; color: var(--text-dim); padding: 50px 20px;">
+            <div style="font-size: 32px; margin-bottom: 10px;">🖥️</div>
+            <div style="font-size: 14px; font-weight: 500; margin-bottom: 6px;">所选主机节点未采集该指标</div>
+            <div style="font-size: 12px; color: var(--text-muted);">所选主机节点在图表族「${this.escape(curFam.rule_name)}」中无对应日志，请在上方选择其他节点或全部节点</div>
+          </div>
+        `;
+      }
+      return;
+    }
+
+    this.galleryState.compareFilePaths = paths;
+    this.renderCompareFamilySelect();
+
+    const famTitle = document.getElementById("compare-family-title");
+    if (famTitle) {
+      famTitle.innerHTML = `${curFam.category_icon || "📈"} ${this.escape(curFam.rule_name)} (${paths.length} 节点)`;
+    }
+
+    this.loadAndRenderMultiNodeCompare();
+  },
+
   switchGalleryActiveView(view) {
     this.galleryState.activeView = view;
     const btnFam = document.getElementById("btn-gallery-view-families");
@@ -5358,20 +5512,19 @@ print(json.dumps(result))
     if (viewCmp) viewCmp.style.display = view === "compare" ? "flex" : "none";
 
     if (view === "compare") {
-      if (this.galleryState.compareData) {
-        setTimeout(() => this.renderCompareCharts(), 50);
-      } else {
-        const container = document.getElementById("compare-charts-container");
-        if (container) {
-          container.innerHTML = `
-            <div style="grid-column: 1 / -1; text-align: center; color: var(--text-dim); padding: 50px 20px;">
-              <div style="font-size: 32px; margin-bottom: 10px;">📊</div>
-              <div style="font-size: 14px; font-weight: 500; margin-bottom: 6px;">尚未选择需要对比的指标族</div>
-              <div style="font-size: 12px; color: var(--text-muted);">请返回「图表分类与节点」标签页，在对应指标族卡片中点击「🔥 一键共图对比」或勾选节点发起对比分析</div>
-            </div>
-          `;
+      // 检查当前是否有选中的图表族，若无则智能自选首个匹配图表族
+      if (!this.galleryState.currentFamily) {
+        const matchedFams = this.getMatchedFamiliesForCompare();
+        if (matchedFams.length > 0) {
+          const autoFam = matchedFams[0];
+          const paths = this.getFilteredNodePathsForFamily(autoFam);
+          this.startMultiNodeCompare(autoFam, paths);
+          return;
         }
       }
+
+      // 如果已有图表族，同步节点筛选并重绘
+      this.syncCompareViewFilters("view_switch");
     }
   },
 
@@ -5388,6 +5541,8 @@ print(json.dumps(result))
     if (famTitle) {
       famTitle.innerHTML = `${fam.category_icon || "📈"} ${this.escape(fam.rule_name)} (${filePaths.length} 节点)`;
     }
+
+    this.renderCompareFamilySelect();
 
     await this.loadAndRenderMultiNodeCompare();
   },
