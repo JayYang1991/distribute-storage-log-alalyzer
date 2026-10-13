@@ -98,6 +98,10 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 				}
 			}
 		}
+		// 容错兜底：若当前文件名未能精准匹配任何独立映射，但规则中已配置聚类，兜底复用首个映射配置，防止规则被静默忽略
+		if matchedMapping == nil && len(pCtx.Rule.ClusterMappings) > 0 {
+			matchedMapping = &pCtx.Rule.ClusterMappings[0]
+		}
 	}
 
 	// 预编译用户配置的聚类正则及过滤正则
@@ -111,13 +115,21 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 
 	if matchedMapping != nil {
 		if matchedMapping.ExcludePointPattern != "" {
-			if re, err := regexp.Compile(matchedMapping.ExcludePointPattern); err == nil {
+			pat := matchedMapping.ExcludePointPattern
+			if !strings.HasPrefix(pat, "(?i)") {
+				pat = "(?i)" + pat
+			}
+			if re, err := regexp.Compile(pat); err == nil {
 				excludePointRe = re
 			}
 		}
 		for _, c := range matchedMapping.Clusters {
 			if c.Pattern != "" {
-				if re, err := regexp.Compile(c.Pattern); err == nil {
+				pat := c.Pattern
+				if !strings.HasPrefix(pat, "(?i)") {
+					pat = "(?i)" + pat
+				}
+				if re, err := regexp.Compile(pat); err == nil {
 					userClusters = append(userClusters, compiledUserCluster{
 						name:        c.Name,
 						re:          re,
@@ -128,7 +140,11 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 		}
 	}
 	if excludePointRe == nil && pCtx.Rule != nil && pCtx.Rule.DeviceExcludePattern != "" {
-		if re, err := regexp.Compile(pCtx.Rule.DeviceExcludePattern); err == nil {
+		pat := pCtx.Rule.DeviceExcludePattern
+		if !strings.HasPrefix(pat, "(?i)") {
+			pat = "(?i)" + pat
+		}
+		if re, err := regexp.Compile(pat); err == nil {
 			excludePointRe = re
 		}
 	}
@@ -233,7 +249,7 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 		matched := false
 		for _, uc := range userClusters {
 			if uc.re != nil && uc.re.MatchString(pt) {
-				pointToGroup[pt] = uc.name
+				pointToGroup[pt] = "🌟 " + uc.name
 				pointIsUserDefined[pt] = true
 				matched = true
 				break
@@ -270,9 +286,10 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 	// 首先加入用户定义分组（即使匹配点位数为 0 也完整保留，杜绝静默丢弃，供前端呈现诊断信息）
 	userGroupSeen := make(map[string]bool)
 	for _, uc := range userClusters {
-		cnt := groupPointCount[uc.name]
-		if !userGroupSeen[uc.name] {
-			userGroupSeen[uc.name] = true
+		displayName := "🌟 " + uc.name
+		cnt := groupPointCount[displayName]
+		if !userGroupSeen[displayName] {
+			userGroupSeen[displayName] = true
 			desc := uc.description
 			if cnt == 0 {
 				if desc != "" {
@@ -283,7 +300,7 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 			}
 			groups = append(groups, model.ChartGroupMeta{
 				ID:            "ug_" + uc.name,
-				Name:          "🌟 " + uc.name,
+				Name:          displayName,
 				Unit:          "val",
 				Count:         cnt,
 				Description:   desc,
@@ -322,6 +339,7 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 	pointDataMap := make(map[string][]float64, len(allPointNames))
 	pointLineMap := make(map[string][]int, len(allPointNames))
 	pointMaxMap := make(map[string][]float64, len(allPointNames))
+	pointMinMap := make(map[string][]float64, len(allPointNames))
 	pointSumMap := make(map[string][]float64, len(allPointNames))
 	pointReqMap := make(map[string][]float64, len(allPointNames))
 	pointFailMap := make(map[string][]float64, len(allPointNames))
@@ -330,6 +348,7 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 		pointDataMap[pt] = make([]float64, numTimes)
 		pointLineMap[pt] = make([]int, numTimes)
 		pointMaxMap[pt] = make([]float64, numTimes)
+		pointMinMap[pt] = make([]float64, numTimes)
 		pointSumMap[pt] = make([]float64, numTimes)
 		pointReqMap[pt] = make([]float64, numTimes)
 		pointFailMap[pt] = make([]float64, numTimes)
@@ -345,10 +364,11 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 		if timeLineNumbers[tIdx] == 0 {
 			timeLineNumbers[tIdx] = rec.LineNumber
 		}
-		// 默认呈现指标选用 AvgVal
+		// 提取所有核心指标维度
 		pointDataMap[rec.PointName][tIdx] = rec.AvgVal
 		pointLineMap[rec.PointName][tIdx] = rec.LineNumber
 		pointMaxMap[rec.PointName][tIdx] = rec.MaxVal
+		pointMinMap[rec.PointName][tIdx] = rec.MinVal
 		pointSumMap[rec.PointName][tIdx] = rec.SumVal
 		pointReqMap[rec.PointName][tIdx] = rec.ReqCount
 		pointFailMap[rec.PointName][tIdx] = rec.FailCount
@@ -356,7 +376,7 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 
 	// 按点位名称稳定排序构建 Series
 	sort.Strings(allPointNames)
-	seriesList := make([]model.ChartSeries, 0, len(allPointNames))
+	seriesList := make([]model.ChartSeries, 0, len(allPointNames)*6)
 
 	// 检查目标分组过滤
 	filterGroup := strings.TrimSpace(pCtx.TargetGroup)
@@ -367,30 +387,62 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 	for _, pt := range allPointNames {
 		grp := pointToGroup[pt]
 		// 如果前端请求下钻指定了分组，且不是全量组，则进行流式列投影过滤
-		if filterGroup != "" && filterGroup != grp &&
-			filterGroup != ("🌟 "+grp) && filterGroup != ("📁 "+grp) &&
-			filterGroup != ("📦 "+grp) && filterGroup != ("🚫 "+grp) &&
-			!(filterGroup == "filtered" && grp == "过滤点位 (Filtered)") {
-			continue
+		if filterGroup != "" {
+			cleanFilter := cleanPumpGroupPrefix(filterGroup)
+			cleanGrp := cleanPumpGroupPrefix(grp)
+			if cleanFilter != cleanGrp && filterGroup != grp &&
+				!(filterGroup == "filtered" && strings.Contains(grp, "过滤")) {
+				continue
+			}
 		}
 
 		pID := pointIDMap[pt]
-		seriesList = append(seriesList, model.ChartSeries{
-			Name:        pt,
-			Metric:      "avg",
-			Group:       grp,
-			Target:      pt,
-			Unit:        "val",
-			ChartType:   "line",
-			Tags: map[string]string{
-				"point_id":        pID,
-				"is_user_defined": fmt.Sprintf("%t", pointIsUserDefined[pt]),
-				"is_filtered":     fmt.Sprintf("%t", isFilteredPoint[pt]),
-				"service":         func() string { if matchedMapping != nil { return matchedMapping.ServiceName }; return "通用服务" }(),
-			},
-			Data:        pointDataMap[pt],
-			LineNumbers: pointLineMap[pt],
-		})
+		serviceName := "通用服务"
+		if matchedMapping != nil && matchedMapping.ServiceName != "" {
+			serviceName = matchedMapping.ServiceName
+		}
+		baseTags := map[string]string{
+			"point_name":      pt,
+			"point_id":        pID,
+			"is_user_defined": fmt.Sprintf("%t", pointIsUserDefined[pt]),
+			"is_filtered":     fmt.Sprintf("%t", isFilteredPoint[pt]),
+			"service":         serviceName,
+		}
+
+		// 为每个点位完整生成 6 项核心指标系列 (Avg/Max/Min/Sum/Req/Fail)，提供全维度可观测性
+		metricDefs := []struct {
+			metric   string
+			nameSuff string
+			unit     string
+			data     []float64
+		}{
+			{metric: "avg", nameSuff: " (avg)", unit: "val", data: pointDataMap[pt]},
+			{metric: "max", nameSuff: " (max)", unit: "val", data: pointMaxMap[pt]},
+			{metric: "min", nameSuff: " (min)", unit: "val", data: pointMinMap[pt]},
+			{metric: "sum", nameSuff: " (sum)", unit: "val", data: pointSumMap[pt]},
+			{metric: "req", nameSuff: " (req)", unit: "count", data: pointReqMap[pt]},
+			{metric: "fail", nameSuff: " (fail)", unit: "count", data: pointFailMap[pt]},
+		}
+
+		for _, mDef := range metricDefs {
+			mTags := make(map[string]string, len(baseTags)+1)
+			for k, v := range baseTags {
+				mTags[k] = v
+			}
+			mTags["metric"] = mDef.metric
+
+			seriesList = append(seriesList, model.ChartSeries{
+				Name:        pt + mDef.nameSuff,
+				Metric:      mDef.metric,
+				Group:       grp,
+				Target:      pt,
+				Unit:        mDef.unit,
+				ChartType:   "line",
+				Tags:        mTags,
+				Data:        mDef.data,
+				LineNumbers: pointLineMap[pt],
+			})
+		}
 	}
 
 	// 7. 组装响应对象并调用统一降采样 (PUMP 纯折线图架构，无热力图)
@@ -563,4 +615,13 @@ func parsePumpChunkRange(
 	}
 
 	return res, nil
+}
+
+func cleanPumpGroupPrefix(name string) string {
+	name = strings.TrimSpace(name)
+	for _, p := range []string{"🌟", "🔥", "🚫", "📁", "📦"} {
+		name = strings.TrimPrefix(name, p)
+		name = strings.TrimSpace(name)
+	}
+	return name
 }

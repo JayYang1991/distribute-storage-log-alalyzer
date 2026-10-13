@@ -643,6 +643,7 @@ print(json.dumps(result))
     this.activeChartState.coreDrilldown = "";
     this.activeChartState.viewMode = "";
     this.activeChartState.metricDimension = "util";
+    this.activeChartState.pumpMetricDimension = "avg";
     this.activeChartState.coreBatch = "all";
     this.activeChartState.coreSortMode = "index";
     this.activeChartState.isInsightsOpen = false;
@@ -972,7 +973,35 @@ print(json.dumps(result))
       if (!allConfirmed || allConfirmed.size === 0) {
         return [];
       }
-      list = list.filter(s => allConfirmed.has(s.name));
+      list = list.filter(s => allConfirmed.has(s.name) || (s.target && allConfirmed.has(s.target)));
+    }
+
+    // PUMP 专属：多维指标透视与单点位全指标同屏联动
+    if (isPump) {
+      const selSeriesName = this.activeChartState.selectedSeries;
+      if (selSeriesName && selSeriesName !== "__all__") {
+        // 单点位深度剖析模式：提取该点位对应的全部 6 项细分指标系列 (avg, max, min, sum, req, fail)
+        const rawTarget = selSeriesName.replace(/\s*\([^)]*\)$/, "").trim();
+        const pointMatches = list.filter(s => {
+          const t = s.target || s.Target || "";
+          return t === rawTarget || s.name === selSeriesName || s.name.startsWith(rawTarget + " (");
+        });
+        if (pointMatches.length > 0) {
+          list = pointMatches;
+        }
+      } else {
+        // 全点位视图：按当前选中的指标透视维度进行量纲隔离过滤 (avg / max / min / sum / req / fail / __all__)
+        const targetDim = this.activeChartState.pumpMetricDimension || "avg";
+        if (targetDim !== "__all__") {
+          const dimMatches = list.filter(s => {
+            const m = (s.metric || s.Metric || "").toLowerCase();
+            return m === targetDim;
+          });
+          if (dimMatches.length > 0) {
+            list = dimMatches;
+          }
+        }
+      }
     }
 
     // 2. 按搜索词模糊过滤 (匹配设备名称 target、全名 name 或 metric)
@@ -1287,7 +1316,9 @@ print(json.dumps(result))
 
     // PUMP 性能打点分析完全锁定为折线图模式
     const isPump = (this.activeChartData?.matched_file && this.activeChartData.matched_file.includes("pump")) ||
-                   (this.activeChartData?.script_rule_id && this.activeChartData.script_rule_id.includes("pump"));
+                   (this.activeChartData?.script_rule_id && this.activeChartData.script_rule_id.includes("pump")) ||
+                   (this.activeChartState.ruleID && this.activeChartState.ruleID.includes("pump")) ||
+                   (this.activeChartData?.groups && this.activeChartData.groups.some(g => g.is_user_defined || g.IsUserDefined));
     if (isPump) {
       this.activeChartState.viewMode = "line";
       this.updateChartControls();
@@ -1665,7 +1696,12 @@ print(json.dumps(result))
         data.groups.forEach(g => {
           const gName = g.name || g.Name || g.key;
           const gKey = `${gName}_${state.startTime}_${state.endTime}`;
-          const gSeries = data.series.filter(s => (s.group || s.Group) === gName);
+          const cleanGName = gName.replace(/^[🔥🌟📁📦🚫]\s*/, "").trim();
+          const gSeries = data.series.filter(s => {
+            const sg = (s.group || s.Group || "").trim();
+            const cleanSg = sg.replace(/^[🔥🌟📁📦🚫]\s*/, "").trim();
+            return sg === gName || cleanSg === cleanGName || sg === cleanGName;
+          });
           const gAnomalies = (data.anomalies || []).filter(a => {
             return gSeries.some(s => s.name === a.metric || s.metric === a.metric);
           });
@@ -1851,6 +1887,41 @@ print(json.dumps(result))
         }
       }
     }
+
+    // 同步 PUMP 专属多维指标透视控制栏显隐与状态
+    const pumpMetricBar = document.getElementById("chart-pump-metric-bar");
+    if (pumpMetricBar) {
+      pumpMetricBar.style.display = isPump ? "inline-flex" : "none";
+      if (isPump) {
+        const curPumpDim = state.pumpMetricDimension || "avg";
+        pumpMetricBar.querySelectorAll("button[data-metric]").forEach(btn => {
+          const m = btn.dataset.metric;
+          const isActive = (m === curPumpDim);
+          btn.classList.toggle("active", isActive);
+          btn.classList.toggle("btn-primary", isActive);
+          btn.classList.toggle("btn-secondary", !isActive);
+        });
+      }
+    }
+  },
+
+  switchPumpMetricDimension(dim) {
+    if (!dim) return;
+    this.activeChartState.pumpMetricDimension = dim;
+    const bar = document.getElementById("chart-pump-metric-bar");
+    if (bar) {
+      bar.querySelectorAll("button[data-metric]").forEach(btn => {
+        const m = btn.dataset.metric;
+        const isActive = (m === dim);
+        btn.classList.toggle("active", isActive);
+        btn.classList.toggle("btn-primary", isActive);
+        btn.classList.toggle("btn-secondary", !isActive);
+      });
+    }
+    this.renderChartSeriesSelector();
+    this.renderChartLegends();
+    this.renderChartAnomalies();
+    this.drawChart();
   },
 
   switchChartViewMode(mode) {
@@ -2352,13 +2423,27 @@ print(json.dumps(result))
         this._tempMultiChecked = new Set(confirmedSet);
       }
 
+      // 若为 PUMP 模式，按点位名 (target) 去重展示，避免同一个点位展示 6 条重复 Checkbox
+      let multiItems = filtered;
+      if (isPump) {
+        const seenTargets = new Set();
+        multiItems = [];
+        filtered.forEach(s => {
+          const t = s.target || s.Target || s.name;
+          if (!seenTargets.has(t)) {
+            seenTargets.add(t);
+            multiItems.push({ name: t, target: t, unit: s.unit || "" });
+          }
+        });
+      }
+
       const toolbar = document.createElement("div");
       toolbar.style.cssText = "display: flex; justify-content: space-between; align-items: center; padding: 6px 10px; background: rgba(0,0,0,0.3); border-bottom: 1px solid rgba(255,255,255,0.08); font-size: 11px; position: sticky; top: 0; z-index: 10;";
       toolbar.innerHTML = `
         <div style="display: flex; gap: 6px; align-items: center;">
           <button type="button" class="btn btn-xs btn-secondary" id="btn-multi-select-all" title="勾选当前匹配的全部项">全选</button>
           <button type="button" class="btn btn-xs btn-secondary" id="btn-multi-clear-all" title="清空所有已勾选项">清空</button>
-          <span style="color: var(--text-dim); margin-left: 2px;">已选: <strong style="color: #38bdf8;">${this._tempMultiChecked.size}</strong>/${groupSeries.length}</span>
+          <span style="color: var(--text-dim); margin-left: 2px;">已选: <strong style="color: #38bdf8;">${this._tempMultiChecked.size}</strong>/${multiItems.length}</span>
         </div>
         <button type="button" class="btn btn-xs btn-primary" id="btn-multi-confirm" style="font-weight: 600;">✔ 确认展示</button>
       `;
@@ -2366,7 +2451,7 @@ print(json.dumps(result))
 
       toolbar.querySelector("#btn-multi-select-all").onclick = (e) => {
         e.stopPropagation();
-        filtered.forEach(s => this._tempMultiChecked.add(s.name));
+        multiItems.forEach(s => this._tempMultiChecked.add(s.name));
         this.renderSeriesDropdownOptions();
       };
       toolbar.querySelector("#btn-multi-clear-all").onclick = (e) => {
@@ -2387,7 +2472,7 @@ print(json.dumps(result))
         this.drawChart();
       };
 
-      if (filtered.length === 0) {
+      if (multiItems.length === 0) {
         const emptyItem = document.createElement("div");
         emptyItem.className = "chart-select-option-empty";
         emptyItem.innerText = `未找到匹配 "${kw}" 的${entityUnit}`;
@@ -2396,7 +2481,7 @@ print(json.dumps(result))
       }
 
       const maxDisplay = 100;
-      const toRender = filtered.slice(0, maxDisplay);
+      const toRender = multiItems.slice(0, maxDisplay);
 
       toRender.forEach(s => {
         const item = document.createElement("div");
@@ -2424,21 +2509,35 @@ print(json.dumps(result))
         listEl.appendChild(item);
       });
 
-      if (filtered.length > maxDisplay) {
+      if (multiItems.length > maxDisplay) {
         const moreHint = document.createElement("div");
         moreHint.className = "chart-select-option-empty";
         moreHint.style.borderTop = "1px dashed var(--border-color, #e2e8f0)";
         moreHint.style.fontSize = "11px";
         moreHint.style.color = "var(--text-dim, #94a3b8)";
         moreHint.style.padding = "6px 10px";
-        moreHint.innerText = `已展示前 ${maxDisplay} 项（共 ${filtered.length} 项），输入关键词可快速搜索定位其余项`;
+        moreHint.innerText = `已展示前 ${maxDisplay} 项（共 ${multiItems.length} 项），输入关键词可快速搜索定位其余项`;
         listEl.appendChild(moreHint);
       }
       return;
     }
 
-    // 非多选分组：经典单选模式
+    // 非多选分组：单选模式
     this._tempMultiChecked = null;
+
+    // 若为 PUMP 模式，提取唯一的点位列表供单点下钻
+    let singleItems = filtered;
+    if (isPump) {
+      const seenTargets = new Set();
+      singleItems = [];
+      filtered.forEach(s => {
+        const t = s.target || s.Target || s.name;
+        if (!seenTargets.has(t)) {
+          seenTargets.add(t);
+          singleItems.push({ name: t, target: t, unit: s.unit || "" });
+        }
+      });
+    }
 
     // “展示全部指标/点位”选项
     if (!kw || "展示当前组全部指标".includes(kw) || "展示当前组全部点位".includes(kw) || "展示全部指标".includes(kw) || "展示全部点位".includes(kw) || "全部".includes(kw) || "all".includes(kw)) {
@@ -2447,12 +2546,12 @@ print(json.dumps(result))
       allItem.onclick = () => this.selectChartSeries("__all__");
       allItem.innerHTML = `
         <span style="font-weight: 500;">${isDrilldown ? `展示${this.activeChartState.coreDrilldown || "单核"}全部${entityUnit}` : `展示当前组全部${entityUnit}`}</span>
-        <span style="font-size: 11px; color: var(--text-dim);">${groupSeries.length} 个</span>
+        <span style="font-size: 11px; color: var(--text-dim);">${isPump ? singleItems.length : groupSeries.length} 个</span>
       `;
       listEl.appendChild(allItem);
     }
 
-    if (filtered.length === 0) {
+    if (singleItems.length === 0) {
       const emptyItem = document.createElement("div");
       emptyItem.className = "chart-select-option-empty";
       emptyItem.innerText = `未找到匹配 "${kw}" 的${isPump ? "打点点位" : "设备或系列"}`;
@@ -2460,9 +2559,9 @@ print(json.dumps(result))
       return;
     }
 
-    // 限制单次 DOM 渲染数量（前 80 项），避免高核数 (如 256 核 CPU/队列) 瞬间渲染上千个 DOM 导致卡顿
+    // 限制单次 DOM 渲染数量（前 80 项）
     const maxDisplay = 80;
-    const toRender = filtered.slice(0, maxDisplay);
+    const toRender = singleItems.slice(0, maxDisplay);
 
     toRender.forEach(s => {
       const item = document.createElement("div");
@@ -2470,24 +2569,25 @@ print(json.dumps(result))
       item.className = `chart-select-option ${isSel ? "selected" : ""}`;
       const color = this.getSeriesColor(s.name, s.target);
       item.onclick = () => this.selectChartSeries(s.name);
+      const subLabel = isPump ? "🔍 全指标剖析" : this.escape(s.unit || "");
       item.innerHTML = `
         <div style="display: flex; align-items: center; gap: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
           <span style="display: inline-block; width: 8px; height: 8px; border-radius: 2px; background: ${color}; flex-shrink: 0;"></span>
           <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${this.escape(s.name)}</span>
         </div>
-        <span style="font-size: 11px; color: var(--text-dim); flex-shrink: 0;">${this.escape(s.unit || "")}</span>
+        <span style="font-size: 10px; color: ${isPump ? '#38bdf8' : 'var(--text-dim)'}; flex-shrink: 0;">${subLabel}</span>
       `;
       listEl.appendChild(item);
     });
 
-    if (filtered.length > maxDisplay) {
+    if (singleItems.length > maxDisplay) {
       const moreHint = document.createElement("div");
       moreHint.className = "chart-select-option-empty";
       moreHint.style.borderTop = "1px dashed var(--border-color, #e2e8f0)";
       moreHint.style.fontSize = "11px";
       moreHint.style.color = "var(--text-dim, #94a3b8)";
       moreHint.style.padding = "6px 10px";
-      moreHint.innerText = `已展示前 ${maxDisplay} 项（共 ${filtered.length} 项），输入关键词可快速搜索定位其余项`;
+      moreHint.innerText = `已展示前 ${maxDisplay} 项（共 ${singleItems.length} 项），输入关键词可快速搜索定位其余项`;
       listEl.appendChild(moreHint);
     }
   },
@@ -4603,7 +4703,10 @@ print(json.dumps(result))
     // 提取当前视口内可见系列 (分组隔离与搜索过滤后的系列)
     let visibleSeries = this.getVisibleSeries();
     const selSeriesName = this.activeChartState.selectedSeries;
-    if (selSeriesName && selSeriesName !== "__all__") {
+    const isPumpChart = (data.matched_file && data.matched_file.includes("pump")) ||
+                        (this.activeChartState.ruleID && this.activeChartState.ruleID.includes("pump")) ||
+                        (data.groups && data.groups.some(g => g.is_user_defined));
+    if (!isPumpChart && selSeriesName && selSeriesName !== "__all__") {
       const matched = visibleSeries.filter(s => s.name === selSeriesName);
       if (matched.length > 0) visibleSeries = matched;
     }

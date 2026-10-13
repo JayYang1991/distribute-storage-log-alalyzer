@@ -1305,6 +1305,15 @@ func detectAnomalies(xAxis []string, series []model.ChartSeries) []model.ChartAn
 	return DetectAnomalies(xAxis, series)
 }
 
+func cleanGroupEmoji(name string) string {
+	name = strings.TrimSpace(name)
+	for _, p := range []string{"🌟", "🔥", "🚫", "📁", "📦"} {
+		name = strings.TrimPrefix(name, p)
+		name = strings.TrimSpace(name)
+	}
+	return name
+}
+
 // filterResponseByGroup 从全维度全量预降采样数据中毫秒级切片过滤出目标分组的数据 (实现 0ms 瞬间换组)
 func filterResponseByGroup(allResp *model.ChartDataResponse, targetGroup string) *model.ChartDataResponse {
 	if allResp == nil || targetGroup == "" || targetGroup == "__all__" {
@@ -1314,7 +1323,7 @@ func filterResponseByGroup(allResp *model.ChartDataResponse, targetGroup string)
 	targetGroupName := targetGroup
 	foundGroup := false
 	for _, g := range allResp.Groups {
-		if g.ID == targetGroup || g.Name == targetGroup {
+		if g.ID == targetGroup || g.Name == targetGroup || cleanGroupEmoji(g.Name) == cleanGroupEmoji(targetGroup) {
 			targetGroupName = g.Name
 			foundGroup = true
 			break
@@ -1325,10 +1334,15 @@ func filterResponseByGroup(allResp *model.ChartDataResponse, targetGroup string)
 		targetGroupName = allResp.Groups[0].Name
 	}
 
+	cleanTarget := cleanGroupEmoji(targetGroupName)
+	cleanRawTarget := cleanGroupEmoji(targetGroup)
+
 	filteredSeries := make([]model.ChartSeries, 0, len(allResp.Series))
 	seriesNameMap := make(map[string]struct{})
 	for _, s := range allResp.Series {
-		if s.Group == targetGroupName || s.Group == targetGroup {
+		cleanSGroup := cleanGroupEmoji(s.Group)
+		if s.Group == targetGroupName || s.Group == targetGroup ||
+			cleanSGroup == cleanTarget || cleanSGroup == cleanRawTarget {
 			filteredSeries = append(filteredSeries, s)
 			seriesNameMap[s.Name] = struct{}{}
 			if s.Metric != "" {

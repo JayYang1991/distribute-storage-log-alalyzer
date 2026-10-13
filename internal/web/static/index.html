@@ -3707,6 +3707,19 @@
                 </select>
               </div>
             </div>
+            <!-- PUMP 多维指标透视控制栏 (平均/峰值/最小/累计/请求量/失败数/全部) -->
+            <div id="chart-pump-metric-bar" style="display: none; align-items: center; gap: 6px;">
+              <span style="font-size: 11px; color: var(--text-dim); font-weight: 500;">透视指标:</span>
+              <div class="btn-group btn-group-xs" id="chart-pump-metric-pills" style="display: flex; gap: 2px;">
+                <button type="button" class="btn btn-primary btn-xs active" data-metric="avg" onclick="app.switchPumpMetricDimension('avg')" title="展示各点位平均耗时/平均值">🔥 平均 (Avg)</button>
+                <button type="button" class="btn btn-secondary btn-xs" data-metric="max" onclick="app.switchPumpMetricDimension('max')" title="展示各点位长尾峰值/最大耗时">⚡ 峰值 (Max)</button>
+                <button type="button" class="btn btn-secondary btn-xs" data-metric="req" onclick="app.switchPumpMetricDimension('req')" title="展示各点位请求调用频次/流量">📈 请求量 (Req)</button>
+                <button type="button" class="btn btn-secondary btn-xs" data-metric="fail" onclick="app.switchPumpMetricDimension('fail')" title="展示各点位失败错误次数">❌ 失败数 (Fail)</button>
+                <button type="button" class="btn btn-secondary btn-xs" data-metric="sum" onclick="app.switchPumpMetricDimension('sum')" title="展示各点位累计消耗总值">📊 累计 (Sum)</button>
+                <button type="button" class="btn btn-secondary btn-xs" data-metric="min" onclick="app.switchPumpMetricDimension('min')" title="展示各点位最小基线耗时">📉 最小 (Min)</button>
+                <button type="button" class="btn btn-secondary btn-xs" data-metric="__all__" onclick="app.switchPumpMetricDimension('__all__')" title="展示所有指标折线">🌐 全部指标</button>
+              </div>
+            </div>
             <!-- 指标图例 -->
             <div id="chart-legend-container" style="display: flex; gap: 8px; flex-wrap: wrap; font-size: 12px;"></div>
 

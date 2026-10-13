@@ -158,8 +158,8 @@ func TestPUMP_LargeFileChunking(t *testing.T) {
 		t.Errorf("expected 30 timestamps, got %d", len(resp.XAxis.Data))
 	}
 
-	if len(resp.Series) != 20 {
-		t.Errorf("expected 20 series, got %d", len(resp.Series))
+	if len(resp.Series) != 120 {
+		t.Errorf("expected 120 series (20 points * 6 metrics), got %d", len(resp.Series))
 	}
 }
 
@@ -257,8 +257,8 @@ func TestPUMP_ExcludePointPatternAndFilteredGroup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseStream with TargetGroup failed: %v", err)
 	}
-	if len(respDrill.Series) != 3 {
-		t.Errorf("expected drilldown series count 3, got %d", len(respDrill.Series))
+	if len(respDrill.Series) != 18 {
+		t.Errorf("expected drilldown series count 18 (3 points * 6 metrics), got %d", len(respDrill.Series))
 	}
 	for _, s := range respDrill.Series {
 		if s.Tags["is_filtered"] != "true" {
@@ -338,4 +338,119 @@ func TestPUMP_ZeroCountUserGroupPreserved(t *testing.T) {
 		t.Fatalf("expected zero-count user group '🌟 SCSI时延统计' to be preserved in groups list, but it was discarded")
 	}
 }
+
+func TestPUMP_CustomGroupMatchingAndConsistentSeriesGroup(t *testing.T) {
+	tmpDir := t.TempDir()
+	// 测试文件名故意不含 "osd"，验证兜底映射生效
+	logPath := filepath.Join(tmpDir, "storage_pump.log")
+
+	content := `2026-10-12 14:00:01.000000 SCSI_IO_LOC_0_d_all 0x501 100 100 0 1.25 15.0 0.5 125.0
+2026-10-12 14:00:01.000000 SCSI_IO_LOC_1_d_all 0x502 200 200 0 2.50 25.0 1.0 500.0
+2026-10-12 14:00:01.000000 other_random_point 0x601 50 50 0 10.0 50.0 5.0 500.0
+2026-10-12 14:00:02.000000 SCSI_IO_LOC_0_d_all 0x501 120 120 0 1.80 20.0 0.8 216.0
+2026-10-12 14:00:02.000000 SCSI_IO_LOC_1_d_all 0x502 220 220 0 3.00 35.0 1.2 660.0
+2026-10-12 14:00:02.000000 other_random_point 0x601 60 60 0 12.0 60.0 6.0 720.0
+`
+	if err := os.WriteFile(logPath, []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write test pump file: %v", err)
+	}
+
+	rule := &model.ChartScriptRule{
+		ID:          "chart_script_pump_custom_test",
+		Name:        "PUMP 自定义分组匹配测试",
+		FilePattern: `(?i).*pump\.log.*$`,
+		Interpreter: "native:pump",
+		ClusterMappings: []model.FileClusterMapping{
+			{
+				FilePattern: `(?i).*osd.*pump\.log.*$`,
+				ServiceName: "存储守护进程",
+				Clusters: []model.PointClusterGroup{
+					{
+						Name:        "SCSI时延",
+						Pattern:     `SCSI_IO_LOC_.*_d_all`, // 未加 (?i)，验证自动注入大小写不敏感
+						Description: "SCSI 读写时延阶段指标",
+					},
+				},
+			},
+		},
+	}
+
+	parser := GetNativeParser("native:pump")
+	if parser == nil {
+		t.Fatalf("native:pump parser not registered")
+	}
+
+	// 1. 全量解析
+	resp, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath: logPath,
+		Rule:           rule,
+	})
+	if err != nil {
+		t.Fatalf("ParseStream failed: %v", err)
+	}
+
+	// 验证自定义分组存在且 Count 为 2
+	var customGroupMeta *model.ChartGroupMeta
+	for i := range resp.Groups {
+		if resp.Groups[i].Name == "🌟 SCSI时延" {
+			customGroupMeta = &resp.Groups[i]
+			break
+		}
+	}
+	if customGroupMeta == nil {
+		t.Fatalf("expected group '🌟 SCSI时延' to be present")
+	}
+	if customGroupMeta.Count != 2 {
+		t.Fatalf("expected group '🌟 SCSI时延' count to be 2, got %d", customGroupMeta.Count)
+	}
+
+	// 核心验证：命中自定义分组的 Series，其 Group 属性必须为 "🌟 SCSI时延"，且每个点位均生成 6 维细分指标系列
+	matchedSeriesCount := 0
+	metricSet := make(map[string]bool)
+	for _, s := range resp.Series {
+		if s.Target == "SCSI_IO_LOC_0_d_all" || s.Target == "SCSI_IO_LOC_1_d_all" {
+			matchedSeriesCount++
+			metricSet[s.Metric] = true
+			if s.Group != "🌟 SCSI时延" {
+				t.Errorf("expected series %s Group to be '🌟 SCSI时延', got '%s'", s.Name, s.Group)
+			}
+		}
+	}
+	// 2 个点位 * 6 维指标 = 12 个系列
+	if matchedSeriesCount != 12 {
+		t.Fatalf("expected 12 matched series (2 points * 6 metrics), got %d", matchedSeriesCount)
+	}
+	expectedMetrics := []string{"avg", "max", "min", "sum", "req", "fail"}
+	for _, em := range expectedMetrics {
+		if !metricSet[em] {
+			t.Errorf("expected metric '%s' to be generated for points", em)
+		}
+	}
+
+	// 2. 验证下钻投影过滤 (无论是传带图标前缀还是不带图标前缀，均能精准下钻过滤出 12 个全指标系列)
+	respDrillWithEmoji, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath: logPath,
+		Rule:           rule,
+		TargetGroup:    "🌟 SCSI时延",
+	})
+	if err != nil {
+		t.Fatalf("drilldown with emoji failed: %v", err)
+	}
+	if len(respDrillWithEmoji.Series) != 12 {
+		t.Fatalf("expected 12 series in drilldown with emoji, got %d", len(respDrillWithEmoji.Series))
+	}
+
+	respDrillRaw, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath: logPath,
+		Rule:           rule,
+		TargetGroup:    "SCSI时延",
+	})
+	if err != nil {
+		t.Fatalf("drilldown raw failed: %v", err)
+	}
+	if len(respDrillRaw.Series) != 12 {
+		t.Fatalf("expected 12 series in drilldown raw, got %d", len(respDrillRaw.Series))
+	}
+}
+
 
