@@ -1452,10 +1452,15 @@ print(json.dumps(result))
       <div style="display: flex; gap: 2px; align-items: center;">
         <button type="button" class="btn btn-xs btn-secondary" onclick="app.movePumpAdjustRow(this, -1)" title="上移">⬆️</button>
         <button type="button" class="btn btn-xs btn-secondary" onclick="app.movePumpAdjustRow(this, 1)" title="下移">⬇️</button>
-        <button type="button" class="btn btn-xs btn-danger" onclick="this.closest('.pump-adjust-row').remove()" title="删除分组">×</button>
+        <button type="button" class="btn btn-xs btn-danger" onclick="app.removePumpAdjustRow(this)" title="删除分组">×</button>
       </div>
     `;
     container.appendChild(row);
+  },
+
+  removePumpAdjustRow(btn) {
+    const row = btn?.closest ? btn.closest(".pump-adjust-row") : btn?.parentElement;
+    if (row) row.remove();
   },
 
   movePumpAdjustRow(btn, direction) {

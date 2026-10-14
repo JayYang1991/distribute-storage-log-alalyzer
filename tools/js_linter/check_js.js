@@ -149,8 +149,13 @@ function scanUndefinedThisMethods(filePath, definedMethods) {
   const errors = [];
   const thisCallRegex = /\bthis\.([a-zA-Z0-9_$]+)\s*\(/g;
 
-  // 动态闭包或私有回调函数字段白名单
-  const whitelist = new Set(['_confirmResolver', '_batchReqCountResolver']);
+  // 动态闭包或私有回调函数字段白名单，以及可能在内联 DOM 元素事件中调用的 DOM 原生方法
+  const whitelist = new Set([
+    '_confirmResolver', '_batchReqCountResolver',
+    'closest', 'getAttribute', 'setAttribute', 'removeAttribute', 'hasAttribute',
+    'querySelector', 'querySelectorAll', 'addEventListener', 'removeEventListener',
+    'focus', 'blur', 'click', 'remove', 'contains', 'matches'
+  ]);
 
   lines.forEach((lineText, lineIdx) => {
     const trimmed = lineText.trim();
