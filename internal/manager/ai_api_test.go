@@ -509,3 +509,89 @@ func TestAIConfig_MultiUserIsolation(t *testing.T) {
 		t.Errorf("Alice 删除专属配置后未成功恢复脱敏系统默认: %+v", aliceCfg4)
 	}
 }
+
+// mockFlushRecorder 实现了 http.ResponseWriter 和 http.Flusher
+type mockFlushRecorder struct {
+	*httptest.ResponseRecorder
+	flushed bool
+}
+
+func (m *mockFlushRecorder) Flush() {
+	m.flushed = true
+}
+
+func TestSSEStreamer_HeartbeatAndWriteDeadline(t *testing.T) {
+	// 1. 验证 mock 模式下的 header 注入与流式写入
+	rec := &mockFlushRecorder{
+		ResponseRecorder: httptest.NewRecorder(),
+	}
+
+	streamer, err := newSSEStreamer(rec)
+	if err != nil {
+		t.Fatalf("newSSEStreamer failed: %v", err)
+	}
+
+	// 验证 HTTP 头与防反代缓冲配置
+	if rec.Header().Get("Content-Type") != "text/event-stream; charset=utf-8" {
+		t.Errorf("Content-Type 异常: %s", rec.Header().Get("Content-Type"))
+	}
+	if rec.Header().Get("X-Accel-Buffering") != "no" {
+		t.Errorf("X-Accel-Buffering 应为 no, 实际: %s", rec.Header().Get("X-Accel-Buffering"))
+	}
+	if rec.Header().Get("Cache-Control") != "no-cache, no-transform" {
+		t.Errorf("Cache-Control 应为 no-cache, no-transform, 实际: %s", rec.Header().Get("Cache-Control"))
+	}
+
+	// 验证数据帧写入
+	err = streamer.WriteData(map[string]string{"type": "chunk", "text": "hello-sse"})
+	if err != nil {
+		t.Fatalf("WriteData failed: %v", err)
+	}
+	if !strings.Contains(rec.Body.String(), "data: {\"text\":\"hello-sse\",\"type\":\"chunk\"}\n\n") {
+		t.Errorf("数据帧输出格式不符合 SSE 规范: %s", rec.Body.String())
+	}
+
+	// 验证心跳帧写入
+	err = streamer.WriteHeartbeat()
+	if err != nil {
+		t.Fatalf("WriteHeartbeat failed: %v", err)
+	}
+	if !strings.Contains(rec.Body.String(), ": keepalive\n\n") {
+		t.Errorf("心跳注释帧未写入: %s", rec.Body.String())
+	}
+
+	// 2. 验证真实的 httptest.Server 环境中，ResponseController 抹除 WriteDeadline 正常运作并执行周期心跳
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s, err := newSSEStreamer(w)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		// 开启 20ms 快速心跳测试
+		stop := s.StartHeartbeat(r.Context(), 25*time.Millisecond)
+		defer stop()
+
+		_ = s.WriteData(map[string]string{"type": "start"})
+		time.Sleep(60 * time.Millisecond)
+		_ = s.WriteData(map[string]string{"type": "done"})
+	}))
+	defer ts.Close()
+
+	resp, err := http.Get(ts.URL)
+	if err != nil {
+		t.Fatalf("HTTP GET failed: %v", err)
+	}
+	defer resp.Body.Close()
+
+	buf := new(bytes.Buffer)
+	_, _ = buf.ReadFrom(resp.Body)
+	respStr := buf.String()
+
+	if !strings.Contains(respStr, "start") || !strings.Contains(respStr, "done") {
+		t.Errorf("未捕获到完整的 SSE 数据流: %s", respStr)
+	}
+	if !strings.Contains(respStr, ": keepalive\n\n") {
+		t.Errorf("心跳未能成功自动触发并输出到客户端流中: %s", respStr)
+	}
+}
+

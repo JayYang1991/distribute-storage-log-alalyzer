@@ -549,6 +549,9 @@
         } else {
           contentEl.innerHTML = `<div style="color: #f59e0b; padding: 12px; background: rgba(245,158,11,0.1); border: 1px solid rgba(245,158,11,0.3); border-radius: 4px;">⚠️ 用户已手动中断 AI 推演</div>`;
         }
+      } else if (buffer && buffer.trim()) {
+        buffer += `\n\n> ⚠️ **流式传输意外中断**: ${this.escape(err.message)} (已为您保留已生成的推演内容，您可以点击下方按钮重试)`;
+        contentEl.innerHTML = this.formatMarkdown(buffer);
       } else {
         contentEl.innerHTML = `<div style="color: #ef4444; padding: 12px; background: rgba(239,68,68,0.1); border-radius: 4px;">❌ AI 流式分析异常: ${this.escape(err.message)}</div>`;
       }
@@ -2174,6 +2177,9 @@
         } else {
           contentSpan.innerHTML = `<span style="color: #f59e0b;">⚠️ 用户已停止生成</span>`;
         }
+      } else if (answerBuffer && answerBuffer.trim()) {
+        answerBuffer += `\n\n> ⚠️ **网络连接异常中断**: ${this.escape(err.message)} (已为您保留已生成的输出内容)`;
+        contentSpan.innerHTML = this.formatMarkdown(answerBuffer);
       } else {
         contentSpan.innerHTML = `<span style="color: #ef4444;">❌ 响应异常: ${this.escape(err.message)}</span>`;
       }
@@ -3382,6 +3388,10 @@
         } else {
           aiDiv.innerHTML = `<strong>🤖 AI 专家:</strong> <span style="color: #f59e0b;">⚠️ 用户已停止生成</span>`;
         }
+      } else if (aiBuffer && aiBuffer.trim()) {
+        aiBuffer += `\n\n> ⚠️ **网络中断**: ${this.escape(err.message)} (已为您保留已生成的回答)`;
+        aiDiv.innerHTML = `<strong>🤖 AI 专家:</strong> ` + this.formatMarkdown(aiBuffer);
+        this.singleFileAIContext.chatHistory.push({ role: "assistant", content: aiBuffer });
       } else {
         aiDiv.innerHTML = `<strong>🤖 AI 专家:</strong> <span style="color: #ef4444;">❌ 追问请求失败: ${this.escape(err.message)}</span>`;
       }
@@ -3923,6 +3933,10 @@
           }
         }
         if (statusText) statusText.innerText = "⚠️ 用户已手动中断业务流推演";
+      } else if (buffer && buffer.trim()) {
+        buffer += `\n\n> ⚠️ **业务流推演网络中断**: ${this.escape(err.message)} (已为您保留已生成的阶段诊断与推演报告)`;
+        if (contentEl) contentEl.innerHTML = this.formatMarkdown(buffer);
+        if (statusText) statusText.innerText = "推演网络中断 (已保留阶段报告)";
       } else {
         if (contentEl) {
           contentEl.innerHTML = `<div style="color: #ef4444; padding: 12px; background: rgba(239,68,68,0.1); border-radius: 4px;">❌ 业务流推演异常: ${this.escape(err.message)}</div>`;

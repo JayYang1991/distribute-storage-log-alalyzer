@@ -282,11 +282,11 @@ func (s *Server) Start(ctx context.Context) error {
 	s.server = &http.Server{
 		Addr:              addr,
 		Handler:           s.corsMiddleware(s.haStateGuardMiddleware(mux)),
-		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       30 * time.Second,
-		WriteTimeout:      60 * time.Second,
-		IdleTimeout:       60 * time.Second,
+		ReadHeaderTimeout: 15 * time.Second, // 严格限制读取 HTTP 请求头时长，防范 Slowloris 慢速 DoS 攻击
+		IdleTimeout:       120 * time.Second, // 空闲 keep-alive 连接回收
 		MaxHeaderBytes:    1 << 20,
+		// 注：针对支持 SSE 流式推演 (AI 根因分析可达数分钟) 与大日志包上传的服务器，
+		// WriteTimeout 与 ReadTimeout 默认为 0 (无全局强制硬断)，由业务连接控制器与探针控制生命周期。
 	}
 
 	log.Printf("[Manager] 管理组件控制台已启动: http://%s (广播地址: %s)", addr, s.cfg.AdvertiseIP)

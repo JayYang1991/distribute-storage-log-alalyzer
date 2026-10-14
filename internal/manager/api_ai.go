@@ -14,12 +14,100 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"dist-log-analyzer/internal/ai"
 	"dist-log-analyzer/internal/model"
 	"dist-log-analyzer/internal/rules"
 )
+
+// sseStreamer 企业级并发安全 SSE 流式通信管理器
+// 1. 自动清除底层连接写超时 (SetWriteDeadline)，防止长流被服务端或网关硬断 (杜绝 60s network error)
+// 2. 注入标准防代理缓冲头 (X-Accel-Buffering: no, Cache-Control: no-cache, no-transform)
+// 3. 并发安全 Flush 保护，支持后台周期性发送 : keepalive 心跳帧，杜绝反代与中间网关静默超时断开
+type sseStreamer struct {
+	w       http.ResponseWriter
+	flusher http.Flusher
+	rc      *http.ResponseController
+	mu      sync.Mutex
+}
+
+func newSSEStreamer(w http.ResponseWriter) (*sseStreamer, error) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		return nil, fmt.Errorf("当前连接不支持流式输出 (Streaming unsupported)")
+	}
+
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Time{}) // 抹除连接级写超时，支持长时间深度推演
+
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache, no-transform")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+
+	return &sseStreamer{
+		w:       w,
+		flusher: flusher,
+		rc:      rc,
+	}, nil
+}
+
+func (s *sseStreamer) WriteData(payload interface{}) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	dataBytes, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(s.w, "data: %s\n\n", dataBytes); err != nil {
+		return err
+	}
+	s.flusher.Flush()
+	return nil
+}
+
+func (s *sseStreamer) WriteHeartbeat() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if _, err := fmt.Fprintf(s.w, ": keepalive\n\n"); err != nil {
+		return err
+	}
+	s.flusher.Flush()
+	return nil
+}
+
+// StartHeartbeat 开启后台心跳发送协程 (默认每 15 秒发送一次 SSE 保持注释帧)，返回停止清理闭包
+func (s *sseStreamer) StartHeartbeat(ctx context.Context, interval time.Duration) func() {
+	if interval <= 0 {
+		interval = 15 * time.Second
+	}
+	done := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-done:
+				return
+			case <-ticker.C:
+				_ = s.WriteHeartbeat()
+			}
+		}
+	}()
+	return func() {
+		select {
+		case <-done:
+		default:
+			close(done)
+		}
+	}
+}
 
 func (s *Server) handleAIDiagnosisStream(w http.ResponseWriter, r *http.Request) {
 	currentUser, err := s.authenticate(r)
@@ -52,45 +140,35 @@ func (s *Server) handleAIDiagnosisStream(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "当前连接不支持流式输出 (Streaming unsupported)", http.StatusInternalServerError)
+	streamer, err := newSSEStreamer(w)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	// 开启 SSE (显式指定 UTF-8 字符集)
-	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
+	stopHeartbeat := streamer.StartHeartbeat(r.Context(), 15*time.Second)
+	defer stopHeartbeat()
 
 	cfg, _ := s.aiSvc.GetEffectiveConfig(currentUser.Username)
-	startMsg, _ := json.Marshal(map[string]interface{}{
+	_ = streamer.WriteData(map[string]interface{}{
 		"type":       "start",
 		"archive_id": archiveID,
 		"model":      cfg.Model,
 		"provider":   cfg.Provider,
 	})
-	fmt.Fprintf(w, "data: %s\n\n", startMsg)
-	flusher.Flush()
 
 	result, err := s.aiSvc.StreamAnalyzeReportForUser(r.Context(), currentUser.Username, report, func(chunk string) error {
-		chunkPayload, _ := json.Marshal(map[string]interface{}{
+		return streamer.WriteData(map[string]interface{}{
 			"type":  "chunk",
 			"chunk": chunk,
 		})
-		fmt.Fprintf(w, "data: %s\n\n", chunkPayload)
-		flusher.Flush()
-		return nil
 	})
 
 	if err != nil && result == nil {
-		errMsg, _ := json.Marshal(map[string]interface{}{
+		_ = streamer.WriteData(map[string]interface{}{
 			"type":  "error",
 			"error": err.Error(),
 		})
-		fmt.Fprintf(w, "data: %s\n\n", errMsg)
-		flusher.Flush()
 		return
 	}
 
@@ -98,12 +176,10 @@ func (s *Server) handleAIDiagnosisStream(w http.ResponseWriter, r *http.Request)
 	report.AIAnalysis = result
 	_ = s.store.SaveReport(report)
 
-	doneMsg, _ := json.Marshal(map[string]interface{}{
+	_ = streamer.WriteData(map[string]interface{}{
 		"type":   "done",
 		"result": result,
 	})
-	fmt.Fprintf(w, "data: %s\n\n", doneMsg)
-	flusher.Flush()
 }
 
 // resolveSingleLogFile 为单文件 AI 分析解析并准备本地可读取的日志文件全路径
@@ -358,52 +434,41 @@ func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request
 		defer cleanup()
 	}
 
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "当前连接不支持流式输出", http.StatusInternalServerError)
+	streamer, err := newSSEStreamer(w)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	// 开启 SSE (显式指定 UTF-8 字符集)
-	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
+	stopHeartbeat := streamer.StartHeartbeat(r.Context(), 15*time.Second)
+	defer stopHeartbeat()
 
 	cfg, _ := s.aiSvc.GetEffectiveConfig(currentUser.Username)
-	startMsg, _ := json.Marshal(map[string]interface{}{
+	_ = streamer.WriteData(map[string]interface{}{
 		"type":       "start",
 		"archive_id": archiveID,
 		"file_path":  cleanRelPath,
 		"model":      cfg.Model,
 		"provider":   cfg.Provider,
 	})
-	fmt.Fprintf(w, "data: %s\n\n", startMsg)
-	flusher.Flush()
 
 	onStats := func(stats model.SingleFileAIScanStats) error {
 		stats.ArchiveID = archiveID
-		statsMsg, _ := json.Marshal(map[string]interface{}{
+		return streamer.WriteData(map[string]interface{}{
 			"type":  "stats",
 			"stats": stats,
 		})
-		fmt.Fprintf(w, "data: %s\n\n", statsMsg)
-		flusher.Flush()
-		return nil
 	}
 
 	onEvents := func(events []ai.SingleFileEvent) error {
-		eventsMsg, _ := json.Marshal(map[string]interface{}{
+		return streamer.WriteData(map[string]interface{}{
 			"type":   "events",
 			"events": events,
 		})
-		fmt.Fprintf(w, "data: %s\n\n", eventsMsg)
-		flusher.Flush()
-		return nil
 	}
 
 	onLLMStart := func(info ai.SingleFileLLMStartInfo) error {
-		llmStartMsg, _ := json.Marshal(map[string]interface{}{
+		return streamer.WriteData(map[string]interface{}{
 			"type":        "llm_start",
 			"is_external": info.IsExternal,
 			"provider":    info.Provider,
@@ -412,19 +477,13 @@ func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request
 			"prompt":      info.Prompt,
 			"start_time":  time.Now().Format("15:04:05.000"),
 		})
-		fmt.Fprintf(w, "data: %s\n\n", llmStartMsg)
-		flusher.Flush()
-		return nil
 	}
 
 	onChunk := func(chunk string) error {
-		chunkPayload, _ := json.Marshal(map[string]interface{}{
+		return streamer.WriteData(map[string]interface{}{
 			"type":  "chunk",
 			"chunk": chunk,
 		})
-		fmt.Fprintf(w, "data: %s\n\n", chunkPayload)
-		flusher.Flush()
-		return nil
 	}
 
 	result, err := s.aiSvc.StreamAnalyzeSingleFileWithOptions(
@@ -443,12 +502,10 @@ func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request
 	)
 
 	if err != nil && result == nil {
-		errMsg, _ := json.Marshal(map[string]interface{}{
+		_ = streamer.WriteData(map[string]interface{}{
 			"type":  "error",
 			"error": err.Error(),
 		})
-		fmt.Fprintf(w, "data: %s\n\n", errMsg)
-		flusher.Flush()
 		return
 	}
 
@@ -462,9 +519,7 @@ func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request
 		donePayload["final_content"] = result.FinalContent
 		donePayload["events"] = result.Events
 	}
-	doneMsg, _ := json.Marshal(donePayload)
-	fmt.Fprintf(w, "data: %s\n\n", doneMsg)
-	flusher.Flush()
+	_ = streamer.WriteData(donePayload)
 }
 
 // handleAISingleFileChat 针对已生成的单文件分析推演报告提供多轮智能排障 Copilot 追问 (SSE 流式输出)
@@ -495,43 +550,34 @@ func (s *Server) handleAISingleFileChat(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "当前连接不支持流式输出", http.StatusInternalServerError)
+	streamer, err := newSSEStreamer(w)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
+	stopHeartbeat := streamer.StartHeartbeat(r.Context(), 15*time.Second)
+	defer stopHeartbeat()
 
 	onChunk := func(chunk string) error {
-		chunkPayload, _ := json.Marshal(map[string]interface{}{
+		return streamer.WriteData(map[string]interface{}{
 			"type":  "chunk",
 			"chunk": chunk,
 		})
-		fmt.Fprintf(w, "data: %s\n\n", chunkPayload)
-		flusher.Flush()
-		return nil
 	}
 
 	err = s.aiSvc.StreamSingleFileChat(r.Context(), currentUser.Username, req, onChunk)
 	if err != nil {
-		errMsg, _ := json.Marshal(map[string]interface{}{
+		_ = streamer.WriteData(map[string]interface{}{
 			"type":  "error",
 			"error": err.Error(),
 		})
-		fmt.Fprintf(w, "data: %s\n\n", errMsg)
-		flusher.Flush()
 		return
 	}
 
-	doneMsg, _ := json.Marshal(map[string]interface{}{
+	_ = streamer.WriteData(map[string]interface{}{
 		"type": "done",
 	})
-	fmt.Fprintf(w, "data: %s\n\n", doneMsg)
-	flusher.Flush()
 }
 
 // handleAIWorkflows 业务流程模板管理与基于日志组件匹配自动生效 (GET/POST/DELETE)
@@ -795,19 +841,17 @@ func (s *Server) handleAIWorkflowStream(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "当前连接不支持流式输出", http.StatusInternalServerError)
+	streamer, err := newSSEStreamer(w)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
+	stopHeartbeat := streamer.StartHeartbeat(r.Context(), 15*time.Second)
+	defer stopHeartbeat()
 
 	cfg, _ := s.aiSvc.GetEffectiveConfig(currentUser.Username)
-	startMsg, _ := json.Marshal(map[string]interface{}{
+	_ = streamer.WriteData(map[string]interface{}{
 		"type":          "workflow_start",
 		"archive_id":    archiveID,
 		"workflow_id":   workflow.ID,
@@ -816,50 +860,36 @@ func (s *Server) handleAIWorkflowStream(w http.ResponseWriter, r *http.Request) 
 		"model":         cfg.Model,
 		"provider":      cfg.Provider,
 	})
-	fmt.Fprintf(w, "data: %s\n\n", startMsg)
-	flusher.Flush()
 
 	cbs := ai.WorkflowPipelineCallbacks{
 		OnStageStart: func(step int, stage model.AIWorkflowStage, resolvedFile string) error {
-			msg, _ := json.Marshal(map[string]interface{}{
+			return streamer.WriteData(map[string]interface{}{
 				"type":           "stage_start",
 				"step":           step,
 				"stage_name":     stage.Name,
 				"component_name": stage.ComponentName,
 				"file_path":      resolvedFile,
 			})
-			fmt.Fprintf(w, "data: %s\n\n", msg)
-			flusher.Flush()
-			return nil
 		},
 		OnStageStats: func(step int, stats model.SingleFileAIScanStats) error {
-			msg, _ := json.Marshal(map[string]interface{}{
+			return streamer.WriteData(map[string]interface{}{
 				"type":  "stage_stats",
 				"step":  step,
 				"stats": stats,
 			})
-			fmt.Fprintf(w, "data: %s\n\n", msg)
-			flusher.Flush()
-			return nil
 		},
 		OnStageDone: func(step int, sub model.ComponentSubDiagnosis) error {
-			msg, _ := json.Marshal(map[string]interface{}{
+			return streamer.WriteData(map[string]interface{}{
 				"type":       "stage_done",
 				"step":       step,
 				"sub_result": sub,
 			})
-			fmt.Fprintf(w, "data: %s\n\n", msg)
-			flusher.Flush()
-			return nil
 		},
 		OnChunk: func(chunk string) error {
-			msg, _ := json.Marshal(map[string]interface{}{
+			return streamer.WriteData(map[string]interface{}{
 				"type":  "chunk",
 				"chunk": chunk,
 			})
-			fmt.Fprintf(w, "data: %s\n\n", msg)
-			flusher.Flush()
-			return nil
 		},
 	}
 
@@ -872,12 +902,10 @@ func (s *Server) handleAIWorkflowStream(w http.ResponseWriter, r *http.Request) 
 	)
 
 	if err != nil && result == nil {
-		errMsg, _ := json.Marshal(map[string]interface{}{
+		_ = streamer.WriteData(map[string]interface{}{
 			"type":  "error",
 			"error": err.Error(),
 		})
-		fmt.Fprintf(w, "data: %s\n\n", errMsg)
-		flusher.Flush()
 		return
 	}
 
@@ -885,12 +913,10 @@ func (s *Server) handleAIWorkflowStream(w http.ResponseWriter, r *http.Request) 
 		result.DetectedCategory = archive.Category
 	}
 
-	doneMsg, _ := json.Marshal(map[string]interface{}{
+	_ = streamer.WriteData(map[string]interface{}{
 		"type":   "done",
 		"result": result,
 	})
-	fmt.Fprintf(w, "data: %s\n\n", doneMsg)
-	flusher.Flush()
 }
 
 // handleAICopilotStream SSE 流式交互多轮排障 Copilot 问答
@@ -918,50 +944,39 @@ func (s *Server) handleAICopilotStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		http.Error(w, "当前连接不支持流式输出", http.StatusInternalServerError)
+	streamer, err := newSSEStreamer(w)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
+	stopHeartbeat := streamer.StartHeartbeat(r.Context(), 15*time.Second)
+	defer stopHeartbeat()
 
-	startMsg, _ := json.Marshal(map[string]interface{}{
+	_ = streamer.WriteData(map[string]interface{}{
 		"type":       "start",
 		"archive_id": archiveID,
 	})
-	fmt.Fprintf(w, "data: %s\n\n", startMsg)
-	flusher.Flush()
 
 	err = s.aiSvc.StreamCopilotChatForUser(r.Context(), currentUser.Username, archiveID, message, func(chunk string) error {
-		chunkPayload, _ := json.Marshal(map[string]interface{}{
+		return streamer.WriteData(map[string]interface{}{
 			"type":  "chunk",
 			"chunk": chunk,
 		})
-		fmt.Fprintf(w, "data: %s\n\n", chunkPayload)
-		flusher.Flush()
-		return nil
 	})
 
 	if err != nil {
-		errMsg, _ := json.Marshal(map[string]interface{}{
+		_ = streamer.WriteData(map[string]interface{}{
 			"type":  "error",
 			"error": err.Error(),
 		})
-		fmt.Fprintf(w, "data: %s\n\n", errMsg)
-		flusher.Flush()
 		return
 	}
 
-	doneMsg, _ := json.Marshal(map[string]interface{}{
+	_ = streamer.WriteData(map[string]interface{}{
 		"type":    "done",
 		"history": s.aiSvc.GetCopilotHistoryForUser(currentUser.Username, archiveID),
 	})
-	fmt.Fprintf(w, "data: %s\n\n", doneMsg)
-	flusher.Flush()
 }
 
 // handleAICopilotHistory 获取或清理多轮排障历史会话 (用户级隔离)
