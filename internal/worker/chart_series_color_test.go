@@ -74,7 +74,9 @@ func TestChartSeries_DistinctColorsAcrossParsers(t *testing.T) {
 	// ==========================================
 	t.Run("PUMP_DistinctColors", func(t *testing.T) {
 		pumpLog := `2026-10-12 14:00:01.000000 OSD_read_lat 0x101 100 100 0 1.25 15.0 0.5 125.0
+2026-10-12 14:00:01.000000 OSD_write_lat 0x102 80 80 0 3.50 25.0 1.0 280.0
 2026-10-12 14:00:02.000000 OSD_read_lat 0x101 120 120 0 2.50 20.0 0.8 300.0
+2026-10-12 14:00:02.000000 OSD_write_lat 0x102 90 90 0 4.20 30.0 1.2 378.0
 `
 		pumpFile := filepath.Join(tmpDir, "pump.log")
 		if err := os.WriteFile(pumpFile, []byte(pumpLog), 0644); err != nil {
@@ -96,26 +98,54 @@ func TestChartSeries_DistinctColorsAcrossParsers(t *testing.T) {
 			t.Fatalf("expected pump series, got 0")
 		}
 
-		// 检查同一个 point 下，不同指标维度的系列色彩互不相同
-		colorByMetric := make(map[string]string)
+		// 1. 检查不同点位 (如读 vs 写) 的 avg 指标色彩互不相同，杜绝分组内撞色
+		var readAvgColor, writeAvgColor string
 		for _, s := range resp.Series {
-			if s.Target == "OSD_read_lat" {
-				if s.Color == "" {
-					t.Errorf("pump series %s has empty color", s.Name)
-				}
-				colorByMetric[s.Metric] = s.Color
+			if s.Target == "OSD_read_lat" && s.Metric == "avg" {
+				readAvgColor = s.Color
+			}
+			if s.Target == "OSD_write_lat" && s.Metric == "avg" {
+				writeAvgColor = s.Color
 			}
 		}
+		if readAvgColor == "" || writeAvgColor == "" {
+			t.Fatalf("expected non-empty colors for read and write avg, got read=%q, write=%q", readAvgColor, writeAvgColor)
+		}
+		if readAvgColor == writeAvgColor {
+			t.Errorf("expected different colors for OSD_read_lat (avg) and OSD_write_lat (avg), but both are %q", readAvgColor)
+		}
 
-		// 确认 avg, max, min, req, fail, sum 色彩各不相同
-		if colorByMetric["avg"] == colorByMetric["max"] && colorByMetric["avg"] != "" {
-			t.Errorf("PUMP avg and max should have different colors, but both are %s", colorByMetric["avg"])
+		// 2. 检查读点位使用冷色调(蓝)，写点位使用暖色调(橙黄)
+		if !strings.HasPrefix(readAvgColor, "#0") && !strings.HasPrefix(readAvgColor, "#3") {
+			t.Errorf("expected read avg color to be blue-ish spectrum, got %s", readAvgColor)
 		}
-		if colorByMetric["avg"] == colorByMetric["fail"] && colorByMetric["avg"] != "" {
-			t.Errorf("PUMP avg and fail should have different colors, but both are %s", colorByMetric["fail"])
+		if !strings.HasPrefix(writeAvgColor, "#f") && !strings.HasPrefix(writeAvgColor, "#e") && !strings.HasPrefix(writeAvgColor, "#d") {
+			t.Errorf("expected write avg color to be warm orange/amber spectrum, got %s", writeAvgColor)
 		}
-		if colorByMetric["max"] == colorByMetric["min"] && colorByMetric["max"] != "" {
-			t.Errorf("PUMP max and min should have different colors, but both are %s", colorByMetric["max"])
+
+		// 3. 检查同一个 point 下，不同指标维度的系列色彩互不相同 (支持单点位全指标剖析)
+		for _, targetName := range []string{"OSD_read_lat", "OSD_write_lat"} {
+			colorByMetric := make(map[string]string)
+			for _, s := range resp.Series {
+				if s.Target == targetName {
+					if s.Color == "" {
+						t.Errorf("pump series %s has empty color", s.Name)
+					}
+					colorByMetric[s.Metric] = s.Color
+				}
+			}
+
+			// 确认 6 项指标两两互不相同
+			metrics := []string{"avg", "max", "min", "sum", "req", "fail"}
+			for i := 0; i < len(metrics); i++ {
+				for j := i + 1; j < len(metrics); j++ {
+					m1, m2 := metrics[i], metrics[j]
+					c1, c2 := colorByMetric[m1], colorByMetric[m2]
+					if c1 != "" && c2 != "" && c1 == c2 {
+						t.Errorf("PUMP target %s metrics %s and %s have same color: %s", targetName, m1, m2, c1)
+					}
+				}
+			}
 		}
 	})
 

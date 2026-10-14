@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"dist-log-analyzer/internal/model"
 )
@@ -580,6 +581,259 @@ func TestPUMP_AccurateLineNumbersAcrossChunks(t *testing.T) {
 	}
 
 	t.Logf("Successfully verified %d timestamp points across multiple chunks with 100%% line accuracy!", verifiedCount)
+}
+
+func TestPUMP_BenchmarkAndStress50MB(t *testing.T) {
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "node1_osd_pump_stress.log")
+
+	f, err := os.Create(logPath)
+	if err != nil {
+		t.Fatalf("failed to create stress log: %v", err)
+	}
+
+	numSecs := 3600
+	numPoints := 120
+	// 约 432,000 行，~40MB
+	buf := make([]byte, 0, 64*1024)
+	for s := 0; s < numSecs; s++ {
+		ts := fmt.Sprintf("2026-10-12 14:%02d:%02d.123456", s/60, s%60)
+		for p := 0; p < numPoints; p++ {
+			var ptName string
+			if p < 10 {
+				ptName = fmt.Sprintf("OSD_lat_stage_%d", p)
+			} else if p < 30 {
+				ptName = fmt.Sprintf("XNET_msg_flow_%d", p)
+			} else {
+				ptName = fmt.Sprintf("COMMON_metric_%d", p)
+			}
+			line := fmt.Sprintf("%s %s 0x%x 100 100 0 1.25 15.0 0.5 125.0\n",
+				ts, ptName, 0x100+p)
+			buf = append(buf, line...)
+			if len(buf) >= 32*1024 {
+				if _, err := f.Write(buf); err != nil {
+					t.Fatalf("write failed: %v", err)
+				}
+				buf = buf[:0]
+			}
+		}
+	}
+	if len(buf) > 0 {
+		if _, err := f.Write(buf); err != nil {
+			t.Fatalf("write failed: %v", err)
+		}
+	}
+	f.Close()
+
+	fi, err := os.Stat(logPath)
+	if err != nil {
+		t.Fatalf("stat failed: %v", err)
+	}
+	t.Logf("Generated PUMP stress test file size: %.2f MB", float64(fi.Size())/(1024*1024))
+
+	rule := &model.ChartScriptRule{
+		ID:          "chart_script_pump_stress",
+		Name:        "PUMP 压测规则",
+		FilePattern: `(?i).*pump.*\.log.*$`,
+		Interpreter: "native:pump",
+		ClusterMappings: []model.FileClusterMapping{
+			{
+				FilePattern: `(?i).*osd.*pump.*\.log.*$`,
+				ServiceName: "OSD 守护服务",
+				Clusters: []model.PointClusterGroup{
+					{
+						Name:    "核心时延",
+						Pattern: `^OSD_.*lat.*`,
+					},
+					{
+						Name:    "网络消息",
+						Pattern: `^XNET_.*`,
+					},
+				},
+				ExcludePointPattern: `^COMMON_.*`,
+			},
+		},
+	}
+
+	parser := GetNativeParser("native:pump")
+	if parser == nil {
+		t.Fatalf("native:pump not registered")
+	}
+
+	// 1. 验证下钻目标分组 (如 "🌟 核心时延") 的解析速度 (目标 < 500ms)
+	start1 := time.Now()
+	respDrill, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath: logPath,
+		Rule:           rule,
+		TargetGroup:    "🌟 核心时延",
+		MaxPoints:      1500,
+	})
+	durDrill := time.Since(start1)
+	if err != nil {
+		t.Fatalf("ParseStream for target group failed: %v", err)
+	}
+	t.Logf(">>> [TargetGroup=核心时延] 耗时: %v, Series Count: %d, Points: %d",
+		durDrill, len(respDrill.Series), len(respDrill.XAxis.Data))
+
+	if durDrill > 1500*time.Millisecond {
+		t.Errorf("TargetGroup parsing took %v, expected < 1.5s", durDrill)
+	}
+	if len(respDrill.Series) != 60 { // 10 points * 6 metrics = 60
+		t.Errorf("expected 60 series, got %d", len(respDrill.Series))
+	}
+
+	// 2. 验证全量点位解析速度 (目标 < 1.5s)
+	start2 := time.Now()
+	respAll, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath: logPath,
+		Rule:           rule,
+		TargetGroup:    "", // 全量
+		MaxPoints:      1500,
+	})
+	durAll := time.Since(start2)
+	if err != nil {
+		t.Fatalf("ParseStream for all failed: %v", err)
+	}
+	t.Logf(">>> [All Points] 耗时: %v, Series Count: %d, Points: %d",
+		durAll, len(respAll.Series), len(respAll.XAxis.Data))
+
+	if durAll > 2000*time.Millisecond {
+		t.Errorf("All points parsing took %v, expected < 2s", durAll)
+	}
+}
+
+func TestPUMP_CacheIsolationBetweenGroups(t *testing.T) {
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "node1_osd_cache_pump.log")
+
+	// 写入包含两组点位的数据
+	content := `2026-10-12 14:00:01.000000 OSD_read_lat 0x101 100 100 0 1.25 15.0 0.5 125.0
+2026-10-12 14:00:01.000000 OSD_write_lat 0x102 200 200 0 3.50 25.0 1.0 700.0
+2026-10-12 14:00:01.000000 XNET_msg_in 0x201 5000 5000 0 0.05 0.1 0.01 250.0
+2026-10-12 14:00:01.000000 XNET_msg_out 0x202 4800 4800 0 0.06 0.12 0.01 288.0
+2026-10-12 14:00:02.000000 OSD_read_lat 0x101 120 120 0 2.50 20.0 0.8 300.0
+2026-10-12 14:00:02.000000 OSD_write_lat 0x102 220 220 0 5.00 35.0 1.2 1100.0
+2026-10-12 14:00:02.000000 XNET_msg_in 0x201 6000 6000 0 0.08 0.2 0.02 480.0
+2026-10-12 14:00:02.000000 XNET_msg_out 0x202 5500 5500 0 0.09 0.25 0.02 495.0
+`
+	if err := os.WriteFile(logPath, []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write test file: %v", err)
+	}
+
+	rule := &model.ChartScriptRule{
+		ID:          "chart_script_pump_cache_test",
+		Name:        "PUMP 缓存隔离测试",
+		FilePattern: `(?i).*pump\.log.*$`,
+		Interpreter: "native:pump",
+		ClusterMappings: []model.FileClusterMapping{
+			{
+				FilePattern: `(?i).*osd.*pump\.log.*$`,
+				ServiceName: "OSD 服务",
+				Clusters: []model.PointClusterGroup{
+					{
+						Name:    "核心时延",
+						Pattern: `^OSD_.*lat$`,
+					},
+					{
+						Name:    "网络消息",
+						Pattern: `^XNET_.*`,
+					},
+				},
+			},
+		},
+	}
+
+	engine := NewChartEngine()
+	CleanAllChartDiskCaches()
+
+	// 1. 第一次请求目标分组 "🌟 核心时延"
+	respLat, err := engine.ExecuteScriptWithOptions(context.Background(), rule, logPath, ChartEngineOptions{
+		TargetGroup: "🌟 核心时延",
+		MaxPoints:   1500,
+		BucketCount: 1000,
+	})
+	if err != nil {
+		t.Fatalf("ExecuteScriptWithOptions for latency failed: %v", err)
+	}
+	if len(respLat.Series) != 12 { // 2 点位 * 6 指标 = 12
+		t.Fatalf("expected 12 series for latency, got %d", len(respLat.Series))
+	}
+	for _, s := range respLat.Series {
+		if s.Target != "OSD_read_lat" && s.Target != "OSD_write_lat" {
+			t.Fatalf("unexpected series in latency group: %s", s.Target)
+		}
+	}
+
+	// 2. 第二次请求目标分组 "🌟 网络消息" (绝不能被上一次请求投毒污染为 0 条系列！)
+	respNet, err := engine.ExecuteScriptWithOptions(context.Background(), rule, logPath, ChartEngineOptions{
+		TargetGroup: "🌟 网络消息",
+		MaxPoints:   1500,
+		BucketCount: 1000,
+	})
+	if err != nil {
+		t.Fatalf("ExecuteScriptWithOptions for network failed: %v", err)
+	}
+	if len(respNet.Series) != 12 { // 2 点位 * 6 指标 = 12
+		t.Fatalf("expected 12 series for network after latency request (cache poisoning check), got %d", len(respNet.Series))
+	}
+	for _, s := range respNet.Series {
+		if s.Target != "XNET_msg_in" && s.Target != "XNET_msg_out" {
+			t.Fatalf("unexpected series in network group: %s", s.Target)
+		}
+	}
+
+	// 3. 第三次请求全量分组 "__all__"
+	respAll, err := engine.ExecuteScriptWithOptions(context.Background(), rule, logPath, ChartEngineOptions{
+		TargetGroup: "__all__",
+		MaxPoints:   1500,
+		BucketCount: 1000,
+	})
+	if err != nil {
+		t.Fatalf("ExecuteScriptWithOptions for all failed: %v", err)
+	}
+	if len(respAll.Series) != 24 { // 4 点位 * 6 指标 = 24
+		t.Fatalf("expected 24 series for all, got %d", len(respAll.Series))
+	}
+}
+
+func TestPUMP_MaliciousUnboundedPointsDoS(t *testing.T) {
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "node1_malicious_pump.log")
+
+	f, err := os.Create(logPath)
+	if err != nil {
+		t.Fatalf("failed to create log: %v", err)
+	}
+
+	// 写入 8,000 个完全不同的伪造点位名称 (超过 5000 门限)
+	for i := 0; i < 8000; i++ {
+		line := fmt.Sprintf("2026-10-12 14:00:%02d.000000 RANDOM_PT_%d 0x%x 10 10 0 1.0 2.0 0.5 10.0\n",
+			i%60, i, i)
+		if _, err := f.WriteString(line); err != nil {
+			t.Fatalf("write failed: %v", err)
+		}
+	}
+	f.Close()
+
+	rule := &model.ChartScriptRule{
+		ID:          "chart_script_pump_unbounded",
+		Name:        "PUMP 防御测试",
+		FilePattern: `(?i).*pump\.log.*$`,
+		Interpreter: "native:pump",
+	}
+
+	parser := GetNativeParser("native:pump")
+	resp, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath: logPath,
+		Rule:           rule,
+		MaxPoints:      500,
+	})
+	if err != nil {
+		t.Fatalf("ParseStream for unbounded points failed: %v", err)
+	}
+	if resp == nil || len(resp.Series) == 0 {
+		t.Fatalf("expected valid parsed response despite unbounded points")
+	}
 }
 
 

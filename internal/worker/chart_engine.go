@@ -334,7 +334,9 @@ func (e *ChartEngine) ExecuteScriptWithOptions(
 				}
 			}
 			// 将全量预降采样/多维热力图数据持久化至全维度缓存与内存缓存，供后续任意分组与维度 0ms 瞬间秒开！
-			if opts.CoreDrilldown == "" {
+			// 严格安全守卫：仅当确实以全量维度 (pGroup == "__all__" || pGroup == "") 解析完成时，才允许写入全量缓存 fullCacheKey
+			isFullData := (pGroup == "__all__" || pGroup == "")
+			if opts.CoreDrilldown == "" && isFullData {
 				fullOpts := opts
 				fullOpts.TargetGroup = "__all__"
 				fullOpts.MetricDimension = ""

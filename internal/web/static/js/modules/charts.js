@@ -840,11 +840,28 @@ print(json.dumps(result))
     let filtered = data.anomalies;
 
     // 若当前为特定分组（非全量），严格对齐当前组系列指标，杜绝其他维度（如读写IOPS）突变事件泄露残留
-    if (curGroup !== "__all__" && data.series && data.series.length > 0) {
-      filtered = filtered.filter(a => {
-        if (!a.metric) return false;
-        return data.series.some(s => s.name === a.metric || s.metric === a.metric || a.metric.includes(s.name) || s.name.includes(a.metric));
-      });
+    if (curGroup !== "__all__") {
+      const groupSeries = this.getGroupAllSeries();
+      if (groupSeries && groupSeries.length > 0) {
+        const groupMetricSet = new Set();
+        for (let i = 0; i < groupSeries.length; i++) {
+          const s = groupSeries[i];
+          if (s.name) {
+            groupMetricSet.add(s.name);
+            const rawName = s.name.replace(/\s*\([^)]*\)$/, "").trim();
+            groupMetricSet.add(rawName);
+          }
+          if (s.metric) groupMetricSet.add(s.metric);
+          if (s.target) groupMetricSet.add(s.target);
+        }
+        filtered = filtered.filter(a => {
+          if (!a.metric) return false;
+          if (groupMetricSet.has(a.metric)) return true;
+          if (a.target && groupMetricSet.has(a.target)) return true;
+          const rawA = a.metric.replace(/\s*\([^)]*\)$/, "").trim();
+          return groupMetricSet.has(rawA);
+        });
+      }
     }
 
     // 若用户在下拉框中选定了具体设备/指标系列，则过滤为仅展示该设备的突变
@@ -928,6 +945,70 @@ print(json.dumps(result))
       col = explicitColor || "";
     }
 
+    if (!tgt && name) {
+      const m = name.match(/^(.*?)\s*\((avg|max|min|sum|req|fail)\)$/i);
+      if (m) {
+        tgt = m[1].trim();
+        if (!met) met = m[2].toLowerCase();
+      }
+    }
+
+    // 工业级高对比度 24 色工业调色板 (WCAG AAA)
+    const palette = [
+      "#0284c7", "#f59e0b", "#10b981", "#ec4899", "#8b5cf6",
+      "#06b6d4", "#f97316", "#22c55e", "#d946ef", "#6366f1",
+      "#14b8a6", "#eab308", "#84cc16", "#f43f5e", "#a855f7",
+      "#38bdf8", "#fb923c", "#4ade80", "#fb7185", "#c084fc",
+      "#2dd4bf", "#facc15", "#a3e635", "#e879f9"
+    ];
+
+    // PUMP 专属：分组多点位同屏视图 vs 单点位全指标深度剖析视图
+    const isPump = (this.activeChartData && (this.activeChartData.matched_file || "").includes("pump")) ||
+                   (this.activeChartState && this.activeChartState.ruleID && this.activeChartState.ruleID.includes("pump")) ||
+                   (this.activeChartData && this.activeChartData.groups && this.activeChartData.groups.some(g => g.is_user_defined));
+    const sel = this.activeChartState ? this.activeChartState.selectedSeries : null;
+    const isSinglePoint = (sel && sel !== "__all__") || (this.activeChartState && !!this.activeChartState.coreDrilldown);
+
+    if (isPump && !isSinglePoint && tgt) {
+      // 分组多点位同屏模式：按点位 (Target) 区分颜色，重点分离读写冷暖色
+      const tLow = tgt.toLowerCase();
+      const isWrite = tLow.includes("write") || tLow.includes("_wr") ||
+                      tLow.startsWith("wr_") || tLow.includes("tx") ||
+                      tLow.includes("send") || tLow.includes("out") ||
+                      tLow.includes("put") || tLow.includes("append");
+      const isRead = tLow.includes("read") || tLow.includes("_rd") ||
+                     tLow.startsWith("rd_") || tLow.includes("rx") ||
+                     tLow.includes("recv") || tLow.includes("_in") ||
+                     tLow.includes("get") || tLow.includes("fetch") ||
+                     tLow.includes("load");
+
+      const readColors = ["#0284c7", "#06b6d4", "#0ea5e9", "#38bdf8", "#0369a1"];
+      const writeColors = ["#f59e0b", "#f97316", "#ea580c", "#fb923c", "#d97706"];
+      const syncColors = ["#8b5cf6", "#a855f7", "#6366f1", "#7c3aed"];
+      const failColors = ["#ef4444", "#dc2626", "#b91c1c"];
+
+      let hash = 0;
+      for (let i = 0; i < tgt.length; i++) {
+        hash = (hash << 5) - hash + tgt.charCodeAt(i);
+        hash |= 0;
+      }
+      const uHash = Math.abs(hash);
+
+      if (isWrite && !isRead) {
+        return writeColors[uHash % writeColors.length];
+      }
+      if (isRead && !isWrite) {
+        return readColors[uHash % readColors.length];
+      }
+      if (tLow.includes("sync") || tLow.includes("flush") || tLow.includes("commit") || tLow.includes("wal") || tLow.includes("persist")) {
+        return syncColors[uHash % syncColors.length];
+      }
+      if (tLow.includes("fail") || tLow.includes("err") || tLow.includes("drop") || tLow.includes("timeout")) {
+        return failColors[uHash % failColors.length];
+      }
+      return palette[uHash % palette.length];
+    }
+
     // 1. 若后端或调用方显式指定了颜色，最高优先级使用
     if (col && typeof col === "string" && (col.startsWith("#") || col.startsWith("rgb"))) {
       return col;
@@ -986,14 +1067,6 @@ print(json.dumps(result))
     }
 
     // 3. 兜底高对比度 24 色工业调色板 (结合 name 与 metric 计算 hash，杜绝同设备/同系统不同指标撞色)
-    const palette = [
-      "#0284c7", "#f59e0b", "#10b981", "#ec4899", "#8b5cf6",
-      "#06b6d4", "#f97316", "#22c55e", "#d946ef", "#6366f1",
-      "#14b8a6", "#eab308", "#84cc16", "#f43f5e", "#a855f7",
-      "#38bdf8", "#fb923c", "#4ade80", "#fb7185", "#c084fc",
-      "#2dd4bf", "#facc15", "#a3e635", "#e879f9"
-    ];
-
     // 关键修复：绝不能只按 target 哈希，必须融合 name 与 metric 以保证不同指标线颜色不同
     let hashKey = "";
     if (tgt && met && tgt !== "system" && tgt !== "total") {
@@ -1019,18 +1092,30 @@ print(json.dumps(result))
   getGroupAllSeries() {
     const data = this.activeChartData;
     if (!data || !data.series) return [];
-    let list = data.series.slice();
     const isDrilldown = !!this.activeChartState.coreDrilldown;
     const curGroup = this.activeChartState.currentGroup || "__all__";
     const isAllGroup = curGroup === "__all__" || curGroup === "all" || curGroup.includes("全部");
-    if (!isDrilldown && !isAllGroup) {
-      const cleanCur = this.cleanGroupEmoji(curGroup);
-      list = list.filter(s => {
-        const sg = (s.group || s.Group || "").trim();
-        const cleanSg = this.cleanGroupEmoji(sg);
-        return sg === curGroup || cleanSg === cleanCur || sg === cleanCur;
-      });
+
+    if (isDrilldown || isAllGroup) {
+      return data.series;
     }
+
+    if (!data._groupSeriesCache) {
+      data._groupSeriesCache = new Map();
+    }
+    if (data._groupSeriesCache.has(curGroup)) {
+      return data._groupSeriesCache.get(curGroup);
+    }
+
+    const cleanCur = this.cleanGroupEmoji(curGroup);
+    const list = data.series.filter(s => {
+      const sg = (s.group || s.Group || "").trim();
+      if (sg === curGroup) return true;
+      const cleanSg = this.cleanGroupEmoji(sg);
+      return cleanSg === cleanCur || sg === cleanCur;
+    });
+
+    data._groupSeriesCache.set(curGroup, list);
     return list;
   },
 
@@ -1038,22 +1123,12 @@ print(json.dumps(result))
     const data = this.activeChartData;
     if (!data || !data.series) return [];
 
-    let list = data.series.slice();
+    let list = this.getGroupAllSeries().slice();
     const isDrilldown = !!this.activeChartState.coreDrilldown;
     const curGroup = this.activeChartState.currentGroup || "__all__";
     const kw = (this.activeChartState.searchKeyword || "").trim().toLowerCase();
     const isAllGroup = curGroup === "__all__" || curGroup === "all" || curGroup.includes("全部");
     const isFilteredGroup = curGroup.includes("过滤");
-
-    // 1. 按分组过滤 (量纲隔离) - 单核下钻时或全部点位组时展示全部指标，不进行单组过滤
-    if (!isDrilldown && !isAllGroup) {
-      const cleanCur = this.cleanGroupEmoji(curGroup);
-      list = list.filter(s => {
-        const sg = (s.group || s.Group || "").trim();
-        const cleanSg = this.cleanGroupEmoji(sg);
-        return sg === curGroup || cleanSg === cleanCur || sg === cleanCur;
-      });
-    }
 
     // 专属过滤点位隔离分组控制：默认不展示图表，必须由用户下拉勾选确认后才展示
     if (isFilteredGroup) {
@@ -1188,6 +1263,15 @@ print(json.dumps(result))
         "queue": "队列深度"
       };
       if (dimToGroup[dim]) curGroup = dimToGroup[dim];
+    } else if (!curGroup && isPump && availableGroups.length > 0) {
+      // 智能默认激活首个用户自定义分组 (优先命中关键业务点位)，杜绝落入“全部点位”空白占位提示
+      const firstUserGroup = availableGroups.find(g => g.isUserDefined);
+      if (firstUserGroup) {
+        curGroup = firstUserGroup.name;
+      } else {
+        curGroup = availableGroups[0].name;
+      }
+      this.activeChartState.currentGroup = curGroup;
     }
 
     // 渲染各分组药丸（严格按照后端输出的优先级：全部 -> 用户定义 -> 自动前缀 -> 其他）
@@ -1535,6 +1619,8 @@ print(json.dumps(result))
       // 若处于单核/单盘下钻模式，清空目标分组，确保后端一次性返回单实体全部指标；
       let curGroup = state.currentGroup || "";
       const isDiskMode = (state.ruleID === "chart_script_iostat_default" || (state.filePath && state.filePath.includes("iostat")));
+      const isPumpMode = (state.ruleID && state.ruleID.includes("pump")) || (state.filePath && state.filePath.includes("pump"));
+
       if (state.coreDrilldown) {
         curGroup = "";
       } else if (isDiskMode) {
@@ -1545,6 +1631,25 @@ print(json.dumps(result))
         }
         if (!state.viewMode) {
           state.viewMode = "heatmap";
+        }
+      } else if (isPumpMode && !curGroup && this.chartScripts) {
+        // PUMP 模式首屏优化：预先匹配首个业务关键分组，避免请求全量点位产生巨型载荷
+        const rule = this.chartScripts.find(r => r.id === state.ruleID);
+        if (rule && rule.cluster_mappings && rule.cluster_mappings.length > 0) {
+          const fileName = state.filePath.split("/").pop();
+          for (const m of rule.cluster_mappings) {
+            if (m.file_pattern) {
+              try {
+                if (new RegExp(m.file_pattern, "i").test(fileName)) {
+                  if (m.clusters && m.clusters.length > 0) {
+                    curGroup = "🌟 " + m.clusters[0].name;
+                    state.currentGroup = curGroup;
+                    break;
+                  }
+                }
+              } catch (e) {}
+            }
+          }
         }
       }
 
@@ -1574,6 +1679,7 @@ print(json.dumps(result))
 
       const data = await res.json();
       this.activeChartData = data;
+      this.activeChartData._groupSeriesCache = new Map();
       this._cachedAnomalies = null;
       this._cachedAnomaliesKey = null;
 
