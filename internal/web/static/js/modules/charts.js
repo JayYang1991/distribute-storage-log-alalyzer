@@ -3906,6 +3906,10 @@ print(json.dumps(result))
     const bubble = document.getElementById("chart-tooltip-bubble");
     if (!bubble) return;
 
+    const isPump = !!((data.matched_file && data.matched_file.includes("pump")) ||
+                      (this.activeChartState.ruleID && this.activeChartState.ruleID.includes("pump")) ||
+                      (data.groups && data.groups.some(g => g.is_user_defined || g.IsUserDefined)));
+
     const rawTime = data.x_axis.data[idx];
     const tInfo = this.formatChartXAxisTime(rawTime);
     const timeStr = (tInfo && tInfo.full) ? tInfo.full : (rawTime || "");

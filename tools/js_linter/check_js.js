@@ -49,14 +49,21 @@ function checkSyntax(filePath) {
   }
 }
 
-// 扫描可疑的裸变量使用 (如直接在 if (xyz) 或赋值中读取未在该函数内或白名单中的变量)
+// 扫描可疑的裸变量使用 (如直接在 if (xyz) 或复合条件 if (!a && b) 中读取未在该作用域内或白名单中的变量)
 function scanUndeclaredPatterns(filePath) {
   const code = fs.readFileSync(filePath, 'utf8');
   const lines = code.split('\n');
   const warnings = [];
 
-  // 匹配类似 "if (varName)" 或 "if (!varName)" 的裸变量条件判断
-  const bareIfRegex = /if\s*\(\s*!?([a-zA-Z_$][a-zA-Z0-9_$]*)\s*\)/g;
+  const JS_KEYWORDS = new Set([
+    'if', 'else', 'while', 'for', 'switch', 'case', 'break', 'continue', 'return',
+    'try', 'catch', 'finally', 'throw', 'typeof', 'instanceof', 'new', 'delete',
+    'void', 'in', 'of', 'var', 'let', 'const', 'function', 'class', 'import', 'export',
+    'default', 'yield', 'await', 'async'
+  ]);
+
+  // 匹配类似 "if (varName)", "if (!varName)", 以及复合条件 "if (!a && b && ...)" 中的裸变量判断
+  const bareCondRegex = /(?:&&|\|\||\()\s*!*([a-zA-Z_$][a-zA-Z0-9_$]*)\s*(?=[)&|])/g;
 
   lines.forEach((lineText, lineIdx) => {
     // 忽略注释行
@@ -65,19 +72,33 @@ function scanUndeclaredPatterns(filePath) {
       return;
     }
 
+    if (!/\b(if|while)\s*\(/.test(lineText)) {
+      return;
+    }
+
+    // 剔除字符串与模板字面量，避免将字符串内的 "(r_await)" 等误识为条件变量
+    const codeOnly = lineText
+      .replace(/"(?:[^"\\]|\\.)*"/g, '""')
+      .replace(/'(?:[^'\\]|\\.)*'/g, "''")
+      .replace(/`([^`\\]|\\.)*`/g, '""');
+
+    // 仅提取 if (...) 或 while (...) 条件括号内部的表达式
+    const condMatch = /\b(?:if|while)\s*\((.+?)\)(?:\s*\{|\s+[^{]|$)/.exec(codeOnly);
+    if (!condMatch) {
+      return;
+    }
+    const condExpr = '(' + condMatch[1] + ')';
+
     let match;
-    while ((match = bareIfRegex.exec(lineText)) !== null) {
+    while ((match = bareCondRegex.exec(condExpr)) !== null) {
       const varName = match[1];
-      if (GLOBAL_WHITELIST.has(varName)) continue;
+      if (GLOBAL_WHITELIST.has(varName) || JS_KEYWORDS.has(varName)) continue;
 
       // 向上回溯当前作用域内是否存在 const / let / var / function / 参数定义
-      // 检查当前行及向上 100 行内是否有 "const varName", "let varName", "var varName", "varName ="
       let declared = false;
       const startLine = Math.max(0, lineIdx - 300);
-      // 必须从上一行 (lineIdx - 1) 开始回溯，排除当前语句行自身
       for (let j = lineIdx - 1; j >= startLine; j--) {
         const prev = lines[j];
-        // 匹配明确声明: const/let/var x, x =, 普通函数定义形参, 或箭头函数形参 (x) => / x =>
         const isDecl = new RegExp(`\\b(const|let|var|function|class)\\s+([a-zA-Z0-9_$,\\s{}]*\\b)?${varName}\\b|\\b${varName}\\s*[:=]`).test(prev) ||
                        (/\b(function|\w+)\s*\([^)]*\)\s*\{?/.test(prev) && new RegExp(`\\b${varName}\\b`).test(prev)) ||
                        new RegExp(`\\([a-zA-Z0-9_$,\\s]*\\b${varName}\\b[a-zA-Z0-9_$,\\s]*\\)\\s*=>`).test(prev) ||
