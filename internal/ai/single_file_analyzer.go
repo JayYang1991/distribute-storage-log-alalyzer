@@ -544,7 +544,30 @@ func RenderSingleFilePrompt(
 	if len(events) == 0 {
 		sb.WriteString("*(经误报白名单过滤后，该单文件中未检出任何高危真实异常日志。该组件运行健康稳定)*\n\n")
 	} else {
-		for i, ev := range events {
+		// 智能精炼与优先采样机制：若事件数超过 40 类，优先保留确诊故障、突发雪崩与首发涌现，避免上下文与输出 Token 被长列表耗尽
+		selectedEvents := events
+		if len(events) > 40 {
+			var priorityEvents []SingleFileEvent
+			var normalEvents []SingleFileEvent
+			for _, ev := range events {
+				if ev.IsKnownFault || ev.AnomalyType == "SURGE" || ev.AnomalyType == "EMERGING" {
+					priorityEvents = append(priorityEvents, ev)
+				} else {
+					normalEvents = append(normalEvents, ev)
+				}
+			}
+			selectedEvents = append(selectedEvents, priorityEvents...)
+			remainQuota := 40 - len(selectedEvents)
+			if remainQuota > 0 && len(normalEvents) > 0 {
+				if remainQuota > len(normalEvents) {
+					remainQuota = len(normalEvents)
+				}
+				selectedEvents = append(selectedEvents, normalEvents[:remainQuota]...)
+			}
+			sb.WriteString(fmt.Sprintf("*(提示: 已智能优选前 %d 类最关键的核心异常事件注入上下文推演，全部 %d 类聚类事件可在界面事件表中下钻)*\n\n", len(selectedEvents), len(events)))
+		}
+
+		for i, ev := range selectedEvents {
 			timeStr := ev.Timestamp
 			if timeStr == "" {
 				timeStr = "时序点"
@@ -587,13 +610,15 @@ func RenderSingleFilePrompt(
 	}
 
 	sb.WriteString("### 五、专家任务要求与输出格式规范\n")
-	sb.WriteString("请严格按照以下章节输出结构化 Markdown 报告：\n\n")
+	sb.WriteString("请严格按照以下三大核心章节输出结构化 Markdown 报告（必须保证三大核心章节完整交付，严禁章节截断）：\n\n")
 	sb.WriteString("#### 1. 【单组件时序状态恶化推演】\n")
-	sb.WriteString("清晰推演该组件从初期预警 (WARN) 到恶化报错 (ERROR/CRITICAL) 的内部状态转移轨迹，指出最关键的时序突变转折点，并标明行号引用 [出处: L...]。\n\n")
+	sb.WriteString("清晰推演该组件从初期预警 (WARN) 到恶化报错 (ERROR/CRITICAL) 的内部状态转移轨迹。\n")
+	sb.WriteString("- 提炼 3~5 个最具代表性的核心时序突变转折点（以紧凑列表形式清晰呈现，严禁绘制无节制的空洞超长大表格耗尽输出长度导致后续章节截断）。\n")
+	sb.WriteString("- 必须指出关键异常在日志中的行号引用 [出处: L...]。\n\n")
 	sb.WriteString("#### 2. 【根本原因深入剖析 (RCA)】\n")
-	sb.WriteString("明确指出最底层的物理或逻辑根因（如磁盘I/O夯死、多数派复制断开、Socket连接超时、死锁等），并结合领域术语与确凿已知故障剖析机理。\n\n")
+	sb.WriteString("明确指出最底层的物理或逻辑根因（如磁盘I/O夯死、多数派复制断开、Socket连接超时、死锁等），并结合领域术语与确凿已知故障深入剖析底层内核机理。\n\n")
 	sb.WriteString("#### 3. 【对分布式集群系统的波及风险评估】\n")
-	sb.WriteString("说明该单点组件的异常是否可能引发集群服务可用性下降、节点脑裂/失联、级联雪崩或性能反压扩散风险。\n\n")
+	sb.WriteString("说明该单点组件的异常是否可能引发集群服务可用性下降、节点脑裂/失联、级联雪崩或性能反压扩散风险，并给出处置建议。\n\n")
 
 	return sb.String()
 }
@@ -608,7 +633,8 @@ func RenderSingleFileSystemPrompt() string {
 	sb.WriteString("2. 优先采信已知故障：若事实中包含规则引擎已识别的确凿已知故障，必须将其作为因果溯源与根因定性的确定性基石，不得将原发故障误判为次生反压。\n")
 	sb.WriteString("3. 行号出处引用：在时序推演与根因分析中，凡涉及关键异常日志，必须严格标注其在文件中的真实行号范围，例如 [出处: L102-L105]。\n")
 	sb.WriteString("4. 突变特征敏感：重点剖析【💥 突发雪崩】、【🌱 首发涌现】等异常突变标签的时序转折点，阐明从诱因到恶化的内在转移机理。\n")
-	sb.WriteString("5. 防循环退化铁律：严禁在不同章节机械复制相同句子或段落；【根本原因深入剖析】必须从底层微观机理（如Socket断联、I/O夯死、线程死锁）展开，严禁机械复述【单组件时序状态恶化推演】的现象描述，严禁陷入相同内容或标题的重复死循环。\n\n")
+	sb.WriteString("5. 防循环退化铁律：严禁在不同章节机械复制相同句子或段落；【根本原因深入剖析】必须从底层微观机理（如Socket断联、I/O夯死、线程死锁）展开，严禁机械复述【单组件时序状态恶化推演】的现象描述，严禁陷入相同内容或标题的重复死循环。\n")
+	sb.WriteString("6. 章节完整交付铁律：必须完整交付全部三大章节（1. 时序状态恶化推演、2. 根本原因深入剖析 RCA、3. 集群波及风险评估）。严禁在第一章节铺陈冗长空洞的大表格而耗尽单次输出长度导致后文截断；时序转折点必须精炼紧凑，优先保障三大章节完整交付。\n\n")
 
 	sb.WriteString("【输出规范与结构约束】\n")
 	sb.WriteString("请严格按照以下章节输出纯净、高质量的结构化 Markdown 深度推演报告：\n")

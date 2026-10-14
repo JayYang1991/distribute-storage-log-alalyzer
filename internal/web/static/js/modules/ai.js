@@ -625,6 +625,10 @@
       document.getElementById("ai-cfg-enabled").checked = cfg.enabled !== false;
       document.getElementById("ai-cfg-provider").value = (cfg.provider && cfg.provider !== "mock") ? cfg.provider : "ollama";
       document.getElementById("ai-cfg-timeout").value = cfg.timeout_sec || 600;
+      const maxTokensEl = document.getElementById("ai-cfg-maxtokens");
+      if (maxTokensEl) {
+        maxTokensEl.value = cfg.max_tokens || 8192;
+      }
       document.getElementById("ai-cfg-auto-critical").checked = !!cfg.auto_analyze_critical;
 
       const urlInput = document.getElementById("ai-cfg-baseurl");
@@ -827,13 +831,17 @@
     const isSystemScope = this._currentAIScope === "system" && isAdmin;
     const postURL = isSystemScope ? "/api/ai/config/test?scope=system" : "/api/ai/config/test";
 
+    const maxTokensEl = document.getElementById("ai-cfg-maxtokens");
+    const maxTokens = maxTokensEl ? (parseInt(maxTokensEl.value, 10) || 8192) : 8192;
+
     try {
       const res = await this.api(postURL, "POST", {
         provider,
         base_url: baseURL,
         model,
         api_key: apiKey,
-        timeout_sec: timeoutSec
+        timeout_sec: timeoutSec,
+        max_tokens: maxTokens
       });
 
       const ret = await res.json();
@@ -911,6 +919,9 @@
     const timeoutSec = parseInt(document.getElementById("ai-cfg-timeout").value, 10) || 600;
     const autoCrit = document.getElementById("ai-cfg-auto-critical").checked;
 
+    const maxTokensEl = document.getElementById("ai-cfg-maxtokens");
+    const maxTokens = maxTokensEl ? (parseInt(maxTokensEl.value, 10) || 8192) : 8192;
+
     const isAdmin = this.currentUser && this.currentUser.role === "admin";
     const isSystemScope = this._currentAIScope === "system" && isAdmin;
 
@@ -942,6 +953,7 @@
         model,
         api_key: apiKey,
         timeout_sec: timeoutSec,
+        max_tokens: maxTokens,
         auto_analyze_critical: autoCrit
       });
       if (!res.ok) throw new Error(await res.text());

@@ -4484,11 +4484,16 @@
               <input type="number" class="form-control" id="ai-cfg-timeout" min="10" max="3600" value="600" placeholder="默认 600 秒 (10 分钟)，最大 3600 秒 (60 分钟)">
               <small style="color: var(--text-dim); font-size: 11px;">默认 600 秒 (10 分钟)，最大支持 3600 秒 (60 分钟)。针对大参数量或深度思考长文本模型 (如 DeepSeek-R1) 建议设置 900 秒以上；若使用中转网关 (如 OneAPI/NewAPI/Nginx)，请确保网关读超时亦同步调大以防中断。</small>
             </div>
-            <div class="form-group" id="ai-cfg-auto-critical-group" style="display: flex; align-items: center; margin-top: 24px;">
-              <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer;">
-                <input type="checkbox" id="ai-cfg-auto-critical"> 对致命故障自动执行后台分析
-              </label>
+            <div class="form-group">
+              <label class="form-label">单次最大输出 Token 上限 (Max Tokens)</label>
+              <input type="number" class="form-control" id="ai-cfg-maxtokens" min="1024" max="65536" step="1024" value="8192" placeholder="默认 8192，最大 65536">
+              <small style="color: var(--text-dim); font-size: 11px;">单次生成最大 Token 长度。针对 DeepSeek-R1 / Qwen 等包含深度思考推理链的模型，建议保持 8192 或提高至 16384，配合后台自动断点续写机制，彻底杜绝内容截断。</small>
             </div>
+          </div>
+          <div class="form-group" id="ai-cfg-auto-critical-group" style="display: flex; align-items: center; margin-top: 6px;">
+            <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer;">
+              <input type="checkbox" id="ai-cfg-auto-critical"> 对致命故障自动执行后台分析
+            </label>
           </div>
 
           <!-- 测试连接状态反馈卡片 -->

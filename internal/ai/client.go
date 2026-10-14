@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"strings"
@@ -83,7 +84,7 @@ func NewClient(cfg model.AIConfig) *Client {
 	}
 }
 
-// StreamChat 发起流式对话推理 (直接对接外部大模型，失败直接报错，不做任何兜底)
+// StreamChat 发起流式对话推理 (直接对接外部大模型，支持自动断点续写自愈机制，失败直接报错，不做任何兜底)
 func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResult, onChunk StreamCallback) error {
 	baseURL := strings.TrimSpace(c.cfg.BaseURL)
 	if baseURL == "" {
@@ -111,26 +112,101 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 		userPrompt = strings.TrimSpace(prompt)
 	}
 
+	maxTokens := c.cfg.MaxTokens
+	if maxTokens <= 0 {
+		maxTokens = 8192 // 默认提高到 8192，确保深度思考模型与结构化报告不被截断
+	}
+
+	messages := []map[string]string{
+		{"role": "system", "content": systemPrompt},
+		{"role": "user", "content": userPrompt},
+	}
+
+	maxContinuations := 2 // 最多自动断点续写 2 次 (累计可交付超 24k tokens)
+	var accumulatedOutput strings.Builder
+	detector := NewStreamLoopDetector()
+
+	for round := 0; round <= maxContinuations; round++ {
+		var roundOutput strings.Builder
+		wrappedOnChunk := func(chunk string) error {
+			roundOutput.WriteString(chunk)
+			accumulatedOutput.WriteString(chunk)
+			return onChunk(chunk)
+		}
+
+		finishReason, err := c.streamSingleRound(ctx, url, modelName, messages, maxTokens, detector, wrappedOnChunk)
+		if err != nil {
+			return err
+		}
+
+		// 若正常结束 (非由于 Token 长度限制 length 中断)，直接退出完成
+		if finishReason != "length" {
+			break
+		}
+
+		// 若命中 length 截断，且仍有续写配额
+		if round < maxContinuations {
+			log.Printf("[AI Client] 检测到大模型输出因达到 Token 长度限制截断 (finish_reason=length, round=%d)，正在自动发起断点续写...", round+1)
+			curText := accumulatedOutput.String()
+			runes := []rune(curText)
+			anchor := curText
+			if len(runes) > 120 {
+				anchor = string(runes[len(runes)-120:])
+			}
+
+			// 更新 messages 会话历史，注入已有回答与断点续写指令
+			messages = append(messages, map[string]string{
+				"role":    "assistant",
+				"content": roundOutput.String(),
+			})
+			messages = append(messages, map[string]string{
+				"role": "user",
+				"content": fmt.Sprintf(
+					"【系统指令：断点自动续写】\n你的上一轮回答由于达到了单次输出 Token 长度限制，在以下内容末尾处被物理截断：\n```\n%s\n```\n请你紧承被截断处，绝对不要重复已有内容或章节标题，直接输出后续未完成的内容直至整篇报告完整结束！",
+					anchor,
+				),
+			})
+		} else {
+			// 达到最大续写次数限制
+			log.Printf("[AI Client] 大模型推演已达到系统最大续写次数 (%d 次)，停止继续追加", maxContinuations)
+			_ = onChunk("\n\n> ⚠️ **[输出长度上限提示]** 当前单文件 AI 深度推演已完成多轮断点续写并达到最大输出上限。您可以在系统【AI 设置】中调大 MaxTokens 参数后重新分析。")
+		}
+	}
+
+	return nil
+}
+
+// streamSingleRound 执行单轮流式请求并捕获 finish_reason 状态
+func (c *Client) streamSingleRound(
+	ctx context.Context,
+	url string,
+	modelName string,
+	messages []map[string]string,
+	maxTokens int,
+	detector *StreamLoopDetector,
+	onChunk StreamCallback,
+) (string, error) {
 	payload := map[string]interface{}{
-		"model": modelName,
-		"messages": []map[string]string{
-			{"role": "system", "content": systemPrompt},
-			{"role": "user", "content": userPrompt},
-		},
+		"model":             modelName,
+		"messages":          messages,
 		"stream":            true,
 		"temperature":       0.2, // 保持高度确定性与严谨性
 		"frequency_penalty": 0.3, // 频率惩罚，抑制高频重复 Token
 		"presence_penalty":  0.3, // 存在惩罚，鼓励模型转向新的词汇与深度机理
+		"max_tokens":        maxTokens,
+	}
+	if strings.Contains(strings.ToLower(modelName), "o1") || strings.Contains(strings.ToLower(modelName), "o3") {
+		payload["max_completion_tokens"] = maxTokens
 	}
 
 	bodyData, err := json.Marshal(payload)
 	if err != nil {
-		return fmt.Errorf("marshal request failed: %w", err)
+		return "", fmt.Errorf("marshal request failed: %w", err)
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(bodyData))
 	if err != nil {
-		return fmt.Errorf("create request failed: %w", err)
+		return "", fmt.Errorf("create request failed: %w", err)
 	}
 
 	req.Header.Set("Content-Type", "application/json")
@@ -141,20 +217,20 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return formatLLMNetworkError(err, c.getTimeoutSec(), 0)
+		return "", formatLLMNetworkError(err, c.getTimeoutSec(), 0)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(resp.Body)
-		return formatHTTPStatusError(resp.StatusCode, body, modelName)
+		return "", formatHTTPStatusError(resp.StatusCode, body, modelName)
 	}
 
 	// 读取 SSE 数据流
 	reader := bufio.NewReader(resp.Body)
 	receivedChunks := 0
 	var rawBuffer strings.Builder
-	detector := NewStreamLoopDetector()
+	finishReason := ""
 
 	// deliverChunk 包装 onChunk 并由 StreamLoopDetector 监控大模型自回归退化死循环
 	deliverChunk := func(chunk string) error {
@@ -177,7 +253,7 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 	for {
 		select {
 		case <-ctx.Done():
-			return formatLLMNetworkError(ctx.Err(), c.getTimeoutSec(), receivedChunks)
+			return "", formatLLMNetworkError(ctx.Err(), c.getTimeoutSec(), receivedChunks)
 		default:
 		}
 
@@ -189,7 +265,7 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 				}
 				break
 			}
-			return formatLLMNetworkError(err, c.getTimeoutSec(), receivedChunks)
+			return "", formatLLMNetworkError(err, c.getTimeoutSec(), receivedChunks)
 		}
 
 		// 仅在尚未接收到任何有效流式块时缓冲原始文本，用于后续非流式兜底；一旦流式启动则跳过内存累积
@@ -231,10 +307,12 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 						ReasoningContent string `json:"reasoning_content"`
 						Reasoning        string `json:"reasoning"`
 					} `json:"message"`
-					Text string `json:"text"`
+					Text         string `json:"text"`
+					FinishReason string `json:"finish_reason"`
 				} `json:"choices"`
-				Response string `json:"response"` // Ollama 原生 generate 字段
-				Message  *struct {
+				Response   string `json:"response"` // Ollama 原生 generate 字段
+				DoneReason string `json:"done_reason"`
+				Message    *struct {
 					Content          string `json:"content"`
 					ReasoningContent string `json:"reasoning_content"`
 					Reasoning        string `json:"reasoning"`
@@ -259,18 +337,24 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 						PromptCacheHitTokens: sseResp.Usage.PromptCacheHitTokens,
 					})
 				}
+				if sseResp.DoneReason != "" {
+					finishReason = sseResp.DoneReason
+				}
 				if sseResp.Error != nil && sseResp.Error.Message != "" {
 					errMsg := sseResp.Error.Message
 					if strings.Contains(errMsg, "Client.Timeout") ||
 						strings.Contains(errMsg, "deadline exceeded") ||
 						strings.Contains(errMsg, "Stream error") ||
 						strings.Contains(errMsg, "context canceled") {
-						return formatLLMNetworkError(fmt.Errorf("%s", errMsg), c.getTimeoutSec(), receivedChunks)
+						return "", formatLLMNetworkError(fmt.Errorf("%s", errMsg), c.getTimeoutSec(), receivedChunks)
 					}
-					return fmt.Errorf("外部大模型接口返回错误: %s", errMsg)
+					return "", fmt.Errorf("外部大模型接口返回错误: %s", errMsg)
 				}
 				if len(sseResp.Choices) > 0 {
 					c0 := sseResp.Choices[0]
+					if c0.FinishReason != "" {
+						finishReason = c0.FinishReason
+					}
 					// 1. 深度思考推理字段 (Reasoning Content)
 					reasoning := c0.Delta.ReasoningContent
 					if reasoning == "" {
@@ -285,9 +369,9 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 					if reasoning != "" {
 						if err := deliverChunk(reasoning); err != nil {
 							if err == io.EOF {
-								return nil // 熔断保护正常退出
+								return "loop", nil // 熔断保护正常退出
 							}
-							return err
+							return "", err
 						}
 					}
 
@@ -305,17 +389,17 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 					if content != "" {
 						if err := deliverChunk(content); err != nil {
 							if err == io.EOF {
-								return nil // 熔断保护正常退出
+								return "loop", nil // 熔断保护正常退出
 							}
-							return err
+							return "", err
 						}
 					}
 				} else if sseResp.Response != "" {
 					if err := deliverChunk(sseResp.Response); err != nil {
 						if err == io.EOF {
-							return nil
+							return "loop", nil
 						}
-						return err
+						return "", err
 					}
 				} else if sseResp.Message != nil {
 					reasoning := sseResp.Message.ReasoningContent
@@ -325,17 +409,17 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 					if reasoning != "" {
 						if err := deliverChunk(reasoning); err != nil {
 							if err == io.EOF {
-								return nil
+								return "loop", nil
 							}
-							return err
+							return "", err
 						}
 					}
 					if sseResp.Message.Content != "" {
 						if err := deliverChunk(sseResp.Message.Content); err != nil {
 							if err == io.EOF {
-								return nil
+								return "loop", nil
 							}
-							return err
+							return "", err
 						}
 					}
 				}
@@ -354,16 +438,18 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 						ReasoningContent string `json:"reasoning_content"`
 						Reasoning        string `json:"reasoning"`
 					} `json:"message"`
-					Text string `json:"text"`
+					Text         string `json:"text"`
+					FinishReason string `json:"finish_reason"`
 				} `json:"choices"`
-				Response string `json:"response"`
-				Usage    *struct {
+				Response   string `json:"response"`
+				DoneReason string `json:"done_reason"`
+				Usage      *struct {
 					PromptTokens         int `json:"prompt_tokens"`
 					CompletionTokens     int `json:"completion_tokens"`
 					TotalTokens          int `json:"total_tokens"`
 					PromptCacheHitTokens int `json:"prompt_cache_hit_tokens"`
 				} `json:"usage"`
-				Error    *struct {
+				Error *struct {
 					Message string `json:"message"`
 				} `json:"error"`
 			}
@@ -376,18 +462,25 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 						PromptCacheHitTokens: nonStreamResp.Usage.PromptCacheHitTokens,
 					})
 				}
+				if nonStreamResp.DoneReason != "" {
+					finishReason = nonStreamResp.DoneReason
+				}
 				if nonStreamResp.Error != nil && nonStreamResp.Error.Message != "" {
 					errMsg := nonStreamResp.Error.Message
 					if strings.Contains(errMsg, "Client.Timeout") ||
 						strings.Contains(errMsg, "deadline exceeded") ||
 						strings.Contains(errMsg, "Stream error") ||
 						strings.Contains(errMsg, "context canceled") {
-						return formatLLMNetworkError(fmt.Errorf("%s", errMsg), c.getTimeoutSec(), receivedChunks)
+						return "", formatLLMNetworkError(fmt.Errorf("%s", errMsg), c.getTimeoutSec(), receivedChunks)
 					}
-					return fmt.Errorf("外部大模型接口返回错误: %s", errMsg)
+					return "", fmt.Errorf("外部大模型接口返回错误: %s", errMsg)
 				}
 				if len(nonStreamResp.Choices) > 0 {
-					msg := nonStreamResp.Choices[0].Message
+					c0 := nonStreamResp.Choices[0]
+					if c0.FinishReason != "" {
+						finishReason = c0.FinishReason
+					}
+					msg := c0.Message
 					fullText := msg.ReasoningContent
 					if fullText == "" {
 						fullText = msg.Reasoning
@@ -397,19 +490,19 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 					}
 					cText := msg.Content
 					if cText == "" {
-						cText = nonStreamResp.Choices[0].Text
+						cText = c0.Text
 					}
 					fullText += cText
 					if strings.TrimSpace(fullText) != "" {
 						receivedChunks++
 						if err := onChunk(fullText); err != nil {
-							return err
+							return "", err
 						}
 					}
 				} else if nonStreamResp.Response != "" {
 					receivedChunks++
 					if err := onChunk(nonStreamResp.Response); err != nil {
-						return err
+						return "", err
 					}
 				}
 			}
@@ -417,10 +510,10 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 	}
 
 	if receivedChunks == 0 {
-		return fmt.Errorf("外部大模型接口响应成功 (HTTP 200)，但返回内容全文为空 (未收到有效数据流或字段未匹配)。请检查大模型提示词敏感度、模型上下文限制或输出字段格式")
+		return "", fmt.Errorf("外部大模型接口响应成功 (HTTP 200)，但返回内容全文为空 (未收到有效数据流或字段未匹配)。请检查大模型提示词敏感度、模型上下文限制或输出字段格式")
 	}
 
-	return nil
+	return finishReason, nil
 }
 
 func (c *Client) getTimeoutSec() int {

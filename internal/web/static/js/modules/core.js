@@ -1009,6 +1009,42 @@ const app = {
       return id;
     });
 
+    // 1.5 抽取并解析标准 Markdown 表格
+    const tables = [];
+    text = text.replace(/((?:^[ \t]*\|[^\n]+\|[ \t]*\r?\n)+(?:^[ \t]*\|[^\n]+\|[ \t]*))/gm, (match) => {
+      const rawLines = match.trim().split("\n").map(l => l.trim()).filter(l => l.startsWith("|"));
+      if (rawLines.length < 2) return match;
+      const sepLine = rawLines[1];
+      if (!/^\|(?:\s*:?-+:?\s*\|)+$/.test(sepLine)) {
+        return match;
+      }
+      const headers = rawLines[0].slice(1, -1).split("|").map(h => h.trim());
+      const bodyRows = rawLines.slice(2);
+
+      let tableHtml = '<div style="overflow-x:auto; margin:12px 0;"><table style="width:100%; border-collapse:collapse; font-size:12px; background:rgba(0,0,0,0.25); border:1px solid rgba(255,255,255,0.1); border-radius:4px;">';
+      tableHtml += '<thead><tr style="background:rgba(56,189,248,0.12); border-bottom:1px solid rgba(56,189,248,0.3);">';
+      headers.forEach(h => {
+        tableHtml += `<th style="padding:6px 10px; text-align:left; color:#38bdf8; font-weight:600; white-space:nowrap;">${this.escape(h)}</th>`;
+      });
+      tableHtml += '</tr></thead><tbody>';
+
+      bodyRows.forEach((r, idx) => {
+        const cells = r.slice(1, -1).split("|").map(c => c.trim());
+        const bg = idx % 2 === 1 ? 'background:rgba(255,255,255,0.02);' : '';
+        tableHtml += `<tr style="${bg} border-bottom:1px solid rgba(255,255,255,0.05);">`;
+        headers.forEach((_, cIdx) => {
+          const val = cells[cIdx] !== undefined ? cells[cIdx] : '';
+          tableHtml += `<td style="padding:6px 10px; color:#cbd5e1; line-height:1.5;">${this.escape(val)}</td>`;
+        });
+        tableHtml += '</tr>';
+      });
+
+      tableHtml += '</tbody></table></div>';
+      const tId = `__TABLE_BLOCK_${tables.length}__`;
+      tables.push(tableHtml);
+      return tId;
+    });
+
     let html = this.escape(text);
 
     // 2. 行内代码与粗体
@@ -1030,7 +1066,10 @@ const app = {
     html = html.replace(/\n\n/g, '<div style="height: 8px;"></div>');
     html = html.replace(/\n/g, '<br>');
 
-    // 7. 还原被保护的代码块
+    // 7. 还原被保护的代码块与表格
+    tables.forEach((tbl, idx) => {
+      html = html.replace(`__TABLE_BLOCK_${idx}__`, tbl);
+    });
     codeBlocks.forEach((block, idx) => {
       html = html.replace(`__CODE_BLOCK_${idx}__`, block);
     });
