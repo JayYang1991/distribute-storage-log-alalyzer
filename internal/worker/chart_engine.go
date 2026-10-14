@@ -1351,8 +1351,18 @@ func filterResponseByGroup(allResp *model.ChartDataResponse, targetGroup string)
 	seriesNameMap := make(map[string]struct{})
 	for _, s := range allResp.Series {
 		cleanSGroup := cleanGroupEmoji(s.Group)
-		if s.Group == targetGroupName || s.Group == targetGroup ||
-			cleanSGroup == cleanTarget || cleanSGroup == cleanRawTarget {
+		matched := s.Group == targetGroupName || s.Group == targetGroup ||
+			cleanSGroup == cleanTarget || cleanSGroup == cleanRawTarget
+		if !matched && len(s.Groups) > 0 {
+			for _, g := range s.Groups {
+				cleanG := cleanGroupEmoji(g)
+				if g == targetGroupName || g == targetGroup || cleanG == cleanTarget || cleanG == cleanRawTarget {
+					matched = true
+					break
+				}
+			}
+		}
+		if matched {
 			filteredSeries = append(filteredSeries, s)
 			seriesNameMap[s.Name] = struct{}{}
 			if s.Metric != "" {

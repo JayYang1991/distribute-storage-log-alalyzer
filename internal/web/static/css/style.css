@@ -2570,6 +2570,32 @@ th.sortable-th.sorted-desc .sort-indicator {
   box-shadow: 0 0 12px rgba(56, 189, 248, 0.2);
 }
 
+/* 自定义聚类分组专属金色勋章胶囊及激活态 */
+.chart-group-pill.pump-pill-user {
+  border-color: rgba(245, 158, 11, 0.6) !important;
+  background: rgba(245, 158, 11, 0.12) !important;
+  color: #fbbf24 !important;
+}
+
+.chart-group-pill.pump-pill-user:hover {
+  background: rgba(245, 158, 11, 0.22) !important;
+  border-color: rgba(245, 158, 11, 0.85) !important;
+  color: #fde68a !important;
+}
+
+.chart-group-pill.pump-pill-user.active {
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.35), rgba(217, 119, 6, 0.22)) !important;
+  border-color: #f59e0b !important;
+  color: #fbbf24 !important;
+  font-weight: 600;
+  box-shadow: 0 0 12px rgba(245, 158, 11, 0.35) !important;
+}
+
+.chart-group-pill.pump-pill-user.active .chart-group-pill-count {
+  background: rgba(245, 158, 11, 0.4) !important;
+  color: #ffffff !important;
+}
+
 .chart-group-pill-count {
   display: inline-block;
   padding: 1px 6px;

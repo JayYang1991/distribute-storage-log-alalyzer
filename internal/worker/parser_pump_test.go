@@ -1089,6 +1089,255 @@ func TestPUMP_ExtremePeakPreservation_NoDistortion(t *testing.T) {
 	t.Logf("✔ [100%% 极值零失真验证通过] 瞬态波峰、精准时间戳、物理行号及多指标因果关联全部完美保真！")
 }
 
+func TestParserPUMP_MultiGroupTagging_ZeroOverhead(t *testing.T) {
+	tmpDir := t.TempDir()
+	logFile := filepath.Join(tmpDir, "test_multi_group_pump.log")
+
+	// 构造测试日志：包含时延、操作吞吐、磁盘及调试心跳点位
+	logContent := `2026-10-14 12:00:00.000000 osd_op_latency 0x101 100 100 0 12.5 15.0 10.0 125.0
+2026-10-14 12:00:00.000000 osd_op_iops 0x102 5000 5000 0 5000.0 6000.0 4000.0 5000.0
+2026-10-14 12:00:00.000000 osd_disk_await 0x103 100 100 0 3.2 4.0 2.5 32.0
+2026-10-14 12:00:00.000000 debug_heartbeat 0x999 1 1 0 1.0 1.0 1.0 1.0
+2026-10-14 12:00:01.000000 osd_op_latency 0x101 100 100 0 14.0 18.0 11.0 140.0
+2026-10-14 12:00:01.000000 osd_op_iops 0x102 5200 5200 0 5200.0 6100.0 4100.0 5200.0
+2026-10-14 12:00:01.000000 osd_disk_await 0x103 100 100 0 3.5 4.2 2.8 35.0
+2026-10-14 12:00:01.000000 debug_heartbeat 0x999 1 1 0 1.0 1.0 1.0 1.0
+`
+	if err := os.WriteFile(logFile, []byte(logContent), 0644); err != nil {
+		t.Fatalf("failed to write test log: %v", err)
+	}
+
+	rule := &model.ChartScriptRule{
+		ID:          "chart_script_pump_multi_group_test",
+		Name:        "PUMP 多分组共享测试",
+		FilePattern: `(?i).*pump.*\.log.*$`,
+		Interpreter: "native:pump",
+		Enabled:     true,
+		ClusterMappings: []model.FileClusterMapping{
+			{
+				FilePattern:         `(?i).*pump.*\.log.*$`,
+				ServiceName:         "OSD 存储引擎",
+				ExcludePointPattern: `(?i).*(debug|heartbeat).*`,
+				Clusters: []model.PointClusterGroup{
+					{Name: "核心时延分析", Pattern: `.*(?:lat|await).*`, Description: "包含所有时延相关点位"},
+					{Name: "操作与吞吐分析", Pattern: `.*(?:op|req).*`, Description: "包含所有读写与请求点位"},
+					{Name: "磁盘IOPS分析", Pattern: `.*iops.*`, Description: "包含IOPS点位"},
+				},
+			},
+		},
+	}
+
+	engine := NewChartEngine()
+
+	// 1. 全量解析 (TargetGroup = "")
+	respFull, err := engine.ExecuteScript(context.Background(), rule, logFile, "", "", "", 1500)
+	if err != nil {
+		t.Fatalf("全量解析失败: %v", err)
+	}
+
+	// 验证各分组点位计数正确聚合
+	groupMap := make(map[string]model.ChartGroupMeta)
+	for _, g := range respFull.Groups {
+		groupMap[g.Name] = g
+	}
+
+	gLat, existsLat := groupMap["🌟 核心时延分析"]
+	if !existsLat || gLat.Count != 2 {
+		t.Errorf("expected 🌟 核心时延分析 count=2 (osd_op_latency, osd_disk_await), got exists=%v, count=%d", existsLat, gLat.Count)
+	}
+
+	gOp, existsOp := groupMap["🌟 操作与吞吐分析"]
+	if !existsOp || gOp.Count != 2 {
+		t.Errorf("expected 🌟 操作与吞吐分析 count=2 (osd_op_latency, osd_op_iops), got exists=%v, count=%d", existsOp, gOp.Count)
+	}
+
+	gIops, existsIops := groupMap["🌟 磁盘IOPS分析"]
+	if !existsIops || gIops.Count != 1 {
+		t.Errorf("expected 🌟 磁盘IOPS分析 count=1 (osd_op_iops), got exists=%v, count=%d", existsIops, gIops.Count)
+	}
+
+	// 验证 osd_op_latency 系列同时包含时延和操作两个分组
+	var opLatSeries *model.ChartSeries
+	for i := range respFull.Series {
+		s := &respFull.Series[i]
+		if s.Target == "osd_op_latency" && s.Metric == "avg" {
+			opLatSeries = s
+			break
+		}
+	}
+	if opLatSeries == nil {
+		t.Fatalf("未找到 osd_op_latency (avg) 系列")
+	}
+
+	hasLatGroup := false
+	hasOpGroup := false
+	for _, g := range opLatSeries.Groups {
+		if g == "🌟 核心时延分析" {
+			hasLatGroup = true
+		}
+		if g == "🌟 操作与吞吐分析" {
+			hasOpGroup = true
+		}
+	}
+	if !hasLatGroup || !hasOpGroup {
+		t.Fatalf("osd_op_latency 预期同时包含时延与操作两分组，实际得到 Groups: %+v", opLatSeries.Groups)
+	}
+
+	// 2. 独立请求分组 1: TargetGroup="🌟 核心时延分析"
+	respLat, err := engine.ExecuteScript(context.Background(), rule, logFile, "🌟 核心时延分析", "", "", 1500)
+	if err != nil {
+		t.Fatalf("请求核心时延组失败: %v", err)
+	}
+	// 验证包含 osd_op_latency
+	foundInLat := false
+	for _, s := range respLat.Series {
+		if s.Target == "osd_op_latency" {
+			foundInLat = true
+			break
+		}
+	}
+	if !foundInLat {
+		t.Fatalf("osd_op_latency 未能在核心时延分组中返回")
+	}
+
+	// 3. 独立请求分组 2: TargetGroup="🌟 操作与吞吐分析"
+	respOp, err := engine.ExecuteScript(context.Background(), rule, logFile, "🌟 操作与吞吐分析", "", "", 1500)
+	if err != nil {
+		t.Fatalf("请求操作与吞吐组失败: %v", err)
+	}
+	// 验证同时也能在操作组返回
+	foundInOp := false
+	for _, s := range respOp.Series {
+		if s.Target == "osd_op_latency" {
+			foundInOp = true
+			break
+		}
+	}
+	if !foundInOp {
+		t.Fatalf("osd_op_latency 未能在操作与吞吐分析分组中返回")
+	}
+
+	// 4. 验证内存缓存过滤函数 filterResponseByGroup 完美命中多属组
+	slicedLat := filterResponseByGroup(respFull, "🌟 核心时延分析")
+	foundSlicedLat := false
+	for _, s := range slicedLat.Series {
+		if s.Target == "osd_op_latency" {
+			foundSlicedLat = true
+			break
+		}
+	}
+	if !foundSlicedLat {
+		t.Fatalf("filterResponseByGroup 核心时延组未命中 osd_op_latency")
+	}
+
+	slicedOp := filterResponseByGroup(respFull, "🌟 操作与吞吐分析")
+	foundSlicedOp := false
+	for _, s := range slicedOp.Series {
+		if s.Target == "osd_op_latency" {
+			foundSlicedOp = true
+			break
+		}
+	}
+	if !foundSlicedOp {
+		t.Fatalf("filterResponseByGroup 操作与吞吐分析组未命中 osd_op_latency")
+	}
+
+	t.Logf("✔ [单点位多分组共享 Multi-Group Tagging 验证全部通过] 点位无损同时属于多个分组，且内存切片与独立请求均完美命中！")
+}
+
+func TestParserPUMP_GroupOrderPreserved_AndUserDefinedColorFlag(t *testing.T) {
+	logContent := `2026-10-12 14:00:01.000000 osd_queue_depth 0x101 10 10 0 1.0 1.0 1.0 10.0
+2026-10-12 14:00:01.000000 osd_net_rx 0x102 100 100 0 2.0 2.0 2.0 200.0
+2026-10-12 14:00:01.000000 osd_op_latency 0x103 25 25 0 3.0 3.0 3.0 75.0
+2026-10-12 14:00:02.000000 osd_queue_depth 0x101 12 12 0 1.0 1.0 1.0 12.0
+2026-10-12 14:00:02.000000 osd_net_rx 0x102 120 120 0 2.0 2.0 2.0 240.0
+2026-10-12 14:00:02.000000 osd_op_latency 0x103 28 28 0 3.0 3.0 3.0 84.0
+`
+	tmpDir := t.TempDir()
+	logFile := filepath.Join(tmpDir, "pump_order.log")
+	if err := os.WriteFile(logFile, []byte(logContent), 0644); err != nil {
+		t.Fatalf("write file failed: %v", err)
+	}
+
+	engine := NewChartEngine()
+
+	// 配置顺序 1: 队列 -> 网络 -> 时延
+	rule1 := &model.ChartScriptRule{
+		ID:          "rule_order_1",
+		Name:        "顺序测试规则 1",
+		FilePattern: "(?i).*pump.*\\.log.*$",
+		Interpreter: "native:pump",
+		ClusterMappings: []model.FileClusterMapping{
+			{
+				ServiceName: "OSD",
+				FilePattern: "(?i).*pump.*\\.log.*$",
+				Clusters: []model.PointClusterGroup{
+					{Name: "队列深度", Pattern: "^.*queue.*$"},
+					{Name: "网络流量", Pattern: "^.*net.*$"},
+					{Name: "核心时延", Pattern: "^.*latency.*$"},
+				},
+			},
+		},
+	}
+
+	resp1, err := engine.ExecuteScript(context.Background(), rule1, logFile, "", "", "", 1500)
+	if err != nil {
+		t.Fatalf("execute script 1 failed: %v", err)
+	}
+
+	expectedOrder1 := []string{"🌟 队列深度", "🌟 网络流量", "🌟 核心时延", "🔥 全部点位 (All)"}
+	if len(resp1.Groups) != len(expectedOrder1) {
+		t.Fatalf("expected %d groups, got %d: %+v", len(expectedOrder1), len(resp1.Groups), resp1.Groups)
+	}
+	for i, expected := range expectedOrder1 {
+		if resp1.Groups[i].Name != expected {
+			t.Errorf("rule1 index %d expected %s, got %s", i, expected, resp1.Groups[i].Name)
+		}
+		if i < 3 && !resp1.Groups[i].IsUserDefined {
+			t.Errorf("group %d (%s) should have IsUserDefined = true", i, resp1.Groups[i].Name)
+		}
+	}
+
+	// 配置顺序 2 (上下调整后): 核心时延 -> 队列深度 -> 网络流量
+	rule2 := &model.ChartScriptRule{
+		ID:          "rule_order_2",
+		Name:        "顺序测试规则 2",
+		FilePattern: "(?i).*pump.*\\.log.*$",
+		Interpreter: "native:pump",
+		ClusterMappings: []model.FileClusterMapping{
+			{
+				ServiceName: "OSD",
+				FilePattern: "(?i).*pump.*\\.log.*$",
+				Clusters: []model.PointClusterGroup{
+					{Name: "核心时延", Pattern: "^.*latency.*$"},
+					{Name: "队列深度", Pattern: "^.*queue.*$"},
+					{Name: "网络流量", Pattern: "^.*net.*$"},
+				},
+			},
+		},
+	}
+
+	resp2, err := engine.ExecuteScript(context.Background(), rule2, logFile, "", "", "", 1500)
+	if err != nil {
+		t.Fatalf("execute script 2 failed: %v", err)
+	}
+
+	expectedOrder2 := []string{"🌟 核心时延", "🌟 队列深度", "🌟 网络流量", "🔥 全部点位 (All)"}
+	if len(resp2.Groups) != len(expectedOrder2) {
+		t.Fatalf("expected %d groups, got %d: %+v", len(expectedOrder2), len(resp2.Groups), resp2.Groups)
+	}
+	for i, expected := range expectedOrder2 {
+		if resp2.Groups[i].Name != expected {
+			t.Errorf("rule2 index %d expected %s, got %s", i, expected, resp2.Groups[i].Name)
+		}
+		if i < 3 && !resp2.Groups[i].IsUserDefined {
+			t.Errorf("group %d (%s) should have IsUserDefined = true", i, resp2.Groups[i].Name)
+		}
+	}
+
+	t.Logf("✔ [配置顺序严格保持与 IsUserDefined 金色着色标记验证全部通过]")
+}
+
 
 
 

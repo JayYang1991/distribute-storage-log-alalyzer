@@ -1365,6 +1365,7 @@ type ChartSeries struct {
 	Name        string            `json:"name"`                   // 展示全名，如 "sda: 最大写时延"
 	Metric      string            `json:"metric,omitempty"`      // 纯指标标识，如 "w_await"
 	Group       string            `json:"group,omitempty"`       // 业务大类分组，如 "时延分析 (ms)"、"IO 大小与队列"
+	Groups      []string          `json:"groups,omitempty"`      // 所属多业务分组列表 (支持单点位共享归属于多个业务分组)
 	Target      string            `json:"target,omitempty"`      // 对应目标对象/设备，如 "sda"、"osd.12"
 	Unit        string            `json:"unit"`                   // 单位，如 "%", "KB/s", "ms", "IOPS"
 	ChartType   string            `json:"chart_type,omitempty"`   // "line" | "area" | "bar"

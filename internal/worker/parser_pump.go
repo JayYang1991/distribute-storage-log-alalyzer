@@ -412,37 +412,41 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 	//    第零层：命中过滤排除正则的点位，直接归入 🚫 过滤点位 (Filtered) 隔离组
 	//    第一层：匹配用户显式定义的规则 (IsUserDefined = true)
 	//    未命中点位：不切分自动前缀组，统一保留在全部点位中
-	pointToGroup := make(map[string]string, len(allPointNames))
+	pointToGroups := make(map[string][]string, len(allPointNames))
 	pointIsUserDefined := make(map[string]bool, len(allPointNames))
 	isFilteredPoint := make(map[string]bool, len(allPointNames))
 
 	for _, pt := range allPointNames {
 		if excludePointRe != nil && excludePointRe.MatchString(pt) {
-			pointToGroup[pt] = "过滤点位 (Filtered)"
+			pointToGroups[pt] = []string{"过滤点位 (Filtered)"}
 			isFilteredPoint[pt] = true
 			continue
 		}
-		matched := false
+		var matchedGroups []string
+		seenGroup := make(map[string]bool)
 		for _, uc := range userClusters {
 			if uc.re != nil && uc.re.MatchString(pt) {
-				pointToGroup[pt] = "🌟 " + uc.name
-				pointIsUserDefined[pt] = true
-				matched = true
-				break
+				grpName := "🌟 " + uc.name
+				if !seenGroup[grpName] {
+					seenGroup[grpName] = true
+					matchedGroups = append(matchedGroups, grpName)
+				}
 			}
 		}
-		if !matched {
+		if len(matchedGroups) > 0 {
+			pointToGroups[pt] = matchedGroups
+			pointIsUserDefined[pt] = true
+		} else {
 			// 未命中用户配置的点位，不建立自动前缀分组，不打标特殊独立组
-			pointToGroup[pt] = ""
+			pointToGroups[pt] = nil
 			pointIsUserDefined[pt] = false
 		}
 	}
 
-	// 统计各分组匹配点位数
+	// 统计各分组匹配点位数 (支持单点位多属组共享计数)
 	groupPointCount := make(map[string]int)
 	for _, pt := range allPointNames {
-		grp := pointToGroup[pt]
-		if grp != "" {
+		for _, grp := range pointToGroups[pt] {
 			groupPointCount[grp]++
 		}
 	}
@@ -519,12 +523,19 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 	var targetPoints []string
 	targetPointSet := make(map[string]bool, len(allPointNames))
 	for _, pt := range allPointNames {
-		grp := pointToGroup[pt]
+		grps := pointToGroups[pt]
 		if filterGroup != "" {
 			cleanFilter := cleanPumpGroupPrefix(filterGroup)
-			cleanGrp := cleanPumpGroupPrefix(grp)
-			if cleanFilter != cleanGrp && filterGroup != grp &&
-				!(filterGroup == "filtered" && strings.Contains(grp, "过滤")) {
+			matched := false
+			for _, grp := range grps {
+				cleanGrp := cleanPumpGroupPrefix(grp)
+				if cleanFilter == cleanGrp || filterGroup == grp ||
+					(filterGroup == "filtered" && strings.Contains(grp, "过滤")) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
 				continue
 			}
 		}
@@ -778,7 +789,11 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 	seriesList := make([]model.ChartSeries, 0, len(targetPoints)*6)
 
 	for ptIdx, pt := range targetPoints {
-		grp := pointToGroup[pt]
+		grps := pointToGroups[pt]
+		primaryGrp := ""
+		if len(grps) > 0 {
+			primaryGrp = grps[0]
+		}
 		pID := pointIDMap[pt]
 		serviceName := "通用服务"
 		if matchedMapping != nil && matchedMapping.ServiceName != "" {
@@ -824,7 +839,8 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 			seriesList = append(seriesList, model.ChartSeries{
 				Name:        pt + mDef.nameSuff,
 				Metric:      mDef.metric,
-				Group:       grp,
+				Group:       primaryGrp,
+				Groups:      grps,
 				Target:      pt,
 				Unit:        mDef.unit,
 				ChartType:   "line",

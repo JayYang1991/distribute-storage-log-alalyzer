@@ -132,12 +132,18 @@
 
       let clustersHtml = "";
       (m.clusters || []).forEach((c, cIdx) => {
+        const isFirst = cIdx === 0;
+        const isLast = cIdx === (m.clusters || []).length - 1;
         clustersHtml += `
-          <div class="pump-cluster-row" data-cluster-index="${cIdx}" style="display: grid; grid-template-columns: 140px 1fr 1fr 30px; gap: 6px; align-items: center; margin-bottom: 4px;">
+          <div class="pump-cluster-row" data-cluster-index="${cIdx}" style="display: grid; grid-template-columns: 140px 1fr 1fr 76px; gap: 6px; align-items: center; margin-bottom: 4px;">
             <input type="text" class="form-control form-control-sm pump-cluster-name" placeholder="分组名称 (如 关键时延)" value="${this.escape(c.name || '')}">
             <input type="text" class="form-control form-control-sm pump-cluster-pattern" placeholder="包含点位正则 (如 ^OSD_.*lat$)" value="${this.escape(c.pattern || '')}">
             <input type="text" class="form-control form-control-sm pump-cluster-desc" placeholder="说明 (选填)" value="${this.escape(c.description || '')}">
-            <button type="button" class="btn btn-xs btn-danger" onclick="app.removePumpClusterRow(${sIdx}, ${cIdx})" title="删除分组">×</button>
+            <div style="display: flex; gap: 2px; align-items: center;">
+              <button type="button" class="btn btn-xs btn-secondary" onclick="app.movePumpClusterRow(${sIdx}, ${cIdx}, -1)" ${isFirst ? 'disabled style="opacity:0.3;cursor:not-allowed;"' : ''} title="上移">⬆️</button>
+              <button type="button" class="btn btn-xs btn-secondary" onclick="app.movePumpClusterRow(${sIdx}, ${cIdx}, 1)" ${isLast ? 'disabled style="opacity:0.3;cursor:not-allowed;"' : ''} title="下移">⬇️</button>
+              <button type="button" class="btn btn-xs btn-danger" onclick="app.removePumpClusterRow(${sIdx}, ${cIdx})" title="删除分组">×</button>
+            </div>
           </div>
         `;
       });
@@ -202,6 +208,17 @@
       cur[sIdx].clusters.splice(cIdx, 1);
       this.renderPumpMappings(cur);
     }
+  },
+
+  movePumpClusterRow(sIdx, cIdx, direction) {
+    const cur = this.collectPumpMappings();
+    if (!cur[sIdx] || !cur[sIdx].clusters) return;
+    const targetIdx = cIdx + direction;
+    if (targetIdx < 0 || targetIdx >= cur[sIdx].clusters.length) return;
+    const temp = cur[sIdx].clusters[cIdx];
+    cur[sIdx].clusters[cIdx] = cur[sIdx].clusters[targetIdx];
+    cur[sIdx].clusters[targetIdx] = temp;
+    this.renderPumpMappings(cur);
   },
 
   collectPumpMappings() {
@@ -1166,7 +1183,15 @@ print(json.dumps(result))
       const sg = (s.group || s.Group || "").trim();
       if (sg === curGroup) return true;
       const cleanSg = this.cleanGroupEmoji(sg);
-      return cleanSg === cleanCur || sg === cleanCur;
+      if (cleanSg === cleanCur || sg === cleanCur) return true;
+      const sgs = s.groups || s.Groups;
+      if (Array.isArray(sgs)) {
+        return sgs.some(g => {
+          const trimmed = (g || "").trim();
+          return trimmed === curGroup || this.cleanGroupEmoji(trimmed) === cleanCur;
+        });
+      }
+      return false;
     });
 
     data._groupSeriesCache.set(curGroup, list);
@@ -1328,21 +1353,16 @@ print(json.dumps(result))
       this.activeChartState.currentGroup = curGroup;
     }
 
-    // 渲染各分组药丸（严格按照后端输出的优先级：全部 -> 用户定义 -> 自动前缀 -> 其他）
+    // 渲染各分组药丸（严格按照后端输出的优先级：用户定义 -> 过滤 -> 全部）
     availableGroups.forEach(g => {
       const pill = document.createElement("div");
       let extraClass = "";
-      let borderStyle = "";
       if (g.isUserDefined) {
         extraClass = "pump-pill-user";
-        borderStyle = "border-color: rgba(245, 158, 11, 0.6); background: rgba(245, 158, 11, 0.12); color: #fbbf24;";
       }
-      pill.className = `chart-group-pill ${extraClass} ${curGroup === g.name ? "active" : ""}`;
+      pill.className = `chart-group-pill ${extraClass} ${curGroup === g.name ? "active" : ""}`.trim();
       pill.dataset.groupName = g.name;
-      if (borderStyle && curGroup !== g.name) {
-        pill.style.cssText = borderStyle;
-      }
-      const countLabel = (g.count > 0 || g.isUserDefined) ? `<span style="font-size: 10px; opacity: 0.8; margin-left: 4px;">(${g.count || 0})</span>` : "";
+      const countLabel = (g.count > 0 || g.isUserDefined) ? `<span class="chart-group-pill-count" style="font-size: 10px; margin-left: 4px;">(${g.count || 0})</span>` : "";
       pill.innerHTML = `<span>${this.escape(g.name)}</span>${countLabel}`;
       pill.onclick = () => this.selectChartGroup(g.name);
       container.appendChild(pill);
@@ -1357,14 +1377,16 @@ print(json.dumps(result))
     document.getElementById("pump-adjust-file-name").innerText = `(${fileName})`;
     document.getElementById("pump-adjust-service-name").innerText = data.title || "PUMP 服务";
 
-    // 回填排除正则
+    // 回填排除正则与聚类配置
     const ruleId = data.script_rule_id || "chart_script_pump_default";
     const rule = this.chartScripts.find(r => r.id === ruleId);
     let matchedExclude = "";
+    let matchedClusters = null;
     if (rule && rule.cluster_mappings) {
       for (const m of rule.cluster_mappings) {
         if (m.file_pattern && new RegExp(m.file_pattern).test(fileName)) {
           matchedExclude = m.exclude_point_pattern || "";
+          matchedClusters = m.clusters || [];
           break;
         }
       }
@@ -1375,15 +1397,22 @@ print(json.dumps(result))
     const container = document.getElementById("pump-adjust-groups-container");
     container.innerHTML = "";
 
-    // 提取当前图表中所有的用户分组
-    const userGroups = (data.groups || []).filter(g => g.is_user_defined || g.IsUserDefined);
-    if (userGroups.length === 0) {
-      this.addPumpAdjustGroupRow("关键时延", "^.*lat.*$");
-    } else {
-      userGroups.forEach(g => {
-        const cleanName = this.cleanGroupEmoji(g.name || g.Name || "");
-        this.addPumpAdjustGroupRow(cleanName, `^${cleanName}.*`);
+    // 优先采用规则中已配置的真实 clusters (保留真实正则与用户配置顺序)
+    if (matchedClusters && matchedClusters.length > 0) {
+      matchedClusters.forEach(c => {
+        this.addPumpAdjustGroupRow(c.name || "", c.pattern || "");
       });
+    } else {
+      // 提取当前图表中所有的用户分组作为兜底
+      const userGroups = (data.groups || []).filter(g => g.is_user_defined || g.IsUserDefined);
+      if (userGroups.length === 0) {
+        this.addPumpAdjustGroupRow("关键时延", "^.*lat.*$");
+      } else {
+        userGroups.forEach(g => {
+          const cleanName = this.cleanGroupEmoji(g.name || g.Name || "");
+          this.addPumpAdjustGroupRow(cleanName, `^${cleanName}.*`);
+        });
+      }
     }
 
     // 提取当前图表中系统自动识别的前缀分组
@@ -1416,13 +1445,27 @@ print(json.dumps(result))
     if (!container) return;
     const row = document.createElement("div");
     row.className = "pump-adjust-row";
-    row.style.cssText = "display: grid; grid-template-columns: 160px 1fr 30px; gap: 6px; align-items: center;";
+    row.style.cssText = "display: grid; grid-template-columns: 160px 1fr 76px; gap: 6px; align-items: center; margin-bottom: 4px;";
     row.innerHTML = `
       <input type="text" class="form-control form-control-sm pump-adj-name" placeholder="分组名 (如 写时延)" value="${this.escape(name)}">
       <input type="text" class="form-control form-control-sm pump-adj-pattern" placeholder="包含点位正则 (如 ^.*write_lat.*$)" value="${this.escape(pattern)}">
-      <button type="button" class="btn btn-xs btn-danger" onclick="this.parentElement.remove()" title="删除分组">×</button>
+      <div style="display: flex; gap: 2px; align-items: center;">
+        <button type="button" class="btn btn-xs btn-secondary" onclick="app.movePumpAdjustRow(this, -1)" title="上移">⬆️</button>
+        <button type="button" class="btn btn-xs btn-secondary" onclick="app.movePumpAdjustRow(this, 1)" title="下移">⬇️</button>
+        <button type="button" class="btn btn-xs btn-danger" onclick="this.closest('.pump-adjust-row').remove()" title="删除分组">×</button>
+      </div>
     `;
     container.appendChild(row);
+  },
+
+  movePumpAdjustRow(btn, direction) {
+    const row = btn.closest(".pump-adjust-row");
+    if (!row) return;
+    if (direction === -1 && row.previousElementSibling) {
+      row.parentNode.insertBefore(row, row.previousElementSibling);
+    } else if (direction === 1 && row.nextElementSibling) {
+      row.parentNode.insertBefore(row.nextElementSibling, row);
+    }
   },
 
   applyPumpAdjustLocally() {
@@ -1451,29 +1494,83 @@ print(json.dumps(result))
       return;
     }
 
-    // 本地对系列重新打标 Group
+    // 本地对系列重新打标 Group 并更新统计计数
+    const groupCountMap = {};
     (this.activeChartData.series || []).forEach(s => {
       if (excludeRe && (excludeRe.test(s.name) || excludeRe.test(s.target))) {
         s.group = "过滤点位 (Filtered)";
+        s.groups = ["过滤点位 (Filtered)"];
+        groupCountMap["过滤点位 (Filtered)"] = (groupCountMap["过滤点位 (Filtered)"] || 0) + 1;
         return;
       }
-      let matched = false;
+      const matchedGroups = [];
       for (const ng of newGroups) {
         if (ng.regex.test(s.name) || ng.regex.test(s.target)) {
-          s.group = ng.name;
-          matched = true;
-          break;
+          const gName = `🌟 ${ng.name}`;
+          matchedGroups.push(gName);
+          groupCountMap[gName] = (groupCountMap[gName] || 0) + 1;
         }
       }
-      if (!matched) {
+      if (matchedGroups.length > 0) {
+        s.group = matchedGroups[0];
+        s.groups = matchedGroups;
+      } else {
         const idx = s.name.indexOf("_");
         if (idx > 0) {
           s.group = s.name.substring(0, idx) + " (自动)";
         } else {
           s.group = "其他指标 (Others)";
         }
+        s.groups = [s.group];
+        groupCountMap[s.group] = (groupCountMap[s.group] || 0) + 1;
       }
     });
+
+    // 严格按调整后的 newGroups 顺序重新构造 groups 数组
+    const updatedGroups = [];
+    newGroups.forEach(ng => {
+      const gName = `🌟 ${ng.name}`;
+      updatedGroups.push({
+        id: `ug_${ng.name}`,
+        name: gName,
+        unit: "val",
+        count: groupCountMap[gName] || 0,
+        description: "用户即时微调配置分组",
+        is_user_defined: true,
+        view_mode: "line"
+      });
+    });
+    if (groupCountMap["过滤点位 (Filtered)"]) {
+      updatedGroups.push({
+        id: "filtered",
+        name: "🚫 过滤点位 (Filtered)",
+        unit: "val",
+        count: groupCountMap["过滤点位 (Filtered)"],
+        description: "过滤点位",
+        is_user_defined: false,
+        view_mode: "line"
+      });
+    }
+    const effAllCount = (this.activeChartData.series || []).filter(s => s.group !== "过滤点位 (Filtered)").length;
+    updatedGroups.push({
+      id: "all",
+      name: "🔥 全部点位 (All)",
+      unit: "val",
+      count: effAllCount,
+      description: "全部点位",
+      is_user_defined: false,
+      view_mode: "line"
+    });
+    this.activeChartData.groups = updatedGroups;
+
+    // 清理前端缓存并默认定位首个分组
+    this.activeChartData._groupSeriesCache = new Map();
+    if (this.activeChartState.groupCache) {
+      this.activeChartState.groupCache.clear();
+    }
+    if (updatedGroups.length > 0) {
+      this.activeChartState.currentGroup = updatedGroups[0].name;
+    }
 
     this.closeModal("modal-chart-pump-adjust");
     this.renderChartGroupTabs(this.activeChartData.groups, this.activeChartData.series);
@@ -1580,7 +1677,15 @@ print(json.dumps(result))
         const cleanTarget = this.cleanGroupEmoji(groupName);
         const hasSeries = (this.activeChartData?.series || []).some(s => {
           const sg = (s.group || s.Group || "").trim();
-          return sg === groupName || this.cleanGroupEmoji(sg) === cleanTarget;
+          if (sg === groupName || this.cleanGroupEmoji(sg) === cleanTarget) return true;
+          const sgs = s.groups || s.Groups;
+          if (Array.isArray(sgs)) {
+            return sgs.some(g => {
+              const trimmed = (g || "").trim();
+              return trimmed === groupName || this.cleanGroupEmoji(trimmed) === cleanTarget;
+            });
+          }
+          return false;
         });
         if (!hasSeries) {
           // 当前尚未持有该组数据且后台全量预热未就绪，发起该组独立请求
