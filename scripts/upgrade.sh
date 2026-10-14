@@ -39,11 +39,21 @@ if ! "$NEW_BIN" --help >/dev/null 2>&1; then
     exit 1
 fi
 
-# 2. 备份当前旧版本
-echo "[2/4] 备份当前运行版本到 $BIN_BAK..."
+# 2. 备份当前旧版本程序及数据库快照
+echo "[2/4] 备份当前运行版本与核心数据库快照..."
 if [ -f "$BIN" ]; then
     cp -f "$BIN" "$BIN_BAK"
 fi
+
+TIMESTAMP=$(date +%Y%m%d_%H%M%S)
+BACKUP_DIR="$INSTALL_DIR/backups"
+mkdir -p "$BACKUP_DIR"
+for db_candidate in "$INSTALL_DIR/data/analyzer.db" /data/data/analyzer.db; do
+    if [ -f "$db_candidate" ]; then
+        echo "  ✔ 备份核心数据库快照: $db_candidate -> $BACKUP_DIR/analyzer_db_pre_upgrade_$TIMESTAMP.db"
+        cp -f "$db_candidate" "$BACKUP_DIR/analyzer_db_pre_upgrade_$TIMESTAMP.db" 2>/dev/null || true
+    fi
+done
 
 # 3. 替换二进制
 echo "[3/4] 替换为新版本程序..."

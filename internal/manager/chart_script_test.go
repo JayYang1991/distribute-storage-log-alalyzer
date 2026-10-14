@@ -273,3 +273,62 @@ nvme0n1         10.00   20.00    100.00    200.00     0.00     0.00   0.00   0.0
 	t.Logf("✔ 异步预热与即时秒开验证通过！耗时: %v, Resolution: %s", duration, resp.Resolution)
 }
 
+func TestChartScript_BuiltinProtectionAndResetAPI(t *testing.T) {
+	srv, s, cleanup := setupChartTestServer(t)
+	defer cleanup()
+
+	adminToken := "test_token_admin"
+	srv.sessions.Store(adminToken, "admin")
+
+	// 1. 尝试删除内置规则 -> 预期被拦截拒绝 (400 Bad Request)
+	reqDel := httptest.NewRequest(http.MethodDelete, "/api/chart-scripts/chart_script_pump_default", nil)
+	reqDel.Header.Set("Authorization", "Bearer "+adminToken)
+	wDel := httptest.NewRecorder()
+	srv.handleChartScriptItem(wDel, reqDel)
+	if wDel.Code != http.StatusBadRequest {
+		t.Fatalf("删除内置出厂规则预期返回 400，实际得到: %d, body: %s", wDel.Code, wDel.Body.String())
+	}
+
+	// 2. 修改内置规则 -> 预期标记 is_user_customized: true
+	pump, err := s.GetChartScript("chart_script_pump_default")
+	if err != nil {
+		t.Fatalf("获取 PUMP 规则失败: %v", err)
+	}
+	pump.Name = "用户修改后的 PUMP 规则"
+	updateBody, _ := json.Marshal(pump)
+	reqUpdate := httptest.NewRequest(http.MethodPut, "/api/chart-scripts/chart_script_pump_default", bytes.NewReader(updateBody))
+	reqUpdate.Header.Set("Authorization", "Bearer "+adminToken)
+	reqUpdate.Header.Set("Content-Type", "application/json")
+	wUpdate := httptest.NewRecorder()
+	srv.handleChartScriptItem(wUpdate, reqUpdate)
+	if wUpdate.Code != http.StatusOK {
+		t.Fatalf("修改内置规则预期 200，实际: %d", wUpdate.Code)
+	}
+
+	var updated model.ChartScriptRule
+	_ = json.Unmarshal(wUpdate.Body.Bytes(), &updated)
+	if !updated.IsUserCustomized {
+		t.Fatalf("用户修改内置规则后，预期 IsUserCustomized 应为 true")
+	}
+
+	// 3. 管理员调用重置为官方出厂默认接口: POST /api/chart-scripts/:id/reset-default -> 预期 200 并恢复默认
+	reqReset := httptest.NewRequest(http.MethodPost, "/api/chart-scripts/chart_script_pump_default/reset-default", nil)
+	reqReset.Header.Set("Authorization", "Bearer "+adminToken)
+	wReset := httptest.NewRecorder()
+	srv.handleChartScriptItem(wReset, reqReset)
+	if wReset.Code != http.StatusOK {
+		t.Fatalf("重置出厂默认预期 200，实际得到: %d, body: %s", wReset.Code, wReset.Body.String())
+	}
+
+	var resetRule model.ChartScriptRule
+	_ = json.Unmarshal(wReset.Body.Bytes(), &resetRule)
+	if resetRule.Name != "PUMP 通用性能打点多维时序分析 (Go 原生)" {
+		t.Fatalf("重置后规则名称未恢复官方预置: %s", resetRule.Name)
+	}
+	if resetRule.IsUserCustomized {
+		t.Fatalf("重置后 IsUserCustomized 预期应为 false")
+	}
+
+	t.Logf("✔ 内置规则删除拦截、用户自主修改锁与一键重置官方出厂 API 测试全部通过！")
+}
+

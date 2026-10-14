@@ -247,7 +247,7 @@ func (s *Store) DeleteChartScript(id string) error {
 	})
 }
 
-func (s *Store) initDefaultChartScripts() error {
+func (s *Store) getDefaultChartScripts() []*model.ChartScriptRule {
 	nativeIostatNote := `# 内置 Go 原生高性能解析引擎 (微内核插件架构)
 # 针对 100M+ 巨型 iostat 具备流式零拷贝秒级解析能力，无需维护 Python 脚本。
 # 如需针对特殊格式编写客户自定义 Python/Shell 规则，请新建规则并将解释器选择为 /usr/bin/python3 或 /bin/bash。
@@ -290,6 +290,7 @@ func (s *Store) initDefaultChartScripts() error {
 # 支持异构指标行内相对波动归一化热力图呈现。
 `
 
+	now := time.Now()
 	defaultIostatRule := &model.ChartScriptRule{
 		ID:                   "chart_script_iostat_default",
 		Name:                 "Linux iostat 全盘多维度性能时序分析 (Go 原生)",
@@ -300,8 +301,11 @@ func (s *Store) initDefaultChartScripts() error {
 		Description:          "Go 原生流式高性能解析 iostat -xz 多磁盘全指标数据，100M+ 秒级响应；兼容新老内核，按读写IOPS/时延/大小、磁盘利用率与队列深度等 9 核心性能维度展示",
 		DeviceExcludePattern: `^(loop|dm-|ram|sr).*$`,
 		Enabled:              true,
-		CreatedAt:            time.Now(),
-		UpdatedAt:            time.Now(),
+		IsBuiltin:            true,
+		IsUserCustomized:     false,
+		DefaultVersion:       1,
+		CreatedAt:            now,
+		UpdatedAt:            now,
 	}
 
 	defaultSarDevRule := &model.ChartScriptRule{
@@ -314,115 +318,151 @@ func (s *Store) initDefaultChartScripts() error {
 		Description:          "Go 原生高性能解析 sar -n DEV 周期性网卡日志，自动过滤各类无关杂质日志，按吞吐/报文数/丢包/错包等 6 核心网络性能维度聚合展示",
 		DeviceExcludePattern: `^(lo|docker|veth|cali|br-).*$`,
 		Enabled:              true,
-		CreatedAt:            time.Now(),
-		UpdatedAt:            time.Now(),
+		IsBuiltin:            true,
+		IsUserCustomized:     false,
+		DefaultVersion:       1,
+		CreatedAt:            now,
+		UpdatedAt:            now,
 	}
 
 	defaultBuddyInfoRule := &model.ChartScriptRule{
-		ID:            "chart_script_buddyinfo_default",
-		Name:          "Linux /proc/buddyinfo 内存碎片化多维时序分析 (Go 原生)",
-		FilePattern:   `(?i).*(?:buddyinfo|buddy_info|buddy).*\.log$`,
-		Interpreter:   "native:buddyinfo",
-		ScriptContent: nativeBuddyInfoNote,
-		ScriptName:    "builtin:buddyinfo",
-		Description:   "Go 原生高性能解析 /proc/buddyinfo 周期性内存分页日志，自动过滤各类无关杂质日志，按各区空闲容量/高阶大块/中阶/低阶/碎片化比率 5 核心维度聚合展示",
-		Enabled:       true,
-		CreatedAt:     time.Now(),
-		UpdatedAt:     time.Now(),
+		ID:               "chart_script_buddyinfo_default",
+		Name:             "Linux /proc/buddyinfo 内存碎片化多维时序分析 (Go 原生)",
+		FilePattern:      `(?i).*(?:buddyinfo|buddy_info|buddy).*\.log$`,
+		Interpreter:      "native:buddyinfo",
+		ScriptContent:    nativeBuddyInfoNote,
+		ScriptName:       "builtin:buddyinfo",
+		Description:      "Go 原生高性能解析 /proc/buddyinfo 周期性内存分页日志，自动过滤各类无关杂质日志，按各区空闲容量/高阶大块/中阶/低阶/碎片化比率 5 核心维度聚合展示",
+		Enabled:          true,
+		IsBuiltin:        true,
+		IsUserCustomized: false,
+		DefaultVersion:   1,
+		CreatedAt:        now,
+		UpdatedAt:        now,
 	}
 
 	defaultVmstatRule := &model.ChartScriptRule{
-		ID:            "chart_script_vmstat_default",
-		Name:          "Linux vmstat 系统核心指标多维时序分析 (Go 原生)",
-		FilePattern:   `(?i).*(?:vmstat|vm_stat).*\.log$`,
-		Interpreter:   "native:vmstat",
-		ScriptContent: nativeVmstatNote,
-		ScriptName:    "builtin:vmstat",
-		Description:   "Go 原生高性能解析 vmstat 周期性时序数据，自动强力过滤夹杂的系统/内核日志与shell回显，按 CPU利用率、进程队列、中断与上下文切换、内存分布、块设备IO与Swap 6 核心维度聚合展示",
-		Enabled:       true,
-		CreatedAt:     time.Now(),
-		UpdatedAt:     time.Now(),
+		ID:               "chart_script_vmstat_default",
+		Name:             "Linux vmstat 系统核心指标多维时序分析 (Go 原生)",
+		FilePattern:      `(?i).*(?:vmstat|vm_stat).*\.log$`,
+		Interpreter:      "native:vmstat",
+		ScriptContent:    nativeVmstatNote,
+		ScriptName:       "builtin:vmstat",
+		Description:      "Go 原生高性能解析 vmstat 周期性时序数据，自动强力过滤夹杂的系统/内核日志与shell回显，按 CPU利用率、进程队列、中断与上下文切换、内存分布、块设备IO与Swap 6 核心维度聚合展示",
+		Enabled:          true,
+		IsBuiltin:        true,
+		IsUserCustomized: false,
+		DefaultVersion:   1,
+		CreatedAt:        now,
+		UpdatedAt:        now,
 	}
 
 	defaultMeminfoRule := &model.ChartScriptRule{
-		ID:            "chart_script_meminfo_default",
-		Name:          "Linux /proc/meminfo 内存全景多维时序分析 (Go 原生)",
-		FilePattern:   `(?i).*(?:meminfo|mem_info|memory).*\.log$`,
-		Interpreter:   "native:meminfo",
-		ScriptContent: nativeMeminfoNote,
-		ScriptName:    "builtin:meminfo",
-		Description:   "Go 原生高性能解析 /proc/meminfo 周期性平铺或多行时序数据，自动强力过滤夹杂的系统/内核日志与shell回显，按核心水位、脏页刷盘、Slab开销、进程匿名页、Swap及大页 6 核心维度聚合展示",
-		Enabled:       true,
-		CreatedAt:     time.Now(),
-		UpdatedAt:     time.Now(),
+		ID:               "chart_script_meminfo_default",
+		Name:             "Linux /proc/meminfo 内存全景多维时序分析 (Go 原生)",
+		FilePattern:      `(?i).*(?:meminfo|mem_info|memory).*\.log$`,
+		Interpreter:      "native:meminfo",
+		ScriptContent:    nativeMeminfoNote,
+		ScriptName:       "builtin:meminfo",
+		Description:      "Go 原生高性能解析 /proc/meminfo 周期性平铺或多行时序数据，自动强力过滤夹杂的系统/内核日志与shell回显，按核心水位、脏页刷盘、Slab开销、进程匿名页、Swap及大页 6 核心维度聚合展示",
+		Enabled:          true,
+		IsBuiltin:        true,
+		IsUserCustomized: false,
+		DefaultVersion:   1,
+		CreatedAt:        now,
+		UpdatedAt:        now,
 	}
 
 	defaultIpcsRule := &model.ChartScriptRule{
-		ID:            "chart_script_ipcs_default",
-		Name:          "Linux ipcs 进程间通信多维时序分析 (Go 原生)",
-		FilePattern:   `(?i).*(?:ipcs|ipc_info|ipc).*\.log$`,
-		Interpreter:   "native:ipcs",
-		ScriptContent: nativeIpcsNote,
-		ScriptName:    "builtin:ipcs",
-		Description:   "Go 原生高性能解析 ipcs 周期性时序数据，自动强力过滤夹杂的系统/内核日志与shell回显，按全局总量、共享内存、信号量集与消息队列 4 核心维度聚合展示",
-		Enabled:       true,
-		CreatedAt:     time.Now(),
-		UpdatedAt:     time.Now(),
+		ID:               "chart_script_ipcs_default",
+		Name:             "Linux ipcs 进程间通信多维时序分析 (Go 原生)",
+		FilePattern:      `(?i).*(?:ipcs|ipc_info|ipc).*\.log$`,
+		Interpreter:      "native:ipcs",
+		ScriptContent:    nativeIpcsNote,
+		ScriptName:       "builtin:ipcs",
+		Description:      "Go 原生高性能解析 ipcs 周期性时序数据，自动强力过滤夹杂的系统/内核日志与shell回显，按全局总量、共享内存、信号量集与消息队列 4 核心维度聚合展示",
+		Enabled:          true,
+		IsBuiltin:        true,
+		IsUserCustomized: false,
+		DefaultVersion:   1,
+		CreatedAt:        now,
+		UpdatedAt:        now,
 	}
 
 	defaultMpstatRule := &model.ChartScriptRule{
-		ID:            "chart_script_mpstat_default",
-		Name:          "Linux mpstat CPU 多核多维时序分析 (Go 原生)",
-		FilePattern:   `(?i).*(?:mpstat|cpu_stat|cpu).*\.log$`,
-		Interpreter:   "native:mpstat",
-		ScriptContent: nativeMpstatNote,
-		ScriptName:    "builtin:mpstat",
-		Description:   "Go 原生高性能解析 mpstat 周期性时序数据，自动强力过滤夹杂的系统/内核日志与shell回显，按 CPU综合利用率、用户态应用负载、内核态与中断及 I/O等待 4 核心维度聚合展示",
-		Enabled:       true,
-		CreatedAt:     time.Now(),
-		UpdatedAt:     time.Now(),
+		ID:               "chart_script_mpstat_default",
+		Name:             "Linux mpstat CPU 多核多维时序分析 (Go 原生)",
+		FilePattern:      `(?i).*(?:mpstat|cpu_stat|cpu).*\.log$`,
+		Interpreter:      "native:mpstat",
+		ScriptContent:    nativeMpstatNote,
+		ScriptName:       "builtin:mpstat",
+		Description:      "Go 原生高性能解析 mpstat 周期性时序数据，自动强力过滤夹杂的系统/内核日志与shell回显，按 CPU综合利用率、用户态应用负载、内核态与中断及 I/O等待 4 核心维度聚合展示",
+		Enabled:          true,
+		IsBuiltin:        true,
+		IsUserCustomized: false,
+		DefaultVersion:   1,
+		CreatedAt:        now,
+		UpdatedAt:        now,
 	}
 
 	defaultInterruptsRule := &model.ChartScriptRule{
-		ID:            "chart_script_interrupts_default",
-		Name:          "Linux /proc/interrupts 中断性能多维时序分析 (Go 原生)",
-		FilePattern:   `(?i).*(?:interrupt|irq).*\.log$`,
-		Interpreter:   "native:interrupts",
-		ScriptContent: nativeInterruptsNote,
-		ScriptName:    "builtin:interrupts",
-		Description:   "Go 原生高性能解析 /proc/interrupts 周期性时序数据，自动强力过滤夹杂的系统/内核日志与shell回显，自动计算每秒中断速率(IRQs/s)，按硬件外设、CPU核间IPI、系统时钟中断及各核负载分布 4 核心维度聚合展示",
-		Enabled:       true,
-		CreatedAt:     time.Now(),
-		UpdatedAt:     time.Now(),
+		ID:               "chart_script_interrupts_default",
+		Name:             "Linux /proc/interrupts 中断性能多维时序分析 (Go 原生)",
+		FilePattern:      `(?i).*(?:interrupt|irq).*\.log$`,
+		Interpreter:      "native:interrupts",
+		ScriptContent:    nativeInterruptsNote,
+		ScriptName:       "builtin:interrupts",
+		Description:      "Go 原生高性能解析 /proc/interrupts 周期性时序数据，自动强力过滤夹杂的系统/内核日志与shell回显，自动计算每秒中断速率(IRQs/s)，按硬件外设、CPU核间IPI、系统时钟中断及各核负载分布 4 核心维度聚合展示",
+		Enabled:          true,
+		IsBuiltin:        true,
+		IsUserCustomized: false,
+		DefaultVersion:   1,
+		CreatedAt:        now,
+		UpdatedAt:        now,
 	}
 
 	defaultPerfRule := &model.ChartScriptRule{
-		ID:            "chart_script_perf_default",
-		Name:          "Linux perf 采样与调用栈火焰图 (Go 原生)",
-		FilePattern:   `(?i).*(?:perf.*\.script|perf.*\.out|perf.*\.txt|\.perf|perf.*\.data|stackcollapse.*)$`,
-		Interpreter:   "native:perf",
-		ScriptContent: nativePerfNote,
-		ScriptName:    "builtin:perf",
-		Description:   "Go 原生高性能流式解析 Linux perf 采样文件 (支持 perf script 导出的调用栈文本、折叠栈及 perf.data)，自动聚合折叠调用链，生成全交互式 CPU/调用栈性能火焰图 (Flame Graph)",
-		Enabled:       true,
-		CreatedAt:     time.Now(),
-		UpdatedAt:     time.Now(),
+		ID:               "chart_script_perf_default",
+		Name:             "Linux perf 采样与调用栈火焰图 (Go 原生)",
+		FilePattern:      `(?i).*(?:perf.*\.script|perf.*\.out|perf.*\.txt|\.perf|perf.*\.data|stackcollapse.*)$`,
+		Interpreter:      "native:perf",
+		ScriptContent:    nativePerfNote,
+		ScriptName:       "builtin:perf",
+		Description:      "Go 原生高性能流式解析 Linux perf 采样文件 (支持 perf script 导出的调用栈文本、折叠栈及 perf.data)，自动聚合折叠调用链，生成全交互式 CPU/调用栈性能火焰图 (Flame Graph)",
+		Enabled:          true,
+		IsBuiltin:        true,
+		IsUserCustomized: false,
+		DefaultVersion:   1,
+		CreatedAt:        now,
+		UpdatedAt:        now,
 	}
 
 	defaultPUMPRule := &model.ChartScriptRule{
-		ID:            "chart_script_pump_default",
-		Name:          "PUMP 通用性能打点多维时序分析 (Go 原生)",
-		FilePattern:   `(?i).*pump.*\.log.*$`,
-		Interpreter:   "native:pump",
-		ScriptContent: nativePUMPNote,
-		ScriptName:    "builtin:pump",
-		Description:   "Go 原生流式多核高性能解析 PUMP 性能打点日志，基于文件名特征动态匹配服务聚类，全量点位支持下拉搜索勾选展示，纯折线图模式",
-		Enabled:       true,
-		CreatedAt:     time.Now(),
-		UpdatedAt:     time.Now(),
+		ID:               "chart_script_pump_default",
+		Name:             "PUMP 通用性能打点多维时序分析 (Go 原生)",
+		FilePattern:      `(?i).*pump.*\.log.*$`,
+		Interpreter:      "native:pump",
+		ScriptContent:    nativePUMPNote,
+		ScriptName:       "builtin:pump",
+		Description:      "Go 原生流式多核高性能解析 PUMP 性能打点日志，基于文件名特征动态匹配服务聚类，全量点位支持下拉搜索勾选展示，纯折线图模式",
+		Enabled:          true,
+		IsBuiltin:        true,
+		IsUserCustomized: false,
+		DefaultVersion:   2, // v1.1.1 升级为架构版本 2 (全面支持极值双包络与 500MB+ 日志秒级分析)
+		CreatedAt:        now,
+		UpdatedAt:        now,
 	}
 
-	defaultRules := []*model.ChartScriptRule{defaultIostatRule, defaultSarDevRule, defaultBuddyInfoRule, defaultVmstatRule, defaultMeminfoRule, defaultIpcsRule, defaultMpstatRule, defaultInterruptsRule, defaultPerfRule, defaultPUMPRule}
+	return []*model.ChartScriptRule{
+		defaultIostatRule, defaultSarDevRule, defaultBuddyInfoRule,
+		defaultVmstatRule, defaultMeminfoRule, defaultIpcsRule,
+		defaultMpstatRule, defaultInterruptsRule, defaultPerfRule,
+		defaultPUMPRule,
+	}
+}
+
+func (s *Store) initDefaultChartScripts() error {
+	defaultRules := s.getDefaultChartScripts()
 
 	rules, err := s.ListChartScripts()
 	if err == nil && len(rules) > 0 {
@@ -437,15 +477,30 @@ func (s *Store) initDefaultChartScripts() error {
 				continue
 			}
 
-			// 通用内置规则声明式同步升级：当解释器、脚本说明、核心描述或设备排除规则更新时自动平滑同步
-			needUpgrade := existing.Interpreter != def.Interpreter ||
-				existing.ScriptName != def.ScriptName ||
-				existing.ScriptContent != def.ScriptContent ||
-				existing.Description != def.Description ||
-				existing.FilePattern != def.FilePattern ||
-				(existing.DeviceExcludePattern == "" && def.DeviceExcludePattern != "")
+			// 存量兼容：确保出厂内置规则标记正确
+			existing.IsBuiltin = true
 
-			if needUpgrade {
+			// 用户自定义保护机制：若已有 ClusterMappings 或已被标记为自定义，绝对不覆盖用户配置
+			if len(existing.ClusterMappings) > 0 || existing.IsUserCustomized {
+				existing.IsUserCustomized = true
+				needSave := false
+				// 仅当新增了出厂设备排除正则且用户当前未配置时，安全补充默认项
+				if existing.DeviceExcludePattern == "" && def.DeviceExcludePattern != "" {
+					existing.DeviceExcludePattern = def.DeviceExcludePattern
+					needSave = true
+				}
+				if existing.DefaultVersion < def.DefaultVersion {
+					existing.DefaultVersion = def.DefaultVersion
+					needSave = true
+				}
+				if needSave {
+					_ = s.SaveChartScript(existing)
+				}
+				continue
+			}
+
+			// 针对纯净未被用户定制的出厂规则：当且仅当内置 DefaultVersion 大于数据库版本时执行声明式安全平滑升级
+			if def.DefaultVersion > existing.DefaultVersion {
 				existing.Interpreter = def.Interpreter
 				existing.ScriptName = def.ScriptName
 				existing.ScriptContent = def.ScriptContent
@@ -455,6 +510,9 @@ func (s *Store) initDefaultChartScripts() error {
 				if existing.DeviceExcludePattern == "" && def.DeviceExcludePattern != "" {
 					existing.DeviceExcludePattern = def.DeviceExcludePattern
 				}
+				existing.DefaultVersion = def.DefaultVersion
+				existing.IsBuiltin = true
+				existing.IsUserCustomized = false
 				existing.UpdatedAt = time.Now()
 				_ = s.SaveChartScript(existing)
 			}
@@ -466,6 +524,43 @@ func (s *Store) initDefaultChartScripts() error {
 		_ = s.SaveChartScript(def)
 	}
 	return nil
+}
+
+// ResetChartScriptToDefault 重置指定内置规则至官方默认配置 (保留已配置的聚类映射)
+func (s *Store) ResetChartScriptToDefault(id string) (*model.ChartScriptRule, error) {
+	defaultRules := s.getDefaultChartScripts()
+	var def *model.ChartScriptRule
+	for _, r := range defaultRules {
+		if r.ID == id {
+			def = r
+			break
+		}
+	}
+	if def == nil {
+		return nil, errors.New("该规则非系统内置出厂规则，无法重置")
+	}
+
+	existing, err := s.GetChartScript(id)
+	if err != nil {
+		clone := *def
+		clone.UpdatedAt = time.Now()
+		if err := s.SaveChartScript(&clone); err != nil {
+			return nil, err
+		}
+		return &clone, nil
+	}
+
+	// 保持现存的 ClusterMappings
+	clusterMappings := existing.ClusterMappings
+	*existing = *def
+	existing.ClusterMappings = clusterMappings
+	existing.IsBuiltin = true
+	existing.IsUserCustomized = false
+	existing.UpdatedAt = time.Now()
+	if err := s.SaveChartScript(existing); err != nil {
+		return nil, err
+	}
+	return existing, nil
 }
 
 // ================= 定制解压脚本管理 (仅管理员配置) =================

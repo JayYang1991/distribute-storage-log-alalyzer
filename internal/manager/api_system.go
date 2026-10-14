@@ -405,6 +405,16 @@ func (s *Server) handleSystemUpgrade(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = os.Chmod(tmpBin, 0755)
 
+	// 升级前安全护栏：自动对当前 bbolt 核心数据库进行只读一致性事务热快照备份
+	backupDir := filepath.Join(s.store.GetDataDir(), "backups")
+	_ = os.MkdirAll(backupDir, 0755)
+	dbBackupPath := filepath.Join(backupDir, fmt.Sprintf("analyzer_db_pre_upgrade_%s.db", time.Now().Format("20060102_150405")))
+	if err := s.store.BackupTo(dbBackupPath); err != nil {
+		log.Printf("⚠️ [System Upgrade] 升级前数据库热快照备份失败: %v", err)
+	} else {
+		log.Printf("✔ [System Upgrade] 升级前核心数据库已安全热备份至: %s", dbBackupPath)
+	}
+
 	// 备份当前旧版本至 .bak (通过 rename 或 copy)
 	if _, err := os.Stat(currentBin); err == nil {
 		_ = os.Rename(currentBin, binBak)
@@ -1276,6 +1286,8 @@ func (s *Server) handleChartScripts(w http.ResponseWriter, r *http.Request) {
 		if rule.ID == "" {
 			rule.ID = fmt.Sprintf("chart_script_%d", time.Now().UnixNano())
 		}
+		rule.IsBuiltin = false
+		rule.IsUserCustomized = true
 		rule.CreatedAt = time.Now()
 		rule.UpdatedAt = time.Now()
 
@@ -1293,7 +1305,7 @@ func (s *Server) handleChartScripts(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleChartScriptItem 单个脚本规则查看、更新与删除
+// handleChartScriptItem 单个脚本规则查看、更新、重置与删除
 func (s *Server) handleChartScriptItem(w http.ResponseWriter, r *http.Request) {
 	currentUser, err := s.authenticate(r)
 	if err != nil || currentUser == nil {
@@ -1304,6 +1316,27 @@ func (s *Server) handleChartScriptItem(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimPrefix(r.URL.Path, "/api/chart-scripts/")
 	if id == "" {
 		http.Error(w, "缺少规则 ID", http.StatusBadRequest)
+		return
+	}
+
+	// 支持重置为官方内置默认规则: POST /api/chart-scripts/{id}/reset-default
+	if strings.HasSuffix(id, "/reset-default") {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if currentUser.Role != model.RoleAdmin {
+			http.Error(w, "仅管理员可重置时序图表解析脚本", http.StatusForbidden)
+			return
+		}
+		ruleID := strings.TrimSuffix(id, "/reset-default")
+		restored, err := s.store.ResetChartScriptToDefault(ruleID)
+		if err != nil {
+			http.Error(w, "重置规则失败: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(restored)
 		return
 	}
 
@@ -1379,6 +1412,8 @@ func (s *Server) handleChartScriptItem(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
+		// 用户修改显式加锁：标记为用户已自定义，后续系统平滑升级绝对禁止覆盖
+		existing.IsUserCustomized = true
 		existing.UpdatedAt = time.Now()
 
 		if err := s.store.SaveChartScript(existing); err != nil {
@@ -1392,6 +1427,12 @@ func (s *Server) handleChartScriptItem(w http.ResponseWriter, r *http.Request) {
 	case http.MethodDelete:
 		if currentUser.Role != model.RoleAdmin {
 			http.Error(w, "仅管理员可删除时序图表解析脚本", http.StatusForbidden)
+			return
+		}
+
+		existing, err := s.store.GetChartScript(id)
+		if err == nil && existing != nil && existing.IsBuiltin {
+			http.Error(w, "系统出厂内置规则禁止删除；如不希望生效，请将其停用 (禁用状态)", http.StatusBadRequest)
 			return
 		}
 

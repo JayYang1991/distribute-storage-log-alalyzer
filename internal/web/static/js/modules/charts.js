@@ -40,6 +40,17 @@
         ? `<span class="badge badge-warning" style="font-size: 10px; margin-left: 4px;" title="该解析器已开启跨节点共图对比">🔥 共图开启</span>`
         : `<span class="badge badge-muted" style="font-size: 10px; margin-left: 4px;" title="未开启共图对比，仅单节点独立查看">共图关闭</span>`;
 
+      let originBadge = "";
+      if (r.is_builtin) {
+        if (r.is_user_customized) {
+          originBadge = `<span class="badge badge-warning" style="font-size: 10px; margin-left: 4px;" title="该规则为官方预置，已被用户自主定制 (已加锁保护，系统升级绝不覆盖)">🔒 已定制</span>`;
+        } else {
+          originBadge = `<span class="badge badge-info" style="font-size: 10px; margin-left: 4px;" title="官方预置出厂规则 (未做修改)">官方出厂</span>`;
+        }
+      } else {
+        originBadge = `<span class="badge badge-primary" style="font-size: 10px; margin-left: 4px;" title="用户创建的自定义脚本规则">用户自建</span>`;
+      }
+
       const scriptTag = r.script_name 
         ? `<code style="color: #38bdf8; font-size: 11px;">${this.escape(r.script_name)}</code>`
         : `<span class="badge badge-info" style="font-size: 11px;">内联脚本</span>`;
@@ -50,12 +61,13 @@
         <td><span class="badge ${r.interpreter && r.interpreter.startsWith('native:') ? 'badge-success' : 'badge-muted'}" style="font-size: 11px;">${r.interpreter && r.interpreter.startsWith('native:') ? '⚡ ' + r.interpreter : this.escape(r.interpreter || "python3")}</span></td>
         <td>${scriptTag}</td>
         <td style="max-width: 260px; font-size: 12px; color: var(--text-muted);">${this.escape(r.description || "-")}</td>
-        <td><div style="display: flex; align-items: center; gap: 4px; flex-wrap: wrap;">${enabledBadge} ${compareBadge}</div></td>
+        <td><div style="display: flex; align-items: center; gap: 4px; flex-wrap: wrap;">${enabledBadge} ${compareBadge} ${originBadge}</div></td>
         <td>
           ${this.currentUser?.role === "admin" ? `
-            <div style="display: flex; gap: 6px;">
+            <div style="display: flex; gap: 6px; flex-wrap: wrap;">
               <button class="btn btn-secondary btn-sm" onclick="app.openEditChartScriptModal('${r.id}')">编辑</button>
-              <button class="btn btn-danger btn-sm" onclick="app.deleteChartScript('${r.id}')">删除</button>
+              ${r.is_builtin && r.is_user_customized ? `<button class="btn btn-warning btn-sm" onclick="app.resetChartScriptToDefault('${r.id}')" title="重置回官方最新出厂配置">重置出厂</button>` : ''}
+              ${!r.is_builtin ? `<button class="btn btn-danger btn-sm" onclick="app.deleteChartScript('${r.id}')">删除</button>` : ''}
             </div>
           ` : '-'}
         </td>
@@ -581,6 +593,27 @@ print(json.dumps(result))
       this.loadChartScripts();
     } catch (e) {
       alert("删除脚本失败: " + e.message);
+    }
+  },
+
+  async resetChartScriptToDefault(id) {
+    const ok = await this.confirmModal({
+      title: "恢复官方出厂默认配置",
+      message: "确定将该时序图表解析规则重置为官方最新出厂默认配置吗？",
+      description: "💡 说明：重置后将拉取官方最新解析说明与高效正则，但已保存的服务点位聚类分组将予以保留。",
+      type: "warning",
+      confirmText: "确认重置",
+      cancelText: "取消"
+    });
+    if (!ok) return;
+
+    try {
+      const res = await this.api(`/api/chart-scripts/${id}/reset-default`, "POST");
+      if (!res.ok) throw new Error(await res.text());
+      this.toastSuccess("已成功恢复为官方出厂配置！");
+      this.loadChartScripts();
+    } catch (e) {
+      alert("重置出厂默认失败: " + e.message);
     }
   },
 

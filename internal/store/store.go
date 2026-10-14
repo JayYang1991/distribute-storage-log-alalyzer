@@ -270,6 +270,25 @@ func (s *Store) ExportSnapshot(w io.Writer) (int64, error) {
 	return written, err
 }
 
+// BackupTo 将当前数据库安全热备份至目标文件 (事务级只读一致性快照)
+func (s *Store) BackupTo(targetPath string) error {
+	dir := filepath.Dir(targetPath)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return fmt.Errorf("创建备份目录失败: %w", err)
+	}
+	f, err := os.OpenFile(targetPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+	if err != nil {
+		return fmt.Errorf("创建备份文件失败: %w", err)
+	}
+	defer f.Close()
+
+	if _, err := s.ExportSnapshot(f); err != nil {
+		_ = os.Remove(targetPath)
+		return fmt.Errorf("导出热备份快照失败: %w", err)
+	}
+	return nil
+}
+
 // Compact 将当前数据库在线压缩整理至目标文件，回收已被删除数据的碎片空间
 func (s *Store) Compact(targetPath string) error {
 	s.mu.RLock()

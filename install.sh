@@ -113,6 +113,25 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 
+# 智能继承已有 systemd 服务中持久化的配置 (防止重新执行 install.sh 导致数据目录漂移)
+if [ -f "/etc/systemd/system/dist-log-$ROLE.service" ]; then
+    SVC_FILE="/etc/systemd/system/dist-log-$ROLE.service"
+    if [ -z "$DATA_DIR" ]; then
+        EXISTING_DATA_DIR=$(grep -oE -- '--data-dir=[^ ]+' "$SVC_FILE" 2>/dev/null | cut -d= -f2 || true)
+        if [ -n "$EXISTING_DATA_DIR" ]; then
+            DATA_DIR="$EXISTING_DATA_DIR"
+            echo "  ✔ [智能继承] 从已有系统服务中检测到数据目录配置: $DATA_DIR"
+        fi
+    fi
+    if [ -z "$DISK_DEVICE" ]; then
+        EXISTING_DISK=$(grep -oE -- '--disk-dev=[^ ]+' "$SVC_FILE" 2>/dev/null | cut -d= -f2 || true)
+        if [ -n "$EXISTING_DISK" ]; then
+            DISK_DEVICE="$EXISTING_DISK"
+            echo "  ✔ [智能继承] 从已有系统服务中检测到数据磁盘配置: $DISK_DEVICE"
+        fi
+    fi
+fi
+
 if [ -z "$DATA_DIR" ]; then
     DATA_DIR="$INSTALL_DIR/data"
 fi
@@ -422,6 +441,10 @@ if [ "$ROLE" == "manager" ]; then
     fi
 
     mkdir -p "$DATA_DIR"
+    if [ -f "$DATA_DIR/analyzer.db" ]; then
+        mkdir -p "$INSTALL_DIR/backups"
+        cp -f "$DATA_DIR/analyzer.db" "$INSTALL_DIR/backups/analyzer_db_pre_install_$(date +%Y%m%d_%H%M%S).db" 2>/dev/null || true
+    fi
     MGR_HA_ARGS="--ha-mode=$HA_MODE"
     if [ -n "$PEER_URL" ]; then MGR_HA_ARGS="$MGR_HA_ARGS --peer-url=$PEER_URL"; fi
     if [ -n "$VIP" ]; then MGR_HA_ARGS="$MGR_HA_ARGS --vip=$VIP"; fi

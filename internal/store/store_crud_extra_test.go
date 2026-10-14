@@ -255,6 +255,108 @@ func TestStore_ChartScriptCRUD(t *testing.T) {
 	}
 }
 
+func TestStore_ChartScript_UpgradeProtectionAndUserLock(t *testing.T) {
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+
+	// 1. 验证出厂默认规则已正确就绪
+	pump, err := s.GetChartScript("chart_script_pump_default")
+	if err != nil {
+		t.Fatalf("出厂 PUMP 规则初始化失败: %v", err)
+	}
+	if !pump.IsBuiltin || pump.DefaultVersion != 2 {
+		t.Fatalf("出厂 PUMP 规则元数据错误: IsBuiltin=%v, DefaultVersion=%d", pump.IsBuiltin, pump.DefaultVersion)
+	}
+
+	// 2. 模拟用户深度定制该规则 (调整正则、脚本内容、名称并添加 ClusterMappings 聚类分组)
+	pump.Name = "定制版 PUMP 专用分析引擎"
+	pump.FilePattern = `(?i).*custom_pump.*\.log.*$`
+	pump.ScriptContent = `# 自定义用户提取逻辑`
+	pump.ClusterMappings = []model.FileClusterMapping{
+		{
+			FilePattern: `(?i).*osd.*`,
+			ServiceName: "Ceph OSD 守护进程",
+			Clusters: []model.PointClusterGroup{
+				{Name: "核心时延", Pattern: "^LAT_.*"},
+			},
+		},
+	}
+	pump.IsUserCustomized = true
+	if err := s.SaveChartScript(pump); err != nil {
+		t.Fatalf("保存用户定制规则失败: %v", err)
+	}
+
+	// 3. 模拟多次版本升级与重启 (反复调用 initDefaultChartScripts)
+	for i := 0; i < 3; i++ {
+		if err := s.initDefaultChartScripts(); err != nil {
+			t.Fatalf("第 %d 次模拟系统升级启动失败: %v", i+1, err)
+		}
+
+		// 验证用户配置绝对未被覆盖 (防覆盖安全锁生效)
+		current, err := s.GetChartScript("chart_script_pump_default")
+		if err != nil {
+			t.Fatalf("获取 PUMP 规则失败: %v", err)
+		}
+		if current.Name != "定制版 PUMP 专用分析引擎" {
+			t.Fatalf("❌ 用户自定义规则名称被意外覆盖! 得到: %s", current.Name)
+		}
+		if current.FilePattern != `(?i).*custom_pump.*\.log.*$` {
+			t.Fatalf("❌ 用户自定义文件匹配正则被意外覆盖! 得到: %s", current.FilePattern)
+		}
+		if current.ScriptContent != `# 自定义用户提取逻辑` {
+			t.Fatalf("❌ 用户自定义脚本源码被意外覆盖! 得到: %s", current.ScriptContent)
+		}
+		if len(current.ClusterMappings) != 1 || current.ClusterMappings[0].ServiceName != "Ceph OSD 守护进程" {
+			t.Fatalf("❌ 用户配置的 ClusterMappings 被意外重置/清空! 得到: %+v", current.ClusterMappings)
+		}
+		if !current.IsUserCustomized {
+			t.Fatalf("❌ 用户定制标记 IsUserCustomized 异常丢失!")
+		}
+	}
+
+	// 4. 验证纯净未修改规则在 DefaultVersion 递增时能够正常平滑升级
+	iostat, err := s.GetChartScript("chart_script_iostat_default")
+	if err != nil {
+		t.Fatalf("获取 iostat 规则失败: %v", err)
+	}
+	// 人工模拟老版本 (DefaultVersion: 0)
+	iostat.DefaultVersion = 0
+	iostat.Name = "旧版 iostat 规则名"
+	iostat.IsUserCustomized = false
+	if err := s.SaveChartScript(iostat); err != nil {
+		t.Fatalf("模拟保存老版本 iostat 失败: %v", err)
+	}
+	// 执行升级
+	if err := s.initDefaultChartScripts(); err != nil {
+		t.Fatalf("执行升级初始化失败: %v", err)
+	}
+	upgradedIostat, err := s.GetChartScript("chart_script_iostat_default")
+	if err != nil {
+		t.Fatalf("获取升级后 iostat 规则失败: %v", err)
+	}
+	if upgradedIostat.DefaultVersion != 1 || upgradedIostat.Name != "Linux iostat 全盘多维度性能时序分析 (Go 原生)" {
+		t.Fatalf("纯净出厂规则平滑升级失败: version=%d, name=%s", upgradedIostat.DefaultVersion, upgradedIostat.Name)
+	}
+
+	// 5. 验证用户主动重置为官方出厂默认 (保留 ClusterMappings)
+	restored, err := s.ResetChartScriptToDefault("chart_script_pump_default")
+	if err != nil {
+		t.Fatalf("重置为官方默认失败: %v", err)
+	}
+	if restored.Name != "PUMP 通用性能打点多维时序分析 (Go 原生)" {
+		t.Fatalf("重置后名称未恢复官方默认: %s", restored.Name)
+	}
+	if restored.FilePattern != `(?i).*pump.*\.log.*$` {
+		t.Fatalf("重置后正则未恢复官方默认: %s", restored.FilePattern)
+	}
+	if restored.IsUserCustomized {
+		t.Fatalf("重置后 IsUserCustomized 应为 false!")
+	}
+	if len(restored.ClusterMappings) != 1 {
+		t.Fatalf("重置后 ClusterMappings 应当保留，但被意外清空!")
+	}
+}
+
 func TestStore_HAAndRetentionConfig(t *testing.T) {
 	s, cleanup := setupTestStore(t)
 	defer cleanup()

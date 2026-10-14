@@ -1330,6 +1330,9 @@ type ChartScriptRule struct {
 	ClusterMappings      []FileClusterMapping `json:"cluster_mappings,omitempty"`      // 基于文件名特征匹配的用户自定义服务点位聚类分组
 	EnableCompare        bool                 `json:"enable_compare"`                   // 是否允许跨节点共图对比 (默认关闭)
 	Enabled              bool                 `json:"enabled"`                          // 是否启用
+	IsBuiltin            bool                 `json:"is_builtin"`                       // 是否为系统内置出厂规则
+	IsUserCustomized     bool                 `json:"is_user_customized"`               // 用户是否进行过自主调整 (防覆盖锁)
+	DefaultVersion       int                  `json:"default_version"`                  // 出厂内置规则架构版本号
 	CreatedAt            time.Time            `json:"created_at"`
 	UpdatedAt            time.Time            `json:"updated_at"`
 }
