@@ -1632,33 +1632,16 @@ print(json.dumps(result))
         if (!state.viewMode) {
           state.viewMode = "heatmap";
         }
-      } else if (isPumpMode && !curGroup && this.chartScripts) {
-        // PUMP 模式首屏优化：预先匹配首个业务关键分组，避免请求全量点位产生巨型载荷
-        const rule = this.chartScripts.find(r => r.id === state.ruleID);
-        if (rule && rule.cluster_mappings && rule.cluster_mappings.length > 0) {
-          const fileName = state.filePath.split("/").pop();
-          for (const m of rule.cluster_mappings) {
-            if (m.file_pattern) {
-              try {
-                if (new RegExp(m.file_pattern, "i").test(fileName)) {
-                  if (m.clusters && m.clusters.length > 0) {
-                    curGroup = "🌟 " + m.clusters[0].name;
-                    state.currentGroup = curGroup;
-                    break;
-                  }
-                }
-              } catch (e) {}
-            }
-          }
-        }
       }
 
+      // PUMP 纯折线图模式：向后端请求全量数据 (target_group: "")，以便前端持有所有分组点位，
+      // 支持 0ms 瞬间本地换组以及 "ALL" 分组完整展示全量点位；首屏分组激活由 renderChartGroups 自动对齐首个业务组
       const payload = {
         file_path: state.filePath,
         script_rule_id: state.ruleID,
         start_time: state.startTime || "",
         end_time: state.endTime || "",
-        target_group: curGroup,
+        target_group: isPumpMode ? "" : curGroup,
         max_points: 1500,
         bucket_count: 1000,
         core_drilldown: state.coreDrilldown || "",
