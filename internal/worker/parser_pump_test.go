@@ -923,5 +923,172 @@ func TestPUMP_MaliciousUnboundedPointsDoS(t *testing.T) {
 	}
 }
 
+func TestPUMP_ExtremePeakPreservation_NoDistortion(t *testing.T) {
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "node1_extreme_preservation_pump.log")
+
+	f, err := os.Create(logPath)
+	if err != nil {
+		t.Fatalf("failed to create log: %v", err)
+	}
+
+	totalSeconds := 3000
+	spikeSecond := 1234
+	expectedSpikeTS := fmt.Sprintf("2026-10-12 14:%02d:%02d", spikeSecond/60, spikeSecond%60)
+	var expectedSpikeLine int
+
+	currentLine := 0
+	buf := make([]byte, 0, 64*1024)
+	for s := 0; s < totalSeconds; s++ {
+		ts := fmt.Sprintf("2026-10-12 14:%02d:%02d.000000", s/60, s%60)
+		for _, pt := range []string{"OSD_read_lat", "OSD_write_lat"} {
+			currentLine++
+			var line string
+			if s == spikeSecond && pt == "OSD_read_lat" {
+				expectedSpikeLine = currentLine
+				// 注入偶发瞬态尖峰：AvgVal=888.88, MaxVal=999.99, FailCount=77
+				line = fmt.Sprintf("%s %s 0x101 100 23 77 888.88 999.99 50.0 88888.0\n", ts, pt)
+			} else {
+				line = fmt.Sprintf("%s %s 0x101 100 100 0 1.25 15.0 0.5 125.0\n", ts, pt)
+			}
+			buf = append(buf, line...)
+			if len(buf) >= 32*1024 {
+				if _, err := f.Write(buf); err != nil {
+					t.Fatalf("write failed: %v", err)
+				}
+				buf = buf[:0]
+			}
+		}
+	}
+	if len(buf) > 0 {
+		if _, err := f.Write(buf); err != nil {
+			t.Fatalf("write failed: %v", err)
+		}
+	}
+	f.Close()
+
+	rule := &model.ChartScriptRule{
+		ID:          "chart_script_pump_preserve",
+		Name:        "PUMP 极值保真测试",
+		FilePattern: `(?i).*pump\.log.*$`,
+		Interpreter: "native:pump",
+		ClusterMappings: []model.FileClusterMapping{
+			{
+				FilePattern: `(?i).*pump\.log.*$`,
+				ServiceName: "OSD 守护服务",
+				Clusters: []model.PointClusterGroup{
+					{
+						Name:    "时延核心",
+						Pattern: `^OSD_.*lat$`,
+					},
+				},
+			},
+		},
+	}
+
+	parser := GetNativeParser("native:pump")
+	if parser == nil {
+		t.Fatalf("native:pump not registered")
+	}
+
+	// 设置 MaxPoints: 600 (桶宽 = 3000 / 300 = 10秒/桶，传统均值会被稀释 90%)
+	resp, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath: logPath,
+		Rule:           rule,
+		TargetGroup:    "🌟 时延核心",
+		MaxPoints:      600,
+	})
+	if err != nil {
+		t.Fatalf("ParseStream failed: %v", err)
+	}
+
+	if resp == nil {
+		t.Fatalf("expected non-nil response")
+	}
+
+	// 1. 验证流式降采样标志与分辨率描述
+	if !resp.Downsampled {
+		t.Errorf("expected resp.Downsampled to be true")
+	}
+	t.Logf(">>> 引擎报告分辨率: %s", resp.Resolution)
+
+	// 2. 核心断言：在 OSD_read_lat (avg) 系列中，888.88 瞬态尖峰必须 100% 毫厘不差存在！
+	var readAvgSeries *model.ChartSeries
+	var readMaxSeries *model.ChartSeries
+	var readFailSeries *model.ChartSeries
+	for i := range resp.Series {
+		s := &resp.Series[i]
+		if s.Target == "OSD_read_lat" {
+			switch s.Metric {
+			case "avg":
+				readAvgSeries = s
+			case "max":
+				readMaxSeries = s
+			case "fail":
+				readFailSeries = s
+			}
+		}
+	}
+
+	if readAvgSeries == nil {
+		t.Fatalf("OSD_read_lat (avg) series not found")
+	}
+
+	// 查找尖峰值与对应的索引
+	var maxFoundVal float64 = -1
+	var maxFoundIdx int = -1
+	for idx, val := range readAvgSeries.Data {
+		if val > maxFoundVal {
+			maxFoundVal = val
+			maxFoundIdx = idx
+		}
+	}
+
+	t.Logf(">>> 捕获到的最高峰值: %.2f (预期: 888.88), 索引: %d", maxFoundVal, maxFoundIdx)
+
+	if maxFoundVal < 888.80 || maxFoundVal > 888.90 {
+		t.Fatalf("CRITICAL DISTORTION: Extreme peak was diluted/lost! Got %.2f, expected 888.88", maxFoundVal)
+	}
+
+	// 3. 验证尖峰发生的物理时间戳精确还原 (秒级 100% 对应)
+	peakTimestamp := resp.XAxis.Data[maxFoundIdx]
+	t.Logf(">>> 尖峰物理时间戳: %s (预期: %s)", peakTimestamp, expectedSpikeTS)
+	if peakTimestamp != expectedSpikeTS {
+		t.Errorf("expected peak timestamp %q, got %q", expectedSpikeTS, peakTimestamp)
+	}
+
+	// 4. 验证尖峰物理行号精确还原 (用于前端下钻原始日志)
+	peakLineNumber := readAvgSeries.LineNumbers[maxFoundIdx]
+	t.Logf(">>> 尖峰物理行号: %d (预期: %d)", peakLineNumber, expectedSpikeLine)
+	if peakLineNumber != expectedSpikeLine {
+		t.Errorf("expected peak line number %d, got %d", expectedSpikeLine, peakLineNumber)
+	}
+
+	// 5. 验证多指标因果对齐 (在尖峰时刻，Max 必须为 999.99，FailCount 必须为 77)
+	if readMaxSeries != nil && maxFoundIdx < len(readMaxSeries.Data) {
+		maxMetricVal := readMaxSeries.Data[maxFoundIdx]
+		if maxMetricVal < 999.90 {
+			t.Errorf("expected max metric at peak moment to be 999.99, got %.2f", maxMetricVal)
+		}
+	}
+	if readFailSeries != nil && maxFoundIdx < len(readFailSeries.Data) {
+		failMetricVal := readFailSeries.Data[maxFoundIdx]
+		if failMetricVal != 77.0 {
+			t.Errorf("expected fail metric at peak moment to be 77.0, got %.2f", failMetricVal)
+		}
+	}
+
+	// 6. 验证时间轴严格单调递增 (绝无折线倒流)
+	for i := 1; i < len(resp.XAxis.Data); i++ {
+		if resp.XAxis.Data[i] <= resp.XAxis.Data[i-1] {
+			t.Errorf("X-axis timestamp not strictly increasing at index %d: %s <= %s",
+				i, resp.XAxis.Data[i], resp.XAxis.Data[i-1])
+		}
+	}
+
+	t.Logf("✔ [100%% 极值零失真验证通过] 瞬态波峰、精准时间戳、物理行号及多指标因果关联全部完美保真！")
+}
+
+
 
 

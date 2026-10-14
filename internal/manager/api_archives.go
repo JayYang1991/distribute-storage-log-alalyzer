@@ -911,6 +911,10 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "获取可用图表失败: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
+		// SRE JIT 静默预热：当用户浏览图表大厅时，后台无感预热高频/PUMP打点等时序缓存
+		if resp != nil && len(resp.Charts) > 0 {
+			go s.asyncPrewarmAvailableCharts(archive, resp.Charts)
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(resp)
 		return
@@ -2501,6 +2505,43 @@ func (s *Server) detectArchiveAvailableCharts(archive *model.LogArchive) (*model
 	}
 
 	return resp, nil
+}
+
+// asyncPrewarmAvailableCharts 在用户浏览图表大厅时，后台无感预热高频/PUMP时序解析缓存
+func (s *Server) asyncPrewarmAvailableCharts(archive *model.LogArchive, charts []model.AvailableChartItem) {
+	if archive == nil || len(charts) == 0 {
+		return
+	}
+	// 针对 pump 业务打点等高开销时序文件进行 JIT 预热
+	var targetCharts []model.AvailableChartItem
+	for _, c := range charts {
+		if c.Category == "pump" || strings.Contains(strings.ToLower(c.RuleID), "pump") || strings.Contains(strings.ToLower(c.Interpreter), "pump") {
+			targetCharts = append(targetCharts, c)
+		}
+	}
+	if len(targetCharts) == 0 {
+		return
+	}
+
+	engine := worker.NewChartEngine()
+	for _, item := range targetCharts {
+		rule, err := s.store.GetChartScript(item.RuleID)
+		if err != nil || rule == nil || !rule.Enabled {
+			continue
+		}
+		fullPath := filepath.Join(archive.ExtractPath, item.FileRelativePath)
+		if !model.IsSafeSubpath(archive.ExtractPath, fullPath) {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		_, _ = engine.ExecuteScriptWithOptions(ctx, rule, fullPath, worker.ChartEngineOptions{
+			TargetGroup: "__all__",
+			MaxPoints:   1500,
+			BucketCount: 1000,
+			ViewMode:    "",
+		})
+		cancel()
+	}
 }
 
 // handleChartCompare 多节点跨机时序性能共图对比与基线偏差分析

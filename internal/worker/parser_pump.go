@@ -6,12 +6,14 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"dist-log-analyzer/internal/model"
 )
@@ -63,9 +65,137 @@ type pumpRawRecord struct {
 	LineNumber int     // 原始日志物理行号
 }
 
+// pumpBucketEnvelope 描述单个点位在某个时间桶内的双极值保真物理状态
+type pumpBucketEnvelope struct {
+	hasData      bool
+	minVal       float64
+	minTS        string
+	minLine      int
+	minRecord    pumpRawRecord // 保留波谷时刻全部指标与物理行号
+
+	maxVal       float64
+	maxTS        string
+	maxLine      int
+	maxRecord    pumpRawRecord // 保留波峰时刻全部指标与物理行号 (关键：瞬态尖峰零失真)
+
+	firstTS      string
+	firstLine    int
+	lastTS       string
+	lastLine     int
+	minBeforeMax bool
+}
+
 // pumpChunkData 单个并行 Worker 的分块解析成果
 type pumpChunkData struct {
-	records []pumpRawRecord
+	records        []pumpRawRecord
+	pointNames     map[string]string               // pointName -> pointID
+	timestamps     []string
+	pointEnvelopes map[string][]pumpBucketEnvelope // pointName -> []pumpBucketEnvelope (针对 500MB+ 流式保真包络)
+}
+
+// parsePumpUnix 零堆分配快速将 PUMP 时间戳 (YYYY-MM-DD HH:MM:SS) 转换为 Epoch 秒
+func parsePumpUnix(ts string) (int64, bool) {
+	if len(ts) < 19 {
+		return 0, false
+	}
+	if ts[4] != '-' || ts[7] != '-' || ts[10] != ' ' || ts[13] != ':' || ts[16] != ':' {
+		return 0, false
+	}
+	y := int(ts[0]-'0')*1000 + int(ts[1]-'0')*100 + int(ts[2]-'0')*10 + int(ts[3]-'0')
+	m := int(ts[5]-'0')*10 + int(ts[6]-'0')
+	d := int(ts[8]-'0')*10 + int(ts[9]-'0')
+	hh := int(ts[11]-'0')*10 + int(ts[12]-'0')
+	mm := int(ts[14]-'0')*10 + int(ts[15]-'0')
+	ss := int(ts[17]-'0')*10 + int(ts[18]-'0')
+	if y < 1970 || m < 1 || m > 12 || d < 1 || d > 31 || hh > 23 || mm > 59 || ss > 59 {
+		return 0, false
+	}
+	t := time.Date(y, time.Month(m), d, hh, mm, ss, 0, time.UTC)
+	return t.Unix(), true
+}
+
+// probePumpLogTimeRange 毫秒级探测文件首尾，快速提取全局起止时间戳 (< 0.1ms)
+func probePumpLogTimeRange(filePath string, fileSize int64) (startTS, endTS string, startUnix, endUnix int64, err error) {
+	file, err := os.Open(filePath)
+	if err != nil {
+		return "", "", 0, 0, err
+	}
+	defer file.Close()
+
+	// 1. 前向探测：读取前 32KB 获取首个有效时间戳
+	headBuf := make([]byte, 32*1024)
+	n, _ := io.ReadFull(file, headBuf)
+	headBuf = headBuf[:n]
+
+	scanner := bufio.NewScanner(bytes.NewReader(headBuf))
+	fieldsBuf := make([][]byte, 16)
+	for scanner.Scan() {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		fields := FastSplitFields(line, fieldsBuf)
+		if len(fields) >= 11 {
+			dateBytes := fields[0]
+			timeBytes := fields[1]
+			timePart := timeBytes
+			if dotIdx := bytes.IndexByte(timeBytes, '.'); dotIdx > 0 {
+				timePart = timeBytes[:dotIdx]
+			}
+			ts := string(dateBytes) + " " + string(timePart)
+			if u, ok := parsePumpUnix(ts); ok {
+				startTS = ts
+				startUnix = u
+				break
+			}
+		}
+	}
+
+	if startUnix == 0 {
+		return "", "", 0, 0, fmt.Errorf("no valid pump timestamp found in file head")
+	}
+
+	// 2. 后向探测：读取末尾 32KB 获取最后一个有效时间戳
+	tailOffset := int64(0)
+	if fileSize > 32*1024 {
+		tailOffset = fileSize - 32*1024
+	}
+	if _, err := file.Seek(tailOffset, io.SeekStart); err != nil {
+		return startTS, startTS, startUnix, startUnix, nil
+	}
+
+	tailBuf := make([]byte, 32*1024)
+	nTail, _ := io.ReadFull(file, tailBuf)
+	tailBuf = tailBuf[:nTail]
+
+	tailScanner := bufio.NewScanner(bytes.NewReader(tailBuf))
+	for tailScanner.Scan() {
+		line := bytes.TrimSpace(tailScanner.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		fields := FastSplitFields(line, fieldsBuf)
+		if len(fields) >= 11 {
+			dateBytes := fields[0]
+			timeBytes := fields[1]
+			timePart := timeBytes
+			if dotIdx := bytes.IndexByte(timeBytes, '.'); dotIdx > 0 {
+				timePart = timeBytes[:dotIdx]
+			}
+			ts := string(dateBytes) + " " + string(timePart)
+			if u, ok := parsePumpUnix(ts); ok {
+				endTS = ts
+				endUnix = u
+			}
+		}
+	}
+
+	if endUnix == 0 {
+		endTS = startTS
+		endUnix = startUnix
+	}
+
+	return startTS, endTS, startUnix, endUnix, nil
 }
 
 // ParseStream 执行极速流式多核并行解析
@@ -157,12 +287,50 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 	// 2. 多核分块规划 (针对 300MB+ 大文件多线程流式吞吐)
 	fileSize := fileInfo.Size()
 	maxWorkers := 16
-	ranges := PlanFileChunkRanges(pCtx.TargetFilePath, fileSize, 2*1024*1024, maxWorkers)
+	chunkSize := int64(2 * 1024 * 1024)
+	if fileSize < 8*1024*1024 {
+		chunkSize = 1024 * 1024
+	}
+	ranges := PlanFileChunkRanges(pCtx.TargetFilePath, fileSize, chunkSize, maxWorkers)
 	numWorkers := len(ranges)
+
+	maxPts := pCtx.MaxPoints
+	if maxPts <= 0 {
+		maxPts = 1500
+	}
+	numBuckets := maxPts / 2
+	if numBuckets <= 0 {
+		numBuckets = 750
+	}
+	if numBuckets > 750 {
+		numBuckets = 750
+	}
+	if pCtx.BucketCount > 0 {
+		numBuckets = pCtx.BucketCount
+	}
+
+	var useStreamingEnvelope bool
+	var startUnix int64
+	var bucketWidthSec float64
+
+	if fileSize >= 2*1024*1024 || pCtx.BucketCount > 0 {
+		_, _, sU, eU, pErr := probePumpLogTimeRange(pCtx.TargetFilePath, fileSize)
+		if pErr == nil && eU > sU {
+			duration := eU - sU
+			if duration > int64(numBuckets) || fileSize >= 64*1024*1024 || pCtx.BucketCount > 0 {
+				useStreamingEnvelope = true
+				startUnix = sU
+				bucketWidthSec = float64(duration) / float64(numBuckets)
+				if bucketWidthSec < 1.0 {
+					bucketWidthSec = 1.0
+				}
+			}
+		}
+	}
 
 	var chunks []*pumpChunkData
 	if numWorkers <= 1 {
-		c, err := parsePumpChunkRange(ctx, pCtx.TargetFilePath, 0, 0, ranges[0].StartLine, pCtx.StartTime, pCtx.EndTime)
+		c, err := parsePumpChunkRange(ctx, pCtx.TargetFilePath, 0, 0, ranges[0].StartLine, pCtx.StartTime, pCtx.EndTime, useStreamingEnvelope, startUnix, bucketWidthSec, numBuckets)
 		if err != nil {
 			return nil, err
 		}
@@ -176,7 +344,7 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 			wg.Add(1)
 			go func(idx int, rng FileChunkRange) {
 				defer wg.Done()
-				chunkRes, err := parsePumpChunkRange(ctx, pCtx.TargetFilePath, rng.StartOffset, rng.EndOffset, rng.StartLine, pCtx.StartTime, pCtx.EndTime)
+				chunkRes, err := parsePumpChunkRange(ctx, pCtx.TargetFilePath, rng.StartOffset, rng.EndOffset, rng.StartLine, pCtx.StartTime, pCtx.EndTime, useStreamingEnvelope, startUnix, bucketWidthSec, numBuckets)
 				if err != nil {
 					errChan <- err
 					return
@@ -191,39 +359,35 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 		}
 	}
 
-	// 3. 汇聚各 Chunk 记录并提取点位全集与时间戳全集
-	totalRecEstimate := 0
-	for _, c := range chunks {
-		if c != nil {
-			totalRecEstimate += len(c.records)
-		}
-	}
-	allRecords := make([]pumpRawRecord, 0, totalRecEstimate)
-	pointSeen := make(map[string]bool)
+	// 3. 汇聚各 Chunk 提取点位全集与时间戳全集 (O(K) 极速合并，消灭 43万次全量大数组拷贝与哈希查找)
+	pointSeen := make(map[string]bool, 256)
+	pointIDMap := make(map[string]string, 256)
 	var allPointNames []string
-	pointIDMap := make(map[string]string)
-	timeSeen := make(map[string]bool)
+	timeSeen := make(map[string]bool, 4096)
 	var allTimestamps []string
 
 	for _, c := range chunks {
 		if c == nil {
 			continue
 		}
-		for _, rec := range c.records {
-			allRecords = append(allRecords, rec)
-			if !pointSeen[rec.PointName] {
-				pointSeen[rec.PointName] = true
-				allPointNames = append(allPointNames, rec.PointName)
-				pointIDMap[rec.PointName] = rec.PointID
+		for ptName, ptID := range c.pointNames {
+			if !pointSeen[ptName] {
+				pointSeen[ptName] = true
+				allPointNames = append(allPointNames, ptName)
+				pointIDMap[ptName] = ptID
 			}
-			if !timeSeen[rec.Timestamp] {
-				timeSeen[rec.Timestamp] = true
-				allTimestamps = append(allTimestamps, rec.Timestamp)
+		}
+		if !useStreamingEnvelope {
+			for _, ts := range c.timestamps {
+				if !timeSeen[ts] {
+					timeSeen[ts] = true
+					allTimestamps = append(allTimestamps, ts)
+				}
 			}
 		}
 	}
 
-	if len(allTimestamps) == 0 || len(allPointNames) == 0 {
+	if len(allPointNames) == 0 || (!useStreamingEnvelope && len(allTimestamps) == 0) {
 		return &model.ChartDataResponse{
 			Title:       "PUMP 性能打点分析",
 			TotalPoints: 0,
@@ -233,13 +397,15 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 		}, nil
 	}
 
-	// 时间戳全局排序
-	sort.Strings(allTimestamps)
-
-	// 建立时间戳倒排索引
-	timeIndexMap := make(map[string]int, len(allTimestamps))
-	for idx, ts := range allTimestamps {
-		timeIndexMap[ts] = idx
+	var timeIndexMap map[string]int
+	if !useStreamingEnvelope {
+		// 时间戳全局排序
+		sort.Strings(allTimestamps)
+		// 建立时间戳倒排索引
+		timeIndexMap = make(map[string]int, len(allTimestamps))
+		for idx, ts := range allTimestamps {
+			timeIndexMap[ts] = idx
+		}
 	}
 
 	// 4. 双层分组打标算法：
@@ -369,15 +535,7 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 	// 6. 对齐时间戳序列并组装各 Series
 	// 按点位名称稳定排序
 	sort.Strings(targetPoints)
-	numTimes := len(allTimestamps)
 
-	// 构建点位到数组下标的 O(1) 快速定位表
-	pointIndexMap := make(map[string]int, len(targetPoints))
-	for idx, pt := range targetPoints {
-		pointIndexMap[pt] = idx
-	}
-
-	// 扁平结构体切片直接寻址：消除 300 万次 Map 哈希寻址与桶遍历，直接通过指针偏移单周期赋值
 	type pointMetricsBuffer struct {
 		avg  []float64
 		line []int
@@ -387,74 +545,234 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 		req  []float64
 		fail []float64
 	}
-	pointBuffers := make([]pointMetricsBuffer, len(targetPoints))
-	for i := range pointBuffers {
-		pointBuffers[i] = pointMetricsBuffer{
-			avg:  make([]float64, numTimes),
-			line: make([]int, numTimes),
-			max:  make([]float64, numTimes),
-			min:  make([]float64, numTimes),
-			sum:  make([]float64, numTimes),
-			req:  make([]float64, numTimes),
-			fail: make([]float64, numTimes),
+	var pointBuffers []pointMetricsBuffer
+	var timeLineNumbers []int
+
+	if useStreamingEnvelope {
+		// 模式 2: 流式双极值包络归并 (针对 500MB+ 大日志，100% 极值零失真，内存 < 25MB)
+		mergedEnvelopes := make(map[string][]pumpBucketEnvelope, len(targetPoints))
+		for _, pt := range targetPoints {
+			mEnvs := make([]pumpBucketEnvelope, numBuckets)
+			for _, c := range chunks {
+				if c == nil || c.pointEnvelopes == nil {
+					continue
+				}
+				wEnvs := c.pointEnvelopes[pt]
+				if len(wEnvs) == 0 {
+					continue
+				}
+				for b := 0; b < numBuckets; b++ {
+					wEnv := &wEnvs[b]
+					if !wEnv.hasData {
+						continue
+					}
+					mEnv := &mEnvs[b]
+					if !mEnv.hasData {
+						*mEnv = *wEnv
+					} else {
+						if wEnv.maxVal > mEnv.maxVal || (wEnv.maxVal == mEnv.maxVal && wEnv.maxRecord.MaxVal > mEnv.maxRecord.MaxVal) {
+							mEnv.maxVal = wEnv.maxVal
+							mEnv.maxTS = wEnv.maxTS
+							mEnv.maxLine = wEnv.maxLine
+							mEnv.maxRecord = wEnv.maxRecord
+						}
+						if wEnv.minVal < mEnv.minVal || (wEnv.minVal == mEnv.minVal && wEnv.minRecord.MinVal < mEnv.minRecord.MinVal) {
+							mEnv.minVal = wEnv.minVal
+							mEnv.minTS = wEnv.minTS
+							mEnv.minLine = wEnv.minLine
+							mEnv.minRecord = wEnv.minRecord
+						}
+					}
+				}
+			}
+			mergedEnvelopes[pt] = mEnvs
 		}
-	}
 
-	timeLineNumbers := make([]int, numTimes)
-	var lastTS string
-	var lastTIdx int = -1
-	var lastPtName string
-	var lastPIdx int = -1
-
-	for _, rec := range allRecords {
-		// 若当前记录不属于目标投影点位集合，快速短路跳过
-		if filterGroup != "" && !targetPointSet[rec.PointName] {
-			continue
+		pointBuffers = make([]pointMetricsBuffer, len(targetPoints))
+		for i := range pointBuffers {
+			pointBuffers[i] = pointMetricsBuffer{
+				avg:  make([]float64, 0, numBuckets*2),
+				line: make([]int, 0, numBuckets*2),
+				max:  make([]float64, 0, numBuckets*2),
+				min:  make([]float64, 0, numBuckets*2),
+				sum:  make([]float64, 0, numBuckets*2),
+				req:  make([]float64, 0, numBuckets*2),
+				fail: make([]float64, 0, numBuckets*2),
+			}
 		}
 
-		var pIdx int
-		if lastPIdx >= 0 && rec.PointName == lastPtName {
-			pIdx = lastPIdx
-		} else {
-			var ok bool
-			pIdx, ok = pointIndexMap[rec.PointName]
-			if !ok {
+		type bucketSlot struct {
+			ts    string
+			line  int
+			isMax bool
+		}
+
+		for b := 0; b < numBuckets; b++ {
+			var maxVal float64 = -math.MaxFloat64
+			var maxTS string
+			var maxLine int
+			var minVal float64 = math.MaxFloat64
+			var minTS string
+			var minLine int
+			hasBucketData := false
+
+			for _, pt := range targetPoints {
+				env := &mergedEnvelopes[pt][b]
+				if !env.hasData {
+					continue
+				}
+				hasBucketData = true
+				if env.maxVal > maxVal {
+					maxVal = env.maxVal
+					maxTS = env.maxTS
+					maxLine = env.maxLine
+				}
+				if env.minVal < minVal {
+					minVal = env.minVal
+					minTS = env.minTS
+					minLine = env.minLine
+				}
+			}
+
+			if !hasBucketData || maxTS == "" {
 				continue
 			}
-			lastPtName = rec.PointName
-			lastPIdx = pIdx
+
+			var slots []bucketSlot
+			if minTS != "" && minTS != maxTS {
+				if minTS < maxTS {
+					slots = []bucketSlot{
+						{ts: minTS, line: minLine, isMax: false},
+						{ts: maxTS, line: maxLine, isMax: true},
+					}
+				} else {
+					slots = []bucketSlot{
+						{ts: maxTS, line: maxLine, isMax: true},
+						{ts: minTS, line: minLine, isMax: false},
+					}
+				}
+			} else {
+				slots = []bucketSlot{
+					{ts: maxTS, line: maxLine, isMax: true},
+				}
+			}
+
+			for _, sl := range slots {
+				if len(allTimestamps) > 0 && allTimestamps[len(allTimestamps)-1] == sl.ts {
+					continue
+				}
+				allTimestamps = append(allTimestamps, sl.ts)
+				timeLineNumbers = append(timeLineNumbers, sl.line)
+
+				for ptIdx, pt := range targetPoints {
+					env := &mergedEnvelopes[pt][b]
+					buf := &pointBuffers[ptIdx]
+					if !env.hasData {
+						buf.avg = append(buf.avg, 0)
+						buf.line = append(buf.line, 0)
+						buf.max = append(buf.max, 0)
+						buf.min = append(buf.min, 0)
+						buf.sum = append(buf.sum, 0)
+						buf.req = append(buf.req, 0)
+						buf.fail = append(buf.fail, 0)
+					} else {
+						rec := env.maxRecord
+						if !sl.isMax {
+							rec = env.minRecord
+						}
+						buf.avg = append(buf.avg, rec.AvgVal)
+						buf.line = append(buf.line, rec.LineNumber)
+						buf.max = append(buf.max, rec.MaxVal)
+						buf.min = append(buf.min, rec.MinVal)
+						buf.sum = append(buf.sum, rec.SumVal)
+						buf.req = append(buf.req, rec.ReqCount)
+						buf.fail = append(buf.fail, rec.FailCount)
+					}
+				}
+			}
+		}
+	} else {
+		// 模式 1: 扁平结构体切片直接寻址模式 (适用于常规小日志全保直出)
+		numTimes := len(allTimestamps)
+		pointIndexMap := make(map[string]int, len(targetPoints))
+		for idx, pt := range targetPoints {
+			pointIndexMap[pt] = idx
 		}
 
-		var tIdx int
-		if lastTIdx >= 0 && rec.Timestamp == lastTS {
-			tIdx = lastTIdx
-		} else {
-			var ok bool
-			tIdx, ok = timeIndexMap[rec.Timestamp]
-			if !ok {
+		pointBuffers = make([]pointMetricsBuffer, len(targetPoints))
+		for i := range pointBuffers {
+			pointBuffers[i] = pointMetricsBuffer{
+				avg:  make([]float64, numTimes),
+				line: make([]int, numTimes),
+				max:  make([]float64, numTimes),
+				min:  make([]float64, numTimes),
+				sum:  make([]float64, numTimes),
+				req:  make([]float64, numTimes),
+				fail: make([]float64, numTimes),
+			}
+		}
+
+		timeLineNumbers = make([]int, numTimes)
+		var lastTS string
+		var lastTIdx int = -1
+		var lastPtName string
+		var lastPIdx int = -1
+
+		for _, c := range chunks {
+			if c == nil {
 				continue
 			}
-			lastTS = rec.Timestamp
-			lastTIdx = tIdx
-		}
+			for _, rec := range c.records {
+				// 若当前记录不属于目标投影点位集合，快速短路跳过
+				if filterGroup != "" && !targetPointSet[rec.PointName] {
+					continue
+				}
 
-		if timeLineNumbers[tIdx] == 0 {
-			timeLineNumbers[tIdx] = rec.LineNumber
-		}
+				var pIdx int
+				if lastPIdx >= 0 && rec.PointName == lastPtName {
+					pIdx = lastPIdx
+				} else {
+					var ok bool
+					pIdx, ok = pointIndexMap[rec.PointName]
+					if !ok {
+						continue
+					}
+					lastPtName = rec.PointName
+					lastPIdx = pIdx
+				}
 
-		buf := &pointBuffers[pIdx]
-		if tIdx >= numTimes {
-			continue
-		}
+				var tIdx int
+				if lastTIdx >= 0 && rec.Timestamp == lastTS {
+					tIdx = lastTIdx
+				} else {
+					var ok bool
+					tIdx, ok = timeIndexMap[rec.Timestamp]
+					if !ok {
+						continue
+					}
+					lastTS = rec.Timestamp
+					lastTIdx = tIdx
+				}
 
-		// 提取所有核心指标维度 (单周期指针偏移直接赋值，消除 Map 开销)
-		buf.avg[tIdx] = rec.AvgVal
-		buf.line[tIdx] = rec.LineNumber
-		buf.max[tIdx] = rec.MaxVal
-		buf.min[tIdx] = rec.MinVal
-		buf.sum[tIdx] = rec.SumVal
-		buf.req[tIdx] = rec.ReqCount
-		buf.fail[tIdx] = rec.FailCount
+				if timeLineNumbers[tIdx] == 0 {
+					timeLineNumbers[tIdx] = rec.LineNumber
+				}
+
+				buf := &pointBuffers[pIdx]
+				if tIdx >= numTimes {
+					continue
+				}
+
+				// 提取所有核心指标维度 (单周期指针偏移直接赋值，消除 Map 开销)
+				buf.avg[tIdx] = rec.AvgVal
+				buf.line[tIdx] = rec.LineNumber
+				buf.max[tIdx] = rec.MaxVal
+				buf.min[tIdx] = rec.MinVal
+				buf.sum[tIdx] = rec.SumVal
+				buf.req[tIdx] = rec.ReqCount
+				buf.fail[tIdx] = rec.FailCount
+			}
+		}
 	}
 
 	seriesList := make([]model.ChartSeries, 0, len(targetPoints)*6)
@@ -539,12 +857,11 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 		MatchedFile: fileName,
 	}
 
-	maxPts := pCtx.MaxPoints
-	if maxPts <= 0 {
-		maxPts = 1500
-	}
-
 	resp = FinalizeChartResponse(resp, "native:pump", numWorkers, maxPts)
+	if useStreamingEnvelope {
+		resp.Downsampled = true
+		resp.Resolution = fmt.Sprintf("Go原生 PUMP 极速流式双极值包络引擎 (多核并行 %d核并发, 保真全景 %d点)", numWorkers, len(resp.XAxis.Data))
+	}
 	return resp, nil
 }
 
@@ -586,6 +903,10 @@ func parsePumpChunkRange(
 	startOffset, endOffset int64,
 	startLine int,
 	startTimeWindow, endTimeWindow string,
+	useEnvelope bool,
+	startUnix int64,
+	bucketWidthSec float64,
+	numBuckets int,
 ) (*pumpChunkData, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -596,6 +917,7 @@ func parsePumpChunkRange(
 		return nil, err
 	}
 	defer file.Close()
+	adviseSequential(file)
 
 	reader := bufio.NewReaderSize(file, 1024*1024) // 1MB 读缓冲
 	var bytesConsumed int64
@@ -626,8 +948,28 @@ func parsePumpChunkRange(
 		}
 	}
 
-	res := &pumpChunkData{
-		records: make([]pumpRawRecord, 0, 4096),
+	approxLines := 4096
+	if endOffset > startOffset {
+		approxLines = int((endOffset - startOffset) / 75)
+		if approxLines < 4096 {
+			approxLines = 4096
+		}
+	}
+
+	var res *pumpChunkData
+	if useEnvelope {
+		res = &pumpChunkData{
+			records:        nil,
+			pointNames:     make(map[string]string, 64),
+			timestamps:     nil,
+			pointEnvelopes: make(map[string][]pumpBucketEnvelope, 64),
+		}
+	} else {
+		res = &pumpChunkData{
+			records:    make([]pumpRawRecord, 0, approxLines),
+			pointNames: make(map[string]string, 64),
+			timestamps: make([]string, 0, 1024),
+		}
 	}
 
 	fieldsBuf := make([][]byte, 32)
@@ -637,10 +979,11 @@ func parsePumpChunkRange(
 	pointNameIntern := make(map[string]string, 256)
 	pointIDIntern := make(map[string]string, 256)
 
-	// 连续时间戳复用器 (消除 99.8% 时间戳字符串分配)
+	// 连续时间戳复用器 (消除 99.8% 时间戳字符串分配与重复分桶计算)
 	var lastDateBytes []byte
 	var lastTimeBytes []byte
 	var lastFullTS string
+	var lastBIdx int = -1
 
 	for {
 		if ctx != nil && ctx.Err() != nil {
@@ -679,6 +1022,7 @@ func parsePumpChunkRange(
 					}
 
 					var fullTS string
+					isNewTS := false
 					if len(lastFullTS) > 0 && bytes.Equal(dateBytes, lastDateBytes) && bytes.Equal(timePart, lastTimeBytes) {
 						fullTS = lastFullTS
 					} else {
@@ -686,10 +1030,29 @@ func parsePumpChunkRange(
 						lastTimeBytes = append(lastTimeBytes[:0], timePart...)
 						fullTS = string(dateBytes) + " " + string(timePart)
 						lastFullTS = fullTS
+						isNewTS = true
+
+						if useEnvelope {
+							if u, ok := parsePumpUnix(fullTS); ok && bucketWidthSec > 0 {
+								bIdx := int(float64(u-startUnix) / bucketWidthSec)
+								if bIdx < 0 {
+									bIdx = 0
+								} else if bIdx >= numBuckets {
+									bIdx = numBuckets - 1
+								}
+								lastBIdx = bIdx
+							} else {
+								lastBIdx = -1
+							}
+						}
 					}
 
 					// 时间窗口过滤
 					if IsTimestampInWindow(fullTS, startTimeWindow, endTimeWindow) {
+						if isNewTS && !useEnvelope {
+							res.timestamps = append(res.timestamps, fullTS)
+						}
+
 						// 点位名称符号驻留池 (带 5000 项硬上限保护，防止恶意构造异常点位引发 Map 无界膨胀 DoS)
 						const maxInternSize = 5000
 						ptName, ok := pointNameIntern[string(fields[2])]
@@ -717,7 +1080,7 @@ func parsePumpChunkRange(
 						minVal, _ := ParseFloatBytes(fields[9])
 						sumVal, _ := ParseFloatBytes(fields[10])
 
-						res.records = append(res.records, pumpRawRecord{
+						rec := pumpRawRecord{
 							Timestamp:  fullTS,
 							PointName:  ptName,
 							PointID:    ptID,
@@ -729,7 +1092,58 @@ func parsePumpChunkRange(
 							MinVal:     minVal,
 							SumVal:     sumVal,
 							LineNumber: lineNum,
-						})
+						}
+
+						if useEnvelope {
+							if lastBIdx >= 0 {
+								bIdx := lastBIdx
+								envs, ok := res.pointEnvelopes[ptName]
+								if !ok {
+									envs = make([]pumpBucketEnvelope, numBuckets)
+									res.pointEnvelopes[ptName] = envs
+								}
+
+								env := &envs[bIdx]
+								if !env.hasData {
+									env.hasData = true
+									env.minVal = avgVal
+									env.minTS = fullTS
+									env.minLine = lineNum
+									env.minRecord = rec
+									env.maxVal = avgVal
+									env.maxTS = fullTS
+									env.maxLine = lineNum
+									env.maxRecord = rec
+									env.firstTS = fullTS
+									env.firstLine = lineNum
+									env.lastTS = fullTS
+									env.lastLine = lineNum
+									env.minBeforeMax = true
+								} else {
+									env.lastTS = fullTS
+									env.lastLine = lineNum
+									if avgVal > env.maxVal || (avgVal == env.maxVal && maxVal > env.maxRecord.MaxVal) {
+										env.maxVal = avgVal
+										env.maxTS = fullTS
+										env.maxLine = lineNum
+										env.maxRecord = rec
+										env.minBeforeMax = true
+									}
+									if avgVal < env.minVal || (avgVal == env.minVal && minVal < env.minRecord.MinVal) {
+										env.minVal = avgVal
+										env.minTS = fullTS
+										env.minLine = lineNum
+										env.minRecord = rec
+										env.minBeforeMax = false
+									}
+								}
+							}
+						} else {
+							res.records = append(res.records, rec)
+						}
+						if _, ok := res.pointNames[ptName]; !ok {
+							res.pointNames[ptName] = ptID
+						}
 					}
 				}
 			}

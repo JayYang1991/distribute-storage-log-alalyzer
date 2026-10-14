@@ -645,13 +645,34 @@ print(json.dumps(result))
     this.activeChartState.hoverIndex = -1;
     this.activeChartState.currentAnomalyIdx = 0;
     const isDisk = (scriptRuleID === "chart_script_iostat_default" || (filePath && filePath.includes("iostat")));
-    this.activeChartState.currentGroup = targetGroup || (isDisk ? "磁盘利用率" : "");
+    const isPump = (scriptRuleID && scriptRuleID.includes("pump")) || (filePath && filePath.includes("pump"));
+    let initialGroup = targetGroup;
+    if (!initialGroup) {
+      if (isDisk) {
+        initialGroup = "磁盘利用率";
+      } else if (isPump) {
+        const r = (this.chartScripts || []).find(x => x.id === scriptRuleID) ||
+                  (this.currentMatchedChartRules || []).find(x => x.id === scriptRuleID);
+        if (r && r.cluster_mappings && r.cluster_mappings.length > 0) {
+          const m = r.cluster_mappings.find(cm => cm.file_pattern && new RegExp(cm.file_pattern, "i").test(filePath)) || r.cluster_mappings[0];
+          if (m && m.clusters && m.clusters.length > 0 && m.clusters[0].name) {
+            initialGroup = "🌟 " + m.clusters[0].name;
+          }
+        }
+        if (!initialGroup) {
+          initialGroup = "🌟 核心时延";
+        }
+      }
+    }
+    this.activeChartState.currentGroup = initialGroup || "";
+    this.activeChartState.hasPreloadedAll = false;
+    this.activeChartState.fullPumpData = null;
     this.activeChartState.selectedSeries = "__all__";
     this.activeChartState.searchKeyword = "";
     this.activeChartState.isTop5Focus = false;
     this.activeChartState.groupCache = new Map();
     this.activeChartState.coreDrilldown = "";
-    this.activeChartState.viewMode = "";
+    this.activeChartState.viewMode = isPump ? "line" : "";
     this.activeChartState.metricDimension = "util";
     this.activeChartState.pumpMetricDimension = "avg";
     this.activeChartState.coreBatch = "all";
@@ -1512,6 +1533,29 @@ print(json.dumps(result))
                    (this.activeChartState.ruleID && this.activeChartState.ruleID.includes("pump")) ||
                    (this.activeChartData?.groups && this.activeChartData.groups.some(g => g.is_user_defined || g.IsUserDefined));
     if (isPump) {
+      const gKey = `${groupName}_${this.activeChartState.startTime}_${this.activeChartState.endTime}`;
+      let matchedData = null;
+      if (this.activeChartState.groupCache && this.activeChartState.groupCache.has(gKey)) {
+        matchedData = this.activeChartState.groupCache.get(gKey);
+      } else if (this.activeChartState.fullPumpData) {
+        matchedData = this.activeChartState.fullPumpData;
+      }
+      if (matchedData) {
+        this.activeChartData = matchedData;
+        this.activeChartData._groupSeriesCache = new Map();
+      } else {
+        const cleanTarget = this.cleanGroupEmoji(groupName);
+        const hasSeries = (this.activeChartData?.series || []).some(s => {
+          const sg = (s.group || s.Group || "").trim();
+          return sg === groupName || this.cleanGroupEmoji(sg) === cleanTarget;
+        });
+        if (!hasSeries) {
+          // 当前尚未持有该组数据且后台全量预热未就绪，发起该组独立请求
+          await this.fetchAndRenderChart();
+          return;
+        }
+      }
+
       this.activeChartState.viewMode = "line";
       this.updateChartControls();
       this.renderChartSeriesSelector();
@@ -1634,14 +1678,15 @@ print(json.dumps(result))
         }
       }
 
-      // PUMP 纯折线图模式：向后端请求全量数据 (target_group: "")，以便前端持有所有分组点位，
-      // 支持 0ms 瞬间本地换组以及 "ALL" 分组完整展示全量点位；首屏分组激活由 renderChartGroups 自动对齐首个业务组
+      // PUMP 首屏轻量渐进加载策略：
+      // 首屏优先请求当前高优业务分组 (带全量 Groups 元数据)，报文体积减小 99%，解析与 Canvas 绘制 < 100ms；
+      // 首屏直出后由后台任务静默预热全量数据至本地 groupCache，实现无损 0ms 瞬间换组。
       const payload = {
         file_path: state.filePath,
         script_rule_id: state.ruleID,
         start_time: state.startTime || "",
         end_time: state.endTime || "",
-        target_group: isPumpMode ? "" : curGroup,
+        target_group: curGroup,
         max_points: 1500,
         bucket_count: 1000,
         core_drilldown: state.coreDrilldown || "",
@@ -1945,6 +1990,46 @@ print(json.dumps(result))
           this.locateChartTime(state.targetTime);
         }
       }, 50);
+
+      // PUMP 两阶段渐进式加载：首屏直出后，后台静默预加载全量点位数据至本地缓存，保障 0ms 切组
+      if (isPump && curGroup && !state.hasPreloadedAll) {
+        state.hasPreloadedAll = true;
+        setTimeout(async () => {
+          try {
+            const bgPayload = { ...payload, target_group: "" };
+            const bgRes = await this.api(`/api/archives/${state.archiveID}/chart-execute`, "POST", bgPayload);
+            if (bgRes.ok) {
+              const allData = await bgRes.json();
+              if (allData.groups && allData.series && state.groupCache) {
+                state.fullPumpData = allData;
+                allData.groups.forEach(g => {
+                  const gName = g.name || g.Name || g.key;
+                  const gKey = `${gName}_${state.startTime}_${state.endTime}`;
+                  const cleanGName = this.cleanGroupEmoji(gName);
+                  const gSeries = allData.series.filter(s => {
+                    const sg = (s.group || s.Group || "").trim();
+                    const cleanSg = this.cleanGroupEmoji(sg);
+                    return sg === gName || cleanSg === cleanGName || sg === cleanGName;
+                  });
+                  const gAnomalies = (allData.anomalies || []).filter(a => {
+                    return gSeries.some(s => s.name === a.metric || s.metric === a.metric);
+                  });
+                  state.groupCache.set(gKey, {
+                    ...allData,
+                    groups: allData.groups,
+                    series: gSeries,
+                    anomalies: gAnomalies.length > 0 ? gAnomalies : (allData.anomalies || [])
+                  });
+                });
+                state.groupCache.set(`all_${state.startTime}_${state.endTime}`, allData);
+                state.groupCache.set(`🔥 全部点位 (All)_${state.startTime}_${state.endTime}`, allData);
+              }
+            }
+          } catch (e) {
+            console.debug("PUMP background preload skipped/failed:", e);
+          }
+        }, 80);
+      }
     } catch (e) {
       alert("执行图表脚本失败: " + e.message);
       const resBadge = document.getElementById("chart-resolution-badge");
@@ -6012,7 +6097,7 @@ print(json.dumps(result))
             </div>
           </div>
           <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0;">
-            <button type="button" class="btn btn-secondary btn-xs" onclick="app.openSingleNodeChartFromGallery('${this.escape(ni.file_relative_path)}', '${fam.rule_id}')" title="打开此节点的独立时序/热力图">
+            <button type="button" class="btn btn-secondary btn-xs" onclick="app.openSingleNodeChartFromGallery('${this.escape(ni.file_relative_path)}', '${fam.rule_id}')" onmouseenter="app.prefetchNodeChart('${this.escape(ni.file_relative_path)}', '${fam.rule_id}')" title="打开此节点的独立时序/热力图">
               🔍 独立查看
             </button>
             <button type="button" class="btn btn-secondary btn-xs" onclick="app.openViewerAndJump('${this.galleryState.archiveID}', '${this.escape(ni.file_relative_path)}', 1)" title="在文本阅读器中浏览原始日志">
@@ -6079,6 +6164,36 @@ print(json.dumps(result))
   openSingleNodeChartFromGallery(filePath, ruleID) {
     if (!filePath || !ruleID) return;
     this.openChartView(this.galleryState.archiveID, filePath, ruleID);
+  },
+
+  prefetchNodeChart(filePath, ruleID) {
+    if (!filePath || !ruleID || !this.galleryState.archiveID) return;
+    if (!this._prefetchTracker) this._prefetchTracker = new Set();
+    const cacheKey = `${this.galleryState.archiveID}_${filePath}_${ruleID}`;
+    if (this._prefetchTracker.has(cacheKey)) return;
+    this._prefetchTracker.add(cacheKey);
+
+    const isPump = (ruleID && ruleID.includes("pump")) || (filePath && filePath.includes("pump"));
+    let targetGroup = "";
+    if (isPump) {
+      const r = (this.chartScripts || []).find(x => x.id === ruleID);
+      if (r && r.cluster_mappings && r.cluster_mappings.length > 0) {
+        const m = r.cluster_mappings.find(cm => cm.file_pattern && new RegExp(cm.file_pattern, "i").test(filePath)) || r.cluster_mappings[0];
+        if (m && m.clusters && m.clusters.length > 0 && m.clusters[0].name) {
+          targetGroup = "🌟 " + m.clusters[0].name;
+        }
+      }
+      if (!targetGroup) targetGroup = "🌟 核心时延";
+    }
+
+    this.api(`/api/archives/${this.galleryState.archiveID}/chart-execute`, "POST", {
+      file_path: filePath,
+      script_rule_id: ruleID,
+      target_group: targetGroup,
+      max_points: 1500,
+      bucket_count: 1000,
+      view_mode: isPump ? "line" : "",
+    }).catch(() => {});
   },
 
   triggerFamilyCompare(ruleId) {

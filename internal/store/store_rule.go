@@ -412,7 +412,7 @@ func (s *Store) initDefaultChartScripts() error {
 	defaultPUMPRule := &model.ChartScriptRule{
 		ID:            "chart_script_pump_default",
 		Name:          "PUMP 通用性能打点多维时序分析 (Go 原生)",
-		FilePattern:   `(?i).*pump\.log.*$`,
+		FilePattern:   `(?i).*pump.*\.log.*$`,
 		Interpreter:   "native:pump",
 		ScriptContent: nativePUMPNote,
 		ScriptName:    "builtin:pump",
@@ -442,6 +442,7 @@ func (s *Store) initDefaultChartScripts() error {
 				existing.ScriptName != def.ScriptName ||
 				existing.ScriptContent != def.ScriptContent ||
 				existing.Description != def.Description ||
+				existing.FilePattern != def.FilePattern ||
 				(existing.DeviceExcludePattern == "" && def.DeviceExcludePattern != "")
 
 			if needUpgrade {
@@ -450,6 +451,7 @@ func (s *Store) initDefaultChartScripts() error {
 				existing.ScriptContent = def.ScriptContent
 				existing.Name = def.Name
 				existing.Description = def.Description
+				existing.FilePattern = def.FilePattern
 				if existing.DeviceExcludePattern == "" && def.DeviceExcludePattern != "" {
 					existing.DeviceExcludePattern = def.DeviceExcludePattern
 				}

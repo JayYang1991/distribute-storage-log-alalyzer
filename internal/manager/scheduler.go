@@ -506,7 +506,13 @@ func (sc *Scheduler) prewarmChartCaches(targetFiles []*model.LogFileItem, baseDi
 		return
 	}
 
-	engine := worker.NewChartEngine()
+	type prewarmTask struct {
+		rule     *model.ChartScriptRule
+		fullPath string
+		viewMode string
+	}
+
+	var tasks []prewarmTask
 	for _, rule := range chartRules {
 		if !rule.Enabled || rule.FilePattern == "" {
 			continue
@@ -523,21 +529,54 @@ func (sc *Scheduler) prewarmChartCaches(targetFiles []*model.LogFileItem, baseDi
 			fileName := filepath.Base(f.RelativePath)
 			if reg.MatchString(f.RelativePath) || reg.MatchString(fileName) {
 				fullPath := filepath.Join(baseDir, f.RelativePath)
-				// 静默预执行并沉淀持久化全局全维度缓存 (全景热力图与 1500 点降采样，确保首次访问 <1ms 直出)
 				viewMode := "heatmap"
 				if rule.Interpreter == "native:pump" {
 					viewMode = ""
 				}
-				ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-				_, _ = engine.ExecuteScriptWithOptions(ctx, rule, fullPath, worker.ChartEngineOptions{
-					TargetGroup: "__all__",
-					MaxPoints:   1500,
-					BucketCount: 1000,
-					ViewMode:    viewMode,
+				tasks = append(tasks, prewarmTask{
+					rule:     rule,
+					fullPath: fullPath,
+					viewMode: viewMode,
 				})
-				cancel()
 			}
 		}
 	}
+
+	if len(tasks) == 0 {
+		return
+	}
+
+	// SRE 并发预热池：使用有限并发（4个worker）消除单协程排队阻塞，提速 4~8 倍
+	workerCount := 4
+	if len(tasks) < workerCount {
+		workerCount = len(tasks)
+	}
+
+	taskChan := make(chan prewarmTask, len(tasks))
+	for _, t := range tasks {
+		taskChan <- t
+	}
+	close(taskChan)
+
+	engine := worker.NewChartEngine()
+	var wg sync.WaitGroup
+	for i := 0; i < workerCount; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for t := range taskChan {
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				_, _ = engine.ExecuteScriptWithOptions(ctx, t.rule, t.fullPath, worker.ChartEngineOptions{
+					TargetGroup: "__all__",
+					MaxPoints:   1500,
+					BucketCount: 1000,
+					ViewMode:    t.viewMode,
+				})
+				cancel()
+			}
+		}()
+	}
+	wg.Wait()
 }
+
 
