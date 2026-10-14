@@ -796,6 +796,93 @@ func TestPUMP_CacheIsolationBetweenGroups(t *testing.T) {
 	}
 }
 
+func TestPUMP_PrewarmAndSub200msLoad(t *testing.T) {
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "node1_prewarm_pump.log")
+
+	content := `2026-10-12 14:00:01.000000 OSD_read_lat 0x101 100 100 0 1.25 15.0 0.5 125.0
+2026-10-12 14:00:01.000000 OSD_write_lat 0x102 80 80 0 3.50 25.0 1.0 280.0
+2026-10-12 14:00:02.000000 OSD_read_lat 0x101 120 120 0 2.50 20.0 0.8 300.0
+2026-10-12 14:00:02.000000 OSD_write_lat 0x102 90 90 0 4.20 30.0 1.2 378.0
+`
+	if err := os.WriteFile(logPath, []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write log: %v", err)
+	}
+
+	rule := &model.ChartScriptRule{
+		ID:          "chart_script_pump_default",
+		Interpreter: "native:pump",
+		FilePattern: `(?i).*pump\.log.*$`,
+		ClusterMappings: []model.FileClusterMapping{
+			{
+				ServiceName: "存储引擎",
+				FilePattern: "pump",
+				Clusters: []model.PointClusterGroup{
+					{
+						Name:    "核心时延",
+						Pattern: "(?i)OSD_.*_lat",
+					},
+				},
+			},
+		},
+	}
+
+	engine := NewChartEngine()
+	CleanAllChartDiskCaches()
+
+	// 1. 模拟调度器异步预热 (Prewarm)
+	prewarmStart := time.Now()
+	_, err := engine.ExecuteScriptWithOptions(context.Background(), rule, logPath, ChartEngineOptions{
+		TargetGroup: "__all__",
+		MaxPoints:   1500,
+		BucketCount: 1000,
+		ViewMode:    "", // 规范化纯折线图 ViewMode
+	})
+	if err != nil {
+		t.Fatalf("prewarm failed: %v", err)
+	}
+	t.Logf(">>> 预热耗时: %v", time.Since(prewarmStart))
+
+	// 2. 模拟前端首次访问请求 (携带 target_group: "", view_mode: "")
+	visitStart := time.Now()
+	resp, err := engine.ExecuteScriptWithOptions(context.Background(), rule, logPath, ChartEngineOptions{
+		TargetGroup: "",
+		MaxPoints:   1500,
+		BucketCount: 1000,
+		ViewMode:    "",
+	})
+	visitDuration := time.Since(visitStart)
+	t.Logf(">>> 首次加载访问耗时: %v", visitDuration)
+
+	if err != nil {
+		t.Fatalf("first visit failed: %v", err)
+	}
+	if visitDuration > 50*time.Millisecond {
+		t.Errorf("expected first load to hit prewarm cache < 50ms, got %v", visitDuration)
+	}
+
+	// 3. 校验数据完整性：所有分组及点位必须完整保留
+	if len(resp.Series) != 12 { // 2 点位 * 6 指标 = 12
+		t.Fatalf("expected 12 series in response, got %d", len(resp.Series))
+	}
+	if len(resp.Groups) < 2 {
+		t.Fatalf("expected at least 2 groups (核心时延, 全部点位), got %d", len(resp.Groups))
+	}
+
+	// 4. 校验行号瘦身优化：avg 指标挂载行号，其余 5 项指标行号剪枝为 nil
+	for _, s := range resp.Series {
+		if s.Metric == "avg" {
+			if len(s.LineNumbers) == 0 {
+				t.Errorf("series %s should have LineNumbers", s.Name)
+			}
+		} else {
+			if len(s.LineNumbers) > 0 {
+				t.Errorf("series %s should have pruned LineNumbers (nil), got %d elements", s.Name, len(s.LineNumbers))
+			}
+		}
+	}
+}
+
 func TestPUMP_MaliciousUnboundedPointsDoS(t *testing.T) {
 	tmpDir := t.TempDir()
 	logPath := filepath.Join(tmpDir, "node1_malicious_pump.log")

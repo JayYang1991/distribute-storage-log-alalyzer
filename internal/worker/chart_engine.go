@@ -273,6 +273,9 @@ func (e *ChartEngine) ExecuteScriptWithOptions(
 		if fullOpts.BucketCount <= 0 {
 			fullOpts.BucketCount = 1000
 		}
+		if rule != nil && rule.Interpreter == "native:pump" {
+			fullOpts.ViewMode = ""
+		}
 		fullCacheKey := computeChartCacheKeyOpt(targetFilePath, fileInfo, rule, fullOpts)
 		if cachedFullData := getMemoryChartCache(fullCacheKey, fileInfo, rule); cachedFullData != nil {
 			adapted := adaptHeatmapResponse(cachedFullData, opts)
@@ -342,6 +345,9 @@ func (e *ChartEngine) ExecuteScriptWithOptions(
 				fullOpts.MetricDimension = ""
 				if fullOpts.BucketCount <= 0 {
 					fullOpts.BucketCount = 1000
+				}
+				if rule != nil && rule.Interpreter == "native:pump" {
+					fullOpts.ViewMode = ""
 				}
 				fullCacheKey := computeChartCacheKeyOpt(targetFilePath, fileInfo, rule, fullOpts)
 				fullCacheFile := filepath.Join(cacheDir, fmt.Sprintf("chart_%s.gob", fullCacheKey))

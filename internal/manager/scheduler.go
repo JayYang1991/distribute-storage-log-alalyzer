@@ -524,12 +524,16 @@ func (sc *Scheduler) prewarmChartCaches(targetFiles []*model.LogFileItem, baseDi
 			if reg.MatchString(f.RelativePath) || reg.MatchString(fileName) {
 				fullPath := filepath.Join(baseDir, f.RelativePath)
 				// 静默预执行并沉淀持久化全局全维度缓存 (全景热力图与 1500 点降采样，确保首次访问 <1ms 直出)
+				viewMode := "heatmap"
+				if rule.Interpreter == "native:pump" {
+					viewMode = ""
+				}
 				ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 				_, _ = engine.ExecuteScriptWithOptions(ctx, rule, fullPath, worker.ChartEngineOptions{
 					TargetGroup: "__all__",
 					MaxPoints:   1500,
 					BucketCount: 1000,
-					ViewMode:    "heatmap",
+					ViewMode:    viewMode,
 				})
 				cancel()
 			}
