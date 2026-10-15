@@ -5395,29 +5395,31 @@ print(json.dumps(result))
       }
     }
 
-    // 确定每个系列的物理量纲、所属坐标轴 (left / right) 与数值变换 (零预置：未配置正则严格保留原始值)
+    // 确定每个系列的物理量纲与数值变换 (零预置：未配置正则严格保留原始值)
     const isNorm = !!this.activeChartState.isNormalized;
     let maxBwRate = 0;
     visibleSeries.forEach(s => {
       const target = s.target || s.Target || s.name || "";
       const metric = (s.metric || s.Metric || "").toLowerCase();
-      s._assignedAxis = "left";
+      s._dim = "generic";
       s._displayUnit = s.unit || "val";
-      s._axisTitle = "";
+      s._axisTitle = s.unit ? `数值 (${s.unit})` : "数值";
       s._rateDivisor = 1;
       s._isBwRate = false;
       s._isQpsRate = false;
+      s._isLatency = false;
       s._multiplier = 1.0;
 
       if (latPatStr && new RegExp(latPatStr, "i").test(target)) {
-        if (metric === "avg" || metric === "max" || metric === "min") {
-          s._assignedAxis = "right";
+        if (!metric || metric === "avg" || metric === "max" || metric === "min" || metric === "val") {
+          s._dim = "latency";
+          s._isLatency = true;
           s._displayUnit = "ms";
           s._axisTitle = "时延 (ms)";
           s._multiplier = (latUnit === "us") ? 0.001 : 1.0;
         }
       } else if (bwPatStr && new RegExp(bwPatStr, "i").test(target) && metric === "sum") {
-        s._assignedAxis = "left";
+        s._dim = "bandwidth";
         s._isBwRate = true;
         const arr = s.Data || s.data || [];
         arr.forEach(v => {
@@ -5427,7 +5429,7 @@ print(json.dumps(result))
           }
         });
       } else if (qpsPatStr && new RegExp(qpsPatStr, "i").test(target) && metric === "req") {
-        s._assignedAxis = "left";
+        s._dim = "qps";
         s._isQpsRate = true;
         s._displayUnit = "ops/s";
         s._axisTitle = "请求数 (ops/s)";
@@ -5481,11 +5483,29 @@ print(json.dumps(result))
         s._origMin = sMin;
         s._origMax = sMax;
         s._displayValues = s._displayValues.map(v => range > 0 ? ((v - sMin) / range) * 100 : 50);
-        s._assignedAxis = "left";
       }
     });
 
-    const hasDualAxis = !isNorm && visibleSeries.some(s => s._assignedAxis === "left") && visibleSeries.some(s => s._assignedAxis === "right");
+    // 多维度智能仲裁与坐标轴分配
+    const activeDims = new Set(visibleSeries.map(s => s._dim));
+    const hasDualAxis = !isNorm && activeDims.size >= 2;
+
+    if (isNorm) {
+      visibleSeries.forEach(s => s._assignedAxis = "left");
+    } else if (hasDualAxis) {
+      // 存在 2 种及以上异构物理量纲：自动分离双 Y 轴
+      // 优先级策略：
+      // 1. 若有时延，右轴优先分配给时延 (latency)，左轴承载带宽/QPS/通用
+      // 2. 若无时延（例如：带宽 + 请求数/通用）：右轴分配给 QPS 或通用，左轴分配给带宽
+      const rightDim = activeDims.has("latency") ? "latency" : (activeDims.has("qps") ? "qps" : "generic");
+      visibleSeries.forEach(s => {
+        s._assignedAxis = (s._dim === rightDim) ? "right" : "left";
+      });
+    } else {
+      // 黄金铁律：单一量纲场景下，无论纯时延、纯带宽还是纯QPS，全量归属于左轴 (主轴)!
+      visibleSeries.forEach(s => s._assignedAxis = "left");
+    }
+
     padding.right = hasDualAxis ? 65 : 35;
     plotW = w - padding.left - padding.right;
     plotH = h - padding.top - padding.bottom;
@@ -5499,11 +5519,11 @@ print(json.dumps(result))
     );
 
     let minY_L = 0;
-    let maxY_L = isNorm ? 100 : (isPurePercentage ? 100 : 1);
+    let maxY_L = isNorm ? 100 : (isPurePercentage ? 100 : 0);
     let hasCustomMax_L = false;
 
     let minY_R = 0;
-    let maxY_R = 1;
+    let maxY_R = 0;
     let hasCustomMax_R = false;
 
     visibleSeries.forEach(s => {
@@ -5564,17 +5584,21 @@ print(json.dumps(result))
 
       // 左轴刻度文字
       ctx.textAlign = "right";
-      ctx.fillStyle = hasDualAxis ? "#38bdf8" : "#94a3b8";
+      const leftAxisSeries = visibleSeries.find(s => s._assignedAxis === "left");
+      const leftIsLatency = leftAxisSeries && leftAxisSeries._isLatency;
+      ctx.fillStyle = leftIsLatency ? "#ec4899" : (hasDualAxis ? "#38bdf8" : "#94a3b8");
       const labelL = isNorm ? `${Math.round(yVal_L)}%` : (yVal_L >= 1000 ? `${(yVal_L / 1000).toFixed(1)}k` : (yVal_L < 10 ? yVal_L.toFixed(1) : yVal_L.toFixed(0)));
       ctx.fillText(labelL, padding.left - 8, yPos + 4);
 
       // 右轴刻度文字 (仅限双轴模式)
       if (hasDualAxis) {
         ctx.textAlign = "left";
-        ctx.fillStyle = "#ec4899";
+        const rightAxisSeries = visibleSeries.find(s => s._assignedAxis === "right");
+        const rightUnit = rightAxisSeries?._displayUnit || "";
+        ctx.fillStyle = (rightAxisSeries && rightAxisSeries._isLatency) ? "#ec4899" : "#38bdf8";
         const yVal_R = minY_R + (maxY_R - minY_R) * (i / ySteps);
         const labelR = yVal_R >= 1000 ? `${(yVal_R / 1000).toFixed(1)}k` : (yVal_R < 10 ? yVal_R.toFixed(1) : yVal_R.toFixed(0));
-        ctx.fillText(labelR + (i === ySteps ? " ms" : ""), w - padding.right + 8, yPos + 4);
+        ctx.fillText(labelR + (i === ySteps && rightUnit ? ` ${rightUnit}` : ""), w - padding.right + 8, yPos + 4);
       }
     }
 
@@ -5586,14 +5610,26 @@ print(json.dumps(result))
       ctx.fillText("📊 相对波动率对比 (0% ~ 100%)", padding.left, padding.top - 8);
     } else if (hasDualAxis) {
       const leftAxisSeries = visibleSeries.find(s => s._assignedAxis === "left");
-      const leftTitle = leftAxisSeries?._axisTitle || "左轴 (带宽/吞吐)";
-      ctx.fillStyle = "#38bdf8";
+      const rightAxisSeries = visibleSeries.find(s => s._assignedAxis === "right");
+      const leftTitle = leftAxisSeries?._axisTitle || "左轴";
+      const rightTitle = rightAxisSeries?._axisTitle || "右轴";
+
+      ctx.fillStyle = (leftAxisSeries && leftAxisSeries._isLatency) ? "#ec4899" : "#38bdf8";
       ctx.textAlign = "left";
       ctx.fillText(`[左轴: ${leftTitle}]`, padding.left, padding.top - 8);
 
-      ctx.fillStyle = "#ec4899";
+      ctx.fillStyle = (rightAxisSeries && rightAxisSeries._isLatency) ? "#ec4899" : "#38bdf8";
       ctx.textAlign = "right";
-      ctx.fillText("[右轴: 时延 (ms)]", w - padding.right, padding.top - 8);
+      ctx.fillText(`[右轴: ${rightTitle}]`, w - padding.right, padding.top - 8);
+    } else {
+      // 单轴模式：根据唯一/主维度绘制左轴标题标签与单位
+      const firstSeries = visibleSeries.find(s => s._assignedAxis === "left") || visibleSeries[0];
+      const singleTitle = firstSeries?._axisTitle || (firstSeries?._displayUnit && firstSeries._displayUnit !== "val" ? `单位: ${firstSeries._displayUnit}` : "");
+      if (singleTitle) {
+        ctx.fillStyle = firstSeries?._isLatency ? "#ec4899" : "#38bdf8";
+        ctx.textAlign = "left";
+        ctx.fillText(`[${singleTitle}]`, padding.left, padding.top - 8);
+      }
     }
 
     // 3. 绘制 85% 与 95% 警戒阈值线 (仅在百分比指标时有效)
@@ -5785,8 +5821,10 @@ print(json.dumps(result))
           ctx.restore();
 
           // 在折线点位处绘制静态突变圆点
-          const aVal = typeof a.value === "number" ? a.value : 0;
           const targetSeries = visibleSeries.find(s => s.name === a.metric || s.metric === a.metric || s.target === a.target);
+          const aVal = (targetSeries && targetSeries._displayValues && typeof targetSeries._displayValues[a.index] === "number")
+            ? targetSeries._displayValues[a.index]
+            : (typeof a.value === "number" ? a.value : 0);
           const isRight = targetSeries && targetSeries._assignedAxis === "right";
           const aMinY = isRight ? minY_R : minY_L;
           const aMaxY = isRight ? maxY_R : maxY_L;
@@ -5847,7 +5885,9 @@ print(json.dumps(result))
         const isRight = targetSeries && targetSeries._assignedAxis === "right";
         const aMinY = isRight ? (layout.minY_R ?? layout.minY ?? 0) : (layout.minY_L ?? layout.minY ?? 0);
         const aMaxY = isRight ? (layout.maxY_R ?? layout.maxY ?? 100) : (layout.maxY_L ?? layout.maxY ?? 100);
-        const val = typeof curAnomaly.value === "number" ? curAnomaly.value : 0;
+        const val = (targetSeries && targetSeries._displayValues && typeof targetSeries._displayValues[curAnomaly.index] === "number")
+          ? targetSeries._displayValues[curAnomaly.index]
+          : (typeof curAnomaly.value === "number" ? curAnomaly.value : 0);
         const yPos = padding.top + plotH - ((val - aMinY) / (aMaxY - aMinY || 1)) * plotH;
 
         // 外层醒目光晕 (12px)
