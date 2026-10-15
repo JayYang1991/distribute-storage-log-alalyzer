@@ -506,37 +506,28 @@ func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request
 	}
 
 	onAgentThought := func(thought string, hop int) error {
-		thoughtMsg, _ := json.Marshal(map[string]interface{}{
+		return streamer.WriteData(map[string]interface{}{
 			"type":    "agent_thought",
 			"thought": thought,
 			"hop":     hop,
 		})
-		fmt.Fprintf(w, "data: %s\n\n", thoughtMsg)
-		flusher.Flush()
-		return nil
 	}
 
 	onAgentAction := func(action, input string, hop int) error {
-		actionMsg, _ := json.Marshal(map[string]interface{}{
+		return streamer.WriteData(map[string]interface{}{
 			"type":   "agent_action",
 			"action": action,
 			"input":  input,
 			"hop":    hop,
 		})
-		fmt.Fprintf(w, "data: %s\n\n", actionMsg)
-		flusher.Flush()
-		return nil
 	}
 
 	onAgentObservation := func(observation string, hop int) error {
-		obsMsg, _ := json.Marshal(map[string]interface{}{
+		return streamer.WriteData(map[string]interface{}{
 			"type":        "agent_observation",
 			"observation": observation,
 			"hop":         hop,
 		})
-		fmt.Fprintf(w, "data: %s\n\n", obsMsg)
-		flusher.Flush()
-		return nil
 	}
 
 	onChunk := func(chunk string) error {
