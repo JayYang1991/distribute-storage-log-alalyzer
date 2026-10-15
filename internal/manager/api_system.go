@@ -1281,6 +1281,24 @@ func (s *Server) handleChartScripts(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
+			if m.LatencyPointPattern != "" {
+				if _, err := regexp.Compile(m.LatencyPointPattern); err != nil {
+					http.Error(w, fmt.Sprintf("服务映射 [%s] 时延点位正则不合法: %s", m.ServiceName, err.Error()), http.StatusBadRequest)
+					return
+				}
+			}
+			if m.BandwidthPointPattern != "" {
+				if _, err := regexp.Compile(m.BandwidthPointPattern); err != nil {
+					http.Error(w, fmt.Sprintf("服务映射 [%s] 带宽点位正则不合法: %s", m.ServiceName, err.Error()), http.StatusBadRequest)
+					return
+				}
+			}
+			if m.QPSPointPattern != "" {
+				if _, err := regexp.Compile(m.QPSPointPattern); err != nil {
+					http.Error(w, fmt.Sprintf("服务映射 [%s] 请求数点位正则不合法: %s", m.ServiceName, err.Error()), http.StatusBadRequest)
+					return
+				}
+			}
 		}
 
 		if rule.ID == "" {
@@ -1408,6 +1426,24 @@ func (s *Server) handleChartScriptItem(w http.ResponseWriter, r *http.Request) {
 						http.Error(w, fmt.Sprintf("聚类分组 [%s] 点位正则不合法: %s", c.Name, err.Error()), http.StatusBadRequest)
 						return
 					}
+				}
+			}
+			if m.LatencyPointPattern != "" {
+				if _, err := regexp.Compile(m.LatencyPointPattern); err != nil {
+					http.Error(w, fmt.Sprintf("服务映射 [%s] 时延点位正则不合法: %s", m.ServiceName, err.Error()), http.StatusBadRequest)
+					return
+				}
+			}
+			if m.BandwidthPointPattern != "" {
+				if _, err := regexp.Compile(m.BandwidthPointPattern); err != nil {
+					http.Error(w, fmt.Sprintf("服务映射 [%s] 带宽点位正则不合法: %s", m.ServiceName, err.Error()), http.StatusBadRequest)
+					return
+				}
+			}
+			if m.QPSPointPattern != "" {
+				if _, err := regexp.Compile(m.QPSPointPattern); err != nil {
+					http.Error(w, fmt.Sprintf("服务映射 [%s] 请求数点位正则不合法: %s", m.ServiceName, err.Error()), http.StatusBadRequest)
+					return
 				}
 			}
 		}

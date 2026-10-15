@@ -160,6 +160,33 @@
           <span style="font-size: 11px; color: var(--text-dim); white-space: nowrap;">🚫 排除点位正则:</span>
           <input type="text" class="form-control form-control-sm pump-exclude-pattern" placeholder="过滤点位正则 (选填，匹配点位单独隔离至过滤分组且不计入热力图，如 (debug|tick|heartbeat))" value="${this.escape(m.exclude_point_pattern || '')}" style="flex: 1;">
         </div>
+        <div style="background: rgba(0,0,0,0.25); border: 1px dashed rgba(255,255,255,0.12); border-radius: 6px; padding: 8px 10px; margin-bottom: 8px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+            <span style="font-size: 11px; color: #38bdf8; font-weight: 600;">🎯 点位物理量纲换算正则 (选填，留空则 100% 保持原始值，无预置模板)</span>
+            <span style="font-size: 10px; color: var(--text-dim);">未配置直接输出原始数值 val</span>
+          </div>
+          <div style="display: grid; grid-template-columns: 1fr 1fr 1fr 120px; gap: 8px; align-items: flex-end;">
+            <div>
+              <span style="font-size: 10px; color: var(--text-dim); display: block; margin-bottom: 2px;">⏱️ 时延点位正则 (avg/max 换算为 ms 并分配右轴):</span>
+              <input type="text" class="form-control form-control-sm pump-latency-pattern" placeholder="如 ^.*lat$ (留空不换算)" value="${this.escape(m.latency_point_pattern || '')}">
+            </div>
+            <div>
+              <span style="font-size: 10px; color: var(--text-dim); display: block; margin-bottom: 2px;">📊 带宽点位正则 (sum 自动除以时间差转为 MB/s):</span>
+              <input type="text" class="form-control form-control-sm pump-bandwidth-pattern" placeholder="如 ^.*bytes$ (留空不换算)" value="${this.escape(m.bandwidth_point_pattern || '')}">
+            </div>
+            <div>
+              <span style="font-size: 10px; color: var(--text-dim); display: block; margin-bottom: 2px;">📈 请求数点位正则 (req 自动除以时间差转 ops/s):</span>
+              <input type="text" class="form-control form-control-sm pump-qps-pattern" placeholder="如 ^.*(req|msg)$ (留空不换算)" value="${this.escape(m.qps_point_pattern || '')}">
+            </div>
+            <div>
+              <span style="font-size: 10px; color: var(--text-dim); display: block; margin-bottom: 2px;">时延基准量级:</span>
+              <select class="form-control form-control-sm pump-latency-unit" style="font-size: 11px; padding: 2px 4px;">
+                <option value="ms" ${(!m.latency_unit || m.latency_unit === 'ms') ? 'selected' : ''}>毫秒 (ms, 原始值)</option>
+                <option value="us" ${(m.latency_unit === 'us') ? 'selected' : ''}>微秒 (us → ms)</option>
+              </select>
+            </div>
+          </div>
+        </div>
         <div style="margin-left: 8px;">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
             <span style="font-size: 11px; color: var(--text-dim);">🌟 自定义核心分组 (未匹配点位将自动提取前缀聚类):</span>
@@ -182,7 +209,11 @@
       exclude_point_pattern: "",
       clusters: [
         { name: "关键时延", pattern: "^.*lat.*$", description: "时延相关指标" }
-      ]
+      ],
+      latency_point_pattern: "",
+      bandwidth_point_pattern: "",
+      qps_point_pattern: "",
+      latency_unit: "ms"
     });
     this.renderPumpMappings(cur);
   },
@@ -229,6 +260,10 @@
       let sName = card.querySelector(".pump-service-name")?.value.trim() || "";
       let sPattern = card.querySelector(".pump-service-pattern")?.value.trim() || "";
       let sExclude = card.querySelector(".pump-exclude-pattern")?.value.trim() || "";
+      let sLatPat = card.querySelector(".pump-latency-pattern")?.value.trim() || "";
+      let sBwPat = card.querySelector(".pump-bandwidth-pattern")?.value.trim() || "";
+      let sQpsPat = card.querySelector(".pump-qps-pattern")?.value.trim() || "";
+      let sLatUnit = card.querySelector(".pump-latency-unit")?.value || "ms";
       const clusters = [];
       card.querySelectorAll(".pump-cluster-row").forEach(row => {
         const cName = row.querySelector(".pump-cluster-name")?.value.trim() || "";
@@ -243,14 +278,18 @@
         }
       });
       // 容错处理：若填写了服务名或聚类但遗漏文件名正则，提供缺省匹配正则
-      if (sName || sPattern || sExclude || clusters.length > 0) {
+      if (sName || sPattern || sExclude || clusters.length > 0 || sLatPat || sBwPat || sQpsPat) {
         if (!sPattern) sPattern = "(?i).*pump\\.log.*$";
         if (!sName) sName = "自定义服务进程";
         mappings.push({
           service_name: sName,
           file_pattern: sPattern,
           exclude_point_pattern: sExclude,
-          clusters: clusters
+          clusters: clusters,
+          latency_point_pattern: sLatPat,
+          bandwidth_point_pattern: sBwPat,
+          qps_point_pattern: sQpsPat,
+          latency_unit: sLatUnit
         });
       }
     });
@@ -1255,7 +1294,12 @@ print(json.dumps(result))
       } else {
         // 全点位视图：按当前选中的指标透视维度进行量纲隔离过滤 (avg / max / min / sum / req / fail / __all__)
         if (targetDim !== "__all__") {
+          const allConfirmed = (isAllGroup && !isDrilldown) ? this.activeChartState.allConfirmedSeries : null;
           const dimMatches = list.filter(s => {
+            // 若用户在全部点位中显式精准勾选了具体指标系列 (如 "Point (sum)")，不受全局透视维度限制，实现跨指标同屏对比
+            if (allConfirmed && allConfirmed.has(s.name)) {
+              return true;
+            }
             const m = (s.metric || s.Metric || "").toLowerCase();
             return m === targetDim;
           });
@@ -2362,6 +2406,17 @@ print(json.dumps(result))
     this.fetchAndRenderChart();
   },
 
+  toggleChartNormalized() {
+    this.activeChartState.isNormalized = !this.activeChartState.isNormalized;
+    const btn = document.getElementById("btn-chart-toggle-normalized");
+    if (btn) {
+      btn.classList.toggle("active", this.activeChartState.isNormalized);
+      btn.classList.toggle("btn-primary", this.activeChartState.isNormalized);
+      btn.classList.toggle("btn-secondary", !this.activeChartState.isNormalized);
+    }
+    this.drawChart();
+  },
+
   updateMetricDimButtons(curDim) {
     if (!curDim) curDim = "util";
     ["util", "kernel", "io", "user"].forEach(d => {
@@ -2908,29 +2963,75 @@ print(json.dumps(result))
       const maxDisplay = 100;
       const toRender = multiItems.slice(0, maxDisplay);
 
+      const metrics = ["avg", "max", "min", "sum", "req", "fail"];
+      const curPumpDim = (this.activeChartState.pumpMetricDimension || "avg").toLowerCase();
+
       toRender.forEach(s => {
         const item = document.createElement("div");
-        const isChecked = this._tempMultiChecked.has(s.name);
-        item.className = `chart-select-option ${isChecked ? "selected" : ""}`;
+        const isTargetChecked = this._tempMultiChecked.has(s.name);
+        const checkedMetrics = isPump ? metrics.filter(m => this._tempMultiChecked.has(`${s.name} (${m})`)) : [];
+        const isAnyChecked = isTargetChecked || checkedMetrics.length > 0;
+        item.className = `chart-select-option ${isAnyChecked ? "selected" : ""}`;
         item.style.cursor = "pointer";
+        item.style.display = "flex";
+        item.style.justifyContent = "space-between";
+        item.style.alignItems = "center";
+        item.style.padding = "4px 8px";
         const color = this.getSeriesColor(s);
+
+        // 点击行本体：切换该点位整体 (或清空其细分勾选)
         item.onclick = (e) => {
           e.stopPropagation();
-          if (this._tempMultiChecked.has(s.name)) {
+          if (isTargetChecked || checkedMetrics.length > 0) {
             this._tempMultiChecked.delete(s.name);
+            metrics.forEach(m => this._tempMultiChecked.delete(`${s.name} (${m})`));
           } else {
             this._tempMultiChecked.add(s.name);
           }
           this.renderSeriesDropdownOptions();
         };
+
+        let pillsHtml = "";
+        if (isPump) {
+          pillsHtml = `<div class="pump-point-pills" style="display: flex; gap: 3px; align-items: center; flex-shrink: 0;">`;
+          metrics.forEach(m => {
+            const key = `${s.name} (${m})`;
+            const isPillActive = this._tempMultiChecked.has(key) || (isTargetChecked && (curPumpDim === m || curPumpDim === "__all__"));
+            const pillColor = isPillActive ? '#38bdf8' : 'rgba(255,255,255,0.45)';
+            const pillBg = isPillActive ? 'rgba(56, 189, 248, 0.25)' : 'rgba(255,255,255,0.05)';
+            const pillBorder = isPillActive ? '1px solid #38bdf8' : '1px solid rgba(255,255,255,0.12)';
+            pillsHtml += `<button type="button" class="btn-pump-metric-pill" data-metric="${m}" style="background: ${pillBg}; border: ${pillBorder}; color: ${pillColor}; font-size: 10px; padding: 1px 4px; border-radius: 3px; cursor: pointer; font-family: monospace; font-weight: ${isPillActive ? '700' : '400'};" title="勾选仅展示 ${this.escape(s.name)} 的 ${m} 指标">${m}</button>`;
+          });
+          pillsHtml += `</div>`;
+        }
+
         item.innerHTML = `
-          <div style="display: flex; align-items: center; gap: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
-            <input type="checkbox" ${isChecked ? "checked" : ""} style="cursor: pointer; pointer-events: none; margin: 0;">
+          <div style="display: flex; align-items: center; gap: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0;">
+            <input type="checkbox" ${isAnyChecked ? "checked" : ""} style="cursor: pointer; pointer-events: none; margin: 0; flex-shrink: 0;">
             <span style="display: inline-block; width: 8px; height: 8px; border-radius: 2px; background: ${color}; flex-shrink: 0;"></span>
-            <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${this.escape(s.name)}</span>
+            <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: ${isAnyChecked ? '600' : 'normal'}; color: ${isAnyChecked ? '#38bdf8' : '#e2e8f0'};" title="${this.escape(s.name)}">${this.escape(s.name)}</span>
           </div>
-          <span style="font-size: 11px; color: var(--text-dim); flex-shrink: 0;">${this.escape(s.unit || "")}</span>
+          ${pillsHtml}
+          ${!isPump ? `<span style="font-size: 11px; color: var(--text-dim); flex-shrink: 0;">${this.escape(s.unit || "")}</span>` : ''}
         `;
+
+        if (isPump) {
+          item.querySelectorAll(".btn-pump-metric-pill").forEach(pBtn => {
+            pBtn.onclick = (e) => {
+              e.stopPropagation();
+              const m = pBtn.dataset.metric;
+              const key = `${s.name} (${m})`;
+              if (this._tempMultiChecked.has(key)) {
+                this._tempMultiChecked.delete(key);
+              } else {
+                this._tempMultiChecked.add(key);
+                this._tempMultiChecked.delete(s.name); // 移除通用点位标记，转为精确指标模式
+              }
+              this.renderSeriesDropdownOptions();
+            };
+          });
+        }
+
         listEl.appendChild(item);
       });
 
@@ -4246,20 +4347,32 @@ print(json.dumps(result))
       visibleSeries = visibleSeries.filter(s => s.name === selSeries);
     }
 
+    const isNorm = !!this.activeChartState.isNormalized;
+    const formatNum = (v) => {
+      if (typeof v !== "number" || isNaN(v)) return "0";
+      if (v >= 1000) return (v / 1000).toFixed(1) + "k";
+      if (Math.abs(v % 1) < 0.001) return v.toFixed(0);
+      return v < 10 ? v.toFixed(2) : v.toFixed(1);
+    };
+
     const items = [];
     visibleSeries.forEach(s => {
-      const val = s.Data ? s.Data[idx] : (s.data ? s.data[idx] : null);
-      if (val !== null && val !== undefined) {
+      const rawVal = s.Data ? s.Data[idx] : (s.data ? s.data[idx] : null);
+      if (rawVal !== null && rawVal !== undefined) {
+        const dispVal = (s._displayValues && s._displayValues[idx] !== undefined) ? s._displayValues[idx] : rawVal;
+        const dispUnit = s._displayUnit || s.unit || "";
         items.push({
           name: s.name,
-          val: val,
-          unit: s.unit || "",
+          rawVal: rawVal,
+          val: dispVal,
+          unit: dispUnit,
           color: this.getSeriesColor(s),
+          isNorm: isNorm
         });
       }
     });
 
-    // 默认按数值降序排列，保证最核心繁忙指标/设备靠前展示
+    // 默认按展示数值降序排列，保证最核心繁忙指标/设备靠前展示
     items.sort((a, b) => b.val - a.val);
 
     const totalCount = items.length;
@@ -4280,15 +4393,21 @@ print(json.dumps(result))
     // 展现项：未展开状态取前 8 项；展开态取全部（若有搜索则为搜索过滤后结果）
     const displayItems = isExpanded ? filtered : items.slice(0, 8);
 
-    let metricsHtml = displayItems.map(it => 
-      `<div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:2px 0; border-bottom:1px solid rgba(255,255,255,0.04);">
+    let metricsHtml = displayItems.map(it => {
+      let valHtml = "";
+      if (it.isNorm) {
+        valHtml = `<strong>${it.val.toFixed(1)}%</strong> <span style="font-size:11px;color:var(--text-dim);">(${formatNum(it.rawVal)} ${it.unit})</span>`;
+      } else {
+        valHtml = `<strong>${formatNum(it.val)}</strong> <span style="font-size:11px;color:var(--text-dim);">${it.unit}</span>`;
+      }
+      return `<div style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:2px 0; border-bottom:1px solid rgba(255,255,255,0.04);">
          <span style="display:flex; align-items:center; gap:6px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:210px; color:#cbd5e1;" title="${this.escape(it.name)}">
            <span style="display:inline-block; width:8px; height:8px; border-radius:2px; background:${it.color}; flex-shrink:0;"></span>
            <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${this.escape(it.name)}:</span>
          </span>
-         <span style="flex-shrink:0; font-family:monospace; color:${it.color};"><strong>${it.val.toFixed(1)}</strong> <span style="font-size:11px;color:var(--text-dim);">${it.unit}</span></span>
-       </div>`
-    ).join("");
+         <span style="flex-shrink:0; font-family:monospace; color:${it.color};">${valHtml}</span>
+       </div>`;
+    }).join("");
 
     if (displayItems.length === 0 && kw) {
       metricsHtml = `<div style="font-size:11px; color:var(--text-dim); padding:8px 0; text-align:center;">未匹配到关键字 "${this.escape(kw)}"</div>`;
@@ -5131,8 +5250,8 @@ print(json.dumps(result))
     }
 
     const padding = { top: 25, right: 35, bottom: 42, left: 60 };
-    const plotW = w - padding.left - padding.right;
-    const plotH = h - padding.top - padding.bottom;
+    let plotW = w - padding.left - padding.right;
+    let plotH = h - padding.top - padding.bottom;
 
     if (plotW <= 10 || plotH <= 10) return;
 
@@ -5204,45 +5323,174 @@ print(json.dumps(result))
       return;
     }
 
-    const isPurePercentage = visibleSeries.length > 0 && (
+    // 提取当前规则与服务聚类映射中的物理量纲配置
+    const ruleId = (this.activeChartData && this.activeChartData.script_rule_id) || this.activeChartState.ruleID;
+    const rule = (this.chartScripts || []).find(r => r.id === ruleId);
+    let matchedMapping = null;
+    if (rule && rule.cluster_mappings && rule.cluster_mappings.length > 0) {
+      const fileName = (this.activeChartData && this.activeChartData.matched_file) || "";
+      matchedMapping = rule.cluster_mappings.find(m => m.file_pattern && new RegExp(m.file_pattern, "i").test(fileName)) || rule.cluster_mappings[0];
+    }
+
+    const latPatStr = matchedMapping?.latency_point_pattern || "";
+    const bwPatStr = matchedMapping?.bandwidth_point_pattern || "";
+    const qpsPatStr = matchedMapping?.qps_point_pattern || "";
+    const latUnit = matchedMapping?.latency_unit || "ms";
+
+    // 计算采样时间差 Δt (秒)，用于累加值折算为每秒速率
+    let avgDeltaSec = 1;
+    const xPoints = data.x_axis.data;
+    if (xPoints && xPoints.length >= 2) {
+      const t0 = new Date(xPoints[0]).getTime() || 0;
+      const t1 = new Date(xPoints[1]).getTime() || 0;
+      if (t1 > t0) {
+        avgDeltaSec = Math.max(0.1, (t1 - t0) / 1000);
+      }
+    }
+
+    // 确定每个系列的物理量纲、所属坐标轴 (left / right) 与数值变换 (零预置：未配置正则严格保留原始值)
+    const isNorm = !!this.activeChartState.isNormalized;
+    let maxBwRate = 0;
+    visibleSeries.forEach(s => {
+      const target = s.target || s.Target || s.name || "";
+      const metric = (s.metric || s.Metric || "").toLowerCase();
+      s._assignedAxis = "left";
+      s._displayUnit = s.unit || "val";
+      s._axisTitle = "";
+      s._rateDivisor = 1;
+      s._isBwRate = false;
+      s._isQpsRate = false;
+      s._multiplier = 1.0;
+
+      if (latPatStr && new RegExp(latPatStr, "i").test(target)) {
+        if (metric === "avg" || metric === "max" || metric === "min") {
+          s._assignedAxis = "right";
+          s._displayUnit = "ms";
+          s._axisTitle = "时延 (ms)";
+          s._multiplier = (latUnit === "us") ? 0.001 : 1.0;
+        }
+      } else if (bwPatStr && new RegExp(bwPatStr, "i").test(target) && metric === "sum") {
+        s._assignedAxis = "left";
+        s._isBwRate = true;
+        const arr = s.Data || s.data || [];
+        arr.forEach(v => {
+          if (typeof v === "number") {
+            const r = v / avgDeltaSec;
+            if (r > maxBwRate) maxBwRate = r;
+          }
+        });
+      } else if (qpsPatStr && new RegExp(qpsPatStr, "i").test(target) && metric === "req") {
+        s._assignedAxis = "left";
+        s._isQpsRate = true;
+        s._displayUnit = "ops/s";
+        s._axisTitle = "请求数 (ops/s)";
+      }
+    });
+
+    // 为带宽指标选择统一阶梯单位 (B/s, KB/s, MB/s, GB/s)
+    let bwUnit = "B/s";
+    let bwDivisor = 1;
+    if (maxBwRate >= 1024 * 1024 * 1024) {
+      bwUnit = "GB/s";
+      bwDivisor = 1024 * 1024 * 1024;
+    } else if (maxBwRate >= 1024 * 1024) {
+      bwUnit = "MB/s";
+      bwDivisor = 1024 * 1024;
+    } else if (maxBwRate >= 1024) {
+      bwUnit = "KB/s";
+      bwDivisor = 1024;
+    }
+
+    visibleSeries.forEach(s => {
+      if (s._isBwRate) {
+        s._displayUnit = bwUnit;
+        s._axisTitle = `带宽 (${bwUnit})`;
+        s._rateDivisor = bwDivisor;
+      }
+    });
+
+    // 计算 displayValues
+    visibleSeries.forEach(s => {
+      const arr = s.Data || s.data || [];
+      if (s._isBwRate) {
+        s._displayValues = arr.map(v => (typeof v === "number") ? (v / avgDeltaSec / s._rateDivisor) : 0);
+      } else if (s._isQpsRate) {
+        s._displayValues = arr.map(v => (typeof v === "number") ? (v / avgDeltaSec) : 0);
+      } else if (s._multiplier && s._multiplier !== 1.0) {
+        s._displayValues = arr.map(v => (typeof v === "number") ? (v * s._multiplier) : 0);
+      } else {
+        s._displayValues = arr.map(v => (typeof v === "number") ? v : 0);
+      }
+
+      // 归一化模式处理 (Min-Max 相对波动对比)
+      if (isNorm) {
+        let sMin = Infinity;
+        let sMax = -Infinity;
+        s._displayValues.forEach(v => {
+          if (v < sMin) sMin = v;
+          if (v > sMax) sMax = v;
+        });
+        const range = sMax - sMin;
+        s._origMin = sMin;
+        s._origMax = sMax;
+        s._displayValues = s._displayValues.map(v => range > 0 ? ((v - sMin) / range) * 100 : 50);
+        s._assignedAxis = "left";
+      }
+    });
+
+    const hasDualAxis = !isNorm && visibleSeries.some(s => s._assignedAxis === "left") && visibleSeries.some(s => s._assignedAxis === "right");
+    padding.right = hasDualAxis ? 65 : 35;
+    plotW = w - padding.left - padding.right;
+    plotH = h - padding.top - padding.bottom;
+
+    if (plotW <= 10 || plotH <= 10) return;
+
+    const isPurePercentage = !hasDualAxis && visibleSeries.length > 0 && (
       curGroup.includes("%") || 
       curGroup.includes("利用率") || 
       visibleSeries.every(s => s.unit === "%")
     );
 
-    let minY = 0;
-    let maxY = isPurePercentage ? 100 : 1;
-    let hasCustomMax = false;
+    let minY_L = 0;
+    let maxY_L = isNorm ? 100 : (isPurePercentage ? 100 : 1);
+    let hasCustomMax_L = false;
+
+    let minY_R = 0;
+    let maxY_R = 1;
+    let hasCustomMax_R = false;
 
     visibleSeries.forEach(s => {
-      const arr = s.Data || s.data || [];
-      arr.forEach(v => {
+      const isRight = (s._assignedAxis === "right");
+      (s._displayValues || []).forEach(v => {
         if (typeof v === "number") {
-          if (v > maxY) {
-            maxY = v;
-            hasCustomMax = true;
-          }
-          if (v < minY) {
-            minY = v;
+          if (isRight) {
+            if (v > maxY_R) { maxY_R = v; hasCustomMax_R = true; }
+            if (v < minY_R) { minY_R = v; }
+          } else {
+            if (v > maxY_L) { maxY_L = v; hasCustomMax_L = true; }
+            if (v < minY_L) { minY_L = v; }
           }
         }
       });
     });
 
-    if (hasCustomMax || !isPurePercentage) {
-      maxY = Math.ceil(maxY * 1.15);
-    }
-    if (maxY <= minY) maxY = minY + 10;
+    if (hasCustomMax_L || (!isPurePercentage && !isNorm)) maxY_L = Math.ceil(maxY_L * 1.15);
+    if (maxY_L <= minY_L) maxY_L = minY_L + 10;
 
-    if (this.chartLayout) {
-      this.chartLayout.minY = minY;
-      this.chartLayout.maxY = maxY;
-    }
+    if (hasCustomMax_R) maxY_R = Math.ceil(maxY_R * 1.15);
+    if (maxY_R <= minY_R) maxY_R = minY_R + 10;
+
+    this.chartLayout = {
+      w, h, dpr, padding, plotW, plotH, pointsCount: data.x_axis.data.length,
+      minY: minY_L, maxY: maxY_L,
+      minY_L, maxY_L, minY_R, maxY_R,
+      hasDualAxis
+    };
 
     // 1. 绘制危险水位背景区 (仅限百分比饱和度维度)
-    const isPercentageScale = isPurePercentage && (maxY >= 90 && maxY <= 120);
+    const isPercentageScale = !hasDualAxis && isPurePercentage && (maxY_L >= 90 && maxY_L <= 120);
     if (isPercentageScale) {
-      const y95 = padding.top + plotH - ((95 - minY) / (maxY - minY)) * plotH;
+      const y95 = padding.top + plotH - ((95 - minY_L) / (maxY_L - minY_L)) * plotH;
       if (y95 >= padding.top && y95 <= padding.top + plotH) {
         const critGrad = ctx.createLinearGradient(0, padding.top, 0, y95);
         critGrad.addColorStop(0, "rgba(239, 68, 68, 0.18)");
@@ -5252,16 +5500,14 @@ print(json.dumps(result))
       }
     }
 
-    // 2. 绘制水平背景网格线
+    // 2. 绘制水平背景网格线与坐标轴刻度 (支持双 Y 轴独立标定)
     ctx.strokeStyle = "rgba(148, 163, 184, 0.08)";
     ctx.lineWidth = 1;
-    ctx.fillStyle = "#94a3b8";
     ctx.font = "11px monospace";
-    ctx.textAlign = "right";
 
     const ySteps = 4;
     for (let i = 0; i <= ySteps; i++) {
-      const yVal = minY + (maxY - minY) * (i / ySteps);
+      const yVal_L = minY_L + (maxY_L - minY_L) * (i / ySteps);
       const yPos = padding.top + plotH - (i / ySteps) * plotH;
 
       ctx.beginPath();
@@ -5269,13 +5515,43 @@ print(json.dumps(result))
       ctx.lineTo(w - padding.right, yPos);
       ctx.stroke();
 
-      const label = yVal >= 1000 ? `${(yVal / 1000).toFixed(1)}k` : yVal.toFixed(0);
-      ctx.fillText(label, padding.left - 8, yPos + 4);
+      // 左轴刻度文字
+      ctx.textAlign = "right";
+      ctx.fillStyle = hasDualAxis ? "#38bdf8" : "#94a3b8";
+      const labelL = isNorm ? `${Math.round(yVal_L)}%` : (yVal_L >= 1000 ? `${(yVal_L / 1000).toFixed(1)}k` : (yVal_L < 10 ? yVal_L.toFixed(1) : yVal_L.toFixed(0)));
+      ctx.fillText(labelL, padding.left - 8, yPos + 4);
+
+      // 右轴刻度文字 (仅限双轴模式)
+      if (hasDualAxis) {
+        ctx.textAlign = "left";
+        ctx.fillStyle = "#ec4899";
+        const yVal_R = minY_R + (maxY_R - minY_R) * (i / ySteps);
+        const labelR = yVal_R >= 1000 ? `${(yVal_R / 1000).toFixed(1)}k` : (yVal_R < 10 ? yVal_R.toFixed(1) : yVal_R.toFixed(0));
+        ctx.fillText(labelR + (i === ySteps ? " ms" : ""), w - padding.right + 8, yPos + 4);
+      }
+    }
+
+    // 绘制轴标题标签
+    ctx.font = "bold 10px monospace";
+    if (isNorm) {
+      ctx.fillStyle = "#38bdf8";
+      ctx.textAlign = "left";
+      ctx.fillText("📊 相对波动率对比 (0% ~ 100%)", padding.left, padding.top - 8);
+    } else if (hasDualAxis) {
+      const leftAxisSeries = visibleSeries.find(s => s._assignedAxis === "left");
+      const leftTitle = leftAxisSeries?._axisTitle || "左轴 (带宽/吞吐)";
+      ctx.fillStyle = "#38bdf8";
+      ctx.textAlign = "left";
+      ctx.fillText(`[左轴: ${leftTitle}]`, padding.left, padding.top - 8);
+
+      ctx.fillStyle = "#ec4899";
+      ctx.textAlign = "right";
+      ctx.fillText("[右轴: 时延 (ms)]", w - padding.right, padding.top - 8);
     }
 
     // 3. 绘制 85% 与 95% 警戒阈值线 (仅在百分比指标时有效)
     if (isPercentageScale) {
-      const y85 = padding.top + plotH - ((85 - minY) / (maxY - minY)) * plotH;
+      const y85 = padding.top + plotH - ((85 - minY_L) / (maxY_L - minY_L)) * plotH;
       if (y85 >= padding.top && y85 <= padding.top + plotH) {
         ctx.save();
         ctx.setLineDash([4, 4]);
@@ -5292,7 +5568,7 @@ print(json.dumps(result))
         ctx.restore();
       }
 
-      const y95 = padding.top + plotH - ((95 - minY) / (maxY - minY)) * plotH;
+      const y95 = padding.top + plotH - ((95 - minY_L) / (maxY_L - minY_L)) * plotH;
       if (y95 >= padding.top && y95 <= padding.top + plotH) {
         ctx.save();
         ctx.setLineDash([5, 3]);
@@ -5312,7 +5588,6 @@ print(json.dumps(result))
 
     // 4. 绘制 X 轴时间刻度
     ctx.textAlign = "center";
-    const xPoints = data.x_axis.data;
     const xStepCount = Math.min(6, xPoints.length);
     for (let i = 0; i < xStepCount; i++) {
       const idx = Math.floor(i * (xPoints.length - 1) / (xStepCount - 1 || 1));
@@ -5339,17 +5614,20 @@ print(json.dumps(result))
       }
     }
 
-    // 5. 绘制各指标系列：面积波形渐变填充 (仅少系列启用) + 像素步长优化折线
+    // 5. 绘制各指标系列：面积波形渐变填充 (仅少系列启用) + 像素步长优化折线 (双 Y 轴独立映射)
     const n = xPoints.length;
     const enableAreaFill = visibleSeries.length <= 5;
 
     visibleSeries.forEach((s) => {
-      const arr = s.Data || s.data || [];
+      const arr = s._displayValues || s.Data || s.data || [];
       if (arr.length === 0) return;
 
+      const isRight = (s._assignedAxis === "right");
+      const minY = isRight ? minY_R : minY_L;
+      const maxY = isRight ? maxY_R : maxY_L;
       const strokeColor = this.getSeriesColor(s);
 
-      // A. 面积渐变填充 (仅在指标系列 <= 5 时启用，采用像素列压缩避免多层重叠与 GPU 栅格化假死)
+      // A. 面积渐变填充 (仅在指标系列 <= 5 时启用)
       if (enableAreaFill) {
         const fillAlphaStart = visibleSeries.length > 3 ? "0.15" : "0.32";
         const areaGrad = ctx.createLinearGradient(0, padding.top, 0, padding.top + plotH);
@@ -5366,7 +5644,7 @@ print(json.dumps(result))
         for (let i = 0; i < n; i++) {
           const val = arr[i] !== undefined ? arr[i] : 0;
           const xPos = padding.left + (i / (n - 1 || 1)) * plotW;
-          const yPos = padding.top + plotH - ((val - minY) / (maxY - minY)) * plotH;
+          const yPos = padding.top + plotH - ((val - minY) / (maxY - minY || 1)) * plotH;
           const curPixelX = Math.round(xPos);
 
           if (i === 0) {
@@ -5398,7 +5676,7 @@ print(json.dumps(result))
         ctx.fill();
       }
 
-      // B. 折线绘制 (像素级抽样：同一物理像素列内仅连线极值点，大幅削减 Canvas Path 复杂度)
+      // B. 折线绘制 (双 Y 轴精准映射)
       ctx.save();
       ctx.strokeStyle = strokeColor;
       ctx.lineWidth = visibleSeries.length > 8 ? 1.5 : 2.2;
@@ -5411,7 +5689,7 @@ print(json.dumps(result))
       for (let i = 0; i < n; i++) {
         const val = arr[i] !== undefined ? arr[i] : 0;
         const xPos = padding.left + (i / (n - 1 || 1)) * plotW;
-        const yPos = padding.top + plotH - ((val - minY) / (maxY - minY)) * plotH;
+        const yPos = padding.top + plotH - ((val - minY) / (maxY - minY || 1)) * plotH;
         const curPixelX = Math.round(xPos);
 
         if (i === 0) {
@@ -5461,7 +5739,11 @@ print(json.dumps(result))
 
           // 在折线点位处绘制静态突变圆点
           const aVal = typeof a.value === "number" ? a.value : 0;
-          const yPos = padding.top + plotH - ((aVal - minY) / (maxY - minY || 1)) * plotH;
+          const targetSeries = visibleSeries.find(s => s.name === a.metric || s.metric === a.metric || s.target === a.target);
+          const isRight = targetSeries && targetSeries._assignedAxis === "right";
+          const aMinY = isRight ? minY_R : minY_L;
+          const aMaxY = isRight ? maxY_R : maxY_L;
+          const yPos = padding.top + plotH - ((aVal - aMinY) / (aMaxY - aMinY || 1)) * plotH;
 
           // 实心内圆
           ctx.beginPath();
@@ -5514,10 +5796,12 @@ print(json.dumps(result))
         ctx.stroke();
 
         // 对应 Y 轴位置的高亮点
-        const minY = layout.minY !== undefined ? layout.minY : 0;
-        const maxY = layout.maxY !== undefined ? layout.maxY : 100;
+        const targetSeries = (this.getVisibleSeries() || []).find(s => s.name === curAnomaly.metric || s.metric === curAnomaly.metric || s.target === curAnomaly.target);
+        const isRight = targetSeries && targetSeries._assignedAxis === "right";
+        const aMinY = isRight ? (layout.minY_R ?? layout.minY ?? 0) : (layout.minY_L ?? layout.minY ?? 0);
+        const aMaxY = isRight ? (layout.maxY_R ?? layout.maxY ?? 100) : (layout.maxY_L ?? layout.maxY ?? 100);
         const val = typeof curAnomaly.value === "number" ? curAnomaly.value : 0;
-        const yPos = padding.top + plotH - ((val - minY) / (maxY - minY || 1)) * plotH;
+        const yPos = padding.top + plotH - ((val - aMinY) / (aMaxY - aMinY || 1)) * plotH;
 
         // 外层醒目光晕 (12px)
         ctx.beginPath();

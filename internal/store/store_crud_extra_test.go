@@ -4,6 +4,8 @@ import (
 	"testing"
 	"time"
 
+	bolt "go.etcd.io/bbolt"
+
 	"dist-log-analyzer/internal/config"
 	"dist-log-analyzer/internal/model"
 )
@@ -354,6 +356,113 @@ func TestStore_ChartScript_UpgradeProtectionAndUserLock(t *testing.T) {
 	}
 	if len(restored.ClusterMappings) != 1 {
 		t.Fatalf("重置后 ClusterMappings 应当保留，但被意外清空!")
+	}
+}
+
+// TestPUMP_UpgradeCompatibilityAndZeroDataLoss 深度验证新增物理量纲配置在存量升级与重置过程中 100% 零数据丢失
+func TestPUMP_UpgradeCompatibilityAndZeroDataLoss(t *testing.T) {
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+
+	// 1. 模拟老版本环境：构造纯存量 JSON 数据（无任何新增物理正则字段）直接写入 BoltDB 底层
+	legacyRuleJSON := []byte(`{
+		"id": "chart_script_pump_default",
+		"name": "老版本 PUMP 规则",
+		"file_pattern": "(?i).*pump.*\\.log.*$",
+		"interpreter": "native:pump",
+		"is_builtin": true,
+		"is_user_customized": true,
+		"default_version": 2,
+		"cluster_mappings": [
+			{
+				"file_pattern": "(?i).*osd.*",
+				"service_name": "老版本已定义 OSD 服务",
+				"exclude_point_pattern": "^(debug|tick).*",
+				"clusters": [
+					{"name": "存量核心时延", "pattern": "^LAT_.*", "description": "重要用户资产时延"}
+				]
+			}
+		]
+	}`)
+
+	err := s.update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketChartScripts)
+		return b.Put([]byte("chart_script_pump_default"), legacyRuleJSON)
+	})
+	if err != nil {
+		t.Fatalf("写入模拟老版本数据失败: %v", err)
+	}
+
+	// 2. 模拟系统升级启动：调用 initDefaultChartScripts 执行平滑加载
+	if err := s.initDefaultChartScripts(); err != nil {
+		t.Fatalf("系统升级启动执行失败: %v", err)
+	}
+
+	// 3. 读取并严格断言存量数据完整性：
+	loaded, err := s.GetChartScript("chart_script_pump_default")
+	if err != nil {
+		t.Fatalf("读取升级后的规则失败: %v", err)
+	}
+	if len(loaded.ClusterMappings) != 1 {
+		t.Fatalf("❌ 存量服务映射丢失! 预期 1，实际: %d", len(loaded.ClusterMappings))
+	}
+	m := loaded.ClusterMappings[0]
+	if m.ServiceName != "老版本已定义 OSD 服务" {
+		t.Fatalf("❌ 存量服务名称被覆盖! 得到: %s", m.ServiceName)
+	}
+	if m.ExcludePointPattern != "^(debug|tick).*" {
+		t.Fatalf("❌ 存量排除点位正则丢失! 得到: %s", m.ExcludePointPattern)
+	}
+	if len(m.Clusters) != 1 || m.Clusters[0].Name != "存量核心时延" || m.Clusters[0].Pattern != "^LAT_.*" {
+		t.Fatalf("❌ 存量自定义分组丢失或损坏! 得到: %+v", m.Clusters)
+	}
+	// 验证新增字段安全平滑缺省为 "" (零预置、未配置原始模式)
+	if m.LatencyPointPattern != "" || m.BandwidthPointPattern != "" || m.QPSPointPattern != "" {
+		t.Fatalf("❌ 新字段未配置时应当缺省为空，但出现非空值: lat=%s, bw=%s, qps=%s",
+			m.LatencyPointPattern, m.BandwidthPointPattern, m.QPSPointPattern)
+	}
+
+	// 4. 模拟用户为该存量服务配置新的物理量纲正则并保存
+	m.LatencyPointPattern = "^.*lat$"
+	m.BandwidthPointPattern = "^.*bytes$"
+	m.QPSPointPattern = "^.*(req|msg)$"
+	m.LatencyUnit = "ms"
+	loaded.ClusterMappings[0] = m
+
+	if err := s.SaveChartScript(loaded); err != nil {
+		t.Fatalf("保存配置了物理正则的规则失败: %v", err)
+	}
+
+	// 再次重启升级多次，验证持久化稳固性
+	for i := 0; i < 2; i++ {
+		_ = s.initDefaultChartScripts()
+		reloaded, err := s.GetChartScript("chart_script_pump_default")
+		if err != nil {
+			t.Fatalf("重启后获取失败: %v", err)
+		}
+		curM := reloaded.ClusterMappings[0]
+		if curM.LatencyPointPattern != "^.*lat$" || curM.BandwidthPointPattern != "^.*bytes$" || curM.QPSPointPattern != "^.*(req|msg)$" {
+			t.Fatalf("❌ 重启升级后用户配置的物理量纲正则异常丢失!")
+		}
+		if len(curM.Clusters) != 1 || curM.Clusters[0].Name != "存量核心时延" {
+			t.Fatalf("❌ 重启升级后存量核心分组被损坏!")
+		}
+	}
+
+	// 5. 模拟用户执行 ResetChartScriptToDefault 重置操作，验证所有用户配置（包括新量纲正则与旧分组）100% 保留
+	restored, err := s.ResetChartScriptToDefault("chart_script_pump_default")
+	if err != nil {
+		t.Fatalf("重置失败: %v", err)
+	}
+	if len(restored.ClusterMappings) != 1 {
+		t.Fatalf("❌ 重置后 ClusterMappings 被清空!")
+	}
+	restoredM := restored.ClusterMappings[0]
+	if restoredM.ServiceName != "老版本已定义 OSD 服务" || len(restoredM.Clusters) != 1 {
+		t.Fatalf("❌ 重置后存量分组信息丢失!")
+	}
+	if restoredM.LatencyPointPattern != "^.*lat$" || restoredM.BandwidthPointPattern != "^.*bytes$" {
+		t.Fatalf("❌ 重置后新增的物理量纲正则丢失! 得到: lat=%s, bw=%s", restoredM.LatencyPointPattern, restoredM.BandwidthPointPattern)
 	}
 }
 
