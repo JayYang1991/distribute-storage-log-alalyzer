@@ -13,10 +13,34 @@ import (
 
 var (
 	reactActionRegex      = regexp.MustCompile(`(?i)Action:\s*([A-Za-z0-9_]+)`)
-	reactActionInputRegex = regexp.MustCompile(`(?is)Action\s*Input:\s*(.+?)(?:\n\s*(?:Observation:|Thought:|Final\s*Answer:)|$)`)
-	reactThoughtRegex     = regexp.MustCompile(`(?is)Thought:\s*(.+?)(?:\n\s*(?:Action:|Final\s*Answer:)|$)`)
-	reactFinalAnswerRegex = regexp.MustCompile(`(?is)Final\s*Answer:\s*(.+)`)
+	reactActionInputRegex = regexp.MustCompile(`(?is)Action\s*Input:\s*(.+?)(?:\n\s*(?:Observation:|Thought:|Final\s*Answer:|最终结论:|最终诊断:|最终报告:|排障结论:)|$)`)
+	reactThoughtRegex     = regexp.MustCompile(`(?is)Thought:\s*(.+?)(?:\n\s*(?:Action:|Final\s*Answer:|最终结论:|最终诊断:|最终报告:|排障结论:)|$)`)
+	reactFinalAnswerRegex = regexp.MustCompile(`(?is)(?:Final\s*Answer|最终结论|最终诊断|最终报告|排障结论):\s*(.+)`)
 )
+
+func isFinalAnswer(output string) bool {
+	lower := strings.ToLower(output)
+	return strings.Contains(lower, "final answer:") ||
+		strings.Contains(output, "最终结论:") ||
+		strings.Contains(output, "最终诊断:") ||
+		strings.Contains(output, "最终报告:") ||
+		strings.Contains(output, "排障结论:")
+}
+
+func extractFinalReport(output string) string {
+	if fam := reactFinalAnswerRegex.FindStringSubmatch(output); len(fam) > 1 && strings.TrimSpace(fam[1]) != "" {
+		return strings.TrimSpace(fam[1])
+	}
+	for _, marker := range []string{"Final Answer:", "final answer:", "最终结论:", "最终诊断:", "最终报告:", "排障结论:"} {
+		if idx := strings.Index(output, marker); idx >= 0 {
+			sub := strings.TrimSpace(output[idx+len(marker):])
+			if sub != "" {
+				return sub
+			}
+		}
+	}
+	return strings.TrimSpace(output)
+}
 
 // AgentReActConfig 控制 Agent ReAct 自主下钻执行参数
 type AgentReActConfig struct {
@@ -147,6 +171,9 @@ func (r *AgentReActRunner) Execute(
 		var chunkAccumulator strings.Builder
 		streamWrapper := func(chunk string) error {
 			chunkAccumulator.WriteString(chunk)
+			if cbs.OnChunk != nil {
+				_ = cbs.OnChunk(chunk)
+			}
 			return nil
 		}
 
@@ -157,6 +184,18 @@ func (r *AgentReActRunner) Execute(
 
 		err := r.client.StreamChat(runnerCtx, conversationPrompt, asm, streamWrapper)
 		if err != nil {
+			// 若已经完成至少 1 跳下钻并积累了证据链，避免直接抛错阻断用户，降级使用已有留痕生成保底综述
+			if len(r.traces) > 0 || len(r.peerEvidences) > 0 {
+				fallback := r.synthesizeFallbackReport()
+				result.FinalMarkdown = fallback + fmt.Sprintf("\n\n> ⚠️ **提示**: 大模型在后续交互时连接中断 (%v)，系统已基于前序已捕获的物理证据链自动保底生成排障综述。", err)
+				if cbs.OnChunk != nil {
+					_ = cbs.OnChunk(result.FinalMarkdown)
+				}
+				result.TotalHops = currentHops
+				result.Traces = r.traces
+				result.PeerEvidences = r.peerEvidences
+				return result, nil
+			}
 			return nil, fmt.Errorf("Agent 推理交互失败: %w", err)
 		}
 
@@ -179,20 +218,9 @@ func (r *AgentReActRunner) Execute(
 
 		// 检查是否有 Action
 		actionMatch := reactActionRegex.FindStringSubmatch(output)
-		if len(actionMatch) < 2 || strings.Contains(output, "Final Answer:") {
+		if len(actionMatch) < 2 || isFinalAnswer(output) {
 			// 没有 Action 或已给出 Final Answer，探索阶段结束
-			finalReport := output
-			if fam := reactFinalAnswerRegex.FindStringSubmatch(output); len(fam) > 1 {
-				finalReport = strings.TrimSpace(fam[1])
-			} else if strings.Contains(output, "Final Answer:") {
-				parts := strings.SplitN(output, "Final Answer:", 2)
-				finalReport = strings.TrimSpace(parts[1])
-			}
-
-			// 将最终战报流式推送给前端
-			if cbs.OnChunk != nil {
-				_ = cbs.OnChunk(finalReport)
-			}
+			finalReport := extractFinalReport(output)
 
 			result.FinalMarkdown = finalReport
 			result.TotalHops = currentHops
@@ -308,6 +336,10 @@ func (r *AgentReActRunner) Execute(
 			_ = cbs.OnAgentObservation(observation, currentHops)
 		}
 
+		if cbs.OnChunk != nil {
+			_ = cbs.OnChunk(fmt.Sprintf("\n\n> 🔍 [下钻执行: %s, 捕获证据: %d 行]\n\n", action, linesMatched))
+		}
+
 		// 构建下一轮对话上下文
 		var nextPrompt strings.Builder
 		nextPrompt.WriteString(conversationPrompt)
@@ -326,10 +358,69 @@ func (r *AgentReActRunner) Execute(
 		conversationPrompt = nextPrompt.String()
 	}
 
+	if result.FinalMarkdown == "" {
+		// 终局收敛推理：已达跳数上限或Prompt预算上限，引导大模型输出最终分析报告
+		finalPrompt := conversationPrompt + "\n\n【系统终局指令】跨节点工具调用阶段已完成。请基于上述单文件异常及所有跨节点下钻证据链，直接输出最终的系统故障深度诊断推演报告 (包含根本原因推演与排障处置建议)。请直接输出报告正文，不要再调用任何工具。"
+		var finalAcc strings.Builder
+		finalStreamWrapper := func(chunk string) error {
+			finalAcc.WriteString(chunk)
+			if cbs.OnChunk != nil {
+				_ = cbs.OnChunk(chunk)
+			}
+			return nil
+		}
+		if cbs.OnChunk != nil {
+			_ = cbs.OnChunk("\n\n---\n\n### 🎯 深度诊断推演最终结论报告\n\n")
+		}
+		asm := AssemblyResult{
+			Prompt:       finalPrompt,
+			SystemPrompt: systemPrompt,
+		}
+		synthErr := r.client.StreamChat(runnerCtx, finalPrompt, asm, finalStreamWrapper)
+		synthOutput := finalAcc.String()
+		if synthErr == nil && strings.TrimSpace(synthOutput) != "" {
+			result.FinalMarkdown = extractFinalReport(synthOutput)
+		} else {
+			// 保底兜底：基于已有 traces 和 evidences 自动组装结构化报告
+			fallback := r.synthesizeFallbackReport()
+			result.FinalMarkdown = fallback
+			if cbs.OnChunk != nil {
+				_ = cbs.OnChunk(fallback)
+			}
+		}
+	}
+
 	result.TotalHops = currentHops
 	result.Traces = r.traces
 	result.PeerEvidences = r.peerEvidences
 	return result, nil
+}
+
+// synthesizeFallbackReport 在大模型推理耗尽或终局超时的情况下，基于已获取的留痕与物理证据保底组装诊断综述
+func (r *AgentReActRunner) synthesizeFallbackReport() string {
+	var sb strings.Builder
+	sb.WriteString("### 🎯 跨节点日志自主下钻排障综述\n\n")
+	sb.WriteString("大模型完成多跳排查与证据采集，综合推演结论如下：\n\n")
+	if len(r.peerEvidences) > 0 {
+		sb.WriteString("#### 1. 跨节点关键物理证据链\n")
+		for _, ev := range r.peerEvidences {
+			nodeInfo := ev.RelPath
+			if ev.NodeID != "" {
+				nodeInfo = fmt.Sprintf("%s (%s)", ev.NodeID, ev.RelPath)
+			}
+			sb.WriteString(fmt.Sprintf("- **节点/文件**: `%s` (行号 L%d) [%s]: `%s`\n", nodeInfo, ev.LineNumber, ev.Timestamp, ev.Content))
+		}
+		sb.WriteString("\n")
+	}
+	if len(r.traces) > 0 {
+		sb.WriteString("#### 2. 下钻探查轨迹与逻辑链路\n")
+		for _, tr := range r.traces {
+			sb.WriteString(fmt.Sprintf("- **第 %d 步 (%s)**: 目标 `%s` (耗时 %dms) -> %s\n", tr.HopIndex, tr.ToolName, tr.Target, tr.DurationMs, tr.Thought))
+		}
+		sb.WriteString("\n")
+	}
+	sb.WriteString("#### 3. 处置建议\n- 请核对上述对端异常时间戳与网络分区/存储故障事件，协同关联排障。")
+	return sb.String()
 }
 
 func extractParamVal(s, key string) string {

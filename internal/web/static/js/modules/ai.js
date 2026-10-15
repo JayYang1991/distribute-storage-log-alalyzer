@@ -2851,19 +2851,28 @@
               const promptText = ev.prompt || this.singleFileAIContext.llmInfo?.prompt || "";
               let finalContent = ev.final_content || res.content || (res.ai_analysis && res.ai_analysis.raw_markdown) || buffer;
 
-              // 如果 buffer 为空但后端返回了 finalContent 或 raw_markdown，自动回退赋值给 buffer
-              if (!buffer && finalContent) {
+              // 如果 buffer 为空或全为空白字符，但后端返回了 finalContent 或 raw_markdown，自动回退赋值给 buffer
+              if (!buffer.trim() && finalContent) {
                 buffer = finalContent;
               }
               this.singleFileAIContext.buffer = buffer;
 
-              // 如果包含思考标签 <think>...</think>，拆分思考过程与正式报告
+              // 如果包含思考标签 <think>...</think>，提取思考过程 (支持多跳聚合)
               let thinkContent = "";
               if (isExternal && buffer.includes("</think>")) {
-                const parts = buffer.split("</think>");
-                thinkContent = parts[0].replace("<think>", "").trim();
-                if (parts[1] && parts[1].trim()) {
-                  finalContent = parts[1].trim();
+                const thinkMatches = buffer.match(/<think>([\s\S]*?)<\/think>/g);
+                if (thinkMatches && thinkMatches.length > 0) {
+                  thinkContent = thinkMatches.map(m => m.replace(/<\/?think>/g, "").trim()).filter(Boolean).join("\n\n---\n\n");
+                } else {
+                  const parts = buffer.split("</think>");
+                  thinkContent = parts[0].replace("<think>", "").trim();
+                }
+                // 仅在后端未显式提供 final_content 且 res 亦无结论时，才从 buffer 提取 </think> 之后的内容作为兜底报告
+                if (!ev.final_content && !res.content && (!res.ai_analysis || !res.ai_analysis.raw_markdown)) {
+                  const parts = buffer.split("</think>");
+                  if (parts[parts.length - 1] && parts[parts.length - 1].trim()) {
+                    finalContent = parts[parts.length - 1].trim();
+                  }
                 }
               }
 
@@ -2873,9 +2882,10 @@
                 if (isExternal) {
                   const durationSec = ((Date.now() - this.singleFileAIContext.startTime) / 1000).toFixed(1);
                   const modelName = this.singleFileAIContext.llmInfo?.model || res.model || "外部大模型";
-                  const streamLogContent = buffer.trim()
-                    ? this.escape(buffer)
-                    : '<div style="color: var(--text-dim); font-style: italic; padding: 12px; text-align: center;">⚠️ 大模型已返回成功，但未捕获到原始流式文本 (已自动呈现最终推演结论报告)。</div>';
+                  const streamLogText = buffer.trim() || (finalContent ? finalContent.trim() : "");
+                  const streamLogContent = streamLogText
+                    ? this.escape(streamLogText)
+                    : '<div style="color: var(--text-dim); font-style: italic; padding: 12px; text-align: center;">ℹ️ 外部大模型交互完成，暂无独立原始交互流。</div>';
 
                   contentEl.innerHTML = `
                     <!-- 💬 外部大模型交互过程折叠面板 (完全完成推理后默认折叠) -->

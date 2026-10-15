@@ -217,3 +217,155 @@ Action Input: {"target": "osd.2", "timestamp": "2026-10-15 08:00:00"}`
 		t.Errorf("expected cycle prevention observation, got: %s", res.Traces[1].Observation)
 	}
 }
+
+func TestAgentReActRunner_MaxHopsExhaustionWithSynthesis(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "test_max_hops_*")
+	if err != nil {
+		t.Fatalf("failed to create temp dir: %v", err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	osd1Dir := filepath.Join(tempDir, "osd.1")
+	_ = os.MkdirAll(osd1Dir, 0755)
+	_ = os.WriteFile(filepath.Join(osd1Dir, "osd.1.log"), []byte("2026-10-15 08:00:00 [ERROR] disk timeout\n"), 0644)
+
+	osd2Dir := filepath.Join(tempDir, "osd.2")
+	_ = os.MkdirAll(osd2Dir, 0755)
+	_ = os.WriteFile(filepath.Join(osd2Dir, "osd.2.log"), []byte("2026-10-15 08:00:00 [ERROR] peer down\n"), 0644)
+
+	index, _ := BuildArchiveNodeIndex(tempDir)
+
+	var callCount int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		count := atomic.AddInt32(&callCount, 1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+
+		var reply string
+		if count == 1 {
+			// 第一跳下钻 osd.1
+			reply = `Action: QueryPeerLog
+Action Input: {"target": "osd.1", "timestamp": "2026-10-15 08:00:00"}`
+		} else if count == 2 {
+			// 第二跳下钻 osd.2
+			reply = `Action: QueryPeerLog
+Action Input: {"target": "osd.2", "timestamp": "2026-10-15 08:00:00"}`
+		} else {
+			// 达到 MaxHops=2 后的终局收敛推理
+			reply = `### 终局收敛分析
+经过 2 跳排查，发现 osd.1 磁盘超时连带导致 osd.2 标记对端宕机。`
+		}
+
+		payload := map[string]interface{}{
+			"choices": []map[string]interface{}{
+				{"delta": map[string]string{"content": reply}},
+			},
+		}
+		data, _ := json.Marshal(payload)
+		_, _ = w.Write([]byte("data: " + string(data) + "\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer ts.Close()
+
+	client := NewClient(model.AIConfig{
+		Enabled:    true,
+		Provider:   "ollama",
+		BaseURL:    ts.URL,
+		Model:      "test-model",
+		TimeoutSec: 10,
+	})
+
+	runner := NewAgentReActRunner(AgentReActConfig{
+		ArchivePath: tempDir,
+		Index:       index,
+		MaxHops:     2,
+		TimeoutSec:  10,
+	}, client)
+
+	var streamedChunks []string
+	cbs := SingleFileAICallbacks{
+		OnChunk: func(chunk string) error {
+			streamedChunks = append(streamedChunks, chunk)
+			return nil
+		},
+	}
+
+	res, err := runner.Execute(context.Background(), "问题", "系统", cbs)
+	if err != nil {
+		t.Fatalf("runner failed: %v", err)
+	}
+
+	if res.TotalHops != 2 {
+		t.Errorf("expected 2 hops, got %d", res.TotalHops)
+	}
+	if len(streamedChunks) == 0 {
+		t.Errorf("expected streamed chunks across hops")
+	}
+	if !strings.Contains(res.FinalMarkdown, "终局收敛分析") {
+		t.Errorf("expected final report from synthesis, got: %s", res.FinalMarkdown)
+	}
+}
+
+func TestAgentReActRunner_FallbackSynthesisOnFail(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "test_fallback_*")
+	if err != nil {
+		t.Fatalf("failed to create temp dir: %v", err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	osd1Dir := filepath.Join(tempDir, "osd.1")
+	_ = os.MkdirAll(osd1Dir, 0755)
+	_ = os.WriteFile(filepath.Join(osd1Dir, "osd.1.log"), []byte("2026-10-15 08:00:00 [ERROR] disk timeout\n"), 0644)
+
+	index, _ := BuildArchiveNodeIndex(tempDir)
+
+	var callCount int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		count := atomic.AddInt32(&callCount, 1)
+		if count == 1 {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			reply := `Action: QueryPeerLog
+Action Input: {"target": "osd.1", "timestamp": "2026-10-15 08:00:00"}`
+			payload := map[string]interface{}{
+				"choices": []map[string]interface{}{
+					{"delta": map[string]string{"content": reply}},
+				},
+			}
+			data, _ := json.Marshal(payload)
+			_, _ = w.Write([]byte("data: " + string(data) + "\n\n"))
+			_, _ = w.Write([]byte("data: [DONE]\n\n"))
+		} else {
+			// 第二次调用模拟终局推理服务异常 (500)
+			http.Error(w, "internal server error", http.StatusInternalServerError)
+		}
+	}))
+	defer ts.Close()
+
+	client := NewClient(model.AIConfig{
+		Enabled:    true,
+		Provider:   "ollama",
+		BaseURL:    ts.URL,
+		Model:      "test-model",
+		TimeoutSec: 10,
+	})
+
+	runner := NewAgentReActRunner(AgentReActConfig{
+		ArchivePath: tempDir,
+		Index:       index,
+		MaxHops:     1,
+		TimeoutSec:  10,
+	}, client)
+
+	res, err := runner.Execute(context.Background(), "问题", "系统", SingleFileAICallbacks{})
+	if err != nil {
+		t.Fatalf("runner should not fail completely on synthesis error, got err: %v", err)
+	}
+
+	if !strings.Contains(res.FinalMarkdown, "跨节点日志自主下钻排障综述") {
+		t.Errorf("expected fallback synthesized report, got: %s", res.FinalMarkdown)
+	}
+	if !strings.Contains(res.FinalMarkdown, "osd.1.log") {
+		t.Errorf("expected evidence in fallback report, got: %s", res.FinalMarkdown)
+	}
+}
