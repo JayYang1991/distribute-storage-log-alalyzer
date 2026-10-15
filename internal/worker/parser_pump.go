@@ -313,18 +313,72 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 	var startUnix int64
 	var bucketWidthSec float64
 
-	if fileSize >= 2*1024*1024 || pCtx.BucketCount > 0 {
-		_, _, sU, eU, pErr := probePumpLogTimeRange(pCtx.TargetFilePath, fileSize)
-		if pErr == nil && eU > sU {
-			duration := eU - sU
-			if duration > int64(numBuckets) || fileSize >= 64*1024*1024 || pCtx.BucketCount > 0 {
-				useStreamingEnvelope = true
-				startUnix = sU
-				bucketWidthSec = float64(duration) / float64(numBuckets)
-				if bucketWidthSec < 1.0 {
-					bucketWidthSec = 1.0
+	isWindowActive := (pCtx.StartTime != "" || pCtx.EndTime != "")
+	var wStartUnix, wEndUnix int64
+	if pCtx.StartTime != "" {
+		wStartUnix, _ = parsePumpUnix(pCtx.StartTime)
+	}
+	if pCtx.EndTime != "" {
+		wEndUnix, _ = parsePumpUnix(pCtx.EndTime)
+	}
+
+	var windowDuration int64
+	if isWindowActive {
+		// 若单边缺失时间戳，利用首尾快速探测补齐
+		if wStartUnix == 0 || wEndUnix == 0 {
+			_, _, sU, eU, pErr := probePumpLogTimeRange(pCtx.TargetFilePath, fileSize)
+			if pErr == nil {
+				if wStartUnix == 0 {
+					wStartUnix = sU
+				}
+				if wEndUnix == 0 {
+					wEndUnix = eU
 				}
 			}
+		}
+		if wEndUnix > wStartUnix {
+			windowDuration = wEndUnix - wStartUnix
+		}
+	}
+
+	// 定义高精无损阈值 (rawThreshold)：默认根据 maxPts 与 1800 秒 (30 分钟) 自适应决策
+	rawThreshold := int64(maxPts)
+	if rawThreshold < 1800 {
+		rawThreshold = 1800
+	}
+
+	if !isWindowActive {
+		// 全景概览模式：针对整文件规划大颗粒度流式包络
+		if fileSize >= 2*1024*1024 || pCtx.BucketCount > 0 {
+			_, _, sU, eU, pErr := probePumpLogTimeRange(pCtx.TargetFilePath, fileSize)
+			if pErr == nil && eU > sU {
+				duration := eU - sU
+				if duration > int64(numBuckets) || fileSize >= 64*1024*1024 || pCtx.BucketCount > 0 {
+					useStreamingEnvelope = true
+					startUnix = sU
+					bucketWidthSec = float64(duration) / float64(numBuckets)
+					if bucketWidthSec < 1.0 {
+						bucketWidthSec = 1.0
+					}
+				}
+			}
+		}
+	} else {
+		// 局部时间窗口下钻模式：
+		if windowDuration > 0 && windowDuration <= rawThreshold {
+			// 【阶梯一：点位数适中】强制关闭流式包络，走 Mode 1 原始高精无损全直出！
+			useStreamingEnvelope = false
+		} else if windowDuration > rawThreshold {
+			// 【阶梯二：点位数较多】启用基于当前窗口锚点的细粒度自适应包络分桶！
+			useStreamingEnvelope = true
+			startUnix = wStartUnix
+			bucketWidthSec = float64(windowDuration) / float64(numBuckets)
+			if bucketWidthSec < 1.0 {
+				bucketWidthSec = 1.0
+			}
+		} else {
+			// 无法估算窗口时长时的安全兜底
+			useStreamingEnvelope = false
 		}
 	}
 
@@ -876,7 +930,16 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 	resp = FinalizeChartResponse(resp, "native:pump", numWorkers, maxPts)
 	if useStreamingEnvelope {
 		resp.Downsampled = true
-		resp.Resolution = fmt.Sprintf("Go原生 PUMP 极速流式双极值包络引擎 (多核并行 %d核并发, 保真全景 %d点)", numWorkers, len(resp.XAxis.Data))
+		if isWindowActive {
+			resp.Resolution = fmt.Sprintf("Go原生 PUMP 细粒度自适应分桶 (局部窗口 %d点, 桶宽 %.1fs)", len(resp.XAxis.Data), bucketWidthSec)
+		} else {
+			resp.Resolution = fmt.Sprintf("Go原生 PUMP 极速流式双极值包络引擎 (多核并行 %d核并发, 保真全景 %d点)", numWorkers, len(resp.XAxis.Data))
+		}
+	} else {
+		if isWindowActive && len(resp.XAxis.Data) > 0 {
+			resp.Downsampled = false
+			resp.Resolution = fmt.Sprintf("Go原生 PUMP 原始高精引擎 (100%% 原始打点无稀释, %d点)", len(resp.XAxis.Data))
+		}
 	}
 	return resp, nil
 }
@@ -1063,7 +1126,10 @@ func parsePumpChunkRange(
 						}
 					}
 
-					// 时间窗口过滤
+					// 时间窗口过滤与按序短路加速 (PUMP 日志严格单调递增，超出结束时间后整块提前终止)
+					if endTimeWindow != "" && fullTS > endTimeWindow {
+						break
+					}
 					if IsTimestampInWindow(fullTS, startTimeWindow, endTimeWindow) {
 						if isNewTS && !useEnvelope {
 							res.timestamps = append(res.timestamps, fullTS)

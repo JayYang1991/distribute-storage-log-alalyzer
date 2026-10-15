@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -1337,6 +1338,128 @@ func TestParserPUMP_GroupOrderPreserved_AndUserDefinedColorFlag(t *testing.T) {
 
 	t.Logf("✔ [配置顺序严格保持与 IsUserDefined 金色着色标记验证全部通过]")
 }
+
+func TestPUMP_AdaptiveTimeWindowGranularity_ZeroDilution(t *testing.T) {
+	tmpDir := t.TempDir()
+	logFile := filepath.Join(tmpDir, "node1_adaptive_pump.log")
+
+	// 生成连续 3000 秒 (50 分钟) 的秒级 PUMP 打点日志
+	baseUnix := int64(1791813600) // 2026-10-12 14:00:00 UTC
+	totalSec := 3000
+	var sb strings.Builder
+	for s := 0; s < totalSec; s++ {
+		tObj := time.Unix(baseUnix+int64(s), 0).UTC()
+		tStr := tObj.Format("2006-01-02 15:04:05")
+		// 每秒输出 2 个点位
+		latVal := 1.0 + float64(s%50)*0.1
+		if s == 650 {
+			latVal = 999.0 // 在 14:10:50 处注入一个关键突变异常
+		}
+		sb.WriteString(fmt.Sprintf("%s.000000 OSD_read_lat 0x101 100 100 0 %.2f 50.0 0.5 100.0\n", tStr, latVal))
+		sb.WriteString(fmt.Sprintf("%s.000000 XNET_msg_in 0x201 5000 5000 0 0.05 0.1 0.01 250.0\n", tStr))
+	}
+
+	if err := os.WriteFile(logFile, []byte(sb.String()), 0644); err != nil {
+		t.Fatalf("failed to write test log: %v", err)
+	}
+
+	rule := &model.ChartScriptRule{
+		ID:          "rule_pump_adaptive_test",
+		Name:        "PUMP 粒度自适应规则",
+		FilePattern: "(?i).*pump.*\\.log.*$",
+		Interpreter: "native:pump",
+		ClusterMappings: []model.FileClusterMapping{
+			{
+				ServiceName: "OSD",
+				FilePattern: "(?i).*pump.*\\.log.*$",
+				Clusters: []model.PointClusterGroup{
+					{Name: "核心时延", Pattern: "^OSD_.*lat$"},
+				},
+			},
+		},
+	}
+
+	engine := NewChartEngine()
+
+	// 1. 测试用例 1: 局部短时下钻 (14:10:00 ~ 14:14:59, 跨度 300 秒 = 5 分钟 <= 1800 秒阈值)
+	// 即使前端或旧客户端盲目传入 BucketCount: 1000，后端也必须智能识别并 100% 原始高精无损直出！
+	wStart := "2026-10-12 14:10:00"
+	wEnd := "2026-10-12 14:14:59"
+	respSmall, err := engine.ExecuteScriptWithOptions(context.Background(), rule, logFile, ChartEngineOptions{
+		TargetGroup: "🌟 核心时延",
+		StartTime:   wStart,
+		EndTime:     wEnd,
+		MaxPoints:   1500,
+		BucketCount: 1000,
+	})
+	if err != nil {
+		t.Fatalf("execute script for small window failed: %v", err)
+	}
+
+	if respSmall.Downsampled {
+		t.Errorf("expected Downsampled == false for 300s small window, got true")
+	}
+	if len(respSmall.XAxis.Data) != 300 {
+		t.Errorf("expected exactly 300 points without dilution, got %d points", len(respSmall.XAxis.Data))
+	}
+	if !strings.Contains(respSmall.Resolution, "100% 原始打点无稀释") {
+		t.Errorf("expected resolution to indicate 100%% raw, got: %s", respSmall.Resolution)
+	}
+	// 验证关键突变 999.0 毫无失真保留
+	foundPeak := false
+	for _, s := range respSmall.Series {
+		if s.Metric == "avg" && s.Target == "OSD_read_lat" {
+			for idx, v := range s.Data {
+				if v >= 998.0 {
+					foundPeak = true
+					if respSmall.XAxis.Data[idx] != "2026-10-12 14:10:50" {
+						t.Errorf("peak timestamp mismatch: got %s, expected 2026-10-12 14:10:50", respSmall.XAxis.Data[idx])
+					}
+				}
+			}
+		}
+	}
+	if !foundPeak {
+		t.Errorf("expected to find raw peak 999.0 in small window, but peak was lost or diluted")
+	}
+	t.Logf("✔ [测试 1 通过] 5分钟局部下钻: 300秒完全保留，Downsampled=false, 突变峰值 100%% 保真！")
+
+	// 2. 测试用例 2: 跨度较大窗口 (14:05:00 ~ 14:45:00, 跨度 2400 秒 > 1800 秒阈值)
+	// 验证自适应开启窗口级细粒度分桶，且锚点基于窗口起点
+	respLarge, err := engine.ExecuteScriptWithOptions(context.Background(), rule, logFile, ChartEngineOptions{
+		TargetGroup: "🌟 核心时延",
+		StartTime:   "2026-10-12 14:05:00",
+		EndTime:     "2026-10-12 14:45:00",
+		MaxPoints:   1500,
+		BucketCount: 1000,
+	})
+	if err != nil {
+		t.Fatalf("execute script for large window failed: %v", err)
+	}
+	if !respLarge.Downsampled {
+		t.Errorf("expected Downsampled == true for 2400s window (> 1800s rawThreshold), got false")
+	}
+	if !strings.Contains(respLarge.Resolution, "细粒度自适应分桶") {
+		t.Errorf("expected resolution to indicate adaptive window bucketing, got: %s", respLarge.Resolution)
+	}
+	t.Logf("✔ [测试 2 通过] 40分钟大跨度下钻: 自动触发窗口级细粒度自适应分桶 (%s)", respLarge.Resolution)
+
+	// 3. 测试用例 3: 全景未指定窗口模式 (StartTime="", EndTime="")
+	// 验证全景模式仍然保持全文件流式包络，无任何回归问题
+	respFull, err := engine.ExecuteScriptWithOptions(context.Background(), rule, logFile, ChartEngineOptions{
+		TargetGroup: "🌟 核心时延",
+		MaxPoints:   1500,
+		BucketCount: 1000,
+	})
+	if err != nil {
+		t.Fatalf("execute script for full panorama failed: %v", err)
+	}
+	if len(respFull.XAxis.Data) == 0 {
+		t.Errorf("expected full panorama to return valid points, got 0")
+	}
+	t.Logf("✔ [测试 3 通过] 全景模式正常回退全量包络 (点数: %d)", len(respFull.XAxis.Data))
+}
+
 
 
 

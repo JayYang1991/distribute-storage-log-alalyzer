@@ -1037,6 +1037,101 @@ print(json.dumps(result))
     }
   },
 
+  // 工业级高对比度 36 色调色板 (WCAG AAA for Dark Mode)
+  INDUSTRIAL_CONTRAST_PALETTE: [
+    "#0284c7", "#f59e0b", "#10b981", "#ec4899", "#8b5cf6",
+    "#06b6d4", "#f97316", "#22c55e", "#d946ef", "#6366f1",
+    "#14b8a6", "#eab308", "#84cc16", "#f43f5e", "#a855f7",
+    "#38bdf8", "#fb923c", "#4ade80", "#fb7185", "#c084fc",
+    "#2dd4bf", "#facc15", "#a3e635", "#e879f9", "#3b82f6",
+    "#ef4444", "#fdba74", "#86efac", "#f472b6", "#a78bfa",
+    "#67e8f9", "#fde047", "#bef264", "#fca5a5", "#93c5fd", "#cbd5e1"
+  ],
+
+  resolveVisibleSeriesColors(visibleSeries) {
+    if (!visibleSeries || visibleSeries.length === 0) return;
+    if (!this._seriesColorCache) {
+      this._seriesColorCache = new Map();
+    }
+
+    // 统计当前同屏中每个点位 (target) 出现的次数
+    const targetCounts = {};
+    visibleSeries.forEach(s => {
+      const t = s.target || s.Target || (s.name ? s.name.replace(/\s*\([^)]*\)$/, "").trim() : "");
+      if (t) targetCounts[t] = (targetCounts[t] || 0) + 1;
+    });
+
+    // SRE 标准指标语义色 (平均天蓝、峰值高亮玫红、低谷翡翠绿、总量紫、频次靛蓝、错误烈焰红)
+    const metricSemanticColors = {
+      "avg": "#0284c7",
+      "max": "#f43f5e",
+      "min": "#10b981",
+      "sum": "#8b5cf6",
+      "req": "#6366f1",
+      "fail": "#ef4444"
+    };
+
+    const usedColors = new Set();
+    const palette = this.INDUSTRIAL_CONTRAST_PALETTE;
+
+    visibleSeries.forEach((s, idx) => {
+      const name = s.name || s.Name || "";
+      const tgt = s.target || s.Target || (name ? name.replace(/\s*\([^)]*\)$/, "").trim() : "");
+      let met = (s.metric || s.Metric || "").toLowerCase();
+      if (!met && name) {
+        const m = name.match(/^(.*?)\s*\((avg|max|min|sum|req|fail)\)$/i);
+        if (m) met = m[2].toLowerCase();
+      }
+
+      const hasSiblingMetrics = tgt && targetCounts[tgt] > 1;
+      let candidate = "";
+
+      // 策略 1: 若同一点位勾选了多个指标 (例如 OSD_read_lat 同时勾选了 avg 和 max)，强制优先赋予指标标准语义色
+      if (hasSiblingMetrics && met && metricSemanticColors[met]) {
+        candidate = metricSemanticColors[met];
+      }
+      // 策略 2: 若后端或规则显式指定了有效专属颜色
+      else if (s.color && typeof s.color === "string" && (s.color.startsWith("#") || s.color.startsWith("rgb"))) {
+        candidate = s.color;
+      }
+      // 策略 3: 若单指标或无同胞点位，优先结合 target 与 metric 哈希选取
+      if (!candidate) {
+        let hashKey = tgt ? `${tgt}::${met || 'val'}` : (name || `series_${idx}`);
+        let hash = 0;
+        for (let i = 0; i < hashKey.length; i++) {
+          hash = (hash << 5) - hash + hashKey.charCodeAt(i);
+          hash |= 0;
+        }
+        candidate = palette[Math.abs(hash) % palette.length];
+      }
+
+      // 防碰撞安全网 (Zero Collision Guarantee):
+      // 确保同屏任何两条折线颜色一定不重合！若候选色已被前序系列占用，向后平移挑选首个空闲色
+      if (usedColors.has(candidate.toLowerCase())) {
+        let foundAlt = false;
+        // 先在调色板中寻找尚未被当前同屏系列占用的高对比色
+        for (let c of palette) {
+          if (!usedColors.has(c.toLowerCase())) {
+            candidate = c;
+            foundAlt = true;
+            break;
+          }
+        }
+        // 若全部 36 色均被占用 (超密集对比)，采用黄金分割角 (137.508°) 动态派生独立 HSL 色
+        if (!foundAlt) {
+          const hue = (idx * 137.508) % 360;
+          candidate = `hsl(${Math.round(hue)}, 85%, 62%)`;
+        }
+      }
+
+      usedColors.add(candidate.toLowerCase());
+      s._resolvedColor = candidate;
+      if (name) {
+        this._seriesColorCache.set(name, candidate);
+      }
+    });
+  },
+
   getSeriesColor(seriesOrName, target, metric, explicitColor) {
     let name = "";
     let tgt = "";
@@ -1044,6 +1139,9 @@ print(json.dumps(result))
     let col = "";
 
     if (seriesOrName && typeof seriesOrName === "object") {
+      if (seriesOrName._resolvedColor) {
+        return seriesOrName._resolvedColor;
+      }
       name = seriesOrName.name || seriesOrName.Name || "";
       tgt = seriesOrName.target || seriesOrName.Target || "";
       met = seriesOrName.metric || seriesOrName.Metric || "";
@@ -1055,6 +1153,10 @@ print(json.dumps(result))
       col = explicitColor || "";
     }
 
+    if (name && this._seriesColorCache && this._seriesColorCache.has(name)) {
+      return this._seriesColorCache.get(name);
+    }
+
     if (!tgt && name) {
       const m = name.match(/^(.*?)\s*\((avg|max|min|sum|req|fail)\)$/i);
       if (m) {
@@ -1063,83 +1165,20 @@ print(json.dumps(result))
       }
     }
 
-    // 工业级高对比度 24 色工业调色板 (WCAG AAA)
-    const palette = [
-      "#0284c7", "#f59e0b", "#10b981", "#ec4899", "#8b5cf6",
-      "#06b6d4", "#f97316", "#22c55e", "#d946ef", "#6366f1",
-      "#14b8a6", "#eab308", "#84cc16", "#f43f5e", "#a855f7",
-      "#38bdf8", "#fb923c", "#4ade80", "#fb7185", "#c084fc",
-      "#2dd4bf", "#facc15", "#a3e635", "#e879f9"
-    ];
-
-    // PUMP 专属：分组多点位同屏视图 vs 单点位全指标深度剖析视图
-    const isPump = (this.activeChartData && (this.activeChartData.matched_file || "").includes("pump")) ||
-                   (this.activeChartState && this.activeChartState.ruleID && this.activeChartState.ruleID.includes("pump")) ||
-                   (this.activeChartData && this.activeChartData.groups && this.activeChartData.groups.some(g => g.is_user_defined));
-    const sel = this.activeChartState ? this.activeChartState.selectedSeries : null;
-    const isSinglePoint = (sel && sel !== "__all__") || (this.activeChartState && !!this.activeChartState.coreDrilldown);
-
-    if (isPump && !isSinglePoint && tgt) {
-      // 分组多点位同屏模式：按点位 (Target) 区分颜色，重点分离读写冷暖色
-      const tLow = tgt.toLowerCase();
-      const isWrite = tLow.includes("write") || tLow.includes("_wr") ||
-                      tLow.startsWith("wr_") || tLow.includes("tx") ||
-                      tLow.includes("send") || tLow.includes("out") ||
-                      tLow.includes("put") || tLow.includes("append");
-      const isRead = tLow.includes("read") || tLow.includes("_rd") ||
-                     tLow.startsWith("rd_") || tLow.includes("rx") ||
-                     tLow.includes("recv") || tLow.includes("_in") ||
-                     tLow.includes("get") || tLow.includes("fetch") ||
-                     tLow.includes("load");
-
-      const readColors = ["#0284c7", "#06b6d4", "#0ea5e9", "#38bdf8", "#0369a1"];
-      const writeColors = ["#f59e0b", "#f97316", "#ea580c", "#fb923c", "#d97706"];
-      const syncColors = ["#8b5cf6", "#a855f7", "#6366f1", "#7c3aed"];
-      const failColors = ["#ef4444", "#dc2626", "#b91c1c"];
-
-      let hash = 0;
-      for (let i = 0; i < tgt.length; i++) {
-        hash = (hash << 5) - hash + tgt.charCodeAt(i);
-        hash |= 0;
-      }
-      const uHash = Math.abs(hash);
-
-      if (isWrite && !isRead) {
-        return writeColors[uHash % writeColors.length];
-      }
-      if (isRead && !isWrite) {
-        return readColors[uHash % readColors.length];
-      }
-      if (tLow.includes("sync") || tLow.includes("flush") || tLow.includes("commit") || tLow.includes("wal") || tLow.includes("persist")) {
-        return syncColors[uHash % syncColors.length];
-      }
-      if (tLow.includes("fail") || tLow.includes("err") || tLow.includes("drop") || tLow.includes("timeout")) {
-        return failColors[uHash % failColors.length];
-      }
-      return palette[uHash % palette.length];
-    }
-
-    // 1. 若后端或调用方显式指定了颜色，最高优先级使用
+    // 1. 若后端或显式指定了颜色，优先使用
     if (col && typeof col === "string" && (col.startsWith("#") || col.startsWith("rgb"))) {
       return col;
     }
 
-    // 2. SRE 标准语义色映射 (读/用户态天蓝、写/系统态琥珀橙、失败/IO等待警示红、峰值玫瑰红、空闲翠绿等)
+    // 2. 指标语义色映射
     const mLow = (met || "").toLowerCase();
-    const nLow = (name || "").toLowerCase();
-
-    const semanticMap = {
-      // 性能维度
+    const metricSemanticColors = {
       "avg": "#0284c7",
-      "max": "#ec4899",
+      "max": "#f43f5e",
       "min": "#10b981",
       "sum": "#8b5cf6",
       "req": "#6366f1",
-      "reqs": "#6366f1",
       "fail": "#ef4444",
-      "count": "#6366f1",
-      "frag_ratio": "#ef4444",
-      // IO 延时与吞吐
       "r_await": "#0284c7",
       "w_await": "#f59e0b",
       "rkB/s": "#0284c7",
@@ -1148,7 +1187,6 @@ print(json.dumps(result))
       "w/s": "#ea580c",
       "%util": "#dc2626",
       "aqu-sz": "#8b5cf6",
-      // CPU 与操作系统状态
       "%usr": "#0284c7",
       "%sys": "#f59e0b",
       "%iowait": "#dc2626",
@@ -1161,37 +1199,26 @@ print(json.dumps(result))
       "iowait": "#dc2626",
       "idle": "#10b981",
       "soft": "#a855f7",
-      // 网络 DEV
       "rxkB/s": "#0284c7",
       "txkB/s": "#f59e0b",
       "rxpck/s": "#06b6d4",
       "txpck/s": "#f97316",
-      "%ifutil": "#8b5cf6",
+      "%ifutil": "#8b5cf6"
     };
 
-    if (mLow && semanticMap[mLow]) {
-      return semanticMap[mLow];
-    }
-    if (semanticMap[met]) {
-      return semanticMap[met];
+    if (mLow && metricSemanticColors[mLow]) {
+      return metricSemanticColors[mLow];
     }
 
-    // 3. 兜底高对比度 24 色工业调色板 (结合 name 与 metric 计算 hash，杜绝同设备/同系统不同指标撞色)
-    // 关键修复：绝不能只按 target 哈希，必须融合 name 与 metric 以保证不同指标线颜色不同
-    let hashKey = "";
-    if (tgt && met && tgt !== "system" && tgt !== "total") {
-      hashKey = `${tgt}::${met}`;
-    } else {
-      hashKey = name || met || tgt || "default";
-    }
-
+    // 3. 兜底高对比度调色板 (融合 tgt 与 met)
+    const palette = this.INDUSTRIAL_CONTRAST_PALETTE;
+    let hashKey = tgt ? `${tgt}::${met || 'val'}` : (name || "default");
     let hash = 0;
     for (let i = 0; i < hashKey.length; i++) {
       hash = (hash << 5) - hash + hashKey.charCodeAt(i);
       hash |= 0;
     }
-    const idx = Math.abs(hash) % palette.length;
-    return palette[idx];
+    return palette[Math.abs(hash) % palette.length];
   },
 
   cleanGroupEmoji(s) {
@@ -1868,14 +1895,20 @@ print(json.dumps(result))
       // PUMP 首屏轻量渐进加载策略：
       // 首屏优先请求当前高优业务分组 (带全量 Groups 元数据)，报文体积减小 99%，解析与 Canvas 绘制 < 100ms；
       // 首屏直出后由后台任务静默预热全量数据至本地 groupCache，实现无损 0ms 瞬间换组。
+      const isZoomedOrWindowed = !!(state.isZoomed || state.startTime || state.endTime);
+      const canvasEl = document.getElementById("chart-canvas");
+      const dpr = window.devicePixelRatio || 1;
+      const plotW = canvasEl ? Math.max(800, canvasEl.width / dpr - 95) : 1500;
+      const adaptiveMaxPoints = Math.max(1500, Math.min(5000, Math.floor(plotW * dpr)));
+
       const payload = {
         file_path: state.filePath,
         script_rule_id: state.ruleID,
         start_time: state.startTime || "",
         end_time: state.endTime || "",
         target_group: curGroup,
-        max_points: 1500,
-        bucket_count: 1000,
+        max_points: adaptiveMaxPoints,
+        bucket_count: isZoomedOrWindowed ? 0 : 1000,
         core_drilldown: state.coreDrilldown || "",
         view_mode: state.viewMode || "",
         metric_dimension: state.metricDimension || "util",
@@ -3002,13 +3035,22 @@ print(json.dumps(result))
 
         let pillsHtml = "";
         if (isPump) {
+          const metricPillColors = {
+            "avg": "#0284c7",
+            "max": "#f43f5e",
+            "min": "#10b981",
+            "sum": "#8b5cf6",
+            "req": "#6366f1",
+            "fail": "#ef4444"
+          };
           pillsHtml = `<div class="pump-point-pills">`;
           metrics.forEach(m => {
             const key = `${s.name} (${m})`;
             const isPillActive = this._tempMultiChecked.has(key) || (isTargetChecked && (curPumpDim === m || curPumpDim === "__all__"));
-            const pillColor = isPillActive ? '#38bdf8' : 'rgba(255,255,255,0.45)';
-            const pillBg = isPillActive ? 'rgba(56, 189, 248, 0.25)' : 'rgba(255,255,255,0.05)';
-            const pillBorder = isPillActive ? '1px solid #38bdf8' : '1px solid rgba(255,255,255,0.12)';
+            const mColor = metricPillColors[m] || '#38bdf8';
+            const pillColor = isPillActive ? mColor : 'rgba(255,255,255,0.45)';
+            const pillBg = isPillActive ? `${mColor}33` : 'rgba(255,255,255,0.05)';
+            const pillBorder = isPillActive ? `1px solid ${mColor}` : '1px solid rgba(255,255,255,0.12)';
             pillsHtml += `<button type="button" class="btn-pump-metric-pill" data-metric="${m}" style="background: ${pillBg}; border: ${pillBorder}; color: ${pillColor}; font-weight: ${isPillActive ? '700' : '400'};" title="勾选仅展示 ${this.escape(s.name)} 的 ${m} 指标">${m}</button>`;
           });
           pillsHtml += `</div>`;
@@ -3250,6 +3292,7 @@ print(json.dumps(result))
     container.innerHTML = "";
     const visibleSeries = this.getVisibleSeries();
     if (!visibleSeries || visibleSeries.length === 0) return;
+    this.resolveVisibleSeriesColors(visibleSeries);
 
     const maxLegend = 40;
     const displayList = visibleSeries.slice(0, maxLegend);
@@ -4393,6 +4436,7 @@ print(json.dumps(result))
     if (selSeries && selSeries !== "__all__") {
       visibleSeries = visibleSeries.filter(s => s.name === selSeries);
     }
+    this.resolveVisibleSeriesColors(visibleSeries);
 
     const isNorm = !!this.activeChartState.isNormalized;
     const formatNum = (v) => {
@@ -5317,6 +5361,9 @@ print(json.dumps(result))
       const matched = visibleSeries.filter(s => s.name === selSeriesName);
       if (matched.length > 0) visibleSeries = matched;
     }
+
+    // 动态仲裁当前视口所有可见系列的自适应无碰撞配色
+    this.resolveVisibleSeriesColors(visibleSeries);
 
     // 计算当前可见系列的独立 Y 轴极值 (量纲隔离)
     const curGroup = this.activeChartState.currentGroup || "";
