@@ -2879,6 +2879,15 @@ print(json.dumps(result))
     const isMultiSelectGroup = isFilteredGroup || (isPump && isAllGroup && !isDrilldown);
     const entityUnit = isPump ? "点位" : "指标";
 
+    const dropdown = document.getElementById("chart-series-dropdown");
+    if (dropdown) {
+      if (isPump && isMultiSelectGroup) {
+        dropdown.classList.add("wide-dropdown");
+      } else {
+        dropdown.classList.remove("wide-dropdown");
+      }
+    }
+
     if (searchInput) {
       searchInput.placeholder = isMultiSelectGroup ? `搜索${entityUnit}名称并勾选...` : (isPump ? "输入点位名称快速过滤..." : "输入名称或设备快速过滤...");
     }
@@ -2918,14 +2927,14 @@ print(json.dumps(result))
       }
 
       const toolbar = document.createElement("div");
-      toolbar.style.cssText = "display: flex; justify-content: space-between; align-items: center; padding: 6px 10px; background: rgba(0,0,0,0.3); border-bottom: 1px solid rgba(255,255,255,0.08); font-size: 11px; position: sticky; top: 0; z-index: 10;";
+      toolbar.style.cssText = "display: flex; justify-content: space-between; align-items: center; padding: 6px 12px; background: rgba(0,0,0,0.3); border-bottom: 1px solid rgba(255,255,255,0.08); font-size: 11px; position: sticky; top: 0; z-index: 10;";
       toolbar.innerHTML = `
-        <div style="display: flex; gap: 6px; align-items: center;">
+        <div style="display: flex; gap: 8px; align-items: center;">
           <button type="button" class="btn btn-xs btn-secondary" id="btn-multi-select-all" title="勾选当前匹配的全部项">全选</button>
           <button type="button" class="btn btn-xs btn-secondary" id="btn-multi-clear-all" title="清空所有已勾选项">清空</button>
-          <span style="color: var(--text-dim); margin-left: 2px;">已选: <strong style="color: #38bdf8;">${this._tempMultiChecked.size}</strong>/${multiItems.length}</span>
+          <span style="color: var(--text-dim); margin-left: 4px;">已选: <strong style="color: #38bdf8;">${this._tempMultiChecked.size}</strong> / ${multiItems.length} 个${entityUnit}</span>
         </div>
-        <button type="button" class="btn btn-xs btn-primary" id="btn-multi-confirm" style="font-weight: 600;">✔ 确认展示</button>
+        <button type="button" class="btn btn-xs btn-primary" id="btn-multi-confirm" style="font-weight: 600; padding: 2px 10px;">✔ 确认展示</button>
       `;
       listEl.appendChild(toolbar);
 
@@ -2976,7 +2985,7 @@ print(json.dumps(result))
         item.style.display = "flex";
         item.style.justifyContent = "space-between";
         item.style.alignItems = "center";
-        item.style.padding = "4px 8px";
+        item.style.padding = "5px 12px";
         const color = this.getSeriesColor(s);
 
         // 点击行本体：切换该点位整体 (或清空其细分勾选)
@@ -2993,23 +3002,31 @@ print(json.dumps(result))
 
         let pillsHtml = "";
         if (isPump) {
-          pillsHtml = `<div class="pump-point-pills" style="display: flex; gap: 3px; align-items: center; flex-shrink: 0;">`;
+          pillsHtml = `<div class="pump-point-pills">`;
           metrics.forEach(m => {
             const key = `${s.name} (${m})`;
             const isPillActive = this._tempMultiChecked.has(key) || (isTargetChecked && (curPumpDim === m || curPumpDim === "__all__"));
             const pillColor = isPillActive ? '#38bdf8' : 'rgba(255,255,255,0.45)';
             const pillBg = isPillActive ? 'rgba(56, 189, 248, 0.25)' : 'rgba(255,255,255,0.05)';
             const pillBorder = isPillActive ? '1px solid #38bdf8' : '1px solid rgba(255,255,255,0.12)';
-            pillsHtml += `<button type="button" class="btn-pump-metric-pill" data-metric="${m}" style="background: ${pillBg}; border: ${pillBorder}; color: ${pillColor}; font-size: 10px; padding: 1px 4px; border-radius: 3px; cursor: pointer; font-family: monospace; font-weight: ${isPillActive ? '700' : '400'};" title="勾选仅展示 ${this.escape(s.name)} 的 ${m} 指标">${m}</button>`;
+            pillsHtml += `<button type="button" class="btn-pump-metric-pill" data-metric="${m}" style="background: ${pillBg}; border: ${pillBorder}; color: ${pillColor}; font-weight: ${isPillActive ? '700' : '400'};" title="勾选仅展示 ${this.escape(s.name)} 的 ${m} 指标">${m}</button>`;
           });
           pillsHtml += `</div>`;
         }
 
+        let countBadge = "";
+        if (isPump && checkedMetrics.length > 0) {
+          countBadge = `<span style="display: inline-block; background: rgba(56, 189, 248, 0.25); border: 1px solid rgba(56, 189, 248, 0.45); color: #38bdf8; font-size: 10px; padding: 0 5px; border-radius: 8px; font-weight: 600; margin-left: 6px; flex-shrink: 0;" title="已选 ${checkedMetrics.length} 个细分指标">${checkedMetrics.length}</span>`;
+        } else if (isTargetChecked) {
+          countBadge = `<span style="display: inline-block; background: rgba(34, 197, 94, 0.2); border: 1px solid rgba(34, 197, 94, 0.4); color: #4ade80; font-size: 10px; padding: 0 5px; border-radius: 8px; font-weight: 600; margin-left: 6px; flex-shrink: 0;" title="已选择全部/通用指标">全</span>`;
+        }
+
         item.innerHTML = `
-          <div style="display: flex; align-items: center; gap: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0;">
+          <div style="display: flex; align-items: center; gap: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 250px; padding-right: 12px;">
             <input type="checkbox" ${isAnyChecked ? "checked" : ""} style="cursor: pointer; pointer-events: none; margin: 0; flex-shrink: 0;">
             <span style="display: inline-block; width: 8px; height: 8px; border-radius: 2px; background: ${color}; flex-shrink: 0;"></span>
             <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: ${isAnyChecked ? '600' : 'normal'}; color: ${isAnyChecked ? '#38bdf8' : '#e2e8f0'};" title="${this.escape(s.name)}">${this.escape(s.name)}</span>
+            ${countBadge}
           </div>
           ${pillsHtml}
           ${!isPump ? `<span style="font-size: 11px; color: var(--text-dim); flex-shrink: 0;">${this.escape(s.unit || "")}</span>` : ''}
@@ -3128,10 +3145,36 @@ print(json.dumps(result))
     if (isOpen) {
       this.closeSeriesDropdown();
     } else {
+      const curGroup = this.activeChartState.currentGroup || "";
+      const isFilteredGroup = curGroup.includes("过滤");
+      const isDrilldown = !!this.activeChartState.coreDrilldown;
+      const isPump = !!((this.activeChartData?.matched_file && this.activeChartData.matched_file.includes("pump")) ||
+                        (this.activeChartState.ruleID && this.activeChartState.ruleID.includes("pump")) ||
+                        (this.activeChartData?.groups && this.activeChartData.groups.some(g => g.is_user_defined || g.IsUserDefined)));
+      const isAllGroup = curGroup === "__all__" || curGroup === "all" || curGroup.includes("全部");
+      const isMultiSelectGroup = isFilteredGroup || (isPump && isAllGroup && !isDrilldown);
+
+      if (isPump && isMultiSelectGroup) {
+        dropdown.classList.add("wide-dropdown");
+      } else {
+        dropdown.classList.remove("wide-dropdown");
+      }
+
       dropdown.classList.add("open");
       trigger.classList.add("active");
-      const curGroup = this.activeChartState.currentGroup || "";
-      if (curGroup.includes("过滤")) {
+
+      // 视口边界智能纠偏：若展开 540px 超出窗口右侧，则自动右对齐，防止被浏览器视口遮挡
+      const triggerRect = trigger.getBoundingClientRect();
+      const expectedW = (isPump && isMultiSelectGroup) ? 540 : 280;
+      if (triggerRect.left + expectedW > window.innerWidth - 12) {
+        dropdown.style.left = "auto";
+        dropdown.style.right = "0";
+      } else {
+        dropdown.style.left = "0";
+        dropdown.style.right = "auto";
+      }
+
+      if (isFilteredGroup) {
         this._tempFilteredChecked = new Set(this.activeChartState.filteredConfirmedSeries || []);
       }
       const searchInput = document.getElementById("chart-series-search-input");
@@ -3146,7 +3189,11 @@ print(json.dumps(result))
   closeSeriesDropdown() {
     const dropdown = document.getElementById("chart-series-dropdown");
     const trigger = document.getElementById("chart-series-trigger");
-    if (dropdown) dropdown.classList.remove("open");
+    if (dropdown) {
+      dropdown.classList.remove("open");
+      dropdown.style.left = "";
+      dropdown.style.right = "";
+    }
     if (trigger) trigger.classList.remove("active");
   },
 
