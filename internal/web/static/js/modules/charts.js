@@ -743,13 +743,14 @@ print(json.dumps(result))
         const r = (this.chartScripts || []).find(x => x.id === scriptRuleID) ||
                   (this.currentMatchedChartRules || []).find(x => x.id === scriptRuleID);
         if (r && r.cluster_mappings && r.cluster_mappings.length > 0) {
-          const m = r.cluster_mappings.find(cm => cm.file_pattern && new RegExp(cm.file_pattern, "i").test(filePath)) || r.cluster_mappings[0];
+          const m = r.cluster_mappings.find(cm => cm.file_pattern && new RegExp(cm.file_pattern, "i").test(filePath)) ||
+                    r.cluster_mappings.find(cm => !cm.file_pattern) || null;
           if (m && m.clusters && m.clusters.length > 0 && m.clusters[0].name) {
             initialGroup = "🌟 " + m.clusters[0].name;
           }
         }
         if (!initialGroup) {
-          initialGroup = "🌟 核心时延";
+          initialGroup = "🔥 全部点位 (All)";
         }
       }
     }
@@ -5519,7 +5520,8 @@ print(json.dumps(result))
     let matchedMapping = null;
     if (rule && rule.cluster_mappings && rule.cluster_mappings.length > 0) {
       const fileName = (this.activeChartData && this.activeChartData.matched_file) || "";
-      matchedMapping = rule.cluster_mappings.find(m => m.file_pattern && new RegExp(m.file_pattern, "i").test(fileName)) || rule.cluster_mappings[0];
+      matchedMapping = rule.cluster_mappings.find(m => m.file_pattern && new RegExp(m.file_pattern, "i").test(fileName)) ||
+                       rule.cluster_mappings.find(m => !m.file_pattern) || null;
     }
 
     const latPatStr = matchedMapping?.latency_point_pattern || "";
@@ -6857,12 +6859,13 @@ print(json.dumps(result))
     if (isPump) {
       const r = (this.chartScripts || []).find(x => x.id === ruleID);
       if (r && r.cluster_mappings && r.cluster_mappings.length > 0) {
-        const m = r.cluster_mappings.find(cm => cm.file_pattern && new RegExp(cm.file_pattern, "i").test(filePath)) || r.cluster_mappings[0];
+        const m = r.cluster_mappings.find(cm => cm.file_pattern && new RegExp(cm.file_pattern, "i").test(filePath)) ||
+                  r.cluster_mappings.find(cm => !cm.file_pattern) || null;
         if (m && m.clusters && m.clusters.length > 0 && m.clusters[0].name) {
           targetGroup = "🌟 " + m.clusters[0].name;
         }
       }
-      if (!targetGroup) targetGroup = "🌟 核心时延";
+      if (!targetGroup) targetGroup = "🔥 全部点位 (All)";
     }
 
     this.api(`/api/archives/${this.galleryState.archiveID}/chart-execute`, "POST", {

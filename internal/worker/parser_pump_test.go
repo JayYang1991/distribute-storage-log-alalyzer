@@ -364,7 +364,7 @@ func TestPUMP_CustomGroupMatchingAndConsistentSeriesGroup(t *testing.T) {
 		Interpreter: "native:pump",
 		ClusterMappings: []model.FileClusterMapping{
 			{
-				FilePattern: `(?i).*osd.*pump\.log.*$`,
+				FilePattern: "", // 验证当 FilePattern 为空时，作为通用兜底映射对 storage_pump.log 生效
 				ServiceName: "存储守护进程",
 				Clusters: []model.PointClusterGroup{
 					{
@@ -1459,6 +1459,89 @@ func TestPUMP_AdaptiveTimeWindowGranularity_ZeroDilution(t *testing.T) {
 	}
 	t.Logf("✔ [测试 3 通过] 全景模式正常回退全量包络 (点数: %d)", len(respFull.XAxis.Data))
 }
+
+// TestPUMP_UnmatchedServiceMapping_NoBlindFallback 验证当文件未命中具体服务映射正则时，
+// 严禁盲目回退复用首个映射配置 (例如将 OSD 文件误归属到 VBS 服务下并套用 VBS 的专属分组)
+func TestPUMP_UnmatchedServiceMapping_NoBlindFallback(t *testing.T) {
+	tmpDir := t.TempDir()
+	osdLogPath := filepath.Join(tmpDir, "DFV_FTDS_client_dsware-osd_256652_show.ios")
+
+	// 生成测试打点数据
+	content := `2026-10-15 10:00:01 0x1001 OSD_DISPATCH_LAT 100 100 0 100 1000 10 5 15
+2026-10-15 10:00:02 0x1001 OSD_DISPATCH_LAT 100 100 0 100 1200 12 6 18
+2026-10-15 10:00:01 0x1002 OSD_DISK_WRITE_LAT 50 50 0 50 500 10 5 15
+2026-10-15 10:00:02 0x1002 OSD_DISK_WRITE_LAT 50 50 0 50 600 12 6 18
+`
+	if err := os.WriteFile(osdLogPath, []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write test pump file: %v", err)
+	}
+
+	// 规则中仅配置了 VBS 客户端服务的映射，故意未配置 OSD 服务映射
+	rule := &model.ChartScriptRule{
+		ID:          "chart_script_pump_test_no_fallback",
+		Name:        "PUMP 测试规则",
+		FilePattern: `(?i).*show\.ios$`,
+		Interpreter: "native:pump",
+		ClusterMappings: []model.FileClusterMapping{
+			{
+				FilePattern: `DFV_FTDS_client_dsware-vbs_.*show\.ios$`,
+				ServiceName: "VBS 客户端服务",
+				Clusters: []model.PointClusterGroup{
+					{
+						Name:        "VBS核心前端点位",
+						Pattern:     `^VBS_.*`,
+						Description: "VBS 专属业务点位",
+					},
+				},
+			},
+		},
+	}
+
+	parser := GetNativeParser("native:pump")
+	if parser == nil {
+		t.Fatalf("native:pump parser not registered")
+	}
+
+	resp, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath: osdLogPath,
+		Rule:           rule,
+	})
+	if err != nil {
+		t.Fatalf("ParseStream failed: %v", err)
+	}
+
+	// 1. 验证标题绝不包含未匹配的 "VBS 客户端服务"
+	if strings.Contains(resp.Title, "VBS 客户端服务") {
+		t.Errorf("expected title NOT to contain 'VBS 客户端服务', got: %q", resp.Title)
+	}
+	expectedTitle := "PUMP 性能打点分析 (DFV_FTDS_client_dsware-osd_256652_show.ios)"
+	if resp.Title != expectedTitle {
+		t.Errorf("expected title %q, got %q", expectedTitle, resp.Title)
+	}
+
+	// 2. 验证不会错误注入 VBS 的专属用户自定义分组
+	for _, g := range resp.Groups {
+		if strings.Contains(g.Name, "VBS") {
+			t.Errorf("unmatched file should NOT have VBS cluster group %q", g.Name)
+		}
+	}
+
+	// 3. 验证点位正常沉淀在 "🔥 全部点位 (All)"
+	foundAll := false
+	for _, g := range resp.Groups {
+		if g.ID == "all" {
+			foundAll = true
+			if g.Count != 2 {
+				t.Errorf("expected all group count == 2, got %d", g.Count)
+			}
+		}
+	}
+	if !foundAll {
+		t.Errorf("expected group 'all' to exist")
+	}
+	t.Logf("✔ [验证通过] OSD 点位文件未被误归属到 VBS 服务下，标题与分组完全正常")
+}
+
 
 
 

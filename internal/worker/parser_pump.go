@@ -233,9 +233,15 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 				}
 			}
 		}
-		// 容错兜底：若当前文件名未能精准匹配任何独立映射，但规则中已配置聚类，兜底复用首个映射配置，防止规则被静默忽略
+		// 容错兜底：仅当用户配置了未限定文件名的通用服务映射 (FilePattern 为空) 时，才作为全局兜底映射；
+		// 严禁将显式指定了独立正则（例如 DFV_FTDS_client_dsware-vbs_.*show\.ios$）的映射强加给未匹配的其他文件！
 		if matchedMapping == nil && len(pCtx.Rule.ClusterMappings) > 0 {
-			matchedMapping = &pCtx.Rule.ClusterMappings[0]
+			for i := range pCtx.Rule.ClusterMappings {
+				if strings.TrimSpace(pCtx.Rule.ClusterMappings[i].FilePattern) == "" {
+					matchedMapping = &pCtx.Rule.ClusterMappings[i]
+					break
+				}
+			}
 		}
 	}
 
@@ -910,6 +916,8 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 	title := "PUMP 性能打点分析"
 	if matchedMapping != nil && matchedMapping.ServiceName != "" {
 		title = fmt.Sprintf("PUMP 性能打点分析 - %s (%s)", matchedMapping.ServiceName, fileName)
+	} else if fileName != "" {
+		title = fmt.Sprintf("PUMP 性能打点分析 (%s)", fileName)
 	}
 
 	resp := &model.ChartDataResponse{
