@@ -25,6 +25,10 @@ import (
 
 	"github.com/bodgit/sevenzip"
 	"github.com/klauspost/compress/gzip"
+	"github.com/klauspost/compress/zstd"
+	"github.com/nwaples/rardecode/v2"
+	"github.com/pierrec/lz4/v4"
+	"github.com/ulikunitz/xz"
 )
 
 var extractBufPool = sync.Pool{
@@ -84,14 +88,93 @@ type archiveType int
 
 const (
 	archNone archiveType = iota
+	// 复合 Tar 归档
 	archTarGz
 	archTarBz2
+	archTarXz
+	archTarZst
+	archTarLz4
 	archTar
+	// 归档容器
 	archZip
 	arch7z
+	archRar
+	// 单文件压缩流
 	archSingleGz
 	archSingleBz2
+	archSingleXz
+	archSingleZst
+	archSingleLz4
 )
+
+// isSingleFileArchive 判断该压缩类型是否属于单文件压缩流
+func isSingleFileArchive(aType archiveType) bool {
+	switch aType {
+	case archSingleGz, archSingleBz2, archSingleXz, archSingleZst, archSingleLz4:
+		return true
+	default:
+		return false
+	}
+}
+
+// detectArchiveTypeByMagic 读取文件前导字节特征魔数，支持在文件扩展名缺失或重命名场景下准确识别压缩包类型
+func detectArchiveTypeByMagic(filePath string) archiveType {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return archNone
+	}
+	defer f.Close()
+
+	var buf [512]byte
+	n, _ := io.ReadFull(f, buf[:])
+	if n < 4 {
+		return archNone
+	}
+
+	// 1. POSIX / GNU TAR: 偏移 257..262 包含 "ustar"
+	if n >= 262 && (bytes.Equal(buf[257:262], []byte("ustar")) || bytes.Equal(buf[257:262], []byte("USTAR"))) {
+		return archTar
+	}
+	// 2. RAR 4.x: 52 61 72 21 1A 07 00 ("Rar!\x1a\x07\x00")
+	if n >= 7 && bytes.Equal(buf[:7], []byte{0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x00}) {
+		return archRar
+	}
+	// 3. RAR 5.x: 52 61 72 21 1A 07 01 00 ("Rar!\x1a\x07\x01\x00")
+	if n >= 8 && bytes.Equal(buf[:8], []byte{0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x01, 0x00}) {
+		return archRar
+	}
+	// 4. 7-Zip: 37 7A BC AF 27 1C ('7z' ...)
+	if n >= 6 && bytes.Equal(buf[:6], []byte{0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C}) {
+		return arch7z
+	}
+	// 5. ZIP: 50 4B 03 04, 50 4B 05 06, 50 4B 07 08 ('PK' ...)
+	if bytes.Equal(buf[:4], []byte{0x50, 0x4B, 0x03, 0x04}) ||
+		bytes.Equal(buf[:4], []byte{0x50, 0x4B, 0x05, 0x06}) ||
+		bytes.Equal(buf[:4], []byte{0x50, 0x4B, 0x07, 0x08}) {
+		return archZip
+	}
+	// 6. XZ: FD 37 7A 58 5A 00 ("\xfd7zXZ\x00")
+	if n >= 6 && bytes.Equal(buf[:6], []byte{0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00}) {
+		return archSingleXz
+	}
+	// 7. Zstandard (zstd): 28 B5 2F FD
+	if bytes.Equal(buf[:4], []byte{0x28, 0xB5, 0x2F, 0xFD}) {
+		return archSingleZst
+	}
+	// 8. LZ4: 04 22 4D 18
+	if bytes.Equal(buf[:4], []byte{0x04, 0x22, 0x4D, 0x18}) {
+		return archSingleLz4
+	}
+	// 9. GZIP: 1F 8B
+	if n >= 2 && bytes.Equal(buf[:2], []byte{0x1F, 0x8B}) {
+		return archSingleGz
+	}
+	// 10. BZIP2: 42 5A ('BZ')
+	if n >= 2 && bytes.Equal(buf[:2], []byte{0x42, 0x5A}) {
+		return archSingleBz2
+	}
+	return archNone
+}
 
 func getArchiveType(filePath string) archiveType {
 	lower := strings.ToLower(filePath)
@@ -100,18 +183,33 @@ func getArchiveType(filePath string) archiveType {
 		return archTarGz
 	case strings.HasSuffix(lower, ".tar.bz2") || strings.HasSuffix(lower, ".tbz2"):
 		return archTarBz2
+	case strings.HasSuffix(lower, ".tar.xz") || strings.HasSuffix(lower, ".txz"):
+		return archTarXz
+	case strings.HasSuffix(lower, ".tar.zst") || strings.HasSuffix(lower, ".tzst"):
+		return archTarZst
+	case strings.HasSuffix(lower, ".tar.lz4") || strings.HasSuffix(lower, ".tlz4"):
+		return archTarLz4
 	case strings.HasSuffix(lower, ".tar"):
 		return archTar
 	case strings.HasSuffix(lower, ".zip"):
 		return archZip
 	case strings.HasSuffix(lower, ".7z"):
 		return arch7z
+	case strings.HasSuffix(lower, ".rar"):
+		return archRar
 	case strings.HasSuffix(lower, ".gz"):
 		return archSingleGz
 	case strings.HasSuffix(lower, ".bz2"):
 		return archSingleBz2
+	case strings.HasSuffix(lower, ".xz"):
+		return archSingleXz
+	case strings.HasSuffix(lower, ".zst"):
+		return archSingleZst
+	case strings.HasSuffix(lower, ".lz4"):
+		return archSingleLz4
 	default:
-		return archNone
+		// 当扩展名未命中时，自动探测文件头特征魔数
+		return detectArchiveTypeByMagic(filePath)
 	}
 }
 
@@ -128,22 +226,45 @@ func getCleanArchiveBase(fileName string, aType archiveType) string {
 			return fileName[:len(fileName)-8]
 		}
 		return strings.TrimSuffix(fileName, ".tbz2")
+	case archTarXz:
+		if strings.HasSuffix(lower, ".tar.xz") {
+			return fileName[:len(fileName)-7]
+		}
+		return strings.TrimSuffix(fileName, ".txz")
+	case archTarZst:
+		if strings.HasSuffix(lower, ".tar.zst") {
+			return fileName[:len(fileName)-8]
+		}
+		return strings.TrimSuffix(fileName, ".tzst")
+	case archTarLz4:
+		if strings.HasSuffix(lower, ".tar.lz4") {
+			return fileName[:len(fileName)-8]
+		}
+		return strings.TrimSuffix(fileName, ".tlz4")
 	case archTar:
 		return strings.TrimSuffix(fileName, ".tar")
 	case archZip:
 		return strings.TrimSuffix(fileName, ".zip")
 	case arch7z:
 		return strings.TrimSuffix(fileName, ".7z")
+	case archRar:
+		return strings.TrimSuffix(fileName, ".rar")
 	case archSingleGz:
 		return strings.TrimSuffix(fileName, ".gz")
 	case archSingleBz2:
 		return strings.TrimSuffix(fileName, ".bz2")
+	case archSingleXz:
+		return strings.TrimSuffix(fileName, ".xz")
+	case archSingleZst:
+		return strings.TrimSuffix(fileName, ".zst")
+	case archSingleLz4:
+		return strings.TrimSuffix(fileName, ".lz4")
 	default:
 		if aType == archNone {
 			return fileName
 		}
 		// 支持常见非标扩展名自动剔除
-		for _, ext := range []string{".tar.zst", ".tzst", ".zst", ".tar.xz", ".txz", ".xz", ".rar", ".pkg", ".dmp"} {
+		for _, ext := range []string{".tar.zst", ".tzst", ".zst", ".tar.xz", ".txz", ".xz", ".tar.lz4", ".tlz4", ".lz4", ".rar", ".pkg", ".dmp"} {
 			if strings.HasSuffix(lower, ext) {
 				return fileName[:len(fileName)-len(ext)]
 			}
@@ -158,7 +279,7 @@ func getCleanArchiveBase(fileName string, aType archiveType) string {
 func getCleanArchiveBaseWithRule(fileName string, aType archiveType, rule *model.ExtractScriptRule) string {
 	if rule != nil {
 		lower := strings.ToLower(fileName)
-		for _, ext := range []string{".tar.zst", ".tzst", ".zst", ".tar.xz", ".txz", ".xz", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar", ".zip", ".7z", ".rar", ".pkg", ".dmp", ".custom"} {
+		for _, ext := range []string{".tar.zst", ".tzst", ".zst", ".tar.xz", ".txz", ".xz", ".tar.lz4", ".tlz4", ".lz4", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tar", ".zip", ".7z", ".rar", ".pkg", ".dmp", ".custom"} {
 			if strings.HasSuffix(lower, ext) {
 				return fileName[:len(fileName)-len(ext)]
 			}
@@ -178,14 +299,28 @@ func extractOneArchive(aType archiveType, src, dest string, lineMap map[string]i
 		return extractZip(src, dest, lineMap)
 	case arch7z:
 		return extract7z(src, dest, lineMap)
+	case archRar:
+		return extractRar(src, dest, lineMap)
 	case archTarBz2:
 		return extractTarBz2(src, dest, lineMap)
+	case archTarXz:
+		return extractTarXz(src, dest, lineMap)
+	case archTarZst:
+		return extractTarZst(src, dest, lineMap)
+	case archTarLz4:
+		return extractTarLz4(src, dest, lineMap)
 	case archTar:
 		return extractTar(src, dest, lineMap)
 	case archSingleGz:
 		return extractSingleGz(src, dest, lineMap)
 	case archSingleBz2:
 		return extractSingleBz2(src, dest, lineMap)
+	case archSingleXz:
+		return extractSingleXz(src, dest, lineMap)
+	case archSingleZst:
+		return extractSingleZst(src, dest, lineMap)
+	case archSingleLz4:
+		return extractSingleLz4(src, dest, lineMap)
 	default:
 		destFile := filepath.Join(dest, filepath.Base(src))
 		return copyFile(src, destFile, lineMap)
@@ -1156,13 +1291,8 @@ func unpackNestedArchivesWithRulesAndLogger(targetDir string, lineMap map[string
 						visitedArchives[archPath] = true // 标记已处理，防止后续重复调用
 						matchedRule := FindMatchingExtractRule(filepath.Base(archPath), extractRules)
 						aType := getArchiveType(archPath)
-						if matchedRule == nil && (aType == archSingleGz || aType == archSingleBz2) {
-							var extractErr error
-							if aType == archSingleGz {
-								extractErr = extractSingleGz(archPath, destDir, lineMap)
-							} else {
-								extractErr = extractSingleBz2(archPath, destDir, lineMap)
-							}
+						if matchedRule == nil && isSingleFileArchive(aType) {
+							extractErr := extractSingleArchive(aType, archPath, destDir, lineMap)
 							if extractErr == nil {
 								if rmErr := os.Remove(archPath); rmErr == nil {
 									if logger != nil {
@@ -1220,7 +1350,7 @@ func unpackNestedArchivesWithRulesAndLogger(targetDir string, lineMap map[string
 									visitedArchives[archPath] = true
 								}
 								// 关键防护：如果转换器/解压脚本将原压缩包也输出或复制到了 destDir 目录下，
-								// 必须同时将 destDir 目录下的该包标记为已访问，杜绝递归进入并重复执行！
+								// 必须同时将 destDir 目录下该包标记为已访问，杜绝递归进入并重复执行！
 								if newCopiedArchive := filepath.Join(destDir, filepath.Base(archPath)); newCopiedArchive != archPath {
 									visitedArchives[newCopiedArchive] = true
 								}
@@ -1240,18 +1370,13 @@ func unpackNestedArchivesWithRulesAndLogger(targetDir string, lineMap map[string
 					aType := getArchiveType(archPath)
 					fileName := filepath.Base(archPath)
 
-					if matchedRule == nil && (aType == archSingleGz || aType == archSingleBz2) {
+					if matchedRule == nil && isSingleFileArchive(aType) {
 						cleanBase := getCleanArchiveBase(fileName, aType)
 						targetFile := filepath.Join(dir, cleanBase)
 						if targetFile == archPath {
 							targetFile = targetFile + ".out"
 						}
-						var extractErr error
-						if aType == archSingleGz {
-							extractErr = extractSingleGz(archPath, dir, lineMap)
-						} else {
-							extractErr = extractSingleBz2(archPath, dir, lineMap)
-						}
+						extractErr := extractSingleArchive(aType, archPath, dir, lineMap)
 						if extractErr == nil {
 							if rmErr := os.Remove(archPath); rmErr == nil {
 								if logger != nil {
@@ -1650,6 +1775,30 @@ func ExtractArchiveWithCustomRulesAndLogger(archivePath, targetDir string, extra
 			logger.Infof("[FORMAT] 识别为标准 7z 高压缩比归档")
 		}
 		err = extract7z(archivePath, targetDir, lineMap)
+	} else if strings.HasSuffix(lower, ".rar") {
+		formatName = "rar"
+		if logger != nil {
+			logger.Infof("[FORMAT] 识别为标准 RAR 压缩归档")
+		}
+		err = extractRar(archivePath, targetDir, lineMap)
+	} else if strings.HasSuffix(lower, ".tar.xz") || strings.HasSuffix(lower, ".txz") {
+		formatName = "tar.xz/txz"
+		if logger != nil {
+			logger.Infof("[FORMAT] 识别为标准 tar.xz / txz 压缩归档")
+		}
+		err = extractTarXz(archivePath, targetDir, lineMap)
+	} else if strings.HasSuffix(lower, ".tar.zst") || strings.HasSuffix(lower, ".tzst") {
+		formatName = "tar.zst/tzst"
+		if logger != nil {
+			logger.Infof("[FORMAT] 识别为标准 tar.zst / tzst 压缩归档")
+		}
+		err = extractTarZst(archivePath, targetDir, lineMap)
+	} else if strings.HasSuffix(lower, ".tar.lz4") || strings.HasSuffix(lower, ".tlz4") {
+		formatName = "tar.lz4"
+		if logger != nil {
+			logger.Infof("[FORMAT] 识别为标准 tar.lz4 压缩归档")
+		}
+		err = extractTarLz4(archivePath, targetDir, lineMap)
 	} else if strings.HasSuffix(lower, ".tar.bz2") || strings.HasSuffix(lower, ".tbz2") {
 		formatName = "tar.bz2/tbz2"
 		if logger != nil {
@@ -1662,17 +1811,28 @@ func ExtractArchiveWithCustomRulesAndLogger(archivePath, targetDir string, extra
 			logger.Infof("[FORMAT] 识别为标准 tar 打包归档")
 		}
 		err = extractTar(archivePath, targetDir, lineMap)
-	} else if strings.HasSuffix(lower, ".gz") || strings.HasSuffix(lower, ".bz2") {
-		formatName = "single-gz/bz2"
-		if logger != nil {
-			logger.Infof("[FORMAT] 识别为单个文件 gzip/bzip2 压缩流")
-		}
+	} else if strings.HasSuffix(lower, ".gz") || strings.HasSuffix(lower, ".bz2") || strings.HasSuffix(lower, ".xz") || strings.HasSuffix(lower, ".zst") || strings.HasSuffix(lower, ".lz4") {
 		fileName := filepath.Base(archivePath)
 		var aType archiveType
-		if strings.HasSuffix(lower, ".gz") {
+		switch {
+		case strings.HasSuffix(lower, ".gz"):
 			aType = archSingleGz
-		} else {
+			formatName = "single-gz"
+		case strings.HasSuffix(lower, ".bz2"):
 			aType = archSingleBz2
+			formatName = "single-bz2"
+		case strings.HasSuffix(lower, ".xz"):
+			aType = archSingleXz
+			formatName = "single-xz"
+		case strings.HasSuffix(lower, ".zst"):
+			aType = archSingleZst
+			formatName = "single-zst"
+		case strings.HasSuffix(lower, ".lz4"):
+			aType = archSingleLz4
+			formatName = "single-lz4"
+		}
+		if logger != nil {
+			logger.Infof("[FORMAT] 识别为单个文件压缩流 (%s)", formatName)
 		}
 		cleanBase := getCleanArchiveBase(fileName, aType)
 		var destDir string
@@ -1699,11 +1859,7 @@ func ExtractArchiveWithCustomRulesAndLogger(archivePath, targetDir string, extra
 			destDir = filepath.Join(targetDir, prefix)
 		}
 		_ = os.MkdirAll(destDir, 0755)
-		if aType == archSingleGz {
-			err = extractSingleGz(archivePath, destDir, lineMap)
-		} else {
-			err = extractSingleBz2(archivePath, destDir, lineMap)
-		}
+		err = extractSingleArchive(aType, archivePath, destDir, lineMap)
 		if err == nil {
 			extractedFile := filepath.Join(destDir, cleanBase)
 			finalFile := filepath.Join(destDir, finalFileName)
@@ -1714,6 +1870,70 @@ func ExtractArchiveWithCustomRulesAndLogger(archivePath, targetDir string, extra
 					delete(lineMap, extractedFile)
 				}
 			}
+		}
+	} else if magicType := detectArchiveTypeByMagic(archivePath); magicType != archNone {
+		switch magicType {
+		case archTar:
+			formatName = "tar (magic)"
+			if logger != nil {
+				logger.Infof("[FORMAT] 基于文件头特征魔数识别为 TAR 归档")
+			}
+			err = extractTar(archivePath, targetDir, lineMap)
+		case archRar:
+			formatName = "rar (magic)"
+			if logger != nil {
+				logger.Infof("[FORMAT] 基于文件头特征魔数识别为 RAR 压缩归档")
+			}
+			err = extractRar(archivePath, targetDir, lineMap)
+		case archZip:
+			formatName = "zip (magic)"
+			if logger != nil {
+				logger.Infof("[FORMAT] 基于文件头特征魔数识别为 ZIP 压缩归档")
+			}
+			err = extractZip(archivePath, targetDir, lineMap)
+		case arch7z:
+			formatName = "7z (magic)"
+			if logger != nil {
+				logger.Infof("[FORMAT] 基于文件头特征魔数识别为 7z 压缩归档")
+			}
+			err = extract7z(archivePath, targetDir, lineMap)
+		case archSingleXz:
+			formatName = "xz (magic)"
+			if logger != nil {
+				logger.Infof("[FORMAT] 基于文件头特征魔数识别为 XZ 压缩流 (自动嗅探 Tar/单文件)")
+			}
+			err = extractSingleXz(archivePath, targetDir, lineMap)
+		case archSingleZst:
+			formatName = "zstd (magic)"
+			if logger != nil {
+				logger.Infof("[FORMAT] 基于文件头特征魔数识别为 Zstandard 压缩流 (自动嗅探 Tar/单文件)")
+			}
+			err = extractSingleZst(archivePath, targetDir, lineMap)
+		case archSingleLz4:
+			formatName = "lz4 (magic)"
+			if logger != nil {
+				logger.Infof("[FORMAT] 基于文件头特征魔数识别为 LZ4 压缩流 (自动嗅探 Tar/单文件)")
+			}
+			err = extractSingleLz4(archivePath, targetDir, lineMap)
+		case archSingleGz:
+			formatName = "gz (magic)"
+			if logger != nil {
+				logger.Infof("[FORMAT] 基于文件头特征魔数识别为 GZIP 压缩流 (自动嗅探 Tar/单文件)")
+			}
+			err = extractSingleGz(archivePath, targetDir, lineMap)
+		case archSingleBz2:
+			formatName = "bz2 (magic)"
+			if logger != nil {
+				logger.Infof("[FORMAT] 基于文件头特征魔数识别为 BZIP2 压缩流 (自动嗅探 Tar/单文件)")
+			}
+			err = extractSingleBz2(archivePath, targetDir, lineMap)
+		default:
+			formatName = "plain-file"
+			if logger != nil {
+				logger.Infof("[FORMAT] 单个纯文本日志文件或未压缩包，直接同步拷贝")
+			}
+			dest := filepath.Join(targetDir, filepath.Base(archivePath))
+			err = copyFile(archivePath, dest, lineMap)
 		}
 	} else {
 		formatName = "plain-file"
@@ -1786,6 +2006,47 @@ func extractTar(src, dest string, lineMap map[string]int64) error {
 	defer f.Close()
 
 	return untar(f, dest, lineMap)
+}
+
+func extractTarXz(src, dest string, lineMap map[string]int64) error {
+	f, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	r, err := xz.NewReader(f)
+	if err != nil {
+		return err
+	}
+	return untar(r, dest, lineMap)
+}
+
+func extractTarZst(src, dest string, lineMap map[string]int64) error {
+	f, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	r, err := zstd.NewReader(f)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+
+	return untar(r, dest, lineMap)
+}
+
+func extractTarLz4(src, dest string, lineMap map[string]int64) error {
+	f, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	r := lz4.NewReader(f)
+	return untar(r, dest, lineMap)
 }
 
 func untar(r io.Reader, dest string, lineMap map[string]int64) error {
@@ -1920,6 +2181,99 @@ func extract7z(src, dest string, lineMap map[string]int64) error {
 	return nil
 }
 
+func extractRar(src, dest string, lineMap map[string]int64) error {
+	r, err := rardecode.OpenReader(src)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+
+	bufPtr := extractBufPool.Get().(*[]byte)
+	defer extractBufPool.Put(bufPtr)
+
+	for {
+		header, err := r.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return err
+		}
+
+		target := filepath.Join(dest, header.Name)
+		if !model.IsSafeSubpath(dest, target) {
+			continue
+		}
+
+		if header.IsDir {
+			_ = os.MkdirAll(target, 0755)
+			continue
+		}
+
+		_ = os.MkdirAll(filepath.Dir(target), 0755)
+		mode := header.Mode()
+		if mode&0600 != 0600 {
+			mode = mode | 0644
+		}
+		outFile, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+		if err != nil {
+			continue
+		}
+
+		bw, release := getBufioWriter(outFile, header.UnPackedSize)
+		cw := &lineCountingWriter{w: bw}
+		_, _ = io.CopyBuffer(cw, r, *bufPtr)
+		release()
+		outFile.Close()
+
+		if lineMap != nil {
+			lineMap[target] = cw.lines
+		}
+	}
+	return nil
+}
+
+func extractSingleStreamReader(r io.Reader, target string, lineMap map[string]int64) error {
+	_ = os.MkdirAll(filepath.Dir(target), 0755)
+	outFile, err := os.Create(target)
+	if err != nil {
+		return err
+	}
+	defer outFile.Close()
+
+	bw, release := getBufioWriter(outFile, 0)
+	defer release()
+
+	cw := &lineCountingWriter{w: bw}
+	bufPtr := extractBufPool.Get().(*[]byte)
+	defer extractBufPool.Put(bufPtr)
+
+	_, err = io.CopyBuffer(cw, r, *bufPtr)
+	if lineMap != nil {
+		lineMap[target] = cw.lines
+	}
+	return err
+}
+
+type onlyReader struct {
+	io.Reader
+}
+
+// sniffTarAndExtract 嗅探解压出的数据流是否包含 Tar 头 (偏移 257..262 包含 "ustar")；
+// 若为 Tarball 则走 untar 解包所有内含文件，否则作为单个日志文件落盘。
+func sniffTarAndExtract(r io.Reader, destDir, singleFallbackName string, lineMap map[string]int64) error {
+	safeReader := &onlyReader{r}
+	br := bufio.NewReader(safeReader)
+	peekBytes, _ := br.Peek(512)
+	isTar := len(peekBytes) >= 262 && (bytes.Equal(peekBytes[257:262], []byte("ustar")) || bytes.Equal(peekBytes[257:262], []byte("USTAR")))
+	safeBr := &onlyReader{br}
+	if isTar {
+		return untar(safeBr, destDir, lineMap)
+	}
+	target := filepath.Join(destDir, singleFallbackName)
+	return extractSingleStreamReader(safeBr, target, lineMap)
+}
+
 func extractSingleGz(src, dest string, lineMap map[string]int64) error {
 	f, err := os.Open(src)
 	if err != nil {
@@ -1934,25 +2288,7 @@ func extractSingleGz(src, dest string, lineMap map[string]int64) error {
 	defer gzr.Close()
 
 	base := strings.TrimSuffix(filepath.Base(src), ".gz")
-	target := filepath.Join(dest, base)
-	outFile, err := os.Create(target)
-	if err != nil {
-		return err
-	}
-	defer outFile.Close()
-
-	bw, release := getBufioWriter(outFile, 0)
-	defer release()
-
-	cw := &lineCountingWriter{w: bw}
-	bufPtr := extractBufPool.Get().(*[]byte)
-	defer extractBufPool.Put(bufPtr)
-
-	_, err = io.CopyBuffer(cw, gzr, *bufPtr)
-	if lineMap != nil {
-		lineMap[target] = cw.lines
-	}
-	return err
+	return sniffTarAndExtract(gzr, dest, base, lineMap)
 }
 
 func extractSingleBz2(src, dest string, lineMap map[string]int64) error {
@@ -1964,25 +2300,68 @@ func extractSingleBz2(src, dest string, lineMap map[string]int64) error {
 
 	bzr := bzip2.NewReader(f)
 	base := strings.TrimSuffix(filepath.Base(src), ".bz2")
-	target := filepath.Join(dest, base)
-	outFile, err := os.Create(target)
+	return sniffTarAndExtract(bzr, dest, base, lineMap)
+}
+
+func extractSingleXz(src, dest string, lineMap map[string]int64) error {
+	f, err := os.Open(src)
 	if err != nil {
 		return err
 	}
-	defer outFile.Close()
+	defer f.Close()
 
-	bw, release := getBufioWriter(outFile, 0)
-	defer release()
-
-	cw := &lineCountingWriter{w: bw}
-	bufPtr := extractBufPool.Get().(*[]byte)
-	defer extractBufPool.Put(bufPtr)
-
-	_, err = io.CopyBuffer(cw, bzr, *bufPtr)
-	if lineMap != nil {
-		lineMap[target] = cw.lines
+	r, err := xz.NewReader(f)
+	if err != nil {
+		return err
 	}
-	return err
+	base := strings.TrimSuffix(filepath.Base(src), ".xz")
+	return sniffTarAndExtract(r, dest, base, lineMap)
+}
+
+func extractSingleZst(src, dest string, lineMap map[string]int64) error {
+	f, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	r, err := zstd.NewReader(f)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+
+	base := strings.TrimSuffix(filepath.Base(src), ".zst")
+	return sniffTarAndExtract(r, dest, base, lineMap)
+}
+
+func extractSingleLz4(src, dest string, lineMap map[string]int64) error {
+	f, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	r := lz4.NewReader(f)
+	base := strings.TrimSuffix(filepath.Base(src), ".lz4")
+	return sniffTarAndExtract(r, dest, base, lineMap)
+}
+
+func extractSingleArchive(aType archiveType, src, dest string, lineMap map[string]int64) error {
+	switch aType {
+	case archSingleGz:
+		return extractSingleGz(src, dest, lineMap)
+	case archSingleBz2:
+		return extractSingleBz2(src, dest, lineMap)
+	case archSingleXz:
+		return extractSingleXz(src, dest, lineMap)
+	case archSingleZst:
+		return extractSingleZst(src, dest, lineMap)
+	case archSingleLz4:
+		return extractSingleLz4(src, dest, lineMap)
+	default:
+		return extractOneArchive(aType, src, dest, lineMap)
+	}
 }
 
 func copyFile(src, dest string, lineMap map[string]int64) error {

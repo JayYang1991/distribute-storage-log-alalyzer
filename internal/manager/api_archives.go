@@ -1924,14 +1924,36 @@ func detectArchiveFormat(name string) string {
 		return "zip"
 	case strings.HasSuffix(lower, ".7z"):
 		return "7z"
+	case strings.HasSuffix(lower, ".rar"):
+		return "rar"
+	case strings.HasSuffix(lower, ".tar.xz"):
+		return "tar.xz"
+	case strings.HasSuffix(lower, ".txz"):
+		return "txz"
+	case strings.HasSuffix(lower, ".tar.zst"):
+		return "tar.zst"
+	case strings.HasSuffix(lower, ".tzst"):
+		return "tzst"
+	case strings.HasSuffix(lower, ".tar.lz4"):
+		return "tar.lz4"
+	case strings.HasSuffix(lower, ".tlz4"):
+		return "tlz4"
 	case strings.HasSuffix(lower, ".tar.bz2"):
 		return "tar.bz2"
+	case strings.HasSuffix(lower, ".tbz2"):
+		return "tbz2"
 	case strings.HasSuffix(lower, ".tar"):
 		return "tar"
 	case strings.HasSuffix(lower, ".gz"):
 		return "gz"
 	case strings.HasSuffix(lower, ".bz2"):
 		return "bz2"
+	case strings.HasSuffix(lower, ".xz"):
+		return "xz"
+	case strings.HasSuffix(lower, ".zst"):
+		return "zst"
+	case strings.HasSuffix(lower, ".lz4"):
+		return "lz4"
 	default:
 		return "log"
 	}

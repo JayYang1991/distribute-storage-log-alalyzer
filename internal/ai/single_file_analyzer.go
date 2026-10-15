@@ -244,6 +244,10 @@ func ScanAndFilterSingleFileWithOptions(
 	miner := indexer.NewDrainMiner(0.55, 4)
 	var currentLine int64 = 0
 
+	// Phase 2: 高熵 INFO 环形缓冲池与参数感知提取器
+	ringBuffer := NewInfoRingBuffer(50)
+	paramManager := NewClusterParamManager()
+
 	var currentBlock *logBlock
 
 	flushBlock := func() {
@@ -273,8 +277,11 @@ func ScanAndFilterSingleFileWithOptions(
 			}
 		}
 
-		// 阶段 3：未被误报过滤的真实异常日志，送入 Drain 模式聚类器执行聚类分析
-		miner.AddLogWithLineSpan(fullContent, relPath, currentBlock.firstLine, currentBlock.lastLine)
+		// 阶段 3：未被误报过滤的真实异常日志，送入 Drain 模式聚类器执行聚类分析并提取物理实体与耗时参数
+		cluster := miner.AddLogWithLineSpan(fullContent, relPath, currentBlock.firstLine, currentBlock.lastLine)
+		if cluster != nil {
+			paramManager.GetOrCreate(cluster.ID).ExtractParamsFromLine(fullContent)
+		}
 		currentBlock = nil
 	}
 
@@ -308,6 +315,17 @@ func ScanAndFilterSingleFileWithOptions(
 
 		// 判定日志级别
 		lineLevel := detectLogLevelBytes(lineBytes)
+
+		// Phase 2: 若为 INFO 日志，提取时间戳并送入高熵诱因环形缓冲池 (Cap=50 单遍流式扫描)
+		if lineLevel == "INFO" {
+			lineStr := string(lineBytes)
+			ts := ""
+			if m := timestampRegex.FindStringSubmatch(lineStr); len(m) > 1 {
+				ts = m[1]
+			}
+			ringBuffer.Add(currentLine, ts, lineStr)
+		}
+
 		if !levelSet[lineLevel] {
 			continue
 		}
@@ -410,17 +428,22 @@ func ScanAndFilterSingleFileWithOptions(
 			}
 		}
 
+		// Phase 2: 获取聚类提取的物理实体与数值长尾统计
+		entities, paramStats := paramManager.GetOrCreate(c.ID).GetSummary()
+
 		ev := SingleFileEvent{
-			LineNumber:    c.SampleLine,
-			LastLine:      c.LastLine,
-			Level:         lvl,
-			Timestamp:     ts,
-			EndTimestamp:  c.LastSeen,
-			Content:       strings.TrimSpace(c.Sample),
-			Template:      templatePattern,
-			Count:         int(c.Count),
-			BurstVelocity: velocity,
-			AnomalyType:   anomalyType,
+			LineNumber:       c.SampleLine,
+			LastLine:         c.LastLine,
+			Level:            lvl,
+			Timestamp:        ts,
+			EndTimestamp:     c.LastSeen,
+			Content:          strings.TrimSpace(c.Sample),
+			Template:         templatePattern,
+			Count:            int(c.Count),
+			BurstVelocity:    velocity,
+			AnomalyType:      anomalyType,
+			AffectedEntities: entities,
+			ParamMetrics:     paramStats,
 		}
 		if matchedRule != nil {
 			ev.IsKnownFault = true
@@ -432,6 +455,29 @@ func ScanAndFilterSingleFileWithOptions(
 			ev.Role = matchedRule.Role
 		}
 		resultEvents = append(resultEvents, ev)
+	}
+
+	// Phase 2: 逆向抓取首发转折点前 60s 高熵 INFO 诱因窗口
+	var firstIncidentLine int64
+	var firstIncidentTime time.Time
+	for _, ev := range resultEvents {
+		isHighRisk := ev.Level == "ERROR" || ev.Level == "CRITICAL" || ev.Level == "FATAL" || ev.AnomalyType == "SURGE" || ev.AnomalyType == "EMERGING" || ev.IsKnownFault
+		if isHighRisk {
+			firstIncidentLine = ev.LineNumber
+			if t, ok := parseLogTimeToTime(ev.Timestamp); ok {
+				firstIncidentTime = t
+			}
+			break
+		}
+	}
+	if firstIncidentLine == 0 && len(resultEvents) > 0 {
+		firstIncidentLine = resultEvents[0].LineNumber
+		if t, ok := parseLogTimeToTime(resultEvents[0].Timestamp); ok {
+			firstIncidentTime = t
+		}
+	}
+	if firstIncidentLine > 0 {
+		stats.SaliencyInfoEvents = ringBuffer.ExtractPreIncidentWindow(firstIncidentTime, firstIncidentLine, 60.0, 15)
 	}
 
 	stats.FilteredCoreLines = len(resultEvents)
@@ -472,6 +518,9 @@ func RenderSingleFilePrompt(
 	sb.WriteString(fmt.Sprintf("- 误报白名单过滤良性噪声: %d 行 (**有效消噪率: %.1f%%**)\n", stats.SuppressedNoises, stats.NoiseSuppressionRate))
 	if stats.MatchedKnownFaults > 0 {
 		sb.WriteString(fmt.Sprintf("- 规则引擎匹配已知确诊故障: %d 处 (**高置信规则命中**)\n", stats.MatchedKnownFaults))
+	}
+	if len(stats.SaliencyInfoEvents) > 0 {
+		sb.WriteString(fmt.Sprintf("- 逆向抓取故障突变前序高熵 INFO 诱因: %d 条\n", len(stats.SaliencyInfoEvents)))
 	}
 	sb.WriteString(fmt.Sprintf("- 最终提炼核心异常聚类: %d 类真实故障特征\n\n", len(events)))
 
@@ -516,6 +565,21 @@ func RenderSingleFilePrompt(
 		sb.WriteString("\n")
 	}
 
+	// Phase 2: 故障突变前序诱因时序线索 (Pre-Incident Saliency Window)
+	if len(stats.SaliencyInfoEvents) > 0 {
+		sb.WriteString("### 三、故障突变前序诱因时序线索 (Pre-Incident Saliency Window - 逆向回溯转折点前 60s 高熵 INFO)\n")
+		sb.WriteString("> 以下日志在日志级别上虽标记为正常 INFO，但在异常突增前爆发，通常包含变更、运维操作、拓扑震荡、资源或 I/O 夯塞的原发诱因：\n")
+		for idx, sie := range stats.SaliencyInfoEvents {
+			timeStr := sie.Timestamp
+			if timeStr == "" {
+				timeStr = "时序点"
+			}
+			sb.WriteString(fmt.Sprintf("%d. [%s] **[%s]** `L%d`: %s\n",
+				idx+1, timeStr, sie.Category, sie.LineNumber, sie.Content))
+		}
+		sb.WriteString("\n")
+	}
+
 	// 匹配专业术语
 	allText := relPath + " "
 	for _, ev := range events {
@@ -532,7 +596,7 @@ func RenderSingleFilePrompt(
 		}
 	}
 	if len(matchedTerms) > 0 {
-		sb.WriteString("### 三、相关企业专有领域知识 (领域术语基线)\n")
+		sb.WriteString("### 四、相关企业专有领域知识 (领域术语基线)\n")
 		for _, t := range matchedTerms {
 			sb.WriteString(fmt.Sprintf("- **%s** (%s) [%s]: %s (异常影响: %s)\n",
 				t.Term, t.FullName, t.Module, t.Definition, t.FailureImpact))
@@ -540,7 +604,7 @@ func RenderSingleFilePrompt(
 		sb.WriteString("\n")
 	}
 
-	sb.WriteString("### 四、提炼后的核心真实异常时序轨迹 (已消噪与模板聚类去重)\n")
+	sb.WriteString("### 五、提炼后的核心真实异常时序轨迹 (已消噪与模板聚类去重)\n")
 	if len(events) == 0 {
 		sb.WriteString("*(经误报白名单过滤后，该单文件中未检出任何高危真实异常日志。该组件运行健康稳定)*\n\n")
 	} else {
@@ -585,6 +649,21 @@ func RenderSingleFilePrompt(
 				templateStr = fmt.Sprintf("\n   - 聚类模式模板: `%s`", ev.Template)
 			}
 
+			// Phase 2: 物理实体与关键耗时指标展示
+			entityStr := ""
+			if len(ev.AffectedEntities) > 0 {
+				entityStr = fmt.Sprintf("\n   - 涉及物理实体: `%s`", strings.Join(ev.AffectedEntities, "`, `"))
+			}
+			metricStr := ""
+			if ev.ParamMetrics != nil {
+				spikeInfo := ""
+				if ev.ParamMetrics.SpikeCount > 0 {
+					spikeInfo = fmt.Sprintf(", 💥 触发长尾毛刺(>=1s) %d 次", ev.ParamMetrics.SpikeCount)
+				}
+				metricStr = fmt.Sprintf("\n   - 关键耗时分布: Min: %.1fms, Avg: %.1fms, P95: %.1fms, Max: %.1fms (采样 %d 次%s)",
+					ev.ParamMetrics.Min, ev.ParamMetrics.Avg, ev.ParamMetrics.P95, ev.ParamMetrics.Max, ev.ParamMetrics.Count, spikeInfo)
+			}
+
 			anomalyBadge := ""
 			if ev.AnomalyType == "SURGE" {
 				if ev.BurstVelocity > 0 {
@@ -603,20 +682,21 @@ func RenderSingleFilePrompt(
 				knownFaultBadge = fmt.Sprintf(" **[🎯 已知故障: %s]**", ev.RuleName)
 			}
 
-			sb.WriteString(fmt.Sprintf("%d. [%s] **[%s]**%s%s `%s`: `%s`%s%s\n",
-				i+1, timeStr, ev.Level, knownFaultBadge, anomalyBadge, lineSpan, ev.Content, repeatStr, templateStr))
+			sb.WriteString(fmt.Sprintf("%d. [%s] **[%s]**%s%s `%s`: `%s`%s%s%s%s\n",
+				i+1, timeStr, ev.Level, knownFaultBadge, anomalyBadge, lineSpan, ev.Content, repeatStr, templateStr, entityStr, metricStr))
 		}
 		sb.WriteString("\n")
 	}
 
-	sb.WriteString("### 五、专家任务要求与输出格式规范\n")
+	sb.WriteString("### 六、专家任务要求与输出格式规范\n")
 	sb.WriteString("请严格按照以下三大核心章节输出结构化 Markdown 报告（必须保证三大核心章节完整交付，严禁章节截断）：\n\n")
 	sb.WriteString("#### 1. 【单组件时序状态恶化推演】\n")
 	sb.WriteString("清晰推演该组件从初期预警 (WARN) 到恶化报错 (ERROR/CRITICAL) 的内部状态转移轨迹。\n")
 	sb.WriteString("- 提炼 3~5 个最具代表性的核心时序突变转折点（以紧凑列表形式清晰呈现，严禁绘制无节制的空洞超长大表格耗尽输出长度导致后续章节截断）。\n")
-	sb.WriteString("- 必须指出关键异常在日志中的行号引用 [出处: L...]。\n\n")
+	sb.WriteString("- 必须指出关键异常在日志中的行号引用 [出处: L...]。\n")
+	sb.WriteString("- 特别要求：必须将【故障突变前序诱因时序线索】中的变更/运维操作/拓扑/生命周期/存储 I/O 慢等高熵 INFO 诱因与后续告警建立因果链条，揭示第一推动力。\n\n")
 	sb.WriteString("#### 2. 【根本原因深入剖析 (RCA)】\n")
-	sb.WriteString("明确指出最底层的物理或逻辑根因（如磁盘I/O夯死、多数派复制断开、Socket连接超时、死锁等），并结合领域术语与确凿已知故障深入剖析底层内核机理。\n\n")
+	sb.WriteString("明确指出最底层的物理或逻辑根因（如磁盘I/O夯死、多数派复制断开、Socket连接超时、死锁等），并结合领域术语、确凿已知故障、涉及物理实体与 P95/毛刺耗时指标深入剖析底层内核机理。\n\n")
 	sb.WriteString("#### 3. 【对分布式集群系统的波及风险评估】\n")
 	sb.WriteString("说明该单点组件的异常是否可能引发集群服务可用性下降、节点脑裂/失联、级联雪崩或性能反压扩散风险，并给出处置建议。\n\n")
 
@@ -634,7 +714,8 @@ func RenderSingleFileSystemPrompt() string {
 	sb.WriteString("3. 行号出处引用：在时序推演与根因分析中，凡涉及关键异常日志，必须严格标注其在文件中的真实行号范围，例如 [出处: L102-L105]。\n")
 	sb.WriteString("4. 突变特征敏感：重点剖析【💥 突发雪崩】、【🌱 首发涌现】等异常突变标签的时序转折点，阐明从诱因到恶化的内在转移机理。\n")
 	sb.WriteString("5. 防循环退化铁律：严禁在不同章节机械复制相同句子或段落；【根本原因深入剖析】必须从底层微观机理（如Socket断联、I/O夯死、线程死锁）展开，严禁机械复述【单组件时序状态恶化推演】的现象描述，严禁陷入相同内容或标题的重复死循环。\n")
-	sb.WriteString("6. 章节完整交付铁律：必须完整交付全部三大章节（1. 时序状态恶化推演、2. 根本原因深入剖析 RCA、3. 集群波及风险评估）。严禁在第一章节铺陈冗长空洞的大表格而耗尽单次输出长度导致后文截断；时序转折点必须精炼紧凑，优先保障三大章节完整交付。\n\n")
+	sb.WriteString("6. 章节完整交付铁律：必须完整交付全部三大章节（1. 时序状态恶化推演、2. 根本原因深入剖析 RCA、3. 集群波及风险评估）。严禁在第一章节铺陈冗长空洞的大表格而耗尽单次输出长度导致后文截断；时序转折点必须精炼紧凑，优先保障三大章节完整交付。\n")
+	sb.WriteString("7. 诱因因果贯通铁律：必须重视故障突变前序窗口的高熵 INFO 日志（如变更、拓扑抖动、洗盘 scrub、I/O 慢），推演其如何作为第一推动力诱发后续报错，并结合物理实体与 P95/毛刺耗时明确故障影响边界。\n\n")
 
 	sb.WriteString("【输出规范与结构约束】\n")
 	sb.WriteString("请严格按照以下章节输出纯净、高质量的结构化 Markdown 深度推演报告：\n")

@@ -1866,6 +1866,10 @@ type SingleFileAIScanStats struct {
 	FilteredCoreLines    int     `json:"filtered_core_lines"`
 	NoiseSuppressionRate float64 `json:"noise_suppression_rate"` // 消噪率百分比 (0.0 ~ 100.0)
 	DurationMs           int64   `json:"duration_ms"`
+	FromCache            bool    `json:"from_cache,omitempty"`    // 是否命中二级缓存
+	RuleOutdated         bool    `json:"rule_outdated,omitempty"` // 规则库是否已更新（提示用户可重新推演）
+	RuleVersion          string  `json:"rule_version,omitempty"`  // 规则库版本指纹
+	SaliencyInfoEvents   []PreIncidentSaliencyEvent `json:"saliency_info_events,omitempty"` // 逆向抓取的前序高熵 INFO 诱因
 
 	// 前端驼峰兼容字段
 	TotalLines         int64 `json:"totalLines,omitempty"`
@@ -1874,6 +1878,25 @@ type SingleFileAIScanStats struct {
 	MatchedKnownFault  int   `json:"matchedKnownFault,omitempty"`
 	ClusterCount       int   `json:"clusterCount,omitempty"`
 	ScanDurationMs     int64 `json:"scanDurationMs,omitempty"`
+}
+
+// PreIncidentSaliencyEvent 逆向抓取的故障前序关键诱因 INFO 事件
+type PreIncidentSaliencyEvent struct {
+	LineNumber int64  `json:"line_number"`
+	Timestamp  string `json:"timestamp"`
+	Category   string `json:"category"` // "CONFIG_LIFECYCLE", "TOPOLOGY", "RESOURCE", "STORAGE", "NETWORK"
+	Content    string `json:"content"`
+}
+
+// ParamMetricStats 聚类内数值变元的分布与长尾毛刺统计
+type ParamMetricStats struct {
+	MetricName string  `json:"metric_name"`           // 如 "latency(ms)", "timeout(s)"
+	Min        float64 `json:"min"`
+	Max        float64 `json:"max"`
+	Avg        float64 `json:"avg"`
+	P95        float64 `json:"p95"`                   // 95分位长尾数值
+	SpikeCount int     `json:"spike_count,omitempty"` // 超过判定阈值(如 >1000ms)的尖峰毛刺频次
+	Count      int     `json:"count"`
 }
 
 // SingleFileEvent 表示经清洗、消噪、规则匹配与聚类后的单文件核心异常事件
@@ -1897,24 +1920,102 @@ type SingleFileEvent struct {
 	Layer        int    `json:"layer,omitempty"`
 	Role         string `json:"role,omitempty"` // origin / symptom
 	IsKnownFault bool   `json:"is_known_fault,omitempty"`
+
+	// Phase 2: 参数感知特征
+	AffectedEntities []string          `json:"affected_entities,omitempty"` // 提取的关键物理实体 (如 ["/dev/nvme0n1", "10.0.1.5"])
+	ParamMetrics     *ParamMetricStats `json:"param_metrics,omitempty"`     // 关键数值变元的分布与长尾毛刺统计
 }
 
 // SingleFileAIScanOptions 单文件流式扫描与聚类配置选项
 type SingleFileAIScanOptions struct {
-	StartTime  string  `json:"start_time,omitempty"` // 起始时间过滤 (如 "2026-09-28 10:00:00")
-	EndTime    string  `json:"end_time,omitempty"`   // 结束时间过滤 (如 "2026-09-28 10:30:00")
-	TailLines  int     `json:"tail_lines,omitempty"` // 仅采样末尾最新 N 行 (0 为全量扫描)
-	FaultRules []*Rule `json:"-"`                    // 可选：传入系统故障规则库进行已知故障匹配
+	ArchiveID   string  `json:"archive_id,omitempty"`   // 归档包 ID
+	StartTime   string  `json:"start_time,omitempty"`   // 起始时间过滤 (如 "2026-09-28 10:00:00")
+	EndTime     string  `json:"end_time,omitempty"`     // 结束时间过滤 (如 "2026-09-28 10:30:00")
+	TailLines   int     `json:"tail_lines,omitempty"`   // 仅采样末尾最新 N 行 (0 为全量扫描)
+	BypassCache bool    `json:"bypass_cache,omitempty"` // 是否绕过缓存强制重新扫描与推演
+	EnableAgentHops bool `json:"enable_agent_hops,omitempty"` // 是否允许 Agent 跨文件自主下钻 (Phase 3)
+	MaxHops         int  `json:"max_hops,omitempty"`          // 最大跳数限制 (默认 2，上限 3)
+	FaultRules      []*Rule `json:"-"`                         // 可选：传入系统故障规则库进行已知故障匹配
+}
+
+// AgentHopTrace 记录 Agent 自主下钻单跳轨迹 (Phase 3)
+type AgentHopTrace struct {
+	HopIndex     int    `json:"hop_index"`     // 跳数序号 (1, 2, 3)
+	Target       string `json:"target"`        // 探查目标 (如 osd.2, 192.168.1.10)
+	ToolName     string `json:"tool_name"`     // 工具名称 (query_peer_log, list_archive_nodes)
+	ResolvedFile string `json:"resolved_file,omitempty"` // 命中的物理日志文件相对路径
+	Thought      string `json:"thought"`       // 模型当步思考动因
+	ActionInput  string `json:"action_input"`  // 工具入参 JSON
+	Observation  string `json:"observation"`   // 工具返回观测摘要
+	LinesMatched int    `json:"lines_matched"` // 命中的日志行数
+	DurationMs   int64  `json:"duration_ms"`   // 该步工具执行耗时
+}
+
+// PeerLogEvidence 记录跨文件探查获取到的对端日志物理证据 (用于跨文件出处校验防幻觉)
+type PeerLogEvidence struct {
+	NodeID     string `json:"node_id,omitempty"` // 节点标识 (如 "192.168.1.10" 或 "osd.2")
+	RelPath    string `json:"rel_path"`          // 对端相对路径 (如 "osd.2.log")
+	LineNumber int64  `json:"line_number"`       // 对端物理行号
+	Timestamp  string `json:"timestamp"`         // 日志时间戳
+	Level      string `json:"level"`             // 日志级别
+	Content    string `json:"content"`           // 日志原始文本
+}
+
+// CitationVerificationDetail 单处引用校验明细 (后台留痕)
+type CitationVerificationDetail struct {
+	OriginalText string `json:"original_text"` // 原始引文字符串，如 "[出处: L105]" 或 "[出处: osd.2.log#L58]"
+	FileTarget   string `json:"file_target,omitempty"` // 引用的目标文件 (主文件或对端文件)
+	LineStart    int64  `json:"line_start"`
+	LineEnd      int64  `json:"line_end"`
+	IsValid      bool   `json:"is_valid"`     // 是否有效
+	IsCorrected  bool   `json:"is_corrected"` // 是否静默纠偏
+	CorrectedTo  int64  `json:"corrected_to"` // 纠偏后的真实行号 (如 L102)
+	Reason       string `json:"reason"`       // 校验留痕说明
+}
+
+// CitationVerificationReport 行号真实性防幻觉校验战报
+type CitationVerificationReport struct {
+	TotalCitations        int                          `json:"total_citations"`
+	ValidCitations        int                          `json:"valid_citations"`
+	HallucinatedCitations int                          `json:"hallucinated_citations"`
+	CorrectedCitations    int                          `json:"corrected_citations"`
+	AccuracyRate          float64                      `json:"accuracy_rate"` // 真实度比率 (0.0% ~ 100.0%)
+	Details               []CitationVerificationDetail `json:"details,omitempty"`
+}
+
+// SingleFileAICachedRecord BoltDB 与内存持久化缓存载荷
+type SingleFileAICachedRecord struct {
+	CacheKey           string                      `json:"cache_key"`
+	ArchiveID          string                      `json:"archive_id"`
+	FilePath           string                      `json:"file_path"`
+	ModelName          string                      `json:"model_name"`
+	RuleVersion        string                      `json:"rule_version"` // 生成推演时的规则库指纹
+	AnalyzedAt         time.Time                   `json:"analyzed_at"`
+	Stats              SingleFileAIScanStats       `json:"stats"`
+	Events             []SingleFileEvent           `json:"events"`
+	SaliencyInfoEvents []PreIncidentSaliencyEvent `json:"saliency_info_events,omitempty"`
+	AgentTraces        []AgentHopTrace             `json:"agent_traces,omitempty"`
+	PeerEvidences      []PeerLogEvidence           `json:"peer_evidences,omitempty"`
+	Prompt             string                      `json:"prompt"`
+	FinalContent       string                      `json:"final_content"`
+	CitationReport     *CitationVerificationReport `json:"citation_report,omitempty"`
 }
 
 // SingleFileAIAnalysisResult 单日志文件 AI 深度分析推演结果
 type SingleFileAIAnalysisResult struct {
-	Stats        SingleFileAIScanStats `json:"stats"`
-	Events       []SingleFileEvent     `json:"events,omitempty"`
-	AIAnalysis   *AIAnalysisResult     `json:"ai_analysis"`
-	IsExternal   bool                  `json:"is_external"`
-	Prompt       string                `json:"prompt,omitempty"`
-	FinalContent string                `json:"final_content,omitempty"`
+	Stats              SingleFileAIScanStats       `json:"stats"`
+	Events             []SingleFileEvent           `json:"events,omitempty"`
+	SaliencyInfoEvents []PreIncidentSaliencyEvent `json:"saliency_info_events,omitempty"`
+	AgentTraces        []AgentHopTrace             `json:"agent_traces,omitempty"`
+	PeerEvidences      []PeerLogEvidence           `json:"peer_evidences,omitempty"`
+	AIAnalysis         *AIAnalysisResult           `json:"ai_analysis"`
+	IsExternal         bool                        `json:"is_external"`
+	Prompt             string                      `json:"prompt,omitempty"`
+	FinalContent       string                      `json:"final_content,omitempty"`
+	FromCache          bool                        `json:"from_cache,omitempty"`
+	RuleOutdated       bool                        `json:"rule_outdated,omitempty"`
+	RuleVersion        string                      `json:"rule_version,omitempty"`
+	CitationReport     *CitationVerificationReport `json:"citation_report,omitempty"`
 }
 
 // SingleFileAIChatRequest 单文件推演报告对话追问请求

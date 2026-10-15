@@ -545,4 +545,108 @@ func TestSingleFileAnalyzer_TimeWindowAndTailSampling(t *testing.T) {
 	}
 }
 
+func TestSingleFileAnalyzer_Phase2_SaliencyAndParamMetrics(t *testing.T) {
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "osd.1.log")
+
+	logLines := []string{
+		"[2026-03-29 10:00:00] INFO: heartbeat ok from peer 10.0.0.1 alive", // benign INFO, filtered
+		"[2026-03-29 10:00:02] INFO: admin reload config update applied for osd.1", // CONFIG_LIFECYCLE
+		"[2026-03-29 10:00:05] INFO: pg 3.1b deep-scrub initiated on /dev/nvme0n1", // CONFIG_LIFECYCLE
+		"[2026-03-29 10:00:10] WARN: slow IO detected on disk /dev/nvme0n1: latency 1800ms exceeds threshold",
+		"[2026-03-29 10:00:12] ERROR: journal write stall on /dev/nvme0n1: latency 3200ms",
+		"[2026-03-29 10:00:13] ERROR: journal write stall on /dev/nvme0n1: latency 4500ms",
+		"[2026-03-29 10:00:14] CRITICAL: peer osd.2 heartbeat connection reset by peer 192.168.1.10:6800",
+	}
+
+	if err := os.WriteFile(logPath, []byte(strings.Join(logLines, "\n")), 0644); err != nil {
+		t.Fatalf("Write log failed: %v", err)
+	}
+
+	ctx := context.Background()
+	stats, events, err := ScanAndFilterSingleFileWithOptions(
+		ctx,
+		logPath,
+		"osd.1.log",
+		[]string{"WARN", "ERROR", "CRITICAL"},
+		nil,
+		50,
+		model.SingleFileAIScanOptions{},
+	)
+	if err != nil {
+		t.Fatalf("ScanAndFilterSingleFileWithOptions failed: %v", err)
+	}
+
+	// 1. 验证前序高熵 INFO 诱因提取
+	if len(stats.SaliencyInfoEvents) < 2 {
+		t.Fatalf("expected at least 2 saliency INFO events, got %d", len(stats.SaliencyInfoEvents))
+	}
+	if stats.SaliencyInfoEvents[0].Category != "CONFIG_LIFECYCLE" {
+		t.Errorf("expected first saliency event category CONFIG_LIFECYCLE, got %s", stats.SaliencyInfoEvents[0].Category)
+	}
+	if !strings.Contains(stats.SaliencyInfoEvents[0].Content, "admin reload config") {
+		t.Errorf("unexpected first saliency event content: %s", stats.SaliencyInfoEvents[0].Content)
+	}
+
+	// 2. 验证物理实体与参数指标统计
+	var journalEvent *SingleFileEvent
+	for i := range events {
+		if strings.Contains(events[i].Content, "journal write stall") {
+			journalEvent = &events[i]
+			break
+		}
+	}
+	if journalEvent == nil {
+		t.Fatalf("failed to find journal write stall event")
+	}
+
+	// 检查 NVMe 盘符提取
+	hasNVMe := false
+	for _, ent := range journalEvent.AffectedEntities {
+		if ent == "/dev/nvme0n1" {
+			hasNVMe = true
+			break
+		}
+	}
+	if !hasNVMe {
+		t.Errorf("expected /dev/nvme0n1 in AffectedEntities, got: %v", journalEvent.AffectedEntities)
+	}
+
+	// 检查耗时指标与毛刺
+	if journalEvent.ParamMetrics == nil {
+		t.Fatalf("expected ParamMetrics on journalEvent, got nil")
+	}
+	if journalEvent.ParamMetrics.Count != 2 {
+		t.Errorf("expected 2 latency samples, got %d", journalEvent.ParamMetrics.Count)
+	}
+	if journalEvent.ParamMetrics.SpikeCount != 2 {
+		t.Errorf("expected 2 spikes (>=1000ms), got %d", journalEvent.ParamMetrics.SpikeCount)
+	}
+	if journalEvent.ParamMetrics.Min != 3200.0 || journalEvent.ParamMetrics.Max != 4500.0 {
+		t.Errorf("unexpected min/max latency: %f / %f", journalEvent.ParamMetrics.Min, journalEvent.ParamMetrics.Max)
+	}
+
+	// 3. 验证 Prompt 渲染
+	prompt := RenderSingleFilePrompt("osd.1.log", stats, events, nil, nil)
+	if !strings.Contains(prompt, "### 三、故障突变前序诱因时序线索 (Pre-Incident Saliency Window") {
+		t.Errorf("Prompt missing Pre-Incident Saliency Window section")
+	}
+	if !strings.Contains(prompt, "admin reload config") {
+		t.Errorf("Prompt missing saliency event content")
+	}
+	if !strings.Contains(prompt, "涉及物理实体: `/dev/nvme0n1`") {
+		t.Errorf("Prompt missing affected physical entities: %s", prompt)
+	}
+	if !strings.Contains(prompt, "关键耗时分布") || !strings.Contains(prompt, "长尾毛刺") {
+		t.Errorf("Prompt missing latency metrics & tail spike info: %s", prompt)
+	}
+
+	// 4. 验证系统提示词
+	sysPrompt := RenderSingleFileSystemPrompt()
+	if !strings.Contains(sysPrompt, "诱因因果贯通铁律") {
+		t.Errorf("System prompt missing causal chaining rule: %s", sysPrompt)
+	}
+}
+
+
 

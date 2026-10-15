@@ -2374,6 +2374,12 @@
     const startToolbarBtn = document.getElementById("btn-single-ai-start-toolbar");
     const retryBtn = document.getElementById("btn-single-ai-retry");
     const footerInfo = document.getElementById("single-ai-footer-info");
+    const cacheBadge = document.getElementById("single-ai-cache-badge");
+    const citationBadge = document.getElementById("single-ai-citation-badge");
+    const ruleOutdatedAlert = document.getElementById("single-ai-rule-outdated-alert");
+    if (cacheBadge) cacheBadge.style.display = "none";
+    if (citationBadge) citationBadge.style.display = "none";
+    if (ruleOutdatedAlert) ruleOutdatedAlert.style.display = "none";
 
     // 重置聚类事件区域与 Copilot 对话
     const eventsCard = document.getElementById("single-ai-events-card");
@@ -2388,6 +2394,19 @@
     if (clearBtn) clearBtn.style.display = "none";
     const filterBadge = document.getElementById("single-ai-events-filter-badge");
     if (filterBadge) filterBadge.style.display = "none";
+
+    const saliencyContainer = document.getElementById("single-ai-saliency-container");
+    const saliencyCount = document.getElementById("single-ai-saliency-count");
+    const saliencyList = document.getElementById("single-ai-saliency-list");
+    const saliencyToggle = document.getElementById("single-ai-saliency-toggle-icon");
+    if (saliencyContainer) saliencyContainer.style.display = "none";
+    if (saliencyCount) saliencyCount.innerText = "0";
+    if (saliencyList) {
+      saliencyList.innerHTML = "";
+      saliencyList.style.display = "none";
+    }
+    if (saliencyToggle) saliencyToggle.innerText = "▶ 点击展开";
+
     this.initSingleAIEventsResizer();
 
     const chatMessages = document.getElementById("single-ai-chat-messages");
@@ -2514,7 +2533,7 @@
     }
   },
 
-  async executeSingleFileAIAnalysis() {
+  async executeSingleFileAIAnalysis(forceRefresh = false) {
     if (!this.singleFileAIContext || !this.singleFileAIContext.archiveID || !this.singleFileAIContext.filePath) {
       return;
     }
@@ -2557,6 +2576,13 @@
     const eventsCount = document.getElementById("single-ai-events-count");
     const eventsList = document.getElementById("single-ai-events-list");
     const footerInfo = document.getElementById("single-ai-footer-info");
+    const cacheBadge = document.getElementById("single-ai-cache-badge");
+    const citationBadge = document.getElementById("single-ai-citation-badge");
+    const ruleOutdatedAlert = document.getElementById("single-ai-rule-outdated-alert");
+
+    if (cacheBadge) cacheBadge.style.display = "none";
+    if (citationBadge) citationBadge.style.display = "none";
+    if (ruleOutdatedAlert) ruleOutdatedAlert.style.display = "none";
 
     if (startToolbarBtn) {
       startToolbarBtn.disabled = true;
@@ -2582,6 +2608,29 @@
     if (clearBtn) clearBtn.style.display = "none";
     const filterBadge = document.getElementById("single-ai-events-filter-badge");
     if (filterBadge) filterBadge.style.display = "none";
+
+    const saliencyContainer = document.getElementById("single-ai-saliency-container");
+    const saliencyCount = document.getElementById("single-ai-saliency-count");
+    const saliencyList = document.getElementById("single-ai-saliency-list");
+    const saliencyToggle = document.getElementById("single-ai-saliency-toggle-icon");
+    if (saliencyContainer) saliencyContainer.style.display = "none";
+    if (saliencyCount) saliencyCount.innerText = "0";
+    if (saliencyList) {
+      saliencyList.innerHTML = "";
+      saliencyList.style.display = "none";
+    }
+    if (saliencyToggle) saliencyToggle.innerText = "▶ 点击展开";
+
+    const agentTracesCard = document.getElementById("single-ai-agent-traces-card");
+    const agentTracesList = document.getElementById("single-ai-agent-traces-list");
+    const agentHopsCount = document.getElementById("single-ai-agent-hops-count");
+    const agentStatusBadge = document.getElementById("single-ai-agent-status-badge");
+    if (agentTracesCard) agentTracesCard.style.display = "none";
+    if (agentTracesList) agentTracesList.innerHTML = "";
+    if (agentHopsCount) agentHopsCount.innerText = "0 跳";
+    if (agentStatusBadge) agentStatusBadge.innerText = "自主探索中...";
+    this.singleFileAIContext.agentTraces = [];
+
     this.initSingleAIEventsResizer();
     if (actionsCard) actionsCard.style.display = "none";
     if (actionsList) actionsList.innerHTML = "";
@@ -2601,9 +2650,18 @@
     try {
       const token = localStorage.getItem("token") || "";
       let url = `/api/reports/ai-stream-file?archive_id=${encodeURIComponent(archiveID)}&file_path=${encodeURIComponent(filePath)}&levels=${encodeURIComponent(levels)}&token=${encodeURIComponent(token)}`;
+      if (forceRefresh) url += "&force_refresh=true";
       if (currentOpts.startTime) url += `&start_time=${encodeURIComponent(currentOpts.startTime)}`;
       if (currentOpts.endTime) url += `&end_time=${encodeURIComponent(currentOpts.endTime)}`;
       if (currentOpts.tailLines && currentOpts.tailLines !== "0") url += `&tail_lines=${encodeURIComponent(currentOpts.tailLines)}`;
+
+      const enableHopsEl = document.getElementById("single-ai-enable-agent-hops");
+      const maxHopsEl = document.getElementById("single-ai-max-hops");
+      const enableAgentHops = enableHopsEl ? enableHopsEl.checked : true;
+      const maxHops = maxHopsEl ? maxHopsEl.value : "2";
+      if (enableAgentHops) {
+        url += `&enable_agent_hops=true&max_hops=${encodeURIComponent(maxHops)}`;
+      }
 
       const response = await fetch(url, {
         headers: {
@@ -2664,8 +2722,23 @@
               if (statClusters) statClusters.innerText = clusterCount.toLocaleString();
               if (statDuration) statDuration.innerText = `${scanDurationMs} ms`;
 
+              if (s.from_cache && cacheBadge) {
+                cacheBadge.style.display = "inline-flex";
+              }
+              if (s.rule_outdated && ruleOutdatedAlert) {
+                ruleOutdatedAlert.style.display = "inline-flex";
+              }
+
+              if (s.saliency_info_events && s.saliency_info_events.length > 0) {
+                this.renderSingleAISaliencyEvents(s.saliency_info_events);
+              }
+
               if (statusText) {
-                statusText.innerText = `四阶段流水线: ① 误报白名单过滤消除 ${suppressedNoise} 条 (${noiseRate}) -> ② 故障规则匹配识别 ${knownFaults} 条已知故障 -> ③ Drain 聚类提炼 ${clusterCount} 组核心模式 -> ④ 正在送入大模型深度推演...`;
+                if (s.from_cache) {
+                  statusText.innerText = "⚡ 命中二级持久化缓存，正在极速回放推演战报...";
+                } else {
+                  statusText.innerText = `四阶段流水线: ① 误报白名单过滤消除 ${suppressedNoise} 条 (${noiseRate}) -> ② 故障规则匹配识别 ${knownFaults} 条已知故障 -> ③ Drain 聚类提炼 ${clusterCount} 组核心模式 -> ④ 正在送入大模型深度推演...`;
+                }
               }
             } else if (ev.type === "events" && Array.isArray(ev.events)) {
               this.singleFileAIContext.events = ev.events;
@@ -2673,11 +2746,18 @@
             } else if (ev.type === "llm_start") {
               this.singleFileAIContext.isExternal = !!ev.is_external;
               this.singleFileAIContext.llmInfo = ev;
+              if (ev.from_cache && cacheBadge) {
+                cacheBadge.style.display = "inline-flex";
+              }
               if (modelBadge && ev.model) {
                 modelBadge.innerText = `${ev.model} (${ev.provider || "external"})`;
               }
               if (statusText) {
-                statusText.innerText = `正在与外部大模型 [${ev.model}] 进行实时推演交互...`;
+                if (ev.from_cache) {
+                  statusText.innerText = `⚡ 正在极速回放本地缓存报告 (${ev.model})...`;
+                } else {
+                  statusText.innerText = `正在与外部大模型 [${ev.model}] 进行实时推演交互...`;
+                }
               }
               if (ev.is_external && contentEl) {
                 contentEl.innerHTML = `
@@ -2698,6 +2778,21 @@
                   </div>
                 `;
               }
+            } else if (ev.type === "agent_thought") {
+              const card = document.getElementById("single-ai-agent-traces-card");
+              if (card) card.style.display = "block";
+              if (statusText) statusText.innerText = `Agent 正在思考跨节点下钻动因 (第 ${ev.hop || 1} 步)...`;
+              this.appendSingleAiAgentThought(ev.thought, ev.hop || 1);
+            } else if (ev.type === "agent_action") {
+              const card = document.getElementById("single-ai-agent-traces-card");
+              if (card) card.style.display = "block";
+              if (statusText) statusText.innerText = `Agent 正在发起工具调用: ${ev.action}...`;
+              this.appendSingleAiAgentAction(ev.action, ev.input, ev.hop || 1);
+            } else if (ev.type === "agent_observation") {
+              const card = document.getElementById("single-ai-agent-traces-card");
+              if (card) card.style.display = "block";
+              if (statusText) statusText.innerText = `Agent 已获取对端客观证据，同步推理上下文...`;
+              this.appendSingleAiAgentObservation(ev.observation, ev.hop || 1);
             } else if (ev.type === "chunk" && ev.chunk) {
               buffer += ev.chunk;
               this.singleFileAIContext.buffer = buffer;
@@ -2736,6 +2831,14 @@
               if (Array.isArray(eventsList) && (!this.singleFileAIContext.events || this.singleFileAIContext.events.length === 0)) {
                 this.singleFileAIContext.events = eventsList;
                 this.renderSingleFileEvents(eventsList);
+              }
+              const saliencyList = ev.stats?.saliency_info_events || res.stats?.saliency_info_events;
+              if (Array.isArray(saliencyList) && saliencyList.length > 0) {
+                this.renderSingleAISaliencyEvents(saliencyList);
+              }
+              const traces = ev.agent_traces || res.agent_traces;
+              if (Array.isArray(traces) && traces.length > 0) {
+                this.renderSingleAiAgentTraces(traces);
               }
               const isExternal = ev.is_external || this.singleFileAIContext.isExternal;
               const promptText = ev.prompt || this.singleFileAIContext.llmInfo?.prompt || "";
@@ -2825,11 +2928,41 @@
                 `).join("");
               }
 
+              if ((ev.from_cache || res.from_cache) && cacheBadge) {
+                cacheBadge.style.display = "inline-flex";
+              }
+              if ((ev.rule_outdated || res.rule_outdated) && ruleOutdatedAlert) {
+                ruleOutdatedAlert.style.display = "inline-flex";
+              }
+              const citRep = ev.citation_report || res.citation_report;
+              if (citRep && citationBadge) {
+                citationBadge.style.display = "inline-flex";
+                if (citRep.accuracy_rate >= 90) {
+                  citationBadge.className = "badge badge-success";
+                  citationBadge.style.background = "rgba(16, 185, 129, 0.15)";
+                  citationBadge.style.color = "#10b981";
+                  citationBadge.style.border = "1px solid rgba(16, 185, 129, 0.3)";
+                  citationBadge.innerHTML = `🎯 行号引用: ${citRep.accuracy_rate}% 确凿 (${citRep.valid_citations}/${citRep.total_citations})`;
+                } else {
+                  citationBadge.className = "badge badge-warning";
+                  citationBadge.style.background = "rgba(245, 158, 11, 0.15)";
+                  citationBadge.style.color = "#f59e0b";
+                  citationBadge.style.border = "1px solid rgba(245, 158, 11, 0.3)";
+                  citationBadge.innerHTML = `⚠️ 引用确凿率: ${citRep.accuracy_rate}% (检出虚构并标记)`;
+                }
+                citationBadge.title = `引用总计 ${citRep.total_citations} 处，确凿 ${citRep.valid_citations} 处 (静默纠偏 ${citRep.corrected_citations} 处)，疑似虚构 ${citRep.hallucinated_citations} 处`;
+              }
+
               if (statusText) {
-                statusText.innerText = "大模型交互推演完成，交互过程已自动折叠";
+                if (ev.from_cache || res.from_cache) {
+                  statusText.innerText = "⚡ 来自二级持久化缓存 (极速秒开回放完成)";
+                } else {
+                  statusText.innerText = "大模型交互推演完成，交互过程已自动折叠";
+                }
               }
               if (footerInfo) {
-                footerInfo.innerText = `提供商: ${res.provider || "external"} | 模型: ${res.model || "default"}`;
+                const cacheInfo = (ev.from_cache || res.from_cache) ? " | ⚡ 命中本地二级缓存" : "";
+                footerInfo.innerText = `提供商: ${res.provider || "external"} | 模型: ${res.model || "default"}${cacheInfo}`;
               }
             }
           } catch (e) {
@@ -3016,7 +3149,7 @@
   },
 
   retrySingleFileAIDiagnosis() {
-    this.executeSingleFileAIAnalysis();
+    this.executeSingleFileAIAnalysis(true);
   },
 
   applySingleFileFilters() {
@@ -3096,6 +3229,35 @@
         ? `L${ev.line_number}-L${ev.last_line}`
         : `L${ev.line_number}`;
 
+      let entitiesHTML = "";
+      if (ev.affected_entities && ev.affected_entities.length > 0) {
+        entitiesHTML = `
+          <div style="display: flex; align-items: center; gap: 4px; flex-wrap: wrap; margin-top: 3px; font-size: 11px;">
+            <span style="color: var(--text-dim); font-size: 10px;">🏷️ 实体:</span>
+            ${ev.affected_entities.map(ent => `<span class="badge" style="background: rgba(14, 165, 233, 0.12); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.25); font-family: monospace; font-size: 10px; padding: 1px 5px;">${this.escape(ent)}</span>`).join("")}
+          </div>
+        `;
+      }
+
+      let metricsHTML = "";
+      if (ev.param_metrics) {
+        const pm = ev.param_metrics;
+        const spikeBadge = pm.spike_count > 0 
+          ? `<span class="badge" style="background: rgba(239, 68, 68, 0.2); color: #ef4444; border: 1px solid rgba(239, 68, 68, 0.4); font-size: 10px; padding: 1px 5px; font-weight: bold;">💥 ${pm.spike_count}次长尾毛刺(&ge;1s)</span>`
+          : "";
+        metricsHTML = `
+          <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 3px; font-size: 11px; background: rgba(0, 0, 0, 0.15); padding: 2px 6px; border-radius: 3px;">
+            <span style="color: var(--text-dim); font-size: 10px;">⏱️ 耗时分布:</span>
+            <span style="color: #94a3b8; font-family: monospace; font-size: 10px;">Min: <strong style="color: #38bdf8;">${pm.min}ms</strong></span>
+            <span style="color: #94a3b8; font-family: monospace; font-size: 10px;">Avg: <strong style="color: #e2e8f0;">${pm.avg}ms</strong></span>
+            <span style="color: #94a3b8; font-family: monospace; font-size: 10px;">P95: <strong style="color: #f59e0b;">${pm.p95}ms</strong></span>
+            <span style="color: #94a3b8; font-family: monospace; font-size: 10px;">Max: <strong style="color: #ef4444;">${pm.max}ms</strong></span>
+            ${spikeBadge}
+            <span style="color: var(--text-dim); font-size: 10px;">(${pm.count}次采样)</span>
+          </div>
+        `;
+      }
+
       const samplePreview = this.escape(ev.template || ev.content || "").replace(/&lt;\*&gt;|<\*>/g, '<strong style="color: #60a5fa;">&lt;*&gt;</strong>');
 
       // 准确定位原始数组索引，避免过滤后误报关联错位
@@ -3120,6 +3282,8 @@
           <div style="font-family: monospace; font-size: 11px; color: var(--text-secondary); word-break: break-all; margin-top: 2px; line-height: 1.4; max-height: 64px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;" title="${this.escape(ev.template || ev.content || '')}">
             ${samplePreview}
           </div>
+          ${entitiesHTML}
+          ${metricsHTML}
           ${suggestionHTML}
         </div>
       `;
@@ -3149,6 +3313,7 @@
       const anomaly = (ev.anomaly_type || "").toLowerCase();
       const lineStr = String(ev.line_number || "");
       const lastLineStr = String(ev.last_line || "");
+      const entitiesStr = (ev.affected_entities || []).join(" ").toLowerCase();
 
       return content.includes(query) ||
              template.includes(query) ||
@@ -3158,7 +3323,8 @@
              level.includes(query) ||
              anomaly.includes(query) ||
              lineStr.includes(query) ||
-             lastLineStr.includes(query);
+             lastLineStr.includes(query) ||
+             entitiesStr.includes(query);
     });
 
     this.renderSingleFileEvents(filtered, true);
@@ -3206,6 +3372,55 @@
     });
   },
 
+  toggleSingleAISaliencyList() {
+    const listEl = document.getElementById("single-ai-saliency-list");
+    const iconEl = document.getElementById("single-ai-saliency-toggle-icon");
+    if (!listEl) return;
+    const isHidden = listEl.style.display === "none";
+    listEl.style.display = isHidden ? "flex" : "none";
+    if (iconEl) {
+      iconEl.innerText = isHidden ? "▼ 收起" : "▶ 点击展开";
+    }
+  },
+
+  renderSingleAISaliencyEvents(saliencyEvents) {
+    const container = document.getElementById("single-ai-saliency-container");
+    const countEl = document.getElementById("single-ai-saliency-count");
+    const listEl = document.getElementById("single-ai-saliency-list");
+    if (!container || !listEl) return;
+
+    if (!saliencyEvents || saliencyEvents.length === 0) {
+      container.style.display = "none";
+      listEl.innerHTML = "";
+      return;
+    }
+
+    container.style.display = "block";
+    if (countEl) countEl.innerText = saliencyEvents.length;
+
+    const categoryBadgeColors = {
+      "CONFIG_LIFECYCLE": { bg: "rgba(168, 85, 247, 0.15)", text: "#c084fc", border: "rgba(168, 85, 247, 0.3)" },
+      "TOPOLOGY": { bg: "rgba(59, 130, 246, 0.15)", text: "#60a5fa", border: "rgba(59, 130, 246, 0.3)" },
+      "RESOURCE": { bg: "rgba(245, 158, 11, 0.15)", text: "#fbbf24", border: "rgba(245, 158, 11, 0.3)" },
+      "STORAGE": { bg: "rgba(239, 68, 68, 0.15)", text: "#f87171", border: "rgba(239, 68, 68, 0.3)" },
+      "NETWORK": { bg: "rgba(20, 184, 166, 0.15)", text: "#2dd4bf", border: "rgba(20, 184, 166, 0.3)" },
+    };
+
+    listEl.innerHTML = saliencyEvents.map((item) => {
+      const catStyle = categoryBadgeColors[item.category] || { bg: "rgba(99, 102, 241, 0.15)", text: "#818cf8", border: "rgba(99, 102, 241, 0.3)" };
+      return `
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 8px; background: rgba(0, 0, 0, 0.2); border: 1px solid var(--border-color); border-radius: 3px; font-size: 11px;">
+          <div style="display: flex; align-items: center; gap: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1;">
+            <span class="badge" style="background: ${catStyle.bg}; color: ${catStyle.text}; border: 1px solid ${catStyle.border}; font-size: 10px; padding: 1px 5px; flex-shrink: 0;">${this.escape(item.category || "INFO")}</span>
+            <button type="button" class="btn btn-xs btn-outline-info" onclick="app.drillDownSingleFileLine(${item.line_number})" title="一键下钻穿透到此行" style="padding: 0 5px; font-size: 10px; font-family: monospace; flex-shrink: 0;">L${item.line_number}</button>
+            <span style="font-family: monospace; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${this.escape(item.content)}">${this.escape(item.content)}</span>
+          </div>
+          <span style="color: var(--text-dim); font-size: 10px; font-family: monospace; flex-shrink: 0;">${this.escape(item.timestamp || "")}</span>
+        </div>
+      `;
+    }).join("");
+  },
+
   toggleSingleAIEventsList() {
     const listEl = document.getElementById("single-ai-events-list");
     const iconEl = document.getElementById("single-ai-events-toggle-icon");
@@ -3215,6 +3430,146 @@
     listEl.style.display = isHidden ? "flex" : "none";
     if (resizerEl) resizerEl.style.display = isHidden ? "flex" : "none";
     if (iconEl) iconEl.innerText = isHidden ? "▼ 收起" : "▶ 展开";
+  },
+
+  toggleSingleAiTracesCollapse() {
+    const listEl = document.getElementById("single-ai-agent-traces-list");
+    const iconEl = document.getElementById("single-ai-agent-traces-toggle-icon");
+    if (!listEl) return;
+    const isHidden = listEl.style.display === "none";
+    listEl.style.display = isHidden ? "flex" : "none";
+    if (iconEl) {
+      iconEl.innerText = isHidden ? "▼" : "▶";
+    }
+  },
+
+  appendSingleAiAgentThought(thought, hop) {
+    const card = document.getElementById("single-ai-agent-traces-card");
+    const listEl = document.getElementById("single-ai-agent-traces-list");
+    const hopsCount = document.getElementById("single-ai-agent-hops-count");
+    if (card) card.style.display = "block";
+    if (hopsCount) hopsCount.innerText = `${hop} 跳`;
+    if (!listEl) return;
+
+    let hopBlock = document.getElementById(`single-ai-hop-${hop}`);
+    if (!hopBlock) {
+      hopBlock = document.createElement("div");
+      hopBlock.id = `single-ai-hop-${hop}`;
+      hopBlock.className = "agent-hop-block";
+      hopBlock.style.cssText = "background: rgba(0,0,0,0.25); border: 1px solid rgba(99,102,241,0.25); border-radius: 6px; padding: 10px;";
+      listEl.appendChild(hopBlock);
+    }
+
+    hopBlock.innerHTML = `
+      <div style="font-weight: 600; font-size: 12px; color: #a5b4fc; margin-bottom: 6px; display: flex; align-items: center; justify-content: space-between;">
+        <span>第 ${hop} 跳自主下钻 (Hop #${hop})</span>
+        <span class="badge" style="background: rgba(99,102,241,0.2); color: #818cf8; font-size: 10px;">思考中...</span>
+      </div>
+      <div class="agent-thought-box" style="font-size: 11.5px; color: #e2e8f0; line-height: 1.5; margin-bottom: 6px; background: rgba(99,102,241,0.08); padding: 6px 10px; border-radius: 4px; border-left: 3px solid #6366f1;">
+        <strong>🧠 思考动因:</strong> ${this.escape(thought)}
+      </div>
+      <div id="single-ai-hop-${hop}-action-area"></div>
+    `;
+  },
+
+  appendSingleAiAgentAction(action, input, hop) {
+    const hopBlock = document.getElementById(`single-ai-hop-${hop}`);
+    if (!hopBlock) return;
+    const actionArea = document.getElementById(`single-ai-hop-${hop}-action-area`);
+    if (!actionArea) return;
+
+    actionArea.innerHTML = `
+      <div style="font-size: 11.5px; color: #fbbf24; margin-top: 6px; background: rgba(245,158,11,0.08); padding: 6px 10px; border-radius: 4px; border-left: 3px solid #f59e0b;">
+        <div style="display: flex; align-items: center; justify-content: space-between;">
+          <span><strong>⚡ 发起下钻工具:</strong> <code style="background: rgba(0,0,0,0.3); padding: 2px 5px; border-radius: 3px; color: #fde68a;">${this.escape(action)}</code></span>
+        </div>
+        ${input ? `<div style="margin-top: 4px; font-family: monospace; font-size: 11px; color: var(--text-dim); word-break: break-all;">参数: ${this.escape(input)}</div>` : ''}
+      </div>
+      <div id="single-ai-hop-${hop}-obs-area" style="margin-top: 6px;">
+        <div class="ai-streaming-cursor" style="display: inline-block;"></div>
+        <span style="font-size: 11px; color: var(--text-dim); margin-left: 6px;">正在对端微时间窗口检索客观日志证据...</span>
+      </div>
+    `;
+  },
+
+  appendSingleAiAgentObservation(observation, hop) {
+    const obsArea = document.getElementById(`single-ai-hop-${hop}-obs-area`);
+    if (!obsArea) return;
+
+    obsArea.innerHTML = `
+      <details style="margin-top: 6px; background: rgba(16,185,129,0.05); border: 1px solid rgba(16,185,129,0.25); border-radius: 4px; padding: 6px 10px;" open>
+        <summary style="font-size: 11.5px; font-weight: 600; color: #10b981; cursor: pointer; user-select: none;">
+          🔍 客观对端证据回传 (点击展开/折叠)
+        </summary>
+        <pre style="margin: 6px 0 0 0; font-size: 11px; font-family: monospace; white-space: pre-wrap; color: #a7f3d0; max-height: 180px; overflow-y: auto;">${this.escape(observation)}</pre>
+      </details>
+    `;
+
+    const statusBadge = document.getElementById("single-ai-agent-status-badge");
+    if (statusBadge) statusBadge.innerText = `第 ${hop} 跳证据已捕获`;
+  },
+
+  renderSingleAiAgentTraces(traces) {
+    const card = document.getElementById("single-ai-agent-traces-card");
+    const listEl = document.getElementById("single-ai-agent-traces-list");
+    const hopsCount = document.getElementById("single-ai-agent-hops-count");
+    const statusBadge = document.getElementById("single-ai-agent-status-badge");
+    if (!card || !listEl) return;
+
+    if (!traces || traces.length === 0) {
+      card.style.display = "none";
+      listEl.innerHTML = "";
+      return;
+    }
+
+    card.style.display = "block";
+    const actualHops = traces.filter(t => (t.tool_name || "").toLowerCase() === "querypeerlog").length;
+    if (hopsCount) hopsCount.innerText = `${actualHops} 跳 (${traces.length} 步操作)`;
+    if (statusBadge) statusBadge.innerText = `证据链下钻完毕 (耗时 ${traces.reduce((acc, t) => acc + (t.duration_ms || 0), 0)}ms)`;
+
+    listEl.innerHTML = traces.map((t, idx) => {
+      const hopIdx = t.hop_index || idx + 1;
+      const isPeer = (t.tool_name || "").toLowerCase() === "querypeerlog";
+      const toolColor = isPeer ? "#818cf8" : "#38bdf8";
+      const targetBadge = t.target ? `<span class="badge" style="background: rgba(99,102,241,0.2); color: #a5b4fc; font-size: 10px; margin-left: 6px;">目标: ${this.escape(t.target)}</span>` : "";
+      const fileBadge = t.resolved_file ? `<span class="badge" style="background: rgba(16,185,129,0.15); color: #10b981; font-size: 10px; margin-left: 4px;" title="物理对应文件: ${this.escape(t.resolved_file)}">文件: ${this.escape(t.resolved_file)}</span>` : "";
+      const matchedBadge = t.lines_matched ? `<span class="badge" style="background: rgba(245,158,11,0.15); color: #f59e0b; font-size: 10px; margin-left: 4px;">命中 ${t.lines_matched} 行</span>` : "";
+
+      return `
+        <div class="agent-hop-block" style="background: rgba(0,0,0,0.25); border: 1px solid rgba(99,102,241,0.25); border-radius: 6px; padding: 10px;">
+          <div style="font-weight: 600; font-size: 12px; color: #a5b4fc; margin-bottom: 6px; display: flex; align-items: center; justify-content: space-between;">
+            <div style="display: flex; align-items: center; flex-wrap: wrap; gap: 4px;">
+              <span>第 ${hopIdx} 步: <code style="color: ${toolColor}; background: rgba(0,0,0,0.3); padding: 1px 4px; border-radius: 3px;">${this.escape(t.tool_name)}</code></span>
+              ${targetBadge}
+              ${fileBadge}
+              ${matchedBadge}
+            </div>
+            <span style="font-size: 10px; color: var(--text-dim);">${t.duration_ms || 0}ms</span>
+          </div>
+
+          ${t.thought ? `
+            <div class="agent-thought-box" style="font-size: 11.5px; color: #e2e8f0; line-height: 1.5; margin-bottom: 6px; background: rgba(99,102,241,0.08); padding: 6px 10px; border-radius: 4px; border-left: 3px solid #6366f1;">
+              <strong>🧠 思考动因:</strong> ${this.escape(t.thought)}
+            </div>
+          ` : ''}
+
+          ${t.action_input ? `
+            <div style="font-size: 11px; font-family: monospace; color: var(--text-dim); margin-bottom: 6px; background: rgba(0,0,0,0.2); padding: 4px 8px; border-radius: 3px; word-break: break-all;">
+              入参: ${this.escape(t.action_input)}
+            </div>
+          ` : ''}
+
+          ${t.observation ? `
+            <details style="background: rgba(16,185,129,0.05); border: 1px solid rgba(16,185,129,0.25); border-radius: 4px; padding: 6px 10px;" open>
+              <summary style="font-size: 11.5px; font-weight: 600; color: #10b981; cursor: pointer; user-select: none;">
+                🔍 客观对端证据回传
+              </summary>
+              <pre style="margin: 6px 0 0 0; font-size: 11px; font-family: monospace; white-space: pre-wrap; color: #a7f3d0; max-height: 180px; overflow-y: auto;">${this.escape(t.observation)}</pre>
+            </details>
+          ` : ''}
+        </div>
+      `;
+    }).join("");
   },
 
   drillDownSingleFileLine(lineNo) {

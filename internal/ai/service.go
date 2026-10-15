@@ -23,14 +23,16 @@ type Service struct {
 	userClients sync.Map
 	assembler   *ContextAssembler
 	copilot     *CopilotManager
+	cacheMgr    *SingleFileAICacheManager
 }
 
 // NewService 初始化 AI Service
 func NewService(s *store.Store, defaultCfg model.AIConfig) (*Service, error) {
 	svc := &Service{
-		store:   s,
-		cfg:     defaultCfg,
-		copilot: NewCopilotManager(),
+		store:    s,
+		cfg:      defaultCfg,
+		copilot:  NewCopilotManager(),
+		cacheMgr: NewSingleFileAICacheManager(s),
 	}
 
 	// 1. 从 store 尝试加载用户自定义配置，若无则初始化默认值
@@ -350,14 +352,18 @@ type SingleFileLLMStartInfo struct {
 	Model      string `json:"model"`
 	BaseURL    string `json:"base_url"`
 	Prompt     string `json:"prompt"`
+	FromCache  bool   `json:"from_cache,omitempty"`
 }
 
 // SingleFileAICallbacks 单文件 AI 分析全生命周期回调
 type SingleFileAICallbacks struct {
-	OnStats    func(stats model.SingleFileAIScanStats) error
-	OnEvents   func(events []SingleFileEvent) error
-	OnLLMStart func(info SingleFileLLMStartInfo) error
-	OnChunk    StreamCallback
+	OnStats            func(stats model.SingleFileAIScanStats) error
+	OnEvents           func(events []SingleFileEvent) error
+	OnLLMStart         func(info SingleFileLLMStartInfo) error
+	OnChunk            StreamCallback
+	OnAgentThought     func(thought string, hop int) error
+	OnAgentAction      func(action, input string, hop int) error
+	OnAgentObservation func(observation string, hop int) error
 }
 
 // StreamAnalyzeSingleFileForUser 执行针对单个日志文件的误报白名单过滤与全量告警级别 AI 深度推演 (向下兼容)
@@ -400,23 +406,91 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 ) (*model.SingleFileAIAnalysisResult, error) {
 	client, cfg := s.getClientForUser(username)
 
+	var fileSize int64 = 0
+	var modTimeNano int64 = 0
+	if fi, sErr := os.Stat(fullPath); sErr == nil {
+		fileSize = fi.Size()
+		modTimeNano = fi.ModTime().UnixNano()
+	}
+
 	s.mu.RLock()
 	noiseIndex := s.assembler.noiseIndex
 	terms := s.assembler.terms
 	workflows := s.assembler.workflows
 	s.mu.RUnlock()
 
-	// 动态确保加载最新存储的“误报与假告警过滤日志”规则库
+	var activeNoiseRules []model.AINoiseRule
 	if s.store != nil {
 		if freshRules, rErr := s.store.GetAINoiseRules(); rErr == nil {
 			noiseIndex = NewNoiseIndex(freshRules)
+			activeNoiseRules = freshRules
 		}
 	}
 
-	// 动态加载系统故障诊断规则库进行已知故障匹配
 	if s.store != nil && len(opts.FaultRules) == 0 {
 		if rulesList, rErr := s.store.ListRules(); rErr == nil && len(rulesList) > 0 {
 			opts.FaultRules = rulesList
+		}
+	}
+
+	currentRuleVersion := CalculateRuleVersion(activeNoiseRules, opts.FaultRules)
+	cacheKey := GenerateCacheKey(opts.ArchiveID, relPath, fileSize, modTimeNano, levels, opts, cfg.Model)
+
+	// 0. 检索二级缓存 (若未指定 BypassCache 且非强制刷新)
+	if !opts.BypassCache && s.cacheMgr != nil && cacheKey != "" {
+		if cachedRec, hit := s.cacheMgr.Get(cacheKey); hit && cachedRec != nil {
+			ruleOutdated := cachedRec.RuleVersion != "" && cachedRec.RuleVersion != currentRuleVersion
+			cachedStats := cachedRec.Stats
+			cachedStats.FromCache = true
+			cachedStats.RuleOutdated = ruleOutdated
+			cachedStats.RuleVersion = currentRuleVersion
+
+			if cbs.OnStats != nil {
+				_ = cbs.OnStats(cachedStats)
+			}
+			if cbs.OnEvents != nil {
+				_ = cbs.OnEvents(cachedRec.Events)
+			}
+			if cbs.OnLLMStart != nil {
+				_ = cbs.OnLLMStart(SingleFileLLMStartInfo{
+					IsExternal: strings.TrimSpace(client.cfg.BaseURL) != "",
+					Provider:   client.cfg.Provider,
+					Model:      cfg.Model,
+					BaseURL:    client.cfg.BaseURL,
+					Prompt:     cachedRec.Prompt,
+					FromCache:  true,
+				})
+			}
+			if len(cachedRec.AgentTraces) > 0 {
+				for _, trace := range cachedRec.AgentTraces {
+					if cbs.OnAgentThought != nil && trace.Thought != "" {
+						_ = cbs.OnAgentThought(trace.Thought, trace.HopIndex)
+					}
+					if cbs.OnAgentAction != nil && trace.ToolName != "" {
+						_ = cbs.OnAgentAction(trace.ToolName, trace.ActionInput, trace.HopIndex)
+					}
+					if cbs.OnAgentObservation != nil && trace.Observation != "" {
+						_ = cbs.OnAgentObservation(trace.Observation, trace.HopIndex)
+					}
+				}
+			}
+			if cbs.OnChunk != nil {
+				_ = cbs.OnChunk(cachedRec.FinalContent)
+			}
+
+			return &model.SingleFileAIAnalysisResult{
+				Stats:          cachedStats,
+				Events:         cachedRec.Events,
+				IsExternal:     strings.TrimSpace(client.cfg.BaseURL) != "",
+				Prompt:         cachedRec.Prompt,
+				FinalContent:   cachedRec.FinalContent,
+				FromCache:      true,
+				RuleOutdated:   ruleOutdated,
+				RuleVersion:    currentRuleVersion,
+				CitationReport: cachedRec.CitationReport,
+				AgentTraces:    cachedRec.AgentTraces,
+				PeerEvidences:  cachedRec.PeerEvidences,
+			}, nil
 		}
 	}
 
@@ -425,6 +499,7 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 	if err != nil {
 		return nil, fmt.Errorf("单日志文件扫描消噪失败: %w", err)
 	}
+	stats.RuleVersion = currentRuleVersion
 
 	// 2. 向调用端推送消噪战报统计
 	if cbs.OnStats != nil {
@@ -463,6 +538,7 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 			Model:      cfg.Model,
 			BaseURL:    client.cfg.BaseURL,
 			Prompt:     prompt,
+			FromCache:  false,
 		})
 	}
 
@@ -471,15 +547,62 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 		return nil, fmt.Errorf("未配置外部大模型服务地址 (BaseURL)，请在系统【AI 设置】中配置可用的大模型服务")
 	}
 
-	err = client.StreamChat(ctx, prompt, AssemblyResult{
-		Prompt:       prompt,
-		SystemPrompt: RenderSingleFileSystemPrompt(),
-	}, streamWrapper)
-	if err != nil {
-		return nil, fmt.Errorf("外部大模型推理失败: %w", err)
+	var rawMarkdown string
+	var agentTraces []model.AgentHopTrace
+	var peerEvidences []model.PeerLogEvidence
+
+	// 判断是否启用了 Agent ReAct 自主下钻
+	archivePath := ""
+	if opts.EnableAgentHops {
+		if opts.ArchiveID != "" && s.store != nil {
+			if arc, aErr := s.store.GetArchive(opts.ArchiveID); aErr == nil && arc != nil {
+				archivePath = arc.ExtractPath
+				if archivePath == "" {
+					archivePath = s.store.GetUserExtractDir(arc.Username, arc.ID)
+				}
+			}
+		}
+		if archivePath == "" && strings.HasSuffix(filepath.Clean(fullPath), filepath.Clean(relPath)) {
+			archivePath = strings.TrimSuffix(filepath.Clean(fullPath), filepath.Clean(relPath))
+			archivePath = strings.TrimRight(archivePath, string(os.PathSeparator))
+		}
 	}
 
-	rawMarkdown := fullOutput.String()
+	if opts.EnableAgentHops && archivePath != "" {
+		// 5.1 启动 Agent ReAct 自主下钻执行器
+		nodeIndex, _ := BuildArchiveNodeIndex(archivePath)
+		toolsPrompt := RenderReActToolsPrompt(archivePath, nodeIndex)
+
+		agentPrompt := prompt + "\n\n" + toolsPrompt
+
+		runner := NewAgentReActRunner(AgentReActConfig{
+			ArchivePath:    archivePath,
+			Index:          nodeIndex,
+			MaxHops:        opts.MaxHops,
+			PrimaryRelPath: relPath,
+			TimeoutSec:     45,
+		}, client)
+
+		reactRes, rErr := runner.Execute(ctx, agentPrompt, RenderSingleFileSystemPrompt(), cbs)
+		if rErr != nil {
+			return nil, fmt.Errorf("Agent ReAct 推理下钻执行失败: %w", rErr)
+		}
+
+		rawMarkdown = reactRes.FinalMarkdown
+		agentTraces = reactRes.Traces
+		peerEvidences = reactRes.PeerEvidences
+	} else {
+		// 5.2 常规单次流式推理 (无下钻或未开启下钻)
+		err = client.StreamChat(ctx, prompt, AssemblyResult{
+			Prompt:       prompt,
+			SystemPrompt: RenderSingleFileSystemPrompt(),
+		}, streamWrapper)
+		if err != nil {
+			return nil, fmt.Errorf("外部大模型推理失败: %w", err)
+		}
+		rawMarkdown = fullOutput.String()
+	}
+
 	actions, confidence := ParseStructuredActions(rawMarkdown)
 	aiResult = &model.AIAnalysisResult{
 		Status:           "completed",
@@ -497,7 +620,7 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 		aiResult.RootCause = "单文件经消噪后未检出异常"
 	}
 
-	finalContent := fullOutput.String()
+	finalContent := rawMarkdown
 	if strings.Contains(finalContent, "</think>") {
 		parts := strings.SplitN(finalContent, "</think>", 2)
 		if len(parts) == 2 && strings.TrimSpace(parts[1]) != "" {
@@ -505,14 +628,43 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 		}
 	}
 
-	return &model.SingleFileAIAnalysisResult{
-		Stats:        *stats,
-		Events:       events,
-		AIAnalysis:   aiResult,
-		IsExternal:   isExternal,
-		Prompt:       prompt,
-		FinalContent: finalContent,
-	}, nil
+	// 6. 执行行号出处防幻觉校验 (静默纠偏 + 跨文件对齐 + 虚构拦截)
+	verifiedContent, citationReport := VerifyAndAnnotateCitations(finalContent, stats, events, peerEvidences)
+	finalContent = verifiedContent
+
+	res := &model.SingleFileAIAnalysisResult{
+		Stats:          *stats,
+		Events:         events,
+		AIAnalysis:     aiResult,
+		IsExternal:     isExternal,
+		Prompt:         prompt,
+		FinalContent:   finalContent,
+		RuleVersion:    currentRuleVersion,
+		CitationReport: citationReport,
+		AgentTraces:    agentTraces,
+		PeerEvidences:  peerEvidences,
+	}
+
+	// 7. 写入二级缓存
+	if s.cacheMgr != nil && cacheKey != "" {
+		_ = s.cacheMgr.Put(&model.SingleFileAICachedRecord{
+			CacheKey:       cacheKey,
+			ArchiveID:      opts.ArchiveID,
+			FilePath:       relPath,
+			ModelName:      cfg.Model,
+			RuleVersion:    currentRuleVersion,
+			AnalyzedAt:     time.Now(),
+			Stats:          *stats,
+			Events:         events,
+			Prompt:         prompt,
+			FinalContent:   finalContent,
+			CitationReport: citationReport,
+			AgentTraces:    agentTraces,
+			PeerEvidences:  peerEvidences,
+		})
+	}
+
+	return res, nil
 }
 
 // StreamSingleFileChat 针对单文件 AI 诊断推演报告进行多轮 Copilot 交互追问

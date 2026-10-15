@@ -635,3 +635,87 @@ func (s *Store) DeleteAINoiseProposal(id string) error {
 	}
 	return s.SaveAINoiseProposals(filtered)
 }
+
+// ================= 单文件 AI 推演二级持久化缓存 =================
+
+// SaveSingleFileAICache 保存单文件 AI 推演结果至持久化缓存
+func (s *Store) SaveSingleFileAICache(record *model.SingleFileAICachedRecord) error {
+	if record == nil || strings.TrimSpace(record.CacheKey) == "" {
+		return errors.New("cache record or cache key cannot be empty")
+	}
+	data, err := json.Marshal(record)
+	if err != nil {
+		return fmt.Errorf("marshal single file ai cache failed: %w", err)
+	}
+	return s.update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketSingleAICache)
+		if b == nil {
+			var bErr error
+			b, bErr = tx.CreateBucketIfNotExists(bucketSingleAICache)
+			if bErr != nil {
+				return bErr
+			}
+		}
+		return b.Put([]byte(record.CacheKey), data)
+	})
+}
+
+// GetSingleFileAICache 读取单文件 AI 推演的持久化缓存
+func (s *Store) GetSingleFileAICache(cacheKey string) (*model.SingleFileAICachedRecord, error) {
+	if strings.TrimSpace(cacheKey) == "" {
+		return nil, errors.New("cache key cannot be empty")
+	}
+	var record *model.SingleFileAICachedRecord
+	err := s.view(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketSingleAICache)
+		if b == nil {
+			return errors.New("single_file_ai_cache bucket not found")
+		}
+		data := b.Get([]byte(cacheKey))
+		if data == nil {
+			return errors.New("cache not found")
+		}
+		return json.Unmarshal(data, &record)
+	})
+	return record, err
+}
+
+// DeleteSingleFileAICache 删除指定的单文件 AI 推演持久化缓存
+func (s *Store) DeleteSingleFileAICache(cacheKey string) error {
+	if strings.TrimSpace(cacheKey) == "" {
+		return errors.New("cache key cannot be empty")
+	}
+	return s.update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketSingleAICache)
+		if b == nil {
+			return nil
+		}
+		return b.Delete([]byte(cacheKey))
+	})
+}
+
+// ClearSingleFileAICache 清理指定归档包下的所有单文件推演缓存 (若 archiveID 为空则清理全量)
+func (s *Store) ClearSingleFileAICache(archiveID string) error {
+	return s.update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketSingleAICache)
+		if b == nil {
+			return nil
+		}
+		c := b.Cursor()
+		var keysToDelete [][]byte
+		for k, v := c.First(); k != nil; k, v = c.Next() {
+			var rec model.SingleFileAICachedRecord
+			if err := json.Unmarshal(v, &rec); err == nil {
+				if archiveID == "" || rec.ArchiveID == archiveID {
+					keysToDelete = append(keysToDelete, append([]byte(nil), k...))
+				}
+			}
+		}
+		for _, k := range keysToDelete {
+			if err := b.Delete(k); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}

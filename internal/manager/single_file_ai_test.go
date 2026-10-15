@@ -533,4 +533,139 @@ func TestAISingleFileStream_OptionsAndChat(t *testing.T) {
 	}
 }
 
+func TestAISingleFileStream_CacheAndCitation(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("", "single_file_ai_cache_test_*")
+	if err != nil {
+		t.Fatalf("创建临时目录失败: %v", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	extractDir := filepath.Join(tmpDir, "extracted")
+	if err := os.MkdirAll(extractDir, 0755); err != nil {
+		t.Fatalf("创建解包目录失败: %v", err)
+	}
+
+	logRel := "service.log"
+	logFull := filepath.Join(extractDir, logRel)
+	logLines := []string{
+		"[2026-09-28 10:00:00] INFO: server starting up",
+		"[2026-09-28 10:00:01] INFO: listening on port 8080",
+		"[2026-09-28 10:00:02] WARN: slow query detected: 250ms",
+		"[2026-09-28 10:00:03] ERROR: database connection pool exhausted [出处: L4]",
+		"[2026-09-28 10:00:04] CRITICAL: transaction aborted",
+	}
+	if err := os.WriteFile(logFull, []byte(strings.Join(logLines, "\n")), 0644); err != nil {
+		t.Fatalf("写入测试日志失败: %v", err)
+	}
+
+	llmCalls := 0
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		llmCalls++
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"检测到连接池耗尽 [出处: L4]，引发后续致命事务中断。\"}}]}\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer mockLLM.Close()
+
+	cfg := config.DefaultConfig()
+	cfg.DataDir = tmpDir
+	cfg.AI = model.AIConfig{
+		Enabled:  true,
+		Provider: "ollama",
+		BaseURL:  mockLLM.URL,
+		Model:    "mock-cache-model",
+	}
+
+	st, err := store.NewStore(cfg)
+	if err != nil {
+		t.Fatalf("初始化 store 失败: %v", err)
+	}
+	defer st.Close()
+
+	srv := NewServer(cfg, st, http.Dir(tmpDir))
+	adminToken := "test-cache-token"
+	srv.sessions.Store(adminToken, "admin")
+	_ = st.SaveUser(&model.User{Username: "admin", Role: model.RoleAdmin})
+
+	archiveID := "arc_cache_test"
+	_ = st.SaveArchive(&model.LogArchive{
+		ID:          archiveID,
+		Filename:    "service.tar.gz",
+		ExtractPath: extractDir,
+		Status:      "ready",
+	})
+
+	// 1. 首次推演：应当未命中缓存，调用大模型
+	req1 := httptest.NewRequest(http.MethodGet, "/api/reports/ai-stream-file?archive_id="+archiveID+"&file_path="+logRel+"&token="+adminToken, nil)
+	w1 := httptest.NewRecorder()
+	srv.handleAISingleFileStream(w1, req1)
+
+	if w1.Code != http.StatusOK {
+		t.Fatalf("首次调用失败: %d %s", w1.Code, w1.Body.String())
+	}
+	resp1 := w1.Body.String()
+	if !strings.Contains(resp1, `"citation_report"`) {
+		t.Errorf("首次推演未包含 citation_report: %s", resp1)
+	}
+	if strings.Contains(resp1, `"from_cache":true`) {
+		t.Errorf("首次推演不应命中缓存: %s", resp1)
+	}
+	if llmCalls != 1 {
+		t.Errorf("首次推演期望调用大模型 1 次，实际调用 %d 次", llmCalls)
+	}
+
+	// 2. 第二次推演：参数完全一致，应当命中缓存，不调用大模型
+	req2 := httptest.NewRequest(http.MethodGet, "/api/reports/ai-stream-file?archive_id="+archiveID+"&file_path="+logRel+"&token="+adminToken, nil)
+	w2 := httptest.NewRecorder()
+	srv.handleAISingleFileStream(w2, req2)
+
+	if w2.Code != http.StatusOK {
+		t.Fatalf("二次调用失败: %d %s", w2.Code, w2.Body.String())
+	}
+	resp2 := w2.Body.String()
+	if !strings.Contains(resp2, `"from_cache":true`) {
+		t.Errorf("二次推演应当命中缓存: %s", resp2)
+	}
+	if llmCalls != 1 {
+		t.Errorf("二次推演命中缓存后不应触发外部大模型，期望依然为 1 次，实际调用 %d 次", llmCalls)
+	}
+
+	// 3. 底层新增白名单消噪规则后，再次推演：依然秒开，但应标记 rule_outdated: true
+	_ = st.SaveAINoiseRules([]model.AINoiseRule{
+		{
+			ID:        "new-noise-rule",
+			Pattern:   "server starting up",
+			MatchType: "contains",
+			Enabled:   true,
+		},
+	})
+
+	req3 := httptest.NewRequest(http.MethodGet, "/api/reports/ai-stream-file?archive_id="+archiveID+"&file_path="+logRel+"&token="+adminToken, nil)
+	w3 := httptest.NewRecorder()
+	srv.handleAISingleFileStream(w3, req3)
+
+	resp3 := w3.Body.String()
+	if !strings.Contains(resp3, `"from_cache":true`) {
+		t.Errorf("规则变更后仍应秒开命中缓存: %s", resp3)
+	}
+	if !strings.Contains(resp3, `"rule_outdated":true`) {
+		t.Errorf("规则变更后应当提示 rule_outdated: true: %s", resp3)
+	}
+
+	// 4. 携带 force_refresh=true 触发强制重新推演：跳过缓存，触发大模型重新推理
+	req4 := httptest.NewRequest(http.MethodGet, "/api/reports/ai-stream-file?archive_id="+archiveID+"&file_path="+logRel+"&force_refresh=true&token="+adminToken, nil)
+	w4 := httptest.NewRecorder()
+	srv.handleAISingleFileStream(w4, req4)
+
+	resp4 := w4.Body.String()
+	if strings.Contains(resp4, `"from_cache":true`) {
+		t.Errorf("force_refresh 不应命中缓存: %s", resp4)
+	}
+	if llmCalls != 2 {
+		t.Errorf("force_refresh 应当重新触发大模型推理，期望调用 2 次，实际调用 %d 次", llmCalls)
+	}
+}
+
+
 

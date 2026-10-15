@@ -1,0 +1,219 @@
+package ai
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"dist-log-analyzer/internal/model"
+)
+
+func TestAgentReActRunner_FullExecution(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "test_agent_runner_*")
+	if err != nil {
+		t.Fatalf("failed to create temp dir: %v", err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	// 创建对端日志
+	osd2Dir := filepath.Join(tempDir, "osd.2")
+	_ = os.MkdirAll(osd2Dir, 0755)
+	logContent := strings.Join([]string{
+		"2026-10-15 08:00:00.000 [INFO] started",
+		"2026-10-15 08:00:15.000 [INFO] connected",
+		"2026-10-15 08:00:20.000 [WARN] heartbeats delayed",
+		"2026-10-15 08:00:22.000 [ERROR] heartbeat timeout: peer 192.168.1.10 is dead",
+	}, "\n")
+	_ = os.WriteFile(filepath.Join(osd2Dir, "osd.2.log"), []byte(logContent), 0644)
+
+	index, err := BuildArchiveNodeIndex(tempDir)
+	if err != nil {
+		t.Fatalf("BuildArchiveNodeIndex failed: %v", err)
+	}
+
+	var callCount int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		count := atomic.AddInt32(&callCount, 1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+
+		var reply string
+		if count == 1 {
+			// 第一轮：触发工具下钻
+			reply = `Thought: 本地日志发现心跳中断，需要下钻核验 osd.2 是否记录到相同故障。
+Action: QueryPeerLog
+Action Input: {"target": "osd.2", "timestamp": "2026-10-15 08:00:20", "keyword": "heartbeat"}`
+		} else {
+			// 第二轮：汇总证据给出最终报告
+			reply = `Thought: 对端证据确凿，两端均在 08:00:22 判定对端超时。
+Final Answer:
+### 最终深度根因分析
+经自主跨节点排查，主节点因网络分区失联，对端节点记录到心跳超时 [出处: osd.2.log#L4]。`
+		}
+
+		payload := map[string]interface{}{
+			"choices": []map[string]interface{}{
+				{"delta": map[string]string{"content": reply}},
+			},
+		}
+		data, _ := json.Marshal(payload)
+		_, _ = w.Write([]byte("data: " + string(data) + "\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer ts.Close()
+
+	client := NewClient(model.AIConfig{
+		Enabled:    true,
+		Provider:   "ollama",
+		BaseURL:    ts.URL,
+		Model:      "test-model",
+		TimeoutSec: 10,
+	})
+
+	runner := NewAgentReActRunner(AgentReActConfig{
+		ArchivePath: tempDir,
+		Index:       index,
+		MaxHops:     2,
+		TimeoutSec:  10,
+	}, client)
+
+	var thoughtEvents []string
+	var actionEvents []string
+	var observationEvents []string
+	var finalChunks []string
+
+	cbs := SingleFileAICallbacks{
+		OnAgentThought: func(thought string, hop int) error {
+			thoughtEvents = append(thoughtEvents, thought)
+			return nil
+		},
+		OnAgentAction: func(action, input string, hop int) error {
+			actionEvents = append(actionEvents, action)
+			return nil
+		},
+		OnAgentObservation: func(observation string, hop int) error {
+			observationEvents = append(observationEvents, observation)
+			return nil
+		},
+		OnChunk: func(chunk string) error {
+			finalChunks = append(finalChunks, chunk)
+			return nil
+		},
+	}
+
+	res, err := runner.Execute(context.Background(), "请分析网络断连故障", "系统提示词", cbs)
+	if err != nil {
+		t.Fatalf("runner.Execute failed: %v", err)
+	}
+
+	if res.TotalHops != 1 {
+		t.Errorf("expected 1 hop, got %d", res.TotalHops)
+	}
+	if len(res.Traces) != 1 {
+		t.Fatalf("expected 1 trace, got %d", len(res.Traces))
+	}
+	if res.Traces[0].ToolName != "QueryPeerLog" {
+		t.Errorf("trace tool_name mismatch: %s", res.Traces[0].ToolName)
+	}
+	if len(res.PeerEvidences) != 2 {
+		t.Errorf("expected 2 peer evidences, got %d", len(res.PeerEvidences))
+	}
+
+	if len(thoughtEvents) == 0 {
+		t.Errorf("expected thought events to be called")
+	}
+	if len(actionEvents) == 0 {
+		t.Errorf("expected action events to be called")
+	}
+	if len(observationEvents) == 0 {
+		t.Errorf("expected observation events to be called")
+	}
+	if len(finalChunks) == 0 {
+		t.Errorf("expected final report chunk to be streamed")
+	}
+	if !strings.Contains(res.FinalMarkdown, "最终深度根因分析") {
+		t.Errorf("final markdown unexpected: %s", res.FinalMarkdown)
+	}
+}
+
+func TestAgentReActRunner_CyclePrevention(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "test_cycle_*")
+	if err != nil {
+		t.Fatalf("failed to create temp dir: %v", err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	osd2Dir := filepath.Join(tempDir, "osd.2")
+	_ = os.MkdirAll(osd2Dir, 0755)
+	_ = os.WriteFile(filepath.Join(osd2Dir, "osd.2.log"), []byte("2026-10-15 08:00:00 [INFO] test\n"), 0644)
+
+	index, _ := BuildArchiveNodeIndex(tempDir)
+
+	var callCount int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		count := atomic.AddInt32(&callCount, 1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+
+		var reply string
+		if count == 1 {
+			// 第一次调用 osd.2
+			reply = `Action: QueryPeerLog
+Action Input: {"target": "osd.2", "timestamp": "2026-10-15 08:00:00"}`
+		} else if count == 2 {
+			// 第二次重复调用同一目标 osd.2
+			reply = `Thought: 再查一次 osd.2
+Action: QueryPeerLog
+Action Input: {"target": "osd.2", "timestamp": "2026-10-15 08:00:00"}`
+		} else {
+			reply = `Final Answer: 已识别环路并结束分析。`
+		}
+
+		payload := map[string]interface{}{
+			"choices": []map[string]interface{}{
+				{"delta": map[string]string{"content": reply}},
+			},
+		}
+		data, _ := json.Marshal(payload)
+		_, _ = w.Write([]byte("data: " + string(data) + "\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer ts.Close()
+
+	client := NewClient(model.AIConfig{
+		Enabled:    true,
+		Provider:   "ollama",
+		BaseURL:    ts.URL,
+		Model:      "test-model",
+		TimeoutSec: 10,
+	})
+
+	runner := NewAgentReActRunner(AgentReActConfig{
+		ArchivePath: tempDir,
+		Index:       index,
+		MaxHops:     2,
+		TimeoutSec:  10,
+	}, client)
+
+	res, err := runner.Execute(context.Background(), "问题", "系统", SingleFileAICallbacks{})
+	if err != nil {
+		t.Fatalf("runner failed: %v", err)
+	}
+
+	// 环路重复调用不增加下钻 Hop
+	if res.TotalHops != 1 {
+		t.Errorf("expected 1 hop due to cycle prevention, got %d", res.TotalHops)
+	}
+	if len(res.Traces) != 2 {
+		t.Fatalf("expected 2 traces, got %d", len(res.Traces))
+	}
+	if !strings.Contains(res.Traces[1].Observation, "避免重复下钻") {
+		t.Errorf("expected cycle prevention observation, got: %s", res.Traces[1].Observation)
+	}
+}

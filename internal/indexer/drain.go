@@ -386,7 +386,7 @@ func (d *DrainMiner) AddLogWithLine(raw string, file string, lineNo int64) {
 }
 
 // AddLogWithLineSpan 向聚类器投递一条日志，并携带物理起止行号 (全面支持多行堆栈折叠)
-func (d *DrainMiner) AddLogWithLineSpan(raw string, file string, startLine, endLine int64) {
+func (d *DrainMiner) AddLogWithLineSpan(raw string, file string, startLine, endLine int64) *Cluster {
 	d.mu.Lock()
 	rules := d.compiledCustomRules
 	d.mu.Unlock()
@@ -398,7 +398,7 @@ func (d *DrainMiner) AddLogWithLineSpan(raw string, file string, startLine, endL
 		cleaned, level, ts = PreprocessLog(raw)
 	}
 	if cleaned == "" {
-		return
+		return nil
 	}
 
 	// 检查是否受日志级别过滤约束 (如设置了仅允许 WARN, ERROR, FATAL 等)
@@ -418,7 +418,7 @@ func (d *DrainMiner) AddLogWithLineSpan(raw string, file string, startLine, endL
 		}
 		if !match {
 			d.mu.Unlock()
-			return
+			return nil
 		}
 	}
 	d.mu.Unlock()
@@ -426,7 +426,7 @@ func (d *DrainMiner) AddLogWithLineSpan(raw string, file string, startLine, endL
 	// 按空白切分 Token
 	rawTokens := strings.Fields(cleaned)
 	if len(rawTokens) == 0 {
-		return
+		return nil
 	}
 
 	d.mu.Lock()
@@ -458,10 +458,11 @@ func (d *DrainMiner) AddLogWithLineSpan(raw string, file string, startLine, endL
 				cluster.Tokens[i] = "<*>"
 			}
 		}
+		return cluster
 	} else {
 		// 创建新簇
 		if len(d.clusters) >= d.maxClusters {
-			return
+			return nil
 		}
 		clusterID := fmt.Sprintf("tpl_%x", md5.Sum([]byte(strings.Join(rawTokens, " "))))[:10]
 		newCluster := &Cluster{
@@ -482,6 +483,7 @@ func (d *DrainMiner) AddLogWithLineSpan(raw string, file string, startLine, endL
 		}
 		d.clusters = append(d.clusters, newCluster)
 		d.treeAdd(d.root, newCluster)
+		return newCluster
 	}
 }
 

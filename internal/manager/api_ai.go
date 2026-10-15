@@ -405,10 +405,35 @@ func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request
 	}
 	tailLines, _ := strconv.Atoi(tailLinesStr)
 
+	forceRefreshStr := strings.TrimSpace(r.URL.Query().Get("force_refresh"))
+	if forceRefreshStr == "" && r.Method == http.MethodPost {
+		forceRefreshStr = strings.TrimSpace(r.FormValue("force_refresh"))
+	}
+	bypassCache := forceRefreshStr == "true" || forceRefreshStr == "1"
+
+	enableAgentHopsStr := strings.TrimSpace(r.URL.Query().Get("enable_agent_hops"))
+	if enableAgentHopsStr == "" && r.Method == http.MethodPost {
+		enableAgentHopsStr = strings.TrimSpace(r.FormValue("enable_agent_hops"))
+	}
+	enableAgentHops := enableAgentHopsStr == "true" || enableAgentHopsStr == "1"
+
+	maxHopsStr := strings.TrimSpace(r.URL.Query().Get("max_hops"))
+	if maxHopsStr == "" && r.Method == http.MethodPost {
+		maxHopsStr = strings.TrimSpace(r.FormValue("max_hops"))
+	}
+	maxHops, _ := strconv.Atoi(maxHopsStr)
+	if maxHops <= 0 {
+		maxHops = 2
+	}
+
 	options := model.SingleFileAIScanOptions{
-		StartTime: startTime,
-		EndTime:   endTime,
-		TailLines: tailLines,
+		ArchiveID:       archiveID,
+		StartTime:       startTime,
+		EndTime:         endTime,
+		TailLines:       tailLines,
+		BypassCache:     bypassCache,
+		EnableAgentHops: enableAgentHops,
+		MaxHops:         maxHops,
 	}
 
 	archive, err := s.store.GetArchive(archiveID)
@@ -476,7 +501,42 @@ func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request
 			"base_url":    info.BaseURL,
 			"prompt":      info.Prompt,
 			"start_time":  time.Now().Format("15:04:05.000"),
+			"from_cache":  info.FromCache,
 		})
+	}
+
+	onAgentThought := func(thought string, hop int) error {
+		thoughtMsg, _ := json.Marshal(map[string]interface{}{
+			"type":    "agent_thought",
+			"thought": thought,
+			"hop":     hop,
+		})
+		fmt.Fprintf(w, "data: %s\n\n", thoughtMsg)
+		flusher.Flush()
+		return nil
+	}
+
+	onAgentAction := func(action, input string, hop int) error {
+		actionMsg, _ := json.Marshal(map[string]interface{}{
+			"type":   "agent_action",
+			"action": action,
+			"input":  input,
+			"hop":    hop,
+		})
+		fmt.Fprintf(w, "data: %s\n\n", actionMsg)
+		flusher.Flush()
+		return nil
+	}
+
+	onAgentObservation := func(observation string, hop int) error {
+		obsMsg, _ := json.Marshal(map[string]interface{}{
+			"type":        "agent_observation",
+			"observation": observation,
+			"hop":         hop,
+		})
+		fmt.Fprintf(w, "data: %s\n\n", obsMsg)
+		flusher.Flush()
+		return nil
 	}
 
 	onChunk := func(chunk string) error {
@@ -494,10 +554,13 @@ func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request
 		targetLevels,
 		options,
 		ai.SingleFileAICallbacks{
-			OnStats:    onStats,
-			OnEvents:   onEvents,
-			OnLLMStart: onLLMStart,
-			OnChunk:    onChunk,
+			OnStats:            onStats,
+			OnEvents:           onEvents,
+			OnLLMStart:         onLLMStart,
+			OnChunk:            onChunk,
+			OnAgentThought:     onAgentThought,
+			OnAgentAction:      onAgentAction,
+			OnAgentObservation: onAgentObservation,
 		},
 	)
 
@@ -518,6 +581,12 @@ func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request
 		donePayload["prompt"] = result.Prompt
 		donePayload["final_content"] = result.FinalContent
 		donePayload["events"] = result.Events
+		donePayload["from_cache"] = result.FromCache
+		donePayload["rule_outdated"] = result.RuleOutdated
+		donePayload["rule_version"] = result.RuleVersion
+		donePayload["citation_report"] = result.CitationReport
+		donePayload["agent_traces"] = result.AgentTraces
+		donePayload["peer_evidences"] = result.PeerEvidences
 	}
 	_ = streamer.WriteData(donePayload)
 }

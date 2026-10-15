@@ -4,13 +4,19 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"encoding/binary"
 	"fmt"
+	"hash/crc32"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"dist-log-analyzer/internal/model"
+
+	"github.com/klauspost/compress/zstd"
+	"github.com/pierrec/lz4/v4"
+	"github.com/ulikunitz/xz"
 )
 
 func createSampleTarGz(tb testing.TB, archivePath string, fileCount, linesPerFile int) int64 {
@@ -1615,6 +1621,700 @@ func TestExtractArchiveCustomPrefixes_VariousFileFormats(t *testing.T) {
 		})
 	}
 }
+
+// createSampleRar4 creates a valid uncompressed RAR 4 archive on disk with the given file and line count
+func createSampleRar4(tb testing.TB, archivePath, innerFileName string, lines int) int64 {
+	tb.Helper()
+	var contentBuilder strings.Builder
+	for i := 1; i <= lines; i++ {
+		contentBuilder.WriteString(fmt.Sprintf("2026-10-15 12:00:%02d [INFO] item=%d status=OK\n", i%60, i))
+	}
+	content := []byte(contentBuilder.String())
+
+	buf := new(bytes.Buffer)
+	// 1. Marker block
+	buf.Write([]byte{0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x00})
+
+	// 2. Main Archive Header (blockArc = 0x73)
+	mainBody := new(bytes.Buffer)
+	mainBody.WriteByte(0x73)
+	binary.Write(mainBody, binary.LittleEndian, uint16(0x0000))     // Flags
+	binary.Write(mainBody, binary.LittleEndian, uint16(7+2+4))      // HeadSize = 13 bytes
+	binary.Write(mainBody, binary.LittleEndian, uint16(0x0000))     // Reserved1
+	binary.Write(mainBody, binary.LittleEndian, uint32(0x00000000)) // Reserved2
+	mainCRC := uint16(crc32.ChecksumIEEE(mainBody.Bytes()))
+	binary.Write(buf, binary.LittleEndian, mainCRC)
+	buf.Write(mainBody.Bytes())
+
+	// 3. File Header (blockFile = 0x74)
+	fileBody := new(bytes.Buffer)
+	fileBody.WriteByte(0x74)
+	binary.Write(fileBody, binary.LittleEndian, uint16(0x8000)) // Flags: blockHasData
+	headSize := uint16(7 + 4 + 4 + 1 + 4 + 4 + 1 + 1 + 2 + 4 + len(innerFileName))
+	binary.Write(fileBody, binary.LittleEndian, headSize)
+	binary.Write(fileBody, binary.LittleEndian, uint32(len(content))) // PackSize
+	binary.Write(fileBody, binary.LittleEndian, uint32(len(content))) // UnpSize
+	fileBody.WriteByte(3)                                             // HostOS = Unix
+	fileCRC := crc32.ChecksumIEEE(content)
+	binary.Write(fileBody, binary.LittleEndian, fileCRC)
+	binary.Write(fileBody, binary.LittleEndian, uint32(0x50000000)) // FileTime
+	fileBody.WriteByte(0x14)                                        // UnpVer = 20 (2.0)
+	fileBody.WriteByte(0x30)                                        // Method = 0x30 ('0' stored)
+	binary.Write(fileBody, binary.LittleEndian, uint16(len(innerFileName)))
+	binary.Write(fileBody, binary.LittleEndian, uint32(0x81a40000)) // Attributes: regular file 0644
+	fileBody.WriteString(innerFileName)
+
+	fileHeadCRC := uint16(crc32.ChecksumIEEE(fileBody.Bytes()))
+	binary.Write(buf, binary.LittleEndian, fileHeadCRC)
+	buf.Write(fileBody.Bytes())
+
+	// 4. File Data
+	buf.Write(content)
+
+	// 5. End Archive Header (blockEnd = 0x7b)
+	endBody := new(bytes.Buffer)
+	endBody.WriteByte(0x7b)
+	binary.Write(endBody, binary.LittleEndian, uint16(0x4000)) // Flags
+	binary.Write(endBody, binary.LittleEndian, uint16(7))      // HeadSize
+	endCRC := uint16(crc32.ChecksumIEEE(endBody.Bytes()))
+	binary.Write(buf, binary.LittleEndian, endCRC)
+	buf.Write(endBody.Bytes())
+
+	if err := os.WriteFile(archivePath, buf.Bytes(), 0644); err != nil {
+		tb.Fatalf("写入测试 RAR 归档失败: %v", err)
+	}
+	return int64(lines)
+}
+
+func TestDetectArchiveTypeByMagic(t *testing.T) {
+	tempDir := t.TempDir()
+
+	tests := []struct {
+		name     string
+		header   []byte
+		expected archiveType
+	}{
+		{
+			name:     "RAR 4.x Magic",
+			header:   []byte{0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x00, 0x01, 0x02},
+			expected: archRar,
+		},
+		{
+			name:     "RAR 5.x Magic",
+			header:   []byte{0x52, 0x61, 0x72, 0x21, 0x1A, 0x07, 0x01, 0x00, 0x00},
+			expected: archRar,
+		},
+		{
+			name:     "7z Magic",
+			header:   []byte{0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C, 0x00},
+			expected: arch7z,
+		},
+		{
+			name:     "ZIP Magic",
+			header:   []byte{0x50, 0x4B, 0x03, 0x04, 0x0A, 0x00},
+			expected: archZip,
+		},
+		{
+			name:     "XZ Magic",
+			header:   []byte{0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00, 0x00},
+			expected: archSingleXz,
+		},
+		{
+			name:     "Zstd Magic",
+			header:   []byte{0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x00},
+			expected: archSingleZst,
+		},
+		{
+			name:     "LZ4 Magic",
+			header:   []byte{0x04, 0x22, 0x4D, 0x18, 0x00, 0x00},
+			expected: archSingleLz4,
+		},
+		{
+			name:     "GZIP Magic",
+			header:   []byte{0x1F, 0x8B, 0x08, 0x00},
+			expected: archSingleGz,
+		},
+		{
+			name:     "BZIP2 Magic",
+			header:   []byte{0x42, 0x5A, 0x68, 0x39},
+			expected: archSingleBz2,
+		},
+		{
+			name: "POSIX_TAR_ustar_Magic",
+			header: func() []byte {
+				buf := make([]byte, 512)
+				copy(buf[257:], []byte("ustar\x00"))
+				return buf
+			}(),
+			expected: archTar,
+		},
+		{
+			name:     "Plain_Text_Log_File",
+			header:   []byte("2026-10-15 10:00:00 [INFO] log line\n"),
+			expected: archNone,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			filePath := filepath.Join(tempDir, "magic_test_"+tt.name+".dat")
+			if err := os.WriteFile(filePath, tt.header, 0644); err != nil {
+				t.Fatal(err)
+			}
+			got := detectArchiveTypeByMagic(filePath)
+			if got != tt.expected {
+				t.Errorf("[%s] detectArchiveTypeByMagic got %v, expected %v", tt.name, got, tt.expected)
+			}
+		})
+	}
+}
+
+func TestGetArchiveType_AllFormats(t *testing.T) {
+	tempDir := t.TempDir()
+
+	testCases := []struct {
+		filename string
+		expected archiveType
+		baseName string
+	}{
+		{"cluster.tar.gz", archTarGz, "cluster"},
+		{"cluster.tgz", archTarGz, "cluster"},
+		{"cluster.tar.bz2", archTarBz2, "cluster"},
+		{"cluster.tbz2", archTarBz2, "cluster"},
+		{"cluster.tar.xz", archTarXz, "cluster"},
+		{"cluster.txz", archTarXz, "cluster"},
+		{"cluster.tar.zst", archTarZst, "cluster"},
+		{"cluster.tzst", archTarZst, "cluster"},
+		{"cluster.tar.lz4", archTarLz4, "cluster"},
+		{"cluster.tlz4", archTarLz4, "cluster"},
+		{"cluster.tar", archTar, "cluster"},
+		{"cluster.zip", archZip, "cluster"},
+		{"cluster.7z", arch7z, "cluster"},
+		{"cluster.rar", archRar, "cluster"},
+		{"syslog.gz", archSingleGz, "syslog"},
+		{"syslog.bz2", archSingleBz2, "syslog"},
+		{"syslog.xz", archSingleXz, "syslog"},
+		{"syslog.zst", archSingleZst, "syslog"},
+		{"syslog.lz4", archSingleLz4, "syslog"},
+	}
+
+	for _, tc := range testCases {
+		filePath := filepath.Join(tempDir, tc.filename)
+		_ = os.WriteFile(filePath, []byte("dummy"), 0644)
+		if got := getArchiveType(filePath); got != tc.expected {
+			t.Errorf("getArchiveType(%s) = %v, expected %v", tc.filename, got, tc.expected)
+		}
+		if base := getCleanArchiveBase(tc.filename, tc.expected); base != tc.baseName {
+			t.Errorf("getCleanArchiveBase(%s) = %s, expected %s", tc.filename, base, tc.baseName)
+		}
+	}
+}
+
+func createSampleTar(tb testing.TB, archivePath, innerFileName string, lines int) int64 {
+	tb.Helper()
+	outFile, err := os.Create(archivePath)
+	if err != nil {
+		tb.Fatalf("创建 tar 失败: %v", err)
+	}
+	defer outFile.Close()
+
+	tw := tar.NewWriter(outFile)
+	defer tw.Close()
+
+	var contentBuilder strings.Builder
+	for i := 1; i <= lines; i++ {
+		contentBuilder.WriteString(fmt.Sprintf("2026-10-15 14:00:%02d [INFO] line=%d status=OK\n", i%60, i))
+	}
+	content := []byte(contentBuilder.String())
+	hdr := &tar.Header{
+		Name: innerFileName,
+		Mode: 0644,
+		Size: int64(len(content)),
+	}
+	if err := tw.WriteHeader(hdr); err != nil {
+		tb.Fatalf("写入 tar 头失败: %v", err)
+	}
+	if _, err := tw.Write(content); err != nil {
+		tb.Fatalf("写入 tar 内容失败: %v", err)
+	}
+	return int64(lines)
+}
+
+func createSampleTarXz(tb testing.TB, archivePath, innerFileName string, lines int) int64 {
+	tb.Helper()
+	outFile, err := os.Create(archivePath)
+	if err != nil {
+		tb.Fatalf("创建 tar.xz 失败: %v", err)
+	}
+	defer outFile.Close()
+
+	xw, err := xz.NewWriter(outFile)
+	if err != nil {
+		tb.Fatalf("创建 xz writer 失败: %v", err)
+	}
+	defer xw.Close()
+
+	tw := tar.NewWriter(xw)
+	defer tw.Close()
+
+	var contentBuilder strings.Builder
+	for i := 1; i <= lines; i++ {
+		contentBuilder.WriteString(fmt.Sprintf("2026-10-15 14:00:%02d [INFO] line=%d status=OK\n", i%60, i))
+	}
+	content := []byte(contentBuilder.String())
+	hdr := &tar.Header{
+		Name: innerFileName,
+		Mode: 0644,
+		Size: int64(len(content)),
+	}
+	if err := tw.WriteHeader(hdr); err != nil {
+		tb.Fatalf("写入 tar 头失败: %v", err)
+	}
+	if _, err := tw.Write(content); err != nil {
+		tb.Fatalf("写入 tar 内容失败: %v", err)
+	}
+	return int64(lines)
+}
+
+func createSampleSingleXz(tb testing.TB, filePath string, lines int) int64 {
+	tb.Helper()
+	outFile, err := os.Create(filePath)
+	if err != nil {
+		tb.Fatalf("创建 xz 失败: %v", err)
+	}
+	defer outFile.Close()
+
+	xw, err := xz.NewWriter(outFile)
+	if err != nil {
+		tb.Fatalf("创建 xz writer 失败: %v", err)
+	}
+	defer xw.Close()
+
+	var contentBuilder strings.Builder
+	for i := 1; i <= lines; i++ {
+		contentBuilder.WriteString(fmt.Sprintf("2026-10-15 14:00:%02d [INFO] line=%d status=OK\n", i%60, i))
+	}
+	if _, err := xw.Write([]byte(contentBuilder.String())); err != nil {
+		tb.Fatalf("写入 xz 内容失败: %v", err)
+	}
+	return int64(lines)
+}
+
+func createSampleTarZst(tb testing.TB, archivePath, innerFileName string, lines int) int64 {
+	tb.Helper()
+	outFile, err := os.Create(archivePath)
+	if err != nil {
+		tb.Fatalf("创建 tar.zst 失败: %v", err)
+	}
+	defer outFile.Close()
+
+	zw, err := zstd.NewWriter(outFile)
+	if err != nil {
+		tb.Fatalf("创建 zstd writer 失败: %v", err)
+	}
+	defer zw.Close()
+
+	tw := tar.NewWriter(zw)
+	defer tw.Close()
+
+	var contentBuilder strings.Builder
+	for i := 1; i <= lines; i++ {
+		contentBuilder.WriteString(fmt.Sprintf("2026-10-15 14:00:%02d [INFO] line=%d status=OK\n", i%60, i))
+	}
+	content := []byte(contentBuilder.String())
+	hdr := &tar.Header{
+		Name: innerFileName,
+		Mode: 0644,
+		Size: int64(len(content)),
+	}
+	if err := tw.WriteHeader(hdr); err != nil {
+		tb.Fatalf("写入 tar 头失败: %v", err)
+	}
+	if _, err := tw.Write(content); err != nil {
+		tb.Fatalf("写入 tar 内容失败: %v", err)
+	}
+	return int64(lines)
+}
+
+func createSampleSingleZst(tb testing.TB, filePath string, lines int) int64 {
+	tb.Helper()
+	outFile, err := os.Create(filePath)
+	if err != nil {
+		tb.Fatalf("创建 zst 失败: %v", err)
+	}
+	defer outFile.Close()
+
+	zw, err := zstd.NewWriter(outFile)
+	if err != nil {
+		tb.Fatalf("创建 zstd writer 失败: %v", err)
+	}
+	defer zw.Close()
+
+	var contentBuilder strings.Builder
+	for i := 1; i <= lines; i++ {
+		contentBuilder.WriteString(fmt.Sprintf("2026-10-15 14:00:%02d [INFO] line=%d status=OK\n", i%60, i))
+	}
+	if _, err := zw.Write([]byte(contentBuilder.String())); err != nil {
+		tb.Fatalf("写入 zst 内容失败: %v", err)
+	}
+	return int64(lines)
+}
+
+func createSampleTarLz4(tb testing.TB, archivePath, innerFileName string, lines int) int64 {
+	tb.Helper()
+	outFile, err := os.Create(archivePath)
+	if err != nil {
+		tb.Fatalf("创建 tar.lz4 失败: %v", err)
+	}
+	defer outFile.Close()
+
+	lw := lz4.NewWriter(outFile)
+	defer lw.Close()
+
+	tw := tar.NewWriter(lw)
+	defer tw.Close()
+
+	var contentBuilder strings.Builder
+	for i := 1; i <= lines; i++ {
+		contentBuilder.WriteString(fmt.Sprintf("2026-10-15 14:00:%02d [INFO] line=%d status=OK\n", i%60, i))
+	}
+	content := []byte(contentBuilder.String())
+	hdr := &tar.Header{
+		Name: innerFileName,
+		Mode: 0644,
+		Size: int64(len(content)),
+	}
+	if err := tw.WriteHeader(hdr); err != nil {
+		tb.Fatalf("写入 tar 头失败: %v", err)
+	}
+	if _, err := tw.Write(content); err != nil {
+		tb.Fatalf("写入 tar 内容失败: %v", err)
+	}
+	return int64(lines)
+}
+
+func createSampleSingleLz4(tb testing.TB, filePath string, lines int) int64 {
+	tb.Helper()
+	outFile, err := os.Create(filePath)
+	if err != nil {
+		tb.Fatalf("创建 lz4 失败: %v", err)
+	}
+	defer outFile.Close()
+
+	lw := lz4.NewWriter(outFile)
+	defer lw.Close()
+
+	var contentBuilder strings.Builder
+	for i := 1; i <= lines; i++ {
+		contentBuilder.WriteString(fmt.Sprintf("2026-10-15 14:00:%02d [INFO] line=%d status=OK\n", i%60, i))
+	}
+	if _, err := lw.Write([]byte(contentBuilder.String())); err != nil {
+		tb.Fatalf("写入 lz4 内容失败: %v", err)
+	}
+	return int64(lines)
+}
+
+func createSampleSingleGz(tb testing.TB, filePath string, lines int) int64 {
+	tb.Helper()
+	outFile, err := os.Create(filePath)
+	if err != nil {
+		tb.Fatalf("创建 gz 失败: %v", err)
+	}
+	defer outFile.Close()
+
+	gw := gzip.NewWriter(outFile)
+	defer gw.Close()
+
+	var contentBuilder strings.Builder
+	for i := 1; i <= lines; i++ {
+		contentBuilder.WriteString(fmt.Sprintf("2026-10-15 14:00:%02d [INFO] line=%d status=OK\n", i%60, i))
+	}
+	if _, err := gw.Write([]byte(contentBuilder.String())); err != nil {
+		tb.Fatalf("写入 gz 内容失败: %v", err)
+	}
+	return int64(lines)
+}
+
+func TestExtractArchive_Rar(t *testing.T) {
+	tempDir := t.TempDir()
+	archivePath := filepath.Join(tempDir, "cluster_dump.rar")
+	targetDir := filepath.Join(tempDir, "extracted")
+
+	expectedLines := createSampleRar4(t, archivePath, "node1_osd.log", 150)
+
+	fileList, totalLines, err := ExtractArchive(archivePath, targetDir)
+	if err != nil {
+		t.Fatalf("ExtractArchive(.rar) 失败: %v", err)
+	}
+
+	if totalLines != expectedLines {
+		t.Errorf("预期总行数 %d，实际得到: %d", expectedLines, totalLines)
+	}
+
+	var foundFile bool
+	for _, f := range fileList {
+		if strings.HasSuffix(f.RelativePath, "node1_osd.log") {
+			foundFile = true
+			if f.LineCount != expectedLines {
+				t.Errorf("文件 node1_osd.log 行数统计异常: 预期 %d, 实际 %d", expectedLines, f.LineCount)
+			}
+		}
+	}
+	if !foundFile {
+		t.Errorf("解压产物中未找到 node1_osd.log, 实际文件列表: %+v", fileList)
+	}
+
+	extractedPath := filepath.Join(targetDir, "node1_osd.log")
+	data, err := os.ReadFile(extractedPath)
+	if err != nil {
+		t.Fatalf("读取解压后文件失败: %v", err)
+	}
+	if !strings.Contains(string(data), "[INFO] item=1 status=OK") {
+		t.Errorf("解压后文件内容不匹配: %s", string(data[:100]))
+	}
+}
+
+func TestExtractArchive_Rar_MagicFallback(t *testing.T) {
+	tempDir := t.TempDir()
+	archivePath := filepath.Join(tempDir, "cluster_backup.log")
+	targetDir := filepath.Join(tempDir, "extracted")
+
+	expectedLines := createSampleRar4(t, archivePath, "inner_service.log", 80)
+
+	fileList, totalLines, err := ExtractArchive(archivePath, targetDir)
+	if err != nil {
+		t.Fatalf("ExtractArchive(cluster_backup.log with RAR magic) 失败: %v", err)
+	}
+
+	if totalLines != expectedLines {
+		t.Errorf("基于魔数兜底解压预期总行数 %d，实际得到: %d", expectedLines, totalLines)
+	}
+
+	extractedPath := filepath.Join(targetDir, "inner_service.log")
+	if _, err := os.Stat(extractedPath); os.IsNotExist(err) {
+		t.Fatalf("解压目录下未生成 inner_service.log, 说明魔数兜底解压未能正常生效！实际产物: %+v", fileList)
+	}
+}
+
+func TestExtractArchive_XZ(t *testing.T) {
+	tempDir := t.TempDir()
+
+	// 1. .tar.xz
+	tarXzPath := filepath.Join(tempDir, "sosreport_ceph.tar.xz")
+	extractDir1 := filepath.Join(tempDir, "extracted_tarxz")
+	expLines1 := createSampleTarXz(t, tarXzPath, "var/log/ceph/ceph.log", 120)
+
+	files1, lines1, err := ExtractArchive(tarXzPath, extractDir1)
+	if err != nil {
+		t.Fatalf("ExtractArchive(.tar.xz) 失败: %v", err)
+	}
+	if lines1 != expLines1 {
+		t.Errorf("tar.xz 总行数预期 %d, 实际: %d", expLines1, lines1)
+	}
+	if len(files1) == 0 {
+		t.Errorf("tar.xz 未解压出任何文件")
+	}
+
+	// 2. single .xz
+	singleXzPath := filepath.Join(tempDir, "messages.xz")
+	extractDir2 := filepath.Join(tempDir, "extracted_xz")
+	expLines2 := createSampleSingleXz(t, singleXzPath, 90)
+
+	files2, lines2, err := ExtractArchive(singleXzPath, extractDir2)
+	if err != nil {
+		t.Fatalf("ExtractArchive(.xz) 失败: %v", err)
+	}
+	if lines2 != expLines2 {
+		t.Errorf("single xz 总行数预期 %d, 实际: %d", expLines2, lines2)
+	}
+	if len(files2) == 0 {
+		t.Errorf("single xz 未解压出任何文件")
+	}
+}
+
+func TestExtractArchive_Zstandard(t *testing.T) {
+	tempDir := t.TempDir()
+
+	// 1. .tar.zst
+	tarZstPath := filepath.Join(tempDir, "k8s_audit.tar.zst")
+	extractDir1 := filepath.Join(tempDir, "extracted_tarzst")
+	expLines1 := createSampleTarZst(t, tarZstPath, "audit/audit.log", 110)
+
+	files1, lines1, err := ExtractArchive(tarZstPath, extractDir1)
+	if err != nil {
+		t.Fatalf("ExtractArchive(.tar.zst) 失败: %v", err)
+	}
+	if lines1 != expLines1 {
+		t.Errorf("tar.zst 总行数预期 %d, 实际: %d", expLines1, lines1)
+	}
+	if len(files1) == 0 {
+		t.Errorf("tar.zst 未解压出任何文件")
+	}
+
+	// 2. single .zst
+	singleZstPath := filepath.Join(tempDir, "journal.zst")
+	extractDir2 := filepath.Join(tempDir, "extracted_zst")
+	expLines2 := createSampleSingleZst(t, singleZstPath, 75)
+
+	files2, lines2, err := ExtractArchive(singleZstPath, extractDir2)
+	if err != nil {
+		t.Fatalf("ExtractArchive(.zst) 失败: %v", err)
+	}
+	if lines2 != expLines2 {
+		t.Errorf("single zst 总行数预期 %d, 实际: %d", expLines2, lines2)
+	}
+	if len(files2) == 0 {
+		t.Errorf("single zst 未解压出任何文件")
+	}
+}
+
+func TestExtractArchive_LZ4(t *testing.T) {
+	tempDir := t.TempDir()
+
+	// 1. .tar.lz4
+	tarLz4Path := filepath.Join(tempDir, "kafka_broker.tar.lz4")
+	extractDir1 := filepath.Join(tempDir, "extracted_tarlz4")
+	expLines1 := createSampleTarLz4(t, tarLz4Path, "broker.log", 65)
+
+	files1, lines1, err := ExtractArchive(tarLz4Path, extractDir1)
+	if err != nil {
+		t.Fatalf("ExtractArchive(.tar.lz4) 失败: %v", err)
+	}
+	if lines1 != expLines1 {
+		t.Errorf("tar.lz4 总行数预期 %d, 实际: %d", expLines1, lines1)
+	}
+	if len(files1) == 0 {
+		t.Errorf("tar.lz4 未解压出任何文件")
+	}
+
+	// 2. single .lz4
+	singleLz4Path := filepath.Join(tempDir, "clickhouse.lz4")
+	extractDir2 := filepath.Join(tempDir, "extracted_lz4")
+	expLines2 := createSampleSingleLz4(t, singleLz4Path, 50)
+
+	files2, lines2, err := ExtractArchive(singleLz4Path, extractDir2)
+	if err != nil {
+		t.Fatalf("ExtractArchive(.lz4) 失败: %v", err)
+	}
+	if lines2 != expLines2 {
+		t.Errorf("single lz4 总行数预期 %d, 实际: %d", expLines2, lines2)
+	}
+	if len(files2) == 0 {
+		t.Errorf("single lz4 未解压出任何文件")
+	}
+}
+
+func TestExtractArchive_PlainTar_MagicFallback(t *testing.T) {
+	tempDir := t.TempDir()
+	// 用户上传了一个未经压缩的 tar 包，但文件被命名为 cluster_dump.dat (无 .tar 后缀)
+	tarPath := filepath.Join(tempDir, "cluster_dump.dat")
+	extractDir := filepath.Join(tempDir, "extracted")
+	expLines := createSampleTar(t, tarPath, "service_osd.log", 85)
+
+	files, lines, err := ExtractArchive(tarPath, extractDir)
+	if err != nil {
+		t.Fatalf("基于 ustar 魔数提取纯 tar 失败: %v", err)
+	}
+	if lines != expLines {
+		t.Errorf("纯 tar 解包总行数预期 %d, 实际: %d", expLines, lines)
+	}
+	if len(files) == 0 {
+		t.Errorf("未解压出任何文件")
+	}
+	if _, err := os.Stat(filepath.Join(extractDir, "service_osd.log")); os.IsNotExist(err) {
+		t.Errorf("目标文件 service_osd.log 未生成")
+	}
+}
+
+func TestExtractArchive_StreamSniffing_NoExtension(t *testing.T) {
+	tempDir := t.TempDir()
+
+	// 1. Zstandard 压缩的 Tar 归档，但无任何扩展名 (文件名为 "zst_tar_no_ext")
+	zstTarPath := filepath.Join(tempDir, "zst_tar_no_ext")
+	extractDir1 := filepath.Join(tempDir, "extracted_zst_tar")
+	expLines1 := createSampleTarZst(t, zstTarPath, "daemon.log", 100)
+
+	files1, lines1, err := ExtractArchive(zstTarPath, extractDir1)
+	if err != nil {
+		t.Fatalf("流嗅探解包无后缀 zstd tar 归档失败: %v", err)
+	}
+	if lines1 != expLines1 {
+		t.Errorf("无后缀 zstd tar 行数预期 %d, 实际: %d", expLines1, lines1)
+	}
+	if _, err := os.Stat(filepath.Join(extractDir1, "daemon.log")); os.IsNotExist(err) {
+		t.Errorf("嗅探解包产物 daemon.log 不存在！文件列表: %+v", files1)
+	}
+
+	// 2. GZIP 压缩的单个日志文件，被命名为 "plain_gz_no_ext.log" (扩展名为 .log，带 GZIP 魔数，但非 Tarball)
+	gzSinglePath := filepath.Join(tempDir, "plain_gz_no_ext.log")
+	extractDir2 := filepath.Join(tempDir, "extracted_gz_single")
+	expLines2 := createSampleSingleGz(t, gzSinglePath, 60)
+
+	files2, lines2, err := ExtractArchive(gzSinglePath, extractDir2)
+	if err != nil {
+		t.Fatalf("流嗅探提取伪装成 .log 的 gzip 单文件日志失败: %v", err)
+	}
+	if lines2 != expLines2 {
+		t.Errorf("单文件 gzip 伪装包行数预期 %d, 实际: %d", expLines2, lines2)
+	}
+	if len(files2) == 0 {
+		t.Errorf("未能生成单文件解压产物！实际: %+v", files2)
+	}
+}
+
+func TestExtractArchive_Nested_MixedFormats(t *testing.T) {
+	tempDir := t.TempDir()
+	outerPath := filepath.Join(tempDir, "outer_bundle.tar.gz")
+	extractDir := filepath.Join(tempDir, "extracted_nested")
+
+	// 构建内层子压缩包：
+	// 1. node1_logs.tar.xz (内含 node1.log)
+	// 2. node2_journal.zst (单个 zst 日志)
+	subDir := filepath.Join(tempDir, "sub_archives")
+	_ = os.MkdirAll(subDir, 0755)
+	innerTarXz := filepath.Join(subDir, "node1_logs.tar.xz")
+	lines1 := createSampleTarXz(t, innerTarXz, "node1.log", 50)
+	innerZst := filepath.Join(subDir, "node2_journal.zst")
+	lines2 := createSampleSingleZst(t, innerZst, 40)
+
+	// 打包外层 outer_bundle.tar.gz
+	outFile, err := os.Create(outerPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw := gzip.NewWriter(outFile)
+	tw := tar.NewWriter(gw)
+
+	for _, p := range []string{innerTarXz, innerZst} {
+		data, _ := os.ReadFile(p)
+		hdr := &tar.Header{
+			Name: filepath.Base(p),
+			Mode: 0644,
+			Size: int64(len(data)),
+		}
+		_ = tw.WriteHeader(hdr)
+		_, _ = tw.Write(data)
+	}
+	_ = tw.Close()
+	_ = gw.Close()
+	_ = outFile.Close()
+
+	// 执行全量解包与嵌套解包
+	files, totalLines, err := ExtractArchive(outerPath, extractDir)
+	if err != nil {
+		t.Fatalf("多层混合格式嵌套解包失败: %v", err)
+	}
+
+	expectedTotal := lines1 + lines2
+	if totalLines != expectedTotal {
+		t.Errorf("多层嵌套解压总行数预期 %d, 实际得到: %d", expectedTotal, totalLines)
+	}
+	if len(files) < 2 {
+		t.Errorf("预期解压出至少 2 个文件，实际文件列表: %+v", files)
+	}
+}
+
+
 
 
 
