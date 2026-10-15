@@ -458,3 +458,111 @@ func TestToolDistribution_Worker404AndSelfCheck(t *testing.T) {
 	}
 }
 
+// TestToolReupload_WithMultipartPUT_AndScriptValidation 验证 PUT 重新上传新脚本文件与语法预检功能
+func TestToolReupload_WithMultipartPUT_AndScriptValidation(t *testing.T) {
+	srv, s, cleanup := setupToolTestServer(t)
+	defer cleanup()
+
+	adminToken := "test_admin_token_reupload"
+	srv.sessions.Store(adminToken, "admin_reupload")
+	_ = s.SaveUser(&model.User{
+		ID:       "user_admin_reupload",
+		Username: "admin_reupload",
+		Role:     model.RoleAdmin,
+		Status:   "active",
+	})
+
+	// 1. 初始上传合法的 bash 脚本 v1
+	v1Payload := []byte("#!/bin/bash\necho 'v1 initial script'\n")
+	reqInit := createMultipartToolRequest(t, "/api/tools", adminToken, map[string]string{
+		"name":         "集群巡检审计工具",
+		"filename":     "audit-tool.sh",
+		"target_scope": "all",
+		"description":  "初版审计工具",
+		"version":      "v1.0.0",
+		"enabled":      "true",
+	}, "file", "audit-tool.sh", v1Payload)
+	wInit := httptest.NewRecorder()
+	srv.handleTools(wInit, reqInit)
+	if wInit.Code != http.StatusCreated && wInit.Code != http.StatusOK {
+		t.Fatalf("初始上传工具失败，状态码: %d, 响应: %s", wInit.Code, wInit.Body.String())
+	}
+
+	var tool model.ToolProgram
+	if err := json.Unmarshal(wInit.Body.Bytes(), &tool); err != nil {
+		t.Fatalf("解析初始工具失败: %v", err)
+	}
+	initialHash := tool.FileHash
+
+	// 2. 尝试使用 PUT multipart 重新上传包含语法错误的 Bash 脚本 (缺少 fi) -> 预期 400 Bad Request
+	brokenBash := []byte("#!/bin/bash\nif true; then\n  echo 'missing fi'\n")
+	reqBroken := createMultipartToolRequest(t, "/api/tools/"+tool.ID, adminToken, map[string]string{
+		"name":        "集群巡检审计工具 (更新报错尝试)",
+		"description": "试图上传语法错误的脚本",
+	}, "file", "audit-tool.sh", brokenBash)
+	reqBroken.Method = http.MethodPut
+	wBroken := httptest.NewRecorder()
+	srv.handleToolItem(wBroken, reqBroken)
+	if wBroken.Code != http.StatusBadRequest {
+		t.Fatalf("上传语法错误的 Bash 脚本预期返回 400 Bad Request，实际返回: %d (响应: %s)", wBroken.Code, wBroken.Body.String())
+	}
+	if !strings.Contains(wBroken.Body.String(), "SCRIPT_VALIDATION_ERROR") || !strings.Contains(wBroken.Body.String(), "Bash 脚本语法错误") {
+		t.Fatalf("错误响应缺少结构化错误代码或描述: %s", wBroken.Body.String())
+	}
+
+	// 3. 尝试上传包含语法错误的 Python 脚本 -> 预期 400 Bad Request
+	brokenPython := []byte("def broken():\n  print('unclosed quote\n")
+	reqBrokenPy := createMultipartToolRequest(t, "/api/tools", adminToken, map[string]string{
+		"name":     "Python 巡检脚本",
+		"filename": "audit-py.py",
+	}, "file", "audit-py.py", brokenPython)
+	wBrokenPy := httptest.NewRecorder()
+	srv.handleTools(wBrokenPy, reqBrokenPy)
+	if wBrokenPy.Code != http.StatusBadRequest {
+		t.Fatalf("上传语法错误的 Python 脚本预期返回 400，实际: %d (响应: %s)", wBrokenPy.Code, wBrokenPy.Body.String())
+	}
+	if !strings.Contains(wBrokenPy.Body.String(), "Python 脚本语法错误") {
+		t.Fatalf("错误响应未包含 Python 语法错误提示: %s", wBrokenPy.Body.String())
+	}
+
+	// 4. 使用 PUT multipart 重新上传合法的 v2 脚本 (带 Windows CRLF \r\n 换行符) -> 预期 200 OK 且 CRLF 被清洗
+	v2CRLF := []byte("#!/bin/bash\r\necho 'v2 updated script'\r\nexit 0\r\n")
+	reqValid := createMultipartToolRequest(t, "/api/tools/"+tool.ID, adminToken, map[string]string{
+		"name":        "集群巡检审计工具 (已更新 v2)",
+		"description": "成功重新上传升级后的脚本",
+		"version":     "v2.0.0",
+	}, "file", "audit-tool.sh", v2CRLF)
+	reqValid.Method = http.MethodPut
+	wValid := httptest.NewRecorder()
+	srv.handleToolItem(wValid, reqValid)
+	if wValid.Code != http.StatusOK {
+		t.Fatalf("合法重新上传预期返回 200 OK，实际: %d (响应: %s)", wValid.Code, wValid.Body.String())
+	}
+
+	var updatedTool model.ToolProgram
+	if err := json.Unmarshal(wValid.Body.Bytes(), &updatedTool); err != nil {
+		t.Fatalf("解析更新后的工具失败: %v", err)
+	}
+
+	if updatedTool.FileHash == initialHash {
+		t.Fatalf("重新上传后工具文件哈希未发生变化: %s", updatedTool.FileHash)
+	}
+	if updatedTool.Version != "v2.0.0" || updatedTool.Name != "集群巡检审计工具 (已更新 v2)" {
+		t.Fatalf("元数据更新不正确: %+v", updatedTool)
+	}
+
+	// 验证本地 Manager 磁盘上的文件已更新且无 \r\n
+	mgrFilePath := filepath.Join(model.GetToolsBinDir(srv.cfg.DataDir), "audit-tool.sh")
+	onDiskBytes, err := os.ReadFile(mgrFilePath)
+	if err != nil {
+		t.Fatalf("读取磁盘更新后工具文件失败: %v", err)
+	}
+	if bytes.Contains(onDiskBytes, []byte("\r\n")) {
+		t.Fatalf("磁盘文件仍残留 Windows CRLF 换行符，未执行自愈清洗！")
+	}
+	if !strings.Contains(string(onDiskBytes), "v2 updated script") {
+		t.Fatalf("磁盘文件内容未更新为 v2: %s", string(onDiskBytes))
+	}
+}
+
+

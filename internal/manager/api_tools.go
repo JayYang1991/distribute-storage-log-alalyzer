@@ -11,6 +11,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -18,6 +19,97 @@ import (
 
 	"dist-log-analyzer/internal/model"
 )
+
+// writeToolJSONError 统一输出结构化工具程序错误，方便前端展示行号、堆栈与 SRE 处置方案
+func writeToolJSONError(w http.ResponseWriter, status int, code, msg, details, solution string) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"code":     code,
+		"error":    msg,
+		"details":  details,
+		"solution": solution,
+	})
+}
+
+// validateToolScriptContent 静态预检脚本安全、CRLF 清洗及语法合法性 (支持 Bash / Python / 二进制 ELF)
+func validateToolScriptContent(fileName string, content []byte) ([]byte, error) {
+	if len(content) == 0 {
+		return content, fmt.Errorf("脚本文件内容为空")
+	}
+
+	// 1. 若为 Linux ELF 二进制可执行文件 (以 \x7fELF 开头)，直接放行
+	if bytes.HasPrefix(content, []byte("\x7fELF")) {
+		return content, nil
+	}
+
+	// 2. 文本脚本：自动识别并转换 Windows CRLF (\r\n) 为 Linux LF (\n)
+	if bytes.Contains(content, []byte("\r\n")) {
+		content = bytes.ReplaceAll(content, []byte("\r\n"), []byte("\n"))
+	}
+
+	lowerName := strings.ToLower(fileName)
+	isBash := strings.HasSuffix(lowerName, ".sh") || strings.HasSuffix(lowerName, ".bash")
+	isPython := strings.HasSuffix(lowerName, ".py")
+
+	// 嗅探 Shebang
+	if bytes.HasPrefix(content, []byte("#!")) {
+		firstLine := content
+		if idx := bytes.IndexByte(content, '\n'); idx != -1 {
+			firstLine = content[:idx]
+		}
+		if bytes.Contains(firstLine, []byte("bash")) || bytes.Contains(firstLine, []byte("/sh")) {
+			isBash = true
+		} else if bytes.Contains(firstLine, []byte("python")) {
+			isPython = true
+		}
+	}
+
+	// 3. Bash 静态语法检查 (bash -n)
+	if isBash {
+		if bashPath, err := exec.LookPath("bash"); err == nil && bashPath != "" {
+			cmd := exec.Command(bashPath, "-n")
+			cmd.Stdin = bytes.NewReader(content)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				errMsg := strings.TrimSpace(string(out))
+				if errMsg == "" {
+					errMsg = err.Error()
+				}
+				return nil, fmt.Errorf("Bash 脚本语法错误: %s", errMsg)
+			}
+		}
+	}
+
+	// 4. Python 静态语法检查 (python3 ast.parse)
+	if isPython {
+		if pyPath, err := exec.LookPath("python3"); err == nil && pyPath != "" {
+			pyCheckScript := `import ast, sys
+try:
+    ast.parse(sys.stdin.read())
+except SyntaxError as e:
+    sys.stderr.write(f"第 {e.lineno} 行语法错误: {e.msg}\n")
+    sys.exit(1)
+except Exception as e:
+    sys.stderr.write(f"解析失败: {e}\n")
+    sys.exit(1)
+`
+			cmd := exec.Command(pyPath, "-c", pyCheckScript)
+			cmd.Stdin = bytes.NewReader(content)
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				errMsg := strings.TrimSpace(string(out))
+				if errMsg == "" {
+					errMsg = err.Error()
+				}
+				return nil, fmt.Errorf("Python 脚本语法错误: %s", errMsg)
+			}
+		}
+	}
+
+	return content, nil
+}
+
 
 // handleTools 列表查看与上传工具程序 (上传仅管理员)
 func (s *Server) handleTools(w http.ResponseWriter, r *http.Request) {
@@ -78,7 +170,9 @@ func (s *Server) handleTools(w http.ResponseWriter, r *http.Request) {
 
 		// 安全白名单与系统关键指令保留字黑名单校验
 		if !model.IsValidToolFileName(fileName) {
-			http.Error(w, fmt.Sprintf("非法或系统保留工具文件名: %s (必须为常规字符且禁止使用系统保留命令)", fileName), http.StatusBadRequest)
+			writeToolJSONError(w, http.StatusBadRequest, "INVALID_FILENAME", "非法或系统保留工具文件名",
+				fmt.Sprintf("工具文件名 %q 不符合规范或属于系统保留指令", fileName),
+				"工具文件名必须为普通英文字符/数字/下划线组合，且禁止使用系统保留命令如 bash, rm, sudo 等")
 			return
 		}
 
@@ -105,37 +199,65 @@ func (s *Server) handleTools(w http.ResponseWriter, r *http.Request) {
 		version := strings.TrimSpace(r.FormValue("version"))
 		enabled := r.FormValue("enabled") != "false"
 
-		// 读取文件内容并计算 SHA256 哈希
+		// 读取文件内容并执行静态预检
 		fileBuf := new(bytes.Buffer)
-		hasher := sha256.New()
-		writer := io.MultiWriter(fileBuf, hasher)
-		fileSize, err := io.Copy(writer, file)
-		if err != nil {
-			http.Error(w, "读取上传文件失败: "+err.Error(), http.StatusInternalServerError)
+		if _, copyErr := io.Copy(fileBuf, file); copyErr != nil {
+			writeToolJSONError(w, http.StatusInternalServerError, "FILE_READ_ERROR", "读取上传文件失败", copyErr.Error(), "请重新尝试上传文件")
 			return
 		}
-		if fileSize == 0 {
-			http.Error(w, "上传的文件内容不可为空", http.StatusBadRequest)
+		validatedBytes, vErr := validateToolScriptContent(fileName, fileBuf.Bytes())
+		if vErr != nil {
+			writeToolJSONError(w, http.StatusBadRequest, "SCRIPT_VALIDATION_ERROR", "上传脚本预检未通过", vErr.Error(), "请根据错误提示行号排查语法错误，或在本地运行 bash -n / python3 校验")
 			return
 		}
-		fileHash := hex.EncodeToString(hasher.Sum(nil))
-		fileBytes := fileBuf.Bytes()
+		if len(validatedBytes) == 0 {
+			writeToolJSONError(w, http.StatusBadRequest, "EMPTY_FILE_ERROR", "上传的文件内容不可为空", "", "请选择有效的脚本或二进制程序文件")
+			return
+		}
 
-		tool := &model.ToolProgram{
-			ID:          fmt.Sprintf("tool_%d", time.Now().UnixNano()),
-			Name:        name,
-			FileName:    fileName,
-			FileSize:    fileSize,
-			FileHash:    fileHash,
-			TargetScope: targetScope,
-			TargetNodes: targetNodes,
-			Description: description,
-			Version:     version,
-			Enabled:     enabled,
-			SyncStatus:  make(map[string]model.ToolSyncNodeStatus),
-			CreatedBy:   currentUser.Username,
-			CreatedAt:   time.Now(),
-			UpdatedAt:   time.Now(),
+		fileBytes := validatedBytes
+		fileSize := int64(len(fileBytes))
+		hasher := sha256.New()
+		hasher.Write(fileBytes)
+		fileHash := hex.EncodeToString(hasher.Sum(nil))
+
+		// 检查是否已存在同名工具程序，若存在则原位覆盖更新，避免产生无主孤立工具副本
+		existingTools, _ := s.store.ListTools()
+		var tool *model.ToolProgram
+		for _, t := range existingTools {
+			if t.FileName == fileName {
+				tool = t
+				break
+			}
+		}
+
+		if tool != nil {
+			tool.Name = name
+			tool.FileSize = fileSize
+			tool.FileHash = fileHash
+			tool.TargetScope = targetScope
+			tool.TargetNodes = targetNodes
+			tool.Description = description
+			tool.Version = version
+			tool.Enabled = enabled
+			tool.UpdatedAt = time.Now()
+		} else {
+			tool = &model.ToolProgram{
+				ID:          fmt.Sprintf("tool_%d", time.Now().UnixNano()),
+				Name:        name,
+				FileName:    fileName,
+				FileSize:    fileSize,
+				FileHash:    fileHash,
+				TargetScope: targetScope,
+				TargetNodes: targetNodes,
+				Description: description,
+				Version:     version,
+				Enabled:     enabled,
+				SyncStatus:  make(map[string]model.ToolSyncNodeStatus),
+				CreatedBy:   currentUser.Username,
+				CreatedAt:   time.Now(),
+				UpdatedAt:   time.Now(),
+			}
 		}
 
 		// 1. 若分发目标包含 Manager：保存至 Manager 本地工具目录 <DataDir>/tools/bin/
@@ -228,7 +350,127 @@ func (s *Server) handleToolItem(w http.ResponseWriter, r *http.Request) {
 
 	case http.MethodPut:
 		if currentUser.Role != model.RoleAdmin {
-			http.Error(w, "仅管理员可更新工具程序", http.StatusForbidden)
+			writeToolJSONError(w, http.StatusForbidden, "FORBIDDEN", "无权限更新工具程序", "仅管理员具备更新与重新上传工具程序的权限", "请使用管理员账号登录")
+			return
+		}
+
+		contentType := r.Header.Get("Content-Type")
+		if strings.Contains(contentType, "multipart/form-data") {
+			r.Body = http.MaxBytesReader(w, r.Body, 300<<20)
+			if err := r.ParseMultipartForm(32 << 20); err != nil {
+				writeToolJSONError(w, http.StatusBadRequest, "FORM_PARSE_ERROR", "解析重新上传表单失败", err.Error(), "请检查上传文件大小是否超过 300MB 限制")
+				return
+			}
+			defer func() {
+				if r.MultipartForm != nil {
+					_ = r.MultipartForm.RemoveAll()
+				}
+			}()
+
+			if name := strings.TrimSpace(r.FormValue("name")); name != "" {
+				tool.Name = name
+			}
+			tool.Description = strings.TrimSpace(r.FormValue("description"))
+			tool.Version = strings.TrimSpace(r.FormValue("version"))
+
+			if scope := model.ToolTargetScope(strings.TrimSpace(r.FormValue("target_scope"))); scope != "" {
+				tool.TargetScope = scope
+			}
+			if nodesStr := r.FormValue("target_nodes"); nodesStr != "" {
+				var targetNodes []string
+				if strings.HasPrefix(nodesStr, "[") {
+					_ = json.Unmarshal([]byte(nodesStr), &targetNodes)
+				} else {
+					for _, n := range strings.Split(nodesStr, ",") {
+						if n = strings.TrimSpace(n); n != "" {
+							targetNodes = append(targetNodes, n)
+						}
+					}
+				}
+				tool.TargetNodes = targetNodes
+			}
+			if enabledStr := r.FormValue("enabled"); enabledStr != "" {
+				tool.Enabled = enabledStr == "true" || enabledStr == "1"
+			}
+
+			// 检查是否附带了重新上传的程序/脚本文件
+			var reuploadedBytes []byte
+			file, _, fErr := r.FormFile("tool_file")
+			if fErr != nil {
+				file, _, fErr = r.FormFile("file")
+			}
+			if fErr == nil && file != nil {
+				defer file.Close()
+				rawBuf := new(bytes.Buffer)
+				if _, cErr := io.Copy(rawBuf, file); cErr != nil {
+					writeToolJSONError(w, http.StatusInternalServerError, "FILE_READ_ERROR", "读取重新上传的文件流失败", cErr.Error(), "请重新尝试上传文件")
+					return
+				}
+				validatedBytes, vErr := validateToolScriptContent(tool.FileName, rawBuf.Bytes())
+				if vErr != nil {
+					writeToolJSONError(w, http.StatusBadRequest, "SCRIPT_VALIDATION_ERROR", "重新上传脚本预检未通过", vErr.Error(), "请根据错误提示行号排查语法错误，或在本地运行 bash -n / python3 校验")
+					return
+				}
+				if len(validatedBytes) == 0 {
+					writeToolJSONError(w, http.StatusBadRequest, "EMPTY_FILE_ERROR", "重新上传的文件内容不可为空", "", "请选择有效的程序文件")
+					return
+				}
+
+				reuploadedBytes = validatedBytes
+				tool.FileSize = int64(len(reuploadedBytes))
+				hasher := sha256.New()
+				hasher.Write(reuploadedBytes)
+				tool.FileHash = hex.EncodeToString(hasher.Sum(nil))
+
+				// 覆盖保存至 Manager 本地工具目录 <DataDir>/tools/bin/
+				if tool.TargetScope == model.ToolTargetAll || tool.TargetScope == model.ToolTargetManager {
+					mgrToolsDir := model.GetToolsBinDir(s.cfg.DataDir)
+					if mkErr := os.MkdirAll(mgrToolsDir, 0755); mkErr == nil {
+						targetPath := filepath.Join(mgrToolsDir, tool.FileName)
+						if writeErr := os.WriteFile(targetPath, reuploadedBytes, 0755); writeErr == nil {
+							tool.SyncStatus["manager"] = model.ToolSyncNodeStatus{
+								NodeID:   "manager",
+								NodeName: "管理节点 (本地)",
+								NodeRole: "manager",
+								NodeAddr: fmt.Sprintf("http://%s:%d", s.cfg.AdvertiseIP, s.cfg.Port),
+								Status:   "synced",
+								Message:  "重新上传覆盖成功",
+								SyncedAt: time.Now(),
+							}
+						} else {
+							tool.SyncStatus["manager"] = model.ToolSyncNodeStatus{
+								NodeID:   "manager",
+								NodeName: "管理节点 (本地)",
+								NodeRole: "manager",
+								Status:   "failed",
+								Message:  "覆盖本地文件失败: " + writeErr.Error(),
+								SyncedAt: time.Now(),
+							}
+						}
+					}
+				}
+			}
+
+			tool.UpdatedAt = time.Now()
+			if err := s.store.SaveTool(tool); err != nil {
+				writeToolJSONError(w, http.StatusInternalServerError, "DB_SAVE_ERROR", "保存工具元数据失败", err.Error(), "请检查存储服务状态")
+				return
+			}
+
+			// 若存在新上传文件且包含 Worker 目标，立即并发向各节点推送最新版本
+			if len(reuploadedBytes) > 0 && tool.TargetScope != model.ToolTargetManager {
+				go func(t *model.ToolProgram, b []byte) {
+					s.distributeToolToWorkers(t, b)
+				}(tool, reuploadedBytes)
+			}
+
+			s.RecordAuditLog(r, currentUser, "tool", "reupload", tool.ID, tool.Name,
+				fmt.Sprintf("重新上传/更新工具程序: %s (附带新文件=%v, 大小=%d 字节, SHA256=%s)",
+					tool.Name, len(reuploadedBytes) > 0, tool.FileSize, tool.FileHash),
+				"success", "", 0)
+
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(tool)
 			return
 		}
 
@@ -241,7 +483,7 @@ func (s *Server) handleToolItem(w http.ResponseWriter, r *http.Request) {
 			Enabled     *bool                 `json:"enabled"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			http.Error(w, "请求格式错误: "+err.Error(), http.StatusBadRequest)
+			writeToolJSONError(w, http.StatusBadRequest, "INVALID_JSON", "请求格式错误", err.Error(), "请检查 JSON 数据格式")
 			return
 		}
 
@@ -262,7 +504,7 @@ func (s *Server) handleToolItem(w http.ResponseWriter, r *http.Request) {
 		tool.UpdatedAt = time.Now()
 
 		if err := s.store.SaveTool(tool); err != nil {
-			http.Error(w, "更新工具元数据失败: "+err.Error(), http.StatusInternalServerError)
+			writeToolJSONError(w, http.StatusInternalServerError, "DB_SAVE_ERROR", "更新工具元数据失败", err.Error(), "请检查存储服务状态")
 			return
 		}
 

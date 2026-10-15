@@ -231,6 +231,7 @@ func (c *Client) streamSingleRound(
 	receivedChunks := 0
 	var rawBuffer strings.Builder
 	finishReason := ""
+	inReasoning := false
 
 	// deliverChunk 包装 onChunk 并由 StreamLoopDetector 监控大模型自回归退化死循环
 	deliverChunk := func(chunk string) error {
@@ -367,6 +368,12 @@ func (c *Client) streamSingleRound(
 						reasoning = c0.Message.Reasoning
 					}
 					if reasoning != "" {
+						if !inReasoning {
+							inReasoning = true
+							if err := deliverChunk("<think>\n"); err != nil && err != io.EOF {
+								return "", err
+							}
+						}
 						if err := deliverChunk(reasoning); err != nil {
 							if err == io.EOF {
 								return "loop", nil // 熔断保护正常退出
@@ -387,6 +394,12 @@ func (c *Client) streamSingleRound(
 						content = c0.Text
 					}
 					if content != "" {
+						if inReasoning {
+							inReasoning = false
+							if err := deliverChunk("\n</think>\n\n"); err != nil && err != io.EOF {
+								return "", err
+							}
+						}
 						if err := deliverChunk(content); err != nil {
 							if err == io.EOF {
 								return "loop", nil // 熔断保护正常退出
@@ -407,6 +420,12 @@ func (c *Client) streamSingleRound(
 						reasoning = sseResp.Message.Reasoning
 					}
 					if reasoning != "" {
+						if !inReasoning {
+							inReasoning = true
+							if err := deliverChunk("<think>\n"); err != nil && err != io.EOF {
+								return "", err
+							}
+						}
 						if err := deliverChunk(reasoning); err != nil {
 							if err == io.EOF {
 								return "loop", nil
@@ -415,6 +434,12 @@ func (c *Client) streamSingleRound(
 						}
 					}
 					if sseResp.Message.Content != "" {
+						if inReasoning {
+							inReasoning = false
+							if err := deliverChunk("\n</think>\n\n"); err != nil && err != io.EOF {
+								return "", err
+							}
+						}
 						if err := deliverChunk(sseResp.Message.Content); err != nil {
 							if err == io.EOF {
 								return "loop", nil
@@ -425,6 +450,11 @@ func (c *Client) streamSingleRound(
 				}
 			}
 		}
+	}
+
+	if inReasoning {
+		inReasoning = false
+		_ = deliverChunk("\n</think>\n\n")
 	}
 
 	// 若未按流式接收到任何 chunk，尝试将整段响应按非流式完整 JSON 解析兜底

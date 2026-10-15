@@ -599,6 +599,7 @@ tr:hover td {
 #modal-diagnosis.maximized,
 #modal-chart-view.maximized,
 #modal-single-file-ai.maximized,
+#modal-archive-extract-log.maximized,
 #modal-archive-charts-gallery.maximized {
   padding: 0 !important;
 }
@@ -607,6 +608,7 @@ tr:hover td {
 #modal-diagnosis.maximized .modal-content,
 #modal-chart-view.maximized .modal-content,
 #modal-single-file-ai.maximized .modal-content,
+#modal-archive-extract-log.maximized .modal-content,
 #modal-archive-charts-gallery.maximized .modal-content {
   width: 100vw !important;
   max-width: 100vw !important;
@@ -618,7 +620,8 @@ tr:hover td {
   margin: 0 !important;
 }
 
-#modal-single-file-ai.maximized #single-ai-content {
+#modal-single-file-ai.maximized #single-ai-content,
+#modal-archive-extract-log.maximized #extract-pipeline-scroll-container {
   max-height: none !important;
   flex: 1;
 }
@@ -3534,6 +3537,44 @@ th.sortable-th.sorted-desc .sort-indicator {
 
 .ai-final-conclusion-box {
   margin-top: 6px;
+}
+
+.ai-interaction-think-box {
+  margin: 10px 14px;
+  background: rgba(245, 158, 11, 0.05);
+  border: 1px solid rgba(245, 158, 11, 0.25);
+  border-radius: var(--radius-sm, 6px);
+  overflow: hidden;
+}
+
+.ai-interaction-think-header {
+  padding: 6px 12px;
+  background: rgba(245, 158, 11, 0.12);
+  border-bottom: 1px solid rgba(245, 158, 11, 0.2);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #fbbf24;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ai-interaction-think-content {
+  padding: 10px 12px;
+  font-family: 'JetBrains Mono', Consolas, Menlo, Monaco, monospace;
+  font-size: 11.5px;
+  line-height: 1.55;
+  color: #fef3c7;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.ai-interaction-live-report-wrapper {
+  padding: 14px 16px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  background: var(--bg-card, #0f172a);
 }
 
 /* ================= 在线查看器内嵌全包检索面板 ================= */

@@ -162,6 +162,9 @@ const app = {
     };
     return this.toast(message, typeMap[type] || "info", duration);
   },
+  showNotification(message, type = "info", duration = 3500) {
+    return this.showToast(message, type, duration);
+  },
 
   // 全局非阻塞 Promise 确认对话框 (替代原生 window.confirm)
   _confirmResolver: null,

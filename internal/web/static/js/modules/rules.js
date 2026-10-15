@@ -2184,6 +2184,9 @@
     const reqMark = document.getElementById("tool-file-required-mark");
     if (reqMark) reqMark.style.display = "inline";
 
+    const errBanner = document.getElementById("tool-upload-error-banner");
+    if (errBanner) errBanner.style.display = "none";
+
     this.openModal("modal-tool-upload");
   },
 
@@ -2210,7 +2213,28 @@
     const reqMark = document.getElementById("tool-file-required-mark");
     if (reqMark) reqMark.style.display = "none";
 
+    const errBanner = document.getElementById("tool-upload-error-banner");
+    if (errBanner) errBanner.style.display = "none";
+
     this.openModal("modal-tool-upload");
+  },
+
+  showToolUploadError(title, detail, solution) {
+    const banner = document.getElementById("tool-upload-error-banner");
+    if (!banner) return;
+    const titleEl = document.getElementById("tool-error-title");
+    const detailEl = document.getElementById("tool-error-detail");
+    const solutionEl = document.getElementById("tool-error-solution");
+    if (titleEl) titleEl.innerText = title || "操作失败";
+    if (detailEl) {
+      detailEl.innerText = detail || "";
+      detailEl.style.display = detail ? "block" : "none";
+    }
+    if (solutionEl) {
+      solutionEl.innerHTML = solution ? `💡 <strong>排障建议：</strong>${this.escape(solution)}` : "";
+      solutionEl.style.display = solution ? "block" : "none";
+    }
+    banner.style.display = "block";
   },
 
   onToolScopeChange(val) {
@@ -2254,12 +2278,18 @@
     const fileInput = document.getElementById("tool-file-input");
     const file = fileInput && fileInput.files && fileInput.files[0];
 
+    // 清空先前的错误诊断面板
+    const errBanner = document.getElementById("tool-upload-error-banner");
+    if (errBanner) errBanner.style.display = "none";
+
     if (!name) {
-      alert("请输入工具名称");
+      this.showToolUploadError("❌ 请输入工具名称", "工具名称为必填项", "例如：Zstandard 解压工具 (zstd)");
+      this.toastWarning("请输入工具名称");
       return;
     }
     if (!filename) {
-      alert("请输入目标文件名");
+      this.showToolUploadError("❌ 请输入目标文件名", "目标可执行文件名/命令名为必填项", "例如：zstd 或 7zz");
+      this.toastWarning("请输入目标文件名");
       return;
     }
 
@@ -2274,10 +2304,12 @@
     }
 
     try {
+      let res = null;
       if (!id) {
         // 新增上传：必须有文件
         if (!file) {
-          alert("请选择要上传的工具程序文件");
+          this.showToolUploadError("❌ 请选择要上传的程序文件", "新增工具程序必须提供可执行文件或脚本", "点击“选择文件...”按钮上传 Linux ELF 二进制或 Shell/Python 脚本");
+          this.toastWarning("请选择要上传的工具程序文件");
           if (submitBtn) { submitBtn.disabled = false; submitBtn.innerText = "💾 保存并分发"; }
           return;
         }
@@ -2292,52 +2324,129 @@
         formData.append("target_nodes", JSON.stringify(customNodes));
         formData.append("enabled", String(enabled));
 
-        const res = await this.api("/api/tools", {
+        res = await this.api("/api/tools", {
           method: "POST",
           body: formData,
         });
-
-        if (!res.ok) {
-          const errText = await res.text();
-          throw new Error(errText || "上传失败");
-        }
-
-        this.closeModal("modal-tool-upload");
-        await this.loadTools();
-        alert("工具程序上传成功，后台正向各节点执行并发分发！");
       } else {
-        // 编辑：调用 PUT 更新元数据
-        const payload = {
-          name: name,
-          description: desc,
-          version: version,
-          target_scope: targetScope,
-          target_nodes: customNodes,
-          enabled: enabled,
-        };
+        // 编辑：若重新选择了新文件，使用 multipart/form-data 重新上传；否则使用 JSON 更新元数据
+        if (file) {
+          const formData = new FormData();
+          formData.append("file", file);
+          formData.append("name", name);
+          formData.append("filename", filename);
+          formData.append("description", desc);
+          formData.append("version", version);
+          formData.append("target_scope", targetScope);
+          formData.append("target_nodes", JSON.stringify(customNodes));
+          formData.append("enabled", String(enabled));
 
-        const res = await this.api(`/api/tools/${encodeURIComponent(id)}`, {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        });
+          res = await this.api(`/api/tools/${encodeURIComponent(id)}`, {
+            method: "PUT",
+            body: formData,
+          });
+        } else {
+          const payload = {
+            name: name,
+            description: desc,
+            version: version,
+            target_scope: targetScope,
+            target_nodes: customNodes,
+            enabled: enabled,
+          };
 
-        if (!res.ok) {
-          const errText = await res.text();
-          throw new Error(errText || "更新失败");
+          res = await this.api(`/api/tools/${encodeURIComponent(id)}`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          });
         }
-
-        this.closeModal("modal-tool-upload");
-        await this.loadTools();
       }
+
+      if (!res.ok) {
+        let errData = null;
+        try {
+          errData = await res.json();
+        } catch (_) {
+          const text = await res.text().catch(() => "");
+          errData = { error: text || "保存失败" };
+        }
+        const errMsg = (errData && errData.error) || "保存失败";
+        const errDetail = (errData && errData.details) || "";
+        const errSolution = (errData && errData.solution) || "请检查配置或输入内容后重试";
+
+        this.showToolUploadError(`❌ ${errMsg}`, errDetail, errSolution);
+        this.toastError(`❌ ${errMsg}${errDetail ? ": " + errDetail : ""}`, 6000);
+        return;
+      }
+
+      const savedTool = await res.json().catch(() => null);
+      this.closeModal("modal-tool-upload");
+      await this.loadTools();
+
+      const toolTitle = (savedTool && savedTool.name) || name;
+      const toolId = (savedTool && savedTool.id) || id;
+      // 启动 SRE 集群节点异步分发跟踪器
+      this.trackToolDistribution(toolId, toolTitle);
     } catch (e) {
-      alert("操作失败: " + e.message);
+      this.showToolUploadError("❌ 网络或系统异常", e.message, "请检查网络连接或确认管理节点后台运行正常");
+      this.toastError("操作失败: " + e.message);
     } finally {
       if (submitBtn) {
         submitBtn.disabled = false;
         submitBtn.innerText = "💾 保存并分发";
       }
     }
+  },
+
+  trackToolDistribution(toolId, toolTitle) {
+    if (!toolId) return;
+    this.toastInfo(`🚀 已保存工具「${toolTitle}」，正在追踪集群各节点同步状态...`, 3000);
+    let pollCount = 0;
+    const maxPolls = 10;
+    const intervalMs = 1200;
+
+    const poll = async () => {
+      pollCount++;
+      try {
+        const res = await this.api(`/api/tools/${encodeURIComponent(toolId)}`);
+        if (!res.ok) return;
+        const tool = await res.json();
+        const syncMap = tool.sync_status || {};
+        const statuses = Object.values(syncMap);
+        const total = statuses.length;
+        if (total === 0) {
+          if (pollCount < maxPolls) setTimeout(poll, intervalMs);
+          return;
+        }
+
+        const failedNodes = statuses.filter(s => s.status === "failed");
+        const syncedNodes = statuses.filter(s => s.status === "synced");
+
+        if (failedNodes.length > 0) {
+          const failedNames = failedNodes.map(f => f.node_name || f.node_id).join(", ");
+          this.toastError(`⚠️ 工具「${toolTitle}」节点分发异常！${failedNodes.length}/${total} 节点同步失败 (${failedNames})。点击“详情”可查看具体报错并重试`, 8000);
+          this.loadTools();
+          return;
+        }
+
+        if (syncedNodes.length === total) {
+          this.toastSuccess(`✔ 工具「${toolTitle}」全集群节点已同步就绪 (${total}/${total})！`);
+          this.loadTools();
+          return;
+        }
+
+        if (pollCount < maxPolls) {
+          setTimeout(poll, intervalMs);
+        } else {
+          this.loadTools();
+        }
+      } catch (e) {
+        console.warn("工具分发状态追踪异常:", e);
+      }
+    };
+
+    setTimeout(poll, intervalMs);
   },
 
   async toggleTool(id, state) {

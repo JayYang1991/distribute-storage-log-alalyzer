@@ -1019,11 +1019,16 @@
   extractLogLines: [],
   extractLogFilterText: "",
   extractLogFilteredLines: [],
-  extractLogBatchSize: 400,
-  extractLogRenderedCount: 400,
   extractLogWordWrap: false,
   extractLogUserScrolledUp: false,
   extractLogListenerBound: false,
+  extractLogVirtual: {
+    rowHeight: 19.2,
+    bufferCount: 25,
+    startIndex: 0,
+    endIndex: 0,
+    isTicking: false,
+  },
 
   // 自定义脚本审计检索与状态
   extractScriptRawRecords: [],
@@ -1038,8 +1043,9 @@
     this.extractLogLines = [];
     this.extractLogFilterText = "";
     this.extractLogFilteredLines = [];
-    this.extractLogRenderedCount = this.extractLogBatchSize;
     this.extractLogUserScrolledUp = false;
+    this.extractLogVirtual.startIndex = 0;
+    this.extractLogVirtual.endIndex = 0;
 
     this.extractScriptRawRecords = [];
     this.extractScriptFilterText = "";
@@ -1066,8 +1072,19 @@
       metaEl.innerText = a ? `节点: ${a.storage_node_name || a.assigned_worker || '本地'} | 状态: ${a.status || 'unknown'}` : "";
     }
 
+    // 默认全屏最大化沉浸展示
+    const modal = document.getElementById("modal-archive-extract-log");
+    if (modal) {
+      modal.classList.add("maximized");
+      const icon = document.getElementById("icon-extract-log-maximize");
+      if (icon) icon.textContent = "🗗";
+      const btn = document.getElementById("btn-extract-log-maximize");
+      if (btn) btn.title = "还原窗口大小 (支持双击标题栏切换)";
+    }
+
     this.switchExtractLogTab("pipeline");
     this.openModal("modal-archive-extract-log");
+    this.calibrateExtractLogRowHeight();
     this.initExtractLogScrollListener();
     await this.refreshExtractLogs();
 
@@ -1080,6 +1097,33 @@
     this.toggleExtractLogAutoRefresh(!isFinished);
   },
 
+  toggleExtractLogMaximize() {
+    const modal = document.getElementById("modal-archive-extract-log");
+    if (!modal) return;
+    const isMax = modal.classList.toggle("maximized");
+    const icon = document.getElementById("icon-extract-log-maximize");
+    const btn = document.getElementById("btn-extract-log-maximize");
+    if (icon) {
+      icon.textContent = isMax ? "🗗" : "⛶";
+    }
+    if (btn) {
+      btn.title = isMax ? "还原窗口大小 (支持双击标题栏切换)" : "最大化占满浏览器 (支持双击标题栏切换)";
+    }
+    // 切换窗口尺寸后立即触发虚拟滚动视口高度自适应重绘
+    this.renderVirtualExtractLogs(true);
+  },
+
+  calibrateExtractLogRowHeight() {
+    const tester = document.createElement("div");
+    tester.style.cssText = "position: absolute; visibility: hidden; padding: 0; margin: 0; font-family: 'JetBrains Mono', 'Fira Code', Menlo, Consolas, monospace; font-size: 12px; line-height: 1.6; white-space: pre;";
+    tester.textContent = "A";
+    document.body.appendChild(tester);
+    const h = tester.getBoundingClientRect().height || 19.2;
+    document.body.removeChild(tester);
+    this.extractLogVirtual.rowHeight = h;
+    return h;
+  },
+
   closeExtractLogModal() {
     if (this.extractLogTimer) {
       clearInterval(this.extractLogTimer);
@@ -1089,13 +1133,13 @@
   },
 
   initExtractLogScrollListener() {
-    const pipePre = document.getElementById("extract-pipeline-log-content");
-    if (!pipePre || this.extractLogListenerBound) return;
+    const container = document.getElementById("extract-pipeline-scroll-container");
+    if (!container || this.extractLogListenerBound) return;
     this.extractLogListenerBound = true;
 
-    pipePre.addEventListener("scroll", () => {
-      const scrollDistFromBottom = pipePre.scrollHeight - pipePre.clientHeight - pipePre.scrollTop;
-      const atBottom = scrollDistFromBottom <= 50;
+    container.addEventListener("scroll", () => {
+      const scrollDistFromBottom = container.scrollHeight - container.clientHeight - container.scrollTop;
+      const atBottom = scrollDistFromBottom <= 60;
       this.extractLogUserScrolledUp = !atBottom;
 
       const tip = document.getElementById("extract-log-scroll-tip");
@@ -1103,17 +1147,83 @@
         tip.style.display = (!atBottom && this.extractLogLines.length > 50) ? "inline-flex" : "none";
       }
 
-      // 触底自动增量翻页加载：当离底部不足 120px 且还有未呈现行时，自动加载下一批次
-      if (scrollDistFromBottom <= 120 && this.extractLogRenderedCount < this.extractLogFilteredLines.length) {
-        this.loadMoreExtractLogs();
+      // requestAnimationFrame 硬件节流驱动虚拟视口切片渲染，保障 60 FPS
+      if (!this.extractLogVirtual.isTicking) {
+        this.extractLogVirtual.isTicking = true;
+        requestAnimationFrame(() => {
+          this.renderVirtualExtractLogs();
+          this.extractLogVirtual.isTicking = false;
+        });
       }
-    });
+    }, { passive: true });
   },
 
-  loadMoreExtractLogs() {
-    if (this.extractLogRenderedCount >= this.extractLogFilteredLines.length) return;
-    this.extractLogRenderedCount = Math.min(this.extractLogRenderedCount + this.extractLogBatchSize, this.extractLogFilteredLines.length);
-    this.applyExtractLogFilterAndRender(true);
+  renderVirtualExtractLogs(force = false) {
+    const container = document.getElementById("extract-pipeline-scroll-container");
+    const phantom = document.getElementById("extract-pipeline-phantom");
+    const pre = document.getElementById("extract-pipeline-log-content");
+    if (!container || !phantom || !pre) return;
+
+    const totalLines = this.extractLogFilteredLines.length;
+    const rowHeight = this.extractLogVirtual.rowHeight || 19.2;
+
+    if (totalLines === 0) {
+      phantom.style.height = "0px";
+      pre.style.transform = "none";
+      const kw = (this.extractLogFilterText || "").trim();
+      pre.textContent = kw ? "（全局检索未找到包含此关键字的日志行）" : "（暂无解压流水线日志或解压尚未启动）";
+      this.updateExtractLogStatusBadges(0, 0, 0);
+      return;
+    }
+
+    // 设置幽灵支撑层高度，精确支撑原生滚动条
+    const totalHeight = totalLines * rowHeight;
+    phantom.style.height = `${totalHeight}px`;
+
+    const scrollTop = container.scrollTop;
+    const clientHeight = container.clientHeight || 450;
+    const buffer = this.extractLogVirtual.bufferCount || 25;
+
+    const startIndex = Math.max(0, Math.floor(scrollTop / rowHeight) - buffer);
+    const endIndex = Math.min(totalLines, Math.ceil((scrollTop + clientHeight) / rowHeight) + buffer);
+
+    if (!force && startIndex === this.extractLogVirtual.startIndex && endIndex === this.extractLogVirtual.endIndex && pre.textContent) {
+      return;
+    }
+
+    this.extractLogVirtual.startIndex = startIndex;
+    this.extractLogVirtual.endIndex = endIndex;
+
+    const visibleLines = this.extractLogFilteredLines.slice(startIndex, endIndex);
+    pre.textContent = visibleLines.join("\n");
+    pre.style.transform = `translateY(${startIndex * rowHeight}px)`;
+
+    this.updateExtractLogStatusBadges(totalLines, startIndex, endIndex);
+  },
+
+  updateExtractLogStatusBadges(totalLines, startIdx, endIdx) {
+    const loadBadge = document.getElementById("extract-log-load-status");
+    const scrollProgress = document.getElementById("extract-log-scroll-progress");
+
+    if (loadBadge) {
+      if (totalLines === 0) {
+        loadBadge.className = "badge badge-secondary";
+        loadBadge.innerText = "无内容";
+      } else {
+        loadBadge.className = "badge badge-success";
+        loadBadge.innerText = `虚拟视口: ${startIdx + 1} ~ ${endIdx} 行`;
+      }
+    }
+
+    if (scrollProgress) {
+      if (totalLines > 0) {
+        const pct = Math.min(100, Math.round((endIdx / totalLines) * 100));
+        scrollProgress.style.display = "inline";
+        scrollProgress.innerText = `(已浏览 ${pct}%)`;
+      } else {
+        scrollProgress.style.display = "none";
+      }
+    }
   },
 
   toggleExtractLogAutoRefresh(enabled) {
@@ -1168,10 +1278,6 @@
         if (this.extractLogLines.length > 0 && this.extractLogLines[this.extractLogLines.length - 1] === "") {
           this.extractLogLines.pop();
         }
-        // 如果处于贴底跟随状态，自动适度扩充呈现计数以显示最新日志行
-        if (!this.extractLogUserScrolledUp && wasAtBottom) {
-          this.extractLogRenderedCount = Math.max(this.extractLogRenderedCount, this.extractLogLines.length);
-        }
         this.applyExtractLogFilterAndRender(!this.extractLogUserScrolledUp && wasAtBottom ? false : true);
       }
 
@@ -1215,9 +1321,9 @@
   },
 
   isExtractLogAtBottom() {
-    const pipePre = document.getElementById("extract-pipeline-log-content");
-    if (!pipePre) return true;
-    return (pipePre.scrollHeight - pipePre.clientHeight - pipePre.scrollTop) <= 50;
+    const container = document.getElementById("extract-pipeline-scroll-container");
+    if (!container) return true;
+    return (container.scrollHeight - container.clientHeight - container.scrollTop) <= 60;
   },
 
   applyExtractLogFilterAndRender(keepScroll = false) {
@@ -1234,105 +1340,63 @@
     // 统计更新
     const statEl = document.getElementById("extract-log-stat-lines");
     if (statEl) {
-      statEl.innerText = `总计: ${totalLines} 行`;
+      statEl.innerText = `总计: ${totalLines.toLocaleString()} 行`;
     }
     const filterStatEl = document.getElementById("extract-log-filter-stat");
     if (filterStatEl) {
       if (kw) {
         filterStatEl.style.display = "inline";
-        filterStatEl.innerText = `| 全局匹配: ${matchLines} 行`;
+        filterStatEl.innerText = `| 全局匹配: ${matchLines.toLocaleString()} 行`;
       } else {
         filterStatEl.style.display = "none";
       }
     }
 
-    // 动态流式呈现行数调整
-    if (this.extractLogRenderedCount < this.extractLogBatchSize) {
-      this.extractLogRenderedCount = Math.min(this.extractLogBatchSize, matchLines);
-    }
-    if (this.extractLogRenderedCount > matchLines) {
-      this.extractLogRenderedCount = matchLines;
-    }
+    const container = document.getElementById("extract-pipeline-scroll-container");
+    if (container) {
+      const oldScroll = container.scrollTop;
+      const wasAtBottom = (container.scrollHeight - container.clientHeight - container.scrollTop) <= 60;
 
-    const loadBadge = document.getElementById("extract-log-load-status");
-    const scrollProgress = document.getElementById("extract-log-scroll-progress");
-    const isAllLoaded = this.extractLogRenderedCount >= matchLines;
-
-    if (loadBadge) {
-      if (isAllLoaded) {
-        loadBadge.className = "badge badge-success";
-        loadBadge.innerText = matchLines > 0 ? "全部呈现" : "无内容";
-      } else {
-        loadBadge.className = "badge badge-info";
-        loadBadge.innerText = `已呈现 ${this.extractLogRenderedCount}/${matchLines} 行`;
-      }
-    }
-    if (scrollProgress) {
-      if (!isAllLoaded && matchLines > 0) {
-        scrollProgress.style.display = "inline";
-        scrollProgress.innerText = `(下滑自动加载更多)`;
-      } else {
-        scrollProgress.style.display = "none";
-      }
-    }
-
-    // 提取当前视口已渲染的文本
-    const displayLines = this.extractLogFilteredLines.slice(0, this.extractLogRenderedCount);
-    const displayText = displayLines.length > 0
-      ? displayLines.join("\n")
-      : (kw ? "（全局检索未找到包含此关键字的日志行）" : "（暂无解压流水线日志或解压尚未启动）");
-
-    // 仅在显示文本变化时更新 DOM
-    const pipePre = document.getElementById("extract-pipeline-log-content");
-    if (pipePre) {
-      const oldScroll = pipePre.scrollTop;
-      const wasAtBottom = (pipePre.scrollHeight - pipePre.clientHeight - pipePre.scrollTop) <= 50;
-      if (pipePre.textContent !== displayText) {
-        pipePre.textContent = displayText;
-      }
+      this.renderVirtualExtractLogs(true);
 
       if (keepScroll) {
-        pipePre.scrollTop = oldScroll;
+        container.scrollTop = oldScroll;
       } else if (!this.extractLogUserScrolledUp && wasAtBottom) {
-        pipePre.scrollTop = pipePre.scrollHeight;
+        container.scrollTop = container.scrollHeight;
+        this.renderVirtualExtractLogs(true);
       }
     }
   },
 
   scrollExtractLog(action) {
-    const pipePre = document.getElementById("extract-pipeline-log-content");
-    if (!pipePre) return;
-    const pageDelta = pipePre.clientHeight * 0.85;
+    const container = document.getElementById("extract-pipeline-scroll-container");
+    if (!container) return;
+    const pageDelta = container.clientHeight * 0.85;
 
     switch (action) {
       case "top":
-        pipePre.scrollTo({ top: 0, behavior: "smooth" });
+        container.scrollTo({ top: 0, behavior: "smooth" });
         this.extractLogUserScrolledUp = true;
         break;
       case "bottom":
-        // 点击跳至底部时，直接全量呈现，并平滑滚动至底部
-        this.extractLogRenderedCount = this.extractLogFilteredLines.length;
-        this.applyExtractLogFilterAndRender(false);
+        // 瞬间跳底：直接修改 scrollTop 到最大高度，虚拟引擎在 <1ms 内切片最后 80 行，绝对不卡死！
         this.extractLogUserScrolledUp = false;
-        pipePre.scrollTo({ top: pipePre.scrollHeight, behavior: "smooth" });
+        container.scrollTo({ top: container.scrollHeight, behavior: "smooth" });
+        setTimeout(() => {
+          this.renderVirtualExtractLogs(true);
+        }, 50);
         break;
       case "pageUp":
-        pipePre.scrollBy({ top: -pageDelta, behavior: "smooth" });
+        container.scrollBy({ top: -pageDelta, behavior: "smooth" });
         break;
       case "pageDown":
-        pipePre.scrollBy({ top: pageDelta, behavior: "smooth" });
-        setTimeout(() => {
-          if (pipePre.scrollHeight - pipePre.clientHeight - pipePre.scrollTop <= 120) {
-            this.loadMoreExtractLogs();
-          }
-        }, 200);
+        container.scrollBy({ top: pageDelta, behavior: "smooth" });
         break;
     }
   },
 
   onExtractLogFilterInput(val) {
     this.extractLogFilterText = val;
-    this.extractLogRenderedCount = this.extractLogBatchSize;
     this.applyExtractLogFilterAndRender(false);
   },
 
@@ -1344,16 +1408,17 @@
 
   toggleExtractLogWordWrap() {
     this.extractLogWordWrap = !this.extractLogWordWrap;
-    const pipePre = document.getElementById("extract-pipeline-log-content");
+    const pre = document.getElementById("extract-pipeline-log-content");
     const wrapBtn = document.getElementById("btn-extract-log-wrap");
-    if (pipePre) {
-      pipePre.style.whiteSpace = this.extractLogWordWrap ? "pre-wrap" : "pre";
-      pipePre.style.wordBreak = this.extractLogWordWrap ? "break-all" : "normal";
+    if (pre) {
+      pre.style.whiteSpace = this.extractLogWordWrap ? "pre-wrap" : "pre";
+      pre.style.wordBreak = this.extractLogWordWrap ? "break-all" : "normal";
     }
     if (wrapBtn) {
       wrapBtn.innerText = this.extractLogWordWrap ? "↩ 换行: 开" : "↩ 换行: 关";
       wrapBtn.className = this.extractLogWordWrap ? "btn btn-sm btn-primary" : "btn btn-sm btn-secondary";
     }
+    this.renderVirtualExtractLogs(true);
   },
 
   onExtractScriptFilterInput(val) {

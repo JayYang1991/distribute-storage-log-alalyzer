@@ -575,12 +575,21 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 
 		agentPrompt := prompt + "\n\n" + toolsPrompt
 
+		// 动态自适应超时：多跳 ReAct 需要多轮交互与终局报告生成，按跳数自适应，保底至少 180 秒
+		runnerTimeout := 180
+		if cfg.TimeoutSec > 0 {
+			runnerTimeout = cfg.TimeoutSec * (opts.MaxHops + 1)
+			if runnerTimeout < 120 {
+				runnerTimeout = 120
+			}
+		}
+
 		runner := NewAgentReActRunner(AgentReActConfig{
 			ArchivePath:    archivePath,
 			Index:          nodeIndex,
 			MaxHops:        opts.MaxHops,
 			PrimaryRelPath: relPath,
-			TimeoutSec:     45,
+			TimeoutSec:     runnerTimeout,
 		}, client)
 
 		reactRes, rErr := runner.Execute(ctx, agentPrompt, RenderSingleFileSystemPrompt(), cbs)

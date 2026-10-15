@@ -2781,7 +2781,25 @@
                       <button type="button" class="btn btn-xs btn-outline" onclick="app.toggleSingleAIPromptDetails()" style="font-size: 10px; padding: 1px 6px;">📋 展开/收起请求 Prompt</button>
                     </div>
                     <div id="single-ai-live-prompt-drawer" class="ai-interaction-prompt-box" style="display: none;">${this.escape(ev.prompt || "")}</div>
-                    <div id="single-ai-live-stream-log" class="ai-interaction-stream-log"><span class="ai-streaming-cursor"></span></div>
+                    <div id="single-ai-live-think-box" class="ai-interaction-think-box" style="display: none;">
+                      <div class="ai-interaction-think-header">
+                        <span class="ai-interaction-pulse-dot" style="background: #f59e0b; box-shadow: 0 0 8px #f59e0b;"></span>
+                        <span>🧠 大模型深度推理思考过程 (Thinking Process)</span>
+                      </div>
+                      <div id="single-ai-live-think-content" class="ai-interaction-think-content"></div>
+                    </div>
+                    <div class="ai-interaction-live-report-wrapper">
+                      <div style="font-weight: 700; font-size: 13px; color: var(--text-primary); margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between;">
+                        <div style="display: flex; align-items: center; gap: 6px;">
+                          <span>🎯 诊断推演报告 (实时生成中)</span>
+                          <span class="ai-interaction-pulse-dot"></span>
+                        </div>
+                        <span id="single-ai-live-chars-count" style="font-size: 11px; font-weight: normal; color: var(--text-dim);">已输出 0 字符</span>
+                      </div>
+                      <div id="single-ai-live-report-body" class="markdown-body">
+                        <span class="ai-streaming-cursor"></span>
+                      </div>
+                    </div>
                   </div>
                 `;
               }
@@ -2803,10 +2821,53 @@
             } else if (ev.type === "chunk" && ev.chunk) {
               buffer += ev.chunk;
               this.singleFileAIContext.buffer = buffer;
-              const liveLogEl = document.getElementById("single-ai-live-stream-log");
-              if (liveLogEl) {
-                liveLogEl.innerHTML = this.escape(buffer) + '<span class="ai-streaming-cursor"></span>';
-                liveLogEl.scrollTop = liveLogEl.scrollHeight;
+              const liveReportEl = document.getElementById("single-ai-live-report-body");
+              const liveThinkBox = document.getElementById("single-ai-live-think-box");
+              const liveThinkContent = document.getElementById("single-ai-live-think-content");
+              const liveCharsCount = document.getElementById("single-ai-live-chars-count");
+
+              if (liveCharsCount) {
+                liveCharsCount.innerText = `已输出 ${buffer.length.toLocaleString()} 字符`;
+              }
+
+              if (liveReportEl) {
+                let thinkText = "";
+                let reportMarkdown = buffer;
+
+                if (buffer.includes("<think>")) {
+                  const thinkEndIdx = buffer.lastIndexOf("</think>");
+                  if (thinkEndIdx !== -1) {
+                    const thinkMatches = buffer.match(/<think>([\s\S]*?)<\/think>/g);
+                    if (thinkMatches && thinkMatches.length > 0) {
+                      thinkText = thinkMatches.map(m => m.replace(/<\/?think>/g, "").trim()).filter(Boolean).join("\n\n---\n\n");
+                    }
+                    reportMarkdown = buffer.substring(thinkEndIdx + 8).trimStart();
+                  } else {
+                    const thinkStartIdx = buffer.indexOf("<think>");
+                    thinkText = buffer.substring(thinkStartIdx + 7).trimStart();
+                    reportMarkdown = buffer.substring(0, thinkStartIdx).trim();
+                  }
+                }
+
+                if (liveThinkBox && liveThinkContent) {
+                  if (thinkText.trim()) {
+                    liveThinkBox.style.display = "block";
+                    liveThinkContent.innerText = thinkText;
+                    liveThinkContent.scrollTop = liveThinkContent.scrollHeight;
+                  }
+                }
+
+                if (reportMarkdown.trim()) {
+                  liveReportEl.innerHTML = this.formatMarkdown(reportMarkdown) + '<span class="ai-streaming-cursor"></span>';
+                } else if (!thinkText.trim()) {
+                  liveReportEl.innerHTML = '<span class="ai-streaming-cursor"></span>';
+                } else {
+                  liveReportEl.innerHTML = '<div style="color: var(--text-dim); font-size: 12px; font-style: italic; padding: 6px 0;">🧠 正在深度逻辑思考中，即将输出最终排障推演结论...</div><span class="ai-streaming-cursor"></span>';
+                }
+
+                if (contentEl) {
+                  contentEl.scrollTop = contentEl.scrollHeight;
+                }
               } else if (contentEl) {
                 contentEl.innerHTML = this.formatMarkdown(buffer) + '<span class="ai-streaming-cursor"></span>';
                 contentEl.scrollTop = contentEl.scrollHeight;
@@ -2859,21 +2920,26 @@
 
               // 如果包含思考标签 <think>...</think>，提取思考过程 (支持多跳聚合)
               let thinkContent = "";
-              if (isExternal && buffer.includes("</think>")) {
-                const thinkMatches = buffer.match(/<think>([\s\S]*?)<\/think>/g);
-                if (thinkMatches && thinkMatches.length > 0) {
-                  thinkContent = thinkMatches.map(m => m.replace(/<\/?think>/g, "").trim()).filter(Boolean).join("\n\n---\n\n");
+              if (isExternal && buffer.includes("<think>")) {
+                const thinkEndIdx = buffer.lastIndexOf("</think>");
+                if (thinkEndIdx !== -1) {
+                  const thinkMatches = buffer.match(/<think>([\s\S]*?)<\/think>/g);
+                  if (thinkMatches && thinkMatches.length > 0) {
+                    thinkContent = thinkMatches.map(m => m.replace(/<\/?think>/g, "").trim()).filter(Boolean).join("\n\n---\n\n");
+                  }
+                  if (!ev.final_content && !res.content && (!res.ai_analysis || !res.ai_analysis.raw_markdown)) {
+                    finalContent = buffer.substring(thinkEndIdx + 8).trim();
+                  }
                 } else {
-                  const parts = buffer.split("</think>");
-                  thinkContent = parts[0].replace("<think>", "").trim();
-                }
-                // 仅在后端未显式提供 final_content 且 res 亦无结论时，才从 buffer 提取 </think> 之后的内容作为兜底报告
-                if (!ev.final_content && !res.content && (!res.ai_analysis || !res.ai_analysis.raw_markdown)) {
-                  const parts = buffer.split("</think>");
-                  if (parts[parts.length - 1] && parts[parts.length - 1].trim()) {
-                    finalContent = parts[parts.length - 1].trim();
+                  const thinkStartIdx = buffer.indexOf("<think>");
+                  thinkContent = buffer.substring(thinkStartIdx + 7).trim();
+                  if (!ev.final_content && !res.content && (!res.ai_analysis || !res.ai_analysis.raw_markdown)) {
+                    finalContent = buffer.substring(0, thinkStartIdx).trim();
                   }
                 }
+              }
+              if (finalContent && finalContent.includes("<think>")) {
+                finalContent = finalContent.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
               }
 
               this.singleFileAIContext.finalContent = finalContent;

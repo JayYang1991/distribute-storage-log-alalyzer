@@ -79,7 +79,7 @@ func NewAgentReActRunner(cfg AgentReActConfig, client *Client) *AgentReActRunner
 		cfg.MaxHops = 3
 	}
 	if cfg.TimeoutSec <= 0 {
-		cfg.TimeoutSec = 45
+		cfg.TimeoutSec = 180
 	}
 
 	return &AgentReActRunner{
@@ -235,6 +235,17 @@ func (r *AgentReActRunner) Execute(
 			actionInputRaw = strings.TrimSpace(aim[1])
 		}
 
+		actLower := strings.ToLower(action)
+		if actLower == "none" || actLower == "null" || actLower == "no" || actLower == "finish" || actLower == "done" || actLower == "n/a" {
+			// 模型显式表明无需进一步调用工具，直接提取结论报告
+			finalReport := extractFinalReport(output)
+			result.FinalMarkdown = finalReport
+			result.TotalHops = currentHops
+			result.Traces = r.traces
+			result.PeerEvidences = r.peerEvidences
+			return result, nil
+		}
+
 		// 推送 Agent 思考与行动事件到回调
 		if cbs.OnAgentThought != nil && thought != "" {
 			_ = cbs.OnAgentThought(thought, currentHops+1)
@@ -359,7 +370,14 @@ func (r *AgentReActRunner) Execute(
 	}
 
 	if result.FinalMarkdown == "" {
-		// 终局收敛推理：已达跳数上限或Prompt预算上限，引导大模型输出最终分析报告
+		// 终局收敛推理：分配独立超时配额 (至少 90 秒，避免前序多跳探查耗尽时间预算)
+		synthTimeout := 90 * time.Second
+		if r.cfg.TimeoutSec > 90 {
+			synthTimeout = time.Duration(r.cfg.TimeoutSec) * time.Second
+		}
+		synthCtx, synthCancel := context.WithTimeout(ctx, synthTimeout)
+		defer synthCancel()
+
 		finalPrompt := conversationPrompt + "\n\n【系统终局指令】跨节点工具调用阶段已完成。请基于上述单文件异常及所有跨节点下钻证据链，直接输出最终的系统故障深度诊断推演报告 (包含根本原因推演与排障处置建议)。请直接输出报告正文，不要再调用任何工具。"
 		var finalAcc strings.Builder
 		finalStreamWrapper := func(chunk string) error {
@@ -376,16 +394,41 @@ func (r *AgentReActRunner) Execute(
 			Prompt:       finalPrompt,
 			SystemPrompt: systemPrompt,
 		}
-		synthErr := r.client.StreamChat(runnerCtx, finalPrompt, asm, finalStreamWrapper)
+		synthErr := r.client.StreamChat(synthCtx, finalPrompt, asm, finalStreamWrapper)
 		synthOutput := finalAcc.String()
-		if synthErr == nil && strings.TrimSpace(synthOutput) != "" {
-			result.FinalMarkdown = extractFinalReport(synthOutput)
+		trimmedSynth := strings.TrimSpace(synthOutput)
+
+		if trimmedSynth != "" {
+			// 大模型已产出实质性推演内容，完整保留该内容！
+			result.FinalMarkdown = extractFinalReport(trimmedSynth)
+			if synthErr != nil {
+				// 若后续输出中断，另起段落追加提示与证据，绝不覆盖丢弃前序内容，且绝不紧贴句末粘连！
+				interruptedNotice := fmt.Sprintf("\n\n---\n\n> ⚠️ **提示**: 大模型在生成后续排障建议时连接中断 (%v)，系统已为您完整保留上述已推演的根因分析结论。", synthErr)
+				result.FinalMarkdown += interruptedNotice
+				if cbs.OnChunk != nil {
+					_ = cbs.OnChunk(interruptedNotice)
+				}
+				if len(r.peerEvidences) > 0 {
+					evSection := "\n\n#### 跨节点关键物理证据链\n"
+					for _, ev := range r.peerEvidences {
+						nodeInfo := ev.RelPath
+						if ev.NodeID != "" {
+							nodeInfo = fmt.Sprintf("%s (%s)", ev.NodeID, ev.RelPath)
+						}
+						evSection += fmt.Sprintf("- **节点/文件**: `%s` (行号 L%d) [%s]: `%s`\n", nodeInfo, ev.LineNumber, ev.Timestamp, ev.Content)
+					}
+					result.FinalMarkdown += evSection
+					if cbs.OnChunk != nil {
+						_ = cbs.OnChunk(evSection)
+					}
+				}
+			}
 		} else {
-			// 保底兜底：基于已有 traces 和 evidences 自动组装结构化报告
+			// 仅当大模型完全未输出任何字符时，才使用自动化证据链保底综述
 			fallback := r.synthesizeFallbackReport()
 			result.FinalMarkdown = fallback
 			if cbs.OnChunk != nil {
-				_ = cbs.OnChunk(fallback)
+				_ = cbs.OnChunk("\n\n" + fallback)
 			}
 		}
 	}

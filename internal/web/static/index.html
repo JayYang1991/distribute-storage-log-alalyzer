@@ -2872,21 +2872,24 @@
   </div>
 
   <!-- 模态框: 日志包解包与自定义脚本执行实时日志 -->
-  <div class="modal-overlay" id="modal-archive-extract-log" style="z-index: 10003;">
-    <div class="modal-content" style="max-width: 960px; width: 94vw; max-height: 90vh; display: flex; flex-direction: column;">
-      <div class="modal-header" style="flex-shrink: 0; padding-bottom: 12px;">
+  <div class="modal-overlay maximized" id="modal-archive-extract-log" style="z-index: 10003;">
+    <div class="modal-content" style="max-width: 1280px; width: 95vw; height: 90vh; display: flex; flex-direction: column;">
+      <div class="modal-header" style="flex-shrink: 0; padding-bottom: 12px; cursor: pointer; user-select: none;" ondblclick="app.toggleExtractLogMaximize()" title="双击标题栏切换最大化/还原窗口">
         <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
           <h3 class="modal-title" style="margin: 0; display: flex; align-items: center; gap: 8px; font-size: 16px;">
             <span>📋</span> <span id="extract-log-title">日志包解压流水线与脚本审计</span>
           </h3>
           <span id="extract-log-status-badge" class="badge badge-secondary" style="font-size: 11px;">加载中</span>
         </div>
-        <div style="display: flex; align-items: center; gap: 10px;">
+        <div style="display: flex; align-items: center; gap: 8px;">
           <label style="font-size: 12px; color: var(--text-dim); display: flex; align-items: center; gap: 4px; cursor: pointer; user-select: none;">
             <input type="checkbox" id="extract-log-auto-refresh" checked onchange="app.toggleExtractLogAutoRefresh(this.checked)">
             <span>自动刷新 (1.5s)</span>
           </label>
           <button class="btn btn-sm btn-secondary" onclick="app.refreshExtractLogs()" title="立即刷新">🔄 刷新</button>
+          <button class="btn-modal-action" id="btn-extract-log-maximize" onclick="event.stopPropagation(); app.toggleExtractLogMaximize()" title="最大化/还原窗口 (支持双击标题栏切换)">
+            <span id="icon-extract-log-maximize">🗗</span>
+          </button>
           <button class="modal-close" onclick="app.closeExtractLogModal()">&times;</button>
         </div>
       </div>
@@ -2945,8 +2948,11 @@
             </div>
           </div>
 
-          <!-- 终端日志 Pre -->
-          <pre id="extract-pipeline-log-content" style="flex: 1; background: #080c14; border: 1px solid #1e293b; border-radius: 6px; padding: 12px 14px; font-family: 'JetBrains Mono', 'Fira Code', Menlo, Consolas, monospace; font-size: 12px; line-height: 1.6; color: #94a3b8; overflow-y: auto; overflow-x: auto; white-space: pre; margin: 0; min-height: 380px; max-height: 520px; contain: content; will-change: scroll-position;"></pre>
+          <!-- 终端虚拟滚动外层容器与视口切片 -->
+          <div id="extract-pipeline-scroll-container" style="flex: 1; position: relative; background: #080c14; border: 1px solid #1e293b; border-radius: 6px; overflow-y: auto; overflow-x: auto; min-height: 380px; max-height: 520px; contain: strict;">
+            <div id="extract-pipeline-phantom" style="width: 1px; pointer-events: none; opacity: 0;"></div>
+            <pre id="extract-pipeline-log-content" style="position: absolute; top: 0; left: 0; right: 0; margin: 0; padding: 12px 14px; font-family: 'JetBrains Mono', 'Fira Code', Menlo, Consolas, monospace; font-size: 12px; line-height: 1.6; color: #94a3b8; white-space: pre; pointer-events: auto; will-change: transform;"></pre>
+          </div>
         </div>
 
         <!-- Tab 2: 自定义解压脚本执行记录 -->
@@ -3561,6 +3567,17 @@
       <div class="modal-body">
         <form id="form-tool-upload" onsubmit="event.preventDefault(); app.submitTool();">
           <input type="hidden" id="tool-id" value="">
+
+          <!-- SRE 脚本校验与上传错误内联诊断面板 -->
+          <div id="tool-upload-error-banner" style="display: none; margin-bottom: 12px; padding: 12px 14px; border-radius: 6px; border: 1px solid rgba(239, 68, 68, 0.4); background: rgba(239, 68, 68, 0.1);">
+            <div style="font-weight: 600; font-size: 13px; color: #f87171; display: flex; align-items: center; gap: 6px;">
+              <span>❌</span>
+              <span id="tool-error-title">脚本校验或更新失败</span>
+            </div>
+            <div id="tool-error-detail" style="font-size: 12px; color: #fca5a5; font-family: monospace; white-space: pre-wrap; margin-top: 6px; background: rgba(0, 0, 0, 0.25); padding: 6px 8px; border-radius: 4px;"></div>
+            <div id="tool-error-solution" style="font-size: 11px; color: #cbd5e1; margin-top: 6px;"></div>
+          </div>
+
           <div class="form-row" style="display: flex; gap: 12px; margin-bottom: 12px;">
             <div class="form-group" style="flex: 1; margin-bottom: 0;">
               <label class="form-label">工具名称 *</label>
