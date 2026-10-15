@@ -45,6 +45,7 @@ const app = {
     tooltipFilterKeyword: "",
     tooltipHideTimer: null,
     isHoveringBubble: false,
+    hiddenSeries: new Set(),
   },
   currentViewingArchiveID: null,
   currentErrorArchiveID: null,

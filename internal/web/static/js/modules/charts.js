@@ -771,6 +771,7 @@ print(json.dumps(result))
     this.activeChartState.hoverRow = -1;
     this.activeChartState.targetTime = "";
     this.activeChartState.locatedTimeIndex = -1;
+    this.activeChartState.hiddenSeries = new Set();
     this.unpinChartTooltip();
 
     const sortSelect = document.getElementById("chart-core-sort-select");
@@ -1719,6 +1720,9 @@ print(json.dumps(result))
     this.activeChartState.currentGroup = groupName;
     if (!isSameGroup) {
       this.activeChartState.selectedSeries = "__all__";
+      if (this.activeChartState.hiddenSeries) {
+        this.activeChartState.hiddenSeries.clear();
+      }
     }
     this.activeChartState.currentAnomalyIdx = 0;
     this._cachedAnomaliesKey = null;
@@ -3286,6 +3290,54 @@ print(json.dumps(result))
     }
   },
 
+  isSeriesHidden(seriesName) {
+    if (!seriesName) return false;
+    return !!(this.activeChartState.hiddenSeries && this.activeChartState.hiddenSeries.has(seriesName));
+  },
+
+  toggleSeriesVisibility(seriesName) {
+    if (!this.activeChartState.hiddenSeries) {
+      this.activeChartState.hiddenSeries = new Set();
+    }
+    if (this.activeChartState.hiddenSeries.has(seriesName)) {
+      this.activeChartState.hiddenSeries.delete(seriesName);
+    } else {
+      this.activeChartState.hiddenSeries.add(seriesName);
+    }
+    this.renderChartLegends();
+    this.drawChart();
+  },
+
+  isolateSeries(seriesName) {
+    if (!this.activeChartState.hiddenSeries) {
+      this.activeChartState.hiddenSeries = new Set();
+    }
+    const visibleSeries = this.getVisibleSeries() || [];
+    const otherSeries = visibleSeries.filter(s => s.name !== seriesName);
+    const isAlreadySolo = otherSeries.length > 0 && 
+      otherSeries.every(s => this.activeChartState.hiddenSeries.has(s.name)) && 
+      !this.activeChartState.hiddenSeries.has(seriesName);
+
+    if (isAlreadySolo) {
+      // 已经处于孤立聚焦状态，再次触发恢复全部显示
+      this.activeChartState.hiddenSeries.clear();
+    } else {
+      // 仅显示此项，隐藏其他所有项
+      this.activeChartState.hiddenSeries.clear();
+      otherSeries.forEach(s => this.activeChartState.hiddenSeries.add(s.name));
+    }
+    this.renderChartLegends();
+    this.drawChart();
+  },
+
+  showAllSeries() {
+    if (this.activeChartState.hiddenSeries) {
+      this.activeChartState.hiddenSeries.clear();
+    }
+    this.renderChartLegends();
+    this.drawChart();
+  },
+
   renderChartLegends() {
     const container = document.getElementById("chart-legend-container");
     if (!container) return;
@@ -3294,24 +3346,67 @@ print(json.dumps(result))
     if (!visibleSeries || visibleSeries.length === 0) return;
     this.resolveVisibleSeriesColors(visibleSeries);
 
+    const hasHidden = this.activeChartState.hiddenSeries && this.activeChartState.hiddenSeries.size > 0;
+    if (hasHidden) {
+      const showAllBtn = document.createElement("button");
+      showAllBtn.className = "btn-secondary";
+      showAllBtn.style.padding = "1px 8px";
+      showAllBtn.style.fontSize = "11px";
+      showAllBtn.style.height = "20px";
+      showAllBtn.style.lineHeight = "18px";
+      showAllBtn.style.marginRight = "8px";
+      showAllBtn.style.cursor = "pointer";
+      showAllBtn.style.borderRadius = "3px";
+      showAllBtn.style.border = "1px solid var(--accent-color, #38bdf8)";
+      showAllBtn.style.color = "var(--accent-color, #38bdf8)";
+      showAllBtn.style.background = "rgba(56, 189, 248, 0.12)";
+      showAllBtn.title = `当前已临时隐藏 ${this.activeChartState.hiddenSeries.size} 条折线，点击恢复全部显示`;
+      showAllBtn.innerHTML = `👁️ 全部显示 (${this.activeChartState.hiddenSeries.size}项隐藏)`;
+      showAllBtn.onclick = () => this.showAllSeries();
+      container.appendChild(showAllBtn);
+    }
+
     const maxLegend = 40;
     const displayList = visibleSeries.slice(0, maxLegend);
 
     displayList.forEach(s => {
+      const isHidden = this.isSeriesHidden(s.name);
       const color = this.getSeriesColor(s);
       const item = document.createElement("div");
       item.style.display = "flex";
       item.style.alignItems = "center";
       item.style.gap = "5px";
       item.style.cursor = "pointer";
-      item.title = `点击聚焦查看 ${s.name}`;
-      item.onclick = () => {
-        document.getElementById("chart-series-filter").value = s.name;
-        this.onChartSeriesFilterChange();
+      item.style.userSelect = "none";
+      item.style.transition = "opacity 0.2s, filter 0.2s";
+      item.title = isHidden 
+        ? `【已隐藏】单击重新显示 ${s.name} (Alt+单击孤立聚焦)`
+        : `【显示中】单击临时隐藏 ${s.name} (Alt+单击孤立聚焦)`;
+      if (isHidden) {
+        item.style.opacity = "0.38";
+        item.style.filter = "grayscale(60%)";
+      }
+
+      item.onclick = (e) => {
+        if (e.altKey || e.shiftKey) {
+          this.isolateSeries(s.name);
+        } else {
+          this.toggleSeriesVisibility(s.name);
+        }
       };
+      item.ondblclick = (e) => {
+        e.preventDefault();
+        this.isolateSeries(s.name);
+      };
+
+      const textDecor = isHidden ? "text-decoration: line-through;" : "";
+      const boxDot = isHidden
+        ? `<span style="display:inline-block; width:10px; height:10px; border: 1.5px solid ${color}; border-radius:2px; background:transparent;"></span>`
+        : `<span style="display:inline-block; width:10px; height:10px; background:${color}; border-radius:2px; box-shadow: 0 0 6px ${color}88;"></span>`;
+
       item.innerHTML = `
-        <span style="display:inline-block; width:10px; height:10px; background:${color}; border-radius:2px; box-shadow: 0 0 6px ${color}88;"></span>
-        <span style="color:var(--text-color); font-weight:500;">${this.escape(s.name)}</span>
+        ${boxDot}
+        <span style="color:var(--text-color); font-weight:500; ${textDecor}">${this.escape(s.name)}</span>
         <span style="color:var(--text-dim); font-size:11px;">(${s.unit || ""})</span>
       `;
       container.appendChild(item);
@@ -4448,6 +4543,7 @@ print(json.dumps(result))
 
     const items = [];
     visibleSeries.forEach(s => {
+      if (this.isSeriesHidden(s.name)) return;
       const rawVal = s.Data ? s.Data[idx] : (s.data ? s.data[idx] : null);
       if (rawVal !== null && rawVal !== undefined) {
         const dispVal = (s._displayValues && s._displayValues[idx] !== undefined) ? s._displayValues[idx] : rawVal;
@@ -5559,6 +5655,8 @@ print(json.dumps(result))
 
     if (plotW <= 10 || plotH <= 10) return;
 
+    const activeDrawnSeries = visibleSeries.filter(s => !this.isSeriesHidden(s.name));
+
     const isPurePercentage = !hasDualAxis && visibleSeries.length > 0 && (
       curGroup.includes("%") || 
       curGroup.includes("利用率") || 
@@ -5573,7 +5671,9 @@ print(json.dumps(result))
     let maxY_R = 0;
     let hasCustomMax_R = false;
 
-    visibleSeries.forEach(s => {
+    // 仅基于当前处于可见展示状态的折线计算动态 Y 轴极值 (隐藏的极端毛刺不干扰其余折线缩放)
+    const scaleSeries = activeDrawnSeries.length > 0 ? activeDrawnSeries : visibleSeries;
+    scaleSeries.forEach(s => {
       const isRight = (s._assignedAxis === "right");
       (s._displayValues || []).forEach(v => {
         if (typeof v === "number") {
@@ -5670,7 +5770,7 @@ print(json.dumps(result))
       ctx.fillText(`[右轴: ${rightTitle}]`, w - padding.right, padding.top - 8);
     } else {
       // 单轴模式：根据唯一/主维度绘制左轴标题标签与单位
-      const firstSeries = visibleSeries.find(s => s._assignedAxis === "left") || visibleSeries[0];
+      const firstSeries = activeDrawnSeries.find(s => s._assignedAxis === "left") || activeDrawnSeries[0] || visibleSeries[0];
       const singleTitle = firstSeries?._axisTitle || (firstSeries?._displayUnit && firstSeries._displayUnit !== "val" ? `单位: ${firstSeries._displayUnit}` : "");
       if (singleTitle) {
         ctx.fillStyle = firstSeries?._isLatency ? "#ec4899" : "#38bdf8";
@@ -5746,9 +5846,9 @@ print(json.dumps(result))
 
     // 5. 绘制各指标系列：面积波形渐变填充 (仅少系列启用) + 像素步长优化折线 (双 Y 轴独立映射)
     const n = xPoints.length;
-    const enableAreaFill = visibleSeries.length <= 5;
+    const enableAreaFill = activeDrawnSeries.length <= 5;
 
-    visibleSeries.forEach((s) => {
+    activeDrawnSeries.forEach((s) => {
       const arr = s._displayValues || s.Data || s.data || [];
       if (arr.length === 0) return;
 
@@ -5759,9 +5859,9 @@ print(json.dumps(result))
 
       // A. 面积渐变填充 (仅在指标系列 <= 5 时启用)
       if (enableAreaFill) {
-        const fillAlphaStart = visibleSeries.length > 3 ? "0.15" : "0.32";
+        const fillAlphaStart = activeDrawnSeries.length > 3 ? "0.15" : "0.32";
         const areaGrad = ctx.createLinearGradient(0, padding.top, 0, padding.top + plotH);
-        areaGrad.addColorStop(0, strokeColor + (visibleSeries.length > 3 ? "28" : "55"));
+        areaGrad.addColorStop(0, strokeColor + (activeDrawnSeries.length > 3 ? "28" : "55"));
         areaGrad.addColorStop(1, strokeColor + "05");
 
         ctx.beginPath();
@@ -5809,7 +5909,7 @@ print(json.dumps(result))
       // B. 折线绘制 (双 Y 轴精准映射)
       ctx.save();
       ctx.strokeStyle = strokeColor;
-      ctx.lineWidth = visibleSeries.length > 8 ? 1.5 : 2.2;
+      ctx.lineWidth = activeDrawnSeries.length > 8 ? 1.5 : 2.2;
       ctx.beginPath();
 
       let lastPixelX = -1;
@@ -5849,6 +5949,16 @@ print(json.dumps(result))
       ctx.restore();
     });
 
+    if (visibleSeries.length > 0 && activeDrawnSeries.length === 0) {
+      ctx.fillStyle = "#94a3b8";
+      ctx.font = "bold 14px sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText("所有已选折线均已被临时隐藏", padding.left + plotW / 2, padding.top + plotH / 2 - 12);
+      ctx.fillStyle = "#64748b";
+      ctx.font = "12px sans-serif";
+      ctx.fillText("点击下方图例项重新显示对应折线，或点击「👁️ 全部显示」一键恢复", padding.left + plotW / 2, padding.top + plotH / 2 + 12);
+    }
+
     // 6. 绘制突变事件波峰静态微弱圆圈与垂直警示线 (当前聚焦突变由 Overlay 层以毫秒级绘制)
     const activeAnomalies = this.getActiveAnomalies();
     if (activeAnomalies && activeAnomalies.length > 0) {
@@ -5869,6 +5979,10 @@ print(json.dumps(result))
 
           // 在折线点位处绘制静态突变圆点
           const targetSeries = visibleSeries.find(s => s.name === a.metric || s.metric === a.metric || s.target === a.target);
+          if (targetSeries && this.isSeriesHidden(targetSeries.name)) {
+            ctx.restore();
+            return;
+          }
           const aVal = (targetSeries && targetSeries._displayValues && typeof targetSeries._displayValues[a.index] === "number")
             ? targetSeries._displayValues[a.index]
             : (typeof a.value === "number" ? a.value : 0);
@@ -5929,6 +6043,10 @@ print(json.dumps(result))
 
         // 对应 Y 轴位置的高亮点
         const targetSeries = (this.getVisibleSeries() || []).find(s => s.name === curAnomaly.metric || s.metric === curAnomaly.metric || s.target === curAnomaly.target);
+        if (targetSeries && this.isSeriesHidden(targetSeries.name)) {
+          ctx.restore();
+          return;
+        }
         const isRight = targetSeries && targetSeries._assignedAxis === "right";
         const aMinY = isRight ? (layout.minY_R ?? layout.minY ?? 0) : (layout.minY_L ?? layout.minY ?? 0);
         const aMaxY = isRight ? (layout.maxY_R ?? layout.maxY ?? 100) : (layout.maxY_L ?? layout.maxY ?? 100);
