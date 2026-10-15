@@ -94,9 +94,9 @@ function scanUndeclaredPatterns(filePath) {
       const varName = match[1];
       if (GLOBAL_WHITELIST.has(varName) || JS_KEYWORDS.has(varName)) continue;
 
-      // 向上回溯当前作用域内是否存在 const / let / var / function / 参数定义
+      // 向上回溯当前作用域内是否存在 const / let / var / function / 参数定义 (适配大型模块长方法)
       let declared = false;
-      const startLine = Math.max(0, lineIdx - 300);
+      const startLine = Math.max(0, lineIdx - 1500);
       for (let j = lineIdx - 1; j >= startLine; j--) {
         const prev = lines[j];
         const isDecl = new RegExp(`\\b(const|let|var|function|class)\\s+([a-zA-Z0-9_$,\\s{}]*\\b)?${varName}\\b|\\b${varName}\\s*[:=]`).test(prev) ||

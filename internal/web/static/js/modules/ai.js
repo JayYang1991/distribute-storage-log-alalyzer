@@ -2580,6 +2580,14 @@
     const citationBadge = document.getElementById("single-ai-citation-badge");
     const ruleOutdatedAlert = document.getElementById("single-ai-rule-outdated-alert");
 
+    const statTotal = document.getElementById("single-ai-stat-total");
+    const statWarnError = document.getElementById("single-ai-stat-warn-error");
+    const statSuppressed = document.getElementById("single-ai-stat-suppressed");
+    const statRate = document.getElementById("single-ai-stat-rate");
+    const statKnownFaults = document.getElementById("single-ai-stat-known-faults");
+    const statClusters = document.getElementById("single-ai-stat-clusters");
+    const statDuration = document.getElementById("single-ai-stat-duration");
+
     if (cacheBadge) cacheBadge.style.display = "none";
     if (citationBadge) citationBadge.style.display = "none";
     if (ruleOutdatedAlert) ruleOutdatedAlert.style.display = "none";
@@ -2713,7 +2721,6 @@
                 ? s.noise_suppression_rate.toFixed(1) + "%"
                 : (matchedWarnError > 0 ? ((suppressedNoise / matchedWarnError) * 100).toFixed(1) + "%" : "0.0%");
 
-              const statKnownFaults = document.getElementById("single-ai-stat-known-faults");
               if (statTotal) statTotal.innerText = totalLines.toLocaleString();
               if (statWarnError) statWarnError.innerText = matchedWarnError.toLocaleString();
               if (statSuppressed) statSuppressed.innerText = suppressedNoise.toLocaleString();
