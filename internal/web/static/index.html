@@ -2915,26 +2915,15 @@
               <button class="btn btn-sm btn-secondary" style="padding: 2px 6px; font-size: 11px; height: 28px;" title="清空过滤" onclick="app.clearExtractLogFilter()">✕</button>
             </div>
 
-            <!-- 上下翻页与定位导航 -->
-            <div style="display: flex; align-items: center; gap: 4px;">
+            <!-- 导航定位与流式状态 -->
+            <div style="display: flex; align-items: center; gap: 6px;">
               <div class="btn-group" style="display: flex; gap: 2px;">
                 <button type="button" class="btn btn-sm btn-secondary" style="padding: 2px 8px; font-size: 11px; height: 28px;" title="快速跳至日志首行 (Home)" onclick="app.scrollExtractLog('top')">⬆ 顶部</button>
                 <button type="button" class="btn btn-sm btn-secondary" style="padding: 2px 8px; font-size: 11px; height: 28px;" title="向上滚动翻一屏 (Page Up)" onclick="app.scrollExtractLog('pageUp')">▲ 上翻</button>
                 <button type="button" class="btn btn-sm btn-secondary" style="padding: 2px 8px; font-size: 11px; height: 28px;" title="向下滚动翻一屏 (Page Down)" onclick="app.scrollExtractLog('pageDown')">▼ 下翻</button>
                 <button type="button" class="btn btn-sm btn-secondary" style="padding: 2px 8px; font-size: 11px; height: 28px;" title="快速跳至日志末尾 (End)" onclick="app.scrollExtractLog('bottom')">⬇ 底部</button>
               </div>
-
-              <!-- 分页器 (超长日志时自动激活) -->
-              <div id="extract-log-pagination" style="display: inline-flex; align-items: center; gap: 4px; margin-left: 6px;">
-                <select id="extract-log-page-size" class="form-control" style="height: 28px; font-size: 11px; padding: 1px 4px; background: #090d16; border-color: #334155; color: #cbd5e1; width: auto;" onchange="app.onExtractLogPageSizeChange(this.value)">
-                  <option value="1000">1000 行/页</option>
-                  <option value="500">500 行/页</option>
-                  <option value="0">全部显示</option>
-                </select>
-                <button type="button" id="btn-extract-log-prev" class="btn btn-sm btn-secondary" style="padding: 2px 6px; font-size: 11px; height: 28px;" title="上一页" onclick="app.setExtractLogPage(-1)">◀</button>
-                <span id="extract-log-page-info" style="font-size: 11px; color: var(--text-dim); font-family: monospace; white-space: nowrap;">1/1</span>
-                <button type="button" id="btn-extract-log-next" class="btn btn-sm btn-secondary" style="padding: 2px 6px; font-size: 11px; height: 28px;" title="下一页" onclick="app.setExtractLogPage(1)">▶</button>
-              </div>
+              <span id="extract-log-load-status" class="badge badge-info" style="font-size: 11px; font-weight: normal; margin-left: 4px;">全量呈现</span>
             </div>
 
             <!-- 控制开关与复制 -->
@@ -2949,6 +2938,7 @@
             <div style="display: flex; align-items: center; gap: 8px;">
               <span id="extract-log-stat-lines" style="font-family: monospace;">总计: 0 行</span>
               <span id="extract-log-filter-stat" style="color: #38bdf8; display: none;"></span>
+              <span id="extract-log-scroll-progress" style="color: #94a3b8; font-size: 11px; margin-left: 4px;"></span>
             </div>
             <div id="extract-log-scroll-tip" style="display: none; color: #fbbf24; cursor: pointer; align-items: center; gap: 4px;" onclick="app.scrollExtractLog('bottom')">
               <span>⬇ 用户已向上浏览历史（点击立即回到底部）</span>
@@ -2960,8 +2950,36 @@
         </div>
 
         <!-- Tab 2: 自定义解压脚本执行记录 -->
-        <div id="tab-pane-extract-scripts" style="display: none; flex-direction: column; gap: 12px;">
-          <div id="extract-scripts-list" style="display: flex; flex-direction: column; gap: 12px;">
+        <div id="tab-pane-extract-scripts" style="display: none; flex-direction: column; gap: 10px;">
+          <!-- 脚本审计专用多维搜索与控制工具栏 -->
+          <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; background: rgba(15, 23, 42, 0.6); border: 1px solid var(--border-color); border-radius: 6px; padding: 6px 10px;">
+            <!-- 全局搜索过滤 -->
+            <div style="display: flex; align-items: center; gap: 6px; flex: 1; min-width: 260px; max-width: 460px;">
+              <span style="font-size: 12px; color: var(--text-dim);">🔍</span>
+              <input type="text" id="extract-script-filter-input" class="form-control" style="height: 28px; font-size: 11px; padding: 2px 8px; background: #090d16; border-color: #334155; color: #e2e8f0;" placeholder="全局搜索脚本审计 (脚本名/匹配模式/命令/Stdout/Stderr)..." oninput="app.onExtractScriptFilterInput(this.value)">
+              <button class="btn btn-sm btn-secondary" style="padding: 2px 6px; font-size: 11px; height: 28px;" title="清空过滤" onclick="app.clearExtractScriptFilter()">✕</button>
+            </div>
+
+            <!-- 状态过滤与折叠控制 -->
+            <div style="display: flex; align-items: center; gap: 6px;">
+              <select id="extract-script-status-filter" class="form-control" style="height: 28px; font-size: 11px; padding: 1px 6px; background: #090d16; border-color: #334155; color: #cbd5e1; width: auto;" onchange="app.onExtractScriptStatusFilterChange(this.value)">
+                <option value="all">全部执行状态</option>
+                <option value="success">仅成功 (Exit 0)</option>
+                <option value="fail">仅异常退出 (Exit != 0)</option>
+              </select>
+              <button type="button" id="btn-extract-script-toggle-all" class="btn btn-sm btn-secondary" style="padding: 2px 8px; font-size: 11px; height: 28px;" title="一键全部展开/折叠 Stdout 与 Stderr" onclick="app.toggleAllExtractScriptOutputs()">🔽 全部展开</button>
+            </div>
+          </div>
+
+          <!-- 脚本统计栏 -->
+          <div style="display: flex; justify-content: space-between; align-items: center; padding: 0 4px; font-size: 11px; color: var(--text-dim);">
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <span id="extract-script-stat-total" style="font-family: monospace;">共 0 个脚本记录</span>
+              <span id="extract-script-filter-stat" style="color: #38bdf8; display: none;"></span>
+            </div>
+          </div>
+
+          <div id="extract-scripts-list" style="display: flex; flex-direction: column; gap: 12px; max-height: 520px; overflow-y: auto; padding-right: 2px;">
             <!-- 动态渲染脚本执行卡片 -->
           </div>
         </div>

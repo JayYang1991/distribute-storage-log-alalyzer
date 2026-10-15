@@ -15,17 +15,19 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"dist-log-analyzer/internal/model"
 
 	"github.com/bodgit/sevenzip"
-	"github.com/klauspost/compress/gzip"
 	"github.com/klauspost/compress/zstd"
+	"github.com/klauspost/pgzip"
 	"github.com/nwaples/rardecode/v2"
 	"github.com/pierrec/lz4/v4"
 	"github.com/ulikunitz/xz"
@@ -33,12 +35,12 @@ import (
 
 var extractBufPool = sync.Pool{
 	New: func() interface{} {
-		b := make([]byte, 2*1024*1024) // 2MB 大缓冲区，提升超大日志包解压写盘吞吐
+		b := make([]byte, 4*1024*1024) // 4MB 高性能大缓冲区，充分释放大内存与 NVMe SSD 写入吞吐
 		return &b
 	},
 }
 
-// 动态自适应写缓冲区对象池，避免为数千个小文件重复分配 2MB 堆内存
+// 动态自适应写缓冲区对象池，避免为数千个小文件重复分配 4MB 堆内存
 var smallWriterPool = sync.Pool{
 	New: func() interface{} {
 		return bufio.NewWriterSize(nil, 64*1024) // 64KB 适配中小型日志
@@ -47,8 +49,157 @@ var smallWriterPool = sync.Pool{
 
 var largeWriterPool = sync.Pool{
 	New: func() interface{} {
-		return bufio.NewWriterSize(nil, 1*1024*1024) // 1MB 适配超大日志文件
+		return bufio.NewWriterSize(nil, 4*1024*1024) // 4MB 适配超大日志文件
 	},
+}
+
+// determineExtractConcurrency 自适应探测并计算解压工作池并发度
+// 支持通过环境变量 EXTRACT_WORKERS 显式覆盖 (如生产服务器 48 核时调度 46 个并发 Worker)
+func determineExtractConcurrency() int {
+	if envVal := os.Getenv("EXTRACT_WORKERS"); envVal != "" {
+		if n, err := strconv.Atoi(envVal); err == nil && n > 0 {
+			if n > 128 {
+				return 128
+			}
+			return n
+		}
+	}
+	cpus := runtime.GOMAXPROCS(0)
+	if cpus <= 4 {
+		return cpus
+	}
+	// 48 核时调度 46 个 Worker，64 核时调度 60 个 Worker，预留 2 个核心维持操作系统与 Web 交互流畅
+	workers := cpus - 2
+	if workers > 64 {
+		workers = 64
+	}
+	return workers
+}
+
+type concurrentLineMap struct {
+	mu sync.Mutex
+	m  map[string]int64
+}
+
+func newConcurrentLineMap(init map[string]int64) *concurrentLineMap {
+	c := &concurrentLineMap{m: make(map[string]int64)}
+	if init != nil {
+		for k, v := range init {
+			c.m[k] = v
+		}
+	}
+	return c
+}
+
+func (c *concurrentLineMap) Set(k string, v int64) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.m[k] = v
+	c.mu.Unlock()
+}
+
+func (c *concurrentLineMap) Delete(k string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	delete(c.m, k)
+	c.mu.Unlock()
+}
+
+func (c *concurrentLineMap) Get(k string) (int64, bool) {
+	if c == nil {
+		return 0, false
+	}
+	c.mu.Lock()
+	v, ok := c.m[k]
+	c.mu.Unlock()
+	return v, ok
+}
+
+func (c *concurrentLineMap) Merge(other map[string]int64) {
+	if c == nil || other == nil {
+		return
+	}
+	c.mu.Lock()
+	for k, v := range other {
+		c.m[k] = v
+	}
+	c.mu.Unlock()
+}
+
+func (c *concurrentLineMap) CopyTo(dst map[string]int64) {
+	if c == nil || dst == nil {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for k, v := range c.m {
+		dst[k] = v
+	}
+}
+
+func (c *concurrentLineMap) Snapshot() map[string]int64 {
+	if c == nil {
+		return make(map[string]int64)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	res := make(map[string]int64, len(c.m))
+	for k, v := range c.m {
+		res[k] = v
+	}
+	return res
+}
+
+type concurrentVisitedMap struct {
+	mu sync.RWMutex
+	m  map[string]bool
+}
+
+func newConcurrentVisitedMap() *concurrentVisitedMap {
+	return &concurrentVisitedMap{m: make(map[string]bool)}
+}
+
+func (c *concurrentVisitedMap) Add(k string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.m[k] = true
+	c.mu.Unlock()
+}
+
+func (c *concurrentVisitedMap) Has(k string) bool {
+	if c == nil {
+		return false
+	}
+	c.mu.RLock()
+	val := c.m[k]
+	c.mu.RUnlock()
+	return val
+}
+
+type dirMutexMap struct {
+	mu    sync.Mutex
+	locks map[string]*sync.Mutex
+}
+
+func newDirMutexMap() *dirMutexMap {
+	return &dirMutexMap{locks: make(map[string]*sync.Mutex)}
+}
+
+func (m *dirMutexMap) get(dir string) *sync.Mutex {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	lock, ok := m.locks[dir]
+	if !ok {
+		lock = &sync.Mutex{}
+		m.locks[dir] = lock
+	}
+	return lock
 }
 
 func getBufioWriter(w io.Writer, approxSize int64) (*bufio.Writer, func()) {
@@ -1077,15 +1228,17 @@ func extractLogStartTime(filePath string) float64 {
 	return fallbackLogScore(filePath)
 }
 
-func mergeLogFilesIntoOne(targetFile string, srcFiles []string, lineMap map[string]int64) error {
-	tmpFile := targetFile + fmt.Sprintf(".tmp_merge_%d", time.Now().UnixNano())
+func mergeLogFilesIntoOne(targetFile string, srcFiles []string, lineMap interface{}) error {
+	tmpFile := targetFile + fmt.Sprintf(".tmp_merge_%d_%d", time.Now().UnixNano(), os.Getpid())
 	out, err := os.Create(tmpFile)
 	if err != nil {
 		return err
 	}
 
-	bw := bufio.NewWriterSize(out, 1*1024*1024)
-	buf := make([]byte, 1*1024*1024)
+	bw := bufio.NewWriterSize(out, 4*1024*1024)
+	bufPtr := extractBufPool.Get().(*[]byte)
+	defer extractBufPool.Put(bufPtr)
+	buf := *bufPtr
 	var totalLines int64
 	var lastByte byte = '\n'
 
@@ -1137,13 +1290,21 @@ func mergeLogFilesIntoOne(targetFile string, srcFiles []string, lineMap map[stri
 		if src != targetFile {
 			_ = os.Remove(src)
 			if lineMap != nil {
-				delete(lineMap, src)
+				if clm, ok := lineMap.(*concurrentLineMap); ok {
+					clm.Delete(src)
+				} else if m, ok := lineMap.(map[string]int64); ok {
+					delete(m, src)
+				}
 			}
 		}
 	}
 
 	if lineMap != nil {
-		lineMap[targetFile] = totalLines
+		if clm, ok := lineMap.(*concurrentLineMap); ok {
+			clm.Set(targetFile, totalLines)
+		} else if m, ok := lineMap.(map[string]int64); ok {
+			m[targetFile] = totalLines
+		}
 	}
 	return nil
 }
@@ -1167,7 +1328,9 @@ func unpackNestedArchivesWithRulesAndLogger(targetDir string, lineMap map[string
 
 	// visitedArchives 记录整个解压生命周期中已经处理过的压缩包路径，
 	// 彻底杜绝因“转换器”脚本保留原始源包或清理失败而导致的递归重复执行/死循环
-	visitedArchives := make(map[string]bool)
+	visitedArchives := newConcurrentVisitedMap()
+	safeLineMap := newConcurrentLineMap(lineMap)
+	dirLocks := newDirMutexMap()
 
 	for depth < maxDepth {
 		depth++
@@ -1182,7 +1345,7 @@ func unpackNestedArchivesWithRulesAndLogger(targetDir string, lineMap map[string
 				return nil
 			}
 			// 若该文件此前已被处理过（例如作为转换源文件被保留），直接跳过防重
-			if visitedArchives[path] {
+			if visitedArchives.Has(path) {
 				return nil
 			}
 			aType := getArchiveType(path)
@@ -1198,7 +1361,19 @@ func unpackNestedArchivesWithRulesAndLogger(targetDir string, lineMap map[string
 			break
 		}
 
-		processedAny := false
+		type nestedExtractTask struct {
+			dir        string
+			prefix     string
+			archPath   string
+			destDir    string
+			isMulti    bool
+			cleanName  string
+			cleanBase  string
+			rule       *model.ExtractScriptRule
+			aType      archiveType
+		}
+
+		var tasks []nestedExtractTask
 
 		for dir, archList := range dirArchivesMap {
 			// 按前缀分组 (排除以 IP 格式开头的压缩包，以 IP 开头的压缩包作为独立单包处理，杜绝合并成 "10" 等错误目录)
@@ -1206,7 +1381,6 @@ func unpackNestedArchivesWithRulesAndLogger(targetDir string, lineMap map[string
 			for _, archPath := range archList {
 				fileName := filepath.Base(archPath)
 				if startsWithIP(fileName) {
-					// 赋予唯一独立 key，禁止与其他压缩包同前缀合并
 					prefixArchives[fmt.Sprintf("__standalone_ip_%s", archPath)] = []string{archPath}
 					continue
 				}
@@ -1249,7 +1423,6 @@ func unpackNestedArchivesWithRulesAndLogger(targetDir string, lineMap map[string
 				plainFiles := prefixPlainFiles[prefix]
 				totalPrefixItems := len(archPaths) + len(plainFiles)
 
-				// 规则 1：当同一个子目录下有多个同前缀子压缩包（或同前缀压缩包与日志总数 >= 2），合并解压到以前缀命名的文件夹中
 				if len(archPaths) >= 2 || (len(archPaths) >= 1 && totalPrefixItems >= 2) {
 					destDir := filepath.Join(dir, prefix)
 
@@ -1264,9 +1437,9 @@ func unpackNestedArchivesWithRulesAndLogger(targetDir string, lineMap map[string
 					if origFileTempPath != "" {
 						destOrig := filepath.Join(destDir, prefix)
 						_ = os.Rename(origFileTempPath, destOrig)
-						if lineMap != nil {
-							lineMap[destOrig] = lineMap[destDir]
-							delete(lineMap, destDir)
+						if l, ok := safeLineMap.Get(destDir); ok {
+							safeLineMap.Set(destOrig, l)
+							safeLineMap.Delete(destDir)
 						}
 					}
 
@@ -1277,199 +1450,268 @@ func unpackNestedArchivesWithRulesAndLogger(targetDir string, lineMap map[string
 						}
 						destFile := filepath.Join(destDir, filepath.Base(src))
 						if err := os.Rename(src, destFile); err != nil {
-							_ = copyFile(src, destFile, lineMap)
+							_ = copyFile(src, destFile, nil)
 							_ = os.Remove(src)
 						}
-						if lineMap != nil {
-							lineMap[destFile] = lineMap[src]
-							delete(lineMap, src)
+						if l, ok := safeLineMap.Get(src); ok {
+							safeLineMap.Set(destFile, l)
+							safeLineMap.Delete(src)
 						}
 					}
 
-					// 解压所有同前缀压缩包到 destDir (优先匹配定制脚本，路径规则严格沿用原系统规范)
 					for _, archPath := range archPaths {
-						visitedArchives[archPath] = true // 标记已处理，防止后续重复调用
 						matchedRule := FindMatchingExtractRule(filepath.Base(archPath), extractRules)
 						aType := getArchiveType(archPath)
-						if matchedRule == nil && isSingleFileArchive(aType) {
-							extractErr := extractSingleArchive(aType, archPath, destDir, lineMap)
-							if extractErr == nil {
-								if rmErr := os.Remove(archPath); rmErr == nil {
-									if logger != nil {
-										logger.Infof("[CLEANUP] 内置单包解压完成，已清理原始归档: %s", filepath.Base(archPath))
-									}
-								}
-								if lineMap != nil {
-									delete(lineMap, archPath)
-								}
-								processedAny = true
-							}
-						} else {
-							tmpDir, err := os.MkdirTemp(dir, ".tmp_extract_*")
-							if err != nil {
-								continue
-							}
-							var extractErr error
-							if matchedRule != nil {
-								if logger != nil {
-									logger.Infof("[NESTED] 嵌套子包命中定制脚本 [%s]: %s", matchedRule.Name, filepath.Base(archPath))
-								}
-								extractErr = ExecuteCustomExtractScriptWithLogger(context.Background(), matchedRule, archPath, tmpDir, "nested", logger)
-							} else {
-								extractErr = extractOneArchive(aType, archPath, tmpDir, lineMap)
-							}
-							if extractErr == nil {
-								// 检查内部是否包含同名前缀目录，直接提升
-								entries, _ := os.ReadDir(tmpDir)
-								var sameNameDirEntry os.DirEntry
-								cleanName := getCleanArchiveBase(filepath.Base(archPath), aType)
-								for _, entry := range entries {
-									if entry.IsDir() && (entry.Name() == cleanName || strings.EqualFold(entry.Name(), cleanName) || entry.Name() == prefix || strings.EqualFold(entry.Name(), prefix)) {
-										sameNameDirEntry = entry
-										break
-									}
-								}
-								if sameNameDirEntry != nil {
-									innerSrc := filepath.Join(tmpDir, sameNameDirEntry.Name())
-									_ = moveDirContents(innerSrc, destDir)
-									_ = os.RemoveAll(innerSrc)
-								}
-								_ = moveDirContents(tmpDir, destDir)
-								if rmErr := os.Remove(archPath); rmErr == nil {
-									if logger != nil {
-										if matchedRule != nil {
-											logger.Infof("[CLEANUP] 定制脚本处理完成，已自动清理原始子压缩包: %s", filepath.Base(archPath))
-										} else {
-											logger.Infof("[CLEANUP] 内置解包完成，已自动清理原始子压缩包: %s", filepath.Base(archPath))
-										}
-									}
-								} else {
-									if logger != nil {
-										logger.Infof("[KEEP] 原始子压缩包未删除或由脚本保留: %s", filepath.Base(archPath))
-									}
-									visitedArchives[archPath] = true
-								}
-								// 关键防护：如果转换器/解压脚本将原压缩包也输出或复制到了 destDir 目录下，
-								// 必须同时将 destDir 目录下该包标记为已访问，杜绝递归进入并重复执行！
-								if newCopiedArchive := filepath.Join(destDir, filepath.Base(archPath)); newCopiedArchive != archPath {
-									visitedArchives[newCopiedArchive] = true
-								}
-								if lineMap != nil {
-									delete(lineMap, archPath)
-								}
-								processedAny = true
-							}
-							_ = os.RemoveAll(tmpDir)
-						}
+						cleanName := getCleanArchiveBase(filepath.Base(archPath), aType)
+						tasks = append(tasks, nestedExtractTask{
+							dir:       dir,
+							prefix:    prefix,
+							archPath:  archPath,
+							destDir:   destDir,
+							isMulti:   true,
+							cleanName: cleanName,
+							rule:      matchedRule,
+							aType:     aType,
+						})
 					}
 				} else {
-					// 仅有 1 个压缩包且无同前缀未压缩日志：执行标准单包解压 (路径规则严格沿用 cleanName 与内层提升)
 					archPath := archPaths[0]
-					visitedArchives[archPath] = true // 标记已处理，防止后续重复调用
 					matchedRule := FindMatchingExtractRule(filepath.Base(archPath), extractRules)
 					aType := getArchiveType(archPath)
 					fileName := filepath.Base(archPath)
-
-					if matchedRule == nil && isSingleFileArchive(aType) {
-						cleanBase := getCleanArchiveBase(fileName, aType)
-						targetFile := filepath.Join(dir, cleanBase)
-						if targetFile == archPath {
-							targetFile = targetFile + ".out"
-						}
-						extractErr := extractSingleArchive(aType, archPath, dir, lineMap)
-						if extractErr == nil {
-							if rmErr := os.Remove(archPath); rmErr == nil {
-								if logger != nil {
-									logger.Infof("[CLEANUP] 内置单包解压完成，已清理原始归档: %s", filepath.Base(archPath))
-								}
-							}
-							if lineMap != nil {
-								delete(lineMap, archPath)
-							}
-							processedAny = true
-						}
-					} else {
-						cleanName := getCleanArchiveBaseWithRule(fileName, aType, matchedRule)
-						tmpDir, err := os.MkdirTemp(dir, ".tmp_extract_*")
-						if err != nil {
-							continue
-						}
-						var extractErr error
-						if matchedRule != nil {
-							if logger != nil {
-								logger.Infof("[NESTED] 嵌套子包命中定制脚本 [%s]: %s", matchedRule.Name, filepath.Base(archPath))
-							}
-							extractErr = ExecuteCustomExtractScriptWithLogger(context.Background(), matchedRule, archPath, tmpDir, "nested", logger)
-						} else {
-							extractErr = extractOneArchive(aType, archPath, tmpDir, lineMap)
-						}
-						if extractErr == nil {
-							entries, _ := os.ReadDir(tmpDir)
-							var sameNameDirEntry os.DirEntry
-							for _, entry := range entries {
-								if entry.IsDir() && (entry.Name() == cleanName || strings.EqualFold(entry.Name(), cleanName)) {
-									sameNameDirEntry = entry
-									break
-								}
-							}
-
-							var finalDest string
-							if sameNameDirEntry != nil {
-								innerDirName := sameNameDirEntry.Name()
-								finalDest = filepath.Join(dir, innerDirName)
-								innerSrc := filepath.Join(tmpDir, innerDirName)
-								if _, destErr := os.Stat(finalDest); os.IsNotExist(destErr) {
-									_ = os.Rename(innerSrc, finalDest)
-								} else {
-									_ = moveDirContents(innerSrc, finalDest)
-								}
-								_ = os.RemoveAll(innerSrc)
-								if len(entries) > 1 {
-									_ = moveDirContents(tmpDir, finalDest)
-								}
-							} else {
-								finalDest = filepath.Join(dir, cleanName)
-								if _, destErr := os.Stat(finalDest); os.IsNotExist(destErr) {
-									_ = os.Rename(tmpDir, finalDest)
-								} else {
-									_ = moveDirContents(tmpDir, finalDest)
-								}
-							}
-							if rmErr := os.Remove(archPath); rmErr == nil {
-								if logger != nil {
-									if matchedRule != nil {
-										logger.Infof("[CLEANUP] 定制脚本处理完成，已自动清理原始子压缩包: %s", filepath.Base(archPath))
-									} else {
-										logger.Infof("[CLEANUP] 内置解包完成，已自动清理原始子压缩包: %s", filepath.Base(archPath))
-									}
-								}
-							} else {
-								if logger != nil {
-									logger.Infof("[KEEP] 原始子压缩包未删除或由脚本保留: %s", filepath.Base(archPath))
-								}
-								// 若原包在原位置仍存在，确保已标记
-								visitedArchives[archPath] = true
-							}
-							// 关键防护：如果转换器/解压脚本将原压缩包也输出或复制到了 finalDest 目录下，
-							// 必须同时将 finalDest 目录下的该包标记为已访问，杜绝递归进入并重复执行！
-							if newCopiedArchive := filepath.Join(finalDest, filepath.Base(archPath)); newCopiedArchive != archPath {
-								visitedArchives[newCopiedArchive] = true
-							}
-							if lineMap != nil {
-								delete(lineMap, archPath)
-							}
-							processedAny = true
-						}
-						_ = os.RemoveAll(tmpDir)
-					}
+					cleanName := getCleanArchiveBaseWithRule(fileName, aType, matchedRule)
+					cleanBase := getCleanArchiveBase(fileName, aType)
+					tasks = append(tasks, nestedExtractTask{
+						dir:       dir,
+						prefix:    prefix,
+						archPath:  archPath,
+						destDir:   dir,
+						isMulti:   false,
+						cleanName: cleanName,
+						cleanBase: cleanBase,
+						rule:      matchedRule,
+						aType:     aType,
+					})
 				}
 			}
 		}
 
-		if !processedAny {
+		if len(tasks) == 0 {
+			break
+		}
+
+		workers := determineExtractConcurrency()
+		if workers > len(tasks) {
+			workers = len(tasks)
+		}
+		if workers < 1 {
+			workers = 1
+		}
+
+		if logger != nil {
+			logger.Infof("[PARALLEL-POOL] 深度层级 #%d: 发现 %d 个待处理子压缩包，启动 %d 个工作协程并发解包...", depth, len(tasks), workers)
+		}
+
+		taskChan := make(chan nestedExtractTask, len(tasks))
+		for _, t := range tasks {
+			taskChan <- t
+		}
+		close(taskChan)
+
+		var processedCount int32
+		var completedCount int32
+		totalTasks := len(tasks)
+
+		var wg sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for task := range taskChan {
+					visitedArchives.Add(task.archPath)
+					localLineMap := make(map[string]int64)
+
+					if task.isMulti {
+						if task.rule == nil && isSingleFileArchive(task.aType) {
+							extractErr := extractSingleArchive(task.aType, task.archPath, task.destDir, localLineMap)
+							if extractErr == nil {
+								if rmErr := os.Remove(task.archPath); rmErr == nil {
+									if logger != nil {
+										logger.Infof("[CLEANUP] 内置单包解压完成，已清理原始归档: %s", filepath.Base(task.archPath))
+									}
+								}
+								safeLineMap.Delete(task.archPath)
+								safeLineMap.Merge(localLineMap)
+								atomic.AddInt32(&processedCount, 1)
+							}
+						} else {
+							tmpDir, err := os.MkdirTemp(task.dir, ".tmp_extract_*")
+							if err == nil {
+								var extractErr error
+								if task.rule != nil {
+									if logger != nil {
+										logger.Infof("[NESTED] 嵌套子包命中定制脚本 [%s]: %s", task.rule.Name, filepath.Base(task.archPath))
+									}
+									extractErr = ExecuteCustomExtractScriptWithLogger(context.Background(), task.rule, task.archPath, tmpDir, "nested", logger)
+								} else {
+									extractErr = extractOneArchive(task.aType, task.archPath, tmpDir, localLineMap)
+								}
+								if extractErr == nil {
+									entries, _ := os.ReadDir(tmpDir)
+									var sameNameDirEntry os.DirEntry
+									for _, entry := range entries {
+										if entry.IsDir() && (entry.Name() == task.cleanName || strings.EqualFold(entry.Name(), task.cleanName) || entry.Name() == task.prefix || strings.EqualFold(entry.Name(), task.prefix)) {
+											sameNameDirEntry = entry
+											break
+										}
+									}
+
+									destLock := dirLocks.get(task.destDir)
+									destLock.Lock()
+									if sameNameDirEntry != nil {
+										innerSrc := filepath.Join(tmpDir, sameNameDirEntry.Name())
+										_ = moveDirContents(innerSrc, task.destDir)
+										_ = os.RemoveAll(innerSrc)
+									}
+									_ = moveDirContents(tmpDir, task.destDir)
+									destLock.Unlock()
+
+									if rmErr := os.Remove(task.archPath); rmErr == nil {
+										if logger != nil {
+											if task.rule != nil {
+												logger.Infof("[CLEANUP] 定制脚本处理完成，已自动清理原始子压缩包: %s", filepath.Base(task.archPath))
+											} else {
+												logger.Infof("[CLEANUP] 内置解包完成，已自动清理原始子压缩包: %s", filepath.Base(task.archPath))
+											}
+										}
+									} else {
+										if logger != nil {
+											logger.Infof("[KEEP] 原始子压缩包未删除或由脚本保留: %s", filepath.Base(task.archPath))
+										}
+										visitedArchives.Add(task.archPath)
+									}
+									if newCopiedArchive := filepath.Join(task.destDir, filepath.Base(task.archPath)); newCopiedArchive != task.archPath {
+										visitedArchives.Add(newCopiedArchive)
+									}
+									safeLineMap.Delete(task.archPath)
+									safeLineMap.Merge(localLineMap)
+									atomic.AddInt32(&processedCount, 1)
+								}
+								_ = os.RemoveAll(tmpDir)
+							}
+						}
+					} else {
+						// Single archive
+						if task.rule == nil && isSingleFileArchive(task.aType) {
+							targetFile := filepath.Join(task.dir, task.cleanBase)
+							if targetFile == task.archPath {
+								targetFile = targetFile + ".out"
+							}
+							extractErr := extractSingleArchive(task.aType, task.archPath, task.dir, localLineMap)
+							if extractErr == nil {
+								if rmErr := os.Remove(task.archPath); rmErr == nil {
+									if logger != nil {
+										logger.Infof("[CLEANUP] 内置单包解压完成，已清理原始归档: %s", filepath.Base(task.archPath))
+									}
+								}
+								safeLineMap.Delete(task.archPath)
+								safeLineMap.Merge(localLineMap)
+								atomic.AddInt32(&processedCount, 1)
+							}
+						} else {
+							tmpDir, err := os.MkdirTemp(task.dir, ".tmp_extract_*")
+							if err == nil {
+								var extractErr error
+								if task.rule != nil {
+									if logger != nil {
+										logger.Infof("[NESTED] 嵌套子包命中定制脚本 [%s]: %s", task.rule.Name, filepath.Base(task.archPath))
+									}
+									extractErr = ExecuteCustomExtractScriptWithLogger(context.Background(), task.rule, task.archPath, tmpDir, "nested", logger)
+								} else {
+									extractErr = extractOneArchive(task.aType, task.archPath, tmpDir, localLineMap)
+								}
+								if extractErr == nil {
+									entries, _ := os.ReadDir(tmpDir)
+									var sameNameDirEntry os.DirEntry
+									for _, entry := range entries {
+										if entry.IsDir() && (entry.Name() == task.cleanName || strings.EqualFold(entry.Name(), task.cleanName)) {
+											sameNameDirEntry = entry
+											break
+										}
+									}
+
+									var finalDest string
+									if sameNameDirEntry != nil {
+										innerDirName := sameNameDirEntry.Name()
+										finalDest = filepath.Join(task.dir, innerDirName)
+										destLock := dirLocks.get(finalDest)
+										destLock.Lock()
+										innerSrc := filepath.Join(tmpDir, innerDirName)
+										if _, destErr := os.Stat(finalDest); os.IsNotExist(destErr) {
+											_ = os.Rename(innerSrc, finalDest)
+										} else {
+											_ = moveDirContents(innerSrc, finalDest)
+										}
+										_ = os.RemoveAll(innerSrc)
+										if len(entries) > 1 {
+											_ = moveDirContents(tmpDir, finalDest)
+										}
+										destLock.Unlock()
+									} else {
+										finalDest = filepath.Join(task.dir, task.cleanName)
+										destLock := dirLocks.get(finalDest)
+										destLock.Lock()
+										if _, destErr := os.Stat(finalDest); os.IsNotExist(destErr) {
+											_ = os.Rename(tmpDir, finalDest)
+										} else {
+											_ = moveDirContents(tmpDir, finalDest)
+										}
+										destLock.Unlock()
+									}
+
+									if rmErr := os.Remove(task.archPath); rmErr == nil {
+										if logger != nil {
+											if task.rule != nil {
+												logger.Infof("[CLEANUP] 定制脚本处理完成，已自动清理原始子压缩包: %s", filepath.Base(task.archPath))
+											} else {
+												logger.Infof("[CLEANUP] 内置解包完成，已自动清理原始子压缩包: %s", filepath.Base(task.archPath))
+											}
+										}
+									} else {
+										if logger != nil {
+											logger.Infof("[KEEP] 原始子压缩包未删除或由脚本保留: %s", filepath.Base(task.archPath))
+										}
+										visitedArchives.Add(task.archPath)
+									}
+									if newCopiedArchive := filepath.Join(finalDest, filepath.Base(task.archPath)); newCopiedArchive != task.archPath {
+										visitedArchives.Add(newCopiedArchive)
+									}
+									safeLineMap.Delete(task.archPath)
+									safeLineMap.Merge(localLineMap)
+									atomic.AddInt32(&processedCount, 1)
+								}
+								_ = os.RemoveAll(tmpDir)
+							}
+						}
+					}
+
+					done := atomic.AddInt32(&completedCount, 1)
+					if done%10 == 0 || int(done) == totalTasks {
+						if logger != nil {
+							logger.Infof("[PROGRESS] 子压缩包并发解压进度: %d/%d (%.1f%%)", done, totalTasks, float64(done)/float64(totalTasks)*100)
+						}
+					}
+				}
+			}()
+		}
+		wg.Wait()
+
+		if processedCount == 0 {
 			break
 		}
 	}
+
+	safeLineMap.CopyTo(lineMap)
 
 	// 规则 2：所有同前缀压缩包解压完成后，需要按照时间先后顺序逐级合并同前缀的文件
 	consolidateRotatedLogsRecursivelyWithLogger(targetDir, lineMap, logger, cleanCustomPrefixes...)
@@ -1529,6 +1771,17 @@ func consolidateRotatedLogsRecursivelyWithLogger(targetDir string, lineMap map[s
 		return allDirs[i] > allDirs[j]
 	})
 
+	safeLineMap := newConcurrentLineMap(lineMap)
+
+	type mergeTask struct {
+		curDir string
+		prefix string
+		files  []string
+		rule   *customRuleCompiled
+		vars   map[string]string
+	}
+	var mergeTasks []mergeTask
+
 	// 3. 逐级处理每个目录下的普通文件
 	for _, curDir := range allDirs {
 		entries, err := os.ReadDir(curDir)
@@ -1584,9 +1837,11 @@ func consolidateRotatedLogsRecursivelyWithLogger(targetDir string, lineMap map[s
 						finalFile := filepath.Join(curDir, targetName)
 						if files[0] != finalFile {
 							_ = os.Rename(files[0], finalFile)
-							if lineMap != nil {
-								lineMap[finalFile] = lineMap[files[0]]
-								delete(lineMap, files[0])
+							if safeLineMap != nil {
+								if l, ok := safeLineMap.Get(files[0]); ok {
+									safeLineMap.Set(finalFile, l)
+									safeLineMap.Delete(files[0])
+								}
 							}
 							if logger != nil {
 								if rule != nil {
@@ -1603,58 +1858,108 @@ func consolidateRotatedLogsRecursivelyWithLogger(targetDir string, lineMap map[s
 				continue
 			}
 
-			// 多个同前缀文件：命中规则 2，按时间先后顺序升序排序逐级合并
-			type fileScore struct {
-				path  string
-				score float64
-			}
-			var scoreList []fileScore
-			for _, f := range files {
-				score := extractLogStartTime(f)
-				scoreList = append(scoreList, fileScore{path: f, score: score})
-			}
-
-			// 按时间先后顺序升序排序 (时间最早的排最前，活跃/最晚的排最后)
-			sort.SliceStable(scoreList, func(i, j int) bool {
-				return scoreList[i].score < scoreList[j].score
+			// 多个同前缀文件：收集为待合并任务
+			mergeTasks = append(mergeTasks, mergeTask{
+				curDir: curDir,
+				prefix: prefix,
+				files:  files,
+				rule:   rule,
+				vars:   vars,
 			})
-
-			var sortedPaths []string
-			for _, item := range scoreList {
-				sortedPaths = append(sortedPaths, item.path)
-			}
-
-			// 规则 2：合并同前缀的文件为单一文件，保留有效后缀名（如果有的话）
-			var targetExt string
-			for i := len(sortedPaths) - 1; i >= 0; i-- {
-				ext := extractFileExtension(filepath.Base(sortedPaths[i]))
-				if ext != "" {
-					targetExt = ext
-					break
-				}
-			}
-
-			finalFileName := renderTargetFileName(prefix, targetExt, rule, vars)
-			finalFile := filepath.Join(curDir, finalFileName)
-
-			if logger != nil {
-				if rule != nil {
-					logger.Infof("[MERGE-EXEC] 依据规则 #%d [%s -> %s] 执行时序合并: 归组前缀=\"%s\", 参与合并源文件 (%d个) -> 成功生成目标文件: \"%s\"",
-						rule.ruleIndex, rule.rawPattern, rule.targetTemplate, prefix, len(sortedPaths), finalFileName)
-				} else {
-					logger.Infof("[MERGE-DEFAULT] 未命中自定义规则，按系统默认同前缀规则执行合并: 点号前缀=\"%s\", 参与合并源文件 (%d个) -> 生成目标文件: \"%s\"",
-						prefix, len(sortedPaths), finalFileName)
-				}
-			}
-
-			if err := mergeLogFilesIntoOne(finalFile, sortedPaths, lineMap); err != nil {
-				log.Printf("[Extractor] 逐级合并同前缀日志失败 %s: %v", finalFile, err)
-				if logger != nil {
-					logger.Errorf("[MERGE-FAIL] 合并同前缀日志失败 %s: %v", finalFile, err)
-				}
-			}
 		}
 	}
+
+	if len(mergeTasks) > 0 {
+		workers := determineExtractConcurrency()
+		if workers > len(mergeTasks) {
+			workers = len(mergeTasks)
+		}
+		if workers < 1 {
+			workers = 1
+		}
+
+		if logger != nil {
+			logger.Infof("[PARALLEL-MERGE] 全局发现 %d 组待时序合并日志，启动 %d 个工作协程并发合并...", len(mergeTasks), workers)
+		}
+
+		taskChan := make(chan mergeTask, len(mergeTasks))
+		for _, mt := range mergeTasks {
+			taskChan <- mt
+		}
+		close(taskChan)
+
+		var completedCount int32
+		totalMergeTasks := len(mergeTasks)
+		var wg sync.WaitGroup
+
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for task := range taskChan {
+					type fileScore struct {
+						path  string
+						score float64
+					}
+					var scoreList []fileScore
+					for _, f := range task.files {
+						score := extractLogStartTime(f)
+						scoreList = append(scoreList, fileScore{path: f, score: score})
+					}
+
+					// 按时间先后顺序升序排序 (时间最早的排最前，活跃/最晚的排最后)
+					sort.SliceStable(scoreList, func(i, j int) bool {
+						return scoreList[i].score < scoreList[j].score
+					})
+
+					var sortedPaths []string
+					for _, item := range scoreList {
+						sortedPaths = append(sortedPaths, item.path)
+					}
+
+					// 合并同前缀的文件为单一文件，保留有效后缀名
+					var targetExt string
+					for i := len(sortedPaths) - 1; i >= 0; i-- {
+						ext := extractFileExtension(filepath.Base(sortedPaths[i]))
+						if ext != "" {
+							targetExt = ext
+							break
+						}
+					}
+
+					finalFileName := renderTargetFileName(task.prefix, targetExt, task.rule, task.vars)
+					finalFile := filepath.Join(task.curDir, finalFileName)
+
+					if logger != nil {
+						if task.rule != nil {
+							logger.Infof("[MERGE-EXEC] 依据规则 #%d [%s -> %s] 执行时序合并: 归组前缀=\"%s\", 参与合并源文件 (%d个) -> 成功生成目标文件: \"%s\"",
+								task.rule.ruleIndex, task.rule.rawPattern, task.rule.targetTemplate, task.prefix, len(sortedPaths), finalFileName)
+						} else {
+							logger.Infof("[MERGE-DEFAULT] 未命中自定义规则，按系统默认同前缀规则执行合并: 点号前缀=\"%s\", 参与合并源文件 (%d个) -> 生成目标文件: \"%s\"",
+								task.prefix, len(sortedPaths), finalFileName)
+						}
+					}
+
+					if err := mergeLogFilesIntoOne(finalFile, sortedPaths, safeLineMap); err != nil {
+						log.Printf("[Extractor] 逐级合并同前缀日志失败 %s: %v", finalFile, err)
+						if logger != nil {
+							logger.Errorf("[MERGE-FAIL] 合并同前缀日志失败 %s: %v", finalFile, err)
+						}
+					}
+
+					done := atomic.AddInt32(&completedCount, 1)
+					if done%10 == 0 || int(done) == totalMergeTasks {
+						if logger != nil {
+							logger.Infof("[MERGE-PROGRESS] 全局日志时序合并进度: %d/%d (%.1f%%)", done, totalMergeTasks, float64(done)/float64(totalMergeTasks)*100)
+						}
+					}
+				}
+			}()
+		}
+		wg.Wait()
+	}
+
+	safeLineMap.CopyTo(lineMap)
 }
 
 // scanExtractedFiles 遍历解压目录生成文件树列表及统计物理总行数
@@ -1978,7 +2283,7 @@ func extractTarGz(src, dest string, lineMap map[string]int64) error {
 	}
 	defer f.Close()
 
-	gzr, err := gzip.NewReader(f)
+	gzr, err := pgzip.NewReader(f)
 	if err != nil {
 		return err
 	}
@@ -2029,7 +2334,7 @@ func extractTarZst(src, dest string, lineMap map[string]int64) error {
 	}
 	defer f.Close()
 
-	r, err := zstd.NewReader(f)
+	r, err := zstd.NewReader(f, zstd.WithDecoderConcurrency(determineExtractConcurrency()))
 	if err != nil {
 		return err
 	}
@@ -2098,40 +2403,76 @@ func extractZip(src, dest string, lineMap map[string]int64) error {
 	}
 	defer r.Close()
 
-	bufPtr := extractBufPool.Get().(*[]byte)
-	defer extractBufPool.Put(bufPtr)
-
-	for _, f := range r.File {
-		target := filepath.Join(dest, f.Name)
-		if !model.IsSafeSubpath(dest, target) {
-			continue
-		}
-		if f.FileInfo().IsDir() {
-			_ = os.MkdirAll(target, 0755)
-			continue
-		}
-
-		_ = os.MkdirAll(filepath.Dir(target), 0755)
-		outFile, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, f.Mode())
-		if err != nil {
-			continue
-		}
-		rc, err := f.Open()
-		if err != nil {
-			outFile.Close()
-			continue
-		}
-		bw, release := getBufioWriter(outFile, f.FileInfo().Size())
-		cw := &lineCountingWriter{w: bw}
-		_, _ = io.CopyBuffer(cw, rc, *bufPtr)
-		release()
-		outFile.Close()
-		rc.Close()
-		if lineMap != nil {
-			lineMap[target] = cw.lines
-		}
+	safeLineMap := newConcurrentLineMap(lineMap)
+	workers := determineExtractConcurrency()
+	if workers > len(r.File) {
+		workers = len(r.File)
 	}
+	if workers < 1 {
+		workers = 1
+	}
+
+	if workers <= 1 {
+		bufPtr := extractBufPool.Get().(*[]byte)
+		defer extractBufPool.Put(bufPtr)
+		for _, f := range r.File {
+			extractSingleZipFile(f, dest, safeLineMap, *bufPtr)
+		}
+	} else {
+		fileChan := make(chan *zip.File, len(r.File))
+		for _, f := range r.File {
+			fileChan <- f
+		}
+		close(fileChan)
+
+		var wg sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				bufPtr := extractBufPool.Get().(*[]byte)
+				defer extractBufPool.Put(bufPtr)
+				for f := range fileChan {
+					extractSingleZipFile(f, dest, safeLineMap, *bufPtr)
+				}
+			}()
+		}
+		wg.Wait()
+	}
+
+	safeLineMap.CopyTo(lineMap)
 	return nil
+}
+
+func extractSingleZipFile(f *zip.File, dest string, lineMap *concurrentLineMap, buf []byte) {
+	target := filepath.Join(dest, f.Name)
+	if !model.IsSafeSubpath(dest, target) {
+		return
+	}
+	if f.FileInfo().IsDir() {
+		_ = os.MkdirAll(target, 0755)
+		return
+	}
+
+	_ = os.MkdirAll(filepath.Dir(target), 0755)
+	outFile, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, f.Mode())
+	if err != nil {
+		return
+	}
+	rc, err := f.Open()
+	if err != nil {
+		outFile.Close()
+		return
+	}
+	bw, release := getBufioWriter(outFile, f.FileInfo().Size())
+	cw := &lineCountingWriter{w: bw}
+	_, _ = io.CopyBuffer(cw, rc, buf)
+	release()
+	outFile.Close()
+	rc.Close()
+	if lineMap != nil {
+		lineMap.Set(target, cw.lines)
+	}
 }
 
 func extract7z(src, dest string, lineMap map[string]int64) error {
@@ -2281,7 +2622,7 @@ func extractSingleGz(src, dest string, lineMap map[string]int64) error {
 	}
 	defer f.Close()
 
-	gzr, err := gzip.NewReader(f)
+	gzr, err := pgzip.NewReader(f)
 	if err != nil {
 		return err
 	}
@@ -2325,7 +2666,7 @@ func extractSingleZst(src, dest string, lineMap map[string]int64) error {
 	}
 	defer f.Close()
 
-	r, err := zstd.NewReader(f)
+	r, err := zstd.NewReader(f, zstd.WithDecoderConcurrency(determineExtractConcurrency()))
 	if err != nil {
 		return err
 	}

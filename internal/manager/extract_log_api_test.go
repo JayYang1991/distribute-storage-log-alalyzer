@@ -173,3 +173,98 @@ func TestExtractLogAPI_LocalAndDistributed(t *testing.T) {
 		t.Errorf("expected localLogDir to be deleted after DeleteArchive, but still exists")
 	}
 }
+
+// TestExtractLogAPI_LargeLogAndMultiScriptRecords 验证上千行解压流水线日志与多脚本审计记录的数据保真度与检索支持
+func TestExtractLogAPI_LargeLogAndMultiScriptRecords(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	cfg := config.DefaultConfig()
+	cfg.ClusterToken = "test-cluster-token-2"
+	cfg.DataDir = tmpDir
+	st, err := store.NewStore(cfg)
+	if err != nil {
+		t.Fatalf("Failed to create store: %v", err)
+	}
+	defer st.Close()
+
+	srv := NewServer(cfg, st, http.Dir(tmpDir))
+	adminToken := "tok_admin_extractlog_large"
+	srv.sessions.Store(adminToken, "admin")
+	_ = st.SaveUser(&model.User{ID: "u_admin2", Username: "admin", Role: model.RoleAdmin})
+
+	archiveID := "arc_large_log_test"
+	archive := &model.LogArchive{
+		ID:            archiveID,
+		UserID:        "admin",
+		Username:      "admin",
+		Filename:      "oceanstor_big_bundle.tar.gz",
+		Status:        "ready",
+		StorageNodeID: "manager_primary",
+		UploadTime:    time.Now(),
+	}
+	_ = st.SaveArchive(archive)
+
+	logger := worker.NewExtractProcessLogger(tmpDir, "admin", archiveID)
+	logger.StartSection("分布式存储大包解压流水线")
+
+	// 写入 2500 行日志
+	totalLinesToWrite := 2500
+	for i := 1; i <= totalLinesToWrite; i++ {
+		logger.Infof("[STEP-%04d] 正在处理子节点日志 chunk=%d, filename=osd.%d.log.zst", i, i%10, i)
+	}
+	logger.Success("全局解包完成")
+
+	// 写入 3 个不同特性的脚本记录
+	logger.RecordScriptRun(&model.ExtractScriptExecRecord{
+		ScriptID:    "scr_01",
+		ScriptName:  "FTDS 数据提取脚本",
+		Interpreter: "bash",
+		Command:     "/opt/tools/ftds_unpack.sh -i input.bin",
+		ExitCode:    0,
+		Stdout:      "FTDS 数据解析成功，提取到 30 个 trace 文件\n[STATUS] Complete",
+	})
+	logger.RecordScriptRun(&model.ExtractScriptExecRecord{
+		ScriptID:    "scr_02",
+		ScriptName:  "系统 Trace 解析脚本",
+		Interpreter: "python3",
+		Command:     "python3 /opt/tools/parse_traces.py --fast",
+		ExitCode:    127,
+		Stderr:      "Traceback (most recent call last):\n  ImportError: No module named 'perf_parser'",
+	})
+	logger.RecordScriptRun(&model.ExtractScriptExecRecord{
+		ScriptID:    "scr_03",
+		ScriptName:  "Zstd 解压校验工具",
+		Interpreter: "sh",
+		Command:     "sh /opt/tools/verify_zstd.sh",
+		ExitCode:    0,
+		Stdout:      "All checksums matched OK",
+	})
+
+	req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/archives/%s/extract-logs", archiveID), nil)
+	req.Header.Set("Authorization", "Bearer "+adminToken)
+	w := httptest.NewRecorder()
+	srv.handleArchiveItem(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got: %d", w.Code)
+	}
+
+	var resp model.ArchiveExtractLogResponse
+	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+		t.Fatalf("failed to decode response: %v", err)
+	}
+
+	lines := strings.Split(strings.TrimSpace(resp.ExtractLog), "\n")
+	if len(lines) < totalLinesToWrite {
+		t.Fatalf("expected at least %d lines in ExtractLog, got %d", totalLinesToWrite, len(lines))
+	}
+	if len(resp.ScriptRecords) != 3 {
+		t.Fatalf("expected 3 script records, got %d", len(resp.ScriptRecords))
+	}
+
+	// 验证包含目标关键词
+	if !strings.Contains(resp.ExtractLog, "[STEP-0001]") || !strings.Contains(resp.ExtractLog, "[STEP-2500]") {
+		t.Errorf("ExtractLog missing expected line steps")
+	}
+}
+

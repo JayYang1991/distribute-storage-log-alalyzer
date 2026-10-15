@@ -1019,12 +1019,17 @@
   extractLogLines: [],
   extractLogFilterText: "",
   extractLogFilteredLines: [],
-  extractLogPageSize: 1000,
-  extractLogCurrentPage: 1,
-  extractLogTotalPages: 1,
+  extractLogBatchSize: 400,
+  extractLogRenderedCount: 400,
   extractLogWordWrap: false,
   extractLogUserScrolledUp: false,
   extractLogListenerBound: false,
+
+  // 自定义脚本审计检索与状态
+  extractScriptRawRecords: [],
+  extractScriptFilterText: "",
+  extractScriptStatusFilter: "all",
+  extractScriptAllExpanded: false,
 
   async viewExtractLogs(archiveID) {
     if (!archiveID) return;
@@ -1033,12 +1038,21 @@
     this.extractLogLines = [];
     this.extractLogFilterText = "";
     this.extractLogFilteredLines = [];
-    this.extractLogCurrentPage = 1;
+    this.extractLogRenderedCount = this.extractLogBatchSize;
     this.extractLogUserScrolledUp = false;
+
+    this.extractScriptRawRecords = [];
+    this.extractScriptFilterText = "";
+    this.extractScriptStatusFilter = "all";
+    this.extractScriptAllExpanded = false;
 
     // 清空过滤输入框
     const filterInput = document.getElementById("extract-log-filter-input");
     if (filterInput) filterInput.value = "";
+    const scriptFilterInput = document.getElementById("extract-script-filter-input");
+    if (scriptFilterInput) scriptFilterInput.value = "";
+    const scriptStatusFilter = document.getElementById("extract-script-status-filter");
+    if (scriptStatusFilter) scriptStatusFilter.value = "all";
 
     const a = this.archives.find(item => item.id === archiveID);
     const fname = a ? a.filename : archiveID;
@@ -1080,14 +1094,26 @@
     this.extractLogListenerBound = true;
 
     pipePre.addEventListener("scroll", () => {
-      // 距离底部超过 40px 即判定为用户向上翻页浏览
-      const atBottom = (pipePre.scrollHeight - pipePre.clientHeight - pipePre.scrollTop) <= 40;
+      const scrollDistFromBottom = pipePre.scrollHeight - pipePre.clientHeight - pipePre.scrollTop;
+      const atBottom = scrollDistFromBottom <= 50;
       this.extractLogUserScrolledUp = !atBottom;
+
       const tip = document.getElementById("extract-log-scroll-tip");
       if (tip) {
         tip.style.display = (!atBottom && this.extractLogLines.length > 50) ? "inline-flex" : "none";
       }
+
+      // 触底自动增量翻页加载：当离底部不足 120px 且还有未呈现行时，自动加载下一批次
+      if (scrollDistFromBottom <= 120 && this.extractLogRenderedCount < this.extractLogFilteredLines.length) {
+        this.loadMoreExtractLogs();
+      }
     });
+  },
+
+  loadMoreExtractLogs() {
+    if (this.extractLogRenderedCount >= this.extractLogFilteredLines.length) return;
+    this.extractLogRenderedCount = Math.min(this.extractLogRenderedCount + this.extractLogBatchSize, this.extractLogFilteredLines.length);
+    this.applyExtractLogFilterAndRender(true);
   },
 
   toggleExtractLogAutoRefresh(enabled) {
@@ -1136,12 +1162,17 @@
 
       // 1. 内容比对：如果文本未改变，直接跳过 DOM 更新与重排，杜绝卡顿！
       if (rawText !== this.extractLogRaw) {
+        const wasAtBottom = this.isExtractLogAtBottom();
         this.extractLogRaw = rawText;
         this.extractLogLines = rawText ? rawText.split("\n") : [];
         if (this.extractLogLines.length > 0 && this.extractLogLines[this.extractLogLines.length - 1] === "") {
           this.extractLogLines.pop();
         }
-        this.applyExtractLogFilterAndRender(false);
+        // 如果处于贴底跟随状态，自动适度扩充呈现计数以显示最新日志行
+        if (!this.extractLogUserScrolledUp && wasAtBottom) {
+          this.extractLogRenderedCount = Math.max(this.extractLogRenderedCount, this.extractLogLines.length);
+        }
+        this.applyExtractLogFilterAndRender(!this.extractLogUserScrolledUp && wasAtBottom ? false : true);
       }
 
       // 2. 状态识别：如果已进入终态 (ready / failed)，自动平滑停止轮询，释放资源
@@ -1183,6 +1214,12 @@
     }
   },
 
+  isExtractLogAtBottom() {
+    const pipePre = document.getElementById("extract-pipeline-log-content");
+    if (!pipePre) return true;
+    return (pipePre.scrollHeight - pipePre.clientHeight - pipePre.scrollTop) <= 50;
+  },
+
   applyExtractLogFilterAndRender(keepScroll = false) {
     const kw = (this.extractLogFilterText || "").trim().toLowerCase();
     if (!kw) {
@@ -1203,51 +1240,53 @@
     if (filterStatEl) {
       if (kw) {
         filterStatEl.style.display = "inline";
-        filterStatEl.innerText = `| 匹配: ${matchLines} 行`;
+        filterStatEl.innerText = `| 全局匹配: ${matchLines} 行`;
       } else {
         filterStatEl.style.display = "none";
       }
     }
 
-    // 分页计算
-    const pageSize = this.extractLogPageSize;
-    if (pageSize > 0 && matchLines > 0) {
-      this.extractLogTotalPages = Math.ceil(matchLines / pageSize);
-      if (this.extractLogCurrentPage > this.extractLogTotalPages) {
-        this.extractLogCurrentPage = this.extractLogTotalPages;
-      }
-      if (this.extractLogCurrentPage < 1) {
-        this.extractLogCurrentPage = 1;
-      }
-    } else {
-      this.extractLogTotalPages = 1;
-      this.extractLogCurrentPage = 1;
+    // 动态流式呈现行数调整
+    if (this.extractLogRenderedCount < this.extractLogBatchSize) {
+      this.extractLogRenderedCount = Math.min(this.extractLogBatchSize, matchLines);
+    }
+    if (this.extractLogRenderedCount > matchLines) {
+      this.extractLogRenderedCount = matchLines;
     }
 
-    // 更新分页器 UI
-    const pageInfo = document.getElementById("extract-log-page-info");
-    if (pageInfo) {
-      pageInfo.innerText = `${this.extractLogCurrentPage}/${this.extractLogTotalPages}`;
-    }
-    const btnPrev = document.getElementById("btn-extract-log-prev");
-    const btnNext = document.getElementById("btn-extract-log-next");
-    if (btnPrev) btnPrev.disabled = this.extractLogCurrentPage <= 1;
-    if (btnNext) btnNext.disabled = this.extractLogCurrentPage >= this.extractLogTotalPages;
+    const loadBadge = document.getElementById("extract-log-load-status");
+    const scrollProgress = document.getElementById("extract-log-scroll-progress");
+    const isAllLoaded = this.extractLogRenderedCount >= matchLines;
 
-    // 提取当前视口文本
-    let displayLines = this.extractLogFilteredLines;
-    if (pageSize > 0 && matchLines > 0) {
-      const start = (this.extractLogCurrentPage - 1) * pageSize;
-      const end = start + pageSize;
-      displayLines = this.extractLogFilteredLines.slice(start, end);
+    if (loadBadge) {
+      if (isAllLoaded) {
+        loadBadge.className = "badge badge-success";
+        loadBadge.innerText = matchLines > 0 ? "全部呈现" : "无内容";
+      } else {
+        loadBadge.className = "badge badge-info";
+        loadBadge.innerText = `已呈现 ${this.extractLogRenderedCount}/${matchLines} 行`;
+      }
     }
-    const displayText = displayLines.length > 0 ? displayLines.join("\n") : (kw ? "（未找到包含此关键字的日志行）" : "（暂无解压流水线日志或解压尚未启动）");
+    if (scrollProgress) {
+      if (!isAllLoaded && matchLines > 0) {
+        scrollProgress.style.display = "inline";
+        scrollProgress.innerText = `(下滑自动加载更多)`;
+      } else {
+        scrollProgress.style.display = "none";
+      }
+    }
+
+    // 提取当前视口已渲染的文本
+    const displayLines = this.extractLogFilteredLines.slice(0, this.extractLogRenderedCount);
+    const displayText = displayLines.length > 0
+      ? displayLines.join("\n")
+      : (kw ? "（全局检索未找到包含此关键字的日志行）" : "（暂无解压流水线日志或解压尚未启动）");
 
     // 仅在显示文本变化时更新 DOM
     const pipePre = document.getElementById("extract-pipeline-log-content");
     if (pipePre) {
       const oldScroll = pipePre.scrollTop;
-      const wasAtBottom = (pipePre.scrollHeight - pipePre.clientHeight - pipePre.scrollTop) <= 40;
+      const wasAtBottom = (pipePre.scrollHeight - pipePre.clientHeight - pipePre.scrollTop) <= 50;
       if (pipePre.textContent !== displayText) {
         pipePre.textContent = displayText;
       }
@@ -1271,37 +1310,29 @@
         this.extractLogUserScrolledUp = true;
         break;
       case "bottom":
-        pipePre.scrollTo({ top: pipePre.scrollHeight, behavior: "smooth" });
+        // 点击跳至底部时，直接全量呈现，并平滑滚动至底部
+        this.extractLogRenderedCount = this.extractLogFilteredLines.length;
+        this.applyExtractLogFilterAndRender(false);
         this.extractLogUserScrolledUp = false;
+        pipePre.scrollTo({ top: pipePre.scrollHeight, behavior: "smooth" });
         break;
       case "pageUp":
         pipePre.scrollBy({ top: -pageDelta, behavior: "smooth" });
         break;
       case "pageDown":
         pipePre.scrollBy({ top: pageDelta, behavior: "smooth" });
+        setTimeout(() => {
+          if (pipePre.scrollHeight - pipePre.clientHeight - pipePre.scrollTop <= 120) {
+            this.loadMoreExtractLogs();
+          }
+        }, 200);
         break;
     }
   },
 
-  setExtractLogPage(delta) {
-    const newPage = this.extractLogCurrentPage + delta;
-    if (newPage >= 1 && newPage <= this.extractLogTotalPages) {
-      this.extractLogCurrentPage = newPage;
-      this.applyExtractLogFilterAndRender(false);
-      const pipePre = document.getElementById("extract-pipeline-log-content");
-      if (pipePre) pipePre.scrollTop = 0;
-    }
-  },
-
-  onExtractLogPageSizeChange(val) {
-    this.extractLogPageSize = parseInt(val, 10) || 0;
-    this.extractLogCurrentPage = 1;
-    this.applyExtractLogFilterAndRender(false);
-  },
-
   onExtractLogFilterInput(val) {
     this.extractLogFilterText = val;
-    this.extractLogCurrentPage = 1;
+    this.extractLogRenderedCount = this.extractLogBatchSize;
     this.applyExtractLogFilterAndRender(false);
   },
 
@@ -1325,9 +1356,52 @@
     }
   },
 
+  onExtractScriptFilterInput(val) {
+    this.extractScriptFilterText = val;
+    this.renderExtractScriptRecords(this.extractScriptRawRecords);
+  },
+
+  clearExtractScriptFilter() {
+    const input = document.getElementById("extract-script-filter-input");
+    if (input) input.value = "";
+    this.onExtractScriptFilterInput("");
+  },
+
+  onExtractScriptStatusFilterChange(val) {
+    this.extractScriptStatusFilter = val || "all";
+    this.renderExtractScriptRecords(this.extractScriptRawRecords);
+  },
+
+  toggleAllExtractScriptOutputs() {
+    this.extractScriptAllExpanded = !this.extractScriptAllExpanded;
+    const btn = document.getElementById("btn-extract-script-toggle-all");
+    if (btn) {
+      btn.innerText = this.extractScriptAllExpanded ? "🔼 全部折叠" : "🔽 全部展开";
+    }
+    document.querySelectorAll(".extract-script-output-detail").forEach(el => {
+      el.style.display = this.extractScriptAllExpanded ? "block" : "none";
+    });
+  },
+
+  highlightScriptKeyword(text, keyword) {
+    if (!text) return "";
+    const safe = this.escape(text);
+    if (!keyword) return safe;
+    const escapedKw = keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const regex = new RegExp(`(${escapedKw})`, 'gi');
+    return safe.replace(regex, '<span class="highlight">$1</span>');
+  },
+
   renderExtractScriptRecords(records) {
+    this.extractScriptRawRecords = records || [];
     const container = document.getElementById("extract-scripts-list");
     if (!container) return;
+
+    const totalCount = this.extractScriptRawRecords.length;
+    const statTotalEl = document.getElementById("extract-script-stat-total");
+    if (statTotalEl) {
+      statTotalEl.innerText = `共 ${totalCount} 个脚本记录`;
+    }
 
     if (!records || records.length === 0) {
       container.innerHTML = `
@@ -1337,26 +1411,86 @@
           <div style="font-size: 11px; margin-top: 4px; color: var(--text-muted);">系统已采用内置引擎或默认标准规则完成解压处理</div>
         </div>
       `;
+      const filterStatEl = document.getElementById("extract-script-filter-stat");
+      if (filterStatEl) filterStatEl.style.display = "none";
       return;
     }
 
-    container.innerHTML = records.map((rec, idx) => {
+    const kw = (this.extractScriptFilterText || "").trim().toLowerCase();
+    const statusFilter = this.extractScriptStatusFilter || "all";
+
+    // 多维全局搜索与状态筛选
+    const filtered = this.extractScriptRawRecords.filter(rec => {
+      const matchStatus = (statusFilter === "all") ||
+        (statusFilter === "success" && rec.exit_code === 0) ||
+        (statusFilter === "fail" && rec.exit_code !== 0);
+      if (!matchStatus) return false;
+
+      if (!kw) return true;
+
+      const searchableFields = [
+        rec.script_name,
+        rec.interpreter,
+        rec.file_pattern,
+        rec.archive_pattern,
+        rec.target_file,
+        rec.command,
+        rec.command_line,
+        rec.stdout,
+        rec.stderr,
+        `exit ${rec.exit_code}`
+      ];
+      return searchableFields.some(field => field && String(field).toLowerCase().includes(kw));
+    });
+
+    const filterStatEl = document.getElementById("extract-script-filter-stat");
+    if (filterStatEl) {
+      if (kw || statusFilter !== "all") {
+        filterStatEl.style.display = "inline";
+        filterStatEl.innerText = `| 全局匹配: ${filtered.length} 个脚本`;
+      } else {
+        filterStatEl.style.display = "none";
+      }
+    }
+
+    if (filtered.length === 0) {
+      container.innerHTML = `
+        <div style="text-align: center; padding: 36px 20px; color: var(--text-dim); background: #080c14; border: 1px dashed #1e293b; border-radius: 6px;">
+          <div style="font-size: 24px; margin-bottom: 6px;">🔍</div>
+          <div style="font-size: 13px; color: #cbd5e1;">未找到匹配条件的自定义脚本审计记录</div>
+          <div style="font-size: 11px; margin-top: 4px; color: var(--text-muted);">请尝试更换搜索关键字或调整执行状态筛选</div>
+        </div>
+      `;
+      return;
+    }
+
+    container.innerHTML = filtered.map((rec, idx) => {
       const isSuccess = rec.exit_code === 0;
       const statusTag = isSuccess
         ? `<span class="badge badge-success" style="font-size: 11px;">✔ 成功 (Exit 0)</span>`
         : `<span class="badge badge-danger" style="font-size: 11px;">❌ 异常退出 (Exit ${rec.exit_code})</span>`;
-      const durationSec = (rec.duration_ms / 1000).toFixed(2);
-      const stdoutSafe = this.escape(rec.stdout || "（无标准输出）");
-      const stderrSafe = this.escape(rec.stderr || "（无标准错误）");
+      const durationSec = ((rec.duration_ms || 0) / 1000).toFixed(2);
+
+      const titleHighlighted = this.highlightScriptKeyword(rec.script_name || '自定义脚本', kw);
+      const commandHighlighted = this.highlightScriptKeyword(rec.command || rec.command_line || '-', kw);
+      const stdoutSafe = this.highlightScriptKeyword(rec.stdout || "（无标准输出）", kw);
+      const stderrSafe = this.highlightScriptKeyword(rec.stderr || "（无标准错误）", kw);
+      const patternSafe = this.highlightScriptKeyword(rec.file_pattern || rec.archive_pattern || rec.target_file || '*', kw);
+      const interpreterSafe = this.highlightScriptKeyword(rec.interpreter || 'bash', kw);
+
+      // 如果搜索关键字命中 Stdout/Stderr，或当前开启了全部展开，默认自动展开
+      const stdoutHasMatch = kw && rec.stdout && rec.stdout.toLowerCase().includes(kw);
+      const stderrHasMatch = kw && rec.stderr && rec.stderr.toLowerCase().includes(kw);
+      const shouldAutoExpand = this.extractScriptAllExpanded || stdoutHasMatch || stderrHasMatch;
 
       return `
         <div style="background: #0f172a; border: 1px solid ${isSuccess ? '#1e293b' : 'rgba(239, 68, 68, 0.4)'}; border-radius: 6px; padding: 14px 16px;">
           <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 10px; flex-wrap: wrap; gap: 8px;">
             <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-              <span style="font-weight: 600; font-size: 14px; color: #f1f5f9;">#${idx + 1} ${this.escape(rec.script_name || '自定义脚本')}</span>
+              <span style="font-weight: 600; font-size: 14px; color: #f1f5f9;">#${idx + 1} ${titleHighlighted}</span>
               ${statusTag}
-              <span class="badge badge-muted" style="font-size: 11px;">解释器: ${this.escape(rec.interpreter || 'bash')}</span>
-              <span class="badge badge-info" style="font-size: 11px;">匹配模式: ${this.escape(rec.file_pattern || rec.archive_pattern || rec.target_file || '*')}</span>
+              <span class="badge badge-muted" style="font-size: 11px;">解释器: ${interpreterSafe}</span>
+              <span class="badge badge-info" style="font-size: 11px;">匹配模式: ${patternSafe}</span>
             </div>
             <div style="font-size: 11px; color: var(--text-dim); display: flex; align-items: center; gap: 10px;">
               <span>⏱️ 耗时: <strong>${durationSec}s</strong></span>
@@ -1365,28 +1499,30 @@
           </div>
 
           <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px; font-family: monospace; background: #080c14; padding: 6px 10px; border-radius: 4px; border: 1px solid #1e293b; overflow-x: auto;">
-            <span style="color: #64748b;">$</span> ${this.escape(rec.command || rec.command_line || '-')}
+            <span style="color: #64748b;">$</span> ${commandHighlighted}
           </div>
 
           <!-- Stdout / Stderr 分栏展示 -->
-          <div style="display: flex; flex-direction: column; gap: 8px; margin-top: 10px;">
-            <div>
-              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
-                <span style="font-size: 11px; font-weight: 600; color: #38bdf8;">📤 标准输出 (Stdout):</span>
-                <button class="btn btn-sm btn-secondary" style="font-size: 10px; padding: 1px 6px;" onclick="app.copyText(decodeURIComponent('${encodeURIComponent(rec.stdout || "")}'), this)">复制 Stdout</button>
+          <div class="extract-script-output-detail" style="display: ${shouldAutoExpand ? 'block' : 'block'}; margin-top: 10px;">
+            <div style="display: flex; flex-direction: column; gap: 8px;">
+              <div>
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+                  <span style="font-size: 11px; font-weight: 600; color: #38bdf8;">📤 标准输出 (Stdout):</span>
+                  <button class="btn btn-sm btn-secondary" style="font-size: 10px; padding: 1px 6px;" onclick="app.copyText(decodeURIComponent('${encodeURIComponent(rec.stdout || "")}'), this)">复制 Stdout</button>
+                </div>
+                <pre style="background: #080c14; border: 1px solid #1e293b; border-radius: 4px; padding: 8px 10px; font-size: 11px; color: #cbd5e1; max-height: 180px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; margin: 0;">${stdoutSafe}</pre>
               </div>
-              <pre style="background: #080c14; border: 1px solid #1e293b; border-radius: 4px; padding: 8px 10px; font-size: 11px; color: #cbd5e1; max-height: 180px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; margin: 0;">${stdoutSafe}</pre>
-            </div>
 
-            ${rec.stderr ? `
-            <div>
-              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
-                <span style="font-size: 11px; font-weight: 600; color: #f87171;">⚠️ 标准错误 (Stderr):</span>
-                <button class="btn btn-sm btn-secondary" style="font-size: 10px; padding: 1px 6px;" onclick="app.copyText(decodeURIComponent('${encodeURIComponent(rec.stderr || "")}'), this)">复制 Stderr</button>
+              ${rec.stderr ? `
+              <div>
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+                  <span style="font-size: 11px; font-weight: 600; color: #f87171;">⚠️ 标准错误 (Stderr):</span>
+                  <button class="btn btn-sm btn-secondary" style="font-size: 10px; padding: 1px 6px;" onclick="app.copyText(decodeURIComponent('${encodeURIComponent(rec.stderr || "")}'), this)">复制 Stderr</button>
+                </div>
+                <pre style="background: #1c1017; border: 1px solid rgba(239, 68, 68, 0.3); border-radius: 4px; padding: 8px 10px; font-size: 11px; color: #fca5a5; max-height: 180px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; margin: 0;">${stderrSafe}</pre>
               </div>
-              <pre style="background: #1c1017; border: 1px solid rgba(239, 68, 68, 0.3); border-radius: 4px; padding: 8px 10px; font-size: 11px; color: #fca5a5; max-height: 180px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; margin: 0;">${stderrSafe}</pre>
+              ` : ''}
             </div>
-            ` : ''}
           </div>
         </div>
       `;
@@ -1394,9 +1530,10 @@
   },
 
   copyExtractPipelineLogs() {
-    const textToCopy = (!this.extractLogFilterText && this.extractLogPageSize === 0 && this.extractLogRaw)
-      ? this.extractLogRaw
-      : (document.getElementById("extract-pipeline-log-content")?.textContent || "");
+    const kw = (this.extractLogFilterText || "").trim();
+    const textToCopy = kw
+      ? this.extractLogFilteredLines.join("\n")
+      : (this.extractLogRaw || document.getElementById("extract-pipeline-log-content")?.textContent || "");
     if (!textToCopy) {
       this.toast("无内容可复制", "warning");
       return;
