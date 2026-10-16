@@ -6164,6 +6164,8 @@ print(json.dumps(result))
       return;
     }
 
+    const xPoints = data.x_axis.data;
+
     const padding = { top: 25, right: 35, bottom: 42, left: 60 };
     let plotW = w - padding.left - padding.right;
     let plotH = h - padding.top - padding.bottom;
