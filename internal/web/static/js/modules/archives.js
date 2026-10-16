@@ -128,13 +128,13 @@
 
         let reportBtn = "";
         if (hasReport) {
-          reportBtn = `<button class="btn btn-primary btn-sm" onclick="app.viewDiagnosis('${a.id}')">🛡️ 报告</button>`;
+          reportBtn = `<button class="btn btn-primary btn-sm btn-archive-report" onclick="app.viewDiagnosis('${a.id}')" title="查看智能诊断报告与核心根因定位结论">🛡️ 诊断报告</button>`;
         } else if (isDiagnosing) {
           reportBtn = `<button class="btn btn-secondary btn-sm" disabled style="opacity:0.75; cursor:wait;" title="诊断分析正在后台执行中，稍候完成后将自动开放报告">⏳ 诊断中...</button>`;
         } else if (a.diagnose_status === "failed") {
           reportBtn = `<button class="btn btn-warning btn-sm" onclick="app.retryArchive('${a.id}')" title="后台诊断发生异常，点击可重试">⚠️ 重试诊断</button>`;
         } else {
-          reportBtn = `<button class="btn btn-primary btn-sm" onclick="app.viewDiagnosis('${a.id}')">🛡️ 报告</button>`;
+          reportBtn = `<button class="btn btn-primary btn-sm btn-archive-report" onclick="app.viewDiagnosis('${a.id}')" title="查看智能诊断报告与核心根因定位结论">🛡️ 诊断报告</button>`;
         }
 
         const storageNodeBadge = a.storage_node_name
@@ -162,21 +162,33 @@
             <td>${new Date(a.upload_time).toLocaleString()}</td>
             <td>${statusBadge}</td>
             <td>
-              ${isReady ? `
-                <button class="btn btn-warning btn-sm" onclick="app.openArchiveChartsGallery('${a.id}')" title="一览该日志包支持的所有系统时序与火焰图表，支持多节点跨机共图对比">📈 图表全景</button>
-                <button class="btn btn-secondary btn-sm" onclick="app.viewFiles('${a.id}')">📁 浏览</button>
-                <button class="btn btn-secondary btn-sm" onclick="app.viewFiles('${a.id}', '__search__')" title="打开该日志包的全包检索与时序分析">🔍 检索</button>
-                ${reportBtn}
-                <button class="btn btn-secondary btn-sm" title="一键生成整包分享链接" onclick="app.shareArchive('${a.id}')">🔗 分享</button>
-                <button class="btn btn-secondary btn-sm" title="下载原日志压缩包" onclick="app.downloadArchive('${a.id}')">📥 下载</button>
-                <button class="btn btn-secondary btn-sm" title="查看解包流水线与脚本审计日志" onclick="app.viewExtractLogs('${a.id}')">📋 日志</button>
-              ` : (a.status === 'failed' ? `
-                <button class="btn btn-danger btn-sm" title="查看详细失败原因与解决方案" onclick="app.showArchiveError('${a.id}')">❓ 原因</button>
-                <button class="btn btn-secondary btn-sm" title="查看解包流水线与脚本审计日志" onclick="app.viewExtractLogs('${a.id}')">📋 日志</button>
-                ${isManagerOrOwner ? `<button class="btn btn-warning btn-sm" title="重新尝试解包与分析" onclick="app.retryArchive('${a.id}')">🔄 重试</button>` : ''}
-              ` : `
-                <button class="btn btn-secondary btn-sm" title="查看解包流水线实时日志" onclick="app.viewExtractLogs('${a.id}')">📋 日志</button>
-              `)}
+              <div class="archive-actions-wrapper">
+                ${isReady ? `
+                  <div class="archive-actions-group">
+                    ${reportBtn}
+                    <button class="btn btn-warning btn-sm" onclick="app.openArchiveChartsGallery('${a.id}')" title="一览该日志包支持的所有系统时序与火焰图表，支持多节点跨机共图对比">📈 图表全景</button>
+                    <button class="btn btn-secondary btn-sm" onclick="app.viewFiles('${a.id}', '__search__')" title="打开该日志包的全包检索与时序分析">🔍 全包检索</button>
+                    <button class="btn btn-secondary btn-sm" onclick="app.viewFiles('${a.id}')" title="查看解包文件目录树与在线浏览日志">📁 文件浏览</button>
+                  </div>
+                  <div class="archive-actions-divider"></div>
+                  <div class="archive-actions-group">
+                    <button class="btn btn-secondary btn-sm" title="查看解包流水线与脚本审计日志" onclick="app.viewExtractLogs('${a.id}')">📋 解压日志</button>
+                    <button class="btn btn-secondary btn-sm" title="一键生成整包分享链接" onclick="app.shareArchive('${a.id}')">🔗 分享</button>
+                    <button class="btn btn-secondary btn-sm" title="下载原日志压缩包" onclick="app.downloadArchive('${a.id}')">📥 下载</button>
+                  </div>
+                ` : (a.status === 'failed' ? `
+                  <div class="archive-actions-group">
+                    <button class="btn btn-danger btn-sm" title="查看详细失败原因与解决方案" onclick="app.showArchiveError('${a.id}')">❓ 失败原因</button>
+                    <button class="btn btn-secondary btn-sm" title="查看解包流水线与脚本审计日志" onclick="app.viewExtractLogs('${a.id}')">📋 解压日志</button>
+                    ${isManagerOrOwner ? `<button class="btn btn-warning btn-sm" title="重新尝试解包与分析" onclick="app.retryArchive('${a.id}')">🔄 重试</button>` : ''}
+                  </div>
+                ` : `
+                  <div class="archive-actions-group">
+                    ${reportBtn}
+                    <button class="btn btn-secondary btn-sm" title="查看解包流水线实时日志" onclick="app.viewExtractLogs('${a.id}')">📋 解压日志</button>
+                  </div>
+                `)}
+              </div>
             </td>
           `;
         } else {
@@ -220,26 +232,46 @@
             <td>${statusBadge}</td>
             <td>${new Date(a.upload_time).toLocaleString()}</td>
             <td>
-              ${isReady ? `
-                <button class="btn btn-warning btn-sm" onclick="app.openArchiveChartsGallery('${a.id}')" title="一览该日志包支持的所有系统时序与火焰图表，支持多节点跨机共图对比">📈 图表全景</button>
-                <button class="btn btn-secondary btn-sm" onclick="app.viewFiles('${a.id}')">📁 浏览</button>
-                <button class="btn btn-secondary btn-sm" onclick="app.viewFiles('${a.id}', '__search__')" title="打开该日志包的全包检索与时序分析">🔍 检索</button>
-                ${reportBtn}
-                <button class="btn btn-secondary btn-sm" title="一键生成整包分享链接" onclick="app.shareArchive('${a.id}')">🔗 分享</button>
-                <button class="btn btn-secondary btn-sm" title="下载原日志压缩包" onclick="app.downloadArchive('${a.id}')">📥 下载</button>
-              ` : ''}
-              ${a.status === 'failed' ? `
-                <button class="btn btn-danger btn-sm" title="查看详细失败原因与解决方案" onclick="app.showArchiveError('${a.id}')">❓ 原因</button>
-                ${isManagerOrOwner ? `<button class="btn btn-warning btn-sm" title="重新尝试解包与分析" onclick="app.retryArchive('${a.id}')">🔄 重试</button>` : ''}
-              ` : ''}
-              <button class="btn btn-secondary btn-sm" title="查看解包全过程流水线日志与自定义脚本执行记录" onclick="app.viewExtractLogs('${a.id}')">📋 解压日志</button>
-              ${isManagerOrOwner ? `
-                <button class="btn btn-sm ${a.pinned ? 'btn-warning' : 'btn-secondary'}" title="${a.pinned ? '点击解除保护锁定' : '点击开启保护锁定 (免除自动清理)'}" onclick="app.toggleArchivePin('${a.id}', ${!a.pinned})">${a.pinned ? '🔓 解锁' : '🔒 保护'}</button>
-                ${this.currentUser?.role === 'admin' ? `<button class="btn btn-secondary btn-sm" title="使用最新定制解压脚本重新解压归档包" onclick="app.reExtractArchive('${a.id}')">📦 重新解压</button>` : ''}
-                <button class="btn btn-secondary btn-sm" title="根据最新分类规则重新检测当前日志包分类" onclick="app.redetectArchiveCategory('${a.id}')">🔄 重新分类</button>
-                <button class="btn btn-secondary btn-sm" title="修改标签与备注" onclick="app.openEditArchiveMetaModal('${a.id}')">🏷️ 标记</button>
-                <button class="btn btn-danger btn-sm" onclick="app.deleteArchive('${a.id}')">删除</button>
-              ` : ''}
+              <div class="archive-actions-wrapper">
+                ${isReady ? `
+                  <!-- 1. 核心诊断与时序查证区 (SRE Triad) -->
+                  <div class="archive-actions-group">
+                    ${reportBtn}
+                    <button class="btn btn-warning btn-sm" onclick="app.openArchiveChartsGallery('${a.id}')" title="一览该日志包支持的所有系统时序与火焰图表，支持多节点跨机共图对比">📈 图表全景</button>
+                    <button class="btn btn-secondary btn-sm" onclick="app.viewFiles('${a.id}', '__search__')" title="打开该日志包的全包检索与时序分析">🔍 全包检索</button>
+                    <button class="btn btn-secondary btn-sm" onclick="app.viewFiles('${a.id}')" title="查看解包文件目录树与在线浏览日志">📁 文件浏览</button>
+                  </div>
+                  <div class="archive-actions-divider"></div>
+                  <!-- 2. 审计与协同交付区 -->
+                  <div class="archive-actions-group">
+                    <button class="btn btn-secondary btn-sm" title="查看解包全过程流水线日志与自定义脚本执行记录" onclick="app.viewExtractLogs('${a.id}')">📋 解压日志</button>
+                    <button class="btn btn-secondary btn-sm" title="一键生成整包分享链接" onclick="app.shareArchive('${a.id}')">🔗 分享</button>
+                    <button class="btn btn-secondary btn-sm" title="下载原日志压缩包" onclick="app.downloadArchive('${a.id}')">📥 下载</button>
+                  </div>
+                ` : (a.status === 'failed' ? `
+                  <div class="archive-actions-group">
+                    <button class="btn btn-danger btn-sm" title="查看详细失败原因与解决方案" onclick="app.showArchiveError('${a.id}')">❓ 失败原因</button>
+                    <button class="btn btn-secondary btn-sm" title="查看解包全过程流水线日志与自定义脚本执行记录" onclick="app.viewExtractLogs('${a.id}')">📋 解压日志</button>
+                    ${isManagerOrOwner ? `<button class="btn btn-warning btn-sm" title="重新尝试解包与分析" onclick="app.retryArchive('${a.id}')">🔄 重试</button>` : ''}
+                  </div>
+                ` : `
+                  <div class="archive-actions-group">
+                    ${reportBtn}
+                    <button class="btn btn-secondary btn-sm" title="查看解包全过程流水线日志与自定义脚本执行记录" onclick="app.viewExtractLogs('${a.id}')">📋 解压日志</button>
+                  </div>
+                `)}
+                ${isManagerOrOwner ? `
+                  <div class="archive-actions-divider"></div>
+                  <!-- 3. 资产治理与生命周期区 -->
+                  <div class="archive-actions-group">
+                    <button class="btn btn-sm ${a.pinned ? 'btn-warning' : 'btn-secondary'}" title="${a.pinned ? '点击解除保护锁定' : '点击开启保护锁定 (免除自动清理)'}" onclick="app.toggleArchivePin('${a.id}', ${!a.pinned})">${a.pinned ? '🔓 解锁' : '🔒 保护'}</button>
+                    <button class="btn btn-secondary btn-sm" title="修改标签与备注" onclick="app.openEditArchiveMetaModal('${a.id}')">🏷️ 标记</button>
+                    <button class="btn btn-secondary btn-sm" title="根据最新分类规则重新检测当前日志包分类" onclick="app.redetectArchiveCategory('${a.id}')">🔄 重新分类</button>
+                    ${this.currentUser?.role === 'admin' ? `<button class="btn btn-secondary btn-sm" title="使用最新定制解压脚本重新解压归档包" onclick="app.reExtractArchive('${a.id}')">📦 重新解压</button>` : ''}
+                    <button class="btn btn-danger btn-sm" onclick="app.deleteArchive('${a.id}')">删除</button>
+                  </div>
+                ` : ''}
+              </div>
             </td>
           `;
         }
@@ -1249,7 +1281,11 @@
       if (btnPipe) { btnPipe.className = "btn btn-sm btn-secondary"; }
       if (btnScript) { btnScript.className = "btn btn-sm btn-primary"; }
       if (panePipe) panePipe.style.display = "none";
-      if (paneScript) paneScript.style.display = "flex";
+      if (paneScript) {
+        paneScript.style.display = "flex";
+        paneScript.style.flex = "1";
+        paneScript.style.minHeight = "0";
+      }
     } else {
       if (btnPipe) { btnPipe.className = "btn btn-sm btn-primary"; }
       if (btnScript) { btnScript.className = "btn btn-sm btn-secondary"; }
@@ -1568,7 +1604,7 @@
           </div>
 
           <!-- Stdout / Stderr 分栏展示 -->
-          <div class="extract-script-output-detail" style="display: ${shouldAutoExpand ? 'block' : 'block'}; margin-top: 10px;">
+          <div class="extract-script-output-detail" style="display: ${shouldAutoExpand ? 'block' : 'none'}; margin-top: 10px;">
             <div style="display: flex; flex-direction: column; gap: 8px;">
               <div>
                 <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">

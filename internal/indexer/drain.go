@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"crypto/md5"
 	"fmt"
+	"io"
 	"os"
 	"regexp"
 	"sort"
@@ -199,10 +200,10 @@ func PreprocessLogWithRulesDetailed(raw string, rules []*model.PreprocessRule) (
 	}
 
 	// 3. 通用变量通配替换 (前置字符快速短路跳过 + 高性能词法扫描)
-	if strings.IndexByte(s, '.') != -1 {
+	if strings.Count(s, ".") >= 3 {
 		s = reIPv4Port.ReplaceAllString(s, "<*>")
 	}
-	if strings.IndexByte(s, '-') != -1 {
+	if len(s) >= 36 && strings.Count(s, "-") >= 4 {
 		s = reUUID.ReplaceAllString(s, "<*>")
 	}
 	if strings.Contains(s, "0x") || strings.Contains(s, "0X") {
@@ -288,10 +289,10 @@ func PreprocessLogWithCompiledRules(raw string, compiledRules []*CompiledPreproc
 	}
 
 	// 3. 通用变量通配替换 (前置字符快速短路跳过 + 高性能词法扫描)
-	if strings.IndexByte(s, '.') != -1 {
+	if strings.Count(s, ".") >= 3 {
 		s = reIPv4Port.ReplaceAllString(s, "<*>")
 	}
-	if strings.IndexByte(s, '-') != -1 {
+	if len(s) >= 36 && strings.Count(s, "-") >= 4 {
 		s = reUUID.ReplaceAllString(s, "<*>")
 	}
 	if strings.Contains(s, "0x") || strings.Contains(s, "0X") {
@@ -700,6 +701,7 @@ func (d *DrainMiner) Merge(other *DrainMiner) {
 				Sample:     oc.Sample,
 				SampleFile: oc.SampleFile,
 				SampleLine: oc.SampleLine,
+				LastLine:   oc.LastLine,
 				Count:      oc.Count,
 				Level:      oc.Level,
 				FirstSeen:  oc.FirstSeen,
@@ -738,6 +740,45 @@ func (d *DrainMiner) MineFile(filePath string, maxLines int) error {
 		count++
 		line := scanner.Text()
 		d.AddLogWithLine(line, filePath, int64(count))
+		if maxLines > 0 && count >= maxLines {
+			break
+		}
+	}
+	return scanner.Err()
+}
+
+// MineFileChunkRange 在指定的物理字节区间和起始行号范围内挖掘日志模板
+func (d *DrainMiner) MineFileChunkRange(filePath string, startOffset, endOffset, startLine int64, maxLines int) error {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	if startOffset > 0 {
+		if _, err := f.Seek(startOffset, io.SeekStart); err != nil {
+			return err
+		}
+	}
+
+	var reader io.Reader = f
+	if endOffset > startOffset {
+		reader = io.LimitReader(f, endOffset-startOffset)
+	}
+
+	bufPtr := mineBufPool.Get().(*[]byte)
+	defer mineBufPool.Put(bufPtr)
+
+	scanner := bufio.NewScanner(reader)
+	scanner.Buffer(*bufPtr, 10*1024*1024)
+
+	currentLine := startLine
+	count := 0
+	for scanner.Scan() {
+		line := scanner.Text()
+		d.AddLogWithLine(line, filePath, currentLine)
+		currentLine++
+		count++
 		if maxLines > 0 && count >= maxLines {
 			break
 		}

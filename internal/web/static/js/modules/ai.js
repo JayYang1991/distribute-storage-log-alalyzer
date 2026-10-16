@@ -3284,6 +3284,9 @@
       filterBadge.style.display = isFiltered ? "inline-block" : "none";
     }
 
+    // 智能默认展开策略：搜索过滤状态下或聚类 <= 3 类默认全展开；超过 3 类默认仅展开第 1 个最严重项
+    const defaultExpandAll = isFiltered || events.length <= 3;
+
     listEl.innerHTML = events.map((ev, idx) => {
       let badgeHTML = "";
       if (ev.anomaly_type === "SURGE") {
@@ -3346,33 +3349,44 @@
         `;
       }
 
-      const samplePreview = this.escape(ev.template || ev.content || "").replace(/&lt;\*&gt;|<\*>/g, '<strong style="color: #60a5fa;">&lt;*&gt;</strong>');
+      const sampleRaw = (ev.template || ev.content || "").trim();
+      const samplePreview = this.escape(sampleRaw).replace(/&lt;\*&gt;|<\*>/g, '<strong style="color: #60a5fa;">&lt;*&gt;</strong>');
+      let sampleClean = this.escape(sampleRaw);
+      if (sampleClean.length > 80) {
+        sampleClean = sampleClean.slice(0, 80) + "...";
+      }
 
       // 准确定位原始数组索引，避免过滤后误报关联错位
       const originalIdx = (this.singleFileAIContext?.events || []).indexOf(ev);
       const actionIdx = originalIdx >= 0 ? originalIdx : idx;
 
+      const isExpanded = defaultExpandAll || (idx === 0);
+
       return `
-        <div style="display: flex; flex-direction: column; gap: 4px; padding: 8px 10px; background: rgba(0, 0, 0, 0.2); border: 1px solid var(--border-color); border-radius: 4px; font-size: 12px; box-sizing: border-box; flex-shrink: 0;">
-          <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;">
-            <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
-              <span class="badge" style="background: ${levelColor}22; color: ${levelColor}; border: 1px solid ${levelColor}55; font-weight: bold;">${this.escape(ev.level || "ERR")}</span>
+        <div id="single-ai-event-card-${idx}" class="single-ai-cluster-card" style="display: flex; flex-direction: column; background: rgba(0, 0, 0, 0.2); border: 1px solid var(--border-color); border-radius: 6px; font-size: 12px; box-sizing: border-box; flex-shrink: 0; transition: border-color 0.2s, box-shadow 0.2s;">
+          <div class="single-ai-cluster-header" onclick="app.toggleSingleAIEventCard(${idx})" style="display: flex; justify-content: space-between; align-items: center; padding: 7px 10px; cursor: pointer; user-select: none; background: rgba(255, 255, 255, 0.02); border-radius: 6px 6px 0 0;" title="点击展开/收起本项异常详情">
+            <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex: 1; overflow: hidden; margin-right: 8px;">
+              <span class="badge" style="background: ${levelColor}22; color: ${levelColor}; border: 1px solid ${levelColor}55; font-weight: bold; flex-shrink: 0;">${this.escape(ev.level || "ERR")}</span>
               ${knownFaultHTML}
               ${badgeHTML}
-              <button type="button" class="btn btn-xs btn-outline-info" onclick="app.drillDownSingleFileLine(${ev.line_number})" title="一键下钻穿透到日志实际位置" style="padding: 1px 7px; font-size: 11px; font-family: monospace;">📍 ${lineSpan}</button>
-              <span style="color: var(--text-dim); font-size: 11px;">(频次: <strong style="color: var(--text-primary);">${ev.count || 1}</strong> 次)</span>
+              <button type="button" class="btn btn-xs btn-outline-info" onclick="event.stopPropagation(); app.drillDownSingleFileLine(${ev.line_number})" title="一键下钻穿透到日志实际位置" style="padding: 1px 7px; font-size: 11px; font-family: monospace; flex-shrink: 0;">📍 ${lineSpan}</button>
+              <span style="color: var(--text-dim); font-size: 11px; flex-shrink: 0;">(频次: <strong style="color: var(--text-primary);">${ev.count || 1}</strong>)</span>
+              <span style="font-family: monospace; font-size: 11px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 80px;" title="${this.escape(sampleRaw)}">${sampleClean}</span>
             </div>
-            <div style="display: flex; align-items: center; gap: 6px;">
+            <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;" onclick="event.stopPropagation()">
               <span style="color: var(--text-dim); font-size: 11px; font-family: monospace;">${this.escape(ev.timestamp || "")}</span>
               <button type="button" class="btn btn-xs btn-outline-warning" onclick="app.quickSuppressSingleFileEvent(${actionIdx})" title="将此异常特征一键录入误报白名单，未来分析中自动屏蔽" style="padding: 1px 8px; font-size: 11px;">🛡️ 标记误报</button>
+              <span id="single-ai-event-toggle-${idx}" style="font-size: 11px; color: var(--text-dim); width: 14px; text-align: center; cursor: pointer;" onclick="app.toggleSingleAIEventCard(${idx})">${isExpanded ? "▼" : "▶"}</span>
             </div>
           </div>
-          <div style="font-family: monospace; font-size: 11px; color: var(--text-secondary); word-break: break-all; margin-top: 2px; line-height: 1.4; max-height: 64px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical;" title="${this.escape(ev.template || ev.content || '')}">
-            ${samplePreview}
+          <div id="single-ai-event-body-${idx}" class="single-ai-cluster-body" style="display: ${isExpanded ? "flex" : "none"}; flex-direction: column; gap: 5px; padding: 8px 10px; border-top: 1px solid rgba(255, 255, 255, 0.05); background: rgba(0, 0, 0, 0.12); border-radius: 0 0 6px 6px;">
+            <div style="font-family: monospace; font-size: 11.5px; color: var(--text-primary); word-break: break-all; line-height: 1.45; background: rgba(0, 0, 0, 0.25); padding: 6px 8px; border-radius: 4px; border-left: 3px solid ${levelColor};" title="${this.escape(ev.template || ev.content || '')}">
+              ${samplePreview}
+            </div>
+            ${entitiesHTML}
+            ${metricsHTML}
+            ${suggestionHTML}
           </div>
-          ${entitiesHTML}
-          ${metricsHTML}
-          ${suggestionHTML}
         </div>
       `;
     }).join("") + '<div style="height: 10px; flex-shrink: 0;"></div>';
@@ -3518,6 +3532,39 @@
     listEl.style.display = isHidden ? "flex" : "none";
     if (resizerEl) resizerEl.style.display = isHidden ? "flex" : "none";
     if (iconEl) iconEl.innerText = isHidden ? "▼ 收起" : "▶ 展开";
+  },
+
+  toggleSingleAIEventCard(idx, forceState) {
+    const body = document.getElementById(`single-ai-event-body-${idx}`);
+    const toggleIcon = document.getElementById(`single-ai-event-toggle-${idx}`);
+    const card = document.getElementById(`single-ai-event-card-${idx}`);
+    if (!body) return;
+
+    const willExpand = (typeof forceState === "boolean") ? forceState : (body.style.display === "none");
+    body.style.display = willExpand ? "flex" : "none";
+    if (toggleIcon) {
+      toggleIcon.innerText = willExpand ? "▼" : "▶";
+    }
+    if (card) {
+      if (willExpand) {
+        card.style.borderColor = "rgba(99, 102, 241, 0.4)";
+        card.style.boxShadow = "0 2px 8px rgba(0, 0, 0, 0.25)";
+      } else {
+        card.style.borderColor = "var(--border-color)";
+        card.style.boxShadow = "none";
+      }
+    }
+  },
+
+  toggleAllSingleAIEventsCards(expand) {
+    const allBodies = document.querySelectorAll(".single-ai-cluster-body");
+    allBodies.forEach((body) => {
+      const id = body.id;
+      if (id && id.startsWith("single-ai-event-body-")) {
+        const idx = id.replace("single-ai-event-body-", "");
+        this.toggleSingleAIEventCard(idx, expand);
+      }
+    });
   },
 
   toggleSingleAiTracesCollapse() {

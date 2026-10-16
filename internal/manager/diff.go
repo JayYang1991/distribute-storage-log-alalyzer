@@ -704,9 +704,7 @@ func mineArchiveSamples(extractDir string, miner *indexer.DrainMiner, maxLinesPe
 		fileList = append(fileList, path)
 		return nil
 	})
-	for _, fp := range fileList {
-		_ = miner.MineFile(fp, maxLinesPerFile)
-	}
+	parallelMineFileList(fileList, miner, maxLinesPerFile)
 }
 
 func mineScopedArchiveSamples(extractDir, subPath string, miner *indexer.DrainMiner, maxLinesPerFile int) {
@@ -729,8 +727,103 @@ func mineScopedArchiveSamples(extractDir, subPath string, miner *indexer.DrainMi
 		fileList = append(fileList, path)
 		return nil
 	})
+	parallelMineFileList(fileList, miner, maxLinesPerFile)
+}
+
+type diffMineTask struct {
+	filePath    string
+	startOffset int64
+	endOffset   int64
+	startLine   int64
+}
+
+// parallelMineFileList 使用 48+ 核心 Map-Reduce 无锁并发架构挖掘文件样本，支持单大文件自适应分块
+func parallelMineFileList(fileList []string, miner *indexer.DrainMiner, maxLinesPerFile int) {
+	if len(fileList) == 0 || miner == nil {
+		return
+	}
+
+	maxWorkers := runtime.NumCPU()
+	if maxWorkers < 1 {
+		maxWorkers = 1
+	}
+
+	tasks := make([]diffMineTask, 0, len(fileList)*2)
 	for _, fp := range fileList {
-		_ = miner.MineFile(fp, maxLinesPerFile)
+		fi, err := os.Stat(fp)
+		if err != nil || fi.IsDir() {
+			continue
+		}
+		// 若文件 >= 4MB 且当前待处理任务总数小于核心数，进行分块切分以打满生产环境多核性能
+		if fi.Size() >= 4*1024*1024 && len(fileList) < maxWorkers {
+			chunks, pErr := indexer.PlanChunkRangesWithHeaderAlignment(fp, fi.Size(), 2*1024*1024, maxWorkers, nil)
+			if pErr == nil && len(chunks) > 1 {
+				for _, c := range chunks {
+					tasks = append(tasks, diffMineTask{
+						filePath:    fp,
+						startOffset: c.StartOffset,
+						endOffset:   c.EndOffset,
+						startLine:   c.StartLine,
+					})
+				}
+				continue
+			}
+		}
+		tasks = append(tasks, diffMineTask{
+			filePath:    fp,
+			startOffset: 0,
+			endOffset:   fi.Size(),
+			startLine:   1,
+		})
+	}
+
+	if len(tasks) == 0 {
+		return
+	}
+
+	workerCount := maxWorkers
+	if workerCount > len(tasks) {
+		workerCount = len(tasks)
+	}
+
+	taskChan := make(chan diffMineTask, len(tasks))
+	for _, t := range tasks {
+		taskChan <- t
+	}
+	close(taskChan)
+
+	customRules := miner.GetCustomRules()
+	allowedLevels := miner.GetAllowedLevels()
+	localMiners := make([]*indexer.DrainMiner, workerCount)
+	var wg sync.WaitGroup
+
+	for i := 0; i < workerCount; i++ {
+		lm := indexer.NewDrainMiner(0.55, 4)
+		if len(customRules) > 0 {
+			lm.SetPreprocessRules(customRules)
+		}
+		if len(allowedLevels) > 0 {
+			lm.SetAllowedLevels(allowedLevels)
+		}
+		localMiners[i] = lm
+
+		wg.Add(1)
+		go func(local *indexer.DrainMiner) {
+			defer wg.Done()
+			for task := range taskChan {
+				if task.endOffset > 0 {
+					_ = local.MineFileChunkRange(task.filePath, task.startOffset, task.endOffset, task.startLine, maxLinesPerFile)
+				} else {
+					_ = local.MineFile(task.filePath, maxLinesPerFile)
+				}
+			}
+		}(lm)
+	}
+	wg.Wait()
+
+	// 主协程快速批量归并各 worker 的独立聚类结果
+	for _, lm := range localMiners {
+		miner.Merge(lm)
 	}
 }
 
@@ -801,57 +894,7 @@ func (s *Server) mineScopedArchiveSamples(arc *model.LogArchive, subPath string,
 		})
 	}
 
-	if len(fileList) == 0 {
-		return
-	}
-
-	// 依据 CPU 核数启动 Worker Pool 多核无锁并行挖掘样本 (Map-Reduce 分治架构)，彻底消除全局互斥锁争用
-	workerCount := runtime.NumCPU()
-	if workerCount > len(fileList) {
-		workerCount = len(fileList)
-	}
-	if workerCount > 16 {
-		workerCount = 16
-	}
-	if workerCount < 1 {
-		workerCount = 1
-	}
-
-	taskChan := make(chan string, len(fileList))
-	for _, fp := range fileList {
-		taskChan <- fp
-	}
-	close(taskChan)
-
-	customRules := miner.GetCustomRules()
-	allowedLevels := miner.GetAllowedLevels()
-	localMiners := make([]*indexer.DrainMiner, workerCount)
-	var wg sync.WaitGroup
-
-	for i := 0; i < workerCount; i++ {
-		lm := indexer.NewDrainMiner(0.55, 4)
-		if len(customRules) > 0 {
-			lm.SetPreprocessRules(customRules)
-		}
-		if len(allowedLevels) > 0 {
-			lm.SetAllowedLevels(allowedLevels)
-		}
-		localMiners[i] = lm
-
-		wg.Add(1)
-		go func(local *indexer.DrainMiner) {
-			defer wg.Done()
-			for fp := range taskChan {
-				_ = local.MineFile(fp, maxLinesPerFile)
-			}
-		}(lm)
-	}
-	wg.Wait()
-
-	// 主协程快速批量归并各 worker 的独立聚类结果
-	for _, lm := range localMiners {
-		miner.Merge(lm)
-	}
+	parallelMineFileList(fileList, miner, maxLinesPerFile)
 }
 
 func isEventInScope(eventFilePath, subPath string, rawFiles map[string]int64) bool {

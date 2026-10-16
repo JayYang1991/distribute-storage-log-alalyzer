@@ -417,6 +417,47 @@ tr:hover td {
   line-height: 1.4;
 }
 
+/* 归档包操作列容器与分群流式布局 */
+.archive-actions-wrapper {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.archive-actions-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.archive-actions-divider {
+  width: 1px;
+  height: 16px;
+  background: var(--border-color);
+  margin: 0 3px;
+  opacity: 0.6;
+  flex-shrink: 0;
+}
+
+/* 核心报告按钮视觉动效强调 */
+.btn-archive-report {
+  background: linear-gradient(135deg, #0ea5e9, #6366f1) !important;
+  border: none !important;
+  color: #fff !important;
+  font-weight: 600;
+  box-shadow: 0 1px 4px rgba(14, 165, 233, 0.25);
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.btn-archive-report:hover {
+  filter: brightness(1.1);
+  box-shadow: 0 2px 8px rgba(99, 102, 241, 0.4);
+  transform: translateY(-1px);
+}
+
+
 /* 表单输入框 */
 .form-group {
   margin-bottom: 16px;
@@ -621,10 +662,22 @@ tr:hover td {
 }
 
 #modal-single-file-ai.maximized #single-ai-content,
-#modal-archive-extract-log.maximized #extract-pipeline-scroll-container {
+#modal-archive-extract-log.maximized #extract-pipeline-scroll-container,
+#modal-archive-extract-log.maximized #tab-pane-extract-scripts,
+#modal-archive-extract-log.maximized #extract-scripts-list {
   max-height: none !important;
   flex: 1;
+  min-height: 0;
 }
+
+#modal-archive-extract-log.maximized #extract-scripts-list {
+  height: 100%;
+}
+
+#modal-archive-extract-log.maximized .extract-script-output-detail pre {
+  max-height: 500px;
+}
+
 
 #single-ai-events-list {
   scrollbar-width: thin;

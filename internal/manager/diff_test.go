@@ -1,11 +1,15 @@
 package manager
 
 import (
+	"bufio"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"dist-log-analyzer/internal/config"
+	"dist-log-analyzer/internal/indexer"
 	"dist-log-analyzer/internal/model"
 	"dist-log-analyzer/internal/store"
 )
@@ -242,4 +246,69 @@ func TestCompareArchivesDiff_LogLevelFilter(t *testing.T) {
 		t.Errorf("expected 5 new templates for all levels, got: %d", len(diffAll.NewTemplates))
 	}
 }
+
+// TestPerformanceGuardian_ParallelMineFileListLargeFileChunking 差分对比性能看护用例：
+// 模拟单个 4.8MB 的大文件，验证 parallelMineFileList 能够自动触发分块分治，
+// 多核满载执行并在性能门禁时间内正确挖掘出所有日志模板
+func TestPerformanceGuardian_ParallelMineFileListLargeFileChunking(t *testing.T) {
+	tmpDir := t.TempDir()
+	largeFilePath := filepath.Join(tmpDir, "large_osd_diff.log")
+
+	f, err := os.Create(largeFilePath)
+	if err != nil {
+		t.Fatalf("创建临时文件失败: %v", err)
+	}
+	defer f.Close()
+
+	w := bufio.NewWriterSize(f, 256*1024)
+	totalLines := 50000
+	for i := 1; i <= totalLines; i++ {
+		switch i % 3 {
+		case 0:
+			fmt.Fprintf(w, "2026-10-15 10:00:%02d [ERROR] slow request 25.105 sec on disk /dev/nvme0n1 op=%d\n", i%60, i)
+		case 1:
+			fmt.Fprintf(w, "2026-10-15 10:00:%02d [WARN] heartbeat probe timeout on peer 192.168.1.%d:6800\n", i%60, i%250)
+		default:
+			fmt.Fprintf(w, "2026-10-15 10:00:%02d [INFO] tick pg status healthy pg_id=1.%x\n", i%60, i)
+		}
+	}
+	_ = w.Flush()
+
+	fi, err := os.Stat(largeFilePath)
+	if err != nil {
+		t.Fatalf("读取文件状态失败: %v", err)
+	}
+	t.Logf("构造差分性能看护文件大小: %d 字节 (%.2f MB)", fi.Size(), float64(fi.Size())/(1024*1024))
+
+	miner := indexer.NewDrainMiner(0.55, 4)
+	miner.SetAllowedLevels(map[string]bool{"ERROR": true, "WARN": true})
+
+	startT := time.Now()
+	parallelMineFileList([]string{largeFilePath}, miner, 0)
+	duration := time.Since(startT)
+
+	t.Logf("差分多核并行挖掘 50,000 行大文件耗时: %v", duration)
+
+	// 性能看护门禁：50000 行（4.8MB）日志在多核分块流水线下必须在 2.5 秒内完成
+	if duration > 2500*time.Millisecond {
+		t.Errorf("差分挖掘性能劣化告警: 耗时 %v 超出性能门禁 2500ms", duration)
+	}
+
+	templates := miner.GetTemplates()
+	if len(templates) == 0 {
+		t.Errorf("未挖掘出任何模板")
+	}
+
+	totalCount := int64(0)
+	for _, tpl := range templates {
+		totalCount += tpl.Count
+	}
+	// 50,000 行中约 2/3 为 WARN 和 ERROR (约 33,333 行)
+	expectedMin := int64(30000)
+	if totalCount < expectedMin {
+		t.Errorf("挖掘模板覆盖行数不足: 实际=%d, 期望>=%d", totalCount, expectedMin)
+	}
+	t.Logf("成功挖掘模板数量: %d, 覆盖告警行数: %d", len(templates), totalCount)
+}
+
 

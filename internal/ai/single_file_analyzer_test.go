@@ -1,7 +1,9 @@
 package ai
 
 import (
+	"bufio"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -647,6 +649,121 @@ func TestSingleFileAnalyzer_Phase2_SaliencyAndParamMetrics(t *testing.T) {
 		t.Errorf("System prompt missing causal chaining rule: %s", sysPrompt)
 	}
 }
+
+// TestSingleFileAnalyzer_LargeFileMultiCorePerformanceGuardian 性能看护用例：
+// 模拟 4.5MB 真实生产量级日志，验证多核分块流水线在极速吞吐下正确过滤误报、匹配故障并保持保序与实体统计
+func TestSingleFileAnalyzer_LargeFileMultiCorePerformanceGuardian(t *testing.T) {
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "ceph_osd_perf_guardian.log")
+
+	f, err := os.Create(logPath)
+	if err != nil {
+		t.Fatalf("创建临时日志文件失败: %v", err)
+	}
+	defer f.Close()
+
+	w := bufio.NewWriterSize(f, 256*1024)
+	totalTargetLines := 40000
+	for i := 1; i <= totalTargetLines; i++ {
+		switch {
+		case i%100 == 0:
+			// 确诊故障规则命中
+			fmt.Fprintf(w, "2026-10-15 12:00:%02d [ERROR] slow request 30.501234 sec on disk /dev/nvme0n1 op_seq=%d\n", i%60, i)
+		case i%50 == 0:
+			// 误报噪声规则
+			fmt.Fprintf(w, "2026-10-15 12:00:%02d [WARN] heartbeat probe benign timeout on peer 192.168.1.%d:6800 after 3s\n", i%60, i%250)
+		case i%25 == 0:
+			// 常规高危突变事件
+			fmt.Fprintf(w, "2026-10-15 12:00:%02d [ERROR] connection reset by peer from 192.168.1.%d:6800 to endpoint /dev/sdb1 latency=125ms\n", i%60, i%250)
+		default:
+			// 大量常规 INFO 日志
+			fmt.Fprintf(w, "2026-10-15 12:00:%02d [INFO] tick cluster pg status healthy pg_id=1.%x ops=250\n", i%60, i)
+		}
+	}
+	_ = w.Flush()
+
+	fi, err := os.Stat(logPath)
+	if err != nil {
+		t.Fatalf("获取文件状态失败: %v", err)
+	}
+	t.Logf("构造性能看护测试文件大小: %d 字节 (%.2f MB)", fi.Size(), float64(fi.Size())/(1024*1024))
+
+	noiseRules := []model.AINoiseRule{
+		{
+			ID:              "noise-heartbeat-probe",
+			Pattern:         "heartbeat probe benign timeout",
+			MatchType:       "contains",
+			FilePathPattern: "*",
+			Enabled:         true,
+		},
+	}
+	noiseIndex := NewNoiseIndex(noiseRules)
+
+	faultRules := []*model.Rule{
+		{
+			ID:         "rule-slow-req",
+			Name:       "OSD磁盘慢请求",
+			Pattern:    `slow request (\d+\.?\d*) sec`,
+			IsRegex:    true,
+			Severity:   "ERROR",
+			Role:       "origin",
+			Layer:      1,
+			Suggestion: "检查底层物理盘坏道或掉速",
+			Enabled:    true,
+		},
+	}
+
+	opts := model.SingleFileAIScanOptions{
+		FaultRules: faultRules,
+	}
+
+	ctx := context.Background()
+	stats, events, err := ScanAndFilterSingleFileWithOptions(
+		ctx,
+		logPath,
+		"ceph_osd_perf_guardian.log",
+		[]string{"WARN", "ERROR"},
+		noiseIndex,
+		100,
+		opts,
+	)
+	if err != nil {
+		t.Fatalf("ScanAndFilterSingleFileWithOptions failed: %v", err)
+	}
+
+	t.Logf("性能看护测试扫描指标: 耗时=%d ms, 总行数=%d, 命中原始级别行=%d, 误报过滤=%d, 确诊故障=%d, 最终聚类簇=%d",
+		stats.DurationMs, stats.TotalLinesScanned, stats.MatchedLevelLines,
+		stats.SuppressedNoises, stats.MatchedKnownFaults, len(events))
+
+	// 1. 扫描行数完整性看护
+	if stats.TotalLinesScanned != int64(totalTargetLines) {
+		t.Errorf("TotalLinesScanned = %d, expected %d", stats.TotalLinesScanned, totalTargetLines)
+	}
+
+	// 2. 误报消噪看护 (800 条 %50 中有 400 条是 %100 的 ERROR，所以有 400 条是 %50 的 WARN 噪声)
+	if stats.SuppressedNoises < 400 {
+		t.Errorf("SuppressedNoises = %d, expected >= 400", stats.SuppressedNoises)
+	}
+
+	// 3. 故障规则确诊看护 (400 条 %100 命中 rule-slow-req)
+	if stats.MatchedKnownFaults < 400 {
+		t.Errorf("MatchedKnownFaults = %d, expected >= 400", stats.MatchedKnownFaults)
+	}
+
+	// 4. 性能防衰退看护门禁：4.5MB 日志多核流水线分析必须在 2.5 秒内完成
+	if stats.DurationMs > 2500 {
+		t.Errorf("性能劣化告警: 耗时 %d ms 超出防线门禁 2500 ms", stats.DurationMs)
+	}
+
+	// 5. 事件时序升序保全性看护
+	for i := 1; i < len(events); i++ {
+		if events[i].LineNumber < events[i-1].LineNumber {
+			t.Errorf("事件未按物理行号严格升序排列: [%d] line=%d < [%d] line=%d",
+				i, events[i].LineNumber, i-1, events[i-1].LineNumber)
+		}
+	}
+}
+
 
 
 

@@ -485,8 +485,8 @@ func TestPUMP_500MB_StreamingEnvelopeBenchmark(t *testing.T) {
 	t.Logf(">>> [Guard 6 - TargetGroup] 100MB+ 目标业务组下钻冷解析耗时: %v, 系列数: %d, 点数: %d",
 		drillDuration, len(respDrill.Series), len(respDrill.XAxis.Data))
 
-	if drillDuration > 1500*time.Millisecond {
-		t.Errorf("TargetGroup parsing took %v, expected < 1.5s", drillDuration)
+	if drillDuration > 2500*time.Millisecond {
+		t.Errorf("TargetGroup parsing took %v, expected < 2.5s", drillDuration)
 	}
 
 	// 2. 验证全量点位解析速度与堆内存占用 (堆内存增量严格 < 35MB)

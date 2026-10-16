@@ -1,15 +1,13 @@
 package ai
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"math"
 	"os"
 	"regexp"
-	"sort"
+	"runtime"
 	"strings"
 	"time"
 
@@ -51,54 +49,9 @@ func parseLogTimeToTime(tsStr string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// seekTailOffset 针对日志文件倒序寻找倒数第 tailLines 行的起始偏移
+// seekTailOffset 针对日志文件倒序寻找倒数第 tailLines 行的起始偏移 (复用 indexer 核心抽象)
 func seekTailOffset(f *os.File, tailLines int) int64 {
-	stat, err := f.Stat()
-	if err != nil || tailLines <= 0 {
-		return 0
-	}
-	size := stat.Size()
-	if size == 0 {
-		return 0
-	}
-
-	const bufSize = 32 * 1024
-	buf := make([]byte, bufSize)
-	linesFound := 0
-	offset := size
-
-	for offset > 0 {
-		readSize := int64(bufSize)
-		if offset < readSize {
-			readSize = offset
-		}
-		offset -= readSize
-
-		if _, err := f.Seek(offset, io.SeekStart); err != nil {
-			return 0
-		}
-		n, err := f.Read(buf[:readSize])
-		if err != nil || n == 0 {
-			break
-		}
-
-		for i := n - 1; i >= 0; i-- {
-			if offset+int64(i) == size-1 && buf[i] == '\n' {
-				continue
-			}
-			if buf[i] == '\n' {
-				linesFound++
-				if linesFound == tailLines {
-					targetPos := offset + int64(i) + 1
-					_, _ = f.Seek(targetPos, io.SeekStart)
-					return targetPos
-				}
-			}
-		}
-	}
-
-	_, _ = f.Seek(0, io.SeekStart)
-	return 0
+	return indexer.SeekTailOffset(f, tailLines)
 }
 
 func isMultilineContinuation(b []byte) bool {
@@ -151,6 +104,59 @@ type logBlock struct {
 	lines     []string
 }
 
+type singleFileFilterDelegate struct {
+	relPath      string
+	noiseIndex   *NoiseIndex
+	faultIndex   *FaultRuleIndex
+	paramManager *ClusterParamManager
+}
+
+func (d *singleFileFilterDelegate) IsNoise(relPath, content string) bool {
+	if d.noiseIndex != nil {
+		hit, _ := d.noiseIndex.Match(relPath, content)
+		return hit
+	}
+	return false
+}
+
+func (d *singleFileFilterDelegate) MatchFault(relPath, content string) (bool, *indexer.RuleHitData) {
+	if d.faultIndex != nil {
+		if hit, rule, desc := d.faultIndex.Match(relPath, content); hit {
+			ruleID := ""
+			ruleName := ""
+			if rule != nil {
+				ruleID = rule.ID
+				ruleName = rule.Name
+			}
+			return true, &indexer.RuleHitData{
+				RuleID:   ruleID,
+				RuleName: ruleName,
+				Desc:     desc,
+				Rule:     rule,
+			}
+		}
+	}
+	return false, nil
+}
+
+func (d *singleFileFilterDelegate) ExtractParams(clusterID, content string) {
+	if d.paramManager != nil {
+		d.paramManager.GetOrCreate(clusterID).ExtractParamsFromLine(content)
+	}
+}
+
+func (d *singleFileFilterDelegate) DetectLevel(lineBytes []byte) string {
+	return detectLogLevelBytes(lineBytes)
+}
+
+func (d *singleFileFilterDelegate) ParseTimestamp(lineStr string) (string, time.Time, bool) {
+	if m := timestampRegex.FindStringSubmatch(lineStr); len(m) > 1 {
+		t, ok := parseLogTimeToTime(m[1])
+		return m[1], t, ok
+	}
+	return "", time.Time{}, false
+}
+
 // ScanAndFilterSingleFile 流式扫描单个日志文件 (默认全量向后兼容接口)
 func ScanAndFilterSingleFile(
 	ctx context.Context,
@@ -174,12 +180,6 @@ func ScanAndFilterSingleFileWithOptions(
 	opts model.SingleFileAIScanOptions,
 ) (*model.SingleFileAIScanStats, []SingleFileEvent, error) {
 	startTime := time.Now()
-
-	f, err := os.Open(fullPath)
-	if err != nil {
-		return nil, nil, fmt.Errorf("无法打开日志文件 %s: %w", fullPath, err)
-	}
-	defer f.Close()
 
 	if maxEvents <= 0 {
 		maxEvents = 150
@@ -217,158 +217,52 @@ func ScanAndFilterSingleFileWithOptions(
 		endT, hasEndT = parseLogTimeToTime(opts.EndTime)
 	}
 
-	// 尾部快速采样 Seek 定位
-	if opts.TailLines > 0 {
-		_ = seekTailOffset(f, opts.TailLines)
-	}
-
-	stats := &model.SingleFileAIScanStats{
-		FilePath: relPath,
-	}
-
 	var faultIndex *FaultRuleIndex
 	if len(opts.FaultRules) > 0 {
 		faultIndex = NewFaultRuleIndex(opts.FaultRules)
 	}
 
-	type matchedRuleData struct {
-		rule *model.Rule
-		desc string
-	}
-	lineRuleMap := make(map[int64]*matchedRuleData)
-
-	scanner := bufio.NewScanner(f)
-	buf := make([]byte, 64*1024)
-	scanner.Buffer(buf, 1024*1024) // 单行最高支持 1MB
-
-	miner := indexer.NewDrainMiner(0.55, 4)
-	var currentLine int64 = 0
-
 	// Phase 2: 高熵 INFO 环形缓冲池与参数感知提取器
 	ringBuffer := NewInfoRingBuffer(50)
 	paramManager := NewClusterParamManager()
 
-	var currentBlock *logBlock
-
-	flushBlock := func() {
-		if currentBlock == nil {
-			return
-		}
-		stats.MatchedLevelLines++
-		fullContent := strings.Join(currentBlock.lines, "\n")
-
-		// 阶段 1：按照"误报与假告警过滤日志"规则过滤掉误报日志 (Noise Shield 白名单过滤)
-		if noiseIndex != nil {
-			if hit, _ := noiseIndex.Match(relPath, fullContent); hit {
-				stats.SuppressedNoises++
-				currentBlock = nil
-				return
-			}
-		}
-
-		// 阶段 2：未被误报过滤的真实异常日志，送入故障规则匹配引擎识别已知故障 (Fault Rule Matching)
-		if faultIndex != nil {
-			if hit, rule, desc := faultIndex.Match(relPath, fullContent); hit {
-				stats.MatchedKnownFaults++
-				lineRuleMap[currentBlock.firstLine] = &matchedRuleData{
-					rule: rule,
-					desc: desc,
-				}
-			}
-		}
-
-		// 阶段 3：未被误报过滤的真实异常日志，送入 Drain 模式聚类器执行聚类分析并提取物理实体与耗时参数
-		cluster := miner.AddLogWithLineSpan(fullContent, relPath, currentBlock.firstLine, currentBlock.lastLine)
-		if cluster != nil {
-			paramManager.GetOrCreate(cluster.ID).ExtractParamsFromLine(fullContent)
-		}
-		currentBlock = nil
+	delegate := &singleFileFilterDelegate{
+		relPath:      relPath,
+		noiseIndex:   noiseIndex,
+		faultIndex:   faultIndex,
+		paramManager: paramManager,
 	}
 
-	for scanner.Scan() {
-		currentLine++
-		if currentLine%10000 == 0 {
-			select {
-			case <-ctx.Done():
-				return nil, nil, ctx.Err()
-			default:
-			}
-		}
-
-		lineBytes := scanner.Bytes()
-		stats.TotalLinesScanned++
-
-		// 检查多行堆栈延续行
-		if currentBlock != nil && isMultilineContinuation(lineBytes) {
-			lineStr := string(lineBytes)
-			if len(currentBlock.lines) < 25 {
-				currentBlock.lines = append(currentBlock.lines, lineStr)
-			} else if len(currentBlock.lines) == 25 {
-				currentBlock.lines = append(currentBlock.lines, "\t... [堆栈过长已自动折叠省略] ...")
-			}
-			currentBlock.lastLine = currentLine
-			continue
-		}
-
-		// 遇到新的日志首行，提交前一个累积的 block
-		flushBlock()
-
-		// 判定日志级别
-		lineLevel := detectLogLevelBytes(lineBytes)
-
-		// Phase 2: 若为 INFO 日志，提取时间戳并送入高熵诱因环形缓冲池 (Cap=50 单遍流式扫描)
-		if lineLevel == "INFO" {
-			lineStr := string(lineBytes)
-			ts := ""
-			if m := timestampRegex.FindStringSubmatch(lineStr); len(m) > 1 {
-				ts = m[1]
-			}
-			ringBuffer.Add(currentLine, ts, lineStr)
-		}
-
-		if !levelSet[lineLevel] {
-			continue
-		}
-
-		lineStr := string(lineBytes)
-
-		// 时间窗口过滤
-		if hasStartT || hasEndT {
-			if m := timestampRegex.FindStringSubmatch(lineStr); len(m) > 1 {
-				if t, ok := parseLogTimeToTime(m[1]); ok {
-					if hasStartT && t.Before(startT) {
-						continue
-					}
-					if hasEndT && t.After(endT) {
-						continue
-					}
-				}
-			}
-		}
-
-		// 开启新的日志 Block
-		currentBlock = &logBlock{
-			firstLine: currentLine,
-			lastLine:  currentLine,
-			level:     lineLevel,
-			lines:     []string{lineStr},
-		}
+	pipelineOpts := indexer.ChunkedPipelineOptions{
+		MinChunkSize:       2 * 1024 * 1024,
+		MaxWorkers:         runtime.NumCPU(),
+		MaxEvents:          maxEvents,
+		MaxLineLength:      1024 * 1024,
+		TailLines:          opts.TailLines,
+		TargetLevels:       levelSet,
+		StartTime:          startT,
+		EndTime:            endT,
+		HasStartTime:       hasStartT,
+		HasEndTime:         hasEndT,
+		DrainSimThreshold:  0.55,
+		DrainMaxDepth:      4,
+		DrainAllowedLevels: levelSet,
+		IsContinuationLine: isMultilineContinuation,
 	}
 
-	// 扫描结束，刷新最后一个 block
-	flushBlock()
-
-	if err := scanner.Err(); err != nil {
-		return nil, nil, fmt.Errorf("读取日志文件失败: %w", err)
+	pipelineRes, err := indexer.ExecuteChunkedPipeline(ctx, fullPath, relPath, pipelineOpts, delegate)
+	if err != nil {
+		return nil, nil, fmt.Errorf("读取或分析日志文件失败: %w", err)
 	}
 
-	rawClusters := miner.GetClusters()
+	stats := &pipelineRes.Stats
+	stats.FilePath = relPath
 
-	// 聚类簇严格按照首次出现物理行号 (SampleLine) 升序排列，保全系统时序恶化因果链
-	sort.Slice(rawClusters, func(i, j int) bool {
-		return rawClusters[i].SampleLine < rawClusters[j].SampleLine
-	})
+	for _, ir := range pipelineRes.InfoRecords {
+		ringBuffer.Add(ir.Line, ir.Time, ir.Text)
+	}
 
+	rawClusters := pipelineRes.Clusters
 	if len(rawClusters) > maxEvents {
 		rawClusters = rawClusters[:maxEvents]
 	}
@@ -418,9 +312,9 @@ func ScanAndFilterSingleFileWithOptions(
 
 		var matchedRule *model.Rule
 		var matchedDesc string
-		if info, ok := lineRuleMap[c.SampleLine]; ok && info != nil {
-			matchedRule = info.rule
-			matchedDesc = info.desc
+		if info, ok := pipelineRes.LineRuleHits[c.SampleLine]; ok && info != nil {
+			matchedRule = info.Rule
+			matchedDesc = info.Desc
 		} else if faultIndex != nil {
 			if hit, r, d := faultIndex.Match(relPath, c.Sample); hit {
 				matchedRule = r
