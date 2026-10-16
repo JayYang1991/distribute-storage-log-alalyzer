@@ -2763,7 +2763,7 @@
     this.openModal("modal-single-file-ai");
     this.checkAndApplyDensityMode();
     this.initDensityResizeObserver();
-    this.switchSingleAITab(window.innerWidth >= 1800 ? "all" : "report");
+    this.switchSingleAITab("report");
     this.loadSingleFileChatHistory(archiveID, filePath);
 
     // 更新界面初始元素
@@ -3978,17 +3978,22 @@
     });
     const returnBtn = document.getElementById("btn-return-to-report");
     if (returnBtn) {
-      returnBtn.style.display = (tabName === "events" && window.innerWidth < 1800) ? "inline-flex" : "none";
+      returnBtn.style.display = (tabName === "events") ? "inline-flex" : "none";
+    }
+    if (tabName === "copilot") {
+      setTimeout(() => {
+        const msgs = document.getElementById("single-ai-chat-messages");
+        if (msgs) msgs.scrollTop = msgs.scrollHeight;
+        const input = document.getElementById("single-ai-chat-input");
+        if (input) input.focus();
+      }, 50);
     }
   },
 
   scrollToSingleAIEvents() {
-    if (window.innerWidth < 1800) {
-      this.switchSingleAITab("events");
-    }
+    this.switchSingleAITab("events");
     const card = document.getElementById("single-ai-events-card");
     if (card) {
-      card.scrollIntoView({ behavior: "smooth", block: "nearest" });
       card.classList.remove("highlight-pulse");
       void card.offsetWidth; // trigger reflow
       card.classList.add("highlight-pulse");
@@ -3997,9 +4002,7 @@
   },
 
   scrollToSingleAIReport() {
-    if (window.innerWidth < 1800) {
-      this.switchSingleAITab("report");
-    }
+    this.switchSingleAITab("report");
     const reportEl = document.getElementById("single-ai-content");
     if (reportEl) {
       reportEl.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -4013,10 +4016,6 @@
       modal.classList.add("density-compact");
     } else {
       modal.classList.remove("density-compact");
-    }
-    if (window.innerWidth >= 1800) {
-      const returnBtn = document.getElementById("btn-return-to-report");
-      if (returnBtn) returnBtn.style.display = "none";
     }
   },
 
