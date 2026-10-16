@@ -177,6 +177,8 @@ func (cm *CopilotManager) ClearSessionForUser(username, archiveID string) {
 // ClearFileSession 清空指定单文件或归档的会话历史 (内存与 Store 同步清理)
 func (cm *CopilotManager) ClearFileSession(username, archiveID, filePath string) {
 	cm.mu.Lock()
+	defer cm.mu.Unlock()
+
 	sKey := cm.SessionKey(username, archiveID, filePath)
 	delete(cm.sessions, sKey)
 
@@ -187,11 +189,9 @@ func (cm *CopilotManager) ClearFileSession(username, archiveID, filePath string)
 		}
 	}
 	cm.lruKeys = newLRU
-	storeInstance := cm.store
-	cm.mu.Unlock()
 
-	if storeInstance != nil {
-		_ = storeInstance.DeleteCopilotSession(sKey)
+	if cm.store != nil {
+		_ = cm.store.DeleteCopilotSession(sKey)
 	}
 }
 
@@ -245,6 +245,8 @@ func (cm *CopilotManager) getOrCreateSession(username, archiveID string) *Copilo
 
 func (cm *CopilotManager) appendMessage(username, archiveID string, role, content string) {
 	cm.mu.Lock()
+	defer cm.mu.Unlock()
+
 	sKey := cm.sessionKey(username, archiveID)
 	sess, ok := cm.sessions[sKey]
 	if !ok {
@@ -271,11 +273,9 @@ func (cm *CopilotManager) appendMessage(username, archiveID string, role, conten
 	sess.UpdatedAt = time.Now()
 	sess.LastAccessedAt = time.Now()
 	cm.touchKeyLocked(sKey)
-	storeInstance := cm.store
-	cm.mu.Unlock()
 
-	// 异步持久化
-	if storeInstance != nil {
+	// 同步持久化
+	if cm.store != nil {
 		sessData := &model.AICopilotSessionData{
 			Key:            sKey,
 			ArchiveID:      archiveID,
@@ -284,15 +284,15 @@ func (cm *CopilotManager) appendMessage(username, archiveID string, role, conten
 			Turns:          sess.Turns,
 			UpdatedAt:      sess.UpdatedAt,
 		}
-		go func() {
-			_ = storeInstance.SaveCopilotSession(sessData)
-		}()
+		_ = cm.store.SaveCopilotSession(sessData)
 	}
 }
 
 // AppendTurn 向指定会话追加一轮完整的 Turn 原子单元，并触发持久化落盘
 func (cm *CopilotManager) AppendTurn(username, archiveID, filePath string, turn CopilotTurn) {
 	cm.mu.Lock()
+	defer cm.mu.Unlock()
+
 	sKey := cm.SessionKey(username, archiveID, filePath)
 	sess, ok := cm.sessions[sKey]
 	if !ok {
@@ -336,25 +336,20 @@ func (cm *CopilotManager) AppendTurn(username, archiveID, filePath string, turn 
 	sess.UpdatedAt = time.Now()
 	sess.LastAccessedAt = time.Now()
 	cm.touchKeyLocked(sKey)
-	storeInstance := cm.store
 
-	sessData := &model.AICopilotSessionData{
-		Key:            sKey,
-		ArchiveID:      archiveID,
-		FilePath:       filePath,
-		RollingSummary: sess.RollingSummary,
-		StateMachine:   sess.StateMachine,
-		Messages:       sess.Messages,
-		Turns:          sess.Turns,
-		UpdatedAt:      sess.UpdatedAt,
-	}
-	cm.mu.Unlock()
-
-	// 异步持久化到 Store (零阻塞主推理流)
-	if storeInstance != nil {
-		go func(data *model.AICopilotSessionData) {
-			_ = storeInstance.SaveCopilotSession(data)
-		}(sessData)
+	// 同步持久化到 Store (保障时序一致性，杜绝异步写竞争导致已清空会话被幽灵复活)
+	if cm.store != nil {
+		sessData := &model.AICopilotSessionData{
+			Key:            sKey,
+			ArchiveID:      archiveID,
+			FilePath:       filePath,
+			RollingSummary: sess.RollingSummary,
+			StateMachine:   sess.StateMachine,
+			Messages:       sess.Messages,
+			Turns:          sess.Turns,
+			UpdatedAt:      sess.UpdatedAt,
+		}
+		_ = cm.store.SaveCopilotSession(sessData)
 	}
 }
 
@@ -386,6 +381,8 @@ func (cm *CopilotManager) GetRollingSummary(username, archiveID, filePath string
 // SetRollingSummary 设置指定会话的滚雪球摘要并持久化
 func (cm *CopilotManager) SetRollingSummary(username, archiveID, filePath, summary string) {
 	cm.mu.Lock()
+	defer cm.mu.Unlock()
+
 	sKey := cm.SessionKey(username, archiveID, filePath)
 	sess, ok := cm.sessions[sKey]
 	if !ok {
@@ -403,24 +400,19 @@ func (cm *CopilotManager) SetRollingSummary(username, archiveID, filePath, summa
 	}
 	sess.RollingSummary = summary
 	sess.UpdatedAt = time.Now()
-	storeInstance := cm.store
 
-	sessData := &model.AICopilotSessionData{
-		Key:            sKey,
-		ArchiveID:      archiveID,
-		FilePath:       filePath,
-		RollingSummary: sess.RollingSummary,
-		StateMachine:   sess.StateMachine,
-		Messages:       sess.Messages,
-		Turns:          sess.Turns,
-		UpdatedAt:      sess.UpdatedAt,
-	}
-	cm.mu.Unlock()
-
-	if storeInstance != nil {
-		go func(data *model.AICopilotSessionData) {
-			_ = storeInstance.SaveCopilotSession(data)
-		}(sessData)
+	if cm.store != nil {
+		sessData := &model.AICopilotSessionData{
+			Key:            sKey,
+			ArchiveID:      archiveID,
+			FilePath:       filePath,
+			RollingSummary: sess.RollingSummary,
+			StateMachine:   sess.StateMachine,
+			Messages:       sess.Messages,
+			Turns:          sess.Turns,
+			UpdatedAt:      sess.UpdatedAt,
+		}
+		_ = cm.store.SaveCopilotSession(sessData)
 	}
 }
 
@@ -441,6 +433,8 @@ func (cm *CopilotManager) SetStateMachine(username, archiveID, filePath string, 
 		return
 	}
 	cm.mu.Lock()
+	defer cm.mu.Unlock()
+
 	sKey := cm.SessionKey(username, archiveID, filePath)
 	sess, ok := cm.sessions[sKey]
 	if !ok {
@@ -458,25 +452,19 @@ func (cm *CopilotManager) SetStateMachine(username, archiveID, filePath string, 
 	}
 	sess.StateMachine = sm
 	sess.UpdatedAt = time.Now()
-	storeInstance := cm.store
 
-	sessData := &model.AICopilotSessionData{
-		Key:            sKey,
-		ArchiveID:      archiveID,
-		FilePath:       filePath,
-		RollingSummary: sess.RollingSummary,
-		StateMachine:   sess.StateMachine,
-		Messages:       sess.Messages,
-		Turns:          sess.Turns,
-		UpdatedAt:      sess.UpdatedAt,
-	}
-	cm.mu.Unlock()
-
-	if storeInstance != nil {
-		go func(data *model.AICopilotSessionData) {
-			// 乐观锁冲突或写错误静默丢弃，保证异步协程 100% 不报错不阻塞
-			_ = storeInstance.SaveCopilotSession(data)
-		}(sessData)
+	if cm.store != nil {
+		sessData := &model.AICopilotSessionData{
+			Key:            sKey,
+			ArchiveID:      archiveID,
+			FilePath:       filePath,
+			RollingSummary: sess.RollingSummary,
+			StateMachine:   sess.StateMachine,
+			Messages:       sess.Messages,
+			Turns:          sess.Turns,
+			UpdatedAt:      sess.UpdatedAt,
+		}
+		_ = cm.store.SaveCopilotSession(sessData)
 	}
 }
 
