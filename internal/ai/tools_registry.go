@@ -4,12 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"dist-log-analyzer/internal/model"
 	"dist-log-analyzer/internal/store"
 )
+
+// DiffService 归档差异对比契约接口
+type DiffService interface {
+	CompareArchiveScopes(ctx context.Context, archiveIDA, archiveIDB string) (*model.DiffReport, error)
+}
 
 // ToolEnvironment 工具执行环境上下文
 type ToolEnvironment struct {
@@ -18,6 +25,7 @@ type ToolEnvironment struct {
 	Report      *model.DiagnosisReport
 	Store       *store.Store
 	CurrentUser *model.User
+	DiffService DiffService
 }
 
 // ToolHandler 标准工具执行处理函数
@@ -35,6 +43,7 @@ type ToolContract struct {
 
 // ToolRegistry 集中工具注册表
 type ToolRegistry struct {
+	mu      sync.RWMutex
 	tools   map[string]*ToolContract
 	aliases map[string]string
 }
@@ -51,6 +60,8 @@ func NewDefaultToolRegistry() *ToolRegistry {
 }
 
 func (tr *ToolRegistry) Register(tc *ToolContract) {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
 	nameLower := strings.ToLower(tc.Name)
 	tr.tools[nameLower] = tc
 	for _, alias := range tc.Aliases {
@@ -59,11 +70,71 @@ func (tr *ToolRegistry) Register(tc *ToolContract) {
 }
 
 func (tr *ToolRegistry) Get(name string) *ToolContract {
+	tr.mu.RLock()
+	defer tr.mu.RUnlock()
 	clean := strings.ToLower(strings.TrimSpace(name))
 	if target, ok := tr.aliases[clean]; ok {
 		clean = target
 	}
 	return tr.tools[clean]
+}
+
+// GeneratePromptCatalog 动态生成注入给大模型的工具目录与调用协议
+func (tr *ToolRegistry) GeneratePromptCatalog() string {
+	tr.mu.RLock()
+	defer tr.mu.RUnlock()
+
+	var sb strings.Builder
+	sb.WriteString("【可用自主探查工具目录 (Tool Catalog)】\n")
+	sb.WriteString("你可以通过 ReAct 协议调用以下工具来探查客观事实。严禁猜测日志行数或伪造未验证的事实：\n\n")
+
+	names := make([]string, 0, len(tr.tools))
+	for name := range tr.tools {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	for _, name := range names {
+		tool := tr.tools[name]
+		sb.WriteString(fmt.Sprintf("- 工具名称: %s\n", tool.Name))
+		sb.WriteString(fmt.Sprintf("  功能说明: %s\n", tool.Description))
+		switch tool.Name {
+		case "search_archive_logs":
+			sb.WriteString("  参数格式: {\"keyword\": \"关键词\", \"level\": \"ERROR|WARN|INFO|ALL\", \"file_path\": \"可选相对路径\", \"is_regex\": false, \"max_results\": 10}\n")
+		case "search_log_pattern":
+			sb.WriteString("  参数格式: {\"file_path\": \"相对路径\", \"pattern\": \"搜索模式\", \"max_matches\": 10}\n")
+		case "read_log_window":
+			sb.WriteString("  参数格式: {\"file_path\": \"相对路径\", \"start_line\": 100, \"end_line\": 150}\n")
+		case "query_peer_log":
+			sb.WriteString("  参数格式: {\"target\": \"对端节点或守护进程\", \"timestamp\": \"2026-10-16 10:30:00\", \"window_sec\": 30, \"keyword\": \"关键词\"}\n")
+		case "analyze_log_clusters":
+			sb.WriteString("  参数格式: {\"file_path\": \"相对路径\", \"level\": \"ALL\", \"top_k\": 5, \"max_lines\": 5000}\n")
+		case "get_log_timeseries":
+			sb.WriteString("  参数格式: {\"file_path\": \"相对路径\", \"level\": \"ERROR\"}\n")
+		case "inspect_device_metric":
+			sb.WriteString("  参数格式: {\"device_name\": \"目标设备名如 osd.2\"}\n")
+		case "execute_archive_diff":
+			sb.WriteString("  参数格式: {\"baseline_archive_id\": \"基准归档ID\"}\n")
+		case "read_diagnosis_report":
+			sb.WriteString("  参数格式: {}\n")
+		case "analyze_business_workflow":
+			sb.WriteString("  参数格式: {}\n")
+		default:
+			sb.WriteString("  参数格式: {}\n")
+		}
+		sb.WriteString("\n")
+	}
+
+	sb.WriteString("【ReAct 自主探查调用协议规范】\n")
+	sb.WriteString("当需要调动工具查证事实时，请严格遵循以下纯文本格式输出（一次仅输出一步）：\n")
+	sb.WriteString("Thought: 说明当前排查意图与下一步探查理由\n")
+	sb.WriteString("Action: <tool_name>\n")
+	sb.WriteString("Action Input: <严格的单行或多行合法 JSON 参数>\n\n")
+	sb.WriteString("系统执行完毕后会回注真实客观的 [Observation: ...]。\n")
+	sb.WriteString("当已获得足够证据得出排障结论，或探查结束时，请直接给出最终结论，必须以 Final Answer: 开头：\n")
+	sb.WriteString("Final Answer: 面向运维工程师的最终排障结论与操作处置建议\n\n")
+
+	return sb.String()
 }
 
 // Execute 统一分发并执行工具
@@ -77,9 +148,16 @@ func (tr *ToolRegistry) Execute(ctx context.Context, env *ToolEnvironment, toolN
 		}
 	}
 
-	// 权限检查
-	if contract.RequiredPermission != "" && env.CurrentUser != nil && env.CurrentUser.Role != "admin" {
-		if !env.CurrentUser.HasPermission(contract.RequiredPermission) {
+	// 严格权限检查
+	if contract.RequiredPermission != "" {
+		if env == nil || env.CurrentUser == nil {
+			return &model.ToolResult{
+				Status:    "failed",
+				ErrorCode: "unauthorized",
+				RawText:   fmt.Sprintf("[Observation Error: 执行工具 [%s] 缺少已验证的用户上下文，拒绝执行]", toolName),
+			}
+		}
+		if env.CurrentUser.Role != "admin" && !env.CurrentUser.HasPermission(contract.RequiredPermission) {
 			return &model.ToolResult{
 				Status:    "failed",
 				ErrorCode: "permission_denied",
@@ -135,13 +213,14 @@ func (tr *ToolRegistry) registerDefaultTools() {
 			if err := json.Unmarshal([]byte(actionInput), &p); err != nil {
 				return nil, fmt.Errorf("参数解析失败: %w", err)
 			}
-			rawObs, err := SearchArchiveLogs(ctx, env.ExtractDir, p.Keyword, p.Level, p.FilePath, p.StartTime, p.EndTime, p.IsRegex, p.MaxResults)
+			rawObs, evidences, err := SearchArchiveLogsWithEvidences(ctx, env.ExtractDir, p.Keyword, p.Level, p.FilePath, p.StartTime, p.EndTime, p.IsRegex, p.MaxResults)
 			if err != nil {
 				return nil, err
 			}
 			return &model.ToolResult{
-				Status:  "success",
-				RawText: rawObs,
+				Status:   "success",
+				RawText:  rawObs,
+				Evidence: evidences,
 				Data: map[string]any{
 					"keyword": p.Keyword,
 					"level":   p.Level,
@@ -197,9 +276,20 @@ func (tr *ToolRegistry) registerDefaultTools() {
 			if err != nil {
 				return nil, err
 			}
+			evidences := []model.CopilotEvidenceItem{
+				{
+					EvidenceID: fmt.Sprintf("ev_win_%d", time.Now().UnixNano()),
+					FilePath:   p.FilePath,
+					LineStart:  int64(p.StartLine),
+					LineEnd:    int64(p.EndLine),
+					RawText:    strings.Split(rawObs, "\n"),
+					Confidence: "verified_fact",
+				},
+			}
 			return &model.ToolResult{
-				Status:  "success",
-				RawText: rawObs,
+				Status:   "success",
+				RawText:  rawObs,
+				Evidence: evidences,
 				Meta: model.ToolExecutionMeta{
 					ScannedLines: p.EndLine - p.StartLine + 1,
 				},
@@ -311,9 +401,22 @@ func (tr *ToolRegistry) registerDefaultTools() {
 			if err != nil {
 				return nil, err
 			}
+			evidences := make([]model.CopilotEvidenceItem, 0, len(res.Evidences))
+			for i, ev := range res.Evidences {
+				evidences = append(evidences, model.CopilotEvidenceItem{
+					EvidenceID: fmt.Sprintf("ev_peer_%d_%d", time.Now().UnixNano(), i),
+					FilePath:   ev.RelPath,
+					LineStart:  ev.LineNumber,
+					LineEnd:    ev.LineNumber,
+					RawText:    []string{ev.Content},
+					Timestamp:  ev.Timestamp,
+					Confidence: "verified_fact",
+				})
+			}
 			return &model.ToolResult{
-				Status:  "success",
-				RawText: res.Observation,
+				Status:   "success",
+				RawText:  res.Observation,
+				Evidence: evidences,
 				Data: map[string]any{
 					"resolved_file": res.ResolvedFile,
 					"start_line":    res.StartLine,
@@ -355,7 +458,7 @@ func (tr *ToolRegistry) registerDefaultTools() {
 		Aliases:            []string{"ExecuteArchiveDiff"},
 		Description:        "执行基准归档与当前归档的模式与配置差异分析",
 		RequiredPermission: model.PermDiffView,
-		Timeout:            8 * time.Second,
+		Timeout:            15 * time.Second,
 		Handler: func(ctx context.Context, env *ToolEnvironment, actionInput string) (*model.ToolResult, error) {
 			var p struct {
 				BaselineArchiveID string `json:"baseline_archive_id"`
@@ -363,12 +466,86 @@ func (tr *ToolRegistry) registerDefaultTools() {
 			if err := json.Unmarshal([]byte(actionInput), &p); err != nil {
 				return nil, fmt.Errorf("参数解析失败: %w", err)
 			}
-			if p.BaselineArchiveID == "" {
-				return nil, fmt.Errorf("缺少 baseline_archive_id")
+			baselineID := strings.TrimSpace(p.BaselineArchiveID)
+			if baselineID == "" {
+				return &model.ToolResult{
+					Status:    "failed",
+					ErrorCode: "missing_baseline_archive_id",
+					RawText:   "[Observation Error: 差分对比必须提供 baseline_archive_id 参数]",
+				}, nil
 			}
+
+			if env.Store != nil {
+				baseArc, err := env.Store.GetArchive(baselineID)
+				if err != nil || baseArc == nil {
+					return &model.ToolResult{
+						Status:    "failed",
+						ErrorCode: "archive_not_found",
+						RawText:   fmt.Sprintf("[Observation Error: 基准归档不存在或无权访问: %s]", baselineID),
+					}, nil
+				}
+				currArc, err := env.Store.GetArchive(env.ArchiveID)
+				if err != nil || currArc == nil {
+					return &model.ToolResult{
+						Status:    "failed",
+						ErrorCode: "archive_not_found",
+						RawText:   fmt.Sprintf("[Observation Error: 当前排障归档不存在: %s]", env.ArchiveID),
+					}, nil
+				}
+			}
+
+			if env.DiffService == nil {
+				return &model.ToolResult{
+					Status:    "failed",
+					ErrorCode: "diff_not_available",
+					RawText:   "[Observation Error: 当前系统未挂载或未就绪差分比对服务]",
+				}, nil
+			}
+
+			diffRep, err := env.DiffService.CompareArchiveScopes(ctx, env.ArchiveID, baselineID)
+			if err != nil {
+				return &model.ToolResult{
+					Status:    "failed",
+					ErrorCode: "diff_execution_failed",
+					RawText:   fmt.Sprintf("[Observation Error: 差分比对执行失败: %v]", err),
+				}, nil
+			}
+
+			var sb strings.Builder
+			sb.WriteString(fmt.Sprintf("[Observation: 归档差分分析完成 (当前归档: %s vs 基准归档: %s)]\n", env.ArchiveID, baselineID))
+			addedCount := len(diffRep.AddedFiles)
+			removedCount := len(diffRep.RemovedFiles)
+			newTplCount := len(diffRep.NewTemplates)
+			configDriftCount := 0
+			if diffRep.ConfigDiff != nil {
+				configDriftCount = diffRep.ConfigDiff.TotalDriftCount
+			}
+			sb.WriteString(fmt.Sprintf("- 文件变动: 新增 %d 个, 缺失 %d 个\n", addedCount, removedCount))
+			sb.WriteString(fmt.Sprintf("- 新增异常日志模式: %d 种\n", newTplCount))
+			sb.WriteString(fmt.Sprintf("- 配置参数漂移违规: %d 项\n", configDriftCount))
+
+			if diffRep.ConfigDiff != nil && len(diffRep.ConfigDiff.Items) > 0 {
+				sb.WriteString("关键违规项:\n")
+				limit := 5
+				if len(diffRep.ConfigDiff.Items) < limit {
+					limit = len(diffRep.ConfigDiff.Items)
+				}
+				for i := 0; i < limit; i++ {
+					item := diffRep.ConfigDiff.Items[i]
+					sb.WriteString(fmt.Sprintf("  * [%s] 当前=%s, 基准=%s (原因: %s)\n", item.Key, item.TargetValue, item.BaseValue, item.RiskReason))
+				}
+			}
+
 			return &model.ToolResult{
 				Status:  "success",
-				RawText: fmt.Sprintf("[Observation: 已对基准归档 %s 与当前归档 %s 触发差异比对，未发现配置违规]", p.BaselineArchiveID, env.ArchiveID),
+				RawText: strings.TrimSpace(sb.String()),
+				Data: map[string]any{
+					"baseline_archive_id": baselineID,
+					"added_files_count":   addedCount,
+					"removed_files_count": removedCount,
+					"new_templates_count": newTplCount,
+					"config_drift_count":  configDriftCount,
+				},
 			}, nil
 		},
 	})

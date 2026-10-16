@@ -66,6 +66,7 @@ func (s *Server) handleCopilotRuns(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		snap := run.Snapshot()
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		if isExisting {
 			w.WriteHeader(http.StatusOK)
@@ -73,10 +74,10 @@ func (s *Server) handleCopilotRuns(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusCreated)
 		}
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
-			"run_id":     run.RunID,
-			"session_id": run.SessionID,
-			"status":     run.Status,
-			"created_at": run.CreatedAt.Format(time.RFC3339),
+			"run_id":     snap.RunID,
+			"session_id": snap.SessionID,
+			"status":     snap.Status,
+			"created_at": snap.CreatedAt.Format(time.RFC3339),
 			"reused":     isExisting,
 		})
 
@@ -99,21 +100,26 @@ func (s *Server) handleCopilotRuns(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		snap := run.Snapshot()
+
 		// 归属权限检查 (非管理员禁止越权查看他人任务)
-		if currentUser.Role != "admin" && run.Username != currentUser.Username {
+		if currentUser.Role != "admin" && snap.Username != currentUser.Username {
 			http.Error(w, "无权访问此任务", http.StatusForbidden)
 			return
 		}
 
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{
-			"run_id":       run.RunID,
-			"session_id":   run.SessionID,
-			"archive_id":   run.ArchiveID,
-			"status":       run.Status,
-			"created_at":   run.CreatedAt.Format(time.RFC3339),
-			"completed_at": run.CompletedAt.Format(time.RFC3339),
-		})
+		resp := map[string]interface{}{
+			"run_id":     snap.RunID,
+			"session_id": snap.SessionID,
+			"archive_id": snap.ArchiveID,
+			"status":     snap.Status,
+			"created_at": snap.CreatedAt.Format(time.RFC3339),
+		}
+		if !snap.CompletedAt.IsZero() {
+			resp["completed_at"] = snap.CompletedAt.Format(time.RFC3339)
+		}
+		_ = json.NewEncoder(w).Encode(resp)
 
 	default:
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)

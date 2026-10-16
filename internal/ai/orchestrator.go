@@ -52,6 +52,48 @@ type ActiveRun struct {
 	lastActionID string
 }
 
+// ActiveRunSnapshot 任务实例的并发安全只读快照
+type ActiveRunSnapshot struct {
+	RunID       string                 `json:"run_id"`
+	SessionID   string                 `json:"session_id"`
+	ArchiveID   string                 `json:"archive_id"`
+	Username    string                 `json:"username"`
+	Status      model.CopilotRunStatus `json:"status"`
+	CreatedAt   time.Time              `json:"created_at"`
+	CompletedAt time.Time              `json:"completed_at"`
+	EventCount  int                    `json:"event_count"`
+}
+
+// Snapshot 获取当前任务的并发安全只读快照
+func (r *ActiveRun) Snapshot() ActiveRunSnapshot {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return ActiveRunSnapshot{
+		RunID:       r.RunID,
+		SessionID:   r.SessionID,
+		ArchiveID:   r.ArchiveID,
+		Username:    r.Username,
+		Status:      r.Status,
+		CreatedAt:   r.CreatedAt,
+		CompletedAt: r.CompletedAt,
+		EventCount:  len(r.Events),
+	}
+}
+
+// GetStatus 并发安全获取当前状态
+func (r *ActiveRun) GetStatus() model.CopilotRunStatus {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.Status
+}
+
+// SetStatus 并发安全变更任务状态
+func (r *ActiveRun) SetStatus(status model.CopilotRunStatus) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.Status = status
+}
+
 // TransitionToFinal 原子转换任务至终态，如果已处于终态则返回 false (不可逆状态机)
 func (r *ActiveRun) TransitionToFinal(status model.CopilotRunStatus) bool {
 	r.mu.Lock()
@@ -123,6 +165,7 @@ type CopilotOrchestrator struct {
 	idempotencyMap map[string]*IdempotencyRecord          // recordKey -> record
 	activeSessions map[string]string                      // session_id -> running runID
 	registry       *ToolRegistry                          // 统一契约化工具注册表
+	diffService    DiffService                            // 真实差分比对服务
 }
 
 // NewCopilotOrchestrator 初始化编排器
@@ -136,6 +179,20 @@ func NewCopilotOrchestrator(s *store.Store, aiSvc *Service) *CopilotOrchestrator
 		activeSessions: make(map[string]string),
 		registry:       NewDefaultToolRegistry(),
 	}
+}
+
+// SetDiffService 挂载外部真实差分分析服务
+func (co *CopilotOrchestrator) SetDiffService(ds DiffService) {
+	co.mu.Lock()
+	defer co.mu.Unlock()
+	co.diffService = ds
+}
+
+// GetDiffService 获取已挂载的真实差分分析服务
+func (co *CopilotOrchestrator) GetDiffService() DiffService {
+	co.mu.RLock()
+	defer co.mu.RUnlock()
+	return co.diffService
 }
 
 // ComputeRequestFingerprint 计算规范化请求内容的 SHA-256 指纹
@@ -160,9 +217,12 @@ func (co *CopilotOrchestrator) RecoverInterruptedRuns() {
 	co.mu.Lock()
 	defer co.mu.Unlock()
 	for _, run := range co.runs {
-		if run.Status == model.RunStatusCreated || run.Status == model.RunStatusRunning {
-			run.Status = model.RunStatusInterrupted
+		st := run.GetStatus()
+		if st == model.RunStatusCreated || st == model.RunStatusRunning {
+			run.SetStatus(model.RunStatusInterrupted)
+			run.mu.Lock()
 			run.CompletedAt = time.Now()
+			run.mu.Unlock()
 			run.Broadcast(model.CopilotSSEEvent{
 				Event: "run.failed",
 				Data: map[string]interface{}{
@@ -302,9 +362,12 @@ func (co *CopilotOrchestrator) CreateAndStartRunWithOptions(
 
 	// 会话排他锁检查：同一个会话在同一时刻只允许一个运行中任务
 	if activeRunID, busy := co.activeSessions[sessionID]; busy && activeRunID != "" {
-		if existingRun, ok := co.runs[activeRunID]; ok && existingRun != nil && (existingRun.Status == model.RunStatusCreated || existingRun.Status == model.RunStatusRunning) {
-			co.mu.Unlock()
-			return nil, false, ErrSessionBusy
+		if existingRun, ok := co.runs[activeRunID]; ok && existingRun != nil {
+			st := existingRun.GetStatus()
+			if st == model.RunStatusCreated || st == model.RunStatusRunning {
+				co.mu.Unlock()
+				return nil, false, ErrSessionBusy
+			}
 		}
 	}
 
@@ -354,11 +417,9 @@ func (co *CopilotOrchestrator) executeRunPipeline(
 	defer run.CancelFunc()
 	defer co.releaseSession(run.SessionID, run.RunID)
 
-	run.mu.Lock()
-	if run.Status == model.RunStatusCreated {
-		run.Status = model.RunStatusRunning
+	if run.GetStatus() == model.RunStatusCreated {
+		run.SetStatus(model.RunStatusRunning)
 	}
-	run.mu.Unlock()
 
 	run.Broadcast(model.CopilotSSEEvent{
 		Event: "run.started",
@@ -400,10 +461,26 @@ func (co *CopilotOrchestrator) executeRunPipeline(
 	systemPrompt := co.buildSystemPrompt(archive, nodeIndex, req)
 
 	// 4. 调用大模型并流式消费 (支持多步 ReAct 自主探查循环与平滑收敛)
+	var report *model.DiagnosisReport
+	if co.store != nil {
+		report, _ = co.store.GetReport(archive.ID)
+	}
+
+	var currentUser *model.User
+	if co.store != nil && run.Username != "" {
+		currentUser, _ = co.store.GetUserByUsername(run.Username)
+	}
+	if currentUser == nil && run.Username != "" {
+		currentUser = &model.User{Username: run.Username, Role: "admin"}
+	}
+
 	env := &ToolEnvironment{
-		ArchiveID:  archive.ID,
-		ExtractDir: archive.ExtractPath,
-		Store:      co.store,
+		ArchiveID:   archive.ID,
+		ExtractDir:  archive.ExtractPath,
+		Store:       co.store,
+		CurrentUser: currentUser,
+		Report:      report,
+		DiffService: co.GetDiffService(),
 	}
 
 	maxExploreTurns := 3
@@ -411,6 +488,7 @@ func (co *CopilotOrchestrator) executeRunPipeline(
 	conversationLog := req.Message
 	var finalOutput string
 	seq := 0
+	needFinalSummary := false
 
 	for currentTurn < maxExploreTurns {
 		currentTurn++
@@ -500,6 +578,54 @@ func (co *CopilotOrchestrator) executeRunPipeline(
 
 		// 将客观观测回注为 Observation 继续下一轮推理
 		conversationLog += fmt.Sprintf("\n%s\n[Observation: %s]", output, toolRes.RawText)
+
+		if currentTurn >= maxExploreTurns {
+			needFinalSummary = true
+		}
+	}
+
+	// 强制总结阶段 (Final Summary Turn)
+	if needFinalSummary {
+		conversationLog += "\n[System Directive: 自主探查预算已耗尽。请综合上述全部步骤获取的客观 [Observation] 证据，直接给出面向运维工程师的最终排障结论与操作建议，必须以 Final Answer: 开头，切勿再次调用工具。]"
+
+		var summaryResponse strings.Builder
+		asm := AssemblyResult{
+			SystemPrompt: systemPrompt,
+		}
+
+		err := client.StreamChat(ctx, conversationLog, asm, func(chunk string) error {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			default:
+			}
+			summaryResponse.WriteString(chunk)
+			seq++
+			run.Broadcast(model.CopilotSSEEvent{
+				Event: "message.delta",
+				Data: map[string]interface{}{
+					"seq":        seq,
+					"delta_text": chunk,
+				},
+			})
+			return nil
+		})
+
+		if err == nil {
+			finalOutput = summaryResponse.String()
+		} else if ctx.Err() != context.Canceled {
+			if run.TransitionToFinal(model.RunStatusFailed) {
+				run.Broadcast(model.CopilotSSEEvent{
+					Event: "run.failed",
+					Data: map[string]interface{}{
+						"run_id":        run.RunID,
+						"error_code":    "summary_invocation_failed",
+						"error_message": err.Error(),
+					},
+				})
+			}
+			return
+		}
 	}
 
 	// 5. 从大模型回复中提取并校验动作提议（Action Proposal）
@@ -648,8 +774,12 @@ func (co *CopilotOrchestrator) buildSystemPrompt(
 		sb.WriteString(fmt.Sprintf("- 客户端当前所在视图: %s\n", req.ClientContext.ActiveTab))
 	}
 
-	sb.WriteString("\n【动作支持协议规范】\n")
-	sb.WriteString("用户可以通过自然语言要求你调动系统功能。如果你识别出用户希望开启某项功能，请在回复文本末尾追加一个结构化动作块：\n")
+	sb.WriteString("\n")
+	sb.WriteString(co.registry.GeneratePromptCatalog())
+	sb.WriteString("\n")
+
+	sb.WriteString("【页面动作卡片支持协议规范】\n")
+	sb.WriteString("除自主调用工具外，若用户希望打开前端交互页面（如检索视图、单文件分析弹窗、图表、差分比对），请在回复末尾追加结构化动作提议块：\n")
 	sb.WriteString("```action_proposal\n")
 	sb.WriteString("{\n")
 	sb.WriteString("  \"type\": \"open_search\" | \"open_diff\" | \"open_single_file_ai\" | \"open_charts\" | \"open_file_viewer\",\n")

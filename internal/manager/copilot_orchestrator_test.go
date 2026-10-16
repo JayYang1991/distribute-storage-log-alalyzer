@@ -278,3 +278,159 @@ func TestCopilotOrchestrator_SecurityAndActionPolicy(t *testing.T) {
 		t.Errorf("预期 tier_1 direct_execute, 实际为: %+v", viewerProposal)
 	}
 }
+
+// TestCopilotOrchestrator_ReActSummaryConvergence 验证探查预算达到上限时，强制触发最终总结轮
+func TestCopilotOrchestrator_ReActSummaryConvergence(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("", "copilot_summary_test_*")
+	if err != nil {
+		t.Fatalf("failed to create temp dir: %v", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	var requestCount int
+	var receivedSystemDirective bool
+
+	mockLLMServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestCount++
+		var reqBody struct {
+			Messages []struct {
+				Content string `json:"content"`
+			} `json:"messages"`
+			Prompt string `json:"prompt"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&reqBody)
+
+		allText := reqBody.Prompt
+		for _, m := range reqBody.Messages {
+			allText += " " + m.Content
+		}
+
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+
+		if strings.Contains(allText, "自主探查预算已耗尽") {
+			receivedSystemDirective = true
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"Final Answer: 经过自主多步排查，确认由于网络丢包导致 OSD.2 心跳超时。\"}}]}\n\n"))
+			_, _ = w.Write([]byte("data: [DONE]\n\n"))
+			return
+		}
+
+		// 前 3 轮模拟模型调用 read_log_window 工具
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"Thought: 查证日志上下文\\nAction: read_log_window\\nAction Input: {\\\"file_path\\\":\\\"var/log/ceph/ceph-osd.2.log\\\",\\\"start_line\\\":1,\\\"end_line\\\":2}\"}}]}\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer mockLLMServer.Close()
+
+	cfg := config.DefaultConfig()
+	cfg.DataDir = tmpDir
+	cfg.AI = model.AIConfig{
+		Enabled:  true,
+		Provider: "ollama",
+		BaseURL:  mockLLMServer.URL,
+		Model:    "deepseek-r1:70b",
+	}
+
+	st, err := store.NewStore(cfg)
+	if err != nil {
+		t.Fatalf("failed to init store: %v", err)
+	}
+
+	srv := NewServer(cfg, st, http.Dir(tmpDir))
+	testToken := "test-token-summary"
+	srv.sessions.Store(testToken, "admin")
+	_ = st.SaveUser(&model.User{
+		Username: "admin",
+		Role:     model.RoleAdmin,
+		Status:   "active",
+	})
+
+	arcID := "test_arc_summary_01"
+	extractDir := filepath.Join(tmpDir, "extracted", arcID)
+	logDir := filepath.Join(extractDir, "var", "log", "ceph")
+	_ = os.MkdirAll(logDir, 0755)
+	dummyLog := filepath.Join(logDir, "ceph-osd.2.log")
+	_ = os.WriteFile(dummyLog, []byte("L1: heartbeat error\nL2: network timeout\n"), 0644)
+
+	arc := &model.LogArchive{
+		ID:          arcID,
+		Filename:    "summary.tar.gz",
+		Category:    "Ceph",
+		Format:      "tar.gz",
+		Status:      "ready",
+		ExtractPath: extractDir,
+		FileCount:   1,
+		TotalLines:  2,
+		UploadTime:  time.Now(),
+	}
+	_ = st.SaveArchive(arc)
+
+	body, _ := json.Marshal(model.CopilotRunRequest{
+		ArchiveID: arcID,
+		Message:   "详细排查为什么 OSD.2 离线",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/copilot/runs", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+testToken)
+	w := httptest.NewRecorder()
+	srv.handleCopilotRuns(w, req)
+
+	if w.Code != http.StatusCreated {
+		t.Fatalf("创建 Run 预期 201，实际: %d, body: %s", w.Code, w.Body.String())
+	}
+
+	var createdResp map[string]interface{}
+	_ = json.Unmarshal(w.Body.Bytes(), &createdResp)
+	runID := createdResp["run_id"].(string)
+
+	orch := srv.aiSvc.GetOrchestrator()
+	run := orch.GetRun(runID)
+	if run == nil {
+		t.Fatalf("未找到 Run 实体")
+	}
+
+	// 订阅事件流
+	eventChan, _, unsub := run.Subscribe()
+	defer unsub()
+
+	// 轮询等待任务达到终态 (超时 5 秒)
+	deadline := time.Now().Add(5 * time.Second)
+	var finalStatus model.CopilotRunStatus
+	for time.Now().Before(deadline) {
+		finalStatus = run.GetStatus()
+		if finalStatus == model.RunStatusCompleted || finalStatus == model.RunStatusFailed {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	if finalStatus != model.RunStatusCompleted {
+		t.Fatalf("预期任务最终成功收敛至 completed，实际状态为: %s", finalStatus)
+	}
+
+	if !receivedSystemDirective {
+		t.Fatalf("预期模型在第 3 轮工具探查耗尽后收到强制总结系统指令，实际未收到")
+	}
+
+	// 验证收集到了完整的 SSE 事件序列
+	hasEvidence := false
+	hasFinalAnswer := false
+	for len(eventChan) > 0 {
+		ev := <-eventChan
+		if ev.Event == "evidence.added" {
+			hasEvidence = true
+		}
+		if ev.Event == "message.delta" {
+			if m, ok := ev.Data.(map[string]interface{}); ok {
+				if delta, ok := m["delta_text"].(string); ok && strings.Contains(delta, "Final Answer") {
+					hasFinalAnswer = true
+				}
+			}
+		}
+	}
+
+	if !hasEvidence {
+		t.Errorf("预期生成了 evidence.added 客观证据事件")
+	}
+	if !hasFinalAnswer {
+		t.Errorf("预期包含了 Final Answer 最终总结输出")
+	}
+}

@@ -3,11 +3,13 @@ package manager
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -172,7 +174,8 @@ func TestCopilot_RealHTTPAsyncContextSurvives(t *testing.T) {
 		t.Fatalf("后台未找到任务: %s", runID)
 	}
 
-	if run.Status == model.RunStatusCancelled {
+	st := run.GetStatus()
+	if st == model.RunStatusCancelled {
 		t.Fatalf("任务异常被取消，说明 HTTP 上下文泄露至后台任务生命周期")
 	}
 }
@@ -257,35 +260,44 @@ func TestCopilot_IdempotencyAndSessionLock(t *testing.T) {
 		t.Fatalf("预期相同幂等键不同内容返回 409 Conflict，实际得到: %d", resp3.StatusCode)
 	}
 
-	// 4. 不同 Idempotency-Key 对忙碌中的同一 Session 提交 -> 必须被会话排他锁拦截返回 429
-	// 为稳定验证 429，在 orchestrator 中临时锁定一个正在 running 的任务
-	orch := srv.aiSvc.GetOrchestrator()
-	run1 := orch.GetRun(runID1)
-	if run1 != nil {
-		run1.Status = model.RunStatusRunning
-		// 手动重设会话占用以模拟长任务运行中
-		orch.UpdateSessionContext("sess_alice_exclusive", model.CopilotClientContext{})
-	}
-
+	// 4. 并发向同一 Session 提交多个任务 -> 必须严格出现获得锁(201)与排他拦截(429)
 	busyPayload := map[string]interface{}{
 		"archive_id": "arc_alice_log",
 		"message":    "并发提交任务",
-		"session_id": "sess_alice_exclusive",
+		"session_id": "sess_alice_exclusive_concurrent",
 	}
 	busyBytes, _ := json.Marshal(busyPayload)
-	req4, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/copilot/runs", bytes.NewReader(busyBytes))
-	req4.Header.Set("Authorization", "Bearer "+tokenAlice)
-	req4.Header.Set("Idempotency-Key", "new_key_different_002")
-	req4.Header.Set("Content-Type", "application/json")
 
-	resp4, err := client.Do(req4)
-	if err != nil {
-		t.Fatalf("请求4失败: %v", err)
+	var wg sync.WaitGroup
+	statusCodes := make([]int, 6)
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			reqC, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/copilot/runs", bytes.NewReader(busyBytes))
+			reqC.Header.Set("Authorization", "Bearer "+tokenAlice)
+			reqC.Header.Set("Idempotency-Key", fmt.Sprintf("concurrent_key_%d", idx))
+			reqC.Header.Set("Content-Type", "application/json")
+			respC, err := client.Do(reqC)
+			if err == nil {
+				statusCodes[idx] = respC.StatusCode
+				respC.Body.Close()
+			}
+		}(i)
 	}
-	defer resp4.Body.Close()
-	// 如果任务仍在运行，应收到 429；如果已经执行完毕释放了锁，则会返回 201，这两种情况都符合预期
-	if resp4.StatusCode != http.StatusTooManyRequests && resp4.StatusCode != http.StatusCreated {
-		t.Fatalf("预期返回 429 (忙碌) 或 201 (已释放)，实际得到: %d", resp4.StatusCode)
+	wg.Wait()
+
+	has201 := false
+	has429 := false
+	for _, code := range statusCodes {
+		if code == http.StatusCreated {
+			has201 = true
+		} else if code == http.StatusTooManyRequests {
+			has429 = true
+		}
+	}
+	if !has201 || !has429 {
+		t.Fatalf("预期并发竞争同一个 Session 时必须同时出现 201 (成功获得锁) 与 429 (排他锁拦截)，实际得到: %v", statusCodes)
 	}
 }
 

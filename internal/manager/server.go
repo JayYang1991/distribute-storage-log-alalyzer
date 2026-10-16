@@ -107,6 +107,7 @@ func NewServer(cfg *config.Config, s *store.Store, staticFS http.FileSystem) *Se
 	}
 	srv.serverCtx, srv.serverCancel = context.WithCancel(context.Background())
 	if aiService != nil && aiService.GetOrchestrator() != nil {
+		aiService.GetOrchestrator().SetDiffService(&serverDiffAdapter{srv: srv})
 		aiService.GetOrchestrator().RecoverInterruptedRuns()
 	}
 	// 清理已废弃的旧预置规则 (Ceph, HDFS, MinIO 以及原 DistributedSystem 专用规则，仅保留 Generic 通用规则)
@@ -417,3 +418,11 @@ func (s *Server) haStateGuardMiddleware(next http.Handler) http.Handler {
 }
 
 // startSessionCleanup 定时清理过期的登录 Session Token (默认 24h 有效期)
+
+type serverDiffAdapter struct {
+	srv *Server
+}
+
+func (a *serverDiffAdapter) CompareArchiveScopes(ctx context.Context, archiveIDA, archiveIDB string) (*model.DiffReport, error) {
+	return a.srv.CompareArchiveScopesWithOptions(archiveIDA, "", archiveIDB, "", nil)
+}

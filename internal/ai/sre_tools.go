@@ -261,13 +261,24 @@ func SearchArchiveLogs(
 	isRegex bool,
 	maxResults int,
 ) (string, error) {
+	text, _, err := SearchArchiveLogsWithEvidences(ctx, archiveExtractDir, keyword, level, filePath, startTime, endTime, isRegex, maxResults)
+	return text, err
+}
+
+func SearchArchiveLogsWithEvidences(
+	ctx context.Context,
+	archiveExtractDir string,
+	keyword, level, filePath, startTime, endTime string,
+	isRegex bool,
+	maxResults int,
+) (string, []model.CopilotEvidenceItem, error) {
 	if strings.TrimSpace(keyword) == "" && strings.TrimSpace(level) == "" {
-		return "", fmt.Errorf("全包日志检索必须至少指定 keyword 或 level 参数")
+		return "", nil, fmt.Errorf("全包日志检索必须至少指定 keyword 或 level 参数")
 	}
 
 	cleanDir, err := ValidateSafePath(archiveExtractDir, ".")
 	if err != nil {
-		return "", fmt.Errorf("无效的归档解压根目录: %w", err)
+		return "", nil, fmt.Errorf("无效的归档解压根目录: %w", err)
 	}
 
 	if maxResults <= 0 {
@@ -286,7 +297,7 @@ func SearchArchiveLogs(
 			var rErr error
 			reg, rErr = regexp.Compile("(?i)" + keyword)
 			if rErr != nil {
-				return "", fmt.Errorf("无效的正则表达式: %w", rErr)
+				return "", nil, fmt.Errorf("无效的正则表达式: %w", rErr)
 			}
 		}
 	}
@@ -438,25 +449,35 @@ func SearchArchiveLogs(
 	costMS := time.Since(startTimeCount).Milliseconds()
 
 	if totalMatches == 0 {
-		return fmt.Sprintf("=== 全包日志检索 ===\n未检索到符合条件的日志 (关键字: %q, 级别: %s, 路径过滤: %q)", keyword, level, filePath), nil
+		return fmt.Sprintf("=== 全包日志检索 ===\n未检索到符合条件的日志 (关键字: %q, 级别: %s, 路径过滤: %q)", keyword, level, filePath), nil, nil
 	}
 
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("=== 全包日志检索 (命中总数: %d 条, 检索耗时: %dms, 展示前 %d 条) ===\n", totalMatches, costMS, len(hits)))
 
-	for _, hit := range hits {
+	evidences := make([]model.CopilotEvidenceItem, 0, len(hits))
+	for i, hit := range hits {
 		cleanContent := hit.content
 		if len([]rune(cleanContent)) > 200 {
 			cleanContent = string([]rune(cleanContent)[:200]) + "..."
 		}
 		sb.WriteString(fmt.Sprintf("[出处: %s#L%d] [%s] %s: %s\n", hit.filePath, hit.lineNumber, hit.level, hit.timestamp, cleanContent))
+		evidences = append(evidences, model.CopilotEvidenceItem{
+			EvidenceID: fmt.Sprintf("ev_search_%d_%d", time.Now().UnixNano(), i),
+			FilePath:   hit.filePath,
+			LineStart:  hit.lineNumber,
+			LineEnd:    hit.lineNumber,
+			RawText:    []string{hit.content},
+			Timestamp:  hit.timestamp,
+			Confidence: "verified_fact",
+		})
 		if sb.Len() >= 3500 {
 			sb.WriteString("> *[检索结果文本已达到 3500 字符限制，后续条目已自动截断]*\n")
 			break
 		}
 	}
 
-	return strings.TrimSpace(sb.String()), nil
+	return strings.TrimSpace(sb.String()), evidences, nil
 }
 
 // AnalyzeLogClusters 对指定日志文件进行在线 Drain 模式聚类与统计归纳

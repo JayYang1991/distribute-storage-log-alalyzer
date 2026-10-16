@@ -5658,15 +5658,16 @@
 
     if (!action || !action.type) return;
 
-    // 动作幂等去重 (防止重放导致重复执行)
+    // 动作执行状态机 (running | completed | failed，仅阻止 running/completed，允许失败后重试)
     if (action.action_id) {
-      if (!this.copilotWorkbenchState.executedActionIDs) {
-        this.copilotWorkbenchState.executedActionIDs = new Set();
+      if (!this.copilotWorkbenchState.actionExecutionStates) {
+        this.copilotWorkbenchState.actionExecutionStates = new Map();
       }
-      if (this.copilotWorkbenchState.executedActionIDs.has(action.action_id)) {
+      const st = this.copilotWorkbenchState.actionExecutionStates.get(action.action_id);
+      if (st === "running" || st === "completed") {
         return;
       }
-      this.copilotWorkbenchState.executedActionIDs.add(action.action_id);
+      this.copilotWorkbenchState.actionExecutionStates.set(action.action_id, "running");
     }
 
     const params = action.params || {};
@@ -5676,31 +5677,42 @@
     switch (action.type) {
       case "open_search":
         (async () => {
-          const modal = document.getElementById("modal-file-browser");
-          const isModalOpen = modal && modal.classList.contains("active") && modal.style.display !== "none";
-          if (this.currentViewingArchiveID !== aid || !isModalOpen) {
-            await this.viewFiles(aid);
-          }
-          if (typeof this.switchToArchiveSearchTab === "function") {
-            this.switchToArchiveSearchTab();
-          }
-          const q = params.query || {};
-          const kwInput = document.getElementById("search-keyword");
-          const fileInput = document.getElementById("search-filepath");
-          const levelSelect = document.getElementById("search-level");
-          const regexCheck = document.getElementById("search-is-regex");
-          const caseCheck = document.getElementById("search-case-sensitive");
-          const wholeCheck = document.getElementById("search-whole-word");
+          try {
+            const modal = document.getElementById("modal-file-browser");
+            const isModalOpen = modal && modal.classList.contains("active") && modal.style.display !== "none";
+            if (this.currentViewingArchiveID !== aid || !isModalOpen) {
+              await this.viewFiles(aid);
+            }
+            if (typeof this.switchToArchiveSearchTab === "function") {
+              this.switchToArchiveSearchTab();
+            }
+            const q = params.query || {};
+            const kwInput = document.getElementById("search-keyword");
+            const fileInput = document.getElementById("search-filepath");
+            const levelSelect = document.getElementById("search-level");
+            const regexCheck = document.getElementById("search-is-regex");
+            const caseCheck = document.getElementById("search-case-sensitive");
+            const wholeCheck = document.getElementById("search-whole-word");
 
-          if (kwInput) kwInput.value = (q.terms || []).join(" ");
-          if (fileInput) fileInput.value = (params.target_files && params.target_files[0]) || "";
-          if (levelSelect) levelSelect.value = "ALL";
-          if (regexCheck) regexCheck.checked = (q.mode === "regex");
-          if (caseCheck) caseCheck.checked = !!q.case_sensitive;
-          if (wholeCheck) wholeCheck.checked = false;
+            const terms = Array.isArray(q.terms) ? q.terms : (q.keyword ? [q.keyword] : []);
+            if (kwInput) kwInput.value = terms.join(q.operator === "all" ? " " : " ");
+            if (fileInput) fileInput.value = (params.target_files && params.target_files[0]) || "";
+            if (levelSelect) levelSelect.value = params.level || (q.level ? q.level : "ALL");
+            if (regexCheck) regexCheck.checked = (q.mode === "regex");
+            if (caseCheck) caseCheck.checked = !!q.case_sensitive;
+            if (wholeCheck) wholeCheck.checked = false;
 
-          if (typeof this.doSearch === "function") {
-            await this.doSearch(1, false);
+            if (typeof this.doSearch === "function") {
+              await this.doSearch(1, false);
+            }
+            if (action.action_id) {
+              this.copilotWorkbenchState.actionExecutionStates.set(action.action_id, "completed");
+            }
+          } catch (err) {
+            console.error("执行 open_search 动作失败", err);
+            if (action.action_id) {
+              this.copilotWorkbenchState.actionExecutionStates.set(action.action_id, "failed");
+            }
           }
         })();
         break;
