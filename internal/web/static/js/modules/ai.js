@@ -2292,6 +2292,8 @@
       if (modal) {
         modal.classList.add("maximized");
       }
+      this.checkAndApplyDensityMode();
+      this.initDensityResizeObserver();
       this.openModal("modal-single-file-ai");
       return;
     }
@@ -2352,6 +2354,9 @@
     }
 
     this.openModal("modal-single-file-ai");
+    this.checkAndApplyDensityMode();
+    this.initDensityResizeObserver();
+    this.switchSingleAITab(window.innerWidth >= 1800 ? "all" : "report");
     this.loadSingleFileChatHistory(archiveID, filePath);
 
     // 更新界面初始元素
@@ -2386,7 +2391,7 @@
     const eventsCard = document.getElementById("single-ai-events-card");
     const eventsCount = document.getElementById("single-ai-events-count");
     const eventsList = document.getElementById("single-ai-events-list");
-    if (eventsCard) eventsCard.style.display = "none";
+    if (eventsCard) eventsCard.style.display = "";
     if (eventsCount) eventsCount.innerText = "0";
     if (eventsList) eventsList.innerHTML = "";
     const searchInput = document.getElementById("single-ai-events-search");
@@ -2395,6 +2400,17 @@
     if (clearBtn) clearBtn.style.display = "none";
     const filterBadge = document.getElementById("single-ai-events-filter-badge");
     if (filterBadge) filterBadge.style.display = "none";
+
+    const jumpPill = document.getElementById("single-ai-cluster-jump-pill");
+    if (jumpPill) jumpPill.style.display = "none";
+    const bridge = document.getElementById("single-ai-evidence-bridge");
+    if (bridge) bridge.style.display = "none";
+    const tabClusterBadge = document.getElementById("single-ai-tab-cluster-count");
+    if (tabClusterBadge) tabClusterBadge.innerText = "0";
+    const jumpClusterCount = document.getElementById("single-ai-jump-cluster-count");
+    if (jumpClusterCount) jumpClusterCount.innerText = "0";
+    const bridgeClusterCount = document.getElementById("bridge-cluster-count");
+    if (bridgeClusterCount) bridgeClusterCount.innerText = "0";
 
     const saliencyContainer = document.getElementById("single-ai-saliency-container");
     const saliencyCount = document.getElementById("single-ai-saliency-count");
@@ -2612,7 +2628,7 @@
       retryBtn.innerHTML = "⏳ 推演中...";
     }
 
-    if (eventsCard) eventsCard.style.display = "none";
+    if (eventsCard) eventsCard.style.display = "";
     if (eventsCount) eventsCount.innerText = "0";
     if (eventsList) eventsList.innerHTML = "";
     const searchInput = document.getElementById("single-ai-events-search");
@@ -2621,6 +2637,18 @@
     if (clearBtn) clearBtn.style.display = "none";
     const filterBadge = document.getElementById("single-ai-events-filter-badge");
     if (filterBadge) filterBadge.style.display = "none";
+
+    const jumpPill = document.getElementById("single-ai-cluster-jump-pill");
+    if (jumpPill) jumpPill.style.display = "none";
+    const bridge = document.getElementById("single-ai-evidence-bridge");
+    if (bridge) bridge.style.display = "none";
+    const tabClusterBadge = document.getElementById("single-ai-tab-cluster-count");
+    if (tabClusterBadge) tabClusterBadge.innerText = "0";
+    const jumpClusterCount = document.getElementById("single-ai-jump-cluster-count");
+    if (jumpClusterCount) jumpClusterCount.innerText = "0";
+    const bridgeClusterCount = document.getElementById("bridge-cluster-count");
+    if (bridgeClusterCount) bridgeClusterCount.innerText = "0";
+    this.checkAndApplyDensityMode();
 
     const saliencyContainer = document.getElementById("single-ai-saliency-container");
     const saliencyCount = document.getElementById("single-ai-saliency-count");
@@ -2755,6 +2783,19 @@
             } else if (ev.type === "events" && Array.isArray(ev.events)) {
               this.singleFileAIContext.events = ev.events;
               this.renderSingleFileEvents(ev.events);
+              const cCount = ev.events.length;
+              const tabClusterBadge = document.getElementById("single-ai-tab-cluster-count");
+              if (tabClusterBadge) tabClusterBadge.innerText = String(cCount);
+              const jumpCount = document.getElementById("single-ai-jump-cluster-count");
+              if (jumpCount) jumpCount.innerText = String(cCount);
+              const bridgeCount = document.getElementById("bridge-cluster-count");
+              if (bridgeCount) bridgeCount.innerText = String(cCount);
+              if (cCount > 0) {
+                const jumpPill = document.getElementById("single-ai-cluster-jump-pill");
+                if (jumpPill) jumpPill.style.display = "inline-flex";
+                const bridge = document.getElementById("single-ai-evidence-bridge");
+                if (bridge) bridge.style.display = "flex";
+              }
             } else if (ev.type === "llm_start") {
               this.singleFileAIContext.isExternal = !!ev.is_external;
               this.singleFileAIContext.llmInfo = ev;
@@ -2904,6 +2945,20 @@
               if (Array.isArray(eventsList) && (!this.singleFileAIContext.events || this.singleFileAIContext.events.length === 0)) {
                 this.singleFileAIContext.events = eventsList;
                 this.renderSingleFileEvents(eventsList);
+              }
+              const currentEvents = this.singleFileAIContext.events || eventsList || [];
+              const cCount = currentEvents.length;
+              const tabClusterBadge = document.getElementById("single-ai-tab-cluster-count");
+              if (tabClusterBadge) tabClusterBadge.innerText = String(cCount);
+              const jumpCount = document.getElementById("single-ai-jump-cluster-count");
+              if (jumpCount) jumpCount.innerText = String(cCount);
+              const bridgeCount = document.getElementById("bridge-cluster-count");
+              if (bridgeCount) bridgeCount.innerText = String(cCount);
+              if (cCount > 0) {
+                const jumpPill = document.getElementById("single-ai-cluster-jump-pill");
+                if (jumpPill) jumpPill.style.display = "inline-flex";
+                const bridge = document.getElementById("single-ai-evidence-bridge");
+                if (bridge) bridge.style.display = "flex";
               }
               const saliencyList = ev.stats?.saliency_info_events || res.stats?.saliency_info_events;
               if (Array.isArray(saliencyList) && saliencyList.length > 0) {
@@ -3253,11 +3308,29 @@
 
     this.initSingleAIEventsResizer();
 
-    const totalCount = this.singleFileAIContext?.events?.length || 0;
+    const totalCount = this.singleFileAIContext?.events?.length || (events ? events.length : 0);
+
+    // 同步顶部导航栏和证据链徽章数值
+    const tabClusterBadge = document.getElementById("single-ai-tab-cluster-count");
+    if (tabClusterBadge) tabClusterBadge.innerText = String(totalCount);
+    const jumpCount = document.getElementById("single-ai-jump-cluster-count");
+    if (jumpCount) jumpCount.innerText = String(totalCount);
+    const bridgeCount = document.getElementById("bridge-cluster-count");
+    if (bridgeCount) bridgeCount.innerText = String(totalCount);
+
+    const jumpPill = document.getElementById("single-ai-cluster-jump-pill");
+    const bridge = document.getElementById("single-ai-evidence-bridge");
+    if (totalCount > 0) {
+      if (jumpPill) jumpPill.style.display = "inline-flex";
+      if (bridge) bridge.style.display = "flex";
+    } else {
+      if (jumpPill) jumpPill.style.display = "none";
+      if (bridge) bridge.style.display = "none";
+    }
 
     if (!events || events.length === 0) {
       if (isFiltered) {
-        cardEl.style.display = "block";
+        cardEl.style.display = "";
         if (countEl) countEl.innerText = `0 / ${totalCount}`;
         if (filterBadge) filterBadge.style.display = "inline-block";
         listEl.innerHTML = `
@@ -3271,12 +3344,18 @@
         `;
         return;
       }
-      cardEl.style.display = "none";
-      listEl.innerHTML = "";
+      cardEl.style.display = "";
+      if (countEl) countEl.innerText = "0";
+      listEl.innerHTML = `
+        <div style="text-align: center; color: var(--text-dim); padding: 24px 10px; font-size: 12px;">
+          <div style="font-size: 16px; margin-bottom: 6px;">💡</div>
+          本次扫描未检出异常聚类模式（全量常态分布或已白名单过滤消噪）
+        </div>
+      `;
       return;
     }
 
-    cardEl.style.display = "block";
+    cardEl.style.display = "";
     if (countEl) {
       countEl.innerText = isFiltered ? `${events.length} / ${totalCount}` : events.length;
     }
@@ -3471,6 +3550,77 @@
       document.body.style.cursor = "row-resize";
       window.addEventListener("mousemove", onMouseMove);
       window.addEventListener("mouseup", onMouseUp);
+    });
+  },
+
+  switchSingleAITab(tabName) {
+    this.currentSingleAITab = tabName;
+    const grid = document.querySelector("#modal-single-file-ai .single-ai-main-grid");
+    if (grid) {
+      grid.classList.remove("mode-report", "mode-events", "mode-copilot", "mode-all");
+      grid.classList.add(`mode-${tabName}`);
+    }
+    const tabBtns = document.querySelectorAll("#single-ai-view-tabs .single-ai-tab-btn");
+    tabBtns.forEach(btn => {
+      const mode = btn.getAttribute("data-tab-mode");
+      if (mode === tabName) {
+        btn.classList.add("active");
+      } else {
+        btn.classList.remove("active");
+      }
+    });
+    const returnBtn = document.getElementById("btn-return-to-report");
+    if (returnBtn) {
+      returnBtn.style.display = (tabName === "events" && window.innerWidth < 1800) ? "inline-flex" : "none";
+    }
+  },
+
+  scrollToSingleAIEvents() {
+    if (window.innerWidth < 1800) {
+      this.switchSingleAITab("events");
+    }
+    const card = document.getElementById("single-ai-events-card");
+    if (card) {
+      card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      card.classList.remove("highlight-pulse");
+      void card.offsetWidth; // trigger reflow
+      card.classList.add("highlight-pulse");
+      setTimeout(() => card.classList.remove("highlight-pulse"), 2500);
+    }
+  },
+
+  scrollToSingleAIReport() {
+    if (window.innerWidth < 1800) {
+      this.switchSingleAITab("report");
+    }
+    const reportEl = document.getElementById("single-ai-content");
+    if (reportEl) {
+      reportEl.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  },
+
+  checkAndApplyDensityMode() {
+    const modal = document.getElementById("modal-single-file-ai");
+    if (!modal) return;
+    if (window.innerHeight <= 760 || window.innerWidth < 1400) {
+      modal.classList.add("density-compact");
+    } else {
+      modal.classList.remove("density-compact");
+    }
+    if (window.innerWidth >= 1800) {
+      const returnBtn = document.getElementById("btn-return-to-report");
+      if (returnBtn) returnBtn.style.display = "none";
+    }
+  },
+
+  initDensityResizeObserver() {
+    if (this._densityResizeObserverInitialized) return;
+    this._densityResizeObserverInitialized = true;
+    window.addEventListener("resize", () => {
+      const modal = document.getElementById("modal-single-file-ai");
+      if (modal && (modal.classList.contains("active") || modal.classList.contains("open") || modal.style.display === "flex")) {
+        this.checkAndApplyDensityMode();
+      }
     });
   },
 

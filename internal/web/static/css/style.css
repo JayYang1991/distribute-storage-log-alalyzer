@@ -962,11 +962,134 @@ tr:hover td {
   line-height: 1.2;
 }
 
-/* 主体内容网格：大屏双栏对照，小屏自适应堆叠 */
+/* ========================================================
+   单文件 AI 多端响应式三阶形态体系 (Tri-Tier Adaptive Architecture)
+   适配 28寸超宽大屏 (3栏全景) / 22寸桌面 (双栏联动) / 笔记本 (分段Tabs)
+   ======================================================== */
+
+/* 分段视图控制器 (Segmented View Tabs) */
+.single-ai-tab-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px;
+  background: rgba(15, 23, 42, 0.6);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  margin-bottom: 2px;
+  flex-shrink: 0;
+}
+
+.single-ai-tab-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-dim);
+  padding: 4px 11px;
+  border-radius: 4px;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.single-ai-tab-btn:hover {
+  color: var(--text-main);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.single-ai-tab-btn.active {
+  background: rgba(99, 102, 241, 0.2);
+  border-color: rgba(99, 102, 241, 0.45);
+  color: #a5b4fc;
+  font-weight: 600;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+}
+
+.single-ai-tab-badge {
+  background: rgba(99, 102, 241, 0.35);
+  color: #c7d2fe;
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 10px;
+  font-weight: 600;
+}
+
+/* 证据链直达桥梁 (Evidence Navigation Bridge) */
+.single-ai-evidence-bridge {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  background: rgba(99, 102, 241, 0.08);
+  border: 1px solid rgba(99, 102, 241, 0.28);
+  border-radius: var(--radius-sm);
+  padding: 8px 12px;
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: var(--text-main);
+}
+
+/* 高亮呼吸聚焦动画 (Glow Pulse) */
+@keyframes highlight-pulse-anim {
+  0% { box-shadow: 0 0 0 0 rgba(99, 102, 241, 0.7); border-color: #818cf8; }
+  50% { box-shadow: 0 0 22px 6px rgba(99, 102, 241, 0.45); border-color: #6366f1; }
+  100% { box-shadow: 0 0 0 0 rgba(99, 102, 241, 0); }
+}
+
+.highlight-pulse {
+  animation: highlight-pulse-anim 1.8s ease-in-out;
+}
+
+/* 主体内容网格：多形态弹性分室 */
 .single-ai-main-grid {
   display: flex;
   flex-direction: column;
   gap: 12px;
+  flex: 1;
+  min-height: 0;
+}
+
+/* 笔记本与紧凑屏下的 Tab 模式过滤规则 */
+.single-ai-main-grid.mode-report #single-ai-col-report {
+  display: flex !important;
+}
+.single-ai-main-grid.mode-report #single-ai-events-card {
+  display: none !important;
+}
+
+.single-ai-main-grid.mode-events #single-ai-col-report {
+  display: none !important;
+}
+.single-ai-main-grid.mode-events #single-ai-events-card {
+  display: flex !important;
+  width: 100% !important;
+  grid-column: 1 / -1;
+}
+
+.single-ai-main-grid.mode-copilot #single-ai-col-report {
+  display: none !important;
+}
+.single-ai-main-grid.mode-copilot #single-ai-events-card {
+  display: none !important;
+}
+.single-ai-main-grid.mode-copilot #single-ai-col-copilot {
+  display: flex !important;
+  width: 100% !important;
+}
+
+.single-ai-main-grid.mode-all #single-ai-col-report {
+  display: flex !important;
+}
+.single-ai-main-grid.mode-all #single-ai-events-card {
+  display: flex !important;
+  grid-column: 1 / -1;
+}
+.single-ai-main-grid.mode-all #single-ai-col-copilot {
+  display: flex !important;
 }
 
 @media (min-width: 1200px) {
@@ -975,6 +1098,44 @@ tr:hover td {
     grid-template-columns: minmax(0, 1.15fr) minmax(360px, 0.85fr);
     gap: 14px;
     align-items: start;
+  }
+  /* 在宽屏下即使是 report 模式，右栏 Copilot 也常驻并列展示 */
+  .single-ai-main-grid.mode-report #single-ai-col-copilot {
+    display: flex !important;
+  }
+  .single-ai-main-grid.mode-events #single-ai-col-copilot {
+    display: flex !important;
+  }
+}
+
+/* 28寸 (2K/4K ≥ 1800px) 超宽大屏：三栏全景视窗 (3-Column Panoramic View) */
+@media (min-width: 1800px) {
+  .single-ai-main-grid {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1.15fr) minmax(380px, 0.95fr) minmax(340px, 0.9fr) !important;
+    gap: 16px !important;
+    align-items: stretch !important;
+  }
+  /* 28寸下三栏同时并列，无需 Tab 过滤 */
+  .single-ai-main-grid #single-ai-col-report,
+  .single-ai-main-grid #single-ai-events-card,
+  .single-ai-main-grid #single-ai-col-copilot {
+    display: flex !important;
+    grid-column: auto !important;
+  }
+  .single-ai-events-col {
+    margin-top: 0 !important;
+    height: 100% !important;
+    display: flex !important;
+    flex-direction: column !important;
+  }
+  .single-ai-events-col #single-ai-events-list {
+    flex: 1 !important;
+    height: auto !important;
+    max-height: none !important;
+  }
+  .single-ai-tab-header {
+    display: none !important;
   }
 }
 
@@ -1067,35 +1228,39 @@ tr:hover td {
   box-shadow: 0 -3px 10px rgba(0, 0, 0, 0.2);
 }
 
-/* 核心聚类放到最后展示 */
+/* 核心聚类卡片容器 */
 .single-ai-events-card-bottom {
   margin-top: 4px;
 }
 
-/* 笔记本矮屏优化 (< 800px 可视高度 / <= 1366px 视口) */
+/* ========================================================
+   自适应高密模式 (Auto High-Density Sensing: <= 768px 高度)
+   ======================================================== */
+.density-compact .single-ai-modal-header,
 @media (max-height: 800px) {
   .single-ai-modal-header {
-    padding: 8px 14px !important;
+    padding: 6px 14px !important;
   }
   .single-ai-modal-footer {
-    padding: 8px 14px !important;
+    padding: 6px 14px !important;
   }
   .single-ai-toolbar {
-    padding: 5px 8px !important;
+    padding: 4px 8px !important;
     gap: 6px 10px !important;
   }
   .single-ai-kpi-grid {
-    padding: 6px 8px !important;
-    gap: 6px !important;
+    padding: 4px 8px !important;
+    gap: 4px !important;
   }
   .single-ai-kpi-val {
-    font-size: 15px !important;
+    font-size: 14px !important;
   }
   .single-ai-report-box {
     max-height: 380px !important;
+    padding: 10px 12px !important;
   }
   .single-ai-chat-messages-scroll {
-    max-height: 320px !important;
+    max-height: 280px !important;
   }
 }
 
