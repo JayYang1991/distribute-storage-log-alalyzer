@@ -82,6 +82,17 @@ func TestSingleFileChat_WaterfallBudgetAndTurnAtomicity(t *testing.T) {
 		t.Errorf("expected historical turns in prompt, got userCount=%d, aiCount=%d", userCount, aiCount)
 	}
 
+	// 验证接收到的 Prompt 包含防幻觉与排查命令四大铁律
+	if !strings.Contains(receivedPrompt, "【回答规范与排查命令四大铁律】") {
+		t.Errorf("expected Command Defense guidelines in prompt, but not found")
+	}
+	if !strings.Contains(receivedPrompt, "严禁凭空臆造虚构 CLI") {
+		t.Errorf("expected No Imaginary CLI rule in prompt, but not found")
+	}
+	if !strings.Contains(receivedPrompt, "强制使用标准占位符") {
+		t.Errorf("expected Placeholder rule in prompt, but not found")
+	}
+
 	// 验证 Session 中记录了最新这一轮 Turn
 	turns := copilotMgr.GetFileTurns("admin", "arc_waterfall_test", "ceph-osd.0.log")
 	if len(turns) != 1 {

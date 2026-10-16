@@ -86,8 +86,9 @@ func TestConnection(ctx context.Context, cfg model.AIConfig) (*TestResult, error
 		"messages": []map[string]string{
 			{"role": "user", "content": "ping"},
 		},
-		"max_tokens": 1,
-		"stream":     false,
+		"max_tokens":  1,
+		"temperature": cfg.GetEffectiveTemperature(),
+		"stream":      false,
 	}
 
 	bodyData, err := json.Marshal(payload)

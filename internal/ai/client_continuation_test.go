@@ -92,3 +92,94 @@ func TestStreamChat_AutoContinuationOnLength(t *testing.T) {
 		t.Errorf("缺失第 3 章节内容: %s", combined)
 	}
 }
+
+// TestStreamChat_AutoRecoveryOnLoop 测试大模型陷入自回归死循环时自动触发自愈重试与扰动续写
+func TestStreamChat_AutoRecoveryOnLoop(t *testing.T) {
+	var requestCount int32
+	var receivedPayloads []map[string]interface{}
+
+	repeatedPattern := "节点心跳超时未响应，正在尝试重新连接网络套接字，状态机处于等待重试队列中。\n"
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		count := atomic.AddInt32(&requestCount, 1)
+
+		var payload map[string]interface{}
+		_ = json.NewDecoder(r.Body).Decode(&payload)
+		receivedPayloads = append(receivedPayloads, payload)
+
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			t.Fatalf("ResponseWriter does not implement Flusher")
+		}
+
+		if count == 1 {
+			// 第 1 轮：先输出一段正常报告，然后连续复读 repeatedPattern 3 次触发熔断
+			normalPrefix := "#### 1. 【单组件时序状态恶化推演】\n日志在 10:00:00 记录到首个异常。\n"
+			fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":\"%s\"}}]}\n\n", strings.ReplaceAll(normalPrefix, "\n", "\\n"))
+			flusher.Flush()
+
+			for i := 0; i < 3; i++ {
+				fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":\"%s\"}}]}\n\n", strings.ReplaceAll(repeatedPattern, "\n", "\\n"))
+				flusher.Flush()
+			}
+			fmt.Fprintf(w, "data: [DONE]\n\n")
+			flusher.Flush()
+		} else if count == 2 {
+			// 第 2 轮自愈重试：大模型接收到扰动与推进指令，输出后文并正常结束
+			recoveredSuffix := "#### 2. 【根本原因深入剖析 (RCA)】\n网卡驱动由于物理链路抖动导致丢包。\n\n#### 3. 【对分布式集群系统的波及风险评估】\n对等节点触发备份路由，业务无中断。"
+			fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":\"%s\"},\"finish_reason\":\"stop\"}]}\n\n", strings.ReplaceAll(recoveredSuffix, "\n", "\\n"))
+			flusher.Flush()
+			fmt.Fprintf(w, "data: [DONE]\n\n")
+			flusher.Flush()
+		}
+	}))
+	defer ts.Close()
+
+	client := NewClient(model.AIConfig{
+		Provider:   "openai",
+		BaseURL:    ts.URL,
+		Model:      "deepseek-r1:70b",
+		MaxTokens:  4096,
+		TimeoutSec: 10,
+	})
+
+	var fullStreamOutput strings.Builder
+	err := client.StreamChat(context.Background(), "请分析单文件异常", AssemblyResult{}, func(chunk string) error {
+		fullStreamOutput.WriteString(chunk)
+		return nil
+	})
+
+	if err != nil {
+		t.Fatalf("StreamChat 执行失败: %v", err)
+	}
+
+	// 1. 验证发起了 2 次请求 (第 1 次检测到 loop，第 2 次触发自愈重试)
+	if atomic.LoadInt32(&requestCount) != 2 {
+		t.Fatalf("预期发起 2 次请求 (自愈重试)，实际发起次数: %d", requestCount)
+	}
+
+	// 2. 验证第 2 次请求的 Temperature 提升至 0.65，存在惩罚提升至 0.6
+	if len(receivedPayloads) >= 2 {
+		temp, _ := receivedPayloads[1]["temperature"].(float64)
+		if temp < 0.6 {
+			t.Errorf("预期第 2 轮重试温度提升至 >= 0.6, 实际: %v", temp)
+		}
+		pres, _ := receivedPayloads[1]["presence_penalty"].(float64)
+		if pres < 0.5 {
+			t.Errorf("预期第 2 轮重试 presence_penalty 提升至 >= 0.5, 实际: %v", pres)
+		}
+	}
+
+	// 3. 验证最终交付的流式输出中包含自愈感知提示和完整的第 2、第 3 章节
+	combined := fullStreamOutput.String()
+	if !strings.Contains(combined, "系统自愈感知") {
+		t.Errorf("缺失系统自愈感知提示: %s", combined)
+	}
+	if !strings.Contains(combined, "#### 2. 【根本原因深入剖析 (RCA)】") {
+		t.Errorf("缺失第 2 章节自愈内容: %s", combined)
+	}
+	if !strings.Contains(combined, "#### 3. 【对分布式集群系统的波及风险评估】") {
+		t.Errorf("缺失第 3 章节自愈内容: %s", combined)
+	}
+}

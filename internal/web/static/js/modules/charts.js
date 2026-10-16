@@ -222,8 +222,10 @@
             <div>
               <span style="font-size: 10px; color: var(--text-dim); display: block; margin-bottom: 2px;">时延基准量级:</span>
               <select class="form-control form-control-sm pump-latency-unit" style="font-size: 11px; padding: 2px 4px;">
-                <option value="ms" ${(!m.latency_unit || m.latency_unit === 'ms') ? 'selected' : ''}>毫秒 (ms, 原始值)</option>
-                <option value="us" ${(m.latency_unit === 'us') ? 'selected' : ''}>微秒 (us → ms)</option>
+                <option value="us" ${(m.latency_unit === 'us') ? 'selected' : ''}>微秒 (us → 自动换算为 ms)</option>
+                <option value="ms" ${(!m.latency_unit || m.latency_unit === 'ms') ? 'selected' : ''}>毫秒 (ms, 保持原值)</option>
+                <option value="us_raw" ${(m.latency_unit === 'us_raw') ? 'selected' : ''}>微秒 (us, 不换算原值)</option>
+                <option value="s" ${(m.latency_unit === 's') ? 'selected' : ''}>秒 (s → 换算为 ms)</option>
               </select>
             </div>
           </div>
@@ -1505,17 +1507,21 @@ print(json.dumps(result))
     const data = this.activeChartData;
     if (!data) return;
 
-    // 提取当前图表中所有可用的基础点位 (去重并按字母排序)
-    const seriesList = (this.activeChartState && this.activeChartState.fullPumpData && this.activeChartState.fullPumpData.series) ?
-      this.activeChartState.fullPumpData.series :
-      (data.series || []);
-
-    const pointSet = new Set();
-    seriesList.forEach(s => {
-      const pt = s.target || s.Target || (s.name ? s.name.replace(/\s*\([^)]*\)$/, "") : "");
-      if (pt) pointSet.add(pt);
-    });
-    this._pumpAdjustAvailablePoints = Array.from(pointSet).sort();
+    // 提取当前图表中所有可用的基础点位 (优先从后端直出的全量点位名录 available_points 读取，避免依赖 50MB 巨型时序载荷)
+    const availablePoints = (data.available_points && data.available_points.length > 0)
+      ? data.available_points.slice().sort()
+      : (() => {
+          const seriesList = (this.activeChartState && this.activeChartState.fullPumpData && this.activeChartState.fullPumpData.series) ?
+            this.activeChartState.fullPumpData.series :
+            (data.series || []);
+          const pointSet = new Set();
+          seriesList.forEach(s => {
+            const pt = s.target || s.Target || (s.name ? s.name.replace(/\s*\([^)]*\)$/, "") : "");
+            if (pt) pointSet.add(pt);
+          });
+          return Array.from(pointSet).sort();
+        })();
+    this._pumpAdjustAvailablePoints = availablePoints;
 
     const fileName = data.matched_file || "pump.log";
     document.getElementById("pump-adjust-file-name").innerText = `(${fileName})`;
@@ -1702,7 +1708,7 @@ print(json.dumps(result))
     const pickerBtn = row.querySelector(".pump-adj-point-picker-btn");
     const pickerArrow = row.querySelector(".pump-adj-picker-arrow");
 
-    // 渲染已选点位药丸标签
+    // 渲染已选点位药丸标签 (针对 600+ 点位做上限折叠保护)
     const renderPills = () => {
       pillsWrap.innerHTML = "";
       if (selectedPointsSet.size === 0) {
@@ -1713,7 +1719,17 @@ print(json.dumps(result))
       pillsWrap.style.display = "flex";
       badge.innerText = selectedPointsSet.size;
 
-      selectedPointsSet.forEach(pt => {
+      const maxPills = 40;
+      let count = 0;
+      for (const pt of selectedPointsSet) {
+        if (count >= maxPills) {
+          const morePill = document.createElement("span");
+          morePill.style.cssText = "font-size: 11px; color: var(--text-dim); padding: 1px 6px;";
+          morePill.innerText = `+${selectedPointsSet.size - maxPills} 个更多已选点位...`;
+          pillsWrap.appendChild(morePill);
+          break;
+        }
+        count++;
         const pill = document.createElement("span");
         pill.className = "pump-point-pill";
         pill.style.cssText = "display: inline-flex; align-items: center; gap: 3px; font-size: 11px; font-family: monospace; background: rgba(56, 189, 248, 0.15); border: 1px solid rgba(56, 189, 248, 0.35); color: #38bdf8; border-radius: 4px; padding: 1px 6px;";
@@ -1727,13 +1743,15 @@ print(json.dumps(result))
           syncFromSelectedPoints();
         };
         pillsWrap.appendChild(pill);
-      });
+      }
     };
 
     // 从 selectedPointsSet 同步至 Regex 与 UI
     const syncFromSelectedPoints = () => {
       if (selectedPointsSet.size === 0) {
         patternInput.value = "";
+      } else if (availablePoints.length > 0 && selectedPointsSet.size === availablePoints.length) {
+        patternInput.value = ".*";
       } else {
         const pts = Array.from(selectedPointsSet);
         if (pts.length === 1) {
@@ -1746,8 +1764,9 @@ print(json.dumps(result))
       updatePointListItems();
     };
 
-    // 过滤与渲染点位列表
+    // 过滤与分批渐进式渲染点位列表 (支持 600+ 点位流畅浏览与滚动懒加载)
     let currentFilteredPoints = availablePoints;
+    let pointDisplayLimit = 120;
     const renderPointList = () => {
       const kw = searchInput.value.trim().toLowerCase();
       searchClear.style.display = kw ? "block" : "none";
@@ -1757,7 +1776,8 @@ print(json.dumps(result))
         currentFilteredPoints = availablePoints.filter(p => p.toLowerCase().includes(kw));
       }
 
-      statsSpan.innerText = `显示 ${currentFilteredPoints.length} / ${availablePoints.length} 个点位，已选 ${selectedPointsSet.size} 个`;
+      const displayedCount = Math.min(currentFilteredPoints.length, pointDisplayLimit);
+      statsSpan.innerText = `显示 ${displayedCount} / ${currentFilteredPoints.length} 个点位 (总库 ${availablePoints.length})，已选 ${selectedPointsSet.size} 个`;
 
       pointListContainer.innerHTML = "";
       if (currentFilteredPoints.length === 0) {
@@ -1765,7 +1785,8 @@ print(json.dumps(result))
         return;
       }
 
-      currentFilteredPoints.forEach(pt => {
+      const toRender = currentFilteredPoints.slice(0, pointDisplayLimit);
+      toRender.forEach(pt => {
         const isChecked = selectedPointsSet.has(pt);
         const item = document.createElement("label");
         item.className = `pump-point-item ${isChecked ? 'selected' : ''}`;
@@ -1792,6 +1813,43 @@ print(json.dumps(result))
 
         pointListContainer.appendChild(item);
       });
+
+      if (currentFilteredPoints.length > pointDisplayLimit) {
+        const loadMoreBtn = document.createElement("div");
+        loadMoreBtn.className = "pump-point-load-more";
+        loadMoreBtn.style.gridColumn = "1 / -1";
+        loadMoreBtn.style.textAlign = "center";
+        loadMoreBtn.style.padding = "6px";
+        loadMoreBtn.style.cursor = "pointer";
+        loadMoreBtn.style.color = "#38bdf8";
+        loadMoreBtn.style.fontSize = "11px";
+        loadMoreBtn.style.background = "rgba(56, 189, 248, 0.08)";
+        loadMoreBtn.style.border = "1px dashed rgba(56, 189, 248, 0.3)";
+        loadMoreBtn.style.borderRadius = "4px";
+        loadMoreBtn.style.margin = "4px 0";
+        loadMoreBtn.innerText = `⬇️ 点击展开更多点位 (已显 ${displayedCount} / 共 ${currentFilteredPoints.length})`;
+        loadMoreBtn.onclick = (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          pointDisplayLimit += 150;
+          const prevScroll = pointListContainer.scrollTop;
+          renderPointList();
+          pointListContainer.scrollTop = prevScroll;
+        };
+        pointListContainer.appendChild(loadMoreBtn);
+      }
+    };
+
+    // 滚动到底部自动流式加载更多
+    pointListContainer.onscroll = () => {
+      if (pointListContainer.scrollTop + pointListContainer.clientHeight >= pointListContainer.scrollHeight - 25) {
+        if (pointDisplayLimit < currentFilteredPoints.length) {
+          pointDisplayLimit += 150;
+          const prevScroll = pointListContainer.scrollTop;
+          renderPointList();
+          pointListContainer.scrollTop = prevScroll;
+        }
+      }
     };
 
     // 局部更新列表复选状态 (无需全量重刷 DOM)
@@ -1803,7 +1861,8 @@ print(json.dumps(result))
         const cb = item.querySelector(".pump-point-item-cb");
         if (cb) cb.checked = isChecked;
       });
-      statsSpan.innerText = `显示 ${currentFilteredPoints.length} / ${availablePoints.length} 个点位，已选 ${selectedPointsSet.size} 个`;
+      const displayedCount = Math.min(currentFilteredPoints.length, pointDisplayLimit);
+      statsSpan.innerText = `显示 ${displayedCount} / ${currentFilteredPoints.length} 个点位 (总库 ${availablePoints.length})，已选 ${selectedPointsSet.size} 个`;
     };
 
     // 控制下拉面板展示/隐藏
@@ -1813,6 +1872,7 @@ print(json.dumps(result))
       dropdownPanel.style.display = shouldOpen ? "block" : "none";
       pickerArrow.innerText = shouldOpen ? "▴" : "▾";
       if (shouldOpen) {
+        pointDisplayLimit = 120;
         renderPointList();
         setTimeout(() => searchInput.focus(), 60);
       }
@@ -1843,11 +1903,13 @@ print(json.dumps(result))
 
     // 搜索输入过滤
     searchInput.addEventListener("input", () => {
+      pointDisplayLimit = 120;
       renderPointList();
     });
 
     searchClear.onclick = () => {
       searchInput.value = "";
+      pointDisplayLimit = 120;
       renderPointList();
       searchInput.focus();
     };
@@ -2591,11 +2653,14 @@ print(json.dumps(result))
           const gName = g.name || g.Name || g.key;
           const gKey = `${gName}_${state.startTime}_${state.endTime}`;
           const cleanGName = this.cleanGroupEmoji(gName);
-          const gSeries = data.series.filter(s => {
-            const sg = (s.group || s.Group || "").trim();
-            const cleanSg = this.cleanGroupEmoji(sg);
-            return sg === gName || cleanSg === cleanGName || sg === cleanGName;
-          });
+          const isAllGroup = cleanGName.includes("全部") || cleanGName.toLowerCase() === "all";
+          const gSeries = isAllGroup
+            ? data.series.filter(s => !(s.group || "").includes("过滤"))
+            : data.series.filter(s => {
+                const sg = (s.group || s.Group || "").trim();
+                const cleanSg = this.cleanGroupEmoji(sg);
+                return sg === gName || cleanSg === cleanGName || sg === cleanGName;
+              });
           const gAnomalies = (data.anomalies || []).filter(a => {
             return gSeries.some(s => s.name === a.metric || s.metric === a.metric);
           });
@@ -2658,11 +2723,14 @@ print(json.dumps(result))
                   const gName = g.name || g.Name || g.key;
                   const gKey = `${gName}_${state.startTime}_${state.endTime}`;
                   const cleanGName = this.cleanGroupEmoji(gName);
-                  const gSeries = allData.series.filter(s => {
-                    const sg = (s.group || s.Group || "").trim();
-                    const cleanSg = this.cleanGroupEmoji(sg);
-                    return sg === gName || cleanSg === cleanGName || sg === cleanGName;
-                  });
+                  const isAllGroup = cleanGName.includes("全部") || cleanGName.toLowerCase() === "all";
+                  const gSeries = isAllGroup
+                    ? allData.series.filter(s => !(s.group || "").includes("过滤"))
+                    : allData.series.filter(s => {
+                        const sg = (s.group || s.Group || "").trim();
+                        const cleanSg = this.cleanGroupEmoji(sg);
+                        return sg === gName || cleanSg === cleanGName || sg === cleanGName;
+                      });
                   const gAnomalies = (allData.anomalies || []).filter(a => {
                     return gSeries.some(s => s.name === a.metric || s.metric === a.metric);
                   });
@@ -3296,9 +3364,10 @@ print(json.dumps(result))
     this.renderSeriesDropdownOptions();
   },
 
-  renderSeriesDropdownOptions() {
+  renderSeriesDropdownOptions(preserveScroll = false) {
     const listEl = document.getElementById("chart-series-options-list");
     if (!listEl) return;
+    const prevScrollTop = listEl.scrollTop;
     listEl.innerHTML = "";
 
     const groupSeries = this.getGroupAllSeries();
@@ -3396,12 +3465,12 @@ print(json.dumps(result))
           this._tempMultiChecked.add(s.name);
           ["avg", "max", "min", "sum", "req", "fail"].forEach(m => this._tempMultiChecked.add(`${s.name} (${m})`));
         });
-        this.renderSeriesDropdownOptions();
+        this.renderSeriesDropdownOptions(true);
       };
       toolbar.querySelector("#btn-multi-clear-all").onclick = (e) => {
         e.stopPropagation();
         this._tempMultiChecked.clear();
-        this.renderSeriesDropdownOptions();
+        this.renderSeriesDropdownOptions(true);
       };
       toolbar.querySelector("#btn-multi-confirm").onclick = (e) => {
         e.stopPropagation();
@@ -3457,7 +3526,7 @@ print(json.dumps(result))
               });
             });
 
-            this.renderSeriesDropdownOptions();
+            this.renderSeriesDropdownOptions(true);
           };
         });
       }
@@ -3470,8 +3539,9 @@ print(json.dumps(result))
         return;
       }
 
-      const maxDisplay = 100;
-      const toRender = multiItems.slice(0, maxDisplay);
+      const totalCount = multiItems.length;
+      const displayLimit = this._seriesDropdownLimit || 120;
+      const toRender = multiItems.slice(0, displayLimit);
 
       const metrics = ["avg", "max", "min", "sum", "req", "fail"];
 
@@ -3498,7 +3568,7 @@ print(json.dumps(result))
             this._tempMultiChecked.add(s.name);
             metrics.forEach(m => this._tempMultiChecked.add(`${s.name} (${m})`));
           }
-          this.renderSeriesDropdownOptions();
+          this.renderSeriesDropdownOptions(true);
         };
 
         let pillsHtml = "";
@@ -3558,7 +3628,7 @@ print(json.dumps(result))
               } else {
                 this._tempMultiChecked.add(key);
               }
-              this.renderSeriesDropdownOptions();
+              this.renderSeriesDropdownOptions(true);
             };
           });
         }
@@ -3566,15 +3636,31 @@ print(json.dumps(result))
         listEl.appendChild(item);
       });
 
-      if (multiItems.length > maxDisplay) {
-        const moreHint = document.createElement("div");
-        moreHint.className = "chart-select-option-empty";
-        moreHint.style.borderTop = "1px dashed var(--border-color, #e2e8f0)";
-        moreHint.style.fontSize = "11px";
-        moreHint.style.color = "var(--text-dim, #94a3b8)";
-        moreHint.style.padding = "6px 10px";
-        moreHint.innerText = `已展示前 ${maxDisplay} 项（共 ${multiItems.length} 项），输入关键词可快速搜索定位其余项`;
-        listEl.appendChild(moreHint);
+      if (totalCount > displayLimit) {
+        const moreBtn = document.createElement("div");
+        moreBtn.className = "chart-select-option-more";
+        moreBtn.style.cssText = "text-align: center; cursor: pointer; padding: 7px 12px; color: #38bdf8; font-size: 11px; font-weight: 500; background: rgba(56, 189, 248, 0.08); border-top: 1px dashed rgba(56, 189, 248, 0.3);";
+        moreBtn.innerText = `⬇️ 点击展开更多点位 (已显 ${toRender.length} / 共 ${totalCount})`;
+        moreBtn.onclick = (e) => {
+          e.stopPropagation();
+          this._seriesDropdownLimit = (this._seriesDropdownLimit || 120) + 150;
+          this.renderSeriesDropdownOptions(true);
+        };
+        listEl.appendChild(moreBtn);
+      }
+
+      listEl.onscroll = () => {
+        if (listEl.scrollTop + listEl.clientHeight >= listEl.scrollHeight - 30) {
+          const curLimit = this._seriesDropdownLimit || 120;
+          if (curLimit < totalCount) {
+            this._seriesDropdownLimit = curLimit + 150;
+            this.renderSeriesDropdownOptions(true);
+          }
+        }
+      };
+
+      if (preserveScroll) {
+        listEl.scrollTop = prevScrollTop;
       }
       return;
     }
@@ -3616,9 +3702,9 @@ print(json.dumps(result))
       return;
     }
 
-    // 限制单次 DOM 渲染数量（前 80 项）
-    const maxDisplay = 80;
-    const toRender = singleItems.slice(0, maxDisplay);
+    const totalCount = singleItems.length;
+    const displayLimit = this._seriesDropdownLimit || 100;
+    const toRender = singleItems.slice(0, displayLimit);
 
     toRender.forEach(s => {
       const item = document.createElement("div");
@@ -3637,15 +3723,31 @@ print(json.dumps(result))
       listEl.appendChild(item);
     });
 
-    if (singleItems.length > maxDisplay) {
-      const moreHint = document.createElement("div");
-      moreHint.className = "chart-select-option-empty";
-      moreHint.style.borderTop = "1px dashed var(--border-color, #e2e8f0)";
-      moreHint.style.fontSize = "11px";
-      moreHint.style.color = "var(--text-dim, #94a3b8)";
-      moreHint.style.padding = "6px 10px";
-      moreHint.innerText = `已展示前 ${maxDisplay} 项（共 ${singleItems.length} 项），输入关键词可快速搜索定位其余项`;
-      listEl.appendChild(moreHint);
+    if (totalCount > displayLimit) {
+      const moreBtn = document.createElement("div");
+      moreBtn.className = "chart-select-option-more";
+      moreBtn.style.cssText = "text-align: center; cursor: pointer; padding: 7px 12px; color: #38bdf8; font-size: 11px; font-weight: 500; background: rgba(56, 189, 248, 0.08); border-top: 1px dashed rgba(56, 189, 248, 0.3);";
+      moreBtn.innerText = `⬇️ 点击展开更多项 (已显 ${toRender.length} / 共 ${totalCount})`;
+      moreBtn.onclick = (e) => {
+        e.stopPropagation();
+        this._seriesDropdownLimit = (this._seriesDropdownLimit || 100) + 150;
+        this.renderSeriesDropdownOptions(true);
+      };
+      listEl.appendChild(moreBtn);
+    }
+
+    listEl.onscroll = () => {
+      if (listEl.scrollTop + listEl.clientHeight >= listEl.scrollHeight - 30) {
+        const curLimit = this._seriesDropdownLimit || 100;
+        if (curLimit < totalCount) {
+          this._seriesDropdownLimit = curLimit + 150;
+          this.renderSeriesDropdownOptions(true);
+        }
+      }
+    };
+
+    if (preserveScroll) {
+      listEl.scrollTop = prevScrollTop;
     }
   },
 
@@ -3694,6 +3796,7 @@ print(json.dumps(result))
       const searchInput = document.getElementById("chart-series-search-input");
       if (searchInput) {
         searchInput.value = "";
+        this._seriesDropdownLimit = 120;
         this.renderSeriesDropdownOptions();
         setTimeout(() => searchInput.focus(), 50);
       }
@@ -3712,6 +3815,7 @@ print(json.dumps(result))
   },
 
   onSeriesSearchInput(e) {
+    this._seriesDropdownLimit = 120;
     this.renderSeriesDropdownOptions();
   },
 
@@ -3806,12 +3910,169 @@ print(json.dumps(result))
     this.drawChart();
   },
 
+  prepareSeriesDimensions(seriesList, data) {
+    if (!seriesList || seriesList.length === 0) return { avgDeltaSec: 1 };
+    data = data || this.activeChartData;
+    if (!data) return { avgDeltaSec: 1 };
+
+    const isPumpChart = (data.matched_file && data.matched_file.includes("pump")) ||
+                        (this.activeChartState.ruleID && this.activeChartState.ruleID.includes("pump")) ||
+                        (data.groups && data.groups.some(g => g.is_user_defined));
+
+    const ruleId = (data && data.script_rule_id) || this.activeChartState.ruleID;
+    const rule = (this.chartScripts || []).find(r => r.id === ruleId);
+    let matchedMapping = null;
+    if (rule && rule.cluster_mappings && rule.cluster_mappings.length > 0) {
+      const fileName = (data && data.matched_file) || "";
+      matchedMapping = rule.cluster_mappings.find(m => m.file_pattern && new RegExp(m.file_pattern, "i").test(fileName)) ||
+                       rule.cluster_mappings.find(m => !m.file_pattern) || null;
+    }
+
+    const latPatStr = matchedMapping?.latency_point_pattern || "";
+    const bwPatStr = matchedMapping?.bandwidth_point_pattern || "";
+    const qpsPatStr = matchedMapping?.qps_point_pattern || "";
+    const latUnit = matchedMapping?.latency_unit || "ms";
+
+    // 计算采样时间差 Δt (秒)，用于累加值折算为每秒速率
+    let avgDeltaSec = 1;
+    const xPoints = data.x_axis ? data.x_axis.data : null;
+    if (xPoints && xPoints.length >= 2) {
+      const t0 = new Date(xPoints[0]).getTime() || 0;
+      const t1 = new Date(xPoints[1]).getTime() || 0;
+      if (t1 > t0) {
+        avgDeltaSec = Math.max(0.1, (t1 - t0) / 1000);
+      }
+    }
+
+    let maxBwRate = 0;
+    seriesList.forEach(s => {
+      const target = s.target || s.Target || s.name || "";
+      const metric = (s.metric || s.Metric || "").toLowerCase();
+      s._dim = "generic";
+      s._displayUnit = (s.unit && s.unit !== "val") ? s.unit : "";
+      s._axisTitle = s._displayUnit ? `数值 (${s._displayUnit})` : "数值";
+      s._rateDivisor = 1;
+      s._isBwRate = false;
+      s._isQpsRate = false;
+      s._isLatency = false;
+      s._multiplier = 1.0;
+
+      if (isPumpChart) {
+        if (metric === "avg" || metric === "max" || metric === "min") {
+          s._dim = "latency";
+          s._isLatency = true;
+          if (latUnit === "us") {
+            s._multiplier = 0.001;
+            s._displayUnit = "ms";
+            s._axisTitle = "时延 (ms)";
+            s.unit = "ms";
+          } else if (latUnit === "us_raw") {
+            s._multiplier = 1.0;
+            s._displayUnit = "us";
+            s._axisTitle = "时延 (us)";
+            s.unit = "us";
+          } else if (latUnit === "s") {
+            s._multiplier = 1000.0;
+            s._displayUnit = "ms";
+            s._axisTitle = "时延 (ms)";
+            s.unit = "ms";
+          } else {
+            // 默认为 ms
+            s._multiplier = 1.0;
+            s._displayUnit = "ms";
+            s._axisTitle = "时延 (ms)";
+            s.unit = "ms";
+          }
+        } else if (metric === "req") {
+          s._dim = "qps";
+          s._isQpsRate = true;
+          s._displayUnit = "ops";
+          s._axisTitle = "请求量 (ops)";
+        } else if (metric === "fail") {
+          s._dim = "fail";
+          s._displayUnit = "次";
+          s._axisTitle = "失败数 (次)";
+        } else if (metric === "sum") {
+          s._dim = "sum";
+          s._displayUnit = "总值";
+          s._axisTitle = "累计量";
+        }
+      } else if (latPatStr && new RegExp(latPatStr, "i").test(target)) {
+        if (!metric || metric === "avg" || metric === "max" || metric === "min" || metric === "val") {
+          s._dim = "latency";
+          s._isLatency = true;
+          if (latUnit === "us") {
+            s._multiplier = 0.001;
+            s._displayUnit = "ms";
+            s._axisTitle = "时延 (ms)";
+            s.unit = "ms";
+          } else if (latUnit === "us_raw") {
+            s._multiplier = 1.0;
+            s._displayUnit = "us";
+            s._axisTitle = "时延 (us)";
+            s.unit = "us";
+          } else if (latUnit === "s") {
+            s._multiplier = 1000.0;
+            s._displayUnit = "ms";
+            s._axisTitle = "时延 (ms)";
+            s.unit = "ms";
+          } else {
+            s._multiplier = 1.0;
+            s._displayUnit = "ms";
+            s._axisTitle = "时延 (ms)";
+            s.unit = "ms";
+          }
+        }
+      } else if (bwPatStr && new RegExp(bwPatStr, "i").test(target) && metric === "sum") {
+        s._dim = "bandwidth";
+        s._isBwRate = true;
+        const arr = s.Data || s.data || [];
+        arr.forEach(v => {
+          if (typeof v === "number") {
+            const r = v / avgDeltaSec;
+            if (r > maxBwRate) maxBwRate = r;
+          }
+        });
+      } else if (qpsPatStr && new RegExp(qpsPatStr, "i").test(target) && metric === "req") {
+        s._dim = "qps";
+        s._isQpsRate = true;
+        s._displayUnit = "ops/s";
+        s._axisTitle = "请求数 (ops/s)";
+      }
+    });
+
+    // 为带宽指标选择统一阶梯单位 (B/s, KB/s, MB/s, GB/s)
+    let bwUnit = "B/s";
+    let bwDivisor = 1;
+    if (maxBwRate >= 1024 * 1024 * 1024) {
+      bwUnit = "GB/s";
+      bwDivisor = 1024 * 1024 * 1024;
+    } else if (maxBwRate >= 1024 * 1024) {
+      bwUnit = "MB/s";
+      bwDivisor = 1024 * 1024;
+    } else if (maxBwRate >= 1024) {
+      bwUnit = "KB/s";
+      bwDivisor = 1024;
+    }
+
+    seriesList.forEach(s => {
+      if (s._isBwRate) {
+        s._displayUnit = bwUnit;
+        s._axisTitle = `带宽 (${bwUnit})`;
+        s._rateDivisor = bwDivisor;
+      }
+    });
+
+    return { avgDeltaSec, bwUnit, bwDivisor };
+  },
+
   renderChartLegends() {
     const container = document.getElementById("chart-legend-container");
     if (!container) return;
     container.innerHTML = "";
     const visibleSeries = this.getVisibleSeries();
     if (!visibleSeries || visibleSeries.length === 0) return;
+    this.prepareSeriesDimensions(visibleSeries);
     this.resolveVisibleSeriesColors(visibleSeries);
 
     const hasHidden = this.activeChartState.hiddenSeries && this.activeChartState.hiddenSeries.size > 0;
@@ -3864,7 +4125,8 @@ print(json.dumps(result))
         ? `<span class="legend-dot" style="border: 1.5px solid ${color}; background: transparent;"></span>`
         : `<span class="legend-dot" style="background: ${color}; box-shadow: 0 0 4px ${color}88;"></span>`;
 
-      const unitHtml = (s.unit && s.unit.trim()) ? `<span class="legend-unit">(${this.escape(s.unit)})</span>` : "";
+      const dispUnit = s._displayUnit || (s.unit && s.unit !== "val" ? s.unit : "");
+      const unitHtml = (dispUnit && dispUnit.trim()) ? `<span class="legend-unit">(${this.escape(dispUnit)})</span>` : "";
 
       item.innerHTML = `
         ${dotHtml}
@@ -5010,8 +5272,10 @@ print(json.dumps(result))
       if (this.isSeriesHidden(s.name)) return;
       const rawVal = s.Data ? s.Data[idx] : (s.data ? s.data[idx] : null);
       if (rawVal !== null && rawVal !== undefined) {
-        const dispVal = (s._displayValues && s._displayValues[idx] !== undefined) ? s._displayValues[idx] : rawVal;
-        const dispUnit = s._displayUnit || s.unit || "";
+        const dispVal = (s._displayValues && s._displayValues[idx] !== undefined) 
+          ? s._displayValues[idx] 
+          : (s._multiplier && s._multiplier !== 1.0 ? rawVal * s._multiplier : rawVal);
+        const dispUnit = s._displayUnit || (s.unit && s.unit !== "val" ? s.unit : "");
         items.push({
           name: s.name,
           rawVal: rawVal,
@@ -5977,115 +6241,9 @@ print(json.dumps(result))
       return;
     }
 
-    // 提取当前规则与服务聚类映射中的物理量纲配置
-    const ruleId = (this.activeChartData && this.activeChartData.script_rule_id) || this.activeChartState.ruleID;
-    const rule = (this.chartScripts || []).find(r => r.id === ruleId);
-    let matchedMapping = null;
-    if (rule && rule.cluster_mappings && rule.cluster_mappings.length > 0) {
-      const fileName = (this.activeChartData && this.activeChartData.matched_file) || "";
-      matchedMapping = rule.cluster_mappings.find(m => m.file_pattern && new RegExp(m.file_pattern, "i").test(fileName)) ||
-                       rule.cluster_mappings.find(m => !m.file_pattern) || null;
-    }
-
-    const latPatStr = matchedMapping?.latency_point_pattern || "";
-    const bwPatStr = matchedMapping?.bandwidth_point_pattern || "";
-    const qpsPatStr = matchedMapping?.qps_point_pattern || "";
-    const latUnit = matchedMapping?.latency_unit || "ms";
-
-    // 计算采样时间差 Δt (秒)，用于累加值折算为每秒速率
-    let avgDeltaSec = 1;
-    const xPoints = data.x_axis.data;
-    if (xPoints && xPoints.length >= 2) {
-      const t0 = new Date(xPoints[0]).getTime() || 0;
-      const t1 = new Date(xPoints[1]).getTime() || 0;
-      if (t1 > t0) {
-        avgDeltaSec = Math.max(0.1, (t1 - t0) / 1000);
-      }
-    }
-
-    // 确定每个系列的物理量纲与数值变换 (零预置：未配置正则严格保留原始值)
+    // 提取当前规则与服务聚类映射中的物理量纲配置并计算物理量纲与数值变换
     const isNorm = !!this.activeChartState.isNormalized;
-    let maxBwRate = 0;
-    visibleSeries.forEach(s => {
-      const target = s.target || s.Target || s.name || "";
-      const metric = (s.metric || s.Metric || "").toLowerCase();
-      s._dim = "generic";
-      s._displayUnit = s.unit || "val";
-      s._axisTitle = s.unit ? `数值 (${s.unit})` : "数值";
-      s._rateDivisor = 1;
-      s._isBwRate = false;
-      s._isQpsRate = false;
-      s._isLatency = false;
-      s._multiplier = 1.0;
-
-      if (isPumpChart) {
-        if (metric === "avg" || metric === "max" || metric === "min") {
-          s._dim = "latency";
-          s._isLatency = true;
-          s._displayUnit = latUnit || "ms";
-          s._axisTitle = `时延 (${s._displayUnit})`;
-          s._multiplier = (latUnit === "us") ? 0.001 : 1.0;
-        } else if (metric === "req") {
-          s._dim = "qps";
-          s._isQpsRate = true;
-          s._displayUnit = "ops";
-          s._axisTitle = "请求量 (ops)";
-        } else if (metric === "fail") {
-          s._dim = "fail";
-          s._displayUnit = "次";
-          s._axisTitle = "失败数 (次)";
-        } else if (metric === "sum") {
-          s._dim = "sum";
-          s._displayUnit = "总值";
-          s._axisTitle = "累计量";
-        }
-      } else if (latPatStr && new RegExp(latPatStr, "i").test(target)) {
-        if (!metric || metric === "avg" || metric === "max" || metric === "min" || metric === "val") {
-          s._dim = "latency";
-          s._isLatency = true;
-          s._displayUnit = "ms";
-          s._axisTitle = "时延 (ms)";
-          s._multiplier = (latUnit === "us") ? 0.001 : 1.0;
-        }
-      } else if (bwPatStr && new RegExp(bwPatStr, "i").test(target) && metric === "sum") {
-        s._dim = "bandwidth";
-        s._isBwRate = true;
-        const arr = s.Data || s.data || [];
-        arr.forEach(v => {
-          if (typeof v === "number") {
-            const r = v / avgDeltaSec;
-            if (r > maxBwRate) maxBwRate = r;
-          }
-        });
-      } else if (qpsPatStr && new RegExp(qpsPatStr, "i").test(target) && metric === "req") {
-        s._dim = "qps";
-        s._isQpsRate = true;
-        s._displayUnit = "ops/s";
-        s._axisTitle = "请求数 (ops/s)";
-      }
-    });
-
-    // 为带宽指标选择统一阶梯单位 (B/s, KB/s, MB/s, GB/s)
-    let bwUnit = "B/s";
-    let bwDivisor = 1;
-    if (maxBwRate >= 1024 * 1024 * 1024) {
-      bwUnit = "GB/s";
-      bwDivisor = 1024 * 1024 * 1024;
-    } else if (maxBwRate >= 1024 * 1024) {
-      bwUnit = "MB/s";
-      bwDivisor = 1024 * 1024;
-    } else if (maxBwRate >= 1024) {
-      bwUnit = "KB/s";
-      bwDivisor = 1024;
-    }
-
-    visibleSeries.forEach(s => {
-      if (s._isBwRate) {
-        s._displayUnit = bwUnit;
-        s._axisTitle = `带宽 (${bwUnit})`;
-        s._rateDivisor = bwDivisor;
-      }
-    });
+    const { avgDeltaSec } = this.prepareSeriesDimensions(visibleSeries, data);
 
     // 计算 displayValues
     visibleSeries.forEach(s => {

@@ -1053,10 +1053,10 @@ const app = {
       const headers = rawLines[0].slice(1, -1).split("|").map(h => h.trim());
       const bodyRows = rawLines.slice(2);
 
-      let tableHtml = '<div style="overflow-x:auto; margin:12px 0;"><table style="width:100%; border-collapse:collapse; font-size:12px; background:rgba(0,0,0,0.25); border:1px solid rgba(255,255,255,0.1); border-radius:4px;">';
+      let tableHtml = '<div style="overflow-x:auto; max-width:100%; margin:12px 0;"><table style="width:100%; table-layout:auto; border-collapse:collapse; font-size:12px; background:rgba(0,0,0,0.25); border:1px solid rgba(255,255,255,0.1); border-radius:4px; word-break:break-word;">';
       tableHtml += '<thead><tr style="background:rgba(56,189,248,0.12); border-bottom:1px solid rgba(56,189,248,0.3);">';
       headers.forEach(h => {
-        tableHtml += `<th style="padding:6px 10px; text-align:left; color:#38bdf8; font-weight:600; white-space:nowrap;">${this.escape(h)}</th>`;
+        tableHtml += `<th style="padding:6px 10px; text-align:left; color:#38bdf8; font-weight:600; white-space:normal; min-width:72px; word-break:break-word;">${this.escape(h)}</th>`;
       });
       tableHtml += '</tr></thead><tbody>';
 

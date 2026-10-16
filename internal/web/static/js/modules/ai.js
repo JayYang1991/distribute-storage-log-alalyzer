@@ -595,6 +595,333 @@
   },
 
   _currentAIScope: "user",
+  _aiConfigData: null,
+  _editingModelId: null,
+
+  getTemperatureRecommendation(t) {
+    const val = parseFloat(t);
+    if (isNaN(val)) return "0.35 (推荐: SRE故障分析)";
+    if (val <= 0.15) return "严谨确定 / 代码生成";
+    if (val <= 0.45) return "推荐: SRE故障根因分析";
+    if (val <= 0.75) return "通用平衡推演";
+    return "高发散 / 创意探索";
+  },
+
+  updateAITemperatureDisplay(val) {
+    const num = parseFloat(val);
+    const safeVal = isNaN(num) ? 0.35 : Math.max(0.0, Math.min(2.0, num));
+    const fixedStr = safeVal.toFixed(2);
+
+    const slider = document.getElementById("ai-cfg-temperature");
+    const numInput = document.getElementById("ai-cfg-temperature-num");
+    const badge = document.getElementById("ai-cfg-temp-badge");
+
+    if (slider && parseFloat(slider.value) !== safeVal) {
+      slider.value = fixedStr;
+    }
+    if (numInput && parseFloat(numInput.value) !== safeVal) {
+      numInput.value = fixedStr;
+    }
+    if (badge) {
+      badge.textContent = `${fixedStr} (${this.getTemperatureRecommendation(safeVal)})`;
+    }
+  },
+
+  onAITemperatureSliderChange(val) {
+    this.updateAITemperatureDisplay(val);
+  },
+
+  onAITemperatureNumChange(val) {
+    this.updateAITemperatureDisplay(val);
+  },
+
+  renderAIModelProfilesList() {
+    const container = document.getElementById("ai-models-list-container");
+    if (!container) return;
+
+    const data = this._aiConfigData;
+    const models = (data && data.models && data.models.length > 0) ? data.models : [];
+    const activeId = data ? data.active_model_id : "";
+
+    if (models.length === 0) {
+      container.innerHTML = `
+        <div style="text-align: center; color: var(--text-dim); padding: 16px; font-size: 12px; border: 1px dashed rgba(255, 255, 255, 0.15); border-radius: var(--radius-sm);">
+          ${data && !data.is_custom ? '🏢 当前正继承系统全局默认模型。点击右上角【➕ 添加新模型】或在下方表单中配置您个人的专属模型。' : '暂无保存的模型配置，请填写下方表单保存新模型。'}
+        </div>
+      `;
+      return;
+    }
+
+    container.innerHTML = models.map((m, idx) => {
+      const isActive = (m.id === activeId) || (!activeId && idx === 0);
+      const isEditing = (m.id === this._editingModelId);
+      const tempVal = (m.temperature != null) ? parseFloat(m.temperature).toFixed(2) : "0.35";
+
+      let cardBorder = "rgba(255, 255, 255, 0.08)";
+      let cardBg = "rgba(15, 23, 42, 0.4)";
+      if (isActive) {
+        cardBorder = "rgba(16, 185, 129, 0.5)";
+        cardBg = "rgba(16, 185, 129, 0.08)";
+      } else if (isEditing) {
+        cardBorder = "rgba(56, 189, 248, 0.4)";
+        cardBg = "rgba(56, 189, 248, 0.06)";
+      }
+
+      return `
+        <div class="ai-model-card" style="display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; border: 1px solid ${cardBorder}; background: ${cardBg}; border-radius: var(--radius-sm); transition: all 0.2s;">
+          <div style="display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; cursor: pointer;" onclick="app.editAIModelProfile('${this.escape(m.id)}')">
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+              <strong style="color: var(--text-primary); font-size: 13px;">${this.escape(m.name || m.model || '未命名模型')}</strong>
+              ${isActive ? `<span class="badge" style="background: rgba(16, 185, 129, 0.2); color: #10b981; border: 1px solid #10b981; font-size: 10px; padding: 1px 6px;">✓ 当前生效</span>` : ''}
+              ${isEditing ? `<span class="badge" style="background: rgba(56, 189, 248, 0.2); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.4); font-size: 10px; padding: 1px 6px;">编辑中</span>` : ''}
+            </div>
+            <div style="display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--text-dim); flex-wrap: wrap;">
+              <span class="badge" style="background: rgba(99, 102, 241, 0.15); color: #a5b4fc; font-size: 10px;">${this.escape(m.provider || 'openai')}</span>
+              <span style="font-family: monospace; color: var(--text-secondary);">${this.escape(m.model || '-')}</span>
+              <span>🌡️ ${tempVal}</span>
+              ${m.base_url ? `<span style="font-size: 10px; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${this.escape(m.base_url)}">${this.escape(m.base_url)}</span>` : ''}
+            </div>
+          </div>
+          <div style="display: flex; align-items: center; gap: 6px; margin-left: 10px; flex-shrink: 0;">
+            ${!isActive ? `
+              <button type="button" class="btn btn-xs" style="background: rgba(16, 185, 129, 0.15); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.4); padding: 2px 8px;" onclick="app.switchActiveModel('${this.escape(m.id)}')" title="将此模型设为全站 AI 功能的唯一生效模型">
+                设为生效
+              </button>
+            ` : ''}
+            <button type="button" class="btn btn-secondary btn-xs" style="padding: 2px 6px;" onclick="app.editAIModelProfile('${this.escape(m.id)}')" title="编辑此模型参数">
+              ✏️ 编辑
+            </button>
+            ${!isActive && models.length > 1 ? `
+              <button type="button" class="btn btn-danger btn-xs" style="padding: 2px 6px;" onclick="app.deleteAIModelProfile('${this.escape(m.id)}')" title="删除此模型配置">
+                🗑️
+              </button>
+            ` : ''}
+          </div>
+        </div>
+      `;
+    }).join("");
+  },
+
+  editAIModelProfile(modelId) {
+    this._editingModelId = modelId;
+    const data = this._aiConfigData;
+    if (!data || !data.models) return;
+    const m = data.models.find(x => x.id === modelId);
+    if (!m) return;
+
+    const nameInput = document.getElementById("ai-cfg-profile-name");
+    const provSel = document.getElementById("ai-cfg-provider");
+    const urlInput = document.getElementById("ai-cfg-baseurl");
+    const modelInput = document.getElementById("ai-cfg-model");
+    const keyInput = document.getElementById("ai-cfg-apikey");
+    const timeoutInput = document.getElementById("ai-cfg-timeout");
+    const maxTokensInput = document.getElementById("ai-cfg-maxtokens");
+    const formTitle = document.getElementById("ai-model-form-title");
+    const editingBadge = document.getElementById("ai-model-form-editing-badge");
+
+    if (nameInput) nameInput.value = m.name || m.model || "";
+    if (provSel) provSel.value = m.provider || "ollama";
+    if (urlInput) {
+      urlInput.value = m.base_url || "";
+      urlInput.setAttribute("required", "required");
+    }
+    if (modelInput) {
+      modelInput.value = m.model || "";
+      modelInput.setAttribute("required", "required");
+    }
+    if (keyInput) keyInput.value = m.api_key || "";
+    if (timeoutInput) timeoutInput.value = m.timeout_sec || 600;
+    if (maxTokensInput) maxTokensInput.value = m.max_tokens || 8192;
+
+    const tempVal = (m.temperature != null) ? m.temperature : (data.temperature != null ? data.temperature : 0.35);
+    this.updateAITemperatureDisplay(tempVal);
+
+    if (formTitle) formTitle.textContent = `📝 编辑模型: ${m.name || m.model}`;
+    if (editingBadge) {
+      editingBadge.style.display = "inline-block";
+      editingBadge.textContent = (m.id === data.active_model_id) ? "当前生效模型" : "备选模型";
+    }
+
+    this.onAIProviderChange();
+    this.renderAIModelProfilesList();
+  },
+
+  addNewAIModelProfile() {
+    this._editingModelId = "new";
+    const data = this._aiConfigData;
+    const nextIdx = (data && data.models ? data.models.length : 0) + 1;
+
+    const nameInput = document.getElementById("ai-cfg-profile-name");
+    const provSel = document.getElementById("ai-cfg-provider");
+    const urlInput = document.getElementById("ai-cfg-baseurl");
+    const modelInput = document.getElementById("ai-cfg-model");
+    const keyInput = document.getElementById("ai-cfg-apikey");
+    const timeoutInput = document.getElementById("ai-cfg-timeout");
+    const maxTokensInput = document.getElementById("ai-cfg-maxtokens");
+    const formTitle = document.getElementById("ai-model-form-title");
+    const editingBadge = document.getElementById("ai-model-form-editing-badge");
+
+    if (nameInput) nameInput.value = `推理模型 ${nextIdx}`;
+    if (provSel) provSel.value = "ollama";
+    if (urlInput) {
+      urlInput.value = "http://127.0.0.1:11434/v1";
+      urlInput.setAttribute("required", "required");
+    }
+    if (modelInput) {
+      modelInput.value = "deepseek-r1:70b";
+      modelInput.setAttribute("required", "required");
+    }
+    if (keyInput) keyInput.value = "";
+    if (timeoutInput) timeoutInput.value = 600;
+    if (maxTokensInput) maxTokensInput.value = 8192;
+
+    this.updateAITemperatureDisplay(0.35);
+
+    if (formTitle) formTitle.textContent = "➕ 添加新模型配置";
+    if (editingBadge) {
+      editingBadge.style.display = "inline-block";
+      editingBadge.textContent = "新增未保存";
+    }
+
+    this.onAIProviderChange();
+    this.renderAIModelProfilesList();
+
+    if (nameInput) nameInput.focus();
+  },
+
+  async switchActiveModel(modelId) {
+    if (!modelId) return;
+    const isAdmin = this.currentUser && this.currentUser.role === "admin";
+    const isSystemScope = this._currentAIScope === "system" && isAdmin;
+
+    try {
+      const res = await this.api("/api/ai/config/switch", "POST", {
+        model_id: modelId,
+        scope: isSystemScope ? "system" : "user"
+      });
+      if (!res.ok) throw new Error(await res.text());
+      const resData = await res.json();
+
+      if (this._aiConfigData) {
+        this._aiConfigData.active_model_id = resData.active_model_id || modelId;
+        this._aiConfigData.model = resData.model;
+        this._aiConfigData.provider = resData.provider;
+        this._aiConfigData.temperature = resData.temperature;
+      }
+
+      this.renderAIModelProfilesList();
+      this.updateAllModelSwitchers();
+
+      if (this._editingModelId === modelId || this._editingModelId === this._aiConfigData.active_model_id) {
+        this.editAIModelProfile(modelId);
+      }
+
+      if (this.toastSuccess) {
+        this.toastSuccess(`已切换生效模型为: ${resData.model || modelId}`);
+      } else {
+        alert(`✔ ${resData.message || "生效模型切换成功"}`);
+      }
+    } catch (e) {
+      alert("切换生效模型失败: " + e.message);
+    }
+  },
+
+  async deleteAIModelProfile(modelId) {
+    const data = this._aiConfigData;
+    if (!data || !data.models) return;
+
+    if (modelId === data.active_model_id) {
+      alert("该模型当前处于生效状态，请先将其他模型设为生效后再删除。");
+      return;
+    }
+
+    const target = data.models.find(x => x.id === modelId);
+    const targetName = target ? (target.name || target.model) : modelId;
+
+    const ok = await this.confirmModal({
+      title: "删除模型配置",
+      message: `确定要删除模型配置【${targetName}】吗？`,
+      type: "warning",
+      confirmText: "确认删除",
+      cancelText: "取消"
+    });
+    if (!ok) return;
+
+    data.models = data.models.filter(x => x.id !== modelId);
+    if (this._editingModelId === modelId) {
+      this._editingModelId = data.active_model_id;
+    }
+
+    // 保存更新后的配置
+    await this._persistAIConfig();
+  },
+
+  async _persistAIConfig() {
+    const data = this._aiConfigData;
+    if (!data) return;
+
+    const isAdmin = this.currentUser && this.currentUser.role === "admin";
+    const isSystemScope = this._currentAIScope === "system" && isAdmin;
+    const postURL = isSystemScope ? "/api/ai/config?scope=system" : "/api/ai/config";
+
+    const res = await this.api(postURL, "POST", data);
+    if (!res.ok) throw new Error(await res.text());
+    const resData = await res.json();
+    this.renderAIModelProfilesList();
+    this.updateAllModelSwitchers();
+    return resData;
+  },
+
+  updateAllModelSwitchers() {
+    const data = this._aiConfigData;
+    if (!data) return;
+
+    const activeProfile = (data.models && data.models.length > 0)
+      ? (data.models.find(x => x.id === data.active_model_id) || data.models[0])
+      : null;
+
+    const modelName = activeProfile ? (activeProfile.model || activeProfile.name) : (data.model || "未配置");
+    const providerName = activeProfile ? (activeProfile.provider || "ollama") : (data.provider || "ollama");
+
+    // 更新单文件 AI 推理模型 badge
+    const singleBadge = document.getElementById("single-ai-model-badge");
+    if (singleBadge) {
+      singleBadge.innerText = `${modelName} (${providerName})`;
+    }
+
+    // 更新工作流 AI 推理模型 badge
+    const wfBadge = document.getElementById("wf-ai-model-badge");
+    if (wfBadge) {
+      wfBadge.innerText = `${modelName} (${providerName})`;
+    }
+
+    // 更新单文件 AI 快捷切换下拉框
+    const singleSelect = document.getElementById("single-ai-model-select");
+    if (singleSelect) {
+      if (data.models && data.models.length > 0) {
+        singleSelect.style.display = "inline-block";
+        singleSelect.innerHTML = data.models.map(m => `
+          <option value="${this.escape(m.id)}" ${m.id === data.active_model_id ? 'selected' : ''}>
+            ${this.escape(m.name || m.model)} (${m.id === data.active_model_id ? '✓ 生效中' : m.model})
+          </option>
+        `).join("");
+      } else {
+        singleSelect.style.display = "none";
+      }
+    }
+  },
+
+  async refreshEffectiveAIModel() {
+    try {
+      const res = await this.api("/api/ai/config");
+      if (res.ok) {
+        this._aiConfigData = await res.json();
+        this.updateAllModelSwitchers();
+      }
+    } catch (e) {
+      console.warn("加载生效模型配置失败", e);
+    }
+  },
 
   async openAIConfigModal() {
     try {
@@ -621,19 +948,10 @@
       const res = await this.api(url);
       if (!res.ok) throw new Error(await res.text());
       const cfg = await res.json();
+      this._aiConfigData = cfg;
 
       document.getElementById("ai-cfg-enabled").checked = cfg.enabled !== false;
-      document.getElementById("ai-cfg-provider").value = (cfg.provider && cfg.provider !== "mock") ? cfg.provider : "ollama";
-      document.getElementById("ai-cfg-timeout").value = cfg.timeout_sec || 600;
-      const maxTokensEl = document.getElementById("ai-cfg-maxtokens");
-      if (maxTokensEl) {
-        maxTokensEl.value = cfg.max_tokens || 8192;
-      }
       document.getElementById("ai-cfg-auto-critical").checked = !!cfg.auto_analyze_critical;
-
-      const urlInput = document.getElementById("ai-cfg-baseurl");
-      const modelInput = document.getElementById("ai-cfg-model");
-      const keyInput = document.getElementById("ai-cfg-apikey");
 
       // 更新隔离归属徽标与重置按钮状态
       const badge = document.getElementById("ai-cfg-badge");
@@ -651,15 +969,6 @@
         desc.textContent = "此处配置将作为未单独配置专属模型的全站用户默认基准。";
         if (resetBtn) resetBtn.style.display = "none";
         if (saveBtn) saveBtn.textContent = "💾 保存系统全局配置";
-
-        urlInput.value = cfg.base_url || "http://127.0.0.1:11434/v1";
-        modelInput.value = cfg.model || "deepseek-r1:70b";
-        keyInput.value = cfg.api_key || "";
-        urlInput.placeholder = "例如: http://127.0.0.1:11434/v1 或 https://api.deepseek.com/v1";
-        modelInput.placeholder = "例如: deepseek-r1:70b 或 qwen2.5:72b 或 deepseek-chat";
-        keyInput.placeholder = "sk-... (私有 Ollama 可留空)";
-        urlInput.setAttribute("required", "required");
-        modelInput.setAttribute("required", "required");
       } else if (cfg.is_custom) {
         badge.textContent = "🟢 个人专属隔离配置";
         badge.style.background = "rgba(16, 185, 129, 0.2)";
@@ -668,15 +977,6 @@
         desc.textContent = "此配置仅您个人生效，与其它用户完全隔离。";
         if (resetBtn) resetBtn.style.display = "inline-block";
         if (saveBtn) saveBtn.textContent = "💾 保存个人专属配置";
-
-        urlInput.value = cfg.base_url || "";
-        modelInput.value = cfg.model || "";
-        keyInput.value = cfg.api_key || "";
-        urlInput.placeholder = "例如: http://127.0.0.1:11434/v1 或 https://api.deepseek.com/v1";
-        modelInput.placeholder = "例如: deepseek-r1:70b 或 qwen2.5:72b 或 deepseek-chat";
-        keyInput.placeholder = "sk-... (私有 Ollama 可留空)";
-        urlInput.setAttribute("required", "required");
-        modelInput.setAttribute("required", "required");
       } else {
         badge.textContent = "🏢 继承系统全局默认配置 (已安全脱敏保护)";
         badge.style.background = "rgba(59, 130, 246, 0.2)";
@@ -685,18 +985,52 @@
         desc.textContent = "当前未设置专属配置，正继承系统全局默认模型。系统内网地址与凭据已隐蔽保护。如需自定义，请直接输入或点击快捷填入模板。";
         if (resetBtn) resetBtn.style.display = "none";
         if (saveBtn) saveBtn.textContent = "💾 保存为个人专属配置";
-
-        // 强安全脱敏：继承状态下清空真实值，显示清晰的示例 placeholder
-        urlInput.value = "";
-        modelInput.value = "";
-        keyInput.value = "";
-        urlInput.placeholder = "当前正在继承系统团队默认配置 (如需自定义请输入，例如: http://127.0.0.1:11434/v1)";
-        modelInput.placeholder = "当前正在继承系统团队默认模型 (如需自定义请输入，例如: deepseek-r1:70b)";
-        keyInput.placeholder = "当前正在继承系统团队默认凭据 (如需自定义请输入您的 API Key)";
-        // 允许在继承模式下不强制输入以避免阻断弹窗关闭
-        urlInput.removeAttribute("required");
-        modelInput.removeAttribute("required");
       }
+
+      // 渲染多模型配置列表
+      this.renderAIModelProfilesList();
+
+      // 定位当前编辑的模型 (优先 active_model_id，若无则第 1 个模型)
+      let activeProfile = null;
+      if (cfg.models && cfg.models.length > 0) {
+        activeProfile = cfg.models.find(x => x.id === cfg.active_model_id) || cfg.models[0];
+      }
+
+      if (activeProfile) {
+        this.editAIModelProfile(activeProfile.id);
+      } else {
+        // 无模型时回填根配置
+        const nameInput = document.getElementById("ai-cfg-profile-name");
+        const provSel = document.getElementById("ai-cfg-provider");
+        const urlInput = document.getElementById("ai-cfg-baseurl");
+        const modelInput = document.getElementById("ai-cfg-model");
+        const keyInput = document.getElementById("ai-cfg-apikey");
+        const timeoutInput = document.getElementById("ai-cfg-timeout");
+        const maxTokensInput = document.getElementById("ai-cfg-maxtokens");
+
+        if (nameInput) nameInput.value = cfg.is_custom ? (cfg.model || "默认模型") : "";
+        if (provSel) provSel.value = cfg.provider || "ollama";
+        if (urlInput) {
+          urlInput.value = cfg.base_url || "";
+          urlInput.placeholder = cfg.is_custom ? "例如: http://127.0.0.1:11434/v1" : "当前正在继承系统团队默认配置 (如需自定义请输入)";
+          if (cfg.is_custom) urlInput.setAttribute("required", "required");
+          else urlInput.removeAttribute("required");
+        }
+        if (modelInput) {
+          modelInput.value = cfg.model || "";
+          modelInput.placeholder = cfg.is_custom ? "例如: deepseek-r1:70b" : "当前正在继承系统团队默认模型 (如需自定义请输入)";
+          if (cfg.is_custom) modelInput.setAttribute("required", "required");
+          else modelInput.removeAttribute("required");
+        }
+        if (keyInput) keyInput.value = cfg.api_key || "";
+        if (timeoutInput) timeoutInput.value = cfg.timeout_sec || 600;
+        if (maxTokensInput) maxTokensInput.value = cfg.max_tokens || 8192;
+
+        this.updateAITemperatureDisplay(cfg.temperature != null ? cfg.temperature : 0.35);
+        this.onAIProviderChange();
+      }
+
+      this.updateAllModelSwitchers();
 
       const testResultEl = document.getElementById("ai-cfg-test-result");
       if (testResultEl) {
@@ -704,7 +1038,6 @@
         testResultEl.innerHTML = "";
       }
 
-      this.onAIProviderChange();
       this.openModal("modal-ai-config");
     } catch (e) {
       alert("获取 AI 配置失败: " + e.message);
@@ -716,6 +1049,7 @@
     const urlInput = document.getElementById("ai-cfg-baseurl");
     const modelInput = document.getElementById("ai-cfg-model");
     const keyInput = document.getElementById("ai-cfg-apikey");
+    const nameInput = document.getElementById("ai-cfg-profile-name");
 
     // 隐藏上一次测试结果
     const testResultEl = document.getElementById("ai-cfg-test-result");
@@ -725,11 +1059,14 @@
     }
 
     if (type === "ollama") {
+      if (nameInput) nameInput.value = "本地 Ollama 私有化";
       if (provSel) provSel.value = "ollama";
       if (urlInput) urlInput.value = "http://127.0.0.1:11434/v1";
       if (modelInput) modelInput.value = "deepseek-r1:70b";
       if (keyInput) keyInput.placeholder = "本地私有 Ollama 无需填写 Token";
+      this.updateAITemperatureDisplay(0.30);
     } else if (type === "deepseek") {
+      if (nameInput) nameInput.value = "DeepSeek 官方推理";
       if (provSel) provSel.value = "openai";
       if (urlInput) urlInput.value = "https://api.deepseek.com/v1";
       if (modelInput) modelInput.value = "deepseek-chat";
@@ -737,7 +1074,9 @@
         keyInput.placeholder = "请输入 DeepSeek API Key (sk-...)";
         keyInput.focus();
       }
+      this.updateAITemperatureDisplay(0.35);
     } else if (type === "qwen") {
+      if (nameInput) nameInput.value = "阿里通义千问 (百炼)";
       if (provSel) provSel.value = "openai";
       if (urlInput) urlInput.value = "https://dashscope.aliyuncs.com/compatible-mode/v1";
       if (modelInput) modelInput.value = "qwen-plus";
@@ -745,11 +1084,14 @@
         keyInput.placeholder = "请输入阿里云 DashScope API Key (sk-...)";
         keyInput.focus();
       }
+      this.updateAITemperatureDisplay(0.35);
     } else if (type === "vllm") {
+      if (nameInput) nameInput.value = "内网 vLLM 高吞吐集群";
       if (provSel) provSel.value = "vllm";
       if (urlInput) urlInput.value = "http://127.0.0.1:8000/v1";
       if (modelInput) modelInput.value = "Qwen/Qwen2.5-72B-Instruct";
       if (keyInput) keyInput.placeholder = "若私有集群启用 Bearer Token 请填入，否则留空";
+      this.updateAITemperatureDisplay(0.25);
     }
 
     this.onAIProviderChange();
@@ -798,6 +1140,7 @@
     const model = document.getElementById("ai-cfg-model").value.trim();
     const apiKey = document.getElementById("ai-cfg-apikey").value.trim();
     const timeoutSec = parseInt(document.getElementById("ai-cfg-timeout").value, 10) || 600;
+    const tempNum = parseFloat(document.getElementById("ai-cfg-temperature-num").value) || 0.35;
 
     const testBtn = document.getElementById("btn-ai-cfg-test");
     const testIcon = document.getElementById("btn-ai-cfg-test-icon");
@@ -840,6 +1183,7 @@
         base_url: baseURL,
         model,
         api_key: apiKey,
+        temperature: tempNum,
         timeout_sec: timeoutSec,
         max_tokens: maxTokens
       });
@@ -912,12 +1256,14 @@
 
   async saveAIConfig() {
     const enabled = document.getElementById("ai-cfg-enabled").checked;
+    const profileName = (document.getElementById("ai-cfg-profile-name").value || "").trim();
     const provider = document.getElementById("ai-cfg-provider").value;
     const baseURL = document.getElementById("ai-cfg-baseurl").value.trim();
     const model = document.getElementById("ai-cfg-model").value.trim();
     const apiKey = document.getElementById("ai-cfg-apikey").value.trim();
     const timeoutSec = parseInt(document.getElementById("ai-cfg-timeout").value, 10) || 600;
     const autoCrit = document.getElementById("ai-cfg-auto-critical").checked;
+    const tempNum = parseFloat(document.getElementById("ai-cfg-temperature-num").value) || 0.35;
 
     const maxTokensEl = document.getElementById("ai-cfg-maxtokens");
     const maxTokens = maxTokensEl ? (parseInt(maxTokensEl.value, 10) || 8192) : 8192;
@@ -943,21 +1289,82 @@
       return;
     }
 
+    // 维护多模型配置列表
+    let models = (this._aiConfigData && this._aiConfigData.models) ? [...this._aiConfigData.models] : [];
+    let activeId = this._aiConfigData ? this._aiConfigData.active_model_id : "";
+
+    const editingId = this._editingModelId;
+    let targetProfile = null;
+
+    if (editingId && editingId !== "new") {
+      targetProfile = models.find(x => x.id === editingId);
+    }
+
+    if (!targetProfile) {
+      const newId = "m-" + Date.now().toString(36) + Math.random().toString(36).substring(2, 6);
+      targetProfile = {
+        id: newId,
+        name: profileName || model,
+        provider: provider,
+        base_url: baseURL,
+        model: model,
+        api_key: apiKey,
+        temperature: tempNum,
+        timeout_sec: timeoutSec,
+        max_tokens: maxTokens,
+      };
+      models.push(targetProfile);
+      // 若当前没有激活的生效模型，或者这是唯一一个模型，则默认激活它
+      if (!activeId || models.length === 1) {
+        activeId = targetProfile.id;
+      }
+    } else {
+      targetProfile.name = profileName || model;
+      targetProfile.provider = provider;
+      targetProfile.base_url = baseURL;
+      targetProfile.model = model;
+      if (apiKey) targetProfile.api_key = apiKey;
+      targetProfile.temperature = tempNum;
+      targetProfile.timeout_sec = timeoutSec;
+      targetProfile.max_tokens = maxTokens;
+    }
+
+    if (!activeId && models.length > 0) {
+      activeId = models[0].id;
+    }
+
+    // 查找激活的 profile 以同步主字段
+    const activeProfile = models.find(x => x.id === activeId) || models[0];
+
+    const postPayload = {
+      enabled: enabled,
+      provider: activeProfile ? activeProfile.provider : provider,
+      base_url: activeProfile ? activeProfile.base_url : baseURL,
+      model: activeProfile ? activeProfile.model : model,
+      api_key: activeProfile ? activeProfile.api_key : apiKey,
+      temperature: activeProfile ? activeProfile.temperature : tempNum,
+      timeout_sec: activeProfile ? activeProfile.timeout_sec : timeoutSec,
+      max_tokens: activeProfile ? activeProfile.max_tokens : maxTokens,
+      active_model_id: activeId,
+      models: models,
+      auto_analyze_critical: autoCrit
+    };
+
     const postURL = isSystemScope ? "/api/ai/config?scope=system" : "/api/ai/config";
 
     try {
-      const res = await this.api(postURL, "POST", {
-        enabled,
-        provider,
-        base_url: baseURL,
-        model,
-        api_key: apiKey,
-        timeout_sec: timeoutSec,
-        max_tokens: maxTokens,
-        auto_analyze_critical: autoCrit
-      });
+      const res = await this.api(postURL, "POST", postPayload);
       if (!res.ok) throw new Error(await res.text());
       const resData = await res.json();
+
+      this._aiConfigData = {
+        ...postPayload,
+        is_custom: !isSystemScope,
+        scope: isSystemScope ? "system" : "user"
+      };
+      this._editingModelId = activeId;
+
+      this.updateAllModelSwitchers();
       alert("✔ " + (resData.message || "AI 大模型服务配置保存成功！"));
       this.closeModal("modal-ai-config");
     } catch (e) {
@@ -2442,7 +2849,7 @@
     if (statClusters) statClusters.innerText = "0";
     if (statDuration) statDuration.innerText = "0 ms";
 
-    if (modelBadge) modelBadge.innerText = "就绪";
+    this.refreshEffectiveAIModel();
     if (actionsCard) actionsCard.style.display = "none";
     if (actionsList) actionsList.innerHTML = "";
     if (footerInfo) footerInfo.innerText = "";

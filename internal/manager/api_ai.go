@@ -1187,15 +1187,27 @@ func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 				cfg.BaseURL = ""
 				cfg.APIKey = ""
 				cfg.Model = ""
+				cfg.Models = nil
+				cfg.ActiveModelID = ""
 			}
 		}
 
-		// 安全脱敏 API Key (用户专属配置时进行掩码脱敏)
-		rawKey := cfg.APIKey
-		if rawKey != "" && len(rawKey) > 8 {
-			cfg.APIKey = rawKey[:4] + "****" + rawKey[len(rawKey)-4:]
-		} else if rawKey != "" {
-			cfg.APIKey = "********"
+		// 确保多模型配置列表健全
+		if isCustom || scope == "system" {
+			cfg.EnsureModelProfiles()
+		}
+
+		// 安全脱敏 API Key (用户专属配置或系统配置时进行掩码脱敏)
+		cfg.APIKey = maskAPIKey(cfg.APIKey)
+
+		// 脱敏多模型配置列表中的所有 API Key
+		var maskedProfiles []model.AIModelProfile
+		if isCustom || scope == "system" {
+			maskedProfiles = make([]model.AIModelProfile, len(cfg.Models))
+			for i, p := range cfg.Models {
+				maskedProfiles[i] = p
+				maskedProfiles[i].APIKey = maskAPIKey(p.APIKey)
+			}
 		}
 
 		resp := map[string]interface{}{
@@ -1204,6 +1216,9 @@ func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 			"base_url":              cfg.BaseURL,
 			"model":                 cfg.Model,
 			"api_key":               cfg.APIKey,
+			"temperature":           cfg.GetEffectiveTemperature(),
+			"active_model_id":       cfg.ActiveModelID,
+			"models":                maskedProfiles,
 			"timeout_sec":           cfg.TimeoutSec,
 			"auto_analyze_critical": cfg.AutoAnalyzeCritical,
 			"is_custom":             isCustom,
@@ -1232,12 +1247,16 @@ func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 			if strings.Contains(newCfg.APIKey, "****") {
 				newCfg.APIKey = oldCfg.APIKey
 			}
+			newCfg.Models = unmaskProfiles(newCfg.Models, oldCfg.Models, oldCfg.APIKey)
+			newCfg.EnsureModelProfiles()
+			newCfg.SyncActiveFields()
+
 			if err := s.aiSvc.UpdateConfig(newCfg); err != nil {
 				http.Error(w, "更新系统全局配置失败: "+err.Error(), http.StatusInternalServerError)
 				return
 			}
 			s.RecordAuditLog(r, currentUser, "AI知识库", "更新模型配置", "system", "系统全局AI模型配置",
-				fmt.Sprintf("Provider: %s, 模型: %s, BaseURL: %s", newCfg.Provider, newCfg.Model, newCfg.BaseURL),
+				fmt.Sprintf("Provider: %s, 模型: %s, BaseURL: %s, ActiveModel: %s", newCfg.Provider, newCfg.Model, newCfg.BaseURL, newCfg.ActiveModelID),
 				"success", "", 0)
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -1254,6 +1273,9 @@ func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 		if strings.Contains(newCfg.APIKey, "****") {
 			newCfg.APIKey = oldCfg.APIKey
 		}
+		newCfg.Models = unmaskProfiles(newCfg.Models, oldCfg.Models, oldCfg.APIKey)
+		newCfg.EnsureModelProfiles()
+		newCfg.SyncActiveFields()
 
 		if err := s.aiSvc.UpdateUserConfig(currentUser.Username, newCfg); err != nil {
 			http.Error(w, "更新用户专属配置失败: "+err.Error(), http.StatusInternalServerError)
@@ -1261,7 +1283,7 @@ func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 		}
 
 		s.RecordAuditLog(r, currentUser, "AI知识库", "更新模型配置", currentUser.Username, "个人专属AI模型配置",
-			fmt.Sprintf("Provider: %s, 模型: %s, BaseURL: %s", newCfg.Provider, newCfg.Model, newCfg.BaseURL),
+			fmt.Sprintf("Provider: %s, 模型: %s, BaseURL: %s, ActiveModel: %s", newCfg.Provider, newCfg.Model, newCfg.BaseURL, newCfg.ActiveModelID),
 			"success", "", 0)
 
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -1300,6 +1322,124 @@ func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// maskAPIKey 安全脱敏 API Key
+func maskAPIKey(rawKey string) string {
+	if rawKey != "" && len(rawKey) > 8 {
+		return rawKey[:4] + "****" + rawKey[len(rawKey)-4:]
+	} else if rawKey != "" {
+		return "********"
+	}
+	return ""
+}
+
+// unmaskProfiles 智能回填模型配置列表中被掩码的 APIKey
+func unmaskProfiles(newModels []model.AIModelProfile, oldModels []model.AIModelProfile, fallbackKey string) []model.AIModelProfile {
+	oldKeyMap := make(map[string]string)
+	for _, p := range oldModels {
+		if p.ID != "" && p.APIKey != "" {
+			oldKeyMap[p.ID] = p.APIKey
+		}
+		if p.Name != "" && p.APIKey != "" {
+			oldKeyMap[p.Name] = p.APIKey
+		}
+	}
+	res := make([]model.AIModelProfile, len(newModels))
+	for i, p := range newModels {
+		res[i] = p
+		if strings.Contains(p.APIKey, "****") || p.APIKey == "" {
+			if oldKey, ok := oldKeyMap[p.ID]; ok && oldKey != "" {
+				res[i].APIKey = oldKey
+			} else if oldKey, ok := oldKeyMap[p.Name]; ok && oldKey != "" {
+				res[i].APIKey = oldKey
+			} else if fallbackKey != "" && !strings.Contains(fallbackKey, "****") {
+				res[i].APIKey = fallbackKey
+			}
+		}
+	}
+	return res
+}
+
+// handleAIConfigSwitch 快速切换当前生效的大模型配置
+func (s *Server) handleAIConfigSwitch(w http.ResponseWriter, r *http.Request) {
+	currentUser, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	if r.Method != http.MethodPost {
+		http.Error(w, "仅支持 POST 请求", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req struct {
+		ModelID string `json:"model_id"`
+		Scope   string `json:"scope"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "参数解析失败: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	req.ModelID = strings.TrimSpace(req.ModelID)
+	if req.ModelID == "" {
+		http.Error(w, "model_id 不能为空", http.StatusBadRequest)
+		return
+	}
+
+	if req.Scope == "system" {
+		if currentUser.Role != model.RoleAdmin {
+			http.Error(w, "仅管理员可切换系统全局默认模型", http.StatusForbidden)
+			return
+		}
+		sysCfg := s.aiSvc.GetConfig()
+		if !sysCfg.SetActiveModel(req.ModelID) {
+			http.Error(w, "未找到指定的模型配置", http.StatusNotFound)
+			return
+		}
+		if err := s.aiSvc.UpdateConfig(sysCfg); err != nil {
+			http.Error(w, "更新全局配置失败: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		s.RecordAuditLog(r, currentUser, "AI知识库", "切换生效模型", "system", "系统全局AI模型配置",
+			fmt.Sprintf("切换全局激活模型为 ID: %s, 模型: %s", req.ModelID, sysCfg.Model), "success", "", 0)
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"status":          "ok",
+			"active_model_id": sysCfg.ActiveModelID,
+			"model":           sysCfg.Model,
+			"provider":        sysCfg.Provider,
+			"temperature":     sysCfg.GetEffectiveTemperature(),
+			"message":         "系统全局生效模型切换成功",
+		})
+		return
+	}
+
+	// 个人用户配置
+	userCfg, _ := s.aiSvc.GetEffectiveConfig(currentUser.Username)
+	if !userCfg.SetActiveModel(req.ModelID) {
+		http.Error(w, "未找到指定的模型配置", http.StatusNotFound)
+		return
+	}
+	if err := s.aiSvc.UpdateUserConfig(currentUser.Username, userCfg); err != nil {
+		http.Error(w, "切换生效模型失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	s.RecordAuditLog(r, currentUser, "AI知识库", "切换生效模型", currentUser.Username, "个人专属AI模型配置",
+		fmt.Sprintf("切换激活模型为 ID: %s, 模型: %s", req.ModelID, userCfg.Model), "success", "", 0)
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"status":          "ok",
+		"active_model_id": userCfg.ActiveModelID,
+		"model":           userCfg.Model,
+		"provider":        userCfg.Provider,
+		"temperature":     userCfg.GetEffectiveTemperature(),
+		"message":         "生效模型切换成功",
+	})
+}
+
 // handleAIConfigTest 针对指定的大模型配置实时探测连通性与模型推理可用性
 func (s *Server) handleAIConfigTest(w http.ResponseWriter, r *http.Request) {
 	currentUser, err := s.authenticate(r)
@@ -1335,15 +1475,31 @@ func (s *Server) handleAIConfigTest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 智能回填脱敏密钥: 若用户前端传过来的 APIKey 包含掩码 ****, 自动使用库中保存的真实未脱敏密钥
+	// 智能回填脱敏密钥: 若用户前端传过来的 APIKey 包含掩码 **** 或为空, 自动使用库中保存的真实未脱敏密钥
 	if strings.Contains(testCfg.APIKey, "****") || testCfg.APIKey == "" {
 		scope := strings.TrimSpace(r.URL.Query().Get("scope"))
 		if scope == "system" && currentUser.Role == model.RoleAdmin {
 			sysCfg := s.aiSvc.GetConfig()
 			testCfg.APIKey = sysCfg.APIKey
+			for _, p := range sysCfg.Models {
+				if (testCfg.ActiveModelID != "" && p.ID == testCfg.ActiveModelID) || (testCfg.Model != "" && p.Model == testCfg.Model) {
+					if p.APIKey != "" {
+						testCfg.APIKey = p.APIKey
+						break
+					}
+				}
+			}
 		} else {
 			effCfg, _ := s.aiSvc.GetEffectiveConfig(currentUser.Username)
 			testCfg.APIKey = effCfg.APIKey
+			for _, p := range effCfg.Models {
+				if (testCfg.ActiveModelID != "" && p.ID == testCfg.ActiveModelID) || (testCfg.Model != "" && p.Model == testCfg.Model) {
+					if p.APIKey != "" {
+						testCfg.APIKey = p.APIKey
+						break
+					}
+				}
+			}
 		}
 	}
 

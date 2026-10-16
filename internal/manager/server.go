@@ -229,6 +229,7 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/reports/ai-copilot/history", s.handleAICopilotHistory)
 	mux.HandleFunc("/api/reports/ai-copilot/export", s.handleAICopilotExport)
 	mux.HandleFunc("/api/ai/config", s.handleAIConfig)
+	mux.HandleFunc("/api/ai/config/switch", s.handleAIConfigSwitch)
 	mux.HandleFunc("/api/ai/config/test", s.handleAIConfigTest)
 	mux.HandleFunc("/api/ai/knowledge", s.handleAIKnowledge)
 	mux.HandleFunc("/api/ai/glossary/export", s.handleAIGlossaryExport)

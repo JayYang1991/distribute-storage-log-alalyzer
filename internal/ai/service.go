@@ -756,6 +756,13 @@ func (s *Service) StreamSingleFileChat(
 	copilotMgr := s.copilot
 	s.mu.RUnlock()
 
+	extractPath := ""
+	if req.ArchiveID != "" && s.store != nil {
+		if arc, aErr := s.store.GetArchive(req.ArchiveID); aErr == nil && arc != nil {
+			extractPath = arc.ExtractPath
+		}
+	}
+
 	// 1. 获取会话历史 Turns (优先转换前端传入的历史，若无则从后端会话状态机读取)
 	var pastTurns []CopilotTurn
 	if len(req.History) > 0 {
@@ -774,10 +781,16 @@ func (s *Service) StreamSingleFileChat(
 		rollingSummary = copilotMgr.GetRollingSummary(username, req.ArchiveID, req.FilePath)
 	}
 
-	// 2. 瀑布流优先级动态水池装配函数
-	assemblePrompt := func(turns []CopilotTurn) (string, []CopilotTurn) {
+	// 2. 瀑布流优先级动态水池装配函数 (支持按步注入 SRE 工具与 ReAct 轨迹)
+	assemblePrompt := func(turns []CopilotTurn, currentTraces []string, step int) (string, []CopilotTurn) {
 		// a. 核心事实区 (System Prompt + 单文件背景事实摘要，设硬上限 2,000 Tokens 防止反客为主)
-		sysHeader := fmt.Sprintf("你是一位分布式系统架构师与系统内核专家级 SRE 运维工程师。\n用户正在针对日志文件 `%s` 刚刚生成的单文件 AI 深度推演报告进行多轮排障追问。\n\n", req.FilePath)
+		sysHeader := fmt.Sprintf("你是一位分布式系统架构师与系统内核专家级 SRE 运维工程师。\n"+
+			"用户正在针对日志文件 `%s` 刚刚生成的单文件 AI 深度推演报告进行多轮排障追问。\n\n"+
+			"【回答规范与排查命令四大铁律】\n"+
+			"1. 严禁凭空臆造虚构 CLI：仅允许输出真实的 Linux 标准排查命令（如 dmesg, journalctl, systemctl, smartctl, ss, lsof, iostat, perf 等）或官方标准工具（如 ceph, kubectl）；若涉及私有未知组件，必须明确退化为 Linux 通用排查手段或标注为示例伪代码；\n"+
+			"2. 强制使用标准占位符：严禁编造具体的虚构 IP、磁盘路径或节点名，未确认的现场参数必须统一使用 <disk_device 如 /dev/sdX>, <target_ip>, <osd_id> 等标准占位符，并在给出命令前先附带一条查看该参数真实值的只读探测命令（如 lsblk, ip addr, ceph osd tree）；\n"+
+			"3. 操作风险三级分级：优先推荐只读观测命令；涉及服务重启、磁盘操作、kill 进程等高危操作必须强制附带前置预检与回滚恢复建议；\n"+
+			"4. 排障验证三步法：遵循 [环境与变量探测] -> [执行精准排障命令] -> [结果验证与状态检查] 结构。\n\n", req.FilePath)
 		coreFacts := ""
 		if strings.TrimSpace(req.ContextSummary) != "" {
 			rawSummary := strings.TrimSpace(req.ContextSummary)
@@ -854,6 +867,16 @@ func (s *Service) StreamSingleFileChat(
 			sb.WriteString("\n\n")
 		}
 
+		// 注入 SRE 工具箱协议说明
+		if extractPath != "" {
+			if step < 3 {
+				sb.WriteString(RenderSREToolsPrompt(true))
+			} else {
+				sb.WriteString(RenderSREToolsPrompt(false))
+				sb.WriteString("\n【系统终局指令】已达到最大连续探针查证步数（3步）。请立即停止调用工具（严禁输出 Action），直接基于上述所有排查上下文与探针证据，输出最终清晰严谨的排查结论与处置方案。\n\n")
+			}
+		}
+
 		if len(packedTurns) > 0 {
 			sb.WriteString("### 此前的追问与解答历史\n")
 			if truncatedOlder {
@@ -871,57 +894,110 @@ func (s *Service) StreamSingleFileChat(
 		sb.WriteString("### 运维工程师当前最新追问\n")
 		sb.WriteString(curQuestion)
 		sb.WriteString("\n\n")
-		sb.WriteString("请严格基于该日志文件的实际异常特征与排查上下文，给出深入、客观、具备高可操作性的专业指导与排查命令。\n")
+
+		if len(currentTraces) > 0 {
+			sb.WriteString("### 本轮排查中已执行的 SRE 探针查证轨迹与事实:\n")
+			for _, tr := range currentTraces {
+				sb.WriteString(tr + "\n\n")
+			}
+		}
+
+		sb.WriteString("### 你的回答要求:\n")
+		sb.WriteString("1. 紧扣本次日志事实与排障上下文，明确给出严谨的机理解释或 CLI 命令。\n")
+		sb.WriteString("2. 若提供 CLI 命令，必须遵守真实性规范与占位符规范（严禁编造私有工具，使用 <disk_device> 等规范占位符），并明确标注安全风险与预检参数。\n")
+		sb.WriteString("3. 语气专业、干练、清晰。\n")
 
 		return sb.String(), packedTurns
 	}
 
-	// 3. 执行流式推理与 400 Context Exceeded 熔断自愈机制
-	var answerBuilder strings.Builder
-	wrappedOnChunk := func(chunk string) error {
-		answerBuilder.WriteString(chunk)
-		return onChunk(chunk)
-	}
+	// 3. 执行流式推理驱动 ReAct 探针交互循环 (最多 3 步) 与 400 Context Exceeded 熔断自愈机制
+	var reactTraces []string
+	var fullAnswerBuilder strings.Builder
 
-	prompt, usedTurns := assemblePrompt(pastTurns)
-	err := client.StreamChat(ctx, prompt, AssemblyResult{Prompt: prompt}, wrappedOnChunk)
-	if err != nil {
-		errStr := err.Error()
-		lowerErr := strings.ToLower(errStr)
-		isContextExceeded := strings.Contains(lowerErr, "context_length") ||
-			strings.Contains(lowerErr, "context length") ||
-			strings.Contains(lowerErr, "maximum context") ||
-			(strings.Contains(lowerErr, "token") && strings.Contains(lowerErr, "exceed"))
+	for step := 1; step <= 3; step++ {
+		prompt, usedTurns := assemblePrompt(pastTurns, reactTraces, step)
 
-		// 触发 400 上下文超限自愈重试
-		if isContextExceeded && len(usedTurns) > 0 {
-			// 动态反向自学习实际物理上限
-			if learnedLimit, ok := tokenMgr.LearnFromError(client.cfg.Model, errStr); ok {
-				safeInputBudget = int(float64(learnedLimit-maxOutput) * 0.85)
+		var roundOutput strings.Builder
+		streamWrapper := func(chunk string) error {
+			roundOutput.WriteString(chunk)
+			if step == 3 || isDirectAnswerStream(roundOutput.String()) {
+				return onChunk(chunk)
 			}
-			// 以 Turn 为原子粒度半折裁剪历史 (滚雪球摘要与状态机豁免保留)
-			prunedTurns := copilotMgr.PruneTurns50Percent(usedTurns)
-			if len(prunedTurns) < len(usedTurns) {
-				answerBuilder.Reset()
-				retryPrompt, _ := assemblePrompt(prunedTurns)
-				_ = onChunk("> ⚠️ *[上下文自愈提示] 检测到对话历史超出模型限制，已自动为您优化早期历史并继续分析。*\n\n")
-				err = client.StreamChat(ctx, retryPrompt, AssemblyResult{Prompt: retryPrompt}, wrappedOnChunk)
+			return nil
+		}
+
+		err := client.StreamChat(ctx, prompt, AssemblyResult{Prompt: prompt}, streamWrapper)
+		if err != nil {
+			errStr := err.Error()
+			lowerErr := strings.ToLower(errStr)
+			isContextExceeded := strings.Contains(lowerErr, "context_length") ||
+				strings.Contains(lowerErr, "context length") ||
+				strings.Contains(lowerErr, "maximum context") ||
+				(strings.Contains(lowerErr, "token") && strings.Contains(lowerErr, "exceed"))
+
+			// 触发 400 上下文超限自愈重试
+			if isContextExceeded && len(usedTurns) > 0 {
+				if learnedLimit, ok := tokenMgr.LearnFromError(client.cfg.Model, errStr); ok {
+					safeInputBudget = int(float64(learnedLimit-maxOutput) * 0.85)
+				}
+				prunedTurns := copilotMgr.PruneTurns50Percent(usedTurns)
+				if len(prunedTurns) < len(usedTurns) {
+					roundOutput.Reset()
+					retryPrompt, _ := assemblePrompt(prunedTurns, reactTraces, step)
+					_ = onChunk("> ⚠️ *[上下文自愈提示] 检测到对话历史超出模型限制，已自动为您优化早期历史并继续分析。*\n\n")
+					err = client.StreamChat(ctx, retryPrompt, AssemblyResult{Prompt: retryPrompt}, streamWrapper)
+				}
 			}
 		}
-	}
 
-	if err != nil {
-		return err
+		if err != nil {
+			return err
+		}
+
+		outText := roundOutput.String()
+
+		// 若已达到第 3 步，强制收拢结束
+		if step == 3 {
+			cleanAns := extractFinalReport(outText)
+			fullAnswerBuilder.WriteString(cleanAns)
+			break
+		}
+
+		// 检查大模型是否发起了探针 Action 调用
+		actionMatch := reactActionRegex.FindStringSubmatch(outText)
+		if len(actionMatch) > 1 && extractPath != "" {
+			action := strings.TrimSpace(actionMatch[1])
+			actionInput := extractParamInput(outText)
+			thought := extractParamThought(outText)
+
+			_ = onChunk(fmt.Sprintf("> 🔍 *[SRE 探针执行: `%s`]*\n\n", action))
+
+			obs := ExecuteSRETool(ctx, extractPath, nil, action, actionInput)
+			traceItem := fmt.Sprintf("Thought: %s\nAction: %s\nAction Input: %s\nObservation: %s", thought, action, actionInput, obs)
+			reactTraces = append(reactTraces, traceItem)
+
+			// 继续下一跳 ReAct
+			continue
+		}
+
+		// 无 Action 或已包含 Final Answer，直接收拢并退出循环
+		cleanAns := extractFinalReport(outText)
+		fullAnswerBuilder.WriteString(cleanAns)
+		if !isDirectAnswerStream(outText) {
+			_ = onChunk(cleanAns)
+		}
+		break
 	}
 
 	// 4. 将本轮问答作为完整 Turn 写入 Session 状态机，并异步更新因果状态机与滚雪球摘要
-	fullAnswer := answerBuilder.String()
+	fullAnswer := strings.TrimSpace(fullAnswerBuilder.String())
 	if fullAnswer != "" && req.ArchiveID != "" && req.FilePath != "" {
 		newTurn := CopilotTurn{
 			TurnID:          fmt.Sprintf("turn-%d", time.Now().UnixNano()),
 			UserMessage:     strings.TrimSpace(req.Question),
+			ReActTraces:     reactTraces,
 			AssistantAnswer: fullAnswer,
-			EstimatedTokens: tokenMgr.EstimateTokens(req.Question + fullAnswer),
+			EstimatedTokens: tokenMgr.EstimateTokens(req.Question + fullAnswer + strings.Join(reactTraces, "")),
 			Timestamp:       time.Now(),
 		}
 		copilotMgr.AppendTurn(username, req.ArchiveID, req.FilePath, newTurn)

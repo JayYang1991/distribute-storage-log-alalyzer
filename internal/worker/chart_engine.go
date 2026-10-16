@@ -1329,6 +1329,10 @@ func filterResponseByGroup(allResp *model.ChartDataResponse, targetGroup string)
 	if allResp == nil || targetGroup == "" || targetGroup == "__all__" {
 		return allResp
 	}
+	cleanTG := cleanGroupEmoji(targetGroup)
+	if targetGroup == "all" || strings.Contains(cleanTG, "全部") {
+		return allResp
+	}
 
 	targetGroupName := targetGroup
 	foundGroup := false

@@ -966,6 +966,10 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 		title = fmt.Sprintf("PUMP 性能打点分析 (%s)", fileName)
 	}
 
+	sortedAllPoints := make([]string, len(allPointNames))
+	copy(sortedAllPoints, allPointNames)
+	sort.Strings(sortedAllPoints)
+
 	resp := &model.ChartDataResponse{
 		Title: title,
 		XAxis: model.ChartXAxis{
@@ -974,11 +978,12 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 			Data:        allTimestamps,
 			LineNumbers: timeLineNumbers,
 		},
-		Groups:      groups,
-		Series:      seriesList,
-		Heatmap:     nil,
-		ViewMode:    "line",
-		MatchedFile: fileName,
+		Groups:          groups,
+		AvailablePoints: sortedAllPoints,
+		Series:          seriesList,
+		Heatmap:         nil,
+		ViewMode:        "line",
+		MatchedFile:     fileName,
 	}
 
 	resp = FinalizeChartResponse(resp, "native:pump", numWorkers, maxPts)

@@ -122,8 +122,11 @@ func TestContextAssembler(t *testing.T) {
 	if !strings.Contains(res.SystemPrompt, "【核心准则与防幻觉铁律】") || !strings.Contains(res.SystemPrompt, "【SRE 思维链 (CoT) 四步推演框架】") {
 		t.Errorf("SystemPrompt 缺少防幻觉铁律或 CoT 推演框架: %s", res.SystemPrompt)
 	}
-	if !strings.Contains(res.SystemPrompt, "suggested_actions") {
-		t.Errorf("SystemPrompt 缺少结构化行动清单 JSON 规范")
+	if strings.Contains(res.SystemPrompt, "suggested_actions") || strings.Contains(res.SystemPrompt, "可执行的专家处置行动方案") || strings.Contains(res.SystemPrompt, "结构化行动清单 JSON") {
+		t.Errorf("SystemPrompt 不应再包含已移除的专家处置行动方案与结构化行动清单 JSON: %s", res.SystemPrompt)
+	}
+	if strings.Contains(res.Prompt, "可执行的专家处置行动方案") || strings.Contains(res.Prompt, "结构化行动清单 JSON") {
+		t.Errorf("Prompt 不应再包含已移除的专家处置行动方案与结构化行动清单 JSON: %s", res.Prompt)
 	}
 }
 

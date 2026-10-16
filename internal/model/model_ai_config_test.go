@@ -1,0 +1,88 @@
+package model
+
+import (
+	"testing"
+)
+
+func TestAIConfig_MultiModelProfilesAndTemperature(t *testing.T) {
+	temp02 := 0.2
+	temp07 := 0.7
+
+	cfg := AIConfig{
+		Enabled:     true,
+		Provider:    "ollama",
+		BaseURL:     "http://127.0.0.1:11434/v1",
+		Model:       "deepseek-r1:70b",
+		Temperature: &temp02,
+		TimeoutSec:  600,
+		MaxTokens:   8192,
+	}
+
+	// 1. 验证 GetEffectiveTemperature
+	if effT := cfg.GetEffectiveTemperature(); effT != 0.2 {
+		t.Fatalf("expected effective temperature 0.2, got %f", effT)
+	}
+
+	// 2. 验证存量配置自动封装为 default Profile
+	cfg.EnsureModelProfiles()
+	if len(cfg.Models) != 1 {
+		t.Fatalf("expected 1 model profile, got %d", len(cfg.Models))
+	}
+	if cfg.ActiveModelID != "default" {
+		t.Fatalf("expected active_model_id default, got %s", cfg.ActiveModelID)
+	}
+	if cfg.Models[0].Model != "deepseek-r1:70b" {
+		t.Fatalf("expected profile model deepseek-r1:70b, got %s", cfg.Models[0].Model)
+	}
+
+	// 3. 添加新模型 Profile 并切换
+	p2 := AIModelProfile{
+		ID:          "prof-qwen",
+		Name:        "阿里云通义千问",
+		Provider:    "openai",
+		BaseURL:     "https://dashscope.aliyuncs.com/compatible-mode/v1",
+		APIKey:      "sk-test-qwen",
+		Model:       "qwen-plus",
+		Temperature: &temp07,
+		TimeoutSec:  300,
+		MaxTokens:   4096,
+	}
+	cfg.Models = append(cfg.Models, p2)
+
+	// 切换到 prof-qwen
+	ok := cfg.SetActiveModel("prof-qwen")
+	if !ok {
+		t.Fatalf("SetActiveModel failed")
+	}
+
+	// 验证根属性是否自动同步
+	if cfg.ActiveModelID != "prof-qwen" {
+		t.Fatalf("expected active model prof-qwen, got %s", cfg.ActiveModelID)
+	}
+	if cfg.Model != "qwen-plus" || cfg.BaseURL != "https://dashscope.aliyuncs.com/compatible-mode/v1" {
+		t.Fatalf("root fields not synced: %+v", cfg)
+	}
+	if cfg.GetEffectiveTemperature() != 0.7 {
+		t.Fatalf("expected effective temperature 0.7, got %f", cfg.GetEffectiveTemperature())
+	}
+	if cfg.TimeoutSec != 300 || cfg.MaxTokens != 4096 {
+		t.Fatalf("timeout or max_tokens not synced: %+v", cfg)
+	}
+
+	// 切换不存在的模型 ID 应返回 false
+	if cfg.SetActiveModel("non-existent") {
+		t.Fatalf("expected SetActiveModel with non-existent ID to return false")
+	}
+	// 仍保持有效生效模型
+	if cfg.ActiveModelID != "prof-qwen" {
+		t.Fatalf("expected active model still prof-qwen, got %s", cfg.ActiveModelID)
+	}
+
+	// 切回 default
+	if !cfg.SetActiveModel("default") {
+		t.Fatalf("failed to switch back to default")
+	}
+	if cfg.Model != "deepseek-r1:70b" || cfg.GetEffectiveTemperature() != 0.2 {
+		t.Fatalf("expected root fields synced back to default: %+v", cfg)
+	}
+}

@@ -1676,6 +1676,81 @@ func TestPUMP_CustomGroupMetricsSelectionAndDefaultAll(t *testing.T) {
 	t.Logf("✔ [验证通过] 自定义分组多选指标过滤与未配置时默认全选 6 项指标功能 100%% 达标！")
 }
 
+func TestPump800PointsAvailablePoints(t *testing.T) {
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "pump_800_points.log")
+
+	// 生成 800 个不同点位名称的打点数据
+	var sb strings.Builder
+	ts := "2026-10-12 14:00:01.000000"
+	for i := 1; i <= 800; i++ {
+		ptName := fmt.Sprintf("POINT_%04d", i)
+		sb.WriteString(fmt.Sprintf("%s %s 0x%x 100 100 0 1000.0 5000.0 500.0 100000.0\n", ts, ptName, i))
+	}
+	if err := os.WriteFile(logPath, []byte(sb.String()), 0644); err != nil {
+		t.Fatalf("failed to write test pump file: %v", err)
+	}
+
+	rule := &model.ChartScriptRule{
+		ID:          "chart_script_pump_800_test",
+		Name:        "PUMP 800 点位测试",
+		FilePattern: `(?i).*pump.*\.log$`,
+		Interpreter: "native:pump",
+		ClusterMappings: []model.FileClusterMapping{
+			{
+				FilePattern: `(?i).*pump.*\.log$`,
+				Clusters: []model.PointClusterGroup{
+					{
+						Name:    "核心点位",
+						Pattern: `^POINT_000[1-5]$`,
+					},
+				},
+			},
+		},
+	}
+
+	parser := GetNativeParser("native:pump")
+	if parser == nil {
+		t.Fatalf("native:pump parser not found")
+	}
+
+	resp, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath: logPath,
+		Rule:           rule,
+	})
+	if err != nil {
+		t.Fatalf("ParseStream failed: %v", err)
+	}
+
+	// 1. 验证 AvailablePoints 完整包含 800 个点位
+	if len(resp.AvailablePoints) != 800 {
+		t.Fatalf("expected 800 available points in response, got %d", len(resp.AvailablePoints))
+	}
+
+	// 2. 验证 AvailablePoints 按字母正序排序
+	if resp.AvailablePoints[0] != "POINT_0001" || resp.AvailablePoints[799] != "POINT_0800" {
+		t.Fatalf("expected AvailablePoints to be sorted, first=%s, last=%s", resp.AvailablePoints[0], resp.AvailablePoints[799])
+	}
+
+	// 3. 验证通过 filterResponseByGroup 过滤单分组时：
+	//    即使 series 只包含选定分组的点位，AvailablePoints 依然保留全量 800 点位（供点位梳理弹窗 0ms 即刻使用）
+	filteredResp := filterResponseByGroup(resp, "🌟 核心点位")
+	if len(filteredResp.AvailablePoints) != 800 {
+		t.Fatalf("expected filtered response to retain 800 AvailablePoints, got %d", len(filteredResp.AvailablePoints))
+	}
+	if len(filteredResp.Series) != 5*6 { // 5个点位 * 6个指标
+		t.Fatalf("expected filtered response series to contain 30 series, got %d", len(filteredResp.Series))
+	}
+
+	// 4. 验证 filterResponseByGroup 针对 "all" 或 "🔥 全部点位 (All)" 不丢失任何 series
+	allGroupResp := filterResponseByGroup(resp, "🔥 全部点位 (All)")
+	if len(allGroupResp.Series) != 800*6 {
+		t.Fatalf("expected all group response series to contain 4800 series, got %d", len(allGroupResp.Series))
+	}
+
+	t.Logf("✔ [验证通过] 800+ 点位全量 AvailablePoints 元数据下发与切组过滤 100%% 达标！")
+}
+
 
 
 

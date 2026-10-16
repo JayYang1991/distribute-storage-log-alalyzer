@@ -1354,7 +1354,7 @@ type FileClusterMapping struct {
 	LatencyPointPattern   string              `json:"latency_point_pattern,omitempty"`   // 时延点位正则 (选填，留空则完全保持原始值，如 ^.*lat$)
 	BandwidthPointPattern string              `json:"bandwidth_point_pattern,omitempty"` // 带宽点位正则 (选填，留空则完全保持原始值，如 ^.*bytes$)
 	QPSPointPattern       string              `json:"qps_point_pattern,omitempty"`       // 请求数点位正则 (选填，留空则完全保持原始值，如 ^.*(req|msg)$)
-	LatencyUnit           string              `json:"latency_unit,omitempty"`            // 时延基准单位: "ms" | "us" (留空默认 "ms")
+	LatencyUnit           string              `json:"latency_unit,omitempty"`            // 时延基准单位: "ms" | "us" | "us_raw" | "s" (留空默认 "ms")
 }
 
 // ChartXAxis 图表横坐标配置
@@ -1521,6 +1521,7 @@ type ChartDataResponse struct {
 	XAxis        ChartXAxis           `json:"x_axis"`                   // 横坐标定义
 	Series       []ChartSeries        `json:"series"`                   // 指标系列数据
 	Groups       []ChartGroupMeta     `json:"groups,omitempty"`         // 指标分组元数据列表
+	AvailablePoints []string          `json:"available_points,omitempty"` // 当前日志文件提取到的全量打点点位名称列表 (轻量名录，供点位梳理使用)
 	Anomalies    []ChartAnomaly       `json:"anomalies,omitempty"`      // 识别出的突变异常事件列表
 	TotalPoints  int                  `json:"total_points"`             // 原始全量点位总数
 	Downsampled  bool                 `json:"downsampled"`              // 是否经过了框架自动极值降采样
@@ -1884,16 +1885,118 @@ type AINoiseProposal struct {
 	UpdatedAt     time.Time   `json:"updated_at"`               // 更新时间
 }
 
+// AIModelProfile 单个大模型服务配置档案
+type AIModelProfile struct {
+	ID          string   `json:"id"`                     // 唯一标识 (UUID 或 prof-xxx)
+	Name        string   `json:"name"`                   // 展示备注名称 (如 "Ollama 本地私有 R1", "阿里云百炼 Qwen-Plus")
+	Provider    string   `json:"provider"`               // openai, ollama, vllm, mock
+	BaseURL     string   `json:"base_url"`               // 接口端点地址
+	APIKey      string   `json:"api_key,omitempty"`     // 访问凭据 (存储脱敏或明文)
+	Model       string   `json:"model"`                  // 真实模型名称 (如 deepseek-r1:70b)
+	Temperature *float64 `json:"temperature,omitempty"` // 采样温度 (0.0 ~ 2.0，默认 0.35)
+	TimeoutSec  int      `json:"timeout_sec,omitempty"`  // 单次推演超时秒数 (默认 600)
+	MaxTokens   int      `json:"max_tokens,omitempty"`   // 单次最大输出 Token (默认 8192)
+	CreatedAt   string   `json:"created_at,omitempty"`
+	UpdatedAt   string   `json:"updated_at,omitempty"`
+}
+
 // AIConfig 大模型配置
 type AIConfig struct {
-	Enabled             bool   `json:"enabled"`               // 是否启用 AI 分析
-	Provider            string `json:"provider"`              // openai, ollama, vllm, mock
-	BaseURL             string `json:"base_url"`              // 接口地址，如 http://localhost:11434/v1 或 https://api.deepseek.com/v1
-	APIKey              string `json:"api_key"`               // API 密钥 (本地 Ollama/vLLM 可为空)
-	Model               string `json:"model"`                 // 模型名称，如 deepseek-r1:70b, qwen2.5:72b, gpt-4o
-	TimeoutSec          int    `json:"timeout_sec"`           // 请求超时时间 (秒)，默认 600 (10分钟)
-	MaxTokens           int    `json:"max_tokens,omitempty"`  // 单次最大输出 Token 上限，默认 8192
-	AutoAnalyzeCritical bool   `json:"auto_analyze_critical"`// 是否对 CRITICAL/FATAL 级别日志自动执行后台分析
+	Enabled             bool             `json:"enabled"`                         // 是否启用 AI 分析
+	Provider            string           `json:"provider"`                        // openai, ollama, vllm, mock
+	BaseURL             string           `json:"base_url"`                        // 接口地址，如 http://localhost:11434/v1 或 https://api.deepseek.com/v1
+	APIKey              string           `json:"api_key"`                         // API 密钥 (本地 Ollama/vLLM 可为空)
+	Model               string           `json:"model"`                           // 模型名称，如 deepseek-r1:70b, qwen2.5:72b, gpt-4o
+	TimeoutSec          int              `json:"timeout_sec"`                     // 请求超时时间 (秒)，默认 600 (10分钟)
+	MaxTokens           int              `json:"max_tokens,omitempty"`            // 单次最大输出 Token 上限，默认 8192
+	Temperature         *float64         `json:"temperature,omitempty"`           // 采样温度 (0.0 ~ 2.0，默认 0.35)
+	AutoAnalyzeCritical bool             `json:"auto_analyze_critical"`           // 是否对 CRITICAL/FATAL 级别日志自动执行后台分析
+	ActiveModelID       string           `json:"active_model_id,omitempty"`       // 当前生效模型档案 ID
+	Models              []AIModelProfile `json:"models,omitempty"`                // 用户已配置的模型档案列表
+}
+
+// GetEffectiveTemperature 获取有效采样温度 (若未设置返回 0.35 默认值)
+func (c *AIConfig) GetEffectiveTemperature() float64 {
+	if c.Temperature != nil {
+		if *c.Temperature < 0.0 {
+			return 0.0
+		}
+		if *c.Temperature > 2.0 {
+			return 2.0
+		}
+		return *c.Temperature
+	}
+	return 0.35
+}
+
+// EnsureModelProfiles 确保 Models 列表中至少包含一个有效 Profile 并保证 ActiveModelID 有效
+func (c *AIConfig) EnsureModelProfiles() {
+	if len(c.Models) == 0 {
+		if strings.TrimSpace(c.BaseURL) != "" || strings.TrimSpace(c.Model) != "" {
+			name := c.Model
+			if name == "" {
+				name = "默认模型"
+			}
+			defaultProfile := AIModelProfile{
+				ID:          "default",
+				Name:        name,
+				Provider:    c.Provider,
+				BaseURL:     c.BaseURL,
+				APIKey:      c.APIKey,
+				Model:       c.Model,
+				Temperature: c.Temperature,
+				TimeoutSec:  c.TimeoutSec,
+				MaxTokens:   c.MaxTokens,
+			}
+			c.Models = []AIModelProfile{defaultProfile}
+			c.ActiveModelID = "default"
+		}
+		return
+	}
+	found := false
+	for _, m := range c.Models {
+		if m.ID == c.ActiveModelID {
+			found = true
+			break
+		}
+	}
+	if !found && len(c.Models) > 0 {
+		c.ActiveModelID = c.Models[0].ID
+	}
+}
+
+// SyncActiveFields 将当前生效的模型档案字段同步到根属性 (保障存量下游透明调用)
+func (c *AIConfig) SyncActiveFields() {
+	c.EnsureModelProfiles()
+	for _, m := range c.Models {
+		if m.ID == c.ActiveModelID {
+			c.Provider = m.Provider
+			c.BaseURL = m.BaseURL
+			c.APIKey = m.APIKey
+			c.Model = m.Model
+			c.Temperature = m.Temperature
+			if m.TimeoutSec > 0 {
+				c.TimeoutSec = m.TimeoutSec
+			}
+			if m.MaxTokens > 0 {
+				c.MaxTokens = m.MaxTokens
+			}
+			return
+		}
+	}
+}
+
+// SetActiveModel 切换当前生效模型并同步字段
+func (c *AIConfig) SetActiveModel(modelID string) bool {
+	c.EnsureModelProfiles()
+	for _, m := range c.Models {
+		if m.ID == modelID {
+			c.ActiveModelID = modelID
+			c.SyncActiveFields()
+			return true
+		}
+	}
+	return false
 }
 
 // SingleFileAIScanStats 单日志文件扫描与消噪统计战报

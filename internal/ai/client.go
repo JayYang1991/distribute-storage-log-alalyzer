@@ -84,6 +84,29 @@ func NewClient(cfg model.AIConfig) *Client {
 	}
 }
 
+// StreamOptions 控制大语言模型流式解码超参数
+type StreamOptions struct {
+	Temperature      float64
+	PresencePenalty  float64
+	FrequencyPenalty float64
+}
+
+// DefaultStreamOptions 返回系统默认健康解码配置
+func DefaultStreamOptions() StreamOptions {
+	return StreamOptions{
+		Temperature:      0.35, // 兼顾确定性与发散探索，有效避免 0.2 极端贪心解码引发的自注意力退化
+		PresencePenalty:  0.4,  // 适度存在惩罚，鼓励模型转向新的词汇与深度机理
+		FrequencyPenalty: 0.4,  // 适度频率惩罚，抑制高频重复 Token
+	}
+}
+
+// getBaseStreamOptions 读取当前客户端配置的有效采样温度
+func (c *Client) getBaseStreamOptions() StreamOptions {
+	opts := DefaultStreamOptions()
+	opts.Temperature = c.cfg.GetEffectiveTemperature()
+	return opts
+}
+
 // StreamChat 发起流式对话推理 (直接对接外部大模型，支持自动断点续写自愈机制，失败直接报错，不做任何兜底)
 func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResult, onChunk StreamCallback) error {
 	baseURL := strings.TrimSpace(c.cfg.BaseURL)
@@ -125,6 +148,8 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 	maxContinuations := 2 // 最多自动断点续写 2 次 (累计可交付超 24k tokens)
 	var accumulatedOutput strings.Builder
 	detector := NewStreamLoopDetector()
+	loopRetried := false
+	currentOpts := c.getBaseStreamOptions()
 
 	for round := 0; round <= maxContinuations; round++ {
 		var roundOutput strings.Builder
@@ -134,9 +159,68 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 			return onChunk(chunk)
 		}
 
-		finishReason, err := c.streamSingleRound(ctx, url, modelName, messages, maxTokens, detector, wrappedOnChunk)
+		finishReason, err := c.streamSingleRound(ctx, url, modelName, messages, maxTokens, detector, wrappedOnChunk, currentOpts)
 		if err != nil {
 			return err
+		}
+
+		// 1. 自愈重试分支：检测到大模型输出陷入自回归解码退化死循环 (finish_reason=loop)
+		if finishReason == "loop" {
+			if !loopRetried {
+				loopRetried = true
+				pattern := detector.GetRepeatedPattern()
+				log.Printf("[AI Client] 检测到大模型自回归解码局部死循环 (pattern=%q)，启动自愈重试与解码扰动...", pattern)
+
+				// 计算并裁剪重复脏尾部
+				trimCount := detector.TrimRedundantRunesCount()
+				if trimCount <= 0 {
+					trimCount = detector.TrimAllLoopRunesCount()
+				}
+				curRunes := []rune(accumulatedOutput.String())
+				cleanRunes := curRunes
+				if trimCount > 0 && len(curRunes) >= trimCount {
+					cleanRunes = curRunes[:len(curRunes)-trimCount]
+				}
+				cleanPrefix := strings.TrimRight(string(cleanRunes), " \t\r\n")
+
+				_ = onChunk("\n\n> 💡 *[系统自愈感知: 检测到局部重复模式，已自动优化采样参数并推进后续核心章节...]*\n\n")
+
+				// 重置检测器，准备重试
+				detector = NewStreamLoopDetector()
+
+				// 构造自愈推进提示词：注入已有健康前序与单向推进指令
+				messages = append(messages, map[string]string{
+					"role":    "assistant",
+					"content": cleanPrefix,
+				})
+				messages = append(messages, map[string]string{
+					"role": "user",
+					"content": "【系统自愈与单向推进指令】检测到前文对同一现象的描述已充分闭环，请立即跳过重复细节，绝对不要重复前文已出现的段落或标题，请直接紧承前文，输出后续未完成的核心章节（如：【2. 根本原因深入剖析 (RCA)】或【3. 对分布式集群系统的波及风险评估】），精炼明确，直至报告完整交付！",
+				})
+
+				// 动态超参扰动：基于基准温度提升扰动死循环
+				baseTemp := c.cfg.GetEffectiveTemperature()
+				retryTemp := baseTemp + 0.3
+				if retryTemp > 0.95 {
+					retryTemp = 0.95
+				}
+				if retryTemp < 0.6 {
+					retryTemp = 0.6
+				}
+				currentOpts = StreamOptions{
+					Temperature:      retryTemp,
+					PresencePenalty:  0.6,
+					FrequencyPenalty: 0.5,
+				}
+
+				// 进入自愈重试
+				continue
+			}
+
+			// 若已重试过一次仍陷入死循环，输出优雅收尾提示，不再无限循环
+			log.Printf("[AI Client] 大模型自愈重试后仍处于退化状态，执行保护性收尾截断")
+			_ = onChunk("\n\n> ⚠️ **[系统提示]** 检测到大模型输出陷入局部死循环，系统已自动保护并收拢报告。")
+			break
 		}
 
 		// 若正常结束 (非由于 Token 长度限制 length 中断)，直接退出完成
@@ -185,14 +269,26 @@ func (c *Client) streamSingleRound(
 	maxTokens int,
 	detector *StreamLoopDetector,
 	onChunk StreamCallback,
+	opts ...StreamOptions,
 ) (string, error) {
+	streamOpts := c.getBaseStreamOptions()
+	if len(opts) > 0 {
+		streamOpts.Temperature = opts[0].Temperature
+		if opts[0].PresencePenalty != 0 {
+			streamOpts.PresencePenalty = opts[0].PresencePenalty
+		}
+		if opts[0].FrequencyPenalty != 0 {
+			streamOpts.FrequencyPenalty = opts[0].FrequencyPenalty
+		}
+	}
+
 	payload := map[string]interface{}{
 		"model":             modelName,
 		"messages":          messages,
 		"stream":            true,
-		"temperature":       0.2, // 保持高度确定性与严谨性
-		"frequency_penalty": 0.3, // 频率惩罚，抑制高频重复 Token
-		"presence_penalty":  0.3, // 存在惩罚，鼓励模型转向新的词汇与深度机理
+		"temperature":       streamOpts.Temperature,
+		"frequency_penalty": streamOpts.FrequencyPenalty,
+		"presence_penalty":  streamOpts.PresencePenalty,
 		"max_tokens":        maxTokens,
 	}
 	if strings.Contains(strings.ToLower(modelName), "o1") || strings.Contains(strings.ToLower(modelName), "o3") {
@@ -238,11 +334,8 @@ func (c *Client) streamSingleRound(
 		if chunk == "" {
 			return nil
 		}
-		if isLoop, alertMsg := detector.Feed(chunk); isLoop {
-			if alertMsg != "" {
-				_ = onChunk(alertMsg)
-			}
-			return io.EOF // 触发熔断保护，提前终止流读取
+		if isLoop, _ := detector.Feed(chunk); isLoop {
+			return io.EOF // 触发熔断保护，提前终止流读取 (由上层 StreamChat 统一调度自愈重试)
 		}
 		receivedChunks++
 		if rawBuffer.Len() > 0 {

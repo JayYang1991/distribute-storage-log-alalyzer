@@ -7,12 +7,15 @@ import (
 
 // StreamLoopDetector 用于检测大语言模型 (LLM) 流式输出中的自回归解码退化死循环 (Repetition Degeneration)
 type StreamLoopDetector struct {
-	window       []rune
-	maxWindow    int
-	minPeriod    int
-	minRepeat    int
-	minUniqChars int
-	triggered    bool
+	window          []rune
+	maxWindow       int
+	minPeriod       int
+	minRepeat       int
+	minUniqChars    int
+	triggered       bool
+	detectedLoopLen int
+	detectedTotalLen int
+	repeatedPattern string
 }
 
 // NewStreamLoopDetector 创建一个新的流式死循环检测器
@@ -74,7 +77,10 @@ func (d *StreamLoopDetector) Feed(chunk string) (bool, string) {
 
 		if len(uniq) >= d.minUniqChars {
 			d.triggered = true
+			d.detectedLoopLen = l
+			d.detectedTotalLen = totalLen
 			repeatedSample := string(d.window[startIdx : startIdx+l])
+			d.repeatedPattern = repeatedSample
 			if len([]rune(repeatedSample)) > 30 {
 				repeatedSample = string([]rune(repeatedSample)[:30]) + "..."
 			}
@@ -95,4 +101,25 @@ func (d *StreamLoopDetector) Feed(chunk string) (bool, string) {
 // IsTriggered 返回是否已经触发过熔断
 func (d *StreamLoopDetector) IsTriggered() bool {
 	return d.triggered
+}
+
+// TrimRedundantRunesCount 返回需要从输出末尾裁掉的冗余重复 Rune 数量 (保留第 1 次出现，裁剪后续冗余迭代)
+func (d *StreamLoopDetector) TrimRedundantRunesCount() int {
+	if !d.triggered || d.detectedLoopLen <= 0 {
+		return 0
+	}
+	return (d.minRepeat - 1) * d.detectedLoopLen
+}
+
+// TrimAllLoopRunesCount 返回需要裁掉的整个循环周期（包含第 1 次出现）的 Rune 数量
+func (d *StreamLoopDetector) TrimAllLoopRunesCount() int {
+	if !d.triggered || d.detectedTotalLen <= 0 {
+		return 0
+	}
+	return d.detectedTotalLen
+}
+
+// GetRepeatedPattern 返回触发死循环的原始特征片段
+func (d *StreamLoopDetector) GetRepeatedPattern() string {
+	return d.repeatedPattern
 }

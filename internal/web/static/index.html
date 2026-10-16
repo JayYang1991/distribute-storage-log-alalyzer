@@ -4297,6 +4297,8 @@
           <div style="display: flex; align-items: center; gap: 6px;">
             <span style="color: var(--text-dim);">推理模型:</span>
             <span id="single-ai-model-badge" class="badge" style="background: rgba(99, 102, 241, 0.2); color: #818cf8; border: 1px solid #818cf8;">-</span>
+            <select id="single-ai-model-select" class="form-control" style="display: none; padding: 1px 6px; height: 24px; font-size: 11px; width: auto; background: var(--bg-card); color: var(--text-main); border: 1px solid rgba(99, 102, 241, 0.4);" onchange="app.switchActiveModel(this.value)" title="快速切换当前生效的 AI 推理模型"></select>
+            <button type="button" class="btn btn-xs btn-outline-secondary" onclick="app.openAIConfigModal()" title="配置与管理 AI 模型" style="padding: 1px 6px; font-size: 11px; height: 24px; border: 1px solid rgba(99, 102, 241, 0.3);">⚙️ 模型管理</button>
           </div>
           <div style="display: flex; align-items: center; gap: 8px;">
             <button type="button" id="single-ai-cluster-jump-pill" class="btn btn-xs" style="display: none; background: rgba(99, 102, 241, 0.2); color: #818cf8; border: 1px solid rgba(99, 102, 241, 0.4); border-radius: 12px; padding: 2px 9px; font-size: 11px; cursor: pointer; transition: all 0.2s;" onclick="app.scrollToSingleAIEvents()" title="点击一键定位并查看核心聚类模式与物理证据">
@@ -4391,7 +4393,7 @@
                 <div style="color: var(--text-dim); text-align: center; padding: 16px 0;">报告生成后，可在此向 AI 追问具体细节或排障命令</div>
               </div>
               <div class="single-ai-chat-input-bar" style="display: flex; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--border-color); background: var(--bg-primary); position: sticky; bottom: 0; z-index: 10; flex-shrink: 0;">
-                <input type="text" id="single-ai-chat-input" placeholder="针对当前推演报告向 SRE 专家追问（例如：给出排查命令）..." style="flex: 1; font-size: 12px; padding: 6px 10px; background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 4px; color: var(--text-primary);" onkeydown="if(event.key==='Enter') app.sendSingleFileCopilotChat()">
+                <input type="text" id="single-ai-chat-input" placeholder="向 SRE 专家追问（如：分析 L120 报错机理、给出 Linux 只读排查命令、评估集群影响）..." style="flex: 1; font-size: 12px; padding: 6px 10px; background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 4px; color: var(--text-primary);" onkeydown="if(event.key==='Enter') app.sendSingleFileCopilotChat()">
                 <button type="button" id="btn-single-ai-chat-stop" class="btn btn-danger btn-sm" onclick="app.stopSingleFileCopilotChat()" style="display: none; background: #ef4444; border: none; color: #fff; font-weight: 600;">⏹️ 停止</button>
                 <button type="button" id="btn-single-ai-chat-send" class="btn btn-primary btn-sm" onclick="app.sendSingleFileCopilotChat()">发送</button>
               </div>
@@ -4399,7 +4401,7 @@
           </div>
 
           <!-- 尾栏 (28寸超大屏) / 自适应聚类物理证据核验工作台 (置于 Copilot 之后，即最后) -->
-          <div id="single-ai-events-card" class="single-ai-events-col single-ai-events-card-bottom" style="display: none; overflow: hidden;">
+          <div id="single-ai-events-card" class="single-ai-events-col single-ai-events-card-bottom" style="display: none; min-width: 440px; box-sizing: border-box; overflow: hidden;">
             <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; background: rgba(255, 255, 255, 0.04); border-bottom: 1px solid var(--border-color); cursor: pointer;" onclick="app.toggleSingleAIEventsList()">
               <span style="font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 6px;">
                 <span>🚨 提炼核心异常聚类 (<span id="single-ai-events-count">0</span> 类)</span>
@@ -4523,12 +4525,12 @@
 
   <!-- 模态框: AI 大模型服务配置 -->
   <div class="modal-overlay" id="modal-ai-config">
-    <div class="modal-content" style="max-width: 600px;">
+    <div class="modal-content" style="max-width: 720px; max-height: 90vh; display: flex; flex-direction: column;">
       <div class="modal-header">
         <h3 class="modal-title">⚙️ AI 大模型服务与推理网关配置</h3>
         <button class="modal-close" onclick="app.closeModal('modal-ai-config')">&times;</button>
       </div>
-      <div class="modal-body">
+      <div class="modal-body" style="overflow-y: auto;">
         <form id="form-ai-config" onsubmit="event.preventDefault(); app.saveAIConfig();">
           <div id="ai-cfg-scope-indicator" style="display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; border-radius: var(--radius-sm); margin-bottom: 14px; font-size: 12px; background: rgba(59, 130, 246, 0.08); border: 1px solid rgba(59, 130, 246, 0.25);">
             <div style="display: flex; align-items: center; gap: 8px;">
@@ -4544,74 +4546,129 @@
             </div>
           </div>
 
-          <div style="background: rgba(56, 189, 248, 0.08); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: var(--radius-sm); padding: 10px 14px; margin-bottom: 16px; font-size: 12px; color: var(--text-secondary); line-height: 1.5;">
-            💡 <strong>模型接入指南</strong>：系统全面采用外部大模型驱动。推荐对接企业内网私有部署的 <strong>Ollama</strong> 或 <strong>vLLM (DeepSeek-R1 / Qwen2.5-72B)</strong>，保障所有系统日志与拓扑 100% 不出机房；亦可接入兼容 OpenAI 协议的云端大模型服务。
+          <div style="background: rgba(56, 189, 248, 0.08); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: var(--radius-sm); padding: 10px 14px; margin-bottom: 14px; font-size: 12px; color: var(--text-secondary); line-height: 1.5;">
+            💡 <strong>模型接入指南</strong>：系统全面采用外部大模型驱动。支持用户保存 <strong>多个模型配置</strong>，并随时选择 <strong>1 个模型生效</strong>；可自由调节 <strong>采样温度</strong> 控制推演确定性。推荐对接企业内网私有部署的 <strong>Ollama</strong> 或 <strong>vLLM (DeepSeek-R1 / Qwen2.5-72B)</strong>，保障所有系统日志与拓扑 100% 不出机房。
           </div>
 
-          <div class="form-group">
+          <!-- 多模型配置卡片列表 -->
+          <div class="form-group" style="margin-bottom: 16px; background: rgba(30, 41, 59, 0.5); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
+              <div style="display: flex; align-items: center; gap: 8px;">
+                <strong style="font-size: 13px; color: var(--text-primary);">🗂️ 已保存的模型配置列表</strong>
+                <span style="font-size: 11px; color: var(--text-dim);">(多模型自由管理，仅 1 个生效)</span>
+              </div>
+              <button type="button" class="btn btn-primary btn-xs" onclick="app.addNewAIModelProfile()" style="display: inline-flex; align-items: center; gap: 4px;">
+                ➕ 添加新模型
+              </button>
+            </div>
+            <div id="ai-models-list-container" style="display: flex; flex-direction: column; gap: 8px; max-height: 180px; overflow-y: auto; padding-right: 4px;">
+              <!-- 动态渲染多模型配置卡片 -->
+            </div>
+          </div>
+
+          <div class="form-group" style="margin-bottom: 12px;">
             <label style="display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer;">
               <input type="checkbox" id="ai-cfg-enabled" checked> 启用 AI 专家深度根因与传播链分析 (RCA)
             </label>
           </div>
 
-          <!-- 常用大模型开箱即用快捷接入模板 -->
-          <div class="form-group" style="margin-bottom: 14px;">
-            <label class="form-label" style="display: flex; justify-content: space-between; align-items: center;">
-              <span>⚡ 常用推理端点快捷填入</span>
-              <span style="font-size: 11px; font-weight: normal; color: var(--text-dim);">点击自动填入推荐参数</span>
-            </label>
-            <div style="display: flex; flex-wrap: wrap; gap: 8px;">
-              <button type="button" class="btn btn-secondary btn-xs ai-preset-btn" onclick="app.applyAIPreset('ollama')" title="内网本地私有化部署 Ollama (默认端口 11434)">
-                🦙 Ollama (本地私有)
-              </button>
-              <button type="button" class="btn btn-secondary btn-xs ai-preset-btn" onclick="app.applyAIPreset('deepseek')" title="DeepSeek 官方 API (deepseek-chat)">
-                🐳 DeepSeek 官方
-              </button>
-              <button type="button" class="btn btn-secondary btn-xs ai-preset-btn" onclick="app.applyAIPreset('qwen')" title="阿里云百炼通义千问 (兼容 OpenAI 接口规范)">
-                ☁️ 阿里通义千问 (Qwen)
-              </button>
-              <button type="button" class="btn btn-secondary btn-xs ai-preset-btn" onclick="app.applyAIPreset('vllm')" title="企业内网 vLLM / TGI 私有高吞吐推理集群">
-                🚀 内网 vLLM 集群
-              </button>
+          <!-- 当前编辑的模型属性区域 -->
+          <div style="border: 1px solid rgba(56, 189, 248, 0.2); background: rgba(15, 23, 42, 0.4); border-radius: var(--radius-sm); padding: 12px; margin-bottom: 14px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; padding-bottom: 6px; border-bottom: 1px solid rgba(255, 255, 255, 0.08);">
+              <strong id="ai-model-form-title" style="font-size: 13px; color: #38bdf8;">📝 模型参数配置</strong>
+              <span id="ai-model-form-editing-badge" class="badge" style="background: rgba(56, 189, 248, 0.15); color: #38bdf8; font-size: 11px;">编辑当前生效模型</span>
             </div>
-          </div>
 
-          <div class="form-group">
-            <label class="form-label">服务提供商 / 运行架构 *</label>
-            <select class="form-control" id="ai-cfg-provider" onchange="app.onAIProviderChange()">
-              <option value="ollama">Ollama (本地私有化 - 内网最简部署 DeepSeek/Qwen)</option>
-              <option value="vllm">vLLM / TGI (企业级高吞吐私有推理集群)</option>
-              <option value="openai">OpenAI 协议兼容接口 (DeepSeek / 通义千问 / Kimi / 公共云API)</option>
-            </select>
-          </div>
+            <!-- 常用大模型开箱即用快捷接入模板 -->
+            <div class="form-group" style="margin-bottom: 12px;">
+              <label class="form-label" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                <span>⚡ 常用推理端点快捷填入</span>
+                <span style="font-size: 11px; font-weight: normal; color: var(--text-dim);">点击自动填入推荐参数</span>
+              </label>
+              <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+                <button type="button" class="btn btn-secondary btn-xs ai-preset-btn" onclick="app.applyAIPreset('ollama')" title="内网本地私有化部署 Ollama (默认端口 11434)">
+                  🦙 Ollama (本地私有)
+                </button>
+                <button type="button" class="btn btn-secondary btn-xs ai-preset-btn" onclick="app.applyAIPreset('deepseek')" title="DeepSeek 官方 API (deepseek-chat)">
+                  🐳 DeepSeek 官方
+                </button>
+                <button type="button" class="btn btn-secondary btn-xs ai-preset-btn" onclick="app.applyAIPreset('qwen')" title="阿里云百炼通义千问 (兼容 OpenAI 接口规范)">
+                  ☁️ 阿里通义千问 (Qwen)
+                </button>
+                <button type="button" class="btn btn-secondary btn-xs ai-preset-btn" onclick="app.applyAIPreset('vllm')" title="企业内网 vLLM / TGI 私有高吞吐推理集群">
+                  🚀 内网 vLLM 集群
+                </button>
+              </div>
+            </div>
 
-          <div class="form-group" id="ai-cfg-baseurl-group">
-            <label class="form-label">接口 Base URL *</label>
-            <input type="text" class="form-control" id="ai-cfg-baseurl" placeholder="例如: http://127.0.0.1:11434/v1 或 https://api.deepseek.com/v1" required>
-          </div>
+            <div class="form-group" id="ai-cfg-profile-name-group">
+              <label class="form-label">模型配置名称 (自定义标签) *</label>
+              <input type="text" class="form-control" id="ai-cfg-profile-name" placeholder="例如: 快速推理-DeepSeek / 内网Ollama大模型" required>
+            </div>
 
-          <div class="form-group" id="ai-cfg-model-group">
-            <label class="form-label">推理模型名称 (Model ID) *</label>
-            <input type="text" class="form-control" id="ai-cfg-model" placeholder="例如: deepseek-r1:70b 或 qwen2.5:72b 或 deepseek-chat" required>
-          </div>
-
-          <div class="form-group" id="ai-cfg-apikey-group">
-            <label class="form-label">API Key / Token (私有 Ollama 可留空)</label>
-            <input type="password" class="form-control" id="ai-cfg-apikey" placeholder="sk-...">
-          </div>
-
-          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
             <div class="form-group">
-              <label class="form-label">单次推演超时时间 (秒)</label>
-              <input type="number" class="form-control" id="ai-cfg-timeout" min="10" max="3600" value="600" placeholder="默认 600 秒 (10 分钟)，最大 3600 秒 (60 分钟)">
-              <small style="color: var(--text-dim); font-size: 11px;">默认 600 秒 (10 分钟)，最大支持 3600 秒 (60 分钟)。针对大参数量或深度思考长文本模型 (如 DeepSeek-R1) 建议设置 900 秒以上；若使用中转网关 (如 OneAPI/NewAPI/Nginx)，请确保网关读超时亦同步调大以防中断。</small>
+              <label class="form-label">服务提供商 / 运行架构 *</label>
+              <select class="form-control" id="ai-cfg-provider" onchange="app.onAIProviderChange()">
+                <option value="ollama">Ollama (本地私有化 - 内网最简部署 DeepSeek/Qwen)</option>
+                <option value="vllm">vLLM / TGI (企业级高吞吐私有推理集群)</option>
+                <option value="openai">OpenAI 协议兼容接口 (DeepSeek / 通义千问 / Kimi / 公共云API)</option>
+              </select>
             </div>
-            <div class="form-group">
-              <label class="form-label">单次最大输出 Token 上限 (Max Tokens)</label>
-              <input type="number" class="form-control" id="ai-cfg-maxtokens" min="1024" max="65536" step="1024" value="8192" placeholder="默认 8192，最大 65536">
-              <small style="color: var(--text-dim); font-size: 11px;">单次生成最大 Token 长度。针对 DeepSeek-R1 / Qwen 等包含深度思考推理链的模型，建议保持 8192 或提高至 16384，配合后台自动断点续写机制，彻底杜绝内容截断。</small>
+
+            <div class="form-group" id="ai-cfg-baseurl-group">
+              <label class="form-label">接口 Base URL *</label>
+              <input type="text" class="form-control" id="ai-cfg-baseurl" placeholder="例如: http://127.0.0.1:11434/v1 或 https://api.deepseek.com/v1" required>
+            </div>
+
+            <div class="form-group" id="ai-cfg-model-group">
+              <label class="form-label">推理模型名称 (Model ID) *</label>
+              <input type="text" class="form-control" id="ai-cfg-model" placeholder="例如: deepseek-r1:70b 或 qwen2.5:72b 或 deepseek-chat" required>
+            </div>
+
+            <div class="form-group" id="ai-cfg-apikey-group">
+              <label class="form-label">API Key / Token (私有 Ollama 可留空)</label>
+              <input type="password" class="form-control" id="ai-cfg-apikey" placeholder="sk-...">
+            </div>
+
+            <!-- 模型采样温度调节 (支持滑动条与精确数值双向联动) -->
+            <div class="form-group" style="margin-top: 10px; margin-bottom: 12px; background: rgba(30, 41, 59, 0.4); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: var(--radius-sm); padding: 10px 12px;">
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                <label class="form-label" style="margin-bottom: 0; display: flex; align-items: center; gap: 6px;">
+                  <span>🌡️ 模型采样温度 (Temperature)</span>
+                </label>
+                <div style="display: flex; align-items: center; gap: 8px;">
+                  <span id="ai-cfg-temp-badge" class="badge" style="background: rgba(56, 189, 248, 0.15); color: #38bdf8; font-family: monospace; font-size: 11px; border: 1px solid rgba(56, 189, 248, 0.3);">0.35 (推荐: SRE故障分析)</span>
+                  <input type="number" id="ai-cfg-temperature-num" min="0.0" max="2.0" step="0.05" value="0.35" class="form-control" style="width: 70px; padding: 2px 6px; height: 26px; text-align: center; font-size: 12px; font-weight: 600;" oninput="app.onAITemperatureNumChange(this.value)">
+                </div>
+              </div>
+              <div style="display: flex; align-items: center; gap: 12px; margin: 8px 0 4px 0;">
+                <input type="range" id="ai-cfg-temperature" min="0.0" max="2.0" step="0.05" value="0.35" style="flex: 1; accent-color: #38bdf8; cursor: pointer;" oninput="app.onAITemperatureSliderChange(this.value)">
+              </div>
+              <div style="display: flex; justify-content: space-between; font-size: 11px; color: var(--text-dim); margin-top: 4px;">
+                <span>0.0 (严谨确定)</span>
+                <span>0.35 (推荐: SRE根因分析)</span>
+                <span>0.70 (通用平衡)</span>
+                <span>1.0+ (高发散创意)</span>
+              </div>
+              <small style="color: var(--text-dim); font-size: 11px; display: block; margin-top: 6px; line-height: 1.4;">
+                💡 采样温度直接影响大模型推演时的发散概率：针对分布式日志故障推演与聚类，推荐设为 <strong>0.20 ~ 0.40</strong>，可确保结论严谨真实且避免幻觉命令行；数值越低越确定，0.0 为完全贪婪采样。
+              </small>
+            </div>
+
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+              <div class="form-group" style="margin-bottom: 0;">
+                <label class="form-label">单次推演超时时间 (秒)</label>
+                <input type="number" class="form-control" id="ai-cfg-timeout" min="10" max="3600" value="600" placeholder="默认 600 秒 (10 分钟)">
+                <small style="color: var(--text-dim); font-size: 11px;">默认 600 秒，长文本建议 900 秒以上</small>
+              </div>
+              <div class="form-group" style="margin-bottom: 0;">
+                <label class="form-label">最大输出 Token 上限</label>
+                <input type="number" class="form-control" id="ai-cfg-maxtokens" min="1024" max="65536" step="1024" value="8192" placeholder="默认 8192">
+                <small style="color: var(--text-dim); font-size: 11px;">单次生成上限，配合自动续写机制</small>
+              </div>
             </div>
           </div>
+
           <div class="form-group" id="ai-cfg-auto-critical-group" style="display: flex; align-items: center; margin-top: 6px;">
             <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer;">
               <input type="checkbox" id="ai-cfg-auto-critical"> 对致命故障自动执行后台分析

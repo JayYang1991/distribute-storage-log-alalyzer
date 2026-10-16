@@ -907,6 +907,7 @@ tr:hover td {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overflow-x: hidden !important;
   padding: 14px 18px;
   display: flex;
   flex-direction: column;
@@ -1144,9 +1145,13 @@ tr:hover td {
 
 /* 28寸 (2K/4K ≥ 1800px) 超宽大屏：三栏全景视窗 (3-Column Panoramic View: Report | Copilot | Events) */
 @media (min-width: 1800px) {
-  .single-ai-main-grid {
+  .single-ai-main-grid,
+  .single-ai-main-grid.mode-report,
+  .single-ai-main-grid.mode-copilot,
+  .single-ai-main-grid.mode-events,
+  .single-ai-main-grid.mode-all {
     display: grid !important;
-    grid-template-columns: minmax(0, 1.05fr) minmax(360px, 0.9fr) minmax(520px, 1.35fr) !important;
+    grid-template-columns: minmax(360px, 1.05fr) minmax(340px, 0.85fr) minmax(480px, 1.25fr) !important;
     gap: 16px !important;
     align-items: stretch !important;
   }
@@ -1156,6 +1161,14 @@ tr:hover td {
   .single-ai-main-grid #single-ai-events-card {
     display: flex !important;
     grid-column: auto !important;
+  }
+  .single-ai-main-grid #single-ai-col-report {
+    min-width: 0 !important;
+    max-width: 100% !important;
+  }
+  .single-ai-main-grid #single-ai-events-card {
+    min-width: 480px !important;
+    max-width: 100% !important;
   }
   .single-ai-events-col {
     margin-top: 0 !important;
@@ -1178,13 +1191,20 @@ tr:hover td {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  min-width: 0;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  overflow: hidden !important;
 }
 
 .single-ai-report-box {
   min-height: 200px;
   max-height: 540px;
-  overflow-y: auto;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  overflow-x: hidden !important;
+  overflow-y: auto !important;
+  word-break: break-word !important;
+  overflow-wrap: break-word !important;
   padding: 14px 16px;
   background: var(--bg-primary);
   border-radius: var(--radius-sm);
@@ -1270,6 +1290,8 @@ tr:hover td {
   border: 1px solid var(--border-color);
   border-radius: var(--radius-sm);
   min-height: 0;
+  min-width: 440px !important; /* 核心硬件级保底：任何情况下均不可被同级元素挤压小于 440px */
+  flex-shrink: 0 !important;   /* 在任何弹性布局下拒绝被挤压缩水 */
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
 }
 
@@ -4335,7 +4357,8 @@ th.sortable-th.sorted-desc .sort-indicator {
   border-radius: var(--radius-sm, 6px);
   background: rgba(15, 23, 42, 0.5);
   margin-bottom: 16px;
-  overflow: hidden;
+  overflow: hidden !important;
+  max-width: 100% !important;
   transition: border-color 0.2s;
 }
 
@@ -4347,6 +4370,8 @@ th.sortable-th.sorted-desc .sort-indicator {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap !important;
+  gap: 6px 10px !important;
   padding: 9px 14px;
   cursor: pointer;
   background: rgba(99, 102, 241, 0.08);
@@ -4355,6 +4380,14 @@ th.sortable-th.sorted-desc .sort-indicator {
   font-weight: 600;
   color: #818cf8;
   list-style: none;
+}
+
+.ai-interaction-summary > span:first-child {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-width: 0;
 }
 
 .ai-interaction-summary::-webkit-details-marker {
@@ -4403,6 +4436,30 @@ th.sortable-th.sorted-desc .sort-indicator {
 
 .ai-final-conclusion-box {
   margin-top: 6px;
+  min-width: 0 !important;
+  max-width: 100% !important;
+  overflow: hidden !important;
+}
+
+/* 结论报告 Markdown 内容强隔离与自适应排版规范 */
+.markdown-body {
+  min-width: 0 !important;
+  max-width: 100% !important;
+  word-break: break-word !important;
+  overflow-wrap: break-word !important;
+}
+
+.markdown-body pre {
+  max-width: 100% !important;
+  overflow-x: auto !important;
+  white-space: pre-wrap !important;
+  word-break: break-all !important;
+}
+
+.markdown-body table {
+  table-layout: auto !important;
+  max-width: 100% !important;
+  word-break: break-word !important;
 }
 
 .ai-interaction-think-box {
