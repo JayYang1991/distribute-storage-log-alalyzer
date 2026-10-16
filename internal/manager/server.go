@@ -38,6 +38,37 @@ type Server struct {
 	controlClient       *http.Client // 控制面轻量调用客户端 (15秒超时)
 	searchRequestsTotal uint64
 	searchLatencySumMs  uint64
+	serverCtx           context.Context
+	serverCancel        context.CancelFunc
+}
+
+func (s *Server) ServerContext() context.Context {
+	if s.serverCtx != nil {
+		return s.serverCtx
+	}
+	return context.Background()
+}
+
+// canUserAccessArchive 集中校验用户是否有权访问指定归档 (遵循现有产品语义：管理员豁免、活跃状态检查、PermArchiveView 权限校验与归属校验)
+func (s *Server) canUserAccessArchive(user *model.User, archiveID string) bool {
+	if user == nil || user.Status != "active" {
+		return false
+	}
+	if user.Role == "admin" {
+		return true
+	}
+	if !user.HasPermission(model.PermArchiveView) {
+		return false
+	}
+	archive, err := s.store.GetArchive(archiveID)
+	if err != nil || archive == nil {
+		return false
+	}
+	// 全员共享模式：所有 active 且具备 PermArchiveView 的用户可查看；若为私有归档则检查所属权
+	if archive.Username != "" && archive.Username != user.Username && archive.UserID != user.ID {
+		return false
+	}
+	return true
 }
 
 func NewServer(cfg *config.Config, s *store.Store, staticFS http.FileSystem) *Server {
@@ -73,6 +104,10 @@ func NewServer(cfg *config.Config, s *store.Store, staticFS http.FileSystem) *Se
 			Transport: controlTransport,
 			Timeout:   15 * time.Second,
 		},
+	}
+	srv.serverCtx, srv.serverCancel = context.WithCancel(context.Background())
+	if aiService != nil && aiService.GetOrchestrator() != nil {
+		aiService.GetOrchestrator().RecoverInterruptedRuns()
 	}
 	// 清理已废弃的旧预置规则 (Ceph, HDFS, MinIO 以及原 DistributedSystem 专用规则，仅保留 Generic 通用规则)
 	if existingRules, err := s.ListRules(); err == nil {

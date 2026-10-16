@@ -3,7 +3,10 @@ package ai
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -16,6 +19,21 @@ import (
 	"dist-log-analyzer/internal/model"
 	"dist-log-analyzer/internal/store"
 )
+
+var (
+	// ErrIdempotencyConflict 同一幂等键提交了不同请求内容
+	ErrIdempotencyConflict = errors.New("idempotency conflict: key exists with different payload")
+	// ErrSessionBusy 当前会话已有任务处于运行中
+	ErrSessionBusy = errors.New("session is busy: a run is already executing")
+)
+
+// IdempotencyRecord 幂等记录实体
+type IdempotencyRecord struct {
+	RecordKey   string    `json:"record_key"`
+	Fingerprint string    `json:"fingerprint"`
+	RunID       string    `json:"run_id"`
+	CreatedAt   time.Time `json:"created_at"`
+}
 
 // ActiveRun 运行中的任务实例
 type ActiveRun struct {
@@ -32,6 +50,27 @@ type ActiveRun struct {
 	subscribers  []chan model.CopilotSSEEvent
 	closed       bool
 	lastActionID string
+}
+
+// TransitionToFinal 原子转换任务至终态，如果已处于终态则返回 false (不可逆状态机)
+func (r *ActiveRun) TransitionToFinal(status model.CopilotRunStatus) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.Status == model.RunStatusCompleted || r.Status == model.RunStatusFailed ||
+		r.Status == model.RunStatusCancelled || r.Status == model.RunStatusInterrupted {
+		return false
+	}
+	r.Status = status
+	r.CompletedAt = time.Now()
+	return true
+}
+
+// IsFinal 检查当前任务是否已进入不可逆终态
+func (r *ActiveRun) IsFinal() bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.Status == model.RunStatusCompleted || r.Status == model.RunStatusFailed ||
+		r.Status == model.RunStatusCancelled || r.Status == model.RunStatusInterrupted
 }
 
 func (r *ActiveRun) Broadcast(event model.CopilotSSEEvent) {
@@ -75,21 +114,74 @@ func (r *ActiveRun) Subscribe() (<-chan model.CopilotSSEEvent, []model.CopilotSS
 
 // CopilotOrchestrator 服务端统一编排与控制层
 type CopilotOrchestrator struct {
-	mu       sync.RWMutex
-	store    *store.Store
-	aiSvc    *Service
-	runs     map[string]*ActiveRun
-	runSeq   uint64
-	sessions map[string]*model.CopilotClientContext // session_id -> context
+	mu             sync.RWMutex
+	store          *store.Store
+	aiSvc          *Service
+	runs           map[string]*ActiveRun
+	runSeq         uint64
+	sessions       map[string]*model.CopilotClientContext // session_id -> context
+	idempotencyMap map[string]*IdempotencyRecord          // recordKey -> record
+	activeSessions map[string]string                      // session_id -> running runID
+	registry       *ToolRegistry                          // 统一契约化工具注册表
 }
 
 // NewCopilotOrchestrator 初始化编排器
 func NewCopilotOrchestrator(s *store.Store, aiSvc *Service) *CopilotOrchestrator {
 	return &CopilotOrchestrator{
-		store:    s,
-		aiSvc:    aiSvc,
-		runs:     make(map[string]*ActiveRun),
-		sessions: make(map[string]*model.CopilotClientContext),
+		store:          s,
+		aiSvc:          aiSvc,
+		runs:           make(map[string]*ActiveRun),
+		sessions:       make(map[string]*model.CopilotClientContext),
+		idempotencyMap: make(map[string]*IdempotencyRecord),
+		activeSessions: make(map[string]string),
+		registry:       NewDefaultToolRegistry(),
+	}
+}
+
+// ComputeRequestFingerprint 计算规范化请求内容的 SHA-256 指纹
+func ComputeRequestFingerprint(archiveID, sessionID, message string, ctx model.CopilotClientContext) string {
+	raw, _ := json.Marshal(struct {
+		ArchiveID string                     `json:"archive_id"`
+		SessionID string                     `json:"session_id"`
+		Message   string                     `json:"message"`
+		Context   model.CopilotClientContext `json:"context"`
+	}{
+		ArchiveID: strings.TrimSpace(archiveID),
+		SessionID: strings.TrimSpace(sessionID),
+		Message:   strings.TrimSpace(message),
+		Context:   ctx,
+	})
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// RecoverInterruptedRuns 服务启动或重启时，将未完结的 Run 恢复为 interrupted 状态并清理忙碌会话
+func (co *CopilotOrchestrator) RecoverInterruptedRuns() {
+	co.mu.Lock()
+	defer co.mu.Unlock()
+	for _, run := range co.runs {
+		if run.Status == model.RunStatusCreated || run.Status == model.RunStatusRunning {
+			run.Status = model.RunStatusInterrupted
+			run.CompletedAt = time.Now()
+			run.Broadcast(model.CopilotSSEEvent{
+				Event: "run.failed",
+				Data: map[string]interface{}{
+					"run_id":        run.RunID,
+					"error_code":    "server_interrupted",
+					"error_message": "服务重启中断，任务已终止",
+					"recoverable":   true,
+				},
+			})
+		}
+	}
+	co.activeSessions = make(map[string]string)
+}
+
+func (co *CopilotOrchestrator) releaseSession(sessionID, runID string) {
+	co.mu.Lock()
+	defer co.mu.Unlock()
+	if co.activeSessions[sessionID] == runID {
+		delete(co.activeSessions, sessionID)
 	}
 }
 
@@ -117,23 +209,22 @@ func (co *CopilotOrchestrator) GetRun(runID string) *ActiveRun {
 	return co.runs[runID]
 }
 
-// CancelRun 取消指定运行任务
+// CancelRun 取消指定运行任务 (created 状态亦可取消)
 func (co *CopilotOrchestrator) CancelRun(runID string) bool {
 	run := co.GetRun(runID)
 	if run == nil {
 		return false
 	}
 
-	run.mu.Lock()
-	if run.Status == model.RunStatusCompleted || run.Status == model.RunStatusCancelled || run.Status == model.RunStatusFailed {
-		run.mu.Unlock()
+	if !run.TransitionToFinal(model.RunStatusCancelled) {
 		return false
 	}
 
-	run.Status = model.RunStatusCancelled
-	run.CompletedAt = time.Now()
+	co.releaseSession(run.SessionID, run.RunID)
+
+	run.mu.RLock()
 	cancel := run.CancelFunc
-	run.mu.Unlock()
+	run.mu.RUnlock()
 
 	if cancel != nil {
 		cancel()
@@ -151,31 +242,73 @@ func (co *CopilotOrchestrator) CancelRun(runID string) bool {
 	return true
 }
 
-// CreateAndStartRun 创建并启动异步排障与意图编排任务
+// CreateAndStartRun 保持向后兼容的创建入口
 func (co *CopilotOrchestrator) CreateAndStartRun(
 	parentCtx context.Context,
 	username string,
 	req model.CopilotRunRequest,
 ) (*ActiveRun, error) {
+	run, _, err := co.CreateAndStartRunWithOptions(parentCtx, username, req, "")
+	return run, err
+}
+
+// CreateAndStartRunWithOptions 支持幂等控制与会话排他锁的排障任务创建入口
+func (co *CopilotOrchestrator) CreateAndStartRunWithOptions(
+	parentCtx context.Context,
+	username string,
+	req model.CopilotRunRequest,
+	idempotencyKey string,
+) (*ActiveRun, bool, error) {
 	if strings.TrimSpace(req.ArchiveID) == "" {
-		return nil, fmt.Errorf("archive_id 不能为空")
+		return nil, false, fmt.Errorf("archive_id 不能为空")
 	}
 	if strings.TrimSpace(req.Message) == "" {
-		return nil, fmt.Errorf("提问内容不能为空")
+		return nil, false, fmt.Errorf("提问内容不能为空")
 	}
 
 	// 1. 服务端权威核验：检查归档是否存在
 	archive, err := co.store.GetArchive(req.ArchiveID)
 	if err != nil || archive == nil {
-		return nil, fmt.Errorf("归档日志不存在或无法读取: %s", req.ArchiveID)
+		return nil, false, fmt.Errorf("归档日志不存在或无法读取: %s", req.ArchiveID)
 	}
 
-	runID := fmt.Sprintf("run_%d_%d", time.Now().Unix(), atomic.AddUint64(&co.runSeq, 1))
 	sessionID := req.SessionID
 	if sessionID == "" {
 		sessionID = fmt.Sprintf("sess_%s_%s", username, req.ArchiveID)
 	}
+	req.SessionID = sessionID
 
+	fingerprint := ComputeRequestFingerprint(req.ArchiveID, sessionID, req.Message, req.ClientContext)
+
+	co.mu.Lock()
+	// 幂等优先判定：如果携带了幂等键
+	if idempotencyKey != "" {
+		recKey := username + ":" + idempotencyKey
+		if rec, exists := co.idempotencyMap[recKey]; exists {
+			if rec.Fingerprint == fingerprint {
+				// 指纹一致，安全返回原 Run
+				existingRun := co.runs[rec.RunID]
+				co.mu.Unlock()
+				if existingRun != nil {
+					return existingRun, true, nil
+				}
+			} else {
+				// 键相同但指纹不同，冲突
+				co.mu.Unlock()
+				return nil, false, ErrIdempotencyConflict
+			}
+		}
+	}
+
+	// 会话排他锁检查：同一个会话在同一时刻只允许一个运行中任务
+	if activeRunID, busy := co.activeSessions[sessionID]; busy && activeRunID != "" {
+		if existingRun, ok := co.runs[activeRunID]; ok && existingRun != nil && (existingRun.Status == model.RunStatusCreated || existingRun.Status == model.RunStatusRunning) {
+			co.mu.Unlock()
+			return nil, false, ErrSessionBusy
+		}
+	}
+
+	runID := fmt.Sprintf("run_%d_%d", time.Now().Unix(), atomic.AddUint64(&co.runSeq, 1))
 	runCtx, cancel := context.WithTimeout(parentCtx, 90*time.Second)
 
 	activeRun := &ActiveRun{
@@ -190,8 +323,16 @@ func (co *CopilotOrchestrator) CreateAndStartRun(
 		subscribers: make([]chan model.CopilotSSEEvent, 0, 2),
 	}
 
-	co.mu.Lock()
 	co.runs[runID] = activeRun
+	co.activeSessions[sessionID] = runID
+	if idempotencyKey != "" {
+		co.idempotencyMap[username+":"+idempotencyKey] = &IdempotencyRecord{
+			RecordKey:   username + ":" + idempotencyKey,
+			Fingerprint: fingerprint,
+			RunID:       runID,
+			CreatedAt:   time.Now(),
+		}
+	}
 	if req.ClientContext.ActiveTab != "" || req.ClientContext.ActiveFile != "" {
 		co.sessions[sessionID] = &req.ClientContext
 	}
@@ -200,7 +341,7 @@ func (co *CopilotOrchestrator) CreateAndStartRun(
 	// 异步执行编排流水线
 	go co.executeRunPipeline(runCtx, activeRun, archive, req)
 
-	return activeRun, nil
+	return activeRun, false, nil
 }
 
 // executeRunPipeline 执行完整的意图识别、只读探查与动作决策流水线
@@ -211,9 +352,12 @@ func (co *CopilotOrchestrator) executeRunPipeline(
 	req model.CopilotRunRequest,
 ) {
 	defer run.CancelFunc()
+	defer co.releaseSession(run.SessionID, run.RunID)
 
 	run.mu.Lock()
-	run.Status = model.RunStatusRunning
+	if run.Status == model.RunStatusCreated {
+		run.Status = model.RunStatusRunning
+	}
 	run.mu.Unlock()
 
 	run.Broadcast(model.CopilotSSEEvent{
@@ -229,19 +373,17 @@ func (co *CopilotOrchestrator) executeRunPipeline(
 	// 检查模型客户端配置
 	client, cfg := co.aiSvc.getClientForUser(run.Username)
 	if strings.TrimSpace(cfg.BaseURL) == "" {
-		run.mu.Lock()
-		run.Status = model.RunStatusFailed
-		run.CompletedAt = time.Now()
-		run.mu.Unlock()
-		run.Broadcast(model.CopilotSSEEvent{
-			Event: "run.failed",
-			Data: map[string]interface{}{
-				"run_id":        run.RunID,
-				"error_code":    "ai_not_configured",
-				"error_message": "当前未配置大模型服务 (BaseURL)，请在 AI 设置中配置后重试",
-				"recoverable":   false,
-			},
-		})
+		if run.TransitionToFinal(model.RunStatusFailed) {
+			run.Broadcast(model.CopilotSSEEvent{
+				Event: "run.failed",
+				Data: map[string]interface{}{
+					"run_id":        run.RunID,
+					"error_code":    "ai_not_configured",
+					"error_message": "当前未配置大模型服务 (BaseURL)，请在 AI 设置中配置后重试",
+					"recoverable":   false,
+				},
+			})
+		}
 		return
 	}
 
@@ -257,40 +399,111 @@ func (co *CopilotOrchestrator) executeRunPipeline(
 	// 3. 构建装配 System Prompt 与动作规范
 	systemPrompt := co.buildSystemPrompt(archive, nodeIndex, req)
 
-	// 4. 调用大模型并流式消费
-	var fullResponse strings.Builder
-	seq := 0
-
-	asm := AssemblyResult{
-		SystemPrompt: systemPrompt,
+	// 4. 调用大模型并流式消费 (支持多步 ReAct 自主探查循环与平滑收敛)
+	env := &ToolEnvironment{
+		ArchiveID:  archive.ID,
+		ExtractDir: archive.ExtractPath,
+		Store:      co.store,
 	}
 
-	err := client.StreamChat(ctx, req.Message, asm, func(chunk string) error {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
+	maxExploreTurns := 3
+	currentTurn := 0
+	conversationLog := req.Message
+	var finalOutput string
+	seq := 0
+
+	for currentTurn < maxExploreTurns {
+		currentTurn++
+		var turnResponse strings.Builder
+
+		asm := AssemblyResult{
+			SystemPrompt: systemPrompt,
 		}
-		fullResponse.WriteString(chunk)
-		seq++
+
+		err := client.StreamChat(ctx, conversationLog, asm, func(chunk string) error {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			default:
+			}
+			turnResponse.WriteString(chunk)
+			seq++
+			run.Broadcast(model.CopilotSSEEvent{
+				Event: "message.delta",
+				Data: map[string]interface{}{
+					"seq":        seq,
+					"delta_text": chunk,
+				},
+			})
+			return nil
+		})
+
+		if err != nil {
+			if ctx.Err() == context.Canceled {
+				// 已由 CancelRun 处理
+				return
+			}
+			// 真实模型调用失败或超时，绝不进入 completed，真实标记 failed
+			if run.TransitionToFinal(model.RunStatusFailed) {
+				run.Broadcast(model.CopilotSSEEvent{
+					Event: "run.failed",
+					Data: map[string]interface{}{
+						"run_id":                   run.RunID,
+						"error_code":               "model_invocation_failed",
+						"error_message":            err.Error(),
+						"partial_result_available": len(run.Events) > 0,
+					},
+				})
+			}
+			return
+		}
+
+		output := turnResponse.String()
+		finalOutput = output
+
+		// 检查是否包含 ReAct Action 调用
+		actionName, actionInput := extractReActAction(output)
+		if actionName == "" || strings.Contains(output, "Final Answer:") {
+			// 模型未调用工具或输出了 Final Answer，探查完成
+			break
+		}
+
+		// 广播工具执行状态
 		run.Broadcast(model.CopilotSSEEvent{
-			Event: "message.delta",
+			Event: "tool.status",
 			Data: map[string]interface{}{
-				"seq":        seq,
-				"delta_text": chunk,
+				"tool_name": actionName,
+				"status":    "running",
+				"summary":   fmt.Sprintf("正在调用工具 [%s] 查证中...", actionName),
 			},
 		})
-		return nil
-	})
 
-	if err != nil && ctx.Err() == context.Canceled {
-		// 已由 cancel 处理
-		return
+		// 执行工具调用
+		toolRes := co.registry.Execute(ctx, env, actionName, actionInput)
+
+		// 若产出客观证据，下发 evidence.added
+		for _, ev := range toolRes.Evidence {
+			run.Broadcast(model.CopilotSSEEvent{
+				Event: "evidence.added",
+				Data:  ev,
+			})
+		}
+
+		run.Broadcast(model.CopilotSSEEvent{
+			Event: "tool.status",
+			Data: map[string]interface{}{
+				"tool_name": actionName,
+				"status":    toolRes.Status,
+				"summary":   fmt.Sprintf("工具 [%s] 执行完成 (%s)", actionName, toolRes.Status),
+			},
+		})
+
+		// 将客观观测回注为 Observation 继续下一轮推理
+		conversationLog += fmt.Sprintf("\n%s\n[Observation: %s]", output, toolRes.RawText)
 	}
 
 	// 5. 从大模型回复中提取并校验动作提议（Action Proposal）
-	rawOutput := fullResponse.String()
-	proposal := co.ExtractAndValidateAction(run.RunID, archive, nodeIndex, rawOutput, req.Message)
+	proposal := co.ExtractAndValidateAction(run.RunID, archive, nodeIndex, finalOutput, req.Message)
 	if proposal != nil {
 		run.Broadcast(model.CopilotSSEEvent{
 			Event: "action.proposed",
@@ -299,20 +512,33 @@ func (co *CopilotOrchestrator) executeRunPipeline(
 	}
 
 	// 6. 标记任务完成
-	run.mu.Lock()
-	if run.Status != model.RunStatusCancelled {
-		run.Status = model.RunStatusCompleted
-		run.CompletedAt = time.Now()
+	if run.TransitionToFinal(model.RunStatusCompleted) {
+		run.Broadcast(model.CopilotSSEEvent{
+			Event: "run.completed",
+			Data: map[string]interface{}{
+				"run_id":      run.RunID,
+				"duration_ms": time.Since(run.CreatedAt).Milliseconds(),
+			},
+		})
 	}
-	run.mu.Unlock()
+}
 
-	run.Broadcast(model.CopilotSSEEvent{
-		Event: "run.completed",
-		Data: map[string]interface{}{
-			"run_id":      run.RunID,
-			"duration_ms": time.Since(run.CreatedAt).Milliseconds(),
-		},
-	})
+// extractReActAction 从文本中解析 ReAct 格式的 Action 与 Action Input
+func extractReActAction(text string) (string, string) {
+	reAction := regexp.MustCompile(`(?i)(?:^|\n)Action:\s*([a-zA-Z0-9_-]+)`)
+	mAction := reAction.FindStringSubmatch(text)
+	if len(mAction) < 2 {
+		return "", ""
+	}
+	actionName := strings.TrimSpace(mAction[1])
+
+	reInput := regexp.MustCompile(`(?is)(?:^|\n)Action\s*Input:\s*(\{.*?\}|\[.*?\]|"[^"]*"|[^\n]+)`)
+	mInput := reInput.FindStringSubmatch(text)
+	actionInput := "{}"
+	if len(mInput) >= 2 {
+		actionInput = strings.TrimSpace(mInput[1])
+	}
+	return actionName, actionInput
 }
 
 // inspectReadOnlyEvidences 提取只读探查证据（例如锁定目标守护进程的关键错误行）
@@ -528,6 +754,27 @@ func (co *CopilotOrchestrator) ExtractAndValidateAction(
 		}
 		if mode, ok := pMap["mode"].(string); ok {
 			proposal.Params.Mode = mode
+		}
+		if jtl, ok := pMap["jump_to_line"].(float64); ok {
+			proposal.Params.JumpToLine = int64(jtl)
+		} else if jtlInt, ok := pMap["jump_to_line"].(int64); ok {
+			proposal.Params.JumpToLine = jtlInt
+		}
+		if cf, ok := pMap["chart_filter"].(string); ok {
+			proposal.Params.ChartFilter = strings.TrimSpace(cf)
+		}
+		if trMap, ok := pMap["time_range"].(map[string]interface{}); ok {
+			tr := &model.CopilotTimeRange{}
+			if st, ok := trMap["start"].(string); ok {
+				tr.Start = strings.TrimSpace(st)
+			}
+			if et, ok := trMap["end"].(string); ok {
+				tr.End = strings.TrimSpace(et)
+			}
+			if raw, ok := trMap["raw_text"].(string); ok {
+				tr.RawText = strings.TrimSpace(raw)
+			}
+			proposal.Params.TimeRange = tr
 		}
 	}
 

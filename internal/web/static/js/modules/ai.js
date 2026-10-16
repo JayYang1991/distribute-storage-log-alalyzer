@@ -5195,11 +5195,15 @@
     activeRunID: null,
     eventSource: null,
     isResizing: false,
-    historyMessages: []
+    historyMessages: [],
+    executedActionIDs: new Set()
   },
 
   async openArchiveCopilot(archiveID) {
     if (!archiveID) return;
+    if (this.copilotWorkbenchState.archiveID !== archiveID) {
+      this.copilotWorkbenchState.executedActionIDs.clear();
+    }
     this.copilotWorkbenchState.archiveID = archiveID;
 
     // 检查是否配置了大模型
@@ -5405,12 +5409,13 @@
 
     try {
       // 1. POST /api/copilot/runs 创建任务
+      const activeFileRel = (this.currentViewingFile && this.currentViewingFile.archiveID === archiveID && this.currentViewingFile.relPath) ? this.currentViewingFile.relPath : "";
       const payload = {
         archive_id: archiveID,
         message: text,
         client_context: {
-          active_tab: this.currentTab || "archives",
-          active_file: this.currentViewingFile || ""
+          active_tab: this.activeTab || "archives",
+          active_file: activeFileRel
         }
       };
 
@@ -5652,19 +5657,52 @@
     }
 
     if (!action || !action.type) return;
+
+    // 动作幂等去重 (防止重放导致重复执行)
+    if (action.action_id) {
+      if (!this.copilotWorkbenchState.executedActionIDs) {
+        this.copilotWorkbenchState.executedActionIDs = new Set();
+      }
+      if (this.copilotWorkbenchState.executedActionIDs.has(action.action_id)) {
+        return;
+      }
+      this.copilotWorkbenchState.executedActionIDs.add(action.action_id);
+    }
+
     const params = action.params || {};
     const aid = params.archive_id || this.copilotWorkbenchState.archiveID;
 
     // 前端白名单受控动作适配器 (Strict Whitelist)
     switch (action.type) {
       case "open_search":
-        const kw = (params.query && params.query.terms) ? params.query.terms.join(" ") : "";
-        this.viewFiles(aid, '__search__', {
-          keyword: kw,
-          files: params.target_files,
-          startTime: params.time_range ? params.time_range.start : undefined,
-          endTime: params.time_range ? params.time_range.end : undefined
-        });
+        (async () => {
+          const modal = document.getElementById("modal-file-browser");
+          const isModalOpen = modal && modal.classList.contains("active") && modal.style.display !== "none";
+          if (this.currentViewingArchiveID !== aid || !isModalOpen) {
+            await this.viewFiles(aid);
+          }
+          if (typeof this.switchToArchiveSearchTab === "function") {
+            this.switchToArchiveSearchTab();
+          }
+          const q = params.query || {};
+          const kwInput = document.getElementById("search-keyword");
+          const fileInput = document.getElementById("search-filepath");
+          const levelSelect = document.getElementById("search-level");
+          const regexCheck = document.getElementById("search-is-regex");
+          const caseCheck = document.getElementById("search-case-sensitive");
+          const wholeCheck = document.getElementById("search-whole-word");
+
+          if (kwInput) kwInput.value = (q.terms || []).join(" ");
+          if (fileInput) fileInput.value = (params.target_files && params.target_files[0]) || "";
+          if (levelSelect) levelSelect.value = "ALL";
+          if (regexCheck) regexCheck.checked = (q.mode === "regex");
+          if (caseCheck) caseCheck.checked = !!q.case_sensitive;
+          if (wholeCheck) wholeCheck.checked = false;
+
+          if (typeof this.doSearch === "function") {
+            await this.doSearch(1, false);
+          }
+        })();
         break;
 
       case "open_diff":

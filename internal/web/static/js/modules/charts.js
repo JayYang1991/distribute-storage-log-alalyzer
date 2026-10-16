@@ -7158,12 +7158,12 @@ print(json.dumps(result))
     ],
   },
 
-  async openArchiveChartsGallery(archiveID) {
+  async openArchiveChartsGallery(archiveID, chartFilter = "") {
     if (!archiveID) return;
     this.galleryState.archiveID = archiveID;
     this.galleryState.activeCategory = "__all__";
     this.galleryState.selectedNodes.clear();
-    this.galleryState.searchQuery = "";
+    this.galleryState.searchQuery = chartFilter ? chartFilter.trim().toLowerCase() : "";
     this.galleryState.activeView = "families";
     this.galleryState.compareData = null;
     this.galleryState.currentFamily = null;
@@ -7178,7 +7178,7 @@ print(json.dumps(result))
     this.setGalleryMaximized(true);
 
     const searchInp = document.getElementById("gallery-search-input");
-    if (searchInp) searchInp.value = "";
+    if (searchInp) searchInp.value = chartFilter || "";
 
     this.switchGalleryActiveView("families");
 

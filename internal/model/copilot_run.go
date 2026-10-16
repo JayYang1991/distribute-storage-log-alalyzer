@@ -4,11 +4,12 @@ package model
 type CopilotRunStatus string
 
 const (
-	RunStatusCreated   CopilotRunStatus = "created"
-	RunStatusRunning   CopilotRunStatus = "running"
-	RunStatusCompleted CopilotRunStatus = "completed"
-	RunStatusFailed    CopilotRunStatus = "failed"
-	RunStatusCancelled CopilotRunStatus = "cancelled"
+	RunStatusCreated     CopilotRunStatus = "created"
+	RunStatusRunning     CopilotRunStatus = "running"
+	RunStatusCompleted   CopilotRunStatus = "completed"
+	RunStatusFailed      CopilotRunStatus = "failed"
+	RunStatusCancelled   CopilotRunStatus = "cancelled"
+	RunStatusInterrupted CopilotRunStatus = "interrupted"
 )
 
 // CopilotClientContext 客户端非权威状态注入 (仅作为上下文提示，权威数据由后端核查)
@@ -87,4 +88,26 @@ type CopilotSSEEvent struct {
 	Event string      `json:"event"`
 	Data  interface{} `json:"data"`
 	ID    string      `json:"id,omitempty"`
+}
+
+// ToolExecutionMeta 工具执行元数据
+type ToolExecutionMeta struct {
+	ScannedLines   int     `json:"scanned_lines"`
+	CoveragePct    float64 `json:"coverage_pct"`
+	IsSampled      bool    `json:"is_sampled"`
+	ArchiveVersion string  `json:"archive_version,omitempty"`
+	Timezone       string  `json:"timezone,omitempty"`
+}
+
+// ToolResult 统一结构化工具执行结果
+type ToolResult struct {
+	Status    string                `json:"status"` // "success" | "partial" | "failed"
+	ErrorCode string                `json:"error_code,omitempty"`
+	Retryable bool                  `json:"retryable"`
+	Data      map[string]any        `json:"data"`
+	Evidence  []CopilotEvidenceItem `json:"evidence"`
+	Meta      ToolExecutionMeta     `json:"meta"`
+	Truncated bool                  `json:"truncated"`
+	Warnings  []string              `json:"warnings"`
+	RawText   string                `json:"raw_text,omitempty"`
 }

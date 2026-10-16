@@ -142,6 +142,11 @@ func (ca *ContextAssembler) renderSystemPrompt(rep *model.DiagnosisReport) strin
 	return sb.String()
 }
 
+// ProjectWorkflowStage 导出给 ToolRegistry 使用的业务流程阶段投影
+func (ca *ContextAssembler) ProjectWorkflowStage(events []model.DiagnosisEvent) (*model.AIWorkflowDefinition, string) {
+	return ca.projectWorkflow(events)
+}
+
 // projectWorkflow 投影事件到业务流程并检测卡滞/断裂阶段
 func (ca *ContextAssembler) projectWorkflow(events []model.DiagnosisEvent) (*model.AIWorkflowDefinition, string) {
 	if len(ca.workflows) == 0 || len(events) == 0 {

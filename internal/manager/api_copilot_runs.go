@@ -2,10 +2,12 @@ package manager
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
 
+	"dist-log-analyzer/internal/ai"
 	"dist-log-analyzer/internal/model"
 )
 
@@ -14,6 +16,11 @@ func (s *Server) handleCopilotRuns(w http.ResponseWriter, r *http.Request) {
 	currentUser, err := s.authenticate(r)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	if currentUser.Status != "active" {
+		http.Error(w, "用户已被禁用", http.StatusForbidden)
 		return
 	}
 
@@ -30,25 +37,47 @@ func (s *Server) handleCopilotRuns(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		// 1. 严格归档访问鉴权
+		if !s.canUserAccessArchive(currentUser, req.ArchiveID) {
+			http.Error(w, "缺少目标归档访问权限或归档不存在", http.StatusForbidden)
+			return
+		}
+
 		orchestrator := s.aiSvc.GetOrchestrator()
 		if orchestrator == nil {
 			http.Error(w, "Copilot 编排服务未就绪", http.StatusServiceUnavailable)
 			return
 		}
 
-		run, err := orchestrator.CreateAndStartRun(r.Context(), currentUser.Username, req)
+		idempotencyKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+
+		// 2. 使用服务生命周期上下文派生后台任务，避免 HTTP 201 写回后连接结束中断任务
+		run, isExisting, err := orchestrator.CreateAndStartRunWithOptions(s.ServerContext(), currentUser.Username, req, idempotencyKey)
 		if err != nil {
+			if errors.Is(err, ai.ErrIdempotencyConflict) {
+				http.Error(w, err.Error(), http.StatusConflict)
+				return
+			}
+			if errors.Is(err, ai.ErrSessionBusy) {
+				http.Error(w, err.Error(), http.StatusTooManyRequests)
+				return
+			}
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		w.WriteHeader(http.StatusCreated)
+		if isExisting {
+			w.WriteHeader(http.StatusOK)
+		} else {
+			w.WriteHeader(http.StatusCreated)
+		}
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"run_id":     run.RunID,
 			"session_id": run.SessionID,
 			"status":     run.Status,
 			"created_at": run.CreatedAt.Format(time.RFC3339),
+			"reused":     isExisting,
 		})
 
 	case http.MethodGet:
@@ -67,6 +96,12 @@ func (s *Server) handleCopilotRuns(w http.ResponseWriter, r *http.Request) {
 		run := orchestrator.GetRun(runID)
 		if run == nil {
 			http.Error(w, "任务不存在: "+runID, http.StatusNotFound)
+			return
+		}
+
+		// 归属权限检查 (非管理员禁止越权查看他人任务)
+		if currentUser.Role != "admin" && run.Username != currentUser.Username {
+			http.Error(w, "无权访问此任务", http.StatusForbidden)
 			return
 		}
 
@@ -90,6 +125,11 @@ func (s *Server) handleCopilotRunEvents(w http.ResponseWriter, r *http.Request) 
 	currentUser, err := s.authenticate(r)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	if currentUser.Status != "active" {
+		http.Error(w, "用户已被禁用", http.StatusForbidden)
 		return
 	}
 
@@ -121,6 +161,12 @@ func (s *Server) handleCopilotRunEvents(w http.ResponseWriter, r *http.Request) 
 	run := orchestrator.GetRun(runID)
 	if run == nil {
 		http.Error(w, "未找到指定的 Copilot 任务: "+runID, http.StatusNotFound)
+		return
+	}
+
+	// 归属权限检查 (非管理员禁止越权订阅他人任务)
+	if currentUser.Role != "admin" && run.Username != currentUser.Username {
+		http.Error(w, "无权订阅此任务事件", http.StatusForbidden)
 		return
 	}
 
@@ -177,9 +223,14 @@ func (s *Server) handleCopilotRunCancel(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	_, err := s.authenticate(r)
+	currentUser, err := s.authenticate(r)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	if currentUser.Status != "active" {
+		http.Error(w, "用户已被禁用", http.StatusForbidden)
 		return
 	}
 
@@ -204,6 +255,18 @@ func (s *Server) handleCopilotRunCancel(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	run := orchestrator.GetRun(runID)
+	if run == nil {
+		http.Error(w, "任务不存在: "+runID, http.StatusNotFound)
+		return
+	}
+
+	// 归属权限检查 (非管理员禁止越权取消他人任务)
+	if currentUser.Role != "admin" && run.Username != currentUser.Username {
+		http.Error(w, "无权取消此任务", http.StatusForbidden)
+		return
+	}
+
 	success := orchestrator.CancelRun(runID)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -220,9 +283,14 @@ func (s *Server) handleCopilotSessionContext(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	_, err := s.authenticate(r)
+	currentUser, err := s.authenticate(r)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	if currentUser.Status != "active" {
+		http.Error(w, "用户已被禁用", http.StatusForbidden)
 		return
 	}
 
@@ -238,6 +306,15 @@ func (s *Server) handleCopilotSessionContext(w http.ResponseWriter, r *http.Requ
 	if payload.SessionID == "" {
 		http.Error(w, "缺少 session_id", http.StatusBadRequest)
 		return
+	}
+
+	// 会话归属防越权：如果 sessionID 包含明确用户前缀，校验是否匹配
+	if strings.HasPrefix(payload.SessionID, "sess_") && currentUser.Role != "admin" {
+		expectedPrefix := "sess_" + currentUser.Username + "_"
+		if !strings.HasPrefix(payload.SessionID, expectedPrefix) {
+			http.Error(w, "无权更新此会话上下文", http.StatusForbidden)
+			return
+		}
 	}
 
 	orchestrator := s.aiSvc.GetOrchestrator()
