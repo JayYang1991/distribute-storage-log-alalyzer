@@ -5189,5 +5189,542 @@
     }
   },
 
+  // ================= 🤖 新一代日志包专属 AI Copilot (Sidecar Split Workbench) =================
+  copilotWorkbenchState: {
+    archiveID: null,
+    activeRunID: null,
+    eventSource: null,
+    isResizing: false,
+    historyMessages: []
+  },
+
+  async openArchiveCopilot(archiveID) {
+    if (!archiveID) return;
+    this.copilotWorkbenchState.archiveID = archiveID;
+
+    // 检查是否配置了大模型
+    if (!this._aiConfigData || !this._aiConfigData.base_url) {
+      try {
+        const res = await this.api("/api/ai/config");
+        if (res.ok) {
+          this._aiConfigData = await res.json();
+        }
+      } catch (e) {
+        console.warn("加载 AI 配置失败", e);
+      }
+    }
+
+    if (!this._aiConfigData || !this._aiConfigData.base_url) {
+      if (confirm("检测到系统尚未配置 AI 大模型服务地址 (BaseURL)。\n只需配置大模型 (如本地 Ollama、DeepSeek、Qwen 或通用 OpenAI 服务) 即可开启日志包全能排障 Copilot。\n\n是否立即前往设置？")) {
+        this.openAIConfigModal();
+      }
+      return;
+    }
+
+    const panel = document.getElementById("copilot-workbench-panel");
+    const bubble = document.getElementById("copilot-minimized-bubble");
+    if (!panel) return;
+
+    panel.style.display = "flex";
+    panel.classList.remove("collapsed");
+    if (bubble) bubble.style.display = "none";
+
+    // 绑定标题
+    const titleEl = document.getElementById("copilot-archive-title");
+    const badgeEl = document.getElementById("copilot-archive-badge");
+    const archive = (this.archiveCache && this.archiveCache[archiveID]) || null;
+    if (titleEl) {
+      titleEl.innerText = archive ? `排障副驾驶: ${archive.filename}` : `排障副驾驶: ${archiveID}`;
+    }
+    if (badgeEl) {
+      badgeEl.innerText = archive ? `分类: ${archive.category || '通用'} | 文件: ${archive.file_count || 0} | 格式: .${archive.format || 'log'}` : `ID: ${archiveID}`;
+    }
+
+    // 初始化快捷建议 Chips
+    this.renderCopilotStarterChips(archiveID);
+
+    // 初始化面板拖拽调节宽度
+    this.initCopilotResizer();
+
+    // 聚焦输入框与回车监听
+    const input = document.getElementById("copilot-prompt-input");
+    if (input) {
+      input.focus();
+      if (!input._boundEnter) {
+        input._boundEnter = true;
+        input.addEventListener("keydown", (e) => {
+          if (e.key === "Enter" && !e.shiftKey) {
+            e.preventDefault();
+            this.submitCurrentCopilotRun();
+          }
+        });
+      }
+    }
+  },
+
+  renderCopilotStarterChips(archiveID) {
+    const chipsContainer = document.getElementById("copilot-starters-chips");
+    if (!chipsContainer) return;
+
+    const starters = [
+      { text: "🔍 检索包内所有 ERROR 与超时告警", query: "帮我全包检索所有的 ERROR 和 timeout 日志，并按组件统计" },
+      { text: "⚖️ 开启双包基准差分对比", query: "帮我开启该日志包与健康基准包的双包差分比对" },
+      { text: "🔬 推荐报错最频繁的日志文件", query: "该包中哪个日志文件报错最严重？请推荐并协助我开启单文件分析" },
+      { text: "📈 查看 I/O 延迟与吞吐突变图表", query: "帮我打开该日志包的系统时序与性能图表全景" }
+    ];
+
+    chipsContainer.innerHTML = starters.map(s => `
+      <div class="copilot-starter-chip" onclick="app.submitCurrentCopilotRun('${this.escape(s.query)}')">
+        ${this.escape(s.text)}
+      </div>
+    `).join("");
+  },
+
+  initCopilotResizer() {
+    const resizer = document.getElementById("copilot-resizer");
+    const panel = document.getElementById("copilot-workbench-panel");
+    if (!resizer || !panel || resizer._inited) return;
+    resizer._inited = true;
+
+    let startX = 0;
+    let startWidth = 0;
+
+    const onMouseMove = (e) => {
+      if (!this.copilotWorkbenchState.isResizing) return;
+      const dx = startX - e.clientX;
+      const newWidth = Math.min(Math.max(startWidth + dx, 360), 840);
+      panel.style.width = newWidth + "px";
+    };
+
+    const onMouseUp = () => {
+      this.copilotWorkbenchState.isResizing = false;
+      resizer.classList.remove("resizing");
+      document.removeEventListener("mousemove", onMouseMove);
+      document.removeEventListener("mouseup", onMouseUp);
+    };
+
+    resizer.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      this.copilotWorkbenchState.isResizing = true;
+      resizer.classList.add("resizing");
+      startX = e.clientX;
+      startWidth = panel.getBoundingClientRect().width;
+      document.addEventListener("mousemove", onMouseMove);
+      document.addEventListener("mouseup", onMouseUp);
+    });
+  },
+
+  closeCopilotWorkbench() {
+    const panel = document.getElementById("copilot-workbench-panel");
+    const bubble = document.getElementById("copilot-minimized-bubble");
+    if (panel) panel.style.display = "none";
+    if (bubble) bubble.style.display = "none";
+    if (this.copilotWorkbenchState.activeRunID) {
+      this.abortCurrentCopilotRun();
+    }
+  },
+
+  minimizeCopilotWorkbench() {
+    const panel = document.getElementById("copilot-workbench-panel");
+    const bubble = document.getElementById("copilot-minimized-bubble");
+    if (panel) panel.style.display = "none";
+    if (bubble) bubble.style.display = "flex";
+  },
+
+  restoreCopilotWorkbench() {
+    const panel = document.getElementById("copilot-workbench-panel");
+    const bubble = document.getElementById("copilot-minimized-bubble");
+    if (bubble) bubble.style.display = "none";
+    if (panel) {
+      panel.style.display = "flex";
+      panel.classList.remove("collapsed");
+    }
+  },
+
+  clearCurrentCopilotMessages() {
+    const list = document.getElementById("copilot-stream-messages");
+    if (list) list.innerHTML = "";
+    this.copilotWorkbenchState.historyMessages = [];
+  },
+
+  async abortCurrentCopilotRun() {
+    const runID = this.copilotWorkbenchState.activeRunID;
+    if (!runID) return;
+
+    try {
+      await this.api("/api/copilot/runs/cancel", "POST", { run_id: runID });
+    } catch (e) {
+      console.warn("取消任务请求异常", e);
+    }
+
+    if (this.copilotWorkbenchState.eventSource) {
+      this.copilotWorkbenchState.eventSource.close();
+      this.copilotWorkbenchState.eventSource = null;
+    }
+    this.copilotWorkbenchState.activeRunID = null;
+
+    const abortBtn = document.getElementById("btn-copilot-abort");
+    const sendBtn = document.getElementById("btn-copilot-send");
+    const statusBar = document.getElementById("copilot-status-bar");
+    if (abortBtn) abortBtn.style.display = "none";
+    if (sendBtn) sendBtn.style.display = "inline-block";
+    if (statusBar) statusBar.style.display = "none";
+
+    this.appendCopilotAssistantMessage("⚠️ *[任务已被取消]*");
+  },
+
+  async submitCurrentCopilotRun(overridePrompt) {
+    const input = document.getElementById("copilot-prompt-input");
+    const text = overridePrompt || (input ? input.value.trim() : "");
+    if (!text) return;
+
+    const archiveID = this.copilotWorkbenchState.archiveID;
+    if (!archiveID) {
+      alert("当前未关联任何日志包");
+      return;
+    }
+
+    if (input && !overridePrompt) input.value = "";
+
+    // 渲染用户提问气泡
+    this.appendCopilotUserMessage(text);
+
+    // 切换按钮状态
+    const abortBtn = document.getElementById("btn-copilot-abort");
+    const sendBtn = document.getElementById("btn-copilot-send");
+    const statusBar = document.getElementById("copilot-status-bar");
+    const statusText = document.getElementById("copilot-status-text");
+
+    if (abortBtn) abortBtn.style.display = "inline-block";
+    if (sendBtn) sendBtn.style.display = "none";
+    if (statusBar) statusBar.style.display = "flex";
+    if (statusText) statusText.innerText = "Copilot 正在装配日志上下文与拓扑...";
+
+    // 预留 Assistant 气泡节点用于流式追加
+    const assistantBubble = this.createCopilotAssistantBubble();
+
+    try {
+      // 1. POST /api/copilot/runs 创建任务
+      const payload = {
+        archive_id: archiveID,
+        message: text,
+        client_context: {
+          active_tab: this.currentTab || "archives",
+          active_file: this.currentViewingFile || ""
+        }
+      };
+
+      const res = await this.api("/api/copilot/runs", "POST", payload);
+      if (!res.ok) {
+        const errText = await res.text();
+        throw new Error(errText || "创建 Copilot 任务失败");
+      }
+
+      const runData = await res.json();
+      const runID = runData.run_id;
+      this.copilotWorkbenchState.activeRunID = runID;
+
+      // 2. 建立 SSE 单向流订阅
+      const token = this.token || localStorage.getItem("auth_token") || "";
+      const sseUrl = `/api/copilot/runs/events?run_id=${encodeURIComponent(runID)}&token=${encodeURIComponent(token)}`;
+
+      if (this.copilotWorkbenchState.eventSource) {
+        this.copilotWorkbenchState.eventSource.close();
+      }
+
+      const es = new EventSource(sseUrl);
+      this.copilotWorkbenchState.eventSource = es;
+
+      let bufferText = "";
+
+      es.addEventListener("run.started", () => {
+        if (statusText) statusText.innerText = "模型推理与证据下钻中...";
+      });
+
+      es.addEventListener("tool.status", (e) => {
+        try {
+          const tData = JSON.parse(e.data);
+          if (statusText) statusText.innerText = `⚙️ ${tData.summary || tData.tool_name}`;
+        } catch (_) {}
+      });
+
+      es.addEventListener("evidence.added", (e) => {
+        try {
+          const ev = JSON.parse(e.data);
+          this.renderCopilotEvidenceCard(assistantBubble, ev);
+        } catch (_) {}
+      });
+
+      es.addEventListener("message.delta", (e) => {
+        try {
+          const m = JSON.parse(e.data);
+          bufferText += (m.delta_text || "");
+          const textEl = assistantBubble.querySelector(".copilot-text-body");
+          if (textEl) {
+            textEl.innerHTML = this.renderMarkdown(bufferText);
+          }
+          this.scrollCopilotToBottom();
+        } catch (_) {}
+      });
+
+      es.addEventListener("action.proposed", (e) => {
+        try {
+          const action = JSON.parse(e.data);
+          this.renderCopilotActionCard(assistantBubble, action);
+        } catch (_) {}
+      });
+
+      es.addEventListener("run.completed", () => {
+        this.finishCopilotRun();
+      });
+
+      es.addEventListener("run.failed", (e) => {
+        try {
+          const f = JSON.parse(e.data);
+          this.finishCopilotRun();
+          const textEl = assistantBubble.querySelector(".copilot-text-body");
+          if (textEl) {
+            textEl.innerHTML += `<div style="color: #ef4444; font-size: 12px; margin-top: 6px;">❌ 任务中断: ${this.escape(f.error_message || '未知错误')}</div>`;
+          }
+        } catch (_) {
+          this.finishCopilotRun();
+        }
+      });
+
+      es.onerror = () => {
+        this.finishCopilotRun();
+      };
+
+    } catch (err) {
+      this.finishCopilotRun();
+      const textEl = assistantBubble.querySelector(".copilot-text-body");
+      if (textEl) {
+        textEl.innerHTML = `<span style="color: #ef4444;">❌ 启动失败: ${this.escape(err.message)}</span>`;
+      }
+    }
+  },
+
+  finishCopilotRun() {
+    if (this.copilotWorkbenchState.eventSource) {
+      this.copilotWorkbenchState.eventSource.close();
+      this.copilotWorkbenchState.eventSource = null;
+    }
+    this.copilotWorkbenchState.activeRunID = null;
+
+    const abortBtn = document.getElementById("btn-copilot-abort");
+    const sendBtn = document.getElementById("btn-copilot-send");
+    const statusBar = document.getElementById("copilot-status-bar");
+
+    if (abortBtn) abortBtn.style.display = "none";
+    if (sendBtn) sendBtn.style.display = "inline-block";
+    if (statusBar) statusBar.style.display = "none";
+  },
+
+  appendCopilotUserMessage(text) {
+    const list = document.getElementById("copilot-stream-messages");
+    if (!list) return;
+
+    const msgEl = document.createElement("div");
+    msgEl.className = "copilot-msg-bubble copilot-msg-user";
+    msgEl.innerText = text;
+    list.appendChild(msgEl);
+    this.scrollCopilotToBottom();
+  },
+
+  createCopilotAssistantBubble() {
+    const list = document.getElementById("copilot-stream-messages");
+    if (!list) return null;
+
+    const bubble = document.createElement("div");
+    bubble.className = "copilot-msg-bubble copilot-msg-assistant";
+    bubble.innerHTML = `
+      <div style="display: flex; align-items: center; gap: 6px; font-weight: 600; color: #38bdf8; font-size: 11px; margin-bottom: 4px;">
+        <span>🤖 Copilot</span>
+      </div>
+      <div class="copilot-text-body" style="min-height: 14px;">
+        <span style="color: var(--text-dim); font-size: 12px;">思考中...</span>
+      </div>
+      <div class="copilot-evidences-container"></div>
+      <div class="copilot-actions-container"></div>
+    `;
+    list.appendChild(bubble);
+    this.scrollCopilotToBottom();
+    return bubble;
+  },
+
+  appendCopilotAssistantMessage(mdText) {
+    const list = document.getElementById("copilot-stream-messages");
+    if (!list) return;
+
+    const bubble = document.createElement("div");
+    bubble.className = "copilot-msg-bubble copilot-msg-assistant";
+    bubble.innerHTML = `
+      <div style="display: flex; align-items: center; gap: 6px; font-weight: 600; color: #38bdf8; font-size: 11px; margin-bottom: 4px;">
+        <span>🤖 Copilot</span>
+      </div>
+      <div class="copilot-text-body">${this.renderMarkdown(mdText)}</div>
+    `;
+    list.appendChild(bubble);
+    this.scrollCopilotToBottom();
+  },
+
+  renderCopilotEvidenceCard(bubble, ev) {
+    if (!bubble || !ev) return;
+    const container = bubble.querySelector(".copilot-evidences-container");
+    if (!container) return;
+
+    const card = document.createElement("div");
+    card.className = "copilot-evidence-card";
+    const sampleLine = (ev.raw_text && ev.raw_text.length > 0) ? ev.raw_text[0] : "";
+
+    card.innerHTML = `
+      <div class="copilot-evidence-header">
+        <span>✔ 查证事实锚点: <code>${this.escape(ev.file_path || '')}</code> (第 ${ev.line_start || 0} 行)</span>
+        <button class="btn btn-secondary btn-xs" style="padding: 1px 6px; font-size: 10px;" onclick="app.viewFiles('${this.copilotWorkbenchState.archiveID}', '${this.escape(ev.file_path || '')}', ${ev.line_start || 1})">定位原文</button>
+      </div>
+      <div class="copilot-evidence-text">${this.escape(sampleLine)}</div>
+    `;
+    container.appendChild(card);
+    this.scrollCopilotToBottom();
+  },
+
+  renderCopilotActionCard(bubble, action) {
+    if (!bubble || !action) return;
+    const container = bubble.querySelector(".copilot-actions-container");
+    if (!container) return;
+
+    const card = document.createElement("div");
+    card.className = "copilot-action-card";
+
+    const isDirect = action.execution_policy === "direct_execute";
+    const actionKey = action.type;
+    const actionDataJSON = JSON.stringify(action).replace(/"/g, '&quot;');
+
+    let paramsPreview = "";
+    if (action.params) {
+      if (action.params.query && action.params.query.terms) {
+        paramsPreview += `关键词: ${action.params.query.terms.join(" ")} `;
+      }
+      if (action.params.target_files && action.params.target_files.length > 0) {
+        paramsPreview += `| 文件: ${action.params.target_files.join(", ")} `;
+      }
+      if (action.params.baseline_archive_id) {
+        paramsPreview += `| 基准包: ${action.params.baseline_archive_id} `;
+      }
+    }
+
+    card.innerHTML = `
+      <div class="copilot-action-header">
+        <span class="copilot-action-title">⚡ ${this.escape(action.title || '系统操作建议')}</span>
+        <span class="copilot-action-tier">${action.tier === 'tier_1' ? 'Tier 1 导航' : 'Tier 3 分析动作'}</span>
+      </div>
+      <div class="copilot-action-summary">${this.escape(action.summary || '')}</div>
+      ${paramsPreview ? `<div class="copilot-action-params">${this.escape(paramsPreview)}</div>` : ''}
+      <div class="copilot-action-footer">
+        ${isDirect ? `
+          <span style="font-size: 11px; color: #4ade80;">✔ 已为您就绪</span>
+          <button class="btn btn-primary btn-xs" onclick="app.executeCopilotAction('${actionDataJSON}')">打开查看</button>
+        ` : `
+          <button class="btn btn-primary btn-sm" onclick="app.executeCopilotAction('${actionDataJSON}')">🚀 立即执行此操作</button>
+        `}
+      </div>
+    `;
+    container.appendChild(card);
+    this.scrollCopilotToBottom();
+
+    // 如果是 Tier 1 direct_execute，自动执行一次
+    if (isDirect) {
+      try {
+        this.executeCopilotAction(JSON.stringify(action));
+      } catch (_) {}
+    }
+  },
+
+  executeCopilotAction(rawAction) {
+    let action = rawAction;
+    if (typeof rawAction === "string") {
+      try {
+        action = JSON.parse(rawAction);
+      } catch (e) {
+        console.error("解析 Action 失败", e);
+        return;
+      }
+    }
+
+    if (!action || !action.type) return;
+    const params = action.params || {};
+    const aid = params.archive_id || this.copilotWorkbenchState.archiveID;
+
+    // 前端白名单受控动作适配器 (Strict Whitelist)
+    switch (action.type) {
+      case "open_search":
+        const kw = (params.query && params.query.terms) ? params.query.terms.join(" ") : "";
+        this.viewFiles(aid, '__search__', {
+          keyword: kw,
+          files: params.target_files,
+          startTime: params.time_range ? params.time_range.start : undefined,
+          endTime: params.time_range ? params.time_range.end : undefined
+        });
+        break;
+
+      case "open_diff":
+        this.switchTab("diff");
+        const selA = document.getElementById("diff-archive-a");
+        const selB = document.getElementById("diff-archive-b");
+        if (selA && aid) {
+          selA.value = aid;
+          this.updateDiffArchivePreview('a');
+        }
+        if (selB && params.baseline_archive_id) {
+          selB.value = params.baseline_archive_id;
+          this.updateDiffArchivePreview('b');
+        }
+        break;
+
+      case "open_single_file_ai":
+        const targetFile = (params.target_files && params.target_files.length > 0) ? params.target_files[0] : "";
+        if (typeof this.openSingleFileAIModal === "function") {
+          this.openSingleFileAIModal(aid, targetFile);
+        } else {
+          this.viewFiles(aid, targetFile);
+        }
+        break;
+
+      case "open_charts":
+        if (typeof this.openArchiveChartsGallery === "function") {
+          this.openArchiveChartsGallery(aid, params.chart_filter);
+        } else {
+          this.switchTab("charts");
+        }
+        break;
+
+      case "open_file_viewer":
+        const f = (params.target_files && params.target_files.length > 0) ? params.target_files[0] : "";
+        this.viewFiles(aid, f, params.jump_to_line || 1);
+        break;
+
+      default:
+        console.warn("未知或未授权的前端动作类型:", action.type);
+    }
+  },
+
+  scrollCopilotToBottom() {
+    const list = document.getElementById("copilot-stream-messages");
+    if (list) {
+      list.scrollTop = list.scrollHeight;
+    }
+  },
+
+  renderMarkdown(text) {
+    if (!text) return "";
+    return this.escape(text)
+      .replace(/\n\n/g, "<br><br>")
+      .replace(/\n/g, "<br>")
+      .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+      .replace(/\*(.+?)\*/g, "<em>$1</em>")
+      .replace(/`([^`]+)`/g, "<code>$1</code>");
+  }
+
   });
 })();
+

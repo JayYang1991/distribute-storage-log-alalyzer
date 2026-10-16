@@ -80,6 +80,22 @@ func (s *sseStreamer) WriteHeartbeat() error {
 	return nil
 }
 
+// WriteNamedEvent 按照标准 SSE 协议规范发送带有命名 event 的数据帧
+func (s *sseStreamer) WriteNamedEvent(event string, payload interface{}) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	dataBytes, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(s.w, "event: %s\ndata: %s\n\n", event, dataBytes); err != nil {
+		return err
+	}
+	s.flusher.Flush()
+	return nil
+}
+
 // StartHeartbeat 开启后台心跳发送协程 (默认每 15 秒发送一次 SSE 保持注释帧)，返回停止清理闭包
 func (s *sseStreamer) StartHeartbeat(ctx context.Context, interval time.Duration) func() {
 	if interval <= 0 {

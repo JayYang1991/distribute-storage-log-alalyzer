@@ -166,6 +166,7 @@
                 ${isReady ? `
                   <div class="archive-actions-group">
                     ${reportBtn}
+                    <button class="btn btn-primary btn-sm btn-archive-copilot" onclick="app.openArchiveCopilot('${a.id}')" title="开启该日志包的 AI 专属副驾驶，通过对话开启排障、检索、差分对比等功能" style="background: linear-gradient(135deg, #3b82f6 0%, #8b5cf6 100%); border: none; font-weight: 600;">🤖 Copilot</button>
                     <button class="btn btn-warning btn-sm" onclick="app.openArchiveChartsGallery('${a.id}')" title="一览该日志包支持的所有系统时序与火焰图表，支持多节点跨机共图对比">📈 图表全景</button>
                     <button class="btn btn-secondary btn-sm" onclick="app.viewFiles('${a.id}')" title="查看解包文件目录树与在线浏览日志">📁 文件浏览</button>
                     <div class="archive-dropdown">
@@ -238,6 +239,7 @@
                 ${isReady ? `
                   <div class="archive-actions-group">
                     ${reportBtn}
+                    <button class="btn btn-primary btn-sm btn-archive-copilot" onclick="app.openArchiveCopilot('${a.id}')" title="开启该日志包的 AI 专属副驾驶，通过对话开启排障、检索、差分对比等功能" style="background: linear-gradient(135deg, #3b82f6 0%, #8b5cf6 100%); border: none; font-weight: 600;">🤖 Copilot</button>
                     <button class="btn btn-warning btn-sm" onclick="app.openArchiveChartsGallery('${a.id}')" title="一览该日志包支持的所有系统时序与火焰图表，支持多节点跨机共图对比">📈 图表全景</button>
                     <button class="btn btn-secondary btn-sm" onclick="app.viewFiles('${a.id}')" title="查看解包文件目录树与在线浏览日志">📁 文件浏览</button>
                     <div class="archive-dropdown">

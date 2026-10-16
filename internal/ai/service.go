@@ -24,6 +24,7 @@ type Service struct {
 	assembler   *ContextAssembler
 	copilot     *CopilotManager
 	cacheMgr    *SingleFileAICacheManager
+	orchestrator *CopilotOrchestrator
 }
 
 // NewService 初始化 AI Service
@@ -37,6 +38,7 @@ func NewService(s *store.Store, defaultCfg model.AIConfig) (*Service, error) {
 		copilot:  copilotMgr,
 		cacheMgr: NewSingleFileAICacheManager(s),
 	}
+	svc.orchestrator = NewCopilotOrchestrator(s, svc)
 
 	// 1. 从 store 尝试加载用户自定义配置，若无则初始化默认值
 	if savedCfg, err := s.GetAIConfig(); err == nil && savedCfg != nil {
@@ -75,6 +77,13 @@ func NewService(s *store.Store, defaultCfg model.AIConfig) (*Service, error) {
 	})
 
 	return svc, nil
+}
+
+// GetOrchestrator 获取 Copilot 编排器
+func (s *Service) GetOrchestrator() *CopilotOrchestrator {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.orchestrator
 }
 
 // ReloadKnowledge 重新加载知识库 (术语、流程、误报规则)

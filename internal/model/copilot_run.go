@@ -1,0 +1,90 @@
+package model
+
+// CopilotRunStatus 任务生命周期状态
+type CopilotRunStatus string
+
+const (
+	RunStatusCreated   CopilotRunStatus = "created"
+	RunStatusRunning   CopilotRunStatus = "running"
+	RunStatusCompleted CopilotRunStatus = "completed"
+	RunStatusFailed    CopilotRunStatus = "failed"
+	RunStatusCancelled CopilotRunStatus = "cancelled"
+)
+
+// CopilotClientContext 客户端非权威状态注入 (仅作为上下文提示，权威数据由后端核查)
+type CopilotClientContext struct {
+	ActiveTab       string `json:"active_tab,omitempty"`        // 如 "diagnosis", "diff", "search", "charts"
+	ActiveFile      string `json:"active_file,omitempty"`       // 当前选中的相对路径
+	ActiveTimeRange string `json:"active_time_range,omitempty"` // 当前时间窗口
+	DiffReportID    string `json:"diff_report_id,omitempty"`    // 当前差分报告ID
+	DiffItemKey     string `json:"diff_item_key,omitempty"`     // 聚焦的差分项
+}
+
+// CopilotRunRequest 创建任务请求体
+type CopilotRunRequest struct {
+	SessionID     string               `json:"session_id,omitempty"`
+	ArchiveID     string               `json:"archive_id"`
+	Message       string               `json:"message"`
+	ClientContext CopilotClientContext `json:"client_context,omitempty"`
+}
+
+// CopilotEvidenceItem 确凿证据结构 (事实锚点)
+type CopilotEvidenceItem struct {
+	EvidenceID string   `json:"evidence_id"`
+	FilePath   string   `json:"file_path"`
+	LineStart  int64    `json:"line_start"`
+	LineEnd    int64    `json:"line_end"`
+	RawText    []string `json:"raw_text"`
+	Timestamp  string   `json:"timestamp,omitempty"`
+	IsSample   bool     `json:"is_sample"`
+	Confidence string   `json:"confidence"` // verified_fact | hypothesis
+}
+
+// CopilotActionQuery 结构化检索语义
+type CopilotActionQuery struct {
+	Operator      string   `json:"operator"` // "any" | "all"
+	Terms         []string `json:"terms"`
+	Mode          string   `json:"mode"` // "literal" | "regex"
+	CaseSensitive bool     `json:"case_sensitive,omitempty"`
+}
+
+// CopilotTimeRange 结构化时间范围
+type CopilotTimeRange struct {
+	RawText    string `json:"raw_text,omitempty"`
+	Start      string `json:"start,omitempty"` // RFC3339
+	End        string `json:"end,omitempty"`   // RFC3339
+	Confidence string `json:"confidence,omitempty"`
+}
+
+// CopilotActionParams 结构化动作参数载荷
+type CopilotActionParams struct {
+	ArchiveID         string              `json:"archive_id"`
+	TargetFiles       []string            `json:"target_files,omitempty"`
+	Query             *CopilotActionQuery `json:"query,omitempty"`
+	TimeRange         *CopilotTimeRange   `json:"time_range,omitempty"`
+	BaselineArchiveID string              `json:"baseline_archive_id,omitempty"`
+	Mode              string              `json:"mode,omitempty"`
+	JumpToLine        int64               `json:"jump_to_line,omitempty"`
+	ChartFilter       string              `json:"chart_filter,omitempty"`
+}
+
+// CopilotActionProposal 服务端校验通过的动作提议
+type CopilotActionProposal struct {
+	SchemaVersion   string              `json:"schema_version"` // "1.0"
+	ActionID        string              `json:"action_id"`
+	RunID           string              `json:"run_id"`
+	Type            string              `json:"type"`             // open_search, open_diff, open_single_file_ai, open_charts, open_file_viewer
+	ExecutionPolicy string              `json:"execution_policy"` // direct_execute, user_confirm, rejected
+	Tier            string              `json:"tier"`             // tier_1, tier_2, tier_3, tier_4
+	Title           string              `json:"title"`
+	Summary         string              `json:"summary"`
+	Params          CopilotActionParams `json:"params"`
+	ValidationErr   string              `json:"validation_error,omitempty"`
+}
+
+// CopilotSSEEvent 单向事件负载
+type CopilotSSEEvent struct {
+	Event string      `json:"event"`
+	Data  interface{} `json:"data"`
+	ID    string      `json:"id,omitempty"`
+}

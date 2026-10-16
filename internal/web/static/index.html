@@ -4987,6 +4987,66 @@
     </div>
   </div>
 
+  <!-- 🤖 日志包专属 AI Copilot 伴随工作区分栏 (Sidecar Split Workbench & Drawer) -->
+  <aside id="copilot-workbench-panel" class="copilot-workbench-panel" style="display: none;">
+    <!-- 拖拽调整分栏宽度手柄 (仅桌面端生效) -->
+    <div id="copilot-resizer" class="copilot-resizer" title="左右拖动调整 Copilot 面板宽度"></div>
+    
+    <div class="copilot-workbench-container">
+      <!-- 头部 -->
+      <div class="copilot-workbench-header">
+        <div class="copilot-header-info">
+          <span class="copilot-logo-badge">🤖 Copilot</span>
+          <div class="copilot-header-titles">
+            <h4 id="copilot-archive-title" class="copilot-archive-title">排障副驾驶</h4>
+            <span id="copilot-archive-badge" class="copilot-archive-badge">未绑定日志包</span>
+          </div>
+        </div>
+        <div class="copilot-header-controls">
+          <button class="btn btn-secondary btn-xs" id="btn-copilot-clear-history" onclick="app.clearCurrentCopilotMessages()" title="清空对话历史">🧹 清空</button>
+          <button class="btn btn-secondary btn-xs" id="btn-copilot-minimize" onclick="app.minimizeCopilotWorkbench()" title="最小化面板">➖</button>
+          <button class="btn btn-secondary btn-xs" id="btn-copilot-close" onclick="app.closeCopilotWorkbench()" title="关闭副驾驶">&times;</button>
+        </div>
+      </div>
+
+      <!-- 实时微状态条 (Tool/Evidence status) -->
+      <div id="copilot-status-bar" class="copilot-status-bar" style="display: none;">
+        <span class="copilot-status-spinner">⏳</span>
+        <span id="copilot-status-text" class="copilot-status-text">正在探查日志...</span>
+      </div>
+
+      <!-- 消息流容器 -->
+      <div id="copilot-stream-messages" class="copilot-stream-messages">
+        <!-- 动态渲染消息、事实证据徽标与 Action 卡片 -->
+      </div>
+
+      <!-- 快捷提示词推荐栏 (Quick Starters) -->
+      <div class="copilot-starters-wrapper" id="copilot-starters-wrapper">
+        <div class="copilot-starters-title">💡 快速指令建议:</div>
+        <div class="copilot-starters-chips" id="copilot-starters-chips">
+          <!-- 动态注入当前日志包特征的快捷词 -->
+        </div>
+      </div>
+
+      <!-- 底部输入操作区 -->
+      <div class="copilot-workbench-footer">
+        <div class="copilot-input-box">
+          <textarea id="copilot-prompt-input" class="copilot-prompt-input" rows="2" placeholder="向 Copilot 提问，或开启检索、差分比对、单文件分析... (Enter 发送, Shift+Enter 换行)"></textarea>
+          <div class="copilot-input-actions">
+            <button class="btn btn-danger btn-sm" id="btn-copilot-abort" onclick="app.abortCurrentCopilotRun()" style="display: none;" title="终止正在运行的推理任务">⏹️ 取消</button>
+            <button class="btn btn-primary btn-sm" id="btn-copilot-send" onclick="app.submitCurrentCopilotRun()" title="发送指令 (Enter)">🚀 发送</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Copilot 最小化浮动悬浮球 (Minimized Trigger) -->
+  <div id="copilot-minimized-bubble" class="copilot-minimized-bubble" style="display: none;" onclick="app.restoreCopilotWorkbench()" title="点击展开正在运行的 AI 排障副驾驶">
+    <span>🤖</span>
+    <span class="copilot-bubble-indicator" id="copilot-bubble-indicator"></span>
+  </div>
+
   <!-- 核心基座模块 (首先加载，构建 app 基础全局对象与通用工具) -->
   <script src="/js/modules/core.js?v=20260917"></script>
   <!-- 各业务子模块 (挂载方法至 window.app) -->
