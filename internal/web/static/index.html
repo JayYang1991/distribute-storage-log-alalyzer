@@ -1962,7 +1962,7 @@
 
   <!-- 模态框: 自研分布式系统配置差分规则与调试台 -->
   <div class="modal-overlay" id="modal-config-profile" style="display: none;">
-    <div class="modal-content" style="max-width: 900px; width: 95%; max-height: 90vh; display: flex; flex-direction: column;">
+    <div class="modal-content modal-workbench-md">
       <div class="modal-header" style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border-color); padding-bottom: 12px;">
         <h3 class="modal-title" style="margin: 0; font-size: 16px;">🛠️ 自研分布式系统配置差分规则与调试台 (Config Rule Playground)</h3>
         <button type="button" class="btn btn-secondary btn-sm" onclick="app.closeModal('modal-config-profile')">✕</button>
@@ -2084,7 +2084,7 @@
 
   <!-- 模态框 4: 在线文件树与日志查看器 (支持文件内搜索与压缩包内全局搜索) -->
   <div class="modal-overlay" id="modal-file-browser">
-    <div class="modal-content" style="max-width: 1240px; width: 95vw; height: 88vh; display: flex; flex-direction: column;">
+    <div class="modal-content modal-workbench-xl">
       <div class="modal-header" style="flex-shrink: 0; user-select: none; cursor: pointer;" ondblclick="app.toggleFileBrowserMaximize()" title="双击标题栏切换最大化">
         <div style="display: flex; align-items: center; gap: 12px; min-width: 0;">
           <h3 class="modal-title" id="file-browser-title" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">📁 日志文件解包浏览与分析</h3>
@@ -2435,7 +2435,7 @@
 
   <!-- 模态框 5: 故障诊断报告 -->
   <div class="modal-overlay maximized" id="modal-diagnosis">
-    <div class="modal-content" style="max-width: 1280px; width: 95vw; height: 90vh; display: flex; flex-direction: column;">
+    <div class="modal-content modal-workbench-xl">
       <div class="modal-header" style="display: flex; justify-content: space-between; align-items: center; cursor: pointer; user-select: none;" ondblclick="app.toggleDiagnosisMaximize()" title="双击标题栏切换最大化/还原窗口">
         <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
           <h3 class="modal-title" id="diag-modal-title">🛡️ 分布式系统故障智能诊断报告</h3>
@@ -2878,7 +2878,7 @@
 
   <!-- 模态框: 日志包解包与自定义脚本执行实时日志 -->
   <div class="modal-overlay maximized" id="modal-archive-extract-log" style="z-index: 10003;">
-    <div class="modal-content" style="max-width: 1280px; width: 95vw; height: 90vh; display: flex; flex-direction: column;">
+    <div class="modal-content modal-workbench-xl">
       <div class="modal-header" style="flex-shrink: 0; padding-bottom: 12px; cursor: pointer; user-select: none;" ondblclick="app.toggleExtractLogMaximize()" title="双击标题栏切换最大化/还原窗口">
         <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
           <h3 class="modal-title" style="margin: 0; display: flex; align-items: center; gap: 8px; font-size: 16px;">
@@ -3687,7 +3687,7 @@
 
   <!-- 模态框 13: 时序点位图表展示器 (图表优先、波形立体渐变、突变高亮与全屏支持) -->
   <div class="modal-overlay maximized" id="modal-chart-view" style="z-index: 10015;">
-    <div class="modal-content" style="max-width: 1100px; width: 95vw; height: 85vh; max-height: 850px; display: flex; flex-direction: column;">
+    <div class="modal-content modal-workbench-xl">
       <div class="modal-header" style="flex-shrink: 0;" ondblclick="app.toggleChartMaximize()">
         <div style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; gap: 8px;">
           <h3 class="modal-title" id="chart-modal-title" style="display: inline-block; margin: 0;">📈 时序性能图表</h3>
@@ -4037,7 +4037,7 @@
 
   <!-- 模态框 13-C: 归档包图表全景工作台与多节点共图对比 -->
   <div class="modal-overlay maximized" id="modal-archive-charts-gallery" style="z-index: 10009;">
-    <div class="modal-content" style="max-width: 1280px; width: 96vw; height: 90vh; display: flex; flex-direction: column;">
+    <div class="modal-content modal-workbench-xl">
       <!-- 模态框 Header -->
       <div class="modal-header" style="flex-shrink: 0; user-select: none; cursor: pointer;" ondblclick="app.toggleGalleryMaximize()" title="双击标题栏切换最大化">
         <div style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; gap: 10px; min-width: 0;">
@@ -4088,7 +4088,7 @@
 
         <!-- 视图 1: 图表家族与节点卡片流 (Families View) -->
         <div id="gallery-view-families" style="flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px;">
-          <div id="gallery-families-container" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 14px; padding-bottom: 12px;">
+          <div id="gallery-families-container" class="gallery-families-grid" style="display: grid; gap: 14px; padding-bottom: 12px;">
             <!-- 动态渲染图表家族卡片 -->
           </div>
           <div id="gallery-empty-tip" style="display: none; text-align: center; color: var(--text-dim); padding: 40px;">
@@ -4429,7 +4429,7 @@
 
   <!-- 模态框: 业务流多组件联合 AI 诊断工作台 -->
   <div class="modal-overlay" id="modal-workflow-ai">
-    <div class="modal-content" style="max-width: 1040px; max-height: 92vh; display: flex; flex-direction: column;">
+    <div class="modal-content modal-workbench-md">
       <div class="modal-header" style="flex-shrink: 0; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border-color); padding: 12px 18px;">
         <div style="display: flex; align-items: center; gap: 10px; overflow: hidden; flex-wrap: wrap;">
           <h3 class="modal-title" style="margin: 0; font-size: 16px; white-space: nowrap;">🌊 业务流多组件联合 AI 智能诊断</h3>
@@ -4769,7 +4769,7 @@
 
   <!-- 业务流程状态机编辑模态框 -->
   <div class="modal-overlay" id="modal-ai-workflow-edit" style="z-index: 1100;">
-    <div class="modal-content" style="max-width: 960px; max-height: 90vh; display: flex; flex-direction: column;">
+    <div class="modal-content modal-workbench-md">
       <div class="modal-header">
         <h3 class="modal-title" id="modal-workflow-edit-title">编辑业务流程状态机</h3>
         <button class="modal-close" onclick="app.closeModal('modal-ai-workflow-edit')">&times;</button>

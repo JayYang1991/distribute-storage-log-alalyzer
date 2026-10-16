@@ -541,8 +541,8 @@
           <div style="color: var(--text-dim); text-align: center; font-size: 11px; padding: 10px;">💡 可点击上方快捷标签或在下方输入框向 AI 发问，深入下钻本次日志故障细节...</div>
         </div>
 
-        <!-- 追问输入框 -->
-        <div style="display: flex; gap: 8px;">
+        <!-- 追问输入框 (吸底固定防小屏截断) -->
+        <div class="copilot-input-bar-sticky" style="display: flex; gap: 8px;">
           <input type="text" id="copilot-input-text" class="form-control" style="font-size: 12px; background: rgba(30,41,59,0.8);" placeholder="向 AI Copilot 深入追问本次故障（输入后按回车发送）" onkeydown="if(event.key==='Enter') app.submitCopilotMessage('${rep.archive_id}')">
           <button class="btn btn-sm btn-danger" id="btn-copilot-stop" onclick="app.stopCopilotMessage()" style="display: none; white-space: nowrap; font-size: 12px; background: #ef4444; border: none; color: #fff; font-weight: 600;">⏹️ 停止</button>
           <button class="btn btn-sm btn-primary" id="btn-copilot-send" onclick="app.submitCopilotMessage('${rep.archive_id}')" style="white-space: nowrap; font-size: 12px;">发送追问 🚀</button>
