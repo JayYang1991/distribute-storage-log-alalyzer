@@ -130,19 +130,60 @@
       card.dataset.serviceIndex = sIdx;
       card.style.cssText = "background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.08); border-radius: 6px; padding: 10px;";
 
+      const allMetrics = ["avg", "max", "min", "sum", "req", "fail"];
+      const metricLabels = {
+        avg: "Avg (平均)",
+        max: "Max (峰值)",
+        min: "Min (最小)",
+        sum: "Sum (累计)",
+        req: "Req (请求量)",
+        fail: "Fail (失败数)"
+      };
+
       let clustersHtml = "";
       (m.clusters || []).forEach((c, cIdx) => {
         const isFirst = cIdx === 0;
         const isLast = cIdx === (m.clusters || []).length - 1;
+        const cMetrics = (Array.isArray(c.metrics) && c.metrics.length > 0) ? c.metrics.map(x => x.toLowerCase()) : allMetrics.slice();
+        const cMetricSet = new Set(cMetrics);
+
+        let metricPillsHtml = "";
+        allMetrics.forEach(mName => {
+          const isChecked = cMetricSet.has(mName);
+          metricPillsHtml += `
+            <label class="btn btn-xs ${isChecked ? 'btn-primary' : 'btn-secondary'} pump-metric-check-label" style="cursor: pointer; display: inline-flex; align-items: center; gap: 3px; user-select: none; font-size: 10px; padding: 1px 6px;">
+              <input type="checkbox" class="pump-cluster-metric-cb" value="${mName}" ${isChecked ? 'checked' : ''} style="margin: 0; cursor: pointer;">
+              <span>${metricLabels[mName]}</span>
+            </label>
+          `;
+        });
+
         clustersHtml += `
-          <div class="pump-cluster-row" data-cluster-index="${cIdx}" style="display: grid; grid-template-columns: 140px 1fr 1fr 76px; gap: 6px; align-items: center; margin-bottom: 4px;">
-            <input type="text" class="form-control form-control-sm pump-cluster-name" placeholder="分组名称 (如 关键时延)" value="${this.escape(c.name || '')}">
-            <input type="text" class="form-control form-control-sm pump-cluster-pattern" placeholder="包含点位正则 (如 ^OSD_.*lat$)" value="${this.escape(c.pattern || '')}">
-            <input type="text" class="form-control form-control-sm pump-cluster-desc" placeholder="说明 (选填)" value="${this.escape(c.description || '')}">
-            <div style="display: flex; gap: 2px; align-items: center;">
-              <button type="button" class="btn btn-xs btn-secondary" onclick="app.movePumpClusterRow(${sIdx}, ${cIdx}, -1)" ${isFirst ? 'disabled style="opacity:0.3;cursor:not-allowed;"' : ''} title="上移">⬆️</button>
-              <button type="button" class="btn btn-xs btn-secondary" onclick="app.movePumpClusterRow(${sIdx}, ${cIdx}, 1)" ${isLast ? 'disabled style="opacity:0.3;cursor:not-allowed;"' : ''} title="下移">⬇️</button>
-              <button type="button" class="btn btn-xs btn-danger" onclick="app.removePumpClusterRow(${sIdx}, ${cIdx})" title="删除分组">×</button>
+          <div class="pump-cluster-row" data-cluster-index="${cIdx}" style="display: flex; flex-direction: column; gap: 5px; padding: 8px; background: rgba(255,255,255,0.02); border: 1px solid rgba(255,255,255,0.07); border-radius: 6px; margin-bottom: 6px;">
+            <div style="display: grid; grid-template-columns: 140px 1fr 1fr 76px; gap: 6px; align-items: center;">
+              <input type="text" class="form-control form-control-sm pump-cluster-name" placeholder="分组名称 (如 关键时延)" value="${this.escape(c.name || '')}">
+              <input type="text" class="form-control form-control-sm pump-cluster-pattern" placeholder="包含点位正则 (如 ^OSD_.*lat$)" value="${this.escape(c.pattern || '')}">
+              <input type="text" class="form-control form-control-sm pump-cluster-desc" placeholder="说明 (选填)" value="${this.escape(c.description || '')}">
+              <div style="display: flex; gap: 2px; align-items: center;">
+                <button type="button" class="btn btn-xs btn-secondary" onclick="app.movePumpClusterRow(${sIdx}, ${cIdx}, -1)" ${isFirst ? 'disabled style="opacity:0.3;cursor:not-allowed;"' : ''} title="上移">⬆️</button>
+                <button type="button" class="btn btn-xs btn-secondary" onclick="app.movePumpClusterRow(${sIdx}, ${cIdx}, 1)" ${isLast ? 'disabled style="opacity:0.3;cursor:not-allowed;"' : ''} title="下移">⬇️</button>
+                <button type="button" class="btn btn-xs btn-danger" onclick="app.removePumpClusterRow(${sIdx}, ${cIdx})" title="删除分组">×</button>
+              </div>
+            </div>
+            <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px; border-top: 1px dashed rgba(255,255,255,0.06); padding-top: 4px;">
+              <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                <span style="font-size: 11px; color: var(--text-dim); font-weight: 500;">纳入指标:</span>
+                <div class="pump-cluster-metric-pills" style="display: flex; gap: 4px; flex-wrap: wrap;">
+                  ${metricPillsHtml}
+                </div>
+              </div>
+              <div style="display: flex; align-items: center; gap: 4px; font-size: 10px;">
+                <span style="color: var(--text-dim);">快捷模版:</span>
+                <button type="button" class="btn btn-xs btn-outline-secondary pump-cluster-preset-btn" data-preset="latency" style="padding: 1px 5px; font-size: 10px;" title="仅保留 Avg 与 Max 耗时指标">⚡时延</button>
+                <button type="button" class="btn btn-xs btn-outline-secondary pump-cluster-preset-btn" data-preset="fault" style="padding: 1px 5px; font-size: 10px;" title="排查错误频次与峰值抖动">🚨故障</button>
+                <button type="button" class="btn btn-xs btn-outline-secondary pump-cluster-preset-btn" data-preset="traffic" style="padding: 1px 5px; font-size: 10px;" title="关注请求调用量与消耗总量">📊吞吐</button>
+                <button type="button" class="btn btn-xs btn-outline-secondary pump-cluster-preset-btn" data-preset="all" style="padding: 1px 5px; font-size: 10px;" title="勾选全部 6 项指标">🌐全选</button>
+              </div>
             </div>
           </div>
         `;
@@ -199,6 +240,40 @@
       `;
       list.appendChild(card);
     });
+
+    // 绑定 Checkbox 与快捷模版点击
+    list.querySelectorAll(".pump-cluster-metric-cb").forEach(cb => {
+      cb.addEventListener("change", () => {
+        const lbl = cb.closest(".pump-metric-check-label");
+        if (lbl) {
+          lbl.classList.toggle("btn-primary", cb.checked);
+          lbl.classList.toggle("btn-secondary", !cb.checked);
+        }
+      });
+    });
+
+    list.querySelectorAll(".pump-cluster-preset-btn").forEach(pBtn => {
+      pBtn.onclick = (e) => {
+        e.preventDefault();
+        const preset = pBtn.dataset.preset;
+        let targets = [];
+        if (preset === "latency") targets = ["avg", "max"];
+        else if (preset === "fault") targets = ["req", "fail", "max"];
+        else if (preset === "traffic") targets = ["req", "sum"];
+        else targets = ["avg", "max", "min", "sum", "req", "fail"];
+
+        const row = pBtn.closest(".pump-cluster-row");
+        if (!row) return;
+        row.querySelectorAll(".pump-cluster-metric-cb").forEach(cb => {
+          cb.checked = targets.includes(cb.value);
+          const lbl = cb.closest(".pump-metric-check-label");
+          if (lbl) {
+            lbl.classList.toggle("btn-primary", cb.checked);
+            lbl.classList.toggle("btn-secondary", !cb.checked);
+          }
+        });
+      };
+    });
   },
 
   addPumpServiceMapping() {
@@ -208,7 +283,7 @@
       file_pattern: "(?i).*pump\\.log.*$",
       exclude_point_pattern: "",
       clusters: [
-        { name: "关键时延", pattern: "^.*lat.*$", description: "时延相关指标" }
+        { name: "关键时延", pattern: "^.*lat.*$", description: "时延相关指标", metrics: ["avg", "max", "min", "sum", "req", "fail"] }
       ],
       latency_point_pattern: "",
       bandwidth_point_pattern: "",
@@ -228,7 +303,7 @@
     const cur = this.collectPumpMappings();
     if (cur[sIdx]) {
       cur[sIdx].clusters = cur[sIdx].clusters || [];
-      cur[sIdx].clusters.push({ name: "", pattern: "", description: "" });
+      cur[sIdx].clusters.push({ name: "", pattern: "", description: "", metrics: ["avg", "max", "min", "sum", "req", "fail"] });
       this.renderPumpMappings(cur);
     }
   },
@@ -269,11 +344,14 @@
         const cName = row.querySelector(".pump-cluster-name")?.value.trim() || "";
         const cPattern = row.querySelector(".pump-cluster-pattern")?.value.trim() || "";
         const cDesc = row.querySelector(".pump-cluster-desc")?.value.trim() || "";
+        const checkedBoxes = Array.from(row.querySelectorAll(".pump-cluster-metric-cb:checked"));
+        const metrics = checkedBoxes.map(cb => cb.value.toLowerCase());
         if (cName || cPattern) {
           clusters.push({
             name: cName || "未命名分组",
             pattern: cPattern || ".*",
-            description: cDesc
+            description: cDesc,
+            metrics: metrics.length > 0 ? metrics : ["avg", "max", "min", "sum", "req", "fail"]
           });
         }
       });
@@ -1427,6 +1505,18 @@ print(json.dumps(result))
     const data = this.activeChartData;
     if (!data) return;
 
+    // 提取当前图表中所有可用的基础点位 (去重并按字母排序)
+    const seriesList = (this.activeChartState && this.activeChartState.fullPumpData && this.activeChartState.fullPumpData.series) ?
+      this.activeChartState.fullPumpData.series :
+      (data.series || []);
+
+    const pointSet = new Set();
+    seriesList.forEach(s => {
+      const pt = s.target || s.Target || (s.name ? s.name.replace(/\s*\([^)]*\)$/, "") : "");
+      if (pt) pointSet.add(pt);
+    });
+    this._pumpAdjustAvailablePoints = Array.from(pointSet).sort();
+
     const fileName = data.matched_file || "pump.log";
     document.getElementById("pump-adjust-file-name").innerText = `(${fileName})`;
     document.getElementById("pump-adjust-service-name").innerText = data.title || "PUMP 服务";
@@ -1494,12 +1584,26 @@ print(json.dumps(result))
     this.openModal("modal-chart-pump-adjust");
   },
 
-  addPumpAdjustGroupRow(name = "", pattern = "", metrics = null) {
+  addPumpAdjustGroupRow(name = "", pattern = "", metrics = null, autoFocusSearch = false) {
     const container = document.getElementById("pump-adjust-groups-container");
     if (!container) return;
     const row = document.createElement("div");
     row.className = "pump-adjust-row";
     row.style.cssText = "display: flex; flex-direction: column; gap: 6px; padding: 10px; background: rgba(255,255,255,0.03); border: 1px solid var(--border-color); border-radius: 6px; margin-bottom: 8px;";
+
+    const availablePoints = this._pumpAdjustAvailablePoints || [];
+    const selectedPointsSet = new Set();
+    const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+    // 若传入了初始 pattern，匹配识别已包含的点位
+    if (pattern) {
+      try {
+        const initRe = new RegExp(pattern);
+        availablePoints.forEach(pt => {
+          if (initRe.test(pt)) selectedPointsSet.add(pt);
+        });
+      } catch (e) {}
+    }
 
     const allMetrics = ["avg", "max", "min", "sum", "req", "fail"];
     // 新建或存量未配置时：默认全选 6 项指标 (保证平滑向前兼容)
@@ -1527,15 +1631,47 @@ print(json.dumps(result))
     });
 
     row.innerHTML = `
-      <div style="display: grid; grid-template-columns: 150px 1fr 76px; gap: 6px; align-items: center;">
+      <div style="display: grid; grid-template-columns: 140px 1fr 76px; gap: 6px; align-items: center;">
         <input type="text" class="form-control form-control-sm pump-adj-name" placeholder="分组名 (如 核心时延)" value="${this.escape(name)}">
-        <input type="text" class="form-control form-control-sm pump-adj-pattern" placeholder="包含点位正则 (如 ^.*write_lat.*$)" value="${this.escape(pattern)}">
+        <div style="display: flex; gap: 4px; align-items: center; min-width: 0;">
+          <input type="text" class="form-control form-control-sm pump-adj-pattern" placeholder="包含点位正则 (可下拉勾选点位或直接填写正则)" value="${this.escape(pattern)}" style="flex: 1; min-width: 0;">
+          <button type="button" class="btn btn-xs btn-outline-info pump-adj-point-picker-btn" style="white-space: nowrap; display: inline-flex; align-items: center; gap: 4px; padding: 4px 8px;" title="展开点位下拉选择面板">
+            <span>🎯 点位选择</span>
+            <span class="pump-adj-selected-badge" style="background: rgba(56, 189, 248, 0.25); color: #38bdf8; font-size: 10px; padding: 1px 5px; border-radius: 8px; font-weight: 600;">${selectedPointsSet.size}</span>
+            <span class="pump-adj-picker-arrow">▾</span>
+          </button>
+        </div>
         <div style="display: flex; gap: 2px; align-items: center;">
           <button type="button" class="btn btn-xs btn-secondary" onclick="app.movePumpAdjustRow(this, -1)" title="上移">⬆️</button>
           <button type="button" class="btn btn-xs btn-secondary" onclick="app.movePumpAdjustRow(this, 1)" title="下移">⬇️</button>
           <button type="button" class="btn btn-xs btn-danger" onclick="app.removePumpAdjustRow(this)" title="删除分组">×</button>
         </div>
       </div>
+
+      <!-- 已选点位药丸标签区 -->
+      <div class="pump-adj-pills-wrap" style="display: none; flex-wrap: wrap; gap: 4px; align-items: center; max-height: 80px; overflow-y: auto; padding: 4px 6px; background: rgba(0,0,0,0.15); border-radius: 4px;">
+      </div>
+
+      <!-- 下拉搜索多选面板 (连续勾选点位) -->
+      <div class="pump-point-dropdown-panel" style="display: none; background: rgba(15, 23, 42, 0.95); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: 6px; padding: 8px; margin-top: 2px; box-shadow: 0 4px 12px rgba(0,0,0,0.3);">
+        <div style="display: flex; gap: 6px; align-items: center; margin-bottom: 6px;">
+          <div style="position: relative; flex: 1;">
+            <input type="text" class="form-control form-control-sm pump-point-search-input" placeholder="🔍 快速过滤点位名称 (支持连续勾选)..." style="width: 100%; padding-right: 22px;">
+            <span class="pump-point-search-clear" style="position: absolute; right: 6px; top: 50%; transform: translateY(-50%); cursor: pointer; color: var(--text-dim); display: none; font-size: 13px;" title="清空搜索">&times;</span>
+          </div>
+          <button type="button" class="btn btn-xs btn-outline-primary pump-point-select-all-btn" style="white-space: nowrap; font-size: 11px;">全选匹配</button>
+          <button type="button" class="btn btn-xs btn-outline-secondary pump-point-clear-btn" style="white-space: nowrap; font-size: 11px;">清空</button>
+          <button type="button" class="btn btn-xs btn-secondary pump-point-close-btn" style="white-space: nowrap; font-size: 11px;">收起 ▴</button>
+        </div>
+        <div style="display: flex; justify-content: space-between; align-items: center; font-size: 10px; color: var(--text-dim); margin-bottom: 6px; padding: 0 2px;">
+          <span class="pump-point-search-stats">显示 0 / 0 个点位，已勾选 0 个</span>
+          <span style="color: #38bdf8;">💡 点击点位复选框或标签即可连续多选</span>
+        </div>
+        <div class="pump-point-list" style="max-height: 180px; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 4px; padding: 2px;">
+        </div>
+      </div>
+
+      <!-- 纳入指标与快捷模版配置 -->
       <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; border-top: 1px dashed rgba(255,255,255,0.08); padding-top: 6px;">
         <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
           <span style="font-size: 11px; color: var(--text-dim); font-weight: 500;">纳入指标:</span>
@@ -1554,7 +1690,191 @@ print(json.dumps(result))
       <div class="pump-adj-error-hint" style="display: none; color: #ef4444; font-size: 11px; font-weight: 500; margin-top: 2px;">⚠️ 该分组必须至少勾选 1 个指标！</div>
     `;
 
-    // 绑定 Checkbox 点击事件自动切换样式与错误状态
+    // 元素引用
+    const pillsWrap = row.querySelector(".pump-adj-pills-wrap");
+    const patternInput = row.querySelector(".pump-adj-pattern");
+    const badge = row.querySelector(".pump-adj-selected-badge");
+    const statsSpan = row.querySelector(".pump-point-search-stats");
+    const dropdownPanel = row.querySelector(".pump-point-dropdown-panel");
+    const searchInput = row.querySelector(".pump-point-search-input");
+    const searchClear = row.querySelector(".pump-point-search-clear");
+    const pointListContainer = row.querySelector(".pump-point-list");
+    const pickerBtn = row.querySelector(".pump-adj-point-picker-btn");
+    const pickerArrow = row.querySelector(".pump-adj-picker-arrow");
+
+    // 渲染已选点位药丸标签
+    const renderPills = () => {
+      pillsWrap.innerHTML = "";
+      if (selectedPointsSet.size === 0) {
+        pillsWrap.style.display = "none";
+        badge.innerText = "0";
+        return;
+      }
+      pillsWrap.style.display = "flex";
+      badge.innerText = selectedPointsSet.size;
+
+      selectedPointsSet.forEach(pt => {
+        const pill = document.createElement("span");
+        pill.className = "pump-point-pill";
+        pill.style.cssText = "display: inline-flex; align-items: center; gap: 3px; font-size: 11px; font-family: monospace; background: rgba(56, 189, 248, 0.15); border: 1px solid rgba(56, 189, 248, 0.35); color: #38bdf8; border-radius: 4px; padding: 1px 6px;";
+        pill.innerHTML = `
+          <span style="max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${this.escape(pt)}">${this.escape(pt)}</span>
+          <span class="pump-pill-del" style="cursor: pointer; font-weight: bold; margin-left: 2px; color: #94a3b8;" title="移除">&times;</span>
+        `;
+        pill.querySelector(".pump-pill-del").onclick = (e) => {
+          e.stopPropagation();
+          selectedPointsSet.delete(pt);
+          syncFromSelectedPoints();
+        };
+        pillsWrap.appendChild(pill);
+      });
+    };
+
+    // 从 selectedPointsSet 同步至 Regex 与 UI
+    const syncFromSelectedPoints = () => {
+      if (selectedPointsSet.size === 0) {
+        patternInput.value = "";
+      } else {
+        const pts = Array.from(selectedPointsSet);
+        if (pts.length === 1) {
+          patternInput.value = `^${escapeRegex(pts[0])}$`;
+        } else {
+          patternInput.value = `^(${pts.map(escapeRegex).join("|")})$`;
+        }
+      }
+      renderPills();
+      updatePointListItems();
+    };
+
+    // 过滤与渲染点位列表
+    let currentFilteredPoints = availablePoints;
+    const renderPointList = () => {
+      const kw = searchInput.value.trim().toLowerCase();
+      searchClear.style.display = kw ? "block" : "none";
+      if (!kw) {
+        currentFilteredPoints = availablePoints;
+      } else {
+        currentFilteredPoints = availablePoints.filter(p => p.toLowerCase().includes(kw));
+      }
+
+      statsSpan.innerText = `显示 ${currentFilteredPoints.length} / ${availablePoints.length} 个点位，已选 ${selectedPointsSet.size} 个`;
+
+      pointListContainer.innerHTML = "";
+      if (currentFilteredPoints.length === 0) {
+        pointListContainer.innerHTML = `<div style="grid-column: 1 / -1; text-align: center; color: var(--text-dim); padding: 10px; font-size: 11px;">无匹配点位</div>`;
+        return;
+      }
+
+      currentFilteredPoints.forEach(pt => {
+        const isChecked = selectedPointsSet.has(pt);
+        const item = document.createElement("label");
+        item.className = `pump-point-item ${isChecked ? 'selected' : ''}`;
+        item.dataset.point = pt;
+        item.innerHTML = `
+          <input type="checkbox" class="pump-point-item-cb" ${isChecked ? 'checked' : ''} style="margin: 0; pointer-events: none;">
+          <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px;" title="${this.escape(pt)}">${this.escape(pt)}</span>
+        `;
+
+        // 支持在当前分组下连续勾选多个点位，不关闭下拉面板
+        item.onclick = (e) => {
+          e.preventDefault();
+          if (selectedPointsSet.has(pt)) {
+            selectedPointsSet.delete(pt);
+            item.classList.remove("selected");
+            item.querySelector(".pump-point-item-cb").checked = false;
+          } else {
+            selectedPointsSet.add(pt);
+            item.classList.add("selected");
+            item.querySelector(".pump-point-item-cb").checked = true;
+          }
+          syncFromSelectedPoints();
+        };
+
+        pointListContainer.appendChild(item);
+      });
+    };
+
+    // 局部更新列表复选状态 (无需全量重刷 DOM)
+    const updatePointListItems = () => {
+      pointListContainer.querySelectorAll(".pump-point-item").forEach(item => {
+        const pt = item.dataset.point;
+        const isChecked = selectedPointsSet.has(pt);
+        item.classList.toggle("selected", isChecked);
+        const cb = item.querySelector(".pump-point-item-cb");
+        if (cb) cb.checked = isChecked;
+      });
+      statsSpan.innerText = `显示 ${currentFilteredPoints.length} / ${availablePoints.length} 个点位，已选 ${selectedPointsSet.size} 个`;
+    };
+
+    // 控制下拉面板展示/隐藏
+    const toggleDropdown = (show) => {
+      const isCurrentlyOpen = dropdownPanel.style.display !== "none";
+      const shouldOpen = show !== undefined ? show : !isCurrentlyOpen;
+      dropdownPanel.style.display = shouldOpen ? "block" : "none";
+      pickerArrow.innerText = shouldOpen ? "▴" : "▾";
+      if (shouldOpen) {
+        renderPointList();
+        setTimeout(() => searchInput.focus(), 60);
+      }
+    };
+
+    pickerBtn.onclick = (e) => {
+      e.preventDefault();
+      toggleDropdown();
+    };
+
+    row.querySelector(".pump-point-close-btn").onclick = (e) => {
+      e.preventDefault();
+      toggleDropdown(false);
+    };
+
+    // 批量全选与清空
+    row.querySelector(".pump-point-select-all-btn").onclick = (e) => {
+      e.preventDefault();
+      currentFilteredPoints.forEach(pt => selectedPointsSet.add(pt));
+      syncFromSelectedPoints();
+    };
+
+    row.querySelector(".pump-point-clear-btn").onclick = (e) => {
+      e.preventDefault();
+      selectedPointsSet.clear();
+      syncFromSelectedPoints();
+    };
+
+    // 搜索输入过滤
+    searchInput.addEventListener("input", () => {
+      renderPointList();
+    });
+
+    searchClear.onclick = () => {
+      searchInput.value = "";
+      renderPointList();
+      searchInput.focus();
+    };
+
+    // 正则输入框反向联动点位选择
+    patternInput.addEventListener("input", () => {
+      const pat = patternInput.value.trim();
+      if (!pat) {
+        selectedPointsSet.clear();
+        renderPills();
+        updatePointListItems();
+        return;
+      }
+      try {
+        const reg = new RegExp(pat);
+        selectedPointsSet.clear();
+        availablePoints.forEach(pt => {
+          if (reg.test(pt)) selectedPointsSet.add(pt);
+        });
+        renderPills();
+        updatePointListItems();
+      } catch (e) {
+        // 用户输入中途正则可能不合法，静默忽略
+      }
+    });
+
+    // 绑定指标 Checkbox 点击事件
     row.querySelectorAll(".pump-adj-metric-cb").forEach(cb => {
       cb.addEventListener("change", () => {
         const lbl = cb.closest(".pump-metric-check-label");
@@ -1594,7 +1914,18 @@ print(json.dumps(result))
       };
     });
 
+    // 初始渲染已选点位药丸
+    renderPills();
+
     container.appendChild(row);
+
+    // 若指定了 autoFocusSearch，默认展开点位选择下拉并聚焦搜索框
+    if (autoFocusSearch) {
+      toggleDropdown(true);
+      setTimeout(() => {
+        row.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }, 50);
+    }
   },
 
   removePumpAdjustRow(btn) {

@@ -3326,7 +3326,7 @@
 
   <!-- 模态框 12: 添加/编辑时序图表脚本规则 (支持设置文件名与本地脚本文件上传) -->
   <div class="modal-overlay" id="modal-chart-script">
-    <div class="modal-content" style="max-width: 720px;">
+    <div class="modal-content" style="max-width: 860px; width: 92vw;">
       <div class="modal-header">
         <h3 class="modal-title">📈 新增/编辑时序图表解析脚本</h3>
         <button class="modal-close" onclick="app.closeModal('modal-chart-script')">&times;</button>
@@ -3390,7 +3390,7 @@
                 <button type="button" class="btn btn-xs btn-secondary" onclick="app.addPumpServiceMapping()">➕ 新增服务映射</button>
               </div>
             </div>
-            <div id="chart-pump-mappings-list" style="display: flex; flex-direction: column; gap: 10px; max-height: 260px; overflow-y: auto;">
+            <div id="chart-pump-mappings-list" style="display: flex; flex-direction: column; gap: 10px; max-height: 380px; overflow-y: auto;">
               <!-- 动态渲染各服务映射卡片 -->
             </div>
           </div>
@@ -4159,7 +4159,7 @@
 
   <!-- 模态框 13-B: PUMP 点位聚类分组就地微调面板 -->
   <div class="modal-overlay" id="modal-chart-pump-adjust">
-    <div class="modal-content" style="max-width: 760px; width: 92vw; max-height: 85vh; display: flex; flex-direction: column;">
+    <div class="modal-content" style="max-width: 860px; width: 94vw; max-height: 88vh; display: flex; flex-direction: column;">
       <div class="modal-header">
         <h3 class="modal-title">⚙️ 调整点位聚类分组 (PUMP 引擎)</h3>
         <button class="modal-close" onclick="app.closeModal('modal-chart-pump-adjust')">&times;</button>
@@ -4167,13 +4167,13 @@
       <div class="modal-body" style="flex: 1; overflow-y: auto; padding: 14px 18px; display: flex; flex-direction: column; gap: 12px;">
         <div style="background: rgba(56, 189, 248, 0.08); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 6px; padding: 8px 12px; font-size: 12px;">
           <div><strong style="color: #38bdf8;">当前服务进程:</strong> <span id="pump-adjust-service-name">-</span> <span style="color: var(--text-dim);" id="pump-adjust-file-name"></span></div>
-          <div style="font-size: 11px; color: var(--text-dim); margin-top: 2px;">未匹配用户规则的点位将自动按前缀提取归类，排在您的分组之后。</div>
+          <div style="font-size: 11px; color: var(--text-dim); margin-top: 2px;">未匹配用户规则的点位将自动按前缀提取归类，排在您的分组之后。支持下拉搜索并连续选择多个点位。</div>
         </div>
 
         <div>
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
             <label class="form-label" style="margin-bottom: 0; font-weight: 600;">🌟 我的自定义核心分组 (User Defined)</label>
-            <button type="button" class="btn btn-xs btn-secondary" onclick="app.addPumpAdjustGroupRow()">➕ 添加自定义分组</button>
+            <button type="button" class="btn btn-xs btn-secondary" onclick="app.addPumpAdjustGroupRow('', '', null, true)">➕ 添加自定义分组</button>
           </div>
           <div id="pump-adjust-groups-container" style="display: flex; flex-direction: column; gap: 6px;">
             <!-- 动态渲染各自定义分组输入行 -->
