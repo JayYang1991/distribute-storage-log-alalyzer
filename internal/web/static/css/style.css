@@ -1132,28 +1132,28 @@ tr:hover td {
   display: flex !important;
   width: 100% !important;
 }
+.single-ai-main-grid.mode-all #single-ai-col-copilot {
+  display: flex !important;
+  width: 100% !important;
+}
 .single-ai-main-grid.mode-all #single-ai-events-card {
   display: flex !important;
   flex-direction: column !important;
   width: 100% !important;
 }
-.single-ai-main-grid.mode-all #single-ai-col-copilot {
-  display: flex !important;
-  width: 100% !important;
-}
 
-/* 28寸 (2K/4K ≥ 1800px) 超宽大屏：三栏全景视窗 (3-Column Panoramic View) */
+/* 28寸 (2K/4K ≥ 1800px) 超宽大屏：三栏全景视窗 (3-Column Panoramic View: Report | Copilot | Events) */
 @media (min-width: 1800px) {
   .single-ai-main-grid {
     display: grid !important;
-    grid-template-columns: minmax(0, 1.15fr) minmax(380px, 0.95fr) minmax(340px, 0.9fr) !important;
+    grid-template-columns: minmax(0, 1.05fr) minmax(360px, 0.9fr) minmax(520px, 1.35fr) !important;
     gap: 16px !important;
     align-items: stretch !important;
   }
   /* 28寸下三栏同时并列，无需 Tab 过滤 */
   .single-ai-main-grid #single-ai-col-report,
-  .single-ai-main-grid #single-ai-events-card,
-  .single-ai-main-grid #single-ai-col-copilot {
+  .single-ai-main-grid #single-ai-col-copilot,
+  .single-ai-main-grid #single-ai-events-card {
     display: flex !important;
     grid-column: auto !important;
   }
@@ -4512,5 +4512,97 @@ th.sortable-th.sorted-desc .sort-indicator {
   color: #38bdf8;
   transform: translateY(-1px);
 }
+
+/* 时序图表顶部指标/点位图例容器与空间上限约束 */
+#chart-legend-container {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  align-items: center;
+  align-content: flex-start;
+  font-size: 11px;
+  max-height: 48px; /* 严格限制空间占用上限 (最多容纳 2 行紧凑胶囊) */
+  overflow-y: auto;
+  scrollbar-width: thin;
+  flex: 1;
+  min-width: 180px;
+  padding: 2px 0;
+}
+
+#chart-legend-container::-webkit-scrollbar {
+  width: 4px;
+}
+#chart-legend-container::-webkit-scrollbar-track {
+  background: transparent;
+}
+#chart-legend-container::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.2);
+  border-radius: 2px;
+}
+#chart-legend-container::-webkit-scrollbar-thumb:hover {
+  background: rgba(56, 189, 248, 0.45);
+}
+
+/* 点位微型胶囊药丸 */
+.chart-legend-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  user-select: none;
+  font-size: 11px;
+  line-height: 16px;
+  height: 20px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: var(--text-color, #e2e8f0);
+  transition: all 0.15s ease;
+  white-space: nowrap;
+  max-width: 180px; /* 避免单个超长点位横向占满一整行 */
+}
+
+.chart-legend-pill:hover {
+  background: rgba(56, 189, 248, 0.12);
+  border-color: rgba(56, 189, 248, 0.35);
+  color: #38bdf8;
+}
+
+.chart-legend-pill.hidden-series {
+  opacity: 0.38;
+  filter: grayscale(70%);
+  border-color: rgba(255, 255, 255, 0.04);
+  background: rgba(255, 255, 255, 0.015);
+}
+
+.chart-legend-pill.hidden-series .legend-text {
+  text-decoration: line-through;
+  color: var(--text-dim, #94a3b8);
+}
+
+.chart-legend-pill .legend-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  flex-shrink: 0;
+  transition: all 0.15s ease;
+}
+
+.chart-legend-pill .legend-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  flex: 1;
+}
+
+.chart-legend-pill .legend-unit {
+  color: var(--text-dim, #94a3b8);
+  font-size: 10px;
+  flex-shrink: 0;
+}
+
 
 

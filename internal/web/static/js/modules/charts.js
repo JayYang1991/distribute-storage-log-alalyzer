@@ -3818,16 +3818,18 @@ print(json.dumps(result))
     if (hasHidden) {
       const showAllBtn = document.createElement("button");
       showAllBtn.className = "btn-secondary";
-      showAllBtn.style.padding = "1px 8px";
-      showAllBtn.style.fontSize = "11px";
+      showAllBtn.style.padding = "1px 7px";
+      showAllBtn.style.fontSize = "10.5px";
       showAllBtn.style.height = "20px";
-      showAllBtn.style.lineHeight = "18px";
-      showAllBtn.style.marginRight = "8px";
+      showAllBtn.style.lineHeight = "16px";
+      showAllBtn.style.marginRight = "6px";
       showAllBtn.style.cursor = "pointer";
       showAllBtn.style.borderRadius = "3px";
       showAllBtn.style.border = "1px solid var(--accent-color, #38bdf8)";
       showAllBtn.style.color = "var(--accent-color, #38bdf8)";
-      showAllBtn.style.background = "rgba(56, 189, 248, 0.12)";
+      showAllBtn.style.background = "rgba(56, 189, 248, 0.15)";
+      showAllBtn.style.whiteSpace = "nowrap";
+      showAllBtn.style.flexShrink = "0";
       showAllBtn.title = `当前已临时隐藏 ${this.activeChartState.hiddenSeries.size} 条折线，点击恢复全部显示`;
       showAllBtn.innerHTML = `👁️ 全部显示 (${this.activeChartState.hiddenSeries.size}项隐藏)`;
       showAllBtn.onclick = () => this.showAllSeries();
@@ -3841,19 +3843,10 @@ print(json.dumps(result))
       const isHidden = this.isSeriesHidden(s.name);
       const color = this.getSeriesColor(s);
       const item = document.createElement("div");
-      item.style.display = "flex";
-      item.style.alignItems = "center";
-      item.style.gap = "5px";
-      item.style.cursor = "pointer";
-      item.style.userSelect = "none";
-      item.style.transition = "opacity 0.2s, filter 0.2s";
+      item.className = `chart-legend-pill ${isHidden ? 'hidden-series' : ''}`;
       item.title = isHidden 
         ? `【已隐藏】单击重新显示 ${s.name} (Alt+单击孤立聚焦)`
         : `【显示中】单击临时隐藏 ${s.name} (Alt+单击孤立聚焦)`;
-      if (isHidden) {
-        item.style.opacity = "0.38";
-        item.style.filter = "grayscale(60%)";
-      }
 
       item.onclick = (e) => {
         if (e.altKey || e.shiftKey) {
@@ -3867,15 +3860,16 @@ print(json.dumps(result))
         this.isolateSeries(s.name);
       };
 
-      const textDecor = isHidden ? "text-decoration: line-through;" : "";
-      const boxDot = isHidden
-        ? `<span style="display:inline-block; width:10px; height:10px; border: 1.5px solid ${color}; border-radius:2px; background:transparent;"></span>`
-        : `<span style="display:inline-block; width:10px; height:10px; background:${color}; border-radius:2px; box-shadow: 0 0 6px ${color}88;"></span>`;
+      const dotHtml = isHidden
+        ? `<span class="legend-dot" style="border: 1.5px solid ${color}; background: transparent;"></span>`
+        : `<span class="legend-dot" style="background: ${color}; box-shadow: 0 0 4px ${color}88;"></span>`;
+
+      const unitHtml = (s.unit && s.unit.trim()) ? `<span class="legend-unit">(${this.escape(s.unit)})</span>` : "";
 
       item.innerHTML = `
-        ${boxDot}
-        <span style="color:var(--text-color); font-weight:500; ${textDecor}">${this.escape(s.name)}</span>
-        <span style="color:var(--text-dim); font-size:11px;">(${s.unit || ""})</span>
+        ${dotHtml}
+        <span class="legend-text">${this.escape(s.name)}</span>
+        ${unitHtml}
       `;
       container.appendChild(item);
     });
@@ -3883,8 +3877,10 @@ print(json.dumps(result))
     if (visibleSeries.length > maxLegend) {
       const moreTip = document.createElement("span");
       moreTip.style.color = "var(--text-dim)";
-      moreTip.style.fontSize = "11px";
-      moreTip.innerText = `...等共 ${visibleSeries.length} 个指标 (已智能排版)`;
+      moreTip.style.fontSize = "10.5px";
+      moreTip.style.lineHeight = "20px";
+      moreTip.style.whiteSpace = "nowrap";
+      moreTip.innerText = `...等共 ${visibleSeries.length} 个 (可滚动查看)`;
       container.appendChild(moreTip);
     }
   },

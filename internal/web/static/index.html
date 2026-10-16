@@ -3757,8 +3757,8 @@
               </div>
             </div>
 
-            <!-- 指标图例 -->
-            <div id="chart-legend-container" style="display: flex; gap: 8px; flex-wrap: wrap; font-size: 12px;"></div>
+            <!-- 指标与点位图例 (支持紧凑药丸与空间上限限制) -->
+            <div id="chart-legend-container"></div>
 
             <!-- 热力图色阶图例 -->
             <div id="chart-heatmap-legend-bar" style="display: none; align-items: center; gap: 10px; font-size: 11px;">
@@ -4311,12 +4311,12 @@
           <button type="button" id="tab-btn-single-ai-report" class="single-ai-tab-btn active" data-tab-mode="report" onclick="app.switchSingleAITab('report')">
             <span>🎯 AI 专家推演报告</span>
           </button>
+          <button type="button" id="tab-btn-single-ai-copilot" class="single-ai-tab-btn single-ai-tab-btn-copilot" data-tab-mode="copilot" onclick="app.switchSingleAITab('copilot')">
+            <span>💬 Copilot 对话追问</span>
+          </button>
           <button type="button" id="tab-btn-single-ai-events" class="single-ai-tab-btn" data-tab-mode="events" onclick="app.switchSingleAITab('events')">
             <span>🚨 提炼核心聚类</span>
             <span id="single-ai-tab-cluster-count" class="single-ai-tab-badge">0</span>
-          </button>
-          <button type="button" id="tab-btn-single-ai-copilot" class="single-ai-tab-btn single-ai-tab-btn-copilot" data-tab-mode="copilot" onclick="app.switchSingleAITab('copilot')">
-            <span>💬 Copilot 对话追问</span>
           </button>
           <button type="button" id="tab-btn-single-ai-all" class="single-ai-tab-btn" data-tab-mode="all" onclick="app.switchSingleAITab('all')">
             <span>⊞ 全景并列/堆叠视图</span>
@@ -4374,49 +4374,6 @@
             </div>
           </div>
 
-          <!-- 中栏 (28寸超大屏) / 自适应聚类物理证据核验工作台 -->
-          <div id="single-ai-events-card" class="single-ai-events-col single-ai-events-card-bottom" style="display: none; overflow: hidden;">
-            <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; background: rgba(255, 255, 255, 0.04); border-bottom: 1px solid var(--border-color); cursor: pointer;" onclick="app.toggleSingleAIEventsList()">
-              <span style="font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 6px;">
-                <span>🚨 提炼核心异常聚类 (<span id="single-ai-events-count">0</span> 类)</span>
-                <span id="single-ai-events-filter-badge" class="badge" style="display: none; font-size: 10px; background: rgba(99, 102, 241, 0.2); color: #818cf8; border: 1px solid rgba(99,102,241,0.3);">已过滤</span>
-                <span style="font-size: 11px; color: var(--text-dim); font-weight: normal;">(物理证据核验与行号穿透下钻)</span>
-              </span>
-
-              <div style="display: flex; align-items: center; gap: 8px;" onclick="event.stopPropagation()">
-                <button type="button" id="btn-return-to-report" class="btn btn-xs btn-outline-secondary" onclick="app.scrollToSingleAIReport()" title="返回推演报告" style="display: none; padding: 1px 7px; font-size: 10px;">◀ 返回报告</button>
-                <div style="display: flex; align-items: center; gap: 4px;">
-                  <button type="button" class="btn btn-xs btn-outline-secondary" onclick="app.toggleAllSingleAIEventsCards(true)" title="展开所有聚类卡片" style="padding: 1px 6px; font-size: 10px;">全部展开</button>
-                  <button type="button" class="btn btn-xs btn-outline-secondary" onclick="app.toggleAllSingleAIEventsCards(false)" title="收起所有聚类卡片" style="padding: 1px 6px; font-size: 10px;">全部收起</button>
-                </div>
-                <div style="position: relative; display: flex; align-items: center;">
-                  <input type="text" id="single-ai-events-search" placeholder="🔍 搜索聚类模式 / 规则 / 内容..." oninput="app.filterSingleAIEvents(this.value)" style="width: 170px; font-size: 11px; padding: 3px 22px 3px 8px; background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 4px; color: var(--text-primary);">
-                  <button type="button" id="btn-clear-single-ai-search" onclick="app.clearSingleAIEventsSearch()" title="清空搜索" style="display: none; position: absolute; right: 4px; border: none; background: transparent; color: var(--text-dim); cursor: pointer; font-size: 12px; padding: 0 4px; line-height: 1;">&times;</button>
-                </div>
-                <span id="single-ai-events-toggle-icon" style="font-size: 11px; color: var(--text-dim); cursor: pointer;" onclick="app.toggleSingleAIEventsList()">▼ 收起</span>
-              </div>
-            </div>
-
-            <!-- 故障突变前序高熵 INFO 诱因时序区 -->
-            <div id="single-ai-saliency-container" style="display: none; background: rgba(99, 102, 241, 0.06); border-bottom: 1px solid var(--border-color); padding: 7px 12px; font-size: 11px;">
-              <div style="display: flex; justify-content: space-between; align-items: center; cursor: pointer;" onclick="app.toggleSingleAISaliencyList()">
-                <span style="font-weight: 600; color: #818cf8; display: flex; align-items: center; gap: 6px;">
-                  <span>🕰️ 故障突变前序高熵诱因 (<span id="single-ai-saliency-count">0</span> 条 INFO)</span>
-                  <span class="badge" style="background: rgba(99, 102, 241, 0.2); color: #a5b4fc; border: 1px solid rgba(99, 102, 241, 0.35); font-size: 10px;">前序 60s 逆向窗口</span>
-                </span>
-                <span id="single-ai-saliency-toggle-icon" style="color: var(--text-dim); font-size: 11px;">▶ 点击展开</span>
-              </div>
-              <div id="single-ai-saliency-list" style="display: none; flex-direction: column; gap: 4px; margin-top: 6px; max-height: 140px; overflow-y: auto;"></div>
-            </div>
-
-            <div id="single-ai-events-list" style="display: flex; flex-direction: column; gap: 8px; padding: 10px 10px 16px 10px; min-height: 120px; height: 240px; max-height: 800px; overflow-y: auto; box-sizing: border-box; overscroll-behavior: contain;"></div>
-
-            <!-- 底部上下拖拽拉伸条 -->
-            <div id="single-ai-events-resizer" class="panel-v-resizer" title="按住上下拖拽调整列表高度" style="height: 9px; cursor: row-resize; display: flex; align-items: center; justify-content: center; background: rgba(255, 255, 255, 0.03); border-top: 1px solid var(--border-color); user-select: none;">
-              <div style="width: 36px; height: 3px; border-radius: 2px; background: var(--text-dim); opacity: 0.5;"></div>
-            </div>
-          </div>
-
           <!-- 右栏：单文件推演 Copilot 对话追问 (优先直达，输入框永久吸底) -->
           <div class="single-ai-copilot-col" id="single-ai-col-copilot">
             <div id="single-ai-chat-section" class="single-ai-chat-card" style="border: 1px solid var(--border-color); border-radius: var(--radius-sm); background: var(--bg-secondary); overflow: hidden; display: flex; flex-direction: column; height: 100%;">
@@ -4438,6 +4395,49 @@
                 <button type="button" id="btn-single-ai-chat-stop" class="btn btn-danger btn-sm" onclick="app.stopSingleFileCopilotChat()" style="display: none; background: #ef4444; border: none; color: #fff; font-weight: 600;">⏹️ 停止</button>
                 <button type="button" id="btn-single-ai-chat-send" class="btn btn-primary btn-sm" onclick="app.sendSingleFileCopilotChat()">发送</button>
               </div>
+            </div>
+          </div>
+
+          <!-- 尾栏 (28寸超大屏) / 自适应聚类物理证据核验工作台 (置于 Copilot 之后，即最后) -->
+          <div id="single-ai-events-card" class="single-ai-events-col single-ai-events-card-bottom" style="display: none; overflow: hidden;">
+            <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; background: rgba(255, 255, 255, 0.04); border-bottom: 1px solid var(--border-color); cursor: pointer;" onclick="app.toggleSingleAIEventsList()">
+              <span style="font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 6px;">
+                <span>🚨 提炼核心异常聚类 (<span id="single-ai-events-count">0</span> 类)</span>
+                <span id="single-ai-events-filter-badge" class="badge" style="display: none; font-size: 10px; background: rgba(99, 102, 241, 0.2); color: #818cf8; border: 1px solid rgba(99,102,241,0.3);">已过滤</span>
+                <span style="font-size: 11px; color: var(--text-dim); font-weight: normal;">(物理证据核验与行号穿透下钻)</span>
+              </span>
+
+              <div style="display: flex; align-items: center; gap: 8px;" onclick="event.stopPropagation()">
+                <button type="button" id="btn-return-to-report" class="btn btn-xs btn-outline-secondary" onclick="app.scrollToSingleAIReport()" title="返回推演报告" style="display: none; padding: 1px 7px; font-size: 10px;">◀ 返回报告</button>
+                <div style="display: flex; align-items: center; gap: 4px;">
+                  <button type="button" class="btn btn-xs btn-outline-secondary" onclick="app.toggleAllSingleAIEventsCards(true)" title="展开所有聚类卡片" style="padding: 1px 6px; font-size: 10px;">全部展开</button>
+                  <button type="button" class="btn btn-xs btn-outline-secondary" onclick="app.toggleAllSingleAIEventsCards(false)" title="收起所有聚类卡片" style="padding: 1px 6px; font-size: 10px;">全部收起</button>
+                </div>
+                <div style="position: relative; display: flex; align-items: center;">
+                  <input type="text" id="single-ai-events-search" placeholder="🔍 搜索聚类模式 / 规则 / 内容..." oninput="app.filterSingleAIEvents(this.value)" style="width: 240px; min-width: 180px; font-size: 11px; padding: 3px 22px 3px 8px; background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 4px; color: var(--text-primary);">
+                  <button type="button" id="btn-clear-single-ai-search" onclick="app.clearSingleAIEventsSearch()" title="清空搜索" style="display: none; position: absolute; right: 4px; border: none; background: transparent; color: var(--text-dim); cursor: pointer; font-size: 12px; padding: 0 4px; line-height: 1;">&times;</button>
+                </div>
+                <span id="single-ai-events-toggle-icon" style="font-size: 11px; color: var(--text-dim); cursor: pointer;" onclick="app.toggleSingleAIEventsList()">▼ 收起</span>
+              </div>
+            </div>
+
+            <!-- 故障突变前序高熵 INFO 诱因时序区 -->
+            <div id="single-ai-saliency-container" style="display: none; background: rgba(99, 102, 241, 0.06); border-bottom: 1px solid var(--border-color); padding: 7px 12px; font-size: 11px;">
+              <div style="display: flex; justify-content: space-between; align-items: center; cursor: pointer;" onclick="app.toggleSingleAISaliencyList()">
+                <span style="font-weight: 600; color: #818cf8; display: flex; align-items: center; gap: 6px;">
+                  <span>🕰️ 故障突变前序高熵诱因 (<span id="single-ai-saliency-count">0</span> 条 INFO)</span>
+                  <span class="badge" style="background: rgba(99, 102, 241, 0.2); color: #a5b4fc; border: 1px solid rgba(99, 102, 241, 0.35); font-size: 10px;">前序 60s 逆向窗口</span>
+                </span>
+                <span id="single-ai-saliency-toggle-icon" style="color: var(--text-dim); font-size: 11px;">▶ 点击展开</span>
+              </div>
+              <div id="single-ai-saliency-list" style="display: none; flex-direction: column; gap: 4px; margin-top: 6px; max-height: 140px; overflow-y: auto;"></div>
+            </div>
+
+            <div id="single-ai-events-list" style="display: flex; flex-direction: column; gap: 8px; padding: 10px 10px 16px 10px; min-height: 200px; height: 320px; max-height: 800px; overflow-y: auto; box-sizing: border-box; overscroll-behavior: contain;"></div>
+
+            <!-- 底部上下拖拽拉伸条 -->
+            <div id="single-ai-events-resizer" class="panel-v-resizer" title="按住上下拖拽调整列表高度" style="height: 9px; cursor: row-resize; display: flex; align-items: center; justify-content: center; background: rgba(255, 255, 255, 0.03); border-top: 1px solid var(--border-color); user-select: none;">
+              <div style="width: 36px; height: 3px; border-radius: 2px; background: var(--text-dim); opacity: 0.5;"></div>
             </div>
           </div>
         </div>

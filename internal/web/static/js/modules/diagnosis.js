@@ -479,45 +479,6 @@
       `;
     }
 
-    let actionsHtml = "";
-    if (aiAnalysis && aiAnalysis.suggested_actions && aiAnalysis.suggested_actions.length > 0) {
-      actionsHtml = `
-        <div class="ai-actions-wrapper" style="margin-top: 14px; background: rgba(30, 41, 59, 0.6); border: 1px solid rgba(255,255,255,0.08); border-radius: 6px; padding: 12px 14px;">
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
-            <div style="display: flex; align-items: center; gap: 6px;">
-              <span style="font-size: 15px;">🛡️</span>
-              <strong style="font-size: 13px; color: #f8fafc;">结构化专家处置行动方案 (经静态安全规则审查)</strong>
-            </div>
-            ${aiAnalysis.confidence ? `<span class="badge badge-info" style="font-size: 10px;">置信度: ${(aiAnalysis.confidence * 100).toFixed(0)}%</span>` : ''}
-          </div>
-          <div style="display: flex; flex-direction: column; gap: 8px;">
-            ${aiAnalysis.suggested_actions.map((act, idx) => {
-              let badge = '<span class="badge badge-success" style="font-size: 10px;">🛡️ 低风险</span>';
-              if (act.risk_level === "dangerous") badge = '<span class="badge badge-fatal" style="font-size: 10px;">⛔ 高危拦截</span>';
-              else if (act.risk_level === "high") badge = '<span class="badge badge-danger" style="font-size: 10px;">⚠️ 高风险</span>';
-              else if (act.risk_level === "medium") badge = '<span class="badge badge-warning" style="font-size: 10px;">⚡ 中风险</span>';
-              const dryRunBadge = act.dry_run ? '<span class="badge badge-info" style="font-size: 10px; margin-left: 4px;">✔ 支持预检</span>' : '';
-              const escCmd = this.escape(act.command);
-              const safeCmd = (act.command || "").replace(/'/g, "\\'").replace(/"/g, '&quot;');
-              return `
-                <div style="background: rgba(15,23,42,0.6); border: 1px solid rgba(255,255,255,0.05); border-radius: 5px; padding: 8px 12px;">
-                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
-                    <strong style="font-size: 12px; color: #e2e8f0;">${idx+1}. ${this.escape(act.title)}</strong>
-                    <div>${badge}${dryRunBadge}</div>
-                  </div>
-                  <div style="font-size: 11px; color: var(--text-dim); margin-bottom: 6px;">${this.escape(act.description)}</div>
-                  <div style="display: flex; align-items: center; gap: 8px; background: rgba(0,0,0,0.3); padding: 4px 8px; border-radius: 4px; font-family: monospace; font-size: 11px; color: #38bdf8; overflow-x: auto;">
-                    <span style="flex: 1; white-space: nowrap;">${escCmd}</span>
-                    <button class="btn btn-xs btn-outline" style="padding: 2px 6px; font-size: 10px;" onclick="navigator.clipboard.writeText('${safeCmd}'); alert('已复制命令到剪贴板！')">📋 复制</button>
-                  </div>
-                </div>
-              `;
-            }).join("")}
-          </div>
-        </div>
-      `;
-    }
-
     const copilotHtml = `
       <div class="ai-copilot-container" style="margin-top: 14px; border-top: 1px dashed rgba(255,255,255,0.1); padding-top: 12px;">
         <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
@@ -598,7 +559,6 @@
         <div class="ai-rca-body" id="diag-ai-content">
           ${aiContentHtml}
         </div>
-        ${actionsHtml}
         ${copilotHtml}
       </div>
 
