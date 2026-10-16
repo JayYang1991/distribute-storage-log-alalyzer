@@ -1295,46 +1295,27 @@ print(json.dumps(result))
       if (!allConfirmed || allConfirmed.size === 0) {
         return [];
       }
-      list = list.filter(s => allConfirmed.has(s.name) || (s.target && allConfirmed.has(s.target)));
+      list = list.filter(s => {
+        const tgt = s.target || s.Target || "";
+        const m = (s.metric || s.Metric || "").toLowerCase();
+        return allConfirmed.has(s.name) ||
+               (tgt && allConfirmed.has(tgt)) ||
+               (tgt && m && allConfirmed.has(`${tgt} (${m})`));
+      });
     }
 
-    // PUMP 专属：多维指标透视与单点位全指标同屏联动
+    // PUMP 点位筛选与单点位深度剖析联动 (彻底移除全局单一透视限制)
     if (isPump) {
       const selSeriesName = this.activeChartState.selectedSeries;
-      const targetDim = (this.activeChartState.pumpMetricDimension || "avg").toLowerCase();
-
       if (selSeriesName && selSeriesName !== "__all__") {
-        // 单点位深度剖析模式：提取该点位对应的细分指标系列 (avg, max, min, sum, req, fail)
+        // 单点位深度剖析模式：展示该点位当前组允许的细分指标系列
         const rawTarget = selSeriesName.replace(/\s*\([^)]*\)$/, "").trim();
         const pointMatches = list.filter(s => {
           const t = s.target || s.Target || "";
           return t === rawTarget || s.name === selSeriesName || s.name.startsWith(rawTarget + " (");
         });
         if (pointMatches.length > 0) {
-          if (targetDim === "__all__") {
-            // “🌐 全部指标”维度：展示该单点位的所有 6 项细分指标
-            list = pointMatches;
-          } else {
-            // 特定透视维度 (Avg / Max / Min / Sum / Req / Fail)：精准展示该点位当前透视维度的指标
-            const dimMatches = pointMatches.filter(s => (s.metric || s.Metric || "").toLowerCase() === targetDim);
-            list = dimMatches.length > 0 ? dimMatches : pointMatches;
-          }
-        }
-      } else {
-        // 全点位视图：按当前选中的指标透视维度进行量纲隔离过滤 (avg / max / min / sum / req / fail / __all__)
-        if (targetDim !== "__all__") {
-          const allConfirmed = (isAllGroup && !isDrilldown) ? this.activeChartState.allConfirmedSeries : null;
-          const dimMatches = list.filter(s => {
-            // 若用户在全部点位中显式精准勾选了具体指标系列 (如 "Point (sum)")，不受全局透视维度限制，实现跨指标同屏对比
-            if (allConfirmed && allConfirmed.has(s.name)) {
-              return true;
-            }
-            const m = (s.metric || s.Metric || "").toLowerCase();
-            return m === targetDim;
-          });
-          if (dimMatches.length > 0) {
-            list = dimMatches;
-          }
+          list = pointMatches;
         }
       }
     }
@@ -1470,20 +1451,20 @@ print(json.dumps(result))
     const container = document.getElementById("pump-adjust-groups-container");
     container.innerHTML = "";
 
-    // 优先采用规则中已配置的真实 clusters (保留真实正则与用户配置顺序)
+    // 优先采用规则中已配置的真实 clusters (保留真实正则与用户配置顺序及指标选项)
     if (matchedClusters && matchedClusters.length > 0) {
       matchedClusters.forEach(c => {
-        this.addPumpAdjustGroupRow(c.name || "", c.pattern || "");
+        this.addPumpAdjustGroupRow(c.name || "", c.pattern || "", c.metrics);
       });
     } else {
       // 提取当前图表中所有的用户分组作为兜底
       const userGroups = (data.groups || []).filter(g => g.is_user_defined || g.IsUserDefined);
       if (userGroups.length === 0) {
-        this.addPumpAdjustGroupRow("关键时延", "^.*lat.*$");
+        this.addPumpAdjustGroupRow("关键时延", "^.*lat.*$", ["avg", "max", "min", "sum", "req", "fail"]);
       } else {
         userGroups.forEach(g => {
           const cleanName = this.cleanGroupEmoji(g.name || g.Name || "");
-          this.addPumpAdjustGroupRow(cleanName, `^${cleanName}.*`);
+          this.addPumpAdjustGroupRow(cleanName, `^${cleanName}.*`, g.metrics);
         });
       }
     }
@@ -1503,7 +1484,7 @@ print(json.dumps(result))
         pill.innerHTML = `📁 ${this.escape(pName)} (${ag.count}) ➕`;
         pill.title = "点击直接将该前缀转换为用户自定义分组";
         pill.onclick = () => {
-          this.addPumpAdjustGroupRow(pName, `^${pName}_.*`);
+          this.addPumpAdjustGroupRow(pName, `^${pName}_.*`, ["avg", "max", "min", "sum", "req", "fail"]);
           pill.style.display = "none";
         };
         autoPrefixContainer.appendChild(pill);
@@ -1513,21 +1494,106 @@ print(json.dumps(result))
     this.openModal("modal-chart-pump-adjust");
   },
 
-  addPumpAdjustGroupRow(name = "", pattern = "") {
+  addPumpAdjustGroupRow(name = "", pattern = "", metrics = null) {
     const container = document.getElementById("pump-adjust-groups-container");
     if (!container) return;
     const row = document.createElement("div");
     row.className = "pump-adjust-row";
-    row.style.cssText = "display: grid; grid-template-columns: 160px 1fr 76px; gap: 6px; align-items: center; margin-bottom: 4px;";
+    row.style.cssText = "display: flex; flex-direction: column; gap: 6px; padding: 10px; background: rgba(255,255,255,0.03); border: 1px solid var(--border-color); border-radius: 6px; margin-bottom: 8px;";
+
+    const allMetrics = ["avg", "max", "min", "sum", "req", "fail"];
+    // 新建或存量未配置时：默认全选 6 项指标 (保证平滑向前兼容)
+    const activeMetrics = (Array.isArray(metrics) && metrics.length > 0) ? metrics.map(m => m.toLowerCase()) : allMetrics.slice();
+    const activeSet = new Set(activeMetrics);
+
+    const metricLabels = {
+      avg: "Avg (平均)",
+      max: "Max (峰值)",
+      min: "Min (最小)",
+      sum: "Sum (累计)",
+      req: "Req (请求量)",
+      fail: "Fail (失败数)"
+    };
+
+    let pillsHtml = "";
+    allMetrics.forEach(m => {
+      const isChecked = activeSet.has(m);
+      pillsHtml += `
+        <label class="btn btn-xs ${isChecked ? 'btn-primary' : 'btn-secondary'} pump-metric-check-label" style="cursor: pointer; display: inline-flex; align-items: center; gap: 4px; user-select: none; font-size: 11px; padding: 2px 7px;">
+          <input type="checkbox" class="pump-adj-metric-cb" value="${m}" ${isChecked ? 'checked' : ''} style="margin: 0; cursor: pointer;">
+          <span>${metricLabels[m]}</span>
+        </label>
+      `;
+    });
+
     row.innerHTML = `
-      <input type="text" class="form-control form-control-sm pump-adj-name" placeholder="分组名 (如 写时延)" value="${this.escape(name)}">
-      <input type="text" class="form-control form-control-sm pump-adj-pattern" placeholder="包含点位正则 (如 ^.*write_lat.*$)" value="${this.escape(pattern)}">
-      <div style="display: flex; gap: 2px; align-items: center;">
-        <button type="button" class="btn btn-xs btn-secondary" onclick="app.movePumpAdjustRow(this, -1)" title="上移">⬆️</button>
-        <button type="button" class="btn btn-xs btn-secondary" onclick="app.movePumpAdjustRow(this, 1)" title="下移">⬇️</button>
-        <button type="button" class="btn btn-xs btn-danger" onclick="app.removePumpAdjustRow(this)" title="删除分组">×</button>
+      <div style="display: grid; grid-template-columns: 150px 1fr 76px; gap: 6px; align-items: center;">
+        <input type="text" class="form-control form-control-sm pump-adj-name" placeholder="分组名 (如 核心时延)" value="${this.escape(name)}">
+        <input type="text" class="form-control form-control-sm pump-adj-pattern" placeholder="包含点位正则 (如 ^.*write_lat.*$)" value="${this.escape(pattern)}">
+        <div style="display: flex; gap: 2px; align-items: center;">
+          <button type="button" class="btn btn-xs btn-secondary" onclick="app.movePumpAdjustRow(this, -1)" title="上移">⬆️</button>
+          <button type="button" class="btn btn-xs btn-secondary" onclick="app.movePumpAdjustRow(this, 1)" title="下移">⬇️</button>
+          <button type="button" class="btn btn-xs btn-danger" onclick="app.removePumpAdjustRow(this)" title="删除分组">×</button>
+        </div>
       </div>
+      <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; border-top: 1px dashed rgba(255,255,255,0.08); padding-top: 6px;">
+        <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+          <span style="font-size: 11px; color: var(--text-dim); font-weight: 500;">纳入指标:</span>
+          <div class="pump-adj-metric-pills" style="display: flex; gap: 4px; flex-wrap: wrap;">
+            ${pillsHtml}
+          </div>
+        </div>
+        <div style="display: flex; align-items: center; gap: 4px; font-size: 10px;">
+          <span style="color: var(--text-dim);">快捷模版:</span>
+          <button type="button" class="btn btn-xs btn-outline-secondary pump-preset-btn" data-preset="latency" style="padding: 1px 5px; font-size: 10px;" title="仅保留 Avg 与 Max 耗时指标">⚡时延</button>
+          <button type="button" class="btn btn-xs btn-outline-secondary pump-preset-btn" data-preset="fault" style="padding: 1px 5px; font-size: 10px;" title="排查错误频次与峰值抖动">🚨故障</button>
+          <button type="button" class="btn btn-xs btn-outline-secondary pump-preset-btn" data-preset="traffic" style="padding: 1px 5px; font-size: 10px;" title="关注请求调用量与消耗总量">📊吞吐</button>
+          <button type="button" class="btn btn-xs btn-outline-secondary pump-preset-btn" data-preset="all" style="padding: 1px 5px; font-size: 10px;" title="勾选全部 6 项指标">🌐全选</button>
+        </div>
+      </div>
+      <div class="pump-adj-error-hint" style="display: none; color: #ef4444; font-size: 11px; font-weight: 500; margin-top: 2px;">⚠️ 该分组必须至少勾选 1 个指标！</div>
     `;
+
+    // 绑定 Checkbox 点击事件自动切换样式与错误状态
+    row.querySelectorAll(".pump-adj-metric-cb").forEach(cb => {
+      cb.addEventListener("change", () => {
+        const lbl = cb.closest(".pump-metric-check-label");
+        if (lbl) {
+          lbl.classList.toggle("btn-primary", cb.checked);
+          lbl.classList.toggle("btn-secondary", !cb.checked);
+        }
+        const checkedCount = row.querySelectorAll(".pump-adj-metric-cb:checked").length;
+        const errHint = row.querySelector(".pump-adj-error-hint");
+        if (errHint) errHint.style.display = checkedCount === 0 ? "block" : "none";
+        row.style.borderColor = checkedCount === 0 ? "#ef4444" : "var(--border-color)";
+      });
+    });
+
+    // 绑定快捷模版切换
+    row.querySelectorAll(".pump-preset-btn").forEach(pBtn => {
+      pBtn.onclick = (e) => {
+        e.preventDefault();
+        const preset = pBtn.dataset.preset;
+        let targets = [];
+        if (preset === "latency") targets = ["avg", "max"];
+        else if (preset === "fault") targets = ["req", "fail", "max"];
+        else if (preset === "traffic") targets = ["req", "sum"];
+        else targets = allMetrics.slice();
+
+        row.querySelectorAll(".pump-adj-metric-cb").forEach(cb => {
+          cb.checked = targets.includes(cb.value);
+          const lbl = cb.closest(".pump-metric-check-label");
+          if (lbl) {
+            lbl.classList.toggle("btn-primary", cb.checked);
+            lbl.classList.toggle("btn-secondary", !cb.checked);
+          }
+        });
+        const errHint = row.querySelector(".pump-adj-error-hint");
+        if (errHint) errHint.style.display = "none";
+        row.style.borderColor = "var(--border-color)";
+      };
+    });
+
     container.appendChild(row);
   },
 
@@ -1550,16 +1616,30 @@ print(json.dumps(result))
     const container = document.getElementById("pump-adjust-groups-container");
     if (!container || !this.activeChartData) return;
 
+    let hasValidationError = false;
     const newGroups = [];
     container.querySelectorAll(".pump-adjust-row").forEach(r => {
       const name = r.querySelector(".pump-adj-name")?.value.trim();
       const pattern = r.querySelector(".pump-adj-pattern")?.value.trim();
+      const checkedBoxes = Array.from(r.querySelectorAll(".pump-adj-metric-cb:checked"));
+      const metrics = checkedBoxes.map(cb => cb.value.toLowerCase());
+
       if (name && pattern) {
+        if (metrics.length === 0) {
+          r.style.borderColor = "#ef4444";
+          const errHint = r.querySelector(".pump-adj-error-hint");
+          if (errHint) errHint.style.display = "block";
+          hasValidationError = true;
+          alert(`分组「${name}」必须至少选择一个要纳入的指标！`);
+          return;
+        }
         try {
-          newGroups.push({ name, regex: new RegExp(pattern) });
+          newGroups.push({ name, regex: new RegExp(pattern), metrics });
         } catch (e) {}
       }
     });
+
+    if (hasValidationError) return;
 
     const excludePattern = document.getElementById("pump-adjust-exclude-pattern")?.value.trim() || "";
     let excludeRe = null;
@@ -1582,8 +1662,9 @@ print(json.dumps(result))
         return;
       }
       const matchedGroups = [];
+      const sMetric = (s.metric || s.Metric || "").toLowerCase();
       for (const ng of newGroups) {
-        if (ng.regex.test(s.name) || ng.regex.test(s.target)) {
+        if ((ng.regex.test(s.name) || ng.regex.test(s.target)) && ng.metrics.includes(sMetric)) {
           const gName = `🌟 ${ng.name}`;
           matchedGroups.push(gName);
           groupCountMap[gName] = (groupCountMap[gName] || 0) + 1;
@@ -1615,6 +1696,7 @@ print(json.dumps(result))
         count: groupCountMap[gName] || 0,
         description: "用户即时微调配置分组",
         is_user_defined: true,
+        metrics: ng.metrics,
         view_mode: "line"
       });
     });
@@ -1661,14 +1743,28 @@ print(json.dumps(result))
     const container = document.getElementById("pump-adjust-groups-container");
     if (!container || !this.activeChartData) return;
 
+    let hasValidationError = false;
     const clusters = [];
     container.querySelectorAll(".pump-adjust-row").forEach(r => {
       const name = r.querySelector(".pump-adj-name")?.value.trim();
       const pattern = r.querySelector(".pump-adj-pattern")?.value.trim();
+      const checkedBoxes = Array.from(r.querySelectorAll(".pump-adj-metric-cb:checked"));
+      const metrics = checkedBoxes.map(cb => cb.value.toLowerCase());
+
       if (name && pattern) {
-        clusters.push({ name, pattern, description: "" });
+        if (metrics.length === 0) {
+          r.style.borderColor = "#ef4444";
+          const errHint = r.querySelector(".pump-adj-error-hint");
+          if (errHint) errHint.style.display = "block";
+          hasValidationError = true;
+          alert(`分组「${name}」必须至少选择一个要纳入的指标！`);
+          return;
+        }
+        clusters.push({ name, pattern, description: "", metrics });
       }
     });
+
+    if (hasValidationError) return;
 
     const excludePattern = document.getElementById("pump-adjust-exclude-pattern")?.value.trim() || "";
 
@@ -2395,40 +2491,10 @@ print(json.dumps(result))
       }
     }
 
-    // 同步 PUMP 专属多维指标透视控制栏显隐与状态
-    const pumpMetricBar = document.getElementById("chart-pump-metric-bar");
-    if (pumpMetricBar) {
-      pumpMetricBar.style.display = isPump ? "inline-flex" : "none";
-      if (isPump) {
-        const curPumpDim = state.pumpMetricDimension || "avg";
-        pumpMetricBar.querySelectorAll("button[data-metric]").forEach(btn => {
-          const m = btn.dataset.metric;
-          const isActive = (m === curPumpDim);
-          btn.classList.toggle("active", isActive);
-          btn.classList.toggle("btn-primary", isActive);
-          btn.classList.toggle("btn-secondary", !isActive);
-        });
-      }
-    }
   },
 
   switchPumpMetricDimension(dim) {
-    if (!dim) return;
-    this.activeChartState.pumpMetricDimension = dim;
-    const bar = document.getElementById("chart-pump-metric-bar");
-    if (bar) {
-      bar.querySelectorAll("button[data-metric]").forEach(btn => {
-        const m = btn.dataset.metric;
-        const isActive = (m === dim);
-        btn.classList.toggle("active", isActive);
-        btn.classList.toggle("btn-primary", isActive);
-        btn.classList.toggle("btn-secondary", !isActive);
-      });
-    }
-    this.renderChartSeriesSelector();
-    this.renderChartLegends();
-    this.renderChartAnomalies();
-    this.drawChart();
+    // 兼容旧调用：指标透视栏已移除，指标由用户自定义分组与全部点位细分选择控制
   },
 
   switchChartViewMode(mode) {
@@ -2964,21 +3030,41 @@ print(json.dumps(result))
         });
       }
 
+      const isPumpMulti = isPump && isAllGroup && !isDrilldown;
+      let batchBarHtml = "";
+      if (isPumpMulti) {
+        batchBarHtml = `
+          <div style="display: flex; gap: 4px; align-items: center; margin-top: 4px; padding-top: 4px; border-top: 1px dashed rgba(255,255,255,0.08); flex-wrap: wrap;">
+            <span style="color: var(--text-dim); font-size: 10px;">批量切换所选项:</span>
+            <button type="button" class="btn btn-xs btn-outline-secondary btn-batch-metric" data-metric="latency" style="padding: 1px 5px; font-size: 10px;" title="将所有已选点位切换为仅看 Avg+Max">⚡仅时延 (Avg+Max)</button>
+            <button type="button" class="btn btn-xs btn-outline-secondary btn-batch-metric" data-metric="fault" style="padding: 1px 5px; font-size: 10px;" title="将所有已选点位切换为仅看 Req+Fail">🚨仅故障 (Req+Fail)</button>
+            <button type="button" class="btn btn-xs btn-outline-secondary btn-batch-metric" data-metric="traffic" style="padding: 1px 5px; font-size: 10px;" title="将所有已选点位切换为仅看 Req+Sum">📊仅吞吐 (Req+Sum)</button>
+            <button type="button" class="btn btn-xs btn-outline-secondary btn-batch-metric" data-metric="all" style="padding: 1px 5px; font-size: 10px;" title="将所有已选点位开启全部 6 项指标">🌐全选指标</button>
+          </div>
+        `;
+      }
+
       const toolbar = document.createElement("div");
-      toolbar.style.cssText = "display: flex; justify-content: space-between; align-items: center; padding: 6px 12px; background: rgba(0,0,0,0.3); border-bottom: 1px solid rgba(255,255,255,0.08); font-size: 11px; position: sticky; top: 0; z-index: 10;";
+      toolbar.style.cssText = "display: flex; flex-direction: column; padding: 6px 12px; background: rgba(0,0,0,0.3); border-bottom: 1px solid rgba(255,255,255,0.08); font-size: 11px; position: sticky; top: 0; z-index: 10;";
       toolbar.innerHTML = `
-        <div style="display: flex; gap: 8px; align-items: center;">
-          <button type="button" class="btn btn-xs btn-secondary" id="btn-multi-select-all" title="勾选当前匹配的全部项">全选</button>
-          <button type="button" class="btn btn-xs btn-secondary" id="btn-multi-clear-all" title="清空所有已勾选项">清空</button>
-          <span style="color: var(--text-dim); margin-left: 4px;">已选: <strong style="color: #38bdf8;">${this._tempMultiChecked.size}</strong> / ${multiItems.length} 个${entityUnit}</span>
+        <div style="display: flex; justify-content: space-between; align-items: center; width: 100%;">
+          <div style="display: flex; gap: 8px; align-items: center;">
+            <button type="button" class="btn btn-xs btn-secondary" id="btn-multi-select-all" title="勾选当前匹配的全部项">全选</button>
+            <button type="button" class="btn btn-xs btn-secondary" id="btn-multi-clear-all" title="清空所有已勾选项">清空</button>
+            <span style="color: var(--text-dim); margin-left: 4px;">已选: <strong style="color: #38bdf8;">${this._tempMultiChecked.size}</strong> / ${multiItems.length} 个${entityUnit}</span>
+          </div>
+          <button type="button" class="btn btn-xs btn-primary" id="btn-multi-confirm" style="font-weight: 600; padding: 2px 10px;">✔ 确认展示</button>
         </div>
-        <button type="button" class="btn btn-xs btn-primary" id="btn-multi-confirm" style="font-weight: 600; padding: 2px 10px;">✔ 确认展示</button>
+        ${batchBarHtml}
       `;
       listEl.appendChild(toolbar);
 
       toolbar.querySelector("#btn-multi-select-all").onclick = (e) => {
         e.stopPropagation();
-        multiItems.forEach(s => this._tempMultiChecked.add(s.name));
+        multiItems.forEach(s => {
+          this._tempMultiChecked.add(s.name);
+          ["avg", "max", "min", "sum", "req", "fail"].forEach(m => this._tempMultiChecked.add(`${s.name} (${m})`));
+        });
         this.renderSeriesDropdownOptions();
       };
       toolbar.querySelector("#btn-multi-clear-all").onclick = (e) => {
@@ -2999,6 +3085,52 @@ print(json.dumps(result))
         this.drawChart();
       };
 
+      if (isPumpMulti) {
+        toolbar.querySelectorAll(".btn-batch-metric").forEach(bBtn => {
+          bBtn.onclick = (e) => {
+            e.stopPropagation();
+            const preset = bBtn.dataset.metric;
+            let targetMetrics = [];
+            if (preset === "latency") targetMetrics = ["avg", "max"];
+            else if (preset === "fault") targetMetrics = ["req", "fail"];
+            else if (preset === "traffic") targetMetrics = ["req", "sum"];
+            else targetMetrics = ["avg", "max", "min", "sum", "req", "fail"];
+
+            const affectedTargets = new Set();
+            multiItems.forEach(item => {
+              if (this._tempMultiChecked.has(item.name)) {
+                affectedTargets.add(item.name);
+              } else {
+                for (let m of ["avg", "max", "min", "sum", "req", "fail"]) {
+                  if (this._tempMultiChecked.has(`${item.name} (${m})`)) {
+                    affectedTargets.add(item.name);
+                    break;
+                  }
+                }
+              }
+            });
+
+            if (affectedTargets.size === 0) {
+              multiItems.slice(0, 50).forEach(item => affectedTargets.add(item.name));
+            }
+
+            affectedTargets.forEach(tgt => {
+              this._tempMultiChecked.delete(tgt);
+              ["avg", "max", "min", "sum", "req", "fail"].forEach(m => {
+                const key = `${tgt} (${m})`;
+                if (targetMetrics.includes(m)) {
+                  this._tempMultiChecked.add(key);
+                } else {
+                  this._tempMultiChecked.delete(key);
+                }
+              });
+            });
+
+            this.renderSeriesDropdownOptions();
+          };
+        });
+      }
+
       if (multiItems.length === 0) {
         const emptyItem = document.createElement("div");
         emptyItem.className = "chart-select-option-empty";
@@ -3011,12 +3143,11 @@ print(json.dumps(result))
       const toRender = multiItems.slice(0, maxDisplay);
 
       const metrics = ["avg", "max", "min", "sum", "req", "fail"];
-      const curPumpDim = (this.activeChartState.pumpMetricDimension || "avg").toLowerCase();
 
       toRender.forEach(s => {
         const item = document.createElement("div");
         const isTargetChecked = this._tempMultiChecked.has(s.name);
-        const checkedMetrics = isPump ? metrics.filter(m => this._tempMultiChecked.has(`${s.name} (${m})`)) : [];
+        const checkedMetrics = isPump ? metrics.filter(m => this._tempMultiChecked.has(`${s.name} (${m})`) || isTargetChecked) : [];
         const isAnyChecked = isTargetChecked || checkedMetrics.length > 0;
         item.className = `chart-select-option ${isAnyChecked ? "selected" : ""}`;
         item.style.cursor = "pointer";
@@ -3026,7 +3157,7 @@ print(json.dumps(result))
         item.style.padding = "5px 12px";
         const color = this.getSeriesColor(s);
 
-        // 点击行本体：切换该点位整体 (或清空其细分勾选)
+        // 点击行本体：切换该点位整体
         item.onclick = (e) => {
           e.stopPropagation();
           if (isTargetChecked || checkedMetrics.length > 0) {
@@ -3034,6 +3165,7 @@ print(json.dumps(result))
             metrics.forEach(m => this._tempMultiChecked.delete(`${s.name} (${m})`));
           } else {
             this._tempMultiChecked.add(s.name);
+            metrics.forEach(m => this._tempMultiChecked.add(`${s.name} (${m})`));
           }
           this.renderSeriesDropdownOptions();
         };
@@ -3051,12 +3183,12 @@ print(json.dumps(result))
           pillsHtml = `<div class="pump-point-pills">`;
           metrics.forEach(m => {
             const key = `${s.name} (${m})`;
-            const isPillActive = this._tempMultiChecked.has(key) || (isTargetChecked && (curPumpDim === m || curPumpDim === "__all__"));
+            const isPillActive = this._tempMultiChecked.has(key) || this._tempMultiChecked.has(s.name);
             const mColor = metricPillColors[m] || '#38bdf8';
             const pillColor = isPillActive ? mColor : 'rgba(255,255,255,0.45)';
             const pillBg = isPillActive ? `${mColor}33` : 'rgba(255,255,255,0.05)';
             const pillBorder = isPillActive ? `1px solid ${mColor}` : '1px solid rgba(255,255,255,0.12)';
-            pillsHtml += `<button type="button" class="btn-pump-metric-pill" data-metric="${m}" style="background: ${pillBg}; border: ${pillBorder}; color: ${pillColor}; font-weight: ${isPillActive ? '700' : '400'};" title="勾选仅展示 ${this.escape(s.name)} 的 ${m} 指标">${m}</button>`;
+            pillsHtml += `<button type="button" class="btn-pump-metric-pill" data-metric="${m}" style="background: ${pillBg}; border: ${pillBorder}; color: ${pillColor}; font-weight: ${isPillActive ? '700' : '400'};" title="切换展示 ${this.escape(s.name)} 的 ${m} 指标">${m}</button>`;
           });
           pillsHtml += `</div>`;
         }
@@ -3065,7 +3197,7 @@ print(json.dumps(result))
         if (isPump && checkedMetrics.length > 0) {
           countBadge = `<span style="display: inline-block; background: rgba(56, 189, 248, 0.25); border: 1px solid rgba(56, 189, 248, 0.45); color: #38bdf8; font-size: 10px; padding: 0 5px; border-radius: 8px; font-weight: 600; margin-left: 6px; flex-shrink: 0;" title="已选 ${checkedMetrics.length} 个细分指标">${checkedMetrics.length}</span>`;
         } else if (isTargetChecked) {
-          countBadge = `<span style="display: inline-block; background: rgba(34, 197, 94, 0.2); border: 1px solid rgba(34, 197, 94, 0.4); color: #4ade80; font-size: 10px; padding: 0 5px; border-radius: 8px; font-weight: 600; margin-left: 6px; flex-shrink: 0;" title="已选择全部/通用指标">全</span>`;
+          countBadge = `<span style="display: inline-block; background: rgba(34, 197, 94, 0.2); border: 1px solid rgba(34, 197, 94, 0.4); color: #4ade80; font-size: 10px; padding: 0 5px; border-radius: 8px; font-weight: 600; margin-left: 6px; flex-shrink: 0;" title="已选择全部指标">全</span>`;
         }
 
         item.innerHTML = `
@@ -3085,11 +3217,15 @@ print(json.dumps(result))
               e.stopPropagation();
               const m = pBtn.dataset.metric;
               const key = `${s.name} (${m})`;
-              if (this._tempMultiChecked.has(key)) {
+              if (this._tempMultiChecked.has(s.name)) {
+                this._tempMultiChecked.delete(s.name);
+                metrics.forEach(otherM => {
+                  if (otherM !== m) this._tempMultiChecked.add(`${s.name} (${otherM})`);
+                });
+              } else if (this._tempMultiChecked.has(key)) {
                 this._tempMultiChecked.delete(key);
               } else {
                 this._tempMultiChecked.add(key);
-                this._tempMultiChecked.delete(s.name); // 移除通用点位标记，转为精确指标模式
               }
               this.renderSeriesDropdownOptions();
             };
@@ -5555,7 +5691,28 @@ print(json.dumps(result))
       s._isLatency = false;
       s._multiplier = 1.0;
 
-      if (latPatStr && new RegExp(latPatStr, "i").test(target)) {
+      if (isPumpChart) {
+        if (metric === "avg" || metric === "max" || metric === "min") {
+          s._dim = "latency";
+          s._isLatency = true;
+          s._displayUnit = latUnit || "ms";
+          s._axisTitle = `时延 (${s._displayUnit})`;
+          s._multiplier = (latUnit === "us") ? 0.001 : 1.0;
+        } else if (metric === "req") {
+          s._dim = "qps";
+          s._isQpsRate = true;
+          s._displayUnit = "ops";
+          s._axisTitle = "请求量 (ops)";
+        } else if (metric === "fail") {
+          s._dim = "fail";
+          s._displayUnit = "次";
+          s._axisTitle = "失败数 (次)";
+        } else if (metric === "sum") {
+          s._dim = "sum";
+          s._displayUnit = "总值";
+          s._axisTitle = "累计量";
+        }
+      } else if (latPatStr && new RegExp(latPatStr, "i").test(target)) {
         if (!metric || metric === "avg" || metric === "max" || metric === "min" || metric === "val") {
           s._dim = "latency";
           s._isLatency = true;
@@ -5639,13 +5796,19 @@ print(json.dumps(result))
       visibleSeries.forEach(s => s._assignedAxis = "left");
     } else if (hasDualAxis) {
       // 存在 2 种及以上异构物理量纲：自动分离双 Y 轴
-      // 优先级策略：
-      // 1. 若有时延，右轴优先分配给时延 (latency)，左轴承载带宽/QPS/通用
+      // SRE 最佳工程实践：
+      // 1. 若同时存在时延与其他量纲：左轴(主轴)分配给时延 (latency)，右轴(辅轴)分配给吞吐/请求量/错误频次 (qps, fail, sum)
       // 2. 若无时延（例如：带宽 + 请求数/通用）：右轴分配给 QPS 或通用，左轴分配给带宽
-      const rightDim = activeDims.has("latency") ? "latency" : (activeDims.has("qps") ? "qps" : "generic");
-      visibleSeries.forEach(s => {
-        s._assignedAxis = (s._dim === rightDim) ? "right" : "left";
-      });
+      if (activeDims.has("latency")) {
+        visibleSeries.forEach(s => {
+          s._assignedAxis = (s._dim === "latency") ? "left" : "right";
+        });
+      } else {
+        const rightDim = activeDims.has("fail") ? "fail" : (activeDims.has("qps") ? "qps" : "generic");
+        visibleSeries.forEach(s => {
+          s._assignedAxis = (s._dim === rightDim) ? "right" : "left";
+        });
+      }
     } else {
       // 黄金铁律：单一量纲场景下，无论纯时延、纯带宽还是纯QPS，全量归属于左轴 (主轴)!
       visibleSeries.forEach(s => s._assignedAxis = "left");
@@ -5908,10 +6071,26 @@ print(json.dumps(result))
         ctx.fill();
       }
 
-      // B. 折线绘制 (双 Y 轴精准映射)
+      // B. 折线绘制 (双 Y 轴精准映射与正交线型渲染)
       ctx.save();
       ctx.strokeStyle = strokeColor;
       ctx.lineWidth = activeDrawnSeries.length > 8 ? 1.5 : 2.2;
+      const sMet = (s.metric || s.Metric || "").toLowerCase();
+      if (sMet === "max") {
+        ctx.setLineDash([5, 3]); // 峰值/长尾虚线
+        ctx.lineWidth = 1.6;
+      } else if (sMet === "req") {
+        ctx.setLineDash([2, 2]); // 请求量点状线
+        ctx.lineWidth = 1.6;
+      } else if (sMet === "min") {
+        ctx.setLineDash([]);
+        ctx.lineWidth = 1.2;
+      } else if (sMet === "fail") {
+        ctx.setLineDash([]);
+        ctx.lineWidth = 2.0;
+      } else {
+        ctx.setLineDash([]);
+      }
       ctx.beginPath();
 
       let lastPixelX = -1;

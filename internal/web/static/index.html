@@ -86,9 +86,12 @@
       </div>
 
       <header class="top-bar">
-        <div class="page-header">
-          <h2 id="page-title">概览仪表盘</h2>
-          <p id="page-desc">实时监控分布式系统计算节点状态与日志分析全局指标</p>
+        <div style="display: flex; align-items: center; gap: 10px; min-width: 0;">
+          <button class="btn btn-secondary btn-sm mobile-menu-toggle" id="btn-mobile-menu" onclick="app.toggleSidebarCollapse()" title="展开/收起导航" style="display: none; padding: 4px 8px; font-size: 14px;">☰</button>
+          <div class="page-header">
+            <h2 id="page-title">概览仪表盘</h2>
+            <p id="page-desc">实时监控分布式系统计算节点状态与日志分析全局指标</p>
+          </div>
         </div>
         <div class="top-actions">
           <div id="alarm-top-indicator" data-role="admin" onclick="app.switchTab('alarms')" style="cursor: pointer; display: flex; align-items: center; gap: 6px; font-size: 13px; margin-right: 10px; padding: 4px 10px; border-radius: 20px; background: rgba(30,41,59,0.6); border: 1px solid var(--border-color);" title="点击查看活跃告警中心">
@@ -2111,6 +2114,7 @@
           <div class="file-browser-sidebar">
             <div class="file-browser-sidebar-header">
               <span class="file-browser-sidebar-title">📁 文件目录 (<span id="browser-file-count">0</span>)</span>
+              <button class="btn btn-secondary btn-xs" id="btn-toggle-tree-collapse" onclick="app.toggleFileTreeCollapse()" title="收起左侧文件目录树，获得全屏日志查看空间" style="padding: 2px 6px; font-size: 11px;">◀ 收起</button>
             </div>
             <div style="padding: 8px 10px; border-bottom: 1px solid var(--border-color); display: flex; gap: 6px; align-items: center; background: rgba(15, 23, 42, 0.4);">
               <input type="text" class="form-control form-control-sm" id="browser-tree-filter" placeholder="🔍 快速过滤文件或目录..." oninput="app.filterFileTree(this.value)" style="flex: 1; min-width: 0;">
@@ -2154,9 +2158,10 @@
 
             <!-- 顶栏 1: 当前文件信息与操作 -->
             <div class="file-viewer-header">
-              <div style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: 12px;">
-                <span id="viewer-filepath" style="color: var(--primary); font-weight: 500;">请选择左侧文件查看</span>
-                <span id="viewer-meta" style="color: var(--text-dim); margin-left: 8px;"></span>
+              <div style="display: flex; align-items: center; gap: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-right: 12px; min-width: 0;">
+                <button id="btn-expand-tree-bar" class="btn btn-secondary btn-xs" style="display: none; padding: 2px 6px; font-size: 11px; flex-shrink: 0;" onclick="app.toggleFileTreeCollapse()" title="展开左侧文件目录树">▶ 展开目录</button>
+                <span id="viewer-filepath" style="color: var(--primary); font-weight: 500; overflow: hidden; text-overflow: ellipsis;">请选择左侧文件查看</span>
+                <span id="viewer-meta" style="color: var(--text-dim); margin-left: 8px; flex-shrink: 0;"></span>
               </div>
               <div style="display: flex; gap: 8px; flex-shrink: 0; align-items: center;">
                 <span id="viewer-scroll-status" class="badge badge-muted" style="font-size: 11px; display: none;">自动流式加载</span>
@@ -3751,19 +3756,7 @@
                 </select>
               </div>
             </div>
-            <!-- PUMP 多维指标透视控制栏 (平均/峰值/最小/累计/请求量/失败数/全部) -->
-            <div id="chart-pump-metric-bar" style="display: none; align-items: center; gap: 6px;">
-              <span style="font-size: 11px; color: var(--text-dim); font-weight: 500;">透视指标:</span>
-              <div class="btn-group btn-group-xs" id="chart-pump-metric-pills" style="display: flex; gap: 2px;">
-                <button type="button" class="btn btn-primary btn-xs active" data-metric="avg" onclick="app.switchPumpMetricDimension('avg')" title="展示各点位平均耗时/平均值">🔥 平均 (Avg)</button>
-                <button type="button" class="btn btn-secondary btn-xs" data-metric="max" onclick="app.switchPumpMetricDimension('max')" title="展示各点位长尾峰值/最大耗时">⚡ 峰值 (Max)</button>
-                <button type="button" class="btn btn-secondary btn-xs" data-metric="req" onclick="app.switchPumpMetricDimension('req')" title="展示各点位请求调用频次/流量">📈 请求量 (Req)</button>
-                <button type="button" class="btn btn-secondary btn-xs" data-metric="fail" onclick="app.switchPumpMetricDimension('fail')" title="展示各点位失败错误次数">❌ 失败数 (Fail)</button>
-                <button type="button" class="btn btn-secondary btn-xs" data-metric="sum" onclick="app.switchPumpMetricDimension('sum')" title="展示各点位累计消耗总值">📊 累计 (Sum)</button>
-                <button type="button" class="btn btn-secondary btn-xs" data-metric="min" onclick="app.switchPumpMetricDimension('min')" title="展示各点位最小基线耗时">📉 最小 (Min)</button>
-                <button type="button" class="btn btn-secondary btn-xs" data-metric="__all__" onclick="app.switchPumpMetricDimension('__all__')" title="展示所有指标折线">🌐 全部指标</button>
-              </div>
-            </div>
+
             <!-- 指标图例 -->
             <div id="chart-legend-container" style="display: flex; gap: 8px; flex-wrap: wrap; font-size: 12px;"></div>
 
@@ -4166,7 +4159,7 @@
 
   <!-- 模态框 13-B: PUMP 点位聚类分组就地微调面板 -->
   <div class="modal-overlay" id="modal-chart-pump-adjust">
-    <div class="modal-content" style="max-width: 680px; width: 90vw; max-height: 85vh; display: flex; flex-direction: column;">
+    <div class="modal-content" style="max-width: 760px; width: 92vw; max-height: 85vh; display: flex; flex-direction: column;">
       <div class="modal-header">
         <h3 class="modal-title">⚙️ 调整点位聚类分组 (PUMP 引擎)</h3>
         <button class="modal-close" onclick="app.closeModal('modal-chart-pump-adjust')">&times;</button>

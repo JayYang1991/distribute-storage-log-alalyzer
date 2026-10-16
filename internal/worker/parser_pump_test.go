@@ -1542,6 +1542,140 @@ func TestPUMP_UnmatchedServiceMapping_NoBlindFallback(t *testing.T) {
 	t.Logf("✔ [验证通过] OSD 点位文件未被误归属到 VBS 服务下，标题与分组完全正常")
 }
 
+func TestPUMP_CustomGroupMetricsSelectionAndDefaultAll(t *testing.T) {
+	tmpDir := t.TempDir()
+	logFile := filepath.Join(tmpDir, "pump_metric_test.log")
+
+	// 构造测试打点日志 (PUMP 格式: 时间 点位名 ID 请求 成功 失败 平均 最大 最小 累计)
+	lines := []string{
+		"2026-10-12 14:00:01.000000 point_latency 0x1000 100 100 0 10.0 20.0 5.0 1000.0",
+		"2026-10-12 14:00:02.000000 point_latency 0x1000 120 120 0 12.0 25.0 6.0 1440.0",
+		"2026-10-12 14:00:01.000000 point_traffic 0x1001 500 498 2 0.5 2.0 0.1 250.0",
+		"2026-10-12 14:00:02.000000 point_traffic 0x1001 600 599 1 0.6 2.5 0.1 360.0",
+		"2026-10-12 14:00:01.000000 point_unconfigured 0x1002 50 50 0 5.0 10.0 1.0 250.0",
+		"2026-10-12 14:00:02.000000 point_unconfigured 0x1002 60 60 0 6.0 12.0 1.2 360.0",
+	}
+	if err := os.WriteFile(logFile, []byte(strings.Join(lines, "\n")), 0644); err != nil {
+		t.Fatalf("failed to write test log: %v", err)
+	}
+
+	rule := &model.ChartScriptRule{
+		ID: "chart_script_pump_metric_test",
+		ClusterMappings: []model.FileClusterMapping{
+			{
+				FilePattern: ".*pump_metric_test\\.log.*",
+				ServiceName: "指标测试服务",
+				Clusters: []model.PointClusterGroup{
+					{
+						Name:    "时延核心组",
+						Pattern: ".*latency.*",
+						Metrics: []string{"avg", "max"}, // 仅选 avg + max
+					},
+					{
+						Name:    "流量故障组",
+						Pattern: ".*traffic.*",
+						Metrics: []string{"req", "fail"}, // 仅选 req + fail
+					},
+					{
+						Name:    "默认全选组",
+						Pattern: ".*unconfigured.*",
+						Metrics: nil, // 未配置，必须默认全选 6 项
+					},
+				},
+			},
+		},
+	}
+
+	parser := GetNativeParser("native:pump")
+	if parser == nil {
+		t.Fatalf("native:pump parser not registered")
+	}
+
+	resp, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath: logFile,
+		Rule:           rule,
+		MaxPoints:      1000,
+	})
+	if err != nil {
+		t.Fatalf("ParseStream failed: %v", err)
+	}
+
+	// 1. 验证“时延核心组”：只有 avg 和 max 系列包含该分组
+	latencyAvgFound := false
+	latencyMaxFound := false
+	for _, s := range resp.Series {
+		if s.Target == "point_latency" {
+			hasLatencyGroup := false
+			for _, g := range s.Groups {
+				if g == "🌟 时延核心组" {
+					hasLatencyGroup = true
+					break
+				}
+			}
+			if s.Metric == "avg" && hasLatencyGroup {
+				latencyAvgFound = true
+			}
+			if s.Metric == "max" && hasLatencyGroup {
+				latencyMaxFound = true
+			}
+			// req, fail, sum, min 绝对不能带有 "🌟 时延核心组"
+			if (s.Metric == "req" || s.Metric == "fail" || s.Metric == "sum" || s.Metric == "min") && hasLatencyGroup {
+				t.Fatalf("❌ 未选中的指标 %s 错误地归属于 '🌟 时延核心组'!", s.Metric)
+			}
+		}
+	}
+	if !latencyAvgFound || !latencyMaxFound {
+		t.Fatalf("❌ '🌟 时延核心组' 缺失 avg 或 max 系列!")
+	}
+
+	// 2. 验证“流量故障组”：只有 req 和 fail 系列包含该分组
+	trafficReqFound := false
+	trafficFailFound := false
+	for _, s := range resp.Series {
+		if s.Target == "point_traffic" {
+			hasTrafficGroup := false
+			for _, g := range s.Groups {
+				if g == "🌟 流量故障组" {
+					hasTrafficGroup = true
+					break
+				}
+			}
+			if s.Metric == "req" && hasTrafficGroup {
+				trafficReqFound = true
+			}
+			if s.Metric == "fail" && hasTrafficGroup {
+				trafficFailFound = true
+			}
+			if (s.Metric == "avg" || s.Metric == "max" || s.Metric == "sum" || s.Metric == "min") && hasTrafficGroup {
+				t.Fatalf("❌ 未选中的指标 %s 错误地归属于 '🌟 流量故障组'!", s.Metric)
+			}
+		}
+	}
+	if !trafficReqFound || !trafficFailFound {
+		t.Fatalf("❌ '🌟 流量故障组' 缺失 req 或 fail 系列!")
+	}
+
+	// 3. 验证“默认全选组”：未配置 Metrics 时，全部 6 项指标都应包含该分组
+	matchedMetrics := make(map[string]bool)
+	for _, s := range resp.Series {
+		if s.Target == "point_unconfigured" {
+			for _, g := range s.Groups {
+				if g == "🌟 默认全选组" {
+					matchedMetrics[s.Metric] = true
+				}
+			}
+		}
+	}
+	expectedMetrics := []string{"avg", "max", "min", "sum", "req", "fail"}
+	for _, em := range expectedMetrics {
+		if !matchedMetrics[em] {
+			t.Fatalf("❌ 未配置指标的分组应当默认全选 6 项指标，但缺失了 %s", em)
+		}
+	}
+
+	t.Logf("✔ [验证通过] 自定义分组多选指标过滤与未配置时默认全选 6 项指标功能 100%% 达标！")
+}
+
 
 
 

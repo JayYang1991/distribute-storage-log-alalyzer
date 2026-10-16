@@ -167,14 +167,16 @@
                   <div class="archive-actions-group">
                     ${reportBtn}
                     <button class="btn btn-warning btn-sm" onclick="app.openArchiveChartsGallery('${a.id}')" title="一览该日志包支持的所有系统时序与火焰图表，支持多节点跨机共图对比">📈 图表全景</button>
-                    <button class="btn btn-secondary btn-sm" onclick="app.viewFiles('${a.id}', '__search__')" title="打开该日志包的全包检索与时序分析">🔍 全包检索</button>
                     <button class="btn btn-secondary btn-sm" onclick="app.viewFiles('${a.id}')" title="查看解包文件目录树与在线浏览日志">📁 文件浏览</button>
-                  </div>
-                  <div class="archive-actions-divider"></div>
-                  <div class="archive-actions-group">
-                    <button class="btn btn-secondary btn-sm" title="查看解包流水线与脚本审计日志" onclick="app.viewExtractLogs('${a.id}')">📋 解压日志</button>
-                    <button class="btn btn-secondary btn-sm" title="一键生成整包分享链接" onclick="app.shareArchive('${a.id}')">🔗 分享</button>
-                    <button class="btn btn-secondary btn-sm" title="下载原日志压缩包" onclick="app.downloadArchive('${a.id}')">📥 下载</button>
+                    <div class="archive-dropdown">
+                      <button class="btn btn-secondary btn-sm" onclick="app.toggleArchiveDropdown(event, 'recent-${a.id}')" title="更多操作">⚙️ 更多 ▾</button>
+                      <div id="archive-dropdown-menu-recent-${a.id}" class="archive-dropdown-menu">
+                        <button type="button" class="archive-dropdown-item" onclick="app.viewFiles('${a.id}', '__search__')">🔍 全包检索与分析</button>
+                        <button type="button" class="archive-dropdown-item" onclick="app.viewExtractLogs('${a.id}')">📋 查看解压日志</button>
+                        <button type="button" class="archive-dropdown-item" onclick="app.shareArchive('${a.id}')">🔗 生成分享链接</button>
+                        <button type="button" class="archive-dropdown-item" onclick="app.downloadArchive('${a.id}')">📥 下载原压缩包</button>
+                      </div>
+                    </div>
                   </div>
                 ` : (a.status === 'failed' ? `
                   <div class="archive-actions-group">
@@ -234,25 +236,34 @@
             <td>
               <div class="archive-actions-wrapper">
                 ${isReady ? `
-                  <!-- 1. 核心诊断与时序查证区 (SRE Triad) -->
                   <div class="archive-actions-group">
                     ${reportBtn}
                     <button class="btn btn-warning btn-sm" onclick="app.openArchiveChartsGallery('${a.id}')" title="一览该日志包支持的所有系统时序与火焰图表，支持多节点跨机共图对比">📈 图表全景</button>
-                    <button class="btn btn-secondary btn-sm" onclick="app.viewFiles('${a.id}', '__search__')" title="打开该日志包的全包检索与时序分析">🔍 全包检索</button>
                     <button class="btn btn-secondary btn-sm" onclick="app.viewFiles('${a.id}')" title="查看解包文件目录树与在线浏览日志">📁 文件浏览</button>
-                  </div>
-                  <div class="archive-actions-divider"></div>
-                  <!-- 2. 审计与协同交付区 -->
-                  <div class="archive-actions-group">
-                    <button class="btn btn-secondary btn-sm" title="查看解包全过程流水线日志与自定义脚本执行记录" onclick="app.viewExtractLogs('${a.id}')">📋 解压日志</button>
-                    <button class="btn btn-secondary btn-sm" title="一键生成整包分享链接" onclick="app.shareArchive('${a.id}')">🔗 分享</button>
-                    <button class="btn btn-secondary btn-sm" title="下载原日志压缩包" onclick="app.downloadArchive('${a.id}')">📥 下载</button>
+                    <div class="archive-dropdown">
+                      <button class="btn btn-secondary btn-sm" onclick="app.toggleArchiveDropdown(event, 'all-${a.id}')" title="更多操作与治理">⚙️ 更多 ▾</button>
+                      <div id="archive-dropdown-menu-all-${a.id}" class="archive-dropdown-menu">
+                        <button type="button" class="archive-dropdown-item" onclick="app.viewFiles('${a.id}', '__search__')">🔍 全包检索与分析</button>
+                        <button type="button" class="archive-dropdown-item" onclick="app.viewExtractLogs('${a.id}')">📋 解压流水线日志</button>
+                        <button type="button" class="archive-dropdown-item" onclick="app.shareArchive('${a.id}')">🔗 一键生成分享链接</button>
+                        <button type="button" class="archive-dropdown-item" onclick="app.downloadArchive('${a.id}')">📥 下载原日志压缩包</button>
+                        ${isManagerOrOwner ? `
+                          <div style="height:1px; background:var(--border-color); margin:4px 0; opacity:0.6;"></div>
+                          <button type="button" class="archive-dropdown-item" onclick="app.toggleArchivePin('${a.id}', ${!a.pinned})">${a.pinned ? '🔓 解除保护锁定' : '🔒 开启保护锁定'}</button>
+                          <button type="button" class="archive-dropdown-item" onclick="app.openEditArchiveMetaModal('${a.id}')">🏷️ 修改标签与备注</button>
+                          <button type="button" class="archive-dropdown-item" onclick="app.redetectArchiveCategory('${a.id}')">🔄 重新检测分类</button>
+                          ${this.currentUser?.role === 'admin' ? `<button type="button" class="archive-dropdown-item" onclick="app.reExtractArchive('${a.id}')">📦 重新解压归档包</button>` : ''}
+                          <button type="button" class="archive-dropdown-item danger" onclick="app.deleteArchive('${a.id}')">🗑️ 删除归档包</button>
+                        ` : ''}
+                      </div>
+                    </div>
                   </div>
                 ` : (a.status === 'failed' ? `
                   <div class="archive-actions-group">
                     <button class="btn btn-danger btn-sm" title="查看详细失败原因与解决方案" onclick="app.showArchiveError('${a.id}')">❓ 失败原因</button>
                     <button class="btn btn-secondary btn-sm" title="查看解包全过程流水线日志与自定义脚本执行记录" onclick="app.viewExtractLogs('${a.id}')">📋 解压日志</button>
                     ${isManagerOrOwner ? `<button class="btn btn-warning btn-sm" title="重新尝试解包与分析" onclick="app.retryArchive('${a.id}')">🔄 重试</button>` : ''}
+                    ${isManagerOrOwner ? `<button class="btn btn-danger btn-sm" onclick="app.deleteArchive('${a.id}')">删除</button>` : ''}
                   </div>
                 ` : `
                   <div class="archive-actions-group">
@@ -260,17 +271,6 @@
                     <button class="btn btn-secondary btn-sm" title="查看解包全过程流水线日志与自定义脚本执行记录" onclick="app.viewExtractLogs('${a.id}')">📋 解压日志</button>
                   </div>
                 `)}
-                ${isManagerOrOwner ? `
-                  <div class="archive-actions-divider"></div>
-                  <!-- 3. 资产治理与生命周期区 -->
-                  <div class="archive-actions-group">
-                    <button class="btn btn-sm ${a.pinned ? 'btn-warning' : 'btn-secondary'}" title="${a.pinned ? '点击解除保护锁定' : '点击开启保护锁定 (免除自动清理)'}" onclick="app.toggleArchivePin('${a.id}', ${!a.pinned})">${a.pinned ? '🔓 解锁' : '🔒 保护'}</button>
-                    <button class="btn btn-secondary btn-sm" title="修改标签与备注" onclick="app.openEditArchiveMetaModal('${a.id}')">🏷️ 标记</button>
-                    <button class="btn btn-secondary btn-sm" title="根据最新分类规则重新检测当前日志包分类" onclick="app.redetectArchiveCategory('${a.id}')">🔄 重新分类</button>
-                    ${this.currentUser?.role === 'admin' ? `<button class="btn btn-secondary btn-sm" title="使用最新定制解压脚本重新解压归档包" onclick="app.reExtractArchive('${a.id}')">📦 重新解压</button>` : ''}
-                    <button class="btn btn-danger btn-sm" onclick="app.deleteArchive('${a.id}')">删除</button>
-                  </div>
-                ` : ''}
               </div>
             </td>
           `;
@@ -1678,5 +1678,34 @@
     }
   },
 
+  // 归档操作下拉菜单切换与展示控制
+  toggleArchiveDropdown(event, archiveId) {
+    if (event) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+    const menuId = `archive-dropdown-menu-${archiveId}`;
+    const targetMenu = document.getElementById(menuId);
+    const wasOpen = targetMenu && targetMenu.classList.contains("show");
+    this.closeAllArchiveDropdowns();
+    if (targetMenu && !wasOpen) {
+      targetMenu.classList.add("show");
+    }
+  },
+
+  closeAllArchiveDropdowns() {
+    document.querySelectorAll(".archive-dropdown-menu.show").forEach(menu => {
+      menu.classList.remove("show");
+    });
+  },
+
+  });
+
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest(".archive-dropdown")) {
+      if (window.app && typeof window.app.closeAllArchiveDropdowns === "function") {
+        window.app.closeAllArchiveDropdowns();
+      }
+    }
   });
 })();

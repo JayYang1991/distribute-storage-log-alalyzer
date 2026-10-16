@@ -2718,5 +2718,19 @@
     document.querySelectorAll(".file-tree-file.active").forEach(el => el.classList.remove("active"));
   },
 
+  // 切换日志查看器左侧文件目录树的收起与展开
+  toggleFileTreeCollapse() {
+    const sidebar = document.querySelector(".file-browser-sidebar");
+    const expandBtn = document.getElementById("btn-expand-tree-bar");
+    if (!sidebar) return;
+    const isCollapsed = sidebar.classList.toggle("collapsed");
+    if (expandBtn) {
+      expandBtn.style.display = isCollapsed ? "inline-flex" : "none";
+    }
+    setTimeout(() => {
+      window.dispatchEvent(new Event("resize"));
+    }, 220);
+  },
+
   });
 })();

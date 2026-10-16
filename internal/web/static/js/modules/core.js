@@ -339,18 +339,46 @@ const app = {
       btn.title = isCollapsed ? "展开侧边栏" : "收起侧边栏";
     }
     localStorage.setItem("sidebarCollapsed", isCollapsed ? "true" : "false");
+    // 广播窗口重绘事件，确保时序图表与画布平滑重绘自适应
+    setTimeout(() => {
+      window.dispatchEvent(new Event("resize"));
+    }, 260);
   },
 
   initSidebarState() {
-    if (localStorage.getItem("sidebarCollapsed") === "true") {
-      const sidebar = document.querySelector(".sidebar");
-      if (sidebar) sidebar.classList.add("collapsed");
+    const saved = localStorage.getItem("sidebarCollapsed");
+    // 如果屏幕处于笔记本或高分屏缩放区间 (<= 1366px)，且用户未手动设置过，则默认采用 64px 迷你轨
+    const isNarrowLaptop = window.innerWidth <= 1366;
+    const isCollapsed = saved !== null ? (saved === "true") : isNarrowLaptop;
+    const sidebar = document.querySelector(".sidebar");
+    if (sidebar && isCollapsed) {
+      sidebar.classList.add("collapsed");
       const btn = document.getElementById("btn-sidebar-collapse");
       if (btn) {
         btn.innerText = "▶";
         btn.title = "展开侧边栏";
       }
     }
+
+    // 监听窗口缩放，自适应通知重排
+    let resizeTimer = null;
+    window.addEventListener("resize", () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        if (localStorage.getItem("sidebarCollapsed") === null) {
+          const currentSidebar = document.querySelector(".sidebar");
+          if (currentSidebar) {
+            const shouldCollapse = window.innerWidth <= 1366;
+            currentSidebar.classList.toggle("collapsed", shouldCollapse);
+            const btn = document.getElementById("btn-sidebar-collapse");
+            if (btn) {
+              btn.innerText = shouldCollapse ? "▶" : "◀";
+              btn.title = shouldCollapse ? "展开侧边栏" : "收起侧边栏";
+            }
+          }
+        }
+      }, 200);
+    });
   },
 
   // 日志查看器偏好设置与工效增强

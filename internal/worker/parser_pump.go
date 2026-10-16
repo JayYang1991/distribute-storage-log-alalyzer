@@ -250,6 +250,7 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 		name        string
 		re          *regexp.Regexp
 		description string
+		metrics     map[string]bool
 	}
 	var userClusters []compiledUserCluster
 	var excludePointRe *regexp.Regexp
@@ -271,10 +272,22 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 					pat = "(?i)" + pat
 				}
 				if re, err := regexp.Compile(pat); err == nil {
+					mMap := make(map[string]bool)
+					if len(c.Metrics) == 0 {
+						// 默认全选 6 项指标 (向后兼容与默认安全)
+						for _, m := range []string{"avg", "max", "min", "sum", "req", "fail"} {
+							mMap[m] = true
+						}
+					} else {
+						for _, m := range c.Metrics {
+							mMap[strings.ToLower(strings.TrimSpace(m))] = true
+						}
+					}
 					userClusters = append(userClusters, compiledUserCluster{
 						name:        c.Name,
 						re:          re,
 						description: c.Description,
+						metrics:     mMap,
 					})
 				}
 			}
@@ -849,11 +862,6 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 	seriesList := make([]model.ChartSeries, 0, len(targetPoints)*6)
 
 	for ptIdx, pt := range targetPoints {
-		grps := pointToGroups[pt]
-		primaryGrp := ""
-		if len(grps) > 0 {
-			primaryGrp = grps[0]
-		}
 		pID := pointIDMap[pt]
 		serviceName := "通用服务"
 		if matchedMapping != nil && matchedMapping.ServiceName != "" {
@@ -890,6 +898,44 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 		}
 
 		for _, mDef := range metricDefs {
+			var seriesGroups []string
+			if isFilteredPoint[pt] {
+				seriesGroups = []string{"过滤点位 (Filtered)"}
+			} else {
+				seenG := make(map[string]bool)
+				for _, uc := range userClusters {
+					if uc.re != nil && uc.re.MatchString(pt) && uc.metrics[mDef.metric] {
+						grpName := "🌟 " + uc.name
+						if !seenG[grpName] {
+							seenG[grpName] = true
+							seriesGroups = append(seriesGroups, grpName)
+						}
+					}
+				}
+			}
+
+			// 如果请求显式指定了 filterGroup，且该系列不属于 filterGroup，则跳过
+			if filterGroup != "" {
+				cleanFilter := cleanPumpGroupPrefix(filterGroup)
+				matched := false
+				for _, grp := range seriesGroups {
+					cleanGrp := cleanPumpGroupPrefix(grp)
+					if cleanFilter == cleanGrp || filterGroup == grp ||
+						(filterGroup == "filtered" && strings.Contains(grp, "过滤")) {
+						matched = true
+						break
+					}
+				}
+				if !matched {
+					continue
+				}
+			}
+
+			primaryGrp := ""
+			if len(seriesGroups) > 0 {
+				primaryGrp = seriesGroups[0]
+			}
+
 			mTags := make(map[string]string, len(baseTags)+1)
 			for k, v := range baseTags {
 				mTags[k] = v
@@ -900,7 +946,7 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 				Name:        pt + mDef.nameSuff,
 				Metric:      mDef.metric,
 				Group:       primaryGrp,
-				Groups:      grps,
+				Groups:      seriesGroups,
 				Target:      pt,
 				Unit:        mDef.unit,
 				ChartType:   "line",

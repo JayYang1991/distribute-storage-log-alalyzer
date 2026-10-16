@@ -46,8 +46,10 @@ body {
 /* 布局结构 */
 #app {
   display: flex;
-  width: 100vw;
+  width: 100%;
+  max-width: 100vw;
   height: 100vh;
+  overflow: hidden;
 }
 
 /* 侧边栏 */
@@ -179,8 +181,11 @@ body {
 /* 主内容区 */
 .main-content {
   flex: 1;
+  min-width: 0;
+  max-width: 100%;
   display: flex;
   flex-direction: column;
+  overflow-x: hidden;
   overflow-y: auto;
   background: radial-gradient(circle at top right, rgba(56, 189, 248, 0.05), transparent 40%),
               radial-gradient(circle at bottom left, rgba(99, 102, 241, 0.05), transparent 40%),
@@ -195,11 +200,19 @@ body {
   border-bottom: 1px solid var(--border-color);
   background: rgba(15, 23, 42, 0.5);
   backdrop-filter: blur(12px);
+  min-width: 0;
+}
+
+.page-header {
+  min-width: 0;
 }
 
 .page-header h2 {
   font-size: 18px;
   font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .page-header p {
@@ -208,8 +221,15 @@ body {
 }
 
 .content-body {
-  padding: 24px 28px;
+  padding: clamp(14px, 1.8vw, 24px) clamp(14px, 2vw, 28px);
   flex: 1;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.tab-pane {
+  min-width: 0;
+  max-width: 100%;
 }
 
 /* 按钮通用 */
@@ -347,7 +367,12 @@ body {
 
 /* 表格 */
 .table-responsive {
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
 }
 
 table {
@@ -423,12 +448,14 @@ tr:hover td {
   align-items: center;
   gap: 5px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 
 .archive-actions-group {
   display: inline-flex;
   align-items: center;
   gap: 3px;
+  flex-wrap: wrap;
 }
 
 .archive-actions-divider {
@@ -438,6 +465,62 @@ tr:hover td {
   margin: 0 3px;
   opacity: 0.6;
   flex-shrink: 0;
+}
+
+.archive-dropdown {
+  position: relative;
+  display: inline-block;
+}
+
+.archive-dropdown-menu {
+  position: absolute;
+  right: 0;
+  top: 100%;
+  margin-top: 4px;
+  min-width: 160px;
+  background: var(--bg-card, #1e293b);
+  border: 1px solid var(--border-color, #334155);
+  border-radius: var(--radius-sm, 6px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  z-index: 1050;
+  padding: 4px 0;
+  display: none;
+}
+
+.archive-dropdown-menu.show {
+  display: flex;
+  flex-direction: column;
+}
+
+.archive-dropdown-item {
+  padding: 6px 12px;
+  font-size: 12px;
+  color: var(--text-main, #f1f5f9);
+  background: transparent;
+  border: none;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  transition: background 0.15s ease, color 0.15s ease;
+  width: 100%;
+  white-space: nowrap;
+  box-sizing: border-box;
+}
+
+.archive-dropdown-item:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--primary);
+}
+
+.archive-dropdown-item.danger {
+  color: #f87171;
+}
+
+.archive-dropdown-item.danger:hover {
+  background: rgba(239, 68, 68, 0.15);
+  color: #ef4444;
 }
 
 /* 核心报告按钮视觉动效强调 */
@@ -563,13 +646,14 @@ tr:hover td {
   background: var(--bg-modal);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-lg);
-  width: 90%;
+  width: min(96vw, 1380px);
   max-width: 640px;
   box-shadow: 0 20px 40px rgba(0, 0, 0, 0.5);
   display: flex;
   flex-direction: column;
-  max-height: 90vh;
+  max-height: min(92vh, 920px);
   transition: box-shadow 0.2s ease;
+  overflow: hidden;
 }
 
 @keyframes modal-shake {
@@ -710,7 +794,9 @@ tr:hover td {
 .modal-body {
   padding: 20px 24px;
   overflow-y: auto;
+  overflow-x: hidden;
   flex: 1;
+  min-width: 0;
 }
 
 .modal-footer {
@@ -747,12 +833,23 @@ tr:hover td {
 }
 
 .file-browser-sidebar {
-  width: 320px;
+  width: 280px;
   background: #0f172a;
   border-right: 1px solid var(--border-color);
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
+  transition: width 0.2s cubic-bezier(0.4, 0, 0.2, 1), min-width 0.2s ease, opacity 0.15s ease;
+}
+
+.file-browser-sidebar.collapsed {
+  width: 0 !important;
+  min-width: 0 !important;
+  overflow: hidden !important;
+  border-right: none !important;
+  padding: 0 !important;
+  opacity: 0;
+  pointer-events: none;
 }
 
 .file-browser-sidebar-header {
@@ -1027,6 +1124,9 @@ tr:hover td {
   justify-content: space-between;
   align-items: center;
   flex-shrink: 0;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-height: 42px;
 }
 
 .file-viewer-search-bar {
@@ -1036,8 +1136,10 @@ tr:hover td {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 10px;
+  gap: 8px 12px;
   flex-shrink: 0;
+  flex-wrap: wrap;
+  min-height: 38px;
 }
 
 .v-sentinel {
@@ -2536,22 +2638,111 @@ th.sortable-th.sorted-desc .sort-indicator {
   font-weight: bold;
 }
 
-/* 6. 响应式断点系统 */
-@media (max-width: 1024px) {
+/* 6. 响应式系统 (Responsive Design System) */
+
+/* 宽屏显示器 (>= 1600px) */
+@media (min-width: 1600px) {
+  .modal-content {
+    max-width: 1440px;
+  }
+}
+
+/* 笔记本标准视口 (<= 1440px / 1366px) */
+@media (max-width: 1440px) {
   .top-bar {
-    padding: 10px 16px;
+    padding: 12px 20px;
     flex-wrap: wrap;
-    gap: 10px;
+    gap: 8px 12px;
+  }
+  .page-header h2 {
+    font-size: 16px;
   }
   .page-header p {
+    font-size: 11px;
+    max-width: 420px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .stats-grid {
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 14px;
+    margin-bottom: 18px;
+  }
+  .stat-card {
+    padding: 14px 16px;
+    gap: 12px;
+  }
+  .stat-icon {
+    width: 40px;
+    height: 40px;
+    font-size: 18px;
+  }
+  .stat-val {
+    font-size: 20px;
+  }
+  th, td {
+    padding: 10px 12px;
+    font-size: 12.5px;
+  }
+  .file-browser-sidebar {
+    width: 250px;
+  }
+  #gallery-families-container {
+    grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)) !important;
+  }
+  #diff-files-section {
+    grid-template-columns: 1fr !important;
+  }
+}
+
+/* 紧凑笔记本与高分屏缩放 (<= 1200px) */
+@media (max-width: 1200px) {
+  .top-actions {
+    gap: 6px;
+  }
+  #alarm-top-indicator, #ha-top-indicator {
+    padding: 3px 8px;
+    font-size: 11px;
+    margin-right: 4px;
+  }
+  .viewer-search-form-grid {
+    grid-template-columns: 1fr !important;
+  }
+}
+
+/* 小屏超极本与平板横屏 (<= 1024px) */
+@media (max-width: 1024px) {
+  .page-header p {
     display: none;
+  }
+  .top-bar {
+    padding: 10px 14px;
+    flex-wrap: wrap;
+    gap: 8px;
   }
   .top-actions {
     margin-left: auto;
   }
+  .chart-select-dropdown.wide-dropdown {
+    min-width: 320px;
+    max-width: 90vw;
+  }
+  .pump-point-pills {
+    width: auto;
+    flex-wrap: wrap;
+  }
+  .modal-content {
+    width: 96vw !important;
+    max-height: 94vh !important;
+  }
 }
 
+/* 平板竖屏与移动端 (<= 768px) */
 @media (max-width: 768px) {
+  .mobile-menu-toggle {
+    display: inline-flex !important;
+  }
   .sidebar:not(.collapsed) {
     width: 200px;
   }
@@ -2560,7 +2751,7 @@ th.sortable-th.sorted-desc .sort-indicator {
   }
   .file-browser-sidebar {
     width: 100% !important;
-    max-height: 220px;
+    max-height: 200px;
     border-right: none;
     border-bottom: 1px solid var(--border-color);
   }
@@ -2575,6 +2766,7 @@ th.sortable-th.sorted-desc .sort-indicator {
     width: calc(100vw - 24px);
   }
 }
+
 
 /* ================= 时序性能图表多分组与筛选样式 ================= */
 .chart-group-tabs {

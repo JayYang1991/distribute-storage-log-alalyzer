@@ -1339,9 +1339,10 @@ type ChartScriptRule struct {
 
 // PointClusterGroup 用户点位聚类分组定义
 type PointClusterGroup struct {
-	Name        string `json:"name"`                  // 聚类组名称，如 "关键时延分析"
-	Pattern     string `json:"pattern"`               // 正则表达式，如 "^(WRITE_LATENCY|COMMIT_LATENCY).*"
-	Description string `json:"description,omitempty"` // 说明
+	Name        string   `json:"name"`                  // 聚类组名称，如 "关键时延分析"
+	Pattern     string   `json:"pattern"`               // 正则表达式，如 "^(WRITE_LATENCY|COMMIT_LATENCY).*"
+	Description string   `json:"description,omitempty"` // 说明
+	Metrics     []string `json:"metrics,omitempty"`     // 纳入该分组的指标列表，如 ["avg", "max"]
 }
 
 // FileClusterMapping 基于文件名特征的服务进程点位聚类映射
