@@ -157,6 +157,12 @@ func TestConnection(ctx context.Context, cfg model.AIConfig) (*TestResult, error
 			} `json:"usage"`
 		}
 
+		tokenSpec := GetDefaultTokenSpecManager().GetModelSpec(modelName)
+		if numCtx, errCtx := ProbeOllamaContextLength(baseURL, modelName, 2*time.Second); errCtx == nil && numCtx > 0 {
+			tokenSpec.ContextWindow = numCtx
+			GetDefaultTokenSpecManager().RegisterOrUpdateSpec(tokenSpec)
+		}
+
 		replySample := "响应正常"
 		if err := json.Unmarshal(respBody, &completionResp); err == nil && len(completionResp.Choices) > 0 {
 			content := strings.TrimSpace(completionResp.Choices[0].Message.Content)
@@ -164,6 +170,7 @@ func TestConnection(ctx context.Context, cfg model.AIConfig) (*TestResult, error
 				replySample = fmt.Sprintf("探针响应: %q", content)
 			}
 		}
+		replySample += fmt.Sprintf(" (已感知上下文窗口: %d Tokens, 最大输出: %d Tokens)", tokenSpec.ContextWindow, tokenSpec.MaxOutputTokens)
 
 		return &TestResult{
 			Success:   true,

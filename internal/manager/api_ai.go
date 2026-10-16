@@ -582,9 +582,9 @@ func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request
 	_ = streamer.WriteData(donePayload)
 }
 
-// handleAISingleFileChat 针对已生成的单文件分析推演报告提供多轮智能排障 Copilot 追问 (SSE 流式输出)
+// handleAISingleFileChat 针对已生成的单文件分析推演报告提供多轮智能排障 Copilot 追问 (GET: 读取会话, POST: SSE 流式输出, DELETE: 清空会话)
 func (s *Server) handleAISingleFileChat(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
+	if r.Method != http.MethodPost && r.Method != http.MethodDelete && r.Method != http.MethodGet {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
@@ -597,6 +597,40 @@ func (s *Server) handleAISingleFileChat(w http.ResponseWriter, r *http.Request) 
 
 	if currentUser.Role == "guest" {
 		http.Error(w, "访客模式不支持触发 AI 单文件 Copilot", http.StatusForbidden)
+		return
+	}
+
+	if r.Method == http.MethodGet {
+		archiveID := r.URL.Query().Get("archive_id")
+		filePath := r.URL.Query().Get("file_path")
+		sess := s.aiSvc.GetCopilotSessionData(currentUser.Username, archiveID, filePath)
+		w.Header().Set("Content-Type", "application/json")
+		if sess == nil {
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"success":         true,
+				"turns":           []interface{}{},
+				"rolling_summary": "",
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"success":         true,
+			"turns":           sess.Turns,
+			"rolling_summary": sess.RollingSummary,
+			"updated_at":      sess.UpdatedAt,
+		})
+		return
+	}
+
+	if r.Method == http.MethodDelete {
+		archiveID := r.URL.Query().Get("archive_id")
+		filePath := r.URL.Query().Get("file_path")
+		s.aiSvc.ClearFileCopilotHistory(currentUser.Username, archiveID, filePath)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"success": true,
+			"message": "已清空单文件 Copilot 历史会话",
+		})
 		return
 	}
 
@@ -1074,6 +1108,55 @@ func (s *Server) handleAICopilotHistory(w http.ResponseWriter, r *http.Request) 
 	default:
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// handleAICopilotExport 将指定会话导出为标准 Markdown 复盘分析报告 (含故障排查复盘摘要卡片)
+func (s *Server) handleAICopilotExport(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	currentUser, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	archiveID := strings.TrimSpace(r.URL.Query().Get("archive_id"))
+	filePath := strings.TrimSpace(r.URL.Query().Get("file_path"))
+	if archiveID == "" && filePath == "" {
+		http.Error(w, "缺少 archive_id 或 file_path 参数", http.StatusBadRequest)
+		return
+	}
+
+	markdown, err := s.aiSvc.ExportCopilotMarkdownReport(currentUser.Username, archiveID, filePath)
+	if err != nil {
+		http.Error(w, "导出复盘报告失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	format := strings.ToLower(r.URL.Query().Get("format"))
+	if format == "json" {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"success":    true,
+			"markdown":   markdown,
+			"archive_id": archiveID,
+			"file_path":  filePath,
+		})
+		return
+	}
+
+	fileName := fmt.Sprintf("copilot-report-%s.md", archiveID)
+	if filePath != "" {
+		cleanName := strings.ReplaceAll(filePath, "/", "_")
+		fileName = fmt.Sprintf("copilot-report-%s-%s.md", archiveID, cleanName)
+	}
+
+	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fileName))
+	_, _ = w.Write([]byte(markdown))
 }
 
 // handleAIConfig 管理大模型配置 (支持用户隔离专属配置与系统全局默认配置)

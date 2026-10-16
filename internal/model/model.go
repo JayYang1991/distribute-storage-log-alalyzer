@@ -1661,6 +1661,46 @@ type AICopilotMessage struct {
 	Timestamp time.Time `json:"timestamp"` // 发送时间
 }
 
+// AICopilotTurn 描述一整轮具备原子闭环的排障问答
+type AICopilotTurn struct {
+	TurnID          string    `json:"turn_id"`
+	UserMessage     string    `json:"user_message"`
+	ReActTraces     []string  `json:"react_traces,omitempty"`
+	AssistantAnswer string    `json:"assistant_answer"`
+	EstimatedTokens int       `json:"estimated_tokens"`
+	Timestamp       time.Time `json:"timestamp"`
+}
+
+// CausalAnchor 带物理证据锚点的因果断言
+type CausalAnchor struct {
+	Claim    string `json:"claim"`    // 结论/假设 (如 "网络连接中断")
+	Evidence string `json:"evidence"` // 物理锚点 (如 "osd.0#L120", "/dev/sdb#L45")
+}
+
+// TroubleshootingStateMachine 故障排查因果状态机 (严格控制在 100~150 Tokens 预算内)
+type TroubleshootingStateMachine struct {
+	ConfirmedFacts   []CausalAnchor `json:"confirmed_facts"`   // 已确认事实（硬上限: 3 条）
+	RuledOutCauses   []CausalAnchor `json:"ruled_out_causes"`   // 已排除项（硬上限: 3 条）
+	ActiveHypotheses []CausalAnchor `json:"active_hypotheses"` // 存疑/待证假设（硬上限: 3 条）
+	PendingActions   []string       `json:"pending_actions"`   // 建议下一步行动（硬上限: 2 条）
+	Version          int64          `json:"version"`           // 状态自增版本
+	UpdatedAt        time.Time      `json:"updated_at"`
+}
+
+// AICopilotSessionData 描述持久化会话实体 (支持归档级与单文件级排障会话落盘)
+type AICopilotSessionData struct {
+	Key            string                       `json:"key"` // username:archiveID or username:archiveID:filePath
+	ArchiveID      string                       `json:"archive_id"`
+	FilePath       string                       `json:"file_path,omitempty"`
+	RollingSummary string                       `json:"rolling_summary,omitempty"`
+	StateMachine   *TroubleshootingStateMachine `json:"state_machine,omitempty"` // 因果状态机实体
+	Messages       []AICopilotMessage           `json:"messages,omitempty"`
+	Turns          []AICopilotTurn              `json:"turns,omitempty"`
+	Version        int64                        `json:"version"` // 乐观锁版本号
+	UpdatedAt      time.Time                    `json:"updated_at"`
+	CreatedAt      time.Time                    `json:"created_at"`
+}
+
 // MetricAnomaly 描述特定时段内的底层硬件/系统指标突变区段 (用于多模态时空对齐)
 type MetricAnomaly struct {
 	Timestamp  string  `json:"timestamp"`   // 突变发生时段 (如 "2026-10-02 00:15:30")

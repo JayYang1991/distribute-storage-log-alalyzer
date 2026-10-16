@@ -2352,6 +2352,7 @@
     }
 
     this.openModal("modal-single-file-ai");
+    this.loadSingleFileChatHistory(archiveID, filePath);
 
     // 更新界面初始元素
     const pathBadge = document.getElementById("single-ai-file-path-badge");
@@ -2412,6 +2413,10 @@
     const chatMessages = document.getElementById("single-ai-chat-messages");
     if (chatMessages) {
       chatMessages.innerHTML = `<div style="color: var(--text-dim); text-align: center; padding: 16px 0;">报告生成后，可在此向 AI 追问具体细节或排障命令</div>`;
+    }
+    const turnBadge = document.getElementById("single-ai-chat-turn-badge");
+    if (turnBadge) {
+      turnBadge.innerText = "已记忆 0 轮";
     }
 
     if (statTotal) statTotal.innerText = "0";
@@ -3772,11 +3777,15 @@
     let aiBuffer = "";
 
     try {
+      // 前端轻量安全防护：最多携带最近 15 轮 (30 条) 历史
+      const fullHistory = this.singleFileAIContext.chatHistory.slice(0, -1);
+      const guardedHistory = fullHistory.length > 30 ? fullHistory.slice(-30) : fullHistory;
+
       const payload = {
         archive_id: this.singleFileAIContext.archiveID,
         file_path: this.singleFileAIContext.filePath,
         question: question,
-        history: this.singleFileAIContext.chatHistory.slice(0, -1),
+        history: guardedHistory,
         context_summary: (this.singleFileAIContext.finalContent || this.singleFileAIContext.buffer || "").slice(0, 1500)
       };
 
@@ -3849,8 +3858,109 @@
       this.singleFileChatAbortCtrl = null;
       if (stopBtn) stopBtn.style.display = "none";
       if (sendBtn) sendBtn.disabled = false;
+      const turnBadge = document.getElementById("single-ai-chat-turn-badge");
+      if (turnBadge && this.singleFileAIContext && this.singleFileAIContext.chatHistory) {
+        const turns = Math.floor(this.singleFileAIContext.chatHistory.length / 2);
+        turnBadge.innerText = `已记忆 ${turns} 轮`;
+      }
       msgContainer.scrollTop = msgContainer.scrollHeight;
     }
+  },
+
+  clearSingleFileChatHistory() {
+    if (!this.singleFileAIContext) return;
+    if (!confirm("确定清空当前单文件 Copilot 的多轮排障记忆并开启新排障话题吗？")) return;
+    this.singleFileAIContext.chatHistory = [];
+    const msgContainer = document.getElementById("single-ai-chat-messages");
+    if (msgContainer) {
+      msgContainer.innerHTML = '<div style="color: var(--text-dim); text-align: center; padding: 16px 0;">已开启全新排障话题。您可以针对该日志推演结果继续追问。</div>';
+    }
+    const turnBadge = document.getElementById("single-ai-chat-turn-badge");
+    if (turnBadge) {
+      turnBadge.innerText = "已记忆 0 轮";
+    }
+
+    // 异步通知后端清理 Session 状态机
+    const token = localStorage.getItem("token") || "";
+    const aid = encodeURIComponent(this.singleFileAIContext.archiveID || "");
+    const fp = encodeURIComponent(this.singleFileAIContext.filePath || "");
+    fetch(`/api/reports/ai-stream-file/chat?archive_id=${aid}&file_path=${fp}&token=${encodeURIComponent(token)}`, {
+      method: "DELETE",
+      headers: { "Authorization": token ? `Bearer ${token}` : "" }
+    }).catch(() => {});
+  },
+
+  async loadSingleFileChatHistory(archiveID, filePath) {
+    if (!archiveID || !filePath) return;
+    const token = localStorage.getItem("token") || "";
+    try {
+      const res = await fetch(`/api/reports/ai-stream-file/chat?archive_id=${encodeURIComponent(archiveID)}&file_path=${encodeURIComponent(filePath)}&token=${encodeURIComponent(token)}`, {
+        headers: { "Authorization": token ? `Bearer ${token}` : "" }
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data && data.turns && data.turns.length > 0) {
+        if (!this.singleFileAIContext || this.singleFileAIContext.archiveID !== archiveID || this.singleFileAIContext.filePath !== filePath) return;
+        this.singleFileAIContext.chatHistory = [];
+        const msgContainer = document.getElementById("single-ai-chat-messages");
+        if (msgContainer) msgContainer.innerHTML = "";
+
+        data.turns.forEach(t => {
+          this.singleFileAIContext.chatHistory.push({ role: "user", content: t.user_message });
+          if (msgContainer) {
+            const userDiv = document.createElement("div");
+            userDiv.style.alignSelf = "flex-end";
+            userDiv.style.maxWidth = "85%";
+            userDiv.style.padding = "8px 12px";
+            userDiv.style.borderRadius = "8px 8px 0 8px";
+            userDiv.style.background = "#4f46e5";
+            userDiv.style.color = "#ffffff";
+            userDiv.style.lineHeight = "1.5";
+            userDiv.innerHTML = `<strong>👤 追问:</strong> ${this.escape(t.user_message)}`;
+            msgContainer.appendChild(userDiv);
+          }
+
+          this.singleFileAIContext.chatHistory.push({ role: "assistant", content: t.assistant_answer });
+          if (msgContainer) {
+            const aiDiv = document.createElement("div");
+            aiDiv.style.alignSelf = "flex-start";
+            aiDiv.style.maxWidth = "90%";
+            aiDiv.style.padding = "8px 12px";
+            aiDiv.style.borderRadius = "8px 8px 8px 0";
+            aiDiv.style.background = "var(--bg-primary)";
+            aiDiv.style.border = "1px solid var(--border-color)";
+            aiDiv.style.lineHeight = "1.6";
+            aiDiv.innerHTML = `<strong>🤖 AI 专家:</strong> ` + this.formatMarkdown(t.assistant_answer);
+            msgContainer.appendChild(aiDiv);
+          }
+        });
+
+        const turnBadge = document.getElementById("single-ai-chat-turn-badge");
+        if (turnBadge) {
+          turnBadge.innerText = `已记忆 ${data.turns.length} 轮`;
+        }
+        if (msgContainer) msgContainer.scrollTop = msgContainer.scrollHeight;
+      }
+    } catch (e) {
+      // 容错忽略
+    }
+  },
+
+  exportCopilotTroubleshootingReport() {
+    if (!this.singleFileAIContext || !this.singleFileAIContext.archiveID) {
+      alert("当前暂无可导出的排障会话");
+      return;
+    }
+    const token = localStorage.getItem("token") || "";
+    const aid = encodeURIComponent(this.singleFileAIContext.archiveID);
+    const fp = encodeURIComponent(this.singleFileAIContext.filePath || "");
+    const url = `/api/reports/ai-copilot/export?archive_id=${aid}&file_path=${fp}&token=${encodeURIComponent(token)}`;
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `copilot-troubleshooting-${this.singleFileAIContext.archiveID}.md`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
   },
 
   exportSingleFileReportMarkdown() {

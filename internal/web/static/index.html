@@ -4388,8 +4388,13 @@
           <div style="padding: 8px 12px; background: rgba(99, 102, 241, 0.08); border-bottom: 1px solid var(--border-color); display: flex; justify-content: space-between; align-items: center;">
             <span style="font-size: 12px; font-weight: 600; color: #818cf8; display: flex; align-items: center; gap: 6px;">
               <span>💬 单文件专家 Copilot 多轮推演追问</span>
+              <span id="single-ai-chat-turn-badge" style="font-size: 11px; font-weight: 500; padding: 1px 6px; border-radius: 10px; background: rgba(99, 102, 241, 0.2); color: #818cf8;">已记忆 0 轮</span>
             </span>
-            <span style="font-size: 11px; color: var(--text-dim);">基于当前单日志诊断上下文进行连续排障指导</span>
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <span style="font-size: 11px; color: var(--text-dim);">基于当前单日志诊断上下文进行连续排障指导</span>
+              <button type="button" class="btn btn-secondary btn-sm" style="font-size: 11px; padding: 2px 8px; height: 24px; line-height: 1;" onclick="app.exportCopilotTroubleshootingReport()" title="导出带摘要卡片的 Markdown 排障复盘报告">📥 导出复盘</button>
+              <button type="button" class="btn btn-secondary btn-sm" style="font-size: 11px; padding: 2px 8px; height: 24px; line-height: 1;" onclick="app.clearSingleFileChatHistory()" title="清空对话记忆并开启新排障话题">🧹 清空记忆</button>
+            </div>
           </div>
           <div id="single-ai-chat-messages" style="max-height: 240px; overflow-y: auto; padding: 10px 14px; display: flex; flex-direction: column; gap: 8px; font-size: 12px;">
             <div style="color: var(--text-dim); text-align: center; padding: 16px 0;">报告生成后，可在此向 AI 追问具体细节或排障命令</div>

@@ -28,10 +28,13 @@ type Service struct {
 
 // NewService 初始化 AI Service
 func NewService(s *store.Store, defaultCfg model.AIConfig) (*Service, error) {
+	copilotMgr := NewCopilotManager()
+	copilotMgr.AttachStore(s)
+
 	svc := &Service{
 		store:    s,
 		cfg:      defaultCfg,
-		copilot:  NewCopilotManager(),
+		copilot:  copilotMgr,
 		cacheMgr: NewSingleFileAICacheManager(s),
 	}
 
@@ -343,6 +346,36 @@ func (s *Service) ClearCopilotHistoryForUser(username string, archiveID string) 
 	s.mu.RUnlock()
 
 	copilot.ClearSessionForUser(username, archiveID)
+}
+
+// ExportCopilotMarkdownReport 导出指定归档或文件的 Markdown 复盘报告 (带故障排查复盘摘要卡片)
+func (s *Service) ExportCopilotMarkdownReport(username, archiveID, filePath string) (string, error) {
+	s.mu.RLock()
+	copilot := s.copilot
+	st := s.store
+	s.mu.RUnlock()
+
+	var report *model.DiagnosisReport
+	if st != nil && archiveID != "" {
+		report, _ = st.GetReport(archiveID)
+	}
+
+	if copilot == nil {
+		return "", fmt.Errorf("copilot manager is nil")
+	}
+
+	return copilot.ExportMarkdownReport(username, archiveID, filePath, report), nil
+}
+
+// GetCopilotSessionData 获取指定用户在特定目标上的会话状态数据
+func (s *Service) GetCopilotSessionData(username, archiveID, filePath string) *CopilotSession {
+	s.mu.RLock()
+	copilot := s.copilot
+	s.mu.RUnlock()
+	if copilot == nil {
+		return nil
+	}
+	return copilot.GetOrCreateFileSession(username, archiveID, filePath)
 }
 
 // SingleFileLLMStartInfo 描述单文件分析与外部大模型交互的启动信息
@@ -676,7 +709,17 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 	return res, nil
 }
 
-// StreamSingleFileChat 针对单文件 AI 诊断推演报告进行多轮 Copilot 交互追问
+// ClearFileCopilotHistory 清空指定用户在指定文件上的多轮历史会话
+func (s *Service) ClearFileCopilotHistory(username, archiveID, filePath string) {
+	s.mu.RLock()
+	copilot := s.copilot
+	s.mu.RUnlock()
+	if copilot != nil {
+		copilot.ClearFileSession(username, archiveID, filePath)
+	}
+}
+
+// StreamSingleFileChat 针对单文件 AI 诊断推演报告进行多轮 Copilot 交互追问 (具备 Token 预算感知、Turn 原子性与 400 自愈保护)
 func (s *Service) StreamSingleFileChat(
 	ctx context.Context,
 	username string,
@@ -689,34 +732,205 @@ func (s *Service) StreamSingleFileChat(
 		return fmt.Errorf("未配置外部大模型服务地址 (BaseURL)，请在系统【AI 设置】中配置可用的大模型服务")
 	}
 
-	var sb strings.Builder
-	sb.WriteString("你是一位分布式系统架构师与系统内核专家级 SRE 运维工程师。\n")
-	sb.WriteString(fmt.Sprintf("用户正在针对日志文件 `%s` 刚刚生成的单文件 AI 深度推演报告进行多轮排障追问。\n\n", req.FilePath))
+	tokenMgr := GetDefaultTokenSpecManager()
+	spec := tokenMgr.GetModelSpec(client.cfg.Model)
 
-	if strings.TrimSpace(req.ContextSummary) != "" {
-		sb.WriteString("### 当前单文件诊断推演背景事实摘要\n")
-		sb.WriteString(strings.TrimSpace(req.ContextSummary))
-		sb.WriteString("\n\n")
+	// 计算安全输入总预算: (ContextWindow - MaxOutput) * 0.85
+	maxOutput := client.cfg.MaxTokens
+	if maxOutput <= 0 {
+		maxOutput = spec.MaxOutputTokens
+	}
+	if maxOutput <= 0 {
+		maxOutput = 8192
+	}
+	contextWindow := spec.ContextWindow
+	if contextWindow <= maxOutput {
+		contextWindow = maxOutput + 4096
+	}
+	safeInputBudget := int(float64(contextWindow-maxOutput) * 0.85)
+	if safeInputBudget < 1024 {
+		safeInputBudget = 1024
 	}
 
+	s.mu.RLock()
+	copilotMgr := s.copilot
+	s.mu.RUnlock()
+
+	// 1. 获取会话历史 Turns (优先转换前端传入的历史，若无则从后端会话状态机读取)
+	var pastTurns []CopilotTurn
 	if len(req.History) > 0 {
-		sb.WriteString("### 此前的追问与解答历史\n")
-		for _, h := range req.History {
-			role := "运维工程师"
-			if h.Role == "assistant" {
-				role = "AI专家助手"
+		pastTurns = copilotMgr.ConvertMessagesToTurns(req.History)
+	} else if req.ArchiveID != "" && req.FilePath != "" {
+		pastTurns = copilotMgr.GetFileTurns(username, req.ArchiveID, req.FilePath)
+	}
+
+	// 获取已沉淀的因果状态机与带物理证据锚点的滚雪球摘要
+	rollingSummary := ""
+	var stateMachine *model.TroubleshootingStateMachine
+	stateMachineText := ""
+	if req.ArchiveID != "" && req.FilePath != "" {
+		stateMachine = copilotMgr.GetStateMachine(username, req.ArchiveID, req.FilePath)
+		stateMachineText = FormatStateMachineCompact(stateMachine)
+		rollingSummary = copilotMgr.GetRollingSummary(username, req.ArchiveID, req.FilePath)
+	}
+
+	// 2. 瀑布流优先级动态水池装配函数
+	assemblePrompt := func(turns []CopilotTurn) (string, []CopilotTurn) {
+		// a. 核心事实区 (System Prompt + 单文件背景事实摘要，设硬上限 2,000 Tokens 防止反客为主)
+		sysHeader := fmt.Sprintf("你是一位分布式系统架构师与系统内核专家级 SRE 运维工程师。\n用户正在针对日志文件 `%s` 刚刚生成的单文件 AI 深度推演报告进行多轮排障追问。\n\n", req.FilePath)
+		coreFacts := ""
+		if strings.TrimSpace(req.ContextSummary) != "" {
+			rawSummary := strings.TrimSpace(req.ContextSummary)
+			if tokenMgr.EstimateTokens(rawSummary) > 2000 {
+				rawSummary = tokenMgr.TruncateText(rawSummary, 2000)
 			}
-			sb.WriteString(fmt.Sprintf("**%s**: %s\n\n", role, h.Content))
+			coreFacts = "### 当前单文件诊断推演背景事实摘要\n" + rawSummary + "\n\n"
+		}
+		coreCost := tokenMgr.EstimateTokens(sysHeader + coreFacts)
+
+		// b. 即时意图区 (当前追问 + 紧邻的上一轮完整闭环 Turn，若存在)
+		curQuestion := strings.TrimSpace(req.Question)
+		curQuestionCost := tokenMgr.EstimateTokens(curQuestion)
+
+		var immediateTurn *CopilotTurn
+		var olderTurns []CopilotTurn
+		if len(turns) > 0 {
+			immediateTurn = &turns[len(turns)-1]
+			olderTurns = turns[:len(turns)-1]
+		}
+		immediateCost := curQuestionCost
+		if immediateTurn != nil {
+			if immediateTurn.EstimatedTokens <= 0 {
+				immediateTurn.EstimatedTokens = tokenMgr.EstimateTokens(immediateTurn.UserMessage + immediateTurn.AssistantAnswer + strings.Join(immediateTurn.ReActTraces, ""))
+			}
+			immediateCost += immediateTurn.EstimatedTokens
+		}
+
+		// c. 剩余预算 100% 倾斜给历史对话动态水池
+		historyBudget := safeInputBudget - coreCost - immediateCost
+		if stateMachineText != "" {
+			historyBudget -= tokenMgr.EstimateTokens(stateMachineText)
+		} else if rollingSummary != "" {
+			historyBudget -= tokenMgr.EstimateTokens(rollingSummary)
+		}
+		if historyBudget < 0 {
+			historyBudget = 0
+		}
+
+		// d. 以 Turn 为原子单元逆序贪心装入历史 (整轮装入，绝不拆散 User 与 Assistant)
+		var packedTurns []CopilotTurn
+		truncatedOlder := false
+		for i := len(olderTurns) - 1; i >= 0; i-- {
+			turn := olderTurns[i]
+			cost := turn.EstimatedTokens
+			if cost <= 0 {
+				cost = tokenMgr.EstimateTokens(turn.UserMessage + turn.AssistantAnswer + strings.Join(turn.ReActTraces, ""))
+				turn.EstimatedTokens = cost
+			}
+			if cost <= historyBudget {
+				packedTurns = append([]CopilotTurn{turn}, packedTurns...) // 保持正序
+				historyBudget -= cost
+			} else {
+				truncatedOlder = true
+				break
+			}
+		}
+
+		if immediateTurn != nil {
+			packedTurns = append(packedTurns, *immediateTurn)
+		}
+
+		// e. 拼装最终结构化 Prompt
+		var sb strings.Builder
+		sb.WriteString(sysHeader)
+		if coreFacts != "" {
+			sb.WriteString(coreFacts)
+		}
+		if stateMachineText != "" {
+			sb.WriteString(stateMachineText)
+		} else if rollingSummary != "" {
+			sb.WriteString("### 前期排查已确认事实与物理证据锚点\n")
+			sb.WriteString(rollingSummary)
+			sb.WriteString("\n\n")
+		}
+
+		if len(packedTurns) > 0 {
+			sb.WriteString("### 此前的追问与解答历史\n")
+			if truncatedOlder {
+				sb.WriteString("> *[更早之前的历史排障对话因上下文限制已自动平滑收起]*\n\n")
+			}
+			for _, t := range packedTurns {
+				sb.WriteString(fmt.Sprintf("**运维工程师**: %s\n\n", t.UserMessage))
+				for _, tr := range t.ReActTraces {
+					sb.WriteString(fmt.Sprintf("> *[ReAct 轨迹]*: %s\n\n", tr))
+				}
+				sb.WriteString(fmt.Sprintf("**AI专家助手**: %s\n\n", t.AssistantAnswer))
+			}
+		}
+
+		sb.WriteString("### 运维工程师当前最新追问\n")
+		sb.WriteString(curQuestion)
+		sb.WriteString("\n\n")
+		sb.WriteString("请严格基于该日志文件的实际异常特征与排查上下文，给出深入、客观、具备高可操作性的专业指导与排查命令。\n")
+
+		return sb.String(), packedTurns
+	}
+
+	// 3. 执行流式推理与 400 Context Exceeded 熔断自愈机制
+	var answerBuilder strings.Builder
+	wrappedOnChunk := func(chunk string) error {
+		answerBuilder.WriteString(chunk)
+		return onChunk(chunk)
+	}
+
+	prompt, usedTurns := assemblePrompt(pastTurns)
+	err := client.StreamChat(ctx, prompt, AssemblyResult{Prompt: prompt}, wrappedOnChunk)
+	if err != nil {
+		errStr := err.Error()
+		lowerErr := strings.ToLower(errStr)
+		isContextExceeded := strings.Contains(lowerErr, "context_length") ||
+			strings.Contains(lowerErr, "context length") ||
+			strings.Contains(lowerErr, "maximum context") ||
+			(strings.Contains(lowerErr, "token") && strings.Contains(lowerErr, "exceed"))
+
+		// 触发 400 上下文超限自愈重试
+		if isContextExceeded && len(usedTurns) > 0 {
+			// 动态反向自学习实际物理上限
+			if learnedLimit, ok := tokenMgr.LearnFromError(client.cfg.Model, errStr); ok {
+				safeInputBudget = int(float64(learnedLimit-maxOutput) * 0.85)
+			}
+			// 以 Turn 为原子粒度半折裁剪历史 (滚雪球摘要与状态机豁免保留)
+			prunedTurns := copilotMgr.PruneTurns50Percent(usedTurns)
+			if len(prunedTurns) < len(usedTurns) {
+				answerBuilder.Reset()
+				retryPrompt, _ := assemblePrompt(prunedTurns)
+				_ = onChunk("> ⚠️ *[上下文自愈提示] 检测到对话历史超出模型限制，已自动为您优化早期历史并继续分析。*\n\n")
+				err = client.StreamChat(ctx, retryPrompt, AssemblyResult{Prompt: retryPrompt}, wrappedOnChunk)
+			}
 		}
 	}
 
-	sb.WriteString("### 运维工程师当前最新追问\n")
-	sb.WriteString(strings.TrimSpace(req.Question))
-	sb.WriteString("\n\n")
-	sb.WriteString("请严格基于该日志文件的实际异常特征与排查上下文，给出深入、客观、具备高可操作性的专业指导与排查命令。\n")
+	if err != nil {
+		return err
+	}
 
-	prompt := sb.String()
-	return client.StreamChat(ctx, prompt, AssemblyResult{Prompt: prompt}, onChunk)
+	// 4. 将本轮问答作为完整 Turn 写入 Session 状态机，并异步更新因果状态机与滚雪球摘要
+	fullAnswer := answerBuilder.String()
+	if fullAnswer != "" && req.ArchiveID != "" && req.FilePath != "" {
+		newTurn := CopilotTurn{
+			TurnID:          fmt.Sprintf("turn-%d", time.Now().UnixNano()),
+			UserMessage:     strings.TrimSpace(req.Question),
+			AssistantAnswer: fullAnswer,
+			EstimatedTokens: tokenMgr.EstimateTokens(req.Question + fullAnswer),
+			Timestamp:       time.Now(),
+		}
+		copilotMgr.AppendTurn(username, req.ArchiveID, req.FilePath, newTurn)
+		allTurns := copilotMgr.GetFileTurns(username, req.ArchiveID, req.FilePath)
+		copilotMgr.AsyncUpdateTroubleshootingStateMachine(username, req.ArchiveID, req.FilePath, client, newTurn)
+		copilotMgr.AsyncUpdateRollingSummary(username, req.ArchiveID, req.FilePath, allTurns)
+	}
+
+	return nil
 }
 
 // StreamAnalyzeWorkflowForUser 针对客户自定义业务流程执行多组件日志分治扫描、白名单消噪与全局因果汇总推演
