@@ -745,7 +745,6 @@ tr:hover td {
   margin: 0 !important;
 }
 
-#modal-single-file-ai.maximized #single-ai-content,
 #modal-archive-extract-log.maximized #extract-pipeline-scroll-container,
 #modal-archive-extract-log.maximized #tab-pane-extract-scripts,
 #modal-archive-extract-log.maximized #extract-scripts-list {
@@ -762,6 +761,239 @@ tr:hover td {
   max-height: 500px;
 }
 
+/* ========================================================
+   单文件 AI 分析工作台多端自适应体系 (22/28寸大屏 + 笔记本矮屏)
+   ======================================================== */
+
+.single-ai-modal-content {
+  width: min(96vw, 1380px);
+  max-width: 1380px;
+  height: min(92vh, 920px);
+  max-height: 94vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-modal);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.6);
+  transition: width 0.25s ease, height 0.25s ease, max-width 0.25s ease;
+}
+
+/* 22寸 / 24寸 (1080p, 1920×1080) 大屏适配 */
+@media (min-width: 1440px) {
+  .single-ai-modal-content {
+    width: min(95vw, 1620px);
+    max-width: 1620px;
+    height: min(93vh, 1080px);
+  }
+}
+
+/* 28寸 (2K 2560×1440 / 4K 3840×2160) 超宽屏适配 */
+@media (min-width: 1800px) {
+  .single-ai-modal-content {
+    width: min(94vw, 1820px);
+    max-width: 1820px;
+    height: min(94vh, 1260px);
+  }
+}
+
+/* 单文件 AI Body 独立平滑滚动管理 */
+.single-ai-modal-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overscroll-behavior: contain;
+}
+
+/* 顶部紧凑采样与控制工具栏 */
+.single-ai-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+  padding: 7px 12px;
+  background: rgba(255, 255, 255, 0.02);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+}
+
+/* 7项 KPI 指标自适应网格 */
+.single-ai-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(115px, 1fr));
+  gap: 8px;
+  padding: 8px 12px;
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+}
+
+@media (min-width: 1200px) {
+  .single-ai-kpi-grid {
+    grid-template-columns: repeat(7, 1fr);
+  }
+}
+
+.single-ai-kpi-item {
+  text-align: center;
+  padding: 2px 4px;
+}
+
+.single-ai-kpi-label {
+  font-size: 11px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.single-ai-kpi-val {
+  font-size: 17px;
+  font-weight: 700;
+  margin-top: 2px;
+  line-height: 1.2;
+}
+
+/* 主体内容网格：大屏双栏对照，小屏自适应堆叠 */
+.single-ai-main-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+@media (min-width: 1200px) {
+  .single-ai-main-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.15fr) minmax(360px, 0.85fr);
+    gap: 14px;
+    align-items: start;
+  }
+}
+
+/* 左栏：推演分析报告与 Agent 轨迹卡片 */
+.single-ai-report-col {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.single-ai-report-box {
+  min-height: 200px;
+  max-height: 540px;
+  overflow-y: auto;
+  padding: 14px 16px;
+  background: var(--bg-primary);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  font-size: 13px;
+  line-height: 1.65;
+}
+
+@media (min-width: 1440px) {
+  .single-ai-report-box {
+    max-height: 640px;
+  }
+}
+
+@media (min-width: 1800px) {
+  .single-ai-report-box {
+    max-height: 760px;
+  }
+}
+
+/* 右栏：SRE Copilot 对话交互助手 */
+.single-ai-copilot-col {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  height: 100%;
+}
+
+.single-ai-chat-card {
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  background: var(--bg-secondary);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.15);
+}
+
+.single-ai-chat-messages-scroll {
+  flex: 1;
+  min-height: 200px;
+  max-height: 480px;
+  overflow-y: auto;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+}
+
+@media (min-width: 1440px) {
+  .single-ai-chat-messages-scroll {
+    max-height: 560px;
+  }
+}
+
+@media (min-width: 1800px) {
+  .single-ai-chat-messages-scroll {
+    max-height: 700px;
+  }
+}
+
+/* 核心输入框永久吸底 (Sticky/Pinned)，杜绝被截断或推沉底 */
+.single-ai-chat-input-bar {
+  display: flex;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border-color);
+  background: var(--bg-primary);
+  position: sticky;
+  bottom: 0;
+  z-index: 10;
+  flex-shrink: 0;
+  box-shadow: 0 -3px 10px rgba(0, 0, 0, 0.2);
+}
+
+/* 核心聚类放到最后展示 */
+.single-ai-events-card-bottom {
+  margin-top: 4px;
+}
+
+/* 笔记本矮屏优化 (< 800px 可视高度 / <= 1366px 视口) */
+@media (max-height: 800px) {
+  .single-ai-modal-header {
+    padding: 8px 14px !important;
+  }
+  .single-ai-modal-footer {
+    padding: 8px 14px !important;
+  }
+  .single-ai-toolbar {
+    padding: 5px 8px !important;
+    gap: 6px 10px !important;
+  }
+  .single-ai-kpi-grid {
+    padding: 6px 8px !important;
+    gap: 6px !important;
+  }
+  .single-ai-kpi-val {
+    font-size: 15px !important;
+  }
+  .single-ai-report-box {
+    max-height: 380px !important;
+  }
+  .single-ai-chat-messages-scroll {
+    max-height: 320px !important;
+  }
+}
 
 #single-ai-events-list {
   scrollbar-width: thin;
