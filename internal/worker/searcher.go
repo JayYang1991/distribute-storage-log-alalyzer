@@ -380,7 +380,8 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 	return resp, nil
 }
 
-func parseLogTimeToTime(tsStr string) (time.Time, bool) {
+// ParseLogTimeToTime 解析日志常见时间戳格式为 time.Time
+func ParseLogTimeToTime(tsStr string) (time.Time, bool) {
 	if tsStr == "" {
 		return time.Time{}, false
 	}
@@ -399,6 +400,10 @@ func parseLogTimeToTime(tsStr string) (time.Time, bool) {
 		}
 	}
 	return time.Time{}, false
+}
+
+func parseLogTimeToTime(tsStr string) (time.Time, bool) {
+	return ParseLogTimeToTime(tsStr)
 }
 
 func buildSearchHistogramAndFacets(hits []model.SearchHit) ([]model.TimeHistogramBucket, []string, map[string]map[string]int64) {

@@ -369,3 +369,88 @@ Action Input: {"target": "osd.1", "timestamp": "2026-10-15 08:00:00"}`
 		t.Errorf("expected evidence in fallback report, got: %s", res.FinalMarkdown)
 	}
 }
+
+func TestAgentReActRunner_NewInvestigationTools(t *testing.T) {
+	tempDir := t.TempDir()
+	logFile := filepath.Join(tempDir, "osd.0.log")
+	content := `2026-10-15 08:00:00 [INFO] init osd.0
+2026-10-15 08:00:10 [ERROR] heartbeat timeout to osd.1
+2026-10-15 08:00:20 [ERROR] failed to connect
+`
+	if err := os.WriteFile(logFile, []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write test log: %v", err)
+	}
+
+	index, err := BuildArchiveNodeIndex(tempDir)
+	if err != nil {
+		t.Fatalf("failed to build node index: %v", err)
+	}
+
+	// 1. 验证 Prompt 渲染包含新工具
+	prompt := RenderReActToolsPrompt(tempDir, index)
+	for _, tool := range []string{"search_archive_logs", "analyze_log_clusters", "get_log_timeseries", "read_log_window"} {
+		if !strings.Contains(prompt, tool) {
+			t.Errorf("RenderReActToolsPrompt 应包含新工具 %s", tool)
+		}
+	}
+
+	// 2. 模拟 LLM 先后调用 search_archive_logs，然后给出 Final Answer
+	stepCount := 0
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		stepCount++
+		w.Header().Set("Content-Type", "text/event-stream")
+		var payload map[string]interface{}
+		if stepCount == 1 {
+			payload = map[string]interface{}{
+				"message": map[string]interface{}{
+					"content": "Thought: 需要全包检索 heartbeat 异常\nAction: search_archive_logs\nAction Input: {\"keyword\": \"heartbeat\"}\n",
+				},
+			}
+		} else {
+			payload = map[string]interface{}{
+				"message": map[string]interface{}{
+					"content": "Thought: 证据已充足\nFinal Answer: 确诊 osd.0 发生心跳超时故障 [出处: osd.0.log#L2]",
+				},
+			}
+		}
+		data, _ := json.Marshal(payload)
+		_, _ = w.Write([]byte("data: " + string(data) + "\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer ts.Close()
+
+	client := NewClient(model.AIConfig{
+		Enabled:    true,
+		Provider:   "ollama",
+		BaseURL:    ts.URL,
+		Model:      "test-model",
+		TimeoutSec: 10,
+	})
+
+	runner := NewAgentReActRunner(AgentReActConfig{
+		ArchivePath:    tempDir,
+		Index:          index,
+		MaxHops:        2,
+		PrimaryRelPath: "osd.0.log",
+		TimeoutSec:     10,
+	}, client)
+
+	res, err := runner.Execute(context.Background(), "请排查 osd 故障", "系统提示词", SingleFileAICallbacks{})
+	if err != nil {
+		t.Fatalf("runner execution failed: %v", err)
+	}
+
+	if len(res.Traces) != 1 {
+		t.Fatalf("expected 1 hop trace, got %d", len(res.Traces))
+	}
+	if res.Traces[0].ToolName != "search_archive_logs" {
+		t.Errorf("expected tool search_archive_logs, got: %s", res.Traces[0].ToolName)
+	}
+	if !strings.Contains(res.Traces[0].Observation, "osd.0.log#L2") {
+		t.Errorf("observation should contain hit line, got: %s", res.Traces[0].Observation)
+	}
+	if !strings.Contains(res.FinalMarkdown, "确诊 osd.0 发生心跳超时故障") {
+		t.Errorf("expected final answer, got: %s", res.FinalMarkdown)
+	}
+}
+

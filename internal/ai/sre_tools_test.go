@@ -182,3 +182,174 @@ func TestRenderSREToolsPrompt_ConvergenceAtStep3(t *testing.T) {
 		t.Errorf("预期包含工具关闭提示")
 	}
 }
+
+func TestSearchArchiveLogs(t *testing.T) {
+	tmpDir := t.TempDir()
+	logSubDir := filepath.Join(tmpDir, "ceph")
+	if err := os.MkdirAll(logSubDir, 0755); err != nil {
+		t.Fatalf("failed to create subdir: %v", err)
+	}
+
+	log1 := filepath.Join(logSubDir, "osd.0.log")
+	content1 := `2026-10-15 08:00:10.123 [INFO] osd.0 starting up
+2026-10-15 08:00:15.456 [WARN] slow request 1.2s on pg 1.1
+2026-10-15 08:00:20.789 [ERROR] connection refused to 192.168.1.10:6800
+2026-10-15 08:00:25.000 [ERROR] failed to commit transaction to disk
+`
+	if err := os.WriteFile(log1, []byte(content1), 0644); err != nil {
+		t.Fatalf("failed to write log1: %v", err)
+	}
+
+	log2 := filepath.Join(logSubDir, "osd.1.log")
+	content2 := `2026-10-15 08:00:12.000 [INFO] osd.1 boot
+2026-10-15 08:00:22.000 [ERROR] connection refused to 192.168.1.20:6800
+`
+	if err := os.WriteFile(log2, []byte(content2), 0644); err != nil {
+		t.Fatalf("failed to write log2: %v", err)
+	}
+
+	ctx := context.Background()
+
+	// 1. 空参数报错
+	_, err := SearchArchiveLogs(ctx, tmpDir, "", "", "", "", "", false, 10)
+	if err == nil {
+		t.Errorf("预期 keyword 和 level 均为空时报错")
+	}
+
+	// 2. 关键词检索
+	out, err := SearchArchiveLogs(ctx, tmpDir, "connection refused", "", "", "", "", false, 10)
+	if err != nil {
+		t.Fatalf("SearchArchiveLogs 失败: %v", err)
+	}
+	if !strings.Contains(out, "命中总数: 2 条") || !strings.Contains(out, "osd.0.log#L3") || !strings.Contains(out, "osd.1.log#L2") {
+		t.Errorf("检索结果不符合预期: %s", out)
+	}
+
+	// 3. 级别过滤与单文件过滤
+	outLevel, err := SearchArchiveLogs(ctx, tmpDir, "", "ERROR", "osd.0", "", "", false, 10)
+	if err != nil {
+		t.Fatalf("SearchArchiveLogs 级别检索失败: %v", err)
+	}
+	if !strings.Contains(outLevel, "命中总数: 2 条") || !strings.Contains(outLevel, "failed to commit transaction") {
+		t.Errorf("级别过滤结果不符合预期: %s", outLevel)
+	}
+
+	// 4. 正则检索
+	outReg, err := SearchArchiveLogs(ctx, tmpDir, `connection refused to \d+\.\d+\.\d+\.10`, "", "", "", "", true, 10)
+	if err != nil {
+		t.Fatalf("SearchArchiveLogs 正则检索失败: %v", err)
+	}
+	if !strings.Contains(outReg, "命中总数: 1 条") || !strings.Contains(outReg, "192.168.1.10:6800") {
+		t.Errorf("正则检索结果不符合预期: %s", outReg)
+	}
+}
+
+func TestAnalyzeLogClusters(t *testing.T) {
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "storage.log")
+
+	var sb strings.Builder
+	for i := 1; i <= 50; i++ {
+		sb.WriteString(fmt.Sprintf("2026-10-15 08:00:%02d.000 [INFO] heartbeat ping to node-%d latency 0.%dms\n", i%60, i%5, i))
+	}
+	for i := 1; i <= 15; i++ {
+		sb.WriteString(fmt.Sprintf("2026-10-15 08:05:%02d.000 [ERROR] disk timeout on /dev/sd%c sector %d\n", i%60, 'a'+(i%3), i*1000))
+	}
+
+	if err := os.WriteFile(logPath, []byte(sb.String()), 0644); err != nil {
+		t.Fatalf("failed to write test log: %v", err)
+	}
+
+	ctx := context.Background()
+
+	// 1. 全量聚类
+	out, err := AnalyzeLogClusters(ctx, tmpDir, "storage.log", "", 5, 5000)
+	if err != nil {
+		t.Fatalf("AnalyzeLogClusters 失败: %v", err)
+	}
+	if !strings.Contains(out, "聚类模式分析: storage.log") || !strings.Contains(out, "模式模板:") {
+		t.Errorf("聚类输出缺少模式模板: %s", out)
+	}
+	if !strings.Contains(out, "heartbeat ping to") {
+		t.Errorf("未提取到 heartbeat 模式: %s", out)
+	}
+
+	// 2. 仅 ERROR 级别聚类
+	outErr, err := AnalyzeLogClusters(ctx, tmpDir, "storage.log", "ERROR", 5, 5000)
+	if err != nil {
+		t.Fatalf("AnalyzeLogClusters ERROR 过滤失败: %v", err)
+	}
+	if !strings.Contains(outErr, "disk timeout on") {
+		t.Errorf("未提取到 disk timeout 错误模式: %s", outErr)
+	}
+	if strings.Contains(outErr, "heartbeat ping") {
+		t.Errorf("ERROR 过滤不应包含 INFO 级别的 heartbeat 模式: %s", outErr)
+	}
+}
+
+func TestGetLogTimeSeries(t *testing.T) {
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "cluster.log")
+
+	var sb strings.Builder
+	// 08:00:00 ~ 08:00:59: 少量日志
+	for i := 0; i < 10; i++ {
+		sb.WriteString(fmt.Sprintf("2026-10-15 08:00:%02d [INFO] regular heartbeat %d\n", i*5, i))
+	}
+	// 08:01:00 ~ 08:01:30: 突发大量错误
+	for i := 0; i < 40; i++ {
+		sb.WriteString(fmt.Sprintf("2026-10-15 08:01:%02d [ERROR] network dropped packet %d\n", i%30, i))
+	}
+
+	if err := os.WriteFile(logPath, []byte(sb.String()), 0644); err != nil {
+		t.Fatalf("failed to write test log: %v", err)
+	}
+
+	ctx := context.Background()
+	out, err := GetLogTimeSeries(ctx, tmpDir, "cluster.log", "ALL", "", "", 5)
+	if err != nil {
+		t.Fatalf("GetLogTimeSeries failed: %v", err)
+	}
+
+	if !strings.Contains(out, "日志时序波动分布: cluster.log") {
+		t.Errorf("未包含时序标题: %s", out)
+	}
+	if !strings.Contains(out, "ERROR:") || !strings.Contains(out, "INFO:") {
+		t.Errorf("未包含各级别统计: %s", out)
+	}
+	if !strings.Contains(out, "突增高峰") && !strings.Contains(out, "异常高发") {
+		t.Errorf("未标记突变高峰: %s", out)
+	}
+}
+
+func TestExecuteSRETool_NewTools(t *testing.T) {
+	tmpDir := t.TempDir()
+	logFile := filepath.Join(tmpDir, "node.log")
+	content := `2026-10-15 10:00:00 [INFO] started
+2026-10-15 10:00:10 [ERROR] fatal assert in pg 1.0
+`
+	if err := os.WriteFile(logFile, []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write node.log: %v", err)
+	}
+
+	ctx := context.Background()
+
+	// 1. search_archive_logs
+	res1 := ExecuteSRETool(ctx, tmpDir, nil, "search_archive_logs", `{"keyword": "fatal assert"}`)
+	if !strings.Contains(res1, "命中总数: 1 条") || !strings.Contains(res1, "node.log#L2") {
+		t.Errorf("search_archive_logs 派发失败: %s", res1)
+	}
+
+	// 2. analyze_log_clusters
+	res2 := ExecuteSRETool(ctx, tmpDir, nil, "analyze_log_clusters", `{"file_path": "node.log"}`)
+	if !strings.Contains(res2, "聚类模式分析: node.log") {
+		t.Errorf("analyze_log_clusters 派发失败: %s", res2)
+	}
+
+	// 3. get_log_timeseries
+	res3 := ExecuteSRETool(ctx, tmpDir, nil, "get_log_timeseries", `{"file_path": "node.log", "buckets": 2}`)
+	if !strings.Contains(res3, "日志时序波动分布: node.log") {
+		t.Errorf("get_log_timeseries 派发失败: %s", res3)
+	}
+}
+

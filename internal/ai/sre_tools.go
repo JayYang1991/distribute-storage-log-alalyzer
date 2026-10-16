@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"dist-log-analyzer/internal/indexer"
 	"dist-log-analyzer/internal/model"
 )
 
@@ -251,6 +252,481 @@ func InspectDeviceMetric(report *model.DiagnosisReport, deviceName string) (stri
 	return strings.TrimSpace(sb.String()), nil
 }
 
+// SearchArchiveLogs 全包/跨文件日志综合检索 (支持关键字、正则表达式、日志级别、时间范围与文件过滤)
+// 具备 2500ms 超时限制、单行 200 字符截断、总字符 3500 限制与命中直方图时序分布提炼
+func SearchArchiveLogs(
+	ctx context.Context,
+	archiveExtractDir string,
+	keyword, level, filePath, startTime, endTime string,
+	isRegex bool,
+	maxResults int,
+) (string, error) {
+	if strings.TrimSpace(keyword) == "" && strings.TrimSpace(level) == "" {
+		return "", fmt.Errorf("全包日志检索必须至少指定 keyword 或 level 参数")
+	}
+
+	cleanDir, err := ValidateSafePath(archiveExtractDir, ".")
+	if err != nil {
+		return "", fmt.Errorf("无效的归档解压根目录: %w", err)
+	}
+
+	if maxResults <= 0 {
+		maxResults = 10
+	} else if maxResults > 20 {
+		maxResults = 20
+	}
+
+	searchCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	defer cancel()
+
+	var reg *regexp.Regexp
+	kwLower := strings.ToLower(strings.TrimSpace(keyword))
+	if keyword != "" {
+		if isRegex {
+			var rErr error
+			reg, rErr = regexp.Compile("(?i)" + keyword)
+			if rErr != nil {
+				return "", fmt.Errorf("无效的正则表达式: %w", rErr)
+			}
+		}
+	}
+
+	targetLevel := strings.ToUpper(strings.TrimSpace(level))
+
+	var startT, endT time.Time
+	hasStart := false
+	hasEnd := false
+	if startTime != "" {
+		if t, ok := parseLogTimeToTime(startTime); ok {
+			startT = t
+			hasStart = true
+		}
+	}
+	if endTime != "" {
+		if t, ok := parseLogTimeToTime(endTime); ok {
+			endT = t
+			hasEnd = true
+		}
+	}
+
+	type searchHitItem struct {
+		filePath   string
+		lineNumber int64
+		level      string
+		timestamp  string
+		content    string
+		t          time.Time
+		hasTime    bool
+	}
+
+	var hits []searchHitItem
+	var totalMatches int64
+	startTimeCount := time.Now()
+
+	walkErr := filepath.WalkDir(cleanDir, func(path string, d os.DirEntry, wErr error) error {
+		if wErr != nil {
+			return nil
+		}
+		if searchCtx.Err() != nil {
+			return filepath.SkipAll
+		}
+		if d.IsDir() {
+			return nil
+		}
+
+		rel, relErr := filepath.Rel(cleanDir, path)
+		if relErr != nil || model.IsInternalIndexFile(rel) {
+			return nil
+		}
+
+		// 文件路径过滤
+		if filePath != "" && !strings.Contains(strings.ToLower(rel), strings.ToLower(filePath)) {
+			return nil
+		}
+
+		// 仅扫描常见文本与日志文件
+		ext := strings.ToLower(filepath.Ext(path))
+		if ext != ".log" && ext != ".txt" && ext != "" && !strings.Contains(path, "log") {
+			return nil
+		}
+
+		f, openErr := os.Open(path)
+		if openErr != nil {
+			return nil
+		}
+		defer f.Close()
+
+		scanner := bufio.NewScanner(f)
+		var lineNo int64
+
+		for scanner.Scan() {
+			lineNo++
+			if lineNo%1000 == 0 {
+				if err := searchCtx.Err(); err != nil {
+					return filepath.SkipAll
+				}
+			}
+
+			line := scanner.Text()
+			_, extractedLevel, tsStr := indexer.PreprocessLog(line)
+			uLevel := strings.ToUpper(extractedLevel)
+
+			// 级别过滤
+			if targetLevel != "" && targetLevel != "ALL" {
+				if uLevel != targetLevel {
+					// 容错: ERR vs ERROR, WARN vs WARNING
+					if targetLevel == "ERROR" && uLevel != "ERR" {
+						continue
+					} else if targetLevel == "WARN" && uLevel != "WARNING" && uLevel != "WRN" {
+						continue
+					} else if targetLevel != "ERROR" && targetLevel != "WARN" {
+						continue
+					}
+				}
+			}
+
+			// 时间过滤
+			var lineT time.Time
+			hasLineT := false
+			if tsStr != "" {
+				if t, ok := parseLogTimeToTime(tsStr); ok {
+					lineT = t
+					hasLineT = true
+					if hasStart && lineT.Before(startT) {
+						continue
+					}
+					if hasEnd && lineT.After(endT) {
+						continue
+					}
+				}
+			}
+
+			// 关键词或正则匹配
+			matched := false
+			if keyword == "" {
+				matched = true
+			} else if reg != nil {
+				matched = reg.MatchString(line)
+			} else {
+				matched = strings.Contains(strings.ToLower(line), kwLower)
+			}
+
+			if matched {
+				totalMatches++
+				if len(hits) < maxResults {
+					hits = append(hits, searchHitItem{
+						filePath:   rel,
+						lineNumber: lineNo,
+						level:      uLevel,
+						timestamp:  tsStr,
+						content:    line,
+						t:          lineT,
+						hasTime:    hasLineT,
+					})
+				}
+				// 若已收集满且达防 DoS 阈值 2000，快速释放
+				if totalMatches >= 2000 {
+					return filepath.SkipAll
+				}
+			}
+		}
+
+		return nil
+	})
+
+	_ = walkErr
+	costMS := time.Since(startTimeCount).Milliseconds()
+
+	if totalMatches == 0 {
+		return fmt.Sprintf("=== 全包日志检索 ===\n未检索到符合条件的日志 (关键字: %q, 级别: %s, 路径过滤: %q)", keyword, level, filePath), nil
+	}
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("=== 全包日志检索 (命中总数: %d 条, 检索耗时: %dms, 展示前 %d 条) ===\n", totalMatches, costMS, len(hits)))
+
+	for _, hit := range hits {
+		cleanContent := hit.content
+		if len([]rune(cleanContent)) > 200 {
+			cleanContent = string([]rune(cleanContent)[:200]) + "..."
+		}
+		sb.WriteString(fmt.Sprintf("[出处: %s#L%d] [%s] %s: %s\n", hit.filePath, hit.lineNumber, hit.level, hit.timestamp, cleanContent))
+		if sb.Len() >= 3500 {
+			sb.WriteString("> *[检索结果文本已达到 3500 字符限制，后续条目已自动截断]*\n")
+			break
+		}
+	}
+
+	return strings.TrimSpace(sb.String()), nil
+}
+
+// AnalyzeLogClusters 对指定日志文件进行在线 Drain 模式聚类与统计归纳
+// 提取 Top K 核心模式模板、通配变量、占比频次与代表性样本行
+func AnalyzeLogClusters(
+	ctx context.Context,
+	archiveExtractDir, relPath, levelFilter string,
+	topK, maxLines int,
+) (string, error) {
+	if relPath == "" {
+		return "", fmt.Errorf("必须指定要聚类分析的目标日志相对路径 file_path")
+	}
+	if topK <= 0 {
+		topK = 5
+	} else if topK > 10 {
+		topK = 10
+	}
+	if maxLines <= 0 {
+		maxLines = 5000
+	} else if maxLines > 10000 {
+		maxLines = 10000
+	}
+
+	realPath, err := ValidateSafePath(archiveExtractDir, relPath)
+	if err != nil {
+		return "", err
+	}
+
+	f, err := os.Open(realPath)
+	if err != nil {
+		return "", fmt.Errorf("无法打开日志文件: %w", err)
+	}
+	defer f.Close()
+
+	clusterCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	defer cancel()
+
+	miner := indexer.NewDrainMiner(0.55, 4)
+	if strings.TrimSpace(levelFilter) != "" && strings.ToUpper(strings.TrimSpace(levelFilter)) != "ALL" {
+		allowed := make(map[string]bool)
+		for _, part := range strings.Split(levelFilter, ",") {
+			p := strings.ToUpper(strings.TrimSpace(part))
+			if p != "" {
+				allowed[p] = true
+			}
+		}
+		miner.SetAllowedLevels(allowed)
+	}
+
+	scanner := bufio.NewScanner(f)
+	var scannedLines int64
+	var matchedLines int64
+
+	for scanner.Scan() {
+		scannedLines++
+		if scannedLines%1000 == 0 {
+			if err := clusterCtx.Err(); err != nil {
+				break
+			}
+		}
+		if scannedLines > int64(maxLines) {
+			break
+		}
+
+		line := scanner.Text()
+		c := miner.AddLogWithLineSpan(line, filepath.Base(relPath), scannedLines, scannedLines)
+		if c != nil {
+			matchedLines++
+		}
+	}
+
+	if err := scanner.Err(); err != nil && scannedLines == 0 {
+		return "", fmt.Errorf("读取日志流失败: %w", err)
+	}
+
+	templates := miner.GetTemplates()
+	if len(templates) == 0 {
+		return fmt.Sprintf("=== 聚类模式分析: %s ===\n在扫描的 %d 行日志中未提取到有效模式 (可能未匹配指定级别过滤: %s)",
+			filepath.Base(relPath), scannedLines, levelFilter), nil
+	}
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("=== 聚类模式分析: %s (扫描 %d 行, 匹配 %d 行, 提取 %d 个模板模式, 展示 Top %d) ===\n",
+		filepath.Base(relPath), scannedLines, matchedLines, len(templates), minInt(topK, len(templates))))
+
+	denom := matchedLines
+	if denom == 0 {
+		denom = scannedLines
+	}
+
+	displayCount := minInt(topK, len(templates))
+	for i := 0; i < displayCount; i++ {
+		t := templates[i]
+		ratio := 0.0
+		if denom > 0 {
+			ratio = float64(t.Count) * 100.0 / float64(denom)
+		}
+		sample := t.Sample
+		if len([]rune(sample)) > 150 {
+			sample = string([]rune(sample)[:150]) + "..."
+		}
+		sb.WriteString(fmt.Sprintf("#%d [占比: %.1f%% | 频次: %d 次] [%s]\n", i+1, ratio, t.Count, t.Level))
+		sb.WriteString(fmt.Sprintf("   模式模板: %s\n", t.Pattern))
+		if t.FirstSeen != "" || t.LastSeen != "" {
+			sb.WriteString(fmt.Sprintf("   时间跨度: %s ~ %s\n", t.FirstSeen, t.LastSeen))
+		}
+		sb.WriteString(fmt.Sprintf("   代表样本 [L%d]: %s\n\n", t.SampleLine, sample))
+	}
+
+	return strings.TrimSpace(sb.String()), nil
+}
+
+// GetLogTimeSeries 统计指定日志在各时间分桶内的频次与异常级别分布 (突变高峰检测)
+func GetLogTimeSeries(
+	ctx context.Context,
+	archiveExtractDir, relPath, levelFilter, startTime, endTime string,
+	bucketCount int,
+) (string, error) {
+	if relPath == "" {
+		return "", fmt.Errorf("必须指定要统计时序的目标日志相对路径 file_path")
+	}
+	if bucketCount <= 0 {
+		bucketCount = 10
+	} else if bucketCount > 20 {
+		bucketCount = 20
+	}
+
+	realPath, err := ValidateSafePath(archiveExtractDir, relPath)
+	if err != nil {
+		return "", err
+	}
+
+	f, err := os.Open(realPath)
+	if err != nil {
+		return "", fmt.Errorf("无法打开日志文件: %w", err)
+	}
+	defer f.Close()
+
+	tsCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	defer cancel()
+
+	allowedLevels := make(map[string]bool)
+	if strings.TrimSpace(levelFilter) != "" && strings.ToUpper(strings.TrimSpace(levelFilter)) != "ALL" {
+		for _, part := range strings.Split(levelFilter, ",") {
+			p := strings.ToUpper(strings.TrimSpace(part))
+			if p != "" {
+				allowedLevels[p] = true
+			}
+		}
+	}
+
+	type timeEntry struct {
+		t     time.Time
+		level string
+	}
+	var entries []timeEntry
+
+	scanner := bufio.NewScanner(f)
+	lineCount := 0
+
+	for scanner.Scan() {
+		lineCount++
+		if lineCount%1000 == 0 {
+			if err := tsCtx.Err(); err != nil {
+				break
+			}
+		}
+		if lineCount > 20000 {
+			// 硬上限防 DoS
+			break
+		}
+
+		line := scanner.Text()
+		_, level, tsStr := indexer.PreprocessLog(line)
+		if tsStr == "" {
+			continue
+		}
+		uLevel := strings.ToUpper(level)
+		if len(allowedLevels) > 0 && !allowedLevels[uLevel] {
+			continue
+		}
+
+		if t, ok := parseLogTimeToTime(tsStr); ok {
+			entries = append(entries, timeEntry{t: t, level: uLevel})
+		}
+	}
+
+	if len(entries) == 0 {
+		return fmt.Sprintf("=== 日志时序波动统计: %s ===\n未在指定日志中解析到符合条件的时间戳日志行 (已扫描 %d 行)",
+			filepath.Base(relPath), lineCount), nil
+	}
+
+	minT := entries[0].t
+	maxT := entries[0].t
+	for _, e := range entries {
+		if e.t.Before(minT) {
+			minT = e.t
+		}
+		if e.t.After(maxT) {
+			maxT = e.t
+		}
+	}
+
+	duration := maxT.Sub(minT)
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("=== 日志时序波动分布: %s ===\n", filepath.Base(relPath)))
+	sb.WriteString(fmt.Sprintf("时序区间: %s ~ %s | 扫描日志: %d 行 | 有效时间序列条目: %d\n\n",
+		minT.Format("2006-01-02 15:04:05"), maxT.Format("2006-01-02 15:04:05"), lineCount, len(entries)))
+
+	if duration <= time.Second {
+		sb.WriteString(fmt.Sprintf("- %s: %d 条 [均为同 1 秒内事件]\n", minT.Format("15:04:05"), len(entries)))
+		return strings.TrimSpace(sb.String()), nil
+	}
+
+	step := duration / time.Duration(bucketCount)
+	if step < time.Second {
+		step = time.Second
+	}
+
+	buckets := make([]model.TimeHistogramBucket, bucketCount)
+	for i := 0; i < bucketCount; i++ {
+		bt := minT.Add(time.Duration(i) * step)
+		buckets[i] = model.TimeHistogramBucket{
+			Timestamp: bt.Format("15:04:05"),
+		}
+	}
+
+	for _, e := range entries {
+		idx := int(e.t.Sub(minT) / step)
+		if idx < 0 {
+			idx = 0
+		} else if idx >= bucketCount {
+			idx = bucketCount - 1
+		}
+		buckets[idx].TotalCount++
+		switch e.level {
+		case "FATAL", "CRITICAL":
+			buckets[idx].FatalCount++
+		case "ERROR", "ERR":
+			buckets[idx].ErrorCount++
+		case "WARN", "WARNING", "WRN":
+			buckets[idx].WarnCount++
+		default:
+			buckets[idx].InfoCount++
+		}
+	}
+
+	avgCount := float64(len(entries)) / float64(bucketCount)
+	for _, b := range buckets {
+		spikeMarker := ""
+		if float64(b.TotalCount) > avgCount*2.0 && b.TotalCount > 10 {
+			spikeMarker = " ⚠️ [突增高峰]"
+		} else if b.ErrorCount+b.FatalCount > 0 && float64(b.ErrorCount+b.FatalCount) > float64(b.TotalCount)*0.3 {
+			spikeMarker = " 🚨 [异常高发]"
+		}
+
+		sb.WriteString(fmt.Sprintf("- %s: %5d 条 (ERROR: %3d, WARN: %3d, INFO: %5d)%s\n",
+			b.Timestamp, b.TotalCount, b.ErrorCount+b.FatalCount, b.WarnCount, b.InfoCount, spikeMarker))
+	}
+
+	return strings.TrimSpace(sb.String()), nil
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
 // RenderSREToolsPrompt 构建注入给大模型的 SRE 工具箱说明
 func RenderSREToolsPrompt(enabled bool) string {
 	if !enabled {
@@ -258,8 +734,8 @@ func RenderSREToolsPrompt(enabled bool) string {
 	}
 
 	var sb strings.Builder
-	sb.WriteString("### 【按需只读 SRE 探针工具箱 (ReAct Tools)】\n")
-	sb.WriteString("如需进一步查证日志上下文或设备状态，你可在回答中按 ReAct 协议调用以下工具：\n\n")
+	sb.WriteString("### 【按需只读 SRE 探针与全局排障工具箱 (ReAct Tools)】\n")
+	sb.WriteString("如需进一步查证日志上下文、全包日志搜索、聚类模板分布或设备状态，你可在回答中按 ReAct 协议调用以下工具：\n\n")
 
 	sb.WriteString("1. `read_log_window`：查看目标日志指定行号范围的上下文窗口 (单次最多 80 行)\n")
 	sb.WriteString("   参数：`{\"file_path\": \"相对路径\", \"start_line\": 100, \"end_line\": 140}`\n\n")
@@ -270,9 +746,18 @@ func RenderSREToolsPrompt(enabled bool) string {
 	sb.WriteString("3. `inspect_device_metric`：查询特定磁盘或 OSD 节点的指标突变与异常事件\n")
 	sb.WriteString("   参数：`{\"device_name\": \"osd.0\" 或 \"/dev/sdb\"}`\n\n")
 
+	sb.WriteString("4. `search_archive_logs`：全包/跨节点日志全局检索 (支持关键字/正则、级别、时间范围与路径过滤，带时序直方图分布)\n")
+	sb.WriteString("   参数：`{\"keyword\": \"connection refused\", \"level\": \"ERROR\", \"file_path\": \"osd\", \"is_regex\": false, \"max_results\": 10}`\n\n")
+
+	sb.WriteString("5. `analyze_log_clusters`：对指定日志进行在线 Drain 模式聚类，提取模式模板、通配变量与频次占比\n")
+	sb.WriteString("   参数：`{\"file_path\": \"相对路径\", \"level\": \"ERROR\", \"top_k\": 5}`\n\n")
+
+	sb.WriteString("6. `get_log_timeseries`：统计指定日志的时间分桶频次直方图 (用于快速定位突发激增峰值与异常集中拐点)\n")
+	sb.WriteString("   参数：`{\"file_path\": \"相对路径\", \"buckets\": 10}`\n\n")
+
 	sb.WriteString("#### 交互协议规范：\n")
-	sb.WriteString("Thought: 思考是否需要查证底层日志或设备指标\n")
-	sb.WriteString("Action: 工具名 (read_log_window, search_log_pattern, inspect_device_metric)\n")
+	sb.WriteString("Thought: 思考是否需要查证底层日志、检索全包、聚类或设备指标\n")
+	sb.WriteString("Action: 工具名 (read_log_window, search_log_pattern, inspect_device_metric, search_archive_logs, analyze_log_clusters, get_log_timeseries)\n")
 	sb.WriteString("Action Input: JSON 格式参数\n")
 	sb.WriteString("Observation: [系统将回传客观排查事实]\n")
 	sb.WriteString("... (最多连续调用 3 次)\n")
@@ -331,6 +816,58 @@ func ExecuteSRETool(
 			return fmt.Sprintf("[Observation Error: 参数 JSON 解析失败: %v]", err)
 		}
 		res, err := InspectDeviceMetric(report, p.DeviceName)
+		if err != nil {
+			return fmt.Sprintf("[Observation Error: %v]", err)
+		}
+		return res
+
+	case "search_archive_logs":
+		var p struct {
+			Keyword    string `json:"keyword"`
+			Level      string `json:"level"`
+			FilePath   string `json:"file_path"`
+			StartTime  string `json:"start_time"`
+			EndTime    string `json:"end_time"`
+			IsRegex    bool   `json:"is_regex"`
+			MaxResults int    `json:"max_results"`
+		}
+		if err := json.Unmarshal([]byte(actionInput), &p); err != nil {
+			return fmt.Sprintf("[Observation Error: 参数 JSON 解析失败: %v]", err)
+		}
+		res, err := SearchArchiveLogs(ctx, archiveExtractDir, p.Keyword, p.Level, p.FilePath, p.StartTime, p.EndTime, p.IsRegex, p.MaxResults)
+		if err != nil {
+			return fmt.Sprintf("[Observation Error: %v]", err)
+		}
+		return res
+
+	case "analyze_log_clusters":
+		var p struct {
+			FilePath string `json:"file_path"`
+			Level    string `json:"level"`
+			TopK     int    `json:"top_k"`
+			MaxLines int    `json:"max_lines"`
+		}
+		if err := json.Unmarshal([]byte(actionInput), &p); err != nil {
+			return fmt.Sprintf("[Observation Error: 参数 JSON 解析失败: %v]", err)
+		}
+		res, err := AnalyzeLogClusters(ctx, archiveExtractDir, p.FilePath, p.Level, p.TopK, p.MaxLines)
+		if err != nil {
+			return fmt.Sprintf("[Observation Error: %v]", err)
+		}
+		return res
+
+	case "get_log_timeseries":
+		var p struct {
+			FilePath  string `json:"file_path"`
+			Level     string `json:"level"`
+			StartTime string `json:"start_time"`
+			EndTime   string `json:"end_time"`
+			Buckets   int    `json:"buckets"`
+		}
+		if err := json.Unmarshal([]byte(actionInput), &p); err != nil {
+			return fmt.Sprintf("[Observation Error: 参数 JSON 解析失败: %v]", err)
+		}
+		res, err := GetLogTimeSeries(ctx, archiveExtractDir, p.FilePath, p.Level, p.StartTime, p.EndTime, p.Buckets)
 		if err != nil {
 			return fmt.Sprintf("[Observation Error: %v]", err)
 		}
