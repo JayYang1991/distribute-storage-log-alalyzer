@@ -66,6 +66,7 @@
       isLoadingNextPage: false,
     };
     this.openedTabs = [];
+    this.isArchiveSearchTabActive = (targetFilePath === "__search__");
     this.renderViewerTabs();
 
     this.viewerStream = {
@@ -131,7 +132,7 @@
 
       this.renderFileTree(archiveID, this.browserFiles);
 
-      if (targetFilePath === "__search__") {
+      if (targetFilePath === "__search__" || !fileToOpen) {
         this.switchToArchiveSearchTab();
         if (keyword) {
           const kwEl = document.getElementById("search-keyword");
@@ -2436,7 +2437,7 @@
     if (countBadge) countBadge.innerText = totalCount;
 
     if (!this.openedTabs || this.openedTabs.length === 0) {
-      container.innerHTML = '<div class="tab-list-empty">暂无打开的标签</div>';
+      container.innerHTML = '<div class="tab-list-empty" style="padding: 20px 14px; text-align: center; color: var(--text-dim); font-size: 12px;">暂无打开的文件标签<br><span style="font-size: 11px; opacity: 0.75; margin-top: 4px; display: inline-block;">🔍 全包检索与分析标签始终常驻</span></div>';
       return;
     }
 
@@ -2486,8 +2487,8 @@
 
   // 关闭除当前查看文件外的其他所有标签
   closeOtherTabs() {
-    if (!this.openedTabs || this.openedTabs.length <= 1) return;
-    if (!this.currentViewingFile) {
+    if (!this.openedTabs || this.openedTabs.length === 0) return;
+    if (this.isArchiveSearchTabActive || !this.currentViewingFile) {
       this.closeAllTabs();
       return;
     }
@@ -2508,14 +2509,11 @@
     const totalCount = document.getElementById("tab-dropdown-total-count");
     if (!tabsBar || !tabsScroll) return;
 
-    if (!this.openedTabs || this.openedTabs.length === 0) {
-      tabsBar.style.display = "none";
-      if (tabsActions) tabsActions.style.display = "none";
-      tabsScroll.innerHTML = "";
-      this.closeTabListDropdown();
-      return;
+    if (!this.openedTabs) {
+      this.openedTabs = [];
     }
 
+    // 核心优化：全包检索与分析作为常驻标签，标签栏始终保持展示
     tabsBar.style.display = "flex";
     if (tabsActions) {
       tabsActions.style.display = "flex";
@@ -2525,12 +2523,20 @@
     if (countBadge) countBadge.innerText = tabLen;
     if (totalCount) totalCount.innerText = tabLen;
 
+    // 自适应“✕ 全部”快捷按钮状态
+    const btnCloseAll = document.querySelector(".btn-tab-close-all");
+    if (btnCloseAll) {
+      btnCloseAll.disabled = tabLen === 0;
+      btnCloseAll.style.opacity = tabLen === 0 ? "0.35" : "1";
+      btnCloseAll.style.cursor = tabLen === 0 ? "default" : "pointer";
+    }
+
     const currentFile = this.currentViewingFile;
     const isSearchActive = this.isArchiveSearchTabActive === true;
 
-    // 前置注入固定常驻的「🔍 全包检索」专属标签项
+    // 前置注入固定常驻的「🔍 全包检索」专属标签项 (永远不可被关闭)
     let html = `
-      <div class="viewer-tab-item viewer-tab-search-item${isSearchActive ? ' active' : ''}" onclick="app.switchToArchiveSearchTab()" title="打开全包关键词与时序事件智能检索引擎">
+      <div class="viewer-tab-item viewer-tab-search-item${isSearchActive ? ' active' : ''}" onclick="app.switchToArchiveSearchTab()" title="打开全包关键词与时序事件智能检索引擎 (常驻)">
         <span class="viewer-tab-icon">🔍</span>
         <span class="viewer-tab-title">全包检索与分析</span>
       </div>
@@ -2584,6 +2590,8 @@
     const btnChart = document.getElementById("btn-view-file-chart");
     const dlBtn = document.getElementById("btn-download-current-file");
     const statusBadge = document.getElementById("viewer-scroll-status");
+    const shareFileBtn = document.getElementById("btn-share-current-file");
+    const singleFileAiBtn = document.getElementById("btn-single-file-ai");
 
     if (txtViewer) txtViewer.style.display = "none";
     if (csvWrapper) csvWrapper.style.display = "none";
@@ -2592,6 +2600,11 @@
     if (btnChart) btnChart.style.display = "none";
     if (dlBtn) dlBtn.style.display = "none";
     if (statusBadge) statusBadge.style.display = "none";
+    if (shareFileBtn) shareFileBtn.style.display = "none";
+    if (singleFileAiBtn) singleFileAiBtn.style.display = "none";
+
+    // 取消左侧文件树选中高亮，符合全包检索心智
+    document.querySelectorAll(".file-tree-file.active").forEach(el => el.classList.remove("active"));
 
     if (pathEl) pathEl.innerText = "🔍 全包关键词与时序事件智能检索";
     if (metaEl) metaEl.innerText = "跨文件毫秒级检索，包含时序直方图与 TraceID 链路下钻";
@@ -2634,7 +2647,7 @@
     if (!this.openedTabs || index < 0 || index >= this.openedTabs.length) return;
 
     const closedTab = this.openedTabs[index];
-    const isClosingActive = this.currentViewingFile && this.currentViewingFile.archiveID === closedTab.archiveID && this.currentViewingFile.relPath === closedTab.relPath;
+    const isClosingActive = !this.isArchiveSearchTabActive && this.currentViewingFile && this.currentViewingFile.archiveID === closedTab.archiveID && this.currentViewingFile.relPath === closedTab.relPath;
 
     // 从列表中剔除
     this.openedTabs.splice(index, 1);
@@ -2646,9 +2659,16 @@
         const nextTab = this.openedTabs[nextIndex];
         this.loadFileContent(nextTab.archiveID, nextTab.relPath, nextTab.size || 0);
       } else {
-        // 所有标签均已关闭，清空查看器
-        this.clearViewerContent();
+        // 核心优化：关闭最后一个打开的文件时，自动平滑回退激活常驻的「🔍 全包检索与分析」标签页
+        this.currentViewingFile = null;
+        this.switchToArchiveSearchTab();
+        return;
       }
+    } else if (this.openedTabs.length === 0 && !this.isArchiveSearchTabActive) {
+      // 若当前未激活任何文件且标签列表已空，自动回退到全包检索
+      this.currentViewingFile = null;
+      this.switchToArchiveSearchTab();
+      return;
     }
 
     this.renderViewerTabs();
@@ -2658,8 +2678,9 @@
   closeAllTabs() {
     this.openedTabs = [];
     this.closeTabListDropdown();
-    this.clearViewerContent();
-    this.renderViewerTabs();
+    // 核心优化：关闭全部文件标签后，自动聚焦至常驻的「🔍 全包检索与分析」标签页
+    this.currentViewingFile = null;
+    this.switchToArchiveSearchTab();
   },
 
   // 清空主查看器内容（所有标签关闭时调用）

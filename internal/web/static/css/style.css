@@ -3659,10 +3659,28 @@ th.sortable-th.sorted-desc .sort-indicator {
 }
 
 .viewer-tab-search-item {
-  border-right: 1px solid rgba(255, 255, 255, 0.12) !important;
-  font-weight: 600;
+  border-right: 1px solid rgba(255, 255, 255, 0.16) !important;
+  font-weight: 500;
   color: #38bdf8 !important;
   background: rgba(56, 189, 248, 0.08) !important;
+  flex-shrink: 0;
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  transition: all 0.15s ease;
+}
+
+.viewer-tab-search-item:hover {
+  background: rgba(56, 189, 248, 0.18) !important;
+  color: #7dd3fc !important;
+}
+
+.viewer-tab-search-item.active {
+  background: rgba(56, 189, 248, 0.22) !important;
+  color: #38bdf8 !important;
+  border-bottom: 2px solid var(--primary) !important;
+  font-weight: 600;
+  box-shadow: 0 -2px 8px rgba(56, 189, 248, 0.25);
 }
 
 .ai-preset-btn {
