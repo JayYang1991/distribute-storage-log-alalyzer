@@ -5695,15 +5695,35 @@
             const wholeCheck = document.getElementById("search-whole-word");
 
             const terms = Array.isArray(q.terms) ? q.terms : (q.keyword ? [q.keyword] : []);
-            if (kwInput) kwInput.value = terms.join(q.operator === "all" ? " " : " ");
+            const isRegexMode = (q.mode === "regex");
+            let kwVal = "";
+            if (isRegexMode && q.operator === "any") {
+              kwVal = terms.join("|");
+            } else if (q.operator === "any") {
+              kwVal = terms.join(" | ");
+            } else {
+              kwVal = terms.join(" ");
+            }
+            if (kwInput) kwInput.value = kwVal;
             if (fileInput) fileInput.value = (params.target_files && params.target_files[0]) || "";
             if (levelSelect) levelSelect.value = params.level || (q.level ? q.level : "ALL");
-            if (regexCheck) regexCheck.checked = (q.mode === "regex");
+            if (regexCheck) regexCheck.checked = isRegexMode;
             if (caseCheck) caseCheck.checked = !!q.case_sensitive;
             if (wholeCheck) wholeCheck.checked = false;
 
             if (typeof this.doSearch === "function") {
-              await this.doSearch(1, false);
+              const ok = await this.doSearch(1, false, {
+                archive_id: aid,
+                keyword: kwVal,
+                level: params.level || (q.level ? q.level : "ALL"),
+                file_path: (params.target_files && params.target_files[0]) || "",
+                is_regex: isRegexMode,
+                case_sensitive: !!q.case_sensitive,
+                whole_word: false,
+              });
+              if (ok === false) {
+                throw new Error("检索执行返回失败状态");
+              }
             }
             if (action.action_id) {
               this.copilotWorkbenchState.actionExecutionStates.set(action.action_id, "completed");
@@ -5721,12 +5741,13 @@
         this.switchTab("diff");
         const selA = document.getElementById("diff-archive-a");
         const selB = document.getElementById("diff-archive-b");
-        if (selA && aid) {
-          selA.value = aid;
+        // 标准规范：A 为基准对比包 (Baseline)，B 为待测/故障包 (Target)
+        if (selA && params.baseline_archive_id) {
+          selA.value = params.baseline_archive_id;
           this.updateDiffArchivePreview('a');
         }
-        if (selB && params.baseline_archive_id) {
-          selB.value = params.baseline_archive_id;
+        if (selB && aid) {
+          selB.value = aid;
           this.updateDiffArchivePreview('b');
         }
         break;

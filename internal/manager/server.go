@@ -339,6 +339,9 @@ func (s *Server) Start(ctx context.Context) error {
 
 	go func() {
 		<-ctx.Done()
+		if s.serverCancel != nil {
+			s.serverCancel()
+		}
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		_ = s.server.Shutdown(shutdownCtx)
@@ -424,5 +427,20 @@ type serverDiffAdapter struct {
 }
 
 func (a *serverDiffAdapter) CompareArchiveScopes(ctx context.Context, archiveIDA, archiveIDB string) (*model.DiffReport, error) {
-	return a.srv.CompareArchiveScopesWithOptions(archiveIDA, "", archiveIDB, "", nil)
+	type diffResult struct {
+		rep *model.DiffReport
+		err error
+	}
+	ch := make(chan diffResult, 1)
+	go func() {
+		rep, err := a.srv.CompareArchiveScopesWithOptions(archiveIDA, "", archiveIDB, "", nil)
+		ch <- diffResult{rep: rep, err: err}
+	}()
+
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-ch:
+		return res.rep, res.err
+	}
 }

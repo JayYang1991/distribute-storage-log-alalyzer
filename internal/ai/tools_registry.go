@@ -20,12 +20,13 @@ type DiffService interface {
 
 // ToolEnvironment 工具执行环境上下文
 type ToolEnvironment struct {
-	ArchiveID   string
-	ExtractDir  string
-	Report      *model.DiagnosisReport
-	Store       *store.Store
-	CurrentUser *model.User
-	DiffService DiffService
+	ArchiveID        string
+	ExtractDir       string
+	Report           *model.DiagnosisReport
+	Store            *store.Store
+	CurrentUser      *model.User
+	DiffService      DiffService
+	CanAccessArchive func(user *model.User, archiveID string) bool
 }
 
 // ToolHandler 标准工具执行处理函数
@@ -272,26 +273,33 @@ func (tr *ToolRegistry) registerDefaultTools() {
 			if err := json.Unmarshal([]byte(actionInput), &p); err != nil {
 				return nil, fmt.Errorf("参数解析失败: %w", err)
 			}
-			rawObs, err := ReadLogWindow(env.ExtractDir, p.FilePath, p.StartLine, p.EndLine)
+			rawObs, actualStart, actualEnd, rawLines, err := ReadLogWindowWithDetails(env.ExtractDir, p.FilePath, p.StartLine, p.EndLine)
 			if err != nil {
 				return nil, err
 			}
-			evidences := []model.CopilotEvidenceItem{
-				{
-					EvidenceID: fmt.Sprintf("ev_win_%d", time.Now().UnixNano()),
-					FilePath:   p.FilePath,
-					LineStart:  int64(p.StartLine),
-					LineEnd:    int64(p.EndLine),
-					RawText:    strings.Split(rawObs, "\n"),
-					Confidence: "verified_fact",
-				},
+			var evidences []model.CopilotEvidenceItem
+			if len(rawLines) > 0 && actualStart > 0 {
+				evidences = []model.CopilotEvidenceItem{
+					{
+						EvidenceID: fmt.Sprintf("ev_win_%d", time.Now().UnixNano()),
+						FilePath:   p.FilePath,
+						LineStart:  actualStart,
+						LineEnd:    actualEnd,
+						RawText:    rawLines,
+						Confidence: "verified_fact",
+					},
+				}
+			}
+			scannedLines := 0
+			if actualEnd >= actualStart && actualStart > 0 {
+				scannedLines = int(actualEnd - actualStart + 1)
 			}
 			return &model.ToolResult{
 				Status:   "success",
 				RawText:  rawObs,
 				Evidence: evidences,
 				Meta: model.ToolExecutionMeta{
-					ScannedLines: p.EndLine - p.StartLine + 1,
+					ScannedLines: scannedLines,
 				},
 			}, nil
 		},
@@ -475,14 +483,31 @@ func (tr *ToolRegistry) registerDefaultTools() {
 				}, nil
 			}
 
+			if env.CanAccessArchive != nil && !env.CanAccessArchive(env.CurrentUser, baselineID) {
+				return &model.ToolResult{
+					Status:    "failed",
+					ErrorCode: "permission_denied",
+					RawText:   fmt.Sprintf("[Observation Error: 缺少对基准归档 [%s] 的访问权限]", baselineID),
+				}, nil
+			}
+
 			if env.Store != nil {
 				baseArc, err := env.Store.GetArchive(baselineID)
 				if err != nil || baseArc == nil {
 					return &model.ToolResult{
 						Status:    "failed",
 						ErrorCode: "archive_not_found",
-						RawText:   fmt.Sprintf("[Observation Error: 基准归档不存在或无权访问: %s]", baselineID),
+						RawText:   fmt.Sprintf("[Observation Error: 基准归档不存在: %s]", baselineID),
 					}, nil
+				}
+				if env.CurrentUser != nil && env.CurrentUser.Role != "admin" {
+					if baseArc.Username != "" && baseArc.Username != env.CurrentUser.Username && (baseArc.UserID == "" || baseArc.UserID != env.CurrentUser.ID) {
+						return &model.ToolResult{
+							Status:    "failed",
+							ErrorCode: "permission_denied",
+							RawText:   fmt.Sprintf("[Observation Error: 无权跨租户访问私有基准归档: %s]", baselineID),
+						}, nil
+					}
 				}
 				currArc, err := env.Store.GetArchive(env.ArchiveID)
 				if err != nil || currArc == nil {
@@ -502,7 +527,8 @@ func (tr *ToolRegistry) registerDefaultTools() {
 				}, nil
 			}
 
-			diffRep, err := env.DiffService.CompareArchiveScopes(ctx, env.ArchiveID, baselineID)
+			// 差分方向约定：第一个参数为 Baseline 基准包，第二个参数为 Target/Fault 待测故障包
+			diffRep, err := env.DiffService.CompareArchiveScopes(ctx, baselineID, env.ArchiveID)
 			if err != nil {
 				return &model.ToolResult{
 					Status:    "failed",
@@ -512,7 +538,7 @@ func (tr *ToolRegistry) registerDefaultTools() {
 			}
 
 			var sb strings.Builder
-			sb.WriteString(fmt.Sprintf("[Observation: 归档差分分析完成 (当前归档: %s vs 基准归档: %s)]\n", env.ArchiveID, baselineID))
+			sb.WriteString(fmt.Sprintf("[Observation: 归档差分分析完成 (基准归档: %s vs 目标/故障归档: %s)]\n", baselineID, env.ArchiveID))
 			addedCount := len(diffRep.AddedFiles)
 			removedCount := len(diffRep.RemovedFiles)
 			newTplCount := len(diffRep.NewTemplates)
@@ -591,24 +617,37 @@ func (tr *ToolRegistry) registerDefaultTools() {
 		RequiredPermission: model.PermArchiveView,
 		Timeout:            2 * time.Second,
 		Handler: func(ctx context.Context, env *ToolEnvironment, actionInput string) (*model.ToolResult, error) {
-			ca := NewContextAssembler(AssemblerOptions{})
+			var workflows []model.AIWorkflowDefinition
+			if env.Store != nil {
+				workflows, _ = env.Store.GetAIWorkflows()
+			}
+			if len(workflows) == 0 {
+				workflows = GetDefaultWorkflows()
+			}
+			ca := NewContextAssembler(AssemblerOptions{
+				Workflows: workflows,
+			})
 			events := []model.DiagnosisEvent{}
 			if env.Report != nil {
 				events = env.Report.Events
 			}
 			wf, stage := ca.ProjectWorkflowStage(events)
-			wfName := "Generic_Storage_IO"
-			if wf != nil {
-				wfName = wf.Name
-			}
-			if stage == "" {
-				stage = "UNKNOWN"
+			if wf == nil || stage == "" {
+				return &model.ToolResult{
+					Status:  "success",
+					RawText: fmt.Sprintf("[Observation: 未匹配到已知业务流程断裂阶段 (基于 %d 个特征事件分析)]", len(events)),
+					Data: map[string]any{
+						"workflow":     "UNKNOWN",
+						"broken_stage": "UNKNOWN",
+					},
+				}, nil
 			}
 			return &model.ToolResult{
 				Status:  "success",
-				RawText: fmt.Sprintf("[Observation: 关联业务流程: %s, 识别断裂阶段: %s (基于 %d 个特征事件投影)]", wfName, stage, len(events)),
+				RawText: fmt.Sprintf("[Observation: 关联业务流程: %s (%s), 识别断裂阶段: %s (基于 %d 个特征事件投影)]", wf.Name, wf.ID, stage, len(events)),
 				Data: map[string]any{
-					"workflow":     wfName,
+					"workflow":     wf.Name,
+					"workflow_id":  wf.ID,
 					"broken_stage": stage,
 				},
 			}, nil

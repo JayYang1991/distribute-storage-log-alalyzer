@@ -55,6 +55,15 @@ func ValidateSafePath(archiveExtractDir, userPath string) (string, error) {
 
 // ReadLogWindow 读取指定日志文件的局部窗口 (最多读取 80 行，防止撑爆上下文)
 func ReadLogWindow(archiveExtractDir, relPath string, startLine, endLine int) (string, error) {
+	obs, _, _, _, err := ReadLogWindowWithDetails(archiveExtractDir, relPath, startLine, endLine)
+	return obs, err
+}
+
+// ReadLogWindowWithDetails 读取指定日志文件的局部窗口并返回真实扫描行号与纯净日志内容
+func ReadLogWindowWithDetails(
+	archiveExtractDir, relPath string,
+	startLine, endLine int,
+) (displayObs string, actualStart, actualEnd int64, rawLines []string, err error) {
 	if startLine <= 0 {
 		startLine = 1
 	}
@@ -68,12 +77,12 @@ func ReadLogWindow(archiveExtractDir, relPath string, startLine, endLine int) (s
 
 	realPath, err := ValidateSafePath(archiveExtractDir, relPath)
 	if err != nil {
-		return "", err
+		return "", 0, 0, nil, err
 	}
 
 	f, err := os.Open(realPath)
 	if err != nil {
-		return "", fmt.Errorf("无法打开日志文件: %w", err)
+		return "", 0, 0, nil, fmt.Errorf("无法打开日志文件: %w", err)
 	}
 	defer f.Close()
 
@@ -93,22 +102,29 @@ func ReadLogWindow(archiveExtractDir, relPath string, startLine, endLine int) (s
 		}
 
 		line := scanner.Text()
-		if len([]rune(line)) > 200 {
-			line = string([]rune(line)[:200]) + "..."
+		if actualStart == 0 {
+			actualStart = int64(currentLine)
 		}
-		sb.WriteString(fmt.Sprintf("L%d: %s\n", currentLine, line))
+		actualEnd = int64(currentLine)
+		rawLines = append(rawLines, line)
+
+		clipped := line
+		if len([]rune(clipped)) > 200 {
+			clipped = string([]rune(clipped)[:200]) + "..."
+		}
+		sb.WriteString(fmt.Sprintf("L%d: %s\n", currentLine, clipped))
 		captured++
 	}
 
 	if err := scanner.Err(); err != nil {
-		return "", fmt.Errorf("读取日志流发生错误: %w", err)
+		return "", 0, 0, nil, fmt.Errorf("读取日志流发生错误: %w", err)
 	}
 
 	if captured == 0 {
-		return fmt.Sprintf("=== 文件: %s (未检索到指定行号 L%d-L%d 范围内的日志) ===", filepath.Base(relPath), startLine, endLine), nil
+		return fmt.Sprintf("=== 文件: %s (未检索到指定行号 L%d-L%d 范围内的日志) ===", filepath.Base(relPath), startLine, endLine), 0, 0, nil, nil
 	}
 
-	return strings.TrimSpace(sb.String()), nil
+	return strings.TrimSpace(sb.String()), actualStart, actualEnd, rawLines, nil
 }
 
 // SearchLogPattern 在日志文件中检索指定关键字或正则表达式

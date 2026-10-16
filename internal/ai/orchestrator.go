@@ -470,17 +470,50 @@ func (co *CopilotOrchestrator) executeRunPipeline(
 	if co.store != nil && run.Username != "" {
 		currentUser, _ = co.store.GetUserByUsername(run.Username)
 	}
-	if currentUser == nil && run.Username != "" {
-		currentUser = &model.User{Username: run.Username, Role: "admin"}
+	if currentUser == nil {
+		run.TransitionToFinal(model.RunStatusFailed)
+		if run != nil {
+			run.Broadcast(model.CopilotSSEEvent{
+				Event: "run_status_changed",
+				Data: map[string]interface{}{
+					"run_id":        run.RunID,
+					"error_code":    "user_identity_invalid",
+					"error_message": "无法验证当前用户身份上下文，执行已被安全拦截",
+					"recoverable":   false,
+				},
+			})
+		}
+		return
+	}
+
+	canAccessArchive := func(u *model.User, targetArchiveID string) bool {
+		if u == nil {
+			return false
+		}
+		if u.Role == "admin" {
+			return true
+		}
+		if co.store == nil {
+			return false
+		}
+		targetArc, err := co.store.GetArchive(targetArchiveID)
+		if err != nil || targetArc == nil {
+			return false
+		}
+		if targetArc.Username != "" && targetArc.Username != u.Username && (targetArc.UserID == "" || targetArc.UserID != u.ID) {
+			return false
+		}
+		return true
 	}
 
 	env := &ToolEnvironment{
-		ArchiveID:   archive.ID,
-		ExtractDir:  archive.ExtractPath,
-		Store:       co.store,
-		CurrentUser: currentUser,
-		Report:      report,
-		DiffService: co.GetDiffService(),
+		ArchiveID:        archive.ID,
+		ExtractDir:       archive.ExtractPath,
+		Store:            co.store,
+		CurrentUser:      currentUser,
+		Report:           report,
+		DiffService:      co.GetDiffService(),
+		CanAccessArchive: canAccessArchive,
 	}
 
 	maxExploreTurns := 3

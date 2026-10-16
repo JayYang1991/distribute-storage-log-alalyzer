@@ -35,21 +35,42 @@
   },
   _searchScrollTicking: false,
 
-  async doSearch(page = 1, append = false) {
+  async doSearch(page = 1, append = false, overrides = null) {
     const sel = document.getElementById("search-archive-select");
-    const archiveID = (this.currentViewingArchiveID) || (sel ? sel.value : "");
+    const archiveID = (overrides && overrides.archive_id) || (this.currentViewingArchiveID) || (sel ? sel.value : "");
     if (!archiveID) {
-      alert("请先选择目标日志包");
-      return;
+      if (typeof this.toastError === "function") {
+        this.toastError("请先选择目标日志包");
+      } else {
+        alert("请先选择目标日志包");
+      }
+      return false;
     }
 
-    const keyword = document.getElementById("search-keyword").value.trim();
-    const level = document.getElementById("search-level").value;
-    const filePath = document.getElementById("search-filepath").value.trim();
-    const isRegex = document.getElementById("search-is-regex").checked;
-    const caseSensitive = document.getElementById("search-case-sensitive").checked;
-    const wholeWord = !!document.getElementById("search-whole-word")?.checked;
-    const contextLines = parseInt(document.getElementById("search-context-lines").value, 10);
+    const kwElem = document.getElementById("search-keyword");
+    const levelElem = document.getElementById("search-level");
+    const fileElem = document.getElementById("search-filepath");
+    const regexElem = document.getElementById("search-is-regex");
+    const caseElem = document.getElementById("search-case-sensitive");
+    const wholeElem = document.getElementById("search-whole-word");
+    const ctxElem = document.getElementById("search-context-lines");
+
+    if (overrides) {
+      if (overrides.keyword !== undefined && kwElem) kwElem.value = overrides.keyword;
+      if (overrides.level !== undefined && levelElem) levelElem.value = overrides.level;
+      if (overrides.file_path !== undefined && fileElem) fileElem.value = overrides.file_path;
+      if (overrides.is_regex !== undefined && regexElem) regexElem.checked = overrides.is_regex;
+      if (overrides.case_sensitive !== undefined && caseElem) caseElem.checked = overrides.case_sensitive;
+      if (overrides.whole_word !== undefined && wholeElem) wholeElem.checked = overrides.whole_word;
+    }
+
+    const keyword = (overrides && overrides.keyword !== undefined) ? overrides.keyword : (kwElem ? kwElem.value.trim() : "");
+    const level = (overrides && overrides.level !== undefined) ? overrides.level : (levelElem ? levelElem.value : "ALL");
+    const filePath = (overrides && overrides.file_path !== undefined) ? overrides.file_path : (fileElem ? fileElem.value.trim() : "");
+    const isRegex = (overrides && overrides.is_regex !== undefined) ? overrides.is_regex : (regexElem ? regexElem.checked : false);
+    const caseSensitive = (overrides && overrides.case_sensitive !== undefined) ? overrides.case_sensitive : (caseElem ? caseElem.checked : false);
+    const wholeWord = (overrides && overrides.whole_word !== undefined) ? overrides.whole_word : (!!wholeElem?.checked);
+    const contextLines = (overrides && overrides.context_lines !== undefined) ? overrides.context_lines : (ctxElem ? parseInt(ctxElem.value, 10) : 2);
 
     const btn = document.getElementById("btn-exec-search");
     const resCard = document.getElementById("search-results-card");
@@ -140,12 +161,14 @@
 
       this.updateSearchSentinel();
       this.renderSearchPagination(this.searchState.totalHits, page, 50);
+      return true;
     } catch (e) {
       this.toastError("检索失败: " + e.message);
       if (sentinel) {
         sentinel.style.display = "block";
         sentinel.innerHTML = `<span style="color: var(--danger);">加载失败: ${this.escape(e.message)}</span>`;
       }
+      return false;
     } finally {
       this.searchState.isLoadingMore = false;
       if (btn && !append) {

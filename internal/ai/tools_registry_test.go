@@ -200,3 +200,151 @@ func dummyLog_create(p string) string {
 	_ = os.MkdirAll(filepath.Dir(p), 0755)
 	return p
 }
+
+type mockDiffService struct {
+	calledA string
+	calledB string
+}
+
+func (m *mockDiffService) CompareArchiveScopes(ctx context.Context, archiveIDA, archiveIDB string) (*model.DiffReport, error) {
+	m.calledA = archiveIDA
+	m.calledB = archiveIDB
+	return &model.DiffReport{
+		AddedFiles:   []string{"new_err.log"},
+		RemovedFiles: []string{},
+		NewTemplates: []model.LogTemplate{},
+	}, nil
+}
+
+// TestToolRegistry_DiffDirectionAndCrossTenantAuth 验证基准在前待测在后，以及跨租户鉴权拒绝
+func TestToolRegistry_DiffDirectionAndCrossTenantAuth(t *testing.T) {
+	reg := NewDefaultToolRegistry()
+	ctx := context.Background()
+
+	mockDiff := &mockDiffService{}
+	baselineID := "arc_healthy_baseline"
+	currentFaultID := "arc_fault_target"
+
+	// 1. 验证差分传参方向正确：A 为 Baseline，B 为 Target
+	env := &ToolEnvironment{
+		ArchiveID: currentFaultID,
+		CurrentUser: &model.User{
+			Role:        "user",
+			Permissions: []string{model.PermDiffView, model.PermArchiveView},
+		},
+		DiffService: mockDiff,
+		CanAccessArchive: func(user *model.User, arcID string) bool {
+			return true // 允许访问
+		},
+	}
+
+	res := reg.Execute(ctx, env, "execute_archive_diff", `{"baseline_archive_id":"arc_healthy_baseline"}`)
+	if res.Status != "success" {
+		t.Fatalf("预期差分执行成功，实际: status=%s, err=%s", res.Status, res.RawText)
+	}
+	if mockDiff.calledA != baselineID || mockDiff.calledB != currentFaultID {
+		t.Fatalf("差分参数方向错误! 预期 A=%s, B=%s，实际 A=%s, B=%s", baselineID, currentFaultID, mockDiff.calledA, mockDiff.calledB)
+	}
+
+	// 2. 验证跨租户未授权时拒绝访问
+	deniedEnv := &ToolEnvironment{
+		ArchiveID: currentFaultID,
+		CurrentUser: &model.User{
+			Username:    "alice",
+			Role:        "user",
+			Permissions: []string{model.PermDiffView, model.PermArchiveView},
+		},
+		DiffService: mockDiff,
+		CanAccessArchive: func(user *model.User, arcID string) bool {
+			if arcID == baselineID {
+				return false // alice 无权访问他人的私有基准包
+			}
+			return true
+		},
+	}
+
+	resDenied := reg.Execute(ctx, deniedEnv, "execute_archive_diff", `{"baseline_archive_id":"arc_healthy_baseline"}`)
+	if resDenied.Status != "failed" || resDenied.ErrorCode != "permission_denied" {
+		t.Fatalf("预期跨租户无权访问基准包返回 failed/permission_denied，实际得到: status=%s, errCode=%s", resDenied.Status, resDenied.ErrorCode)
+	}
+}
+
+// TestToolRegistry_ReadLogWindowWithDetails_LineNumbersAndEmptyLines 验证窗口探查真实物理行号与空行保护
+func TestToolRegistry_ReadLogWindowWithDetails_LineNumbersAndEmptyLines(t *testing.T) {
+	reg := NewDefaultToolRegistry()
+	ctx := context.Background()
+	tempDir, err := os.MkdirTemp("", "win_test_*")
+	if err != nil {
+		t.Fatalf("创建临时目录失败: %v", err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	// 创建带空行的日志文件 (总共 5 行)
+	logFile := filepath.Join(tempDir, "app.log")
+	content := "line 1\n\nline 3\nline 4\nline 5\n"
+	_ = os.WriteFile(logFile, []byte(content), 0644)
+
+	env := &ToolEnvironment{
+		ExtractDir: tempDir,
+		CurrentUser: &model.User{
+			Role: "admin",
+		},
+	}
+
+	// 请求 0 到 1000 行，真实物理扫描行号应为 1 到 5
+	res := reg.Execute(ctx, env, "read_log_window", `{"file_path": "app.log", "start_line": 0, "end_line": 1000}`)
+	if res.Status != "success" {
+		t.Fatalf("预期 read_log_window 成功，实际: %s", res.RawText)
+	}
+	if len(res.Evidence) != 1 {
+		t.Fatalf("预期生成 1 条证据，实际: %d", len(res.Evidence))
+	}
+	ev := res.Evidence[0]
+	if ev.LineStart != 1 || ev.LineEnd != 5 {
+		t.Fatalf("预期实际扫描行号为 1-5，避免虚标 0-1000，实际: %d-%d", ev.LineStart, ev.LineEnd)
+	}
+	// 验证 RawText 是纯净日志行，而不是包含标题外壳
+	if strings.Contains(strings.Join(ev.RawText, "\n"), "=== 日志窗口上下文") {
+		t.Fatalf("证据条目 RawText 混入了标题外壳")
+	}
+
+	// 测试空文件，不产生虚假证据卡片
+	emptyFile := filepath.Join(tempDir, "empty.log")
+	_ = os.WriteFile(emptyFile, []byte(""), 0644)
+	resEmpty := reg.Execute(ctx, env, "read_log_window", `{"file_path": "empty.log", "start_line": 1, "end_line": 10}`)
+	if resEmpty.Status != "success" {
+		t.Fatalf("空文件读取预期 success，实际: %s", resEmpty.RawText)
+	}
+	if len(resEmpty.Evidence) != 0 {
+		t.Fatalf("空文件不应返回虚假的 verified_fact 证据卡片，实际返回了: %d 条", len(resEmpty.Evidence))
+	}
+}
+
+// TestToolRegistry_AnalyzeBusinessWorkflow_RealAndUnknown 验证业务流程分析注入真实流程且未匹配时报 UNKNOWN
+func TestToolRegistry_AnalyzeBusinessWorkflow_RealAndUnknown(t *testing.T) {
+	reg := NewDefaultToolRegistry()
+	ctx := context.Background()
+
+	// 1. 无事件或未匹配事件，返回 UNKNOWN，不伪造 Generic_Storage_IO
+	envUnmatched := &ToolEnvironment{
+		Report: &model.DiagnosisReport{
+			Events: []model.DiagnosisEvent{
+				{
+					RuleName:       "random_noise",
+					MatchedContent: "hello world completely unrelated",
+				},
+			},
+		},
+		CurrentUser: &model.User{
+			Role: "admin",
+		},
+	}
+
+	res := reg.Execute(ctx, envUnmatched, "analyze_business_workflow", `{}`)
+	if res.Status != "success" {
+		t.Fatalf("预期成功，实际: %s", res.RawText)
+	}
+	if res.Data["workflow"] != "UNKNOWN" || res.Data["broken_stage"] != "UNKNOWN" {
+		t.Fatalf("未匹配到阶段时严禁伪造 Generic 流程，预期 UNKNOWN，实际: %+v", res.Data)
+	}
+}

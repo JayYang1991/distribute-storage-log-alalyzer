@@ -2,6 +2,7 @@ package manager
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -385,5 +386,41 @@ func TestCopilot_RestartRecoveryInterrupted(t *testing.T) {
 	// 尝试对已处于终态的任务再次标记 completed -> 必须返回 false (状态机不可逆)
 	if mockRun.TransitionToFinal(model.RunStatusCompleted) {
 		t.Fatalf("已处于终态的任务不应被覆盖为 completed")
+	}
+}
+
+// TestCopilot_InvalidUserRunFailsImmediately 验证当用户身份在系统中查不到时，Run 立即置为 failed，坚决不提权为 admin
+func TestCopilot_InvalidUserRunFailsImmediately(t *testing.T) {
+	srv, _, _, _, cleanup := setupTestLifecycleServer(t)
+	defer cleanup()
+
+	orch := srv.aiSvc.GetOrchestrator()
+
+	// 模拟一个系统中不存在的用户 "ghost_user" 发起的 Run
+	run, _, err := orch.CreateAndStartRunWithOptions(
+		context.Background(),
+		"ghost_user", // 不存在的用户
+		model.CopilotRunRequest{
+			ArchiveID: "arc_alice_log",
+			Message:   "测试恶意探查",
+		},
+		"idem_ghost_01",
+	)
+	if err != nil {
+		t.Fatalf("CreateAndStartRunWithOptions 创建失败: %v", err)
+	}
+
+	// 等待后台异步协程执行安全校验
+	var finalStatus model.CopilotRunStatus
+	for i := 0; i < 30; i++ {
+		time.Sleep(30 * time.Millisecond)
+		finalStatus = run.GetStatus()
+		if finalStatus == model.RunStatusFailed {
+			break
+		}
+	}
+
+	if finalStatus != model.RunStatusFailed {
+		t.Fatalf("预期不存在的用户执行 Run 被安全拦截并标记为 failed，实际状态: %s", finalStatus)
 	}
 }
