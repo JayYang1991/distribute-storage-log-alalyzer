@@ -1053,23 +1053,62 @@ tr:hover td {
   min-height: 0;
 }
 
-/* 笔记本与紧凑屏下的 Tab 模式过滤规则 */
+/* ========================================================
+   笔记本与桌面屏下的 Tab 模式过滤规则 (严格隔离，彻底杜绝残影)
+   ======================================================== */
+
+/* 1. 报告模式 (🎯 AI 专家推演报告) */
 .single-ai-main-grid.mode-report #single-ai-col-report {
   display: flex !important;
 }
 .single-ai-main-grid.mode-report #single-ai-events-card {
   display: none !important;
 }
+@media (max-width: 1199px) {
+  .single-ai-main-grid.mode-report #single-ai-col-copilot {
+    display: none !important;
+  }
+}
+@media (min-width: 1200px) and (max-width: 1799px) {
+  .single-ai-main-grid.mode-report {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1.15fr) minmax(360px, 0.85fr) !important;
+    gap: 14px !important;
+  }
+  .single-ai-main-grid.mode-report #single-ai-col-copilot {
+    display: flex !important;
+  }
+}
 
+/* 2. 核心聚类模式 (🚨 提炼核心聚类 - 100% 独占满宽，零残影！) */
+.single-ai-main-grid.mode-events {
+  display: flex !important;
+  flex-direction: column !important;
+}
 .single-ai-main-grid.mode-events #single-ai-col-report {
+  display: none !important;
+}
+.single-ai-main-grid.mode-events #single-ai-col-copilot {
   display: none !important;
 }
 .single-ai-main-grid.mode-events #single-ai-events-card {
   display: flex !important;
+  flex-direction: column !important;
   width: 100% !important;
-  grid-column: 1 / -1;
+  flex: 1 !important;
+  min-height: 380px !important;
+}
+.single-ai-main-grid.mode-events #single-ai-events-list {
+  flex: 1 !important;
+  height: auto !important;
+  max-height: 640px !important;
 }
 
+/* 3. Copilot 追问模式 (💬 Copilot 对话追问 - 100% 独占满高) */
+.single-ai-main-grid.mode-copilot {
+  display: flex !important;
+  flex-direction: column !important;
+}
 .single-ai-main-grid.mode-copilot #single-ai-col-report {
   display: none !important;
 }
@@ -1079,33 +1118,28 @@ tr:hover td {
 .single-ai-main-grid.mode-copilot #single-ai-col-copilot {
   display: flex !important;
   width: 100% !important;
+  flex: 1 !important;
+  height: 100% !important;
 }
 
+/* 4. 全景并列/堆叠模式 (⊞ 全景并列/堆叠视图 - 规范垂直弹性流，消除网格空洞) */
+.single-ai-main-grid.mode-all {
+  display: flex !important;
+  flex-direction: column !important;
+  gap: 14px !important;
+}
 .single-ai-main-grid.mode-all #single-ai-col-report {
   display: flex !important;
+  width: 100% !important;
 }
 .single-ai-main-grid.mode-all #single-ai-events-card {
   display: flex !important;
-  grid-column: 1 / -1;
+  flex-direction: column !important;
+  width: 100% !important;
 }
 .single-ai-main-grid.mode-all #single-ai-col-copilot {
   display: flex !important;
-}
-
-@media (min-width: 1200px) {
-  .single-ai-main-grid {
-    display: grid;
-    grid-template-columns: minmax(0, 1.15fr) minmax(360px, 0.85fr);
-    gap: 14px;
-    align-items: start;
-  }
-  /* 在宽屏下即使是 report 模式，右栏 Copilot 也常驻并列展示 */
-  .single-ai-main-grid.mode-report #single-ai-col-copilot {
-    display: flex !important;
-  }
-  .single-ai-main-grid.mode-events #single-ai-col-copilot {
-    display: flex !important;
-  }
+  width: 100% !important;
 }
 
 /* 28寸 (2K/4K ≥ 1800px) 超宽大屏：三栏全景视窗 (3-Column Panoramic View) */
@@ -1228,7 +1262,17 @@ tr:hover td {
   box-shadow: 0 -3px 10px rgba(0, 0, 0, 0.2);
 }
 
-/* 核心聚类卡片容器 */
+/* 核心聚类卡片容器规范 (全局垂直主轴与实体暗色背景，杜绝任何透光与横向挤压残影) */
+.single-ai-events-col {
+  display: flex;
+  flex-direction: column !important;
+  background: var(--bg-secondary) !important;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  min-height: 0;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
+}
+
 .single-ai-events-card-bottom {
   margin-top: 4px;
 }
@@ -1236,7 +1280,31 @@ tr:hover td {
 /* ========================================================
    自适应高密模式 (Auto High-Density Sensing: <= 768px 高度)
    ======================================================== */
-.density-compact .single-ai-modal-header,
+.density-compact .single-ai-modal-header {
+  padding: 6px 14px !important;
+}
+.density-compact .single-ai-modal-footer {
+  padding: 6px 14px !important;
+}
+.density-compact .single-ai-toolbar {
+  padding: 4px 8px !important;
+  gap: 6px 10px !important;
+}
+.density-compact .single-ai-kpi-grid {
+  padding: 4px 8px !important;
+  gap: 4px !important;
+}
+.density-compact .single-ai-kpi-val {
+  font-size: 14px !important;
+}
+.density-compact .single-ai-report-box {
+  max-height: 380px !important;
+  padding: 10px 12px !important;
+}
+.density-compact .single-ai-chat-messages-scroll {
+  max-height: 280px !important;
+}
+
 @media (max-height: 800px) {
   .single-ai-modal-header {
     padding: 6px 14px !important;

@@ -4308,17 +4308,17 @@
 
         <!-- 多端自适应分段控制器 (大屏全景展示 / 笔记本分段标签) -->
         <div class="single-ai-tab-header" id="single-ai-view-tabs">
-          <button type="button" id="tab-btn-single-ai-report" class="single-ai-tab-btn active" onclick="app.switchSingleAITab('report')">
+          <button type="button" id="tab-btn-single-ai-report" class="single-ai-tab-btn active" data-tab-mode="report" onclick="app.switchSingleAITab('report')">
             <span>🎯 AI 专家推演报告</span>
           </button>
-          <button type="button" id="tab-btn-single-ai-events" class="single-ai-tab-btn" onclick="app.switchSingleAITab('events')">
+          <button type="button" id="tab-btn-single-ai-events" class="single-ai-tab-btn" data-tab-mode="events" onclick="app.switchSingleAITab('events')">
             <span>🚨 提炼核心聚类</span>
             <span id="single-ai-tab-cluster-count" class="single-ai-tab-badge">0</span>
           </button>
-          <button type="button" id="tab-btn-single-ai-copilot" class="single-ai-tab-btn single-ai-tab-btn-copilot" onclick="app.switchSingleAITab('copilot')">
+          <button type="button" id="tab-btn-single-ai-copilot" class="single-ai-tab-btn single-ai-tab-btn-copilot" data-tab-mode="copilot" onclick="app.switchSingleAITab('copilot')">
             <span>💬 Copilot 对话追问</span>
           </button>
-          <button type="button" id="tab-btn-single-ai-all" class="single-ai-tab-btn" onclick="app.switchSingleAITab('all')">
+          <button type="button" id="tab-btn-single-ai-all" class="single-ai-tab-btn" data-tab-mode="all" onclick="app.switchSingleAITab('all')">
             <span>⊞ 全景并列/堆叠视图</span>
           </button>
         </div>
@@ -4375,7 +4375,7 @@
           </div>
 
           <!-- 中栏 (28寸超大屏) / 自适应聚类物理证据核验工作台 -->
-          <div id="single-ai-events-card" class="single-ai-events-col single-ai-events-card-bottom" style="display: none; border: 1px solid var(--border-color); border-radius: var(--radius-sm); background: rgba(255, 255, 255, 0.02); overflow: hidden;">
+          <div id="single-ai-events-card" class="single-ai-events-col single-ai-events-card-bottom" style="display: none; overflow: hidden;">
             <div style="display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; background: rgba(255, 255, 255, 0.04); border-bottom: 1px solid var(--border-color); cursor: pointer;" onclick="app.toggleSingleAIEventsList()">
               <span style="font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 6px;">
                 <span>🚨 提炼核心异常聚类 (<span id="single-ai-events-count">0</span> 类)</span>

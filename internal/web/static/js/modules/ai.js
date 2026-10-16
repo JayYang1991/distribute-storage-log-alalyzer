@@ -3562,7 +3562,7 @@
     }
     const tabBtns = document.querySelectorAll("#single-ai-view-tabs .single-ai-tab-btn");
     tabBtns.forEach(btn => {
-      const mode = btn.getAttribute("data-tab-mode");
+      const mode = btn.getAttribute("data-tab-mode") || btn.id.replace("tab-btn-single-ai-", "");
       if (mode === tabName) {
         btn.classList.add("active");
       } else {
