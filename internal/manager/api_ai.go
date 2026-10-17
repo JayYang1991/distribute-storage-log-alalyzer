@@ -111,6 +111,32 @@ func (s *sseStreamer) WriteNamedEvent(event string, payload interface{}) error {
 	return nil
 }
 
+// WriteEventWithID 按照标准 SSE 协议规范发送带有单调自增 id 与命名 event 的数据帧
+func (s *sseStreamer) WriteEventWithID(id int64, event string, payload interface{}) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.rc != nil {
+		_ = s.rc.SetWriteDeadline(time.Now().Add(15 * time.Second))
+	}
+
+	dataBytes, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	if id > 0 {
+		if _, err := fmt.Fprintf(s.w, "id: %d\nevent: %s\ndata: %s\n\n", id, event, dataBytes); err != nil {
+			return err
+		}
+	} else {
+		if _, err := fmt.Fprintf(s.w, "event: %s\ndata: %s\n\n", event, dataBytes); err != nil {
+			return err
+		}
+	}
+	s.flusher.Flush()
+	return nil
+}
+
 // StartHeartbeat 开启后台心跳发送协程 (默认每 15 秒发送一次 SSE 保持注释帧)，返回停止清理闭包
 func (s *sseStreamer) StartHeartbeat(ctx context.Context, interval time.Duration) func() {
 	if interval <= 0 {
@@ -854,420 +880,192 @@ func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request
 	}
 	defer lease.Release()
 
-	// 统一配置扫描 CPU 约束
-	options.MaxScanCPU = limits.MaxScanCPU
+	var streamer *sseStreamer
+	var stopHb func()
+	defer func() {
+		if stopHb != nil {
+			stopHb()
+		}
+	}()
 
-	cfg, _ := s.aiSvc.GetEffectiveConfig(currentUser.Username)
-
-	var expectedVersion string
-	var expectedSize int64
-	var fullPath string
-	var fileVersion string
-	var fileSize int64
-	var cleanup func()
-
-	// 远程 Worker 存储感知
-	if archive.StorageNodeIP != "" && archive.StorageNodePort > 0 && archive.StorageNodeID != "manager_primary" {
-		remoteURL := fmt.Sprintf("http://%s:%d/api/worker/storage/download-file?path=%s&extract_path=%s",
-			archive.StorageNodeIP, archive.StorageNodePort, url.QueryEscape(cleanRelPath), url.QueryEscape(archive.ExtractPath))
-		headReq, hErr := http.NewRequestWithContext(streamCtx, http.MethodHead, remoteURL, nil)
-		if hErr == nil {
-			headReq.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
-			client := s.httpClient
-			if client == nil {
-				client = s.controlClient
-			}
-			if client == nil {
-				client = &http.Client{Timeout: 30 * time.Second}
-			}
-			headResp, headErr := client.Do(headReq)
-			if headErr == nil {
-				defer headResp.Body.Close()
-				if headResp.StatusCode == http.StatusNotFound {
-					http.Error(w, fmt.Sprintf("日志文件不存在或为目录: %s", cleanRelPath), http.StatusNotFound)
-					return
-				}
-				if headResp.StatusCode == http.StatusOK {
-					sizeStr := headResp.Header.Get("X-File-Size")
-					modNanoStr := headResp.Header.Get("X-File-ModTime-Nano")
-					if sizeStr != "" && modNanoStr != "" {
-						rSize, _ := strconv.ParseInt(sizeStr, 10, 64)
-						expectedSize = rSize
-						expectedVersion = fmt.Sprintf("%s_%s", sizeStr, modNanoStr)
-						options.FileVersion = expectedVersion
-						options.FileSize = expectedSize
-
-						if expectedSize > limits.MaxInputBytes {
-							http.Error(w, fmt.Sprintf("远程日志文件大小 (%d 字节) 超过最大输入限制 (%d 字节)", expectedSize, limits.MaxInputBytes), http.StatusRequestEntityTooLarge)
-							return
-						}
-
-						if !bypassCache && s.aiSvc != nil {
-							cacheKey := s.aiSvc.BuildInferenceCacheIdentity(currentUser.Username, archiveID, cleanRelPath, expectedVersion, targetLevels, options)
-							if cachedRec, hit := s.aiSvc.GetCachedRecord(cacheKey); hit && cachedRec != nil {
-								if streamCtx.Err() != nil {
-									return
-								}
-								streamer, sErr := newSSEStreamer(w)
-								if sErr != nil {
-									http.Error(w, sErr.Error(), http.StatusInternalServerError)
-									return
-								}
-								stopHb := streamer.StartHeartbeat(streamCtx, 15*time.Second)
-								defer stopHb()
-
-								_ = s.replaySingleFileCache(streamCtx, streamer, archiveID, cleanRelPath, cfg, cachedRec)
-								return
-							}
-						}
-					}
-				}
-			}
+	ensureStreamer := func() (*sseStreamer, error) {
+		if streamer != nil {
+			return streamer, nil
 		}
-
-		// Phase 3a: 优先调用 Worker 节点就地结构化扫描 RPC，完全免去大文件 GET 下载与本地临时文件创建
-		var ruleVer string
-		if s.aiSvc != nil {
-			ruleVer = s.aiSvc.GetEffectiveRuleVersion()
+		var sErr error
+		streamer, sErr = newSSEStreamer(w)
+		if sErr != nil {
+			return nil, sErr
 		}
-		options.RuleVersion = ruleVer
-
-		scanReqBody := model.WorkerScanFileRequest{
-			ArchiveID:       archiveID,
-			ExtractPath:     archive.ExtractPath,
-			FilePath:        cleanRelPath,
-			TargetLevels:    targetLevels,
-			MaxEvents:       150,
-			ExpectedVersion: expectedVersion,
-			ExpectedSize:    expectedSize,
-			RuleVersion:     ruleVer,
-			Options:         options,
-		}
-		if s.store != nil {
-			if nRules, _ := s.store.GetAINoiseRules(); nRules != nil {
-				scanReqBody.NoiseRules = nRules
-			}
-			if fRules, _ := s.store.ListRules(); fRules != nil {
-				scanReqBody.FaultRules = fRules
-			}
-		}
-		scanBodyBytes, _ := json.Marshal(scanReqBody)
-		scanURL := fmt.Sprintf("http://%s:%d/api/worker/storage/scan-file", archive.StorageNodeIP, archive.StorageNodePort)
-		scanReq, sReqErr := http.NewRequestWithContext(streamCtx, http.MethodPost, scanURL, bytes.NewReader(scanBodyBytes))
-		if sReqErr != nil {
-			http.Error(w, fmt.Sprintf("构造扫描请求失败: %v", sReqErr), http.StatusInternalServerError)
-			return
-		}
-		scanReq.Header.Set("Content-Type", "application/json")
-		scanReq.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
-		client := s.httpClient
-		if client == nil {
-			client = s.controlClient
-		}
-		if client == nil {
-			client = &http.Client{Timeout: 30 * time.Second}
-		}
-		scanResp, scanErr := client.Do(scanReq)
-		if scanErr != nil {
-			// 网络通信或传输错误坚决不静默回退全量下载！
-			http.Error(w, fmt.Sprintf("无法连接远程 Worker 节点扫描接口: %v", scanErr), http.StatusBadGateway)
-			return
-		}
-		defer scanResp.Body.Close()
-
-		workerScanSucceeded := false
-		if scanResp.StatusCode == http.StatusOK {
-			maxResultBytes := limits.MaxResultSizeBytes
-			if maxResultBytes <= 0 {
-				maxResultBytes = 10 * 1024 * 1024
-			}
-			bodyBytes, readErr := io.ReadAll(io.LimitReader(scanResp.Body, maxResultBytes+1))
-			if readErr != nil {
-				http.Error(w, fmt.Sprintf("读取 Worker 扫描响应失败: %v", readErr), http.StatusBadGateway)
-				return
-			}
-			if int64(len(bodyBytes)) > maxResultBytes {
-				http.Error(w, fmt.Sprintf("Worker 节点扫描响应体积超出最大限制 (%d 字节)", maxResultBytes), http.StatusBadGateway)
-				return
-			}
-			var scanData model.WorkerScanFileResponse
-			dec := json.NewDecoder(bytes.NewReader(bodyBytes))
-			if decErr := dec.Decode(&scanData); decErr != nil || scanData.Stats == nil {
-				http.Error(w, "Worker 节点返回的扫描响应格式损坏或缺少 Stats", http.StatusBadGateway)
-				return
-			}
-			var trailing interface{}
-			if err := dec.Decode(&trailing); err != io.EOF {
-				http.Error(w, "Worker 节点返回的扫描响应包含非法额外尾部数据", http.StatusBadGateway)
-				return
-			}
-			if strings.TrimSpace(scanData.FileVersion) == "" {
-				http.Error(w, "Worker 节点返回的文件版本指纹为空", http.StatusBadGateway)
-				return
-			}
-			if scanData.FileSize < 0 || scanData.FileSize > limits.MaxInputBytes {
-				http.Error(w, fmt.Sprintf("Worker 节点返回的文件大小 (%d 字节) 非法或超出最大输入限制 (%d 字节)", scanData.FileSize, limits.MaxInputBytes), http.StatusRequestEntityTooLarge)
-				return
-			}
-			if expectedVersion != "" && scanData.FileSize != expectedSize {
-				http.Error(w, fmt.Sprintf("Worker 返回的文件大小与元数据不一致 (期望: %d, 实际: %d)", expectedSize, scanData.FileSize), http.StatusConflict)
-				return
-			}
-			if expectedVersion != "" && scanData.FileVersion != expectedVersion {
-				http.Error(w, fmt.Sprintf("Worker 返回的文件版本与元数据不一致 (期望: %s, 实际: %s)", expectedVersion, scanData.FileVersion), http.StatusConflict)
-				return
-			}
-			if cleanRelPath == "" || cleanRelPath != filepath.Clean(cleanRelPath) {
-				http.Error(w, "非法的日志相对路径", http.StatusBadRequest)
-				return
-			}
-			if len(scanData.Events) > 300 {
-				http.Error(w, "Worker 节点返回的事件数量超出安全上限", http.StatusBadGateway)
-				return
-			}
-			if scanReqBody.RuleVersion != "" && scanData.RuleVersion != "" && scanData.RuleVersion != scanReqBody.RuleVersion {
-				http.Error(w, fmt.Sprintf("Worker 节点扫描规则版本 (%s) 与请求版本 (%s) 不一致", scanData.RuleVersion, scanReqBody.RuleVersion), http.StatusConflict)
-				return
-			}
-			if scanData.RuleVersion != "" && scanData.Stats.RuleVersion == "" {
-				scanData.Stats.RuleVersion = scanData.RuleVersion
-			}
-			options.PrecomputedStats = scanData.Stats
-			options.PrecomputedEvents = scanData.Events
-			options.FileVersion = scanData.FileVersion
-			options.FileSize = scanData.FileSize
-			options.RuleVersion = scanData.RuleVersion
-			fileVersion = scanData.FileVersion
-			fileSize = scanData.FileSize
-			workerScanSucceeded = true
-		} else if scanResp.StatusCode == http.StatusNotFound {
-			if scanResp.Header.Get("X-Worker-Scan-Supported") == "true" {
-				http.Error(w, fmt.Sprintf("远程 Worker 节点未找到日志文件: %s", cleanRelPath), http.StatusNotFound)
-				return
-			}
-			// 仅当老版本 Worker 未实现 /scan-file 接口 (无 X-Worker-Scan-Supported 响应头且返回 404) 时，才安全回退至下载
-			workerScanSucceeded = false
-		} else if scanResp.StatusCode == http.StatusUnauthorized {
-			http.Error(w, "Worker 节点集群通信凭证无效或未授权", http.StatusUnauthorized)
-			return
-		} else if scanResp.StatusCode == http.StatusForbidden {
-			http.Error(w, "Worker 节点拒绝访问路径 (越权或路径不合法)", http.StatusForbidden)
-			return
-		} else if scanResp.StatusCode == http.StatusRequestEntityTooLarge {
-			http.Error(w, "日志文件大小超出 Worker 处理限制", http.StatusRequestEntityTooLarge)
-			return
-		} else if scanResp.StatusCode == http.StatusConflict {
-			b, _ := io.ReadAll(io.LimitReader(scanResp.Body, 1024))
-			http.Error(w, fmt.Sprintf("日志源文件在 Worker 节点上发生冲突: %s", string(b)), http.StatusConflict)
-			return
-		} else if scanResp.StatusCode == http.StatusTooManyRequests {
-			http.Error(w, "Worker 节点扫描任务并发已达上限", http.StatusTooManyRequests)
-			return
-		} else {
-			b, _ := io.ReadAll(io.LimitReader(scanResp.Body, 4096))
-			http.Error(w, fmt.Sprintf("Worker 节点扫描执行失败 (HTTP %d): %s", scanResp.StatusCode, string(b)), http.StatusInternalServerError)
-			return
-		}
-
-		if !workerScanSucceeded {
-			// 老版本 Worker 安全回退：执行有界下载
-			var resolveErr error
-			fullPath, cleanRelPath, fileVersion, fileSize, cleanup, resolveErr = s.resolveSingleLogFileWithMeta(streamCtx, archive, filePath, expectedVersion, expectedSize)
-			if resolveErr != nil {
-				if errors.Is(resolveErr, ErrInputTooLarge) || errors.Is(resolveErr, ErrTempExhausted) ||
-					strings.Contains(resolveErr.Error(), "超过最大输入限制") || strings.Contains(resolveErr.Error(), "配额已耗尽") {
-					http.Error(w, resolveErr.Error(), http.StatusRequestEntityTooLarge)
-					return
-				}
-				if strings.Contains(resolveErr.Error(), "非法") || strings.Contains(resolveErr.Error(), "越权") {
-					http.Error(w, resolveErr.Error(), http.StatusBadRequest)
-					return
-				}
-				if strings.Contains(resolveErr.Error(), "不存在") || strings.Contains(resolveErr.Error(), "目录") {
-					http.Error(w, resolveErr.Error(), http.StatusNotFound)
-					return
-				}
-				http.Error(w, resolveErr.Error(), http.StatusInternalServerError)
-				return
-			}
-			if cleanup != nil {
-				defer cleanup()
-			}
-		}
-	} else {
-		// 本地解压路径解析
-		var resolveErr error
-		fullPath, cleanRelPath, fileVersion, fileSize, cleanup, resolveErr = s.resolveSingleLogFileWithMeta(streamCtx, archive, filePath, expectedVersion, expectedSize)
-		if resolveErr != nil {
-			if errors.Is(resolveErr, ErrInputTooLarge) || errors.Is(resolveErr, ErrTempExhausted) ||
-				strings.Contains(resolveErr.Error(), "超过最大输入限制") || strings.Contains(resolveErr.Error(), "配额已耗尽") {
-				http.Error(w, resolveErr.Error(), http.StatusRequestEntityTooLarge)
-				return
-			}
-			if strings.Contains(resolveErr.Error(), "非法") || strings.Contains(resolveErr.Error(), "越权") {
-				http.Error(w, resolveErr.Error(), http.StatusBadRequest)
-				return
-			}
-			if strings.Contains(resolveErr.Error(), "不存在") || strings.Contains(resolveErr.Error(), "目录") {
-				http.Error(w, resolveErr.Error(), http.StatusNotFound)
-				return
-			}
-			http.Error(w, resolveErr.Error(), http.StatusInternalServerError)
-			return
-		}
-		if cleanup != nil {
-			defer cleanup()
-		}
+		stopHb = streamer.StartHeartbeat(streamCtx, 15*time.Second)
+		return streamer, nil
 	}
 
-	options.FileVersion = fileVersion
-	options.FileSize = fileSize
-
-	// 若本地解压定位或旧 Worker 回退计算出指纹，再次执行推理缓存预检
-	if !bypassCache && s.aiSvc != nil && fileVersion != "" {
-		cacheKey := s.aiSvc.BuildInferenceCacheIdentity(currentUser.Username, archiveID, cleanRelPath, fileVersion, targetLevels, options)
-		if cachedRec, hit := s.aiSvc.GetCachedRecord(cacheKey); hit && cachedRec != nil {
-			if streamCtx.Err() != nil {
-				return
+	callbacks := SingleFileExecutionCallbacks{
+		OnStart: func(info SingleFileStartInfo) error {
+			st, err := ensureStreamer()
+			if err != nil {
+				return err
 			}
-			streamer, sErr := newSSEStreamer(w)
-			if sErr != nil {
-				http.Error(w, sErr.Error(), http.StatusInternalServerError)
-				return
+			return st.WriteData(map[string]interface{}{
+				"type":       "start",
+				"archive_id": info.ArchiveID,
+				"file_path":  info.FilePath,
+				"model":      info.Model,
+				"provider":   info.Provider,
+			})
+		},
+		OnStats: func(stats model.SingleFileAIScanStats) error {
+			st, err := ensureStreamer()
+			if err != nil {
+				return err
 			}
-			stopHb := streamer.StartHeartbeat(streamCtx, 15*time.Second)
-			defer stopHb()
-
-			_ = s.replaySingleFileCache(streamCtx, streamer, archiveID, cleanRelPath, cfg, cachedRec)
-			return
-		}
-	}
-
-	streamer, err := newSSEStreamer(w)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	stopHeartbeat := streamer.StartHeartbeat(streamCtx, 15*time.Second)
-	defer stopHeartbeat()
-
-	cfg, _ = s.aiSvc.GetEffectiveConfig(currentUser.Username)
-	startPayload := map[string]interface{}{
-		"type":       "start",
-		"archive_id": archiveID,
-		"file_path":  cleanRelPath,
-		"model":      cfg.Model,
-		"provider":   cfg.Provider,
-	}
-	_ = streamer.WriteData(startPayload)
-
-	onStats := func(stats model.SingleFileAIScanStats) error {
-		stats.ArchiveID = archiveID
-		payload := map[string]interface{}{
-			"type":  "stats",
-			"stats": stats,
-		}
-		return streamer.WriteData(payload)
-	}
-
-	onEvents := func(events []ai.SingleFileEvent) error {
-		payload := map[string]interface{}{
-			"type":   "events",
-			"events": events,
-		}
-		return streamer.WriteData(payload)
-	}
-
-	onLLMStart := func(info ai.SingleFileLLMStartInfo) error {
-		payload := map[string]interface{}{
-			"type":        "llm_start",
-			"is_external": info.IsExternal,
-			"provider":    info.Provider,
-			"model":       info.Model,
-			"base_url":    info.BaseURL,
-			"prompt":      info.Prompt,
-			"start_time":  time.Now().Format("15:04:05.000"),
-			"from_cache":  info.FromCache,
-		}
-		return streamer.WriteData(payload)
-	}
-
-	onAgentThought := func(thought string, hop int) error {
-		payload := map[string]interface{}{
-			"type":    "agent_thought",
-			"thought": thought,
-			"hop":     hop,
-		}
-		return streamer.WriteData(payload)
-	}
-
-	onAgentAction := func(action, input string, hop int) error {
-		payload := map[string]interface{}{
-			"type":   "agent_action",
-			"action": action,
-			"input":  input,
-			"hop":    hop,
-		}
-		return streamer.WriteData(payload)
-	}
-
-	onAgentObservation := func(observation string, hop int) error {
-		payload := map[string]interface{}{
-			"type":        "agent_observation",
-			"observation": observation,
-			"hop":         hop,
-		}
-		return streamer.WriteData(payload)
-	}
-
-	var accumulatedResultBytes int64
-	maxResultBytes := limits.MaxResultSizeBytes
-	if maxResultBytes <= 0 {
-		maxResultBytes = 10 * 1024 * 1024
-	}
-
-	onChunk := func(chunk string) error {
-		accumulatedResultBytes += int64(len(chunk))
-		if accumulatedResultBytes > maxResultBytes {
-			warnPayload := map[string]interface{}{
+			stats.ArchiveID = archiveID
+			return st.WriteData(map[string]interface{}{
+				"type":  "stats",
+				"stats": stats,
+			})
+		},
+		OnEvents: func(events []ai.SingleFileEvent) error {
+			st, err := ensureStreamer()
+			if err != nil {
+				return err
+			}
+			return st.WriteData(map[string]interface{}{
+				"type":   "events",
+				"events": events,
+			})
+		},
+		OnLLMStart: func(info ai.SingleFileLLMStartInfo) error {
+			st, err := ensureStreamer()
+			if err != nil {
+				return err
+			}
+			return st.WriteData(map[string]interface{}{
+				"type":        "llm_start",
+				"is_external": info.IsExternal,
+				"provider":    info.Provider,
+				"model":       info.Model,
+				"base_url":    info.BaseURL,
+				"prompt":      info.Prompt,
+				"start_time":  time.Now().Format("15:04:05.000"),
+				"from_cache":  info.FromCache,
+			})
+		},
+		OnAgentThought: func(thought string, hop int) error {
+			st, err := ensureStreamer()
+			if err != nil {
+				return err
+			}
+			return st.WriteData(map[string]interface{}{
+				"type":    "agent_thought",
+				"thought": thought,
+				"hop":     hop,
+			})
+		},
+		OnAgentAction: func(action, input string, hop int) error {
+			st, err := ensureStreamer()
+			if err != nil {
+				return err
+			}
+			return st.WriteData(map[string]interface{}{
+				"type":   "agent_action",
+				"action": action,
+				"input":  input,
+				"hop":    hop,
+			})
+		},
+		OnAgentObservation: func(observation string, hop int) error {
+			st, err := ensureStreamer()
+			if err != nil {
+				return err
+			}
+			return st.WriteData(map[string]interface{}{
+				"type":        "agent_observation",
+				"observation": observation,
+				"hop":         hop,
+			})
+		},
+		OnChunk: func(chunk string) error {
+			st, err := ensureStreamer()
+			if err != nil {
+				return err
+			}
+			return st.WriteData(map[string]interface{}{
+				"type":  "chunk",
+				"chunk": chunk,
+			})
+		},
+		OnCoverageWarning: func(warning string) error {
+			st, err := ensureStreamer()
+			if err != nil {
+				return err
+			}
+			return st.WriteData(map[string]interface{}{
 				"type":    "coverage_warning",
-				"warning": "推演结果生成体积已达最大上限 (10MB)，已自动截断",
-			}
-			_ = streamer.WriteData(warnPayload)
-			return errors.New("推演结果超出最大允许大小")
-		}
-		payload := map[string]interface{}{
-			"type":  "chunk",
-			"chunk": chunk,
-		}
-		return streamer.WriteData(payload)
+				"warning": warning,
+			})
+		},
 	}
 
-	result, err := s.aiSvc.StreamAnalyzeSingleFileWithOptions(
+	result, err := s.executeSingleFileAnalysisSeam(
 		streamCtx,
 		currentUser.Username,
-		fullPath,
+		archiveID,
 		cleanRelPath,
 		targetLevels,
 		options,
-		ai.SingleFileAICallbacks{
-			OnStats:            onStats,
-			OnEvents:           onEvents,
-			OnLLMStart:         onLLMStart,
-			OnChunk:            onChunk,
-			OnAgentThought:     onAgentThought,
-			OnAgentAction:      onAgentAction,
-			OnAgentObservation: onAgentObservation,
-		},
+		callbacks,
 	)
 
-	if err != nil && result == nil {
-		errPayload := map[string]interface{}{
+	if err != nil {
+		if streamer == nil {
+			// 未向客户端输出过流式数据，如实映射为标准 HTTP 状态码
+			if errors.Is(err, ErrWorkerBadGateway) || strings.Contains(err.Error(), "格式损坏") || strings.Contains(err.Error(), "额外尾部数据") || strings.Contains(err.Error(), "指纹为空") || strings.Contains(err.Error(), "超出安全上限") {
+				http.Error(w, err.Error(), http.StatusBadGateway)
+				return
+			}
+			if errors.Is(err, ErrLogFileNotFound) || strings.Contains(err.Error(), "不存在") || strings.Contains(err.Error(), "目录") {
+				http.Error(w, err.Error(), http.StatusNotFound)
+				return
+			}
+			if errors.Is(err, ErrInputTooLarge) || errors.Is(err, ErrTempExhausted) || strings.Contains(err.Error(), "超过最大输入限制") || strings.Contains(err.Error(), "配额已耗尽") {
+				http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+				return
+			}
+			if errors.Is(err, ErrWorkerConflict) || strings.Contains(err.Error(), "冲突") || strings.Contains(err.Error(), "不一致") {
+				http.Error(w, err.Error(), http.StatusConflict)
+				return
+			}
+			if errors.Is(err, ErrWorkerUnauthorized) {
+				http.Error(w, err.Error(), http.StatusUnauthorized)
+				return
+			}
+			if errors.Is(err, ErrWorkerForbidden) || strings.Contains(err.Error(), "越权") {
+				http.Error(w, err.Error(), http.StatusForbidden)
+				return
+			}
+			if errors.Is(err, ErrWorkerTooManyRequests) {
+				http.Error(w, err.Error(), http.StatusTooManyRequests)
+				return
+			}
+			if errors.Is(err, ErrInvalidFilePath) || strings.Contains(err.Error(), "非法") {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+
+		_ = streamer.WriteData(map[string]interface{}{
 			"type":  "error",
 			"error": err.Error(),
-		}
-		_ = streamer.WriteData(errPayload)
+		})
+		return
+	}
+
+	str, sErr := ensureStreamer()
+	if sErr != nil {
 		return
 	}
 
@@ -1295,7 +1093,7 @@ func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request
 		donePayload["coverage_warnings"] = result.CoverageWarnings
 		donePayload["analysis"] = result.AIAnalysis
 	}
-	_ = streamer.WriteData(donePayload)
+	_ = str.WriteData(donePayload)
 }
 
 // handleAISingleFileChat 针对已生成的单文件分析推演报告提供多轮智能排障 Copilot 追问 (GET: 读取会话, POST: SSE 流式输出, DELETE: 清空会话)

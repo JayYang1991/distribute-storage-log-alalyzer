@@ -67,6 +67,8 @@ const app = {
   },
   openedTabs: [], // 多文件标签页列表: [{ archiveID, relPath, size, name }]
   archiveScope: "all", // "all" | "mine"
+  _singleFileAIEpoch: 0,
+  singleFileAIActiveRunID: null,
   shareToken: null,
   shareInfo: null,
   pendingShareTarget: null,
@@ -750,10 +752,23 @@ const app = {
   },
 
   doLogout() {
+    this._singleFileAIEpoch = (this._singleFileAIEpoch || 0) + 1;
+    if (this.singleFileAIAbortCtrl) {
+      this.singleFileAIAbortCtrl.abort();
+      this.singleFileAIAbortCtrl = null;
+    }
+    this.singleFileAIActiveRunID = null;
     this.api("/api/auth/logout", "POST");
     this.token = "";
     this.currentUser = null;
     localStorage.removeItem("token");
+    try {
+      Object.keys(sessionStorage).forEach(k => {
+        if (k.startsWith("single_file_ai_run_")) {
+          sessionStorage.removeItem(k);
+        }
+      });
+    } catch (_) {}
     this.openModal("modal-login");
   },
 
@@ -972,6 +987,18 @@ const app = {
     if (el) {
       el.classList.remove("active");
       el.style.zIndex = "";
+    }
+    if (id === "modal-single-file-ai") {
+      this._singleFileAIEpoch = (this._singleFileAIEpoch || 0) + 1;
+      // 关闭弹窗仅取消前端 SSE 订阅，保留后台任务继续运行，避免误杀推演
+      if (this.singleFileAIAbortCtrl) {
+        this.singleFileAIAbortCtrl.abort();
+        this.singleFileAIAbortCtrl = null;
+      }
+      if (this.singleFileAIRenderTimer) {
+        clearTimeout(this.singleFileAIRenderTimer);
+        this.singleFileAIRenderTimer = null;
+      }
     }
     if (id === "modal-file-browser") {
       const retSingleAiBtn = document.getElementById("btn-return-single-ai");

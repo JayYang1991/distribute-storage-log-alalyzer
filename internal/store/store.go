@@ -37,6 +37,7 @@ var (
 	bucketUpgradeLogs         = []byte("upgrade_logs")
 	bucketSingleAICache       = []byte("single_file_ai_cache")
 	bucketCopilotSessions     = []byte("copilot_sessions")
+	bucketSingleAIRuns        = []byte("single_ai_runs")
 )
 
 type ClusterArchiveStats struct {
@@ -47,9 +48,10 @@ type ClusterArchiveStats struct {
 var keyArchiveStats = []byte("archive_stats")
 
 type Store struct {
-	db      *bolt.DB
-	dataDir string
-	mu      sync.RWMutex
+	db                  *bolt.DB
+	dataDir             string
+	mu                  sync.RWMutex
+	singleFileRunLimits SingleFileRunStoreLimits
 }
 
 func NewStore(cfg *config.Config) (*Store, error) {
@@ -70,7 +72,7 @@ func NewStore(cfg *config.Config) (*Store, error) {
 
 	// 初始化各 bucket
 	err = db.Update(func(tx *bolt.Tx) error {
-		for _, b := range [][]byte{bucketUsers, bucketNodes, bucketArchives, bucketRules, bucketReports, bucketSettings, bucketAlarms, bucketDecommissionedNodes, bucketPreprocessRules, bucketChartScripts, bucketExtractScripts, bucketTools, bucketShares, bucketCategories, bucketMetaStats, bucketConfigProfiles, bucketAuditLogs, bucketUpgradeLogs, bucketSingleAICache, bucketCopilotSessions} {
+		for _, b := range [][]byte{bucketUsers, bucketNodes, bucketArchives, bucketRules, bucketReports, bucketSettings, bucketAlarms, bucketDecommissionedNodes, bucketPreprocessRules, bucketChartScripts, bucketExtractScripts, bucketTools, bucketShares, bucketCategories, bucketMetaStats, bucketConfigProfiles, bucketAuditLogs, bucketUpgradeLogs, bucketSingleAICache, bucketCopilotSessions, bucketSingleAIRuns} {
 			if _, err := tx.CreateBucketIfNotExists(b); err != nil {
 				return err
 			}

@@ -1,8 +1,8 @@
 # 单日志文件 AI 深度分析运维与容量保护指南 (Single File AI Operations)
 
-> **当前阶段说明 (Phase 3a)**:
-> 本文档记录已实现的 **Phase 3a: 容量准入保护、有界统计与 Worker 本地结构化扫描**。
-> ⚠️ **架构调整说明 (Codex Review)**：活跃推演跨请求去重（Active Shared-run De-duplication）与广播订阅者机制已明确移交至 **Phase 3b** 的独立后台作业生命周期（Background Job Runs）中实现。在当前批次中，移除了不安全的同步流共享代码，采用严格的每请求独立槽位准入与 FIFO 排队控制；后台任务化管理路由（`/api/reports/ai-single-file/runs`）、Web 前端作业流迁移（Phase 3b）以及 Prometheus 监控指标扩充与离线黄金评测基准（Phase 3c）将在后续批次交付。当前所有分析通过流式端点（`/api/reports/ai-stream-file`）对外提供服务，并完全接入了底层容量准入、前缀树内存有界、蓄水池采样数学无偏与 Worker 就地扫描安全保护。
+> **当前阶段说明 (Phase 3a + Phase 3b)**:
+> 本文档记录已实现的 **Phase 3a（容量准入保护、有界统计与 Worker 本地结构化扫描）** 与 **Phase 3b（可复用执行 Seam、持久化后台作业 `/api/reports/ai-single-file/runs`、单用户活跃去重/幂等、有界 SSE 重放/重连/取消/停机恢复与 Web 前端授权迁移）**。
+> 当前所有分析由统一的 `executeSingleFileAnalysisSeam` 底层执行驱动，既支持兼容保留的同步流式端点（`/api/reports/ai-stream-file`），也完整支持受控生命周期的异步后台作业（`/api/reports/ai-single-file/runs`）。监控指标与黄金评测基准（Phase 3c）将在后续批次交付。
 
 ---
 
@@ -154,11 +154,60 @@
 
 ---
 
-## 6. 后续演进阶段计划 (Next Batches)
+## 6. 后台作业生命周期管理与 Web UI 迁移 (Phase 3b)
 
-- **Phase 3b**:
-  - 实现标准后台作业路由：`POST /api/reports/ai-single-file/runs`（创建异步任务并支持任务级去重）、`GET /api/reports/ai-single-file/runs/:id`（查询任务状态）、`GET /api/reports/ai-single-file/runs/:id/events`（断点续传 SSE 事件流）、`POST /api/reports/ai-single-file/runs/:id/cancel`（主动中止作业）。
-  - Web UI 迁移至异步作业轮询与 SSE 挂载机制，支持页面刷新恢复进度与手动中止。
+### 6.1 统一执行 Seam (Single File Analysis Execution Seam)
+- **底层执行与上层协议解耦**：无论是同步 HTTP 流 (`/api/reports/ai-stream-file`) 还是异步后台作业 (`SingleFileRunManager`)，底层均通过 `executeSingleFileAnalysisSeam(...)` 驱动。
+- **全链路回调抽象**：通过 `SingleFileExecutionCallbacks` 抽象出 `OnStart`、`OnStageChange`、`OnStats`、`OnEvents`、`OnLLMToken`、`OnAgentTrace`、`OnPeerEvidence`、`OnWarning` 回调。
+- **资源确定性回收**：统一由 Seam 内部的 deferred cleanup 保障在任何常规或异常退出（包括 context 提前取消）下确定性释放临时降级文件。
+- **显式执行完成信号 (`executionDone`)**：每个后台作业维护专用 `executionDone` 通道，在执行逻辑的最终 `defer` 中释放租约并 `close(executionDone)`。优雅停机 (`Shutdown`) 有界等待该信号，超时报告非协作 Worker，绝不强行提前释放活跃工作租约。
+
+### 6.2 后台作业 API 规范 (`/api/reports/ai-single-file/runs`)
+- **创建或去重任务**: `POST /api/reports/ai-single-file/runs`
+  - **前置准入预留 (Owned AdmissionReservation)**：在任何网络探测与存储事务前原子预留即时槽位或排队槽位，杜绝突发并发穿透；若入参校验失败或数据库落盘异常，立即幂等释放预留；并发调用 `Wait` 幂等返回同一租约句柄；
+  - **总生命周期 Deadline 提前启动**：`jobCtx` 超时在任务创建入口即刻启动并贯穿探测、准入等待、DB持久化与推演全流程；
+  - **分离稳定幂等指纹与动态源去重**：`IdemFingerprint` 仅由请求参数决定，未知数据源同一 `Idempotency-Key` 重试安全复用原任务，参数变更报 409 Conflict；源已知时使用 `CapturedIdentity` 参与活跃去重；
+  - **捕获推演身份执行前强校验 (Captured Identity Enforcement)**：创建时捕获完整推演环境与数据源指纹（不含敏感密钥）；任务从排队唤醒后、在发起扫描与大模型调用前复测数据源与生效配置；若排队期间日志被追加、模型/配置/规则被修改，直接安全拒绝执行并置为 Failed（Conflict: 环境或源数据变更），绝不盲目调用上游大模型；
+  - **入参独立强校验**：`start_time` 与 `end_time` 独立校验格式与先后顺序，非法入参直接返回 HTTP 400，不占预留与存储。
+- **查询任务列表与详情**: `GET /api/reports/ai-single-file/runs` 与 `GET /api/reports/ai-single-file/runs/:id`
+  - 严格的用户数据隔离：普通用户仅能查询归属自己的推演任务；
+  - 统一 TTL 评估：基于 `CompletedAt`（若为零回退 `CreatedAt`）客观判定过期淘汰，杜绝运行中任务误删；
+  - 深度拷贝防篡改：`Snapshot()` 对所有嵌套结果、指标、诊断建议、证据链执行深度克隆，切断调用方并发读写别名竞态。
+- **订阅 SSE 事件流**: `GET /api/reports/ai-single-file/runs/:id/events`
+  - 仅支持 `Authorization: Bearer <token>` 请求头鉴权，彻底移除 URL 中的明文 token 查询参数；
+  - 单向 SSE 帧结构：`id: <monotonic_seq>\nevent: <name>\ndata: <json>\n\n`；
+  - 客户端携带 `Last-Event-ID: <id>` 请求头支持重连断点续传；若断开时间过长超出内存滑动窗口，服务端主动下发 `event: reset` 快照以确保客户端状态同步；
+  - **并发订阅硬上限与 429**：单个任务最多支持 32 个并发订阅者，超过直接返回 HTTP 429，绝不开启静默死流；
+  - **超大事件显式引用与权威恢复 (snapshot_reference)**：内存驻留事件池严格限制为最多 500 条或 2MB；单条事件载荷超过 512KB 时下发显式 `snapshot_reference` 事件（携带 `run_id`, `current_cursor`, `status`），前端收到后携带 Auth 头主动拉取服务端权威完整快照恢复报告正文与真实终态（completed/partial/cancelled/failed），绝不下发丢弃诊断字段的伪 `done` 帧；
+  - 为防止慢客户端拖垮服务端，订阅者 channel（缓冲 64）发生满载积压时直接丢弃连接。
+- **主动取消推演**: `POST /api/reports/ai-single-file/runs/:id/cancel`
+  - 用户或管理员可主动终止排队中或执行中的任务；
+  - 终态与产物完整性：取消时完整保留执行器已产生的实际 Usage、已完成的诊断正文、Agent 思考追踪与对端证据，终态事件与 `done` 仅发布一次。
+
+### 6.3 持久化存储与停机恢复
+- **BoltDB 独立 Bucket**: 持久化存储在 `bucketSingleAIRuns` (`single_ai_runs`)。
+- **真实内存预算与配额记账声明**：
+  - 系统对终态任务对象的内存驻留采用**序列化快照有效载荷预算 (Serialized Payload Budget)** 进行计量（包含 Result 完整报告正文、Events、Stats、Usage 及留存事件字节）。该预算为软上限，Go 运行时实际堆占用（GC 开销、对象头等）会有常数级倍数波动，此为正常现象；
+  - 内存与存储配额动态联动（`MaxCompletedJobs`, `CompletedJobTTLSec`），每次淘汰循环准确递减剩余数量与字节计数，绝不因静态切片长度导致全删；执行协程未退出前（`executionDone` 未关闭）受生命周期保护绝不被淘汰。
+- **持久化错误可见性**：所有落盘路径均显式校验错误并记录日志与 `CoverageWarnings`，杜绝静默吞错。
+- **服务停机保护 (`Shutdown`)**: 服务平滑停机时在锁外执行终态转换与持久化，避免广域互斥锁内执行磁盘 I/O；停机中断状态客观分类为 `interrupted` 而非 `cancelled`。
+- **服务启动恢复 (`RecoverInterruptedSingleFileRuns`)**: 服务冷启动时，扫描数据库将遗留的非终态（`queued`, `running`）任务客观标记为 `interrupted`，绝不造成死锁悬挂。
+- **自动 TTL 淘汰 (`PruneExpiredSingleFileRuns`)**: 统一使用 `CompletedAt` 计算超期。
+
+### 6.4 Web 前端迁移与会话恢复
+- **无 URL Token 安全凭证**: 前端发起作业创建与 SSE 订阅均使用 `Authorization: Bearer <token>` 请求头，从不拼接在 URL 中。
+- **SessionStorage 状态保持与恢复**:
+  - 本地会话按当前用户隔离存储 key：`single_file_ai_run_${currentUser.username}_${archiveID}_${filePath}`；
+  - 打开弹窗时自动检测并恢复进行中或已完成的任务，无需重新发起或丢失结果；退出登录时统一清理本地暂存。
+- **窗口关闭与取消解耦**: 关闭分析弹窗仅断开前端 SSE 流，**绝不主动调用后台取消接口**，作业继续在后台安全运行；仅当用户在弹窗中显式点击“停止推演”时才调用 `POST /cancel`。
+- **前端重复帧抑制与原子游标同步**：前端维护 `maxSeenEventID`，对重复推送或重连重播的 chunk 帧进行有效抑制；收到 `reset` 帧时原子对齐最新快照并清理落后旧 buffer；终态 `done` 到达时立即触发 flush 渲染全部残余增量。
+- **snapshot_reference 回源拉取与终态闭环**：前端解析到 `snapshot_reference` 帧时，异步请求 `/api/reports/ai-single-file/runs/:id`，应用权威快照，在终态时终止长连接。
+- **批量渲染防抖**: 针对大模型 token 密集吐字与事件流，引入 ~100ms 批量渲染节流（RAF/Timer），保障浏览器页面流畅不卡顿。
+
+---
+
+## 7. 后续演进阶段计划 (Next Batches)
+
 - **Phase 3c**:
   - 在 `/metrics` 中扩充单文件分析并发、排队时延、缓存命中率（L1/L2/Scan）、输入字节与 Token 开销的低基数 Prometheus 监控指标。
   - 引入离线黄金评测套件与自动化验证基准。

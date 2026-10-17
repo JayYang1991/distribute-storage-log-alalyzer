@@ -2677,6 +2677,343 @@
     );
   },
 
+  getSingleFileAIRunStorageKey(archiveID, filePath) {
+    const user = (this.currentUser && this.currentUser.username) || localStorage.getItem("username") || "default";
+    return `single_file_ai_run_${user}_${archiveID || ""}_${filePath || ""}`;
+  },
+
+  updateSingleFileAIStageUI(stage, status, message) {
+    const statusText = document.getElementById("single-ai-scan-status-text");
+    if (!statusText) return;
+    let stageLabel = "";
+    switch (stage) {
+      case "queue":
+        stageLabel = "⏳ [排队准入]";
+        break;
+      case "transfer":
+        stageLabel = "📦 [数据准备]";
+        break;
+      case "scan":
+        stageLabel = "🔍 [特征过滤]";
+        break;
+      case "model":
+        stageLabel = "🧠 [模型推演]";
+        break;
+      case "verify":
+        stageLabel = "🛡️ [引用核查]";
+        break;
+      case "done":
+        switch (status) {
+          case "completed":
+            stageLabel = "✅ [推演完成]";
+            break;
+          case "partial":
+            stageLabel = "⚠️ [完成(含部分警告)]";
+            break;
+          case "cancelled":
+            stageLabel = "⏹ [已取消]";
+            break;
+          case "failed":
+            stageLabel = "❌ [推演失败]";
+            break;
+          case "interrupted":
+            stageLabel = "⚠️ [服务中断]";
+            break;
+          default:
+            stageLabel = "✅ [推演完成]";
+        }
+        break;
+      default:
+        stageLabel = stage ? `[${stage}]` : "";
+    }
+    const detail = message ? `: ${message}` : "";
+    statusText.innerText = `${stageLabel}${detail}`;
+  },
+
+  scheduleSingleFileAIBatchRender() {
+    if (this.singleFileAIRenderTimer) return;
+    this.singleFileAIRenderTimer = setTimeout(() => {
+      this.singleFileAIRenderTimer = null;
+      this.flushSingleFileAIBatchRender();
+    }, 100);
+  },
+
+  flushSingleFileAIBatchRender() {
+    if (this.singleFileAIRenderTimer) {
+      clearTimeout(this.singleFileAIRenderTimer);
+      this.singleFileAIRenderTimer = null;
+    }
+
+    const buffer = (this.singleFileAIContext && this.singleFileAIContext.buffer) || "";
+    const liveReportEl = document.getElementById("single-ai-live-report-body");
+    const liveThinkBox = document.getElementById("single-ai-live-think-box");
+    const liveThinkContent = document.getElementById("single-ai-live-think-content");
+    const liveCharsCount = document.getElementById("single-ai-live-chars-count");
+    const contentEl = document.getElementById("single-ai-content");
+
+    if (liveCharsCount) {
+      liveCharsCount.innerText = `已输出 ${buffer.length.toLocaleString()} 字符`;
+    }
+
+    if (liveReportEl) {
+      let thinkText = "";
+      let reportMarkdown = buffer;
+
+      if (buffer.includes("<think>")) {
+        const thinkEndIdx = buffer.lastIndexOf("</think>");
+        if (thinkEndIdx !== -1) {
+          const thinkMatches = buffer.match(/<think>([\s\S]*?)<\/think>/g);
+          if (thinkMatches && thinkMatches.length > 0) {
+            thinkText = thinkMatches.map(m => m.replace(/<\/?think>/g, "").trim()).filter(Boolean).join("\n\n---\n\n");
+          }
+          reportMarkdown = buffer.substring(thinkEndIdx + 8).trimStart();
+        } else {
+          const thinkStartIdx = buffer.indexOf("<think>");
+          thinkText = buffer.substring(thinkStartIdx + 7).trimStart();
+          reportMarkdown = buffer.substring(0, thinkStartIdx).trim();
+        }
+      }
+
+      if (liveThinkBox && liveThinkContent) {
+        if (thinkText.trim()) {
+          liveThinkBox.style.display = "block";
+          liveThinkContent.innerText = thinkText;
+          liveThinkContent.scrollTop = liveThinkContent.scrollHeight;
+        }
+      }
+
+      if (reportMarkdown.trim()) {
+        liveReportEl.innerHTML = this.formatMarkdown(reportMarkdown) + '<span class="ai-streaming-cursor"></span>';
+      } else if (!thinkText.trim()) {
+        liveReportEl.innerHTML = '<span class="ai-streaming-cursor"></span>';
+      } else {
+        liveReportEl.innerHTML = '<div style="color: var(--text-dim); font-size: 12px; font-style: italic; padding: 6px 0;">🧠 正在深度逻辑思考中，即将输出最终排障推演结论...</div><span class="ai-streaming-cursor"></span>';
+      }
+
+      if (contentEl) {
+        contentEl.scrollTop = contentEl.scrollHeight;
+      }
+    } else if (contentEl && !this.singleFileAIContext?.isExternal && buffer) {
+      contentEl.innerHTML = this.formatMarkdown(buffer) + '<span class="ai-streaming-cursor"></span>';
+      contentEl.scrollTop = contentEl.scrollHeight;
+    }
+  },
+
+  applySingleFileAIRunSnapshot(snap) {
+    if (!snap) return;
+    this.singleFileAIActiveRunID = snap.run_id;
+
+    const startToolbarBtn = document.getElementById("btn-single-ai-start-toolbar");
+    const stopToolbarBtn = document.getElementById("btn-single-ai-stop-toolbar");
+    const stopFooterBtn = document.getElementById("btn-single-ai-stop-footer");
+    const retryBtn = document.getElementById("btn-single-ai-retry");
+    const statusText = document.getElementById("single-ai-scan-status-text");
+    const modelBadge = document.getElementById("single-ai-model-badge");
+    const contentEl = document.getElementById("single-ai-content");
+    const actionsCard = document.getElementById("single-ai-actions-card");
+    const actionsList = document.getElementById("single-ai-actions-list");
+    const footerInfo = document.getElementById("single-ai-footer-info");
+    const cacheBadge = document.getElementById("single-ai-cache-badge");
+    const citationBadge = document.getElementById("single-ai-citation-badge");
+    const ruleOutdatedAlert = document.getElementById("single-ai-rule-outdated-alert");
+
+    const statTotal = document.getElementById("single-ai-stat-total");
+    const statWarnError = document.getElementById("single-ai-stat-warn-error");
+    const statSuppressed = document.getElementById("single-ai-stat-suppressed");
+    const statRate = document.getElementById("single-ai-stat-rate");
+    const statKnownFaults = document.getElementById("single-ai-stat-known-faults");
+    const statClusters = document.getElementById("single-ai-stat-clusters");
+    const statDuration = document.getElementById("single-ai-stat-duration");
+
+    const isTerminal = ["completed", "partial", "cancelled", "failed", "interrupted"].includes(snap.status);
+
+    if (modelBadge && (snap.model || snap.provider)) {
+      modelBadge.innerText = `${snap.model || "default"} (${snap.provider || "ollama"})`;
+    }
+
+    // 统计面板更新
+    const s = snap.stats || (snap.result && snap.result.stats);
+    if (s) {
+      const totalLines = s.totalLines ?? s.total_lines_scanned ?? 0;
+      const matchedWarnError = s.matchedWarnError ?? s.matched_level_lines ?? 0;
+      const suppressedNoise = s.suppressedNoise ?? s.suppressed_noises ?? 0;
+      const knownFaults = s.matchedKnownFault ?? s.matched_known_faults ?? 0;
+      const clusterCount = s.clusterCount ?? s.filtered_core_lines ?? 0;
+      const scanDurationMs = s.scanDurationMs ?? s.duration_ms ?? 0;
+      const noiseRate = s.noise_suppression_rate !== undefined
+        ? s.noise_suppression_rate.toFixed(1) + "%"
+        : (matchedWarnError > 0 ? ((suppressedNoise / matchedWarnError) * 100).toFixed(1) + "%" : "0.0%");
+
+      if (statTotal) statTotal.innerText = totalLines.toLocaleString();
+      if (statWarnError) statWarnError.innerText = matchedWarnError.toLocaleString();
+      if (statSuppressed) statSuppressed.innerText = suppressedNoise.toLocaleString();
+      if (statRate) statRate.innerText = noiseRate;
+      if (statKnownFaults) statKnownFaults.innerText = knownFaults.toLocaleString();
+      if (statClusters) {
+        if (s.total_clusters && s.total_clusters > 0) {
+          statClusters.innerText = `${s.selected_clusters || s.total_clusters} / ${s.total_clusters}`;
+          statClusters.title = `检出 ${s.total_clusters} 类聚类模式，精选送入大模型 ${s.selected_clusters || s.total_clusters} 类${s.omitted_clusters ? `，预算截断省略 ${s.omitted_clusters} 类` : ''}`;
+        } else {
+          statClusters.innerText = clusterCount.toLocaleString();
+        }
+      }
+      if (statDuration) {
+        statDuration.innerText = `${scanDurationMs} ms`;
+        if (s.is_p95_approx) {
+          statDuration.title = `扫描耗时: ${scanDurationMs} ms (含 P95 近似抽样标记)`;
+        }
+      }
+
+      if (s.from_cache && cacheBadge) cacheBadge.style.display = "inline-flex";
+      if (s.rule_outdated && ruleOutdatedAlert) ruleOutdatedAlert.style.display = "inline-flex";
+      if (s.saliency_info_events && s.saliency_info_events.length > 0) {
+        this.renderSingleAISaliencyEvents(s.saliency_info_events);
+      }
+    }
+
+    // 聚类事件更新
+    const events = snap.events || (snap.result && snap.result.events);
+    if (Array.isArray(events) && events.length > 0) {
+      this.singleFileAIContext.events = events;
+      this.renderSingleFileEvents(events);
+    }
+
+    // 跨节点 Agent 探索链更新
+    const traces = (snap.result && snap.result.agent_traces) || snap.agent_traces;
+    if (Array.isArray(traces) && traces.length > 0) {
+      this.renderSingleAiAgentTraces(traces);
+    }
+
+    // 覆盖度与警告
+    const warnings = snap.coverage_warnings || (snap.result && snap.result.coverage_warnings);
+    if (Array.isArray(warnings) && warnings.length > 0 && statusText) {
+      statusText.title = warnings.join(" | ");
+    }
+
+    // 引用确凿率
+    const citRep = snap.result && snap.result.citation_report;
+    if (citRep && citationBadge) {
+      citationBadge.style.display = "inline-flex";
+      if (citRep.accuracy_rate >= 90) {
+        citationBadge.className = "badge badge-success";
+        citationBadge.style.background = "rgba(16, 185, 129, 0.15)";
+        citationBadge.style.color = "#10b981";
+        citationBadge.style.border = "1px solid rgba(16, 185, 129, 0.3)";
+        citationBadge.innerHTML = `🎯 引用行号: ${citRep.accuracy_rate}% 确凿 (${citRep.valid_citations}/${citRep.total_citations}) (日志证据索引定位)`;
+      } else {
+        citationBadge.className = "badge badge-warning";
+        citationBadge.style.background = "rgba(245, 158, 11, 0.15)";
+        citationBadge.style.color = "#f59e0b";
+        citationBadge.style.border = "1px solid rgba(245, 158, 11, 0.3)";
+        citationBadge.innerHTML = `⚠️ 引用行号: ${citRep.accuracy_rate}% 确凿 (检出虚构并标记)`;
+      }
+      citationBadge.title = `引用总计 ${citRep.total_citations} 处，确凿定位 ${citRep.valid_citations} 处 (静默纠偏 ${citRep.corrected_citations} 处)，疑似虚构 ${citRep.hallucinated_citations} 处。说明：行号引用仅作为原始日志索引定位参考，非确定性事实真理。`;
+    }
+
+    // 建议排障操作
+    if (snap.result && snap.result.suggested_actions && snap.result.suggested_actions.length > 0 && actionsCard && actionsList) {
+      actionsCard.style.display = "block";
+      actionsList.innerHTML = snap.result.suggested_actions.map((act, idx) => `
+        <div style="display: flex; align-items: flex-start; gap: 8px; font-size: 12px; color: var(--text-primary); padding: 4px 0;">
+          <span style="color: #10b981; font-weight: 700;">${idx + 1}.</span>
+          <span>${this.escape(act)}</span>
+        </div>
+      `).join("");
+    }
+
+    // 报告内容
+    if (snap.result) {
+      const content = snap.result.final_content || snap.result.content || (snap.result.ai_analysis && snap.result.ai_analysis.raw_markdown) || "";
+      this.singleFileAIContext.finalContent = content;
+      this.singleFileAIContext.buffer = content;
+      if (contentEl && content) {
+        contentEl.innerHTML = this.formatMarkdown(content);
+      }
+    } else if (snap.live_content && contentEl) {
+      this.singleFileAIContext.finalContent = snap.live_content;
+      this.singleFileAIContext.buffer = snap.live_content;
+      contentEl.innerHTML = this.formatMarkdown(snap.live_content);
+    } else if (snap.error && contentEl) {
+      contentEl.innerHTML = `
+        <div style="padding: 16px; border-radius: 6px; background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.4); color: #fca5a5; margin: 10px 0;">
+          <div style="font-weight: 700; font-size: 14px; margin-bottom: 8px;">❌ 大模型推理失败</div>
+          <div style="font-size: 13px; line-height: 1.6; word-break: break-all;">${this.escape(snap.error)}</div>
+        </div>
+      `;
+    }
+
+    // 阶段与状态标签
+    this.updateSingleFileAIStageUI(snap.stage, snap.status, snap.status_message || snap.error);
+
+    // 底部信息栏
+    if (footerInfo) {
+      const cacheInfo = (snap.result && snap.result.from_cache) ? " | ⚡ 命中本地二级缓存" : "";
+      footerInfo.innerText = `状态: ${snap.status} | 阶段: ${snap.stage} | 模型: ${snap.model || "default"}${cacheInfo}`;
+    }
+
+    // 按钮状态切换
+    if (isTerminal) {
+      if (stopToolbarBtn) stopToolbarBtn.style.display = "none";
+      if (stopFooterBtn) stopFooterBtn.style.display = "none";
+      if (startToolbarBtn) {
+        startToolbarBtn.disabled = false;
+        startToolbarBtn.innerHTML = "⚡ 重新分析";
+        startToolbarBtn.style.display = "inline-flex";
+      }
+      if (retryBtn) {
+        retryBtn.disabled = false;
+        retryBtn.innerHTML = "🔄 重新推演";
+        retryBtn.style.display = "inline-flex";
+      }
+    } else {
+      if (stopToolbarBtn) stopToolbarBtn.style.display = "inline-flex";
+      if (stopFooterBtn) stopFooterBtn.style.display = "inline-flex";
+      if (startToolbarBtn) {
+        startToolbarBtn.disabled = true;
+        startToolbarBtn.innerHTML = "⏳ 分析中...";
+      }
+      if (retryBtn) {
+        retryBtn.disabled = true;
+        retryBtn.innerHTML = "⏳ 推演中...";
+      }
+    }
+  },
+
+  async restoreSingleFileAIRun(archiveID, filePath, runID) {
+    const storageKey = this.getSingleFileAIRunStorageKey(archiveID, filePath);
+    const token = this.token || localStorage.getItem("auth_token") || localStorage.getItem("token") || "";
+    try {
+      const res = await fetch(`/api/reports/ai-single-file/runs/${encodeURIComponent(runID)}`, {
+        headers: {
+          "Authorization": token ? `Bearer ${token}` : ""
+        }
+      });
+      if (res.status === 401 || res.status === 403) {
+        sessionStorage.removeItem(storageKey);
+        const statusText = document.getElementById("single-ai-scan-status-text");
+        if (statusText) statusText.innerText = "无权访问此历史任务或权限已撤销";
+        this.detectAndFillSingleFileTimerange(archiveID, filePath);
+        return;
+      }
+      if (!res.ok) {
+        sessionStorage.removeItem(storageKey);
+        this.detectAndFillSingleFileTimerange(archiveID, filePath);
+        return;
+      }
+      const snap = await res.json();
+      this.singleFileAIActiveRunID = snap.run_id;
+      this.applySingleFileAIRunSnapshot(snap);
+
+      if (snap.status === "queued" || snap.status === "running") {
+        this.subscribeSingleFileAIRun(snap.run_id, 0);
+      }
+    } catch (e) {
+      console.warn("恢复单文件推演作业失败:", e);
+      sessionStorage.removeItem(storageKey);
+      this.detectAndFillSingleFileTimerange(archiveID, filePath);
+    }
+  },
+
   triggerSingleFileAIDiagnosis(archiveID, filePath, levels = "WARN,ERROR", options = null) {
     this.openSingleFileAIModal(archiveID, filePath, levels, options);
   },
@@ -2883,14 +3220,24 @@
       `;
     }
 
-    // 若未显式指定起止时间，自动探测并预填日志文件的起止时间
-    if (!options || (!options.startTime && !options.endTime)) {
-      if (startInput) startInput.value = "";
-      if (endInput) endInput.value = "";
-      if (statusText) statusText.innerText = "⏱️ 正在探测日志起止时间...";
-      this.detectAndFillSingleFileTimerange(archiveID, filePath);
+    const storageKey = this.getSingleFileAIRunStorageKey(archiveID, filePath);
+    if (options && options.forceReset) {
+      sessionStorage.removeItem(storageKey);
+    }
+    const savedRunID = (!options || !options.forceReset) ? sessionStorage.getItem(storageKey) : null;
+    if (savedRunID) {
+      if (statusText) statusText.innerText = "⏱️ 正在尝试恢复已有推演作业状态...";
+      this.restoreSingleFileAIRun(archiveID, filePath, savedRunID);
     } else {
-      if (statusText) statusText.innerText = "已就绪，请核对采样窗口后点击【开始分析】";
+      // 若未显式指定起止时间，自动探测并预填日志文件的起止时间
+      if (!options || (!options.startTime && !options.endTime)) {
+        if (startInput) startInput.value = "";
+        if (endInput) endInput.value = "";
+        if (statusText) statusText.innerText = "⏱️ 正在探测日志起止时间...";
+        this.detectAndFillSingleFileTimerange(archiveID, filePath);
+      } else {
+        if (statusText) statusText.innerText = "已就绪，请核对采样窗口后点击【开始分析】";
+      }
     }
   },
 
@@ -2940,11 +3287,53 @@
     }
   },
 
-  stopSingleFileAIAnalysis() {
+  async stopSingleFileAIAnalysis() {
+    const runID = this.singleFileAIActiveRunID;
+    const statusText = document.getElementById("single-ai-scan-status-text");
+    if (statusText) {
+      statusText.innerText = "⏳ 正在取消推演 (cancel-pending)...";
+    }
+
+    if (runID) {
+      const token = this.token || localStorage.getItem("auth_token") || localStorage.getItem("token") || "";
+      try {
+        const res = await fetch(`/api/reports/ai-single-file/runs/${encodeURIComponent(runID)}/cancel`, {
+          method: "POST",
+          headers: {
+            "Authorization": token ? `Bearer ${token}` : ""
+          }
+        });
+        if (res.ok) {
+          const cancelSnap = await res.json();
+          this.applySingleFileAIRunSnapshot({
+            run_id: runID,
+            status: cancelSnap.status || "cancelled",
+            stage: "done",
+            error: cancelSnap.message || "用户已主动终止推演"
+          });
+        } else {
+          const errText = await res.text();
+          console.warn("取消推演请求失败:", errText);
+          if (statusText) statusText.innerText = `⚠️ 取消失败: ${errText}，可重试`;
+          return;
+        }
+      } catch (err) {
+        console.warn("取消推演网络异常:", err);
+        if (statusText) statusText.innerText = `⚠️ 取消请求异常: ${err.message}，可重试`;
+        return;
+      }
+    }
+
     if (this.singleFileAIAbortCtrl) {
       this.singleFileAIAbortCtrl.abort();
       this.singleFileAIAbortCtrl = null;
     }
+
+    if (this.singleFileAIRenderTimer) {
+      clearTimeout(this.singleFileAIRenderTimer);
+      this.singleFileAIRenderTimer = null;
+    }
+
     const stopToolbarBtn = document.getElementById("btn-single-ai-stop-toolbar");
     if (stopToolbarBtn) stopToolbarBtn.style.display = "none";
     const stopFooterBtn = document.getElementById("btn-single-ai-stop-footer");
@@ -3089,462 +3478,84 @@
     if (contentEl) {
       contentEl.innerHTML = `<div style="color: var(--text-dim); text-align: center; padding: 40px 0;">
         <div class="ai-streaming-cursor" style="display: inline-block;"></div>
-        <div style="margin-top: 10px; color: #6366f1;">正在对单日志文件执行白名单过滤、聚合聚类与流式推理...</div>
+        <div style="margin-top: 10px; color: #6366f1;">正在初始化后台推演作业、准入调度与特征流...</div>
       </div>`;
     }
 
-    let buffer = "";
+    const enableHopsEl = document.getElementById("single-ai-enable-agent-hops");
+    const maxHopsEl = document.getElementById("single-ai-max-hops");
+    const enableAgentHops = enableHopsEl ? enableHopsEl.checked : true;
+    const maxHops = maxHopsEl ? maxHopsEl.value : "2";
+
+    const levelsArray = levels ? levels.split(",").map(l => l.trim()).filter(Boolean) : ["WARN", "ERROR"];
+
+    const reqBody = {
+      archive_id: archiveID,
+      file_path: filePath,
+      levels: levelsArray,
+      start_time: currentOpts.startTime,
+      end_time: currentOpts.endTime,
+      tail_lines: parseInt(currentOpts.tailLines, 10) || 0,
+      force_refresh: !!forceRefresh,
+      enable_agent_hops: enableAgentHops,
+      max_hops: parseInt(maxHops, 10) || 2
+    };
+
+    const token = this.token || localStorage.getItem("auth_token") || localStorage.getItem("token") || "";
 
     try {
-      const token = localStorage.getItem("token") || "";
-      let url = `/api/reports/ai-stream-file?archive_id=${encodeURIComponent(archiveID)}&file_path=${encodeURIComponent(filePath)}&levels=${encodeURIComponent(levels)}&token=${encodeURIComponent(token)}`;
-      if (forceRefresh) url += "&force_refresh=true";
-      if (currentOpts.startTime) url += `&start_time=${encodeURIComponent(currentOpts.startTime)}`;
-      if (currentOpts.endTime) url += `&end_time=${encodeURIComponent(currentOpts.endTime)}`;
-      if (currentOpts.tailLines && currentOpts.tailLines !== "0") url += `&tail_lines=${encodeURIComponent(currentOpts.tailLines)}`;
-
-      const enableHopsEl = document.getElementById("single-ai-enable-agent-hops");
-      const maxHopsEl = document.getElementById("single-ai-max-hops");
-      const enableAgentHops = enableHopsEl ? enableHopsEl.checked : true;
-      const maxHops = maxHopsEl ? maxHopsEl.value : "2";
-      if (enableAgentHops) {
-        url += `&enable_agent_hops=true&max_hops=${encodeURIComponent(maxHops)}`;
-      }
-
-      const response = await fetch(url, {
+      const response = await fetch("/api/reports/ai-single-file/runs", {
+        method: "POST",
         headers: {
+          "Content-Type": "application/json",
           "Authorization": token ? `Bearer ${token}` : ""
         },
-        signal: this.singleFileAIAbortCtrl.signal
+        body: JSON.stringify(reqBody)
       });
+
+      if (response.status === 401 || response.status === 403) {
+        const errText = await response.text();
+        throw new Error(errText || "权限不足或用户已被禁用");
+      }
+
+      if (response.status === 429) {
+        const retryAfter = response.headers.get("Retry-After") || "15";
+        throw new Error(`系统当前并发推演任务已达上限或队列已满，请等待约 ${retryAfter} 秒后重试`);
+      }
+
+      if (response.status === 409) {
+        throw new Error("幂等请求冲突：相同的 Idempotency-Key 对应不同的参数，请更换重试");
+      }
+
+      if (response.status === 413) {
+        throw new Error("日志文件大小超过单次推演容量上限 (默认 1GiB)，请缩小起止时间或行数窗口");
+      }
 
       if (!response.ok) {
         throw new Error(await response.text());
       }
 
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder("utf-8");
-      let partialLine = "";
+      const resData = await response.json();
+      const runID = resData.run_id;
+      this.singleFileAIActiveRunID = runID;
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
+      // 持久化到当前用户的 sessionStorage
+      const storageKey = this.getSingleFileAIRunStorageKey(archiveID, filePath);
+      sessionStorage.setItem(storageKey, runID);
 
-        const text = decoder.decode(value, { stream: true });
-        const lines = (partialLine + text).split("\n");
-        partialLine = lines.pop();
+      // 发起 SSE 流式订阅
+      await this.subscribeSingleFileAIRun(runID, 0);
 
-        for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed || !trimmed.startsWith("data: ")) continue;
-          const dataStr = trimmed.substring(6).trim();
-          if (dataStr === "[DONE]") break;
-
-          try {
-            const ev = JSON.parse(dataStr);
-            if (ev.type === "start") {
-              if (modelBadge) {
-                modelBadge.innerText = `${ev.model || "default"} (${ev.provider || "ollama"})`;
-              }
-              if (statusText) {
-                statusText.innerText = `正在连接大模型推理引擎 (${ev.model})...`;
-              }
-            } else if (ev.type === "stats" && ev.stats) {
-              const s = ev.stats;
-              const totalLines = s.totalLines ?? s.total_lines_scanned ?? 0;
-              const matchedWarnError = s.matchedWarnError ?? s.matched_level_lines ?? 0;
-              const suppressedNoise = s.suppressedNoise ?? s.suppressed_noises ?? 0;
-              const knownFaults = s.matchedKnownFault ?? s.matched_known_faults ?? 0;
-              const clusterCount = s.clusterCount ?? s.filtered_core_lines ?? 0;
-              const scanDurationMs = s.scanDurationMs ?? s.duration_ms ?? 0;
-              const noiseRate = s.noise_suppression_rate !== undefined
-                ? s.noise_suppression_rate.toFixed(1) + "%"
-                : (matchedWarnError > 0 ? ((suppressedNoise / matchedWarnError) * 100).toFixed(1) + "%" : "0.0%");
-
-              if (statTotal) statTotal.innerText = totalLines.toLocaleString();
-              if (statWarnError) statWarnError.innerText = matchedWarnError.toLocaleString();
-              if (statSuppressed) statSuppressed.innerText = suppressedNoise.toLocaleString();
-              if (statRate) statRate.innerText = noiseRate;
-              if (statKnownFaults) statKnownFaults.innerText = knownFaults.toLocaleString();
-              if (statClusters) statClusters.innerText = clusterCount.toLocaleString();
-              if (statDuration) statDuration.innerText = `${scanDurationMs} ms`;
-
-              if (s.from_cache && cacheBadge) {
-                cacheBadge.style.display = "inline-flex";
-              }
-              if (s.rule_outdated && ruleOutdatedAlert) {
-                ruleOutdatedAlert.style.display = "inline-flex";
-              }
-
-              if (s.saliency_info_events && s.saliency_info_events.length > 0) {
-                this.renderSingleAISaliencyEvents(s.saliency_info_events);
-              }
-
-              if (statusText) {
-                if (s.from_cache) {
-                  statusText.innerText = "⚡ 命中二级持久化缓存，正在极速回放推演战报...";
-                } else {
-                  statusText.innerText = `四阶段流水线: ① 误报白名单过滤消除 ${suppressedNoise} 条 (${noiseRate}) -> ② 故障规则匹配识别 ${knownFaults} 条已知故障 -> ③ Drain 聚类提炼 ${clusterCount} 组核心模式 -> ④ 正在送入大模型深度推演...`;
-                }
-              }
-            } else if (ev.type === "events" && Array.isArray(ev.events)) {
-              this.singleFileAIContext.events = ev.events;
-              this.renderSingleFileEvents(ev.events);
-              const cCount = ev.events.length;
-              const tabClusterBadge = document.getElementById("single-ai-tab-cluster-count");
-              if (tabClusterBadge) tabClusterBadge.innerText = String(cCount);
-              const jumpCount = document.getElementById("single-ai-jump-cluster-count");
-              if (jumpCount) jumpCount.innerText = String(cCount);
-              const bridgeCount = document.getElementById("bridge-cluster-count");
-              if (bridgeCount) bridgeCount.innerText = String(cCount);
-              if (cCount > 0) {
-                const jumpPill = document.getElementById("single-ai-cluster-jump-pill");
-                if (jumpPill) jumpPill.style.display = "inline-flex";
-                const bridge = document.getElementById("single-ai-evidence-bridge");
-                if (bridge) bridge.style.display = "flex";
-              }
-            } else if (ev.type === "llm_start") {
-              this.singleFileAIContext.isExternal = !!ev.is_external;
-              this.singleFileAIContext.llmInfo = ev;
-              if (ev.from_cache && cacheBadge) {
-                cacheBadge.style.display = "inline-flex";
-              }
-              if (modelBadge && ev.model) {
-                modelBadge.innerText = `${ev.model} (${ev.provider || "external"})`;
-              }
-              if (statusText) {
-                if (ev.from_cache) {
-                  statusText.innerText = `⚡ 正在极速回放本地缓存报告 (${ev.model})...`;
-                } else {
-                  statusText.innerText = `正在与外部大模型 [${ev.model}] 进行实时推演交互...`;
-                }
-              }
-              if (ev.is_external && contentEl) {
-                contentEl.innerHTML = `
-                  <div class="ai-interaction-live-box">
-                    <div class="ai-interaction-live-header">
-                      <span style="display: flex; align-items: center;">
-                        <span class="ai-interaction-pulse-dot"></span>
-                        <span>外部大模型实时交互推演进行中 (模型: <strong>${this.escape(ev.model || "")}</strong>)</span>
-                      </span>
-                      <span id="single-ai-live-time" style="font-size: 11px; color: var(--text-dim);">${ev.start_time || ""}</span>
-                    </div>
-                    <div class="ai-interaction-request-meta">
-                      <span>🚀 POST ${this.escape(ev.base_url || "/v1/chat/completions")}</span>
-                      <button type="button" class="btn btn-xs btn-outline" onclick="app.toggleSingleAIPromptDetails()" style="font-size: 10px; padding: 1px 6px;">📋 展开/收起请求 Prompt</button>
-                    </div>
-                    <div id="single-ai-live-prompt-drawer" class="ai-interaction-prompt-box" style="display: none;">${this.escape(ev.prompt || "")}</div>
-                    <div id="single-ai-live-think-box" class="ai-interaction-think-box" style="display: none;">
-                      <div class="ai-interaction-think-header">
-                        <span class="ai-interaction-pulse-dot" style="background: #f59e0b; box-shadow: 0 0 8px #f59e0b;"></span>
-                        <span>🧠 大模型深度推理思考过程 (Thinking Process)</span>
-                      </div>
-                      <div id="single-ai-live-think-content" class="ai-interaction-think-content"></div>
-                    </div>
-                    <div class="ai-interaction-live-report-wrapper">
-                      <div style="font-weight: 700; font-size: 13px; color: var(--text-primary); margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between;">
-                        <div style="display: flex; align-items: center; gap: 6px;">
-                          <span>🎯 诊断推演报告 (实时生成中)</span>
-                          <span class="ai-interaction-pulse-dot"></span>
-                        </div>
-                        <span id="single-ai-live-chars-count" style="font-size: 11px; font-weight: normal; color: var(--text-dim);">已输出 0 字符</span>
-                      </div>
-                      <div id="single-ai-live-report-body" class="markdown-body">
-                        <span class="ai-streaming-cursor"></span>
-                      </div>
-                    </div>
-                  </div>
-                `;
-              }
-            } else if (ev.type === "agent_thought") {
-              const card = document.getElementById("single-ai-agent-traces-card");
-              if (card) card.style.display = "block";
-              if (statusText) statusText.innerText = `Agent 正在思考跨节点下钻动因 (第 ${ev.hop || 1} 步)...`;
-              this.appendSingleAiAgentThought(ev.thought, ev.hop || 1);
-            } else if (ev.type === "agent_action") {
-              const card = document.getElementById("single-ai-agent-traces-card");
-              if (card) card.style.display = "block";
-              if (statusText) statusText.innerText = `Agent 正在发起工具调用: ${ev.action}...`;
-              this.appendSingleAiAgentAction(ev.action, ev.input, ev.hop || 1);
-            } else if (ev.type === "agent_observation") {
-              const card = document.getElementById("single-ai-agent-traces-card");
-              if (card) card.style.display = "block";
-              if (statusText) statusText.innerText = `Agent 已获取对端客观证据，同步推理上下文...`;
-              this.appendSingleAiAgentObservation(ev.observation, ev.hop || 1);
-            } else if (ev.type === "chunk" && ev.chunk) {
-              buffer += ev.chunk;
-              this.singleFileAIContext.buffer = buffer;
-              const liveReportEl = document.getElementById("single-ai-live-report-body");
-              const liveThinkBox = document.getElementById("single-ai-live-think-box");
-              const liveThinkContent = document.getElementById("single-ai-live-think-content");
-              const liveCharsCount = document.getElementById("single-ai-live-chars-count");
-
-              if (liveCharsCount) {
-                liveCharsCount.innerText = `已输出 ${buffer.length.toLocaleString()} 字符`;
-              }
-
-              if (liveReportEl) {
-                let thinkText = "";
-                let reportMarkdown = buffer;
-
-                if (buffer.includes("<think>")) {
-                  const thinkEndIdx = buffer.lastIndexOf("</think>");
-                  if (thinkEndIdx !== -1) {
-                    const thinkMatches = buffer.match(/<think>([\s\S]*?)<\/think>/g);
-                    if (thinkMatches && thinkMatches.length > 0) {
-                      thinkText = thinkMatches.map(m => m.replace(/<\/?think>/g, "").trim()).filter(Boolean).join("\n\n---\n\n");
-                    }
-                    reportMarkdown = buffer.substring(thinkEndIdx + 8).trimStart();
-                  } else {
-                    const thinkStartIdx = buffer.indexOf("<think>");
-                    thinkText = buffer.substring(thinkStartIdx + 7).trimStart();
-                    reportMarkdown = buffer.substring(0, thinkStartIdx).trim();
-                  }
-                }
-
-                if (liveThinkBox && liveThinkContent) {
-                  if (thinkText.trim()) {
-                    liveThinkBox.style.display = "block";
-                    liveThinkContent.innerText = thinkText;
-                    liveThinkContent.scrollTop = liveThinkContent.scrollHeight;
-                  }
-                }
-
-                if (reportMarkdown.trim()) {
-                  liveReportEl.innerHTML = this.formatMarkdown(reportMarkdown) + '<span class="ai-streaming-cursor"></span>';
-                } else if (!thinkText.trim()) {
-                  liveReportEl.innerHTML = '<span class="ai-streaming-cursor"></span>';
-                } else {
-                  liveReportEl.innerHTML = '<div style="color: var(--text-dim); font-size: 12px; font-style: italic; padding: 6px 0;">🧠 正在深度逻辑思考中，即将输出最终排障推演结论...</div><span class="ai-streaming-cursor"></span>';
-                }
-
-                if (contentEl) {
-                  contentEl.scrollTop = contentEl.scrollHeight;
-                }
-              } else if (contentEl) {
-                contentEl.innerHTML = this.formatMarkdown(buffer) + '<span class="ai-streaming-cursor"></span>';
-                contentEl.scrollTop = contentEl.scrollHeight;
-              }
-              if (statusText) {
-                statusText.innerText = `大模型正在交互推演中... (已输出 ${buffer.length.toLocaleString()} 字符)`;
-              }
-            } else if (ev.type === "error") {
-              if (buffer && buffer.trim()) {
-                this.renderSingleFileAIInterrupted(ev.error, buffer);
-              } else {
-                buffer += `\n\n> ❌ **分析错误**: ${this.escape(ev.error)}\n`;
-                this.singleFileAIContext.buffer = buffer;
-                if (contentEl) {
-                  contentEl.innerHTML = `
-                    <div style="padding: 16px; border-radius: 6px; background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.4); color: #fca5a5; margin: 10px 0;">
-                      <div style="font-weight: 700; font-size: 14px; margin-bottom: 8px;">❌ 大模型推理失败</div>
-                      <div style="font-size: 13px; line-height: 1.6; word-break: break-all;">${this.escape(ev.error)}</div>
-                      <div style="margin-top: 10px; font-size: 12px; color: var(--text-dim);">系统已取消本地启发式保底机制，请检查大模型网络连通性、BaseURL 配置或 API 密钥后重试。</div>
-                    </div>
-                  `;
-                }
-                if (statusText) statusText.innerText = "大模型推理失败";
-              }
-            } else if (ev.type === "done" && ev.result) {
-              const res = ev.result;
-              this.singleFileAIContext.result = res;
-              const eventsList = ev.events || res.events;
-              if (Array.isArray(eventsList) && (!this.singleFileAIContext.events || this.singleFileAIContext.events.length === 0)) {
-                this.singleFileAIContext.events = eventsList;
-                this.renderSingleFileEvents(eventsList);
-              }
-              const currentEvents = this.singleFileAIContext.events || eventsList || [];
-              const cCount = currentEvents.length;
-              const tabClusterBadge = document.getElementById("single-ai-tab-cluster-count");
-              if (tabClusterBadge) tabClusterBadge.innerText = String(cCount);
-              const jumpCount = document.getElementById("single-ai-jump-cluster-count");
-              if (jumpCount) jumpCount.innerText = String(cCount);
-              const bridgeCount = document.getElementById("bridge-cluster-count");
-              if (bridgeCount) bridgeCount.innerText = String(cCount);
-              if (cCount > 0) {
-                const jumpPill = document.getElementById("single-ai-cluster-jump-pill");
-                if (jumpPill) jumpPill.style.display = "inline-flex";
-                const bridge = document.getElementById("single-ai-evidence-bridge");
-                if (bridge) bridge.style.display = "flex";
-              }
-              const saliencyList = ev.stats?.saliency_info_events || res.stats?.saliency_info_events;
-              if (Array.isArray(saliencyList) && saliencyList.length > 0) {
-                this.renderSingleAISaliencyEvents(saliencyList);
-              }
-              const traces = ev.agent_traces || res.agent_traces;
-              if (Array.isArray(traces) && traces.length > 0) {
-                this.renderSingleAiAgentTraces(traces);
-              }
-              const isExternal = ev.is_external || this.singleFileAIContext.isExternal;
-              const promptText = ev.prompt || this.singleFileAIContext.llmInfo?.prompt || "";
-              let finalContent = ev.final_content || res.content || (res.ai_analysis && res.ai_analysis.raw_markdown) || buffer;
-
-              // 如果 buffer 为空或全为空白字符，但后端返回了 finalContent 或 raw_markdown，自动回退赋值给 buffer
-              if (!buffer.trim() && finalContent) {
-                buffer = finalContent;
-              }
-              this.singleFileAIContext.buffer = buffer;
-
-              // 如果包含思考标签 <think>...</think>，提取思考过程 (支持多跳聚合)
-              let thinkContent = "";
-              if (isExternal && buffer.includes("<think>")) {
-                const thinkEndIdx = buffer.lastIndexOf("</think>");
-                if (thinkEndIdx !== -1) {
-                  const thinkMatches = buffer.match(/<think>([\s\S]*?)<\/think>/g);
-                  if (thinkMatches && thinkMatches.length > 0) {
-                    thinkContent = thinkMatches.map(m => m.replace(/<\/?think>/g, "").trim()).filter(Boolean).join("\n\n---\n\n");
-                  }
-                  if (!ev.final_content && !res.content && (!res.ai_analysis || !res.ai_analysis.raw_markdown)) {
-                    finalContent = buffer.substring(thinkEndIdx + 8).trim();
-                  }
-                } else {
-                  const thinkStartIdx = buffer.indexOf("<think>");
-                  thinkContent = buffer.substring(thinkStartIdx + 7).trim();
-                  if (!ev.final_content && !res.content && (!res.ai_analysis || !res.ai_analysis.raw_markdown)) {
-                    finalContent = buffer.substring(0, thinkStartIdx).trim();
-                  }
-                }
-              }
-              if (finalContent && finalContent.includes("<think>")) {
-                finalContent = finalContent.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
-              }
-
-              this.singleFileAIContext.finalContent = finalContent;
-
-              if (contentEl) {
-                if (isExternal) {
-                  const durationSec = ((Date.now() - this.singleFileAIContext.startTime) / 1000).toFixed(1);
-                  const modelName = this.singleFileAIContext.llmInfo?.model || res.model || "外部大模型";
-                  const streamLogText = buffer.trim() || (finalContent ? finalContent.trim() : "");
-                  const streamLogContent = streamLogText
-                    ? this.escape(streamLogText)
-                    : '<div style="color: var(--text-dim); font-style: italic; padding: 12px; text-align: center;">ℹ️ 外部大模型交互完成，暂无独立原始交互流。</div>';
-
-                  contentEl.innerHTML = `
-                    <!-- 💬 外部大模型交互过程折叠面板 (完全完成推理后默认折叠) -->
-                    <details class="ai-interaction-details">
-                      <summary class="ai-interaction-summary">
-                        <span style="display: flex; align-items: center; gap: 8px;">
-                          <span>💬 外部大模型完整交互过程 (点击展开查看请求 Prompt 与原始交互响应)</span>
-                          <span class="badge" style="font-size: 10px; background: rgba(99, 102, 241, 0.2); color: #a5b4fc; border: 1px solid rgba(99,102,241,0.3);">${this.escape(modelName)}</span>
-                          <span style="font-size: 11px; color: var(--text-dim); font-weight: normal;">共 ${(buffer || finalContent || "").length.toLocaleString()} 字符 · 交互耗时 ${durationSec}s</span>
-                        </span>
-                        <span class="ai-interaction-chevron">▼</span>
-                      </summary>
-                      <div class="ai-interaction-body">
-                        ${promptText ? `
-                          <div style="font-weight: 600; color: #a5b4fc; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center;">
-                            <span>📤 发送给大模型的原始 Prompt 上下文:</span>
-                            <button type="button" class="btn btn-xs btn-outline" onclick="event.stopPropagation(); app.copySingleAIPrompt()" style="font-size: 10px; padding: 1px 6px;">复制 Prompt</button>
-                          </div>
-                          <pre class="ai-interaction-prompt-box">${this.escape(promptText)}</pre>
-                        ` : ''}
-                        ${thinkContent ? `
-                          <div style="font-weight: 600; color: #f59e0b; margin: 10px 0 6px 0;">🧠 大模型深度推理思考过程 (Thinking Process):</div>
-                          <div style="padding: 10px; background: rgba(245, 158, 11, 0.05); border: 1px solid rgba(245, 158, 11, 0.2); border-radius: 4px; font-family: monospace; font-size: 11.5px; color: #fef3c7; white-space: pre-wrap; margin-bottom: 10px;">${this.escape(thinkContent)}</div>
-                        ` : ''}
-                        <div style="font-weight: 600; color: #10b981; margin: 10px 0 6px 0; display: flex; justify-content: space-between; align-items: center;">
-                          <span>📥 大模型原始流式响应全文:</span>
-                          <button type="button" class="btn btn-xs btn-outline" onclick="event.stopPropagation(); app.copySingleAIRawResponse()" style="font-size: 10px; padding: 1px 6px;">复制原始响应</button>
-                        </div>
-                        <div class="ai-interaction-stream-log" style="max-height: 260px; background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.06); border-radius: 4px;">${streamLogContent}</div>
-                      </div>
-                    </details>
-
-                    <!-- 🎯 最终推演结论报告正文 (优先展开突出显示) -->
-                    <div class="ai-final-conclusion-box">
-                      <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; padding-bottom: 6px; border-bottom: 1px solid rgba(255, 255, 255, 0.08);">
-                        <div style="font-weight: 700; font-size: 14px; color: var(--text-primary); display: flex; align-items: center; gap: 6px;">
-                          <span>🎯 诊断推演最终结论报告</span>
-                          <span class="badge badge-success" style="font-size: 10px;">推理完成</span>
-                        </div>
-                        <button type="button" class="btn btn-xs btn-outline" onclick="app.copySingleFileAIReport()" style="font-size: 11px;">📋 仅复制结论</button>
-                      </div>
-                      <div class="markdown-body">${this.formatMarkdown(finalContent)}</div>
-                    </div>
-                  `;
-                } else {
-                  contentEl.innerHTML = this.formatMarkdown(buffer);
-                }
-              }
-
-              if (res.suggestedActions && res.suggestedActions.length > 0 && actionsCard && actionsList) {
-                actionsCard.style.display = "block";
-                actionsList.innerHTML = res.suggestedActions.map((act, idx) => `
-                  <div style="display: flex; align-items: flex-start; gap: 8px; font-size: 12px; color: var(--text-primary); padding: 4px 0;">
-                    <span style="color: #10b981; font-weight: 700;">${idx + 1}.</span>
-                    <span>${this.escape(act)}</span>
-                  </div>
-                `).join("");
-              }
-
-              if ((ev.from_cache || res.from_cache) && cacheBadge) {
-                cacheBadge.style.display = "inline-flex";
-              }
-              if ((ev.rule_outdated || res.rule_outdated) && ruleOutdatedAlert) {
-                ruleOutdatedAlert.style.display = "inline-flex";
-              }
-              const citRep = ev.citation_report || res.citation_report;
-              if (citRep && citationBadge) {
-                citationBadge.style.display = "inline-flex";
-                if (citRep.accuracy_rate >= 90) {
-                  citationBadge.className = "badge badge-success";
-                  citationBadge.style.background = "rgba(16, 185, 129, 0.15)";
-                  citationBadge.style.color = "#10b981";
-                  citationBadge.style.border = "1px solid rgba(16, 185, 129, 0.3)";
-                  citationBadge.innerHTML = `🎯 行号引用: ${citRep.accuracy_rate}% 确凿 (${citRep.valid_citations}/${citRep.total_citations})`;
-                } else {
-                  citationBadge.className = "badge badge-warning";
-                  citationBadge.style.background = "rgba(245, 158, 11, 0.15)";
-                  citationBadge.style.color = "#f59e0b";
-                  citationBadge.style.border = "1px solid rgba(245, 158, 11, 0.3)";
-                  citationBadge.innerHTML = `⚠️ 引用确凿率: ${citRep.accuracy_rate}% (检出虚构并标记)`;
-                }
-                citationBadge.title = `引用总计 ${citRep.total_citations} 处，确凿 ${citRep.valid_citations} 处 (静默纠偏 ${citRep.corrected_citations} 处)，疑似虚构 ${citRep.hallucinated_citations} 处`;
-              }
-
-              if (statusText) {
-                if (ev.from_cache || res.from_cache) {
-                  statusText.innerText = "⚡ 来自二级持久化缓存 (极速秒开回放完成)";
-                } else {
-                  statusText.innerText = "大模型交互推演完成，交互过程已自动折叠";
-                }
-              }
-              if (footerInfo) {
-                const cacheInfo = (ev.from_cache || res.from_cache) ? " | ⚡ 命中本地二级缓存" : "";
-                footerInfo.innerText = `提供商: ${res.provider || "external"} | 模型: ${res.model || "default"}${cacheInfo}`;
-              }
-            }
-          } catch (e) {
-            // ignore non-json SSE frames
-          }
-        }
-      }
-
-      if (contentEl && buffer && !this.singleFileAIContext.isExternal) {
-        contentEl.innerHTML = this.formatMarkdown(buffer);
-      }
     } catch (err) {
-      if (err.name === "AbortError") {
-        this.renderSingleFileAIInterrupted("用户已手动中断本次单文件 AI 推演", buffer, true);
-      } else if (buffer && buffer.trim()) {
-        this.renderSingleFileAIInterrupted(err.message, buffer, false);
-      } else {
-        if (contentEl) {
-          contentEl.innerHTML = `<div style="color: #ef4444; padding: 14px; background: rgba(239, 68, 68, 0.1); border-radius: 4px; border: 1px solid rgba(239, 68, 68, 0.25);">
-            <strong>❌ 单文件 AI 分析请求失败:</strong> ${this.escape(err.message)}
-          </div>`;
-        }
-        if (statusText) statusText.innerText = "网络或推演异常";
+      console.warn("启动单文件 AI 分析作业失败:", err);
+      if (contentEl) {
+        contentEl.innerHTML = `<div style="color: #ef4444; padding: 14px; background: rgba(239, 68, 68, 0.1); border-radius: 4px; border: 1px solid rgba(239, 68, 68, 0.25);">
+          <strong>❌ 创建单文件推演作业失败:</strong> ${this.escape(err.message)}
+        </div>`;
       }
-    } finally {
-      this.singleFileAIAbortCtrl = null;
-      const stopToolbarBtn = document.getElementById("btn-single-ai-stop-toolbar");
+      this.updateSingleFileAIStageUI("done", "failed", err.message);
       if (stopToolbarBtn) stopToolbarBtn.style.display = "none";
-      const stopFooterBtn = document.getElementById("btn-single-ai-stop-footer");
       if (stopFooterBtn) stopFooterBtn.style.display = "none";
-
-      const startToolbarBtn = document.getElementById("btn-single-ai-start-toolbar");
       if (startToolbarBtn) {
         startToolbarBtn.disabled = false;
         startToolbarBtn.innerHTML = "⚡ 重新分析";
@@ -3552,6 +3563,421 @@
       if (retryBtn) {
         retryBtn.disabled = false;
         retryBtn.innerHTML = "🔄 重新推演";
+      }
+    }
+  },
+
+  async subscribeSingleFileAIRun(runID, lastEventID = 0, retryCount = 0) {
+    if (!runID) return;
+
+    this._singleFileAIEpoch = (this._singleFileAIEpoch || 0) + 1;
+    const localEpoch = this._singleFileAIEpoch;
+    const targetRunID = runID;
+
+    if (this.singleFileAIAbortCtrl) {
+      this.singleFileAIAbortCtrl.abort();
+    }
+    this.singleFileAIAbortCtrl = new AbortController();
+
+    const token = this.token || localStorage.getItem("auth_token") || localStorage.getItem("token") || "";
+    let url = `/api/reports/ai-single-file/runs/${encodeURIComponent(runID)}/events`;
+    if (lastEventID > 0) {
+      url += `?last_event_id=${lastEventID}`;
+    }
+
+    const headers = {
+      "Authorization": token ? `Bearer ${token}` : ""
+    };
+    if (lastEventID > 0) {
+      headers["Last-Event-ID"] = String(lastEventID);
+    }
+
+    let isTerminalReached = false;
+    let streamReader = null;
+    let maxSeenEventID = lastEventID || 0;
+
+    try {
+      const response = await fetch(url, {
+        headers,
+        signal: this.singleFileAIAbortCtrl.signal
+      });
+
+      if (this._singleFileAIEpoch !== localEpoch || this.singleFileAIActiveRunID !== targetRunID) {
+        return;
+      }
+
+      if (response.status === 401 || response.status === 403) {
+        const errText = await response.text();
+        const contentEl = document.getElementById("single-ai-content");
+        if (contentEl) {
+          contentEl.innerHTML = `<div style="color: #ef4444; padding: 14px; background: rgba(239, 68, 68, 0.1); border-radius: 4px; border: 1px solid rgba(239, 68, 68, 0.25);">
+            <strong>❌ 权限校验失败:</strong> ${this.escape(errText || "缺少目标归档访问权限或已被禁用")}
+          </div>`;
+        }
+        this.updateSingleFileAIStageUI("done", "failed", "权限已撤销或无权访问");
+        return;
+      }
+
+      if (response.status === 404) {
+        const storageKey = this.getSingleFileAIRunStorageKey(this.singleFileAIContext?.archiveID, this.singleFileAIContext?.filePath);
+        sessionStorage.removeItem(storageKey);
+        this.updateSingleFileAIStageUI("done", "failed", "任务未找到或已被过期淘汰");
+        return;
+      }
+
+      if (response.status === 429) {
+        const errText = await response.text();
+        const statusText = document.getElementById("single-ai-scan-status-text");
+        if (statusText) {
+          statusText.innerText = "⚠️ " + (errText || "任务订阅通道数已达上限，请稍后重试");
+        }
+        if (typeof this.showToast === "function") {
+          this.showToast("任务并发订阅通道已满 (429)", "warning");
+        }
+        return;
+      }
+
+      if (!response.ok) {
+        throw new Error(await response.text());
+      }
+
+      streamReader = response.body.getReader();
+      const decoder = new TextDecoder("utf-8");
+      let partialLine = "";
+
+      let currentEvent = { id: 0, event: "message", data: "" };
+
+      const dispatchParsedEvent = async (evObj) => {
+        if (!evObj.data) return;
+        if (this._singleFileAIEpoch !== localEpoch || this.singleFileAIActiveRunID !== targetRunID) {
+          return;
+        }
+
+        // 重复与已覆盖帧抑制：若事件具有有效正整数 ID 且 <= maxSeenEventID，丢弃
+        if (evObj.id && evObj.id > 0 && evObj.id <= maxSeenEventID) {
+          return;
+        }
+
+        let evData = null;
+        try {
+          evData = JSON.parse(evObj.data);
+        } catch (_) {
+          return;
+        }
+
+        const evType = evObj.event || evData.type || "message";
+
+        if (evType === "snapshot_reference") {
+          const targetRun = evData.run_id || runID;
+          const authHeader = token ? { "Authorization": `Bearer ${token}` } : {};
+          const snapRes = await fetch(`/api/reports/ai-single-file/runs/${encodeURIComponent(targetRun)}`, {
+            headers: authHeader,
+            signal: this.singleFileAIAbortCtrl ? this.singleFileAIAbortCtrl.signal : undefined
+          });
+          if (this._singleFileAIEpoch !== localEpoch || this.singleFileAIActiveRunID !== targetRunID) {
+            return;
+          }
+          if (!snapRes.ok) {
+            throw new Error(`获取 snapshot_reference 权威快照失败: HTTP ${snapRes.status}`);
+          }
+          const snap = await snapRes.json();
+          if (this._singleFileAIEpoch !== localEpoch || this.singleFileAIActiveRunID !== targetRunID) {
+            return;
+          }
+          if (!snap) {
+            throw new Error("获取 snapshot_reference 权威快照返回空数据");
+          }
+
+          // 成功获取合法权威快照后，应用快照并推进游标
+          this.applySingleFileAIRunSnapshot(snap);
+          const coveredEventID = Math.max(snap.current_event_id || 0, evObj.id || 0, evData.current_cursor || 0);
+          if (coveredEventID > maxSeenEventID) {
+            maxSeenEventID = coveredEventID;
+            lastEventID = coveredEventID;
+          }
+          if (snap.status && ["completed", "partial", "cancelled", "failed", "interrupted"].includes(snap.status)) {
+            isTerminalReached = true;
+            if (streamReader) {
+              try { await streamReader.cancel(); } catch (_) {}
+            }
+          }
+          return;
+        }
+
+        if (evType === "snapshot" || evType === "reset") {
+          const snap = evData.snapshot || evData;
+          this.applySingleFileAIRunSnapshot(snap);
+          if (evType === "reset") {
+            const statusText = document.getElementById("single-ai-scan-status-text");
+            if (statusText) statusText.innerText = "⚠️ 游标落后于保留窗口，已重置为最新状态快照";
+          }
+          const coveredEventID = Math.max(evObj.id || 0, snap.current_event_id || 0);
+          if (coveredEventID > maxSeenEventID) {
+            maxSeenEventID = coveredEventID;
+            lastEventID = coveredEventID;
+          }
+          if (snap.status && ["completed", "partial", "cancelled", "failed", "interrupted"].includes(snap.status)) {
+            isTerminalReached = true;
+          }
+          return;
+        }
+
+        if (evType === "done") {
+          isTerminalReached = true;
+          this.flushSingleFileAIBatchRender();
+          if (evObj.id && evObj.id > maxSeenEventID) {
+            maxSeenEventID = evObj.id;
+            lastEventID = evObj.id;
+          }
+          if (evData.result) {
+            this.applySingleFileAIRunSnapshot({
+              run_id: runID,
+              status: evData.status || "completed",
+              stage: "done",
+              result: evData.result,
+              stats: evData.result.stats,
+              events: evData.result.events
+            });
+          } else {
+            this.updateSingleFileAIStageUI("done", evData.status || "completed", evData.error || "");
+          }
+          return;
+        }
+
+        // 常规事件：推进游标
+        if (evObj.id && evObj.id > maxSeenEventID) {
+          maxSeenEventID = evObj.id;
+          lastEventID = evObj.id;
+        }
+
+        if (evType === "stage.change") {
+          this.updateSingleFileAIStageUI(evData.stage, evData.status, evData.msg);
+          if (evData.status && ["completed", "partial", "cancelled", "failed", "interrupted"].includes(evData.status)) {
+            isTerminalReached = true;
+          }
+        } else if (evType === "start") {
+          const modelBadge = document.getElementById("single-ai-model-badge");
+          if (modelBadge) {
+            modelBadge.innerText = `${evData.model || "default"} (${evData.provider || "ollama"})`;
+          }
+        } else if (evType === "stats" && evData.stats) {
+          const s = evData.stats;
+          const statTotal = document.getElementById("single-ai-stat-total");
+          const statWarnError = document.getElementById("single-ai-stat-warn-error");
+          const statSuppressed = document.getElementById("single-ai-stat-suppressed");
+          const statRate = document.getElementById("single-ai-stat-rate");
+          const statKnownFaults = document.getElementById("single-ai-stat-known-faults");
+          const statClusters = document.getElementById("single-ai-stat-clusters");
+          const statDuration = document.getElementById("single-ai-stat-duration");
+          const cacheBadge = document.getElementById("single-ai-cache-badge");
+          const ruleOutdatedAlert = document.getElementById("single-ai-rule-outdated-alert");
+
+          const totalLines = s.totalLines ?? s.total_lines_scanned ?? 0;
+          const matchedWarnError = s.matchedWarnError ?? s.matched_level_lines ?? 0;
+          const suppressedNoise = s.suppressedNoise ?? s.suppressed_noises ?? 0;
+          const knownFaults = s.matchedKnownFault ?? s.matched_known_faults ?? 0;
+          const clusterCount = s.clusterCount ?? s.filtered_core_lines ?? 0;
+          const scanDurationMs = s.scanDurationMs ?? s.duration_ms ?? 0;
+          const noiseRate = s.noise_suppression_rate !== undefined
+            ? s.noise_suppression_rate.toFixed(1) + "%"
+            : (matchedWarnError > 0 ? ((suppressedNoise / matchedWarnError) * 100).toFixed(1) + "%" : "0.0%");
+
+          if (statTotal) statTotal.innerText = totalLines.toLocaleString();
+          if (statWarnError) statWarnError.innerText = matchedWarnError.toLocaleString();
+          if (statSuppressed) statSuppressed.innerText = suppressedNoise.toLocaleString();
+          if (statRate) statRate.innerText = noiseRate;
+          if (statKnownFaults) statKnownFaults.innerText = knownFaults.toLocaleString();
+          if (statClusters) {
+            if (s.total_clusters && s.total_clusters > 0) {
+              statClusters.innerText = `${s.selected_clusters || s.total_clusters} / ${s.total_clusters}`;
+              statClusters.title = `检出 ${s.total_clusters} 类聚类模式，精选送入大模型 ${s.selected_clusters || s.total_clusters} 类${s.omitted_clusters ? `，预算截断省略 ${s.omitted_clusters} 类` : ''}`;
+            } else {
+              statClusters.innerText = clusterCount.toLocaleString();
+            }
+          }
+          if (statDuration) {
+            statDuration.innerText = `${scanDurationMs} ms`;
+            if (s.is_p95_approx) {
+              statDuration.title = `扫描耗时: ${scanDurationMs} ms (含 P95 近似抽样标记)`;
+            }
+          }
+
+          if (s.from_cache && cacheBadge) cacheBadge.style.display = "inline-flex";
+          if (s.rule_outdated && ruleOutdatedAlert) ruleOutdatedAlert.style.display = "inline-flex";
+          if (s.saliency_info_events && s.saliency_info_events.length > 0) {
+            this.renderSingleAISaliencyEvents(s.saliency_info_events);
+          }
+        } else if (evType === "events" && Array.isArray(evData.events)) {
+          this.singleFileAIContext.events = evData.events;
+          this.renderSingleFileEvents(evData.events);
+        } else if (evType === "llm_start") {
+          this.singleFileAIContext.isExternal = !!evData.is_external;
+          this.singleFileAIContext.llmInfo = evData;
+          const modelBadge = document.getElementById("single-ai-model-badge");
+          if (modelBadge && evData.model) {
+            modelBadge.innerText = `${evData.model} (${evData.provider || "external"})`;
+          }
+          const contentEl = document.getElementById("single-ai-content");
+          if (evData.is_external && contentEl) {
+            contentEl.innerHTML = `
+              <div class="ai-interaction-live-box">
+                <div class="ai-interaction-live-header">
+                  <span style="display: flex; align-items: center;">
+                    <span class="ai-interaction-pulse-dot"></span>
+                    <span>外部大模型实时交互推演进行中 (模型: <strong>${this.escape(evData.model || "")}</strong>)</span>
+                  </span>
+                  <span id="single-ai-live-time" style="font-size: 11px; color: var(--text-dim);">${evData.start_time || ""}</span>
+                </div>
+                <div class="ai-interaction-request-meta">
+                  <span>🚀 POST ${this.escape(evData.base_url || "/v1/chat/completions")}</span>
+                  <button type="button" class="btn btn-xs btn-outline" onclick="app.toggleSingleAIPromptDetails()" style="font-size: 10px; padding: 1px 6px;">📋 展开/收起请求 Prompt</button>
+                </div>
+                <div id="single-ai-live-prompt-drawer" class="ai-interaction-prompt-box" style="display: none;">${this.escape(evData.prompt || "")}</div>
+                <div id="single-ai-live-think-box" class="ai-interaction-think-box" style="display: none;">
+                  <div class="ai-interaction-think-header">
+                    <span class="ai-interaction-pulse-dot" style="background: #f59e0b; box-shadow: 0 0 8px #f59e0b;"></span>
+                    <span>🧠 大模型深度推理思考过程 (Thinking Process)</span>
+                  </div>
+                  <div id="single-ai-live-think-content" class="ai-interaction-think-content"></div>
+                </div>
+                <div class="ai-interaction-live-report-wrapper">
+                  <div style="font-weight: 700; font-size: 13px; color: var(--text-primary); margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between;">
+                    <div style="display: flex; align-items: center; gap: 6px;">
+                      <span>🎯 诊断推演报告 (实时生成中)</span>
+                      <span class="ai-interaction-pulse-dot"></span>
+                    </div>
+                    <span id="single-ai-live-chars-count" style="font-size: 11px; font-weight: normal; color: var(--text-dim);">已输出 0 字符</span>
+                  </div>
+                  <div id="single-ai-live-report-body" class="markdown-body">
+                    <span class="ai-streaming-cursor"></span>
+                  </div>
+                </div>
+              </div>
+            `;
+          }
+        } else if (evType === "agent_thought") {
+          this.appendSingleAiAgentThought(evData.thought, evData.hop || 1);
+        } else if (evType === "agent_action") {
+          this.appendSingleAiAgentAction(evData.action, evData.input, evData.hop || 1);
+        } else if (evType === "agent_observation") {
+          this.appendSingleAiAgentObservation(evData.observation, evData.hop || 1);
+        } else if (evType === "chunk" && evData.chunk) {
+          this.singleFileAIContext.buffer = (this.singleFileAIContext.buffer || "") + evData.chunk;
+          this.scheduleSingleFileAIBatchRender();
+        } else if (evType === "coverage_warning") {
+          const statusText = document.getElementById("single-ai-scan-status-text");
+          if (statusText) statusText.title = evData.warning;
+        } else if (evType === "error") {
+          const buf = this.singleFileAIContext.buffer || "";
+          if (buf.trim()) {
+            this.renderSingleFileAIInterrupted(evData.error, buf);
+          } else {
+            const contentEl = document.getElementById("single-ai-content");
+            if (contentEl) {
+              contentEl.innerHTML = `
+                <div style="padding: 16px; border-radius: 6px; background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.4); color: #fca5a5; margin: 10px 0;">
+                  <div style="font-weight: 700; font-size: 14px; margin-bottom: 8px;">❌ 大模型推理失败</div>
+                  <div style="font-size: 13px; line-height: 1.6; word-break: break-all;">${this.escape(evData.error)}</div>
+                </div>
+              `;
+            }
+          }
+          this.updateSingleFileAIStageUI("done", "failed", evData.error);
+        }
+      };
+
+      while (true) {
+        const { done, value } = await streamReader.read();
+        if (done) break;
+        if (this._singleFileAIEpoch !== localEpoch || this.singleFileAIActiveRunID !== targetRunID) {
+          break;
+        }
+
+        const text = decoder.decode(value, { stream: true });
+        const lines = (partialLine + text).split("\n");
+        partialLine = lines.pop();
+
+        for (const rawLine of lines) {
+          const line = rawLine.trimEnd();
+          if (!line) {
+            if (currentEvent.data) {
+              await dispatchParsedEvent(currentEvent);
+              currentEvent = { id: lastEventID, event: "message", data: "" };
+            }
+            continue;
+          }
+          if (line.startsWith(":")) {
+            continue;
+          }
+          if (line.startsWith("id:")) {
+            const idVal = parseInt(line.substring(3).trim(), 10);
+            if (!isNaN(idVal) && idVal > 0) {
+              currentEvent.id = idVal;
+            }
+          } else if (line.startsWith("event:")) {
+            currentEvent.event = line.substring(6).trim();
+          } else if (line.startsWith("data:")) {
+            const chunkData = line.substring(5).trimStart();
+            currentEvent.data = currentEvent.data ? `${currentEvent.data}\n${chunkData}` : chunkData;
+          }
+        }
+      }
+
+      if (currentEvent.data) {
+        await dispatchParsedEvent(currentEvent);
+      }
+
+    } catch (err) {
+      if (err.name === "AbortError") {
+        return;
+      }
+      console.warn("单文件推演事件流异常中断:", err);
+    } finally {
+      if (streamReader) {
+        try {
+          await streamReader.cancel();
+        } catch (_) {}
+      }
+      this.flushSingleFileAIBatchRender();
+    }
+
+    if (isTerminalReached || this._singleFileAIEpoch !== localEpoch || this.singleFileAIActiveRunID !== targetRunID) {
+      return;
+    }
+
+    if (this.singleFileAIAbortCtrl && !this.singleFileAIAbortCtrl.signal.aborted) {
+      if (retryCount < 5) {
+        const nextRetry = retryCount + 1;
+        const delay = Math.min(1000 * Math.pow(1.5, retryCount), 8000);
+        const statusText = document.getElementById("single-ai-scan-status-text");
+        if (statusText) {
+          statusText.innerText = `⚠️ 推演流意外断开，正在尝试断点续传重连 (${nextRetry}/5)...`;
+        }
+        await new Promise(r => setTimeout(r, delay));
+        if (this.singleFileAIAbortCtrl && !this.singleFileAIAbortCtrl.signal.aborted && this._singleFileAIEpoch === localEpoch && this.singleFileAIActiveRunID === targetRunID) {
+          return this.subscribeSingleFileAIRun(runID, lastEventID, nextRetry);
+        }
+      } else {
+        try {
+          const snapRes = await fetch(`/api/reports/ai-single-file/runs/${encodeURIComponent(runID)}`, {
+            headers: {
+              "Authorization": token ? `Bearer ${token}` : ""
+            }
+          });
+          if (snapRes.ok) {
+            const snap = await snapRes.json();
+            if (this._singleFileAIEpoch === localEpoch && this.singleFileAIActiveRunID === targetRunID) {
+              this.applySingleFileAIRunSnapshot(snap);
+            }
+            return;
+          }
+        } catch (_) {}
+
+        const statusText = document.getElementById("single-ai-scan-status-text");
+        if (statusText) {
+          statusText.innerText = "⚠️ 推演事件流重连失败，请点击【重新推演】或刷新页面重试";
+        }
+        this.updateSingleFileAIStageUI("done", "interrupted", "网络中断重连耗尽");
       }
     }
   },
@@ -4135,6 +4561,7 @@
   },
 
   appendSingleAiAgentThought(thought, hop) {
+    if (hop > 50) return;
     const card = document.getElementById("single-ai-agent-traces-card");
     const listEl = document.getElementById("single-ai-agent-traces-list");
     const hopsCount = document.getElementById("single-ai-agent-hops-count");
@@ -4164,6 +4591,7 @@
   },
 
   appendSingleAiAgentAction(action, input, hop) {
+    if (hop > 50) return;
     const hopBlock = document.getElementById(`single-ai-hop-${hop}`);
     if (!hopBlock) return;
     const actionArea = document.getElementById(`single-ai-hop-${hop}-action-area`);
@@ -4184,15 +4612,21 @@
   },
 
   appendSingleAiAgentObservation(observation, hop) {
+    if (hop > 50) return;
     const obsArea = document.getElementById(`single-ai-hop-${hop}-obs-area`);
     if (!obsArea) return;
+
+    let obsText = observation || "";
+    if (obsText.length > 5000) {
+      obsText = obsText.substring(0, 5000) + "\n... (已截断超出缓冲区的对端证据)";
+    }
 
     obsArea.innerHTML = `
       <details style="margin-top: 6px; background: rgba(16,185,129,0.05); border: 1px solid rgba(16,185,129,0.25); border-radius: 4px; padding: 6px 10px;" open>
         <summary style="font-size: 11.5px; font-weight: 600; color: #10b981; cursor: pointer; user-select: none;">
           🔍 客观对端证据回传 (点击展开/折叠)
         </summary>
-        <pre style="margin: 6px 0 0 0; font-size: 11px; font-family: monospace; white-space: pre-wrap; color: #a7f3d0; max-height: 180px; overflow-y: auto;">${this.escape(observation)}</pre>
+        <pre style="margin: 6px 0 0 0; font-size: 11px; font-family: monospace; white-space: pre-wrap; color: #a7f3d0; max-height: 180px; overflow-y: auto;">${this.escape(obsText)}</pre>
       </details>
     `;
 
@@ -4214,11 +4648,12 @@
     }
 
     card.style.display = "block";
-    const actualHops = traces.filter(t => (t.tool_name || "").toLowerCase() === "querypeerlog").length;
-    if (hopsCount) hopsCount.innerText = `${actualHops} 跳 (${traces.length} 步操作)`;
-    if (statusBadge) statusBadge.innerText = `证据链下钻完毕 (耗时 ${traces.reduce((acc, t) => acc + (t.duration_ms || 0), 0)}ms)`;
+    const cappedTraces = traces.slice(0, 50);
+    const actualHops = cappedTraces.filter(t => (t.tool_name || "").toLowerCase() === "querypeerlog").length;
+    if (hopsCount) hopsCount.innerText = `${actualHops} 跳 (${cappedTraces.length} 步操作)`;
+    if (statusBadge) statusBadge.innerText = `证据链下钻完毕 (耗时 ${cappedTraces.reduce((acc, t) => acc + (t.duration_ms || 0), 0)}ms)`;
 
-    listEl.innerHTML = traces.map((t, idx) => {
+    listEl.innerHTML = cappedTraces.map((t, idx) => {
       const hopIdx = t.hop_index || idx + 1;
       const isPeer = (t.tool_name || "").toLowerCase() === "querypeerlog";
       const toolColor = isPeer ? "#818cf8" : "#38bdf8";
@@ -4392,7 +4827,7 @@
         context_summary: (this.singleFileAIContext.finalContent || this.singleFileAIContext.buffer || "").slice(0, 1500)
       };
 
-      const res = await fetch(`/api/reports/ai-stream-file/chat?token=${encodeURIComponent(token)}`, {
+      const res = await fetch("/api/reports/ai-stream-file/chat", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -4487,7 +4922,7 @@
     const token = localStorage.getItem("token") || "";
     const aid = encodeURIComponent(this.singleFileAIContext.archiveID || "");
     const fp = encodeURIComponent(this.singleFileAIContext.filePath || "");
-    fetch(`/api/reports/ai-stream-file/chat?archive_id=${aid}&file_path=${fp}&token=${encodeURIComponent(token)}`, {
+    fetch(`/api/reports/ai-stream-file/chat?archive_id=${aid}&file_path=${fp}`, {
       method: "DELETE",
       headers: { "Authorization": token ? `Bearer ${token}` : "" }
     }).catch(() => {});
@@ -4497,7 +4932,7 @@
     if (!archiveID || !filePath) return;
     const token = localStorage.getItem("token") || "";
     try {
-      const res = await fetch(`/api/reports/ai-stream-file/chat?archive_id=${encodeURIComponent(archiveID)}&file_path=${encodeURIComponent(filePath)}&token=${encodeURIComponent(token)}`, {
+      const res = await fetch(`/api/reports/ai-stream-file/chat?archive_id=${encodeURIComponent(archiveID)}&file_path=${encodeURIComponent(filePath)}`, {
         headers: { "Authorization": token ? `Bearer ${token}` : "" }
       });
       if (!res.ok) return;

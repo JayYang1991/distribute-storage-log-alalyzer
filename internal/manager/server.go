@@ -40,6 +40,7 @@ type Server struct {
 	searchLatencySumMs  uint64
 	diffSem             chan struct{} // 差分计算最大并发量控制信号量 (默认 3)
 	admissionCtrl       *SingleFileAdmissionController
+	singleFileRunMgr    *SingleFileRunManager
 	admissionMu         sync.Mutex
 	serverCtx           context.Context
 	serverCancel        context.CancelFunc
@@ -64,6 +65,16 @@ func (s *Server) getAdmissionController() *SingleFileAdmissionController {
 	}
 	s.admissionCtrl = NewSingleFileAdmissionController(limits)
 	return s.admissionCtrl
+}
+
+func (s *Server) getSingleFileRunManager() *SingleFileRunManager {
+	s.admissionMu.Lock()
+	defer s.admissionMu.Unlock()
+	if s.singleFileRunMgr != nil {
+		return s.singleFileRunMgr
+	}
+	s.singleFileRunMgr = NewSingleFileRunManager(s)
+	return s.singleFileRunMgr
 }
 
 // canUserAccessArchive 集中校验用户是否有权访问指定归档 (遵循现有产品语义：管理员豁免、活跃状态检查、PermArchiveView 权限校验与归属校验)
@@ -132,6 +143,14 @@ func NewServer(cfg *config.Config, s *store.Store, staticFS http.FileSystem) *Se
 	}
 	srv.admissionCtrl = NewSingleFileAdmissionController(limits)
 	srv.serverCtx, srv.serverCancel = context.WithCancel(context.Background())
+	if s != nil {
+		if recCount, recErr := s.RecoverInterruptedSingleFileRuns(); recErr != nil {
+			log.Printf("[SingleFileAI] 恢复未完成中断任务失败: %v", recErr)
+		} else if recCount > 0 {
+			log.Printf("[SingleFileAI] 成功恢复并标记 %d 条未完成中断任务", recCount)
+		}
+	}
+	srv.singleFileRunMgr = NewSingleFileRunManager(srv)
 	if aiService != nil && aiService.GetOrchestrator() != nil {
 		aiService.GetOrchestrator().SetDiffService(&serverDiffAdapter{srv: srv})
 		aiService.GetOrchestrator().RecoverInterruptedRuns()
@@ -286,6 +305,9 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/reports/ai-stream/", s.handleAIDiagnosisStream)
 	mux.HandleFunc("/api/reports/ai-stream-file", s.handleAISingleFileStream)
 	mux.HandleFunc("/api/reports/ai-stream-file/chat", s.handleAISingleFileChat)
+	// Phase 3b: 单文件 AI 异步推演任务控制层 (持久化任务 + 单用户去重/幂等 + 单向有界 SSE)
+	mux.HandleFunc("/api/reports/ai-single-file/runs", s.handleAISingleFileRuns)
+	mux.HandleFunc("/api/reports/ai-single-file/runs/", s.handleAISingleFileRuns)
 	mux.HandleFunc("/api/reports/ai-stream-workflow", s.handleAIWorkflowStream)
 	mux.HandleFunc("/api/reports/ai-copilot/stream", s.handleAICopilotStream)
 	mux.HandleFunc("/api/reports/ai-copilot/history", s.handleAICopilotHistory)
@@ -367,6 +389,9 @@ func (s *Server) Start(ctx context.Context) error {
 		<-ctx.Done()
 		if s.serverCancel != nil {
 			s.serverCancel()
+		}
+		if s.singleFileRunMgr != nil {
+			s.singleFileRunMgr.Shutdown()
 		}
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
