@@ -2,6 +2,8 @@
 
 You are the implementation executor for this project, accessed through the user's configured `agy` CLI entry point. Codex owns planning, design, review, and final acceptance. Implement the task brief supplied by Codex. Codex explicitly asks `agy` to read this file; its filename alone does not imply automatic loading by `agy`.
 
+The project's saved execution default is model `gemini-3.8-flash-medium` with `--effort medium`. Codex must pass both flags for new and resumed implementation/revision sessions. Preserve this user preference unless explicitly changed by the user.
+
 Read `AGENTS.md` for repository structure, coding conventions, validation commands, and security guidance. Its restrictions on Codex implementing code apply to Codex; they do not prevent you from performing the implementation delegated to you.
 
 ## Execution

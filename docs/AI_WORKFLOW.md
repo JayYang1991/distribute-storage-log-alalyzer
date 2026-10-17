@@ -27,11 +27,13 @@
 Codex 可将任务书保存到临时文件（例如 `/tmp/codex-task.md`），从项目根目录在沙箱外执行：
 
 ```bash
-agy --model gemini-3.8-flash-high --mode accept-edits --output-format text \
+agy --model gemini-3.8-flash-medium --effort medium --mode accept-edits --output-format text \
   --print '读取 AGENTS.md、GEMINI.md 和 /tmp/codex-task.md，按任务书实施，完成后向 Codex 报告变更与验证证据。'
 ```
 
 使用用户已配置的 Gemini 模型，不猜测模型标识。如果需要确认或选择模型，先运行 `agy models` 获取实际标识，再按需使用 `--model <实际标识>`。`accept-edits` 是本机 `agy --help` 列出的执行模式；其他操作仍受工具策略和权限控制。遇到拒绝应报告原因，由 Codex 在已有授权内独立验证，或按实际权限要求处理。不要自动添加 `--dangerously-skip-permissions`。Codex 的沙箱外执行授权与模型服务的登录是两个独立机制。
+
+已按用户要求，在 Phase 3b 本次实施退出后，将本项目后续默认模式持久保存为 **Medium**：`--model gemini-3.8-flash-medium --effort medium`。实际 `agy models` 已列出该模型，`agy --help` 确认支持 `--effort medium`。每次新任务或 `--conversation` 续接均显式传入两项参数，避免沿用旧会话的 High 设置。此前 High 测试记录仅是历史，不再是当前默认值。这里保存的是项目协作执行配置，CLI 调用时由 Codex 显式应用。
 
 不要假定 `agy` 自动加载 `GEMINI.md`，应在每次任务提示中明确要求读取。不要把未脱敏日志、凭证或与任务无关的敏感内容放进任务书。
 
