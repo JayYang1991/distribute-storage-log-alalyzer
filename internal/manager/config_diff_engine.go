@@ -2,6 +2,7 @@ package manager
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
@@ -761,8 +762,18 @@ func CompareParamMaps(baseKV, targetKV map[string]string, riskRules []model.Dyna
 	return items
 }
 
-// CompareScopedConfigs 扫描两端作用域目录，执行配置项与系统参数差分对比
+// CompareScopedConfigs 扫描两端作用域目录，执行配置项与系统参数差分对比 (默认 context.Background)
 func (s *Server) CompareScopedConfigs(extractA, subPathA, extractB, subPathB string, profile *model.ConfigDiffProfile) *model.ConfigDiffReport {
+	rep, _ := s.CompareScopedConfigsContext(context.Background(), extractA, subPathA, extractB, subPathB, profile)
+	return rep
+}
+
+// CompareScopedConfigsContext 扫描两端作用域目录，执行配置项与系统参数差分对比，支持实时感知 context 取消
+func (s *Server) CompareScopedConfigsContext(ctx context.Context, extractA, subPathA, extractB, subPathB string, profile *model.ConfigDiffProfile) (*model.ConfigDiffReport, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	dirA := resolveScopedLocalDir(extractA, subPathA)
 	dirB := resolveScopedLocalDir(extractB, subPathB)
 
@@ -787,6 +798,9 @@ func (s *Server) CompareScopedConfigs(extractA, subPathA, extractB, subPathB str
 	filesA := make(map[string]string)
 	if _, err := os.Stat(dirA); err == nil {
 		_ = filepath.WalkDir(dirA, func(path string, d fs.DirEntry, err error) error {
+			if ctx.Err() != nil {
+				return filepath.SkipAll
+			}
 			if err != nil || d.IsDir() {
 				return nil
 			}
@@ -798,9 +812,16 @@ func (s *Server) CompareScopedConfigs(extractA, subPathA, extractB, subPathB str
 		})
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	filesB := make(map[string]string)
 	if _, err := os.Stat(dirB); err == nil {
 		_ = filepath.WalkDir(dirB, func(path string, d fs.DirEntry, err error) error {
+			if ctx.Err() != nil {
+				return filepath.SkipAll
+			}
 			if err != nil || d.IsDir() {
 				return nil
 			}
@@ -810,6 +831,10 @@ func (s *Server) CompareScopedConfigs(extractA, subPathA, extractB, subPathB str
 			}
 			return nil
 		})
+	}
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	// 辅助读取文本 (限制 4MB 防止 OOM)
@@ -827,6 +852,9 @@ func (s *Server) CompareScopedConfigs(extractA, subPathA, extractB, subPathB str
 	// 场景 1: 使用用户定义的自研系统扩展规则 (Profile)
 	if activeProfile != nil && len(activeProfile.Targets) > 0 {
 		for _, target := range activeProfile.Targets {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			pattern := target.FilePathPattern
 			if pattern == "" {
 				pattern = "*"
@@ -855,6 +883,9 @@ func (s *Server) CompareScopedConfigs(extractA, subPathA, extractB, subPathB str
 			}
 
 			for rel := range allMatched {
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
 				fullA := matchedA[rel]
 				fullB := matchedB[rel]
 
@@ -893,6 +924,9 @@ func (s *Server) CompareScopedConfigs(extractA, subPathA, extractB, subPathB str
 		}
 
 		for rel := range allFiles {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			fullA := filesA[rel]
 			fullB := filesB[rel]
 
@@ -930,6 +964,10 @@ func (s *Server) CompareScopedConfigs(extractA, subPathA, extractB, subPathB str
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	// 汇总统计
 	report.TotalDriftCount = len(report.Items)
 	for _, it := range report.Items {
@@ -940,7 +978,7 @@ func (s *Server) CompareScopedConfigs(extractA, subPathA, extractB, subPathB str
 		}
 	}
 
-	return report
+	return report, nil
 }
 
 func parseByPrimitive(content, primitive string, opts map[string]string) map[string]string {

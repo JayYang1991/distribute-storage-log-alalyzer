@@ -1,6 +1,7 @@
 package manager
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -123,4 +124,80 @@ func TestDiffSurgingTemplates(t *testing.T) {
 		t.Errorf("Expected SummaryText to contain '突增模式', got: %s", diffRep.SummaryText)
 	}
 	t.Logf("✔ 综合摘要验证通过:\n%s", diffRep.SummaryText)
+}
+
+// TestDiff_InFlightCancellation 验证在差分比对计算过程中动态取消 Context 能立即终止并安全返回
+func TestDiff_InFlightCancellation(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("", "diff_cancel_test_*")
+	if err != nil {
+		t.Fatalf("MkdirTemp failed: %v", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	cfg := config.DefaultConfig()
+	cfg.DataDir = tmpDir
+	s, err := store.NewStore(cfg)
+	if err != nil {
+		t.Fatalf("NewStore failed: %v", err)
+	}
+	defer s.Close()
+
+	srv := &Server{
+		cfg:     cfg,
+		store:   s,
+		diffSem: make(chan struct{}, 3),
+	}
+
+	extractA := filepath.Join(tmpDir, "extracted_a")
+	extractB := filepath.Join(tmpDir, "extracted_b")
+	_ = os.MkdirAll(extractA, 0755)
+	_ = os.MkdirAll(extractB, 0755)
+
+	// 填充较多日志行以确保计算耗时跨过取消窗口
+	var lines []string
+	for i := 0; i < 2000; i++ {
+		lines = append(lines, fmt.Sprintf("2026-09-27 10:00:%02d [ERROR] disk timeout in osd-%d", i%60, i%10))
+	}
+	logContent := []byte(strings.Join(lines, "\n"))
+	_ = os.WriteFile(filepath.Join(extractA, "osd.log"), logContent, 0644)
+	_ = os.WriteFile(filepath.Join(extractB, "osd.log"), logContent, 0644)
+
+	arcA := &model.LogArchive{
+		ID:          "arc_cancel_a",
+		Filename:    "baseline.tar.gz",
+		ExtractPath: extractA,
+		UploadTime:  time.Now(),
+	}
+	arcB := &model.LogArchive{
+		ID:          "arc_cancel_b",
+		Filename:    "target.tar.gz",
+		ExtractPath: extractB,
+		UploadTime:  time.Now(),
+	}
+	_ = s.SaveArchive(arcA)
+	_ = s.SaveArchive(arcB)
+
+	// 1. 测试运行过程中取消 (In-Flight Cancellation)
+	ctx, cancel := context.WithCancel(context.Background())
+	// 50 微秒后在后台协程中主动取消
+	time.AfterFunc(50*time.Microsecond, cancel)
+
+	_, err = srv.CompareArchiveScopesWithOptionsContext(ctx, arcA.ID, "", arcB.ID, "", nil)
+	if err == nil {
+		t.Fatalf("期望由于 Context 取消返回错误，但实际返回 nil 错误")
+	}
+	if err != context.Canceled && !strings.Contains(err.Error(), "canceled") {
+		t.Errorf("期望错误包含 context.Canceled，实际得到: %v", err)
+	}
+	t.Logf("✔ 差分中途取消校验成功，及时拦截并返回: %v", err)
+
+	// 2. 验证 adapter 经由信号量限流在 ctx 取消时同样能快速退出
+	canceledCtx, immediateCancel := context.WithCancel(context.Background())
+	immediateCancel()
+	adapter := &serverDiffAdapter{srv: srv}
+	_, aErr := adapter.CompareArchiveScopes(canceledCtx, arcA.ID, arcB.ID)
+	if aErr == nil {
+		t.Fatalf("adapter 在已取消 context 下期望返回错误，实际为 nil")
+	}
+	t.Logf("✔ 差分适配器信号量在已取消 context 下成功拦截: %v", aErr)
 }

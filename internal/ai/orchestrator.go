@@ -902,6 +902,21 @@ func (co *CopilotOrchestrator) ExtractAndValidateAction(
 			if m, ok := qMap["mode"].(string); ok {
 				q.Mode = m
 			}
+			if kw, ok := qMap["keyword"].(string); ok {
+				q.Keyword = strings.TrimSpace(kw)
+			}
+			if lvl, ok := qMap["level"].(string); ok {
+				q.Level = strings.ToUpper(strings.TrimSpace(lvl))
+			}
+			if cs, ok := qMap["case_sensitive"].(bool); ok {
+				q.CaseSensitive = cs
+			}
+			if st, ok := qMap["start_time"].(string); ok {
+				q.StartTime = strings.TrimSpace(st)
+			}
+			if et, ok := qMap["end_time"].(string); ok {
+				q.EndTime = strings.TrimSpace(et)
+			}
 			if terms, ok := qMap["terms"].([]interface{}); ok {
 				for _, t := range terms {
 					if ts, ok := t.(string); ok {
@@ -910,6 +925,18 @@ func (co *CopilotOrchestrator) ExtractAndValidateAction(
 				}
 			}
 			proposal.Params.Query = q
+		}
+		if lvl, ok := pMap["level"].(string); ok {
+			proposal.Params.Level = strings.ToUpper(strings.TrimSpace(lvl))
+		}
+		if st, ok := pMap["start_time"].(string); ok {
+			proposal.Params.StartTime = strings.TrimSpace(st)
+		}
+		if et, ok := pMap["end_time"].(string); ok {
+			proposal.Params.EndTime = strings.TrimSpace(et)
+		}
+		if cs, ok := pMap["case_sensitive"].(bool); ok {
+			proposal.Params.CaseSensitive = &cs
 		}
 		if baseID, ok := pMap["baseline_archive_id"].(string); ok {
 			proposal.Params.BaselineArchiveID = strings.TrimSpace(baseID)
@@ -927,16 +954,28 @@ func (co *CopilotOrchestrator) ExtractAndValidateAction(
 		}
 		if trMap, ok := pMap["time_range"].(map[string]interface{}); ok {
 			tr := &model.CopilotTimeRange{}
-			if st, ok := trMap["start"].(string); ok {
+			if st, ok := trMap["start"].(string); ok && strings.TrimSpace(st) != "" {
 				tr.Start = strings.TrimSpace(st)
+			} else if st2, ok := trMap["start_time"].(string); ok && strings.TrimSpace(st2) != "" {
+				tr.Start = strings.TrimSpace(st2)
 			}
-			if et, ok := trMap["end"].(string); ok {
+			if et, ok := trMap["end"].(string); ok && strings.TrimSpace(et) != "" {
 				tr.End = strings.TrimSpace(et)
+			} else if et2, ok := trMap["end_time"].(string); ok && strings.TrimSpace(et2) != "" {
+				tr.End = strings.TrimSpace(et2)
 			}
+			tr.StartTime = tr.Start
+			tr.EndTime = tr.End
 			if raw, ok := trMap["raw_text"].(string); ok {
 				tr.RawText = strings.TrimSpace(raw)
 			}
 			proposal.Params.TimeRange = tr
+			if proposal.Params.StartTime == "" {
+				proposal.Params.StartTime = tr.Start
+			}
+			if proposal.Params.EndTime == "" {
+				proposal.Params.EndTime = tr.End
+			}
 		}
 	}
 

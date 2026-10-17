@@ -5721,18 +5721,40 @@
             normOp = "OR";
           }
 
+          // 端到端对齐时间范围: 优先解析 time_range 对象 (start/start_time), 次优先读取平铺字段
+          let startTime = "";
+          let endTime = "";
+          if (params.time_range) {
+            startTime = params.time_range.start || params.time_range.start_time || "";
+            endTime = params.time_range.end || params.time_range.end_time || "";
+          }
+          if (!startTime && (params.start_time || q.start_time)) {
+            startTime = params.start_time || q.start_time || "";
+          }
+          if (!endTime && (params.end_time || q.end_time)) {
+            endTime = params.end_time || q.end_time || "";
+          }
+
+          // 端到端对齐日志级别与大小写敏感契约
+          const level = params.level || q.level || "ALL";
+          const caseSensitive = (params.case_sensitive !== undefined) ? !!params.case_sensitive : (q.case_sensitive !== undefined ? !!q.case_sensitive : false);
+
+          // 多文件逻辑对齐: 多文件动作单文件字段置空，由 file_paths 全面管控，避免交集误杀
+          const targetFiles = Array.isArray(params.target_files) ? params.target_files : [];
+          const singleFilePath = targetFiles.length === 1 ? targetFiles[0] : "";
+
           if (typeof this.doSearch === "function") {
             const ok = await this.doSearch(1, false, {
               archive_id: aid,
               terms: terms,
               operator: normOp,
-              level: params.level || (q.level ? q.level : "ALL"),
-              file_path: (params.target_files && params.target_files[0]) || "",
-              file_paths: params.target_files || [],
-              start_time: q.start_time || "",
-              end_time: q.end_time || "",
+              level: level,
+              file_path: singleFilePath,
+              file_paths: targetFiles,
+              start_time: startTime,
+              end_time: endTime,
               is_regex: isRegexMode,
-              case_sensitive: !!q.case_sensitive,
+              case_sensitive: caseSensitive,
               whole_word: false,
             });
             if (ok === false) {

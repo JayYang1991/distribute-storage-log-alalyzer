@@ -366,16 +366,17 @@ func SearchArchiveLogsWithQuery(
 		}
 	}
 
-	// 路径过滤集
+	// 路径过滤集: 若显式提供 FilePaths 集合，则以 FilePaths 为准；否则回退至 FilePath
 	var targetPaths []string
-	if strings.TrimSpace(query.FilePath) != "" {
-		targetPaths = append(targetPaths, strings.ToLower(strings.TrimSpace(query.FilePath)))
-	}
-	for _, fp := range query.FilePaths {
-		fpTrim := strings.ToLower(strings.TrimSpace(fp))
-		if fpTrim != "" {
-			targetPaths = append(targetPaths, fpTrim)
+	if len(query.FilePaths) > 0 {
+		for _, fp := range query.FilePaths {
+			fpTrim := strings.ToLower(strings.TrimSpace(fp))
+			if fpTrim != "" {
+				targetPaths = append(targetPaths, fpTrim)
+			}
 		}
+	} else if strings.TrimSpace(query.FilePath) != "" {
+		targetPaths = append(targetPaths, strings.ToLower(strings.TrimSpace(query.FilePath)))
 	}
 
 	type searchHitItem struct {

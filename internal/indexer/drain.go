@@ -2,6 +2,7 @@ package indexer
 
 import (
 	"bufio"
+	"context"
 	"crypto/md5"
 	"fmt"
 	"io"
@@ -721,8 +722,16 @@ var mineBufPool = sync.Pool{
 	},
 }
 
-// MineFile 流式分析单个日志文件，提取模板
+// MineFile 流式分析单个日志文件，提取模板 (默认 context.Background)
 func (d *DrainMiner) MineFile(filePath string, maxLines int) error {
+	return d.MineFileContext(context.Background(), filePath, maxLines)
+}
+
+// MineFileContext 流式分析单个日志文件，支持实时感知 context 取消
+func (d *DrainMiner) MineFileContext(ctx context.Context, filePath string, maxLines int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	f, err := os.Open(filePath)
 	if err != nil {
 		return err
@@ -738,17 +747,31 @@ func (d *DrainMiner) MineFile(filePath string, maxLines int) error {
 	count := 0
 	for scanner.Scan() {
 		count++
+		if count%512 == 0 && ctx.Err() != nil {
+			return ctx.Err()
+		}
 		line := scanner.Text()
 		d.AddLogWithLine(line, filePath, int64(count))
 		if maxLines > 0 && count >= maxLines {
 			break
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	return scanner.Err()
 }
 
-// MineFileChunkRange 在指定的物理字节区间和起始行号范围内挖掘日志模板
+// MineFileChunkRange 在指定的物理字节区间和起始行号范围内挖掘日志模板 (默认 context.Background)
 func (d *DrainMiner) MineFileChunkRange(filePath string, startOffset, endOffset, startLine int64, maxLines int) error {
+	return d.MineFileChunkRangeContext(context.Background(), filePath, startOffset, endOffset, startLine, maxLines)
+}
+
+// MineFileChunkRangeContext 在指定的物理字节区间和起始行号范围内挖掘日志模板，支持实时感知 context 取消
+func (d *DrainMiner) MineFileChunkRangeContext(ctx context.Context, filePath string, startOffset, endOffset, startLine int64, maxLines int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	f, err := os.Open(filePath)
 	if err != nil {
 		return err
@@ -775,13 +798,19 @@ func (d *DrainMiner) MineFileChunkRange(filePath string, startOffset, endOffset,
 	currentLine := startLine
 	count := 0
 	for scanner.Scan() {
+		count++
+		if count%512 == 0 && ctx.Err() != nil {
+			return ctx.Err()
+		}
 		line := scanner.Text()
 		d.AddLogWithLine(line, filePath, currentLine)
 		currentLine++
-		count++
 		if maxLines > 0 && count >= maxLines {
 			break
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	return scanner.Err()
 }

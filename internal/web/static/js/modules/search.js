@@ -37,8 +37,8 @@
 
   async doSearch(page = 1, append = false, overrides = null) {
     const sel = document.getElementById("search-archive-select");
-    const archiveID = (overrides && overrides.archive_id) || (this.currentViewingArchiveID) || (sel ? sel.value : "");
-    if (!archiveID) {
+    let archiveID = (overrides && overrides.archive_id) || (this.currentViewingArchiveID) || (sel ? sel.value : "");
+    if (!archiveID && !append) {
       if (typeof this.toastError === "function") {
         this.toastError("请先选择目标日志包");
       } else {
@@ -55,36 +55,90 @@
     const wholeElem = document.getElementById("search-whole-word");
     const ctxElem = document.getElementById("search-context-lines");
 
-    const terms = (overrides && Array.isArray(overrides.terms)) ? overrides.terms : (this.searchState.terms || []);
-    const operator = (overrides && overrides.operator) ? overrides.operator : (this.searchState.operator || "OR");
-    const filePaths = (overrides && Array.isArray(overrides.file_paths)) ? overrides.file_paths : (this.searchState.filePaths || []);
-    const startTime = (overrides && overrides.start_time) ? overrides.start_time : (this.searchState.startTime || "");
-    const endTime = (overrides && overrides.end_time) ? overrides.end_time : (this.searchState.endTime || "");
+    let keyword = "";
+    let terms = [];
+    let operator = "OR";
+    let filePath = "";
+    let filePaths = [];
+    let startTime = "";
+    let endTime = "";
+    let level = "ALL";
+    let isRegex = false;
+    let caseSensitive = false;
+    let wholeWord = false;
+    let contextLines = 2;
 
-    if (overrides) {
-      if (overrides.keyword !== undefined && kwElem) {
-        kwElem.value = overrides.keyword;
-      } else if (terms.length > 0 && kwElem) {
-        kwElem.value = terms.join(operator === "AND" ? " AND " : " OR ");
+    if (append) {
+      // 触底流式翻页：严格沿用已提交的当前查询上下文
+      archiveID = this.searchState.archiveID || (this.currentViewingArchiveID) || (sel ? sel.value : "");
+      keyword = this.searchState.keyword || "";
+      terms = Array.isArray(this.searchState.terms) ? this.searchState.terms : [];
+      operator = this.searchState.operator || "OR";
+      filePath = this.searchState.filePath || "";
+      filePaths = Array.isArray(this.searchState.filePaths) ? this.searchState.filePaths : [];
+      startTime = this.searchState.startTime || "";
+      endTime = this.searchState.endTime || "";
+      level = this.searchState.level || "ALL";
+      isRegex = !!this.searchState.isRegex;
+      caseSensitive = !!this.searchState.caseSensitive;
+      wholeWord = !!this.searchState.wholeWord;
+      contextLines = this.searchState.contextLines || 2;
+    } else if (overrides) {
+      // Agent 或程序化调起：优先使用 overrides，允许空值彻底清空
+      archiveID = overrides.archive_id || (this.currentViewingArchiveID) || (sel ? sel.value : "");
+      terms = Array.isArray(overrides.terms) ? overrides.terms : [];
+      operator = overrides.operator || "OR";
+      filePaths = Array.isArray(overrides.file_paths) ? overrides.file_paths : [];
+      startTime = overrides.start_time || "";
+      endTime = overrides.end_time || "";
+      keyword = (overrides.keyword !== undefined) ? overrides.keyword : "";
+      level = (overrides.level !== undefined) ? overrides.level : "ALL";
+      filePath = (overrides.file_path !== undefined) ? overrides.file_path : "";
+      isRegex = (overrides.is_regex !== undefined) ? !!overrides.is_regex : false;
+      caseSensitive = (overrides.case_sensitive !== undefined) ? !!overrides.case_sensitive : false;
+      wholeWord = (overrides.whole_word !== undefined) ? !!overrides.whole_word : false;
+      contextLines = (overrides.context_lines !== undefined) ? parseInt(overrides.context_lines, 10) : 2;
+
+      // 同步回显到 UI 控件
+      if (kwElem) {
+        if (overrides.keyword !== undefined) {
+          kwElem.value = overrides.keyword;
+        } else if (terms.length > 0) {
+          kwElem.value = terms.join(operator === "AND" ? " AND " : " OR ");
+        } else {
+          kwElem.value = "";
+        }
       }
-      if (overrides.level !== undefined && levelElem) levelElem.value = overrides.level;
-      if (overrides.file_path !== undefined && fileElem) {
-        fileElem.value = overrides.file_path;
-      } else if (filePaths.length > 0 && fileElem) {
-        fileElem.value = filePaths.join(", ");
+      if (levelElem && overrides.level !== undefined) levelElem.value = overrides.level;
+      if (fileElem) {
+        if (overrides.file_path !== undefined) {
+          fileElem.value = overrides.file_path;
+        } else if (filePaths.length > 0) {
+          fileElem.value = filePaths.join(", ");
+        } else {
+          fileElem.value = "";
+        }
       }
-      if (overrides.is_regex !== undefined && regexElem) regexElem.checked = overrides.is_regex;
-      if (overrides.case_sensitive !== undefined && caseElem) caseElem.checked = overrides.case_sensitive;
-      if (overrides.whole_word !== undefined && wholeElem) wholeElem.checked = overrides.whole_word;
+      if (regexElem && overrides.is_regex !== undefined) regexElem.checked = isRegex;
+      if (caseElem && overrides.case_sensitive !== undefined) caseElem.checked = caseSensitive;
+      if (wholeElem && overrides.whole_word !== undefined) wholeElem.checked = wholeWord;
+      if (ctxElem && overrides.context_lines !== undefined) ctxElem.value = contextLines;
+    } else {
+      // 用户手动点击检索或按回车：从当前 DOM 表单构建全新查询，彻底清除旧 Agent 残留！
+      archiveID = (this.currentViewingArchiveID) || (sel ? sel.value : "");
+      keyword = kwElem ? kwElem.value.trim() : "";
+      level = levelElem ? levelElem.value : "ALL";
+      filePath = fileElem ? fileElem.value.trim() : "";
+      isRegex = regexElem ? regexElem.checked : false;
+      caseSensitive = caseElem ? caseElem.checked : false;
+      wholeWord = wholeElem ? !!wholeElem.checked : false;
+      contextLines = ctxElem ? parseInt(ctxElem.value, 10) : 2;
+      terms = []; // 彻底清除结构化多词残留，由用户输入的真实 keyword 生效
+      operator = "OR";
+      filePaths = [];
+      startTime = "";
+      endTime = "";
     }
-
-    const keyword = (overrides && overrides.keyword !== undefined) ? overrides.keyword : (kwElem ? kwElem.value.trim() : "");
-    const level = (overrides && overrides.level !== undefined) ? overrides.level : (levelElem ? levelElem.value : "ALL");
-    const filePath = (overrides && overrides.file_path !== undefined) ? overrides.file_path : (fileElem ? fileElem.value.trim() : "");
-    const isRegex = (overrides && overrides.is_regex !== undefined) ? overrides.is_regex : (regexElem ? regexElem.checked : false);
-    const caseSensitive = (overrides && overrides.case_sensitive !== undefined) ? overrides.case_sensitive : (caseElem ? caseElem.checked : false);
-    const wholeWord = (overrides && overrides.whole_word !== undefined) ? overrides.whole_word : (!!wholeElem?.checked);
-    const contextLines = (overrides && overrides.context_lines !== undefined) ? overrides.context_lines : (ctxElem ? parseInt(ctxElem.value, 10) : 2);
 
     const btn = document.getElementById("btn-exec-search");
     const resCard = document.getElementById("search-results-card");

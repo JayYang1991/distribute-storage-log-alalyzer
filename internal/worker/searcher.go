@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -41,7 +42,20 @@ const (
 	defaultChunkSize           = 32 * 1024 * 1024 // 32MB 每个分块
 )
 
-// ================= 短期搜索结果 LRU 缓存 =================
+// encodeStringSliceUnambiguous 使用长度前缀生成无歧义字符串，彻底杜绝包含分隔符的词组缓存碰撞
+func encodeStringSliceUnambiguous(items []string) string {
+	if len(items) == 0 {
+		return ""
+	}
+	var sb strings.Builder
+	for _, it := range items {
+		sb.WriteString(strconv.Itoa(len(it)))
+		sb.WriteByte(':')
+		sb.WriteString(it)
+		sb.WriteByte(';')
+	}
+	return sb.String()
+}
 
 type searchCacheKey struct {
 	extractDir    string
@@ -166,8 +180,8 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 
 	terms := q.NormalizedTerms()
 	operator := q.NormalizedOperator()
-	filePathsStr := strings.Join(q.FilePaths, ";")
-	termsStr := strings.Join(terms, ",")
+	filePathsStr := encodeStringSliceUnambiguous(q.FilePaths)
+	termsStr := encodeStringSliceUnambiguous(terms)
 
 	// 1. 检查短期结果缓存 (0ms 极速响应翻页与模式切换)
 	cacheKey := searchCacheKey{
@@ -233,10 +247,7 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 				return nil
 			}
 
-			// 单文件或多文件限定过滤
-			if q.FilePath != "" && !strings.Contains(strings.ToLower(rel), strings.ToLower(q.FilePath)) {
-				return nil
-			}
+			// 单文件或多文件限定过滤：若显式提供 FilePaths 列表，则以 FilePaths 为准；否则回退至单个 FilePath
 			if len(q.FilePaths) > 0 {
 				matchedFile := false
 				for _, fp := range q.FilePaths {
@@ -246,6 +257,10 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 					}
 				}
 				if !matchedFile {
+					return nil
+				}
+			} else if q.FilePath != "" {
+				if !strings.Contains(strings.ToLower(rel), strings.ToLower(q.FilePath)) {
 					return nil
 				}
 			}

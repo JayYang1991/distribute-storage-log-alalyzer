@@ -395,8 +395,8 @@ func (s *Server) CompareArchiveScopesWithOptionsContext(ctx context.Context, arc
 	}
 
 	// 1. 递归收集并归一化对齐两作用域内的所有解压文件 (自动穿透多层嵌套压缩包和深层目录，支持远程 Worker 节点)
-	normFilesA, rawFilesA := s.collectScopedFiles(arcA, subPathA)
-	normFilesB, rawFilesB := s.collectScopedFiles(arcB, subPathB)
+	normFilesA, rawFilesA := s.collectScopedFilesContext(ctx, arcA, subPathA)
+	normFilesB, rawFilesB := s.collectScopedFilesContext(ctx, arcB, subPathB)
 
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -516,8 +516,16 @@ func (s *Server) CompareArchiveScopesWithOptionsContext(ctx context.Context, arc
 		return nil, err
 	}
 
-	// 4. 配置与系统参数差分比对 (零代码自研扩展 / 智能自嗅探)
-	report.ConfigDiff = s.CompareScopedConfigs(arcA.ExtractPath, subPathA, arcB.ExtractPath, subPathB, activeProfile)
+	// 4. 配置与系统参数差分比对 (零代码自研扩展 / 智能自嗅探，支持实时感知 context 取消)
+	cfgReport, cfgErr := s.CompareScopedConfigsContext(ctx, arcA.ExtractPath, subPathA, arcB.ExtractPath, subPathB, activeProfile)
+	if cfgErr != nil {
+		return nil, cfgErr
+	}
+	report.ConfigDiff = cfgReport
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	// 5. 自动生成专家级智能差分诊断结论
 	diffFatal := report.SeverityB["FATAL"] - report.SeverityA["FATAL"]
@@ -563,6 +571,10 @@ func (s *Server) CompareArchiveScopesWithOptionsContext(ctx context.Context, arc
 		} else {
 			summary.WriteString(fmt.Sprintf("⚙️ 配置参数漂移：检出 %d 项配置参数发生变更。", report.ConfigDiff.TotalDriftCount))
 		}
+	}
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	report.SummaryText = summary.String()
@@ -625,14 +637,16 @@ func resolveScopedLocalDir(extractDir, subPath string) string {
 	return targetDir
 }
 
-// collectScopedFiles 收集指定子路径范围内的所有解压文件 (支持远程 Worker 节点代理拉取与本地单层包裹目录自适应穿透)
-// 返回:
-// 1. normMap: 键为归一化路径 (去掉 subPath 前缀，例如 "logs/ceph.log")
-// 2. rawMap: 键为在全包中的完整相对路径 (例如 "node-01/logs/ceph.log")
+// collectScopedFiles 收集指定子路径范围内的所有解压文件 (默认 context.Background)
 func (s *Server) collectScopedFiles(arc *model.LogArchive, subPath string) (map[string]int64, map[string]int64) {
+	return s.collectScopedFilesContext(context.Background(), arc, subPath)
+}
+
+// collectScopedFilesContext 收集指定子路径范围内的所有解压文件，支持实时感知 context 取消
+func (s *Server) collectScopedFilesContext(ctx context.Context, arc *model.LogArchive, subPath string) (map[string]int64, map[string]int64) {
 	normMap := make(map[string]int64)
 	rawMap := make(map[string]int64)
-	if arc == nil || arc.ExtractPath == "" {
+	if arc == nil || arc.ExtractPath == "" || ctx.Err() != nil {
 		return normMap, rawMap
 	}
 
@@ -645,6 +659,9 @@ func (s *Server) collectScopedFiles(arc *model.LogArchive, subPath string) (map[
 	if arc.StorageNodeIP != "" && arc.StorageNodePort > 0 && arc.StorageNodeID != "manager_primary" {
 		allFiles := s.getArchiveFiles(arc)
 		for _, f := range allFiles {
+			if ctx.Err() != nil {
+				return normMap, rawMap
+			}
 			if f.IsDirectory || model.IsInternalIndexFile(f.RelativePath) {
 				continue
 			}
@@ -682,11 +699,14 @@ func (s *Server) collectScopedFiles(arc *model.LogArchive, subPath string) (map[
 
 	// 2. 本地存储：智能解析有效物理目录
 	targetDir := resolveScopedLocalDir(arc.ExtractPath, subPath)
-	if _, err := os.Stat(targetDir); os.IsNotExist(err) {
+	if _, err := os.Stat(targetDir); os.IsNotExist(err) || ctx.Err() != nil {
 		return normMap, rawMap
 	}
 
 	_ = filepath.WalkDir(targetDir, func(path string, d fs.DirEntry, err error) error {
+		if ctx.Err() != nil {
+			return filepath.SkipAll
+		}
 		if err != nil || d.IsDir() {
 			return nil
 		}
@@ -850,9 +870,9 @@ func parallelMineFileListContext(ctx context.Context, fileList []string, miner *
 					return
 				}
 				if task.endOffset > 0 {
-					_ = local.MineFileChunkRange(task.filePath, task.startOffset, task.endOffset, task.startLine, maxLinesPerFile)
+					_ = local.MineFileChunkRangeContext(ctx, task.filePath, task.startOffset, task.endOffset, task.startLine, maxLinesPerFile)
 				} else {
-					_ = local.MineFile(task.filePath, maxLinesPerFile)
+					_ = local.MineFileContext(ctx, task.filePath, maxLinesPerFile)
 				}
 			}
 		}(lm)

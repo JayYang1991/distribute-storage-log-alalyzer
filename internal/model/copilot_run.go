@@ -45,15 +45,21 @@ type CopilotEvidenceItem struct {
 type CopilotActionQuery struct {
 	Operator      string   `json:"operator"` // "any" | "all"
 	Terms         []string `json:"terms"`
+	Keyword       string   `json:"keyword,omitempty"`
 	Mode          string   `json:"mode"` // "literal" | "regex"
 	CaseSensitive bool     `json:"case_sensitive,omitempty"`
+	Level         string   `json:"level,omitempty"`
+	StartTime     string   `json:"start_time,omitempty"`
+	EndTime       string   `json:"end_time,omitempty"`
 }
 
 // CopilotTimeRange 结构化时间范围
 type CopilotTimeRange struct {
 	RawText    string `json:"raw_text,omitempty"`
-	Start      string `json:"start,omitempty"` // RFC3339
-	End        string `json:"end,omitempty"`   // RFC3339
+	Start      string `json:"start,omitempty"` // RFC3339 或常见日志时间格式
+	End        string `json:"end,omitempty"`   // RFC3339 或常见日志时间格式
+	StartTime  string `json:"start_time,omitempty"`
+	EndTime    string `json:"end_time,omitempty"`
 	Confidence string `json:"confidence,omitempty"`
 }
 
@@ -63,6 +69,10 @@ type CopilotActionParams struct {
 	TargetFiles       []string            `json:"target_files,omitempty"`
 	Query             *CopilotActionQuery `json:"query,omitempty"`
 	TimeRange         *CopilotTimeRange   `json:"time_range,omitempty"`
+	Level             string              `json:"level,omitempty"`
+	StartTime         string              `json:"start_time,omitempty"`
+	EndTime           string              `json:"end_time,omitempty"`
+	CaseSensitive     *bool               `json:"case_sensitive,omitempty"`
 	BaselineArchiveID string              `json:"baseline_archive_id,omitempty"`
 	Mode              string              `json:"mode,omitempty"`
 	JumpToLine        int64               `json:"jump_to_line,omitempty"`

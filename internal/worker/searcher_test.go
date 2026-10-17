@@ -832,3 +832,106 @@ func TestSearchLogs_BooleanTerms(t *testing.T) {
 	}
 }
 
+// TestSearchLogs_CacheKeyUnambiguous 验证包含逗号、分号的词组在连续查询时生成独立缓存键，绝不发生命中篡改
+func TestSearchLogs_CacheKeyUnambiguous(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "search_cache_unambig_*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	testFilePath := filepath.Join(tempDir, "service.log")
+	content := "2026-09-09 10:00:01 [INFO] alpha,beta delimiter test line with gamma\n" +
+		"2026-09-09 10:00:02 [ERROR] alpha separate line with beta,gamma item\n"
+
+	if err := os.WriteFile(testFilePath, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 查询 1: terms = ["alpha,beta", "gamma"] -> 应当仅命中第 1 行
+	q1 := &model.SearchQuery{
+		ArchiveID: "cache_unambig_test",
+		Terms:     []string{"alpha,beta", "gamma"},
+		Operator:  "AND",
+		Page:      1,
+		PageSize:  10,
+	}
+	resp1, err := SearchLogsContext(context.Background(), tempDir, q1)
+	if err != nil {
+		t.Fatalf("查询 1 执行失败: %v", err)
+	}
+	if resp1.TotalHits != 1 {
+		t.Fatalf("查询 1 期望命中 1 行，实际命中 %d 行", resp1.TotalHits)
+	}
+	if len(resp1.Hits) > 0 && resp1.Hits[0].LineNumber != 1 {
+		t.Errorf("查询 1 期望命中第 1 行，实际为第 %d 行", resp1.Hits[0].LineNumber)
+	}
+
+	// 查询 2: terms = ["alpha", "beta,gamma"] -> 应当仅命中第 2 行，绝不能从缓存误返回查询 1 的结果
+	q2 := &model.SearchQuery{
+		ArchiveID: "cache_unambig_test",
+		Terms:     []string{"alpha", "beta,gamma"},
+		Operator:  "AND",
+		Page:      1,
+		PageSize:  10,
+	}
+	resp2, err := SearchLogsContext(context.Background(), tempDir, q2)
+	if err != nil {
+		t.Fatalf("查询 2 执行失败: %v", err)
+	}
+	if resp2.TotalHits != 1 {
+		t.Fatalf("查询 2 期望命中 1 行，实际命中 %d 行 (可能发生了缓存键碰撞)", resp2.TotalHits)
+	}
+	if len(resp2.Hits) > 0 && resp2.Hits[0].LineNumber != 2 {
+		t.Errorf("查询 2 期望命中第 2 行，实际为第 %d 行", resp2.Hits[0].LineNumber)
+	}
+}
+
+// TestSearchLogs_MultiFilesPrecedenceAndTimeRange 验证多文件限定不被旧单文件字段截断，并准确应用时间范围
+func TestSearchLogs_MultiFilesPrecedenceAndTimeRange(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "search_multifile_*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	fileA := filepath.Join(tempDir, "node-a.log")
+	contentA := "2026-09-09 10:00:10 [ERROR] disk timeout in node-a\n" +
+		"2026-09-09 10:00:50 [ERROR] disk timeout out of range in node-a\n"
+	if err := os.WriteFile(fileA, []byte(contentA), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	fileB := filepath.Join(tempDir, "node-b.log")
+	contentB := "2026-09-09 10:00:15 [ERROR] disk timeout in node-b\n"
+	if err := os.WriteFile(fileB, []byte(contentB), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 模拟前端既传了 FilePaths = [node-a.log, node-b.log]，又传了首文件 FilePath = node-a.log
+	// 后端必须以 FilePaths 为准，同时搜索两份文件，且时间限制在 10:00:00 ~ 10:00:30
+	query := &model.SearchQuery{
+		ArchiveID: "test_multi",
+		FilePath:  "node-a.log", // 模拟首文件兼容字段
+		FilePaths: []string{"node-a.log", "node-b.log"},
+		Keyword:   "disk timeout",
+		StartTime: "2026-09-09 10:00:00",
+		EndTime:   "2026-09-09 10:00:30",
+		Page:      1,
+		PageSize:  10,
+	}
+
+	resp, err := SearchLogsContext(context.Background(), tempDir, query)
+	if err != nil {
+		t.Fatalf("多文件检索失败: %v", err)
+	}
+
+	// 期望在时间范围内 node-a (10:00:10) 和 node-b (10:00:15) 各命中 1 条，共 2 条；node-a 的 10:00:50 超出时间范围被过滤
+	if resp.TotalHits != 2 {
+		t.Fatalf("多文件检索期望命中 2 条，实际命中 %d 条", resp.TotalHits)
+	}
+	if len(resp.FileSummaries) != 2 {
+		t.Fatalf("多文件检索期望涉及 2 个文件，实际涉及 %d 个文件 (node-b 不应被排除)", len(resp.FileSummaries))
+	}
+}
+
