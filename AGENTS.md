@@ -1,5 +1,17 @@
 # Repository Guidelines
 
+## AI Collaboration Workflow
+
+This project uses **Codex for planning, design, review, and acceptance**, and **Gemini CLI for implementation**. Apply this workflow by default unless the user explicitly changes it.
+
+- Codex investigates the repository, clarifies requirements, designs the solution, and prepares a scoped task brief with the goal, design decisions, allowed changes, acceptance criteria, and validation commands. Codex may write planning, orchestration instructions, and review documents and run read-only inspection and authorized verification commands.
+- Delegate implementation of application code, tests, assets, scripts, and implementation fixes to Gemini through the user's configured `agy` CLI entry point. Codex must not silently implement those changes itself. Invoke `agy` outside the Codex sandbox with the applicable execution authorization, from this repository root with an explicit task brief; see `docs/AI_WORKFLOW.md`. Do not substitute `/usr/bin/gemini`, which uses a separate client/authentication path. Explicitly instruct the executor to read `AGENTS.md` and `GEMINI.md`; do not assume `agy` automatically loads Gemini's instruction filename. Use the user's configured Gemini model, confirming the model when needed rather than inventing an identifier.
+- Before delegation, inspect the working tree and identify existing user changes. Do not overwrite or revert unrelated work. Keep each delegation scoped and inspect its resulting diff before starting another implementation task.
+- Codex reviews the actual changes for correctness, design compliance, regressions, and test coverage. Return concrete findings to Gemini CLI for correction, then review again until the acceptance criteria are met.
+- Codex independently verifies the relevant checks and owns the final acceptance decision. Report checks as passed, failed, or not run, with reasons and remaining risks. Gemini's completion report and process exit code alone are not acceptance evidence.
+- If the configured `agy` execution path is missing, unauthenticated, or blocked, report the exact blocker and continue only independent planning/review work. Failure of a different CLI entry point does not establish that `agy` is unavailable. Do not silently switch implementation to Codex or claim execution succeeded.
+- Routine work already authorized by the user does not need an additional approval gate. CLI/sandbox permissions still apply; do not bypass them. Commits, pushes, deployments, destructive actions, and real cluster/disk operations require the authorization applicable to that action.
+
 ## Project Structure & Module Organization
 
 This Go application uses a Manager–Worker architecture with web assets embedded into one binary.
