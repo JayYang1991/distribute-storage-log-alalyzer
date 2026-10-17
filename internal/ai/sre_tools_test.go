@@ -242,6 +242,41 @@ func TestSearchArchiveLogs(t *testing.T) {
 	if !strings.Contains(outReg, "命中总数: 1 条") || !strings.Contains(outReg, "192.168.1.10:6800") {
 		t.Errorf("正则检索结果不符合预期: %s", outReg)
 	}
+
+	// 5. 大小写敏感验证
+	logCase := filepath.Join(logSubDir, "case_test.log")
+	caseContent := `2026-10-15 08:00:30.000 [ERROR] disk timeout ERROR
+2026-10-15 08:00:31.000 [INFO] disk timeout error
+`
+	if err := os.WriteFile(logCase, []byte(caseContent), 0644); err != nil {
+		t.Fatalf("failed to write case_test.log: %v", err)
+	}
+
+	// 5.1 忽略大小写搜索 ERROR -> 预期命中 2 条
+	outCaseInsensitive, _, err := SearchArchiveLogsWithQuery(ctx, tmpDir, model.SearchQuery{
+		Keyword:       "ERROR",
+		CaseSensitive: false,
+		FilePath:      "case_test.log",
+	})
+	if err != nil {
+		t.Fatalf("忽略大小写检索失败: %v", err)
+	}
+	if !strings.Contains(outCaseInsensitive, "命中总数: 2 条") {
+		t.Errorf("忽略大小写预期命中 2 条，实际: %s", outCaseInsensitive)
+	}
+
+	// 5.2 大小写敏感搜索 ERROR -> 预期仅命中首行 1 条大写 ERROR，绝不命中 error
+	outCaseSensitive, _, err := SearchArchiveLogsWithQuery(ctx, tmpDir, model.SearchQuery{
+		Keyword:       "ERROR",
+		CaseSensitive: true,
+		FilePath:      "case_test.log",
+	})
+	if err != nil {
+		t.Fatalf("大小写敏感检索失败: %v", err)
+	}
+	if !strings.Contains(outCaseSensitive, "命中总数: 1 条") || strings.Contains(outCaseSensitive, "disk timeout error") {
+		t.Errorf("大小写敏感搜索 ERROR 预期仅命中 1 条大写 ERROR，实际: %s", outCaseSensitive)
+	}
 }
 
 func TestAnalyzeLogClusters(t *testing.T) {

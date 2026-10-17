@@ -655,9 +655,9 @@ func (s *Server) collectScopedFilesContext(ctx context.Context, arc *model.LogAr
 		cleanSub = ""
 	}
 
-	// 1. 远程 Worker 存储感知支持：通过 s.getArchiveFiles 代理获取文件列表
+	// 1. 远程 Worker 存储感知支持：通过 s.getArchiveFilesContext 代理获取文件列表
 	if arc.StorageNodeIP != "" && arc.StorageNodePort > 0 && arc.StorageNodeID != "manager_primary" {
-		allFiles := s.getArchiveFiles(arc)
+		allFiles := s.getArchiveFilesContext(ctx, arc)
 		for _, f := range allFiles {
 			if ctx.Err() != nil {
 				return normMap, rawMap
@@ -911,7 +911,7 @@ func (s *Server) mineScopedArchiveSamplesContext(ctx context.Context, arc *model
 
 	// 远程存储节点：若为远程节点，按需拉取至多 20 个具有代表性的日志文件作为 Drain 样本
 	if arc.StorageNodeIP != "" && arc.StorageNodePort > 0 && arc.StorageNodeID != "manager_primary" {
-		allFiles := s.getArchiveFiles(arc)
+		allFiles := s.getArchiveFilesContext(ctx, arc)
 		cleanSub := filepath.Clean(filepath.ToSlash(subPath))
 		if cleanSub == "." || cleanSub == "/" {
 			cleanSub = ""

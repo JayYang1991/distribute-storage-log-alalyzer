@@ -194,6 +194,15 @@ func TestToolRegistry_SearchStructuredEvidences(t *testing.T) {
 	if ev.FilePath != "osd.2.log" || ev.LineStart != 1 || ev.Confidence != "verified_fact" {
 		t.Fatalf("证据条目字段不匹配: %+v", ev)
 	}
+
+	// 验证 case_sensitive 参数通过工具接口正常生效
+	resCase := reg.Execute(ctx, env, "search_archive_logs", `{"keyword":"HEARTBEAT", "case_sensitive":true}`)
+	if resCase.Status != "success" {
+		t.Fatalf("预期搜索成功，实际得到: %s", resCase.Status)
+	}
+	if len(resCase.Evidence) != 0 {
+		t.Fatalf("大小写敏感搜索 HEARTBEAT 预期 0 命中，实际命中: %d 条", len(resCase.Evidence))
+	}
 }
 
 func dummyLog_create(p string) string {

@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"container/list"
 	"context"
-	"fmt"
 	"io"
 	"io/fs"
 	"log"
@@ -555,139 +554,26 @@ type pendingSearchHit struct {
 	remaining int
 }
 
-// lineMatcher 结构化多词与时序行匹配器 (支持 AND/OR、全词匹配、大小写、正则与时间范围)
+// lineMatcher 结构化多词与时序行匹配器，继承通用 indexer.SearchLineMatcher
 type lineMatcher struct {
-	terms         [][]byte
-	regs          []*regexp.Regexp
-	operator      string // "AND" or "OR"
-	caseSensitive bool
-	isRegex       bool
-	wholeWord     bool
-	startTime     time.Time
-	hasStartTime  bool
-	endTime       time.Time
-	hasEndTime    bool
+	indexer.SearchLineMatcher
 }
 
 func newLineMatcher(q *model.SearchQuery) (*lineMatcher, error) {
-	lm := &lineMatcher{
-		operator:      q.NormalizedOperator(),
-		caseSensitive: q.CaseSensitive,
-		isRegex:       q.IsRegex,
-		wholeWord:     q.WholeWord,
+	inner, err := indexer.NewSearchLineMatcher(q)
+	if err != nil {
+		return nil, err
 	}
-
-	if q.StartTime != "" {
-		if t, ok := parseLogTimeToTime(q.StartTime); ok {
-			lm.startTime = t
-			lm.hasStartTime = true
-		}
-	}
-	if q.EndTime != "" {
-		if t, ok := parseLogTimeToTime(q.EndTime); ok {
-			lm.endTime = t
-			lm.hasEndTime = true
-		}
-	}
-
-	terms := q.NormalizedTerms()
-	for _, term := range terms {
-		if lm.isRegex {
-			pattern := term
-			if lm.wholeWord {
-				pattern = `\b(?:` + pattern + `)\b`
-			}
-			if !lm.caseSensitive {
-				pattern = "(?i)" + pattern
-			}
-			r, err := regexp.Compile(pattern)
-			if err != nil {
-				return nil, fmt.Errorf("无效正则表达式 [%s]: %w", term, err)
-			}
-			lm.regs = append(lm.regs, r)
-		} else {
-			lm.terms = append(lm.terms, []byte(term))
-		}
-	}
-
-	return lm, nil
-}
-
-func (lm *lineMatcher) Match(lineBytes []byte) bool {
-	// 1. 时间范围过滤
-	if lm.hasStartTime || lm.hasEndTime {
-		if tsStr := extractTimestamp(string(lineBytes)); tsStr != "" {
-			if t, ok := parseLogTimeToTime(tsStr); ok {
-				if lm.hasStartTime && t.Before(lm.startTime) {
-					return false
-				}
-				if lm.hasEndTime && t.After(lm.endTime) {
-					return false
-				}
-			}
-		}
-	}
-
-	// 2. 空关键词，全部匹配
-	if len(lm.terms) == 0 && len(lm.regs) == 0 {
-		return true
-	}
-
-	// 3. 多词匹配计算
-	if lm.operator == "OR" {
-		if lm.isRegex {
-			for _, r := range lm.regs {
-				if r.Match(lineBytes) {
-					return true
-				}
-			}
-			return false
-		}
-		for _, tb := range lm.terms {
-			if lm.matchSingleTerm(lineBytes, tb) {
-				return true
-			}
-		}
-		return false
-	}
-
-	// AND (默认)
-	if lm.isRegex {
-		for _, r := range lm.regs {
-			if !r.Match(lineBytes) {
-				return false
-			}
-		}
-		return true
-	}
-	for _, tb := range lm.terms {
-		if !lm.matchSingleTerm(lineBytes, tb) {
-			return false
-		}
-	}
-	return true
-}
-
-func (lm *lineMatcher) matchSingleTerm(lineBytes, termBytes []byte) bool {
-	if len(termBytes) == 0 {
-		return true
-	}
-	if lm.wholeWord {
-		return bytesContainsWholeWord(lineBytes, termBytes, lm.caseSensitive)
-	}
-	if lm.caseSensitive {
-		return bytes.Contains(lineBytes, termBytes)
-	}
-	return bytesContainsFoldASCII(lineBytes, termBytes)
+	return &lineMatcher{SearchLineMatcher: *inner}, nil
 }
 
 func (lm *lineMatcher) canSkipChunk(bc *BloomChunkMeta) bool {
-	if bc == nil || len(lm.terms) == 0 {
+	if bc == nil || len(lm.Terms) == 0 {
 		return false
 	}
-	if lm.operator == "OR" {
+	if lm.Operator == "OR" {
 		allAbsent := true
-		for _, tb := range lm.terms {
+		for _, tb := range lm.Terms {
 			if len(tb) < 3 || bc.Filter.MayContainSearchKeyword(tb) {
 				allAbsent = false
 				break
@@ -695,7 +581,7 @@ func (lm *lineMatcher) canSkipChunk(bc *BloomChunkMeta) bool {
 		}
 		return allAbsent
 	}
-	for _, tb := range lm.terms {
+	for _, tb := range lm.Terms {
 		if len(tb) >= 3 && !bc.Filter.MayContainSearchKeyword(tb) {
 			return true
 		}
@@ -704,7 +590,7 @@ func (lm *lineMatcher) canSkipChunk(bc *BloomChunkMeta) bool {
 }
 
 func (lm *lineMatcher) canSkipFile(idx *ChunkBloomIndex) bool {
-	if idx == nil || len(idx.Chunks) == 0 || len(lm.terms) == 0 {
+	if idx == nil || len(idx.Chunks) == 0 || len(lm.Terms) == 0 {
 		return false
 	}
 	for _, bc := range idx.Chunks {
@@ -792,15 +678,17 @@ func calculateFileChunks(fullPath string, fileSize int64, numChunks int) ([]file
 
 func searchChunk(ctx context.Context, fullPath, relPath string, chunk fileChunk, reg *regexp.Regexp, literalKw []byte, caseSensitive, isRegex, wholeWord bool, levelFilter string, contextLines int) chunkResult {
 	matcher := &lineMatcher{
-		operator:      "AND",
-		caseSensitive: caseSensitive,
-		isRegex:       isRegex,
-		wholeWord:     wholeWord,
+		SearchLineMatcher: indexer.SearchLineMatcher{
+			Operator:      "AND",
+			CaseSensitive: caseSensitive,
+			IsRegex:       isRegex,
+			WholeWord:     wholeWord,
+		},
 	}
 	if reg != nil {
-		matcher.regs = []*regexp.Regexp{reg}
+		matcher.Regs = []*regexp.Regexp{reg}
 	} else if len(literalKw) > 0 {
-		matcher.terms = [][]byte{literalKw}
+		matcher.Terms = [][]byte{literalKw}
 	}
 	return searchChunkWithMatcher(ctx, fullPath, relPath, chunk, matcher, levelFilter, contextLines)
 }
@@ -917,15 +805,17 @@ func searchChunkWithMatcher(ctx context.Context, fullPath, relPath string, chunk
 // searchInSingleFileParallel 对大文件利用多核进行分块并行检索 (兼容旧签名)
 func searchInSingleFileParallel(ctx context.Context, fullPath, relPath string, fileSize int64, reg *regexp.Regexp, literalKw []byte, caseSensitive, isRegex, wholeWord bool, levelFilter string, contextLines int, maxHits int) ([]model.SearchHit, error) {
 	matcher := &lineMatcher{
-		operator:      "AND",
-		caseSensitive: caseSensitive,
-		isRegex:       isRegex,
-		wholeWord:     wholeWord,
+		SearchLineMatcher: indexer.SearchLineMatcher{
+			Operator:      "AND",
+			CaseSensitive: caseSensitive,
+			IsRegex:       isRegex,
+			WholeWord:     wholeWord,
+		},
 	}
 	if reg != nil {
-		matcher.regs = []*regexp.Regexp{reg}
+		matcher.Regs = []*regexp.Regexp{reg}
 	} else if len(literalKw) > 0 {
-		matcher.terms = [][]byte{literalKw}
+		matcher.Terms = [][]byte{literalKw}
 	}
 	return searchInSingleFileParallelWithMatcher(ctx, fullPath, relPath, fileSize, matcher, levelFilter, contextLines, maxHits)
 }
@@ -1056,22 +946,24 @@ func searchInSingleFileParallelWithMatcher(ctx context.Context, fullPath, relPat
 // searchInSingleFile 单协程流式搜索单个文件 (兼容旧签名)
 func searchInSingleFile(ctx context.Context, fullPath, relPath string, reg *regexp.Regexp, literalKw []byte, caseSensitive, isRegex, wholeWord bool, levelFilter string, contextLines int, maxHits int) []model.SearchHit {
 	matcher := &lineMatcher{
-		operator:      "AND",
-		caseSensitive: caseSensitive,
-		isRegex:       isRegex,
-		wholeWord:     wholeWord,
+		SearchLineMatcher: indexer.SearchLineMatcher{
+			Operator:      "AND",
+			CaseSensitive: caseSensitive,
+			IsRegex:       isRegex,
+			WholeWord:     wholeWord,
+		},
 	}
 	if reg != nil {
-		matcher.regs = []*regexp.Regexp{reg}
+		matcher.Regs = []*regexp.Regexp{reg}
 	} else if len(literalKw) > 0 {
-		matcher.terms = [][]byte{literalKw}
+		matcher.Terms = [][]byte{literalKw}
 	}
 	return searchInSingleFileWithMatcher(ctx, fullPath, relPath, matcher, levelFilter, contextLines, maxHits)
 }
 
 func searchInSingleFileWithMatcher(ctx context.Context, fullPath, relPath string, matcher *lineMatcher, levelFilter string, contextLines int, maxHits int) []model.SearchHit {
 	// 0. 前置检查布隆过滤器：若所有分块均判定绝对不含该关键字，零磁盘 I/O 直接跳过该文件
-	if matcher != nil && len(matcher.terms) > 0 {
+	if matcher != nil && len(matcher.Terms) > 0 {
 		if bloomIdx, _ := GetExistingBloomIndex(fullPath); bloomIdx != nil && len(bloomIdx.Chunks) > 0 {
 			if matcher.canSkipFile(bloomIdx) {
 				return nil

@@ -101,7 +101,7 @@ func (tr *ToolRegistry) GeneratePromptCatalog() string {
 		sb.WriteString(fmt.Sprintf("  功能说明: %s\n", tool.Description))
 		switch tool.Name {
 		case "search_archive_logs":
-			sb.WriteString("  参数格式: {\"keyword\": \"关键词\", \"level\": \"ERROR|WARN|INFO|ALL\", \"file_path\": \"可选相对路径\", \"is_regex\": false, \"max_results\": 10}\n")
+			sb.WriteString("  参数格式: {\"keyword\": \"关键词\", \"terms\": [\"关键词1\", \"关键词2\"], \"operator\": \"AND|OR\", \"level\": \"ERROR|WARN|INFO|ALL\", \"file_path\": \"可选相对路径\", \"file_paths\": [\"路径1\"], \"is_regex\": false, \"case_sensitive\": false, \"max_results\": 10}\n")
 		case "search_log_pattern":
 			sb.WriteString("  参数格式: {\"file_path\": \"相对路径\", \"pattern\": \"搜索模式\", \"max_matches\": 10}\n")
 		case "read_log_window":
@@ -198,36 +198,38 @@ func (tr *ToolRegistry) registerDefaultTools() {
 	tr.Register(&ToolContract{
 		Name:               "search_archive_logs",
 		Aliases:            []string{"SearchArchiveLogs"},
-		Description:        "全包/跨节点日志全局检索 (支持多关键词 AND/OR、正则表达式、级别与路径过滤)",
+		Description:        "全包/跨节点日志全局检索 (支持多关键词 AND/OR、正则表达式、大小写敏感、级别与路径过滤)",
 		RequiredPermission: model.PermArchiveView,
 		Timeout:            5 * time.Second,
 		Handler: func(ctx context.Context, env *ToolEnvironment, actionInput string) (*model.ToolResult, error) {
 			var p struct {
-				Keyword    string   `json:"keyword"`
-				Terms      []string `json:"terms"`
-				Operator   string   `json:"operator"`
-				Level      string   `json:"level"`
-				FilePath   string   `json:"file_path"`
-				FilePaths  []string `json:"file_paths"`
-				StartTime  string   `json:"start_time"`
-				EndTime    string   `json:"end_time"`
-				IsRegex    bool     `json:"is_regex"`
-				MaxResults int      `json:"max_results"`
+				Keyword       string   `json:"keyword"`
+				Terms         []string `json:"terms"`
+				Operator      string   `json:"operator"`
+				Level         string   `json:"level"`
+				FilePath      string   `json:"file_path"`
+				FilePaths     []string `json:"file_paths"`
+				StartTime     string   `json:"start_time"`
+				EndTime       string   `json:"end_time"`
+				IsRegex       bool     `json:"is_regex"`
+				CaseSensitive bool     `json:"case_sensitive"`
+				MaxResults    int      `json:"max_results"`
 			}
 			if err := json.Unmarshal([]byte(actionInput), &p); err != nil {
 				return nil, fmt.Errorf("参数解析失败: %w", err)
 			}
 			query := model.SearchQuery{
-				Keyword:   p.Keyword,
-				Terms:     p.Terms,
-				Operator:  p.Operator,
-				Level:     p.Level,
-				FilePath:  p.FilePath,
-				FilePaths: p.FilePaths,
-				StartTime: p.StartTime,
-				EndTime:   p.EndTime,
-				IsRegex:   p.IsRegex,
-				Limit:     p.MaxResults,
+				Keyword:       p.Keyword,
+				Terms:         p.Terms,
+				Operator:      p.Operator,
+				Level:         p.Level,
+				FilePath:      p.FilePath,
+				FilePaths:     p.FilePaths,
+				StartTime:     p.StartTime,
+				EndTime:       p.EndTime,
+				IsRegex:       p.IsRegex,
+				CaseSensitive: p.CaseSensitive,
+				Limit:         p.MaxResults,
 			}
 			rawObs, evidences, err := SearchArchiveLogsWithQuery(ctx, env.ExtractDir, query)
 			if err != nil {
@@ -238,10 +240,11 @@ func (tr *ToolRegistry) registerDefaultTools() {
 				RawText:  rawObs,
 				Evidence: evidences,
 				Data: map[string]any{
-					"keyword":  p.Keyword,
-					"terms":    query.NormalizedTerms(),
-					"operator": query.NormalizedOperator(),
-					"level":    p.Level,
+					"keyword":        p.Keyword,
+					"terms":          query.NormalizedTerms(),
+					"operator":       query.NormalizedOperator(),
+					"level":          p.Level,
+					"case_sensitive": p.CaseSensitive,
 				},
 			}, nil
 		},

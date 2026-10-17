@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -602,4 +603,298 @@ func processChunkRange(
 	}
 
 	return out, nil
+}
+
+// SearchLineMatcher 跨模块通用的日志单行多条件匹配器 (支持多关键词 AND/OR、正则表达式、大小写敏感、全词匹配与时间过滤)
+type SearchLineMatcher struct {
+	Terms         [][]byte
+	Regs          []*regexp.Regexp
+	Operator      string
+	StartTime     time.Time
+	EndTime       time.Time
+	HasStartTime  bool
+	HasEndTime    bool
+	CaseSensitive bool
+	IsRegex       bool
+	WholeWord     bool
+}
+
+// NewSearchLineMatcher 根据 SearchQuery 构建通用的单行日志匹配器
+func NewSearchLineMatcher(q *model.SearchQuery) (*SearchLineMatcher, error) {
+	if q == nil {
+		return &SearchLineMatcher{Operator: "AND"}, nil
+	}
+	lm := &SearchLineMatcher{
+		Operator:      q.NormalizedOperator(),
+		CaseSensitive: q.CaseSensitive,
+		IsRegex:       q.IsRegex,
+		WholeWord:     q.WholeWord,
+	}
+
+	if q.StartTime != "" {
+		if t, ok := ParseLogTimeToTime(q.StartTime); ok {
+			lm.StartTime = t
+			lm.HasStartTime = true
+		}
+	}
+	if q.EndTime != "" {
+		if t, ok := ParseLogTimeToTime(q.EndTime); ok {
+			lm.EndTime = t
+			lm.HasEndTime = true
+		}
+	}
+
+	terms := q.NormalizedTerms()
+	for _, term := range terms {
+		if lm.IsRegex {
+			pattern := term
+			if lm.WholeWord {
+				pattern = `\b(?:` + pattern + `)\b`
+			}
+			if !lm.CaseSensitive {
+				pattern = "(?i)" + pattern
+			}
+			r, err := regexp.Compile(pattern)
+			if err != nil {
+				return nil, fmt.Errorf("无效正则表达式 [%s]: %w", term, err)
+			}
+			lm.Regs = append(lm.Regs, r)
+		} else {
+			lm.Terms = append(lm.Terms, []byte(term))
+		}
+	}
+
+	return lm, nil
+}
+
+// Match 判断指定字节流日志行是否符合检索条件
+func (lm *SearchLineMatcher) Match(lineBytes []byte) bool {
+	// 1. 时间范围过滤
+	if lm.HasStartTime || lm.HasEndTime {
+		_, _, tsStr := PreprocessLog(string(lineBytes))
+		if tsStr != "" {
+			if t, ok := ParseLogTimeToTime(tsStr); ok {
+				if lm.HasStartTime && t.Before(lm.StartTime) {
+					return false
+				}
+				if lm.HasEndTime && t.After(lm.EndTime) {
+					return false
+				}
+			}
+		}
+	}
+
+	// 2. 空关键词，全部匹配
+	if len(lm.Terms) == 0 && len(lm.Regs) == 0 {
+		return true
+	}
+
+	// 3. 多词匹配计算
+	if lm.Operator == "OR" {
+		if lm.IsRegex {
+			for _, r := range lm.Regs {
+				if r.Match(lineBytes) {
+					return true
+				}
+			}
+			return false
+		}
+		for _, tb := range lm.Terms {
+			if lm.matchSingleTerm(lineBytes, tb) {
+				return true
+			}
+		}
+		return false
+	}
+
+	// AND (默认)
+	if lm.IsRegex {
+		for _, r := range lm.Regs {
+			if !r.Match(lineBytes) {
+				return false
+			}
+		}
+		return true
+	}
+	for _, tb := range lm.Terms {
+		if !lm.matchSingleTerm(lineBytes, tb) {
+			return false
+		}
+	}
+	return true
+}
+
+// MatchLineText 字符串版匹配入口
+func (lm *SearchLineMatcher) MatchLineText(line string) bool {
+	return lm.Match([]byte(line))
+}
+
+func (lm *SearchLineMatcher) matchSingleTerm(lineBytes, termBytes []byte) bool {
+	if len(termBytes) == 0 {
+		return true
+	}
+	if lm.WholeWord {
+		return BytesContainsWholeWord(lineBytes, termBytes, lm.CaseSensitive)
+	}
+	if lm.CaseSensitive {
+		return bytes.Contains(lineBytes, termBytes)
+	}
+	return BytesContainsFoldASCII(lineBytes, termBytes)
+}
+
+// BytesContainsFoldASCII 快速 ASCII 忽略大小写子串匹配
+func BytesContainsFoldASCII(s, substr []byte) bool {
+	if len(substr) == 0 {
+		return true
+	}
+	if len(s) < len(substr) {
+		return false
+	}
+	c0 := substr[0]
+	c0Alt := c0
+	if c0 >= 'a' && c0 <= 'z' {
+		c0Alt = c0 - 32
+	} else if c0 >= 'A' && c0 <= 'Z' {
+		c0Alt = c0 + 32
+	}
+
+	maxI := len(s) - len(substr)
+	for i := 0; i <= maxI; i++ {
+		b := s[i]
+		if b == c0 || b == c0Alt {
+			matched := true
+			for j := 1; j < len(substr); j++ {
+				sb := s[i+j]
+				tb := substr[j]
+				if sb != tb {
+					if sb >= 'A' && sb <= 'Z' {
+						sb += 32
+					}
+					if tb >= 'A' && tb <= 'Z' {
+						tb += 32
+					}
+					if sb != tb {
+						matched = false
+						break
+					}
+				}
+			}
+			if matched {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// BytesContainsWholeWord 检查 s 中是否包含全词匹配的 substr (支持大小写敏感控制与单词边界 \b)
+func BytesContainsWholeWord(s, substr []byte, caseSensitive bool) bool {
+	n := len(substr)
+	if n == 0 {
+		return true
+	}
+	m := len(s)
+	if m < n {
+		return false
+	}
+
+	c0 := substr[0]
+	c0Alt := c0
+	if !caseSensitive {
+		if c0 >= 'a' && c0 <= 'z' {
+			c0Alt = c0 - 32
+		} else if c0 >= 'A' && c0 <= 'Z' {
+			c0Alt = c0 + 32
+		}
+	}
+
+	maxI := m - n
+	for i := 0; i <= maxI; i++ {
+		b := s[i]
+		var hitFirst bool
+		if caseSensitive {
+			hitFirst = (b == c0)
+		} else {
+			hitFirst = (b == c0 || b == c0Alt)
+		}
+
+		if hitFirst {
+			if i > 0 && isWordByte(s[i-1]) {
+				continue
+			}
+
+			matched := true
+			for j := 1; j < n; j++ {
+				sb := s[i+j]
+				tb := substr[j]
+				if caseSensitive {
+					if sb != tb {
+						matched = false
+						break
+					}
+				} else {
+					if sb != tb {
+						if sb >= 'A' && sb <= 'Z' {
+							sb += 32
+						}
+						if tb >= 'A' && tb <= 'Z' {
+							tb += 32
+						}
+						if sb != tb {
+							matched = false
+							break
+						}
+					}
+				}
+			}
+
+			if matched {
+				if i+n < m && isWordByte(s[i+n]) {
+					continue
+				}
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ParseLogTimeToTime 解析日志常见时间戳格式为 time.Time
+func ParseLogTimeToTime(tsStr string) (time.Time, bool) {
+	if tsStr == "" {
+		return time.Time{}, false
+	}
+	layouts := []string{
+		"2006-01-02 15:04:05.000000",
+		"2006-01-02 15:04:05.000",
+		"2006-01-02 15:04:05",
+		"2006-01-02T15:04:05.000000Z07:00",
+		"2006-01-02T15:04:05Z07:00",
+		"2006/01/02 15:04:05",
+	}
+	for _, layout := range layouts {
+		if t, err := time.Parse(layout, tsStr); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}
+
+// MatchLogLevel 比较日志级别是否匹配目标过滤级别 (支持 ERR vs ERROR, WARN vs WARNING 等兼容)
+func MatchLogLevel(lineLevel, targetLevel string) bool {
+	uLevel := strings.ToUpper(strings.TrimSpace(lineLevel))
+	tLevel := strings.ToUpper(strings.TrimSpace(targetLevel))
+	if tLevel == "" || tLevel == "ALL" {
+		return true
+	}
+	if uLevel == tLevel {
+		return true
+	}
+	if tLevel == "ERROR" && uLevel == "ERR" {
+		return true
+	}
+	if tLevel == "WARN" && (uLevel == "WARNING" || uLevel == "WRN") {
+		return true
+	}
+	return false
 }

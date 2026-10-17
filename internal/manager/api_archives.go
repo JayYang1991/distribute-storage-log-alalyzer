@@ -1431,7 +1431,12 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 
 // getArchiveFiles 获取归档包内文件列表（支持远程 Worker 存储节点与本地存储）
 func (s *Server) getArchiveFiles(archive *model.LogArchive) []*model.LogFileItem {
-	if archive == nil || archive.ExtractPath == "" {
+	return s.getArchiveFilesContext(context.Background(), archive)
+}
+
+// getArchiveFilesContext 获取归档包内文件列表（支持远程 Worker 存储节点与本地存储），支持传入 Context 实时取消
+func (s *Server) getArchiveFilesContext(ctx context.Context, archive *model.LogArchive) []*model.LogFileItem {
+	if archive == nil || archive.ExtractPath == "" || ctx.Err() != nil {
 		return nil
 	}
 
@@ -1439,7 +1444,7 @@ func (s *Server) getArchiveFiles(archive *model.LogArchive) []*model.LogFileItem
 	if archive.StorageNodeIP != "" && archive.StorageNodePort > 0 && archive.StorageNodeID != "manager_primary" {
 		reqURL := fmt.Sprintf("http://%s:%d/api/worker/storage/files?archive_id=%s&extract_path=%s",
 			archive.StorageNodeIP, archive.StorageNodePort, archive.ID, url.QueryEscape(archive.ExtractPath))
-		req, err := http.NewRequest(http.MethodGet, reqURL, nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
 		if err == nil {
 			req.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
 			client := s.controlClient
@@ -1454,6 +1459,9 @@ func (s *Server) getArchiveFiles(archive *model.LogArchive) []*model.LogFileItem
 						resp.Body.Close()
 						filtered := make([]*model.LogFileItem, 0, len(remoteFiles))
 						for _, f := range remoteFiles {
+							if ctx.Err() != nil {
+								return nil
+							}
 							if !model.IsInternalIndexFile(f.RelativePath) {
 								filtered = append(filtered, f)
 							}
@@ -1464,6 +1472,7 @@ func (s *Server) getArchiveFiles(archive *model.LogArchive) []*model.LogFileItem
 				resp.Body.Close()
 			}
 		}
+		return nil
 	}
 
 	// 本地读取
@@ -1471,6 +1480,9 @@ func (s *Server) getArchiveFiles(archive *model.LogArchive) []*model.LogFileItem
 	_ = filepath.Walk(archive.ExtractPath, func(p string, info os.FileInfo, err error) error {
 		if err != nil {
 			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
 		}
 		rel, _ := filepath.Rel(archive.ExtractPath, p)
 		if rel == "." || model.IsInternalIndexFile(rel) {

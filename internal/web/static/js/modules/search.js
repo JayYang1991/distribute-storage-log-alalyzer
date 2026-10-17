@@ -124,20 +124,62 @@
       if (wholeElem && overrides.whole_word !== undefined) wholeElem.checked = wholeWord;
       if (ctxElem && overrides.context_lines !== undefined) ctxElem.value = contextLines;
     } else {
-      // 用户手动点击检索或按回车：从当前 DOM 表单构建全新查询，彻底清除旧 Agent 残留！
-      archiveID = (this.currentViewingArchiveID) || (sel ? sel.value : "");
-      keyword = kwElem ? kwElem.value.trim() : "";
-      level = levelElem ? levelElem.value : "ALL";
-      filePath = fileElem ? fileElem.value.trim() : "";
-      isRegex = regexElem ? regexElem.checked : false;
-      caseSensitive = caseElem ? caseElem.checked : false;
-      wholeWord = wholeElem ? !!wholeElem.checked : false;
-      contextLines = ctxElem ? parseInt(ctxElem.value, 10) : 2;
-      terms = []; // 彻底清除结构化多词残留，由用户输入的真实 keyword 生效
-      operator = "OR";
-      filePaths = [];
-      startTime = "";
-      endTime = "";
+      // 用户手动点击检索或按回车
+      const curArchiveID = (this.currentViewingArchiveID) || (sel ? sel.value : "");
+      const curKw = kwElem ? kwElem.value.trim() : "";
+      const curLevel = levelElem ? levelElem.value : "ALL";
+      const curFilePath = fileElem ? fileElem.value.trim() : "";
+      const curIsRegex = regexElem ? !!regexElem.checked : false;
+      const curCaseSensitive = caseElem ? !!caseElem.checked : false;
+      const curWholeWord = wholeElem ? !!wholeElem.checked : false;
+      const curContextLines = ctxElem ? parseInt(ctxElem.value, 10) : 2;
+
+      const prevSnap = this.activeFormSnapshot;
+      const isUnmodified = !!prevSnap &&
+        prevSnap.archiveID === curArchiveID &&
+        prevSnap.keyword === curKw &&
+        prevSnap.level === curLevel &&
+        prevSnap.filePath === curFilePath &&
+        prevSnap.isRegex === curIsRegex &&
+        prevSnap.caseSensitive === curCaseSensitive &&
+        prevSnap.wholeWord === curWholeWord &&
+        prevSnap.contextLines === curContextLines;
+
+      if (isUnmodified && this.searchState && (
+        (Array.isArray(this.searchState.terms) && this.searchState.terms.length > 0) ||
+        (Array.isArray(this.searchState.filePaths) && this.searchState.filePaths.length > 0) ||
+        this.searchState.startTime || this.searchState.endTime
+      )) {
+        // 表单未修改时：原样复用已提交的结构化查询语义 (保持 Agent OR/AND/多路径等查询意图)
+        archiveID = curArchiveID;
+        keyword = this.searchState.keyword || "";
+        terms = Array.isArray(this.searchState.terms) ? this.searchState.terms : [];
+        operator = this.searchState.operator || "OR";
+        filePath = this.searchState.filePath || "";
+        filePaths = Array.isArray(this.searchState.filePaths) ? this.searchState.filePaths : [];
+        startTime = this.searchState.startTime || "";
+        endTime = this.searchState.endTime || "";
+        level = curLevel;
+        isRegex = curIsRegex;
+        caseSensitive = curCaseSensitive;
+        wholeWord = curWholeWord;
+        contextLines = curContextLines;
+      } else {
+        // 用户修改了表单控件或首次手动检索：明确切换为普通关键词查询，彻底清除旧 Agent 残留！
+        archiveID = curArchiveID;
+        keyword = curKw;
+        level = curLevel;
+        filePath = curFilePath;
+        isRegex = curIsRegex;
+        caseSensitive = curCaseSensitive;
+        wholeWord = curWholeWord;
+        contextLines = curContextLines;
+        terms = []; // 彻底清除结构化多词残留，由用户输入的真实 keyword 生效
+        operator = "OR";
+        filePaths = [];
+        startTime = "";
+        endTime = "";
+      }
     }
 
     const btn = document.getElementById("btn-exec-search");
@@ -170,6 +212,17 @@
         renderedCount: 0,
         isLoadingMore: false,
         hasMore: false,
+      };
+      // 更新表单快照（记录此时 UI 控件的呈现值，用于判定下一次用户是否做了修改）
+      this.activeFormSnapshot = {
+        archiveID,
+        keyword: kwElem ? kwElem.value.trim() : "",
+        level: levelElem ? levelElem.value : "ALL",
+        filePath: fileElem ? fileElem.value.trim() : "",
+        isRegex: regexElem ? !!regexElem.checked : false,
+        caseSensitive: caseElem ? !!caseElem.checked : false,
+        wholeWord: wholeElem ? !!wholeElem.checked : false,
+        contextLines: ctxElem ? parseInt(ctxElem.value, 10) : 2,
       };
       if (sentinel) {
         sentinel.style.display = "none";

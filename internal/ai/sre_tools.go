@@ -299,7 +299,7 @@ func SearchArchiveLogsWithEvidences(
 	})
 }
 
-// SearchArchiveLogsWithQuery 全包/跨节点日志全局检索 (支持多关键词 AND/OR 结构化匹配、正则表达式、级别、多路径与时间范围过滤)
+// SearchArchiveLogsWithQuery 全包/跨节点日志全局检索 (支持多关键词 AND/OR 结构化匹配、正则表达式、大小写敏感、级别、多路径与时间范围过滤)
 func SearchArchiveLogsWithQuery(
 	ctx context.Context,
 	archiveExtractDir string,
@@ -317,6 +317,11 @@ func SearchArchiveLogsWithQuery(
 		return "", nil, fmt.Errorf("无效的归档解压根目录: %w", err)
 	}
 
+	matcher, err := indexer.NewSearchLineMatcher(&query)
+	if err != nil {
+		return "", nil, err
+	}
+
 	maxResults := query.Limit
 	if maxResults <= 0 {
 		maxResults = 10
@@ -327,44 +332,7 @@ func SearchArchiveLogsWithQuery(
 	searchCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 	defer cancel()
 
-	type regexMatcher struct {
-		term string
-		reg  *regexp.Regexp
-	}
-	var regexList []regexMatcher
-	var termsLower []string
-
-	if query.IsRegex {
-		for _, t := range terms {
-			r, rErr := regexp.Compile("(?i)" + t)
-			if rErr != nil {
-				return "", nil, fmt.Errorf("无效的正则表达式 %q: %w", t, rErr)
-			}
-			regexList = append(regexList, regexMatcher{term: t, reg: r})
-		}
-	} else {
-		for _, t := range terms {
-			termsLower = append(termsLower, strings.ToLower(t))
-		}
-	}
-
 	targetLevel := strings.ToUpper(strings.TrimSpace(query.Level))
-
-	var startT, endT time.Time
-	hasStart := false
-	hasEnd := false
-	if query.StartTime != "" {
-		if t, ok := parseLogTimeToTime(query.StartTime); ok {
-			startT = t
-			hasStart = true
-		}
-	}
-	if query.EndTime != "" {
-		if t, ok := parseLogTimeToTime(query.EndTime); ok {
-			endT = t
-			hasEnd = true
-		}
-	}
 
 	// 路径过滤集: 若显式提供 FilePaths 集合，则以 FilePaths 为准；否则回退至 FilePath
 	var targetPaths []string
@@ -385,8 +353,6 @@ func SearchArchiveLogsWithQuery(
 		level      string
 		timestamp  string
 		content    string
-		t          time.Time
-		hasTime    bool
 	}
 
 	var hits []searchHitItem
@@ -451,98 +417,29 @@ func SearchArchiveLogsWithQuery(
 			_, extractedLevel, tsStr := indexer.PreprocessLog(line)
 			uLevel := strings.ToUpper(extractedLevel)
 
-			// 级别过滤
-			if targetLevel != "" && targetLevel != "ALL" {
-				if uLevel != targetLevel {
-					// 容错: ERR vs ERROR, WARN vs WARNING
-					if targetLevel == "ERROR" && uLevel != "ERR" {
-						continue
-					} else if targetLevel == "WARN" && uLevel != "WARNING" && uLevel != "WRN" {
-						continue
-					} else if targetLevel != "ERROR" && targetLevel != "WARN" {
-						continue
-					}
-				}
+			// 1. 级别过滤 (使用统一共用的 indexer.MatchLogLevel)
+			if !indexer.MatchLogLevel(uLevel, targetLevel) {
+				continue
 			}
 
-			// 时间过滤
-			var lineT time.Time
-			hasLineT := false
-			if tsStr != "" {
-				if t, ok := parseLogTimeToTime(tsStr); ok {
-					lineT = t
-					hasLineT = true
-					if hasStart && lineT.Before(startT) {
-						continue
-					}
-					if hasEnd && lineT.After(endT) {
-						continue
-					}
-				}
+			// 2. 内容匹配 (完全共用 indexer.SearchLineMatcher，严谨遵循 CaseSensitive、IsRegex、WholeWord、Terms、时间范围)
+			if !matcher.Match([]byte(line)) {
+				continue
 			}
 
-			// 结构化关键词与布尔逻辑匹配
-			matched := false
-			if len(terms) == 0 {
-				matched = true
-			} else if query.IsRegex {
-				if operator == "AND" {
-					allMatched := true
-					for _, rm := range regexList {
-						if !rm.reg.MatchString(line) {
-							allMatched = false
-							break
-						}
-					}
-					matched = allMatched
-				} else {
-					// OR 模式
-					for _, rm := range regexList {
-						if rm.reg.MatchString(line) {
-							matched = true
-							break
-						}
-					}
-				}
-			} else {
-				lineLower := strings.ToLower(line)
-				if operator == "AND" {
-					allMatched := true
-					for _, t := range termsLower {
-						if !strings.Contains(lineLower, t) {
-							allMatched = false
-							break
-						}
-					}
-					matched = allMatched
-				} else {
-					// OR 模式
-					for _, t := range termsLower {
-						if strings.Contains(lineLower, t) {
-							matched = true
-							break
-						}
-					}
-				}
+			totalMatches++
+			if len(hits) < maxResults {
+				hits = append(hits, searchHitItem{
+					filePath:   rel,
+					lineNumber: lineNo,
+					level:      uLevel,
+					timestamp:  tsStr,
+					content:    line,
+				})
 			}
-
-			if matched {
-				totalMatches++
-				if len(hits) < maxResults {
-					hits = append(hits, searchHitItem{
-						filePath:   rel,
-						lineNumber: lineNo,
-						level:      uLevel,
-						timestamp:  tsStr,
-						content:    line,
-						t:          lineT,
-						hasTime:    hasLineT,
-					})
-				}
-				// 若已收集满且达防 DoS 阈值 2000，快速释放
-				if totalMatches >= 2000 {
-					return filepath.SkipAll
-				}
+			// 若已收集满且达防 DoS 阈值 2000，快速释放
+			if totalMatches >= 2000 {
+				return filepath.SkipAll
 			}
 		}
 
@@ -557,8 +454,13 @@ func SearchArchiveLogsWithQuery(
 		displayQuery = query.Keyword
 	}
 
+	displayPaths := query.FilePaths
+	if len(displayPaths) == 0 && query.FilePath != "" {
+		displayPaths = []string{query.FilePath}
+	}
+
 	if totalMatches == 0 {
-		return fmt.Sprintf("=== 全包日志检索 ===\n未检索到符合条件的日志 (检索词: %q, 操作符: %s, 级别: %s, 路径过滤: %v)", displayQuery, operator, query.Level, targetPaths), nil, nil
+		return fmt.Sprintf("=== 全包日志检索 ===\n未检索到符合条件的日志 (检索词: %q, 操作符: %s, 级别: %s, 路径过滤: %v)", displayQuery, operator, query.Level, displayPaths), nil, nil
 	}
 
 	var sb strings.Builder
@@ -953,18 +855,35 @@ func ExecuteSRETool(
 
 	case "search_archive_logs":
 		var p struct {
-			Keyword    string `json:"keyword"`
-			Level      string `json:"level"`
-			FilePath   string `json:"file_path"`
-			StartTime  string `json:"start_time"`
-			EndTime    string `json:"end_time"`
-			IsRegex    bool   `json:"is_regex"`
-			MaxResults int    `json:"max_results"`
+			Keyword       string   `json:"keyword"`
+			Terms         []string `json:"terms"`
+			Operator      string   `json:"operator"`
+			Level         string   `json:"level"`
+			FilePath      string   `json:"file_path"`
+			FilePaths     []string `json:"file_paths"`
+			StartTime     string   `json:"start_time"`
+			EndTime       string   `json:"end_time"`
+			IsRegex       bool     `json:"is_regex"`
+			CaseSensitive bool     `json:"case_sensitive"`
+			MaxResults    int      `json:"max_results"`
 		}
 		if err := json.Unmarshal([]byte(actionInput), &p); err != nil {
 			return fmt.Sprintf("[Observation Error: 参数 JSON 解析失败: %v]", err)
 		}
-		res, err := SearchArchiveLogs(ctx, archiveExtractDir, p.Keyword, p.Level, p.FilePath, p.StartTime, p.EndTime, p.IsRegex, p.MaxResults)
+		query := model.SearchQuery{
+			Keyword:       p.Keyword,
+			Terms:         p.Terms,
+			Operator:      p.Operator,
+			Level:         p.Level,
+			FilePath:      p.FilePath,
+			FilePaths:     p.FilePaths,
+			StartTime:     p.StartTime,
+			EndTime:       p.EndTime,
+			IsRegex:       p.IsRegex,
+			CaseSensitive: p.CaseSensitive,
+			Limit:         p.MaxResults,
+		}
+		res, _, err := SearchArchiveLogsWithQuery(ctx, archiveExtractDir, query)
 		if err != nil {
 			return fmt.Sprintf("[Observation Error: %v]", err)
 		}

@@ -3,8 +3,12 @@ package manager
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -200,4 +204,63 @@ func TestDiff_InFlightCancellation(t *testing.T) {
 		t.Fatalf("adapter 在已取消 context 下期望返回错误，实际为 nil")
 	}
 	t.Logf("✔ 差分适配器信号量在已取消 context 下成功拦截: %v", aErr)
+}
+
+func TestGetArchiveFilesContext_InFlightCancellation(t *testing.T) {
+	// 创建一个模拟挂起/响应极慢的远程 Worker 存储节点
+	reqReceived := make(chan struct{})
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(reqReceived)
+		// 模拟极慢响应，等待客户端取消或 5 秒超时
+		select {
+		case <-r.Context().Done():
+			return
+		case <-time.After(5 * time.Second):
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("[]"))
+		}
+	}))
+	defer ts.Close()
+
+	u, err := url.Parse(ts.URL)
+	if err != nil {
+		t.Fatalf("url.Parse failed: %v", err)
+	}
+	port, _ := strconv.Atoi(u.Port())
+
+	cfg := config.DefaultConfig()
+	srv := &Server{
+		cfg:           cfg,
+		controlClient: ts.Client(),
+	}
+
+	remoteArc := &model.LogArchive{
+		ID:              "remote_arc_slow",
+		StorageNodeID:   "worker_node_slow",
+		StorageNodeIP:   u.Hostname(),
+		StorageNodePort: port,
+		ExtractPath:     "/tmp/fake/extract",
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+
+	// 在检测到请求已到达服务器后立即执行 cancel
+	go func() {
+		<-reqReceived
+		cancel()
+	}()
+
+	start := time.Now()
+	files := srv.getArchiveFilesContext(ctx, remoteArc)
+	cost := time.Since(start)
+
+	if files != nil {
+		t.Fatalf("取消后期望返回 nil 文件列表，实际得到: %v", files)
+	}
+
+	// 验证请求随 Context 取消立即返回，而不是等待 15 秒 client 超时或 5 秒服务器超时
+	if cost > 2*time.Second {
+		t.Fatalf("远程请求未随 context 及时取消，耗时过长: %v (预期 < 1s)", cost)
+	}
+	t.Logf("✔ 远程文件列表在请求进行中随 context 及时取消成功，耗时: %v", cost)
 }
