@@ -450,6 +450,18 @@ func TestSearchLineMatcher_TimezoneAndWindowMatrix(t *testing.T) {
 			shouldHit:  false,
 			reasonDesc: "在指定时间过滤时，时间未知策略予以拦截，且计入 ExcludedNoTimeCount",
 		},
+		{
+			name:       "未映射缩写时区: 2026-10-17 10:30:00 PST",
+			logLine:    "2026-10-17 10:30:00 PST ERROR timeout",
+			shouldHit:  false,
+			reasonDesc: "PST 时区未配置显式映射时，严禁静默赋予零偏移，必须判定为时间未知予以拦截",
+		},
+		{
+			name:       "未映射缩写时区前缀: [worker-1] 2026-10-17 10:30:00 PST",
+			logLine:    "[worker-1] 2026-10-17 10:30:00 PST ERROR timeout",
+			shouldHit:  false,
+			reasonDesc: "带前缀且带 PST 缩写，必须判定为时间未知予以拦截",
+		},
 	}
 
 	for _, item := range testMatrix {
@@ -461,8 +473,77 @@ func TestSearchLineMatcher_TimezoneAndWindowMatrix(t *testing.T) {
 		})
 	}
 
-	if matcher.ExcludedNoTimeCount != 1 {
-		t.Fatalf("预期排除无时间戳记录数 1，实际为: %d", matcher.ExcludedNoTimeCount)
+	// 预期因时间未知被拦截的记录数: 3 (无时间戳、PST、带前缀PST)
+	if matcher.ExcludedNoTimeCount != 3 {
+		t.Fatalf("预期排除无时间戳/未知时区记录数 3，实际为: %d", matcher.ExcludedNoTimeCount)
+	}
+}
+
+func TestParseLogTimeToTime_DeploymentTimezoneIndependence(t *testing.T) {
+	// 针对审查中发现的环境依赖问题：
+	// 2026-10-17 10:30:00 PST 在 UTC 等环境下绝不能被 Go time.Parse 赋予虚拟零偏移解析为 10:30Z！
+	// 第一阶段保守策略：未映射缩写必须明确返回时间未知 (ok = false)
+	ambiguousCases := []string{
+		"2026-10-17 10:30:00 PST",
+		"2026-10-17 10:30:00 PDT",
+		"2026-10-17 10:30:00 CST", // CST 具有地域歧义 (China/Central/Cuba)，不宜自动推断
+		"2026-10-17 10:30:00 EST",
+		"2026-10-17 10:30:00 MST",
+	}
+
+	for _, s := range ambiguousCases {
+		t.Run("歧义缩写拦截_"+s, func(t *testing.T) {
+			parsedTime, ok := ParseLogTimeToTime(s)
+			if ok {
+				t.Fatalf("安全性缺陷：存在歧义的未映射缩写 %q 不应被解析成功 (解析得到 %v, UTC: %v)，应返回时间未知", s, parsedTime, parsedTime.UTC())
+			}
+
+			// 同时验证从日志行文本中提取时，也不能被误解析
+			line := fmt.Sprintf("[worker-1] %s ERROR timeout", s)
+			tLine, _, okLine := ExtractSearchTimestamp(line)
+			if okLine {
+				t.Fatalf("安全性缺陷：带歧义缩写的日志行不应解析出时间: %s (得到 %v)", line, tLine)
+			}
+		})
+	}
+
+	// 验证确定性绝对时区在任何环境下均稳定解析为相同绝对时刻
+	exactCases := []struct {
+		input       string
+		expectedUTC time.Time
+	}{
+		{
+			input:       "2026-10-17 10:30:00 UTC",
+			expectedUTC: time.Date(2026, 10, 17, 10, 30, 0, 0, time.UTC),
+		},
+		{
+			input:       "2026-10-17 10:30:00 GMT",
+			expectedUTC: time.Date(2026, 10, 17, 10, 30, 0, 0, time.UTC),
+		},
+		{
+			input:       "2026-10-17 10:30:00+08:00",
+			expectedUTC: time.Date(2026, 10, 17, 2, 30, 0, 0, time.UTC),
+		},
+		{
+			input:       "2026-10-17 10:30:00-07:00",
+			expectedUTC: time.Date(2026, 10, 17, 17, 30, 0, 0, time.UTC),
+		},
+		{
+			input:       "2026-10-17 10:30:00Z",
+			expectedUTC: time.Date(2026, 10, 17, 10, 30, 0, 0, time.UTC),
+		},
+	}
+
+	for _, ec := range exactCases {
+		t.Run("确定性时区_"+ec.input, func(t *testing.T) {
+			parsed, ok := ParseLogTimeToTime(ec.input)
+			if !ok {
+				t.Fatalf("预期确定性时区解析成功，实际失败: %s", ec.input)
+			}
+			if !parsed.UTC().Equal(ec.expectedUTC) {
+				t.Fatalf("时区解析偏差: 输入 %s，期望 UTC %v，实际得到 %v", ec.input, ec.expectedUTC, parsed.UTC())
+			}
+		})
 	}
 }
 

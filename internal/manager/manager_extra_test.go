@@ -1768,6 +1768,7 @@ func startMockSSHServer(t *testing.T) (string, int, func()) {
 								}
 								_, _ = channel.SendRequest("exit-status", false, []byte{0, 0, 0, 0})
 								_ = channel.CloseWrite()
+								time.Sleep(10 * time.Millisecond)
 								return
 							default:
 								_ = req.Reply(false, nil)
@@ -1837,6 +1838,7 @@ func TestDeployer_DetectRemoteDisksAndDeploySafety(t *testing.T) {
 	}
 
 	// 5. DeployWorkerViaSSH with system mount intercept
+	time.Sleep(20 * time.Millisecond)
 	buf.Reset()
 	err = DeployWorkerViaSSH(SSHDeployOptions{
 		Host:        host,

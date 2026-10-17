@@ -897,7 +897,13 @@ func ParseLogTimeToTime(tsStr string) (time.Time, bool) {
 		"2006-01-02 15:04:05.999999999 -07:00",
 		"2006-01-02 15:04:05.999 -07:00",
 		"2006-01-02 15:04:05 -07:00",
-		"2006-01-02 15:04:05 MST",
+		// 确定性绝对零偏移命名时区 UTC / GMT (严禁使用泛用 MST layout，防止将 PST/CST 等静默赋予零偏移)
+		"2006-01-02 15:04:05.999999999 UTC",
+		"2006-01-02 15:04:05.999 UTC",
+		"2006-01-02 15:04:05 UTC",
+		"2006-01-02 15:04:05.999999999 GMT",
+		"2006-01-02 15:04:05.999 GMT",
+		"2006-01-02 15:04:05 GMT",
 
 		// 2. ISO 8601 / RFC 3339 (T 分隔符)
 		time.RFC3339Nano,
@@ -1015,7 +1021,7 @@ func matchTimezoneLength(s string) int {
 		}
 		if (wordLen == 3 || wordLen == 4) && (wordLen == len(rem) || !isWordChar(rem[wordLen])) {
 			tzName := rem[:wordLen]
-			if isAllowedNamedTimezone(tzName) {
+			if isAllowedNamedTimezone(tzName) || isAmbiguousNamedTimezone(tzName) {
 				return prefixSpaces + wordLen
 			}
 		}
@@ -1024,16 +1030,27 @@ func matchTimezoneLength(s string) int {
 	return 0
 }
 
+// 确定性绝对零偏移命名时区
 func isAllowedNamedTimezone(tz string) bool {
 	switch tz {
-	case "UTC", "GMT", "CST", "PST", "EST", "EDT", "PDT", "CDT", "MST":
+	case "UTC", "GMT":
 		return true
 	default:
 		return false
 	}
 }
 
-const validNamedTzPattern = `UTC|GMT|CST|PST|EST|EDT|PDT|CDT|MST`
+// 包含地域歧义或需要本地映射的缩写时区 (如 PST, CST, EST, MST)。在第一阶段采取保守策略：完整截取为时区后缀，但 ParseLogTimeToTime 因未配置确定性映射返回时间未知，绝不静默使用零偏移产生 8 小时误差
+func isAmbiguousNamedTimezone(tz string) bool {
+	switch tz {
+	case "PST", "PDT", "CST", "CDT", "EST", "EDT", "MST", "MDT":
+		return true
+	default:
+		return false
+	}
+}
+
+const validNamedTzPattern = `UTC|GMT|PST|PDT|CST|CDT|EST|EDT|MST|MDT`
 
 var searchTimeRegexList = []*regexp.Regexp{
 	// 1. 标准 YYYY-MM-DD 或 YYYY/MM/DD 格式 (严格限制时区后缀为 Z, ±HH:MM, ±HHMM, ±HH 或已知标准时区白名单，严禁使用宽泛的任意大写单词，防止误匹配 INFO/WARN/ERROR)
