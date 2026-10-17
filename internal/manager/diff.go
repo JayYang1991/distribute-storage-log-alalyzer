@@ -333,6 +333,14 @@ func (s *Server) CompareArchiveScopes(archiveIDA, subPathA, archiveIDB, subPathB
 }
 
 func (s *Server) CompareArchiveScopesWithOptions(archiveIDA, subPathA, archiveIDB, subPathB string, logLevels []string, customProfile ...*model.ConfigDiffProfile) (*model.DiffReport, error) {
+	return s.CompareArchiveScopesWithOptionsContext(context.Background(), archiveIDA, subPathA, archiveIDB, subPathB, logLevels, customProfile...)
+}
+
+func (s *Server) CompareArchiveScopesWithOptionsContext(ctx context.Context, archiveIDA, subPathA, archiveIDB, subPathB string, logLevels []string, customProfile ...*model.ConfigDiffProfile) (*model.DiffReport, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	var activeProfile *model.ConfigDiffProfile
 	if len(customProfile) > 0 && customProfile[0] != nil {
 		activeProfile = customProfile[0]
@@ -382,9 +390,17 @@ func (s *Server) CompareArchiveScopesWithOptions(archiveIDA, subPathA, archiveID
 		AnalyzedAt:     time.Now(),
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	// 1. 递归收集并归一化对齐两作用域内的所有解压文件 (自动穿透多层嵌套压缩包和深层目录，支持远程 Worker 节点)
 	normFilesA, rawFilesA := s.collectScopedFiles(arcA, subPathA)
 	normFilesB, rawFilesB := s.collectScopedFiles(arcB, subPathB)
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	report.TotalFilesA = len(normFilesA)
 	report.TotalFilesB = len(normFilesB)
@@ -457,6 +473,10 @@ func (s *Server) CompareArchiveScopesWithOptions(archiveIDA, subPathA, archiveID
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	// 3. 基于 Drain 算法挖掘 B 相对 A 全新突发异质日志模式 (Zero-Shot Patterns)
 	minerA := indexer.NewDrainMiner(0.55, 4)
 	minerB := indexer.NewDrainMiner(0.55, 4)
@@ -479,14 +499,22 @@ func (s *Server) CompareArchiveScopesWithOptions(archiveIDA, subPathA, archiveID
 		}
 	}
 
-	s.mineScopedArchiveSamples(arcA, subPathA, minerA, 5000)
-	s.mineScopedArchiveSamples(arcB, subPathB, minerB, 5000)
+	s.mineScopedArchiveSamplesContext(ctx, arcA, subPathA, minerA, 5000)
+	s.mineScopedArchiveSamplesContext(ctx, arcB, subPathB, minerB, 5000)
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	tplsA := minerA.GetTemplates()
 	tplsB := minerB.GetTemplates()
 	var suppressedTemplates int
 	report.NewTemplates, report.SurgingTemplates, suppressedTemplates = compareTemplates(tplsA, tplsB, arcB.ID, "", arcB.ExtractPath, noiseIdx)
 	report.SuppressedNoises += suppressedTemplates
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	// 4. 配置与系统参数差分比对 (零代码自研扩展 / 智能自嗅探)
 	report.ConfigDiff = s.CompareScopedConfigs(arcA.ExtractPath, subPathA, arcB.ExtractPath, subPathB, activeProfile)
@@ -739,7 +767,11 @@ type diffMineTask struct {
 
 // parallelMineFileList 使用 48+ 核心 Map-Reduce 无锁并发架构挖掘文件样本，支持单大文件自适应分块
 func parallelMineFileList(fileList []string, miner *indexer.DrainMiner, maxLinesPerFile int) {
-	if len(fileList) == 0 || miner == nil {
+	parallelMineFileListContext(context.Background(), fileList, miner, maxLinesPerFile)
+}
+
+func parallelMineFileListContext(ctx context.Context, fileList []string, miner *indexer.DrainMiner, maxLinesPerFile int) {
+	if len(fileList) == 0 || miner == nil || ctx.Err() != nil {
 		return
 	}
 
@@ -750,6 +782,9 @@ func parallelMineFileList(fileList []string, miner *indexer.DrainMiner, maxLines
 
 	tasks := make([]diffMineTask, 0, len(fileList)*2)
 	for _, fp := range fileList {
+		if ctx.Err() != nil {
+			return
+		}
 		fi, err := os.Stat(fp)
 		if err != nil || fi.IsDir() {
 			continue
@@ -777,7 +812,7 @@ func parallelMineFileList(fileList []string, miner *indexer.DrainMiner, maxLines
 		})
 	}
 
-	if len(tasks) == 0 {
+	if len(tasks) == 0 || ctx.Err() != nil {
 		return
 	}
 
@@ -811,6 +846,9 @@ func parallelMineFileList(fileList []string, miner *indexer.DrainMiner, maxLines
 		go func(local *indexer.DrainMiner) {
 			defer wg.Done()
 			for task := range taskChan {
+				if ctx.Err() != nil {
+					return
+				}
 				if task.endOffset > 0 {
 					_ = local.MineFileChunkRange(task.filePath, task.startOffset, task.endOffset, task.startLine, maxLinesPerFile)
 				} else {
@@ -821,6 +859,10 @@ func parallelMineFileList(fileList []string, miner *indexer.DrainMiner, maxLines
 	}
 	wg.Wait()
 
+	if ctx.Err() != nil {
+		return
+	}
+
 	// 主协程快速批量归并各 worker 的独立聚类结果
 	for _, lm := range localMiners {
 		miner.Merge(lm)
@@ -828,7 +870,11 @@ func parallelMineFileList(fileList []string, miner *indexer.DrainMiner, maxLines
 }
 
 func (s *Server) mineScopedArchiveSamples(arc *model.LogArchive, subPath string, miner *indexer.DrainMiner, maxLinesPerFile int) {
-	if arc == nil || arc.ExtractPath == "" {
+	s.mineScopedArchiveSamplesContext(context.Background(), arc, subPath, miner, maxLinesPerFile)
+}
+
+func (s *Server) mineScopedArchiveSamplesContext(ctx context.Context, arc *model.LogArchive, subPath string, miner *indexer.DrainMiner, maxLinesPerFile int) {
+	if arc == nil || arc.ExtractPath == "" || ctx.Err() != nil {
 		return
 	}
 
@@ -867,7 +913,10 @@ func (s *Server) mineScopedArchiveSamples(arc *model.LogArchive, subPath string,
 		}
 
 		for _, rf := range targetRemoteFiles {
-			tmpPath, _, cleanup, err := s.resolveSingleLogFile(context.Background(), arc, rf)
+			if ctx.Err() != nil {
+				return
+			}
+			tmpPath, _, cleanup, err := s.resolveSingleLogFile(ctx, arc, rf)
 			if err == nil && tmpPath != "" {
 				fileList = append(fileList, tmpPath)
 				if cleanup != nil {
@@ -882,6 +931,9 @@ func (s *Server) mineScopedArchiveSamples(arc *model.LogArchive, subPath string,
 		}
 
 		_ = filepath.WalkDir(targetDir, func(path string, d fs.DirEntry, err error) error {
+			if ctx.Err() != nil {
+				return filepath.SkipAll
+			}
 			if err != nil || d.IsDir() {
 				return nil
 			}
@@ -894,7 +946,7 @@ func (s *Server) mineScopedArchiveSamples(arc *model.LogArchive, subPath string,
 		})
 	}
 
-	parallelMineFileList(fileList, miner, maxLinesPerFile)
+	parallelMineFileListContext(ctx, fileList, miner, maxLinesPerFile)
 }
 
 func isEventInScope(eventFilePath, subPath string, rawFiles map[string]int64) bool {

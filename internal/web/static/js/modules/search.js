@@ -55,10 +55,24 @@
     const wholeElem = document.getElementById("search-whole-word");
     const ctxElem = document.getElementById("search-context-lines");
 
+    const terms = (overrides && Array.isArray(overrides.terms)) ? overrides.terms : (this.searchState.terms || []);
+    const operator = (overrides && overrides.operator) ? overrides.operator : (this.searchState.operator || "OR");
+    const filePaths = (overrides && Array.isArray(overrides.file_paths)) ? overrides.file_paths : (this.searchState.filePaths || []);
+    const startTime = (overrides && overrides.start_time) ? overrides.start_time : (this.searchState.startTime || "");
+    const endTime = (overrides && overrides.end_time) ? overrides.end_time : (this.searchState.endTime || "");
+
     if (overrides) {
-      if (overrides.keyword !== undefined && kwElem) kwElem.value = overrides.keyword;
+      if (overrides.keyword !== undefined && kwElem) {
+        kwElem.value = overrides.keyword;
+      } else if (terms.length > 0 && kwElem) {
+        kwElem.value = terms.join(operator === "AND" ? " AND " : " OR ");
+      }
       if (overrides.level !== undefined && levelElem) levelElem.value = overrides.level;
-      if (overrides.file_path !== undefined && fileElem) fileElem.value = overrides.file_path;
+      if (overrides.file_path !== undefined && fileElem) {
+        fileElem.value = overrides.file_path;
+      } else if (filePaths.length > 0 && fileElem) {
+        fileElem.value = filePaths.join(", ");
+      }
       if (overrides.is_regex !== undefined && regexElem) regexElem.checked = overrides.is_regex;
       if (overrides.case_sensitive !== undefined && caseElem) caseElem.checked = overrides.case_sensitive;
       if (overrides.whole_word !== undefined && wholeElem) wholeElem.checked = overrides.whole_word;
@@ -85,8 +99,13 @@
       this.searchState = {
         archiveID,
         keyword,
-        level,
+        terms,
+        operator,
         filePath,
+        filePaths,
+        startTime,
+        endTime,
+        level,
         isRegex,
         caseSensitive,
         wholeWord,
@@ -111,18 +130,24 @@
     }
 
     try {
-      const res = await this.api("/api/search", "POST", {
+      const payload = {
         archive_id: archiveID,
         keyword,
+        terms: (terms && terms.length > 0) ? terms : undefined,
+        operator: (terms && terms.length > 0) ? operator : undefined,
         level,
         file_path: filePath,
+        file_paths: (filePaths && filePaths.length > 0) ? filePaths : undefined,
+        start_time: startTime || undefined,
+        end_time: endTime || undefined,
         is_regex: isRegex,
         case_sensitive: caseSensitive,
         whole_word: wholeWord,
         context_lines: contextLines,
         page,
         page_size: 50,
-      });
+      };
+      const res = await this.api("/api/search", "POST", payload);
 
       if (!res.ok) {
         throw new Error(await res.text());

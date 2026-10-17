@@ -5628,24 +5628,24 @@
       <div class="copilot-action-footer">
         ${isDirect ? `
           <span style="font-size: 11px; color: #4ade80;">✔ 已为您就绪</span>
-          <button class="btn btn-primary btn-xs" onclick="app.executeCopilotAction('${actionDataJSON}')">打开查看</button>
+          <button class="btn btn-primary btn-xs" onclick="app.executeCopilotAction('${actionDataJSON}', true)">打开查看</button>
         ` : `
-          <button class="btn btn-primary btn-sm" onclick="app.executeCopilotAction('${actionDataJSON}')">🚀 立即执行此操作</button>
+          <button class="btn btn-primary btn-sm" onclick="app.executeCopilotAction('${actionDataJSON}', true)">🚀 立即执行此操作</button>
         `}
       </div>
     `;
     container.appendChild(card);
     this.scrollCopilotToBottom();
 
-    // 如果是 Tier 1 direct_execute，自动执行一次
+    // 如果是 Tier 1 direct_execute，自动执行一次 (isUserTriggered = false)
     if (isDirect) {
       try {
-        this.executeCopilotAction(JSON.stringify(action));
+        this.executeCopilotAction(JSON.stringify(action), false);
       } catch (_) {}
     }
   },
 
-  executeCopilotAction(rawAction) {
+  executeCopilotAction(rawAction, isUserTriggered = false) {
     let action = rawAction;
     if (typeof rawAction === "string") {
       try {
@@ -5658,13 +5658,21 @@
 
     if (!action || !action.type) return;
 
-    // 动作执行状态机 (running | completed | failed，仅阻止 running/completed，允许失败后重试)
+    // 动作执行状态机 (running | completed | failed)
+    // 区分“自动重放去重”与“用户主动再次打开”：
+    // - 若处于 running，任何触发都阻止并发重复调用；
+    // - 若处于 completed 且为自动重放 (isUserTriggered === false)，则去重跳过；
+    // - 若为用户主动点击 (isUserTriggered === true)，允许在 completed 状态下再次点击定位；
+    // - 允许失败 (failed) 后重试。
     if (action.action_id) {
       if (!this.copilotWorkbenchState.actionExecutionStates) {
         this.copilotWorkbenchState.actionExecutionStates = new Map();
       }
       const st = this.copilotWorkbenchState.actionExecutionStates.get(action.action_id);
-      if (st === "running" || st === "completed") {
+      if (st === "running") {
+        return;
+      }
+      if (!isUserTriggered && st === "completed") {
         return;
       }
       this.copilotWorkbenchState.actionExecutionStates.set(action.action_id, "running");
@@ -5673,109 +5681,117 @@
     const params = action.params || {};
     const aid = params.archive_id || this.copilotWorkbenchState.archiveID;
 
+    // 统一异步执行包装器，保障所有动作均有确定终态流转
+    const runAsyncAction = async (runner) => {
+      try {
+        await runner();
+        if (action.action_id) {
+          this.copilotWorkbenchState.actionExecutionStates.set(action.action_id, "completed");
+        }
+      } catch (err) {
+        console.error(`执行动作 ${action.type} 失败:`, err);
+        if (action.action_id) {
+          this.copilotWorkbenchState.actionExecutionStates.set(action.action_id, "failed");
+        }
+        if (typeof this.toastError === "function") {
+          this.toastError(`操作失败: ${err.message || err}`);
+        }
+      }
+    };
+
     // 前端白名单受控动作适配器 (Strict Whitelist)
     switch (action.type) {
       case "open_search":
-        (async () => {
-          try {
-            const modal = document.getElementById("modal-file-browser");
-            const isModalOpen = modal && modal.classList.contains("active") && modal.style.display !== "none";
-            if (this.currentViewingArchiveID !== aid || !isModalOpen) {
-              await this.viewFiles(aid);
-            }
-            if (typeof this.switchToArchiveSearchTab === "function") {
-              this.switchToArchiveSearchTab();
-            }
-            const q = params.query || {};
-            const kwInput = document.getElementById("search-keyword");
-            const fileInput = document.getElementById("search-filepath");
-            const levelSelect = document.getElementById("search-level");
-            const regexCheck = document.getElementById("search-is-regex");
-            const caseCheck = document.getElementById("search-case-sensitive");
-            const wholeCheck = document.getElementById("search-whole-word");
+        runAsyncAction(async () => {
+          const modal = document.getElementById("modal-file-browser");
+          const isModalOpen = modal && modal.classList.contains("active") && modal.style.display !== "none";
+          if (this.currentViewingArchiveID !== aid || !isModalOpen) {
+            await this.viewFiles(aid);
+          }
+          if (typeof this.switchToArchiveSearchTab === "function") {
+            this.switchToArchiveSearchTab();
+          }
+          const q = params.query || {};
+          const terms = Array.isArray(q.terms) ? q.terms : (q.keyword ? [q.keyword] : []);
+          const isRegexMode = (q.mode === "regex");
+          let normOp = "OR";
+          if (q.operator === "all" || q.operator === "AND") {
+            normOp = "AND";
+          } else if (q.operator === "any" || q.operator === "OR") {
+            normOp = "OR";
+          }
 
-            const terms = Array.isArray(q.terms) ? q.terms : (q.keyword ? [q.keyword] : []);
-            const isRegexMode = (q.mode === "regex");
-            let kwVal = "";
-            if (isRegexMode && q.operator === "any") {
-              kwVal = terms.join("|");
-            } else if (q.operator === "any") {
-              kwVal = terms.join(" | ");
-            } else {
-              kwVal = terms.join(" ");
-            }
-            if (kwInput) kwInput.value = kwVal;
-            if (fileInput) fileInput.value = (params.target_files && params.target_files[0]) || "";
-            if (levelSelect) levelSelect.value = params.level || (q.level ? q.level : "ALL");
-            if (regexCheck) regexCheck.checked = isRegexMode;
-            if (caseCheck) caseCheck.checked = !!q.case_sensitive;
-            if (wholeCheck) wholeCheck.checked = false;
-
-            if (typeof this.doSearch === "function") {
-              const ok = await this.doSearch(1, false, {
-                archive_id: aid,
-                keyword: kwVal,
-                level: params.level || (q.level ? q.level : "ALL"),
-                file_path: (params.target_files && params.target_files[0]) || "",
-                is_regex: isRegexMode,
-                case_sensitive: !!q.case_sensitive,
-                whole_word: false,
-              });
-              if (ok === false) {
-                throw new Error("检索执行返回失败状态");
-              }
-            }
-            if (action.action_id) {
-              this.copilotWorkbenchState.actionExecutionStates.set(action.action_id, "completed");
-            }
-          } catch (err) {
-            console.error("执行 open_search 动作失败", err);
-            if (action.action_id) {
-              this.copilotWorkbenchState.actionExecutionStates.set(action.action_id, "failed");
+          if (typeof this.doSearch === "function") {
+            const ok = await this.doSearch(1, false, {
+              archive_id: aid,
+              terms: terms,
+              operator: normOp,
+              level: params.level || (q.level ? q.level : "ALL"),
+              file_path: (params.target_files && params.target_files[0]) || "",
+              file_paths: params.target_files || [],
+              start_time: q.start_time || "",
+              end_time: q.end_time || "",
+              is_regex: isRegexMode,
+              case_sensitive: !!q.case_sensitive,
+              whole_word: false,
+            });
+            if (ok === false) {
+              throw new Error("检索执行返回失败状态");
             }
           }
-        })();
+        });
         break;
 
       case "open_diff":
-        this.switchTab("diff");
-        const selA = document.getElementById("diff-archive-a");
-        const selB = document.getElementById("diff-archive-b");
-        // 标准规范：A 为基准对比包 (Baseline)，B 为待测/故障包 (Target)
-        if (selA && params.baseline_archive_id) {
-          selA.value = params.baseline_archive_id;
-          this.updateDiffArchivePreview('a');
-        }
-        if (selB && aid) {
-          selB.value = aid;
-          this.updateDiffArchivePreview('b');
-        }
+        runAsyncAction(async () => {
+          this.switchTab("diff");
+          const selA = document.getElementById("diff-archive-a");
+          const selB = document.getElementById("diff-archive-b");
+          // 标准规范：A 为基准对比包 (Baseline)，B 为待测/故障包 (Target)
+          if (selA && params.baseline_archive_id) {
+            selA.value = params.baseline_archive_id;
+            this.updateDiffArchivePreview('a');
+          }
+          if (selB && aid) {
+            selB.value = aid;
+            this.updateDiffArchivePreview('b');
+          }
+        });
         break;
 
       case "open_single_file_ai":
-        const targetFile = (params.target_files && params.target_files.length > 0) ? params.target_files[0] : "";
-        if (typeof this.openSingleFileAIModal === "function") {
-          this.openSingleFileAIModal(aid, targetFile);
-        } else {
-          this.viewFiles(aid, targetFile);
-        }
+        runAsyncAction(async () => {
+          const targetFile = (params.target_files && params.target_files.length > 0) ? params.target_files[0] : "";
+          if (typeof this.openSingleFileAIModal === "function") {
+            this.openSingleFileAIModal(aid, targetFile);
+          } else {
+            await this.viewFiles(aid, targetFile);
+          }
+        });
         break;
 
       case "open_charts":
-        if (typeof this.openArchiveChartsGallery === "function") {
-          this.openArchiveChartsGallery(aid, params.chart_filter);
-        } else {
-          this.switchTab("charts");
-        }
+        runAsyncAction(async () => {
+          if (typeof this.openArchiveChartsGallery === "function") {
+            this.openArchiveChartsGallery(aid, params.chart_filter);
+          } else {
+            this.switchTab("charts");
+          }
+        });
         break;
 
       case "open_file_viewer":
-        const f = (params.target_files && params.target_files.length > 0) ? params.target_files[0] : "";
-        this.viewFiles(aid, f, params.jump_to_line || 1);
+        runAsyncAction(async () => {
+          const f = (params.target_files && params.target_files.length > 0) ? params.target_files[0] : "";
+          await this.viewFiles(aid, f, params.jump_to_line || 1);
+        });
         break;
 
       default:
         console.warn("未知或未授权的前端动作类型:", action.type);
+        if (action.action_id) {
+          this.copilotWorkbenchState.actionExecutionStates.set(action.action_id, "failed");
+        }
     }
   },
 

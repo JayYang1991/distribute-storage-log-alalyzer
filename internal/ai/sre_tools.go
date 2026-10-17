@@ -288,8 +288,28 @@ func SearchArchiveLogsWithEvidences(
 	isRegex bool,
 	maxResults int,
 ) (string, []model.CopilotEvidenceItem, error) {
-	if strings.TrimSpace(keyword) == "" && strings.TrimSpace(level) == "" {
-		return "", nil, fmt.Errorf("全包日志检索必须至少指定 keyword 或 level 参数")
+	return SearchArchiveLogsWithQuery(ctx, archiveExtractDir, model.SearchQuery{
+		Keyword:   keyword,
+		Level:     level,
+		FilePath:  filePath,
+		StartTime: startTime,
+		EndTime:   endTime,
+		IsRegex:   isRegex,
+		Limit:     maxResults,
+	})
+}
+
+// SearchArchiveLogsWithQuery 全包/跨节点日志全局检索 (支持多关键词 AND/OR 结构化匹配、正则表达式、级别、多路径与时间范围过滤)
+func SearchArchiveLogsWithQuery(
+	ctx context.Context,
+	archiveExtractDir string,
+	query model.SearchQuery,
+) (string, []model.CopilotEvidenceItem, error) {
+	terms := query.NormalizedTerms()
+	operator := query.NormalizedOperator()
+
+	if len(terms) == 0 && strings.TrimSpace(query.Level) == "" {
+		return "", nil, fmt.Errorf("全包日志检索必须至少指定 keyword/terms 或 level 参数")
 	}
 
 	cleanDir, err := ValidateSafePath(archiveExtractDir, ".")
@@ -297,6 +317,7 @@ func SearchArchiveLogsWithEvidences(
 		return "", nil, fmt.Errorf("无效的归档解压根目录: %w", err)
 	}
 
+	maxResults := query.Limit
 	if maxResults <= 0 {
 		maxResults = 10
 	} else if maxResults > 20 {
@@ -306,33 +327,54 @@ func SearchArchiveLogsWithEvidences(
 	searchCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 	defer cancel()
 
-	var reg *regexp.Regexp
-	kwLower := strings.ToLower(strings.TrimSpace(keyword))
-	if keyword != "" {
-		if isRegex {
-			var rErr error
-			reg, rErr = regexp.Compile("(?i)" + keyword)
+	type regexMatcher struct {
+		term string
+		reg  *regexp.Regexp
+	}
+	var regexList []regexMatcher
+	var termsLower []string
+
+	if query.IsRegex {
+		for _, t := range terms {
+			r, rErr := regexp.Compile("(?i)" + t)
 			if rErr != nil {
-				return "", nil, fmt.Errorf("无效的正则表达式: %w", rErr)
+				return "", nil, fmt.Errorf("无效的正则表达式 %q: %w", t, rErr)
 			}
+			regexList = append(regexList, regexMatcher{term: t, reg: r})
+		}
+	} else {
+		for _, t := range terms {
+			termsLower = append(termsLower, strings.ToLower(t))
 		}
 	}
 
-	targetLevel := strings.ToUpper(strings.TrimSpace(level))
+	targetLevel := strings.ToUpper(strings.TrimSpace(query.Level))
 
 	var startT, endT time.Time
 	hasStart := false
 	hasEnd := false
-	if startTime != "" {
-		if t, ok := parseLogTimeToTime(startTime); ok {
+	if query.StartTime != "" {
+		if t, ok := parseLogTimeToTime(query.StartTime); ok {
 			startT = t
 			hasStart = true
 		}
 	}
-	if endTime != "" {
-		if t, ok := parseLogTimeToTime(endTime); ok {
+	if query.EndTime != "" {
+		if t, ok := parseLogTimeToTime(query.EndTime); ok {
 			endT = t
 			hasEnd = true
+		}
+	}
+
+	// 路径过滤集
+	var targetPaths []string
+	if strings.TrimSpace(query.FilePath) != "" {
+		targetPaths = append(targetPaths, strings.ToLower(strings.TrimSpace(query.FilePath)))
+	}
+	for _, fp := range query.FilePaths {
+		fpTrim := strings.ToLower(strings.TrimSpace(fp))
+		if fpTrim != "" {
+			targetPaths = append(targetPaths, fpTrim)
 		}
 	}
 
@@ -366,9 +408,19 @@ func SearchArchiveLogsWithEvidences(
 			return nil
 		}
 
-		// 文件路径过滤
-		if filePath != "" && !strings.Contains(strings.ToLower(rel), strings.ToLower(filePath)) {
-			return nil
+		relLower := strings.ToLower(rel)
+		// 文件路径多目标匹配过滤
+		if len(targetPaths) > 0 {
+			matchedPath := false
+			for _, tp := range targetPaths {
+				if strings.Contains(relLower, tp) {
+					matchedPath = true
+					break
+				}
+			}
+			if !matchedPath {
+				return nil
+			}
 		}
 
 		// 仅扫描常见文本与日志文件
@@ -428,14 +480,49 @@ func SearchArchiveLogsWithEvidences(
 				}
 			}
 
-			// 关键词或正则匹配
+			// 结构化关键词与布尔逻辑匹配
 			matched := false
-			if keyword == "" {
+			if len(terms) == 0 {
 				matched = true
-			} else if reg != nil {
-				matched = reg.MatchString(line)
+			} else if query.IsRegex {
+				if operator == "AND" {
+					allMatched := true
+					for _, rm := range regexList {
+						if !rm.reg.MatchString(line) {
+							allMatched = false
+							break
+						}
+					}
+					matched = allMatched
+				} else {
+					// OR 模式
+					for _, rm := range regexList {
+						if rm.reg.MatchString(line) {
+							matched = true
+							break
+						}
+					}
+				}
 			} else {
-				matched = strings.Contains(strings.ToLower(line), kwLower)
+				lineLower := strings.ToLower(line)
+				if operator == "AND" {
+					allMatched := true
+					for _, t := range termsLower {
+						if !strings.Contains(lineLower, t) {
+							allMatched = false
+							break
+						}
+					}
+					matched = allMatched
+				} else {
+					// OR 模式
+					for _, t := range termsLower {
+						if strings.Contains(lineLower, t) {
+							matched = true
+							break
+						}
+					}
+				}
 			}
 
 			if matched {
@@ -464,12 +551,17 @@ func SearchArchiveLogsWithEvidences(
 	_ = walkErr
 	costMS := time.Since(startTimeCount).Milliseconds()
 
+	displayQuery := strings.Join(terms, fmt.Sprintf(" %s ", operator))
+	if displayQuery == "" {
+		displayQuery = query.Keyword
+	}
+
 	if totalMatches == 0 {
-		return fmt.Sprintf("=== 全包日志检索 ===\n未检索到符合条件的日志 (关键字: %q, 级别: %s, 路径过滤: %q)", keyword, level, filePath), nil, nil
+		return fmt.Sprintf("=== 全包日志检索 ===\n未检索到符合条件的日志 (检索词: %q, 操作符: %s, 级别: %s, 路径过滤: %v)", displayQuery, operator, query.Level, targetPaths), nil, nil
 	}
 
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("=== 全包日志检索 (命中总数: %d 条, 检索耗时: %dms, 展示前 %d 条) ===\n", totalMatches, costMS, len(hits)))
+	sb.WriteString(fmt.Sprintf("=== 全包日志检索 (条件: %s [%s], 命中总数: %d 条, 检索耗时: %dms, 展示前 %d 条) ===\n", displayQuery, operator, totalMatches, costMS, len(hits)))
 
 	evidences := make([]model.CopilotEvidenceItem, 0, len(hits))
 	for i, hit := range hits {

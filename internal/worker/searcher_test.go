@@ -763,3 +763,72 @@ func TestSearchLogsGlobalArchiveUnlimitedHits(t *testing.T) {
 	}
 }
 
+func TestSearchLogs_BooleanTerms(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "search_bool_test_*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	testFilePath := filepath.Join(tempDir, "cluster.log")
+	content := "2026-09-09 10:00:01 [INFO] heartbeat normal node-1\n" +
+		"2026-09-09 10:00:02 [ERROR] connection timeout detected on port 8080\n" +
+		"2026-09-09 10:00:03 [WARN] heartbeat check failed due to timeout in worker-2\n" +
+		"2026-09-09 10:00:04 [INFO] system running normally all ok\n"
+
+	if err := os.WriteFile(testFilePath, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 验证结构化 OR 检索: Terms ["heartbeat", "timeout"] -> 命中 L1(heartbeat), L2(timeout), L3(heartbeat & timeout)
+	orQuery := &model.SearchQuery{
+		ArchiveID: "test_bool",
+		Terms:     []string{"heartbeat", "timeout"},
+		Operator:  "OR",
+		Page:      1,
+		PageSize:  10,
+	}
+	orResp, err := SearchLogsContext(context.Background(), tempDir, orQuery)
+	if err != nil {
+		t.Fatalf("OR 检索失败: %v", err)
+	}
+	if orResp.TotalHits != 3 {
+		t.Fatalf("OR 检索期望命中 3 行，实际命中 %d 行", orResp.TotalHits)
+	}
+
+	// 2. 验证字符串模拟 OR: Keyword "heartbeat | timeout" (is_regex: false) 兼容提取为 OR
+	compatOrQuery := &model.SearchQuery{
+		ArchiveID: "test_bool",
+		Keyword:   "heartbeat | timeout",
+		IsRegex:   false,
+		Page:      1,
+		PageSize:  10,
+	}
+	compatOrResp, err := SearchLogsContext(context.Background(), tempDir, compatOrQuery)
+	if err != nil {
+		t.Fatalf("兼容 OR 检索失败: %v", err)
+	}
+	if compatOrResp.TotalHits != 3 {
+		t.Fatalf("兼容 OR 检索期望命中 3 行，实际命中 %d 行", compatOrResp.TotalHits)
+	}
+
+	// 3. 验证结构化 AND 检索: 两个词分隔出现 -> 仅命中 L3
+	andQuery := &model.SearchQuery{
+		ArchiveID: "test_bool",
+		Terms:     []string{"heartbeat", "timeout"},
+		Operator:  "AND",
+		Page:      1,
+		PageSize:  10,
+	}
+	andResp, err := SearchLogsContext(context.Background(), tempDir, andQuery)
+	if err != nil {
+		t.Fatalf("AND 检索失败: %v", err)
+	}
+	if andResp.TotalHits != 1 {
+		t.Fatalf("AND 检索期望命中 1 行，实际命中 %d 行", andResp.TotalHits)
+	}
+	if len(andResp.Hits) > 0 && andResp.Hits[0].LineNumber != 3 {
+		t.Errorf("AND 检索期望命中第 3 行，实际第 %d 行", andResp.Hits[0].LineNumber)
+	}
+}
+

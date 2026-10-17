@@ -115,6 +115,41 @@ func (r *ActiveRun) IsFinal() bool {
 		r.Status == model.RunStatusCancelled || r.Status == model.RunStatusInterrupted
 }
 
+// Fail 原子转换任务至 failed 终态并广播标准 run.failed 事件
+func (r *ActiveRun) Fail(errorCode, errorMessage string, recoverable bool) bool {
+	if !r.TransitionToFinal(model.RunStatusFailed) {
+		return false
+	}
+	r.Broadcast(model.CopilotSSEEvent{
+		Event: "run.failed",
+		Data: map[string]interface{}{
+			"run_id":        r.RunID,
+			"error_code":    errorCode,
+			"error_message": errorMessage,
+			"recoverable":   recoverable,
+		},
+	})
+	return true
+}
+
+// Complete 原子转换任务至 completed 终态并广播标准 run.completed 事件
+func (r *ActiveRun) Complete(meta map[string]interface{}) bool {
+	if !r.TransitionToFinal(model.RunStatusCompleted) {
+		return false
+	}
+	data := map[string]interface{}{
+		"run_id": r.RunID,
+	}
+	for k, v := range meta {
+		data[k] = v
+	}
+	r.Broadcast(model.CopilotSSEEvent{
+		Event: "run.completed",
+		Data:  data,
+	})
+	return true
+}
+
 func (r *ActiveRun) Broadcast(event model.CopilotSSEEvent) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -434,16 +469,8 @@ func (co *CopilotOrchestrator) executeRunPipeline(
 	// 检查模型客户端配置
 	client, cfg := co.aiSvc.getClientForUser(run.Username)
 	if strings.TrimSpace(cfg.BaseURL) == "" {
-		if run.TransitionToFinal(model.RunStatusFailed) {
-			run.Broadcast(model.CopilotSSEEvent{
-				Event: "run.failed",
-				Data: map[string]interface{}{
-					"run_id":        run.RunID,
-					"error_code":    "ai_not_configured",
-					"error_message": "当前未配置大模型服务 (BaseURL)，请在 AI 设置中配置后重试",
-					"recoverable":   false,
-				},
-			})
+		if run != nil {
+			run.Fail("ai_not_configured", "当前未配置大模型服务 (BaseURL)，请在 AI 设置中配置后重试", false)
 		}
 		return
 	}
@@ -471,17 +498,8 @@ func (co *CopilotOrchestrator) executeRunPipeline(
 		currentUser, _ = co.store.GetUserByUsername(run.Username)
 	}
 	if currentUser == nil {
-		run.TransitionToFinal(model.RunStatusFailed)
 		if run != nil {
-			run.Broadcast(model.CopilotSSEEvent{
-				Event: "run_status_changed",
-				Data: map[string]interface{}{
-					"run_id":        run.RunID,
-					"error_code":    "user_identity_invalid",
-					"error_message": "无法验证当前用户身份上下文，执行已被安全拦截",
-					"recoverable":   false,
-				},
-			})
+			run.Fail("user_identity_invalid", "无法验证当前用户身份上下文，执行已被安全拦截", false)
 		}
 		return
 	}
@@ -555,16 +573,8 @@ func (co *CopilotOrchestrator) executeRunPipeline(
 				return
 			}
 			// 真实模型调用失败或超时，绝不进入 completed，真实标记 failed
-			if run.TransitionToFinal(model.RunStatusFailed) {
-				run.Broadcast(model.CopilotSSEEvent{
-					Event: "run.failed",
-					Data: map[string]interface{}{
-						"run_id":                   run.RunID,
-						"error_code":               "model_invocation_failed",
-						"error_message":            err.Error(),
-						"partial_result_available": len(run.Events) > 0,
-					},
-				})
+			if run != nil {
+				run.Fail("model_invocation_failed", err.Error(), false)
 			}
 			return
 		}
@@ -647,15 +657,8 @@ func (co *CopilotOrchestrator) executeRunPipeline(
 		if err == nil {
 			finalOutput = summaryResponse.String()
 		} else if ctx.Err() != context.Canceled {
-			if run.TransitionToFinal(model.RunStatusFailed) {
-				run.Broadcast(model.CopilotSSEEvent{
-					Event: "run.failed",
-					Data: map[string]interface{}{
-						"run_id":        run.RunID,
-						"error_code":    "summary_invocation_failed",
-						"error_message": err.Error(),
-					},
-				})
+			if run != nil {
+				run.Fail("summary_invocation_failed", err.Error(), false)
 			}
 			return
 		}
@@ -671,13 +674,9 @@ func (co *CopilotOrchestrator) executeRunPipeline(
 	}
 
 	// 6. 标记任务完成
-	if run.TransitionToFinal(model.RunStatusCompleted) {
-		run.Broadcast(model.CopilotSSEEvent{
-			Event: "run.completed",
-			Data: map[string]interface{}{
-				"run_id":      run.RunID,
-				"duration_ms": time.Since(run.CreatedAt).Milliseconds(),
-			},
+	if run != nil {
+		run.Complete(map[string]interface{}{
+			"duration_ms": time.Since(run.CreatedAt).Milliseconds(),
 		})
 	}
 }

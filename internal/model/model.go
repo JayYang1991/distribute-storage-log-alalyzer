@@ -862,18 +862,66 @@ type ArchiveCallbackReq struct {
 
 // SearchQuery 日志检索请求
 type SearchQuery struct {
-	ArchiveID    string `json:"archive_id"`
-	FilePath     string `json:"file_path"`
-	Keyword      string `json:"keyword"`
-	IsRegex       bool   `json:"is_regex"`
-	CaseSensitive bool   `json:"case_sensitive"`
-	WholeWord     bool   `json:"whole_word"` // 全词匹配模式
-	Level         string `json:"level"` // ALL, INFO, WARN, ERROR, etc.
-	StartTime    string `json:"start_time"`
-	EndTime      string `json:"end_time"`
-	Page         int    `json:"page"`
-	PageSize     int    `json:"page_size"`
-	ContextLines int    `json:"context_lines"` // 上下文前后行数，如 2
+	ArchiveID     string   `json:"archive_id"`
+	FilePath      string   `json:"file_path"`
+	FilePaths     []string `json:"file_paths,omitempty"` // 限定多文件范围
+	Keyword       string   `json:"keyword"`
+	Terms         []string `json:"terms,omitempty"`      // 结构化多关键词列表
+	Operator      string   `json:"operator,omitempty"`   // AND 或 OR (默认 AND)
+	IsRegex       bool     `json:"is_regex"`
+	CaseSensitive bool     `json:"case_sensitive"`
+	WholeWord     bool     `json:"whole_word"` // 全词匹配模式
+	Level         string   `json:"level"`      // ALL, INFO, WARN, ERROR, etc.
+	StartTime     string   `json:"start_time"`
+	EndTime       string   `json:"end_time"`
+	Page          int      `json:"page"`
+	PageSize      int      `json:"page_size"`
+	Limit         int      `json:"limit,omitempty"` // 兼容限制字段 (等同于 PageSize 或 maxResults)
+	ContextLines  int      `json:"context_lines"` // 上下文前后行数，如 2
+}
+
+// NormalizedTerms 获取归一化检索词列表 (兼容单 Keyword 与分词 Terms)
+func (q *SearchQuery) NormalizedTerms() []string {
+	if len(q.Terms) > 0 {
+		var res []string
+		for _, t := range q.Terms {
+			trimmed := strings.TrimSpace(t)
+			if trimmed != "" {
+				res = append(res, trimmed)
+			}
+		}
+		if len(res) > 0 {
+			return res
+		}
+	}
+	kw := strings.TrimSpace(q.Keyword)
+	if kw == "" {
+		return nil
+	}
+	if !q.IsRegex && strings.Contains(kw, " | ") {
+		parts := strings.Split(kw, " | ")
+		var res []string
+		for _, p := range parts {
+			trimmed := strings.TrimSpace(p)
+			if trimmed != "" {
+				res = append(res, trimmed)
+			}
+		}
+		return res
+	}
+	return []string{kw}
+}
+
+// NormalizedOperator 获取归一化操作符 (AND 或 OR)
+func (q *SearchQuery) NormalizedOperator() string {
+	op := strings.ToUpper(strings.TrimSpace(q.Operator))
+	if op == "OR" || op == "ANY" {
+		return "OR"
+	}
+	if !q.IsRegex && strings.Contains(q.Keyword, " | ") && (op == "" || op == "ALL") {
+		return "OR"
+	}
+	return "AND"
 }
 
 // SearchHit 单条搜索命中

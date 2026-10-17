@@ -410,6 +410,10 @@ func TestCopilot_InvalidUserRunFailsImmediately(t *testing.T) {
 		t.Fatalf("CreateAndStartRunWithOptions 创建失败: %v", err)
 	}
 
+	// 订阅事件流
+	ch, history, unsub := run.Subscribe()
+	defer unsub()
+
 	// 等待后台异步协程执行安全校验
 	var finalStatus model.CopilotRunStatus
 	for i := 0; i < 30; i++ {
@@ -422,5 +426,40 @@ func TestCopilot_InvalidUserRunFailsImmediately(t *testing.T) {
 
 	if finalStatus != model.RunStatusFailed {
 		t.Fatalf("预期不存在的用户执行 Run 被安全拦截并标记为 failed，实际状态: %s", finalStatus)
+	}
+
+	// 验证收到了标准的 run.failed 终态事件
+	receivedRunFailed := false
+	var receivedErrCode string
+
+	checkEvent := func(ev model.CopilotSSEEvent) {
+		if ev.Event == "run.failed" {
+			receivedRunFailed = true
+			if dataMap, ok := ev.Data.(map[string]interface{}); ok {
+				if code, exists := dataMap["error_code"].(string); exists {
+					receivedErrCode = code
+				}
+			}
+		}
+	}
+
+	for _, ev := range history {
+		checkEvent(ev)
+	}
+	drain := true
+	for drain {
+		select {
+		case ev := <-ch:
+			checkEvent(ev)
+		default:
+			drain = false
+		}
+	}
+
+	if !receivedRunFailed {
+		t.Fatalf("预期客户端接收到 run.failed 终态事件，实际未收到任何 run.failed")
+	}
+	if receivedErrCode != "user_identity_invalid" {
+		t.Fatalf("预期错误码为 user_identity_invalid，实际为: %s", receivedErrCode)
 	}
 }

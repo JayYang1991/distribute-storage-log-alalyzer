@@ -38,6 +38,7 @@ type Server struct {
 	controlClient       *http.Client // 控制面轻量调用客户端 (15秒超时)
 	searchRequestsTotal uint64
 	searchLatencySumMs  uint64
+	diffSem             chan struct{} // 差分计算最大并发量控制信号量 (默认 3)
 	serverCtx           context.Context
 	serverCancel        context.CancelFunc
 }
@@ -104,6 +105,7 @@ func NewServer(cfg *config.Config, s *store.Store, staticFS http.FileSystem) *Se
 			Transport: controlTransport,
 			Timeout:   15 * time.Second,
 		},
+		diffSem: make(chan struct{}, 3),
 	}
 	srv.serverCtx, srv.serverCancel = context.WithCancel(context.Background())
 	if aiService != nil && aiService.GetOrchestrator() != nil {
@@ -427,20 +429,20 @@ type serverDiffAdapter struct {
 }
 
 func (a *serverDiffAdapter) CompareArchiveScopes(ctx context.Context, archiveIDA, archiveIDB string) (*model.DiffReport, error) {
-	type diffResult struct {
-		rep *model.DiffReport
-		err error
+	if a.srv == nil {
+		return nil, fmt.Errorf("差分服务未初始化")
 	}
-	ch := make(chan diffResult, 1)
-	go func() {
-		rep, err := a.srv.CompareArchiveScopesWithOptions(archiveIDA, "", archiveIDB, "", nil)
-		ch <- diffResult{rep: rep, err: err}
-	}()
 
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case res := <-ch:
-		return res.rep, res.err
+	// 1. 获取并发执行令牌，受 ctx 取消与最大并发 3 严格管控
+	if a.srv.diffSem != nil {
+		select {
+		case a.srv.diffSem <- struct{}{}:
+			defer func() { <-a.srv.diffSem }()
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
+
+	// 2. 将 context 贯通传递至底层差分比对引擎，支持计算实时中止
+	return a.srv.CompareArchiveScopesWithOptionsContext(ctx, archiveIDA, "", archiveIDB, "", nil)
 }

@@ -198,23 +198,38 @@ func (tr *ToolRegistry) registerDefaultTools() {
 	tr.Register(&ToolContract{
 		Name:               "search_archive_logs",
 		Aliases:            []string{"SearchArchiveLogs"},
-		Description:        "全包/跨节点日志全局检索 (支持关键字、正则表达式、级别与路径过滤)",
+		Description:        "全包/跨节点日志全局检索 (支持多关键词 AND/OR、正则表达式、级别与路径过滤)",
 		RequiredPermission: model.PermArchiveView,
 		Timeout:            5 * time.Second,
 		Handler: func(ctx context.Context, env *ToolEnvironment, actionInput string) (*model.ToolResult, error) {
 			var p struct {
-				Keyword    string `json:"keyword"`
-				Level      string `json:"level"`
-				FilePath   string `json:"file_path"`
-				StartTime  string `json:"start_time"`
-				EndTime    string `json:"end_time"`
-				IsRegex    bool   `json:"is_regex"`
-				MaxResults int    `json:"max_results"`
+				Keyword    string   `json:"keyword"`
+				Terms      []string `json:"terms"`
+				Operator   string   `json:"operator"`
+				Level      string   `json:"level"`
+				FilePath   string   `json:"file_path"`
+				FilePaths  []string `json:"file_paths"`
+				StartTime  string   `json:"start_time"`
+				EndTime    string   `json:"end_time"`
+				IsRegex    bool     `json:"is_regex"`
+				MaxResults int      `json:"max_results"`
 			}
 			if err := json.Unmarshal([]byte(actionInput), &p); err != nil {
 				return nil, fmt.Errorf("参数解析失败: %w", err)
 			}
-			rawObs, evidences, err := SearchArchiveLogsWithEvidences(ctx, env.ExtractDir, p.Keyword, p.Level, p.FilePath, p.StartTime, p.EndTime, p.IsRegex, p.MaxResults)
+			query := model.SearchQuery{
+				Keyword:   p.Keyword,
+				Terms:     p.Terms,
+				Operator:  p.Operator,
+				Level:     p.Level,
+				FilePath:  p.FilePath,
+				FilePaths: p.FilePaths,
+				StartTime: p.StartTime,
+				EndTime:   p.EndTime,
+				IsRegex:   p.IsRegex,
+				Limit:     p.MaxResults,
+			}
+			rawObs, evidences, err := SearchArchiveLogsWithQuery(ctx, env.ExtractDir, query)
 			if err != nil {
 				return nil, err
 			}
@@ -223,8 +238,10 @@ func (tr *ToolRegistry) registerDefaultTools() {
 				RawText:  rawObs,
 				Evidence: evidences,
 				Data: map[string]any{
-					"keyword": p.Keyword,
-					"level":   p.Level,
+					"keyword":  p.Keyword,
+					"terms":    query.NormalizedTerms(),
+					"operator": query.NormalizedOperator(),
+					"level":    p.Level,
 				},
 			}, nil
 		},
