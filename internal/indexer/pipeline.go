@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"dist-log-analyzer/internal/model"
@@ -611,12 +612,13 @@ type SearchLineMatcher struct {
 	Regs          []*regexp.Regexp
 	Operator      string
 	StartTime     time.Time
-	EndTime       time.Time
-	HasStartTime  bool
-	HasEndTime    bool
-	CaseSensitive bool
-	IsRegex       bool
-	WholeWord     bool
+	EndTime             time.Time
+	HasStartTime        bool
+	HasEndTime          bool
+	CaseSensitive       bool
+	IsRegex             bool
+	WholeWord           bool
+	ExcludedNoTimeCount int64 // 因用户显式指定时间过滤，排除的时间戳未知候选记录数
 }
 
 // NewSearchLineMatcher 根据 SearchQuery 构建通用的单行日志匹配器
@@ -674,6 +676,10 @@ func (lm *SearchLineMatcher) Match(lineBytes []byte) bool {
 		t, _, ok := ExtractSearchTimestamp(string(lineBytes))
 		if !ok {
 			// 明确时间未知处理策略：当用户显式指定时间范围过滤时，未识别时间的记录不视为在时间窗口内，防止前缀日志或非时间日志绕过过滤
+			// 仅当该行日志满足关键词/正则等其他检索条件时，累加 ExcludedNoTimeCount 统计
+			if lm.MatchTermsOnly(lineBytes) {
+				atomic.AddInt64(&lm.ExcludedNoTimeCount, 1)
+			}
 			return false
 		}
 		if lm.HasStartTime && t.Before(lm.StartTime) {
@@ -684,12 +690,17 @@ func (lm *SearchLineMatcher) Match(lineBytes []byte) bool {
 		}
 	}
 
-	// 2. 空关键词，全部匹配
+	return lm.MatchTermsOnly(lineBytes)
+}
+
+// MatchTermsOnly 仅针对关键词/正则表达式进行内容匹配 (不执行时间范围过滤)
+func (lm *SearchLineMatcher) MatchTermsOnly(lineBytes []byte) bool {
+	// 1. 空关键词，全部匹配
 	if len(lm.Terms) == 0 && len(lm.Regs) == 0 {
 		return true
 	}
 
-	// 3. 多词匹配计算
+	// 2. 多词匹配计算
 	if lm.Operator == "OR" {
 		if lm.IsRegex {
 			for _, r := range lm.Regs {
@@ -859,18 +870,67 @@ func BytesContainsWholeWord(s, substr []byte, caseSensitive bool) bool {
 	return false
 }
 
-// ParseLogTimeToTime 解析日志常见时间戳格式为 time.Time
+// ParseLogTimeToTime 解析日志常见时间戳格式为 time.Time (支持完整时区 Z, ±HH:MM, ±HHMM, 空格时区, 纳秒小数等)
 func ParseLogTimeToTime(tsStr string) (time.Time, bool) {
+	tsStr = strings.TrimSpace(tsStr)
 	if tsStr == "" {
 		return time.Time{}, false
 	}
+	// 将逗号小数秒 (如 15:04:05,123) 统一为点号
+	if strings.Contains(tsStr, ",") {
+		tsStr = strings.Replace(tsStr, ",", ".", 1)
+	}
+
 	layouts := []string{
-		"2006-01-02 15:04:05.000000",
-		"2006-01-02 15:04:05.000",
+		// 1. 带空格分隔符 + 显式时区 (Z, ±HH:MM, ±HHMM, ±HH, 时区名)
+		"2006-01-02 15:04:05.999999999Z07:00",
+		"2006-01-02 15:04:05.999999Z07:00",
+		"2006-01-02 15:04:05.999Z07:00",
+		"2006-01-02 15:04:05Z07:00",
+		"2006-01-02 15:04:05.999999999-0700",
+		"2006-01-02 15:04:05.999999-0700",
+		"2006-01-02 15:04:05.999-0700",
+		"2006-01-02 15:04:05-0700",
+		"2006-01-02 15:04:05.999999999 -0700",
+		"2006-01-02 15:04:05.999 -0700",
+		"2006-01-02 15:04:05 -0700",
+		"2006-01-02 15:04:05.999999999 -07:00",
+		"2006-01-02 15:04:05.999 -07:00",
+		"2006-01-02 15:04:05 -07:00",
+		"2006-01-02 15:04:05 MST",
+
+		// 2. ISO 8601 / RFC 3339 (T 分隔符)
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02T15:04:05.999999999-0700",
+		"2006-01-02T15:04:05.999-0700",
+		"2006-01-02T15:04:05-0700",
+		"2006-01-02T15:04:05.999999999",
+		"2006-01-02T15:04:05.999",
+		"2006-01-02T15:04:05",
+
+		// 3. 无时区标准格式 (默认 UTC)
+		"2006-01-02 15:04:05.999999999",
+		"2006-01-02 15:04:05.999999",
+		"2006-01-02 15:04:05.999",
 		"2006-01-02 15:04:05",
-		"2006-01-02T15:04:05.000000Z07:00",
-		"2006-01-02T15:04:05Z07:00",
+
+		// 4. YYYY/MM/DD 斜杠格式
+		"2006/01/02 15:04:05.999999999Z07:00",
+		"2006/01/02 15:04:05.999Z07:00",
+		"2006/01/02 15:04:05Z07:00",
+		"2006/01/02 15:04:05.999999999",
+		"2006/01/02 15:04:05.999",
 		"2006/01/02 15:04:05",
+		"2006/01/02 15:04:05 -0700",
+		"2006/01/02 15:04:05 -07:00",
+
+		// 5. Syslog / CLF 格式
+		"02/Jan/2006:15:04:05 -0700",
+		"Jan 02 15:04:05.999999",
+		"Jan 02 15:04:05.999",
+		"Jan 02 15:04:05",
+		"Jan  2 15:04:05",
 	}
 	for _, layout := range layouts {
 		if t, err := time.Parse(layout, tsStr); err == nil {
@@ -899,14 +959,90 @@ func MatchLogLevel(lineLevel, targetLevel string) bool {
 	return false
 }
 
-var searchTimeRegexList = []*regexp.Regexp{
-	// 1. 标准 YYYY-MM-DD 或 YYYY/MM/DD 格式 (含可选微秒/纳秒及时区)
-	regexp.MustCompile(`\b\d{4}[-/]\d{2}[-/]\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b`),
-	// 2. Syslog 格式 (如 Oct 17 01:00:00)
-	regexp.MustCompile(`\b[A-Za-z]{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?\b`),
+func isWordChar(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
 }
 
-// ExtractSearchTimestamp 从日志行文本中提取并解析时间戳 (兼顾行首高性能快路径与带前缀的深层正则提取)
+func matchTimezoneLength(s string) int {
+	if len(s) == 0 {
+		return 0
+	}
+	prefixSpaces := 0
+	if s[0] == ' ' {
+		prefixSpaces = 1
+	}
+	rem := s[prefixSpaces:]
+	if len(rem) == 0 {
+		return 0
+	}
+
+	// 1. "Z" 或 "z"
+	if rem[0] == 'Z' || rem[0] == 'z' {
+		if len(rem) == 1 || !isWordChar(rem[1]) {
+			return prefixSpaces + 1
+		}
+		return 0
+	}
+
+	// 2. "+08:00", "-0500", "+08"
+	if rem[0] == '+' || rem[0] == '-' {
+		// 格式 A: +HH:MM (len 6: [0]=+/-, [1..2]=digit, [3]=:, [4..5]=digit)
+		if len(rem) >= 6 && isDigit(rem[1]) && isDigit(rem[2]) && rem[3] == ':' && isDigit(rem[4]) && isDigit(rem[5]) {
+			if len(rem) == 6 || !isWordChar(rem[6]) {
+				return prefixSpaces + 6
+			}
+		}
+		// 格式 B: +HHMM (len 5: [0]=+/-, [1..4]=digit)
+		if len(rem) >= 5 && isDigit(rem[1]) && isDigit(rem[2]) && isDigit(rem[3]) && isDigit(rem[4]) {
+			if len(rem) == 5 || !isWordChar(rem[5]) {
+				return prefixSpaces + 5
+			}
+		}
+		// 格式 C: +HH (len 3: [0]=+/-, [1..2]=digit)
+		if len(rem) >= 3 && isDigit(rem[1]) && isDigit(rem[2]) {
+			if len(rem) == 3 || !isWordChar(rem[3]) {
+				return prefixSpaces + 3
+			}
+		}
+		return 0
+	}
+
+	// 3. 常见时区缩写白名单 (仅在有前置空格时，避免将 INFO/WARN/ERROR/DEBUG 等日志级别误识别为时区)
+	if prefixSpaces > 0 && len(rem) >= 3 {
+		wordLen := 0
+		for wordLen < len(rem) && rem[wordLen] >= 'A' && rem[wordLen] <= 'Z' {
+			wordLen++
+		}
+		if (wordLen == 3 || wordLen == 4) && (wordLen == len(rem) || !isWordChar(rem[wordLen])) {
+			tzName := rem[:wordLen]
+			if isAllowedNamedTimezone(tzName) {
+				return prefixSpaces + wordLen
+			}
+		}
+	}
+
+	return 0
+}
+
+func isAllowedNamedTimezone(tz string) bool {
+	switch tz {
+	case "UTC", "GMT", "CST", "PST", "EST", "EDT", "PDT", "CDT", "MST":
+		return true
+	default:
+		return false
+	}
+}
+
+const validNamedTzPattern = `UTC|GMT|CST|PST|EST|EDT|PDT|CDT|MST`
+
+var searchTimeRegexList = []*regexp.Regexp{
+	// 1. 标准 YYYY-MM-DD 或 YYYY/MM/DD 格式 (严格限制时区后缀为 Z, ±HH:MM, ±HHMM, ±HH 或已知标准时区白名单，严禁使用宽泛的任意大写单词，防止误匹配 INFO/WARN/ERROR)
+	regexp.MustCompile(`\b\d{4}[-/]\d{2}[-/]\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:\s*(?:Z|[+-]\d{2}(?::?\d{2})?|` + validNamedTzPattern + `))?\b`),
+	// 2. Syslog 格式 (如 Oct 17 01:00:00)
+	regexp.MustCompile(`\b[A-Za-z]{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:\s*(?:Z|[+-]\d{2}(?::?\d{2})?|` + validNamedTzPattern + `))?\b`),
+}
+
+// ExtractSearchTimestamp 从日志行文本中提取并解析时间戳 (兼顾行首高性能快路径与带前缀的深层正则提取，完整保留时区与小数秒)
 func ExtractSearchTimestamp(line string) (time.Time, string, bool) {
 	if len(line) < 15 {
 		return time.Time{}, "", false
@@ -922,11 +1058,15 @@ func ExtractSearchTimestamp(line string) (time.Time, string, bool) {
 			isDigit(b[11]) && isDigit(b[12]) && isDigit(b[14]) && isDigit(b[15]) &&
 			isDigit(b[17]) && isDigit(b[18]) {
 			end := 19
-			if len(line) > 20 && line[19] == '.' {
-				end = 20
+			if end < len(line) && (line[end] == '.' || line[end] == ',') {
+				end++
 				for end < len(line) && isDigit(line[end]) {
 					end++
 				}
+			}
+			// 完整保留时区信息 (Z, ±HH:MM, ±HHMM, ±HH, 空格时区等)
+			if tzLen := matchTimezoneLength(line[end:]); tzLen > 0 {
+				end += tzLen
 			}
 			tsStr := line[:end]
 			if t, ok := ParseLogTimeToTime(tsStr); ok {

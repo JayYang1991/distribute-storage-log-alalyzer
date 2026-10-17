@@ -1130,8 +1130,9 @@ type SearchResponse struct {
 	Histogram       []TimeHistogramBucket       `json:"histogram,omitempty"`        // 检索命中事件的时序分布直方图
 	ExtractedTraces []string                    `json:"extracted_traces,omitempty"` // 从检索结果中提取到的 TraceID / RequestID
 	Facets          map[string]map[string]int64 `json:"facets,omitempty"`           // 多维分面统计 (如 level, file)
-	Truncated       bool                        `json:"truncated,omitempty"`        // 检索命中是否触发防 DoS 阈值截断
-	CostMS          int64                       `json:"cost_ms"`
+	Truncated           bool                        `json:"truncated,omitempty"`              // 检索命中是否触发防 DoS 阈值截断
+	ExcludedNoTimeCount int64                       `json:"excluded_no_time_count,omitempty"` // 因用户显式指定时间范围过滤，排除的时间戳未知候选记录数
+	CostMS              int64                       `json:"cost_ms"`
 }
 
 // HAStatus 高可用主备状态

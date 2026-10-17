@@ -935,3 +935,53 @@ func TestSearchLogs_MultiFilesPrecedenceAndTimeRange(t *testing.T) {
 	}
 }
 
+func TestSearchLogs_ExplicitTimezoneAndExcludedNoTimeCount(t *testing.T) {
+	tempDir := t.TempDir()
+	logFile := filepath.Join(tempDir, "cluster.log")
+	content := `2026-10-17 10:30:00+08:00 [ERROR] timeout in storage pool-a
+2026-10-17 11:30:00+08:00 [ERROR] timeout in storage pool-b
+[worker-1] 2026-10-17 10:30:00+08:00 [ERROR] timeout in storage pool-c
+[ERROR] timeout without timestamp
+`
+	if err := os.WriteFile(logFile, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	query := &model.SearchQuery{
+		ArchiveID: "test_tz",
+		FilePath:  "cluster.log",
+		Keyword:   "timeout",
+		StartTime: "2026-10-17 02:00:00Z",
+		EndTime:   "2026-10-17 03:00:00Z",
+		Page:      1,
+		PageSize:  10,
+	}
+
+	// 1. 首次查询 (执行真实分块与匹配器扫描)
+	resp, err := SearchLogsContext(context.Background(), tempDir, query)
+	if err != nil {
+		t.Fatalf("SearchLogsContext 失败: %v", err)
+	}
+
+	// 10:30:00+08:00 相当于 UTC 02:30:00，刚好在 02:00-03:00Z 窗口内！
+	// 期望 pool-a 和 pool-c 命中 (共 2 条)；pool-b (UTC 03:30) 超出范围；无时间戳行被排除
+	if resp.TotalHits != 2 {
+		t.Fatalf("期望命中 2 条，实际命中 %d 条", resp.TotalHits)
+	}
+	if resp.ExcludedNoTimeCount != 1 {
+		t.Fatalf("期望因时间未知排除数 ExcludedNoTimeCount 为 1，实际为: %d", resp.ExcludedNoTimeCount)
+	}
+
+	// 2. 二次查询 (测试命中短期结果缓存，验证缓存层同样完整保留 ExcludedNoTimeCount)
+	respCached, err := SearchLogsContext(context.Background(), tempDir, query)
+	if err != nil {
+		t.Fatalf("二次查询失败: %v", err)
+	}
+	if respCached.TotalHits != 2 {
+		t.Fatalf("缓存层期望命中 2 条，实际为: %d", respCached.TotalHits)
+	}
+	if respCached.ExcludedNoTimeCount != 1 {
+		t.Fatalf("缓存层期望保留 ExcludedNoTimeCount 为 1，实际为: %d", respCached.ExcludedNoTimeCount)
+	}
+}
+

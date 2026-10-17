@@ -291,5 +291,178 @@ func TestSearchLineMatcher_PrefixedLogAndTimeFiltering(t *testing.T) {
 	if !mNoTime.Match(lineNoTime) {
 		t.Fatalf("未指定时间范围时，无时间戳日志应正常命中关键词")
 	}
+
+	// 5. 验证因时间未知被排除的记录数计数 (ExcludedNoTimeCount)
+	if matcher.ExcludedNoTimeCount != 1 {
+		t.Fatalf("预期 ExcludedNoTimeCount 为 1，实际为: %d", matcher.ExcludedNoTimeCount)
+	}
+}
+
+func TestExtractSearchTimestamp_ConsistencyAndPrecision(t *testing.T) {
+	// 所有样例如同同一时间瞬间: 2026-10-17 02:30:00 UTC (或毫秒内)
+	expectedUTC := time.Date(2026, 10, 17, 2, 30, 0, 0, time.UTC)
+
+	timeFormats := []struct {
+		formatName string
+		tsPart     string
+		hasMilli   bool
+	}{
+		{"无时区默认UTC", "2026-10-17 02:30:00", false},
+		{"标准带时区+08:00", "2026-10-17 10:30:00+08:00", false},
+		{"带空格时区+08:00", "2026-10-17 10:30:00 +08:00", false},
+		{"无冒号时区+0800", "2026-10-17 10:30:00+0800", false},
+		{"带空格无冒号时区+0800", "2026-10-17 10:30:00 +0800", false},
+		{"标准UTC Z", "2026-10-17 02:30:00Z", false},
+		{"跨日负时区-05:00", "2026-10-16 21:30:00-05:00", false},
+		{"跨日负时区-0500", "2026-10-16 21:30:00-0500", false},
+		{"毫秒小数+时区", "2026-10-17 10:30:00.500+08:00", true},
+		{"逗号小数秒+时区", "2026-10-17 10:30:00,500+08:00", true},
+		{"命名时区UTC", "2026-10-17 02:30:00 UTC", false},
+	}
+
+	prefixes := []struct {
+		prefixName string
+		prefix     string
+	}{
+		{"行首(无前缀)", ""},
+		{"节点前缀", "[worker-1] "},
+		{"守护进程前缀", "systemd-storage[2048]: "},
+	}
+
+	levelsAndBodies := []struct {
+		bodyName string
+		body     string
+	}{
+		{"INFO级别", "INFO timeout in storage pool"},
+		{"WARN级别", "WARN timeout in storage pool"},
+		{"ERROR级别", "ERROR timeout in storage pool"},
+		{"DEBUG级别", "DEBUG timeout in storage pool"},
+		{"方括号INFO", "[INFO] timeout in storage pool"},
+		{"方括号WARN", "[WARN] timeout in storage pool"},
+		{"无级别直接正文", "timeout occurred without level"},
+	}
+
+	for _, tf := range timeFormats {
+		for _, pfx := range prefixes {
+			for _, lb := range levelsAndBodies {
+				testName := fmt.Sprintf("%s_%s_%s", tf.formatName, pfx.prefixName, lb.bodyName)
+				rawLine := fmt.Sprintf("%s%s %s", pfx.prefix, tf.tsPart, lb.body)
+
+				t.Run(testName, func(t *testing.T) {
+					parsedTime, extractedStr, ok := ExtractSearchTimestamp(rawLine)
+					if !ok {
+						t.Fatalf("时间提取失败: %s", rawLine)
+					}
+
+					// 1. 验证提取的时间戳字符串没有多吞后随的 INFO/WARN/ERROR 等级别
+					if strings.Contains(extractedStr, "INFO") || strings.Contains(extractedStr, "WARN") ||
+						strings.Contains(extractedStr, "ERROR") || strings.Contains(extractedStr, "DEBUG") {
+						t.Fatalf("时间提取误将日志级别包含为时区: %q (原始日志: %s)", extractedStr, rawLine)
+					}
+
+					// 2. 验证无论有无前缀，解析出的绝对时间统一为 UTC 2026-10-17 02:30:00 (毫秒误差在 1s 内)
+					diff := parsedTime.UTC().Sub(expectedUTC)
+					if tf.hasMilli {
+						if diff < 0 || diff > time.Second {
+							t.Fatalf("毫秒时间戳偏差过大: 得到 %v，期望基准 %v (diff=%v)", parsedTime.UTC(), expectedUTC, diff)
+						}
+					} else {
+						if !parsedTime.UTC().Equal(expectedUTC) {
+							t.Fatalf("期望得到绝对 UTC 时间 %v，实际为 %v (提取字符串: %q)", expectedUTC, parsedTime.UTC(), extractedStr)
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestSearchLineMatcher_TimezoneAndWindowMatrix(t *testing.T) {
+	// 查询窗口: 2026-10-17 02:00:00Z 至 2026-10-17 03:00:00Z
+	q := &model.SearchQuery{
+		Keyword:   "timeout",
+		StartTime: "2026-10-17 02:00:00Z",
+		EndTime:   "2026-10-17 03:00:00Z",
+	}
+	matcher, err := NewSearchLineMatcher(q)
+	if err != nil {
+		t.Fatalf("NewSearchLineMatcher failed: %v", err)
+	}
+
+	testMatrix := []struct {
+		name       string
+		logLine    string
+		shouldHit  bool
+		reasonDesc string
+	}{
+		// 审查重点用例：前缀 + INFO / WARN / ERROR 绝不能被误判为时区导致解析失败！
+		{
+			name:       "审查用例: [worker-1] 2026-10-17 02:30:00 INFO timeout",
+			logLine:    "[worker-1] 2026-10-17 02:30:00 INFO timeout",
+			shouldHit:  true,
+			reasonDesc: "带前缀且后随 INFO 级别，时间在窗口内，必须命中",
+		},
+		{
+			name:       "审查用例: [worker-1] 2026-10-17 02:30:00 WARN timeout",
+			logLine:    "[worker-1] 2026-10-17 02:30:00 WARN timeout",
+			shouldHit:  true,
+			reasonDesc: "带前缀且后随 WARN 级别，时间在窗口内，必须命中",
+		},
+		{
+			name:       "审查用例: 10:30:00+08:00 (UTC 02:30:00)",
+			logLine:    "2026-10-17 10:30:00+08:00 ERROR timeout",
+			shouldHit:  true,
+			reasonDesc: "等价于 UTC 02:30，在 02:00-03:00 窗口内，必须命中",
+		},
+		{
+			name:       "审查用例前缀+时区+INFO: [worker-1] 10:30:00+08:00 INFO timeout",
+			logLine:    "[worker-1] 2026-10-17 10:30:00+08:00 INFO timeout",
+			shouldHit:  true,
+			reasonDesc: "带前缀、带显式时区且后随 INFO，等价于 UTC 02:30，必须命中",
+		},
+		{
+			name:       "跨日跨时区: 2026-10-16 21:30:00-05:00",
+			logLine:    "2026-10-16 21:30:00-05:00 ERROR timeout",
+			shouldHit:  true,
+			reasonDesc: "前一日 21:30 -05:00 等价于 UTC 02:30，跨日窗口内，必须命中",
+		},
+		{
+			name:       "毫秒小数+时区: 10:30:00.500+08:00",
+			logLine:    "2026-10-17 10:30:00.500+08:00 ERROR timeout",
+			shouldHit:  true,
+			reasonDesc: "带小数秒且等价于 UTC 02:30:00.5，在窗口内，必须命中",
+		},
+		{
+			name:       "正时区范围外: 11:30:00+08:00 (UTC 03:30:00)",
+			logLine:    "2026-10-17 11:30:00+08:00 ERROR timeout",
+			shouldHit:  false,
+			reasonDesc: "等价于 UTC 03:30，超出 03:00 截止，必须排除",
+		},
+		{
+			name:       "负时区范围外: 2026-10-16 20:30:00-05:00 (UTC 01:30:00)",
+			logLine:    "2026-10-16 20:30:00-05:00 ERROR timeout",
+			shouldHit:  false,
+			reasonDesc: "等价于 UTC 01:30，早于 02:00 起始，必须排除",
+		},
+		{
+			name:       "无时间戳但命中关键词",
+			logLine:    "ERROR timeout without any timestamp",
+			shouldHit:  false,
+			reasonDesc: "在指定时间过滤时，时间未知策略予以拦截，且计入 ExcludedNoTimeCount",
+		},
+	}
+
+	for _, item := range testMatrix {
+		t.Run(item.name, func(t *testing.T) {
+			hit := matcher.Match([]byte(item.logLine))
+			if hit != item.shouldHit {
+				t.Fatalf("用例 [%s] 判定错误: 预期命中=%v, 实际=%v (%s)", item.name, item.shouldHit, hit, item.reasonDesc)
+			}
+		})
+	}
+
+	if matcher.ExcludedNoTimeCount != 1 {
+		t.Fatalf("预期排除无时间戳记录数 1，实际为: %d", matcher.ExcludedNoTimeCount)
+	}
 }
 

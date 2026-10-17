@@ -393,6 +393,8 @@ func TestSearchArchiveLogs_PrefixedLogAndTimeFiltering(t *testing.T) {
 	logFile := filepath.Join(tmpDir, "cluster.log")
 	content := `[worker-1] 2026-10-17 01:00:00 ERROR timeout
 [worker-2] 2026-10-17 02:30:00 ERROR timeout
+[worker-3] 2026-10-17 02:30:00 INFO timeout
+[worker-4] 2026-10-17 02:30:00 WARN timeout
 `
 	if err := os.WriteFile(logFile, []byte(content), 0644); err != nil {
 		t.Fatalf("failed to write cluster.log: %v", err)
@@ -400,7 +402,7 @@ func TestSearchArchiveLogs_PrefixedLogAndTimeFiltering(t *testing.T) {
 
 	ctx := context.Background()
 
-	// 1. 查询 02:00:00 - 03:00:00，worker-1 在范围外，不能被命中；worker-2 命中
+	// 1. 查询 02:00:00 - 03:00:00，worker-1 在范围外，不能被命中；worker-2, worker-3, worker-4 均在范围内，必须精准命中
 	qOutOfRange := model.SearchQuery{
 		Keyword:   "timeout",
 		StartTime: "2026-10-17 02:00:00",
@@ -417,8 +419,11 @@ func TestSearchArchiveLogs_PrefixedLogAndTimeFiltering(t *testing.T) {
 	if !strings.Contains(out, "worker-2") {
 		t.Fatalf("前缀日志 [worker-2] 在时间窗口内，应当被命中: %s", out)
 	}
-	if !strings.Contains(out, "2026-10-17 02:30:00") {
-		t.Fatalf("命中结果应当显示正确解析的时间戳: %s", out)
+	if !strings.Contains(out, "worker-3") {
+		t.Fatalf("前缀日志 [worker-3] (INFO) 在时间窗口内，应当被命中: %s", out)
+	}
+	if !strings.Contains(out, "worker-4") {
+		t.Fatalf("前缀日志 [worker-4] (WARN) 在时间窗口内，应当被命中: %s", out)
 	}
 }
 

@@ -74,12 +74,13 @@ type searchCacheKey struct {
 }
 
 type searchCacheItem struct {
-	allHits         []model.SearchHit
-	fileSummaries   []model.SearchFileSummary
-	histogram       []model.TimeHistogramBucket
-	extractedTraces []string
-	facets          map[string]map[string]int64
-	expiresAt       time.Time
+	allHits             []model.SearchHit
+	fileSummaries       []model.SearchFileSummary
+	histogram           []model.TimeHistogramBucket
+	extractedTraces     []string
+	facets              map[string]map[string]int64
+	excludedNoTimeCount int64
+	expiresAt           time.Time
 }
 
 type searchLRUEntry struct {
@@ -111,7 +112,7 @@ func getCachedHits(key searchCacheKey) (*searchCacheItem, bool) {
 	return entry.value, true
 }
 
-func setCachedHits(key searchCacheKey, hits []model.SearchHit, summaries []model.SearchFileSummary, hist []model.TimeHistogramBucket, traces []string, facets map[string]map[string]int64, ttl time.Duration) {
+func setCachedHits(key searchCacheKey, hits []model.SearchHit, summaries []model.SearchFileSummary, hist []model.TimeHistogramBucket, traces []string, facets map[string]map[string]int64, excludedNoTimeCount int64, ttl time.Duration) {
 	if ttl <= 0 {
 		ttl = 60 * time.Second
 	}
@@ -120,12 +121,13 @@ func setCachedHits(key searchCacheKey, hits []model.SearchHit, summaries []model
 
 	now := time.Now()
 	item := &searchCacheItem{
-		allHits:         hits,
-		fileSummaries:   summaries,
-		histogram:       hist,
-		extractedTraces: traces,
-		facets:          facets,
-		expiresAt:       now.Add(ttl),
+		allHits:             hits,
+		fileSummaries:       summaries,
+		histogram:           hist,
+		extractedTraces:     traces,
+		facets:              facets,
+		excludedNoTimeCount: excludedNoTimeCount,
+		expiresAt:           now.Add(ttl),
 	}
 
 	if elem, exists := queryCacheMap[key]; exists {
@@ -201,6 +203,7 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 	}
 	if cachedItem, ok := getCachedHits(cacheKey); ok {
 		resp.TotalHits = int64(len(cachedItem.allHits))
+		resp.ExcludedNoTimeCount = cachedItem.excludedNoTimeCount
 		resp.FileSummaries = cachedItem.fileSummaries
 		resp.Histogram = cachedItem.histogram
 		resp.ExtractedTraces = cachedItem.extractedTraces
@@ -373,9 +376,10 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 	if isSingleFileSearch {
 		cacheTTL = 10 * time.Minute
 	}
-	setCachedHits(cacheKey, allMatchedHits, fileSummaries, hist, traces, facets, cacheTTL)
+	setCachedHits(cacheKey, allMatchedHits, fileSummaries, hist, traces, facets, matcher.ExcludedNoTimeCount, cacheTTL)
 
 	resp.TotalHits = int64(len(allMatchedHits))
+	resp.ExcludedNoTimeCount = matcher.ExcludedNoTimeCount
 	resp.FileSummaries = fileSummaries
 	resp.Histogram = hist
 	resp.ExtractedTraces = traces
@@ -396,26 +400,9 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 	return resp, nil
 }
 
-// ParseLogTimeToTime 解析日志常见时间戳格式为 time.Time
+// ParseLogTimeToTime 解析日志常见时间戳格式为 time.Time (统一代理至 indexer.ParseLogTimeToTime)
 func ParseLogTimeToTime(tsStr string) (time.Time, bool) {
-	if tsStr == "" {
-		return time.Time{}, false
-	}
-	layouts := []string{
-		"2006-01-02 15:04:05.000000",
-		"2006-01-02 15:04:05.000",
-		"2006-01-02 15:04:05",
-		"2006-01-02T15:04:05.000000Z07:00",
-		"2006-01-02T15:04:05Z07:00",
-		"2006-01-02T15:04:05",
-		"2006/01/02 15:04:05",
-	}
-	for _, layout := range layouts {
-		if t, err := time.Parse(layout, tsStr); err == nil {
-			return t, true
-		}
-	}
-	return time.Time{}, false
+	return indexer.ParseLogTimeToTime(tsStr)
 }
 
 func parseLogTimeToTime(tsStr string) (time.Time, bool) {

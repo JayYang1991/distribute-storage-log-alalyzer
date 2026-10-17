@@ -273,10 +273,14 @@
 
       const titleBadge = document.getElementById("search-result-title");
       if (titleBadge) {
+        let excludedTip = "";
+        if (data.excluded_no_time_count && data.excluded_no_time_count > 0) {
+          excludedTip = `，已排除 ${data.excluded_no_time_count.toLocaleString()} 条无有效时间戳记录`;
+        }
         if (this.searchState.totalHits > 50) {
-          titleBadge.innerText = `全包检索结果 (共 ${this.searchState.totalHits.toLocaleString()} 处匹配，已呈现 ${this.searchState.renderedCount.toLocaleString()} 条)`;
+          titleBadge.innerText = `全包检索结果 (共 ${this.searchState.totalHits.toLocaleString()} 处匹配，已呈现 ${this.searchState.renderedCount.toLocaleString()} 条${excludedTip})`;
         } else {
-          titleBadge.innerText = `全包检索结果 (共 ${this.searchState.totalHits.toLocaleString()} 处匹配)`;
+          titleBadge.innerText = `全包检索结果 (共 ${this.searchState.totalHits.toLocaleString()} 处匹配${excludedTip})`;
         }
       }
 
