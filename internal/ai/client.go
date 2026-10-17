@@ -11,6 +11,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +22,17 @@ import (
 // StreamCallback 接收大模型流式输出字符片段的回调函数
 type StreamCallback func(chunk string) error
 
+// StreamChatOutcome 描述流式对话推理的执行结果、终态类型与资源消耗
+type StreamChatOutcome struct {
+	Status            string     `json:"status"` // "completed", "partial", "failed", "cancelled"
+	Completed         bool       `json:"completed"`
+	FinishReason      string     `json:"finish_reason"` // "stop", "length", "loop", "eof_without_done", "client_abort", "canceled", "error"
+	ContinuationCount int        `json:"continuation_count"`
+	Warnings          []string   `json:"warnings,omitempty"`
+	Usage             TokenUsage `json:"usage"`
+	Output            string     `json:"output"`
+}
+
 // LLMClient 大模型交互网关接口
 type LLMClient interface {
 	StreamChat(ctx context.Context, prompt string, asm AssemblyResult, onChunk StreamCallback) error
@@ -28,9 +40,9 @@ type LLMClient interface {
 
 // TokenUsage 大模型单次推理 Token 消耗与缓存命中统计
 type TokenUsage struct {
-	PromptTokens        int `json:"prompt_tokens"`
-	CompletionTokens    int `json:"completion_tokens"`
-	TotalTokens         int `json:"total_tokens"`
+	PromptTokens         int `json:"prompt_tokens"`
+	CompletionTokens     int `json:"completion_tokens"`
+	TotalTokens          int `json:"total_tokens"`
 	PromptCacheHitTokens int `json:"prompt_cache_hit_tokens"`
 }
 
@@ -89,6 +101,7 @@ type StreamOptions struct {
 	Temperature      float64
 	PresencePenalty  float64
 	FrequencyPenalty float64
+	MaxTokens        int
 }
 
 // DefaultStreamOptions 返回系统默认健康解码配置
@@ -107,16 +120,26 @@ func (c *Client) getBaseStreamOptions() StreamOptions {
 	return opts
 }
 
-// StreamChat 发起流式对话推理 (直接对接外部大模型，支持自动断点续写自愈机制，失败直接报错，不做任何兜底)
+// StreamChat 发起流式对话推理 (直接对接外部大模型，基于 StreamChatWithOutcome 实现兼容)
 func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResult, onChunk StreamCallback) error {
+	outcome, err := c.StreamChatWithOutcome(ctx, prompt, asm, onChunk)
+	if err != nil {
+		return err
+	}
+	if outcome != nil && !outcome.Completed && outcome.Status == "failed" {
+		return errors.New("stream chat failed")
+	}
+	return nil
+}
+
+// StreamChatWithOutcome 发起流式对话推理并返回细粒度的终态类型、Token 累积消耗与告警
+func (c *Client) StreamChatWithOutcome(ctx context.Context, prompt string, asm AssemblyResult, onChunk StreamCallback, opts ...StreamOptions) (*StreamChatOutcome, error) {
 	baseURL := strings.TrimSpace(c.cfg.BaseURL)
 	if baseURL == "" {
-		return fmt.Errorf("未配置外部大模型服务地址 (BaseURL)")
+		return nil, fmt.Errorf("未配置外部大模型服务地址 (BaseURL)")
 	}
 
-	// 构造标准 OpenAI 兼容 ChatCompletion 请求
 	url := strings.TrimRight(baseURL, "/") + "/chat/completions"
-
 	modelName := c.cfg.Model
 	if modelName == "" {
 		modelName = "deepseek-r1:70b"
@@ -135,9 +158,9 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 		userPrompt = strings.TrimSpace(prompt)
 	}
 
-	maxTokens := c.cfg.MaxTokens
-	if maxTokens <= 0 {
-		maxTokens = 8192 // 默认提高到 8192，确保深度思考模型与结构化报告不被截断
+	maxTokens := CalculateEffectiveOutput(c.cfg)
+	if len(opts) > 0 && opts[0].MaxTokens > 0 {
+		maxTokens = opts[0].MaxTokens
 	}
 
 	messages := []map[string]string{
@@ -145,11 +168,23 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 		{"role": "user", "content": userPrompt},
 	}
 
-	maxContinuations := 2 // 最多自动断点续写 2 次 (累计可交付超 24k tokens)
+	maxContinuations := 2
 	var accumulatedOutput strings.Builder
 	detector := NewStreamLoopDetector()
 	loopRetried := false
 	currentOpts := c.getBaseStreamOptions()
+	if len(opts) > 0 {
+		currentOpts = opts[0]
+	}
+
+	outcome := &StreamChatOutcome{
+		Status:            "completed",
+		Completed:         true,
+		FinishReason:      "stop",
+		ContinuationCount: 0,
+		Warnings:          nil,
+		Usage:             TokenUsage{},
+	}
 
 	for round := 0; round <= maxContinuations; round++ {
 		var roundOutput strings.Builder
@@ -159,19 +194,53 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 			return onChunk(chunk)
 		}
 
-		finishReason, err := c.streamSingleRound(ctx, url, modelName, messages, maxTokens, detector, wrappedOnChunk, currentOpts)
+		roundRes, err := c.streamSingleRound(ctx, url, modelName, messages, maxTokens, detector, wrappedOnChunk, currentOpts)
+
+		// Request-local 累加 Usage
+		outcome.Usage.PromptTokens += roundRes.usage.PromptTokens
+		outcome.Usage.CompletionTokens += roundRes.usage.CompletionTokens
+		outcome.Usage.TotalTokens += roundRes.usage.TotalTokens
+		outcome.Usage.PromptCacheHitTokens += roundRes.usage.PromptCacheHitTokens
+
 		if err != nil {
-			return err
+			outcome.Completed = false
+			outcome.Output = accumulatedOutput.String()
+			c.setLastUsage(outcome.Usage)
+			if roundRes.finishReason == "client_abort" {
+				outcome.Status = "cancelled"
+				outcome.FinishReason = "client_abort"
+				outcome.Warnings = append(outcome.Warnings, "下游数据流写入中断或客户端主动取消")
+			} else if errors.Is(err, context.Canceled) {
+				outcome.Status = "cancelled"
+				outcome.FinishReason = "canceled"
+			} else if errors.Is(err, ErrModelContextExceeded) {
+				if accumulatedOutput.Len() > 0 {
+					outcome.Status = "partial"
+				} else {
+					outcome.Status = "failed"
+				}
+				outcome.FinishReason = "budget_exceeded"
+				outcome.Warnings = append(outcome.Warnings, err.Error())
+			} else {
+				if accumulatedOutput.Len() > 0 {
+					outcome.Status = "partial"
+				} else {
+					outcome.Status = "failed"
+				}
+				outcome.FinishReason = "error"
+			}
+			return outcome, err
 		}
 
-		// 1. 自愈重试分支：检测到大模型输出陷入自回归解码退化死循环 (finish_reason=loop)
-		if finishReason == "loop" {
+		outcome.FinishReason = roundRes.finishReason
+
+		// 1. 死循环熔断分支 (finish_reason=loop)
+		if roundRes.finishReason == "loop" {
 			if !loopRetried {
 				loopRetried = true
 				pattern := detector.GetRepeatedPattern()
 				log.Printf("[AI Client] 检测到大模型自回归解码局部死循环 (pattern=%q)，启动自愈重试与解码扰动...", pattern)
 
-				// 计算并裁剪重复脏尾部
 				trimCount := detector.TrimRedundantRunesCount()
 				if trimCount <= 0 {
 					trimCount = detector.TrimAllLoopRunesCount()
@@ -183,22 +252,23 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 				}
 				cleanPrefix := strings.TrimRight(string(cleanRunes), " \t\r\n")
 
-				_ = onChunk("\n\n> 💡 *[系统自愈感知: 检测到局部重复模式，已自动优化采样参数并推进后续核心章节...]*\n\n")
+				if err := onChunk("\n\n> 💡 *[系统自愈感知: 检测到局部重复模式，已自动优化采样参数并推进后续核心章节...]*\n\n"); err != nil {
+					outcome.Status = "cancelled"
+					outcome.FinishReason = "client_abort"
+					outcome.Output = accumulatedOutput.String()
+					return outcome, err
+				}
 
-				// 重置检测器，准备重试
 				detector = NewStreamLoopDetector()
-
-				// 构造自愈推进提示词：注入已有健康前序与单向推进指令
 				messages = append(messages, map[string]string{
 					"role":    "assistant",
 					"content": cleanPrefix,
 				})
 				messages = append(messages, map[string]string{
-					"role": "user",
+					"role":    "user",
 					"content": "【系统自愈与单向推进指令】检测到前文对同一现象的描述已充分闭环，请立即跳过重复细节，绝对不要重复前文已出现的段落或标题，请直接紧承前文，输出后续未完成的核心章节（如：【2. 根本原因深入剖析 (RCA)】或【3. 对分布式集群系统的波及风险评估】），精炼明确，直至报告完整交付！",
 				})
 
-				// 动态超参扰动：基于基准温度提升扰动死循环
 				baseTemp := c.cfg.GetEffectiveTemperature()
 				retryTemp := baseTemp + 0.3
 				if retryTemp > 0.95 {
@@ -212,24 +282,89 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 					PresencePenalty:  0.6,
 					FrequencyPenalty: 0.5,
 				}
-
-				// 进入自愈重试
 				continue
 			}
 
-			// 若已重试过一次仍陷入死循环，输出优雅收尾提示，不再无限循环
+			// 重试后仍处于死循环，保护性收拢并标记 partial
 			log.Printf("[AI Client] 大模型自愈重试后仍处于退化状态，执行保护性收尾截断")
-			_ = onChunk("\n\n> ⚠️ **[系统提示]** 检测到大模型输出陷入局部死循环，系统已自动保护并收拢报告。")
+			if err := onChunk("\n\n> ⚠️ **[系统提示]** 检测到大模型输出陷入局部死循环，系统已自动保护并收拢报告。"); err != nil {
+				outcome.Status = "cancelled"
+				outcome.FinishReason = "client_abort"
+				outcome.Output = accumulatedOutput.String()
+				return outcome, err
+			}
+			outcome.Status = "partial"
+			outcome.Completed = false
+			outcome.FinishReason = "loop"
+			outcome.Warnings = append(outcome.Warnings, "模型输出陷入死循环，已触发保护性截断")
 			break
 		}
 
-		// 若正常结束 (非由于 Token 长度限制 length 中断)，直接退出完成
-		if finishReason != "length" {
+		// 2. 异常 EOF 无 [DONE] 标识
+		if roundRes.finishReason == "eof_without_done" {
+			outcome.Status = "partial"
+			outcome.Completed = false
+			outcome.FinishReason = "eof_without_done"
+			outcome.Warnings = append(outcome.Warnings, "上游数据流异常截断 (未收到 [DONE] 标识)")
 			break
 		}
 
-		// 若命中 length 截断，且仍有续写配额
+		// 3. 终态分类：仅 stop 或正常 [DONE] 标识完成标记为 completed
+		if roundRes.finishReason == "stop" || (roundRes.sawDone && (roundRes.finishReason == "" || roundRes.finishReason == "stop")) {
+			outcome.Status = "completed"
+			outcome.Completed = true
+			outcome.FinishReason = "stop"
+			break
+		} else if roundRes.finishReason == "refusal" {
+			outcome.Status = "partial"
+			outcome.Completed = false
+			outcome.FinishReason = "refusal"
+			outcome.Warnings = append(outcome.Warnings, "推演内容被大模型安全拒绝 (refusal)")
+			break
+		} else if roundRes.finishReason == "content_filter" {
+			outcome.Status = "partial"
+			outcome.Completed = false
+			outcome.FinishReason = "content_filter"
+			outcome.Warnings = append(outcome.Warnings, "推演内容被大模型安全过滤器拦截 (content_filter)")
+			break
+		} else if roundRes.finishReason != "length" {
+			// 其他非 length 终态，诚实标记为 partial
+			outcome.Status = "partial"
+			outcome.Completed = false
+			outcome.FinishReason = roundRes.finishReason
+			if roundRes.finishReason != "" {
+				outcome.Warnings = append(outcome.Warnings, fmt.Sprintf("模型推理非正常终态结束 (finish_reason: %s)", roundRes.finishReason))
+			}
+			break
+		}
+
+		// 4. length 截断分支
 		if round < maxContinuations {
+			// 在发起断点续写前，校验上下文容量是否足以容纳 (input + system + tools + output + reserve)
+			tokenMgr := GetDefaultTokenSpecManager()
+			spec := tokenMgr.GetModelSpec(modelName)
+			var currentInputTokens int
+			for _, msg := range messages {
+				currentInputTokens += tokenMgr.EstimateTokens(msg["content"])
+			}
+			currentInputTokens += tokenMgr.EstimateTokens(roundOutput.String())
+			reserve := 512
+			if spec.ContextWindow > 0 && currentInputTokens+maxTokens+reserve > spec.ContextWindow {
+				log.Printf("[AI Client] 断点续写上下文容量超出模型窗口限制 (%d + %d + %d > %d)，终止续写", currentInputTokens, maxTokens, reserve, spec.ContextWindow)
+				if err := onChunk("\n\n> ⚠️ **[上下文预算上限提示]** 当前推演已达到模型上下文窗口上限，无法继续发起断点续写。"); err != nil {
+					outcome.Status = "cancelled"
+					outcome.FinishReason = "client_abort"
+					outcome.Output = accumulatedOutput.String()
+					return outcome, err
+				}
+				outcome.Status = "partial"
+				outcome.Completed = false
+				outcome.FinishReason = "length"
+				outcome.Warnings = append(outcome.Warnings, "断点续写触发模型上下文窗口硬限制")
+				break
+			}
+
+			outcome.ContinuationCount++
 			log.Printf("[AI Client] 检测到大模型输出因达到 Token 长度限制截断 (finish_reason=length, round=%d)，正在自动发起断点续写...", round+1)
 			curText := accumulatedOutput.String()
 			runes := []rune(curText)
@@ -238,7 +373,6 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 				anchor = string(runes[len(runes)-120:])
 			}
 
-			// 更新 messages 会话历史，注入已有回答与断点续写指令
 			messages = append(messages, map[string]string{
 				"role":    "assistant",
 				"content": roundOutput.String(),
@@ -251,13 +385,31 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 				),
 			})
 		} else {
-			// 达到最大续写次数限制
 			log.Printf("[AI Client] 大模型推演已达到系统最大续写次数 (%d 次)，停止继续追加", maxContinuations)
-			_ = onChunk("\n\n> ⚠️ **[输出长度上限提示]** 当前单文件 AI 深度推演已完成多轮断点续写并达到最大输出上限。您可以在系统【AI 设置】中调大 MaxTokens 参数后重新分析。")
+			if err := onChunk("\n\n> ⚠️ **[输出长度上限提示]** 当前单文件 AI 深度推演已完成多轮断点续写并达到最大输出上限。您可以在系统【AI 设置】中调大 MaxTokens 参数后重新分析。"); err != nil {
+				outcome.Status = "cancelled"
+				outcome.FinishReason = "client_abort"
+				outcome.Output = accumulatedOutput.String()
+				return outcome, err
+			}
+			outcome.Status = "partial"
+			outcome.Completed = false
+			outcome.FinishReason = "length"
+			outcome.Warnings = append(outcome.Warnings, "推演输出已达到系统最大续写次数与 Token 上限")
+			break
 		}
 	}
 
-	return nil
+	outcome.Output = accumulatedOutput.String()
+	c.setLastUsage(outcome.Usage)
+	return outcome, nil
+}
+
+type singleRoundResult struct {
+	finishReason string
+	usage        TokenUsage
+	sawDone      bool
+	chunks       int
 }
 
 // streamSingleRound 执行单轮流式请求并捕获 finish_reason 状态
@@ -270,7 +422,47 @@ func (c *Client) streamSingleRound(
 	detector *StreamLoopDetector,
 	onChunk StreamCallback,
 	opts ...StreamOptions,
-) (string, error) {
+) (singleRoundResult, error) {
+	// 关键防护: Client 边界统一 Token 预算校验 (在发起任何单轮网络请求前拦截)
+	tokenMgr := GetDefaultTokenSpecManager()
+	spec := tokenMgr.GetModelSpec(modelName)
+	if spec.ContextWindow > 0 {
+		sysTokens := 0
+		promptTokens := 0
+		for _, msg := range messages {
+			content := msg["content"]
+			if msg["role"] == "system" {
+				sysTokens += tokenMgr.EstimateTokens(content)
+			} else {
+				promptTokens += tokenMgr.EstimateTokens(content)
+			}
+		}
+
+		effOutput := maxTokens
+		if len(opts) > 0 && opts[0].MaxTokens > 0 {
+			effOutput = opts[0].MaxTokens
+		}
+		if effOutput <= 0 {
+			effOutput = CalculateEffectiveOutput(c.cfg)
+		}
+
+		reserve := 512
+		totalEstimated := sysTokens + promptTokens + effOutput + reserve
+		if totalEstimated > spec.ContextWindow {
+			return singleRoundResult{
+					finishReason: "budget_exceeded",
+				}, &ModelContextExceededError{
+					ModelName:       modelName,
+					ContextWindow:   spec.ContextWindow,
+					SystemTokens:    sysTokens,
+					PromptTokens:    promptTokens,
+					RequestedOutput: effOutput,
+					Reserve:         reserve,
+					TotalEstimated:  totalEstimated,
+				}
+		}
+	}
+
 	streamOpts := c.getBaseStreamOptions()
 	if len(opts) > 0 {
 		streamOpts.Temperature = opts[0].Temperature
@@ -294,82 +486,139 @@ func (c *Client) streamSingleRound(
 	if strings.Contains(strings.ToLower(modelName), "o1") || strings.Contains(strings.ToLower(modelName), "o3") {
 		payload["max_completion_tokens"] = maxTokens
 	}
+	if c.cfg.Provider == "ollama" {
+		payload["options"] = map[string]interface{}{
+			"num_predict": maxTokens,
+			"temperature": streamOpts.Temperature,
+		}
+	}
 
 	bodyData, err := json.Marshal(payload)
 	if err != nil {
-		return "", fmt.Errorf("marshal request failed: %w", err)
+		return singleRoundResult{}, fmt.Errorf("marshal request failed: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(bodyData))
-	if err != nil {
-		return "", fmt.Errorf("create request failed: %w", err)
-	}
+	var resp *http.Response
+	maxHttpRetries := 2
+	for attempt := 0; attempt <= maxHttpRetries; attempt++ {
+		select {
+		case <-ctx.Done():
+			return singleRoundResult{}, formatLLMNetworkError(ctx.Err(), c.getTimeoutSec(), 0)
+		default:
+		}
 
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "text/event-stream")
-	if c.cfg.APIKey != "" {
-		req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
-	}
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(bodyData))
+		if err != nil {
+			return singleRoundResult{}, fmt.Errorf("create request failed: %w", err)
+		}
 
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return "", formatLLMNetworkError(err, c.getTimeoutSec(), 0)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "text/event-stream")
+		if c.cfg.APIKey != "" {
+			req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
+		}
+
+		resp, err = c.httpClient.Do(req)
+		if err != nil {
+			if attempt < maxHttpRetries && !errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+				base := time.Duration(1<<attempt*150) * time.Millisecond
+				jitter := time.Duration(time.Now().UnixNano()%50) * time.Millisecond
+				backoff := base + jitter
+				if deadline, ok := ctx.Deadline(); ok {
+					remain := time.Until(deadline)
+					if backoff > remain-200*time.Millisecond {
+						backoff = remain - 200*time.Millisecond
+					}
+					if backoff <= 0 {
+						return singleRoundResult{}, formatLLMNetworkError(ctx.Err(), c.getTimeoutSec(), 0)
+					}
+				}
+				select {
+				case <-ctx.Done():
+					return singleRoundResult{}, formatLLMNetworkError(ctx.Err(), c.getTimeoutSec(), 0)
+				case <-time.After(backoff):
+					continue
+				}
+			}
+			return singleRoundResult{}, formatLLMNetworkError(err, c.getTimeoutSec(), 0)
+		}
+
+		if resp.StatusCode == http.StatusTooManyRequests || (resp.StatusCode >= 500 && resp.StatusCode <= 504) {
+			if attempt < maxHttpRetries {
+				var backoff time.Duration
+				ra := resp.Header.Get("Retry-After")
+				if ra != "" {
+					if s, pErr := strconv.Atoi(ra); pErr == nil && s > 0 {
+						backoff = time.Duration(s) * time.Second
+					} else if t, tErr := http.ParseTime(ra); tErr == nil {
+						diff := time.Until(t)
+						if diff > 0 {
+							backoff = diff
+						}
+					}
+				}
+				if backoff <= 0 {
+					base := time.Duration(1<<attempt*150) * time.Millisecond
+					jitter := time.Duration(time.Now().UnixNano()%50) * time.Millisecond
+					backoff = base + jitter
+				}
+				// 严格受剩余 context deadline 约束
+				if deadline, ok := ctx.Deadline(); ok {
+					remain := time.Until(deadline)
+					if backoff > remain-200*time.Millisecond {
+						backoff = remain - 200*time.Millisecond
+					}
+					if backoff <= 0 {
+						_ = resp.Body.Close()
+						return singleRoundResult{}, formatLLMNetworkError(ctx.Err(), c.getTimeoutSec(), 0)
+					}
+				}
+				_ = resp.Body.Close()
+				select {
+				case <-ctx.Done():
+					return singleRoundResult{}, formatLLMNetworkError(ctx.Err(), c.getTimeoutSec(), 0)
+				case <-time.After(backoff):
+					continue
+				}
+			}
+		}
+
+		if resp.StatusCode != http.StatusOK {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			_ = resp.Body.Close()
+			return singleRoundResult{}, formatHTTPStatusError(resp.StatusCode, body, modelName)
+		}
+		break
 	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return "", formatHTTPStatusError(resp.StatusCode, body, modelName)
-	}
 
 	// 读取 SSE 数据流
 	reader := bufio.NewReader(resp.Body)
 	receivedChunks := 0
 	var rawBuffer strings.Builder
 	finishReason := ""
+	sawDone := false
+	var roundUsage TokenUsage
 	inReasoning := false
 
-	// deliverChunk 包装 onChunk 并由 StreamLoopDetector 监控大模型自回归退化死循环
 	deliverChunk := func(chunk string) error {
 		if chunk == "" {
 			return nil
 		}
 		if isLoop, _ := detector.Feed(chunk); isLoop {
-			return io.EOF // 触发熔断保护，提前终止流读取 (由上层 StreamChat 统一调度自愈重试)
+			return io.EOF // 触发熔断保护，提前终止流读取 (由上层统一调度自愈重试)
 		}
 		receivedChunks++
 		if rawBuffer.Len() > 0 {
-			rawBuffer.Reset() // 一旦进入正常流式递交，立即清空兜底缓冲区，防止长文本堆内存膨胀
+			rawBuffer.Reset()
 		}
 		return onChunk(chunk)
 	}
 
-	for {
-		select {
-		case <-ctx.Done():
-			return "", formatLLMNetworkError(ctx.Err(), c.getTimeoutSec(), receivedChunks)
-		default:
-		}
-
-		line, err := reader.ReadString('\n')
-		if err != nil {
-			if err == io.EOF {
-				if len(line) > 0 && receivedChunks == 0 {
-					rawBuffer.WriteString(line)
-				}
-				break
-			}
-			return "", formatLLMNetworkError(err, c.getTimeoutSec(), receivedChunks)
-		}
-
-		// 仅在尚未接收到任何有效流式块时缓冲原始文本，用于后续非流式兜底；一旦流式启动则跳过内存累积
-		if receivedChunks == 0 {
-			rawBuffer.WriteString(line)
-		}
-
+	processLine := func(line string) (bool, error) {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, ":") {
-			continue // 忽略空行和 SSE 保持连接注释
+			return false, nil
 		}
 
 		var data string
@@ -378,179 +627,239 @@ func (c *Client) streamSingleRound(
 			data = strings.TrimSpace(strings.TrimPrefix(line, "data:"))
 			isDataLine = true
 		} else if strings.HasPrefix(line, "{") && strings.HasSuffix(line, "}") {
-			// 兼容 Ollama / 网关原生 NDJSON 格式 (每行一个独立 JSON，无 data: 前缀)
 			data = line
 			isDataLine = true
 		}
 
-		if isDataLine {
-			if data == "[DONE]" {
-				break
-			}
+		if !isDataLine {
+			return false, nil
+		}
 
-			var sseResp struct {
-				Choices []struct {
-					Delta struct {
-						Content          string `json:"content"`
-						ReasoningContent string `json:"reasoning_content"`
-						Reasoning        string `json:"reasoning"`
-						Text             string `json:"text"`
-					} `json:"delta"`
-					Message struct {
-						Content          string `json:"content"`
-						ReasoningContent string `json:"reasoning_content"`
-						Reasoning        string `json:"reasoning"`
-					} `json:"message"`
-					Text         string `json:"text"`
-					FinishReason string `json:"finish_reason"`
-				} `json:"choices"`
-				Response   string `json:"response"` // Ollama 原生 generate 字段
-				DoneReason string `json:"done_reason"`
-				Message    *struct {
+		if data == "[DONE]" {
+			sawDone = true
+			return true, nil
+		}
+
+		var sseResp struct {
+			Choices []struct {
+				Delta struct {
 					Content          string `json:"content"`
 					ReasoningContent string `json:"reasoning_content"`
 					Reasoning        string `json:"reasoning"`
-				} `json:"message"` // Ollama 原生 chat 字段
-				Usage *struct {
-					PromptTokens         int `json:"prompt_tokens"`
-					CompletionTokens     int `json:"completion_tokens"`
-					TotalTokens          int `json:"total_tokens"`
-					PromptCacheHitTokens int `json:"prompt_cache_hit_tokens"`
-				} `json:"usage"`
-				Error *struct {
-					Message string `json:"message"`
-				} `json:"error"`
+					Text             string `json:"text"`
+				} `json:"delta"`
+				Message struct {
+					Content          string `json:"content"`
+					ReasoningContent string `json:"reasoning_content"`
+					Reasoning        string `json:"reasoning"`
+				} `json:"message"`
+				Text         string `json:"text"`
+				FinishReason string `json:"finish_reason"`
+			} `json:"choices"`
+			Done            bool   `json:"done"`
+			Response        string `json:"response"`
+			DoneReason      string `json:"done_reason"`
+			PromptEvalCount int    `json:"prompt_eval_count"`
+			EvalCount       int    `json:"eval_count"`
+			Message         *struct {
+				Content          string `json:"content"`
+				ReasoningContent string `json:"reasoning_content"`
+				Reasoning        string `json:"reasoning"`
+			} `json:"message"`
+			Usage *struct {
+				PromptTokens         int `json:"prompt_tokens"`
+				CompletionTokens     int `json:"completion_tokens"`
+				TotalTokens          int `json:"total_tokens"`
+				PromptCacheHitTokens int `json:"prompt_cache_hit_tokens"`
+			} `json:"usage"`
+			Error *struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+
+		if err := json.Unmarshal([]byte(data), &sseResp); err == nil {
+			if sseResp.Done {
+				sawDone = true
+			}
+			if sseResp.Usage != nil {
+				roundUsage.PromptTokens = sseResp.Usage.PromptTokens
+				roundUsage.CompletionTokens = sseResp.Usage.CompletionTokens
+				roundUsage.TotalTokens = sseResp.Usage.TotalTokens
+				roundUsage.PromptCacheHitTokens = sseResp.Usage.PromptCacheHitTokens
+			}
+			if roundUsage.PromptTokens == 0 && sseResp.PromptEvalCount > 0 {
+				roundUsage.PromptTokens = sseResp.PromptEvalCount
+				roundUsage.CompletionTokens = sseResp.EvalCount
+				roundUsage.TotalTokens = sseResp.PromptEvalCount + sseResp.EvalCount
+			}
+			if sseResp.DoneReason != "" {
+				finishReason = sseResp.DoneReason
+			}
+			if sseResp.Error != nil && sseResp.Error.Message != "" {
+				errMsg := sseResp.Error.Message
+				if strings.Contains(errMsg, "Client.Timeout") ||
+					strings.Contains(errMsg, "deadline exceeded") ||
+					strings.Contains(errMsg, "Stream error") ||
+					strings.Contains(errMsg, "context canceled") {
+					return false, formatLLMNetworkError(fmt.Errorf("%s", errMsg), c.getTimeoutSec(), receivedChunks)
+				}
+				return false, fmt.Errorf("外部大模型接口返回错误: %s", errMsg)
+			}
+			if len(sseResp.Choices) > 0 {
+				c0 := sseResp.Choices[0]
+				if c0.FinishReason != "" {
+					finishReason = c0.FinishReason
+				}
+				reasoning := c0.Delta.ReasoningContent
+				if reasoning == "" {
+					reasoning = c0.Delta.Reasoning
+				}
+				if reasoning == "" {
+					reasoning = c0.Message.ReasoningContent
+				}
+				if reasoning == "" {
+					reasoning = c0.Message.Reasoning
+				}
+				if reasoning != "" {
+					if !inReasoning {
+						inReasoning = true
+						if err := deliverChunk("<think>\n"); err != nil {
+							return false, err
+						}
+					}
+					if err := deliverChunk(reasoning); err != nil {
+						return false, err
+					}
+				}
+
+				content := c0.Delta.Content
+				if content == "" {
+					content = c0.Delta.Text
+				}
+				if content == "" {
+					content = c0.Message.Content
+				}
+				if content == "" {
+					content = c0.Text
+				}
+				if content != "" {
+					if inReasoning {
+						inReasoning = false
+						if err := deliverChunk("\n</think>\n\n"); err != nil {
+							return false, err
+						}
+					}
+					if err := deliverChunk(content); err != nil {
+						return false, err
+					}
+				}
+			} else if sseResp.Response != "" {
+				if err := deliverChunk(sseResp.Response); err != nil {
+					return false, err
+				}
+			} else if sseResp.Message != nil {
+				reasoning := sseResp.Message.ReasoningContent
+				if reasoning == "" {
+					reasoning = sseResp.Message.Reasoning
+				}
+				if reasoning != "" {
+					if !inReasoning {
+						inReasoning = true
+						if err := deliverChunk("<think>\n"); err != nil {
+							return false, err
+						}
+					}
+					if err := deliverChunk(reasoning); err != nil {
+						return false, err
+					}
+				}
+				if sseResp.Message.Content != "" {
+					if inReasoning {
+						inReasoning = false
+						if err := deliverChunk("\n</think>\n\n"); err != nil {
+							return false, err
+						}
+					}
+					if err := deliverChunk(sseResp.Message.Content); err != nil {
+						return false, err
+					}
+				}
 			}
 
-			if err := json.Unmarshal([]byte(data), &sseResp); err == nil {
-				if sseResp.Usage != nil {
-					c.setLastUsage(TokenUsage{
-						PromptTokens:         sseResp.Usage.PromptTokens,
-						CompletionTokens:     sseResp.Usage.CompletionTokens,
-						TotalTokens:          sseResp.Usage.TotalTokens,
-						PromptCacheHitTokens: sseResp.Usage.PromptCacheHitTokens,
-					})
-				}
-				if sseResp.DoneReason != "" {
-					finishReason = sseResp.DoneReason
-				}
-				if sseResp.Error != nil && sseResp.Error.Message != "" {
-					errMsg := sseResp.Error.Message
-					if strings.Contains(errMsg, "Client.Timeout") ||
-						strings.Contains(errMsg, "deadline exceeded") ||
-						strings.Contains(errMsg, "Stream error") ||
-						strings.Contains(errMsg, "context canceled") {
-						return "", formatLLMNetworkError(fmt.Errorf("%s", errMsg), c.getTimeoutSec(), receivedChunks)
-					}
-					return "", fmt.Errorf("外部大模型接口返回错误: %s", errMsg)
-				}
-				if len(sseResp.Choices) > 0 {
-					c0 := sseResp.Choices[0]
-					if c0.FinishReason != "" {
-						finishReason = c0.FinishReason
-					}
-					// 1. 深度思考推理字段 (Reasoning Content)
-					reasoning := c0.Delta.ReasoningContent
-					if reasoning == "" {
-						reasoning = c0.Delta.Reasoning
-					}
-					if reasoning == "" {
-						reasoning = c0.Message.ReasoningContent
-					}
-					if reasoning == "" {
-						reasoning = c0.Message.Reasoning
-					}
-					if reasoning != "" {
-						if !inReasoning {
-							inReasoning = true
-							if err := deliverChunk("<think>\n"); err != nil && err != io.EOF {
-								return "", err
-							}
-						}
-						if err := deliverChunk(reasoning); err != nil {
-							if err == io.EOF {
-								return "loop", nil // 熔断保护正常退出
-							}
-							return "", err
-						}
-					}
-
-					// 2. 正式文本字段 (Content / Text)
-					content := c0.Delta.Content
-					if content == "" {
-						content = c0.Delta.Text
-					}
-					if content == "" {
-						content = c0.Message.Content
-					}
-					if content == "" {
-						content = c0.Text
-					}
-					if content != "" {
-						if inReasoning {
-							inReasoning = false
-							if err := deliverChunk("\n</think>\n\n"); err != nil && err != io.EOF {
-								return "", err
-							}
-						}
-						if err := deliverChunk(content); err != nil {
-							if err == io.EOF {
-								return "loop", nil // 熔断保护正常退出
-							}
-							return "", err
-						}
-					}
-				} else if sseResp.Response != "" {
-					if err := deliverChunk(sseResp.Response); err != nil {
-						if err == io.EOF {
-							return "loop", nil
-						}
-						return "", err
-					}
-				} else if sseResp.Message != nil {
-					reasoning := sseResp.Message.ReasoningContent
-					if reasoning == "" {
-						reasoning = sseResp.Message.Reasoning
-					}
-					if reasoning != "" {
-						if !inReasoning {
-							inReasoning = true
-							if err := deliverChunk("<think>\n"); err != nil && err != io.EOF {
-								return "", err
-							}
-						}
-						if err := deliverChunk(reasoning); err != nil {
-							if err == io.EOF {
-								return "loop", nil
-							}
-							return "", err
-						}
-					}
-					if sseResp.Message.Content != "" {
-						if inReasoning {
-							inReasoning = false
-							if err := deliverChunk("\n</think>\n\n"); err != nil && err != io.EOF {
-								return "", err
-							}
-						}
-						if err := deliverChunk(sseResp.Message.Content); err != nil {
-							if err == io.EOF {
-								return "loop", nil
-							}
-							return "", err
-						}
-					}
-				}
+			if sseResp.Done {
+				return true, nil
 			}
+		}
+		return false, nil
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return singleRoundResult{
+				finishReason: "canceled",
+				usage:        roundUsage,
+				sawDone:      sawDone,
+				chunks:       receivedChunks,
+			}, formatLLMNetworkError(ctx.Err(), c.getTimeoutSec(), receivedChunks)
+		default:
+		}
+
+		line, readErr := reader.ReadString('\n')
+		if len(line) > 0 {
+			if receivedChunks == 0 {
+				rawBuffer.WriteString(line)
+			}
+			stop, pErr := processLine(line)
+			if pErr != nil {
+				if pErr == io.EOF {
+					return singleRoundResult{
+						finishReason: "loop",
+						usage:        roundUsage,
+						sawDone:      sawDone,
+						chunks:       receivedChunks,
+					}, nil
+				}
+				return singleRoundResult{
+					finishReason: "client_abort",
+					usage:        roundUsage,
+					sawDone:      sawDone,
+					chunks:       receivedChunks,
+				}, pErr
+			}
+			if stop {
+				break
+			}
+		}
+
+		if readErr != nil {
+			if readErr == io.EOF {
+				if !sawDone && finishReason == "" && receivedChunks > 0 {
+					finishReason = "eof_without_done"
+				}
+				break
+			}
+			return singleRoundResult{
+				finishReason: "error",
+				usage:        roundUsage,
+				sawDone:      sawDone,
+				chunks:       receivedChunks,
+			}, formatLLMNetworkError(readErr, c.getTimeoutSec(), receivedChunks)
 		}
 	}
 
 	if inReasoning {
 		inReasoning = false
-		_ = deliverChunk("\n</think>\n\n")
+		if err := deliverChunk("\n</think>\n\n"); err != nil {
+			return singleRoundResult{
+				finishReason: "client_abort",
+				usage:        roundUsage,
+				sawDone:      sawDone,
+				chunks:       receivedChunks,
+			}, err
+		}
 	}
 
-	// 若未按流式接收到任何 chunk，尝试将整段响应按非流式完整 JSON 解析兜底
 	if receivedChunks == 0 {
 		rawStr := strings.TrimSpace(rawBuffer.String())
 		if rawStr != "" {
@@ -578,12 +887,10 @@ func (c *Client) streamSingleRound(
 			}
 			if err := json.Unmarshal([]byte(rawStr), &nonStreamResp); err == nil {
 				if nonStreamResp.Usage != nil {
-					c.setLastUsage(TokenUsage{
-						PromptTokens:         nonStreamResp.Usage.PromptTokens,
-						CompletionTokens:     nonStreamResp.Usage.CompletionTokens,
-						TotalTokens:          nonStreamResp.Usage.TotalTokens,
-						PromptCacheHitTokens: nonStreamResp.Usage.PromptCacheHitTokens,
-					})
+					roundUsage.PromptTokens = nonStreamResp.Usage.PromptTokens
+					roundUsage.CompletionTokens = nonStreamResp.Usage.CompletionTokens
+					roundUsage.TotalTokens = nonStreamResp.Usage.TotalTokens
+					roundUsage.PromptCacheHitTokens = nonStreamResp.Usage.PromptCacheHitTokens
 				}
 				if nonStreamResp.DoneReason != "" {
 					finishReason = nonStreamResp.DoneReason
@@ -594,9 +901,19 @@ func (c *Client) streamSingleRound(
 						strings.Contains(errMsg, "deadline exceeded") ||
 						strings.Contains(errMsg, "Stream error") ||
 						strings.Contains(errMsg, "context canceled") {
-						return "", formatLLMNetworkError(fmt.Errorf("%s", errMsg), c.getTimeoutSec(), receivedChunks)
+						return singleRoundResult{
+							finishReason: "error",
+							usage:        roundUsage,
+							sawDone:      sawDone,
+							chunks:       receivedChunks,
+						}, formatLLMNetworkError(fmt.Errorf("%s", errMsg), c.getTimeoutSec(), receivedChunks)
 					}
-					return "", fmt.Errorf("外部大模型接口返回错误: %s", errMsg)
+					return singleRoundResult{
+						finishReason: "error",
+						usage:        roundUsage,
+						sawDone:      sawDone,
+						chunks:       receivedChunks,
+					}, fmt.Errorf("外部大模型接口返回错误: %s", errMsg)
 				}
 				if len(nonStreamResp.Choices) > 0 {
 					c0 := nonStreamResp.Choices[0]
@@ -619,13 +936,23 @@ func (c *Client) streamSingleRound(
 					if strings.TrimSpace(fullText) != "" {
 						receivedChunks++
 						if err := onChunk(fullText); err != nil {
-							return "", err
+							return singleRoundResult{
+								finishReason: "client_abort",
+								usage:        roundUsage,
+								sawDone:      sawDone,
+								chunks:       receivedChunks,
+							}, err
 						}
 					}
 				} else if nonStreamResp.Response != "" {
 					receivedChunks++
 					if err := onChunk(nonStreamResp.Response); err != nil {
-						return "", err
+						return singleRoundResult{
+							finishReason: "client_abort",
+							usage:        roundUsage,
+							sawDone:      sawDone,
+							chunks:       receivedChunks,
+						}, err
 					}
 				}
 			}
@@ -633,10 +960,20 @@ func (c *Client) streamSingleRound(
 	}
 
 	if receivedChunks == 0 {
-		return "", fmt.Errorf("外部大模型接口响应成功 (HTTP 200)，但返回内容全文为空 (未收到有效数据流或字段未匹配)。请检查大模型提示词敏感度、模型上下文限制或输出字段格式")
+		return singleRoundResult{
+			finishReason: "error",
+			usage:        roundUsage,
+			sawDone:      sawDone,
+			chunks:       0,
+		}, fmt.Errorf("外部大模型接口响应成功 (HTTP 200)，但返回内容全文为空 (未收到有效数据流或字段未匹配)。请检查大模型提示词敏感度、模型上下文限制或输出字段格式")
 	}
 
-	return finishReason, nil
+	return singleRoundResult{
+		finishReason: finishReason,
+		usage:        roundUsage,
+		sawDone:      sawDone,
+		chunks:       receivedChunks,
+	}, nil
 }
 
 func (c *Client) getTimeoutSec() int {
@@ -708,8 +1045,6 @@ func formatHTTPStatusError(statusCode int, body []byte, modelName string) error 
 		return fmt.Errorf("外部大模型返回异常状态码 (%d: %s)", statusCode, bodyStr)
 	}
 }
-
-
 
 // ParseStructuredActions 解析并审查大模型生成的结构化专家处置方案
 func ParseStructuredActions(rawMarkdown string) ([]model.SuggestedAction, float64) {

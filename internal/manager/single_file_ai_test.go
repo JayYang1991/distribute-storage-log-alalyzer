@@ -76,7 +76,7 @@ func TestAISingleFileStream_Integration(t *testing.T) {
 	// 创建测试管理员用户与归档包
 	adminToken := "test-single-file-ai-token"
 	srv.sessions.Store(adminToken, "admin")
-	_ = st.SaveUser(&model.User{Username: "admin", Role: model.RoleAdmin})
+	_ = st.SaveUser(&model.User{Username: "admin", Role: model.RoleAdmin, Status: "active"})
 
 	archiveID := "arc_single_file_test"
 	_ = st.SaveArchive(&model.LogArchive{
@@ -214,7 +214,7 @@ func TestAISingleFileStream_RemoteWorker(t *testing.T) {
 
 	adminToken := "test-remote-worker-ai-token"
 	srv.sessions.Store(adminToken, "admin")
-	_ = st.SaveUser(&model.User{Username: "admin", Role: model.RoleAdmin})
+	_ = st.SaveUser(&model.User{Username: "admin", Role: model.RoleAdmin, Status: "active"})
 
 	archiveID := "arc_remote_worker_test"
 	_ = st.SaveArchive(&model.LogArchive{
@@ -291,7 +291,7 @@ func TestAISingleFileStream_PathResolution(t *testing.T) {
 
 	adminToken := "test-path-res-token"
 	srv.sessions.Store(adminToken, "admin")
-	_ = st.SaveUser(&model.User{Username: "admin", Role: model.RoleAdmin})
+	_ = st.SaveUser(&model.User{Username: "admin", Role: model.RoleAdmin, Status: "active"})
 
 	archiveID := "arc_path_res_test"
 	_ = st.SaveArchive(&model.LogArchive{
@@ -360,7 +360,7 @@ func TestAISingleFileStream_ExternalLLMInteraction(t *testing.T) {
 
 	adminToken := "test-llm-token"
 	srv.sessions.Store(adminToken, "admin")
-	_ = st.SaveUser(&model.User{Username: "admin", Role: model.RoleAdmin})
+	_ = st.SaveUser(&model.User{Username: "admin", Role: model.RoleAdmin, Status: "active"})
 
 	// 配置外部大模型
 	_ = srv.aiSvc.UpdateUserConfig("admin", model.AIConfig{
@@ -466,7 +466,7 @@ func TestAISingleFileStream_OptionsAndChat(t *testing.T) {
 
 	adminToken := "test-admin-chat-token"
 	srv.sessions.Store(adminToken, "admin")
-	_ = st.SaveUser(&model.User{Username: "admin", Role: model.RoleAdmin})
+	_ = st.SaveUser(&model.User{Username: "admin", Role: model.RoleAdmin, Status: "active"})
 
 	// 准备日志
 	archiveID := "arc-tail-chat"
@@ -586,7 +586,7 @@ func TestAISingleFileStream_CacheAndCitation(t *testing.T) {
 	srv := NewServer(cfg, st, http.Dir(tmpDir))
 	adminToken := "test-cache-token"
 	srv.sessions.Store(adminToken, "admin")
-	_ = st.SaveUser(&model.User{Username: "admin", Role: model.RoleAdmin})
+	_ = st.SaveUser(&model.User{Username: "admin", Role: model.RoleAdmin, Status: "active"})
 
 	archiveID := "arc_cache_test"
 	_ = st.SaveArchive(&model.LogArchive{
@@ -631,7 +631,7 @@ func TestAISingleFileStream_CacheAndCitation(t *testing.T) {
 		t.Errorf("二次推演命中缓存后不应触发外部大模型，期望依然为 1 次，实际调用 %d 次", llmCalls)
 	}
 
-	// 3. 底层新增白名单消噪规则后，再次推演：依然秒开，但应标记 rule_outdated: true
+	// 3. 底层新增白名单消噪规则后，再次推演：根据 Phase 2 规范，规则变更自动使缓存失效，重新触发推演
 	_ = st.SaveAINoiseRules([]model.AINoiseRule{
 		{
 			ID:        "new-noise-rule",
@@ -646,11 +646,11 @@ func TestAISingleFileStream_CacheAndCitation(t *testing.T) {
 	srv.handleAISingleFileStream(w3, req3)
 
 	resp3 := w3.Body.String()
-	if !strings.Contains(resp3, `"from_cache":true`) {
-		t.Errorf("规则变更后仍应秒开命中缓存: %s", resp3)
+	if strings.Contains(resp3, `"from_cache":true`) {
+		t.Errorf("规则变更后应自动失效，不应命中旧缓存: %s", resp3)
 	}
-	if !strings.Contains(resp3, `"rule_outdated":true`) {
-		t.Errorf("规则变更后应当提示 rule_outdated: true: %s", resp3)
+	if llmCalls != 2 {
+		t.Errorf("规则变更后应当触发大模型重新推理，期望调用 2 次，实际调用 %d 次", llmCalls)
 	}
 
 	// 4. 携带 force_refresh=true 触发强制重新推演：跳过缓存，触发大模型重新推理
@@ -662,10 +662,7 @@ func TestAISingleFileStream_CacheAndCitation(t *testing.T) {
 	if strings.Contains(resp4, `"from_cache":true`) {
 		t.Errorf("force_refresh 不应命中缓存: %s", resp4)
 	}
-	if llmCalls != 2 {
-		t.Errorf("force_refresh 应当重新触发大模型推理，期望调用 2 次，实际调用 %d 次", llmCalls)
+	if llmCalls != 3 {
+		t.Errorf("force_refresh 应当重新触发大模型推理，期望调用 3 次，实际调用 %d 次", llmCalls)
 	}
 }
-
-
-

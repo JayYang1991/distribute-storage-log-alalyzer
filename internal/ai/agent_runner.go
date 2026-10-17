@@ -3,6 +3,7 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -45,11 +46,33 @@ func extractFinalReport(output string) string {
 // AgentReActConfig 控制 Agent ReAct 自主下钻执行参数
 type AgentReActConfig struct {
 	ArchivePath        string
+	ArchiveID          string
 	Index              *ArchiveNodeIndex
 	MaxHops            int
 	PrimaryRelPath     string
 	PreferredComponent string
 	TimeoutSec         int
+}
+
+func isIncompleteToolJSON(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	trimmed = strings.TrimPrefix(trimmed, "```json")
+	trimmed = strings.TrimPrefix(trimmed, "```")
+	trimmed = strings.TrimSuffix(trimmed, "```")
+	trimmed = strings.TrimSpace(trimmed)
+	if strings.HasPrefix(trimmed, "{") || strings.Contains(trimmed, "{") {
+		if !strings.HasSuffix(trimmed, "}") {
+			return true
+		}
+		var js json.RawMessage
+		if err := json.Unmarshal([]byte(trimmed), &js); err != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // AgentReActResult 记录 ReAct 探索执行产物
@@ -59,6 +82,9 @@ type AgentReActResult struct {
 	PeerEvidences  []model.PeerLogEvidence
 	TotalHops      int
 	HaltedByBudget bool
+	Status         string // completed, partial, failed
+	Usage          TokenUsage
+	Warnings       []string
 }
 
 // AgentReActRunner 驱动单文件与对端跨节点关联 ReAct 探索
@@ -133,8 +159,9 @@ func RenderReActToolsPrompt(archivePath string, index *ArchiveNodeIndex) string 
 	sb.WriteString("Final Answer: [输出最终完整的单文件 AI 深度推演报告]\n\n")
 
 	sb.WriteString("#### 【出处引用格式规范】\n")
+	sb.WriteString("- 优选格式 (绝对精准，免解析歧义): 直接使用工具返回的证据 ID，例如 `[证据: ev_xxxxxx]`\n")
 	sb.WriteString("- 本地主文件证据引用: `[出处: Lxxx]` (例如 `[出处: L102]`)\n")
-	sb.WriteString("- 跨文件/对端节点证据引用: 务必使用 `[出处: <对端标识或日志文件名>#L<行号>]` (例如 `[出处: osd.2.log#L58]` 或 `[出处: 192.168.1.10#L58]`)，确保多节点下钻证据确凿且可核验。\n\n")
+	sb.WriteString("- 跨文件/对端节点证据引用: 务必使用完整唯一路径 `[出处: <NodeID或唯一相对路径>#L<行号>]` (例如 `[出处: node-2/var/log/ceph/osd.2.log#L58]` 或 `[出处: 192.168.1.10#L58]`)，禁止使用可能产生重名冲突的纯日志文件名 (如 osd.2.log#L58)，优先推荐直接引用 `[证据: ID]`。\n\n")
 
 	// 零损耗拓扑优化: 若节点数 <= 30，直接注入拓扑概览，省去模型首次探路交互
 	if index != nil && len(index.NodeFiles) <= 30 {
@@ -168,15 +195,38 @@ func (r *AgentReActRunner) Execute(
 	// Token 预算软约束检查 (Prompt 字符数软上限，约 4500 tokens)
 	const maxPromptChars = 18000
 
-	for currentHops <= r.cfg.MaxHops {
+	for currentHops < r.cfg.MaxHops {
 		select {
 		case <-runnerCtx.Done():
-			return nil, fmt.Errorf("Agent ReAct 诊断超时 (限时 %ds): %w", r.cfg.TimeoutSec, runnerCtx.Err())
+			result.TotalHops = currentHops
+			result.Traces = r.traces
+			result.PeerEvidences = r.peerEvidences
+			if errors.Is(runnerCtx.Err(), context.Canceled) {
+				result.Status = "cancelled"
+			} else {
+				result.Status = "partial"
+			}
+			return result, fmt.Errorf("Agent ReAct 诊断超时 (限时 %ds): %w", r.cfg.TimeoutSec, runnerCtx.Err())
 		default:
 		}
 
 		if len(conversationPrompt) > maxPromptChars {
 			result.HaltedByBudget = true
+			result.Status = "partial"
+			result.Warnings = append(result.Warnings, "Agent 下钻提示词字符数超过软上限")
+			break
+		}
+
+		// 检查模型上下文预算是否足以支撑下一轮
+		tokenMgr := GetDefaultTokenSpecManager()
+		spec := tokenMgr.GetModelSpec(r.client.cfg.Model)
+		currentPromptTokens := tokenMgr.EstimateTokens(conversationPrompt) + tokenMgr.EstimateTokens(systemPrompt)
+		effectiveOutput := CalculateEffectiveOutput(r.client.cfg)
+		reserve := 512
+		if spec.ContextWindow > 0 && currentPromptTokens+effectiveOutput+reserve > spec.ContextWindow {
+			result.HaltedByBudget = true
+			result.Status = "partial"
+			result.Warnings = append(result.Warnings, "Agent 下钻触发模型上下文硬限制")
 			break
 		}
 
@@ -184,7 +234,7 @@ func (r *AgentReActRunner) Execute(
 		streamWrapper := func(chunk string) error {
 			chunkAccumulator.WriteString(chunk)
 			if cbs.OnChunk != nil {
-				_ = cbs.OnChunk(chunk)
+				return cbs.OnChunk(chunk)
 			}
 			return nil
 		}
@@ -194,21 +244,53 @@ func (r *AgentReActRunner) Execute(
 			SystemPrompt: systemPrompt,
 		}
 
-		err := r.client.StreamChat(runnerCtx, conversationPrompt, asm, streamWrapper)
+		roundOutcome, err := r.client.StreamChatWithOutcome(runnerCtx, conversationPrompt, asm, streamWrapper)
+		if roundOutcome != nil {
+			result.Usage.PromptTokens += roundOutcome.Usage.PromptTokens
+			result.Usage.CompletionTokens += roundOutcome.Usage.CompletionTokens
+			result.Usage.TotalTokens += roundOutcome.Usage.TotalTokens
+			result.Usage.PromptCacheHitTokens += roundOutcome.Usage.PromptCacheHitTokens
+			if roundOutcome.Status != "" && roundOutcome.Status != "completed" {
+				result.Status = roundOutcome.Status
+			}
+			result.Warnings = append(result.Warnings, roundOutcome.Warnings...)
+		}
 		if err != nil {
+			currentStreamedText := chunkAccumulator.String()
+			if strings.TrimSpace(currentStreamedText) != "" && result.FinalMarkdown == "" {
+				rep := extractFinalReport(currentStreamedText)
+				if rep == "" {
+					rep = currentStreamedText
+				}
+				result.FinalMarkdown = rep
+			}
+
+			result.TotalHops = currentHops
+			result.Traces = r.traces
+			result.PeerEvidences = r.peerEvidences
+			if errors.Is(err, context.Canceled) || errors.Is(runnerCtx.Err(), context.Canceled) {
+				result.Status = "cancelled"
+				return result, err
+			}
+			if runnerCtx.Err() != nil || (roundOutcome != nil && roundOutcome.FinishReason == "client_abort") {
+				result.Status = "partial"
+				return result, err
+			}
 			// 若已经完成至少 1 跳下钻并积累了证据链，避免直接抛错阻断用户，降级使用已有留痕生成保底综述
 			if len(r.traces) > 0 || len(r.peerEvidences) > 0 {
 				fallback := r.synthesizeFallbackReport()
 				result.FinalMarkdown = fallback + fmt.Sprintf("\n\n> ⚠️ **提示**: 大模型在后续交互时连接中断 (%v)，系统已基于前序已捕获的物理证据链自动保底生成排障综述。", err)
+				result.Status = "partial"
+				result.Warnings = append(result.Warnings, fmt.Sprintf("Agent 交互异常中断，回退降级保底综述: %v", err))
 				if cbs.OnChunk != nil {
-					_ = cbs.OnChunk(result.FinalMarkdown)
+					if cErr := cbs.OnChunk(result.FinalMarkdown); cErr != nil {
+						return result, cErr
+					}
 				}
-				result.TotalHops = currentHops
-				result.Traces = r.traces
-				result.PeerEvidences = r.peerEvidences
 				return result, nil
 			}
-			return nil, fmt.Errorf("Agent 推理交互失败: %w", err)
+			result.Status = "partial"
+			return result, fmt.Errorf("Agent 推理交互失败: %w", err)
 		}
 
 		output := chunkAccumulator.String()
@@ -233,8 +315,26 @@ func (r *AgentReActRunner) Execute(
 		if len(actionMatch) < 2 || isFinalAnswer(output) {
 			// 没有 Action 或已给出 Final Answer，探索阶段结束
 			finalReport := extractFinalReport(output)
-
-			result.FinalMarkdown = finalReport
+			if strings.TrimSpace(finalReport) == "" {
+				fallback := r.synthesizeFallbackReport()
+				result.FinalMarkdown = fallback
+				result.Status = "partial"
+				result.Warnings = append(result.Warnings, "大模型未输出分析内容，系统自动生成保底综述")
+				if cbs.OnChunk != nil {
+					if cErr := cbs.OnChunk("\n\n" + fallback); cErr != nil {
+						return result, cErr
+					}
+				}
+			} else {
+				result.FinalMarkdown = finalReport
+				if result.Status == "" {
+					if roundOutcome != nil && roundOutcome.Status != "" {
+						result.Status = roundOutcome.Status
+					} else {
+						result.Status = "completed"
+					}
+				}
+			}
 			result.TotalHops = currentHops
 			result.Traces = r.traces
 			result.PeerEvidences = r.peerEvidences
@@ -247,11 +347,49 @@ func (r *AgentReActRunner) Execute(
 			actionInputRaw = strings.TrimSpace(aim[1])
 		}
 
+		// 关键防护: 检查本轮是否完整。若本轮流未完整结束 (roundOutcome.Completed=false) 或工具入参 JSON 残缺，严禁执行工具调用！
+		if (roundOutcome != nil && !roundOutcome.Completed) || isIncompleteToolJSON(actionInputRaw) {
+			result.Status = "partial"
+			if roundOutcome != nil && !roundOutcome.Completed {
+				result.Warnings = append(result.Warnings, fmt.Sprintf("大模型交互数据流未完整结束 (reason=%s)，停止下钻避免误执行", roundOutcome.FinishReason))
+			} else {
+				result.Warnings = append(result.Warnings, "工具调用参数 JSON 不完整或被截断，停止下钻")
+			}
+			report := extractFinalReport(output)
+			if report == "" {
+				report = output
+			}
+			result.FinalMarkdown = report
+			result.TotalHops = currentHops
+			result.Traces = r.traces
+			result.PeerEvidences = r.peerEvidences
+			return result, nil
+		}
+
 		actLower := strings.ToLower(action)
 		if actLower == "none" || actLower == "null" || actLower == "no" || actLower == "finish" || actLower == "done" || actLower == "n/a" {
 			// 模型显式表明无需进一步调用工具，直接提取结论报告
 			finalReport := extractFinalReport(output)
-			result.FinalMarkdown = finalReport
+			if strings.TrimSpace(finalReport) == "" {
+				fallback := r.synthesizeFallbackReport()
+				result.FinalMarkdown = fallback
+				result.Status = "partial"
+				result.Warnings = append(result.Warnings, "大模型未输出分析内容，系统自动生成保底综述")
+				if cbs.OnChunk != nil {
+					if cErr := cbs.OnChunk("\n\n" + fallback); cErr != nil {
+						return result, cErr
+					}
+				}
+			} else {
+				result.FinalMarkdown = finalReport
+				if result.Status == "" {
+					if roundOutcome != nil && roundOutcome.Status != "" {
+						result.Status = roundOutcome.Status
+					} else {
+						result.Status = "completed"
+					}
+				}
+			}
 			result.TotalHops = currentHops
 			result.Traces = r.traces
 			result.PeerEvidences = r.peerEvidences
@@ -260,10 +398,36 @@ func (r *AgentReActRunner) Execute(
 
 		// 推送 Agent 思考与行动事件到回调
 		if cbs.OnAgentThought != nil && thought != "" {
-			_ = cbs.OnAgentThought(thought, currentHops+1)
+			if err := cbs.OnAgentThought(thought, currentHops+1); err != nil {
+				result.TotalHops = currentHops
+				result.Traces = r.traces
+				result.PeerEvidences = r.peerEvidences
+				result.Status = "partial"
+				if result.FinalMarkdown == "" {
+					rep := extractFinalReport(output)
+					if rep == "" {
+						rep = output
+					}
+					result.FinalMarkdown = rep
+				}
+				return result, err
+			}
 		}
 		if cbs.OnAgentAction != nil {
-			_ = cbs.OnAgentAction(action, actionInputRaw, currentHops+1)
+			if err := cbs.OnAgentAction(action, actionInputRaw, currentHops+1); err != nil {
+				result.TotalHops = currentHops
+				result.Traces = r.traces
+				result.PeerEvidences = r.peerEvidences
+				result.Status = "partial"
+				if result.FinalMarkdown == "" {
+					rep := extractFinalReport(output)
+					if rep == "" {
+						rep = output
+					}
+					result.FinalMarkdown = rep
+				}
+				return result, err
+			}
 		}
 
 		// 执行工具调用
@@ -314,6 +478,7 @@ func (r *AgentReActRunner) Execute(
 					params.WindowSec,
 					params.Keyword,
 					r.cfg.PreferredComponent,
+					r.cfg.ArchiveID,
 				)
 
 				if qErr != nil {
@@ -483,11 +648,37 @@ func (r *AgentReActRunner) Execute(
 
 		// 推送 Observation 回调
 		if cbs.OnAgentObservation != nil {
-			_ = cbs.OnAgentObservation(observation, currentHops)
+			if err := cbs.OnAgentObservation(observation, currentHops); err != nil {
+				result.TotalHops = currentHops
+				result.Traces = r.traces
+				result.PeerEvidences = r.peerEvidences
+				result.Status = "partial"
+				if result.FinalMarkdown == "" {
+					rep := extractFinalReport(output)
+					if rep == "" {
+						rep = output
+					}
+					result.FinalMarkdown = rep
+				}
+				return result, err
+			}
 		}
 
 		if cbs.OnChunk != nil {
-			_ = cbs.OnChunk(fmt.Sprintf("\n\n> 🔍 [下钻执行: %s, 捕获证据: %d 行]\n\n", action, linesMatched))
+			if err := cbs.OnChunk(fmt.Sprintf("\n\n> 🔍 [下钻执行: %s, 捕获证据: %d 行]\n\n", action, linesMatched)); err != nil {
+				result.TotalHops = currentHops
+				result.Traces = r.traces
+				result.PeerEvidences = r.peerEvidences
+				result.Status = "partial"
+				if result.FinalMarkdown == "" {
+					rep := extractFinalReport(output)
+					if rep == "" {
+						rep = output
+					}
+					result.FinalMarkdown = rep
+				}
+				return result, err
+			}
 		}
 
 		// 构建下一轮对话上下文
@@ -509,43 +700,76 @@ func (r *AgentReActRunner) Execute(
 	}
 
 	if result.FinalMarkdown == "" {
-		// 终局收敛推理：分配独立超时配额 (至少 90 秒，避免前序多跳探查耗尽时间预算)
-		synthTimeout := 90 * time.Second
-		if r.cfg.TimeoutSec > 90 {
-			synthTimeout = time.Duration(r.cfg.TimeoutSec) * time.Second
-		}
-		synthCtx, synthCancel := context.WithTimeout(ctx, synthTimeout)
-		defer synthCancel()
-
+		// 终局收敛推理：严格使用剩余生命周期 runnerCtx，绝不重新发放超出全局硬限制的新超时配额
 		finalPrompt := conversationPrompt + "\n\n【系统终局指令】跨节点工具调用阶段已完成。请基于上述单文件异常及所有跨节点下钻证据链，直接输出最终的系统故障深度诊断推演报告 (包含根本原因推演与排障处置建议)。请直接输出报告正文，不要再调用任何工具。"
 		var finalAcc strings.Builder
 		finalStreamWrapper := func(chunk string) error {
 			finalAcc.WriteString(chunk)
 			if cbs.OnChunk != nil {
-				_ = cbs.OnChunk(chunk)
+				return cbs.OnChunk(chunk)
 			}
 			return nil
 		}
 		if cbs.OnChunk != nil {
-			_ = cbs.OnChunk("\n\n---\n\n### 🎯 深度诊断推演最终结论报告\n\n")
+			if err := cbs.OnChunk("\n\n---\n\n### 🎯 深度诊断推演最终结论报告\n\n"); err != nil {
+				result.TotalHops = currentHops
+				result.Traces = r.traces
+				result.PeerEvidences = r.peerEvidences
+				result.Status = "partial"
+				return result, err
+			}
 		}
 		asm := AssemblyResult{
 			Prompt:       finalPrompt,
 			SystemPrompt: systemPrompt,
 		}
-		synthErr := r.client.StreamChat(synthCtx, finalPrompt, asm, finalStreamWrapper)
+		synthOutcome, synthErr := r.client.StreamChatWithOutcome(runnerCtx, finalPrompt, asm, finalStreamWrapper)
+		if synthOutcome != nil {
+			result.Usage.PromptTokens += synthOutcome.Usage.PromptTokens
+			result.Usage.CompletionTokens += synthOutcome.Usage.CompletionTokens
+			result.Usage.TotalTokens += synthOutcome.Usage.TotalTokens
+			result.Usage.PromptCacheHitTokens += synthOutcome.Usage.PromptCacheHitTokens
+			if synthOutcome.Status != "" && synthOutcome.Status != "completed" {
+				result.Status = synthOutcome.Status
+			}
+			result.Warnings = append(result.Warnings, synthOutcome.Warnings...)
+		}
 		synthOutput := finalAcc.String()
 		trimmedSynth := strings.TrimSpace(synthOutput)
 
 		if trimmedSynth != "" {
-			// 大模型已产出实质性推演内容，完整保留该内容！
-			result.FinalMarkdown = extractFinalReport(trimmedSynth)
+			extracted := extractFinalReport(trimmedSynth)
+			if extracted == "" {
+				extracted = trimmedSynth
+			}
+			result.FinalMarkdown = extracted
+		}
+
+		if synthErr != nil {
+			result.TotalHops = currentHops
+			result.Traces = r.traces
+			result.PeerEvidences = r.peerEvidences
+			if errors.Is(synthErr, context.Canceled) || errors.Is(runnerCtx.Err(), context.Canceled) {
+				result.Status = "cancelled"
+				return result, synthErr
+			}
+			if runnerCtx.Err() != nil || (synthOutcome != nil && synthOutcome.FinishReason == "client_abort") {
+				result.Status = "partial"
+				return result, synthErr
+			}
+			result.Status = "partial"
+			result.Warnings = append(result.Warnings, fmt.Sprintf("终局综合推演中断: %v", synthErr))
+		}
+
+		if trimmedSynth != "" {
 			if synthErr != nil {
 				// 若后续输出中断，另起段落追加提示与证据，绝不覆盖丢弃前序内容，且绝不紧贴句末粘连！
 				interruptedNotice := fmt.Sprintf("\n\n---\n\n> ⚠️ **提示**: 大模型在生成后续排障建议时连接中断 (%v)，系统已为您完整保留上述已推演的根因分析结论。", synthErr)
 				result.FinalMarkdown += interruptedNotice
 				if cbs.OnChunk != nil {
-					_ = cbs.OnChunk(interruptedNotice)
+					if cErr := cbs.OnChunk(interruptedNotice); cErr != nil {
+						return result, cErr
+					}
 				}
 				if len(r.peerEvidences) > 0 {
 					evSection := "\n\n#### 跨节点关键物理证据链\n"
@@ -558,16 +782,23 @@ func (r *AgentReActRunner) Execute(
 					}
 					result.FinalMarkdown += evSection
 					if cbs.OnChunk != nil {
-						_ = cbs.OnChunk(evSection)
+						if cErr := cbs.OnChunk(evSection); cErr != nil {
+							return result, cErr
+						}
 					}
 				}
 			}
 		} else {
 			// 仅当大模型完全未输出任何字符时，才使用自动化证据链保底综述
+			// 明确标记状态为 partial
 			fallback := r.synthesizeFallbackReport()
 			result.FinalMarkdown = fallback
+			result.Status = "partial"
+			result.Warnings = append(result.Warnings, "大模型未输出分析内容，系统自动生成保底综述")
 			if cbs.OnChunk != nil {
-				_ = cbs.OnChunk("\n\n" + fallback)
+				if cErr := cbs.OnChunk("\n\n" + fallback); cErr != nil {
+					return result, cErr
+				}
 			}
 		}
 	}
@@ -575,6 +806,13 @@ func (r *AgentReActRunner) Execute(
 	result.TotalHops = currentHops
 	result.Traces = r.traces
 	result.PeerEvidences = r.peerEvidences
+	if result.Status == "" {
+		if result.HaltedByBudget {
+			result.Status = "partial"
+		} else {
+			result.Status = "completed"
+		}
+	}
 	return result, nil
 }
 

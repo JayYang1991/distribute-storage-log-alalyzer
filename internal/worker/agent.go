@@ -718,6 +718,20 @@ func (a *Agent) handleStorageDownloadFile(w http.ResponseWriter, r *http.Request
 	}
 
 	fileName := filepath.Base(fullPath)
+	modNano := info.ModTime().UnixNano()
+	version := fmt.Sprintf("%d-%d", info.Size(), modNano)
+
+	w.Header().Set("X-File-Size", strconv.FormatInt(info.Size(), 10))
+	w.Header().Set("X-File-ModTime-Nano", strconv.FormatInt(modNano, 10))
+	w.Header().Set("X-File-Version", version)
+
+	if r.Method == http.MethodHead {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, fileName))
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))

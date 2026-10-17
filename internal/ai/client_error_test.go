@@ -323,3 +323,127 @@ func TestStreamChat_SSEStreamErrorTranslation(t *testing.T) {
 		t.Errorf("expected friendly gateway timeout explanation, got: %s", errStr)
 	}
 }
+
+// TestStreamChat_RetryAfterAndBoundedDeadline 验证 429 带 Retry-After 且受 context deadline 保护的重试
+func TestStreamChat_RetryAfterAndBoundedDeadline(t *testing.T) {
+	attempts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		if attempts == 1 {
+			w.Header().Set("Retry-After", "1") // 1 秒重试
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte("Rate limit exceeded"))
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"success after retry\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer server.Close()
+
+	client := NewClient(model.AIConfig{
+		Provider: "openai",
+		BaseURL:  server.URL,
+		Model:    "deepseek-r1:70b",
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	var collected strings.Builder
+	outcome, err := client.StreamChatWithOutcome(ctx, "test", AssemblyResult{}, func(chunk string) error {
+		collected.WriteString(chunk)
+		return nil
+	})
+
+	if err != nil {
+		t.Fatalf("unexpected error after 429 retry: %v", err)
+	}
+	if outcome.Status != "completed" {
+		t.Errorf("expected outcome completed, got: %s", outcome.Status)
+	}
+	if attempts != 2 {
+		t.Errorf("expected 2 attempts (1 retry), got %d", attempts)
+	}
+	if !strings.Contains(collected.String(), "success after retry") {
+		t.Errorf("expected content received after retry, got: %s", collected.String())
+	}
+}
+
+// TestStreamChat_NoRetryAfterOutputEmitted 验证一旦输出已开始 (200 OK 并读取 chunk 后)，严禁发起 HTTP 重试
+func TestStreamChat_NoRetryAfterOutputEmitted(t *testing.T) {
+	attempts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		flusher, ok := w.(http.Flusher)
+		if !ok {
+			t.Fatal("expected flusher")
+		}
+		_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"first partial token\"}}]}\n\n")
+		flusher.Flush()
+		// 紧接着非正常中断连接 (模拟网络掉线)
+		hj, ok := w.(http.Hijacker)
+		if ok {
+			conn, _, _ := hj.Hijack()
+			conn.Close()
+		}
+	}))
+	defer server.Close()
+
+	client := NewClient(model.AIConfig{
+		Provider: "openai",
+		BaseURL:  server.URL,
+		Model:    "deepseek-r1:70b",
+	})
+
+	outcome, err := client.StreamChatWithOutcome(context.Background(), "test", AssemblyResult{}, func(chunk string) error {
+		return nil
+	})
+
+	// 验证绝对没有在 output 吐出后再发起 attempt 2
+	if attempts != 1 {
+		t.Errorf("expected exactly 1 attempt (never retry after output emitted), got: %d", attempts)
+	}
+	if outcome == nil || outcome.Completed {
+		t.Errorf("expected partial outcome on connection break after output")
+	}
+	if outcome.Status != "partial" {
+		t.Errorf("expected status=partial, got %s", outcome.Status)
+	}
+	if err == nil {
+		t.Errorf("expected error on connection drop")
+	}
+}
+
+// TestStreamChat_RefusalAndContentFilter 验证 refusal 与 content_filter 被诚实分类为 partial 而非 completed
+func TestStreamChat_RefusalAndContentFilter(t *testing.T) {
+	// 1. Refusal
+	serverRefusal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"I cannot fulfill this request\"},\"finish_reason\":\"refusal\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer serverRefusal.Close()
+
+	clientRefusal := NewClient(model.AIConfig{Provider: "openai", BaseURL: serverRefusal.URL, Model: "gpt-4o"})
+	outR, _ := clientRefusal.StreamChatWithOutcome(context.Background(), "test", AssemblyResult{}, func(chunk string) error { return nil })
+	if outR.Completed || outR.Status != "partial" || outR.FinishReason != "refusal" {
+		t.Errorf("expected partial/refusal outcome, got: status=%s, reason=%s, completed=%v", outR.Status, outR.FinishReason, outR.Completed)
+	}
+
+	// 2. Content Filter
+	serverFilter := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Filtered output\"},\"finish_reason\":\"content_filter\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer serverFilter.Close()
+
+	clientFilter := NewClient(model.AIConfig{Provider: "openai", BaseURL: serverFilter.URL, Model: "gpt-4o"})
+	outF, _ := clientFilter.StreamChatWithOutcome(context.Background(), "test", AssemblyResult{}, func(chunk string) error { return nil })
+	if outF.Completed || outF.Status != "partial" || outF.FinishReason != "content_filter" {
+		t.Errorf("expected partial/content_filter outcome, got: status=%s, reason=%s, completed=%v", outF.Status, outF.FinishReason, outF.Completed)
+	}
+}

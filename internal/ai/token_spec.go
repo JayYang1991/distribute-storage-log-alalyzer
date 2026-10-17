@@ -2,6 +2,7 @@ package ai
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -9,6 +10,8 @@ import (
 	"sync"
 	"time"
 	"unicode"
+
+	"dist-log-analyzer/internal/model"
 )
 
 // ModelSpec 记录大模型上下文窗口与输出配额规格
@@ -19,34 +22,73 @@ type ModelSpec struct {
 	Learned         bool   `json:"learned,omitempty"` // 是否为运行时自学习捕获的规格
 }
 
+// ErrModelContextExceeded 上下文预算超限公共错误哨兵
+var ErrModelContextExceeded = errors.New("model context window exceeded by input prompt and output budget")
+
+// ModelContextExceededError 显式结构化描述模型上下文预算超限错误 (Pre-LLM Guard)
+type ModelContextExceededError struct {
+	ContextWindow   int    `json:"context_window"`
+	SystemTokens    int    `json:"system_tokens"`
+	PromptTokens    int    `json:"prompt_tokens"`
+	RequestedOutput int    `json:"requested_output"`
+	Reserve         int    `json:"reserve"`
+	TotalEstimated  int    `json:"total_estimated"`
+	ModelName       string `json:"model_name"`
+}
+
+func (e *ModelContextExceededError) Error() string {
+	return fmt.Sprintf("大模型上下文预算超限: 配置模型 [%s] 上下文上限为 %d tokens，但装配总消耗达到 %d tokens (系统提示词: %d, 动态提示词: %d, 请求输出配额: %d, 安全边际: %d)。核心事实无法在当前模型上下文内容纳，已在发起网络请求前终止",
+		e.ModelName, e.ContextWindow, e.TotalEstimated, e.SystemTokens, e.PromptTokens, e.RequestedOutput, e.Reserve)
+}
+
+func (e *ModelContextExceededError) Unwrap() error {
+	return ErrModelContextExceeded
+}
+
+// CalculateEffectiveOutput 计算大模型请求的有效输出配额 (严格对齐 Pre-LLM Guard 与实际网络请求)
+func CalculateEffectiveOutput(cfg model.AIConfig) int {
+	spec := GetDefaultTokenSpecManager().GetModelSpec(cfg.Model)
+	effectiveOutput := cfg.MaxTokens
+	if effectiveOutput <= 0 {
+		effectiveOutput = spec.MaxOutputTokens
+		if effectiveOutput <= 0 {
+			effectiveOutput = 8192
+		}
+	}
+	if spec.ContextWindow > 0 && effectiveOutput > spec.ContextWindow/2 {
+		effectiveOutput = spec.ContextWindow / 2
+	}
+	return effectiveOutput
+}
+
 // DefaultModelSpecs 内置常见大模型系列的开箱即用规格知识库
 var DefaultModelSpecs = map[string]ModelSpec{
 	// DeepSeek 系列
-	"deepseek-r1":       {ModelName: "deepseek-r1", ContextWindow: 65536, MaxOutputTokens: 8192},
-	"deepseek-v3":       {ModelName: "deepseek-v3", ContextWindow: 65536, MaxOutputTokens: 8192},
-	"deepseek-coder":    {ModelName: "deepseek-coder", ContextWindow: 65536, MaxOutputTokens: 8192},
+	"deepseek-r1":    {ModelName: "deepseek-r1", ContextWindow: 65536, MaxOutputTokens: 8192},
+	"deepseek-v3":    {ModelName: "deepseek-v3", ContextWindow: 65536, MaxOutputTokens: 8192},
+	"deepseek-coder": {ModelName: "deepseek-coder", ContextWindow: 65536, MaxOutputTokens: 8192},
 	// Qwen 2.5 系列
-	"qwen2.5":           {ModelName: "qwen2.5", ContextWindow: 32768, MaxOutputTokens: 8192},
-	"qwen2.5-coder":     {ModelName: "qwen2.5-coder", ContextWindow: 131072, MaxOutputTokens: 8192},
-	"qwen2":             {ModelName: "qwen2", ContextWindow: 32768, MaxOutputTokens: 8192},
+	"qwen2.5":       {ModelName: "qwen2.5", ContextWindow: 32768, MaxOutputTokens: 8192},
+	"qwen2.5-coder": {ModelName: "qwen2.5-coder", ContextWindow: 131072, MaxOutputTokens: 8192},
+	"qwen2":         {ModelName: "qwen2", ContextWindow: 32768, MaxOutputTokens: 8192},
 	// LLaMA 系列
-	"llama-3.3":         {ModelName: "llama-3.3", ContextWindow: 131072, MaxOutputTokens: 8192},
-	"llama-3.2":         {ModelName: "llama-3.2", ContextWindow: 131072, MaxOutputTokens: 8192},
-	"llama-3.1":         {ModelName: "llama-3.1", ContextWindow: 131072, MaxOutputTokens: 8192},
-	"llama-3":           {ModelName: "llama-3", ContextWindow: 8192, MaxOutputTokens: 4096},
-	"llama-2":           {ModelName: "llama-2", ContextWindow: 4096, MaxOutputTokens: 2048},
+	"llama-3.3": {ModelName: "llama-3.3", ContextWindow: 131072, MaxOutputTokens: 8192},
+	"llama-3.2": {ModelName: "llama-3.2", ContextWindow: 131072, MaxOutputTokens: 8192},
+	"llama-3.1": {ModelName: "llama-3.1", ContextWindow: 131072, MaxOutputTokens: 8192},
+	"llama-3":   {ModelName: "llama-3", ContextWindow: 8192, MaxOutputTokens: 4096},
+	"llama-2":   {ModelName: "llama-2", ContextWindow: 4096, MaxOutputTokens: 2048},
 	// OpenAI 系列
-	"gpt-4o":            {ModelName: "gpt-4o", ContextWindow: 128000, MaxOutputTokens: 16384},
-	"gpt-4o-mini":       {ModelName: "gpt-4o-mini", ContextWindow: 128000, MaxOutputTokens: 16384},
-	"gpt-4-turbo":       {ModelName: "gpt-4-turbo", ContextWindow: 128000, MaxOutputTokens: 4096},
-	"gpt-3.5-turbo":     {ModelName: "gpt-3.5-turbo", ContextWindow: 16385, MaxOutputTokens: 4096},
-	"o1":                {ModelName: "o1", ContextWindow: 128000, MaxOutputTokens: 32768},
-	"o3-mini":           {ModelName: "o3-mini", ContextWindow: 128000, MaxOutputTokens: 32768},
+	"gpt-4o":        {ModelName: "gpt-4o", ContextWindow: 128000, MaxOutputTokens: 16384},
+	"gpt-4o-mini":   {ModelName: "gpt-4o-mini", ContextWindow: 128000, MaxOutputTokens: 16384},
+	"gpt-4-turbo":   {ModelName: "gpt-4-turbo", ContextWindow: 128000, MaxOutputTokens: 4096},
+	"gpt-3.5-turbo": {ModelName: "gpt-3.5-turbo", ContextWindow: 16385, MaxOutputTokens: 4096},
+	"o1":            {ModelName: "o1", ContextWindow: 128000, MaxOutputTokens: 32768},
+	"o3-mini":       {ModelName: "o3-mini", ContextWindow: 128000, MaxOutputTokens: 32768},
 	// Claude 系列
 	"claude-3-5-sonnet": {ModelName: "claude-3-5-sonnet", ContextWindow: 200000, MaxOutputTokens: 8192},
 	"claude-3-haiku":    {ModelName: "claude-3-haiku", ContextWindow: 200000, MaxOutputTokens: 4096},
 	// 兜底规格 (安全保守默认)
-	"default_fallback":  {ModelName: "default_fallback", ContextWindow: 8192, MaxOutputTokens: 4096},
+	"default_fallback": {ModelName: "default_fallback", ContextWindow: 8192, MaxOutputTokens: 4096},
 }
 
 var (
@@ -249,7 +291,7 @@ func ProbeOllamaContextLength(baseURL, modelName string, timeout time.Duration) 
 	}
 
 	var showResp struct {
-		Parameters string `json:"parameters"`
+		Parameters string                 `json:"parameters"`
 		ModelInfo  map[string]interface{} `json:"model_info"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&showResp); err != nil {

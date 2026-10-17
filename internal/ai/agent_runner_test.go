@@ -3,6 +3,7 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -454,3 +455,65 @@ func TestAgentReActRunner_NewInvestigationTools(t *testing.T) {
 	}
 }
 
+func TestAgentReActRunner_CallbackErrorAndDeadlines(t *testing.T) {
+	tempDir := t.TempDir()
+	index, _ := BuildArchiveNodeIndex(tempDir)
+
+	var calls int32
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		reply := "Thought: need drill down\nAction: ListArchiveNodes\nAction Input: {}\n"
+		payload := map[string]interface{}{
+			"choices": []map[string]interface{}{
+				{"delta": map[string]string{"content": reply}},
+			},
+		}
+		data, _ := json.Marshal(payload)
+		_, _ = w.Write([]byte("data: " + string(data) + "\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer ts.Close()
+
+	client := NewClient(model.AIConfig{
+		Provider:   "ollama",
+		BaseURL:    ts.URL,
+		Model:      "test-model",
+		TimeoutSec: 10,
+	})
+
+	// 1. 回调写入错误应立即向上传播终止，杜绝在断连连接上继续交互
+	expectedErr := errors.New("stream write broken pipe")
+	cbsBroken := SingleFileAICallbacks{
+		OnChunk: func(chunk string) error {
+			return expectedErr
+		},
+	}
+	runner1 := NewAgentReActRunner(AgentReActConfig{
+		ArchivePath: tempDir,
+		Index:       index,
+		MaxHops:     3,
+		TimeoutSec:  10,
+	}, client)
+
+	_, err1 := runner1.Execute(context.Background(), "prompt", "system", cbsBroken)
+	if err1 == nil || !errors.Is(err1, expectedErr) {
+		t.Errorf("expected callback error propagated, got %v", err1)
+	}
+
+	// 2. Deadline 超时
+	ctxCancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	runner2 := NewAgentReActRunner(AgentReActConfig{
+		ArchivePath: tempDir,
+		Index:       index,
+		MaxHops:     3,
+		TimeoutSec:  10,
+	}, client)
+
+	_, err2 := runner2.Execute(ctxCancelled, "prompt", "system", SingleFileAICallbacks{})
+	if err2 == nil {
+		t.Errorf("expected cancellation/deadline error on pre-cancelled context")
+	}
+}

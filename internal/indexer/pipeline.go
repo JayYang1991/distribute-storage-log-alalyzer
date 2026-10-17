@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"regexp"
 	"runtime"
@@ -230,6 +231,51 @@ type workerOutput struct {
 	err          error
 }
 
+// countLinesInFile 统计文件中指定字节区间内的物理行数 (支持 context 取消并准确传播 I/O 错误)
+func countLinesInFile(ctx context.Context, f *os.File, startOffset, endOffset int64) (int64, error) {
+	if startOffset >= endOffset || f == nil {
+		return 0, nil
+	}
+	if ctx != nil {
+		select {
+		case <-ctx.Done():
+			return 0, ctx.Err()
+		default:
+		}
+	}
+	if _, err := f.Seek(startOffset, io.SeekStart); err != nil {
+		return 0, err
+	}
+	limited := io.LimitReader(f, endOffset-startOffset)
+	buf := make([]byte, 256*1024)
+	var lines int64
+	var lastByte byte = '\n'
+	for {
+		if ctx != nil {
+			select {
+			case <-ctx.Done():
+				return lines, ctx.Err()
+			default:
+			}
+		}
+		n, err := limited.Read(buf)
+		if n > 0 {
+			lines += int64(bytes.Count(buf[:n], []byte{'\n'}))
+			lastByte = buf[n-1]
+		}
+		if err != nil {
+			if err == io.EOF {
+				break
+			}
+			return lines, err
+		}
+	}
+	if lastByte != '\n' {
+		lines++
+	}
+	return lines, nil
+}
+
 // SeekTailOffset 逆向快速采样扫描文件末尾 N 行的起始字节偏移
 func SeekTailOffset(f *os.File, tailLines int) int64 {
 	if tailLines <= 0 || f == nil {
@@ -295,19 +341,38 @@ func ExecuteChunkedPipeline(
 	fileSize := fi.Size()
 
 	var ranges []FileChunkRange
+	var tailStartLine int64 = 1
+	var totalPhysicalLines int64 = 0
+
 	if opts.TailLines > 0 {
 		f, fErr := os.Open(filePath)
 		if fErr != nil {
 			return nil, fmt.Errorf("读取日志文件失败: %w", fErr)
 		}
 		tailOffset := SeekTailOffset(f, opts.TailLines)
+		var precedingLines int64 = 0
+		if tailOffset > 0 {
+			var pErr error
+			precedingLines, pErr = countLinesInFile(ctx, f, 0, tailOffset)
+			if pErr != nil {
+				f.Close()
+				return nil, fmt.Errorf("统计前序物理行数失败: %w", pErr)
+			}
+		}
+		tailLinesInFile, tErr := countLinesInFile(ctx, f, tailOffset, fileSize)
 		f.Close()
+		if tErr != nil {
+			return nil, fmt.Errorf("统计尾部物理行数失败: %w", tErr)
+		}
+
+		tailStartLine = precedingLines + 1
+		totalPhysicalLines = precedingLines + tailLinesInFile
 		ranges = []FileChunkRange{
 			{
 				Index:       0,
 				StartOffset: tailOffset,
 				EndOffset:   fileSize,
-				StartLine:   1,
+				StartLine:   tailStartLine,
 			},
 		}
 	} else {
@@ -397,16 +462,31 @@ func ExecuteChunkedPipeline(
 		}
 	}
 
-	// 2. 聚类簇按照首现物理行号升序排列保全时序因果链
-	clusters := finalMiner.GetClusters()
-	sort.Slice(clusters, func(i, j int) bool {
-		return clusters[i].SampleLine < clusters[j].SampleLine
-	})
-
-	if opts.MaxEvents > 0 && len(clusters) > opts.MaxEvents {
-		clusters = clusters[:opts.MaxEvents]
+	if opts.TailLines > 0 {
+		finalResult.Stats.FileTotalLines = totalPhysicalLines
+		finalResult.Stats.ScannedStartLine = tailStartLine
+		finalResult.Stats.ScannedEndLine = totalPhysicalLines
+		finalResult.Stats.TotalLines = totalPhysicalLines
+	} else {
+		finalResult.Stats.FileTotalLines = finalResult.Stats.TotalLinesScanned
+		finalResult.Stats.ScannedStartLine = 1
+		finalResult.Stats.ScannedEndLine = finalResult.Stats.TotalLinesScanned
+		finalResult.Stats.TotalLines = finalResult.Stats.TotalLinesScanned
 	}
-	finalResult.Clusters = clusters
+
+	// 2. 聚类簇按照全包特征综合打分与多样性保留，排序保全时序因果链
+	clusters := finalMiner.GetClusters()
+	totalClustersCount := len(clusters)
+
+	selectedClusters := RankAndSelectClusters(clusters, opts.MaxEvents, finalResult.LineRuleHits, delegate, relPath)
+	finalResult.Clusters = selectedClusters
+
+	finalResult.Stats.TotalClusters = totalClustersCount
+	finalResult.Stats.SelectedClusters = len(selectedClusters)
+	finalResult.Stats.OmittedClusters = totalClustersCount - len(selectedClusters)
+	if finalResult.Stats.OmittedClusters > 0 {
+		finalResult.Stats.IsTruncated = true
+	}
 
 	// 3. 保留前序 INFO 列表排序
 	if len(finalResult.InfoRecords) > 0 {
@@ -421,11 +501,150 @@ func ExecuteChunkedPipeline(
 	return finalResult, nil
 }
 
+// RankAndSelectClusters 在流式多核聚类完成后，依据全包全局特征执行高保真优先级排序与多样性保留
+// 确保已知确诊故障、FATAL/CRITICAL 高危、罕见单发严重报错、突发雪崩以及尾部最新事件均不被截断丢弃
+func RankAndSelectClusters(
+	clusters []*Cluster,
+	maxEvents int,
+	lineRuleHits map[int64]*RuleHitData,
+	delegate LogFilterDelegate,
+	relPath string,
+) []*Cluster {
+	if maxEvents <= 0 || len(clusters) <= maxEvents {
+		sort.Slice(clusters, func(i, j int) bool {
+			if clusters[i].SampleLine != clusters[j].SampleLine {
+				return clusters[i].SampleLine < clusters[j].SampleLine
+			}
+			return clusters[i].ID < clusters[j].ID
+		})
+		return clusters
+	}
+
+	var minLine int64 = 0
+	var maxLine int64 = 0
+	for _, c := range clusters {
+		if minLine == 0 || (c.SampleLine > 0 && c.SampleLine < minLine) {
+			minLine = c.SampleLine
+		}
+		if c.LastLine > maxLine {
+			maxLine = c.LastLine
+		}
+		if c.SampleLine > maxLine {
+			maxLine = c.SampleLine
+		}
+	}
+	lineSpan := maxLine - minLine
+
+	type scoredCluster struct {
+		cluster *Cluster
+		score   float64
+	}
+
+	scored := make([]scoredCluster, len(clusters))
+	templatePatternCounts := make(map[string]int)
+
+	for i, c := range clusters {
+		var s float64 = 0
+
+		// 1. 已知确诊故障匹配 (首要保证)
+		isKnownFault := false
+		if lineRuleHits != nil && lineRuleHits[c.SampleLine] != nil {
+			isKnownFault = true
+		} else if delegate != nil {
+			if hit, _ := delegate.MatchFault(relPath, c.Sample); hit {
+				isKnownFault = true
+			}
+		}
+		if isKnownFault {
+			s += 100000.0
+		}
+
+		// 2. 日志级别严重度
+		uLvl := strings.ToUpper(c.Level)
+		switch uLvl {
+		case "FATAL", "CRITICAL", "CRIT", "FTL", "EMERG":
+			s += 50000.0
+		case "ERROR", "ERR":
+			s += 20000.0
+		case "WARN", "WARNING", "WRN":
+			s += 5000.0
+		default:
+			s += 1000.0
+		}
+
+		// 3. 罕见严重单发/低频故障 (Uncommon severe failures)
+		if (uLvl == "FATAL" || uLvl == "CRITICAL" || uLvl == "ERROR" || uLvl == "ERR") && c.Count <= 2 {
+			s += 10000.0
+		}
+
+		// 4. 高频爆发/激增计数
+		if c.Count > 1 {
+			boost := math.Log10(float64(c.Count)+1) * 3000.0
+			s += boost
+		}
+
+		// 5. 首发与近期事件保留 (Earliest alongside recent)
+		if lineSpan > 0 {
+			relPos := float64(c.SampleLine-minLine) / float64(lineSpan)
+			if relPos <= 0.15 {
+				s += 8000.0 * (1.0 - relPos)
+			}
+			lastPos := relPos
+			if c.LastLine > 0 && c.LastLine >= minLine {
+				lastPos = float64(c.LastLine-minLine) / float64(lineSpan)
+			}
+			if relPos >= 0.80 || lastPos >= 0.80 {
+				s += 12000.0
+			}
+		}
+
+		// 6. 模板多样性惩罚 (Bounded diversity)
+		tplKey := strings.Join(c.Tokens, " ")
+		templatePatternCounts[tplKey]++
+		cnt := templatePatternCounts[tplKey]
+		if cnt > 2 && !isKnownFault && uLvl != "FATAL" && uLvl != "CRITICAL" {
+			s -= float64(cnt-2) * 2000.0
+		}
+
+		scored[i] = scoredCluster{cluster: c, score: s}
+	}
+
+	sort.Slice(scored, func(i, j int) bool {
+		if math.Abs(scored[i].score-scored[j].score) > 0.001 {
+			return scored[i].score > scored[j].score
+		}
+		if scored[i].cluster.SampleLine != scored[j].cluster.SampleLine {
+			return scored[i].cluster.SampleLine < scored[j].cluster.SampleLine
+		}
+		return scored[i].cluster.ID < scored[j].cluster.ID
+	})
+
+	selected := make([]*Cluster, maxEvents)
+	for i := 0; i < maxEvents; i++ {
+		selected[i] = scored[i].cluster
+	}
+
+	sort.Slice(selected, func(i, j int) bool {
+		if selected[i].SampleLine != selected[j].SampleLine {
+			return selected[i].SampleLine < selected[j].SampleLine
+		}
+		return selected[i].ID < selected[j].ID
+	})
+
+	return selected
+}
+
 type pipelineLogBlock struct {
-	firstLine int64
-	lastLine  int64
-	level     string
-	lines     []string
+	firstLine         int64
+	lastLine          int64
+	sampleEndLine     int64
+	startByte         int64
+	endByte           int64
+	sampleEndByte     int64
+	isSampleTruncated bool
+	capturedLines     int
+	level             string
+	lines             []string
 }
 
 func processChunkRange(
@@ -460,6 +679,33 @@ func processChunkRange(
 	}
 	scanner.Buffer(make([]byte, bufSize), maxLine)
 
+	var lastAdvance int
+	scanLinesTrackingBytes := func(data []byte, atEOF bool) (advance int, token []byte, err error) {
+		if atEOF && len(data) == 0 {
+			return 0, nil, nil
+		}
+		if i := bytes.IndexByte(data, '\n'); i >= 0 {
+			advance = i + 1
+			lastAdvance = advance
+			token = data[0:i]
+			if len(token) > 0 && token[len(token)-1] == '\r' {
+				token = token[:len(token)-1]
+			}
+			return advance, token, nil
+		}
+		if atEOF {
+			advance = len(data)
+			lastAdvance = advance
+			token = data
+			if len(token) > 0 && token[len(token)-1] == '\r' {
+				token = token[:len(token)-1]
+			}
+			return advance, token, nil
+		}
+		return 0, nil, nil
+	}
+	scanner.Split(scanLinesTrackingBytes)
+
 	simThresh := opts.DrainSimThreshold
 	if simThresh <= 0 {
 		simThresh = 0.55
@@ -483,6 +729,7 @@ func processChunkRange(
 	}
 
 	currentLine := cr.StartLine - 1
+	currentByteOffset := cr.StartOffset
 	var currentBlock *pipelineLogBlock
 
 	flushBlock := func() {
@@ -508,7 +755,18 @@ func processChunkRange(
 		}
 
 		// 3. Drain 模式挖掘
-		cluster := localMiner.AddLogWithLineSpan(fullContent, relPath, currentBlock.firstLine, currentBlock.lastLine)
+		cluster := localMiner.AddLogWithLineSpanOffsetsAndTruncation(
+			fullContent,
+			relPath,
+			currentBlock.firstLine,
+			currentBlock.lastLine,
+			currentBlock.startByte,
+			currentBlock.endByte,
+			currentBlock.sampleEndLine,
+			currentBlock.sampleEndByte,
+			currentBlock.isSampleTruncated,
+			currentBlock.capturedLines,
+		)
 		if cluster != nil && delegate != nil {
 			delegate.ExtractParams(cluster.ID, fullContent)
 		}
@@ -529,6 +787,10 @@ func processChunkRange(
 		}
 
 		lineBytes := scanner.Bytes()
+		consumed := int64(lastAdvance)
+		lineStartByte := currentByteOffset
+		lineEndByte := currentByteOffset + int64(len(lineBytes))
+		currentByteOffset += consumed
 		out.stats.TotalLinesScanned++
 
 		// 多行堆栈延续行检查
@@ -536,10 +798,15 @@ func processChunkRange(
 			lineStr := string(lineBytes)
 			if len(currentBlock.lines) < 25 {
 				currentBlock.lines = append(currentBlock.lines, lineStr)
+				currentBlock.sampleEndLine = currentLine
+				currentBlock.sampleEndByte = lineEndByte
+				currentBlock.capturedLines++
 			} else if len(currentBlock.lines) == 25 {
 				currentBlock.lines = append(currentBlock.lines, "\t... [堆栈过长已自动折叠省略] ...")
+				currentBlock.isSampleTruncated = true
 			}
 			currentBlock.lastLine = currentLine
+			currentBlock.endByte = lineEndByte
 			continue
 		}
 
@@ -590,10 +857,16 @@ func processChunkRange(
 		}
 
 		currentBlock = &pipelineLogBlock{
-			firstLine: currentLine,
-			lastLine:  currentLine,
-			level:     lineLevel,
-			lines:     []string{lineStr},
+			firstLine:         currentLine,
+			lastLine:          currentLine,
+			sampleEndLine:     currentLine,
+			startByte:         lineStartByte,
+			endByte:           lineEndByte,
+			sampleEndByte:     lineEndByte,
+			capturedLines:     1,
+			isSampleTruncated: false,
+			level:             lineLevel,
+			lines:             []string{lineStr},
 		}
 	}
 
@@ -608,10 +881,10 @@ func processChunkRange(
 
 // SearchLineMatcher 跨模块通用的日志单行多条件匹配器 (支持多关键词 AND/OR、正则表达式、大小写敏感、全词匹配与时间过滤)
 type SearchLineMatcher struct {
-	Terms         [][]byte
-	Regs          []*regexp.Regexp
-	Operator      string
-	StartTime     time.Time
+	Terms               [][]byte
+	Regs                []*regexp.Regexp
+	Operator            string
+	StartTime           time.Time
 	EndTime             time.Time
 	HasStartTime        bool
 	HasEndTime          bool

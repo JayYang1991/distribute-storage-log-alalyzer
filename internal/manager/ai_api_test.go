@@ -54,6 +54,7 @@ func TestAIAPIsAndStreaming(t *testing.T) {
 	_ = st.SaveUser(&model.User{
 		Username: "admin",
 		Role:     model.RoleAdmin,
+		Status:   "active",
 	})
 
 	// 1. 测试 GET /api/ai/config
@@ -594,4 +595,3 @@ func TestSSEStreamer_HeartbeatAndWriteDeadline(t *testing.T) {
 		t.Errorf("心跳未能成功自动触发并输出到客户端流中: %s", respStr)
 	}
 }
-

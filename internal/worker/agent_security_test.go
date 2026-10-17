@@ -88,5 +88,20 @@ func TestWorkerSecurityAuthAndPathTraversal(t *testing.T) {
 		t.Errorf("预期 download-file 目录穿越返回 403，实际返回: %d", wDlEscape.Code)
 	}
 
-	t.Log("✔ Worker 节点集群鉴权与路径越权防御测试全部通过")
+	// 3.4 测试 HEAD 请求及元信息响应头 (X-File-Size, X-File-ModTime-Nano, X-File-Version)
+	reqHead := httptest.NewRequest(http.MethodHead, fmt.Sprintf("/api/worker/storage/download-file?path=app.log&extract_path=%s", url.QueryEscape(subDir)), nil)
+	reqHead.Header.Set("X-Cluster-Token", cfg.ClusterToken)
+	wHead := httptest.NewRecorder()
+	agent.handleStorageDownloadFile(wHead, reqHead)
+	if wHead.Code != http.StatusOK {
+		t.Errorf("预期 HEAD 返回 200 OK，实际返回: %d", wHead.Code)
+	}
+	if wHead.Header().Get("X-File-Size") == "" || wHead.Header().Get("X-File-ModTime-Nano") == "" || wHead.Header().Get("X-File-Version") == "" {
+		t.Errorf("预期 HEAD 返回 X-File 元信息响应头，实际返回: %+v", wHead.Header())
+	}
+	if wHead.Body.Len() > 0 {
+		t.Errorf("预期 HEAD 请求 Body 为空，实际返回 %d 字节", wHead.Body.Len())
+	}
+
+	t.Log("✔ Worker 节点集群鉴权与路径越权防御及 HEAD 元数据探测测试全部通过")
 }

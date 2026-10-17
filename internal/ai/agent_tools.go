@@ -53,6 +53,7 @@ func QueryPeerLog(
 	windowSec int,
 	keyword string,
 	preferredComponent string,
+	archiveIDs ...string,
 ) (*QueryPeerLogResult, error) {
 	if strings.TrimSpace(archivePath) == "" {
 		return nil, fmt.Errorf("归档解压路径为空，无法进行跨文件关联")
@@ -271,12 +272,20 @@ func QueryPeerLog(
 		startLine = finalMatches[0].lineNum
 		endLine = finalMatches[len(finalMatches)-1].lineNum
 
-		for _, m := range finalMatches {
-			lineFmt := fmt.Sprintf("L%d: %s", m.lineNum, m.text)
-			matchedLinesText = append(matchedLinesText, lineFmt)
-			obsSb.WriteString(lineFmt)
-			obsSb.WriteString("\n")
+		archiveID := ""
+		if len(archiveIDs) > 0 {
+			archiveID = archiveIDs[0]
+		}
+		var fileVer string
+		if fi, sErr := os.Stat(fullPath); sErr == nil {
+			fileVer = fmt.Sprintf("%d_%d", fi.Size(), fi.ModTime().UnixNano())
+		}
+		canonicalPath := relPath
+		if target != "" && !strings.Contains(relPath, target) {
+			canonicalPath = target + "/" + relPath
+		}
 
+		for _, m := range finalMatches {
 			level := "INFO"
 			if m.isWarning {
 				level = "WARN"
@@ -285,7 +294,14 @@ func QueryPeerLog(
 			if m.hasTime {
 				ts = m.t.Format("2006-01-02 15:04:05.000000")
 			}
+			evID := GenerateEvidenceIDWithArchive(archiveID, canonicalPath, m.lineNum, m.lineNum, fileVer)
+			lineFmt := fmt.Sprintf("[证据: %s] L%d: %s", evID, m.lineNum, m.text)
+			matchedLinesText = append(matchedLinesText, lineFmt)
+			obsSb.WriteString(lineFmt)
+			obsSb.WriteString("\n")
+
 			evidences = append(evidences, model.PeerLogEvidence{
+				EvidenceID: evID,
 				NodeID:     target,
 				RelPath:    relPath,
 				LineNumber: m.lineNum,

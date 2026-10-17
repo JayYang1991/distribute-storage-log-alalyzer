@@ -57,7 +57,7 @@ const (
 type PermissionMeta struct {
 	Key         string `json:"key"`
 	Label       string `json:"label"`
-	Group       string `json:"group"`       // 分组名称: "规则管理", "日志与分析", "误报治理", "系统与安全审计"
+	Group       string `json:"group"` // 分组名称: "规则管理", "日志与分析", "误报治理", "系统与安全审计"
 	Description string `json:"description"`
 }
 
@@ -99,7 +99,7 @@ type User struct {
 	ID               string    `json:"id"`
 	Username         string    `json:"username"`
 	PasswordHash     string    `json:"password_hash"`
-	Role             string    `json:"role"` // admin | user
+	Role             string    `json:"role"`               // admin | user
 	SpaceQuotaBytes  int64     `json:"space_quota_bytes"`  // 存储空间配额（字节），0为不限
 	UsedStorageBytes int64     `json:"used_storage_bytes"` // 已使用空间
 	Status           string    `json:"status"`             // active | disabled
@@ -187,10 +187,10 @@ type Node struct {
 	Name             string         `json:"name"`
 	IP               string         `json:"ip"`
 	Port             int            `json:"port"`
-	Role             string         `json:"role"` // manager | worker
+	Role             string         `json:"role"`   // manager | worker
 	Status           string         `json:"status"` // online | offline | installing | failed
 	Resource         SystemResource `json:"resource"`
-	StorageUsedBytes int64          `json:"storage_used_bytes"` // 该节点上已保存的日志包总大小(字节)
+	StorageUsedBytes int64          `json:"storage_used_bytes"`    // 该节点上已保存的日志包总大小(字节)
 	DiskDevice       string         `json:"disk_device,omitempty"` // 格式化挂载的磁盘设备，如 /dev/sdb
 	MountPoint       string         `json:"mount_point,omitempty"` // 挂载路径，如 /data/dist-log-storage
 	FSType           string         `json:"fs_type,omitempty"`     // 文件系统类型 ext4/xfs
@@ -202,34 +202,34 @@ type Node struct {
 
 // LogArchive 用户上传的压缩包日志记录
 type LogArchive struct {
-	ID              string    `json:"id"`
-	UserID          string    `json:"user_id"`
-	Username        string    `json:"username"`
-	Filename        string    `json:"filename"`
-	Size            int64     `json:"size"`
-	Format          string    `json:"format"` // tar.gz, zip, tgz, tar, gz, bz2
-	Status          string    `json:"status"` // uploading, extracting, analyzing, ready, failed
-	ErrorMsg        string    `json:"error_msg,omitempty"`
-	FileCount       int       `json:"file_count"`
-	TotalLines      int64     `json:"total_lines"`
-	ExtractPath     string    `json:"extract_path"`
-	StorageNodeID   string    `json:"storage_node_id"`             // 存放该日志包的目标业务节点ID
-	StorageNodeName string    `json:"storage_node_name,omitempty"` // 存放业务节点名称
-	StorageNodeIP   string    `json:"storage_node_ip,omitempty"`   // 存放业务节点IP
-	StorageNodePort int       `json:"storage_node_port,omitempty"` // 存放业务节点端口
-	AssignedWorker  string    `json:"assigned_worker,omitempty"`
-	Tags            []string  `json:"tags,omitempty"`              // 自定义标签列表，如 ["Ceph", "OSD故障", "生产环境"]
-	Category        string    `json:"category,omitempty"`          // 解包识别出的系统组件分类 (如 "Generic", "Kubernetes" 等)
-	Remark          string    `json:"remark,omitempty"`            // 备注说明信息
-	CustomMergePrefixes []string `json:"custom_merge_prefixes,omitempty"` // 客户自定义合并字符串前缀
-	AppliedExtractScriptID   string   `json:"applied_extract_script_id,omitempty"`   // 命中的定制解压脚本规则ID (若使用了定制脚本)
-	AppliedExtractScriptName string   `json:"applied_extract_script_name,omitempty"` // 命中的定制解压脚本名称
-	Pinned          bool      `json:"pinned"`                      // 保护锁定标记（锁定后禁止自动生命周期清理）
-	DiagnoseStatus  string    `json:"diagnose_status"`             // pending, running, completed, failed
-	HasReport       bool      `json:"has_report"`                  // 是否已生成就绪诊断报告
-	UploadTime      time.Time `json:"upload_time"`
-	ExtractStartTime time.Time `json:"extract_start_time,omitempty"` // 本轮解压/分析实际启动时间，避免重新解压时被后台巡检依据历史 UploadTime 误杀
-	FinishTime      time.Time `json:"finish_time"`
+	ID                       string    `json:"id"`
+	UserID                   string    `json:"user_id"`
+	Username                 string    `json:"username"`
+	Filename                 string    `json:"filename"`
+	Size                     int64     `json:"size"`
+	Format                   string    `json:"format"` // tar.gz, zip, tgz, tar, gz, bz2
+	Status                   string    `json:"status"` // uploading, extracting, analyzing, ready, failed
+	ErrorMsg                 string    `json:"error_msg,omitempty"`
+	FileCount                int       `json:"file_count"`
+	TotalLines               int64     `json:"total_lines"`
+	ExtractPath              string    `json:"extract_path"`
+	StorageNodeID            string    `json:"storage_node_id"`             // 存放该日志包的目标业务节点ID
+	StorageNodeName          string    `json:"storage_node_name,omitempty"` // 存放业务节点名称
+	StorageNodeIP            string    `json:"storage_node_ip,omitempty"`   // 存放业务节点IP
+	StorageNodePort          int       `json:"storage_node_port,omitempty"` // 存放业务节点端口
+	AssignedWorker           string    `json:"assigned_worker,omitempty"`
+	Tags                     []string  `json:"tags,omitempty"`                        // 自定义标签列表，如 ["Ceph", "OSD故障", "生产环境"]
+	Category                 string    `json:"category,omitempty"`                    // 解包识别出的系统组件分类 (如 "Generic", "Kubernetes" 等)
+	Remark                   string    `json:"remark,omitempty"`                      // 备注说明信息
+	CustomMergePrefixes      []string  `json:"custom_merge_prefixes,omitempty"`       // 客户自定义合并字符串前缀
+	AppliedExtractScriptID   string    `json:"applied_extract_script_id,omitempty"`   // 命中的定制解压脚本规则ID (若使用了定制脚本)
+	AppliedExtractScriptName string    `json:"applied_extract_script_name,omitempty"` // 命中的定制解压脚本名称
+	Pinned                   bool      `json:"pinned"`                                // 保护锁定标记（锁定后禁止自动生命周期清理）
+	DiagnoseStatus           string    `json:"diagnose_status"`                       // pending, running, completed, failed
+	HasReport                bool      `json:"has_report"`                            // 是否已生成就绪诊断报告
+	UploadTime               time.Time `json:"upload_time"`
+	ExtractStartTime         time.Time `json:"extract_start_time,omitempty"` // 本轮解压/分析实际启动时间，避免重新解压时被后台巡检依据历史 UploadTime 误杀
+	FinishTime               time.Time `json:"finish_time"`
 }
 
 // ComponentCategory 系统组件分类实体
@@ -253,15 +253,14 @@ type ShareLink struct {
 	ExpiresAt time.Time `json:"expires_at"` // 过期时间 (零值表示永久有效)
 }
 
-
 // RetentionConfig 日志生命周期保留与磁盘高水位自愈配置
 type RetentionConfig struct {
-	RetentionDays             int      `json:"retention_days"`              // 保留天数 (默认 180 天，即 6 个月；0 为不限)
-	HighWatermarkPercent      int      `json:"high_watermark_percent"`       // 高水位阈值 (默认 85%)
-	EmergencyWatermarkPercent int      `json:"emergency_watermark_percent"`  // 紧急自愈清理水位 (默认 92%)
-	TargetWatermarkPercent    int      `json:"target_watermark_percent"`     // 自愈清理回落目标 (默认 75%)
-	AutoCleanEnabled          bool     `json:"auto_clean_enabled"`           // 是否启用自愈清理
-	ExemptTags                []string `json:"exempt_tags,omitempty"`         // 管理员设置指导的免清理保护标签白名单 (如 ["永久保留", "重要故障"])
+	RetentionDays             int      `json:"retention_days"`                   // 保留天数 (默认 180 天，即 6 个月；0 为不限)
+	HighWatermarkPercent      int      `json:"high_watermark_percent"`           // 高水位阈值 (默认 85%)
+	EmergencyWatermarkPercent int      `json:"emergency_watermark_percent"`      // 紧急自愈清理水位 (默认 92%)
+	TargetWatermarkPercent    int      `json:"target_watermark_percent"`         // 自愈清理回落目标 (默认 75%)
+	AutoCleanEnabled          bool     `json:"auto_clean_enabled"`               // 是否启用自愈清理
+	ExemptTags                []string `json:"exempt_tags,omitempty"`            // 管理员设置指导的免清理保护标签白名单 (如 ["永久保留", "重要故障"])
 	DefaultMergePrefixes      []string `json:"default_merge_prefixes,omitempty"` // 全局默认文件合并自定义字符串前缀
 }
 
@@ -503,17 +502,17 @@ const (
 type Rule struct {
 	ID              string            `json:"id"`
 	Name            string            `json:"name"`
-	StorageType     string            `json:"storage_type"`      // Ceph, HDFS, MinIO, GlusterFS, Generic
-	Severity        string            `json:"severity"`          // FATAL, CRITICAL, WARNING, INFO
-	Pattern         string            `json:"pattern"`           // 正则或关键词
+	StorageType     string            `json:"storage_type"` // Ceph, HDFS, MinIO, GlusterFS, Generic
+	Severity        string            `json:"severity"`     // FATAL, CRITICAL, WARNING, INFO
+	Pattern         string            `json:"pattern"`      // 正则或关键词
 	IsRegex         bool              `json:"is_regex"`
 	FilePathPattern string            `json:"file_path_pattern"` // 指定匹配的文件名或全路径 (支持通配符，为空匹配全部日志)
 	Description     string            `json:"description"`
-	Suggestion      string            `json:"suggestion"`        // 专家排查建议
+	Suggestion      string            `json:"suggestion"`              // 专家排查建议
 	ValueMapping    map[string]string `json:"value_mapping,omitempty"` // 正则表达式匹配字符串到故障描述结论的映射转换字典
-	Layer           int               `json:"layer,omitempty"`           // 架构分层: 1(物理硬件层), 2(系统内核层), 3(持久化层), 4(服务层), 5(计算业务层)
-	Role            string            `json:"role,omitempty"`            // 规则角色: origin (原发), symptom (次生现象)
-	Suppresses      []string          `json:"suppresses,omitempty"`      // 显式抑制的规则ID或特征
+	Layer           int               `json:"layer,omitempty"`         // 架构分层: 1(物理硬件层), 2(系统内核层), 3(持久化层), 4(服务层), 5(计算业务层)
+	Role            string            `json:"role,omitempty"`          // 规则角色: origin (原发), symptom (次生现象)
+	Suppresses      []string          `json:"suppresses,omitempty"`    // 显式抑制的规则ID或特征
 	Enabled         bool              `json:"enabled"`
 	CreatedAt       time.Time         `json:"created_at"`
 	UpdatedAt       time.Time         `json:"updated_at"`
@@ -781,24 +780,24 @@ func NormalizeRole(raw interface{}, defaultRole string) string {
 
 // DiagnosisEvent 诊断命中的故障事件
 type DiagnosisEvent struct {
-	ID                string    `json:"id"`
-	ArchiveID         string    `json:"archive_id"`
-	RuleID            string    `json:"rule_id"`
-	RuleName          string    `json:"rule_name"`
-	Severity          string    `json:"severity"`
-	StorageType       string    `json:"storage_type"`
-	FilePath          string    `json:"file_path"`
-	LineNumber        int64     `json:"line_number"`
-	MatchedContent    string    `json:"matched_content"`
-	Description       string    `json:"description,omitempty"` // 替换正则匹配组及经 ValueMapping 翻译后的故障描述
-	Suggestion        string    `json:"suggestion"`
-	Timestamp         string    `json:"timestamp"`
-	Layer             int       `json:"layer,omitempty"`              // 架构分层 (1~5)
-	Role              string    `json:"role,omitempty"`               // origin 或 symptom
-	IsRootCause       bool      `json:"is_root_cause,omitempty"`      // 是否判定为核心故障根因
-	Suppressed        bool      `json:"suppressed,omitempty"`         // 是否被因果抑制为次生伴生报错
-	SuppressedByRule  string    `json:"suppressed_by_rule,omitempty"` // 被哪个根因规则抑制
-	SuppressionReason string    `json:"suppression_reason,omitempty"`// 抑制原因说明
+	ID                string `json:"id"`
+	ArchiveID         string `json:"archive_id"`
+	RuleID            string `json:"rule_id"`
+	RuleName          string `json:"rule_name"`
+	Severity          string `json:"severity"`
+	StorageType       string `json:"storage_type"`
+	FilePath          string `json:"file_path"`
+	LineNumber        int64  `json:"line_number"`
+	MatchedContent    string `json:"matched_content"`
+	Description       string `json:"description,omitempty"` // 替换正则匹配组及经 ValueMapping 翻译后的故障描述
+	Suggestion        string `json:"suggestion"`
+	Timestamp         string `json:"timestamp"`
+	Layer             int    `json:"layer,omitempty"`              // 架构分层 (1~5)
+	Role              string `json:"role,omitempty"`               // origin 或 symptom
+	IsRootCause       bool   `json:"is_root_cause,omitempty"`      // 是否判定为核心故障根因
+	Suppressed        bool   `json:"suppressed,omitempty"`         // 是否被因果抑制为次生伴生报错
+	SuppressedByRule  string `json:"suppressed_by_rule,omitempty"` // 被哪个根因规则抑制
+	SuppressionReason string `json:"suppression_reason,omitempty"` // 抑制原因说明
 }
 
 // LogPatternMutation 同一归档包内部日志故障模式突变识别结果
@@ -823,7 +822,7 @@ type DiagnosisReport struct {
 	UserID          string           `json:"user_id"`
 	ArchiveName     string           `json:"archive_name"`
 	Category        string           `json:"category,omitempty"` // 所属组件分类
-	Status          string           `json:"status"` // pending, running, completed, failed
+	Status          string           `json:"status"`             // pending, running, completed, failed
 	TotalEvents     int              `json:"total_events"`
 	SeveritySummary map[string]int   `json:"severity_summary"`
 	StorageSummary  map[string]int   `json:"storage_summary"`
@@ -841,23 +840,23 @@ type DiagnosisReport struct {
 	IgnoredNoises    []string             `json:"ignored_noises,omitempty"`    // 诊断期识别并过滤的误打良性/噪声日志
 
 	// AI 深度分析增强结果 (根因、传播链路、降噪忽略说明等)
-	AIAnalysis      *AIAnalysisResult `json:"ai_analysis,omitempty"`
+	AIAnalysis *AIAnalysisResult `json:"ai_analysis,omitempty"`
 }
 
 // ArchiveCallbackReq Worker 异步解包与诊断完成后向 Manager 回调上报的数据包
 type ArchiveCallbackReq struct {
-	ArchiveID      string           `json:"archive_id"`
-	Category       string           `json:"category,omitempty"`        // 自动识别出的分类
-	Status         string           `json:"status"`                    // ready, failed
-	DiagnoseStatus string           `json:"diagnose_status,omitempty"` // pending, running, completed, failed
-	ErrorMsg       string           `json:"error_msg,omitempty"`
-	Files          []*LogFileItem   `json:"files,omitempty"`
-	FileCount      int              `json:"file_count"`
-	TotalLines     int64            `json:"total_lines"`
-	ExtractPath    string           `json:"extract_path"`
-	Report         *DiagnosisReport `json:"report,omitempty"`
-	AppliedExtractScriptID   string `json:"applied_extract_script_id,omitempty"`
-	AppliedExtractScriptName string `json:"applied_extract_script_name,omitempty"`
+	ArchiveID                string           `json:"archive_id"`
+	Category                 string           `json:"category,omitempty"`        // 自动识别出的分类
+	Status                   string           `json:"status"`                    // ready, failed
+	DiagnoseStatus           string           `json:"diagnose_status,omitempty"` // pending, running, completed, failed
+	ErrorMsg                 string           `json:"error_msg,omitempty"`
+	Files                    []*LogFileItem   `json:"files,omitempty"`
+	FileCount                int              `json:"file_count"`
+	TotalLines               int64            `json:"total_lines"`
+	ExtractPath              string           `json:"extract_path"`
+	Report                   *DiagnosisReport `json:"report,omitempty"`
+	AppliedExtractScriptID   string           `json:"applied_extract_script_id,omitempty"`
+	AppliedExtractScriptName string           `json:"applied_extract_script_name,omitempty"`
 }
 
 // SearchQuery 日志检索请求
@@ -866,8 +865,8 @@ type SearchQuery struct {
 	FilePath      string   `json:"file_path"`
 	FilePaths     []string `json:"file_paths,omitempty"` // 限定多文件范围
 	Keyword       string   `json:"keyword"`
-	Terms         []string `json:"terms,omitempty"`      // 结构化多关键词列表
-	Operator      string   `json:"operator,omitempty"`   // AND 或 OR (默认 AND)
+	Terms         []string `json:"terms,omitempty"`    // 结构化多关键词列表
+	Operator      string   `json:"operator,omitempty"` // AND 或 OR (默认 AND)
 	IsRegex       bool     `json:"is_regex"`
 	CaseSensitive bool     `json:"case_sensitive"`
 	WholeWord     bool     `json:"whole_word"` // 全词匹配模式
@@ -877,7 +876,7 @@ type SearchQuery struct {
 	Page          int      `json:"page"`
 	PageSize      int      `json:"page_size"`
 	Limit         int      `json:"limit,omitempty"` // 兼容限制字段 (等同于 PageSize 或 maxResults)
-	ContextLines  int      `json:"context_lines"` // 上下文前后行数，如 2
+	ContextLines  int      `json:"context_lines"`   // 上下文前后行数，如 2
 }
 
 // NormalizedTerms 获取归一化检索词列表 (兼容单 Keyword 与分词 Terms)
@@ -945,11 +944,11 @@ type SearchFileSummary struct {
 // TimeHistogramBucket 单个时序分桶中的日志频次统计
 type TimeHistogramBucket struct {
 	Timestamp  string `json:"timestamp"`   // 桶时间刻度标签，如 "2026-09-12 14:00:00"
-	TotalCount int64  `json:"total_count"`  // 该时段总日志数
-	InfoCount  int64  `json:"info_count"`   // INFO 级别日志数
-	WarnCount  int64  `json:"warn_count"`   // WARN 级别日志数
-	ErrorCount int64  `json:"error_count"`  // ERROR 级别日志数
-	FatalCount int64  `json:"fatal_count"`  // FATAL 级别日志数
+	TotalCount int64  `json:"total_count"` // 该时段总日志数
+	InfoCount  int64  `json:"info_count"`  // INFO 级别日志数
+	WarnCount  int64  `json:"warn_count"`  // WARN 级别日志数
+	ErrorCount int64  `json:"error_count"` // ERROR 级别日志数
+	FatalCount int64  `json:"fatal_count"` // FATAL 级别日志数
 }
 
 // LogTemplate 通用 Drain 日志模式提取聚类模板
@@ -964,7 +963,7 @@ type LogTemplate struct {
 	Level      string   `json:"level,omitempty"`       // 聚合最高级别 (INFO/WARN/ERROR/FATAL)
 	FirstSeen  string   `json:"first_seen,omitempty"`  // 首次出现时间
 	LastSeen   string   `json:"last_seen,omitempty"`   // 最后出现时间
-	LastLine   int64    `json:"last_line,omitempty"`    // 最后出现的物理行号
+	LastLine   int64    `json:"last_line,omitempty"`   // 最后出现的物理行号
 	Files      []string `json:"files,omitempty"`       // 关联文件列表
 }
 
@@ -977,15 +976,15 @@ const (
 // PreprocessRule 管理员定制文本预处理与变量掩码规则
 type PreprocessRule struct {
 	ID          string    `json:"id"`
-	Name        string    `json:"name"`                     // 规则名称 (例如: "业务租户ID通配")
-	Type        string    `json:"type"`                     // mask 或 level_mapping
-	Pattern     string    `json:"pattern"`                  // 正则表达式
-	Replacement string    `json:"replacement,omitempty"`    // 替换占位符 (默认 <*>，或对应目标日志级别)
-	TargetValue string    `json:"target_value,omitempty"`   // 前端兼容别名字段 (与 Replacement 保持同步)
-	Description string    `json:"description,omitempty"`    // 规则说明
-	Enabled     bool      `json:"enabled"`                  // 是否启用
-	Order       int       `json:"order"`                    // 执行优先级顺序
-	Priority    int       `json:"priority,omitempty"`       // 前端兼容别名字段 (与 Order 保持同步)
+	Name        string    `json:"name"`                   // 规则名称 (例如: "业务租户ID通配")
+	Type        string    `json:"type"`                   // mask 或 level_mapping
+	Pattern     string    `json:"pattern"`                // 正则表达式
+	Replacement string    `json:"replacement,omitempty"`  // 替换占位符 (默认 <*>，或对应目标日志级别)
+	TargetValue string    `json:"target_value,omitempty"` // 前端兼容别名字段 (与 Replacement 保持同步)
+	Description string    `json:"description,omitempty"`  // 规则说明
+	Enabled     bool      `json:"enabled"`                // 是否启用
+	Order       int       `json:"order"`                  // 执行优先级顺序
+	Priority    int       `json:"priority,omitempty"`     // 前端兼容别名字段 (与 Order 保持同步)
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 }
@@ -1060,7 +1059,6 @@ type DiffReport struct {
 	SuppressedNoises int                `json:"suppressed_noises,omitempty"` // 误报库过滤的已知良性/假告警模式数
 }
 
-
 // ConfigDiffProfile 自研/标准分布式系统配置差分规则模板
 type ConfigDiffProfile struct {
 	ID          string             `json:"id"`
@@ -1122,14 +1120,14 @@ type ConfigDiffReport struct {
 
 // SearchResponse 检索响应
 type SearchResponse struct {
-	TotalHits       int64                       `json:"total_hits"`
-	Page            int                         `json:"page"`
-	PageSize        int                         `json:"page_size"`
-	Hits            []SearchHit                 `json:"hits"`
-	FileSummaries   []SearchFileSummary         `json:"file_summaries,omitempty"`
-	Histogram       []TimeHistogramBucket       `json:"histogram,omitempty"`        // 检索命中事件的时序分布直方图
-	ExtractedTraces []string                    `json:"extracted_traces,omitempty"` // 从检索结果中提取到的 TraceID / RequestID
-	Facets          map[string]map[string]int64 `json:"facets,omitempty"`           // 多维分面统计 (如 level, file)
+	TotalHits           int64                       `json:"total_hits"`
+	Page                int                         `json:"page"`
+	PageSize            int                         `json:"page_size"`
+	Hits                []SearchHit                 `json:"hits"`
+	FileSummaries       []SearchFileSummary         `json:"file_summaries,omitempty"`
+	Histogram           []TimeHistogramBucket       `json:"histogram,omitempty"`              // 检索命中事件的时序分布直方图
+	ExtractedTraces     []string                    `json:"extracted_traces,omitempty"`       // 从检索结果中提取到的 TraceID / RequestID
+	Facets              map[string]map[string]int64 `json:"facets,omitempty"`                 // 多维分面统计 (如 level, file)
 	Truncated           bool                        `json:"truncated,omitempty"`              // 检索命中是否触发防 DoS 阈值截断
 	ExcludedNoTimeCount int64                       `json:"excluded_no_time_count,omitempty"` // 因用户显式指定时间范围过滤，排除的时间戳未知候选记录数
 	CostMS              int64                       `json:"cost_ms"`
@@ -1144,7 +1142,7 @@ type HAStatus struct {
 	PeerURL       string    `json:"peer_url"`        // 对端地址
 	PeerOnline    bool      `json:"peer_online"`     // 对端是否在线
 	PeerLatencyMS int64     `json:"peer_latency_ms"` // 对端心跳往返延迟 (毫秒)
-	LastHeartbeat time.Time `json:"last_heartbeat"` // 最后心跳探测时间
+	LastHeartbeat time.Time `json:"last_heartbeat"`  // 最后心跳探测时间
 	LastSyncTime  time.Time `json:"last_sync_time"`  // 备机最后数据同步时间
 	LastSyncBytes int64     `json:"last_sync_bytes"` // 最后一次快照同步数据量 (字节)
 	SyncStatus    string    `json:"sync_status"`     // synced (已同步) | syncing (同步中) | error (同步异常) | none
@@ -1153,13 +1151,13 @@ type HAStatus struct {
 	FailoverCount int       `json:"failover_count"`  // 发生故障切换次数
 
 	// 防脑裂指标
-	GatewayIP          string `json:"gateway_ip"`            // 探测的网关 IP
-	GatewayOnline      bool   `json:"gateway_online"`        // 网关连通性自检状态
-	WorkerQuorumTotal  int    `json:"worker_quorum_total"`   // 集群 Worker 总数
-	WorkerQuorumOnline int    `json:"worker_quorum_online"`  // 本机连通的 Worker 数
-	QuorumPassed       bool   `json:"quorum_passed"`         // 多数派仲裁是否通过
-	SplitBrainBlocked  bool   `json:"split_brain_blocked"`   // 是否触发防脑裂拦截阻止晋升
-	BlockedReason      string `json:"blocked_reason"`        // 拦截原因说明
+	GatewayIP          string `json:"gateway_ip"`           // 探测的网关 IP
+	GatewayOnline      bool   `json:"gateway_online"`       // 网关连通性自检状态
+	WorkerQuorumTotal  int    `json:"worker_quorum_total"`  // 集群 Worker 总数
+	WorkerQuorumOnline int    `json:"worker_quorum_online"` // 本机连通的 Worker 数
+	QuorumPassed       bool   `json:"quorum_passed"`        // 多数派仲裁是否通过
+	SplitBrainBlocked  bool   `json:"split_brain_blocked"`  // 是否触发防脑裂拦截阻止晋升
+	BlockedReason      string `json:"blocked_reason"`       // 拦截原因说明
 }
 
 // ================= 告警系统模型 =================
@@ -1183,20 +1181,20 @@ const (
 
 // Alarm 告警记录实体
 type Alarm struct {
-	ID           string    `json:"id"`
-	NodeID       string    `json:"node_id"`                 // 产生告警的节点 ID
-	NodeName     string    `json:"node_name"`               // 节点名称
-	NodeIP       string    `json:"node_ip"`                 // 节点 IP 地址
-	Component    string    `json:"component"`               // 组件名称 (如 worker)
-	AlarmType    string    `json:"alarm_type"`              // 告警类型 (NODE_OFFLINE, DISK_FULL 等)
-	Severity     string    `json:"severity"`                // CRITICAL | WARNING | INFO
-	Title        string    `json:"title"`                   // 告警标题
-	Message      string    `json:"message"`                 // 告警详细信息与排查线索
-	Status       string    `json:"status"`                  // active | acknowledged | resolved
-	Count        int       `json:"count"`                   // 连续发生频次 (告警聚合防风暴)
-	FirstOccurAt time.Time `json:"first_occur_at"`           // 首次触发时间
-	LastOccurAt  time.Time `json:"last_occur_at"`            // 最近触发时间
-	ResolvedAt   *time.Time `json:"resolved_at,omitempty"`  // 自动或手动恢复时间
+	ID           string     `json:"id"`
+	NodeID       string     `json:"node_id"`               // 产生告警的节点 ID
+	NodeName     string     `json:"node_name"`             // 节点名称
+	NodeIP       string     `json:"node_ip"`               // 节点 IP 地址
+	Component    string     `json:"component"`             // 组件名称 (如 worker)
+	AlarmType    string     `json:"alarm_type"`            // 告警类型 (NODE_OFFLINE, DISK_FULL 等)
+	Severity     string     `json:"severity"`              // CRITICAL | WARNING | INFO
+	Title        string     `json:"title"`                 // 告警标题
+	Message      string     `json:"message"`               // 告警详细信息与排查线索
+	Status       string     `json:"status"`                // active | acknowledged | resolved
+	Count        int        `json:"count"`                 // 连续发生频次 (告警聚合防风暴)
+	FirstOccurAt time.Time  `json:"first_occur_at"`        // 首次触发时间
+	LastOccurAt  time.Time  `json:"last_occur_at"`         // 最近触发时间
+	ResolvedAt   *time.Time `json:"resolved_at,omitempty"` // 自动或手动恢复时间
 }
 
 // AlarmReportReq 业务组件主动上报告警的请求载荷
@@ -1279,17 +1277,17 @@ func IsValidToolFileName(name string) bool {
 // ExtractScriptRule 压缩包定制解压脚本规则 (仅管理员可配置)
 type ExtractScriptRule struct {
 	ID                string    `json:"id"`
-	Name              string    `json:"name"`              // 规则名称，例如 "Ceph Zstandard 日志解包"
-	ArchivePattern    string    `json:"archive_pattern"`   // 目标压缩包文件名通配符/正则表达式，例如 "(?i).*\.tar\.zst$"
-	Priority          int       `json:"priority"`          // 优先级 (数值越大越优先，默认 10)
-	Interpreter       string    `json:"interpreter"`       // 解释器，如 "/bin/bash", "/usr/bin/python3"
-	ScriptContent     string    `json:"script_content"`    // 脚本源码文本
+	Name              string    `json:"name"`                  // 规则名称，例如 "Ceph Zstandard 日志解包"
+	ArchivePattern    string    `json:"archive_pattern"`       // 目标压缩包文件名通配符/正则表达式，例如 "(?i).*\.tar\.zst$"
+	Priority          int       `json:"priority"`              // 优先级 (数值越大越优先，默认 10)
+	Interpreter       string    `json:"interpreter"`           // 解释器，如 "/bin/bash", "/usr/bin/python3"
+	ScriptContent     string    `json:"script_content"`        // 脚本源码文本
 	ScriptName        string    `json:"script_name,omitempty"` // 上传原始脚本文件名，如 "unpack_zst.sh"
-	TimeoutSec        int       `json:"timeout_sec"`       // 执行超时时间 (秒)，默认 300
+	TimeoutSec        int       `json:"timeout_sec"`           // 执行超时时间 (秒)，默认 300
 	Description       string    `json:"description,omitempty"` // 规则说明
-	AutoUnpackNested  bool      `json:"auto_unpack_nested"`  // 是否继续内置嵌套解压 (默认 true)
-	AutoMergePrefixes bool      `json:"auto_merge_prefixes"` // 是否继续内置前缀合并 (默认 true)
-	Enabled           bool      `json:"enabled"`           // 是否启用
+	AutoUnpackNested  bool      `json:"auto_unpack_nested"`    // 是否继续内置嵌套解压 (默认 true)
+	AutoMergePrefixes bool      `json:"auto_merge_prefixes"`   // 是否继续内置前缀合并 (默认 true)
+	Enabled           bool      `json:"enabled"`               // 是否启用
 	CreatedAt         time.Time `json:"created_at"`
 	UpdatedAt         time.Time `json:"updated_at"`
 }
@@ -1342,7 +1340,7 @@ type ToolSyncNodeStatus struct {
 	NodeName string    `json:"node_name"`
 	NodeRole string    `json:"node_role"` // manager | worker
 	NodeAddr string    `json:"node_addr"`
-	Status   string    `json:"status"`    // synced | failed | pending | skipped
+	Status   string    `json:"status"` // synced | failed | pending | skipped
 	Message  string    `json:"message,omitempty"`
 	SyncedAt time.Time `json:"synced_at"`
 }
@@ -1367,16 +1365,16 @@ type ToolProgram struct {
 
 // ChartScriptRule 客户自定义时序图表解析脚本规则
 type ChartScriptRule struct {
-	ID            string    `json:"id"`
-	Name          string    `json:"name"`           // 规则名称，例如 "Linux iostat 磁盘性能与利用率"
-	FilePattern   string    `json:"file_pattern"`   // 目标文件名通配符/正则表达式，例如 "(?i).*iostat.*\.log$" 或 "**/iostat*.txt"
-	Interpreter   string    `json:"interpreter"`    // 解释器，如 "/usr/bin/python3" 或 "/bin/bash"
-	ScriptContent string    `json:"script_content"` // 脚本源码文本
-	ScriptName    string    `json:"script_name"`    // 上传原始文件名，如 "parse_iostat.py"
-	Description          string    `json:"description"`                      // 规则描述与指标说明
-	DeviceExcludePattern string    `json:"device_exclude_pattern,omitempty"` // 默认排除设备/对象正则或逗号通配符，如 "^(loop|dm-|ram|sr).*$" 或 "loop*,dm-*"
-	DeviceIncludePattern string    `json:"device_include_pattern,omitempty"` // 默认只看设备/对象正则或逗号通配符，如 "^(sd|nvme).*$" 或 "sd*,nvme*"
-	ClusterMappings      []FileClusterMapping `json:"cluster_mappings,omitempty"`      // 基于文件名特征匹配的用户自定义服务点位聚类分组
+	ID                   string               `json:"id"`
+	Name                 string               `json:"name"`                             // 规则名称，例如 "Linux iostat 磁盘性能与利用率"
+	FilePattern          string               `json:"file_pattern"`                     // 目标文件名通配符/正则表达式，例如 "(?i).*iostat.*\.log$" 或 "**/iostat*.txt"
+	Interpreter          string               `json:"interpreter"`                      // 解释器，如 "/usr/bin/python3" 或 "/bin/bash"
+	ScriptContent        string               `json:"script_content"`                   // 脚本源码文本
+	ScriptName           string               `json:"script_name"`                      // 上传原始文件名，如 "parse_iostat.py"
+	Description          string               `json:"description"`                      // 规则描述与指标说明
+	DeviceExcludePattern string               `json:"device_exclude_pattern,omitempty"` // 默认排除设备/对象正则或逗号通配符，如 "^(loop|dm-|ram|sr).*$" 或 "loop*,dm-*"
+	DeviceIncludePattern string               `json:"device_include_pattern,omitempty"` // 默认只看设备/对象正则或逗号通配符，如 "^(sd|nvme).*$" 或 "sd*,nvme*"
+	ClusterMappings      []FileClusterMapping `json:"cluster_mappings,omitempty"`       // 基于文件名特征匹配的用户自定义服务点位聚类分组
 	EnableCompare        bool                 `json:"enable_compare"`                   // 是否允许跨节点共图对比 (默认关闭)
 	Enabled              bool                 `json:"enabled"`                          // 是否启用
 	IsBuiltin            bool                 `json:"is_builtin"`                       // 是否为系统内置出厂规则
@@ -1398,7 +1396,7 @@ type PointClusterGroup struct {
 type FileClusterMapping struct {
 	FilePattern           string              `json:"file_pattern"`                      // 文件名正则，如 "(?i).*osd.*pump\.log.*$"
 	ServiceName           string              `json:"service_name"`                      // 服务名称，如 "OSD 存储守护进程"
-	ExcludePointPattern   string              `json:"exclude_point_pattern,omitempty"`  // 该服务下需过滤/排除的点位正则，如 "(?i).*(debug|trace|tick|heartbeat|verbose).*"
+	ExcludePointPattern   string              `json:"exclude_point_pattern,omitempty"`   // 该服务下需过滤/排除的点位正则，如 "(?i).*(debug|trace|tick|heartbeat|verbose).*"
 	Clusters              []PointClusterGroup `json:"clusters"`                          // 用户显式配置的聚类列表
 	LatencyPointPattern   string              `json:"latency_point_pattern,omitempty"`   // 时延点位正则 (选填，留空则完全保持原始值，如 ^.*lat$)
 	BandwidthPointPattern string              `json:"bandwidth_point_pattern,omitempty"` // 带宽点位正则 (选填，留空则完全保持原始值，如 ^.*bytes$)
@@ -1417,26 +1415,26 @@ type ChartXAxis struct {
 // ChartSeries 图表指标数据系列
 type ChartSeries struct {
 	Name        string            `json:"name"`                   // 展示全名，如 "sda: 最大写时延"
-	Metric      string            `json:"metric,omitempty"`      // 纯指标标识，如 "w_await"
-	Group       string            `json:"group,omitempty"`       // 业务大类分组，如 "时延分析 (ms)"、"IO 大小与队列"
-	Groups      []string          `json:"groups,omitempty"`      // 所属多业务分组列表 (支持单点位共享归属于多个业务分组)
-	Target      string            `json:"target,omitempty"`      // 对应目标对象/设备，如 "sda"、"osd.12"
+	Metric      string            `json:"metric,omitempty"`       // 纯指标标识，如 "w_await"
+	Group       string            `json:"group,omitempty"`        // 业务大类分组，如 "时延分析 (ms)"、"IO 大小与队列"
+	Groups      []string          `json:"groups,omitempty"`       // 所属多业务分组列表 (支持单点位共享归属于多个业务分组)
+	Target      string            `json:"target,omitempty"`       // 对应目标对象/设备，如 "sda"、"osd.12"
 	Unit        string            `json:"unit"`                   // 单位，如 "%", "KB/s", "ms", "IOPS"
 	ChartType   string            `json:"chart_type,omitempty"`   // "line" | "area" | "bar"
 	Color       string            `json:"color,omitempty"`        // 专属折线与图例颜色 (如 "#38bdf8")，为空则由前端智能调色盘渲染
-	Tags        map[string]string `json:"tags,omitempty"`        // 灵活维度标签，如 {"device": "sda", "direction": "write"}
+	Tags        map[string]string `json:"tags,omitempty"`         // 灵活维度标签，如 {"device": "sda", "direction": "write"}
 	Data        []float64         `json:"data"`                   // 对应的数值数组
 	LineNumbers []int             `json:"line_numbers,omitempty"` // 该系列每个采样点对应的原始物理行号 (用于精准穿透)
 }
 
 // ChartGroupMeta 时序指标分组元数据
 type ChartGroupMeta struct {
-	ID            string `json:"id"`                      // 分组标识，如 "latency"
-	Name          string `json:"name"`                    // 分组名称，如 "时延分析 (ms)"
-	Unit          string `json:"unit"`                    // 该分组统一单位，如 "ms"
-	Count         int    `json:"count"`                   // 包含的系列数量
-	Description   string `json:"description,omitempty"`  // 分组说明
-	ViewMode      string `json:"view_mode,omitempty"`    // 该分组推荐的视图模式 ("line" | "heatmap" | "bar")
+	ID            string `json:"id"`                        // 分组标识，如 "latency"
+	Name          string `json:"name"`                      // 分组名称，如 "时延分析 (ms)"
+	Unit          string `json:"unit"`                      // 该分组统一单位，如 "ms"
+	Count         int    `json:"count"`                     // 包含的系列数量
+	Description   string `json:"description,omitempty"`     // 分组说明
+	ViewMode      string `json:"view_mode,omitempty"`       // 该分组推荐的视图模式 ("line" | "heatmap" | "bar")
 	IsUserDefined bool   `json:"is_user_defined,omitempty"` // 是否为用户显式配置的聚类组 (前端优先展示与高光标记)
 }
 
@@ -1462,20 +1460,20 @@ type ChartQuantiles struct {
 
 // ChartCoreSummary 记录单核全局负载峰值、均值与根因分布，供前端 0ms 即时排序与根因看板呈现
 type ChartCoreSummary struct {
-	Core          string  `json:"core"`                     // 核心名，如 "cpu37"
-	PeakUtil      float64 `json:"peak_util"`                // 峰值总利用率 (%)
-	AvgUtil       float64 `json:"avg_util"`                 // 平均总利用率 (%)
-	PeakUsr       float64 `json:"peak_usr"`                 // 峰值用户态 (%)
-	AvgUsr        float64 `json:"avg_usr"`                  // 平均用户态 (%)
-	PeakSys       float64 `json:"peak_sys"`                 // 峰值内核态 (%)
-	AvgSys        float64 `json:"avg_sys"`                  // 平均内核态 (%)
-	PeakSoft      float64 `json:"peak_soft"`                // 峰值软中断 (%)
-	AvgSoft       float64 `json:"avg_soft"`                 // 平均软中断 (%)
-	PeakIowait    float64 `json:"peak_iowait"`              // 峰值IO等待 (%)
-	AvgIowait     float64 `json:"avg_iowait"`               // 平均IO等待 (%)
-	PeakSteal     float64 `json:"peak_steal"`               // 峰值虚拟化窃取 (%)
-	AvgSteal      float64 `json:"avg_steal"`                // 平均虚拟化窃取 (%)
-	DominantCause string  `json:"dominant_cause"`           // 主要瓶颈根因: "soft" | "iowait" | "sys" | "usr" | "steal" | "normal"
+	Core          string  `json:"core"`           // 核心名，如 "cpu37"
+	PeakUtil      float64 `json:"peak_util"`      // 峰值总利用率 (%)
+	AvgUtil       float64 `json:"avg_util"`       // 平均总利用率 (%)
+	PeakUsr       float64 `json:"peak_usr"`       // 峰值用户态 (%)
+	AvgUsr        float64 `json:"avg_usr"`        // 平均用户态 (%)
+	PeakSys       float64 `json:"peak_sys"`       // 峰值内核态 (%)
+	AvgSys        float64 `json:"avg_sys"`        // 平均内核态 (%)
+	PeakSoft      float64 `json:"peak_soft"`      // 峰值软中断 (%)
+	AvgSoft       float64 `json:"avg_soft"`       // 平均软中断 (%)
+	PeakIowait    float64 `json:"peak_iowait"`    // 峰值IO等待 (%)
+	AvgIowait     float64 `json:"avg_iowait"`     // 平均IO等待 (%)
+	PeakSteal     float64 `json:"peak_steal"`     // 峰值虚拟化窃取 (%)
+	AvgSteal      float64 `json:"avg_steal"`      // 平均虚拟化窃取 (%)
+	DominantCause string  `json:"dominant_cause"` // 主要瓶颈根因: "soft" | "iowait" | "sys" | "usr" | "steal" | "normal"
 }
 
 // DiskMediaType 存储介质分类
@@ -1493,42 +1491,42 @@ const (
 
 // ChartDeviceSummary 记录单个磁盘全局负载峰值、均值与慢盘根因诊断
 type ChartDeviceSummary struct {
-	Device         string        `json:"device"`                    // 磁盘名，如 "sda", "nvme0n1"
-	MediaType      DiskMediaType `json:"media_type"`                // 推断或匹配到的介质类型
-	MediaReason    string        `json:"media_reason,omitempty"`    // 介质判定依据 (如 "命名匹配: nvme", "动态指纹: 谷值时延0.4ms")
-	PeakUtil       float64       `json:"peak_util"`                 // 峰值利用率 (%)
-	AvgUtil        float64       `json:"avg_util"`                  // 平均利用率 (%)
-	PeakReadAwait  float64       `json:"peak_r_await"`              // 峰值读时延 (ms)
-	AvgReadAwait   float64       `json:"avg_r_await"`               // 平均读时延 (ms)
+	Device         string        `json:"device"`                   // 磁盘名，如 "sda", "nvme0n1"
+	MediaType      DiskMediaType `json:"media_type"`               // 推断或匹配到的介质类型
+	MediaReason    string        `json:"media_reason,omitempty"`   // 介质判定依据 (如 "命名匹配: nvme", "动态指纹: 谷值时延0.4ms")
+	PeakUtil       float64       `json:"peak_util"`                // 峰值利用率 (%)
+	AvgUtil        float64       `json:"avg_util"`                 // 平均利用率 (%)
+	PeakReadAwait  float64       `json:"peak_r_await"`             // 峰值读时延 (ms)
+	AvgReadAwait   float64       `json:"avg_r_await"`              // 平均读时延 (ms)
 	PeakWriteAwait float64       `json:"peak_w_await"`             // 峰值写时延 (ms)
 	AvgWriteAwait  float64       `json:"avg_w_await"`              // 平均写时延 (ms)
-	PeakIOPS       float64       `json:"peak_iops"`                 // 峰值总 IOPS
-	AvgIOPS        float64       `json:"avg_iops"`                  // 平均总 IOPS
-	PeakQueue      float64       `json:"peak_queue"`                // 峰值队列深度 (aqu-sz)
-	AvgQueue       float64       `json:"avg_queue"`                 // 平均队列深度
-	PeerSkewRatio  float64       `json:"peer_skew_ratio"`           // 同侪偏斜倍数 (相比同类组中位数的倍数)
-	SlowDiskScore  float64       `json:"slow_disk_score"`           // 综合慢盘偏斜指数 (0.0~100.0)
-	DominantCause  string        `json:"dominant_cause"`            // "slow_disk" | "saturated" | "skew" | "normal"
-	DiagnosisDesc  string        `json:"diagnosis_desc,omitempty"`  // 人类可读诊断结论 (如 "NVMe 读时延 12.8ms 超标严重, 疑为坏道/GC卡死")
+	PeakIOPS       float64       `json:"peak_iops"`                // 峰值总 IOPS
+	AvgIOPS        float64       `json:"avg_iops"`                 // 平均总 IOPS
+	PeakQueue      float64       `json:"peak_queue"`               // 峰值队列深度 (aqu-sz)
+	AvgQueue       float64       `json:"avg_queue"`                // 平均队列深度
+	PeerSkewRatio  float64       `json:"peer_skew_ratio"`          // 同侪偏斜倍数 (相比同类组中位数的倍数)
+	SlowDiskScore  float64       `json:"slow_disk_score"`          // 综合慢盘偏斜指数 (0.0~100.0)
+	DominantCause  string        `json:"dominant_cause"`           // "slow_disk" | "saturated" | "skew" | "normal"
+	DiagnosisDesc  string        `json:"diagnosis_desc,omitempty"` // 人类可读诊断结论 (如 "NVMe 读时延 12.8ms 超标严重, 疑为坏道/GC卡死")
 }
 
 // ChartHeatmapDimension 单个指标维度的预分桶热力矩阵与分位数
 type ChartHeatmapDimension struct {
-	Metric    string         `json:"metric"`              // 指标标签 (如 "%util", "r_await")
-	Matrix    [][]float64    `json:"matrix"`              // M 设备/核 × N 分桶数据矩阵
-	Quantiles ChartQuantiles `json:"quantiles"`           // 对应的时序分位数曲线
+	Metric    string         `json:"metric"`    // 指标标签 (如 "%util", "r_await")
+	Matrix    [][]float64    `json:"matrix"`    // M 设备/核 × N 分桶数据矩阵
+	Quantiles ChartQuantiles `json:"quantiles"` // 对应的时序分位数曲线
 }
 
 // ChartHeatmapData 多核 CPU / 磁盘阵列时序热力图与分位数概览数据
 type ChartHeatmapData struct {
-	Cores           []string                          `json:"cores"`                      // 核心/设备标识列表，如 ["sda", "sdb"] 或 ["cpu0", "cpu1"]
-	Timestamps      []string                          `json:"timestamps"`                 // 时间分桶序列 (对应矩阵各列)
-	Matrix          [][]float64                       `json:"matrix"`                     // 矩阵数据: M 行 × N 列，Matrix[devIdx][timeIdx]
-	Quantiles       ChartQuantiles                    `json:"quantiles"`                  // 全局分位数时序，供上方概览带渲染
-	Metric          string                            `json:"metric"`                     // 当前呈现的主指标名称，如 "%util"
-	MetricDimension string                            `json:"metric_dimension,omitempty"` // 当前透视维度: "util" | "read_latency" | "write_latency" | "read_iops" | "write_iops"
-	CoreSummaries   []ChartCoreSummary                `json:"core_summaries,omitempty"`   // 全核统计汇总
-	DeviceSummaries []ChartDeviceSummary              `json:"device_summaries,omitempty"` // 全盘统计与慢盘诊断汇总
+	Cores           []string                         `json:"cores"`                      // 核心/设备标识列表，如 ["sda", "sdb"] 或 ["cpu0", "cpu1"]
+	Timestamps      []string                         `json:"timestamps"`                 // 时间分桶序列 (对应矩阵各列)
+	Matrix          [][]float64                      `json:"matrix"`                     // 矩阵数据: M 行 × N 列，Matrix[devIdx][timeIdx]
+	Quantiles       ChartQuantiles                   `json:"quantiles"`                  // 全局分位数时序，供上方概览带渲染
+	Metric          string                           `json:"metric"`                     // 当前呈现的主指标名称，如 "%util"
+	MetricDimension string                           `json:"metric_dimension,omitempty"` // 当前透视维度: "util" | "read_latency" | "write_latency" | "read_iops" | "write_iops"
+	CoreSummaries   []ChartCoreSummary               `json:"core_summaries,omitempty"`   // 全核统计汇总
+	DeviceSummaries []ChartDeviceSummary             `json:"device_summaries,omitempty"` // 全盘统计与慢盘诊断汇总
 	Dimensions      map[string]ChartHeatmapDimension `json:"dimensions,omitempty"`       // 所有指标维度预分桶数据字典 (支持前端 0ms 本地切换)
 }
 
@@ -1565,23 +1563,23 @@ type ChartFlamegraphData struct {
 
 // ChartDataResponse 完整的时序图表响应数据载荷
 type ChartDataResponse struct {
-	Title        string               `json:"title"`                    // 图表主标题
-	Description  string               `json:"description,omitempty"`    // 图表辅助描述
-	XAxis        ChartXAxis           `json:"x_axis"`                   // 横坐标定义
-	Series       []ChartSeries        `json:"series"`                   // 指标系列数据
-	Groups       []ChartGroupMeta     `json:"groups,omitempty"`         // 指标分组元数据列表
-	AvailablePoints []string          `json:"available_points,omitempty"` // 当前日志文件提取到的全量打点点位名称列表 (轻量名录，供点位梳理使用)
-	Anomalies    []ChartAnomaly       `json:"anomalies,omitempty"`      // 识别出的突变异常事件列表
-	TotalPoints  int                  `json:"total_points"`             // 原始全量点位总数
-	Downsampled  bool                 `json:"downsampled"`              // 是否经过了框架自动极值降采样
-	Resolution   string               `json:"resolution,omitempty"`     // 当前分辨率描述 (如 "降采样全景 (1500点)" 或 "高精原始秒级点位")
-	StartTime    string               `json:"start_time,omitempty"`     // 当前视口起始时间
-	EndTime      string               `json:"end_time,omitempty"`       // 当前视口结束时间
-	MatchedFile  string               `json:"matched_file,omitempty"`   // 命中的日志文件相对路径
-	ScriptRuleID string               `json:"script_rule_id,omitempty"` // 执行的脚本规则ID
-	Heatmap      *ChartHeatmapData    `json:"heatmap,omitempty"`        // 多核 CPU 时序热力图及分位数概览
-	Flamegraph   *ChartFlamegraphData `json:"flamegraph,omitempty"`     // 调用栈火焰图全景数据
-	SelectedCore string               `json:"selected_core,omitempty"`   // 当前下钻的特定单核标识 (如 "cpu37")
+	Title                string               `json:"title"`                            // 图表主标题
+	Description          string               `json:"description,omitempty"`            // 图表辅助描述
+	XAxis                ChartXAxis           `json:"x_axis"`                           // 横坐标定义
+	Series               []ChartSeries        `json:"series"`                           // 指标系列数据
+	Groups               []ChartGroupMeta     `json:"groups,omitempty"`                 // 指标分组元数据列表
+	AvailablePoints      []string             `json:"available_points,omitempty"`       // 当前日志文件提取到的全量打点点位名称列表 (轻量名录，供点位梳理使用)
+	Anomalies            []ChartAnomaly       `json:"anomalies,omitempty"`              // 识别出的突变异常事件列表
+	TotalPoints          int                  `json:"total_points"`                     // 原始全量点位总数
+	Downsampled          bool                 `json:"downsampled"`                      // 是否经过了框架自动极值降采样
+	Resolution           string               `json:"resolution,omitempty"`             // 当前分辨率描述 (如 "降采样全景 (1500点)" 或 "高精原始秒级点位")
+	StartTime            string               `json:"start_time,omitempty"`             // 当前视口起始时间
+	EndTime              string               `json:"end_time,omitempty"`               // 当前视口结束时间
+	MatchedFile          string               `json:"matched_file,omitempty"`           // 命中的日志文件相对路径
+	ScriptRuleID         string               `json:"script_rule_id,omitempty"`         // 执行的脚本规则ID
+	Heatmap              *ChartHeatmapData    `json:"heatmap,omitempty"`                // 多核 CPU 时序热力图及分位数概览
+	Flamegraph           *ChartFlamegraphData `json:"flamegraph,omitempty"`             // 调用栈火焰图全景数据
+	SelectedCore         string               `json:"selected_core,omitempty"`          // 当前下钻的特定单核标识 (如 "cpu37")
 	ViewMode             string               `json:"view_mode,omitempty"`              // 建议或当前展示模式 ("heatmap" | "line" | "flamegraph")
 	TimeFormat           string               `json:"time_format,omitempty"`            // 原始日志时间制式 ("12h" | "24h")
 	DeviceExcludePattern string               `json:"device_exclude_pattern,omitempty"` // 当前生效的设备排除模式
@@ -1594,7 +1592,7 @@ type AvailableChartItem struct {
 	FileRelativePath  string   `json:"file_relative_path"`  // 归档内相对路径，如 "storage-node-01/var/log/iostat.log"
 	FileName          string   `json:"file_name"`           // 文件名，如 "iostat.log"
 	FileSize          int64    `json:"file_size"`           // 文件字节大小
-	FileSizeFormatted string   `json:"file_size_formatted"`  // 人类可读大小，如 "42.5 MB"
+	FileSizeFormatted string   `json:"file_size_formatted"` // 人类可读大小，如 "42.5 MB"
 	HostOrNode        string   `json:"host_or_node"`        // 推断出的主机或节点名，如 "storage-node-01"
 	RuleID            string   `json:"rule_id"`             // 匹配命中的图表解析规则ID
 	RuleName          string   `json:"rule_name"`           // 规则显示名称
@@ -1603,7 +1601,7 @@ type AvailableChartItem struct {
 	CategoryIcon      string   `json:"category_icon"`       // 图标，如 "💽", "⚡", "🧠", "🌐", "🔀", "🔥", "📊"
 	Interpreter       string   `json:"interpreter"`         // 解释器 ("native:iostat" 等)
 	ViewMode          string   `json:"view_mode"`           // 建议视图 ("line" | "heatmap" | "flamegraph")
-	Description       string   `json:"description"`        // 规则描述
+	Description       string   `json:"description"`         // 规则描述
 	MetricTags        []string `json:"metric_tags"`         // 典型指标标签预览
 }
 
@@ -1648,10 +1646,10 @@ type ChartCompareRequest struct {
 	RuleID       string   `json:"rule_id"`
 	FilePaths    []string `json:"file_paths"`
 	Nodes        []string `json:"nodes,omitempty"`
-	TargetGroup  string   `json:"target_group,omitempty"`    // 目标指标分组 (复用单节点独立查看的 Groups，如 "磁盘利用率"、"CPU利用率分布")
-	Metric       string   `json:"metric,omitempty"`          // 单指标 (向后兼容)
-	Metrics      []string `json:"metrics,omitempty"`         // 用户勾选指定的 1 个或多个指标
-	TargetDevice string   `json:"target_device,omitempty"`   // 可选设备过滤 (针对 iostat 等多盘文件)
+	TargetGroup  string   `json:"target_group,omitempty"`  // 目标指标分组 (复用单节点独立查看的 Groups，如 "磁盘利用率"、"CPU利用率分布")
+	Metric       string   `json:"metric,omitempty"`        // 单指标 (向后兼容)
+	Metrics      []string `json:"metrics,omitempty"`       // 用户勾选指定的 1 个或多个指标
+	TargetDevice string   `json:"target_device,omitempty"` // 可选设备过滤 (针对 iostat 等多盘文件)
 	StartTime    string   `json:"start_time,omitempty"`
 	EndTime      string   `json:"end_time,omitempty"`
 	MaxPoints    int      `json:"max_points,omitempty"`
@@ -1687,10 +1685,10 @@ type MultiNodeChartResponse struct {
 	BaselineSeries   *ChartSeries         `json:"baseline_series,omitempty"`
 	DeltaSeries      []ChartSeries        `json:"delta_series,omitempty"`
 	NodeSkews        []NodeComparisonSkew `json:"node_skews,omitempty"`
-	Groups           []ChartGroupMeta     `json:"groups,omitempty"`         // 所有节点汇总的指标性能分组 (复用独立查看)
-	TargetGroup      string               `json:"target_group,omitempty"`   // 当前生效的指标分组
-	GroupMetrics     map[string][]string  `json:"group_metrics,omitempty"`  // 各分组包含的指标标识列表 (Group -> []Metric)
-	MetricLabels     map[string]string    `json:"metric_labels,omitempty"`  // 指标展示名映射 (Metric -> Label)
+	Groups           []ChartGroupMeta     `json:"groups,omitempty"`        // 所有节点汇总的指标性能分组 (复用独立查看)
+	TargetGroup      string               `json:"target_group,omitempty"`  // 当前生效的指标分组
+	GroupMetrics     map[string][]string  `json:"group_metrics,omitempty"` // 各分组包含的指标标识列表 (Group -> []Metric)
+	MetricLabels     map[string]string    `json:"metric_labels,omitempty"` // 指标展示名映射 (Metric -> Label)
 	AvailableMetrics []string             `json:"available_metrics"`
 	AvailableDevices []string             `json:"available_devices,omitempty"` // 可选设备清单 (如 sda, sdb 等)
 	Downsampled      bool                 `json:"downsampled"`
@@ -1698,11 +1696,11 @@ type MultiNodeChartResponse struct {
 
 // SuggestedAction AI 建议的可执行专家处置行动
 type SuggestedAction struct {
-	Title       string `json:"title"`                 // 行动标题，如 "排查从节点磁盘队列"
-	Command     string `json:"command"`               // 建议执行的 CLI 命令
-	RiskLevel   string `json:"risk_level"`            // low, medium, high, dangerous
-	Description string `json:"description"`           // 操作目的与安全建议
-	DryRun      bool   `json:"dry_run"`               // 是否支持预检/无害化检测
+	Title       string `json:"title"`       // 行动标题，如 "排查从节点磁盘队列"
+	Command     string `json:"command"`     // 建议执行的 CLI 命令
+	RiskLevel   string `json:"risk_level"`  // low, medium, high, dangerous
+	Description string `json:"description"` // 操作目的与安全建议
+	DryRun      bool   `json:"dry_run"`     // 是否支持预检/无害化检测
 }
 
 // AICopilotMessage 多轮交互问答消息
@@ -1731,7 +1729,7 @@ type CausalAnchor struct {
 // TroubleshootingStateMachine 故障排查因果状态机 (严格控制在 100~150 Tokens 预算内)
 type TroubleshootingStateMachine struct {
 	ConfirmedFacts   []CausalAnchor `json:"confirmed_facts"`   // 已确认事实（硬上限: 3 条）
-	RuledOutCauses   []CausalAnchor `json:"ruled_out_causes"`   // 已排除项（硬上限: 3 条）
+	RuledOutCauses   []CausalAnchor `json:"ruled_out_causes"`  // 已排除项（硬上限: 3 条）
 	ActiveHypotheses []CausalAnchor `json:"active_hypotheses"` // 存疑/待证假设（硬上限: 3 条）
 	PendingActions   []string       `json:"pending_actions"`   // 建议下一步行动（硬上限: 2 条）
 	Version          int64          `json:"version"`           // 状态自增版本
@@ -1777,20 +1775,21 @@ type AIAnalysisResult struct {
 	RawMarkdown      string            `json:"raw_markdown"`                // 生成的完整 Markdown 报告
 	PromptTokens     int               `json:"prompt_tokens"`               // 消耗的 Prompt Token 数
 	CompletionTokens int               `json:"completion_tokens"`           // 消耗的输出 Token 数
-	CacheHitTokens   int               `json:"cache_hit_tokens,omitempty"`   // Prompt Caching 命中的 Token 数量
+	CacheHitTokens   int               `json:"cache_hit_tokens,omitempty"`  // Prompt Caching 命中的 Token 数量
+	UsageEstimated   bool              `json:"usage_estimated,omitempty"`   // 当上游未返回确切 Token Usage 时标记为字符估算值
 	MetricAnomalies  []MetricAnomaly   `json:"metric_anomalies,omitempty"`  // 对齐抽取的底层指标异动
 	AnalyzedAt       time.Time         `json:"analyzed_at"`                 // 分析完成时间
 }
 
 // AIGlossaryTerm 企业专有术语与缩写定义
 type AIGlossaryTerm struct {
-	Term           string   `json:"term"`                      // 缩写或术语名称，如 "CHUNK_SEAL"
-	FullName       string   `json:"full_name"`                 // 全称，如 "数据分块定稿封装"
-	StorageType    string   `json:"storage_type,omitempty"`   // 适用服务类型 (如 "Generic", "Ceph, MinIO", 逗号分隔)
-	Module         string   `json:"module"`                    // 所属服务内组件/模块，如 "StorageEngine", "MDS", "Raft"
-	Definition     string   `json:"definition"`                // 核心业务机理定义
-	FailureImpact  string   `json:"failure_impact"`            // 异常时的连锁反应与影响
-	CommonPatterns []string `json:"common_patterns"`           // 日志中出现的常见匹配关键词
+	Term           string   `json:"term"`                   // 缩写或术语名称，如 "CHUNK_SEAL"
+	FullName       string   `json:"full_name"`              // 全称，如 "数据分块定稿封装"
+	StorageType    string   `json:"storage_type,omitempty"` // 适用服务类型 (如 "Generic", "Ceph, MinIO", 逗号分隔)
+	Module         string   `json:"module"`                 // 所属服务内组件/模块，如 "StorageEngine", "MDS", "Raft"
+	Definition     string   `json:"definition"`             // 核心业务机理定义
+	FailureImpact  string   `json:"failure_impact"`         // 异常时的连锁反应与影响
+	CommonPatterns []string `json:"common_patterns"`        // 日志中出现的常见匹配关键词
 }
 
 // MatchesCategory 判断专有术语是否适用于目标服务分类 (支持多服务逗号切分)
@@ -1863,16 +1862,16 @@ func (wf *AIWorkflowDefinition) MatchesCategory(targetCategory string) bool {
 
 // ComponentSubDiagnosis 单组件局部微推演结论
 type ComponentSubDiagnosis struct {
-	Step           int                   `json:"step"`
-	StageName      string                `json:"stage_name"`
-	ComponentName  string                `json:"component_name"`
-	FilePath       string                `json:"file_path"`
-	Status         string                `json:"status"` // normal, warning, error, blocked, root_cause, skipped
-	DurationMs     int64                 `json:"duration_ms"`
-	ScanStats      SingleFileAIScanStats `json:"scan_stats"`
-	Summary        string                `json:"summary"` // 局部简短结论 (1-2 句话)
-	KeyEvents      []string              `json:"key_events,omitempty"`
-	RawAnalysis    string                `json:"raw_analysis,omitempty"`
+	Step          int                   `json:"step"`
+	StageName     string                `json:"stage_name"`
+	ComponentName string                `json:"component_name"`
+	FilePath      string                `json:"file_path"`
+	Status        string                `json:"status"` // normal, warning, error, blocked, root_cause, skipped
+	DurationMs    int64                 `json:"duration_ms"`
+	ScanStats     SingleFileAIScanStats `json:"scan_stats"`
+	Summary       string                `json:"summary"` // 局部简短结论 (1-2 句话)
+	KeyEvents     []string              `json:"key_events,omitempty"`
+	RawAnalysis   string                `json:"raw_analysis,omitempty"`
 }
 
 // WorkflowAIAnalysisResult 业务流多组件联合 AI 诊断最终结果
@@ -1885,7 +1884,7 @@ type WorkflowAIAnalysisResult struct {
 	BrokenStage        string                  `json:"broken_stage"`
 	GlobalSummary      string                  `json:"global_summary"`
 	GlobalReport       string                  `json:"global_report"` // 完整 Markdown 综合诊断正文
-	MermaidTrace       string                  `json:"mermaid_trace"`  // 跨组件 Mermaid 时序因果调用图
+	MermaidTrace       string                  `json:"mermaid_trace"` // 跨组件 Mermaid 时序因果调用图
 	SuggestedActions   []SuggestedAction       `json:"suggested_actions,omitempty"`
 	Model              string                  `json:"model"`
 	Provider           string                  `json:"provider"`
@@ -1922,46 +1921,46 @@ const (
 type AINoiseProposal struct {
 	ID            string      `json:"id"`
 	Rule          AINoiseRule `json:"rule"`
-	SubmittedBy   string      `json:"submitted_by"`             // 提交人用户名
-	SubmitterRole string      `json:"submitter_role"`           // 提交人角色 (admin | user)
-	ArchiveID     string      `json:"archive_id,omitempty"`     // 来源归档日志包ID
+	SubmittedBy   string      `json:"submitted_by"`              // 提交人用户名
+	SubmitterRole string      `json:"submitter_role"`            // 提交人角色 (admin | user)
+	ArchiveID     string      `json:"archive_id,omitempty"`      // 来源归档日志包ID
 	SourceLogFile string      `json:"source_log_file,omitempty"` // 来源具体日志文件
-	Status        string      `json:"status"`                   // pending (待审核), approved (已通过), rejected (已驳回)
-	ReviewComment string      `json:"review_comment,omitempty"` // 审核意见/批注
-	ReviewedBy    string      `json:"reviewed_by,omitempty"`    // 审核管理员用户名
-	ReviewedAt    time.Time   `json:"reviewed_at,omitempty"`    // 审核时间
-	CreatedAt     time.Time   `json:"created_at"`               // 提报时间
-	UpdatedAt     time.Time   `json:"updated_at"`               // 更新时间
+	Status        string      `json:"status"`                    // pending (待审核), approved (已通过), rejected (已驳回)
+	ReviewComment string      `json:"review_comment,omitempty"`  // 审核意见/批注
+	ReviewedBy    string      `json:"reviewed_by,omitempty"`     // 审核管理员用户名
+	ReviewedAt    time.Time   `json:"reviewed_at,omitempty"`     // 审核时间
+	CreatedAt     time.Time   `json:"created_at"`                // 提报时间
+	UpdatedAt     time.Time   `json:"updated_at"`                // 更新时间
 }
 
 // AIModelProfile 单个大模型服务配置档案
 type AIModelProfile struct {
-	ID          string   `json:"id"`                     // 唯一标识 (UUID 或 prof-xxx)
-	Name        string   `json:"name"`                   // 展示备注名称 (如 "Ollama 本地私有 R1", "阿里云百炼 Qwen-Plus")
-	Provider    string   `json:"provider"`               // openai, ollama, vllm, mock
-	BaseURL     string   `json:"base_url"`               // 接口端点地址
+	ID          string   `json:"id"`                    // 唯一标识 (UUID 或 prof-xxx)
+	Name        string   `json:"name"`                  // 展示备注名称 (如 "Ollama 本地私有 R1", "阿里云百炼 Qwen-Plus")
+	Provider    string   `json:"provider"`              // openai, ollama, vllm, mock
+	BaseURL     string   `json:"base_url"`              // 接口端点地址
 	APIKey      string   `json:"api_key,omitempty"`     // 访问凭据 (存储脱敏或明文)
-	Model       string   `json:"model"`                  // 真实模型名称 (如 deepseek-r1:70b)
+	Model       string   `json:"model"`                 // 真实模型名称 (如 deepseek-r1:70b)
 	Temperature *float64 `json:"temperature,omitempty"` // 采样温度 (0.0 ~ 2.0，默认 0.35)
-	TimeoutSec  int      `json:"timeout_sec,omitempty"`  // 单次推演超时秒数 (默认 600)
-	MaxTokens   int      `json:"max_tokens,omitempty"`   // 单次最大输出 Token (默认 8192)
+	TimeoutSec  int      `json:"timeout_sec,omitempty"` // 单次推演超时秒数 (默认 600)
+	MaxTokens   int      `json:"max_tokens,omitempty"`  // 单次最大输出 Token (默认 8192)
 	CreatedAt   string   `json:"created_at,omitempty"`
 	UpdatedAt   string   `json:"updated_at,omitempty"`
 }
 
 // AIConfig 大模型配置
 type AIConfig struct {
-	Enabled             bool             `json:"enabled"`                         // 是否启用 AI 分析
-	Provider            string           `json:"provider"`                        // openai, ollama, vllm, mock
-	BaseURL             string           `json:"base_url"`                        // 接口地址，如 http://localhost:11434/v1 或 https://api.deepseek.com/v1
-	APIKey              string           `json:"api_key"`                         // API 密钥 (本地 Ollama/vLLM 可为空)
-	Model               string           `json:"model"`                           // 模型名称，如 deepseek-r1:70b, qwen2.5:72b, gpt-4o
-	TimeoutSec          int              `json:"timeout_sec"`                     // 请求超时时间 (秒)，默认 600 (10分钟)
-	MaxTokens           int              `json:"max_tokens,omitempty"`            // 单次最大输出 Token 上限，默认 8192
-	Temperature         *float64         `json:"temperature,omitempty"`           // 采样温度 (0.0 ~ 2.0，默认 0.35)
-	AutoAnalyzeCritical bool             `json:"auto_analyze_critical"`           // 是否对 CRITICAL/FATAL 级别日志自动执行后台分析
-	ActiveModelID       string           `json:"active_model_id,omitempty"`       // 当前生效模型档案 ID
-	Models              []AIModelProfile `json:"models,omitempty"`                // 用户已配置的模型档案列表
+	Enabled             bool             `json:"enabled"`                   // 是否启用 AI 分析
+	Provider            string           `json:"provider"`                  // openai, ollama, vllm, mock
+	BaseURL             string           `json:"base_url"`                  // 接口地址，如 http://localhost:11434/v1 或 https://api.deepseek.com/v1
+	APIKey              string           `json:"api_key"`                   // API 密钥 (本地 Ollama/vLLM 可为空)
+	Model               string           `json:"model"`                     // 模型名称，如 deepseek-r1:70b, qwen2.5:72b, gpt-4o
+	TimeoutSec          int              `json:"timeout_sec"`               // 请求超时时间 (秒)，默认 600 (10分钟)
+	MaxTokens           int              `json:"max_tokens,omitempty"`      // 单次最大输出 Token 上限，默认 8192
+	Temperature         *float64         `json:"temperature,omitempty"`     // 采样温度 (0.0 ~ 2.0，默认 0.35)
+	AutoAnalyzeCritical bool             `json:"auto_analyze_critical"`     // 是否对 CRITICAL/FATAL 级别日志自动执行后台分析
+	ActiveModelID       string           `json:"active_model_id,omitempty"` // 当前生效模型档案 ID
+	Models              []AIModelProfile `json:"models,omitempty"`          // 用户已配置的模型档案列表
 }
 
 // GetEffectiveTemperature 获取有效采样温度 (若未设置返回 0.35 默认值)
@@ -2050,31 +2049,45 @@ func (c *AIConfig) SetActiveModel(modelID string) bool {
 
 // SingleFileAIScanStats 单日志文件扫描与消噪统计战报
 type SingleFileAIScanStats struct {
-	ArchiveID            string  `json:"archive_id"`
-	FilePath             string  `json:"file_path"`
-	TotalLinesScanned    int64   `json:"total_lines_scanned"`
-	MatchedLevelLines    int     `json:"matched_level_lines"`
-	SuppressedNoises     int     `json:"suppressed_noises"`
-	MatchedKnownFaults   int     `json:"matched_known_faults"`   // 已识别已知故障总行数/频次
-	FilteredCoreLines    int     `json:"filtered_core_lines"`
-	NoiseSuppressionRate float64 `json:"noise_suppression_rate"` // 消噪率百分比 (0.0 ~ 100.0)
-	DurationMs           int64   `json:"duration_ms"`
-	FromCache            bool    `json:"from_cache,omitempty"`    // 是否命中二级缓存
-	RuleOutdated         bool    `json:"rule_outdated,omitempty"` // 规则库是否已更新（提示用户可重新推演）
-	RuleVersion          string  `json:"rule_version,omitempty"`  // 规则库版本指纹
+	ArchiveID            string                     `json:"archive_id"`
+	FilePath             string                     `json:"file_path"`
+	TotalLinesScanned    int64                      `json:"total_lines_scanned"`
+	FileTotalLines       int64                      `json:"file_total_lines,omitempty"`   // 文件真实物理总行数
+	ScannedStartLine     int64                      `json:"scanned_start_line,omitempty"` // 扫描子集的物理起始行
+	ScannedEndLine       int64                      `json:"scanned_end_line,omitempty"`   // 扫描子集的物理结束行
+	FileVersion          string                     `json:"file_version,omitempty"`       // 物理日志文件版本指纹
+	MatchedLevelLines    int                        `json:"matched_level_lines"`
+	SuppressedNoises     int                        `json:"suppressed_noises"`
+	MatchedKnownFaults   int                        `json:"matched_known_faults"` // 已识别已知故障总行数/频次
+	FilteredCoreLines    int                        `json:"filtered_core_lines"`
+	NoiseSuppressionRate float64                    `json:"noise_suppression_rate"` // 消噪率百分比 (0.0 ~ 100.0)
+	DurationMs           int64                      `json:"duration_ms"`
+	FromCache            bool                       `json:"from_cache,omitempty"`           // 是否命中二级缓存
+	RuleOutdated         bool                       `json:"rule_outdated,omitempty"`        // 规则库是否已更新（提示用户可重新推演）
+	RuleVersion          string                     `json:"rule_version,omitempty"`         // 规则库版本指纹
 	SaliencyInfoEvents   []PreIncidentSaliencyEvent `json:"saliency_info_events,omitempty"` // 逆向抓取的前序高熵 INFO 诱因
 
+	// 聚类筛选与 Token 预算截断指示
+	TotalClusters    int  `json:"total_clusters,omitempty"`    // 检出的聚类总数
+	SelectedClusters int  `json:"selected_clusters,omitempty"` // 最终精选注入 Prompt 的事件聚类数
+	OmittedClusters  int  `json:"omitted_clusters,omitempty"`  // 因预算或上限折叠省略的聚类数
+	IsTruncated      bool `json:"is_truncated,omitempty"`      // 是否因预算保护对聚类或单样本执行了截断
+
 	// 前端驼峰兼容字段
-	TotalLines         int64 `json:"totalLines,omitempty"`
-	MatchedWarnError   int   `json:"matchedWarnError,omitempty"`
-	SuppressedNoise    int   `json:"suppressedNoise,omitempty"`
-	MatchedKnownFault  int   `json:"matchedKnownFault,omitempty"`
-	ClusterCount       int   `json:"clusterCount,omitempty"`
-	ScanDurationMs     int64 `json:"scanDurationMs,omitempty"`
+	TotalLines        int64 `json:"totalLines,omitempty"`
+	MatchedWarnError  int   `json:"matchedWarnError,omitempty"`
+	SuppressedNoise   int   `json:"suppressedNoise,omitempty"`
+	MatchedKnownFault int   `json:"matchedKnownFault,omitempty"`
+	ClusterCount      int   `json:"clusterCount,omitempty"`
+	ScanDurationMs    int64 `json:"scanDurationMs,omitempty"`
+
+	// 覆盖范围警告 (如反向扫描追溯上限截断)
+	CoverageWarnings []string `json:"coverage_warnings,omitempty"`
 }
 
 // PreIncidentSaliencyEvent 逆向抓取的故障前序关键诱因 INFO 事件
 type PreIncidentSaliencyEvent struct {
+	EvidenceID string `json:"evidence_id,omitempty"` // 稳定证据溯源 ID (格式: ev_<file>_L<line>)
 	LineNumber int64  `json:"line_number"`
 	Timestamp  string `json:"timestamp"`
 	Category   string `json:"category"` // "CONFIG_LIFECYCLE", "TOPOLOGY", "RESOURCE", "STORAGE", "NETWORK"
@@ -2083,7 +2096,7 @@ type PreIncidentSaliencyEvent struct {
 
 // ParamMetricStats 聚类内数值变元的分布与长尾毛刺统计
 type ParamMetricStats struct {
-	MetricName string  `json:"metric_name"`           // 如 "latency(ms)", "timeout(s)"
+	MetricName string  `json:"metric_name"` // 如 "latency(ms)", "timeout(s)"
 	Min        float64 `json:"min"`
 	Max        float64 `json:"max"`
 	Avg        float64 `json:"avg"`
@@ -2094,16 +2107,23 @@ type ParamMetricStats struct {
 
 // SingleFileEvent 表示经清洗、消噪、规则匹配与聚类后的单文件核心异常事件
 type SingleFileEvent struct {
-	LineNumber    int64   `json:"line_number"`
-	LastLine      int64   `json:"last_line"`
-	Level         string  `json:"level"`
-	Timestamp     string  `json:"timestamp"`
-	EndTimestamp  string  `json:"end_timestamp,omitempty"`
-	Content       string  `json:"content"`
-	Template      string  `json:"template"`
-	Count         int     `json:"count"`
-	BurstVelocity float64 `json:"burst_velocity,omitempty"` // 突发速率 (次/分)
-	AnomalyType   string  `json:"anomaly_type,omitempty"`   // SURGE (突发雪崩), EMERGING (首发涌现), PERIODIC (常态分布)
+	EvidenceID        string  `json:"evidence_id,omitempty"`     // 稳定证据唯一 ID (格式: ev_<file>_L<line>)
+	LineNumber        int64   `json:"line_number"`               // 样本捕获首行
+	LastLine          int64   `json:"last_line"`                 // 聚类模式在全局末次出现的物理行号 (聚合指标)
+	SampleEndLine     int64   `json:"sample_end_line,omitempty"` // 样本本身连续物理行结束号 (多行堆栈折叠)
+	StartByte         int64   `json:"start_byte,omitempty"`      // 物理文件起始字节偏移
+	EndByte           int64   `json:"end_byte,omitempty"`        // 物理文件结束字节偏移
+	FileVersion       string  `json:"file_version,omitempty"`    // 稳定的文件版本指纹
+	Level             string  `json:"level"`
+	Timestamp         string  `json:"timestamp"`
+	EndTimestamp      string  `json:"end_timestamp,omitempty"`
+	Content           string  `json:"content"`
+	Template          string  `json:"template"`
+	Count             int     `json:"count"`
+	BurstVelocity     float64 `json:"burst_velocity,omitempty"`      // 突发速率 (次/分)
+	AnomalyType       string  `json:"anomaly_type,omitempty"`        // SURGE (突发雪崩), EMERGING (首发涌现), PERIODIC (常态分布)
+	IsStackTruncated  bool    `json:"is_stack_truncated,omitempty"`  // 多行堆栈是否超过最大捕获行(25行)而发生了尾部省略
+	CapturedLineCount int     `json:"captured_line_count,omitempty"` // 样本实际捕获的物理连续行数
 
 	// 已知故障规则识别关联字段
 	RuleID       string `json:"rule_id,omitempty"`
@@ -2121,42 +2141,48 @@ type SingleFileEvent struct {
 
 // SingleFileAIScanOptions 单文件流式扫描与聚类配置选项
 type SingleFileAIScanOptions struct {
-	ArchiveID   string  `json:"archive_id,omitempty"`   // 归档包 ID
-	StartTime   string  `json:"start_time,omitempty"`   // 起始时间过滤 (如 "2026-09-28 10:00:00")
-	EndTime     string  `json:"end_time,omitempty"`     // 结束时间过滤 (如 "2026-09-28 10:30:00")
-	TailLines   int     `json:"tail_lines,omitempty"`   // 仅采样末尾最新 N 行 (0 为全量扫描)
-	BypassCache bool    `json:"bypass_cache,omitempty"` // 是否绕过缓存强制重新扫描与推演
-	EnableAgentHops bool `json:"enable_agent_hops,omitempty"` // 是否允许 Agent 跨文件自主下钻 (Phase 3)
-	MaxHops         int  `json:"max_hops,omitempty"`          // 最大跳数限制 (默认 2，上限 3)
-	FaultRules      []*Rule `json:"-"`                         // 可选：传入系统故障规则库进行已知故障匹配
+	ArchiveID       string  `json:"archive_id,omitempty"`        // 归档包 ID
+	StartTime       string  `json:"start_time,omitempty"`        // 起始时间过滤 (如 "2026-09-28 10:00:00")
+	EndTime         string  `json:"end_time,omitempty"`          // 结束时间过滤 (如 "2026-09-28 10:30:00")
+	TailLines       int     `json:"tail_lines,omitempty"`        // 仅采样末尾最新 N 行 (0 为全量扫描)
+	BypassCache     bool    `json:"bypass_cache,omitempty"`      // 是否绕过缓存强制重新扫描与推演
+	EnableAgentHops bool    `json:"enable_agent_hops,omitempty"` // 是否允许 Agent 跨文件自主下钻 (Phase 3)
+	MaxHops         int     `json:"max_hops,omitempty"`          // 最大跳数限制 (默认 2，上限 3)
+	FaultRules      []*Rule `json:"-"`                           // 可选：传入系统故障规则库进行已知故障匹配
+	FileVersion     string  `json:"file_version,omitempty"`      // 远程/上游文件的稳定版本标识 (如 worker 返回的 nanosecond 或内容哈希)
+	FileSize        int64   `json:"file_size,omitempty"`         // 远程/上游文件大小
 }
 
 // AgentHopTrace 记录 Agent 自主下钻单跳轨迹 (Phase 3)
 type AgentHopTrace struct {
-	HopIndex     int    `json:"hop_index"`     // 跳数序号 (1, 2, 3)
-	Target       string `json:"target"`        // 探查目标 (如 osd.2, 192.168.1.10)
-	ToolName     string `json:"tool_name"`     // 工具名称 (query_peer_log, list_archive_nodes)
+	HopIndex     int    `json:"hop_index"`               // 跳数序号 (1, 2, 3)
+	Target       string `json:"target"`                  // 探查目标 (如 osd.2, 192.168.1.10)
+	ToolName     string `json:"tool_name"`               // 工具名称 (query_peer_log, list_archive_nodes)
 	ResolvedFile string `json:"resolved_file,omitempty"` // 命中的物理日志文件相对路径
-	Thought      string `json:"thought"`       // 模型当步思考动因
-	ActionInput  string `json:"action_input"`  // 工具入参 JSON
-	Observation  string `json:"observation"`   // 工具返回观测摘要
-	LinesMatched int    `json:"lines_matched"` // 命中的日志行数
-	DurationMs   int64  `json:"duration_ms"`   // 该步工具执行耗时
+	Thought      string `json:"thought"`                 // 模型当步思考动因
+	ActionInput  string `json:"action_input"`            // 工具入参 JSON
+	Observation  string `json:"observation"`             // 工具返回观测摘要
+	LinesMatched int    `json:"lines_matched"`           // 命中的日志行数
+	DurationMs   int64  `json:"duration_ms"`             // 该步工具执行耗时
 }
 
 // PeerLogEvidence 记录跨文件探查获取到的对端日志物理证据 (用于跨文件出处校验防幻觉)
 type PeerLogEvidence struct {
-	NodeID     string `json:"node_id,omitempty"` // 节点标识 (如 "192.168.1.10" 或 "osd.2")
-	RelPath    string `json:"rel_path"`          // 对端相对路径 (如 "osd.2.log")
-	LineNumber int64  `json:"line_number"`       // 对端物理行号
-	Timestamp  string `json:"timestamp"`         // 日志时间戳
-	Level      string `json:"level"`             // 日志级别
-	Content    string `json:"content"`           // 日志原始文本
+	EvidenceID  string `json:"evidence_id,omitempty"`  // 稳定证据唯一 ID
+	StartByte   int64  `json:"start_byte,omitempty"`   // 物理文件起始字节偏移
+	EndByte     int64  `json:"end_byte,omitempty"`     // 物理文件结束字节偏移
+	FileVersion string `json:"file_version,omitempty"` // 稳定文件版本指纹
+	NodeID      string `json:"node_id,omitempty"`      // 节点标识 (如 "192.168.1.10" 或 "osd.2")
+	RelPath     string `json:"rel_path"`               // 对端相对路径 (如 "osd.2.log")
+	LineNumber  int64  `json:"line_number"`            // 对端物理行号
+	Timestamp   string `json:"timestamp"`              // 日志时间戳
+	Level       string `json:"level"`                  // 日志级别
+	Content     string `json:"content"`                // 日志原始文本
 }
 
 // CitationVerificationDetail 单处引用校验明细 (后台留痕)
 type CitationVerificationDetail struct {
-	OriginalText string `json:"original_text"` // 原始引文字符串，如 "[出处: L105]" 或 "[出处: osd.2.log#L58]"
+	OriginalText string `json:"original_text"`         // 原始引文字符串，如 "[出处: L105]" 或 "[证据: ev_xxx]"
 	FileTarget   string `json:"file_target,omitempty"` // 引用的目标文件 (主文件或对端文件)
 	LineStart    int64  `json:"line_start"`
 	LineEnd      int64  `json:"line_end"`
@@ -2172,7 +2198,11 @@ type CitationVerificationReport struct {
 	ValidCitations        int                          `json:"valid_citations"`
 	HallucinatedCitations int                          `json:"hallucinated_citations"`
 	CorrectedCitations    int                          `json:"corrected_citations"`
-	AccuracyRate          float64                      `json:"accuracy_rate"` // 真实度比率 (0.0% ~ 100.0%)
+	AccuracyRate          float64                      `json:"accuracy_rate"`              // 真实度比率 (0.0% ~ 100.0%)
+	LocationQuality       string                       `json:"location_quality"`           // verified, partially_verified, unverified, not_assessed
+	AssessmentStatus      string                       `json:"assessment_status"`          // assessed, not_assessed, unknown
+	SemanticSupport       string                       `json:"semantic_support,omitempty"` // not_assessed (与位置核验正交，不背书业务推演事实真实性)
+	Warnings              []string                     `json:"warnings,omitempty"`         // 引用与范围相关的明确告警
 	Details               []CitationVerificationDetail `json:"details,omitempty"`
 }
 
@@ -2184,21 +2214,27 @@ type SingleFileAICachedRecord struct {
 	ModelName          string                      `json:"model_name"`
 	RuleVersion        string                      `json:"rule_version"` // 生成推演时的规则库指纹
 	AnalyzedAt         time.Time                   `json:"analyzed_at"`
+	ExpiresAt          time.Time                   `json:"expires_at,omitempty"`
+	ByteSize           int64                       `json:"byte_size,omitempty"`
+	Status             string                      `json:"status,omitempty"` // completed
 	Stats              SingleFileAIScanStats       `json:"stats"`
 	Events             []SingleFileEvent           `json:"events"`
-	SaliencyInfoEvents []PreIncidentSaliencyEvent `json:"saliency_info_events,omitempty"`
+	SaliencyInfoEvents []PreIncidentSaliencyEvent  `json:"saliency_info_events,omitempty"`
 	AgentTraces        []AgentHopTrace             `json:"agent_traces,omitempty"`
 	PeerEvidences      []PeerLogEvidence           `json:"peer_evidences,omitempty"`
 	Prompt             string                      `json:"prompt"`
 	FinalContent       string                      `json:"final_content"`
 	CitationReport     *CitationVerificationReport `json:"citation_report,omitempty"`
+	CoverageWarnings   []string                    `json:"coverage_warnings,omitempty"`
+	AIAnalysis         *AIAnalysisResult           `json:"ai_analysis,omitempty"`
 }
 
 // SingleFileAIAnalysisResult 单日志文件 AI 深度分析推演结果
 type SingleFileAIAnalysisResult struct {
+	Status             string                      `json:"status,omitempty"` // completed, partial, failed
 	Stats              SingleFileAIScanStats       `json:"stats"`
 	Events             []SingleFileEvent           `json:"events,omitempty"`
-	SaliencyInfoEvents []PreIncidentSaliencyEvent `json:"saliency_info_events,omitempty"`
+	SaliencyInfoEvents []PreIncidentSaliencyEvent  `json:"saliency_info_events,omitempty"`
 	AgentTraces        []AgentHopTrace             `json:"agent_traces,omitempty"`
 	PeerEvidences      []PeerLogEvidence           `json:"peer_evidences,omitempty"`
 	AIAnalysis         *AIAnalysisResult           `json:"ai_analysis"`
@@ -2209,6 +2245,7 @@ type SingleFileAIAnalysisResult struct {
 	RuleOutdated       bool                        `json:"rule_outdated,omitempty"`
 	RuleVersion        string                      `json:"rule_version,omitempty"`
 	CitationReport     *CitationVerificationReport `json:"citation_report,omitempty"`
+	CoverageWarnings   []string                    `json:"coverage_warnings,omitempty"`
 }
 
 // SingleFileAIChatRequest 单文件推演报告对话追问请求
@@ -2242,14 +2279,14 @@ type ManagerUpgradeResult struct {
 type UpgradeLog struct {
 	ID             string               `json:"id"`
 	UpgradeTime    time.Time            `json:"upgrade_time"`
-	Operator       string               `json:"operator"`       // 操作人 (用户名)
-	OperatorRole   string               `json:"operator_role"`  // 角色
+	Operator       string               `json:"operator"`      // 操作人 (用户名)
+	OperatorRole   string               `json:"operator_role"` // 角色
 	ClientIP       string               `json:"client_ip"`
-	PackageName    string               `json:"package_name"`   // 上传包文件名
-	PackageSize    int64                `json:"package_size"`   // 包大小 (字节)
-	PackageMD5     string               `json:"package_md5"`    // MD5 哈希校验码
+	PackageName    string               `json:"package_name"`             // 上传包文件名
+	PackageSize    int64                `json:"package_size"`             // 包大小 (字节)
+	PackageMD5     string               `json:"package_md5"`              // MD5 哈希校验码
 	TargetVersion  string               `json:"target_version,omitempty"` // 目标版本
-	Status         string               `json:"status"`         // "success" | "partial_success" | "failed"
+	Status         string               `json:"status"`                   // "success" | "partial_success" | "failed"
 	Message        string               `json:"message"`
 	ManagerUpgrade ManagerUpgradeResult `json:"manager_upgrade"`
 	WorkerUpgrades []WorkerUpgradeItem  `json:"worker_upgrades"`
@@ -2266,14 +2303,14 @@ type AuditLog struct {
 	UserRole   string    `json:"user_role"`
 	ClientIP   string    `json:"client_ip"`
 	UserAgent  string    `json:"user_agent,omitempty"`
-	Module     string    `json:"module"`       // 用户管理 / 故障规则 / 误报治理 / 系统升级 / 日志归档 / 集群节点 / 告警运维 / 预处理清洗 / AI知识库 / 认证授权
-	Action     string    `json:"action"`       // 创建 / 更新 / 删除 / 导入 / 导出 / 审核批准 / 审核驳回 / 升级 / 恢复 / 标记误报 / 确认告警 / 解除告警 / 登录 / 登出
-	TargetID   string    `json:"target_id"`    // 资源标识 (ID/名称/文件名)
-	TargetDesc string    `json:"target_desc"`  // 资源描述或摘要
-	Detail     string    `json:"detail"`       // 变更具体详情或关键参数 (JSON/文本)
-	Status     string    `json:"status"`       // "success" | "failed"
+	Module     string    `json:"module"`      // 用户管理 / 故障规则 / 误报治理 / 系统升级 / 日志归档 / 集群节点 / 告警运维 / 预处理清洗 / AI知识库 / 认证授权
+	Action     string    `json:"action"`      // 创建 / 更新 / 删除 / 导入 / 导出 / 审核批准 / 审核驳回 / 升级 / 恢复 / 标记误报 / 确认告警 / 解除告警 / 登录 / 登出
+	TargetID   string    `json:"target_id"`   // 资源标识 (ID/名称/文件名)
+	TargetDesc string    `json:"target_desc"` // 资源描述或摘要
+	Detail     string    `json:"detail"`      // 变更具体详情或关键参数 (JSON/文本)
+	Status     string    `json:"status"`      // "success" | "failed"
 	ErrorMsg   string    `json:"error_msg,omitempty"`
-	DurationMs int64     `json:"duration_ms"`  // 操作耗时 (毫秒)
+	DurationMs int64     `json:"duration_ms"` // 操作耗时 (毫秒)
 }
 
 // AuditLogFilter 审计日志多维条件查询过滤器
@@ -2300,5 +2337,3 @@ func SafeGo(name string, fn func()) {
 		fn()
 	}()
 }
-
-

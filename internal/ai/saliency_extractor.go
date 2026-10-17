@@ -1,10 +1,15 @@
 package ai
 
 import (
+	"bufio"
+	"context"
+	"io"
+	"os"
 	"strings"
 	"sync"
 	"time"
 
+	"dist-log-analyzer/internal/indexer"
 	"dist-log-analyzer/internal/model"
 )
 
@@ -245,4 +250,151 @@ func (rb *InfoRingBuffer) ExtractPreIncidentWindow(
 	}
 
 	return candidates
+}
+
+// isHighSeverityLogLevel 准确探测是否属于 WARN/ERROR/FATAL 等高危严重级别，避免误将告警作为正常 INFO 诱因收录
+func isHighSeverityLogLevel(lineBytes []byte) bool {
+	lvl := detectLogLevelBytes(lineBytes)
+	return lvl != "INFO" && lvl != "DEBUG" && lvl != "TRACE"
+}
+
+// ExtractPreIncidentWindowFromFile 针对确立的故障突变锚点执行有界二次反向扫描
+// 严格控制扫描边界 (最多向前追溯 1000 行)、最大单行长度 (64KB 自动截断容错)、关键字过滤与上下文取消检查
+// 即使后续有成千上万行正常日志，也绝不丢弃突变点前序高熵 INFO 诱因
+func ExtractPreIncidentWindowFromFile(
+	ctx context.Context,
+	filePath string,
+	targetLine int64,
+	targetTime time.Time,
+	windowSeconds float64,
+	maxLines int,
+	extraOpts ...string,
+) ([]model.PreIncidentSaliencyEvent, error) {
+	if targetLine <= 1 || filePath == "" {
+		return nil, nil
+	}
+	if windowSeconds <= 0 {
+		windowSeconds = 60.0
+	}
+	if maxLines <= 0 {
+		maxLines = 15
+	}
+
+	relPath := ""
+	fileVersion := ""
+	archiveID := ""
+	if len(extraOpts) > 0 {
+		relPath = extraOpts[0]
+	}
+	if len(extraOpts) > 1 {
+		fileVersion = extraOpts[1]
+	}
+	if len(extraOpts) > 2 {
+		archiveID = extraOpts[2]
+	}
+
+	f, err := os.Open(filePath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	// 确定有界扫描起点：最多向前检索 1000 行
+	startScanLine := targetLine - 1000
+	if startScanLine < 1 {
+		startScanLine = 1
+	}
+
+	reader := bufio.NewReaderSize(f, 64*1024)
+	var currentLine int64 = 0
+	var candidates []model.PreIncidentSaliencyEvent
+	hasTargetTime := !targetTime.IsZero()
+
+	for {
+		currentLine++
+
+		// 关键防护 1: context 取消检查必须在跳过前序行之前执行，确保对超大文件扫描立即可取消
+		if ctx != nil {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			default:
+			}
+		}
+
+		if currentLine >= targetLine {
+			break
+		}
+
+		lineBytes, isPrefix, rErr := reader.ReadLine()
+		if rErr != nil {
+			if rErr == io.EOF {
+				break
+			}
+			return nil, rErr
+		}
+
+		// 关键防护 2: 若单行超过 64KB，循环丢弃后续分片，但不让扫描静默失败
+		for isPrefix {
+			_, isPrefix, rErr = reader.ReadLine()
+			if rErr != nil {
+				break
+			}
+		}
+
+		if currentLine < startScanLine {
+			continue
+		}
+
+		// 关键防护 3: 准确过滤 WARN/ERROR/FATAL 告警日志，严禁将告警混入正常 INFO 诱因
+		if isHighSeverityLogLevel(lineBytes) {
+			continue
+		}
+
+		lineLower := strings.ToLower(string(lineBytes))
+		category, matched := MatchSaliencyCategory(lineLower)
+		if !matched {
+			continue
+		}
+
+		lineStr := strings.TrimSpace(string(lineBytes))
+		var tsStr string
+		var t time.Time
+		var ok bool
+		t, tsStr, ok = indexer.ExtractSearchTimestamp(lineStr)
+
+		if hasTargetTime && ok && !t.IsZero() {
+			diff := targetTime.Sub(t).Seconds()
+			if diff < 0 || diff > windowSeconds {
+				continue
+			}
+		} else if targetLine-currentLine > 300 {
+			// 若无时间戳，物理跨度超过 300 行则忽略
+			continue
+		}
+
+		evID := ""
+		if relPath != "" {
+			evID = GenerateEvidenceIDWithArchive(archiveID, relPath, currentLine, currentLine, fileVersion)
+		}
+
+		candidates = append(candidates, model.PreIncidentSaliencyEvent{
+			EvidenceID: evID,
+			LineNumber: currentLine,
+			Timestamp:  tsStr,
+			Category:   category,
+			Content:    lineStr,
+		})
+
+		// 保持有界队列，避免内存膨胀
+		if len(candidates) > maxLines*2 {
+			candidates = candidates[1:]
+		}
+	}
+
+	if len(candidates) > maxLines {
+		candidates = candidates[len(candidates)-maxLines:]
+	}
+
+	return candidates, nil
 }

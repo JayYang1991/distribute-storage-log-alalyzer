@@ -20,13 +20,13 @@ import (
 var (
 	reTimestamp = regexp.MustCompile(`^(\d{4}[-/]\d{2}[-/]\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[+-]\d{2}:?\d{2}|Z)?|\[\d{4}[-/]\d{2}[-/]\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?\]|[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})`)
 	// 全面支持日志级别全拼与常用缩写 (如 ERR, CRIT, WRN, INF, DBG, FTL, TRC)
-	reLogLevel  = regexp.MustCompile(`(?i)\b(FATAL|FTL|CRIT(?:ICAL)?|ERROR|ERR|WARN(?:ING)?|WRN|INFO|INF|DEBUG|DBG|TRACE|TRC)\b`)
-	reIPv4Port  = regexp.MustCompile(`\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?::\d+)?\b`)
-	reUUID      = regexp.MustCompile(`\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b`)
-	reHex       = regexp.MustCompile(`\b0x[0-9a-fA-F]+\b`)
-	reDigits    = regexp.MustCompile(`\b\d+\b`)
-	reQuoted    = regexp.MustCompile(`"([^"\\]|\\.)*"|'([^'\\]|\\.)*'`)
-	reTraceID   = regexp.MustCompile(`(?i)\b(?:trace_?id|request_?id|req_?id|span_?id)[=:]\s*([a-zA-Z0-9_-]+)`)
+	reLogLevel = regexp.MustCompile(`(?i)\b(FATAL|FTL|CRIT(?:ICAL)?|ERROR|ERR|WARN(?:ING)?|WRN|INFO|INF|DEBUG|DBG|TRACE|TRC)\b`)
+	reIPv4Port = regexp.MustCompile(`\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(?::\d+)?\b`)
+	reUUID     = regexp.MustCompile(`\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b`)
+	reHex      = regexp.MustCompile(`\b0x[0-9a-fA-F]+\b`)
+	reDigits   = regexp.MustCompile(`\b\d+\b`)
+	reQuoted   = regexp.MustCompile(`"([^"\\]|\\.)*"|'([^'\\]|\\.)*'`)
+	reTraceID  = regexp.MustCompile(`(?i)\b(?:trace_?id|request_?id|req_?id|span_?id)[=:]\s*([a-zA-Z0-9_-]+)`)
 )
 
 // DrainNode 前缀树节点
@@ -37,17 +37,23 @@ type DrainNode struct {
 
 // Cluster 模板簇
 type Cluster struct {
-	ID         string
-	Tokens     []string
-	Sample     string
-	SampleFile string
-	SampleLine int64
-	LastLine   int64
-	Count      int64
-	Level      string
-	FirstSeen  string
-	LastSeen   string
-	Files      map[string]bool
+	ID                string
+	Tokens            []string
+	Sample            string
+	SampleFile        string
+	SampleLine        int64
+	LastLine          int64
+	SampleEndLine     int64 // 样本本身连续物理行结束号 (多行堆栈折叠)
+	StartByte         int64 // 物理文件起始字节偏移
+	EndByte           int64 // 物理文件结束字节偏移
+	SampleEndByte     int64 // 捕获样本前缀物理结束字节
+	IsSampleTruncated bool  // 是否因超过行数上限发生堆栈折叠截断
+	CapturedLineCount int   // 实际捕获包含的连续物理行数
+	Count             int64
+	Level             string
+	FirstSeen         string
+	LastSeen          string
+	Files             map[string]bool
 }
 
 type CompiledPreprocessRule struct {
@@ -389,6 +395,23 @@ func (d *DrainMiner) AddLogWithLine(raw string, file string, lineNo int64) {
 
 // AddLogWithLineSpan 向聚类器投递一条日志，并携带物理起止行号 (全面支持多行堆栈折叠)
 func (d *DrainMiner) AddLogWithLineSpan(raw string, file string, startLine, endLine int64) *Cluster {
+	return d.AddLogWithLineSpanAndOffsets(raw, file, startLine, endLine, 0, 0)
+}
+
+// AddLogWithLineSpanAndOffsets 向聚类器投递一条日志，并携带物理起止行号与字节偏移 (全面支持多行堆栈折叠与物理定位)
+func (d *DrainMiner) AddLogWithLineSpanAndOffsets(raw string, file string, startLine, endLine, startByte, endByte int64) *Cluster {
+	return d.AddLogWithLineSpanOffsetsAndTruncation(raw, file, startLine, endLine, startByte, endByte, endLine, endByte, false, 1)
+}
+
+// AddLogWithLineSpanOffsetsAndTruncation 向聚类器投递一条日志，显式区分捕获前缀区间与原始多行堆栈折叠范围
+func (d *DrainMiner) AddLogWithLineSpanOffsetsAndTruncation(
+	raw string,
+	file string,
+	startLine, endLine, startByte, endByte int64,
+	sampleEndLine, sampleEndByte int64,
+	isTruncated bool,
+	capturedLines int,
+) *Cluster {
 	d.mu.Lock()
 	rules := d.compiledCustomRules
 	d.mu.Unlock()
@@ -467,18 +490,33 @@ func (d *DrainMiner) AddLogWithLineSpan(raw string, file string, startLine, endL
 			return nil
 		}
 		clusterID := fmt.Sprintf("tpl_%x", md5.Sum([]byte(strings.Join(rawTokens, " "))))[:10]
+		if sampleEndLine <= 0 {
+			sampleEndLine = endLine
+		}
+		if sampleEndByte <= 0 {
+			sampleEndByte = endByte
+		}
+		if capturedLines <= 0 {
+			capturedLines = 1
+		}
 		newCluster := &Cluster{
-			ID:         clusterID,
-			Tokens:     rawTokens,
-			Sample:     raw,
-			SampleFile: file,
-			SampleLine: startLine,
-			LastLine:   endLine,
-			Count:      1,
-			Level:      level,
-			FirstSeen:  ts,
-			LastSeen:   ts,
-			Files:      make(map[string]bool),
+			ID:                clusterID,
+			Tokens:            rawTokens,
+			Sample:            raw,
+			SampleFile:        file,
+			SampleLine:        startLine,
+			LastLine:          endLine,
+			SampleEndLine:     sampleEndLine,
+			StartByte:         startByte,
+			EndByte:           endByte,
+			SampleEndByte:     sampleEndByte,
+			IsSampleTruncated: isTruncated,
+			CapturedLineCount: capturedLines,
+			Count:             1,
+			Level:             level,
+			FirstSeen:         ts,
+			LastSeen:          ts,
+			Files:             make(map[string]bool),
 		}
 		if file != "" {
 			newCluster.Files[file] = true
@@ -665,11 +703,32 @@ func (d *DrainMiner) Merge(other *DrainMiner) {
 		cluster := d.treeSearch(d.root, oc.Tokens)
 		if cluster != nil {
 			cluster.Count += oc.Count
-			if oc.LastSeen != "" {
-				cluster.LastSeen = oc.LastSeen
-			}
 			if oc.LastLine > cluster.LastLine {
 				cluster.LastLine = oc.LastLine
+				if oc.LastSeen != "" {
+					cluster.LastSeen = oc.LastSeen
+				}
+			} else if cluster.LastSeen == "" && oc.LastSeen != "" {
+				cluster.LastSeen = oc.LastSeen
+			}
+
+			// 保留更早出现的物理采样锚点与其连续物理行号、样本内容、字节偏移与 FirstSeen
+			if oc.SampleLine > 0 && (cluster.SampleLine <= 0 || oc.SampleLine < cluster.SampleLine) {
+				cluster.SampleLine = oc.SampleLine
+				cluster.SampleEndLine = oc.SampleEndLine
+				cluster.Sample = oc.Sample
+				cluster.SampleFile = oc.SampleFile
+				cluster.FirstSeen = oc.FirstSeen
+				cluster.StartByte = oc.StartByte
+				cluster.EndByte = oc.EndByte
+				cluster.SampleEndByte = oc.SampleEndByte
+				cluster.IsSampleTruncated = oc.IsSampleTruncated
+				cluster.CapturedLineCount = oc.CapturedLineCount
+			} else if cluster.SampleEndLine <= 0 && oc.SampleEndLine > 0 {
+				cluster.SampleEndLine = oc.SampleEndLine
+				cluster.SampleEndByte = oc.SampleEndByte
+				cluster.IsSampleTruncated = oc.IsSampleTruncated
+				cluster.CapturedLineCount = oc.CapturedLineCount
 			}
 			for f := range oc.Files {
 				cluster.Files[f] = true
@@ -697,17 +756,23 @@ func (d *DrainMiner) Merge(other *DrainMiner) {
 			tokensCopy := make([]string, len(oc.Tokens))
 			copy(tokensCopy, oc.Tokens)
 			newC := &Cluster{
-				ID:         oc.ID,
-				Tokens:     tokensCopy,
-				Sample:     oc.Sample,
-				SampleFile: oc.SampleFile,
-				SampleLine: oc.SampleLine,
-				LastLine:   oc.LastLine,
-				Count:      oc.Count,
-				Level:      oc.Level,
-				FirstSeen:  oc.FirstSeen,
-				LastSeen:   oc.LastSeen,
-				Files:      copiedFiles,
+				ID:                oc.ID,
+				Tokens:            tokensCopy,
+				Sample:            oc.Sample,
+				SampleFile:        oc.SampleFile,
+				SampleLine:        oc.SampleLine,
+				LastLine:          oc.LastLine,
+				SampleEndLine:     oc.SampleEndLine,
+				StartByte:         oc.StartByte,
+				EndByte:           oc.EndByte,
+				SampleEndByte:     oc.SampleEndByte,
+				IsSampleTruncated: oc.IsSampleTruncated,
+				CapturedLineCount: oc.CapturedLineCount,
+				Count:             oc.Count,
+				Level:             oc.Level,
+				FirstSeen:         oc.FirstSeen,
+				LastSeen:          oc.LastSeen,
+				Files:             copiedFiles,
 			}
 			d.clusters = append(d.clusters, newC)
 			d.treeAdd(d.root, newC)

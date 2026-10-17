@@ -53,6 +53,7 @@ func TestCopilot_UnificationAndExport(t *testing.T) {
 	_ = st.SaveUser(&model.User{
 		Username: "admin",
 		Role:     model.RoleAdmin,
+		Status:   "active",
 	})
 
 	archID := "arc_unification_test_1"

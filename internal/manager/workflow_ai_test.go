@@ -131,7 +131,7 @@ func TestAIWorkflow_ComponentActivationAndStreamIntegration(t *testing.T) {
 	osdFile := filepath.Join(archiveExtractDir, "osd.3.log")
 	osdContent := strings.Join([]string{
 		"2026-09-27 12:00:01 [INFO] osd.3 ready",
-		"2026-09-27 12:00:02 [WARN] probe timeout on link 3", // 应被已有白名单消除
+		"2026-09-27 12:00:02 [WARN] probe timeout on link 3",                            // 应被已有白名单消除
 		"2026-09-27 12:00:04 [ERROR] FATAL disk I/O error on /dev/nvme0n1: device hung", // 真实根因
 	}, "\n")
 	_ = os.WriteFile(osdFile, []byte(osdContent), 0644)
@@ -150,7 +150,7 @@ func TestAIWorkflow_ComponentActivationAndStreamIntegration(t *testing.T) {
 	srv := NewServer(cfg, st, http.Dir(tempDir))
 	adminToken := "test-workflow-ai-token"
 	srv.sessions.Store(adminToken, "admin")
-	_ = st.SaveUser(&model.User{Username: "admin", Role: model.RoleAdmin})
+	_ = st.SaveUser(&model.User{Username: "admin", Role: model.RoleAdmin, Status: "active"})
 
 	// 5. 验证 GET /api/ai/workflows?archive_id=xxx
 	// 期望：自动基于 archive.Category="Ceph" 生效 Ceph 流程，屏蔽 Kubernetes 流程
@@ -287,7 +287,7 @@ func TestAIWorkflow_DeleteAndExamplesAPI(t *testing.T) {
 	srv := NewServer(cfg, st, http.Dir(tempDir))
 	token := "test-admin-token"
 	srv.sessions.Store(token, "admin")
-	_ = st.SaveUser(&model.User{Username: "admin", Role: model.RoleAdmin})
+	_ = st.SaveUser(&model.User{Username: "admin", Role: model.RoleAdmin, Status: "active"})
 	_ = st.SaveCategory(&model.ComponentCategory{
 		ID:            "cat_ceph",
 		Name:          "Ceph",
@@ -383,5 +383,3 @@ func TestAIWorkflow_DeleteAndExamplesAPI(t *testing.T) {
 		}
 	}
 }
-
-

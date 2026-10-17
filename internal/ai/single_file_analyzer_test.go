@@ -101,7 +101,7 @@ func TestSingleFileAnalyzer_ScanAndFilter(t *testing.T) {
 	}
 
 	// 7. 验证 Prompt 包含核心三章节推演指令，且彻底去除了现场排查与结构化行动清单 JSON
-	if !strings.Contains(prompt, "RCA") || !strings.Contains(prompt, "单组件时序状态恶化推演") || !strings.Contains(prompt, "对分布式集群系统的波及风险评估") {
+	if !strings.Contains(prompt, "RCA") || !strings.Contains(prompt, "单组件时序状态演进与转折点") || !strings.Contains(prompt, "波及风险") {
 		t.Errorf("Prompt 缺少核心微观推演指令或结构提示: %s", prompt)
 	}
 	if strings.Contains(prompt, "suggested_actions") || strings.Contains(prompt, "可执行的现场排查与修复指令") || strings.Contains(prompt, "结构化行动清单 JSON") {
@@ -110,8 +110,8 @@ func TestSingleFileAnalyzer_ScanAndFilter(t *testing.T) {
 
 	// 8. 验证 RenderSingleFileSystemPrompt 包含角色、事实锚定与三章节规范，且无 CLI/JSON 冗余要求
 	sysPrompt := RenderSingleFileSystemPrompt()
-	if !strings.Contains(sysPrompt, "【核心准则与防幻觉铁律】") || !strings.Contains(sysPrompt, "【输出规范与结构约束】") {
-		t.Errorf("RenderSingleFileSystemPrompt 缺少防幻觉铁律或输出规范: %s", sysPrompt)
+	if !strings.Contains(sysPrompt, "【核心准则与诊断信任原则】") || !strings.Contains(sysPrompt, "【输出规范与结构约束】") {
+		t.Errorf("RenderSingleFileSystemPrompt 缺少诊断信任原则或输出规范: %s", sysPrompt)
 	}
 	if strings.Contains(sysPrompt, "suggested_actions") || strings.Contains(sysPrompt, "CLI 命令安全红线") {
 		t.Errorf("RenderSingleFileSystemPrompt 违规包含了已废弃的 CLI 或 suggested_actions JSON 规范: %s", sysPrompt)
@@ -129,9 +129,9 @@ func TestSingleFileAnalyzer_FourStagePipeline_KnownFaultMatching(t *testing.T) {
 
 	logLines := []string{
 		"[2026-09-29 10:00:01] INFO: osd peer handshake initiated",
-		"[2026-09-29 10:00:02] WARN: benign probe ping timeout to 10.0.0.2 after 3s", // 应被阶段 1 误报白名单过滤
-		"[2026-09-29 10:00:03] ERROR: disk /dev/sdb write timeout after 45000ms latency", // 应被阶段 2 命中已知故障规则 DiskTimeout
-		"[2026-09-29 10:00:04] ERROR: disk /dev/sdb write timeout after 45000ms latency", // 重复行，同样命中已知故障
+		"[2026-09-29 10:00:02] WARN: benign probe ping timeout to 10.0.0.2 after 3s",              // 应被阶段 1 误报白名单过滤
+		"[2026-09-29 10:00:03] ERROR: disk /dev/sdb write timeout after 45000ms latency",          // 应被阶段 2 命中已知故障规则 DiskTimeout
+		"[2026-09-29 10:00:04] ERROR: disk /dev/sdb write timeout after 45000ms latency",          // 重复行，同样命中已知故障
 		"[2026-09-29 10:00:05] CRITICAL: unknown unexpected segment header corruption 0xdeadbeef", // 未知高危异常
 	}
 	if err := os.WriteFile(logPath, []byte(strings.Join(logLines, "\n")), 0644); err != nil {
@@ -225,15 +225,15 @@ func TestSingleFileAnalyzer_FourStagePipeline_KnownFaultMatching(t *testing.T) {
 		t.Errorf("unknownEvent expected IsKnownFault = false")
 	}
 
-	// 4. 验证阶段 4: Prompt 装配展示确凿已知故障，且不含 CLI / JSON 行动清单
+	// 4. 验证阶段 4: Prompt 装配展示已知故障特征规则，且不含 CLI / JSON 行动清单
 	prompt := RenderSingleFilePrompt("ceph-osd-known-fault.log", stats, events, nil, nil)
-	if !strings.Contains(prompt, "已通过规则引擎识别的确凿已知故障") {
-		t.Errorf("Prompt 未包含已识别确凿已知故障章节: %s", prompt)
+	if !strings.Contains(prompt, "已匹配的已知故障特征规则") {
+		t.Errorf("Prompt 未包含已匹配的已知故障特征规则章节: %s", prompt)
 	}
-	if !strings.Contains(prompt, "磁盘写超时与响应夯死") || !strings.Contains(prompt, "原发起因 (Origin)") {
+	if !strings.Contains(prompt, "磁盘写超时与响应夯死") || !strings.Contains(prompt, "候选起因 (Origin)") {
 		t.Errorf("Prompt 缺少已知故障规则名称或角色: %s", prompt)
 	}
-	if !strings.Contains(prompt, "🎯 已知故障: 磁盘写超时与响应夯死") {
+	if !strings.Contains(prompt, "🎯 匹配特征: 磁盘写超时与响应夯死") {
 		t.Errorf("Prompt 聚类时序中缺少已知故障醒目标识: %s", prompt)
 	}
 	// 确保严格移除了排查指令与 JSON 代码块
@@ -552,7 +552,7 @@ func TestSingleFileAnalyzer_Phase2_SaliencyAndParamMetrics(t *testing.T) {
 	logPath := filepath.Join(tmpDir, "osd.1.log")
 
 	logLines := []string{
-		"[2026-03-29 10:00:00] INFO: heartbeat ok from peer 10.0.0.1 alive", // benign INFO, filtered
+		"[2026-03-29 10:00:00] INFO: heartbeat ok from peer 10.0.0.1 alive",        // benign INFO, filtered
 		"[2026-03-29 10:00:02] INFO: admin reload config update applied for osd.1", // CONFIG_LIFECYCLE
 		"[2026-03-29 10:00:05] INFO: pg 3.1b deep-scrub initiated on /dev/nvme0n1", // CONFIG_LIFECYCLE
 		"[2026-03-29 10:00:10] WARN: slow IO detected on disk /dev/nvme0n1: latency 1800ms exceeds threshold",
@@ -630,7 +630,7 @@ func TestSingleFileAnalyzer_Phase2_SaliencyAndParamMetrics(t *testing.T) {
 
 	// 3. 验证 Prompt 渲染
 	prompt := RenderSingleFilePrompt("osd.1.log", stats, events, nil, nil)
-	if !strings.Contains(prompt, "### 三、故障突变前序诱因时序线索 (Pre-Incident Saliency Window") {
+	if !strings.Contains(prompt, "### 三、故障突变前序时序线索 (Pre-Incident Saliency Window") {
 		t.Errorf("Prompt missing Pre-Incident Saliency Window section")
 	}
 	if !strings.Contains(prompt, "admin reload config") {
@@ -643,10 +643,10 @@ func TestSingleFileAnalyzer_Phase2_SaliencyAndParamMetrics(t *testing.T) {
 		t.Errorf("Prompt missing latency metrics & tail spike info: %s", prompt)
 	}
 
-	// 4. 验证系统提示词
+	// 4. 验证系统提示词遵循 Diagnostic Trust 原则 (假说排序与因果审慎，严禁强制断言单一确诊)
 	sysPrompt := RenderSingleFileSystemPrompt()
-	if !strings.Contains(sysPrompt, "诱因因果贯通铁律") {
-		t.Errorf("System prompt missing causal chaining rule: %s", sysPrompt)
+	if !strings.Contains(sysPrompt, "假说排序与因果审慎") {
+		t.Errorf("System prompt missing hypothesis ranking and diagnostic trust rule: %s", sysPrompt)
 	}
 }
 
@@ -763,7 +763,3 @@ func TestSingleFileAnalyzer_LargeFileMultiCorePerformanceGuardian(t *testing.T) 
 		}
 	}
 }
-
-
-
-

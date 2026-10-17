@@ -1,9 +1,11 @@
 package store
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -638,15 +640,67 @@ func (s *Store) DeleteAINoiseProposal(id string) error {
 
 // ================= 单文件 AI 推演二级持久化缓存 =================
 
-// SaveSingleFileAICache 保存单文件 AI 推演结果至持久化缓存
+var (
+	maxSingleFileAICacheRecordLimitBytes int64 = 64 * 1024 * 1024
+	maxSingleFileAICacheTotalBytes       int64 = 64 * 1024 * 1024
+)
+
+// SetSingleFileAICacheLimitsForTest 供单元测试有界配置 L2 单条与总量字节上限，避免内存分配过大
+func SetSingleFileAICacheLimitsForTest(singleLimit, totalLimit int64) func() {
+	origSingle := maxSingleFileAICacheRecordLimitBytes
+	origTotal := maxSingleFileAICacheTotalBytes
+	maxSingleFileAICacheRecordLimitBytes = singleLimit
+	maxSingleFileAICacheTotalBytes = totalLimit
+	return func() {
+		maxSingleFileAICacheRecordLimitBytes = origSingle
+		maxSingleFileAICacheTotalBytes = origTotal
+	}
+}
+
+// SaveSingleFileAICache 保存单文件 AI 推演结果至持久化缓存 (仅允许保存 completed 状态，且设置 TTL，不修改入参对象所有权)
 func (s *Store) SaveSingleFileAICache(record *model.SingleFileAICachedRecord) error {
 	if record == nil || strings.TrimSpace(record.CacheKey) == "" {
 		return errors.New("cache record or cache key cannot be empty")
 	}
-	data, err := json.Marshal(record)
+	if record.Status != "" && record.Status != "completed" {
+		return fmt.Errorf("cannot cache non-completed ai analysis result (status: %s)", record.Status)
+	}
+
+	// 浅拷贝避免对入参所有权产生副作用
+	recCopy := *record
+	recCopy.Status = "completed"
+	if recCopy.ExpiresAt.IsZero() {
+		recCopy.ExpiresAt = time.Now().Add(7 * 24 * time.Hour)
+	}
+	if recCopy.AnalyzedAt.IsZero() {
+		recCopy.AnalyzedAt = time.Now()
+	}
+
+	// 先行序列化并在 1 步内稳定 ByteSize，确保持久化内容包含与底层存储字节严格一致的 ByteSize
+	recCopy.ByteSize = 0
+	preData, err := json.Marshal(&recCopy)
 	if err != nil {
 		return fmt.Errorf("marshal single file ai cache failed: %w", err)
 	}
+	recCopy.ByteSize = int64(len(preData))
+	data, err := json.Marshal(&recCopy)
+	if err != nil {
+		return fmt.Errorf("marshal single file ai cache with size failed: %w", err)
+	}
+	if recCopy.ByteSize != int64(len(data)) {
+		recCopy.ByteSize = int64(len(data))
+		data, err = json.Marshal(&recCopy)
+		if err != nil {
+			return fmt.Errorf("marshal single file ai cache with stabilized size failed: %w", err)
+		}
+	}
+
+	incomingSize := int64(len(data))
+	// 关键防护: 单条记录超过持久化限额时直接报错拒绝，杜绝进入事务清空已有数据库
+	if incomingSize > maxSingleFileAICacheRecordLimitBytes {
+		return fmt.Errorf("single cache record size %d exceeds L2 limit %d", incomingSize, maxSingleFileAICacheRecordLimitBytes)
+	}
+
 	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketSingleAICache)
 		if b == nil {
@@ -656,11 +710,107 @@ func (s *Store) SaveSingleFileAICache(record *model.SingleFileAICachedRecord) er
 				return bErr
 			}
 		}
-		return b.Put([]byte(record.CacheKey), data)
+
+		// 检查总量与字节硬上限 (最多保留 500 个推理结果或 64MB)
+		const maxL2Entries = 500
+
+		type l2EntryInfo struct {
+			key        []byte
+			size       int64
+			analyzedAt time.Time
+		}
+
+		var entries []l2EntryInfo
+		var expiredKeys [][]byte
+		now := time.Now()
+
+		c := b.Cursor()
+		for k, v := c.First(); k != nil; k, v = c.Next() {
+			vSize := int64(len(v))
+			var item model.SingleFileAICachedRecord
+			t := time.Time{}
+			if jErr := json.Unmarshal(v, &item); jErr == nil {
+				if !item.ExpiresAt.IsZero() && now.After(item.ExpiresAt) {
+					expiredKeys = append(expiredKeys, append([]byte(nil), k...))
+				}
+				if item.Status != "" && item.Status != "completed" {
+					// 严禁 legacy 非 completed 记录留存
+					expiredKeys = append(expiredKeys, append([]byte(nil), k...))
+				}
+				t = item.AnalyzedAt
+			}
+			entries = append(entries, l2EntryInfo{
+				key:        append([]byte(nil), k...),
+				size:       vSize,
+				analyzedAt: t,
+			})
+		}
+
+		// 1. 优先清理已过期与非法状态条目
+		for _, k := range expiredKeys {
+			_ = b.Delete(k)
+		}
+
+		// 2. 统计当前有效常驻条目 (排除已删除项以及当前即将被覆写的同 key 条目，防止覆写时误淘汰无关条目)
+		var activeEntries []l2EntryInfo
+		var totalBytes int64 = 0
+		for _, e := range entries {
+			if bytes.Equal(e.key, []byte(recCopy.CacheKey)) {
+				continue
+			}
+			if b.Get(e.key) != nil {
+				activeEntries = append(activeEntries, e)
+				totalBytes += e.size
+			}
+		}
+		count := len(activeEntries)
+
+		// 按真实推演时间 AnalyzedAt 从最老到最新排序 (LRU/FIFO 真实时间戳淘汰)
+		sort.Slice(activeEntries, func(i, j int) bool {
+			return activeEntries[i].analyzedAt.Before(activeEntries[j].analyzedAt)
+		})
+
+		// 淘汰直到总条数与总字节满足上限容纳新条目
+		for i := 0; i < len(activeEntries) && (count >= maxL2Entries || totalBytes+incomingSize > maxSingleFileAICacheTotalBytes); i++ {
+			_ = b.Delete(activeEntries[i].key)
+			count--
+			totalBytes -= activeEntries[i].size
+		}
+
+		return b.Put([]byte(recCopy.CacheKey), data)
 	})
 }
 
-// GetSingleFileAICache 读取单文件 AI 推演的持久化缓存
+// PruneExpiredSingleFileAICache 清理所有已超期且未被读取的持久化缓存行 (L2 GC)
+func (s *Store) PruneExpiredSingleFileAICache() (int, error) {
+	pruned := 0
+	err := s.update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketSingleAICache)
+		if b == nil {
+			return nil
+		}
+		now := time.Now()
+		var expiredKeys [][]byte
+		c := b.Cursor()
+		for k, v := c.First(); k != nil; k, v = c.Next() {
+			var item model.SingleFileAICachedRecord
+			if err := json.Unmarshal(v, &item); err == nil {
+				if !item.ExpiresAt.IsZero() && now.After(item.ExpiresAt) {
+					expiredKeys = append(expiredKeys, append([]byte(nil), k...))
+				}
+			}
+		}
+		for _, k := range expiredKeys {
+			if err := b.Delete(k); err == nil {
+				pruned++
+			}
+		}
+		return nil
+	})
+	return pruned, err
+}
+
+// GetSingleFileAICache 读取单文件 AI 推演的持久化缓存 (自动校验 TTL 过期并清理)
 func (s *Store) GetSingleFileAICache(cacheKey string) (*model.SingleFileAICachedRecord, error) {
 	if strings.TrimSpace(cacheKey) == "" {
 		return nil, errors.New("cache key cannot be empty")
@@ -677,7 +827,20 @@ func (s *Store) GetSingleFileAICache(cacheKey string) (*model.SingleFileAICached
 		}
 		return json.Unmarshal(data, &record)
 	})
-	return record, err
+	if err != nil {
+		return nil, err
+	}
+	if record != nil {
+		if record.Status != "" && record.Status != "completed" {
+			_ = s.DeleteSingleFileAICache(cacheKey)
+			return nil, errors.New("cache status not completed")
+		}
+		if !record.ExpiresAt.IsZero() && time.Now().After(record.ExpiresAt) {
+			_ = s.DeleteSingleFileAICache(cacheKey)
+			return nil, errors.New("cache expired")
+		}
+	}
+	return record, nil
 }
 
 // DeleteSingleFileAICache 删除指定的单文件 AI 推演持久化缓存

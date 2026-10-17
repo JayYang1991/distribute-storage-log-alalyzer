@@ -3,7 +3,9 @@ package manager
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/csv"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -206,8 +208,19 @@ func (s *Server) handleAIDiagnosisStream(w http.ResponseWriter, r *http.Request)
 // 4. 本地 ExtractPath 容错与回退：若 ExtractPath 不存在或被清除，自动尝试使用 GetUserExtractDir 或解压原归档包
 // 5. 单层包裹目录或路径前缀自适应纠偏：若直接拼接不存在，在 ExtractPath 下匹配单层目录或文件相对路径
 func (s *Server) resolveSingleLogFile(ctx context.Context, archive *model.LogArchive, rawFilePath string) (string, string, func(), error) {
+	localPath, cleanRelPath, _, _, cleanup, err := s.resolveSingleLogFileWithMeta(ctx, archive, rawFilePath, "", 0)
+	return localPath, cleanRelPath, cleanup, err
+}
+
+func (s *Server) resolveSingleLogFileWithMeta(
+	ctx context.Context,
+	archive *model.LogArchive,
+	rawFilePath string,
+	expectedVersion string,
+	expectedSize int64,
+) (string, string, string, int64, func(), error) {
 	if archive == nil {
-		return "", "", nil, fmt.Errorf("归档日志不存在")
+		return "", "", "", 0, nil, fmt.Errorf("归档日志不存在")
 	}
 
 	cleanRelPath := filepath.Clean(rawFilePath)
@@ -219,7 +232,7 @@ func (s *Server) resolveSingleLogFile(ctx context.Context, archive *model.LogArc
 	}
 
 	if cleanRelPath == "" || cleanRelPath == "." || strings.HasPrefix(cleanRelPath, "..") || filepath.IsAbs(cleanRelPath) {
-		return "", "", nil, fmt.Errorf("非法的文件路径参数")
+		return "", "", "", 0, nil, fmt.Errorf("非法的文件路径参数")
 	}
 
 	// 1. 远程 Worker 存储感知
@@ -228,7 +241,7 @@ func (s *Server) resolveSingleLogFile(ctx context.Context, archive *model.LogArc
 			archive.StorageNodeIP, archive.StorageNodePort, url.QueryEscape(cleanRelPath), url.QueryEscape(archive.ExtractPath))
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, remoteURL, nil)
 		if err != nil {
-			return "", "", nil, fmt.Errorf("创建远程日志拉取请求失败: %w", err)
+			return "", "", "", 0, nil, fmt.Errorf("创建远程日志拉取请求失败: %w", err)
 		}
 		req.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
 		client := s.httpClient
@@ -240,16 +253,33 @@ func (s *Server) resolveSingleLogFile(ctx context.Context, archive *model.LogArc
 		}
 		resp, err := client.Do(req)
 		if err != nil {
-			return "", "", nil, fmt.Errorf("无法连接远程存储节点拉取日志: %w", err)
+			return "", "", "", 0, nil, fmt.Errorf("无法连接远程存储节点拉取日志: %w", err)
 		}
 		defer resp.Body.Close()
 
 		if resp.StatusCode == http.StatusNotFound {
-			return "", "", nil, fmt.Errorf("日志文件不存在或为目录: %s", cleanRelPath)
+			return "", "", "", 0, nil, fmt.Errorf("日志文件不存在或为目录: %s", cleanRelPath)
 		}
 		if resp.StatusCode != http.StatusOK {
-			b, _ := io.ReadAll(resp.Body)
-			return "", "", nil, fmt.Errorf("从存储节点获取日志失败 (HTTP %d): %s", resp.StatusCode, string(b))
+			b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			return "", "", "", 0, nil, fmt.Errorf("从存储节点获取日志失败 (HTTP %d): %s", resp.StatusCode, string(b))
+		}
+
+		// 检查远程节点 GET 返回的元数据，防范 TOCTOU 变更与缓存投毒
+		remoteNanoStr := resp.Header.Get("X-File-ModTime-Nano")
+		remoteSizeStr := resp.Header.Get("X-File-Size")
+		if expectedVersion != "" && remoteNanoStr != "" && remoteSizeStr != "" {
+			actualVersion := fmt.Sprintf("%s_%s", remoteSizeStr, remoteNanoStr)
+			if actualVersion != expectedVersion {
+				return "", "", "", 0, nil, fmt.Errorf("远程日志在下载期间发生变更 (HEAD 预期版本 %s, GET 实际版本 %s)，已拒绝以防缓存投毒", expectedVersion, actualVersion)
+			}
+		}
+		if expectedSize > 0 && remoteSizeStr != "" {
+			if parsedSize, pErr := strconv.ParseInt(remoteSizeStr, 10, 64); pErr == nil && parsedSize > 0 {
+				if parsedSize != expectedSize {
+					return "", "", "", 0, nil, fmt.Errorf("远程日志在下载期间文件大小发生突变 (HEAD 预期 %d 字节, GET 实际 %d 字节)，已拒绝", expectedSize, parsedSize)
+				}
+			}
 		}
 
 		baseName := filepath.Base(cleanRelPath)
@@ -258,21 +288,52 @@ func (s *Server) resolveSingleLogFile(ctx context.Context, archive *model.LogArc
 		}
 		tmpFile, err := os.CreateTemp("", "single_file_ai_*_"+baseName)
 		if err != nil {
-			return "", "", nil, fmt.Errorf("创建本地临时文件失败: %w", err)
+			return "", "", "", 0, nil, fmt.Errorf("创建本地临时文件失败: %w", err)
 		}
 		tmpPath := tmpFile.Name()
+		var cleanupOnce sync.Once
 		cleanup := func() {
-			_ = os.Remove(tmpPath)
+			cleanupOnce.Do(func() {
+				_ = os.Remove(tmpPath)
+			})
 		}
 
-		if _, err := io.Copy(tmpFile, resp.Body); err != nil {
-			_ = tmpFile.Close()
-			cleanup()
-			return "", "", nil, fmt.Errorf("缓存远程日志内容失败: %w", err)
-		}
+		// 计算内容哈希作为旧 Worker 回退指纹
+		hasher := sha256.New()
+		multiWriter := io.MultiWriter(tmpFile, hasher)
+
+		written, copyErr := io.Copy(multiWriter, resp.Body)
 		_ = tmpFile.Close()
+		if copyErr != nil {
+			cleanup()
+			return "", "", "", 0, nil, fmt.Errorf("缓存远程日志内容失败: %w", copyErr)
+		}
 
-		return tmpPath, cleanRelPath, cleanup, nil
+		if expectedSize > 0 && written != expectedSize {
+			cleanup()
+			return "", "", "", 0, nil, fmt.Errorf("远程日志实际传输字节数与元数据不一致 (预期 %d, 实际 %d)", expectedSize, written)
+		}
+
+		var targetModNano int64
+		if remoteNanoStr != "" {
+			if n, pErr := strconv.ParseInt(remoteNanoStr, 10, 64); pErr == nil && n > 0 {
+				targetModNano = n
+			}
+		}
+
+		fileSize := written
+		var fileVersion string
+		if targetModNano > 0 && remoteSizeStr != "" {
+			fileVersion = fmt.Sprintf("%s_%s", remoteSizeStr, remoteNanoStr)
+			t := time.Unix(0, targetModNano)
+			_ = os.Chtimes(tmpPath, t, t)
+		} else {
+			// 旧 Worker 回退：以内容 SHA-256 前 16 字符作为稳定的内容指纹
+			sum := hasher.Sum(nil)
+			fileVersion = "content_" + hex.EncodeToString(sum[:8])
+		}
+
+		return tmpPath, cleanRelPath, fileVersion, fileSize, cleanup, nil
 	}
 
 	// 2. 本地解包目录解析与只读定位
@@ -282,21 +343,22 @@ func (s *Server) resolveSingleLogFile(ctx context.Context, archive *model.LogArc
 	}
 
 	if extractDir == "" {
-		return "", "", nil, fmt.Errorf("该日志尚未解包或解包目录不存在，请在归档列表重新触发解压")
+		return "", "", "", 0, nil, fmt.Errorf("该日志尚未解包或解包目录不存在，请在归档列表重新触发解压")
 	}
 
 	cleanBaseDir := filepath.Clean(extractDir)
 	if fi, err := os.Stat(cleanBaseDir); err != nil || !fi.IsDir() {
-		return "", "", nil, fmt.Errorf("归档日志解包目录不存在或已被清理，请在归档列表点击【重新解压】后重试")
+		return "", "", "", 0, nil, fmt.Errorf("归档日志解包目录不存在或已被清理，请在归档列表点击【重新解压】后重试")
 	}
 
 	candidatePath := filepath.Join(cleanBaseDir, cleanRelPath)
 	if !model.IsSafeSubpath(cleanBaseDir, candidatePath) {
-		return "", "", nil, fmt.Errorf("跨目录越权访问被阻止")
+		return "", "", "", 0, nil, fmt.Errorf("跨目录越权访问被阻止")
 	}
 
 	if fi, err := os.Stat(candidatePath); err == nil && !fi.IsDir() {
-		return candidatePath, cleanRelPath, nil, nil
+		fVer := fmt.Sprintf("%d_%d", fi.Size(), fi.ModTime().UnixNano())
+		return candidatePath, cleanRelPath, fVer, fi.Size(), nil, nil
 	}
 
 	// 尝试多级容错定位
@@ -313,7 +375,8 @@ func (s *Server) resolveSingleLogFile(ctx context.Context, archive *model.LogArc
 			wrapperPath := filepath.Join(cleanBaseDir, dirList[0], cleanRelPath)
 			if model.IsSafeSubpath(cleanBaseDir, wrapperPath) {
 				if fi, err := os.Stat(wrapperPath); err == nil && !fi.IsDir() {
-					return wrapperPath, cleanRelPath, nil, nil
+					fVer := fmt.Sprintf("%d_%d", fi.Size(), fi.ModTime().UnixNano())
+					return wrapperPath, cleanRelPath, fVer, fi.Size(), nil, nil
 				}
 			}
 		}
@@ -326,7 +389,8 @@ func (s *Server) resolveSingleLogFile(ctx context.Context, archive *model.LogArc
 		strippedPath := filepath.Join(cleanBaseDir, strippedRelPath)
 		if model.IsSafeSubpath(cleanBaseDir, strippedPath) {
 			if fi, err := os.Stat(strippedPath); err == nil && !fi.IsDir() {
-				return strippedPath, cleanRelPath, nil, nil
+				fVer := fmt.Sprintf("%d_%d", fi.Size(), fi.ModTime().UnixNano())
+				return strippedPath, cleanRelPath, fVer, fi.Size(), nil, nil
 			}
 		}
 	}
@@ -352,14 +416,157 @@ func (s *Server) resolveSingleLogFile(ctx context.Context, archive *model.LogArc
 		return nil
 	})
 	if matchCount == 1 && matchedPath != "" && model.IsSafeSubpath(cleanBaseDir, matchedPath) {
-		return matchedPath, cleanRelPath, nil, nil
+		if fi, err := os.Stat(matchedPath); err == nil && !fi.IsDir() {
+			fVer := fmt.Sprintf("%d_%d", fi.Size(), fi.ModTime().UnixNano())
+			return matchedPath, cleanRelPath, fVer, fi.Size(), nil, nil
+		}
 	}
 
-	return "", "", nil, fmt.Errorf("日志文件不存在或为目录: %s", cleanRelPath)
+	return "", "", "", 0, nil, fmt.Errorf("日志文件不存在或为目录: %s", cleanRelPath)
+}
+
+func parseStrictBoolParam(val string) (bool, bool) {
+	if val == "" {
+		return false, true
+	}
+	lower := strings.ToLower(strings.TrimSpace(val))
+	if lower == "true" || lower == "1" {
+		return true, true
+	}
+	if lower == "false" || lower == "0" {
+		return false, true
+	}
+	return false, false
+}
+
+func isAllowedSingleFileLogLevel(lvl string) bool {
+	switch strings.ToUpper(strings.TrimSpace(lvl)) {
+	case "FATAL", "CRITICAL", "CRIT", "ERROR", "ERR", "WARN", "WARNING", "WRN", "INFO", "DEBUG", "TRACE", "EMERG", "PANIC":
+		return true
+	default:
+		return false
+	}
+}
+
+// replaySingleFileCache 将命中缓存的单文件推演结果以 SSE 流式完整重放
+// 检查每次 streamer.WriteData 错误，如实输出真实 terminal 终态与警告
+func (s *Server) replaySingleFileCache(
+	ctx context.Context,
+	streamer *sseStreamer,
+	archiveID string,
+	relPath string,
+	cfg model.AIConfig,
+	cachedRec *model.SingleFileAICachedRecord,
+) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	if err := streamer.WriteData(map[string]interface{}{
+		"type":       "start",
+		"archive_id": archiveID,
+		"file_path":  relPath,
+		"model":      cfg.Model,
+		"provider":   cfg.Provider,
+	}); err != nil {
+		return err
+	}
+
+	cachedStats := cachedRec.Stats
+	cachedStats.FromCache = true
+	cachedStats.ArchiveID = archiveID
+	if err := streamer.WriteData(map[string]interface{}{
+		"type":  "stats",
+		"stats": cachedStats,
+	}); err != nil {
+		return err
+	}
+
+	if err := streamer.WriteData(map[string]interface{}{
+		"type":   "events",
+		"events": cachedRec.Events,
+	}); err != nil {
+		return err
+	}
+
+	if err := streamer.WriteData(map[string]interface{}{
+		"type":        "llm_start",
+		"is_external": strings.TrimSpace(cfg.BaseURL) != "",
+		"provider":    cfg.Provider,
+		"model":       cfg.Model,
+		"base_url":    cfg.BaseURL,
+		"prompt":      cachedRec.Prompt,
+		"start_time":  time.Now().Format("15:04:05.000"),
+		"from_cache":  true,
+	}); err != nil {
+		return err
+	}
+
+	for _, trace := range cachedRec.AgentTraces {
+		if trace.Thought != "" {
+			if err := streamer.WriteData(map[string]interface{}{
+				"type":      "agent_thought",
+				"thought":   trace.Thought,
+				"hop_index": trace.HopIndex,
+			}); err != nil {
+				return err
+			}
+		}
+		if trace.ToolName != "" {
+			if err := streamer.WriteData(map[string]interface{}{
+				"type":         "agent_action",
+				"action":       trace.ToolName,
+				"action_input": trace.ActionInput,
+				"hop_index":    trace.HopIndex,
+			}); err != nil {
+				return err
+			}
+		}
+		if trace.Observation != "" {
+			if err := streamer.WriteData(map[string]interface{}{
+				"type":        "agent_observation",
+				"observation": trace.Observation,
+				"hop_index":   trace.HopIndex,
+			}); err != nil {
+				return err
+			}
+		}
+	}
+
+	if err := streamer.WriteData(map[string]interface{}{
+		"type":  "chunk",
+		"chunk": cachedRec.FinalContent,
+	}); err != nil {
+		return err
+	}
+
+	status := cachedRec.Status
+	if status == "" {
+		status = "completed"
+	}
+
+	donePayload := map[string]interface{}{
+		"type":              "done",
+		"status":            status,
+		"final_content":     cachedRec.FinalContent,
+		"citation_report":   cachedRec.CitationReport,
+		"coverage_warnings": cachedRec.CoverageWarnings,
+		"from_cache":        true,
+	}
+	if cachedRec.AIAnalysis != nil {
+		donePayload["analysis"] = cachedRec.AIAnalysis
+	}
+
+	return streamer.WriteData(donePayload)
 }
 
 // handleAISingleFileStream 针对单日志文件执行误报白名单过滤与全量 WARN/ERROR AI 深度推演 (SSE 流式)
 func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
 	currentUser, err := s.authenticate(r)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusUnauthorized)
@@ -399,6 +606,10 @@ func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request
 		for _, part := range strings.Split(levelsParam, ",") {
 			trimmed := strings.TrimSpace(part)
 			if trimmed != "" {
+				if !isAllowedSingleFileLogLevel(trimmed) {
+					http.Error(w, fmt.Sprintf("未知的日志级别: %s", trimmed), http.StatusBadRequest)
+					return
+				}
 				targetLevels = append(targetLevels, trimmed)
 			}
 		}
@@ -415,31 +626,83 @@ func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request
 	if endTime == "" && r.Method == http.MethodPost {
 		endTime = strings.TrimSpace(r.FormValue("end_time"))
 	}
+	var st, et time.Time
+	hasStart, hasEnd := false, false
+	if startTime != "" {
+		var ok bool
+		st, ok = ai.ParseLogTimeToTime(startTime)
+		if !ok {
+			http.Error(w, "start_time 格式无法识别", http.StatusBadRequest)
+			return
+		}
+		hasStart = true
+	}
+	if endTime != "" {
+		var ok bool
+		et, ok = ai.ParseLogTimeToTime(endTime)
+		if !ok {
+			http.Error(w, "end_time 格式无法识别", http.StatusBadRequest)
+			return
+		}
+		hasEnd = true
+	}
+	if hasStart && hasEnd && et.Before(st) {
+		http.Error(w, "时间范围无效: end_time 早于 start_time", http.StatusBadRequest)
+		return
+	}
+
 	tailLinesStr := strings.TrimSpace(r.URL.Query().Get("tail_lines"))
 	if tailLinesStr == "" && r.Method == http.MethodPost {
 		tailLinesStr = strings.TrimSpace(r.FormValue("tail_lines"))
 	}
-	tailLines, _ := strconv.Atoi(tailLinesStr)
+	tailLines := 0
+	if tailLinesStr != "" {
+		var parseErr error
+		tailLines, parseErr = strconv.Atoi(tailLinesStr)
+		if parseErr != nil || tailLines < 0 {
+			http.Error(w, "tail_lines 必须为非负整数", http.StatusBadRequest)
+			return
+		}
+	}
 
 	forceRefreshStr := strings.TrimSpace(r.URL.Query().Get("force_refresh"))
 	if forceRefreshStr == "" && r.Method == http.MethodPost {
 		forceRefreshStr = strings.TrimSpace(r.FormValue("force_refresh"))
 	}
-	bypassCache := forceRefreshStr == "true" || forceRefreshStr == "1"
+	bypassCache, okBR := parseStrictBoolParam(forceRefreshStr)
+	if !okBR {
+		http.Error(w, "force_refresh 必须为合法布尔值 (true/false/1/0)", http.StatusBadRequest)
+		return
+	}
 
 	enableAgentHopsStr := strings.TrimSpace(r.URL.Query().Get("enable_agent_hops"))
 	if enableAgentHopsStr == "" && r.Method == http.MethodPost {
 		enableAgentHopsStr = strings.TrimSpace(r.FormValue("enable_agent_hops"))
 	}
-	enableAgentHops := enableAgentHopsStr == "true" || enableAgentHopsStr == "1"
+	enableAgentHops, okAH := parseStrictBoolParam(enableAgentHopsStr)
+	if !okAH {
+		http.Error(w, "enable_agent_hops 必须为合法布尔值 (true/false/1/0)", http.StatusBadRequest)
+		return
+	}
 
 	maxHopsStr := strings.TrimSpace(r.URL.Query().Get("max_hops"))
 	if maxHopsStr == "" && r.Method == http.MethodPost {
 		maxHopsStr = strings.TrimSpace(r.FormValue("max_hops"))
 	}
-	maxHops, _ := strconv.Atoi(maxHopsStr)
-	if maxHops <= 0 {
-		maxHops = 2
+	maxHops := 2
+	if maxHopsStr != "" {
+		var parseErr error
+		maxHops, parseErr = strconv.Atoi(maxHopsStr)
+		if parseErr != nil || maxHops < 0 || maxHops > 10 {
+			http.Error(w, "max_hops 必须为 0 到 10 之间的整数", http.StatusBadRequest)
+			return
+		}
+	}
+
+	// 权威归档访问鉴权：在任何文件解析、缓存读取、大模型交互之前执行
+	if !s.canUserAccessArchive(currentUser, archiveID) {
+		http.Error(w, "缺少目标归档访问权限或归档不存在", http.StatusForbidden)
+		return
 	}
 
 	options := model.SingleFileAIScanOptions{
@@ -458,7 +721,96 @@ func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	fullPath, cleanRelPath, cleanup, resolveErr := s.resolveSingleLogFile(r.Context(), archive, filePath)
+	cleanRelPath := filepath.Clean(filePath)
+	for strings.HasPrefix(cleanRelPath, "/") || strings.HasPrefix(cleanRelPath, "\\") || strings.HasPrefix(cleanRelPath, "./") {
+		cleanRelPath = strings.TrimPrefix(cleanRelPath, "/")
+		cleanRelPath = strings.TrimPrefix(cleanRelPath, "\\")
+		cleanRelPath = strings.TrimPrefix(cleanRelPath, "./")
+		cleanRelPath = filepath.Clean(cleanRelPath)
+	}
+	if cleanRelPath == "" || cleanRelPath == "." || strings.HasPrefix(cleanRelPath, "..") || filepath.IsAbs(cleanRelPath) {
+		http.Error(w, "非法的文件路径参数", http.StatusBadRequest)
+		return
+	}
+
+	cfg, _ := s.aiSvc.GetEffectiveConfig(currentUser.Username)
+
+	// 请求级 Overall Deadline：在发起 HEAD 或下载之前初始化，统一约束 download, scan, agent 和 synthesis
+	reqCtx := r.Context()
+	timeout := 300 * time.Second
+	if cfg.TimeoutSec > 0 {
+		timeout = time.Duration(cfg.TimeoutSec) * time.Second
+	}
+	if curDeadline, hasDeadline := reqCtx.Deadline(); hasDeadline {
+		remaining := time.Until(curDeadline)
+		if remaining < timeout {
+			timeout = remaining
+		}
+	}
+	streamCtx, cancelStream := context.WithTimeout(reqCtx, timeout)
+	defer cancelStream()
+
+	var expectedVersion string
+	var expectedSize int64
+
+	// 远程 Worker 存储感知：先以 HEAD 请求获取稳定元数据，命中有权限的推理缓存时完全跳过网络下载
+	if archive.StorageNodeIP != "" && archive.StorageNodePort > 0 && archive.StorageNodeID != "manager_primary" {
+		remoteURL := fmt.Sprintf("http://%s:%d/api/worker/storage/download-file?path=%s&extract_path=%s",
+			archive.StorageNodeIP, archive.StorageNodePort, url.QueryEscape(cleanRelPath), url.QueryEscape(archive.ExtractPath))
+		headReq, hErr := http.NewRequestWithContext(streamCtx, http.MethodHead, remoteURL, nil)
+		if hErr == nil {
+			headReq.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
+			client := s.httpClient
+			if client == nil {
+				client = s.controlClient
+			}
+			if client == nil {
+				client = &http.Client{Timeout: 30 * time.Second}
+			}
+			headResp, headErr := client.Do(headReq)
+			if headErr == nil {
+				defer headResp.Body.Close()
+				if headResp.StatusCode == http.StatusNotFound {
+					http.Error(w, fmt.Sprintf("日志文件不存在或为目录: %s", cleanRelPath), http.StatusNotFound)
+					return
+				}
+				if headResp.StatusCode == http.StatusOK {
+					sizeStr := headResp.Header.Get("X-File-Size")
+					modNanoStr := headResp.Header.Get("X-File-ModTime-Nano")
+					if sizeStr != "" && modNanoStr != "" {
+						rSize, _ := strconv.ParseInt(sizeStr, 10, 64)
+						expectedSize = rSize
+						expectedVersion = fmt.Sprintf("%s_%s", sizeStr, modNanoStr)
+						options.FileVersion = expectedVersion
+						options.FileSize = expectedSize
+
+						if !bypassCache && s.aiSvc != nil {
+							// 共享全局唯一确定性单文件推理缓存 Key
+							cacheKey := s.aiSvc.BuildInferenceCacheIdentity(currentUser.Username, archiveID, cleanRelPath, expectedVersion, targetLevels, options)
+							if cachedRec, hit := s.aiSvc.GetCachedRecord(cacheKey); hit && cachedRec != nil {
+								if streamCtx.Err() != nil {
+									return
+								}
+								// 命中缓存，直接流式回放，完全跳过文件下载！
+								streamer, sErr := newSSEStreamer(w)
+								if sErr != nil {
+									http.Error(w, sErr.Error(), http.StatusInternalServerError)
+									return
+								}
+								stopHb := streamer.StartHeartbeat(streamCtx, 15*time.Second)
+								defer stopHb()
+
+								_ = s.replaySingleFileCache(streamCtx, streamer, archiveID, cleanRelPath, cfg, cachedRec)
+								return
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	fullPath, cleanRelPath, fileVersion, fileSize, cleanup, resolveErr := s.resolveSingleLogFileWithMeta(streamCtx, archive, filePath, expectedVersion, expectedSize)
 	if resolveErr != nil {
 		if strings.Contains(resolveErr.Error(), "非法") || strings.Contains(resolveErr.Error(), "越权") {
 			http.Error(w, resolveErr.Error(), http.StatusBadRequest)
@@ -475,16 +827,39 @@ func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request
 		defer cleanup()
 	}
 
+	options.FileVersion = fileVersion
+	options.FileSize = fileSize
+
+	// 若本地解压定位或旧 Worker 回退计算出指纹，再次执行推理缓存预检
+	if !bypassCache && s.aiSvc != nil && fileVersion != "" {
+		cacheKey := s.aiSvc.BuildInferenceCacheIdentity(currentUser.Username, archiveID, cleanRelPath, fileVersion, targetLevels, options)
+		if cachedRec, hit := s.aiSvc.GetCachedRecord(cacheKey); hit && cachedRec != nil {
+			if streamCtx.Err() != nil {
+				return
+			}
+			streamer, sErr := newSSEStreamer(w)
+			if sErr != nil {
+				http.Error(w, sErr.Error(), http.StatusInternalServerError)
+				return
+			}
+			stopHb := streamer.StartHeartbeat(streamCtx, 15*time.Second)
+			defer stopHb()
+
+			_ = s.replaySingleFileCache(streamCtx, streamer, archiveID, cleanRelPath, cfg, cachedRec)
+			return
+		}
+	}
+
 	streamer, err := newSSEStreamer(w)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	stopHeartbeat := streamer.StartHeartbeat(r.Context(), 15*time.Second)
+	stopHeartbeat := streamer.StartHeartbeat(streamCtx, 15*time.Second)
 	defer stopHeartbeat()
 
-	cfg, _ := s.aiSvc.GetEffectiveConfig(currentUser.Username)
+	cfg, _ = s.aiSvc.GetEffectiveConfig(currentUser.Username)
 	_ = streamer.WriteData(map[string]interface{}{
 		"type":       "start",
 		"archive_id": archiveID,
@@ -554,7 +929,7 @@ func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request
 	}
 
 	result, err := s.aiSvc.StreamAnalyzeSingleFileWithOptions(
-		r.Context(),
+		streamCtx,
 		currentUser.Username,
 		fullPath,
 		cleanRelPath,
@@ -579,8 +954,14 @@ func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	status := "completed"
+	if result != nil && result.Status != "" {
+		status = result.Status
+	}
+
 	donePayload := map[string]interface{}{
 		"type":   "done",
+		"status": status,
 		"result": result,
 	}
 	if result != nil {
@@ -594,6 +975,8 @@ func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request
 		donePayload["citation_report"] = result.CitationReport
 		donePayload["agent_traces"] = result.AgentTraces
 		donePayload["peer_evidences"] = result.PeerEvidences
+		donePayload["coverage_warnings"] = result.CoverageWarnings
+		donePayload["analysis"] = result.AIAnalysis
 	}
 	_ = streamer.WriteData(donePayload)
 }
@@ -616,31 +999,44 @@ func (s *Server) handleAISingleFileChat(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if r.Method == http.MethodGet {
-		archiveID := r.URL.Query().Get("archive_id")
-		filePath := r.URL.Query().Get("file_path")
-		sess := s.aiSvc.GetCopilotSessionData(currentUser.Username, archiveID, filePath)
-		w.Header().Set("Content-Type", "application/json")
-		if sess == nil {
+	if r.Method == http.MethodGet || r.Method == http.MethodDelete {
+		archiveID := strings.TrimSpace(r.URL.Query().Get("archive_id"))
+		filePath := strings.TrimSpace(r.URL.Query().Get("file_path"))
+		if archiveID == "" {
+			http.Error(w, "缺少 archive_id 参数", http.StatusBadRequest)
+			return
+		}
+		if filePath == "" {
+			http.Error(w, "缺少 file_path 参数", http.StatusBadRequest)
+			return
+		}
+
+		// 权威归档访问鉴权：在读取或删除历史会话前执行
+		if !s.canUserAccessArchive(currentUser, archiveID) {
+			http.Error(w, "缺少目标归档访问权限或归档不存在", http.StatusForbidden)
+			return
+		}
+
+		if r.Method == http.MethodGet {
+			sess := s.aiSvc.GetCopilotSessionData(currentUser.Username, archiveID, filePath)
+			w.Header().Set("Content-Type", "application/json")
+			if sess == nil {
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"success":         true,
+					"turns":           []interface{}{},
+					"rolling_summary": "",
+				})
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{
 				"success":         true,
-				"turns":           []interface{}{},
-				"rolling_summary": "",
+				"turns":           sess.Turns,
+				"rolling_summary": sess.RollingSummary,
+				"updated_at":      sess.UpdatedAt,
 			})
 			return
 		}
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{
-			"success":         true,
-			"turns":           sess.Turns,
-			"rolling_summary": sess.RollingSummary,
-			"updated_at":      sess.UpdatedAt,
-		})
-		return
-	}
 
-	if r.Method == http.MethodDelete {
-		archiveID := r.URL.Query().Get("archive_id")
-		filePath := r.URL.Query().Get("file_path")
 		s.aiSvc.ClearFileCopilotHistory(currentUser.Username, archiveID, filePath)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
@@ -655,8 +1051,26 @@ func (s *Server) handleAISingleFileChat(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "无效的 JSON 请求体: "+err.Error(), http.StatusBadRequest)
 		return
 	}
-	if strings.TrimSpace(req.Question) == "" {
+	req.ArchiveID = strings.TrimSpace(req.ArchiveID)
+	req.FilePath = strings.TrimSpace(req.FilePath)
+	req.Question = strings.TrimSpace(req.Question)
+
+	if req.ArchiveID == "" {
+		http.Error(w, "缺少 archive_id 参数", http.StatusBadRequest)
+		return
+	}
+	if req.FilePath == "" {
+		http.Error(w, "缺少 file_path 参数", http.StatusBadRequest)
+		return
+	}
+	if req.Question == "" {
 		http.Error(w, "提问内容 question 不能为空", http.StatusBadRequest)
+		return
+	}
+
+	// 权威归档访问鉴权：在大模型交互前执行
+	if !s.canUserAccessArchive(currentUser, req.ArchiveID) {
+		http.Error(w, "缺少目标归档访问权限或归档不存在", http.StatusForbidden)
 		return
 	}
 
@@ -934,6 +1348,12 @@ func (s *Server) handleAIWorkflowStream(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	// 权威归档访问鉴权：在解包路径校验与大模型流式推理前执行
+	if !s.canUserAccessArchive(currentUser, archiveID) {
+		http.Error(w, "缺少目标归档访问权限或归档不存在", http.StatusForbidden)
+		return
+	}
+
 	archive, err := s.store.GetArchive(archiveID)
 	if err != nil || archive == nil {
 		http.Error(w, "归档日志不存在", http.StatusNotFound)
@@ -1097,9 +1517,20 @@ func (s *Server) handleAICopilotHistory(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	if currentUser.Role == "guest" {
+		http.Error(w, "访客模式不支持访问 Copilot 会话历史", http.StatusForbidden)
+		return
+	}
+
 	archiveID := strings.TrimSpace(r.URL.Query().Get("archive_id"))
 	if archiveID == "" {
 		http.Error(w, "缺少 archive_id 参数", http.StatusBadRequest)
+		return
+	}
+
+	// 权威归档访问鉴权：在读取或清理历史会话前执行
+	if !s.canUserAccessArchive(currentUser, archiveID) {
+		http.Error(w, "缺少目标归档访问权限或归档不存在", http.StatusForbidden)
 		return
 	}
 
@@ -1139,10 +1570,21 @@ func (s *Server) handleAICopilotExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if currentUser.Role == "guest" {
+		http.Error(w, "访客模式不支持导出 Copilot 报告", http.StatusForbidden)
+		return
+	}
+
 	archiveID := strings.TrimSpace(r.URL.Query().Get("archive_id"))
 	filePath := strings.TrimSpace(r.URL.Query().Get("file_path"))
-	if archiveID == "" && filePath == "" {
-		http.Error(w, "缺少 archive_id 或 file_path 参数", http.StatusBadRequest)
+	if archiveID == "" {
+		http.Error(w, "缺少 archive_id 参数", http.StatusBadRequest)
+		return
+	}
+
+	// 权威归档访问鉴权：在导出报告前执行
+	if !s.canUserAccessArchive(currentUser, archiveID) {
+		http.Error(w, "缺少目标归档访问权限或归档不存在", http.StatusForbidden)
 		return
 	}
 

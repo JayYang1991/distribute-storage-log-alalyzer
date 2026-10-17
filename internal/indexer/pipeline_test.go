@@ -547,3 +547,153 @@ func TestParseLogTimeToTime_DeploymentTimezoneIndependence(t *testing.T) {
 	}
 }
 
+// TestClusterRanking_RetainFatalLateIncident 验证全量 180 组聚类在 150 组精炼缩减时不会丢弃末尾致命/确诊故障
+func TestClusterRanking_RetainFatalLateIncident(t *testing.T) {
+	totalClusters := 180
+	clusters := make([]*Cluster, totalClusters)
+	for i := 0; i < totalClusters; i++ {
+		clusters[i] = &Cluster{
+			ID:         fmt.Sprintf("cl_%d", i+1),
+			Level:      "WARN",
+			Tokens:     []string{"routine", "benign", "cluster", "notice", "<*>"},
+			Sample:     fmt.Sprintf("routine benign cluster notice %d", i+1),
+			SampleLine: int64(i + 1),
+			LastLine:   int64(i + 1),
+			Count:      1,
+		}
+	}
+
+	// 在末尾第 175 处注入已知确诊故障
+	lineRuleHits := make(map[int64]*RuleHitData)
+	lineRuleHits[175] = &RuleHitData{
+		RuleID:   "DATA_CORRUPTION_DETECTED",
+		RuleName: "DATA_CORRUPTION_DETECTED",
+	}
+
+	// 在末尾第 180 处注入突发雪崩 FATAL 故障
+	clusters[179].Level = "FATAL"
+	clusters[179].Count = 500
+	clusters[179].Sample = "FATAL: osd kernel panic out of memory segment fault"
+
+	ranked := RankAndSelectClusters(clusters, 150, lineRuleHits, nil, "osd.log")
+	if len(ranked) > 150 {
+		t.Fatalf("ranked clusters count exceeds 150: got %d", len(ranked))
+	}
+
+	foundKF := false
+	foundFatal := false
+	for _, c := range ranked {
+		if c.ID == "cl_175" {
+			foundKF = true
+		}
+		if c.ID == "cl_180" && c.Level == "FATAL" {
+			foundFatal = true
+		}
+	}
+
+	if !foundKF {
+		t.Errorf("critical late known fault (cluster 175) was improperly dropped during 150-event reduction")
+	}
+	if !foundFatal {
+		t.Errorf("fatal late incident (cluster 180) was improperly dropped during 150-event reduction")
+	}
+}
+
+// TestExecuteChunkedPipeline_ByteOffsetsExactEquality 验证在 LF、CRLF、无末尾换行以及多行异常堆栈下，
+// 聚类提取出的 [StartByte:EndByte] 严格等于源文件原始字节切片 (零偏移漂移)
+func TestExecuteChunkedPipeline_ByteOffsetsExactEquality(t *testing.T) {
+	testCases := []struct {
+		name       string
+		content    string
+		isCRLF     bool
+		hasFinalNL bool
+	}{
+		{
+			name: "Unix_LF_WithFinalNL",
+			content: "[2026-10-17 12:00:00] [INFO] cluster daemon boot initialized\n" +
+				"[2026-10-17 12:00:01] [ERROR] connection reset by peer on socket 10\n" +
+				"\tat net.Socket.read(Socket.java:45)\n" +
+				"\tat net.Cluster.sync(Cluster.java:120)\n" +
+				"[2026-10-17 12:00:02] [WARN] slow response detected on peer 2\n",
+			isCRLF:     false,
+			hasFinalNL: true,
+		},
+		{
+			name: "Windows_CRLF_WithFinalNL",
+			content: "[2026-10-17 12:00:00] [INFO] cluster daemon boot initialized\r\n" +
+				"[2026-10-17 12:00:01] [ERROR] disk I/O stalled on controller 0\r\n" +
+				"  Caused by: hardware timeout error 0x45\r\n" +
+				"  Caused by: physical sector unreadable\r\n" +
+				"[2026-10-17 12:00:02] [WARN] retry limit reached\r\n",
+			isCRLF:     true,
+			hasFinalNL: true,
+		},
+		{
+			name: "Windows_CRLF_WithoutFinalNL",
+			content: "[2026-10-17 12:00:00] [INFO] cluster daemon boot initialized\r\n" +
+				"[2026-10-17 12:00:01] [ERROR] memory allocation failure in slab allocator\r\n" +
+				"  Caused by: OutOfMemoryError in pool 3",
+			isCRLF:     true,
+			hasFinalNL: false,
+		},
+		{
+			name: "Unix_LF_WithoutFinalNL",
+			content: "[2026-10-17 12:00:00] [INFO] cluster daemon boot initialized\n" +
+				"[2026-10-17 12:00:01] [ERROR] disk write failed on dev sd1\n" +
+				"\tat disk.Writer.flush(Writer.go:88)",
+			isCRLF:     false,
+			hasFinalNL: false,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			tmpDir, err := os.MkdirTemp("", "pipe_byte_test_*")
+			if err != nil {
+				t.Fatalf("创建临时目录失败: %v", err)
+			}
+			defer os.RemoveAll(tmpDir)
+
+			filePath := filepath.Join(tmpDir, "test.log")
+			rawBytes := []byte(tc.content)
+			if err := os.WriteFile(filePath, rawBytes, 0644); err != nil {
+				t.Fatalf("写入测试文件失败: %v", err)
+			}
+
+			targetLevels := map[string]bool{"ERROR": true, "WARN": true}
+			opts := ChunkedPipelineOptions{
+				MinChunkSize:       1024 * 1024,
+				MaxWorkers:         1,
+				MaxEvents:          50,
+				TargetLevels:       targetLevels,
+				DrainSimThreshold:  0.55,
+				DrainMaxDepth:      4,
+				IsContinuationLine: isTestContinuation,
+			}
+
+			delegate := &testFilterDelegate{}
+			res, err := ExecuteChunkedPipeline(context.Background(), filePath, "test.log", opts, delegate)
+			if err != nil {
+				t.Fatalf("ExecuteChunkedPipeline 失败: %v", err)
+			}
+
+			if len(res.Clusters) == 0 {
+				t.Fatalf("未提取到聚类簇")
+			}
+
+			for _, c := range res.Clusters {
+				if c.StartByte < 0 || c.EndByte > int64(len(rawBytes)) || c.StartByte >= c.EndByte {
+					t.Fatalf("非法的字节偏移范围: [%d, %d], 文件总长度 %d", c.StartByte, c.EndByte, len(rawBytes))
+				}
+
+				actualSlice := rawBytes[c.StartByte:c.EndByte]
+				cleanActual := strings.ReplaceAll(string(actualSlice), "\r", "")
+				cleanSample := strings.ReplaceAll(c.Sample, "\r", "")
+
+				if strings.TrimSpace(cleanActual) != strings.TrimSpace(cleanSample) {
+					t.Errorf("物理切片内容与聚类样本不符:\n切片: %q\n样本: %q", string(actualSlice), c.Sample)
+				}
+			}
+		})
+	}
+}

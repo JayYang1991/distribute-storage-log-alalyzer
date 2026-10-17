@@ -2,10 +2,13 @@ package ai
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -16,14 +19,14 @@ import (
 
 // Service AI 分析与领域知识管理中枢
 type Service struct {
-	store       *store.Store
-	mu          sync.RWMutex
-	cfg         model.AIConfig
-	client      *Client
-	userClients sync.Map
-	assembler   *ContextAssembler
-	copilot     *CopilotManager
-	cacheMgr    *SingleFileAICacheManager
+	store        *store.Store
+	mu           sync.RWMutex
+	cfg          model.AIConfig
+	client       *Client
+	userClients  sync.Map
+	assembler    *ContextAssembler
+	copilot      *CopilotManager
+	cacheMgr     *SingleFileAICacheManager
 	orchestrator *CopilotOrchestrator
 }
 
@@ -108,8 +111,10 @@ func (s *Service) UpdateConfig(cfg model.AIConfig) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if err := s.store.SaveAIConfig(&cfg); err != nil {
-		return err
+	if s.store != nil {
+		if err := s.store.SaveAIConfig(&cfg); err != nil {
+			return err
+		}
 	}
 	s.cfg = cfg
 	s.client = NewClient(cfg)
@@ -436,24 +441,32 @@ func (s *Service) StreamAnalyzeSingleFileWithCallbacks(
 	return s.StreamAnalyzeSingleFileWithOptions(ctx, username, fullPath, relPath, levels, model.SingleFileAIScanOptions{}, cbs)
 }
 
-// StreamAnalyzeSingleFileWithOptions 支持时间范围过滤、尾部采样与多行折叠的高级单文件 AI 推演
-func (s *Service) StreamAnalyzeSingleFileWithOptions(
-	ctx context.Context,
+// SingleFileExecutionSnapshot 封装单文件推演执行与缓存 Identity 计算所需的全部静态/动态上下文快照
+type SingleFileExecutionSnapshot struct {
+	Client              *Client
+	Cfg                 model.AIConfig
+	NoiseIndex          *NoiseIndex
+	ActiveNoiseRules    []model.AINoiseRule
+	FaultRules          []*model.Rule
+	RuleVersion         string
+	Terms               []model.AIGlossaryTerm
+	Workflows           []model.AIWorkflowDefinition
+	KnowledgeVersion    string
+	EffectiveTemp       string
+	EffectiveOutput     int
+	PromptSchemaVersion string
+	CacheKey            string
+}
+
+func (s *Service) captureExecutionSnapshot(
 	username string,
-	fullPath string,
+	archiveID string,
 	relPath string,
+	fileVersion string,
 	levels []string,
 	opts model.SingleFileAIScanOptions,
-	cbs SingleFileAICallbacks,
-) (*model.SingleFileAIAnalysisResult, error) {
+) SingleFileExecutionSnapshot {
 	client, cfg := s.getClientForUser(username)
-
-	var fileSize int64 = 0
-	var modTimeNano int64 = 0
-	if fi, sErr := os.Stat(fullPath); sErr == nil {
-		fileSize = fi.Size()
-		modTimeNano = fi.ModTime().UnixNano()
-	}
 
 	s.mu.RLock()
 	noiseIndex := s.assembler.noiseIndex
@@ -469,96 +482,289 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 		}
 	}
 
-	if s.store != nil && len(opts.FaultRules) == 0 {
+	faultRules := opts.FaultRules
+	if s.store != nil && len(faultRules) == 0 {
 		if rulesList, rErr := s.store.ListRules(); rErr == nil && len(rulesList) > 0 {
-			opts.FaultRules = rulesList
+			faultRules = rulesList
 		}
 	}
 
-	currentRuleVersion := CalculateRuleVersion(activeNoiseRules, opts.FaultRules)
-	cacheKey := GenerateCacheKey(opts.ArchiveID, relPath, fileSize, modTimeNano, levels, opts, cfg.Model)
+	ruleVersion := CalculateRuleVersion(activeNoiseRules, faultRules)
+	knowledgeVersion := CalculateKnowledgeVersion(terms, workflows)
+	effectiveOutput := CalculateEffectiveOutput(client.cfg)
+	effectiveTemp := strconv.FormatFloat(cfg.GetEffectiveTemperature(), 'g', -1, 64)
+
+	cacheKey := BuildSingleFileInferenceCacheKey(SingleFileInferenceCacheParams{
+		ArchiveID:           archiveID,
+		Username:            username,
+		RelPath:             relPath,
+		FileVersion:         fileVersion,
+		Levels:              levels,
+		Options:             opts,
+		RuleVersion:         ruleVersion,
+		Provider:            client.cfg.Provider,
+		BaseURL:             client.cfg.BaseURL,
+		ModelName:           cfg.Model,
+		EffectiveTemp:       effectiveTemp,
+		EffectiveOutput:     effectiveOutput,
+		KnowledgeVersion:    knowledgeVersion,
+		PromptSchemaVersion: PromptSchemaVersion,
+		EnableAgentHops:     opts.EnableAgentHops,
+		MaxHops:             opts.MaxHops,
+	})
+
+	return SingleFileExecutionSnapshot{
+		Client:              client,
+		Cfg:                 cfg,
+		NoiseIndex:          noiseIndex,
+		ActiveNoiseRules:    activeNoiseRules,
+		FaultRules:          faultRules,
+		RuleVersion:         ruleVersion,
+		Terms:               terms,
+		Workflows:           workflows,
+		KnowledgeVersion:    knowledgeVersion,
+		EffectiveTemp:       effectiveTemp,
+		EffectiveOutput:     effectiveOutput,
+		PromptSchemaVersion: PromptSchemaVersion,
+		CacheKey:            cacheKey,
+	}
+}
+
+// BuildInferenceCacheIdentity 构造与 Service 执行阶段完全一致的单文件 AI 推理缓存 Key
+func (s *Service) BuildInferenceCacheIdentity(
+	username string,
+	archiveID string,
+	relPath string,
+	fileVersion string,
+	levels []string,
+	opts model.SingleFileAIScanOptions,
+) string {
+	return s.captureExecutionSnapshot(username, archiveID, relPath, fileVersion, levels, opts).CacheKey
+}
+
+// StreamAnalyzeSingleFileWithOptions 支持时间范围过滤、尾部采样与多行折叠的高级单文件 AI 推演
+func (s *Service) StreamAnalyzeSingleFileWithOptions(
+	ctx context.Context,
+	username string,
+	fullPath string,
+	relPath string,
+	levels []string,
+	opts model.SingleFileAIScanOptions,
+	cbs SingleFileAICallbacks,
+) (*model.SingleFileAIAnalysisResult, error) {
+	var fileSize int64 = 0
+	var modTimeNano int64 = 0
+	if fi, sErr := os.Stat(fullPath); sErr == nil {
+		fileSize = fi.Size()
+		modTimeNano = fi.ModTime().UnixNano()
+	}
+
+	fileVersion := opts.FileVersion
+	if fileVersion == "" {
+		fileVersion = fmt.Sprintf("%d_%d", fileSize, modTimeNano)
+	}
+
+	// 捕获统一执行与缓存快照 (杜绝重复读取与竞态)
+	snap := s.captureExecutionSnapshot(username, opts.ArchiveID, relPath, fileVersion, levels, opts)
+	client := snap.Client
+	cfg := snap.Cfg
+	noiseIndex := snap.NoiseIndex
+	terms := snap.Terms
+	workflows := snap.Workflows
+	opts.FaultRules = snap.FaultRules
+	currentRuleVersion := snap.RuleVersion
+	cacheKey := snap.CacheKey
 
 	// 0. 检索二级缓存 (若未指定 BypassCache 且非强制刷新)
 	if !opts.BypassCache && s.cacheMgr != nil && cacheKey != "" {
+		if ctx != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if cachedRec, hit := s.cacheMgr.Get(cacheKey); hit && cachedRec != nil {
 			ruleOutdated := cachedRec.RuleVersion != "" && cachedRec.RuleVersion != currentRuleVersion
 			cachedStats := cachedRec.Stats
 			cachedStats.FromCache = true
 			cachedStats.RuleOutdated = ruleOutdated
-			cachedStats.RuleVersion = currentRuleVersion
+			// 保留缓存生成时的原始 RuleVersion 元数据，严禁静默覆盖为当前规则版本
 
 			if cbs.OnStats != nil {
-				_ = cbs.OnStats(cachedStats)
+				if err := cbs.OnStats(cachedStats); err != nil {
+					return nil, err
+				}
 			}
 			if cbs.OnEvents != nil {
-				_ = cbs.OnEvents(cachedRec.Events)
+				if err := cbs.OnEvents(cachedRec.Events); err != nil {
+					return nil, err
+				}
 			}
 			if cbs.OnLLMStart != nil {
-				_ = cbs.OnLLMStart(SingleFileLLMStartInfo{
+				if err := cbs.OnLLMStart(SingleFileLLMStartInfo{
 					IsExternal: strings.TrimSpace(client.cfg.BaseURL) != "",
 					Provider:   client.cfg.Provider,
 					Model:      cfg.Model,
 					BaseURL:    client.cfg.BaseURL,
 					Prompt:     cachedRec.Prompt,
 					FromCache:  true,
-				})
+				}); err != nil {
+					return nil, err
+				}
 			}
 			if len(cachedRec.AgentTraces) > 0 {
 				for _, trace := range cachedRec.AgentTraces {
 					if cbs.OnAgentThought != nil && trace.Thought != "" {
-						_ = cbs.OnAgentThought(trace.Thought, trace.HopIndex)
+						if err := cbs.OnAgentThought(trace.Thought, trace.HopIndex); err != nil {
+							return nil, err
+						}
 					}
 					if cbs.OnAgentAction != nil && trace.ToolName != "" {
-						_ = cbs.OnAgentAction(trace.ToolName, trace.ActionInput, trace.HopIndex)
+						if err := cbs.OnAgentAction(trace.ToolName, trace.ActionInput, trace.HopIndex); err != nil {
+							return nil, err
+						}
 					}
 					if cbs.OnAgentObservation != nil && trace.Observation != "" {
-						_ = cbs.OnAgentObservation(trace.Observation, trace.HopIndex)
+						if err := cbs.OnAgentObservation(trace.Observation, trace.HopIndex); err != nil {
+							return nil, err
+						}
 					}
 				}
 			}
 			if cbs.OnChunk != nil {
-				_ = cbs.OnChunk(cachedRec.FinalContent)
+				if err := cbs.OnChunk(cachedRec.FinalContent); err != nil {
+					return nil, err
+				}
+			}
+
+			status := cachedRec.Status
+			if status == "" {
+				status = "completed"
 			}
 
 			return &model.SingleFileAIAnalysisResult{
-				Stats:          cachedStats,
-				Events:         cachedRec.Events,
-				IsExternal:     strings.TrimSpace(client.cfg.BaseURL) != "",
-				Prompt:         cachedRec.Prompt,
-				FinalContent:   cachedRec.FinalContent,
-				FromCache:      true,
-				RuleOutdated:   ruleOutdated,
-				RuleVersion:    currentRuleVersion,
-				CitationReport: cachedRec.CitationReport,
-				AgentTraces:    cachedRec.AgentTraces,
-				PeerEvidences:  cachedRec.PeerEvidences,
+				Status:           status,
+				Stats:            cachedStats,
+				Events:           cachedRec.Events,
+				IsExternal:       strings.TrimSpace(client.cfg.BaseURL) != "",
+				Prompt:           cachedRec.Prompt,
+				FinalContent:     cachedRec.FinalContent,
+				FromCache:        true,
+				RuleOutdated:     ruleOutdated,
+				RuleVersion:      cachedRec.RuleVersion,
+				CitationReport:   cachedRec.CitationReport,
+				CoverageWarnings: cachedRec.CoverageWarnings,
+				AgentTraces:      cachedRec.AgentTraces,
+				PeerEvidences:    cachedRec.PeerEvidences,
+				AIAnalysis:       cachedRec.AIAnalysis,
 			}, nil
 		}
 	}
 
-	// 1. 扫描、初筛告警行并联动白名单消噪，随后匹配已知故障与 Drain 聚类分析
-	stats, events, err := ScanAndFilterSingleFileWithOptions(ctx, fullPath, relPath, levels, noiseIndex, 150, opts)
-	if err != nil {
-		return nil, fmt.Errorf("单日志文件扫描消噪失败: %w", err)
+	// 继承或分配单次推演整体 Deadline (保证 download -> scan -> agent/synthesis 共享单一生命周期)
+	// 关键修复: 总是取 cfg.TimeoutSec 与父 Context 现有 Deadline 的最小值，杜绝长父超时绕过短预算，且绝不延长已有生命周期
+	timeout := 300 * time.Second
+	if cfg.TimeoutSec > 0 {
+		timeout = time.Duration(cfg.TimeoutSec) * time.Second
 	}
-	stats.RuleVersion = currentRuleVersion
+	targetDeadline := time.Now().Add(timeout)
+	if existingDeadline, hasDeadline := ctx.Deadline(); hasDeadline {
+		if existingDeadline.Before(targetDeadline) {
+			targetDeadline = existingDeadline
+		}
+	}
+	var cancel context.CancelFunc
+	ctx, cancel = context.WithDeadline(ctx, targetDeadline)
+	defer cancel()
 
-	// 2. 向调用端推送消噪战报统计
+	// 1. 扫描、初筛告警行并联动白名单消噪，随后匹配已知故障与 Drain 聚类分析 (支持 Scan Artifact 缓存)
+	scanKey := GenerateScanCacheKey(opts.ArchiveID, username, relPath, fileVersion, levels, opts, currentRuleVersion)
+	var stats *model.SingleFileAIScanStats
+	var events []SingleFileEvent
+
+	if !opts.BypassCache && s.cacheMgr != nil && scanKey != "" {
+		if artifact, hit := s.cacheMgr.GetScanArtifact(scanKey); hit && artifact != nil {
+			stats = &artifact.Stats
+			events = artifact.Events
+		}
+	}
+
+	if stats == nil {
+		var sErr error
+		stats, events, sErr = ScanAndFilterSingleFileWithOptions(ctx, fullPath, relPath, levels, noiseIndex, 150, opts)
+		if sErr != nil {
+			return nil, fmt.Errorf("单日志文件扫描消噪失败: %w", sErr)
+		}
+		stats.RuleVersion = currentRuleVersion
+		if s.cacheMgr != nil && scanKey != "" {
+			s.cacheMgr.PutScanArtifact(&SingleFileScanArtifact{
+				ScanKey:     scanKey,
+				ArchiveID:   opts.ArchiveID,
+				FilePath:    relPath,
+				FileVersion: fileVersion,
+				RuleVersion: currentRuleVersion,
+				Stats:       *stats,
+				Events:      events,
+			})
+		}
+	}
+
+	// 2. 构建单文件专用 Prompt (基于 Token 预算感知与自适应裁剪)
+	tokenMgr := GetDefaultTokenSpecManager()
+	prompt := RenderSingleFilePromptWithBudget(relPath, stats, events, terms, workflows, cfg.Model, tokenMgr)
+
+	// 3. 向调用端推送消噪战报统计 (必须在 RenderSingleFilePromptWithBudget 完成后，以确保 SelectedClusters 与 OmittedClusters 真实准确)
 	if cbs.OnStats != nil {
 		if err := cbs.OnStats(*stats); err != nil {
 			return nil, err
 		}
 	}
 
-	// 2.1 向调用端推送完整聚类事件列表 (供前端下钻穿透与一键标记误报)
+	// 3.1 向调用端推送完整聚类事件列表 (供前端下钻穿透与一键标记误报)
 	if cbs.OnEvents != nil {
 		if err := cbs.OnEvents(events); err != nil {
 			return nil, err
 		}
 	}
 
-	// 3. 构建单文件专用 Prompt
-	prompt := RenderSingleFilePrompt(relPath, stats, events, terms, workflows)
+	// 4. Pre-LLM Guard: 在发起任何网络请求或大模型调用前，严格检查 Token 预算
+	spec := tokenMgr.GetModelSpec(cfg.Model)
+	systemPrompt := RenderSingleFileSystemPromptForBudget(spec.ContextWindow)
+	sysTokens := tokenMgr.EstimateTokens(systemPrompt)
+	dynamicTokens := tokenMgr.EstimateTokens(prompt)
+
+	toolsPromptCost := 0
+	archivePath := ""
+	if opts.EnableAgentHops {
+		if opts.ArchiveID != "" && s.store != nil {
+			if arc, aErr := s.store.GetArchive(opts.ArchiveID); aErr == nil && arc != nil {
+				archivePath = arc.ExtractPath
+				if archivePath == "" {
+					archivePath = s.store.GetUserExtractDir(arc.Username, arc.ID)
+				}
+			}
+		} else if opts.ArchiveID == "" && strings.HasSuffix(filepath.Clean(fullPath), filepath.Clean(relPath)) {
+			archivePath = strings.TrimSuffix(filepath.Clean(fullPath), filepath.Clean(relPath))
+			archivePath = strings.TrimRight(archivePath, string(os.PathSeparator))
+		}
+		if archivePath != "" {
+			nodeIndex, _ := BuildArchiveNodeIndex(archivePath)
+			toolsPromptCost = tokenMgr.EstimateTokens(RenderReActToolsPrompt(archivePath, nodeIndex))
+		}
+	}
+
+	effectiveOutput := CalculateEffectiveOutput(client.cfg)
+	reserve := 512
+
+	totalRequired := sysTokens + dynamicTokens + toolsPromptCost + effectiveOutput + reserve
+	if totalRequired > spec.ContextWindow {
+		return nil, &ModelContextExceededError{
+			ModelName:       cfg.Model,
+			ContextWindow:   spec.ContextWindow,
+			SystemTokens:    sysTokens,
+			PromptTokens:    dynamicTokens + toolsPromptCost,
+			RequestedOutput: effectiveOutput,
+			Reserve:         reserve,
+			TotalEstimated:  totalRequired,
+		}
+	}
 
 	var fullOutput strings.Builder
 	streamWrapper := func(chunk string) error {
@@ -569,55 +775,42 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 		return nil
 	}
 
-	var aiResult *model.AIAnalysisResult
 	isExternal := strings.TrimSpace(client.cfg.BaseURL) != ""
+	if !isExternal {
+		return nil, fmt.Errorf("未配置外部大模型服务地址 (BaseURL)，请在系统【AI 设置】中配置可用的大模型服务")
+	}
 
-	// 4. 触发大模型交互启动事件
+	// 5. 触发大模型交互启动事件
 	if cbs.OnLLMStart != nil {
-		_ = cbs.OnLLMStart(SingleFileLLMStartInfo{
+		if err := cbs.OnLLMStart(SingleFileLLMStartInfo{
 			IsExternal: isExternal,
 			Provider:   client.cfg.Provider,
 			Model:      cfg.Model,
 			BaseURL:    client.cfg.BaseURL,
 			Prompt:     prompt,
 			FromCache:  false,
-		})
-	}
-
-	// 5. 调用外部大模型推理 (若未配置或推理失败，不做任何兜底直接报错)
-	if !isExternal {
-		return nil, fmt.Errorf("未配置外部大模型服务地址 (BaseURL)，请在系统【AI 设置】中配置可用的大模型服务")
+		}); err != nil {
+			return nil, err
+		}
 	}
 
 	var rawMarkdown string
 	var agentTraces []model.AgentHopTrace
 	var peerEvidences []model.PeerLogEvidence
+	aiStatus := "completed"
+	var terminalWarnings []string
+	promptTokens := 0
+	completionTokens := 0
 
-	// 判断是否启用了 Agent ReAct 自主下钻
-	archivePath := ""
-	if opts.EnableAgentHops {
-		if opts.ArchiveID != "" && s.store != nil {
-			if arc, aErr := s.store.GetArchive(opts.ArchiveID); aErr == nil && arc != nil {
-				archivePath = arc.ExtractPath
-				if archivePath == "" {
-					archivePath = s.store.GetUserExtractDir(arc.Username, arc.ID)
-				}
-			}
-		}
-		if archivePath == "" && strings.HasSuffix(filepath.Clean(fullPath), filepath.Clean(relPath)) {
-			archivePath = strings.TrimSuffix(filepath.Clean(fullPath), filepath.Clean(relPath))
-			archivePath = strings.TrimRight(archivePath, string(os.PathSeparator))
-		}
-	}
+	var rErr error
+	var sErr error
 
+	// 6. 执行推理 (Agent 多跳下钻或单次流式推演)
 	if opts.EnableAgentHops && archivePath != "" {
-		// 5.1 启动 Agent ReAct 自主下钻执行器
 		nodeIndex, _ := BuildArchiveNodeIndex(archivePath)
 		toolsPrompt := RenderReActToolsPrompt(archivePath, nodeIndex)
-
 		agentPrompt := prompt + "\n\n" + toolsPrompt
 
-		// 动态自适应超时：多跳 ReAct 需要多轮交互与终局报告生成，按跳数自适应，保底至少 180 秒
 		runnerTimeout := 180
 		if cfg.TimeoutSec > 0 {
 			runnerTimeout = cfg.TimeoutSec * (opts.MaxHops + 1)
@@ -628,42 +821,109 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 
 		runner := NewAgentReActRunner(AgentReActConfig{
 			ArchivePath:    archivePath,
+			ArchiveID:      opts.ArchiveID,
 			Index:          nodeIndex,
 			MaxHops:        opts.MaxHops,
 			PrimaryRelPath: relPath,
 			TimeoutSec:     runnerTimeout,
 		}, client)
 
-		reactRes, rErr := runner.Execute(ctx, agentPrompt, RenderSingleFileSystemPrompt(), cbs)
+		var reactRes *AgentReActResult
+		reactRes, rErr = runner.Execute(ctx, agentPrompt, RenderSingleFileSystemPromptForBudget(spec.ContextWindow), cbs)
+		if reactRes != nil {
+			agentTraces = reactRes.Traces
+			peerEvidences = reactRes.PeerEvidences
+			if reactRes.Usage.PromptTokens > 0 {
+				promptTokens = reactRes.Usage.PromptTokens
+			}
+			if reactRes.Usage.CompletionTokens > 0 {
+				completionTokens = reactRes.Usage.CompletionTokens
+			}
+			if reactRes.FinalMarkdown != "" {
+				rawMarkdown = reactRes.FinalMarkdown
+			}
+			if reactRes.Status != "" {
+				aiStatus = reactRes.Status
+			}
+			terminalWarnings = append(terminalWarnings, reactRes.Warnings...)
+		}
 		if rErr != nil {
-			return nil, fmt.Errorf("Agent ReAct 推理下钻执行失败: %w", rErr)
+			if errors.Is(rErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+				aiStatus = "cancelled"
+			} else if aiStatus == "completed" || aiStatus == "" {
+				aiStatus = "partial"
+			}
+			terminalWarnings = append(terminalWarnings, fmt.Sprintf("Agent 执行因错误中断: %v", rErr))
+			if reactRes == nil && !errors.Is(rErr, context.Canceled) && !errors.Is(ctx.Err(), context.Canceled) {
+				return nil, fmt.Errorf("Agent ReAct 推理下钻执行失败: %w", rErr)
+			}
+		} else if reactRes != nil {
+			if reactRes.HaltedByBudget {
+				aiStatus = "partial"
+				terminalWarnings = append(terminalWarnings, "Agent 下钻步数达到上限或预算耗尽")
+			}
+		}
+	} else {
+		var outcome *StreamChatOutcome
+		outcome, sErr = client.StreamChatWithOutcome(ctx, prompt, AssemblyResult{
+			Prompt:       prompt,
+			SystemPrompt: RenderSingleFileSystemPromptForBudget(spec.ContextWindow),
+		}, streamWrapper)
+
+		if outcome != nil {
+			if outcome.Usage.PromptTokens > 0 {
+				promptTokens = outcome.Usage.PromptTokens
+			}
+			if outcome.Usage.CompletionTokens > 0 {
+				completionTokens = outcome.Usage.CompletionTokens
+			}
 		}
 
-		rawMarkdown = reactRes.FinalMarkdown
-		agentTraces = reactRes.Traces
-		peerEvidences = reactRes.PeerEvidences
-	} else {
-		// 5.2 常规单次流式推理 (无下钻或未开启下钻)
-		err = client.StreamChat(ctx, prompt, AssemblyResult{
-			Prompt:       prompt,
-			SystemPrompt: RenderSingleFileSystemPrompt(),
-		}, streamWrapper)
-		if err != nil {
-			return nil, fmt.Errorf("外部大模型推理失败: %w", err)
+		if sErr != nil {
+			if errors.Is(sErr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+				aiStatus = "cancelled"
+			} else if aiStatus == "completed" || aiStatus == "" {
+				aiStatus = "partial"
+			}
+			terminalWarnings = append(terminalWarnings, fmt.Sprintf("流式推理中断: %v", sErr))
+			if outcome != nil && outcome.Output != "" {
+				rawMarkdown = outcome.Output
+			}
+			if outcome == nil && !errors.Is(sErr, context.Canceled) && !errors.Is(ctx.Err(), context.Canceled) {
+				return nil, fmt.Errorf("外部大模型推理失败: %w", sErr)
+			}
+		} else if outcome != nil {
+			rawMarkdown = outcome.Output
+			if outcome.Status != "completed" {
+				aiStatus = outcome.Status
+			}
+			terminalWarnings = append(terminalWarnings, outcome.Warnings...)
+		} else {
+			rawMarkdown = fullOutput.String()
 		}
-		rawMarkdown = fullOutput.String()
 	}
 
 	actions, confidence := ParseStructuredActions(rawMarkdown)
-	aiResult = &model.AIAnalysisResult{
-		Status:           "completed",
+	usageEstimated := false
+	if promptTokens <= 0 {
+		promptTokens = len(prompt) / 4
+		usageEstimated = true
+	}
+	if completionTokens <= 0 {
+		completionTokens = len(rawMarkdown) / 4
+		usageEstimated = true
+	}
+
+	aiResult := &model.AIAnalysisResult{
+		Status:           aiStatus,
 		ModelName:        cfg.Model,
 		Confidence:       confidence,
 		SuggestedActions: actions,
 		RawMarkdown:      rawMarkdown,
 		AnalyzedAt:       time.Now(),
-		PromptTokens:     len(prompt) / 4,
-		CompletionTokens: len(rawMarkdown) / 4,
+		PromptTokens:     promptTokens,
+		CompletionTokens: completionTokens,
+		UsageEstimated:   usageEstimated,
 	}
 	if len(events) > 0 {
 		aiResult.RootCause = fmt.Sprintf("单文件异常特征: %s", events[0].Content)
@@ -679,42 +939,58 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 		}
 	}
 
-	// 6. 执行行号出处防幻觉校验 (静默纠偏 + 跨文件对齐 + 虚构拦截)
+	// 7. 执行行号出处防幻觉校验 (静默纠偏 + 跨文件对齐 + 虚构拦截)
 	verifiedContent, citationReport := VerifyAndAnnotateCitations(finalContent, stats, events, peerEvidences)
 	finalContent = verifiedContent
 
+	coverageWarnings := append([]string(nil), stats.CoverageWarnings...)
+	coverageWarnings = append(coverageWarnings, terminalWarnings...)
+
 	res := &model.SingleFileAIAnalysisResult{
-		Stats:          *stats,
-		Events:         events,
-		AIAnalysis:     aiResult,
-		IsExternal:     isExternal,
-		Prompt:         prompt,
-		FinalContent:   finalContent,
-		RuleVersion:    currentRuleVersion,
-		CitationReport: citationReport,
-		AgentTraces:    agentTraces,
-		PeerEvidences:  peerEvidences,
+		Status:           aiStatus,
+		Stats:            *stats,
+		Events:           events,
+		AIAnalysis:       aiResult,
+		IsExternal:       isExternal,
+		Prompt:           prompt,
+		FinalContent:     finalContent,
+		RuleVersion:      currentRuleVersion,
+		CitationReport:   citationReport,
+		CoverageWarnings: coverageWarnings,
+		AgentTraces:      agentTraces,
+		PeerEvidences:    peerEvidences,
 	}
 
-	// 7. 写入二级缓存
-	if s.cacheMgr != nil && cacheKey != "" {
-		_ = s.cacheMgr.Put(&model.SingleFileAICachedRecord{
-			CacheKey:       cacheKey,
-			ArchiveID:      opts.ArchiveID,
-			FilePath:       relPath,
-			ModelName:      cfg.Model,
-			RuleVersion:    currentRuleVersion,
-			AnalyzedAt:     time.Now(),
-			Stats:          *stats,
-			Events:         events,
-			Prompt:         prompt,
-			FinalContent:   finalContent,
-			CitationReport: citationReport,
-			AgentTraces:    agentTraces,
-			PeerEvidences:  peerEvidences,
-		})
+	// 8. 写入二级缓存 (严格限制：仅在推演成功完成 completed 时才允许缓存，严禁缓存 partial/cancelled/failed)
+	if s.cacheMgr != nil && cacheKey != "" && aiStatus == "completed" {
+		if putErr := s.cacheMgr.Put(&model.SingleFileAICachedRecord{
+			CacheKey:         cacheKey,
+			ArchiveID:        opts.ArchiveID,
+			FilePath:         relPath,
+			ModelName:        cfg.Model,
+			RuleVersion:      currentRuleVersion,
+			AnalyzedAt:       time.Now(),
+			Status:           "completed",
+			Stats:            *stats,
+			Events:           events,
+			Prompt:           prompt,
+			FinalContent:     finalContent,
+			CitationReport:   citationReport,
+			CoverageWarnings: coverageWarnings,
+			AgentTraces:      agentTraces,
+			PeerEvidences:    peerEvidences,
+			AIAnalysis:       aiResult,
+		}); putErr != nil {
+			log.Printf("[SingleFileAI] 写入二级持久化缓存失败 (key=%s): %v", cacheKey, putErr)
+		}
 	}
 
+	if rErr != nil {
+		return res, rErr
+	}
+	if sErr != nil {
+		return res, sErr
+	}
 	return res, nil
 }
 
@@ -1051,3 +1327,10 @@ func (s *Service) TestConfig(ctx context.Context, cfg model.AIConfig) (*TestResu
 	return TestConnection(ctx, cfg)
 }
 
+// GetCachedRecord 检索单文件 AI 推理缓存记录
+func (s *Service) GetCachedRecord(cacheKey string) (*model.SingleFileAICachedRecord, bool) {
+	if s.cacheMgr == nil || cacheKey == "" {
+		return nil, false
+	}
+	return s.cacheMgr.Get(cacheKey)
+}
