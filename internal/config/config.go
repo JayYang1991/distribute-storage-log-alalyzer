@@ -10,18 +10,18 @@ import (
 
 // Config 系统配置
 type Config struct {
-	Role         string `json:"role"`           // manager | worker
-	ListenHost   string `json:"listen_host"`    // 0.0.0.0
-	Port         int    `json:"port"`           // manager 默认为 8080, worker 默认为 8081
-	ManagerURL   string `json:"manager_url"`    // worker 连接 manager 的完整地址，支持逗号分隔的主备多地址
-	ClusterToken string `json:"cluster_token"`  // 集群内部通信鉴权 Token
-	NodeName     string `json:"node_name"`      // 当前节点名称
-	AdvertiseIP  string `json:"advertise_ip"`   // 对外广播 IP
-	DataDir      string `json:"data_dir"`       // 数据主目录，默认 ./data
+	Role         string `json:"role"`                  // manager | worker
+	ListenHost   string `json:"listen_host"`           // 0.0.0.0
+	Port         int    `json:"port"`                  // manager 默认为 8080, worker 默认为 8081
+	ManagerURL   string `json:"manager_url"`           // worker 连接 manager 的完整地址，支持逗号分隔的主备多地址
+	ClusterToken string `json:"cluster_token"`         // 集群内部通信鉴权 Token
+	NodeName     string `json:"node_name"`             // 当前节点名称
+	AdvertiseIP  string `json:"advertise_ip"`          // 对外广播 IP
+	DataDir      string `json:"data_dir"`              // 数据主目录，默认 ./data
 	DiskDev      string `json:"disk_dev,omitempty"`    // 绑定的物理磁盘设备或唯一标识 (如 UUID=xxxx 或 /dev/sdb)
 	MountPoint   string `json:"mount_point,omitempty"` // 专用挂载目录 (如 /data/dist-log-storage/disk-sdb)
 	FSType       string `json:"fs_type,omitempty"`     // 文件系统类型，默认 ext4
-	JWTSecret    string `json:"jwt_secret"`     // JWT 密钥
+	JWTSecret    string `json:"jwt_secret"`            // JWT 密钥
 
 	// HA 高可用主备配置
 	HAMode               string `json:"ha_mode"`                // standalone (单节点) | primary (主节点) | backup (备节点)
@@ -33,12 +33,15 @@ type Config struct {
 	VIPInterface         string `json:"vip_interface"`          // 虚拟 IP 绑定网卡 (默认自动探测)
 
 	// 防脑裂保护配置
-	GatewayIP          string `json:"gateway_ip"`            // 默认网关 IP (为空时自动从系统路由探测)
-	EnableGatewayCheck bool   `json:"enable_gateway_check"`  // 开启网关连通性自检 (默认 true)
-	EnableWorkerQuorum bool   `json:"enable_worker_quorum"`  // 开启 Worker 反向多数派仲裁 (默认 true)
+	GatewayIP          string `json:"gateway_ip"`           // 默认网关 IP (为空时自动从系统路由探测)
+	EnableGatewayCheck bool   `json:"enable_gateway_check"` // 开启网关连通性自检 (默认 true)
+	EnableWorkerQuorum bool   `json:"enable_worker_quorum"` // 开启 Worker 反向多数派仲裁 (默认 true)
 
 	// AI 大模型智能分析配置
 	AI model.AIConfig `json:"ai"`
+
+	// 单文件 AI 推演容量限制与安全配额 (Phase 3a)
+	SingleFileAI model.SingleFileAILimits `json:"single_file_ai"`
 
 	InitialAdmin struct {
 		Username string `json:"username"`
@@ -126,6 +129,7 @@ func DefaultConfig() *Config {
 			TimeoutSec:          600,
 			AutoAnalyzeCritical: false,
 		},
+		SingleFileAI: (&model.SingleFileAILimits{}).Normalize(),
 	}
 	cfg.InitialAdmin.Username = "admin"
 	cfg.InitialAdmin.Password = "admin123"
@@ -155,5 +159,7 @@ func LoadConfig(path string) (*Config, error) {
 	if cfg.ClusterToken == "" {
 		cfg.ClusterToken = "dist-log-cluster-secret-token"
 	}
+	// 归一化单文件 AI 容量配额
+	cfg.SingleFileAI = cfg.SingleFileAI.Normalize()
 	return cfg, nil
 }

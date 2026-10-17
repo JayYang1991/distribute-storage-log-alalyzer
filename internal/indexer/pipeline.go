@@ -68,6 +68,7 @@ type ChunkPipelineResult struct {
 	Clusters     []*Cluster
 	LineRuleHits map[int64]*RuleHitData
 	InfoRecords  []InfoRecord
+	ClusterMap   map[string]string // Phase 3a: chunk:clusterID -> finalClusterID 映射
 }
 
 // FileChunkRange 描述单个分块在文件中的物理字节区间与起始行号
@@ -423,6 +424,7 @@ func ExecuteChunkedPipeline(
 			FilePath: relPath,
 		},
 		LineRuleHits: make(map[int64]*RuleHitData),
+		ClusterMap:   make(map[string]string),
 	}
 
 	simThresh := opts.DrainSimThreshold
@@ -434,6 +436,7 @@ func ExecuteChunkedPipeline(
 		maxDepth = 4
 	}
 	finalMiner := NewDrainMiner(simThresh, maxDepth)
+	finalMiner.SetMaxClusters(1000)
 	if len(opts.DrainAllowedLevels) > 0 {
 		finalMiner.SetAllowedLevels(opts.DrainAllowedLevels)
 	}
@@ -442,24 +445,35 @@ func ExecuteChunkedPipeline(
 	}
 
 	// 1. 汇总累加计数与合并各 Worker 私有数据
-	for _, out := range outputs {
+	for chunkIdx, out := range outputs {
 		finalResult.Stats.TotalLinesScanned += out.stats.TotalLinesScanned
 		finalResult.Stats.MatchedLevelLines += out.stats.MatchedLevelLines
 		finalResult.Stats.SuppressedNoises += out.stats.SuppressedNoises
 		finalResult.Stats.MatchedKnownFaults += out.stats.MatchedKnownFaults
 
 		for line, hit := range out.lineRuleHits {
-			finalResult.LineRuleHits[line] = hit
+			if len(finalResult.LineRuleHits) < 2000 {
+				finalResult.LineRuleHits[line] = hit
+			}
 		}
 
 		if len(out.infoRecords) > 0 {
 			finalResult.InfoRecords = append(finalResult.InfoRecords, out.infoRecords...)
 		}
 
-		// 树状合并聚类簇
+		// 树状合并聚类簇并记录映射关系
 		if out.miner != nil {
-			finalMiner.Merge(out.miner)
+			chunkMapping := finalMiner.MergeWithMapping(out.miner)
+			for localID, finalID := range chunkMapping {
+				finalResult.ClusterMap[fmt.Sprintf("%d:%s", chunkIdx, localID)] = finalID
+			}
 		}
+	}
+
+	if finalMiner.GetTruncatedClusters() > 0 {
+		finalResult.Stats.IsTruncated = true
+		finalResult.Stats.CoverageWarnings = append(finalResult.Stats.CoverageWarnings,
+			fmt.Sprintf("聚类模式已达容量上限 (%d)，已自动截断 %d 个低危聚类", finalMiner.maxClusters, finalMiner.GetTruncatedClusters()))
 	}
 
 	if opts.TailLines > 0 {
@@ -715,6 +729,7 @@ func processChunkRange(
 		maxDepth = 4
 	}
 	localMiner := NewDrainMiner(simThresh, maxDepth)
+	localMiner.SetMaxClusters(1000)
 	if len(opts.DrainAllowedLevels) > 0 {
 		localMiner.SetAllowedLevels(opts.DrainAllowedLevels)
 	}
@@ -750,7 +765,9 @@ func processChunkRange(
 		if delegate != nil {
 			if hit, ruleData := delegate.MatchFault(relPath, fullContent); hit && ruleData != nil {
 				out.stats.MatchedKnownFaults++
-				out.lineRuleHits[currentBlock.firstLine] = ruleData
+				if len(out.lineRuleHits) < 1000 {
+					out.lineRuleHits[currentBlock.firstLine] = ruleData
+				}
 			}
 		}
 
@@ -768,7 +785,8 @@ func processChunkRange(
 			currentBlock.capturedLines,
 		)
 		if cluster != nil && delegate != nil {
-			delegate.ExtractParams(cluster.ID, fullContent)
+			// Phase 3a: 注入带分块序号前缀的 key，杜绝多核分块局部 clusterID 碰撞与变元统计污染
+			delegate.ExtractParams(fmt.Sprintf("%d:%s", cr.Index, cluster.ID), fullContent)
 		}
 		currentBlock = nil
 	}

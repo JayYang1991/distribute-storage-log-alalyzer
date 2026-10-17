@@ -28,23 +28,44 @@ var (
 	reMetricLatency = regexp.MustCompile(`(?i)\b(?:latency|timeout|delay|cost|elapsed|took|wait|duration)\D*?(\d+(?:\.\d+)?)\s*(ms|msec|s|sec|us)?\b`)
 )
 
-// ParamAccumulator 单个聚类簇内的参数与指标累加器
-type ParamAccumulator struct {
-	mu           sync.Mutex
-	entityMap    map[string]bool
-	entities     []string
-	metricName   string
-	values       []float64
-	minVal       float64
-	maxVal       float64
-	sumVal       float64
-	spikeCount   int     // 超过长尾毛刺阈值 (>=1000ms) 的次数
-	thresholdMs  float64 // 判定长尾毛刺的基准线 (默认 1000ms)
+const maxReservoirCapacity = 256
+
+type reservoirItem struct {
+	priority uint64
+	val      float64
 }
 
-func newParamAccumulator() *ParamAccumulator {
+func splitmix64(x uint64) uint64 {
+	z := x + 0x9e3779b97f4a7c15
+	z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
+	z = (z ^ (z >> 27)) * 0x94d049bb133111eb
+	return z ^ (z >> 31)
+}
+
+// ParamAccumulator 单个聚类簇内的参数与指标累加器 (基于 Bottom-k Priority Sampling 实现无偏蓄水池采样)
+type ParamAccumulator struct {
+	mu          sync.Mutex
+	entityMap   map[string]bool
+	entities    []string
+	metricName  string
+	rngState    uint64
+	reservoir   []reservoirItem
+	minVal      float64
+	maxVal      float64
+	sumVal      float64
+	count       int
+	spikeCount  int     // 超过长尾毛刺阈值 (>=1000ms) 的次数
+	thresholdMs float64 // 判定长尾毛刺的基准线 (默认 1000ms)
+}
+
+func newParamAccumulator(seed uint64) *ParamAccumulator {
+	if seed == 0 {
+		seed = 0x9e3779b97f4a7c15
+	}
 	return &ParamAccumulator{
 		entityMap:   make(map[string]bool),
+		rngState:    seed,
+		reservoir:   make([]reservoirItem, 0, 32),
 		minVal:      math.MaxFloat64,
 		maxVal:      -math.MaxFloat64,
 		thresholdMs: 1000.0,
@@ -65,7 +86,7 @@ func (pa *ParamAccumulator) recordMetric(name string, valMs float64) {
 	if pa.metricName == "" {
 		pa.metricName = name
 	}
-	pa.values = append(pa.values, valMs)
+	pa.count++
 	pa.sumVal += valMs
 	if valMs < pa.minVal {
 		pa.minVal = valMs
@@ -75,6 +96,27 @@ func (pa *ParamAccumulator) recordMetric(name string, valMs float64) {
 	}
 	if valMs >= pa.thresholdMs {
 		pa.spikeCount++
+	}
+
+	pa.rngState += 0x9e3779b97f4a7c15
+	priority := splitmix64(pa.rngState)
+	item := reservoirItem{priority: priority, val: valMs}
+
+	if len(pa.reservoir) < maxReservoirCapacity {
+		pa.reservoir = append(pa.reservoir, item)
+	} else {
+		// Bottom-k Priority Sampling: 寻找当前样本池中 priority 最大的元素，若新元素 priority 更小则替换
+		maxIdx := 0
+		maxP := pa.reservoir[0].priority
+		for i := 1; i < len(pa.reservoir); i++ {
+			if pa.reservoir[i].priority > maxP {
+				maxP = pa.reservoir[i].priority
+				maxIdx = i
+			}
+		}
+		if priority < maxP {
+			pa.reservoir[maxIdx] = item
+		}
 	}
 }
 
@@ -99,7 +141,6 @@ func (pa *ParamAccumulator) ExtractParamsFromLine(line string) {
 
 	// 3. 提取端点 IP:Port
 	for _, m := range reEntityEndpoints.FindAllString(line, -1) {
-		// 忽略本地域名掩码或常见非端点
 		if m != "127.0.0.1" && m != "0.0.0.0" {
 			pa.recordEntity(m)
 		}
@@ -145,32 +186,94 @@ func (pa *ParamAccumulator) GetSummary() ([]string, *model.ParamMetricStats) {
 	}
 
 	var stats *model.ParamMetricStats
-	count := len(pa.values)
+	count := pa.count
 	if count > 0 {
 		avg := pa.sumVal / float64(count)
 
-		// 计算 P95 分位数 (防止均值被稀释掩盖毛刺)
-		sorted := make([]float64, count)
-		copy(sorted, pa.values)
-		sort.Float64s(sorted)
-		p95Idx := int(math.Floor(float64(count) * 0.95))
-		if p95Idx >= count {
-			p95Idx = count - 1
+		// 计算 P95 分位数 (基于有界蓄水池样本，防止均值被稀释掩盖毛刺)
+		resLen := len(pa.reservoir)
+		p95 := 0.0
+		if resLen > 0 {
+			values := make([]float64, resLen)
+			for i, it := range pa.reservoir {
+				values[i] = it.val
+			}
+			sort.Float64s(values)
+			p95Idx := int(math.Floor(float64(resLen) * 0.95))
+			if p95Idx >= resLen {
+				p95Idx = resLen - 1
+			}
+			p95 = values[p95Idx]
 		}
-		p95 := sorted[p95Idx]
 
 		stats = &model.ParamMetricStats{
-			MetricName: pa.metricName,
-			Min:        math.Round(pa.minVal*10) / 10,
-			Max:        math.Round(pa.maxVal*10) / 10,
-			Avg:        math.Round(avg*10) / 10,
-			P95:        math.Round(p95*10) / 10,
-			SpikeCount: pa.spikeCount,
-			Count:      count,
+			MetricName:  pa.metricName,
+			Min:         math.Round(pa.minVal*10) / 10,
+			Max:         math.Round(pa.maxVal*10) / 10,
+			Avg:         math.Round(avg*10) / 10,
+			Sum:         math.Round(pa.sumVal*10) / 10,
+			P95:         math.Round(p95*10) / 10,
+			IsP95Approx: count > resLen,
+			SpikeCount:  pa.spikeCount,
+			Count:       count,
+			SampleCount: resLen,
 		}
 	}
 
 	return entities, stats
+}
+
+// Merge 将另一个分块的参数统计合并到当前累加器中 (严格基于 Bottom-k 优先级保持无偏聚合)
+func (pa *ParamAccumulator) Merge(other *ParamAccumulator) {
+	if other == nil {
+		return
+	}
+	pa.mu.Lock()
+	defer pa.mu.Unlock()
+	other.mu.Lock()
+	defer other.mu.Unlock()
+
+	if other.count == 0 && len(other.entities) == 0 {
+		return
+	}
+
+	for _, ent := range other.entities {
+		pa.recordEntity(ent)
+	}
+
+	if other.count > 0 {
+		if pa.metricName == "" {
+			pa.metricName = other.metricName
+		}
+		pa.count += other.count
+		pa.sumVal += other.sumVal
+		if other.minVal < pa.minVal {
+			pa.minVal = other.minVal
+		}
+		if other.maxVal > pa.maxVal {
+			pa.maxVal = other.maxVal
+		}
+		pa.spikeCount += other.spikeCount
+
+		// 蓄水池样本无偏合并：在当前池与对方池的并集中取 priority 最小的 256 项
+		for _, item := range other.reservoir {
+			if len(pa.reservoir) < maxReservoirCapacity {
+				pa.reservoir = append(pa.reservoir, item)
+			} else {
+				maxIdx := 0
+				maxP := pa.reservoir[0].priority
+				for i := 1; i < len(pa.reservoir); i++ {
+					if pa.reservoir[i].priority > maxP {
+						maxP = pa.reservoir[i].priority
+						maxIdx = i
+					}
+				}
+				if item.priority < maxP {
+					pa.reservoir[maxIdx] = item
+				}
+			}
+		}
+	}
 }
 
 // ClusterParamManager 管理所有 Drain 聚类模式的参数累加器
@@ -193,8 +296,35 @@ func (cpm *ClusterParamManager) GetOrCreate(clusterKey string) *ParamAccumulator
 
 	acc, ok := cpm.accumulators[clusterKey]
 	if !ok {
-		acc = newParamAccumulator()
+		// 单任务最多允许追踪 1500 个簇的变元累加器，杜绝内存无界膨胀
+		if len(cpm.accumulators) >= 1500 {
+			return newParamAccumulator(0)
+		}
+		var seed uint64 = 0x9e3779b97f4a7c15
+		for i := 0; i < len(clusterKey); i++ {
+			seed = seed*31 + uint64(clusterKey[i])
+		}
+		acc = newParamAccumulator(seed)
 		cpm.accumulators[clusterKey] = acc
 	}
 	return acc
+}
+
+// RemapAndMerge 依据分块局部聚类映射，将带分块前缀的局部簇参数重映射并聚合至全局最终聚类簇中
+func (cpm *ClusterParamManager) RemapAndMerge(clusterMap map[string]string) *ClusterParamManager {
+	cpm.mu.Lock()
+	defer cpm.mu.Unlock()
+
+	merged := NewClusterParamManager()
+	for chunkKey, acc := range cpm.accumulators {
+		finalID, ok := clusterMap[chunkKey]
+		if !ok || finalID == "" {
+			// 关键修复: 如果不在最终有效聚类映射表中 (说明该局部簇因超限已被淘汰丢弃)，
+			// 坚决丢弃，绝不可剥离前缀死灰复燃，防止过期或已被淘汰的统计合并至无关簇！
+			continue
+		}
+		targetAcc := merged.GetOrCreate(finalID)
+		targetAcc.Merge(acc)
+	}
+	return merged
 }

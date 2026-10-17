@@ -274,9 +274,24 @@ func ScanAndFilterSingleFileWithOptions(
 		paramManager: paramManager,
 	}
 
+	maxWorkers := opts.MaxScanCPU
+	if maxWorkers <= 0 {
+		maxWorkers = 4
+	}
+	gomax := runtime.GOMAXPROCS(0)
+	if maxWorkers > gomax {
+		maxWorkers = gomax
+	}
+	if maxWorkers > 4 {
+		maxWorkers = 4
+	}
+	if maxWorkers < 1 {
+		maxWorkers = 1
+	}
+
 	pipelineOpts := indexer.ChunkedPipelineOptions{
 		MinChunkSize:       2 * 1024 * 1024,
-		MaxWorkers:         runtime.NumCPU(),
+		MaxWorkers:         maxWorkers,
 		MaxEvents:          maxEvents,
 		MaxLineLength:      1024 * 1024,
 		TailLines:          opts.TailLines,
@@ -298,6 +313,11 @@ func ScanAndFilterSingleFileWithOptions(
 
 	stats := &pipelineRes.Stats
 	stats.FilePath = relPath
+
+	// Phase 3a: 依据全局最终聚类映射汇总结构化变元分布，彻底解决跨分块局部 clusterID 碰撞
+	if len(pipelineRes.ClusterMap) > 0 {
+		paramManager = paramManager.RemapAndMerge(pipelineRes.ClusterMap)
+	}
 
 	// 稳定物理文件版本指纹
 	fileVersion := ""
@@ -1045,8 +1065,12 @@ func buildPromptTextWithLimits(
 				if ev.ParamMetrics.SpikeCount > 0 {
 					spikeInfo = fmt.Sprintf(", 💥 触发长尾毛刺(>=1s) %d 次", ev.ParamMetrics.SpikeCount)
 				}
-				metricStr = fmt.Sprintf("\n   - 关键耗时分布: Min: %.1fms, Avg: %.1fms, P95: %.1fms, Max: %.1fms (采样 %d 次%s)",
-					ev.ParamMetrics.Min, ev.ParamMetrics.Avg, ev.ParamMetrics.P95, ev.ParamMetrics.Max, ev.ParamMetrics.Count, spikeInfo)
+				p95Label := "P95"
+				if ev.ParamMetrics.IsP95Approx {
+					p95Label = "P95(近似估计)"
+				}
+				metricStr = fmt.Sprintf("\n   - 关键耗时分布: Min: %.1fms, Avg: %.1fms, %s: %.1fms, Max: %.1fms (样本量 %d 次%s)",
+					ev.ParamMetrics.Min, ev.ParamMetrics.Avg, p95Label, ev.ParamMetrics.P95, ev.ParamMetrics.Max, ev.ParamMetrics.Count, spikeInfo)
 			}
 
 			anomalyBadge := ""

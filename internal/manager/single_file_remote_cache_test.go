@@ -34,6 +34,12 @@ func TestAISingleFileStream_RemoteWorkerOptimization(t *testing.T) {
 			return
 		}
 
+		// 老版本 Worker 明确不提供 /scan-file 接口 (无 X-Worker-Scan-Supported 响应头)，触发降级回退
+		if r.URL.Path == "/api/worker/storage/scan-file" {
+			http.NotFound(w, r)
+			return
+		}
+
 		if isOldWorker {
 			// 旧 Worker 不支持 HEAD，或无 X-File-ModTime-Nano
 			if r.Method == http.MethodHead {
@@ -236,6 +242,11 @@ func TestAISingleFileStream_HeadGetMutationRejection(t *testing.T) {
 	workerServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Cluster-Token") != "test-cluster-token" {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		// 老版本 Worker 不支持 /scan-file
+		if r.URL.Path == "/api/worker/storage/scan-file" {
+			http.NotFound(w, r)
 			return
 		}
 		if r.Method == http.MethodHead {

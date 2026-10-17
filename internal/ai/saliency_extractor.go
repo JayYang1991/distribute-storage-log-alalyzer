@@ -299,13 +299,19 @@ func ExtractPreIncidentWindowFromFile(
 	}
 	defer f.Close()
 
+	fi, sErr := f.Stat()
+	if sErr != nil {
+		return nil, sErr
+	}
+
 	// 确定有界扫描起点：最多向前检索 1000 行
 	startScanLine := targetLine - 1000
 	if startScanLine < 1 {
 		startScanLine = 1
 	}
 
-	reader := bufio.NewReaderSize(f, 64*1024)
+	// 严格以快照字节上限限制读取，杜绝不断追加写入的大文件无界读取
+	reader := bufio.NewReaderSize(io.LimitReader(f, fi.Size()), 64*1024)
 	var currentLine int64 = 0
 	var candidates []model.PreIncidentSaliencyEvent
 	hasTargetTime := !targetTime.IsZero()

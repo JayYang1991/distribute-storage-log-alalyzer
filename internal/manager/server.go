@@ -39,6 +39,8 @@ type Server struct {
 	searchRequestsTotal uint64
 	searchLatencySumMs  uint64
 	diffSem             chan struct{} // 差分计算最大并发量控制信号量 (默认 3)
+	admissionCtrl       *SingleFileAdmissionController
+	admissionMu         sync.Mutex
 	serverCtx           context.Context
 	serverCancel        context.CancelFunc
 }
@@ -48,6 +50,20 @@ func (s *Server) ServerContext() context.Context {
 		return s.serverCtx
 	}
 	return context.Background()
+}
+
+func (s *Server) getAdmissionController() *SingleFileAdmissionController {
+	s.admissionMu.Lock()
+	defer s.admissionMu.Unlock()
+	if s.admissionCtrl != nil {
+		return s.admissionCtrl
+	}
+	var limits model.SingleFileAILimits
+	if s.cfg != nil {
+		limits = s.cfg.SingleFileAI
+	}
+	s.admissionCtrl = NewSingleFileAdmissionController(limits)
+	return s.admissionCtrl
 }
 
 // canUserAccessArchive 集中校验用户是否有权访问指定归档 (遵循现有产品语义：管理员豁免、活跃状态检查、PermArchiveView 权限校验与归属校验)
@@ -89,6 +105,9 @@ func NewServer(cfg *config.Config, s *store.Store, staticFS http.FileSystem) *Se
 	if err != nil {
 		log.Printf("⚠️ 初始化 AI 智能服务失败: %v", err)
 	}
+	if aiService != nil && cfg != nil {
+		aiService.SetLimits(cfg.SingleFileAI)
+	}
 
 	srv := &Server{
 		cfg:       cfg,
@@ -107,6 +126,11 @@ func NewServer(cfg *config.Config, s *store.Store, staticFS http.FileSystem) *Se
 		},
 		diffSem: make(chan struct{}, 3),
 	}
+	var limits model.SingleFileAILimits
+	if cfg != nil {
+		limits = cfg.SingleFileAI
+	}
+	srv.admissionCtrl = NewSingleFileAdmissionController(limits)
 	srv.serverCtx, srv.serverCancel = context.WithCancel(context.Background())
 	if aiService != nil && aiService.GetOrchestrator() != nil {
 		aiService.GetOrchestrator().SetDiffService(&serverDiffAdapter{srv: srv})
@@ -327,7 +351,7 @@ func (s *Server) Start(ctx context.Context) error {
 	s.server = &http.Server{
 		Addr:              addr,
 		Handler:           s.corsMiddleware(s.haStateGuardMiddleware(mux)),
-		ReadHeaderTimeout: 15 * time.Second, // 严格限制读取 HTTP 请求头时长，防范 Slowloris 慢速 DoS 攻击
+		ReadHeaderTimeout: 15 * time.Second,  // 严格限制读取 HTTP 请求头时长，防范 Slowloris 慢速 DoS 攻击
 		IdleTimeout:       120 * time.Second, // 空闲 keep-alive 连接回收
 		MaxHeaderBytes:    1 << 20,
 		// 注：针对支持 SSE 流式推演 (AI 根因分析可达数分钟) 与大日志包上传的服务器，

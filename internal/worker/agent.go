@@ -29,6 +29,7 @@ import (
 
 	"dist-log-analyzer/internal/diskutil"
 
+	"dist-log-analyzer/internal/ai"
 	"dist-log-analyzer/internal/config"
 	"dist-log-analyzer/internal/model"
 	"dist-log-analyzer/internal/rules"
@@ -36,20 +37,20 @@ import (
 
 // Agent Worker 计算节点守护服务
 type Agent struct {
-	cfg                  *config.Config
-	server               *http.Server
-	nodeID               string
-	activeTask           int
-	mu                   sync.Mutex
-	alarmCooldown        map[string]time.Time
-	alarmMu              sync.Mutex
-	isDecommissioned     bool
-	diskReady            bool
-	diskMu               sync.RWMutex
-	lastDiskCheck        time.Time
-	searchTasksTotal     uint64
-	searchLatencySumMs   uint64
-	processingArchives   sync.Map // archiveID/extractDir -> bool 防并发解压覆盖
+	cfg                *config.Config
+	server             *http.Server
+	nodeID             string
+	activeTask         int
+	mu                 sync.Mutex
+	alarmCooldown      map[string]time.Time
+	alarmMu            sync.Mutex
+	isDecommissioned   bool
+	diskReady          bool
+	diskMu             sync.RWMutex
+	lastDiskCheck      time.Time
+	searchTasksTotal   uint64
+	searchLatencySumMs uint64
+	processingArchives sync.Map // archiveID/extractDir -> bool 防并发解压覆盖
 }
 
 func NewAgent(cfg *config.Config) *Agent {
@@ -80,6 +81,7 @@ func (a *Agent) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/worker/storage/upload", a.handleStorageUpload)
 	mux.HandleFunc("/api/worker/storage/file-content", a.handleStorageFileContent)
 	mux.HandleFunc("/api/worker/storage/download-file", a.handleStorageDownloadFile)
+	mux.HandleFunc("/api/worker/storage/scan-file", a.handleStorageScanFile)
 	mux.HandleFunc("/api/worker/storage/download-archive", a.handleStorageDownloadArchive)
 	mux.HandleFunc("/api/worker/storage/clean-archive", a.handleStorageCleanArchive)
 	mux.HandleFunc("/api/worker/storage/extract-logs", a.handleStorageExtractLogs)
@@ -738,6 +740,204 @@ func (a *Agent) handleStorageDownloadFile(w http.ResponseWriter, r *http.Request
 	http.ServeContent(w, r, fileName, info.ModTime(), f)
 }
 
+// handleStorageScanFile 处理 Manager 发起的就地结构化单日志扫描 RPC (Phase 3a)
+// 1. 严格校验 X-Cluster-Token 集群通信凭证
+// 2. 严格执行 isSafeStoragePath 目录穿越与安全子路径校验
+// 3. 校验 MaxInputBytes，超限返回 413
+// 4. 调用 ai.ScanAndFilterSingleFileWithOptions 就地完成消噪、故障规则匹配与 Drain 聚类
+// 5. 返回 model.WorkerScanFileResponse，包含 bounded stats/events/fileVersion，绝不接收或传输模型 API Key 等敏感凭据
+func (a *Agent) handleStorageScanFile(w http.ResponseWriter, r *http.Request) {
+	// 无论成功还是各种业务报错，只要是该接口接管，显式注入 X-Worker-Scan-Supported 标识已支持 RPC
+	w.Header().Set("X-Worker-Scan-Supported", "true")
+
+	if !a.checkClusterAuth(w, r) {
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	// 1. Worker 侧独立并发控制与槽位准入
+	maxConcurrent := a.cfg.SingleFileAI.MaxActiveGlobal
+	if maxConcurrent <= 0 {
+		maxConcurrent = 3
+	}
+	a.mu.Lock()
+	if a.activeTask >= maxConcurrent {
+		a.mu.Unlock()
+		http.Error(w, "Worker 节点扫描任务并发已达上限", http.StatusTooManyRequests)
+		return
+	}
+	a.activeTask++
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		a.activeTask--
+		a.mu.Unlock()
+	}()
+
+	// 2. 独立 Worker 执行超时控制
+	workerTimeout := time.Duration(a.cfg.SingleFileAI.TotalAnalysisTimeoutSec) * time.Second
+	if workerTimeout <= 0 {
+		workerTimeout = 600 * time.Second
+	}
+	scanCtx, cancelScan := context.WithTimeout(r.Context(), workerTimeout)
+	defer cancelScan()
+
+	// 3. 请求体大小硬上限拦截 (10MB，具备超限检测)
+	const maxReqBody = 10 << 20
+	bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, maxReqBody+1))
+	if err != nil {
+		http.Error(w, fmt.Sprintf("读取扫描请求体失败: %v", err), http.StatusBadRequest)
+		return
+	}
+	if len(bodyBytes) > maxReqBody {
+		http.Error(w, "扫描请求体超出最大限制 (10MB)", http.StatusRequestEntityTooLarge)
+		return
+	}
+
+	var req model.WorkerScanFileRequest
+	if err := json.Unmarshal(bodyBytes, &req); err != nil {
+		http.Error(w, fmt.Sprintf("解析扫描请求参数失败: %v", err), http.StatusBadRequest)
+		return
+	}
+
+	if req.ExtractPath == "" || req.FilePath == "" {
+		http.Error(w, "缺少必要参数 extract_path 或 file_path", http.StatusBadRequest)
+		return
+	}
+	if model.IsInternalIndexFile(req.FilePath) {
+		http.Error(w, "系统内部索引文件禁止直接扫描", http.StatusForbidden)
+		return
+	}
+
+	fullPath, err := a.isSafeStoragePath(req.ExtractPath, req.FilePath)
+	if err != nil {
+		http.Error(w, "非法访问路径: "+err.Error(), http.StatusForbidden)
+		return
+	}
+
+	// 4. 扫描前源文件元数据与版本校验
+	infoBefore, err := os.Stat(fullPath)
+	if err != nil || infoBefore.IsDir() {
+		http.Error(w, "日志文件不存在或为目录", http.StatusNotFound)
+		return
+	}
+
+	maxInput := a.cfg.SingleFileAI.MaxInputBytes
+	if maxInput <= 0 {
+		maxInput = 1 * 1024 * 1024 * 1024 // 1GiB
+	}
+	if infoBefore.Size() > maxInput {
+		http.Error(w, fmt.Sprintf("日志文件大小 (%d 字节) 超过最大输入限制 (%d 字节)", infoBefore.Size(), maxInput), http.StatusRequestEntityTooLarge)
+		return
+	}
+
+	curVersion := fmt.Sprintf("%d_%d", infoBefore.Size(), infoBefore.ModTime().UnixNano())
+	if req.ExpectedVersion != "" && req.ExpectedVersion != curVersion {
+		http.Error(w, fmt.Sprintf("日志源文件版本冲突 (期望: %s, 实际: %s)", req.ExpectedVersion, curVersion), http.StatusConflict)
+		return
+	}
+	if req.ExpectedSize > 0 && req.ExpectedSize != infoBefore.Size() {
+		http.Error(w, fmt.Sprintf("日志源文件大小冲突 (期望: %d, 实际: %d)", req.ExpectedSize, infoBefore.Size()), http.StatusConflict)
+		return
+	}
+
+	// 5. 严格约束与收敛 Manager 传入的 Options
+	maxEvents := req.MaxEvents
+	if maxEvents <= 0 || maxEvents > 300 {
+		maxEvents = 150
+	}
+	gomax := runtime.GOMAXPROCS(0)
+	workerCap := a.cfg.SingleFileAI.MaxScanCPU
+	if workerCap <= 0 || workerCap > gomax || workerCap > 4 {
+		workerCap = gomax
+		if workerCap > 4 {
+			workerCap = 4
+		}
+		if workerCap < 1 {
+			workerCap = 1
+		}
+	}
+	maxScanCPU := req.Options.MaxScanCPU
+	if maxScanCPU <= 0 || maxScanCPU > workerCap {
+		maxScanCPU = workerCap
+	}
+	actualRuleVersion := ai.CalculateRuleVersion(req.NoiseRules, req.FaultRules)
+	if req.RuleVersion != "" && req.RuleVersion != actualRuleVersion {
+		http.Error(w, fmt.Sprintf("规则指纹不匹配: 请求版本 (%s) 与实际负载指纹 (%s) 不一致", req.RuleVersion, actualRuleVersion), http.StatusConflict)
+		return
+	}
+
+	req.Options.MaxScanCPU = maxScanCPU
+	req.Options.ArchiveID = req.ArchiveID
+	req.Options.FaultRules = req.FaultRules
+	req.Options.FileVersion = curVersion
+	req.Options.FileSize = infoBefore.Size()
+	req.Options.RuleVersion = actualRuleVersion
+
+	noiseIndex := ai.NewNoiseIndex(req.NoiseRules)
+
+	stats, events, err := ai.ScanAndFilterSingleFileWithOptions(
+		scanCtx,
+		fullPath,
+		req.FilePath,
+		req.TargetLevels,
+		noiseIndex,
+		maxEvents,
+		req.Options,
+	)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || scanCtx.Err() != nil {
+			http.Error(w, "扫描任务已取消或超时", http.StatusRequestTimeout)
+			return
+		}
+		http.Error(w, fmt.Sprintf("Worker 本地日志扫描分析失败: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	if stats != nil {
+		stats.RuleVersion = actualRuleVersion
+	}
+
+	// 6. 扫描后源文件一致性校验 (防读取期间日志发生轮转或被截断变异)
+	infoAfter, err := os.Stat(fullPath)
+	if err != nil || infoAfter.Size() != infoBefore.Size() || infoAfter.ModTime().UnixNano() != infoBefore.ModTime().UnixNano() {
+		http.Error(w, "日志源文件在扫描期间发生变更或轮转", http.StatusConflict)
+		return
+	}
+
+	resp := model.WorkerScanFileResponse{
+		Stats:       stats,
+		Events:      events,
+		FileVersion: curVersion,
+		FileSize:    infoAfter.Size(),
+		RuleVersion: actualRuleVersion,
+	}
+
+	// 7. 响应序列化与 MaxResultBytes 严格防护 (先检测大小再写入网络)
+	respBytes, err := json.Marshal(resp)
+	if err != nil {
+		http.Error(w, fmt.Sprintf("序列化扫描响应失败: %v", err), http.StatusInternalServerError)
+		return
+	}
+	maxResult := a.cfg.SingleFileAI.MaxResultSizeBytes
+	if maxResult <= 0 {
+		maxResult = 10 * 1024 * 1024
+	}
+	if int64(len(respBytes)) > maxResult {
+		http.Error(w, fmt.Sprintf("扫描结构化响应体积 (%d 字节) 超过最大限制 (%d 字节)", len(respBytes), maxResult), http.StatusRequestEntityTooLarge)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-File-Version", curVersion)
+	w.Header().Set("X-File-Size", strconv.FormatInt(infoAfter.Size(), 10))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(respBytes)
+}
+
 // handleStorageDownloadArchive 下载业务节点硬盘上暂存的原日志归档压缩包
 func (a *Agent) handleStorageDownloadArchive(w http.ResponseWriter, r *http.Request) {
 	if !a.checkClusterAuth(w, r) {
@@ -1169,13 +1369,13 @@ func (a *Agent) handleAnalyzeTask(w http.ResponseWriter, r *http.Request) {
 
 // DiagnoseTaskRequest 重新诊断任务请求体
 type DiagnoseTaskRequest struct {
-	ArchiveID   string               `json:"archive_id"`
-	UserID      string               `json:"user_id"`
-	ArchivePath string               `json:"archive_path"`
-	ExtractDir  string               `json:"extract_dir"`
-	Category    string               `json:"category"`
-	Rules       []*model.Rule        `json:"rules"`
-	NoiseRules  []model.AINoiseRule  `json:"noise_rules"`
+	ArchiveID   string              `json:"archive_id"`
+	UserID      string              `json:"user_id"`
+	ArchivePath string              `json:"archive_path"`
+	ExtractDir  string              `json:"extract_dir"`
+	Category    string              `json:"category"`
+	Rules       []*model.Rule       `json:"rules"`
+	NoiseRules  []model.AINoiseRule `json:"noise_rules"`
 }
 
 func (a *Agent) handleDiagnoseTask(w http.ResponseWriter, r *http.Request) {
@@ -1691,15 +1891,15 @@ func readCPULoadPercent() float64 {
 
 // ChartExecReq Worker 接收来自 Manager 的图表解析调度请求
 type ChartExecReq struct {
-	ExtractPath   string                 `json:"extract_path"`
-	FilePath      string                 `json:"file_path"`
-	Rule          *model.ChartScriptRule `json:"rule"`
-	TargetGroup   string                 `json:"target_group,omitempty"`
-	StartTime     string                 `json:"start_time,omitempty"`
-	EndTime       string                 `json:"end_time,omitempty"`
-	MaxPoints     int                    `json:"max_points,omitempty"`
-	BucketCount     int                    `json:"bucket_count,omitempty"`
-	CoreDrilldown   string                 `json:"core_drilldown,omitempty"`
+	ExtractPath          string                 `json:"extract_path"`
+	FilePath             string                 `json:"file_path"`
+	Rule                 *model.ChartScriptRule `json:"rule"`
+	TargetGroup          string                 `json:"target_group,omitempty"`
+	StartTime            string                 `json:"start_time,omitempty"`
+	EndTime              string                 `json:"end_time,omitempty"`
+	MaxPoints            int                    `json:"max_points,omitempty"`
+	BucketCount          int                    `json:"bucket_count,omitempty"`
+	CoreDrilldown        string                 `json:"core_drilldown,omitempty"`
 	ViewMode             string                 `json:"view_mode,omitempty"`
 	MetricDimension      string                 `json:"metric_dimension,omitempty"`
 	DeviceExcludePattern string                 `json:"device_exclude_pattern,omitempty"`
@@ -2293,7 +2493,3 @@ func (a *Agent) handleWorkerTools(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(list)
 }
-
-
-
-

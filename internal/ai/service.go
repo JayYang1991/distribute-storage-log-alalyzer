@@ -22,6 +22,7 @@ type Service struct {
 	store        *store.Store
 	mu           sync.RWMutex
 	cfg          model.AIConfig
+	limits       model.SingleFileAILimits
 	client       *Client
 	userClients  sync.Map
 	assembler    *ContextAssembler
@@ -126,6 +127,35 @@ func (s *Service) GetConfig() model.AIConfig {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.cfg
+}
+
+// SetLimits 配置单文件 AI 容量限制与安全配额
+func (s *Service) SetLimits(limits model.SingleFileAILimits) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.limits = limits.Normalize()
+}
+
+// GetLimits 获取当前单文件 AI 容量限制与安全配额
+func (s *Service) GetLimits() model.SingleFileAILimits {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.limits
+}
+
+// GetEffectiveRuleVersion 获取当前系统生效的消噪规则与故障规则的指纹版本
+func (s *Service) GetEffectiveRuleVersion() string {
+	var activeNoiseRules []model.AINoiseRule
+	var faultRules []*model.Rule
+	if s.store != nil {
+		if freshRules, rErr := s.store.GetAINoiseRules(); rErr == nil {
+			activeNoiseRules = freshRules
+		}
+		if rulesList, rErr := s.store.ListRules(); rErr == nil {
+			faultRules = rulesList
+		}
+	}
+	return CalculateRuleVersion(activeNoiseRules, faultRules)
 }
 
 // GetEffectiveConfig 获取指定用户的生效配置 (优先用户隔离配置，若未设置则回退至系统全局配置)
@@ -677,9 +707,32 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 	// 1. 扫描、初筛告警行并联动白名单消噪，随后匹配已知故障与 Drain 聚类分析 (支持 Scan Artifact 缓存)
 	scanKey := GenerateScanCacheKey(opts.ArchiveID, username, relPath, fileVersion, levels, opts, currentRuleVersion)
 	var stats *model.SingleFileAIScanStats
-	var events []SingleFileEvent
-
-	if !opts.BypassCache && s.cacheMgr != nil && scanKey != "" {
+	var events []model.SingleFileEvent
+	if opts.PrecomputedStats != nil {
+		// 校验预计算扫描所使用的规则版本是否与当前生效的规则版本一致 (防中途规则变更导致缓存投毒/打错标签)
+		if opts.PrecomputedStats.RuleVersion != "" && opts.PrecomputedStats.RuleVersion != currentRuleVersion {
+			return nil, fmt.Errorf("规则版本冲突: 预计算结果扫描规则版本 (%s) 与当前规则版本 (%s) 不一致", opts.PrecomputedStats.RuleVersion, currentRuleVersion)
+		}
+		if opts.RuleVersion != "" && opts.RuleVersion != currentRuleVersion {
+			return nil, fmt.Errorf("规则版本冲突: 扫描参数规则版本 (%s) 与当前规则版本 (%s) 不一致", opts.RuleVersion, currentRuleVersion)
+		}
+		stats = opts.PrecomputedStats
+		events = opts.PrecomputedEvents
+		if stats.RuleVersion == "" {
+			stats.RuleVersion = currentRuleVersion
+		}
+		if s.cacheMgr != nil && scanKey != "" {
+			s.cacheMgr.PutScanArtifact(&SingleFileScanArtifact{
+				ScanKey:     scanKey,
+				ArchiveID:   opts.ArchiveID,
+				FilePath:    relPath,
+				FileVersion: fileVersion,
+				RuleVersion: stats.RuleVersion,
+				Stats:       *stats,
+				Events:      events,
+			})
+		}
+	} else if !opts.BypassCache && s.cacheMgr != nil && scanKey != "" {
 		if artifact, hit := s.cacheMgr.GetScanArtifact(scanKey); hit && artifact != nil {
 			stats = &artifact.Stats
 			events = artifact.Events
@@ -687,11 +740,47 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 	}
 
 	if stats == nil {
+		// 本地日志扫描前源文件元数据与体积校验 (防解析后文件被截断/轮转/超限)
+		fiBefore, statErr := os.Stat(fullPath)
+		if statErr != nil || fiBefore.IsDir() {
+			return nil, fmt.Errorf("日志文件不存在或为目录: %s", fullPath)
+		}
+		s.mu.RLock()
+		maxInput := s.limits.MaxInputBytes
+		s.mu.RUnlock()
+		if maxInput <= 0 {
+			maxInput = 1 * 1024 * 1024 * 1024
+		}
+		if fiBefore.Size() > maxInput {
+			return nil, fmt.Errorf("日志文件大小 (%d 字节) 超过最大输入限制 (%d 字节)", fiBefore.Size(), maxInput)
+		}
+		if opts.FileSize > 0 && fiBefore.Size() != opts.FileSize {
+			return nil, fmt.Errorf("本地日志文件大小在扫描前发生突变 (期望: %d, 实际: %d)", opts.FileSize, fiBefore.Size())
+		}
+		curVer := fmt.Sprintf("%d_%d", fiBefore.Size(), fiBefore.ModTime().UnixNano())
+		if fileVersion != "" && !strings.HasPrefix(fileVersion, "content_") {
+			var expectedSz, expectedNano int64
+			n, _ := fmt.Sscanf(strings.TrimPrefix(fileVersion, "v_"), "%d_%d", &expectedSz, &expectedNano)
+			if n == 2 {
+				if fiBefore.Size() != expectedSz || fiBefore.ModTime().UnixNano() != expectedNano {
+					return nil, fmt.Errorf("本地日志文件在扫描前发生版本变更 (期望: %s, 实际: %s)", fileVersion, curVer)
+				}
+			}
+		}
+
 		var sErr error
 		stats, events, sErr = ScanAndFilterSingleFileWithOptions(ctx, fullPath, relPath, levels, noiseIndex, 150, opts)
 		if sErr != nil {
 			return nil, fmt.Errorf("单日志文件扫描消噪失败: %w", sErr)
 		}
+
+		// 扫描后源文件一致性校验 (防读取期间文件被截断/轮转变异)
+		fiAfter, statErrAfter := os.Stat(fullPath)
+		if statErrAfter != nil || fiAfter.Size() != fiBefore.Size() || fiAfter.ModTime().UnixNano() != fiBefore.ModTime().UnixNano() {
+			return nil, fmt.Errorf("本地日志文件在扫描期间发生变更或轮转 (前: %d/%d, 后: %d/%d)",
+				fiBefore.Size(), fiBefore.ModTime().UnixNano(), fiAfter.Size(), fiAfter.ModTime().UnixNano())
+		}
+
 		stats.RuleVersion = currentRuleVersion
 		if s.cacheMgr != nil && scanKey != "" {
 			s.cacheMgr.PutScanArtifact(&SingleFileScanArtifact{
@@ -735,9 +824,12 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 	if opts.EnableAgentHops {
 		if opts.ArchiveID != "" && s.store != nil {
 			if arc, aErr := s.store.GetArchive(opts.ArchiveID); aErr == nil && arc != nil {
-				archivePath = arc.ExtractPath
-				if archivePath == "" {
-					archivePath = s.store.GetUserExtractDir(arc.Username, arc.ID)
+				// 关键修复: 若归档位于远程 Worker 存储节点，ExtractPath 属于远端，Manager 本地严禁读取巧合路径！
+				if arc.StorageNodeID == "manager_primary" || (arc.StorageNodeIP == "" && arc.StorageNodePort == 0) {
+					archivePath = arc.ExtractPath
+					if archivePath == "" {
+						archivePath = s.store.GetUserExtractDir(arc.Username, arc.ID)
+					}
 				}
 			}
 		} else if opts.ArchiveID == "" && strings.HasSuffix(filepath.Clean(fullPath), filepath.Clean(relPath)) {
@@ -864,6 +956,12 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 			}
 		}
 	} else {
+		if opts.EnableAgentHops && archivePath == "" {
+			terminalWarnings = append(terminalWarnings, "远程 Worker 存储模式下暂不支持跨节点多跳下钻，已基于单文件分析生成推演结论")
+			if aiStatus == "completed" || aiStatus == "" {
+				aiStatus = "partial"
+			}
+		}
 		var outcome *StreamChatOutcome
 		outcome, sErr = client.StreamChatWithOutcome(ctx, prompt, AssemblyResult{
 			Prompt:       prompt,

@@ -82,13 +82,53 @@ type DrainMiner struct {
 	maxDepth            int
 	simThreshold        float64
 	maxClusters         int
+	truncatedClusters   int // Phase 3a: 因达到容量上限截断的聚类簇数量
 	clusters            []*Cluster
 	customRules         []*model.PreprocessRule
 	compiledCustomRules []*CompiledPreprocessRule
 	allowedLevels       map[string]bool // 为空表示不过滤级别；非空时仅保留在集合内的日志级别
 }
 
-// NewDrainMiner 创建 Drain 挖掘器
+// GetTruncatedClusters 返回因达到最大聚类容量上限而被截断丢弃的聚类数
+func (d *DrainMiner) GetTruncatedClusters() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.truncatedClusters
+}
+
+// SetMaxClusters 设置聚类簇最大容量上限 (0 或负数表示无限制)
+func (d *DrainMiner) SetMaxClusters(n int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.maxClusters = n
+}
+
+// TreeClusterCount 返回前缀树索引节点中实际驻留的聚类指针总数 (用于测试验证树索引淘汰无残留)
+func (d *DrainMiner) TreeClusterCount() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return countNodeClusters(d.root)
+}
+
+func countNodeClusters(node *DrainNode) int {
+	if node == nil {
+		return 0
+	}
+	total := len(node.Clusters)
+	for _, child := range node.Children {
+		total += countNodeClusters(child)
+	}
+	return total
+}
+
+func (d *DrainMiner) rebuildTreeLocked() {
+	d.root = &DrainNode{Children: make(map[string]*DrainNode)}
+	for _, c := range d.clusters {
+		d.treeAdd(d.root, c)
+	}
+}
+
+// NewDrainMiner 创建 Drain 挖掘器 (默认无硬性聚类容量上限，保持与历史调用方兼容)
 func NewDrainMiner(simThreshold float64, maxDepth int) *DrainMiner {
 	if simThreshold <= 0 {
 		simThreshold = 0.55
@@ -100,7 +140,7 @@ func NewDrainMiner(simThreshold float64, maxDepth int) *DrainMiner {
 		root:         &DrainNode{Children: make(map[string]*DrainNode)},
 		maxDepth:     maxDepth,
 		simThreshold: simThreshold,
-		maxClusters:  1000,
+		maxClusters:  0, // 默认无限制，单文件扫描时显式配置
 	}
 }
 
@@ -412,6 +452,16 @@ func (d *DrainMiner) AddLogWithLineSpanOffsetsAndTruncation(
 	isTruncated bool,
 	capturedLines int,
 ) *Cluster {
+	// Phase 3a: 单条原始日志样本硬截断保护 (最多保留 4096 字节，防止异常长行引发内存无界膨胀)
+	const maxSampleBytes = 4096
+	if len(raw) > maxSampleBytes {
+		raw = raw[:maxSampleBytes] + " ...[样本超长截断]"
+		isTruncated = true
+		if sampleEndByte <= 0 || sampleEndByte > startByte+maxSampleBytes {
+			sampleEndByte = startByte + maxSampleBytes
+		}
+	}
+
 	d.mu.Lock()
 	rules := d.compiledCustomRules
 	d.mu.Unlock()
@@ -486,8 +536,29 @@ func (d *DrainMiner) AddLogWithLineSpanOffsetsAndTruncation(
 		return cluster
 	} else {
 		// 创建新簇
-		if len(d.clusters) >= d.maxClusters {
-			return nil
+		if d.maxClusters > 0 && len(d.clusters) >= d.maxClusters {
+			// 若为高危日志 (FATAL/CRITICAL)，优先淘汰频次较低的低危簇 (levelPriority <= 2)，确保致命错误不被漏掉
+			if levelPriority(level) >= 4 {
+				evictIdx := -1
+				var lowestCount int64 = 1<<62 - 1
+				for idx, c := range d.clusters {
+					if levelPriority(c.Level) <= 2 && c.Count < lowestCount {
+						lowestCount = c.Count
+						evictIdx = idx
+					}
+				}
+				if evictIdx >= 0 {
+					d.truncatedClusters++
+					d.clusters = append(d.clusters[:evictIdx], d.clusters[evictIdx+1:]...)
+					d.rebuildTreeLocked()
+				} else {
+					d.truncatedClusters++
+					return nil
+				}
+			} else {
+				d.truncatedClusters++
+				return nil
+			}
 		}
 		clusterID := fmt.Sprintf("tpl_%x", md5.Sum([]byte(strings.Join(rawTokens, " "))))[:10]
 		if sampleEndLine <= 0 {
@@ -686,22 +757,27 @@ func (d *DrainMiner) GetClusters() []*Cluster {
 	return res
 }
 
-// Merge 将另一个 DrainMiner 的挖掘聚类簇合并到当前 Miner 中 (单线程批量合并，无高频锁争用)
-func (d *DrainMiner) Merge(other *DrainMiner) {
+// MergeWithMapping 将另一个 DrainMiner 的挖掘聚类簇合并到当前 Miner 中，并返回源 Miner 局部簇 ID 到合并后目标全局簇 ID 的精确映射
+func (d *DrainMiner) MergeWithMapping(other *DrainMiner) map[string]string {
+	mapping := make(map[string]string)
 	if other == nil {
-		return
+		return mapping
 	}
 	other.mu.Lock()
 	otherClusters := make([]*Cluster, len(other.clusters))
 	copy(otherClusters, other.clusters)
+	otherTruncated := other.truncatedClusters
 	other.mu.Unlock()
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
 
+	d.truncatedClusters += otherTruncated
+
 	for _, oc := range otherClusters {
 		cluster := d.treeSearch(d.root, oc.Tokens)
 		if cluster != nil {
+			mapping[oc.ID] = cluster.ID
 			cluster.Count += oc.Count
 			if oc.LastLine > cluster.LastLine {
 				cluster.LastLine = oc.LastLine
@@ -746,8 +822,31 @@ func (d *DrainMiner) Merge(other *DrainMiner) {
 				}
 			}
 		} else {
-			if len(d.clusters) >= d.maxClusters {
-				continue
+			if d.maxClusters > 0 && len(d.clusters) >= d.maxClusters {
+				// 若为高危模式 (FATAL/CRITICAL)，优先淘汰低危簇
+				if levelPriority(oc.Level) >= 4 {
+					evictIdx := -1
+					var lowestCount int64 = 1<<62 - 1
+					for idx, c := range d.clusters {
+						if levelPriority(c.Level) <= 2 && c.Count < lowestCount {
+							lowestCount = c.Count
+							evictIdx = idx
+						}
+					}
+					if evictIdx >= 0 {
+						d.truncatedClusters++
+						d.clusters = append(d.clusters[:evictIdx], d.clusters[evictIdx+1:]...)
+						d.rebuildTreeLocked()
+					} else {
+						d.truncatedClusters++
+						// 丢弃淘汰的簇严禁映射，防止后续合并死灰复燃！
+						continue
+					}
+				} else {
+					d.truncatedClusters++
+					// 丢弃淘汰的簇严禁映射，防止后续合并死灰复燃！
+					continue
+				}
 			}
 			copiedFiles := make(map[string]bool, len(oc.Files))
 			for f := range oc.Files {
@@ -776,8 +875,15 @@ func (d *DrainMiner) Merge(other *DrainMiner) {
 			}
 			d.clusters = append(d.clusters, newC)
 			d.treeAdd(d.root, newC)
+			mapping[oc.ID] = newC.ID
 		}
 	}
+	return mapping
+}
+
+// Merge 将另一个 DrainMiner 的挖掘聚类簇合并到当前 Miner 中 (单线程批量合并，无高频锁争用)
+func (d *DrainMiner) Merge(other *DrainMiner) {
+	d.MergeWithMapping(other)
 }
 
 var mineBufPool = sync.Pool{

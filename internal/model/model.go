@@ -6,6 +6,7 @@ import (
 	"log"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -2096,13 +2097,78 @@ type PreIncidentSaliencyEvent struct {
 
 // ParamMetricStats 聚类内数值变元的分布与长尾毛刺统计
 type ParamMetricStats struct {
-	MetricName string  `json:"metric_name"` // 如 "latency(ms)", "timeout(s)"
-	Min        float64 `json:"min"`
-	Max        float64 `json:"max"`
-	Avg        float64 `json:"avg"`
-	P95        float64 `json:"p95"`                   // 95分位长尾数值
-	SpikeCount int     `json:"spike_count,omitempty"` // 超过判定阈值(如 >1000ms)的尖峰毛刺频次
-	Count      int     `json:"count"`
+	MetricName  string  `json:"metric_name"` // 如 "latency(ms)", "timeout(s)"
+	Min         float64 `json:"min"`
+	Max         float64 `json:"max"`
+	Avg         float64 `json:"avg"`
+	Sum         float64 `json:"sum,omitempty"`
+	P95         float64 `json:"p95"`                    // 95分位长尾数值 (蓄水池近似估计)
+	IsP95Approx bool    `json:"is_p95_approx,omitempty"` // 显式标识 P95 是否为蓄水池采样分位数估计值
+	SpikeCount  int     `json:"spike_count,omitempty"`  // 超过判定阈值(如 >1000ms)的尖峰毛刺频次
+	Count       int     `json:"count"`                  // 全局精确统计样本总数
+	SampleCount int     `json:"sample_count,omitempty"` // 蓄水池采样样本数 (用于区分真实精确统计与P95近似样本数)
+}
+
+// SingleFileAILimits 单文件 AI 智能分析容量限制与安全配额 (Phase 3a)
+type SingleFileAILimits struct {
+	MaxActiveGlobal         int   `json:"max_active_global"`          // 全局最大并发推演任务数 (默认 3)
+	MaxActivePerUser        int   `json:"max_active_per_user"`        // 单用户最大并发推演任务数 (默认 1)
+	MaxPendingQueue         int   `json:"max_pending_queue"`          // 排队等待队列容量上限 (默认 16)
+	QueueWaitTimeoutSec     int   `json:"queue_wait_timeout_sec"`     // 排队等待最大超时秒数 (默认 15s)
+	TotalAnalysisTimeoutSec int   `json:"total_analysis_timeout_sec"` // 单次分析全局端到端总超时 (默认 600s)
+	MaxScanCPU              int   `json:"max_scan_cpu"`               // 单次扫描最大核数限制 (默认 min(4, GOMAXPROCS))
+	MaxInputBytes           int64 `json:"max_input_bytes"`            // 待扫描单日志文件最大输入字节数 (默认 1GiB)
+	MaxTempBytes            int64 `json:"max_temp_bytes"`             // Manager 本地临时存储最大配额 (默认 2GiB)
+	MaxResultSizeBytes      int64 `json:"max_result_size_bytes"`      // 单次推演结果最大存储字节数 (默认 10MB)
+	CompletedJobTTLSec      int   `json:"completed_job_ttl_sec"`      // 已完成任务保留 TTL (默认 24h = 86400s)
+	MaxCompletedJobs        int   `json:"max_completed_jobs"`         // 已完成任务元数据保留总数上限 (默认 1000)
+}
+
+// Normalize 对零值或非法配置执行平滑保底归一化
+func (l SingleFileAILimits) Normalize() SingleFileAILimits {
+	norm := l
+	if norm.MaxActiveGlobal <= 0 {
+		norm.MaxActiveGlobal = 3
+	}
+	if norm.MaxActivePerUser <= 0 {
+		norm.MaxActivePerUser = 1
+	}
+	if norm.MaxPendingQueue <= 0 {
+		norm.MaxPendingQueue = 16
+	}
+	if norm.QueueWaitTimeoutSec <= 0 {
+		norm.QueueWaitTimeoutSec = 15
+	}
+	if norm.TotalAnalysisTimeoutSec <= 0 {
+		norm.TotalAnalysisTimeoutSec = 600
+	}
+	gomax := runtime.GOMAXPROCS(0)
+	if norm.MaxScanCPU <= 0 || norm.MaxScanCPU > gomax || norm.MaxScanCPU > 4 {
+		target := gomax
+		if target > 4 {
+			target = 4
+		}
+		if target < 1 {
+			target = 1
+		}
+		norm.MaxScanCPU = target
+	}
+	if norm.MaxInputBytes <= 0 {
+		norm.MaxInputBytes = 1 * 1024 * 1024 * 1024 // 1GiB
+	}
+	if norm.MaxTempBytes <= 0 {
+		norm.MaxTempBytes = 2 * 1024 * 1024 * 1024 // 2GiB
+	}
+	if norm.MaxResultSizeBytes <= 0 {
+		norm.MaxResultSizeBytes = 10 * 1024 * 1024 // 10MB
+	}
+	if norm.CompletedJobTTLSec <= 0 {
+		norm.CompletedJobTTLSec = 86400 // 24h
+	}
+	if norm.MaxCompletedJobs <= 0 {
+		norm.MaxCompletedJobs = 1000
+	}
+	return norm
 }
 
 // SingleFileEvent 表示经清洗、消噪、规则匹配与聚类后的单文件核心异常事件
@@ -2148,9 +2214,39 @@ type SingleFileAIScanOptions struct {
 	BypassCache     bool    `json:"bypass_cache,omitempty"`      // 是否绕过缓存强制重新扫描与推演
 	EnableAgentHops bool    `json:"enable_agent_hops,omitempty"` // 是否允许 Agent 跨文件自主下钻 (Phase 3)
 	MaxHops         int     `json:"max_hops,omitempty"`          // 最大跳数限制 (默认 2，上限 3)
+	MaxScanCPU      int     `json:"max_scan_cpu,omitempty"`      // 单次扫描最大 CPU 核数限制 (默认 min(4, GOMAXPROCS))
 	FaultRules      []*Rule `json:"-"`                           // 可选：传入系统故障规则库进行已知故障匹配
 	FileVersion     string  `json:"file_version,omitempty"`      // 远程/上游文件的稳定版本标识 (如 worker 返回的 nanosecond 或内容哈希)
 	FileSize        int64   `json:"file_size,omitempty"`         // 远程/上游文件大小
+	RuleVersion     string  `json:"rule_version,omitempty"`      // 扫描所使用的规则库指纹/版本
+
+	// Phase 3a: 显式 Artifact 输入 Seam，允许上游/Worker本地扫描成果直接注入，规避向后兼容虚拟文件创建与二次开销
+	PrecomputedStats  *SingleFileAIScanStats `json:"-"`
+	PrecomputedEvents []SingleFileEvent      `json:"-"`
+}
+
+// WorkerScanFileRequest 请求 Worker 节点就地执行结构化日志扫描 (Phase 3a)
+type WorkerScanFileRequest struct {
+	ArchiveID       string                  `json:"archive_id"`
+	ExtractPath     string                  `json:"extract_path"`
+	FilePath        string                  `json:"file_path"`
+	TargetLevels    []string                `json:"target_levels,omitempty"`
+	MaxEvents       int                     `json:"max_events,omitempty"`
+	ExpectedVersion string                  `json:"expected_version,omitempty"` // 期望的文件版本指纹 (Size_ModNano)
+	ExpectedSize    int64                   `json:"expected_size,omitempty"`    // 期望的文件大小
+	RuleVersion     string                  `json:"rule_version,omitempty"`     // 扫描规则库指纹/版本
+	Options         SingleFileAIScanOptions `json:"options"`
+	NoiseRules      []AINoiseRule           `json:"noise_rules,omitempty"`
+	FaultRules      []*Rule                 `json:"fault_rules,omitempty"`
+}
+
+// WorkerScanFileResponse Worker 节点就地结构化扫描返回的结果 (Phase 3a)
+type WorkerScanFileResponse struct {
+	Stats       *SingleFileAIScanStats `json:"stats"`
+	Events      []SingleFileEvent      `json:"events"`
+	FileVersion string                 `json:"file_version"`
+	FileSize    int64                  `json:"file_size"`
+	RuleVersion string                 `json:"rule_version,omitempty"`
 }
 
 // AgentHopTrace 记录 Agent 自主下钻单跳轨迹 (Phase 3)

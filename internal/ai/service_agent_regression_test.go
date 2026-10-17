@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -987,4 +988,186 @@ func TestClient_TokenBudgetGuard(t *testing.T) {
 			t.Errorf("partial fallback must NOT be admitted to cache")
 		}
 	})
+}
+
+// TestService_MidScanRuleChange_RejectsAndNotCached 验证 Worker 扫描与 Service 推演中途规则变更时的一致性防范 (Contract 3)
+func TestService_MidScanRuleChange_RejectsAndNotCached(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"诊断结果: 正常\"}}]}\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer ts.Close()
+
+	s, cleanup := setupTestStoreForAI(t)
+	defer cleanup()
+
+	// 1. 初始化包含初始规则的 Service
+	initialNoise := []model.AINoiseRule{
+		{ID: "rule1", Pattern: "heartbeat", Reason: "noise 1", Enabled: true},
+	}
+	_ = s.SaveAINoiseRules(initialNoise)
+
+	cfg := model.AIConfig{
+		Enabled:  true,
+		Provider: "openai",
+		BaseURL:  ts.URL,
+		Model:    "test-model",
+	}
+	svc, err := NewService(s, cfg)
+	if err != nil {
+		t.Fatalf("failed to init service: %v", err)
+	}
+
+	initialRuleVer := svc.GetEffectiveRuleVersion()
+	if initialRuleVer == "" {
+		t.Fatalf("expected non-empty initialRuleVer")
+	}
+
+	tmpDir := t.TempDir()
+	logFile := filepath.Join(tmpDir, "test.log")
+	_ = os.WriteFile(logFile, []byte("2026-10-17 10:00:00.000 [ERROR] disk failure\n"), 0644)
+
+	// 2. 模拟中途规则变更：Store 中的消噪规则发生变更，产生新的 ruleVersion
+	updatedNoise := []model.AINoiseRule{
+		{ID: "rule1", Pattern: "heartbeat", Reason: "noise 1", Enabled: true},
+		{ID: "rule2", Pattern: "connection reset", Reason: "noise 2", Enabled: true},
+	}
+	_ = s.SaveAINoiseRules(updatedNoise)
+	newRuleVer := svc.GetEffectiveRuleVersion()
+	if newRuleVer == initialRuleVer {
+		t.Fatalf("expected rule version to change after saving new noise rules")
+	}
+
+	// 3. Worker 扫描是在旧规则 initialRuleVer 下完成的，带着旧规则的 PrecomputedStats 传入
+	precomputedStats := &model.SingleFileAIScanStats{
+		FilePath:    "test.log",
+		RuleVersion: initialRuleVer,
+		TotalLines:  1,
+	}
+	precomputedEvents := []SingleFileEvent{
+		{LineNumber: 1, Level: "ERROR", Content: "disk failure"},
+	}
+
+	optsMismatch := model.SingleFileAIScanOptions{
+		RuleVersion:       initialRuleVer,
+		PrecomputedStats:  precomputedStats,
+		PrecomputedEvents: precomputedEvents,
+	}
+
+	// 4. 调用推演：必须明确拒绝中途规则变更，禁止使用新规则覆盖旧指纹
+	_, errMismatch := svc.StreamAnalyzeSingleFileWithOptions(context.Background(), "user1", logFile, "test.log", []string{"ERROR"}, optsMismatch, SingleFileAICallbacks{})
+	if errMismatch == nil || !strings.Contains(errMismatch.Error(), "规则版本冲突") {
+		t.Fatalf("expected rule version mismatch rejection, got: %v", errMismatch)
+	}
+
+	// 5. 验证：由于规则冲突被拒绝，绝不能在新 ruleVersion 下写入缓存
+	scanKeyNew := GenerateScanCacheKey("", "user1", "test.log", "", []string{"ERROR"}, optsMismatch, newRuleVer)
+	if _, hit := svc.cacheMgr.GetScanArtifact(scanKeyNew); hit {
+		t.Errorf("scan artifact must NOT be cached under fresh rules on version conflict")
+	}
+}
+
+// TestService_LocalFile_StatMutationAndRotation_Rejected 验证本地源文件扫描前后的 re-stat 校验与变更拒绝 (Contract 4)
+func TestService_LocalFile_StatMutationAndRotation_Rejected(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"诊断结果: 正常\"}}]}\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer ts.Close()
+
+	s, cleanup := setupTestStoreForAI(t)
+	defer cleanup()
+
+	cfg := model.AIConfig{
+		Enabled:  true,
+		Provider: "openai",
+		BaseURL:  ts.URL,
+		Model:    "test-model",
+	}
+	svc, err := NewService(s, cfg)
+	if err != nil {
+		t.Fatalf("failed to init service: %v", err)
+	}
+
+	tmpDir := t.TempDir()
+	logFile := filepath.Join(tmpDir, "node.log")
+	initialContent := []byte("2026-10-17 10:00:00.000 [ERROR] disk timeout\n")
+	if err := os.WriteFile(logFile, initialContent, 0644); err != nil {
+		t.Fatalf("write file failed: %v", err)
+	}
+	fi, _ := os.Stat(logFile)
+
+	t.Run("MutationBeforeScan_SizeMismatch_Rejects", func(t *testing.T) {
+		opts := model.SingleFileAIScanOptions{
+			FileSize: fi.Size() + 100, // 期望大小与实际大小不一致
+		}
+		_, err := svc.StreamAnalyzeSingleFileWithOptions(context.Background(), "user1", logFile, "node.log", []string{"ERROR"}, opts, SingleFileAICallbacks{})
+		if err == nil || !strings.Contains(err.Error(), "本地日志文件大小在扫描前发生突变") {
+			t.Fatalf("expected mutation rejection on size mismatch, got: %v", err)
+		}
+	})
+
+	t.Run("MutationBeforeScan_VersionMismatch_Rejects", func(t *testing.T) {
+		// 构造一个不匹配的时间戳版本
+		staleVer := fmt.Sprintf("%d_%d", fi.Size(), fi.ModTime().UnixNano()-1000)
+		opts := model.SingleFileAIScanOptions{
+			FileVersion: staleVer,
+		}
+		_, err := svc.StreamAnalyzeSingleFileWithOptions(context.Background(), "user1", logFile, "node.log", []string{"ERROR"}, opts, SingleFileAICallbacks{})
+		if err == nil || !strings.Contains(err.Error(), "本地日志文件在扫描前发生版本变更") {
+			t.Fatalf("expected mutation rejection on version mismatch, got: %v", err)
+		}
+	})
+
+	t.Run("OversizedFile_ExceedsMaxInput_Rejects", func(t *testing.T) {
+		svc.SetLimits(model.SingleFileAILimits{
+			MaxInputBytes: int64(len(initialContent) - 5),
+		})
+		opts := model.SingleFileAIScanOptions{}
+		_, err := svc.StreamAnalyzeSingleFileWithOptions(context.Background(), "user1", logFile, "node.log", []string{"ERROR"}, opts, SingleFileAICallbacks{})
+		if err == nil || !strings.Contains(err.Error(), "超过最大输入限制") {
+			t.Fatalf("expected input too large rejection, got: %v", err)
+		}
+		// 恢复 limits
+		svc.SetLimits(model.SingleFileAILimits{MaxInputBytes: 1024 * 1024})
+	})
+}
+
+// TestExtractPreIncidentWindowFromFile_BoundedReads 验证故障突变前序反向扫描的有界限制 (Contract 4)
+func TestExtractPreIncidentWindowFromFile_BoundedReads(t *testing.T) {
+	tmpDir := t.TempDir()
+	logFile := filepath.Join(tmpDir, "bounded.log")
+
+	var sb strings.Builder
+	for i := 1; i <= 2000; i++ {
+		sb.WriteString(fmt.Sprintf("2026-10-17 10:29:%02d.000 [INFO] memory pressure detected on node-%d\n", i%60, i))
+	}
+	sb.WriteString("2026-10-17 10:30:00.000 [ERROR] critical failure\n")
+	if err := os.WriteFile(logFile, []byte(sb.String()), 0644); err != nil {
+		t.Fatalf("write file: %v", err)
+	}
+
+	targetTime, _ := parseLogTimeToTime("2026-10-17 10:30:00.000")
+	events, err := ExtractPreIncidentWindowFromFile(context.Background(), logFile, 2001, targetTime, 60.0, 15)
+	if err != nil {
+		t.Fatalf("ExtractPreIncidentWindowFromFile failed: %v", err)
+	}
+	if len(events) == 0 {
+		t.Fatalf("expected saliency events, got 0")
+	}
+	if len(events) > 15 {
+		t.Errorf("expected at most 15 saliency events, got %d", len(events))
+	}
+	for _, ev := range events {
+		if ev.LineNumber >= 2001 {
+			t.Errorf("pre-incident line %d must be strictly before targetLine 2001", ev.LineNumber)
+		}
+		if ev.LineNumber < 2001-1000 {
+			t.Errorf("pre-incident line %d must be within 1000 lines window", ev.LineNumber)
+		}
+	}
 }
