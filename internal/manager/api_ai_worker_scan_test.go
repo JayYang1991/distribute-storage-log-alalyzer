@@ -891,5 +891,3 @@ func TestManager_RemoteWorkerScan_ServerShutdownStopsAndReleases(t *testing.T) {
 		t.Errorf("服务停机中断后槽位未能完全释放: global=%d, queued=%d", globalFinal, queuedFinal)
 	}
 }
-
-

@@ -313,4 +313,3 @@ func TestWorker_ScanFileRPC_RuleVersionValidation(t *testing.T) {
 		t.Errorf("返回指纹预期 %s, 实际 %s", expectedRuleVer, resp3.RuleVersion)
 	}
 }
-

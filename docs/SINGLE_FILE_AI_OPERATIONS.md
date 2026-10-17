@@ -1,7 +1,7 @@
 # 单日志文件 AI 深度分析运维与容量保护指南 (Single File AI Operations)
 
-> **当前阶段说明 (Phase 3a)**:  
-> 本文档记录已实现的 **Phase 3a: 容量准入保护、有界统计与 Worker 本地结构化扫描**。  
+> **当前阶段说明 (Phase 3a)**:
+> 本文档记录已实现的 **Phase 3a: 容量准入保护、有界统计与 Worker 本地结构化扫描**。
 > ⚠️ **架构调整说明 (Codex Review)**：活跃推演跨请求去重（Active Shared-run De-duplication）与广播订阅者机制已明确移交至 **Phase 3b** 的独立后台作业生命周期（Background Job Runs）中实现。在当前批次中，移除了不安全的同步流共享代码，采用严格的每请求独立槽位准入与 FIFO 排队控制；后台任务化管理路由（`/api/reports/ai-single-file/runs`）、Web 前端作业流迁移（Phase 3b）以及 Prometheus 监控指标扩充与离线黄金评测基准（Phase 3c）将在后续批次交付。当前所有分析通过流式端点（`/api/reports/ai-stream-file`）对外提供服务，并完全接入了底层容量准入、前缀树内存有界、蓄水池采样数学无偏与 Worker 就地扫描安全保护。
 
 ---

@@ -249,4 +249,3 @@ func TestDrainMiner_SampleTruncationCitationBoundaries(t *testing.T) {
 		t.Errorf("SampleEndByte 预期修正为 %d，实际: %d", expectedSampleEndByte, cluster.SampleEndByte)
 	}
 }
-
