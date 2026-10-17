@@ -415,6 +415,9 @@ func SearchArchiveLogsWithQuery(
 
 			line := scanner.Text()
 			_, extractedLevel, tsStr := indexer.PreprocessLog(line)
+			if tsStr == "" {
+				_, tsStr, _ = indexer.ExtractSearchTimestamp(line)
+			}
 			uLevel := strings.ToUpper(extractedLevel)
 
 			// 1. 级别过滤 (使用统一共用的 indexer.MatchLogLevel)

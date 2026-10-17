@@ -1447,30 +1447,7 @@ func isDigit(b byte) bool {
 }
 
 func extractTimestamp(line string) string {
-	// Fast Path: 绝大多数分布式系统与服务日志（分布式组件/应用中间件/syslog）以 ISO 8601 或 YYYY-MM-DD 开头
-	if len(line) >= 19 {
-		b := line[:19]
-		if (b[4] == '-' || b[4] == '/') && (b[7] == '-' || b[7] == '/') &&
-			(b[10] == ' ' || b[10] == 'T') && b[13] == ':' && b[16] == ':' &&
-			isDigit(b[0]) && isDigit(b[1]) && isDigit(b[2]) && isDigit(b[3]) &&
-			isDigit(b[5]) && isDigit(b[6]) && isDigit(b[8]) && isDigit(b[9]) &&
-			isDigit(b[11]) && isDigit(b[12]) && isDigit(b[14]) && isDigit(b[15]) &&
-			isDigit(b[17]) && isDigit(b[18]) {
-			end := 19
-			if len(line) > 20 && line[19] == '.' {
-				end = 20
-				for end < len(line) && isDigit(line[end]) {
-					end++
-				}
-			}
-			return line[:end]
-		}
-	}
-	for _, reg := range timeRegexList {
-		if match := reg.FindString(line); match != "" {
-			return match
-		}
-	}
-	return ""
+	_, tsStr, _ := indexer.ExtractSearchTimestamp(line)
+	return tsStr
 }
 

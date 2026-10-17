@@ -1735,7 +1735,8 @@ func startMockSSHServer(t *testing.T) (string, int, func()) {
 					if err != nil {
 						return
 					}
-					go func(in <-chan *ssh.Request) {
+					go func(channel ssh.Channel, in <-chan *ssh.Request) {
+						defer channel.Close()
 						for req := range in {
 							switch req.Type {
 							case "exec":
@@ -1745,35 +1746,34 @@ func startMockSSHServer(t *testing.T) (string, int, func()) {
 								}
 								_ = req.Reply(true, nil)
 								if strings.Contains(cmd, "cat >") {
-									_, _ = io.Copy(io.Discard, ch)
+									_, _ = io.Copy(io.Discard, channel)
 								}
 								if strings.Contains(cmd, "is-active") {
-									_, _ = ch.Write([]byte("active\n"))
+									_, _ = channel.Write([]byte("active\n"))
 								} else if strings.Contains(cmd, "systemctl") {
-									_, _ = ch.Write([]byte("systemctl\n"))
+									_, _ = channel.Write([]byte("systemctl\n"))
 								} else if strings.Contains(cmd, "findmnt") {
-									_, _ = ch.Write([]byte("vda\nvda1\nvda2\n"))
+									_, _ = channel.Write([]byte("vda\nvda1\nvda2\n"))
 								} else if strings.Contains(cmd, "lsblk -b -J") {
 									lsblkJSON := `{"blockdevices":[{"name":"vda","size":50000000000,"type":"disk","children":[{"name":"vda1","size":1000000000,"mountpoint":"/boot","fstype":"ext4"},{"name":"vda2","size":49000000000,"mountpoint":"/","fstype":"ext4"}]},{"name":"vdb","size":100000000000,"type":"disk"}]}`
-									_, _ = ch.Write([]byte(lsblkJSON))
+									_, _ = channel.Write([]byte(lsblkJSON))
 								} else if strings.Contains(cmd, "lsblk -n -o") {
 									if strings.Contains(cmd, "vdb") {
-										_, _ = ch.Write([]byte("vdb  \n"))
+										_, _ = channel.Write([]byte("vdb  \n"))
 									} else {
-										_, _ = ch.Write([]byte("vda1 /boot ext4\nvda2 / ext4\n"))
+										_, _ = channel.Write([]byte("vda1 /boot ext4\nvda2 / ext4\n"))
 									}
 								} else {
-									_, _ = ch.Write([]byte("ok\n"))
+									_, _ = channel.Write([]byte("ok\n"))
 								}
-								_, _ = ch.SendRequest("exit-status", false, []byte{0, 0, 0, 0})
-								_ = ch.CloseWrite()
-								time.Sleep(5 * time.Millisecond)
-								_ = ch.Close()
+								_, _ = channel.SendRequest("exit-status", false, []byte{0, 0, 0, 0})
+								_ = channel.CloseWrite()
+								return
 							default:
 								_ = req.Reply(false, nil)
 							}
 						}
-					}(inRequests)
+					}(ch, inRequests)
 				}
 			}(conn)
 		}

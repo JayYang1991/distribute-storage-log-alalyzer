@@ -671,16 +671,16 @@ func NewSearchLineMatcher(q *model.SearchQuery) (*SearchLineMatcher, error) {
 func (lm *SearchLineMatcher) Match(lineBytes []byte) bool {
 	// 1. 时间范围过滤
 	if lm.HasStartTime || lm.HasEndTime {
-		_, _, tsStr := PreprocessLog(string(lineBytes))
-		if tsStr != "" {
-			if t, ok := ParseLogTimeToTime(tsStr); ok {
-				if lm.HasStartTime && t.Before(lm.StartTime) {
-					return false
-				}
-				if lm.HasEndTime && t.After(lm.EndTime) {
-					return false
-				}
-			}
+		t, _, ok := ExtractSearchTimestamp(string(lineBytes))
+		if !ok {
+			// 明确时间未知处理策略：当用户显式指定时间范围过滤时，未识别时间的记录不视为在时间窗口内，防止前缀日志或非时间日志绕过过滤
+			return false
+		}
+		if lm.HasStartTime && t.Before(lm.StartTime) {
+			return false
+		}
+		if lm.HasEndTime && t.After(lm.EndTime) {
+			return false
 		}
 	}
 
@@ -897,4 +897,59 @@ func MatchLogLevel(lineLevel, targetLevel string) bool {
 		return true
 	}
 	return false
+}
+
+var searchTimeRegexList = []*regexp.Regexp{
+	// 1. 标准 YYYY-MM-DD 或 YYYY/MM/DD 格式 (含可选微秒/纳秒及时区)
+	regexp.MustCompile(`\b\d{4}[-/]\d{2}[-/]\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\b`),
+	// 2. Syslog 格式 (如 Oct 17 01:00:00)
+	regexp.MustCompile(`\b[A-Za-z]{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}(?:\.\d+)?\b`),
+}
+
+// ExtractSearchTimestamp 从日志行文本中提取并解析时间戳 (兼顾行首高性能快路径与带前缀的深层正则提取)
+func ExtractSearchTimestamp(line string) (time.Time, string, bool) {
+	if len(line) < 15 {
+		return time.Time{}, "", false
+	}
+
+	// 1. 高性能 Fast Path: 绝大多数日志以 YYYY-MM-DD 或 YYYY/MM/DD 开头
+	if len(line) >= 19 {
+		b := line[:19]
+		if (b[4] == '-' || b[4] == '/') && (b[7] == '-' || b[7] == '/') &&
+			(b[10] == ' ' || b[10] == 'T') && b[13] == ':' && b[16] == ':' &&
+			isDigit(b[0]) && isDigit(b[1]) && isDigit(b[2]) && isDigit(b[3]) &&
+			isDigit(b[5]) && isDigit(b[6]) && isDigit(b[8]) && isDigit(b[9]) &&
+			isDigit(b[11]) && isDigit(b[12]) && isDigit(b[14]) && isDigit(b[15]) &&
+			isDigit(b[17]) && isDigit(b[18]) {
+			end := 19
+			if len(line) > 20 && line[19] == '.' {
+				end = 20
+				for end < len(line) && isDigit(line[end]) {
+					end++
+				}
+			}
+			tsStr := line[:end]
+			if t, ok := ParseLogTimeToTime(tsStr); ok {
+				return t, tsStr, true
+			}
+		}
+	}
+
+	// 2. 带前缀日志兼容提取: 限制在前 200 个字符内扫描，防止整行过长消耗性能
+	searchScanLimit := len(line)
+	if searchScanLimit > 200 {
+		searchScanLimit = 200
+	}
+	scanHeader := line[:searchScanLimit]
+
+	for _, reg := range searchTimeRegexList {
+		if loc := reg.FindStringIndex(scanHeader); loc != nil {
+			tsStr := scanHeader[loc[0]:loc[1]]
+			if t, ok := ParseLogTimeToTime(tsStr); ok {
+				return t, tsStr, true
+			}
+		}
+	}
+
+	return time.Time{}, "", false
 }

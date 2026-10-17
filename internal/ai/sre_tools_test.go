@@ -388,3 +388,37 @@ func TestExecuteSRETool_NewTools(t *testing.T) {
 	}
 }
 
+func TestSearchArchiveLogs_PrefixedLogAndTimeFiltering(t *testing.T) {
+	tmpDir := t.TempDir()
+	logFile := filepath.Join(tmpDir, "cluster.log")
+	content := `[worker-1] 2026-10-17 01:00:00 ERROR timeout
+[worker-2] 2026-10-17 02:30:00 ERROR timeout
+`
+	if err := os.WriteFile(logFile, []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write cluster.log: %v", err)
+	}
+
+	ctx := context.Background()
+
+	// 1. 查询 02:00:00 - 03:00:00，worker-1 在范围外，不能被命中；worker-2 命中
+	qOutOfRange := model.SearchQuery{
+		Keyword:   "timeout",
+		StartTime: "2026-10-17 02:00:00",
+		EndTime:   "2026-10-17 03:00:00",
+	}
+	out, _, err := SearchArchiveLogsWithQuery(ctx, tmpDir, qOutOfRange)
+	if err != nil {
+		t.Fatalf("SearchArchiveLogsWithQuery failed: %v", err)
+	}
+
+	if strings.Contains(out, "worker-1") {
+		t.Fatalf("前缀日志 [worker-1] 在时间窗口外，不应被命中: %s", out)
+	}
+	if !strings.Contains(out, "worker-2") {
+		t.Fatalf("前缀日志 [worker-2] 在时间窗口内，应当被命中: %s", out)
+	}
+	if !strings.Contains(out, "2026-10-17 02:30:00") {
+		t.Fatalf("命中结果应当显示正确解析的时间戳: %s", out)
+	}
+}
+

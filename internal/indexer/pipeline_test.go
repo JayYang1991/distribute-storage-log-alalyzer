@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"dist-log-analyzer/internal/model"
 )
 
 type testFilterDelegate struct {
@@ -246,5 +248,48 @@ func BenchmarkExecuteChunkedPipeline(b *testing.B) {
 			_, _ = ExecuteChunkedPipeline(ctx, filePath, "bench_pipeline.log", opts, delegate)
 		}
 	})
+}
+
+func TestSearchLineMatcher_PrefixedLogAndTimeFiltering(t *testing.T) {
+	// 针对审查意见中发现的边界问题：
+	// [worker-1] 2026-10-17 01:00:00 ERROR timeout
+	// 查询 02:00:00 - 03:00:00 时必须被精确拦截！
+	q := &model.SearchQuery{
+		Keyword:   "timeout",
+		StartTime: "2026-10-17 02:00:00",
+		EndTime:   "2026-10-17 03:00:00",
+	}
+	matcher, err := NewSearchLineMatcher(q)
+	if err != nil {
+		t.Fatalf("NewSearchLineMatcher failed: %v", err)
+	}
+
+	// 1. 带前缀且在时间范围之外的日志行 -> 必须不命中！
+	lineOutOfRange := []byte("[worker-1] 2026-10-17 01:00:00 ERROR timeout")
+	if matcher.Match(lineOutOfRange) {
+		t.Fatalf("带前缀且不在时间范围内的日志行不应被命中: %s", lineOutOfRange)
+	}
+
+	// 2. 带前缀且在时间范围之内的日志行 -> 必须精准命中！
+	lineInRange := []byte("[worker-1] 2026-10-17 02:30:00 ERROR timeout")
+	if !matcher.Match(lineInRange) {
+		t.Fatalf("带前缀且在时间范围内的日志行应当命中: %s", lineInRange)
+	}
+
+	// 3. 完全无时间戳的日志行 -> 在明确指定时间范围过滤时，时间未知策略应当拒绝，不能当作范围内记录
+	lineNoTime := []byte("ERROR timeout without any timestamp")
+	if matcher.Match(lineNoTime) {
+		t.Fatalf("无时间戳日志在指定了时间窗口时，不应被无条件当作在范围内: %s", lineNoTime)
+	}
+
+	// 4. 当未指定时间范围时，关键词仍正常匹配无时间戳日志
+	qNoTime := &model.SearchQuery{Keyword: "timeout"}
+	mNoTime, err := NewSearchLineMatcher(qNoTime)
+	if err != nil {
+		t.Fatalf("NewSearchLineMatcher failed: %v", err)
+	}
+	if !mNoTime.Match(lineNoTime) {
+		t.Fatalf("未指定时间范围时，无时间戳日志应正常命中关键词")
+	}
 }
 
