@@ -286,6 +286,53 @@ func isValidDate(yr, mo, da int) bool {
 	return t.Year() == yr && int(t.Month()) == mo && t.Day() == da
 }
 
+func formatDateTime(date string, hh, mm, ss int) string {
+	var buf [20]byte
+	if len(date) >= 10 {
+		copy(buf[:10], date[:10])
+	} else {
+		return date + " " + formatTime(hh, mm, ss)
+	}
+	buf[10] = ' '
+	buf[11] = byte('0' + (hh/10)%10)
+	buf[12] = byte('0' + hh%10)
+	buf[13] = ':'
+	buf[14] = byte('0' + (mm/10)%10)
+	buf[15] = byte('0' + mm%10)
+	buf[16] = ':'
+	buf[17] = byte('0' + (ss/10)%10)
+	buf[18] = byte('0' + ss%10)
+	return string(buf[:19])
+}
+
+func formatTime(hh, mm, ss int) string {
+	var buf [8]byte
+	buf[0] = byte('0' + (hh/10)%10)
+	buf[1] = byte('0' + hh%10)
+	buf[2] = ':'
+	buf[3] = byte('0' + (mm/10)%10)
+	buf[4] = byte('0' + mm%10)
+	buf[5] = ':'
+	buf[6] = byte('0' + (ss/10)%10)
+	buf[7] = byte('0' + ss%10)
+	return string(buf[:8])
+}
+
+func formatDate(y, m, d int) string {
+	var buf [10]byte
+	buf[0] = byte('0' + (y/1000)%10)
+	buf[1] = byte('0' + (y/100)%10)
+	buf[2] = byte('0' + (y/10)%10)
+	buf[3] = byte('0' + y%10)
+	buf[4] = '-'
+	buf[5] = byte('0' + (m/10)%10)
+	buf[6] = byte('0' + m%10)
+	buf[7] = '-'
+	buf[8] = byte('0' + (d/10)%10)
+	buf[9] = byte('0' + d%10)
+	return string(buf[:10])
+}
+
 // ParseHeaderOrCommentTimestamp 通用自然语言与注释行时序时间戳提取器
 // 兼容 "=== 2026-09-16 12:00:00 ===", "# Time: 12:00:00 PM", "[Tue Sep 16 12:00:00 2026]" 等格式
 func ParseHeaderOrCommentTimestamp(lineTrim string, currDate *string, lastHour *int, is12Hour *bool) (string, bool) {
@@ -311,6 +358,11 @@ func ParseHeaderOrCommentTimestamp(lineTrim string, currDate *string, lastHour *
 
 	if !isDateLine {
 		return "", false
+	}
+
+	canonical := strings.Trim(lineTrim, "[] \t\r\n")
+	if ts, ok := FastExtractTimestampBytes([]byte(canonical), currDate, lastHour, is12Hour); ok {
+		return ts, true
 	}
 
 	tMatch := CommonTimeRegex1224.FindStringSubmatch(lineTrim)
@@ -415,9 +467,9 @@ func ParseHeaderOrCommentTimestamp(lineTrim string, currDate *string, lastHour *
 	}
 
 	if candidateDate == "" {
-		return fmt.Sprintf("%02d:%02d:%02d", hh, mm, ss), true
+		return formatTime(hh, mm, ss), true
 	}
-	return fmt.Sprintf("%s %02d:%02d:%02d", candidateDate, hh, mm, ss), true
+	return formatDateTime(candidateDate, hh, mm, ss), true
 }
 
 // FastExtractLinuxDateBytes 零拷贝快速提取 Linux 系统头行基准日期，避免正则匹配开销
@@ -486,6 +538,9 @@ func FastExtractTimestampBytes(b []byte, currDate *string, lastHour *int, is12Ho
 		return "", false
 	}
 	if BytesHasPrefixFold(s, []byte("Time:")) {
+		s = bytes.TrimSpace(s[5:])
+	}
+	if BytesHasPrefixFold(s, []byte("Date:")) {
 		s = bytes.TrimSpace(s[5:])
 	}
 
@@ -635,7 +690,7 @@ func FastExtractTimestampBytes(b []byte, currDate *string, lastHour *int, is12Ho
 			p1, ok1 := ParseIntBytes(prefix[5:7])
 			p2, ok2 := ParseIntBytes(prefix[8:10])
 			if ok0 && ok1 && ok2 && isValidDate(int(p0), int(p1), int(p2)) {
-				candidateDate = fmt.Sprintf("%04d-%02d-%02d", p0, p1, p2)
+				candidateDate = string(prefix)
 				hasExplicitDate = true
 			} else {
 				return "", false
@@ -663,9 +718,9 @@ func FastExtractTimestampBytes(b []byte, currDate *string, lastHour *int, is12Ho
 	}
 
 	if candidateDate == "" {
-		return fmt.Sprintf("%02d:%02d:%02d", hh, mm, ss), true
+		return formatTime(hh, mm, ss), true
 	}
-	return fmt.Sprintf("%s %02d:%02d:%02d", candidateDate, hh, mm, ss), true
+	return formatDateTime(candidateDate, hh, mm, ss), true
 }
 
 // FastExtractTimestamp 字符串版本
@@ -727,4 +782,37 @@ func FinalizeChartResponse(resp *model.ChartDataResponse, engineName string, num
 		resp.EndTime = resp.XAxis.Data[len(resp.XAxis.Data)-1]
 	}
 	return resp
+}
+
+// Repeated per-target rows carry the same clock. Reuse its validated canonical
+// timestamp while still parsing every target and metric. Cache is per worker.
+type chartTimestampCache struct {
+	tokens          [4]string
+	count           int
+	date, timestamp string
+}
+
+func (c *chartTimestampCache) extract(line []byte, fields [][]byte, count int, date *string, hour *int, twelve *bool) (string, bool) {
+	if count > 0 && count <= len(c.tokens) && count <= len(fields) && c.count == count && c.date == *date {
+		same := true
+		for i := 0; i < count; i++ {
+			if string(fields[i]) != c.tokens[i] {
+				same = false
+				break
+			}
+		}
+		if same {
+			return c.timestamp, true
+		}
+	}
+	ts, ok := FastExtractTimestampBytes(line, date, hour, twelve)
+	if ok && count > 0 && count <= len(c.tokens) && count <= len(fields) {
+		for i := 0; i < count; i++ {
+			c.tokens[i] = string(fields[i])
+		}
+		c.count = count
+		c.date = *date
+		c.timestamp = ts
+	}
+	return ts, ok
 }

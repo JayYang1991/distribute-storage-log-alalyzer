@@ -1461,20 +1461,22 @@ type ChartQuantiles struct {
 
 // ChartCoreSummary 记录单核全局负载峰值、均值与根因分布，供前端 0ms 即时排序与根因看板呈现
 type ChartCoreSummary struct {
-	Core          string  `json:"core"`           // 核心名，如 "cpu37"
-	PeakUtil      float64 `json:"peak_util"`      // 峰值总利用率 (%)
-	AvgUtil       float64 `json:"avg_util"`       // 平均总利用率 (%)
-	PeakUsr       float64 `json:"peak_usr"`       // 峰值用户态 (%)
-	AvgUsr        float64 `json:"avg_usr"`        // 平均用户态 (%)
-	PeakSys       float64 `json:"peak_sys"`       // 峰值内核态 (%)
-	AvgSys        float64 `json:"avg_sys"`        // 平均内核态 (%)
-	PeakSoft      float64 `json:"peak_soft"`      // 峰值软中断 (%)
-	AvgSoft       float64 `json:"avg_soft"`       // 平均软中断 (%)
-	PeakIowait    float64 `json:"peak_iowait"`    // 峰值IO等待 (%)
-	AvgIowait     float64 `json:"avg_iowait"`     // 平均IO等待 (%)
-	PeakSteal     float64 `json:"peak_steal"`     // 峰值虚拟化窃取 (%)
-	AvgSteal      float64 `json:"avg_steal"`      // 平均虚拟化窃取 (%)
-	DominantCause string  `json:"dominant_cause"` // 主要瓶颈根因: "soft" | "iowait" | "sys" | "usr" | "steal" | "normal"
+	Core          string  `json:"core"`                // 核心名，如 "cpu37"
+	PeakUtil      float64 `json:"peak_util"`           // 峰值总利用率 (%)
+	PeakLine      int     `json:"peak_line,omitempty"` // 峰值对应物理行号溯源
+	PeakTime      string  `json:"peak_time,omitempty"` // 峰值对应时间戳
+	AvgUtil       float64 `json:"avg_util"`            // 平均总利用率 (%)
+	PeakUsr       float64 `json:"peak_usr"`            // 峰值用户态 (%)
+	AvgUsr        float64 `json:"avg_usr"`             // 平均用户态 (%)
+	PeakSys       float64 `json:"peak_sys"`            // 峰值内核态 (%)
+	AvgSys        float64 `json:"avg_sys"`             // 平均内核态 (%)
+	PeakSoft      float64 `json:"peak_soft"`           // 峰值软中断 (%)
+	AvgSoft       float64 `json:"avg_soft"`            // 平均软中断 (%)
+	PeakIowait    float64 `json:"peak_iowait"`         // 峰值IO等待 (%)
+	AvgIowait     float64 `json:"avg_iowait"`          // 平均IO等待 (%)
+	PeakSteal     float64 `json:"peak_steal"`          // 峰值虚拟化窃取 (%)
+	AvgSteal      float64 `json:"avg_steal"`           // 平均虚拟化窃取 (%)
+	DominantCause string  `json:"dominant_cause"`      // 主要瓶颈根因: "soft" | "iowait" | "sys" | "usr" | "steal" | "normal"
 }
 
 // DiskMediaType 存储介质分类
@@ -1496,6 +1498,8 @@ type ChartDeviceSummary struct {
 	MediaType      DiskMediaType `json:"media_type"`               // 推断或匹配到的介质类型
 	MediaReason    string        `json:"media_reason,omitempty"`   // 介质判定依据 (如 "命名匹配: nvme", "动态指纹: 谷值时延0.4ms")
 	PeakUtil       float64       `json:"peak_util"`                // 峰值利用率 (%)
+	PeakLine       int           `json:"peak_line,omitempty"`      // 峰值对应物理行号溯源
+	PeakTime       string        `json:"peak_time,omitempty"`      // 峰值对应时间戳
 	AvgUtil        float64       `json:"avg_util"`                 // 平均利用率 (%)
 	PeakReadAwait  float64       `json:"peak_r_await"`             // 峰值读时延 (ms)
 	AvgReadAwait   float64       `json:"avg_r_await"`              // 平均读时延 (ms)
@@ -1513,9 +1517,10 @@ type ChartDeviceSummary struct {
 
 // ChartHeatmapDimension 单个指标维度的预分桶热力矩阵与分位数
 type ChartHeatmapDimension struct {
-	Metric    string         `json:"metric"`    // 指标标签 (如 "%util", "r_await")
-	Matrix    [][]float64    `json:"matrix"`    // M 设备/核 × N 分桶数据矩阵
-	Quantiles ChartQuantiles `json:"quantiles"` // 对应的时序分位数曲线
+	Metric     string         `json:"metric"`                // 指标标签 (如 "%util", "r_await")
+	Matrix     [][]float64    `json:"matrix"`                // M 设备/核 × N 分桶数据矩阵
+	LineMatrix [][]int        `json:"line_matrix,omitempty"` // M 设备/核 × N 分桶峰值物理行号矩阵
+	Quantiles  ChartQuantiles `json:"quantiles"`             // 对应的时序分位数曲线
 }
 
 // ChartHeatmapData 多核 CPU / 磁盘阵列时序热力图与分位数概览数据
@@ -1523,6 +1528,7 @@ type ChartHeatmapData struct {
 	Cores           []string                         `json:"cores"`                      // 核心/设备标识列表，如 ["sda", "sdb"] 或 ["cpu0", "cpu1"]
 	Timestamps      []string                         `json:"timestamps"`                 // 时间分桶序列 (对应矩阵各列)
 	Matrix          [][]float64                      `json:"matrix"`                     // 矩阵数据: M 行 × N 列，Matrix[devIdx][timeIdx]
+	LineMatrix      [][]int                          `json:"line_matrix,omitempty"`      // 物理行号矩阵: M 行 × N 列，LineMatrix[devIdx][timeIdx]
 	Quantiles       ChartQuantiles                   `json:"quantiles"`                  // 全局分位数时序，供上方概览带渲染
 	Metric          string                           `json:"metric"`                     // 当前呈现的主指标名称，如 "%util"
 	MetricDimension string                           `json:"metric_dimension,omitempty"` // 当前透视维度: "util" | "read_latency" | "write_latency" | "read_iops" | "write_iops"
@@ -1764,23 +1770,23 @@ type MetricAnomaly struct {
 
 // AIAnalysisResult 大模型深度根因与传播链推导结果
 type AIAnalysisResult struct {
-	Status           string            `json:"status"`                      // analyzing, completed, failed
-	ModelName        string            `json:"model_name"`                  // 使用的模型名称
-	Confidence       float64           `json:"confidence"`                  // 根因推断置信度 (0.0 ~ 1.0)
-	RootCause        string            `json:"root_cause"`                  // 推断的根本原因 (RCA)
-	PropagationChain []string          `json:"propagation_chain"`           // 故障传播链条 (如 ["从节点磁盘超时", "主节点等待失败", "客户端EIO"])
-	BrokenStage      string            `json:"broken_stage"`                // 中断的业务流程阶段 (如 "PEER_WAL_COMMIT")
-	IgnoredNoises    []string          `json:"ignored_noises"`              // 识别并过滤的误报/良性干扰日志
-	ActionPlan       []string          `json:"action_plan"`                 // 建议的专家处置命令与行动方案
-	SuggestedActions []SuggestedAction `json:"suggested_actions,omitempty"` // 结构化专家处置方案
-	RawMarkdown      string            `json:"raw_markdown"`                // 生成的完整 Markdown 报告
-	PromptTokens      int               `json:"prompt_tokens"`               // 消耗的 Prompt Token 数
-	CompletionTokens  int               `json:"completion_tokens"`           // 消耗的输出 Token 数
-	CacheHitTokens    int               `json:"cache_hit_tokens,omitempty"`  // Prompt Caching 命中的 Token 数量
-	UsageEstimated    bool              `json:"usage_estimated,omitempty"`   // 当上游未返回确切 Token Usage 时标记为字符估算值
-	ContinuationCount int               `json:"continuation_count,omitempty"`// 多轮或 Agent 下钻延续调用次数
-	MetricAnomalies   []MetricAnomaly   `json:"metric_anomalies,omitempty"`  // 对齐抽取的底层指标异动
-	AnalyzedAt        time.Time         `json:"analyzed_at"`                 // 分析完成时间
+	Status            string            `json:"status"`                       // analyzing, completed, failed
+	ModelName         string            `json:"model_name"`                   // 使用的模型名称
+	Confidence        float64           `json:"confidence"`                   // 根因推断置信度 (0.0 ~ 1.0)
+	RootCause         string            `json:"root_cause"`                   // 推断的根本原因 (RCA)
+	PropagationChain  []string          `json:"propagation_chain"`            // 故障传播链条 (如 ["从节点磁盘超时", "主节点等待失败", "客户端EIO"])
+	BrokenStage       string            `json:"broken_stage"`                 // 中断的业务流程阶段 (如 "PEER_WAL_COMMIT")
+	IgnoredNoises     []string          `json:"ignored_noises"`               // 识别并过滤的误报/良性干扰日志
+	ActionPlan        []string          `json:"action_plan"`                  // 建议的专家处置命令与行动方案
+	SuggestedActions  []SuggestedAction `json:"suggested_actions,omitempty"`  // 结构化专家处置方案
+	RawMarkdown       string            `json:"raw_markdown"`                 // 生成的完整 Markdown 报告
+	PromptTokens      int               `json:"prompt_tokens"`                // 消耗的 Prompt Token 数
+	CompletionTokens  int               `json:"completion_tokens"`            // 消耗的输出 Token 数
+	CacheHitTokens    int               `json:"cache_hit_tokens,omitempty"`   // Prompt Caching 命中的 Token 数量
+	UsageEstimated    bool              `json:"usage_estimated,omitempty"`    // 当上游未返回确切 Token Usage 时标记为字符估算值
+	ContinuationCount int               `json:"continuation_count,omitempty"` // 多轮或 Agent 下钻延续调用次数
+	MetricAnomalies   []MetricAnomaly   `json:"metric_anomalies,omitempty"`   // 对齐抽取的底层指标异动
+	AnalyzedAt        time.Time         `json:"analyzed_at"`                  // 分析完成时间
 }
 
 // AIGlossaryTerm 企业专有术语与缩写定义
@@ -2103,11 +2109,11 @@ type ParamMetricStats struct {
 	Max         float64 `json:"max"`
 	Avg         float64 `json:"avg"`
 	Sum         float64 `json:"sum,omitempty"`
-	P95         float64 `json:"p95"`                    // 95分位长尾数值 (蓄水池近似估计)
+	P95         float64 `json:"p95"`                     // 95分位长尾数值 (蓄水池近似估计)
 	IsP95Approx bool    `json:"is_p95_approx,omitempty"` // 显式标识 P95 是否为蓄水池采样分位数估计值
-	SpikeCount  int     `json:"spike_count,omitempty"`  // 超过判定阈值(如 >1000ms)的尖峰毛刺频次
-	Count       int     `json:"count"`                  // 全局精确统计样本总数
-	SampleCount int     `json:"sample_count,omitempty"` // 蓄水池采样样本数 (用于区分真实精确统计与P95近似样本数)
+	SpikeCount  int     `json:"spike_count,omitempty"`   // 超过判定阈值(如 >1000ms)的尖峰毛刺频次
+	Count       int     `json:"count"`                   // 全局精确统计样本总数
+	SampleCount int     `json:"sample_count,omitempty"`  // 蓄水池采样样本数 (用于区分真实精确统计与P95近似样本数)
 }
 
 // SingleFileAILimits 单文件 AI 智能分析容量限制与安全配额 (Phase 3a)

@@ -32,7 +32,7 @@ func init() {
 
 const (
 	defaultMaxChartPoints = 1500
-	chartEngineVersion    = "v3.0.0-chart-perf-parallel-fidelity"
+	chartEngineVersion    = "v3.1.0-chart-perf-parallel-fidelity"
 )
 
 var (

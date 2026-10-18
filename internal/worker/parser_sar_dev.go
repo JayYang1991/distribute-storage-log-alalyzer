@@ -2,6 +2,7 @@ package worker
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -683,7 +684,520 @@ func parseSarDevChunkRange(
 	return res, nil
 }
 
+func isValidInterfaceNameBytes(iface []byte) bool {
+	if len(iface) == 0 {
+		return false
+	}
+	c := iface[0]
+	if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) {
+		return false
+	}
+	for i := 0; i < len(iface); i++ {
+		ch := iface[i]
+		if ch == '[' || ch == ']' || ch == '(' || ch == ')' || ch == ':' ||
+			ch == ';' || ch == ',' || ch == '{' || ch == '}' || ch == '=' || ch == '#' || ch == '/' {
+			return false
+		}
+	}
+	if BytesEqualFold(iface, []byte("linux")) ||
+		BytesEqualFold(iface, []byte("iface")) ||
+		BytesEqualFold(iface, []byte("average")) ||
+		BytesEqualFold(iface, []byte("average:")) ||
+		BytesEqualFold(iface, []byte("time")) ||
+		BytesEqualFold(iface, []byte("summary")) ||
+		BytesEqualFold(iface, []byte("total")) ||
+		BytesEqualFold(iface, []byte("kernel")) ||
+		BytesEqualFold(iface, []byte("hostname")) ||
+		BytesEqualFold(iface, []byte("device")) ||
+		BytesEqualFold(iface, []byte("network")) {
+		return false
+	}
+	return true
+}
+
+func fastExtractHour(trimmed []byte) (int, bool) {
+	if bytes.HasPrefix(trimmed, []byte("Time:")) {
+		trimmed = bytes.TrimSpace(trimmed[5:])
+	} else if bytes.HasPrefix(trimmed, []byte("time:")) {
+		trimmed = bytes.TrimSpace(trimmed[5:])
+	}
+	if len(trimmed) < 8 {
+		return 0, false
+	}
+	if trimmed[2] != ':' || trimmed[5] != ':' {
+		return 0, false
+	}
+	h0 := trimmed[0]
+	h1 := trimmed[1]
+	if h0 < '0' || h0 > '9' || h1 < '0' || h1 > '9' {
+		return 0, false
+	}
+	hh := int(h0-'0')*10 + int(h1-'0')
+	if len(trimmed) >= 11 {
+		if (trimmed[9] == 'P' || trimmed[9] == 'p') && (trimmed[10] == 'M' || trimmed[10] == 'm') {
+			if hh < 12 {
+				hh += 12
+			}
+		} else if (trimmed[9] == 'A' || trimmed[9] == 'a') && (trimmed[10] == 'M' || trimmed[10] == 'm') {
+			if hh == 12 {
+				hh = 0
+			}
+		}
+	}
+	return hh, true
+}
+
+type sarChunkDayInfo struct {
+	firstHour      int
+	lastHour       int
+	midnightsCount int
+}
+
+func ComputeSarChunkDays(filePath string, chunks []FileChunkRange) ([]int, int, error) {
+	n := len(chunks)
+	infos := make([]sarChunkDayInfo, n)
+	for i := range infos {
+		infos[i].firstHour = -1
+		infos[i].lastHour = -1
+	}
+
+	var wg sync.WaitGroup
+	for i, c := range chunks {
+		wg.Add(1)
+		go func(idx int, chunk FileChunkRange) {
+			defer wg.Done()
+			f, err := os.Open(filePath)
+			if err != nil {
+				return
+			}
+			defer f.Close()
+
+			if _, err := f.Seek(chunk.StartOffset, io.SeekStart); err != nil {
+				return
+			}
+			reader := bufio.NewReaderSize(f, 256*1024)
+			lineBuf := make([]byte, 0, 1024)
+			var bytesRead int64
+			fHour := -1
+			lHour := -1
+			midnights := 0
+
+			for {
+				if chunk.EndOffset > 0 && chunk.StartOffset+bytesRead >= chunk.EndOffset {
+					break
+				}
+				line, consumed, err := ReadPhysicalLine(reader, lineBuf)
+				if err != nil && err != io.EOF {
+					break
+				}
+				bytesRead += consumed
+				if len(line) == 0 && err == io.EOF {
+					break
+				}
+				trimmed := BytesTrim(line)
+				if len(trimmed) >= 8 {
+					if hh, ok := fastExtractHour(trimmed); ok {
+						if fHour == -1 {
+							fHour = hh
+						}
+						if lHour >= 0 && hh < lHour && (lHour-hh) >= 12 {
+							midnights++
+						}
+						lHour = hh
+					}
+				}
+				if err == io.EOF {
+					break
+				}
+			}
+			infos[idx] = sarChunkDayInfo{
+				firstHour:      fHour,
+				lastHour:       lHour,
+				midnightsCount: midnights,
+			}
+		}(i, c)
+	}
+	wg.Wait()
+
+	startDays := make([]int, n)
+	curDay := 0
+	for i := 0; i < n; i++ {
+		if i > 0 {
+			prevL := infos[i-1].lastHour
+			currF := infos[i].firstHour
+			if prevL >= 0 && currF >= 0 {
+				if currF < prevL && (prevL-currF) >= 12 {
+					curDay++
+				}
+			}
+		}
+		startDays[i] = curDay
+		curDay += infos[i].midnightsCount
+	}
+	return startDays, curDay, nil
+}
+
+func isSarDevHeaderLineBytes(fields [][]byte) bool {
+	if len(fields) < 4 {
+		return false
+	}
+	hasIface := false
+	hasPckOrKB := false
+	for _, f := range fields {
+		if BytesEqualFold(f, []byte("iface")) {
+			hasIface = true
+		} else if bytes.Contains(f, []byte("pck/s")) || bytes.Contains(f, []byte("kb/s")) || bytes.Contains(f, []byte("mb/s")) || bytes.Contains(f, []byte("kB/s")) || bytes.Contains(f, []byte("MB/s")) || bytes.Contains(f, []byte("%ifutil")) {
+			hasPckOrKB = true
+		}
+	}
+	return hasIface && hasPckOrKB
+}
+
+type sarDevColMappingFast struct {
+	ifaceCol   int
+	valueCount int
+	metricCols [10]int
+}
+
+func parseSarDevHeaderMappingFast(fields [][]byte) *sarDevColMappingFast {
+	m := &sarDevColMappingFast{
+		ifaceCol: -1,
+	}
+	for i := 0; i < 10; i++ {
+		m.metricCols[i] = -1
+	}
+	for idx, f := range fields {
+		if BytesEqualFold(f, []byte("iface")) {
+			m.ifaceCol = idx
+			continue
+		}
+		for mIdx, standardKey := range defaultSarDevMetricOrder {
+			if BytesEqualFold(f, []byte(standardKey)) {
+				m.metricCols[mIdx] = idx
+				break
+			}
+		}
+	}
+	m.valueCount = len(fields) - m.ifaceCol - 1
+	return m
+}
+
+func defaultFallbackMappingFast(hasAMPM bool) *sarDevColMappingFast {
+	base := 1
+	if hasAMPM {
+		base = 2
+	}
+	m := &sarDevColMappingFast{
+		ifaceCol:   base,
+		valueCount: 8,
+	}
+	for i := 0; i < 10; i++ {
+		m.metricCols[i] = -1
+	}
+	m.metricCols[0] = base + 3 // rxkB/s
+	m.metricCols[1] = -1       // rxMB/s
+	m.metricCols[2] = base + 4 // txkB/s
+	m.metricCols[3] = -1       // txMB/s
+	m.metricCols[4] = base + 1 // rxpck/s
+	m.metricCols[5] = base + 2 // txpck/s
+	m.metricCols[6] = base + 8 // %ifutil
+	m.metricCols[7] = base + 7 // rxmcst/s
+	m.metricCols[8] = base + 5 // rxcmp/s
+	m.metricCols[9] = base + 6 // txcmp/s
+	return m
+}
+
+type sarDevChunkFastResult struct {
+	reducer     *BoundedTimeSeriesReducer
+	seenMetrics [10]bool
+	is12Hour    bool
+	err         error
+}
+
+func parseSarDevChunkFast(
+	ctx context.Context,
+	filePath string,
+	chunk FileChunkRange,
+	startUnix, endUnix int64,
+	numBuckets int,
+	baseDate string,
+	startTimeWindow, endTimeWindow string,
+	initialMapping *sarDevColMappingFast,
+	matcher *DeviceMatcher,
+	maxTargets int,
+	maxMemoryBudget int64,
+) (sarDevChunkFastResult, error) {
+	var res sarDevChunkFastResult
+	if ctx != nil && ctx.Err() != nil {
+		res.err = ctx.Err()
+		return res, ctx.Err()
+	}
+	file, err := os.Open(filePath)
+	if err != nil {
+		res.err = err
+		return res, err
+	}
+	defer file.Close()
+
+	if _, err := file.Seek(chunk.StartOffset, io.SeekStart); err != nil {
+		res.err = err
+		return res, err
+	}
+
+	reader := bufio.NewReaderSize(file, 256*1024)
+	lineBuf := make([]byte, 0, 4096)
+	fieldsBuf := make([][]byte, 0, 32)
+	var valsBuf [10]float64
+
+	cReducer := newReducerForContext(ctx, startUnix, endUnix, numBuckets, 10)
+	if maxTargets > 0 {
+		cReducer.SetMaxTargets(maxTargets)
+	}
+	if maxMemoryBudget > 0 {
+		cReducer.SetMaxMemoryBudget(maxMemoryBudget)
+	}
+	res.reducer = cReducer
+
+	currDate := baseDate
+	lastHour := -1
+	if state := chartStateFromContext(ctx); state != nil {
+		currDate = state.date
+		lastHour = state.hour
+	}
+
+	var clockCache chartTimestampCache
+	var is12Hour bool
+	currMapping := initialMapping
+	if state := chartStateFromContext(ctx); state != nil && len(state.header) > 0 {
+		fields := make([][]byte, len(state.header))
+		for i, f := range state.header {
+			fields[i] = []byte(f)
+		}
+		currMapping = parseSarDevHeaderMappingFast(fields)
+	}
+
+	type targetCacheEntry struct {
+		nameBytes []byte
+		idx       int
+	}
+	var targetCache [32]targetCacheEntry
+	targetCacheCount := 0
+
+	var (
+		currentTS       string
+		currentUnix     int64
+		currentInWindow bool
+		bytesConsumed   int64
+		linesRead       int
+	)
+
+	sampleCounted := false
+	for {
+		linesRead++
+		if linesRead&0x7FF == 0 && ctx != nil && ctx.Err() != nil {
+			res.err = ctx.Err()
+			return res, ctx.Err()
+		}
+		if chunk.EndOffset > 0 && chunk.StartOffset+bytesConsumed >= chunk.EndOffset {
+			break
+		}
+
+		lineBytes, nConsumed, rErr := ReadPhysicalLine(reader, lineBuf)
+		if rErr != nil && rErr != io.EOF {
+			res.err = rErr
+			return res, rErr
+		}
+		bytesConsumed += nConsumed
+		if len(lineBytes) == 0 && rErr == io.EOF {
+			break
+		}
+
+		trimmed := BytesTrim(lineBytes)
+		if len(trimmed) == 0 {
+			if rErr == io.EOF {
+				break
+			}
+			continue
+		}
+
+		// 1. Linux 系统头
+		if BytesHasPrefixFold(trimmed, []byte("linux")) {
+			FastExtractLinuxDateBytes(trimmed, &currDate)
+			lastHour = -1
+			if rErr == io.EOF {
+				break
+			}
+			continue
+		}
+
+		// 2. Average / 平均时间 / 注释过滤
+		if BytesHasPrefixFold(trimmed, []byte("average")) || BytesHasPrefixFold(trimmed, []byte("平均时间")) || trimmed[0] == '#' {
+			if rErr == io.EOF {
+				break
+			}
+			continue
+		}
+
+		fieldsBuf = FastSplitFields(trimmed, fieldsBuf)
+		if len(fieldsBuf) < 3 {
+			if rErr == io.EOF {
+				break
+			}
+			continue
+		}
+
+		// 3. 表头感知 (前置快速检查：仅包含 IFACE 时才解析表头)
+		if (bytes.Contains(trimmed, []byte("IFACE")) || bytes.Contains(trimmed, []byte("iface"))) && isSarDevHeaderLineBytes(fieldsBuf) {
+			currMapping = parseSarDevHeaderMappingFast(fieldsBuf)
+			for m := 0; m < 10; m++ {
+				if currMapping.metricCols[m] >= 0 {
+					res.seenMetrics[m] = true
+				}
+			}
+			if rErr == io.EOF {
+				break
+			}
+			continue
+		}
+
+		// 4. 时间戳检测
+		valueCount := 8
+		if currMapping != nil {
+			valueCount = currMapping.valueCount
+		}
+		clockFields := len(fieldsBuf) - valueCount - 1
+		tStr, ok := clockCache.extract(trimmed, fieldsBuf, clockFields, &currDate, &lastHour, &is12Hour)
+		if !ok {
+			if rErr == io.EOF {
+				break
+			}
+			continue
+		}
+
+		currentPhysicalLine := chunk.StartLine + linesRead - 1
+
+		if tStr != currentTS {
+			inWin := true
+			if startTimeWindow != "" && tStr < startTimeWindow {
+				inWin = false
+			}
+			if endTimeWindow != "" && tStr > endTimeWindow {
+				inWin = false
+			}
+			currentTS = tStr
+			currentUnix = fastParseTSUnix(tStr, 0)
+			currentInWindow = inWin
+			sampleCounted = false
+		}
+
+		if !currentInWindow || !cReducer.wantsSample(currentTS) {
+			if rErr == io.EOF {
+				break
+			}
+			continue
+		}
+
+		hasAMPM := false
+		if len(fieldsBuf) > 1 {
+			if BytesEqualFold(fieldsBuf[1], []byte("am")) || BytesEqualFold(fieldsBuf[1], []byte("pm")) {
+				hasAMPM = true
+				res.is12Hour = true
+			}
+		}
+
+		mapping := currMapping
+		if mapping == nil || mapping.ifaceCol < 0 {
+			mapping = defaultFallbackMappingFast(hasAMPM)
+		}
+
+		ifaceCol := len(fieldsBuf) - mapping.valueCount - 1
+		offset := ifaceCol - mapping.ifaceCol
+		if ifaceCol < 1 || ifaceCol >= len(fieldsBuf) {
+			if rErr == io.EOF {
+				break
+			}
+			continue
+		}
+
+		ifaceBytes := fieldsBuf[ifaceCol]
+		if !isValidInterfaceNameBytes(ifaceBytes) {
+			if rErr == io.EOF {
+				break
+			}
+			continue
+		}
+
+		if matcher != nil && matcher.IsActive() {
+			if !matcher.Matches(string(ifaceBytes)) {
+				if rErr == io.EOF {
+					break
+				}
+				continue
+			}
+		}
+
+		hasValidMetric := false
+		for m := 0; m < 10; m++ {
+			cIdx := mapping.metricCols[m]
+			if cIdx >= 0 {
+				cIdx += offset
+			}
+			if cIdx >= 0 && cIdx < len(fieldsBuf) {
+				if v, okF := ParseFloatBytes(fieldsBuf[cIdx]); okF {
+					valsBuf[m] = v
+					hasValidMetric = true
+					res.seenMetrics[m] = true
+				} else {
+					valsBuf[m] = 0
+				}
+			} else {
+				valsBuf[m] = 0
+			}
+		}
+
+		if hasValidMetric {
+			targetIdx := -1
+			for i := 0; i < targetCacheCount; i++ {
+				if bytes.Equal(targetCache[i].nameBytes, ifaceBytes) {
+					targetIdx = targetCache[i].idx
+					break
+				}
+			}
+			if targetIdx < 0 {
+				ifaceStr := string(ifaceBytes)
+				targetIdx = cReducer.GetOrCreateTarget(ifaceStr)
+				if targetIdx < 0 {
+					res.err = ErrResourceBudgetExceeded
+					return res, ErrResourceBudgetExceeded
+				}
+				if targetCacheCount < len(targetCache) {
+					targetCache[targetCacheCount] = targetCacheEntry{
+						nameBytes: append([]byte(nil), ifaceBytes...),
+						idx:       targetIdx,
+					}
+					targetCacheCount++
+				}
+			}
+			if err := cReducer.AddSample(targetIdx, currentTS, currentUnix, currentPhysicalLine, valsBuf[:]); err != nil {
+				res.err = err
+				return res, err
+			}
+			if !sampleCounted {
+				cReducer.totalPoints++
+				sampleCounted = true
+			}
+		}
+
+		if rErr == io.EOF {
+			break
+		}
+	}
+
+	return res, nil
+}
+
 func (p *sarDevNativeParser) ParseStream(ctx context.Context, pCtx NativeParseContext) (*model.ChartDataResponse, error) {
+	ctx = withChartReducerBudget(ctx, pCtx.MaxMemoryBudget)
 	if ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -707,10 +1221,12 @@ func (p *sarDevNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 	// 探测基准日期与初始表头列映射
 	baseDate := ""
 	var initialMapping *sarDevColMapping
+	var initialMappingFast *sarDevColMappingFast
 	if f, err := os.Open(filePath); err == nil {
 		scanner := bufio.NewScanner(io.LimitReader(f, 256*1024))
 		for scanner.Scan() {
 			line := scanner.Text()
+			lineB := scanner.Bytes()
 			if baseDate == "" {
 				fastExtractLinuxDate(line, &baseDate)
 			}
@@ -720,7 +1236,13 @@ func (p *sarDevNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 					initialMapping = parseSarDevHeaderMapping(fields)
 				}
 			}
-			if baseDate != "" && initialMapping != nil {
+			if initialMappingFast == nil {
+				fBytes := FastSplitFields(lineB, nil)
+				if isSarDevHeaderLineBytes(fBytes) {
+					initialMappingFast = parseSarDevHeaderMappingFast(fBytes)
+				}
+			}
+			if baseDate != "" && initialMapping != nil && initialMappingFast != nil {
 				break
 			}
 		}
@@ -728,6 +1250,215 @@ func (p *sarDevNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 	}
 	if baseDate == "" {
 		baseDate = fileInfo.ModTime().Format("2006-01-02")
+	}
+
+	useReducer := fileSize >= 32*1024*1024 || pCtx.ForceStreaming || pCtx.BucketCount > 0
+	if useReducer {
+		isSampleBoundary := func(line []byte) bool {
+			trimmed := bytes.TrimSpace(line)
+			if len(trimmed) < 8 {
+				return false
+			}
+			if bytes.Contains(trimmed, []byte("IFACE")) || bytes.Contains(trimmed, []byte("iface")) {
+				return true
+			}
+			return false
+		}
+
+		chunkSize := int64(8 * 1024 * 1024)
+		if pCtx.ChunkSizeBytes > 0 {
+			chunkSize = pCtx.ChunkSizeBytes
+		}
+		maxWorkers := runtime.NumCPU()
+		if pCtx.MaxWorkers > 0 {
+			maxWorkers = pCtx.MaxWorkers
+		} else if maxWorkers > 64 {
+			maxWorkers = 64
+		}
+		chunkRanges := PlanSampleChunkRanges(filePath, fileSize, chunkSize, maxWorkers, isSampleBoundary)
+		if len(chunkRanges) > 0 {
+			chunkStates, startUnix, endUnix, contextErr := scanChartChunkStates(ctx, filePath, chunkRanges, "sar_dev", baseDate)
+			if contextErr != nil {
+				return nil, contextErr
+			}
+
+			numBuckets := maxPoints
+			if numBuckets < 500 {
+				numBuckets = 500
+			}
+			globalReducer := newReducerForContext(ctx, startUnix, endUnix, numBuckets, 10)
+			if pCtx.MaxTargets > 0 {
+				globalReducer.SetMaxTargets(pCtx.MaxTargets)
+			}
+			if pCtx.MaxMemoryBudget > 0 {
+				globalReducer.SetMaxMemoryBudget(pCtx.MaxMemoryBudget)
+			}
+
+			results := make([]sarDevChunkFastResult, len(chunkRanges))
+			deviceMatcher, _ := CompileDeviceMatcher(pCtx.DeviceIncludePattern, pCtx.DeviceExcludePattern)
+			var wg sync.WaitGroup
+			for i, cr := range chunkRanges {
+				wg.Add(1)
+				go func(idx int, c FileChunkRange) {
+					defer wg.Done()
+					workerDate := chunkStates[idx].date
+					r, err := parseSarDevChunkFast(context.WithValue(ctx, chartChunkStateKey{}, &chunkStates[idx]), filePath, c, startUnix, endUnix, numBuckets, workerDate, pCtx.StartTime, pCtx.EndTime, initialMappingFast, deviceMatcher, pCtx.MaxTargets, pCtx.MaxMemoryBudget)
+					if err != nil && r.err == nil {
+						r.err = err
+					}
+					results[idx] = r
+				}(i, cr)
+			}
+			wg.Wait()
+
+			var globalSeenMetrics [10]bool
+			is12HourGlobal := false
+			for _, res := range results {
+				if res.err != nil {
+					return nil, res.err
+				}
+				if res.is12Hour {
+					is12HourGlobal = true
+				}
+				for m := 0; m < 10; m++ {
+					if res.seenMetrics[m] {
+						globalSeenMetrics[m] = true
+					}
+				}
+				if res.reducer != nil {
+					if err := globalReducer.Merge(res.reducer); err != nil {
+						return nil, err
+					}
+				}
+			}
+
+			if true {
+				finalTargetOrder := make([]string, len(globalReducer.targetNames))
+				copy(finalTargetOrder, globalReducer.targetNames)
+				sort.Strings(finalTargetOrder)
+
+				if globalReducer.replay != nil {
+					return nil, errReducerReplayComplete
+				}
+				globalTimestamps, globalLineNumbers := globalReducer.BuildReducedTimeline(maxPoints)
+				if err := globalReducer.CompleteSelectedSamples(ctx, globalTimestamps, globalLineNumbers, func(replayCtx context.Context) error {
+					_, replayErr := p.ParseStream(replayCtx, pCtx)
+					return replayErr
+				}); err != nil {
+					return nil, err
+				}
+
+				var series []model.ChartSeries
+				for _, iface := range finalTargetOrder {
+					tIdx := globalReducer.GetOrCreateTarget(iface)
+					if tIdx < 0 {
+						return nil, ErrResourceBudgetExceeded
+					}
+					tSeries, tLines := globalReducer.ExtractTargetSeries(tIdx, globalTimestamps)
+					for mIdx, metricKey := range defaultSarDevMetricOrder {
+						if !globalSeenMetrics[mIdx] {
+							continue
+						}
+						meta, ok := defaultSarDevMetricMap[metricKey]
+						if !ok {
+							continue
+						}
+						series = append(series, model.ChartSeries{
+							Name:        fmt.Sprintf("%s %s", iface, meta.Label),
+							Group:       meta.Group,
+							Target:      iface,
+							Metric:      metricKey,
+							Unit:        meta.Unit,
+							Color:       meta.Color,
+							ChartType:   "line",
+							Tags:        map[string]string{"iface": iface},
+							Data:        tSeries[mIdx],
+							LineNumbers: tLines,
+						})
+					}
+				}
+
+				activeGroups := make(map[string]bool)
+				groupMetricNames := make(map[string][]string)
+				groupUnits := make(map[string]string)
+				for _, s := range series {
+					activeGroups[s.Group] = true
+					found := false
+					for _, m := range groupMetricNames[s.Group] {
+						if m == s.Metric {
+							found = true
+							break
+						}
+					}
+					if !found && s.Metric != "" {
+						groupMetricNames[s.Group] = append(groupMetricNames[s.Group], s.Metric)
+					}
+					if s.Unit != "" && groupUnits[s.Group] == "" {
+						groupUnits[s.Group] = s.Unit
+					}
+				}
+
+				var finalGroups []model.ChartGroupMeta
+				for _, g := range defaultSarDevGroups {
+					if activeGroups[g.Name] {
+						gCopy := g
+						if mList := groupMetricNames[g.Name]; len(mList) > 0 {
+							gCopy.Description = fmt.Sprintf("各网卡设备%s (%s)", g.Name, strings.Join(mList, ", "))
+						}
+						if u := groupUnits[g.Name]; u != "" {
+							gCopy.Unit = u
+						}
+						finalGroups = append(finalGroups, gCopy)
+					}
+				}
+
+				rawTotal := int(globalReducer.TotalPoints())
+				if rawTotal < len(globalTimestamps) {
+					rawTotal = len(globalTimestamps)
+				}
+				resp := &model.ChartDataResponse{
+					Title:       "sar DEV 网卡流量与吞吐性能时序分析",
+					Description: "Go 原生流式高性能网卡流量解析引擎，支持接收/发送吞吐、接收/发送数据包速率(PPS)、网卡利用率等多维度呈现",
+					XAxis: model.ChartXAxis{
+						Label:       "采样时间",
+						Type:        "time",
+						Data:        globalTimestamps,
+						LineNumbers: globalLineNumbers,
+					},
+					Groups:      finalGroups,
+					Series:      series,
+					TotalPoints: rawTotal,
+					TimeFormat: func() string {
+						if is12HourGlobal {
+							return "12h"
+						}
+						return "24h"
+					}(),
+				}
+
+				groupSeriesMap := make(map[string][]model.ChartSeries)
+				for _, s := range series {
+					groupSeriesMap[s.Group] = append(groupSeriesMap[s.Group], s)
+				}
+
+				var allRawAnomalies []model.ChartAnomaly
+				for _, gMeta := range finalGroups {
+					if gSeries, ok := groupSeriesMap[gMeta.Name]; ok && len(gSeries) > 0 {
+						gAnomalies := DetectAnomalies(globalTimestamps, gSeries)
+						allRawAnomalies = append(allRawAnomalies, gAnomalies...)
+					}
+				}
+				resp.Anomalies = allRawAnomalies
+
+				resp = FinalizeChartResponse(resp, "sar", len(chunkRanges), maxPoints)
+
+				if pCtx.TargetGroup != "" && pCtx.TargetGroup != "__all__" {
+					resp = filterResponseByGroup(resp, pCtx.TargetGroup)
+				}
+
+				return resp, nil
+			}
+		}
 	}
 
 	plans := planSarDevChunks(ctx, filePath, fileSize, 16*1024*1024, 16, baseDate, initialMapping)

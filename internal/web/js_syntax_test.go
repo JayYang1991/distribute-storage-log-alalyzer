@@ -107,3 +107,15 @@ func TestJavaScript_NegativeMutationSensitivity(t *testing.T) {
 		t.Logf("✔ 负向测试 2 通过: 未定义变量 (ReferenceError) 在严格模式下被成功拦截")
 	}
 }
+
+func TestJavaScript_ChartPatternCompatibility(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_chart_patterns.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("chart pattern regression: %v\n%s", err, output)
+	}
+}

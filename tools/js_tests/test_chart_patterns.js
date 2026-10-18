@@ -1,0 +1,17 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const context = {window: {app: {}}};
+vm.createContext(context);
+vm.runInContext(fs.readFileSync(path.join(__dirname, '../../internal/web/static/js/modules/charts.js'), 'utf8'), context);
+const matches = context.window.app.chartPatternMatches;
+assert.equal(matches('(?i).*pump.*\\.log.*$', 'OSD_PUMP.LOG'), true);
+assert.equal(matches('(?i).*pump.*\\.log.*$', 'vmstat.log'), false);
+assert.equal(matches('(?im)^pump$', 'other\nPUMP'), true);
+assert.equal(matches('(?i)(?-i)^pump$', 'PUMP'), false);
+assert.equal(matches('^pump$', 'PUMP', 'i'), true);
+assert.equal(matches('(?-i)^pump$', 'PUMP', 'i'), false);
+assert.equal(matches('[', 'pump.log'), false);
+assert.equal(matches('(?i:invalid-js-scope)', 'pump.log'), false);
+console.log('Chart pattern compatibility: PASS');

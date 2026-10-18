@@ -2,6 +2,7 @@ package worker
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -788,7 +789,337 @@ func parseMpstatChunkRange(
 	return res, nil
 }
 
+type mpstatChunkFastResult struct {
+	reducer     *BoundedTimeSeriesReducer
+	seenMetrics [10]bool
+	is12Hour    bool
+	err         error
+}
+
+func parseMpstatChunkFast(
+	ctx context.Context,
+	filePath string,
+	chunk FileChunkRange,
+	startUnix, endUnix int64,
+	numBuckets int,
+	baseDate string,
+	startTimeWindow, endTimeWindow string,
+	initialLayout *mpstatColLayout,
+	drillCore string,
+	maxTargets int,
+	maxMemoryBudget int64,
+) (mpstatChunkFastResult, error) {
+	var res mpstatChunkFastResult
+	if ctx != nil && ctx.Err() != nil {
+		res.err = ctx.Err()
+		return res, ctx.Err()
+	}
+	file, err := os.Open(filePath)
+	if err != nil {
+		res.err = err
+		return res, err
+	}
+	defer file.Close()
+
+	if _, err := file.Seek(chunk.StartOffset, io.SeekStart); err != nil {
+		res.err = err
+		return res, err
+	}
+
+	reader := bufio.NewReaderSize(file, 256*1024)
+	lineBuf := make([]byte, 0, 4096)
+	fieldsBuf := make([][]byte, 0, 32)
+	var valsBuf [14]float64
+
+	cReducer := newReducerForContext(ctx, startUnix, endUnix, numBuckets, 14)
+	if maxTargets > 0 {
+		cReducer.SetMaxTargets(maxTargets)
+	}
+	if maxMemoryBudget > 0 {
+		cReducer.SetMaxMemoryBudget(maxMemoryBudget)
+	}
+	res.reducer = cReducer
+
+	currDate := baseDate
+	lastHour := -1
+	if state := chartStateFromContext(ctx); state != nil {
+		currDate = state.date
+		lastHour = state.hour
+	}
+
+	var clockCache chartTimestampCache
+	var is12Hour bool
+
+	layout := initialLayout
+	if state := chartStateFromContext(ctx); state != nil && len(state.header) > 0 {
+		if ok, l := isMpstatHeaderLine(state.header); ok {
+			layout = l
+		}
+	}
+	if layout == nil {
+		layout = defaultFallbackMpstatLayout()
+	}
+	var metricIndexes [10]int
+	updateLayout := func(l *mpstatColLayout) {
+		layout = l
+		keys := []string{"%usr", "%nice", "%guest", "%gnice", "%sys", "%irq", "%soft", "%iowait", "%steal", "%idle"}
+		for i, key := range keys {
+			metricIndexes[i] = -1
+			if idx, ok := layout.colIndex[key]; ok {
+				metricIndexes[i] = idx
+			}
+		}
+		if metricIndexes[0] < 0 {
+			if idx, ok := layout.colIndex["%user"]; ok {
+				metricIndexes[0] = idx
+			}
+		}
+		if metricIndexes[4] < 0 {
+			if idx, ok := layout.colIndex["%system"]; ok {
+				metricIndexes[4] = idx
+			}
+		}
+	}
+	updateLayout(layout)
+
+	type targetCacheEntry struct {
+		nameBytes []byte
+		target    string
+		idx       int
+	}
+	var targetCache [256]targetCacheEntry
+	targetCacheCount := 0
+
+	var (
+		currentTS       string
+		currentUnix     int64
+		currentInWindow bool
+		bytesConsumed   int64
+		linesRead       int
+	)
+
+	sampleCounted := false
+	for {
+		linesRead++
+		if linesRead&0x7FF == 0 && ctx != nil && ctx.Err() != nil {
+			res.err = ctx.Err()
+			return res, ctx.Err()
+		}
+		if chunk.EndOffset > 0 && chunk.StartOffset+bytesConsumed >= chunk.EndOffset {
+			break
+		}
+
+		lineBytes, nConsumed, rErr := ReadPhysicalLine(reader, lineBuf)
+		if rErr != nil && rErr != io.EOF {
+			res.err = rErr
+			return res, rErr
+		}
+		bytesConsumed += nConsumed
+		if len(lineBytes) == 0 && rErr == io.EOF {
+			break
+		}
+
+		trimmed := BytesTrim(lineBytes)
+		if len(trimmed) == 0 {
+			if rErr == io.EOF {
+				break
+			}
+			continue
+		}
+
+		// 1. Linux 系统头
+		if BytesHasPrefixFold(trimmed, []byte("linux")) {
+			FastExtractLinuxDateBytes(trimmed, &currDate)
+			lastHour = -1
+			if rErr == io.EOF {
+				break
+			}
+			continue
+		}
+
+		// 2. 表头行检测与过滤
+		fieldsBuf = FastSplitFields(trimmed, fieldsBuf)
+		if len(fieldsBuf) < 4 {
+			if rErr == io.EOF {
+				break
+			}
+			continue
+		}
+
+		isHeader := false
+		for _, f := range fieldsBuf {
+			if BytesEqualFold(f, []byte("cpu")) {
+				isHeader = true
+				break
+			}
+		}
+		if isHeader {
+			header := make([]string, len(fieldsBuf))
+			for i, f := range fieldsBuf {
+				header[i] = string(f)
+			}
+			if ok, l := isMpstatHeaderLine(header); ok {
+				updateLayout(l)
+			}
+
+			if rErr == io.EOF {
+				break
+			}
+			continue
+		}
+
+		// 3. 时间戳检测
+		tStr, ok := clockCache.extract(trimmed, fieldsBuf, len(fieldsBuf)-len(layout.metricCols)-1, &currDate, &lastHour, &is12Hour)
+		if !ok {
+			if rErr == io.EOF {
+				break
+			}
+			continue
+		}
+
+		if tStr != currentTS {
+			inWin := true
+			if startTimeWindow != "" && tStr < startTimeWindow {
+				inWin = false
+			}
+			if endTimeWindow != "" && tStr > endTimeWindow {
+				inWin = false
+			}
+			currentTS = tStr
+			currentUnix = fastParseTSUnix(tStr, 0)
+			currentInWindow = inWin
+			sampleCounted = false
+		}
+
+		if !currentInWindow || !cReducer.wantsSample(currentTS) {
+			if rErr == io.EOF {
+				break
+			}
+			continue
+		}
+
+		// 4. 解析 CPU 目标与指标值
+		if len(fieldsBuf) < len(layout.metricCols)+2 {
+			if rErr == io.EOF {
+				break
+			}
+			continue
+		}
+
+		cpuTokenIdx := len(fieldsBuf) - len(layout.metricCols) - 1
+		cpuBytes := fieldsBuf[cpuTokenIdx]
+
+		targetIdx := -1
+		targetName := ""
+		for i := 0; i < targetCacheCount; i++ {
+			if bytes.Equal(targetCache[i].nameBytes, cpuBytes) {
+				targetIdx = targetCache[i].idx
+				targetName = targetCache[i].target
+				break
+			}
+		}
+
+		if targetIdx < 0 {
+			rawStr := string(cpuBytes)
+			normTarget, okNorm := normalizeCPUTarget(rawStr)
+			if !okNorm {
+				if rErr == io.EOF {
+					break
+				}
+				continue
+			}
+			targetName = normTarget
+			targetIdx = cReducer.GetOrCreateTarget(normTarget)
+			if targetIdx < 0 {
+				res.err = ErrResourceBudgetExceeded
+				return res, ErrResourceBudgetExceeded
+			}
+			if targetCacheCount < len(targetCache) {
+				targetCache[targetCacheCount] = targetCacheEntry{
+					nameBytes: append([]byte(nil), cpuBytes...),
+					target:    normTarget,
+					idx:       targetIdx,
+				}
+				targetCacheCount++
+			}
+		}
+
+		if drillCore != "" && targetName != "all" && targetName != drillCore {
+			if rErr == io.EOF {
+				break
+			}
+			continue
+		}
+
+		valTokens := fieldsBuf[cpuTokenIdx+1:]
+		var decoded [10]float64
+		valid := true
+		for i, idx := range metricIndexes {
+			if idx >= 0 {
+				if idx >= len(valTokens) {
+					valid = false
+					break
+				}
+				v, ok := ParseFloatBytes(valTokens[idx])
+				if !ok || math.IsNaN(v) || math.IsInf(v, 0) {
+					valid = false
+					break
+				}
+				decoded[i] = v
+			}
+		}
+		if !valid {
+			if rErr == io.EOF {
+				break
+			}
+			continue
+		}
+		usr, nice, guest, gnice, sys, irq, soft, iowait, steal, idle := decoded[0], decoded[1], decoded[2], decoded[3], decoded[4], decoded[5], decoded[6], decoded[7], decoded[8], decoded[9]
+		util := 0.0
+		if metricIndexes[9] >= 0 {
+			util = math.Max(0, math.Min(100, 100-idle))
+		}
+		valsBuf[0] = util
+		valsBuf[1] = usr
+		valsBuf[2] = nice
+		valsBuf[3] = guest
+		valsBuf[4] = gnice
+		valsBuf[5] = sys
+		valsBuf[6] = irq
+		valsBuf[7] = soft
+		valsBuf[8] = iowait
+		valsBuf[9] = steal
+
+		valsBuf[10] = util
+		valsBuf[11] = usr + nice
+		valsBuf[12] = sys + irq + soft
+		valsBuf[13] = iowait + steal
+
+		res.seenMetrics[0] = res.seenMetrics[0] || metricIndexes[9] >= 0
+		for m := 1; m < 10; m++ {
+			res.seenMetrics[m] = res.seenMetrics[m] || metricIndexes[m-1] >= 0
+		}
+
+		currentPhysicalLine := chunk.StartLine + linesRead - 1
+		if err := cReducer.AddSample(targetIdx, currentTS, currentUnix, currentPhysicalLine, valsBuf[:]); err != nil {
+			res.err = err
+			return res, err
+		}
+		if !sampleCounted {
+			cReducer.totalPoints++
+			sampleCounted = true
+		}
+
+		if rErr == io.EOF {
+			break
+		}
+	}
+
+	return res, nil
+}
+
 func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseContext) (*model.ChartDataResponse, error) {
+	ctx = withChartReducerBudget(ctx, pCtx.MaxMemoryBudget)
 	if ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -844,6 +1175,528 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 			drillCore = dc
 		} else {
 			drillCore = pCtx.CoreDrilldown
+		}
+	}
+
+	useReducer := fileSize >= 32*1024*1024 || pCtx.ForceStreaming || pCtx.BucketCount > 0
+	if useReducer {
+		isSampleBoundary := func(line []byte) bool {
+			trimmed := bytes.TrimSpace(line)
+			if len(trimmed) < 8 {
+				return false
+			}
+			return bytes.Contains(trimmed, []byte("CPU")) || bytes.Contains(trimmed, []byte("cpu"))
+		}
+
+		chunkSize := int64(16 * 1024 * 1024)
+		if pCtx.ChunkSizeBytes > 0 {
+			chunkSize = pCtx.ChunkSizeBytes
+		}
+		maxWorkers := runtime.NumCPU()
+		if pCtx.MaxWorkers > 0 {
+			maxWorkers = pCtx.MaxWorkers
+		} else if maxWorkers > 32 {
+			maxWorkers = 32
+		}
+		chunkRanges := PlanSampleChunkRanges(filePath, fileSize, chunkSize, maxWorkers, isSampleBoundary)
+		if len(chunkRanges) > 0 {
+			chunkStates, startUnix, endUnix, contextErr := scanChartChunkStates(ctx, filePath, chunkRanges, "mpstat", baseDate)
+			if contextErr != nil {
+				return nil, contextErr
+			}
+
+			numBuckets := pCtx.BucketCount
+			if numBuckets <= 0 {
+				numBuckets = 1000
+			}
+			globalReducer := newReducerForContext(ctx, startUnix, endUnix, numBuckets, 14)
+			if pCtx.MaxTargets > 0 {
+				globalReducer.SetMaxTargets(pCtx.MaxTargets)
+			}
+			if pCtx.MaxMemoryBudget > 0 {
+				globalReducer.SetMaxMemoryBudget(pCtx.MaxMemoryBudget)
+			}
+
+			results := make([]mpstatChunkFastResult, len(chunkRanges))
+			var wg sync.WaitGroup
+			for i, cr := range chunkRanges {
+				wg.Add(1)
+				go func(idx int, c FileChunkRange) {
+					defer wg.Done()
+					workerDate := chunkStates[idx].date
+					r, err := parseMpstatChunkFast(context.WithValue(ctx, chartChunkStateKey{}, &chunkStates[idx]), filePath, c, startUnix, endUnix, numBuckets, workerDate, pCtx.StartTime, pCtx.EndTime, initialLayout, drillCore, pCtx.MaxTargets, pCtx.MaxMemoryBudget)
+					if err != nil && r.err == nil {
+						r.err = err
+					}
+					results[idx] = r
+				}(i, cr)
+			}
+			wg.Wait()
+
+			var globalSeenMetrics [10]bool
+			is12HourGlobal := false
+			for _, res := range results {
+				if res.err != nil {
+					return nil, res.err
+				}
+				if res.is12Hour {
+					is12HourGlobal = true
+				}
+				for m := 0; m < 10; m++ {
+					if res.seenMetrics[m] {
+						globalSeenMetrics[m] = true
+					}
+				}
+				if res.reducer != nil {
+					if err := globalReducer.Merge(res.reducer); err != nil {
+						return nil, err
+					}
+				}
+			}
+
+			if true {
+				allTargets := globalReducer.TargetNames()
+				sortCPUTargets(allTargets)
+
+				var pureCores []string
+				for _, t := range allTargets {
+					if t != "all" {
+						pureCores = append(pureCores, t)
+					}
+				}
+
+				if globalReducer.replay != nil {
+					return nil, errReducerReplayComplete
+				}
+				globalTimestamps, globalLineNumbers := globalReducer.BuildReducedTimeline(maxPoints)
+				if err := globalReducer.CompleteSelectedSamples(ctx, globalTimestamps, globalLineNumbers, func(replayCtx context.Context) error {
+					_, replayErr := p.ParseStream(replayCtx, pCtx)
+					return replayErr
+				}); err != nil {
+					return nil, err
+				}
+
+				// 1. Heatmap 生成 (1000 桶)
+				var heatmapData *model.ChartHeatmapData
+				if drillCore == "" && len(pureCores) > 1 {
+					numCores := len(pureCores)
+					bucketCount := pCtx.BucketCount
+					if bucketCount <= 0 {
+						bucketCount = 1000
+					}
+					if bucketCount > numBuckets {
+						bucketCount = numBuckets
+					}
+
+					metricDim := strings.ToLower(strings.TrimSpace(pCtx.MetricDimension))
+					if metricDim == "" && pCtx.TargetGroup != "" {
+						switch pCtx.TargetGroup {
+						case "内核系统态与中断", "cpu_sys":
+							metricDim = "kernel"
+						case "I/O等待与虚拟化窃取", "cpu_wait_steal":
+							metricDim = "io"
+						case "用户态与应用负载", "cpu_user":
+							metricDim = "user"
+						case "CPU综合利用率", "cpu_util":
+							metricDim = "util"
+						}
+					}
+					if metricDim == "" {
+						metricDim = "util"
+					}
+
+					dimKeys := []string{"util", "user", "kernel", "io"}
+					dimMetricIndices := map[string]int{
+						"util":   10,
+						"user":   11,
+						"kernel": 12,
+						"io":     13,
+					}
+					dimMetricMap := map[string]string{
+						"util":   "%util",
+						"user":   "%usr",
+						"kernel": "%kernel_irq",
+						"io":     "%iowait_steal",
+					}
+
+					type cpuDimCollector struct {
+						matrix     [][]float64
+						lineMatrix [][]int
+						maxList    []float64
+						minList    []float64
+						avgList    []float64
+						p95List    []float64
+					}
+					dimCollectors := make(map[string]*cpuDimCollector, len(dimKeys))
+					for _, dKey := range dimKeys {
+						dMat := make([][]float64, numCores)
+						dLines := make([][]int, numCores)
+						for c := 0; c < numCores; c++ {
+							dMat[c] = make([]float64, bucketCount)
+							dLines[c] = make([]int, bucketCount)
+						}
+						dimCollectors[dKey] = &cpuDimCollector{
+							matrix:     dMat,
+							lineMatrix: dLines,
+							maxList:    make([]float64, bucketCount),
+							minList:    make([]float64, bucketCount),
+							avgList:    make([]float64, bucketCount),
+							p95List:    make([]float64, bucketCount),
+						}
+					}
+
+					bucketTimestamps := make([]string, bucketCount)
+					if bucketCount >= len(globalTimestamps) && len(globalTimestamps) > 0 {
+						for b := 0; b < bucketCount; b++ {
+							if b < len(globalTimestamps) {
+								bucketTimestamps[b] = globalTimestamps[b]
+							} else {
+								bucketTimestamps[b] = globalTimestamps[len(globalTimestamps)-1]
+							}
+						}
+					} else {
+						totalDuration := endUnix - startUnix
+						if totalDuration <= 0 {
+							totalDuration = 1
+						}
+						for b := 0; b < bucketCount; b++ {
+							bSec := startUnix + int64(math.Ceil(float64(b)*float64(totalDuration)/float64(bucketCount)))
+							bucketTimestamps[b] = time.Unix(bSec, 0).UTC().Format("2006-01-02 15:04:05")
+						}
+					}
+
+					for b := 0; b < bucketCount; b++ {
+						envBucket := b
+						if numBuckets != bucketCount {
+							envBucket = int(float64(b) * float64(numBuckets) / float64(bucketCount))
+							if envBucket >= numBuckets {
+								envBucket = numBuckets - 1
+							}
+						}
+
+						for _, dKey := range dimKeys {
+							mDimIdx := dimMetricIndices[dKey]
+							col := dimCollectors[dKey]
+							coreValsAtBucket := make([]float64, numCores)
+							sumVal := 0.0
+							minVal := 1e9
+							maxVal := 0.0
+
+							for cIdx, coreName := range pureCores {
+								tIdx := globalReducer.GetOrCreateTarget(coreName)
+								peak := 0.0
+								peakLine := 0
+								env := globalReducer.envelopes[tIdx][envBucket]
+								if env != nil && env.HasData {
+									peak = env.MaxSamples[mDimIdx].Value
+									peakLine = env.MaxSamples[mDimIdx].LineNumber
+								}
+								col.matrix[cIdx][b] = math.Round(peak*100) / 100
+								col.lineMatrix[cIdx][b] = peakLine
+								coreValsAtBucket[cIdx] = peak
+
+								sumVal += peak
+								if peak > maxVal {
+									maxVal = peak
+								}
+								if peak < minVal {
+									minVal = peak
+								}
+							}
+
+							if minVal > 1e8 {
+								minVal = 0.0
+							}
+							col.maxList[b] = math.Round(maxVal*10) / 10
+							col.minList[b] = math.Round(minVal*10) / 10
+							if numCores > 0 {
+								col.avgList[b] = math.Round((sumVal/float64(numCores))*10) / 10
+							}
+
+							sortedVals := append([]float64(nil), coreValsAtBucket...)
+							sort.Float64s(sortedVals)
+							p95Idx := int(math.Floor(0.95 * float64(numCores-1)))
+							if p95Idx >= numCores {
+								p95Idx = numCores - 1
+							}
+							if p95Idx < 0 {
+								p95Idx = 0
+							}
+							col.p95List[b] = math.Round(sortedVals[p95Idx]*10) / 10
+						}
+					}
+
+					dimPayloads := make(map[string]model.ChartHeatmapDimension, len(dimKeys))
+					for _, dKey := range dimKeys {
+						col := dimCollectors[dKey]
+						dimPayloads[dKey] = model.ChartHeatmapDimension{
+							Metric:     dimMetricMap[dKey],
+							Matrix:     col.matrix,
+							LineMatrix: col.lineMatrix,
+							Quantiles: model.ChartQuantiles{
+								Max: col.maxList,
+								Min: col.minList,
+								Avg: col.avgList,
+								P95: col.p95List,
+							},
+						}
+					}
+
+					activeCol := dimCollectors[metricDim]
+					if activeCol == nil {
+						activeCol = dimCollectors["util"]
+					}
+
+					metricLabel := dimMetricMap[metricDim]
+					if metricLabel == "" {
+						metricLabel = "%util"
+					}
+
+					// 计算全核全局统计汇总与主要故障根因定性 (解决 #4: 提供精确 CoreSummaries)
+					coreSummaries := make([]model.ChartCoreSummary, numCores)
+					for cIdx, coreName := range pureCores {
+						tIdx := globalReducer.GetOrCreateTarget(coreName)
+						mean := func(metric int) float64 {
+							sum, _ := globalReducer.TargetMetricSum(tIdx, metric)
+							if total := globalReducer.TotalPoints(); total > 0 {
+								return sum / float64(total)
+							}
+							return 0
+						}
+						avgUtil := mean(0)
+						avgUsr := mean(1)
+						avgSys := mean(5)
+						avgIowait := mean(8)
+						avgSteal := mean(9)
+						avgSoft := mean(7)
+
+						var pUtil, pUsr, pSys, pSoft, pIowait, pSteal float64
+						var pUtilLine, pUsrLine int
+						var pUtilTime, pUsrTime string
+						for b := 0; b < globalReducer.NumBuckets; b++ {
+							env := globalReducer.envelopes[tIdx][b]
+							if env == nil || !env.HasData {
+								continue
+							}
+							if v := env.MaxSamples[0].Value; v > pUtil {
+								pUtil = v
+								pUtilLine = env.MaxSamples[0].LineNumber
+								pUtilTime = env.MaxSamples[0].Timestamp
+							}
+							if v := env.MaxSamples[1].Value; v > pUsr {
+								pUsr = v
+								pUsrLine = env.MaxSamples[1].LineNumber
+								pUsrTime = env.MaxSamples[1].Timestamp
+							}
+							if v := env.MaxSamples[5].Value; v > pSys {
+								pSys = v
+							}
+							if v := env.MaxSamples[8].Value; v > pIowait {
+								pIowait = v
+							}
+							if v := env.MaxSamples[9].Value; v > pSteal {
+								pSteal = v
+							}
+							if v := env.MaxSamples[7].Value; v > pSoft {
+								pSoft = v
+							}
+						}
+
+						dominant := "normal"
+						if pSoft >= 30.0 || avgSoft >= 15.0 {
+							dominant = "soft"
+						} else if pIowait >= 25.0 || avgIowait >= 15.0 {
+							dominant = "iowait"
+						} else if pSteal >= 10.0 || avgSteal >= 5.0 {
+							dominant = "steal"
+						} else if pSys >= 40.0 || avgSys >= 25.0 {
+							dominant = "sys"
+						} else if pUsr >= 70.0 || avgUsr >= 40.0 {
+							dominant = "usr"
+						}
+
+						bestPeakLine := pUtilLine
+						bestPeakTime := pUtilTime
+						if bestPeakLine == 0 || metricDim == "user" {
+							if pUsrLine > 0 {
+								bestPeakLine = pUsrLine
+								bestPeakTime = pUsrTime
+							}
+						}
+
+						coreSummaries[cIdx] = model.ChartCoreSummary{
+							Core:          coreName,
+							PeakUtil:      math.Round(pUtil*10) / 10,
+							PeakLine:      bestPeakLine,
+							PeakTime:      bestPeakTime,
+							AvgUtil:       math.Round(avgUtil*10) / 10,
+							PeakUsr:       math.Round(pUsr*10) / 10,
+							AvgUsr:        math.Round(avgUsr*10) / 10,
+							PeakSys:       math.Round(pSys*10) / 10,
+							AvgSys:        math.Round(avgSys*10) / 10,
+							PeakSoft:      math.Round(pSoft*10) / 10,
+							AvgSoft:       math.Round(avgSoft*10) / 10,
+							PeakIowait:    math.Round(pIowait*10) / 10,
+							AvgIowait:     math.Round(avgIowait*10) / 10,
+							PeakSteal:     math.Round(pSteal*10) / 10,
+							AvgSteal:      math.Round(avgSteal*10) / 10,
+							DominantCause: dominant,
+						}
+					}
+
+					heatmapData = &model.ChartHeatmapData{
+						Cores:           pureCores,
+						Timestamps:      bucketTimestamps,
+						Matrix:          activeCol.matrix,
+						LineMatrix:      activeCol.lineMatrix,
+						Metric:          metricLabel,
+						MetricDimension: metricDim,
+						Quantiles: model.ChartQuantiles{
+							Max: activeCol.maxList,
+							Min: activeCol.minList,
+							Avg: activeCol.avgList,
+							P95: activeCol.p95List,
+						},
+						CoreSummaries: coreSummaries,
+						Dimensions:    dimPayloads,
+					}
+				}
+
+				// 2. 生成 Series (按 drillCore 与视图模式精确过滤目标，解决 #6)
+				var targetsToGenerate []string
+				viewMode := "heatmap"
+				if drillCore != "" {
+					targetsToGenerate = []string{"all", drillCore}
+					viewMode = "line"
+				} else if pCtx.ViewMode == "line" || pCtx.TargetGroup == "__all__" {
+					targetsToGenerate = allTargets
+					if pCtx.ViewMode == "line" {
+						viewMode = "line"
+					} else {
+						viewMode = "heatmap"
+					}
+				} else if heatmapData != nil && (len(pureCores) > 8 || pCtx.ViewMode == "heatmap" || pCtx.BucketCount > 0) {
+					targetsToGenerate = []string{"all"}
+					viewMode = "heatmap"
+				} else {
+					targetsToGenerate = allTargets
+					if heatmapData != nil {
+						viewMode = "heatmap"
+					} else {
+						viewMode = "line"
+					}
+				}
+
+				var series []model.ChartSeries
+				for _, target := range targetsToGenerate {
+					tIdx := globalReducer.GetOrCreateTarget(target)
+					tSeries, tLines := globalReducer.ExtractTargetSeries(tIdx, globalTimestamps)
+					for mIdx, metricKey := range defaultMpstatMetricOrder {
+						if !globalSeenMetrics[mIdx] {
+							continue
+						}
+						meta, ok := defaultMpstatMetricMap[metricKey]
+						if !ok {
+							continue
+						}
+						sGroup := meta.Group
+						if drillCore != "" {
+							sGroup = "单核全量指标"
+						}
+						series = append(series, model.ChartSeries{
+							Name:        fmt.Sprintf("%s %s", target, meta.Label),
+							Group:       sGroup,
+							Target:      target,
+							Metric:      metricKey,
+							Unit:        meta.Unit,
+							Color:       meta.Color,
+							ChartType:   "line",
+							Tags:        map[string]string{"cpu": target},
+							Data:        tSeries[mIdx],
+							LineNumbers: tLines,
+						})
+					}
+				}
+
+				var finalGroups []model.ChartGroupMeta
+				if drillCore != "" {
+					var metricList []string
+					for _, s := range series {
+						if s.Target == drillCore && s.Metric != "" {
+							metricList = append(metricList, s.Metric)
+						}
+					}
+					finalGroups = []model.ChartGroupMeta{
+						{
+							ID:          "cpu_drilldown",
+							Name:        "单核全量指标",
+							Unit:        "%",
+							Description: fmt.Sprintf("已下钻剖析 %s 全部细分指标 (%s) 及整机综合利用率全局基准", drillCore, strings.Join(metricList, ", ")),
+							ViewMode:    "line",
+						},
+					}
+				} else {
+					activeGroups := make(map[string]bool)
+					for _, s := range series {
+						activeGroups[s.Group] = true
+					}
+					for _, g := range defaultMpstatGroups {
+						if activeGroups[g.Name] || heatmapData != nil {
+							finalGroups = append(finalGroups, g)
+						}
+					}
+				}
+
+				rawTotal := int(globalReducer.TotalPoints())
+				if rawTotal < len(globalTimestamps) {
+					rawTotal = len(globalTimestamps)
+				}
+
+				resp := &model.ChartDataResponse{
+					Title:       "mpstat CPU 多核负载性能时序分析",
+					Description: "Go 原生流式多核 CPU 解析引擎，提供全量独立核心在 CPU 综合利用率、用户态、内核态及 I/O 等待等维度微秒级渲染呈现",
+					XAxis: model.ChartXAxis{
+						Label:       "采样时间",
+						Type:        "time",
+						Data:        globalTimestamps,
+						LineNumbers: globalLineNumbers,
+					},
+					Groups:       finalGroups,
+					Series:       series,
+					Heatmap:      heatmapData,
+					TotalPoints:  rawTotal,
+					ViewMode:     viewMode,
+					SelectedCore: drillCore,
+					TimeFormat: func() string {
+						if is12HourGlobal {
+							return "12h"
+						}
+						return "24h"
+					}(),
+				}
+
+				groupSeriesMap := make(map[string][]model.ChartSeries)
+				for _, s := range series {
+					groupSeriesMap[s.Group] = append(groupSeriesMap[s.Group], s)
+				}
+
+				var allRawAnomalies []model.ChartAnomaly
+				for _, gMeta := range finalGroups {
+					if gSeries, ok := groupSeriesMap[gMeta.Name]; ok && len(gSeries) > 0 {
+						gAnomalies := DetectAnomalies(globalTimestamps, gSeries)
+						allRawAnomalies = append(allRawAnomalies, gAnomalies...)
+					}
+				}
+				resp.Anomalies = allRawAnomalies
+
+				resp = FinalizeChartResponse(resp, "mpstat", len(chunkRanges), maxPoints)
+
+				if drillCore == "" && pCtx.TargetGroup != "" && pCtx.TargetGroup != "__all__" {
+					resp = filterResponseByGroup(resp, pCtx.TargetGroup)
+				}
+
+				return resp, nil
+			}
 		}
 	}
 

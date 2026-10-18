@@ -317,50 +317,118 @@ func ReadFileLinesWithIndex(filePath string, startLine, limit int) (lines []stri
 // ComputeChunkStartLines 毫秒级预计算各分块在原始文件中的绝对起始行号 (1-indexed)
 // 每个切片分块在 startOffset 处如果被截断，会 discard 到第一个换行符 \n，本函数与该行为严格对齐
 func ComputeChunkStartLines(filePath string, chunkOffsets []int64) []int {
-	startLines := make([]int, len(chunkOffsets))
+	n := len(chunkOffsets)
+	if n == 0 {
+		return []int{}
+	}
+	startLines := make([]int, n)
 	startLines[0] = 1
-	if len(chunkOffsets) <= 1 {
+	if n == 1 {
 		return startLines
 	}
+
+	fi, err := os.Stat(filePath)
+	if err != nil {
+		return startLines
+	}
+	fileSize := fi.Size()
+
 	file, err := os.Open(filePath)
 	if err != nil {
 		return startLines
 	}
 	defer file.Close()
 
-	buf := make([]byte, 256*1024)
-	currOffset := int64(0)
-	currLine := 1
+	// 计算每个分块经丢弃未对齐残行后，实际开始解析的物理字节偏移
+	effectiveOffsets := make([]int64, n)
+	effectiveOffsets[0] = 0
 
-	for taskIdx := 1; taskIdx < len(chunkOffsets); taskIdx++ {
-		targetOffset := chunkOffsets[taskIdx]
-		var lastByte byte
-		for currOffset < targetOffset {
-			toRead := int64(len(buf))
-			if targetOffset-currOffset < toRead {
-				toRead = targetOffset - currOffset
+	for i := 1; i < n; i++ {
+		rawOffset := chunkOffsets[i]
+		if rawOffset <= 0 {
+			effectiveOffsets[i] = 0
+			continue
+		}
+		if rawOffset >= fileSize {
+			effectiveOffsets[i] = fileSize
+			continue
+		}
+
+		// 检查 rawOffset 前一个字节是否为换行符 '\n'
+		var prevByte [1]byte
+		if _, pErr := file.Seek(rawOffset-1, io.SeekStart); pErr == nil {
+			if nr, _ := file.Read(prevByte[:]); nr == 1 && prevByte[0] == '\n' {
+				// 恰好对齐行首，无需 discard
+				effectiveOffsets[i] = rawOffset
+				continue
 			}
-			n, err := file.Read(buf[:toRead])
-			if n > 0 {
-				currLine += bytes.Count(buf[:n], []byte{'\n'})
-				currOffset += int64(n)
-				lastByte = buf[n-1]
-			}
+		}
+
+		// 落在行中间，扫描丢弃残行直至遇到 '\n'
+		if _, sErr := file.Seek(rawOffset, io.SeekStart); sErr != nil {
+			effectiveOffsets[i] = rawOffset
+			continue
+		}
+
+		reader := bufio.NewReaderSize(file, 64*1024)
+		discarded, _ := reader.ReadBytes('\n')
+		alignedOffset := rawOffset + int64(len(discarded))
+		if alignedOffset > fileSize {
+			alignedOffset = fileSize
+		}
+		effectiveOffsets[i] = alignedOffset
+	}
+
+	// 确保 effectiveOffsets 单调不减
+	for i := 1; i < n; i++ {
+		if effectiveOffsets[i] < effectiveOffsets[i-1] {
+			effectiveOffsets[i] = effectiveOffsets[i-1]
+		}
+	}
+
+	counts := make([]int, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n-1; i++ {
+		s := effectiveOffsets[i]
+		e := effectiveOffsets[i+1]
+		if e <= s {
+			continue
+		}
+		wg.Add(1)
+		go func(idx int, start, end int64) {
+			defer wg.Done()
+			f, err := os.Open(filePath)
 			if err != nil {
-				break
+				return
 			}
-		}
-		// 读取并在第一个换行处对齐 (仅当 targetOffset 截断了某一行，即前一个字节不是 \n 时丢弃残行)
-		if lastByte != '\n' {
-			reader := bufio.NewReader(file)
-			discarded, _ := reader.ReadBytes('\n')
-			if len(discarded) > 0 {
-				currLine += bytes.Count(discarded, []byte{'\n'})
-				currOffset += int64(len(discarded))
+			defer f.Close()
+			if _, err := f.Seek(start, io.SeekStart); err != nil {
+				return
 			}
-		}
-		startLines[taskIdx] = currLine
-		file.Seek(currOffset, io.SeekStart)
+			buf := make([]byte, 256*1024)
+			cur := start
+			c := 0
+			for cur < end {
+				toRead := int64(len(buf))
+				if end-cur < toRead {
+					toRead = end - cur
+				}
+				nr, rErr := f.Read(buf[:toRead])
+				if nr > 0 {
+					c += bytes.Count(buf[:nr], []byte{'\n'})
+					cur += int64(nr)
+				}
+				if rErr != nil {
+					break
+				}
+			}
+			counts[idx] = c
+		}(i, s, e)
+	}
+	wg.Wait()
+
+	for i := 1; i < n; i++ {
+		startLines[i] = startLines[i-1] + counts[i-1]
 	}
 	return startLines
 }

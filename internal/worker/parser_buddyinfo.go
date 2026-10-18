@@ -2,6 +2,7 @@ package worker
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -551,7 +552,211 @@ func parseBuddyInfoChunkRange(
 	return res, nil
 }
 
+func parseBuddyInfoLineFast(trimmed []byte, fieldsBuf [][]byte, vals []float64) (string, bool) {
+	fields := FastSplitFields(trimmed, fieldsBuf)
+	if len(fields) < 5 {
+		return "", false
+	}
+	if !bytes.EqualFold(fields[0], []byte("node")) || !bytes.EqualFold(fields[2], []byte("zone")) {
+		return "", false
+	}
+	nodeBytes := bytes.TrimSuffix(fields[1], []byte(","))
+	nodeID, okN := ParseIntBytes(nodeBytes)
+	if !okN || nodeID < 0 {
+		return "", false
+	}
+	zone := string(fields[3])
+	target := "Node " + strconv.Itoa(int(nodeID)) + " " + zone
+
+	orderCount := len(fields) - 4
+	if orderCount < 1 || orderCount > 256 {
+		return "", false
+	}
+
+	var orders [11]float64
+	var totalBytes float64
+	var lowBytes float64
+	var highBytes float64
+
+	// With <=256 int64 counters, weighted sums stay below 2^338, well within float64.
+	orderPageMultiplier := 4096.0
+	for i := 0; i < orderCount; i++ {
+		valInt, okV := ParseIntBytes(fields[4+i])
+		if !okV || valInt < 0 {
+			return "", false
+		}
+		val := float64(valInt)
+		if i < 11 {
+			orders[i] = val
+		}
+		orderBytes := val * orderPageMultiplier
+		orderPageMultiplier *= 2
+		totalBytes += orderBytes
+		if i <= 2 {
+			lowBytes += orderBytes
+		}
+		if i >= 8 {
+			highBytes += orderBytes
+		}
+	}
+
+	freeMB := totalBytes / (1024 * 1024)
+	highMB := highBytes / (1024 * 1024)
+	fragRatio := 0.0
+	if totalBytes > 0 {
+		fragRatio = (lowBytes / totalBytes) * 100.0
+	}
+	vals[0] = math.Round(freeMB*100) / 100
+	vals[1] = math.Round(highMB*100) / 100
+	vals[2] = math.Round(fragRatio*10) / 10
+	vals[3] = orders[10]
+	vals[4] = orders[9]
+	vals[5] = orders[8]
+	vals[6] = orders[7]
+	vals[7] = orders[6]
+	vals[8] = orders[5]
+	vals[9] = orders[4]
+	vals[10] = orders[3]
+	vals[11] = orders[2]
+	vals[12] = orders[1]
+	vals[13] = orders[0]
+
+	return target, true
+}
+
+func parseBuddyInfoChunkFast(
+	ctx context.Context,
+	filePath string,
+	chunk FileChunkRange,
+	startUnix, endUnix int64,
+	numBuckets int,
+	baseDate string,
+	startTimeWindow, endTimeWindow string,
+	maxTargets int,
+	maxMemoryBudget int64,
+) (*BoundedTimeSeriesReducer, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	file, err := os.Open(filePath)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+
+	if _, err := file.Seek(chunk.StartOffset, io.SeekStart); err != nil {
+		return nil, err
+	}
+
+	reader := bufio.NewReaderSize(file, 256*1024)
+	lineBuf := make([]byte, 0, 4096)
+	fieldsBuf := make([][]byte, 0, 32)
+	valsBuf := make([]float64, 14)
+
+	cReducer := newReducerForContext(ctx, startUnix, endUnix, numBuckets, 14)
+	if maxTargets > 0 {
+		cReducer.SetMaxTargets(maxTargets)
+	}
+	if maxMemoryBudget > 0 {
+		cReducer.SetMaxMemoryBudget(maxMemoryBudget)
+	}
+
+	currDate := baseDate
+	lastHour := -1
+
+	var (
+		currentTS        string
+		currentUnix      int64
+		hasCurrentSample bool
+		currentInWindow  bool
+		bytesConsumed    int64
+		linesRead        int
+	)
+
+	sampleCounted := false
+	for {
+		linesRead++
+		if linesRead&0x7FF == 0 && ctx != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if chunk.EndOffset > 0 && chunk.StartOffset+bytesConsumed >= chunk.EndOffset {
+			break
+		}
+
+		lineBytes, nConsumed, rErr := ReadPhysicalLine(reader, lineBuf)
+		if rErr != nil && rErr != io.EOF {
+			return nil, rErr
+		}
+		bytesConsumed += nConsumed
+		if len(lineBytes) == 0 && rErr == io.EOF {
+			break
+		}
+
+		trimmed := BytesTrim(lineBytes)
+		if len(trimmed) == 0 {
+			if rErr == io.EOF {
+				break
+			}
+			continue
+		}
+
+		currentPhysicalLine := chunk.StartLine + linesRead - 1
+
+		// 检查时间戳
+		if trimmed[0] == '[' || (len(trimmed) >= 19 && trimmed[4] == '-' && trimmed[7] == '-') {
+			lineStr := string(trimmed)
+			if ts, ok := extractBuddyTimestamp(lineStr, &currDate, &lastHour); ok {
+				hasCurrentSample = true
+				currentTS = ts
+				currentUnix = fastParseTSUnix(ts, 0)
+				currentInWindow = true
+				if startTimeWindow != "" && ts < startTimeWindow {
+					currentInWindow = false
+				}
+				if endTimeWindow != "" && ts > endTimeWindow {
+					currentInWindow = false
+				}
+				sampleCounted = false
+				if rErr == io.EOF {
+					break
+				}
+				continue
+			}
+		}
+
+		if !hasCurrentSample || !currentInWindow || !cReducer.wantsSample(currentTS) {
+			if rErr == io.EOF {
+				break
+			}
+			continue
+		}
+
+		// 解析 zone 行
+		target, ok := parseBuddyInfoLineFast(trimmed, fieldsBuf, valsBuf)
+		if ok {
+			targetIdx := cReducer.GetOrCreateTarget(target)
+			if targetIdx < 0 {
+				return nil, ErrResourceBudgetExceeded
+			}
+			if err := cReducer.AddSample(targetIdx, currentTS, currentUnix, currentPhysicalLine, valsBuf); err != nil {
+				return nil, err
+			}
+			if !sampleCounted {
+				cReducer.totalPoints++
+				sampleCounted = true
+			}
+		}
+
+		if rErr == io.EOF {
+			break
+		}
+	}
+
+	return cReducer, nil
+}
+
 func (p *buddyinfoNativeParser) ParseStream(ctx context.Context, pCtx NativeParseContext) (*model.ChartDataResponse, error) {
+	ctx = withChartReducerBudget(ctx, pCtx.MaxMemoryBudget)
 	if ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -572,6 +777,178 @@ func (p *buddyinfoNativeParser) ParseStream(ctx context.Context, pCtx NativePars
 
 	fileSize := fileInfo.Size()
 	filePath := pCtx.TargetFilePath
+
+	// 尝试时序范围探测与有界归约器快速路径
+	var sTS, eTS string
+	var probeStartTS, probeEndTS int64
+	sTS, eTS, probeStartTS, probeEndTS, pErr := ProbeLogTimeRange(filePath, fileSize, func(line []byte) (string, int64, bool) {
+		trimmed := BytesTrim(line)
+		if len(trimmed) == 0 {
+			return "", 0, false
+		}
+		if trimmed[0] == '[' || (len(trimmed) >= 19 && trimmed[4] == '-' && trimmed[7] == '-') {
+			var cDate string
+			var lHour int = -1
+			if ts, ok := extractBuddyTimestamp(string(trimmed), &cDate, &lHour); ok {
+				return ts, fastParseTSUnix(ts, 0), true
+			}
+		}
+		return "", 0, false
+	})
+	_ = sTS
+	_ = eTS
+
+	useReducer := pCtx.ForceStreaming || fileSize >= 8*1024*1024 || pCtx.BucketCount > 0
+	if useReducer && pErr == nil && probeStartTS > 0 && probeEndTS >= probeStartTS {
+		numBuckets := maxPoints
+		if numBuckets < 500 {
+			numBuckets = 500
+		}
+		globalReducer := newReducerForContext(ctx, probeStartTS, probeEndTS, numBuckets, 14)
+		if pCtx.MaxTargets > 0 {
+			globalReducer.SetMaxTargets(pCtx.MaxTargets)
+		}
+		if pCtx.MaxMemoryBudget > 0 {
+			globalReducer.SetMaxMemoryBudget(pCtx.MaxMemoryBudget)
+		}
+
+		isSampleBoundary := func(line []byte) bool {
+			trimmed := bytes.TrimSpace(line)
+			if len(trimmed) == 0 {
+				return false
+			}
+			return trimmed[0] == '['
+		}
+
+		maxWorkers := runtime.NumCPU()
+		if pCtx.MaxWorkers > 0 {
+			maxWorkers = pCtx.MaxWorkers
+		} else if maxWorkers > 32 {
+			maxWorkers = 32
+		}
+		chunkSize := int64(16 * 1024 * 1024)
+		if pCtx.ChunkSizeBytes > 0 {
+			chunkSize = pCtx.ChunkSizeBytes
+		}
+		chunkRanges := PlanSampleChunkRanges(filePath, fileSize, chunkSize, maxWorkers, isSampleBoundary)
+		if len(chunkRanges) > 0 {
+			type chunkRes struct {
+				reducer *BoundedTimeSeriesReducer
+				err     error
+			}
+			results := make([]chunkRes, len(chunkRanges))
+			var wg sync.WaitGroup
+			for i, cr := range chunkRanges {
+				wg.Add(1)
+				go func(idx int, c FileChunkRange) {
+					defer wg.Done()
+					r, err := parseBuddyInfoChunkFast(ctx, filePath, c, probeStartTS, probeEndTS, numBuckets, baseDate, pCtx.StartTime, pCtx.EndTime, pCtx.MaxTargets, pCtx.MaxMemoryBudget)
+					results[idx] = chunkRes{reducer: r, err: err}
+				}(i, cr)
+			}
+			wg.Wait()
+
+			if ctx != nil && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			for _, res := range results {
+				if res.err != nil {
+					return nil, res.err
+				}
+				if res.reducer != nil {
+					if err := globalReducer.Merge(res.reducer); err != nil {
+						return nil, err
+					}
+				}
+			}
+
+			finalTargetOrder := make([]string, len(globalReducer.targetNames))
+			copy(finalTargetOrder, globalReducer.targetNames)
+			sort.Strings(finalTargetOrder)
+
+			if globalReducer.replay != nil {
+				return nil, errReducerReplayComplete
+			}
+			globalTimestamps, globalLineNumbers := globalReducer.BuildReducedTimeline(maxPoints)
+			if err := globalReducer.CompleteSelectedSamples(ctx, globalTimestamps, globalLineNumbers, func(replayCtx context.Context) error {
+				_, replayErr := p.ParseStream(replayCtx, pCtx)
+				return replayErr
+			}); err != nil {
+				return nil, err
+			}
+
+			var series []model.ChartSeries
+			for _, target := range finalTargetOrder {
+				tIdx := globalReducer.GetOrCreateTarget(target)
+				if tIdx < 0 {
+					return nil, ErrResourceBudgetExceeded
+				}
+				tSeries, tLines := globalReducer.ExtractTargetSeries(tIdx, globalTimestamps)
+				for mIdx, metricKey := range defaultBuddyInfoMetricOrder {
+					meta, ok := defaultBuddyInfoMetricMap[metricKey]
+					if !ok {
+						continue
+					}
+					series = append(series, model.ChartSeries{
+						Name:        fmt.Sprintf("%s %s", target, meta.Label),
+						Group:       meta.Group,
+						Target:      target,
+						Metric:      metricKey,
+						Unit:        meta.Unit,
+						Color:       meta.Color,
+						ChartType:   "line",
+						Tags:        map[string]string{"zone": target},
+						Data:        tSeries[mIdx],
+						LineNumbers: tLines,
+					})
+				}
+			}
+
+			activeGroups := make(map[string]bool)
+			for _, s := range series {
+				activeGroups[s.Group] = true
+			}
+			var finalGroups []model.ChartGroupMeta
+			for _, g := range defaultBuddyInfoGroups {
+				if activeGroups[g.Name] {
+					finalGroups = append(finalGroups, g)
+				}
+			}
+
+			groupSeriesMap := make(map[string][]model.ChartSeries)
+			for _, s := range series {
+				groupSeriesMap[s.Group] = append(groupSeriesMap[s.Group], s)
+			}
+			var allRawAnomalies []model.ChartAnomaly
+			for _, gMeta := range finalGroups {
+				if gSeries, ok := groupSeriesMap[gMeta.Name]; ok && len(gSeries) > 0 {
+					gAnomalies := DetectAnomalies(globalTimestamps, gSeries)
+					allRawAnomalies = append(allRawAnomalies, gAnomalies...)
+				}
+			}
+
+			resp := &model.ChartDataResponse{
+				Title:       "Linux buddyinfo 内存碎片多维时序分析",
+				Description: "Go 原生流式伙伴系统内存解析引擎，支持各区空闲容量、高/中/低阶连续内存块及碎片化比率多维呈现",
+				XAxis: model.ChartXAxis{
+					Label:       "采样时间",
+					Type:        "time",
+					Data:        globalTimestamps,
+					LineNumbers: globalLineNumbers,
+				},
+				Groups:      finalGroups,
+				Series:      series,
+				Anomalies:   allRawAnomalies,
+				TotalPoints: int(globalReducer.totalPoints),
+				Downsampled: int(globalReducer.totalPoints) > len(globalTimestamps),
+			}
+
+			if pCtx.TargetGroup != "" && pCtx.TargetGroup != "__all__" {
+				resp = filterResponseByGroup(resp, pCtx.TargetGroup)
+			}
+			return resp, nil
+		}
+	}
 
 	plans, pErr := planBuddyInfoChunks(ctx, filePath, fileSize, 16*1024*1024, 16, baseDate)
 	if pErr != nil {

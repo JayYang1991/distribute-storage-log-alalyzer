@@ -2,11 +2,14 @@ package worker
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -327,11 +330,109 @@ func parseVmstatLine(line string, currDate, currTime string) (string, map[string
 	return parsedTime, metrics, true
 }
 
+func parseVmstatLineBytesToSlice(line []byte, currDate, currTime string, fieldsBuf [][]byte, outVals []float64) (string, [][]byte, bool, bool) {
+	fields := FastSplitFields(line, fieldsBuf)
+	if len(fields) < 16 {
+		return "", fields, false, false
+	}
+
+	var nums [16]float64
+	for i := 0; i < 16; i++ {
+		v, ok := ParseFloatBytes(fields[i])
+		if !ok || math.IsNaN(v) || math.IsInf(v, 0) {
+			return "", fields, false, false
+		}
+		nums[i] = v
+	}
+
+	st := 0.0
+	gu := 0.0
+	hasGu := false
+	remIdx := 16
+
+	if remIdx < len(fields) {
+		if v, ok := ParseFloatBytes(fields[remIdx]); ok {
+			st = v
+			remIdx++
+		}
+	}
+
+	if remIdx < len(fields) {
+		if v, ok := ParseFloatBytes(fields[remIdx]); ok {
+			gu = v
+			hasGu = true
+			remIdx++
+		}
+	}
+
+	parsedTime := ""
+	if remIdx < len(fields) {
+		if len(fields)-remIdx == 2 && len(fields[remIdx]) == 10 && len(fields[remIdx+1]) == 8 && fields[remIdx][4] == '-' {
+			var stamp [19]byte
+			copy(stamp[:10], fields[remIdx])
+			stamp[10] = ' '
+			copy(stamp[11:], fields[remIdx+1])
+			if _, _, valid := chartClock(stamp[:], "vmstat"); valid {
+				parsedTime = string(stamp[:])
+			}
+		} else {
+			remBytes := bytes.Join(fields[remIdx:], []byte(" "))
+			if len(remBytes) >= 7 {
+				var dummyHour int
+				var dummyIs12 bool
+				cd := currDate
+				if ts, ok := FastExtractTimestampBytes(remBytes, &cd, &dummyHour, &dummyIs12); ok {
+					parsedTime = ts
+				}
+			}
+		}
+
+	}
+	cpuUtil := 100.0 - nums[14]
+	if cpuUtil < 0 {
+		cpuUtil = 0
+	} else if cpuUtil > 100 {
+		cpuUtil = 100
+	}
+
+	// 0: cpu_util, 1: us, 2: sy, 3: wa, 4: id, 5: st, 6: gu
+	// 7: r, 8: b, 9: cs, 10: in
+	// 11: free_mb, 12: buff_mb, 13: cache_mb, 14: swpd_mb
+	// 15: bi, 16: bo, 17: si, 18: so
+	outVals[0] = math.Round(cpuUtil*10) / 10
+	outVals[1] = nums[12]
+	outVals[2] = nums[13]
+	outVals[3] = nums[15]
+	outVals[4] = nums[14]
+	outVals[5] = st
+	outVals[6] = gu
+	outVals[7] = nums[0]
+	outVals[8] = nums[1]
+	outVals[9] = nums[11]
+	outVals[10] = nums[10]
+	outVals[11] = math.Round((nums[3]/1024.0)*100) / 100
+	outVals[12] = math.Round((nums[4]/1024.0)*100) / 100
+	outVals[13] = math.Round((nums[5]/1024.0)*100) / 100
+	outVals[14] = math.Round((nums[2]/1024.0)*100) / 100
+	outVals[15] = nums[8]
+	outVals[16] = nums[9]
+	outVals[17] = nums[6]
+	outVals[18] = nums[7]
+
+	return parsedTime, fields, true, hasGu
+}
+
+type vmstatInlineClockKey struct{}
+
+var errVmstatStatefulClock = errors.New("vmstat row requires inherited clock")
+
 type vmstatChunkData struct {
 	timestamps     []string
 	lineNumbers    []int
 	systemMetrics  map[string][]float64
 	headerSeenCols map[string]bool
+	reducer        *BoundedTimeSeriesReducer
+	hasGU          bool
 	err            error
 }
 
@@ -348,6 +449,11 @@ func parseVmstatChunkRange(
 	startLine int,
 	baseDate string,
 	startTimeWindow, endTimeWindow string,
+	useReducer bool,
+	startUnix, endUnix int64,
+	numBuckets int,
+	maxTargets int,
+	maxMemoryBudget int64,
 ) (*vmstatChunkData, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -387,13 +493,37 @@ func parseVmstatChunkRange(
 	}
 
 	res := &vmstatChunkData{
-		timestamps:     make([]string, 0, 1024),
-		lineNumbers:    make([]int, 0, 1024),
-		systemMetrics:  make(map[string][]float64),
 		headerSeenCols: make(map[string]bool),
 	}
-	for _, k := range defaultVmstatMetricOrder {
-		res.systemMetrics[k] = make([]float64, 0, 1024)
+
+	var cReducer *BoundedTimeSeriesReducer
+	var targetIdx int
+	expectInline := false
+	if ctx != nil {
+		expectInline, _ = ctx.Value(vmstatInlineClockKey{}).(bool)
+	}
+	valsBuf := make([]float64, len(defaultVmstatMetricOrder))
+	fieldsBuf := make([][]byte, 32)
+	if useReducer {
+		cReducer = newReducerForContext(ctx, startUnix, endUnix, numBuckets, len(defaultVmstatMetricOrder))
+		if maxTargets > 0 {
+			cReducer.SetMaxTargets(maxTargets)
+		}
+		if maxMemoryBudget > 0 {
+			cReducer.SetMaxMemoryBudget(maxMemoryBudget)
+		}
+		targetIdx = cReducer.GetOrCreateTarget("system")
+		if targetIdx < 0 {
+			return nil, ErrResourceBudgetExceeded
+		}
+		res.reducer = cReducer
+	} else {
+		res.timestamps = make([]string, 0, 1024)
+		res.lineNumbers = make([]int, 0, 1024)
+		res.systemMetrics = make(map[string][]float64)
+		for _, k := range defaultVmstatMetricOrder {
+			res.systemMetrics[k] = make([]float64, 0, 1024)
+		}
 	}
 
 	var (
@@ -436,50 +566,116 @@ func parseVmstatChunkRange(
 		}
 		bytesConsumed += nConsumed
 
-		lineTrim := strings.TrimSpace(string(lineBytes))
-		if lineTrim == "" {
+		trimBytes := BytesTrim(lineBytes)
+		if len(trimBytes) == 0 {
 			if rErr == io.EOF {
 				break
 			}
 			continue
 		}
 
+		lineTrim := ""
+		if !useReducer || trimBytes[0] < '0' || trimBytes[0] > '9' {
+			lineTrim = string(trimBytes)
+		}
 		currentPhysicalLine := startLine + linesRead - 1
 
 		// 1. 尝试作为 vmstat 数据行解析
-		pTime, metrics, isData := parseVmstatLine(lineTrim, currDate, currentTrackerTime)
-		if isData {
-			finalPointTime := pTime
-			if finalPointTime == "" {
-				finalPointTime = advanceCurrentTime()
-			} else {
-				currentTrackerTime = finalPointTime
-				sampleCountInBlock = 1
-				if len(finalPointTime) >= 10 && finalPointTime[4] == '-' && finalPointTime[7] == '-' {
-					currDate = finalPointTime[:10]
-				}
+		if useReducer {
+			parseDate := currDate
+			if expectInline {
+				parseDate = ""
 			}
+			pTime, fBuf, isData, hasGu := parseVmstatLineBytesToSlice(trimBytes, parseDate, currentTrackerTime, fieldsBuf, valsBuf)
+			if expectInline && isData && (len(pTime) < 19 || pTime[4] != '-' || pTime[7] != '-') {
+				return nil, errVmstatStatefulClock
+			}
+			fieldsBuf = fBuf
+			if isData {
+				if hasGu {
+					res.hasGU = true
+				}
+				finalPointTime := pTime
+				if finalPointTime == "" {
+					finalPointTime = advanceCurrentTime()
+				} else {
+					currentTrackerTime = finalPointTime
+					sampleCountInBlock = 1
+					if len(finalPointTime) >= 10 && finalPointTime[4] == '-' && finalPointTime[7] == '-' {
+						currDate = finalPointTime[:10]
+					}
+				}
 
-			if finalPointTime != "" {
-				res.timestamps = append(res.timestamps, finalPointTime)
-				res.lineNumbers = append(res.lineNumbers, currentPhysicalLine)
-				for k, v := range metrics {
-					res.headerSeenCols[k] = true
-					res.systemMetrics[k] = append(res.systemMetrics[k], v)
+				if finalPointTime != "" {
+					inWin := true
+					if startTimeWindow != "" && finalPointTime < startTimeWindow {
+						inWin = false
+					}
+					if endTimeWindow != "" && finalPointTime > endTimeWindow {
+						inWin = false
+					}
+					if inWin {
+						u := fastParseTSUnix(finalPointTime, startUnix)
+						if err := cReducer.AddSample(targetIdx, finalPointTime, u, currentPhysicalLine, valsBuf); err != nil {
+							return nil, err
+						}
+						cReducer.IncTotalPoints(1)
+						if len(res.headerSeenCols) == 0 {
+							for _, k := range defaultVmstatMetricOrder {
+								if k != "gu" {
+									res.headerSeenCols[k] = true
+								}
+							}
+						}
+						if hasGu {
+							res.headerSeenCols["gu"] = true
+						}
+					}
 				}
-				// 若 gu 未出现则补充 0
-				if _, hasGu := metrics["gu"]; !hasGu {
-					res.systemMetrics["gu"] = append(res.systemMetrics["gu"], 0)
-				}
-			}
 
-			if endOffset > 0 && startOffset+bytesConsumed >= endOffset {
-				break
+				if endOffset > 0 && startOffset+bytesConsumed >= endOffset {
+					break
+				}
+				if rErr == io.EOF {
+					break
+				}
+				continue
 			}
-			if rErr == io.EOF {
-				break
+		} else {
+			pTime, metrics, isData := parseVmstatLine(lineTrim, currDate, currentTrackerTime)
+			if isData {
+				finalPointTime := pTime
+				if finalPointTime == "" {
+					finalPointTime = advanceCurrentTime()
+				} else {
+					currentTrackerTime = finalPointTime
+					sampleCountInBlock = 1
+					if len(finalPointTime) >= 10 && finalPointTime[4] == '-' && finalPointTime[7] == '-' {
+						currDate = finalPointTime[:10]
+					}
+				}
+
+				if finalPointTime != "" {
+					res.timestamps = append(res.timestamps, finalPointTime)
+					res.lineNumbers = append(res.lineNumbers, currentPhysicalLine)
+					for k, v := range metrics {
+						res.headerSeenCols[k] = true
+						res.systemMetrics[k] = append(res.systemMetrics[k], v)
+					}
+					// 若 gu 未出现则补充 0
+					if _, hasGu := metrics["gu"]; !hasGu {
+						res.systemMetrics["gu"] = append(res.systemMetrics["gu"], 0)
+					}
+				}
+
+				if endOffset > 0 && startOffset+bytesConsumed >= endOffset {
+					break
+				}
+				if rErr == io.EOF {
+					break
+				}
+				continue
 			}
-			continue
 		}
 
 		// 严禁数据行特征文本误穿透入外部时间戳匹配逻辑
@@ -514,6 +710,7 @@ func parseVmstatChunkRange(
 }
 
 func (p *vmstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseContext) (*model.ChartDataResponse, error) {
+	ctx = withChartReducerBudget(ctx, pCtx.MaxMemoryBudget)
 	if ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -594,6 +791,10 @@ func (p *vmstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 			}
 		}
 
+		if dataRowCount >= 10 || linesRead >= 200 {
+			break
+		}
+
 		if rErr == io.EOF {
 			break
 		}
@@ -613,6 +814,29 @@ func (p *vmstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		}
 	}
 
+	useReducer := pCtx.ForceStreaming || fileSize >= 2*1024*1024 || pCtx.BucketCount > 0
+	numBuckets := pCtx.BucketCount
+	if numBuckets <= 0 {
+		numBuckets = 1000
+	}
+	var startUnix, endUnix int64
+	if useReducer {
+		probeFields := make([][]byte, 32)
+		var sTS, eTS string
+		sTS, eTS, startUnix, endUnix, _ = ProbeLogTimeRange(filePath, fileSize, func(line []byte) (string, int64, bool) {
+			var vals [19]float64
+			pTime, fBuf, isData, _ := parseVmstatLineBytesToSlice(BytesTrim(line), baseDate, "", probeFields, vals[:])
+			probeFields = fBuf
+			if isData && pTime != "" {
+				u := fastParseTSUnix(pTime, 0)
+				return pTime, u, true
+			}
+			return "", 0, false
+		})
+		_ = sTS
+		_ = eTS
+	}
+
 	// 对于依赖外部时间基准或纯合成时间的 vmstat 日志，并行分块无法确定后续分块的时间基准，合情合理地采用安全单核极速快扫
 	var ranges []FileChunkRange
 	if !hasInlineTimestamps {
@@ -623,13 +847,23 @@ func (p *vmstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 			StartLine:   1,
 		}}
 	} else {
-		ranges = PlanSampleChunkRanges(filePath, fileSize, 16*1024*1024, 16, isVmstatSampleBoundary)
+		maxWorkers := runtime.NumCPU()
+		if pCtx.MaxWorkers > 0 {
+			maxWorkers = pCtx.MaxWorkers
+		} else if maxWorkers > 32 {
+			maxWorkers = 32
+		}
+		chunkSize := int64(8 * 1024 * 1024)
+		if pCtx.ChunkSizeBytes > 0 {
+			chunkSize = pCtx.ChunkSizeBytes
+		}
+		ranges = PlanSampleChunkRanges(filePath, fileSize, chunkSize, maxWorkers, isVmstatSampleBoundary)
 	}
 
 	numWorkers := len(ranges)
 	chunks := make([]*vmstatChunkData, numWorkers)
 	if numWorkers == 1 {
-		cData, err := parseVmstatChunkRange(ctx, filePath, 0, fileSize, ranges[0].StartLine, baseDate, pCtx.StartTime, pCtx.EndTime)
+		cData, err := parseVmstatChunkRange(ctx, filePath, 0, fileSize, ranges[0].StartLine, baseDate, pCtx.StartTime, pCtx.EndTime, useReducer, startUnix, endUnix, numBuckets, pCtx.MaxTargets, pCtx.MaxMemoryBudget)
 		if err != nil {
 			return nil, err
 		}
@@ -647,7 +881,7 @@ func (p *vmstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 					chunks[cr.Index] = &vmstatChunkData{err: ctx.Err()}
 					return
 				}
-				cData, err := parseVmstatChunkRange(ctx, filePath, cr.StartOffset, cr.EndOffset, cr.StartLine, baseDate, pCtx.StartTime, pCtx.EndTime)
+				cData, err := parseVmstatChunkRange(context.WithValue(ctx, vmstatInlineClockKey{}, useReducer), filePath, cr.StartOffset, cr.EndOffset, cr.StartLine, baseDate, pCtx.StartTime, pCtx.EndTime, useReducer, startUnix, endUnix, numBuckets, pCtx.MaxTargets, pCtx.MaxMemoryBudget)
 				if err != nil {
 					cData = &vmstatChunkData{err: err}
 				}
@@ -660,10 +894,106 @@ func (p *vmstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 	if ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
+	needsSequential := false
+	for _, c := range chunks {
+		if c != nil && errors.Is(c.err, errVmstatStatefulClock) {
+			needsSequential = true
+		}
+	}
+	if needsSequential {
+		data, err := parseVmstatChunkRange(ctx, filePath, 0, fileSize, 1, baseDate, pCtx.StartTime, pCtx.EndTime, useReducer, startUnix, endUnix, numBuckets, pCtx.MaxTargets, pCtx.MaxMemoryBudget)
+		if err != nil {
+			return nil, err
+		}
+		chunks = []*vmstatChunkData{data}
+		numWorkers = 1
+	}
+
 	for _, c := range chunks {
 		if c != nil && c.err != nil {
 			return nil, c.err
 		}
+	}
+
+	if useReducer {
+		mainReducer := newReducerForContext(ctx, startUnix, endUnix, numBuckets, len(defaultVmstatMetricOrder))
+		if pCtx.MaxTargets > 0 {
+			mainReducer.SetMaxTargets(pCtx.MaxTargets)
+		}
+		if pCtx.MaxMemoryBudget > 0 {
+			mainReducer.SetMaxMemoryBudget(pCtx.MaxMemoryBudget)
+		}
+		hasGU := false
+		for _, c := range chunks {
+			if c != nil {
+				if c.reducer != nil {
+					if err := mainReducer.Merge(c.reducer); err != nil {
+						return nil, err
+					}
+				}
+				if c.hasGU {
+					hasGU = true
+				}
+			}
+		}
+		if mainReducer.replay != nil {
+			return nil, errReducerReplayComplete
+		}
+		finalTimestamps, finalTimeLineNumbers := mainReducer.BuildReducedTimeline(maxPoints)
+		if err := mainReducer.CompleteSelectedSamples(ctx, finalTimestamps, finalTimeLineNumbers, func(replayCtx context.Context) error {
+			_, replayErr := p.ParseStream(replayCtx, pCtx)
+			return replayErr
+		}); err != nil {
+			return nil, err
+		}
+		targetIdx := mainReducer.GetOrCreateTarget("system")
+		if targetIdx < 0 {
+			return nil, ErrResourceBudgetExceeded
+		}
+		systemMetrics, systemLines := mainReducer.ExtractTargetSeries(targetIdx, finalTimestamps)
+
+		var series []model.ChartSeries
+		for mIdx, metricKey := range defaultVmstatMetricOrder {
+			if metricKey == "gu" && !hasGU {
+				continue
+			}
+			meta, ok := defaultVmstatMetricMap[metricKey]
+			if !ok {
+				continue
+			}
+			vals := systemMetrics[mIdx]
+			series = append(series, model.ChartSeries{
+				Name:        meta.Label,
+				Group:       meta.Group,
+				Target:      "system",
+				Metric:      metricKey,
+				Unit:        meta.Unit,
+				Color:       meta.Color,
+				ChartType:   "line",
+				Tags:        map[string]string{"category": "system"},
+				Data:        vals,
+				LineNumbers: systemLines,
+			})
+		}
+
+		rawTotal := int(mainReducer.TotalPoints())
+		resp := &model.ChartDataResponse{
+			Title:       "Linux 系统核心性能时序分析 (vmstat)",
+			Description: "内核级极速多核并行流式解析器，支持CPU利用率/进程队列/系统中断与上下文切换/内存分布/块设备IO/Swap 6 核心维度聚合呈现",
+			TotalPoints: rawTotal,
+			XAxis: model.ChartXAxis{
+				Label:       "时间",
+				Type:        "time",
+				Data:        finalTimestamps,
+				LineNumbers: finalTimeLineNumbers,
+			},
+			Groups: defaultVmstatGroups,
+			Series: series,
+		}
+		resp = FinalizeChartResponse(resp, "native:vmstat", numWorkers, maxPoints)
+		resp.Downsampled = true
+		resp.Resolution = fmt.Sprintf("Go原生极速引擎 (多核并行 %d核并发, 保真分桶 %d桶, 极值降采样 %d点)", numWorkers, numBuckets, len(resp.XAxis.Data))
+		return resp, nil
 	}
 
 	// 合并分块结果 (带全局跨午夜时钟校准)

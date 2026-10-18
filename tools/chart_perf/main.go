@@ -8,6 +8,7 @@ import (
 )
 
 func main() {
+	browserAddress := flag.String("serve-browser", "", "Serve isolated production UI benchmark on loopback (use private TMPDIR)")
 	// 内部工作子进程标识
 	internalWorkerEngine := flag.String("internal-worker-engine", "", "Internal worker flag: engine to execute in child process")
 	internalWorkerFile := flag.String("internal-worker-file", "", "Internal worker flag: path of log file to parse")
@@ -28,6 +29,13 @@ func main() {
 	profileEngineFlag := flag.String("profile-engine", "", "Engine ID to collect CPU and heap profiles into /tmp (or 'all')")
 
 	flag.Parse()
+	if *browserAddress != "" {
+		if err := serveBrowserBenchmark(*browserAddress); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	// 内部测试辅助模式
 	if *internalTestMode != "" {

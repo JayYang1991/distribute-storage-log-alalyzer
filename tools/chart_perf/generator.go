@@ -111,6 +111,7 @@ func generateIostatFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMeta, 
 	baseTime := time.Date(2026, 9, 16, 0, 0, 0, 0, time.UTC)
 	var records int64
 	var samples int64
+	var physicalLine int64 = 2 // header has 2 newlines
 
 	buf := make([]byte, 0, 4096)
 	hasLate := false
@@ -139,20 +140,39 @@ func generateIostatFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMeta, 
 		buf = append(buf, "Time: "...)
 		buf = append(buf, timeStr...)
 		buf = append(buf, '\n')
+		physicalLine++
 		buf = append(buf, "Device            r/s     w/s     rkB/s     wkB/s   rrqm/s   wrqm/s  %rrqm  %wrqm r_await w_await aqu-sz rareq-sz wareq-sz  svctm  %util\n"...)
+		physicalLine++
 
 		disks := baseDisks
-		if samples > estSamples/2 {
-			disks = append(baseDisks, lateDisk)
-			hasLate = true
+		if targetBytes < 500000 {
+			if samples >= 2 {
+				disks = append(baseDisks, lateDisk)
+				hasLate = true
+			}
+		} else {
+			if samples > estSamples/2 {
+				disks = append(baseDisks, lateDisk)
+				hasLate = true
+			}
 		}
 
-		isStartSpike := (samples == 3)
-		isMidSpike := (samples == estSamples/2)
-		isEndSpike := ((targetBytes > 200000 && bytesWritten > targetBytes-100000) || (samples >= estSamples-1)) && !hasEndSpike
+		isStartSpike := false
+		isMidSpike := false
+		isEndSpike := false
+		if targetBytes < 500000 {
+			isStartSpike = (samples == 1)
+			isMidSpike = (samples == 2)
+			isEndSpike = (samples == 3 || bytesWritten+4000 >= targetBytes) && !hasEndSpike
+		} else {
+			isStartSpike = (samples == 3)
+			isMidSpike = (samples == estSamples/2)
+			isEndSpike = ((targetBytes > 200000 && bytesWritten > targetBytes-100000) || (samples >= estSamples-1)) && !hasEndSpike
+		}
 
 		for dIdx, d := range disks {
 			records++
+			physicalLine++
 			r_s := 120.0 + float64(dIdx*10) + float64(samples%50)
 			w_s := 350.0 + float64(dIdx*20) + float64(samples%100)
 			rkB := 1024.0 + float64(dIdx*128)
@@ -174,7 +194,7 @@ func generateIostatFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMeta, 
 					Metric:        "util",
 					ExpectedValue: 99.8,
 					Timestamp:     isoTimeStr,
-					LineNumber:    records,
+					LineNumber:    physicalLine,
 				})
 			} else if isMidSpike && d == "sda" {
 				utilVal = 99.8
@@ -188,7 +208,7 @@ func generateIostatFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMeta, 
 					Metric:        "util",
 					ExpectedValue: 99.8,
 					Timestamp:     isoTimeStr,
-					LineNumber:    records,
+					LineNumber:    physicalLine,
 				})
 			} else if isEndSpike && d == "nvme1n1" {
 				utilVal = 99.8
@@ -203,7 +223,7 @@ func generateIostatFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMeta, 
 					Metric:        "util",
 					ExpectedValue: 99.8,
 					Timestamp:     isoTimeStr,
-					LineNumber:    records,
+					LineNumber:    physicalLine,
 				})
 			}
 
@@ -212,6 +232,7 @@ func generateIostatFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMeta, 
 			buf = append(buf, line...)
 		}
 		buf = append(buf, '\n')
+		physicalLine++
 
 		n, err := w.Write(buf)
 		if err != nil {
@@ -255,6 +276,7 @@ func generateSarDevFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMeta, 
 	baseTime := time.Date(2026, 9, 16, 0, 0, 0, 0, time.UTC)
 	var records int64
 	var samples int64
+	var physicalLine int64 = 2 // header has 2 newlines
 
 	buf := make([]byte, 0, 4096)
 	hasLate := false
@@ -281,19 +303,37 @@ func generateSarDevFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMeta, 
 		buf = buf[:0]
 		buf = append(buf, timeStr...)
 		buf = append(buf, "     IFACE   rxpck/s   txpck/s    rxkB/s    txkB/s   rxcmp/s   txcmp/s  rxmcst/s   %ifutil\n"...)
+		physicalLine++
 
 		ifaces := baseIfaces
-		if samples > estSamples/2 {
-			ifaces = append(baseIfaces, lateIface)
-			hasLate = true
+		if targetBytes < 500000 {
+			if samples >= 2 {
+				ifaces = append(baseIfaces, lateIface)
+				hasLate = true
+			}
+		} else {
+			if samples > estSamples/2 {
+				ifaces = append(baseIfaces, lateIface)
+				hasLate = true
+			}
 		}
 
-		isStartSpike := (samples == 3)
-		isMidSpike := (samples == estSamples/2)
-		isEndSpike := ((targetBytes > 200000 && bytesWritten > targetBytes-100000) || (samples >= estSamples-1)) && !hasEndSpike
+		isStartSpike := false
+		isMidSpike := false
+		isEndSpike := false
+		if targetBytes < 500000 {
+			isStartSpike = (samples == 1)
+			isMidSpike = (samples == 2)
+			isEndSpike = (samples == 3 || bytesWritten+2500 >= targetBytes) && !hasEndSpike
+		} else {
+			isStartSpike = (samples == 3)
+			isMidSpike = (samples == estSamples/2)
+			isEndSpike = ((targetBytes > 200000 && bytesWritten > targetBytes-100000) || (samples >= estSamples-1)) && !hasEndSpike
+		}
 
 		for iIdx, iface := range ifaces {
 			records++
+			physicalLine++
 			rxpck := 100.0 + float64(iIdx*50) + float64(samples%40)
 			txpck := 200.0 + float64(iIdx*80) + float64(samples%60)
 			rxkB := 50.0 + float64(iIdx*120)
@@ -308,10 +348,10 @@ func generateSarDevFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMeta, 
 				manifest.Sentinels = append(manifest.Sentinels, Sentinel{
 					Position:      "first",
 					Target:        "eth0",
-					Metric:        "rx_kb",
+					Metric:        "rxkB/s",
 					ExpectedValue: 125000.0,
 					Timestamp:     isoTimeStr,
-					LineNumber:    records,
+					LineNumber:    physicalLine,
 				})
 			} else if isMidSpike && iface == "ib0" {
 				rxkB = 125000.0
@@ -321,10 +361,10 @@ func generateSarDevFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMeta, 
 				manifest.Sentinels = append(manifest.Sentinels, Sentinel{
 					Position:      "middle",
 					Target:        "ib0",
-					Metric:        "rx_kb",
+					Metric:        "rxkB/s",
 					ExpectedValue: 125000.0,
 					Timestamp:     isoTimeStr,
-					LineNumber:    records,
+					LineNumber:    physicalLine,
 				})
 			} else if isEndSpike && iface == "eth1" {
 				rxkB = 125000.0
@@ -335,10 +375,10 @@ func generateSarDevFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMeta, 
 				manifest.Sentinels = append(manifest.Sentinels, Sentinel{
 					Position:      "end",
 					Target:        "eth1",
-					Metric:        "rx_kb",
+					Metric:        "rxkB/s",
 					ExpectedValue: 125000.0,
 					Timestamp:     isoTimeStr,
-					LineNumber:    records,
+					LineNumber:    physicalLine,
 				})
 			}
 
@@ -347,6 +387,7 @@ func generateSarDevFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMeta, 
 			buf = append(buf, line...)
 		}
 		buf = append(buf, '\n')
+		physicalLine++
 
 		n, err := w.Write(buf)
 		if err != nil {
@@ -389,6 +430,7 @@ func generateVmstatFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMeta, 
 	baseTime := time.Date(2026, 9, 16, 10, 0, 0, 0, time.UTC)
 	var records int64
 	var samples int64
+	var physicalLine int64 = 3 // 3 header lines
 
 	buf := make([]byte, 0, 4096)
 	hasSpikes := false
@@ -410,6 +452,7 @@ func generateVmstatFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMeta, 
 		timeStr := curTime.Format("2006-01-02 15:04:05")
 		samples++
 		records++
+		physicalLine++
 
 		r := 1 + (samples % 4)
 		b := (samples % 2)
@@ -426,9 +469,18 @@ func generateVmstatFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMeta, 
 		id := 92 - us - sy
 		wa := 0
 
-		isStartSpike := (samples == 3)
-		isMidSpike := (samples == estSamples/2)
-		isEndSpike := ((targetBytes > 50000 && bytesWritten > targetBytes-10000) || (samples >= estSamples-1)) && !hasEndSpike
+		isStartSpike := false
+		isMidSpike := false
+		isEndSpike := false
+		if targetBytes < 500000 {
+			isStartSpike = (samples == 1)
+			isMidSpike = (samples == 2)
+			isEndSpike = (samples == 3 || bytesWritten+500 >= targetBytes) && !hasEndSpike
+		} else {
+			isStartSpike = (samples == 3)
+			isMidSpike = (samples == estSamples/2)
+			isEndSpike = ((targetBytes > 50000 && bytesWritten > targetBytes-10000) || (samples >= estSamples-1)) && !hasEndSpike
+		}
 
 		if isStartSpike {
 			us = 75
@@ -444,7 +496,7 @@ func generateVmstatFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMeta, 
 				Metric:        "us",
 				ExpectedValue: 75.0,
 				Timestamp:     timeStr,
-				LineNumber:    records,
+				LineNumber:    physicalLine,
 			})
 		} else if isMidSpike {
 			us = 75
@@ -460,7 +512,7 @@ func generateVmstatFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMeta, 
 				Metric:        "us",
 				ExpectedValue: 75.0,
 				Timestamp:     timeStr,
-				LineNumber:    records,
+				LineNumber:    physicalLine,
 			})
 		} else if isEndSpike {
 			us = 75
@@ -477,7 +529,7 @@ func generateVmstatFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMeta, 
 				Metric:        "us",
 				ExpectedValue: 75.0,
 				Timestamp:     timeStr,
-				LineNumber:    records,
+				LineNumber:    physicalLine,
 			})
 		}
 
@@ -519,6 +571,7 @@ func generateMpstatFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMeta, 
 	baseTime := time.Date(2026, 9, 17, 9, 0, 0, 0, time.UTC)
 	var records int64
 	var samples int64
+	var physicalLine int64 = 2 // 2 header lines
 
 	buf := make([]byte, 0, 4096)
 	hasLate := false
@@ -548,27 +601,46 @@ func generateMpstatFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMeta, 
 		buf = buf[:0]
 		buf = append(buf, timeStr...)
 		buf = append(buf, "  CPU    %usr   %nice    %sys %iowait    %irq   %soft  %steal  %guest  %gnice   %idle\n"...)
+		physicalLine++
 
 		cpus := make([]int, numCpus)
 		for i := 0; i < numCpus; i++ {
 			cpus[i] = i
 		}
-		if samples > estSamples/2 {
-			cpus = append(cpus, lateCpu)
-			hasLate = true
+		if targetBytes < 500000 {
+			if samples >= 2 {
+				cpus = append(cpus, lateCpu)
+				hasLate = true
+			}
+		} else {
+			if samples > estSamples/2 {
+				cpus = append(cpus, lateCpu)
+				hasLate = true
+			}
 		}
 
 		// all
 		records++
+		physicalLine++
 		buf = append(buf, fmt.Sprintf("%s  all   %5.2f    0.00   %5.2f   %5.2f    0.00    0.80    0.00    0.00    0.00   %5.2f\n",
 			timeStr, 15.0+float64(samples%10), 5.0+float64(samples%5), 2.0, 78.0-float64(samples%15))...)
 
-		isStartSpike := (samples == 3)
-		isMidSpike := (samples == estSamples/2)
-		isEndSpike := ((targetBytes > 200000 && bytesWritten > targetBytes-100000) || (samples >= estSamples-1)) && !hasEndSpike
+		isStartSpike := false
+		isMidSpike := false
+		isEndSpike := false
+		if targetBytes < 500000 {
+			isStartSpike = (samples == 1)
+			isMidSpike = (samples == 2)
+			isEndSpike = (samples == 3 || bytesWritten+4000 >= targetBytes) && !hasEndSpike
+		} else {
+			isStartSpike = (samples == 3)
+			isMidSpike = (samples == estSamples/2)
+			isEndSpike = ((targetBytes > 200000 && bytesWritten > targetBytes-100000) || (samples >= estSamples-1)) && !hasEndSpike
+		}
 
 		for _, cpu := range cpus {
 			records++
+			physicalLine++
 			usr := 10.0 + float64(cpu*2) + float64(samples%10)
 			sys := 4.0 + float64(cpu%3)
 			iowait := 1.0 + float64(cpu%2)
@@ -590,7 +662,7 @@ func generateMpstatFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMeta, 
 					Metric:        "cpu_user",
 					ExpectedValue: 85.0,
 					Timestamp:     isoTimeStr,
-					LineNumber:    records,
+					LineNumber:    physicalLine,
 				})
 			} else if isMidSpike && cpu == 7 {
 				usr = 85.0
@@ -604,7 +676,7 @@ func generateMpstatFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMeta, 
 					Metric:        "cpu_user",
 					ExpectedValue: 85.0,
 					Timestamp:     isoTimeStr,
-					LineNumber:    records,
+					LineNumber:    physicalLine,
 				})
 			} else if isEndSpike && cpu == 1 {
 				usr = 85.0
@@ -619,7 +691,7 @@ func generateMpstatFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMeta, 
 					Metric:        "cpu_user",
 					ExpectedValue: 85.0,
 					Timestamp:     isoTimeStr,
-					LineNumber:    records,
+					LineNumber:    physicalLine,
 				})
 			}
 
@@ -628,6 +700,7 @@ func generateMpstatFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMeta, 
 			buf = append(buf, line...)
 		}
 		buf = append(buf, '\n')
+		physicalLine++
 
 		n, err := w.Write(buf)
 		if err != nil {
@@ -668,6 +741,7 @@ func generateMeminfoFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMeta,
 	baseTime := time.Date(2026, 9, 16, 10, 0, 0, 0, time.UTC)
 	var records int64
 	var samples int64
+	var physicalLine int64 = 1 // 1 header line
 
 	buf := make([]byte, 0, 4096)
 	hasSpikes := false
@@ -689,6 +763,7 @@ func generateMeminfoFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMeta,
 		timeStr := curTime.Format("2006-01-02 15:04:05")
 		samples++
 		records++
+		physicalLine++
 
 		memTotal := 32768000
 		memFree := 16384000 - (samples%500)*1024
@@ -706,9 +781,18 @@ func generateMeminfoFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMeta,
 		sunrec := 1024000
 		pt := 163840
 
-		isStartSpike := (samples == 3)
-		isMidSpike := (samples == estSamples/2)
-		isEndSpike := ((targetBytes > 50000 && bytesWritten > targetBytes-10000) || (samples >= estSamples-1)) && !hasEndSpike
+		isStartSpike := false
+		isMidSpike := false
+		isEndSpike := false
+		if targetBytes < 500000 {
+			isStartSpike = (samples == 1)
+			isMidSpike = (samples == 2)
+			isEndSpike = (samples == 3 || bytesWritten+500 >= targetBytes) && !hasEndSpike
+		} else {
+			isStartSpike = (samples == 3)
+			isMidSpike = (samples == estSamples/2)
+			isEndSpike = ((targetBytes > 50000 && bytesWritten > targetBytes-10000) || (samples >= estSamples-1)) && !hasEndSpike
+		}
 
 		if isStartSpike {
 			dirty = 5120000 // 5000 MB
@@ -722,7 +806,7 @@ func generateMeminfoFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMeta,
 				Metric:        "dirty_mb",
 				ExpectedValue: 5000.0,
 				Timestamp:     timeStr,
-				LineNumber:    records,
+				LineNumber:    physicalLine,
 			})
 		} else if isMidSpike {
 			dirty = 5120000
@@ -736,7 +820,7 @@ func generateMeminfoFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMeta,
 				Metric:        "dirty_mb",
 				ExpectedValue: 5000.0,
 				Timestamp:     timeStr,
-				LineNumber:    records,
+				LineNumber:    physicalLine,
 			})
 		} else if isEndSpike {
 			dirty = 5120000
@@ -751,7 +835,7 @@ func generateMeminfoFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMeta,
 				Metric:        "dirty_mb",
 				ExpectedValue: 5000.0,
 				Timestamp:     timeStr,
-				LineNumber:    records,
+				LineNumber:    physicalLine,
 			})
 		}
 
@@ -787,6 +871,7 @@ func generateBuddyinfoFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMet
 	baseTime := time.Date(2026, 9, 16, 10, 0, 0, 0, time.UTC)
 	var records int64
 	var samples int64
+	var physicalLine int64 = 0
 	var bytesWritten int64
 
 	buf := make([]byte, 0, 4096)
@@ -812,6 +897,7 @@ func generateBuddyinfoFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMet
 
 		buf = buf[:0]
 		buf = append(buf, fmt.Sprintf("[ date: %s ]\n", timeStr)...)
+		physicalLine++
 
 		zones := []string{
 			"Node 0, zone      DMA",
@@ -819,17 +905,34 @@ func generateBuddyinfoFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMet
 			"Node 0, zone   Normal",
 			"Node 1, zone   Normal",
 		}
-		if samples > estSamples/2 {
-			zones = append(zones, "Node 2, zone   Normal")
-			hasLate = true
+		if targetBytes < 500000 {
+			if samples >= 2 {
+				zones = append(zones, "Node 2, zone   Normal")
+				hasLate = true
+			}
+		} else {
+			if samples > estSamples/2 {
+				zones = append(zones, "Node 2, zone   Normal")
+				hasLate = true
+			}
 		}
 
-		isStartSpike := (samples == 3)
-		isMidSpike := (samples == estSamples/2)
-		isEndSpike := ((targetBytes > 200000 && bytesWritten > targetBytes-100000) || (samples >= estSamples-1)) && !hasEndSpike
+		isStartSpike := false
+		isMidSpike := false
+		isEndSpike := false
+		if targetBytes < 500000 {
+			isStartSpike = (samples == 1)
+			isMidSpike = (samples == 2)
+			isEndSpike = (samples == 3 || bytesWritten+2000 >= targetBytes) && !hasEndSpike
+		} else {
+			isStartSpike = (samples == 3)
+			isMidSpike = (samples == estSamples/2)
+			isEndSpike = ((targetBytes > 200000 && bytesWritten > targetBytes-100000) || (samples >= estSamples-1)) && !hasEndSpike
+		}
 
 		for zIdx, z := range zones {
 			records++
+			physicalLine++
 			o0 := 1000 + (samples+int64(zIdx*50))%500
 			o1 := 500 + (samples+int64(zIdx*20))%300
 			o2 := 200 + (samples+int64(zIdx*10))%100
@@ -854,7 +957,7 @@ func generateBuddyinfoFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMet
 					Metric:        "order_0",
 					ExpectedValue: 45000.0,
 					Timestamp:     timeStr,
-					LineNumber:    records,
+					LineNumber:    physicalLine,
 				})
 			} else if isMidSpike && zIdx == 3 {
 				o10 = 0
@@ -868,7 +971,7 @@ func generateBuddyinfoFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMet
 					Metric:        "order_0",
 					ExpectedValue: 45000.0,
 					Timestamp:     timeStr,
-					LineNumber:    records,
+					LineNumber:    physicalLine,
 				})
 			} else if isEndSpike && zIdx == 1 {
 				o10 = 0
@@ -883,7 +986,7 @@ func generateBuddyinfoFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMet
 					Metric:        "order_0",
 					ExpectedValue: 45000.0,
 					Timestamp:     timeStr,
-					LineNumber:    records,
+					LineNumber:    physicalLine,
 				})
 			}
 
@@ -892,6 +995,7 @@ func generateBuddyinfoFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMet
 			buf = append(buf, line...)
 		}
 		buf = append(buf, '\n')
+		physicalLine++
 
 		n, err := w.Write(buf)
 		if err != nil {
@@ -926,6 +1030,7 @@ func generateIpcsFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMeta, er
 	baseTime := time.Date(2026, 9, 16, 17, 0, 0, 0, time.UTC)
 	var records int64
 	var samples int64
+	var physicalLine int64 = 0
 	var bytesWritten int64
 
 	buf := make([]byte, 0, 4096)
@@ -949,16 +1054,28 @@ func generateIpcsFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMeta, er
 		timeStr := curTime.Format("2006-01-02 15:04:05")
 		samples++
 
+		sampleStartLine := physicalLine + 1
 		buf = buf[:0]
 		buf = append(buf, fmt.Sprintf("[ date: %s ]\n\n", timeStr)...)
+		physicalLine += 2
 		buf = append(buf, "------ Message Queues --------\nkey        msqid      owner      perms      used-bytes   messages    \n"...)
+		physicalLine += 2
 		records += 2
 		q1Bytes := 2048 + (samples%50)*128
 		q1Msgs := 12 + (samples % 20)
 
-		isStartSpike := (samples == 3)
-		isMidSpike := (samples == estSamples/2)
-		isEndSpike := ((targetBytes > 50000 && bytesWritten > targetBytes-10000) || (samples >= estSamples-1)) && !hasEndSpike
+		isStartSpike := false
+		isMidSpike := false
+		isEndSpike := false
+		if targetBytes < 500000 {
+			isStartSpike = (samples == 1)
+			isMidSpike = (samples == 2)
+			isEndSpike = (samples == 3 || bytesWritten+2000 >= targetBytes) && !hasEndSpike
+		} else {
+			isStartSpike = (samples == 3)
+			isMidSpike = (samples == estSamples/2)
+			isEndSpike = ((targetBytes > 50000 && bytesWritten > targetBytes-10000) || (samples >= estSamples-1)) && !hasEndSpike
+		}
 
 		if isStartSpike {
 			q1Bytes = 524288
@@ -968,9 +1085,9 @@ func generateIpcsFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMeta, er
 				Position:      "first",
 				Target:        "total",
 				Metric:        "used_kb",
-				ExpectedValue: 512.0,
+				ExpectedValue: 513.0,
 				Timestamp:     timeStr,
-				LineNumber:    records,
+				LineNumber:    sampleStartLine,
 			})
 		} else if isMidSpike {
 			q1Bytes = 524288
@@ -980,9 +1097,9 @@ func generateIpcsFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMeta, er
 				Position:      "middle",
 				Target:        "total",
 				Metric:        "used_kb",
-				ExpectedValue: 512.0,
+				ExpectedValue: 513.0,
 				Timestamp:     timeStr,
-				LineNumber:    records,
+				LineNumber:    sampleStartLine,
 			})
 		} else if isEndSpike {
 			q1Bytes = 524288
@@ -993,31 +1110,51 @@ func generateIpcsFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMeta, er
 				Position:      "end",
 				Target:        "total",
 				Metric:        "used_kb",
-				ExpectedValue: 512.0,
+				ExpectedValue: 513.0,
 				Timestamp:     timeStr,
-				LineNumber:    records,
+				LineNumber:    sampleStartLine,
 			})
 		}
 
 		buf = append(buf, fmt.Sprintf("0x00000000 0          root       660        %-12d %-12d\n", q1Bytes, q1Msgs)...)
+		physicalLine++
 		buf = append(buf, "0x00000000 1          appuser    660        1024         5           \n\n"...)
+		physicalLine += 2
 
 		buf = append(buf, "------ Shared Memory Segments --------\nkey        shmid      owner      perms      bytes      nattch     status      \n"...)
+		physicalLine += 2
 		records += 3
 		buf = append(buf, "0x00000000 1001       postgres   600        104857600  12         \n"...)
+		physicalLine++
 		buf = append(buf, "0x00000000 1002       root       644        5242880    1          dest\n"...)
+		physicalLine++
 		buf = append(buf, "0x00000000 1003       appuser    600        20971520   4          \n"...)
-		if samples > estSamples/2 {
-			records++
-			buf = append(buf, "0x00000000 1004       backup     600        52428800   2          \n"...)
-			hasLate = true
+		physicalLine++
+		if targetBytes < 500000 {
+			if samples >= 2 {
+				records++
+				buf = append(buf, "0x00000000 1004       backup     600        52428800   2          \n"...)
+				physicalLine++
+				hasLate = true
+			}
+		} else {
+			if samples > estSamples/2 {
+				records++
+				buf = append(buf, "0x00000000 1004       backup     600        52428800   2          \n"...)
+				physicalLine++
+				hasLate = true
+			}
 		}
 		buf = append(buf, '\n')
+		physicalLine++
 
 		buf = append(buf, "------ Semaphore Arrays --------\nkey        semid      owner      perms      nsems     \n"...)
+		physicalLine += 2
 		records += 2
 		buf = append(buf, "0x00000000 2001       postgres   600        250       \n"...)
+		physicalLine++
 		buf = append(buf, "0x00000000 2002       root       666        1         \n\n"...)
+		physicalLine += 2
 
 		n, err := w.Write(buf)
 		if err != nil {
@@ -1052,6 +1189,7 @@ func generateInterruptsFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMe
 	baseTime := time.Date(2026, 9, 17, 10, 0, 0, 0, time.UTC)
 	var records int64
 	var samples int64
+	var physicalLine int64 = 0
 	var bytesWritten int64
 
 	buf := make([]byte, 0, 4096)
@@ -1083,49 +1221,60 @@ func generateInterruptsFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMe
 
 		buf = buf[:0]
 		buf = append(buf, fmt.Sprintf("[ date: %s ]\n", timeStr)...)
+		physicalLine++
 		buf = append(buf, "            CPU0       CPU1\n"...)
+		physicalLine++
 
 		records += 4
 		inc158 := int64(200 + (samples % 50))
 		inc159 := int64(100 + (samples % 30))
 
-		isStartSpike := (samples == 3)
-		isMidSpike := (samples == estSamples/2)
-		isEndSpike := ((targetBytes > 50000 && bytesWritten > targetBytes-10000) || (samples >= estSamples-1)) && !hasEndSpike
+		isStartSpike := false
+		isMidSpike := false
+		isEndSpike := false
+		if targetBytes < 500000 {
+			isStartSpike = (samples == 2)
+			isMidSpike = (samples == 3)
+			isEndSpike = (samples == 4 || bytesWritten+2000 >= targetBytes) && !hasEndSpike
+		} else {
+			isStartSpike = (samples == 3)
+			isMidSpike = (samples == estSamples/2)
+			isEndSpike = ((targetBytes > 50000 && bytesWritten > targetBytes-10000) || (samples >= estSamples-1)) && !hasEndSpike
+		}
 
 		if isStartSpike {
-			inc158 = 50000
+			inc158 = 5000 // 5000 on CPU0 + 2500 on CPU1 = 7500 / 5s = 1500 IRQs/s
 			hasSpikes = true
 			manifest.Sentinels = append(manifest.Sentinels, Sentinel{
 				Position:      "first",
 				Target:        "nvme0q1",
 				Metric:        "irq",
-				ExpectedValue: 1000.0,
+				ExpectedValue: 1500.0,
 				Timestamp:     timeStr,
-				LineNumber:    records,
+				LineNumber:    physicalLine + 2, // line for IRQ 158
 			})
 		} else if isMidSpike {
-			inc158 = 50000
+			inc158 = 5000
 			hasSpikes = true
 			manifest.Sentinels = append(manifest.Sentinels, Sentinel{
 				Position:      "middle",
 				Target:        "nvme0q1",
 				Metric:        "irq",
-				ExpectedValue: 1000.0,
+				ExpectedValue: 1500.0,
 				Timestamp:     timeStr,
-				LineNumber:    records,
+				LineNumber:    physicalLine + 2,
 			})
 		} else if isEndSpike {
-			inc158 = 50000
+			inc158 = 5000
 			hasSpikes = true
 			hasEndSpike = true
 			manifest.Sentinels = append(manifest.Sentinels, Sentinel{
 				Position:      "end",
 				Target:        "nvme0q1",
 				Metric:        "irq",
-				ExpectedValue: 1000.0,
+				ExpectedValue: 1500.0,
 				Timestamp:     timeStr,
-				LineNumber:    records,
+				LineNumber:    physicalLine + 2,
 			})
 		}
 
@@ -1135,17 +1284,33 @@ func generateInterruptsFixture(w *bufio.Writer, targetBytes int64) (*GeneratorMe
 		irq159_cpu1 += inc159
 
 		buf = append(buf, fmt.Sprintf("   1:          0          0   IR-IO-APIC    1-edge      i8042\n")...)
+		physicalLine++
 		buf = append(buf, fmt.Sprintf(" 158: %10d %10d   IR-PCI-MSIX-0000:01:00.0    1-edge      nvme0q1\n", irq158_cpu0, irq158_cpu1)...)
+		physicalLine++
 		buf = append(buf, fmt.Sprintf(" 159: %10d %10d   IR-PCI-MSIX-0000:01:00.0    1-edge      nvme0q2\n", irq159_cpu0, irq159_cpu1)...)
+		physicalLine++
 		buf = append(buf, fmt.Sprintf(" LOC: %10d %10d   Local timer interrupts\n", samples*5000, samples*5000)...)
+		physicalLine++
 
-		if samples > estSamples/2 {
-			records++
-			late_irq160 += 300
-			buf = append(buf, fmt.Sprintf(" 160: %10d %10d   IR-PCI-MSIX-0000:02:00.0    1-edge      nvme1q1\n", late_irq160, late_irq160)...)
-			hasLate = true
+		if targetBytes < 500000 {
+			if samples >= 2 {
+				records++
+				late_irq160 += 300
+				buf = append(buf, fmt.Sprintf(" 160: %10d %10d   IR-PCI-MSIX-0000:02:00.0    1-edge      nvme1q1\n", late_irq160, late_irq160)...)
+				physicalLine++
+				hasLate = true
+			}
+		} else {
+			if samples > estSamples/2 {
+				records++
+				late_irq160 += 300
+				buf = append(buf, fmt.Sprintf(" 160: %10d %10d   IR-PCI-MSIX-0000:02:00.0    1-edge      nvme1q1\n", late_irq160, late_irq160)...)
+				physicalLine++
+				hasLate = true
+			}
 		}
 		buf = append(buf, '\n')
+		physicalLine++
 
 		n, err := w.Write(buf)
 		if err != nil {

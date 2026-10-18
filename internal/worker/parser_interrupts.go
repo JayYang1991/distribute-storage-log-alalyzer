@@ -2,6 +2,7 @@ package worker
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -614,7 +615,641 @@ func parseInterruptsChunkRange(
 	return res, nil
 }
 
+type irqMetaInfo struct {
+	irqID     string
+	devName   string
+	group     string
+	targetIdx int
+}
+
+type irqFastSnapItem struct {
+	irqID      string
+	devName    string
+	group      string
+	targetIdx  int
+	lineNumber int
+	totalCount float64
+	cpuCountN  int
+	cpuCounts  [16]float64
+	extraCPUs  []float64
+}
+
+func (item *irqFastSnapItem) getCPUCount(cIdx int) float64 {
+	if cIdx < 16 {
+		return item.cpuCounts[cIdx]
+	}
+	eIdx := cIdx - 16
+	if eIdx < len(item.extraCPUs) {
+		return item.extraCPUs[eIdx]
+	}
+	return 0
+}
+
+func (item *irqFastSnapItem) setCPUs(counts []float64) {
+	item.cpuCountN = len(counts)
+	n := copy(item.cpuCounts[:], counts)
+	if len(counts) > n {
+		item.extraCPUs = append(item.extraCPUs[:0], counts[n:]...)
+	} else {
+		item.extraCPUs = item.extraCPUs[:0]
+	}
+}
+
+func parseInterruptsHeaderLineBytes(fields [][]byte) (bool, []int) {
+	if len(fields) < 1 {
+		return false, nil
+	}
+	var cpuIDs []int
+	for _, f := range fields {
+		if len(f) >= 4 && (f[0] == 'C' || f[0] == 'c') && (f[1] == 'P' || f[1] == 'p') && (f[2] == 'U' || f[2] == 'u') {
+			id, ok := ParseIntBytes(f[3:])
+			if ok && id >= 0 {
+				cpuIDs = append(cpuIDs, int(id))
+			} else {
+				return false, nil
+			}
+		} else {
+			return false, nil
+		}
+	}
+	return len(cpuIDs) >= 1, cpuIDs
+}
+
+func parseInterruptsDataLineFast(
+	trimmed []byte,
+	colonIdx int,
+	expectedCPUs int,
+	fieldsBuf [][]byte,
+	cpuCountsBuf []float64,
+	cache map[string]irqMetaInfo,
+	cReducer *BoundedTimeSeriesReducer,
+) (irqID, devName, group string, targetIdx int, cpuCounts []float64, totalCount float64, ok bool) {
+	if colonIdx <= 0 {
+		return "", "", "", 0, nil, 0, false
+	}
+	endID := colonIdx
+	for endID > 0 && (trimmed[endID-1] == ' ' || trimmed[endID-1] == '\t') {
+		endID--
+	}
+	startID := 0
+	for startID < endID && (trimmed[startID] == ' ' || trimmed[startID] == '\t') {
+		startID++
+	}
+	if startID >= endID {
+		return "", "", "", 0, nil, 0, false
+	}
+	irqIDBytes := trimmed[startID:endID]
+	if len(irqIDBytes) == 3 && (irqIDBytes[0] == 'E' || irqIDBytes[0] == 'e' || irqIDBytes[0] == 'M' || irqIDBytes[0] == 'm') {
+		if bytes.EqualFold(irqIDBytes, []byte("ERR")) || bytes.EqualFold(irqIDBytes, []byte("MIS")) {
+			return "", "", "", 0, nil, 0, false
+		}
+	}
+
+	totalCount = 0
+
+	if expectedCPUs > 0 {
+		pos := colonIdx + 1
+		nTrimmed := len(trimmed)
+		if cap(cpuCountsBuf) < expectedCPUs {
+			cpuCountsBuf = make([]float64, expectedCPUs)
+		}
+		cpuCounts = cpuCountsBuf[:expectedCPUs]
+		for cIdx := 0; cIdx < expectedCPUs; cIdx++ {
+			for pos < nTrimmed && (trimmed[pos] == ' ' || trimmed[pos] == '\t') {
+				pos++
+			}
+			if pos >= nTrimmed || trimmed[pos] < '0' || trimmed[pos] > '9' {
+				return "", "", "", 0, nil, 0, false
+			}
+			var valInt int64
+			for pos < nTrimmed && trimmed[pos] >= '0' && trimmed[pos] <= '9' {
+				digit := int64(trimmed[pos] - '0')
+				if valInt > math.MaxInt64/10 || (valInt == math.MaxInt64/10 && digit > math.MaxInt64%10) {
+					return "", "", "", 0, nil, 0, false
+				}
+				valInt = valInt*10 + digit
+				pos++
+			}
+			fVal := float64(valInt)
+			cpuCounts[cIdx] = fVal
+			totalCount += fVal
+		}
+
+		if cache != nil {
+			if meta, hit := cache[string(irqIDBytes)]; hit {
+				return meta.irqID, meta.devName, meta.group, meta.targetIdx, cpuCounts, totalCount, true
+			}
+		}
+
+		irqID = string(irqIDBytes)
+
+		// Cache miss: parse rest of line for device name
+		restFields := FastSplitFields(trimmed[pos:], fieldsBuf[:0])
+		rest := ""
+		if len(restFields) > 0 {
+			rest = string(bytes.Join(restFields, []byte(" ")))
+		}
+		devName, group = categorizeInterrupt(irqID, rest)
+		targetIdx = 0
+		if cReducer != nil {
+			targetIdx = cReducer.GetOrCreateTarget("irq_" + irqID)
+		}
+		if cache != nil {
+			cache[irqID] = irqMetaInfo{irqID: irqID, devName: devName, group: group, targetIdx: targetIdx}
+		}
+		return irqID, devName, group, targetIdx, cpuCounts, totalCount, true
+	}
+
+	if cache != nil {
+		if meta, hit := cache[string(irqIDBytes)]; hit {
+			irqID = meta.irqID
+			devName = meta.devName
+			group = meta.group
+			targetIdx = meta.targetIdx
+		}
+	}
+	if irqID == "" {
+		irqID = string(irqIDBytes)
+	}
+
+	fields := FastSplitFields(trimmed[colonIdx+1:], fieldsBuf)
+	if len(fields) == 0 {
+		return "", "", "", 0, nil, 0, false
+	}
+
+	tokenIdx := 0
+	for tokenIdx < len(fields) {
+		valInt, okV := ParseIntBytes(fields[tokenIdx])
+		if !okV || valInt < 0 {
+			break
+		}
+		cpuCounts = append(cpuCounts, float64(valInt))
+		tokenIdx++
+	}
+
+	if len(cpuCounts) == 0 {
+		return "", "", "", 0, nil, 0, false
+	}
+
+	for _, c := range cpuCounts {
+		totalCount += c
+	}
+
+	if devName != "" {
+		return irqID, devName, group, targetIdx, cpuCounts, totalCount, true
+	}
+
+	rest := ""
+	if tokenIdx < len(fields) {
+		rest = string(bytes.Join(fields[tokenIdx:], []byte(" ")))
+	}
+	devName, group = categorizeInterrupt(irqID, rest)
+	if cReducer != nil {
+		targetIdx = cReducer.GetOrCreateTarget("irq_" + irqID)
+	}
+	if cache != nil {
+		cache[irqID] = irqMetaInfo{irqID: irqID, devName: devName, group: group, targetIdx: targetIdx}
+	}
+	return irqID, devName, group, targetIdx, cpuCounts, totalCount, true
+}
+
+func probePrecedingSnapshot(ctx context.Context, filePath string, startOffset int64, baseDate string, initialCPUIDs []int) ([]irqFastSnapItem, int64, string, []int, error) {
+	if startOffset <= 0 {
+		return nil, 0, "", nil, nil
+	}
+	for window := int64(1024 * 1024); ; window *= 2 {
+		start := startOffset - window
+		if start < 0 {
+			start = 0
+		}
+		file, err := os.Open(filePath)
+		if err != nil {
+			return nil, 0, "", nil, err
+		}
+		reader := bufio.NewReaderSize(io.NewSectionReader(file, start, startOffset-start), 256*1024)
+		if start > 0 {
+			_, _, err = ReadPhysicalLine(reader, nil)
+			if err != nil && err != io.EOF {
+				file.Close()
+				return nil, 0, "", nil, err
+			}
+		}
+		currDate := baseDate
+		hour := -1
+		cpuIDs := append([]int(nil), initialCPUIDs...)
+		var current, last []irqFastSnapItem
+		var ts, lastTS string
+		var unix, lastUnix int64
+		var lastCPUs []int
+		flush := func() {
+			if len(current) > 0 && unix > lastUnix {
+				last, current = current, last
+				lastUnix = unix
+				lastTS = ts
+				lastCPUs = append(lastCPUs[:0], cpuIDs...)
+			}
+			current = current[:0]
+		}
+		var fields [][]byte
+		countsBuffer := make([]float64, len(initialCPUIDs))
+		for n := 0; ; n++ {
+			if n&2047 == 0 && ctx != nil && ctx.Err() != nil {
+				file.Close()
+				return nil, 0, "", nil, ctx.Err()
+			}
+			line, _, err := ReadPhysicalLine(reader, nil)
+			if err != nil && err != io.EOF {
+				file.Close()
+				return nil, 0, "", nil, err
+			}
+			line = bytes.TrimSpace(line)
+			if len(line) > 0 {
+				if line[0] == '[' || (len(line) >= 19 && line[4] == '-' && line[7] == '-') {
+					if next, ok := FastExtractTimestampBytes(line, &currDate, &hour, nil); ok {
+						flush()
+						ts = next
+						unix = fastParseTSUnix(next, 0)
+						if err == io.EOF {
+							break
+						}
+						continue
+					}
+				}
+				fields = FastSplitFields(line, fields[:0])
+				if ok, ids := parseInterruptsHeaderLineBytes(fields); ok {
+					cpuIDs = ids
+				} else if ts != "" {
+					id, device, group, _, counts, total, ok := parseInterruptsDataLineFast(line, bytes.IndexByte(line, ':'), len(cpuIDs), fields, countsBuffer, nil, nil)
+					if ok {
+						countsBuffer = counts[:0]
+						item := irqFastSnapItem{irqID: id, devName: device, group: group, totalCount: total}
+						item.setCPUs(counts)
+						current = append(current, item)
+					}
+				}
+			}
+			if err == io.EOF {
+				break
+			}
+		}
+		flush()
+		file.Close()
+		if len(last) > 0 || start == 0 {
+			return last, lastUnix, lastTS, lastCPUs, nil
+		}
+	}
+}
+
+func parseInterruptsChunkFast(
+	ctx context.Context,
+	filePath string,
+	chunk FileChunkRange,
+	startUnix, endUnix int64,
+	numBuckets int,
+	baseDate string,
+	initialCPUIDs []int,
+	startTimeWindow, endTimeWindow string,
+	maxTargets int,
+	maxMemoryBudget int64,
+) (*BoundedTimeSeriesReducer, map[string]irqMetaInfo, []int, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, nil, nil, ctx.Err()
+	}
+	file, err := os.Open(filePath)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	defer file.Close()
+
+	if _, err := file.Seek(chunk.StartOffset, io.SeekStart); err != nil {
+		return nil, nil, nil, err
+	}
+
+	adviseSequential(file)
+	reader := bufio.NewReaderSize(file, 512*1024)
+	lineBuf := make([]byte, 0, 4096)
+	fieldsBuf := make([][]byte, 0, 64)
+	cpuCountsBuf := make([]float64, 0, 32)
+	valBuf := make([]float64, 1)
+
+	cReducer := newReducerForContext(ctx, startUnix, endUnix, numBuckets, 1)
+	if maxTargets > 0 {
+		cReducer.SetMaxTargets(maxTargets)
+	}
+	if maxMemoryBudget > 0 {
+		cReducer.SetMaxMemoryBudget(maxMemoryBudget)
+	}
+	allIrqMeta := make(map[string]irqMetaInfo)
+	totalTargetIdx := cReducer.GetOrCreateTarget("total")
+	if totalTargetIdx < 0 {
+		return nil, nil, nil, ErrResourceBudgetExceeded
+	}
+
+	currDate := baseDate
+	lastHour := -1
+	currentCPUIDs := append([]int(nil), initialCPUIDs...)
+	var prevCPUIDs []int
+	seenCPUIDMap := make(map[int]bool)
+	for _, id := range currentCPUIDs {
+		seenCPUIDMap[id] = true
+	}
+
+	currItems := make([]irqFastSnapItem, 0, 128)
+	var prevItems []irqFastSnapItem
+	var prevUnix int64
+	var currTS string
+	var currUnix int64
+	var hasCurrTS bool
+	var currSnapLine int
+	var snapHasSamples bool
+	var itemIndexInSnapshot int
+
+	if chunk.StartOffset > 0 {
+		var preTS string
+		var probeErr error
+		prevItems, prevUnix, preTS, prevCPUIDs, probeErr = probePrecedingSnapshot(ctx, filePath, chunk.StartOffset, baseDate, initialCPUIDs)
+		if probeErr != nil {
+			return nil, nil, nil, probeErr
+		}
+		_ = preTS
+		if len(prevCPUIDs) > 0 {
+			currentCPUIDs = append([]int(nil), prevCPUIDs...)
+			for _, id := range currentCPUIDs {
+				seenCPUIDMap[id] = true
+			}
+		}
+		for i := range prevItems {
+			prevItems[i].targetIdx = cReducer.GetOrCreateTarget("irq_" + prevItems[i].irqID)
+		}
+	} else {
+		prevItems = make([]irqFastSnapItem, 0, 128)
+	}
+
+	cpuDeltasMap := make(map[int]float64)
+	var grandDelta float64
+
+	flushAggregateTargets := func() error {
+		if hasCurrTS && snapHasSamples && prevUnix > 0 && currUnix > prevUnix {
+			inWindow := true
+			if startTimeWindow != "" && currTS < startTimeWindow {
+				inWindow = false
+			}
+			if endTimeWindow != "" && currTS > endTimeWindow {
+				inWindow = false
+			}
+
+			interval := float64(currUnix - prevUnix)
+			if interval > 0 && inWindow {
+				cReducer.totalPoints++
+				for cID, dCPU := range cpuDeltasMap {
+					cTargetIdx := cReducer.GetOrCreateTarget(fmt.Sprintf("cpu%d", cID))
+					if cTargetIdx < 0 {
+						return ErrResourceBudgetExceeded
+					}
+					var cRate float64
+					if interval == 1.0 {
+						cRate = dCPU
+					} else {
+						cRate = math.Round((dCPU/interval)*100) / 100
+					}
+					valBuf[0] = cRate
+					if err := cReducer.AddSample(cTargetIdx, currTS, currUnix, currSnapLine, valBuf); err != nil {
+						return err
+					}
+				}
+				var grandRate float64
+				if interval == 1.0 {
+					grandRate = grandDelta
+				} else {
+					grandRate = math.Round((grandDelta/interval)*100) / 100
+				}
+				valBuf[0] = grandRate
+				if err := cReducer.AddSample(totalTargetIdx, currTS, currUnix, currSnapLine, valBuf); err != nil {
+					return err
+				}
+			}
+		}
+		if hasCurrTS && len(currItems) > 0 {
+			if prevUnix == 0 || currUnix > prevUnix {
+				prevItems, currItems = currItems, prevItems
+				prevUnix = currUnix
+				prevCPUIDs = append(prevCPUIDs[:0], currentCPUIDs...)
+			}
+			currItems = currItems[:0]
+		}
+		return nil
+	}
+
+	var bytesConsumed int64
+	linesRead := 0
+
+	for {
+		linesRead++
+		if linesRead&0x7FF == 0 && ctx != nil && ctx.Err() != nil {
+			return nil, nil, nil, ctx.Err()
+		}
+		if chunk.EndOffset > 0 && chunk.StartOffset+bytesConsumed >= chunk.EndOffset {
+			break
+		}
+
+		lineBytes, nConsumed, rErr := ReadPhysicalLine(reader, lineBuf)
+		if rErr != nil && rErr != io.EOF {
+			return nil, nil, nil, rErr
+		}
+		bytesConsumed += nConsumed
+		if len(lineBytes) == 0 && rErr == io.EOF {
+			break
+		}
+
+		trimmed := BytesTrim(lineBytes)
+		if len(trimmed) == 0 {
+			if rErr == io.EOF {
+				break
+			}
+			continue
+		}
+
+		currentPhysicalLine := chunk.StartLine + linesRead - 1
+
+		// 1. 时间戳优先判定：快速字节判断 '[' 或 ISO 日期
+		if trimmed[0] == '[' || (len(trimmed) >= 10 && trimmed[4] == '-' && trimmed[7] == '-') {
+			if ts, ok := FastExtractTimestampBytes(trimmed, &currDate, &lastHour, nil); ok {
+				if err := flushAggregateTargets(); err != nil {
+					return nil, nil, nil, err
+				}
+				hasCurrTS = true
+				currTS = ts
+				currUnix = fastParseTSUnix(ts, 0)
+				currSnapLine = currentPhysicalLine
+				snapHasSamples = false
+				itemIndexInSnapshot = 0
+				grandDelta = 0
+				clear(cpuDeltasMap)
+				if rErr == io.EOF {
+					break
+				}
+				continue
+			}
+		}
+
+		// 2. 数据行极速直通：数据行必定含有 ':'
+		colonIdx := bytes.IndexByte(trimmed, ':')
+		if colonIdx > 0 {
+			if !hasCurrTS {
+				if rErr == io.EOF {
+					break
+				}
+				continue
+			}
+			irqID, devName, group, tIdx, counts, tot, okD := parseInterruptsDataLineFast(trimmed, colonIdx, len(currentCPUIDs), fieldsBuf, cpuCountsBuf, allIrqMeta, cReducer)
+			if okD {
+				if tIdx < 0 {
+					return nil, nil, nil, ErrResourceBudgetExceeded
+				}
+				cpuCountsBuf = counts[:0]
+				snapHasSamples = true
+				var pItem *irqFastSnapItem
+				if itemIndexInSnapshot < len(prevItems) && prevItems[itemIndexInSnapshot].irqID == irqID {
+					pItem = &prevItems[itemIndexInSnapshot]
+				} else {
+					for j := range prevItems {
+						if prevItems[j].irqID == irqID {
+							pItem = &prevItems[j]
+							break
+						}
+					}
+				}
+				itemIndexInSnapshot++
+
+				if pItem != nil && prevUnix > 0 && currUnix > prevUnix {
+					interval := float64(currUnix - prevUnix)
+					if interval > 0 {
+						var sumDeltaThisIRQ float64
+						for cIdx, cID := range currentCPUIDs {
+							cVal := counts[cIdx]
+							var pVal float64
+							var pHas bool
+							if cIdx < len(prevCPUIDs) && prevCPUIDs[cIdx] == cID {
+								if cIdx < 16 {
+									pVal = pItem.cpuCounts[cIdx]
+								} else {
+									pVal = pItem.getCPUCount(cIdx)
+								}
+								pHas = true
+							} else {
+								for pIdx, pCID := range prevCPUIDs {
+									if pCID == cID {
+										if pIdx < 16 {
+											pVal = pItem.cpuCounts[pIdx]
+										} else {
+											pVal = pItem.getCPUCount(pIdx)
+										}
+										pHas = true
+										break
+									}
+								}
+							}
+
+							var dCPU float64
+							if pHas {
+								dCPU = cVal - pVal
+								if dCPU < 0 {
+									// 计数器复位
+									dCPU = cVal
+								}
+							} else {
+								// 热插拔单边缺失，置 0 消除虚假毛刺
+								dCPU = 0
+							}
+							sumDeltaThisIRQ += dCPU
+							cpuDeltasMap[cID] += dCPU
+							grandDelta += dCPU
+						}
+
+						inWindow := true
+						if startTimeWindow != "" && currTS < startTimeWindow {
+							inWindow = false
+						}
+						if endTimeWindow != "" && currTS > endTimeWindow {
+							inWindow = false
+						}
+						if inWindow {
+							var rate float64
+							if interval == 1.0 {
+								rate = sumDeltaThisIRQ
+							} else {
+								rate = math.Round((sumDeltaThisIRQ/interval)*100) / 100
+							}
+							valBuf[0] = rate
+							if tIdx < 0 {
+								return nil, nil, nil, ErrResourceBudgetExceeded
+							}
+							if err := cReducer.AddSample(tIdx, currTS, currUnix, currentPhysicalLine, valBuf); err != nil {
+								return nil, nil, nil, err
+							}
+						}
+					}
+				}
+
+				cLen := len(currItems)
+				if cLen < cap(currItems) {
+					currItems = currItems[:cLen+1]
+				} else {
+					currItems = append(currItems, irqFastSnapItem{})
+				}
+				it := &currItems[cLen]
+				it.irqID = irqID
+				it.devName = devName
+				it.group = group
+				it.targetIdx = tIdx
+				it.lineNumber = currentPhysicalLine
+				it.totalCount = tot
+				it.setCPUs(counts)
+			}
+			if rErr == io.EOF {
+				break
+			}
+			continue
+		}
+
+		if !hasCurrTS {
+			if rErr == io.EOF {
+				break
+			}
+			continue
+		}
+
+		// 3. 检查表头
+		fieldsBuf = FastSplitFields(trimmed, fieldsBuf[:0])
+		if ok, ids := parseInterruptsHeaderLineBytes(fieldsBuf); ok {
+			currentCPUIDs = ids
+			for _, id := range ids {
+				seenCPUIDMap[id] = true
+			}
+			if rErr == io.EOF {
+				break
+			}
+			continue
+		}
+
+		if rErr == io.EOF {
+			break
+		}
+	}
+
+	if err := flushAggregateTargets(); err != nil {
+		return nil, nil, nil, err
+	}
+	var finalCPUIDs []int
+	for id := range seenCPUIDMap {
+		finalCPUIDs = append(finalCPUIDs, id)
+	}
+	sort.Ints(finalCPUIDs)
+	return cReducer, allIrqMeta, finalCPUIDs, nil
+}
+
 func (p *interruptsNativeParser) ParseStream(ctx context.Context, pCtx NativeParseContext) (*model.ChartDataResponse, error) {
+	ctx = withChartReducerBudget(ctx, pCtx.MaxMemoryBudget)
 	if ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -670,6 +1305,248 @@ func (p *interruptsNativeParser) ParseStream(ctx context.Context, pCtx NativePar
 			}
 		}
 		probeFile.Close()
+	}
+
+	// 尝试时序范围探测与有界归约器快速路径
+	var sTS, eTS string
+	var probeStartTS, probeEndTS int64
+	sTS, eTS, probeStartTS, probeEndTS, pErr := ProbeLogTimeRange(filePath, fileSize, func(line []byte) (string, int64, bool) {
+		trimmed := BytesTrim(line)
+		if len(trimmed) == 0 {
+			return "", 0, false
+		}
+		if trimmed[0] == '[' || (len(trimmed) >= 10 && trimmed[4] == '-' && trimmed[7] == '-') {
+			var cDate string
+			var lHour int = -1
+			if ts, ok := FastExtractTimestampBytes(trimmed, &cDate, &lHour, nil); ok {
+				return ts, fastParseTSUnix(ts, 0), true
+			}
+		}
+		return "", 0, false
+	})
+	_ = sTS
+	_ = eTS
+
+	useReducer := pCtx.ForceStreaming || fileSize >= 32*1024*1024 || pCtx.BucketCount > 0
+	if useReducer && pErr == nil && probeStartTS > 0 && probeEndTS >= probeStartTS {
+		numBuckets := maxPoints
+		if numBuckets < 500 {
+			numBuckets = 500
+		}
+		globalReducer := newReducerForContext(ctx, probeStartTS, probeEndTS, numBuckets, 1)
+		if pCtx.MaxTargets > 0 {
+			globalReducer.SetMaxTargets(pCtx.MaxTargets)
+		}
+		if pCtx.MaxMemoryBudget > 0 {
+			globalReducer.SetMaxMemoryBudget(pCtx.MaxMemoryBudget)
+		}
+
+		isSampleBoundary := func(line []byte) bool {
+			trimmed := bytes.TrimSpace(line)
+			if len(trimmed) == 0 {
+				return false
+			}
+			return trimmed[0] == '['
+		}
+
+		maxWorkers := runtime.NumCPU()
+		if pCtx.MaxWorkers > 0 {
+			maxWorkers = pCtx.MaxWorkers
+		} else if maxWorkers > 32 {
+			maxWorkers = 32
+		}
+		chunkSize := int64(16 * 1024 * 1024)
+		if pCtx.ChunkSizeBytes > 0 {
+			chunkSize = pCtx.ChunkSizeBytes
+		}
+		chunkRanges := PlanSampleChunkRanges(filePath, fileSize, chunkSize, maxWorkers, isSampleBoundary)
+		if len(chunkRanges) > 0 {
+			states, _, _, err := scanChartChunkStates(ctx, filePath, chunkRanges, "interrupts", baseDate)
+			if err != nil {
+				return nil, err
+			}
+
+			type chunkRes struct {
+				reducer *BoundedTimeSeriesReducer
+				meta    map[string]irqMetaInfo
+				cpuIDs  []int
+				err     error
+			}
+			results := make([]chunkRes, len(chunkRanges))
+			var wg sync.WaitGroup
+			for i, cr := range chunkRanges {
+				wg.Add(1)
+				go func(idx int, c FileChunkRange) {
+					defer wg.Done()
+					inheritedCPUs := probeCPUIDs
+					if ok, ids := parseInterruptsHeaderLine(states[idx].header); ok {
+						inheritedCPUs = ids
+					}
+					r, meta, cpuIDs, err := parseInterruptsChunkFast(ctx, filePath, c, probeStartTS, probeEndTS, numBuckets, baseDate, inheritedCPUs, startTimeWindow, endTimeWindow, pCtx.MaxTargets, pCtx.MaxMemoryBudget)
+					results[idx] = chunkRes{reducer: r, meta: meta, cpuIDs: cpuIDs, err: err}
+				}(i, cr)
+			}
+			wg.Wait()
+
+			if ctx != nil && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			globalMeta := make(map[string]irqMetaInfo)
+			cpuIDSet := make(map[int]bool)
+			for _, res := range results {
+				if res.err != nil {
+					return nil, res.err
+				}
+				if res.reducer != nil {
+					if err := globalReducer.Merge(res.reducer); err != nil {
+						return nil, err
+					}
+				}
+				for k, v := range res.meta {
+					globalMeta[k] = v
+				}
+				for _, id := range res.cpuIDs {
+					cpuIDSet[id] = true
+				}
+			}
+			var sortedCPUIDs []int
+			for id := range cpuIDSet {
+				sortedCPUIDs = append(sortedCPUIDs, id)
+			}
+			sort.Ints(sortedCPUIDs)
+			if len(sortedCPUIDs) == 0 {
+				sortedCPUIDs = []int{0}
+			}
+
+			var sortedIrqIDs []string
+			for id := range globalMeta {
+				sortedIrqIDs = append(sortedIrqIDs, id)
+			}
+			sort.Strings(sortedIrqIDs)
+
+			if globalReducer.replay != nil {
+				return nil, errReducerReplayComplete
+			}
+			globalTimestamps, globalLineNumbers := globalReducer.BuildReducedTimeline(maxPoints)
+			if err := globalReducer.CompleteSelectedSamples(ctx, globalTimestamps, globalLineNumbers, func(replayCtx context.Context) error {
+				_, replayErr := p.ParseStream(replayCtx, pCtx)
+				return replayErr
+			}); err != nil {
+				return nil, err
+			}
+
+			var series []model.ChartSeries
+
+			// 1. Total series
+			totalTargetIdx := globalReducer.GetOrCreateTarget("total")
+			totalSeries, _ := globalReducer.ExtractTargetSeries(totalTargetIdx, globalTimestamps)
+			series = append(series, model.ChartSeries{
+				Name:        "全系统总中断速率 (Total)",
+				Group:       "各CPU核心中断负载分布",
+				Target:      "total",
+				Metric:      "irq_total_rate",
+				Unit:        "IRQs/s",
+				Color:       "#ef4444",
+				ChartType:   "line",
+				Tags:        map[string]string{"target": "total"},
+				Data:        totalSeries[0],
+				LineNumbers: globalLineNumbers,
+			})
+
+			// 2. CPU series
+			for _, cID := range sortedCPUIDs {
+				cpuTarget := fmt.Sprintf("cpu%d", cID)
+				cpuTargetIdx := globalReducer.GetOrCreateTarget(cpuTarget)
+				cpuData, _ := globalReducer.ExtractTargetSeries(cpuTargetIdx, globalTimestamps)
+				series = append(series, model.ChartSeries{
+					Name:        fmt.Sprintf("%s 中断负荷", cpuTarget),
+					Group:       "各CPU核心中断负载分布",
+					Target:      cpuTarget,
+					Metric:      fmt.Sprintf("irq_%s", cpuTarget),
+					Unit:        "IRQs/s",
+					ChartType:   "line",
+					Tags:        map[string]string{"cpu": cpuTarget},
+					Data:        cpuData[0],
+					LineNumbers: globalLineNumbers,
+				})
+			}
+
+			// 3. IRQ device series
+			for _, irqID := range sortedIrqIDs {
+				meta := globalMeta[irqID]
+				irqTarget := "irq_" + irqID
+				irqTargetIdx := globalReducer.GetOrCreateTarget(irqTarget)
+				irqData, irqLines := globalReducer.ExtractTargetSeries(irqTargetIdx, globalTimestamps)
+
+				// 检查是否有活跃中断
+				hasActivity := false
+				for _, v := range irqData[0] {
+					if v > 0.001 {
+						hasActivity = true
+						break
+					}
+				}
+				if !hasActivity {
+					continue
+				}
+
+				series = append(series, model.ChartSeries{
+					Name:        fmt.Sprintf("[%s] %s", irqID, meta.devName),
+					Group:       meta.group,
+					Target:      meta.devName,
+					Metric:      fmt.Sprintf("irq_%s", irqID),
+					Unit:        "IRQs/s",
+					ChartType:   "line",
+					Tags:        map[string]string{"irq": irqID, "device": meta.devName},
+					Data:        irqData[0],
+					LineNumbers: irqLines,
+				})
+			}
+
+			activeGroups := make(map[string]bool)
+			for _, s := range series {
+				activeGroups[s.Group] = true
+			}
+			var finalGroups []model.ChartGroupMeta
+			for _, g := range defaultInterruptsGroups {
+				if activeGroups[g.Name] {
+					finalGroups = append(finalGroups, g)
+				}
+			}
+
+			groupSeriesMap := make(map[string][]model.ChartSeries)
+			for _, s := range series {
+				groupSeriesMap[s.Group] = append(groupSeriesMap[s.Group], s)
+			}
+			var allRawAnomalies []model.ChartAnomaly
+			for _, gMeta := range finalGroups {
+				if gSeries, ok := groupSeriesMap[gMeta.Name]; ok && len(gSeries) > 0 {
+					gAnomalies := DetectAnomalies(globalTimestamps, gSeries)
+					allRawAnomalies = append(allRawAnomalies, gAnomalies...)
+				}
+			}
+
+			resp := &model.ChartDataResponse{
+				Title:       "Linux /proc/interrupts 中断性能时序分析",
+				Description: "Go 原生流式中断解析引擎，自动计算每秒中断速率(IRQs/s)与核间负载，多维聚合呈现",
+				XAxis: model.ChartXAxis{
+					Label:       "采样时间",
+					Type:        "time",
+					Data:        globalTimestamps,
+					LineNumbers: globalLineNumbers,
+				},
+				Groups:      finalGroups,
+				Series:      series,
+				Anomalies:   allRawAnomalies,
+				TotalPoints: int(globalReducer.totalPoints),
+				Downsampled: int(globalReducer.totalPoints) > len(globalTimestamps),
+			}
+
+			if pCtx.TargetGroup != "" && pCtx.TargetGroup != "__all__" {
+				resp = filterResponseByGroup(resp, pCtx.TargetGroup)
+			}
+			return resp, nil
+		}
 	}
 
 	const chunkSize = 16 * 1024 * 1024

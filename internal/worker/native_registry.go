@@ -92,6 +92,11 @@ type NativeParseContext struct {
 	DeviceIncludePattern string // 包含设备模式 (正则或通配符列表)
 	FileInfo             os.FileInfo
 	Rule                 *model.ChartScriptRule // 当前匹配命中的图表规则 (包含 ClusterMappings 等配置)
+	ForceStreaming       bool                   // 测试或特殊场景：单次调用强制启用流式归约器并发路径 (解决 #1)
+	ChunkSizeBytes       int64                  // 测试或调优：单次调用自定义切片分块大小，允许用小文件强制切分为多个 worker (解决 #1)
+	MaxWorkers           int                    // 测试或调优：显式指定并发 worker 数上限 (解决 #1)
+	MaxTargets           int                    // 资源预算测试与保护：最大 Target 目标基数上限 (解决 #3)
+	MaxMemoryBudget      int64                  // 资源预算测试与保护：最大内存分配字节预算 (解决 #3)
 }
 
 // NativeChartParser 所有 Go 原生时序解析插件必须遵循的接口契约

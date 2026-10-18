@@ -105,10 +105,10 @@ func ValidateResponseAgainstManifest(engineID string, resp *model.ChartDataRespo
 				manifest.ExpectedSampleCount, resp.Flamegraph.TotalSamples)
 		}
 	} else {
-		if len(resp.Series) == 0 {
+		if len(resp.Series) == 0 && resp.Heatmap == nil {
 			return false, false, false, fmt.Errorf("series list is empty")
 		}
-		if len(resp.XAxis.Data) == 0 {
+		if len(resp.XAxis.Data) == 0 && (resp.Heatmap == nil || len(resp.Heatmap.Timestamps) == 0) {
 			return false, false, false, fmt.Errorf("xAxis timestamps are empty")
 		}
 
@@ -117,6 +117,35 @@ func ValidateResponseAgainstManifest(engineID string, resp *model.ChartDataRespo
 		for _, s := range resp.Series {
 			if len(s.Data) != xLen {
 				return false, false, false, fmt.Errorf("series %s data length %d != xAxis length %d", s.Name, len(s.Data), xLen)
+			}
+		}
+
+		if resp.Heatmap != nil {
+			if len(resp.Heatmap.Cores) > 0 && len(resp.Heatmap.Matrix) < len(resp.Heatmap.Cores) {
+				return false, false, false, fmt.Errorf("heatmap core index out of bounds for matrix: rows %d < cores %d",
+					len(resp.Heatmap.Matrix), len(resp.Heatmap.Cores))
+			}
+			for rIdx, row := range resp.Heatmap.Matrix {
+				for cIdx, val := range row {
+					if math.IsNaN(val) || math.IsInf(val, 0) {
+						return false, false, false, fmt.Errorf("heatmap matrix cell [%d][%d] is non-finite: %v", rIdx, cIdx, val)
+					}
+				}
+			}
+			if resp.Heatmap.Dimensions != nil {
+				for dimName, dim := range resp.Heatmap.Dimensions {
+					if len(resp.Heatmap.Cores) > 0 && len(dim.Matrix) < len(resp.Heatmap.Cores) {
+						return false, false, false, fmt.Errorf("heatmap dimension %s core index out of bounds: rows %d < cores %d",
+							dimName, len(dim.Matrix), len(resp.Heatmap.Cores))
+					}
+					for rIdx, row := range dim.Matrix {
+						for cIdx, val := range row {
+							if math.IsNaN(val) || math.IsInf(val, 0) {
+								return false, false, false, fmt.Errorf("heatmap dimension %s matrix cell [%d][%d] is non-finite: %v", dimName, rIdx, cIdx, val)
+							}
+						}
+					}
+				}
 			}
 		}
 
@@ -241,8 +270,13 @@ func ValidateResponseAgainstManifest(engineID string, resp *model.ChartDataRespo
 					sent.Target, expectedWeight, nodeVal)
 			}
 		} else {
-			// 在时序系列中精确匹配
 			normSentTS := normalizeTimestamp(sent.Timestamp)
+
+			// 优先在 Series 中进行严格字面校验 (literal series proof)
+			var matchedSeries *model.ChartSeries
+			var seriesTSIdx int = -1
+
+			// 寻找时间戳索引
 			tsIdx := -1
 			for idx, ts := range resp.XAxis.Data {
 				if normalizeTimestamp(ts) == normSentTS {
@@ -250,118 +284,272 @@ func ValidateResponseAgainstManifest(engineID string, resp *model.ChartDataRespo
 					break
 				}
 			}
-			if tsIdx < 0 {
-				return false, false, lateDetected, fmt.Errorf("sentinel [%s] (target=%s, metric=%s) timestamp %s not found in response",
-					sent.Position, sent.Target, sent.Metric, sent.Timestamp)
-			}
 
-			// 匹配对应 target 与 metric 的系列
-			var matchedSeries *model.ChartSeries
-			for i := range resp.Series {
-				s := &resp.Series[i]
-				targetMatch := (s.Target == sent.Target || s.Tags["device"] == sent.Target ||
-					s.Tags["owner"] == sent.Target || s.Tags["zone"] == sent.Target || s.Name == sent.Target || strings.HasPrefix(s.Name, sent.Target))
-				if !targetMatch {
-					continue
-				}
-				if sent.Metric != "" && s.Metric != "" && s.Metric != sent.Metric {
-					continue
-				}
-				matchedSeries = s
-				break
-			}
-
-			if matchedSeries == nil {
-				// 若为热力图模式 (如 mpstat) 检查热力图核极值
-				if resp.Heatmap != nil {
-					foundCore := false
-					var coreIdx int = -1
-					for idx, c := range resp.Heatmap.Cores {
-						if c == sent.Target || c == "cpu"+sent.Target {
-							foundCore = true
-							coreIdx = idx
-							break
+			if tsIdx >= 0 {
+				for i := range resp.Series {
+					s := &resp.Series[i]
+					targetMatch := (s.Target == sent.Target || s.Tags["device"] == sent.Target ||
+						s.Tags["owner"] == sent.Target || s.Tags["zone"] == sent.Target || s.Tags["irq"] == sent.Target ||
+						s.Name == sent.Target || matchSeriesExactTarget(s.Name, sent.Target))
+					if !targetMatch {
+						continue
+					}
+					if sent.Metric != "" && s.Metric != "" && s.Metric != sent.Metric {
+						// 允许指标别名映射 (如 rx_kb -> rxkB/s 或 irq -> irq_158)
+						if !isMetricCompatible(sent.Metric, s.Metric) {
+							continue
 						}
 					}
-					if !foundCore {
-						return false, false, lateDetected, fmt.Errorf("sentinel [%s] target core %s not found in heatmap cores",
-							sent.Position, sent.Target)
-					}
+					matchedSeries = s
+					seriesTSIdx = tsIdx
+					break
+				}
+			}
 
-					// 校验确切时间桶与指标峰值保真度 (杜绝无条件 threshold mask)
-					matchedTimeBucket := false
-					for tIdx, ts := range resp.Heatmap.Timestamps {
-						if normalizeTimestamp(ts) == normSentTS {
-							matchedTimeBucket = true
-							if coreIdx < len(resp.Heatmap.Matrix) && tIdx < len(resp.Heatmap.Matrix[coreIdx]) {
-								actualVal := resp.Heatmap.Matrix[coreIdx][tIdx]
-								if math.Abs(actualVal-sent.ExpectedValue) > 0.05 {
-									return false, false, lateDetected, fmt.Errorf("sentinel [%s] (core=%s, ts=%s) heatmap value mismatch: expected %.2f, got %.2f",
-										sent.Position, sent.Target, sent.Timestamp, sent.ExpectedValue, actualVal)
+			if resp.Heatmap != nil {
+				// 热力图严格契约验证 (fail-closed, 杜绝无条件全局 PeakSummary 穿透)
+				foundCore := false
+				var coreIdx int = -1
+				for idx, c := range resp.Heatmap.Cores {
+					if c == sent.Target || c == "cpu"+sent.Target {
+						foundCore = true
+						coreIdx = idx
+						break
+					}
+				}
+				if !foundCore {
+					return false, false, lateDetected, fmt.Errorf("sentinel [%s] target core %s not found in heatmap cores",
+						sent.Position, sent.Target)
+				}
+
+				// 匹配指标维度矩阵
+				dimName := mapMetricToHeatmapDim(sent.Metric)
+				var matrix [][]float64
+				if resp.Heatmap.Dimensions != nil {
+					if dim, ok := resp.Heatmap.Dimensions[dimName]; ok && len(dim.Matrix) > 0 {
+						matrix = dim.Matrix
+					}
+				}
+				if len(matrix) == 0 && (resp.Heatmap.MetricDimension == dimName || resp.Heatmap.Metric == dimName || resp.Heatmap.Metric == sent.Metric) {
+					matrix = resp.Heatmap.Matrix
+				}
+				if len(matrix) == 0 {
+					return false, false, lateDetected, fmt.Errorf("sentinel [%s] metric dimension %q not found in heatmap dimensions or active matrix",
+						sent.Position, dimName)
+				}
+				if coreIdx >= len(matrix) {
+					return false, false, lateDetected, fmt.Errorf("sentinel [%s] core index %d out of bounds for heatmap matrix (len %d)",
+						sent.Position, coreIdx, len(matrix))
+				}
+
+				// 定位包含目标时间戳的确切时间分桶
+				matchedBucketIdx := -1
+				if len(resp.Heatmap.Timestamps) > 0 {
+					firstTS := normalizeTimestamp(resp.Heatmap.Timestamps[0])
+					if normSentTS < firstTS || (len(resp.Heatmap.Timestamps) == 1 && normSentTS != firstTS) {
+						// 明显在时间范围外
+					} else {
+						for tIdx, ts := range resp.Heatmap.Timestamps {
+							normTS := normalizeTimestamp(ts)
+							if normTS == normSentTS {
+								matchedBucketIdx = tIdx
+								break
+							}
+							if tIdx+1 < len(resp.Heatmap.Timestamps) {
+								nextTS := normalizeTimestamp(resp.Heatmap.Timestamps[tIdx+1])
+								if normTS <= normSentTS && normSentTS < nextTS {
+									matchedBucketIdx = tIdx
+									break
+								}
+							} else if normTS <= normSentTS {
+								matchedBucketIdx = tIdx
+								break
+							}
+						}
+					}
+				}
+
+				if matchedBucketIdx < 0 || matchedBucketIdx >= len(matrix[coreIdx]) {
+					return false, false, lateDetected, fmt.Errorf("sentinel [%s] (core=%s, ts=%s) time bucket not found in heatmap timestamps",
+						sent.Position, sent.Target, sent.Timestamp)
+				}
+
+				actualVal := matrix[coreIdx][matchedBucketIdx]
+				if math.IsNaN(actualVal) || math.IsInf(actualVal, 0) {
+					return false, false, lateDetected, fmt.Errorf("sentinel [%s] (core=%s, ts=%s, bucket=%d) heatmap cell is non-finite: %v",
+						sent.Position, sent.Target, sent.Timestamp, matchedBucketIdx, actualVal)
+				}
+				if math.Abs(actualVal-sent.ExpectedValue) > 0.05 {
+					return false, false, lateDetected, fmt.Errorf("sentinel [%s] (core=%s, ts=%s, bucket=%d) heatmap value mismatch: expected %.2f, got %.2f",
+						sent.Position, sent.Target, sent.Timestamp, matchedBucketIdx, sent.ExpectedValue, actualVal)
+				}
+
+				// 热力图哨兵行号溯源性校验 (严格闭环: 当哨兵指定 LineNumber 时，必须有证据链证实关联物理行号，严禁 len(Series)==0 静默跳过)
+				if sent.LineNumber > 0 {
+					foundLineProvenance := false
+					for _, s := range resp.Series {
+						if (s.Target == sent.Target || s.Target == "cpu"+sent.Target) && len(s.LineNumbers) > 0 {
+							for lIdx, lNum := range s.LineNumbers {
+								if lIdx < len(resp.XAxis.Data) && normalizeTimestamp(resp.XAxis.Data[lIdx]) == normSentTS {
+									if lNum > 0 && lNum == int(sent.LineNumber) {
+										foundLineProvenance = true
+										break
+									}
 								}
 							}
-							break
 						}
 					}
-					if !matchedTimeBucket {
-						matchedSummary := false
-						for _, cs := range resp.Heatmap.CoreSummaries {
-							if cs.Core == sent.Target || cs.Core == "cpu"+sent.Target {
-								if math.Abs(cs.PeakUtil-sent.ExpectedValue) <= 0.05 || math.Abs(cs.PeakUsr-sent.ExpectedValue) <= 0.05 {
-									matchedSummary = true
+					if !foundLineProvenance && len(resp.XAxis.LineNumbers) > 0 {
+						for lIdx, lNum := range resp.XAxis.LineNumbers {
+							if lIdx < len(resp.XAxis.Data) && normalizeTimestamp(resp.XAxis.Data[lIdx]) == normSentTS {
+								if lNum > 0 && lNum == int(sent.LineNumber) {
+									foundLineProvenance = true
 									break
 								}
 							}
 						}
-						if !matchedSummary {
-							return false, false, lateDetected, fmt.Errorf("sentinel [%s] (core=%s, ts=%s) time bucket or peak value %.2f not found in heatmap",
-								sent.Position, sent.Target, sent.Timestamp, sent.ExpectedValue)
+					}
+					if !foundLineProvenance && resp.Heatmap != nil {
+						// 检查主矩阵或维度矩阵中的单元格行号溯源 (LineMatrix)
+						if coreIdx >= 0 && len(resp.Heatmap.LineMatrix) > coreIdx && len(resp.Heatmap.LineMatrix[coreIdx]) > matchedBucketIdx {
+							if resp.Heatmap.LineMatrix[coreIdx][matchedBucketIdx] == int(sent.LineNumber) {
+								foundLineProvenance = true
+							}
+						}
+						if !foundLineProvenance && resp.Heatmap.Dimensions != nil {
+							if dim, ok := resp.Heatmap.Dimensions[dimName]; ok && coreIdx >= 0 && len(dim.LineMatrix) > coreIdx && len(dim.LineMatrix[coreIdx]) > matchedBucketIdx {
+								if dim.LineMatrix[coreIdx][matchedBucketIdx] == int(sent.LineNumber) {
+									foundLineProvenance = true
+								}
+							}
+						}
+						// 检查单核/单盘全局统计汇总中的峰值行号溯源 (PeakLine)
+						if !foundLineProvenance {
+							for _, cs := range resp.Heatmap.CoreSummaries {
+								if (cs.Core == sent.Target || cs.Core == "cpu"+sent.Target) && cs.PeakLine == int(sent.LineNumber) {
+									foundLineProvenance = true
+									break
+								}
+							}
+						}
+						if !foundLineProvenance {
+							for _, ds := range resp.Heatmap.DeviceSummaries {
+								if (ds.Device == sent.Target || ds.Device == "cpu"+sent.Target) && ds.PeakLine == int(sent.LineNumber) {
+									foundLineProvenance = true
+									break
+								}
+							}
 						}
 					}
-					continue
+					if !foundLineProvenance {
+						return false, false, lateDetected, fmt.Errorf("sentinel [%s] (core=%s, ts=%s) missing required line provenance for heatmap: expected line %d",
+							sent.Position, sent.Target, sent.Timestamp, sent.LineNumber)
+					}
+				}
+			}
+
+			if matchedSeries != nil {
+				// 精确断言数值保真度
+				actualVal := matchedSeries.Data[seriesTSIdx]
+				if math.Abs(actualVal-sent.ExpectedValue) > 0.05 {
+					return false, false, lateDetected, fmt.Errorf("sentinel [%s] (target=%s, metric=%s, ts=%s) value mismatch: expected %.2f, got %.2f",
+						sent.Position, sent.Target, sent.Metric, sent.Timestamp, sent.ExpectedValue, actualVal)
+				}
+
+				// 精确断言物理行号溯源 (若契约中要求行号，缺失或不符直接一票否决)
+				if sent.LineNumber > 0 {
+					var actualLine int
+					if len(matchedSeries.LineNumbers) > seriesTSIdx && matchedSeries.LineNumbers[seriesTSIdx] > 0 {
+						actualLine = matchedSeries.LineNumbers[seriesTSIdx]
+					} else {
+						for j := range resp.Series {
+							sOther := &resp.Series[j]
+							if (sOther.Target == sent.Target || sOther.Name == sent.Target || matchSeriesExactTarget(sOther.Name, sent.Target)) &&
+								len(sOther.LineNumbers) > seriesTSIdx && sOther.LineNumbers[seriesTSIdx] > 0 {
+								actualLine = sOther.LineNumbers[seriesTSIdx]
+								break
+							}
+						}
+						if actualLine == 0 && len(resp.XAxis.LineNumbers) > seriesTSIdx && resp.XAxis.LineNumbers[seriesTSIdx] > 0 {
+							actualLine = resp.XAxis.LineNumbers[seriesTSIdx]
+						}
+					}
+					if actualLine <= 0 {
+						return false, false, lateDetected, fmt.Errorf("sentinel [%s] (target=%s, metric=%s, ts=%s) missing required line provenance: expected line %d, got 0",
+							sent.Position, sent.Target, sent.Metric, sent.Timestamp, sent.LineNumber)
+					}
+					if actualLine != int(sent.LineNumber) {
+						return false, false, lateDetected, fmt.Errorf("sentinel [%s] (target=%s, metric=%s, ts=%s) line number mismatch: expected %d, got %d",
+							sent.Position, sent.Target, sent.Metric, sent.Timestamp, sent.LineNumber, actualLine)
+					}
+				}
+			} else if resp.Heatmap == nil {
+				if tsIdx < 0 {
+					return false, false, lateDetected, fmt.Errorf("sentinel [%s] (target=%s, metric=%s) timestamp %s not found in response",
+						sent.Position, sent.Target, sent.Metric, sent.Timestamp)
 				}
 				return false, false, lateDetected, fmt.Errorf("sentinel [%s] series (target=%s, metric=%s) not found in response",
 					sent.Position, sent.Target, sent.Metric)
-			}
-
-			// 精确断言数值保真度
-			actualVal := matchedSeries.Data[tsIdx]
-			if math.Abs(actualVal-sent.ExpectedValue) > 0.05 {
-				return false, false, lateDetected, fmt.Errorf("sentinel [%s] (target=%s, metric=%s, ts=%s) value mismatch: expected %.2f, got %.2f",
-					sent.Position, sent.Target, sent.Metric, sent.Timestamp, sent.ExpectedValue, actualVal)
-			}
-
-			// 精确断言物理行号溯源 (若契约中要求行号，缺失或不符直接一票否决)
-			if sent.LineNumber > 0 {
-				var actualLine int
-				if len(matchedSeries.LineNumbers) > tsIdx && matchedSeries.LineNumbers[tsIdx] > 0 {
-					actualLine = matchedSeries.LineNumbers[tsIdx]
-				} else {
-					for j := range resp.Series {
-						sOther := &resp.Series[j]
-						if (sOther.Target == sent.Target || sOther.Name == sent.Target || strings.HasPrefix(sOther.Name, sent.Target)) &&
-							len(sOther.LineNumbers) > tsIdx && sOther.LineNumbers[tsIdx] > 0 {
-							actualLine = sOther.LineNumbers[tsIdx]
-							break
-						}
-					}
-					if actualLine == 0 && len(resp.XAxis.LineNumbers) > tsIdx && resp.XAxis.LineNumbers[tsIdx] > 0 {
-						actualLine = resp.XAxis.LineNumbers[tsIdx]
-					}
-				}
-				if actualLine <= 0 {
-					return false, false, lateDetected, fmt.Errorf("sentinel [%s] (target=%s, metric=%s, ts=%s) missing required line provenance: expected line %d, got 0",
-						sent.Position, sent.Target, sent.Metric, sent.Timestamp, sent.LineNumber)
-				}
-				if actualLine != int(sent.LineNumber) {
-					return false, false, lateDetected, fmt.Errorf("sentinel [%s] (target=%s, metric=%s, ts=%s) line number mismatch: expected %d, got %d",
-						sent.Position, sent.Target, sent.Metric, sent.Timestamp, sent.LineNumber, actualLine)
-				}
 			}
 		}
 	}
 
 	return true, true, lateDetected, nil
+}
+
+func matchSeriesExactTarget(seriesName, sentTarget string) bool {
+	if seriesName == sentTarget {
+		return true
+	}
+	if strings.HasPrefix(seriesName, sentTarget) {
+		rem := seriesName[len(sentTarget):]
+		if len(rem) > 0 && (rem[0] == ' ' || rem[0] == '(' || rem[0] == '-' || rem[0] == ':' || rem[0] == '_') {
+			return true
+		}
+	}
+	return false
+}
+
+func isMetricCompatible(sentMetric, seriesMetric string) bool {
+	if sentMetric == seriesMetric {
+		return true
+	}
+	sLow := strings.ToLower(sentMetric)
+	serLow := strings.ToLower(seriesMetric)
+	if sLow == serLow {
+		return true
+	}
+	if (sLow == "rx_kb" && strings.HasPrefix(serLow, "rxkb")) ||
+		(sLow == "tx_kb" && strings.HasPrefix(serLow, "txkb")) ||
+		(sLow == "irq" && strings.HasPrefix(serLow, "irq_")) ||
+		(sLow == "used_kb" && serLow == "used_kb") {
+		return true
+	}
+	return false
+}
+
+func mapMetricToHeatmapDim(metric string) string {
+	m := strings.ToLower(metric)
+	switch m {
+	case "cpu_user", "usr", "user", "%usr":
+		return "user"
+	case "cpu_sys", "sys", "kernel", "%sys":
+		return "kernel"
+	case "cpu_wait_steal", "iowait", "io", "%iowait":
+		return "io"
+	case "cpu_util", "util", "%util":
+		return "util"
+	case "read_latency", "r_await":
+		return "read_latency"
+	case "write_latency", "w_await":
+		return "write_latency"
+	case "read_iops", "r/s":
+		return "read_iops"
+	case "write_iops", "w/s":
+		return "write_iops"
+	default:
+		return m
+	}
 }
 
 func findFlameNodeName(node *model.FlameGraphNode, name string) bool {

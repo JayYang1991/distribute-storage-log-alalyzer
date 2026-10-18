@@ -285,6 +285,27 @@ func TestHarness_NegativeTests_TruthfulGuards(t *testing.T) {
 			perfValid, perfSpike, perfLate, perfErr)
 	}
 
+	// 3. 基准 mpstat 样本生成与基线解析 (用于热力图负向断言与防御看护)
+	mpstatFile := filepath.Join(tmpDir, "mpstat_neg_baseline.log")
+	defer os.Remove(mpstatFile)
+	mpstatMeta, err := GenerateFixture("mpstat", mpstatFile, 64*1024, "folded")
+	if err != nil {
+		t.Fatalf("GenerateFixture mpstat failed: %v", err)
+	}
+	mpstatResp, err := chartEng.ExecuteScriptWithOptions(context.Background(), BuildBenchmarkRule("mpstat"), mpstatFile, worker.ChartEngineOptions{
+		TargetGroup: "__all__",
+		MaxPoints:   1500,
+		BucketCount: 1000,
+	})
+	if err != nil {
+		t.Fatalf("parse mpstat baseline failed: %v", err)
+	}
+	mpValid, mpSpike, mpLate, mpErr := ValidateResponseAgainstManifest("mpstat", mpstatResp, mpstatMeta.Manifest)
+	if !mpValid || !mpSpike || !mpLate || mpErr != nil {
+		t.Fatalf("mpstat baseline should pass before mutation, got valid=%v, spike=%v, late=%v, err=%v",
+			mpValid, mpSpike, mpLate, mpErr)
+	}
+
 	// 负向用例 A: manifest 为 nil
 	t.Run("Negative_NilManifest", func(t *testing.T) {
 		valid, _, _, valErr := ValidateResponseAgainstManifest("pump", pumpResp, nil)
@@ -419,6 +440,110 @@ func TestHarness_NegativeTests_TruthfulGuards(t *testing.T) {
 		valid, _, _, valErr := ValidateResponseAgainstManifest("pump", &clonedResp, pumpMeta.Manifest)
 		if valid || valErr == nil || !strings.Contains(valErr.Error(), "missing required line provenance") {
 			t.Fatalf("expected rejection for missing line provenance array, got valid=%v, err=%v", valid, valErr)
+		}
+	})
+
+	// 负向用例 M: 热力图目标核心不存在 (Heatmap Wrong Target Core)
+	t.Run("Negative_Heatmap_WrongCore", func(t *testing.T) {
+		cloned := *mpstatMeta.Manifest
+		cloned.Sentinels = make([]Sentinel, len(mpstatMeta.Manifest.Sentinels))
+		copy(cloned.Sentinels, mpstatMeta.Manifest.Sentinels)
+		cloned.Sentinels[0].Target = "cpu9999"
+		valid, _, _, valErr := ValidateResponseAgainstManifest("mpstat", mpstatResp, &cloned)
+		if valid || valErr == nil || !strings.Contains(valErr.Error(), "target core") {
+			t.Fatalf("expected rejection for nonexistent heatmap core, got valid=%v, err=%v", valid, valErr)
+		}
+	})
+
+	// 负向用例 N: 热力图指标维度不匹配 (Heatmap Wrong Dimension)
+	t.Run("Negative_Heatmap_WrongDimension", func(t *testing.T) {
+		cloned := *mpstatMeta.Manifest
+		cloned.Sentinels = make([]Sentinel, len(mpstatMeta.Manifest.Sentinels))
+		copy(cloned.Sentinels, mpstatMeta.Manifest.Sentinels)
+		cloned.Sentinels[0].Metric = "non_existent_dim_xyz"
+		valid, _, _, valErr := ValidateResponseAgainstManifest("mpstat", mpstatResp, &cloned)
+		if valid || valErr == nil || !strings.Contains(valErr.Error(), "metric dimension") {
+			t.Fatalf("expected rejection for invalid heatmap dimension, got valid=%v, err=%v", valid, valErr)
+		}
+	})
+
+	// 负向用例 O: 热力图单元格数值篡改 (Heatmap Value Mismatch)
+	t.Run("Negative_Heatmap_WrongValue", func(t *testing.T) {
+		cloned := *mpstatMeta.Manifest
+		cloned.Sentinels = make([]Sentinel, len(mpstatMeta.Manifest.Sentinels))
+		copy(cloned.Sentinels, mpstatMeta.Manifest.Sentinels)
+		cloned.Sentinels[0].ExpectedValue = 999.0
+		valid, _, _, valErr := ValidateResponseAgainstManifest("mpstat", mpstatResp, &cloned)
+		if valid || valErr == nil || !strings.Contains(valErr.Error(), "heatmap value mismatch") {
+			t.Fatalf("expected rejection for altered heatmap cell value, got valid=%v, err=%v", valid, valErr)
+		}
+	})
+
+	// 负向用例 P: 热力图单元格非有限值 NaN/Inf (Heatmap NonFinite)
+	t.Run("Negative_Heatmap_NonFinite", func(t *testing.T) {
+		clonedResp := *mpstatResp
+		if clonedResp.Heatmap != nil && len(clonedResp.Heatmap.Matrix) > 0 && len(clonedResp.Heatmap.Matrix[0]) > 0 {
+			origVal := clonedResp.Heatmap.Matrix[0][0]
+			clonedResp.Heatmap.Matrix[0][0] = math.NaN()
+			valid, _, _, valErr := ValidateResponseAgainstManifest("mpstat", &clonedResp, mpstatMeta.Manifest)
+			clonedResp.Heatmap.Matrix[0][0] = origVal
+			if valid || valErr == nil || !strings.Contains(valErr.Error(), "non-finite") {
+				t.Fatalf("expected rejection for NaN in heatmap matrix, got valid=%v, err=%v", valid, valErr)
+			}
+		}
+	})
+
+	// 负向用例 Q: 热力图核心或分桶数组越界 (Heatmap Out Of Bounds)
+	t.Run("Negative_Heatmap_OutOfBounds", func(t *testing.T) {
+		clonedResp := *mpstatResp
+		if clonedResp.Heatmap != nil {
+			origMatrix := clonedResp.Heatmap.Matrix
+			clonedResp.Heatmap.Matrix = [][]float64{} // 清空矩阵迫使 coreIdx 越界
+			valid, _, _, valErr := ValidateResponseAgainstManifest("mpstat", &clonedResp, mpstatMeta.Manifest)
+			clonedResp.Heatmap.Matrix = origMatrix
+			if valid || valErr == nil || !strings.Contains(valErr.Error(), "out of bounds") {
+				t.Fatalf("expected rejection for out of bounds heatmap core index, got valid=%v, err=%v", valid, valErr)
+			}
+		}
+	})
+
+	// 负向用例 R: 热力图时间戳截断覆盖缺失 (Heatmap Truncated Coverage)
+	t.Run("Negative_Heatmap_TruncatedCoverage", func(t *testing.T) {
+		clonedResp := *mpstatResp
+		if clonedResp.Heatmap != nil {
+			origTS := clonedResp.Heatmap.Timestamps
+			clonedResp.Heatmap.Timestamps = []string{"1970-01-01 00:00:00"} // 篡改时间范围
+			valid, _, _, valErr := ValidateResponseAgainstManifest("mpstat", &clonedResp, mpstatMeta.Manifest)
+			clonedResp.Heatmap.Timestamps = origTS
+			if valid || valErr == nil || !strings.Contains(valErr.Error(), "time bucket not found") {
+				t.Fatalf("expected rejection for truncated heatmap timestamps, got valid=%v, err=%v", valid, valErr)
+			}
+		}
+	})
+
+	// 负向用例 S: 热力图哨兵缺失物理行号溯源 (Heatmap Missing Line Provenance)
+	t.Run("Negative_Heatmap_WrongLineProvenance", func(t *testing.T) {
+		clonedResp := *mpstatResp
+		clonedResp.Series = nil
+		clonedResp.XAxis.LineNumbers = nil
+		if clonedResp.Heatmap != nil {
+			clonedHeatmap := *clonedResp.Heatmap
+			clonedHeatmap.LineMatrix = nil
+			clonedHeatmap.CoreSummaries = nil
+			if clonedHeatmap.Dimensions != nil {
+				newDims := make(map[string]model.ChartHeatmapDimension, len(clonedHeatmap.Dimensions))
+				for k, d := range clonedHeatmap.Dimensions {
+					dCopy := d
+					dCopy.LineMatrix = nil
+					newDims[k] = dCopy
+				}
+				clonedHeatmap.Dimensions = newDims
+			}
+			clonedResp.Heatmap = &clonedHeatmap
+		}
+		valid, _, _, valErr := ValidateResponseAgainstManifest("mpstat", &clonedResp, mpstatMeta.Manifest)
+		if valid || valErr == nil || !strings.Contains(valErr.Error(), "missing required line provenance for heatmap") {
+			t.Fatalf("expected rejection for heatmap missing line provenance, got valid=%v, err=%v", valid, valErr)
 		}
 	})
 }

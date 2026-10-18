@@ -2,6 +2,7 @@ package worker
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -111,6 +112,24 @@ var defaultMeminfoMetricOrder = []string{
 	"huge_total",
 	"huge_free",
 }
+
+var (
+	meminfoMetricKeyToID = func() map[string]int {
+		m := make(map[string]int, len(defaultMeminfoMetricOrder))
+		for i, k := range defaultMeminfoMetricOrder {
+			m[k] = i
+		}
+		return m
+	}()
+	memTotalIdx   = meminfoMetricKeyToID["mem_total_mb"]
+	memAvailIdx   = meminfoMetricKeyToID["mem_avail_mb"]
+	memFreeIdx    = meminfoMetricKeyToID["mem_free_mb"]
+	memUsedMBIdx  = meminfoMetricKeyToID["mem_used_mb"]
+	memUtilPctIdx = meminfoMetricKeyToID["mem_util_pct"]
+	swapTotalIdx  = meminfoMetricKeyToID["swap_total_mb"]
+	swapFreeIdx   = meminfoMetricKeyToID["swap_free_mb"]
+	swapUsedMBIdx = meminfoMetricKeyToID["swap_used_mb"]
+)
 
 var defaultMeminfoMetricMap = map[string]meminfoMetricInfo{
 	"mem_total_mb": {"物理内存核心水位", "总物理内存 (MB)", "MB", "#64748b"},
@@ -389,25 +408,27 @@ func parseMeminfoTimestamp(tsStr string, defaultDate string) string {
 // tryParseMeminfoHeader 尝试解析表头 (如 "timestamp MemTotal MemFree ...", "20260602231825 MemTotal MemFree ...", "MemTotal MemFree ...")
 func tryParseMeminfoHeader(line string) ([]string, bool) {
 	fields := strings.Fields(line)
-	if len(fields) < 5 {
+	if len(fields) < 3 {
 		return nil, false
 	}
-
-	memTotalIdx := -1
+	first := -1
+	hasTotal := false
 	for i, f := range fields {
-		if strings.EqualFold(strings.TrimSuffix(f, ":"), "memtotal") {
-			memTotalIdx = i
-			break
+		key := strings.ToLower(strings.TrimSuffix(f, ":"))
+		if key == "memtotal" || key == "mem_total_mb" {
+			hasTotal = true
+		}
+		if _, ok := rawKeyToCanonical[key]; ok && first < 0 {
+			first = i
+		}
+		if _, ok := defaultMeminfoMetricMap[key]; ok && first < 0 {
+			first = i
 		}
 	}
-
-	if memTotalIdx < 0 {
+	if !hasTotal || first < 0 {
 		return nil, false
 	}
-
-	// 从 MemTotal 及其之后的所有字段就是列名
-	metricCols := fields[memTotalIdx:]
-	return metricCols, true
+	return fields[first:], true
 }
 
 type meminfoChunkData struct {
@@ -415,6 +436,7 @@ type meminfoChunkData struct {
 	lineNumbers    []int
 	systemMetrics  map[string][]float64
 	headerSeenCols map[string]bool
+	reducer        *BoundedTimeSeriesReducer
 	err            error
 }
 
@@ -611,6 +633,11 @@ func parseMeminfoChunkRange(
 	initialCols []string,
 	lastHourInit int,
 	is12HourInit bool,
+	useReducer bool,
+	startUnix, endUnix int64,
+	numBuckets int,
+	maxTargets int,
+	maxMemoryBudget int64,
 ) (*meminfoChunkData, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -653,23 +680,49 @@ func parseMeminfoChunkRange(
 	}
 
 	res := &meminfoChunkData{
-		timestamps:     make([]string, 0, 1024),
-		lineNumbers:    make([]int, 0, 1024),
-		systemMetrics:  make(map[string][]float64),
 		headerSeenCols: make(map[string]bool),
-	}
-	for _, k := range defaultMeminfoMetricOrder {
-		res.systemMetrics[k] = make([]float64, 0, 1024)
+		systemMetrics:  make(map[string][]float64),
 	}
 
+	var cReducer *BoundedTimeSeriesReducer
+	var targetIdx int
+	valsBuf := make([]float64, len(defaultMeminfoMetricOrder))
+	if useReducer {
+		cReducer = newReducerForContext(ctx, startUnix, endUnix, numBuckets, len(defaultMeminfoMetricOrder))
+		if maxTargets > 0 {
+			cReducer.SetMaxTargets(maxTargets)
+		}
+		if maxMemoryBudget > 0 {
+			cReducer.SetMaxMemoryBudget(maxMemoryBudget)
+		}
+		targetIdx = cReducer.GetOrCreateTarget("system")
+		if targetIdx < 0 {
+			res.err = ErrResourceBudgetExceeded
+			return res, ErrResourceBudgetExceeded
+		}
+		res.reducer = cReducer
+	} else {
+		for _, k := range defaultMeminfoMetricOrder {
+			res.systemMetrics[k] = make([]float64, 0, 1024)
+		}
+	}
+
+	fieldsBuf := make([][]byte, 64)
+	valNums := make([]float64, 64)
+	rowValues := make(map[string]float64, 64)
+
 	var (
-		mCount        = 0
-		colIndexToKey []string
+		mCount         = 0
+		colIndexToKey  []string
+		colToMetricIdx []int
+		colIsMB        []bool
 	)
 
 	updateHeaderCols := func(cols []string) {
 		mCount = len(cols)
 		colIndexToKey = make([]string, mCount)
+		colToMetricIdx = make([]int, mCount)
+		colIsMB = make([]bool, mCount)
 		for i, raw := range cols {
 			clean := strings.ToLower(strings.TrimSuffix(raw, ":"))
 			if canon, ok := rawKeyToCanonical[clean]; ok {
@@ -677,6 +730,12 @@ func parseMeminfoChunkRange(
 			} else {
 				colIndexToKey[i] = clean
 			}
+			if idx, ok := meminfoMetricKeyToID[colIndexToKey[i]]; ok {
+				colToMetricIdx[i] = idx
+			} else {
+				colToMetricIdx[i] = -1
+			}
+			colIsMB[i] = strings.HasSuffix(colIndexToKey[i], "_mb")
 		}
 	}
 
@@ -684,6 +743,8 @@ func parseMeminfoChunkRange(
 		updateHeaderCols(initialCols)
 	}
 
+	seenMetrics := make([]bool, len(defaultMeminfoMetricOrder))
+	seenDerivedMem, seenDerivedSwap := false, false
 	linesRead := 0
 	for {
 		linesRead++
@@ -712,45 +773,42 @@ func parseMeminfoChunkRange(
 			continue
 		}
 
-		lineTrim := string(trimmed)
-		lower := strings.ToLower(lineTrim)
+		c0 := trimmed[0]
+		if !(c0 >= '0' && c0 <= '9') {
+			lineTrim := string(trimmed)
+			lower := strings.ToLower(lineTrim)
 
-		// 1. 尝试识别并更新表头定义 (支持日志中有周期性 header 打印与列顺序变更)
-		if cols, ok := tryParseMeminfoHeader(lineTrim); ok {
-			updateHeaderCols(cols)
-			if rErr == io.EOF {
-				break
+			// 1. 尝试识别并更新表头定义 (支持日志中有周期性 header 打印与列顺序变更)
+			if cols, ok := tryParseMeminfoHeader(lineTrim); ok {
+				updateHeaderCols(cols)
+				if rErr == io.EOF {
+					break
+				}
+				continue
 			}
-			continue
-		}
 
-		// 2. 检查噪音过滤
-		if isNonMeminfoNoiseLine(lower) {
-			if rErr == io.EOF {
-				break
+			// 2. 检查噪音过滤
+			if isNonMeminfoNoiseLine(lower) {
+				if rErr == io.EOF {
+					break
+				}
+				continue
 			}
-			continue
 		}
 
 		// 3. 尝试解析单行平铺数据行
 		if mCount > 0 {
-			fields := strings.Fields(lineTrim)
+			fields := FastSplitFields(trimmed, fieldsBuf)
+			fieldsBuf = fields
 			if len(fields) >= mCount {
-				var valFields []string
-				var tsPrefix string
-				if len(fields) > mCount {
-					valFields = fields[len(fields)-mCount:]
-					tsPrefix = strings.Join(fields[:len(fields)-mCount], " ")
-				} else {
-					valFields = fields
-					tsPrefix = ""
-				}
-
+				startIdx := len(fields) - mCount
 				valid := true
-				valNums := make([]float64, mCount)
-				for i, vf := range valFields {
-					v, err := strconv.ParseFloat(vf, 64)
-					if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+				if len(valNums) < mCount {
+					valNums = make([]float64, mCount)
+				}
+				for i := 0; i < mCount; i++ {
+					v, ok := ParseFloatBytes(fields[startIdx+i])
+					if !ok || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
 						valid = false
 						break
 					}
@@ -759,7 +817,13 @@ func parseMeminfoChunkRange(
 
 				if valid {
 					finalTS := ""
-					if tsPrefix != "" {
+					if startIdx == 2 && len(fields[0]) == 10 && len(fields[1]) == 8 && fields[0][4] == '-' && fields[1][2] == ':' {
+						if _, second, valid := chartClock(trimmed, "meminfo"); valid {
+							finalTS = string(fields[0]) + " " + string(fields[1])
+							lastHour = second / 3600
+						}
+					} else if startIdx > 0 {
+						tsPrefix := string(bytes.Join(fields[:startIdx], []byte(" ")))
 						finalTS = parseMeminfoTimestampExtended(tsPrefix, currDate, &currDate, &lastHour, &is12Hour)
 					}
 					if finalTS != "" && len(finalTS) >= 10 {
@@ -767,68 +831,66 @@ func parseMeminfoChunkRange(
 					}
 
 					if finalTS != "" {
+						if !IsTimestampInWindow(finalTS, startTimeWindow, endTimeWindow) {
+							if rErr == io.EOF {
+								break
+							}
+							continue
+						}
 						currentPhysicalLine := startLine + linesRead - 1
-						res.timestamps = append(res.timestamps, finalTS)
-						res.lineNumbers = append(res.lineNumbers, currentPhysicalLine)
-						rowValues := make(map[string]float64)
+						if useReducer {
+							for m := range valsBuf {
+								valsBuf[m] = 0
+							}
+							for i := 0; i < mCount; i++ {
+								v := valNums[i]
+								if colIsMB[i] {
+									v = math.Round((v/1024.0)*100) / 100
+								}
+								mIdx := colToMetricIdx[i]
+								if mIdx >= 0 {
+									valsBuf[mIdx] = v
+									if !seenMetrics[mIdx] {
+										res.headerSeenCols[defaultMeminfoMetricOrder[mIdx]] = true
+										seenMetrics[mIdx] = true
+									}
+								}
+							}
 
-						for i, key := range colIndexToKey {
-							num := valNums[i]
-							// 区分单位：以 MB 结尾的换算为 MB，pages 保持原值
-							if strings.HasSuffix(key, "_mb") {
-								rowValues[key] = math.Round((num/1024.0)*100) / 100
-							} else {
-								rowValues[key] = num
+							totalMB := valsBuf[memTotalIdx]
+							availMB := valsBuf[memAvailIdx]
+							freeMB := valsBuf[memFreeIdx]
+							if totalMB > 0 {
+								usedMB := 0.0
+								if availMB > 0 {
+									usedMB = totalMB - availMB
+								} else if freeMB > 0 {
+									usedMB = totalMB - freeMB
+								}
+								if usedMB < 0 {
+									usedMB = 0
+								}
+								if usedMB > totalMB {
+									usedMB = totalMB
+								}
+								valsBuf[memUsedMBIdx] = math.Round(usedMB*100) / 100
+								pct := (usedMB / totalMB) * 100.0
+								if pct < 0 {
+									pct = 0
+								} else if pct > 100 {
+									pct = 100
+								}
+								valsBuf[memUtilPctIdx] = math.Round(pct*10) / 10
+								if !seenDerivedMem {
+									res.headerSeenCols["mem_used_mb"] = true
+									res.headerSeenCols["mem_util_pct"] = true
+									seenDerivedMem = true
+								}
 							}
-							res.headerSeenCols[key] = true
-						}
 
-						// 衍生计算核心指标 (准确支持 MemAvailable == 0 内存耗尽合法状态)
-						var totalMB, availMB, freeMB float64
-						hasTotal := false
-						hasAvail := false
-						hasFree := false
-						if v, ok := rowValues["mem_total_mb"]; ok {
-							totalMB = v
-							hasTotal = true
-						}
-						if v, ok := rowValues["mem_avail_mb"]; ok {
-							availMB = v
-							hasAvail = true
-						}
-						if v, ok := rowValues["mem_free_mb"]; ok {
-							freeMB = v
-							hasFree = true
-						}
-
-						if hasTotal && totalMB > 0 {
-							var usedMB float64
-							if hasAvail {
-								usedMB = totalMB - availMB
-							} else if hasFree {
-								usedMB = totalMB - freeMB
-							}
-							if usedMB < 0 {
-								usedMB = 0
-							}
-							if usedMB > totalMB {
-								usedMB = totalMB
-							}
-							rowValues["mem_used_mb"] = math.Round(usedMB*100) / 100
-							pct := (usedMB / totalMB) * 100.0
-							if pct < 0 {
-								pct = 0
-							} else if pct > 100 {
-								pct = 100
-							}
-							rowValues["mem_util_pct"] = math.Round(pct*10) / 10
-							res.headerSeenCols["mem_used_mb"] = true
-							res.headerSeenCols["mem_util_pct"] = true
-						}
-
-						// Swap 衍生已用计算
-						if swapTotal, ok := rowValues["swap_total_mb"]; ok && swapTotal > 0 {
-							if swapFree, ok := rowValues["swap_free_mb"]; ok {
+							swapTotal := valsBuf[swapTotalIdx]
+							swapFree := valsBuf[swapFreeIdx]
+							if swapTotal > 0 {
 								swapUsed := swapTotal - swapFree
 								if swapUsed < 0 {
 									swapUsed = 0
@@ -836,16 +898,96 @@ func parseMeminfoChunkRange(
 								if swapUsed > swapTotal {
 									swapUsed = swapTotal
 								}
-								rowValues["swap_used_mb"] = math.Round(swapUsed*100) / 100
-								res.headerSeenCols["swap_used_mb"] = true
+								valsBuf[swapUsedMBIdx] = math.Round(swapUsed*100) / 100
+								if !seenDerivedSwap {
+									res.headerSeenCols["swap_used_mb"] = true
+									seenDerivedSwap = true
+								}
 							}
-						}
 
-						for _, k := range defaultMeminfoMetricOrder {
-							if v, ok := rowValues[k]; ok {
-								res.systemMetrics[k] = append(res.systemMetrics[k], v)
-							} else {
-								res.systemMetrics[k] = append(res.systemMetrics[k], 0)
+							u := fastParseTSUnix(finalTS, startUnix)
+							if err := cReducer.AddSample(targetIdx, finalTS, u, currentPhysicalLine, valsBuf); err != nil {
+								res.err = err
+								return res, err
+							}
+							cReducer.IncTotalPoints(1)
+						} else {
+							res.timestamps = append(res.timestamps, finalTS)
+							res.lineNumbers = append(res.lineNumbers, currentPhysicalLine)
+							clear(rowValues)
+
+							for i, key := range colIndexToKey {
+								num := valNums[i]
+								if strings.HasSuffix(key, "_mb") {
+									rowValues[key] = math.Round((num/1024.0)*100) / 100
+								} else {
+									rowValues[key] = num
+								}
+								res.headerSeenCols[key] = true
+							}
+
+							var totalMB, availMB, freeMB float64
+							hasTotal := false
+							hasAvail := false
+							hasFree := false
+							if v, ok := rowValues["mem_total_mb"]; ok {
+								totalMB = v
+								hasTotal = true
+							}
+							if v, ok := rowValues["mem_avail_mb"]; ok {
+								availMB = v
+								hasAvail = true
+							}
+							if v, ok := rowValues["mem_free_mb"]; ok {
+								freeMB = v
+								hasFree = true
+							}
+
+							if hasTotal && totalMB > 0 {
+								var usedMB float64
+								if hasAvail {
+									usedMB = totalMB - availMB
+								} else if hasFree {
+									usedMB = totalMB - freeMB
+								}
+								if usedMB < 0 {
+									usedMB = 0
+								}
+								if usedMB > totalMB {
+									usedMB = totalMB
+								}
+								rowValues["mem_used_mb"] = math.Round(usedMB*100) / 100
+								pct := (usedMB / totalMB) * 100.0
+								if pct < 0 {
+									pct = 0
+								} else if pct > 100 {
+									pct = 100
+								}
+								rowValues["mem_util_pct"] = math.Round(pct*10) / 10
+								res.headerSeenCols["mem_used_mb"] = true
+								res.headerSeenCols["mem_util_pct"] = true
+							}
+
+							if swapTotal, ok := rowValues["swap_total_mb"]; ok && swapTotal > 0 {
+								if swapFree, ok := rowValues["swap_free_mb"]; ok {
+									swapUsed := swapTotal - swapFree
+									if swapUsed < 0 {
+										swapUsed = 0
+									}
+									if swapUsed > swapTotal {
+										swapUsed = swapTotal
+									}
+									rowValues["swap_used_mb"] = math.Round(swapUsed*100) / 100
+									res.headerSeenCols["swap_used_mb"] = true
+								}
+							}
+
+							for _, k := range defaultMeminfoMetricOrder {
+								if v, ok := rowValues[k]; ok {
+									res.systemMetrics[k] = append(res.systemMetrics[k], v)
+								} else {
+									res.systemMetrics[k] = append(res.systemMetrics[k], 0)
+								}
 							}
 						}
 					}
@@ -867,6 +1009,7 @@ func parseMeminfoChunkRange(
 }
 
 func (p *meminfoNativeParser) ParseStream(ctx context.Context, pCtx NativeParseContext) (*model.ChartDataResponse, error) {
+	ctx = withChartReducerBudget(ctx, pCtx.MaxMemoryBudget)
 	if ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -889,14 +1032,76 @@ func (p *meminfoNativeParser) ParseStream(ctx context.Context, pCtx NativeParseC
 	filePath := pCtx.TargetFilePath
 
 	initialCols := findInitialMeminfoHeader(filePath)
-	plans, pErr := planMeminfoChunks(ctx, filePath, fileSize, 16*1024*1024, 16, initialCols, baseDate)
-	if pErr != nil {
-		return nil, pErr
+	useReducer := fileSize >= 32*1024*1024 || pCtx.ForceStreaming || pCtx.BucketCount > 0
+	numBuckets := pCtx.BucketCount
+	if numBuckets <= 0 {
+		numBuckets = 1000
+	}
+	var startUnix, endUnix int64
+	chunkSize := int64(16 * 1024 * 1024)
+	if pCtx.ChunkSizeBytes > 0 {
+		chunkSize = pCtx.ChunkSizeBytes
+	} else if useReducer && chunkSize > 8*1024*1024 {
+		chunkSize = 8 * 1024 * 1024
+	}
+	maxWorkers := runtime.NumCPU()
+	if pCtx.MaxWorkers > 0 {
+		maxWorkers = pCtx.MaxWorkers
+	} else if maxWorkers > 32 {
+		maxWorkers = 32
+	}
+
+	var plans []meminfoChunkPlan
+	if useReducer {
+		isSampleBoundary := func(line []byte) bool {
+			trimmed := bytes.TrimSpace(line)
+			if len(trimmed) == 0 {
+				return false
+			}
+			if trimmed[0] >= '0' && trimmed[0] <= '9' {
+				return true
+			}
+			if trimmed[0] == '[' || bytes.HasPrefix(trimmed, []byte("MemTotal:")) || bytes.HasPrefix(trimmed, []byte("memtotal:")) {
+				return true
+			}
+			return false
+		}
+		chunkRanges := PlanSampleChunkRanges(filePath, fileSize, chunkSize, maxWorkers, isSampleBoundary)
+		if len(chunkRanges) > 0 {
+			states, su, eu, err := scanChartChunkStates(ctx, filePath, chunkRanges, "meminfo", baseDate)
+			if err != nil {
+				return nil, err
+			}
+			startUnix, endUnix = su, eu
+
+			plans = make([]meminfoChunkPlan, len(chunkRanges))
+			for i, cr := range chunkRanges {
+				if len(states[i].header) == 0 {
+					states[i].header = initialCols
+				}
+				plans[i] = meminfoChunkPlan{
+					Index:         i,
+					StartOffset:   cr.StartOffset,
+					EndOffset:     cr.EndOffset,
+					StartLine:     cr.StartLine,
+					InheritedCols: states[i].header,
+					InheritedDate: states[i].date,
+					LastHour:      states[i].hour,
+				}
+			}
+		}
+	}
+	if len(plans) == 0 {
+		var pErr error
+		plans, pErr = planMeminfoChunks(ctx, filePath, fileSize, chunkSize, maxWorkers, initialCols, baseDate)
+		if pErr != nil {
+			return nil, pErr
+		}
 	}
 	numWorkers := len(plans)
 	chunks := make([]*meminfoChunkData, numWorkers)
 	if numWorkers == 1 {
-		cData, err := parseMeminfoChunkRange(ctx, filePath, 0, fileSize, plans[0].StartLine, plans[0].InheritedDate, pCtx.StartTime, pCtx.EndTime, plans[0].InheritedCols, plans[0].LastHour, plans[0].Is12Hour)
+		cData, err := parseMeminfoChunkRange(ctx, filePath, 0, fileSize, plans[0].StartLine, plans[0].InheritedDate, pCtx.StartTime, pCtx.EndTime, plans[0].InheritedCols, plans[0].LastHour, plans[0].Is12Hour, useReducer, startUnix, endUnix, numBuckets, pCtx.MaxTargets, pCtx.MaxMemoryBudget)
 		if err != nil {
 			return nil, err
 		}
@@ -914,7 +1119,7 @@ func (p *meminfoNativeParser) ParseStream(ctx context.Context, pCtx NativeParseC
 					chunks[plan.Index] = &meminfoChunkData{err: ctx.Err()}
 					return
 				}
-				cData, err := parseMeminfoChunkRange(ctx, filePath, plan.StartOffset, plan.EndOffset, plan.StartLine, plan.InheritedDate, pCtx.StartTime, pCtx.EndTime, plan.InheritedCols, plan.LastHour, plan.Is12Hour)
+				cData, err := parseMeminfoChunkRange(ctx, filePath, plan.StartOffset, plan.EndOffset, plan.StartLine, plan.InheritedDate, pCtx.StartTime, pCtx.EndTime, plan.InheritedCols, plan.LastHour, plan.Is12Hour, useReducer, startUnix, endUnix, numBuckets, pCtx.MaxTargets, pCtx.MaxMemoryBudget)
 				if err != nil {
 					cData = &meminfoChunkData{err: err}
 				}
@@ -928,6 +1133,86 @@ func (p *meminfoNativeParser) ParseStream(ctx context.Context, pCtx NativeParseC
 		if c != nil && c.err != nil {
 			return nil, c.err
 		}
+	}
+
+	if useReducer {
+		mainReducer := newReducerForContext(ctx, startUnix, endUnix, numBuckets, len(defaultMeminfoMetricOrder))
+		if pCtx.MaxTargets > 0 {
+			mainReducer.SetMaxTargets(pCtx.MaxTargets)
+		}
+		if pCtx.MaxMemoryBudget > 0 {
+			mainReducer.SetMaxMemoryBudget(pCtx.MaxMemoryBudget)
+		}
+		globalSeenCols := make(map[string]bool)
+		for _, c := range chunks {
+			if c != nil {
+				for k := range c.headerSeenCols {
+					globalSeenCols[k] = true
+				}
+				if c.reducer != nil {
+					if err := mainReducer.Merge(c.reducer); err != nil {
+						return nil, err
+					}
+				}
+			}
+		}
+		if mainReducer.replay != nil {
+			return nil, errReducerReplayComplete
+		}
+		finalTimestamps, finalLines := mainReducer.BuildReducedTimeline(maxPoints)
+		if err := mainReducer.CompleteSelectedSamples(ctx, finalTimestamps, finalLines, func(replayCtx context.Context) error {
+			_, replayErr := p.ParseStream(replayCtx, pCtx)
+			return replayErr
+		}); err != nil {
+			return nil, err
+		}
+		targetIdx := mainReducer.GetOrCreateTarget("system")
+		if targetIdx < 0 {
+			return nil, ErrResourceBudgetExceeded
+		}
+		metrics, _ := mainReducer.ExtractTargetSeries(targetIdx, finalTimestamps)
+
+		var series []model.ChartSeries
+		for mIdx, metricKey := range defaultMeminfoMetricOrder {
+			if !globalSeenCols[metricKey] {
+				continue
+			}
+			meta, ok := defaultMeminfoMetricMap[metricKey]
+			if !ok {
+				continue
+			}
+			vals := metrics[mIdx]
+			series = append(series, model.ChartSeries{
+				Name:        meta.Label,
+				Group:       meta.Group,
+				Target:      "system",
+				Metric:      metricKey,
+				Unit:        meta.Unit,
+				Color:       meta.Color,
+				ChartType:   "line",
+				Tags:        map[string]string{"category": "system"},
+				Data:        vals,
+				LineNumbers: finalLines,
+			})
+		}
+		rawTotal := int(mainReducer.TotalPoints())
+		resp := &model.ChartDataResponse{
+			Title:       "Linux 系统内存物理分布与消耗分析 (/proc/meminfo)",
+			Description: "内核级多核并行零拷贝流式解析器，支持可用内存、已用占比、缓存/缓冲区、Dirty 写回、Slab 与分页表多维秒级直出",
+			TotalPoints: rawTotal,
+			XAxis: model.ChartXAxis{
+				Label:       "时间",
+				Type:        "time",
+				Data:        finalTimestamps,
+				LineNumbers: finalLines,
+			},
+			Groups: defaultMeminfoGroups,
+			Series: series,
+		}
+		resp = FinalizeChartResponse(resp, "native:meminfo", len(chunks), maxPoints)
+		resp.Downsampled = true
+		resp.Resolution = fmt.Sprintf("Go原生极速引擎 (多核并行 %d核并发, 保真分桶 %d桶, 极值降采样 %d点)", len(chunks), numBuckets, len(resp.XAxis.Data))
+		return resp, nil
 	}
 
 	// 合并分块结果 (带全局跨午夜时钟校准)
@@ -1061,7 +1346,7 @@ func (p *meminfoNativeParser) ParseStream(ctx context.Context, pCtx NativeParseC
 	resp.Anomalies = allRawAnomalies
 
 	// 2. 极值降采样 (保证 100% 突变保留)
-	resp = FinalizeChartResponse(resp, "meminfo", numWorkers, maxPoints)
+	resp = FinalizeChartResponse(resp, "meminfo", len(chunks), maxPoints)
 
 	if pCtx.TargetGroup != "" && pCtx.TargetGroup != "__all__" {
 		resp = filterResponseByGroup(resp, pCtx.TargetGroup)

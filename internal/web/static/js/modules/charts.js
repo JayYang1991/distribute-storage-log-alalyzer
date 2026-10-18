@@ -3,6 +3,22 @@
 (function() {
   const app = window.app || {};
   Object.assign(app, {
+  chartPatternMatches(pattern, value, flags = "") {
+    try {
+      let source = String(pattern);
+      const enabled = new Set(flags);
+      let prefix;
+      while ((prefix = source.match(/^\(\?([ims]*)(?:-([ims]*))?\)/)) && (prefix[1] || prefix[2])) {
+        for (const flag of prefix[1]) enabled.add(flag);
+        for (const flag of prefix[2] || "") enabled.delete(flag);
+        source = source.slice(prefix[0].length);
+      }
+      return new RegExp(source, Array.from(enabled).join("")).test(String(value));
+    } catch (e) {
+      return false;
+    }
+  },
+
   // ================= 时序点位图表脚本与动态可视化引擎 =================
 
   async loadChartScripts() {
@@ -823,7 +839,7 @@ print(json.dumps(result))
         const r = (this.chartScripts || []).find(x => x.id === scriptRuleID) ||
                   (this.currentMatchedChartRules || []).find(x => x.id === scriptRuleID);
         if (r && r.cluster_mappings && r.cluster_mappings.length > 0) {
-          const m = r.cluster_mappings.find(cm => cm.file_pattern && new RegExp(cm.file_pattern, "i").test(filePath)) ||
+          const m = r.cluster_mappings.find(cm => cm.file_pattern && this.chartPatternMatches(cm.file_pattern, filePath, "i")) ||
                     r.cluster_mappings.find(cm => !cm.file_pattern) || null;
           if (m && m.clusters && m.clusters.length > 0 && m.clusters[0].name) {
             initialGroup = "🌟 " + m.clusters[0].name;
@@ -1534,7 +1550,7 @@ print(json.dumps(result))
     let matchedClusters = null;
     if (rule && rule.cluster_mappings) {
       for (const m of rule.cluster_mappings) {
-        if (m.file_pattern && new RegExp(m.file_pattern).test(fileName)) {
+        if (m.file_pattern && this.chartPatternMatches(m.file_pattern, fileName)) {
           matchedExclude = m.exclude_point_pattern || "";
           matchedClusters = m.clusters || [];
           break;
@@ -2172,7 +2188,7 @@ print(json.dumps(result))
     let mappings = rule.cluster_mappings || [];
     let found = false;
     for (const m of mappings) {
-      if (m.file_pattern && new RegExp(m.file_pattern).test(fileName)) {
+      if (m.file_pattern && this.chartPatternMatches(m.file_pattern, fileName)) {
         m.clusters = clusters;
         m.exclude_point_pattern = excludePattern;
         found = true;
@@ -2701,12 +2717,12 @@ print(json.dumps(result))
 
       // 触发原生 Canvas 绘制
       this.initChartCanvas();
-      setTimeout(() => {
+      requestAnimationFrame(() => {
         this.drawChart();
         if (state.targetTime) {
           this.locateChartTime(state.targetTime);
         }
-      }, 50);
+      });
 
       // PUMP 两阶段渐进式加载：首屏直出后，后台静默预加载全量点位数据至本地缓存，保障 0ms 切组
       if (isPump && curGroup && !state.hasPreloadedAll) {
@@ -3924,7 +3940,7 @@ print(json.dumps(result))
     let matchedMapping = null;
     if (rule && rule.cluster_mappings && rule.cluster_mappings.length > 0) {
       const fileName = (data && data.matched_file) || "";
-      matchedMapping = rule.cluster_mappings.find(m => m.file_pattern && new RegExp(m.file_pattern, "i").test(fileName)) ||
+      matchedMapping = rule.cluster_mappings.find(m => m.file_pattern && this.chartPatternMatches(m.file_pattern, fileName, "i")) ||
                        rule.cluster_mappings.find(m => !m.file_pattern) || null;
     }
 
@@ -3997,7 +4013,7 @@ print(json.dumps(result))
           s._displayUnit = "总值";
           s._axisTitle = "累计量";
         }
-      } else if (latPatStr && new RegExp(latPatStr, "i").test(target)) {
+      } else if (latPatStr && this.chartPatternMatches(latPatStr, target, "i")) {
         if (!metric || metric === "avg" || metric === "max" || metric === "min" || metric === "val") {
           s._dim = "latency";
           s._isLatency = true;
@@ -4023,7 +4039,7 @@ print(json.dumps(result))
             s.unit = "ms";
           }
         }
-      } else if (bwPatStr && new RegExp(bwPatStr, "i").test(target) && metric === "sum") {
+      } else if (bwPatStr && this.chartPatternMatches(bwPatStr, target, "i") && metric === "sum") {
         s._dim = "bandwidth";
         s._isBwRate = true;
         const arr = s.Data || s.data || [];
@@ -4033,7 +4049,7 @@ print(json.dumps(result))
             if (r > maxBwRate) maxBwRate = r;
           }
         });
-      } else if (qpsPatStr && new RegExp(qpsPatStr, "i").test(target) && metric === "req") {
+      } else if (qpsPatStr && this.chartPatternMatches(qpsPatStr, target, "i") && metric === "req") {
         s._dim = "qps";
         s._isQpsRate = true;
         s._displayUnit = "ops/s";
@@ -7525,7 +7541,7 @@ print(json.dumps(result))
     if (isPump) {
       const r = (this.chartScripts || []).find(x => x.id === ruleID);
       if (r && r.cluster_mappings && r.cluster_mappings.length > 0) {
-        const m = r.cluster_mappings.find(cm => cm.file_pattern && new RegExp(cm.file_pattern, "i").test(filePath)) ||
+        const m = r.cluster_mappings.find(cm => cm.file_pattern && this.chartPatternMatches(cm.file_pattern, filePath, "i")) ||
                   r.cluster_mappings.find(cm => !cm.file_pattern) || null;
         if (m && m.clusters && m.clusters.length > 0 && m.clusters[0].name) {
           targetGroup = "🌟 " + m.clusters[0].name;

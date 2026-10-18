@@ -41,9 +41,9 @@ type BaselineEngineResult struct {
 	LateTargetDetected     bool    `json:"late_target_detected"`
 	CorrectnessPassed      bool    `json:"correctness_passed"`
 	GenerationTimeMs       float64 `json:"generation_time_ms"`
-	ProcessDurationMs      float64 `json:"process_duration_ms"` // 子进程全生命周期耗时
-	ProcessOverheadMs      float64 `json:"process_overhead_ms"` // 进程启动与运行时开销
-	APIPendingStatus       string  `json:"api_pending_status"`  // API 传输度量标记
+	ProcessDurationMs      float64 `json:"process_duration_ms"`    // 子进程全生命周期耗时
+	ProcessOverheadMs      float64 `json:"process_overhead_ms"`    // 进程启动与运行时开销
+	APIPendingStatus       string  `json:"api_pending_status"`     // API 传输度量标记
 	BrowserPendingStatus   string  `json:"browser_pending_status"` // 浏览器 DOM 与重绘度量标记
 	ValidationError        string  `json:"validation_error,omitempty"`
 	Error                  string  `json:"error,omitempty"`
@@ -52,6 +52,9 @@ type BaselineEngineResult struct {
 // BaselineReport 全量十引擎基准报告
 type BaselineReport struct {
 	Timestamp      string                 `json:"timestamp"`
+	GoVersion      string                 `json:"go_version"`
+	CPUs           int                    `json:"cpus"`
+	GOMAXPROCS     int                    `json:"gomaxprocs"`
 	TargetSizeMB   int                    `json:"target_size_mb"`
 	SLOThresholdMs float64                `json:"slo_threshold_ms"`
 	MemBudgetMB    int                    `json:"mem_budget_mb"`
@@ -166,7 +169,8 @@ func RunHarness(
 	}
 
 	report := &BaselineReport{
-		Timestamp:      time.Now().Format(time.RFC3339),
+		Timestamp: time.Now().Format(time.RFC3339),
+		GoVersion: runtime.Version(), CPUs: runtime.NumCPU(), GOMAXPROCS: runtime.GOMAXPROCS(0),
 		TargetSizeMB:   sizeMiB,
 		SLOThresholdMs: 1000.0,
 		MemBudgetMB:    memBudgetMB,
@@ -176,7 +180,7 @@ func RunHarness(
 		Results:        make([]BaselineEngineResult, 0, len(enginesToRun)),
 	}
 
-	modeLabel := "512MiB 极限性能与资源基准测试"
+	modeLabel := fmt.Sprintf("%dMiB 大文件性能与资源基准测试", sizeMiB)
 	if smoke {
 		modeLabel = fmt.Sprintf("SMOKE 验证模式 (%dMiB, 非 512MiB 认证)", sizeMiB)
 	}
@@ -513,7 +517,7 @@ func readProcRSSMB(pid int) (float64, error) {
 
 func printSummaryTable(r *BaselineReport) {
 	fmt.Printf("\n===================================================================================================================================\n")
-	fmt.Printf(" 📊 十大原生引擎 512MiB 基准测试性能汇总表 (SLO 门禁: 后端总耗时 <= 1000.0ms, 内存上限: %dMB)\n", r.MemBudgetMB)
+	fmt.Printf(" 📊 原生引擎 %dMiB 基准测试性能汇总表 (SLO 门禁: 后端总耗时 <= 1000.0ms, 内存上限: %dMB)\n", r.TargetSizeMB, r.MemBudgetMB)
 	fmt.Printf("===================================================================================================================================\n")
 	fmt.Printf("%-12s | %-16s | %8s | %10s | %8s | %9s | %8s | %8s | %7s | %6s | %5s\n",
 		"引擎 ID", "最终状态", "大小(MB)", "后端总耗时", "JSON(ms)", "磁盘缓存", "内存缓存", "峰值RSS", "系列/点", "突变", "保真")
