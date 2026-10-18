@@ -67,16 +67,16 @@ type pumpRawRecord struct {
 
 // pumpBucketEnvelope 描述单个点位在某个时间桶内的双极值保真物理状态
 type pumpBucketEnvelope struct {
-	hasData      bool
-	minVal       float64
-	minTS        string
-	minLine      int
-	minRecord    pumpRawRecord // 保留波谷时刻全部指标与物理行号
+	hasData   bool
+	minVal    float64
+	minTS     string
+	minLine   int
+	minRecord pumpRawRecord // 保留波谷时刻全部指标与物理行号
 
-	maxVal       float64
-	maxTS        string
-	maxLine      int
-	maxRecord    pumpRawRecord // 保留波峰时刻全部指标与物理行号 (关键：瞬态尖峰零失真)
+	maxVal    float64
+	maxTS     string
+	maxLine   int
+	maxRecord pumpRawRecord // 保留波峰时刻全部指标与物理行号 (关键：瞬态尖峰零失真)
 
 	firstTS      string
 	firstLine    int
@@ -88,104 +88,238 @@ type pumpBucketEnvelope struct {
 // pumpChunkData 单个并行 Worker 的分块解析成果
 type pumpChunkData struct {
 	records        []pumpRawRecord
-	pointNames     map[string]string               // pointName -> pointID
+	pointNames     map[string]string // pointName -> pointID
 	timestamps     []string
 	pointEnvelopes map[string][]pumpBucketEnvelope // pointName -> []pumpBucketEnvelope (针对 500MB+ 流式保真包络)
 }
 
-// parsePumpUnix 零堆分配快速将 PUMP 时间戳 (YYYY-MM-DD HH:MM:SS) 转换为 Epoch 秒
+// isValidPumpTimeBytes 校验时间列格式: HH:MM:SS 或 HH:MM:SS.fraction[Z]
+func isValidPumpTimeBytes(timeBytes []byte) bool {
+	if len(timeBytes) < 8 {
+		return false
+	}
+	if timeBytes[0] < '0' || timeBytes[0] > '9' || timeBytes[1] < '0' || timeBytes[1] > '9' ||
+		timeBytes[2] != ':' ||
+		timeBytes[3] < '0' || timeBytes[3] > '9' || timeBytes[4] < '0' || timeBytes[4] > '9' ||
+		timeBytes[5] != ':' ||
+		timeBytes[6] < '0' || timeBytes[6] > '9' || timeBytes[7] < '0' || timeBytes[7] > '9' {
+		return false
+	}
+	if len(timeBytes) == 8 {
+		return true
+	}
+	if timeBytes[8] != '.' {
+		return false
+	}
+	digits := 0
+	for i := 9; i < len(timeBytes); i++ {
+		c := timeBytes[i]
+		if i == len(timeBytes)-1 && (c == 'Z' || c == 'z') {
+			break
+		}
+		if c < '0' || c > '9' {
+			return false
+		}
+		digits++
+	}
+	return digits > 0
+}
+
+// parsePumpUnix 零堆分配严格校验并快速将 PUMP 时间戳 (YYYY-MM-DD HH:MM:SS[.fraction[Z]]) 转换为 Epoch 秒
 func parsePumpUnix(ts string) (int64, bool) {
 	if len(ts) < 19 {
 		return 0, false
 	}
-	if ts[4] != '-' || ts[7] != '-' || ts[10] != ' ' || ts[13] != ':' || ts[16] != ':' {
+	// 严格校验前 19 位每个字符的类型
+	for _, idx := range []int{0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18} {
+		if ts[idx] < '0' || ts[idx] > '9' {
+			return 0, false
+		}
+	}
+	if ts[4] != '-' || ts[7] != '-' || (ts[10] != ' ' && ts[10] != 'T') || ts[13] != ':' || ts[16] != ':' {
 		return 0, false
 	}
+
+	// 若长度超过 19，必须是合法的微秒/小数后缀 (如 ".123456" 或 ".123456Z")，严禁其它非法后缀
+	if len(ts) > 19 {
+		if ts[19] != '.' {
+			return 0, false
+		}
+		digits := 0
+		for i := 20; i < len(ts); i++ {
+			c := ts[i]
+			if i == len(ts)-1 && (c == 'Z' || c == 'z') {
+				break
+			}
+			if c < '0' || c > '9' {
+				return 0, false
+			}
+			digits++
+		}
+		if digits == 0 {
+			return 0, false
+		}
+	}
+
 	y := int(ts[0]-'0')*1000 + int(ts[1]-'0')*100 + int(ts[2]-'0')*10 + int(ts[3]-'0')
 	m := int(ts[5]-'0')*10 + int(ts[6]-'0')
 	d := int(ts[8]-'0')*10 + int(ts[9]-'0')
 	hh := int(ts[11]-'0')*10 + int(ts[12]-'0')
 	mm := int(ts[14]-'0')*10 + int(ts[15]-'0')
 	ss := int(ts[17]-'0')*10 + int(ts[18]-'0')
-	if y < 1970 || m < 1 || m > 12 || d < 1 || d > 31 || hh > 23 || mm > 59 || ss > 59 {
+
+	if y < 1970 || y > 9999 || m < 1 || m > 12 || hh > 23 || mm > 59 || ss > 59 || d < 1 {
 		return 0, false
 	}
+
+	// 严格校验日历公历大小月与闰年
+	maxDays := 31
+	switch m {
+	case 4, 6, 9, 11:
+		maxDays = 30
+	case 2:
+		isLeap := (y%4 == 0 && y%100 != 0) || (y%400 == 0)
+		if isLeap {
+			maxDays = 29
+		} else {
+			maxDays = 28
+		}
+	}
+	if d > maxDays {
+		return 0, false
+	}
+
 	t := time.Date(y, time.Month(m), d, hh, mm, ss, 0, time.UTC)
+	if t.Day() != d || int(t.Month()) != m || t.Year() != y {
+		return 0, false
+	}
 	return t.Unix(), true
 }
 
-// probePumpLogTimeRange 毫秒级探测文件首尾，快速提取全局起止时间戳 (< 0.1ms)
-func probePumpLogTimeRange(filePath string, fileSize int64) (startTS, endTS string, startUnix, endUnix int64, err error) {
+// parseValidPumpProbeLine 校验并提取探测行中的有效时间戳与数值
+func parseValidPumpProbeLine(line []byte, fieldsBuf [][]byte) (string, int64, bool) {
+	cleanLine := bytes.TrimSpace(line)
+	if len(cleanLine) == 0 {
+		return "", 0, false
+	}
+	fields := FastSplitFields(cleanLine, fieldsBuf)
+	if len(fields) < 11 {
+		return "", 0, false
+	}
+	dateBytes := fields[0]
+	timeBytes := fields[1]
+	if !isValidPumpTimeBytes(timeBytes) {
+		return "", 0, false
+	}
+	timePart := timeBytes[:8]
+	ts := string(dateBytes) + " " + string(timePart)
+	u, ok := parsePumpUnix(ts)
+	if !ok {
+		return "", 0, false
+	}
+	// 校验所有 7 项指标列为合法有限浮点数，防止损坏数据行定义包络区间
+	for i := 4; i <= 10; i++ {
+		val, ok := ParseFloatBytes(fields[i])
+		if !ok || math.IsNaN(val) || math.IsInf(val, 0) {
+			return "", 0, false
+		}
+	}
+	return ts, u, true
+}
+
+// probePumpLogTimeRange 毫秒级自适应探测文件首尾，快速提取全局起止时间戳
+func probePumpLogTimeRange(ctx context.Context, filePath string, fileSize int64) (startTS, endTS string, startUnix, endUnix int64, err error) {
+	if ctx != nil && ctx.Err() != nil {
+		return "", "", 0, 0, ctx.Err()
+	}
 	file, err := os.Open(filePath)
 	if err != nil {
 		return "", "", 0, 0, err
 	}
 	defer file.Close()
 
-	// 1. 前向探测：读取前 32KB 获取首个有效时间戳
-	headBuf := make([]byte, 32*1024)
-	n, _ := io.ReadFull(file, headBuf)
-	headBuf = headBuf[:n]
-
-	scanner := bufio.NewScanner(bytes.NewReader(headBuf))
 	fieldsBuf := make([][]byte, 16)
-	for scanner.Scan() {
-		line := bytes.TrimSpace(scanner.Bytes())
-		if len(line) == 0 {
-			continue
+	lineBuf := make([]byte, 0, 4096)
+
+	// 1. 前向探测：首部流式物理行读取，支持自适应扩展 (32KB -> 128KB -> 512KB -> 2MB -> 全文件线性兜底)
+	// 使用 ReadPhysicalLine 处理超长噪声行与 CRLF，绝不因 64KB 限制截断
+	reader := bufio.NewReaderSize(file, 256*1024)
+	var forwardBytes int64
+	for {
+		if ctx != nil && ctx.Err() != nil {
+			return "", "", 0, 0, ctx.Err()
 		}
-		fields := FastSplitFields(line, fieldsBuf)
-		if len(fields) >= 11 {
-			dateBytes := fields[0]
-			timeBytes := fields[1]
-			timePart := timeBytes
-			if dotIdx := bytes.IndexByte(timeBytes, '.'); dotIdx > 0 {
-				timePart = timeBytes[:dotIdx]
-			}
-			ts := string(dateBytes) + " " + string(timePart)
-			if u, ok := parsePumpUnix(ts); ok {
+		line, nRead, rErr := ReadPhysicalLine(reader, lineBuf)
+		forwardBytes += nRead
+		if len(line) > 0 {
+			if ts, u, ok := parseValidPumpProbeLine(line, fieldsBuf); ok {
 				startTS = ts
 				startUnix = u
 				break
 			}
 		}
+		if rErr != nil {
+			break
+		}
 	}
 
 	if startUnix == 0 {
-		return "", "", 0, 0, fmt.Errorf("no valid pump timestamp found in file head")
+		return "", "", 0, 0, fmt.Errorf("no valid pump timestamp found in file")
 	}
 
-	// 2. 后向探测：读取末尾 32KB 获取最后一个有效时间戳
-	tailOffset := int64(0)
-	if fileSize > 32*1024 {
-		tailOffset = fileSize - 32*1024
-	}
-	if _, err := file.Seek(tailOffset, io.SeekStart); err != nil {
-		return startTS, startTS, startUnix, startUnix, nil
-	}
-
-	tailBuf := make([]byte, 32*1024)
-	nTail, _ := io.ReadFull(file, tailBuf)
-	tailBuf = tailBuf[:nTail]
-
-	tailScanner := bufio.NewScanner(bytes.NewReader(tailBuf))
-	for tailScanner.Scan() {
-		line := bytes.TrimSpace(tailScanner.Bytes())
-		if len(line) == 0 {
-			continue
+	// 2. 后向探测：末尾窗口探测 (自适应 64KB -> 256KB -> 2MB -> 若全为噪声则回退为全文件线性扫描)
+	probeSizes := []int64{64 * 1024, 256 * 1024, 2 * 1024 * 1024}
+	for _, pSize := range probeSizes {
+		if pSize > fileSize {
+			pSize = fileSize
 		}
-		fields := FastSplitFields(line, fieldsBuf)
-		if len(fields) >= 11 {
-			dateBytes := fields[0]
-			timeBytes := fields[1]
-			timePart := timeBytes
-			if dotIdx := bytes.IndexByte(timeBytes, '.'); dotIdx > 0 {
-				timePart = timeBytes[:dotIdx]
+		tailOffset := fileSize - pSize
+		if tailOffset < 0 {
+			tailOffset = 0
+		}
+		if _, sErr := file.Seek(tailOffset, io.SeekStart); sErr != nil {
+			break
+		}
+		tailReader := bufio.NewReaderSize(file, 256*1024)
+		// 如果从中间偏移读取，跳过首个截断物理行
+		if tailOffset > 0 {
+			_, _, _ = ReadPhysicalLine(tailReader, lineBuf)
+		}
+		for {
+			if ctx != nil && ctx.Err() != nil {
+				return "", "", 0, 0, ctx.Err()
 			}
-			ts := string(dateBytes) + " " + string(timePart)
-			if u, ok := parsePumpUnix(ts); ok {
-				endTS = ts
-				endUnix = u
+			line, _, rErr := ReadPhysicalLine(tailReader, lineBuf)
+			if len(line) > 0 {
+				if ts, u, ok := parseValidPumpProbeLine(line, fieldsBuf); ok {
+					endTS = ts
+					endUnix = u
+				}
+			}
+			if rErr != nil {
+				break
+			}
+		}
+		if endUnix > 0 || pSize >= fileSize {
+			break
+		}
+	}
+
+	// 若末尾窗口由于海量尾部噪声 (>2MB) 未能探测到有效记录，继续从 forwardBytes 单向扫描至末尾，维持整体 O(N) 复杂度
+	if endUnix == 0 && forwardBytes < fileSize {
+		for {
+			if ctx != nil && ctx.Err() != nil {
+				return "", "", 0, 0, ctx.Err()
+			}
+			line, _, rErr := ReadPhysicalLine(reader, lineBuf)
+			if len(line) > 0 {
+				if ts, u, ok := parseValidPumpProbeLine(line, fieldsBuf); ok {
+					endTS = ts
+					endUnix = u
+				}
+			}
+			if rErr != nil {
+				break
 			}
 		}
 	}
@@ -345,7 +479,7 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 	if isWindowActive {
 		// 若单边缺失时间戳，利用首尾快速探测补齐
 		if wStartUnix == 0 || wEndUnix == 0 {
-			_, _, sU, eU, pErr := probePumpLogTimeRange(pCtx.TargetFilePath, fileSize)
+			_, _, sU, eU, pErr := probePumpLogTimeRange(ctx, pCtx.TargetFilePath, fileSize)
 			if pErr == nil {
 				if wStartUnix == 0 {
 					wStartUnix = sU
@@ -369,7 +503,7 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 	if !isWindowActive {
 		// 全景概览模式：针对整文件规划大颗粒度流式包络
 		if fileSize >= 2*1024*1024 || pCtx.BucketCount > 0 {
-			_, _, sU, eU, pErr := probePumpLogTimeRange(pCtx.TargetFilePath, fileSize)
+			_, _, sU, eU, pErr := probePumpLogTimeRange(ctx, pCtx.TargetFilePath, fileSize)
 			if pErr == nil && eU > sU {
 				duration := eU - sU
 				if duration > int64(numBuckets) || fileSize >= 64*1024*1024 || pCtx.BucketCount > 0 {
@@ -1122,10 +1256,15 @@ func parsePumpChunkRange(
 	var lastTimeBytes []byte
 	var lastFullTS string
 	var lastBIdx int = -1
+	var lastU int64
 
 	for {
 		if ctx != nil && ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+
+		if endOffset > 0 && (startOffset+bytesConsumed) >= endOffset {
+			break
 		}
 
 		// 零拷贝读行 (首选 ReadSlice，避免为每行分配独立切片)
@@ -1153,25 +1292,31 @@ func parsePumpChunkRange(
 					dateBytes := fields[0]
 					timeBytes := fields[1]
 
-					// 截断微秒部分 (如 14:00:01.123456 -> 14:00:01)
-					timePart := timeBytes
-					if dotIdx := bytes.IndexByte(timeBytes, '.'); dotIdx > 0 {
-						timePart = timeBytes[:dotIdx]
+					if !isValidPumpTimeBytes(timeBytes) {
+						goto checkBoundary
 					}
+					timePart := timeBytes[:8]
 
 					var fullTS string
-					isNewTS := false
+					var u int64
 					if len(lastFullTS) > 0 && bytes.Equal(dateBytes, lastDateBytes) && bytes.Equal(timePart, lastTimeBytes) {
 						fullTS = lastFullTS
+						u = lastU
 					} else {
+						tsCandidate := string(dateBytes) + " " + string(timePart)
+						unixVal, validTS := parsePumpUnix(tsCandidate)
+						if !validTS {
+							goto checkBoundary
+						}
+						u = unixVal
 						lastDateBytes = append(lastDateBytes[:0], dateBytes...)
 						lastTimeBytes = append(lastTimeBytes[:0], timePart...)
-						fullTS = string(dateBytes) + " " + string(timePart)
+						fullTS = tsCandidate
 						lastFullTS = fullTS
-						isNewTS = true
+						lastU = u
 
 						if useEnvelope {
-							if u, ok := parsePumpUnix(fullTS); ok && bucketWidthSec > 0 {
+							if bucketWidthSec > 0 {
 								bIdx := int(float64(u-startUnix) / bucketWidthSec)
 								if bIdx < 0 {
 									bIdx = 0
@@ -1185,111 +1330,125 @@ func parsePumpChunkRange(
 						}
 					}
 
-					// 时间窗口过滤与按序短路加速 (PUMP 日志严格单调递增，超出结束时间后整块提前终止)
-					if endTimeWindow != "" && fullTS > endTimeWindow {
-						break
+					// 时间窗口过滤：不匹配则直接跳过，切勿提前 break（杜绝由于偶发乱序采样截断后续合法点位）
+					if !IsTimestampInWindow(fullTS, startTimeWindow, endTimeWindow) {
+						goto checkBoundary
 					}
-					if IsTimestampInWindow(fullTS, startTimeWindow, endTimeWindow) {
-						if isNewTS && !useEnvelope {
+
+					// 零分配严格浮点数解析与合法性校验 (拒绝非法格式、NaN、Inf 与缺失字段)
+					reqVal, ok1 := ParseFloatBytes(fields[4])
+					succVal, ok2 := ParseFloatBytes(fields[5])
+					failVal, ok3 := ParseFloatBytes(fields[6])
+					avgVal, ok4 := ParseFloatBytes(fields[7])
+					maxVal, ok5 := ParseFloatBytes(fields[8])
+					minVal, ok6 := ParseFloatBytes(fields[9])
+					sumVal, ok7 := ParseFloatBytes(fields[10])
+					if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 || !ok6 || !ok7 {
+						goto checkBoundary
+					}
+					if math.IsNaN(reqVal) || math.IsInf(reqVal, 0) ||
+						math.IsNaN(succVal) || math.IsInf(succVal, 0) ||
+						math.IsNaN(failVal) || math.IsInf(failVal, 0) ||
+						math.IsNaN(avgVal) || math.IsInf(avgVal, 0) ||
+						math.IsNaN(maxVal) || math.IsInf(maxVal, 0) ||
+						math.IsNaN(minVal) || math.IsInf(minVal, 0) ||
+						math.IsNaN(sumVal) || math.IsInf(sumVal, 0) {
+						goto checkBoundary
+					}
+
+					if !useEnvelope {
+						if len(res.timestamps) == 0 || res.timestamps[len(res.timestamps)-1] != fullTS {
 							res.timestamps = append(res.timestamps, fullTS)
 						}
+					}
 
-						// 点位名称符号驻留池 (带 5000 项硬上限保护，防止恶意构造异常点位引发 Map 无界膨胀 DoS)
-						const maxInternSize = 5000
-						ptName, ok := pointNameIntern[string(fields[2])]
-						if !ok {
-							ptName = string(fields[2])
-							if len(pointNameIntern) < maxInternSize {
-								pointNameIntern[ptName] = ptName
+					// 点位名称符号驻留池 (带 5000 项硬上限保护，防止恶意构造异常点位引发 Map 无界膨胀 DoS)
+					const maxInternSize = 5000
+					ptName, ok := pointNameIntern[string(fields[2])]
+					if !ok {
+						ptName = string(fields[2])
+						if len(pointNameIntern) < maxInternSize {
+							pointNameIntern[ptName] = ptName
+						}
+					}
+
+					ptID, okID := pointIDIntern[string(fields[3])]
+					if !okID {
+						ptID = string(fields[3])
+						if len(pointIDIntern) < maxInternSize {
+							pointIDIntern[ptID] = ptID
+						}
+					}
+
+					rec := pumpRawRecord{
+						Timestamp:  fullTS,
+						PointName:  ptName,
+						PointID:    ptID,
+						ReqCount:   reqVal,
+						SuccCount:  succVal,
+						FailCount:  failVal,
+						AvgVal:     avgVal,
+						MaxVal:     maxVal,
+						MinVal:     minVal,
+						SumVal:     sumVal,
+						LineNumber: lineNum,
+					}
+
+					if useEnvelope {
+						if lastBIdx >= 0 {
+							bIdx := lastBIdx
+							envs, ok := res.pointEnvelopes[ptName]
+							if !ok {
+								envs = make([]pumpBucketEnvelope, numBuckets)
+								res.pointEnvelopes[ptName] = envs
 							}
-						}
 
-						ptID, okID := pointIDIntern[string(fields[3])]
-						if !okID {
-							ptID = string(fields[3])
-							if len(pointIDIntern) < maxInternSize {
-								pointIDIntern[ptID] = ptID
-							}
-						}
-
-						// 零分配浮点数直接解析 (ParseFloatBytes)
-						reqVal, _ := ParseFloatBytes(fields[4])
-						succVal, _ := ParseFloatBytes(fields[5])
-						failVal, _ := ParseFloatBytes(fields[6])
-						avgVal, _ := ParseFloatBytes(fields[7])
-						maxVal, _ := ParseFloatBytes(fields[8])
-						minVal, _ := ParseFloatBytes(fields[9])
-						sumVal, _ := ParseFloatBytes(fields[10])
-
-						rec := pumpRawRecord{
-							Timestamp:  fullTS,
-							PointName:  ptName,
-							PointID:    ptID,
-							ReqCount:   reqVal,
-							SuccCount:  succVal,
-							FailCount:  failVal,
-							AvgVal:     avgVal,
-							MaxVal:     maxVal,
-							MinVal:     minVal,
-							SumVal:     sumVal,
-							LineNumber: lineNum,
-						}
-
-						if useEnvelope {
-							if lastBIdx >= 0 {
-								bIdx := lastBIdx
-								envs, ok := res.pointEnvelopes[ptName]
-								if !ok {
-									envs = make([]pumpBucketEnvelope, numBuckets)
-									res.pointEnvelopes[ptName] = envs
-								}
-
-								env := &envs[bIdx]
-								if !env.hasData {
-									env.hasData = true
-									env.minVal = avgVal
-									env.minTS = fullTS
-									env.minLine = lineNum
-									env.minRecord = rec
+							env := &envs[bIdx]
+							if !env.hasData {
+								env.hasData = true
+								env.minVal = avgVal
+								env.minTS = fullTS
+								env.minLine = lineNum
+								env.minRecord = rec
+								env.maxVal = avgVal
+								env.maxTS = fullTS
+								env.maxLine = lineNum
+								env.maxRecord = rec
+								env.firstTS = fullTS
+								env.firstLine = lineNum
+								env.lastTS = fullTS
+								env.lastLine = lineNum
+								env.minBeforeMax = true
+							} else {
+								env.lastTS = fullTS
+								env.lastLine = lineNum
+								if avgVal > env.maxVal || (avgVal == env.maxVal && maxVal > env.maxRecord.MaxVal) {
 									env.maxVal = avgVal
 									env.maxTS = fullTS
 									env.maxLine = lineNum
 									env.maxRecord = rec
-									env.firstTS = fullTS
-									env.firstLine = lineNum
-									env.lastTS = fullTS
-									env.lastLine = lineNum
 									env.minBeforeMax = true
-								} else {
-									env.lastTS = fullTS
-									env.lastLine = lineNum
-									if avgVal > env.maxVal || (avgVal == env.maxVal && maxVal > env.maxRecord.MaxVal) {
-										env.maxVal = avgVal
-										env.maxTS = fullTS
-										env.maxLine = lineNum
-										env.maxRecord = rec
-										env.minBeforeMax = true
-									}
-									if avgVal < env.minVal || (avgVal == env.minVal && minVal < env.minRecord.MinVal) {
-										env.minVal = avgVal
-										env.minTS = fullTS
-										env.minLine = lineNum
-										env.minRecord = rec
-										env.minBeforeMax = false
-									}
+								}
+								if avgVal < env.minVal || (avgVal == env.minVal && minVal < env.minRecord.MinVal) {
+									env.minVal = avgVal
+									env.minTS = fullTS
+									env.minLine = lineNum
+									env.minRecord = rec
+									env.minBeforeMax = false
 								}
 							}
-						} else {
-							res.records = append(res.records, rec)
 						}
-						if _, ok := res.pointNames[ptName]; !ok {
-							res.pointNames[ptName] = ptID
-						}
+					} else {
+						res.records = append(res.records, rec)
+					}
+					if _, ok := res.pointNames[ptName]; !ok {
+						res.pointNames[ptName] = ptID
 					}
 				}
 			}
 		}
 
+	checkBoundary:
 		if rErr != nil {
 			if rErr == io.EOF {
 				break
@@ -1422,4 +1581,3 @@ func getPumpMetricColor(metric string, pointColor string) string {
 		return pointColor
 	}
 }
-

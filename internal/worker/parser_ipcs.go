@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -107,7 +108,7 @@ type ipcsRawSample struct {
 	Timestamp  string
 	LineNumber int
 
-	// System overview
+	// System overview (最终对外导出的MB/KB及数量)
 	ShmTotalMb       float64
 	ShmSegments      float64
 	ShmTotalNattch   float64
@@ -117,17 +118,48 @@ type ipcsRawSample struct {
 	MsgTotalKb       float64
 	MsgTotalMessages float64
 
+	// 原始精确字节累加器 (杜绝小段提前四舍五入导致的系统级严重失真)
+	rawShmBytes    float64
+	rawShmSegments float64
+	rawShmNattch   float64
+	hasTableShm    bool
+
+	rawSemArrays float64
+	rawSemNsems  float64
+	hasTableSem  bool
+
+	rawMsgQueues   float64
+	rawMsgBytes    float64
+	rawMsgMessages float64
+	hasTableMsg    bool
+
+	// 汇总行暂存器 (支持 ipcs -u / status 汇总格式)
+	summaryShmSegments float64
+	summaryShmBytes    float64
+	hasSummaryShm      bool
+
+	summarySemArrays float64
+	summarySemNsems  float64
+	hasSummarySem    bool
+
+	summaryMsgQueues   float64
+	summaryMsgBytes    float64
+	summaryMsgMessages float64
+	hasSummaryMsg      bool
+
 	// Per Owner: map[owner]value
 	OwnerShmMb       map[string]float64
 	OwnerShmSegments map[string]float64
 	OwnerShmNattch   map[string]float64
+	ownerRawShmBytes map[string]float64
 
-	OwnerSemArrays   map[string]float64
-	OwnerSemNsems    map[string]float64
+	OwnerSemArrays map[string]float64
+	OwnerSemNsems  map[string]float64
 
 	OwnerMsgQueues   map[string]float64
 	OwnerMsgKb       map[string]float64
 	OwnerMsgMessages map[string]float64
+	ownerRawMsgBytes map[string]float64
 }
 
 func newIpcsRawSample(ts string, line int) *ipcsRawSample {
@@ -137,18 +169,146 @@ func newIpcsRawSample(ts string, line int) *ipcsRawSample {
 		OwnerShmMb:       make(map[string]float64),
 		OwnerShmSegments: make(map[string]float64),
 		OwnerShmNattch:   make(map[string]float64),
+		ownerRawShmBytes: make(map[string]float64),
 		OwnerSemArrays:   make(map[string]float64),
 		OwnerSemNsems:    make(map[string]float64),
 		OwnerMsgQueues:   make(map[string]float64),
 		OwnerMsgKb:       make(map[string]float64),
 		OwnerMsgMessages: make(map[string]float64),
+		ownerRawMsgBytes: make(map[string]float64),
 	}
 }
 
 type ipcsChunkData struct {
-	samples    []*ipcsRawSample
-	allOwners  map[string]bool
-	err        error
+	samples   []*ipcsRawSample
+	allOwners map[string]bool
+	err       error
+}
+
+type ipcsChunkPlan struct {
+	Index         int
+	StartOffset   int64
+	EndOffset     int64
+	StartLine     int
+	InheritedDate string
+	LastHour      int
+}
+
+func planIpcsChunks(
+	ctx context.Context,
+	filePath string,
+	fileSize int64,
+	chunkSize int64,
+	maxWorkers int,
+	baseDate string,
+) ([]ipcsChunkPlan, error) {
+	chunkSize = getEffectiveChunkSize(chunkSize)
+	if maxWorkers <= 0 {
+		maxWorkers = 8
+	}
+	numWorkers := 1
+	if fileSize >= chunkSize*2 {
+		numWorkers = runtime.NumCPU()
+		if numWorkers > maxWorkers {
+			numWorkers = maxWorkers
+		}
+		if int64(numWorkers) > fileSize/chunkSize {
+			numWorkers = int(fileSize / chunkSize)
+		}
+		if numWorkers < 1 {
+			numWorkers = 1
+		}
+	}
+
+	if numWorkers <= 1 {
+		return []ipcsChunkPlan{{
+			Index:         0,
+			StartOffset:   0,
+			EndOffset:     fileSize,
+			StartLine:     1,
+			InheritedDate: baseDate,
+			LastHour:      -1,
+		}}, nil
+	}
+
+	file, err := os.Open(filePath)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+
+	reader := bufio.NewReaderSize(file, 256*1024)
+	lineBuf := make([]byte, 0, 4096)
+
+	targetStep := fileSize / int64(numWorkers)
+	targetOffsets := make([]int64, numWorkers)
+	for w := 0; w < numWorkers; w++ {
+		targetOffsets[w] = int64(w) * targetStep
+	}
+
+	plans := []ipcsChunkPlan{{
+		Index:         0,
+		StartOffset:   0,
+		StartLine:     1,
+		InheritedDate: baseDate,
+		LastHour:      -1,
+	}}
+
+	currDate := baseDate
+	lastHour := -1
+
+	var currOffset int64
+	var currLine int
+	nextWorker := 1
+
+	for {
+		if currLine&0x7FF == 0 && ctx != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+
+		lineStartOffset := currOffset
+		lineStartLine := currLine + 1
+
+		lineBytes, consumed, rErr := ReadPhysicalLine(reader, lineBuf)
+		if rErr != nil && rErr != io.EOF {
+			return nil, rErr
+		}
+		if consumed == 0 && rErr == io.EOF {
+			break
+		}
+		currOffset += consumed
+		currLine++
+
+		trimmed := BytesTrim(lineBytes)
+		if len(trimmed) == 0 {
+			if rErr == io.EOF {
+				break
+			}
+			continue
+		}
+
+		lineStr := string(trimmed)
+		if _, ok := extractIpcsTimestamp(lineStr, &currDate, &lastHour); ok {
+			if nextWorker < numWorkers && lineStartOffset >= targetOffsets[nextWorker] {
+				plans[nextWorker-1].EndOffset = lineStartOffset
+				plans = append(plans, ipcsChunkPlan{
+					Index:         nextWorker,
+					StartOffset:   lineStartOffset,
+					StartLine:     lineStartLine,
+					InheritedDate: currDate,
+					LastHour:      lastHour,
+				})
+				nextWorker++
+			}
+		}
+
+		if rErr == io.EOF {
+			break
+		}
+	}
+
+	plans[len(plans)-1].EndOffset = fileSize
+	return plans, nil
 }
 
 func parseIpcsChunkRange(
@@ -157,6 +317,7 @@ func parseIpcsChunkRange(
 	startOffset, endOffset int64,
 	startLine int,
 	baseDate string,
+	lastHourInit int,
 	startTimeWindow, endTimeWindow string,
 ) (*ipcsChunkData, error) {
 	if ctx != nil && ctx.Err() != nil {
@@ -169,21 +330,31 @@ func parseIpcsChunkRange(
 	defer file.Close()
 
 	currDate := baseDate
-	lastHour := -1
+	lastHour := lastHourInit
 
 	var reader *bufio.Reader
 	var bytesConsumed int64
+	lineBuf := make([]byte, 0, 4096)
 
 	if startOffset > 0 {
+		var isMidLine bool
+		var prev [1]byte
+		if _, pErr := file.Seek(startOffset-1, io.SeekStart); pErr == nil {
+			if n, _ := file.Read(prev[:]); n == 1 && prev[0] != '\n' {
+				isMidLine = true
+			}
+		}
 		if _, err := file.Seek(startOffset, io.SeekStart); err != nil {
 			return nil, err
 		}
 		reader = bufio.NewReaderSize(file, 256*1024)
-		discarded, err := reader.ReadString('\n')
-		if err != nil && err != io.EOF {
-			return nil, err
+		if isMidLine {
+			_, nConsumed, rErr := ReadPhysicalLine(reader, lineBuf)
+			if rErr != nil && rErr != io.EOF {
+				return nil, rErr
+			}
+			bytesConsumed += nConsumed
 		}
-		bytesConsumed += int64(len(discarded))
 	} else {
 		reader = bufio.NewReaderSize(file, 256*1024)
 	}
@@ -197,13 +368,49 @@ func parseIpcsChunkRange(
 		currentSample         *ipcsRawSample
 		currSection           = ipcsSecNone
 		hasSeenFirstTimestamp = (startOffset == 0)
-		pastEndOffset         = false
 	)
 
 	flushSample := func() {
 		if currentSample == nil {
 			return
 		}
+
+		// 1. 共享内存 (Shm) 聚合结算：表格行优先；若无表格行则采纳汇总行；保留完整字节累加
+		if currentSample.hasTableShm {
+			currentSample.ShmSegments = currentSample.rawShmSegments
+			currentSample.ShmTotalMb = math.Round((currentSample.rawShmBytes/(1024.0*1024.0))*100) / 100
+			currentSample.ShmTotalNattch = currentSample.rawShmNattch
+			for o, b := range currentSample.ownerRawShmBytes {
+				currentSample.OwnerShmMb[o] = math.Round((b/(1024.0*1024.0))*100) / 100
+			}
+		} else if currentSample.hasSummaryShm {
+			currentSample.ShmSegments = currentSample.summaryShmSegments
+			currentSample.ShmTotalMb = math.Round((currentSample.summaryShmBytes/(1024.0*1024.0))*100) / 100
+		}
+
+		// 2. 信号量集 (Sem) 聚合结算
+		if currentSample.hasTableSem {
+			currentSample.SemArrays = currentSample.rawSemArrays
+			currentSample.SemTotalNsems = currentSample.rawSemNsems
+		} else if currentSample.hasSummarySem {
+			currentSample.SemArrays = currentSample.summarySemArrays
+			currentSample.SemTotalNsems = currentSample.summarySemNsems
+		}
+
+		// 3. 消息队列 (Msg) 聚合结算
+		if currentSample.hasTableMsg {
+			currentSample.MsgQueues = currentSample.rawMsgQueues
+			currentSample.MsgTotalKb = math.Round((currentSample.rawMsgBytes/1024.0)*100) / 100
+			currentSample.MsgTotalMessages = currentSample.rawMsgMessages
+			for o, b := range currentSample.ownerRawMsgBytes {
+				currentSample.OwnerMsgKb[o] = math.Round((b/1024.0)*100) / 100
+			}
+		} else if currentSample.hasSummaryMsg {
+			currentSample.MsgQueues = currentSample.summaryMsgQueues
+			currentSample.MsgTotalKb = math.Round((currentSample.summaryMsgBytes/1024.0)*100) / 100
+			currentSample.MsgTotalMessages = currentSample.summaryMsgMessages
+		}
+
 		res.samples = append(res.samples, currentSample)
 		for o := range currentSample.OwnerShmMb {
 			res.allOwners[o] = true
@@ -223,48 +430,47 @@ func parseIpcsChunkRange(
 		if linesRead&0x7FF == 0 && ctx != nil && ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		lineBytes, isPrefix, err := reader.ReadLine()
-		if err != nil {
-			if err == io.EOF {
-				break
-			}
-			return nil, err
-		}
-		bytesConsumed += int64(len(lineBytes)) + 1
-		for isPrefix {
-			extra, extraPrefix, rErr := reader.ReadLine()
-			if rErr != nil {
-				break
-			}
-			bytesConsumed += int64(len(extra))
-			isPrefix = extraPrefix
+		if endOffset > 0 && startOffset+bytesConsumed >= endOffset {
+			break
 		}
 
-		line := strings.TrimSpace(string(lineBytes))
-		if len(line) == 0 {
+		lineBytes, nConsumed, rErr := ReadPhysicalLine(reader, lineBuf)
+		if rErr != nil && rErr != io.EOF {
+			return nil, rErr
+		}
+		bytesConsumed += nConsumed
+
+		if len(lineBytes) == 0 && rErr == io.EOF {
+			break
+		}
+
+		trimmed := BytesTrim(lineBytes)
+		if len(trimmed) == 0 {
+			if rErr == io.EOF {
+				break
+			}
 			continue
 		}
 
-		// 检查时间戳
+		line := string(trimmed)
 		currentPhysicalLine := startLine + linesRead - 1
-		if ts, ok := extractIpcsTimestamp(line, &currDate, &lastHour); ok {
-			if endOffset > 0 && startOffset+bytesConsumed >= endOffset {
-				pastEndOffset = true
-			}
-			if pastEndOffset && currentSample != nil {
-				// 已越过本分块终点且遇到了下一个时间戳，安全结束本分块
-				flushSample()
-				break
-			}
 
+		// 检查时间戳
+		if ts, ok := extractIpcsTimestamp(line, &currDate, &lastHour); ok {
 			flushSample()
 			hasSeenFirstTimestamp = true
 			currentSample = newIpcsRawSample(ts, currentPhysicalLine)
 			currSection = ipcsSecNone
+			if rErr == io.EOF {
+				break
+			}
 			continue
 		}
 
 		if !hasSeenFirstTimestamp || currentSample == nil {
+			if rErr == io.EOF {
+				break
+			}
 			continue
 		}
 
@@ -274,75 +480,118 @@ func parseIpcsChunkRange(
 		if isNonIpcsDateNoiseLine(lower) ||
 			strings.Contains(lower, "trace") || strings.Contains(lower, "warning") ||
 			strings.Contains(lower, "segmentation fault") || strings.Contains(lower, "oom-killer") {
+			if rErr == io.EOF {
+				break
+			}
 			continue
 		}
 
 		// 1. 检查段落标题切换
 		if strings.Contains(lower, "message queues") || strings.Contains(line, "消息队列") {
 			currSection = ipcsSecMsg
+			if rErr == io.EOF {
+				break
+			}
 			continue
 		}
 		if strings.Contains(lower, "shared memory") || strings.Contains(line, "共享内存") {
 			currSection = ipcsSecShm
+			if rErr == io.EOF {
+				break
+			}
 			continue
 		}
 		if strings.Contains(lower, "semaphore arrays") || strings.Contains(lower, "semaphore status") || strings.Contains(line, "信号量") {
 			currSection = ipcsSecSem
+			if rErr == io.EOF {
+				break
+			}
 			continue
 		}
 
 		// 2. 表头行过滤
 		if strings.HasPrefix(lower, "key ") || strings.HasPrefix(line, "键 ") {
+			if rErr == io.EOF {
+				break
+			}
 			continue
 		}
 
-		// 3. 汇总模式兼容解析 (如 ipcs -u)
+		// 3. 汇总模式兼容解析 (如 ipcs -u，严格拒绝 NaN 与 Inf)
 		if m := ipcsSummarySegsRegex.FindStringSubmatch(line); len(m) == 2 {
-			if v, err := strconv.ParseFloat(m[1], 64); err == nil {
-				currentSample.ShmSegments = v
+			if v, err := strconv.ParseFloat(m[1], 64); err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 {
+				currentSample.summaryShmSegments = v
+				currentSample.hasSummaryShm = true
+			}
+			if rErr == io.EOF {
+				break
 			}
 			continue
 		}
 		if m := ipcsSummaryPagesRegex.FindStringSubmatch(line); len(m) == 2 {
-			if v, err := strconv.ParseFloat(m[1], 64); err == nil {
-				currentSample.ShmTotalMb = math.Round((v*4096.0/(1024.0*1024.0))*100) / 100
+			if v, err := strconv.ParseFloat(m[1], 64); err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 {
+				currentSample.summaryShmBytes = v * 4096.0
+				currentSample.hasSummaryShm = true
+			}
+			if rErr == io.EOF {
+				break
 			}
 			continue
 		}
 		if m := ipcsSummaryArraysRegex.FindStringSubmatch(line); len(m) == 2 {
-			if v, err := strconv.ParseFloat(m[1], 64); err == nil {
-				currentSample.SemArrays = v
+			if v, err := strconv.ParseFloat(m[1], 64); err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 {
+				currentSample.summarySemArrays = v
+				currentSample.hasSummarySem = true
+			}
+			if rErr == io.EOF {
+				break
 			}
 			continue
 		}
 		if m := ipcsSummarySemsRegex.FindStringSubmatch(line); len(m) == 2 {
-			if v, err := strconv.ParseFloat(m[1], 64); err == nil {
-				currentSample.SemTotalNsems = v
+			if v, err := strconv.ParseFloat(m[1], 64); err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 {
+				currentSample.summarySemNsems = v
+				currentSample.hasSummarySem = true
+			}
+			if rErr == io.EOF {
+				break
 			}
 			continue
 		}
 		if m := ipcsSummaryQueuesRegex.FindStringSubmatch(line); len(m) == 2 {
-			if v, err := strconv.ParseFloat(m[1], 64); err == nil {
-				currentSample.MsgQueues = v
+			if v, err := strconv.ParseFloat(m[1], 64); err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 {
+				currentSample.summaryMsgQueues = v
+				currentSample.hasSummaryMsg = true
+			}
+			if rErr == io.EOF {
+				break
 			}
 			continue
 		}
 		if m := ipcsSummarySpaceRegex.FindStringSubmatch(line); len(m) == 2 {
-			if v, err := strconv.ParseFloat(m[1], 64); err == nil {
-				currentSample.MsgTotalKb = math.Round((v/1024.0)*100) / 100
+			if v, err := strconv.ParseFloat(m[1], 64); err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 {
+				currentSample.summaryMsgBytes = v
+				currentSample.hasSummaryMsg = true
+			}
+			if rErr == io.EOF {
+				break
 			}
 			continue
 		}
 		if m := ipcsSummaryMsgsRegex.FindStringSubmatch(line); len(m) == 2 {
-			if v, err := strconv.ParseFloat(m[1], 64); err == nil {
-				currentSample.MsgTotalMessages = v
+			if v, err := strconv.ParseFloat(m[1], 64); err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 {
+				currentSample.summaryMsgMessages = v
+				currentSample.hasSummaryMsg = true
+			}
+			if rErr == io.EOF {
+				break
 			}
 			continue
 		}
 
 		fields := strings.Fields(line)
 
-		// 4. 标准表格数据行提取
+		// 4. 标准表格数据行提取 (严格校验非负有限值，累加原始精确字节)
 		switch currSection {
 		case ipcsSecShm:
 			// 格式: key shmid owner perms bytes nattch [status]
@@ -350,15 +599,17 @@ func parseIpcsChunkRange(
 				shmid, err1 := strconv.ParseInt(fields[1], 10, 64)
 				bytesVal, err2 := strconv.ParseFloat(fields[4], 64)
 				nattchVal, err3 := strconv.ParseFloat(fields[5], 64)
-				if err1 == nil && err2 == nil && err3 == nil && shmid >= 0 && bytesVal >= 0 && nattchVal >= 0 {
+				if err1 == nil && err2 == nil && err3 == nil &&
+					!math.IsNaN(bytesVal) && !math.IsInf(bytesVal, 0) && bytesVal >= 0 &&
+					!math.IsNaN(nattchVal) && !math.IsInf(nattchVal, 0) && nattchVal >= 0 &&
+					shmid >= 0 {
 					owner := fields[2]
-					mbVal := math.Round((bytesVal/(1024.0*1024.0))*100) / 100
+					currentSample.hasTableShm = true
+					currentSample.rawShmSegments++
+					currentSample.rawShmBytes += bytesVal
+					currentSample.rawShmNattch += nattchVal
 
-					currentSample.ShmSegments++
-					currentSample.ShmTotalMb = math.Round((currentSample.ShmTotalMb+mbVal)*100) / 100
-					currentSample.ShmTotalNattch += nattchVal
-
-					currentSample.OwnerShmMb[owner] = math.Round((currentSample.OwnerShmMb[owner]+mbVal)*100) / 100
+					currentSample.ownerRawShmBytes[owner] += bytesVal
 					currentSample.OwnerShmSegments[owner]++
 					currentSample.OwnerShmNattch[owner] += nattchVal
 				}
@@ -368,11 +619,13 @@ func parseIpcsChunkRange(
 			if len(fields) >= 5 {
 				semid, err1 := strconv.ParseInt(fields[1], 10, 64)
 				nsems, err2 := strconv.ParseFloat(fields[4], 64)
-				if err1 == nil && err2 == nil && semid >= 0 && nsems >= 0 {
+				if err1 == nil && err2 == nil &&
+					!math.IsNaN(nsems) && !math.IsInf(nsems, 0) && nsems >= 0 &&
+					semid >= 0 {
 					owner := fields[2]
-
-					currentSample.SemArrays++
-					currentSample.SemTotalNsems += nsems
+					currentSample.hasTableSem = true
+					currentSample.rawSemArrays++
+					currentSample.rawSemNsems += nsems
 
 					currentSample.OwnerSemArrays[owner]++
 					currentSample.OwnerSemNsems[owner] += nsems
@@ -384,19 +637,25 @@ func parseIpcsChunkRange(
 				msqid, err1 := strconv.ParseInt(fields[1], 10, 64)
 				usedBytes, err2 := strconv.ParseFloat(fields[4], 64)
 				msgs, err3 := strconv.ParseFloat(fields[5], 64)
-				if err1 == nil && err2 == nil && err3 == nil && msqid >= 0 && usedBytes >= 0 && msgs >= 0 {
+				if err1 == nil && err2 == nil && err3 == nil &&
+					!math.IsNaN(usedBytes) && !math.IsInf(usedBytes, 0) && usedBytes >= 0 &&
+					!math.IsNaN(msgs) && !math.IsInf(msgs, 0) && msgs >= 0 &&
+					msqid >= 0 {
 					owner := fields[2]
-					kbVal := math.Round((usedBytes/1024.0)*100) / 100
-
-					currentSample.MsgQueues++
-					currentSample.MsgTotalKb = math.Round((currentSample.MsgTotalKb+kbVal)*100) / 100
-					currentSample.MsgTotalMessages += msgs
+					currentSample.hasTableMsg = true
+					currentSample.rawMsgQueues++
+					currentSample.rawMsgBytes += usedBytes
+					currentSample.rawMsgMessages += msgs
 
 					currentSample.OwnerMsgQueues[owner]++
-					currentSample.OwnerMsgKb[owner] = math.Round((currentSample.OwnerMsgKb[owner]+kbVal)*100) / 100
+					currentSample.ownerRawMsgBytes[owner] += usedBytes
 					currentSample.OwnerMsgMessages[owner] += msgs
 				}
 			}
+		}
+
+		if rErr == io.EOF {
+			break
 		}
 	}
 	flushSample()
@@ -405,6 +664,9 @@ func parseIpcsChunkRange(
 }
 
 func (p *ipcsNativeParser) ParseStream(ctx context.Context, pCtx NativeParseContext) (*model.ChartDataResponse, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	filePath := pCtx.TargetFilePath
 	fileInfo, err := os.Stat(filePath)
 	if err != nil {
@@ -418,34 +680,37 @@ func (p *ipcsNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 	}
 
 	baseDate := time.Now().Format("2006-01-02")
-	ranges := PlanFileChunkRanges(filePath, fileSize, 16*1024*1024, 8)
-	numWorkers := len(ranges)
+	plans, pErr := planIpcsChunks(ctx, filePath, fileSize, 16*1024*1024, 8, baseDate)
+	if pErr != nil {
+		return nil, pErr
+	}
+	numWorkers := len(plans)
 	chunks := make([]*ipcsChunkData, numWorkers)
 	if numWorkers == 1 {
-		cData, err := parseIpcsChunkRange(ctx, filePath, 0, fileSize, ranges[0].StartLine, baseDate, pCtx.StartTime, pCtx.EndTime)
+		cData, err := parseIpcsChunkRange(ctx, filePath, 0, fileSize, plans[0].StartLine, plans[0].InheritedDate, plans[0].LastHour, pCtx.StartTime, pCtx.EndTime)
 		if err != nil {
 			return nil, err
 		}
 		chunks[0] = cData
 	} else {
 		var wg sync.WaitGroup
-		for _, r := range ranges {
+		for _, pl := range plans {
 			if ctx != nil && ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
 			wg.Add(1)
-			go func(cr FileChunkRange) {
+			go func(plan ipcsChunkPlan) {
 				defer wg.Done()
 				if ctx != nil && ctx.Err() != nil {
-					chunks[cr.Index] = &ipcsChunkData{err: ctx.Err()}
+					chunks[plan.Index] = &ipcsChunkData{err: ctx.Err()}
 					return
 				}
-				cData, err := parseIpcsChunkRange(ctx, filePath, cr.StartOffset, cr.EndOffset, cr.StartLine, baseDate, pCtx.StartTime, pCtx.EndTime)
+				cData, err := parseIpcsChunkRange(ctx, filePath, plan.StartOffset, plan.EndOffset, plan.StartLine, plan.InheritedDate, plan.LastHour, pCtx.StartTime, pCtx.EndTime)
 				if err != nil {
 					cData = &ipcsChunkData{err: err}
 				}
-				chunks[cr.Index] = cData
-			}(r)
+				chunks[plan.Index] = cData
+			}(pl)
 		}
 		wg.Wait()
 	}

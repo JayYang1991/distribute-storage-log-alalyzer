@@ -1751,8 +1751,250 @@ func TestPump800PointsAvailablePoints(t *testing.T) {
 	t.Logf("✔ [验证通过] 800+ 点位全量 AvailablePoints 元数据下发与切组过滤 100%% 达标！")
 }
 
+func TestPump_MalformedFloatsAndInvalidDateSkipped(t *testing.T) {
+	// 包含脏数据行：非浮点数、NaN、Inf、非法日期
+	content := `# 正常打点点位
+2026-10-12 14:00:01.000000 OSD_read_lat 0x101 100 100 0 1.25 15.0 0.5 125.0
+# 脏行 1: 包含非浮点数字符串 "corrupt"
+2026-10-12 14:00:01.000000 OSD_read_lat 0x101 100 100 0 corrupt 15.0 0.5 125.0
+# 脏行 2: 包含 NaN / Inf
+2026-10-12 14:00:01.000000 OSD_read_lat 0x101 100 100 0 NaN 15.0 0.5 125.0
+2026-10-12 14:00:01.000000 OSD_read_lat 0x101 100 100 0 +Inf 15.0 0.5 125.0
+# 脏行 3: 只有这行属于该时间戳，但日期无效，不应污染时间轴
+2026-99-99 99:99:99.000000 OSD_read_lat 0x101 100 100 0 1.0 1.0 1.0 1.0
+# 正常点位 2
+2026-10-12 14:00:02.000000 OSD_read_lat 0x101 100 100 0 2.50 20.0 0.8 250.0
+`
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "pump_malformed.log")
+	if err := os.WriteFile(logPath, []byte(content), 0644); err != nil {
+		t.Fatalf("write failed: %v", err)
+	}
 
+	parser := GetNativeParser("native:pump")
+	resp, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath: logPath,
+	})
+	if err != nil {
+		t.Fatalf("ParseStream failed: %v", err)
+	}
 
+	// 只有 14:00:01 和 14:00:02 两个合法时间戳
+	if len(resp.XAxis.Data) != 2 {
+		t.Fatalf("expected 2 timestamps, got %d (%v)", len(resp.XAxis.Data), resp.XAxis.Data)
+	}
+	for _, ts := range resp.XAxis.Data {
+		if strings.Contains(ts, "99:99:99") {
+			t.Errorf("invalid timestamp leaked into XAxis: %s", ts)
+		}
+	}
+}
 
+func TestPump_OutOfOrderRecordsNotPrematurelyBroken(t *testing.T) {
+	// 乱序打点：第 2 条记录时间为 14:00:05 (超过 EndTime 14:00:03)，但第 3 条为 14:00:02 (在窗口内)
+	content := `2026-10-12 14:00:01.000000 OSD_read_lat 0x101 100 100 0 1.0 1.0 1.0 1.0
+2026-10-12 14:00:05.000000 OSD_read_lat 0x101 100 100 0 5.0 5.0 5.0 5.0
+2026-10-12 14:00:02.000000 OSD_read_lat 0x101 100 100 0 2.0 2.0 2.0 2.0
+`
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "pump_ooo.log")
+	if err := os.WriteFile(logPath, []byte(content), 0644); err != nil {
+		t.Fatalf("write failed: %v", err)
+	}
 
+	parser := GetNativeParser("native:pump")
+	resp, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath: logPath,
+		EndTime:        "2026-10-12 14:00:03",
+	})
+	if err != nil {
+		t.Fatalf("ParseStream failed: %v", err)
+	}
 
+	// 14:00:01 和 14:00:02 均应保留，不能被 14:00:05 提前 break 丢弃
+	if len(resp.XAxis.Data) != 2 {
+		t.Fatalf("expected 2 points in window, got %d (%v)", len(resp.XAxis.Data), resp.XAxis.Data)
+	}
+}
+
+func TestPump_LongPreambleAndTrailerProbe(t *testing.T) {
+	// 前置 >40KB 噪音，后置 >40KB 噪音
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "pump_long_preamble.log")
+	f, err := os.Create(logPath)
+	if err != nil {
+		t.Fatalf("create failed: %v", err)
+	}
+	defer f.Close()
+
+	noise := strings.Repeat("# header comments and long metadata noise line 1234567890\n", 800) // ~48KB
+	f.WriteString(noise)
+	f.WriteString("2026-10-12 10:00:00.000000 OSD_read_lat 0x101 100 100 0 1.0 1.0 1.0 1.0\n")
+	f.WriteString("2026-10-12 10:00:01.000000 OSD_read_lat 0x101 100 100 0 2.0 2.0 2.0 2.0\n")
+	f.WriteString(noise)
+
+	parser := GetNativeParser("native:pump")
+	resp, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath: logPath,
+	})
+	if err != nil {
+		t.Fatalf("ParseStream failed on long preamble: %v", err)
+	}
+
+	if len(resp.XAxis.Data) != 2 {
+		t.Fatalf("expected 2 points, got %d (%v)", len(resp.XAxis.Data), resp.XAxis.Data)
+	}
+}
+
+func TestPump_CRLFAndNoFinalLF(t *testing.T) {
+	// CRLF 换行且末尾无 LF
+	content := "2026-10-12 14:00:01.000000 OSD_read_lat 0x101 100 100 0 1.0 1.0 1.0 1.0\r\n2026-10-12 14:00:02.000000 OSD_read_lat 0x101 100 100 0 2.0 2.0 2.0 2.0"
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "pump_crlf.log")
+	if err := os.WriteFile(logPath, []byte(content), 0644); err != nil {
+		t.Fatalf("write failed: %v", err)
+	}
+
+	parser := GetNativeParser("native:pump")
+	resp, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath: logPath,
+	})
+	if err != nil {
+		t.Fatalf("ParseStream failed: %v", err)
+	}
+
+	if len(resp.XAxis.Data) != 2 {
+		t.Fatalf("expected 2 points for CRLF and no final LF, got %d (%v)", len(resp.XAxis.Data), resp.XAxis.Data)
+	}
+}
+
+func TestPump_ParsePumpUnixStrictCalendar(t *testing.T) {
+	// 严格校验日历有效性与非法 token
+	cases := []struct {
+		input string
+		valid bool
+	}{
+		{"2026-02-30 12:00:00", false},        // 平年 2 月 30 日非法
+		{"2026-04-31 12:00:00", false},        // 4 月小月 31 日非法
+		{"2026-02-29 12:00:00", false},        // 2026 平年 2 月 29 日非法
+		{"2024-02-29 12:00:00", true},         // 2024 闰年 2 月 29 日合法
+		{"2000-02-29 12:00:00", true},         // 2000 世纪闰年 (被 400 整除) 合法
+		{"2100-02-29 12:00:00", false},        // 2100 世纪平年 (被 100 整除但不被 400 整除) 非法
+		{"2101-05-20 12:00:00", true},         // 2101 超过原 2100 限制但属于合法的通用日历年份 (<=9999)
+		{"9999-12-31 23:59:59", true},         // 最大支持公历年份 9999
+		{"2026-0:-01 12:00:00", false},        // 标点符号穿透非法
+		{"2026-09-17 12:00:00XYZ", false},     // 非法非小数后缀
+		{"2026-09-17 12:00:00.", false},       // 小数点后无数字非法
+		{"2026-09-17 12:00:00.Z", false},      // 小数点后仅 Z 无数字非法
+		{"2026-09-17 12:00:00.junk", false},   // 小数点后非数字字母非法
+		{"2026-09-17 12:00:00.123456", true},  // 合法微秒小数后缀
+		{"2026-09-17 12:00:00.123456Z", true}, // 合法带 Z 微秒小数后缀
+		{"2026-09-17 12:00:00.1", true},       // 合法 1 位小数后缀
+		{"2026-11-30 23:59:59", true},         // 合法边界
+		{"2026-11-31 23:59:59", false},        // 11 月 31 日非法
+		{"2026-12-31 24:00:00", false},        // 24 时非法
+	}
+
+	for _, c := range cases {
+		_, ok := parsePumpUnix(c.input)
+		if ok != c.valid {
+			t.Errorf("parsePumpUnix(%q) expected valid=%v, got %v", c.input, c.valid, ok)
+		}
+	}
+}
+
+func TestPump_ProbeSingle100KBNoiseLineAndOver2MBPreamble(t *testing.T) {
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "pump_probe_resilience.log")
+	f, err := os.Create(logPath)
+	if err != nil {
+		t.Fatalf("create failed: %v", err)
+	}
+	defer f.Close()
+
+	// 1. 首行即为 120KB 单行超长注释 (远超 bufio.Scanner 默认 64KB 上限)
+	f.WriteString("# " + strings.Repeat("A", 120000) + "\n")
+
+	// 2. 连续 2.5MB 前置元数据噪声
+	chunkNoise := strings.Repeat("# preamble noise comment metadata\n", 1000) // ~32KB
+	for i := 0; i < 80; i++ {                                                 // ~2.56MB
+		f.WriteString(chunkNoise)
+	}
+
+	// 3. 紧接着一行时间戳有效但指标损坏的非法行 (严禁被探测器错误误认为有效点位)
+	f.WriteString("2026-10-12 09:00:00.000000 OSD_read_lat 0x101 100 100 0 corrupt 15.0 0.5 125.0\n")
+
+	// 4. 首个真正合法的点位
+	f.WriteString("2026-10-12 10:00:00.000000 OSD_read_lat 0x101 100 100 0 1.0 1.0 1.0 1.0\n")
+	f.WriteString("2026-10-12 10:00:01.000000 OSD_read_lat 0x101 100 100 0 2.0 2.0 2.0 2.0\n")
+
+	// 5. 尾部连续 2.5MB 后置元数据噪声
+	for i := 0; i < 80; i++ {
+		f.WriteString(chunkNoise)
+	}
+	// 尾行单行 100KB 超长注释 + CRLF
+	f.WriteString("# " + strings.Repeat("B", 100000) + "\r\n")
+
+	fi, err := f.Stat()
+	if err != nil {
+		t.Fatalf("stat failed: %v", err)
+	}
+
+	startTS, endTS, startU, endU, err := probePumpLogTimeRange(context.Background(), logPath, fi.Size())
+	if err != nil {
+		t.Fatalf("probePumpLogTimeRange failed: %v", err)
+	}
+
+	// 验证准确定位合法首尾时间，杜绝被损坏行污染或因超长行失败
+	if startTS != "2026-10-12 10:00:00" || startU == 0 {
+		t.Errorf("expected startTS '2026-10-12 10:00:00', got '%s'", startTS)
+	}
+	if endTS != "2026-10-12 10:00:01" || endU == 0 {
+		t.Errorf("expected endTS '2026-10-12 10:00:01', got '%s'", endTS)
+	}
+}
+
+func TestPump_ForcedTinyChunksBoundarySkip(t *testing.T) {
+	// 构造强制分块边界测试：
+	// 块 1 的末尾恰好包含一个非法/超出时间窗口的数据行
+	// 验证在触发 continue/skip 时，endOffset 检测绝不被绕过，不吞噬属于块 2 的合法行
+	line1 := "2026-10-12 14:00:01.000000 OSD_read_lat 0x101 100 100 0 1.0 1.0 1.0 1.0\n"
+	lineInvalidAtChunk1End := "2026-10-12 14:00:02.000000 OSD_read_lat 0x101 100 100 0 corrupt 15.0 0.5 125.0\n"
+	line3 := "2026-10-12 14:00:03.000000 OSD_read_lat 0x101 100 100 0 3.0 3.0 3.0 3.0\n"
+
+	fullContent := line1 + lineInvalidAtChunk1End + line3
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "pump_tiny_chunks.log")
+	if err := os.WriteFile(logPath, []byte(fullContent), 0644); err != nil {
+		t.Fatalf("write failed: %v", err)
+	}
+
+	offset1 := int64(0)
+	offset2 := int64(len(line1) + len(lineInvalidAtChunk1End)) // 块 1 范围正好覆盖 line1 和 lineInvalid
+	offset3 := int64(len(fullContent))
+
+	// 块 1 消费
+	c1, err1 := parsePumpChunkRange(context.Background(), logPath, offset1, offset2, 1, "", "", false, 0, 0, 0)
+	if err1 != nil {
+		t.Fatalf("chunk 1 failed: %v", err1)
+	}
+	// 块 1 只能包含 1 条有效记录 (line1)，lineInvalid 被跳过，且必须在 offset2 处停下，严禁读取属于块 2 的 line3
+	if len(c1.records) != 1 {
+		t.Fatalf("chunk 1 expected 1 record, got %d", len(c1.records))
+	}
+	if c1.records[0].Timestamp != "2026-10-12 14:00:01" {
+		t.Errorf("chunk 1 record ts mismatch: %s", c1.records[0].Timestamp)
+	}
+
+	// 块 2 消费
+	c2, err2 := parsePumpChunkRange(context.Background(), logPath, offset2, offset3, 3, "", "", false, 0, 0, 0)
+	if err2 != nil {
+		t.Fatalf("chunk 2 failed: %v", err2)
+	}
+	if len(c2.records) != 1 {
+		t.Fatalf("chunk 2 expected 1 record, got %d", len(c2.records))
+	}
+	if c2.records[0].Timestamp != "2026-10-12 14:00:03" {
+		t.Errorf("chunk 2 record ts mismatch: %s", c2.records[0].Timestamp)
+	}
+}

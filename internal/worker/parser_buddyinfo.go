@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -138,8 +139,9 @@ type buddyInfoChunkData struct {
 }
 
 // parseBuddyInfoLine 校验并解析类似 "Node 0, zone Normal 32064 18872 ..." 的 buddyinfo 行
+// 支持动态阶数 (Order 0..10 乃至更多阶数，全量计入总容量与高阶容量)，严格拒绝负数、小数、非有限值与算术溢出
 func parseBuddyInfoLine(fields []string) (target string, metricValues map[string]float64, ok bool) {
-	if len(fields) < 15 {
+	if len(fields) < 5 {
 		return "", nil, false
 	}
 	if !strings.EqualFold(fields[0], "node") {
@@ -150,22 +152,48 @@ func parseBuddyInfoLine(fields []string) (target string, metricValues map[string
 	}
 
 	node := strings.TrimSuffix(fields[1], ",")
-	zone := fields[3]
-	target = fmt.Sprintf("Node %s %s", node, zone)
+	nodeID, errNode := strconv.Atoi(node)
+	if errNode != nil || nodeID < 0 {
+		return "", nil, false
+	}
+	zone := strings.TrimSpace(fields[3])
+	if zone == "" {
+		return "", nil, false
+	}
+	target = fmt.Sprintf("Node %d %s", nodeID, zone)
 
+	orderCount := len(fields) - 4
+	if orderCount < 1 || orderCount > 256 {
+		return "", nil, false
+	}
 	orders := make([]float64, 11)
 	var totalBytes float64
 	var lowBytes float64
 	var highBytes float64
 
-	for i := 0; i < 11; i++ {
-		val, err := strconv.ParseFloat(fields[4+i], 64)
+	for i := 0; i < orderCount; i++ {
+		// 严格校验整型非负页数，拒绝小数、负数、NaN 及非数字
+		valInt, err := strconv.ParseUint(fields[4+i], 10, 64)
 		if err != nil {
 			return "", nil, false
 		}
-		orders[i] = val
-		orderBytes := val * float64(uint64(4096)<<i)
+		val := float64(valInt)
+		if i < 11 {
+			orders[i] = val
+		}
+		// 使用 math.Ldexp 安全计算 4096 * 2^i，杜绝 uint64 左移在 order >= 52 时产生的位溢出
+		orderPageMultiplier := math.Ldexp(4096, i)
+		if math.IsInf(orderPageMultiplier, 0) || math.IsNaN(orderPageMultiplier) {
+			return "", nil, false
+		}
+		orderBytes := val * orderPageMultiplier
+		if math.IsInf(orderBytes, 0) || math.IsNaN(orderBytes) {
+			return "", nil, false
+		}
 		totalBytes += orderBytes
+		if math.IsInf(totalBytes, 0) || math.IsNaN(totalBytes) {
+			return "", nil, false
+		}
 		if i <= 2 {
 			lowBytes += orderBytes
 		}
@@ -176,9 +204,15 @@ func parseBuddyInfoLine(fields []string) (target string, metricValues map[string
 
 	freeMB := totalBytes / (1024 * 1024)
 	highMB := highBytes / (1024 * 1024)
+	if math.IsNaN(freeMB) || math.IsInf(freeMB, 0) || math.IsNaN(highMB) || math.IsInf(highMB, 0) {
+		return "", nil, false
+	}
 	fragRatio := 0.0
 	if totalBytes > 0 {
 		fragRatio = (lowBytes / totalBytes) * 100.0
+	}
+	if math.IsNaN(fragRatio) || math.IsInf(fragRatio, 0) {
+		return "", nil, false
 	}
 
 	metricValues = map[string]float64{
@@ -201,12 +235,139 @@ func parseBuddyInfoLine(fields []string) (target string, metricValues map[string
 	return target, metricValues, true
 }
 
+type buddyInfoChunkPlan struct {
+	Index         int
+	StartOffset   int64
+	EndOffset     int64
+	StartLine     int
+	InheritedDate string
+	LastHour      int
+}
+
+func planBuddyInfoChunks(
+	ctx context.Context,
+	filePath string,
+	fileSize int64,
+	chunkSize int64,
+	maxWorkers int,
+	baseDate string,
+) ([]buddyInfoChunkPlan, error) {
+	chunkSize = getEffectiveChunkSize(chunkSize)
+	if maxWorkers <= 0 {
+		maxWorkers = 16
+	}
+	numWorkers := 1
+	if fileSize >= chunkSize*2 {
+		numWorkers = runtime.NumCPU()
+		if numWorkers > maxWorkers {
+			numWorkers = maxWorkers
+		}
+		if int64(numWorkers) > fileSize/chunkSize {
+			numWorkers = int(fileSize / chunkSize)
+		}
+		if numWorkers < 1 {
+			numWorkers = 1
+		}
+	}
+
+	if numWorkers <= 1 {
+		return []buddyInfoChunkPlan{{
+			Index:         0,
+			StartOffset:   0,
+			EndOffset:     fileSize,
+			StartLine:     1,
+			InheritedDate: baseDate,
+			LastHour:      -1,
+		}}, nil
+	}
+
+	file, err := os.Open(filePath)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+
+	reader := bufio.NewReaderSize(file, 256*1024)
+	lineBuf := make([]byte, 0, 4096)
+
+	targetStep := fileSize / int64(numWorkers)
+	targetOffsets := make([]int64, numWorkers)
+	for w := 0; w < numWorkers; w++ {
+		targetOffsets[w] = int64(w) * targetStep
+	}
+
+	plans := []buddyInfoChunkPlan{{
+		Index:         0,
+		StartOffset:   0,
+		StartLine:     1,
+		InheritedDate: baseDate,
+		LastHour:      -1,
+	}}
+
+	currDate := baseDate
+	lastHour := -1
+
+	var currOffset int64
+	var currLine int
+	nextWorker := 1
+
+	for {
+		if currLine&0x7FF == 0 && ctx != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+
+		lineStartOffset := currOffset
+		lineStartLine := currLine + 1
+
+		lineBytes, consumed, rErr := ReadPhysicalLine(reader, lineBuf)
+		if rErr != nil && rErr != io.EOF {
+			return nil, rErr
+		}
+		if consumed == 0 && rErr == io.EOF {
+			break
+		}
+		currOffset += consumed
+		currLine++
+
+		trimmed := BytesTrim(lineBytes)
+		if len(trimmed) == 0 {
+			if rErr == io.EOF {
+				break
+			}
+			continue
+		}
+
+		lineStr := string(trimmed)
+		if _, ok := extractBuddyTimestamp(lineStr, &currDate, &lastHour); ok {
+			if nextWorker < numWorkers && lineStartOffset >= targetOffsets[nextWorker] {
+				plans[nextWorker-1].EndOffset = lineStartOffset
+				plans = append(plans, buddyInfoChunkPlan{
+					Index:         nextWorker,
+					StartOffset:   lineStartOffset,
+					StartLine:     lineStartLine,
+					InheritedDate: currDate,
+					LastHour:      lastHour,
+				})
+				nextWorker++
+			}
+		}
+
+		if rErr == io.EOF {
+			break
+		}
+	}
+
+	plans[len(plans)-1].EndOffset = fileSize
+	return plans, nil
+}
+
 func parseBuddyInfoChunkRange(
 	ctx context.Context,
 	filePath string,
 	startOffset, endOffset int64,
 	startLine int,
 	baseDate string,
+	lastHourInit int,
 	startTimeWindow, endTimeWindow string,
 ) (*buddyInfoChunkData, error) {
 	if ctx != nil && ctx.Err() != nil {
@@ -219,21 +380,31 @@ func parseBuddyInfoChunkRange(
 	defer file.Close()
 
 	currDate := baseDate
-	lastHour := -1
+	lastHour := lastHourInit
 
 	var reader *bufio.Reader
 	var bytesConsumed int64
+	lineBuf := make([]byte, 0, 4096)
 
 	if startOffset > 0 {
+		var isMidLine bool
+		var prev [1]byte
+		if _, pErr := file.Seek(startOffset-1, io.SeekStart); pErr == nil {
+			if n, _ := file.Read(prev[:]); n == 1 && prev[0] != '\n' {
+				isMidLine = true
+			}
+		}
 		if _, err := file.Seek(startOffset, io.SeekStart); err != nil {
 			return nil, err
 		}
 		reader = bufio.NewReaderSize(file, 256*1024)
-		discarded, err := reader.ReadString('\n')
-		if err != nil && err != io.EOF {
-			return nil, err
+		if isMidLine {
+			_, nConsumed, rErr := ReadPhysicalLine(reader, lineBuf)
+			if rErr != nil && rErr != io.EOF {
+				return nil, rErr
+			}
+			bytesConsumed += nConsumed
 		}
-		bytesConsumed += int64(len(discarded))
 	} else {
 		reader = bufio.NewReaderSize(file, 256*1024)
 	}
@@ -271,7 +442,15 @@ func parseBuddyInfoChunkRange(
 				targetSeen[target] = true
 				res.targetOrder = append(res.targetOrder, target)
 				res.targetMetrics[target] = make(map[string][]float64)
-				res.targetLineNumbers[target] = make([]int, 0)
+				priorCount := len(res.timestamps) - 1 // 排除当前时刻后的已有采样总数
+				for mKey := range defaultBuddyInfoMetricMap {
+					res.targetMetrics[target][mKey] = make([]float64, priorCount)
+				}
+				padLines := make([]int, priorCount)
+				for p := 0; p < priorCount; p++ {
+					padLines[p] = res.timeLineNumbers[p]
+				}
+				res.targetLineNumbers[target] = padLines
 			}
 			targetMap := res.targetMetrics[target]
 			for mKey, val := range metricVals {
@@ -309,36 +488,36 @@ func parseBuddyInfoChunkRange(
 			break
 		}
 
-		lineBytes, isPrefix, err := reader.ReadLine()
-		if err != nil {
-			if err == io.EOF {
-				break
-			}
-			return nil, err
+		lineBytes, nConsumed, rErr := ReadPhysicalLine(reader, lineBuf)
+		if rErr != nil && rErr != io.EOF {
+			return nil, rErr
 		}
-		bytesConsumed += int64(len(lineBytes)) + 1
-		for isPrefix {
-			extra, extraPrefix, rErr := reader.ReadLine()
-			if rErr != nil {
-				break
-			}
-			bytesConsumed += int64(len(extra))
-			isPrefix = extraPrefix
+		bytesConsumed += nConsumed
+
+		if len(lineBytes) == 0 && rErr == io.EOF {
+			break
 		}
 
-		line := strings.TrimSpace(string(lineBytes))
-		if len(line) == 0 {
+		trimmed := BytesTrim(lineBytes)
+		if len(trimmed) == 0 {
+			if rErr == io.EOF {
+				break
+			}
 			continue
 		}
 
+		line := string(trimmed)
 		currentPhysicalLine := startLine + linesRead - 1
 
-		// 1. 尝试解析 buddyinfo 数据行 (以 Node 开头，至少包含 15 个字段)
+		// 1. 尝试解析 buddyinfo 数据行 (以 Node 开头)
 		fields := strings.Fields(line)
 		if target, metricVals, ok := parseBuddyInfoLine(fields); ok {
 			if hasSeenFirstTimestamp && inWindow {
 				currentBlock[target] = metricVals
 				currentBlockLines[target] = currentPhysicalLine
+			}
+			if rErr == io.EOF {
+				break
 			}
 			continue
 		}
@@ -357,10 +536,15 @@ func parseBuddyInfoChunkRange(
 				currentTime = tStr
 				lastTimeLine = currentPhysicalLine
 			}
+			if rErr == io.EOF {
+				break
+			}
 			continue
 		}
 
-		// 3. 其他非 buddyinfo 数据行且非采样时间行（如系统日志、内核报错、shell 回显等），彻底过滤丢弃
+		if rErr == io.EOF {
+			break
+		}
 	}
 
 	flushBlock()
@@ -368,6 +552,9 @@ func parseBuddyInfoChunkRange(
 }
 
 func (p *buddyinfoNativeParser) ParseStream(ctx context.Context, pCtx NativeParseContext) (*model.ChartDataResponse, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	fileInfo, err := os.Stat(pCtx.TargetFilePath)
 	if err != nil {
 		return nil, err
@@ -386,34 +573,37 @@ func (p *buddyinfoNativeParser) ParseStream(ctx context.Context, pCtx NativePars
 	fileSize := fileInfo.Size()
 	filePath := pCtx.TargetFilePath
 
-	ranges := PlanFileChunkRanges(filePath, fileSize, 16*1024*1024, 16)
-	numWorkers := len(ranges)
+	plans, pErr := planBuddyInfoChunks(ctx, filePath, fileSize, 16*1024*1024, 16, baseDate)
+	if pErr != nil {
+		return nil, pErr
+	}
+	numWorkers := len(plans)
 	chunks := make([]*buddyInfoChunkData, numWorkers)
 	if numWorkers == 1 {
-		cData, err := parseBuddyInfoChunkRange(ctx, filePath, 0, fileSize, ranges[0].StartLine, baseDate, pCtx.StartTime, pCtx.EndTime)
+		cData, err := parseBuddyInfoChunkRange(ctx, filePath, 0, fileSize, plans[0].StartLine, plans[0].InheritedDate, plans[0].LastHour, pCtx.StartTime, pCtx.EndTime)
 		if err != nil {
 			return nil, err
 		}
 		chunks[0] = cData
 	} else {
 		var wg sync.WaitGroup
-		for _, r := range ranges {
+		for _, pl := range plans {
 			if ctx != nil && ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
 			wg.Add(1)
-			go func(cr FileChunkRange) {
+			go func(plan buddyInfoChunkPlan) {
 				defer wg.Done()
 				if ctx != nil && ctx.Err() != nil {
-					chunks[cr.Index] = &buddyInfoChunkData{err: ctx.Err()}
+					chunks[plan.Index] = &buddyInfoChunkData{err: ctx.Err()}
 					return
 				}
-				cData, err := parseBuddyInfoChunkRange(ctx, filePath, cr.StartOffset, cr.EndOffset, cr.StartLine, baseDate, pCtx.StartTime, pCtx.EndTime)
+				cData, err := parseBuddyInfoChunkRange(ctx, filePath, plan.StartOffset, plan.EndOffset, plan.StartLine, plan.InheritedDate, plan.LastHour, pCtx.StartTime, pCtx.EndTime)
 				if err != nil {
 					cData = &buddyInfoChunkData{err: err}
 				}
-				chunks[cr.Index] = cData
-			}(r)
+				chunks[plan.Index] = cData
+			}(pl)
 		}
 		wg.Wait()
 	}
@@ -479,10 +669,14 @@ func (p *buddyinfoNativeParser) ParseStream(ctx context.Context, pCtx NativePars
 						targetMap[metricKey] = append(targetMap[metricKey], 0)
 					}
 				}
-				if c.targetLineNumbers != nil && i < len(c.targetLineNumbers[target]) {
+				if c.targetLineNumbers != nil && i < len(c.targetLineNumbers[target]) && c.targetLineNumbers[target][i] > 0 {
 					finalTargetLineNumbers[target] = append(finalTargetLineNumbers[target], c.targetLineNumbers[target][i])
 				} else {
-					finalTargetLineNumbers[target] = append(finalTargetLineNumbers[target], 0)
+					currTimeLine := 0
+					if i < len(c.timeLineNumbers) {
+						currTimeLine = c.timeLineNumbers[i]
+					}
+					finalTargetLineNumbers[target] = append(finalTargetLineNumbers[target], currTimeLine)
 				}
 			}
 		}

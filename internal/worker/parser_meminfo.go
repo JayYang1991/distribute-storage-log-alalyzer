@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -151,33 +152,33 @@ var defaultMeminfoMetricMap = map[string]meminfoMetricInfo{
 
 // 原始 /proc/meminfo key 到规范化 key 映射
 var rawKeyToCanonical = map[string]string{
-	"memtotal":          "mem_total_mb",
-	"memfree":           "mem_free_mb",
-	"memavailable":      "mem_avail_mb",
-	"buffers":           "buffers_mb",
-	"cached":            "cached_mb",
-	"swapcached":        "swap_cached_mb",
-	"swaptotal":         "swap_total_mb",
-	"swapfree":          "swap_free_mb",
-	"dirty":             "dirty_mb",
-	"writeback":         "writeback_mb",
-	"anonpages":         "anon_mb",
-	"mapped":            "mapped_mb",
-	"shmem":             "shmem_mb",
-	"slab":              "slab_mb",
-	"sreclaimable":      "sreclaim_mb",
-	"sunreclaim":        "sunreclaim_mb",
-	"kreclaimable":      "kreclaim_mb",
-	"pagetables":        "pagetables_mb",
-	"kernelstack":       "kernel_stack_mb",
-	"vmallocused":       "vmalloc_used_mb",
-	"active(anon)":      "active_anon_mb",
-	"inactive(anon)":    "inactive_anon_mb",
-	"active(file)":      "active_file_mb",
-	"inactive(file)":    "inactive_file_mb",
-	"anonhugepages":     "anon_huge_mb",
-	"hugepages_total":   "huge_total",
-	"hugepages_free":    "huge_free",
+	"memtotal":        "mem_total_mb",
+	"memfree":         "mem_free_mb",
+	"memavailable":    "mem_avail_mb",
+	"buffers":         "buffers_mb",
+	"cached":          "cached_mb",
+	"swapcached":      "swap_cached_mb",
+	"swaptotal":       "swap_total_mb",
+	"swapfree":        "swap_free_mb",
+	"dirty":           "dirty_mb",
+	"writeback":       "writeback_mb",
+	"anonpages":       "anon_mb",
+	"mapped":          "mapped_mb",
+	"shmem":           "shmem_mb",
+	"slab":            "slab_mb",
+	"sreclaimable":    "sreclaim_mb",
+	"sunreclaim":      "sunreclaim_mb",
+	"kreclaimable":    "kreclaim_mb",
+	"pagetables":      "pagetables_mb",
+	"kernelstack":     "kernel_stack_mb",
+	"vmallocused":     "vmalloc_used_mb",
+	"active(anon)":    "active_anon_mb",
+	"inactive(anon)":  "inactive_anon_mb",
+	"active(file)":    "active_file_mb",
+	"inactive(file)":  "inactive_file_mb",
+	"anonhugepages":   "anon_huge_mb",
+	"hugepages_total": "huge_total",
+	"hugepages_free":  "huge_free",
 }
 
 var meminfoCompactDateRegex = regexp.MustCompile(`\b(20\d{2}|19\d{2})(\d{2})(\d{2})\b`)
@@ -196,89 +197,193 @@ func isNonMeminfoNoiseLine(lower string) bool {
 	return false
 }
 
-// parseMeminfoTimestamp 从前导字符串中提取标准格式日期时间 "YYYY-MM-DD HH:MM:SS"
-func parseMeminfoTimestamp(tsStr string, defaultDate string) string {
+// parseMeminfoTimestampExtended 从前导字符串中提取标准格式日期时间 "YYYY-MM-DD HH:MM:SS"，支持 12/24 小时制、AM/PM 换算、日历有效性校验与跨午夜回绕
+func parseMeminfoTimestampExtended(tsStr string, defaultDate string, currDate *string, lastHour *int, is12Hour *bool) string {
 	tsStr = strings.TrimSpace(tsStr)
 	if tsStr == "" {
 		return ""
 	}
 
+	commitDateAndHour := func(t time.Time) string {
+		formatted := t.Format("2006-01-02 15:04:05")
+		if currDate != nil {
+			*currDate = t.Format("2006-01-02")
+		}
+		if lastHour != nil {
+			*lastHour = t.Hour()
+		}
+		return formatted
+	}
+
 	// 1. 紧凑纯数字时间戳: 14位 YYYYMMDDHHmmss 或 17位 YYYYMMDDHHmmssSSS 或 12位 YYYYMMDDHHmm
 	if len(tsStr) == 14 {
 		if t, err := time.Parse("20060102150405", tsStr); err == nil {
-			return t.Format("2006-01-02 15:04:05")
+			if isValidDate(t.Year(), int(t.Month()), t.Day()) {
+				return commitDateAndHour(t)
+			}
+			return ""
 		}
 	} else if len(tsStr) == 17 {
-		if t, err := time.Parse("20060102150405", tsStr[:14]); err == nil {
-			return t.Format("2006-01-02 15:04:05")
+		// 17 位纯数字时间戳必须确保后 3 位也是纯数字
+		if tsStr[14] >= '0' && tsStr[14] <= '9' && tsStr[15] >= '0' && tsStr[15] <= '9' && tsStr[16] >= '0' && tsStr[16] <= '9' {
+			if t, err := time.Parse("20060102150405", tsStr[:14]); err == nil {
+				if isValidDate(t.Year(), int(t.Month()), t.Day()) {
+					return commitDateAndHour(t)
+				}
+				return ""
+			}
 		}
 	} else if len(tsStr) == 12 {
 		if t, err := time.Parse("200601021504", tsStr); err == nil {
-			return t.Format("2006-01-02 15:04:00")
+			if isValidDate(t.Year(), int(t.Month()), t.Day()) {
+				return commitDateAndHour(t)
+			}
+			return ""
 		}
 	}
 
 	// 2. 纯 Unix epoch 毫秒 (13位) 或秒数 (10位)
 	if n, err := strconv.ParseInt(tsStr, 10, 64); err == nil {
 		if len(tsStr) == 13 && n >= 1000000000000 && n < 4000000000000 {
-			return time.UnixMilli(n).Format("2006-01-02 15:04:05")
+			t := time.UnixMilli(n)
+			return commitDateAndHour(t)
 		} else if len(tsStr) == 10 && n >= 1000000000 && n < 4000000000 {
-			return time.Unix(n, 0).Format("2006-01-02 15:04:05")
+			t := time.Unix(n, 0)
+			return commitDateAndHour(t)
 		}
 	}
 
-	// 3. 包含时间 hh:mm:ss 的标准/自然格式
+	// 3. 包含时间 hh:mm:ss 的标准/自然格式 (包含 AM/PM、中英文日期、跨午夜时钟校准与严格日历校验)
 	tMatch := CommonTimeRegex1224.FindStringSubmatch(tsStr)
 	if len(tMatch) < 4 {
 		return ""
 	}
-	hh, _ := strconv.Atoi(tMatch[1])
-	mm, _ := strconv.Atoi(tMatch[2])
-	ss, _ := strconv.Atoi(tMatch[3])
+	hh, err1 := strconv.Atoi(tMatch[1])
+	mm, err2 := strconv.Atoi(tMatch[2])
+	ss, err3 := strconv.Atoi(tMatch[3])
+	if err1 != nil || err2 != nil || err3 != nil {
+		return ""
+	}
+	if mm < 0 || mm > 59 || ss < 0 || ss > 59 {
+		return ""
+	}
+
+	ampm := strings.ToUpper(tMatch[4])
+	hasAMPM := (ampm == "AM" || ampm == "PM")
+	if hasAMPM {
+		if hh < 1 || hh > 12 {
+			return ""
+		}
+		if ampm == "PM" {
+			if hh < 12 {
+				hh += 12
+			}
+		} else if ampm == "AM" {
+			if hh == 12 {
+				hh = 0
+			}
+		}
+	} else {
+		if hh < 0 || hh > 23 {
+			return ""
+		}
+	}
+
 	timeStr := fmt.Sprintf("%02d:%02d:%02d", hh, mm, ss)
 
-	var dateStr string
+	candidateDate := ""
+	if currDate != nil && *currDate != "" {
+		candidateDate = *currDate
+	}
+	hasExplicitDate := false
+
 	if m := CommonIsoDateRegex.FindStringSubmatch(tsStr); len(m) >= 4 {
 		y, _ := strconv.Atoi(m[1])
 		mon, _ := strconv.Atoi(m[2])
 		d, _ := strconv.Atoi(m[3])
-		dateStr = fmt.Sprintf("%04d-%02d-%02d", y, mon, d)
+		if isValidDate(y, mon, d) {
+			candidateDate = fmt.Sprintf("%04d-%02d-%02d", y, mon, d)
+			hasExplicitDate = true
+		} else {
+			return ""
+		}
 	} else if m := meminfoCompactDateRegex.FindStringSubmatch(tsStr); len(m) >= 4 {
 		y, _ := strconv.Atoi(m[1])
 		mon, _ := strconv.Atoi(m[2])
 		d, _ := strconv.Atoi(m[3])
-		if mon >= 1 && mon <= 12 && d >= 1 && d <= 31 {
-			dateStr = fmt.Sprintf("%04d-%02d-%02d", y, mon, d)
+		if isValidDate(y, mon, d) {
+			candidateDate = fmt.Sprintf("%04d-%02d-%02d", y, mon, d)
+			hasExplicitDate = true
+		} else {
+			return ""
 		}
 	} else if m := CommonCnDateRegex.FindStringSubmatch(tsStr); len(m) >= 4 {
 		y, _ := strconv.Atoi(m[1])
 		mon, _ := strconv.Atoi(m[2])
 		d, _ := strconv.Atoi(m[3])
-		dateStr = fmt.Sprintf("%04d-%02d-%02d", y, mon, d)
+		if isValidDate(y, mon, d) {
+			candidateDate = fmt.Sprintf("%04d-%02d-%02d", y, mon, d)
+			hasExplicitDate = true
+		} else {
+			return ""
+		}
 	} else if m := CommonEnDateRegex1.FindStringSubmatch(tsStr); len(m) >= 4 {
 		mon := CommonMonthMap[strings.ToLower(m[1])]
 		d, _ := strconv.Atoi(m[2])
 		y, _ := strconv.Atoi(m[3])
-		if mon > 0 && y > 0 && d > 0 {
-			dateStr = fmt.Sprintf("%04d-%02d-%02d", y, mon, d)
+		if mon > 0 && y > 0 && d > 0 && isValidDate(y, mon, d) {
+			candidateDate = fmt.Sprintf("%04d-%02d-%02d", y, mon, d)
+			hasExplicitDate = true
+		} else {
+			return ""
 		}
 	} else if m := CommonEnDateRegex2.FindStringSubmatch(tsStr); len(m) >= 4 {
 		d, _ := strconv.Atoi(m[1])
 		mon := CommonMonthMap[strings.ToLower(m[2])]
 		y, _ := strconv.Atoi(m[3])
-		if mon > 0 && y > 0 && d > 0 {
-			dateStr = fmt.Sprintf("%04d-%02d-%02d", y, mon, d)
+		if mon > 0 && y > 0 && d > 0 && isValidDate(y, mon, d) {
+			candidateDate = fmt.Sprintf("%04d-%02d-%02d", y, mon, d)
+			hasExplicitDate = true
+		} else {
+			return ""
 		}
 	}
 
-	if dateStr == "" {
+	if !hasExplicitDate && candidateDate == "" {
 		if defaultDate != "" {
-			dateStr = defaultDate
+			candidateDate = defaultDate
 		} else {
-			dateStr = time.Now().Format("2006-01-02")
+			candidateDate = time.Now().Format("2006-01-02")
 		}
 	}
-	return fmt.Sprintf("%s %s", dateStr, timeStr)
+
+	// 自动跨午夜检测：仅在无明确显式日期时推断午夜回绕
+	if !hasExplicitDate && lastHour != nil && *lastHour >= 0 && hh < *lastHour && (*lastHour-hh) >= 12 {
+		if d, err := time.Parse("2006-01-02", candidateDate); err == nil {
+			candidateDate = d.AddDate(0, 0, 1).Format("2006-01-02")
+		}
+	}
+
+	// 只有当时间戳与日期全量校验合法时，才持久化更新状态
+	if is12Hour != nil && hasAMPM {
+		*is12Hour = true
+	}
+	if currDate != nil && candidateDate != "" {
+		*currDate = candidateDate
+	}
+	if lastHour != nil {
+		*lastHour = hh
+	}
+
+	return fmt.Sprintf("%s %s", candidateDate, timeStr)
+}
+
+// parseMeminfoTimestamp 从前导字符串中提取标准格式日期时间 "YYYY-MM-DD HH:MM:SS" (保持向后兼容)
+func parseMeminfoTimestamp(tsStr string, defaultDate string) string {
+	cd := defaultDate
+	lh := -1
+	var is12 bool
+	return parseMeminfoTimestampExtended(tsStr, defaultDate, &cd, &lh, &is12)
 }
 
 // tryParseMeminfoHeader 尝试解析表头 (如 "timestamp MemTotal MemFree ...", "20260602231825 MemTotal MemFree ...", "MemTotal MemFree ...")
@@ -332,6 +437,170 @@ func findInitialMeminfoHeader(filePath string) []string {
 	return nil
 }
 
+type meminfoChunkPlan struct {
+	Index         int
+	StartOffset   int64
+	EndOffset     int64
+	StartLine     int
+	InheritedCols []string
+	InheritedDate string
+	LastHour      int
+	Is12Hour      bool
+}
+
+func planMeminfoChunks(
+	ctx context.Context,
+	filePath string,
+	fileSize int64,
+	chunkSize int64,
+	maxWorkers int,
+	initialCols []string,
+	baseDate string,
+) ([]meminfoChunkPlan, error) {
+	chunkSize = getEffectiveChunkSize(chunkSize)
+	if maxWorkers <= 0 {
+		maxWorkers = 16
+	}
+	numWorkers := 1
+	if fileSize >= chunkSize*2 {
+		numWorkers = runtime.NumCPU()
+		if numWorkers > maxWorkers {
+			numWorkers = maxWorkers
+		}
+		if int64(numWorkers) > fileSize/chunkSize {
+			numWorkers = int(fileSize / chunkSize)
+		}
+		if numWorkers < 1 {
+			numWorkers = 1
+		}
+	}
+
+	if numWorkers <= 1 {
+		return []meminfoChunkPlan{{
+			Index:         0,
+			StartOffset:   0,
+			EndOffset:     fileSize,
+			StartLine:     1,
+			InheritedCols: initialCols,
+			InheritedDate: baseDate,
+			LastHour:      -1,
+		}}, nil
+	}
+
+	file, err := os.Open(filePath)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+
+	reader := bufio.NewReaderSize(file, 256*1024)
+	lineBuf := make([]byte, 0, 4096)
+
+	targetStep := fileSize / int64(numWorkers)
+	targetOffsets := make([]int64, numWorkers)
+	for w := 0; w < numWorkers; w++ {
+		targetOffsets[w] = int64(w) * targetStep
+	}
+
+	plans := []meminfoChunkPlan{{
+		Index:         0,
+		StartOffset:   0,
+		StartLine:     1,
+		InheritedCols: initialCols,
+		InheritedDate: baseDate,
+		LastHour:      -1,
+	}}
+
+	currMetricCols := initialCols
+	currDate := baseDate
+	lastHour := -1
+	var is12Hour bool
+
+	var currOffset int64
+	var currLine int
+	nextWorker := 1
+
+	for {
+		if currLine&0x7FF == 0 && ctx != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+
+		lineStartOffset := currOffset
+		lineStartLine := currLine + 1
+
+		lineBytes, consumed, rErr := ReadPhysicalLine(reader, lineBuf)
+		if rErr != nil && rErr != io.EOF {
+			return nil, rErr
+		}
+		if consumed == 0 && rErr == io.EOF {
+			break
+		}
+		currOffset += consumed
+		currLine++
+
+		trimmed := BytesTrim(lineBytes)
+		if len(trimmed) == 0 {
+			if rErr == io.EOF {
+				break
+			}
+			continue
+		}
+
+		lineStr := string(trimmed)
+
+		// 检查表头行
+		if cols, ok := tryParseMeminfoHeader(lineStr); ok {
+			currMetricCols = cols
+			if plans[0].InheritedCols == nil {
+				plans[0].InheritedCols = currMetricCols
+			}
+			if rErr == io.EOF {
+				break
+			}
+			continue
+		}
+
+		// 检查数据行特征并对齐切片边界
+		if len(currMetricCols) > 0 {
+			fields := strings.Fields(lineStr)
+			if len(fields) >= len(currMetricCols) {
+				tsPrefix := ""
+				if len(fields) > len(currMetricCols) {
+					tsPrefix = strings.Join(fields[:len(fields)-len(currMetricCols)], " ")
+				}
+				if tsPrefix != "" {
+					ts := parseMeminfoTimestampExtended(tsPrefix, currDate, &currDate, &lastHour, &is12Hour)
+					if ts != "" {
+						if nextWorker < numWorkers && lineStartOffset >= targetOffsets[nextWorker] {
+							plans[nextWorker-1].EndOffset = lineStartOffset
+							plans = append(plans, meminfoChunkPlan{
+								Index:         nextWorker,
+								StartOffset:   lineStartOffset,
+								StartLine:     lineStartLine,
+								InheritedCols: currMetricCols,
+								InheritedDate: currDate,
+								LastHour:      lastHour,
+								Is12Hour:      is12Hour,
+							})
+							nextWorker++
+						}
+					}
+				}
+			}
+		}
+
+		if rErr == io.EOF {
+			break
+		}
+	}
+
+	plans[len(plans)-1].EndOffset = fileSize
+	if plans[0].InheritedCols == nil && currMetricCols != nil {
+		plans[0].InheritedCols = currMetricCols
+	}
+	return plans, nil
+}
+
 func parseMeminfoChunkRange(
 	ctx context.Context,
 	filePath string,
@@ -340,6 +609,8 @@ func parseMeminfoChunkRange(
 	baseDate string,
 	startTimeWindow, endTimeWindow string,
 	initialCols []string,
+	lastHourInit int,
+	is12HourInit bool,
 ) (*meminfoChunkData, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -351,25 +622,39 @@ func parseMeminfoChunkRange(
 	defer file.Close()
 
 	currDate := baseDate
+	lastHour := lastHourInit
+	is12Hour := is12HourInit
+
 	var reader *bufio.Reader
 	var bytesConsumed int64
+	lineBuf := make([]byte, 0, 4096)
 
 	if startOffset > 0 {
+		var isMidLine bool
+		var prev [1]byte
+		if _, pErr := file.Seek(startOffset-1, io.SeekStart); pErr == nil {
+			if n, _ := file.Read(prev[:]); n == 1 && prev[0] != '\n' {
+				isMidLine = true
+			}
+		}
 		if _, err := file.Seek(startOffset, io.SeekStart); err != nil {
 			return nil, err
 		}
 		reader = bufio.NewReaderSize(file, 256*1024)
-		discarded, err := reader.ReadString('\n')
-		if err != nil && err != io.EOF {
-			return nil, err
+		if isMidLine {
+			_, nConsumed, rErr := ReadPhysicalLine(reader, lineBuf)
+			if rErr != nil && rErr != io.EOF {
+				return nil, rErr
+			}
+			bytesConsumed += nConsumed
 		}
-		bytesConsumed += int64(len(discarded))
 	} else {
 		reader = bufio.NewReaderSize(file, 256*1024)
 	}
 
 	res := &meminfoChunkData{
 		timestamps:     make([]string, 0, 1024),
+		lineNumbers:    make([]int, 0, 1024),
 		systemMetrics:  make(map[string][]float64),
 		headerSeenCols: make(map[string]bool),
 	}
@@ -409,31 +694,31 @@ func parseMeminfoChunkRange(
 			break
 		}
 
-		line, readErr := reader.ReadString('\n')
-		lineLen := int64(len(line))
-		bytesConsumed += lineLen
-
-		if readErr != nil && readErr != io.EOF {
-			return nil, readErr
+		lineBytes, nConsumed, rErr := ReadPhysicalLine(reader, lineBuf)
+		if rErr != nil && rErr != io.EOF {
+			return nil, rErr
 		}
-		if lineLen == 0 && readErr == io.EOF {
+		bytesConsumed += nConsumed
+
+		if len(lineBytes) == 0 && rErr == io.EOF {
 			break
 		}
 
-		lineTrim := strings.TrimSpace(line)
-		if lineTrim == "" {
-			if readErr == io.EOF {
+		trimmed := BytesTrim(lineBytes)
+		if len(trimmed) == 0 {
+			if rErr == io.EOF {
 				break
 			}
 			continue
 		}
 
+		lineTrim := string(trimmed)
 		lower := strings.ToLower(lineTrim)
 
-		// 1. 尝试识别并更新表头定义 (支持日志中有周期性 header 打印)
+		// 1. 尝试识别并更新表头定义 (支持日志中有周期性 header 打印与列顺序变更)
 		if cols, ok := tryParseMeminfoHeader(lineTrim); ok {
 			updateHeaderCols(cols)
-			if readErr == io.EOF {
+			if rErr == io.EOF {
 				break
 			}
 			continue
@@ -441,7 +726,7 @@ func parseMeminfoChunkRange(
 
 		// 2. 检查噪音过滤
 		if isNonMeminfoNoiseLine(lower) {
-			if readErr == io.EOF {
+			if rErr == io.EOF {
 				break
 			}
 			continue
@@ -465,7 +750,7 @@ func parseMeminfoChunkRange(
 				valNums := make([]float64, mCount)
 				for i, vf := range valFields {
 					v, err := strconv.ParseFloat(vf, 64)
-					if err != nil {
+					if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
 						valid = false
 						break
 					}
@@ -475,7 +760,7 @@ func parseMeminfoChunkRange(
 				if valid {
 					finalTS := ""
 					if tsPrefix != "" {
-						finalTS = parseMeminfoTimestamp(tsPrefix, currDate)
+						finalTS = parseMeminfoTimestampExtended(tsPrefix, currDate, &currDate, &lastHour, &is12Hour)
 					}
 					if finalTS != "" && len(finalTS) >= 10 {
 						currDate = finalTS[:10]
@@ -487,71 +772,85 @@ func parseMeminfoChunkRange(
 						res.lineNumbers = append(res.lineNumbers, currentPhysicalLine)
 						rowValues := make(map[string]float64)
 
-							for i, key := range colIndexToKey {
-								num := valNums[i]
-								// 区分单位：以 MB 结尾的换算为 MB，pages 保持原值
-								if strings.HasSuffix(key, "_mb") {
-									rowValues[key] = math.Round((num/1024.0)*100) / 100
-								} else {
-									rowValues[key] = num
-								}
-								res.headerSeenCols[key] = true
+						for i, key := range colIndexToKey {
+							num := valNums[i]
+							// 区分单位：以 MB 结尾的换算为 MB，pages 保持原值
+							if strings.HasSuffix(key, "_mb") {
+								rowValues[key] = math.Round((num/1024.0)*100) / 100
+							} else {
+								rowValues[key] = num
 							}
+							res.headerSeenCols[key] = true
+						}
 
-							// 衍生计算核心指标
-							var totalMB, availMB, freeMB float64
-							if v, ok := rowValues["mem_total_mb"]; ok {
-								totalMB = v
-							}
-							if v, ok := rowValues["mem_avail_mb"]; ok {
-								availMB = v
-							}
-							if v, ok := rowValues["mem_free_mb"]; ok {
-								freeMB = v
-							}
+						// 衍生计算核心指标 (准确支持 MemAvailable == 0 内存耗尽合法状态)
+						var totalMB, availMB, freeMB float64
+						hasTotal := false
+						hasAvail := false
+						hasFree := false
+						if v, ok := rowValues["mem_total_mb"]; ok {
+							totalMB = v
+							hasTotal = true
+						}
+						if v, ok := rowValues["mem_avail_mb"]; ok {
+							availMB = v
+							hasAvail = true
+						}
+						if v, ok := rowValues["mem_free_mb"]; ok {
+							freeMB = v
+							hasFree = true
+						}
 
-							if totalMB > 0 {
-								if availMB > 0 {
-									usedMB := totalMB - availMB
-									if usedMB < 0 {
-										usedMB = 0
-									}
-									rowValues["mem_used_mb"] = math.Round(usedMB*100) / 100
-									rowValues["mem_util_pct"] = math.Round(((totalMB-availMB)/totalMB)*1000) / 10
-								} else if freeMB > 0 {
-									usedMB := totalMB - freeMB
-									if usedMB < 0 {
-										usedMB = 0
-									}
-									rowValues["mem_used_mb"] = math.Round(usedMB*100) / 100
-									rowValues["mem_util_pct"] = math.Round(((totalMB-freeMB)/totalMB)*1000) / 10
-								}
-								res.headerSeenCols["mem_used_mb"] = true
-								res.headerSeenCols["mem_util_pct"] = true
+						if hasTotal && totalMB > 0 {
+							var usedMB float64
+							if hasAvail {
+								usedMB = totalMB - availMB
+							} else if hasFree {
+								usedMB = totalMB - freeMB
 							}
+							if usedMB < 0 {
+								usedMB = 0
+							}
+							if usedMB > totalMB {
+								usedMB = totalMB
+							}
+							rowValues["mem_used_mb"] = math.Round(usedMB*100) / 100
+							pct := (usedMB / totalMB) * 100.0
+							if pct < 0 {
+								pct = 0
+							} else if pct > 100 {
+								pct = 100
+							}
+							rowValues["mem_util_pct"] = math.Round(pct*10) / 10
+							res.headerSeenCols["mem_used_mb"] = true
+							res.headerSeenCols["mem_util_pct"] = true
+						}
 
-							// Swap 衍生已用计算
-							if swapTotal, ok := rowValues["swap_total_mb"]; ok && swapTotal > 0 {
-								if swapFree, ok := rowValues["swap_free_mb"]; ok {
-									swapUsed := swapTotal - swapFree
-									if swapUsed < 0 {
-										swapUsed = 0
-									}
-									rowValues["swap_used_mb"] = math.Round(swapUsed*100) / 100
-									res.headerSeenCols["swap_used_mb"] = true
+						// Swap 衍生已用计算
+						if swapTotal, ok := rowValues["swap_total_mb"]; ok && swapTotal > 0 {
+							if swapFree, ok := rowValues["swap_free_mb"]; ok {
+								swapUsed := swapTotal - swapFree
+								if swapUsed < 0 {
+									swapUsed = 0
 								}
+								if swapUsed > swapTotal {
+									swapUsed = swapTotal
+								}
+								rowValues["swap_used_mb"] = math.Round(swapUsed*100) / 100
+								res.headerSeenCols["swap_used_mb"] = true
 							}
+						}
 
-							for _, k := range defaultMeminfoMetricOrder {
-								if v, ok := rowValues[k]; ok {
-									res.systemMetrics[k] = append(res.systemMetrics[k], v)
-								} else {
-									res.systemMetrics[k] = append(res.systemMetrics[k], 0)
-								}
+						for _, k := range defaultMeminfoMetricOrder {
+							if v, ok := rowValues[k]; ok {
+								res.systemMetrics[k] = append(res.systemMetrics[k], v)
+							} else {
+								res.systemMetrics[k] = append(res.systemMetrics[k], 0)
 							}
+						}
 					}
 
-					if readErr == io.EOF {
+					if rErr == io.EOF {
 						break
 					}
 					continue
@@ -559,7 +858,7 @@ func parseMeminfoChunkRange(
 			}
 		}
 
-		if readErr == io.EOF {
+		if rErr == io.EOF {
 			break
 		}
 	}
@@ -568,6 +867,9 @@ func parseMeminfoChunkRange(
 }
 
 func (p *meminfoNativeParser) ParseStream(ctx context.Context, pCtx NativeParseContext) (*model.ChartDataResponse, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	fileInfo, err := os.Stat(pCtx.TargetFilePath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to stat meminfo log file: %w", err)
@@ -587,34 +889,37 @@ func (p *meminfoNativeParser) ParseStream(ctx context.Context, pCtx NativeParseC
 	filePath := pCtx.TargetFilePath
 
 	initialCols := findInitialMeminfoHeader(filePath)
-	ranges := PlanFileChunkRanges(filePath, fileSize, 16*1024*1024, 16)
-	numWorkers := len(ranges)
+	plans, pErr := planMeminfoChunks(ctx, filePath, fileSize, 16*1024*1024, 16, initialCols, baseDate)
+	if pErr != nil {
+		return nil, pErr
+	}
+	numWorkers := len(plans)
 	chunks := make([]*meminfoChunkData, numWorkers)
 	if numWorkers == 1 {
-		cData, err := parseMeminfoChunkRange(ctx, filePath, 0, fileSize, ranges[0].StartLine, baseDate, pCtx.StartTime, pCtx.EndTime, initialCols)
+		cData, err := parseMeminfoChunkRange(ctx, filePath, 0, fileSize, plans[0].StartLine, plans[0].InheritedDate, pCtx.StartTime, pCtx.EndTime, plans[0].InheritedCols, plans[0].LastHour, plans[0].Is12Hour)
 		if err != nil {
 			return nil, err
 		}
 		chunks[0] = cData
 	} else {
 		var wg sync.WaitGroup
-		for _, r := range ranges {
+		for _, pl := range plans {
 			if ctx != nil && ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
 			wg.Add(1)
-			go func(cr FileChunkRange) {
+			go func(plan meminfoChunkPlan) {
 				defer wg.Done()
 				if ctx != nil && ctx.Err() != nil {
-					chunks[cr.Index] = &meminfoChunkData{err: ctx.Err()}
+					chunks[plan.Index] = &meminfoChunkData{err: ctx.Err()}
 					return
 				}
-				cData, err := parseMeminfoChunkRange(ctx, filePath, cr.StartOffset, cr.EndOffset, cr.StartLine, baseDate, pCtx.StartTime, pCtx.EndTime, initialCols)
+				cData, err := parseMeminfoChunkRange(ctx, filePath, plan.StartOffset, plan.EndOffset, plan.StartLine, plan.InheritedDate, pCtx.StartTime, pCtx.EndTime, plan.InheritedCols, plan.LastHour, plan.Is12Hour)
 				if err != nil {
 					cData = &meminfoChunkData{err: err}
 				}
-				chunks[cr.Index] = cData
-			}(r)
+				chunks[plan.Index] = cData
+			}(pl)
 		}
 		wg.Wait()
 	}

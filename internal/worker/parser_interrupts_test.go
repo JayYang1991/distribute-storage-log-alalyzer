@@ -162,3 +162,165 @@ while true; do echo "tick"; sleep 5; done
 		}
 	}
 }
+
+func TestInterruptsNoncontiguousCPUsAndSingleCPU0(t *testing.T) {
+	// 包含非连续 CPU 核心 CPU0 CPU2
+	logContent := `[ date: 2026-09-17 12:00:00 ]
+           CPU0       CPU2
+  158:     1000       2000  IR-PCI-MSIX nvme0q1
+  LOC:     5000       6000  Local timer interrupts
+[ date: 2026-09-17 12:00:05 ]
+           CPU0       CPU2
+  158:     1500       3000  IR-PCI-MSIX nvme0q1
+  LOC:     5500       7000  Local timer interrupts
+`
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "interrupts_noncontig.log")
+	if err := os.WriteFile(logPath, []byte(logContent), 0644); err != nil {
+		t.Fatalf("write log failed: %v", err)
+	}
+
+	parser := GetNativeParser("native:interrupts")
+	resp, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath: logPath,
+	})
+	if err != nil {
+		t.Fatalf("ParseStream failed: %v", err)
+	}
+
+	targets := make(map[string]bool)
+	for _, s := range resp.Series {
+		if s.Group == "各CPU核心中断负载分布" {
+			targets[s.Target] = true
+		}
+	}
+	if !targets["cpu0"] || !targets["cpu2"] {
+		t.Errorf("expected cpu0 and cpu2 targets, got: %v", targets)
+	}
+	if targets["cpu1"] {
+		t.Errorf("cpu1 should not exist in noncontiguous topology")
+	}
+
+	// 单核 CPU0 测试
+	singleCPULog := `[ date: 2026-09-17 12:00:00 ]
+           CPU0
+  LOC:     5000  Local timer interrupts
+[ date: 2026-09-17 12:00:01 ]
+           CPU0
+  LOC:     6000  Local timer interrupts
+`
+	singlePath := filepath.Join(tmpDir, "single_cpu.log")
+	if err := os.WriteFile(singlePath, []byte(singleCPULog), 0644); err != nil {
+		t.Fatalf("write single log failed: %v", err)
+	}
+	respSingle, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath: singlePath,
+	})
+	if err != nil {
+		t.Fatalf("single CPU ParseStream failed: %v", err)
+	}
+	if len(respSingle.XAxis.Data) != 1 {
+		t.Fatalf("expected 1 rate point for single CPU, got %d", len(respSingle.XAxis.Data))
+	}
+}
+
+func TestInterruptsResetAndNewIRQReconciliation(t *testing.T) {
+	// 点 1: 158 计数 10000, 196 计数 500
+	// 点 2: 158 重置为 20 (rmmod/reset), 196 增长到 600, 新增 200 号 IRQ (初次出现计数 1000000)
+	// 5s 间隔
+	logContent := `[ date: 2026-09-17 12:00:00 ]
+           CPU0
+  158:    10000  IR-PCI-MSIX nvme0q1
+  196:      500  IR-PCI-MSIX eth0
+[ date: 2026-09-17 12:00:05 ]
+           CPU0
+  158:       20  IR-PCI-MSIX nvme0q1
+  196:      600  IR-PCI-MSIX eth0
+  200:  1000000  IR-PCI-MSIX nvme0q2
+`
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "irq_reset.log")
+	if err := os.WriteFile(logPath, []byte(logContent), 0644); err != nil {
+		t.Fatalf("write log failed: %v", err)
+	}
+
+	parser := GetNativeParser("native:interrupts")
+	resp, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath: logPath,
+	})
+	if err != nil {
+		t.Fatalf("ParseStream failed: %v", err)
+	}
+
+	if len(resp.XAxis.Data) != 1 {
+		t.Fatalf("expected 1 rate point, got %d", len(resp.XAxis.Data))
+	}
+
+	// 158: 重置后 delta = 20, 5s 速率 = 4.0 IRQs/s
+	// 196: delta = 100, 5s 速率 = 20.0 IRQs/s
+	// 200: 新上线 IRQ, delta = 0 (不设为 1000000 避免虚假风暴), 速率 = 0.0 IRQs/s
+	// Grand Total = 4.0 + 20.0 + 0.0 = 24.0 IRQs/s
+	seriesMap := make(map[string]float64)
+	for _, s := range resp.Series {
+		if len(s.Data) > 0 {
+			seriesMap[s.Metric] = s.Data[0]
+		}
+	}
+
+	if seriesMap["irq_158"] != 4.0 {
+		t.Errorf("irq_158 expected 4.0, got %v", seriesMap["irq_158"])
+	}
+	if seriesMap["irq_196"] != 20.0 {
+		t.Errorf("irq_196 expected 20.0, got %v", seriesMap["irq_196"])
+	}
+	if v, exists := seriesMap["irq_200"]; exists && v != 0.0 {
+		t.Errorf("irq_200 expected 0.0 or omitted, got %v", v)
+	}
+	if seriesMap["irq_total_rate"] != 24.0 {
+		t.Errorf("irq_total_rate expected 24.0, got %v", seriesMap["irq_total_rate"])
+	}
+}
+
+func TestInterruptsTimeWindowBaselineAndLongInterval(t *testing.T) {
+	// 跨度 100,000s (> 86400s)
+	// 点 1: 2026-09-17 10:00:00
+	// 点 2: 2026-09-18 13:46:40 (差 100,000s)
+	// 增量 500,000 -> 速率应为 5.0 IRQs/s，而不是 500,000 IRQs/s (防止 interval 强行被设为 1.0)
+	// 同时测试 StartTime 为 2026-09-18 13:46:40 时，依然能输出该点
+	logContent := `[ date: 2026-09-17 10:00:00 ]
+           CPU0
+  LOC:        0  Local timer interrupts
+[ date: 2026-09-18 13:46:40 ]
+           CPU0
+  LOC:   500000  Local timer interrupts
+`
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "long_interval.log")
+	if err := os.WriteFile(logPath, []byte(logContent), 0644); err != nil {
+		t.Fatalf("write log failed: %v", err)
+	}
+
+	parser := GetNativeParser("native:interrupts")
+	resp, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath: logPath,
+		StartTime:      "2026-09-18 13:46:40",
+	})
+	if err != nil {
+		t.Fatalf("ParseStream failed: %v", err)
+	}
+
+	if len(resp.XAxis.Data) != 1 {
+		t.Fatalf("expected 1 point within StartTime window, got %d", len(resp.XAxis.Data))
+	}
+	if resp.XAxis.Data[0] != "2026-09-18 13:46:40" {
+		t.Errorf("expected timestamp 2026-09-18 13:46:40, got %s", resp.XAxis.Data[0])
+	}
+
+	for _, s := range resp.Series {
+		if s.Metric == "irq_LOC" {
+			if s.Data[0] != 5.0 {
+				t.Errorf("irq_LOC expected 5.0 IRQs/s over 100000s, got %v", s.Data[0])
+			}
+		}
+	}
+}

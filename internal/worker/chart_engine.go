@@ -32,7 +32,7 @@ func init() {
 
 const (
 	defaultMaxChartPoints = 1500
-	chartEngineVersion    = "v2.8.0-chart-parser-audit-repair-batch1-rev2"
+	chartEngineVersion    = "v2.9.0-chart-parser-audit-repair-batch2"
 )
 
 var (
