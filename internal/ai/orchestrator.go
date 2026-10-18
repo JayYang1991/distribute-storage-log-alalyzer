@@ -407,7 +407,9 @@ func (co *CopilotOrchestrator) CreateAndStartRunWithOptions(
 	}
 
 	runID := fmt.Sprintf("run_%d_%d", time.Now().Unix(), atomic.AddUint64(&co.runSeq, 1))
-	runCtx, cancel := context.WithTimeout(parentCtx, 90*time.Second)
+	client, cfg := co.aiSvc.getClientForUser(username)
+	// Share the configured budget across exploration and final synthesis.
+	runCtx, cancel := context.WithTimeout(parentCtx, time.Duration(client.getTimeoutSec())*time.Second)
 
 	activeRun := &ActiveRun{
 		RunID:       runID,
@@ -437,7 +439,7 @@ func (co *CopilotOrchestrator) CreateAndStartRunWithOptions(
 	co.mu.Unlock()
 
 	// 异步执行编排流水线
-	go co.executeRunPipeline(runCtx, activeRun, archive, req)
+	go co.executeRunPipeline(runCtx, activeRun, archive, req, client, cfg)
 
 	return activeRun, false, nil
 }
@@ -448,6 +450,8 @@ func (co *CopilotOrchestrator) executeRunPipeline(
 	run *ActiveRun,
 	archive *model.LogArchive,
 	req model.CopilotRunRequest,
+	client *Client,
+	cfg model.AIConfig,
 ) {
 	defer run.CancelFunc()
 	defer co.releaseSession(run.SessionID, run.RunID)
@@ -467,7 +471,6 @@ func (co *CopilotOrchestrator) executeRunPipeline(
 	})
 
 	// 检查模型客户端配置
-	client, cfg := co.aiSvc.getClientForUser(run.Username)
 	if strings.TrimSpace(cfg.BaseURL) == "" {
 		if run != nil {
 			run.Fail("ai_not_configured", "当前未配置大模型服务 (BaseURL)，请在 AI 设置中配置后重试", false)
