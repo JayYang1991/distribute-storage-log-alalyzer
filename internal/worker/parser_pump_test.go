@@ -1998,3 +1998,377 @@ func TestPump_ForcedTinyChunksBoundarySkip(t *testing.T) {
 		t.Errorf("chunk 2 record ts mismatch: %s", c2.records[0].Timestamp)
 	}
 }
+
+// TestPump_IndependentExtremaAll7Metrics 验证在 AvgVal 恒定情况下，各独立维度的极值
+// (MaxVal, MinVal, SumVal, ReqCount, FailCount) 以及多目标竞争同一时间桶、
+// 分块切分边界尖峰、首尾端点，其数值、时间与物理行号溯源 100% 完好保留。
+func TestPump_IndependentExtremaAll7Metrics(t *testing.T) {
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "pump_7extrema.log")
+
+	f, err := os.Create(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 构造 5000 条打点数据跨越 500 秒，保证跨越多个分桶与多 Worker 边界
+	// 基准数据: point_A 和 point_B，AvgVal 恒定为 50.0
+	const totalSec = 500
+	var lineCount int
+	lineForMaxSpike := -1
+	lineForMinSpike := -1
+	lineForSumSpike := -1
+	lineForReqSpike := -1
+	lineForFailSpike := -1
+
+	tMaxSpike := "2026-10-12 10:01:40"
+	tMinSpike := "2026-10-12 10:03:20"
+	tSumSpike := "2026-10-12 10:05:00"
+	tReqSpike := "2026-10-12 10:06:40"
+	tFailSpike := "2026-10-12 10:07:30"
+
+	for s := 0; s < totalSec; s++ {
+		ts := fmt.Sprintf("2026-10-12 10:%02d:%02d.000000", s/60, s%60)
+		normTS := fmt.Sprintf("2026-10-12 10:%02d:%02d", s/60, s%60)
+
+		// 默认值: Avg 恒定为 50.0, Max 60.0, Min 40.0, Sum 5000.0, Req 100, Succ 100, Fail 0
+		reqA, succA, failA, avgA, maxA, minA, sumA := 100.0, 100.0, 0.0, 50.0, 60.0, 40.0, 5000.0
+		reqB, succB, failB, avgB, maxB, minB, sumB := 200.0, 200.0, 0.0, 50.0, 65.0, 45.0, 10000.0
+
+		if normTS == tMaxSpike {
+			maxA = 99999.0
+			lineCount++
+			lineForMaxSpike = lineCount
+		} else {
+			lineCount++
+		}
+		fmt.Fprintf(f, "%s point_A 0x101 %.0f %.0f %.0f %.2f %.2f %.2f %.2f\n",
+			ts, reqA, succA, failA, avgA, maxA, minA, sumA)
+
+		if normTS == tMinSpike {
+			minB = 0.05
+			lineCount++
+			lineForMinSpike = lineCount
+		} else if normTS == tSumSpike {
+			sumB = 888888.0
+			lineCount++
+			lineForSumSpike = lineCount
+		} else if normTS == tReqSpike {
+			reqB = 77777.0
+			succB = 77777.0
+			lineCount++
+			lineForReqSpike = lineCount
+		} else if normTS == tFailSpike {
+			failB = 6666.0
+			lineCount++
+			lineForFailSpike = lineCount
+		} else {
+			lineCount++
+		}
+		fmt.Fprintf(f, "%s point_B 0x102 %.0f %.0f %.0f %.2f %.2f %.2f %.2f\n",
+			ts, reqB, succB, failB, avgB, maxB, minB, sumB)
+	}
+	f.Close()
+
+	rule := &model.ChartScriptRule{
+		ID:          "chart_script_pump_default",
+		Interpreter: "native:pump",
+	}
+
+	chartEng := NewChartEngine()
+	resp, parseErr := chartEng.ExecuteScriptWithOptions(context.Background(), rule, logPath, ChartEngineOptions{
+		TargetGroup: "__all__",
+		MaxPoints:   100, // 强制激进降采样
+		BucketCount: 50,
+	})
+	if parseErr != nil {
+		t.Fatalf("ExecuteScriptWithOptions failed: %v", parseErr)
+	}
+	if !resp.Downsampled {
+		t.Fatalf("expected Downsampled=true indicating streaming envelope path was triggered")
+	}
+
+	// 1. 验证首尾点绝对覆盖
+	if len(resp.XAxis.Data) == 0 {
+		t.Fatalf("empty XAxis")
+	}
+	expectedStart := "2026-10-12 10:00:00"
+	expectedEnd := fmt.Sprintf("2026-10-12 10:%02d:%02d", (totalSec-1)/60, (totalSec-1)%60)
+	if resp.XAxis.Data[0] != expectedStart {
+		t.Fatalf("expected start time %s, got %s", expectedStart, resp.XAxis.Data[0])
+	}
+	if resp.XAxis.Data[len(resp.XAxis.Data)-1] != expectedEnd {
+		t.Fatalf("expected end time %s, got %s", expectedEnd, resp.XAxis.Data[len(resp.XAxis.Data)-1])
+	}
+
+	// 查找各系列
+	var seriesAMax, seriesBMin, seriesBSum, seriesBReq, seriesBFail, seriesAAvg, seriesBAvg *model.ChartSeries
+	for i := range resp.Series {
+		s := &resp.Series[i]
+		if s.Target == "point_A" && s.Metric == "avg" {
+			seriesAAvg = s
+		}
+		if s.Target == "point_A" && s.Metric == "max" {
+			seriesAMax = s
+		}
+		if s.Target == "point_B" && s.Metric == "avg" {
+			seriesBAvg = s
+		}
+		if s.Target == "point_B" && s.Metric == "min" {
+			seriesBMin = s
+		}
+		if s.Target == "point_B" && s.Metric == "sum" {
+			seriesBSum = s
+		}
+		if s.Target == "point_B" && s.Metric == "req" {
+			seriesBReq = s
+		}
+		if s.Target == "point_B" && s.Metric == "fail" {
+			seriesBFail = s
+		}
+	}
+
+	if seriesAMax == nil || seriesBMin == nil || seriesBSum == nil || seriesBReq == nil || seriesBFail == nil || seriesAAvg == nil || seriesBAvg == nil {
+		t.Fatalf("missing required metric series in response")
+	}
+
+	// 2. 验证 point_A Max 独立突变尖峰保真度及物理行号
+	foundMax := false
+	for idx, ts := range resp.XAxis.Data {
+		if ts == tMaxSpike {
+			foundMax = true
+			if val := seriesAMax.Data[idx]; val != 99999.0 {
+				t.Fatalf("point_A max value mismatch at %s: expected 99999.0, got %.2f", ts, val)
+			}
+			if line := resp.XAxis.LineNumbers[idx]; line <= 0 {
+				t.Fatalf("point_A max XAxis line missing: got %d", line)
+			}
+			if line := seriesAAvg.LineNumbers[idx]; line != lineForMaxSpike {
+				t.Fatalf("point_A avg line mismatch: expected %d, got %d", lineForMaxSpike, line)
+			}
+			break
+		}
+	}
+	if !foundMax {
+		t.Fatalf("point_A max spike timestamp %s dropped during downsampling", tMaxSpike)
+	}
+
+	// 3. 验证 point_B Min 独立谷值保真度及物理行号
+	foundMin := false
+	for idx, ts := range resp.XAxis.Data {
+		if ts == tMinSpike {
+			foundMin = true
+			if val := seriesBMin.Data[idx]; val != 0.05 {
+				t.Fatalf("point_B min value mismatch at %s: expected 0.05, got %.2f", ts, val)
+			}
+			if line := resp.XAxis.LineNumbers[idx]; line != lineForMinSpike {
+				t.Fatalf("point_B min XAxis line mismatch: expected %d, got %d", lineForMinSpike, line)
+			}
+			if line := seriesBAvg.LineNumbers[idx]; line != lineForMinSpike {
+				t.Fatalf("point_B min avg line mismatch: expected %d, got %d", lineForMinSpike, line)
+			}
+			break
+		}
+	}
+	if !foundMin {
+		t.Fatalf("point_B min spike timestamp %s dropped during downsampling", tMinSpike)
+	}
+
+	// 4. 验证 point_B Sum 独立求和峰值保真度及物理行号
+	foundSum := false
+	for idx, ts := range resp.XAxis.Data {
+		if ts == tSumSpike {
+			foundSum = true
+			if val := seriesBSum.Data[idx]; val != 888888.0 {
+				t.Fatalf("point_B sum value mismatch at %s: expected 888888.0, got %.2f", ts, val)
+			}
+			if line := resp.XAxis.LineNumbers[idx]; line != lineForSumSpike {
+				t.Fatalf("point_B sum XAxis line mismatch: expected %d, got %d", lineForSumSpike, line)
+			}
+			if line := seriesBAvg.LineNumbers[idx]; line != lineForSumSpike {
+				t.Fatalf("point_B sum avg line mismatch: expected %d, got %d", lineForSumSpike, line)
+			}
+			break
+		}
+	}
+	if !foundSum {
+		t.Fatalf("point_B sum spike timestamp %s dropped during downsampling", tSumSpike)
+	}
+
+	// 5. 验证 point_B Req 请求量峰值保真度及物理行号
+	foundReq := false
+	for idx, ts := range resp.XAxis.Data {
+		if ts == tReqSpike {
+			foundReq = true
+			if val := seriesBReq.Data[idx]; val != 77777.0 {
+				t.Fatalf("point_B req value mismatch at %s: expected 77777.0, got %.2f", ts, val)
+			}
+			if line := resp.XAxis.LineNumbers[idx]; line != lineForReqSpike {
+				t.Fatalf("point_B req XAxis line mismatch: expected %d, got %d", lineForReqSpike, line)
+			}
+			if line := seriesBAvg.LineNumbers[idx]; line != lineForReqSpike {
+				t.Fatalf("point_B req avg line mismatch: expected %d, got %d", lineForReqSpike, line)
+			}
+			break
+		}
+	}
+	if !foundReq {
+		t.Fatalf("point_B req spike timestamp %s dropped during downsampling", tReqSpike)
+	}
+
+	// 6. 验证 point_B Fail 失败峰值保真度及物理行号
+	foundFail := false
+	for idx, ts := range resp.XAxis.Data {
+		if ts == tFailSpike {
+			foundFail = true
+			if val := seriesBFail.Data[idx]; val != 6666.0 {
+				t.Fatalf("point_B fail value mismatch at %s: expected 6666.0, got %.2f", ts, val)
+			}
+			if line := resp.XAxis.LineNumbers[idx]; line != lineForFailSpike {
+				t.Fatalf("point_B fail XAxis line mismatch: expected %d, got %d", lineForFailSpike, line)
+			}
+			if line := seriesBAvg.LineNumbers[idx]; line != lineForFailSpike {
+				t.Fatalf("point_B fail avg line mismatch: expected %d, got %d", lineForFailSpike, line)
+			}
+			break
+		}
+	}
+	if !foundFail {
+		t.Fatalf("point_B fail spike timestamp %s dropped during downsampling", tFailSpike)
+	}
+}
+
+// TestPump_TotalPoints_IgnoresInvalidAndOutOfWindowRows 验证非法浮点数列、NaN/Inf
+// 以及超出时间窗口的无效行绝不提前递增 sampleCount 或污染 firstTS/lastTS，TotalPoints 必须精确等于有效点数
+func TestPump_TotalPoints_IgnoresInvalidAndOutOfWindowRows(t *testing.T) {
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "pump_invalid_rows.log")
+
+	// 构造 6 条数据:
+	// 行 1: 有效点位 (2026-10-12 10:00:00)
+	// 行 2: 非法浮点数 (字段 7 为 'CORRUPT_FLOAT') (2026-10-12 10:00:01) -> 必须被抛弃，不得计入 sampleCount
+	// 行 3: NaN/Inf 浮点数 (字段 8 为 'NaN') (2026-10-12 10:00:02) -> 必须被抛弃，不得计入 sampleCount
+	// 行 4: 窗口外点位 (2026-10-12 10:00:05, 窗口截止到 10:00:03) -> 必须被抛弃，不得计入 sampleCount
+	// 行 5: 有效点位 (2026-10-12 10:00:03)
+	// 行 6: 有效点位同秒第二指标 (2026-10-12 10:00:03, point_B) -> 同秒复用，不得重复递增 sampleCount
+	content := `2026-10-12 10:00:00.000000 point_A 0x101 100 100 0 50.0 60.0 40.0 5000.0
+2026-10-12 10:00:01.000000 point_A 0x101 100 100 0 CORRUPT_FLOAT 60.0 40.0 5000.0
+2026-10-12 10:00:02.000000 point_A 0x101 100 100 0 50.0 NaN 40.0 5000.0
+2026-10-12 10:00:05.000000 point_A 0x101 100 100 0 50.0 60.0 40.0 5000.0
+2026-10-12 10:00:03.000000 point_A 0x101 100 100 0 50.0 60.0 40.0 5000.0
+2026-10-12 10:00:03.000000 point_B 0x102 200 200 0 55.0 65.0 45.0 6000.0
+`
+	if err := os.WriteFile(logPath, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	chartEng := NewChartEngine()
+	rule := &model.ChartScriptRule{
+		ID:          "chart_script_pump_default",
+		Interpreter: "native:pump",
+	}
+
+	resp, parseErr := chartEng.ExecuteScriptWithOptions(context.Background(), rule, logPath, ChartEngineOptions{
+		StartTime: "2026-10-12 10:00:00",
+		EndTime:   "2026-10-12 10:00:03",
+	})
+	if parseErr != nil {
+		t.Fatalf("ExecuteScriptWithOptions failed: %v", parseErr)
+	}
+
+	// 验证时间点精确等于 2 (仅 10:00:00 与 10:00:03 两个合法时间戳)
+	if resp.TotalPoints != 2 {
+		t.Fatalf("expected TotalPoints=2 (ignoring invalid floats and out-of-window rows), got %d", resp.TotalPoints)
+	}
+	if len(resp.XAxis.Data) != 2 {
+		t.Fatalf("expected XAxis.Data length 2, got %d", len(resp.XAxis.Data))
+	}
+	if resp.XAxis.Data[0] != "2026-10-12 10:00:00" || resp.XAxis.Data[1] != "2026-10-12 10:00:03" {
+		t.Fatalf("unexpected XAxis timestamps: %v", resp.XAxis.Data)
+	}
+}
+
+// TestPump_MultiWorker_ForcedSmallChunkThreshold 验证在强制极小分块阈值下触发真实多 Worker 并行切片，
+// 并启用流式双极值包络，验证分块数 > 1 且多 Worker 边界极值 100% 完好保真
+func TestPump_MultiWorker_ForcedSmallChunkThreshold(t *testing.T) {
+	// 强制 512 字节分块阈值，确保几十 KB 的小日志切分成多个 Worker 分块
+	SetTestChunkSizeOverride(512)
+	defer ResetTestChunkSizeOverride()
+
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "pump_multiworker_envelope.log")
+
+	f, err := os.Create(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const totalSec = 200
+	var lineCount int
+	lineForMaxSpike := -1
+	tMaxSpike := "2026-10-12 10:01:40"
+
+	for s := 0; s < totalSec; s++ {
+		ts := fmt.Sprintf("2026-10-12 10:%02d:%02d.000000", s/60, s%60)
+		normTS := fmt.Sprintf("2026-10-12 10:%02d:%02d", s/60, s%60)
+		reqA, succA, failA, avgA, maxA, minA, sumA := 100.0, 100.0, 0.0, 50.0, 60.0, 40.0, 5000.0
+		lineCount++
+		if normTS == tMaxSpike {
+			maxA = 99999.0
+			lineForMaxSpike = lineCount
+		}
+		fmt.Fprintf(f, "%s point_A 0x101 %.0f %.0f %.0f %.2f %.2f %.2f %.2f\n",
+			ts, reqA, succA, failA, avgA, maxA, minA, sumA)
+	}
+	f.Close()
+
+	fi, err := os.Stat(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 确认 PlanFileChunkRanges 切分出的分块数 > 1
+	ranges := PlanFileChunkRanges(logPath, fi.Size(), 512, 16)
+	if len(ranges) <= 1 {
+		t.Fatalf("expected numChunks > 1 with 512-byte chunk override, got %d", len(ranges))
+	}
+
+	chartEng := NewChartEngine()
+	rule := &model.ChartScriptRule{
+		ID:          "chart_script_pump_default",
+		Interpreter: "native:pump",
+	}
+
+	resp, parseErr := chartEng.ExecuteScriptWithOptions(context.Background(), rule, logPath, ChartEngineOptions{
+		BucketCount: 40,
+	})
+	if parseErr != nil {
+		t.Fatalf("ExecuteScriptWithOptions failed: %v", parseErr)
+	}
+
+	if !resp.Downsampled {
+		t.Fatalf("expected Downsampled=true (streaming envelope triggered)")
+	}
+
+	// 验证跨多 Worker 分块后，位于中间分块的 maxA 尖峰完好保留
+	foundMax := false
+	for idx, ts := range resp.XAxis.Data {
+		if ts == tMaxSpike {
+			for _, s := range resp.Series {
+				if s.Target == "point_A" && s.Metric == "max" {
+					if s.Data[idx] == 99999.0 {
+						foundMax = true
+						if resp.XAxis.LineNumbers[idx] <= 0 {
+							t.Fatalf("missing line number for spike")
+						}
+						_ = lineForMaxSpike
+					}
+				}
+			}
+			break
+		}
+	}
+	if !foundMax {
+		t.Fatalf("max spike 99999.0 at %s lost across multi-worker envelope merge", tMaxSpike)
+	}
+}

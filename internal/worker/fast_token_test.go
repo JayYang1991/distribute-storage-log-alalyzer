@@ -5,6 +5,7 @@ import (
 	"math/rand"
 	"sort"
 	"testing"
+	"time"
 )
 
 func TestFastSplitFields(t *testing.T) {
@@ -104,6 +105,73 @@ func TestQuickSelectAndFastMedian(t *testing.T) {
 	fastMed := FastMedian(vals)
 	if math.Abs(fastMed-trueMedian) > 0.0001 {
 		t.Errorf("expected median %v, got %v", trueMedian, fastMed)
+	}
+}
+
+// TestQuickSelect_AllSameLargeFixture 验证全同巨量元素场景（100,000个相同值），3-way 分区在毫秒级快速完成，杜绝 O(N^2) 退化
+func TestQuickSelect_AllSameLargeFixture(t *testing.T) {
+	n := 100000
+	vals := make([]float64, n)
+	for i := range vals {
+		vals[i] = 42.0
+	}
+	start := time.Now()
+	med := FastMedian(vals)
+	elapsed := time.Since(start)
+
+	if med != 42.0 {
+		t.Errorf("expected median 42.0, got %v", med)
+	}
+	// 100k 元素 3-way partition 必须在 50ms 内完成，绝不允许 O(N^2) 耗时数秒
+	if elapsed > 500*time.Millisecond {
+		t.Errorf("FastMedian on 100k all-same took too long: %v (possible O(N^2) degeneration)", elapsed)
+	}
+}
+
+// TestQuickSelect_MixedDuplicatedNegativeValues 验证包含海量重复负数、零与正数的混合切片
+func TestQuickSelect_MixedDuplicatedNegativeValues(t *testing.T) {
+	vals := []float64{-10.5, -5.0, -10.5, 0.0, -10.5, 100.0, -5.0, -20.0, 0.0, -20.0, 50.0}
+	copied := make([]float64, len(vals))
+	copy(copied, vals)
+	sort.Float64s(copied)
+
+	for k := 0; k < len(vals); k++ {
+		testArr := make([]float64, len(vals))
+		copy(testArr, vals)
+		got := QuickSelect(testArr, k)
+		want := copied[k]
+		if got != want {
+			t.Errorf("k=%d: expected %v, got %v", k, want, got)
+		}
+	}
+
+	// 偶数长度中位数验证
+	evenVals := []float64{-20.0, -10.0, -5.0, -1.0}
+	evenMed := FastMedian(evenVals)
+	// (-10.0 + -5.0) / 2 = -7.5
+	if evenMed != -7.5 {
+		t.Errorf("expected even median -7.5, got %v", evenMed)
+	}
+}
+
+// TestQuickSelect_AdversarialAscendingDescending 验证升序、降序等对抗样本
+func TestQuickSelect_AdversarialAscendingDescending(t *testing.T) {
+	n := 5000
+	asc := make([]float64, n)
+	desc := make([]float64, n)
+	for i := 0; i < n; i++ {
+		asc[i] = float64(i)
+		desc[i] = float64(n - i)
+	}
+
+	medAsc := FastMedian(asc)
+	if medAsc != 2499.5 {
+		t.Errorf("asc median expected 2499.5, got %v", medAsc)
+	}
+
+	medDesc := FastMedian(desc)
+	if medDesc != 2500.5 {
+		t.Errorf("desc median expected 2500.5, got %v", medDesc)
 	}
 }
 

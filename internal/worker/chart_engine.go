@@ -32,7 +32,7 @@ func init() {
 
 const (
 	defaultMaxChartPoints = 1500
-	chartEngineVersion    = "v2.9.0-chart-parser-audit-repair-batch2"
+	chartEngineVersion    = "v3.0.0-chart-perf-parallel-fidelity"
 )
 
 var (
@@ -860,6 +860,34 @@ func downsampleMinMax(resp model.ChartDataResponse, targetPoints int) model.Char
 	for i := range resp.Series {
 		if len(resp.Series[i].Data) == n {
 			validSeries = append(validSeries, &resp.Series[i])
+		}
+	}
+
+	// 核心保证：每个有效系列的全局极值点 (Global Min / Global Max) 必须 100% 收录，杜绝跨系列摆幅挤压导致关键指标极值丢失
+	for _, s := range validSeries {
+		sData := s.Data
+		if len(sData) == 0 {
+			continue
+		}
+		sMinVal := math.MaxFloat64
+		sMaxVal := -math.MaxFloat64
+		sMinIdx := -1
+		sMaxIdx := -1
+		for i, v := range sData {
+			if v < sMinVal {
+				sMinVal = v
+				sMinIdx = i
+			}
+			if v > sMaxVal {
+				sMaxVal = v
+				sMaxIdx = i
+			}
+		}
+		if sMinIdx >= 0 {
+			selectedIndicesMap[sMinIdx] = struct{}{}
+		}
+		if sMaxIdx >= 0 {
+			selectedIndicesMap[sMaxIdx] = struct{}{}
 		}
 	}
 

@@ -78,10 +78,27 @@ type pumpBucketEnvelope struct {
 	maxLine   int
 	maxRecord pumpRawRecord // 保留波峰时刻全部指标与物理行号 (关键：瞬态尖峰零失真)
 
+	hasPeakMax     bool
+	peakMaxRecord  pumpRawRecord // 独立保留最大 MaxVal 突变物理记录 (即使 AvgVal 恒定时也保真)
+	hasMinMin      bool
+	minMinRecord   pumpRawRecord // 独立保留最小 MinVal 突变物理记录 (即使 AvgVal 恒定时也保真)
+	hasPeakSum     bool
+	peakSumRecord  pumpRawRecord // 独立保留最大 SumVal 突变物理记录 (即使 AvgVal 恒定时也保真)
+	hasPeakReq     bool
+	peakReqRecord  pumpRawRecord // 独立保留最大 ReqCount 突变物理记录 (防止高请求尖峰被覆盖)
+	hasPeakFail    bool
+	peakFailRecord pumpRawRecord // 独立保留最大 FailCount 突变物理记录 (防止失败尖峰被覆盖)
+	hasPeakSucc    bool
+	peakSuccRecord pumpRawRecord // 独立保留最大 SuccCount 突变物理记录
+	hasMinReq      bool
+	minReqRecord   pumpRawRecord // 独立保留最小 ReqCount 物理记录
+
 	firstTS      string
 	firstLine    int
+	firstRecord  pumpRawRecord // 保留桶内首个物理记录 (确保全文件首时间绝对保真覆盖)
 	lastTS       string
 	lastLine     int
+	lastRecord   pumpRawRecord // 保留桶内最后一个物理记录 (确保全文件尾时间绝对保真覆盖)
 	minBeforeMax bool
 }
 
@@ -91,6 +108,9 @@ type pumpChunkData struct {
 	pointNames     map[string]string // pointName -> pointID
 	timestamps     []string
 	pointEnvelopes map[string][]pumpBucketEnvelope // pointName -> []pumpBucketEnvelope (针对 500MB+ 流式保真包络)
+	sampleCount    int64                           // 实际消费的时间戳采样数
+	firstTS        string                          // 分块首个有效时间戳
+	lastTS         string                          // 分块最后一个有效时间戳
 }
 
 // isValidPumpTimeBytes 校验时间列格式: HH:MM:SS 或 HH:MM:SS.fraction[Z]
@@ -572,11 +592,21 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 	var allPointNames []string
 	timeSeen := make(map[string]bool, 4096)
 	var allTimestamps []string
+	var totalSampleCount int64
+	var lastChunkEndTS string
 
 	for _, c := range chunks {
 		if c == nil {
 			continue
 		}
+		cnt := c.sampleCount
+		if lastChunkEndTS != "" && c.firstTS != "" && c.firstTS == lastChunkEndTS {
+			cnt--
+		}
+		if c.lastTS != "" {
+			lastChunkEndTS = c.lastTS
+		}
+		totalSampleCount += cnt
 		for ptName, ptID := range c.pointNames {
 			if !pointSeen[ptName] {
 				pointSeen[ptName] = true
@@ -788,6 +818,16 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 					if !mEnv.hasData {
 						*mEnv = *wEnv
 					} else {
+						if mEnv.firstTS == "" || (wEnv.firstTS != "" && wEnv.firstTS < mEnv.firstTS) {
+							mEnv.firstTS = wEnv.firstTS
+							mEnv.firstLine = wEnv.firstLine
+							mEnv.firstRecord = wEnv.firstRecord
+						}
+						if wEnv.lastTS != "" && (mEnv.lastTS == "" || wEnv.lastTS > mEnv.lastTS) {
+							mEnv.lastTS = wEnv.lastTS
+							mEnv.lastLine = wEnv.lastLine
+							mEnv.lastRecord = wEnv.lastRecord
+						}
 						if wEnv.maxVal > mEnv.maxVal || (wEnv.maxVal == mEnv.maxVal && wEnv.maxRecord.MaxVal > mEnv.maxRecord.MaxVal) {
 							mEnv.maxVal = wEnv.maxVal
 							mEnv.maxTS = wEnv.maxTS
@@ -799,6 +839,48 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 							mEnv.minTS = wEnv.minTS
 							mEnv.minLine = wEnv.minLine
 							mEnv.minRecord = wEnv.minRecord
+						}
+						if wEnv.hasPeakMax {
+							if !mEnv.hasPeakMax || wEnv.peakMaxRecord.MaxVal > mEnv.peakMaxRecord.MaxVal {
+								mEnv.hasPeakMax = true
+								mEnv.peakMaxRecord = wEnv.peakMaxRecord
+							}
+						}
+						if wEnv.hasMinMin {
+							if !mEnv.hasMinMin || wEnv.minMinRecord.MinVal < mEnv.minMinRecord.MinVal {
+								mEnv.hasMinMin = true
+								mEnv.minMinRecord = wEnv.minMinRecord
+							}
+						}
+						if wEnv.hasPeakSum {
+							if !mEnv.hasPeakSum || wEnv.peakSumRecord.SumVal > mEnv.peakSumRecord.SumVal {
+								mEnv.hasPeakSum = true
+								mEnv.peakSumRecord = wEnv.peakSumRecord
+							}
+						}
+						if wEnv.hasPeakReq {
+							if !mEnv.hasPeakReq || wEnv.peakReqRecord.ReqCount > mEnv.peakReqRecord.ReqCount {
+								mEnv.hasPeakReq = true
+								mEnv.peakReqRecord = wEnv.peakReqRecord
+							}
+						}
+						if wEnv.hasPeakFail {
+							if !mEnv.hasPeakFail || wEnv.peakFailRecord.FailCount > mEnv.peakFailRecord.FailCount {
+								mEnv.hasPeakFail = true
+								mEnv.peakFailRecord = wEnv.peakFailRecord
+							}
+						}
+						if wEnv.hasPeakSucc {
+							if !mEnv.hasPeakSucc || wEnv.peakSuccRecord.SuccCount > mEnv.peakSuccRecord.SuccCount {
+								mEnv.hasPeakSucc = true
+								mEnv.peakSuccRecord = wEnv.peakSuccRecord
+							}
+						}
+						if wEnv.hasMinReq {
+							if !mEnv.hasMinReq || wEnv.minReqRecord.ReqCount < mEnv.minReqRecord.ReqCount {
+								mEnv.hasMinReq = true
+								mEnv.minReqRecord = wEnv.minReqRecord
+							}
 						}
 					}
 				}
@@ -819,10 +901,18 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 			}
 		}
 
-		type bucketSlot struct {
-			ts    string
-			line  int
-			isMax bool
+		firstBucketIdx := -1
+		lastBucketIdx := -1
+		for b := 0; b < numBuckets; b++ {
+			for _, pt := range targetPoints {
+				if mergedEnvelopes[pt][b].hasData {
+					if firstBucketIdx == -1 {
+						firstBucketIdx = b
+					}
+					lastBucketIdx = b
+					break
+				}
+			}
 		}
 
 		for b := 0; b < numBuckets; b++ {
@@ -833,6 +923,8 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 			var minTS string
 			var minLine int
 			hasBucketData := false
+
+			peakSlots := make(map[string]int)
 
 			for _, pt := range targetPoints {
 				env := &mergedEnvelopes[pt][b]
@@ -850,32 +942,71 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 					minTS = env.minTS
 					minLine = env.minLine
 				}
+				if env.hasPeakMax && env.peakMaxRecord.Timestamp != "" {
+					peakSlots[env.peakMaxRecord.Timestamp] = env.peakMaxRecord.LineNumber
+				}
+				if env.hasMinMin && env.minMinRecord.Timestamp != "" {
+					peakSlots[env.minMinRecord.Timestamp] = env.minMinRecord.LineNumber
+				}
+				if env.hasPeakSum && env.peakSumRecord.Timestamp != "" {
+					peakSlots[env.peakSumRecord.Timestamp] = env.peakSumRecord.LineNumber
+				}
+				if env.hasPeakReq && env.peakReqRecord.Timestamp != "" {
+					peakSlots[env.peakReqRecord.Timestamp] = env.peakReqRecord.LineNumber
+				}
+				if env.hasPeakFail && env.peakFailRecord.Timestamp != "" {
+					peakSlots[env.peakFailRecord.Timestamp] = env.peakFailRecord.LineNumber
+				}
+				if env.hasPeakSucc && env.peakSuccRecord.Timestamp != "" {
+					peakSlots[env.peakSuccRecord.Timestamp] = env.peakSuccRecord.LineNumber
+				}
+				if env.hasMinReq && env.minReqRecord.Timestamp != "" {
+					peakSlots[env.minReqRecord.Timestamp] = env.minReqRecord.LineNumber
+				}
 			}
 
 			if !hasBucketData || maxTS == "" {
 				continue
 			}
 
-			var slots []bucketSlot
-			if minTS != "" && minTS != maxTS {
-				if minTS < maxTS {
-					slots = []bucketSlot{
-						{ts: minTS, line: minLine, isMax: false},
-						{ts: maxTS, line: maxLine, isMax: true},
-					}
-				} else {
-					slots = []bucketSlot{
-						{ts: maxTS, line: maxLine, isMax: true},
-						{ts: minTS, line: minLine, isMax: false},
+			slotMap := make(map[string]int)
+			slotMap[maxTS] = maxLine
+			if minTS != "" {
+				slotMap[minTS] = minLine
+			}
+			for pTS, pLine := range peakSlots {
+				slotMap[pTS] = pLine
+			}
+			if b == firstBucketIdx {
+				for _, pt := range targetPoints {
+					env := &mergedEnvelopes[pt][b]
+					if env.hasData && env.firstTS != "" {
+						slotMap[env.firstTS] = env.firstLine
 					}
 				}
-			} else {
-				slots = []bucketSlot{
-					{ts: maxTS, line: maxLine, isMax: true},
+			}
+			if b == lastBucketIdx {
+				for _, pt := range targetPoints {
+					env := &mergedEnvelopes[pt][b]
+					if env.hasData && env.lastTS != "" {
+						slotMap[env.lastTS] = env.lastLine
+					}
 				}
 			}
 
-			for _, sl := range slots {
+			type orderedSlot struct {
+				ts   string
+				line int
+			}
+			var oSlots []orderedSlot
+			for ts, line := range slotMap {
+				oSlots = append(oSlots, orderedSlot{ts: ts, line: line})
+			}
+			sort.Slice(oSlots, func(i, j int) bool {
+				return oSlots[i].ts < oSlots[j].ts
+			})
+
+			for _, sl := range oSlots {
 				if len(allTimestamps) > 0 && allTimestamps[len(allTimestamps)-1] == sl.ts {
 					continue
 				}
@@ -895,8 +1026,28 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 						buf.fail = append(buf.fail, 0)
 					} else {
 						rec := env.maxRecord
-						if !sl.isMax {
+						if env.hasPeakMax && env.peakMaxRecord.Timestamp == sl.ts {
+							rec = env.peakMaxRecord
+						} else if env.hasMinMin && env.minMinRecord.Timestamp == sl.ts {
+							rec = env.minMinRecord
+						} else if env.hasPeakSum && env.peakSumRecord.Timestamp == sl.ts {
+							rec = env.peakSumRecord
+						} else if env.hasPeakReq && env.peakReqRecord.Timestamp == sl.ts {
+							rec = env.peakReqRecord
+						} else if env.hasPeakFail && env.peakFailRecord.Timestamp == sl.ts {
+							rec = env.peakFailRecord
+						} else if env.hasPeakSucc && env.peakSuccRecord.Timestamp == sl.ts {
+							rec = env.peakSuccRecord
+						} else if env.hasMinReq && env.minReqRecord.Timestamp == sl.ts {
+							rec = env.minReqRecord
+						} else if env.firstRecord.Timestamp == sl.ts {
+							rec = env.firstRecord
+						} else if env.lastRecord.Timestamp == sl.ts {
+							rec = env.lastRecord
+						} else if env.minTS == sl.ts {
 							rec = env.minRecord
+						} else if env.maxTS == sl.ts {
+							rec = env.maxRecord
 						}
 						buf.avg = append(buf.avg, rec.AvgVal)
 						buf.line = append(buf.line, rec.LineNumber)
@@ -1104,8 +1255,14 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 	copy(sortedAllPoints, allPointNames)
 	sort.Strings(sortedAllPoints)
 
+	pts := int(totalSampleCount)
+	if !useStreamingEnvelope || pts == 0 {
+		pts = len(allTimestamps)
+	}
+
 	resp := &model.ChartDataResponse{
-		Title: title,
+		Title:       title,
+		TotalPoints: pts,
 		XAxis: model.ChartXAxis{
 			Label:       "采集时间",
 			Type:        "time",
@@ -1257,6 +1414,7 @@ func parsePumpChunkRange(
 	var lastFullTS string
 	var lastBIdx int = -1
 	var lastU int64
+	var lastValidTS string
 
 	for {
 		if ctx != nil && ctx.Err() != nil {
@@ -1299,9 +1457,11 @@ func parsePumpChunkRange(
 
 					var fullTS string
 					var u int64
+					var bIdx int = -1
 					if len(lastFullTS) > 0 && bytes.Equal(dateBytes, lastDateBytes) && bytes.Equal(timePart, lastTimeBytes) {
 						fullTS = lastFullTS
 						u = lastU
+						bIdx = lastBIdx
 					} else {
 						tsCandidate := string(dateBytes) + " " + string(timePart)
 						unixVal, validTS := parsePumpUnix(tsCandidate)
@@ -1317,7 +1477,7 @@ func parsePumpChunkRange(
 
 						if useEnvelope {
 							if bucketWidthSec > 0 {
-								bIdx := int(float64(u-startUnix) / bucketWidthSec)
+								bIdx = int(float64(u-startUnix) / bucketWidthSec)
 								if bIdx < 0 {
 									bIdx = 0
 								} else if bIdx >= numBuckets {
@@ -1354,6 +1514,16 @@ func parsePumpChunkRange(
 						math.IsNaN(minVal) || math.IsInf(minVal, 0) ||
 						math.IsNaN(sumVal) || math.IsInf(sumVal, 0) {
 						goto checkBoundary
+					}
+
+					// 只有在完成全部 7 维度数值与时间窗口合法性校验后，才计入真实采样数与更新有效时间戳
+					if lastValidTS == "" || lastValidTS != fullTS {
+						res.sampleCount++
+						if res.firstTS == "" {
+							res.firstTS = fullTS
+						}
+						res.lastTS = fullTS
+						lastValidTS = fullTS
 					}
 
 					if !useEnvelope {
@@ -1416,12 +1586,29 @@ func parsePumpChunkRange(
 								env.maxRecord = rec
 								env.firstTS = fullTS
 								env.firstLine = lineNum
+								env.firstRecord = rec
 								env.lastTS = fullTS
 								env.lastLine = lineNum
+								env.lastRecord = rec
 								env.minBeforeMax = true
+								env.hasPeakMax = true
+								env.peakMaxRecord = rec
+								env.hasMinMin = true
+								env.minMinRecord = rec
+								env.hasPeakSum = true
+								env.peakSumRecord = rec
+								env.hasPeakReq = true
+								env.peakReqRecord = rec
+								env.hasPeakFail = true
+								env.peakFailRecord = rec
+								env.hasPeakSucc = true
+								env.peakSuccRecord = rec
+								env.hasMinReq = true
+								env.minReqRecord = rec
 							} else {
 								env.lastTS = fullTS
 								env.lastLine = lineNum
+								env.lastRecord = rec
 								if avgVal > env.maxVal || (avgVal == env.maxVal && maxVal > env.maxRecord.MaxVal) {
 									env.maxVal = avgVal
 									env.maxTS = fullTS
@@ -1435,6 +1622,34 @@ func parsePumpChunkRange(
 									env.minLine = lineNum
 									env.minRecord = rec
 									env.minBeforeMax = false
+								}
+								if !env.hasPeakMax || maxVal > env.peakMaxRecord.MaxVal {
+									env.hasPeakMax = true
+									env.peakMaxRecord = rec
+								}
+								if !env.hasMinMin || minVal < env.minMinRecord.MinVal {
+									env.hasMinMin = true
+									env.minMinRecord = rec
+								}
+								if !env.hasPeakSum || sumVal > env.peakSumRecord.SumVal {
+									env.hasPeakSum = true
+									env.peakSumRecord = rec
+								}
+								if !env.hasPeakReq || reqVal > env.peakReqRecord.ReqCount {
+									env.hasPeakReq = true
+									env.peakReqRecord = rec
+								}
+								if !env.hasPeakFail || failVal > env.peakFailRecord.FailCount {
+									env.hasPeakFail = true
+									env.peakFailRecord = rec
+								}
+								if !env.hasPeakSucc || succVal > env.peakSuccRecord.SuccCount {
+									env.hasPeakSucc = true
+									env.peakSuccRecord = rec
+								}
+								if !env.hasMinReq || reqVal < env.minReqRecord.ReqCount {
+									env.hasMinReq = true
+									env.minReqRecord = rec
 								}
 							}
 						}

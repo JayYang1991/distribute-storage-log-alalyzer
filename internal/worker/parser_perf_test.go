@@ -2,7 +2,9 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -587,5 +589,553 @@ fio  1234 [001] 12345.679100:   1000000 cpu-clock:
 	writeNode := findChildByName(fioNode, "__write_nocancel")
 	if writeNode == nil {
 		t.Fatalf("__write_nocancel not found under fio")
+	}
+}
+
+func TestPerfParser_StreamingAccumulatorAndBudget(t *testing.T) {
+	// 验证超小节点预算限制能正确触发保护错误，而不是静默丢弃或内存无界膨胀
+	accSmall := newPerfAccumulator(5)
+	var err error
+	for i := 0; i < 10; i++ {
+		frames := []frameItem{
+			{name: "root"},
+			{name: fmt.Sprintf("child_%d", i)},
+		}
+		if aErr := accSmall.AddSample(frames, 10); aErr != nil {
+			err = aErr
+			break
+		}
+	}
+	if err == nil {
+		t.Errorf("expected node budget exceeded error, got nil")
+	} else if !strings.Contains(err.Error(), "安全预算上限") {
+		t.Errorf("unexpected error: %v", err)
+	}
+
+	// 验证递归调用栈自身采样与总采样的准确性 (同一函数在同栈内出现多次)
+	accRecursive := newPerfAccumulator(100)
+	// a -> b -> a -> c
+	recursiveFrames := []frameItem{
+		{name: "a"},
+		{name: "b"},
+		{name: "a"},
+		{name: "c"},
+	}
+	if err := accRecursive.AddSample(recursiveFrames, 100); err != nil {
+		t.Fatalf("AddSample failed: %v", err)
+	}
+	resp, err := accRecursive.ToResponse("cpu-clock", nil)
+	if err != nil {
+		t.Fatalf("ToResponse failed: %v", err)
+	}
+	if resp.Flamegraph.TotalSamples != 100 {
+		t.Errorf("TotalSamples = %d, expected 100", resp.Flamegraph.TotalSamples)
+	}
+	// 'a' 虽然在调用链路中出现 2 次，但在此单次采样中 total samples 应仅累计 1 次 (100)，self samples 为 0
+	var hfA *model.FlameGraphHotFunc
+	for i := range resp.Flamegraph.TopFunctions {
+		if resp.Flamegraph.TopFunctions[i].Name == "a" {
+			hfA = &resp.Flamegraph.TopFunctions[i]
+			break
+		}
+	}
+	if hfA == nil {
+		t.Fatalf("hot function 'a' not found")
+	}
+	if hfA.TotalSamples != 100 {
+		t.Errorf("function 'a' TotalSamples = %d, expected 100 (recursion de-duplicated)", hfA.TotalSamples)
+	}
+	if hfA.SelfSamples != 0 {
+		t.Errorf("function 'a' SelfSamples = %d, expected 0", hfA.SelfSamples)
+	}
+}
+
+// assertFlameNodeExactEqual 深度递归断言两个火焰图节点树完全字面一致
+func assertFlameNodeExactEqual(t *testing.T, expected, actual *model.FlameGraphNode, path string) {
+	t.Helper()
+	if expected == nil && actual == nil {
+		return
+	}
+	if expected == nil || actual == nil {
+		t.Fatalf("[%s] node nil mismatch: expected=%v, actual=%v", path, expected != nil, actual != nil)
+	}
+	currPath := path + "/" + expected.Name
+	if expected.Name != actual.Name {
+		t.Fatalf("[%s] name mismatch: expected %s, got %s", currPath, expected.Name, actual.Name)
+	}
+	if expected.Value != actual.Value {
+		t.Fatalf("[%s] value mismatch: expected %d, got %d", currPath, expected.Value, actual.Value)
+	}
+	if expected.Self != actual.Self {
+		t.Fatalf("[%s] self mismatch: expected %d, got %d", currPath, expected.Self, actual.Self)
+	}
+	if expected.Module != actual.Module {
+		t.Fatalf("[%s] module mismatch: expected %s, got %s", currPath, expected.Module, actual.Module)
+	}
+	if expected.Percent != actual.Percent {
+		t.Fatalf("[%s] percent mismatch: expected %.2f, got %.2f", currPath, expected.Percent, actual.Percent)
+	}
+	if expected.SelfPercent != actual.SelfPercent {
+		t.Fatalf("[%s] self percent mismatch: expected %.2f, got %.2f", currPath, expected.SelfPercent, actual.SelfPercent)
+	}
+	if len(expected.Children) != len(actual.Children) {
+		t.Fatalf("[%s] children count mismatch: expected %d, got %d", currPath, len(expected.Children), len(actual.Children))
+	}
+	for i := range expected.Children {
+		assertFlameNodeExactEqual(t, expected.Children[i], actual.Children[i], currPath)
+	}
+}
+
+// TestPerfParser_ParallelParity_ForcedMultiChunk 验证单流顺序解析与强制多 Worker 并行分块解析在折叠栈与 script 格式下的绝对字面一致性
+func TestPerfParser_ParallelParity_ForcedMultiChunk(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	// 1. 折叠栈多行复杂样本 (含单帧、C++模板符号、递归调用、深层调用)
+	var foldedBuf strings.Builder
+	foldedBuf.WriteString("single_app 150\n")
+	foldedBuf.WriteString("fio;sys_write;vfs_write;ext4_write;ext4_write 300\n")
+	foldedBuf.WriteString("ceph-osd;std::__1::vector<int, std::__1::allocator<int> >::push_back;malloc 500\n")
+	foldedBuf.WriteString("worker;task_run;process_item;subtask;leaf 250\n")
+	foldedBuf.WriteString("fio;sys_read;vfs_read;do_sync_read 400\n")
+
+	foldedFile := filepath.Join(tmpDir, "parity_test.folded")
+	if err := os.WriteFile(foldedFile, []byte(foldedBuf.String()), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	f1, _ := os.Open(foldedFile)
+	seqRespFolded, err := parsePerfStream(context.Background(), f1)
+	f1.Close()
+	if err != nil {
+		t.Fatalf("seq parsePerfStream folded failed: %v", err)
+	}
+
+	fi1, _ := os.Stat(foldedFile)
+	parRespFolded, err := parsePerfFileParallelForced(context.Background(), foldedFile, fi1.Size(), 3)
+	if err != nil {
+		t.Fatalf("parallel parsePerfFileParallelForced folded failed: %v", err)
+	}
+
+	if seqRespFolded.TotalPoints != parRespFolded.TotalPoints {
+		t.Fatalf("folded TotalPoints mismatch: seq=%d, par=%d", seqRespFolded.TotalPoints, parRespFolded.TotalPoints)
+	}
+	if seqRespFolded.Flamegraph.TotalSamples != parRespFolded.Flamegraph.TotalSamples {
+		t.Fatalf("folded TotalSamples mismatch: seq=%d, par=%d", seqRespFolded.Flamegraph.TotalSamples, parRespFolded.Flamegraph.TotalSamples)
+	}
+	assertFlameNodeExactEqual(t, seqRespFolded.Flamegraph.Root, parRespFolded.Flamegraph.Root, "folded_root")
+
+	// 2. perf script 多行样本 (含 padded headers, 栈直连无空行, 混合模块)
+	var scriptBuf strings.Builder
+	scriptBuf.WriteString("   fio  1234 [001] 100.001000: 1000 cpu-clock:\n")
+	scriptBuf.WriteString("\tffffffff81001234 sys_write ([kernel.kallsyms])\n")
+	scriptBuf.WriteString("\tffffffff81005678 vfs_write ([kernel.kallsyms])\n")
+	scriptBuf.WriteString("\t7fff12345678 __libc_write (/lib64/libc.so.6)\n\n")
+
+	// 样本 2 与样本 3 直连，中间故意无空行 (stackcrosscut withoutblanklines)
+	scriptBuf.WriteString("storage-engine 5678 100.002000: cycles:\n")
+	scriptBuf.WriteString("\tffffffff81009abc do_sync_write ([kernel.kallsyms])\n")
+	scriptBuf.WriteString("\t7fff87654321 std::__1::string::append (/usr/lib/libstdc++.so.6)\n")
+	scriptBuf.WriteString("fio  1234 [002] 100.003000: 2000 cpu-clock:\n")
+	scriptBuf.WriteString("\tffffffff81001234 sys_write ([kernel.kallsyms])\n")
+	scriptBuf.WriteString("\t7fff12345678 __libc_write (/lib64/libc.so.6)\n\n")
+
+	scriptFile := filepath.Join(tmpDir, "parity_test.script")
+	if err := os.WriteFile(scriptFile, []byte(scriptBuf.String()), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	f2, _ := os.Open(scriptFile)
+	seqRespScript, err := parsePerfStream(context.Background(), f2)
+	f2.Close()
+	if err != nil {
+		t.Fatalf("seq parsePerfStream script failed: %v", err)
+	}
+
+	fi2, _ := os.Stat(scriptFile)
+	parRespScript, err := parsePerfFileParallelForced(context.Background(), scriptFile, fi2.Size(), 2)
+	if err != nil {
+		t.Fatalf("parallel parsePerfFileParallelForced script failed: %v", err)
+	}
+
+	if seqRespScript.TotalPoints != parRespScript.TotalPoints {
+		t.Fatalf("script TotalPoints mismatch: seq=%d, par=%d", seqRespScript.TotalPoints, parRespScript.TotalPoints)
+	}
+	if seqRespScript.Flamegraph.TotalSamples != parRespScript.Flamegraph.TotalSamples {
+		t.Fatalf("script TotalSamples mismatch: seq=%d, par=%d", seqRespScript.Flamegraph.TotalSamples, parRespScript.Flamegraph.TotalSamples)
+	}
+	assertFlameNodeExactEqual(t, seqRespScript.Flamegraph.Root, parRespScript.Flamegraph.Root, "script_root")
+}
+
+// TestPerfParser_EdgeCasesAndStrictErrorGuards 验证 padded headers, C++ digits, 递归, 深度>64,
+// 混合事件、首行非法权重、CRLF、EOF无LF、取消及超限熔断
+func TestPerfParser_EdgeCasesAndStrictErrorGuards(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	// 1. CRLF 行结尾与 EOF 无换行
+	crlfContent := "fio;write_op;leaf 100\r\nceph;read_op;leaf 200" // 末尾无 \n
+	crlfFile := filepath.Join(tmpDir, "crlf_no_eof.folded")
+	if err := os.WriteFile(crlfFile, []byte(crlfContent), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fi, _ := os.Stat(crlfFile)
+	respCRLF, err := parsePerfFileParallelForced(context.Background(), crlfFile, fi.Size(), 2)
+	if err != nil {
+		t.Fatalf("parse CRLF with no EOF failed: %v", err)
+	}
+	if respCRLF.Flamegraph.TotalSamples != 300 {
+		t.Fatalf("expected 300 total samples, got %d", respCRLF.Flamegraph.TotalSamples)
+	}
+
+	// 2. 超深调用栈 (深度 > 64，测试 80 层)
+	var deepFrames []string
+	for i := 0; i < 80; i++ {
+		deepFrames = append(deepFrames, fmt.Sprintf("deep_func_%03d", i))
+	}
+	deepLine := strings.Join(deepFrames, ";") + " 50\n"
+	deepFile := filepath.Join(tmpDir, "deep_stack.folded")
+	if err := os.WriteFile(deepFile, []byte(deepLine), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fiDeep, _ := os.Stat(deepFile)
+	respDeep, err := parsePerfFileParallelForced(context.Background(), deepFile, fiDeep.Size(), 2)
+	if err != nil {
+		t.Fatalf("parse deep stack > 64 failed: %v", err)
+	}
+	if respDeep.Flamegraph.MaxDepth != 80 {
+		t.Fatalf("expected MaxDepth 80, got %d", respDeep.Flamegraph.MaxDepth)
+	}
+
+	// 3. 混合事件探测与过滤 (首块为主事件，次块为杂项事件)
+	var mixedBuf strings.Builder
+	mixedBuf.WriteString("fio 1234 [001] 10.0: cpu-clock:\n\tffffffff81001234 funcA ([kernel])\n\n")
+	mixedBuf.WriteString("other 5678 [001] 10.1: page-faults:\n\tffffffff81005678 funcB ([kernel])\n\n")
+	mixedBuf.WriteString("fio 1234 [001] 10.2: cpu-clock:\n\tffffffff81009abc funcC ([kernel])\n\n")
+	mixedFile := filepath.Join(tmpDir, "mixed_events.script")
+	if err := os.WriteFile(mixedFile, []byte(mixedBuf.String()), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fiMixed, _ := os.Stat(mixedFile)
+	respMixed, err := parsePerfFileParallelForced(context.Background(), mixedFile, fiMixed.Size(), 2)
+	if err != nil {
+		t.Fatalf("parse mixed events failed: %v", err)
+	}
+	if respMixed.Flamegraph.TotalSamples != 2 {
+		t.Fatalf("expected 2 valid samples for primary event cpu-clock, got %d", respMixed.Flamegraph.TotalSamples)
+	}
+	if !strings.Contains(respMixed.Description, "page-faults(1个样本)") {
+		t.Fatalf("expected description to report ignored page-faults, got %s", respMixed.Description)
+	}
+
+	// 4. 首行非法权重与单帧折叠栈
+	badFirstBuf := "corrupt_line_without_numbers\nsingle_app 123\n"
+	badFile := filepath.Join(tmpDir, "bad_first_line.folded")
+	if err := os.WriteFile(badFile, []byte(badFirstBuf), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fiBad, _ := os.Stat(badFile)
+	respBad, err := parsePerfFileParallelForced(context.Background(), badFile, fiBad.Size(), 2)
+	if err != nil {
+		t.Fatalf("parse bad first line failed: %v", err)
+	}
+	if respBad.Flamegraph.TotalSamples != 123 {
+		t.Fatalf("expected 123 samples, got %d", respBad.Flamegraph.TotalSamples)
+	}
+
+	// 5. Pre-cancel 与 In-progress Cancel
+	preCtx, cancelPre := context.WithCancel(context.Background())
+	cancelPre()
+	_, preErr := parsePerfFileParallelForced(preCtx, crlfFile, fi.Size(), 2)
+	if preErr == nil || !errors.Is(preErr, context.Canceled) {
+		t.Fatalf("expected context.Canceled for pre-cancelled parse, got %v", preErr)
+	}
+
+	// 6. 确定性平局排序校验 (两个具有相同 Value 的子节点与热点函数)
+	tieContent := "app;beta_func 100\napp;alpha_func 100\n"
+	tieFile := filepath.Join(tmpDir, "tie_ordering.folded")
+	if err := os.WriteFile(tieFile, []byte(tieContent), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fiTie, _ := os.Stat(tieFile)
+	respTie, err := parsePerfFileParallelForced(context.Background(), tieFile, fiTie.Size(), 2)
+	if err != nil {
+		t.Fatalf("parse tie ordering failed: %v", err)
+	}
+	appNode := findChildByName(respTie.Flamegraph.Root, "app")
+	if appNode == nil || len(appNode.Children) != 2 {
+		t.Fatalf("app node children count invalid")
+	}
+	// 平局时 alpha_func 应排在 beta_func 前面
+	if appNode.Children[0].Name != "alpha_func" || appNode.Children[1].Name != "beta_func" {
+		t.Fatalf("children tie order mismatch: [0]=%s, [1]=%s", appNode.Children[0].Name, appNode.Children[1].Name)
+	}
+}
+
+// TestPerf_FindNextScriptHeader_LiteralOffsets 验证样本头对齐的全部极端边界场景：
+// 跨 64KiB 边界、< 1MiB 长栈帧紧随 Header、CRLF 换行符、文件末尾无 LF、
+// approx 恰好切在 Header 起始、> 1MiB 超长行不掩盖、以及强制多 Worker 与单流顺序解析的火焰图绝对字面一致性
+func TestPerf_FindNextScriptHeader_LiteralOffsets(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	// 1. 跨 64KiB 边界 Header
+	// 构造：Header 1 在 offset 0，随后填充栈帧，使得 Header 2 起始偏移恰好在 65530 (跨越 65536 边界)
+	crossFile := filepath.Join(tmpDir, "cross_64k.script")
+	f1, err := os.Create(crossFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h1 := "proc1 100 [000] 1.0: cycles:\n\tffff1000 func1\n"
+	f1.WriteString(h1)
+	curLen := int64(len(h1))
+	targetOffset := int64(65530)
+	padLine := "\tffff2000 frame_pad\n"
+	for curLen+int64(len(padLine)) <= targetOffset-40 {
+		f1.WriteString(padLine)
+		curLen += int64(len(padLine))
+	}
+	remaining := targetOffset - curLen
+	padHeader := "\tffff2000 "
+	extraX := remaining - int64(len(padHeader)) - 1
+	f1.WriteString(padHeader + strings.Repeat("x", int(extraX)) + "\n")
+	actualH2Offset, _ := f1.Seek(0, io.SeekCurrent)
+	if actualH2Offset != targetOffset {
+		t.Fatalf("expected actual offset %d, got %d", targetOffset, actualH2Offset)
+	}
+	h2 := "target_proc 200 [000] 2.0: cycles:\n\tffff3000 func2\n"
+	f1.WriteString(h2)
+	fi1, _ := f1.Stat()
+
+	// 测试 1a: startOffset 在 60000 处，寻找下一个 Header 必须精确返回 65530
+	found1 := findNextScriptHeader(context.Background(), f1, 60000, fi1.Size())
+	if found1 != 65530 {
+		t.Fatalf("expected header offset 65530 across 64KiB boundary, got %d", found1)
+	}
+
+	// 测试 1b: cuts at header start: startOffset 恰好在 65530 (Header 起始)，必须直接返回 65530
+	foundAtStart := findNextScriptHeader(context.Background(), f1, 65530, fi1.Size())
+	if foundAtStart != 65530 {
+		t.Fatalf("expected header offset 65530 when cut at header start, got %d", foundAtStart)
+	}
+	f1.Close()
+
+	// 2. 长 < 1MiB 栈帧在 Header 之前
+	longFrameFile := filepath.Join(tmpDir, "long_frame.script")
+	f2, err := os.Create(longFrameFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f2.WriteString("app 101 [000] 1.0: cycles:\n")
+	// 写入一个 70,000 字节的超长符号栈帧 (< 1MiB, > 64KiB)
+	longLine := "\tffff4000 " + strings.Repeat("s", 70000) + "\n"
+	f2.WriteString(longLine)
+	hLongTargetOffset, _ := f2.Seek(0, io.SeekCurrent)
+	f2.WriteString("next_app 102 [000] 2.0: cycles:\n\tffff5000 next_func\n")
+	fi2, _ := f2.Stat()
+
+	// startOffset 在长栈帧之前，必须能正确消费长行并定位到 next_app 的精确起始偏移
+	foundLong := findNextScriptHeader(context.Background(), f2, 10, fi2.Size())
+	if foundLong != hLongTargetOffset {
+		t.Fatalf("expected header offset %d after 70KiB long frame, got %d", hLongTargetOffset, foundLong)
+	}
+	f2.Close()
+
+	// 3. CRLF 换行符与无末尾 LF (no final LF)
+	crlfFile := filepath.Join(tmpDir, "crlf_nofinallf.script")
+	f3, err := os.Create(crlfFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f3.WriteString("procA 111 [000] 1.0: cycles:\r\n\tffff6000 funcA\r\n\r\n")
+	hCrlfTargetOffset, _ := f3.Seek(0, io.SeekCurrent)
+	// 第二个样本使用 CRLF，且文件末尾故意不加 \n
+	f3.WriteString("procB 222 [000] 2.0: cycles:\r\n\tffff7000 funcB")
+	fi3, _ := f3.Stat()
+
+	foundCrlf := findNextScriptHeader(context.Background(), f3, 5, fi3.Size())
+	if foundCrlf != hCrlfTargetOffset {
+		t.Fatalf("expected header offset %d with CRLF, got %d", hCrlfTargetOffset, foundCrlf)
+	}
+
+	// cuts at header start with CRLF
+	foundCrlfAtStart := findNextScriptHeader(context.Background(), f3, hCrlfTargetOffset, fi3.Size())
+	if foundCrlfAtStart != hCrlfTargetOffset {
+		t.Fatalf("expected header offset %d with CRLF at start, got %d", hCrlfTargetOffset, foundCrlfAtStart)
+	}
+	f3.Close()
+
+	// 4. > 1MiB 超长异常行：绝不跨过超长行打 cut，必须返回 maxOffset 触发安全合并
+	overlongFile := filepath.Join(tmpDir, "overlong.script")
+	f4, err := os.Create(overlongFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f4.WriteString("proc 100 [000] 1.0: cycles:\n")
+	// 写入 1.1MiB 行
+	f4.WriteString("\tffff8000 " + strings.Repeat("x", 1100000) + "\n")
+	f4.WriteString("proc2 200 [000] 2.0: cycles:\n\tffff9000 func2\n")
+	fi4, _ := f4.Stat()
+	foundOverlong := findNextScriptHeader(context.Background(), f4, 10, fi4.Size())
+	if foundOverlong != fi4.Size() {
+		t.Fatalf("expected maxOffset %d on >1MiB overlong line to avoid masking error, got %d", fi4.Size(), foundOverlong)
+	}
+	f4.Close()
+
+	// 5. 组合复杂文件：强制并行 (4 Workers) vs 单流顺序解析，断言火焰图完全字面一致
+	parityFile := filepath.Join(tmpDir, "combined_parity.script")
+	f5, err := os.Create(parityFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 样本 1
+	f5.WriteString("app_srv 1001 [001] 100.0001: cycles:\n\tffff1000 net_rx\n\tffff2000 tcp_input\n\n")
+	// 样本 2 (填充长行)
+	f5.WriteString("app_srv 1001 [001] 100.0002: cycles:\n")
+	f5.WriteString("\tffff3000 " + strings.Repeat("a", 30000) + "\n\n")
+	// 样本 3 (CRLF)
+	f5.WriteString("db_engine 2002 [002] 100.0003: cycles:\r\n\tffff4000 storage_write\r\n\tffff5000 disk_io\r\n\r\n")
+	// 样本 4
+	f5.WriteString("db_engine 2002 [002] 100.0004: cycles:\n\tffff6000 lock_wait\n\n")
+	fi5, _ := f5.Stat()
+
+	f5.Seek(0, io.SeekStart)
+	seqResp, sErr := parsePerfStream(context.Background(), f5)
+	if sErr != nil {
+		t.Fatalf("seq parse failed: %v", sErr)
+	}
+
+	parResp, pErr := parsePerfFileParallelForced(context.Background(), parityFile, fi5.Size(), 4)
+	if pErr != nil {
+		t.Fatalf("forced parallel parse failed: %v", pErr)
+	}
+
+	if seqResp.Flamegraph.TotalSamples != parResp.Flamegraph.TotalSamples {
+		t.Fatalf("total samples mismatch: seq=%d, par=%d", seqResp.Flamegraph.TotalSamples, parResp.Flamegraph.TotalSamples)
+	}
+	assertFlameNodeExactEqual(t, seqResp.Flamegraph.Root, parResp.Flamegraph.Root, "root")
+	f5.Close()
+}
+
+// TestPerf_PreambleAndProbe_EdgeCases 验证超过 64KiB 的前导注释、单行 >64KiB 合法注释与折叠栈大首帧、
+// 混合事件在 preamble 后的全局过滤，且同时覆盖 Stream 与 File 两种路径
+func TestPerf_PreambleAndProbe_EdgeCases(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	// 1. > 64KiB 注释前导后的折叠栈 (验证不被误判为 script 模式导致记录丢弃)
+	var foldedPreambleBuf strings.Builder
+	for i := 0; i < 1200; i++ {
+		foldedPreambleBuf.WriteString(fmt.Sprintf("# padded metadata comment line %04d %s\n", i, strings.Repeat("c", 60)))
+	}
+	// 此时前导注释超过 80KB (> 64KB)
+	foldedPreambleBuf.WriteString("cluster_osd;read_op;io_wait 150\n")
+	foldedPreambleBuf.WriteString("cluster_osd;write_op;journal_commit 350\n")
+	foldedData := foldedPreambleBuf.String()
+
+	// 1a. Stream 路径
+	streamResp, err := parsePerfStream(context.Background(), strings.NewReader(foldedData))
+	if err != nil {
+		t.Fatalf("parsePerfStream folded with >64KB comments failed: %v", err)
+	}
+	if streamResp.Flamegraph.TotalSamples != 500 {
+		t.Fatalf("expected 500 samples in stream folded, got %d", streamResp.Flamegraph.TotalSamples)
+	}
+
+	// 1b. File 路径
+	fPath1 := filepath.Join(tmpDir, "folded_long_preamble.log")
+	if err := os.WriteFile(fPath1, []byte(foldedData), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fi1, _ := os.Stat(fPath1)
+	fileResp, err := parsePerfFileParallelForced(context.Background(), fPath1, fi1.Size(), 2)
+	if err != nil {
+		t.Fatalf("parsePerfFileParallel folded with >64KB comments failed: %v", err)
+	}
+	if fileResp.Flamegraph.TotalSamples != 500 {
+		t.Fatalf("expected 500 samples in file folded, got %d", fileResp.Flamegraph.TotalSamples)
+	}
+
+	// 2. 单行 > 64KiB 允许的注释与折叠栈首帧大调用链 (< 1MiB)
+	var singleLongBuf strings.Builder
+	singleLongBuf.WriteString("# " + strings.Repeat("m", 72000) + "\n") // 72KB 单行注释
+	// 70KB 大首帧折叠栈
+	singleLongBuf.WriteString(strings.Repeat("deep_frame;", 1000) + "leaf_task 80\n")
+	singleLongData := singleLongBuf.String()
+
+	streamResp2, err := parsePerfStream(context.Background(), strings.NewReader(singleLongData))
+	if err != nil {
+		t.Fatalf("parsePerfStream single >64KB comment failed: %v", err)
+	}
+	if streamResp2.Flamegraph.TotalSamples != 80 {
+		t.Fatalf("expected 80 samples, got %d", streamResp2.Flamegraph.TotalSamples)
+	}
+
+	fPath2 := filepath.Join(tmpDir, "single_long_comment.log")
+	if err := os.WriteFile(fPath2, []byte(singleLongData), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fi2, _ := os.Stat(fPath2)
+	fileResp2, err := parsePerfFileParallelForced(context.Background(), fPath2, fi2.Size(), 2)
+	if err != nil {
+		t.Fatalf("parsePerfFileParallel single >64KB comment failed: %v", err)
+	}
+	if fileResp2.Flamegraph.TotalSamples != 80 {
+		t.Fatalf("expected 80 samples in file path, got %d", fileResp2.Flamegraph.TotalSamples)
+	}
+
+	// 3. > 64KiB 注释前导后的 perf script 格式
+	var scriptPreambleBuf strings.Builder
+	for i := 0; i < 1200; i++ {
+		scriptPreambleBuf.WriteString(fmt.Sprintf("# script header comment line %04d %s\n", i, strings.Repeat("h", 60)))
+	}
+	scriptPreambleBuf.WriteString("daemon 333 [000] 1.0: cycles:\n\tffff1111 run_worker\n\n")
+	scriptData := scriptPreambleBuf.String()
+
+	streamResp3, err := parsePerfStream(context.Background(), strings.NewReader(scriptData))
+	if err != nil {
+		t.Fatalf("parsePerfStream script >64KB preamble failed: %v", err)
+	}
+	if streamResp3.Flamegraph.TotalSamples != 1 || streamResp3.Flamegraph.EventName != "cycles" {
+		t.Fatalf("expected 1 sample cycles event, got samples=%d event=%s", streamResp3.Flamegraph.TotalSamples, streamResp3.Flamegraph.EventName)
+	}
+
+	// 4. mixed script with first primary after preamble: 验证所有 Worker 全局统一过滤主事件
+	var mixedBuf strings.Builder
+	for i := 0; i < 1200; i++ {
+		mixedBuf.WriteString(fmt.Sprintf("# preamble %04d %s\n", i, strings.Repeat("p", 60)))
+	}
+	// 首个事件是 cycles
+	mixedBuf.WriteString("worker 401 [001] 10.0: cycles:\n\tffff1000 step1\n\n")
+	// 次个事件是 instructions (必须在各 Worker 中全局被忽略)
+	mixedBuf.WriteString("worker 401 [001] 10.1: instructions:\n\tffff2000 step_other\n\n")
+	// 第三个事件依然是 cycles
+	mixedBuf.WriteString("worker 401 [001] 10.2: cycles:\n\tffff3000 step2\n\n")
+	mixedData := mixedBuf.String()
+
+	fPath4 := filepath.Join(tmpDir, "mixed_after_preamble.script")
+	if err := os.WriteFile(fPath4, []byte(mixedData), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fi4, _ := os.Stat(fPath4)
+
+	// forced 2 workers 并行解析
+	parRespMixed, err := parsePerfFileParallelForced(context.Background(), fPath4, fi4.Size(), 2)
+	if err != nil {
+		t.Fatalf("parsePerfFileParallelForced mixed after preamble failed: %v", err)
+	}
+	if parRespMixed.Flamegraph.TotalSamples != 2 {
+		t.Fatalf("expected exactly 2 cycles samples, got %d", parRespMixed.Flamegraph.TotalSamples)
+	}
+	if parRespMixed.Flamegraph.EventName != "cycles" {
+		t.Fatalf("expected primary event 'cycles', got %s", parRespMixed.Flamegraph.EventName)
+	}
+	if !strings.Contains(parRespMixed.Description, "instructions(1个样本)") {
+		t.Fatalf("expected ignored instructions in description, got %s", parRespMixed.Description)
+	}
+
+	// stream 路径解析
+	streamRespMixed, err := parsePerfStream(context.Background(), strings.NewReader(mixedData))
+	if err != nil {
+		t.Fatalf("parsePerfStream mixed after preamble failed: %v", err)
+	}
+	if streamRespMixed.Flamegraph.TotalSamples != 2 {
+		t.Fatalf("expected stream to match 2 cycles samples, got %d", streamRespMixed.Flamegraph.TotalSamples)
 	}
 }

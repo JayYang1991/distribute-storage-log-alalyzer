@@ -205,6 +205,7 @@ func BytesTrim(b []byte) []byte {
 }
 
 // QuickSelect 求切片中第 k 小的元素（0-indexed），平均时间复杂度 O(N)，原地分区零内存分配
+// 采用 3-way partition (Dutch National Flag) 算法，彻底消灭大量重复元素场景下的 O(N²) 退化问题
 func QuickSelect(arr []float64, k int) float64 {
 	if len(arr) == 0 {
 		return 0
@@ -223,7 +224,7 @@ func QuickSelect(arr []float64, k int) float64 {
 		if left == right {
 			return arr[left]
 		}
-		// 三数取中避免极坏情况
+		// 三数取中选择 pivot 避免有序极端情况
 		mid := left + (right-left)/2
 		if arr[mid] < arr[left] {
 			arr[left], arr[mid] = arr[mid], arr[left]
@@ -235,24 +236,33 @@ func QuickSelect(arr []float64, k int) float64 {
 			arr[mid], arr[right] = arr[right], arr[mid]
 		}
 		pivot := arr[mid]
-		arr[mid], arr[right] = arr[right], arr[mid] // 将 pivot 暂存至右端
 
-		// 分区
+		// 3-way 分区:
+		// [left, lt-1] < pivot
+		// [lt, i-1] == pivot
+		// [gt+1, right] > pivot
+		lt := left
+		gt := right
 		i := left
-		for j := left; j < right; j++ {
-			if arr[j] <= pivot {
-				arr[i], arr[j] = arr[j], arr[i]
+		for i <= gt {
+			if arr[i] < pivot {
+				arr[lt], arr[i] = arr[i], arr[lt]
+				lt++
+				i++
+			} else if arr[i] > pivot {
+				arr[i], arr[gt] = arr[gt], arr[i]
+				gt--
+			} else {
 				i++
 			}
 		}
-		arr[i], arr[right] = arr[right], arr[i]
 
-		if i == k {
-			return arr[i]
-		} else if i < k {
-			left = i + 1
+		if k < lt {
+			right = lt - 1
+		} else if k > gt {
+			left = gt + 1
 		} else {
-			right = i - 1
+			return arr[k]
 		}
 	}
 
@@ -276,10 +286,10 @@ func FastMedian(vals []float64) float64 {
 	if n%2 == 1 {
 		return QuickSelect(vals, mid)
 	}
-	// 偶数个元素取中间两项平均
+	// 偶数个元素取中间两项平均 (安全支持负数与重复值)
 	m2 := QuickSelect(vals, mid)
 	m1 := vals[0]
-	for i := 0; i < mid; i++ {
+	for i := 1; i < mid; i++ {
 		if vals[i] > m1 {
 			m1 = vals[i]
 		}

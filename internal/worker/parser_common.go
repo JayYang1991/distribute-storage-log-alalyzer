@@ -698,7 +698,9 @@ func FinalizeChartResponse(resp *model.ChartDataResponse, engineName string, num
 		return nil
 	}
 	rawTotal := len(resp.XAxis.Data)
-	resp.TotalPoints = rawTotal
+	if resp.TotalPoints == 0 {
+		resp.TotalPoints = rawTotal
+	}
 
 	var enginePrefix string
 	if engineName == "" || engineName == "极速" {

@@ -1233,7 +1233,7 @@ func TestChartEngine_AllTimeRangeAnomaliesNotTruncated(t *testing.T) {
 		cur := baseT.Add(time.Duration(i) * time.Second)
 		sb.WriteString(fmt.Sprintf("Time: %s\n", cur.Format("15:04:05")))
 		sb.WriteString("Device            r/s     w/s     rkB/s     wkB/s   rrqm/s   wrqm/s  %rrqm  %wrqm r_await w_await aqu-sz rareq-sz wareq-sz  svctm  %util\n")
-		
+
 		rIOPS := 50.0
 		if i%10 == 0 {
 			rIOPS = 5000.0 // 制造读IOPS突变
@@ -1718,13 +1718,92 @@ func TestChartEngine_DynamicMediaThresholdsAndSpikeRate(t *testing.T) {
 	t.Logf("✔ SATA HDD 突破 60ms 门限验证通过: 成功捕获机械盘告警 -> %s", anomSATAHDD2[0].Reason)
 }
 
+// TestDownsampleMinMax_CrossSeriesIndependentExtrema 验证多系列场景下 downsampleMinMax
+// 能够 100% 独立保留各系列的全局极小值和极大值，防止大摆幅主导系列挤压丢失其它关键指标的极值
+func TestDownsampleMinMax_CrossSeriesIndependentExtrema(t *testing.T) {
+	const n = 1000
+	xData := make([]string, n)
+	xLines := make([]int, n)
+	for i := 0; i < n; i++ {
+		xData[i] = fmt.Sprintf("2026-10-18 10:%02d:%02d", i/60, i%60)
+		xLines[i] = i + 1
+	}
 
+	// 支配系列 (Dominant Series): 具有巨大摆幅 (0 ~ 100000)，在整个序列周期震荡
+	dominantData := make([]float64, n)
+	for i := 0; i < n; i++ {
+		dominantData[i] = float64((i % 10) * 10000)
+	}
 
+	// 细分系列 A (微弱数值但具有自身关键尖峰): 常态 1.0，仅在索引 233 处突变为 5.0
+	seriesAData := make([]float64, n)
+	for i := 0; i < n; i++ {
+		seriesAData[i] = 1.0
+	}
+	seriesAData[233] = 5.0 // Series A 独立峰值
 
+	// 细分系列 B (常态 100.0，仅在索引 777 处跌落为 0.01)
+	seriesBData := make([]float64, n)
+	for i := 0; i < n; i++ {
+		seriesBData[i] = 100.0
+	}
+	seriesBData[777] = 0.01 // Series B 独立谷值
 
+	resp := model.ChartDataResponse{
+		XAxis: model.ChartXAxis{
+			Data:        xData,
+			LineNumbers: xLines,
+		},
+		Series: []model.ChartSeries{
+			{Name: "dominant", Target: "sys", Data: dominantData},
+			{Name: "series_a", Target: "service_a", Data: seriesAData},
+			{Name: "series_b", Target: "service_b", Data: seriesBData},
+		},
+	}
 
+	// 激进降采样至 100 点 (1000 压缩为 100)
+	downsampled := downsampleMinMax(resp, 100)
 
+	// 断言降采样后点数收敛
+	if len(downsampled.XAxis.Data) > 150 {
+		t.Fatalf("降采样点数过多: %d", len(downsampled.XAxis.Data))
+	}
 
+	// 断言 series_a 的 5.0 峰值必须 100% 被保留
+	foundPeakA := false
+	var peakALine int
+	for idx, v := range downsampled.Series[1].Data {
+		if v == 5.0 {
+			foundPeakA = true
+			if len(downsampled.XAxis.LineNumbers) > idx {
+				peakALine = downsampled.XAxis.LineNumbers[idx]
+			}
+			break
+		}
+	}
+	if !foundPeakA {
+		t.Fatalf("series_a 独立峰值 5.0 在降采样过程中被跨系列挤压丢失")
+	}
+	if peakALine != 234 { // index 233 -> line 234
+		t.Fatalf("series_a 峰值物理行号溯源错误: 期望 234, 实际 %d", peakALine)
+	}
 
-
-
+	// 断言 series_b 的 0.01 谷值必须 100% 被保留
+	foundValleyB := false
+	var valleyBLine int
+	for idx, v := range downsampled.Series[2].Data {
+		if v == 0.01 {
+			foundValleyB = true
+			if len(downsampled.XAxis.LineNumbers) > idx {
+				valleyBLine = downsampled.XAxis.LineNumbers[idx]
+			}
+			break
+		}
+	}
+	if !foundValleyB {
+		t.Fatalf("series_b 独立谷值 0.01 在降采样过程中被跨系列挤压丢失")
+	}
+	if valleyBLine != 778 { // index 777 -> line 778
+		t.Fatalf("series_b 谷值物理行号溯源错误: 期望 778, 实际 %d", valleyBLine)
+	}
+}

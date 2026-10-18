@@ -4,15 +4,18 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math"
 	"os"
 	"os/exec"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -145,7 +148,11 @@ func (p *perfNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 		return parseResp, nil
 	}
 
-	// 2. 文本格式流式解析
+	// 2. 文本格式流式解析 (大文件多核并行分块，独立局部前缀树汇聚)
+	fi, statErr := file.Stat()
+	if statErr == nil && fi.Size() >= 4*1024*1024 && runtime.GOMAXPROCS(0) > 1 {
+		return parsePerfFileParallel(ctx, pCtx.TargetFilePath, fi.Size())
+	}
 	_, _ = file.Seek(0, io.SeekStart)
 	return parsePerfStream(ctx, file)
 }
@@ -192,42 +199,78 @@ func (b *boundedBuffer) String() string {
 // fio 1234/5678 12345.679100: cycles:ppp:
 // node 1234 12345.678901: cycles:
 var (
-	perfHeaderRegex = regexp.MustCompile(`^\s*(\S.*?)\s+(\d+(?:/\d+)?)\s+(?:\[\d+\]\s+)?(?:\d+(?:\.\d+)?:\s+)?(?:\d+\s+)?([a-zA-Z0-9_\-:]+:)\s*$`)
+	perfHeaderRegex = regexp.MustCompile(`^\s*(\S.*?)\s+(\d+(?:/\d+)?)\s+(?:\[\d+\]\s+)?(?:\d+(?:\.\d+)?:\s+)?(?:(\d+)\s+)?([a-zA-Z0-9_\-:]+:)\s*$`)
 	addrModuleRegex = regexp.MustCompile(`^(?:0x)?[0-9a-fA-F]+\s+(\S.*?)(?:\s+\((.*?)\))?$`)
 )
 
+var errPerfOverflow = errors.New("perf 采样计数累加溢出")
+
 func safeAddInt64(a, b int64) (int64, error) {
 	if b > 0 && a > math.MaxInt64-b {
-		return 0, fmt.Errorf("perf 采样计数累加溢出 (int64 overflow: %d + %d)", a, b)
+		return 0, errPerfOverflow
 	}
 	return a + b, nil
 }
 
-func matchPerfHeader(rawLine string) (comm, event string, ok bool) {
+func parseFastInt64Bytes(b []byte) (int64, bool) {
+	n := len(b)
+	for n > 0 && (b[0] == ' ' || b[0] == '\t') {
+		b = b[1:]
+		n--
+	}
+	for n > 0 && (b[n-1] == ' ' || b[n-1] == '\t') {
+		b = b[:n-1]
+		n--
+	}
+	if n == 0 {
+		return 0, false
+	}
+	var val int64
+	for i := 0; i < n; i++ {
+		c := b[i]
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		d := int64(c - '0')
+		if val > (math.MaxInt64-d)/10 {
+			return 0, false
+		}
+		val = val*10 + d
+	}
+	return val, true
+}
+
+func matchPerfHeader(rawLine string) (comm, event string, weight int64, ok bool) {
 	if len(rawLine) > 0 && rawLine[0] == '\t' {
-		return "", "", false
+		return "", "", 0, false
 	}
 	trimmed := strings.TrimSpace(rawLine)
 	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-		return "", "", false
+		return "", "", 0, false
 	}
 	match := perfHeaderRegex.FindStringSubmatch(rawLine)
-	if len(match) < 4 {
-		return "", "", false
+	if len(match) < 5 {
+		return "", "", 0, false
 	}
 	commCandidate := cleanSymbolName(match[1])
 	if commCandidate == "" {
-		return "", "", false
+		return "", "", 0, false
 	}
 	// 若行首有缩进且第一项为十六进制地址，则为栈帧而非 Header
 	if len(rawLine) > 0 && (rawLine[0] == ' ' || rawLine[0] == '\t') {
 		parts := strings.Fields(trimmed)
 		if len(parts) > 0 && isHexAddr(parts[0]) {
-			return "", "", false
+			return "", "", 0, false
 		}
 	}
-	evt := strings.Trim(match[3], ":")
-	return commCandidate, evt, true
+	evt := strings.Trim(match[4], ":")
+	weight = 1
+	if match[3] != "" {
+		if w, err := strconv.ParseInt(match[3], 10, 64); err == nil && w > 0 {
+			weight = w
+		}
+	}
+	return commCandidate, evt, weight, true
 }
 
 func isLikelyCollapsedLine(rawLine string) bool {
@@ -244,7 +287,7 @@ func isLikelyCollapsedLine(rawLine string) bool {
 		return true
 	}
 	// 单帧折叠栈：如 "app 100"，排除 header 及地址
-	if _, _, isH := matchPerfHeader(rawLine); isH || isHexAddr(stackPart) || strings.HasPrefix(rawLine, "\t") || strings.HasPrefix(rawLine, "    ") {
+	if _, _, _, isH := matchPerfHeader(rawLine); isH || isHexAddr(stackPart) || strings.HasPrefix(rawLine, "\t") || strings.HasPrefix(rawLine, "    ") {
 		return false
 	}
 	countPart := strings.TrimSpace(trimmed[idx+1:])
@@ -254,66 +297,977 @@ func isLikelyCollapsedLine(rawLine string) bool {
 	return false
 }
 
-// parsePerfStream 核心流式解析逻辑
+// perfAccumulator 流式聚合火焰图 Trie 树，杜绝堆积全量 rawStack 切片，常数级内存占用
+type perfAccumulator struct {
+	root         *trieNode
+	totalSamples int64
+	maxDepth     int
+	processSet   map[string]bool
+	hotFuncMap   map[string]*model.FlameGraphHotFunc
+	nodeCount    int
+	maxNodes     int
+	symbolIntern map[string]string
+}
+
+func newPerfAccumulator(maxNodes int) *perfAccumulator {
+	if maxNodes <= 0 {
+		maxNodes = 2000000 // 默认 200 万节点上限，避免内存无界 DoS
+	}
+	return &perfAccumulator{
+		root: &trieNode{
+			name:        "all",
+			childrenMap: make(map[string]*trieNode),
+		},
+		processSet:   make(map[string]bool),
+		hotFuncMap:   make(map[string]*model.FlameGraphHotFunc),
+		nodeCount:    1,
+		maxNodes:     maxNodes,
+		symbolIntern: make(map[string]string, 4096),
+	}
+}
+
+func (acc *perfAccumulator) intern(s string) string {
+	if s == "" {
+		return ""
+	}
+	if interned, ok := acc.symbolIntern[s]; ok {
+		return interned
+	}
+	if len(acc.symbolIntern) < 100000 {
+		acc.symbolIntern[s] = s
+	}
+	return s
+}
+
+func (acc *perfAccumulator) internBytes(b []byte) string {
+	if len(b) == 0 {
+		return ""
+	}
+	// 利用 Go 编译器对 map[string]T[string(byteSlice)] 的零分配查询优化
+	if interned, ok := acc.symbolIntern[string(b)]; ok {
+		return interned
+	}
+	s := string(b)
+	if len(acc.symbolIntern) < 100000 {
+		acc.symbolIntern[s] = s
+	}
+	return s
+}
+
+func (acc *perfAccumulator) AddSample(frames []frameItem, count int64) error {
+	if count <= 0 || len(frames) == 0 {
+		return nil
+	}
+	var err error
+	acc.totalSamples, err = safeAddInt64(acc.totalSamples, count)
+	if err != nil {
+		return err
+	}
+	acc.root.value, err = safeAddInt64(acc.root.value, count)
+	if err != nil {
+		return err
+	}
+
+	if len(frames) > acc.maxDepth {
+		acc.maxDepth = len(frames)
+	}
+	acc.processSet[frames[0].name] = true
+
+	curr := acc.root
+	for i, f := range frames {
+		child, exists := curr.childrenMap[f.name]
+		if !exists {
+			if acc.nodeCount >= acc.maxNodes {
+				return fmt.Errorf("perf 火焰图节点数超出安全预算上限 (%d nodes)，防止内存溢出", acc.maxNodes)
+			}
+			hf, hfExists := acc.hotFuncMap[f.name]
+			if !hfExists {
+				hf = &model.FlameGraphHotFunc{
+					Name:   f.name,
+					Module: f.module,
+				}
+				acc.hotFuncMap[f.name] = hf
+			}
+			child = &trieNode{
+				name:        f.name,
+				module:      f.module,
+				childrenMap: make(map[string]*trieNode),
+				hotFunc:     hf,
+			}
+			curr.childrenMap[f.name] = child
+			curr.children = append(curr.children, child)
+			acc.nodeCount++
+		}
+		child.value, err = safeAddInt64(child.value, count)
+		if err != nil {
+			return err
+		}
+		if child.module == "" && f.module != "" {
+			child.module = f.module
+		}
+
+		hf := child.hotFunc
+		if hf.Module == "" && f.module != "" {
+			hf.Module = f.module
+		}
+
+		// 检查当前栈内前序层级是否已经统计过该函数（去重递归调用对 TotalSamples 的重复计算）
+		hasPrev := false
+		for j := 0; j < i; j++ {
+			if frames[j].name == f.name {
+				hasPrev = true
+				break
+			}
+		}
+		if !hasPrev {
+			hf.TotalSamples, err = safeAddInt64(hf.TotalSamples, count)
+			if err != nil {
+				return err
+			}
+		}
+
+		if i == len(frames)-1 {
+			child.self, err = safeAddInt64(child.self, count)
+			if err != nil {
+				return err
+			}
+			hf.SelfSamples, err = safeAddInt64(hf.SelfSamples, count)
+			if err != nil {
+				return err
+			}
+		}
+
+		curr = child
+	}
+	return nil
+}
+
+func (acc *perfAccumulator) AddCollapsedSampleBytes(stackPart []byte, cnt int64) error {
+	if cnt <= 0 || len(stackPart) == 0 {
+		return nil
+	}
+	var err error
+	acc.totalSamples, err = safeAddInt64(acc.totalSamples, cnt)
+	if err != nil {
+		return err
+	}
+	acc.root.value, err = safeAddInt64(acc.root.value, cnt)
+	if err != nil {
+		return err
+	}
+
+	curr := acc.root
+	var pathNamesBuf [128]string
+	pathNames := pathNamesBuf[:0]
+	depth := 0
+	rem := stackPart
+
+	for len(rem) > 0 {
+		semi := bytes.IndexByte(rem, ';')
+		var seg []byte
+		if semi >= 0 {
+			seg = rem[:semi]
+			rem = rem[semi+1:]
+		} else {
+			seg = rem
+			rem = nil
+		}
+		if len(seg) == 0 {
+			continue
+		}
+		cleaned := cleanSymbolBytes(seg)
+		if len(cleaned) == 0 {
+			continue
+		}
+
+		var child *trieNode
+		if curr.lastChild != nil && curr.lastChild.name == string(cleaned) {
+			child = curr.lastChild
+		} else {
+			var exists bool
+			child, exists = curr.childrenMap[string(cleaned)]
+			if !exists {
+				if acc.nodeCount >= acc.maxNodes {
+					return fmt.Errorf("perf 火焰图节点数超出安全预算上限 (%d nodes)，防止内存溢出", acc.maxNodes)
+				}
+				nameStr := acc.internBytes(cleaned)
+				hf, hfExists := acc.hotFuncMap[nameStr]
+				if !hfExists {
+					hf = &model.FlameGraphHotFunc{
+						Name: nameStr,
+					}
+					acc.hotFuncMap[nameStr] = hf
+				}
+				child = &trieNode{
+					name:        nameStr,
+					childrenMap: make(map[string]*trieNode),
+					hotFunc:     hf,
+				}
+				curr.childrenMap[nameStr] = child
+				curr.children = append(curr.children, child)
+				acc.nodeCount++
+			}
+			curr.lastChild = child
+		}
+
+		child.value, err = safeAddInt64(child.value, cnt)
+		if err != nil {
+			return err
+		}
+
+		// 检查当前栈内前序层级是否已经统计过该函数（去重递归调用对 TotalSamples 的重复计算）
+		hasPrev := false
+		for _, prevName := range pathNames {
+			if prevName == child.name {
+				hasPrev = true
+				break
+			}
+		}
+		if !hasPrev {
+			child.hotFunc.TotalSamples, err = safeAddInt64(child.hotFunc.TotalSamples, cnt)
+			if err != nil {
+				return err
+			}
+		}
+
+		pathNames = append(pathNames, child.name)
+		depth++
+		curr = child
+	}
+
+	if depth > 0 {
+		curr.self, err = safeAddInt64(curr.self, cnt)
+		if err != nil {
+			return err
+		}
+		curr.hotFunc.SelfSamples, err = safeAddInt64(curr.hotFunc.SelfSamples, cnt)
+		if err != nil {
+			return err
+		}
+		if depth > acc.maxDepth {
+			acc.maxDepth = depth
+		}
+		acc.processSet[pathNames[0]] = true
+	}
+	return nil
+}
+
+func (acc *perfAccumulator) ToResponse(eventName string, ignoredEvents map[string]int) (*model.ChartDataResponse, error) {
+	if acc.totalSamples == 0 {
+		return nil, fmt.Errorf("有效采样数总和为 0")
+	}
+
+	totalSamples := acc.totalSamples
+
+	// 递归转换为对外 API 数据模型并计算占比
+	var convertNode func(t *trieNode) *model.FlameGraphNode
+	convertNode = func(t *trieNode) *model.FlameGraphNode {
+		node := &model.FlameGraphNode{
+			Name:        t.name,
+			Value:       t.value,
+			Self:        t.self,
+			Module:      t.module,
+			Percent:     mathRound2(float64(t.value) * 100.0 / float64(totalSamples)),
+			SelfPercent: mathRound2(float64(t.self) * 100.0 / float64(totalSamples)),
+		}
+
+		// 按采样总值倒序排列子节点，平局时按名称字典序排列确保绝对确定性
+		sort.Slice(t.children, func(i, j int) bool {
+			if t.children[i].value != t.children[j].value {
+				return t.children[i].value > t.children[j].value
+			}
+			return t.children[i].name < t.children[j].name
+		})
+
+		for _, ch := range t.children {
+			node.Children = append(node.Children, convertNode(ch))
+		}
+		return node
+	}
+
+	rootNode := convertNode(acc.root)
+
+	// 计算热点函数百分比并排序提取 Top 20
+	hotList := make([]model.FlameGraphHotFunc, 0, len(acc.hotFuncMap))
+	for _, hf := range acc.hotFuncMap {
+		hf.SelfPercent = mathRound2(float64(hf.SelfSamples) * 100.0 / float64(totalSamples))
+		hf.TotalPercent = mathRound2(float64(hf.TotalSamples) * 100.0 / float64(totalSamples))
+		hotList = append(hotList, *hf)
+	}
+
+	// 优先按自身耗时(Self Samples)倒序，其次按总耗时(Total Samples)，平局按名称字典序
+	sort.Slice(hotList, func(i, j int) bool {
+		if hotList[i].SelfSamples != hotList[j].SelfSamples {
+			return hotList[i].SelfSamples > hotList[j].SelfSamples
+		}
+		if hotList[i].TotalSamples != hotList[j].TotalSamples {
+			return hotList[i].TotalSamples > hotList[j].TotalSamples
+		}
+		return hotList[i].Name < hotList[j].Name
+	})
+	if len(hotList) > 20 {
+		hotList = hotList[:20]
+	}
+
+	// 进程清单排序
+	processes := make([]string, 0, len(acc.processSet))
+	for p := range acc.processSet {
+		processes = append(processes, p)
+	}
+	sort.Strings(processes)
+
+	if eventName == "" {
+		eventName = "cpu-clock / cycles"
+	}
+
+	desc := fmt.Sprintf("总采样样本: %d | 栈深度: %d | 涉及进程数: %d | 采样事件: %s", totalSamples, acc.maxDepth, len(processes), eventName)
+	if len(ignoredEvents) > 0 {
+		var ignList []string
+		for evt, cnt := range ignoredEvents {
+			ignList = append(ignList, fmt.Sprintf("%s(%d个样本)", evt, cnt))
+		}
+		sort.Strings(ignList)
+		desc += fmt.Sprintf(" (已自动过滤混合事件: %s)", strings.Join(ignList, ", "))
+	}
+
+	resp := &model.ChartDataResponse{
+		Title:       "Linux perf 性能分析与调用栈火焰图",
+		Description: desc,
+		ViewMode:    "flamegraph",
+		TotalPoints: int(totalSamples),
+		Flamegraph: &model.ChartFlamegraphData{
+			Root:         rootNode,
+			TotalSamples: totalSamples,
+			MaxDepth:     acc.maxDepth,
+			EventName:    eventName,
+			TopFunctions: hotList,
+			Processes:    processes,
+		},
+	}
+
+	return resp, nil
+}
+
+type perfPartition struct {
+	start int64
+	end   int64
+}
+
+// parsePerfFileParallel 采用多核并行流式分块解析大文本 perf 文件 (折叠栈与 script 格式)
+func parsePerfFileParallel(ctx context.Context, filePath string, fileSize int64) (*model.ChartDataResponse, error) {
+	return parsePerfFileParallelForced(ctx, filePath, fileSize, 0)
+}
+
+// parsePerfFileParallelForced 支持显式指定分块数的并行解析实现 (供真实解析与测试强制多块验证)
+func parsePerfFileParallelForced(ctx context.Context, filePath string, fileSize int64, forcedWorkers int) (*model.ChartDataResponse, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+
+	file, err := os.Open(filePath)
+	if err != nil {
+		return nil, fmt.Errorf("无法打开 perf 文件: %w", err)
+	}
+	defer file.Close()
+
+	// 动态探测首个真实格式与主事件 (流式跳过前导注释/元数据，杜绝 64KiB 局部探测截断)
+	isCollapsed := false
+	detectedEvent := ""
+	hasFoundValid := false
+
+	probeReader := bufio.NewReaderSize(file, 64*1024)
+	var probeLineBuf []byte
+	for {
+		if ctx != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		lineBytes, nConsumed, pErr := ReadPhysicalLine(probeReader, probeLineBuf)
+		if nConsumed <= 0 && pErr != nil {
+			break
+		}
+		if len(lineBytes) > 1024*1024 {
+			return nil, fmt.Errorf("读取 perf 文本流失败: bufio.Scanner: token too long")
+		}
+		rawLine := string(bytes.TrimRight(lineBytes, "\r\n"))
+		trimmed := strings.TrimSpace(rawLine)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			if pErr != nil {
+				break
+			}
+			continue
+		}
+		if isLikelyCollapsedLine(rawLine) {
+			isCollapsed = true
+			hasFoundValid = true
+			break
+		} else if _, evt, _, isH := matchPerfHeader(rawLine); isH {
+			isCollapsed = false
+			if evt != "" {
+				detectedEvent = evt
+			}
+			hasFoundValid = true
+			break
+		}
+		if pErr != nil {
+			break
+		}
+	}
+	if !hasFoundValid {
+		return nil, fmt.Errorf("未在目标日志中解析到任何有效的 perf 调用栈采样数据")
+	}
+
+	if _, sErr := file.Seek(0, io.SeekStart); sErr != nil {
+		return nil, fmt.Errorf("重置 perf 文件游标失败: %w", sErr)
+	}
+
+	workers := runtime.GOMAXPROCS(0)
+	if workers > 16 {
+		workers = 16
+	}
+	if workers < 1 {
+		workers = 1
+	}
+	if forcedWorkers > 0 {
+		workers = forcedWorkers
+	} else {
+		maxWorkersByChunk := int(fileSize / (1024 * 1024))
+		if workers > maxWorkersByChunk {
+			workers = maxWorkersByChunk
+		}
+	}
+	if workers <= 1 {
+		_, _ = file.Seek(0, io.SeekStart)
+		return parsePerfStream(ctx, file)
+	}
+
+	// 规划分块边界 (O(numberworkers * boundedboundaryscan))
+	cuts := make([]int64, workers+1)
+	cuts[0] = 0
+	cuts[workers] = fileSize
+	chunkTarget := fileSize / int64(workers)
+
+	for i := 1; i < workers; i++ {
+		approx := int64(i) * chunkTarget
+		if isCollapsed {
+			// 折叠栈行对齐：定位到 approx 后的首个 '\n'
+			lfOffset := findNextLF(file, approx, fileSize)
+			if lfOffset >= fileSize {
+				cuts[i] = fileSize
+			} else {
+				cuts[i] = lfOffset + 1
+			}
+		} else {
+			// perf script 样本头对齐：定位到 approx 后的首个合法 sample header 起始偏移
+			hdrOffset := findNextScriptHeader(ctx, file, approx, fileSize)
+			if hdrOffset >= fileSize {
+				cuts[i] = fileSize
+			} else {
+				cuts[i] = hdrOffset
+			}
+		}
+	}
+
+	// 整理并去重分块 (若未探测到安全 Header 则合并邻近分区，绝不丢弃数据)
+	var partitions []perfPartition
+	var lastCut int64 = 0
+	for i := 1; i <= workers; i++ {
+		cut := cuts[i]
+		if cut <= lastCut {
+			continue
+		}
+		if cut > fileSize {
+			cut = fileSize
+		}
+		partitions = append(partitions, perfPartition{start: lastCut, end: cut})
+		lastCut = cut
+		if lastCut >= fileSize {
+			break
+		}
+	}
+
+	if len(partitions) <= 1 {
+		_, _ = file.Seek(0, io.SeekStart)
+		return parsePerfStream(ctx, file)
+	}
+
+	type workerResult struct {
+		acc           *perfAccumulator
+		ignoredEvents map[string]int
+	}
+
+	results := make([]workerResult, len(partitions))
+	ctxWorkers, cancelWorkers := context.WithCancel(ctx)
+	defer cancelWorkers()
+
+	var wg sync.WaitGroup
+	var onceErr sync.Once
+	var firstErr error
+
+	maxNodesPerWorker := 2000000 / len(partitions)
+	if maxNodesPerWorker < 200000 {
+		maxNodesPerWorker = 200000
+	}
+
+	for idx, part := range partitions {
+		wg.Add(1)
+		go func(wIdx int, p perfPartition) {
+			defer wg.Done()
+			fWorker, oErr := os.Open(filePath)
+			if oErr != nil {
+				onceErr.Do(func() {
+					firstErr = oErr
+					cancelWorkers()
+				})
+				return
+			}
+			defer fWorker.Close()
+
+			if _, sErr := fWorker.Seek(p.start, io.SeekStart); sErr != nil {
+				onceErr.Do(func() {
+					firstErr = sErr
+					cancelWorkers()
+				})
+				return
+			}
+
+			limitR := io.LimitReader(fWorker, p.end-p.start)
+			localAcc := newPerfAccumulator(maxNodesPerWorker)
+			ignMap, pErr := parsePerfChunkReader(ctxWorkers, limitR, isCollapsed, detectedEvent, localAcc)
+			if pErr != nil {
+				onceErr.Do(func() {
+					firstErr = pErr
+					cancelWorkers()
+				})
+				return
+			}
+
+			results[wIdx] = workerResult{
+				acc:           localAcc,
+				ignoredEvents: ignMap,
+			}
+		}(idx, part)
+	}
+
+	wg.Wait()
+
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if firstErr != nil {
+		return nil, firstErr
+	}
+
+	// 顺序安全汇聚所有 Worker 的 local trie
+	masterAcc := newPerfAccumulator(2000000)
+	mergedIgnoredEvents := make(map[string]int)
+
+	for _, res := range results {
+		if res.acc == nil {
+			continue
+		}
+		if err := mergePerfAccumulators(masterAcc, res.acc); err != nil {
+			return nil, err
+		}
+		for evt, cnt := range res.ignoredEvents {
+			mergedIgnoredEvents[evt] += cnt
+		}
+	}
+
+	if masterAcc.totalSamples == 0 {
+		return nil, fmt.Errorf("未在目标日志中解析到任何有效的 perf 调用栈采样数据")
+	}
+
+	return masterAcc.ToResponse(detectedEvent, mergedIgnoredEvents)
+}
+
+func findNextLF(file *os.File, startOffset int64, maxOffset int64) int64 {
+	buf := make([]byte, 64*1024)
+	curr := startOffset
+	for curr < maxOffset {
+		toRead := int64(len(buf))
+		if curr+toRead > maxOffset {
+			toRead = maxOffset - curr
+		}
+		n, err := file.ReadAt(buf[:toRead], curr)
+		if n <= 0 {
+			break
+		}
+		idx := bytes.IndexByte(buf[:n], '\n')
+		if idx >= 0 {
+			return curr + int64(idx)
+		}
+		curr += int64(n)
+		if err != nil {
+			break
+		}
+	}
+	return maxOffset
+}
+
+func findNextScriptHeader(ctx context.Context, file *os.File, startOffset int64, maxOffset int64) int64 {
+	if startOffset >= maxOffset {
+		return maxOffset
+	}
+
+	curr := startOffset
+	if curr > 0 {
+		var prev [1]byte
+		n, err := file.ReadAt(prev[:], curr-1)
+		if err == nil && n == 1 && prev[0] == '\n' {
+			// curr 恰好对齐到行首 (如测试或分块恰好切在 Header 起始)
+		} else {
+			firstLF := findNextLF(file, curr, maxOffset)
+			if firstLF >= maxOffset {
+				return maxOffset
+			}
+			curr = firstLF + 1
+		}
+	}
+
+	if curr >= maxOffset {
+		return maxOffset
+	}
+
+	// 限制病态前缀搜索边界，防止无 Header 场景出现 O(workers * fileSize) 二次方扫描
+	const maxBoundaryScan = 16 * 1024 * 1024 // 16 MiB
+	scanLimit := maxOffset
+	if curr+maxBoundaryScan < scanLimit {
+		scanLimit = curr + maxBoundaryScan
+	}
+
+	sr := io.NewSectionReader(file, curr, scanLimit-curr)
+	reader := bufio.NewReaderSize(sr, 64*1024)
+	var lineBuf []byte
+	var consumed int64
+
+	for {
+		if ctx != nil && ctx.Err() != nil {
+			return maxOffset
+		}
+
+		lineOffset := curr + consumed
+		lineBytes, nConsumed, err := ReadPhysicalLine(reader, lineBuf)
+		if nConsumed <= 0 && err != nil {
+			break
+		}
+		consumed += nConsumed
+
+		// 绝不掩盖 > 1MiB 超长异常行：若遇到超长行，停止向前切分并返回 maxOffset，
+		// 使得分区安全合并，由解析器在单流处理时严格报错 (bufio.Scanner: token too long)
+		if len(lineBytes) > 1024*1024 {
+			return maxOffset
+		}
+
+		rawLine := string(bytes.TrimRight(lineBytes, "\r\n"))
+		if _, _, _, isH := matchPerfHeader(rawLine); isH {
+			return lineOffset
+		}
+
+		if err != nil {
+			break
+		}
+	}
+
+	return maxOffset
+}
+
+func mergePerfAccumulators(dest, src *perfAccumulator) error {
+	var err error
+	dest.totalSamples, err = safeAddInt64(dest.totalSamples, src.totalSamples)
+	if err != nil {
+		return err
+	}
+	if src.maxDepth > dest.maxDepth {
+		dest.maxDepth = src.maxDepth
+	}
+	for p := range src.processSet {
+		dest.processSet[p] = true
+	}
+	dest.root.value, err = safeAddInt64(dest.root.value, src.root.value)
+	if err != nil {
+		return err
+	}
+
+	// 合并 hotFuncMap
+	for name, srcHF := range src.hotFuncMap {
+		destHF, exists := dest.hotFuncMap[name]
+		if !exists {
+			nameInterned := dest.intern(name)
+			modInterned := dest.intern(srcHF.Module)
+			destHF = &model.FlameGraphHotFunc{
+				Name:   nameInterned,
+				Module: modInterned,
+			}
+			dest.hotFuncMap[name] = destHF
+		}
+		destHF.SelfSamples, err = safeAddInt64(destHF.SelfSamples, srcHF.SelfSamples)
+		if err != nil {
+			return err
+		}
+		destHF.TotalSamples, err = safeAddInt64(destHF.TotalSamples, srcHF.TotalSamples)
+		if err != nil {
+			return err
+		}
+		if destHF.Module == "" && srcHF.Module != "" {
+			destHF.Module = dest.intern(srcHF.Module)
+		}
+	}
+
+	// 递归合并 trie
+	return mergeTrieNodes(dest.root, src.root, dest)
+}
+
+func mergeTrieNodes(destNode, srcNode *trieNode, destAcc *perfAccumulator) error {
+	for _, srcChild := range srcNode.children {
+		destChild, exists := destNode.childrenMap[srcChild.name]
+		if !exists {
+			if destAcc.nodeCount >= destAcc.maxNodes {
+				return fmt.Errorf("perf 火焰图节点数超出安全预算上限 (%d nodes)，防止内存溢出", destAcc.maxNodes)
+			}
+			nameInterned := destAcc.intern(srcChild.name)
+			modInterned := destAcc.intern(srcChild.module)
+			hf := destAcc.hotFuncMap[nameInterned]
+			destChild = &trieNode{
+				name:        nameInterned,
+				module:      modInterned,
+				childrenMap: make(map[string]*trieNode),
+				hotFunc:     hf,
+			}
+			destNode.childrenMap[nameInterned] = destChild
+			destNode.children = append(destNode.children, destChild)
+			destAcc.nodeCount++
+		}
+		var err error
+		destChild.value, err = safeAddInt64(destChild.value, srcChild.value)
+		if err != nil {
+			return err
+		}
+		destChild.self, err = safeAddInt64(destChild.self, srcChild.self)
+		if err != nil {
+			return err
+		}
+		if destChild.module == "" && srcChild.module != "" {
+			destChild.module = destAcc.intern(srcChild.module)
+		}
+		if err := mergeTrieNodes(destChild, srcChild, destAcc); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// parsePerfStream 核心流式解析逻辑 (直接汇聚至 Trie 树，单流顺序解析)
 func parsePerfStream(ctx context.Context, r io.Reader) (*model.ChartDataResponse, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	scanner := bufio.NewScanner(r)
-	// 允许扫描超长栈深度单行 (最高 1MB 单行缓冲区)
-	buf := make([]byte, 64*1024)
-	scanner.Buffer(buf, 1024*1024)
 
-	var stacks []rawStack
+	reader := bufio.NewReaderSize(r, 64*1024)
+	var lineBuf []byte
+	isCollapsed := false
+	detectedEvent := ""
+	var firstValidLine []byte
+
+	for {
+		if ctx != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		lineBytes, nConsumed, err := ReadPhysicalLine(reader, lineBuf)
+		if nConsumed <= 0 && err != nil {
+			if err == io.EOF {
+				break
+			}
+			return nil, fmt.Errorf("读取 perf 文本流失败: %w", err)
+		}
+
+		if len(lineBytes) > 1024*1024 {
+			return nil, fmt.Errorf("读取 perf 文本流失败: bufio.Scanner: token too long")
+		}
+
+		rawLine := string(bytes.TrimRight(lineBytes, "\r\n"))
+		trimmed := strings.TrimSpace(rawLine)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			if err != nil {
+				break
+			}
+			continue
+		}
+
+		if isLikelyCollapsedLine(rawLine) {
+			isCollapsed = true
+			firstValidLine = make([]byte, len(lineBytes))
+			copy(firstValidLine, lineBytes)
+			break
+		} else if _, evt, _, isH := matchPerfHeader(rawLine); isH {
+			isCollapsed = false
+			if evt != "" {
+				detectedEvent = evt
+			}
+			firstValidLine = make([]byte, len(lineBytes))
+			copy(firstValidLine, lineBytes)
+			break
+		}
+
+		if err != nil {
+			break
+		}
+	}
+
+	if len(firstValidLine) == 0 {
+		return nil, fmt.Errorf("未在目标日志中解析到任何有效的 perf 调用栈采样数据")
+	}
+
+	combinedReader := io.MultiReader(bytes.NewReader(firstValidLine), reader)
+	acc := newPerfAccumulator(2000000)
+	ignoredEvents, err := parsePerfChunkReader(ctx, combinedReader, isCollapsed, detectedEvent, acc)
+	if err != nil {
+		return nil, err
+	}
+
+	if acc.totalSamples == 0 {
+		return nil, fmt.Errorf("未在目标日志中解析到任何有效的 perf 调用栈采样数据")
+	}
+
+	return acc.ToResponse(detectedEvent, ignoredEvents)
+}
+
+func isHexAddrBytes(b []byte) bool {
+	if len(b) >= 2 && b[0] == '0' && (b[1] == 'x' || b[1] == 'X') {
+		b = b[2:]
+	}
+	if len(b) < 4 {
+		return false
+	}
+	for _, c := range b {
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func parsePerfStackLineBytes(line []byte, acc *perfAccumulator) frameItem {
+	n := len(line)
+	if n == 0 {
+		return frameItem{}
+	}
+
+	start := 0
+	for start < n && (line[start] == ' ' || line[start] == '\t') {
+		start++
+	}
+	if start >= n || line[start] == '#' {
+		return frameItem{}
+	}
+
+	end := n
+	for end > start && (line[end-1] == ' ' || line[end-1] == '\t' || line[end-1] == '\r' || line[end-1] == '\n') {
+		end--
+	}
+	if start >= end {
+		return frameItem{}
+	}
+
+	trimmed := line[start:end]
+	tLen := len(trimmed)
+
+	// 快速路径：末尾带有模块括号 " ([kernel.kallsyms])" 或 " (/lib...)"
+	if tLen > 3 && (trimmed[tLen-1] == ')' || trimmed[tLen-1] == ']') {
+		openChar := byte('(')
+		if trimmed[tLen-1] == ']' {
+			openChar = '['
+		}
+		spaceParenIdx := bytes.LastIndex(trimmed, []byte{' ', openChar})
+		if spaceParenIdx > 0 {
+			modBytes := trimmed[spaceParenIdx+2 : tLen-1]
+			before := bytes.TrimSpace(trimmed[:spaceParenIdx])
+			spaceIdx := bytes.IndexAny(before, " \t")
+			if spaceIdx > 0 {
+				firstToken := before[:spaceIdx]
+				if isHexAddrBytes(firstToken) {
+					symBytes := bytes.TrimSpace(before[spaceIdx+1:])
+					cleanedSym := cleanSymbolBytes(symBytes)
+					if len(cleanedSym) > 0 {
+						cleanedMod := cleanSymbolBytes(modBytes)
+						nameStr := acc.internBytes(cleanedSym)
+						modStr := ""
+						if len(cleanedMod) > 0 {
+							modStr = acc.internBytes(cleanedMod)
+						}
+						return frameItem{name: nameStr, module: modStr}
+					}
+				}
+			}
+		}
+	}
+
+	// 尝试快速提取无模块的 "0x12345 symbol"
+	spaceIdx := bytes.IndexAny(trimmed, " \t")
+	if spaceIdx > 0 {
+		firstTok := trimmed[:spaceIdx]
+		if isHexAddrBytes(firstTok) {
+			symBytes := bytes.TrimSpace(trimmed[spaceIdx+1:])
+			if !bytes.ContainsAny(symBytes, "()[] \t") {
+				cleaned := cleanSymbolBytes(symBytes)
+				if len(cleaned) > 0 {
+					return frameItem{name: acc.internBytes(cleaned)}
+				}
+			}
+		}
+	}
+
+	// 兜底至通用字符串正则与解析逻辑
+	return parsePerfStackLine(string(trimmed))
+}
+
+func parsePerfChunkReader(ctx context.Context, r io.Reader, isCollapsed bool, primaryEvent string, acc *perfAccumulator) (map[string]int, error) {
+	scanner := bufio.NewScanner(r)
+	buf := make([]byte, 64*1024)
+	scanner.Buffer(buf, 1024*1024) // 严格 1MiB 行上限
+
 	var currentComm string
 	var currentFrames []frameItem
+	var reversedFrames []frameItem
 	var currentEvent string
-	var detectedEvent string
 	ignoredEvents := make(map[string]int)
-	isCollapsedFormat := false
-	checkedFormat := false
 	hasActiveSample := false
 
-	// 处理已收集的单块 perf script 样本
-	flushPerfBlock := func() {
+	flushPerfBlock := func() error {
 		if !hasActiveSample || len(currentFrames) == 0 {
 			currentFrames = currentFrames[:0]
 			hasActiveSample = false
-			return
+			return nil
 		}
-		// 校验混合事件：若样本事件与 detectedEvent 不一致，则过滤并记录
-		if currentEvent != "" && detectedEvent != "" && currentEvent != detectedEvent {
+		if currentEvent != "" && primaryEvent != "" && currentEvent != primaryEvent {
 			ignoredEvents[currentEvent]++
 			currentFrames = currentFrames[:0]
 			hasActiveSample = false
-			return
+			return nil
 		}
 
-		// perf script 格式输出的调用栈通常为 Leaf-first (当前函数在最上方，调用者在下方)
-		// 火焰图需要 Root-first (根进程 -> main -> 调用者 -> 叶子)，因此需要逆序
 		n := len(currentFrames)
-		reversed := make([]frameItem, 0, n+1)
+		reversedFrames = reversedFrames[:0]
 		commName := currentComm
 		if commName == "" {
 			commName = "all"
 		}
-		reversed = append(reversed, frameItem{name: commName, module: "process"})
+		reversedFrames = append(reversedFrames, frameItem{name: acc.intern(commName), module: "process"})
 		for i := n - 1; i >= 0; i-- {
 			f := currentFrames[i]
 			if f.name == "" || f.name == "[unknown]" || f.name == "[unknown] ([unknown])" {
 				continue
 			}
-			reversed = append(reversed, f)
+			reversedFrames = append(reversedFrames, f)
 		}
 
-		if len(reversed) > 1 {
-			stacks = append(stacks, rawStack{
-				frames: reversed,
-				count:  1,
-			})
+		if len(reversedFrames) > 1 {
+			if err := acc.AddSample(reversedFrames, 1); err != nil {
+				return err
+			}
 		}
 		currentFrames = currentFrames[:0]
 		hasActiveSample = false
+		return nil
 	}
 
 	for scanner.Scan() {
@@ -321,105 +1275,100 @@ func parsePerfStream(ctx context.Context, r io.Reader) (*model.ChartDataResponse
 			return nil, ctx.Err()
 		}
 
-		rawLine := scanner.Text()
-		trimmed := strings.TrimSpace(rawLine)
-		if trimmed == "" {
-			if !isCollapsedFormat && hasActiveSample {
-				flushPerfBlock()
-			}
-			continue
-		}
-
-		// 忽略注释行
-		if strings.HasPrefix(trimmed, "#") {
-			continue
-		}
-
-		// 格式探测
-		if !checkedFormat {
-			if isLikelyCollapsedLine(rawLine) {
-				isCollapsedFormat = true
-				checkedFormat = true
-			} else if _, _, isH := matchPerfHeader(rawLine); isH {
-				isCollapsedFormat = false
-				checkedFormat = true
-			}
-		}
-
-		if isCollapsedFormat {
-			// Brendan Gregg 折叠栈格式: func1;func2;func3 100 或 app 100
-			idx := strings.LastIndexAny(trimmed, " \t")
-			if idx == -1 {
-				continue
-			}
-
-			stackPart := strings.TrimSpace(trimmed[:idx])
-			countPart := strings.TrimSpace(trimmed[idx+1:])
-			cnt, err := strconv.ParseInt(countPart, 10, 64)
-			if err != nil || cnt <= 0 {
-				// 严格拒绝非正整数、非法或溢出的权重
-				continue
-			}
-
-			parts := strings.Split(stackPart, ";")
-			frames := make([]frameItem, 0, len(parts))
-			for _, p := range parts {
-				cleaned := cleanSymbolName(p)
-				if cleaned != "" {
-					frames = append(frames, frameItem{name: cleaned})
+		lineBytes := scanner.Bytes()
+		trimmedBytes := bytes.TrimSpace(lineBytes)
+		if len(trimmedBytes) == 0 {
+			if !isCollapsed && hasActiveSample {
+				if err := flushPerfBlock(); err != nil {
+					return nil, err
 				}
 			}
-			if len(frames) > 0 {
-				stacks = append(stacks, rawStack{
-					frames: frames,
-					count:  cnt,
-				})
+			continue
+		}
+
+		if trimmedBytes[0] == '#' {
+			continue
+		}
+
+		if isCollapsed {
+			// Brendan Gregg 折叠栈格式: func1;func2;func3 100 或 app 100
+			n := len(trimmedBytes)
+			idx := -1
+			for i := n - 1; i >= 0; i-- {
+				c := trimmedBytes[i]
+				if c == ' ' || c == '\t' {
+					idx = i
+					break
+				}
+			}
+			if idx <= 0 {
+				continue
+			}
+
+			cnt, ok := parseFastInt64Bytes(trimmedBytes[idx+1:])
+			if !ok || cnt <= 0 {
+				continue
+			}
+
+			end := idx
+			for end > 0 && (trimmedBytes[end-1] == ' ' || trimmedBytes[end-1] == '\t') {
+				end--
+			}
+			if end == 0 {
+				continue
+			}
+			stackPart := trimmedBytes[:end]
+			if err := acc.AddCollapsedSampleBytes(stackPart, cnt); err != nil {
+				return nil, err
 			}
 		} else {
-			// perf script 标准多行格式
-			if comm, evt, isHeader := matchPerfHeader(rawLine); isHeader {
+			// perf script 格式快速路径：行首为 '\t' 或者是地址栈帧
+			if hasActiveSample && len(lineBytes) > 0 && (lineBytes[0] == '\t' || (len(trimmedBytes) > 0 && isHexAddrBytes(bytes.Fields(trimmedBytes)[0]))) {
+				frame := parsePerfStackLineBytes(lineBytes, acc)
+				if frame.name != "" {
+					currentFrames = append(currentFrames, frame)
+				}
+				continue
+			}
+
+			rawLine := string(trimmedBytes)
+			if comm, evt, _, isHeader := matchPerfHeader(rawLine); isHeader {
 				if hasActiveSample {
-					flushPerfBlock()
+					if err := flushPerfBlock(); err != nil {
+						return nil, err
+					}
 				}
 				currentComm = comm
-				if evt != "" {
-					currentEvent = evt
-					if detectedEvent == "" {
-						detectedEvent = evt
-					}
+				currentEvent = evt
+				if primaryEvent == "" && evt != "" {
+					primaryEvent = evt
 				}
 				hasActiveSample = true
 				continue
 			}
 
-			// 仅在当前有活跃 Header/样本时才接受栈帧行，直接丢弃孤儿杂项
 			if !hasActiveSample {
 				continue
 			}
 
-			// 收集栈帧行:
-			// ffffffff81064560 native_safe_halt ([kernel.kallsyms])
-			// 或者直接包含符号名
-			frame := parsePerfStackLine(trimmed)
+			frame := parsePerfStackLineBytes(trimmedBytes, acc)
 			if frame.name != "" {
 				currentFrames = append(currentFrames, frame)
 			}
 		}
 	}
-	if !isCollapsedFormat && hasActiveSample {
-		flushPerfBlock()
+
+	if !isCollapsed && hasActiveSample {
+		if err := flushPerfBlock(); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := scanner.Err(); err != nil {
 		return nil, fmt.Errorf("读取 perf 文本流失败: %w", err)
 	}
 
-	if len(stacks) == 0 {
-		return nil, fmt.Errorf("未在目标日志中解析到任何有效的 perf 调用栈采样数据")
-	}
-
-	// 3. 构建火焰图树结构 (Trie 聚合) 与统计指标
-	return buildFlameGraphResponse(stacks, detectedEvent, ignoredEvents)
+	return ignoredEvents, nil
 }
 
 // cleanSymbolName 清洗并规范化符号名
@@ -434,9 +1383,71 @@ func cleanSymbolName(sym string) string {
 	return strings.TrimSpace(s)
 }
 
-// parsePerfStackLine 解析单行栈帧文本
+// cleanSymbolBytes 零分配清洗规范化符号名切片
+func cleanSymbolBytes(sym []byte) []byte {
+	n := len(sym)
+	if n == 0 {
+		return sym
+	}
+	for n > 0 && (sym[0] == ' ' || sym[0] == '\t') {
+		sym = sym[1:]
+		n--
+	}
+	for n > 0 && (sym[n-1] == ' ' || sym[n-1] == '\t') {
+		sym = sym[:n-1]
+		n--
+	}
+	if n == 0 {
+		return sym
+	}
+	if plusIdx := bytes.IndexByte(sym, '+'); plusIdx >= 0 && plusIdx+2 < n && sym[plusIdx+1] == '0' && (sym[plusIdx+2] == 'x' || sym[plusIdx+2] == 'X') {
+		sym = sym[:plusIdx]
+		n = len(sym)
+		for n > 0 && (sym[n-1] == ' ' || sym[n-1] == '\t') {
+			sym = sym[:n-1]
+			n--
+		}
+	}
+	if n >= 2 && sym[n-1] == ')' && sym[n-2] == '(' {
+		sym = sym[:n-2]
+		n -= 2
+		for n > 0 && (sym[n-1] == ' ' || sym[n-1] == '\t') {
+			sym = sym[:n-1]
+			n--
+		}
+	}
+	return sym
+}
+
+// parsePerfStackLine 解析单行栈帧文本 (带 fast path 避免百万行正则开销)
 func parsePerfStackLine(line string) frameItem {
-	// 尝试匹配 "ffffffff81064560 func_name (module)"
+	n := len(line)
+	if n == 0 {
+		return frameItem{}
+	}
+
+	// 快速路径：末尾带有括号模块名如 " ([kernel.kallsyms])" 或 " (/lib64/libfoo.so)"
+	trimmed := strings.TrimSpace(line)
+	tLen := len(trimmed)
+	if tLen > 3 && trimmed[tLen-1] == ')' {
+		spaceParenIdx := strings.LastIndex(trimmed, " (")
+		if spaceParenIdx > 0 {
+			mod := strings.TrimSpace(trimmed[spaceParenIdx+2 : tLen-1])
+			before := strings.TrimSpace(trimmed[:spaceParenIdx])
+			spaceIdx := strings.IndexAny(before, " \t")
+			if spaceIdx > 0 {
+				firstToken := before[:spaceIdx]
+				if isHexAddr(firstToken) {
+					sym := cleanSymbolName(before[spaceIdx+1:])
+					if sym != "" {
+						return frameItem{name: sym, module: mod}
+					}
+				}
+			}
+		}
+	}
+
+	// 尝试匹配 "ffffffff81064560 func_name (module)" 正则
 	if m := addrModuleRegex.FindStringSubmatch(line); len(m) > 1 {
 		sym := cleanSymbolName(m[1])
 		mod := ""
@@ -497,187 +1508,19 @@ type trieNode struct {
 	self        int64
 	childrenMap map[string]*trieNode
 	children    []*trieNode
+	hotFunc     *model.FlameGraphHotFunc
+	lastChild   *trieNode
 }
 
-// buildFlameGraphResponse 将栈列表聚合为火焰图树与热点函数排行榜
+// buildFlameGraphResponse 将栈列表聚合为火焰图树与热点函数排行榜 (保留对外公共兼容层)
 func buildFlameGraphResponse(stacks []rawStack, eventName string, ignoredEvents map[string]int) (*model.ChartDataResponse, error) {
-	rootTrie := &trieNode{
-		name:        "all",
-		childrenMap: make(map[string]*trieNode),
-	}
-
-	var totalSamples int64
-	maxDepth := 0
-	processSet := make(map[string]bool)
-
-	// 热点函数统计
-	hotFuncMap := make(map[string]*model.FlameGraphHotFunc)
-
+	acc := newPerfAccumulator(2000000)
 	for _, s := range stacks {
-		var err error
-		totalSamples, err = safeAddInt64(totalSamples, s.count)
-		if err != nil {
+		if err := acc.AddSample(s.frames, s.count); err != nil {
 			return nil, err
 		}
-		curr := rootTrie
-		curr.value, err = safeAddInt64(curr.value, s.count)
-		if err != nil {
-			return nil, err
-		}
-
-		if len(s.frames) > maxDepth {
-			maxDepth = len(s.frames)
-		}
-
-		if len(s.frames) > 0 {
-			processSet[s.frames[0].name] = true
-		}
-
-		visitedInStack := make(map[string]bool)
-
-		for i, f := range s.frames {
-			child, exists := curr.childrenMap[f.name]
-			if !exists {
-				child = &trieNode{
-					name:        f.name,
-					module:      f.module,
-					childrenMap: make(map[string]*trieNode),
-				}
-				curr.childrenMap[f.name] = child
-				curr.children = append(curr.children, child)
-			}
-			child.value, err = safeAddInt64(child.value, s.count)
-			if err != nil {
-				return nil, err
-			}
-			if child.module == "" && f.module != "" {
-				child.module = f.module
-			}
-
-			// 如果是叶子节点，累计 self samples
-			if i == len(s.frames)-1 {
-				child.self, err = safeAddInt64(child.self, s.count)
-				if err != nil {
-					return nil, err
-				}
-			}
-
-			// 热点函数统计
-			hf, exists := hotFuncMap[f.name]
-			if !exists {
-				hf = &model.FlameGraphHotFunc{
-					Name:   f.name,
-					Module: f.module,
-				}
-				hotFuncMap[f.name] = hf
-			}
-			if hf.Module == "" && f.module != "" {
-				hf.Module = f.module
-			}
-
-			if !visitedInStack[f.name] {
-				hf.TotalSamples, err = safeAddInt64(hf.TotalSamples, s.count)
-				if err != nil {
-					return nil, err
-				}
-				visitedInStack[f.name] = true
-			}
-			if i == len(s.frames)-1 {
-				hf.SelfSamples, err = safeAddInt64(hf.SelfSamples, s.count)
-				if err != nil {
-					return nil, err
-				}
-			}
-
-			curr = child
-		}
 	}
-
-	if totalSamples == 0 {
-		return nil, fmt.Errorf("有效采样数总和为 0")
-	}
-
-	// 递归转换为对外 API 数据模型并计算占比
-	var convertNode func(t *trieNode) *model.FlameGraphNode
-	convertNode = func(t *trieNode) *model.FlameGraphNode {
-		node := &model.FlameGraphNode{
-			Name:        t.name,
-			Value:       t.value,
-			Self:        t.self,
-			Module:      t.module,
-			Percent:     mathRound2(float64(t.value) * 100.0 / float64(totalSamples)),
-			SelfPercent: mathRound2(float64(t.self) * 100.0 / float64(totalSamples)),
-		}
-
-		// 按采样总值倒序排列子节点，确保火焰图大块居左、层级视觉规范
-		sort.Slice(t.children, func(i, j int) bool {
-			return t.children[i].value > t.children[j].value
-		})
-
-		for _, ch := range t.children {
-			node.Children = append(node.Children, convertNode(ch))
-		}
-		return node
-	}
-
-	rootNode := convertNode(rootTrie)
-
-	// 计算热点函数百分比并排序提取 Top 20
-	hotList := make([]model.FlameGraphHotFunc, 0, len(hotFuncMap))
-	for _, hf := range hotFuncMap {
-		hf.SelfPercent = mathRound2(float64(hf.SelfSamples) * 100.0 / float64(totalSamples))
-		hf.TotalPercent = mathRound2(float64(hf.TotalSamples) * 100.0 / float64(totalSamples))
-		hotList = append(hotList, *hf)
-	}
-
-	// 优先按自身耗时(Self Samples)倒序，其次按总耗时(Total Samples)
-	sort.Slice(hotList, func(i, j int) bool {
-		if hotList[i].SelfSamples != hotList[j].SelfSamples {
-			return hotList[i].SelfSamples > hotList[j].SelfSamples
-		}
-		return hotList[i].TotalSamples > hotList[j].TotalSamples
-	})
-	if len(hotList) > 20 {
-		hotList = hotList[:20]
-	}
-
-	// 进程清单排序
-	processes := make([]string, 0, len(processSet))
-	for p := range processSet {
-		processes = append(processes, p)
-	}
-	sort.Strings(processes)
-
-	if eventName == "" {
-		eventName = "cpu-clock / cycles"
-	}
-
-	desc := fmt.Sprintf("总采样样本: %d | 栈深度: %d | 涉及进程数: %d | 采样事件: %s", totalSamples, maxDepth, len(processes), eventName)
-	if len(ignoredEvents) > 0 {
-		var ignList []string
-		for evt, cnt := range ignoredEvents {
-			ignList = append(ignList, fmt.Sprintf("%s(%d个样本)", evt, cnt))
-		}
-		sort.Strings(ignList)
-		desc += fmt.Sprintf(" (已自动过滤混合事件: %s)", strings.Join(ignList, ", "))
-	}
-
-	resp := &model.ChartDataResponse{
-		Title:       "Linux perf 性能分析与调用栈火焰图",
-		Description: desc,
-		ViewMode:    "flamegraph",
-		TotalPoints: int(totalSamples),
-		Flamegraph: &model.ChartFlamegraphData{
-			Root:         rootNode,
-			TotalSamples: totalSamples,
-			MaxDepth:     maxDepth,
-			EventName:    eventName,
-			TopFunctions: hotList,
-			Processes:    processes,
-		},
-	}
-
-	return resp, nil
+	return acc.ToResponse(eventName, ignoredEvents)
 }
 
 func mathRound2(val float64) float64 {
