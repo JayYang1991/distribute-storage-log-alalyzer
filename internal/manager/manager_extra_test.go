@@ -491,9 +491,9 @@ func TestManager_PreprocessAndConfigProfiles(t *testing.T) {
 
 	// 2. Config Diff Profiles (GET, POST, Item GET, PUT, DELETE)
 	profBody, _ := json.Marshal(model.ConfigDiffProfile{
-		ID:        "prof_ceph_conf",
-		Name:      "Ceph Conf Profile",
-		Enabled:   true,
+		ID:      "prof_ceph_conf",
+		Name:    "Ceph Conf Profile",
+		Enabled: true,
 		Targets: []model.ConfigTargetRule{
 			{TargetName: "ceph.conf", FilePathPattern: "ceph.conf", Primitive: "generic_kv"},
 		},
@@ -525,8 +525,8 @@ func TestManager_PreprocessAndConfigProfiles(t *testing.T) {
 	}
 
 	upProfBody, _ := json.Marshal(model.ConfigDiffProfile{
-		Name:      "Ceph Conf Profile Updated",
-		Enabled:   true,
+		Name:    "Ceph Conf Profile Updated",
+		Enabled: true,
 		Targets: []model.ConfigTargetRule{
 			{TargetName: "ceph.conf", FilePathPattern: "ceph.conf", Primitive: "generic_kv"},
 			{TargetName: "ceph_osd.conf", FilePathPattern: "ceph_osd.conf", Primitive: "generic_kv"},
@@ -1685,6 +1685,11 @@ func TestManager_AdditionalEndpoints(t *testing.T) {
 }
 
 func startMockSSHServer(t *testing.T) (string, int, func()) {
+	return startMockSSHServerWithHandler(t, nil)
+}
+
+func startMockSSHServerWithHandler(t *testing.T, handler func(string) (string, string, uint32)) (string, int, func()) {
+	t.Helper()
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatalf("failed to generate ed25519 key: %v", err)
@@ -1745,6 +1750,14 @@ func startMockSSHServer(t *testing.T) (string, int, func()) {
 									cmd = string(req.Payload[4:])
 								}
 								_ = req.Reply(true, nil)
+								if handler != nil {
+									stdout, stderr, status := handler(cmd)
+									_, _ = channel.Write([]byte(stdout))
+									_, _ = channel.Stderr().Write([]byte(stderr))
+									_, _ = channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{status}))
+									_ = channel.CloseWrite()
+									return
+								}
 								if strings.Contains(cmd, "cat >") {
 									_, _ = io.Copy(io.Discard, channel)
 								}
@@ -2803,9 +2816,3 @@ func TestManager_SchedulerAndDiffDetails(t *testing.T) {
 		t.Errorf("handlePermissions expected 200, got %d", rec.Code)
 	}
 }
-
-
-
-
-
-

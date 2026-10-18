@@ -52,10 +52,10 @@ type SSHDeployOptions struct {
 	PrivateKey     string `json:"private_key"`
 	KnownHostsFile string `json:"known_hosts_file,omitempty"`
 	NodeName       string `json:"node_name"`
-	WorkerPort   int    `json:"worker_port"`
-	ManagerURL   string `json:"manager_url"`
-	ClusterToken string `json:"cluster_token"`
-	InstallDir   string `json:"install_dir"` // 默认 /opt/dist-log-worker
+	WorkerPort     int    `json:"worker_port"`
+	ManagerURL     string `json:"manager_url"`
+	ClusterToken   string `json:"cluster_token"`
+	InstallDir     string `json:"install_dir"` // 默认 /opt/dist-log-worker
 
 	// 磁盘格式化与挂载选项
 	DiskDevice  string   `json:"disk_device"`  // 单盘兼容字符串 (支持逗号分隔多盘)
@@ -286,19 +286,9 @@ func DetectRemoteDisks(opts SSHDeployOptions) ([]model.DiskInfo, error) {
 
 	log.Printf("[DetectRemoteDisks] 连接目标 %s:%d 成功，开始探测...", opts.Host, opts.Port)
 
-	// 提前探测系统关键根分区及引导分区所驻留的底层物理磁盘名称列表 (内核级反查)
-	systemDisksMap := make(map[string]bool)
-	var sysDevBuf bytes.Buffer
-	cmdFindSys := `for m in / /boot /boot/efi /usr /var /home; do src=$(findmnt -n -o SOURCE "$m" 2>/dev/null || df "$m" 2>/dev/null | tail -1 | awk '{print $1}'); if [ -n "$src" ]; then lsblk -slno NAME "$src" 2>/dev/null || echo "$src"; fi; done | sort -u`
-	if errSys := runRemoteCmd(client, cmdFindSys, &sysDevBuf); errSys == nil {
-		for _, devLine := range strings.Split(sysDevBuf.String(), "\n") {
-			devName := strings.TrimSpace(devLine)
-			devName = strings.TrimPrefix(devName, "/dev/")
-			devName = strings.TrimPrefix(devName, "mapper/")
-			if devName != "" {
-				systemDisksMap[devName] = true
-			}
-		}
+	systemDisksMap, err := detectSystemDisks(client)
+	if err != nil {
+		return nil, fmt.Errorf("系统盘安全探测失败: %w", err)
 	}
 	log.Printf("[DetectRemoteDisks] 探测到系统关键磁盘/分区集合: %+v", systemDisksMap)
 
@@ -855,19 +845,9 @@ func DeployWorkerViaSSH(opts SSHDeployOptions, logWriter io.Writer) error {
 
 	fmt.Fprintf(logWriter, "[SSH Deploy] SSH 认证成功！目标选定 %d 块物理存储盘进行多进程隔离部署...\n", len(disks))
 
-	// 探测目标主机的系统盘/分区集合 (如 /、/boot、/home 等)
-	systemDisksMap := make(map[string]bool)
-	var sysDevBuf bytes.Buffer
-	cmdFindSys := `for m in / /boot /boot/efi /usr /var /home; do src=$(findmnt -n -o SOURCE "$m" 2>/dev/null || df "$m" 2>/dev/null | tail -1 | awk '{print $1}'); if [ -n "$src" ]; then lsblk -slno NAME "$src" 2>/dev/null || echo "$src"; fi; done | sort -u`
-	if errSys := runRemoteCmd(client, cmdFindSys, &sysDevBuf); errSys == nil {
-		for _, devLine := range strings.Split(sysDevBuf.String(), "\n") {
-			devName := strings.TrimSpace(devLine)
-			devName = strings.TrimPrefix(devName, "/dev/")
-			devName = strings.TrimPrefix(devName, "mapper/")
-			if devName != "" {
-				systemDisksMap[devName] = true
-			}
-		}
+	systemDisksMap, err := detectSystemDisks(client)
+	if err != nil {
+		return fmt.Errorf("【安全防呆拦截】系统盘安全探测失败，已中止部署: %w", err)
 	}
 
 	// 1. 逐一执行物理磁盘安全防呆检测
@@ -883,7 +863,13 @@ func DeployWorkerViaSSH(opts SSHDeployOptions, logWriter io.Writer) error {
 
 		// 1.1 防呆校验 1：检查是否包含系统启动/根挂载点以及关键路径
 		var lsblkBuf bytes.Buffer
-		_ = runRemoteCmd(client, fmt.Sprintf("lsblk -n -o NAME,MOUNTPOINT,FSTYPE %s 2>/dev/null", diskDev), &lsblkBuf)
+		var lsblkErr bytes.Buffer
+		if err := runRemoteCmdSeparate(client, fmt.Sprintf("lsblk -n -o NAME,MOUNTPOINT,FSTYPE %s", diskDev), &lsblkBuf, &lsblkErr); err != nil {
+			return fmt.Errorf("【安全防呆拦截】目标设备 %s 挂载点探测失败，已中止部署: %w (%s)", diskDev, err, strings.TrimSpace(lsblkErr.String()))
+		}
+		if strings.TrimSpace(lsblkBuf.String()) == "" {
+			return fmt.Errorf("【安全防呆拦截】目标设备 %s 挂载点探测结果为空，已中止部署", diskDev)
+		}
 		for _, line := range strings.Split(lsblkBuf.String(), "\n") {
 			fields := strings.Fields(line)
 			for _, f := range fields {
@@ -1009,6 +995,43 @@ func DeployWorkerViaSSH(opts SSHDeployOptions, logWriter io.Writer) error {
 	return nil
 }
 
+// Keep failures inside the loop visible to the caller instead of masking them
+// with the exit status of a final sort pipeline.
+const systemDiskProbeCommand = `system_devices=$(
+	for m in / /boot /boot/efi /usr /var /home; do
+		src=$(findmnt -n -o SOURCE "$m" 2>/dev/null || df "$m" 2>/dev/null | tail -1 | awk '{print $1}')
+		if [ "$m" = / ] && [ -z "$src" ]; then exit 1; fi
+		if [ -n "$src" ]; then
+			names=$(lsblk -slno NAME "$src") || exit 1
+			[ -n "$names" ] || exit 1
+			printf '%s\n' "$names"
+		fi
+	done
+) || exit 1
+[ -n "$system_devices" ] || exit 1
+printf '%s\n' "$system_devices" | sort -u`
+
+// detectSystemDisks requires a successful root-device lookup. Never treat an
+// unavailable lsblk/findmnt result as evidence that a disk is safe.
+func detectSystemDisks(client *ssh.Client) (map[string]bool, error) {
+	var stdout, stderr bytes.Buffer
+	if err := runRemoteCmdSeparate(client, systemDiskProbeCommand, &stdout, &stderr); err != nil {
+		return nil, fmt.Errorf("系统设备查询失败: %w (%s)", err, strings.TrimSpace(stderr.String()))
+	}
+	devices := make(map[string]bool)
+	for _, line := range strings.Split(stdout.String(), "\n") {
+		name := strings.TrimPrefix(strings.TrimSpace(line), "/dev/")
+		name = strings.TrimPrefix(name, "mapper/")
+		if name != "" {
+			devices[name] = true
+		}
+	}
+	if len(devices) == 0 {
+		return nil, fmt.Errorf("系统设备查询结果为空")
+	}
+	return devices, nil
+}
+
 func runRemoteCmd(client *ssh.Client, cmd string, logWriter io.Writer) error {
 	session, err := client.NewSession()
 	if err != nil {
@@ -1016,8 +1039,13 @@ func runRemoteCmd(client *ssh.Client, cmd string, logWriter io.Writer) error {
 	}
 	defer session.Close()
 
-	session.Stdout = logWriter
-	session.Stderr = logWriter
+	// SSH copies stdout and stderr concurrently, including when stderr is empty.
+	// Share one lock and hide bytes.Buffer.ReadFrom from io.Copy.
+	if logWriter != nil {
+		writer := newSafeLogWriter(logWriter)
+		session.Stdout = writer
+		session.Stderr = writer
+	}
 	fullCmd := fmt.Sprintf("export PATH=$PATH:/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin; %s", cmd)
 	return session.Run(fullCmd)
 }
@@ -1042,8 +1070,13 @@ func copyBytesToRemote(client *ssh.Client, data []byte, remotePath string, mode 
 	}
 	defer session.Close()
 
-	session.Stdout = logWriter
-	session.Stderr = logWriter
+	// SSH copies stdout and stderr concurrently, including when stderr is empty.
+	// Share one lock and hide bytes.Buffer.ReadFrom from io.Copy.
+	if logWriter != nil {
+		writer := newSafeLogWriter(logWriter)
+		session.Stdout = writer
+		session.Stderr = writer
+	}
 
 	stdin, err := session.StdinPipe()
 	if err != nil {
