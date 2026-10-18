@@ -92,4 +92,30 @@ func TestGlobalTimeCalibrator(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("Explicit multi-day gap with midnight wrap", func(t *testing.T) {
+		cal := NewGlobalTimeCalibrator("2026-09-16")
+		inputs := []string{
+			"2026-09-16 23:59:00",
+			"2026-09-20 00:00:00", // Clock wraps 23 -> 00 AND explicit 4-day jump
+			"00:01:00",            // Implicit time inherits updated date
+			"2026-09-16 00:02:00", // Stale cross-chunk legacy date must not regress
+			"23:59:00",
+			"00:00:00", // Next midnight wrap rolls to 2026-09-21
+		}
+		expected := []string{
+			"2026-09-16 23:59:00",
+			"2026-09-20 00:00:00",
+			"2026-09-20 00:01:00",
+			"2026-09-20 00:02:00",
+			"2026-09-20 23:59:00",
+			"2026-09-21 00:00:00",
+		}
+		for i, in := range inputs {
+			out := cal.Calibrate(in)
+			if out != expected[i] {
+				t.Fatalf("idx %d: input %s expected %s, got %s", i, in, expected[i], out)
+			}
+		}
+	})
 }

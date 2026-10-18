@@ -51,7 +51,7 @@ func NewGlobalTimeCalibrator(baseDate string) *GlobalTimeCalibrator {
 		now := time.Now()
 		c.baseDate = now.Format("2006-01-02")
 		c.currDate = c.baseDate
-		c.baseTime = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.Local)
+		c.baseTime, _ = time.Parse("2006-01-02", c.baseDate)
 		c.hasBase = true
 	}
 
@@ -148,13 +148,16 @@ func (c *GlobalTimeCalibrator) Calibrate(rawTS string) string {
 	// 核心逻辑：检测跨午夜小时回绕 (如 23 -> 00, 22 -> 01, 差值 >= 12 小时)
 	if c.lastHour >= 0 && hh < c.lastHour && (c.lastHour-hh) >= 12 {
 		c.dayOffset++
-		c.currDate = c.baseTime.AddDate(0, 0, c.dayOffset).Format("2006-01-02")
-	} else if rawDate != "" && rawDate != c.baseDate && rawDate != c.currDate {
-		// 若日志后续行带有显式变更的日期字符串且晚于当前计算日期，对齐基准
+	}
+
+	curCalDate := c.baseTime.AddDate(0, 0, c.dayOffset)
+	c.currDate = curCalDate.Format("2006-01-02")
+
+	// 调和显式未来日期与推断天数：若日志提供显式合法日期且晚于当前推断日期，采用更晚的权威日期
+	if rawDate != "" {
 		if t, err := time.Parse("2006-01-02", rawDate); err == nil {
-			curCalDate := c.baseTime.AddDate(0, 0, c.dayOffset)
 			if t.After(curCalDate) {
-				diffDays := int(t.Sub(c.baseTime).Hours() / 24)
+				diffDays := int((t.Sub(c.baseTime) + 12*time.Hour) / (24 * time.Hour))
 				if diffDays > c.dayOffset {
 					c.dayOffset = diffDays
 					c.currDate = rawDate

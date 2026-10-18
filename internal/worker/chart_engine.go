@@ -32,7 +32,7 @@ func init() {
 
 const (
 	defaultMaxChartPoints = 1500
-	chartEngineVersion    = "v2.7.0-multi-metric-distinct-colors"
+	chartEngineVersion    = "v2.8.0-chart-parser-audit-repair-batch1-rev2"
 )
 
 var (
@@ -64,12 +64,12 @@ func getScriptExecTimeout() time.Duration {
 
 // ChartEngineOptions 时序点位解析与降采样高级控制选项
 type ChartEngineOptions struct {
-	TargetGroup     string // 目标指标分组
-	StartTime       string // 起始时间过滤
-	EndTime         string // 结束时间过滤
-	MaxPoints       int    // 折线图最大采样点数
-	BucketCount     int    // 时间分桶数 (用于 128 核热力图等超大日志的高性能分桶下采样，默认 800~1200)
-	CoreDrilldown   string // 单核下钻标识 (如 "cpu37")，指定时仅返回该核心详细指标
+	TargetGroup          string // 目标指标分组
+	StartTime            string // 起始时间过滤
+	EndTime              string // 结束时间过滤
+	MaxPoints            int    // 折线图最大采样点数
+	BucketCount          int    // 时间分桶数 (用于 128 核热力图等超大日志的高性能分桶下采样，默认 800~1200)
+	CoreDrilldown        string // 单核下钻标识 (如 "cpu37")，指定时仅返回该核心详细指标
 	ViewMode             string // 视图模式 ("heatmap" | "line")
 	MetricDimension      string // 指标透视维度 ("util" | "kernel" | "io" | "user")
 	DeviceExcludePattern string // 排除设备模式 (优先于规则配置)
@@ -313,7 +313,10 @@ func (e *ChartEngine) ExecuteScriptWithOptions(
 			FileInfo:             fileInfo,
 			Rule:                 rule,
 		})
-		if nativeErr == nil && nativeResp != nil {
+		if nativeErr != nil {
+			return nil, nativeErr
+		}
+		if nativeResp != nil {
 			if deviceMatcher != nil && deviceMatcher.IsActive() {
 				nativeResp = FilterChartResponseByDevice(nativeResp, deviceMatcher)
 			}
@@ -366,6 +369,8 @@ func (e *ChartEngine) ExecuteScriptWithOptions(
 			putMemoryChartCache(cacheKey, fileInfo, rule, nativeResp)
 			return nativeResp, nil
 		}
+	} else if strings.HasPrefix(strings.ToLower(strings.TrimSpace(rule.Interpreter)), "native:") {
+		return nil, fmt.Errorf("unknown native interpreter: %s", rule.Interpreter)
 	}
 
 	// 4. 准备临时脚本文件 (受限目录，只读或只执行)
@@ -1457,4 +1462,3 @@ func SelectTopAnomalies(anomalies []model.ChartAnomaly, maxCount int) []model.Ch
 	// 严格保持突变大小 TOP 降序排列 (不按时间重新排序，初始定位变化最大点，上一处/下一处按变化大小导航)
 	return top
 }
-

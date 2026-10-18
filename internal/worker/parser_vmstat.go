@@ -125,7 +125,6 @@ var defaultVmstatMetricMap = map[string]vmstatMetricInfo{
 	"so": {"Swap换页速率", "Swap 换出 (so)", "KB/s", "#f97316"},
 }
 
-
 func isNonVmstatNoiseLine(lower string) bool {
 	noiseKeywords := []string{
 		"kernel:", "systemd", "cron", "[error]", "[warn]", "[info]", "[debug]",
@@ -161,9 +160,36 @@ func extractVmstatTimestamp(line string, currDate *string) (string, bool) {
 	if len(tMatch) < 4 {
 		return "", false
 	}
-	hh, _ := strconv.Atoi(tMatch[1])
-	mm, _ := strconv.Atoi(tMatch[2])
-	ss, _ := strconv.Atoi(tMatch[3])
+	hh, errH := strconv.Atoi(tMatch[1])
+	mm, errM := strconv.Atoi(tMatch[2])
+	ss, errS := strconv.Atoi(tMatch[3])
+	if errH != nil || errM != nil || errS != nil {
+		return "", false
+	}
+	if mm < 0 || mm > 59 || ss < 0 || ss > 59 {
+		return "", false
+	}
+
+	ampm := strings.ToUpper(tMatch[4])
+	if ampm == "PM" {
+		if hh < 1 || hh > 12 {
+			return "", false
+		}
+		if hh < 12 {
+			hh += 12
+		}
+	} else if ampm == "AM" {
+		if hh < 1 || hh > 12 {
+			return "", false
+		}
+		if hh == 12 {
+			hh = 0
+		}
+	} else {
+		if hh < 0 || hh > 23 {
+			return "", false
+		}
+	}
 	timeStr := fmt.Sprintf("%02d:%02d:%02d", hh, mm, ss)
 
 	var dateStr string
@@ -171,35 +197,40 @@ func extractVmstatTimestamp(line string, currDate *string) (string, bool) {
 		y, _ := strconv.Atoi(m[1])
 		mon, _ := strconv.Atoi(m[2])
 		d, _ := strconv.Atoi(m[3])
-		dateStr = fmt.Sprintf("%04d-%02d-%02d", y, mon, d)
+		if isValidDate(y, mon, d) {
+			dateStr = fmt.Sprintf("%04d-%02d-%02d", y, mon, d)
+		}
 	} else if m := CommonCnDateRegex.FindStringSubmatch(lineTrim); len(m) >= 4 {
 		y, _ := strconv.Atoi(m[1])
 		mon, _ := strconv.Atoi(m[2])
 		d, _ := strconv.Atoi(m[3])
-		dateStr = fmt.Sprintf("%04d-%02d-%02d", y, mon, d)
+		if isValidDate(y, mon, d) {
+			dateStr = fmt.Sprintf("%04d-%02d-%02d", y, mon, d)
+		}
 	} else if m := CommonEnDateRegex1.FindStringSubmatch(lineTrim); len(m) >= 4 {
 		mon := CommonMonthMap[strings.ToLower(m[1])]
 		d, _ := strconv.Atoi(m[2])
 		y, _ := strconv.Atoi(m[3])
-		if mon > 0 && y > 0 && d > 0 {
+		if mon > 0 && y > 0 && d > 0 && isValidDate(y, mon, d) {
 			dateStr = fmt.Sprintf("%04d-%02d-%02d", y, mon, d)
 		}
 	} else if m := CommonEnDateRegex2.FindStringSubmatch(lineTrim); len(m) >= 4 {
 		d, _ := strconv.Atoi(m[1])
 		mon := CommonMonthMap[strings.ToLower(m[2])]
 		y, _ := strconv.Atoi(m[3])
-		if mon > 0 && y > 0 && d > 0 {
+		if mon > 0 && y > 0 && d > 0 && isValidDate(y, mon, d) {
 			dateStr = fmt.Sprintf("%04d-%02d-%02d", y, mon, d)
 		}
 	}
 
 	if dateStr != "" {
-		*currDate = dateStr
-	} else if *currDate != "" {
+		if currDate != nil {
+			*currDate = dateStr
+		}
+	} else if currDate != nil && *currDate != "" {
 		dateStr = *currDate
 	} else {
 		dateStr = time.Now().Format("2006-01-02")
-		*currDate = dateStr
 	}
 
 	return fmt.Sprintf("%s %s", dateStr, timeStr), true
@@ -212,13 +243,11 @@ func parseVmstatLine(line string, currDate, currTime string) (string, map[string
 		return "", nil, false
 	}
 
-	// 快速校验前 16 个字段是否全为有效数值
-	// 0: r, 1: b, 2: swpd, 3: free, 4: buff, 5: cache, 6: si, 7: so,
-	// 8: bi, 9: bo, 10: in, 11: cs, 12: us, 13: sy, 14: id, 15: wa
+	// 快速校验前 16 个字段是否全为有效数值，彻底拒绝 NaN / Inf
 	nums := make([]float64, 16)
 	for i := 0; i < 16; i++ {
 		v, err := strconv.ParseFloat(fields[i], 64)
-		if err != nil {
+		if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
 			return "", nil, false
 		}
 		nums[i] = v
@@ -231,6 +260,9 @@ func parseVmstatLine(line string, currDate, currTime string) (string, map[string
 	// 尝试解析 st (第 17 列)
 	if len(remaining) > 0 {
 		if v, err := strconv.ParseFloat(remaining[0], 64); err == nil {
+			if math.IsNaN(v) || math.IsInf(v, 0) {
+				return "", nil, false
+			}
 			st = v
 			remaining = remaining[1:]
 		}
@@ -239,20 +271,25 @@ func parseVmstatLine(line string, currDate, currTime string) (string, map[string
 	// 尝试解析 gu (部分内核支持 guest 时间)
 	if len(remaining) > 0 {
 		if v, err := strconv.ParseFloat(remaining[0], 64); err == nil {
+			if math.IsNaN(v) || math.IsInf(v, 0) {
+				return "", nil, false
+			}
 			gu = v
 			remaining = remaining[1:]
 		}
 	}
 
-	// 解析时间戳部分 (如 vmstat -t 输出 "2026-09-16 17:09:54" 或 "17:09:54")
+	// 解析时间戳部分 (如 vmstat -t 输出 "2026-09-16 17:09:54" 或 "17:09:54" 或 "2026-09-16 02:30:00 PM")
 	parsedTime := ""
-	if len(remaining) >= 2 && CommonIsoDateRegex.MatchString(remaining[0]) && CommonTimeRegex1224.MatchString(remaining[1]) {
-		parsedTime = remaining[0] + " " + remaining[1]
-	} else if len(remaining) >= 1 && CommonTimeRegex1224.MatchString(remaining[len(remaining)-1]) {
-		if currDate != "" {
-			parsedTime = currDate + " " + remaining[len(remaining)-1]
-		} else {
-			parsedTime = remaining[len(remaining)-1]
+	if len(remaining) > 0 {
+		remStr := strings.TrimSpace(strings.Join(remaining, " "))
+		if len(remStr) >= 7 {
+			var dummyHour int
+			var dummyIs12 bool
+			cd := currDate
+			if ts, ok := FastExtractTimestampBytes([]byte(remStr), &cd, &dummyHour, &dummyIs12); ok {
+				parsedTime = ts
+			}
 		}
 	}
 
@@ -298,6 +335,12 @@ type vmstatChunkData struct {
 	err            error
 }
 
+func isVmstatSampleBoundary(line []byte) bool {
+	str := string(line)
+	pTime, _, isData := parseVmstatLine(str, "", "")
+	return isData && len(pTime) >= 19 && pTime[4] == '-' && pTime[7] == '-'
+}
+
 func parseVmstatChunkRange(
 	ctx context.Context,
 	filePath string,
@@ -318,17 +361,27 @@ func parseVmstatChunkRange(
 	currDate := baseDate
 	var reader *bufio.Reader
 	var bytesConsumed int64
+	lineBuf := make([]byte, 0, 4096)
 
 	if startOffset > 0 {
+		var isMidLine bool
+		var prev [1]byte
+		if _, pErr := file.Seek(startOffset-1, io.SeekStart); pErr == nil {
+			if n, _ := file.Read(prev[:]); n == 1 && prev[0] != '\n' {
+				isMidLine = true
+			}
+		}
 		if _, err := file.Seek(startOffset, io.SeekStart); err != nil {
 			return nil, err
 		}
 		reader = bufio.NewReaderSize(file, 256*1024)
-		discarded, err := reader.ReadString('\n')
-		if err != nil && err != io.EOF {
-			return nil, err
+		if isMidLine {
+			_, nConsumed, rErr := ReadPhysicalLine(reader, lineBuf)
+			if rErr != nil && rErr != io.EOF {
+				return nil, rErr
+			}
+			bytesConsumed += nConsumed
 		}
-		bytesConsumed += int64(len(discarded))
 	} else {
 		reader = bufio.NewReaderSize(file, 256*1024)
 	}
@@ -349,6 +402,9 @@ func parseVmstatChunkRange(
 	)
 
 	advanceCurrentTime := func() string {
+		if currentTrackerTime == "" {
+			return ""
+		}
 		if sampleCountInBlock == 0 {
 			sampleCountInBlock++
 			return currentTrackerTime
@@ -367,24 +423,22 @@ func parseVmstatChunkRange(
 		if linesRead&0x7FF == 0 && ctx != nil && ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if endOffset > 0 && startOffset+bytesConsumed >= endOffset {
-			break
-		}
 
-		line, readErr := reader.ReadString('\n')
-		lineLen := int64(len(line))
-		bytesConsumed += lineLen
-
-		if readErr != nil && readErr != io.EOF {
-			return nil, readErr
+		lineBytes, nConsumed, rErr := ReadPhysicalLine(reader, lineBuf)
+		if rErr != nil {
+			if rErr == io.EOF {
+				if len(lineBytes) == 0 {
+					break
+				}
+			} else {
+				return nil, rErr
+			}
 		}
-		if lineLen == 0 && readErr == io.EOF {
-			break
-		}
+		bytesConsumed += nConsumed
 
-		lineTrim := strings.TrimSpace(line)
+		lineTrim := strings.TrimSpace(string(lineBytes))
 		if lineTrim == "" {
-			if readErr == io.EOF {
+			if rErr == io.EOF {
 				break
 			}
 			continue
@@ -401,6 +455,9 @@ func parseVmstatChunkRange(
 			} else {
 				currentTrackerTime = finalPointTime
 				sampleCountInBlock = 1
+				if len(finalPointTime) >= 10 && finalPointTime[4] == '-' && finalPointTime[7] == '-' {
+					currDate = finalPointTime[:10]
+				}
 			}
 
 			if finalPointTime != "" {
@@ -416,7 +473,21 @@ func parseVmstatChunkRange(
 				}
 			}
 
-			if readErr == io.EOF {
+			if endOffset > 0 && startOffset+bytesConsumed >= endOffset {
+				break
+			}
+			if rErr == io.EOF {
+				break
+			}
+			continue
+		}
+
+		// 严禁数据行特征文本误穿透入外部时间戳匹配逻辑
+		if len(lineTrim) > 0 && lineTrim[0] >= '0' && lineTrim[0] <= '9' {
+			if endOffset > 0 && startOffset+bytesConsumed >= endOffset {
+				break
+			}
+			if rErr == io.EOF {
 				break
 			}
 			continue
@@ -426,9 +497,15 @@ func parseVmstatChunkRange(
 		if ts, ok := extractVmstatTimestamp(lineTrim, &currDate); ok {
 			currentTrackerTime = ts
 			sampleCountInBlock = 0
+			if len(ts) >= 10 && ts[4] == '-' && ts[7] == '-' {
+				currDate = ts[:10]
+			}
 		}
 
-		if readErr == io.EOF {
+		if endOffset > 0 && startOffset+bytesConsumed >= endOffset {
+			break
+		}
+		if rErr == io.EOF {
 			break
 		}
 	}
@@ -437,6 +514,9 @@ func parseVmstatChunkRange(
 }
 
 func (p *vmstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseContext) (*model.ChartDataResponse, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	fileInfo, err := os.Stat(pCtx.TargetFilePath)
 	if err != nil {
 		return nil, fmt.Errorf("failed to stat vmstat log file: %w", err)
@@ -447,15 +527,105 @@ func (p *vmstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		maxPoints = defaultMaxChartPoints
 	}
 
-	baseDate := time.Now().Format("2006-01-02")
-	if pCtx.FileInfo != nil {
-		baseDate = pCtx.FileInfo.ModTime().Format("2006-01-02")
-	}
-
 	fileSize := fileInfo.Size()
 	filePath := pCtx.TargetFilePath
 
-	ranges := PlanFileChunkRanges(filePath, fileSize, 16*1024*1024, 16)
+	// 完整安全线性预检：建立多核并发切片资格 (使用 ReadPhysicalLine 与上下文取消感知)
+	// 任何无 FULL 权威日期+时间的数据行均强制触发单核顺序降级，同时保留日志首个权威基准日期，严禁无效日期升格为权威日期
+	hasInlineTimestamps := true
+	dataRowCount := 0
+	authoritativeDate := ""
+
+	probeFile, err := os.Open(filePath)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open vmstat log file: %w", err)
+	}
+	defer probeFile.Close()
+
+	reader := bufio.NewReaderSize(probeFile, 256*1024)
+	lineBuf := make([]byte, 0, 4096)
+	linesRead := 0
+
+	for {
+		linesRead++
+		if linesRead&0x7FF == 0 && ctx != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+
+		lineBytes, _, rErr := ReadPhysicalLine(reader, lineBuf)
+		if rErr != nil && rErr != io.EOF {
+			return nil, rErr
+		}
+		if len(lineBytes) == 0 && rErr == io.EOF {
+			break
+		}
+
+		trimmed := BytesTrim(lineBytes)
+		if len(trimmed) == 0 {
+			if rErr == io.EOF {
+				break
+			}
+			continue
+		}
+
+		lineStr := string(trimmed)
+
+		// 1. 尝试从外部标记行 (如 [ date: 2026-09-16 10:00:00 ]) 提取真实有效日期
+		if len(trimmed) > 0 && (trimmed[0] < '0' || trimmed[0] > '9') {
+			var extDate string
+			if _, ok := extractVmstatTimestamp(lineStr, &extDate); ok && extDate != "" {
+				if authoritativeDate == "" {
+					authoritativeDate = extDate
+				}
+			}
+		}
+
+		// 2. 尝试解析为 vmstat 数据行
+		pTime, _, isData := parseVmstatLine(lineStr, "", "")
+		if isData {
+			dataRowCount++
+			// 任何数据行若没有完整权威的日期+时间（如仅时间、无时间或时间戳无效），
+			// 均无法在多核并行分块中正确独立继承日期，必须安全降级至单核顺序解析
+			hasFullDateTime := len(pTime) >= 19 && pTime[4] == '-' && pTime[7] == '-'
+			if !hasFullDateTime {
+				hasInlineTimestamps = false
+			} else if authoritativeDate == "" {
+				authoritativeDate = pTime[:10]
+			}
+		}
+
+		if rErr == io.EOF {
+			break
+		}
+	}
+	probeFile.Close()
+
+	if dataRowCount == 0 || !hasInlineTimestamps {
+		hasInlineTimestamps = false
+	}
+
+	baseDate := authoritativeDate
+	if baseDate == "" {
+		if pCtx.FileInfo != nil {
+			baseDate = pCtx.FileInfo.ModTime().Format("2006-01-02")
+		} else {
+			baseDate = time.Now().Format("2006-01-02")
+		}
+	}
+
+	// 对于依赖外部时间基准或纯合成时间的 vmstat 日志，并行分块无法确定后续分块的时间基准，合情合理地采用安全单核极速快扫
+	var ranges []FileChunkRange
+	if !hasInlineTimestamps {
+		ranges = []FileChunkRange{{
+			Index:       0,
+			StartOffset: 0,
+			EndOffset:   fileSize,
+			StartLine:   1,
+		}}
+	} else {
+		ranges = PlanSampleChunkRanges(filePath, fileSize, 16*1024*1024, 16, isVmstatSampleBoundary)
+	}
+
 	numWorkers := len(ranges)
 	chunks := make([]*vmstatChunkData, numWorkers)
 	if numWorkers == 1 {
@@ -487,6 +657,9 @@ func (p *vmstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		wg.Wait()
 	}
 
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	for _, c := range chunks {
 		if c != nil && c.err != nil {
 			return nil, c.err

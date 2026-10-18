@@ -37,10 +37,8 @@ func ParseFloatBytes(b []byte) (float64, bool) {
 		return 0, false
 	}
 
-	// 快速通道：短纯整数和常见带1位小数的浮点数（如 "0", "12.3", "100.00"）
-	// 先检查是否包含科学计数法或非常规格式
+	// 快速通道：短纯整数和常见带小数的浮点数（如 "0", "12.3", "100.00"）
 	hasDot := false
-	dotPos := 0
 	isNeg := false
 	start := 0
 	if b[0] == '-' {
@@ -57,26 +55,41 @@ func ParseFloatBytes(b []byte) (float64, bool) {
 	var intPart uint64
 	var fracPart uint64
 	var fracDiv uint64 = 1
+	digitCount := 0
+	fracDigits := 0
+
+	const maxUint64Safe = (math.MaxUint64 - 9) / 10
 
 	for i := start; i < n; i++ {
 		c := b[i]
 		if c >= '0' && c <= '9' {
+			digitCount++
 			if !hasDot {
+				if intPart > maxUint64Safe {
+					canFast = false
+					break
+				}
 				intPart = intPart*10 + uint64(c-'0')
 			} else {
-				if fracDiv < 10000000000 { // 避免过长溢出
-					fracPart = fracPart*10 + uint64(c-'0')
-					fracDiv *= 10
+				fracDigits++
+				if fracDigits > 9 { // 超过 9 位小数，为保证高精度，回退到标准库
+					canFast = false
+					break
 				}
+				fracPart = fracPart*10 + uint64(c-'0')
+				fracDiv *= 10
 			}
 		} else if c == '.' && !hasDot {
 			hasDot = true
-			dotPos = i
-			_ = dotPos
 		} else {
 			canFast = false
 			break
 		}
+	}
+
+	// 必须至少包含一个数字（如 "." 或 "-." 不是有效数字）
+	if digitCount == 0 {
+		return 0, false
 	}
 
 	if canFast {
@@ -87,18 +100,21 @@ func ParseFloatBytes(b []byte) (float64, bool) {
 		if isNeg {
 			res = -res
 		}
+		if math.IsNaN(res) || math.IsInf(res, 0) {
+			return 0, false
+		}
 		return res, true
 	}
 
 	// 回退到 Go 标准库
 	val, err := strconv.ParseFloat(string(b), 64)
-	if err != nil {
+	if err != nil || math.IsNaN(val) || math.IsInf(val, 0) {
 		return 0, false
 	}
 	return val, true
 }
 
-// ParseIntBytes 直接从 []byte 解析 int64，零堆内存分配
+// ParseIntBytes 直接从 []byte 解析 int64，零堆内存分配，具备严格越界溢出防护
 func ParseIntBytes(b []byte) (int64, bool) {
 	n := len(b)
 	if n == 0 {
@@ -116,18 +132,39 @@ func ParseIntBytes(b []byte) (int64, bool) {
 		return 0, false
 	}
 
-	var res int64
+	digitCount := 0
+	var acc uint64
+	var maxAbs uint64
+	if isNeg {
+		maxAbs = 1 << 63
+	} else {
+		maxAbs = math.MaxInt64
+	}
+	cutoff := maxAbs / 10
+	maxLast := maxAbs % 10
+
 	for i := start; i < n; i++ {
 		c := b[i]
 		if c < '0' || c > '9' {
 			return 0, false
 		}
-		res = res*10 + int64(c-'0')
+		digitCount++
+		d := uint64(c - '0')
+		if acc > cutoff || (acc == cutoff && d > maxLast) {
+			return 0, false // 溢出防护
+		}
+		acc = acc*10 + d
+	}
+	if digitCount == 0 {
+		return 0, false
 	}
 	if isNeg {
-		res = -res
+		if acc == 1<<63 {
+			return math.MinInt64, true
+		}
+		return -int64(acc), true
 	}
-	return res, true
+	return int64(acc), true
 }
 
 // BytesEqualFold 快速判断两个 ASCII 字节切片在忽略大小写时是否相等（零分配）

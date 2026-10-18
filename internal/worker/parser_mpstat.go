@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -268,13 +269,200 @@ type chunkTask struct {
 
 type mpstatChunkData struct {
 	timestamps      []string
-	timeLineNumbers []int                            // 各采样时间戳对应的物理行号 (用于全景穿透)
+	timeLineNumbers []int // 各采样时间戳对应的物理行号 (用于全景穿透)
 	cpuMetrics      map[string]map[string][]float64
-	cpuLineNumbers  map[string][]int                 // 各核心在各采样时刻的真实物理行号 (用于单核下钻 100% 精确直达)
+	cpuLineNumbers  map[string][]int // 各核心在各采样时刻的真实物理行号 (用于单核下钻 100% 精确直达)
 	cpuOrder        []string
 	headerSeenCols  map[string]bool
 	is12Hour        bool
 	err             error
+}
+
+type mpstatChunkPlan struct {
+	Index           int
+	StartOffset     int64
+	EndOffset       int64
+	StartLine       int
+	InheritedDate   string
+	InheritedLayout *mpstatColLayout
+	Is12Hour        bool
+}
+
+func planMpstatChunks(ctx context.Context, filePath string, fileSize int64, chunkSize int64, maxWorkers int, defaultDate string, initialLayout *mpstatColLayout) []mpstatChunkPlan {
+	chunkSize = getEffectiveChunkSize(chunkSize)
+	if maxWorkers <= 0 {
+		maxWorkers = 16
+	}
+	numWorkers := 1
+	if fileSize >= chunkSize*2 {
+		numWorkers = runtime.NumCPU()
+		if numWorkers > maxWorkers {
+			numWorkers = maxWorkers
+		}
+		if int64(numWorkers) > fileSize/chunkSize {
+			numWorkers = int(fileSize / chunkSize)
+		}
+		if numWorkers < 1 {
+			numWorkers = 1
+		}
+	}
+
+	fallbackPlan := []mpstatChunkPlan{{
+		Index:           0,
+		StartOffset:     0,
+		EndOffset:       fileSize,
+		StartLine:       1,
+		InheritedDate:   defaultDate,
+		InheritedLayout: initialLayout,
+	}}
+
+	if numWorkers <= 1 {
+		return fallbackPlan
+	}
+
+	file, err := os.Open(filePath)
+	if err != nil {
+		return fallbackPlan
+	}
+	defer file.Close()
+
+	step := fileSize / int64(numWorkers)
+	targetOffsets := make([]int64, numWorkers)
+	for w := 0; w < numWorkers; w++ {
+		targetOffsets[w] = int64(w) * step
+	}
+
+	reader := bufio.NewReaderSize(file, 256*1024)
+	lineBuf := make([]byte, 0, 4096)
+
+	currOffset := int64(0)
+	currLine := 1
+	currDate := defaultDate
+	lastHour := -1
+	var is12Hour bool
+	currLayout := initialLayout
+	currTimestamp := ""
+
+	plans := make([]mpstatChunkPlan, 0, numWorkers)
+	plans = append(plans, mpstatChunkPlan{
+		Index:           0,
+		StartOffset:     0,
+		StartLine:       1,
+		InheritedDate:   currDate,
+		InheritedLayout: currLayout,
+	})
+	nextWorker := 1
+
+	for {
+		if currLine&0x7FF == 0 && ctx != nil && ctx.Err() != nil {
+			return fallbackPlan
+		}
+
+		lineStartOffset := currOffset
+		lineStartLine := currLine
+
+		lineBytes, consumed, rErr := ReadPhysicalLine(reader, lineBuf)
+		if rErr != nil && rErr != io.EOF {
+			return fallbackPlan
+		}
+		if consumed == 0 && rErr == io.EOF {
+			break
+		}
+		currOffset += consumed
+		currLine++
+
+		trimmed := BytesTrim(lineBytes)
+		if len(trimmed) == 0 {
+			if rErr == io.EOF {
+				break
+			}
+			continue
+		}
+
+		// 1. Linux 系统头
+		if BytesHasPrefixFold(trimmed, []byte("linux")) {
+			extractMpstatBannerDate(string(trimmed), &currDate)
+			lastHour = -1
+			if nextWorker < numWorkers && lineStartOffset >= targetOffsets[nextWorker] {
+				plans[nextWorker-1].EndOffset = lineStartOffset
+				plans = append(plans, mpstatChunkPlan{
+					Index:           nextWorker,
+					StartOffset:     lineStartOffset,
+					StartLine:       lineStartLine,
+					InheritedDate:   currDate,
+					InheritedLayout: currLayout,
+					Is12Hour:        is12Hour,
+				})
+				nextWorker++
+				currTimestamp = ""
+			}
+			if rErr == io.EOF {
+				break
+			}
+			continue
+		}
+
+		// 2. 表头行检测
+		fields := FastSplitFields(trimmed, nil)
+		if len(fields) >= 5 {
+			strFields := make([]string, len(fields))
+			for fi, f := range fields {
+				strFields[fi] = string(f)
+			}
+			if isH, layout := isMpstatHeaderLine(strFields); isH {
+				currLayout = layout
+				if plans[0].InheritedLayout == nil {
+					plans[0].InheritedLayout = currLayout
+				}
+				if nextWorker < numWorkers && lineStartOffset >= targetOffsets[nextWorker] {
+					plans[nextWorker-1].EndOffset = lineStartOffset
+					plans = append(plans, mpstatChunkPlan{
+						Index:           nextWorker,
+						StartOffset:     lineStartOffset,
+						StartLine:       lineStartLine,
+						InheritedDate:   currDate,
+						InheritedLayout: currLayout,
+						Is12Hour:        is12Hour,
+					})
+					nextWorker++
+					currTimestamp = ""
+				}
+				if rErr == io.EOF {
+					break
+				}
+				continue
+			}
+		}
+
+		// 3. 数据行时间戳检测
+		tStr, ok := FastExtractTimestampBytes(trimmed, &currDate, &lastHour, &is12Hour)
+		if ok {
+			isNewTimeGroup := (currTimestamp != "" && tStr != currTimestamp)
+			currTimestamp = tStr
+			if isNewTimeGroup && nextWorker < numWorkers && lineStartOffset >= targetOffsets[nextWorker] {
+				plans[nextWorker-1].EndOffset = lineStartOffset
+				plans = append(plans, mpstatChunkPlan{
+					Index:           nextWorker,
+					StartOffset:     lineStartOffset,
+					StartLine:       lineStartLine,
+					InheritedDate:   currDate,
+					InheritedLayout: currLayout,
+					Is12Hour:        is12Hour,
+				})
+				nextWorker++
+			}
+		}
+
+		if rErr == io.EOF {
+			break
+		}
+	}
+
+	plans[len(plans)-1].EndOffset = fileSize
+	if plans[0].InheritedLayout == nil && currLayout != nil {
+		plans[0].InheritedLayout = currLayout
+	}
+	return plans
 }
 
 // parseMpstatChunkRange 解析指定文件字节区间内的 mpstat -P ALL 时序数据，具备强力杂质过滤能力
@@ -286,6 +474,7 @@ func parseMpstatChunkRange(
 	baseDate string,
 	startTimeWindow, endTimeWindow string,
 	drillCore string,
+	initialLayout *mpstatColLayout,
 ) (*mpstatChunkData, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -296,27 +485,38 @@ func parseMpstatChunkRange(
 	}
 	defer file.Close()
 
+	fileInfo, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	fileSize := fileInfo.Size()
+
 	currDate := baseDate
 	lastHour := -1
 
 	var reader *bufio.Reader
 	var bytesConsumed int64
+	lineBuf := make([]byte, 0, 4096)
 
 	if startOffset > 0 {
+		var isMidLine bool
+		var prev [1]byte
+		if _, pErr := file.Seek(startOffset-1, io.SeekStart); pErr == nil {
+			if n, _ := file.Read(prev[:]); n == 1 && prev[0] != '\n' {
+				isMidLine = true
+			}
+		}
 		if _, err := file.Seek(startOffset, io.SeekStart); err != nil {
 			return nil, err
 		}
 		reader = bufio.NewReaderSize(file, 256*1024)
-		// 丢弃第一行可能被分块截断的残行
-		discarded, err := reader.ReadString('\n')
-		if err != nil {
-			return &mpstatChunkData{
-				cpuMetrics:     make(map[string]map[string][]float64),
-				cpuLineNumbers: make(map[string][]int),
-				headerSeenCols: make(map[string]bool),
-			}, nil
+		if isMidLine {
+			_, nDiscarded, rErr := ReadPhysicalLine(reader, lineBuf)
+			if rErr != nil && rErr != io.EOF {
+				return nil, rErr
+			}
+			bytesConsumed += nDiscarded
 		}
-		bytesConsumed += int64(len(discarded))
 	} else {
 		reader = bufio.NewReaderSize(file, 256*1024)
 	}
@@ -328,8 +528,8 @@ func parseMpstatChunkRange(
 	}
 
 	cpuSeen := make(map[string]bool)
+	currentLayout := initialLayout
 	var (
-		currentLayout         *mpstatColLayout
 		currentTime           = ""
 		currentBlock          = make(map[string]map[string]float64)
 		currentBlockLines     = make(map[string]int)
@@ -347,10 +547,13 @@ func parseMpstatChunkRange(
 		res.timestamps = append(res.timestamps, currentTime)
 		allLine := currentBlockLines["all"]
 		if allLine <= 0 {
+			minLine := 0
 			for _, l := range currentBlockLines {
-				allLine = l
-				break
+				if l > 0 && (minLine == 0 || l < minLine) {
+					minLine = l
+				}
 			}
+			allLine = minLine
 		}
 		res.timeLineNumbers = append(res.timeLineNumbers, allLine)
 
@@ -360,6 +563,19 @@ func parseMpstatChunkRange(
 				res.cpuOrder = append(res.cpuOrder, cpuTarget)
 				res.cpuMetrics[cpuTarget] = make(map[string][]float64)
 				res.cpuLineNumbers[cpuTarget] = make([]int, 0)
+				priorCount := len(res.timestamps) - 1
+				if priorCount > 0 {
+					for _, mKey := range defaultMpstatMetricOrder {
+						res.cpuMetrics[cpuTarget][mKey] = make([]float64, priorCount)
+					}
+					paddedLines := make([]int, priorCount)
+					for pi := 0; pi < priorCount; pi++ {
+						if pi < len(res.timeLineNumbers)-1 {
+							paddedLines[pi] = res.timeLineNumbers[pi]
+						}
+					}
+					res.cpuLineNumbers[cpuTarget] = paddedLines
+				}
 			}
 			cpuMap := res.cpuMetrics[cpuTarget]
 			for mKey, val := range metricVals {
@@ -395,35 +611,39 @@ func parseMpstatChunkRange(
 		if linesRead&0x7FF == 0 && ctx != nil && ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if endOffset > 0 && startOffset+bytesConsumed >= endOffset {
+		if endOffset > 0 && endOffset < fileSize && startOffset+bytesConsumed >= endOffset {
+			flushBlock()
 			break
 		}
 
-		lineBytes, isPrefix, err := reader.ReadLine()
-		if err != nil {
-			if err == io.EOF {
-				break
+		lineBytes, nConsumed, rErr := ReadPhysicalLine(reader, lineBuf)
+		if rErr != nil {
+			if rErr == io.EOF {
+				if len(lineBytes) == 0 {
+					break
+				}
+			} else {
+				return nil, rErr
 			}
-			return nil, err
 		}
-		bytesConsumed += int64(len(lineBytes)) + 1
-		for isPrefix {
-			var more []byte
-			more, isPrefix, err = reader.ReadLine()
-			if err != nil {
-				break
-			}
-			bytesConsumed += int64(len(more))
-		}
+		bytesConsumed += nConsumed
 
 		line := strings.TrimSpace(string(lineBytes))
 		if line == "" {
+			if rErr == io.EOF {
+				break
+			}
 			continue
 		}
 
 		// 1. 尝试提取基准日期 (Linux 5.15 ... 09/17/2026 ...)
-		if currDate == "" && strings.HasPrefix(strings.ToLower(line), "linux") {
-			extractMpstatBannerDate(line, &currDate)
+		if strings.HasPrefix(strings.ToLower(line), "linux") {
+			if extractMpstatBannerDate(line, &currDate) {
+				lastHour = -1
+			}
+			if rErr == io.EOF {
+				break
+			}
 			continue
 		}
 
@@ -432,11 +652,17 @@ func parseMpstatChunkRange(
 		if strings.HasPrefix(lineLower, "average:") || strings.HasPrefix(lineLower, "average") ||
 			strings.HasPrefix(line, "平均时间:") || strings.HasPrefix(line, "平均时间") ||
 			strings.HasPrefix(line, "#") {
+			if rErr == io.EOF {
+				break
+			}
 			continue
 		}
 
 		fields := strings.Fields(line)
 		if len(fields) < 4 {
+			if rErr == io.EOF {
+				break
+			}
 			continue
 		}
 
@@ -447,18 +673,22 @@ func parseMpstatChunkRange(
 				res.headerSeenCols[col] = true
 			}
 			res.headerSeenCols["%util"] = true // 标记派生利用率
+			if rErr == io.EOF {
+				break
+			}
 			continue
 		}
 
 		// 4. 数据行特征解析
-		// mpstat 数据行末尾 M 个 token 必定全部为浮点数值，其前紧邻的 token 为 CPU 标识 (all 或 0, 1...)
 		layout := currentLayout
 		if layout == nil {
 			layout = defaultFallbackMpstatLayout()
 		}
 		numMetricCols := len(layout.metricCols)
 		if len(fields) < numMetricCols+2 {
-			// 列数不足，判定为杂质日志
+			if rErr == io.EOF {
+				break
+			}
 			continue
 		}
 
@@ -466,23 +696,26 @@ func parseMpstatChunkRange(
 		cpuRaw := fields[cpuTokenIdx]
 		cpuTarget, okCPU := normalizeCPUTarget(cpuRaw)
 		if !okCPU {
-			// 不是合法的 CPU 标识符，跳过杂质
+			if rErr == io.EOF {
+				break
+			}
 			continue
 		}
 
-		// 单核下钻模式核心剪枝：仅保留全局汇总 all 与目标单核，跳过其余全部核心的浮点解析与哈希分配
 		if drillCore != "" && cpuTarget != "all" && cpuTarget != drillCore {
+			if rErr == io.EOF {
+				break
+			}
 			continue
 		}
 
-		// 验证末尾各列是否为合法的浮点数值
 		valTokens := fields[cpuTokenIdx+1:]
 		metricMap := make(map[string]float64, len(valTokens)+1)
 		allFloatsValid := true
 
 		for i, vStr := range valTokens {
 			val, pErr := strconv.ParseFloat(vStr, 64)
-			if pErr != nil {
+			if pErr != nil || math.IsNaN(val) || math.IsInf(val, 0) {
 				allFloatsValid = false
 				break
 			}
@@ -492,7 +725,9 @@ func parseMpstatChunkRange(
 		}
 
 		if !allFloatsValid {
-			// 不是合法的数据行，跳过杂质日志
+			if rErr == io.EOF {
+				break
+			}
 			continue
 		}
 
@@ -515,17 +750,18 @@ func parseMpstatChunkRange(
 		}
 		tStr, okTime := extractMpstatTimestamp(timePrefix, &currDate, &lastHour)
 		if !okTime {
-			// 尝试回退从整行直接提取时间戳
 			if !res.is12Hour && (strings.Contains(line, "AM") || strings.Contains(line, "PM") || strings.Contains(line, "am") || strings.Contains(line, "pm")) {
 				res.is12Hour = true
 			}
 			tStr, okTime = extractMpstatTimestamp(line, &currDate, &lastHour)
 			if !okTime {
+				if rErr == io.EOF {
+					break
+				}
 				continue
 			}
 		}
 
-		// 若在分块首部，对齐到首个完整采样时刻
 		if !hasSeenFirstTimestamp {
 			hasSeenFirstTimestamp = true
 			currentTime = tStr
@@ -534,11 +770,18 @@ func parseMpstatChunkRange(
 		// 判定时间是否跨步进入下一个采样时刻
 		if tStr != currentTime {
 			flushBlock()
+			if endOffset > 0 && endOffset < fileSize && startOffset+bytesConsumed >= endOffset && len(res.timestamps) > 0 {
+				return res, nil
+			}
 			currentTime = tStr
 		}
 
 		currentBlock[cpuTarget] = metricMap
 		currentBlockLines[cpuTarget] = startLine + linesRead - 1
+
+		if rErr == io.EOF {
+			break
+		}
 	}
 
 	flushBlock()
@@ -546,6 +789,9 @@ func parseMpstatChunkRange(
 }
 
 func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseContext) (*model.ChartDataResponse, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	filePath := pCtx.TargetFilePath
 	fileInfo := pCtx.FileInfo
 	if fileInfo == nil {
@@ -566,22 +812,29 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		maxPoints = 1500
 	}
 
-	// 探测文件首部，精准提取 Linux banner 基准日期
+	// 探测文件首部，精准提取 Linux banner 基准日期与初始表头
+	var initialLayout *mpstatColLayout
 	if probeFile, err := os.Open(filePath); err == nil {
 		scanner := bufio.NewScanner(probeFile)
 		linesChecked := 0
-		for scanner.Scan() && linesChecked < 50 {
+		for scanner.Scan() && linesChecked < 100 {
 			linesChecked++
 			tLine := scanner.Text()
 			if strings.HasPrefix(strings.ToLower(tLine), "linux") {
 				var extractedDate string
 				if extractMpstatBannerDate(tLine, &extractedDate) && extractedDate != "" {
 					baseDate = extractedDate
-					break
 				}
+			}
+			fields := strings.Fields(tLine)
+			if isH, layout := isMpstatHeaderLine(fields); isH && initialLayout == nil {
+				initialLayout = layout
 			}
 		}
 		probeFile.Close()
+	}
+	if initialLayout == nil {
+		initialLayout = defaultFallbackMpstatLayout()
 	}
 
 	// 针对单核下钻模式，提前归一化下钻目标核心标识 (如 "cpu37" 或 "37" 统一为 "cpu37")
@@ -594,32 +847,43 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		}
 	}
 
-	// 多核并行切分策略：大文件 4MB 分块极速吞吐
-	ranges := PlanFileChunkRanges(filePath, fileSize, 4*1024*1024, 16)
-	numWorkers := len(ranges)
-	chunkResults := make([]*mpstatChunkData, len(ranges))
-	var wg sync.WaitGroup
-	taskCh := make(chan FileChunkRange, len(ranges))
-	for _, r := range ranges {
-		taskCh <- r
+	// 多核并行切分策略：采样边界安全规划
+	plans := planMpstatChunks(ctx, filePath, fileSize, 4*1024*1024, 16, baseDate, initialLayout)
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
-	close(taskCh)
+	numWorkers := len(plans)
+	chunkResults := make([]*mpstatChunkData, numWorkers)
+	var wg sync.WaitGroup
 
-	workerCount := numWorkers
-	for i := 0; i < workerCount; i++ {
+	for _, p := range plans {
+		if ctx != nil && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		wg.Add(1)
-		go func() {
+		go func(cp mpstatChunkPlan) {
 			defer wg.Done()
-			for task := range taskCh {
-				cData, cErr := parseMpstatChunkRange(ctx, filePath, task.StartOffset, task.EndOffset, task.StartLine, baseDate, startTimeWindow, endTimeWindow, drillCore)
-				if cErr != nil {
-					cData = &mpstatChunkData{err: cErr}
-				}
-				chunkResults[task.Index] = cData
+			if ctx != nil && ctx.Err() != nil {
+				chunkResults[cp.Index] = &mpstatChunkData{err: ctx.Err()}
+				return
 			}
-		}()
+			cData, cErr := parseMpstatChunkRange(ctx, filePath, cp.StartOffset, cp.EndOffset, cp.StartLine, cp.InheritedDate, startTimeWindow, endTimeWindow, drillCore, cp.InheritedLayout)
+			if cErr != nil {
+				cData = &mpstatChunkData{err: cErr}
+			}
+			chunkResults[cp.Index] = cData
+		}(p)
 	}
 	wg.Wait()
+
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	for _, c := range chunkResults {
+		if c != nil && c.err != nil {
+			return nil, c.err
+		}
+	}
 
 	// 顺序聚合各分块数据并消除交界重叠采样与全局时钟校准
 	var finalTimestamps []string
@@ -644,7 +908,20 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		for col := range c.headerSeenCols {
 			finalHeaderSeenCols[col] = true
 		}
+		for _, cpuTarget := range c.cpuOrder {
+			if !cpuSeenGlobal[cpuTarget] {
+				cpuSeenGlobal[cpuTarget] = true
+				finalCPUOrder = append(finalCPUOrder, cpuTarget)
+				finalCPUMetrics[cpuTarget] = make(map[string][]float64)
+				finalCPULineNumbers[cpuTarget] = make([]int, 0)
+			}
+		}
+	}
 
+	for _, c := range chunkResults {
+		if c == nil || c.err != nil {
+			continue
+		}
 		for i, rawTS := range c.timestamps {
 			ts := calibrator.Calibrate(rawTS)
 			if startTimeWindow != "" && ts < startTimeWindow {
@@ -654,7 +931,6 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 				continue
 			}
 			if ts == lastTimestampSeen && len(finalTimestamps) > 0 {
-				// 分块交界可能存在重复对齐，跳过首点
 				continue
 			}
 			lastTimestampSeen = ts
@@ -663,15 +939,6 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 				finalTimeLineNumbers = append(finalTimeLineNumbers, c.timeLineNumbers[i])
 			} else {
 				finalTimeLineNumbers = append(finalTimeLineNumbers, 0)
-			}
-
-			for _, cpuTarget := range c.cpuOrder {
-				if !cpuSeenGlobal[cpuTarget] {
-					cpuSeenGlobal[cpuTarget] = true
-					finalCPUOrder = append(finalCPUOrder, cpuTarget)
-					finalCPUMetrics[cpuTarget] = make(map[string][]float64)
-					finalCPULineNumbers[cpuTarget] = make([]int, 0)
-				}
 			}
 
 			for _, cpuTarget := range finalCPUOrder {
@@ -1027,9 +1294,9 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		}
 
 		heatmapData = &model.ChartHeatmapData{
-			Cores:           pureCores,
-			Timestamps:      bucketTimestamps,
-			Matrix:          activeCol.matrix,
+			Cores:      pureCores,
+			Timestamps: bucketTimestamps,
+			Matrix:     activeCol.matrix,
 			Quantiles: model.ChartQuantiles{
 				Max: activeCol.maxList,
 				P95: activeCol.p95List,
@@ -1102,7 +1369,7 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 
 			if len(vals) < len(finalTimestamps) {
 				pad := make([]float64, len(finalTimestamps)-len(vals))
-				vals = append(vals, pad...)
+				vals = append(pad, vals...)
 			} else if len(vals) > len(finalTimestamps) {
 				vals = vals[:len(finalTimestamps)]
 			}
@@ -1113,7 +1380,11 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 			}
 
 			var seriesLines []int
-			if lines, okL := finalCPULineNumbers[cpuTarget]; okL && len(lines) >= len(vals) {
+			if lines, okL := finalCPULineNumbers[cpuTarget]; okL {
+				if len(lines) < len(vals) {
+					padL := make([]int, len(vals)-len(lines))
+					lines = append(padL, lines...)
+				}
 				seriesLines = lines[:len(vals)]
 			}
 
@@ -1216,7 +1487,12 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		Heatmap:      heatmapData,
 		SelectedCore: pCtx.CoreDrilldown,
 		ViewMode:     viewMode,
-		TimeFormat:   func() string { if is12HourGlobal { return "12h" }; return "24h" }(),
+		TimeFormat: func() string {
+			if is12HourGlobal {
+				return "12h"
+			}
+			return "24h"
+		}(),
 	}
 
 	// 仅标记利用率大于 95% 的点，且连续的多个点只记录最开始的一个；不标记突变

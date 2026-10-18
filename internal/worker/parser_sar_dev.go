@@ -5,7 +5,9 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"math"
 	"os"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -95,22 +97,22 @@ var defaultSarDevMetricMap = map[string]sarDevMetricInfo{
 }
 
 var reservedSarWords = map[string]bool{
-	"linux":     true,
-	"iface":     true,
-	"iface:":    true,
-	"average:":  true,
-	"average":   true,
-	"平均时间:":   true,
-	"平均时间":    true,
-	"time":      true,
-	"time:":     true,
-	"summary":   true,
-	"summary:":  true,
-	"total":     true,
-	"kernel":    true,
-	"hostname":  true,
-	"device":    true,
-	"network":   true,
+	"linux":    true,
+	"iface":    true,
+	"iface:":   true,
+	"average:": true,
+	"average":  true,
+	"平均时间:":    true,
+	"平均时间":     true,
+	"time":     true,
+	"time:":    true,
+	"summary":  true,
+	"summary:": true,
+	"total":    true,
+	"kernel":   true,
+	"hostname": true,
+	"device":   true,
+	"network":  true,
 }
 
 // isValidInterfaceName 校验网络接口名称合法性，杜绝系统头信息、统计汇总或无效文字被误识别为网卡
@@ -215,6 +217,193 @@ type sarDevChunkData struct {
 	err              error
 }
 
+type sarDevChunkPlan struct {
+	Index         int
+	StartOffset   int64
+	EndOffset     int64
+	StartLine     int
+	InheritedDate string
+	InheritedMap  *sarDevColMapping
+	Is12Hour      bool
+}
+
+func planSarDevChunks(ctx context.Context, filePath string, fileSize int64, chunkSize int64, maxWorkers int, defaultDate string, initialMapping *sarDevColMapping) []sarDevChunkPlan {
+	chunkSize = getEffectiveChunkSize(chunkSize)
+	if maxWorkers <= 0 {
+		maxWorkers = 16
+	}
+	numWorkers := 1
+	if fileSize >= chunkSize*2 {
+		numWorkers = runtime.NumCPU()
+		if numWorkers > maxWorkers {
+			numWorkers = maxWorkers
+		}
+		if int64(numWorkers) > fileSize/chunkSize {
+			numWorkers = int(fileSize / chunkSize)
+		}
+		if numWorkers < 1 {
+			numWorkers = 1
+		}
+	}
+
+	fallbackPlan := []sarDevChunkPlan{{
+		Index:         0,
+		StartOffset:   0,
+		EndOffset:     fileSize,
+		StartLine:     1,
+		InheritedDate: defaultDate,
+		InheritedMap:  initialMapping,
+	}}
+
+	if numWorkers <= 1 {
+		return fallbackPlan
+	}
+
+	file, err := os.Open(filePath)
+	if err != nil {
+		return fallbackPlan
+	}
+	defer file.Close()
+
+	step := fileSize / int64(numWorkers)
+	targetOffsets := make([]int64, numWorkers)
+	for w := 0; w < numWorkers; w++ {
+		targetOffsets[w] = int64(w) * step
+	}
+
+	reader := bufio.NewReaderSize(file, 256*1024)
+	lineBuf := make([]byte, 0, 4096)
+
+	currOffset := int64(0)
+	currLine := 1
+	currDate := defaultDate
+	lastHour := -1
+	var is12Hour bool
+	currMapping := initialMapping
+	currTimestamp := ""
+
+	plans := make([]sarDevChunkPlan, 0, numWorkers)
+	plans = append(plans, sarDevChunkPlan{
+		Index:         0,
+		StartOffset:   0,
+		StartLine:     1,
+		InheritedDate: currDate,
+		InheritedMap:  currMapping,
+	})
+	nextWorker := 1
+
+	for {
+		if currLine&0x7FF == 0 && ctx != nil && ctx.Err() != nil {
+			return fallbackPlan
+		}
+
+		lineStartOffset := currOffset
+		lineStartLine := currLine
+
+		lineBytes, consumed, rErr := ReadPhysicalLine(reader, lineBuf)
+		if rErr != nil && rErr != io.EOF {
+			return fallbackPlan
+		}
+		if consumed == 0 && rErr == io.EOF {
+			break
+		}
+		currOffset += consumed
+		currLine++
+
+		trimmed := BytesTrim(lineBytes)
+		if len(trimmed) == 0 {
+			if rErr == io.EOF {
+				break
+			}
+			continue
+		}
+
+		// 1. Linux 系统头
+		if BytesHasPrefixFold(trimmed, []byte("linux")) {
+			FastExtractLinuxDateBytes(trimmed, &currDate)
+			lastHour = -1
+			if nextWorker < numWorkers && lineStartOffset >= targetOffsets[nextWorker] {
+				plans[nextWorker-1].EndOffset = lineStartOffset
+				plans = append(plans, sarDevChunkPlan{
+					Index:         nextWorker,
+					StartOffset:   lineStartOffset,
+					StartLine:     lineStartLine,
+					InheritedDate: currDate,
+					InheritedMap:  currMapping,
+					Is12Hour:      is12Hour,
+				})
+				nextWorker++
+				currTimestamp = ""
+			}
+			if rErr == io.EOF {
+				break
+			}
+			continue
+		}
+
+		// 2. 表头行检测
+		fields := FastSplitFields(trimmed, nil)
+		if len(fields) >= 4 {
+			strFields := make([]string, len(fields))
+			for fi, f := range fields {
+				strFields[fi] = string(f)
+			}
+			if isSarDevHeaderLine(strFields) {
+				currMapping = parseSarDevHeaderMapping(strFields)
+				if plans[0].InheritedMap == nil {
+					plans[0].InheritedMap = currMapping
+				}
+				if nextWorker < numWorkers && lineStartOffset >= targetOffsets[nextWorker] {
+					plans[nextWorker-1].EndOffset = lineStartOffset
+					plans = append(plans, sarDevChunkPlan{
+						Index:         nextWorker,
+						StartOffset:   lineStartOffset,
+						StartLine:     lineStartLine,
+						InheritedDate: currDate,
+						InheritedMap:  currMapping,
+						Is12Hour:      is12Hour,
+					})
+					nextWorker++
+					currTimestamp = ""
+				}
+				if rErr == io.EOF {
+					break
+				}
+				continue
+			}
+		}
+
+		// 3. 数据行时间戳检测
+		tStr, ok := FastExtractTimestampBytes(trimmed, &currDate, &lastHour, &is12Hour)
+		if ok {
+			isNewTimeGroup := (currTimestamp != "" && tStr != currTimestamp)
+			currTimestamp = tStr
+			if isNewTimeGroup && nextWorker < numWorkers && lineStartOffset >= targetOffsets[nextWorker] {
+				plans[nextWorker-1].EndOffset = lineStartOffset
+				plans = append(plans, sarDevChunkPlan{
+					Index:         nextWorker,
+					StartOffset:   lineStartOffset,
+					StartLine:     lineStartLine,
+					InheritedDate: currDate,
+					InheritedMap:  currMapping,
+					Is12Hour:      is12Hour,
+				})
+				nextWorker++
+			}
+		}
+
+		if rErr == io.EOF {
+			break
+		}
+	}
+
+	plans[len(plans)-1].EndOffset = fileSize
+	if plans[0].InheritedMap == nil && currMapping != nil {
+		plans[0].InheritedMap = currMapping
+	}
+	return plans
+}
+
 // parseSarDevChunkRange 解析指定文件字节区间内的 sar -n DEV 时序数据，具备杂质过滤能力
 func parseSarDevChunkRange(
 	ctx context.Context,
@@ -224,6 +413,7 @@ func parseSarDevChunkRange(
 	baseDate string,
 	startTimeWindow, endTimeWindow string,
 	matcher *DeviceMatcher,
+	initialMapping *sarDevColMapping,
 ) (*sarDevChunkData, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -234,27 +424,45 @@ func parseSarDevChunkRange(
 	}
 	defer file.Close()
 
+	fileInfo, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	fileSize := fileInfo.Size()
+
 	currDate := baseDate
 	lastHour := -1
 
 	var reader *bufio.Reader
 	var bytesConsumed int64
+	linesRead := 0
+	lineBuf := make([]byte, 0, 4096)
 
 	if startOffset > 0 {
+		var isMidLine bool
+		var prev [1]byte
+		if _, pErr := file.Seek(startOffset-1, io.SeekStart); pErr == nil {
+			if n, _ := file.Read(prev[:]); n == 1 && prev[0] != '\n' {
+				isMidLine = true
+			}
+		}
 		if _, err := file.Seek(startOffset, io.SeekStart); err != nil {
 			return nil, err
 		}
 		reader = bufio.NewReaderSize(file, 256*1024)
-		// 丢弃第一行可能被截断的残行
-		discarded, err := reader.ReadString('\n')
-		if err != nil {
-			return &sarDevChunkData{
-				ifaceMetrics:     make(map[string]map[string][]float64),
-				ifaceLineNumbers: make(map[string][]int),
-				headerSeenCols:   make(map[string]bool),
-			}, nil
+		if isMidLine {
+			discarded, consumed, err := ReadPhysicalLine(reader, lineBuf)
+			if err != nil {
+				return &sarDevChunkData{
+					ifaceMetrics:     make(map[string]map[string][]float64),
+					ifaceLineNumbers: make(map[string][]int),
+					headerSeenCols:   make(map[string]bool),
+				}, nil
+			}
+			bytesConsumed += consumed
+			_ = discarded
+			linesRead++
 		}
-		bytesConsumed += int64(len(discarded))
 	} else {
 		reader = bufio.NewReaderSize(file, 256*1024)
 	}
@@ -265,9 +473,15 @@ func parseSarDevChunkRange(
 		headerSeenCols:   make(map[string]bool),
 	}
 
+	if initialMapping != nil {
+		for col := range initialMapping.colMap {
+			res.headerSeenCols[col] = true
+		}
+	}
+
 	ifaceSeen := make(map[string]bool)
 	var (
-		currentMapping        *sarDevColMapping
+		currentMapping        = initialMapping
 		currentTime           = ""
 		currentBlock          = make(map[string]map[string]float64)
 		currentBlockLines     = make(map[string]int)
@@ -286,12 +500,23 @@ func parseSarDevChunkRange(
 		res.timestamps = append(res.timestamps, currentTime)
 		res.timeLineNumbers = append(res.timeLineNumbers, lastTimeLine)
 
+		prevCount := len(res.timestamps) - 1
+
 		for iface, metricVals := range currentBlock {
 			if !ifaceSeen[iface] {
 				ifaceSeen[iface] = true
 				res.ifaceOrder = append(res.ifaceOrder, iface)
 				res.ifaceMetrics[iface] = make(map[string][]float64)
 				res.ifaceLineNumbers[iface] = make([]int, 0)
+				// 对此前已记录的时刻前序补齐 0，确保时序严格对齐
+				if prevCount > 0 {
+					for mKey := range defaultSarDevMetricMap {
+						res.ifaceMetrics[iface][mKey] = make([]float64, prevCount)
+					}
+					for k := 0; k < prevCount; k++ {
+						res.ifaceLineNumbers[iface] = append(res.ifaceLineNumbers[iface], 0)
+					}
+				}
 			}
 			ifaceMap := res.ifaceMetrics[iface]
 			for mKey, val := range metricVals {
@@ -319,34 +544,27 @@ func parseSarDevChunkRange(
 
 		currentBlock = make(map[string]map[string]float64)
 		currentBlockLines = make(map[string]int)
+		currentTime = ""
 	}
 
-	linesRead := 0
 	for {
 		linesRead++
 		if linesRead&0x7FF == 0 && ctx != nil && ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if endOffset > 0 && startOffset+bytesConsumed >= endOffset {
+		if endOffset > 0 && endOffset < fileSize && startOffset+bytesConsumed >= endOffset {
+			flushBlock()
 			break
 		}
 
-		lineBytes, isPrefix, err := reader.ReadLine()
+		lineBytes, consumed, err := ReadPhysicalLine(reader, lineBuf)
 		if err != nil {
 			if err == io.EOF {
 				break
 			}
 			return nil, err
 		}
-		bytesConsumed += int64(len(lineBytes)) + 1
-		for isPrefix {
-			var more []byte
-			more, isPrefix, err = reader.ReadLine()
-			if err != nil {
-				break
-			}
-			bytesConsumed += int64(len(more))
-		}
+		bytesConsumed += consumed
 
 		line := strings.TrimSpace(string(lineBytes))
 		if line == "" {
@@ -354,8 +572,10 @@ func parseSarDevChunkRange(
 		}
 
 		// 1. 尝试提取基准日期 (Linux 5.15 ... 09/16/2026 ...)
-		if currDate == "" && strings.HasPrefix(strings.ToLower(line), "linux") {
-			fastExtractLinuxDate(line, &currDate)
+		if strings.HasPrefix(strings.ToLower(line), "linux") {
+			if fastExtractLinuxDate(line, &currDate) {
+				lastHour = -1
+			}
 			continue
 		}
 
@@ -400,6 +620,9 @@ func parseSarDevChunkRange(
 		// 判定时间是否跨步进入下一个采样时刻
 		if tStr != currentTime {
 			flushBlock()
+			if endOffset > 0 && endOffset < fileSize && startOffset+bytesConsumed >= endOffset && len(res.timestamps) > 0 {
+				return res, nil
+			}
 			currentTime = tStr
 			lastTimeLine = currentPhysicalLine
 		}
@@ -441,9 +664,11 @@ func parseSarDevChunkRange(
 			if colIdx < len(fields) {
 				valStr := fields[colIdx]
 				if v, err := strconv.ParseFloat(valStr, 64); err == nil {
-					mMap[mKey] = v
-					firstValid = true
-					res.headerSeenCols[mKey] = true
+					if !math.IsNaN(v) && !math.IsInf(v, 0) {
+						mMap[mKey] = v
+						firstValid = true
+						res.headerSeenCols[mKey] = true
+					}
 				}
 			}
 		}
@@ -459,6 +684,10 @@ func parseSarDevChunkRange(
 }
 
 func (p *sarDevNativeParser) ParseStream(ctx context.Context, pCtx NativeParseContext) (*model.ChartDataResponse, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+
 	filePath := pCtx.TargetFilePath
 	fileInfo := pCtx.FileInfo
 	if fileInfo == nil {
@@ -475,13 +704,23 @@ func (p *sarDevNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		maxPoints = 1500
 	}
 
-	// 探测基准日期
+	// 探测基准日期与初始表头列映射
 	baseDate := ""
+	var initialMapping *sarDevColMapping
 	if f, err := os.Open(filePath); err == nil {
-		scanner := bufio.NewScanner(io.LimitReader(f, 64*1024))
+		scanner := bufio.NewScanner(io.LimitReader(f, 256*1024))
 		for scanner.Scan() {
 			line := scanner.Text()
-			if fastExtractLinuxDate(line, &baseDate) {
+			if baseDate == "" {
+				fastExtractLinuxDate(line, &baseDate)
+			}
+			if initialMapping == nil {
+				fields := strings.Fields(line)
+				if isSarDevHeaderLine(fields) {
+					initialMapping = parseSarDevHeaderMapping(fields)
+				}
+			}
+			if baseDate != "" && initialMapping != nil {
 				break
 			}
 		}
@@ -491,36 +730,40 @@ func (p *sarDevNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		baseDate = fileInfo.ModTime().Format("2006-01-02")
 	}
 
-	ranges := PlanFileChunkRanges(filePath, fileSize, 16*1024*1024, 16)
-	numWorkers := len(ranges)
+	plans := planSarDevChunks(ctx, filePath, fileSize, 16*1024*1024, 16, baseDate, initialMapping)
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	numWorkers := len(plans)
 	chunks := make([]*sarDevChunkData, numWorkers)
 	deviceMatcher, _ := CompileDeviceMatcher(pCtx.DeviceIncludePattern, pCtx.DeviceExcludePattern)
 
 	if numWorkers == 1 {
-		cData, err := parseSarDevChunkRange(ctx, filePath, 0, fileSize, ranges[0].StartLine, baseDate, pCtx.StartTime, pCtx.EndTime, deviceMatcher)
+		p := plans[0]
+		cData, err := parseSarDevChunkRange(ctx, filePath, 0, fileSize, p.StartLine, p.InheritedDate, pCtx.StartTime, pCtx.EndTime, deviceMatcher, p.InheritedMap)
 		if err != nil {
 			return nil, err
 		}
 		chunks[0] = cData
 	} else {
 		var wg sync.WaitGroup
-		for _, r := range ranges {
+		for _, p := range plans {
 			if ctx != nil && ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
 			wg.Add(1)
-			go func(cr FileChunkRange) {
+			go func(cp sarDevChunkPlan) {
 				defer wg.Done()
 				if ctx != nil && ctx.Err() != nil {
-					chunks[cr.Index] = &sarDevChunkData{err: ctx.Err()}
+					chunks[cp.Index] = &sarDevChunkData{err: ctx.Err()}
 					return
 				}
-				cData, err := parseSarDevChunkRange(ctx, filePath, cr.StartOffset, cr.EndOffset, cr.StartLine, baseDate, pCtx.StartTime, pCtx.EndTime, deviceMatcher)
+				cData, err := parseSarDevChunkRange(ctx, filePath, cp.StartOffset, cp.EndOffset, cp.StartLine, cp.InheritedDate, pCtx.StartTime, pCtx.EndTime, deviceMatcher, cp.InheritedMap)
 				if err != nil {
 					cData = &sarDevChunkData{err: err}
 				}
-				chunks[cr.Index] = cData
-			}(r)
+				chunks[cp.Index] = cData
+			}(p)
 		}
 		wg.Wait()
 	}
@@ -705,7 +948,12 @@ func (p *sarDevNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		Groups:      finalGroups,
 		Series:      series,
 		TotalPoints: rawTotal,
-		TimeFormat:  func() string { if is12HourGlobal { return "12h" }; return "24h" }(),
+		TimeFormat: func() string {
+			if is12HourGlobal {
+				return "12h"
+			}
+			return "24h"
+		}(),
 	}
 
 	// 1. 在原始高精点位上按组运行突变检测

@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -189,7 +190,6 @@ func isValidDeviceName(dev string) bool {
 	return isValidDeviceNameBytes([]byte(dev))
 }
 
-
 type iostatChunkData struct {
 	timestamps      []string
 	timeLineNumbers []int
@@ -201,6 +201,166 @@ type iostatChunkData struct {
 	err             error
 }
 
+type iostatChunkPlan struct {
+	Index               int
+	StartOffset         int64
+	EndOffset           int64
+	StartLine           int
+	InheritedDate       string
+	InheritedMetricCols []int
+	Is12Hour            bool
+}
+
+func planIostatChunks(ctx context.Context, filePath string, fileSize int64, chunkSize int64, maxWorkers int, defaultDate string, initialMetricCols []int) []iostatChunkPlan {
+	chunkSize = getEffectiveChunkSize(chunkSize)
+	if maxWorkers <= 0 {
+		maxWorkers = 16
+	}
+	numWorkers := 1
+	if fileSize >= chunkSize*2 {
+		numWorkers = runtime.NumCPU()
+		if numWorkers > maxWorkers {
+			numWorkers = maxWorkers
+		}
+		if int64(numWorkers) > fileSize/chunkSize {
+			numWorkers = int(fileSize / chunkSize)
+		}
+		if numWorkers < 1 {
+			numWorkers = 1
+		}
+	}
+
+	fallbackPlan := []iostatChunkPlan{{
+		Index:               0,
+		StartOffset:         0,
+		EndOffset:           fileSize,
+		StartLine:           1,
+		InheritedDate:       defaultDate,
+		InheritedMetricCols: initialMetricCols,
+	}}
+
+	if numWorkers <= 1 {
+		return fallbackPlan
+	}
+
+	file, err := os.Open(filePath)
+	if err != nil {
+		return fallbackPlan
+	}
+	defer file.Close()
+
+	step := fileSize / int64(numWorkers)
+	targetOffsets := make([]int64, numWorkers)
+	for w := 0; w < numWorkers; w++ {
+		targetOffsets[w] = int64(w) * step
+	}
+
+	reader := bufio.NewReaderSize(file, 256*1024)
+	lineBuf := make([]byte, 0, 4096)
+
+	currOffset := int64(0)
+	currLine := 1
+	currDate := defaultDate
+	lastHour := -1
+	var is12Hour bool
+	currMetricCols := initialMetricCols
+
+	plans := make([]iostatChunkPlan, 0, numWorkers)
+	plans = append(plans, iostatChunkPlan{
+		Index:               0,
+		StartOffset:         0,
+		StartLine:           1,
+		InheritedDate:       currDate,
+		InheritedMetricCols: currMetricCols,
+	})
+	nextWorker := 1
+
+	for {
+		if currLine&0x7FF == 0 && ctx != nil && ctx.Err() != nil {
+			return fallbackPlan
+		}
+
+		lineStartOffset := currOffset
+		lineStartLine := currLine
+
+		lineBytes, consumed, rErr := ReadPhysicalLine(reader, lineBuf)
+		if rErr != nil && rErr != io.EOF {
+			return fallbackPlan
+		}
+		if consumed == 0 && rErr == io.EOF {
+			break
+		}
+		currOffset += consumed
+		currLine++
+
+		trimmed := BytesTrim(lineBytes)
+		if len(trimmed) == 0 {
+			if rErr == io.EOF {
+				break
+			}
+			continue
+		}
+
+		// 1. Linux 系统头
+		if BytesHasPrefixFold(trimmed, []byte("linux")) {
+			FastExtractLinuxDateBytes(trimmed, &currDate)
+			lastHour = -1
+			if rErr == io.EOF {
+				break
+			}
+			continue
+		}
+
+		// 2. Device / 设备 表头行
+		if (trimmed[0] == 'D' || trimmed[0] == 'd') && (BytesHasPrefixFold(trimmed, []byte("device")) || BytesHasPrefixFold(trimmed, []byte("设备"))) {
+			fields := FastSplitFields(trimmed, nil)
+			headerCols := make([]int, len(fields))
+			for i, p := range fields {
+				col := strings.ToLower(string(bytes.TrimSuffix(p, []byte(":"))))
+				if mID, ok := metricKeyToID[col]; ok {
+					headerCols[i] = mID
+				} else {
+					headerCols[i] = -1
+				}
+			}
+			currMetricCols = headerCols
+			if plans[0].InheritedMetricCols == nil {
+				plans[0].InheritedMetricCols = currMetricCols
+			}
+			if rErr == io.EOF {
+				break
+			}
+			continue
+		}
+
+		// 3. 采样时间戳行
+		if _, ok := FastExtractTimestampBytes(trimmed, &currDate, &lastHour, &is12Hour); ok {
+			if nextWorker < numWorkers && lineStartOffset >= targetOffsets[nextWorker] {
+				plans[nextWorker-1].EndOffset = lineStartOffset
+				plans = append(plans, iostatChunkPlan{
+					Index:               nextWorker,
+					StartOffset:         lineStartOffset,
+					StartLine:           lineStartLine,
+					InheritedDate:       currDate,
+					InheritedMetricCols: currMetricCols,
+					Is12Hour:            is12Hour,
+				})
+				nextWorker++
+			}
+		}
+
+		if rErr == io.EOF {
+			break
+		}
+	}
+
+	plans[len(plans)-1].EndOffset = fileSize
+	if plans[0].InheritedMetricCols == nil && currMetricCols != nil {
+		plans[0].InheritedMetricCols = currMetricCols
+	}
+	return plans
+}
+
 // parseIostatChunkRange 针对超大日志特定字节区间执行高精无锁流式解析 (零堆分配字节切片扫描 + 扁平连续矩阵)
 func parseIostatChunkRange(
 	ctx context.Context,
@@ -210,6 +370,7 @@ func parseIostatChunkRange(
 	baseDate string,
 	startTimeWindow, endTimeWindow string,
 	matcher *DeviceMatcher,
+	inheritedHeaderColToMetricID []int,
 ) (*iostatChunkData, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -220,28 +381,41 @@ func parseIostatChunkRange(
 	}
 	defer file.Close()
 
+	fileInfo, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	fileSize := fileInfo.Size()
+
 	currDate := baseDate
 	lastHour := -1
 
 	// 使用 1MB 大容量缓冲提升读吞吐，降低系统调用
-	reader := bufio.NewReaderSize(file, 1024*1024)
+	var reader *bufio.Reader
 	var bytesConsumed int64
+	lineBuf := make([]byte, 0, 4096)
 
 	if startOffset > 0 {
+		var isMidLine bool
+		var prev [1]byte
+		if _, pErr := file.Seek(startOffset-1, io.SeekStart); pErr == nil {
+			if n, _ := file.Read(prev[:]); n == 1 && prev[0] != '\n' {
+				isMidLine = true
+			}
+		}
 		if _, err := file.Seek(startOffset, io.SeekStart); err != nil {
 			return nil, err
 		}
-		reader.Reset(file)
-		// 丢弃第一行可能被截断的残行
-		discarded, err := reader.ReadBytes('\n')
-		if err != nil && err != io.EOF {
-			return &iostatChunkData{
-				devMetrics:     make(map[string]map[string][]float64),
-				devLineNumbers:  make(map[string][]int),
-				headerSeenCols: make(map[string]bool),
-			}, nil
+		reader = bufio.NewReaderSize(file, 1024*1024)
+		if isMidLine {
+			_, nDiscarded, rErr := ReadPhysicalLine(reader, lineBuf)
+			if rErr != nil && rErr != io.EOF {
+				return nil, rErr
+			}
+			bytesConsumed += nDiscarded
 		}
-		bytesConsumed += int64(len(discarded))
+	} else {
+		reader = bufio.NewReaderSize(file, 1024*1024)
 	}
 
 	res := &iostatChunkData{
@@ -261,14 +435,24 @@ func parseIostatChunkRange(
 		devLineNumbers        [][]int       // [devIdx][]int
 		devBlockLines         = make(map[int]int)
 		lastTimeLine          = 0
-		blockVals             [][]float64   // [devIdx][metricID]float64
-		blockSeen             []bool        // [devIdx]bool
+		blockVals             [][]float64 // [devIdx][metricID]float64
+		blockSeen             []bool      // [devIdx]bool
 		headerColToMetricID   []int
 		hasSeenHeaders        = false
 		currentTime           = ""
 		inWindow              = true
 		hasSeenFirstTimestamp = (startOffset == 0)
 	)
+
+	if len(inheritedHeaderColToMetricID) > 0 {
+		headerColToMetricID = inheritedHeaderColToMetricID
+		hasSeenHeaders = true
+		for _, mID := range headerColToMetricID {
+			if mID >= 0 && mID < len(defaultIostatMetricOrder) {
+				res.headerSeenCols[defaultIostatMetricOrder[mID]] = true
+			}
+		}
+	}
 
 	getOrCreateDevice := func(devName string) int {
 		if idx, ok := deviceIndexMap[devName]; ok {
@@ -330,6 +514,7 @@ func parseIostatChunkRange(
 			blockSeen[d] = false
 		}
 		devBlockLines = make(map[int]int)
+		currentTime = ""
 	}
 
 	linesRead := 0
@@ -338,120 +523,125 @@ func parseIostatChunkRange(
 		if linesRead&0xFFF == 0 && ctx != nil && ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		if endOffset > 0 && endOffset < fileSize && startOffset+bytesConsumed >= endOffset {
+			flushBlock()
+			break
+		}
 
-		lineBytes, rErr := reader.ReadSlice('\n')
-		if len(lineBytes) > 0 {
-			bytesConsumed += int64(len(lineBytes))
-			line := BytesTrim(lineBytes)
-			if len(line) > 0 {
-				firstC := line[0]
-
-				// 1. 系统信息头行跳过并更新日期
-				if FastExtractLinuxDateBytes(line, &currDate) {
-					goto checkChunkEnd
+		lineBytes, nConsumed, rErr := ReadPhysicalLine(reader, lineBuf)
+		if rErr != nil {
+			if rErr == io.EOF {
+				if len(lineBytes) == 0 {
+					break
 				}
-
-				// 2. 时间戳识别
-				currentPhysicalLine := startLine + linesRead - 1
-				if ts, ok := FastExtractTimestampBytes(line, &currDate, &lastHour, &res.is12Hour); ok {
-					if endOffset > 0 && (startOffset+bytesConsumed) >= endOffset && len(timestamps) > 0 {
-						flushBlock()
-						break
-					}
-
-					flushBlock()
-					hasSeenFirstTimestamp = true
-					currentTime = ts
-					lastTimeLine = currentPhysicalLine
-					goto checkChunkEnd
-				}
-
-				if !hasSeenFirstTimestamp || !inWindow {
-					goto checkChunkEnd
-				}
-
-				if firstC == '[' || firstC == ']' || firstC == '(' || firstC == ')' || firstC == '#' || firstC == ';' {
-					goto checkChunkEnd
-				}
-
-				if firstC == 'a' && bytes.HasPrefix(line, []byte("avg-cpu:")) {
-					goto checkChunkEnd
-				}
-
-				// 3. 匹配 Device / 设备 表头行
-				if (firstC == 'D' || firstC == 'd') && (BytesHasPrefixFold(line, []byte("device")) || BytesHasPrefixFold(line, []byte("设备"))) {
-					headers := FastSplitFields(line, fieldsBuf)
-					headerColToMetricID = make([]int, len(headers))
-					for i, p := range headers {
-						col := strings.ToLower(string(bytes.TrimSuffix(p, []byte(":"))))
-						res.headerSeenCols[col] = true
-						if mID, ok := metricKeyToID[col]; ok {
-							headerColToMetricID[i] = mID
-						} else {
-							headerColToMetricID[i] = -1
-						}
-					}
-					hasSeenHeaders = true
-					goto checkChunkEnd
-				}
-
-				if !hasSeenHeaders {
-					goto checkChunkEnd
-				}
-
-				// 4. 数据行切分 (0堆分配)
-				parts := FastSplitFields(line, fieldsBuf)
-				if len(parts) != len(headerColToMetricID) {
-					goto checkChunkEnd
-				}
-
-				devBytes := parts[0]
-				if !isValidDeviceNameBytes(devBytes) {
-					goto checkChunkEnd
-				}
-				if matcher != nil && matcher.IsActive() && !matcher.Matches(string(devBytes)) {
-					goto checkChunkEnd
-				}
-
-				hasValidNum := false
-				for i := 1; i < len(parts); i++ {
-					if _, ok := ParseFloatBytes(parts[i]); ok {
-						hasValidNum = true
-						break
-					}
-				}
-				if !hasValidNum {
-					goto checkChunkEnd
-				}
-
-				devName := string(devBytes)
-				devIdx := getOrCreateDevice(devName)
-
-				bVals := blockVals[devIdx]
-				for i := 1; i < len(parts); i++ {
-					mID := headerColToMetricID[i]
-					if mID < 0 {
-						continue
-					}
-					if fv, ok := ParseFloatBytes(parts[i]); ok {
-						bVals[mID] = math.Round(fv*100) / 100
-						res.headerSeenCols[defaultIostatMetricOrder[mID]] = true
-					}
-				}
-				blockSeen[devIdx] = true
-				devBlockLines[devIdx] = currentPhysicalLine
+			} else {
+				return nil, rErr
 			}
+		}
+		bytesConsumed += nConsumed
+		line := BytesTrim(lineBytes)
+		if len(line) > 0 {
+			firstC := line[0]
+
+			// 1. 系统信息头行跳过并更新日期
+			if FastExtractLinuxDateBytes(line, &currDate) {
+				goto checkChunkEnd
+			}
+
+			// 2. 时间戳识别
+			currentPhysicalLine := startLine + linesRead - 1
+			if ts, ok := FastExtractTimestampBytes(line, &currDate, &lastHour, &res.is12Hour); ok {
+				if currentTime != "" && ts != currentTime {
+					flushBlock()
+					if endOffset > 0 && endOffset < fileSize && (startOffset+bytesConsumed) >= endOffset && len(timestamps) > 0 {
+						break
+					}
+				}
+				hasSeenFirstTimestamp = true
+				currentTime = ts
+				lastTimeLine = currentPhysicalLine
+				goto checkChunkEnd
+			}
+
+			if !hasSeenFirstTimestamp || !inWindow {
+				goto checkChunkEnd
+			}
+
+			if firstC == '[' || firstC == ']' || firstC == '(' || firstC == ')' || firstC == '#' || firstC == ';' {
+				goto checkChunkEnd
+			}
+
+			if firstC == 'a' && bytes.HasPrefix(line, []byte("avg-cpu:")) {
+				goto checkChunkEnd
+			}
+
+			// 3. 匹配 Device / 设备 表头行
+			if (firstC == 'D' || firstC == 'd') && (BytesHasPrefixFold(line, []byte("device")) || BytesHasPrefixFold(line, []byte("设备"))) {
+				headers := FastSplitFields(line, fieldsBuf)
+				headerColToMetricID = make([]int, len(headers))
+				for i, p := range headers {
+					col := strings.ToLower(string(bytes.TrimSuffix(p, []byte(":"))))
+					res.headerSeenCols[col] = true
+					if mID, ok := metricKeyToID[col]; ok {
+						headerColToMetricID[i] = mID
+					} else {
+						headerColToMetricID[i] = -1
+					}
+				}
+				hasSeenHeaders = true
+				goto checkChunkEnd
+			}
+
+			if !hasSeenHeaders {
+				goto checkChunkEnd
+			}
+
+			// 4. 数据行切分 (0堆分配)
+			parts := FastSplitFields(line, fieldsBuf)
+			if len(parts) != len(headerColToMetricID) {
+				goto checkChunkEnd
+			}
+
+			devBytes := parts[0]
+			if !isValidDeviceNameBytes(devBytes) {
+				goto checkChunkEnd
+			}
+			if matcher != nil && matcher.IsActive() && !matcher.Matches(string(devBytes)) {
+				goto checkChunkEnd
+			}
+
+			hasValidNum := false
+			for i := 1; i < len(parts); i++ {
+				if _, ok := ParseFloatBytes(parts[i]); ok {
+					hasValidNum = true
+					break
+				}
+			}
+			if !hasValidNum {
+				goto checkChunkEnd
+			}
+
+			devName := string(devBytes)
+			devIdx := getOrCreateDevice(devName)
+
+			bVals := blockVals[devIdx]
+			for i := 1; i < len(parts); i++ {
+				mID := headerColToMetricID[i]
+				if mID < 0 {
+					continue
+				}
+				if fv, ok := ParseFloatBytes(parts[i]); ok {
+					bVals[mID] = math.Round(fv*100) / 100
+					res.headerSeenCols[defaultIostatMetricOrder[mID]] = true
+				}
+			}
+			blockSeen[devIdx] = true
+			devBlockLines[devIdx] = currentPhysicalLine
 		}
 
 	checkChunkEnd:
-		if rErr != nil {
-			if rErr == io.EOF {
-				break
-			}
-			if rErr == bufio.ErrBufferFull {
-				continue
-			}
-			return nil, rErr
+		if rErr == io.EOF {
+			break
 		}
 	}
 
@@ -475,6 +665,9 @@ func parseIostatChunkRange(
 }
 
 func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseContext) (*model.ChartDataResponse, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	fileInfo, err := os.Stat(pCtx.TargetFilePath)
 	if err != nil {
 		return nil, err
@@ -491,44 +684,77 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 	}
 
 	fileSize := fileInfo.Size()
-	ranges := PlanFileChunkRanges(pCtx.TargetFilePath, fileSize, 2*1024*1024, 16)
-	numWorkers := len(ranges)
+
+	// 探测文件首部，提取基准日期与初始 Device 表头
+	var initialHeaderColToMetricID []int
+	if probeFile, err := os.Open(pCtx.TargetFilePath); err == nil {
+		scanner := bufio.NewScanner(probeFile)
+		linesChecked := 0
+		fieldsBuf := make([][]byte, 64)
+		for scanner.Scan() && linesChecked < 100 {
+			linesChecked++
+			lineBytes := scanner.Bytes()
+			line := BytesTrim(lineBytes)
+			FastExtractLinuxDateBytes(line, &currDate)
+			if len(line) > 0 && (line[0] == 'D' || line[0] == 'd') && (BytesHasPrefixFold(line, []byte("device")) || BytesHasPrefixFold(line, []byte("设备"))) {
+				headers := FastSplitFields(line, fieldsBuf)
+				initialHeaderColToMetricID = make([]int, len(headers))
+				for i, p := range headers {
+					col := strings.ToLower(string(bytes.TrimSuffix(p, []byte(":"))))
+					if mID, ok := metricKeyToID[col]; ok {
+						initialHeaderColToMetricID[i] = mID
+					} else {
+						initialHeaderColToMetricID[i] = -1
+					}
+				}
+				break
+			}
+		}
+		probeFile.Close()
+	}
+
+	plans := planIostatChunks(ctx, pCtx.TargetFilePath, fileSize, 2*1024*1024, 16, currDate, initialHeaderColToMetricID)
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	numWorkers := len(plans)
 	var chunks []*iostatChunkData
 
 	deviceMatcher, _ := CompileDeviceMatcher(pCtx.DeviceIncludePattern, pCtx.DeviceExcludePattern)
 
 	if numWorkers <= 1 {
 		// 单 Worker 极速流式快扫
-		singleChunk, sErr := parseIostatChunkRange(ctx, pCtx.TargetFilePath, 0, 0, ranges[0].StartLine, currDate, pCtx.StartTime, pCtx.EndTime, deviceMatcher)
+		p := plans[0]
+		singleChunk, sErr := parseIostatChunkRange(ctx, pCtx.TargetFilePath, 0, 0, p.StartLine, p.InheritedDate, pCtx.StartTime, pCtx.EndTime, deviceMatcher, p.InheritedMetricCols)
 		if sErr != nil {
 			return nil, sErr
 		}
 		chunks = []*iostatChunkData{singleChunk}
 	} else {
-		// 多核 CPU 并行分块流式解析 (榨干多核心算力)
+		// 多核 CPU 并行分块流式解析 (采样边界对齐)
 		chunks = make([]*iostatChunkData, numWorkers)
 		var wg sync.WaitGroup
 		var firstErr error
 		var errOnce sync.Once
 
-		for _, r := range ranges {
+		for _, p := range plans {
 			if ctx != nil && ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
 			wg.Add(1)
-			go func(cr FileChunkRange) {
+			go func(cp iostatChunkPlan) {
 				defer wg.Done()
 				if ctx != nil && ctx.Err() != nil {
 					errOnce.Do(func() { firstErr = ctx.Err() })
 					return
 				}
-				cData, cErr := parseIostatChunkRange(ctx, pCtx.TargetFilePath, cr.StartOffset, cr.EndOffset, cr.StartLine, currDate, pCtx.StartTime, pCtx.EndTime, deviceMatcher)
+				cData, cErr := parseIostatChunkRange(ctx, pCtx.TargetFilePath, cp.StartOffset, cp.EndOffset, cp.StartLine, cp.InheritedDate, pCtx.StartTime, pCtx.EndTime, deviceMatcher, cp.InheritedMetricCols)
 				if cErr != nil {
 					errOnce.Do(func() { firstErr = cErr })
 					return
 				}
-				chunks[cr.Index] = cData
-			}(r)
+				chunks[cp.Index] = cData
+			}(p)
 		}
 
 		wg.Wait()
@@ -1199,13 +1425,13 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 				mediaTypeStr = string(st.MediaType)
 			}
 			series = append(series, model.ChartSeries{
-				Name:        displayName,
-				Group:       sGroup,
-				Target:      dev,
-				Metric:      metricKey,
-				Unit:        meta.Unit,
-				ChartType:   "line",
-				Color:       meta.Color,
+				Name:      displayName,
+				Group:     sGroup,
+				Target:    dev,
+				Metric:    metricKey,
+				Unit:      meta.Unit,
+				ChartType: "line",
+				Color:     meta.Color,
 				Tags: map[string]string{
 					"device":     dev,
 					"media_type": mediaTypeStr,
@@ -1250,10 +1476,15 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 			Data:        finalTimestamps,
 			LineNumbers: finalTimeLineNumbers,
 		},
-		Groups:       finalGroups,
-		Series:       series,
-		TotalPoints:  rawTotal,
-		TimeFormat:   func() string { if is12HourGlobal { return "12h" }; return "24h" }(),
+		Groups:      finalGroups,
+		Series:      series,
+		TotalPoints: rawTotal,
+		TimeFormat: func() string {
+			if is12HourGlobal {
+				return "12h"
+			}
+			return "24h"
+		}(),
 		Heatmap:      heatmapData,
 		ViewMode:     viewMode,
 		SelectedCore: drillDisk,
@@ -1424,5 +1655,3 @@ func ExtractCriticalSpikesFromReader(r io.Reader, maxSpikes int) ([]model.Metric
 
 	return anomalies, nil
 }
-
-
