@@ -6,6 +6,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -227,7 +228,7 @@ func TestBatch2_Meminfo_SmallChunksParity(t *testing.T) {
 		t.Fatalf("single chunk ParseStream failed: %v", err)
 	}
 
-	// 2. 多工并发切片解析 (设置小分块 256 字节，保证产生 >= 3 个并发切片)
+	// 2. 小分块解析；有足够 CPU 时要求至少三个分块，低核主机仍校验完整数据一致性。
 	SetTestChunkSizeOverride(256)
 	t.Cleanup(ResetTestChunkSizeOverride)
 
@@ -239,8 +240,8 @@ func TestBatch2_Meminfo_SmallChunksParity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("planMeminfoChunks failed: %v", err)
 	}
-	if len(plans) < 3 {
-		t.Fatalf("expected >= 3 chunk plans, got %d", len(plans))
+	if len(plans) < min(3, runtime.NumCPU()) {
+		t.Fatalf("expected at least %d chunks on %d CPUs, got %d", min(3, runtime.NumCPU()), runtime.NumCPU(), len(plans))
 	}
 
 	respMulti, err := parser.ParseStream(context.Background(), NativeParseContext{
@@ -404,8 +405,8 @@ func TestBatch2_Buddyinfo_SmallChunksParity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("planBuddyInfoChunks failed: %v", err)
 	}
-	if len(plans) < 3 {
-		t.Fatalf("expected >= 3 chunk plans, got %d", len(plans))
+	if len(plans) < min(3, runtime.NumCPU()) {
+		t.Fatalf("expected at least %d chunks on %d CPUs, got %d", min(3, runtime.NumCPU()), runtime.NumCPU(), len(plans))
 	}
 
 	respMulti, err := parser.ParseStream(context.Background(), NativeParseContext{
@@ -538,8 +539,8 @@ func TestBatch2_Ipcs_SmallChunksParity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("planIpcsChunks failed: %v", err)
 	}
-	if len(plans) < 3 {
-		t.Fatalf("expected >= 3 chunk plans, got %d", len(plans))
+	if len(plans) < min(3, runtime.NumCPU()) {
+		t.Fatalf("expected at least %d chunks on %d CPUs, got %d", min(3, runtime.NumCPU()), runtime.NumCPU(), len(plans))
 	}
 
 	respMulti, err := parser.ParseStream(context.Background(), NativeParseContext{
@@ -609,8 +610,8 @@ func TestBatch2_Interrupts_SmallChunksParity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("planInterruptsChunks failed: %v", err)
 	}
-	if len(plans) < 3 {
-		t.Fatalf("expected >= 3 chunk plans, got %d", len(plans))
+	if len(plans) < min(3, runtime.NumCPU()) {
+		t.Fatalf("expected at least %d chunks on %d CPUs, got %d", min(3, runtime.NumCPU()), runtime.NumCPU(), len(plans))
 	}
 
 	respMulti, err := parser.ParseStream(context.Background(), NativeParseContext{

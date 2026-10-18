@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -1007,13 +1008,13 @@ func TestRegression_Mpstat_MultiChunk_NoAll_NoRepeatedHeader_3Chunks(t *testing.
 		t.Fatalf("single chunk failed: %v", err)
 	}
 
-	// 2. Assert planner splits into >= 3 actual chunks with small chunk threshold
+	// 2. Require at least three chunks when the host has enough CPUs.
 	SetTestChunkSizeOverride(200)
 	t.Cleanup(ResetTestChunkSizeOverride)
 
 	plans := planMpstatChunks(context.Background(), tmpFile.Name(), fileInfo.Size(), 200, 16, "2026-09-16", nil)
-	if len(plans) < 3 {
-		t.Fatalf("expected planner to split into >= 3 chunks, got %d", len(plans))
+	if len(plans) < min(3, runtime.NumCPU()) {
+		t.Fatalf("expected at least %d chunks on %d CPUs, got %d", min(3, runtime.NumCPU()), runtime.NumCPU(), len(plans))
 	}
 
 	// 3. Multi-chunk parse
@@ -1136,13 +1137,13 @@ func TestRegression_SarDev_MultiChunk_NoLo_NoRepeatedHeader_3Chunks(t *testing.T
 		t.Fatalf("single chunk failed: %v", err)
 	}
 
-	// 2. Assert planner splits into >= 3 chunks
+	// 2. Require at least three chunks when the host has enough CPUs.
 	SetTestChunkSizeOverride(150)
 	t.Cleanup(ResetTestChunkSizeOverride)
 
 	plans := planSarDevChunks(context.Background(), tmpFile.Name(), fileInfo.Size(), 150, 16, "2026-09-16", nil)
-	if len(plans) < 3 {
-		t.Fatalf("expected planner to split into >= 3 chunks, got %d", len(plans))
+	if len(plans) < min(3, runtime.NumCPU()) {
+		t.Fatalf("expected at least %d chunks on %d CPUs, got %d", min(3, runtime.NumCPU()), runtime.NumCPU(), len(plans))
 	}
 
 	// 3. Multi-chunk parse

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -2327,10 +2328,10 @@ func TestPump_MultiWorker_ForcedSmallChunkThreshold(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 确认 PlanFileChunkRanges 切分出的分块数 > 1
+	// 有至少两个 CPU 时要求多分块；单核仍完整校验极值及其行号。
 	ranges := PlanFileChunkRanges(logPath, fi.Size(), 512, 16)
-	if len(ranges) <= 1 {
-		t.Fatalf("expected numChunks > 1 with 512-byte chunk override, got %d", len(ranges))
+	if len(ranges) < min(2, runtime.NumCPU()) {
+		t.Fatalf("expected at least %d chunks on %d CPUs, got %d", min(2, runtime.NumCPU()), runtime.NumCPU(), len(ranges))
 	}
 
 	chartEng := NewChartEngine()

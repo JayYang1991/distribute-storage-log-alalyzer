@@ -28,6 +28,11 @@ jobs:
         run: |
           go test -v ./...
 
+      - name: Guard chart tests on a single CPU
+        run: |
+          cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
+          taskset -c "$cpu" go test ./internal/worker -count=1
+
       - name: Build and Package
         run: |
           chmod +x ./package.sh
