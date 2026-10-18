@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -84,8 +85,9 @@ func TestStreaming_SelectedOrdinaryValuesBeyond64Samples(t *testing.T) {
 		if !found {
 			t.Fatal("other target peak was lost")
 		}
-		if !strings.Contains(actual.Resolution, fmt.Sprintf("%d核", workers)) {
-			t.Fatalf("did not exercise %d workers: %s", workers, actual.Resolution)
+		expectedWorkers := min(workers, runtime.NumCPU())
+		if !strings.Contains(actual.Resolution, fmt.Sprintf("%d核", expectedWorkers)) {
+			t.Fatalf("requested up to %d workers on %d CPUs, expected %d: %s", workers, runtime.NumCPU(), expectedWorkers, actual.Resolution)
 		}
 	}
 }
@@ -98,8 +100,8 @@ func TestStreaming_ChunkContextAndReorderedHeaders(t *testing.T) {
 			if engine == "meminfo" {
 				b.WriteString("timestamp MemTotal MemFree MemAvailable\n")
 			}
-			// Four large, distinct samples force genuine four-way parsing. Headers change
-			// before the later cuts and are deliberately not repeated in those chunks.
+			// Distinct samples carry date and column changes before the later cuts.
+			// Headers are deliberately not repeated in the subsequent chunks.
 			for i := 0; i < 24; i++ {
 				sampleTime := time.Date(2026, 9, 16, 20, 0, 0, 0, time.UTC).Add(time.Duration(i) * time.Hour)
 				if i >= 6 {
@@ -175,15 +177,37 @@ func TestStreaming_ChunkContextAndReorderedHeaders(t *testing.T) {
 				t.Fatal(err)
 			}
 			assertSelectedRawSamples(t, ref, actual)
-			// Planning itself must recover the latest inherited columns and authoritative date.
+			// Exercise four actual metadata chunks even on a single-core host.
+			// The production planner intentionally caps concurrency by CPU count;
+			// explicit ranges keep cross-boundary state coverage independent of it.
 			size := int64(b.Len())
-			ranges := PlanFileChunkRanges(file, size, 128, 4)
+			offsets := []int64{0, size / 4, 2 * (size / 4), 3 * (size / 4)}
+			startLines := ComputeChunkStartLines(file, offsets)
+			ranges := make([]FileChunkRange, 4)
+			for i, start := range offsets {
+				end := size
+				if i+1 < len(offsets) {
+					end = offsets[i+1]
+				}
+				ranges[i] = FileChunkRange{Index: i, StartOffset: start, EndOffset: end, StartLine: startLines[i]}
+			}
 			states, _, _, err := scanChartChunkStates(context.Background(), file, ranges, engine, "2001-01-01")
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(states) != 4 || len(states[3].header) == 0 || !strings.HasPrefix(states[3].date, "2026-09-") {
-				t.Fatalf("lost inherited context: %+v", states)
+			if len(states) != 4 {
+				t.Fatalf("expected four explicit metadata chunks, got %d", len(states))
+			}
+			wantHeader := map[string]string{
+				"iostat":  "Device %util w/s r/s",
+				"mpstat":  "10:00:00 CPU %idle %sys %usr",
+				"sar_dev": "10:00:00 IFACE txpck/s rxpck/s txkB/s rxkB/s",
+				"meminfo": "MemAvailable MemFree MemTotal",
+			}[engine]
+			for i := 2; i < len(states); i++ {
+				if states[i].date != "2026-09-20" || strings.Join(states[i].header, " ") != wantHeader {
+					t.Fatalf("chunk %d lost inherited date/columns: %+v, want 2026-09-20 and %q", i, states[i], wantHeader)
+				}
 			}
 		})
 	}
