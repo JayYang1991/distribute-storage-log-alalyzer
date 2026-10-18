@@ -1024,32 +1024,88 @@ func TestSingleFileMetrics_RealRoutesEndToEnd(t *testing.T) {
 	}
 
 	// 4. 取消终态指标
-	httpReqCancel := httptest.NewRequest(http.MethodPost, "/api/reports/ai-single-file/runs", bytes.NewReader(reqBody1))
+	// 缓存命中可能在创建接口返回后、取消前完成；明确阻塞模型请求，保证取消真实运行中的任务。
+	modelStarted := make(chan struct{}, 1)
+	releaseModel := make(chan struct{})
+	blockingModel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		modelStarted <- struct{}{}
+		select {
+		case <-r.Context().Done():
+		case <-releaseModel:
+		}
+	}))
+	defer blockingModel.Close()
+	defer close(releaseModel)
+	cancelCfg, _ := srv.aiSvc.GetEffectiveConfig("alice")
+	cancelCfg.BaseURL = blockingModel.URL
+	if err := srv.aiSvc.UpdateUserConfig("alice", cancelCfg); err != nil {
+		t.Fatal(err)
+	}
+	cancelBody, err := json.Marshal(model.SingleFileAIRunRequest{
+		ArchiveID:    "arc-alice-1",
+		FilePath:     "storage.log",
+		Levels:       []string{"WARN", "ERROR"},
+		ForceRefresh: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpReqCancel := httptest.NewRequest(http.MethodPost, "/api/reports/ai-single-file/runs", bytes.NewReader(cancelBody))
 	httpReqCancel.Header.Set("Authorization", "Bearer token-alice")
 	httpReqCancel.Header.Set("Content-Type", "application/json")
 	wCancel := httptest.NewRecorder()
 	srv.handleAISingleFileRuns(wCancel, httpReqCancel)
+	if wCancel.Code != http.StatusCreated {
+		t.Fatalf("创建取消用例任务失败: %d %s", wCancel.Code, wCancel.Body.String())
+	}
 	var respCancel model.SingleFileAIRun
-	_ = json.Unmarshal(wCancel.Body.Bytes(), &respCancel)
-
-	// 立即取消
-	_, cErr := srv.getSingleFileRunManager().CancelRun(respCancel.RunID, "alice", false)
-	if cErr != nil {
-		t.Fatalf("取消任务失败: %v", cErr)
+	if err := json.Unmarshal(wCancel.Body.Bytes(), &respCancel); err != nil {
+		t.Fatal(err)
+	}
+	mgr := srv.getSingleFileRunManager()
+	active := mgr.GetActiveRun(respCancel.RunID)
+	if active == nil {
+		t.Fatal("取消用例任务不在活跃任务表中")
+	}
+	defer active.Cancel("测试清理")
+	select {
+	case <-modelStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("取消用例未进入模型请求阶段")
 	}
 
-	deadline = time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		r, err := srv.getSingleFileRunManager().GetRun(respCancel.RunID)
-		if err == nil && r != nil && r.Status.IsTerminal() {
-			break
+	// 通过真实取消路由终止正在等待模型响应的任务。
+	cancelURL := "/api/reports/ai-single-file/runs/" + respCancel.RunID + "/cancel"
+	cancelRun := func() {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, cancelURL, nil)
+		req.Header.Set("Authorization", "Bearer token-alice")
+		w := httptest.NewRecorder()
+		srv.handleAISingleFileRuns(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("取消任务失败: %d %s", w.Code, w.Body.String())
 		}
-		time.Sleep(20 * time.Millisecond)
+	}
+	cancelRun()
+
+	select {
+	case <-active.executionDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("取消后执行协程未退出")
+	}
+	savedCancel, err := st.GetSingleFileRun(respCancel.RunID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if savedCancel.Status != model.SingleFileRunStatusCancelled {
+		t.Fatalf("期望取消终态已持久化，实际为 %s", savedCancel.Status)
 	}
 
+	// 重复取消不得重复累计终态指标。
+	cancelRun()
 	cancelledCount := getMetricValue(`dist_log_single_file_runs_terminal_total{status="cancelled"}`)
-	if cancelledCount <= 0 {
-		t.Errorf("期望 cancelled runs terminal > 0, 实际为 %d", cancelledCount)
+	if cancelledCount != 1 {
+		t.Errorf("期望 cancelled runs terminal == 1, 实际为 %d", cancelledCount)
 	}
 }
 
