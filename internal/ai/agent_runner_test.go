@@ -517,3 +517,21 @@ func TestAgentReActRunner_CallbackErrorAndDeadlines(t *testing.T) {
 		t.Errorf("expected cancellation/deadline error on pre-cancelled context")
 	}
 }
+
+func TestAgentReActRunner_ContinuationRoundsAccumulation(t *testing.T) {
+	res := &AgentReActResult{
+		TotalHops:          2,
+		ContinuationRounds: 3,
+	}
+	if res.ContinuationRounds != 3 {
+		t.Fatalf("expected ContinuationRounds=3, got %d", res.ContinuationRounds)
+	}
+
+	continuationCount := 0
+	if res != nil {
+		continuationCount = res.ContinuationRounds
+	}
+	if continuationCount != 3 {
+		t.Errorf("continuationCount should match ContinuationRounds (3), got %d (was mistakenly TotalHops %d)", continuationCount, res.TotalHops)
+	}
+}

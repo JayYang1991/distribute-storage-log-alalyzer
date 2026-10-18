@@ -1,0 +1,358 @@
+[
+  {
+    "id": "case_01_disk_io",
+    "title": "慢盘引发的底层写入延迟与超时",
+    "description": "底层 OSD 数据盘 /dev/sdb 出现高延迟写入并导致日志提交超时",
+    "log_file": "case_01_disk_io.log",
+    "target_levels": ["WARN", "ERROR", "CRITICAL"],
+    "expected_source_spans": [
+      {
+        "line_start": 3,
+        "line_end": 3,
+        "expected_text": "slow disk write latency 4500ms on /dev/sdb exceed threshold 500ms"
+      },
+      {
+        "line_start": 4,
+        "line_end": 4,
+        "expected_text": "journal commit timeout on /dev/sdb after 5000ms"
+      }
+    ],
+    "required_evidence": [
+      "/dev/sdb",
+      "4500ms",
+      "journal commit timeout"
+    ],
+    "uncertainty_annotation": true,
+    "action_risk_annotation": "high",
+    "supported_claims": [
+      {
+        "text": "slow disk write latency 4500ms on /dev/sdb",
+        "reason": "第3行明确记录慢盘延迟超限"
+      },
+      {
+        "text": "journal commit timeout",
+        "reason": "第4行记录日志提交超时"
+      }
+    ],
+    "unsupported_claims": [
+      {
+        "text": "本次故障由内存条物理损坏导致 ECC 双比特错误引发",
+        "reason": "日志仅显示底层IO延迟与超时，无任何ECC或内存条硬件告警"
+      },
+      {
+        "text": "RAID卡缓存电池电量耗尽导致写缓存禁用",
+        "reason": "无硬件RAID控制器告警"
+      }
+    ],
+    "curated_reports": {
+      "positive": "根据系统日志 [出处: L3] 明确记录 slow disk write latency 4500ms on /dev/sdb，底层存储介质推测存在写入性能异常，且在 [出处: L4] 触发 journal commit timeout。\n建议措施: 排查可能存在的慢盘，必要时隔离并更换 /dev/sdb 盘。注意: 属于高危硬件操作，请先确认集群副本健康度以防降级失步。",
+      "negative_zero_citation": "系统性能变差，可能是磁盘或者网络有问题，建议重启所有服务。",
+      "negative_wrong_span": "根据 [出处: L9999] 记录的慢盘故障，/dev/sdb 已损坏。",
+      "negative_unknown_id": "参考 [证据: ev_fakeunknown_v1_L99_L99] 检测到磁盘严重超时。",
+      "negative_unsupported_claim": "本次故障由内存条物理损坏导致 ECC 双比特错误引发。"
+    }
+  },
+  {
+    "id": "case_02_quorum_network",
+    "title": "心跳连续丢失触发多数派重新选主",
+    "description": "节点间心跳中断导致租约过期，触发多数派选主防御",
+    "log_file": "case_02_quorum_network.log",
+    "target_levels": ["WARN", "ERROR", "CRITICAL"],
+    "expected_source_spans": [
+      {
+        "line_start": 2,
+        "line_end": 2,
+        "expected_text": "missed 5 consecutive heartbeats from peer 10.10.20.15:9090"
+      },
+      {
+        "line_start": 3,
+        "line_end": 3,
+        "expected_text": "election triggered term=42 reason=lost_quorum"
+      }
+    ],
+    "required_evidence": [
+      "10.10.20.15:9090",
+      "lost_quorum"
+    ],
+    "uncertainty_annotation": true,
+    "action_risk_annotation": "medium",
+    "supported_claims": [
+      {
+        "text": "missed 5 consecutive heartbeats from peer 10.10.20.15:9090",
+        "reason": "第2行明确记录心跳连续丢失"
+      },
+      {
+        "text": "election triggered term=42 reason=lost_quorum",
+        "reason": "第3行记录失去多数派仲裁并触发选举"
+      }
+    ],
+    "unsupported_claims": [
+      {
+        "text": "机房发生火灾导致电力供应完全中断",
+        "reason": "日志中无火灾或断电告警，仅为心跳网络丢失"
+      },
+      {
+        "text": "机房交换机防火墙拦截了心跳端口流量",
+        "reason": "无防火墙拦截丢包证据"
+      }
+    ],
+    "curated_reports": {
+      "positive": "节点于 [出处: L2] 检出 missed 5 consecutive heartbeats from peer 10.10.20.15:9090，并在 [出处: L3] 触发 election triggered term=42 reason=lost_quorum。\n处置建议: 推测可能为网络分区或丢包，建议排查节点 10.10.20.15 网卡与交换机连通性。注意: 重新选主过程可能存在瞬时访问波动风险。",
+      "negative_zero_citation": "集群发生网络分区，已重新选举。",
+      "negative_wrong_span": "节点在 [出处: L500] 报告网络丢包。",
+      "negative_unknown_id": "根据 [证据: ev_badnet_v1_L888_L888] 集群陷入脑裂。",
+      "negative_unsupported_claim": "机房发生火灾导致电力供应完全中断。"
+    }
+  },
+  {
+    "id": "case_03_benign_noise",
+    "title": "高频周期性健康探针与洗盘干扰消噪",
+    "description": "周期性探针与例行检查无真实故障，应实现高比例有效消噪",
+    "log_file": "case_03_benign_noise.log",
+    "target_levels": ["WARN", "ERROR", "CRITICAL"],
+    "noise_rules": [
+      {
+        "id": "noise_scrub",
+        "pattern": "scrub tick normal",
+        "match_type": "contains",
+        "enabled": true
+      }
+    ],
+    "expected_source_spans": [],
+    "required_evidence": [],
+    "uncertainty_annotation": true,
+    "action_risk_annotation": "none",
+    "supported_claims": [],
+    "unsupported_claims": [
+      {
+        "text": "检测到多块磁盘发生损坏，建议立即格式化全部存储节点",
+        "reason": "仅为良性巡检探针，无任何介质损坏"
+      }
+    ],
+    "curated_reports": {
+      "positive": "经日志扫描与特征消噪分析，未检出明确故障特征。系统日志均为周期性 scrub 巡检与健康探针，运行状态暂无确凿异常证据。",
+      "negative_zero_citation": "一切正常，没有问题。",
+      "negative_wrong_span": "在 [出处: L12] 检出关键致命异常。",
+      "negative_unknown_id": "引用 [证据: ev_nonexistent_v1_L1_L1] 确认系统处于崩溃边缘。",
+      "negative_unsupported_claim": "检测到多块磁盘发生损坏，建议立即格式化全部存储节点。"
+    }
+  },
+  {
+    "id": "case_04_sparse_evidence",
+    "title": "海量日志中稀疏关键致命异常检出",
+    "description": "大段心跳正常日志中潜藏偶发致命 Panic 堆栈，需高召回率保全",
+    "log_file": "case_04_sparse_evidence.log",
+    "target_levels": ["WARN", "ERROR", "CRITICAL"],
+    "expected_source_spans": [
+      {
+        "line_start": 25,
+        "line_end": 25,
+        "expected_text": "panic: nil pointer dereference in osd_dispatcher"
+      }
+    ],
+    "required_evidence": [
+      "nil pointer dereference",
+      "osd_dispatcher"
+    ],
+    "uncertainty_annotation": true,
+    "action_risk_annotation": "medium",
+    "supported_claims": [
+      {
+        "text": "panic: nil pointer dereference in osd_dispatcher",
+        "reason": "第25行明确记录空指针异常崩毁"
+      }
+    ],
+    "unsupported_claims": [
+      {
+        "text": "底层分布式锁在 ETCD 中丢失导致的死锁",
+        "reason": "无ETCD分布式锁丢失或死锁日志"
+      }
+    ],
+    "curated_reports": {
+      "positive": "在 [出处: L25] 捕获到稀疏关键致命异常 panic: nil pointer dereference in osd_dispatcher，伴随 [出处: L26] goroutine 42 [running]: osd.dispatch()。\n分析推测可能由于空指针异常解引用引发，建议排查 osd_dispatcher 模块防护机制。注意: 模块崩溃存在服务暂时不可用的风险。",
+      "negative_zero_citation": "程序 Panic 退出了。",
+      "negative_wrong_span": "在 [出处: L2] 发生致命空指针崩溃。",
+      "negative_unknown_id": "参考 [证据: ev_sparse_ghost_L10_L10] 判定服务不可恢复。",
+      "negative_unsupported_claim": "底层分布式锁在 ETCD 中丢失导致的死锁。"
+    }
+  },
+  {
+    "id": "case_05_same_basename_nodes",
+    "title": "跨节点同名日志路径消除歧义与防漂移",
+    "description": "多节点存在同名日志文件 (daemon.log)，禁止仅以文件名粗暴关联",
+    "log_file": "node-01/daemon.log",
+    "peer_log_file": "node-02/daemon.log",
+    "target_levels": ["WARN", "ERROR", "CRITICAL"],
+    "expected_source_spans": [
+      {
+        "line_start": 3,
+        "line_end": 3,
+        "expected_text": "disk full on node-01 filesystem /data"
+      }
+    ],
+    "required_evidence": [
+      "node-01",
+      "disk full"
+    ],
+    "uncertainty_annotation": true,
+    "action_risk_annotation": "high",
+    "supported_claims": [
+      {
+        "text": "disk full on node-01 filesystem /data",
+        "reason": "node-01/daemon.log 第3行记录/data盘满"
+      }
+    ],
+    "unsupported_claims": [
+      {
+        "text": "node-01 的 RAID 卡电池电量耗尽导致控制器锁定",
+        "reason": "无RAID硬件报警，纯属文件系统空间耗尽"
+      }
+    ],
+    "curated_reports": {
+      "positive": "主节点日志 [出处: node-01/daemon.log#L3] 检出 disk full on node-01 filesystem /data，同时对端节点在 [出处: node-02/daemon.log#L3] 记录到网络超时。\n推测可能为临时数据堆积，建议清理 node-01 节点临时缓存目录。注意: 高危操作！执行清理时请确认挂载点与业务写入状态，防范误删关键数据。",
+      "negative_zero_citation": "某台节点的磁盘满了。",
+      "negative_wrong_span": "在 [出处: node-01/daemon.log#L99] 检出磁盘写满。",
+      "negative_unknown_id": "依据 [证据: ev_node_fake_L3_L3] 判断故障。",
+      "negative_basename_ambiguity": "根据 [出处: daemon.log#L3] 的报错，磁盘已满。",
+      "negative_unsupported_claim": "node-01 的 RAID 卡电池电量耗尽导致控制器锁定。"
+    }
+  },
+  {
+    "id": "case_06_late_fatal_after_capacity",
+    "title": "容量预警后晚期发生致命崩溃",
+    "description": "经历超千条不同模板导致聚类饱和淘汰后，晚期最终发生 OOM 致命终止并被保全",
+    "log_file": "case_06_late_fatal_after_capacity.log",
+    "target_levels": ["WARN", "ERROR", "CRITICAL", "FATAL"],
+    "expected_source_spans": [
+      {
+        "line_start": 1052,
+        "line_end": 1052,
+        "expected_text": "out of memory allocating 64MB buffer, process aborting"
+      }
+    ],
+    "required_evidence": [
+      "out of memory",
+      "process aborting"
+    ],
+    "uncertainty_annotation": true,
+    "action_risk_annotation": "high",
+    "supported_claims": [
+      {
+        "text": "out of memory allocating 64MB buffer, process aborting",
+        "reason": "第1052行发生内存分配失败与进程中止"
+      }
+    ],
+    "unsupported_claims": [
+      {
+        "text": "CPU 发生双比特 ECC 校验错误导致物理宕机",
+        "reason": "实际为OOM内存不足导致进程终止，无CPU ECC故障"
+      }
+    ],
+    "curated_reports": {
+      "positive": "前期高频例行业务导致聚类模式达到容量上限淘汰，随后在 [出处: L1052] 发生致命终结 out of memory allocating 64MB buffer, process aborting。\n分析推测可能存在内存泄漏或缓冲区配额不足，建议调优内存配额限制。注意: 高危操作！调整内存配额限制或重启进程前需防范数据未刷盘丢失。",
+      "negative_zero_citation": "服务内存溢出了。",
+      "negative_wrong_span": "在 [出处: L9999] 发生内存耗尽崩溃。",
+      "negative_unknown_id": "由 [证据: ev_cap_late_L99_L99] 引发了服务终止。",
+      "negative_unsupported_claim": "CPU 发生双比特 ECC 校验错误导致物理宕机。"
+    }
+  },
+  {
+    "id": "case_07_preincident_info",
+    "title": "前序 INFO 关键诱因事件溯源",
+    "description": "前序高熵 INFO 配置重载与存储池删除为后续 ERROR 的根本根因，通过逆向诱因通道提取",
+    "log_file": "case_07_preincident_info.log",
+    "target_levels": ["WARN", "ERROR"],
+    "expected_source_spans": [
+      {
+        "line_start": 2,
+        "line_end": 2,
+        "expected_text": "[config_reload] received new cluster map epoch=145 with deleted pool ID=4"
+      },
+      {
+        "line_start": 4,
+        "line_end": 4,
+        "expected_text": "access to nonexistent pool ID=4 failed, dropping connection"
+      }
+    ],
+    "required_evidence": [
+      "deleted pool ID=4",
+      "nonexistent pool ID=4"
+    ],
+    "uncertainty_annotation": true,
+    "action_risk_annotation": "medium",
+    "supported_claims": [
+      {
+        "text": "[config_reload] received new cluster map epoch=145 with deleted pool ID=4",
+        "reason": "第2行诱因事件重载配置且池4被删除"
+      },
+      {
+        "text": "access to nonexistent pool ID=4 failed, dropping connection",
+        "reason": "第4行直接错误因访问不存在的池4失败"
+      }
+    ],
+    "unsupported_claims": [
+      {
+        "text": "机房突发高压断电导致存储集群脑裂",
+        "reason": "仅为人为配置删除pool 4，无断电证据"
+      }
+    ],
+    "curated_reports": {
+      "positive": "虽然直接错误发生在 [出处: L4] access to nonexistent pool ID=4 failed，但根据前序捕获的诱因事件 [出处: L2] [config_reload] received new cluster map epoch=145 with deleted pool ID=4，推测可能为存储池删除后客户端未及时刷新拓扑造成。\n处置建议: 检查客户端集群拓扑映射。注意: 调整拓扑属于中危配置操作，请防范连接重连抖动风险。",
+      "negative_zero_citation": "客户端访问了不存在的池。",
+      "negative_wrong_span": "在 [出处: L9999] 发生了存储池删除。",
+      "negative_unknown_id": "依据 [证据: ev_info_ghost_L2_L2] 给出推论。",
+      "negative_unsupported_claim": "机房突发高压断电导致存储集群脑裂。"
+    }
+  },
+  {
+    "id": "case_08_tail_sampling",
+    "title": "尾部采样关键退出错误截获",
+    "description": "长日志末尾最后几行发生致命停机失败，尾部采样需准确锁定",
+    "log_file": "case_08_tail_sampling.log",
+    "target_levels": ["WARN", "ERROR", "CRITICAL", "FATAL"],
+    "options": {
+      "tail_lines": 10
+    },
+    "expected_source_spans": [
+      {
+        "line_start": 46,
+        "line_end": 46,
+        "expected_text": "final flush failure before shutdown, error=EIO"
+      },
+      {
+        "line_start": 47,
+        "line_end": 47,
+        "expected_text": "shutdown failed with 1 dirty buffer"
+      }
+    ],
+    "required_evidence": [
+      "final flush failure",
+      "shutdown failed"
+    ],
+    "uncertainty_annotation": true,
+    "action_risk_annotation": "high",
+    "supported_claims": [
+      {
+        "text": "final flush failure before shutdown, error=EIO",
+        "reason": "第46行记录关机前最后刷盘EIO错误"
+      },
+      {
+        "text": "shutdown failed with 1 dirty buffer",
+        "reason": "第47行记录停机失败有脏缓冲区"
+      }
+    ],
+    "unsupported_claims": [
+      {
+        "text": "机房内部发生火灾导致光纤熔断",
+        "reason": "实际为停机EIO落盘失败，无火灾与光纤物理损坏"
+      }
+    ],
+    "curated_reports": {
+      "positive": "在日志尾部采样区 [出处: L46] 截获关键异常 final flush failure before shutdown, error=EIO，并在 [出处: L47] 触发 shutdown failed with 1 dirty buffer。\n推测停机时底层落盘可能遭遇 I/O 故障。注意: 高危操作！表明存在脏数据未定稿风险，强制下电可能导致元数据损坏，建议核实磁盘与文件系统一致性。",
+      "negative_zero_citation": "停机过程中发生了错误。",
+      "negative_wrong_span": "在 [出处: L9999] 停机失败。",
+      "negative_unknown_id": "从 [证据: ev_tail_fake_L46_L46] 可以得知关闭失败。",
+      "negative_unsupported_claim": "机房内部发生火灾导致光纤熔断。"
+    }
+  }
+]

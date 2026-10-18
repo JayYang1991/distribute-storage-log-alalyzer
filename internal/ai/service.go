@@ -434,9 +434,11 @@ type SingleFileLLMStartInfo struct {
 
 // SingleFileAICallbacks 单文件 AI 分析全生命周期回调
 type SingleFileAICallbacks struct {
+	OnScanComplete     func(duration time.Duration, bytesScanned int64) error
 	OnStats            func(stats model.SingleFileAIScanStats) error
 	OnEvents           func(events []SingleFileEvent) error
 	OnLLMStart         func(info SingleFileLLMStartInfo) error
+	OnFirstToken       func()
 	OnChunk            StreamCallback
 	OnAgentThought     func(thought string, hop int) error
 	OnAgentAction      func(action, input string, hop int) error
@@ -768,10 +770,28 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 			}
 		}
 
+		scanStart := time.Now()
+		var scanBytes int64
+		scanRecorded := false
+		if cbs.OnScanComplete != nil {
+			defer func() {
+				if !scanRecorded {
+					_ = cbs.OnScanComplete(time.Since(scanStart), scanBytes)
+				}
+			}()
+		}
 		var sErr error
 		stats, events, sErr = ScanAndFilterSingleFileWithOptions(ctx, fullPath, relPath, levels, noiseIndex, 150, opts)
 		if sErr != nil {
 			return nil, fmt.Errorf("单日志文件扫描消噪失败: %w", sErr)
+		}
+		scanBytes = fiBefore.Size()
+		scanDur := time.Since(scanStart)
+		if cbs.OnScanComplete != nil {
+			scanRecorded = true
+			if scErr := cbs.OnScanComplete(scanDur, scanBytes); scErr != nil {
+				return nil, scErr
+			}
 		}
 
 		// 扫描后源文件一致性校验 (防读取期间文件被截断/轮转变异)
@@ -893,6 +913,8 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 	var terminalWarnings []string
 	promptTokens := 0
 	completionTokens := 0
+	var reactRes *AgentReActResult
+	var outcome *StreamChatOutcome
 
 	var rErr error
 	var sErr error
@@ -920,7 +942,6 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 			TimeoutSec:     runnerTimeout,
 		}, client)
 
-		var reactRes *AgentReActResult
 		reactRes, rErr = runner.Execute(ctx, agentPrompt, RenderSingleFileSystemPromptForBudget(spec.ContextWindow), cbs)
 		if reactRes != nil {
 			agentTraces = reactRes.Traces
@@ -962,11 +983,12 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 				aiStatus = "partial"
 			}
 		}
-		var outcome *StreamChatOutcome
+		chatOpts := DefaultStreamOptions()
+		chatOpts.OnFirstToken = cbs.OnFirstToken
 		outcome, sErr = client.StreamChatWithOutcome(ctx, prompt, AssemblyResult{
 			Prompt:       prompt,
 			SystemPrompt: RenderSingleFileSystemPromptForBudget(spec.ContextWindow),
-		}, streamWrapper)
+		}, streamWrapper, chatOpts)
 
 		if outcome != nil {
 			if outcome.Usage.PromptTokens > 0 {
@@ -1012,16 +1034,24 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 		usageEstimated = true
 	}
 
+	continuationCount := 0
+	if reactRes != nil {
+		continuationCount = reactRes.ContinuationRounds
+	} else if outcome != nil {
+		continuationCount = outcome.ContinuationCount
+	}
+
 	aiResult := &model.AIAnalysisResult{
-		Status:           aiStatus,
-		ModelName:        cfg.Model,
-		Confidence:       confidence,
-		SuggestedActions: actions,
-		RawMarkdown:      rawMarkdown,
-		AnalyzedAt:       time.Now(),
-		PromptTokens:     promptTokens,
-		CompletionTokens: completionTokens,
-		UsageEstimated:   usageEstimated,
+		Status:            aiStatus,
+		ModelName:         cfg.Model,
+		Confidence:        confidence,
+		SuggestedActions:  actions,
+		RawMarkdown:       rawMarkdown,
+		AnalyzedAt:        time.Now(),
+		PromptTokens:      promptTokens,
+		CompletionTokens:  completionTokens,
+		UsageEstimated:    usageEstimated,
+		ContinuationCount: continuationCount,
 	}
 	if len(events) > 0 {
 		aiResult.RootCause = fmt.Sprintf("单文件异常特征: %s", events[0].Content)
@@ -1431,4 +1461,16 @@ func (s *Service) GetCachedRecord(cacheKey string) (*model.SingleFileAICachedRec
 		return nil, false
 	}
 	return s.cacheMgr.Get(cacheKey)
+}
+
+// SetCacheMetricsRecorder 为缓存管理器设置指标记录器
+func (s *Service) SetCacheMetricsRecorder(rec CacheMetricsRecorder) {
+	if s.cacheMgr != nil {
+		s.cacheMgr.SetMetricsRecorder(rec)
+	}
+}
+
+// GetCacheManager 返回缓存管理器
+func (s *Service) GetCacheManager() *SingleFileAICacheManager {
+	return s.cacheMgr
 }

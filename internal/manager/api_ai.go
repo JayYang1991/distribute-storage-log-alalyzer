@@ -847,6 +847,7 @@ func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request
 	}
 
 	// 请求级 Overall Deadline 由准入租约严格保证，统一涵盖 queue, transfer, scan 与多轮 inference
+	syncExecStart := time.Now()
 	analysisTimeout := time.Duration(limits.TotalAnalysisTimeoutSec) * time.Second
 	if analysisTimeout <= 0 {
 		analysisTimeout = 600 * time.Second
@@ -860,7 +861,11 @@ func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request
 	})
 	defer stopAfter()
 
+	acquireStart := time.Now()
 	lease, aErr := ctrl.Acquire(streamCtx, currentUser.Username)
+	if sfm := s.getSingleFileMetrics(); sfm != nil {
+		sfm.RecordStageDuration("queuewait", time.Since(acquireStart).Seconds())
+	}
 	if aErr != nil {
 		if errors.Is(aErr, ErrQueueFull) || errors.Is(aErr, ErrQueueTimeout) {
 			w.Header().Set("Retry-After", strconv.Itoa(limits.QueueWaitTimeoutSec))
@@ -1019,6 +1024,15 @@ func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request
 	)
 
 	if err != nil {
+		termStatus := "failed"
+		if errors.Is(err, context.Canceled) || streamCtx.Err() != nil {
+			termStatus = "cancelled"
+		}
+		if sfm := s.getSingleFileMetrics(); sfm != nil {
+			sfm.RecordRunTerminal(termStatus)
+			sfm.RecordStageDuration("total", time.Since(syncExecStart).Seconds())
+		}
+
 		if streamer == nil {
 			// 未向客户端输出过流式数据，如实映射为标准 HTTP 状态码
 			if errors.Is(err, ErrWorkerBadGateway) || strings.Contains(err.Error(), "格式损坏") || strings.Contains(err.Error(), "额外尾部数据") || strings.Contains(err.Error(), "指纹为空") || strings.Contains(err.Error(), "超出安全上限") {
@@ -1072,6 +1086,24 @@ func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request
 	status := "completed"
 	if result != nil && result.Status != "" {
 		status = result.Status
+	}
+
+	if sfm := s.getSingleFileMetrics(); sfm != nil {
+		sfm.RecordRunTerminal(status)
+		sfm.RecordStageDuration("total", time.Since(syncExecStart).Seconds())
+		if result != nil && result.AIAnalysis != nil && !result.FromCache {
+			totTokens := result.AIAnalysis.PromptTokens + result.AIAnalysis.CompletionTokens
+			if totTokens > 0 {
+				kind := "actual"
+				if result.AIAnalysis.UsageEstimated {
+					kind = "estimated"
+				}
+				sfm.RecordTokens(kind, totTokens)
+			}
+			if result.AIAnalysis.ContinuationCount > 0 {
+				sfm.RecordContinuations(result.AIAnalysis.ContinuationCount)
+			}
+		}
 	}
 
 	donePayload := map[string]interface{}{

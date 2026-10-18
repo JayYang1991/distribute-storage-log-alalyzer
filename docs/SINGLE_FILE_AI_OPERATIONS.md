@@ -1,8 +1,8 @@
 # 单日志文件 AI 深度分析运维与容量保护指南 (Single File AI Operations)
 
-> **当前阶段说明 (Phase 3a + Phase 3b)**:
-> 本文档记录已实现的 **Phase 3a（容量准入保护、有界统计与 Worker 本地结构化扫描）** 与 **Phase 3b（可复用执行 Seam、持久化后台作业 `/api/reports/ai-single-file/runs`、单用户活跃去重/幂等、有界 SSE 重放/重连/取消/停机恢复与 Web 前端授权迁移）**。
-> 当前所有分析由统一的 `executeSingleFileAnalysisSeam` 底层执行驱动，既支持兼容保留的同步流式端点（`/api/reports/ai-stream-file`），也完整支持受控生命周期的异步后台作业（`/api/reports/ai-single-file/runs`）。监控指标与黄金评测基准（Phase 3c）将在后续批次交付。
+> **当前阶段说明 (Phase 3a + Phase 3b + Phase 3c)**:
+> 本文档记录单日志文件 AI 深度分析的完整运维架构：**Phase 3a（容量准入保护、有界统计与 Worker 本地结构化扫描）**、**Phase 3b（可复用执行 Seam、持久化后台作业 `/api/reports/ai-single-file/runs`、单用户活跃去重/幂等、有界 SSE 重放/重连/取消/停机恢复与 Web 前端授权迁移）** 以及 **Phase 3c（低基数 Prometheus 可观测性指标、离线黄金评测基准套件与故障注入保障）**。
+> 当前已实现后台作业生命周期、容量与配额保护、运行指标和离线防退化评估。重启时未完成任务标记为中断；这些验证不代表生产负载或真实模型质量已通过验收。
 
 ---
 
@@ -206,8 +206,133 @@
 
 ---
 
-## 7. 后续演进阶段计划 (Next Batches)
+## 7. 生产可观测性指标与 Prometheus 监控 (Phase 3c)
 
-- **Phase 3c**:
-  - 在 `/metrics` 中扩充单文件分析并发、排队时延、缓存命中率（L1/L2/Scan）、输入字节与 Token 开销的低基数 Prometheus 监控指标。
-  - 引入离线黄金评测套件与自动化验证基准。
+系统通过标准受权 `/metrics` 端点（遵循 Prometheus Text 0.0.4 规范）导出低基数运行指标，杜绝高基数维度注入，支持毫秒级时序监控与精准容量预警。
+
+### 7.1 指标全景矩阵 (Metrics Catalog)
+
+所有单文件 AI 指标统一以 `dist_log_single_file_` 为命名空间：
+
+| 指标全名 | 类型 | 标签 (低基数集合) | 业务与运维含义 |
+| :--- | :--- | :--- | :--- |
+| `dist_log_single_file_admission_requests_total` | Counter | `status`: `accepted` \| `rejected` | 准入控制器的总决策次数，rejected 激增表明系统过载 |
+| `dist_log_single_file_admission_active_slots` | Gauge | 无 | 当前全局正在执行的推演槽位实时占用数 ($\le 3$) |
+| `dist_log_single_file_admission_reserved_slots` | Gauge | 无 | 当前已被预留但尚未消费转正的槽位数 |
+| `dist_log_single_file_admission_pending_queue` | Gauge | 无 | 当前正在 FIFO 队列中排队等待的任务数量 |
+| `dist_log_single_file_api_requests_total` | Counter | `action`: `create_new` \| `create_reused` \| `get` \| `events` \| `cancel` | 单文件 API 各操作访问频次，清晰反映作业创建去重复用率 |
+| `dist_log_single_file_runs_terminal_total` | Counter | `status`: `completed` \| `partial` \| `failed` \| `cancelled` \| `interrupted` | 后台作业终态累计数（严格单次执行仅统计一次） |
+| `dist_log_single_file_stage_duration_seconds` | Histogram | `stage`: `queuewait` \| `transfer` \| `scan` \| `first_token` \| `total` | 各流水线阶段耗时直方图（桶涵盖 5ms 至 600s，保证单调且包含 `+Inf`） |
+| `dist_log_single_file_cache_lookups_total` | Counter | `tier`: `inference_l1` \| `inference_l2` \| `scan_l1`<br>`status`: `hit` \| `miss` | 多级缓存（内存 L1、持久化 L2、扫描制品 L1）查询分布与命中率 |
+| `dist_log_single_file_input_bytes_total` | Counter | `kind`: `scanned` \| `transfer` | 输入体量度量：`scanned` 表示经由本地或 Worker 本地初筛扫描过的原始日志文件大小；`transfer` 严格表示线缆实际网络传输字节数（Worker 扫描 RPC 返回的轻量 JSON 响应体体积，或老版本降级全量下载时的日志体积） |
+| `dist_log_single_file_temp_bytes` | Gauge | 无 | 当前 Manager 节点追踪到的临时解压与下载存储字节数 |
+| `dist_log_single_file_tokens_total` | Counter | `kind`: `actual` \| `estimated` | 大模型 Token 开销累计值（命中推演缓存时不重复计费；支持真实 API 返回与估算兜底） |
+| `dist_log_single_file_continuations_total` | Counter | 无 | 多轮追问、长文本续写与 Agent 跨文件探测迭代总轮数（由模型 length continuation 与 ReAct 每轮真实续写精准累加） |
+
+> [!NOTE]
+> **网络传输量 vs 日志扫描量**:
+> 在远程 Worker 架构下，`scanned` 反映 Worker 端读取磁盘的真实日志体量（例如 500MB），而 `transfer` 仅反映 Manager 与 Worker 之间网络 RPC 往返传输的线缆数据量（通常仅为几十 KB 的结构化 JSON）。两者语义严格分离，杜绝混淆。
+
+> [!IMPORTANT]
+> **低基数硬性原则与结构化运维日志安全脱敏**：
+> 严禁将 `run_id`、`archive_id`、`file_path`、`prompt`、`error_message` 等任意高基数或动态字符串注入 Prometheus 标签。如需追溯特定作业执行明细，请查阅结构化服务日志 `[SingleFileRun]`。
+> 运维日志 `[SingleFileRun]` 彻底剔除了自由格式的 `StatusMessage` 或动态错误文本，仅输出固定的安全枚举 `error_class`（如 `none`, `cancelled`, `interrupted`, `rate_limit_429`, `service_unavailable_503`, `auth_401`, `forbidden_403`, `not_found_404`, `conflict_409`, `payload_too_large_413`, `timeout`, `queue_rejection`, `context_window_exceeded`, `internal_error`），杜绝任何上游凭据、鉴权 Token、敏感日志片段或提示词被结构化日志泄露。
+>
+> **阶段与吞吐指标确定性语义**：
+> - `first_token` 阶段耗时仅在外部 Provider 底层 SSE 解析器接收到首个真实 upstream token 或 reasoning 片段时由 native observer 原生触发；缓存命中或 Agent 本地 fallback 回退路径严禁记录首字样本（样本数增量严格为 0）。
+> - `scan` 阶段耗时通过 defer 确保在成功、失败与任务取消时均如实记录；失败或取消时不虚构 `scanned` 输入字节（字节增量为 0）；Worker 远程扫描时记录扫描源文件体积（不宣称为底层磁盘物理 I/O）；缓存复用时新扫描耗时与新增 `scanned` 字节严格为 0。
+
+### 7.2 生产环境建议告警规则 (Prometheus Alert Rules)
+
+以下阈值仅作为初始配置建议，应结合本环境基线调整，不代表已测得的 SLO。
+
+```yaml
+groups:
+  - name: dist_log_single_file_ai_alerts
+    rules:
+      - alert: SingleFileAIHighAdmissionRejectionRate
+        expr: rate(dist_log_single_file_admission_requests_total{status="rejected"}[5m]) > 0.5
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "单文件 AI 推演排队溢出率偏高"
+          description: "最近 5 分钟内准入控制器拒绝速率 > 0.5/s，排队队列持续打满 (HTTP 429)，建议扩容 max_active_analyses_global 或检查异常突发调用。"
+
+      - alert: SingleFileAILongQueueWait
+        expr: histogram_quantile(0.95, rate(dist_log_single_file_stage_duration_seconds_bucket{stage="queuewait"}[5m])) > 10
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: "单文件 AI 排队等待时间过长 (P95 > 10s)"
+          description: "任务排队等待槽位耗时严重恶化，接近 15s 强制超时阈值。"
+
+      - alert: SingleFileAIFailureSpike
+        expr: sum(rate(dist_log_single_file_runs_terminal_total{status="failed"}[5m])) / clamp_min(sum(rate(dist_log_single_file_runs_terminal_total[5m])), 0.1) > 0.2
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "单文件 AI 推演失败率激增 (> 20%)"
+          description: "后台推演失败比例超过 20%，可能遭遇模型上游 429/503、凭据过期或底层存储只读故障。"
+
+      - alert: SingleFileAITempDiskUsageHigh
+        expr: dist_log_single_file_temp_bytes > 1610612736 # 1.5 GiB
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Manager 临时下载存储池接近 2GiB 硬配额上限"
+          description: "降级传输正在消耗大量磁盘空间，请核对 Worker 扫描 RPC 是否发生网络异常导致全量回退。"
+```
+
+---
+
+## 8. 离线黄金评测基准与回归套件 (Phase 3c Golden Evals)
+
+为了防止在迭代演化过程中发生特征初筛漏报、样本截断漂移或行号出处校验退化，系统引入了**离线确定性黄金评测套件**。
+
+### 8.1 评测基准覆盖场景 (Golden Test Cases)
+
+测试数据位于 `testdata/evals/single_file/`，包含 8 大标准典型故障模式：
+
+1. **`case_01_disk_io` (慢盘写入延迟)**: 验证底层 I/O 延迟突增与超时日志精准保留，物理跨度覆盖率 100%。
+2. **`case_02_quorum_network` (多数派心跳丢失)**: 验证网络分区连环超时与重新选主错误链完整捕获。
+3. **`case_03_benign_noise` (高频良性探针与洗盘)**: 验证白名单消噪机制彻底滤除无害高频日志，正向保留零污染。
+4. **`case_04_sparse_evidence` (稀疏致命异常)**: 验证海量正常日志中单行稀疏致命故障（Fatal panic）检出率 100%。
+5. **`case_05_same_basename_nodes` (跨节点同名路径防漂移)**: 跨节点多文件同名时，严格拒绝仅以 basename 模糊引用，强制规范路径或唯一节点定位。
+6. **`case_06_late_fatal_after_capacity` (容量预警晚期 OOM)**: 验证早期容量预警不冲刷晚期致命终结事件，端到端跨度精准锁定。
+7. **`case_07_preincident_info` (前序 INFO 关键诱因溯源)**: 验证前序配置变更与池删除等低级别诱因事件被准确提取作为根因证据。
+8. **`case_08_tail_sampling` (尾部采样关键退出错误)**: 验证长日志尾部截断区间内，进程崩溃终结日志被 100% 完整截获。
+
+### 8.2 评测工具运行指引
+
+项目提供了开箱即用的评测命令行工具：
+
+```bash
+# 1. 默认离线模式运行全量评测 (无网络、无外部模型依赖，毫秒级快速回归)
+go run ./tools/single_file_ai_eval -cases=testdata/evals/single_file/cases.json
+
+# 2. 静默模式输出标准 JSON 报告至文件 (可供 CI/CD 流水线解析)
+go run ./tools/single_file_ai_eval -cases=testdata/evals/single_file/cases.json -quiet -out=eval_report.json
+
+# 3. 在线外部模型评测说明
+# 当前评测套件聚焦于 100% 确定性与物理防退化的离线基准；--live 标志当前显式未实现 (直接返回 NOTIMPLEMENTED 错误退出，严禁发生任何外部真实网络模型调用)
+go run ./tools/single_file_ai_eval -cases=testdata/evals/single_file/cases.json -live  # 将返回错误退出
+```
+
+### 8.3 自动化集成测试与防退化
+
+离线黄金评测基准已被深度整合至常规 Go 测试套件：
+- `internal/ai/single_file_eval_test.go`: 每次执行 `go test ./...` 自动运行全量 8 大黄金用例，对特征召回率、跨度物理覆盖度与负向引证拦截进行全维度断言。
+- `internal/manager/api_ai_metrics_and_faults_test.go`: 覆盖 Prometheus 格式合法性、单调性校验、429/503 限流失败恢复、客户端 EOF 丢失 terminal 权威恢复、Cancel 执行前后配额归零释放、BoltDB 故障降级及模型停机时就绪探针（`/readyz`）健康存活测试。
+
+---
+
+## 9. 真实性与测试套件基线说明 (Testing Baseline Transparency)
+
+- **关于 RCA 语义准确性的客观界定**：
+  确定性离线黄金评测严格专注于**日志特征保留召回率、时空跨度捕获与引证物理定位真实性**。本评测指标不构成对端到端通用根因诊断 (RCA) 语义推演真实性的背书；生产实际复杂根因需由领域专家多维度复核确认。
+- **关于独立测试基线 (Deployer Base Cases)**：
+  本次会话多次观察到既有 `internal/manager/manager_extra_test.go` 中 `TestDeployer_DetectRemoteDisksAndDeploySafety` 波动，末次全仓检查在第 1851 行失败：预期系统挂载安全拦截，实际返回 nil。尚未定位该波动的根因，不将其解释为必须依赖真实物理集群，也不为消除失败修改部署器。全仓命令遇到该失败应标为失败；本次单文件 AI 专项、指标故障注入、离线评估和相关竞态检查独立通过。

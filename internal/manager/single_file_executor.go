@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"dist-log-analyzer/internal/ai"
@@ -103,6 +104,7 @@ func (s *Server) executeSingleFileAnalysisSeam(
 			}
 		}
 
+		transferStart := time.Now()
 		remoteURL := fmt.Sprintf("http://%s:%d/api/worker/storage/download-file?path=%s&extract_path=%s",
 			archive.StorageNodeIP, archive.StorageNodePort, url.QueryEscape(cleanRelPath), url.QueryEscape(archive.ExtractPath))
 		headReq, hErr := http.NewRequestWithContext(ctx, http.MethodHead, remoteURL, nil)
@@ -118,6 +120,9 @@ func (s *Server) executeSingleFileAnalysisSeam(
 			headResp, headErr := client.Do(headReq)
 			if headErr == nil {
 				defer headResp.Body.Close()
+				if sfm := s.getSingleFileMetrics(); sfm != nil {
+					sfm.RecordStageDuration("transfer", time.Since(transferStart).Seconds())
+				}
 				if headResp.StatusCode == http.StatusNotFound {
 					return nil, fmt.Errorf("%w: %s", ErrLogFileNotFound, cleanRelPath)
 				}
@@ -178,6 +183,7 @@ func (s *Server) executeSingleFileAnalysisSeam(
 			}
 		}
 
+		scanStart := time.Now()
 		scanBodyBytes, _ := json.Marshal(scanReqBody)
 		scanURL := fmt.Sprintf("http://%s:%d/api/worker/storage/scan-file", archive.StorageNodeIP, archive.StorageNodePort)
 		scanReq, sReqErr := http.NewRequestWithContext(ctx, http.MethodPost, scanURL, bytes.NewReader(scanBodyBytes))
@@ -256,6 +262,12 @@ func (s *Server) executeSingleFileAnalysisSeam(
 			fileVersion = scanData.FileVersion
 			fileSize = scanData.FileSize
 			workerScanSucceeded = true
+
+			if sfm := s.getSingleFileMetrics(); sfm != nil {
+				sfm.RecordStageDuration("scan", time.Since(scanStart).Seconds())
+				sfm.RecordInputBytes("transfer", int64(len(bodyBytes)))
+				sfm.RecordInputBytes("scanned", scanData.FileSize)
+			}
 		} else if scanResp.StatusCode == http.StatusNotFound {
 			if scanResp.Header.Get("X-Worker-Scan-Supported") == "true" {
 				return nil, fmt.Errorf("%w: %s", ErrLogFileNotFound, cleanRelPath)
@@ -282,10 +294,16 @@ func (s *Server) executeSingleFileAnalysisSeam(
 			if cb.OnStageChange != nil {
 				_ = cb.OnStageChange(model.SingleFileStageTransfer, "检测到旧版 Worker，正在安全回退至流式分块下载...")
 			}
+			fallbackTransferStart := time.Now()
 			var resolveErr error
 			fullPath, cleanRelPath, fileVersion, fileSize, cleanup, resolveErr = s.resolveSingleLogFileWithMeta(ctx, archive, cleanRelPath, expectedVersion, expectedSize)
 			if resolveErr != nil {
 				return nil, resolveErr
+			}
+			if sfm := s.getSingleFileMetrics(); sfm != nil {
+				sfm.RecordStageDuration("transfer", time.Since(fallbackTransferStart).Seconds())
+				sfm.RecordInputBytes("transfer", fileSize)
+				sfm.RecordInputBytes("scanned", fileSize)
 			}
 		}
 	} else {
@@ -336,7 +354,17 @@ func (s *Server) executeSingleFileAnalysisSeam(
 		maxResultBytes = 10 * 1024 * 1024
 	}
 
+	llmStartTime := time.Now()
+	var firstTokenOnce sync.Once
+
 	seamCallbacks := ai.SingleFileAICallbacks{
+		OnScanComplete: func(duration time.Duration, bytesScanned int64) error {
+			if sfm := s.getSingleFileMetrics(); sfm != nil {
+				sfm.RecordStageDuration("scan", duration.Seconds())
+				sfm.RecordInputBytes("scanned", bytesScanned)
+			}
+			return nil
+		},
 		OnStats: func(stats model.SingleFileAIScanStats) error {
 			stats.ArchiveID = archiveID
 			if cb.OnStats != nil {
@@ -351,10 +379,20 @@ func (s *Server) executeSingleFileAnalysisSeam(
 			return nil
 		},
 		OnLLMStart: func(info ai.SingleFileLLMStartInfo) error {
+			if !info.FromCache {
+				llmStartTime = time.Now()
+			}
 			if cb.OnLLMStart != nil {
 				return cb.OnLLMStart(info)
 			}
 			return nil
+		},
+		OnFirstToken: func() {
+			firstTokenOnce.Do(func() {
+				if sfm := s.getSingleFileMetrics(); sfm != nil {
+					sfm.RecordStageDuration("first_token", time.Since(llmStartTime).Seconds())
+				}
+			})
 		},
 		OnAgentThought: func(thought string, hop int) error {
 			if cb.OnAgentThought != nil {

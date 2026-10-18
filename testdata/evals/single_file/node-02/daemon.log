@@ -1,0 +1,4 @@
+2026-10-18 14:00:01 [INFO] node-02 starting daemon
+2026-10-18 14:00:05 [INFO] node-02 status ok
+2026-10-18 14:00:10 [ERROR] network timeout on node-02 interface eth0
+2026-10-18 14:00:15 [WARN] peer unreach on node-02

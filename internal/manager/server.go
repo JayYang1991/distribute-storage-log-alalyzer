@@ -41,6 +41,7 @@ type Server struct {
 	diffSem             chan struct{} // 差分计算最大并发量控制信号量 (默认 3)
 	admissionCtrl       *SingleFileAdmissionController
 	singleFileRunMgr    *SingleFileRunManager
+	singleFileMetrics   *SingleFileMetrics
 	admissionMu         sync.Mutex
 	serverCtx           context.Context
 	serverCancel        context.CancelFunc
@@ -64,7 +65,33 @@ func (s *Server) getAdmissionController() *SingleFileAdmissionController {
 		limits = s.cfg.SingleFileAI
 	}
 	s.admissionCtrl = NewSingleFileAdmissionController(limits)
+	if s.singleFileMetrics != nil {
+		s.admissionCtrl.SetMetricsRecorder(s.singleFileMetrics)
+	}
 	return s.admissionCtrl
+}
+
+func (s *Server) getSingleFileMetrics() *SingleFileMetrics {
+	s.admissionMu.Lock()
+	defer s.admissionMu.Unlock()
+	if s.singleFileMetrics != nil {
+		return s.singleFileMetrics
+	}
+	ctrl := s.admissionCtrl
+	if ctrl == nil {
+		var limits model.SingleFileAILimits
+		if s.cfg != nil {
+			limits = s.cfg.SingleFileAI
+		}
+		ctrl = NewSingleFileAdmissionController(limits)
+		s.admissionCtrl = ctrl
+	}
+	s.singleFileMetrics = NewSingleFileMetrics(ctrl)
+	ctrl.SetMetricsRecorder(s.singleFileMetrics)
+	if s.aiSvc != nil {
+		s.aiSvc.SetCacheMetricsRecorder(s.singleFileMetrics)
+	}
+	return s.singleFileMetrics
 }
 
 func (s *Server) getSingleFileRunManager() *SingleFileRunManager {
@@ -142,6 +169,11 @@ func NewServer(cfg *config.Config, s *store.Store, staticFS http.FileSystem) *Se
 		limits = cfg.SingleFileAI
 	}
 	srv.admissionCtrl = NewSingleFileAdmissionController(limits)
+	srv.singleFileMetrics = NewSingleFileMetrics(srv.admissionCtrl)
+	srv.admissionCtrl.SetMetricsRecorder(srv.singleFileMetrics)
+	if aiService != nil {
+		aiService.SetCacheMetricsRecorder(srv.singleFileMetrics)
+	}
 	srv.serverCtx, srv.serverCancel = context.WithCancel(context.Background())
 	if s != nil {
 		if recCount, recErr := s.RecoverInterruptedSingleFileRuns(); recErr != nil {

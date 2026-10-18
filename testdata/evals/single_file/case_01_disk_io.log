@@ -1,0 +1,5 @@
+2026-10-18 10:00:00 [INFO] osd.1 starting up
+2026-10-18 10:00:05 [INFO] osd.1 cluster map epoch 42
+2026-10-18 10:00:10 [WARN] slow disk write latency 4500ms on /dev/sdb exceed threshold 500ms
+2026-10-18 10:00:12 [ERROR] journal commit timeout on /dev/sdb after 5000ms
+2026-10-18 10:00:15 [INFO] osd.1 waiting for sync

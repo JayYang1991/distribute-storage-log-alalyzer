@@ -50,6 +50,11 @@ type l1ScanEntry struct {
 	byteSize  int64
 }
 
+// CacheMetricsRecorder 缓存指标记录器接口
+type CacheMetricsRecorder interface {
+	RecordCacheLookup(tier, status string)
+}
+
 // SingleFileAICacheManager 单文件 AI 推演二级缓存管理器 (L1 Memory + L2 BoltDB)
 type SingleFileAICacheManager struct {
 	mu               sync.RWMutex
@@ -63,6 +68,14 @@ type SingleFileAICacheManager struct {
 	currentBytes     int64
 	maxScanBytes     int64
 	currentScanBytes int64
+	metrics          CacheMetricsRecorder
+}
+
+// SetMetricsRecorder 配置缓存指标记录器
+func (cm *SingleFileAICacheManager) SetMetricsRecorder(rec CacheMetricsRecorder) {
+	cm.mu.Lock()
+	defer cm.mu.Unlock()
+	cm.metrics = rec
 }
 
 // NewSingleFileAICacheManager 构建二级缓存管理器
@@ -548,21 +561,41 @@ func (cm *SingleFileAICacheManager) Get(cacheKey string) (*model.SingleFileAICac
 		return nil, false
 	}
 
+	var (
+		l1Record *model.SingleFileAICachedRecord
+		l1Hit    bool
+		metrics  CacheMetricsRecorder
+	)
+
 	// 1. 检索 L1 内存
 	cm.mu.RLock()
+	metrics = cm.metrics
 	entry, ok := cm.l1[cacheKey]
 	if ok && time.Now().Before(entry.expiresAt) {
-		record := cloneCachedRecord(entry.record)
-		cm.mu.RUnlock()
-		return record, true
+		l1Record = cloneCachedRecord(entry.record)
+		l1Hit = true
 	}
 	cm.mu.RUnlock()
+
+	if metrics != nil {
+		if l1Hit {
+			metrics.RecordCacheLookup("inference_l1", "hit")
+		} else {
+			metrics.RecordCacheLookup("inference_l1", "miss")
+		}
+	}
+	if l1Hit {
+		return l1Record, true
+	}
 
 	// 2. 检索 L2 BoltDB
 	if cm.store != nil {
 		record, err := cm.store.GetSingleFileAICache(cacheKey)
 		if err == nil && record != nil {
 			if record.Status != "" && record.Status != "completed" {
+				if metrics != nil {
+					metrics.RecordCacheLookup("inference_l2", "miss")
+				}
 				// 严禁复活未完成的推演记录
 				return nil, false
 			}
@@ -593,10 +626,16 @@ func (cm *SingleFileAICacheManager) Get(cacheKey string) (*model.SingleFileAICac
 				cm.currentBytes = cm.currentBytesSumLocked()
 			}
 			cm.mu.Unlock()
+			if metrics != nil {
+				metrics.RecordCacheLookup("inference_l2", "hit")
+			}
 			return cloneCachedRecord(record), true
 		}
 	}
 
+	if metrics != nil {
+		metrics.RecordCacheLookup("inference_l2", "miss")
+	}
 	return nil, false
 }
 
@@ -663,13 +702,28 @@ func (cm *SingleFileAICacheManager) GetScanArtifact(scanKey string) (*SingleFile
 	if scanKey == "" {
 		return nil, false
 	}
+	var (
+		res     *SingleFileScanArtifact
+		hit     bool
+		metrics CacheMetricsRecorder
+	)
 	cm.mu.RLock()
-	defer cm.mu.RUnlock()
+	metrics = cm.metrics
 	entry, ok := cm.scanL1[scanKey]
 	if ok && time.Now().Before(entry.expiresAt) {
-		return cloneScanArtifact(entry.artifact), true
+		res = cloneScanArtifact(entry.artifact)
+		hit = true
 	}
-	return nil, false
+	cm.mu.RUnlock()
+
+	if metrics != nil {
+		if hit {
+			metrics.RecordCacheLookup("scan_l1", "hit")
+		} else {
+			metrics.RecordCacheLookup("scan_l1", "miss")
+		}
+	}
+	return res, hit
 }
 
 // PutScanArtifact 写入单文件扫描初筛中间制品缓存 (实施 maxItems 与 maxScanBytes 淘汰)

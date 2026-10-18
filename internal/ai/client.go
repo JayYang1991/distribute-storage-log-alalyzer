@@ -102,6 +102,7 @@ type StreamOptions struct {
 	PresencePenalty  float64
 	FrequencyPenalty float64
 	MaxTokens        int
+	OnFirstToken     func()
 }
 
 // DefaultStreamOptions 返回系统默认健康解码配置
@@ -175,6 +176,13 @@ func (c *Client) StreamChatWithOutcome(ctx context.Context, prompt string, asm A
 	currentOpts := c.getBaseStreamOptions()
 	if len(opts) > 0 {
 		currentOpts = opts[0]
+	}
+	var firstTokenOnce sync.Once
+	if currentOpts.OnFirstToken != nil {
+		userFT := currentOpts.OnFirstToken
+		currentOpts.OnFirstToken = func() {
+			firstTokenOnce.Do(userFT)
+		}
 	}
 
 	outcome := &StreamChatOutcome{
@@ -601,6 +609,12 @@ func (c *Client) streamSingleRound(
 	var roundUsage TokenUsage
 	inReasoning := false
 
+	notifyFirstToken := func() {
+		if len(opts) > 0 && opts[0].OnFirstToken != nil {
+			opts[0].OnFirstToken()
+		}
+	}
+
 	deliverChunk := func(chunk string) error {
 		if chunk == "" {
 			return nil
@@ -721,6 +735,7 @@ func (c *Client) streamSingleRound(
 					reasoning = c0.Message.Reasoning
 				}
 				if reasoning != "" {
+					notifyFirstToken()
 					if !inReasoning {
 						inReasoning = true
 						if err := deliverChunk("<think>\n"); err != nil {
@@ -743,6 +758,7 @@ func (c *Client) streamSingleRound(
 					content = c0.Text
 				}
 				if content != "" {
+					notifyFirstToken()
 					if inReasoning {
 						inReasoning = false
 						if err := deliverChunk("\n</think>\n\n"); err != nil {
@@ -754,6 +770,7 @@ func (c *Client) streamSingleRound(
 					}
 				}
 			} else if sseResp.Response != "" {
+				notifyFirstToken()
 				if err := deliverChunk(sseResp.Response); err != nil {
 					return false, err
 				}
@@ -763,6 +780,7 @@ func (c *Client) streamSingleRound(
 					reasoning = sseResp.Message.Reasoning
 				}
 				if reasoning != "" {
+					notifyFirstToken()
 					if !inReasoning {
 						inReasoning = true
 						if err := deliverChunk("<think>\n"); err != nil {
@@ -774,6 +792,7 @@ func (c *Client) streamSingleRound(
 					}
 				}
 				if sseResp.Message.Content != "" {
+					notifyFirstToken()
 					if inReasoning {
 						inReasoning = false
 						if err := deliverChunk("\n</think>\n\n"); err != nil {

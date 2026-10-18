@@ -1774,12 +1774,13 @@ type AIAnalysisResult struct {
 	ActionPlan       []string          `json:"action_plan"`                 // 建议的专家处置命令与行动方案
 	SuggestedActions []SuggestedAction `json:"suggested_actions,omitempty"` // 结构化专家处置方案
 	RawMarkdown      string            `json:"raw_markdown"`                // 生成的完整 Markdown 报告
-	PromptTokens     int               `json:"prompt_tokens"`               // 消耗的 Prompt Token 数
-	CompletionTokens int               `json:"completion_tokens"`           // 消耗的输出 Token 数
-	CacheHitTokens   int               `json:"cache_hit_tokens,omitempty"`  // Prompt Caching 命中的 Token 数量
-	UsageEstimated   bool              `json:"usage_estimated,omitempty"`   // 当上游未返回确切 Token Usage 时标记为字符估算值
-	MetricAnomalies  []MetricAnomaly   `json:"metric_anomalies,omitempty"`  // 对齐抽取的底层指标异动
-	AnalyzedAt       time.Time         `json:"analyzed_at"`                 // 分析完成时间
+	PromptTokens      int               `json:"prompt_tokens"`               // 消耗的 Prompt Token 数
+	CompletionTokens  int               `json:"completion_tokens"`           // 消耗的输出 Token 数
+	CacheHitTokens    int               `json:"cache_hit_tokens,omitempty"`  // Prompt Caching 命中的 Token 数量
+	UsageEstimated    bool              `json:"usage_estimated,omitempty"`   // 当上游未返回确切 Token Usage 时标记为字符估算值
+	ContinuationCount int               `json:"continuation_count,omitempty"`// 多轮或 Agent 下钻延续调用次数
+	MetricAnomalies   []MetricAnomaly   `json:"metric_anomalies,omitempty"`  // 对齐抽取的底层指标异动
+	AnalyzedAt        time.Time         `json:"analyzed_at"`                 // 分析完成时间
 }
 
 // AIGlossaryTerm 企业专有术语与缩写定义

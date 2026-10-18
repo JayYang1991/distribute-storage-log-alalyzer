@@ -1,0 +1,5 @@
+2026-10-18 16:00:00 [INFO] cluster node initialized
+2026-10-18 16:00:05 [INFO] [config_reload] received new cluster map epoch=145 with deleted pool ID=4
+2026-10-18 16:00:10 [INFO] client connection from 192.168.1.10
+2026-10-18 16:00:15 [ERROR] access to nonexistent pool ID=4 failed, dropping connection
+2026-10-18 16:00:20 [INFO] connection closed

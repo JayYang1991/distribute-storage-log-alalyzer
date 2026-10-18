@@ -167,9 +167,15 @@ func (s *Server) handleAISingleFileRunCreate(w http.ResponseWriter, r *http.Requ
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	if isExisting {
+		if sfm := s.getSingleFileMetrics(); sfm != nil {
+			sfm.RecordAPIRequest("create_reused")
+		}
 		w.Header().Set("X-Run-Reused", "true")
 		w.WriteHeader(http.StatusOK)
 	} else {
+		if sfm := s.getSingleFileMetrics(); sfm != nil {
+			sfm.RecordAPIRequest("create_new")
+		}
 		w.WriteHeader(http.StatusCreated)
 	}
 
@@ -246,6 +252,10 @@ func (s *Server) handleAISingleFileRunGet(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	if sfm := s.getSingleFileMetrics(); sfm != nil {
+		sfm.RecordAPIRequest("get")
+	}
+
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	_ = json.NewEncoder(w).Encode(run.Snapshot())
 }
@@ -254,6 +264,10 @@ func (s *Server) handleAISingleFileRunEventsByID(w http.ResponseWriter, r *http.
 	if currentUser.Role == "guest" {
 		http.Error(w, "访客模式不支持订阅 AI 事件流", http.StatusForbidden)
 		return
+	}
+
+	if sfm := s.getSingleFileMetrics(); sfm != nil {
+		sfm.RecordAPIRequest("events")
 	}
 
 	mgr := s.getSingleFileRunManager()
@@ -424,6 +438,10 @@ func (s *Server) handleAISingleFileRunCancelByID(w http.ResponseWriter, r *http.
 	if cErr != nil {
 		http.Error(w, "取消任务失败: "+cErr.Error(), http.StatusInternalServerError)
 		return
+	}
+
+	if sfm := s.getSingleFileMetrics(); sfm != nil {
+		sfm.RecordAPIRequest("cancel")
 	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")

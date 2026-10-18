@@ -157,4 +157,9 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprintf(w, "# HELP go_memstats_sys_bytes Number of bytes obtained from system\n")
 	fmt.Fprintf(w, "# TYPE go_memstats_sys_bytes gauge\n")
 	fmt.Fprintf(w, "go_memstats_sys_bytes %d\n", m.Sys)
+
+	// 单文件 AI 深度分析低基数指标 (Prometheus 0.0.4)
+	if sfm := s.getSingleFileMetrics(); sfm != nil {
+		sfm.WriteMetrics(w)
+	}
 }

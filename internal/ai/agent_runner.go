@@ -77,14 +77,15 @@ func isIncompleteToolJSON(raw string) bool {
 
 // AgentReActResult 记录 ReAct 探索执行产物
 type AgentReActResult struct {
-	FinalMarkdown  string
-	Traces         []model.AgentHopTrace
-	PeerEvidences  []model.PeerLogEvidence
-	TotalHops      int
-	HaltedByBudget bool
-	Status         string // completed, partial, failed
-	Usage          TokenUsage
-	Warnings       []string
+	FinalMarkdown      string
+	Traces             []model.AgentHopTrace
+	PeerEvidences      []model.PeerLogEvidence
+	TotalHops          int
+	ContinuationRounds int
+	HaltedByBudget     bool
+	Status             string // completed, partial, failed
+	Usage              TokenUsage
+	Warnings           []string
 }
 
 // AgentReActRunner 驱动单文件与对端跨节点关联 ReAct 探索
@@ -244,12 +245,15 @@ func (r *AgentReActRunner) Execute(
 			SystemPrompt: systemPrompt,
 		}
 
-		roundOutcome, err := r.client.StreamChatWithOutcome(runnerCtx, conversationPrompt, asm, streamWrapper)
+		chatOpts := DefaultStreamOptions()
+		chatOpts.OnFirstToken = cbs.OnFirstToken
+		roundOutcome, err := r.client.StreamChatWithOutcome(runnerCtx, conversationPrompt, asm, streamWrapper, chatOpts)
 		if roundOutcome != nil {
 			result.Usage.PromptTokens += roundOutcome.Usage.PromptTokens
 			result.Usage.CompletionTokens += roundOutcome.Usage.CompletionTokens
 			result.Usage.TotalTokens += roundOutcome.Usage.TotalTokens
 			result.Usage.PromptCacheHitTokens += roundOutcome.Usage.PromptCacheHitTokens
+			result.ContinuationRounds += roundOutcome.ContinuationCount
 			if roundOutcome.Status != "" && roundOutcome.Status != "completed" {
 				result.Status = roundOutcome.Status
 			}
@@ -729,6 +733,7 @@ func (r *AgentReActRunner) Execute(
 			result.Usage.CompletionTokens += synthOutcome.Usage.CompletionTokens
 			result.Usage.TotalTokens += synthOutcome.Usage.TotalTokens
 			result.Usage.PromptCacheHitTokens += synthOutcome.Usage.PromptCacheHitTokens
+			result.ContinuationRounds += synthOutcome.ContinuationCount
 			if synthOutcome.Status != "" && synthOutcome.Status != "completed" {
 				result.Status = synthOutcome.Status
 			}

@@ -167,6 +167,21 @@ func (r *singleFileActiveRun) transitionToTerminal(status model.SingleFileAIRunS
 		r.mu.Unlock()
 	}
 
+	// 记录单文件 AI 终态指标 (严格一次性观测，端到端耗时指标由 executionDone 统一记录)
+	if r.server != nil {
+		if sfm := r.server.getSingleFileMetrics(); sfm != nil {
+			sfm.RecordRunTerminal(string(status))
+		}
+	}
+
+	durMs := int64(0)
+	if !snap.CreatedAt.IsZero() {
+		durMs = time.Since(snap.CreatedAt).Milliseconds()
+	}
+	errClass := determineSafeErrorClass(snap.Status, snap.Error)
+	log.Printf("[SingleFileRun] run_id=%s stage=%s status=%s duration_ms=%d error_class=%s",
+		snap.RunID, snap.Stage, snap.Status, durMs, errClass)
+
 	return true
 }
 
@@ -366,6 +381,15 @@ func (r *singleFileActiveRun) execute(runCtx context.Context) {
 		// 4. 关闭 executionDone 通道，通知外部 shutdown 等待者
 		close(r.executionDone)
 
+		// 严格在 executionDone 关闭并释放全部资源后记录一次端到端 total 耗时
+		if r.server != nil {
+			if sfm := r.server.getSingleFileMetrics(); sfm != nil {
+				if snap := r.Snapshot(); snap != nil && !snap.CreatedAt.IsZero() {
+					sfm.RecordStageDuration("total", time.Since(snap.CreatedAt).Seconds())
+				}
+			}
+		}
+
 		// 5. 在关闭 executionDone 并释放全部资源后，触发终态检查与完成淘汰 (此时本任务已被标记为非执行态，受 completion cap 约束)
 		if r.mgr != nil {
 			r.mgr.notifyRunCompleted()
@@ -379,7 +403,16 @@ func (r *singleFileActiveRun) execute(runCtx context.Context) {
 		"msg":    "任务正在排队等待执行槽位...",
 	})
 
+	waitStart := time.Now()
+	if r.reservation != nil && !r.reservation.createdAt.IsZero() {
+		waitStart = r.reservation.createdAt
+	}
 	lease, aErr := r.reservation.Wait(runCtx)
+	if r.server != nil {
+		if sfm := r.server.getSingleFileMetrics(); sfm != nil {
+			sfm.RecordStageDuration("queuewait", time.Since(waitStart).Seconds())
+		}
+	}
 	if aErr != nil {
 		r.mu.Lock()
 		if r.isTerminalLocked() {
@@ -608,6 +641,24 @@ func (r *singleFileActiveRun) execute(runCtx context.Context) {
 		r.run.Options,
 		callbacks,
 	)
+
+	if result != nil && result.AIAnalysis != nil && r.server != nil && !result.FromCache {
+		totTokens := result.AIAnalysis.PromptTokens + result.AIAnalysis.CompletionTokens
+		if totTokens > 0 {
+			kind := "actual"
+			if result.AIAnalysis.UsageEstimated {
+				kind = "estimated"
+			}
+			if sfm := r.server.getSingleFileMetrics(); sfm != nil {
+				sfm.RecordTokens(kind, totTokens)
+			}
+		}
+		if result.AIAnalysis.ContinuationCount > 0 {
+			if sfm := r.server.getSingleFileMetrics(); sfm != nil {
+				sfm.RecordContinuations(result.AIAnalysis.ContinuationCount)
+			}
+		}
+	}
 
 	// 若在推演期间已由于 Cancel 或 Shutdown 发生终态跃迁
 	r.mu.Lock()
@@ -1385,4 +1436,55 @@ func parseAnySingleFileTime(s string) (time.Time, error) {
 		}
 	}
 	return time.Time{}, fmt.Errorf("无法解析时间格式: %s", s)
+}
+
+func sanitizeLogMessage(msg string) string {
+	if msg == "" {
+		return ""
+	}
+	cleaned := strings.ReplaceAll(msg, "\r", " ")
+	cleaned = strings.ReplaceAll(cleaned, "\n", " ")
+	cleaned = strings.Join(strings.Fields(cleaned), " ")
+
+	if len(cleaned) > 256 {
+		cleaned = cleaned[:256] + "..."
+	}
+	return cleaned
+}
+
+func determineSafeErrorClass(status model.SingleFileAIRunStatus, errMsg string) string {
+	if status == model.SingleFileRunStatusCompleted {
+		return "none"
+	}
+	if status == model.SingleFileRunStatusInterrupted {
+		return "interrupted"
+	}
+	if status == model.SingleFileRunStatusCancelled {
+		return "cancelled"
+	}
+	lower := strings.ToLower(errMsg)
+	switch {
+	case strings.Contains(lower, "429") || strings.Contains(lower, "rate limit") || strings.Contains(lower, "too many requests"):
+		return "rate_limit_429"
+	case strings.Contains(lower, "503") || strings.Contains(lower, "unavailable") || strings.Contains(lower, "service unavailable"):
+		return "service_unavailable_503"
+	case strings.Contains(lower, "401") || strings.Contains(lower, "unauthorized") || strings.Contains(lower, "凭证"):
+		return "auth_401"
+	case strings.Contains(lower, "403") || strings.Contains(lower, "forbidden") || strings.Contains(lower, "越权") || strings.Contains(lower, "权限"):
+		return "forbidden_403"
+	case strings.Contains(lower, "404") || strings.Contains(lower, "not found") || strings.Contains(lower, "不存在"):
+		return "not_found_404"
+	case strings.Contains(lower, "409") || strings.Contains(lower, "conflict") || strings.Contains(lower, "冲突"):
+		return "conflict_409"
+	case strings.Contains(lower, "413") || strings.Contains(lower, "too large") || strings.Contains(lower, "超出最大"):
+		return "payload_too_large_413"
+	case strings.Contains(lower, "timeout") || strings.Contains(lower, "deadline exceeded") || strings.Contains(lower, "超时"):
+		return "timeout"
+	case strings.Contains(lower, "queue") || strings.Contains(lower, "排队"):
+		return "queue_rejection"
+	case strings.Contains(lower, "context window") || strings.Contains(lower, "上下文预算"):
+		return "context_window_exceeded"
+	default:
+		return "internal_error"
+	}
 }

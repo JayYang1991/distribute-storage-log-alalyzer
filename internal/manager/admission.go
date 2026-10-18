@@ -266,6 +266,11 @@ func (r *AdmissionReservation) Release() {
 	}
 }
 
+// AdmissionMetricsRecorder 准入指标记录器接口
+type AdmissionMetricsRecorder interface {
+	RecordAdmissionRequest(status string)
+}
+
 // SingleFileAdmissionController 单文件 AI 推演容量准入控制器 (Phase 3a + 3b)
 // 管理全局最大并发槽位、单用户槽位、FIFO 等待队列与临时存储配额
 type SingleFileAdmissionController struct {
@@ -278,6 +283,7 @@ type SingleFileAdmissionController struct {
 	waiters               []*admissionWaiter
 	currentTempBytes      int64
 	nextWaiterID          uint64
+	metrics               AdmissionMetricsRecorder
 }
 
 // NewSingleFileAdmissionController 实例化准入控制器
@@ -289,6 +295,20 @@ func NewSingleFileAdmissionController(limits model.SingleFileAILimits) *SingleFi
 		reservedActivePerUser: make(map[string]int),
 		waiters:               make([]*admissionWaiter, 0),
 	}
+}
+
+// SetMetricsRecorder 配置准入指标记录器
+func (c *SingleFileAdmissionController) SetMetricsRecorder(rec AdmissionMetricsRecorder) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.metrics = rec
+}
+
+// MetricsSnapshot 获取实时活跃槽位、预留槽位、排队长度与临时存储字节快照 (并发安全无额外锁争用)
+func (c *SingleFileAdmissionController) MetricsSnapshot() (active int, reserved int, pending int, tempBytes int64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.activeGlobal, c.reservedActive, len(c.waiters), c.currentTempBytes
 }
 
 // Reserve 在执行网络/文件探测前原子申请专属预留句柄，防止突发请求绕过 active+pending 容量上限
@@ -303,6 +323,9 @@ func (c *SingleFileAdmissionController) Reserve(username string) (*AdmissionRese
 		c.activePerUser[username]+c.reservedActivePerUser[username] < c.limits.MaxActivePerUser {
 		c.reservedActive++
 		c.reservedActivePerUser[username]++
+		if c.metrics != nil {
+			c.metrics.RecordAdmissionRequest("accepted")
+		}
 		return &AdmissionReservation{
 			controller: c,
 			username:   username,
@@ -313,6 +336,9 @@ func (c *SingleFileAdmissionController) Reserve(username string) (*AdmissionRese
 
 	// 2. 否则需要排队，检查等待队列容量是否超限 (现有 waiters)
 	if len(c.waiters) >= c.limits.MaxPendingQueue {
+		if c.metrics != nil {
+			c.metrics.RecordAdmissionRequest("rejected")
+		}
 		return nil, ErrQueueFull
 	}
 
@@ -325,6 +351,9 @@ func (c *SingleFileAdmissionController) Reserve(username string) (*AdmissionRese
 		done:      make(chan struct{}),
 	}
 	c.waiters = append(c.waiters, waiter)
+	if c.metrics != nil {
+		c.metrics.RecordAdmissionRequest("accepted")
+	}
 
 	return &AdmissionReservation{
 		controller: c,

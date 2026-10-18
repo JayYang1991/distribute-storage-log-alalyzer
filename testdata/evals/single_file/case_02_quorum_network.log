@@ -1,0 +1,5 @@
+2026-10-18 11:00:00 [INFO] mon.a active leader
+2026-10-18 11:00:02 [CRITICAL] missed 5 consecutive heartbeats from peer 10.10.20.15:9090
+2026-10-18 11:00:05 [ERROR] election triggered term=42 reason=lost_quorum
+2026-10-18 11:00:06 [WARN] peer 10.10.20.15:9090 marked down
+2026-10-18 11:00:10 [INFO] election completed

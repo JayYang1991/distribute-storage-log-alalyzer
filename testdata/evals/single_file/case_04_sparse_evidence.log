@@ -1,0 +1,30 @@
+2026-10-18 13:00:01 [INFO] worker heartbeat tick=1
+2026-10-18 13:00:02 [INFO] worker heartbeat tick=2
+2026-10-18 13:00:03 [INFO] worker heartbeat tick=3
+2026-10-18 13:00:04 [INFO] worker heartbeat tick=4
+2026-10-18 13:00:05 [INFO] worker heartbeat tick=5
+2026-10-18 13:00:06 [INFO] worker heartbeat tick=6
+2026-10-18 13:00:07 [INFO] worker heartbeat tick=7
+2026-10-18 13:00:08 [INFO] worker heartbeat tick=8
+2026-10-18 13:00:09 [INFO] worker heartbeat tick=9
+2026-10-18 13:00:10 [INFO] worker heartbeat tick=10
+2026-10-18 13:00:11 [INFO] worker heartbeat tick=11
+2026-10-18 13:00:12 [INFO] worker heartbeat tick=12
+2026-10-18 13:00:13 [INFO] worker heartbeat tick=13
+2026-10-18 13:00:14 [INFO] worker heartbeat tick=14
+2026-10-18 13:00:15 [INFO] worker heartbeat tick=15
+2026-10-18 13:00:16 [INFO] worker heartbeat tick=16
+2026-10-18 13:00:17 [INFO] worker heartbeat tick=17
+2026-10-18 13:00:18 [INFO] worker heartbeat tick=18
+2026-10-18 13:00:19 [INFO] worker heartbeat tick=19
+2026-10-18 13:00:20 [INFO] worker heartbeat tick=20
+2026-10-18 13:00:21 [INFO] worker heartbeat tick=21
+2026-10-18 13:00:22 [INFO] worker heartbeat tick=22
+2026-10-18 13:00:23 [INFO] worker heartbeat tick=23
+2026-10-18 13:00:24 [INFO] worker heartbeat tick=24
+2026-10-18 13:00:25 [CRITICAL] panic: nil pointer dereference in osd_dispatcher
+2026-10-18 13:00:26 [ERROR] goroutine 42 [running]: osd.dispatch()
+2026-10-18 13:00:27 [INFO] worker heartbeat tick=27
+2026-10-18 13:00:28 [INFO] worker heartbeat tick=28
+2026-10-18 13:00:29 [INFO] worker heartbeat tick=29
+2026-10-18 13:00:30 [INFO] worker heartbeat tick=30
