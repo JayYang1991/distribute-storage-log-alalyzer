@@ -116,6 +116,20 @@ func TestSingleFileAnalyzer_ScanAndFilter(t *testing.T) {
 	if strings.Contains(sysPrompt, "suggested_actions") || strings.Contains(sysPrompt, "CLI 命令安全红线") {
 		t.Errorf("RenderSingleFileSystemPrompt 违规包含了已废弃的 CLI 或 suggested_actions JSON 规范: %s", sysPrompt)
 	}
+
+	// 9. 验证约束 3 彻底去除了英文描述、缺失信息与下一步只读排查命令，仅保留【波及风险】
+	if !strings.Contains(sysPrompt, "#### 3. 【波及风险】") {
+		t.Errorf("RenderSingleFileSystemPrompt 约束 3 必须为 '#### 3. 【波及风险】': %s", sysPrompt)
+	}
+	if strings.Contains(sysPrompt, "Risk, Missing Info") || strings.Contains(sysPrompt, "缺失信息") || strings.Contains(sysPrompt, "下一步只读排查命令") {
+		t.Errorf("RenderSingleFileSystemPrompt 约束 3 违规包含了已废弃的英文描述、缺失信息或排查命令: %s", sysPrompt)
+	}
+	if !strings.Contains(prompt, "#### 3. 【波及风险】") {
+		t.Errorf("User Prompt 约束 3 必须为 '#### 3. 【波及风险】': %s", prompt)
+	}
+	if strings.Contains(prompt, "Risk, Missing Info") || strings.Contains(prompt, "缺失信息") || strings.Contains(prompt, "下一步只读排查命令") {
+		t.Errorf("User Prompt 约束 3 违规包含了已废弃的英文描述、缺失信息或排查命令: %s", prompt)
+	}
 }
 
 // TestSingleFileAnalyzer_FourStagePipeline_KnownFaultMatching 深度验证四阶段流水线:

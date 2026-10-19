@@ -1134,8 +1134,8 @@ func buildPromptTextWithLimits(
 		sb.WriteString("据实推演状态转移轨迹与转折点，严格标注出处 [证据: ID] 或 [出处: L...]。\n")
 		sb.WriteString("#### 2. 【根本原因深入剖析与候选假说排序 (Ranked RCA Hypotheses)】\n")
 		sb.WriteString("区分事实与假说，排序候选根因并列出支持/反对证据；允许声明证据不足。\n")
-		sb.WriteString("#### 3. 【波及风险、缺失信息与下一步只读排查命令 (Risk, Missing Info & Read-Only Checks)】\n")
-		sb.WriteString("评估集群波及风险、列出缺失信息并提供只读排查命令。\n\n")
+		sb.WriteString("#### 3. 【波及风险】\n")
+		sb.WriteString("评估单点故障在集群内的波及风险与扩散影响面。\n\n")
 	} else {
 		sb.WriteString("请严格按照以下三大核心章节输出结构化 Markdown 报告（必须保证三大核心章节完整交付，严禁章节截断）：\n\n")
 		sb.WriteString("#### 1. 【单组件时序状态演进与转折点 (Observed Timeline)】\n")
@@ -1144,8 +1144,8 @@ func buildPromptTextWithLimits(
 		sb.WriteString("- 重点评估【故障突变前序时序线索】中的 INFO 变更/拓扑/I/O 日志是否与后续告警存在真实因果链条。\n\n")
 		sb.WriteString("#### 2. 【根本原因深入剖析与候选假说排序 (Ranked RCA Hypotheses)】\n")
 		sb.WriteString("明确区分观测到的事实与假说推断，对可能的一个或多个候选根因进行置信度排序（如第一候选假说、替代假说），分别列出其支持性物理证据与反对性证据；结合领域术语与物理实体深入剖析底层内核机理（控制在 350 字以内）。若当前单文件证据不足以确立单一绝对根因，应明确指出证据不足及未决不确定性。\n\n")
-		sb.WriteString("#### 3. 【波及风险、缺失信息与下一步只读排查命令 (Risk, Missing Info & Read-Only Checks)】\n")
-		sb.WriteString("说明该单点异常对分布式集群可能造成的波及风险（如多数派受损、选主震荡、反压雪崩）；明确列出当前单文件缺失的关键诊断信息；给出下一步只读排查观测命令（优先使用 Linux 标准命令，参数使用标准占位符）；涉及任何可逆操作需附带安全评估与回滚建议。\n\n")
+		sb.WriteString("#### 3. 【波及风险】\n")
+		sb.WriteString("说明该单点异常对分布式集群可能造成的波及风险（如多数派受损、选主震荡、反压雪崩），深入评估单点故障在集群内的扩散影响面。\n\n")
 	}
 
 	return sb.String()
@@ -1165,7 +1165,7 @@ func RenderSingleFileSystemPromptForBudget(totalContext int) string {
 		sb.WriteString("【输出规范】严格按以下三大核心章节输出结构化Markdown：\n")
 		sb.WriteString("#### 1. 【单组件时序状态演进与转折点 (Observed Timeline)】(据实提炼时序突变转折点并标注出处)\n")
 		sb.WriteString("#### 2. 【根本原因深入剖析与候选假说排序 (Ranked RCA Hypotheses)】(候选假说排序、支持/反对证据与机理，允许证据不足)\n")
-		sb.WriteString("#### 3. 【波及风险、缺失信息与下一步只读排查命令 (Risk, Missing Info & Read-Only Checks)】(波及风险、缺失信息与只读排查命令)\n")
+		sb.WriteString("#### 3. 【波及风险】(评估集群波及风险与扩散影响面)\n")
 		return sb.String()
 	}
 
@@ -1191,8 +1191,8 @@ func RenderSingleFileSystemPromptForBudget(totalContext int) string {
 	sb.WriteString("清晰推演该组件从初期预警 (WARN) 到恶化报错 (ERROR/CRITICAL) 的内部状态转移轨迹，提炼关键时序突变转折点，并标明出处 [证据: ID] 或 [出处: L...]。\n\n")
 	sb.WriteString("#### 2. 【根本原因深入剖析与候选假说排序 (Ranked RCA Hypotheses)】\n")
 	sb.WriteString("对可能的一个或多个候选根因进行置信度排序，列出支持性与反面证据，并结合领域术语剖析机理。若证据不足需明确声明未决不确定性。\n\n")
-	sb.WriteString("#### 3. 【波及风险、缺失信息与下一步只读排查命令 (Risk, Missing Info & Read-Only Checks)】\n")
-	sb.WriteString("评估单点故障在集群内的扩散风险；列出当前缺失的关键诊断信息；给出下一步只读观测命令与安全建议。\n")
+	sb.WriteString("#### 3. 【波及风险】\n")
+	sb.WriteString("说明该单点异常对分布式集群可能造成的波及风险（如多数派受损、选主震荡、反压雪崩），评估单点故障在集群内的扩散影响面。\n")
 
 	return sb.String()
 }

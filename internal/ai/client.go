@@ -275,7 +275,7 @@ func (c *Client) StreamChatWithOutcome(ctx context.Context, prompt string, asm A
 				})
 				messages = append(messages, map[string]string{
 					"role":    "user",
-					"content": "【系统自愈与单向推进指令】检测到前文对同一现象的描述已充分闭环，请立即跳过重复细节，绝对不要重复前文已出现的段落或标题，请直接紧承前文，输出后续未完成的核心章节（如：【2. 根本原因深入剖析 (RCA)】或【3. 对分布式集群系统的波及风险评估】），精炼明确，直至报告完整交付！",
+					"content": "【系统自愈与单向推进指令】检测到前文对同一现象的描述已充分闭环，请立即跳过重复细节，绝对不要重复前文已出现的段落或标题，请直接紧承前文，输出后续未完成的核心章节（如：【2. 根本原因深入剖析 (RCA)】或【3. 波及风险】），精炼明确，直至报告完整交付！",
 				})
 
 				baseTemp := c.cfg.GetEffectiveTemperature()
