@@ -1,10 +1,9 @@
 package ai
 
 import (
-	"encoding/json"
+	"context"
 	"errors"
 	"fmt"
-	"net/http"
 	"regexp"
 	"strings"
 	"sync"
@@ -19,6 +18,7 @@ type ModelSpec struct {
 	ModelName       string `json:"model_name"`
 	ContextWindow   int    `json:"context_window"`    // 上下文总窗口 (Prompt + Completion)
 	MaxOutputTokens int    `json:"max_output_tokens"` // 单次最大输出上限
+	Source          string `json:"source,omitempty"`  // api, configured, builtin, fallback, upstream_error
 	Learned         bool   `json:"learned,omitempty"` // 是否为运行时自学习捕获的规格
 }
 
@@ -27,6 +27,7 @@ var ErrModelContextExceeded = errors.New("model context window exceeded by input
 
 // ModelContextExceededError 显式结构化描述模型上下文预算超限错误 (Pre-LLM Guard)
 type ModelContextExceededError struct {
+	ContextSource   string `json:"context_source,omitempty"`
 	ContextWindow   int    `json:"context_window"`
 	SystemTokens    int    `json:"system_tokens"`
 	PromptTokens    int    `json:"prompt_tokens"`
@@ -37,8 +38,12 @@ type ModelContextExceededError struct {
 }
 
 func (e *ModelContextExceededError) Error() string {
-	return fmt.Sprintf("大模型上下文预算超限: 配置模型 [%s] 上下文上限为 %d tokens，但装配总消耗达到 %d tokens (系统提示词: %d, 动态提示词: %d, 请求输出配额: %d, 安全边际: %d)。核心事实无法在当前模型上下文内容纳，已在发起网络请求前终止",
-		e.ModelName, e.ContextWindow, e.TotalEstimated, e.SystemTokens, e.PromptTokens, e.RequestedOutput, e.Reserve)
+	source := ""
+	if e.ContextSource != "" {
+		source = " (来源: " + contextSourceLabel(e.ContextSource) + ")"
+	}
+	return fmt.Sprintf("大模型上下文预算超限: 模型 [%s] 采用的上下文上限为 %d tokens%s，但装配总消耗达到 %d tokens (系统提示词: %d, 动态提示词: %d, 请求输出配额: %d, 安全边际: %d)。核心事实无法在当前模型上下文内容纳，已在发起网络请求前终止",
+		e.ModelName, e.ContextWindow, source, e.TotalEstimated, e.SystemTokens, e.PromptTokens, e.RequestedOutput, e.Reserve)
 }
 
 func (e *ModelContextExceededError) Unwrap() error {
@@ -47,7 +52,10 @@ func (e *ModelContextExceededError) Unwrap() error {
 
 // CalculateEffectiveOutput 计算大模型请求的有效输出配额 (严格对齐 Pre-LLM Guard 与实际网络请求)
 func CalculateEffectiveOutput(cfg model.AIConfig) int {
-	spec := GetDefaultTokenSpecManager().GetModelSpec(cfg.Model)
+	return effectiveOutputForSpec(cfg, NewClient(cfg).modelSpec())
+}
+
+func effectiveOutputForSpec(cfg model.AIConfig, spec ModelSpec) int {
 	effectiveOutput := cfg.MaxTokens
 	if effectiveOutput <= 0 {
 		effectiveOutput = spec.MaxOutputTokens
@@ -93,6 +101,7 @@ var DefaultModelSpecs = map[string]ModelSpec{
 
 var (
 	// contextLimitRegexes 用于从上游模型报错中自学习准确的物理上下文窗口
+	ollamaNumCtxRegex   = regexp.MustCompile(`num_ctx\s+(\d+)`)
 	contextLimitRegexes = []*regexp.Regexp{
 		regexp.MustCompile(`(?i)maximum context length is (\d+) tokens`),
 		regexp.MustCompile(`(?i)exceeds the maximum.*?context.*?(\d+)`),
@@ -128,6 +137,10 @@ func NewTokenSpecManager() *TokenSpecManager {
 	}
 	// 加载内置字典
 	for k, v := range DefaultModelSpecs {
+		v.Source = "builtin"
+		if k == "default_fallback" {
+			v.Source = "fallback"
+		}
 		m.specs[k] = v
 	}
 	return m
@@ -274,54 +287,11 @@ func (tm *TokenSpecManager) TruncateText(text string, maxTokens int) string {
 
 // ProbeOllamaContextLength 尝试向 Ollama /api/show 嗅探实际配置的 num_ctx 上下文长度
 func ProbeOllamaContextLength(baseURL, modelName string, timeout time.Duration) (int, error) {
-	cleanBase := strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	showURL := cleanBase + "/api/show"
-
-	reqBody := fmt.Sprintf(`{"name": %q}`, modelName)
-	req, err := http.NewRequest(http.MethodPost, showURL, strings.NewReader(reqBody))
-	if err != nil {
-		return 0, err
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	client := NewClient(model.AIConfig{BaseURL: baseURL, Model: modelName, Provider: "ollama"})
+	if spec, ok := client.discoverModelSpec(ctx); ok {
+		return spec.ContextWindow, nil
 	}
-	req.Header.Set("Content-Type", "application/json")
-
-	client := &http.Client{Timeout: timeout}
-	resp, err := client.Do(req)
-	if err != nil {
-		return 0, err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return 0, fmt.Errorf("status %d", resp.StatusCode)
-	}
-
-	var showResp struct {
-		Parameters string                 `json:"parameters"`
-		ModelInfo  map[string]interface{} `json:"model_info"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&showResp); err != nil {
-		return 0, err
-	}
-
-	// 1. 尝试从 parameters 中的 num_ctx 提取
-	if showResp.Parameters != "" {
-		re := regexp.MustCompile(`num_ctx\s+(\d+)`)
-		if m := re.FindStringSubmatch(showResp.Parameters); len(m) >= 2 {
-			var n int
-			if _, err := fmt.Sscanf(m[1], "%d", &n); err == nil && n > 0 {
-				return n, nil
-			}
-		}
-	}
-
-	// 2. 尝试从 model_info 中的 context_length 提取
-	for k, v := range showResp.ModelInfo {
-		if strings.Contains(k, "context_length") {
-			if f, ok := v.(float64); ok && f > 0 {
-				return int(f), nil
-			}
-		}
-	}
-
-	return 0, fmt.Errorf("num_ctx not found in ollama show")
+	return 0, fmt.Errorf("serving context limit not available")
 }

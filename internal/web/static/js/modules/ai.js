@@ -717,6 +717,7 @@
     const keyInput = document.getElementById("ai-cfg-apikey");
     const timeoutInput = document.getElementById("ai-cfg-timeout");
     const maxTokensInput = document.getElementById("ai-cfg-maxtokens");
+    const contextInput = document.getElementById("ai-cfg-contextwindow");
     const formTitle = document.getElementById("ai-model-form-title");
     const editingBadge = document.getElementById("ai-model-form-editing-badge");
 
@@ -733,6 +734,7 @@
     if (keyInput) keyInput.value = m.api_key || "";
     if (timeoutInput) timeoutInput.value = m.timeout_sec || 600;
     if (maxTokensInput) maxTokensInput.value = m.max_tokens || 8192;
+    if (contextInput) contextInput.value = m.context_window || 0;
 
     const tempVal = (m.temperature != null) ? m.temperature : (data.temperature != null ? data.temperature : 0.35);
     this.updateAITemperatureDisplay(tempVal);
@@ -759,6 +761,7 @@
     const keyInput = document.getElementById("ai-cfg-apikey");
     const timeoutInput = document.getElementById("ai-cfg-timeout");
     const maxTokensInput = document.getElementById("ai-cfg-maxtokens");
+    const contextInput = document.getElementById("ai-cfg-contextwindow");
     const formTitle = document.getElementById("ai-model-form-title");
     const editingBadge = document.getElementById("ai-model-form-editing-badge");
 
@@ -775,6 +778,7 @@
     if (keyInput) keyInput.value = "";
     if (timeoutInput) timeoutInput.value = 600;
     if (maxTokensInput) maxTokensInput.value = 8192;
+    if (contextInput) contextInput.value = 0;
 
     this.updateAITemperatureDisplay(0.35);
 
@@ -1033,6 +1037,7 @@
         const keyInput = document.getElementById("ai-cfg-apikey");
         const timeoutInput = document.getElementById("ai-cfg-timeout");
         const maxTokensInput = document.getElementById("ai-cfg-maxtokens");
+        const contextInput = document.getElementById("ai-cfg-contextwindow");
 
         if (nameInput) nameInput.value = cfg.is_custom ? (cfg.model || "默认模型") : "";
         if (provSel) provSel.value = cfg.provider || "ollama";
@@ -1051,6 +1056,7 @@
         if (keyInput) keyInput.value = cfg.api_key || "";
         if (timeoutInput) timeoutInput.value = cfg.timeout_sec || 600;
         if (maxTokensInput) maxTokensInput.value = cfg.max_tokens || 8192;
+        if (contextInput) contextInput.value = cfg.context_window || 0;
 
         this.updateAITemperatureDisplay(cfg.temperature != null ? cfg.temperature : 0.35);
         this.onAIProviderChange();
@@ -1203,6 +1209,8 @@
 
     const maxTokensEl = document.getElementById("ai-cfg-maxtokens");
     const maxTokens = maxTokensEl ? (parseInt(maxTokensEl.value, 10) || 8192) : 8192;
+    const contextWindowEl = document.getElementById("ai-cfg-contextwindow");
+    const contextWindow = contextWindowEl ? (parseInt(contextWindowEl.value, 10) || 0) : 0;
 
     try {
       const res = await this.api(postURL, "POST", {
@@ -1212,6 +1220,7 @@
         api_key: apiKey,
         temperature: tempNum,
         timeout_sec: timeoutSec,
+        context_window: contextWindow,
         max_tokens: maxTokens
       });
 
@@ -1296,6 +1305,8 @@
 
     const maxTokensEl = document.getElementById("ai-cfg-maxtokens");
     const maxTokens = maxTokensEl ? (parseInt(maxTokensEl.value, 10) || 8192) : 8192;
+    const contextWindowEl = document.getElementById("ai-cfg-contextwindow");
+    const contextWindow = contextWindowEl ? (parseInt(contextWindowEl.value, 10) || 0) : 0;
 
     const isAdmin = this.currentUser && this.currentUser.role === "admin";
     const isSystemScope = this._currentAIScope === "system" && isAdmin;
@@ -1340,6 +1351,7 @@
         api_key: apiKey,
         temperature: tempNum,
         timeout_sec: timeoutSec,
+        context_window: contextWindow,
         max_tokens: maxTokens,
       };
       models.push(targetProfile);
@@ -1356,6 +1368,7 @@
       targetProfile.temperature = tempNum;
       targetProfile.timeout_sec = timeoutSec;
       targetProfile.max_tokens = maxTokens;
+      targetProfile.context_window = contextWindow;
     }
 
     if (!activeId && models.length > 0) {
@@ -1374,6 +1387,7 @@
       temperature: activeProfile ? activeProfile.temperature : tempNum,
       timeout_sec: activeProfile ? activeProfile.timeout_sec : timeoutSec,
       max_tokens: activeProfile ? activeProfile.max_tokens : maxTokens,
+      context_window: activeProfile ? activeProfile.context_window : contextWindow,
       active_model_id: activeId,
       models: models,
       auto_analyze_critical: autoCrit

@@ -105,6 +105,10 @@ func TestCopilotSearchWorkerArchive(t *testing.T) {
 
 	var modelCalls atomic.Int32
 	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			http.NotFound(w, r)
+			return
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		text := "Thought: 查询归档中的 err 日志\nAction: search_archive_logs\nAction Input: {\"keyword\":\"err\"}"
 		if modelCalls.Add(1) > 1 {

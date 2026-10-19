@@ -17,11 +17,13 @@ import (
 
 // TestResult 大模型配置连通性探测结果
 type TestResult struct {
-	Success   bool   `json:"success"`
-	LatencyMs int64  `json:"latency_ms"`
-	Model     string `json:"model"`
-	Message   string `json:"message"`
-	Details   string `json:"details,omitempty"`
+	ContextWindow int    `json:"context_window,omitempty"`
+	ContextSource string `json:"context_source,omitempty"`
+	Success       bool   `json:"success"`
+	LatencyMs     int64  `json:"latency_ms"`
+	Model         string `json:"model"`
+	Message       string `json:"message"`
+	Details       string `json:"details,omitempty"`
 }
 
 // TestConnection 针对指定 AIConfig 执行轻量级探针探测，验证网络通畅度、凭据合法性与模型可用性
@@ -158,11 +160,7 @@ func TestConnection(ctx context.Context, cfg model.AIConfig) (*TestResult, error
 			} `json:"usage"`
 		}
 
-		tokenSpec := GetDefaultTokenSpecManager().GetModelSpec(modelName)
-		if numCtx, errCtx := ProbeOllamaContextLength(baseURL, modelName, 2*time.Second); errCtx == nil && numCtx > 0 {
-			tokenSpec.ContextWindow = numCtx
-			GetDefaultTokenSpecManager().RegisterOrUpdateSpec(tokenSpec)
-		}
+		tokenSpec := NewClient(cfg).resolveModelSpec(probeCtx)
 
 		replySample := "响应正常"
 		if err := json.Unmarshal(respBody, &completionResp); err == nil && len(completionResp.Choices) > 0 {
@@ -171,14 +169,16 @@ func TestConnection(ctx context.Context, cfg model.AIConfig) (*TestResult, error
 				replySample = fmt.Sprintf("探针响应: %q", content)
 			}
 		}
-		replySample += fmt.Sprintf(" (已感知上下文窗口: %d Tokens, 最大输出: %d Tokens)", tokenSpec.ContextWindow, tokenSpec.MaxOutputTokens)
+		replySample += fmt.Sprintf(" (上下文窗口: %d Tokens, 来源: %s, 有效输出配额: %d Tokens)", tokenSpec.ContextWindow, contextSourceLabel(tokenSpec.Source), effectiveOutputForSpec(cfg, tokenSpec))
 
 		return &TestResult{
-			Success:   true,
-			LatencyMs: latency,
-			Model:     modelName,
-			Message:   fmt.Sprintf("模型服务连接成功！推理响应正常 (耗时 %d ms)", latency),
-			Details:   replySample,
+			Success:       true,
+			ContextWindow: tokenSpec.ContextWindow,
+			ContextSource: tokenSpec.Source,
+			LatencyMs:     latency,
+			Model:         modelName,
+			Message:       fmt.Sprintf("模型服务连接成功！推理响应正常 (耗时 %d ms)", latency),
+			Details:       replySample,
 		}, nil
 
 	case http.StatusUnauthorized, http.StatusForbidden:

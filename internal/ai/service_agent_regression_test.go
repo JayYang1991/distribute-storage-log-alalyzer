@@ -32,7 +32,7 @@ func TestService_AgentMode_BlockerRegressions(t *testing.T) {
 
 	t.Run("Cancel_PreservesUsageAndStatus_NoCache", func(t *testing.T) {
 		var reqCount int32
-		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ts := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
 			atomic.AddInt32(&reqCount, 1)
 			w.Header().Set("Content-Type", "text/event-stream")
 			payload1 := map[string]interface{}{
@@ -141,7 +141,7 @@ func TestService_AgentMode_BlockerRegressions(t *testing.T) {
 
 	t.Run("MidSynthesisCancel_PreservesText", func(t *testing.T) {
 		var round int32
-		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ts := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
 			curRound := atomic.AddInt32(&round, 1)
 			w.Header().Set("Content-Type", "text/event-stream")
 			if curRound == 1 {
@@ -229,7 +229,7 @@ func TestService_AgentMode_BlockerRegressions(t *testing.T) {
 	})
 
 	t.Run("IncompleteRoundWithCompleteJSON_NeverExecutesTools", func(t *testing.T) {
-		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ts := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/event-stream")
 			// 模拟流异常截断 (无 [DONE]，导致 roundOutcome.Completed=false)，但此时 Action Input JSON 是完整的
 			reply := "Thought: check peer node\nAction: QueryPeerLog\nAction Input: {\"target\": \"osd.1\"}\n"
@@ -290,7 +290,7 @@ func TestService_AgentMode_BlockerRegressions(t *testing.T) {
 	})
 
 	t.Run("IncompleteToolJSON_StopsDrilling_MarkedPartial_NoCache", func(t *testing.T) {
-		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ts := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/event-stream")
 			// 模拟大模型输出被 EOF 截断的残缺 JSON
 			reply := "Thought: 本地日志发现心跳中断，尝试下钻对端\nAction: QueryPeerLog\nAction Input: {\"target\": \"osd.1\""
@@ -363,7 +363,7 @@ func TestService_AgentMode_BlockerRegressions(t *testing.T) {
 
 	t.Run("WriterFailure_StopsDrillingImmediately", func(t *testing.T) {
 		var calls int32
-		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ts := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
 			atomic.AddInt32(&calls, 1)
 			w.Header().Set("Content-Type", "text/event-stream")
 			reply := "Thought: analyzing step\nAction: QueryPeerLog\nAction Input: {}\n"
@@ -413,7 +413,7 @@ func TestService_AgentMode_BlockerRegressions(t *testing.T) {
 
 	t.Run("EmptyModelOutput_DeterministicFallback_MarkedPartial_NoCache", func(t *testing.T) {
 		var stepCount int32
-		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ts := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
 			step := atomic.AddInt32(&stepCount, 1)
 			w.Header().Set("Content-Type", "text/event-stream")
 			var reply string
@@ -485,7 +485,7 @@ func TestService_AgentMode_BlockerRegressions(t *testing.T) {
 		parentCtx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 		defer cancel()
 
-		tsSlow := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tsSlow := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
 			time.Sleep(500 * time.Millisecond)
 		}))
 		defer tsSlow.Close()
@@ -516,7 +516,7 @@ func TestService_AgentMode_BlockerRegressions(t *testing.T) {
 
 	t.Run("UsageEstimated_Flag", func(t *testing.T) {
 		// 当 Provider 未返回真实 token usage 时，UsageEstimated 标志显式置为 true
-		tsNoUsage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tsNoUsage := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/event-stream")
 			payload := map[string]interface{}{
 				"choices": []map[string]interface{}{
@@ -560,7 +560,7 @@ func TestService_CacheInvalidationAndReuseIntegration(t *testing.T) {
 	_ = os.WriteFile(logPath, []byte("2026-10-17 10:00:00.000 [ERROR] disk timeout error\n2026-10-17 10:05:00.000 [WARN] node degraded\n"), 0644)
 
 	var serverHits int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&serverHits, 1)
 		w.Header().Set("Content-Type", "text/event-stream")
 		payload := map[string]interface{}{
@@ -747,7 +747,7 @@ func TestClient_TokenBudgetGuard(t *testing.T) {
 
 	t.Run("FirstCallOversized_ZeroNetwork", func(t *testing.T) {
 		var networkCalls int32
-		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ts := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
 			atomic.AddInt32(&networkCalls, 1)
 			w.Header().Set("Content-Type", "text/event-stream")
 			_, _ = w.Write([]byte("data: [DONE]\n\n"))
@@ -800,7 +800,7 @@ func TestClient_TokenBudgetGuard(t *testing.T) {
 
 	t.Run("MaxTokensOverride_EnforcesBudget", func(t *testing.T) {
 		var networkCalls int32
-		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ts := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
 			atomic.AddInt32(&networkCalls, 1)
 		}))
 		defer ts.Close()
@@ -835,7 +835,7 @@ func TestClient_TokenBudgetGuard(t *testing.T) {
 
 	t.Run("ValidRequest_SucceedsNormally", func(t *testing.T) {
 		var networkCalls int32
-		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ts := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
 			atomic.AddInt32(&networkCalls, 1)
 			w.Header().Set("Content-Type", "text/event-stream")
 			payload := map[string]interface{}{
@@ -901,7 +901,7 @@ func TestClient_TokenBudgetGuard(t *testing.T) {
 
 		var synthesisCalls int32
 		var hopCalls int32
-		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ts := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "text/event-stream")
 			var reqBody struct {
 				Messages []map[string]string `json:"messages"`
@@ -992,7 +992,7 @@ func TestClient_TokenBudgetGuard(t *testing.T) {
 
 // TestService_MidScanRuleChange_RejectsAndNotCached 验证 Worker 扫描与 Service 推演中途规则变更时的一致性防范 (Contract 3)
 func TestService_MidScanRuleChange_RejectsAndNotCached(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"诊断结果: 正常\"}}]}\n\n"))
@@ -1071,7 +1071,7 @@ func TestService_MidScanRuleChange_RejectsAndNotCached(t *testing.T) {
 
 // TestService_LocalFile_StatMutationAndRotation_Rejected 验证本地源文件扫描前后的 re-stat 校验与变更拒绝 (Contract 4)
 func TestService_LocalFile_StatMutationAndRotation_Rejected(t *testing.T) {
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"诊断结果: 正常\"}}]}\n\n"))

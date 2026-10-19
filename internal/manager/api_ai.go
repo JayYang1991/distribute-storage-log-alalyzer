@@ -1831,6 +1831,7 @@ func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 			"models":                maskedProfiles,
 			"timeout_sec":           cfg.TimeoutSec,
 			"max_tokens":            cfg.MaxTokens,
+			"context_window":        cfg.ContextWindow,
 			"auto_analyze_critical": cfg.AutoAnalyzeCritical,
 			"is_custom":             isCustom,
 			"scope":                 "user",
@@ -1846,6 +1847,11 @@ func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 		var newCfg model.AIConfig
 		if err := json.NewDecoder(r.Body).Decode(&newCfg); err != nil {
 			http.Error(w, "参数解析失败: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+
+		if err := newCfg.ValidateContextWindows(); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 
@@ -2083,6 +2089,11 @@ func (s *Server) handleAIConfigTest(w http.ResponseWriter, r *http.Request) {
 	var testCfg model.AIConfig
 	if err := json.NewDecoder(r.Body).Decode(&testCfg); err != nil {
 		http.Error(w, "参数解析失败: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	if err := testCfg.ValidateContextWindows(); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 

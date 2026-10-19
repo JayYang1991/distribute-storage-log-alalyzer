@@ -542,7 +542,8 @@ func (s *Service) captureExecutionSnapshot(
 
 	ruleVersion := CalculateRuleVersion(activeNoiseRules, faultRules)
 	knowledgeVersion := CalculateKnowledgeVersion(terms, workflows)
-	effectiveOutput := CalculateEffectiveOutput(client.cfg)
+	// Cache identity follows saved configuration, independent of metadata cache warmup.
+	effectiveOutput := effectiveOutputForSpec(cfg, ModelSpec{ContextWindow: cfg.ContextWindow, MaxOutputTokens: 8192})
 	effectiveTemp := strconv.FormatFloat(cfg.GetEffectiveTemperature(), 'g', -1, 64)
 
 	cacheKey := BuildSingleFileInferenceCacheKey(SingleFileInferenceCacheParams{
@@ -558,6 +559,7 @@ func (s *Service) captureExecutionSnapshot(
 		ModelName:           cfg.Model,
 		EffectiveTemp:       effectiveTemp,
 		EffectiveOutput:     effectiveOutput,
+		ContextWindow:       cfg.ContextWindow,
 		KnowledgeVersion:    knowledgeVersion,
 		PromptSchemaVersion: PromptSchemaVersion,
 		EnableAgentHops:     opts.EnableAgentHops,
@@ -836,7 +838,7 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 
 	// Compute all non-evidence costs before clipping the evidence prompt.
 	tokenMgr := GetDefaultTokenSpecManager()
-	spec := tokenMgr.GetModelSpec(cfg.Model)
+	spec := client.resolveModelSpec(ctx)
 	systemPrompt := RenderSingleFileSystemPromptForBudget(spec.ContextWindow)
 	sysTokens := tokenMgr.EstimateTokens(systemPrompt)
 
@@ -863,10 +865,10 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 		}
 	}
 
-	effectiveOutput := CalculateEffectiveOutput(client.cfg)
+	effectiveOutput := client.effectiveOutput()
 	reserve := 512
 	prompt := RenderSingleFilePromptWithBudget(relPath, stats, events, terms, workflows, cfg.Model, tokenMgr,
-		SingleFilePromptBudget{OutputTokens: effectiveOutput, OverheadTokens: toolsPromptCost + reserve})
+		SingleFilePromptBudget{ContextWindow: spec.ContextWindow, OutputTokens: effectiveOutput, OverheadTokens: toolsPromptCost + reserve})
 	dynamicTokens := tokenMgr.EstimateTokens(prompt)
 
 	// Publish the final selection statistics only after adaptive clipping.
@@ -887,6 +889,7 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 		return nil, &ModelContextExceededError{
 			ModelName:       cfg.Model,
 			ContextWindow:   spec.ContextWindow,
+			ContextSource:   spec.Source,
 			SystemTokens:    sysTokens,
 			PromptTokens:    dynamicTokens + toolsPromptCost,
 			RequestedOutput: effectiveOutput,
@@ -1163,20 +1166,11 @@ func (s *Service) StreamSingleFileChat(
 	}
 
 	tokenMgr := GetDefaultTokenSpecManager()
-	spec := tokenMgr.GetModelSpec(client.cfg.Model)
+	spec := client.resolveModelSpec(ctx)
 
 	// 计算安全输入总预算: (ContextWindow - MaxOutput) * 0.85
-	maxOutput := client.cfg.MaxTokens
-	if maxOutput <= 0 {
-		maxOutput = spec.MaxOutputTokens
-	}
-	if maxOutput <= 0 {
-		maxOutput = 8192
-	}
+	maxOutput := client.effectiveOutput()
 	contextWindow := spec.ContextWindow
-	if contextWindow <= maxOutput {
-		contextWindow = maxOutput + 4096
-	}
 	safeInputBudget := int(float64(contextWindow-maxOutput) * 0.85)
 	if safeInputBudget < 1024 {
 		safeInputBudget = 1024
@@ -1367,7 +1361,7 @@ func (s *Service) StreamSingleFileChat(
 
 			// 触发 400 上下文超限自愈重试
 			if isContextExceeded && len(usedTurns) > 0 {
-				if learnedLimit, ok := tokenMgr.LearnFromError(client.cfg.Model, errStr); ok {
+				if learnedLimit, ok := client.learnModelContext(errStr); ok {
 					safeInputBudget = int(float64(learnedLimit-maxOutput) * 0.85)
 				}
 				prunedTurns := copilotMgr.PruneTurns50Percent(usedTurns)

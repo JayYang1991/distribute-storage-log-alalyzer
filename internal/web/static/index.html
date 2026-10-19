@@ -4661,6 +4661,12 @@
             </div>
           </div>
 
+          <div class="form-group" style="margin-top: 12px;">
+            <label class="form-label">上下文总上限 (Token)</label>
+            <input type="number" class="form-control" id="ai-cfg-contextwindow" min="0" max="1073741824" step="1" value="0" placeholder="0 表示自动获取">
+            <small style="color: var(--text-dim); font-size: 11px;">默认通过 API 自动获取部署上限；服务不提供时可填写，例如 64K = 65536。总上限包含输入和输出，与最大输出 Token 不同；服务返回更小上限时以服务为准。</small>
+          </div>
+
           <div class="form-group" id="ai-cfg-auto-critical-group" style="display: flex; align-items: center; margin-top: 6px;">
             <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer;">
               <input type="checkbox" id="ai-cfg-auto-critical"> 对致命故障自动执行后台分析

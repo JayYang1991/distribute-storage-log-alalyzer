@@ -15,7 +15,7 @@ func TestAIConfigInheritedReadiness(t *testing.T) {
 	srv, _, st, cleanup := setupSingleFileRunsTestEnv(t)
 	defer cleanup()
 	cfg := srv.aiSvc.GetConfig()
-	cfg.APIKey, cfg.MaxTokens = "system-secret-for-inheritance-test", 65536
+	cfg.APIKey, cfg.MaxTokens, cfg.ContextWindow = "system-secret-for-inheritance-test", 65536, 65536
 	if err := srv.aiSvc.UpdateConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func TestAIConfigInheritedReadiness(t *testing.T) {
 		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &data) != nil {
 			t.Fatalf("configuration read: %d %s", w.Code, w.Body.String())
 		}
-		if data["configured"] != true || data["is_custom"] != false || data["max_tokens"] != float64(65536) {
+		if data["configured"] != true || data["is_custom"] != false || data["max_tokens"] != float64(65536) || data["context_window"] != float64(65536) {
 			t.Fatalf("invalid inherited state: %+v", data)
 		}
 		if data["base_url"] != "" || data["api_key"] != "" || data["model"] != "" || strings.Contains(w.Body.String(), cfg.APIKey) {
@@ -58,7 +58,7 @@ func TestAIConfigInheritedReadiness(t *testing.T) {
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("inherited configuration cloned by switch: %d %s", w.Code, w.Body.String())
 	}
-	personal := model.AIConfig{BaseURL: "http://personal-ai.invalid/v1", Model: "personal-model"}
+	personal := model.AIConfig{BaseURL: "http://personal-ai.invalid/v1", Model: "personal-model", ContextWindow: 32768}
 	payload, _ := json.Marshal(personal)
 	w = request(http.MethodPost, "/api/ai/config", string(payload), "token-alice")
 	if w.Code != http.StatusOK {
@@ -70,6 +70,19 @@ func TestAIConfigInheritedReadiness(t *testing.T) {
 	}
 	if saved.APIKey != "" || len(saved.Models) != 1 || saved.Models[0].APIKey != "" {
 		t.Fatal("personal endpoint inherited global credential")
+	}
+	if saved.ContextWindow != 32768 || saved.Models[0].ContextWindow != 32768 {
+		t.Fatal("context limit was not persisted in root/profile")
+	}
+	w = request(http.MethodGet, "/api/ai/config", "", "token-alice")
+	if !strings.Contains(w.Body.String(), `"context_window":32768`) {
+		t.Fatalf("context limit lost on refresh: %s", w.Body.String())
+	}
+	for _, invalid := range []string{`{"context_window":-1}`, `{"models":[{"context_window":-1}]}`} {
+		w = request(http.MethodPost, "/api/ai/config", invalid, "token-alice")
+		if w.Code != http.StatusBadRequest {
+			t.Fatalf("invalid context accepted: %d", w.Code)
+		}
 	}
 	w = request(http.MethodPost, "/api/ai/config", `{}`, "token-alice")
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"is_custom":false`) {

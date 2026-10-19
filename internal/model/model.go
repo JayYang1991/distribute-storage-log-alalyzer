@@ -1943,17 +1943,18 @@ type AINoiseProposal struct {
 
 // AIModelProfile 单个大模型服务配置档案
 type AIModelProfile struct {
-	ID          string   `json:"id"`                    // 唯一标识 (UUID 或 prof-xxx)
-	Name        string   `json:"name"`                  // 展示备注名称 (如 "Ollama 本地私有 R1", "阿里云百炼 Qwen-Plus")
-	Provider    string   `json:"provider"`              // openai, ollama, vllm, mock
-	BaseURL     string   `json:"base_url"`              // 接口端点地址
-	APIKey      string   `json:"api_key,omitempty"`     // 访问凭据 (存储脱敏或明文)
-	Model       string   `json:"model"`                 // 真实模型名称 (如 deepseek-r1:70b)
-	Temperature *float64 `json:"temperature,omitempty"` // 采样温度 (0.0 ~ 2.0，默认 0.35)
-	TimeoutSec  int      `json:"timeout_sec,omitempty"` // 单次推演超时秒数 (默认 600)
-	MaxTokens   int      `json:"max_tokens,omitempty"`  // 单次最大输出 Token (默认 8192)
-	CreatedAt   string   `json:"created_at,omitempty"`
-	UpdatedAt   string   `json:"updated_at,omitempty"`
+	ID            string   `json:"id"`                       // 唯一标识 (UUID 或 prof-xxx)
+	Name          string   `json:"name"`                     // 展示备注名称 (如 "Ollama 本地私有 R1", "阿里云百炼 Qwen-Plus")
+	Provider      string   `json:"provider"`                 // openai, ollama, vllm, mock
+	BaseURL       string   `json:"base_url"`                 // 接口端点地址
+	APIKey        string   `json:"api_key,omitempty"`        // 访问凭据 (存储脱敏或明文)
+	Model         string   `json:"model"`                    // 真实模型名称 (如 deepseek-r1:70b)
+	Temperature   *float64 `json:"temperature,omitempty"`    // 采样温度 (0.0 ~ 2.0，默认 0.35)
+	TimeoutSec    int      `json:"timeout_sec,omitempty"`    // 单次推演超时秒数 (默认 600)
+	ContextWindow int      `json:"context_window,omitempty"` // 部署上下文总上限，0 自动探测
+	MaxTokens     int      `json:"max_tokens,omitempty"`     // 单次最大输出 Token (默认 8192)
+	CreatedAt     string   `json:"created_at,omitempty"`
+	UpdatedAt     string   `json:"updated_at,omitempty"`
 }
 
 // AIConfig 大模型配置
@@ -1964,11 +1965,26 @@ type AIConfig struct {
 	APIKey              string           `json:"api_key"`                   // API 密钥 (本地 Ollama/vLLM 可为空)
 	Model               string           `json:"model"`                     // 模型名称，如 deepseek-r1:70b, qwen2.5:72b, gpt-4o
 	TimeoutSec          int              `json:"timeout_sec"`               // 请求超时时间 (秒)，默认 600 (10分钟)
+	ContextWindow       int              `json:"context_window,omitempty"`  // 部署上下文总上限，0 自动探测
 	MaxTokens           int              `json:"max_tokens,omitempty"`      // 单次最大输出 Token 上限，默认 8192
 	Temperature         *float64         `json:"temperature,omitempty"`     // 采样温度 (0.0 ~ 2.0，默认 0.35)
 	AutoAnalyzeCritical bool             `json:"auto_analyze_critical"`     // 是否对 CRITICAL/FATAL 级别日志自动执行后台分析
 	ActiveModelID       string           `json:"active_model_id,omitempty"` // 当前生效模型档案 ID
 	Models              []AIModelProfile `json:"models,omitempty"`          // 用户已配置的模型档案列表
+}
+
+// ValidateContextWindows rejects invalid limits before persisting/probing profiles.
+func (c *AIConfig) ValidateContextWindows() error {
+	valid := func(n int) bool { return n == 0 || (n >= 1024 && n <= 1<<30) }
+	if !valid(c.ContextWindow) {
+		return fmt.Errorf("上下文总上限必须为 0 (自动获取) 或 1024~1073741824 Token")
+	}
+	for _, profile := range c.Models {
+		if !valid(profile.ContextWindow) {
+			return fmt.Errorf("模型档案的上下文总上限无效")
+		}
+	}
+	return nil
 }
 
 // GetEffectiveTemperature 获取有效采样温度 (若未设置返回 0.35 默认值)
@@ -1994,15 +2010,16 @@ func (c *AIConfig) EnsureModelProfiles() {
 				name = "默认模型"
 			}
 			defaultProfile := AIModelProfile{
-				ID:          "default",
-				Name:        name,
-				Provider:    c.Provider,
-				BaseURL:     c.BaseURL,
-				APIKey:      c.APIKey,
-				Model:       c.Model,
-				Temperature: c.Temperature,
-				TimeoutSec:  c.TimeoutSec,
-				MaxTokens:   c.MaxTokens,
+				ID:            "default",
+				Name:          name,
+				Provider:      c.Provider,
+				BaseURL:       c.BaseURL,
+				APIKey:        c.APIKey,
+				Model:         c.Model,
+				Temperature:   c.Temperature,
+				TimeoutSec:    c.TimeoutSec,
+				MaxTokens:     c.MaxTokens,
+				ContextWindow: c.ContextWindow,
 			}
 			c.Models = []AIModelProfile{defaultProfile}
 			c.ActiveModelID = "default"
@@ -2031,6 +2048,7 @@ func (c *AIConfig) SyncActiveFields() {
 			c.APIKey = m.APIKey
 			c.Model = m.Model
 			c.Temperature = m.Temperature
+			c.ContextWindow = m.ContextWindow
 			if m.TimeoutSec > 0 {
 				c.TimeoutSec = m.TimeoutSec
 			}

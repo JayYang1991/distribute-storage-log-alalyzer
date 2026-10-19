@@ -2,7 +2,9 @@ package ai
 
 import (
 	"context"
+	"io"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +18,9 @@ type copilotTimeoutTransport struct {
 }
 
 func (tr copilotTimeoutTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if !strings.HasSuffix(req.URL.Path, "/chat/completions") {
+		return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader("{}")), Header: make(http.Header)}, nil
+	}
 	tr.contexts <- req.Context()
 	<-req.Context().Done()
 	return nil, req.Context().Err()

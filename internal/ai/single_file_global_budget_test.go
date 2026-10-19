@@ -19,12 +19,14 @@ import (
 
 func TestSingleFileUpdatedGlobalOutputBudget(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		spec ModelSpec
+		name      string
+		spec      ModelSpec
+		apiWindow int
 	}{
-		{"small_context", ModelSpec{ModelName: "global-budget-8k-test", ContextWindow: 8192, MaxOutputTokens: 1024}},
-		{"large_context", ModelSpec{ModelName: "global-budget-64k-test", ContextWindow: 65536, MaxOutputTokens: 8192}},
-		{"unknown_context", ModelSpec{ModelName: "global-budget-unknown-test"}},
+		{"small_context", ModelSpec{ModelName: "global-budget-8k-test", ContextWindow: 8192, MaxOutputTokens: 1024}, 0},
+		{"large_context", ModelSpec{ModelName: "global-budget-64k-test", ContextWindow: 65536, MaxOutputTokens: 8192}, 0},
+		{"unknown_context", ModelSpec{ModelName: "global-budget-unknown-test"}, 0},
+		{"api_context", ModelSpec{ModelName: "deployed-single-file-alias"}, 65536},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tm := GetDefaultTokenSpecManager()
@@ -33,6 +35,15 @@ func TestSingleFileUpdatedGlobalOutputBudget(t *testing.T) {
 			}
 			var requests atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/models" && tc.apiWindow > 0 {
+					fmt.Fprintf(w, `{"data":[{"id":%q,"max_model_len":%d}]}`, tc.spec.ModelName, tc.apiWindow)
+					return
+				}
+				if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+					http.NotFound(w, r)
+					return
+				}
+
 				requests.Add(1)
 				var payload struct {
 					MaxTokens int `json:"max_tokens"`
@@ -45,6 +56,9 @@ func TestSingleFileUpdatedGlobalOutputBudget(t *testing.T) {
 					return
 				}
 				window := tm.GetModelSpec(tc.spec.ModelName).ContextWindow
+				if tc.apiWindow > 0 {
+					window = tc.apiWindow
+				}
 				if payload.MaxTokens != window/2 {
 					t.Errorf("updated output quota = %d, want %d", payload.MaxTokens, window/2)
 				}
@@ -95,9 +109,13 @@ func TestSingleFileUpdatedGlobalOutputBudget(t *testing.T) {
 			}
 			// The file is deliberately unavailable: success proves the old scan artifact is reusable,
 			// but its prompt must be rebuilt with the current system configuration.
+			beforeIdentity := svc.BuildInferenceCacheIdentity("legacy-user", archive.ID, "storage.log", opts.FileVersion, []string{"ERROR"}, opts)
 			result, err := svc.StreamAnalyzeSingleFileWithOptions(context.Background(), "legacy-user", filepath.Join(t.TempDir(), "missing-storage.log"), "storage.log", []string{"ERROR"}, opts, SingleFileAICallbacks{})
 			if err != nil {
 				t.Fatalf("old archive after 8k -> 64k update: %v", err)
+			}
+			if after := svc.BuildInferenceCacheIdentity("legacy-user", archive.ID, "storage.log", opts.FileVersion, []string{"ERROR"}, opts); after != beforeIdentity {
+				t.Fatal("metadata warmup changed queued run identity")
 			}
 			if result.Stats.SelectedClusters <= 0 {
 				t.Fatal("budget clipping dropped all evidence")

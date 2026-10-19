@@ -19,7 +19,7 @@ import (
 
 const (
 	// PromptSchemaVersion 定义当前单文件推演 Prompt 的协议结构版本
-	PromptSchemaVersion = "v3"
+	PromptSchemaVersion = "v4"
 )
 
 // SingleFileScanArtifact 单文件扫描初筛与特征聚类制品 (一级/中间缓存)
@@ -309,6 +309,7 @@ type SingleFileInferenceCacheParams struct {
 	ModelName           string
 	EffectiveTemp       string
 	EffectiveOutput     int
+	ContextWindow       int
 	KnowledgeVersion    string
 	PromptSchemaVersion string
 	EnableAgentHops     bool
@@ -349,7 +350,7 @@ func BuildSingleFileInferenceCacheKey(params SingleFileInferenceCacheParams) str
 		effTemp,
 		effOutput,
 		params.KnowledgeVersion,
-		schemaVer,
+		fmt.Sprintf("%s:context=%d", schemaVer, params.ContextWindow),
 		params.EnableAgentHops,
 		params.MaxHops,
 	)

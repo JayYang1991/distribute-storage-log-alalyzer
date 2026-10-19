@@ -74,8 +74,18 @@ func TestCopilotWorkerChartsAndTopology(t *testing.T) {
 		t.Fatalf("Worker charts missing: %+v", available)
 	}
 
-	var rounds atomic.Int32
+	var rounds, metadata atomic.Int32
 	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/models" {
+			metadata.Add(1)
+			fmt.Fprint(w, `{"data":[{"id":"deployed-alias","max_model_len":65536}]}`)
+			return
+		}
+		if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			http.NotFound(w, r)
+			return
+		}
+
 		var payload struct {
 			Messages []struct {
 				Content string `json:"content"`
@@ -108,10 +118,11 @@ func TestCopilotWorkerChartsAndTopology(t *testing.T) {
 	defer llm.Close()
 	cfg := srv.aiSvc.GetConfig()
 	cfg.BaseURL = llm.URL
+	cfg.Model, cfg.Provider, cfg.MaxTokens = "deployed-alias", "vllm", 65536
 	if err := srv.aiSvc.UpdateUserConfig("admin", cfg); err != nil {
 		t.Fatal(err)
 	}
-	body, _ := json.Marshal(model.CopilotRunRequest{ArchiveID: id, Message: "查看图表", ClientContext: model.CopilotClientContext{ActiveTab: "archives"}})
+	body, _ := json.Marshal(model.CopilotRunRequest{ArchiveID: id, Message: strings.Repeat("查看图表", 5000), ClientContext: model.CopilotClientContext{ActiveTab: "archives"}})
 	req := httptest.NewRequest(http.MethodPost, "/api/copilot/runs", bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+token)
 	created := httptest.NewRecorder()
@@ -137,6 +148,9 @@ func TestCopilotWorkerChartsAndTopology(t *testing.T) {
 	}
 	if run.GetStatus() != model.RunStatusCompleted {
 		t.Fatalf("run status: %s", run.GetStatus())
+	}
+	if metadata.Load() != 1 {
+		t.Fatalf("metadata reads = %d, want 1", metadata.Load())
 	}
 	_, events, unsubscribe := run.Subscribe()
 	defer unsubscribe()

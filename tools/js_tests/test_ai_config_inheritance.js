@@ -7,7 +7,7 @@ function browser(config) {
   const elements = new Map();
   const getElement = id => {
     if (!elements.has(id)) elements.set(id, {
-      style: {}, classList: { add() {}, remove() {} }, focus() {}, addEventListener() {},
+      style: {}, classList: { add() {}, remove() {} }, focus() {}, addEventListener() {}, setAttribute() {}, removeAttribute() {},
       value: "", innerText: "", innerHTML: ""
     });
     return elements.get(id);
@@ -117,6 +117,27 @@ async function run() {
     await b.app.switchActiveModel("personal-id");
     assert.equal(b.calls[0].body.scope, "user", "quick switch must not inherit the settings editor's system scope");
     assert(b.getElement("single-ai-model-badge").innerText.includes("personal-model"));
+  }
+  {
+    const b = browser(inherited);
+    b.app._aiConfigData = { models: [
+      { id: "64k", base_url: "http://model", model: "custom", context_window: 65536 },
+      { id: "auto", base_url: "http://other", model: "other", context_window: 0 }
+    ] };
+    b.app.editAIModelProfile("64k");
+    assert.equal(b.getElement("ai-cfg-contextwindow").value, 65536);
+    b.app.editAIModelProfile("auto");
+    assert.equal(b.getElement("ai-cfg-contextwindow").value, 0, "switching profiles must clear the previous model's context limit");
+    b.app.editAIModelProfile("64k");
+    b.app._aiConfigData.active_model_id = "64k";
+    b.app.closeModal = () => {};
+    await b.app.saveAIConfig();
+    const saved = b.calls.find(c => c.method === "POST");
+    assert(saved, "configuration was not saved");
+    assert.equal(saved.body.context_window, 65536);
+    assert.equal(saved.body.models.find(m => m.id === "64k").context_window, 65536);
+    b.app.addNewAIModelProfile();
+    assert.equal(b.getElement("ai-cfg-contextwindow").value, 0, "new profiles must start with automatic discovery");
   }
   console.log("AI configuration inheritance frontend tests passed");
 }

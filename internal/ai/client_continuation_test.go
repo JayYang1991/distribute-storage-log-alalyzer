@@ -18,7 +18,7 @@ func TestStreamChat_AutoContinuationOnLength(t *testing.T) {
 	var requestCount int32
 	var receivedPayloads []map[string]interface{}
 
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
 		count := atomic.AddInt32(&requestCount, 1)
 
 		var payload map[string]interface{}
@@ -100,7 +100,7 @@ func TestStreamChat_AutoRecoveryOnLoop(t *testing.T) {
 
 	repeatedPattern := "节点心跳超时未响应，正在尝试重新连接网络套接字，状态机处于等待重试队列中。\n"
 
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
 		count := atomic.AddInt32(&requestCount, 1)
 
 		var payload map[string]interface{}

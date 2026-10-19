@@ -16,7 +16,7 @@ import (
 func TestSingleFileChat_WaterfallBudgetAndTurnAtomicity(t *testing.T) {
 	var receivedPrompt string
 
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		receivedPrompt = string(body)
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -35,8 +35,8 @@ func TestSingleFileChat_WaterfallBudgetAndTurnAtomicity(t *testing.T) {
 	client := NewClient(cfg)
 	copilotMgr := NewCopilotManager()
 	svc := &Service{
-		cfg:    cfg,
-		client: client,
+		cfg:     cfg,
+		client:  client,
 		copilot: copilotMgr,
 	}
 
@@ -103,7 +103,7 @@ func TestSingleFileChat_WaterfallBudgetAndTurnAtomicity(t *testing.T) {
 func TestSingleFileChat_400SelfHealing(t *testing.T) {
 	var callCount int32
 
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
 		cnt := atomic.AddInt32(&callCount, 1)
 		if cnt == 1 {
 			// 第一次调用，模拟外部大模型返回 400 Context Length Exceeded
@@ -128,8 +128,8 @@ func TestSingleFileChat_400SelfHealing(t *testing.T) {
 	client := NewClient(cfg)
 	copilotMgr := NewCopilotManager()
 	svc := &Service{
-		cfg:    cfg,
-		client: client,
+		cfg:     cfg,
+		client:  client,
 		copilot: copilotMgr,
 	}
 
@@ -179,7 +179,7 @@ func TestSingleFileChat_400SelfHealing(t *testing.T) {
 	}
 
 	// 验证自学习到了 4096 上限
-	learnedSpec := GetDefaultTokenSpecManager().GetModelSpec("test-custom-small-model")
+	learnedSpec := client.modelSpec()
 	if learnedLimit := learnedSpec.ContextWindow; learnedLimit != 4096 {
 		t.Errorf("expected learned limit 4096, got %d", learnedLimit)
 	}

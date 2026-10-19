@@ -123,7 +123,7 @@ func TestFormatHTTPStatusError_OtherStatuses(t *testing.T) {
 }
 
 func TestStreamChat_EndToEnd_ContextLengthError(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusBadRequest)
 		_, _ = fmt.Fprint(w, `{"error":{"message":"maximum context length exceeded","code":"context_length_exceeded"}}`)
 	}))
@@ -148,7 +148,7 @@ func TestStreamChat_EndToEnd_ContextLengthError(t *testing.T) {
 }
 
 func TestStreamChat_EndToEnd_TimeoutFriendlyError(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
 		// 模拟慢速响应，超过客户端设置的超时时间
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
@@ -186,7 +186,7 @@ func TestStreamChat_EndToEnd_TimeoutFriendlyError(t *testing.T) {
 }
 
 func TestStreamChat_AdaptiveParsing_NoSpaceAndReasoning(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		// 模拟无空格 SSE 与 reasoning 变体字段
@@ -221,7 +221,7 @@ func TestStreamChat_AdaptiveParsing_NoSpaceAndReasoning(t *testing.T) {
 }
 
 func TestStreamChat_AdaptiveParsing_NonStreamingFallback(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		// 模拟上游直接返回一次性普通 JSON，不走 SSE
@@ -251,7 +251,7 @@ func TestStreamChat_AdaptiveParsing_NonStreamingFallback(t *testing.T) {
 }
 
 func TestStreamChat_EmptyStreamResponseError(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		// 模拟大模型返回 200 OK，但内容全为空
@@ -278,7 +278,7 @@ func TestStreamChat_EmptyStreamResponseError(t *testing.T) {
 }
 
 func TestStreamChat_SSEStreamErrorTranslation(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		flusher, ok := w.(http.Flusher)
@@ -327,7 +327,7 @@ func TestStreamChat_SSEStreamErrorTranslation(t *testing.T) {
 // TestStreamChat_RetryAfterAndBoundedDeadline 验证 429 带 Retry-After 且受 context deadline 保护的重试
 func TestStreamChat_RetryAfterAndBoundedDeadline(t *testing.T) {
 	attempts := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
 		attempts++
 		if attempts == 1 {
 			w.Header().Set("Retry-After", "1") // 1 秒重试
@@ -373,7 +373,7 @@ func TestStreamChat_RetryAfterAndBoundedDeadline(t *testing.T) {
 // TestStreamChat_NoRetryAfterOutputEmitted 验证一旦输出已开始 (200 OK 并读取 chunk 后)，严禁发起 HTTP 重试
 func TestStreamChat_NoRetryAfterOutputEmitted(t *testing.T) {
 	attempts := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
 		attempts++
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
@@ -420,7 +420,7 @@ func TestStreamChat_NoRetryAfterOutputEmitted(t *testing.T) {
 // TestStreamChat_RefusalAndContentFilter 验证 refusal 与 content_filter 被诚实分类为 partial 而非 completed
 func TestStreamChat_RefusalAndContentFilter(t *testing.T) {
 	// 1. Refusal
-	serverRefusal := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	serverRefusal := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"I cannot fulfill this request\"},\"finish_reason\":\"refusal\"}]}\n\ndata: [DONE]\n\n")
@@ -434,7 +434,7 @@ func TestStreamChat_RefusalAndContentFilter(t *testing.T) {
 	}
 
 	// 2. Content Filter
-	serverFilter := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	serverFilter := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		_, _ = fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Filtered output\"},\"finish_reason\":\"content_filter\"}]}\n\ndata: [DONE]\n\n")

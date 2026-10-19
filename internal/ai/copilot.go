@@ -18,11 +18,11 @@ type CopilotTurn = model.AICopilotTurn
 
 // CopilotSession 维护单次归档日志或具体文件的交互式追问上下文会话
 type CopilotSession struct {
-	Key            string                   `json:"key"` // username:archiveID 或 username:archiveID:filePath
-	ArchiveID      string                   `json:"archive_id"`
-	FilePath       string                   `json:"file_path,omitempty"`
-	Messages       []model.AICopilotMessage `json:"messages"` // 向后兼容老接口
-	Turns          []CopilotTurn            `json:"turns,omitempty"`
+	Key            string                             `json:"key"` // username:archiveID 或 username:archiveID:filePath
+	ArchiveID      string                             `json:"archive_id"`
+	FilePath       string                             `json:"file_path,omitempty"`
+	Messages       []model.AICopilotMessage           `json:"messages"` // 向后兼容老接口
+	Turns          []CopilotTurn                      `json:"turns,omitempty"`
 	RollingSummary string                             `json:"rolling_summary,omitempty"` // 带物理证据锚点的滚雪球摘要
 	StateMachine   *model.TroubleshootingStateMachine `json:"state_machine,omitempty"`   // 因果状态机实体
 	UpdatedAt      time.Time                          `json:"updated_at"`
@@ -932,19 +932,10 @@ func (cm *CopilotManager) StreamCopilotChatForUser(
 
 	// 2. Token 规格感知与安全配额计算
 	tokenMgr := GetDefaultTokenSpecManager()
-	spec := tokenMgr.GetModelSpec(client.cfg.Model)
+	spec := client.resolveModelSpec(ctx)
 
-	maxOutput := client.cfg.MaxTokens
-	if maxOutput <= 0 {
-		maxOutput = spec.MaxOutputTokens
-	}
-	if maxOutput <= 0 {
-		maxOutput = 8192
-	}
+	maxOutput := client.effectiveOutput()
 	contextWindow := spec.ContextWindow
-	if contextWindow <= maxOutput {
-		contextWindow = maxOutput + 4096
-	}
 	safeInputBudget := int(float64(contextWindow-maxOutput) * 0.85)
 	if safeInputBudget < 1024 {
 		safeInputBudget = 1024
@@ -1128,7 +1119,7 @@ func (cm *CopilotManager) StreamCopilotChatForUser(
 				(strings.Contains(lowerErr, "token") && strings.Contains(lowerErr, "exceed"))
 
 			if isContextExceeded && len(usedTurns) > 0 {
-				if learnedLimit, ok := tokenMgr.LearnFromError(client.cfg.Model, errStr); ok {
+				if learnedLimit, ok := client.learnModelContext(errStr); ok {
 					safeInputBudget = int(float64(learnedLimit-maxOutput) * 0.85)
 				}
 				prunedTurns := cm.PruneTurns50Percent(usedTurns)

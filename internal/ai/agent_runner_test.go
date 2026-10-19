@@ -39,7 +39,7 @@ func TestAgentReActRunner_FullExecution(t *testing.T) {
 	}
 
 	var callCount int32
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
 		count := atomic.AddInt32(&callCount, 1)
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
@@ -157,7 +157,7 @@ func TestAgentReActRunner_CyclePrevention(t *testing.T) {
 	index, _ := BuildArchiveNodeIndex(tempDir)
 
 	var callCount int32
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
 		count := atomic.AddInt32(&callCount, 1)
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
@@ -237,7 +237,7 @@ func TestAgentReActRunner_MaxHopsExhaustionWithSynthesis(t *testing.T) {
 	index, _ := BuildArchiveNodeIndex(tempDir)
 
 	var callCount int32
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
 		count := atomic.AddInt32(&callCount, 1)
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
@@ -321,7 +321,7 @@ func TestAgentReActRunner_FallbackSynthesisOnFail(t *testing.T) {
 	index, _ := BuildArchiveNodeIndex(tempDir)
 
 	var callCount int32
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
 		count := atomic.AddInt32(&callCount, 1)
 		if count == 1 {
 			w.Header().Set("Content-Type", "text/event-stream")
@@ -397,7 +397,7 @@ func TestAgentReActRunner_NewInvestigationTools(t *testing.T) {
 
 	// 2. 模拟 LLM 先后调用 search_archive_logs，然后给出 Final Answer
 	stepCount := 0
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
 		stepCount++
 		w.Header().Set("Content-Type", "text/event-stream")
 		var payload map[string]interface{}
@@ -460,7 +460,7 @@ func TestAgentReActRunner_CallbackErrorAndDeadlines(t *testing.T) {
 	index, _ := BuildArchiveNodeIndex(tempDir)
 
 	var calls int32
-	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	ts := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&calls, 1)
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)

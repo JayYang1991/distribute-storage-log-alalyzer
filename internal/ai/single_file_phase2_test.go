@@ -19,7 +19,7 @@ import (
 // TestPreLLMGuard_ZeroNetworkCall 当上下文预算无法容纳时，在发起任何网络调用前拦截并返回 typed error
 func TestPreLLMGuard_ZeroNetworkCall(t *testing.T) {
 	var networkCalls int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&networkCalls, 1)
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\ndata: [DONE]\n\n")
@@ -192,7 +192,7 @@ func TestTwoLevelCache_IsolationAndPolicy(t *testing.T) {
 
 // TestStreamChatOutcome_TruncatedEOF 验证上游数据流无 [DONE] 且异常 EOF 时，标记为 partial 并保留部分输出
 func TestStreamChatOutcome_TruncatedEOF(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Chunk 1 \"}}]}\n\n")
 		w.(http.Flusher).Flush()
@@ -235,7 +235,7 @@ func TestStreamChatOutcome_TruncatedEOF(t *testing.T) {
 
 // TestStreamChatOutcome_WriterCallbackError 验证客户端流写入中断时，立即停止读取并标记 client_abort
 func TestStreamChatOutcome_WriterCallbackError(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		for i := 0; i < 10; i++ {
 			_, _ = fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":\"data %d \"}}]}\n\n", i)
@@ -279,7 +279,7 @@ func TestStreamChatOutcome_WriterCallbackError(t *testing.T) {
 // TestStreamChatOutcome_UsageAccumulation 验证跨轮断点续写时 Usage 正确 request-local 累加
 func TestStreamChatOutcome_UsageAccumulation(t *testing.T) {
 	rounds := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		rounds++
 		if rounds == 1 {

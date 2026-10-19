@@ -86,3 +86,18 @@ func TestAIConfig_MultiModelProfilesAndTemperature(t *testing.T) {
 		t.Fatalf("expected root fields synced back to default: %+v", cfg)
 	}
 }
+
+func TestAIConfigContextWindowFollowsActiveProfile(t *testing.T) {
+	cfg := AIConfig{BaseURL: "http://model", Model: "custom", ContextWindow: 65536}
+	cfg.EnsureModelProfiles()
+	if cfg.Models[0].ContextWindow != 65536 {
+		t.Fatal("legacy root context not migrated")
+	}
+	cfg.Models = append(cfg.Models, AIModelProfile{ID: "auto", BaseURL: "http://other", Model: "other"})
+	if !cfg.SetActiveModel("auto") || cfg.ContextWindow != 0 {
+		t.Fatal("auto profile inherited previous manual context")
+	}
+	if !cfg.SetActiveModel("default") || cfg.ContextWindow != 65536 {
+		t.Fatal("manual context not restored")
+	}
+}

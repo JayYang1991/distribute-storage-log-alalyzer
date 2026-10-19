@@ -159,7 +159,8 @@ func (c *Client) StreamChatWithOutcome(ctx context.Context, prompt string, asm A
 		userPrompt = strings.TrimSpace(prompt)
 	}
 
-	maxTokens := CalculateEffectiveOutput(c.cfg)
+	c.resolveModelSpec(ctx)
+	maxTokens := c.effectiveOutput()
 	if len(opts) > 0 && opts[0].MaxTokens > 0 {
 		maxTokens = opts[0].MaxTokens
 	}
@@ -350,7 +351,7 @@ func (c *Client) StreamChatWithOutcome(ctx context.Context, prompt string, asm A
 		if round < maxContinuations {
 			// 在发起断点续写前，校验上下文容量是否足以容纳 (input + system + tools + output + reserve)
 			tokenMgr := GetDefaultTokenSpecManager()
-			spec := tokenMgr.GetModelSpec(modelName)
+			spec := c.modelSpec()
 			var currentInputTokens int
 			for _, msg := range messages {
 				currentInputTokens += tokenMgr.EstimateTokens(msg["content"])
@@ -431,9 +432,10 @@ func (c *Client) streamSingleRound(
 	onChunk StreamCallback,
 	opts ...StreamOptions,
 ) (singleRoundResult, error) {
+	c.resolveModelSpec(ctx)
 	// 关键防护: Client 边界统一 Token 预算校验 (在发起任何单轮网络请求前拦截)
 	tokenMgr := GetDefaultTokenSpecManager()
-	spec := tokenMgr.GetModelSpec(modelName)
+	spec := c.modelSpec()
 	if spec.ContextWindow > 0 {
 		sysTokens := 0
 		promptTokens := 0
@@ -451,7 +453,7 @@ func (c *Client) streamSingleRound(
 			effOutput = opts[0].MaxTokens
 		}
 		if effOutput <= 0 {
-			effOutput = CalculateEffectiveOutput(c.cfg)
+			effOutput = c.effectiveOutput()
 		}
 
 		reserve := 512
@@ -462,6 +464,7 @@ func (c *Client) streamSingleRound(
 				}, &ModelContextExceededError{
 					ModelName:       modelName,
 					ContextWindow:   spec.ContextWindow,
+					ContextSource:   spec.Source,
 					SystemTokens:    sysTokens,
 					PromptTokens:    promptTokens,
 					RequestedOutput: effOutput,
@@ -594,6 +597,9 @@ func (c *Client) streamSingleRound(
 		if resp.StatusCode != http.StatusOK {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity {
+				c.learnModelContext(string(body))
+			}
 			return singleRoundResult{}, formatHTTPStatusError(resp.StatusCode, body, modelName)
 		}
 		break

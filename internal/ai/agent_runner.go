@@ -220,9 +220,9 @@ func (r *AgentReActRunner) Execute(
 
 		// 检查模型上下文预算是否足以支撑下一轮
 		tokenMgr := GetDefaultTokenSpecManager()
-		spec := tokenMgr.GetModelSpec(r.client.cfg.Model)
+		spec := r.client.resolveModelSpec(runnerCtx)
 		currentPromptTokens := tokenMgr.EstimateTokens(conversationPrompt) + tokenMgr.EstimateTokens(systemPrompt)
-		effectiveOutput := CalculateEffectiveOutput(r.client.cfg)
+		effectiveOutput := r.client.effectiveOutput()
 		reserve := 512
 		if spec.ContextWindow > 0 && currentPromptTokens+effectiveOutput+reserve > spec.ContextWindow {
 			result.HaltedByBudget = true

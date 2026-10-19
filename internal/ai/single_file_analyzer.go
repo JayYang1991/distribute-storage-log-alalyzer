@@ -669,6 +669,7 @@ func clipRuneLength(s string, maxRunes int) string {
 // SingleFilePromptBudget supplies the actual output and additional prompt costs
 // used by the caller's preflight guard. Legacy callers use the model defaults.
 type SingleFilePromptBudget struct {
+	ContextWindow  int
 	OutputTokens   int
 	OverheadTokens int
 }
@@ -690,6 +691,9 @@ func RenderSingleFilePromptWithBudget(
 
 	spec := tokenMgr.GetModelSpec(modelName)
 	totalContext := spec.ContextWindow
+	if len(budgets) > 0 && budgets[0].ContextWindow > 0 {
+		totalContext = budgets[0].ContextWindow
+	}
 	if totalContext <= 0 {
 		totalContext = 16384
 	}
