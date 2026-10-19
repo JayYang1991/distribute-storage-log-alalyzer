@@ -130,3 +130,18 @@ func TestJavaScript_AIConfigInheritance(t *testing.T) {
 		t.Fatalf("AI configuration inheritance: %v\n%s", err, output)
 	}
 }
+
+// TestJavaScript_ChartGroupAdjustGuards 看护前端 PUMP 分组微调保存 (undefined split 防御) 与 0ms 纯前端瞬切
+func TestJavaScript_ChartGroupAdjustGuards(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("本地环境未安装 Node.js，跳过前端图表看护测试")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_chart_group_adjust_guards.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 前端图表分组与微调看护用例失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 前端图表分组与微调看护用例 100%% 通过:\n%s", string(output))
+}
+
