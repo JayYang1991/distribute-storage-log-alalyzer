@@ -2242,6 +2242,10 @@ func (s *Server) detectArchiveAvailableCharts(archive *model.LogArchive) (*model
 	}
 
 	files := s.getArchiveFiles(archive)
+	return s.detectArchiveChartsFromFiles(archive, files)
+}
+
+func (s *Server) detectArchiveChartsFromFiles(archive *model.LogArchive, files []*model.LogFileItem) (*model.AvailableChartsResponse, error) {
 	if files == nil {
 		files = []*model.LogFileItem{}
 	}

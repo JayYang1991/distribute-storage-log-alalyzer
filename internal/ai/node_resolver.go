@@ -117,6 +117,38 @@ var (
 	indexCache   = make(map[string]*ArchiveNodeIndex)
 )
 
+// BuildArchiveNodeIndexFromFiles indexes authoritative storage metadata without
+// opening remote absolute paths on the Manager.
+func BuildArchiveNodeIndexFromFiles(files []*model.LogFileItem) *ArchiveNodeIndex {
+	idx := &ArchiveNodeIndex{NodeFiles: make(map[string][]string), AliasMap: make(map[string][]string)}
+	for _, file := range files {
+		if file == nil || file.IsDirectory {
+			continue
+		}
+		rel := filepath.ToSlash(filepath.Clean(file.RelativePath))
+		if rel == "." || filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, "../") || model.IsInternalIndexFile(rel) {
+			continue
+		}
+		idx.AllFiles = append(idx.AllFiles, rel)
+		lower := strings.ToLower(rel)
+		keys := append(reHostPrefix.FindAllString(lower, -1), reDaemonPrefix.FindAllString(strings.ToLower(filepath.Base(rel)), -1)...)
+		for _, part := range strings.Split(lower, "/") {
+			if reHostPrefix.MatchString(part) {
+				keys = append(keys, part)
+			}
+			if canon, variants := NormalizeIPAndVariants(part); canon != "" {
+				keys = append(keys, variants...)
+			}
+		}
+		for _, key := range uniqueStrings(keys) {
+			idx.NodeFiles[key] = append(idx.NodeFiles[key], rel)
+		}
+	}
+	idx.AllFiles = uniqueStrings(idx.AllFiles)
+	sort.Strings(idx.AllFiles)
+	return idx
+}
+
 // BuildArchiveNodeIndex 单遍遍历归档解压目录，快速构建内存拓扑反向索引 (单归档仅构建一次)
 func BuildArchiveNodeIndex(archivePath string) (*ArchiveNodeIndex, error) {
 	if archivePath == "" {

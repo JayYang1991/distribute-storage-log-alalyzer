@@ -23,6 +23,12 @@ type ArchiveSearchService interface {
 	SearchArchive(ctx context.Context, user *model.User, archiveID string, query model.SearchQuery) (*model.SearchResponse, error)
 }
 
+// ArchiveCatalogService discovers files and charts on the archive's storage node.
+type ArchiveCatalogService interface {
+	ListArchiveFiles(context.Context, *model.User, string) ([]*model.LogFileItem, error)
+	ListArchiveCharts(context.Context, *model.User, string) (*model.AvailableChartsResponse, error)
+}
+
 // ToolEnvironment 工具执行环境上下文
 type ToolEnvironment struct {
 	ArchiveID        string
@@ -32,6 +38,7 @@ type ToolEnvironment struct {
 	CurrentUser      *model.User
 	DiffService      DiffService
 	SearchService    ArchiveSearchService
+	CatalogService   ArchiveCatalogService
 	CanAccessArchive func(user *model.User, archiveID string) bool
 }
 
@@ -55,7 +62,7 @@ type ToolRegistry struct {
 	aliases map[string]string
 }
 
-// NewDefaultToolRegistry 初始化排障工具注册表 (注册全部 11 个标准工具)
+// NewDefaultToolRegistry 初始化排障工具注册表
 func NewDefaultToolRegistry() *ToolRegistry {
 	reg := &ToolRegistry{
 		tools:   make(map[string]*ToolContract),
@@ -121,6 +128,8 @@ func (tr *ToolRegistry) GeneratePromptCatalog() string {
 			sb.WriteString("  参数格式: {\"file_path\": \"相对路径\", \"level\": \"ERROR\"}\n")
 		case "inspect_device_metric":
 			sb.WriteString("  参数格式: {\"device_name\": \"目标设备名如 osd.2\"}\n")
+		case "list_archive_charts":
+			sb.WriteString("  参数格式: {}。用户要求查看图表时优先调用此工具，再给出 open_charts 动作；图表目录无需通过日志时序工具探测。\n")
 		case "execute_archive_diff":
 			sb.WriteString("  参数格式: {\"baseline_archive_id\": \"基准归档ID\"}\n")
 		case "read_diagnosis_report":
@@ -406,19 +415,67 @@ func (tr *ToolRegistry) registerDefaultTools() {
 		RequiredPermission: model.PermArchiveView,
 		Timeout:            2 * time.Second,
 		Handler: func(ctx context.Context, env *ToolEnvironment, actionInput string) (*model.ToolResult, error) {
-			idx, err := BuildArchiveNodeIndex(env.ExtractDir)
+			var idx *ArchiveNodeIndex
+			var err error
+			if env.CatalogService != nil {
+				var files []*model.LogFileItem
+				files, err = env.CatalogService.ListArchiveFiles(ctx, env.CurrentUser, env.ArchiveID)
+				if err == nil {
+					idx = BuildArchiveNodeIndexFromFiles(files)
+				}
+			} else {
+				idx, err = BuildArchiveNodeIndex(env.ExtractDir)
+			}
 			if err != nil {
 				return nil, err
 			}
 			var sb strings.Builder
 			sb.WriteString(fmt.Sprintf("=== 归档拓扑概览 ===\n总识别节点数: %d\n", len(idx.NodeFiles)))
-			for target, files := range idx.NodeFiles {
-				sb.WriteString(fmt.Sprintf("- 节点/服务标识: %s (文件数: %d)\n", target, len(files)))
+			targets := make([]string, 0, len(idx.NodeFiles))
+			for target := range idx.NodeFiles {
+				targets = append(targets, target)
+			}
+			sort.Strings(targets)
+			for i, target := range targets {
+				if i >= 50 || sb.Len() >= 6000 {
+					sb.WriteString("其余节点已省略，可在归档文件树中查看。\n")
+					break
+				}
+				sb.WriteString(fmt.Sprintf("- 节点/服务标识: %s (文件数: %d)\n", target, len(idx.NodeFiles[target])))
 			}
 			return &model.ToolResult{
 				Status:  "success",
 				RawText: sb.String(),
 			}, nil
+		},
+	})
+
+	tr.Register(&ToolContract{
+		Name: "list_archive_charts", Aliases: []string{"ListArchiveCharts"},
+		Description:        "列出当前归档实际可用的图表、文件、节点和指标分类，与界面图表全景一致",
+		RequiredPermission: model.PermArchiveView, Timeout: 5 * time.Second,
+		Handler: func(ctx context.Context, env *ToolEnvironment, input string) (*model.ToolResult, error) {
+			if env.CatalogService == nil {
+				return nil, fmt.Errorf("归档图表目录服务未就绪")
+			}
+			charts, err := env.CatalogService.ListArchiveCharts(ctx, env.CurrentUser, env.ArchiveID)
+			if err != nil {
+				return nil, err
+			}
+			if charts == nil {
+				return nil, fmt.Errorf("归档图表目录未返回结果")
+			}
+			var text strings.Builder
+			fmt.Fprintf(&text, "=== 归档可用图表 ===\n图表总数: %d，节点数: %d\n", charts.TotalCharts, len(charts.Nodes))
+			for i, chart := range charts.Charts {
+				if i >= 25 || text.Len() >= 6000 {
+					text.WriteString("其余图表可在图表全景中查看。\n")
+					break
+				}
+				fmt.Fprintf(&text, "- %s [%s] 节点: %s，文件: %s\n", chart.RuleName, chart.Category, chart.HostOrNode, chart.FileRelativePath)
+			}
+			text.WriteString("使用 open_charts 动作打开此归档图表全景；可通过 chart_filter 指定图表类型。")
+			return &model.ToolResult{Status: "success", RawText: text.String()}, nil
 		},
 	})
 

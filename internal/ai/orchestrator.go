@@ -202,6 +202,7 @@ type CopilotOrchestrator struct {
 	registry       *ToolRegistry                          // 统一契约化工具注册表
 	diffService    DiffService                            // 真实差分比对服务
 	searchService  ArchiveSearchService
+	catalogService ArchiveCatalogService
 }
 
 // NewCopilotOrchestrator 初始化编排器
@@ -241,6 +242,22 @@ func (co *CopilotOrchestrator) getArchiveSearchService() ArchiveSearchService {
 	co.mu.RLock()
 	defer co.mu.RUnlock()
 	return co.searchService
+}
+
+func (co *CopilotOrchestrator) SetArchiveCatalogService(service ArchiveCatalogService) {
+	co.mu.Lock()
+	defer co.mu.Unlock()
+	co.catalogService = service
+}
+
+func (co *CopilotOrchestrator) getArchiveCatalogService() ArchiveCatalogService {
+	co.mu.RLock()
+	defer co.mu.RUnlock()
+	return co.catalogService
+}
+
+func remoteCopilotArchive(archive *model.LogArchive) bool {
+	return archive.StorageNodeIP != "" && archive.StorageNodePort > 0 && archive.StorageNodeID != "manager_primary"
 }
 
 // ComputeRequestFingerprint 计算规范化请求内容的 SHA-256 指纹
@@ -493,7 +510,7 @@ func (co *CopilotOrchestrator) executeRunPipeline(
 
 	// 2. 服务端权威构建：读取节点拓扑、诊断概要
 	var nodeIndex *ArchiveNodeIndex
-	if archive.ExtractPath != "" {
+	if !remoteCopilotArchive(archive) && archive.ExtractPath != "" {
 		nodeIndex, _ = BuildArchiveNodeIndex(archive.ExtractPath)
 	}
 
@@ -548,6 +565,7 @@ func (co *CopilotOrchestrator) executeRunPipeline(
 		Report:           report,
 		DiffService:      co.GetDiffService(),
 		SearchService:    co.getArchiveSearchService(),
+		CatalogService:   co.getArchiveCatalogService(),
 		CanAccessArchive: canAccessArchive,
 	}
 
@@ -682,6 +700,13 @@ func (co *CopilotOrchestrator) executeRunPipeline(
 	}
 
 	// 5. 从大模型回复中提取并校验动作提议（Action Proposal）
+	if remoteCopilotArchive(archive) && strings.Contains(finalOutput, "target_files") {
+		if service := co.getArchiveCatalogService(); service != nil {
+			if files, err := service.ListArchiveFiles(ctx, currentUser, archive.ID); err == nil {
+				nodeIndex = BuildArchiveNodeIndexFromFiles(files)
+			}
+		}
+	}
 	proposal := co.ExtractAndValidateAction(run.RunID, archive, nodeIndex, finalOutput, req.Message)
 	if proposal != nil {
 		run.Broadcast(model.CopilotSSEEvent{
@@ -723,7 +748,7 @@ func (co *CopilotOrchestrator) inspectReadOnlyEvidences(
 	index *ArchiveNodeIndex,
 	userMsg string,
 ) {
-	if archive.ExtractPath == "" || index == nil {
+	if remoteCopilotArchive(archive) || archive.ExtractPath == "" || index == nil {
 		return
 	}
 
@@ -847,6 +872,7 @@ func (co *CopilotOrchestrator) buildSystemPrompt(
 	sb.WriteString("【输出规范与原则】\n")
 	sb.WriteString("1. 严谨客观：区分“已验证事实”（有日志支撑）与“待验证假设”（可能根因）；禁止捏造不存在的文件路径或虚构行数；\n")
 	sb.WriteString("2. 针对用户问题直接给出分析指导与操作提议；\n\n")
+	sb.WriteString("3. 查看图表时优先调用 list_archive_charts 获取真实可用图表，随后生成 open_charts 动作；图表文件不应通过日志频次或本地目录探测工具验证。\n")
 
 	sb.WriteString(fmt.Sprintf("用户输入: %s\n", req.Message))
 	return sb.String()
@@ -999,10 +1025,20 @@ func (co *CopilotOrchestrator) ExtractAndValidateAction(
 	// 服务端参数存在性核验与修正
 	if len(proposal.Params.TargetFiles) > 0 && archive.ExtractPath != "" {
 		validFiles := make([]string, 0, len(proposal.Params.TargetFiles))
+		remoteFiles := make(map[string]bool)
+		if remoteCopilotArchive(archive) && index != nil {
+			for _, rel := range index.AllFiles {
+				remoteFiles[filepath.ToSlash(filepath.Clean(rel))] = true
+			}
+		}
 		for _, tf := range proposal.Params.TargetFiles {
 			fullPath := filepath.Join(archive.ExtractPath, tf)
 			if model.IsSafeSubpath(archive.ExtractPath, fullPath) {
-				if _, err := os.Stat(fullPath); err == nil {
+				if remoteCopilotArchive(archive) {
+					if remoteFiles[filepath.ToSlash(filepath.Clean(tf))] {
+						validFiles = append(validFiles, tf)
+					}
+				} else if _, err := os.Stat(fullPath); err == nil {
 					validFiles = append(validFiles, tf)
 				}
 			}
