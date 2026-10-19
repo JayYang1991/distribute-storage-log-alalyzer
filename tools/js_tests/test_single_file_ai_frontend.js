@@ -98,6 +98,10 @@ async function runTests() {
     const sandbox = createMockBrowser();
     const app = loadApp(sandbox);
     app.currentUser = { username: "alice", role: "user" };
+    app._aiConfigData = { base_url: "http://alice-model" };
+    app._effectiveAIConfigData = { configured: true, is_custom: true, model: "alice-model" };
+    app._currentAIScope = "system";
+    app._editingModelId = "alice-model-id";
     sandbox.sessionStorage.setItem("single_file_ai_run_alice_arc1_test.log", JSON.stringify({ run_id: "sfr_123" }));
     sandbox.sessionStorage.setItem("other_unrelated_key", "keep");
 
@@ -108,6 +112,11 @@ async function runTests() {
     assert.strictEqual(sandbox.sessionStorage.getItem("other_unrelated_key"), "keep", "无关 key 不应受影响");
     assert.strictEqual(app._singleFileAIEpoch, prevEpoch + 1, "退出登录后 Epoch 应单调递增");
     assert.strictEqual(app.singleFileAIActiveRunID, null, "activeRunID 应被置空");
+    assert.strictEqual(app._aiConfigData, null, "退出后必须清理模型设置缓存");
+    assert.strictEqual(app._effectiveAIConfigData, null, "退出后必须清理生效模型缓存");
+    assert.strictEqual(app._currentAIScope, "user", "新账号默认应回到个人配置范围");
+    assert.strictEqual(app._editingModelId, null, "退出后必须清理编辑中的模型 ID");
+    assert.strictEqual(app._aiConfigEpoch, 1, "退出后旧配置响应必须失效");
     console.log("  ✔ PASS: doLogout 清理与 Epoch 递增正常");
   }
 

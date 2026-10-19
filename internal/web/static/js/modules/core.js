@@ -752,6 +752,12 @@ const app = {
   },
 
   doLogout() {
+    this._aiConfigEpoch = (this._aiConfigEpoch || 0) + 1;
+    this._aiConfigData = null;
+    this._effectiveAIConfigData = null;
+    this._editingModelId = null;
+    this._currentAIScope = "user";
+    if (this.updateAllModelSwitchers) this.updateAllModelSwitchers();
     this._singleFileAIEpoch = (this._singleFileAIEpoch || 0) + 1;
     if (this.singleFileAIAbortCtrl) {
       this.singleFileAIAbortCtrl.abort();

@@ -66,6 +66,48 @@ async function run() {
     assert(b.alerts[0].includes("503"));
   }
   {
+    const b = browser(inherited);
+    b.app.token = "alice-token";
+    let respond;
+    b.app.api = () => new Promise(resolve => { respond = resolve; });
+    const pending = b.app.loadEffectiveAIConfig();
+    b.app.token = "bob-token";
+    b.app._aiConfigEpoch = 1;
+    respond({ ok: true, json: async () => ({ configured: true, is_custom: true, model: "alice-private" }) });
+    await assert.rejects(pending, /登录状态已变化/);
+    assert.equal(b.app._effectiveAIConfigData, null, "late responses from a previous account must not repopulate configuration");
+  }
+  {
+    const b = browser(inherited);
+    b.app.token = "admin-token";
+    b.app.currentUser = { role: "admin" };
+    b.app._currentAIScope = "system";
+    let respond;
+    b.app.api = () => new Promise(resolve => { respond = resolve; });
+    const pending = b.app.openAIConfigModal();
+    b.app.token = "bob-token";
+    b.app._aiConfigEpoch = 1;
+    respond({ ok: true, json: async () => ({ scope: "system", base_url: "http://admin-private" }) });
+    await pending;
+    assert.equal(b.app._aiConfigData, null, "late settings responses must not restore another account's editor configuration");
+  }
+  {
+    const b = browser(inherited);
+    b.app.token = "admin-token";
+    b.app.currentUser = { role: "admin" };
+    let respond;
+    let requests = 0;
+    b.app.api = () => { requests++; return new Promise(resolve => { respond = resolve; }); };
+    const pending = b.app.switchActiveModel("old-private-model", "system");
+    b.app.token = "bob-token";
+    b.app._aiConfigEpoch = 1;
+    respond({ ok: true, json: async () => ({ model: "old-private-model" }) });
+    await pending;
+    assert.equal(requests, 1, "an old mutation response must not trigger settings requests for the next account");
+    assert.equal(b.app._aiConfigData, null);
+    assert.equal(b.alerts.length, 0);
+  }
+  {
     const personal = { configured: true, is_custom: true, scope: "user", base_url: "http://personal", model: "personal-model" };
     const b = browser(personal);
     b.app.currentUser = { role: "admin" };

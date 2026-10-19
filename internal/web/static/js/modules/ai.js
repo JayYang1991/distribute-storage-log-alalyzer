@@ -792,6 +792,8 @@
 
   async switchActiveModel(modelId, scope = "user") {
     if (!modelId) return;
+    const configToken = this.token;
+    const configEpoch = this._aiConfigEpoch || 0;
     const isAdmin = this.currentUser && this.currentUser.role === "admin";
     const isSystemScope = scope === "system" && isAdmin;
 
@@ -802,13 +804,17 @@
       });
       if (!res.ok) throw new Error(await res.text());
       const resData = await res.json();
+      if (configToken !== this.token || configEpoch !== (this._aiConfigEpoch || 0)) return;
       const configURL = isSystemScope ? "/api/ai/config?scope=system" : "/api/ai/config";
       const configRes = await this.api(configURL);
       if (!configRes.ok) throw new Error(await configRes.text());
+      const settingsConfig = await configRes.json();
+      if (configToken !== this.token || configEpoch !== (this._aiConfigEpoch || 0)) return;
       if (this._currentAIScope === scope) {
-        this._aiConfigData = await configRes.json();
+        this._aiConfigData = settingsConfig;
       }
       await this.loadEffectiveAIConfig();
+      if (configToken !== this.token || configEpoch !== (this._aiConfigEpoch || 0)) return;
 
       this.renderAIModelProfilesList();
       this.updateAllModelSwitchers();
@@ -858,6 +864,8 @@
   },
 
   async _persistAIConfig() {
+    const configToken = this.token;
+    const configEpoch = this._aiConfigEpoch || 0;
     const data = this._aiConfigData;
     if (!data) return;
 
@@ -868,15 +876,16 @@
     const res = await this.api(postURL, "POST", data);
     if (!res.ok) throw new Error(await res.text());
     const resData = await res.json();
+    if (configToken !== this.token || configEpoch !== (this._aiConfigEpoch || 0)) return;
     await this.loadEffectiveAIConfig();
+    if (configToken !== this.token || configEpoch !== (this._aiConfigEpoch || 0)) return;
     this.renderAIModelProfilesList();
     this.updateAllModelSwitchers();
     return resData;
   },
 
   updateAllModelSwitchers() {
-    const data = this._effectiveAIConfigData;
-    if (!data) return;
+    const data = this._effectiveAIConfigData || {};
 
     const activeProfile = (data.models && data.models.length > 0)
       ? (data.models.find(x => x.id === data.active_model_id) || data.models[0])
@@ -914,9 +923,14 @@
   },
 
   async loadEffectiveAIConfig() {
+    const token = this.token;
+    const epoch = this._aiConfigEpoch || 0;
     const res = await this.api("/api/ai/config");
     if (!res.ok) throw new Error(await res.text());
     const cfg = await res.json();
+    if (token !== this.token || epoch !== (this._aiConfigEpoch || 0)) {
+      throw new Error("登录状态已变化，请重新读取模型配置");
+    }
     this._effectiveAIConfigData = cfg;
     this.updateAllModelSwitchers();
     return cfg;
@@ -931,6 +945,8 @@
   },
 
   async openAIConfigModal() {
+    const configToken = this.token;
+    const configEpoch = this._aiConfigEpoch || 0;
     try {
       const isAdmin = this.currentUser && this.currentUser.role === "admin";
       // 非管理员强制锁定在个人专属 user scope
@@ -955,8 +971,10 @@
       const res = await this.api(url);
       if (!res.ok) throw new Error(await res.text());
       const cfg = await res.json();
+      if (configToken !== this.token || configEpoch !== (this._aiConfigEpoch || 0)) return;
       this._aiConfigData = cfg;
       await this.loadEffectiveAIConfig();
+      if (configToken !== this.token || configEpoch !== (this._aiConfigEpoch || 0)) return;
 
       document.getElementById("ai-cfg-enabled").checked = cfg.enabled !== false;
       document.getElementById("ai-cfg-auto-critical").checked = !!cfg.auto_analyze_critical;
@@ -1264,6 +1282,8 @@
   },
 
   async saveAIConfig() {
+    const configToken = this.token;
+    const configEpoch = this._aiConfigEpoch || 0;
     const enabled = document.getElementById("ai-cfg-enabled").checked;
     const profileName = (document.getElementById("ai-cfg-profile-name").value || "").trim();
     const provider = document.getElementById("ai-cfg-provider").value;
@@ -1366,6 +1386,7 @@
       if (!res.ok) throw new Error(await res.text());
       const resData = await res.json();
 
+      if (configToken !== this.token || configEpoch !== (this._aiConfigEpoch || 0)) return;
       this._aiConfigData = {
         ...postPayload,
         is_custom: !isSystemScope,
@@ -1374,6 +1395,7 @@
       this._editingModelId = activeId;
 
       await this.loadEffectiveAIConfig();
+      if (configToken !== this.token || configEpoch !== (this._aiConfigEpoch || 0)) return;
       alert("✔ " + (resData.message || "AI 大模型服务配置保存成功！"));
       this.closeModal("modal-ai-config");
     } catch (e) {
@@ -1382,6 +1404,8 @@
   },
 
   async resetUserAIConfig() {
+    const configToken = this.token;
+    const configEpoch = this._aiConfigEpoch || 0;
     const ok = await this.confirmModal({
       title: "重置个人 AI 配置",
       message: "确定要清除您的个人专属 AI 配置并恢复继承系统全局默认配置吗？",
@@ -1391,11 +1415,13 @@
       cancelText: "取消"
     });
     if (!ok) return;
+    if (configToken !== this.token || configEpoch !== (this._aiConfigEpoch || 0)) return;
 
     try {
       const res = await this.api("/api/ai/config", "DELETE");
       if (!res.ok) throw new Error(await res.text());
       const resData = await res.json();
+      if (configToken !== this.token || configEpoch !== (this._aiConfigEpoch || 0)) return;
       alert("✔ " + (resData.message || "已恢复继承系统全局配置"));
       await this.openAIConfigModal();
     } catch (e) {
