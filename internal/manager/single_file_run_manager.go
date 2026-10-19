@@ -572,13 +572,14 @@ func (r *singleFileActiveRun) execute(runCtx context.Context) {
 		},
 		OnLLMStart: func(info ai.SingleFileLLMStartInfo) error {
 			r.publishEvent("llm_start", map[string]interface{}{
-				"is_external": info.IsExternal,
-				"provider":    info.Provider,
-				"model":       info.Model,
-				"base_url":    info.BaseURL,
-				"prompt":      info.Prompt,
-				"start_time":  time.Now().Format("15:04:05.000"),
-				"from_cache":  info.FromCache,
+				"is_external":   info.IsExternal,
+				"provider":      info.Provider,
+				"model":         info.Model,
+				"base_url":      info.BaseURL,
+				"system_prompt": info.SystemPrompt,
+				"prompt":        info.Prompt,
+				"start_time":    time.Now().Format("15:04:05.000"),
+				"from_cache":    info.FromCache,
 			})
 			return nil
 		},
@@ -679,6 +680,12 @@ func (r *singleFileActiveRun) execute(runCtx context.Context) {
 				if result.AIAnalysis != nil {
 					r.run.Result.AIAnalysis = result.AIAnalysis
 				}
+				if result.SystemPrompt != "" {
+					r.run.Result.SystemPrompt = result.SystemPrompt
+				}
+				if result.RawResponse != "" {
+					r.run.Result.RawResponse = result.RawResponse
+				}
 				if len(result.AgentTraces) > 0 {
 					r.run.Result.AgentTraces = result.AgentTraces
 				}
@@ -756,7 +763,9 @@ func (r *singleFileActiveRun) execute(runCtx context.Context) {
 		}
 		if result != nil {
 			donePayload["is_external"] = result.IsExternal
+			donePayload["system_prompt"] = result.SystemPrompt
 			donePayload["prompt"] = result.Prompt
+			donePayload["raw_response"] = result.RawResponse
 			donePayload["final_content"] = result.FinalContent
 			donePayload["events"] = result.Events
 			donePayload["from_cache"] = result.FromCache

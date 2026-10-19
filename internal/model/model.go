@@ -2344,7 +2344,9 @@ type SingleFileAICachedRecord struct {
 	SaliencyInfoEvents []PreIncidentSaliencyEvent  `json:"saliency_info_events,omitempty"`
 	AgentTraces        []AgentHopTrace             `json:"agent_traces,omitempty"`
 	PeerEvidences      []PeerLogEvidence           `json:"peer_evidences,omitempty"`
+	SystemPrompt       string                      `json:"system_prompt,omitempty"`
 	Prompt             string                      `json:"prompt"`
+	RawResponse        string                      `json:"raw_response,omitempty"`
 	FinalContent       string                      `json:"final_content"`
 	CitationReport     *CitationVerificationReport `json:"citation_report,omitempty"`
 	CoverageWarnings   []string                    `json:"coverage_warnings,omitempty"`
@@ -2361,7 +2363,9 @@ type SingleFileAIAnalysisResult struct {
 	PeerEvidences      []PeerLogEvidence           `json:"peer_evidences,omitempty"`
 	AIAnalysis         *AIAnalysisResult           `json:"ai_analysis"`
 	IsExternal         bool                        `json:"is_external"`
+	SystemPrompt       string                      `json:"system_prompt,omitempty"`
 	Prompt             string                      `json:"prompt,omitempty"`
+	RawResponse        string                      `json:"raw_response,omitempty"`
 	FinalContent       string                      `json:"final_content,omitempty"`
 	FromCache          bool                        `json:"from_cache,omitempty"`
 	RuleOutdated       bool                        `json:"rule_outdated,omitempty"`

@@ -4363,6 +4363,58 @@ th.sortable-th.sorted-desc .sort-indicator {
   overflow: hidden !important;
 }
 
+/* 单文件 AI 系统提示词与原始响应定位调试视窗 (默认折叠) */
+.single-ai-debug-details {
+  border: 1px solid rgba(99, 102, 241, 0.25);
+  border-radius: var(--radius-sm, 6px);
+  background: rgba(15, 23, 42, 0.6);
+  margin-top: 14px;
+  overflow: hidden !important;
+  max-width: 100% !important;
+  transition: all 0.2s ease;
+}
+
+.single-ai-debug-details:hover {
+  border-color: rgba(99, 102, 241, 0.45);
+}
+
+.single-ai-debug-details[open] {
+  border-color: rgba(99, 102, 241, 0.5);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
+}
+
+.single-ai-debug-section {
+  margin-bottom: 14px;
+}
+
+.single-ai-debug-section:last-child {
+  margin-bottom: 0;
+}
+
+.single-ai-debug-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.single-ai-debug-code {
+  background: rgba(0, 0, 0, 0.45);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 4px;
+  padding: 10px 12px;
+  font-family: 'JetBrains Mono', Consolas, Menlo, Monaco, monospace;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: #cbd5e1;
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 280px;
+  overflow-y: auto;
+}
+
 /* 结论报告 Markdown 内容强隔离与自适应排版规范 */
 .markdown-body {
   min-width: 0 !important;

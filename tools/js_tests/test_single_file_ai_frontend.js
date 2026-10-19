@@ -28,6 +28,10 @@ function createMockBrowser() {
         disabled: false,
         value: "",
         title: "",
+        dataset: {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        getBoundingClientRect: () => ({ top: 0, left: 0, width: 200, height: 200 }),
       };
     }
     return domElements[id];
@@ -59,6 +63,8 @@ function createMockBrowser() {
     clearTimeout: clearTimeout,
     TextDecoder: TextDecoder,
     AbortController: AbortController,
+    addEventListener: () => {},
+    removeEventListener: () => {},
     fetchCalls: [],
     mockResponses: {},
   };
@@ -719,10 +725,101 @@ async function runTests() {
     console.log("  ✔ PASS: mid-report 快照与全新 chunk 串行拼接精准正常");
   }
 
-  console.log("\n🎉 全部 15 个前端单文件 AI 行为测试 100% 通过！");
+  // Test 16: 单文件 AI 展示系统提示词与原始响应 (默认折叠与定位支持)
+  {
+    console.log("▶ Test 16: 单文件 AI 展示系统提示词与原始响应 (默认折叠与定位排查支持)");
+    const sandbox = createMockBrowser();
+    const app = loadApp(sandbox);
+    app.currentUser = { username: "alice", role: "admin" };
+
+    const mockSystemPrompt = "你是一名资深分布式存储 SRE 专家，请严谨遵循因果推演逻辑，严禁幻觉断言。";
+    const mockUserPrompt = "请分析以下 WARN/ERROR 特征事件：\nLine 100: [ERROR] osd.3 disk latency exceeded 2000ms";
+    const mockRawResponse = "<think>\n正在追溯 osd.3 慢盘传播链...\n</think>\n### 根因分析\nosd.3 存在底层 I/O 挂起。";
+    const mockFinalContent = "### 根因分析\nosd.3 存在底层 I/O 挂起。";
+
+    // 16.1 验证快照恢复时正确提取并渲染折叠组件
+    app.singleFileAIContext = {
+      archiveID: "arc_test_system_prompt",
+      filePath: "logs/osd.3.log",
+      levels: "WARN,ERROR",
+      events: [],
+      chatHistory: [],
+      buffer: "",
+      stats: null,
+      result: null,
+      isExternal: true,
+      llmInfo: null,
+      startTime: Date.now(),
+      finalContent: "",
+    };
+
+    const snap = {
+      run_id: "sfr_test_prompt_debug",
+      status: "completed",
+      stage: "done",
+      model: "deepseek-r1",
+      provider: "external",
+      result: {
+        status: "completed",
+        system_prompt: mockSystemPrompt,
+        prompt: mockUserPrompt,
+        raw_response: mockRawResponse,
+        final_content: mockFinalContent,
+        stats: { totalLines: 5000, matchedWarnError: 12, suppressedNoise: 8 }
+      }
+    };
+
+    app.applySingleFileAIRunSnapshot(snap);
+
+    const debugWrapper = sandbox.domElements["single-ai-debug-wrapper"];
+    assert(debugWrapper, "必须存在 #single-ai-debug-wrapper 容器");
+    assert.strictEqual(debugWrapper.style.display, "block", "推演完成后排查视窗必须展示");
+
+    const html = debugWrapper.innerHTML;
+    // 验证默认折叠：包含 details 标签且不带 open 属性
+    assert(html.includes("<details class=\"ai-interaction-details single-ai-debug-details\""), "必须使用标准 details 折叠标签");
+    assert(!html.includes("<details class=\"ai-interaction-details single-ai-debug-details\" open"), "系统提示词与原始响应视窗必须默认处于折叠状态 (严禁默认 open)");
+
+    // 验证系统提示词 (System Prompt) 区域及复制按钮
+    assert(html.includes("AI 系统提示词 (System Prompt"), "必须包含系统提示词标题");
+    assert(html.includes(app.escape(mockSystemPrompt)), "必须包含完整的系统提示词内容");
+    assert(html.includes("copySingleAISystemPrompt()"), "必须包含复制系统提示词操作");
+
+    // 验证 AI 原始响应信息 (Raw LLM Response) 区域及复制按钮 (保留 <think> 思考链)
+    assert(html.includes("AI 原始响应信息 (Raw LLM Response"), "必须包含原始响应标题");
+    assert(html.includes(app.escape(mockRawResponse)), "必须完整包含未经脱敏与剔除思考链的原始响应全文");
+    assert(html.includes("copySingleAIRawResponse()"), "必须包含复制原始响应操作");
+
+    // 验证 User Prompt 区域及复制按钮
+    assert(html.includes("输入上下文与提炼特征 (User Prompt)"), "必须包含输入上下文 Prompt 标题");
+    assert(html.includes(app.escape(mockUserPrompt)), "必须包含完整的 User Prompt 内容");
+    assert(html.includes("copySingleAIPrompt()"), "必须包含复制 User Prompt 操作");
+
+    // 验证 singleFileAIContext 缓存了三者
+    assert.strictEqual(app.singleFileAIContext.systemPrompt, mockSystemPrompt, "上下文必须留存 systemPrompt");
+    assert.strictEqual(app.singleFileAIContext.prompt, mockUserPrompt, "上下文必须留存 prompt");
+    assert.strictEqual(app.singleFileAIContext.rawResponse, mockRawResponse, "上下文必须留存 rawResponse");
+
+    // 验证复制方法不抛出异常
+    assert.doesNotThrow(() => {
+      app.copySingleAISystemPrompt();
+      app.copySingleAIRawResponse();
+      app.copySingleAIPrompt();
+    }, "复制辅助函数调用必须安全平滑");
+
+    // 16.2 验证在打开新文件或重置为就绪状态时，调试视窗必须自动隐藏
+    app.openSingleFileAIModal("arc_new_file", "logs/clean.log", "WARN,ERROR", { forceReset: true });
+    assert.strictEqual(debugWrapper.style.display, "none", "切换或重置文件时必须隐藏排查视窗");
+    assert.strictEqual(debugWrapper.innerHTML, "", "切换或重置文件时必须清空旧排查内容");
+
+    console.log("  ✔ PASS: 单文件 AI 系统提示词与原始响应默认折叠展示、定位与复制全部看护通过");
+  }
+
+  console.log("\n🎉 全部 16 个前端单文件 AI 行为测试 100% 通过！");
 }
 
 runTests().catch(err => {
   console.error("❌ 前端行为测试失败:", err);
   process.exit(1);
 });
+

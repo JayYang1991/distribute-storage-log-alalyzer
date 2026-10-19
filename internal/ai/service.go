@@ -443,12 +443,13 @@ func (s *Service) GetCopilotSessionData(username, archiveID, filePath string) *C
 
 // SingleFileLLMStartInfo 描述单文件分析与外部大模型交互的启动信息
 type SingleFileLLMStartInfo struct {
-	IsExternal bool   `json:"is_external"`
-	Provider   string `json:"provider"`
-	Model      string `json:"model"`
-	BaseURL    string `json:"base_url"`
-	Prompt     string `json:"prompt"`
-	FromCache  bool   `json:"from_cache,omitempty"`
+	IsExternal   bool   `json:"is_external"`
+	Provider     string `json:"provider"`
+	Model        string `json:"model"`
+	BaseURL      string `json:"base_url"`
+	SystemPrompt string `json:"system_prompt,omitempty"`
+	Prompt       string `json:"prompt"`
+	FromCache    bool   `json:"from_cache,omitempty"`
 }
 
 // SingleFileAICallbacks 单文件 AI 分析全生命周期回调
@@ -650,14 +651,24 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 					return nil, err
 				}
 			}
+			rawResp := cachedRec.RawResponse
+			if rawResp == "" {
+				if cachedRec.AIAnalysis != nil && cachedRec.AIAnalysis.RawMarkdown != "" {
+					rawResp = cachedRec.AIAnalysis.RawMarkdown
+				} else {
+					rawResp = cachedRec.FinalContent
+				}
+			}
+
 			if cbs.OnLLMStart != nil {
 				if err := cbs.OnLLMStart(SingleFileLLMStartInfo{
-					IsExternal: strings.TrimSpace(client.cfg.BaseURL) != "",
-					Provider:   client.cfg.Provider,
-					Model:      cfg.Model,
-					BaseURL:    client.cfg.BaseURL,
-					Prompt:     cachedRec.Prompt,
-					FromCache:  true,
+					IsExternal:   strings.TrimSpace(client.cfg.BaseURL) != "",
+					Provider:     client.cfg.Provider,
+					Model:        cfg.Model,
+					BaseURL:      client.cfg.BaseURL,
+					SystemPrompt: cachedRec.SystemPrompt,
+					Prompt:       cachedRec.Prompt,
+					FromCache:    true,
 				}); err != nil {
 					return nil, err
 				}
@@ -697,7 +708,9 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 				Stats:            cachedStats,
 				Events:           cachedRec.Events,
 				IsExternal:       strings.TrimSpace(client.cfg.BaseURL) != "",
+				SystemPrompt:     cachedRec.SystemPrompt,
 				Prompt:           cachedRec.Prompt,
+				RawResponse:      rawResp,
 				FinalContent:     cachedRec.FinalContent,
 				FromCache:        true,
 				RuleOutdated:     ruleOutdated,
@@ -915,12 +928,13 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 	// 5. 触发大模型交互启动事件
 	if cbs.OnLLMStart != nil {
 		if err := cbs.OnLLMStart(SingleFileLLMStartInfo{
-			IsExternal: isExternal,
-			Provider:   client.cfg.Provider,
-			Model:      cfg.Model,
-			BaseURL:    client.cfg.BaseURL,
-			Prompt:     prompt,
-			FromCache:  false,
+			IsExternal:   isExternal,
+			Provider:     client.cfg.Provider,
+			Model:        cfg.Model,
+			BaseURL:      client.cfg.BaseURL,
+			SystemPrompt: systemPrompt,
+			Prompt:       prompt,
+			FromCache:    false,
 		}); err != nil {
 			return nil, err
 		}
@@ -962,7 +976,7 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 			TimeoutSec:     runnerTimeout,
 		}, client)
 
-		reactRes, rErr = runner.Execute(ctx, agentPrompt, RenderSingleFileSystemPromptForBudget(spec.ContextWindow), cbs)
+		reactRes, rErr = runner.Execute(ctx, agentPrompt, systemPrompt, cbs)
 		if reactRes != nil {
 			agentTraces = reactRes.Traces
 			peerEvidences = reactRes.PeerEvidences
@@ -1007,7 +1021,7 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 		chatOpts.OnFirstToken = cbs.OnFirstToken
 		outcome, sErr = client.StreamChatWithOutcome(ctx, prompt, AssemblyResult{
 			Prompt:       prompt,
-			SystemPrompt: RenderSingleFileSystemPromptForBudget(spec.ContextWindow),
+			SystemPrompt: systemPrompt,
 		}, streamWrapper, chatOpts)
 
 		if outcome != nil {
@@ -1100,7 +1114,9 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 		Events:           events,
 		AIAnalysis:       aiResult,
 		IsExternal:       isExternal,
+		SystemPrompt:     systemPrompt,
 		Prompt:           prompt,
+		RawResponse:      rawMarkdown,
 		FinalContent:     finalContent,
 		RuleVersion:      currentRuleVersion,
 		CitationReport:   citationReport,
@@ -1121,7 +1137,9 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 			Status:           "completed",
 			Stats:            *stats,
 			Events:           events,
+			SystemPrompt:     systemPrompt,
 			Prompt:           prompt,
+			RawResponse:      rawMarkdown,
 			FinalContent:     finalContent,
 			CitationReport:   citationReport,
 			CoverageWarnings: coverageWarnings,

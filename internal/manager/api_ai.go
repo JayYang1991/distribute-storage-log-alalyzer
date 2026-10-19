@@ -947,14 +947,15 @@ func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request
 				return err
 			}
 			return st.WriteData(map[string]interface{}{
-				"type":        "llm_start",
-				"is_external": info.IsExternal,
-				"provider":    info.Provider,
-				"model":       info.Model,
-				"base_url":    info.BaseURL,
-				"prompt":      info.Prompt,
-				"start_time":  time.Now().Format("15:04:05.000"),
-				"from_cache":  info.FromCache,
+				"type":          "llm_start",
+				"is_external":   info.IsExternal,
+				"provider":      info.Provider,
+				"model":         info.Model,
+				"base_url":      info.BaseURL,
+				"system_prompt": info.SystemPrompt,
+				"prompt":        info.Prompt,
+				"start_time":    time.Now().Format("15:04:05.000"),
+				"from_cache":    info.FromCache,
 			})
 		},
 		OnAgentThought: func(thought string, hop int) error {
@@ -1113,7 +1114,9 @@ func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request
 	}
 	if result != nil {
 		donePayload["is_external"] = result.IsExternal
+		donePayload["system_prompt"] = result.SystemPrompt
 		donePayload["prompt"] = result.Prompt
+		donePayload["raw_response"] = result.RawResponse
 		donePayload["final_content"] = result.FinalContent
 		donePayload["events"] = result.Events
 		donePayload["from_cache"] = result.FromCache

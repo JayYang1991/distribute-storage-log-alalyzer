@@ -2991,6 +2991,25 @@
       `;
     }
 
+    // 系统提示词与原始响应定位排查视窗 (默认折叠)
+    const systemPrompt = (snap.result && snap.result.system_prompt) || snap.system_prompt || (this.singleFileAIContext?.llmInfo && this.singleFileAIContext.llmInfo.system_prompt) || (this.singleFileAIContext && this.singleFileAIContext.systemPrompt) || "";
+    const promptText = (snap.result && snap.result.prompt) || snap.prompt || (this.singleFileAIContext?.llmInfo && this.singleFileAIContext.llmInfo.prompt) || (this.singleFileAIContext && this.singleFileAIContext.prompt) || "";
+    const rawResponse = (snap.result && (snap.result.raw_response || (snap.result.ai_analysis && snap.result.ai_analysis.raw_markdown))) || snap.raw_response || (this.singleFileAIContext && (this.singleFileAIContext.rawResponse || this.singleFileAIContext.buffer)) || "";
+    const modelName = snap.model || (this.singleFileAIContext?.llmInfo && this.singleFileAIContext.llmInfo.model) || (snap.result && snap.result.ai_analysis && snap.result.ai_analysis.model_name) || "AI 推理模型";
+
+    if (this.singleFileAIContext) {
+      this.singleFileAIContext.systemPrompt = systemPrompt;
+      this.singleFileAIContext.prompt = promptText;
+      this.singleFileAIContext.rawResponse = rawResponse;
+    }
+
+    if (snap.result || (isTerminal && (systemPrompt || rawResponse || promptText))) {
+      this.renderSingleAIDebugDetails(systemPrompt, rawResponse, promptText, modelName);
+    } else {
+      const debugWrapper = document.getElementById("single-ai-debug-wrapper");
+      if (debugWrapper) debugWrapper.style.display = "none";
+    }
+
     // 阶段与状态标签
     this.updateSingleFileAIStageUI(snap.stage, snap.status, snap.status_message || snap.error);
 
@@ -3269,6 +3288,12 @@
       `;
     }
 
+    const debugWrapper = document.getElementById("single-ai-debug-wrapper");
+    if (debugWrapper) {
+      debugWrapper.style.display = "none";
+      debugWrapper.innerHTML = "";
+    }
+
     const storageKey = this.getSingleFileAIRunStorageKey(archiveID, filePath);
     if (options && options.forceReset) {
       sessionStorage.removeItem(storageKey);
@@ -3457,6 +3482,11 @@
     if (cacheBadge) cacheBadge.style.display = "none";
     if (citationBadge) citationBadge.style.display = "none";
     if (ruleOutdatedAlert) ruleOutdatedAlert.style.display = "none";
+    const debugWrapper = document.getElementById("single-ai-debug-wrapper");
+    if (debugWrapper) {
+      debugWrapper.style.display = "none";
+      debugWrapper.innerHTML = "";
+    }
 
     if (startToolbarBtn) {
       startToolbarBtn.disabled = true;
@@ -3862,6 +3892,12 @@
         } else if (evType === "llm_start") {
           this.singleFileAIContext.isExternal = !!evData.is_external;
           this.singleFileAIContext.llmInfo = evData;
+          if (evData.system_prompt) {
+            this.singleFileAIContext.systemPrompt = evData.system_prompt;
+          }
+          if (evData.prompt) {
+            this.singleFileAIContext.prompt = evData.prompt;
+          }
           const modelBadge = document.getElementById("single-ai-model-badge");
           if (modelBadge && evData.model) {
             modelBadge.innerText = `${evData.model} (${evData.provider || "external"})`;
@@ -3881,7 +3917,14 @@
                   <span>🚀 POST ${this.escape(evData.base_url || "/v1/chat/completions")}</span>
                   <button type="button" class="btn btn-xs btn-outline" onclick="app.toggleSingleAIPromptDetails()" style="font-size: 10px; padding: 1px 6px;">📋 展开/收起请求 Prompt</button>
                 </div>
-                <div id="single-ai-live-prompt-drawer" class="ai-interaction-prompt-box" style="display: none;">${this.escape(evData.prompt || "")}</div>
+                <div id="single-ai-live-prompt-drawer" class="ai-interaction-prompt-box" style="display: none;">
+                  ${evData.system_prompt ? `
+                    <div style="font-weight: 600; color: #38bdf8; margin-bottom: 4px;">🤖 系统提示词 (System Prompt):</div>
+                    <div style="white-space: pre-wrap; margin-bottom: 8px;">${this.escape(evData.system_prompt)}</div>
+                  ` : ''}
+                  <div style="font-weight: 600; color: #a5b4fc; margin-bottom: 4px;">📤 用户上下文 (User Prompt):</div>
+                  <div style="white-space: pre-wrap;">${this.escape(evData.prompt || "")}</div>
+                </div>
                 <div id="single-ai-live-think-box" class="ai-interaction-think-box" style="display: none;">
                   <div class="ai-interaction-think-header">
                     <span class="ai-interaction-pulse-dot" style="background: #f59e0b; box-shadow: 0 0 8px #f59e0b;"></span>
@@ -4052,8 +4095,9 @@
     this.singleFileAIContext.finalContent = finalContent;
 
     const charCount = buffer.length;
-    const promptText = this.singleFileAIContext.llmInfo?.prompt || "";
-    const modelName = this.singleFileAIContext.llmInfo?.model || "外部大模型";
+    const systemPrompt = this.singleFileAIContext?.systemPrompt || this.singleFileAIContext?.llmInfo?.system_prompt || "";
+    const promptText = this.singleFileAIContext?.llmInfo?.prompt || this.singleFileAIContext?.prompt || "";
+    const modelName = this.singleFileAIContext?.llmInfo?.model || "外部大模型";
     const durationSec = this.singleFileAIContext.startTime
       ? ((Date.now() - this.singleFileAIContext.startTime) / 1000).toFixed(1)
       : "0";
@@ -4100,6 +4144,13 @@
           <span class="ai-interaction-chevron">▼</span>
         </summary>
         <div class="ai-interaction-body">
+          ${systemPrompt ? `
+            <div style="font-weight: 600; color: #38bdf8; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center;">
+              <span>🤖 AI 系统提示词 (System Prompt - 角色设定与推演铁律):</span>
+              <button type="button" class="btn btn-xs btn-outline" onclick="event.stopPropagation(); app.copySingleAISystemPrompt()" style="font-size: 10px; padding: 1px 6px; color: #38bdf8; border-color: rgba(56, 189, 248, 0.4);">复制系统提示词</button>
+            </div>
+            <pre class="ai-interaction-prompt-box">${this.escape(systemPrompt)}</pre>
+          ` : ''}
           ${promptText ? `
             <div style="font-weight: 600; color: #a5b4fc; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center;">
               <span>📤 发送给大模型的原始 Prompt 上下文:</span>
@@ -4113,7 +4164,7 @@
           ` : ''}
           <div style="font-weight: 600; color: #10b981; margin: 10px 0 6px 0; display: flex; justify-content: space-between; align-items: center;">
             <span>📥 中断前已接收的原始流式响应:</span>
-            <button type="button" class="btn btn-xs btn-outline" onclick="event.stopPropagation(); app.copySingleAIRawResponse()" style="font-size: 10px; padding: 1px 6px;">复制原始响应</button>
+            <button type="button" class="btn btn-xs btn-outline" onclick="event.stopPropagation(); app.copySingleAIRawResponse()" style="font-size: 10px; padding: 1px 6px; color: #10b981; border-color: rgba(16, 185, 129, 0.4);">复制原始响应</button>
           </div>
           <div class="ai-interaction-stream-log" style="max-height: 260px; background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.06); border-radius: 4px;">${this.escape(buffer)}</div>
         </div>
@@ -4132,6 +4183,71 @@
     }
   },
 
+  renderSingleAIDebugDetails(systemPrompt, rawResponse, promptText, modelName) {
+    const wrapper = document.getElementById("single-ai-debug-wrapper");
+    if (!wrapper) return;
+
+    if (!systemPrompt && !rawResponse && !promptText) {
+      wrapper.style.display = "none";
+      wrapper.innerHTML = "";
+      return;
+    }
+
+    const rawCharCount = (rawResponse || "").length;
+    const modelBadgeText = modelName ? this.escape(modelName) : "AI 推理模型";
+
+    wrapper.style.display = "block";
+    wrapper.innerHTML = `
+      <details class="ai-interaction-details single-ai-debug-details" id="single-ai-debug-details">
+        <summary class="ai-interaction-summary" style="cursor: pointer;">
+          <span style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+            <span>🔍 <strong>AI 推理上下文与原始交互定位 (系统提示词 & 原始响应)</strong></span>
+            <span class="badge" style="font-size: 10px; background: rgba(99, 102, 241, 0.2); color: #a5b4fc; border: 1px solid rgba(99,102,241,0.3);">${modelBadgeText}</span>
+            <span style="font-size: 11px; color: var(--text-dim); font-weight: normal;">${rawCharCount > 0 ? `原始响应: ${rawCharCount.toLocaleString()} 字符` : '已捕获交互上下文'} · 默认折叠 (点击展开定位)</span>
+          </span>
+          <span class="ai-interaction-chevron">▼</span>
+        </summary>
+        <div class="ai-interaction-body">
+          ${systemPrompt ? `
+            <div class="single-ai-debug-section">
+              <div class="single-ai-debug-header" style="color: #38bdf8;">
+                <span style="display: flex; align-items: center; gap: 6px;">
+                  <span>🤖 <strong>AI 系统提示词 (System Prompt - 角色设定与推演铁律)</strong></span>
+                </span>
+                <button type="button" class="btn btn-xs btn-outline" onclick="event.stopPropagation(); app.copySingleAISystemPrompt()" style="font-size: 10px; padding: 1px 8px; color: #38bdf8; border-color: rgba(56, 189, 248, 0.4);">📋 复制系统提示词</button>
+              </div>
+              <pre class="single-ai-debug-code" id="single-ai-debug-system-prompt">${this.escape(systemPrompt)}</pre>
+            </div>
+          ` : ''}
+
+          ${rawResponse ? `
+            <div class="single-ai-debug-section">
+              <div class="single-ai-debug-header" style="color: #10b981;">
+                <span style="display: flex; align-items: center; gap: 6px;">
+                  <span>📥 <strong>AI 原始响应信息 (Raw LLM Response - 未修饰输出全文，含思考链)</strong></span>
+                </span>
+                <button type="button" class="btn btn-xs btn-outline" onclick="event.stopPropagation(); app.copySingleAIRawResponse()" style="font-size: 10px; padding: 1px 8px; color: #10b981; border-color: rgba(16, 185, 129, 0.4);">📋 复制原始响应</button>
+              </div>
+              <pre class="single-ai-debug-code" id="single-ai-debug-raw-response">${this.escape(rawResponse)}</pre>
+            </div>
+          ` : ''}
+
+          ${promptText ? `
+            <div class="single-ai-debug-section">
+              <div class="single-ai-debug-header" style="color: #a5b4fc;">
+                <span style="display: flex; align-items: center; gap: 6px;">
+                  <span>📤 <strong>输入上下文与提炼特征 (User Prompt)</strong></span>
+                </span>
+                <button type="button" class="btn btn-xs btn-outline" onclick="event.stopPropagation(); app.copySingleAIPrompt()" style="font-size: 10px; padding: 1px 8px; color: #a5b4fc; border-color: rgba(165, 180, 252, 0.4);">📋 复制 User Prompt</button>
+              </div>
+              <pre class="single-ai-debug-code" id="single-ai-debug-user-prompt">${this.escape(promptText)}</pre>
+            </div>
+          ` : ''}
+        </div>
+      </details>
+    `;
+  },
+
   toggleSingleAIPromptDetails() {
     const el = document.getElementById("single-ai-live-prompt-drawer");
     if (el) {
@@ -4139,36 +4255,53 @@
     }
   },
 
+  copySingleAISystemPrompt() {
+    const text = this.singleFileAIContext?.systemPrompt || this.singleFileAIContext?.llmInfo?.system_prompt || document.getElementById("single-ai-debug-system-prompt")?.innerText || "";
+    if (!text) {
+      alert("未获取到 AI 系统提示词内容");
+      return;
+    }
+    if (typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(() => {
+        alert("已成功复制 AI 系统提示词 (System Prompt) 到剪贴板！");
+      }).catch(() => {
+        if (typeof prompt === "function") prompt("请手动复制系统提示词:", text);
+      });
+    } else if (typeof prompt === "function") {
+      prompt("请手动复制系统提示词:", text);
+    }
+  },
+
   copySingleAIPrompt() {
-    const promptText = this.singleFileAIContext?.llmInfo?.prompt || "";
+    const promptText = this.singleFileAIContext?.prompt || this.singleFileAIContext?.llmInfo?.prompt || document.getElementById("single-ai-debug-user-prompt")?.innerText || "";
     if (!promptText) {
       alert("未获取到当前大模型 Prompt");
       return;
     }
-    if (navigator.clipboard && navigator.clipboard.writeText) {
+    if (typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(promptText).then(() => {
         alert("已成功复制发送给大模型的 Prompt 上下文！");
       }).catch(() => {
-        prompt("请手动复制 Prompt:", promptText);
+        if (typeof prompt === "function") prompt("请手动复制 Prompt:", promptText);
       });
-    } else {
+    } else if (typeof prompt === "function") {
       prompt("请手动复制 Prompt:", promptText);
     }
   },
 
   copySingleAIRawResponse() {
-    const raw = this.singleFileAIContext?.buffer || this.singleFileAIContext?.finalContent || "";
+    const raw = this.singleFileAIContext?.rawResponse || this.singleFileAIContext?.buffer || this.singleFileAIContext?.finalContent || document.getElementById("single-ai-debug-raw-response")?.innerText || "";
     if (!raw) {
       alert("未获取到大模型原始响应内容");
       return;
     }
-    if (navigator.clipboard && navigator.clipboard.writeText) {
+    if (typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(raw).then(() => {
-        alert("已成功复制大模型原始流式响应全文！");
+        alert("已成功复制大模型原始响应全文！");
       }).catch(() => {
-        prompt("请手动复制原始响应:", raw);
+        if (typeof prompt === "function") prompt("请手动复制原始响应:", raw);
       });
-    } else {
+    } else if (typeof prompt === "function") {
       prompt("请手动复制原始响应:", raw);
     }
   },
@@ -4405,7 +4538,7 @@
     if (this._singleAIEventsResizerInitialized) return;
     const resizer = document.getElementById("single-ai-events-resizer");
     const listEl = document.getElementById("single-ai-events-list");
-    if (!resizer || !listEl) return;
+    if (!resizer || !listEl || typeof resizer.addEventListener !== "function") return;
 
     this._singleAIEventsResizerInitialized = true;
     let startY = 0;
@@ -4497,12 +4630,14 @@
   initDensityResizeObserver() {
     if (this._densityResizeObserverInitialized) return;
     this._densityResizeObserverInitialized = true;
-    window.addEventListener("resize", () => {
-      const modal = document.getElementById("modal-single-file-ai");
-      if (modal && (modal.classList.contains("active") || modal.classList.contains("open") || modal.style.display === "flex")) {
-        this.checkAndApplyDensityMode();
-      }
-    });
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("resize", () => {
+        const modal = document.getElementById("modal-single-file-ai");
+        if (modal && (modal.classList.contains("active") || modal.classList.contains("open") || modal.style.display === "flex")) {
+          this.checkAndApplyDensityMode();
+        }
+      });
+    }
   },
 
   toggleSingleAISaliencyList() {
