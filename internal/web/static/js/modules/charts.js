@@ -821,6 +821,15 @@ print(json.dumps(result))
   },
 
   async openChartView(archiveID, filePath, scriptRuleID, startTime = "", endTime = "", targetGroup = "") {
+    // 参数自适应容错：若未传 filePath 或参数错位，自适应提取与纠偏
+    if (!filePath && archiveID && (archiveID.includes("/") || archiveID.includes("."))) {
+      filePath = archiveID;
+      archiveID = this.activeChartState?.archiveID || (this.currentViewingFile && this.currentViewingFile.archiveID) || "";
+    }
+    if (!scriptRuleID) {
+      scriptRuleID = this.activeChartState?.ruleID || (this.currentMatchedChartRules && this.currentMatchedChartRules[0]?.id) || "";
+    }
+
     this.activeChartState.archiveID = archiveID;
     this.activeChartState.filePath = filePath;
     this.activeChartState.ruleID = scriptRuleID;
@@ -906,9 +915,14 @@ print(json.dumps(result))
     if (endInp) { endInp.value = endTime || ""; endInp.style.borderColor = ""; }
     if (hintSpan) { hintSpan.innerText = ""; hintSpan.style.color = "var(--text-dim)"; }
 
-    document.getElementById("chart-matched-file-badge").innerText = filePath.split("/").pop();
+    const fileBadge = document.getElementById("chart-matched-file-badge");
+    if (fileBadge) {
+      fileBadge.innerText = filePath ? (filePath.split("/").pop() || filePath) : "";
+    }
     const resBadge = document.getElementById("chart-resolution-badge");
-    resBadge.className = "badge badge-muted";
+    if (resBadge) {
+      resBadge.className = "badge badge-muted";
+    }
     // 立即重置历史残留的 DOM 状态，杜绝展示上一次打开的旧分组与旧指标
     const groupTabsBar = document.getElementById("chart-group-tabs-bar");
     if (groupTabsBar) {
@@ -2259,8 +2273,11 @@ print(json.dumps(result))
       this.closeModal("modal-chart-pump-adjust");
       this.loadChartScripts();
       // 重新触发图表请求
-      if (this.activeChartState.filePath) {
-        this.openChartView(this.activeChartState.filePath);
+      if (this.activeChartState && this.activeChartState.filePath) {
+        const archId = this.activeChartState.archiveID || (this.currentViewingFile && this.currentViewingFile.archiveID) || "";
+        const fPath = this.activeChartState.filePath;
+        const rId = this.activeChartState.ruleID || rule.id;
+        await this.openChartView(archId, fPath, rId);
       }
     } catch (e) {
       alert("保存全局规则失败: " + e.message);
