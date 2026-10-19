@@ -1778,15 +1778,19 @@ func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		var cfg model.AIConfig
 		var isCustom bool
+		configured := false
+		w.Header().Set("Cache-Control", "no-store")
 		if scope == "system" {
 			if currentUser.Role != model.RoleAdmin {
 				http.Error(w, "仅管理员可查看系统全局默认 AI 配置", http.StatusForbidden)
 				return
 			}
 			cfg = s.aiSvc.GetConfig()
+			configured = strings.TrimSpace(cfg.BaseURL) != ""
 			isCustom = false
 		} else {
 			cfg, isCustom = s.aiSvc.GetEffectiveConfig(currentUser.Username)
+			configured = strings.TrimSpace(cfg.BaseURL) != ""
 			// 强安全隔离：若为个人继承系统默认配置，绝不向前端暴露系统全局的真实 BaseURL、APIKey 和 Model 敏感信息！
 			if !isCustom {
 				cfg.BaseURL = ""
@@ -1816,6 +1820,7 @@ func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 		}
 
 		resp := map[string]interface{}{
+			"configured":            configured,
 			"enabled":               cfg.Enabled,
 			"provider":              cfg.Provider,
 			"base_url":              cfg.BaseURL,
@@ -1825,6 +1830,7 @@ func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 			"active_model_id":       cfg.ActiveModelID,
 			"models":                maskedProfiles,
 			"timeout_sec":           cfg.TimeoutSec,
+			"max_tokens":            cfg.MaxTokens,
 			"auto_analyze_critical": cfg.AutoAnalyzeCritical,
 			"is_custom":             isCustom,
 			"scope":                 "user",
@@ -1874,13 +1880,25 @@ func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// 用户个人专属隔离配置
-		oldCfg, _ := s.aiSvc.GetEffectiveConfig(currentUser.Username)
+		oldCfg, custom := s.aiSvc.GetEffectiveConfig(currentUser.Username)
+		if !custom {
+			oldCfg = model.AIConfig{}
+		}
 		if strings.Contains(newCfg.APIKey, "****") {
 			newCfg.APIKey = oldCfg.APIKey
 		}
 		newCfg.Models = unmaskProfiles(newCfg.Models, oldCfg.Models, oldCfg.APIKey)
 		newCfg.EnsureModelProfiles()
 		newCfg.SyncActiveFields()
+		if strings.TrimSpace(newCfg.BaseURL) == "" {
+			if err := s.aiSvc.DeleteUserConfig(currentUser.Username); err != nil {
+				http.Error(w, "恢复全局配置失败: "+err.Error(), http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"status": "ok", "scope": "user", "is_custom": false, "message": "未设置个人模型，已继承系统全局默认配置"})
+			return
+		}
 
 		if err := s.aiSvc.UpdateUserConfig(currentUser.Username, newCfg); err != nil {
 			http.Error(w, "更新用户专属配置失败: "+err.Error(), http.StatusInternalServerError)
@@ -2021,7 +2039,11 @@ func (s *Server) handleAIConfigSwitch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 个人用户配置
-	userCfg, _ := s.aiSvc.GetEffectiveConfig(currentUser.Username)
+	userCfg, custom := s.aiSvc.GetEffectiveConfig(currentUser.Username)
+	if !custom {
+		http.Error(w, "当前继承系统全局默认配置，请先配置个人专属模型再切换", http.StatusBadRequest)
+		return
+	}
 	if !userCfg.SetActiveModel(req.ModelID) {
 		http.Error(w, "未找到指定的模型配置", http.StatusNotFound)
 		return
@@ -2080,30 +2102,32 @@ func (s *Server) handleAIConfigTest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 智能回填脱敏密钥: 若用户前端传过来的 APIKey 包含掩码 **** 或为空, 自动使用库中保存的真实未脱敏密钥
+	// Reuse a saved credential only for its own endpoint. Inheritance must not
+	// copy the system credential into a new personal endpoint.
+	scope := strings.TrimSpace(r.URL.Query().Get("scope"))
+	effective, _ := s.aiSvc.GetEffectiveConfig(currentUser.Username)
+	if scope == "system" {
+		if currentUser.Role != model.RoleAdmin {
+			http.Error(w, "仅管理员可测试系统全局配置", http.StatusForbidden)
+			return
+		}
+		effective = s.aiSvc.GetConfig()
+	}
+	if r.URL.Query().Get("effective") == "true" && strings.TrimSpace(testCfg.BaseURL) == "" && strings.TrimSpace(testCfg.Model) == "" && testCfg.APIKey == "" {
+		testCfg = effective
+	}
 	if strings.Contains(testCfg.APIKey, "****") || testCfg.APIKey == "" {
-		scope := strings.TrimSpace(r.URL.Query().Get("scope"))
-		if scope == "system" && currentUser.Role == model.RoleAdmin {
-			sysCfg := s.aiSvc.GetConfig()
-			testCfg.APIKey = sysCfg.APIKey
-			for _, p := range sysCfg.Models {
-				if (testCfg.ActiveModelID != "" && p.ID == testCfg.ActiveModelID) || (testCfg.Model != "" && p.Model == testCfg.Model) {
-					if p.APIKey != "" {
-						testCfg.APIKey = p.APIKey
-						break
-					}
-				}
-			}
-		} else {
-			effCfg, _ := s.aiSvc.GetEffectiveConfig(currentUser.Username)
-			testCfg.APIKey = effCfg.APIKey
-			for _, p := range effCfg.Models {
-				if (testCfg.ActiveModelID != "" && p.ID == testCfg.ActiveModelID) || (testCfg.Model != "" && p.Model == testCfg.Model) {
-					if p.APIKey != "" {
-						testCfg.APIKey = p.APIKey
-						break
-					}
-				}
+		testCfg.APIKey = ""
+		sameEndpoint := func(endpoint string) bool {
+			return strings.TrimRight(strings.TrimSpace(endpoint), "/") == strings.TrimRight(strings.TrimSpace(testCfg.BaseURL), "/")
+		}
+		if sameEndpoint(effective.BaseURL) {
+			testCfg.APIKey = effective.APIKey
+		}
+		for _, profile := range effective.Models {
+			if sameEndpoint(profile.BaseURL) && ((testCfg.ActiveModelID != "" && profile.ID == testCfg.ActiveModelID) || (testCfg.Model != "" && profile.Model == testCfg.Model)) {
+				testCfg.APIKey = profile.APIKey
+				break
 			}
 		}
 	}

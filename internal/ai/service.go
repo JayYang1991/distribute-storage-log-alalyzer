@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -73,6 +74,9 @@ func NewService(s *store.Store, defaultCfg model.AIConfig) (*Service, error) {
 	}
 
 	// 5. 初始化 Client 与 Assembler
+	if strings.TrimSpace(svc.cfg.BaseURL) == "" && len(svc.cfg.Models) > 0 {
+		svc.cfg.SyncActiveFields()
+	}
 	svc.client = NewClient(svc.cfg)
 	svc.assembler = NewContextAssembler(AssemblerOptions{
 		GlossaryTerms: glossary,
@@ -109,6 +113,9 @@ func (s *Service) ReloadKnowledge() error {
 
 // UpdateConfig 更新 AI 配置并重启客户端
 func (s *Service) UpdateConfig(cfg model.AIConfig) error {
+	if strings.TrimSpace(cfg.BaseURL) == "" && len(cfg.Models) > 0 {
+		cfg.SyncActiveFields()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -165,6 +172,13 @@ func (s *Service) GetEffectiveConfig(username string) (model.AIConfig, bool) {
 			return *cfg, isCustom
 		}
 	}
+	if s.store == nil {
+		if value, ok := s.userClients.Load(username); ok {
+			if client, ok := value.(*Client); ok && strings.TrimSpace(client.cfg.BaseURL) != "" {
+				return client.cfg, true
+			}
+		}
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.cfg, false
@@ -174,6 +188,12 @@ func (s *Service) GetEffectiveConfig(username string) (model.AIConfig, bool) {
 func (s *Service) UpdateUserConfig(username string, cfg model.AIConfig) error {
 	if strings.TrimSpace(username) == "" {
 		return fmt.Errorf("username cannot be empty")
+	}
+	if strings.TrimSpace(cfg.BaseURL) == "" && len(cfg.Models) > 0 {
+		cfg.SyncActiveFields()
+	}
+	if strings.TrimSpace(cfg.BaseURL) == "" {
+		return s.DeleteUserConfig(username)
 	}
 	if s.store != nil {
 		if err := s.store.SaveUserAIConfig(username, &cfg); err != nil {
@@ -200,25 +220,24 @@ func (s *Service) DeleteUserConfig(username string) error {
 
 // getClientForUser 获取针对特定用户的专属或兜底 Client 与 Config
 func (s *Service) getClientForUser(username string) (*Client, model.AIConfig) {
-	if strings.TrimSpace(username) != "" {
+	cfg, custom := s.GetEffectiveConfig(username)
+	if custom {
 		if val, ok := s.userClients.Load(username); ok {
-			if c, ok := val.(*Client); ok {
+			if c, ok := val.(*Client); ok && reflect.DeepEqual(c.cfg, cfg) {
 				return c, c.cfg
 			}
 		}
-		// 若内存中未缓存，尝试从 store 检索用户配置
-		if s.store != nil {
-			if ucfg, err := s.store.GetUserAIConfig(username); err == nil && ucfg != nil {
-				c := NewClient(*ucfg)
-				s.userClients.Store(username, c)
-				return c, *ucfg
-			}
-		}
+		c := NewClient(cfg)
+		s.userClients.Store(username, c)
+		return c, cfg
 	}
 
 	// 回退至系统全局 Client
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	if s.client == nil || !reflect.DeepEqual(s.client.cfg, cfg) {
+		return NewClient(cfg), cfg
+	}
 	return s.client, s.cfg
 }
 

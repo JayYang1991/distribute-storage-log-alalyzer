@@ -103,10 +103,18 @@ func (s *Store) DeleteUserAIConfig(username string) error {
 func (s *Store) GetEffectiveAIConfig(username string) (*model.AIConfig, bool, error) {
 	if strings.TrimSpace(username) != "" {
 		if userCfg, err := s.GetUserAIConfig(username); err == nil && userCfg != nil {
-			return userCfg, true, nil
+			if strings.TrimSpace(userCfg.BaseURL) == "" && len(userCfg.Models) > 0 {
+				userCfg.SyncActiveFields()
+			}
+			if strings.TrimSpace(userCfg.BaseURL) != "" {
+				return userCfg, true, nil
+			}
 		}
 	}
 	sysCfg, err := s.GetAIConfig()
+	if sysCfg != nil && strings.TrimSpace(sysCfg.BaseURL) == "" && len(sysCfg.Models) > 0 {
+		sysCfg.SyncActiveFields()
+	}
 	return sysCfg, false, err
 }
 

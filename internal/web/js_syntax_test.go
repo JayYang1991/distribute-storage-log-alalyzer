@@ -119,3 +119,14 @@ func TestJavaScript_ChartPatternCompatibility(t *testing.T) {
 		t.Fatalf("chart pattern regression: %v\n%s", err, output)
 	}
 }
+
+func TestJavaScript_AIConfigInheritance(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_ai_config_inheritance.js")
+	if output, err := exec.Command(node, script).CombinedOutput(); err != nil {
+		t.Fatalf("AI configuration inheritance: %v\n%s", err, output)
+	}
+}

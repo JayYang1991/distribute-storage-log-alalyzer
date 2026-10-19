@@ -596,6 +596,7 @@
 
   _currentAIScope: "user",
   _aiConfigData: null,
+  _effectiveAIConfigData: null,
   _editingModelId: null,
 
   getTemperatureRecommendation(t) {
@@ -684,7 +685,7 @@
           </div>
           <div style="display: flex; align-items: center; gap: 6px; margin-left: 10px; flex-shrink: 0;">
             ${!isActive ? `
-              <button type="button" class="btn btn-xs" style="background: rgba(16, 185, 129, 0.15); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.4); padding: 2px 8px;" onclick="app.switchActiveModel('${this.escape(m.id)}')" title="将此模型设为全站 AI 功能的唯一生效模型">
+              <button type="button" class="btn btn-xs" style="background: rgba(16, 185, 129, 0.15); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.4); padding: 2px 8px;" onclick="app.switchActiveModel('${this.escape(m.id)}', '${this._currentAIScope === 'system' ? 'system' : 'user'}')" title="将此模型设为当前配置范围的生效模型">
                 设为生效
               </button>
             ` : ''}
@@ -789,10 +790,10 @@
     if (nameInput) nameInput.focus();
   },
 
-  async switchActiveModel(modelId) {
+  async switchActiveModel(modelId, scope = "user") {
     if (!modelId) return;
     const isAdmin = this.currentUser && this.currentUser.role === "admin";
-    const isSystemScope = this._currentAIScope === "system" && isAdmin;
+    const isSystemScope = scope === "system" && isAdmin;
 
     try {
       const res = await this.api("/api/ai/config/switch", "POST", {
@@ -801,18 +802,18 @@
       });
       if (!res.ok) throw new Error(await res.text());
       const resData = await res.json();
-
-      if (this._aiConfigData) {
-        this._aiConfigData.active_model_id = resData.active_model_id || modelId;
-        this._aiConfigData.model = resData.model;
-        this._aiConfigData.provider = resData.provider;
-        this._aiConfigData.temperature = resData.temperature;
+      const configURL = isSystemScope ? "/api/ai/config?scope=system" : "/api/ai/config";
+      const configRes = await this.api(configURL);
+      if (!configRes.ok) throw new Error(await configRes.text());
+      if (this._currentAIScope === scope) {
+        this._aiConfigData = await configRes.json();
       }
+      await this.loadEffectiveAIConfig();
 
       this.renderAIModelProfilesList();
       this.updateAllModelSwitchers();
 
-      if (this._editingModelId === modelId || this._editingModelId === this._aiConfigData.active_model_id) {
+      if (this._aiConfigData && this._currentAIScope === scope && (this._editingModelId === modelId || this._editingModelId === this._aiConfigData.active_model_id)) {
         this.editAIModelProfile(modelId);
       }
 
@@ -867,20 +868,21 @@
     const res = await this.api(postURL, "POST", data);
     if (!res.ok) throw new Error(await res.text());
     const resData = await res.json();
+    await this.loadEffectiveAIConfig();
     this.renderAIModelProfilesList();
     this.updateAllModelSwitchers();
     return resData;
   },
 
   updateAllModelSwitchers() {
-    const data = this._aiConfigData;
+    const data = this._effectiveAIConfigData;
     if (!data) return;
 
     const activeProfile = (data.models && data.models.length > 0)
       ? (data.models.find(x => x.id === data.active_model_id) || data.models[0])
       : null;
 
-    const modelName = activeProfile ? (activeProfile.model || activeProfile.name) : (data.model || "未配置");
+    const modelName = data.configured && !data.is_custom ? "系统全局默认" : (activeProfile ? (activeProfile.model || activeProfile.name) : (data.model || "未配置"));
     const providerName = activeProfile ? (activeProfile.provider || "ollama") : (data.provider || "ollama");
 
     // 更新单文件 AI 推理模型 badge
@@ -911,13 +913,18 @@
     }
   },
 
+  async loadEffectiveAIConfig() {
+    const res = await this.api("/api/ai/config");
+    if (!res.ok) throw new Error(await res.text());
+    const cfg = await res.json();
+    this._effectiveAIConfigData = cfg;
+    this.updateAllModelSwitchers();
+    return cfg;
+  },
+
   async refreshEffectiveAIModel() {
     try {
-      const res = await this.api("/api/ai/config");
-      if (res.ok) {
-        this._aiConfigData = await res.json();
-        this.updateAllModelSwitchers();
-      }
+      return await this.loadEffectiveAIConfig();
     } catch (e) {
       console.warn("加载生效模型配置失败", e);
     }
@@ -949,6 +956,7 @@
       if (!res.ok) throw new Error(await res.text());
       const cfg = await res.json();
       this._aiConfigData = cfg;
+      await this.loadEffectiveAIConfig();
 
       document.getElementById("ai-cfg-enabled").checked = cfg.enabled !== false;
       document.getElementById("ai-cfg-auto-critical").checked = !!cfg.auto_analyze_critical;
@@ -1147,7 +1155,8 @@
     const testText = document.getElementById("btn-ai-cfg-test-text");
     const resultBox = document.getElementById("ai-cfg-test-result");
 
-    if (!baseURL) {
+    const testInherited = !baseURL && !model && !apiKey && this._currentAIScope !== "system" && this._effectiveAIConfigData && this._effectiveAIConfigData.configured && !this._effectiveAIConfigData.is_custom;
+    if (!baseURL && !testInherited) {
       alert("请先填写有效的接口 Base URL");
       document.getElementById("ai-cfg-baseurl").focus();
       return;
@@ -1172,7 +1181,7 @@
 
     const isAdmin = this.currentUser && this.currentUser.role === "admin";
     const isSystemScope = this._currentAIScope === "system" && isAdmin;
-    const postURL = isSystemScope ? "/api/ai/config/test?scope=system" : "/api/ai/config/test";
+    const postURL = isSystemScope ? "/api/ai/config/test?scope=system" : (testInherited ? "/api/ai/config/test?effective=true" : "/api/ai/config/test");
 
     const maxTokensEl = document.getElementById("ai-cfg-maxtokens");
     const maxTokens = maxTokensEl ? (parseInt(maxTokensEl.value, 10) || 8192) : 8192;
@@ -1364,7 +1373,7 @@
       };
       this._editingModelId = activeId;
 
-      this.updateAllModelSwitchers();
+      await this.loadEffectiveAIConfig();
       alert("✔ " + (resData.message || "AI 大模型服务配置保存成功！"));
       this.closeModal("modal-ai-config");
     } catch (e) {
@@ -5641,19 +5650,17 @@
     }
     this.copilotWorkbenchState.archiveID = archiveID;
 
-    // 检查是否配置了大模型
-    if (!this._aiConfigData || !this._aiConfigData.base_url) {
-      try {
-        const res = await this.api("/api/ai/config");
-        if (res.ok) {
-          this._aiConfigData = await res.json();
-        }
-      } catch (e) {
-        console.warn("加载 AI 配置失败", e);
-      }
+    // Read the effective state independently of the settings editor. Inherited
+    // endpoints are intentionally redacted and must not be treated as missing.
+    let effectiveConfig;
+    try {
+      effectiveConfig = await this.loadEffectiveAIConfig();
+    } catch (e) {
+      alert("读取当前生效的大模型配置失败，请重试：" + e.message);
+      return;
     }
 
-    if (!this._aiConfigData || !this._aiConfigData.base_url) {
+    if (!effectiveConfig.configured) {
       if (confirm("检测到系统尚未配置 AI 大模型服务地址 (BaseURL)。\n只需配置大模型 (如本地 Ollama、DeepSeek、Qwen 或通用 OpenAI 服务) 即可开启日志包全能排障 Copilot。\n\n是否立即前往设置？")) {
         this.openAIConfigModal();
       }

@@ -1146,8 +1146,9 @@ func TestSingleFileAIRun_FullSourceAndConfigIdentityDeduplication(t *testing.T) 
 	mgr := srv.getSingleFileRunManager()
 	tVal1 := 0.700
 	tVal2 := 0.705
-	cfg1 := model.AIConfig{Model: "gpt", Temperature: &tVal1}
-	cfg2 := model.AIConfig{Model: "gpt", Temperature: &tVal2}
+	// A personal override needs an endpoint; otherwise it correctly inherits the system default.
+	cfg1 := model.AIConfig{BaseURL: "http://personal-model.invalid/v1", Model: "gpt", Temperature: &tVal1}
+	cfg2 := model.AIConfig{BaseURL: "http://personal-model.invalid/v1", Model: "gpt", Temperature: &tVal2}
 	opts := model.SingleFileAIScanOptions{ArchiveID: "arc1"}
 	k1 := srv.aiSvc.BuildInferenceCacheIdentity("user", "arc1", "log.txt", "v1", []string{"ERROR"}, opts)
 

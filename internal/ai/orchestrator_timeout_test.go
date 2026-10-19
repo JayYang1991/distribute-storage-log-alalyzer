@@ -52,6 +52,9 @@ func TestCopilotRunConfiguredTimeout(t *testing.T) {
 			svc := &Service{store: st, cfg: aiCfg, client: client}
 			if tc.user > 0 {
 				aiCfg.TimeoutSec = tc.user
+				if err := st.SaveUserAIConfig("alice", &aiCfg); err != nil {
+					t.Fatal(err)
+				}
 				client = NewClient(aiCfg)
 				svc.userClients.Store("alice", client)
 			}
