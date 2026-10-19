@@ -1430,13 +1430,14 @@ type ChartSeries struct {
 
 // ChartGroupMeta 时序指标分组元数据
 type ChartGroupMeta struct {
-	ID            string `json:"id"`                        // 分组标识，如 "latency"
-	Name          string `json:"name"`                      // 分组名称，如 "时延分析 (ms)"
-	Unit          string `json:"unit"`                      // 该分组统一单位，如 "ms"
-	Count         int    `json:"count"`                     // 包含的系列数量
-	Description   string `json:"description,omitempty"`     // 分组说明
-	ViewMode      string `json:"view_mode,omitempty"`       // 该分组推荐的视图模式 ("line" | "heatmap" | "bar")
-	IsUserDefined bool   `json:"is_user_defined,omitempty"` // 是否为用户显式配置的聚类组 (前端优先展示与高光标记)
+	ID            string   `json:"id"`                        // 分组标识，如 "latency"
+	Name          string   `json:"name"`                      // 分组名称，如 "时延分析 (ms)"
+	Unit          string   `json:"unit"`                      // 该分组统一单位，如 "ms"
+	Count         int      `json:"count"`                     // 包含的系列数量
+	Description   string   `json:"description,omitempty"`     // 分组说明
+	ViewMode      string   `json:"view_mode,omitempty"`       // 该分组推荐的视图模式 ("line" | "heatmap" | "bar")
+	IsUserDefined bool     `json:"is_user_defined,omitempty"` // 是否为用户显式配置的聚类组 (前端优先展示与高光标记)
+	Points        []string `json:"points,omitempty"`          // 该分组下包含的所有点位名称（轻量元数据，供前端下拉点位选择器直接消费）
 }
 
 // ChartAnomaly 突变异常点

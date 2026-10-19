@@ -74,6 +74,7 @@ type ChartEngineOptions struct {
 	MetricDimension      string // 指标透视维度 ("util" | "kernel" | "io" | "user")
 	DeviceExcludePattern string // 排除设备模式 (优先于规则配置)
 	DeviceIncludePattern string // 包含设备模式 (优先于规则配置)
+	TargetPoints         string // 定向点位过滤 (逗号分隔或单个点位名)
 }
 
 // ChartEngine 时序点位脚本解析与降采样引擎
@@ -295,12 +296,13 @@ func (e *ChartEngine) ExecuteScriptWithOptions(
 	// 3. 检查是否可走 Go 原生微内核插件极速解析旁路 (Fast-Path Native Plugin Engine, 提速 30~50 倍)
 	if nativeParser := FindNativeParser(rule, targetFilePath); nativeParser != nil {
 		pGroup := targetGroup
-		if opts.CoreDrilldown != "" || (opts.CoreDrilldown == "" && opts.BucketCount == 0) {
+		if opts.CoreDrilldown != "" || (opts.CoreDrilldown == "" && opts.BucketCount == 0 && (rule == nil || rule.Interpreter != "native:pump")) {
 			pGroup = "__all__"
 		}
 		nativeResp, nativeErr := nativeParser.ParseStream(ctx, NativeParseContext{
 			TargetFilePath:       targetFilePath,
 			TargetGroup:          pGroup,
+			TargetPoints:         opts.TargetPoints,
 			StartTime:            startTime,
 			EndTime:              endTime,
 			MaxPoints:            maxPoints,
@@ -576,7 +578,7 @@ func computeChartCacheKeyOpt(targetFilePath string, fileInfo os.FileInfo, rule *
 	hasher.Write([]byte(targetFilePath))
 	hasher.Write([]byte(fmt.Sprintf(":%d:%d", fileInfo.Size(), fileInfo.ModTime().UnixNano())))
 	hasher.Write([]byte(fmt.Sprintf(":%s:%d", rule.ID, rule.UpdatedAt.UnixNano())))
-	hasher.Write([]byte(fmt.Sprintf(":%s:%s:%s:%d:%d:%s:%s:%s:%s:%s", opts.TargetGroup, opts.StartTime, opts.EndTime, opts.MaxPoints, opts.BucketCount, opts.CoreDrilldown, opts.ViewMode, opts.MetricDimension, opts.DeviceExcludePattern, opts.DeviceIncludePattern)))
+	hasher.Write([]byte(fmt.Sprintf(":%s:%s:%s:%d:%d:%s:%s:%s:%s:%s:%s", opts.TargetGroup, opts.StartTime, opts.EndTime, opts.MaxPoints, opts.BucketCount, opts.CoreDrilldown, opts.ViewMode, opts.MetricDimension, opts.DeviceExcludePattern, opts.DeviceIncludePattern, opts.TargetPoints)))
 	return hex.EncodeToString(hasher.Sum(nil))
 }
 

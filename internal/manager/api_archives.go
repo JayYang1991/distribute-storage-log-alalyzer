@@ -946,6 +946,7 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 			MetricDimension      string `json:"metric_dimension,omitempty"`
 			DeviceExcludePattern string `json:"device_exclude_pattern,omitempty"`
 			DeviceIncludePattern string `json:"device_include_pattern,omitempty"`
+			TargetPoints         string `json:"target_points,omitempty"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "请求格式错误: "+err.Error(), http.StatusBadRequest)
@@ -969,6 +970,7 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 
 		dataResp, err := s.executeChartForFile(r.Context(), archive, rule, req.FilePath, worker.ChartEngineOptions{
 			TargetGroup:          req.TargetGroup,
+			TargetPoints:         req.TargetPoints,
 			StartTime:            req.StartTime,
 			EndTime:              req.EndTime,
 			MaxPoints:            req.MaxPoints,

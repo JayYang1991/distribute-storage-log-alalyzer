@@ -790,3 +790,155 @@ func TestPUMP_Guard_LineNumberFallback_AllMetrics(t *testing.T) {
 	t.Logf("✔ [Guard 9 验证通过] PUMP avg 物理行号全部准确产出，确保前端 O(1) 回溯与代码/日志精准下钻！")
 }
 
+// =========================================================================
+// 看护用例 10: 多选分组空点位安全熔断验证 (Guard 10 - 切换至全部/过滤分组 0ms 无系列防卡死)
+// =========================================================================
+func TestPUMP_Guard_MultiSelectGroup_EmptyTargetPoints_Safety(t *testing.T) {
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "node1_guard_multi_safety.log")
+
+	// 生成 1000 点位小型日志 (5秒, ~500KB)
+	generateFastSyntheticPUMPLog(t, logPath, 5, 1000)
+
+	rule := createPUMPGuardRule()
+	parser := GetNativeParser("native:pump")
+	if parser == nil {
+		t.Fatalf("native:pump not registered")
+	}
+
+	// 1. 测试切换至 "🔥 全部点位 (All)"，未指定 TargetPoints
+	startAll := time.Now()
+	respAll, errAll := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath: logPath,
+		Rule:           rule,
+		TargetGroup:    "🔥 全部点位 (All)",
+		MaxPoints:      1500,
+	})
+	elapsedAll := time.Since(startAll)
+	if errAll != nil {
+		t.Fatalf("ParseStream for all points failed: %v", errAll)
+	}
+
+	// 验证系列为空（安全熔断生效）
+	if len(respAll.Series) != 0 {
+		t.Errorf("expected Series length 0 for empty target points on All group, got %d", len(respAll.Series))
+	}
+	// 验证解析耗时极短 (< 100ms)
+	if elapsedAll > 100*time.Millisecond {
+		t.Errorf("empty TargetGroup parse took %v, expected < 100ms", elapsedAll)
+	}
+
+	// 验证 Groups 元数据完整且包含 Points 字段
+	var foundAllGroup bool
+	for _, g := range respAll.Groups {
+		if g.Name == "🔥 全部点位 (All)" {
+			foundAllGroup = true
+			if len(g.Points) != 80 {
+				t.Errorf("expected 80 active points in All group, got %d", len(g.Points))
+			}
+		}
+		if g.Name == "🚫 过滤点位 (Filtered)" {
+			if len(g.Points) != 920 {
+				t.Errorf("expected 920 filtered points in Filtered group, got %d", len(g.Points))
+			}
+		}
+	}
+	if !foundAllGroup {
+		t.Errorf("expected '🔥 全部点位 (All)' in Groups")
+	}
+
+	// 验证 JSON 序列化报文体积极小 (< 65KB，相比旧版 80MB+ 缩减 99.9%)
+	jsonBytesAll, errJson := json.Marshal(respAll)
+	if errJson != nil {
+		t.Fatalf("json.Marshal failed: %v", errJson)
+	}
+	if len(jsonBytesAll) > 65*1024 {
+		t.Errorf("payload size too large: %d bytes (expected < 65KB)", len(jsonBytesAll))
+	}
+
+	// 2. 测试切换至 "🚫 过滤点位 (Filtered)"，未指定 TargetPoints
+	respFiltered, errFiltered := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath: logPath,
+		Rule:           rule,
+		TargetGroup:    "🚫 过滤点位 (Filtered)",
+		MaxPoints:      1500,
+	})
+	if errFiltered != nil {
+		t.Fatalf("ParseStream for filtered group failed: %v", errFiltered)
+	}
+	if len(respFiltered.Series) != 0 {
+		t.Errorf("expected Series length 0 for empty target points on Filtered group, got %d", len(respFiltered.Series))
+	}
+
+	t.Logf("✔ [Guard 10 验证通过] 全部/过滤点位空目标安全熔断机制生效，响应耗时 %v，报文体积 %.2f KB，Series 为 0 且 Groups.Points 完整下发！",
+		elapsedAll, float64(len(jsonBytesAll))/1024.0)
+}
+
+// =========================================================================
+// 看护用例 11: 定向点位下推解析验证 (Guard 11 - TargetPoints 毫秒级定向过滤与微载荷交付)
+// =========================================================================
+func TestPUMP_Guard_MultiSelectGroup_TargetPoints_Pushdown(t *testing.T) {
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "node1_guard_target_points.log")
+
+	// 生成 1000 点位日志 (10秒)
+	generateFastSyntheticPUMPLog(t, logPath, 10, 1000)
+
+	rule := createPUMPGuardRule()
+	parser := GetNativeParser("native:pump")
+	if parser == nil {
+		t.Fatalf("native:pump not registered")
+	}
+
+	// 模拟用户在 "🔥 全部点位 (All)" 中精准勾选 3 个点位
+	targetPts := []string{"OSD_read_lat_stage_1", "XNET_msg_flow_25", "COMMON_metric_60"}
+	targetPointsParam := strings.Join(targetPts, ",")
+
+	start := time.Now()
+	resp, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath: logPath,
+		Rule:           rule,
+		TargetGroup:    "🔥 全部点位 (All)",
+		TargetPoints:   targetPointsParam,
+		MaxPoints:      1500,
+	})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("ParseStream with TargetPoints failed: %v", err)
+	}
+
+	// 验证系列数精准对齐 3 点位 * 6 指标 = 18 条系列
+	expectedSeriesCount := len(targetPts) * 6
+	if len(resp.Series) != expectedSeriesCount {
+		t.Errorf("expected %d series, got %d", expectedSeriesCount, len(resp.Series))
+	}
+
+	// 验证所有系列均属于请求的目标点位
+	targetSet := make(map[string]bool)
+	for _, p := range targetPts {
+		targetSet[p] = true
+	}
+	for _, s := range resp.Series {
+		if !targetSet[s.Target] {
+			t.Errorf("unexpected series target %s not in target points", s.Target)
+		}
+	}
+
+	// 验证解析耗时 <= 200ms
+	if elapsed > 200*time.Millisecond {
+		t.Errorf("TargetPoints pushdown took %v, expected <= 200ms", elapsed)
+	}
+
+	// 验证 JSON 载荷微型化 (< 75KB，相比旧版 80MB+ 缩减 99.9%)
+	jsonBytes, errJson := json.Marshal(resp)
+	if errJson != nil {
+		t.Fatalf("json.Marshal failed: %v", errJson)
+	}
+	if len(jsonBytes) > 75*1024 {
+		t.Errorf("payload size too large: %d bytes (expected < 75KB)", len(jsonBytes))
+	}
+
+	t.Logf("✔ [Guard 11 验证通过] 定向点位下推解析成功，精准产出 %d 条系列，解析耗时 %v，报文体积 %.2f KB！",
+		len(resp.Series), elapsed, float64(len(jsonBytes))/1024.0)
+}
+

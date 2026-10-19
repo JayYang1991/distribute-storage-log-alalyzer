@@ -582,16 +582,48 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 		}
 	}
 
+	// 解析显式指定的定向点位 (TargetPoints)
+	var explicitTargetPoints map[string]bool
+	isTargetPointsNone := (strings.TrimSpace(pCtx.TargetPoints) == "__none__")
+	if strings.TrimSpace(pCtx.TargetPoints) != "" && !isTargetPointsNone {
+		explicitTargetPoints = make(map[string]bool)
+		for _, rawP := range strings.Split(pCtx.TargetPoints, ",") {
+			p := strings.TrimSpace(rawP)
+			if p != "" {
+				explicitTargetPoints[p] = true
+			}
+		}
+	}
+
 	// 针对目标业务分组进行前置 Worker 过滤下推构建 (Filter Pushdown)
 	var pointFilter func(string) bool
-	filterGroup := strings.TrimSpace(pCtx.TargetGroup)
-	if filterGroup == "__all__" || filterGroup == "all" || strings.Contains(filterGroup, "全部") {
+	rawTargetGroup := strings.TrimSpace(pCtx.TargetGroup)
+	isFilteredGrp := (rawTargetGroup == "filtered" || strings.Contains(rawTargetGroup, "过滤"))
+	isAllGrp := (rawTargetGroup == "__all__" || rawTargetGroup == "all" || strings.Contains(rawTargetGroup, "全部"))
+	filterGroup := rawTargetGroup
+	if isAllGrp {
 		filterGroup = ""
 	}
 
-	if filterGroup != "" {
+	isSafetyEmptyGroup := isTargetPointsNone || ((rawTargetGroup == "🔥 全部点位 (All)" || rawTargetGroup == "🚫 过滤点位 (Filtered)") && len(explicitTargetPoints) == 0)
+
+	if isTargetPointsNone {
+		// 显式声明无需返回指标系列 (仅下发 Groups 元数据)
+		pointFilter = func(ptName string) bool {
+			return false
+		}
+	} else if len(explicitTargetPoints) > 0 {
+		// 定向点位下推：优先级最高，仅对目标点位保留指标
+		pointFilter = func(ptName string) bool {
+			return explicitTargetPoints[ptName]
+		}
+	} else if isSafetyEmptyGroup {
+		// 界面首次切换至"全部点位"或"过滤点位"分组时，默认不展示任何指标系列 (0ms空态安全熔断，彻底阻断 80MB+ 巨型载荷)
+		pointFilter = func(ptName string) bool {
+			return false
+		}
+	} else if filterGroup != "" {
 		cleanFilter := cleanPumpGroupPrefix(filterGroup)
-		isFilteredGrp := (filterGroup == "filtered" || strings.Contains(filterGroup, "过滤"))
 		var targetClusterRes []*regexp.Regexp
 		if !isFilteredGrp {
 			for _, uc := range userClusters {
@@ -691,7 +723,7 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 		}
 	}
 
-	if len(allPointNames) == 0 || (!useStreamingEnvelope && len(allTimestamps) == 0) {
+	if len(allPointNames) == 0 || (!useStreamingEnvelope && len(allTimestamps) == 0 && !isSafetyEmptyGroup) {
 		return &model.ChartDataResponse{
 			Title:       "PUMP 性能打点分析",
 			TotalPoints: 0,
@@ -702,7 +734,7 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 	}
 
 	var timeIndexMap map[string]int
-	if !useStreamingEnvelope {
+	if !useStreamingEnvelope && len(allTimestamps) > 0 {
 		// 时间戳全局排序
 		sort.Strings(allTimestamps)
 		// 建立时间戳倒排索引
@@ -747,13 +779,25 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 		}
 	}
 
-	// 统计各分组匹配点位数 (支持单点位多属组共享计数)
+	// 统计各分组匹配点位数 (支持单点位多属组共享计数) 并归类点位名录
 	groupPointCount := make(map[string]int)
+	groupPoints := make(map[string][]string)
+	var filteredPoints []string
+	var allActivePoints []string
+
 	for _, pt := range allPointNames {
+		if isFilteredPoint[pt] {
+			filteredPoints = append(filteredPoints, pt)
+		} else {
+			allActivePoints = append(allActivePoints, pt)
+		}
 		for _, grp := range pointToGroups[pt] {
 			groupPointCount[grp]++
+			groupPoints[grp] = append(groupPoints[grp], pt)
 		}
 	}
+	sort.Strings(filteredPoints)
+	sort.Strings(allActivePoints)
 
 	filteredCount := groupPointCount["过滤点位 (Filtered)"]
 	effectiveAllCount := len(allPointNames) - filteredCount
@@ -782,6 +826,8 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 					desc = "用户配置分组 (当前日志未匹配到该点位)"
 				}
 			}
+			pts := groupPoints[displayName]
+			sort.Strings(pts)
 			groups = append(groups, model.ChartGroupMeta{
 				ID:            "ug_" + uc.name,
 				Name:          displayName,
@@ -790,6 +836,7 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 				Description:   desc,
 				ViewMode:      "line",
 				IsUserDefined: true,
+				Points:        pts,
 			})
 		}
 	}
@@ -804,6 +851,7 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 			Description:   "已被规则过滤的次要/低频指标点位，默认不展示图表，可在组内按需勾选查看",
 			ViewMode:      "line",
 			IsUserDefined: false,
+			Points:        filteredPoints,
 		})
 	}
 
@@ -816,31 +864,38 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 		Description:   "包含当前服务文件的所有性能打点点位（已剔除次要过滤点位），默认不渲染图表，支持下拉搜索勾选展示",
 		ViewMode:      "line",
 		IsUserDefined: false,
+		Points:        allActivePoints,
 	})
 
 	// 检查目标分组过滤与候选点位投影预选 (复用前置已计算的 filterGroup)
-
 	var targetPoints []string
 	targetPointSet := make(map[string]bool, len(allPointNames))
-	for _, pt := range allPointNames {
-		grps := pointToGroups[pt]
-		if filterGroup != "" {
-			cleanFilter := cleanPumpGroupPrefix(filterGroup)
-			matched := false
-			for _, grp := range grps {
-				cleanGrp := cleanPumpGroupPrefix(grp)
-				if cleanFilter == cleanGrp || filterGroup == grp ||
-					(filterGroup == "filtered" && strings.Contains(grp, "过滤")) {
-					matched = true
-					break
+
+	if !isSafetyEmptyGroup {
+		for _, pt := range allPointNames {
+			grps := pointToGroups[pt]
+			if len(explicitTargetPoints) > 0 {
+				if !explicitTargetPoints[pt] {
+					continue
+				}
+			} else if filterGroup != "" {
+				cleanFilter := cleanPumpGroupPrefix(filterGroup)
+				matched := false
+				for _, grp := range grps {
+					cleanGrp := cleanPumpGroupPrefix(grp)
+					if cleanFilter == cleanGrp || filterGroup == grp ||
+						(filterGroup == "filtered" && strings.Contains(grp, "过滤")) {
+						matched = true
+						break
+					}
+				}
+				if !matched {
+					continue
 				}
 			}
-			if !matched {
-				continue
-			}
+			targetPoints = append(targetPoints, pt)
+			targetPointSet[pt] = true
 		}
-		targetPoints = append(targetPoints, pt)
-		targetPointSet[pt] = true
 	}
 
 	// 6. 对齐时间戳序列并组装各 Series

@@ -2295,6 +2295,26 @@ print(json.dumps(result))
                    (this.activeChartState.ruleID && this.activeChartState.ruleID.includes("pump")) ||
                    (this.activeChartData?.groups && this.activeChartData.groups.some(g => g.is_user_defined || g.IsUserDefined));
     if (isPump) {
+      const isFilteredGroup = groupName.includes("过滤");
+      const isAllGroup = groupName === "__all__" || groupName === "all" || groupName.includes("全部");
+      const isMultiSelectGroup = isFilteredGroup || isAllGroup;
+
+      if (isMultiSelectGroup) {
+        const confirmed = isFilteredGroup
+          ? this.activeChartState.filteredConfirmedSeries
+          : this.activeChartState.allConfirmedSeries;
+        if (!confirmed || confirmed.size === 0) {
+          // ⚡ 0ms 纯前端瞬切：多选分组初始不展示任何折线，直接呈现引导文案，绝不向后端盲目发起远程请求！
+          this.activeChartState.viewMode = "line";
+          this.updateChartControls();
+          this.renderChartSeriesSelector();
+          this.renderChartLegends();
+          this.renderChartAnomalies();
+          this.drawChart();
+          return;
+        }
+      }
+
       const gKey = `${groupName}_${this.activeChartState.startTime}_${this.activeChartState.endTime}`;
       let matchedData = null;
       if (this.activeChartState.groupCache && this.activeChartState.groupCache.has(gKey)) {
@@ -2425,6 +2445,45 @@ print(json.dumps(result))
     this.drawChart();
   },
 
+  async fetchTargetPoints(targetPointsList) {
+    if (!targetPointsList || targetPointsList.length === 0) return;
+    const state = this.activeChartState;
+    if (!state.archiveID || !state.filePath || !state.ruleID) return;
+    const payload = {
+      file_path: state.filePath,
+      script_rule_id: state.ruleID,
+      start_time: state.startTime || "",
+      end_time: state.endTime || "",
+      target_group: state.currentGroup || "",
+      target_points: Array.isArray(targetPointsList) ? targetPointsList.join(",") : String(targetPointsList),
+      max_points: 1500,
+      bucket_count: (state.startTime || state.endTime) ? 0 : 1000,
+    };
+    try {
+      const res = await this.api(`/api/archives/${state.archiveID}/chart-execute`, "POST", payload);
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data && data.series && data.series.length > 0) {
+        if (!this.activeChartData) {
+          this.activeChartData = data;
+        } else {
+          if (!this.activeChartData.series) this.activeChartData.series = [];
+          const existingNames = new Set(this.activeChartData.series.map(s => s.name));
+          data.series.forEach(s => {
+            if (!existingNames.has(s.name)) {
+              this.activeChartData.series.push(s);
+              existingNames.add(s.name);
+            }
+          });
+          this.activeChartData._groupSeriesCache = new Map();
+          this.ensureDataSeriesIndex(this.activeChartData);
+        }
+      }
+    } catch (e) {
+      console.warn("定向拉取点位指标失败:", e);
+    }
+  },
+
   async fetchAndRenderChart() {
     const state = this.activeChartState;
     if (!state.archiveID || !state.filePath || !state.ruleID) return;
@@ -2457,12 +2516,32 @@ print(json.dumps(result))
       const plotW = canvasEl ? Math.max(800, canvasEl.width / dpr - 95) : 1500;
       const adaptiveMaxPoints = Math.max(1500, Math.min(5000, Math.floor(plotW * dpr)));
 
+      let targetPointsParam = "";
+      if (isPumpMode) {
+        const isFilt = curGroup.includes("过滤");
+        const isAll = curGroup === "__all__" || curGroup === "all" || curGroup.includes("全部");
+        if (isFilt || isAll) {
+          const conf = isFilt ? state.filteredConfirmedSeries : state.allConfirmedSeries;
+          if (!conf || conf.size === 0) {
+            targetPointsParam = "__none__";
+          } else {
+            const targets = new Set();
+            conf.forEach(item => {
+              const pt = item.replace(/\s*\([^)]*\)$/, "").trim();
+              if (pt) targets.add(pt);
+            });
+            targetPointsParam = Array.from(targets).join(",");
+          }
+        }
+      }
+
       const payload = {
         file_path: state.filePath,
         script_rule_id: state.ruleID,
         start_time: state.startTime || "",
         end_time: state.endTime || "",
         target_group: curGroup,
+        target_points: targetPointsParam,
         max_points: adaptiveMaxPoints,
         bucket_count: isZoomedOrWindowed ? 0 : 1000,
         core_drilldown: state.coreDrilldown || "",
@@ -3393,20 +3472,27 @@ print(json.dumps(result))
     const isAllGroup = curGroup === "__all__" || curGroup === "all" || curGroup.includes("全部");
     const isMultiSelectGroup = isFilteredGroup || (isPump && isAllGroup && !isDrilldown);
     const entityUnit = isPump ? "点位" : "指标";
+    const allGroups = (this.activeChartData && this.activeChartData.groups) || [];
+    const groupMeta = allGroups.find(g => g.name === curGroup || this.cleanGroupEmoji(g.name) === this.cleanGroupEmoji(curGroup));
+    const totalCount = groupMeta ? (groupMeta.count || (groupMeta.points ? groupMeta.points.length : 0)) : groupSeries.length;
     const allLabel = isDrilldown 
       ? `展示${this.activeChartState.coreDrilldown || "单核"}全部${entityUnit} (${groupSeries.length})` 
-      : `展示当前组全部${entityUnit} (${groupSeries.length})`;
+      : `展示当前组全部${entityUnit} (${totalCount})`;
 
-    // 1. 同步兜底隐藏的 select 元素
+    // 1. 同步兜底隐藏的 select 元素 (多选分组仅保留全选 option，杜绝数千 option 阻塞 DOM)
     if (sel) {
-      sel.innerHTML = `<option value="__all__">${allLabel}</option>`;
-      groupSeries.forEach(s => {
-        const opt = document.createElement("option");
-        opt.value = s.name;
-        opt.innerText = s.name;
-        if (s.name === currentVal) opt.selected = true;
-        sel.appendChild(opt);
-      });
+      if (isMultiSelectGroup) {
+        sel.innerHTML = `<option value="__all__">${allLabel}</option>`;
+      } else {
+        sel.innerHTML = `<option value="__all__">${allLabel}</option>`;
+        groupSeries.forEach(s => {
+          const opt = document.createElement("option");
+          opt.value = s.name;
+          opt.innerText = s.name;
+          if (s.name === currentVal) opt.selected = true;
+          sel.appendChild(opt);
+        });
+      }
     }
 
     // 2. 更新自定义搜索选择器的触发器文案
@@ -3420,7 +3506,7 @@ print(json.dumps(result))
         if (confirmedCount > 0) {
           triggerText.innerText = `✔ 已展示勾选的 ${confirmedCount} 个${entityUnit} (点击调整)`;
         } else {
-          triggerText.innerText = `🔍 点击勾选${isFilteredGroup ? "过滤" : "目标"}${entityUnit}展示 (共 ${groupSeries.length} 个)`;
+          triggerText.innerText = `🔍 点击勾选${isFilteredGroup ? "过滤" : "目标"}${entityUnit}展示 (共 ${totalCount} 个)`;
         }
       } else {
         if (currentVal === "__all__") {
@@ -3491,18 +3577,32 @@ print(json.dumps(result))
         this._tempMultiChecked = new Set(confirmedSet);
       }
 
-      // 若为 PUMP 模式，按点位名 (target) 去重展示，避免同一个点位展示 6 条重复 Checkbox
+      // 若为 PUMP 模式，优先读取 groupMeta.points 元数据，按点位名 (target) 去重展示，避免依赖并拉取巨型时序载荷
       let multiItems = filtered;
       if (isPump) {
-        const seenTargets = new Set();
-        multiItems = [];
-        filtered.forEach(s => {
-          const t = s.target || s.Target || s.name;
-          if (!seenTargets.has(t)) {
-            seenTargets.add(t);
-            multiItems.push({ name: t, target: t, unit: s.unit || "" });
+        const allGroups = (this.activeChartData && this.activeChartData.groups) || [];
+        const groupMeta = allGroups.find(g => g.name === curGroup || this.cleanGroupEmoji(g.name) === this.cleanGroupEmoji(curGroup));
+        const pts = (groupMeta && groupMeta.points && groupMeta.points.length > 0)
+          ? groupMeta.points
+          : (isAllGroup && this.activeChartData && this.activeChartData.available_points && this.activeChartData.available_points.length > 0 ? this.activeChartData.available_points : null);
+
+        if (pts && pts.length > 0) {
+          let candidatePts = pts;
+          if (kw) {
+            candidatePts = pts.filter(p => p.toLowerCase().includes(kw));
           }
-        });
+          multiItems = candidatePts.map(p => ({ name: p, target: p, unit: groupMeta?.unit || "val" }));
+        } else {
+          const seenTargets = new Set();
+          multiItems = [];
+          filtered.forEach(s => {
+            const t = s.target || s.Target || s.name;
+            if (!seenTargets.has(t)) {
+              seenTargets.add(t);
+              multiItems.push({ name: t, target: t, unit: s.unit || "" });
+            }
+          });
+        }
       }
 
       const isPumpMulti = isPump && isAllGroup && !isDrilldown;
@@ -3547,13 +3647,33 @@ print(json.dumps(result))
         this._tempMultiChecked.clear();
         this.renderSeriesDropdownOptions(true);
       };
-      toolbar.querySelector("#btn-multi-confirm").onclick = (e) => {
+      toolbar.querySelector("#btn-multi-confirm").onclick = async (e) => {
         e.stopPropagation();
         if (isFilteredGroup) {
           this.activeChartState.filteredConfirmedSeries = new Set(this._tempMultiChecked);
         } else {
           this.activeChartState.allConfirmedSeries = new Set(this._tempMultiChecked);
         }
+
+        // 检查所选点位是否已在 series 中，若缺失则毫秒级定向下推拉取
+        const selectedTargets = new Set();
+        this._tempMultiChecked.forEach(item => {
+          const pt = item.replace(/\s*\([^)]*\)$/, "").trim();
+          if (pt) selectedTargets.add(pt);
+        });
+        const existingTargets = new Set();
+        (this.activeChartData?.series || []).forEach(s => {
+          const pt = s.target || s.Target || (s.name ? s.name.replace(/\s*\([^)]*\)$/, "").trim() : "");
+          if (pt) existingTargets.add(pt);
+        });
+        const missing = Array.from(selectedTargets).filter(pt => !existingTargets.has(pt));
+        if (missing.length > 0) {
+          const btnConfirm = toolbar.querySelector("#btn-multi-confirm");
+          if (btnConfirm) btnConfirm.innerText = "⏳ 加载中...";
+          await this.fetchTargetPoints(missing);
+          if (btnConfirm) btnConfirm.innerText = "✔ 确认展示";
+        }
+
         this.closeSeriesDropdown();
         this.renderChartSeriesSelector();
         this.renderChartLegends();
@@ -6292,20 +6412,22 @@ print(json.dumps(result))
       const isAllGroup = curGroup === "__all__" || curGroup === "all" || curGroup.includes("全部");
 
       if (curGroup.includes("过滤")) {
-        const groupAll = this.getGroupAllSeries();
+        const groupMeta = allGroups.find(g => g.name.includes("过滤"));
+        const totalPoints = groupMeta ? (groupMeta.count || (groupMeta.points ? groupMeta.points.length : 0)) : this.getGroupAllSeries().length;
         ctx.fillStyle = "#94a3b8";
         ctx.font = "bold 15px sans-serif";
         ctx.textAlign = "center";
-        ctx.fillText(`已过滤 ${groupAll.length} 个次要/低频指标点位`, w / 2, h / 2 - 14);
+        ctx.fillText(`已过滤 ${totalPoints} 个次要/低频指标点位`, w / 2, h / 2 - 14);
         ctx.fillStyle = "#64748b";
         ctx.font = "12px sans-serif";
         ctx.fillText("该分组默认不渲染图表。请在上方下拉搜索框中勾选目标点位，勾选后点击「✔ 确认展示」绘制折线图", w / 2, h / 2 + 14);
       } else if (isPump && isAllGroup) {
-        const groupAll = this.getGroupAllSeries();
+        const groupMeta = allGroups.find(g => g.name === curGroup || this.cleanGroupEmoji(g.name) === this.cleanGroupEmoji(curGroup));
+        const totalPoints = groupMeta ? (groupMeta.count || (groupMeta.points ? groupMeta.points.length : 0)) : this.getGroupAllSeries().length;
         ctx.fillStyle = "#38bdf8";
         ctx.font = "bold 15px sans-serif";
         ctx.textAlign = "center";
-        ctx.fillText(`全部点位分组 (共 ${groupAll.length} 个点位)`, w / 2, h / 2 - 14);
+        ctx.fillText(`全部点位分组 (共 ${totalPoints} 个点位)`, w / 2, h / 2 - 14);
         ctx.fillStyle = "#94a3b8";
         ctx.font = "12px sans-serif";
         ctx.fillText("全部点位默认不自动加载图表。请点击上方下拉框搜索勾选所需点位，点击「✔ 确认展示」后绘制折线图", w / 2, h / 2 + 14);

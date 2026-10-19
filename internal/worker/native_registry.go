@@ -81,6 +81,7 @@ func FindNativeParser(rule *model.ChartScriptRule, filePath string) NativeChartP
 type NativeParseContext struct {
 	TargetFilePath       string
 	TargetGroup          string // 目标分组名称或 ID，用于流式扫描列投影剪枝与按需返回
+	TargetPoints         string // 定向点位过滤 (逗号分隔或单个点位名，指定时仅返回这些点位的 series)
 	StartTime            string
 	EndTime              string
 	MaxPoints            int
