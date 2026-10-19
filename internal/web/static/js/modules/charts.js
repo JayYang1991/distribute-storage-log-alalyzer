@@ -1362,14 +1362,51 @@ print(json.dumps(result))
     return list;
   },
 
+  ensureDataSeriesIndex(data) {
+    if (!data || !data.series) return;
+    if (data._seriesIndexReady) return;
+
+    const byName = new Map();
+    const byTarget = new Map();
+    const targetWithLines = new Map();
+
+    for (let i = 0; i < data.series.length; i++) {
+      const s = data.series[i];
+      if (s.name) byName.set(s.name, s);
+      const tgt = s.target || s.Target;
+      if (tgt) {
+        if (!byTarget.has(tgt)) {
+          byTarget.set(tgt, s);
+        }
+        if (s.line_numbers && s.line_numbers.length > 0) {
+          targetWithLines.set(tgt, s);
+        }
+      }
+    }
+    data._seriesByName = byName;
+    data._seriesByTarget = byTarget;
+    data._seriesByTargetWithLines = targetWithLines;
+    data._seriesIndexReady = true;
+  },
+
   getVisibleSeries() {
     const data = this.activeChartData;
     if (!data || !data.series) return [];
 
-    let list = this.getGroupAllSeries().slice();
     const isDrilldown = !!this.activeChartState.coreDrilldown;
     const curGroup = this.activeChartState.currentGroup || "__all__";
     const kw = (this.activeChartState.searchKeyword || "").trim().toLowerCase();
+    const selSeries = this.activeChartState.selectedSeries || "";
+    const isTop5 = this.activeChartState.isTop5Focus ? 1 : 0;
+    const filtSize = this.activeChartState.filteredConfirmedSeries ? this.activeChartState.filteredConfirmedSeries.size : 0;
+    const allSize = this.activeChartState.allConfirmedSeries ? this.activeChartState.allConfirmedSeries.size : 0;
+
+    const cacheKey = `${curGroup}|${kw}|${selSeries}|${isTop5}|${isDrilldown ? 1 : 0}|${filtSize}|${allSize}`;
+    if (this._cachedVisibleSeries && this._cachedVisibleSeriesKey === cacheKey && this._lastVisibleData === data) {
+      return this._cachedVisibleSeries;
+    }
+
+    let list = this.getGroupAllSeries().slice();
     const isAllGroup = curGroup === "__all__" || curGroup === "all" || curGroup.includes("全部");
     const isFilteredGroup = curGroup.includes("过滤");
 
@@ -1377,6 +1414,9 @@ print(json.dumps(result))
     if (isFilteredGroup) {
       const confirmed = this.activeChartState.filteredConfirmedSeries;
       if (!confirmed || confirmed.size === 0) {
+        this._cachedVisibleSeries = [];
+        this._cachedVisibleSeriesKey = cacheKey;
+        this._lastVisibleData = data;
         return [];
       }
       list = list.filter(s => confirmed.has(s.name));
@@ -1389,6 +1429,9 @@ print(json.dumps(result))
     if (isPump && isAllGroup && !isDrilldown) {
       const allConfirmed = this.activeChartState.allConfirmedSeries;
       if (!allConfirmed || allConfirmed.size === 0) {
+        this._cachedVisibleSeries = [];
+        this._cachedVisibleSeriesKey = cacheKey;
+        this._lastVisibleData = data;
         return [];
       }
       list = list.filter(s => {
@@ -1440,6 +1483,9 @@ print(json.dumps(result))
       list = scored.slice(0, 5).map(item => item.series);
     }
 
+    this._cachedVisibleSeries = list;
+    this._cachedVisibleSeriesKey = cacheKey;
+    this._lastVisibleData = data;
     return list;
   },
 
@@ -2440,6 +2486,9 @@ print(json.dumps(result))
       this.activeChartData._groupSeriesCache = new Map();
       this._cachedAnomalies = null;
       this._cachedAnomaliesKey = null;
+      this._cachedVisibleSeries = null;
+      this._cachedVisibleSeriesKey = null;
+      this.ensureDataSeriesIndex(data);
 
       const filteredBadge = document.getElementById("chart-filtered-device-badge");
       if (filteredBadge) {
@@ -2724,47 +2773,57 @@ print(json.dumps(result))
         }
       });
 
-      // PUMP 两阶段渐进式加载：首屏直出后，后台静默预加载全量点位数据至本地缓存，保障 0ms 切组
+      // PUMP 两阶段渐进式加载：首屏直出后，仅在点位规模适中时后台静默预加载全量点位数据至本地缓存，保障 0ms 切组
       if (isPump && curGroup && !state.hasPreloadedAll) {
         state.hasPreloadedAll = true;
-        setTimeout(async () => {
-          try {
-            const bgPayload = { ...payload, target_group: "" };
-            const bgRes = await this.api(`/api/archives/${state.archiveID}/chart-execute`, "POST", bgPayload);
-            if (bgRes.ok) {
-              const allData = await bgRes.json();
-              if (allData.groups && allData.series && state.groupCache) {
-                state.fullPumpData = allData;
-                allData.groups.forEach(g => {
-                  const gName = g.name || g.Name || g.key;
-                  const gKey = `${gName}_${state.startTime}_${state.endTime}`;
-                  const cleanGName = this.cleanGroupEmoji(gName);
-                  const isAllGroup = cleanGName.includes("全部") || cleanGName.toLowerCase() === "all";
-                  const gSeries = isAllGroup
-                    ? allData.series.filter(s => !(s.group || "").includes("过滤"))
-                    : allData.series.filter(s => {
-                        const sg = (s.group || s.Group || "").trim();
-                        const cleanSg = this.cleanGroupEmoji(sg);
-                        return sg === gName || cleanSg === cleanGName || sg === cleanGName;
-                      });
-                  const gAnomalies = (allData.anomalies || []).filter(a => {
-                    return gSeries.some(s => s.name === a.metric || s.metric === a.metric);
+        const curSeriesCount = (data.series && data.series.length) || 0;
+        // 若当前点位规模较小 (<= 300 系列)，在浏览器空闲且延时后静默预热；对 1000+ 点位 (6000系列 80MB) 场景采用点选时惰性下推拉取，避免并发打满 CPU 和内存造成交互卡顿
+        if (curSeriesCount <= 300) {
+          const runPreload = async () => {
+            try {
+              const bgPayload = { ...payload, target_group: "" };
+              const bgRes = await this.api(`/api/archives/${state.archiveID}/chart-execute`, "POST", bgPayload);
+              if (bgRes.ok) {
+                const allData = await bgRes.json();
+                if (allData.groups && allData.series && state.groupCache) {
+                  state.fullPumpData = allData;
+                  allData.groups.forEach(g => {
+                    const gName = g.name || g.Name || g.key;
+                    const gKey = `${gName}_${state.startTime}_${state.endTime}`;
+                    const cleanGName = this.cleanGroupEmoji(gName);
+                    const isAllGroup = cleanGName.includes("全部") || cleanGName.toLowerCase() === "all";
+                    const gSeries = isAllGroup
+                      ? allData.series.filter(s => !(s.group || "").includes("过滤"))
+                      : allData.series.filter(s => {
+                          const sg = (s.group || s.Group || "").trim();
+                          const cleanSg = this.cleanGroupEmoji(sg);
+                          return sg === gName || cleanSg === cleanGName || sg === cleanGName;
+                        });
+                    const gAnomalies = (allData.anomalies || []).filter(a => {
+                      return gSeries.some(s => s.name === a.metric || s.metric === a.metric);
+                    });
+                    state.groupCache.set(gKey, {
+                      ...allData,
+                      groups: allData.groups,
+                      series: gSeries,
+                      anomalies: gAnomalies.length > 0 ? gAnomalies : (allData.anomalies || [])
+                    });
                   });
-                  state.groupCache.set(gKey, {
-                    ...allData,
-                    groups: allData.groups,
-                    series: gSeries,
-                    anomalies: gAnomalies.length > 0 ? gAnomalies : (allData.anomalies || [])
-                  });
-                });
-                state.groupCache.set(`all_${state.startTime}_${state.endTime}`, allData);
-                state.groupCache.set(`🔥 全部点位 (All)_${state.startTime}_${state.endTime}`, allData);
+                  state.groupCache.set(`all_${state.startTime}_${state.endTime}`, allData);
+                  state.groupCache.set(`🔥 全部点位 (All)_${state.startTime}_${state.endTime}`, allData);
+                }
               }
+            } catch (e) {
+              console.debug("PUMP background preload skipped/failed:", e);
             }
-          } catch (e) {
-            console.debug("PUMP background preload skipped/failed:", e);
+          };
+
+          if (typeof window !== "undefined" && typeof window.requestIdleCallback === "function") {
+            window.requestIdleCallback(() => setTimeout(runPreload, 2000), { timeout: 8000 });
+          } else {
+            setTimeout(runPreload, 2500);
           }
-        }, 80);
+        }
       }
     } catch (e) {
       alert("执行图表脚本失败: " + e.message);
@@ -5362,6 +5421,8 @@ print(json.dumps(result))
       }
     }
 
+    this.ensureDataSeriesIndex(data);
+
     // 检查是否有突变事件落在该点，并优先获取精确绝对物理行号
     const anomaly = this.getActiveAnomalies().find(a => a.index === idx);
     let targetLine = (anomaly && anomaly.line_number) ? anomaly.line_number : 0;
@@ -5372,31 +5433,42 @@ print(json.dumps(result))
 
     if (!targetLine && this.activeChartState.coreDrilldown && data.series) {
       const drillTarget = normCore(this.activeChartState.coreDrilldown);
-      const drillSeries = data.series.find(s => normCore(s.target) === drillTarget && s.line_numbers && s.line_numbers.length > 0);
+      const drillSeries = (data._seriesByTargetWithLines && data._seriesByTargetWithLines.get(drillTarget)) ||
+                          data.series.find(s => normCore(s.target) === drillTarget && s.line_numbers && s.line_numbers.length > 0);
       if (drillSeries && drillSeries.line_numbers && idx < drillSeries.line_numbers.length && drillSeries.line_numbers[idx] > 0) {
         targetLine = drillSeries.line_numbers[idx];
       }
     }
-    // PUMP 图表专属：若用户单选了特定点位，强优先提取该点位的绝对行号
-    if (!targetLine && isPump && this.activeChartState.selectedSeries && this.activeChartState.selectedSeries !== "__all__" && data.series) {
+    // PUMP 图表专属：若用户单选了特定点位，强优先提取该点位的绝对行号 (O(1) Map 查找)
+    if (!targetLine && isPump && this.activeChartState.selectedSeries && this.activeChartState.selectedSeries !== "__all__") {
       const pTarget = this.activeChartState.selectedSeries.replace(/\s*\([^)]*\)$/, "").trim();
-      const pSeries = data.series.find(s => (s.target === pTarget || s.name === this.activeChartState.selectedSeries) && s.line_numbers && s.line_numbers.length > 0);
+      const pSeries = (data._seriesByTargetWithLines && data._seriesByTargetWithLines.get(pTarget)) ||
+                      (data._seriesByName && data._seriesByName.get(this.activeChartState.selectedSeries));
       if (pSeries && pSeries.line_numbers && idx < pSeries.line_numbers.length && pSeries.line_numbers[idx] > 0) {
         targetLine = pSeries.line_numbers[idx];
       }
     }
-    // 若无单核下钻或未匹配到，优先按当前展示的非 all 指标/设备提取真实物理行号
-    if (!targetLine && data.series && displayItems && displayItems.length > 0) {
+    // 若无单核下钻或未匹配到，优先按当前展示的指标/设备提取真实物理行号 (O(1) Map 检索，支持无行号指标向同点位 avg 系列自动回溯)
+    if (!targetLine && displayItems && displayItems.length > 0) {
       for (const it of displayItems) {
-        const s = data.series.find(ser => (ser.name === it.name || ser.metric === it.name) && ser.line_numbers && ser.target !== "all");
-        if (s && s.line_numbers && idx < s.line_numbers.length && s.line_numbers[idx] > 0) {
+        const s = data._seriesByName ? data._seriesByName.get(it.name) : null;
+        if (s && s.line_numbers && idx < s.line_numbers.length && s.line_numbers[idx] > 0 && s.target !== "all") {
           targetLine = s.line_numbers[idx];
           break;
+        }
+        // 点位级回退：PUMP 等场景非 avg 指标 (max/min/sum/req/fail) 无单独行号，回退提取同点位 avg 携带的绝对物理行号
+        const tgt = (s && (s.target || s.Target)) || it.name.replace(/\s*\([^)]*\)$/, "").trim();
+        if (tgt && data._seriesByTargetWithLines && data._seriesByTargetWithLines.has(tgt)) {
+          const lineSeries = data._seriesByTargetWithLines.get(tgt);
+          if (lineSeries && lineSeries.line_numbers && idx < lineSeries.line_numbers.length && lineSeries.line_numbers[idx] > 0) {
+            targetLine = lineSeries.line_numbers[idx];
+            break;
+          }
         }
       }
       if (!targetLine) {
         for (const it of displayItems) {
-          const s = data.series.find(ser => (ser.name === it.name || ser.metric === it.name) && ser.line_numbers);
+          const s = data._seriesByName ? data._seriesByName.get(it.name) : null;
           if (s && s.line_numbers && idx < s.line_numbers.length && s.line_numbers[idx] > 0) {
             targetLine = s.line_numbers[idx];
             break;
@@ -6662,7 +6734,15 @@ print(json.dumps(result))
           ctx.restore();
 
           // 在折线点位处绘制静态突变圆点
-          const targetSeries = visibleSeries.find(s => s.name === a.metric || s.metric === a.metric || s.target === a.target);
+          const data = this.activeChartData;
+          let targetSeries = null;
+          if (data && data._seriesByName && data._seriesByName.has(a.metric)) {
+            targetSeries = data._seriesByName.get(a.metric);
+          } else if (data && data._seriesByTarget && a.target && data._seriesByTarget.has(a.target)) {
+            targetSeries = data._seriesByTarget.get(a.target);
+          } else {
+            targetSeries = visibleSeries.find(s => s.name === a.metric || s.metric === a.metric || s.target === a.target);
+          }
           if (targetSeries && this.isSeriesHidden(targetSeries.name)) {
             ctx.restore();
             return;
@@ -6726,7 +6806,15 @@ print(json.dumps(result))
         ctx.stroke();
 
         // 对应 Y 轴位置的高亮点
-        const targetSeries = (this.getVisibleSeries() || []).find(s => s.name === curAnomaly.metric || s.metric === curAnomaly.metric || s.target === curAnomaly.target);
+        const data = this.activeChartData;
+        let targetSeries = null;
+        if (data && data._seriesByName && data._seriesByName.has(curAnomaly.metric)) {
+          targetSeries = data._seriesByName.get(curAnomaly.metric);
+        } else if (data && data._seriesByTarget && curAnomaly.target && data._seriesByTarget.has(curAnomaly.target)) {
+          targetSeries = data._seriesByTarget.get(curAnomaly.target);
+        } else {
+          targetSeries = (this.getVisibleSeries() || []).find(s => s.name === curAnomaly.metric || s.metric === curAnomaly.metric || s.target === curAnomaly.target);
+        }
         if (targetSeries && this.isSeriesHidden(targetSeries.name)) {
           ctx.restore();
           return;

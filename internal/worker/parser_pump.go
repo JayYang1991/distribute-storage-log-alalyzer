@@ -65,40 +65,67 @@ type pumpRawRecord struct {
 	LineNumber int     // 原始日志物理行号
 }
 
+// pumpCompactRecord 描述极值记录的核心指标快照 (去除 PointName 和 PointID 冗余字符串开销)
+type pumpCompactRecord struct {
+	Timestamp  string  // YYYY-MM-DD HH:MM:SS
+	LineNumber int     // 原始日志物理行号
+	ReqCount   float64 // 下发请求数
+	SuccCount  float64 // 成功数
+	FailCount  float64 // 失败数
+	AvgVal     float64 // 平均值
+	MaxVal     float64 // 最大值
+	MinVal     float64 // 最小值
+	SumVal     float64 // 周期求和
+}
+
+func toCompactRecord(r pumpRawRecord) pumpCompactRecord {
+	return pumpCompactRecord{
+		Timestamp:  r.Timestamp,
+		LineNumber: r.LineNumber,
+		ReqCount:   r.ReqCount,
+		SuccCount:  r.SuccCount,
+		FailCount:  r.FailCount,
+		AvgVal:     r.AvgVal,
+		MaxVal:     r.MaxVal,
+		MinVal:     r.MinVal,
+		SumVal:     r.SumVal,
+	}
+}
+
 // pumpBucketEnvelope 描述单个点位在某个时间桶内的双极值保真物理状态
 type pumpBucketEnvelope struct {
 	hasData   bool
 	minVal    float64
 	minTS     string
 	minLine   int
-	minRecord pumpRawRecord // 保留波谷时刻全部指标与物理行号
+	minRecord pumpCompactRecord // 保留波谷时刻全部指标与物理行号
 
 	maxVal    float64
 	maxTS     string
 	maxLine   int
-	maxRecord pumpRawRecord // 保留波峰时刻全部指标与物理行号 (关键：瞬态尖峰零失真)
+	maxRecord pumpCompactRecord // 保留波峰时刻全部指标与物理行号 (关键：瞬态尖峰零失真)
 
 	hasPeakMax     bool
-	peakMaxRecord  pumpRawRecord // 独立保留最大 MaxVal 突变物理记录 (即使 AvgVal 恒定时也保真)
+	peakMaxRecord  pumpCompactRecord // 独立保留最大 MaxVal 突变物理记录 (即使 AvgVal 恒定时也保真)
 	hasMinMin      bool
-	minMinRecord   pumpRawRecord // 独立保留最小 MinVal 突变物理记录 (即使 AvgVal 恒定时也保真)
+	minMinRecord   pumpCompactRecord // 独立保留最小 MinVal 突变物理记录 (即使 AvgVal 恒定时也保真)
 	hasPeakSum     bool
-	peakSumRecord  pumpRawRecord // 独立保留最大 SumVal 突变物理记录 (即使 AvgVal 恒定时也保真)
+	peakSumRecord  pumpCompactRecord // 独立保留最大 SumVal 突变物理记录 (即使 AvgVal 恒定时也保真)
 	hasPeakReq     bool
-	peakReqRecord  pumpRawRecord // 独立保留最大 ReqCount 突变物理记录 (防止高请求尖峰被覆盖)
+	peakReqRecord  pumpCompactRecord // 独立保留最大 ReqCount 突变物理记录 (防止高请求尖峰被覆盖)
 	hasPeakFail    bool
-	peakFailRecord pumpRawRecord // 独立保留最大 FailCount 突变物理记录 (防止失败尖峰被覆盖)
+	peakFailRecord pumpCompactRecord // 独立保留最大 FailCount 突变物理记录 (防止失败尖峰被覆盖)
 	hasPeakSucc    bool
-	peakSuccRecord pumpRawRecord // 独立保留最大 SuccCount 突变物理记录
+	peakSuccRecord pumpCompactRecord // 独立保留最大 SuccCount 突变物理记录
 	hasMinReq      bool
-	minReqRecord   pumpRawRecord // 独立保留最小 ReqCount 物理记录
+	minReqRecord   pumpCompactRecord // 独立保留最小 ReqCount 物理记录
 
 	firstTS      string
 	firstLine    int
-	firstRecord  pumpRawRecord // 保留桶内首个物理记录 (确保全文件首时间绝对保真覆盖)
+	firstRecord  pumpCompactRecord // 保留桶内首个物理记录 (确保全文件首时间绝对保真覆盖)
 	lastTS       string
 	lastLine     int
-	lastRecord   pumpRawRecord // 保留桶内最后一个物理记录 (确保全文件尾时间绝对保真覆盖)
+	lastRecord   pumpCompactRecord // 保留桶内最后一个物理记录 (确保全文件尾时间绝对保真覆盖)
 	minBeforeMax bool
 }
 
@@ -555,9 +582,49 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 		}
 	}
 
+	// 针对目标业务分组进行前置 Worker 过滤下推构建 (Filter Pushdown)
+	var pointFilter func(string) bool
+	filterGroup := strings.TrimSpace(pCtx.TargetGroup)
+	if filterGroup == "__all__" || filterGroup == "all" || strings.Contains(filterGroup, "全部") {
+		filterGroup = ""
+	}
+
+	if filterGroup != "" {
+		cleanFilter := cleanPumpGroupPrefix(filterGroup)
+		isFilteredGrp := (filterGroup == "filtered" || strings.Contains(filterGroup, "过滤"))
+		var targetClusterRes []*regexp.Regexp
+		if !isFilteredGrp {
+			for _, uc := range userClusters {
+				cleanUC := cleanPumpGroupPrefix(uc.name)
+				if cleanUC == cleanFilter || uc.name == filterGroup || ("🌟 " + uc.name) == filterGroup {
+					if uc.re != nil {
+						targetClusterRes = append(targetClusterRes, uc.re)
+					}
+				}
+			}
+		}
+		if isFilteredGrp && excludePointRe != nil {
+			pointFilter = func(ptName string) bool {
+				return excludePointRe.MatchString(ptName)
+			}
+		} else if len(targetClusterRes) > 0 {
+			pointFilter = func(ptName string) bool {
+				if excludePointRe != nil && excludePointRe.MatchString(ptName) {
+					return false
+				}
+				for _, re := range targetClusterRes {
+					if re.MatchString(ptName) {
+						return true
+					}
+				}
+				return false
+			}
+		}
+	}
+
 	var chunks []*pumpChunkData
 	if numWorkers <= 1 {
-		c, err := parsePumpChunkRange(ctx, pCtx.TargetFilePath, 0, 0, ranges[0].StartLine, pCtx.StartTime, pCtx.EndTime, useStreamingEnvelope, startUnix, bucketWidthSec, numBuckets)
+		c, err := parsePumpChunkRange(ctx, pCtx.TargetFilePath, 0, 0, ranges[0].StartLine, pCtx.StartTime, pCtx.EndTime, useStreamingEnvelope, startUnix, bucketWidthSec, numBuckets, pointFilter)
 		if err != nil {
 			return nil, err
 		}
@@ -571,7 +638,7 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 			wg.Add(1)
 			go func(idx int, rng FileChunkRange) {
 				defer wg.Done()
-				chunkRes, err := parsePumpChunkRange(ctx, pCtx.TargetFilePath, rng.StartOffset, rng.EndOffset, rng.StartLine, pCtx.StartTime, pCtx.EndTime, useStreamingEnvelope, startUnix, bucketWidthSec, numBuckets)
+				chunkRes, err := parsePumpChunkRange(ctx, pCtx.TargetFilePath, rng.StartOffset, rng.EndOffset, rng.StartLine, pCtx.StartTime, pCtx.EndTime, useStreamingEnvelope, startUnix, bucketWidthSec, numBuckets, pointFilter)
 				if err != nil {
 					errChan <- err
 					return
@@ -751,11 +818,7 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 		IsUserDefined: false,
 	})
 
-	// 检查目标分组过滤与候选点位投影预选
-	filterGroup := strings.TrimSpace(pCtx.TargetGroup)
-	if filterGroup == "__all__" || filterGroup == "all" || strings.Contains(filterGroup, "全部") {
-		filterGroup = ""
-	}
+	// 检查目标分组过滤与候选点位投影预选 (复用前置已计算的 filterGroup)
 
 	var targetPoints []string
 	targetPointSet := make(map[string]bool, len(allPointNames))
@@ -974,8 +1037,20 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 			if minTS != "" {
 				slotMap[minTS] = minLine
 			}
-			for pTS, pLine := range peakSlots {
-				slotMap[pTS] = pLine
+			// 严格控制单桶极值时刻数量，防止 1000+ 点位各自峰值导致全局时序点数无界膨胀发散
+			if len(peakSlots) > 0 {
+				if len(targetPoints) <= 10 {
+					for pTS, pLine := range peakSlots {
+						slotMap[pTS] = pLine
+					}
+				} else {
+					for pTS, pLine := range peakSlots {
+						slotMap[pTS] = pLine
+						if len(slotMap) >= 3 {
+							break
+						}
+					}
+				}
 			}
 			if b == firstBucketIdx {
 				for _, pt := range targetPoints {
@@ -1049,13 +1124,36 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 						} else if env.maxTS == sl.ts {
 							rec = env.maxRecord
 						}
+
+						// 极值保真安全保障：若为波峰时刻，确保 max/req/fail/sum 指标携带各维度的历史绝对峰值
+						peakMax := rec.MaxVal
+						if env.hasPeakMax && env.peakMaxRecord.MaxVal > peakMax {
+							peakMax = env.peakMaxRecord.MaxVal
+						}
+						peakReq := rec.ReqCount
+						if env.hasPeakReq && env.peakReqRecord.ReqCount > peakReq {
+							peakReq = env.peakReqRecord.ReqCount
+						}
+						peakFail := rec.FailCount
+						if env.hasPeakFail && env.peakFailRecord.FailCount > peakFail {
+							peakFail = env.peakFailRecord.FailCount
+						}
+						peakSum := rec.SumVal
+						if env.hasPeakSum && env.peakSumRecord.SumVal > peakSum {
+							peakSum = env.peakSumRecord.SumVal
+						}
+						minMin := rec.MinVal
+						if env.hasMinMin && env.minMinRecord.MinVal < minMin {
+							minMin = env.minMinRecord.MinVal
+						}
+
 						buf.avg = append(buf.avg, rec.AvgVal)
 						buf.line = append(buf.line, rec.LineNumber)
-						buf.max = append(buf.max, rec.MaxVal)
-						buf.min = append(buf.min, rec.MinVal)
-						buf.sum = append(buf.sum, rec.SumVal)
-						buf.req = append(buf.req, rec.ReqCount)
-						buf.fail = append(buf.fail, rec.FailCount)
+						buf.max = append(buf.max, peakMax)
+						buf.min = append(buf.min, minMin)
+						buf.sum = append(buf.sum, peakSum)
+						buf.req = append(buf.req, peakReq)
+						buf.fail = append(buf.fail, peakFail)
 					}
 				}
 			}
@@ -1336,6 +1434,7 @@ func parsePumpChunkRange(
 	startUnix int64,
 	bucketWidthSec float64,
 	numBuckets int,
+	targetPointFilter ...func(string) bool,
 ) (*pumpChunkData, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
@@ -1408,6 +1507,13 @@ func parsePumpChunkRange(
 	pointNameIntern := make(map[string]string, 256)
 	pointIDIntern := make(map[string]string, 256)
 
+	// 点位过滤下推与结果快速缓存 (消除 450万次重复正则匹配)
+	var ptFilter func(string) bool
+	if len(targetPointFilter) > 0 {
+		ptFilter = targetPointFilter[0]
+	}
+	pointFilterCache := make(map[string]bool, 1024)
+
 	// 连续时间戳复用器 (消除 99.8% 时间戳字符串分配与重复分桶计算)
 	var lastDateBytes []byte
 	var lastTimeBytes []byte
@@ -1444,56 +1550,106 @@ func parsePumpChunkRange(
 			lineNum++
 			cleanLine := bytes.TrimSpace(line)
 			if len(cleanLine) > 0 {
-				fields := FastSplitFields(cleanLine, fieldsBuf)
-				// PUMP 日志至少包含 11 列数据
-				if len(fields) >= 11 {
-					dateBytes := fields[0]
-					timeBytes := fields[1]
-
-					if !isValidPumpTimeBytes(timeBytes) {
+				var fields [][]byte
+				var restIdx int
+				if ptFilter != nil {
+					fields, restIdx = FastSplitFieldsN(cleanLine, fieldsBuf, 4)
+					if len(fields) < 4 {
 						goto checkBoundary
 					}
-					timePart := timeBytes[:8]
+				} else {
+					fields = FastSplitFields(cleanLine, fieldsBuf)
+					if len(fields) < 11 {
+						goto checkBoundary
+					}
+				}
 
-					var fullTS string
-					var u int64
-					var bIdx int = -1
-					if len(lastFullTS) > 0 && bytes.Equal(dateBytes, lastDateBytes) && bytes.Equal(timePart, lastTimeBytes) {
-						fullTS = lastFullTS
-						u = lastU
-						bIdx = lastBIdx
-					} else {
-						tsCandidate := string(dateBytes) + " " + string(timePart)
-						unixVal, validTS := parsePumpUnix(tsCandidate)
-						if !validTS {
-							goto checkBoundary
-						}
-						u = unixVal
-						lastDateBytes = append(lastDateBytes[:0], dateBytes...)
-						lastTimeBytes = append(lastTimeBytes[:0], timePart...)
-						fullTS = tsCandidate
-						lastFullTS = fullTS
-						lastU = u
+				dateBytes := fields[0]
+				timeBytes := fields[1]
 
-						if useEnvelope {
-							if bucketWidthSec > 0 {
-								bIdx = int(float64(u-startUnix) / bucketWidthSec)
-								if bIdx < 0 {
-									bIdx = 0
-								} else if bIdx >= numBuckets {
-									bIdx = numBuckets - 1
-								}
-								lastBIdx = bIdx
-							} else {
-								lastBIdx = -1
+				if !isValidPumpTimeBytes(timeBytes) {
+					goto checkBoundary
+				}
+				timePart := timeBytes[:8]
+
+				var fullTS string
+				var u int64
+				var bIdx int = -1
+				if len(lastFullTS) > 0 && bytes.Equal(dateBytes, lastDateBytes) && bytes.Equal(timePart, lastTimeBytes) {
+					fullTS = lastFullTS
+					u = lastU
+					bIdx = lastBIdx
+				} else {
+					tsCandidate := string(dateBytes) + " " + string(timePart)
+					unixVal, validTS := parsePumpUnix(tsCandidate)
+					if !validTS {
+						goto checkBoundary
+					}
+					u = unixVal
+					lastDateBytes = append(lastDateBytes[:0], dateBytes...)
+					lastTimeBytes = append(lastTimeBytes[:0], timePart...)
+					fullTS = tsCandidate
+					lastFullTS = fullTS
+					lastU = u
+
+					if useEnvelope {
+						if bucketWidthSec > 0 {
+							bIdx = int(float64(u-startUnix) / bucketWidthSec)
+							if bIdx < 0 {
+								bIdx = 0
+							} else if bIdx >= numBuckets {
+								bIdx = numBuckets - 1
 							}
+							lastBIdx = bIdx
+						} else {
+							lastBIdx = -1
 						}
 					}
+				}
 
-					// 时间窗口过滤：不匹配则直接跳过，切勿提前 break（杜绝由于偶发乱序采样截断后续合法点位）
-					if !IsTimestampInWindow(fullTS, startTimeWindow, endTimeWindow) {
+				// 时间窗口过滤：不匹配则直接跳过，切勿提前 break（杜绝由于偶发乱序采样截断后续合法点位）
+				if !IsTimestampInWindow(fullTS, startTimeWindow, endTimeWindow) {
+					goto checkBoundary
+				}
+
+				// 点位名称符号驻留池 (带 5000 项硬上限保护，防止恶意构造异常点位引发 Map 无界膨胀 DoS)
+				const maxInternSize = 5000
+				ptName, ok := pointNameIntern[string(fields[2])]
+				if !ok {
+					ptName = string(fields[2])
+					if len(pointNameIntern) < maxInternSize {
+						pointNameIntern[ptName] = ptName
+					}
+				}
+
+				if _, ok := res.pointNames[ptName]; !ok {
+					ptID, okID := pointIDIntern[string(fields[3])]
+					if !okID {
+						ptID = string(fields[3])
+						if len(pointIDIntern) < maxInternSize {
+							pointIDIntern[ptID] = ptID
+						}
+					}
+					res.pointNames[ptName] = ptID
+				}
+
+				// 核心过滤下推：若指定了目标点位过滤函数，非目标点位快速跳过
+				// 利用局部缓存将 450万次重复正则匹配降至 1000 次，消除解析瓶颈！
+				if ptFilter != nil {
+					pass, cached := pointFilterCache[ptName]
+					if !cached {
+						pass = ptFilter(ptName)
+						pointFilterCache[ptName] = pass
+					}
+					if !pass {
 						goto checkBoundary
 					}
+					// 仅对通过目标过滤的点位行切分后续 7 个浮点数指标
+					fields = FastSplitFieldsRest(cleanLine, fields, restIdx)
+					if len(fields) < 11 {
+						goto checkBoundary
+					}
+				}
 
 					// 零分配严格浮点数解析与合法性校验 (拒绝非法格式、NaN、Inf 与缺失字段)
 					reqVal, ok1 := ParseFloatBytes(fields[4])
@@ -1532,28 +1688,9 @@ func parsePumpChunkRange(
 						}
 					}
 
-					// 点位名称符号驻留池 (带 5000 项硬上限保护，防止恶意构造异常点位引发 Map 无界膨胀 DoS)
-					const maxInternSize = 5000
-					ptName, ok := pointNameIntern[string(fields[2])]
-					if !ok {
-						ptName = string(fields[2])
-						if len(pointNameIntern) < maxInternSize {
-							pointNameIntern[ptName] = ptName
-						}
-					}
-
-					ptID, okID := pointIDIntern[string(fields[3])]
-					if !okID {
-						ptID = string(fields[3])
-						if len(pointIDIntern) < maxInternSize {
-							pointIDIntern[ptID] = ptID
-						}
-					}
-
-					rec := pumpRawRecord{
+					cRec := pumpCompactRecord{
 						Timestamp:  fullTS,
-						PointName:  ptName,
-						PointID:    ptID,
+						LineNumber: lineNum,
 						ReqCount:   reqVal,
 						SuccCount:  succVal,
 						FailCount:  failVal,
@@ -1561,7 +1698,6 @@ func parsePumpChunkRange(
 						MaxVal:     maxVal,
 						MinVal:     minVal,
 						SumVal:     sumVal,
-						LineNumber: lineNum,
 					}
 
 					if useEnvelope {
@@ -1579,89 +1715,98 @@ func parsePumpChunkRange(
 								env.minVal = avgVal
 								env.minTS = fullTS
 								env.minLine = lineNum
-								env.minRecord = rec
+								env.minRecord = cRec
 								env.maxVal = avgVal
 								env.maxTS = fullTS
 								env.maxLine = lineNum
-								env.maxRecord = rec
+								env.maxRecord = cRec
 								env.firstTS = fullTS
 								env.firstLine = lineNum
-								env.firstRecord = rec
+								env.firstRecord = cRec
 								env.lastTS = fullTS
 								env.lastLine = lineNum
-								env.lastRecord = rec
+								env.lastRecord = cRec
 								env.minBeforeMax = true
 								env.hasPeakMax = true
-								env.peakMaxRecord = rec
+								env.peakMaxRecord = cRec
 								env.hasMinMin = true
-								env.minMinRecord = rec
+								env.minMinRecord = cRec
 								env.hasPeakSum = true
-								env.peakSumRecord = rec
+								env.peakSumRecord = cRec
 								env.hasPeakReq = true
-								env.peakReqRecord = rec
+								env.peakReqRecord = cRec
 								env.hasPeakFail = true
-								env.peakFailRecord = rec
+								env.peakFailRecord = cRec
 								env.hasPeakSucc = true
-								env.peakSuccRecord = rec
+								env.peakSuccRecord = cRec
 								env.hasMinReq = true
-								env.minReqRecord = rec
+								env.minReqRecord = cRec
 							} else {
 								env.lastTS = fullTS
 								env.lastLine = lineNum
-								env.lastRecord = rec
+								env.lastRecord = cRec
 								if avgVal > env.maxVal || (avgVal == env.maxVal && maxVal > env.maxRecord.MaxVal) {
 									env.maxVal = avgVal
 									env.maxTS = fullTS
 									env.maxLine = lineNum
-									env.maxRecord = rec
+									env.maxRecord = cRec
 									env.minBeforeMax = true
 								}
 								if avgVal < env.minVal || (avgVal == env.minVal && minVal < env.minRecord.MinVal) {
 									env.minVal = avgVal
 									env.minTS = fullTS
 									env.minLine = lineNum
-									env.minRecord = rec
+									env.minRecord = cRec
 									env.minBeforeMax = false
 								}
 								if !env.hasPeakMax || maxVal > env.peakMaxRecord.MaxVal {
 									env.hasPeakMax = true
-									env.peakMaxRecord = rec
+									env.peakMaxRecord = cRec
 								}
 								if !env.hasMinMin || minVal < env.minMinRecord.MinVal {
 									env.hasMinMin = true
-									env.minMinRecord = rec
+									env.minMinRecord = cRec
 								}
 								if !env.hasPeakSum || sumVal > env.peakSumRecord.SumVal {
 									env.hasPeakSum = true
-									env.peakSumRecord = rec
+									env.peakSumRecord = cRec
 								}
 								if !env.hasPeakReq || reqVal > env.peakReqRecord.ReqCount {
 									env.hasPeakReq = true
-									env.peakReqRecord = rec
+									env.peakReqRecord = cRec
 								}
 								if !env.hasPeakFail || failVal > env.peakFailRecord.FailCount {
 									env.hasPeakFail = true
-									env.peakFailRecord = rec
+									env.peakFailRecord = cRec
 								}
 								if !env.hasPeakSucc || succVal > env.peakSuccRecord.SuccCount {
 									env.hasPeakSucc = true
-									env.peakSuccRecord = rec
+									env.peakSuccRecord = cRec
 								}
 								if !env.hasMinReq || reqVal < env.minReqRecord.ReqCount {
 									env.hasMinReq = true
-									env.minReqRecord = rec
+									env.minReqRecord = cRec
 								}
 							}
 						}
 					} else {
+						rec := pumpRawRecord{
+							Timestamp:  fullTS,
+							PointName:  ptName,
+							PointID:    res.pointNames[ptName],
+							ReqCount:   reqVal,
+							SuccCount:  succVal,
+							FailCount:  failVal,
+							AvgVal:     avgVal,
+							MaxVal:     maxVal,
+							MinVal:     minVal,
+							SumVal:     sumVal,
+							LineNumber: lineNum,
+						}
 						res.records = append(res.records, rec)
-					}
-					if _, ok := res.pointNames[ptName]; !ok {
-						res.pointNames[ptName] = ptID
 					}
 				}
 			}
-		}
 
 	checkBoundary:
 		if rErr != nil {

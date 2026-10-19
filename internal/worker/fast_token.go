@@ -30,6 +30,50 @@ func FastSplitFields(data []byte, dst [][]byte) [][]byte {
 	return dst
 }
 
+// FastSplitFieldsN 最多切分 maxFields 个字段，返回子切片及停止扫描处的 byte 索引
+func FastSplitFieldsN(data []byte, dst [][]byte, maxFields int) ([][]byte, int) {
+	dst = dst[:0]
+	n := len(data)
+	i := 0
+	for i < n {
+		for i < n && (data[i] == ' ' || data[i] == '\t' || data[i] == '\r' || data[i] == '\n') {
+			i++
+		}
+		if i >= n {
+			break
+		}
+		start := i
+		for i < n && data[i] != ' ' && data[i] != '\t' && data[i] != '\r' && data[i] != '\n' {
+			i++
+		}
+		dst = append(dst, data[start:i])
+		if maxFields > 0 && len(dst) == maxFields {
+			return dst, i
+		}
+	}
+	return dst, i
+}
+
+// FastSplitFieldsRest 从指定索引继续切分剩余字段
+func FastSplitFieldsRest(data []byte, dst [][]byte, startIdx int) [][]byte {
+	n := len(data)
+	i := startIdx
+	for i < n {
+		for i < n && (data[i] == ' ' || data[i] == '\t' || data[i] == '\r' || data[i] == '\n') {
+			i++
+		}
+		if i >= n {
+			break
+		}
+		start := i
+		for i < n && data[i] != ' ' && data[i] != '\t' && data[i] != '\r' && data[i] != '\n' {
+			i++
+		}
+		dst = append(dst, data[start:i])
+	}
+	return dst
+}
+
 // ParseFloatBytes 直接从 []byte 解析 float64，极大减少 string(b) 临时对象的堆分配
 func ParseFloatBytes(b []byte) (float64, bool) {
 	n := len(b)

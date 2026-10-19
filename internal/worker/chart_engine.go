@@ -330,7 +330,12 @@ func (e *ChartEngine) ExecuteScriptWithOptions(
 			}
 			// 自动突变识别：若原生插件返回的数据未自带突变，使用统计学差分算法补全
 			if len(nativeResp.Anomalies) == 0 && len(nativeResp.Series) > 0 && len(nativeResp.XAxis.Data) > 0 {
-				nativeResp.Anomalies = DetectAnomalies(nativeResp.XAxis.Data, nativeResp.Series)
+				if len(nativeResp.Series) <= 150 {
+					nativeResp.Anomalies = DetectAnomalies(nativeResp.XAxis.Data, nativeResp.Series)
+				} else {
+					// 规模超大时 (如 1000+ 点位 6000 系列)，对前 60 个活跃/主要系列进行快速基线突变识别，防止 6000 次排序阻塞
+					nativeResp.Anomalies = DetectAnomalies(nativeResp.XAxis.Data, nativeResp.Series[:60])
+				}
 			}
 			// 时间窗口切片兜底保障 (若原生插件返回数据边界未完全卡齐请求窗口，强制执行精密切片)
 			if (startTime != "" || endTime != "") && len(nativeResp.XAxis.Data) > 0 {
