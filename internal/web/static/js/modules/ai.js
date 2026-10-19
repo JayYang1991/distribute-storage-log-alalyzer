@@ -4201,7 +4201,7 @@
       <details class="ai-interaction-details single-ai-debug-details" id="single-ai-debug-details">
         <summary class="ai-interaction-summary" style="cursor: pointer;">
           <span style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-            <span>🔍 <strong>AI 推理上下文与原始交互定位 (系统提示词 & 原始响应)</strong></span>
+            <span>🔍 <strong>AI 推理上下文与原始交互定位 (系统提示词 & 用户提示词 & 原始响应)</strong></span>
             <span class="badge" style="font-size: 10px; background: rgba(99, 102, 241, 0.2); color: #a5b4fc; border: 1px solid rgba(99,102,241,0.3);">${modelBadgeText}</span>
             <span style="font-size: 11px; color: var(--text-dim); font-weight: normal;">${rawCharCount > 0 ? `原始响应: ${rawCharCount.toLocaleString()} 字符` : '已捕获交互上下文'} · 默认折叠 (点击展开定位)</span>
           </span>
@@ -4220,6 +4220,18 @@
             </div>
           ` : ''}
 
+          ${promptText ? `
+            <div class="single-ai-debug-section">
+              <div class="single-ai-debug-header" style="color: #a5b4fc;">
+                <span style="display: flex; align-items: center; gap: 6px;">
+                  <span>📤 <strong>AI 用户提示词 (User Prompt - 输入上下文、聚类特征与任务要求)</strong></span>
+                </span>
+                <button type="button" class="btn btn-xs btn-outline" onclick="event.stopPropagation(); app.copySingleAIPrompt()" style="font-size: 10px; padding: 1px 8px; color: #a5b4fc; border-color: rgba(165, 180, 252, 0.4);">📋 复制用户提示词</button>
+              </div>
+              <pre class="single-ai-debug-code" id="single-ai-debug-user-prompt">${this.escape(promptText)}</pre>
+            </div>
+          ` : ''}
+
           ${rawResponse ? `
             <div class="single-ai-debug-section">
               <div class="single-ai-debug-header" style="color: #10b981;">
@@ -4229,18 +4241,6 @@
                 <button type="button" class="btn btn-xs btn-outline" onclick="event.stopPropagation(); app.copySingleAIRawResponse()" style="font-size: 10px; padding: 1px 8px; color: #10b981; border-color: rgba(16, 185, 129, 0.4);">📋 复制原始响应</button>
               </div>
               <pre class="single-ai-debug-code" id="single-ai-debug-raw-response">${this.escape(rawResponse)}</pre>
-            </div>
-          ` : ''}
-
-          ${promptText ? `
-            <div class="single-ai-debug-section">
-              <div class="single-ai-debug-header" style="color: #a5b4fc;">
-                <span style="display: flex; align-items: center; gap: 6px;">
-                  <span>📤 <strong>输入上下文与提炼特征 (User Prompt)</strong></span>
-                </span>
-                <button type="button" class="btn btn-xs btn-outline" onclick="event.stopPropagation(); app.copySingleAIPrompt()" style="font-size: 10px; padding: 1px 8px; color: #a5b4fc; border-color: rgba(165, 180, 252, 0.4);">📋 复制 User Prompt</button>
-              </div>
-              <pre class="single-ai-debug-code" id="single-ai-debug-user-prompt">${this.escape(promptText)}</pre>
             </div>
           ` : ''}
         </div>
@@ -4280,12 +4280,12 @@
     }
     if (typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(promptText).then(() => {
-        alert("已成功复制发送给大模型的 Prompt 上下文！");
+        alert("已成功复制 AI 用户提示词 (User Prompt) 到剪贴板！");
       }).catch(() => {
-        if (typeof prompt === "function") prompt("请手动复制 Prompt:", promptText);
+        if (typeof prompt === "function") prompt("请手动复制用户提示词:", promptText);
       });
     } else if (typeof prompt === "function") {
-      prompt("请手动复制 Prompt:", promptText);
+      prompt("请手动复制用户提示词:", promptText);
     }
   },
 

@@ -683,6 +683,9 @@ func (r *singleFileActiveRun) execute(runCtx context.Context) {
 				if result.SystemPrompt != "" {
 					r.run.Result.SystemPrompt = result.SystemPrompt
 				}
+				if result.Prompt != "" {
+					r.run.Result.Prompt = result.Prompt
+				}
 				if result.RawResponse != "" {
 					r.run.Result.RawResponse = result.RawResponse
 				}

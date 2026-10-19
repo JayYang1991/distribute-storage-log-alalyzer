@@ -780,20 +780,30 @@ async function runTests() {
     assert(html.includes("<details class=\"ai-interaction-details single-ai-debug-details\""), "必须使用标准 details 折叠标签");
     assert(!html.includes("<details class=\"ai-interaction-details single-ai-debug-details\" open"), "系统提示词与原始响应视窗必须默认处于折叠状态 (严禁默认 open)");
 
+    // 验证折叠摘要栏明确声明包含用户提示词
+    assert(html.includes("AI 推理上下文与原始交互定位 (系统提示词 & 用户提示词 & 原始响应)"), "摘要标题必须清晰包含系统提示词、用户提示词与原始响应");
+
+    // 验证严格的时序排列：System Prompt -> User Prompt -> Raw Response
+    const sysIdx = html.indexOf("AI 系统提示词 (System Prompt");
+    const userIdx = html.indexOf("AI 用户提示词 (User Prompt");
+    const rawIdx = html.indexOf("AI 原始响应信息 (Raw LLM Response");
+    assert(sysIdx !== -1, "必须包含系统提示词标题");
+    assert(userIdx !== -1, "必须包含用户提示词标题");
+    assert(rawIdx !== -1, "必须包含原始响应标题");
+    assert(sysIdx < userIdx && userIdx < rawIdx, "排查视窗必须遵循 System Prompt -> User Prompt -> Raw Response 线性对话流时序");
+
     // 验证系统提示词 (System Prompt) 区域及复制按钮
-    assert(html.includes("AI 系统提示词 (System Prompt"), "必须包含系统提示词标题");
     assert(html.includes(app.escape(mockSystemPrompt)), "必须包含完整的系统提示词内容");
     assert(html.includes("copySingleAISystemPrompt()"), "必须包含复制系统提示词操作");
 
-    // 验证 AI 原始响应信息 (Raw LLM Response) 区域及复制按钮 (保留 <think> 思考链)
-    assert(html.includes("AI 原始响应信息 (Raw LLM Response"), "必须包含原始响应标题");
-    assert(html.includes(app.escape(mockRawResponse)), "必须完整包含未经脱敏与剔除思考链的原始响应全文");
-    assert(html.includes("copySingleAIRawResponse()"), "必须包含复制原始响应操作");
-
     // 验证 User Prompt 区域及复制按钮
-    assert(html.includes("输入上下文与提炼特征 (User Prompt)"), "必须包含输入上下文 Prompt 标题");
     assert(html.includes(app.escape(mockUserPrompt)), "必须包含完整的 User Prompt 内容");
     assert(html.includes("copySingleAIPrompt()"), "必须包含复制 User Prompt 操作");
+    assert(html.includes("📋 复制用户提示词"), "复制按钮文案必须统一为复制用户提示词");
+
+    // 验证 AI 原始响应信息 (Raw LLM Response) 区域及复制按钮 (保留 <think> 思考链)
+    assert(html.includes(app.escape(mockRawResponse)), "必须完整包含未经脱敏与剔除思考链的原始响应全文");
+    assert(html.includes("copySingleAIRawResponse()"), "必须包含复制原始响应操作");
 
     // 验证 singleFileAIContext 缓存了三者
     assert.strictEqual(app.singleFileAIContext.systemPrompt, mockSystemPrompt, "上下文必须留存 systemPrompt");
@@ -812,7 +822,7 @@ async function runTests() {
     assert.strictEqual(debugWrapper.style.display, "none", "切换或重置文件时必须隐藏排查视窗");
     assert.strictEqual(debugWrapper.innerHTML, "", "切换或重置文件时必须清空旧排查内容");
 
-    console.log("  ✔ PASS: 单文件 AI 系统提示词与原始响应默认折叠展示、定位与复制全部看护通过");
+    console.log("  ✔ PASS: 单文件 AI 系统提示词、用户提示词与原始响应标准时序展示、默认折叠与复制全部看护通过");
   }
 
   console.log("\n🎉 全部 16 个前端单文件 AI 行为测试 100% 通过！");
