@@ -19,7 +19,7 @@ import (
 
 const (
 	// PromptSchemaVersion 定义当前单文件推演 Prompt 的协议结构版本
-	PromptSchemaVersion = "v2"
+	PromptSchemaVersion = "v3"
 )
 
 // SingleFileScanArtifact 单文件扫描初筛与特征聚类制品 (一级/中间缓存)

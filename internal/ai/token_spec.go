@@ -148,16 +148,21 @@ func (tm *TokenSpecManager) GetModelSpec(modelName string) ModelSpec {
 		return spec
 	}
 
-	// 2. 模糊/前缀匹配
+	// 2. Prefer the most specific family; map iteration order must not select
+	// llama-3's 8k window for llama-3.3, or qwen2 for qwen2.5-coder.
+	bestPrefix := ""
+	var bestSpec ModelSpec
 	for prefix, spec := range tm.specs {
 		if prefix == "default_fallback" {
 			continue
 		}
-		if strings.Contains(cleanName, prefix) || strings.HasPrefix(cleanName, prefix) {
-			res := spec
-			res.ModelName = modelName
-			return res
+		if strings.Contains(cleanName, prefix) && (len(prefix) > len(bestPrefix) || (len(prefix) == len(bestPrefix) && prefix < bestPrefix)) {
+			bestPrefix, bestSpec = prefix, spec
 		}
+	}
+	if bestPrefix != "" {
+		bestSpec.ModelName = modelName
+		return bestSpec
 	}
 
 	// 3. 兜底安全值

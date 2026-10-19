@@ -26,6 +26,32 @@ func TestTokenSpecManager_GetModelSpec(t *testing.T) {
 	}
 }
 
+func TestTokenSpecManager_MostSpecificFamily(t *testing.T) {
+	tm := NewTokenSpecManager()
+	for _, tc := range []struct {
+		model  string
+		window int
+	}{
+		{"org/llama-3.3:70b", 131072},
+		{"llama-3.1-instruct", 131072},
+		{"org/llama-3:8b", 8192},
+		{"qwen2.5-coder:32b", 131072},
+		{"qwen2.5:72b", 32768},
+		{"gpt-4o-mini-2024-07-18", 128000},
+	} {
+		for i := 0; i < 100; i++ {
+			if spec := tm.GetModelSpec(tc.model); spec.ContextWindow != tc.window {
+				t.Fatalf("%s: got window %d, want %d", tc.model, spec.ContextWindow, tc.window)
+			}
+		}
+	}
+	// Learned exact specifications remain authoritative over family defaults.
+	tm.RegisterOrUpdateSpec(ModelSpec{ModelName: "org/llama-3.3:70b", ContextWindow: 16384, MaxOutputTokens: 4096, Learned: true})
+	if spec := tm.GetModelSpec("org/llama-3.3:70b"); spec.ContextWindow != 16384 || !spec.Learned {
+		t.Fatalf("lost learned spec: %+v", spec)
+	}
+}
+
 func TestTokenSpecManager_LearnFromError(t *testing.T) {
 	tm := NewTokenSpecManager()
 

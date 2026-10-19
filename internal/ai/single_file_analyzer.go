@@ -666,6 +666,13 @@ func clipRuneLength(s string, maxRunes int) string {
 	return string(runes[:maxRunes]) + "..."
 }
 
+// SingleFilePromptBudget supplies the actual output and additional prompt costs
+// used by the caller's preflight guard. Legacy callers use the model defaults.
+type SingleFilePromptBudget struct {
+	OutputTokens   int
+	OverheadTokens int
+}
+
 // RenderSingleFilePromptWithBudget 支持大模型 Token 规格感知与自适应预算裁切的单文件 Prompt 装配器
 func RenderSingleFilePromptWithBudget(
 	relPath string,
@@ -675,6 +682,7 @@ func RenderSingleFilePromptWithBudget(
 	workflows []model.AIWorkflowDefinition,
 	modelName string,
 	tokenMgr *TokenSpecManager,
+	budgets ...SingleFilePromptBudget,
 ) string {
 	if tokenMgr == nil {
 		tokenMgr = GetDefaultTokenSpecManager()
@@ -689,12 +697,17 @@ func RenderSingleFilePromptWithBudget(
 	if outputReserve <= 0 {
 		outputReserve = 2048
 	}
+	reserve := 64
+	if len(budgets) > 0 {
+		outputReserve = budgets[0].OutputTokens
+		reserve = budgets[0].OverheadTokens
+	}
 
 	sysPrompt := RenderSingleFileSystemPromptForBudget(totalContext)
 	sysTokens := tokenMgr.EstimateTokens(sysPrompt)
 
-	// promptBudget 严格计入 system prompt 与实际请求输出，扣除安全边际 (64 tokens)，严禁人为调大虚假底线
-	promptBudget := totalContext - outputReserve - sysTokens - 64
+	// Include the same output, tool prompt and safety margin as the preflight guard.
+	promptBudget := totalContext - outputReserve - sysTokens - reserve
 	if promptBudget < 0 {
 		promptBudget = 0
 	}

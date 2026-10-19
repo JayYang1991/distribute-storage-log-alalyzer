@@ -815,29 +815,11 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 		}
 	}
 
-	// 2. 构建单文件专用 Prompt (基于 Token 预算感知与自适应裁剪)
+	// Compute all non-evidence costs before clipping the evidence prompt.
 	tokenMgr := GetDefaultTokenSpecManager()
-	prompt := RenderSingleFilePromptWithBudget(relPath, stats, events, terms, workflows, cfg.Model, tokenMgr)
-
-	// 3. 向调用端推送消噪战报统计 (必须在 RenderSingleFilePromptWithBudget 完成后，以确保 SelectedClusters 与 OmittedClusters 真实准确)
-	if cbs.OnStats != nil {
-		if err := cbs.OnStats(*stats); err != nil {
-			return nil, err
-		}
-	}
-
-	// 3.1 向调用端推送完整聚类事件列表 (供前端下钻穿透与一键标记误报)
-	if cbs.OnEvents != nil {
-		if err := cbs.OnEvents(events); err != nil {
-			return nil, err
-		}
-	}
-
-	// 4. Pre-LLM Guard: 在发起任何网络请求或大模型调用前，严格检查 Token 预算
 	spec := tokenMgr.GetModelSpec(cfg.Model)
 	systemPrompt := RenderSingleFileSystemPromptForBudget(spec.ContextWindow)
 	sysTokens := tokenMgr.EstimateTokens(systemPrompt)
-	dynamicTokens := tokenMgr.EstimateTokens(prompt)
 
 	toolsPromptCost := 0
 	archivePath := ""
@@ -864,7 +846,23 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 
 	effectiveOutput := CalculateEffectiveOutput(client.cfg)
 	reserve := 512
+	prompt := RenderSingleFilePromptWithBudget(relPath, stats, events, terms, workflows, cfg.Model, tokenMgr,
+		SingleFilePromptBudget{OutputTokens: effectiveOutput, OverheadTokens: toolsPromptCost + reserve})
+	dynamicTokens := tokenMgr.EstimateTokens(prompt)
 
+	// Publish the final selection statistics only after adaptive clipping.
+	if cbs.OnStats != nil {
+		if err := cbs.OnStats(*stats); err != nil {
+			return nil, err
+		}
+	}
+	if cbs.OnEvents != nil {
+		if err := cbs.OnEvents(events); err != nil {
+			return nil, err
+		}
+	}
+
+	// Pre-LLM Guard: keep the physical model limit as the final authority.
 	totalRequired := sysTokens + dynamicTokens + toolsPromptCost + effectiveOutput + reserve
 	if totalRequired > spec.ContextWindow {
 		return nil, &ModelContextExceededError{
