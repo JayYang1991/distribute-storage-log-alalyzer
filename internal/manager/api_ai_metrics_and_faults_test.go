@@ -21,6 +21,26 @@ import (
 	"dist-log-analyzer/internal/store"
 )
 
+// A terminal snapshot becomes visible before persistence, terminal metrics and
+// lease release finish. Metrics assertions must wait for the execution barrier.
+func waitSingleFileExecution(t *testing.T, srv *Server, runID string) *model.SingleFileAIRun {
+	t.Helper()
+	active := srv.getSingleFileRunManager().GetActiveRun(runID)
+	if active == nil {
+		t.Fatalf("任务 %s 不在活跃任务表中", runID)
+	}
+	select {
+	case <-active.executionDone:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("任务 %s 执行清理未在 5 秒内完成，当前状态: %s", runID, active.Snapshot().Status)
+	}
+	run := active.Snapshot()
+	if !run.Status.IsTerminal() {
+		t.Fatalf("执行结束后任务 %s 仍非终态: %s", runID, run.Status)
+	}
+	return run
+}
+
 // TestSingleFileMetrics_PrometheusFormatAndMonotonicity 测试真实低基数 Prometheus 导出与直方图单调性
 func TestSingleFileMetrics_PrometheusFormatAndMonotonicity(t *testing.T) {
 	srv, ts, st, cleanup := setupSingleFileRunsTestEnv(t)
@@ -141,9 +161,7 @@ func TestSingleFileFault_429And503TerminalFailure(t *testing.T) {
 	defer os.RemoveAll(tempDir)
 
 	// Mock LLM 直接返回 429 Too Many Requests
-	callCount := 0
 	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		callCount++
 		w.WriteHeader(http.StatusTooManyRequests)
 		_, _ = w.Write([]byte(`{"error":{"message":"Rate limit exceeded","type":"requests","code":"rate_limit_exceeded"}}`))
 	}))
@@ -208,20 +226,7 @@ func TestSingleFileFault_429And503TerminalFailure(t *testing.T) {
 	runID := resp.RunID
 
 	// 等待 Run 达到终态
-	deadline := time.Now().Add(5 * time.Second)
-	var finalRun *model.SingleFileAIRun
-	for time.Now().Before(deadline) {
-		r, err := srv.getSingleFileRunManager().GetRun(runID)
-		if err == nil && r != nil && r.Status.IsTerminal() {
-			finalRun = r
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-
-	if finalRun == nil {
-		t.Fatalf("Run 未在 5 秒内达到终态")
-	}
+	finalRun := waitSingleFileExecution(t, srv, runID)
 
 	if finalRun.Status != model.SingleFileRunStatusFailed {
 		t.Fatalf("期望状态为 failed, 实际得到: %s", finalRun.Status)
@@ -274,14 +279,7 @@ func TestSingleFileFault_EOFMissingTerminalSnapshotRecovery(t *testing.T) {
 	runID := resp.RunID
 
 	// 等待 Run 达到 terminal (completed 或 partial)
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		r, err := srv.getSingleFileRunManager().GetRun(runID)
-		if err == nil && r != nil && r.Status.IsTerminal() {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	waitSingleFileExecution(t, srv, runID)
 
 	// 2. 模拟客户端只读取了前两个事件就发生 EOF 断开，未收到 terminal event
 	// 客户端以 cursor=2 发起重连
@@ -607,20 +605,7 @@ func TestSingleFileFault_503TerminalFailure(t *testing.T) {
 	_ = json.Unmarshal(w.Body.Bytes(), &resp)
 	runID := resp.RunID
 
-	deadline := time.Now().Add(5 * time.Second)
-	var finalRun *model.SingleFileAIRun
-	for time.Now().Before(deadline) {
-		r, err := srv.getSingleFileRunManager().GetRun(runID)
-		if err == nil && r != nil && r.Status.IsTerminal() {
-			finalRun = r
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-
-	if finalRun == nil {
-		t.Fatalf("Run 未在 5 秒内达到终态")
-	}
+	finalRun := waitSingleFileExecution(t, srv, runID)
 
 	if finalRun.Status != model.SingleFileRunStatusFailed {
 		t.Fatalf("期望状态为 failed, 实际得到: %s", finalRun.Status)
@@ -675,14 +660,7 @@ func TestSingleFileMetrics_CacheHitDoesNotDoubleBillTokensAndContinuations(t *te
 	var resp1 model.SingleFileAIRun
 	_ = json.Unmarshal(w1.Body.Bytes(), &resp1)
 
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		r, err := srv.getSingleFileRunManager().GetRun(resp1.RunID)
-		if err == nil && r != nil && r.Status.IsTerminal() {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	waitSingleFileExecution(t, srv, resp1.RunID)
 
 	// 读取第一次推演后的指标快照
 	wMetrics1 := httptest.NewRecorder()
@@ -722,14 +700,7 @@ func TestSingleFileMetrics_CacheHitDoesNotDoubleBillTokensAndContinuations(t *te
 	var resp2 model.SingleFileAIRun
 	_ = json.Unmarshal(w2.Body.Bytes(), &resp2)
 
-	deadline = time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		r, err := srv.getSingleFileRunManager().GetRun(resp2.RunID)
-		if err == nil && r != nil && r.Status.IsTerminal() {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	waitSingleFileExecution(t, srv, resp2.RunID)
 
 	// 读取第二次推演后的指标
 	wMetrics2 := httptest.NewRecorder()
@@ -895,14 +866,7 @@ func TestSingleFileMetrics_RealRoutesEndToEnd(t *testing.T) {
 	_ = json.Unmarshal(w1.Body.Bytes(), &resp1)
 
 	// 等待完成
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		r, err := srv.getSingleFileRunManager().GetRun(resp1.RunID)
-		if err == nil && r != nil && r.Status.IsTerminal() {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	waitSingleFileExecution(t, srv, resp1.RunID)
 
 	scannedBytes1 := getMetricValue(`dist_log_single_file_input_bytes_total{kind="scanned"}`)
 	if scannedBytes1 <= 0 {
@@ -925,14 +889,7 @@ func TestSingleFileMetrics_RealRoutesEndToEnd(t *testing.T) {
 	srv.handleAISingleFileRuns(w2, httpReq2)
 	var resp2 model.SingleFileAIRun
 	_ = json.Unmarshal(w2.Body.Bytes(), &resp2)
-	deadline = time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		r, err := srv.getSingleFileRunManager().GetRun(resp2.RunID)
-		if err == nil && r != nil && r.Status.IsTerminal() {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	waitSingleFileExecution(t, srv, resp2.RunID)
 
 	scannedBytes2 := getMetricValue(`dist_log_single_file_input_bytes_total{kind="scanned"}`)
 	if scannedBytes2 != scannedBytes1 {
@@ -1002,16 +959,9 @@ func TestSingleFileMetrics_RealRoutesEndToEnd(t *testing.T) {
 	}
 	var respWorker model.SingleFileAIRun
 	_ = json.Unmarshal(wWorker.Body.Bytes(), &respWorker)
-	deadline = time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		r, err := srv.getSingleFileRunManager().GetRun(respWorker.RunID)
-		if err == nil && r != nil && r.Status.IsTerminal() {
-			if r.Error != "" {
-				t.Logf("Worker Run Error: %s", r.Error)
-			}
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
+	workerRun := waitSingleFileExecution(t, srv, respWorker.RunID)
+	if workerRun.Error != "" {
+		t.Fatalf("Worker Run Error: %s", workerRun.Error)
 	}
 
 	transferBytes := getMetricValue(`dist_log_single_file_input_bytes_total{kind="transfer"}`)
@@ -1145,14 +1095,7 @@ func TestSingleFileMetrics_FirstToken_ProviderNativeVsFallback(t *testing.T) {
 	var resp model.SingleFileAIRun
 	_ = json.Unmarshal(w.Body.Bytes(), &resp)
 
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		r, err := srv.getSingleFileRunManager().GetRun(resp.RunID)
-		if err == nil && r != nil && r.Status.IsTerminal() {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	waitSingleFileExecution(t, srv, resp.RunID)
 
 	ftCount1 := getFirstTokenCount()
 	if ftCount1 != 1 {
@@ -1167,14 +1110,7 @@ func TestSingleFileMetrics_FirstToken_ProviderNativeVsFallback(t *testing.T) {
 	srv.handleAISingleFileRuns(wHit, httpReqHit)
 	var respHit model.SingleFileAIRun
 	_ = json.Unmarshal(wHit.Body.Bytes(), &respHit)
-	deadline = time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		r, err := srv.getSingleFileRunManager().GetRun(respHit.RunID)
-		if err == nil && r != nil && r.Status.IsTerminal() {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	waitSingleFileExecution(t, srv, respHit.RunID)
 
 	ftCount2 := getFirstTokenCount()
 	if ftCount2 != ftCount1 {
@@ -1207,14 +1143,7 @@ func TestSingleFileMetrics_FirstToken_ProviderNativeVsFallback(t *testing.T) {
 	srv.handleAISingleFileRuns(wBad, httpReqBad)
 	var respBad model.SingleFileAIRun
 	_ = json.Unmarshal(wBad.Body.Bytes(), &respBad)
-	deadline = time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		r, err := srv.getSingleFileRunManager().GetRun(respBad.RunID)
-		if err == nil && r != nil && r.Status.IsTerminal() {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	waitSingleFileExecution(t, srv, respBad.RunID)
 
 	ftCount3 := getFirstTokenCount()
 	if ftCount3 != ftCount2 {
@@ -1270,14 +1199,7 @@ func TestSingleFileLog_SensitiveSentinelRedactedFromStructuredLog(t *testing.T) 
 	var resp model.SingleFileAIRun
 	_ = json.Unmarshal(w.Body.Bytes(), &resp)
 
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		r, err := srv.getSingleFileRunManager().GetRun(resp.RunID)
-		if err == nil && r != nil && r.Status.IsTerminal() {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	waitSingleFileExecution(t, srv, resp.RunID)
 
 	capturedLogs := logBuf.String()
 	foundStructuredLog := false
