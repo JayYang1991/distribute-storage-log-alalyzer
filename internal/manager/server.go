@@ -185,6 +185,7 @@ func NewServer(cfg *config.Config, s *store.Store, staticFS http.FileSystem) *Se
 	srv.singleFileRunMgr = NewSingleFileRunManager(srv)
 	if aiService != nil && aiService.GetOrchestrator() != nil {
 		aiService.GetOrchestrator().SetDiffService(&serverDiffAdapter{srv: srv})
+		aiService.GetOrchestrator().SetArchiveSearchService(&serverArchiveSearch{srv: srv})
 		aiService.GetOrchestrator().RecoverInterruptedRuns()
 	}
 	// 清理已废弃的旧预置规则 (Ceph, HDFS, MinIO 以及原 DistributedSystem 专用规则，仅保留 Generic 通用规则)

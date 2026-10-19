@@ -1812,37 +1812,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 若存放在指定的远程业务节点，向该节点下发检索任务
-	if archive.StorageNodeIP != "" && archive.StorageNodePort > 0 && archive.StorageNodeID != "manager_primary" {
-		url := fmt.Sprintf("http://%s:%d/api/worker/tasks/search", archive.StorageNodeIP, archive.StorageNodePort)
-		taskReq := map[string]interface{}{
-			"extract_dir": archive.ExtractPath,
-			"query":       q,
-		}
-		data, _ := json.Marshal(taskReq)
-		req, reqErr := http.NewRequestWithContext(r.Context(), "POST", url, bytes.NewReader(data))
-		if reqErr == nil {
-			req.Header.Set("Content-Type", "application/json")
-			req.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
-			client := s.controlClient
-			if client == nil {
-				client = &http.Client{Timeout: 30 * time.Second}
-			}
-			resp, err := client.Do(req)
-			if err == nil {
-				if resp.StatusCode == http.StatusOK {
-					defer resp.Body.Close()
-					w.Header().Set("Content-Type", "application/json")
-					_, _ = io.Copy(w, resp.Body)
-					return
-				}
-				resp.Body.Close()
-			}
-		}
-	}
-
-	// 本地执行检索
-	resp, err := worker.SearchLogsContext(r.Context(), archive.ExtractPath, &q)
+	resp, err := s.searchArchiveOnStorage(r.Context(), archive, q)
 	if err != nil {
 		if r.Context().Err() != nil {
 			return

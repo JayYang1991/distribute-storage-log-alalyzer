@@ -18,6 +18,11 @@ type DiffService interface {
 	CompareArchiveScopes(ctx context.Context, archiveIDA, archiveIDB string) (*model.DiffReport, error)
 }
 
+// ArchiveSearchService routes searches to the node that owns the archive.
+type ArchiveSearchService interface {
+	SearchArchive(ctx context.Context, user *model.User, archiveID string, query model.SearchQuery) (*model.SearchResponse, error)
+}
+
 // ToolEnvironment 工具执行环境上下文
 type ToolEnvironment struct {
 	ArchiveID        string
@@ -26,6 +31,7 @@ type ToolEnvironment struct {
 	Store            *store.Store
 	CurrentUser      *model.User
 	DiffService      DiffService
+	SearchService    ArchiveSearchService
 	CanAccessArchive func(user *model.User, archiveID string) bool
 }
 
@@ -102,6 +108,7 @@ func (tr *ToolRegistry) GeneratePromptCatalog() string {
 		switch tool.Name {
 		case "search_archive_logs":
 			sb.WriteString("  参数格式: {\"keyword\": \"关键词\", \"terms\": [\"关键词1\", \"关键词2\"], \"operator\": \"AND|OR\", \"level\": \"ERROR|WARN|INFO|ALL\", \"file_path\": \"可选相对路径\", \"file_paths\": [\"路径1\"], \"is_regex\": false, \"case_sensitive\": false, \"max_results\": 10}\n")
+			sb.WriteString("  用户未指定具体文件时，使用此工具检索整个当前日志包，省略路径过滤；err 等检索词不是文件路径，禁止猜测文件名。\n")
 		case "search_log_pattern":
 			sb.WriteString("  参数格式: {\"file_path\": \"相对路径\", \"pattern\": \"搜索模式\", \"max_matches\": 10}\n")
 		case "read_log_window":
@@ -231,7 +238,7 @@ func (tr *ToolRegistry) registerDefaultTools() {
 				CaseSensitive: p.CaseSensitive,
 				Limit:         p.MaxResults,
 			}
-			rawObs, evidences, err := SearchArchiveLogsWithQuery(ctx, env.ExtractDir, query)
+			rawObs, evidences, err := searchToolArchive(ctx, env, query)
 			if err != nil {
 				return nil, err
 			}
@@ -265,6 +272,15 @@ func (tr *ToolRegistry) registerDefaultTools() {
 			}
 			if err := json.Unmarshal([]byte(actionInput), &p); err != nil {
 				return nil, fmt.Errorf("参数解析失败: %w", err)
+			}
+			if env.SearchService != nil {
+				if strings.TrimSpace(p.FilePath) == "" || strings.TrimSpace(p.Pattern) == "" {
+					return nil, fmt.Errorf("必须指定 file_path 和 pattern；全包检索请使用 search_archive_logs")
+				}
+				raw, evidence, err := searchToolArchive(ctx, env, model.SearchQuery{
+					FilePath: p.FilePath, Keyword: p.Pattern, IsRegex: true, Limit: p.MaxMatches,
+				})
+				return &model.ToolResult{Status: "success", RawText: raw, Evidence: evidence}, err
 			}
 			rawObs, err := SearchLogPattern(ctx, env.ExtractDir, p.FilePath, p.Pattern, p.MaxMatches)
 			if err != nil {

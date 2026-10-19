@@ -201,6 +201,7 @@ type CopilotOrchestrator struct {
 	activeSessions map[string]string                      // session_id -> running runID
 	registry       *ToolRegistry                          // 统一契约化工具注册表
 	diffService    DiffService                            // 真实差分比对服务
+	searchService  ArchiveSearchService
 }
 
 // NewCopilotOrchestrator 初始化编排器
@@ -228,6 +229,18 @@ func (co *CopilotOrchestrator) GetDiffService() DiffService {
 	co.mu.RLock()
 	defer co.mu.RUnlock()
 	return co.diffService
+}
+
+func (co *CopilotOrchestrator) SetArchiveSearchService(service ArchiveSearchService) {
+	co.mu.Lock()
+	defer co.mu.Unlock()
+	co.searchService = service
+}
+
+func (co *CopilotOrchestrator) getArchiveSearchService() ArchiveSearchService {
+	co.mu.RLock()
+	defer co.mu.RUnlock()
+	return co.searchService
 }
 
 // ComputeRequestFingerprint 计算规范化请求内容的 SHA-256 指纹
@@ -534,6 +547,7 @@ func (co *CopilotOrchestrator) executeRunPipeline(
 		CurrentUser:      currentUser,
 		Report:           report,
 		DiffService:      co.GetDiffService(),
+		SearchService:    co.getArchiveSearchService(),
 		CanAccessArchive: canAccessArchive,
 	}
 
