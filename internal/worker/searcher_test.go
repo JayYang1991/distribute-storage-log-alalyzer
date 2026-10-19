@@ -985,3 +985,116 @@ func TestSearchLogs_ExplicitTimezoneAndExcludedNoTimeCount(t *testing.T) {
 	}
 }
 
+func TestSearchLogs_HistogramBucketTimeWindowAndDrilldown(t *testing.T) {
+	tempDir := t.TempDir()
+	logFile := filepath.Join(tempDir, "service.log")
+	content := `2026-10-18 10:00:00 [ERROR] disk alert in node-1
+2026-10-18 10:00:15 [ERROR] disk alert in node-2
+2026-10-18 10:00:30 [WARN] disk slow in node-3
+2026-10-18 10:00:45 [ERROR] disk alert in node-4
+2026-10-18 10:01:00 [ERROR] disk alert in node-5
+`
+	if err := os.WriteFile(logFile, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 全量关键字检索
+	query := &model.SearchQuery{
+		ArchiveID: "test_hist_zoom",
+		FilePath:  "service.log",
+		Keyword:   "disk alert",
+		Page:      1,
+		PageSize:  10,
+	}
+
+	resp, err := SearchLogsContext(context.Background(), tempDir, query)
+	if err != nil {
+		t.Fatalf("全量检索失败: %v", err)
+	}
+	if resp.TotalHits != 4 {
+		t.Fatalf("期望命中 4 条，实际命中 %d 条", resp.TotalHits)
+	}
+	if len(resp.Histogram) == 0 {
+		t.Fatalf("期望直方图分桶不为空")
+	}
+
+	// 验证每个桶都精准填充了 StartTime 和 EndTime
+	var hitBucket *model.TimeHistogramBucket
+	for i := range resp.Histogram {
+		b := &resp.Histogram[i]
+		if b.StartTime == "" || b.EndTime == "" {
+			t.Fatalf("直方图桶 [%d] 未正确填充 StartTime (%s) 或 EndTime (%s)", i, b.StartTime, b.EndTime)
+		}
+		if b.TotalCount > 0 && hitBucket == nil {
+			hitBucket = b
+		}
+	}
+	if hitBucket == nil {
+		t.Fatalf("未找到命中事件的直方图分桶")
+	}
+
+	// 2. 模拟前端点击该波峰直方图分桶进行聚焦下钻检索 (保持原关键字不变，仅传入桶的 start_time 和 end_time)
+	drillQuery := &model.SearchQuery{
+		ArchiveID: "test_hist_zoom",
+		FilePath:  "service.log",
+		Keyword:   "disk alert",
+		StartTime: hitBucket.StartTime,
+		EndTime:   hitBucket.EndTime,
+		Page:      1,
+		PageSize:  10,
+	}
+
+	drillResp, err := SearchLogsContext(context.Background(), tempDir, drillQuery)
+	if err != nil {
+		t.Fatalf("时段下钻检索失败: %v", err)
+	}
+	if drillResp.TotalHits != hitBucket.TotalCount {
+		t.Fatalf("时段下钻期望命中 %d 条 (桶 TotalCount)，实际命中 %d 条", hitBucket.TotalCount, drillResp.TotalHits)
+	}
+
+	// 3. 测试单秒/极端小时间跨度日志的单桶模式
+	singleSecFile := filepath.Join(tempDir, "burst.log")
+	burstContent := `2026-10-18 12:00:00.100 [ERROR] burst error a
+2026-10-18 12:00:00.500 [ERROR] burst error b
+`
+	if err := os.WriteFile(singleSecFile, []byte(burstContent), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	burstQuery := &model.SearchQuery{
+		ArchiveID: "test_burst",
+		FilePath:  "burst.log",
+		Keyword:   "burst error",
+		Page:      1,
+		PageSize:  10,
+	}
+	burstResp, err := SearchLogsContext(context.Background(), tempDir, burstQuery)
+	if err != nil {
+		t.Fatalf("突发日志检索失败: %v", err)
+	}
+	if len(burstResp.Histogram) != 1 {
+		t.Fatalf("期望单秒内聚合为 1 个桶，实际为 %d 个", len(burstResp.Histogram))
+	}
+	sb := burstResp.Histogram[0]
+	if sb.StartTime == "" || sb.EndTime == "" {
+		t.Fatalf("单桶模式未填充 StartTime 或 EndTime")
+	}
+	// 下钻单桶
+	sbDrillQuery := &model.SearchQuery{
+		ArchiveID: "test_burst",
+		FilePath:  "burst.log",
+		Keyword:   "burst error",
+		StartTime: sb.StartTime,
+		EndTime:   sb.EndTime,
+		Page:      1,
+		PageSize:  10,
+	}
+	sbDrillResp, err := SearchLogsContext(context.Background(), tempDir, sbDrillQuery)
+	if err != nil {
+		t.Fatalf("单桶下钻失败: %v", err)
+	}
+	if sbDrillResp.TotalHits != 2 {
+		t.Fatalf("单桶下钻期望命中 2 条，实际命中 %d 条", sbDrillResp.TotalHits)
+	}
+}
+

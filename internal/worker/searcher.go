@@ -464,6 +464,8 @@ func buildSearchHistogramAndFacets(hits []model.SearchHit) ([]model.TimeHistogra
 		if duration <= time.Second {
 			b := model.TimeHistogramBucket{
 				Timestamp:  minT.Format("2006-01-02 15:04:05"),
+				StartTime:  minT.Format("2006-01-02 15:04:05"),
+				EndTime:    maxT.Add(time.Second).Format("2006-01-02 15:04:05"),
 				TotalCount: int64(len(parsedTimes)),
 			}
 			for _, th := range timeToHitMap {
@@ -478,8 +480,14 @@ func buildSearchHistogramAndFacets(hits []model.SearchHit) ([]model.TimeHistogra
 			buckets := make([]model.TimeHistogramBucket, bucketCount)
 			for i := 0; i < bucketCount; i++ {
 				bt := minT.Add(time.Duration(i) * step)
+				et := bt.Add(step)
+				if i == bucketCount-1 && maxT.Add(time.Second).After(et) {
+					et = maxT.Add(time.Second)
+				}
 				buckets[i] = model.TimeHistogramBucket{
 					Timestamp: bt.Format("2006-01-02 15:04:05"),
+					StartTime: bt.Format("2006-01-02 15:04:05"),
+					EndTime:   et.Format("2006-01-02 15:04:05"),
 				}
 			}
 

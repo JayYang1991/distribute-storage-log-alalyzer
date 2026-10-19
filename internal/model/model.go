@@ -944,12 +944,14 @@ type SearchFileSummary struct {
 
 // TimeHistogramBucket 单个时序分桶中的日志频次统计
 type TimeHistogramBucket struct {
-	Timestamp  string `json:"timestamp"`   // 桶时间刻度标签，如 "2026-09-12 14:00:00"
-	TotalCount int64  `json:"total_count"` // 该时段总日志数
-	InfoCount  int64  `json:"info_count"`  // INFO 级别日志数
-	WarnCount  int64  `json:"warn_count"`  // WARN 级别日志数
-	ErrorCount int64  `json:"error_count"` // ERROR 级别日志数
-	FatalCount int64  `json:"fatal_count"` // FATAL 级别日志数
+	Timestamp  string `json:"timestamp"`            // 桶时间刻度标签，如 "2026-09-12 14:00:00"
+	StartTime  string `json:"start_time,omitempty"` // 该桶的起始时间窗口 (如 "2026-09-12 14:00:00")
+	EndTime    string `json:"end_time,omitempty"`   // 该桶的结束时间窗口 (如 "2026-09-12 14:05:00")
+	TotalCount int64  `json:"total_count"`          // 该时段总日志数
+	InfoCount  int64  `json:"info_count"`           // INFO 级别日志数
+	WarnCount  int64  `json:"warn_count"`           // WARN 级别日志数
+	ErrorCount int64  `json:"error_count"`          // ERROR 级别日志数
+	FatalCount int64  `json:"fatal_count"`          // FATAL 级别日志数
 }
 
 // LogTemplate 通用 Drain 日志模式提取聚类模板

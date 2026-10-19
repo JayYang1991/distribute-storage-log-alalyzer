@@ -277,10 +277,16 @@
         if (data.excluded_no_time_count && data.excluded_no_time_count > 0) {
           excludedTip = `，已排除 ${data.excluded_no_time_count.toLocaleString()} 条无有效时间戳记录`;
         }
+        let timeTip = "";
+        if (startTime || endTime) {
+          timeTip = (startTime && endTime && startTime !== endTime)
+            ? ` [已聚焦: ${startTime} ~ ${endTime}]`
+            : ` [已聚焦: ${startTime || endTime}]`;
+        }
         if (this.searchState.totalHits > 50) {
-          titleBadge.innerText = `全包检索结果 (共 ${this.searchState.totalHits.toLocaleString()} 处匹配，已呈现 ${this.searchState.renderedCount.toLocaleString()} 条${excludedTip})`;
+          titleBadge.innerText = `全包检索结果 (共 ${this.searchState.totalHits.toLocaleString()} 处匹配，已呈现 ${this.searchState.renderedCount.toLocaleString()} 条${excludedTip})${timeTip}`;
         } else {
-          titleBadge.innerText = `全包检索结果 (共 ${this.searchState.totalHits.toLocaleString()} 处匹配${excludedTip})`;
+          titleBadge.innerText = `全包检索结果 (共 ${this.searchState.totalHits.toLocaleString()} 处匹配${excludedTip})${timeTip}`;
         }
       }
 
@@ -377,6 +383,19 @@
     }
 
     histCard.style.display = "block";
+    const filterBar = document.getElementById("search-histogram-filter-bar");
+    const filterText = document.getElementById("search-histogram-filter-text");
+    if (filterBar && filterText) {
+      if (this.searchState && (this.searchState.startTime || this.searchState.endTime)) {
+        filterBar.style.display = "flex";
+        const st = this.searchState.startTime || "*";
+        const et = this.searchState.endTime || "*";
+        filterText.innerText = (st !== et) ? `${st} ~ ${et}` : st;
+      } else {
+        filterBar.style.display = "none";
+      }
+    }
+
     let maxCount = 1;
     histogram.forEach(b => {
       if (b.total_count > maxCount) maxCount = b.total_count;
@@ -418,10 +437,16 @@
         labelLeft = "100%";
       }
 
+      const bucketStart = b.start_time || b.timestamp;
+      const bucketEnd = b.end_time || bucketStart;
+      const timeSpanText = (bucketEnd && bucketEnd !== bucketStart) ? `${bucketStart} ~ ${bucketEnd}` : bucketStart;
+
       barsHtml += `
         <div style="flex: 1; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; position: relative; cursor: pointer;" 
-             title="📅 时间: ${b.timestamp}\n📊 总计: ${b.total_count} 条\n🔴 FATAL: ${b.fatal_count} | 🟠 ERROR: ${b.error_count} | 🟡 WARN: ${b.warn_count} | 🔵 INFO: ${b.info_count}\n💡 点击快速聚焦此波峰时段" 
-             onclick="app.zoomHistogram('${b.timestamp}')">
+             title="📅 时段: ${this.escape(timeSpanText)}\n📊 总计: ${b.total_count} 条\n🔴 FATAL: ${b.fatal_count} | 🟠 ERROR: ${b.error_count} | 🟡 WARN: ${b.warn_count} | 🔵 INFO: ${b.info_count}\n💡 点击快速聚焦此波峰时段" 
+             data-start="${this.escape(bucketStart)}"
+             data-end="${this.escape(bucketEnd)}"
+             onclick="app.zoomHistogram(this.dataset.start, this.dataset.end)">
           <div style="width: 100%; height: ${heightPercent}%; display: flex; flex-direction: column; border-radius: 2px; overflow: hidden; background: #334155; transition: opacity 0.15s;" onmouseover="this.style.opacity='0.8'" onmouseout="this.style.opacity='1'">
             ${b.fatal_count > 0 ? `<div style="height: ${(b.fatal_count / b.total_count)*100}%; background: #ef4444;"></div>` : ''}
             ${b.error_count > 0 ? `<div style="height: ${(b.error_count / b.total_count)*100}%; background: #f59e0b;"></div>` : ''}
@@ -463,17 +488,80 @@
     }
   },
 
-  zoomHistogram(timestamp) {
-    if (!timestamp) return;
-    const timeMatch = timestamp.substring(0, 16);
+  zoomHistogram(startTime, endTime) {
+    if (!startTime) return;
     const kwInput = document.getElementById("search-keyword");
-    if (kwInput) {
-      if (!kwInput.value.includes(timeMatch)) {
-        kwInput.value = kwInput.value ? `${kwInput.value.trim()} ${timeMatch}` : timeMatch;
-      }
-      this.toastInfo(`已聚焦所选波峰时段 [${timeMatch}] 并联动检索`);
-      this.doSearch(1);
-    }
+    const levelElem = document.getElementById("search-level");
+    const fileElem = document.getElementById("search-filepath");
+    const regexElem = document.getElementById("search-is-regex");
+    const caseElem = document.getElementById("search-case-sensitive");
+    const wholeElem = document.getElementById("search-whole-word");
+    const ctxElem = document.getElementById("search-context-lines");
+
+    const curKw = kwInput ? kwInput.value.trim() : ((this.searchState && this.searchState.keyword) || "");
+    const curLevel = levelElem ? levelElem.value : ((this.searchState && this.searchState.level) || "ALL");
+    const curFilePath = fileElem ? fileElem.value.trim() : ((this.searchState && this.searchState.filePath) || "");
+    const curIsRegex = regexElem ? !!regexElem.checked : ((this.searchState && this.searchState.isRegex) || false);
+    const curCaseSensitive = caseElem ? !!caseElem.checked : ((this.searchState && this.searchState.caseSensitive) || false);
+    const curWholeWord = wholeElem ? !!wholeElem.checked : ((this.searchState && this.searchState.wholeWord) || false);
+    const curContextLines = ctxElem ? parseInt(ctxElem.value, 10) : ((this.searchState && this.searchState.contextLines) || 2);
+
+    const overrides = {
+      archive_id: this.currentViewingArchiveID || (this.searchState && this.searchState.archiveID) || "",
+      keyword: curKw,
+      terms: (this.searchState && Array.isArray(this.searchState.terms)) ? this.searchState.terms : [],
+      operator: (this.searchState && this.searchState.operator) ? this.searchState.operator : "OR",
+      file_path: curFilePath,
+      file_paths: (this.searchState && Array.isArray(this.searchState.filePaths)) ? this.searchState.filePaths : [],
+      start_time: startTime,
+      end_time: endTime || startTime,
+      level: curLevel,
+      is_regex: curIsRegex,
+      case_sensitive: curCaseSensitive,
+      whole_word: curWholeWord,
+      context_lines: curContextLines,
+    };
+
+    const timeLabel = (endTime && endTime !== startTime) ? `${startTime} ~ ${endTime}` : startTime;
+    this.toastInfo(`已聚焦所选波峰时段 [${timeLabel}] 并联动检索`);
+    this.doSearch(1, false, overrides);
+  },
+
+  clearSearchTimeFilter() {
+    if (!this.searchState) return;
+    const kwInput = document.getElementById("search-keyword");
+    const levelElem = document.getElementById("search-level");
+    const fileElem = document.getElementById("search-filepath");
+    const regexElem = document.getElementById("search-is-regex");
+    const caseElem = document.getElementById("search-case-sensitive");
+    const wholeElem = document.getElementById("search-whole-word");
+    const ctxElem = document.getElementById("search-context-lines");
+
+    const curKw = kwInput ? kwInput.value.trim() : ((this.searchState && this.searchState.keyword) || "");
+    const curLevel = levelElem ? levelElem.value : ((this.searchState && this.searchState.level) || "ALL");
+    const curFilePath = fileElem ? fileElem.value.trim() : ((this.searchState && this.searchState.filePath) || "");
+    const curIsRegex = regexElem ? !!regexElem.checked : ((this.searchState && this.searchState.isRegex) || false);
+    const curCaseSensitive = caseElem ? !!caseElem.checked : ((this.searchState && this.searchState.caseSensitive) || false);
+    const curWholeWord = wholeElem ? !!wholeElem.checked : ((this.searchState && this.searchState.wholeWord) || false);
+    const curContextLines = ctxElem ? parseInt(ctxElem.value, 10) : ((this.searchState && this.searchState.contextLines) || 2);
+
+    const overrides = {
+      archive_id: this.currentViewingArchiveID || (this.searchState && this.searchState.archiveID) || "",
+      keyword: curKw,
+      terms: (this.searchState && Array.isArray(this.searchState.terms)) ? this.searchState.terms : [],
+      operator: (this.searchState && this.searchState.operator) ? this.searchState.operator : "OR",
+      file_path: curFilePath,
+      file_paths: (this.searchState && Array.isArray(this.searchState.filePaths)) ? this.searchState.filePaths : [],
+      start_time: "",
+      end_time: "",
+      level: curLevel,
+      is_regex: curIsRegex,
+      case_sensitive: curCaseSensitive,
+      whole_word: curWholeWord,
+      context_lines: curContextLines,
+    };
+    this.toastInfo("已清除时段聚焦，恢复全时段检索");
+    this.doSearch(1, false, overrides);
   },
 
   renderSearchHits(hits, keyword, isRegex = false, caseSensitive = false, wholeWord = false, append = false) {

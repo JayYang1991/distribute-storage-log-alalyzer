@@ -882,10 +882,10 @@ func TestClient_TokenBudgetGuard(t *testing.T) {
 	})
 
 	t.Run("AgentSynthesisOversized_ZeroSynthesisNetwork_TruthfulPartialFallback", func(t *testing.T) {
-		// 注册一个模型：窗口刚好容纳第一跳探索 (~300 tokens)，但在组装终局综合推演庞大长 prompt 时超限
+		// 注册一个模型：窗口刚好容纳第一跳探索 (2794 tokens)，但在组装终局综合推演长 prompt 时超限 (~3123 tokens)
 		tokenMgr.RegisterOrUpdateSpec(ModelSpec{
 			ModelName:       "synthesis-limit-model",
-			ContextWindow:   3000,
+			ContextWindow:   2850,
 			MaxOutputTokens: 200,
 		})
 
