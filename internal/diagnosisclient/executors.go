@@ -20,7 +20,7 @@ import (
 type Executor struct {
 	ID        string         `json:"id"`
 	Name      string         `json:"name"`
-	Kind      string         `json:"kind"` // api, command, codex, claude
+	Kind      string         `json:"kind"` // api, command, codex, claude, opencode
 	Command   string         `json:"command,omitempty"`
 	Args      []string       `json:"args,omitempty"`
 	Model     model.AIConfig `json:"model,omitempty"`
@@ -47,7 +47,7 @@ func (c *Client) Discover(ctx context.Context) []model.DiagnosisCapability {
 			}
 			path, err := resolveExecutable(command)
 			cap.Available = err == nil
-			if err == nil && (e.Kind == "codex" || e.Kind == "claude") {
+			if err == nil && (e.Kind == "codex" || e.Kind == "claude" || e.Kind == "opencode") {
 				probe, cancel := context.WithTimeout(ctx, 2*time.Second)
 				cmd := exec.CommandContext(probe, path, "--version")
 				cmd.Env = executorEnvironment(c.Token)
@@ -137,6 +137,15 @@ func (c *Client) commandComplete(ctx context.Context, e Executor, system, prompt
 			args = append(args, "--model", e.Model.Model)
 		}
 		input = system + "\n\nTask:\n" + prompt
+	case "opencode":
+		if len(e.Args) > 0 {
+			return "", fmt.Errorf("opencode adapter does not accept arbitrary arguments")
+		}
+		args = []string{"run", "--format", "json", "--agent", "dist-log-diagnosis"}
+		if e.Model.Model != "" {
+			args = append(args, "--model", e.Model.Model)
+		}
+		input = system + "\n\nTask:\n" + prompt
 	default:
 		return "", fmt.Errorf("unsupported command adapter")
 	}
@@ -148,6 +157,9 @@ func (c *Client) commandComplete(ctx context.Context, e Executor, system, prompt
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Dir = dir
 	cmd.Env = executorEnvironment(c.Token)
+	if e.Kind == "opencode" {
+		cmd.Env = openCodeEnvironment(cmd.Env)
+	}
 	cmd.Stdin = strings.NewReader(input)
 	hideExecutor(cmd)
 	var stdout, stderr limitedBuffer
@@ -159,6 +171,8 @@ func (c *Client) commandComplete(ctx context.Context, e Executor, system, prompt
 		return "", fmt.Errorf("agent executable failed; inspect local executor installation/login")
 	}
 	switch e.Kind {
+	case "opencode":
+		return parseOpenCodeOutput(stdout.String())
 	case "codex":
 		answer := ""
 		for _, line := range strings.Split(stdout.String(), "\n") {
@@ -237,7 +251,7 @@ func ValidateExecutors(items []Executor) error {
 			if e.Command == "" {
 				return fmt.Errorf("command executor requires a command")
 			}
-		case "codex", "claude":
+		case "codex", "claude", "opencode":
 			if len(e.Args) > 0 {
 				return fmt.Errorf("built-in CLI adapters do not accept custom args")
 			}

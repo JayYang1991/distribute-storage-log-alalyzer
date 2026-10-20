@@ -35,7 +35,7 @@ Commands:
   init --manager-url URL --config FILE     Create local configuration (no overwrite)
   check --config FILE                     Validate configuration without connecting
   agents list --config FILE               Discover configured local executors
-  agents add --config FILE --id ID --kind api|codex|claude|command
+  agents add --config FILE --id ID --kind api|codex|claude|opencode|command
              [--command PATH] [--arg VALUE ...] [--model MODEL --base-url URL --key-env NAME]
   agents remove --config FILE --id ID      Remove a local executor
   register --config FILE                   Register runtime and executable agent capabilities once
@@ -79,7 +79,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	configPath := fs.String("config", agentcli.DefaultConfigPath(), "local configuration file")
 	manager := fs.String("manager-url", "", "Manager HTTPS URL")
 	id := fs.String("id", "", "executor ID")
-	kind := fs.String("kind", "", "api, codex, claude or command")
+	kind := fs.String("kind", "", "api, codex, claude, opencode or command")
 	name := fs.String("name", "", "executor display name")
 	executable := fs.String("command", "", "native executable path")
 	modelName := fs.String("model", "", "model name")

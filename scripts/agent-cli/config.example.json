@@ -17,6 +17,12 @@
       "command": "claude"
     },
     {
+      "id": "opencode",
+      "name": "Local OpenCode CLI",
+      "kind": "opencode",
+      "command": "opencode"
+    },
+    {
       "id": "storage-api",
       "name": "Storage expert model API",
       "kind": "api",

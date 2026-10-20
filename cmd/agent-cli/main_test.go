@@ -40,4 +40,11 @@ func TestCLIConfigurationLifecycle(t *testing.T) {
 	if !strings.Contains(out.String(), `"available":true`) {
 		t.Fatal("API executor not discoverable")
 	}
+	if err = run(ctx, []string{"agents", "add", "--config", path, "--id", "opencode", "--kind", "opencode", "--command", "opencode", "--model", "provider/test"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = agentcli.LoadConfig(path)
+	if err != nil || len(cfg.Executors) != 2 || cfg.Executors[1].Model.Model != "provider/test" {
+		t.Fatalf("OpenCode config not saved: %+v %v", cfg, err)
+	}
 }

@@ -1,0 +1,14 @@
+{
+  "manager_url": "https://analyzer.example.internal",
+  "runtime_token_env": "DIAGNOSIS_RUNTIME_TOKEN",
+  "state_dir": "state",
+  "default_executor": "opencode-storage",
+  "executors": [
+    {
+      "id": "opencode-storage",
+      "name": "Storage OpenCode",
+      "kind": "opencode",
+      "command": "opencode"
+    }
+  ]
+}

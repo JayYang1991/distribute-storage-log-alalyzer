@@ -62,6 +62,52 @@ func diagnosisRequest(s *Server, method, path, token string, body interface{}) *
 	return w
 }
 
+func TestDiagnosisRuntimeCredentialProvisioning(t *testing.T) {
+	s, _ := diagnosisServer(t)
+	seen := map[string]bool{}
+	for n := 0; n < 2; n++ {
+		w := diagnosisRequest(s, "POST", "runtimes", "admin-token", map[string]string{"name": "OpenCode host"})
+		var created struct {
+			Runtime model.DiagnosisRuntime `json:"runtime"`
+			Token   string                 `json:"token"`
+		}
+		if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &created) != nil {
+			t.Fatalf("provision: %d %s", w.Code, w.Body)
+		}
+		entropy, err := hex.DecodeString(strings.TrimPrefix(created.Token, "rt-key-"))
+		if err != nil || len(entropy) != 16 || !strings.HasPrefix(created.Token, "rt-key-") || seen[created.Token] || created.Runtime.Approved {
+			t.Fatal("invalid credential or runtime self-approved")
+		}
+		seen[created.Token] = true
+		hash := sha256.Sum256([]byte(created.Token))
+		runtimes, err := s.store.ListDiagnosisRuntimes()
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, rt := range runtimes {
+			if rt.ID == created.Runtime.ID {
+				found = rt.TokenHash == hex.EncodeToString(hash[:])
+			}
+		}
+		if !found {
+			t.Fatal("runtime credential hash was not stored")
+		}
+		w = diagnosisRequest(s, "GET", "runtimes", "admin-token", nil)
+		if w.Code != 200 || strings.Contains(w.Body.String(), created.Token) || strings.Contains(w.Body.String(), hex.EncodeToString(hash[:])) {
+			t.Fatal("runtime list exposed a credential")
+		}
+		w = diagnosisRequest(s, "POST", "client/register", created.Token, map[string]interface{}{"agents": []model.DiagnosisCapability{{ID: "opencode", Kind: "opencode", Available: true}}})
+		if w.Code != 200 {
+			t.Fatalf("register pending runtime: %d %s", w.Code, w.Body)
+		}
+		w = diagnosisRequest(s, "POST", "client/claim", created.Token, struct{}{})
+		if w.Code != 403 {
+			t.Fatal("unapproved runtime claimed work")
+		}
+	}
+}
+
 func TestDiagnosisRemoteAuthorizationAndEvidence(t *testing.T) {
 	s, wf := diagnosisServer(t)
 	h := sha256.Sum256([]byte("runtime-secret"))
@@ -346,7 +392,7 @@ func TestDiagnosisExecutableRegistrationControlsRouting(t *testing.T) {
 	if task, err := s.claimDiagnosis("runtime"); err != nil || task != nil {
 		t.Fatal("unregistered executor received work", err)
 	}
-	w := diagnosisRequest(s, "POST", "client/register", "exec-key", map[string]interface{}{"platform": "linux/amd64", "client_version": "test", "agents": []model.DiagnosisCapability{{ID: "storage-cli", Kind: "command", Available: true}}})
+	w := diagnosisRequest(s, "POST", "client/register", "exec-key", map[string]interface{}{"platform": "linux/amd64", "client_version": "test", "agents": []model.DiagnosisCapability{{ID: "storage-cli", Kind: "opencode", Available: true}}})
 	if w.Code != 200 {
 		t.Fatalf("register: %d %s", w.Code, w.Body)
 	}

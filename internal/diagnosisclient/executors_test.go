@@ -30,6 +30,13 @@ func TestMain(m *testing.M) {
 		}
 		answer := `{"result":{"summary":"checked","verdict":"insufficient","unknowns":["missing context"],"memory":"checked evidence"}}`
 		switch kind {
+		case "opencode":
+			if strings.Join(os.Args[1:], " ") != "run --format json --agent dist-log-diagnosis --model provider/test" || os.Getenv("OPENCODE_PERMISSION") != `{"*":"deny"}` || !strings.Contains(os.Getenv("OPENCODE_CONFIG_CONTENT"), `"permission":"deny"`) {
+				os.Exit(6)
+			}
+			payload, _ := json.Marshal(map[string]interface{}{"type": "text", "part": map[string]string{"id": "answer", "text": answer}})
+			fmt.Println(string(payload))
+			fmt.Println(`{"type":"step_finish","part":{"reason":"stop"}}`)
 		case "codex":
 			payload, _ := json.Marshal(map[string]interface{}{"type": "item.completed", "item": map[string]string{"type": "agent_message", "text": answer}})
 			fmt.Println(string(payload))
@@ -56,11 +63,11 @@ func TestCommandAdaptersAndCredentialIsolation(t *testing.T) {
 	t.Setenv("DIAGNOSIS_RUNTIME_TOKEN", "must-not-inherit")
 	t.Setenv("AGENT_CLI_TEST_TOKEN", "must-not-inherit")
 	t.Setenv("CUSTOM_RUNTIME_KEY", "custom-token")
-	for _, kind := range []string{"command", "codex", "claude"} {
+	for _, kind := range []string{"command", "codex", "claude", "opencode"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Setenv("TEST_EXECUTOR_HELPER", kind)
 			c := Client{WorkDir: t.TempDir(), Token: "custom-token"}
-			answer, e := c.commandComplete(context.Background(), Executor{ID: kind, Kind: kind, Command: exe}, "test-role", "test-task")
+			answer, e := c.commandComplete(context.Background(), Executor{ID: kind, Kind: kind, Command: exe, Model: model.AIConfig{Model: "provider/test"}}, "test-role", "test-task")
 			if e != nil || !strings.Contains(answer, `"verdict":"insufficient"`) {
 				t.Fatalf("%s: %s %v", kind, answer, e)
 			}

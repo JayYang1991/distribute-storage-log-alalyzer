@@ -85,4 +85,20 @@ func TestConfigEnvironmentSecretsAreNotPersisted(t *testing.T) {
 	if err != nil || loaded.Token != "" || loaded.Executors[0].Model.APIKey != "" {
 		t.Fatal("resolved credentials persisted")
 	}
+	// Configured env references take precedence even when empty: no silent
+	// fallback to a stale inline credential in a service account's config.
+	loaded.Token = "old-runtime"
+	loaded.Executors[0].Model.APIKey = "old-model"
+	t.Setenv("TEST_RUNTIME_SECRET", "")
+	t.Setenv("TEST_MODEL_SECRET", "")
+	client = loaded.Client(path, "test")
+	if client.Token != "" || client.Executors[0].Model.APIKey != "" {
+		t.Fatal("empty environment reference fell back to inline secret")
+	}
+	loaded.TokenEnv = ""
+	loaded.Executors[0].APIKeyEnv = ""
+	client = loaded.Client(path, "test")
+	if client.Token != "old-runtime" || client.Executors[0].Model.APIKey != "old-model" {
+		t.Fatal("inline credentials without env references were ignored")
+	}
 }

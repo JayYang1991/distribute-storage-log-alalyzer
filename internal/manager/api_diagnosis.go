@@ -393,7 +393,7 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 			}
 			seen[a.ID] = true
 			switch a.Kind {
-			case "api", "command", "codex", "claude":
+			case "api", "command", "codex", "claude", "opencode":
 			default:
 				http.Error(w, "unsupported executor kind", 400)
 				return
