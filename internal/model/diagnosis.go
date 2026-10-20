@@ -1,0 +1,125 @@
+package model
+
+import "time"
+
+// DiagnosisConfig is administrator-owned. A job retains its own immutable snapshot.
+type DiagnosisConfig struct {
+	Revision   int                `json:"revision"`
+	Agents     []DiagnosisAgent   `json:"agents"`
+	Bindings   []DiagnosisBinding `json:"bindings"`
+	SREAgentID string             `json:"sre_agent_id"`
+}
+
+type DiagnosisAgent struct {
+	ID           string   `json:"id"`
+	Name         string   `json:"name"`
+	Instructions string   `json:"instructions"`
+	Knowledge    string   `json:"knowledge,omitempty"`
+	Executor     string   `json:"executor"` // builtin or remote
+	RuntimeIDs   []string `json:"runtime_ids,omitempty"`
+}
+
+type DiagnosisBinding struct {
+	Component string `json:"component"`
+	AgentID   string `json:"agent_id"`
+}
+
+type DiagnosisJob struct {
+	ID        string                   `json:"id"`
+	Owner     string                   `json:"owner"`
+	ArchiveID string                   `json:"archive_id"`
+	Workflow  AIWorkflowDefinition     `json:"workflow"`
+	Config    DiagnosisConfig          `json:"config"`
+	Revision  int                      `json:"revision"`
+	CreatedAt time.Time                `json:"created_at"`
+	UpdatedAt time.Time                `json:"updated_at"`
+	Issues    []DiagnosisIssue         `json:"issues"`
+	Runs      []DiagnosisRun           `json:"runs"`
+	Evidence  []DiagnosisEvidence      `json:"evidence"`
+	Events    []WorkflowDiagnosisEvent `json:"events"`
+}
+
+type DiagnosisIssue struct {
+	ID             string            `json:"id"`
+	ParentID       string            `json:"parent_id,omitempty"`
+	Kind           string            `json:"kind"` // root, component, verification, synthesis
+	Title          string            `json:"title"`
+	Question       string            `json:"question,omitempty"`
+	Component      string            `json:"component,omitempty"`
+	Stage          *AIWorkflowStage  `json:"stage,omitempty"`
+	AgentID        string            `json:"agent_id"`
+	Dependencies   []string          `json:"dependencies,omitempty"`
+	SourceIssueID  string            `json:"source_issue_id,omitempty"`
+	Status         string            `json:"status"` // todo, in_progress, blocked, in_review, done, cancelled
+	Phase          string            `json:"phase"`
+	Error          string            `json:"error,omitempty"`
+	Attempts       int               `json:"attempts"`
+	MemoryRevision int               `json:"memory_revision"`
+	Memory         string            `json:"memory,omitempty"`
+	Result         *DiagnosisFinding `json:"result,omitempty"`
+}
+
+type DiagnosisRun struct {
+	ID          string    `json:"id"`
+	IssueID     string    `json:"issue_id"`
+	RuntimeID   string    `json:"runtime_id"`
+	Status      string    `json:"status"`
+	StartedAt   time.Time `json:"started_at"`
+	LeaseUntil  time.Time `json:"lease_until"`
+	Deadline    time.Time `json:"deadline"`
+	CompletedAt time.Time `json:"completed_at,omitempty"`
+}
+
+// Findings distinguish observations from hypotheses; evidence location validation
+// does not assert that an inference is semantically correct.
+type DiagnosisFinding struct {
+	Summary            string              `json:"summary"`
+	Verdict            string              `json:"verdict"` // supported, refuted, partial, insufficient
+	Observations       []DiagnosisClaim    `json:"observations"`
+	Hypotheses         []DiagnosisClaim    `json:"hypotheses"`
+	Unknowns           []string            `json:"unknowns"`
+	RootCauseComponent string              `json:"root_cause_component,omitempty"`
+	Report             string              `json:"report,omitempty"`
+	Memory             string              `json:"memory"`
+	Followups          []DiagnosisFollowup `json:"followups,omitempty"`
+}
+
+type DiagnosisClaim struct {
+	Statement          string   `json:"statement"`
+	EvidenceIDs        []string `json:"evidence_ids"`
+	CounterEvidenceIDs []string `json:"counter_evidence_ids,omitempty"`
+}
+
+type DiagnosisFollowup struct {
+	TargetIssueID string   `json:"target_issue_id"`
+	Question      string   `json:"question"`
+	EvidenceIDs   []string `json:"evidence_ids,omitempty"`
+}
+
+type DiagnosisEvidence struct {
+	ID        string    `json:"id"`
+	IssueID   string    `json:"issue_id"`
+	File      string    `json:"file"`
+	LineStart int64     `json:"line_start"`
+	LineEnd   int64     `json:"line_end"`
+	Content   string    `json:"content"`
+	SHA256    string    `json:"sha256"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type WorkflowDiagnosisEvent struct {
+	Sequence int       `json:"sequence"`
+	IssueID  string    `json:"issue_id"`
+	Type     string    `json:"type"`
+	Message  string    `json:"message"`
+	At       time.Time `json:"at"`
+}
+
+// Runtime secrets are never serialized in administrator responses.
+type DiagnosisRuntime struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	Approved  bool      `json:"approved"`
+	TokenHash string    `json:"-"`
+	LastSeen  time.Time `json:"last_seen"`
+}

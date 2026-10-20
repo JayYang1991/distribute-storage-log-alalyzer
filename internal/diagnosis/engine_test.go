@@ -1,0 +1,123 @@
+package diagnosis
+
+import (
+	"dist-log-analyzer/internal/config"
+	"dist-log-analyzer/internal/model"
+	"dist-log-analyzer/internal/store"
+	"testing"
+	"time"
+)
+
+func fixture(t *testing.T) *model.DiagnosisJob {
+	t.Helper()
+	cfg := model.DiagnosisConfig{Agents: []model.DiagnosisAgent{{ID: "expert", Instructions: "inspect", Executor: "builtin"}}, Bindings: []model.DiagnosisBinding{{Component: "storage", AgentID: "expert"}}, SREAgentID: "expert"}
+	j, err := NewJob("alice", "archive", model.AIWorkflowDefinition{Name: "write", Stages: []model.AIWorkflowStage{{Name: "persist", ComponentName: "storage"}}}, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return j
+}
+
+func finding() model.DiagnosisFinding {
+	return model.DiagnosisFinding{Summary: "缺少证据", Verdict: "insufficient", Unknowns: []string{"missing logs"}, Memory: "checked available evidence"}
+}
+
+func TestLeasesRejectStaleResultsAndPreserveMemory(t *testing.T) {
+	j := fixture(t)
+	now := time.Now()
+	r, err := Claim(j, "builtin", now)
+	if err != nil || r == nil {
+		t.Fatal(err)
+	}
+	if err := Checkpoint(j, r.ID, "builtin", "first observation", "searching", 0, now); err != nil {
+		t.Fatal(err)
+	}
+	Reap(j, now.Add(2*time.Minute))
+	r2, err := Claim(j, "builtin", now.Add(2*time.Minute))
+	if err != nil || r2 == nil {
+		t.Fatal(err)
+	}
+	if Issue(j, r2.IssueID).Memory != "first observation" {
+		t.Fatal("checkpoint lost")
+	}
+	if err := Complete(j, r.ID, "builtin", finding(), 1, now.Add(2*time.Minute)); err != ErrConflict {
+		t.Fatalf("stale result: %v", err)
+	}
+	if err := Complete(j, r2.ID, "builtin", finding(), 0, now.Add(2*time.Minute)); err != ErrConflict {
+		t.Fatalf("stale memory: %v", err)
+	}
+	if err := Complete(j, r2.ID, "builtin", finding(), 1, now.Add(2*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestVerificationBlocksSynthesisUntilReviewed(t *testing.T) {
+	j := fixture(t)
+	now := time.Now()
+	r, _ := Claim(j, "builtin", now)
+	f := finding()
+	f.Followups = []model.DiagnosisFollowup{{TargetIssueID: r.IssueID, Question: "confirm disk timing"}}
+	if err := Complete(j, r.ID, "builtin", f, 0, now); err != nil {
+		t.Fatal(err)
+	}
+	r2, _ := Claim(j, "builtin", now)
+	if r2 == nil || Issue(j, r2.IssueID).Kind != "verification" {
+		t.Fatal("synthesis bypassed pending verification")
+	}
+	if err := Complete(j, r2.ID, "builtin", finding(), 0, now); err != nil {
+		t.Fatal(err)
+	}
+	r3, _ := Claim(j, "builtin", now)
+	if r3 == nil || Issue(j, r3.IssueID).Kind != "synthesis" {
+		t.Fatal("synthesis did not become ready")
+	}
+	if err := Complete(j, r3.ID, "builtin", finding(), 0, now); err != nil {
+		t.Fatal(err)
+	}
+	if j.Issues[0].Status != "done" {
+		t.Fatal("root not finalized")
+	}
+}
+
+func TestRejectFabricatedEvidenceAndComponentRootCause(t *testing.T) {
+	j := fixture(t)
+	i := &j.Issues[1]
+	f := finding()
+	f.Observations = []model.DiagnosisClaim{{Statement: "disk error", EvidenceIDs: []string{"invented"}}}
+	if ValidateFinding(j, i, f) == nil {
+		t.Fatal("accepted fake evidence")
+	}
+	f = finding()
+	f.RootCauseComponent = "storage"
+	if ValidateFinding(j, i, f) == nil {
+		t.Fatal("component assigned final root cause")
+	}
+}
+
+func TestStoreReopenAndAtomicConflict(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.DataDir = t.TempDir()
+	s, err := store.NewStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := fixture(t)
+	if err = s.CreateDiagnosis(j); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.UpdateDiagnosis(j.ID, func(j *model.DiagnosisJob) error { j.Owner = "bad"; return ErrConflict }); err != ErrConflict {
+		t.Fatal(err)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = store.NewStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	got, err := s.GetDiagnosis(j.ID)
+	if err != nil || got.Owner != "alice" || len(got.Events) != 1 {
+		t.Fatalf("recovery failed: %+v %v", got, err)
+	}
+}
