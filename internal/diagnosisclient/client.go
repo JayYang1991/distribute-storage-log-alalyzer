@@ -135,6 +135,7 @@ func (c *Client) Run(ctx context.Context) error {
 			delay = 3 * time.Second
 			c.state("registered")
 			c.logf("[AgentClient] registered %s; approved=%t", rt.ID, rt.Approved)
+			c.reapSessions(ctx)
 		}
 		var task *diagnosis.Task
 		err := c.call(ctx, "claim", struct{}{}, &task)
@@ -158,6 +159,7 @@ func (c *Client) Run(ctx context.Context) error {
 }
 
 func (c *Client) execute(parent context.Context, t diagnosis.Task) {
+	defer c.reapSessions(parent)
 	ctx, cancel := context.WithDeadline(parent, t.Run.Deadline)
 	defer cancel()
 	c.logf("[AgentClient] issue %s run %s", t.Issue.ID, t.Run.ID)
@@ -192,6 +194,10 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		}
 	}()
 	executor, selectErr := c.selectedExecutor(t.Agent.ExecutorID)
+	var session *nativeSession
+	if selectErr == nil && nativeKind(executor.Kind) {
+		session, selectErr = c.issueSession(t, executor)
+	}
 	llm := ai.NewClient(executor.Model)
 	var usage model.DiagnosisUsage
 	complete := func(ctx context.Context, system, prompt string) (string, error) {
@@ -199,6 +205,9 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			return "", selectErr
 		}
 		if executor.Kind != "api" {
+			if session != nil {
+				return session.complete(ctx, system, prompt)
+			}
 			return c.commandComplete(ctx, executor, system, prompt)
 		}
 		var b strings.Builder
@@ -225,7 +234,11 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		err := c.call(ctx, "tool", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "tool": req}, &out)
 		return out, err
 	}
-	result, err := diagnosis.Execute(ctx, t, complete, tool, checkpoint)
+	execute := diagnosis.Execute
+	if session != nil {
+		execute = diagnosis.ExecuteSession
+	}
+	result, err := execute(ctx, t, complete, tool, checkpoint)
 	mu.Lock()
 	if err == nil {
 		err = c.call(ctx, "complete", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "revision": revision, "result": result, "usage": usage}, nil)

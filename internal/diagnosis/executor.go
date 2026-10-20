@@ -100,12 +100,23 @@ If verification is requested, do not assert a final root cause until its results
 // Execute uses a bounded JSON tool loop, shared by builtin and remote API
 // executors. The gateway, not this prompt, enforces file and task permissions.
 func Execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, checkpoint func(string, string) error) (model.DiagnosisFinding, error) {
+	return execute(ctx, t, complete, tool, checkpoint, false)
+}
+
+// ExecuteSession sends only the new user turn to an executor that retains its
+// own assistant/user history. API and generic command adapters use Execute.
+func ExecuteSession(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, checkpoint func(string, string) error) (model.DiagnosisFinding, error) {
+	return execute(ctx, t, complete, tool, checkpoint, true)
+}
+
+func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, checkpoint func(string, string) error, incremental bool) (model.DiagnosisFinding, error) {
 	data, _ := json.Marshal(t)
 	if len(data) > 160000 {
 		return model.DiagnosisFinding{}, errors.New("task context exceeds budget; narrow workflow scope")
 	}
 	system := executorInstructions + "\nExpert role:\n" + t.Agent.Instructions + "\nVersioned knowledge snapshot:\n" + t.Agent.Knowledge
 	prompt := "Task and previous memory:\n" + string(data)
+	contextBytes := len(prompt)
 	for step := 0; step < 20; step++ {
 		if err := ctx.Err(); err != nil {
 			return model.DiagnosisFinding{}, err
@@ -128,7 +139,13 @@ func Execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 			if step >= 2 {
 				return model.DiagnosisFinding{}, errors.New("expert returned invalid tool/result JSON")
 			}
-			prompt += "\nReturn valid JSON with exactly one tool or result."
+			if incremental {
+				prompt = "Return valid JSON with exactly one tool or result."
+				contextBytes += len(prompt)
+			} else {
+				prompt += "\nReturn valid JSON with exactly one tool or result."
+				contextBytes = len(prompt)
+			}
 			continue
 		}
 		if envelope.Result != nil {
@@ -141,8 +158,14 @@ func Execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 		if err != nil {
 			out, _ = json.Marshal(map[string]string{"error": err.Error()})
 		}
-		prompt += "\nAssistant tool request:\n" + raw + "\nTool result:\n" + string(out)
-		if len(prompt) > 250000 {
+		if incremental {
+			prompt = "Tool result:\n" + string(out)
+			contextBytes += len(raw) + len(prompt)
+		} else {
+			prompt += "\nAssistant tool request:\n" + raw + "\nTool result:\n" + string(out)
+			contextBytes = len(prompt)
+		}
+		if contextBytes > 250000 {
 			return model.DiagnosisFinding{}, fmt.Errorf("expert context budget exhausted")
 		}
 	}

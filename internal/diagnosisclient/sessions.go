@@ -1,0 +1,381 @@
+package diagnosisclient
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"dist-log-analyzer/internal/diagnosis"
+)
+
+type nativeSession struct {
+	JobID      string   `json:"job_id"`
+	IssueID    string   `json:"issue_id"`
+	ExecutorID string   `json:"executor_id"`
+	Kind       string   `json:"kind"`
+	ID         string   `json:"session_id"`
+	Retired    []string `json:"retired,omitempty"`
+	Broken     bool     `json:"broken,omitempty"`
+	Home       string   `json:"home"`
+	Project    string   `json:"project"`
+	dir        string
+	c          *Client
+	e          Executor
+}
+
+var uuidSession = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+var openCodeSession = regexp.MustCompile(`^ses_[A-Za-z0-9]+$`)
+
+var cliVersion = regexp.MustCompile(`\b([0-9]+)\.([0-9]+)\.([0-9]+)\b`)
+
+func supportsClaudeIssueProjects(version string) bool {
+	parts := cliVersion.FindStringSubmatch(version)
+	if len(parts) != 4 {
+		return false
+	}
+	major, _ := strconv.Atoi(parts[1])
+	minor, _ := strconv.Atoi(parts[2])
+	patch, _ := strconv.Atoi(parts[3])
+	return major > 2 || (major == 2 && (minor > 1 || (minor == 1 && patch >= 234)))
+}
+
+func (s *nativeSession) checkClaudeVersion(ctx context.Context, path string) error {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, path, "--version")
+	cmd.Env = executorEnvironment(s.c.Token)
+	hideExecutor(cmd)
+	var output limitedBuffer
+	output.limit = 512
+	cmd.Stdout, cmd.Stderr = &output, &output
+	if cmd.Run() != nil || !supportsClaudeIssueProjects(output.String()) {
+		return fmt.Errorf("Claude Code v2.1.234 or newer is required for isolated issue sessions")
+	}
+	return nil
+}
+
+func nativeKind(kind string) bool { return kind == "codex" || kind == "claude" || kind == "opencode" }
+
+func sessionHash(value string) string {
+	h := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(h[:16])
+}
+
+func (c *Client) sessionRoot() string {
+	return filepath.Join(c.WorkDir, "sessions", sessionHash(c.ManagerURL+"\x00"+c.Token))
+}
+
+func nativeHome(kind string) (string, error) {
+	key, name := "CODEX_HOME", ".codex"
+	if kind == "claude" {
+		key, name = "CLAUDE_CONFIG_DIR", ".claude"
+	}
+	home := os.Getenv(key)
+	if home == "" {
+		userHome, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		home = filepath.Join(userHome, name)
+	}
+	return filepath.Abs(home)
+}
+
+func (c *Client) issueSession(t diagnosis.Task, e Executor) (*nativeSession, error) {
+	config, _ := json.Marshal(e)
+	key := sessionHash(c.ManagerURL + "\x00" + c.Token + "\x00" + t.JobID + "\x00" + t.Issue.ID + "\x00" + t.Agent.ID + "\x00" + string(config))
+	dir, err := filepath.Abs(filepath.Join(c.sessionRoot(), key))
+	if err != nil {
+		return nil, err
+	}
+	if err = os.MkdirAll(filepath.Join(dir, "work"), 0700); err != nil {
+		return nil, err
+	}
+	s := &nativeSession{JobID: t.JobID, IssueID: t.Issue.ID, ExecutorID: e.ID, Kind: e.Kind, Project: "diagnosis-" + key, dir: dir, c: c, e: e}
+	if e.Kind == "claude" || e.Kind == "codex" {
+		s.Home, err = nativeHome(e.Kind)
+		if err != nil {
+			return nil, err
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "session.json"))
+	if err == nil {
+		var saved nativeSession
+		if len(data) > 64000 || json.Unmarshal(data, &saved) != nil || saved.JobID != s.JobID || saved.IssueID != s.IssueID || saved.ExecutorID != s.ExecutorID || saved.Kind != s.Kind || saved.Home != s.Home || saved.Project != s.Project {
+			return nil, fmt.Errorf("invalid local issue session state")
+		}
+		s.ID, s.Retired, s.Broken = saved.ID, saved.Retired, saved.Broken
+		for _, id := range append(append([]string{}, s.Retired...), s.ID) {
+			if id != "" && !validSessionID(s.Kind, id) {
+				return nil, fmt.Errorf("invalid native session ID")
+			}
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	if s.Broken {
+		if s.ID != "" {
+			s.Retired = append(s.Retired, s.ID)
+		}
+		s.ID, s.Broken = "", false
+	}
+	return s, s.save()
+}
+
+func validSessionID(kind, id string) bool {
+	if kind == "opencode" {
+		return openCodeSession.MatchString(id)
+	}
+	return uuidSession.MatchString(id)
+}
+
+func (s *nativeSession) save() error {
+	data, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(s.dir, ".session-")
+	if err != nil {
+		return err
+	}
+	name := f.Name()
+	defer os.Remove(name)
+	if err = f.Chmod(0600); err == nil {
+		_, err = f.Write(data)
+	}
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(name, filepath.Join(s.dir, "session.json"))
+}
+
+func (s *nativeSession) capture(output []byte) error {
+	for _, line := range bytes.Split(output, []byte{'\n'}) {
+		var event struct {
+			Type       string `json:"type"`
+			ThreadID   string `json:"thread_id"`
+			SessionID  string `json:"session_id"`
+			OpenCodeID string `json:"sessionID"`
+		}
+		if json.Unmarshal(line, &event) != nil {
+			continue
+		}
+		id := ""
+		switch s.Kind {
+		case "codex":
+			if event.Type == "thread.started" {
+				id = event.ThreadID
+			}
+		case "claude":
+			id = event.SessionID
+		case "opencode":
+			id = event.OpenCodeID
+		}
+		if id == "" {
+			continue
+		}
+		if !validSessionID(s.Kind, id) || (s.ID != "" && s.ID != id) {
+			return fmt.Errorf("executor returned an unexpected session ID")
+		}
+		s.ID = id
+	}
+	if s.ID == "" {
+		return fmt.Errorf("executor did not return a reusable session ID")
+	}
+	return s.save()
+}
+
+func (s *nativeSession) complete(ctx context.Context, system, prompt string) (string, error) {
+	answer, err := s.c.commandCompleteIn(ctx, s.e, system, prompt, filepath.Join(s.dir, "work"), s)
+	if err != nil {
+		s.Broken = true
+		_ = s.save()
+	}
+	return answer, err
+}
+
+func replaceEnvironment(env []string, key, value string) []string {
+	out := make([]string, 0, len(env)+1)
+	for _, entry := range env {
+		k, _, _ := strings.Cut(entry, "=")
+		if !strings.EqualFold(k, key) {
+			out = append(out, entry)
+		}
+	}
+	return append(out, key+"="+value)
+}
+
+// Cleanup only transcripts owned by this issue. Authentication and unrelated
+// native sessions remain in the CLI's original home.
+func (s *nativeSession) cleanup(ctx context.Context) error {
+	for _, id := range append(append([]string{}, s.Retired...), s.ID) {
+		if id == "" {
+			continue
+		}
+		if !validSessionID(s.Kind, id) {
+			return fmt.Errorf("invalid cleanup session ID")
+		}
+		switch s.Kind {
+		case "opencode":
+			command := s.e.Command
+			if command == "" {
+				command = "opencode"
+			}
+			path, err := resolveExecutable(command)
+			if err != nil {
+				return err
+			}
+			cleanupCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			cmd := exec.CommandContext(cleanupCtx, path, "session", "delete", id)
+			cmd.Dir = filepath.Join(s.dir, "work")
+			cmd.Env = openCodeEnvironment(executorEnvironment(s.c.Token))
+			var output limitedBuffer
+			output.limit = 4096
+			cmd.Stdout, cmd.Stderr = &output, &output
+			hideExecutor(cmd)
+			err = cmd.Run()
+			cancel()
+			// Native deletion reports a missing session with exit 1. Treat that
+			// exact ID as already cleaned, including after a partial GC attempt.
+			missing := strings.Contains(output.String(), "Session not found: "+id)
+			if err != nil && !missing {
+				return fmt.Errorf("opencode session cleanup pending")
+			}
+		case "codex":
+			if err := s.removeCodexRollout(id); err != nil {
+				return err
+			}
+		}
+		if s.ID == id {
+			s.ID = ""
+		}
+		remaining := []string{}
+		for _, retired := range s.Retired {
+			if retired != id {
+				remaining = append(remaining, retired)
+			}
+		}
+		s.Retired = remaining
+		if err := s.save(); err != nil {
+			return err
+		}
+	}
+	if s.Kind == "claude" {
+		// Project is derived from our directory key, never from provider output.
+		if s.Project != "diagnosis-"+filepath.Base(s.dir) {
+			return fmt.Errorf("invalid Claude project scope")
+		}
+		if err := os.RemoveAll(filepath.Join(s.Home, "projects", s.Project)); err != nil {
+			return err
+		}
+	}
+	return os.RemoveAll(s.dir)
+}
+
+func (s *nativeSession) removeCodexRollout(id string) error {
+	for _, name := range []string{"sessions", "archived_sessions"} {
+		root := filepath.Join(s.Home, name)
+		err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+			if os.IsNotExist(walkErr) {
+				return nil
+			}
+			if walkErr != nil {
+				return walkErr
+			}
+			if !d.Type().IsRegular() || !strings.HasPrefix(d.Name(), "rollout-") || !strings.HasSuffix(d.Name(), "-"+id+".jsonl") {
+				return nil
+			}
+			f, err := os.Open(path)
+			if err != nil {
+				return err
+			}
+			line, readErr := bufio.NewReader(io.LimitReader(f, 256<<10)).ReadBytes('\n')
+			f.Close()
+			if readErr != nil && readErr != io.EOF {
+				return readErr
+			}
+			var meta struct {
+				Type    string `json:"type"`
+				Payload struct {
+					ID  string `json:"id"`
+					CWD string `json:"cwd"`
+				} `json:"payload"`
+			}
+			if json.Unmarshal(line, &meta) != nil || meta.Type != "session_meta" || meta.Payload.ID != id || filepath.Clean(meta.Payload.CWD) != filepath.Join(s.dir, "work") {
+				return fmt.Errorf("refusing to remove an unowned Codex transcript")
+			}
+			return os.Remove(path)
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Called between issues and after execution, including after daemon restart.
+// Waiting for review/verification is not terminal and must retain the session.
+func (c *Client) reapSessions(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	entries, err := os.ReadDir(c.sessionRoot())
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if ctx.Err() != nil {
+			return
+		}
+		if !entry.IsDir() || !sessionDirectory.MatchString(entry.Name()) {
+			continue
+		}
+		dir := filepath.Join(c.sessionRoot(), entry.Name())
+		data, err := os.ReadFile(filepath.Join(dir, "session.json"))
+		var saved nativeSession
+		if err != nil || len(data) > 64000 || json.Unmarshal(data, &saved) != nil || !nativeKind(saved.Kind) {
+			continue
+		}
+		var status struct {
+			Terminal bool `json:"terminal"`
+		}
+		if c.call(ctx, "session-status", map[string]string{"job_id": saved.JobID, "issue_id": saved.IssueID}, &status) != nil || !status.Terminal {
+			continue
+		}
+		e, err := c.selectedExecutor(saved.ExecutorID)
+		if err != nil || e.Kind != saved.Kind {
+			continue
+		}
+		// Validate home and directory ownership again before any native cleanup.
+		home := ""
+		if e.Kind != "opencode" {
+			home, err = nativeHome(e.Kind)
+		}
+		if err != nil || saved.Home != home || saved.Project != "diagnosis-"+entry.Name() {
+			continue
+		}
+		saved.dir, _ = filepath.Abs(dir)
+		saved.c, saved.e = c, e
+		if saved.cleanup(ctx) != nil {
+			c.logf("[AgentClient] native session cleanup pending for issue %s", saved.IssueID)
+		}
+	}
+}
+
+var sessionDirectory = regexp.MustCompile(`^[a-f0-9]{32}$`)

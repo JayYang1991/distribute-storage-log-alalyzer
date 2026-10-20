@@ -65,6 +65,7 @@ export DIAGNOSIS_AI_API_KEY='<客户端模型凭据>'
 | `tool` | 在当前 Run 范围内调用工具 |
 | `complete` | 提交结构化结果与可选 usage |
 | `fail` | 提交执行错误；符合配置时转交备用专家，否则阻塞 |
+| `session-status` | 携带 job_id、issue_id，仅查询本 Runtime 曾执行的 Issue 是否结束，供原生会话清理使用 |
 
 领取结果包含 job_id、run、issue、agent、workflow、日志时间窗、组件报告与证据摘要，不包含 Manager/Worker 的绝对解包目录或用户登录凭据。后续请求携带 `job_id`、`run_id`；更新记忆/提交结果携带该 Issue 的 `revision`（即 memory_revision）。非空记忆检查点成功后 revision 加一。相同 Run 的相同结果重发可幂等确认，修改结果则冲突。
 
@@ -83,6 +84,8 @@ export DIAGNOSIS_AI_API_KEY='<客户端模型凭据>'
 `get_log_statistics` 逐文件复用现有扫描与白名单消噪，返回统计和有界事件样本；普通 search/read 返回原始日志，便于复核被消噪的事实。所有引用须使用网关生成的证据 ID。证据保存文件版本指纹、行号、内容摘要；检测到同一文件版本变化时拒绝混合新证据，需重新创建诊断。文件版本为元数据指纹，内容 SHA-256 对应保存的片段，不等价于整包不可变快照。
 
 ## 交叉验证与记忆
+
+Codex、Claude Code 和 OpenCode 按 Issue 复用各自原生 session；首轮注入角色与完整任务，工具循环后续轮次只传新增结果。映射保存在客户端 state_dir，daemon 重启或 SRE 等待验证后可按明确 ID 恢复。待审、阻塞和等待互证期间保留，Issue/Job 完成或取消后由客户端核实并清理。Manager 的 memory 检查点、结构化结论与证据继续作为持久状态，跨机器或原生会话失效后的下一次重试从检查点重建。API/通用 command 仍使用上下文重放。版本要求、清理范围和故障边界详见 [Agent CLI 会话生命周期](AGENT_CLI.md#同一-issue-的-session-与记忆生命周期)。
 
 专家结果通过 `followups` 提出带有目标组件 Issue ID、明确问题和证据引用的验证请求。平台按既有绑定创建验证子 Issue，所有验证结果完成后才允许 SRE 汇总。相同来源 Issue、目标 Issue 和问题去重；验证请求不建立相互等待的组件依赖。
 

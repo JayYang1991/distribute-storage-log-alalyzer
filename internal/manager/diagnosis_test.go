@@ -108,6 +108,51 @@ func TestDiagnosisRuntimeCredentialProvisioning(t *testing.T) {
 	}
 }
 
+func TestDiagnosisSessionStatusIsScopedToRuntimeHistory(t *testing.T) {
+	s, wf := diagnosisServer(t)
+	for _, key := range []string{"session-owner", "other-runtime"} {
+		h := sha256.Sum256([]byte(key))
+		if err := s.store.SaveDiagnosisRuntime(model.DiagnosisRuntime{ID: key, Approved: true, TokenHash: hex.EncodeToString(h[:])}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := model.DiagnosisConfig{Agents: []model.DiagnosisAgent{{ID: "expert", Executor: "remote", RuntimeIDs: []string{"session-owner"}, Instructions: "inspect storage"}}, Bindings: []model.DiagnosisBinding{{Component: "storage", AgentID: "expert"}}, SREAgentID: "expert"}
+	j, err := diagnosis.NewJob("admin", "archive", wf, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.store.CreateDiagnosis(j); err != nil {
+		t.Fatal(err)
+	}
+	task, err := s.claimDiagnosis("session-owner")
+	if err != nil || task == nil {
+		t.Fatal("no task", err)
+	}
+	body := map[string]string{"job_id": j.ID, "issue_id": task.Issue.ID}
+	w := diagnosisRequest(s, "POST", "client/session-status", "other-runtime", body)
+	if w.Code != 403 {
+		t.Fatalf("another runtime accessed issue state: %d", w.Code)
+	}
+	w = diagnosisRequest(s, "POST", "client/session-status", "session-owner", body)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"terminal":false`) {
+		t.Fatalf("active session: %d %s", w.Code, w.Body)
+	}
+	if err = s.store.UpdateDiagnosis(j.ID, func(j *model.DiagnosisJob) error { diagnosis.Issue(j, task.Issue.ID).Status = "in_review"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	w = diagnosisRequest(s, "POST", "client/session-status", "session-owner", body)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"terminal":false`) {
+		t.Fatal("review considered terminal", w.Code, w.Body)
+	}
+	if err = s.store.UpdateDiagnosis(j.ID, diagnosis.Cancel); err != nil {
+		t.Fatal(err)
+	}
+	w = diagnosisRequest(s, "POST", "client/session-status", "session-owner", body)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `"terminal":true`) {
+		t.Fatal("cancel did not end session", w.Code, w.Body)
+	}
+}
+
 func TestDiagnosisRemoteAuthorizationAndEvidence(t *testing.T) {
 	s, wf := diagnosisServer(t)
 	h := sha256.Sum256([]byte("runtime-secret"))

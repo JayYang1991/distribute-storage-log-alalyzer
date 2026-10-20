@@ -24,6 +24,9 @@ func TestMain(m *testing.M) {
 			time.Sleep(time.Minute)
 			os.Exit(0)
 		}
+		if strings.HasPrefix(kind, "session-") {
+			os.Exit(runNativeSessionHelper(strings.TrimPrefix(kind, "session-")))
+		}
 		input, _ := io.ReadAll(os.Stdin)
 		if !strings.Contains(string(input), "test-role") {
 			os.Exit(8)

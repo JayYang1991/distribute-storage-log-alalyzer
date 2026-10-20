@@ -442,6 +442,7 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 	}
 	var body struct {
 		JobID    string                 `json:"job_id"`
+		IssueID  string                 `json:"issue_id"`
 		RunID    string                 `json:"run_id"`
 		Revision int                    `json:"revision"`
 		Memory   string                 `json:"memory"`
@@ -462,6 +463,22 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 	}
 	if _, err = s.diagnosisOwner(j); err != nil {
 		http.Error(w, err.Error(), 403)
+		return
+	}
+	if parts[0] == "session-status" {
+		issue := diagnosis.Issue(j, body.IssueID)
+		owned := false
+		for _, run := range j.Runs {
+			if run.IssueID == body.IssueID && run.RuntimeID == rt.ID {
+				owned = true
+			}
+		}
+		if issue == nil || !owned {
+			http.Error(w, "runtime has no execution history for this issue", 403)
+			return
+		}
+		terminal := issue.Status == "done" || issue.Status == "cancelled" || j.Issues[0].Status == "done" || j.Issues[0].Status == "cancelled"
+		diagnosisJSON(w, 200, map[string]interface{}{"status": issue.Status, "terminal": terminal})
 		return
 	}
 	if parts[0] == "tool" {

@@ -102,6 +102,15 @@ func executorEnvironment(secrets ...string) []string {
 }
 
 func (c *Client) commandComplete(ctx context.Context, e Executor, system, prompt string) (string, error) {
+	dir, err := os.MkdirTemp(c.WorkDir, "diagnosis-exec-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(dir)
+	return c.commandCompleteIn(ctx, e, system, prompt, dir, nil)
+}
+
+func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prompt, dir string, session *nativeSession) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 	command := e.Command
@@ -111,6 +120,11 @@ func (c *Client) commandComplete(ctx context.Context, e Executor, system, prompt
 	path, err := resolveExecutable(command)
 	if err != nil {
 		return "", fmt.Errorf("configured executor is unavailable")
+	}
+	if session != nil && e.Kind == "claude" {
+		if err = session.checkClaudeVersion(ctx, path); err != nil {
+			return "", err
+		}
 	}
 	args := append([]string{}, e.Args...)
 	input := ""
@@ -122,9 +136,15 @@ func (c *Client) commandComplete(ctx context.Context, e Executor, system, prompt
 		if len(e.Args) > 0 {
 			return "", fmt.Errorf("codex adapter does not accept arbitrary arguments")
 		}
-		args = []string{"exec", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--json"}
+		args = []string{"exec", "--sandbox", "read-only", "--skip-git-repo-check", "--ignore-user-config", "--json"}
+		if session == nil {
+			args = append(args, "--ephemeral")
+		}
 		if e.Model.Model != "" {
 			args = append(args, "--model", e.Model.Model)
+		}
+		if session != nil && session.ID != "" {
+			args = append(args, "resume", session.ID)
 		}
 		args = append(args, "-")
 		input = system + "\n\nTask:\n" + prompt
@@ -132,7 +152,12 @@ func (c *Client) commandComplete(ctx context.Context, e Executor, system, prompt
 		if len(e.Args) > 0 {
 			return "", fmt.Errorf("claude adapter does not accept arbitrary arguments")
 		}
-		args = []string{"-p", "--output-format", "json", "--tools", "", "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`, "--no-session-persistence"}
+		args = []string{"-p", "--output-format", "json", "--tools", "", "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`}
+		if session == nil {
+			args = append(args, "--no-session-persistence")
+		} else if session.ID != "" {
+			args = append(args, "--resume", session.ID)
+		}
 		if e.Model.Model != "" {
 			args = append(args, "--model", e.Model.Model)
 		}
@@ -142,6 +167,9 @@ func (c *Client) commandComplete(ctx context.Context, e Executor, system, prompt
 			return "", fmt.Errorf("opencode adapter does not accept arbitrary arguments")
 		}
 		args = []string{"run", "--format", "json", "--agent", "dist-log-diagnosis"}
+		if session != nil && session.ID != "" {
+			args = append(args, "--session", session.ID)
+		}
 		if e.Model.Model != "" {
 			args = append(args, "--model", e.Model.Model)
 		}
@@ -149,16 +177,21 @@ func (c *Client) commandComplete(ctx context.Context, e Executor, system, prompt
 	default:
 		return "", fmt.Errorf("unsupported command adapter")
 	}
-	dir, err := os.MkdirTemp(c.WorkDir, "diagnosis-exec-")
-	if err != nil {
-		return "", err
+	if session != nil && session.ID != "" {
+		input = prompt
 	}
-	defer os.RemoveAll(dir)
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Dir = dir
 	cmd.Env = executorEnvironment(c.Token)
 	if e.Kind == "opencode" {
 		cmd.Env = openCodeEnvironment(cmd.Env)
+	}
+	if session != nil && e.Kind == "claude" {
+		cmd.Env = replaceEnvironment(cmd.Env, "CLAUDE_CONFIG_DIR", session.Home)
+		cmd.Env = replaceEnvironment(cmd.Env, "CLAUDE_CODE_PROJECT_DIR_NAME", session.Project)
+	}
+	if session != nil && e.Kind == "codex" {
+		cmd.Env = replaceEnvironment(cmd.Env, "CODEX_HOME", session.Home)
 	}
 	cmd.Stdin = strings.NewReader(input)
 	hideExecutor(cmd)
@@ -167,7 +200,13 @@ func (c *Client) commandComplete(ctx context.Context, e Executor, system, prompt
 	stderr.limit = 32 << 10
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if err = cmd.Run(); err != nil {
+	err = cmd.Run()
+	if session != nil {
+		if captureErr := session.capture(stdout.Bytes()); captureErr != nil && err == nil {
+			return "", captureErr
+		}
+	}
+	if err != nil {
 		return "", fmt.Errorf("agent executable failed; inspect local executor installation/login")
 	}
 	switch e.Kind {

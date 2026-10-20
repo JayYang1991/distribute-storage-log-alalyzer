@@ -254,14 +254,34 @@ Start-Service DistLogAgentCLI
 ## 执行协议与数据边界
 
 - API：使用本地模型配置，复用有预算的 JSON 工具循环。
-- Codex：`codex exec` 非交互模式，通过 stdin 输入角色与任务，使用 read-only sandbox、临时工作目录和 JSONL 输出解析最终消息；忽略用户 config.toml，避免默认加载其中的 MCP 配置，不使用绕过审批或 sandbox 的参数。需要支持 `--ignore-user-config` 的 CLI 版本；认证仍由本机 Codex 管理，自定义 provider 需要企业 JSON wrapper 接入。
-- Claude：print JSON 模式，禁用其原生工具并使用空的严格 MCP 配置，由本程序代理日志工具。
-- OpenCode：`opencode run --format json --agent dist-log-diagnosis`，角色、任务和记忆通过 stdin 输入，每轮创建新会话；解析完成的 text 事件，拒绝 error、截断或未正常结束的输出。专用 primary Agent 和全局权限设为 deny，禁用分享、自动升级及默认插件，使用临时工作目录。原生日志/文件/shell/MCP 工具不能代替平台授权日志工具。提供商认证仍由 OpenCode 管理；自定义全局插件及本机程序属于可信部署配置，需使用专用服务账号审查，不提供操作系统级隔离。OpenCode 本身可能在用户数据目录保存会话，应按日志数据保留策略管理。实现核对了 [官方 run 源码 v1.2.27](https://github.com/anomalyco/opencode/blob/v1.2.27/packages/opencode/src/cli/cmd/run.ts)、[CLI 参数](https://opencode.ai/docs/cli/)和[权限配置](https://opencode.ai/docs/permissions/)；目标安装须支持这些参数及 JSON 事件协议。
+- Codex：首次 `codex exec`，后续 `codex exec … resume <thread_id> -`；不使用 `--ephemeral`，通过 stdin 输入新一轮内容，保持 read-only sandbox、Issue 专用工作目录和 JSONL 结果解析；忽略用户 config.toml，避免默认加载其中的 MCP 配置，不使用绕过审批或 sandbox 的参数。需要支持 `--ignore-user-config` 和 `exec resume` 的 CLI 版本；认证仍由原来的 `CODEX_HOME` 管理，自定义 provider 需要企业 JSON wrapper 接入。协议参照 [OpenAI Docs：非交互会话恢复](https://developers.openai.com/codex/noninteractive/)。
+- Claude Code：print JSON 模式，首轮读取 `session_id`，后续 `--resume <session_id>`；移除 `--no-session-persistence`，禁用原生工具并使用空的严格 MCP 配置。原来的 `CLAUDE_CONFIG_DIR` 保持不变，Issue 专用项目名由 `CLAUDE_CODE_PROJECT_DIR_NAME` 指定，以便隔离与清理会话。**需要 Claude Code v2.1.234 或更新版本**；此变量的支持范围和恢复参数见 [官方会话文档](https://code.claude.com/docs/en/sessions)及 [CLI 参数](https://code.claude.com/docs/en/cli-reference)。
+- OpenCode：首次 `opencode run --format json --agent dist-log-diagnosis`，从事件读取 `sessionID`，后续追加 `--session <sessionID>`；解析完成的 text 事件，拒绝 error、截断或未正常结束的输出。专用 primary Agent 和全局权限设为 deny，禁用分享、自动升级及默认插件，使用 Issue 专用工作目录。原生日志/文件/shell/MCP 工具不能代替平台授权日志工具。提供商认证仍由 OpenCode 管理；自定义全局插件及本机程序属于可信部署配置，需使用专用服务账号审查，不提供操作系统级隔离。实现核对了 [官方 run 源码 v1.2.27](https://github.com/anomalyco/opencode/blob/v1.2.27/packages/opencode/src/cli/cmd/run.ts)、[CLI 参数](https://opencode.ai/docs/cli/)和[权限配置](https://opencode.ai/docs/permissions/)；目标安装须支持这些参数及 JSON 事件协议。
 - command：本机明确配置的可执行程序接收 `{"system":"...","prompt":"..."}`，返回与平台工具循环一致的 JSON envelope。该程序属于受信任的本地插件，不提供任意程序的操作系统级隔离保证。
 
 外部进程不继承 DIAGNOSIS_* / AGENT_CLI_* 控制面凭据环境变量；日志工具调用由 agent-cli 使用自己的凭据代理。CLI 自身的登录资料留在本机。模型调用内容仍可能发送给对应提供方，选择执行环境时需符合日志数据策略。
 
 协议、记忆、日志权限和 Issue 生命周期详见仓库 `docs/MULTI_AGENT_DIAGNOSIS.md`。Codex、Claude、OpenCode 适配器的解析有固定协议测试；实际第三方账号连通性需在目标环境验证，不会自动发起付费模型调用。
+
+## 同一 Issue 的 session 与记忆生命周期
+
+三个内置 CLI 都默认复用原生会话，无需新增配置字段。会话身份由 Manager/Runtime、Job ID、Issue ID、专家 ID 和本地执行器配置共同隔离，始终使用明确的 session ID，不使用 `--last` 或“继续最近会话”。同一执行器处理不同 Issue 时不会共用会话；同一 Issue 的专家或执行器配置改变时使用新的会话。
+
+1. 首轮创建原生会话，输入平台协议、角色职责、任务快照、Manager 保存的 memory 和已有证据/报告。
+2. 后续工具轮次恢复同一 session，只传新工具结果；JSON 格式修正也作为新一轮输入，不再重复拼接历史。原生 CLI 保留此前输入和输出，并按自身策略压缩上下文。
+3. 每次工具调用前仍提交 Manager memory 检查点；最终诊断结论、证据和最终 memory 仍由 Manager 保存。平台预算、租约、记忆版本和结果验证继续生效。
+4. 本地 session 映射原子写入 `state_dir/sessions/<运行环境摘要>/<Issue配置摘要>/session.json`，固定工作目录为其旁的 `work/`。daemon 重启、任务再次领取或 SRE 等待互证后再次执行，使用保存的明确 ID 恢复，并补发最新任务快照；同一轮内仍只传增量工具结果。
+5. 原生调用失败时标记该会话不可继续。下一次平台允许的重试创建新会话，从 Manager 最近检查点恢复；旧 ID 保留到最终清理。不会在不确定的失败后立即隐式重复调用模型。跨机器调度时不迁移原生 session 文件，依赖 Manager 检查点重建。
+
+**何时销毁：**`in_review`、`todo` 和等待互证不是结束状态，session 会保留。客户端执行后及周期性登记时查询 `POST /api/diagnosis/client/session-status`（`job_id`、`issue_id`）；该接口只允许 Runtime 查询自己曾执行过的 Issue。Issue 或整个 Job 变为 `done` / `cancelled` 后清理本地会话，通常在下一次检查时完成；daemon 停止时保留，重新启动后继续检查。
+
+- OpenCode 调用官方 `opencode session delete <id>`，确认成功或该 ID 已不存在后删除映射和专用工作目录。
+- Claude Code 删除本工具命名的专用 `projects/diagnosis-…` 目录中的 transcript、相关项目状态及本地映射，不触碰账号登录资料及其他项目。
+- Codex 只删除 session ID 匹配且首行元数据中的 ID、工作目录均属于当前 Issue 的 rollout 文件，再删除本地映射。原生数据库索引、工具自身运行日志和提供商侧记录不在此清理范围；不直接修改第三方 SQLite 内部表。
+
+Manager 失联、权限撤销、第三方工具不可用或清理失败时，保留会话等待核实/重试，避免误删仍需继续的 Issue。更换 Runtime 凭据、服务账号、CLI 数据目录或移除执行器前，应先完成/取消相关 Issue 并让旧客户端完成清理，否则旧作用域缓存可能需要运维按记录的 session ID 清理。会话文件可能包含诊断日志内容，服务账号和 state_dir 仍需适当文件权限；删除本地会话不等于删除 Manager 的诊断结果。
+
+API 与通用 `command` 执行器继续使用上下文重放；通用命令尚未约定原生 session 创建/恢复/删除协议，不会擅自传入第三方 CLI 参数。
 
 ## 常见接入问题
 
