@@ -181,12 +181,14 @@
       el("ma-agent-knowledge").value = agent?.knowledge || "";
       el("ma-agent-executor").value = agent?.executor || "builtin";
       el("ma-agent-runtimes").value = (agent?.runtime_ids || []).join(",");
+      el("ma-agent-local-executor").value = agent?.executor_id || "";
     },
 
     saveMultiAgentExpert() {
       const cfg = this.multiAgentConfig;
       cfg.sre_agent_id = el("ma-sre-agent").value;
       const agent = { id: el("ma-agent-id").value.trim(), name: el("ma-agent-name").value.trim(), instructions: el("ma-agent-instructions").value.trim(), knowledge: el("ma-agent-knowledge").value, executor: el("ma-agent-executor").value, runtime_ids: el("ma-agent-runtimes").value.split(",").map(id => id.trim()).filter(Boolean) };
+      agent.executor_id = agent.executor === "remote" ? el("ma-agent-local-executor").value.trim() : "";
       if (!agent.id || !agent.instructions) { el("ma-admin-message").textContent = "请填写专家 ID 和角色职责。"; return; }
       cfg.agents = cfg.agents.filter(item => item.id !== agent.id); cfg.agents.push(agent);
       if (!cfg.sre_agent_id) cfg.sre_agent_id = agent.id;
@@ -213,11 +215,18 @@
     async loadMultiAgentRuntimes() {
       const runtimes = await this.multiAgentRequest("runtimes");
       const container = el("ma-runtimes"); container.replaceChildren();
+      const options = el("ma-executor-options"); options.replaceChildren();
+      const executorIDs = new Set();
       runtimes.forEach(runtime => {
         const seen = new Date(runtime.last_seen).getTime();
         const online = seen > 0 && Date.now() - seen < 90000;
         const row = text("p", `${runtime.name} · ${runtime.id} · ${runtime.approved ? "已批准" : "未批准"} · ${online ? "在线" : "离线"} `);
         row.append(button(runtime.approved ? "停用" : "批准", async () => { try { await this.multiAgentRequest("runtimes/" + runtime.id, "PUT", { approved: !runtime.approved }); await this.loadMultiAgentRuntimes(); } catch (error) { el("ma-admin-message").textContent = error.message; } }));
+        row.append(text("span", ` · ${runtime.platform || "平台未上报"} · 客户端 ${runtime.client_version || "旧版"}`));
+        (runtime.agents || []).forEach(agent => {
+          row.append(text("span", `\n执行器 ${agent.id} (${agent.kind}) · ${agent.available ? "可执行" : "不可用"}${agent.version ? " · " + agent.version : ""}`));
+          if (runtime.approved && agent.available && !executorIDs.has(agent.id)) { executorIDs.add(agent.id); const option = text("option", agent.name || agent.id); option.value = agent.id; options.append(option); }
+        });
         container.append(row);
       });
     },

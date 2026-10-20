@@ -1,0 +1,110 @@
+package diagnosisclient
+
+import (
+	"context"
+	"dist-log-analyzer/internal/model"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestMain(m *testing.M) {
+	if kind := os.Getenv("TEST_EXECUTOR_HELPER"); kind != "" {
+		if os.Getenv("DIAGNOSIS_RUNTIME_TOKEN") != "" || os.Getenv("AGENT_CLI_TEST_TOKEN") != "" || os.Getenv("CUSTOM_RUNTIME_KEY") != "" {
+			os.Exit(9)
+		}
+		if kind == "hang" {
+			time.Sleep(time.Minute)
+			os.Exit(0)
+		}
+		input, _ := io.ReadAll(os.Stdin)
+		if !strings.Contains(string(input), "test-role") {
+			os.Exit(8)
+		}
+		answer := `{"result":{"summary":"checked","verdict":"insufficient","unknowns":["missing context"],"memory":"checked evidence"}}`
+		switch kind {
+		case "codex":
+			payload, _ := json.Marshal(map[string]interface{}{"type": "item.completed", "item": map[string]string{"type": "agent_message", "text": answer}})
+			fmt.Println(string(payload))
+		case "claude":
+			payload, _ := json.Marshal(map[string]interface{}{"result": answer, "is_error": false})
+			fmt.Println(string(payload))
+		default:
+			var envelope map[string]string
+			if json.Unmarshal(input, &envelope) != nil || envelope["system"] != "test-role" {
+				os.Exit(7)
+			}
+			fmt.Print(answer)
+		}
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+func TestCommandAdaptersAndCredentialIsolation(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DIAGNOSIS_RUNTIME_TOKEN", "must-not-inherit")
+	t.Setenv("AGENT_CLI_TEST_TOKEN", "must-not-inherit")
+	t.Setenv("CUSTOM_RUNTIME_KEY", "custom-token")
+	for _, kind := range []string{"command", "codex", "claude"} {
+		t.Run(kind, func(t *testing.T) {
+			t.Setenv("TEST_EXECUTOR_HELPER", kind)
+			c := Client{WorkDir: t.TempDir(), Token: "custom-token"}
+			answer, e := c.commandComplete(context.Background(), Executor{ID: kind, Kind: kind, Command: exe}, "test-role", "test-task")
+			if e != nil || !strings.Contains(answer, `"verdict":"insufficient"`) {
+				t.Fatalf("%s: %s %v", kind, answer, e)
+			}
+		})
+	}
+}
+
+func TestCommandCancellation(t *testing.T) {
+	exe, _ := os.Executable()
+	t.Setenv("TEST_EXECUTOR_HELPER", "hang")
+	c := Client{WorkDir: t.TempDir()}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+	if _, err := c.commandComplete(ctx, Executor{ID: "hang", Kind: "command", Command: exe}, "test-role", "task"); err == nil {
+		t.Fatal("canceled command succeeded")
+	}
+	if time.Since(started) > 5*time.Second {
+		t.Fatal("command cancellation did not stop process promptly")
+	}
+}
+
+func TestRegistrationRecoversAfterManagerFailure(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	var registrations atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "register") {
+			if registrations.Add(1) == 1 {
+				w.WriteHeader(503)
+				return
+			}
+			fmt.Fprint(w, `{"id":"runtime","approved":true}`)
+			return
+		}
+		fmt.Fprint(w, "null")
+		cancel()
+	}))
+	defer server.Close()
+	c := Client{ManagerURL: server.URL, Token: "test-token", Model: model.AIConfig{BaseURL: server.URL, Model: "unused"}}
+	if err := c.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if registrations.Load() < 2 {
+		t.Fatal("client exited instead of retrying registration")
+	}
+}

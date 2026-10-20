@@ -328,3 +328,34 @@ func TestDiagnosisNoiseStatisticsAndSymlinkBoundary(t *testing.T) {
 		t.Fatal("out-of-archive symlink exposed")
 	}
 }
+
+func TestDiagnosisExecutableRegistrationControlsRouting(t *testing.T) {
+	s, wf := diagnosisServer(t)
+	h := sha256.Sum256([]byte("exec-key"))
+	if err := s.store.SaveDiagnosisRuntime(model.DiagnosisRuntime{ID: "runtime", Approved: true, TokenHash: hex.EncodeToString(h[:])}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := model.DiagnosisConfig{Agents: []model.DiagnosisAgent{{ID: "expert", Executor: "remote", ExecutorID: "storage-cli", RuntimeIDs: []string{"runtime"}, Instructions: "inspect storage"}}, Bindings: []model.DiagnosisBinding{{Component: "storage", AgentID: "expert"}}, SREAgentID: "expert"}
+	j, err := diagnosis.NewJob("admin", "archive", wf, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.store.CreateDiagnosis(j); err != nil {
+		t.Fatal(err)
+	}
+	if task, err := s.claimDiagnosis("runtime"); err != nil || task != nil {
+		t.Fatal("unregistered executor received work", err)
+	}
+	w := diagnosisRequest(s, "POST", "client/register", "exec-key", map[string]interface{}{"platform": "linux/amd64", "client_version": "test", "agents": []model.DiagnosisCapability{{ID: "storage-cli", Kind: "command", Available: true}}})
+	if w.Code != 200 {
+		t.Fatalf("register: %d %s", w.Code, w.Body)
+	}
+	task, err := s.claimDiagnosis("runtime")
+	if err != nil || task == nil || task.Agent.ExecutorID != "storage-cli" {
+		t.Fatal("registered capability was not routed", err)
+	}
+	w = diagnosisRequest(s, "POST", "client/register", "exec-key", map[string]interface{}{"approved": true})
+	if w.Code != 400 {
+		t.Fatal("client supplied approval in manifest")
+	}
+}

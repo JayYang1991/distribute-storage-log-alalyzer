@@ -261,10 +261,18 @@ func (s *Server) handleDiagnosisAdmin(w http.ResponseWriter, r *http.Request, pa
 				for _, rt := range runtimes {
 					if rt.ID == id && rt.Approved {
 						found = true
+						if agent.ExecutorID != "" {
+							found = false
+							for _, capability := range rt.Agents {
+								if capability.ID == agent.ExecutorID && capability.Available {
+									found = true
+								}
+							}
+						}
 					}
 				}
 				if !found {
-					http.Error(w, "运行环境不存在或未批准："+id, 400)
+					http.Error(w, "运行环境未批准或没有注册所选执行器："+id, 400)
 					return
 				}
 			}
@@ -363,6 +371,35 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		w.WriteHeader(405)
 		return
 	}
+	var registration struct {
+		Platform string                      `json:"platform"`
+		Version  string                      `json:"client_version"`
+		Agents   []model.DiagnosisCapability `json:"agents"`
+	}
+	if parts[0] == "register" {
+		if e := diagnosisDecode(w, r, &registration); e != nil {
+			diagnosisError(w, e)
+			return
+		}
+		if len(registration.Agents) > 32 || len(registration.Platform) > 80 || len(registration.Version) > 80 {
+			http.Error(w, "runtime manifest too large", 400)
+			return
+		}
+		seen := map[string]bool{}
+		for _, a := range registration.Agents {
+			if a.ID == "" || len(a.ID) > 80 || seen[a.ID] || len(a.Name) > 100 || len(a.Version) > 512 {
+				http.Error(w, "invalid executor manifest", 400)
+				return
+			}
+			seen[a.ID] = true
+			switch a.Kind {
+			case "api", "command", "codex", "claude":
+			default:
+				http.Error(w, "unsupported executor kind", 400)
+				return
+			}
+		}
+	}
 	s.diagnosisMu.Lock()
 	rt, err := s.authenticateDiagnosisRuntime(r)
 	if err != nil {
@@ -371,6 +408,7 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		return
 	}
 	if parts[0] == "register" {
+		rt.Platform, rt.ClientVersion, rt.Agents = registration.Platform, registration.Version, registration.Agents
 		rt.LastSeen = time.Now().UTC()
 		err = s.store.SaveDiagnosisRuntime(rt)
 		s.diagnosisMu.Unlock()

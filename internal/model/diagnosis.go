@@ -17,6 +17,7 @@ type DiagnosisAgent struct {
 	Knowledge    string   `json:"knowledge,omitempty"`
 	Executor     string   `json:"executor"` // builtin or remote
 	RuntimeIDs   []string `json:"runtime_ids,omitempty"`
+	ExecutorID   string   `json:"executor_id,omitempty"`
 }
 
 type DiagnosisBinding struct {
@@ -141,9 +142,20 @@ type WorkflowDiagnosisEvent struct {
 
 // Runtime secrets are never serialized in administrator responses.
 type DiagnosisRuntime struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Approved  bool      `json:"approved"`
-	TokenHash string    `json:"-"`
-	LastSeen  time.Time `json:"last_seen"`
+	ID            string                `json:"id"`
+	Name          string                `json:"name"`
+	Approved      bool                  `json:"approved"`
+	TokenHash     string                `json:"-"`
+	LastSeen      time.Time             `json:"last_seen"`
+	Platform      string                `json:"platform,omitempty"`
+	ClientVersion string                `json:"client_version,omitempty"`
+	Agents        []DiagnosisCapability `json:"agents,omitempty"`
+}
+
+type DiagnosisCapability struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Kind      string `json:"kind"`
+	Available bool   `json:"available"`
+	Version   string `json:"version,omitempty"`
 }

@@ -1,0 +1,252 @@
+package diagnosisclient
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+
+	"dist-log-analyzer/internal/model"
+)
+
+// Executor configuration is local and never accepted from a Manager task.
+// command protocol: JSON {system,prompt} on stdin, one expert envelope on stdout.
+type Executor struct {
+	ID        string         `json:"id"`
+	Name      string         `json:"name"`
+	Kind      string         `json:"kind"` // api, command, codex, claude
+	Command   string         `json:"command,omitempty"`
+	Args      []string       `json:"args,omitempty"`
+	Model     model.AIConfig `json:"model,omitempty"`
+	APIKeyEnv string         `json:"api_key_env,omitempty"`
+}
+
+func (c *Client) localExecutors() []Executor {
+	if len(c.Executors) > 0 {
+		return c.Executors
+	}
+	return []Executor{{ID: "api", Name: "Model API", Kind: "api", Model: c.Model}}
+}
+
+func (c *Client) Discover(ctx context.Context) []model.DiagnosisCapability {
+	items := []model.DiagnosisCapability{}
+	for _, e := range c.localExecutors() {
+		cap := model.DiagnosisCapability{ID: e.ID, Name: e.Name, Kind: e.Kind}
+		if e.Kind == "api" {
+			cap.Available = e.Model.BaseURL != "" && e.Model.Model != ""
+		} else {
+			command := e.Command
+			if command == "" {
+				command = e.Kind
+			}
+			path, err := resolveExecutable(command)
+			cap.Available = err == nil
+			if err == nil && (e.Kind == "codex" || e.Kind == "claude") {
+				probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+				cmd := exec.CommandContext(probe, path, "--version")
+				cmd.Env = executorEnvironment(c.Token)
+				hideExecutor(cmd)
+				var output limitedBuffer
+				output.limit = 512
+				cmd.Stdout = &output
+				cmd.Stderr = &output
+				if cmd.Run() == nil {
+					cap.Version = strings.TrimSpace(output.String())
+				}
+				cancel()
+			}
+		}
+		items = append(items, cap)
+	}
+	return items
+}
+
+type limitedBuffer struct {
+	bytes.Buffer
+	limit int
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if b.Len()+len(p) > b.limit {
+		return 0, fmt.Errorf("executor output budget exceeded")
+	}
+	return b.Buffer.Write(p)
+}
+
+func executorEnvironment(secrets ...string) []string {
+	env := []string{}
+	for _, entry := range os.Environ() {
+		key, value, _ := strings.Cut(entry, "=")
+		upper := strings.ToUpper(key)
+		if strings.HasPrefix(upper, "DIAGNOSIS_") || strings.HasPrefix(upper, "AGENT_CLI_") {
+			continue
+		}
+		secret := false
+		for _, token := range secrets {
+			if token != "" && value == token {
+				secret = true
+			}
+		}
+		if secret {
+			continue
+		}
+		env = append(env, entry)
+	}
+	return env
+}
+
+func (c *Client) commandComplete(ctx context.Context, e Executor, system, prompt string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+	command := e.Command
+	if command == "" {
+		command = e.Kind
+	}
+	path, err := resolveExecutable(command)
+	if err != nil {
+		return "", fmt.Errorf("configured executor is unavailable")
+	}
+	args := append([]string{}, e.Args...)
+	input := ""
+	switch e.Kind {
+	case "command":
+		data, _ := json.Marshal(map[string]string{"system": system, "prompt": prompt})
+		input = string(data)
+	case "codex":
+		if len(e.Args) > 0 {
+			return "", fmt.Errorf("codex adapter does not accept arbitrary arguments")
+		}
+		args = []string{"exec", "--sandbox", "read-only", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--json"}
+		if e.Model.Model != "" {
+			args = append(args, "--model", e.Model.Model)
+		}
+		args = append(args, "-")
+		input = system + "\n\nTask:\n" + prompt
+	case "claude":
+		if len(e.Args) > 0 {
+			return "", fmt.Errorf("claude adapter does not accept arbitrary arguments")
+		}
+		args = []string{"-p", "--output-format", "json", "--tools", "", "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`, "--no-session-persistence"}
+		if e.Model.Model != "" {
+			args = append(args, "--model", e.Model.Model)
+		}
+		input = system + "\n\nTask:\n" + prompt
+	default:
+		return "", fmt.Errorf("unsupported command adapter")
+	}
+	dir, err := os.MkdirTemp(c.WorkDir, "diagnosis-exec-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(dir)
+	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Dir = dir
+	cmd.Env = executorEnvironment(c.Token)
+	cmd.Stdin = strings.NewReader(input)
+	hideExecutor(cmd)
+	var stdout, stderr limitedBuffer
+	stdout.limit = 2 << 20
+	stderr.limit = 32 << 10
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err = cmd.Run(); err != nil {
+		return "", fmt.Errorf("agent executable failed; inspect local executor installation/login")
+	}
+	switch e.Kind {
+	case "codex":
+		answer := ""
+		for _, line := range strings.Split(stdout.String(), "\n") {
+			var event struct {
+				Type string `json:"type"`
+				Item struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				} `json:"item"`
+			}
+			if json.Unmarshal([]byte(line), &event) == nil && event.Type == "item.completed" && event.Item.Type == "agent_message" {
+				answer = event.Item.Text
+			}
+		}
+		if answer == "" {
+			return "", fmt.Errorf("codex produced no final agent message")
+		}
+		return answer, nil
+	case "claude":
+		var result struct {
+			Result  string `json:"result"`
+			IsError bool   `json:"is_error"`
+		}
+		if json.Unmarshal(stdout.Bytes(), &result) != nil || result.IsError || result.Result == "" {
+			return "", fmt.Errorf("claude produced no final result")
+		}
+		return result.Result, nil
+	default:
+		return strings.TrimSpace(stdout.String()), nil
+	}
+}
+
+func resolveExecutable(command string) (string, error) {
+	path, err := exec.LookPath(command)
+	if err != nil {
+		return "", err
+	}
+	if runtime.GOOS == "windows" {
+		ext := strings.ToLower(filepath.Ext(path))
+		if ext != ".exe" && ext != ".com" {
+			return "", fmt.Errorf("native executable required on Windows")
+		}
+	}
+	return path, nil
+}
+
+func (c *Client) selectedExecutor(id string) (Executor, error) {
+	if id == "" {
+		id = c.DefaultExecutor
+	}
+	items := c.localExecutors()
+	if id == "" && len(items) > 0 {
+		id = items[0].ID
+	}
+	for _, e := range items {
+		if e.ID == id {
+			return e, nil
+		}
+	}
+	return Executor{}, fmt.Errorf("requested executor is not registered locally")
+}
+
+func ValidateExecutors(items []Executor) error {
+	ids := map[string]bool{}
+	for _, e := range items {
+		if e.ID == "" || len(e.ID) > 80 || ids[e.ID] {
+			return fmt.Errorf("executor IDs must be unique and 1..80 bytes")
+		}
+		ids[e.ID] = true
+		switch e.Kind {
+		case "api":
+			if e.Model.BaseURL == "" || e.Model.Model == "" {
+				return fmt.Errorf("API executor requires base_url and model")
+			}
+		case "command":
+			if e.Command == "" {
+				return fmt.Errorf("command executor requires a command")
+			}
+		case "codex", "claude":
+			if len(e.Args) > 0 {
+				return fmt.Errorf("built-in CLI adapters do not accept custom args")
+			}
+		default:
+			return fmt.Errorf("unknown executor kind %q", e.Kind)
+		}
+		if e.Command != "" && filepath.Ext(e.Command) == ".ps1" {
+			return fmt.Errorf("use a native executable or an explicitly configured JSON wrapper")
+		}
+	}
+	return nil
+}

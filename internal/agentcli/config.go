@@ -1,0 +1,104 @@
+package agentcli
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+
+	"dist-log-analyzer/internal/diagnosisclient"
+)
+
+type Config struct {
+	ManagerURL      string                     `json:"manager_url"`
+	Token           string                     `json:"runtime_token,omitempty"`
+	TokenEnv        string                     `json:"runtime_token_env,omitempty"`
+	StateDir        string                     `json:"state_dir,omitempty"`
+	DefaultExecutor string                     `json:"default_executor,omitempty"`
+	Executors       []diagnosisclient.Executor `json:"executors"`
+}
+
+func DefaultConfigPath() string {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "agent-cli.json"
+	}
+	return filepath.Join(dir, "dist-log-agent", "config.json")
+}
+
+func LoadConfig(path string) (Config, error) {
+	var cfg Config
+	f, err := os.Open(path)
+	if err != nil {
+		return cfg, err
+	}
+	defer f.Close()
+	d := json.NewDecoder(io.LimitReader(f, 1<<20))
+	d.DisallowUnknownFields()
+	if err = d.Decode(&cfg); err != nil {
+		return cfg, err
+	}
+	if d.Decode(&struct{}{}) != io.EOF {
+		return cfg, fmt.Errorf("configuration must contain one JSON object")
+	}
+	return cfg, nil
+}
+
+func SaveConfig(path string, cfg Config) error {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	// Configuration edits are explicit local administrative operations. Keep
+	// secrets out of stdout, restrict Unix permissions, and avoid partial writes.
+	f, err := os.CreateTemp(filepath.Dir(path), ".agent-cli-config-")
+	if err != nil {
+		return err
+	}
+	temp := f.Name()
+	defer os.Remove(temp)
+	if err = f.Chmod(0600); err == nil {
+		_, err = f.Write(append(data, '\n'))
+	}
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(temp, path)
+}
+
+func (cfg Config) StatePath(configPath string) string {
+	dir := cfg.StateDir
+	if dir == "" {
+		dir = "state"
+	}
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(filepath.Dir(configPath), dir)
+	}
+	return dir
+}
+
+func (cfg Config) Client(configPath, version string) *diagnosisclient.Client {
+	token := cfg.Token
+	if cfg.TokenEnv != "" {
+		token = os.Getenv(cfg.TokenEnv)
+	}
+	items := append([]diagnosisclient.Executor{}, cfg.Executors...)
+	for n := range items {
+		if items[n].APIKeyEnv != "" {
+			items[n].Model.APIKey = os.Getenv(items[n].APIKeyEnv)
+		}
+	}
+	return &diagnosisclient.Client{ManagerURL: cfg.ManagerURL, Token: token, Executors: items, DefaultExecutor: cfg.DefaultExecutor, WorkDir: cfg.StatePath(configPath), Version: version}
+}

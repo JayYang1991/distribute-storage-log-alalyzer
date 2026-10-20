@@ -1,0 +1,217 @@
+package agentcli
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sync"
+	"time"
+
+	bolt "go.etcd.io/bbolt"
+)
+
+type daemonAddress struct {
+	Address string `json:"address"`
+	Token   string `json:"token"`
+}
+type Status struct {
+	PID     int       `json:"pid"`
+	Started time.Time `json:"started"`
+	State   string    `json:"state"`
+	Version string    `json:"version"`
+}
+
+func stateDirectory(path string) (string, error) {
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		return "", err
+	}
+	return cfg.StatePath(path), nil
+}
+
+func Control(path, op string) (Status, error) {
+	var status Status
+	dir, err := stateDirectory(path)
+	if err != nil {
+		return status, err
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "daemon.json"))
+	if err != nil {
+		return status, fmt.Errorf("daemon is not running")
+	}
+	var address daemonAddress
+	if json.Unmarshal(data, &address) != nil {
+		return status, fmt.Errorf("invalid daemon state")
+	}
+	host, _, err := net.SplitHostPort(address.Address)
+	if err != nil || host != "127.0.0.1" {
+		return status, fmt.Errorf("invalid local daemon address")
+	}
+	method := http.MethodGet
+	if op == "stop" {
+		method = http.MethodPost
+	}
+	req, err := http.NewRequest(method, "http://"+address.Address+"/"+op, bytes.NewReader(nil))
+	if err != nil {
+		return status, err
+	}
+	req.Header.Set("Authorization", "Bearer "+address.Token)
+	client := &http.Client{Timeout: 3 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(req)
+	if err != nil {
+		return status, fmt.Errorf("daemon is not running")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return status, fmt.Errorf("local daemon rejected control request")
+	}
+	err = json.NewDecoder(io.LimitReader(resp.Body, 64000)).Decode(&status)
+	return status, err
+}
+
+func Start(path string) error {
+	if _, err := Control(path, "status"); err == nil {
+		return fmt.Errorf("daemon already running")
+	}
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		return err
+	}
+	c := cfg.Client(path, "")
+	if err = c.Validate(); err != nil {
+		return err
+	}
+	dir := cfg.StatePath(path)
+	if err = os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	logFile, err := os.OpenFile(filepath.Join(dir, "launcher.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	defer logFile.Close()
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	cmd := exec.Command(exe, "run", "--config", path)
+	cmd.Stdout = logFile
+	cmd.Stderr = logFile
+	cmd.Dir = filepath.Dir(path)
+	detachDaemon(cmd)
+	if err = cmd.Start(); err != nil {
+		return err
+	}
+	pid := cmd.Process.Pid
+	_ = cmd.Process.Release()
+	for n := 0; n < 50; n++ {
+		if status, e := Control(path, "status"); e == nil && status.PID == pid {
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return fmt.Errorf("daemon did not become ready; inspect %s", filepath.Join(dir, "launcher.log"))
+}
+
+func Stop(path string) error {
+	if _, err := Control(path, "stop"); err != nil {
+		return err
+	}
+	for n := 0; n < 60; n++ {
+		if _, err := Control(path, "status"); err != nil {
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return fmt.Errorf("daemon is still stopping")
+}
+
+func RunDaemon(parent context.Context, path, version string) error {
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		return err
+	}
+	client := cfg.Client(path, version)
+	if err = client.Validate(); err != nil {
+		return err
+	}
+	dir := cfg.StatePath(path)
+	if err = os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	lock, err := bolt.Open(filepath.Join(dir, "daemon.lock"), 0600, &bolt.Options{Timeout: time.Second})
+	if err != nil {
+		return fmt.Errorf("daemon already running or state locked")
+	}
+	defer lock.Close()
+	logs, err := openLog(dir)
+	if err != nil {
+		return err
+	}
+	defer logs.Close()
+	client.Logger = log.New(logs, "", log.LstdFlags)
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	var key [32]byte
+	if _, err = rand.Read(key[:]); err != nil {
+		listener.Close()
+		return err
+	}
+	address := daemonAddress{Address: listener.Addr().String(), Token: hex.EncodeToString(key[:])}
+	data, _ := json.Marshal(address)
+	stateFile := filepath.Join(dir, "daemon.json")
+	if err = os.WriteFile(stateFile, data, 0600); err != nil {
+		listener.Close()
+		return err
+	}
+	defer os.Remove(stateFile)
+	var mu sync.Mutex
+	status := Status{PID: os.Getpid(), Started: time.Now().UTC(), State: "starting", Version: version}
+	client.OnState = func(state string) { mu.Lock(); status.State = state; mu.Unlock() }
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+address.Token)) != 1 {
+			w.WriteHeader(401)
+			return
+		}
+		if (r.URL.Path != "/status" || r.Method != "GET") && (r.URL.Path != "/stop" || r.Method != "POST") {
+			w.WriteHeader(404)
+			return
+		}
+		mu.Lock()
+		snapshot := status
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(snapshot)
+		if r.URL.Path == "/stop" {
+			cancel()
+		}
+	})
+	server := &http.Server{Handler: mux, ReadHeaderTimeout: 3 * time.Second, WriteTimeout: 3 * time.Second}
+	go func() {
+		if e := server.Serve(listener); e != nil && e != http.ErrServerClosed {
+			log.Print("[AgentCLI] control listener stopped")
+			cancel()
+		}
+	}()
+	err = client.Run(ctx)
+	shutdown, closeCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer closeCancel()
+	_ = server.Shutdown(shutdown)
+	return err
+}

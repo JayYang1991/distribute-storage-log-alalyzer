@@ -1,0 +1,20 @@
+[Unit]
+Description=Distributed log diagnosis Agent CLI
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+# Set User and paths for the account that owns the agent CLI logins.
+User=dist-log-agent
+WorkingDirectory=/opt/dist-log-agent
+EnvironmentFile=-/etc/dist-log-agent/agent-cli.env
+ExecStart=/opt/dist-log-agent/agent-cli run --config /etc/dist-log-agent/config.json
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

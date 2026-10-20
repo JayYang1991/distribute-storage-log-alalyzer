@@ -157,7 +157,7 @@ func Reap(j *model.DiagnosisJob, now time.Time) {
 	}
 }
 
-func Claim(j *model.DiagnosisJob, runtime string, now time.Time) (*model.DiagnosisRun, error) {
+func Claim(j *model.DiagnosisJob, runtime string, now time.Time, capabilities ...[]string) (*model.DiagnosisRun, error) {
 	Reap(j, now)
 	for _, r := range j.Runs {
 		if r.RuntimeID == runtime && r.Status == "running" {
@@ -176,6 +176,19 @@ func Claim(j *model.DiagnosisJob, runtime string, now time.Time) (*model.Diagnos
 				if id == runtime {
 					allowed = true
 				}
+			}
+		}
+		if a.Executor == "remote" && a.ExecutorID != "" {
+			found := false
+			for _, list := range capabilities {
+				for _, id := range list {
+					if id == a.ExecutorID {
+						found = true
+					}
+				}
+			}
+			if !found {
+				allowed = false
 			}
 		}
 		if !allowed {

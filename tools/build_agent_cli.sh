@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+set -euo pipefail
+agent_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$agent_root"
+agent_version="${AGENT_CLI_VERSION:-$(git describe --tags --always --dirty)}"
+agent_output="$agent_root/dist/agent-cli"
+mkdir -p "$agent_output"
+# This script does not delete dist/ or other release artifacts.
+for agent_target in ${AGENT_CLI_TARGETS:-linux-amd64 linux-arm64 windows-amd64 windows-arm64}; do
+    agent_os="${agent_target%-*}"
+    agent_arch="${agent_target#*-}"
+    case "$agent_target" in linux-amd64|linux-arm64|windows-amd64|windows-arm64) ;; *) echo "Unsupported target: $agent_target" >&2; exit 1 ;; esac
+    agent_name=agent-cli
+    if [ "$agent_os" = windows ]; then agent_name=agent-cli.exe; fi
+    mkdir -p "$agent_output/$agent_target"
+    echo "Building $agent_target"
+    CGO_ENABLED=0 GOOS="$agent_os" GOARCH="$agent_arch" go build -trimpath -ldflags="-s -w -X main.Version=$agent_version" -o "$agent_output/$agent_target/$agent_name" ./cmd/agent-cli
+    cp docs/AGENT_CLI.md "$agent_output/$agent_target/README.md"
+    cp scripts/agent-cli/config.example.json "$agent_output/$agent_target/config.example.json"
+    if [ "$agent_os" = windows ]; then
+        cp scripts/agent-cli/install-windows-service.ps1 "$agent_output/$agent_target/"
+    else
+        cp scripts/agent-cli/agent-cli.service "$agent_output/$agent_target/"
+    fi
+done
+python3 - "$agent_output" <<'PY'
+import hashlib,pathlib,sys,tarfile,zipfile
+root=pathlib.Path(sys.argv[1])
+artifacts=[]
+for directory in sorted(root.iterdir()):
+    if not directory.is_dir() or directory.name not in {'linux-amd64','linux-arm64','windows-amd64','windows-arm64'}:continue
+    prefix='agent-cli-'+directory.name
+    if directory.name.startswith('windows-'):
+        target=root/(prefix+'.zip')
+        with zipfile.ZipFile(target,'w',zipfile.ZIP_DEFLATED) as archive:
+            for item in sorted(directory.iterdir()):archive.write(item,prefix+'/'+item.name)
+    else:
+        target=root/(prefix+'.tar.gz')
+        with tarfile.open(target,'w:gz') as archive:archive.add(directory,arcname=prefix)
+    artifacts.append(target)
+with (root/'SHA256SUMS').open('w',encoding='ascii') as checksum:
+    for item in artifacts:checksum.write(hashlib.sha256(item.read_bytes()).hexdigest()+'  '+item.name+'\n')
+print('Artifacts: '+str(root))
+PY

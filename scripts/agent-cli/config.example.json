@@ -1,0 +1,33 @@
+{
+  "manager_url": "https://analyzer.example.internal",
+  "runtime_token_env": "DIAGNOSIS_RUNTIME_TOKEN",
+  "state_dir": "state",
+  "default_executor": "codex",
+  "executors": [
+    {
+      "id": "codex",
+      "name": "Local Codex CLI",
+      "kind": "codex",
+      "command": "codex"
+    },
+    {
+      "id": "claude",
+      "name": "Local Claude CLI",
+      "kind": "claude",
+      "command": "claude"
+    },
+    {
+      "id": "storage-api",
+      "name": "Storage expert model API",
+      "kind": "api",
+      "api_key_env": "DIAGNOSIS_AI_API_KEY",
+      "model": {
+        "enabled": true,
+        "provider": "openai",
+        "base_url": "https://model.example.internal/v1",
+        "model": "replace-with-your-model",
+        "timeout_sec": 300
+      }
+    }
+  ]
+}

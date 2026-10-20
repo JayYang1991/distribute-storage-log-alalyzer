@@ -20,6 +20,7 @@ import (
 func (s *Server) claimDiagnosis(runtime string) (*diagnosis.Task, error) {
 	s.diagnosisMu.Lock()
 	defer s.diagnosisMu.Unlock()
+	var capabilities []string
 	if runtime != "builtin" && !strings.HasPrefix(runtime, "builtin/") {
 		runtimes, e := s.store.ListDiagnosisRuntimes()
 		if e != nil {
@@ -29,6 +30,11 @@ func (s *Server) claimDiagnosis(runtime string) (*diagnosis.Task, error) {
 		for _, rt := range runtimes {
 			if rt.ID == runtime && rt.Approved {
 				approved = true
+				for _, a := range rt.Agents {
+					if a.Available {
+						capabilities = append(capabilities, a.ID)
+					}
+				}
 			}
 		}
 		if !approved {
@@ -77,7 +83,7 @@ func (s *Server) claimDiagnosis(runtime string) (*diagnosis.Task, error) {
 			continue
 		}
 		// Probe on the detached snapshot to avoid writing idle jobs every poll.
-		r, e := diagnosis.Claim(j, runtime, now)
+		r, e := diagnosis.Claim(j, runtime, now, capabilities)
 		if e != nil {
 			return nil, e
 		}
@@ -86,7 +92,7 @@ func (s *Server) claimDiagnosis(runtime string) (*diagnosis.Task, error) {
 		}
 		var task *diagnosis.Task
 		err = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
-			r, e := diagnosis.Claim(job, runtime, now)
+			r, e := diagnosis.Claim(job, runtime, now, capabilities)
 			if e != nil {
 				return e
 			}

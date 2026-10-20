@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -20,10 +21,16 @@ import (
 )
 
 type Client struct {
-	ManagerURL string
-	Token      string
-	Model      model.AIConfig
-	HTTP       *http.Client
+	ManagerURL      string
+	Token           string
+	Model           model.AIConfig
+	HTTP            *http.Client
+	Executors       []Executor
+	DefaultExecutor string
+	WorkDir         string
+	Version         string
+	OnState         func(string)
+	Logger          *log.Logger
 }
 
 func (c *Client) call(ctx context.Context, op string, body interface{}, out interface{}) error {
@@ -52,7 +59,7 @@ func (c *Client) call(ctx context.Context, op string, body interface{}, out inte
 	return json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(out)
 }
 
-func (c *Client) Run(ctx context.Context) error {
+func (c *Client) prepare() error {
 	u, err := url.Parse(c.ManagerURL)
 	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return fmt.Errorf("invalid manager URL")
@@ -60,24 +67,86 @@ func (c *Client) Run(ctx context.Context) error {
 	if u.Scheme != "https" && u.Hostname() != "localhost" && u.Hostname() != "127.0.0.1" && u.Hostname() != "::1" {
 		return fmt.Errorf("remote manager connections require HTTPS")
 	}
-	if c.Token == "" || c.Model.BaseURL == "" || c.Model.Model == "" {
-		return fmt.Errorf("runtime token, AI base URL and model required")
+	if c.Token == "" {
+		return fmt.Errorf("runtime token required")
+	}
+	if err := ValidateExecutors(c.localExecutors()); err != nil {
+		return err
+	}
+	if c.DefaultExecutor != "" {
+		if _, err := c.selectedExecutor(c.DefaultExecutor); err != nil {
+			return err
+		}
 	}
 	if c.HTTP == nil {
 		c.HTTP = &http.Client{Timeout: 45 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
 	}
+	return nil
+}
+
+func (c *Client) Validate() error { return c.prepare() }
+
+func (c *Client) Register(ctx context.Context) (model.DiagnosisRuntime, error) {
 	var rt model.DiagnosisRuntime
-	if err = c.call(ctx, "register", struct{}{}, &rt); err != nil {
+	if err := c.prepare(); err != nil {
+		return rt, err
+	}
+	err := c.call(ctx, "register", map[string]interface{}{"platform": runtime.GOOS + "/" + runtime.GOARCH, "client_version": c.Version, "agents": c.Discover(ctx)}, &rt)
+	return rt, err
+}
+
+func (c *Client) state(value string) {
+	if c.OnState != nil {
+		c.OnState(value)
+	}
+}
+
+func (c *Client) logf(format string, args ...interface{}) {
+	logger := c.Logger
+	if logger == nil {
+		logger = log.Default()
+	}
+	logger.Printf(format, args...)
+}
+
+func (c *Client) Run(ctx context.Context) error {
+	if err := c.prepare(); err != nil {
 		return err
 	}
-	log.Printf("[AgentClient] registered %s; approved=%t", rt.ID, rt.Approved)
+	lastRegistration := time.Time{}
+	delay := 3 * time.Second
 	for ctx.Err() == nil {
+		if time.Since(lastRegistration) > 30*time.Second {
+			rt, err := c.Register(ctx)
+			if err != nil {
+				c.state("disconnected")
+				c.logf("[AgentClient] registration unavailable; retrying")
+				select {
+				case <-ctx.Done():
+					return nil
+				case <-time.After(delay):
+				}
+				if delay < 30*time.Second {
+					delay *= 2
+				}
+				continue
+			}
+			lastRegistration = time.Now()
+			delay = 3 * time.Second
+			c.state("registered")
+			c.logf("[AgentClient] registered %s; approved=%t", rt.ID, rt.Approved)
+		}
 		var task *diagnosis.Task
-		err = c.call(ctx, "claim", struct{}{}, &task)
+		err := c.call(ctx, "claim", struct{}{}, &task)
 		if err == nil && task != nil {
+			c.state("executing")
 			c.execute(ctx, *task)
 		} else if err != nil {
-			log.Print("[AgentClient] waiting for manager access or capacity")
+			c.state("waiting_access_or_connection")
+			lastRegistration = time.Time{}
+			c.logf("[AgentClient] waiting for manager access or capacity")
+		} else {
+			c.state("idle")
 		}
 		select {
 		case <-ctx.Done():
@@ -91,7 +160,7 @@ func (c *Client) Run(ctx context.Context) error {
 func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	ctx, cancel := context.WithDeadline(parent, t.Run.Deadline)
 	defer cancel()
-	log.Printf("[AgentClient] issue %s run %s", t.Issue.ID, t.Run.ID)
+	c.logf("[AgentClient] issue %s run %s", t.Issue.ID, t.Run.ID)
 	var mu sync.Mutex
 	revision := t.Issue.MemoryRevision
 	checkpoint := func(memory, phase string) error {
@@ -122,9 +191,16 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			}
 		}
 	}()
-	llm := ai.NewClient(c.Model)
+	executor, selectErr := c.selectedExecutor(t.Agent.ExecutorID)
+	llm := ai.NewClient(executor.Model)
 	var usage model.DiagnosisUsage
 	complete := func(ctx context.Context, system, prompt string) (string, error) {
+		if selectErr != nil {
+			return "", selectErr
+		}
+		if executor.Kind != "api" {
+			return c.commandComplete(ctx, executor, system, prompt)
+		}
 		var b strings.Builder
 		outcome, err := llm.StreamChatWithOutcome(ctx, prompt, ai.AssemblyResult{Prompt: prompt, SystemPrompt: system}, func(chunk string) error {
 			if b.Len()+len(chunk) > 64000 {
@@ -158,6 +234,6 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	if err != nil {
 		// Keep provider errors and local credentials out of platform diagnostics.
 		_ = c.call(ctx, "fail", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "error": "远程专家执行或结果校验失败；请检查客户端连接与模型输出协议"}, nil)
-		log.Printf("[AgentClient] run %s failed", t.Run.ID)
+		c.logf("[AgentClient] run %s failed", t.Run.ID)
 	}
 }
