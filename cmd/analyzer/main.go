@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"dist-log-analyzer/internal/config"
+	"dist-log-analyzer/internal/diagnosisclient"
 	"dist-log-analyzer/internal/diskutil"
 	"dist-log-analyzer/internal/manager"
 	"dist-log-analyzer/internal/model"
@@ -37,6 +38,13 @@ func main() {
 		runManager(os.Args[2:])
 	case "worker":
 		runWorker(os.Args[2:])
+	case "agent-client":
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		client := diagnosisclient.Client{ManagerURL: os.Getenv("DIAGNOSIS_MANAGER_URL"), Token: os.Getenv("DIAGNOSIS_RUNTIME_TOKEN"), Model: model.AIConfig{Enabled: true, Provider: os.Getenv("DIAGNOSIS_AI_PROVIDER"), BaseURL: os.Getenv("DIAGNOSIS_AI_BASE_URL"), APIKey: os.Getenv("DIAGNOSIS_AI_API_KEY"), Model: os.Getenv("DIAGNOSIS_AI_MODEL"), TimeoutSec: 300}}
+		if err := client.Run(ctx); err != nil {
+			log.Fatal(err)
+		}
 	case "version", "-v", "--version":
 		fmt.Printf("分布式系统日志分析系统 (Distributed System Log Analyzer)\n")
 		fmt.Printf("版本: %s\n", Version)
@@ -56,6 +64,7 @@ func printHelp() {
 可用子命令:
   manager    启动管理组件服务（提供 Web 管理界面、多用户空间隔离、集群调度与一键远程安装）
   worker     启动业务分析计算节点（负责解压、分布式检索与故障诊断）
+  agent-client  启动远程诊断专家客户端（使用 DIAGNOSIS_* 环境变量配置）
   version    查看系统版本与构建信息
 
 示例:

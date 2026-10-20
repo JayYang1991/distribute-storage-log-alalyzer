@@ -45,6 +45,7 @@ type Server struct {
 	admissionMu         sync.Mutex
 	serverCtx           context.Context
 	serverCancel        context.CancelFunc
+	diagnosisMu         sync.Mutex
 }
 
 func (s *Server) ServerContext() context.Context {
@@ -244,6 +245,8 @@ func (s *Server) Start(ctx context.Context) error {
 	model.SafeGo("SessionCleanup", func() { s.startSessionCleanup(ctx) })
 
 	mux := http.NewServeMux()
+	mux.HandleFunc("/api/diagnosis/", s.handleDiagnosis)
+	model.SafeGo("DiagnosisScheduler", func() { s.startDiagnosisScheduler(ctx) })
 
 	// 静态前端文件托管
 	if s.staticFS != nil {

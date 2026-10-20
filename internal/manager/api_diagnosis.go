@@ -1,0 +1,472 @@
+package manager
+
+import (
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"dist-log-analyzer/internal/diagnosis"
+	"dist-log-analyzer/internal/model"
+	"dist-log-analyzer/internal/store"
+)
+
+func diagnosisJSON(w http.ResponseWriter, status int, v interface{}) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+func diagnosisDecode(w http.ResponseWriter, r *http.Request, v interface{}) error {
+	r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
+	d := json.NewDecoder(r.Body)
+	d.DisallowUnknownFields()
+	if err := d.Decode(v); err != nil {
+		return err
+	}
+	if err := d.Decode(&struct{}{}); err != io.EOF {
+		return errors.New("expected one JSON object")
+	}
+	return nil
+}
+func diagnosisError(w http.ResponseWriter, err error) {
+	status := http.StatusBadRequest
+	if errors.Is(err, store.ErrDiagnosisNotFound) {
+		status = http.StatusNotFound
+	}
+	if errors.Is(err, diagnosis.ErrConflict) {
+		status = http.StatusConflict
+	}
+	http.Error(w, err.Error(), status)
+}
+
+func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
+	if s.cfg != nil && s.cfg.HAMode != "" && s.cfg.HAMode != "standalone" {
+		http.Error(w, "多 Agent 诊断当前仅支持 standalone Manager", http.StatusServiceUnavailable)
+		return
+	}
+	path := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/diagnosis/"), "/")
+	parts := strings.Split(path, "/")
+	if parts[0] == "client" {
+		s.handleDiagnosisClient(w, r, parts[1:])
+		return
+	}
+	u, err := s.authenticateStrictHeader(r)
+	if err != nil {
+		http.Error(w, "需要有效登录凭据", http.StatusUnauthorized)
+		return
+	}
+	if u.Status != "active" || u.Role == "guest" {
+		http.Error(w, "无权执行诊断操作", http.StatusForbidden)
+		return
+	}
+	if parts[0] == "config" || parts[0] == "runtimes" {
+		if u.Role != "admin" {
+			http.Error(w, "需要管理员权限", http.StatusForbidden)
+			return
+		}
+		s.handleDiagnosisAdmin(w, r, parts)
+		return
+	}
+	if parts[0] != "jobs" {
+		http.NotFound(w, r)
+		return
+	}
+	if len(parts) == 1 {
+		switch r.Method {
+		case http.MethodGet:
+			jobs, e := s.store.ListDiagnoses()
+			if e != nil {
+				diagnosisError(w, e)
+				return
+			}
+			out := []map[string]interface{}{}
+			for n := len(jobs) - 1; n >= 0 && len(out) < 100; n-- {
+				j := &jobs[n]
+				if s.canViewDiagnosis(u, j) {
+					out = append(out, map[string]interface{}{"id": j.ID, "archive_id": j.ArchiveID, "title": j.Workflow.Name, "status": j.Issues[0].Status, "created_at": j.CreatedAt, "issue_count": len(j.Issues)})
+				}
+			}
+			diagnosisJSON(w, 200, out)
+		case http.MethodPost:
+			var body struct {
+				ArchiveID string                     `json:"archive_id"`
+				Workflow  model.AIWorkflowDefinition `json:"workflow"`
+			}
+			if err := diagnosisDecode(w, r, &body); err != nil {
+				diagnosisError(w, err)
+				return
+			}
+			if !s.canUserAccessArchive(u, body.ArchiveID) {
+				http.Error(w, "无归档访问权限", 403)
+				return
+			}
+			archive, e := s.store.GetArchive(body.ArchiveID)
+			if e != nil || archive.Status != "ready" || archive.ExtractPath == "" {
+				http.Error(w, "归档尚未就绪", 400)
+				return
+			}
+			cfg, e := s.store.GetDiagnosisConfig()
+			if e != nil {
+				diagnosisError(w, e)
+				return
+			}
+			job, e := diagnosis.NewJob(u.Username, body.ArchiveID, body.Workflow, cfg)
+			if e != nil {
+				diagnosisError(w, e)
+				return
+			}
+			if e = s.store.CreateDiagnosis(job); e != nil {
+				diagnosisError(w, e)
+				return
+			}
+			diagnosisJSON(w, 201, job)
+		default:
+			w.WriteHeader(405)
+		}
+		return
+	}
+	j, err := s.store.GetDiagnosis(parts[1])
+	if err != nil {
+		diagnosisError(w, err)
+		return
+	}
+	if !s.canViewDiagnosis(u, j) {
+		http.Error(w, "无诊断访问权限", 403)
+		return
+	}
+	if len(parts) == 2 && r.Method == http.MethodGet {
+		diagnosisJSON(w, 200, j)
+		return
+	}
+	if len(parts) == 3 && parts[2] == "events" && r.Method == http.MethodGet {
+		s.streamDiagnosisEvents(w, r, u, j.ID)
+		return
+	}
+	if len(parts) == 3 && parts[2] == "cancel" && r.Method == http.MethodPost {
+		err = s.store.UpdateDiagnosis(j.ID, diagnosis.Cancel)
+		if err != nil {
+			diagnosisError(w, err)
+			return
+		}
+		diagnosisJSON(w, 200, map[string]bool{"ok": true})
+		return
+	}
+	if len(parts) == 4 && parts[2] == "retry" && r.Method == http.MethodPost {
+		err = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
+			i := diagnosis.Issue(job, parts[3])
+			if i == nil {
+				return store.ErrDiagnosisNotFound
+			}
+			if job.Issues[0].Status != "in_progress" || i.Status != "blocked" || i.Attempts >= 3 {
+				return diagnosis.ErrConflict
+			}
+			i.Status, i.Phase, i.Error = "todo", "retry_queued", ""
+			diagnosis.Event(job, i.ID, "issue.retry", "用户请求重试")
+			return nil
+		})
+		if err != nil {
+			diagnosisError(w, err)
+			return
+		}
+		diagnosisJSON(w, 200, map[string]bool{"ok": true})
+		return
+	}
+	http.NotFound(w, r)
+}
+
+func (s *Server) canViewDiagnosis(u *model.User, j *model.DiagnosisJob) bool {
+	return (u.Role == "admin" || u.Username == j.Owner) && s.canUserAccessArchive(u, j.ArchiveID)
+}
+
+func (s *Server) handleDiagnosisAdmin(w http.ResponseWriter, r *http.Request, parts []string) {
+	if parts[0] == "config" && len(parts) == 1 {
+		if r.Method == http.MethodGet {
+			cfg, err := s.store.GetDiagnosisConfig()
+			if err != nil {
+				diagnosisError(w, err)
+				return
+			}
+			diagnosisJSON(w, 200, cfg)
+			return
+		}
+		if r.Method != http.MethodPut {
+			w.WriteHeader(405)
+			return
+		}
+		var cfg model.DiagnosisConfig
+		if err := diagnosisDecode(w, r, &cfg); err != nil {
+			diagnosisError(w, err)
+			return
+		}
+		if err := diagnosis.ValidateConfig(cfg); err != nil {
+			diagnosisError(w, err)
+			return
+		}
+		s.diagnosisMu.Lock()
+		defer s.diagnosisMu.Unlock()
+		runtimes, err := s.store.ListDiagnosisRuntimes()
+		if err != nil {
+			diagnosisError(w, err)
+			return
+		}
+		for _, agent := range cfg.Agents {
+			for _, id := range agent.RuntimeIDs {
+				found := false
+				for _, rt := range runtimes {
+					if rt.ID == id && rt.Approved {
+						found = true
+					}
+				}
+				if !found {
+					http.Error(w, "运行环境不存在或未批准："+id, 400)
+					return
+				}
+			}
+		}
+		if err = s.store.SaveDiagnosisConfig(cfg); err != nil {
+			diagnosisError(w, err)
+			return
+		}
+		cfg, err = s.store.GetDiagnosisConfig()
+		if err != nil {
+			diagnosisError(w, err)
+			return
+		}
+		diagnosisJSON(w, 200, cfg)
+		return
+	}
+	s.diagnosisMu.Lock()
+	defer s.diagnosisMu.Unlock()
+	runtimes, err := s.store.ListDiagnosisRuntimes()
+	if err != nil {
+		diagnosisError(w, err)
+		return
+	}
+	if len(parts) == 1 && r.Method == http.MethodGet {
+		diagnosisJSON(w, 200, runtimes)
+		return
+	}
+	if len(parts) == 1 && r.Method == http.MethodPost {
+		var body struct {
+			Name string `json:"name"`
+		}
+		if err := diagnosisDecode(w, r, &body); err != nil {
+			diagnosisError(w, err)
+			return
+		}
+		if strings.TrimSpace(body.Name) == "" || len(body.Name) > 100 {
+			http.Error(w, "运行环境名称必填且不超过100字节", 400)
+			return
+		}
+		token := diagnosis.ID("rt-key-")
+		h := sha256.Sum256([]byte(token))
+		rt := model.DiagnosisRuntime{ID: diagnosis.ID("runtime-"), Name: body.Name, TokenHash: hex.EncodeToString(h[:])}
+		if err = s.store.SaveDiagnosisRuntime(rt); err != nil {
+			diagnosisError(w, err)
+			return
+		}
+		diagnosisJSON(w, 201, map[string]interface{}{"runtime": rt, "token": token})
+		return
+	}
+	if len(parts) == 2 && r.Method == http.MethodPut {
+		var body struct {
+			Approved bool `json:"approved"`
+		}
+		if err := diagnosisDecode(w, r, &body); err != nil {
+			diagnosisError(w, err)
+			return
+		}
+		for _, rt := range runtimes {
+			if rt.ID == parts[1] {
+				rt.Approved = body.Approved
+				if err = s.store.SaveDiagnosisRuntime(rt); err != nil {
+					diagnosisError(w, err)
+					return
+				}
+				diagnosisJSON(w, 200, rt)
+				return
+			}
+		}
+		http.NotFound(w, r)
+		return
+	}
+	w.WriteHeader(405)
+}
+
+func (s *Server) authenticateDiagnosisRuntime(r *http.Request) (model.DiagnosisRuntime, error) {
+	if r.URL.RawQuery != "" {
+		return model.DiagnosisRuntime{}, errors.New("runtime query parameters prohibited")
+	}
+	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	h := sha256.Sum256([]byte(token))
+	hash := hex.EncodeToString(h[:])
+	runtimes, err := s.store.ListDiagnosisRuntimes()
+	if err != nil {
+		return model.DiagnosisRuntime{}, err
+	}
+	for _, rt := range runtimes {
+		if subtle.ConstantTimeCompare([]byte(hash), []byte(rt.TokenHash)) == 1 {
+			return rt, nil
+		}
+	}
+	return model.DiagnosisRuntime{}, errors.New("invalid runtime credential")
+}
+
+func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, parts []string) {
+	if r.Method != http.MethodPost || len(parts) != 1 {
+		w.WriteHeader(405)
+		return
+	}
+	s.diagnosisMu.Lock()
+	rt, err := s.authenticateDiagnosisRuntime(r)
+	if err != nil {
+		s.diagnosisMu.Unlock()
+		http.Error(w, "运行环境认证失败", 401)
+		return
+	}
+	if parts[0] == "register" {
+		rt.LastSeen = time.Now().UTC()
+		err = s.store.SaveDiagnosisRuntime(rt)
+		s.diagnosisMu.Unlock()
+		if err != nil {
+			diagnosisError(w, err)
+			return
+		}
+		diagnosisJSON(w, 200, rt)
+		return
+	}
+	if !rt.Approved {
+		s.diagnosisMu.Unlock()
+		http.Error(w, "运行环境尚未批准或已被停用", 403)
+		return
+	}
+	rt.LastSeen = time.Now().UTC()
+	err = s.store.SaveDiagnosisRuntime(rt)
+	s.diagnosisMu.Unlock()
+	if err != nil {
+		diagnosisError(w, err)
+		return
+	}
+	if parts[0] == "claim" {
+		task, e := s.claimDiagnosis(rt.ID)
+		if e != nil {
+			diagnosisError(w, e)
+			return
+		}
+		diagnosisJSON(w, 200, task)
+		return
+	}
+	var body struct {
+		JobID    string                 `json:"job_id"`
+		RunID    string                 `json:"run_id"`
+		Revision int                    `json:"revision"`
+		Memory   string                 `json:"memory"`
+		Phase    string                 `json:"phase"`
+		Error    string                 `json:"error"`
+		Tool     diagnosis.ToolRequest  `json:"tool"`
+		Result   model.DiagnosisFinding `json:"result"`
+	}
+	if err = diagnosisDecode(w, r, &body); err != nil {
+		diagnosisError(w, err)
+		return
+	}
+	j, err := s.store.GetDiagnosis(body.JobID)
+	if err != nil {
+		diagnosisError(w, err)
+		return
+	}
+	if _, err = s.diagnosisOwner(j); err != nil {
+		http.Error(w, err.Error(), 403)
+		return
+	}
+	if parts[0] == "tool" {
+		out, e := s.diagnosisTool(r.Context(), body.JobID, body.RunID, rt.ID, body.Tool)
+		if e != nil {
+			diagnosisError(w, e)
+			return
+		}
+		diagnosisJSON(w, 200, out)
+		return
+	}
+	err = s.store.UpdateDiagnosis(body.JobID, func(j *model.DiagnosisJob) error {
+		switch parts[0] {
+		case "heartbeat":
+			return diagnosis.Checkpoint(j, body.RunID, rt.ID, body.Memory, body.Phase, body.Revision, time.Now())
+		case "complete":
+			body.Result.Report = diagnosisReport(&body.Result)
+			return diagnosis.Complete(j, body.RunID, rt.ID, body.Result, body.Revision, time.Now())
+		case "fail":
+			if len(body.Error) > 1000 {
+				return errors.New("error too long")
+			}
+			return diagnosis.Fail(j, body.RunID, rt.ID, body.Error, time.Now())
+		default:
+			return errors.New("unknown client operation")
+		}
+	})
+	if err != nil {
+		diagnosisError(w, err)
+		return
+	}
+	diagnosisJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) streamDiagnosisEvents(w http.ResponseWriter, r *http.Request, u *model.User, id string) {
+	after, _ := strconv.Atoi(r.URL.Query().Get("after"))
+	if after < 0 {
+		after = 0
+	}
+	if h, e := strconv.Atoi(r.Header.Get("Last-Event-ID")); e == nil && h > after {
+		after = h
+	}
+	f, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "streaming unsupported", 500)
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		j, err := s.store.GetDiagnosis(id)
+		if err != nil {
+			return
+		}
+		current, err := s.store.GetUserByUsername(u.Username)
+		if err != nil || !s.canViewDiagnosis(current, j) {
+			return
+		}
+		for _, event := range j.Events {
+			if event.Sequence > after {
+				data, _ := json.Marshal(event)
+				if _, err = fmt.Fprintf(w, "id: %d\ndata: %s\n\n", event.Sequence, data); err != nil {
+					return
+				}
+				after = event.Sequence
+			}
+		}
+		if _, err = fmt.Fprint(w, ": heartbeat\n\n"); err != nil {
+			return
+		}
+		f.Flush()
+		if j.Issues[0].Status != "in_progress" {
+			return
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-s.ServerContext().Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}

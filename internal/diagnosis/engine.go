@@ -161,7 +161,7 @@ func Claim(j *model.DiagnosisJob, runtime string, now time.Time) (*model.Diagnos
 			continue
 		}
 		a := Agent(j, issue.AgentID)
-		allowed := runtime == "builtin" && a.Executor == "builtin"
+		allowed := (runtime == "builtin" || strings.HasPrefix(runtime, "builtin/")) && a.Executor == "builtin"
 		if a.Executor == "remote" {
 			for _, id := range a.RuntimeIDs {
 				if id == runtime {
