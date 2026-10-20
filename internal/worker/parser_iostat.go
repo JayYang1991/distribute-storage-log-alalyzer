@@ -1169,7 +1169,7 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 					}
 					totalClusterIOPS += st.AvgIOPS
 
-					mType, mReason := ClassifyDeviceMedia(dev, st.MinAwait, st.PeakIOPS, nil)
+					mType, mReason := ClassifyDeviceMediaWithProfile(dev, st.MinAwait, st.AvgAwait, st.PeakIOPS, st.AvgIOPS, nil)
 					st.MediaType = mType
 					st.MediaReason = mReason
 					statsMap[dev] = st
@@ -1766,7 +1766,7 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 
 		totalClusterIOPS += st.AvgIOPS
 
-		mType, mReason := ClassifyDeviceMedia(dev, st.MinAwait, st.PeakIOPS, nil)
+		mType, mReason := ClassifyDeviceMediaWithProfile(dev, st.MinAwait, st.AvgAwait, st.PeakIOPS, st.AvgIOPS, nil)
 		st.MediaType = mType
 		st.MediaReason = mReason
 		statsMap[dev] = st

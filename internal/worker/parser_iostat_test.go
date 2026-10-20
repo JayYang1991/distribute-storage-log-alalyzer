@@ -194,7 +194,7 @@ func TestNativeIostat_HeatmapAndSlowDiskDetection(t *testing.T) {
 	for i := 0; i < 26; i++ {
 		disks = append(disks, fmt.Sprintf("sd%c", 'a'+i))
 	}
-	disks = append(disks, "sdaa", "sdab") // 28 sd disks
+	disks = append(disks, "sdaa", "sdab")                             // 28 sd disks
 	disks = append(disks, "nvme0n1", "nvme1n1", "nvme2n1", "nvme3n1") // + 4 nvme = 32 disks
 
 	for s := 0; s < 30; s++ {
@@ -748,7 +748,56 @@ sdd             70.00   30.00    800.00    400.00     0.00     0.00   0.00   0.0
 		md0Summary.PeakUtil, sddSummary.PeakUtil, resp.Heatmap.Quantiles.Max[0], resp.Heatmap.Quantiles.Min[0])
 }
 
+func TestNativeIostat_SteadyMechanicalSeekWithMomentaryCacheHit(t *testing.T) {
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "iostat_hdd_cache.log")
 
+	// 模拟平时 IO 时延 10ms 左右的机械盘，其中某秒因阵列卡/板载缓存命中记录到一次 0.45ms 的写入时延
+	content := `Linux 5.15.0-generic (node-1) 	10/09/2026 	_x86_64_	(32 CPU)
 
+Time: 10:00:00
+Device            r/s     w/s     rkB/s     wkB/s   rrqm/s   wrqm/s  %rrqm  %wrqm r_await w_await aqu-sz rareq-sz wareq-sz  svctm  %util
+sda             80.00   20.00   4096.00   1024.00     0.00     0.00   0.00   0.00   10.50    9.80   1.00    51.20    51.20   8.00  80.00
 
+Time: 10:00:01
+Device            r/s     w/s     rkB/s     wkB/s   rrqm/s   wrqm/s  %rrqm  %wrqm r_await w_await aqu-sz rareq-sz wareq-sz  svctm  %util
+sda              0.00   10.00      0.00    512.00     0.00     0.00   0.00   0.00    0.00    0.45   0.10     0.00    51.20   0.45   4.50
 
+Time: 10:00:02
+Device            r/s     w/s     rkB/s     wkB/s   rrqm/s   wrqm/s  %rrqm  %wrqm r_await w_await aqu-sz rareq-sz wareq-sz  svctm  %util
+sda             90.00   10.00   4608.00    512.00     0.00     0.00   0.00   0.00   11.20   10.00   1.10    51.20    51.20   8.50  85.00
+`
+	if err := os.WriteFile(logPath, []byte(content), 0644); err != nil {
+		t.Fatalf("failed to write test log: %v", err)
+	}
+
+	parser := &iostatNativeParser{}
+	resp, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath:  logPath,
+		MetricDimension: "write_latency",
+		BucketCount:     3,
+	})
+	if err != nil {
+		t.Fatalf("ParseStream failed: %v", err)
+	}
+
+	if resp.Heatmap == nil || len(resp.Heatmap.DeviceSummaries) == 0 {
+		t.Fatalf("expected heatmap device summaries to be populated")
+	}
+
+	sda := resp.Heatmap.DeviceSummaries[0]
+	if sda.Device != "sda" {
+		t.Fatalf("expected device sda, got %s", sda.Device)
+	}
+
+	// 核心验证：平时 10ms 左右但因缓存命中存在 0.45ms 极值的磁盘，必须被正确识别为 SATA HDD，不能被误判为 SATA/SAS SSD
+	if sda.MediaType != model.MediaSATAHDD {
+		t.Errorf("expected sda to be recognized as MediaSATAHDD, got %s (reason: %s)", sda.MediaType, sda.MediaReason)
+	}
+	if !strings.Contains(sda.MediaReason, "机械寻道") || !strings.Contains(sda.MediaReason, "缓存") {
+		t.Errorf("expected MediaReason to explain steady-state seek and cache hit, got: %s", sda.MediaReason)
+	}
+
+	t.Logf("✔ 测试通过: sda 读均值=%.2fms, 写均值=%.2fms, 成功判定为 %s (%s)",
+		sda.AvgReadAwait, sda.AvgWriteAwait, sda.MediaType, sda.MediaReason)
+}

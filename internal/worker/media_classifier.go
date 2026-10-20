@@ -89,11 +89,16 @@ func GetMediaThresholds(m model.DiskMediaType) MediaThresholds {
 	return defaultMediaThresholds[model.MediaGeneric]
 }
 
-// ClassifyDeviceMedia 执行四级渐进介质推断
+// ClassifyDeviceMedia 执行四级渐进介质推断 (向下兼容旧签名)
+func ClassifyDeviceMedia(devName string, minLatency, maxIOPS float64, meta map[string]string) (model.DiskMediaType, string) {
+	return ClassifyDeviceMediaWithProfile(devName, minLatency, 0, maxIOPS, 0, meta)
+}
+
+// ClassifyDeviceMediaWithProfile 执行四级渐进介质推断 (综合考量极值硬墙与稳态均值特征)
 // 1. 伴生硬件元数据匹配 (ROTA, TRAN)
 // 2. 内核设备命名规范 (nvme, pmem, vd)
-// 3. I/O 运行动态指纹推断 (寻道谷值时延、峰值 IOPS 极限)
-func ClassifyDeviceMedia(devName string, minLatency, maxIOPS float64, meta map[string]string) (model.DiskMediaType, string) {
+// 3. I/O 运行动态指纹推断 (稳态均值时延、寻道谷值时延、峰值与稳态 IOPS 交叉验证)
+func ClassifyDeviceMediaWithProfile(devName string, minLatency, avgLatency, maxIOPS, avgIOPS float64, meta map[string]string) (model.DiskMediaType, string) {
 	name := strings.TrimSpace(devName)
 	lowerName := strings.ToLower(name)
 
@@ -145,17 +150,39 @@ func ClassifyDeviceMedia(devName string, minLatency, maxIOPS float64, meta map[s
 
 	// Level 3: I/O 运行动态指纹推断 (针对 sd* 命名)
 	if sdRegex.MatchString(lowerName) {
-		// 若低负载时延谷值稳定小于 1.8ms，或者突发 IOPS 突破 1000，必然是固态介质
-		// 当缺乏排他性硬件元数据时，客观显示为 SATA/SAS SSD，不武断确定为其中一个
-		if minLatency > 0 && minLatency < 1.8 {
+		// 1. 优先校验稳态时延与吞吐特征 (防偶发缓存命中/IO合并误判)
+		// 机械盘物理特性：7.2k SATA 物理寻道时延在 8~18ms，10k/15k SAS 寻道在 3~8ms。
+		// 若平时稳态时延 avgLatency >= 5.0ms (且未呈现持续极高固态吞吐 avgIOPS < 400)，必然是机械盘。
+		if avgLatency >= 5.0 && (avgIOPS < 400.0 || maxIOPS < 1500.0) {
+			if minLatency > 0 && minLatency < 1.8 {
+				return model.MediaSATAHDD, fmt.Sprintf("I/O动态指纹: 稳态均值时延 %.1fms 具典型机械寻道特征 (谷值 %.2fms 系阵列卡/板载写缓存命中)", avgLatency, minLatency)
+			}
+			return model.MediaSATAHDD, fmt.Sprintf("I/O动态指纹: 稳态均值时延 %.1fms (SATA 机械物理寻道特征)", avgLatency)
+		}
+
+		// 2. 真实固态闪存判定: 低谷时延 < 1.8ms 且稳态均值必须处于固态基准 (< 4.0ms，或未提供稳态时延)
+		if minLatency > 0 && minLatency < 1.8 && (avgLatency <= 0 || avgLatency < 4.0) {
+			if avgLatency > 0 {
+				return model.MediaSATASASSSD, fmt.Sprintf("I/O动态指纹: 寻道谷值时延 %.2fms < 1.8ms 且稳态均值 %.2fms (SATA/SAS 固态闪存特征)", minLatency, avgLatency)
+			}
 			return model.MediaSATASASSSD, fmt.Sprintf("I/O动态指纹: 寻道谷值时延 %.2fms < 1.8ms (SATA/SAS 固态闪存特征)", minLatency)
 		}
-		if maxIOPS >= 1000.0 {
+
+		// 3. 吞吐突破判定: 峰值 IOPS 突破机械盘物理极限 (需配合一定稳态均值，避免单次偶发秒级统计脉冲)
+		if (maxIOPS >= 1500.0 && (avgIOPS >= 200.0 || maxIOPS >= 4000.0)) || (maxIOPS >= 1000.0 && avgLatency > 0 && avgLatency < 4.0) {
 			return model.MediaSATASASSSD, fmt.Sprintf("I/O动态指纹: 峰值 IOPS %.0f 突破机械盘极限 (SATA/SAS 固态闪存特征)", maxIOPS)
 		}
+
+		// 4. 谷值物理寻道硬墙特征 (minLatency >= 4.0ms)
 		if minLatency >= 4.0 {
 			return model.MediaSATAHDD, fmt.Sprintf("I/O动态指纹: 寻道谷值时延 %.2fms >= 4.0ms (机械物理寻道特征)", minLatency)
 		}
+
+		// 5. 稳态轻微机械寻道 (avgLatency >= 3.0ms 且 < 5.0ms)
+		if avgLatency >= 3.0 {
+			return model.MediaSASHDD, fmt.Sprintf("I/O动态指纹: 稳态均值时延 %.1fms (SAS/高性能机械盘寻道特征)", avgLatency)
+		}
+
 		// 默认归入 SATA/SAS 机械硬盘模板
 		return model.MediaSATAHDD, "通用存储设备 (按主流机械盘模板判定)"
 	}
@@ -174,22 +201,22 @@ func ClassifyDeviceMedia(devName string, minLatency, maxIOPS float64, meta map[s
 
 // DeviceRuntimeStats 单盘时序聚合特征，供慢盘诊断与同侪比对
 type DeviceRuntimeStats struct {
-	Device        string
-	MediaType     model.DiskMediaType
-	MediaReason   string
-	PeakUtil      float64
-	AvgUtil       float64
-	PeakReadAwait float64
-	AvgReadAwait  float64
+	Device         string
+	MediaType      model.DiskMediaType
+	MediaReason    string
+	PeakUtil       float64
+	AvgUtil        float64
+	PeakReadAwait  float64
+	AvgReadAwait   float64
 	PeakWriteAwait float64
-	AvgWriteAwait float64
-	PeakAwait     float64
-	AvgAwait      float64
-	MinAwait      float64
-	PeakIOPS      float64
-	AvgIOPS       float64
-	PeakQueue     float64
-	AvgQueue      float64
+	AvgWriteAwait  float64
+	PeakAwait      float64
+	AvgAwait       float64
+	MinAwait       float64
+	PeakIOPS       float64
+	AvgIOPS        float64
+	PeakQueue      float64
+	AvgQueue       float64
 }
 
 // ComputePeerBaselines 按介质类型分组计算同机健康盘群的中位数时延基线

@@ -74,6 +74,24 @@ func TestClassifyDeviceMedia(t *testing.T) {
 	if !contains(r8, "高吞吐") || !contains(r8, "8000") || !contains(r8, "闪存特征") {
 		t.Errorf("expected reason to mention high throughput flash for dm-0, got %s", r8)
 	}
+
+	// Case 9: 平时有 IO 时延 10ms 左右但因阵列卡/板载缓存命中存在 0.5ms 极小值的机械盘 -> 正确识别为 SATA HDD 而非 SSD
+	m9, r9 := ClassifyDeviceMediaWithProfile("sda", 0.5, 10.2, 600, 85, nil)
+	if m9 != model.MediaSATAHDD {
+		t.Errorf("expected MediaSATAHDD for steady 10.2ms latency despite 0.5ms cache hit, got %s", m9)
+	}
+	if !contains(r9, "缓存") || !contains(r9, "机械寻道") {
+		t.Errorf("expected reason to mention cache hit and mechanical seek, got %s", r9)
+	}
+
+	// Case 10: 真实 SATA/SAS SSD (寻道谷值与稳态均值均处于低时延区间，且吞吐充足)
+	m10, r10 := ClassifyDeviceMediaWithProfile("sda", 0.45, 1.2, 2500, 1200, nil)
+	if m10 != model.MediaSATASASSSD {
+		t.Errorf("expected MediaSATASASSSD for true SSD profile, got %s", m10)
+	}
+	if !contains(r10, "固态闪存") {
+		t.Errorf("expected reason to mention SSD, got %s", r10)
+	}
 }
 
 func TestEvaluateSlowDiskScore_MediaSensitivity(t *testing.T) {
