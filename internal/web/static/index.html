@@ -582,11 +582,13 @@
                 <span class="card-title">🚫 误报与假告警过滤日志库 (Noise Shield 白名单)</span>
                 <input type="text" id="noise-page-search-input" class="form-control form-control-sm" style="width: 220px; font-size: 12px;" placeholder="🔍 搜索误报特征/原因..." oninput="app.onNoiseSearchInput(this.value)">
               </div>
-              <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-                <button class="btn btn-secondary btn-sm" onclick="app.exportNoiseRules();" title="一键导出全量误报过滤规则为标准 CSV 文件">📥 导出规则</button>
-                <button class="btn btn-secondary btn-sm" onclick="document.getElementById('input-import-noise-file').click();" title="从 CSV 或 JSON 文件批量导入误报抑制规则">📤 批量导入规则</button>
+              <div style="display: flex; gap: 8px; flex-wrap: wrap;" id="noise-shield-actions">
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-noise-export" onclick="app.exportNoiseRules();" title="一键导出全量误报过滤规则为标准 CSV 文件">📥 导出规则</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-noise-import" onclick="document.getElementById('input-import-noise-file').click();" title="从 CSV 或 JSON 文件批量导入误报抑制规则">📤 批量导入规则</button>
                 <input type="file" id="input-import-noise-file" style="display: none;" accept=".csv,.json" onchange="app.importNoiseRules(event)">
-                <button class="btn btn-primary btn-sm" onclick="app.openAddNoiseModal();">➕ 添加误报规则</button>
+                <button type="button" class="btn btn-outline-success btn-sm" id="btn-noise-enable-all" onclick="app.toggleAllNoiseRules(true)" title="一键启用所有误报消噪白名单规则">✅ 一键启用所有</button>
+                <button type="button" class="btn btn-outline-warning btn-sm" id="btn-noise-disable-all" onclick="app.toggleAllNoiseRules(false)" title="一键禁用所有误报消噪白名单规则">🚫 一键禁用所有</button>
+                <button type="button" class="btn btn-primary btn-sm" id="btn-noise-add-rule" onclick="app.openAddNoiseModal();">➕ 添加误报规则</button>
               </div>
             </div>
             <div class="card-body">

@@ -408,6 +408,50 @@ func (s *Store) DeleteAINoiseRule(id string) error {
 	return s.SaveAINoiseRules(filtered)
 }
 
+// SetAllAINoiseRulesEnabled 批量设置全部（或指定ID）误报规则的启用/禁用状态
+// 返回：(实际发生状态变更的规则数, 匹配规则总数, 错误)
+func (s *Store) SetAllAINoiseRulesEnabled(enabled bool, ids ...string) (int, int, error) {
+	rules, err := s.GetAINoiseRules()
+	if err != nil && !errors.Is(err, bolt.ErrBucketNotFound) {
+		return 0, 0, err
+	}
+	if len(rules) == 0 {
+		return 0, 0, nil
+	}
+
+	idMap := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			idMap[trimmed] = true
+		}
+	}
+	filterByID := len(idMap) > 0
+
+	now := time.Now()
+	updatedCount := 0
+	totalCount := 0
+
+	for i := range rules {
+		if filterByID && !idMap[rules[i].ID] {
+			continue
+		}
+		totalCount++
+		if rules[i].Enabled != enabled {
+			rules[i].Enabled = enabled
+			rules[i].UpdatedAt = now
+			updatedCount++
+		}
+	}
+
+	if updatedCount > 0 {
+		if err := s.SaveAINoiseRules(rules); err != nil {
+			return 0, totalCount, err
+		}
+	}
+
+	return updatedCount, totalCount, nil
+}
+
 // ImportBatchAINoiseRules 批量导入误报过滤规则（返回：新增数, 更新数, 去重跳过数, 错误）
 func (s *Store) ImportBatchAINoiseRules(newRules []model.AINoiseRule) (int, int, int, error) {
 	rules, err := s.GetAINoiseRules()

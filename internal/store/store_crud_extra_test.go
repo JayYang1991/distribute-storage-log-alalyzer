@@ -535,7 +535,7 @@ func TestStore_AIGlossaryCRUD(t *testing.T) {
 
 	// Batch Import
 	importTerms := []model.AIGlossaryTerm{
-		{Term: "osd_down", FullName: "更新名称", StorageType: "Ceph"}, // should update
+		{Term: "osd_down", FullName: "更新名称", StorageType: "Ceph"},           // should update
 		{Term: "NN_FAILOVER", FullName: "NameNode 切换", StorageType: "HDFS"}, // should add
 	}
 	added, updated, _, err := s.ImportBatchAIGlossary(importTerms)
@@ -576,6 +576,84 @@ func TestStore_AINoiseRuleCRUD(t *testing.T) {
 	// Delete
 	if err := s.DeleteAINoiseRule("noise_test_1"); err != nil {
 		t.Fatalf("failed to delete noise rule: %v", err)
+	}
+}
+
+func TestStore_SetAllAINoiseRulesEnabled(t *testing.T) {
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+
+	// 1. 测试空规则列表
+	updated, total, err := s.SetAllAINoiseRulesEnabled(true)
+	if err != nil || updated != 0 || total != 0 {
+		t.Fatalf("空规则库调用 SetAllAINoiseRulesEnabled 失败: updated=%d, total=%d, err=%v", updated, total, err)
+	}
+
+	// 2. 初始化 3 条规则 (2 条启用，1 条禁用)
+	rules := []model.AINoiseRule{
+		{ID: "nr_1", Pattern: "pat 1", MatchType: "exact", StorageType: "Ceph", Reason: "r1", Enabled: true},
+		{ID: "nr_2", Pattern: "pat 2", MatchType: "exact", StorageType: "Ceph", Reason: "r2", Enabled: false},
+		{ID: "nr_3", Pattern: "pat 3", MatchType: "exact", StorageType: "HDFS", Reason: "r3", Enabled: true},
+	}
+	if err := s.SaveAINoiseRules(rules); err != nil {
+		t.Fatalf("保存初始规则失败: %v", err)
+	}
+
+	// 3. 一键禁用所有规则
+	updated, total, err = s.SetAllAINoiseRulesEnabled(false)
+	if err != nil {
+		t.Fatalf("一键禁用失败: %v", err)
+	}
+	if total != 3 || updated != 2 {
+		t.Errorf("期望 total=3, updated=2 (仅 2 条需要从 true 改为 false)，实际: total=%d, updated=%d", total, updated)
+	}
+	currentRules, _ := s.GetAINoiseRules()
+	for _, r := range currentRules {
+		if r.Enabled {
+			t.Errorf("规则 %s 应当为禁用状态", r.ID)
+		}
+	}
+
+	// 4. 幂等性测试：再次禁用，更新数应为 0
+	updated, total, err = s.SetAllAINoiseRulesEnabled(false)
+	if err != nil {
+		t.Fatalf("幂等禁用失败: %v", err)
+	}
+	if total != 3 || updated != 0 {
+		t.Errorf("再次禁用期望 updated=0，实际: %d", updated)
+	}
+
+	// 5. 指定单个 ID 启用
+	updated, total, err = s.SetAllAINoiseRulesEnabled(true, "nr_2")
+	if err != nil {
+		t.Fatalf("指定ID启用失败: %v", err)
+	}
+	if total != 1 || updated != 1 {
+		t.Errorf("局部启用期望 total=1, updated=1, 实际: total=%d, updated=%d", total, updated)
+	}
+	currentRules, _ = s.GetAINoiseRules()
+	for _, r := range currentRules {
+		if r.ID == "nr_2" && !r.Enabled {
+			t.Errorf("nr_2 应当已被启用")
+		}
+		if r.ID != "nr_2" && r.Enabled {
+			t.Errorf("%s 应当仍然处于禁用状态", r.ID)
+		}
+	}
+
+	// 6. 一键启用所有规则
+	updated, total, err = s.SetAllAINoiseRulesEnabled(true)
+	if err != nil {
+		t.Fatalf("一键启用失败: %v", err)
+	}
+	if total != 3 || updated != 2 { // nr_1, nr_3 需要更新
+		t.Errorf("一键启用期望 total=3, updated=2, 实际: total=%d, updated=%d", total, updated)
+	}
+	currentRules, _ = s.GetAINoiseRules()
+	for _, r := range currentRules {
+		if !r.Enabled {
+			t.Errorf("规则 %s 应当为启用状态", r.ID)
+		}
 	}
 }
 

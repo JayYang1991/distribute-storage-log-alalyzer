@@ -364,4 +364,81 @@ func TestNoiseRulePermissionAndReviewWorkflow(t *testing.T) {
 			t.Errorf("删除后生产规则数量应减少 1，实际: %d", len(afterDeleteRules))
 		}
 	})
+
+	// ----------------------------------------------------
+	// 9. 测试用例 8: 一键启用/禁用所有误报规则权限与执行
+	// ----------------------------------------------------
+	t.Run("Toggle All Noise Rules Permissions and Execution", func(t *testing.T) {
+		// (a) 未登录用户 -> 401 Unauthorized
+		reqNoAuth := httptest.NewRequest(http.MethodPost, "/api/ai/noise/toggle-all", bytes.NewReader([]byte(`{"enabled":false}`)))
+		wNoAuth := httptest.NewRecorder()
+		srv.handleAINoiseToggleAll(wNoAuth, reqNoAuth)
+		if wNoAuth.Code != http.StatusUnauthorized {
+			t.Fatalf("未登录请求应返回 401，实际: %d", wNoAuth.Code)
+		}
+
+		// (b) 普通用户无 noise:add 权限 -> 403 Forbidden
+		reqUnauth := httptest.NewRequest(http.MethodPost, "/api/ai/noise/toggle-all", bytes.NewReader([]byte(`{"enabled":false}`)))
+		reqUnauth.AddCookie(&http.Cookie{Name: "session_token", Value: normalToken})
+		wUnauth := httptest.NewRecorder()
+		srv.handleAINoiseToggleAll(wUnauth, reqUnauth)
+		if wUnauth.Code != http.StatusForbidden {
+			t.Fatalf("普通用户调用 toggle-all 应返回 403，实际: %d", wUnauth.Code)
+		}
+
+		// (c) 缺少 enabled 字段 -> 400 Bad Request
+		reqBad := httptest.NewRequest(http.MethodPost, "/api/ai/noise/toggle-all", bytes.NewReader([]byte(`{}`)))
+		reqBad.AddCookie(&http.Cookie{Name: "session_token", Value: adminToken})
+		wBad := httptest.NewRecorder()
+		srv.handleAINoiseToggleAll(wBad, reqBad)
+		if wBad.Code != http.StatusBadRequest {
+			t.Fatalf("缺少 enabled 字段应返回 400，实际: %d", wBad.Code)
+		}
+
+		// (d) 非 POST 请求 -> 405 Method Not Allowed
+		reqGet := httptest.NewRequest(http.MethodGet, "/api/ai/noise/toggle-all", nil)
+		reqGet.AddCookie(&http.Cookie{Name: "session_token", Value: adminToken})
+		wGet := httptest.NewRecorder()
+		srv.handleAINoiseToggleAll(wGet, reqGet)
+		if wGet.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("GET 请求应返回 405，实际: %d", wGet.Code)
+		}
+
+		// (e) 具备 noise:add 权限的用户一键禁用所有规则 -> 200 OK
+		reqDisable := httptest.NewRequest(http.MethodPost, "/api/ai/noise/toggle-all", bytes.NewReader([]byte(`{"enabled":false}`)))
+		reqDisable.AddCookie(&http.Cookie{Name: "session_token", Value: privToken})
+		wDisable := httptest.NewRecorder()
+		srv.handleAINoiseToggleAll(wDisable, reqDisable)
+		if wDisable.Code != http.StatusOK {
+			t.Fatalf("具备权限用户调用 toggle-all 失败: code=%d, body=%s", wDisable.Code, wDisable.Body.String())
+		}
+		var disResp map[string]interface{}
+		_ = json.Unmarshal(wDisable.Body.Bytes(), &disResp)
+		if disResp["status"] != "ok" || disResp["enabled"] != false {
+			t.Errorf("禁用响应字段不符合预期: %+v", disResp)
+		}
+
+		// 检查底层 store 规则均已禁用
+		allRules, _ := st.GetAINoiseRules()
+		for _, r := range allRules {
+			if r.Enabled {
+				t.Errorf("规则 %s 应当已被禁用", r.ID)
+			}
+		}
+
+		// (f) 管理员一键启用所有规则 -> 200 OK
+		reqEnable := httptest.NewRequest(http.MethodPost, "/api/ai/noise/toggle-all", bytes.NewReader([]byte(`{"enabled":true}`)))
+		reqEnable.AddCookie(&http.Cookie{Name: "session_token", Value: adminToken})
+		wEnable := httptest.NewRecorder()
+		srv.handleAINoiseToggleAll(wEnable, reqEnable)
+		if wEnable.Code != http.StatusOK {
+			t.Fatalf("管理员调用 toggle-all 失败: code=%d, body=%s", wEnable.Code, wEnable.Body.String())
+		}
+		allRules, _ = st.GetAINoiseRules()
+		for _, r := range allRules {
+			if !r.Enabled {
+				t.Errorf("规则 %s 应当已被启用", r.ID)
+			}
+		}
+	})
 }

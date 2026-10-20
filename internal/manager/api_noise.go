@@ -220,6 +220,69 @@ func (s *Server) handleAINoise(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// handleAINoiseToggleAll 一键启用/禁用所有误报过滤规则 (POST)
+func (s *Server) handleAINoiseToggleAll(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	currentUser, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	canDirectAdd := currentUser.Role == model.RoleAdmin || currentUser.HasPermission(model.PermNoiseAdd)
+	if !canDirectAdd {
+		http.Error(w, "您没有修改误报规则的权限 (需要 noise:add 或管理员权限)", http.StatusForbidden)
+		return
+	}
+
+	var req struct {
+		Enabled *bool    `json:"enabled"`
+		IDs     []string `json:"ids"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Enabled == nil {
+		http.Error(w, "缺少必要参数 enabled 或请求格式错误", http.StatusBadRequest)
+		return
+	}
+
+	targetEnabled := *req.Enabled
+	updatedCount, totalCount, err := s.store.SetAllAINoiseRulesEnabled(targetEnabled, req.IDs...)
+	if err != nil {
+		http.Error(w, "批量更新误报规则状态失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	if s.aiSvc != nil {
+		_ = s.aiSvc.ReloadKnowledge()
+	}
+
+	actionStr := "启用"
+	if !targetEnabled {
+		actionStr = "禁用"
+	}
+
+	msg := fmt.Sprintf("已成功一键%s所有误报消噪白名单规则 (共 %d 条，更新 %d 条)！", actionStr, totalCount, updatedCount)
+	if totalCount == 0 {
+		msg = "当前知识库暂无可操作的误报消噪规则。"
+	}
+
+	s.RecordAuditLog(r, currentUser, "noise", "toggle_all", "", "",
+		fmt.Sprintf("一键%s误报消噪规则: 匹配 %d 条, 更新状态 %d 条", actionStr, totalCount, updatedCount),
+		"success", "", 0)
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"status":        "ok",
+		"enabled":       targetEnabled,
+		"updated_count": updatedCount,
+		"total_count":   totalCount,
+		"message":       msg,
+	})
+}
+
 // handleAINoiseProposals 误报审核提案管理接口 (GET / POST / DELETE)
 func (s *Server) handleAINoiseProposals(w http.ResponseWriter, r *http.Request) {
 	currentUser, err := s.authenticate(r)

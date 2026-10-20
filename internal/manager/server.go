@@ -361,6 +361,7 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/ai/workflows", s.handleAIWorkflows)
 	mux.HandleFunc("/api/ai/workflows/examples", s.handleAIWorkflowExamples)
 	mux.HandleFunc("/api/ai/noise", s.handleAINoise)
+	mux.HandleFunc("/api/ai/noise/toggle-all", s.handleAINoiseToggleAll)
 	mux.HandleFunc("/api/ai/noise/proposals", s.handleAINoiseProposals)
 	mux.HandleFunc("/api/ai/noise/proposals/review", s.handleAINoiseProposalReview)
 	mux.HandleFunc("/api/ai/noise/template", s.handleAINoiseTemplate)

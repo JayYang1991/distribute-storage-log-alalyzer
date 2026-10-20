@@ -986,13 +986,30 @@
 
     // 更新消噪白名单顶部 Stats Grid 指标
     const noiseCount = (this.cachedNoiseRules || []).length;
+    const activeCount = (this.cachedNoiseRules || []).filter(r => r.enabled !== false).length;
     const pendingCount = (this.noiseProposals || []).filter(p => p.status === 'pending').length;
     const elNoiseActive = document.getElementById("stat-noise-active");
-    if (elNoiseActive) elNoiseActive.innerText = noiseCount;
+    if (elNoiseActive) {
+      if (activeCount === noiseCount) {
+        elNoiseActive.innerText = String(noiseCount);
+      } else {
+        elNoiseActive.innerHTML = `<span style="color: ${activeCount > 0 ? '#10b981' : '#f87171'}; font-weight: 700;">${activeCount}</span> <span style="font-size: 13px; color: var(--text-dim); font-weight: normal;">/ ${noiseCount}</span>`;
+      }
+    }
     const elNoisePending = document.getElementById("stat-noise-pending");
     if (elNoisePending) elNoisePending.innerText = pendingCount;
     const elNoiseEngines = document.getElementById("stat-noise-engines");
     if (elNoiseEngines) elNoiseEngines.innerText = "5 级引擎";
+
+    // 联动一键切换按钮状态与提示
+    const btnEnableAll = document.getElementById("btn-noise-enable-all");
+    const btnDisableAll = document.getElementById("btn-noise-disable-all");
+    if (btnEnableAll) {
+      btnEnableAll.title = `一键启用全部误报规则 (当前已启用 ${activeCount}/${noiseCount} 条)`;
+    }
+    if (btnDisableAll) {
+      btnDisableAll.title = `一键禁用全部误报规则 (当前已启用 ${activeCount}/${noiseCount} 条)`;
+    }
 
     const totalPages = Math.max(1, Math.ceil(totalCount / this.noisePageSize));
     if (this.noiseCurrentPage > totalPages) this.noiseCurrentPage = totalPages;
@@ -1183,6 +1200,77 @@
     }
   },
 
+  async toggleAllNoiseRules(enabled) {
+    const canEdit = this.currentUser?.role === 'admin' || (typeof this.hasPermission === 'function' && this.hasPermission('noise:add'));
+    if (!canEdit) {
+      alert("您没有修改生产误报规则的权限 (需要 noise:add 或管理员权限)");
+      return;
+    }
+
+    const rules = this.cachedNoiseRules || [];
+    if (rules.length === 0) {
+      if (typeof this.toastWarning === "function") {
+        this.toastWarning("当前暂无可操作的误报消噪白名单规则");
+      } else {
+        alert("当前暂无可操作的误报消噪白名单规则");
+      }
+      return;
+    }
+
+    const activeCount = rules.filter(r => r.enabled !== false).length;
+    const disabledCount = rules.length - activeCount;
+
+    if (enabled && disabledCount === 0) {
+      if (typeof this.toastSuccess === "function") {
+        this.toastSuccess("当前所有误报规则均已处于启用状态！");
+      } else {
+        alert("当前所有误报规则均已处于启用状态！");
+      }
+      return;
+    }
+    if (!enabled && activeCount === 0) {
+      if (typeof this.toastWarning === "function") {
+        this.toastWarning("当前所有误报规则均已处于禁用状态！");
+      } else {
+        alert("当前所有误报规则均已处于禁用状态！");
+      }
+      return;
+    }
+
+    let ok = false;
+    if (enabled) {
+      ok = await this.confirmModal({
+        title: "一键启用所有误报消噪规则",
+        message: `确定要一键启用全部 <b>${rules.length}</b> 条误报消噪白名单规则吗？<br><span style="font-size: 12px; color: var(--text-dim);">(当前已启用 ${activeCount} 条，待启用 ${disabledCount} 条)</span>`,
+        description: "启用后，所有白名单特征将在日志扫描、故障诊断与 AI 根因推演中立即生效，自动消噪过滤已知良性信息。",
+        type: "info",
+        confirmText: "确认全部启用",
+        cancelText: "取消"
+      });
+    } else {
+      ok = await this.confirmModal({
+        title: "一键禁用所有误报消噪规则",
+        message: `确定要一键禁用全部 <b>${rules.length}</b> 条误报消噪白名单规则吗？<br><span style="font-size: 12px; color: #f87171;">(当前生效的 ${activeCount} 条规则将全部停用)</span>`,
+        description: "⚠️ 警告：禁用后所有白名单规则将暂时停止消噪，对应日志将被当作潜在异常重新参与检测与告警！",
+        type: "danger",
+        confirmText: "确认全部禁用",
+        cancelText: "取消"
+      });
+    }
+
+    if (!ok) return;
+
+    try {
+      const res = await this.api("/api/ai/noise/toggle-all", "POST", { enabled: enabled });
+      if (!res.ok) throw new Error(await res.text());
+      const data = await res.json();
+      this.toastSuccess(data.message || (enabled ? "已成功启用所有误报规则！" : "已成功禁用所有误报规则！"));
+      await this.loadNoiseRules();
+    } catch (e) {
+      alert("批量切换误报规则状态失败: " + e.message);
+    }
+  },
+
   exportNoiseRules() {
     if (typeof this.downloadNoiseTemplate === "function") {
       return this.downloadNoiseTemplate();
@@ -1200,32 +1288,50 @@
 
   switchNoiseTab(tab) {
     this.currentNoiseTab = tab;
-    const btnRules = document.getElementById("btn-noise-tab-rules");
-    const btnPending = document.getElementById("btn-noise-tab-pending");
-    const btnMy = document.getElementById("btn-noise-tab-my");
+    const btnRules = document.getElementById("tab-btn-noise-rules") || document.getElementById("btn-noise-tab-rules");
+    const btnPending = document.getElementById("tab-btn-noise-proposals") || document.getElementById("btn-noise-tab-pending");
+    const btnMy = document.getElementById("tab-btn-noise-my") || document.getElementById("btn-noise-tab-my");
+
+    const isRulesTab = tab === "rules";
+    const isPendingTab = tab === "proposals" || tab === "pending";
+    const isMyTab = tab === "my-proposals" || tab === "my";
 
     if (btnRules) {
-      btnRules.className = tab === "rules" ? "btn btn-sm btn-primary" : "btn btn-sm btn-secondary";
+      btnRules.className = isRulesTab ? "btn btn-sm btn-primary" : "btn btn-sm btn-secondary";
     }
     if (btnPending) {
-      btnPending.className = tab === "pending" ? "btn btn-sm btn-primary" : "btn btn-sm btn-secondary";
+      btnPending.className = isPendingTab ? "btn btn-sm btn-primary" : "btn btn-sm btn-secondary";
     }
     if (btnMy) {
-      btnMy.className = tab === "my" ? "btn btn-sm btn-primary" : "btn btn-sm btn-secondary";
+      btnMy.className = isMyTab ? "btn btn-sm btn-primary" : "btn btn-sm btn-secondary";
     }
 
     const rulesView = document.getElementById("noise-rules-view");
     const proposalsView = document.getElementById("noise-proposals-view");
     const tipEl = document.getElementById("noise-proposals-tip");
 
-    if (tab === "rules") {
+    const canEditNoise = this.currentUser?.role === 'admin' || (typeof this.hasPermission === 'function' && this.hasPermission('noise:add'));
+    const btnEnableAll = document.getElementById("btn-noise-enable-all");
+    const btnDisableAll = document.getElementById("btn-noise-disable-all");
+    const btnImport = document.getElementById("btn-noise-import");
+    const btnExport = document.getElementById("btn-noise-export");
+
+    if (isRulesTab) {
       if (rulesView) rulesView.style.display = "block";
       if (proposalsView) proposalsView.style.display = "none";
+      if (btnEnableAll) btnEnableAll.style.display = canEditNoise ? "inline-block" : "none";
+      if (btnDisableAll) btnDisableAll.style.display = canEditNoise ? "inline-block" : "none";
+      if (btnImport) btnImport.style.display = (this.currentUser?.role === 'admin') ? "inline-block" : "none";
+      if (btnExport) btnExport.style.display = "inline-block";
     } else {
       if (rulesView) rulesView.style.display = "none";
       if (proposalsView) proposalsView.style.display = "block";
+      if (btnEnableAll) btnEnableAll.style.display = "none";
+      if (btnDisableAll) btnDisableAll.style.display = "none";
+      if (btnImport) btnImport.style.display = "none";
+      if (btnExport) btnExport.style.display = "none";
       if (tipEl) {
-        if (tab === "pending") {
+        if (isPendingTab) {
           tipEl.innerText = "⏳ 待审核提案列表：由研发或运维工程师提报，需由系统管理员或审核员核准后注入生产规则库。";
         } else {
           tipEl.innerText = "📝 我的提报记录：展示您当前提交的全部误报屏蔽提案及其审核流转状态。";

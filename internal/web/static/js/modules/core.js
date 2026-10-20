@@ -835,6 +835,15 @@ const app = {
     const btnResetRules = document.getElementById("btn-rule-reset");
     if (btnResetRules) btnResetRules.style.display = this.hasPermission("rule:edit") ? "inline-block" : "none";
 
+    // 误报消噪白名单一键批量操作权限控制
+    const canEditNoise = isAdmin || this.hasPermission("noise:add");
+    const btnNoiseEnableAll = document.getElementById("btn-noise-enable-all");
+    if (btnNoiseEnableAll) btnNoiseEnableAll.style.display = canEditNoise ? "inline-block" : "none";
+    const btnNoiseDisableAll = document.getElementById("btn-noise-disable-all");
+    if (btnNoiseDisableAll) btnNoiseDisableAll.style.display = canEditNoise ? "inline-block" : "none";
+    const btnNoiseImport = document.getElementById("btn-noise-import");
+    if (btnNoiseImport) btnNoiseImport.style.display = isAdmin ? "inline-block" : "none";
+
     const btnRetention = document.getElementById("btn-retention-settings");
     if (btnRetention) btnRetention.style.display = isAdmin ? "inline-block" : "none";
 
