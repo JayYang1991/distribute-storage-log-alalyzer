@@ -1,6 +1,7 @@
 package manager
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"dist-log-analyzer/internal/ai"
 	"dist-log-analyzer/internal/diagnosis"
 	"dist-log-analyzer/internal/model"
 	"dist-log-analyzer/internal/worker"
@@ -47,6 +49,8 @@ func diagnosisFileAllowed(issue model.DiagnosisIssue, path string) bool {
 }
 
 func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string, req diagnosis.ToolRequest) (json.RawMessage, error) {
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
 	j, err := s.store.GetDiagnosis(jobID)
 	if err != nil {
 		return nil, err
@@ -92,10 +96,24 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 	if err != nil {
 		return nil, err
 	}
+	archive, err := s.store.GetArchive(j.ArchiveID)
+	if err != nil {
+		return nil, err
+	}
 	allowed := []string{}
 	for _, f := range files {
 		if f.IsDirectory {
 			continue
+		}
+		if archive.StorageNodeIP == "" || archive.StorageNodePort <= 0 || archive.StorageNodeID == "manager_primary" {
+			base, e := filepath.EvalSymlinks(archive.ExtractPath)
+			if e != nil {
+				return nil, e
+			}
+			full, e := filepath.EvalSymlinks(filepath.Join(base, f.RelativePath))
+			if e != nil || !model.IsSafeSubpath(base, full) {
+				continue
+			}
 		}
 		ok := diagnosisFileAllowed(*i, f.RelativePath)
 		if i.Kind == "synthesis" {
@@ -131,17 +149,32 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 		allowed = []string{req.File}
 	}
 	var samples []model.DiagnosisEvidence
+	var stats *model.SingleFileAIScanStats
 	coverage := "bounded samples; not an exhaustive analysis"
-	archive, err := s.store.GetArchive(j.ArchiveID)
-	if err != nil {
-		return nil, err
-	}
 	switch req.Name {
+	case "get_log_statistics":
+		if req.File == "" {
+			return nil, errors.New("file required for statistics")
+		}
+		scan, e := s.scanDiagnosisFile(ctx, archive, *i, req.File, j.WindowStart, j.WindowEnd)
+		if e != nil {
+			return nil, e
+		}
+		stats = scan.Stats
+		for _, event := range scan.Events {
+			if len(event.Content) > 16000 || event.LineNumber < 1 || event.IsStackTruncated {
+				continue
+			}
+			end := event.LineNumber + int64(strings.Count(event.Content, "\n"))
+			samples = append(samples, newDiagnosisEvidence(i.ID, req.File, event.LineNumber, end, event.Content))
+		}
+		coverage = "noise-filtered scan; truncated stack samples omitted: use read_log_context for original lines; inspect stats for selected clusters and scan windows; no alerts does not establish health"
 	case "search_logs":
 		if len(req.Query) > 256 {
 			return nil, errors.New("query too long")
 		}
 		q := model.SearchQuery{ArchiveID: j.ArchiveID, FilePaths: allowed, Keyword: req.Query, Page: 1, PageSize: 20, Limit: 20, Level: "ALL"}
+		q.StartTime, q.EndTime = j.WindowStart, j.WindowEnd
 		// Empty query retrieves warning/error samples instead of the entire archive.
 		if req.Query == "" {
 			q.Keyword = "(?i)warn|error|fatal|panic|timeout"
@@ -186,6 +219,26 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 	default:
 		return nil, errors.New("unsupported diagnosis tool")
 	}
+	for n := range samples {
+		for _, file := range files {
+			if file.RelativePath == samples[n].File {
+				samples[n].FileVersion = fmt.Sprintf("%d_%d", file.Size, file.ModTime.UnixNano())
+			}
+		}
+	}
+	bounded := samples[:0]
+	sampleBytes := 0
+	for _, sample := range samples {
+		if sampleBytes+len(sample.Content) > 64000 {
+			continue
+		}
+		sampleBytes += len(sample.Content)
+		bounded = append(bounded, sample)
+	}
+	if len(bounded) < len(samples) {
+		coverage += "; additional samples omitted by 64 KiB response budget"
+	}
+	samples = bounded
 	err = s.store.UpdateDiagnosis(jobID, func(job *model.DiagnosisJob) error {
 		if _, e := diagnosis.ActiveRun(job, runID, runtime, time.Now()); e != nil {
 			return e
@@ -193,14 +246,89 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 		if len(job.Evidence)+len(samples) > 1000 {
 			return errors.New("diagnosis evidence budget exhausted")
 		}
-		job.Evidence = append(job.Evidence, samples...)
+		for _, sample := range samples {
+			for _, old := range job.Evidence {
+				if old.File == sample.File && old.FileVersion != "" && old.FileVersion != sample.FileVersion {
+					return errors.New("archive file changed during diagnosis; start a new job")
+				}
+			}
+		}
+		for n, sample := range samples {
+			duplicate := false
+			for _, old := range job.Evidence {
+				if old.File == sample.File && old.FileVersion == sample.FileVersion && old.LineStart == sample.LineStart && old.LineEnd == sample.LineEnd && old.SHA256 == sample.SHA256 {
+					samples[n] = old
+					duplicate = true
+					break
+				}
+			}
+			if !duplicate {
+				job.Evidence = append(job.Evidence, sample)
+			}
+		}
 		diagnosis.Event(job, i.ID, "evidence.collected", fmt.Sprintf("%s: %d samples", req.Name, len(samples)))
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(map[string]interface{}{"evidence": samples, "coverage": coverage})
+	return json.Marshal(map[string]interface{}{"evidence": samples, "coverage": coverage, "stats": stats})
+}
+
+func (s *Server) scanDiagnosisFile(ctx context.Context, a *model.LogArchive, i model.DiagnosisIssue, file, start, end string) (*model.WorkerScanFileResponse, error) {
+	rules, err := s.store.GetAINoiseRules()
+	if err != nil {
+		return nil, err
+	}
+	levels := []string{"WARN", "ERROR", "CRITICAL", "FATAL"}
+	options := model.SingleFileAIScanOptions{StartTime: start, EndTime: end}
+	if i.Stage != nil && len(i.Stage.TargetLevels) > 0 {
+		levels = i.Stage.TargetLevels
+	}
+	if a.StorageNodeIP != "" && a.StorageNodePort > 0 && a.StorageNodeID != "manager_primary" {
+		body, _ := json.Marshal(model.WorkerScanFileRequest{ArchiveID: a.ID, ExtractPath: a.ExtractPath, FilePath: file, TargetLevels: levels, MaxEvents: 20, NoiseRules: rules, Options: options})
+		endpoint := fmt.Sprintf("http://%s:%d/api/worker/storage/scan-file", a.StorageNodeIP, a.StorageNodePort)
+		req, e := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
+		if e != nil {
+			return nil, e
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
+		client := &http.Client{Timeout: 60 * time.Second}
+		resp, e := client.Do(req)
+		if e != nil {
+			return nil, e
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != 200 {
+			return nil, fmt.Errorf("worker scan failed: HTTP %d", resp.StatusCode)
+		}
+		var out model.WorkerScanFileResponse
+		e = json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&out)
+		if e != nil {
+			return nil, e
+		}
+		if out.Stats == nil {
+			return nil, errors.New("worker returned no scan statistics")
+		}
+		return &out, nil
+	}
+	base, e := filepath.EvalSymlinks(a.ExtractPath)
+	if e != nil {
+		return nil, e
+	}
+	full, e := filepath.EvalSymlinks(filepath.Join(base, file))
+	if e != nil {
+		return nil, e
+	}
+	if !model.IsSafeSubpath(base, full) {
+		return nil, errors.New("unsafe scan path")
+	}
+	stats, events, e := ai.ScanAndFilterSingleFileWithOptions(ctx, full, file, levels, ai.NewNoiseIndex(rules), 20, options)
+	if e != nil {
+		return nil, e
+	}
+	return &model.WorkerScanFileResponse{Stats: stats, Events: events, FileVersion: stats.FileVersion}, nil
 }
 
 func newDiagnosisEvidence(issue, file string, start, end int64, content string) model.DiagnosisEvidence {

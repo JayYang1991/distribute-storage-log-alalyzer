@@ -1,6 +1,8 @@
 package store
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +17,76 @@ var ErrDiagnosisNotFound = errors.New("diagnosis not found")
 var ErrDiagnosisConflict = errors.New("diagnosis state conflict")
 var diagnosisBucket = []byte("diagnosis_jobs_v1")
 var diagnosisSettingsBucket = []byte("diagnosis_settings_v1")
+
+// CreateDiagnosisOnce atomically indexes a caller-owned idempotency key. A
+// matching retry returns the original job; changing its payload is a conflict.
+func (s *Store) CreateDiagnosisOnce(job *model.DiagnosisJob, key, fingerprint string) (*model.DiagnosisJob, bool, error) {
+	var result *model.DiagnosisJob
+	reused := false
+	err := s.update(func(tx *bolt.Tx) error {
+		b, e := tx.CreateBucketIfNotExists(diagnosisBucket)
+		if e != nil {
+			return e
+		}
+		index, e := tx.CreateBucketIfNotExists([]byte("diagnosis_idempotency_v1"))
+		if e != nil {
+			return e
+		}
+		h := sha256.Sum256([]byte(job.Owner + "\x00" + key))
+		indexKey := []byte(hex.EncodeToString(h[:]))
+		if key != "" {
+			if v := index.Get(indexKey); v != nil {
+				var record struct {
+					ID          string
+					Fingerprint string
+				}
+				if e = json.Unmarshal(v, &record); e != nil {
+					return e
+				}
+				if record.Fingerprint != fingerprint {
+					return ErrDiagnosisConflict
+				}
+				var existing model.DiagnosisJob
+				if e = json.Unmarshal(b.Get([]byte(record.ID)), &existing); e != nil {
+					return e
+				}
+				result = &existing
+				reused = true
+				return nil
+			}
+		}
+		active := 0
+		e = b.ForEach(func(_, v []byte) error {
+			var old model.DiagnosisJob
+			if e := json.Unmarshal(v, &old); e != nil {
+				return e
+			}
+			if old.Owner == job.Owner && len(old.Issues) > 0 && old.Issues[0].Status == "in_progress" {
+				active++
+			}
+			return nil
+		})
+		if e != nil {
+			return e
+		}
+		if active >= 16 {
+			return fmt.Errorf("owner already has 16 active diagnoses")
+		}
+		if e = putDiagnosis(b, job); e != nil {
+			return e
+		}
+		result = job
+		if key != "" {
+			v, _ := json.Marshal(struct {
+				ID          string
+				Fingerprint string
+			}{job.ID, fingerprint})
+			return index.Put(indexKey, v)
+		}
+		return nil
+	})
+	return result, reused, err
+}
 
 func (s *Store) CreateDiagnosis(job *model.DiagnosisJob) error {
 	return s.update(func(tx *bolt.Tx) error {

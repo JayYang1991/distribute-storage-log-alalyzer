@@ -4500,6 +4500,11 @@
           <div id="wf-ai-template-desc" style="font-size: 11px; color: var(--text-dim); line-height: 1.4;">
             💡 系统已根据当前日志匹配到的服务类型，自动筛选出适用的业务流模板。各阶段日志文件已根据特征自动嗅探绑定，可按需微调。
           </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <input id="ma-window-start" class="form-control" style="flex:1;min-width:180px;" placeholder="开始：YYYY-MM-DD HH:mm:ss（可选）" aria-label="诊断日志开始时间">
+            <input id="ma-window-end" class="form-control" style="flex:1;min-width:180px;" placeholder="结束：YYYY-MM-DD HH:mm:ss（可选）" aria-label="诊断日志结束时间">
+            <select id="ma-priority" class="form-control" style="width:110px;" aria-label="诊断优先级"><option value="0">普通优先级</option><option value="1">较高优先级</option><option value="2">高优先级</option><option value="3">紧急优先级</option></select>
+          </div>
         </div>
 
         <!-- 阶段链表卡片容器 (动态渲染各组件阶段及其绑定的日志文件、消噪规则状态) -->
@@ -5117,6 +5122,7 @@
         <div style="display: flex; gap: 8px; flex-wrap: wrap;">
           <input id="ma-binding-component" class="form-control" placeholder="组件名称，例如 Storage" style="flex: 1;">
           <select id="ma-binding-agent" class="form-control" style="flex: 1;"></select>
+          <select id="ma-binding-fallback" class="form-control" style="flex: 1;" aria-label="备用专家"></select>
           <button class="btn btn-secondary" onclick="app.saveMultiAgentBinding()">添加／更新绑定</button>
         </div>
         <div id="ma-bindings" style="margin-top: 8px;"></div>

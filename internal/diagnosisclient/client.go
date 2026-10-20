@@ -123,15 +123,25 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		}
 	}()
 	llm := ai.NewClient(c.Model)
+	var usage model.DiagnosisUsage
 	complete := func(ctx context.Context, system, prompt string) (string, error) {
 		var b strings.Builder
-		err := llm.StreamChat(ctx, prompt, ai.AssemblyResult{Prompt: prompt, SystemPrompt: system}, func(chunk string) error {
+		outcome, err := llm.StreamChatWithOutcome(ctx, prompt, ai.AssemblyResult{Prompt: prompt, SystemPrompt: system}, func(chunk string) error {
 			if b.Len()+len(chunk) > 64000 {
 				return fmt.Errorf("model output exceeds budget")
 			}
 			b.WriteString(chunk)
 			return nil
 		})
+		if outcome != nil {
+			u := outcome.Usage
+			usage.PromptTokens += u.PromptTokens
+			usage.CompletionTokens += u.CompletionTokens
+			usage.TotalTokens += u.TotalTokens
+		}
+		if err == nil && (outcome == nil || !outcome.Completed) {
+			err = fmt.Errorf("remote model stream did not complete")
+		}
 		return b.String(), err
 	}
 	tool := func(ctx context.Context, req diagnosis.ToolRequest) (json.RawMessage, error) {
@@ -142,7 +152,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	result, err := diagnosis.Execute(ctx, t, complete, tool, checkpoint)
 	mu.Lock()
 	if err == nil {
-		err = c.call(ctx, "complete", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "revision": revision, "result": result}, nil)
+		err = c.call(ctx, "complete", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "revision": revision, "result": result, "usage": usage}, nil)
 	}
 	mu.Unlock()
 	if err != nil {

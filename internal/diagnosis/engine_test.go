@@ -74,6 +74,14 @@ func TestVerificationBlocksSynthesisUntilReviewed(t *testing.T) {
 	if err := Complete(j, r3.ID, "builtin", finding(), 0, now); err != nil {
 		t.Fatal(err)
 	}
+	if err := Complete(j, r3.ID, "builtin", finding(), 0, now); err != nil {
+		t.Fatal("identical completion was not idempotent", err)
+	}
+	changed := finding()
+	changed.Summary = "changed"
+	if err := Complete(j, r3.ID, "builtin", changed, 0, now); err != ErrConflict {
+		t.Fatal("changed completion accepted", err)
+	}
 	if j.Issues[0].Status != "done" {
 		t.Fatal("root not finalized")
 	}
@@ -119,5 +127,38 @@ func TestStoreReopenAndAtomicConflict(t *testing.T) {
 	got, err := s.GetDiagnosis(j.ID)
 	if err != nil || got.Owner != "alice" || len(got.Events) != 1 {
 		t.Fatalf("recovery failed: %+v %v", got, err)
+	}
+}
+
+func TestFallbackAndIdempotency(t *testing.T) {
+	j := fixture(t)
+	j.Config.Agents = append(j.Config.Agents, model.DiagnosisAgent{ID: "backup", Executor: "builtin", Instructions: "backup"})
+	j.Config.Bindings[0].FallbackAgentID = "backup"
+	r, _ := Claim(j, "builtin", time.Now())
+	if err := Fail(j, r.ID, "builtin", "unavailable", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	i := Issue(j, r.IssueID)
+	if i.AgentID != "backup" || i.Status != "todo" {
+		t.Fatal("configured fallback not selected")
+	}
+	cfg := config.DefaultConfig()
+	cfg.DataDir = t.TempDir()
+	s, err := store.NewStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	first, reused, err := s.CreateDiagnosisOnce(j, "request-1", "hash-1")
+	if err != nil || reused {
+		t.Fatal(err)
+	}
+	j2 := fixture(t)
+	second, reused, err := s.CreateDiagnosisOnce(j2, "request-1", "hash-1")
+	if err != nil || !reused || second.ID != first.ID {
+		t.Fatal("idempotency retry created a new job")
+	}
+	if _, _, err = s.CreateDiagnosisOnce(j2, "request-1", "hash-2"); err != ErrConflict {
+		t.Fatal("changed payload did not conflict")
 	}
 }

@@ -3,7 +3,9 @@ package diagnosis
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -26,6 +28,9 @@ func ID(prefix string) string {
 func ValidateConfig(cfg model.DiagnosisConfig) error {
 	agents := map[string]bool{}
 	for _, a := range cfg.Agents {
+		if len(a.ID) > 80 || len(a.Instructions) > 32000 || len(a.Knowledge) > 64000 {
+			return errors.New("expert configuration exceeds size limit")
+		}
 		if strings.TrimSpace(a.ID) == "" || agents[a.ID] || strings.TrimSpace(a.Instructions) == "" {
 			return errors.New("expert ID must be unique and instructions required")
 		}
@@ -42,6 +47,9 @@ func ValidateConfig(cfg model.DiagnosisConfig) error {
 	}
 	components := map[string]bool{}
 	for _, b := range cfg.Bindings {
+		if b.FallbackAgentID != "" && (!agents[b.FallbackAgentID] || b.FallbackAgentID == b.AgentID) {
+			return errors.New("fallback must reference a different expert")
+		}
 		if strings.TrimSpace(b.Component) == "" || components[b.Component] || !agents[b.AgentID] {
 			return errors.New("component binding must be unique and reference an expert")
 		}
@@ -144,6 +152,7 @@ func Reap(j *model.DiagnosisJob, now time.Time) {
 		if issue.Attempts >= 3 {
 			issue.Status, issue.Phase, issue.Error = "blocked", "attempts_exhausted", "执行重试次数已耗尽"
 		}
+		useFallback(j, issue)
 		Event(j, issue.ID, "run.timed_out", issue.Phase)
 	}
 }
@@ -217,6 +226,16 @@ func Checkpoint(j *model.DiagnosisJob, runID, runtime, memory, phase string, rev
 }
 
 func ValidateFinding(j *model.DiagnosisJob, issue *model.DiagnosisIssue, f model.DiagnosisFinding) error {
+	if len(f.Memory) > 32000 || len(f.Summary) > 8000 || len(f.Report) > 64000 || len(f.Observations)+len(f.Hypotheses) > 100 {
+		return errors.New("finding exceeds size budget")
+	}
+	for _, a := range f.SuggestedActions {
+		switch a.RiskLevel {
+		case "low", "medium", "high", "dangerous":
+		default:
+			return errors.New("action must declare risk level")
+		}
+	}
 	if strings.TrimSpace(f.Summary) == "" || strings.TrimSpace(f.Memory) == "" {
 		return errors.New("summary and memory are required")
 	}
@@ -231,6 +250,30 @@ func ValidateFinding(j *model.DiagnosisJob, issue *model.DiagnosisIssue, f model
 	ids := map[string]bool{}
 	for _, e := range j.Evidence {
 		ids[e.ID] = true
+	}
+	for _, link := range f.CausalLinks {
+		if issue.Kind != "synthesis" || len(link.EvidenceIDs) == 0 || link.Explanation == "" {
+			return errors.New("causal links require SRE, explanation and evidence")
+		}
+		from, to := false, false
+		for _, i := range j.Issues {
+			if i.Kind == "component" {
+				if i.Component == link.From {
+					from = true
+				}
+				if i.Component == link.To {
+					to = true
+				}
+			}
+		}
+		if !from || !to || link.From == link.To {
+			return errors.New("causal link must reference different workflow components")
+		}
+		for _, id := range link.EvidenceIDs {
+			if !ids[id] {
+				return errors.New("causal link references unknown evidence")
+			}
+		}
 	}
 	claims := append(append([]model.DiagnosisClaim{}, f.Observations...), f.Hypotheses...)
 	for _, c := range claims {
@@ -278,6 +321,17 @@ func ValidateFinding(j *model.DiagnosisJob, issue *model.DiagnosisIssue, f model
 }
 
 func Complete(j *model.DiagnosisJob, runID, runtime string, f model.DiagnosisFinding, revision int, now time.Time) error {
+	data, _ := json.Marshal(f)
+	hash := sha256.Sum256(data)
+	fingerprint := hex.EncodeToString(hash[:])
+	for _, old := range j.Runs {
+		if old.ID == runID && old.RuntimeID == runtime && old.Status == "succeeded" {
+			if old.ResultHash == fingerprint {
+				return nil
+			}
+			return ErrConflict
+		}
+	}
 	r, err := ActiveRun(j, runID, runtime, now)
 	if err != nil {
 		return err
@@ -297,7 +351,7 @@ func Complete(j *model.DiagnosisJob, runID, runtime string, f model.DiagnosisFin
 	for _, follow := range f.Followups {
 		duplicate := false
 		for _, old := range j.Issues {
-			if old.Kind == "verification" && old.SourceIssueID == issue.ID && old.Component == Issue(j, follow.TargetIssueID).Component && old.Question == follow.Question {
+			if old.Kind == "verification" && old.SourceIssueID == issue.ID && old.TargetIssueID == follow.TargetIssueID && old.Question == follow.Question {
 				duplicate = true
 			}
 		}
@@ -306,6 +360,8 @@ func Complete(j *model.DiagnosisJob, runID, runtime string, f model.DiagnosisFin
 		}
 		target := Issue(j, follow.TargetIssueID)
 		child := model.DiagnosisIssue{ID: ID("issue-"), ParentID: issue.ID, Kind: "verification", Title: "交叉验证：" + target.Component, Question: follow.Question, Component: target.Component, Stage: target.Stage, AgentID: target.AgentID, SourceIssueID: issue.ID, Status: "todo", Phase: "queued"}
+		child.TargetIssueID = target.ID
+		child.RequestedEvidenceIDs = append([]string{}, follow.EvidenceIDs...)
 		j.Issues = append(j.Issues, child)
 		newDeps = append(newDeps, child.ID)
 		Event(j, child.ID, "verification.created", follow.Question)
@@ -313,6 +369,7 @@ func Complete(j *model.DiagnosisJob, runID, runtime string, f model.DiagnosisFin
 	// Appending issues may reallocate the slice; reacquire the source pointer.
 	issue = Issue(j, r.IssueID)
 	r.Status, r.CompletedAt = "succeeded", now
+	r.ResultHash = fingerprint
 	issue.Result = &f
 	issue.Memory = f.Memory
 	issue.MemoryRevision++
@@ -345,8 +402,24 @@ func Fail(j *model.DiagnosisJob, runID, runtime, message string, now time.Time) 
 	r.Status, r.CompletedAt = "failed", now
 	i := Issue(j, r.IssueID)
 	i.Status, i.Phase, i.Error = "blocked", "execution_failed", message
+	useFallback(j, i)
 	Event(j, i.ID, "run.failed", message)
 	return nil
+}
+
+func useFallback(j *model.DiagnosisJob, i *model.DiagnosisIssue) {
+	if i.Attempts >= 3 {
+		return
+	}
+	for _, binding := range j.Config.Bindings {
+		if binding.Component == i.Component && binding.AgentID == i.AgentID && binding.FallbackAgentID != "" {
+			i.AgentID = binding.FallbackAgentID
+			i.Status = "todo"
+			i.Phase = "fallback_queued"
+			Event(j, i.ID, "issue.fallback", "按管理员配置切换备用专家 "+i.AgentID)
+			return
+		}
+	}
 }
 
 func Cancel(j *model.DiagnosisJob) error {

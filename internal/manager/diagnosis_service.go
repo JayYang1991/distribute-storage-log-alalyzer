@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,10 +20,26 @@ import (
 func (s *Server) claimDiagnosis(runtime string) (*diagnosis.Task, error) {
 	s.diagnosisMu.Lock()
 	defer s.diagnosisMu.Unlock()
+	if runtime != "builtin" && !strings.HasPrefix(runtime, "builtin/") {
+		runtimes, e := s.store.ListDiagnosisRuntimes()
+		if e != nil {
+			return nil, e
+		}
+		approved := false
+		for _, rt := range runtimes {
+			if rt.ID == runtime && rt.Approved {
+				approved = true
+			}
+		}
+		if !approved {
+			return nil, errors.New("runtime approval revoked")
+		}
+	}
 	jobs, err := s.store.ListDiagnoses()
 	if err != nil {
 		return nil, err
 	}
+	sort.SliceStable(jobs, func(i, j int) bool { return jobs[i].Priority > jobs[j].Priority })
 	now := time.Now().UTC()
 	for idx := range jobs {
 		j := &jobs[idx]
@@ -149,8 +168,13 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 	if err != nil {
 		return
 	}
+	var usage model.DiagnosisUsage
 	complete := func(ctx context.Context, system, prompt string) (string, error) {
-		return s.aiSvc.CompleteDiagnosis(ctx, j.Owner, system, prompt)
+		answer, u, err := s.aiSvc.CompleteDiagnosis(ctx, j.Owner, system, prompt)
+		usage.PromptTokens += u.PromptTokens
+		usage.CompletionTokens += u.CompletionTokens
+		usage.TotalTokens += u.TotalTokens
+		return answer, err
 	}
 	tool := func(ctx context.Context, req diagnosis.ToolRequest) (json.RawMessage, error) {
 		return s.diagnosisTool(ctx, task.JobID, task.Run.ID, runtime, req)
@@ -168,7 +192,15 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 	if err == nil {
 		result.Report = diagnosisReport(&result)
 		err = s.store.UpdateDiagnosis(task.JobID, func(j *model.DiagnosisJob) error {
-			return diagnosis.Complete(j, task.Run.ID, runtime, result, revision, time.Now())
+			if e := diagnosis.Complete(j, task.Run.ID, runtime, result, revision, time.Now()); e != nil {
+				return e
+			}
+			for n := range j.Runs {
+				if j.Runs[n].ID == task.Run.ID {
+					j.Runs[n].Usage = usage
+				}
+			}
+			return nil
 		})
 	}
 	if err != nil {
@@ -214,6 +246,29 @@ func diagnosisReport(f *model.DiagnosisFinding) string {
 		for _, u := range f.Unknowns {
 			b.WriteString("- " + u + "\n")
 		}
+	}
+	if len(f.SuggestedActions) > 0 {
+		b.WriteString("\n处置建议（仅供审阅，不自动执行）\n")
+		for _, a := range f.SuggestedActions {
+			b.WriteString("- " + a.Title + " [" + a.RiskLevel + "] " + a.Description + "\n  " + a.Command + "\n")
+		}
+	}
+	if len(f.CausalLinks) > 0 {
+		b.WriteString("\n因果关系\n")
+		nodes := map[string]int{}
+		for _, link := range f.CausalLinks {
+			for _, name := range []string{link.From, link.To} {
+				if _, ok := nodes[name]; !ok {
+					nodes[name] = len(nodes)
+				}
+			}
+			b.WriteString("- " + link.From + " → " + link.To + "：" + link.Explanation + " [" + strings.Join(link.EvidenceIDs, ", ") + "]\n")
+		}
+		b.WriteString("\n```mermaid\nflowchart LR\n")
+		for _, link := range f.CausalLinks {
+			b.WriteString(fmt.Sprintf("  C%d[%s] --> C%d[%s]\n", nodes[link.From], strconv.Quote(link.From), nodes[link.To], strconv.Quote(link.To)))
+		}
+		b.WriteString("```\n")
 	}
 	return b.String()
 }

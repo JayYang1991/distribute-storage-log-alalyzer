@@ -96,8 +96,11 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 			diagnosisJSON(w, 200, out)
 		case http.MethodPost:
 			var body struct {
-				ArchiveID string                     `json:"archive_id"`
-				Workflow  model.AIWorkflowDefinition `json:"workflow"`
+				ArchiveID   string                     `json:"archive_id"`
+				Workflow    model.AIWorkflowDefinition `json:"workflow"`
+				Priority    int                        `json:"priority"`
+				WindowStart string                     `json:"window_start,omitempty"`
+				WindowEnd   string                     `json:"window_end,omitempty"`
 			}
 			if err := diagnosisDecode(w, r, &body); err != nil {
 				diagnosisError(w, err)
@@ -122,11 +125,47 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 				diagnosisError(w, e)
 				return
 			}
-			if e = s.store.CreateDiagnosis(job); e != nil {
+			if body.Priority < 0 || body.Priority > 3 {
+				http.Error(w, "priority must be 0..3", 400)
+				return
+			}
+			job.Priority = body.Priority
+			var start, end time.Time
+			for _, item := range []struct {
+				value  string
+				target *time.Time
+			}{{body.WindowStart, &start}, {body.WindowEnd, &end}} {
+				if item.value != "" {
+					parsed, e := time.Parse("2006-01-02 15:04:05", item.value)
+					if e != nil {
+						http.Error(w, "时间格式必须为 YYYY-MM-DD HH:mm:ss（日志时钟）", 400)
+						return
+					}
+					*item.target = parsed
+				}
+			}
+			if !start.IsZero() && !end.IsZero() && start.After(end) {
+				http.Error(w, "开始时间不能晚于结束时间", 400)
+				return
+			}
+			job.WindowStart, job.WindowEnd = body.WindowStart, body.WindowEnd
+			key := r.Header.Get("Idempotency-Key")
+			if len(key) > 128 {
+				http.Error(w, "idempotency key too long", 400)
+				return
+			}
+			canonical, _ := json.Marshal(body)
+			digest := sha256.Sum256(canonical)
+			job, reused, e := s.store.CreateDiagnosisOnce(job, key, hex.EncodeToString(digest[:]))
+			if e != nil {
 				diagnosisError(w, e)
 				return
 			}
-			diagnosisJSON(w, 201, job)
+			status := 201
+			if reused {
+				status = 200
+			}
+			diagnosisJSON(w, status, job)
 		default:
 			w.WriteHeader(405)
 		}
@@ -182,7 +221,7 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) canViewDiagnosis(u *model.User, j *model.DiagnosisJob) bool {
-	return (u.Role == "admin" || u.Username == j.Owner) && s.canUserAccessArchive(u, j.ArchiveID)
+	return u != nil && (u.Role == "admin" || u.Username == j.Owner) && s.canUserAccessArchive(u, j.ArchiveID)
 }
 
 func (s *Server) handleDiagnosisAdmin(w http.ResponseWriter, r *http.Request, parts []string) {
@@ -372,6 +411,7 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		Error    string                 `json:"error"`
 		Tool     diagnosis.ToolRequest  `json:"tool"`
 		Result   model.DiagnosisFinding `json:"result"`
+		Usage    model.DiagnosisUsage   `json:"usage"`
 	}
 	if err = diagnosisDecode(w, r, &body); err != nil {
 		diagnosisError(w, err)
@@ -401,7 +441,18 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 			return diagnosis.Checkpoint(j, body.RunID, rt.ID, body.Memory, body.Phase, body.Revision, time.Now())
 		case "complete":
 			body.Result.Report = diagnosisReport(&body.Result)
-			return diagnosis.Complete(j, body.RunID, rt.ID, body.Result, body.Revision, time.Now())
+			if body.Usage.PromptTokens < 0 || body.Usage.CompletionTokens < 0 || body.Usage.TotalTokens < 0 || body.Usage.TotalTokens > 100000000 {
+				return errors.New("invalid token usage")
+			}
+			if e := diagnosis.Complete(j, body.RunID, rt.ID, body.Result, body.Revision, time.Now()); e != nil {
+				return e
+			}
+			for n := range j.Runs {
+				if j.Runs[n].ID == body.RunID && j.Runs[n].Usage.TotalTokens == 0 {
+					j.Runs[n].Usage = body.Usage
+				}
+			}
+			return nil
 		case "fail":
 			if len(body.Error) > 1000 {
 				return errors.New("error too long")

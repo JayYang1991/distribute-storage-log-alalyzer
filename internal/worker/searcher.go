@@ -35,8 +35,8 @@ type searchTask struct {
 }
 
 const (
-	maxCollectedHits            = 5000
-	maxPerFileHits              = 1000
+	maxCollectedHits           = 5000
+	maxPerFileHits             = 1000
 	largeFileParallelThreshold = 32 * 1024 * 1024 // 32MB 以上文件开启多核分块并行检索
 	defaultChunkSize           = 32 * 1024 * 1024 // 32MB 每个分块
 )
@@ -242,6 +242,9 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 				return filepath.SkipAll
 			}
 			if d.IsDir() {
+				return nil
+			}
+			if d.Type()&os.ModeSymlink != 0 {
 				return nil
 			}
 			rel, _ := filepath.Rel(extractDir, path)
@@ -1445,4 +1448,3 @@ func extractTimestamp(line string) string {
 	_, tsStr, _ := indexer.ExtractSearchTimestamp(line)
 	return tsStr
 }
-

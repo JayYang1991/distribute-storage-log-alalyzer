@@ -11,8 +11,8 @@
     multiAgentDetailID: null,
     multiAgentConfig: null,
 
-    async multiAgentRequest(path, method = "GET", body = null) {
-      const response = await this.api("/api/diagnosis/" + path, method, body);
+    async multiAgentRequest(path, method = "GET", body = null, options = {}) {
+      const response = await this.api("/api/diagnosis/" + path, method, body, options);
       if (!response.ok) throw new Error(await response.text());
       return response.json();
     },
@@ -31,16 +31,23 @@
 
     async createMultiAgentDiagnosis() {
       const ctx = this.workflowAIContext;
-      if (!ctx || !(ctx.currentStages || []).length) return;
+      if (!ctx || !(ctx.currentStages || []).length || this.multiAgentCreating) return;
+      this.multiAgentCreating = true;
       try {
-        const job = await this.multiAgentRequest("jobs", "POST", {
+        const request = {
           archive_id: ctx.archiveID,
+          window_start: el("ma-window-start").value.trim(), window_end: el("ma-window-end").value.trim(), priority: Number(el("ma-priority").value),
           workflow: { id: "workflow-diagnosis", name: el("wf-ai-template-select")?.selectedOptions[0]?.text || "业务流诊断", stages: ctx.currentStages, storage_type: ctx.detectedCategory || "ALL" }
-        });
+        };
+        const signature = JSON.stringify(request);
+        if (this.multiAgentCreation?.signature !== signature) this.multiAgentCreation = { signature, key: `diagnosis-${Date.now()}-${Math.random().toString(36).slice(2)}` };
+        const job = await this.multiAgentRequest("jobs", "POST", request, { headers: { "Idempotency-Key": this.multiAgentCreation.key } });
+        this.multiAgentCreation = null;
         this.multiAgentJob = job;
         await this.openMultiAgentCenter();
         await this.selectMultiAgentJob(job.id);
       } catch (error) { this.showNotification(error.message, "danger"); }
+      finally { this.multiAgentCreating = false; }
     },
 
     async loadMultiAgentJobs() {
@@ -85,7 +92,7 @@
         const agent = job.config.agents.find(item => item.id === issue.agent_id);
         const run = (job.runs || []).filter(item => item.issue_id === issue.id).slice(-1)[0];
         let progress = `专家：${agent?.name || issue.agent_id} · 阶段：${issue.phase} · 执行 ${issue.attempts} 次`;
-        if (run) progress += ` · 环境：${run.runtime_id} · ${Math.max(0, Math.floor((new Date(run.completed_at || Date.now()) - new Date(run.started_at)) / 1000))} 秒`;
+        if (run) progress += ` · 环境：${run.runtime_id} · ${Math.max(0, Math.floor(((run.status === "running" ? Date.now() : new Date(run.completed_at).getTime()) - new Date(run.started_at).getTime()) / 1000))} 秒`;
         node.append(text("p", progress));
         if (issue.error) node.append(text("p", "阻塞原因：" + issue.error));
         if (issue.question) node.append(text("p", "验证问题：" + issue.question));
@@ -121,10 +128,11 @@
       detail.replaceChildren();
       detail.append(text("h4", issue.title));
       detail.append(text("p", `Issue ${issue.id} · 记忆版本 ${issue.memory_revision}`));
+      if (issue.source_issue_id) detail.append(text("p", `验证来源：${issue.source_issue_id}\n验证目标：${issue.target_issue_id || issue.component}`));
       if (issue.result) detail.append(text("p", issue.result.report || issue.result.summary));
       if (issue.memory) { const memory = document.createElement("details"); memory.append(text("summary", "查看持久化分析状态"), text("p", issue.memory)); detail.append(memory); }
       const runs = (job.runs || []).filter(run => run.issue_id === issue.id);
-      detail.append(text("p", "执行历史：\n" + runs.map(run => `${run.id} · ${run.status} · ${run.runtime_id}`).join("\n")));
+      detail.append(text("p", "执行历史：\n" + runs.map(run => `${run.id} · ${run.status} · ${run.runtime_id} · Token ${run.usage?.total_tokens || "未提供"}`).join("\n")));
       const evidence = issue.kind === "synthesis" ? (job.evidence || []) : (job.evidence || []).filter(item => item.issue_id === issue.id);
       evidence.forEach(item => { const block = document.createElement("details"); block.append(text("summary", `${item.id} · ${item.file}:${item.line_start}-${item.line_end}`), text("pre", item.content)); detail.append(block); });
     },
@@ -154,14 +162,15 @@
 
     renderMultiAgentConfig() {
       const cfg = this.multiAgentConfig;
-      ["ma-agent-select", "ma-binding-agent", "ma-sre-agent"].forEach(id => {
+      ["ma-agent-select", "ma-binding-agent", "ma-binding-fallback", "ma-sre-agent"].forEach(id => {
         const select = el(id); select.replaceChildren();
         if (id === "ma-agent-select") { const option = text("option", "新增专家"); option.value = ""; select.append(option); }
+        if (id === "ma-binding-fallback") { const option = text("option", "不使用备用专家"); option.value = ""; select.append(option); }
         cfg.agents.forEach(agent => { const option = text("option", `${agent.name || agent.id} (${agent.id})`); option.value = agent.id; select.append(option); });
       });
       el("ma-sre-agent").value = cfg.sre_agent_id || "";
       const bindings = el("ma-bindings"); bindings.replaceChildren();
-      cfg.bindings.forEach(binding => { const row = text("p", `${binding.component} → ${binding.agent_id} `); row.append(button("移除", () => { cfg.bindings = cfg.bindings.filter(item => item !== binding); this.renderMultiAgentConfig(); })); bindings.append(row); });
+      cfg.bindings.forEach(binding => { const row = text("p", `${binding.component} → ${binding.agent_id}${binding.fallback_agent_id ? "（备用：" + binding.fallback_agent_id + "）" : ""} `); row.append(button("移除", () => { cfg.bindings = cfg.bindings.filter(item => item !== binding); this.renderMultiAgentConfig(); })); bindings.append(row); });
     },
 
     editMultiAgentExpert(id) {
@@ -189,7 +198,7 @@
       const cfg = this.multiAgentConfig; cfg.sre_agent_id = el("ma-sre-agent").value;
       const component = el("ma-binding-component").value.trim(); const agentID = el("ma-binding-agent").value;
       if (!component || !agentID) return;
-      cfg.bindings = cfg.bindings.filter(binding => binding.component !== component); cfg.bindings.push({ component, agent_id: agentID });
+      cfg.bindings = cfg.bindings.filter(binding => binding.component !== component); cfg.bindings.push({ component, agent_id: agentID, fallback_agent_id: el("ma-binding-fallback").value });
       this.renderMultiAgentConfig();
     },
 

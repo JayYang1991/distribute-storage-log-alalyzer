@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,9 +15,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"dist-log-analyzer/internal/config"
 	"dist-log-analyzer/internal/diagnosis"
+	"dist-log-analyzer/internal/diagnosisclient"
 	"dist-log-analyzer/internal/model"
 	"dist-log-analyzer/internal/store"
 )
@@ -221,5 +224,107 @@ func TestDiagnosisBuiltinToolLoopAndSynthesis(t *testing.T) {
 	}
 	if len(j.Runs) != 2 || j.Runs[0].Status != "succeeded" {
 		t.Fatal("missing execution history")
+	}
+}
+
+func TestDiagnosisRemoteClientEndToEnd(t *testing.T) {
+	s, wf := diagnosisServer(t)
+	h := sha256.Sum256([]byte("remote-key"))
+	if err := s.store.SaveDiagnosisRuntime(model.DiagnosisRuntime{ID: "remote", Approved: true, TokenHash: hex.EncodeToString(h[:])}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := model.DiagnosisConfig{Agents: []model.DiagnosisAgent{{ID: "expert", Executor: "remote", RuntimeIDs: []string{"remote"}, Instructions: "inspect"}}, Bindings: []model.DiagnosisBinding{{Component: "storage", AgentID: "expert"}}, SREAgentID: "expert"}
+	j, err := diagnosis.NewJob("admin", "archive", wf, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.store.CreateDiagnosis(j); err != nil {
+		t.Fatal(err)
+	}
+	manager := httptest.NewServer(http.HandlerFunc(s.handleDiagnosis))
+	defer manager.Close()
+	modelServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "POST" {
+			fmt.Fprint(w, "{}")
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		answer := `{"tool":{"name":"get_log_statistics","file":"storage.log"},"memory":"checking coverage and noise rules"}`
+		if bytes.Contains(body, []byte("Tool result:")) || bytes.Contains(body, []byte(`\"kind\":\"synthesis\"`)) {
+			answer = `{"result":{"summary":"缺少关联证据","verdict":"insufficient","unknowns":["request ID missing"],"memory":"reviewed component evidence"}}`
+		}
+		payload, _ := json.Marshal(map[string]interface{}{"choices": []map[string]interface{}{{"delta": map[string]string{"content": answer}}}})
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", payload)
+	}))
+	defer modelServer.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	client := diagnosisclient.Client{ManagerURL: manager.URL, Token: "remote-key", Model: model.AIConfig{Enabled: true, Provider: "ollama", BaseURL: modelServer.URL, Model: "mock"}}
+	done := make(chan error, 1)
+	go func() { done <- client.Run(ctx) }()
+	for ctx.Err() == nil {
+		got, e := s.store.GetDiagnosis(j.ID)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if got.Issues[0].Status == "done" {
+			if len(got.Evidence) == 0 || got.Issues[1].MemoryRevision == 0 || got.Evidence[0].FileVersion == "" {
+				t.Fatal("remote evidence/checkpoint missing")
+			}
+			cancel()
+			if e := <-done; e != nil {
+				t.Fatal(e)
+			}
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	got, _ := s.store.GetDiagnosis(j.ID)
+	t.Fatalf("remote client did not finish: %+v", got.Issues)
+}
+
+func TestDiagnosisNoiseStatisticsAndSymlinkBoundary(t *testing.T) {
+	s, wf := diagnosisServer(t)
+	if err := s.store.SaveAINoiseRules([]model.AINoiseRule{{ID: "noise", Enabled: true, MatchType: "contains", Pattern: "disk write failed", StorageType: "ALL"}}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := model.DiagnosisConfig{Agents: []model.DiagnosisAgent{{ID: "expert", Executor: "builtin", Instructions: "inspect"}}, Bindings: []model.DiagnosisBinding{{Component: "storage", AgentID: "expert"}}, SREAgentID: "expert"}
+	j, err := diagnosis.NewJob("admin", "archive", wf, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.store.CreateDiagnosis(j); err != nil {
+		t.Fatal(err)
+	}
+	task, err := s.claimDiagnosis("builtin/0")
+	if err != nil || task == nil {
+		t.Fatal(err)
+	}
+	out, err := s.diagnosisTool(context.Background(), j.ID, task.Run.ID, "builtin/0", diagnosis.ToolRequest{Name: "get_log_statistics", File: "storage.log"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stats struct {
+		Stats model.SingleFileAIScanStats `json:"stats"`
+	}
+	if err = json.Unmarshal(out, &stats); err != nil {
+		t.Fatal(err)
+	}
+	if stats.Stats.SuppressedNoises != 1 {
+		t.Fatalf("noise rules not applied: %s", out)
+	}
+	a, _ := s.store.GetArchive("archive")
+	outside := filepath.Join(t.TempDir(), "secret.log")
+	os.WriteFile(outside, []byte("private material"), 0600)
+	if err = os.Symlink(outside, filepath.Join(a.ExtractPath, "storage-link.log")); err != nil {
+		t.Skip("symlinks unavailable")
+	}
+	out, err = s.diagnosisTool(context.Background(), j.ID, task.Run.ID, "builtin/0", diagnosis.ToolRequest{Name: "list_component_logs"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(out, []byte("storage-link.log")) {
+		t.Fatal("out-of-archive symlink exposed")
 	}
 }
