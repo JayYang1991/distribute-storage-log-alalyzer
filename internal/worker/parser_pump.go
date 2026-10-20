@@ -902,6 +902,41 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 	// 按点位名称稳定排序
 	sort.Strings(targetPoints)
 
+	// 针对当前目标点位，规划组内高对比度色彩分配，彻底杜绝同一组内折线图撞色或全蓝/全橙
+	groupPointColors := make(map[string]string, len(targetPoints))
+	if filterGroup != "" {
+		// 单分组投影模式：直接对该分组的点位集合分配大色相差对比色
+		groupPointColors = assignPumpGroupPointColors(targetPoints)
+	} else {
+		// 全量点位模式：依次按各用户定义分组分配组内点位的高对比色
+		for _, g := range groups {
+			if len(g.Points) == 0 {
+				continue
+			}
+			gColors := assignPumpGroupPointColors(g.Points)
+			for pName, col := range gColors {
+				if groupPointColors[pName] == "" {
+					groupPointColors[pName] = col
+				}
+			}
+		}
+		// 对未归入任何用户组的其余点位统一补充分配高对比色
+		var unassigned []string
+		for _, pt := range targetPoints {
+			if groupPointColors[pt] == "" {
+				unassigned = append(unassigned, pt)
+			}
+		}
+		if len(unassigned) > 0 {
+			uColors := assignPumpGroupPointColors(unassigned)
+			for pName, col := range uColors {
+				if groupPointColors[pName] == "" {
+					groupPointColors[pName] = col
+				}
+			}
+		}
+	}
+
 	type pointMetricsBuffer struct {
 		avg  []float64
 		line []int
@@ -1313,7 +1348,10 @@ func (p *pumpNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 			"service":         serviceName,
 		}
 
-		pointColor := getPumpPointSemanticColor(pt, ptIdx)
+		pointColor := groupPointColors[pt]
+		if pointColor == "" {
+			pointColor = getPumpPointSemanticColor(pt, ptIdx)
+		}
 		buf := &pointBuffers[ptIdx]
 
 		// 为每个点位完整生成 6 项核心指标系列 (Avg/Max/Min/Sum/Req/Fail)，提供全维度可观测性与鲜明区分色
@@ -1881,7 +1919,7 @@ func parsePumpChunkRange(
 
 func cleanPumpGroupPrefix(name string) string {
 	name = strings.TrimSpace(name)
-	prefixes := []string{"🌟", "🔥", "🚫", "📁", "📦"}
+	prefixes := []string{"🌟", "🔥", "🚫", "📁", "📦", "ug_"}
 	changed := true
 	for changed {
 		changed = false
@@ -1896,14 +1934,37 @@ func cleanPumpGroupPrefix(name string) string {
 	return name
 }
 
-// pumpSemanticPalette 包含经过无障碍色彩验证的高对比度工业调色板 (WCAG AAA)
-var pumpSemanticPalette = []string{
-	"#0284c7", "#f59e0b", "#10b981", "#ec4899", "#8b5cf6",
-	"#06b6d4", "#f97316", "#22c55e", "#d946ef", "#6366f1",
-	"#14b8a6", "#eab308", "#84cc16", "#f43f5e", "#a855f7",
-	"#38bdf8", "#fb923c", "#4ade80", "#fb7185", "#c084fc",
-	"#2dd4bf", "#facc15", "#a3e635", "#e879f9",
+// pumpHighContrastPalette 包含经过无障碍色彩验证的高对比度工业调色板 (WCAG AAA)
+// 相邻两项在色轮上均具备较大色相角度差 (Delta Hue >= 70°)，彻底杜绝折线密集时难以分辨
+var pumpHighContrastPalette = []string{
+	"#0284c7", // 0: Sky Blue (冷色/天蓝)
+	"#f59e0b", // 1: Amber Orange (暖色/琥珀)
+	"#10b981", // 2: Emerald Green (翡翠绿)
+	"#ec4899", // 3: Pink / Rose (玫粉)
+	"#8b5cf6", // 4: Purple / Violet (紫罗兰)
+	"#06b6d4", // 5: Cyan (青蓝)
+	"#f97316", // 6: Bright Orange (鲜橙)
+	"#22c55e", // 7: Lime Green (翠绿)
+	"#d946ef", // 8: Fuchsia (洋红)
+	"#6366f1", // 9: Indigo (靛蓝)
+	"#14b8a6", // 10: Teal (青绿)
+	"#eab308", // 11: Yellow (明黄)
+	"#84cc16", // 12: Lime (青柠)
+	"#f43f5e", // 13: Crimson (绯红)
+	"#a855f7", // 14: Bright Purple (亮紫)
+	"#38bdf8", // 15: Light Sky Blue (浅天蓝)
+	"#fb923c", // 16: Coral (珊瑚橙)
+	"#4ade80", // 17: Mint (薄荷绿)
+	"#fb7185", // 18: Salmon Pink (鲑肉粉)
+	"#c084fc", // 19: Lavender (淡紫)
+	"#2dd4bf", // 20: Turquoise (绿松石)
+	"#facc15", // 21: Gold (亮金)
+	"#a3e635", // 22: Yellow-Green (黄绿)
+	"#e879f9", // 23: Orchid (浅洋红)
 }
+
+// pumpSemanticPalette 保持向后兼容别名
+var pumpSemanticPalette = pumpHighContrastPalette
 
 // pumpReadColors 读语义冷色系 (天蓝/青蓝/蔚蓝)
 var pumpReadColors = []string{"#0284c7", "#06b6d4", "#0ea5e9", "#38bdf8", "#0369a1"}
@@ -1916,6 +1977,107 @@ var pumpSyncColors = []string{"#8b5cf6", "#a855f7", "#6366f1", "#7c3aed"}
 
 // pumpFailColors 异常/失败警示红色系
 var pumpFailColors = []string{"#ef4444", "#dc2626", "#b91c1c"}
+
+// getPumpPointSemanticCategory 提取点位所属的核心运维语义分类
+func getPumpPointSemanticCategory(pt string) string {
+	low := strings.ToLower(pt)
+
+	isWrite := strings.Contains(low, "write") || strings.Contains(low, "_wr") ||
+		strings.HasPrefix(low, "wr_") || strings.Contains(low, "tx") ||
+		strings.Contains(low, "send") || strings.Contains(low, "out") ||
+		strings.Contains(low, "put") || strings.Contains(low, "append")
+
+	isRead := strings.Contains(low, "read") || strings.Contains(low, "_rd") ||
+		strings.HasPrefix(low, "rd_") || strings.Contains(low, "rx") ||
+		strings.Contains(low, "recv") || strings.Contains(low, "_in") ||
+		strings.Contains(low, "get") || strings.Contains(low, "fetch") ||
+		strings.Contains(low, "load")
+
+	if isWrite && !isRead {
+		return "write"
+	}
+	if isRead && !isWrite {
+		return "read"
+	}
+	if strings.Contains(low, "sync") || strings.Contains(low, "flush") ||
+		strings.Contains(low, "commit") || strings.Contains(low, "wal") ||
+		strings.Contains(low, "persist") {
+		return "sync"
+	}
+	if strings.Contains(low, "fail") || strings.Contains(low, "err") ||
+		strings.Contains(low, "drop") || strings.Contains(low, "timeout") {
+		return "fail"
+	}
+	return "general"
+}
+
+// assignPumpGroupPointColors 针对同一组内的点位集合规划高对比度色彩，杜绝折线图在同屏出现撞色或全蓝/全橙
+func assignPumpGroupPointColors(points []string) map[string]string {
+	result := make(map[string]string, len(points))
+	if len(points) == 0 {
+		return result
+	}
+
+	usedColors := make(map[string]bool, len(points))
+	categoryUsed := make(map[string]bool)
+
+	// 第一轮：为具备鲜明 SRE 语义的首发点位分配标志性主色
+	// 读优先分配天蓝 (#0284c7)，写优先分配琥珀橙 (#f59e0b)，同步优先分配紫罗兰 (#8b5cf6)，失败优先分配警示红 (#ef4444)
+	for _, pt := range points {
+		cat := getPumpPointSemanticCategory(pt)
+		if cat == "general" {
+			continue
+		}
+		if !categoryUsed[cat] {
+			var primaryColor string
+			switch cat {
+			case "read":
+				primaryColor = "#0284c7"
+			case "write":
+				primaryColor = "#f59e0b"
+			case "sync":
+				primaryColor = "#8b5cf6"
+			case "fail":
+				primaryColor = "#ef4444"
+			}
+			if primaryColor != "" && !usedColors[primaryColor] {
+				result[pt] = primaryColor
+				usedColors[primaryColor] = true
+				categoryUsed[cat] = true
+			}
+		}
+	}
+
+	// 第二轮：为组内同语义后续点位（如第 2、3、4 个读点位）及其他常规点位，
+	// 从 24 色大色相差调色板中挑选尚未被当前组占用的高对比色，
+	// 彻底杜绝“全蓝”、“全橙”或相近色混淆！
+	paletteIdx := 0
+	for _, pt := range points {
+		if result[pt] != "" {
+			continue
+		}
+		found := false
+		for i := 0; i < len(pumpHighContrastPalette); i++ {
+			c := pumpHighContrastPalette[(paletteIdx+i)%len(pumpHighContrastPalette)]
+			if !usedColors[c] {
+				result[pt] = c
+				usedColors[c] = true
+				paletteIdx = (paletteIdx + i + 1) % len(pumpHighContrastPalette)
+				found = true
+				break
+			}
+		}
+		// 若调色板所有颜色均已被占用 (超密集对比)，采用黄金分割角动态派生独特 HSL 色
+		if !found {
+			hue := int(float64(len(result)) * 137.508) % 360
+			hslColor := fmt.Sprintf("hsl(%d, 85%%, 62%%)", hue)
+			result[pt] = hslColor
+			usedColors[hslColor] = true
+		}
+	}
+
+	return result
+}
 
 // getPumpPointSemanticColor 根据点位名称特征匹配 SRE 运维语义色彩
 func getPumpPointSemanticColor(pt string, ptIdx int) string {

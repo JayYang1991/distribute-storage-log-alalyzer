@@ -549,3 +549,248 @@ key        semid      owner      perms      nsems
 		}
 	})
 }
+
+// TestPUMP_GroupDistinctColors_MultipleReadPoints 验证同一组内包含多个读点位时分配高对比度色彩，杜绝全蓝
+func TestPUMP_GroupDistinctColors_MultipleReadPoints(t *testing.T) {
+	ctx := context.Background()
+	tmpDir, err := os.MkdirTemp("", "pump_color_test_*")
+	if err != nil {
+		t.Fatalf("failed to create temp dir: %v", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	pumpLog := `2026-10-12 14:00:01.000000 OSD_read_lat 0x101 100 100 0 1.25 15.0 0.5 125.0
+2026-10-12 14:00:01.000000 BDEV_read_lat 0x102 80 80 0 2.50 25.0 1.0 200.0
+2026-10-12 14:00:01.000000 CLIENT_read_lat 0x103 120 120 0 3.50 30.0 1.5 420.0
+2026-10-12 14:00:01.000000 CACHE_read_lat 0x104 200 200 0 0.45 5.0 0.1 90.0
+2026-10-12 14:00:02.000000 OSD_read_lat 0x101 110 110 0 1.30 16.0 0.6 143.0
+2026-10-12 14:00:02.000000 BDEV_read_lat 0x102 90 90 0 2.60 26.0 1.1 234.0
+2026-10-12 14:00:02.000000 CLIENT_read_lat 0x103 130 130 0 3.60 31.0 1.6 468.0
+2026-10-12 14:00:02.000000 CACHE_read_lat 0x104 210 210 0 0.50 6.0 0.2 105.0
+`
+	pumpFile := filepath.Join(tmpDir, "pump_multi_read.log")
+	if err := os.WriteFile(pumpFile, []byte(pumpLog), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	p := GetNativeParser("native:pump")
+	if p == nil {
+		t.Fatalf("native:pump parser not registered")
+	}
+
+	resp, err := p.ParseStream(ctx, NativeParseContext{
+		TargetFilePath: pumpFile,
+		Rule:           &model.ChartScriptRule{Interpreter: "native:pump"},
+	})
+	if err != nil {
+		t.Fatalf("pump parse error: %v", err)
+	}
+
+	readPoints := []string{"OSD_read_lat", "BDEV_read_lat", "CLIENT_read_lat", "CACHE_read_lat"}
+	colorByPoint := make(map[string]string)
+	for _, s := range resp.Series {
+		if s.Metric == "avg" {
+			for _, pt := range readPoints {
+				if s.Target == pt {
+					colorByPoint[pt] = s.Color
+				}
+			}
+		}
+	}
+
+	// 1. 断言所有 4 个读点位均被赋予有效非空颜色
+	for _, pt := range readPoints {
+		col := colorByPoint[pt]
+		if col == "" {
+			t.Errorf("expected non-empty color for point %s", pt)
+		}
+	}
+
+	// 2. 断言 4 个读点位两两互不相同，杜绝同一组内读点位撞色
+	seenColors := make(map[string]string)
+	for _, pt := range readPoints {
+		col := colorByPoint[pt]
+		if priorPt, exists := seenColors[col]; exists {
+			t.Errorf("collision detected in same group: point %s and %s share same color %s", pt, priorPt, col)
+		}
+		seenColors[col] = pt
+	}
+
+	// 3. 断言不仅限于同色系（杜绝 4 个点位全是蓝色 #0...），至少跨越 3 种不同色相谱系
+	colorPrefixes := make(map[string]bool)
+	for _, pt := range readPoints {
+		col := colorByPoint[pt]
+		if len(col) >= 2 {
+			colorPrefixes[col[:2]] = true
+		}
+	}
+	if len(colorPrefixes) < 3 {
+		t.Errorf("expected at least 3 distinct color spectrum families for 4 read points, got %d prefixes: %+v", len(colorPrefixes), colorByPoint)
+	}
+}
+
+// TestPUMP_GroupDistinctColors_MultipleWritePoints 验证同一组内包含多个写点位时分配高对比度色彩，杜绝全橙
+func TestPUMP_GroupDistinctColors_MultipleWritePoints(t *testing.T) {
+	ctx := context.Background()
+	tmpDir, err := os.MkdirTemp("", "pump_write_color_test_*")
+	if err != nil {
+		t.Fatalf("failed to create temp dir: %v", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	pumpLog := `2026-10-12 14:00:01.000000 OSD_write_lat 0x101 100 100 0 1.25 15.0 0.5 125.0
+2026-10-12 14:00:01.000000 BDEV_write_lat 0x102 80 80 0 2.50 25.0 1.0 200.0
+2026-10-12 14:00:01.000000 CLIENT_write_lat 0x103 120 120 0 3.50 30.0 1.5 420.0
+2026-10-12 14:00:01.000000 WAL_write_lat 0x104 200 200 0 0.45 5.0 0.1 90.0
+2026-10-12 14:00:02.000000 OSD_write_lat 0x101 110 110 0 1.30 16.0 0.6 143.0
+2026-10-12 14:00:02.000000 BDEV_write_lat 0x102 90 90 0 2.60 26.0 1.1 234.0
+2026-10-12 14:00:02.000000 CLIENT_write_lat 0x103 130 130 0 3.60 31.0 1.6 468.0
+2026-10-12 14:00:02.000000 WAL_write_lat 0x104 210 210 0 0.50 6.0 0.2 105.0
+`
+	pumpFile := filepath.Join(tmpDir, "pump_multi_write.log")
+	if err := os.WriteFile(pumpFile, []byte(pumpLog), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	p := GetNativeParser("native:pump")
+	if p == nil {
+		t.Fatalf("native:pump parser not registered")
+	}
+
+	resp, err := p.ParseStream(ctx, NativeParseContext{
+		TargetFilePath: pumpFile,
+		Rule:           &model.ChartScriptRule{Interpreter: "native:pump"},
+	})
+	if err != nil {
+		t.Fatalf("pump parse error: %v", err)
+	}
+
+	writePoints := []string{"OSD_write_lat", "BDEV_write_lat", "CLIENT_write_lat", "WAL_write_lat"}
+	colorByPoint := make(map[string]string)
+	for _, s := range resp.Series {
+		if s.Metric == "avg" {
+			for _, pt := range writePoints {
+				if s.Target == pt {
+					colorByPoint[pt] = s.Color
+				}
+			}
+		}
+	}
+
+	// 1. 断言所有 4 个写点位均被赋予有效非空颜色且互不碰撞
+	seenColors := make(map[string]string)
+	for _, pt := range writePoints {
+		col := colorByPoint[pt]
+		if col == "" {
+			t.Errorf("expected non-empty color for point %s", pt)
+		}
+		if priorPt, exists := seenColors[col]; exists {
+			t.Errorf("collision detected in same group: point %s and %s share same color %s", pt, priorPt, col)
+		}
+		seenColors[col] = pt
+	}
+
+	// 2. 断言不仅限于暖色系 (不全为 #f...)
+	colorPrefixes := make(map[string]bool)
+	for _, pt := range writePoints {
+		col := colorByPoint[pt]
+		if len(col) >= 2 {
+			colorPrefixes[col[:2]] = true
+		}
+	}
+	if len(colorPrefixes) < 3 {
+		t.Errorf("expected at least 3 distinct color spectrum families for 4 write points, got %d prefixes: %+v", len(colorPrefixes), colorByPoint)
+	}
+}
+
+// TestPUMP_GroupDistinctColors_UserClusterGrouping 验证在用户显式聚类配置下，各分组内点位折线具备大色相差
+func TestPUMP_GroupDistinctColors_UserClusterGrouping(t *testing.T) {
+	ctx := context.Background()
+	tmpDir, err := os.MkdirTemp("", "pump_cluster_color_test_*")
+	if err != nil {
+		t.Fatalf("failed to create temp dir: %v", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	pumpLog := `2026-10-12 14:00:01.000000 read_stage1 0x101 100 100 0 1.25 15.0 0.5 125.0
+2026-10-12 14:00:01.000000 read_stage2 0x102 80 80 0 2.50 25.0 1.0 200.0
+2026-10-12 14:00:01.000000 read_stage3 0x103 120 120 0 3.50 30.0 1.5 420.0
+2026-10-12 14:00:01.000000 commit_sync 0x104 200 200 0 0.45 5.0 0.1 90.0
+2026-10-12 14:00:02.000000 read_stage1 0x101 110 110 0 1.30 16.0 0.6 143.0
+2026-10-12 14:00:02.000000 read_stage2 0x102 90 90 0 2.60 26.0 1.1 234.0
+2026-10-12 14:00:02.000000 read_stage3 0x103 130 130 0 3.60 31.0 1.6 468.0
+2026-10-12 14:00:02.000000 commit_sync 0x104 210 210 0 0.50 6.0 0.2 105.0
+`
+	pumpFile := filepath.Join(tmpDir, "osd_pump.log")
+	if err := os.WriteFile(pumpFile, []byte(pumpLog), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	p := GetNativeParser("native:pump")
+	if p == nil {
+		t.Fatalf("native:pump parser not registered")
+	}
+
+	rule := &model.ChartScriptRule{
+		Interpreter: "native:pump",
+		ClusterMappings: []model.FileClusterMapping{
+			{
+				FilePattern: `(?i).*osd.*pump\.log$`,
+				ServiceName: "OSD服务",
+				Clusters: []model.PointClusterGroup{
+					{
+						Name:    "读路径阶段时延",
+						Pattern: `^read_stage.*$`,
+						Metrics: []string{"avg"},
+					},
+				},
+			},
+		},
+	}
+
+	// 1. 全量解析模式
+	resp, err := p.ParseStream(ctx, NativeParseContext{
+		TargetFilePath: pumpFile,
+		Rule:           rule,
+	})
+	if err != nil {
+		t.Fatalf("pump parse error: %v", err)
+	}
+
+	stageColors := make(map[string]string)
+	for _, s := range resp.Series {
+		if strings.HasPrefix(s.Target, "read_stage") && s.Metric == "avg" {
+			stageColors[s.Target] = s.Color
+		}
+	}
+	if len(stageColors) != 3 {
+		t.Fatalf("expected 3 stage colors, got %d", len(stageColors))
+	}
+	c1, c2, c3 := stageColors["read_stage1"], stageColors["read_stage2"], stageColors["read_stage3"]
+	if c1 == c2 || c2 == c3 || c1 == c3 {
+		t.Errorf("expected distinct colors for all 3 read stages in same cluster group, got: %s, %s, %s", c1, c2, c3)
+	}
+
+	// 2. 指定 TargetGroup 局部投影解析模式
+	targetGroupResp, err := p.ParseStream(ctx, NativeParseContext{
+		TargetFilePath: pumpFile,
+		Rule:           rule,
+		TargetGroup:    "ug_读路径阶段时延",
+	})
+	if err != nil {
+		t.Fatalf("pump target group parse error: %v", err)
+	}
+	projColors := make(map[string]string)
+	for _, s := range targetGroupResp.Series {
+		if strings.HasPrefix(s.Target, "read_stage") && s.Metric == "avg" {
+			projColors[s.Target] = s.Color
+		}
+	}
+	if len(projColors) != 3 {
+		t.Fatalf("expected 3 projected stage colors, got %d", len(projColors))
+	}
+	pc1, pc2, pc3 := projColors["read_stage1"], projColors["read_stage2"], projColors["read_stage3"]
+	if pc1 == pc2 || pc2 == pc3 || pc1 == pc3 {
+		t.Errorf("expected distinct projected colors for read stages in cluster, got: %s, %s, %s", pc1, pc2, pc3)
+	}
+}

@@ -866,6 +866,9 @@ print(json.dumps(result))
     this.activeChartState.searchKeyword = "";
     this.activeChartState.isTop5Focus = false;
     this.activeChartState.groupCache = new Map();
+    if (this._seriesColorCache) {
+      this._seriesColorCache.clear();
+    }
     this.activeChartState.coreDrilldown = "";
     this.activeChartState.viewMode = isPump ? "line" : "";
     this.activeChartState.metricDimension = "util";
@@ -1166,11 +1169,17 @@ print(json.dumps(result))
       this._seriesColorCache = new Map();
     }
 
-    // 统计当前同屏中每个点位 (target) 出现的次数
+    // 统计当前同屏中每个点位 (target) 出现的次数及独立点位顺序名录
     const targetCounts = {};
+    const distinctTargets = [];
     visibleSeries.forEach(s => {
       const t = s.target || s.Target || (s.name ? s.name.replace(/\s*\([^)]*\)$/, "").trim() : "");
-      if (t) targetCounts[t] = (targetCounts[t] || 0) + 1;
+      if (t) {
+        if (!targetCounts[t]) {
+          distinctTargets.push(t);
+        }
+        targetCounts[t] = (targetCounts[t] || 0) + 1;
+      }
     });
 
     // SRE 标准指标语义色 (平均天蓝、峰值高亮玫红、低谷翡翠绿、总量紫、频次靛蓝、错误烈焰红)
@@ -1186,6 +1195,71 @@ print(json.dumps(result))
     const usedColors = new Set();
     const palette = this.INDUSTRIAL_CONTRAST_PALETTE;
 
+    // 当同屏展示多个独立点位时（同一组内多点位对比模式）：
+    // 规划点位级别的大色相差色彩映射表 targetColorMap，彻底杜绝多读全蓝、多写全橙或相近色混淆
+    const targetColorMap = new Map();
+    if (distinctTargets.length > 1) {
+      const categoryUsed = new Set();
+
+      // 第一轮：为具备显著运维语义的首发点位分配标志性经典主色
+      // 读优先赋予高亮天蓝 #0284c7，写优先赋予琥珀橙 #f59e0b，同步优先赋予紫罗兰 #8b5cf6，错误优先赋予警示红 #ef4444
+      distinctTargets.forEach(tgt => {
+        const low = tgt.toLowerCase();
+        const isWrite = low.includes("write") || low.includes("_wr") || low.startsWith("wr_") || low.includes("tx") || low.includes("send") || low.includes("out") || low.includes("put") || low.includes("append");
+        const isRead = low.includes("read") || low.includes("_rd") || low.startsWith("rd_") || low.includes("rx") || low.includes("recv") || low.includes("_in") || low.includes("get") || low.includes("fetch") || low.includes("load");
+        const isSync = low.includes("sync") || low.includes("flush") || low.includes("commit") || low.includes("wal") || low.includes("persist");
+        const isFail = low.includes("fail") || low.includes("err") || low.includes("drop") || low.includes("timeout");
+
+        let semColor = "";
+        let cat = "";
+        if (isWrite && !isRead) { cat = "write"; semColor = "#f59e0b"; }
+        else if (isRead && !isWrite) { cat = "read"; semColor = "#0284c7"; }
+        else if (isSync) { cat = "sync"; semColor = "#8b5cf6"; }
+        else if (isFail) { cat = "fail"; semColor = "#ef4444"; }
+
+        if (cat && !categoryUsed.has(cat) && !usedColors.has(semColor.toLowerCase())) {
+          targetColorMap.set(tgt, semColor);
+          usedColors.add(semColor.toLowerCase());
+          categoryUsed.add(cat);
+        }
+      });
+
+      // 第二轮：为组内同语义后续点位（如第 2、3、4 个读点位）以及常规点位分配高对比工业色
+      let paletteIdx = 0;
+      distinctTargets.forEach((tgt, tgtIdx) => {
+        if (targetColorMap.has(tgt)) return;
+
+        // 优先检查后端是否已预分配且当前组尚未被占用的有效色
+        const firstSeries = visibleSeries.find(s => (s.target || s.Target || (s.name ? s.name.replace(/\s*\([^)]*\)$/, "").trim() : "")) === tgt);
+        let candidate = "";
+        if (firstSeries && firstSeries.color && typeof firstSeries.color === "string" && (firstSeries.color.startsWith("#") || firstSeries.color.startsWith("rgb"))) {
+          const cLower = firstSeries.color.toLowerCase();
+          if (!usedColors.has(cLower)) {
+            candidate = firstSeries.color;
+          }
+        }
+
+        if (!candidate) {
+          for (let i = 0; i < palette.length; i++) {
+            const c = palette[(paletteIdx + i) % palette.length];
+            if (!usedColors.has(c.toLowerCase())) {
+              candidate = c;
+              paletteIdx = (paletteIdx + i + 1) % palette.length;
+              break;
+            }
+          }
+        }
+
+        if (!candidate) {
+          const hue = (tgtIdx * 137.508) % 360;
+          candidate = `hsl(${Math.round(hue)}, 85%, 62%)`;
+        }
+
+        targetColorMap.set(tgt, candidate);
+        usedColors.add(candidate.toLowerCase());
+      });
+    }
+
     visibleSeries.forEach((s, idx) => {
       const name = s.name || s.Name || "";
       const tgt = s.target || s.Target || (name ? name.replace(/\s*\([^)]*\)$/, "").trim() : "");
@@ -1195,44 +1269,58 @@ print(json.dumps(result))
         if (m) met = m[2].toLowerCase();
       }
 
-      const hasSiblingMetrics = tgt && targetCounts[tgt] > 1;
       let candidate = "";
 
-      // 策略 1: 若同一点位勾选了多个指标 (例如 OSD_read_lat 同时勾选了 avg 和 max)，强制优先赋予指标标准语义色
-      if (hasSiblingMetrics && met && metricSemanticColors[met]) {
-        candidate = metricSemanticColors[met];
-      }
-      // 策略 2: 若后端或规则显式指定了有效专属颜色
-      else if (s.color && typeof s.color === "string" && (s.color.startsWith("#") || s.color.startsWith("rgb"))) {
-        candidate = s.color;
-      }
-      // 策略 3: 若单指标或无同胞点位，优先结合 target 与 metric 哈希选取
-      if (!candidate) {
-        let hashKey = tgt ? `${tgt}::${met || 'val'}` : (name || `series_${idx}`);
-        let hash = 0;
-        for (let i = 0; i < hashKey.length; i++) {
-          hash = (hash << 5) - hash + hashKey.charCodeAt(i);
-          hash |= 0;
+      if (distinctTargets.length <= 1) {
+        // 单点位深度剖析模式：优先赋予各细分指标的标准语义色
+        const hasSiblingMetrics = tgt && targetCounts[tgt] > 1;
+        if (hasSiblingMetrics && met && metricSemanticColors[met]) {
+          candidate = metricSemanticColors[met];
+        } else if (s.color && typeof s.color === "string" && (s.color.startsWith("#") || s.color.startsWith("rgb"))) {
+          candidate = s.color;
+        } else {
+          let hashKey = tgt ? `${tgt}::${met || 'val'}` : (name || `series_${idx}`);
+          let hash = 0;
+          for (let i = 0; i < hashKey.length; i++) {
+            hash = (hash << 5) - hash + hashKey.charCodeAt(i);
+            hash |= 0;
+          }
+          candidate = palette[Math.abs(hash) % palette.length];
         }
-        candidate = palette[Math.abs(hash) % palette.length];
-      }
 
-      // 防碰撞安全网 (Zero Collision Guarantee):
-      // 确保同屏任何两条折线颜色一定不重合！若候选色已被前序系列占用，向后平移挑选首个空闲色
-      if (usedColors.has(candidate.toLowerCase())) {
-        let foundAlt = false;
-        // 先在调色板中寻找尚未被当前同屏系列占用的高对比色
-        for (let c of palette) {
-          if (!usedColors.has(c.toLowerCase())) {
-            candidate = c;
-            foundAlt = true;
-            break;
+        // 防碰撞安全网 (单点位模式)
+        if (usedColors.has(candidate.toLowerCase())) {
+          for (let c of palette) {
+            if (!usedColors.has(c.toLowerCase())) {
+              candidate = c;
+              break;
+            }
+          }
+          if (usedColors.has(candidate.toLowerCase())) {
+            const hue = (idx * 137.508) % 360;
+            candidate = `hsl(${Math.round(hue)}, 85%, 62%)`;
           }
         }
-        // 若全部 36 色均被占用 (超密集对比)，采用黄金分割角 (137.508°) 动态派生独立 HSL 色
-        if (!foundAlt) {
-          const hue = (idx * 137.508) % 360;
-          candidate = `hsl(${Math.round(hue)}, 85%, 62%)`;
+      } else {
+        // 同一组内多点位对比模式：
+        const baseColor = targetColorMap.get(tgt) || palette[idx % palette.length];
+        if (!met || met === "avg" || targetCounts[tgt] === 1) {
+          candidate = baseColor;
+        } else {
+          // 该点位同时勾选了非 avg 的额外细分指标：尝试指标标准色或备用无碰撞色
+          if (metricSemanticColors[met] && !usedColors.has(metricSemanticColors[met].toLowerCase())) {
+            candidate = metricSemanticColors[met];
+          } else {
+            for (let c of palette) {
+              if (!usedColors.has(c.toLowerCase())) {
+                candidate = c;
+                break;
+              }
+            }
+            if (!candidate) {
+              candidate = baseColor;
+            }
+          }
         }
       }
 
@@ -2291,6 +2379,9 @@ print(json.dumps(result))
       this.activeChartState.selectedSeries = "__all__";
       if (this.activeChartState.hiddenSeries) {
         this.activeChartState.hiddenSeries.clear();
+      }
+      if (this._seriesColorCache) {
+        this._seriesColorCache.clear();
       }
     }
     this.activeChartState.currentAnomalyIdx = 0;
