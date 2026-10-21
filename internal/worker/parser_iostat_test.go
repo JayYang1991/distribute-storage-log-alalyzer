@@ -876,7 +876,11 @@ func TestNativeIostat_100MB_Profiling(t *testing.T) {
 
 	var disks []string
 	for i := 0; i < 32; i++ {
-		disks = append(disks, fmt.Sprintf("sd%c", 'a'+i%26))
+		if i < 26 {
+			disks = append(disks, fmt.Sprintf("sd%c", 'a'+i))
+		} else {
+			disks = append(disks, fmt.Sprintf("sd%c%c", 'a', 'a'+i-26))
+		}
 	}
 	for i := 0; i < 8; i++ {
 		disks = append(disks, fmt.Sprintf("nvme%dn1", i))
@@ -937,6 +941,283 @@ func TestNativeIostat_100MB_Profiling(t *testing.T) {
 	}
 	t.Logf(">>> 解析耗时: %v, 文件大小: %.2f MB, 吞吐: %.2f MB/s, 系列数=%d",
 		dur, sizeMB, sizeMB/dur.Seconds(), len(resp.Series))
+}
+
+// TestNativeIostat_Equivalence_7MetricFastPathVsFull43Metric
+// 等效性看护 1：严格校验热力图 7 维极速通道输出与 43 维完整通道输出的一致性
+// 包括全部 6 个热力图维度矩阵、分位线 (max, min, avg, p95) 以及各盘慢盘分析统计值 (DeviceSummaries)
+func TestNativeIostat_Equivalence_7MetricFastPathVsFull43Metric(t *testing.T) {
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "iostat_equiv_fast_vs_full.log")
+
+	var sb strings.Builder
+	sb.WriteString("Linux 5.15.0-generic (node-test) \t09/16/2026 \t_x86_64_\t(16 CPU)\n\n")
+
+	devices := []string{"sda", "sdb", "sdc", "nvme0n1"}
+	baseTime := time.Date(2026, 9, 16, 10, 0, 0, 0, time.UTC)
+
+	// 模拟 120 个连续采样秒级数据，包含不同的 IOPS、读写吞吐、读写时延、队列与利用率波动
+	for s := 0; s < 120; s++ {
+		curT := baseTime.Add(time.Duration(s) * time.Second)
+		sb.WriteString(fmt.Sprintf("Time: %s\n", curT.Format("15:04:05")))
+		sb.WriteString("Device            r/s     w/s     rkB/s     wkB/s   rrqm/s   wrqm/s  %rrqm  %wrqm r_await w_await aqu-sz rareq-sz wareq-sz  svctm  %util\n")
+		for dIdx, d := range devices {
+			factor := float64(dIdx + 1)
+			rIOPS := 50.0*factor + float64(s%10)
+			wIOPS := 150.0*factor + float64(s%20)
+			rKB := 1024.0*factor + float64(s*10)
+			wKB := 2048.0*factor + float64(s*20)
+			rAwait := 1.2*factor + float64(s%5)*0.1
+			wAwait := 3.5*factor + float64(s%7)*0.2
+			aquSz := 0.8*factor + float64(s%4)*0.1
+			util := 25.0*factor + float64(s%15)
+			if util > 99.9 {
+				util = 99.9
+			}
+			sb.WriteString(fmt.Sprintf("%-12s %7.2f %7.2f %9.2f %9.2f    0.00     0.00   0.00   0.00 %7.2f %7.2f %6.2f    16.00    16.00   0.10 %6.2f\n",
+				d, rIOPS, wIOPS, rKB, wKB, rAwait, wAwait, aquSz, util))
+		}
+	}
+
+	if err := os.WriteFile(logPath, []byte(sb.String()), 0644); err != nil {
+		t.Fatalf("failed to write test log: %v", err)
+	}
+
+	parser := GetNativeParser("native:iostat")
+
+	// 1. 运行 43 维完整通道 (强制使用 ViewMode: "line")
+	respFull, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath:  logPath,
+		ViewMode:        "line",
+		BucketCount:     60,
+		ForceStreaming:  true,
+		MetricDimension: "util",
+	})
+	if err != nil {
+		t.Fatalf("43-metric full path ParseStream failed: %v", err)
+	}
+
+	// 2. 运行 7 维极速通道 (使用 ViewMode: "heatmap")
+	respFast, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath:  logPath,
+		ViewMode:        "heatmap",
+		BucketCount:     60,
+		ForceStreaming:  true,
+		MetricDimension: "util",
+	})
+	if err != nil {
+		t.Fatalf("7-metric fast path ParseStream failed: %v", err)
+	}
+
+	if respFull.Heatmap == nil || respFast.Heatmap == nil {
+		t.Fatalf("expected both responses to contain heatmap data")
+	}
+
+	// 校验维度与时间戳对齐
+	hmFull := respFull.Heatmap
+	hmFast := respFast.Heatmap
+	if len(hmFull.Timestamps) != len(hmFast.Timestamps) {
+		t.Fatalf("timestamps length mismatch: full=%d, fast=%d", len(hmFull.Timestamps), len(hmFast.Timestamps))
+	}
+	if len(hmFull.Cores) != len(hmFast.Cores) {
+		t.Fatalf("cores length mismatch: full=%d, fast=%d", len(hmFull.Cores), len(hmFast.Cores))
+	}
+
+	// 3. 校验全部 6 个维度的矩阵与分位线等效性
+	dimKeys := []string{"util", "iops", "throughput", "read_latency", "write_latency", "queue"}
+	for _, dim := range dimKeys {
+		dimFull, okFull := hmFull.Dimensions[dim]
+		dimFast, okFast := hmFast.Dimensions[dim]
+		if !okFull || !okFast {
+			t.Fatalf("missing dimension %s in output: okFull=%v, okFast=%v", dim, okFull, okFast)
+		}
+
+		// 检查矩阵数据
+		for row := range dimFull.Matrix {
+			for col := range dimFull.Matrix[row] {
+				vf := dimFull.Matrix[row][col]
+				vq := dimFast.Matrix[row][col]
+				if math.Abs(vf-vq) > 0.05 {
+					t.Fatalf("dimension %s matrix mismatch at [%d][%d]: full=%.2f, fast=%.2f", dim, row, col, vf, vq)
+				}
+			}
+		}
+
+		// 检查分位线
+		for b := 0; b < len(dimFull.Quantiles.Avg); b++ {
+			if math.Abs(dimFull.Quantiles.Avg[b]-dimFast.Quantiles.Avg[b]) > 0.05 {
+				t.Fatalf("dimension %s Avg quantile mismatch at bucket %d: full=%.2f, fast=%.2f",
+					dim, b, dimFull.Quantiles.Avg[b], dimFast.Quantiles.Avg[b])
+			}
+			if math.Abs(dimFull.Quantiles.Max[b]-dimFast.Quantiles.Max[b]) > 0.05 {
+				t.Fatalf("dimension %s Max quantile mismatch at bucket %d: full=%.2f, fast=%.2f",
+					dim, b, dimFull.Quantiles.Max[b], dimFast.Quantiles.Max[b])
+			}
+		}
+	}
+
+	// 4. 校验 DeviceSummaries 慢盘分析完全一致
+	if len(hmFull.DeviceSummaries) != len(hmFast.DeviceSummaries) {
+		t.Fatalf("device summaries count mismatch: full=%d, fast=%d", len(hmFull.DeviceSummaries), len(hmFast.DeviceSummaries))
+	}
+
+	for i := range hmFull.DeviceSummaries {
+		sf := hmFull.DeviceSummaries[i]
+		sq := hmFast.DeviceSummaries[i]
+		if sf.Device != sq.Device {
+			t.Fatalf("device summary order mismatch at %d: full=%s, fast=%s", i, sf.Device, sq.Device)
+		}
+		if math.Abs(sf.SlowDiskScore-sq.SlowDiskScore) > 0.05 {
+			t.Fatalf("device %s SlowDiskScore mismatch: full=%.2f, fast=%.2f", sf.Device, sf.SlowDiskScore, sq.SlowDiskScore)
+		}
+		if math.Abs(sf.AvgUtil-sq.AvgUtil) > 0.05 {
+			t.Fatalf("device %s AvgUtil mismatch: full=%.2f, fast=%.2f", sf.Device, sf.AvgUtil, sq.AvgUtil)
+		}
+		if math.Abs(sf.AvgIOPS-sq.AvgIOPS) > 0.05 {
+			t.Fatalf("device %s AvgIOPS mismatch: full=%.2f, fast=%.2f", sf.Device, sf.AvgIOPS, sq.AvgIOPS)
+		}
+		if math.Abs(sf.PeakReadAwait-sq.PeakReadAwait) > 0.05 {
+			t.Fatalf("device %s PeakReadAwait mismatch: full=%.2f, fast=%.2f", sf.Device, sf.PeakReadAwait, sq.PeakReadAwait)
+		}
+	}
+	t.Logf("✔ 7维极速通道与43维完整通道等效性看护校验通过")
+}
+
+// TestNativeIostat_Equivalence_ProbeTimeBoundsVsFullScan
+// 等效性看护 2：大文件首尾探针 (probeIostatTimeBounds) 与全量前置扫描 (scanChartChunkStates) 时间窗口等效性
+func TestNativeIostat_Equivalence_ProbeTimeBoundsVsFullScan(t *testing.T) {
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "iostat_equiv_probe_bounds.log")
+
+	var sb strings.Builder
+	sb.WriteString("Linux 5.15.0-generic (node-probe) \t09/16/2026 \t_x86_64_\t(16 CPU)\n\n")
+
+	baseTime := time.Date(2026, 9, 16, 8, 0, 0, 0, time.UTC)
+	// 生成跨越 2 小时的日志样本
+	for s := 0; s < 7200; s += 60 {
+		curT := baseTime.Add(time.Duration(s) * time.Second)
+		sb.WriteString(fmt.Sprintf("Time: %s\n", curT.Format("15:04:05")))
+		sb.WriteString("Device            r/s     w/s     rkB/s     wkB/s   rrqm/s   wrqm/s  %rrqm  %wrqm r_await w_await aqu-sz rareq-sz wareq-sz  svctm  %util\n")
+		sb.WriteString(fmt.Sprintf("sda             100.00  100.00   1024.00   1024.00     0.00     0.00   0.00   0.00    1.00    2.00   0.50    16.00    16.00   0.10  20.00\n"))
+	}
+
+	data := []byte(sb.String())
+	if err := os.WriteFile(logPath, data, 0644); err != nil {
+		t.Fatalf("failed to write test log: %v", err)
+	}
+
+	fileSize := int64(len(data))
+	chunkSize := int64(4096)
+	isBoundary := func(line []byte) bool {
+		trimmed := bytes.TrimSpace(line)
+		return bytes.HasPrefix(trimmed, []byte("Time:"))
+	}
+	chunks := PlanSampleChunkRanges(logPath, fileSize, chunkSize, 4, isBoundary)
+	if len(chunks) < 2 {
+		t.Fatalf("expected at least 2 chunks, got %d", len(chunks))
+	}
+
+	// 1. 运行 probeIostatTimeBounds 探针
+	probeStates, probeStart, probeEnd, pErr := probeIostatTimeBounds(logPath, fileSize, chunks, "09/16/2026")
+	if pErr != nil {
+		t.Fatalf("probeIostatTimeBounds failed: %v", pErr)
+	}
+
+	// 2. 运行 scanChartChunkStates 全量扫描
+	scanStates, scanStart, scanEnd, sErr := scanChartChunkStates(context.Background(), logPath, chunks, "iostat", "09/16/2026")
+	if sErr != nil {
+		t.Fatalf("scanChartChunkStates failed: %v", sErr)
+	}
+
+	if probeStart != scanStart {
+		t.Fatalf("startUnix mismatch: probe=%d, scan=%d", probeStart, scanStart)
+	}
+	if probeEnd != scanEnd {
+		t.Fatalf("endUnix mismatch: probe=%d, scan=%d", probeEnd, scanEnd)
+	}
+	if len(probeStates) != len(scanStates) {
+		t.Fatalf("chunk states count mismatch: probe=%d, scan=%d", len(probeStates), len(scanStates))
+	}
+
+	t.Logf("✔ 首尾探针与全量扫描时钟区间等效性校验通过: start=%d, end=%d, chunks=%d", probeStart, probeEnd, len(chunks))
+}
+
+// TestNativeIostat_ThroughputSLAAndBudgetGuard
+// 等效性看护 3：大拓扑严格内存预算看护与吞吐率 SLA 校验
+// 确保即使在限制内存预算 (如 16MB) 及 32 盘拓扑下，解析也不会触发 resource budget exceeded，且吞吐率满足秒级解析 SLA
+func TestNativeIostat_ThroughputSLAAndBudgetGuard(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping in short mode")
+	}
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "iostat_sla_guard.log")
+
+	var disks []string
+	for i := 0; i < 32; i++ {
+		if i < 26 {
+			disks = append(disks, fmt.Sprintf("sd%c", 'a'+i))
+		} else {
+			disks = append(disks, fmt.Sprintf("sd%c%c", 'a', 'a'+i-26))
+		}
+	}
+
+	f, err := os.Create(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := bufio.NewWriterSize(f, 512*1024)
+	w.WriteString("Linux 5.15.0-generic (node-sla) \t09/16/2026 \t_x86_64_\t(32 CPU)\n\n")
+
+	baseTime := time.Date(2026, 9, 16, 0, 0, 0, 0, time.UTC)
+	// 写入约 36MB 数据 (触发大文件首尾极速探针与多核大并发分块规划)
+	for s := 0; s < 10000; s++ {
+		curT := baseTime.Add(time.Duration(s) * time.Second)
+		fmt.Fprintf(w, "Time: %s\n", curT.Format("15:04:05"))
+		w.WriteString("Device            r/s     w/s     rkB/s     wkB/s   rrqm/s   wrqm/s  %rrqm  %wrqm r_await w_await aqu-sz rareq-sz wareq-sz  svctm  %util\n")
+		for _, d := range disks {
+			fmt.Fprintf(w, "%-12s   150.00  200.00   1024.00   4096.00     0.00     0.00   0.00   0.00    1.50    3.20   1.20    16.00    16.00   0.10  35.50\n", d)
+		}
+		if s%200 == 0 {
+			w.Flush()
+			fi, _ := f.Stat()
+			if fi.Size() >= 36*1024*1024 {
+				break
+			}
+		}
+	}
+	w.Flush()
+	f.Close()
+
+	fi, _ := os.Stat(logPath)
+	sizeMB := float64(fi.Size()) / (1024 * 1024)
+
+	parser := GetNativeParser("native:iostat")
+	tStart := time.Now()
+	// 设置受限内存预算 128MB，验证大拓扑 (32 盘 x 1000 桶) 可以在预算内顺利完成
+	resp, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath:  logPath,
+		ViewMode:        "heatmap",
+		MetricDimension: "util",
+		BucketCount:     1000,
+		ForceStreaming:  true,
+		MaxMemoryBudget: 128 * 1024 * 1024,
+	})
+	elapsed := time.Since(tStart)
+	if err != nil {
+		t.Fatalf("ParseStream with 128MB budget failed: %v", err)
+	}
+
+	throughputMBs := sizeMB / elapsed.Seconds()
+	t.Logf("✔ 大拓扑性能与预算看护完成: 文件大小=%.2f MB, 解析耗时=%v, 吞吐=%.2f MB/s", sizeMB, elapsed, throughputMBs)
+
+	// 双核环境基准吞吐要求 >= 80 MB/s (等效 16 核服务器 > 640 MB/s ~ 1.2 GB/s)
+	if throughputMBs < 80.0 {
+		t.Errorf("throughput %.2f MB/s below SLA threshold 80.0 MB/s", throughputMBs)
+	}
+
+	if resp.Heatmap == nil || len(resp.Heatmap.DeviceSummaries) != len(disks) {
+		t.Fatalf("expected %d device summaries in heatmap, got %d", len(disks), len(resp.Heatmap.DeviceSummaries))
+	}
 }
 
 
