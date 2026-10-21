@@ -322,7 +322,10 @@ func TestCopilot_UserIsolationAndDisabledCheck(t *testing.T) {
 	reqC, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/copilot/runs", bytes.NewReader([]byte(`{"archive_id":"arc_alice_log","message":"test"}`)))
 	reqC.Header.Set("Authorization", "Bearer "+tokenCharlie)
 	reqC.Header.Set("Content-Type", "application/json")
-	respC, _ := client.Do(reqC)
+	respC, err := client.Do(reqC)
+	if err != nil {
+		t.Fatalf("禁用用户请求失败: %v", err)
+	}
 	defer respC.Body.Close()
 	if respC.StatusCode != http.StatusUnauthorized && respC.StatusCode != http.StatusForbidden {
 		t.Fatalf("预期禁用用户请求被拒绝 (401 或 403)，实际得到: %d", respC.StatusCode)
@@ -332,7 +335,10 @@ func TestCopilot_UserIsolationAndDisabledCheck(t *testing.T) {
 	reqA, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/copilot/runs", bytes.NewReader([]byte(`{"archive_id":"arc_alice_log","message":"Alice 排查"}`)))
 	reqA.Header.Set("Authorization", "Bearer "+tokenAlice)
 	reqA.Header.Set("Content-Type", "application/json")
-	respA, _ := client.Do(reqA)
+	respA, err := client.Do(reqA)
+	if err != nil {
+		t.Fatalf("Alice 创建任务请求失败: %v", err)
+	}
 	defer respA.Body.Close()
 	var resA map[string]interface{}
 	_ = json.NewDecoder(respA.Body).Decode(&resA)
@@ -341,7 +347,10 @@ func TestCopilot_UserIsolationAndDisabledCheck(t *testing.T) {
 	// 3. Bob 尝试查询 Alice 的 Run -> 返回 403 Forbidden
 	reqBGet, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/copilot/runs?run_id="+runID, nil)
 	reqBGet.Header.Set("Authorization", "Bearer "+tokenBob)
-	respBGet, _ := client.Do(reqBGet)
+	respBGet, err := client.Do(reqBGet)
+	if err != nil {
+		t.Fatalf("Bob 越权查询请求失败: %v", err)
+	}
 	defer respBGet.Body.Close()
 	if respBGet.StatusCode != http.StatusForbidden {
 		t.Fatalf("预期 Bob 越权查询 Alice 任务返回 403，实际得到: %d", respBGet.StatusCode)
@@ -352,7 +361,10 @@ func TestCopilot_UserIsolationAndDisabledCheck(t *testing.T) {
 	reqBCancel, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/copilot/runs/cancel", bytes.NewReader(cancelBody))
 	reqBCancel.Header.Set("Authorization", "Bearer "+tokenBob)
 	reqBCancel.Header.Set("Content-Type", "application/json")
-	respBCancel, _ := client.Do(reqBCancel)
+	respBCancel, err := client.Do(reqBCancel)
+	if err != nil {
+		t.Fatalf("Bob 越权取消请求失败: %v", err)
+	}
 	defer respBCancel.Body.Close()
 	if respBCancel.StatusCode != http.StatusForbidden {
 		t.Fatalf("预期 Bob 越权取消 Alice 任务返回 403，实际得到: %d", respBCancel.StatusCode)
