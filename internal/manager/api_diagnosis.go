@@ -332,6 +332,10 @@ func (s *Server) handleDiagnosisAdmin(w http.ResponseWriter, r *http.Request, pa
 		return
 	}
 	if len(parts) == 1 && r.Method == http.MethodGet {
+		now := time.Now().UTC()
+		for i := range runtimes {
+			runtimes[i].Online = !runtimes[i].LastSeen.IsZero() && now.Sub(runtimes[i].LastSeen) <= 90*time.Second
+		}
 		diagnosisJSON(w, 200, runtimes)
 		return
 	}
@@ -372,6 +376,7 @@ func (s *Server) handleDiagnosisAdmin(w http.ResponseWriter, r *http.Request, pa
 					diagnosisError(w, err)
 					return
 				}
+				rt.Online = !rt.LastSeen.IsZero() && time.Now().UTC().Sub(rt.LastSeen) <= 90*time.Second
 				diagnosisJSON(w, 200, rt)
 				return
 			}
@@ -451,6 +456,7 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 			diagnosisError(w, err)
 			return
 		}
+		rt.Online = !rt.LastSeen.IsZero() && time.Now().UTC().Sub(rt.LastSeen) <= 90*time.Second
 		diagnosisJSON(w, 200, rt)
 		return
 	}

@@ -41,7 +41,7 @@ function browser() {
   app.multiAgentRequest = async (endpoint, method, body) => {
     calls.push({ endpoint, method, body: body && JSON.parse(JSON.stringify(body)) });
     if (endpoint === "jobs") return [];
-    if (endpoint === "runtimes") return [{ id: "runtime-a", name: "分析节点", approved: true, last_seen: new Date().toISOString(), agents: [{ id: "opencode", kind: "opencode", available: true }] }];
+    if (endpoint === "runtimes") return [{ id: "runtime-a", name: "分析节点", approved: true, online: true, last_seen: new Date().toISOString(), agents: [{ id: "opencode", kind: "opencode", available: true }] }];
     if (method === "PUT") published = { ...JSON.parse(JSON.stringify(body)), revision: published.revision + 1 };
     return JSON.parse(JSON.stringify(published));
   };

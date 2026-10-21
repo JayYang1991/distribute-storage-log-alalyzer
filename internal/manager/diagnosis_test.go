@@ -97,6 +97,15 @@ func TestDiagnosisRuntimeCredentialProvisioning(t *testing.T) {
 		if w.Code != 200 || strings.Contains(w.Body.String(), created.Token) || strings.Contains(w.Body.String(), hex.EncodeToString(hash[:])) {
 			t.Fatal("runtime list exposed a credential")
 		}
+		var listResp []model.DiagnosisRuntime
+		if err := json.Unmarshal(w.Body.Bytes(), &listResp); err != nil {
+			t.Fatalf("failed to decode runtimes list: %v", err)
+		}
+		for _, item := range listResp {
+			if item.ID == created.Runtime.ID && item.Online {
+				t.Fatalf("newly created runtime without register/claim should be offline, got online")
+			}
+		}
 		w = diagnosisRequest(s, "POST", "client/register", created.Token, map[string]interface{}{"agents": []model.DiagnosisCapability{{ID: "opencode", Kind: "opencode", Available: true}}})
 		if w.Code != 200 {
 			t.Fatalf("register pending runtime: %d %s", w.Code, w.Body)
