@@ -1,0 +1,20 @@
+{
+  "schema_version": "logkb.config/v1",
+  "workspace": "/tmp/logkb-workspace",
+  "embedding": {
+    "base_url": "https://api.openai.com/v1",
+    "api_key_env": "LOGKB_EMBEDDING_KEY",
+    "model": "text-embedding-3-small",
+    "revision": "unverified",
+    "dimensions": 1536,
+    "distance": "Cosine",
+    "document_prefix": "",
+    "query_prefix": "",
+    "batch_size": 32
+  },
+  "qdrant": {
+    "url": "http://127.0.0.1:6333",
+    "api_key_env": "LOGKB_QDRANT_KEY",
+    "alias": "storage_engine_kb"
+  }
+}

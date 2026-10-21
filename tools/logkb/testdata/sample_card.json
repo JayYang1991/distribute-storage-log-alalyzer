@@ -1,0 +1,103 @@
+{
+  "schema_version": "logkb.card/v1",
+  "card_id": "a1b2c3d4e5f67890123456789abcdef0123456789abcdef0123456789abcdef0",
+  "site_key": "b1b2c3d4e5f67890123456789abcdef0123456789abcdef0123456789abcdef0",
+  "template_id": "c1b2c3d4e5f67890123456789abcdef0123456789abcdef0123456789abcdef0",
+  "repo_id": "storage-engine",
+  "source_commit": "1234567890abcdef1234567890abcdef12345678",
+  "product_versions": ["1.0.0"],
+  "language": "go",
+  "module": "replication",
+  "symbol": "replicateChunk",
+  "source_location": {
+    "file": "main.go",
+    "start_line": 23,
+    "end_line": 27,
+    "byte_start": 412,
+    "byte_end": 520
+  },
+  "log": {
+    "raw_format": "replica write failed",
+    "template_parts": [
+      { "type": "literal", "value": "replica write failed" }
+    ],
+    "level": "ERROR",
+    "parameters": ["peer", "chunk_id", "err"],
+    "error_codes": [],
+    "structured_fields": {
+      "component": "replication"
+    }
+  },
+  "direct_trigger": {
+    "text": "writeToDisk call returned non-nil error",
+    "evidence_ids": ["ev-1"]
+  },
+  "propagation": [
+    {
+      "from_evidence_id": "ev-2",
+      "to_evidence_id": "ev-1",
+      "relation_type": "returns_error_from",
+      "description": "writeToDisk returns ErrDiskFull when payload exceeds quota"
+    }
+  ],
+  "candidate_causes": [
+    {
+      "cause_id": "cause-1",
+      "description": "Payload size exceeded disk quota on target node",
+      "evidence_level": "source_supported",
+      "evidence_ids": ["ev-1", "ev-2"],
+      "required_observations": ["check target disk usage and payload size metrics"],
+      "counter_evidence": ["target disk free space > 50%"]
+    }
+  ],
+  "verification_steps": [
+    {
+      "step_id": "step-1",
+      "description": "Check node storage capacity and active write rate",
+      "required_logs": ["ERROR: payload size %d exceeds quota limit"],
+      "required_metrics": ["disk_free_bytes", "write_throughput_bytes"],
+      "required_configs": ["max_payload_limit"],
+      "read_only_action": "df -h /data"
+    }
+  ],
+  "evidence": [
+    {
+      "evidence_id": "ev-1",
+      "repo_id": "storage-engine",
+      "commit": "1234567890abcdef1234567890abcdef12345678",
+      "path": "main.go",
+      "symbol": "replicateChunk",
+      "line_start": 21,
+      "line_end": 28,
+      "snippet": "\terr := writeToDisk(\"/data/\"+chunkID, []byte(\"data\"))\n\tif err != nil {\n\t\tslog.Error(\"replica write failed\", ...)\n\t}",
+      "snippet_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "evidence_type": "enclosing_function"
+    },
+    {
+      "evidence_id": "ev-2",
+      "repo_id": "storage-engine",
+      "commit": "1234567890abcdef1234567890abcdef12345678",
+      "path": "main.go",
+      "symbol": "writeToDisk",
+      "line_start": 13,
+      "line_end": 19,
+      "snippet": "\tif len(data) > 1000000 {\n\t\tlog.Printf(\"ERROR: payload size %d exceeds quota limit for %s\", len(data), path)\n\t\treturn ErrDiskFull\n\t}",
+      "snippet_sha256": "f3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "evidence_type": "callee"
+    }
+  ],
+  "related_site_keys": [],
+  "recovery_signals": ["chunk .* successfully replicated"],
+  "limitations": [],
+  "parse_quality": "full_ast",
+  "provenance": {
+    "analysis_profile_fingerprint": "p-123456",
+    "model_name": "gpt-4o",
+    "prompt_version": "1.0.0",
+    "extractor_version": "1.0.0",
+    "evidence_hash": "d1b2c3d4e5f67890123456789abcdef0123456789abcdef0123456789abcdef0"
+  },
+  "review": {
+    "status": "unreviewed"
+  }
+}

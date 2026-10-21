@@ -1,0 +1,52 @@
+[
+  {
+    "repo_id": "storage-engine",
+    "commit": "test-commit-001",
+    "path": "main.go",
+    "language": "go",
+    "symbol": "Printf",
+    "level": "INFO",
+    "raw_format": "ERROR: payload size %d exceeds quota limit for %s",
+    "parse_quality": "full_ast"
+  },
+  {
+    "repo_id": "storage-engine",
+    "commit": "test-commit-001",
+    "path": "main.go",
+    "language": "go",
+    "symbol": "Error",
+    "level": "ERROR",
+    "raw_format": "replica write failed",
+    "parse_quality": "full_ast"
+  },
+  {
+    "repo_id": "storage-engine",
+    "commit": "test-commit-001",
+    "path": "storage/engine.cpp",
+    "language": "cpp",
+    "symbol": "STORAGE_LOG",
+    "level": "WARN",
+    "raw_format": "write empty block %s, skipping",
+    "parse_quality": "partial_ast"
+  },
+  {
+    "repo_id": "storage-engine",
+    "commit": "test-commit-001",
+    "path": "storage/engine.cpp",
+    "language": "cpp",
+    "symbol": "STORAGE_LOG",
+    "level": "ERROR",
+    "raw_format": "disk full: free_bytes=%lu required=%lu block=%s",
+    "parse_quality": "partial_ast"
+  },
+  {
+    "repo_id": "storage-engine",
+    "commit": "test-commit-001",
+    "path": "storage/engine.cpp",
+    "language": "cpp",
+    "symbol": "LOG_STREAM",
+    "level": "ERROR",
+    "raw_format": "storage engine degraded, rejecting block=",
+    "parse_quality": "lexical_only"
+  }
+]

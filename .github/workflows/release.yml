@@ -43,6 +43,11 @@ jobs:
           AGENT_CLI_VERSION: ${{ github.ref_name }}
         run: bash tools/build_agent_cli.sh
 
+      - name: Build and Package LogKB Tool
+        env:
+          LOGKB_VERSION: ${{ github.ref_name }}
+        run: bash tools/build_logkb.sh
+
       - name: Create GitHub Release and Upload Assets
         uses: softprops/action-gh-release@v2
         with:
@@ -59,6 +64,10 @@ jobs:
             dist/agent-cli/agent-cli-windows-amd64.zip
             dist/agent-cli/agent-cli-windows-arm64.zip
             dist/agent-cli/SHA256SUMS
+            dist/logkb/logkb-linux-amd64.tar.gz
+            dist/logkb/logkb-linux-arm64.tar.gz
+            dist/logkb/logkb-windows-amd64.zip
+            dist/logkb/SHA256SUMS
           body: |
             ## 📦 分布式系统日志分析系统 (Distributed System Log Analyzer) 发布包
 
@@ -94,5 +103,9 @@ jobs:
             ### 🧩 独立 Agent CLI
             Windows / Linux 的 amd64、arm64 压缩包包含常驻 daemon、可执行 Agent 注册、示例配置与系统服务文件。
             解压后使用 `agent-cli init`、`agent-cli register` 和 `agent-cli daemon start`；开机自启使用包内 systemd / Windows 服务说明。
+
+            ### 🧠 LogKB 独立日志向量知识库工具
+            从生产源码仓库扫描提取日志点，通过大模型构建结构化的“日志—触发条件—候选原因—排查证据”知识卡片，生成可移植的向量知识库包 (`logkb.bundle/v1`)。
+            解压后使用 `logkb scan`、`logkb build`、`logkb export`、`logkb verify`、`logkb import` 与 `logkb query`。
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

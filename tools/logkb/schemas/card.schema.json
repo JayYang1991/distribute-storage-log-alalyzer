@@ -1,0 +1,266 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/schemas/card.schema.json",
+  "title": "LogKB KnowledgeCard Schema",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "card_id",
+    "site_key",
+    "template_id",
+    "repo_id",
+    "source_commit",
+    "product_versions",
+    "language",
+    "module",
+    "symbol",
+    "source_location",
+    "log",
+    "direct_trigger",
+    "propagation",
+    "candidate_causes",
+    "verification_steps",
+    "evidence",
+    "limitations",
+    "parse_quality",
+    "provenance",
+    "review"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "logkb.card/v1"
+    },
+    "card_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "site_key": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "template_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "repo_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source_commit": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "product_versions": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "language": {
+      "type": "string",
+      "minLength": 1
+    },
+    "module": {
+      "type": "string"
+    },
+    "symbol": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source_location": {
+      "type": "object",
+      "required": ["file", "start_line", "end_line"],
+      "additionalProperties": false,
+      "properties": {
+        "file": { "type": "string" },
+        "start_line": { "type": "integer", "minimum": 1 },
+        "end_line": { "type": "integer", "minimum": 1 },
+        "byte_start": { "type": "integer", "minimum": 0 },
+        "byte_end": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "log": {
+      "type": "object",
+      "required": ["raw_format", "template_parts", "level"],
+      "additionalProperties": false,
+      "properties": {
+        "raw_format": { "type": "string" },
+        "template_parts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["type", "value"],
+            "additionalProperties": false,
+            "properties": {
+              "type": { "type": "string", "enum": ["literal", "placeholder"] },
+              "value": { "type": "string" },
+              "specifier": { "type": "string" }
+            }
+          }
+        },
+        "level": { "type": "string" },
+        "parameters": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "error_codes": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "structured_fields": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        }
+      }
+    },
+    "direct_trigger": {
+      "type": "object",
+      "required": ["text", "evidence_ids"],
+      "additionalProperties": false,
+      "properties": {
+        "text": { "type": "string" },
+        "evidence_ids": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "propagation": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["from_evidence_id", "to_evidence_id", "relation_type", "description"],
+        "additionalProperties": false,
+        "properties": {
+          "from_evidence_id": { "type": "string" },
+          "to_evidence_id": { "type": "string" },
+          "relation_type": {
+            "type": "string",
+            "enum": ["calls", "returns_error_from", "uses_constant", "uses_config", "wrapped_by", "unresolved"]
+          },
+          "description": { "type": "string" }
+        }
+      }
+    },
+    "candidate_causes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["cause_id", "description", "evidence_level", "evidence_ids"],
+        "additionalProperties": false,
+        "properties": {
+          "cause_id": { "type": "string" },
+          "description": { "type": "string" },
+          "evidence_level": {
+            "type": "string",
+            "enum": ["source_supported", "hypothesis", "insufficient", "human_verified"]
+          },
+          "evidence_ids": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "required_observations": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "counter_evidence": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        }
+      }
+    },
+    "verification_steps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["step_id", "description"],
+        "additionalProperties": false,
+        "properties": {
+          "step_id": { "type": "string" },
+          "description": { "type": "string" },
+          "required_logs": { "type": "array", "items": { "type": "string" } },
+          "required_metrics": { "type": "array", "items": { "type": "string" } },
+          "required_configs": { "type": "array", "items": { "type": "string" } },
+          "read_only_action": { "type": "string" }
+        }
+      }
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "evidence_id",
+          "repo_id",
+          "commit",
+          "path",
+          "symbol",
+          "line_start",
+          "line_end",
+          "snippet",
+          "snippet_sha256",
+          "evidence_type"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "evidence_id": { "type": "string" },
+          "repo_id": { "type": "string" },
+          "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+          "path": { "type": "string" },
+          "symbol": { "type": "string" },
+          "line_start": { "type": "integer", "minimum": 1 },
+          "line_end": { "type": "integer", "minimum": 1 },
+          "snippet": { "type": "string", "maxLength": 8192 },
+          "snippet_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "evidence_type": {
+            "type": "string",
+            "enum": ["enclosing_function", "branch_condition", "callee", "caller", "config_definition", "error_code_def"]
+          }
+        }
+      }
+    },
+    "related_site_keys": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "recovery_signals": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "limitations": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "parse_quality": {
+      "type": "string",
+      "enum": ["full_ast", "partial_ast", "lexical_only"]
+    },
+    "provenance": {
+      "type": "object",
+      "required": ["analysis_profile_fingerprint", "model_name", "prompt_version", "extractor_version", "evidence_hash"],
+      "additionalProperties": false,
+      "properties": {
+        "analysis_profile_fingerprint": { "type": "string" },
+        "model_name": { "type": "string" },
+        "prompt_version": { "type": "string" },
+        "extractor_version": { "type": "string" },
+        "evidence_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
+    "review": {
+      "type": "object",
+      "required": ["status"],
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["unreviewed", "accepted", "rejected"]
+        },
+        "reviewer": { "type": "string" },
+        "notes": { "type": "string" },
+        "timestamp": { "type": "string" }
+      }
+    }
+  }
+}

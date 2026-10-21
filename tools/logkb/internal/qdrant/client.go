@@ -1,0 +1,305 @@
+package qdrant
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/bundle"
+	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/card"
+)
+
+var (
+	ErrCollectionNotFound = errors.New("qdrant collection not found")
+	ErrAliasConflict      = errors.New("qdrant alias conflict")
+)
+
+type Client interface {
+	CreateStagingCollection(ctx context.Context, collectionName string, dim int, distance string) error
+	CreatePayloadIndexes(ctx context.Context, collectionName string) error
+	UpsertBatch(ctx context.Context, collectionName string, points []PointRecord) error
+	ActivateAlias(ctx context.Context, aliasName, targetCollection string) (string, error)
+	QueryVectors(ctx context.Context, collectionName, vectorName string, vector []float32, topK int) ([]ScoredPoint, error)
+}
+
+type PointRecord struct {
+	ID      string                 `json:"id"`
+	Vector  map[string][]float32   `json:"vector"`
+	Payload map[string]interface{} `json:"payload"`
+}
+
+type ScoredPoint struct {
+	ID      string                 `json:"id"`
+	Score   float32                `json:"score"`
+	Payload map[string]interface{} `json:"payload"`
+}
+
+type HTTPClient struct {
+	BaseURL    string
+	APIKey     string
+	HTTPClient *http.Client
+}
+
+func NewHTTPClient(baseURL, apiKey string, timeout time.Duration) *HTTPClient {
+	return &HTTPClient{
+		BaseURL: strings.TrimRight(baseURL, "/"),
+		APIKey:  apiKey,
+		HTTPClient: &http.Client{
+			Timeout: timeout,
+		},
+	}
+}
+
+func (c *HTTPClient) CreateStagingCollection(ctx context.Context, collectionName string, dim int, distance string) error {
+	dist := "Cosine"
+	if distance != "" {
+		dist = distance
+	}
+
+	payload := map[string]interface{}{
+		"vectors": map[string]interface{}{
+			"log_dense": map[string]interface{}{
+				"size":     dim,
+				"distance": dist,
+			},
+			"cause_dense": map[string]interface{}{
+				"size":     dim,
+				"distance": dist,
+			},
+		},
+	}
+	body, _ := json.Marshal(payload)
+
+	url := fmt.Sprintf("%s/collections/%s", c.BaseURL, collectionName)
+	req, err := http.NewRequestWithContext(ctx, "PUT", url, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if c.APIKey != "" {
+		req.Header.Set("api-key", c.APIKey)
+	}
+
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("create collection failed with status %d: %s", resp.StatusCode, string(b))
+	}
+
+	return nil
+}
+
+func (c *HTTPClient) CreatePayloadIndexes(ctx context.Context, collectionName string) error {
+	fields := []string{"repo_id", "source_commit", "template_id", "module", "level", "parse_quality"}
+	for _, field := range fields {
+		url := fmt.Sprintf("%s/collections/%s/index", c.BaseURL, collectionName)
+		body, _ := json.Marshal(map[string]interface{}{
+			"field_name":   field,
+			"field_schema": "keyword",
+		})
+		req, _ := http.NewRequestWithContext(ctx, "PUT", url, bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		if c.APIKey != "" {
+			req.Header.Set("api-key", c.APIKey)
+		}
+		resp, err := c.HTTPClient.Do(req)
+		if err == nil {
+			resp.Body.Close()
+		}
+	}
+	return nil
+}
+
+func (c *HTTPClient) UpsertBatch(ctx context.Context, collectionName string, points []PointRecord) error {
+	payload := map[string]interface{}{
+		"points": points,
+	}
+	body, _ := json.Marshal(payload)
+
+	url := fmt.Sprintf("%s/collections/%s/points?wait=true", c.BaseURL, collectionName)
+	req, err := http.NewRequestWithContext(ctx, "PUT", url, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if c.APIKey != "" {
+		req.Header.Set("api-key", c.APIKey)
+	}
+
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("upsert points failed with status %d: %s", resp.StatusCode, string(b))
+	}
+	return nil
+}
+
+func (c *HTTPClient) ActivateAlias(ctx context.Context, aliasName, targetCollection string) (string, error) {
+	payload := map[string]interface{}{
+		"actions": []map[string]interface{}{
+			{
+				"create_alias": map[string]string{
+					"collection_name": targetCollection,
+					"alias_name":      aliasName,
+				},
+			},
+		},
+	}
+	body, _ := json.Marshal(payload)
+
+	url := fmt.Sprintf("%s/aliases", c.BaseURL)
+	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if c.APIKey != "" {
+		req.Header.Set("api-key", c.APIKey)
+	}
+
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		return "", fmt.Errorf("alias update failed with status %d: %s", resp.StatusCode, string(b))
+	}
+
+	return "", nil
+}
+
+func (c *HTTPClient) QueryVectors(ctx context.Context, collectionName, vectorName string, vector []float32, topK int) ([]ScoredPoint, error) {
+	payload := map[string]interface{}{
+		"vector": map[string]interface{}{
+			"name":   vectorName,
+			"vector": vector,
+		},
+		"limit":        topK,
+		"with_payload": true,
+	}
+	body, _ := json.Marshal(payload)
+
+	url := fmt.Sprintf("%s/collections/%s/points/search", c.BaseURL, collectionName)
+	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if c.APIKey != "" {
+		req.Header.Set("api-key", c.APIKey)
+	}
+
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("vector search failed with status %d: %s", resp.StatusCode, string(b))
+	}
+
+	var searchResp struct {
+		Result []ScoredPoint `json:"result"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&searchResp); err != nil {
+		return nil, err
+	}
+
+	return searchResp.Result, nil
+}
+
+// MockClient is an in-memory mock implementation of Qdrant client for offline testing.
+type MockClient struct {
+	Collections map[string][]PointRecord
+	Aliases     map[string]string
+}
+
+func NewMockClient() *MockClient {
+	return &MockClient{
+		Collections: make(map[string][]PointRecord),
+		Aliases:     make(map[string]string),
+	}
+}
+
+func (m *MockClient) CreateStagingCollection(ctx context.Context, collectionName string, dim int, distance string) error {
+	m.Collections[collectionName] = make([]PointRecord, 0)
+	return nil
+}
+
+func (m *MockClient) CreatePayloadIndexes(ctx context.Context, collectionName string) error {
+	return nil
+}
+
+func (m *MockClient) UpsertBatch(ctx context.Context, collectionName string, points []PointRecord) error {
+	m.Collections[collectionName] = append(m.Collections[collectionName], points...)
+	return nil
+}
+
+func (m *MockClient) ActivateAlias(ctx context.Context, aliasName, targetCollection string) (string, error) {
+	prev := m.Aliases[aliasName]
+	m.Aliases[aliasName] = targetCollection
+	return prev, nil
+}
+
+func (m *MockClient) QueryVectors(ctx context.Context, collectionName, vectorName string, vector []float32, topK int) ([]ScoredPoint, error) {
+	points, ok := m.Collections[collectionName]
+	if !ok {
+		return nil, ErrCollectionNotFound
+	}
+
+	var scored []ScoredPoint
+	for i, p := range points {
+		if i >= topK {
+			break
+		}
+		scored = append(scored, ScoredPoint{
+			ID:      p.ID,
+			Score:   0.95 - float32(i)*0.05,
+			Payload: p.Payload,
+		})
+	}
+	return scored, nil
+}
+
+// BuildPointPayload builds the standard KnowledgeCard projection payload.
+func BuildPointPayload(c *card.KnowledgeCard, generationID, profileFingerprint string) map[string]interface{} {
+	return map[string]interface{}{
+		"card_id":               c.CardID,
+		"generation_id":         generationID,
+		"repo_id":               c.RepoID,
+		"source_commit":         c.SourceCommit,
+		"product_versions":      c.ProductVersions,
+		"module":                c.Module,
+		"language":              c.Language,
+		"level":                 c.Log.Level,
+		"template_id":           c.TemplateID,
+		"error_codes":           c.Log.ErrorCodes,
+		"review_status":         c.Review.Status,
+		"parse_quality":         c.ParseQuality,
+		"embedding_profile_id":  profileFingerprint,
+		"search_text":           c.TemplateLiterals(),
+		"template_literals":     c.TemplateLiterals(),
+		"card":                  c,
+	}
+}

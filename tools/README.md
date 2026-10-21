@@ -116,3 +116,14 @@ python3 tools/perf_flamegraph.py perf.script --html -o flamegraph.html
 python3 tools/perf_flamegraph.py folded_stacks.txt --html -o flamegraph.html
 ```
 
+---
+
+# 🧠 LogKB 独立日志向量知识库工具 (`tools/logkb`)
+
+`tools/logkb/` 是一个完全独立的 Go 模块，用于从生产源码中自动扫描提取日志调用点，借助大模型构建结构化的“日志—触发条件—候选原因—排查证据”知识卡片，并生成可移植的向量知识库包 (`logkb.bundle/v1`)。
+
+详细跨平台部署与使用指南参见：
+- [LogKB 跨平台使用手册 (Linux / Windows / macOS / 离线环境)](file:///home/jayyang/code/distribute-storage-log-alalyzer/tools/logkb/docs/USER_GUIDE.md)
+- [LogKB 兼容性矩阵 (OS, Qdrant, Model API)](file:///home/jayyang/code/distribute-storage-log-alalyzer/tools/logkb/docs/COMPATIBILITY_MATRIX.md)
+- [LogKB 开发规格与交付契约](file:///home/jayyang/code/distribute-storage-log-alalyzer/docs/LOGKB_DEVELOPMENT_SPEC.md)
+

@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/schemas/query.schema.json",
+  "title": "LogKB Query Interface Schema",
+  "type": "object",
+  "definitions": {
+    "QueryRequest": {
+      "type": "object",
+      "required": ["repo_id", "source_commit", "log_text"],
+      "additionalProperties": false,
+      "properties": {
+        "repo_id": { "type": "string" },
+        "source_commit": { "type": "string" },
+        "log_text": { "type": "string" },
+        "module": { "type": "string" },
+        "top_k": { "type": "integer", "minimum": 1, "default": 5 }
+      }
+    },
+    "QueryResponse": {
+      "type": "object",
+      "required": ["generation_id", "embedding_profile_id", "status", "degraded", "version_match", "matches", "warnings"],
+      "additionalProperties": false,
+      "properties": {
+        "generation_id": { "type": "string" },
+        "embedding_profile_id": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": ["matched", "no_match", "ambiguous", "version_unknown", "embedding_unavailable"]
+        },
+        "degraded": { "type": "boolean" },
+        "version_match": {
+          "type": "string",
+          "enum": ["exact", "relaxed", "none"]
+        },
+        "matches": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["card_id", "matched_by", "match_confidence", "card"],
+            "additionalProperties": false,
+            "properties": {
+              "card_id": { "type": "string" },
+              "matched_by": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "matched_parameters": {
+                "type": "object",
+                "additionalProperties": { "type": "string" }
+              },
+              "match_confidence": { "type": "string" },
+              "card": { "type": "object" }
+            }
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    }
+  }
+}

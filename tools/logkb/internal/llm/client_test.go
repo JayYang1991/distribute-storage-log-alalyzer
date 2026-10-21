@@ -1,0 +1,43 @@
+package llm_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/llm"
+)
+
+func TestMockClient_Success(t *testing.T) {
+	mock := &llm.MockClient{}
+	resp, usage, err := mock.AnalyzeLogSite(context.Background(), "sys prompt", "user ctx")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if resp.DirectTrigger.Text == "" {
+		t.Error("expected non-empty direct trigger")
+	}
+	if len(resp.CandidateCauses) == 0 {
+		t.Error("expected at least one candidate cause")
+	}
+	if usage.TotalTokens <= 0 {
+		t.Errorf("expected positive token usage, got %d", usage.TotalTokens)
+	}
+}
+
+func TestMockClient_AuthFailure(t *testing.T) {
+	mock := &llm.MockClient{ShouldFailAuth: true}
+	_, _, err := mock.AnalyzeLogSite(context.Background(), "sys", "user")
+	if !errors.Is(err, llm.ErrAuthFailed) {
+		t.Errorf("expected ErrAuthFailed, got %v", err)
+	}
+}
+
+func TestMockClient_QuotaExceeded(t *testing.T) {
+	mock := &llm.MockClient{ShouldFailQuota: true}
+	_, _, err := mock.AnalyzeLogSite(context.Background(), "sys", "user")
+	if !errors.Is(err, llm.ErrQuotaExceeded) {
+		t.Errorf("expected ErrQuotaExceeded, got %v", err)
+	}
+}

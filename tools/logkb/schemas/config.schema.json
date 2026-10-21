@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/schemas/config.schema.json",
+  "title": "LogKB Config Schema",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "source",
+    "workspace",
+    "analysis",
+    "embedding",
+    "limits",
+    "qdrant"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "type": "string",
+      "const": "logkb.config/v1"
+    },
+    "source": {
+      "type": "object",
+      "required": ["repo_path", "repo_id", "ref", "languages"],
+      "additionalProperties": false,
+      "properties": {
+        "repo_path": { "type": "string" },
+        "repo_id": { "type": "string" },
+        "ref": { "type": "string" },
+        "languages": {
+          "type": "array",
+          "items": { "type": "string" },
+          "minItems": 1
+        },
+        "exclude": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "product_versions": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "workspace": {
+      "type": "string"
+    },
+    "analysis": {
+      "type": "object",
+      "required": ["base_url", "model"],
+      "additionalProperties": false,
+      "properties": {
+        "base_url": { "type": "string" },
+        "api_key_env": { "type": "string" },
+        "model": { "type": "string" },
+        "revision": { "type": "string" },
+        "context_window": { "type": "integer", "minimum": 1 },
+        "max_input_tokens": { "type": "integer", "minimum": 1 },
+        "max_output_tokens": { "type": "integer", "minimum": 1 },
+        "temperature": { "type": "number", "minimum": 0, "maximum": 2 },
+        "timeout_seconds": { "type": "integer", "minimum": 1 },
+        "concurrency": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "embedding": {
+      "type": "object",
+      "required": ["base_url", "model", "dimensions", "distance"],
+      "additionalProperties": false,
+      "properties": {
+        "base_url": { "type": "string" },
+        "api_key_env": { "type": "string" },
+        "model": { "type": "string" },
+        "revision": { "type": "string" },
+        "dimensions": { "type": "integer", "minimum": 1 },
+        "distance": { "type": "string", "enum": ["Cosine", "Dot", "Euclid"] },
+        "document_prefix": { "type": "string" },
+        "query_prefix": { "type": "string" },
+        "batch_size": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "required": ["parse_workers", "max_call_depth", "max_context_symbols", "requests_per_minute", "tokens_per_minute", "max_total_tokens", "max_retries"],
+      "additionalProperties": false,
+      "properties": {
+        "parse_workers": { "type": "integer", "minimum": 1 },
+        "max_call_depth": { "type": "integer", "minimum": 0 },
+        "max_context_symbols": { "type": "integer", "minimum": 1 },
+        "requests_per_minute": { "type": "integer", "minimum": 1 },
+        "tokens_per_minute": { "type": "integer", "minimum": 1 },
+        "max_total_tokens": { "type": "integer", "minimum": 1 },
+        "max_retries": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "qdrant": {
+      "type": "object",
+      "required": ["url", "alias"],
+      "additionalProperties": false,
+      "properties": {
+        "url": { "type": "string" },
+        "api_key_env": { "type": "string" },
+        "alias": { "type": "string" }
+      }
+    }
+  }
+}

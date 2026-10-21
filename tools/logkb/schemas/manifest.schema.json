@@ -1,0 +1,134 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/schemas/manifest.schema.json",
+  "title": "LogKB Bundle Manifest Schema",
+  "type": "object",
+  "required": [
+    "format_version",
+    "schema_version",
+    "tool_version",
+    "generation_id",
+    "created_at",
+    "sources",
+    "embedding_profile_fingerprint",
+    "normalization_version",
+    "vector_names",
+    "dimensions",
+    "distance",
+    "card_count",
+    "point_count",
+    "selected_site_count",
+    "excluded_site_count",
+    "failed_site_count",
+    "partial",
+    "payload_projection_version",
+    "required_capabilities",
+    "files"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "format_version": {
+      "type": "string",
+      "const": "logkb.bundle/v1"
+    },
+    "schema_version": {
+      "type": "string"
+    },
+    "tool_version": {
+      "type": "string"
+    },
+    "generation_id": {
+      "type": "string"
+    },
+    "created_at": {
+      "type": "string"
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["repo_id", "commit"],
+        "additionalProperties": false,
+        "properties": {
+          "repo_id": { "type": "string" },
+          "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+          "product_versions": {
+            "type": "array",
+            "items": { "type": "string" }
+          }
+        }
+      }
+    },
+    "embedding_profile_fingerprint": {
+      "type": "string"
+    },
+    "normalization_version": {
+      "type": "string"
+    },
+    "vector_names": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "dimensions": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "distance": {
+      "type": "string",
+      "enum": ["Cosine", "Dot", "Euclid"]
+    },
+    "card_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "point_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "selected_site_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "excluded_site_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "failed_site_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "partial": {
+      "type": "boolean"
+    },
+    "payload_projection_version": {
+      "type": "string"
+    },
+    "required_capabilities": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "bytes", "sha256"],
+        "additionalProperties": false,
+        "properties": {
+          "path": { "type": "string" },
+          "bytes": { "type": "integer", "minimum": 0 },
+          "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+        }
+      }
+    },
+    "optional_snapshot": {
+      "type": "object",
+      "required": ["file", "qdrant_version"],
+      "additionalProperties": false,
+      "properties": {
+        "file": { "type": "string" },
+        "qdrant_version": { "type": "string" },
+        "collection_name": { "type": "string" }
+      }
+    }
+  }
+}

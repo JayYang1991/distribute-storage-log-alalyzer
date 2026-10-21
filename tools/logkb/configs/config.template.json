@@ -1,0 +1,49 @@
+{
+  "schema_version": "logkb.config/v1",
+  "source": {
+    "repo_path": "/path/to/source/repo",
+    "repo_id": "storage-engine",
+    "ref": "main",
+    "languages": ["cpp", "go"],
+    "exclude": ["vendor/**", "third_party/**", "build/**"],
+    "product_versions": ["1.0.0"]
+  },
+  "workspace": "/tmp/logkb-workspace",
+  "analysis": {
+    "base_url": "https://api.openai.com/v1",
+    "api_key_env": "LOGKB_ANALYSIS_KEY",
+    "model": "gpt-4o",
+    "revision": "unverified",
+    "context_window": 32768,
+    "max_input_tokens": 12000,
+    "max_output_tokens": 4096,
+    "temperature": 0,
+    "timeout_seconds": 180,
+    "concurrency": 4
+  },
+  "embedding": {
+    "base_url": "https://api.openai.com/v1",
+    "api_key_env": "LOGKB_EMBEDDING_KEY",
+    "model": "text-embedding-3-small",
+    "revision": "unverified",
+    "dimensions": 1536,
+    "distance": "Cosine",
+    "document_prefix": "",
+    "query_prefix": "",
+    "batch_size": 32
+  },
+  "limits": {
+    "parse_workers": 4,
+    "max_call_depth": 2,
+    "max_context_symbols": 20,
+    "requests_per_minute": 60,
+    "tokens_per_minute": 120000,
+    "max_total_tokens": 20000000,
+    "max_retries": 3
+  },
+  "qdrant": {
+    "url": "http://127.0.0.1:6333",
+    "api_key_env": "LOGKB_QDRANT_KEY",
+    "alias": "storage_engine_kb"
+  }
+}

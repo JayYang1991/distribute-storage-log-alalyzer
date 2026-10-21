@@ -1,0 +1,2 @@
+{"log_text": "replica write failed peer=node-2 err=110", "expected_card_id": "a1b2c3d4e5f67890123456789abcdef0123456789abcdef0123456789abcdef0", "expected_cause_ids": ["cause-1"], "module": "replication"}
+{"log_text": "disk full: free_bytes=1000 required=5000000 block=blk-99", "expected_card_id": "", "expected_cause_ids": [], "module": "storage"}
