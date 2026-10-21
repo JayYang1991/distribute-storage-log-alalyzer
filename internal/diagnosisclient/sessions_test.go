@@ -59,7 +59,7 @@ func runNativeSessionHelper(kind string) int {
 		if kind == "codex" {
 			flag = "resume " + id + " -"
 		}
-		if !strings.Contains(args, flag) || strings.Contains(string(input), "test-role") {
+		if !strings.Contains(args, flag) || strings.Contains(string(input), "\n\nTask:\n") {
 			return 7
 		}
 	}
@@ -159,8 +159,13 @@ func TestNativeIssueSessions(t *testing.T) {
 			if err != nil || loaded.ID != current.ID {
 				t.Fatal("session not restored", err)
 			}
-			if _, err = loaded.complete(context.Background(), "test-role", "Task and previous memory: new peer reports"); err != nil {
+			task.Collaboration = diagnosis.CollaborationPage{Messages: []model.DiagnosisMessage{{Sequence: 2, Kind: "reply", Body: "peer-reply: disk clock differs", ToIssueID: task.Issue.ID}}}
+			if _, err = diagnosis.ExecuteSession(context.Background(), task, loaded.complete, tool, func(string, string) error { return nil }); err != nil {
 				t.Fatal("later issue run did not resume", err)
+			}
+			history, err := os.ReadFile(filepath.Join(loaded.dir, "work", "helper-history"))
+			if err != nil || !strings.Contains(string(history), "peer-reply: disk clock differs") || loaded.ID != current.ID {
+				t.Fatal("native continuation lost peer reply or changed session", err)
 			}
 			id, dir := current.ID, current.dir
 			anotherRuntime := c

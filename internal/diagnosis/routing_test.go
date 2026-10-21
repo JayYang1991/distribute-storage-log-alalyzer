@@ -106,6 +106,13 @@ func TestUnmatchedVerificationBecomesReportedGap(t *testing.T) {
 	if child.Kind != "verification" || !child.Unverified || child.Stage != nil || child.AgentID != "" || child.Result.Verdict != "insufficient" {
 		t.Fatal("unmatched verification escaped authorized scope", child)
 	}
+	resumed, _ := Claim(j, "builtin", now)
+	if resumed == nil || resumed.IssueID != r.IssueID {
+		t.Fatal("unmatched verification did not return to requester")
+	}
+	if err := Complete(j, resumed.ID, "builtin", finding(), Issue(j, resumed.IssueID).MemoryRevision, now); err != nil {
+		t.Fatal(err)
+	}
 	sre, _ := Claim(j, "builtin", now)
 	if sre == nil || Issue(j, sre.IssueID).Kind != "synthesis" {
 		t.Fatal("unmatched request stalled SRE")

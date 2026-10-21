@@ -79,7 +79,7 @@ export DIAGNOSIS_AI_API_KEY='<客户端模型凭据>'
 }
 ```
 
-可用工具：`list_component_logs`、`search_logs`、`read_log_context`、`get_log_statistics`、`read_evidence`。日志位于远端 Worker 时在该 Worker 检索/扫描，不下载整个归档，也不在 Manager 打开远端绝对路径。跨组件原始文件访问仅对 SRE 开放；组件专家可读取同一诊断中已被授权收集的共享证据以交叉核对。
+可用工具：`list_component_logs`、`search_logs`、`read_log_context`、`get_log_statistics`、`read_evidence`，以及协作工具 `list_collaborators`、`request_verification`、`read_collaboration`。日志位于远端 Worker 时在该 Worker 检索/扫描，不下载整个归档，也不在 Manager 打开远端绝对路径。跨组件原始文件访问仅对 SRE 开放；组件专家可读取同一诊断中已被授权收集的共享证据以交叉核对。
 
 `get_log_statistics` 逐文件复用现有扫描与白名单消噪，返回统计和有界事件样本；普通 search/read 返回原始日志，便于复核被消噪的事实。所有引用须使用网关生成的证据 ID。证据保存文件版本指纹、行号、内容摘要；检测到同一文件版本变化时拒绝混合新证据，需重新创建诊断。文件版本为元数据指纹，内容 SHA-256 对应保存的片段，不等价于整包不可变快照。
 
@@ -87,7 +87,7 @@ export DIAGNOSIS_AI_API_KEY='<客户端模型凭据>'
 
 Codex、Claude Code 和 OpenCode 按 Issue 复用各自原生 session；首轮注入角色与完整任务，工具循环后续轮次只传新增结果。映射保存在客户端 state_dir，daemon 重启或 SRE 等待验证后可按明确 ID 恢复。待审、阻塞和等待互证期间保留，Issue/Job 完成或取消后由客户端核实并清理。Manager 的 memory 检查点、结构化结论与证据继续作为持久状态，跨机器或原生会话失效后的下一次重试从检查点重建。API/通用 command 仍使用上下文重放。版本要求、清理范围和故障边界详见 [Agent CLI 会话生命周期](AGENT_CLI.md#同一-issue-的-session-与记忆生命周期)。
 
-专家结果通过 `followups` 提出带有目标组件 Issue ID、明确问题和证据引用的验证请求。平台按既有绑定创建验证子 Issue，所有验证结果完成后才允许 SRE 汇总。相同来源 Issue、目标 Issue 和问题去重；验证请求不建立相互等待的组件依赖。
+专家通过 `request_verification` 工具或结果中的 `followups` 提出验证请求。平台按既有绑定创建验证子 Issue，并保存请求与回复。发起者提交阶段结果后释放 Run，等待验证完成或明确缺口，再按原 Issue ID 续跑、修正判断，之后才允许 SRE 汇总。按来源、目标、规范化问题与证据集合去重，新证据不会被旧问题吞掉；不建立两个原组件互相等待的依赖。完整对比、协议与边界见 [Multica 交互对比与优化](MULTICA_COLLABORATION_COMPARISON.md)。
 
 `followups` 也可在不知道 Issue ID 时填写 `target_component`，Manager 只匹配当前业务流已有组件。未知 ID、流程外的组件或缺少授权日志范围的请求会创建“未完成验证”记录并上报问题，不会自动给通用专家整包日志访问权。
 
@@ -133,7 +133,7 @@ SRE 结果通过校验后关闭根 Issue；组件结果在此之前保留“待�
 
 - Manager 内置执行槽 2 个；每个远程 Runtime 同时执行 1 个任务。
 - 每个用户最多 16 个活跃诊断；每个诊断 1..32 个业务阶段、最多 64 个 Issue。
-- 每个 Issue 最多 3 次执行尝试（包含超时、重试和 SRE 验证轮次）；单次最多提出 4 个验证任务。排队每级默认 120 秒，耗尽兜底链后上报未验证或任务失败。
+- 每个 Issue 最多 3 次执行尝试（包含超时、重试和各类 Issue 的互证续跑）；单次结果最多提出 4 个验证任务，每 Issue 最多 8 个验证子任务，最多三层验证嵌套。排队每级默认 120 秒，耗尽兜底链后上报未验证或任务失败。
 - 租约 90 秒，客户端每 20 秒续租；单次 Run 总时限 10 分钟。Manager 重启后等待租约失效，再从已保存记忆重试，拒绝旧 Run 迟到结果。
 - 专家每轮最多 20 次模型调用，网关每个 Run 最多 30 次工具请求；单次工具最长 60 秒。
 - 文件范围最多 512 个；搜索最多返回 20 条样本；上下文最多 100 行；样本响应按 64 KiB 限制并标注遗漏。

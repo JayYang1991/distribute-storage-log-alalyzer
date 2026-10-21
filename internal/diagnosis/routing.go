@@ -95,6 +95,7 @@ func advanceRoute(j *model.DiagnosisJob, i *model.DiagnosisIssue, now time.Time)
 }
 
 func markUnverified(j *model.DiagnosisJob, i *model.DiagnosisIssue, code, reason string, now time.Time) {
+	closeOutstandingVerifications(j, i.ID, now)
 	i.Unverified, i.Error, i.Phase = true, reason, "unverified"
 	ReportProblem(j, i, code, "error", reason, now)
 	memory := i.Memory
@@ -104,6 +105,7 @@ func markUnverified(j *model.DiagnosisJob, i *model.DiagnosisIssue, code, reason
 	f := model.DiagnosisFinding{Summary: "未完成验证：" + i.Title, Verdict: "insufficient", Unknowns: []string{reason}, Memory: memory}
 	i.Result, i.Memory, i.Status = &f, memory, "in_review"
 	i.MemoryRevision++
+	publishVerificationReply(j, i, now)
 	if i.Kind == "synthesis" {
 		f.Summary = "诊断未完成：SRE 汇总专家不可执行，需要管理员处理。"
 		f.SchedulingProblems = append([]model.DiagnosisProblem{}, j.Problems...)

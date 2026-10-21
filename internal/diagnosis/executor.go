@@ -13,16 +13,18 @@ import (
 // Task is the portable execution contract. It never contains credentials or
 // Manager/Worker filesystem paths. Context is bounded before being dispatched.
 type Task struct {
-	JobID       string                    `json:"job_id"`
-	Run         model.DiagnosisRun        `json:"run"`
-	Issue       model.DiagnosisIssue      `json:"issue"`
-	Agent       model.DiagnosisAgent      `json:"agent"`
-	Workflow    string                    `json:"workflow"`
-	WindowStart string                    `json:"window_start,omitempty"`
-	WindowEnd   string                    `json:"window_end,omitempty"`
-	Reports     []IssueReport             `json:"reports"`
-	Evidence    []model.DiagnosisEvidence `json:"evidence"`
-	Problems    []model.DiagnosisProblem  `json:"problems,omitempty"`
+	JobID         string                    `json:"job_id"`
+	Run           model.DiagnosisRun        `json:"run"`
+	Issue         model.DiagnosisIssue      `json:"issue"`
+	Agent         model.DiagnosisAgent      `json:"agent"`
+	Workflow      string                    `json:"workflow"`
+	WindowStart   string                    `json:"window_start,omitempty"`
+	WindowEnd     string                    `json:"window_end,omitempty"`
+	Reports       []IssueReport             `json:"reports"`
+	Evidence      []model.DiagnosisEvidence `json:"evidence"`
+	Problems      []model.DiagnosisProblem  `json:"problems,omitempty"`
+	Collaborators []Collaborator            `json:"collaborators"`
+	Collaboration CollaborationPage         `json:"collaboration"`
 }
 
 type IssueReport struct {
@@ -38,6 +40,26 @@ func MakeTask(j *model.DiagnosisJob, r model.DiagnosisRun) Task {
 	i := Issue(j, r.IssueID)
 	t := Task{JobID: j.ID, Run: r, Issue: *i, Agent: Agent(j, i.AgentID), Workflow: j.Workflow.Name + "\n" + j.Workflow.Description}
 	t.WindowStart, t.WindowEnd = j.WindowStart, j.WindowEnd
+	t.Collaborators = Collaborators(j)
+	// Start with the newest page; older thread entries remain tool-readable.
+	startMessage, relevant := 0, 0
+	for n := len(j.Messages) - 1; n >= 0; n-- {
+		m := j.Messages[n]
+		if m.FromIssueID == i.ID || m.ToIssueID == i.ID {
+			relevant++
+			if relevant > 12 {
+				startMessage = m.Sequence
+				break
+			}
+		}
+	}
+	t.Collaboration = ReadCollaboration(j, i.ID, startMessage)
+	for _, m := range j.Messages {
+		if m.Sequence <= startMessage && (m.FromIssueID == i.ID || m.ToIssueID == i.ID) {
+			t.Collaboration.EarlierMessages = true
+			break
+		}
+	}
 	problemStart := len(j.Problems) - 20
 	if problemStart < 0 {
 		problemStart = 0
@@ -75,11 +97,13 @@ func MakeTask(j *model.DiagnosisJob, r model.DiagnosisRun) Task {
 }
 
 type ToolRequest struct {
-	Name       string `json:"name"`
-	File       string `json:"file,omitempty"`
-	Query      string `json:"query,omitempty"`
-	StartLine  int    `json:"start_line,omitempty"`
-	EvidenceID string `json:"evidence_id,omitempty"`
+	Name          string                   `json:"name"`
+	File          string                   `json:"file,omitempty"`
+	Query         string                   `json:"query,omitempty"`
+	StartLine     int                      `json:"start_line,omitempty"`
+	EvidenceID    string                   `json:"evidence_id,omitempty"`
+	AfterSequence int                      `json:"after_sequence,omitempty"`
+	Verification  *model.DiagnosisFollowup `json:"verification,omitempty"`
 }
 
 type CompleteFunc func(context.Context, string, string) (string, error)
@@ -95,6 +119,10 @@ search_logs: query (literal text), optional file; returns evidence samples, not 
 read_log_context: file and start_line (1-based); reads at most 100 lines.
 read_evidence: evidence_id; returns an existing evidence item.
 get_log_statistics: file; scans one file using platform noise rules and returns coverage, noise statistics and evidence samples. Call this before drawing conclusions from absent warnings.
+list_collaborators: no parameters; returns the current component/SRE issue IDs, assigned experts, roles and issue statuses. A roster entry grants no additional log access.
+read_collaboration: after_sequence (default 0); returns up to 12 request/reply/unavailable messages involving this issue, next_sequence and has_more. Continue paging when has_more is true. If task.collaboration.earlier_messages is true, start at 0 to recover omitted older messages. Replies cite evidence; read_evidence retrieves their content.
+request_verification: verification:{request_id (optional stable retry key), target_issue_id or target_component, question, evidence_ids}. Creates a linked child issue, returns its ID. To wait, return an interim result with memory; do not poll or hold this run open. The Manager releases this run and resumes this same issue after replies. result.followups is an equivalent dispatch path.
+Review new collaboration replies before completing a resumed issue. Reconcile counterevidence and revise the previous result. A completed run is not a completed issue while verification is pending. Do not resend the same request to wake yourself. Verification nesting is bounded to three levels, each issue to eight children and three execution attempts; unresolved requests become explicit gaps.
 For synthesis, review all supplied component reports and contradictory evidence. Only synthesis may assign final root_cause_component.
 Request independent cross-checks via result.followups, targeting component issue IDs from reports. State a falsifiable question. Do not count the same evidence twice as independent confirmation.
 If a component ID is unknown, a followup may name target_component instead. The Manager reports unmatched or unauthorized targets as unverified gaps; do not invent component IDs or expand log access. Reports with unverified=true and task problems identify incomplete work. Preserve these gaps in unknowns. A fallback assignment does not itself validate a hypothesis. Never claim a confirmed root cause while required verification remains unavailable.

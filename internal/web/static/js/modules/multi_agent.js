@@ -98,7 +98,8 @@
       }
       const card = (issue, depth) => {
         const node = document.createElement("div"); node.style.cssText = `padding:12px;border:1px solid var(--border-color);border-radius:8px;margin-left:${depth * 16}px;overflow-wrap:anywhere;`;
-        node.append(button(`${issue.unverified ? "未完成验证" : (states[issue.status] || issue.status)} · ${issue.title}`, () => { this.multiAgentDetailID = issue.id; this.renderMultiAgentDetail(); }));
+        const statusLabel = issue.unverified ? "未完成验证" : issue.phase === "waiting_verification" && issue.status === "todo" ? "等待互证 / 续跑" : (states[issue.status] || issue.status);
+        node.append(button(`${statusLabel} · ${issue.title}`, () => { this.multiAgentDetailID = issue.id; this.renderMultiAgentDetail(); }));
         const agent = job.config.agents.find(item => item.id === issue.agent_id);
         const run = (job.runs || []).filter(item => item.issue_id === issue.id).slice(-1)[0];
         let progress = `专家：${agent?.name || issue.agent_id} · 阶段：${issue.phase} · 执行 ${issue.attempts} 次`;
@@ -141,6 +142,23 @@
       detail.append(text("p", `Issue ${issue.id} · 记忆版本 ${issue.memory_revision}`));
       if (issue.unverified) detail.append(text("p", "未完成验证：" + issue.error));
       if (issue.source_issue_id) detail.append(text("p", `验证来源：${issue.source_issue_id}\n验证目标：${issue.target_issue_id || issue.component}`));
+      const messages = (job.messages || []).filter(message => message.from_issue_id === issue.id || message.to_issue_id === issue.id || message.thread_id === issue.id);
+      if (messages.length) {
+        detail.append(text("h4", "互证对话"));
+        messages.forEach(message => {
+          const label = { request: "请求", reply: "回复", unavailable: "未能验证" }[message.kind] || message.kind;
+          const block = document.createElement("details"); block.open = true;
+          block.append(text("summary", `#${message.sequence} ${label} · ${message.agent_id || "平台"} · ${new Date(message.at).toLocaleTimeString()}`));
+          block.append(text("p", `${message.from_issue_id} → ${message.to_issue_id}\n${message.body}`));
+          if (message.verdict) block.append(text("p", "互证判断：" + message.verdict));
+          (message.evidence_ids || []).forEach(id => {
+            const item = (job.evidence || []).find(entry => entry.id === id);
+            if (item) block.append(text("pre", `${id} · ${item.file}:${item.line_start}-${item.line_end}\n${item.content}`));
+          });
+          block.append(button("查看互证子 Issue", () => { this.multiAgentDetailID = message.thread_id; this.renderMultiAgentDetail(); }));
+          detail.append(block);
+        });
+      }
       if (issue.result) detail.append(text("p", issue.result.report || issue.result.summary));
       if (issue.memory) { const memory = document.createElement("details"); memory.append(text("summary", "查看持久化分析状态"), text("p", issue.memory)); detail.append(memory); }
       const runs = (job.runs || []).filter(run => run.issue_id === issue.id);

@@ -2,6 +2,8 @@
 
 `agent-cli` 是独立程序，不需要运行 Manager 或 Worker。它负责注册客户端与本机可执行的 Agent、保持后台运行、断线重连、领取诊断 Issue、提供受控日志工具调用并上传结果。
 
+互证协作支持协作者目录、验证请求工具和持久化请求/回复。Agent 提交阶段结果后释放执行槽，待回复就绪按原 Issue 和 session 续跑；协议、预算与升级要求见 [Multica 交互对比与优化](MULTICA_COLLABORATION_COMPARISON.md)。使用新协作工具时应同时升级 Manager 与 agent-cli，配置文件与注册凭据无需重建。
+
 ## 交付文件
 
 运行 `bash tools/build_agent_cli.sh` 生成：

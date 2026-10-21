@@ -206,10 +206,14 @@ func Claim(j *model.DiagnosisJob, runtime string, now time.Time, capabilities ..
 		if !allowed {
 			continue
 		}
-		issue.Status, issue.Phase, issue.Error = "in_progress", "analyzing", ""
+		issue.Status, issue.Phase = "in_progress", "analyzing"
+		if !issue.Unverified {
+			issue.Error = ""
+		}
 		issue.QueuedAt = time.Time{}
 		issue.Attempts++
 		r := model.DiagnosisRun{ID: ID("run-"), IssueID: issue.ID, RuntimeID: runtime, Status: "running", StartedAt: now, LeaseUntil: now.Add(90 * time.Second), Deadline: now.Add(10 * time.Minute)}
+		r.MessageSequence = len(j.Messages)
 		j.Runs = append(j.Runs, r)
 		Event(j, issue.ID, "run.started", "已分配至 "+runtime)
 		return &r, nil
@@ -372,49 +376,21 @@ func Complete(j *model.DiagnosisJob, runID, runtime string, f model.DiagnosisFin
 	if err := ValidateFinding(j, issue, f); err != nil {
 		return err
 	}
-	// Every request is linked to its source, and deduplicated across rounds.
-	newDeps := []string{}
+	// Dispatch follows the same lease-fenced path as the live verification tool.
 	for _, follow := range f.Followups {
-		issue = Issue(j, r.IssueID)
-		target := followupTarget(j, follow)
-		targetID, component := follow.TargetIssueID, follow.TargetComponent
-		if target != nil {
-			targetID, component = target.ID, target.Component
+		if _, err := RequestVerification(j, runID, runtime, follow, now); err != nil {
+			return err
 		}
-		duplicate := false
-		for _, old := range j.Issues {
-			if old.Kind == "verification" && old.SourceIssueID == issue.ID && old.TargetIssueID == targetID && old.Component == component && old.Question == follow.Question {
-				duplicate = true
-			}
-		}
-		if duplicate {
-			continue
-		}
-		if len(j.Issues) >= 64 {
-			issue.Unverified, issue.Error = true, "验证 Issue 数量已达 64 个上限，新增互证未能执行，需要人工核查"
-			ReportProblem(j, issue, "verification_budget_exhausted", "error", issue.Error+"；目标："+targetID+component+"；问题："+follow.Question, now)
-			continue
-		}
-		child := model.DiagnosisIssue{ID: ID("issue-"), ParentID: issue.ID, Kind: "verification", Title: "交叉验证：" + component, Question: follow.Question, Component: component, SourceIssueID: issue.ID, Status: "todo", Phase: "queued", QueuedAt: now}
-		child.TargetIssueID = targetID
-		if target != nil {
-			child.Stage, child.AgentID = target.Stage, target.AgentID
-		}
-		child.RequestedEvidenceIDs = append([]string{}, follow.EvidenceIDs...)
-		j.Issues = append(j.Issues, child)
-		created := &j.Issues[len(j.Issues)-1]
-		if target == nil {
-			markUnverified(j, created, "verification_target_unmatched", "互证目标不属于当前业务流，无法获得授权日志范围；需要管理员补充组件与专家配置", now)
-		} else if created.AgentID == "" && !advanceRoute(j, created, now) {
-			markUnverified(j, created, "no_matching_agent", "互证目标没有专用、备用或已授权的通用专家", now)
-		} else if issue.Kind == "synthesis" && issue.Attempts >= 3 {
-			markUnverified(j, created, "verification_rounds_exhausted", "SRE 已达到验证轮次上限，本次请求无法继续执行", now)
-		}
-		newDeps = append(newDeps, child.ID)
-		Event(j, child.ID, "verification.created", follow.Question)
 	}
 	// Appending issues may reallocate the slice; reacquire the source pointer.
 	issue = Issue(j, r.IssueID)
+	if issue.Attempts >= 3 {
+		closeOutstandingVerifications(j, issue.ID, now)
+		if needsVerificationContinuation(j, issue, r) {
+			issue.Unverified, issue.Error = true, "互证回复尚需复核，但发起者续跑预算已耗尽，需要人工核查"
+			ReportProblem(j, issue, "verification_continuation_exhausted", "error", issue.Error, now)
+		}
+	}
 	if issue.Kind == "synthesis" {
 		applySchedulingGaps(j, &f)
 	}
@@ -424,21 +400,15 @@ func Complete(j *model.DiagnosisJob, runID, runtime string, f model.DiagnosisFin
 	issue.Memory = f.Memory
 	issue.MemoryRevision++
 	issue.Status, issue.Phase = "in_review", "awaiting_sre_review"
-	for i := range j.Issues {
-		if j.Issues[i].Kind == "synthesis" {
-			j.Issues[i].Dependencies = append(j.Issues[i].Dependencies, newDeps...)
-		}
+	// End this run and release its runtime slot while children execute. All
+	// requesters (including component experts) resume on their original issue.
+	if needsVerificationContinuation(j, issue, r) && issue.Attempts < 3 {
+		issue.Status, issue.Phase, issue.QueuedAt = "todo", "waiting_verification", time.Time{}
+		Event(j, issue.ID, "issue.waiting_verification", "等待互证结果后续跑当前 Issue")
 	}
+	publishVerificationReply(j, issue, now)
 	if issue.Kind == "synthesis" {
-		pending := false
-		for _, id := range newDeps {
-			if child := Issue(j, id); child != nil && child.Status == "todo" {
-				pending = true
-			}
-		}
-		if pending {
-			issue.Status, issue.Phase = "todo", "waiting_verification"
-		} else {
+		if issue.Status != "todo" {
 			for i := range j.Issues {
 				j.Issues[i].Status = "done"
 				if !j.Issues[i].Unverified {

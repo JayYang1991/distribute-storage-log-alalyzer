@@ -68,18 +68,25 @@ func TestVerificationBlocksSynthesisUntilReviewed(t *testing.T) {
 		t.Fatal(err)
 	}
 	r3, _ := Claim(j, "builtin", now)
-	if r3 == nil || Issue(j, r3.IssueID).Kind != "synthesis" {
-		t.Fatal("synthesis did not become ready")
+	if r3 == nil || r3.IssueID != r.IssueID {
+		t.Fatal("requester did not resume before synthesis")
 	}
-	if err := Complete(j, r3.ID, "builtin", finding(), 0, now); err != nil {
+	if err := Complete(j, r3.ID, "builtin", finding(), 1, now); err != nil {
 		t.Fatal(err)
 	}
-	if err := Complete(j, r3.ID, "builtin", finding(), 0, now); err != nil {
+	sre, _ := Claim(j, "builtin", now)
+	if sre == nil || Issue(j, sre.IssueID).Kind != "synthesis" {
+		t.Fatal("synthesis did not become ready")
+	}
+	if err := Complete(j, sre.ID, "builtin", finding(), 0, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := Complete(j, sre.ID, "builtin", finding(), 0, now); err != nil {
 		t.Fatal("identical completion was not idempotent", err)
 	}
 	changed := finding()
 	changed.Summary = "changed"
-	if err := Complete(j, r3.ID, "builtin", changed, 0, now); err != ErrConflict {
+	if err := Complete(j, sre.ID, "builtin", changed, 0, now); err != ErrConflict {
 		t.Fatal("changed completion accepted", err)
 	}
 	if j.Issues[0].Status != "done" {

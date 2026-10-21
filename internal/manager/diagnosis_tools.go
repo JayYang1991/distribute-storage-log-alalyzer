@@ -84,6 +84,38 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 	if err != nil {
 		return nil, err
 	}
+	if req.Name == "list_collaborators" || req.Name == "read_collaboration" || req.Name == "request_verification" {
+		var result any
+		err = s.updateDiagnosisWithProblems(jobID, func(job *model.DiagnosisJob) error {
+			run, e := diagnosis.ActiveRun(job, runID, runtime, time.Now())
+			if e != nil {
+				return e
+			}
+			switch req.Name {
+			case "list_collaborators":
+				result = diagnosis.Collaborators(job)
+			case "read_collaboration":
+				if req.AfterSequence < 0 || req.AfterSequence > len(job.Messages) {
+					return errors.New("invalid collaboration cursor")
+				}
+				result = diagnosis.ReadCollaboration(job, run.IssueID, req.AfterSequence)
+			case "request_verification":
+				if req.Verification == nil {
+					return errors.New("verification payload required")
+				}
+				id, e := diagnosis.RequestVerification(job, runID, runtime, *req.Verification, time.Now())
+				if e != nil {
+					return e
+				}
+				result = map[string]any{"issue_id": id, "yield_required": id != "", "budget_exhausted": id == ""}
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(result)
+	}
 	if req.Name == "read_evidence" {
 		for _, e := range j.Evidence {
 			if e.ID == req.EvidenceID {

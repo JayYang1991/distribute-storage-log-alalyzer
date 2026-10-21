@@ -45,6 +45,22 @@ type DiagnosisJob struct {
 	Evidence    []DiagnosisEvidence      `json:"evidence"`
 	Events      []WorkflowDiagnosisEvent `json:"events"`
 	Problems    []DiagnosisProblem       `json:"problems,omitempty"`
+	Messages    []DiagnosisMessage       `json:"messages,omitempty"`
+}
+
+// DiagnosisMessage is a platform-authored request/reply, never a model-supplied
+// identity or an instruction granting additional access. ThreadID is a verification issue.
+type DiagnosisMessage struct {
+	Sequence    int       `json:"sequence"`
+	ThreadID    string    `json:"thread_id"`
+	Kind        string    `json:"kind"` // request, reply, unavailable
+	FromIssueID string    `json:"from_issue_id"`
+	ToIssueID   string    `json:"to_issue_id"`
+	AgentID     string    `json:"agent_id,omitempty"`
+	Body        string    `json:"body"`
+	Verdict     string    `json:"verdict,omitempty"`
+	EvidenceIDs []string  `json:"evidence_ids,omitempty"`
+	At          time.Time `json:"at"`
 }
 
 type DiagnosisProblem struct {
@@ -80,19 +96,23 @@ type DiagnosisIssue struct {
 	QueuedAt             time.Time         `json:"queued_at,omitempty"`
 	RoutingTried         []string          `json:"routing_tried,omitempty"`
 	Unverified           bool              `json:"unverified,omitempty"`
+	RequestKey           string            `json:"request_key,omitempty"`
+	RequestHash          string            `json:"request_hash,omitempty"`
+	RequestAliases       []string          `json:"request_aliases,omitempty"`
 }
 
 type DiagnosisRun struct {
-	ID          string         `json:"id"`
-	IssueID     string         `json:"issue_id"`
-	RuntimeID   string         `json:"runtime_id"`
-	Status      string         `json:"status"`
-	StartedAt   time.Time      `json:"started_at"`
-	LeaseUntil  time.Time      `json:"lease_until"`
-	Deadline    time.Time      `json:"deadline"`
-	CompletedAt time.Time      `json:"completed_at,omitempty"`
-	ResultHash  string         `json:"result_hash,omitempty"`
-	Usage       DiagnosisUsage `json:"usage"`
+	ID              string         `json:"id"`
+	IssueID         string         `json:"issue_id"`
+	RuntimeID       string         `json:"runtime_id"`
+	Status          string         `json:"status"`
+	StartedAt       time.Time      `json:"started_at"`
+	LeaseUntil      time.Time      `json:"lease_until"`
+	Deadline        time.Time      `json:"deadline"`
+	CompletedAt     time.Time      `json:"completed_at,omitempty"`
+	ResultHash      string         `json:"result_hash,omitempty"`
+	Usage           DiagnosisUsage `json:"usage"`
+	MessageSequence int            `json:"message_sequence,omitempty"`
 }
 
 type DiagnosisUsage struct {
@@ -132,6 +152,7 @@ type DiagnosisClaim struct {
 }
 
 type DiagnosisFollowup struct {
+	RequestID       string   `json:"request_id,omitempty"`
 	TargetIssueID   string   `json:"target_issue_id"`
 	TargetComponent string   `json:"target_component,omitempty"`
 	Question        string   `json:"question"`
