@@ -180,8 +180,12 @@ func TestCopilotWorkerChartsAndTopology(t *testing.T) {
 	if failed.Status != "failed" || !strings.Contains(failed.RawText, "HTTP 503") {
 		t.Fatalf("lost Worker error: %+v", failed)
 	}
+	unavailable.Store(false)
+	if _, err := catalog.ListArchiveFiles(context.Background(), &model.User{ID: "reader", Username: "reader", Status: "active", Role: model.RoleUser, Permissions: []string{model.PermArchiveView}}, id); err != nil {
+		t.Fatalf("shared archive reader could not list Worker files: %v", err)
+	}
 	before := requests.Load()
-	_, err = catalog.ListArchiveFiles(context.Background(), &model.User{ID: "other", Username: "other", Status: "active", Role: model.RoleUser}, id)
+	_, err = catalog.ListArchiveFiles(context.Background(), &model.User{ID: "other", Username: "other", Status: "active", Role: model.RoleUser, Permissions: []string{model.PermSearchQuery}}, id)
 	if err == nil || requests.Load() != before {
 		t.Fatal("unauthorized catalog request reached Worker")
 	}

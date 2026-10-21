@@ -105,9 +105,11 @@ func (s *Server) getSingleFileRunManager() *SingleFileRunManager {
 	return s.singleFileRunMgr
 }
 
-// canUserAccessArchive 集中校验用户是否有权访问指定归档 (遵循现有产品语义：管理员豁免、活跃状态检查、PermArchiveView 权限校验与归属校验)
+// canUserAccessArchive follows the shared archive read policy: archive:view includes
+// archives uploaded by other members. Upload ownership controls deletion, not reading.
+// AI sessions and runs enforce their own user ownership separately.
 func (s *Server) canUserAccessArchive(user *model.User, archiveID string) bool {
-	if user == nil || user.Status != "active" {
+	if user == nil || user.Status != "active" || user.Role == "guest" {
 		return false
 	}
 	if user.Role == "admin" {
@@ -118,10 +120,6 @@ func (s *Server) canUserAccessArchive(user *model.User, archiveID string) bool {
 	}
 	archive, err := s.store.GetArchive(archiveID)
 	if err != nil || archive == nil {
-		return false
-	}
-	// 全员共享模式：所有 active 且具备 PermArchiveView 的用户可查看；若为私有归档则检查所属权
-	if archive.Username != "" && archive.Username != user.Username && archive.UserID != user.ID {
 		return false
 	}
 	return true

@@ -17,8 +17,8 @@ import (
 	"dist-log-analyzer/internal/store"
 )
 
-// TestSingleFileAuthMatrix_FullCoverage 完整覆盖 Codex Task Brief Item 1 的归档鉴权矩阵
-// 包含 2 个非管理员活跃用户、私有归档、共享归档、管理员、访客模式及跨租户越权大模型零调用断言
+// TestSingleFileAuthMatrix_FullCoverage covers shared archive access and rejects
+// missing read permission before any LLM call. Session data remains user scoped.
 func TestSingleFileAuthMatrix_FullCoverage(t *testing.T) {
 	tmpDir := t.TempDir()
 
@@ -81,6 +81,11 @@ func TestSingleFileAuthMatrix_FullCoverage(t *testing.T) {
 	}
 	_ = st.SaveUser(bobUser)
 	srv.sessions.Store(bobToken, bobUser.Username)
+	deniedToken := "token-no-archive-view"
+	if err := st.SaveUser(&model.User{ID: "uid-no-view", Username: "no-view", Role: model.RoleUser, Status: "active", Permissions: []string{model.PermSearchQuery}}); err != nil {
+		t.Fatal(err)
+	}
+	srv.sessions.Store(deniedToken, "no-view")
 
 	// User 3: Admin (管理员)
 	adminToken := "token-admin"
@@ -115,8 +120,8 @@ func TestSingleFileAuthMatrix_FullCoverage(t *testing.T) {
 	_ = os.MkdirAll(sharedExtract, 0755)
 	_ = os.WriteFile(filepath.Join(sharedExtract, "shared.log"), []byte("2026-03-29 10:00:00 [ERROR] shared cluster fault\n"), 0644)
 
-	// Archive 1: Alice 私有归档
-	arcAliceID := "arc_alice_private"
+	// Archive 1: Alice 上传的共享归档（上传者字段不表示私有）
+	arcAliceID := "arc_alice_uploaded"
 	_ = st.SaveArchive(&model.LogArchive{
 		ID:          arcAliceID,
 		Filename:    "alice_logs.tar.gz",
@@ -158,19 +163,28 @@ func TestSingleFileAuthMatrix_FullCoverage(t *testing.T) {
 		}
 	})
 
-	t.Run("Stream_CrossTenantForbidden_ZeroLLMCall", func(t *testing.T) {
+	t.Run("Stream_MissingReadPermission_ZeroLLMCall", func(t *testing.T) {
 		llmCallCount.Store(0)
-		// Bob 越权访问 Alice 的私有归档
-		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/reports/ai-stream-file?archive_id=%s&file_path=service.log&token=%s", arcAliceID, bobToken), nil)
+		// Lacking archive:view must deny access regardless of the uploader.
+		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/reports/ai-stream-file?archive_id=%s&file_path=service.log&token=%s", arcAliceID, deniedToken), nil)
 		w := httptest.NewRecorder()
 		srv.handleAISingleFileStream(w, req)
 
 		if w.Code != http.StatusForbidden {
-			t.Fatalf("cross-tenant access expected 403 Forbidden, got %d (body: %s)", w.Code, w.Body.String())
+			t.Fatalf("missing read permission expected 403 Forbidden, got %d (body: %s)", w.Code, w.Body.String())
 		}
 		// 严密断言：越权拦截必须发生在外部大模型调用之前，LLM 调用次数必须严格为 0
 		if calls := llmCallCount.Load(); calls != 0 {
-			t.Errorf("security breach: mock LLM was called %d times during forbidden cross-tenant request", calls)
+			t.Errorf("mock LLM was called %d times without archive:view", calls)
+		}
+	})
+	t.Run("Stream_OtherUploaderWithGlobalModel", func(t *testing.T) {
+		llmCallCount.Store(0)
+		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/reports/ai-stream-file?archive_id=%s&file_path=service.log&token=%s", arcAliceID, bobToken), nil)
+		w := httptest.NewRecorder()
+		srv.handleAISingleFileStream(w, req)
+		if w.Code != http.StatusOK || llmCallCount.Load() == 0 {
+			t.Fatalf("shared archive must use inherited global model: status=%d calls=%d body=%s", w.Code, llmCallCount.Load(), w.Body.String())
 		}
 	})
 
@@ -193,7 +207,7 @@ func TestSingleFileAuthMatrix_FullCoverage(t *testing.T) {
 	})
 
 	t.Run("Stream_OwnerAndSharedAndAdminSuccess", func(t *testing.T) {
-		// Alice 访问自己的私有归档 -> 200 OK
+		// Alice 访问自己上传的归档 -> 200 OK
 		reqAlice := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/reports/ai-stream-file?archive_id=%s&file_path=service.log&token=%s", arcAliceID, aliceToken), nil)
 		wAlice := httptest.NewRecorder()
 		srv.handleAISingleFileStream(wAlice, reqAlice)
@@ -209,12 +223,12 @@ func TestSingleFileAuthMatrix_FullCoverage(t *testing.T) {
 			t.Errorf("bob accessing shared archive expected 200 OK, got %d: %s", wBob.Code, wBob.Body.String())
 		}
 
-		// Admin 访问 Alice 的私有归档 -> 200 OK
+		// Admin 访问 Alice 上传的归档 -> 200 OK
 		reqAdmin := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/reports/ai-stream-file?archive_id=%s&file_path=service.log&token=%s", arcAliceID, adminToken), nil)
 		wAdmin := httptest.NewRecorder()
 		srv.handleAISingleFileStream(wAdmin, reqAdmin)
 		if wAdmin.Code != http.StatusOK {
-			t.Errorf("admin accessing private archive expected 200 OK, got %d: %s", wAdmin.Code, wAdmin.Body.String())
+			t.Errorf("admin accessing uploaded archive expected 200 OK, got %d: %s", wAdmin.Code, wAdmin.Body.String())
 		}
 	})
 
@@ -230,23 +244,23 @@ func TestSingleFileAuthMatrix_FullCoverage(t *testing.T) {
 		}
 	})
 
-	t.Run("Chat_CrossTenantForbidden_ZeroLLMCall", func(t *testing.T) {
+	t.Run("Chat_MissingReadPermission_ZeroLLMCall", func(t *testing.T) {
 		llmCallCount.Store(0)
 
 		// 1. GET 尝试窥探会话 -> 403
-		reqGet := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/reports/ai-stream-file/chat?archive_id=%s&file_path=service.log&token=%s", arcAliceID, bobToken), nil)
+		reqGet := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/reports/ai-stream-file/chat?archive_id=%s&file_path=service.log&token=%s", arcAliceID, deniedToken), nil)
 		wGet := httptest.NewRecorder()
 		srv.handleAISingleFileChat(wGet, reqGet)
 		if wGet.Code != http.StatusForbidden {
-			t.Errorf("cross-tenant GET chat expected 403, got %d", wGet.Code)
+			t.Errorf("missing archive:view GET chat expected 403, got %d", wGet.Code)
 		}
 
 		// 2. DELETE 尝试清空会话 -> 403
-		reqDel := httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/reports/ai-stream-file/chat?archive_id=%s&file_path=service.log&token=%s", arcAliceID, bobToken), nil)
+		reqDel := httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/reports/ai-stream-file/chat?archive_id=%s&file_path=service.log&token=%s", arcAliceID, deniedToken), nil)
 		wDel := httptest.NewRecorder()
 		srv.handleAISingleFileChat(wDel, reqDel)
 		if wDel.Code != http.StatusForbidden {
-			t.Errorf("cross-tenant DELETE chat expected 403, got %d", wDel.Code)
+			t.Errorf("missing archive:view DELETE chat expected 403, got %d", wDel.Code)
 		}
 
 		// 3. POST 尝试提问追问 -> 403
@@ -255,16 +269,16 @@ func TestSingleFileAuthMatrix_FullCoverage(t *testing.T) {
 			FilePath:  "service.log",
 			Question:  "Tell me alice's secret errors",
 		})
-		reqPost := httptest.NewRequest(http.MethodPost, "/api/reports/ai-stream-file/chat?token="+bobToken, bytes.NewReader(body))
+		reqPost := httptest.NewRequest(http.MethodPost, "/api/reports/ai-stream-file/chat?token="+deniedToken, bytes.NewReader(body))
 		wPost := httptest.NewRecorder()
 		srv.handleAISingleFileChat(wPost, reqPost)
 		if wPost.Code != http.StatusForbidden {
-			t.Errorf("cross-tenant POST chat expected 403, got %d", wPost.Code)
+			t.Errorf("missing archive:view POST chat expected 403, got %d", wPost.Code)
 		}
 
 		// 断言大模型零调用
 		if calls := llmCallCount.Load(); calls != 0 {
-			t.Errorf("security breach: mock LLM was called %d times during cross-tenant chat attempt", calls)
+			t.Errorf("security breach: mock LLM was called %d times without archive:view", calls)
 		}
 	})
 
@@ -288,15 +302,15 @@ func TestSingleFileAuthMatrix_FullCoverage(t *testing.T) {
 			t.Errorf("guest export expected 403, got %d", wGuest.Code)
 		}
 
-		// Bob 越权导出 Alice 私有归档 -> 403 Forbidden
-		reqBob := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/reports/ai-copilot/export?archive_id=%s&file_path=service.log&token=%s", arcAliceID, bobToken), nil)
+		// 无 archive:view 的用户不能导出任何归档的报告。
+		reqBob := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/reports/ai-copilot/export?archive_id=%s&file_path=service.log&token=%s", arcAliceID, deniedToken), nil)
 		wBob := httptest.NewRecorder()
 		srv.handleAICopilotExport(wBob, reqBob)
 		if wBob.Code != http.StatusForbidden {
-			t.Errorf("cross-tenant export expected 403, got %d", wBob.Code)
+			t.Errorf("missing archive:view export expected 403, got %d", wBob.Code)
 		}
 
-		// Alice 导出自己的私有归档 -> 200 OK
+		// Alice 导出自己上传的归档 -> 200 OK
 		reqAlice := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/reports/ai-copilot/export?archive_id=%s&file_path=service.log&token=%s", arcAliceID, aliceToken), nil)
 		wAlice := httptest.NewRecorder()
 		srv.handleAICopilotExport(wAlice, reqAlice)

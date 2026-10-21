@@ -187,12 +187,15 @@ func TestCopilotSearchWorkerArchive(t *testing.T) {
 	if pattern.Status != "success" || !strings.Contains(pattern.RawText, line) {
 		t.Fatalf("remote pattern search failed: %+v", pattern)
 	}
+	if _, err := adapter.SearchArchive(context.Background(), &model.User{ID: "reader", Username: "reader", Status: "active", Role: model.RoleUser, Permissions: []string{model.PermArchiveView}}, archiveID, model.SearchQuery{Keyword: "err"}); err != nil {
+		t.Fatalf("shared archive reader could not search Worker: %v", err)
+	}
 	fail.Store(true)
 	if _, err := adapter.SearchArchive(context.Background(), admin, archiveID, model.SearchQuery{Keyword: "err"}); err == nil || !strings.Contains(err.Error(), "HTTP 503") {
 		t.Fatalf("expected Worker failure, got %v", err)
 	}
 	before := calls.Load()
-	if _, err := adapter.SearchArchive(context.Background(), &model.User{ID: "stranger-id", Username: "stranger", Status: "active", Role: model.RoleUser}, archiveID, model.SearchQuery{Keyword: "err"}); err == nil {
+	if _, err := adapter.SearchArchive(context.Background(), &model.User{ID: "stranger-id", Username: "stranger", Status: "active", Role: model.RoleUser, Permissions: []string{model.PermSearchQuery}}, archiveID, model.SearchQuery{Keyword: "err"}); err == nil {
 		t.Fatal("unauthorized archive search succeeded")
 	}
 	if calls.Load() != before {

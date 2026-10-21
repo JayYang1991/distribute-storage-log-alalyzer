@@ -120,7 +120,7 @@ func setupSingleFileRunsTestEnv(t *testing.T) (*Server, *httptest.Server, *store
 	_ = st.SaveUser(charlie)
 	srv.sessions.Store("token-charlie", "charlie")
 
-	// 创建 Alice 的私有归档文件与目录
+	// 创建 Alice 上传的共享归档文件与目录
 	arcAliceDir := filepath.Join(tempDir, "archives", "alice_arc")
 	_ = os.MkdirAll(arcAliceDir, 0755)
 	logFile := filepath.Join(arcAliceDir, "storage.log")
@@ -257,7 +257,7 @@ func TestSingleFileAIRun_AuthMatrix(t *testing.T) {
 		}
 	}
 
-	// 4. Bob 无权访问 Alice 的归档 -> 403
+	// 4. Bob 有 archive:view，可独立分析 Alice 上传的共享归档 -> 201
 	{
 		req, _ := http.NewRequest(http.MethodPost, createURL, bytes.NewReader(validBody))
 		req.Header.Set("Content-Type", "application/json")
@@ -267,8 +267,8 @@ func TestSingleFileAIRun_AuthMatrix(t *testing.T) {
 			t.Fatalf("请求失败: %v", err)
 		}
 		resp.Body.Close()
-		if resp.StatusCode != http.StatusForbidden {
-			t.Errorf("越权访问归档应返回 403，实际为: %d", resp.StatusCode)
+		if resp.StatusCode != http.StatusCreated {
+			t.Errorf("Bob 分析可浏览归档应返回 201，实际为: %d", resp.StatusCode)
 		}
 	}
 
