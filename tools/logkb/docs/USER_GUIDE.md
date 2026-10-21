@@ -139,29 +139,176 @@ sudo rm -rf /opt/qdrant
 
 ---
 
-### 2.2 大模型与 Embedding 服务
+### 2.2 使用 Ollama 在 Linux 上部署并运行 Embedding 向量服务
 
-构建阶段需要配置兼容 OpenAI REST 规范的模型服务（如 OpenAI、Azure OpenAI、vLLM 或本地 Ollama）：
+Ollama 是一个极其轻量且易于运维的开源模型运行时工具，内置支持与 OpenAI 兼容的 HTTP REST 接口 (`/v1/embeddings`)。在现场诊断机、离线内网服务器或无外网权限的环境中，它是部署私有化 Embedding 服务的首选方案。
 
-#### 本地启动开源模型服务 (以 Ollama 为例，开发测试首选)
+> **💡 显卡要求说明**：
+> - **纯 CPU 完全流畅运行**：Embedding 模型体积非常小（仅约 100MB ~ 1GB），纯 CPU 单次向量推理仅需 **10ms ~ 30ms**，不需要 NVIDIA 显卡或 CUDA 驱动。
+> - **自动硬件加速**：如果宿主机有显卡，Ollama 会自动利用显卡加速；若无显卡，自动切换为 CPU 矢量指令集（AVX/AVX2）运算。
+
+---
+
+#### 1. 在 Linux 上安装 Ollama
+
+##### 方式 A：联网服务器一键脚本安装
 ```bash
-# 1. 下载并安装 Ollama (Linux 一键安装)
 curl -fsSL https://ollama.com/install.sh | sh
-
-# 2. 拉取 Embedding 与分析模型
-ollama pull nomic-embed-text
-ollama pull qwen2.5-coder:7b
-
-# 3. 验证本地兼容接口 (默认监听 11434)
-curl http://127.0.0.1:11434/v1/models
 ```
 
-#### 卸载 Ollama
+##### 方式 B：无外网隔离机房离线安装
+在可联网机器下载官方编译好的独立二进制包后拷贝至内网机房：
 ```bash
+# 1. 下载官方 Linux amd64 独立 tar.gz 包
+curl -L https://ollama.com/download/ollama-linux-amd64.tgz -o ollama-linux-amd64.tgz
+
+# 2. 在目标 Linux 机器解压并创建软链接
+sudo tar -C /usr -xzf ollama-linux-amd64.tgz
+sudo chmod +x /usr/bin/ollama
+```
+
+---
+
+#### 2. 配置 systemd 系统服务与运行参数 (生产推荐)
+
+在生产环境中，建议将 Ollama 作为守护进程常驻运行，并调整模型存储目录与监听地址。
+
+编辑 `/etc/systemd/system/ollama.service`：
+```ini
+[Unit]
+Description=Ollama Service
+After=network-online.target
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/ollama serve
+User=root
+Group=root
+Restart=always
+RestartSec=3
+
+# 环境变量调优配置：
+# 1. 允许跨机器访问 (默认仅监听 127.0.0.1，如需内网其他机器调用可配置为 0.0.0.0:11434)
+Environment="OLLAMA_HOST=0.0.0.0:11434"
+# 2. 自定义模型权重存放路径 (建议挂载到大容量数据盘，如 /data/ollama/models)
+Environment="OLLAMA_MODELS=/data/ollama/models"
+# 3. 控制并发请求数
+Environment="OLLAMA_NUM_PARALLEL=4"
+
+[Install]
+WantedBy=default.target
+```
+
+应用并启动服务：
+```bash
+sudo mkdir -p /data/ollama/models
+sudo systemctl daemon-reload
+sudo systemctl enable --now ollama
+sudo systemctl status ollama
+```
+
+---
+
+#### 3. 推荐日志向量模型选型与拉取
+
+根据实际语言与日志特征，推荐拉取以下专用的 Embedding 模型：
+
+| 模型名称 | 模型体积 | 向量维度 | 特点与适用场景 | 拉取命令 |
+|---|:---:|:---:|---|---|
+| **`bge-m3`** *(首推)* | ~1.1 GB | **1024 维** | 多语言（中英混合）、代码与系统技术日志表现最佳，强力推荐 | `ollama pull bge-m3` |
+| **`nomic-embed-text`** | ~274 MB | **768 维** | 超轻量级，纯英文与格式化错误码表现极佳，CPU 占用极低 | `ollama pull nomic-embed-text` |
+| **`bge-large-zh`** | ~670 MB | **1024 维** | 专注于中文报错、中文异常与排查建议 | `ollama pull bge-large-zh` |
+
+拉取所需模型（以 `bge-m3` 为例）：
+```bash
+ollama pull bge-m3
+```
+
+---
+
+#### 4. 验证 Embedding 服务可用性
+
+使用 `curl` 针对 OpenAI 兼容接口发送测试请求：
+
+```bash
+curl http://127.0.0.1:11434/v1/embeddings \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "bge-m3",
+    "input": "replica write failed peer=node-2 err=110"
+  }'
+```
+
+预期返回结构（截取部分）：
+```json
+{
+  "object": "list",
+  "data": [
+    {
+      "object": "embedding",
+      "index": 0,
+      "embedding": [
+        -0.0152345,
+        0.0423189,
+        0.0089124,
+        ...
+      ]
+    }
+  ],
+  "model": "bge-m3"
+}
+```
+能正常返回浮点数组即代表本地 Embedding 服务就绪。
+
+---
+
+#### 5. 在 LogKB 中对接 Ollama 的配置写法
+
+在 `configs/config.json`（构建配置）或 `configs/query.json`（排查查询配置）中进行如下配置：
+
+```json
+{
+  "schema_version": "logkb.config/v1",
+  "workspace": "/var/logkb/work",
+  "embedding": {
+    "base_url": "http://127.0.0.1:11434/v1",
+    "api_key_env": "",
+    "model": "bge-m3",
+    "dimensions": 1024,
+    "distance": "Cosine",
+    "document_prefix": "",
+    "query_prefix": "",
+    "batch_size": 32
+  },
+  "qdrant": {
+    "url": "http://127.0.0.1:6333",
+    "api_key_env": "",
+    "alias": "storage_engine_kb"
+  }
+}
+```
+> **注意**：
+> 1. `base_url` 必须以 `/v1` 结尾。
+> 2. `dimensions` 必须与所选模型的实际输出维度严格一致（如 `bge-m3` 为 `1024`，`nomic-embed-text` 为 `768`）。
+> 3. Ollama 默认无鉴权，`api_key_env` 留空即可。
+
+---
+
+#### 6. 停止与卸载清理
+
+如需停用并彻底清理 Ollama 服务与已下载的模型文件：
+```bash
+# 1. 停止并禁用守护进程
 sudo systemctl stop ollama
 sudo systemctl disable ollama
 sudo rm -f /etc/systemd/system/ollama.service
-sudo rm -rf /usr/local/bin/ollama /usr/share/ollama ~/.ollama
+sudo systemctl daemon-reload
+
+# 2. 删除程序二进制文件
+sudo rm -f /usr/bin/ollama /usr/local/bin/ollama
+
+# 3. 清理已拉取的模型权重与缓存 (注意：将释放磁盘空间)
+sudo rm -rf /data/ollama/models ~/.ollama /usr/share/ollama
 ```
 
 ---
