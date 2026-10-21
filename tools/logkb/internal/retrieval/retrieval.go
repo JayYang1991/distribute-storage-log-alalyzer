@@ -3,9 +3,7 @@ package retrieval
 import (
 	"context"
 	"sort"
-	"strings"
 
-	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/card"
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/embedding"
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/qdrant"
 )

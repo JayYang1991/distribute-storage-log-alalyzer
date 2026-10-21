@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/bundle"
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/card"
 )
 

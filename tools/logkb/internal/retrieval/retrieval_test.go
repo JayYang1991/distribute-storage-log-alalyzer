@@ -52,3 +52,25 @@ func TestRetrievalEngine_RRF(t *testing.T) {
 		t.Errorf("expected card c-001, got %s", res.Matches[0].CardID)
 	}
 }
+
+func TestRetrievalEngine_DegradedMode(t *testing.T) {
+	mockQdrant := qdrant.NewMockClient()
+	// embeddingClient is nil to simulate embedding unavailability
+	engine := retrieval.NewEngine(mockQdrant, nil, "test-profile", "gen-001")
+
+	res, err := engine.Search(context.Background(), "test_collection", retrieval.QueryInput{
+		LogText: "any error log",
+		TopK:    5,
+	})
+	if err != nil {
+		t.Fatalf("unexpected search error: %v", err)
+	}
+
+	if !res.Degraded {
+		t.Errorf("expected degraded=true when embedding is nil, got false")
+	}
+	if len(res.Warnings) == 0 {
+		t.Errorf("expected warning message explaining degraded mode")
+	}
+}
+

@@ -92,6 +92,10 @@ func ScanSourceRepository(repoID, repoPath, ref string, languages, excludes, ver
 		langMap[strings.ToLower(l)] = true
 	}
 
+	if _, statErr := os.Stat(repoPath); os.IsNotExist(statErr) {
+		return nil, fmt.Errorf("source repo path does not exist: %s", repoPath)
+	}
+
 	snap := &Snapshot{
 		RepoID:          repoID,
 		RepoPath:        repoPath,
