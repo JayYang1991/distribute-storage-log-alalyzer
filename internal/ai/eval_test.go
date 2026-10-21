@@ -72,7 +72,6 @@ func TestGoldenDataset_RuleAssertions(t *testing.T) {
 
 	ca := NewContextAssembler(AssemblerOptions{
 		GlossaryTerms: GetDefaultGlossary(),
-		Workflows:     GetDefaultWorkflows(),
 		NoiseRules:    GetDefaultNoiseRules(),
 	})
 
@@ -201,7 +200,6 @@ func TestGoldenDataset_EndToEndEvaluation(t *testing.T) {
 
 	ca := NewContextAssembler(AssemblerOptions{
 		GlossaryTerms: GetDefaultGlossary(),
-		Workflows:     GetDefaultWorkflows(),
 		NoiseRules:    GetDefaultNoiseRules(),
 	})
 

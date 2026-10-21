@@ -441,7 +441,7 @@ func TestBuildPromptText_AssemblesContext(t *testing.T) {
 		},
 	}
 	text := buildPromptText("osd.log", stats, events,
-		nil, []model.AIWorkflowDefinition{}, 5, true)
+		nil, 5, true)
 
 	if text == "" {
 		t.Fatal("提示词文本不应为空")

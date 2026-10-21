@@ -41,14 +41,21 @@
     },
 
     async createMultiAgentDiagnosis() {
-      const ctx = this.workflowAIContext;
-      if (!ctx || !(ctx.currentStages || []).length || this.multiAgentCreating) return;
+      const symptom = (el("wf-ai-symptom-input")?.value || "").trim();
+      if (!symptom) {
+        this.showNotification("请输入故障现象描述后再启动诊断", "warning");
+        return;
+      }
+      const archiveID = (this.sreDiagnosisContext && this.sreDiagnosisContext.archiveID) || (this.workflowAIContext && this.workflowAIContext.archiveID) || this.currentArchiveId;
+      if (!archiveID || this.multiAgentCreating) return;
       this.multiAgentCreating = true;
       try {
         const request = {
-          archive_id: ctx.archiveID,
-          window_start: el("ma-window-start").value.trim(), window_end: el("ma-window-end").value.trim(), priority: Number(el("ma-priority").value),
-          workflow: { id: "workflow-diagnosis", name: el("wf-ai-template-select")?.selectedOptions[0]?.text || "业务流诊断", stages: ctx.currentStages, storage_type: ctx.detectedCategory || "ALL" }
+          archive_id: archiveID,
+          symptom: symptom,
+          window_start: el("ma-window-start")?.value.trim() || "",
+          window_end: el("ma-window-end")?.value.trim() || "",
+          priority: Number(el("ma-priority")?.value || 0)
         };
         const signature = JSON.stringify(request);
         if (this.multiAgentCreation?.signature !== signature) this.multiAgentCreation = { signature, key: `diagnosis-${Date.now()}-${Math.random().toString(36).slice(2)}` };

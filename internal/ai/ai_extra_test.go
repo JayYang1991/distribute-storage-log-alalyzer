@@ -1,57 +1,10 @@
 package ai
 
 import (
-	"strings"
 	"testing"
 
 	"dist-log-analyzer/internal/model"
 )
-
-func TestGenerateWorkflowMermaid(t *testing.T) {
-	wf := model.AIWorkflowDefinition{
-		ID:   "wf_test_1",
-		Name: "Test Write Workflow",
-	}
-
-	components := []model.ComponentSubDiagnosis{
-		{
-			Step:          1,
-			StageName:     "Init",
-			ComponentName: "Client",
-			Status:        "normal",
-		},
-		{
-			Step:          2,
-			StageName:     "WriteChunk",
-			ComponentName: "OSD.0",
-			Status:        "blocked",
-		},
-		{
-			Step:          3,
-			StageName:     "FlushWAL",
-			ComponentName: "Disk",
-			Status:        "root_cause",
-		},
-	}
-
-	mermaid := generateWorkflowMermaid(wf, components, "Disk")
-
-	if !strings.Contains(mermaid, "flowchart LR") {
-		t.Error("expected flowchart LR header")
-	}
-	if !strings.Contains(mermaid, "S1") || !strings.Contains(mermaid, "S2") || !strings.Contains(mermaid, "S3") {
-		t.Error("expected all step node IDs in diagram")
-	}
-	if !strings.Contains(mermaid, "故障根因") {
-		t.Error("expected 故障根因 label for Disk")
-	}
-	if !strings.Contains(mermaid, "反压超时") {
-		t.Error("expected 反压超时 label for OSD.0")
-	}
-	if !strings.Contains(mermaid, "== 阻断/异常 ==>") {
-		t.Error("expected error link arrow")
-	}
-}
 
 func TestNoiseIndex_EnsureNormMap(t *testing.T) {
 	rules := []model.AINoiseRule{

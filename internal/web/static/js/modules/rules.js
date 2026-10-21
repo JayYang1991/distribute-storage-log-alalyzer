@@ -86,7 +86,6 @@
       this.renderCategoryMultiSelect('rule');
       this.renderCategoryMultiSelect('noise');
       this.renderCategoryMultiSelect('glossary');
-      this.renderCategoryMultiSelect('workflow');
     }
   },
 
@@ -124,10 +123,10 @@
 
   setCategorySelection(type, valStr) {
     if (!this.selectedCategories) {
-      this.selectedCategories = { rule: new Set(['Generic']), noise: new Set(['ALL']), glossary: new Set(['Generic']), workflow: new Set(['Generic']) };
+      this.selectedCategories = { rule: new Set(['Generic']), noise: new Set(['ALL']), glossary: new Set(['Generic']) };
     }
     const parts = this.splitCategories(valStr);
-    if (type === 'rule' || type === 'glossary' || type === 'workflow') {
+    if (type === 'rule' || type === 'glossary') {
       if (parts.length === 0) {
         this.selectedCategories[type] = new Set(['Generic']);
       } else {
@@ -156,9 +155,6 @@
     } else if (type === 'glossary') {
       const el = document.getElementById("glossary-edit-storage-type");
       if (el) el.value = val;
-    } else if (type === 'workflow') {
-      const el = document.getElementById("workflow-edit-storage-type");
-      if (el) el.value = val;
     }
   },
 
@@ -184,7 +180,7 @@
   toggleCategorySelect(type, catName, event) {
     if (event) event.stopPropagation();
     if (!this.selectedCategories) {
-      this.selectedCategories = { rule: new Set(['Generic']), noise: new Set(['ALL']), glossary: new Set(['Generic']), workflow: new Set(['Generic']) };
+      this.selectedCategories = { rule: new Set(['Generic']), noise: new Set(['ALL']), glossary: new Set(['Generic']) };
     }
     const set = this.selectedCategories[type] || new Set(['Generic']);
     this.selectedCategories[type] = set;
@@ -222,7 +218,7 @@
 
   renderCategoryMultiSelect(type) {
     if (!this.selectedCategories) {
-      this.selectedCategories = { rule: new Set(['Generic']), noise: new Set(['ALL']), glossary: new Set(['Generic']), workflow: new Set(['Generic']) };
+      this.selectedCategories = { rule: new Set(['Generic']), noise: new Set(['ALL']), glossary: new Set(['Generic']) };
     }
     const set = this.selectedCategories[type] || new Set(['Generic']);
     this.selectedCategories[type] = set;

@@ -451,7 +451,6 @@
   // AI 推演中断控制器
   mainAIAbortCtrl: null,
   singleFileAIAbortCtrl: null,
-  workflowAIAbortCtrl: null,
   copilotAbortCtrl: null,
   singleFileChatAbortCtrl: null,
 
@@ -1483,27 +1482,22 @@
   },
 
   switchKnowledgeTab(tab) {
-    this._currentKnowledgeTab = tab;
-    const tabs = ["glossary", "workflows"];
+    this._currentKnowledgeTab = tab || "glossary";
+    const tabs = ["glossary"];
     tabs.forEach(t => {
       const btn = document.getElementById(`btn-know-tab-${t}`);
       const pane = document.getElementById(`know-pane-${t}`);
       if (btn) {
-        btn.classList.toggle("btn-primary", t === tab);
-        btn.classList.toggle("btn-secondary", t !== tab);
+        btn.classList.toggle("btn-primary", t === this._currentKnowledgeTab);
+        btn.classList.toggle("btn-secondary", t !== this._currentKnowledgeTab);
       }
-      if (pane) pane.style.display = (t === tab ? 'block' : 'none');
+      if (pane) pane.style.display = (t === this._currentKnowledgeTab ? 'block' : 'none');
     });
 
     const addBtn = document.getElementById("btn-know-add-action");
     if (addBtn) {
-      if (tab === "glossary") {
-        addBtn.innerHTML = "➕ 新增专有术语";
-        addBtn.onclick = () => app.openAddGlossaryModal();
-      } else {
-        addBtn.innerHTML = "➕ 新增业务流程";
-        addBtn.onclick = () => app.openAddWorkflowModal();
-      }
+      addBtn.innerHTML = "➕ 新增专有术语";
+      addBtn.onclick = () => app.openAddGlossaryModal();
     }
 
     this.updateKnowledgeBadges();
@@ -1516,57 +1510,30 @@
   updateKnowledgeBadges() {
     if (!this._currentKnowledgeData) return;
     const glossaryCount = (this._currentKnowledgeData.glossary || []).length;
-    const workflowsCount = (this._currentKnowledgeData.workflows || []).length;
 
     const bGlossary = document.getElementById("badge-know-count-glossary");
     if (bGlossary) bGlossary.textContent = glossaryCount;
     const bGlossaryTab = document.getElementById("badge-know-count-glossary-tab");
     if (bGlossaryTab) bGlossaryTab.textContent = glossaryCount;
-
-    const bWorkflows = document.getElementById("badge-know-count-workflows");
-    if (bWorkflows) bWorkflows.textContent = workflowsCount;
-    const bWorkflowsTab = document.getElementById("badge-know-count-workflows-tab");
-    if (bWorkflowsTab) bWorkflowsTab.textContent = workflowsCount;
   },
 
   filterKnowledgeContent(query) {
     if (!this._currentKnowledgeData) return;
-    const tab = this._currentKnowledgeTab || "glossary";
     const q = (query || "").toLowerCase();
 
-    if (tab === "glossary") {
-      let list = this._currentKnowledgeData.glossary || [];
-      if (q) {
-        list = list.filter(item => {
-          return (item.term && item.term.toLowerCase().includes(q)) ||
-                 (item.full_name && item.full_name.toLowerCase().includes(q)) ||
-                 (item.storage_type && item.storage_type.toLowerCase().includes(q)) ||
-                 (item.module && item.module.toLowerCase().includes(q)) ||
-                 (item.definition && item.definition.toLowerCase().includes(q)) ||
-                 (item.failure_impact && item.failure_impact.toLowerCase().includes(q)) ||
-                 (item.common_patterns && item.common_patterns.some(p => p.toLowerCase().includes(q)));
-        });
-      }
-      this.renderAIGlossary(list);
-    } else if (tab === "workflows") {
-      let list = this._currentKnowledgeData.workflows || [];
-      if (q) {
-        list = list.filter(item => {
-          const inBasic = (item.name && item.name.toLowerCase().includes(q)) ||
-                          (item.id && item.id.toLowerCase().includes(q)) ||
-                          (item.storage_type && item.storage_type.toLowerCase().includes(q)) ||
-                          (item.description && item.description.toLowerCase().includes(q));
-          const inStages = item.stages && item.stages.some(st =>
-            (st.name && st.name.toLowerCase().includes(q)) ||
-            (st.source_module && st.source_module.toLowerCase().includes(q)) ||
-            (st.target_module && st.target_module.toLowerCase().includes(q)) ||
-            (st.description && st.description.toLowerCase().includes(q))
-          );
-          return inBasic || inStages;
-        });
-      }
-      this.renderAIWorkflows(list);
+    let list = this._currentKnowledgeData.glossary || [];
+    if (q) {
+      list = list.filter(item => {
+        return (item.term && item.term.toLowerCase().includes(q)) ||
+               (item.full_name && item.full_name.toLowerCase().includes(q)) ||
+               (item.storage_type && item.storage_type.toLowerCase().includes(q)) ||
+               (item.module && item.module.toLowerCase().includes(q)) ||
+               (item.definition && item.definition.toLowerCase().includes(q)) ||
+               (item.failure_impact && item.failure_impact.toLowerCase().includes(q)) ||
+               (item.common_patterns && item.common_patterns.some(p => p.toLowerCase().includes(q)));
+      });
     }
+    this.renderAIGlossary(list);
   },
 
   renderAIGlossary(terms) {
@@ -1630,304 +1597,6 @@
       `;
       tbody.appendChild(tr);
     });
-  },
-
-  renderAIWorkflows(workflows) {
-    const container = document.getElementById("know-workflows-list");
-    if (!container) return;
-    container.innerHTML = "";
-    if (!workflows || workflows.length === 0) {
-      container.innerHTML = `<div style="text-align: center; color: var(--text-dim); padding: 30px; border: 1px dashed var(--border-color); border-radius: 6px;">暂无自定义状态机流程，可点击右上角新增</div>`;
-      return;
-    }
-    workflows.forEach((wf, idx) => {
-      const item = document.createElement("div");
-      item.style.background = "rgba(255, 255, 255, 0.03)";
-      item.style.border = "1px solid var(--border-color)";
-      item.style.borderRadius = "6px";
-      item.style.padding = "14px 18px";
-
-      const stages = wf.stages || [];
-      let stagesHtml = stages.map(st => `
-        <div style="display: flex; align-items: center; gap: 8px; font-size: 12px; margin-bottom: 6px; padding: 4px 0; border-bottom: 1px solid rgba(255,255,255,0.04);">
-          <span class="ai-chain-step" style="min-width: 48px; text-align: center;">步骤 ${st.step}</span>
-          <strong style="color: #f1f5f9; min-width: 140px;">${this.escape(st.name)}</strong>
-          <span style="color: var(--text-dim); min-width: 160px;">${this.escape(st.source_module || '-')} ➔ ${this.escape(st.target_module || '-')}</span>
-          ${st.success_pattern ? `<code style="font-size: 11px; color: #a7f3d0; background: rgba(52, 211, 153, 0.1); padding: 2px 6px; border-radius: 3px;" title="匹配特征正则">${this.escape(st.success_pattern)}</code>` : ''}
-          ${st.timeout_ms ? `<span style="font-size: 11px; color: #fbbf24;" title="预期超时阈值">⏱ ${st.timeout_ms}ms</span>` : ''}
-          <span style="color: var(--text-muted); margin-left: auto; font-size: 11px;">${this.escape(st.description || '')}</span>
-        </div>
-      `).join("");
-
-      if (stages.length === 0) {
-        stagesHtml = `<div style="font-size: 12px; color: var(--text-dim);">未定义流转阶段步骤</div>`;
-      }
-
-      const wfSvcList = (wf.storage_type || 'Generic').split(/[,;/]+/).map(s => s.trim()).filter(Boolean);
-      const wfSvcBadges = wfSvcList.map(s => `<span class="badge badge-info" style="font-size: 11px; margin-left: 4px;">🏷️ ${this.escape(s)}</span>`).join("");
-
-      item.innerHTML = `
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-          <div>
-            <strong style="font-size: 14px; color: #34d399;">${this.escape(wf.name)} <code style="color: #94a3b8; font-size: 12px;">(${this.escape(wf.id)})</code></strong>
-            ${wfSvcBadges}
-          </div>
-          <div style="display: flex; gap: 8px;">
-            <button class="btn btn-secondary btn-xs" onclick="app.openEditWorkflowModal(${idx})">✏ 编辑</button>
-            <button class="btn btn-danger btn-xs" onclick="app.deleteWorkflow(${idx})">🗑 删除</button>
-          </div>
-        </div>
-        <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 10px;">${this.escape(wf.description || '无详细描述')}</p>
-        <div style="background: rgba(0, 0, 0, 0.25); border-radius: 4px; padding: 8px 12px;">${stagesHtml}</div>
-      `;
-      container.appendChild(item);
-    });
-  },
-
-  openAddWorkflowModal() {
-    const titleEl = document.getElementById("modal-workflow-edit-title");
-    if (titleEl) titleEl.textContent = "新增业务流程状态机";
-    const origIdEl = document.getElementById("workflow-edit-original-id");
-    if (origIdEl) origIdEl.value = "";
-    const idEl = document.getElementById("workflow-edit-id");
-    if (idEl) {
-      idEl.value = "";
-      idEl.disabled = false;
-    }
-    const nameEl = document.getElementById("workflow-edit-name");
-    if (nameEl) nameEl.value = "";
-    this.setCategorySelection("workflow", "Generic");
-    const descEl = document.getElementById("workflow-edit-desc");
-    if (descEl) descEl.value = "";
-
-    const tbody = document.getElementById("workflow-stages-tbody");
-    if (tbody) {
-      tbody.innerHTML = "";
-      this.addWorkflowStageRow({ step: 1, name: "START_REQUEST", source_module: "Client", target_module: "Service", success_pattern: "", timeout_ms: 1000, description: "发起业务请求" });
-      this.addWorkflowStageRow({ step: 2, name: "PROCESS_COMMIT", source_module: "Service", target_module: "Storage", success_pattern: "", timeout_ms: 3000, description: "处理并提交数据落盘" });
-    }
-
-    this.openModal("modal-ai-workflow-edit");
-  },
-
-  openEditWorkflowModal(index) {
-    if (!this._currentKnowledgeData || !this._currentKnowledgeData.workflows) return;
-    const wf = this._currentKnowledgeData.workflows[index];
-    if (!wf) return;
-
-    const titleEl = document.getElementById("modal-workflow-edit-title");
-    if (titleEl) titleEl.textContent = `编辑业务流程状态机 (${wf.id || ''})`;
-    const origIdEl = document.getElementById("workflow-edit-original-id");
-    if (origIdEl) origIdEl.value = wf.id || "";
-    const idEl = document.getElementById("workflow-edit-id");
-    if (idEl) {
-      idEl.value = wf.id || "";
-      idEl.disabled = false;
-    }
-    const nameEl = document.getElementById("workflow-edit-name");
-    if (nameEl) nameEl.value = wf.name || "";
-    this.setCategorySelection("workflow", wf.storage_type || "Generic");
-    const descEl = document.getElementById("workflow-edit-desc");
-    if (descEl) descEl.value = wf.description || "";
-
-    const tbody = document.getElementById("workflow-stages-tbody");
-    if (tbody) {
-      tbody.innerHTML = "";
-      const stages = wf.stages || [];
-      if (stages.length === 0) {
-        this.addWorkflowStageRow();
-      } else {
-        stages.forEach(st => this.addWorkflowStageRow(st));
-      }
-    }
-
-    this.openModal("modal-ai-workflow-edit");
-  },
-
-  addWorkflowStageRow(data) {
-    const tbody = document.getElementById("workflow-stages-tbody");
-    if (!tbody) return;
-    const d = data || {};
-    const tr = document.createElement("tr");
-    tr.style.borderBottom = "1px solid var(--border-color)";
-    tr.innerHTML = `
-      <td class="stage-step-num" style="text-align: center; font-weight: bold; color: #38bdf8;">1</td>
-      <td><input type="text" class="form-control stage-name" style="width: 100%; font-size: 11px; font-family: monospace;" placeholder="如 ALLOC_CHUNK" value="${this.escape(d.name || '')}" /></td>
-      <td><input type="text" class="form-control stage-source" style="width: 100%; font-size: 11px;" placeholder="源模块" value="${this.escape(d.source_module || '')}" /></td>
-      <td><input type="text" class="form-control stage-target" style="width: 100%; font-size: 11px;" placeholder="目标模块" value="${this.escape(d.target_module || '')}" /></td>
-      <td><input type="text" class="form-control stage-pattern" style="width: 100%; font-size: 11px; font-family: monospace;" placeholder="正则特征" value="${this.escape(d.success_pattern || '')}" /></td>
-      <td><input type="number" class="form-control stage-timeout" style="width: 100%; font-size: 11px;" placeholder="ms" value="${d.timeout_ms || ''}" /></td>
-      <td><input type="text" class="form-control stage-desc" style="width: 100%; font-size: 11px;" placeholder="阶段说明" value="${this.escape(d.description || '')}" /></td>
-      <td style="text-align: center; white-space: nowrap;">
-        <button type="button" class="btn btn-xs" style="padding: 2px 5px; margin-right: 2px;" onclick="app.moveWorkflowStageRow(this, -1)" title="上移">⬆</button>
-        <button type="button" class="btn btn-xs" style="padding: 2px 5px; margin-right: 2px;" onclick="app.moveWorkflowStageRow(this, 1)" title="下移">⬇</button>
-        <button type="button" class="btn btn-danger btn-xs" style="padding: 2px 5px;" onclick="app.deleteWorkflowStageRow(this)" title="删除阶段">❌</button>
-      </td>
-    `;
-    tbody.appendChild(tr);
-    this.reindexWorkflowStages();
-  },
-
-  moveWorkflowStageRow(btn, direction) {
-    const tr = btn.closest("tr");
-    if (!tr) return;
-    const tbody = tr.parentElement;
-    if (!tbody) return;
-    if (direction === -1) {
-      const prev = tr.previousElementSibling;
-      if (prev) tbody.insertBefore(tr, prev);
-    } else if (direction === 1) {
-      const next = tr.nextElementSibling;
-      if (next) tbody.insertBefore(next, tr);
-    }
-    this.reindexWorkflowStages();
-  },
-
-  deleteWorkflowStageRow(btn) {
-    const tr = btn.closest("tr");
-    if (!tr) return;
-    const tbody = tr.parentElement;
-    tr.remove();
-    this.reindexWorkflowStages();
-    if (tbody && tbody.children.length === 0) {
-      this.addWorkflowStageRow();
-    }
-  },
-
-  reindexWorkflowStages() {
-    const tbody = document.getElementById("workflow-stages-tbody");
-    if (!tbody) return;
-    const rows = tbody.querySelectorAll("tr");
-    rows.forEach((row, i) => {
-      const numCell = row.querySelector(".stage-step-num");
-      if (numCell) numCell.textContent = i + 1;
-    });
-  },
-
-  async submitWorkflowForm() {
-    const id = (document.getElementById("workflow-edit-id").value || "").trim();
-    const name = (document.getElementById("workflow-edit-name").value || "").trim();
-    const storageType = (document.getElementById("workflow-edit-storage-type")?.value || "").trim();
-    const description = (document.getElementById("workflow-edit-desc").value || "").trim();
-    const origId = (document.getElementById("workflow-edit-original-id").value || "").trim();
-
-    if (!id) {
-      alert("流程唯一标识 (ID) 不能为空");
-      return;
-    }
-    if (!name) {
-      alert("流程名称不能为空");
-      return;
-    }
-    if (!storageType) {
-      alert("适用服务类型为必选项，请至少勾选一个已配置服务");
-      return;
-    }
-
-    const tbody = document.getElementById("workflow-stages-tbody");
-    const rows = tbody ? tbody.querySelectorAll("tr") : [];
-    const stages = [];
-    for (let i = 0; i < rows.length; i++) {
-      const r = rows[i];
-      const stageName = (r.querySelector(".stage-name").value || "").trim();
-      if (!stageName) {
-        alert(`第 ${i + 1} 个阶段的“阶段名称”不能为空`);
-        return;
-      }
-      const sourceModule = (r.querySelector(".stage-source").value || "").trim();
-      const targetModule = (r.querySelector(".stage-target").value || "").trim();
-      const successPattern = (r.querySelector(".stage-pattern").value || "").trim();
-      const timeoutVal = parseInt(r.querySelector(".stage-timeout").value, 10);
-      const desc = (r.querySelector(".stage-desc").value || "").trim();
-
-      stages.push({
-        step: i + 1,
-        name: stageName,
-        source_module: sourceModule,
-        target_module: targetModule,
-        success_pattern: successPattern,
-        timeout_ms: isNaN(timeoutVal) ? 0 : timeoutVal,
-        description: desc
-      });
-    }
-
-    if (stages.length === 0) {
-      alert("业务流程必须至少包含一个执行阶段");
-      return;
-    }
-
-    const newWorkflow = {
-      id: id,
-      name: name,
-      storage_type: storageType,
-      description: description,
-      stages: stages
-    };
-
-    if (!this._currentKnowledgeData) this._currentKnowledgeData = {};
-    if (!this._currentKnowledgeData.workflows) this._currentKnowledgeData.workflows = [];
-
-    const workflowsList = [...this._currentKnowledgeData.workflows];
-    const existingIndex = workflowsList.findIndex(w => (origId ? w.id === origId : w.id === id));
-    if (existingIndex >= 0) {
-      workflowsList[existingIndex] = newWorkflow;
-    } else {
-      workflowsList.push(newWorkflow);
-    }
-
-    const btn = document.getElementById("btn-save-workflow");
-    if (btn) {
-      btn.disabled = true;
-      btn.textContent = "保存中...";
-    }
-
-    try {
-      const res = await this.api("/api/ai/knowledge", "POST", { workflows: workflowsList });
-      if (!res.ok) {
-        throw new Error(await res.text());
-      }
-      this._currentKnowledgeData.workflows = workflowsList;
-      this.renderAIWorkflows(workflowsList);
-      this.updateKnowledgeBadges();
-      this.closeModal("modal-ai-workflow-edit");
-      this.showToast("业务流程状态机已成功保存", "success");
-    } catch (e) {
-      alert("保存失败: " + e.message);
-    } finally {
-      if (btn) {
-        btn.disabled = false;
-        btn.textContent = "保存流程状态机";
-      }
-    }
-  },
-
-  async deleteWorkflow(index) {
-    if (!this._currentKnowledgeData || !this._currentKnowledgeData.workflows) return;
-    const wf = this._currentKnowledgeData.workflows[index];
-    if (!wf) return;
-    const ok = await this.confirmModal({
-      title: "删除业务状态机流程",
-      message: `确定要删除状态机流程【<strong style="color: #38bdf8;">${this.escape(wf.name || '')} (${this.escape(wf.id || '')})</strong>】吗？`,
-      description: "⚠️ 警告：删除后 AI 将不再依此流程进行时序断裂点匹配与阶段超时根因推演。",
-      type: "warning",
-      confirmText: "确定删除",
-      cancelText: "取消"
-    });
-    if (!ok) return;
-
-    const workflowsList = this._currentKnowledgeData.workflows.filter((_, i) => i !== index);
-    try {
-      const res = await this.api("/api/ai/knowledge", "POST", { workflows: workflowsList });
-      if (!res.ok) {
-        throw new Error(await res.text());
-      }
-      this._currentKnowledgeData.workflows = workflowsList;
-      this.renderAIWorkflows(workflowsList);
-      this.updateKnowledgeBadges();
-      this.toastSuccess("状态机流程已成功删除！");
-    } catch (e) {
-      alert("删除失败: " + e.message);
-    }
   },
 
   onNoiseMatchTypeChange() {
@@ -5281,11 +4950,11 @@
     }
   },
 
-  // ================= 业务流多组件联合 AI 诊断 =================
+  // ================= 🤖 SRE 协同多智能体联合诊断 =================
 
-  workflowAIContext: null,
+  sreDiagnosisContext: null,
 
-  async openWorkflowAIDialog(archiveID) {
+  async openSREDiagnosisDialog(archiveID) {
     if (!archiveID) {
       archiveID = this.currentArchiveId || (this.archives && this.archives.length > 0 ? this.archives[0].id : "");
     }
@@ -5294,514 +4963,48 @@
       return;
     }
 
-    this.workflowAIContext = {
+    this.sreDiagnosisContext = {
       archiveID: archiveID,
-      detectedCategory: "",
-      availableWorkflows: [],
-      currentStages: [],
-      availableFiles: [],
-      buffer: "",
+      detectedCategory: ""
     };
+    this.workflowAIContext = this.sreDiagnosisContext;
+
+    const symptomInput = document.getElementById("wf-ai-symptom-input");
+    if (symptomInput) symptomInput.value = "";
+
+    const categoryBadge = document.getElementById("wf-ai-detected-category-badge");
+    if (categoryBadge) categoryBadge.innerText = "服务: 正在识别...";
+
+    const statusBanner = document.getElementById("wf-ai-status-banner");
+    if (statusBanner) statusBanner.style.display = "none";
+    const reportCard = document.getElementById("wf-ai-report-card");
+    if (reportCard) reportCard.style.display = "none";
+    const contentEl = document.getElementById("wf-ai-content");
+    if (contentEl) contentEl.innerHTML = "";
 
     this.openModal("modal-workflow-ai");
 
-    const categoryBadge = document.getElementById("wf-ai-detected-category-badge");
-    const tplSelect = document.getElementById("wf-ai-template-select");
-    const stagesContainer = document.getElementById("wf-ai-stages-container");
-    const statusBanner = document.getElementById("wf-ai-status-banner");
-    const reportCard = document.getElementById("wf-ai-report-card");
-    const contentEl = document.getElementById("wf-ai-content");
-    const startBtn = document.getElementById("btn-start-wf-ai");
-    const stopBtn = document.getElementById("btn-stop-wf-ai");
-
-    if (categoryBadge) categoryBadge.innerText = "服务: 正在匹配...";
-    if (statusBanner) statusBanner.style.display = "none";
-    if (reportCard) reportCard.style.display = "none";
-    if (contentEl) contentEl.innerHTML = "";
-    if (stopBtn) stopBtn.style.display = "none";
-    if (startBtn) {
-      startBtn.disabled = false;
-      startBtn.innerHTML = "🚀 发起联合推演";
-    }
-
-    // 1. 获取当前日志包中所有解包出的日志文件列表
     try {
-      const filesRes = await this.api(`/api/archives/${encodeURIComponent(archiveID)}/files`);
-      if (filesRes.ok) {
-        const filesData = await filesRes.json();
-        const fileList = Array.isArray(filesData) ? filesData : (filesData.files || []);
-        this.workflowAIContext.availableFiles = fileList
-          .filter(f => !f.is_directory)
-          .map(f => f.relative_path || f.path || f.name);
-      }
-    } catch (e) {
-      console.warn("读取日志包文件列表异常:", e);
-    }
-
-    // 2. 根据日志服务分类获取生效的业务流模板列表
-    try {
-      const wfRes = await this.api(`/api/ai/workflows?archive_id=${encodeURIComponent(archiveID)}`);
-      if (wfRes.ok) {
-        const wfData = await wfRes.json();
-        this.workflowAIContext.detectedCategory = wfData.detected_category || "Generic";
-        this.workflowAIContext.availableWorkflows = wfData.workflows || [];
-
+      const summaryRes = await this.api(`/api/reports/summary?archive_id=${encodeURIComponent(archiveID)}`);
+      if (summaryRes.ok) {
+        const summaryData = await summaryRes.json();
+        const cat = summaryData.detected_category || summaryData.category || "Generic";
+        this.sreDiagnosisContext.detectedCategory = cat;
         if (categoryBadge) {
-          categoryBadge.innerText = `服务: ${this.workflowAIContext.detectedCategory}`;
-        }
-
-        if (tplSelect) {
-          let html = `<option value="">-- [即席自定义编排] (自由添加并绑定文件) --</option>`;
-          this.workflowAIContext.availableWorkflows.forEach(wf => {
-            html += `<option value="${this.escape(wf.id)}">${this.escape(wf.name)} (适用: ${this.escape(wf.storage_type || '通用')})</option>`;
-          });
-          tplSelect.innerHTML = html;
-        }
-
-        if (this.workflowAIContext.availableWorkflows.length > 0) {
-          tplSelect.value = this.workflowAIContext.availableWorkflows[0].id;
-          this.onWorkflowTemplateSelected();
-        } else {
-          // 初始化 2 个默认空白即席阶段供用户直接挑选文件
-          this.workflowAIContext.currentStages = [
-            { step: 1, name: "网关/接入层", component_name: "Gateway", file_path: "", expected_action: "处理客户端请求接入与转发" },
-            { step: 2, name: "核心服务/存储层", component_name: "Storage", file_path: "", expected_action: "业务处理或数据持久化" }
-          ];
-          this.autoMatchStageFiles();
-          this.renderWorkflowStages();
+          categoryBadge.innerText = `服务: ${cat}`;
         }
       }
     } catch (e) {
-      alert("加载服务业务流模板失败: " + e.message);
+      if (categoryBadge) categoryBadge.innerText = "服务: 通用";
     }
   },
 
-  onWorkflowTemplateSelected() {
-    const tplSelect = document.getElementById("wf-ai-template-select");
-    const wfID = tplSelect ? tplSelect.value : "";
-    const descEl = document.getElementById("wf-ai-template-desc");
-
-    if (!wfID) {
-      if (descEl) descEl.innerText = "💡 当前处于即席自由编排模式。您可以自由添加流转阶段，并从当前日志包的文件列表中指定对应的组件日志。";
-      if (!this.workflowAIContext.currentStages || this.workflowAIContext.currentStages.length === 0) {
-        this.workflowAIContext.currentStages = [
-          { step: 1, name: "阶段 1", component_name: "ComponentA", file_path: "", expected_action: "" },
-          { step: 2, name: "阶段 2", component_name: "ComponentB", file_path: "", expected_action: "" }
-        ];
-      }
-      this.autoMatchStageFiles();
-      this.renderWorkflowStages();
-      return;
-    }
-
-    const tpl = (this.workflowAIContext.availableWorkflows || []).find(w => w.id === wfID);
-    if (!tpl) return;
-
-    if (descEl) {
-      descEl.innerText = `💡 ${tpl.description || '已自动加载当前服务生效的业务流模板。各阶段日志已根据特征完成自适应绑定。'}`;
-    }
-
-    this.workflowAIContext.currentStages = JSON.parse(JSON.stringify(tpl.stages || []));
-    this.autoMatchStageFiles();
-    this.renderWorkflowStages();
-  },
-
-  autoMatchStageFiles() {
-    const files = this.workflowAIContext.availableFiles || [];
-    if (files.length === 0) return;
-
-    (this.workflowAIContext.currentStages || []).forEach(st => {
-      if (st.file_path && files.includes(st.file_path)) return;
-
-      const pat = (st.file_pattern || st.component_name || st.name || "").toLowerCase();
-      if (!pat) return;
-
-      const matched = files.find(f => {
-        const lower = f.toLowerCase();
-        return lower.includes(pat) || (st.file_pattern && lower.endsWith(".log") && lower.includes(pat.replace(/\*/g, "")));
-      });
-
-      if (matched) {
-        st.file_path = matched;
-      }
-    });
-  },
-
-  renderWorkflowStages() {
-    const container = document.getElementById("wf-ai-stages-container");
-    if (!container) return;
-
-    const stages = this.workflowAIContext.currentStages || [];
-    const files = this.workflowAIContext.availableFiles || [];
-
-    if (stages.length === 0) {
-      container.innerHTML = `<div style="text-align: center; color: var(--text-dim); padding: 20px; border: 1px dashed var(--border-color); border-radius: 4px;">暂无流转阶段，请点击上方 [+ 添加阶段] 开始编排</div>`;
-      return;
-    }
-
-    let html = "";
-    stages.forEach((st, idx) => {
-      const step = idx + 1;
-      st.step = step;
-
-      let fileOptionsHtml = `<option value="">-- 请选择绑定的日志文件 --</option>`;
-      files.forEach(f => {
-        const selected = f === st.file_path ? "selected" : "";
-        fileOptionsHtml += `<option value="${this.escape(f)}" ${selected}>${this.escape(f)}</option>`;
-      });
-
-      html += `
-        <div class="card" id="wf-stage-card-${step}" style="margin-bottom: 0; padding: 12px 14px; background: var(--bg-card); border: 1px solid var(--border-color); border-radius: var(--radius-sm); transition: all 0.2s;">
-          <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px;">
-            <div style="display: flex; align-items: center; gap: 8px; flex: 1;">
-              <span class="badge" style="background: rgba(14, 165, 233, 0.2); color: #0ea5e9; font-weight: 700;">#${step}</span>
-              <input type="text" class="form-control" style="width: 140px; height: 28px; font-size: 12px; font-weight: 600;" value="${this.escape(st.name || '')}" placeholder="阶段名称" onchange="app.updateStageField(${idx}, 'name', this.value)" />
-              <span style="color: var(--text-dim); font-size: 12px;">组件角色:</span>
-              <input type="text" class="form-control" style="width: 120px; height: 28px; font-size: 12px;" value="${this.escape(st.component_name || '')}" placeholder="组件名 (如 OSD)" onchange="app.updateStageField(${idx}, 'component_name', this.value)" />
-            </div>
-            <div style="display: flex; align-items: center; gap: 4px;">
-              <span id="wf-stage-status-${step}" class="badge badge-muted" style="font-size: 11px;">待执行</span>
-              ${idx > 0 ? `<button type="button" class="btn btn-secondary btn-xs" onclick="app.moveWorkflowStage(${idx}, -1)" title="上移">▲</button>` : ''}
-              ${idx < stages.length - 1 ? `<button type="button" class="btn btn-secondary btn-xs" onclick="app.moveWorkflowStage(${idx}, 1)" title="下移">▼</button>` : ''}
-              <button type="button" class="btn btn-danger btn-xs" onclick="app.removeWorkflowStage(${idx})" title="移除此阶段">✕</button>
-            </div>
-          </div>
-
-          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; align-items: center;">
-            <div style="display: flex; align-items: center; gap: 6px;">
-              <span style="font-size: 12px; color: var(--text-secondary); white-space: nowrap;">绑定日志 *:</span>
-              <select class="form-control" style="flex: 1; height: 28px; font-size: 12px; font-family: monospace;" onchange="app.updateStageField(${idx}, 'file_path', this.value)">
-                ${fileOptionsHtml}
-              </select>
-            </div>
-            <div style="display: flex; align-items: center; gap: 6px;">
-              <span style="font-size: 12px; color: var(--text-dim); white-space: nowrap;">预期行为:</span>
-              <input type="text" class="form-control" style="flex: 1; height: 28px; font-size: 12px;" value="${this.escape(st.expected_action || '')}" placeholder="该阶段预期正常行为说明 (选填)" onchange="app.updateStageField(${idx}, 'expected_action', this.value)" />
-            </div>
-          </div>
-
-          <div id="wf-stage-sub-result-${step}" style="display: none; margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border-color); font-size: 12px; color: var(--text-secondary);"></div>
-        </div>
-      `;
-    });
-
-    container.innerHTML = html;
-  },
-
-  updateStageField(idx, field, val) {
-    if (this.workflowAIContext && this.workflowAIContext.currentStages[idx]) {
-      this.workflowAIContext.currentStages[idx][field] = val;
-    }
-  },
-
-  addNewWorkflowStage() {
-    if (!this.workflowAIContext) return;
-    const stages = this.workflowAIContext.currentStages || [];
-    const step = stages.length + 1;
-    stages.push({
-      step: step,
-      name: `阶段 ${step}`,
-      component_name: `Component_${step}`,
-      file_path: "",
-      expected_action: ""
-    });
-    this.autoMatchStageFiles();
-    this.renderWorkflowStages();
-  },
-
-  removeWorkflowStage(idx) {
-    if (!this.workflowAIContext) return;
-    this.workflowAIContext.currentStages.splice(idx, 1);
-    this.renderWorkflowStages();
-  },
-
-  moveWorkflowStage(idx, dir) {
-    if (!this.workflowAIContext) return;
-    const targetIdx = idx + dir;
-    const stages = this.workflowAIContext.currentStages;
-    if (targetIdx < 0 || targetIdx >= stages.length) return;
-
-    const tmp = stages[idx];
-    stages[idx] = stages[targetIdx];
-    stages[targetIdx] = tmp;
-
-    this.renderWorkflowStages();
-  },
-
-  stopWorkflowAIDiagnosis() {
-    if (this.workflowAIAbortCtrl) {
-      this.workflowAIAbortCtrl.abort();
-      this.workflowAIAbortCtrl = null;
-    }
-    const stopBtn = document.getElementById("btn-stop-wf-ai");
-    if (stopBtn) stopBtn.style.display = "none";
-    const startBtn = document.getElementById("btn-start-wf-ai");
-    if (startBtn) {
-      startBtn.disabled = false;
-      startBtn.innerHTML = "🔄 重新发起联合推演";
-    }
-  },
-
-  async triggerWorkflowAIDiagnosis() {
-    if (!this.workflowAIContext) return;
-    const stages = this.workflowAIContext.currentStages || [];
-    if (stages.length === 0) {
-      alert("请至少配置一个业务流阶段");
-      return;
-    }
-
-    const missingFile = stages.find(s => !s.file_path);
-    if (missingFile) {
-      alert(`阶段 #${missingFile.step}【${missingFile.name}】尚未绑定具体的日志文件，请选择对应日志`);
-      return;
-    }
-
-    if (this.workflowAIAbortCtrl) {
-      this.workflowAIAbortCtrl.abort();
-    }
-    this.workflowAIAbortCtrl = new AbortController();
-
-    const startBtn = document.getElementById("btn-start-wf-ai");
-    const stopBtn = document.getElementById("btn-stop-wf-ai");
-    const statusBanner = document.getElementById("wf-ai-status-banner");
-    const statusText = document.getElementById("wf-ai-status-text");
-    const modelBadge = document.getElementById("wf-ai-model-badge");
-    const reportCard = document.getElementById("wf-ai-report-card");
-    const contentEl = document.getElementById("wf-ai-content");
-
-    if (startBtn) {
-      startBtn.disabled = true;
-      startBtn.innerHTML = "⏳ 推演执行中...";
-    }
-    if (stopBtn) {
-      stopBtn.style.display = "inline-flex";
-    }
-    if (statusBanner) statusBanner.style.display = "flex";
-    if (statusText) statusText.innerText = "正在初始化多组件时序因果流水线...";
-    if (reportCard) reportCard.style.display = "block";
-    if (contentEl) {
-      contentEl.innerHTML = `<div style="color: var(--text-dim); text-align: center; padding: 40px 0;">
-        <div class="ai-streaming-cursor" style="display: inline-block;"></div>
-        <div style="margin-top: 10px; color: #0ea5e9;">正在沿业务流时序逐个扫描组件日志、执行白名单消噪并进行局部微推演...</div>
-      </div>`;
-    }
-
-    // 重置所有阶段卡片状态徽标
-    stages.forEach(s => {
-      const badge = document.getElementById(`wf-stage-status-${s.step}`);
-      if (badge) {
-        badge.className = "badge badge-muted";
-        badge.innerText = "排队中";
-      }
-      const subRes = document.getElementById(`wf-stage-sub-result-${s.step}`);
-      if (subRes) subRes.style.display = "none";
-    });
-
-    const workflowObj = {
-      id: "wf_adhoc_run",
-      name: document.getElementById("wf-ai-template-select")?.selectedOptions[0]?.text || "自定义业务流",
-      storage_type: this.workflowAIContext.detectedCategory || "ALL",
-      stages: stages
-    };
-
-    let buffer = "";
-
-    try {
-      const token = localStorage.getItem("token") || "";
-      const response = await fetch(`/api/reports/ai-stream-workflow?token=${encodeURIComponent(token)}`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": token ? `Bearer ${token}` : ""
-        },
-        body: JSON.stringify({
-          archive_id: this.workflowAIContext.archiveID,
-          workflow: workflowObj
-        }),
-        signal: this.workflowAIAbortCtrl.signal
-      });
-
-      if (!response.ok) {
-        throw new Error(await response.text());
-      }
-
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder("utf-8");
-      let partialLine = "";
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-
-        const text = decoder.decode(value, { stream: true });
-        const lines = (partialLine + text).split("\n");
-        partialLine = lines.pop();
-
-        for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed || !trimmed.startsWith("data: ")) continue;
-          const dataStr = trimmed.substring(6).trim();
-          if (dataStr === "[DONE]") break;
-
-          try {
-            const ev = JSON.parse(dataStr);
-            if (ev.type === "workflow_start") {
-              if (modelBadge) modelBadge.innerText = `${ev.model || "default"} (${ev.provider || "external"})`;
-              if (statusText) statusText.innerText = `正在依次扫描推演 ${ev.total_stages} 个业务流组件日志...`;
-            } else if (ev.type === "stage_start") {
-              const badge = document.getElementById(`wf-stage-status-${ev.step}`);
-              if (badge) {
-                badge.className = "badge badge-info";
-                badge.innerHTML = `<span class="ai-streaming-cursor" style="display:inline-block;"></span> 执行中`;
-              }
-              if (statusText) {
-                statusText.innerText = `正在扫描阶段 #${ev.step}【${ev.component_name || ev.stage_name}】日志 (${ev.file_path})...`;
-              }
-            } else if (ev.type === "stage_stats") {
-              const s = ev.stats;
-              const subRes = document.getElementById(`wf-stage-sub-result-${ev.step}`);
-              if (subRes) {
-                subRes.style.display = "block";
-                subRes.innerHTML = `<span>📊 扫描 <strong>${s.total_lines_scanned.toLocaleString()}</strong> 行 | 检出告警 <strong>${s.matched_level_lines}</strong> | 已有白名单消噪 <strong>${s.suppressed_noises}</strong> (消噪率: <strong>${s.noise_suppression_rate.toFixed(1)}%</strong>)</span>`;
-              }
-            } else if (ev.type === "stage_done") {
-              const sub = ev.sub_result;
-              const badge = document.getElementById(`wf-stage-status-${ev.step}`);
-              if (badge) {
-                if (sub.status === "root_cause") {
-                  badge.className = "badge badge-danger";
-                  badge.innerText = "🔴 原始根因";
-                } else if (sub.status === "blocked") {
-                  badge.className = "badge badge-warning";
-                  badge.innerText = "🟡 反压受害";
-                } else if (sub.status === "warning") {
-                  badge.className = "badge badge-warning";
-                  badge.innerText = "🟠 局部告警";
-                } else if (sub.status === "normal") {
-                  badge.className = "badge badge-success";
-                  badge.innerText = "🟢 正常";
-                } else {
-                  badge.className = "badge badge-muted";
-                  badge.innerText = "⚪ " + sub.status;
-                }
-              }
-              const subRes = document.getElementById(`wf-stage-sub-result-${ev.step}`);
-              if (subRes) {
-                subRes.style.display = "block";
-                subRes.innerHTML += `<div style="margin-top: 4px; color: var(--text-primary);">💡 <strong>局部诊断:</strong> ${this.escape(sub.summary)}</div>`;
-              }
-            } else if (ev.type === "chunk" && ev.chunk) {
-              buffer += ev.chunk;
-              this.workflowAIContext.buffer = buffer;
-              if (contentEl) {
-                contentEl.innerHTML = this.formatMarkdown(buffer) + '<span class="ai-streaming-cursor"></span>';
-                contentEl.scrollTop = contentEl.scrollHeight;
-              }
-            } else if (ev.type === "done" && ev.result) {
-              const res = ev.result;
-              if (res.global_report) {
-                buffer = res.global_report;
-                this.workflowAIContext.buffer = buffer;
-              }
-              if (contentEl) {
-                contentEl.innerHTML = this.formatMarkdown(buffer);
-              }
-              if (statusText) {
-                statusText.innerText = `推演完成: 根因定责于 [${res.root_cause_component}] (${res.broken_stage})`;
-              }
-            } else if (ev.type === "error") {
-              buffer += `\n\n> ❌ **分析中断**: ${this.escape(ev.error)}\n`;
-              if (contentEl) contentEl.innerHTML = this.formatMarkdown(buffer);
-            }
-          } catch (e) {
-            // ignore non-json
-          }
-        }
-      }
-
-      if (contentEl && buffer) {
-        contentEl.innerHTML = this.formatMarkdown(buffer);
-      }
-    } catch (err) {
-      if (err.name === "AbortError") {
-        if (buffer && buffer.trim()) {
-          buffer += `\n\n> ⚠️ **用户已手动中断本次业务流推演** (已保留已输出报告与阶段诊断)`;
-          if (contentEl) contentEl.innerHTML = this.formatMarkdown(buffer);
-        } else {
-          if (contentEl) {
-            contentEl.innerHTML = `<div style="color: #f59e0b; padding: 12px; background: rgba(245,158,11,0.1); border: 1px solid rgba(245,158,11,0.3); border-radius: 4px;">⚠️ 用户已手动中断业务流推演 (已保留中断前扫描统计)</div>`;
-          }
-        }
-        if (statusText) statusText.innerText = "⚠️ 用户已手动中断业务流推演";
-      } else if (buffer && buffer.trim()) {
-        buffer += `\n\n> ⚠️ **业务流推演网络中断**: ${this.escape(err.message)} (已为您保留已生成的阶段诊断与推演报告)`;
-        if (contentEl) contentEl.innerHTML = this.formatMarkdown(buffer);
-        if (statusText) statusText.innerText = "推演网络中断 (已保留阶段报告)";
-      } else {
-        if (contentEl) {
-          contentEl.innerHTML = `<div style="color: #ef4444; padding: 12px; background: rgba(239,68,68,0.1); border-radius: 4px;">❌ 业务流推演异常: ${this.escape(err.message)}</div>`;
-        }
-        if (statusText) statusText.innerText = "推演异常中断";
-      }
-    } finally {
-      this.workflowAIAbortCtrl = null;
-      if (stopBtn) {
-        stopBtn.style.display = "none";
-      }
-      if (startBtn) {
-        startBtn.disabled = false;
-        startBtn.innerHTML = "🔄 重新发起联合推演";
-      }
-    }
-  },
-
-  async saveCurrentWorkflowAsTemplate() {
-    if (!this.workflowAIContext) return;
-    const stages = this.workflowAIContext.currentStages || [];
-    if (stages.length === 0) {
-      alert("当前没有可保存的阶段");
-      return;
-    }
-
-    const name = prompt("请输入要保存的业务流模板名称:", "自定义业务流-" + (this.workflowAIContext.detectedCategory || "通用"));
-    if (!name || !name.trim()) return;
-
-    try {
-      const payload = {
-        name: name.trim(),
-        storage_type: this.workflowAIContext.detectedCategory || "ALL",
-        description: `针对 ${this.workflowAIContext.detectedCategory || '通用'} 服务的自定义业务流时序模板`,
-        stages: stages
-      };
-
-      const res = await this.api("/api/ai/workflows", "POST", payload);
-      if (!res.ok) throw new Error(await res.text());
-
-      alert("业务流模板已成功保存！");
-      // 刷新列表
-      const wfRes = await this.api(`/api/ai/workflows?archive_id=${encodeURIComponent(this.workflowAIContext.archiveID)}`);
-      if (wfRes.ok) {
-        const data = await wfRes.json();
-        this.workflowAIContext.availableWorkflows = data.workflows || [];
-        const tplSelect = document.getElementById("wf-ai-template-select");
-        if (tplSelect) {
-          let html = `<option value="">-- [即席自定义编排] (自由添加并绑定文件) --</option>`;
-          this.workflowAIContext.availableWorkflows.forEach(wf => {
-            html += `<option value="${this.escape(wf.id)}">${this.escape(wf.name)} (适用: ${this.escape(wf.storage_type || '通用')})</option>`;
-          });
-          tplSelect.innerHTML = html;
-        }
-      }
-    } catch (e) {
-      alert("保存模板失败: " + e.message);
-    }
+  openWorkflowAIDialog(archiveID) {
+    return this.openSREDiagnosisDialog(archiveID);
   },
 
   async copyWorkflowAIReport() {
-    const text = (this.workflowAIContext && this.workflowAIContext.buffer)
-      ? this.workflowAIContext.buffer
-      : (document.getElementById("wf-ai-content")?.innerText || "");
-
+    const text = document.getElementById("wf-ai-content")?.innerText || "";
     if (!text.trim()) {
       alert("当前暂无可复制的推演报告内容");
       return;
@@ -5820,7 +5023,7 @@
         document.execCommand("copy");
         document.body.removeChild(ta);
       }
-      alert("业务流联合诊断综合推演报告已成功复制到剪贴板！");
+      this.toastSuccess("报告已成功复制到剪贴板！");
     } catch (e) {
       alert("复制失败: " + e.message);
     }

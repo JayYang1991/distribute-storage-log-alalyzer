@@ -95,7 +95,7 @@ func TestSingleFileAnalyzer_ScanAndFilter(t *testing.T) {
 	}
 
 	// 6. 验证 Prompt 渲染
-	prompt := RenderSingleFilePrompt("osd.0.log", stats, events, nil, nil)
+	prompt := RenderSingleFilePrompt("osd.0.log", stats, events, nil)
 	if !strings.Contains(prompt, "osd.0.log") || !strings.Contains(prompt, "消噪率") || !strings.Contains(prompt, "PEER_WAL_COMMIT") {
 		t.Errorf("Prompt 未包含关键战报或日志内容: %s", prompt)
 	}
@@ -240,7 +240,7 @@ func TestSingleFileAnalyzer_FourStagePipeline_KnownFaultMatching(t *testing.T) {
 	}
 
 	// 4. 验证阶段 4: Prompt 装配展示已知故障特征规则，且不含 CLI / JSON 行动清单
-	prompt := RenderSingleFilePrompt("ceph-osd-known-fault.log", stats, events, nil, nil)
+	prompt := RenderSingleFilePrompt("ceph-osd-known-fault.log", stats, events, nil)
 	if !strings.Contains(prompt, "已匹配的已知故障特征规则") {
 		t.Errorf("Prompt 未包含已匹配的已知故障特征规则章节: %s", prompt)
 	}
@@ -289,7 +289,7 @@ func TestSingleFileAnalyzer_EmptyAfterNoiseFilter(t *testing.T) {
 	}
 
 	// 验证健康组件 Prompt 包含健康/无异常提示
-	prompt := RenderSingleFilePrompt("clean.log", stats, events, nil, nil)
+	prompt := RenderSingleFilePrompt("clean.log", stats, events, nil)
 	if !strings.Contains(prompt, "消噪率: 100.0%") {
 		t.Errorf("预期 Prompt 展现 100%% 消噪率，实际: %s", prompt)
 	}
@@ -382,7 +382,7 @@ func TestSingleFileAnalyzer_ThreeStagePipeline(t *testing.T) {
 	}
 
 	// 阶段 3 验证:
-	prompt := RenderSingleFilePrompt("ceph-worker-01.log", stats, events, nil, nil)
+	prompt := RenderSingleFilePrompt("ceph-worker-01.log", stats, events, nil)
 	// 确保误报日志不会进入 Prompt
 	if strings.Contains(prompt, "connection to peer dropped during restart") {
 		t.Errorf("Prompt 中泄漏了已被白名单过滤的误报日志")
@@ -491,7 +491,7 @@ func TestSingleFileAnalyzer_VelocityAndAnomalyTagging(t *testing.T) {
 		t.Errorf("ev.AnomalyType = %s, expected SURGE", ev.AnomalyType)
 	}
 
-	prompt := RenderSingleFilePrompt("storage-surge.log", stats, events, nil, nil)
+	prompt := RenderSingleFilePrompt("storage-surge.log", stats, events, nil)
 	if !strings.Contains(prompt, "突发雪崩") {
 		t.Errorf("Prompt did not contain 突发雪崩 badge: %s", prompt)
 	}
@@ -643,7 +643,7 @@ func TestSingleFileAnalyzer_Phase2_SaliencyAndParamMetrics(t *testing.T) {
 	}
 
 	// 3. 验证 Prompt 渲染
-	prompt := RenderSingleFilePrompt("osd.1.log", stats, events, nil, nil)
+	prompt := RenderSingleFilePrompt("osd.1.log", stats, events, nil)
 	if !strings.Contains(prompt, "### 三、故障突变前序时序线索 (Pre-Incident Saliency Window") {
 		t.Errorf("Prompt missing Pre-Incident Saliency Window section")
 	}

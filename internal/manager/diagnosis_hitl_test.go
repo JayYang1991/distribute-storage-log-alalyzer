@@ -26,7 +26,7 @@ func TestDiagnosisHumanGuidanceAPI(t *testing.T) {
 	// Create a job first
 	w := diagnosisRequest(s, http.MethodPost, "jobs", "admin-token", map[string]interface{}{
 		"archive_id": "archive",
-		"workflow":   wf,
+		"symptom":    wf,
 		"priority":   0,
 	})
 	if w.Code != 201 {
@@ -89,7 +89,7 @@ func TestDiagnosisBlackboardAndSpecialistTools(t *testing.T) {
 	// Create job
 	w := diagnosisRequest(s, http.MethodPost, "jobs", "admin-token", map[string]interface{}{
 		"archive_id": "archive",
-		"workflow":   wf,
+		"symptom":    wf,
 		"priority":   1,
 	})
 	if w.Code != 201 {

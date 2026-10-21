@@ -11,7 +11,7 @@ import (
 func fixture(t *testing.T) *model.DiagnosisJob {
 	t.Helper()
 	cfg := model.DiagnosisConfig{Agents: []model.DiagnosisAgent{{ID: "expert", Instructions: "inspect", Executor: "builtin"}}, Bindings: []model.DiagnosisBinding{{Component: "storage", AgentID: "expert"}}, SREAgentID: "expert"}
-	j, err := NewJob("alice", "archive", model.AIWorkflowDefinition{Name: "write", Stages: []model.AIWorkflowStage{{Name: "persist", ComponentName: "storage"}}}, cfg)
+	j, err := NewJob("alice", "archive", "storage 写入持久化异常，磁盘写入超时", cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,5 +167,53 @@ func TestFallbackAndIdempotency(t *testing.T) {
 	}
 	if _, _, err = s.CreateDiagnosisOnce(j2, "request-1", "hash-2"); err != ErrConflict {
 		t.Fatal("changed payload did not conflict")
+	}
+}
+
+func TestSRESymptomDispatchAndSynthesis(t *testing.T) {
+	cfg := model.DiagnosisConfig{
+		Agents: []model.DiagnosisAgent{
+			{ID: "sre-agent", Instructions: "SRE orchestrator", Executor: "builtin"},
+			{ID: "storage-agent", Instructions: "storage expert", Executor: "builtin"},
+			{ID: "network-agent", Instructions: "network expert", Executor: "builtin"},
+		},
+		Bindings: []model.DiagnosisBinding{
+			{Component: "storage", AgentID: "storage-agent"},
+			{Component: "network", AgentID: "network-agent"},
+		},
+		SREAgentID: "sre-agent",
+	}
+
+	// 1. Symptom explicitly pointing to storage
+	j1, err := NewJob("alice", "archive", "存储写入出现频繁超时 (storage node timeout)", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(j1.Issues) != 3 { // root, component(storage), synthesis
+		t.Fatalf("expected 3 issues, got %d", len(j1.Issues))
+	}
+	if j1.Issues[0].Kind != "root" || j1.Issues[0].AgentID != "sre-agent" {
+		t.Fatalf("expected root SRE issue, got %+v", j1.Issues[0])
+	}
+	if j1.Issues[1].Kind != "component" || j1.Issues[1].Component != "storage" || j1.Issues[1].AgentID != "storage-agent" {
+		t.Fatalf("expected dispatched storage issue, got %+v", j1.Issues[1])
+	}
+	if j1.Issues[2].Kind != "synthesis" || j1.Issues[2].AgentID != "sre-agent" {
+		t.Fatalf("expected synthesis SRE issue, got %+v", j1.Issues[2])
+	}
+
+	// 2. Generic symptom mentioning multiple or general system failure -> dispatched to all bindings
+	j2, err := NewJob("bob", "archive", "系统出现整体性能骤降和不可用故障", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// root + 2 components (storage, network) + synthesis = 4
+	if len(j2.Issues) != 4 {
+		t.Fatalf("expected 4 issues for generic symptom, got %d", len(j2.Issues))
+	}
+
+	// 3. Empty symptom rejected
+	if _, err := NewJob("bob", "archive", "   ", cfg); err == nil {
+		t.Fatal("expected error for empty symptom")
 	}
 }

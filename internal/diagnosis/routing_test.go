@@ -103,7 +103,7 @@ func TestUnmatchedVerificationBecomesReportedGap(t *testing.T) {
 		t.Fatal(err)
 	}
 	child := j.Issues[len(j.Issues)-1]
-	if child.Kind != "verification" || !child.Unverified || child.Stage != nil || child.AgentID != "" || child.Result.Verdict != "insufficient" {
+	if child.Kind != "verification" || !child.Unverified || child.AgentID != "" || child.Result.Verdict != "insufficient" {
 		t.Fatal("unmatched verification escaped authorized scope", child)
 	}
 	resumed, _ := Claim(j, "builtin", now)
@@ -144,11 +144,11 @@ func TestExecutionFailuresEscalateToGeneralThenReleaseSRE(t *testing.T) {
 func TestMissingBindingUsesOnlyExplicitGeneralAuthorization(t *testing.T) {
 	for _, general := range []string{"", "expert"} {
 		cfg := model.DiagnosisConfig{Agents: []model.DiagnosisAgent{{ID: "expert", Executor: "builtin", Instructions: "inspect"}}, SREAgentID: "expert", GeneralAgentID: general}
-		j, err := NewJob("owner", "archive", model.AIWorkflowDefinition{Name: "flow", Stages: []model.AIWorkflowStage{{Name: "persist", ComponentName: "storage", FilePattern: "storage*.log"}}}, cfg)
+		j, err := NewJob("owner", "archive", "storage 持久化异常", cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if j.Issues[1].Unverified != (general == "") || len(j.Problems) == 0 || j.Issues[1].Stage.FilePattern != "storage*.log" {
+		if j.Issues[1].Unverified != (general == "") || len(j.Problems) == 0 {
 			t.Fatal("missing binding fallback/scope incorrect", j.Issues[1])
 		}
 	}

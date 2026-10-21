@@ -22,7 +22,7 @@ import (
 
 func diagnosisFileFixture(t *testing.T) (*Server, *diagnosis.Task, string) {
 	t.Helper()
-	s, wf := diagnosisServer(t)
+	s, _ := diagnosisServer(t)
 	a, err := s.store.GetArchive("archive")
 	if err != nil {
 		t.Fatal(err)
@@ -42,9 +42,8 @@ func diagnosisFileFixture(t *testing.T) (*Server, *diagnosis.Task, string) {
 			t.Fatal(err)
 		}
 	}
-	wf.Stages[0].FilePattern = "storage*.log|app.conf"
 	cfg := model.DiagnosisConfig{Agents: []model.DiagnosisAgent{{ID: "expert", Executor: "builtin", Instructions: "inspect"}}, Bindings: []model.DiagnosisBinding{{Component: "storage", AgentID: "expert"}}, SREAgentID: "expert"}
-	j, err := diagnosis.NewJob("admin", "archive", wf, cfg)
+	j, err := diagnosis.NewJob("admin", "archive", "storage 节点异常，存储写入超时", cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

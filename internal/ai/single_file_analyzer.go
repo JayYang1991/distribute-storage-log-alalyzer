@@ -680,7 +680,6 @@ func RenderSingleFilePromptWithBudget(
 	stats *model.SingleFileAIScanStats,
 	events []SingleFileEvent,
 	terms []model.AIGlossaryTerm,
-	workflows []model.AIWorkflowDefinition,
 	modelName string,
 	tokenMgr *TokenSpecManager,
 	budgets ...SingleFilePromptBudget,
@@ -754,7 +753,6 @@ func RenderSingleFilePromptWithBudget(
 			stats,
 			selectedEvents,
 			terms,
-			workflows,
 			len(events),
 			sampleTruncated,
 			maxGlossaryTerms,
@@ -834,9 +832,8 @@ func RenderSingleFilePrompt(
 	stats *model.SingleFileAIScanStats,
 	events []SingleFileEvent,
 	terms []model.AIGlossaryTerm,
-	workflows []model.AIWorkflowDefinition,
 ) string {
-	return RenderSingleFilePromptWithBudget(relPath, stats, events, terms, workflows, "", nil)
+	return RenderSingleFilePromptWithBudget(relPath, stats, events, terms, "", nil)
 }
 
 func escapeLogContentForPrompt(s string) string {
@@ -853,11 +850,10 @@ func buildPromptText(
 	stats *model.SingleFileAIScanStats,
 	selectedEvents []SingleFileEvent,
 	terms []model.AIGlossaryTerm,
-	workflows []model.AIWorkflowDefinition,
 	totalEventsCount int,
 	sampleTruncated bool,
 ) string {
-	return buildPromptTextWithLimits(relPath, stats, selectedEvents, terms, workflows, totalEventsCount, sampleTruncated, 5, 10, 250, 0)
+	return buildPromptTextWithLimits(relPath, stats, selectedEvents, terms, totalEventsCount, sampleTruncated, 5, 10, 250, 0)
 }
 
 func buildPromptTextWithLimits(
@@ -865,7 +861,6 @@ func buildPromptTextWithLimits(
 	stats *model.SingleFileAIScanStats,
 	selectedEvents []SingleFileEvent,
 	terms []model.AIGlossaryTerm,
-	workflows []model.AIWorkflowDefinition,
 	totalEventsCount int,
 	sampleTruncated bool,
 	maxGlossaryTerms int,

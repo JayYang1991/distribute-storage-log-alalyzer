@@ -71,7 +71,7 @@ func TestEvidenceSelection_CapsAndDedup(t *testing.T) {
 		TotalLinesScanned: 1000,
 		TotalClusters:     35,
 	}
-	prompt := RenderSingleFilePrompt("osd.0.log", stats, events, nil, nil)
+	prompt := RenderSingleFilePrompt("osd.0.log", stats, events, nil)
 	for _, ev := range selected {
 		// 在第五节提炼事件列表中，每条被选出的事件只应出现 1 次
 		needle := fmt.Sprintf("`L%d`", ev.LineNumber)
@@ -172,7 +172,7 @@ func TestTokenBudgeting_HugeSampleAndChinese(t *testing.T) {
 
 	tokenMgr := GetDefaultTokenSpecManager()
 	// 使用 deepseek-r1 (Context: 65536)
-	prompt := RenderSingleFilePromptWithBudget("kernel.log", stats, events, nil, nil, "deepseek-r1", tokenMgr)
+	prompt := RenderSingleFilePromptWithBudget("kernel.log", stats, events, nil, "deepseek-r1", tokenMgr)
 
 	// 预估生成的 Prompt 必须受限于模型上下文配额并留出安全空间
 	estimatedTokens := tokenMgr.EstimateTokens(prompt)
@@ -202,7 +202,7 @@ func TestTokenBudgeting_HugeSampleAndChinese(t *testing.T) {
 	}
 
 	// 验证确定性：对完全相同的输入，多次运行输出必须绝对一致
-	prompt2 := RenderSingleFilePromptWithBudget("kernel.log", stats, events, nil, nil, "deepseek-r1", tokenMgr)
+	prompt2 := RenderSingleFilePromptWithBudget("kernel.log", stats, events, nil, "deepseek-r1", tokenMgr)
 	if prompt != prompt2 {
 		t.Errorf("RenderSingleFilePromptWithBudget is not deterministic")
 	}
@@ -249,7 +249,7 @@ func TestTokenBudgeting_HugeGlossaryAndTinyContext(t *testing.T) {
 		MaxOutputTokens: 256,
 	})
 
-	prompt := RenderSingleFilePromptWithBudget("osd.0.log", stats, events, terms, nil, "tiny-llm-1k", tokenMgr)
+	prompt := RenderSingleFilePromptWithBudget("osd.0.log", stats, events, terms, "tiny-llm-1k", tokenMgr)
 
 	spec := tokenMgr.GetModelSpec("tiny-llm-1k")
 	sysPrompt := RenderSingleFileSystemPromptForBudget(spec.ContextWindow)
@@ -312,7 +312,7 @@ func TestPromptRendering_RecurrenceEnvelopeSeparation(t *testing.T) {
 		TotalClusters:     2,
 	}
 
-	prompt := RenderSingleFilePrompt("test.log", stats, events, nil, nil)
+	prompt := RenderSingleFilePrompt("test.log", stats, events, nil)
 
 	// 严禁将单行样本出现的 LastLine 捏造成虚假连续跨度 L10-L900 或 L20-L800
 	if strings.Contains(prompt, "`L10-L900`") {
@@ -360,7 +360,7 @@ func TestStats_OmittedClustersPreservesPipelineInitialReduction(t *testing.T) {
 
 	// Prompt 阶段精选 25 组
 	tokenMgr := NewTokenSpecManager()
-	_ = RenderSingleFilePromptWithBudget("large.log", stats, events, nil, nil, "gpt-4o", tokenMgr)
+	_ = RenderSingleFilePromptWithBudget("large.log", stats, events, nil, "gpt-4o", tokenMgr)
 
 	if stats.TotalClusters != 500 {
 		t.Errorf("expected TotalClusters=500 preserved from pipeline, got %d", stats.TotalClusters)

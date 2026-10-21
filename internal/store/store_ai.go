@@ -18,7 +18,6 @@ import (
 var (
 	keyAIConfig         = []byte("ai_config")
 	keyAIGlossary       = []byte("ai_glossary")
-	keyAIWorkflows      = []byte("ai_workflows")
 	keyAINoiseRules     = []byte("ai_noise_rules")
 	keyAINoiseProposals = []byte("ai_noise_proposals")
 )
@@ -277,54 +276,6 @@ func (s *Store) ImportBatchAIGlossary(newTerms []model.AIGlossaryTerm) (added, u
 	})
 
 	return added, updated, skipped, err
-}
-
-// SaveAIWorkflows 保存业务流程定义
-func (s *Store) SaveAIWorkflows(wfs []model.AIWorkflowDefinition) error {
-	data, err := json.Marshal(wfs)
-	if err != nil {
-		return err
-	}
-	return s.update(func(tx *bolt.Tx) error {
-		b := tx.Bucket(bucketSettings)
-		return b.Put(keyAIWorkflows, data)
-	})
-}
-
-// GetAIWorkflows 读取业务流程定义
-func (s *Store) GetAIWorkflows() ([]model.AIWorkflowDefinition, error) {
-	var wfs []model.AIWorkflowDefinition
-	err := s.view(func(tx *bolt.Tx) error {
-		b := tx.Bucket(bucketSettings)
-		data := b.Get(keyAIWorkflows)
-		if data == nil {
-			return nil
-		}
-		return json.Unmarshal(data, &wfs)
-	})
-	if err == nil {
-		for i := range wfs {
-			if strings.TrimSpace(wfs[i].StorageType) == "" {
-				wfs[i].StorageType = "Generic"
-			}
-		}
-	}
-	return wfs, err
-}
-
-// GetAIWorkflowsByCategory 获取适用于特定组件分类的业务流程模板 (根据日志自动匹配的组件名称生效)
-func (s *Store) GetAIWorkflowsByCategory(category string) ([]model.AIWorkflowDefinition, error) {
-	all, err := s.GetAIWorkflows()
-	if err != nil {
-		return nil, err
-	}
-	var matched []model.AIWorkflowDefinition
-	for _, wf := range all {
-		if wf.MatchesCategory(category) {
-			matched = append(matched, wf)
-		}
-	}
-	return matched, nil
 }
 
 // SaveAINoiseRules 保存误报过滤规则

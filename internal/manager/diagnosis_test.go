@@ -24,7 +24,7 @@ import (
 	"dist-log-analyzer/internal/store"
 )
 
-func diagnosisServer(t *testing.T) (*Server, model.AIWorkflowDefinition) {
+func diagnosisServer(t *testing.T) (*Server, string) {
 	t.Helper()
 	cfg := config.DefaultConfig()
 	cfg.DataDir = t.TempDir()
@@ -49,8 +49,8 @@ func diagnosisServer(t *testing.T) (*Server, model.AIWorkflowDefinition) {
 	if err = st.SaveArchive(&model.LogArchive{ID: "archive", Status: "ready", ExtractPath: dir}); err != nil {
 		t.Fatal(err)
 	}
-	wf := model.AIWorkflowDefinition{Name: "write", Stages: []model.AIWorkflowStage{{Name: "persist", ComponentName: "storage", FilePattern: "storage*.log"}}}
-	return s, wf
+	symptom := "storage 磁盘写入异常，客户端写超时"
+	return s, symptom
 }
 
 func diagnosisRequest(s *Server, method, path, token string, body interface{}) *httptest.ResponseRecorder {
@@ -164,7 +164,7 @@ func TestDiagnosisRemoteAuthorizationAndEvidence(t *testing.T) {
 	if err := s.store.SaveDiagnosisConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
-	w := diagnosisRequest(s, "POST", "jobs", "admin-token", map[string]interface{}{"archive_id": "archive", "workflow": wf})
+	w := diagnosisRequest(s, "POST", "jobs", "admin-token", map[string]interface{}{"archive_id": "archive", "symptom": wf})
 	if w.Code != 201 {
 		t.Fatalf("create: %d %s", w.Code, w.Body)
 	}

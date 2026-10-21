@@ -102,16 +102,15 @@ func TestAIAPIsAndStreaming(t *testing.T) {
 		t.Fatalf("GET /api/ai/knowledge failed: code=%d, body=%s", wKnow.Code, wKnow.Body.String())
 	}
 	var knowRes struct {
-		Glossary   []model.AIGlossaryTerm       `json:"glossary"`
-		Workflows  []model.AIWorkflowDefinition `json:"workflows"`
-		NoiseRules []model.AINoiseRule          `json:"noise_rules"`
+		Glossary   []model.AIGlossaryTerm `json:"glossary"`
+		NoiseRules []model.AINoiseRule    `json:"noise_rules"`
 	}
 	if err := json.Unmarshal(wKnow.Body.Bytes(), &knowRes); err != nil {
 		t.Fatalf("Unmarshal knowledge failed: %v", err)
 	}
-	if len(knowRes.Glossary) == 0 || len(knowRes.Workflows) == 0 || len(knowRes.NoiseRules) == 0 {
-		t.Errorf("默认知识库未能正确初始化: glossary=%d, workflows=%d, noise=%d",
-			len(knowRes.Glossary), len(knowRes.Workflows), len(knowRes.NoiseRules))
+	if len(knowRes.Glossary) == 0 || len(knowRes.NoiseRules) == 0 {
+		t.Errorf("默认知识库未能正确初始化: glossary=%d, noise=%d",
+			len(knowRes.Glossary), len(knowRes.NoiseRules))
 	}
 	// 验证默认术语的 storage_type 均为 Generic
 	for _, term := range knowRes.Glossary {
@@ -150,25 +149,10 @@ func TestAIAPIsAndStreaming(t *testing.T) {
 		t.Fatalf("期望未配置服务的术语返回 400, 实际得到: %d", wUk.Code)
 	}
 
-	// 3.3 测试 POST /api/ai/knowledge: 业务流程缺少 storage_type 应被 400 拦截
-	badWfPayload := map[string]interface{}{
-		"workflows": []model.AIWorkflowDefinition{
-			{ID: "wf_bad", Name: "测试无服务流程", StorageType: ""},
-		},
-	}
-	bwData, _ := json.Marshal(badWfPayload)
-	reqBadWf := httptest.NewRequest(http.MethodPost, "/api/ai/knowledge", bytes.NewReader(bwData))
-	reqBadWf.Header.Set("Authorization", "Bearer "+testToken)
-	wBadWf := httptest.NewRecorder()
-	srv.handleAIKnowledge(wBadWf, reqBadWf)
-	if wBadWf.Code != http.StatusBadRequest {
-		t.Fatalf("期望缺少 storage_type 的流程返回 400, 实际得到: %d", wBadWf.Code)
-	}
-
-	// 3.4 保存一个测试服务分类
+	// 3.3 保存一个测试服务分类
 	_ = st.SaveCategory(&model.ComponentCategory{ID: "cat-ceph", Name: "Ceph"})
 
-	// 3.5 测试 POST /api/ai/knowledge: 合法多选服务保存成功
+	// 3.4 测试 POST /api/ai/knowledge: 合法多选服务保存成功
 	validPayload := map[string]interface{}{
 		"glossary": []model.AIGlossaryTerm{
 			{
@@ -177,16 +161,6 @@ func TestAIAPIsAndStreaming(t *testing.T) {
 				StorageType: "Generic, Ceph",
 				Module:      "StorageEngine",
 				Definition:  "测试定义说明",
-			},
-		},
-		"workflows": []model.AIWorkflowDefinition{
-			{
-				ID:          "wf_test_multi",
-				Name:        "测试多选服务流程",
-				StorageType: "Generic, Ceph",
-				Stages: []model.AIWorkflowStage{
-					{Step: 1, Name: "STAGE_1"},
-				},
 			},
 		},
 	}

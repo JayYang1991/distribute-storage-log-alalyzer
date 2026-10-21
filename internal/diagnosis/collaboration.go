@@ -154,7 +154,7 @@ func RequestVerification(j *model.DiagnosisJob, runID, runtime string, follow mo
 		Kind: "verification", Title: "交叉验证：" + component, Question: question, Component: component,
 		RequestedEvidenceIDs: unique, RequestKey: follow.RequestID, RequestHash: fingerprint, Status: "todo", Phase: "queued", QueuedAt: now}
 	if target != nil {
-		child.Stage, child.AgentID = target.Stage, target.AgentID
+		child.AgentID = target.AgentID
 	}
 	sourceID := source.ID
 	source.Dependencies = append(source.Dependencies, child.ID)

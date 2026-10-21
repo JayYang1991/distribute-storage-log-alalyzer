@@ -144,8 +144,8 @@ func CanonicalizeBaseURL(rawURL string) string {
 	return strings.TrimRight(res, "/")
 }
 
-// CalculateKnowledgeVersion 计算专有领域词典与核心流程的指纹版本 (包含完整阶段定义)
-func CalculateKnowledgeVersion(terms interface{}, workflows []model.AIWorkflowDefinition) string {
+// CalculateKnowledgeVersion 计算专有领域词典指纹版本
+func CalculateKnowledgeVersion(terms interface{}) string {
 	h := sha256.New()
 	var termStrs []string
 	switch t := terms.(type) {
@@ -170,24 +170,6 @@ func CalculateKnowledgeVersion(terms interface{}, workflows []model.AIWorkflowDe
 	sort.Strings(termStrs)
 	for _, s := range termStrs {
 		h.Write([]byte(s))
-		h.Write([]byte(";"))
-	}
-	h.Write([]byte("||"))
-
-	var wfDefs []string
-	for _, wf := range workflows {
-		var stageStrs []string
-		for _, st := range wf.Stages {
-			stageStrs = append(stageStrs, fmt.Sprintf("%d:%s:%s:%s:%s:%s:%s:%s:%s:%d",
-				st.Step, st.Name, st.Description, st.SourceModule, st.TargetModule,
-				st.ComponentName, st.FilePath, st.FilePattern, st.ExpectedAction, st.TimeoutMs))
-		}
-		wfDefs = append(wfDefs, fmt.Sprintf("%s:%s:%s:%s:[%s]",
-			wf.ID, wf.Name, wf.StorageType, wf.Description, strings.Join(stageStrs, ",")))
-	}
-	sort.Strings(wfDefs)
-	for _, w := range wfDefs {
-		h.Write([]byte(w))
 		h.Write([]byte(";"))
 	}
 	return hex.EncodeToString(h.Sum(nil))[:16]

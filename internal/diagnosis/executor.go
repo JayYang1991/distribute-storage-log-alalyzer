@@ -18,7 +18,8 @@ type Task struct {
 	Run           model.DiagnosisRun             `json:"run"`
 	Issue         model.DiagnosisIssue           `json:"issue"`
 	Agent         model.DiagnosisAgent           `json:"agent"`
-	Workflow      string                         `json:"workflow"`
+	Symptom       string                         `json:"symptom"`
+	Workflow      string                         `json:"workflow,omitempty"`
 	WindowStart   string                         `json:"window_start,omitempty"`
 	WindowEnd     string                         `json:"window_end,omitempty"`
 	Reports       []IssueReport                  `json:"reports"`
@@ -42,7 +43,7 @@ type IssueReport struct {
 
 func MakeTask(j *model.DiagnosisJob, r model.DiagnosisRun) Task {
 	i := Issue(j, r.IssueID)
-	t := Task{JobID: j.ID, Run: r, Issue: *i, Agent: Agent(j, i.AgentID), Workflow: j.Workflow.Name + "\n" + j.Workflow.Description}
+	t := Task{JobID: j.ID, Run: r, Issue: *i, Agent: Agent(j, i.AgentID), Symptom: j.Symptom, Workflow: j.Symptom}
 	t.WindowStart, t.WindowEnd = j.WindowStart, j.WindowEnd
 	t.Collaborators = Collaborators(j)
 	t.Tools = ToolCatalog()
@@ -212,7 +213,7 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 	modelTask.Tools = CompactToolCatalog(t.Tools)
 	data, _ := json.Marshal(modelTask)
 	if len(data) > 160000 {
-		return model.DiagnosisFinding{}, errors.New("task context exceeds budget; narrow workflow scope")
+		return model.DiagnosisFinding{}, errors.New("task context exceeds budget; narrow diagnosis scope")
 	}
 	// The Manager's catalog travels in every task, including native session
 	// continuations whose system prompt is only sent on their first turn.

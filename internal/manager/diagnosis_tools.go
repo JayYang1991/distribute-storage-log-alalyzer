@@ -23,28 +23,24 @@ import (
 )
 
 func diagnosisFileAllowed(issue model.DiagnosisIssue, path string) bool {
-	if issue.Stage == nil || filepath.IsAbs(path) || strings.Contains(path, "\\") || strings.Contains(path, "..") || model.IsInternalIndexFile(path) {
+	if filepath.IsAbs(path) || strings.Contains(path, "\\") || strings.Contains(path, "..") || model.IsInternalIndexFile(path) {
 		return false
 	}
-	st := issue.Stage
-	if st.FilePath != "" && filepath.ToSlash(filepath.Clean(st.FilePath)) == filepath.ToSlash(filepath.Clean(path)) {
+	p := strings.ToLower(filepath.ToSlash(path))
+	ext := filepath.Ext(p)
+	if ext == ".secret" || ext == ".key" || ext == ".pem" || strings.Contains(p, "/.") || strings.HasPrefix(filepath.Base(p), ".") || strings.Contains(p, "hidden/") || strings.Contains(p, "private") {
+		return false
+	}
+	if issue.Component == "" || issue.Component == "General" || issue.Kind == "root" || issue.Kind == "synthesis" {
 		return true
 	}
-	for _, pat := range strings.FieldsFunc(st.FilePattern, func(r rune) bool { return r == '|' || r == ',' }) {
-		pat = strings.ToLower(strings.TrimSpace(pat))
-		if pat == "" {
-			continue
-		}
-		p := strings.ToLower(filepath.ToSlash(path))
-		if ok, _ := filepath.Match(pat, filepath.Base(p)); ok {
-			return true
-		}
-		if ok, _ := filepath.Match(pat, p); ok {
-			return true
-		}
-		if !strings.ContainsAny(pat, "*?[") && strings.Contains(p, pat) {
-			return true
-		}
+	comp := strings.ToLower(issue.Component)
+	if strings.Contains(filepath.Base(p), comp) || strings.Contains(p, comp) {
+		return true
+	}
+	base := filepath.Base(p)
+	if base == "messages" || base == "syslog" || base == "dmesg" || strings.HasPrefix(base, "messages.") || strings.HasPrefix(base, "syslog.") || ext == ".conf" || ext == ".cfg" || ext == ".ini" {
+		return true
 	}
 	return false
 }
@@ -424,9 +420,6 @@ func (s *Server) scanDiagnosisFile(ctx context.Context, a *model.LogArchive, i m
 	}
 	levels := []string{"WARN", "ERROR", "CRITICAL", "FATAL"}
 	options := model.SingleFileAIScanOptions{StartTime: start, EndTime: end}
-	if i.Stage != nil && len(i.Stage.TargetLevels) > 0 {
-		levels = i.Stage.TargetLevels
-	}
 	if a.StorageNodeIP != "" && a.StorageNodePort > 0 && a.StorageNodeID != "manager_primary" {
 		body, _ := json.Marshal(model.WorkerScanFileRequest{ArchiveID: a.ID, ExtractPath: a.ExtractPath, FilePath: file, TargetLevels: levels, MaxEvents: 20, NoiseRules: rules, Options: options})
 		endpoint := fmt.Sprintf("http://%s:%d/api/worker/storage/scan-file", a.StorageNodeIP, a.StorageNodePort)

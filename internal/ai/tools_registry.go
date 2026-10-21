@@ -702,46 +702,20 @@ func (tr *ToolRegistry) registerDefaultTools() {
 		},
 	})
 
-	// 11. analyze_business_workflow (业务流程阶段投影)
+	// 11. analyze_business_workflow (业务流程定义已升级为SRE协同排查)
 	tr.Register(&ToolContract{
 		Name:               "analyze_business_workflow",
 		Aliases:            []string{"AnalyzeBusinessWorkflow"},
-		Description:        "分析当前高危异常事件所对应的分布式系统业务流程断裂阶段",
+		Description:        "分析当前高危异常事件所对应的业务流程（已全面切换为SRE智能体调度）",
 		RequiredPermission: model.PermArchiveView,
 		Timeout:            2 * time.Second,
 		Handler: func(ctx context.Context, env *ToolEnvironment, actionInput string) (*model.ToolResult, error) {
-			var workflows []model.AIWorkflowDefinition
-			if env.Store != nil {
-				workflows, _ = env.Store.GetAIWorkflows()
-			}
-			if len(workflows) == 0 {
-				workflows = GetDefaultWorkflows()
-			}
-			ca := NewContextAssembler(AssemblerOptions{
-				Workflows: workflows,
-			})
-			events := []model.DiagnosisEvent{}
-			if env.Report != nil {
-				events = env.Report.Events
-			}
-			wf, stage := ca.ProjectWorkflowStage(events)
-			if wf == nil || stage == "" {
-				return &model.ToolResult{
-					Status:  "success",
-					RawText: fmt.Sprintf("[Observation: 未匹配到已知业务流程断裂阶段 (基于 %d 个特征事件分析)]", len(events)),
-					Data: map[string]any{
-						"workflow":     "UNKNOWN",
-						"broken_stage": "UNKNOWN",
-					},
-				}, nil
-			}
 			return &model.ToolResult{
 				Status:  "success",
-				RawText: fmt.Sprintf("[Observation: 关联业务流程: %s (%s), 识别断裂阶段: %s (基于 %d 个特征事件投影)]", wf.Name, wf.ID, stage, len(events)),
+				RawText: "[Observation: 业务流程定义已停用，系统已全面升级为 SRE 智能体协同排查与因果推演]",
 				Data: map[string]any{
-					"workflow":     wf.Name,
-					"workflow_id":  wf.ID,
-					"broken_stage": stage,
+					"workflow":     "UNKNOWN",
+					"broken_stage": "UNKNOWN",
 				},
 			}, nil
 		},

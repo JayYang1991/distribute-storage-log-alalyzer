@@ -67,39 +67,53 @@ func ValidateConfig(cfg model.DiagnosisConfig) error {
 	return nil
 }
 
-func Component(stage model.AIWorkflowStage) string {
-	if stage.ComponentName != "" {
-		return stage.ComponentName
+func selectDispatchedComponents(symptom string, cfg model.DiagnosisConfig) []string {
+	if len(cfg.Bindings) == 0 {
+		return []string{"General"}
 	}
-	if stage.TargetModule != "" {
-		return stage.TargetModule
+	symptomLower := strings.ToLower(symptom)
+	var matched []string
+	for _, b := range cfg.Bindings {
+		comp := b.Component
+		if strings.Contains(symptomLower, strings.ToLower(comp)) {
+			matched = append(matched, comp)
+		}
 	}
-	return stage.Name
+	if len(matched) > 0 {
+		return matched
+	}
+	var all []string
+	for _, b := range cfg.Bindings {
+		all = append(all, b.Component)
+	}
+	return all
 }
 
-func NewJob(owner, archive string, wf model.AIWorkflowDefinition, cfg model.DiagnosisConfig) (*model.DiagnosisJob, error) {
+func NewJob(owner, archive, symptom string, cfg model.DiagnosisConfig) (*model.DiagnosisJob, error) {
 	if err := ValidateConfig(cfg); err != nil {
 		return nil, err
 	}
-	if len(wf.Stages) == 0 || len(wf.Stages) > 32 {
-		return nil, errors.New("workflow must contain 1..32 stages")
+	symptom = strings.TrimSpace(symptom)
+	if symptom == "" {
+		return nil, errors.New("symptom description is required")
 	}
 	now := time.Now().UTC()
 	j := &model.DiagnosisJob{
 		ID:            ID("dia-"),
 		Owner:         owner,
 		ArchiveID:     archive,
-		Workflow:      wf,
+		Symptom:       symptom,
 		Config:        cfg,
 		CreatedAt:     now,
 		Blackboard:    model.IncidentBlackboard{Events: []model.BlackboardEvent{}, Hypotheses: []model.BlackboardHypothesis{}},
 		HumanGuidance: []model.DiagnosisHumanGuidance{},
 	}
-	root := model.DiagnosisIssue{ID: ID("issue-"), Kind: "root", Title: wf.Name, AgentID: cfg.SREAgentID, Status: "in_progress", Phase: "component_analysis"}
+	root := model.DiagnosisIssue{ID: ID("issue-"), Kind: "root", Title: symptom, AgentID: cfg.SREAgentID, Status: "in_progress", Phase: "triage"}
 	j.Issues = append(j.Issues, root)
+
+	targetComponents := selectDispatchedComponents(symptom, cfg)
 	deps := []string{}
-	for _, stage := range wf.Stages {
-		comp := Component(stage)
+	for _, comp := range targetComponents {
 		agent := ""
 		for _, b := range cfg.Bindings {
 			if b.Component == comp {
@@ -107,8 +121,17 @@ func NewJob(owner, archive string, wf model.AIWorkflowDefinition, cfg model.Diag
 				break
 			}
 		}
-		st := stage
-		issue := model.DiagnosisIssue{ID: ID("issue-"), ParentID: root.ID, Kind: "component", Title: stage.Name + " / " + comp, Component: comp, Stage: &st, AgentID: agent, Status: "todo", Phase: "queued", QueuedAt: now}
+		issue := model.DiagnosisIssue{
+			ID:        ID("issue-"),
+			ParentID:  root.ID,
+			Kind:      "component",
+			Title:     "排查 " + comp + " 异常：" + boundedText(symptom, 60),
+			Component: comp,
+			AgentID:   agent,
+			Status:    "todo",
+			Phase:     "queued",
+			QueuedAt:  now,
+		}
 		j.Issues = append(j.Issues, issue)
 		if agent == "" {
 			missing := &j.Issues[len(j.Issues)-1]
@@ -119,8 +142,18 @@ func NewJob(owner, archive string, wf model.AIWorkflowDefinition, cfg model.Diag
 		}
 		deps = append(deps, issue.ID)
 	}
-	j.Issues = append(j.Issues, model.DiagnosisIssue{ID: ID("issue-"), ParentID: root.ID, Kind: "synthesis", Title: "SRE 跨组件因果分析与最终报告", AgentID: cfg.SREAgentID, Dependencies: deps, Status: "todo", Phase: "waiting_dependencies"})
-	Event(j, root.ID, "job.created", "诊断任务及组件子 Issue 已创建")
+
+	j.Issues = append(j.Issues, model.DiagnosisIssue{
+		ID:           ID("issue-"),
+		ParentID:     root.ID,
+		Kind:         "synthesis",
+		Title:        "SRE 跨组件因果分析与最终报告",
+		AgentID:      cfg.SREAgentID,
+		Dependencies: deps,
+		Status:       "todo",
+		Phase:        "waiting_dependencies",
+	})
+	Event(j, root.ID, "job.created", "SRE 智能体已创建诊断任务并完成初次专业分发")
 	return j, nil
 }
 
@@ -309,7 +342,7 @@ func ValidateFinding(j *model.DiagnosisJob, issue *model.DiagnosisIssue, f model
 			}
 		}
 		if !from || !to || link.From == link.To {
-			return errors.New("causal link must reference different workflow components")
+			return errors.New("causal link must reference different components")
 		}
 		for _, id := range link.EvidenceIDs {
 			if !ids[id] {
@@ -342,7 +375,7 @@ func ValidateFinding(j *model.DiagnosisJob, issue *model.DiagnosisIssue, f model
 			}
 		}
 		if !found || len(f.Hypotheses) == 0 || f.Verdict == "insufficient" {
-			return errors.New("root cause must name a workflow component with supporting hypothesis")
+			return errors.New("root cause must name a component with supporting hypothesis")
 		}
 	}
 	if len(f.Followups) > 4 {

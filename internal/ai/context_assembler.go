@@ -2,7 +2,6 @@ package ai
 
 import (
 	"fmt"
-	"regexp"
 	"sort"
 	"strings"
 
@@ -12,14 +11,12 @@ import (
 // AssemblerOptions 上下文组装选项
 type AssemblerOptions struct {
 	GlossaryTerms []model.AIGlossaryTerm
-	Workflows     []model.AIWorkflowDefinition
 	NoiseRules    []model.AINoiseRule
 }
 
 // ContextAssembler AI 上下文组装与降噪引擎
 type ContextAssembler struct {
 	terms      []model.AIGlossaryTerm
-	workflows  []model.AIWorkflowDefinition
 	noiseIndex *NoiseIndex
 }
 
@@ -27,7 +24,6 @@ type ContextAssembler struct {
 func NewContextAssembler(opts AssemblerOptions) *ContextAssembler {
 	return &ContextAssembler{
 		terms:      opts.GlossaryTerms,
-		workflows:  opts.Workflows,
 		noiseIndex: NewNoiseIndex(opts.NoiseRules),
 	}
 }
@@ -40,8 +36,6 @@ type AssemblyResult struct {
 	DynamicUserPrompt  string
 	MetricAnomalies    []model.MetricAnomaly
 	MatchedTerms       []model.AIGlossaryTerm
-	AffectedWorkflow   *model.AIWorkflowDefinition
-	BrokenStage        string
 	IgnoredNoises      []string
 	CleanedEvents      []model.DiagnosisEvent
 }
@@ -93,10 +87,7 @@ func (ca *ContextAssembler) AssembleWithOptions(rep *model.DiagnosisReport, anom
 		}
 	}
 
-	// 3. 业务流程状态机投影与断裂点分析 (Workflow Projection)
-	res.AffectedWorkflow, res.BrokenStage = ca.projectWorkflow(res.CleanedEvents)
-
-	// 4. 构建可缓存的静态 System Prompt 与高纯度 User Prompt
+	// 3. 构建可缓存的静态 System Prompt 与高纯度 User Prompt
 	res.StaticSystemPrompt = ca.renderSystemPrompt(rep)
 	res.SystemPrompt = res.StaticSystemPrompt
 	res.DynamicUserPrompt = ca.renderPrompt(rep, res)
@@ -137,43 +128,9 @@ func (ca *ContextAssembler) renderSystemPrompt(rep *model.DiagnosisReport) strin
 	sb.WriteString("#### 2. 【根本原因分析 (RCA)】\n")
 	sb.WriteString("明确指出最底层的物理或逻辑根因，并结合内部专有术语解释机理，关键主张标注 [依据: 文件名:L行号]。\n\n")
 	sb.WriteString("#### 3. 【业务流程受阻评估】\n")
-	sb.WriteString("说明故障在哪一个业务时序阶段卡滞，并解释该卡滞是如何导致上层应用产生不可用超时的。\n")
+	sb.WriteString("说明故障在哪些组件卡滞，并解释该卡滞是如何导致上层应用产生不可用超时的。\n")
 
 	return sb.String()
-}
-
-// ProjectWorkflowStage 导出给 ToolRegistry 使用的业务流程阶段投影
-func (ca *ContextAssembler) ProjectWorkflowStage(events []model.DiagnosisEvent) (*model.AIWorkflowDefinition, string) {
-	return ca.projectWorkflow(events)
-}
-
-// projectWorkflow 投影事件到业务流程并检测卡滞/断裂阶段
-func (ca *ContextAssembler) projectWorkflow(events []model.DiagnosisEvent) (*model.AIWorkflowDefinition, string) {
-	if len(ca.workflows) == 0 || len(events) == 0 {
-		return nil, ""
-	}
-
-	for i := range ca.workflows {
-		wf := &ca.workflows[i]
-		for _, st := range wf.Stages {
-			stageUpper := strings.ToUpper(st.Name)
-			stageWords := strings.ReplaceAll(stageUpper, "_", " ")
-			var reg *regexp.Regexp
-			if st.SuccessPattern != "" {
-				reg, _ = regexp.Compile(st.SuccessPattern)
-			}
-			for _, ev := range events {
-				textUpper := strings.ToUpper(ev.RuleName + " " + ev.MatchedContent)
-				if strings.Contains(textUpper, stageUpper) ||
-					strings.Contains(textUpper, stageWords) ||
-					(reg != nil && reg.MatchString(ev.MatchedContent)) {
-					return wf, st.Name
-				}
-			}
-		}
-	}
-
-	return nil, ""
 }
 
 // renderPrompt 组装提供给大模型输入的结构化 Prompt
@@ -205,24 +162,7 @@ func (ca *ContextAssembler) renderPrompt(rep *model.DiagnosisReport, asm Assembl
 		sb.WriteString("\n")
 	}
 
-	// 三、业务流程断裂分析
-	if asm.AffectedWorkflow != nil {
-		sb.WriteString("### 三、关联的核心业务流程状态机与异常断裂点\n")
-		sb.WriteString(fmt.Sprintf("- **业务流程**: %s (`%s`)\n", asm.AffectedWorkflow.Name, asm.AffectedWorkflow.ID))
-		sb.WriteString(fmt.Sprintf("- **流程简介**: %s\n", asm.AffectedWorkflow.Description))
-		sb.WriteString(fmt.Sprintf("- **定位到的流程阻断/异常阶段**: ❌ **`%s`**\n", asm.BrokenStage))
-		sb.WriteString("- **标准阶段时序参照**:\n")
-		for _, st := range asm.AffectedWorkflow.Stages {
-			mark := "✔"
-			if st.Name == asm.BrokenStage {
-				mark = "❌ [异常受阻]"
-			}
-			sb.WriteString(fmt.Sprintf("  - 步骤 %d: %s (%s ➔ %s) %s\n", st.Step, st.Name, st.SourceModule, st.TargetModule, mark))
-		}
-		sb.WriteString("\n")
-	}
-
-	// 四、已排除的伪错误与干扰项
+	// 三、已排除的伪错误与干扰项
 	if len(asm.IgnoredNoises) > 0 {
 		sb.WriteString("### 四、经系统预检已排除的【误打/良性干扰日志】(请勿采纳为本次故障的根因):\n")
 		limit := len(asm.IgnoredNoises)

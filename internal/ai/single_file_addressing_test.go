@@ -260,7 +260,7 @@ func TestParallelReduction_Deterministic(t *testing.T) {
 			}
 			// 抹平动态物理执行耗时波动，聚焦验证聚类、排序、EvidenceID与事件语义确定性
 			stats.DurationMs = 10
-			prompt := RenderSingleFilePromptWithBudget("parallel_test.log", stats, events, nil, nil, "qwen2.5-coder", GetDefaultTokenSpecManager())
+			prompt := RenderSingleFilePromptWithBudget("parallel_test.log", stats, events, nil, "qwen2.5-coder", GetDefaultTokenSpecManager())
 
 			lock.Lock()
 			defer lock.Unlock()

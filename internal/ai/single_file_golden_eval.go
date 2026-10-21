@@ -266,7 +266,7 @@ func EvaluateSingleFileGoldenCase(casesDir string, c SingleFileGoldenCase, isLiv
 	// 3. 运行真实预算选择 (SelectPromptEvents 截取最多 25 个核心特征事件) 并渲染提示词
 	selectedEvents := SelectPromptEvents(events, 25)
 	tokenMgr := GetDefaultTokenSpecManager()
-	prompt := RenderSingleFilePromptWithBudget(c.LogFile, stats, events, nil, nil, "gemini-3.8-flash-medium", tokenMgr)
+	prompt := RenderSingleFilePromptWithBudget(c.LogFile, stats, events, nil, "gemini-3.8-flash-medium", tokenMgr)
 	if len(c.ExpectedSourceSpans) > 0 && len(prompt) == 0 {
 		res.Status = "FAIL"
 		res.Warnings = append(res.Warnings, "预算自适应裁剪错误地清空了提示词内容")

@@ -14,12 +14,10 @@ import (
 
 func TestContextAssembler(t *testing.T) {
 	glossary := GetDefaultGlossary()
-	workflows := GetDefaultWorkflows()
 	noiseRules := GetDefaultNoiseRules()
 
 	ca := NewContextAssembler(AssemblerOptions{
 		GlossaryTerms: glossary,
-		Workflows:     workflows,
 		NoiseRules:    noiseRules,
 	})
 
@@ -98,23 +96,9 @@ func TestContextAssembler(t *testing.T) {
 		t.Errorf("未能成功识别专有术语 PEER_WAL_COMMIT")
 	}
 
-	// 4. 验证业务流程状态机断裂点定位
-	if res.AffectedWorkflow == nil {
-		t.Fatalf("未能成功识别受影响业务流程")
-	}
-	if res.AffectedWorkflow.ID != "WRITE_DATA_FLOW" {
-		t.Errorf("流程识别不符: %s", res.AffectedWorkflow.ID)
-	}
-	if res.BrokenStage != "PEER_WAL_COMMIT" {
-		t.Errorf("断裂阶段识别不符: %s (预期 PEER_WAL_COMMIT)", res.BrokenStage)
-	}
-
-	// 5. 验证 Prompt 与 SystemPrompt 内容完整度
+	// 4. 验证 Prompt 与 SystemPrompt 内容完整度
 	if !strings.Contains(res.Prompt, "CHUNK_SEAL") {
 		t.Errorf("Prompt 未包含术语释义")
-	}
-	if !strings.Contains(res.Prompt, "PEER_WAL_COMMIT") {
-		t.Errorf("Prompt 未包含断裂阶段")
 	}
 	if !strings.Contains(res.Prompt, "已排除的【误打/良性干扰日志】") {
 		t.Errorf("Prompt 未包含消噪说明")
@@ -163,7 +147,6 @@ func TestStreamingClient_ExternalLLM(t *testing.T) {
 
 	ca := NewContextAssembler(AssemblerOptions{
 		GlossaryTerms: GetDefaultGlossary(),
-		Workflows:     GetDefaultWorkflows(),
 		NoiseRules:    GetDefaultNoiseRules(),
 	})
 

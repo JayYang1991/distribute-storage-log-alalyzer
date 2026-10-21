@@ -43,7 +43,7 @@ type DiagnosisJob struct {
 	ID            string                   `json:"id"`
 	Owner         string                   `json:"owner"`
 	ArchiveID     string                   `json:"archive_id"`
-	Workflow      AIWorkflowDefinition     `json:"workflow"`
+	Symptom       string                   `json:"symptom"`
 	Config        DiagnosisConfig          `json:"config"`
 	Revision      int                      `json:"revision"`
 	Priority      int                      `json:"priority"`
@@ -96,7 +96,6 @@ type DiagnosisIssue struct {
 	Title                string            `json:"title"`
 	Question             string            `json:"question,omitempty"`
 	Component            string            `json:"component,omitempty"`
-	Stage                *AIWorkflowStage  `json:"stage,omitempty"`
 	AgentID              string            `json:"agent_id"`
 	Dependencies         []string          `json:"dependencies,omitempty"`
 	SourceIssueID        string            `json:"source_issue_id,omitempty"`

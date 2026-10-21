@@ -59,28 +59,20 @@ func NewService(s *store.Store, defaultCfg model.AIConfig) (*Service, error) {
 		_ = s.SaveAIGlossary(glossary)
 	}
 
-	// 3. 检查并初始化核心业务流程
-	workflows, err := s.GetAIWorkflows()
-	if err != nil || len(workflows) == 0 {
-		workflows = GetDefaultWorkflows()
-		_ = s.SaveAIWorkflows(workflows)
-	}
-
-	// 4. 检查并初始化误报抑制规则
+	// 3. 检查并初始化误报抑制规则
 	noiseRules, err := s.GetAINoiseRules()
 	if err != nil || len(noiseRules) == 0 {
 		noiseRules = GetDefaultNoiseRules()
 		_ = s.SaveAINoiseRules(noiseRules)
 	}
 
-	// 5. 初始化 Client 与 Assembler
+	// 4. 初始化 Client 与 Assembler
 	if strings.TrimSpace(svc.cfg.BaseURL) == "" && len(svc.cfg.Models) > 0 {
 		svc.cfg.SyncActiveFields()
 	}
 	svc.client = NewClient(svc.cfg)
 	svc.assembler = NewContextAssembler(AssemblerOptions{
 		GlossaryTerms: glossary,
-		Workflows:     workflows,
 		NoiseRules:    noiseRules,
 	})
 
@@ -100,12 +92,10 @@ func (s *Service) ReloadKnowledge() error {
 	defer s.mu.Unlock()
 
 	glossary, _ := s.store.GetAIGlossary()
-	workflows, _ := s.store.GetAIWorkflows()
 	noiseRules, _ := s.store.GetAINoiseRules()
 
 	s.assembler = NewContextAssembler(AssemblerOptions{
 		GlossaryTerms: glossary,
-		Workflows:     workflows,
 		NoiseRules:    noiseRules,
 	})
 	return nil
@@ -301,7 +291,6 @@ func (s *Service) StreamAnalyzeReportWithOptions(ctx context.Context, username s
 	result := &model.AIAnalysisResult{
 		Status:           "completed",
 		ModelName:        cfg.Model,
-		BrokenStage:      asm.BrokenStage,
 		IgnoredNoises:    asm.IgnoredNoises,
 		MetricAnomalies:  anomalies,
 		CacheHitTokens:   usage.PromptCacheHitTokens,
@@ -333,12 +322,9 @@ func (s *Service) StreamAnalyzeReportWithOptions(ctx context.Context, username s
 	// 提取根因推断摘要
 	if len(asm.CleanedEvents) > 0 {
 		result.RootCause = asm.CleanedEvents[0].RuleName + " (" + asm.CleanedEvents[0].MatchedContent + ")"
-		if asm.BrokenStage != "" {
-			result.PropagationChain = []string{
-				"阶段阻塞: " + asm.BrokenStage,
-				"节点告警: " + asm.CleanedEvents[0].RuleName,
-				"业务超时",
-			}
+		result.PropagationChain = []string{
+			"节点告警: " + asm.CleanedEvents[0].RuleName,
+			"业务超时",
 		}
 	} else {
 		result.RootCause = "未检出高危分布式系统故障"
@@ -509,7 +495,6 @@ type SingleFileExecutionSnapshot struct {
 	FaultRules          []*model.Rule
 	RuleVersion         string
 	Terms               []model.AIGlossaryTerm
-	Workflows           []model.AIWorkflowDefinition
 	KnowledgeVersion    string
 	EffectiveTemp       string
 	EffectiveOutput     int
@@ -530,7 +515,6 @@ func (s *Service) captureExecutionSnapshot(
 	s.mu.RLock()
 	noiseIndex := s.assembler.noiseIndex
 	terms := s.assembler.terms
-	workflows := s.assembler.workflows
 	s.mu.RUnlock()
 
 	var activeNoiseRules []model.AINoiseRule
@@ -549,7 +533,7 @@ func (s *Service) captureExecutionSnapshot(
 	}
 
 	ruleVersion := CalculateRuleVersion(activeNoiseRules, faultRules)
-	knowledgeVersion := CalculateKnowledgeVersion(terms, workflows)
+	knowledgeVersion := CalculateKnowledgeVersion(terms)
 	// Cache identity follows saved configuration, independent of metadata cache warmup.
 	effectiveOutput := effectiveOutputForSpec(cfg, ModelSpec{ContextWindow: cfg.ContextWindow, MaxOutputTokens: 8192})
 	effectiveTemp := strconv.FormatFloat(cfg.GetEffectiveTemperature(), 'g', -1, 64)
@@ -582,7 +566,6 @@ func (s *Service) captureExecutionSnapshot(
 		FaultRules:          faultRules,
 		RuleVersion:         ruleVersion,
 		Terms:               terms,
-		Workflows:           workflows,
 		KnowledgeVersion:    knowledgeVersion,
 		EffectiveTemp:       effectiveTemp,
 		EffectiveOutput:     effectiveOutput,
@@ -631,7 +614,6 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 	cfg := snap.Cfg
 	noiseIndex := snap.NoiseIndex
 	terms := snap.Terms
-	workflows := snap.Workflows
 	opts.FaultRules = snap.FaultRules
 	currentRuleVersion := snap.RuleVersion
 	cacheKey := snap.CacheKey
@@ -887,7 +869,7 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 
 	effectiveOutput := client.effectiveOutput()
 	reserve := 512
-	prompt := RenderSingleFilePromptWithBudget(relPath, stats, events, terms, workflows, cfg.Model, tokenMgr,
+	prompt := RenderSingleFilePromptWithBudget(relPath, stats, events, terms, cfg.Model, tokenMgr,
 		SingleFilePromptBudget{ContextWindow: spec.ContextWindow, OutputTokens: effectiveOutput, OverheadTokens: toolsPromptCost + reserve})
 	dynamicTokens := tokenMgr.EstimateTokens(prompt)
 
@@ -1456,34 +1438,6 @@ func (s *Service) StreamSingleFileChat(
 	}
 
 	return nil
-}
-
-// StreamAnalyzeWorkflowForUser 针对客户自定义业务流程执行多组件日志分治扫描、白名单消噪与全局因果汇总推演
-func (s *Service) StreamAnalyzeWorkflowForUser(
-	ctx context.Context,
-	username string,
-	archiveExtractPath string,
-	workflow model.AIWorkflowDefinition,
-	cbs WorkflowPipelineCallbacks,
-) (*model.WorkflowAIAnalysisResult, error) {
-	client, cfg := s.getClientForUser(username)
-
-	// 100% 全量复用现有的全局日志过滤规则库 (AINoiseRule)
-	noiseRules, err := s.store.GetAINoiseRules()
-	if err != nil {
-		noiseRules = nil
-	}
-
-	return ExecuteWorkflowPipeline(
-		ctx,
-		archiveExtractPath,
-		workflow,
-		noiseRules,
-		client,
-		cfg.Model,
-		cfg.Provider,
-		cbs,
-	)
 }
 
 // TestConfig 验证指定的大模型配置是否可用

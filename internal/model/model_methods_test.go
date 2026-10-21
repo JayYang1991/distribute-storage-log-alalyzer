@@ -331,31 +331,3 @@ func TestAIGlossaryTerm_MatchesCategory(t *testing.T) {
 		t.Error("Generic term should match empty category")
 	}
 }
-
-func TestAIWorkflowDefinition_MatchesCategory(t *testing.T) {
-	wfAll := &AIWorkflowDefinition{StorageType: "ALL"}
-	if !wfAll.MatchesCategory("Ceph") {
-		t.Error("StorageType ALL should match Ceph")
-	}
-
-	wfWildcard := &AIWorkflowDefinition{StorageType: "*"}
-	if !wfWildcard.MatchesCategory("HDFS") {
-		t.Error("StorageType * should match HDFS")
-	}
-
-	wfMulti := &AIWorkflowDefinition{StorageType: "Ceph, Kubernetes"}
-	if !wfMulti.MatchesCategory("ceph") {
-		t.Error("should match ceph")
-	}
-	if !wfMulti.MatchesCategory("Kubernetes") {
-		t.Error("should match Kubernetes")
-	}
-	if wfMulti.MatchesCategory("GlusterFS") {
-		t.Error("should not match GlusterFS")
-	}
-
-	wfEmpty := &AIWorkflowDefinition{StorageType: ""}
-	if !wfEmpty.MatchesCategory("") {
-		t.Error("empty storage type should match empty target (Generic)")
-	}
-}

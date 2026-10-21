@@ -96,20 +96,25 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 							gaps++
 						}
 					}
-					out = append(out, map[string]interface{}{"id": j.ID, "archive_id": j.ArchiveID, "title": j.Workflow.Name, "status": j.Issues[0].Status, "created_at": j.CreatedAt, "issue_count": len(j.Issues), "problem_count": len(j.Problems), "unverified_count": gaps})
+					out = append(out, map[string]interface{}{"id": j.ID, "archive_id": j.ArchiveID, "title": j.Symptom, "status": j.Issues[0].Status, "created_at": j.CreatedAt, "issue_count": len(j.Issues), "problem_count": len(j.Problems), "unverified_count": gaps})
 				}
 			}
 			diagnosisJSON(w, 200, out)
 		case http.MethodPost:
 			var body struct {
-				ArchiveID   string                     `json:"archive_id"`
-				Workflow    model.AIWorkflowDefinition `json:"workflow"`
-				Priority    int                        `json:"priority"`
-				WindowStart string                     `json:"window_start,omitempty"`
-				WindowEnd   string                     `json:"window_end,omitempty"`
+				ArchiveID   string `json:"archive_id"`
+				Symptom     string `json:"symptom"`
+				Priority    int    `json:"priority"`
+				WindowStart string `json:"window_start,omitempty"`
+				WindowEnd   string `json:"window_end,omitempty"`
 			}
 			if err := diagnosisDecode(w, r, &body); err != nil {
 				diagnosisError(w, err)
+				return
+			}
+			body.Symptom = strings.TrimSpace(body.Symptom)
+			if body.Symptom == "" {
+				http.Error(w, "请提供具体的故障现象描述", 400)
 				return
 			}
 			if !s.canUserAccessArchive(u, body.ArchiveID) {
@@ -126,7 +131,7 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 				diagnosisError(w, e)
 				return
 			}
-			job, e := diagnosis.NewJob(u.Username, body.ArchiveID, body.Workflow, cfg)
+			job, e := diagnosis.NewJob(u.Username, body.ArchiveID, body.Symptom, cfg)
 			if e != nil {
 				diagnosisError(w, e)
 				return
