@@ -101,3 +101,48 @@ func TestAIConfigContextWindowFollowsActiveProfile(t *testing.T) {
 		t.Fatal("manual context not restored")
 	}
 }
+
+func TestArchiveCopilotVisibility(t *testing.T) {
+	// 1. 默认 nil 时返回 true
+	var cfg AIConfig
+	if !cfg.IsArchiveCopilotBtnVisible() {
+		t.Errorf("expected default IsArchiveCopilotBtnVisible to be true")
+	}
+
+	// 2. 显式设为 false 时返回 false
+	f := false
+	cfg.ShowArchiveCopilotBtn = &f
+	if cfg.IsArchiveCopilotBtnVisible() {
+		t.Errorf("expected IsArchiveCopilotBtnVisible to be false when configured false")
+	}
+
+	// 3. 显式设为 true 时返回 true
+	tr := true
+	cfg.ShowArchiveCopilotBtn = &tr
+	if !cfg.IsArchiveCopilotBtnVisible() {
+		t.Errorf("expected IsArchiveCopilotBtnVisible to be true when configured true")
+	}
+
+	// 4. 用户权限测试：空权限存量普通用户默认拥有 PermArchiveCopilot
+	normalUserLegacy := &User{Role: "user", Permissions: nil}
+	if !normalUserLegacy.HasPermission(PermArchiveCopilot) {
+		t.Errorf("expected legacy user with empty permissions to have PermArchiveCopilot")
+	}
+
+	// 5. 显式配置权限的普通用户：具备 PermArchiveCopilot 时返回 true，未配置时返回 false
+	normalUserWithPerm := &User{Role: "user", Permissions: []string{PermArchiveView, PermArchiveCopilot}}
+	if !normalUserWithPerm.HasPermission(PermArchiveCopilot) {
+		t.Errorf("expected user with PermArchiveCopilot to have permission")
+	}
+
+	normalUserWithoutPerm := &User{Role: "user", Permissions: []string{PermArchiveView}}
+	if normalUserWithoutPerm.HasPermission(PermArchiveCopilot) {
+		t.Errorf("expected user without PermArchiveCopilot to NOT have permission")
+	}
+
+	// 6. 管理员始终拥有权限
+	adminUser := &User{Role: RoleAdmin, Permissions: []string{}}
+	if !adminUser.HasPermission(PermArchiveCopilot) {
+		t.Errorf("expected admin user to always have PermArchiveCopilot")
+	}
+}

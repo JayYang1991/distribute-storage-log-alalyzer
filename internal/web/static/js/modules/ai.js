@@ -971,6 +971,12 @@
         autoCritGroup.style.display = isAdmin ? "flex" : "none";
       }
 
+      // 归档列表 Copilot 按钮开关：仅超级管理员在系统全局配置模式下可见
+      const showArchiveCopilotGroup = document.getElementById("ai-cfg-show-archive-copilot-group");
+      if (showArchiveCopilotGroup) {
+        showArchiveCopilotGroup.style.display = (this._currentAIScope === "system" && isAdmin) ? "flex" : "none";
+      }
+
       const url = this._currentAIScope === "system" && isAdmin ? "/api/ai/config?scope=system" : "/api/ai/config";
       const res = await this.api(url);
       if (!res.ok) throw new Error(await res.text());
@@ -982,6 +988,10 @@
 
       document.getElementById("ai-cfg-enabled").checked = cfg.enabled !== false;
       document.getElementById("ai-cfg-auto-critical").checked = !!cfg.auto_analyze_critical;
+      const showArchiveCopilotCheckbox = document.getElementById("ai-cfg-show-archive-copilot");
+      if (showArchiveCopilotCheckbox) {
+        showArchiveCopilotCheckbox.checked = cfg.show_archive_copilot_btn !== false;
+      }
 
       // 更新隔离归属徽标与重置按钮状态
       const badge = document.getElementById("ai-cfg-badge");
@@ -992,6 +1002,7 @@
       const isSystemMode = this._currentAIScope === "system" && isAdmin;
 
       if (isSystemMode) {
+        if (showArchiveCopilotGroup) showArchiveCopilotGroup.style.display = "flex";
         badge.textContent = "⚙️ 系统全局默认配置 (管理员模式)";
         badge.style.background = "rgba(234, 179, 8, 0.2)";
         badge.style.color = "#eab308";
@@ -1301,6 +1312,8 @@
     const apiKey = document.getElementById("ai-cfg-apikey").value.trim();
     const timeoutSec = parseInt(document.getElementById("ai-cfg-timeout").value, 10) || 600;
     const autoCrit = document.getElementById("ai-cfg-auto-critical").checked;
+    const showArchiveCopilotEl = document.getElementById("ai-cfg-show-archive-copilot");
+    const showArchiveCopilot = showArchiveCopilotEl ? showArchiveCopilotEl.checked : true;
     const tempNum = parseFloat(document.getElementById("ai-cfg-temperature-num").value) || 0.35;
 
     const maxTokensEl = document.getElementById("ai-cfg-maxtokens");
@@ -1390,7 +1403,8 @@
       context_window: activeProfile ? activeProfile.context_window : contextWindow,
       active_model_id: activeId,
       models: models,
-      auto_analyze_critical: autoCrit
+      auto_analyze_critical: autoCrit,
+      show_archive_copilot_btn: showArchiveCopilot
     };
 
     const postURL = isSystemScope ? "/api/ai/config?scope=system" : "/api/ai/config";
@@ -1407,6 +1421,10 @@
         scope: isSystemScope ? "system" : "user"
       };
       this._editingModelId = activeId;
+      if (this.currentUser && isSystemScope) {
+        this.currentUser.archive_copilot_visible = this.currentUser.role === "admin" || showArchiveCopilot;
+        if (typeof this.renderArchives === "function") this.renderArchives();
+      }
 
       await this.loadEffectiveAIConfig();
       if (configToken !== this.token || configEpoch !== (this._aiConfigEpoch || 0)) return;

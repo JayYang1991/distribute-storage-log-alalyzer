@@ -1823,21 +1823,22 @@ func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 		}
 
 		resp := map[string]interface{}{
-			"configured":            configured,
-			"enabled":               cfg.Enabled,
-			"provider":              cfg.Provider,
-			"base_url":              cfg.BaseURL,
-			"model":                 cfg.Model,
-			"api_key":               cfg.APIKey,
-			"temperature":           cfg.GetEffectiveTemperature(),
-			"active_model_id":       cfg.ActiveModelID,
-			"models":                maskedProfiles,
-			"timeout_sec":           cfg.TimeoutSec,
-			"max_tokens":            cfg.MaxTokens,
-			"context_window":        cfg.ContextWindow,
-			"auto_analyze_critical": cfg.AutoAnalyzeCritical,
-			"is_custom":             isCustom,
-			"scope":                 "user",
+			"configured":               configured,
+			"enabled":                  cfg.Enabled,
+			"provider":                 cfg.Provider,
+			"base_url":                 cfg.BaseURL,
+			"model":                    cfg.Model,
+			"api_key":                  cfg.APIKey,
+			"temperature":              cfg.GetEffectiveTemperature(),
+			"active_model_id":          cfg.ActiveModelID,
+			"models":                   maskedProfiles,
+			"timeout_sec":              cfg.TimeoutSec,
+			"max_tokens":               cfg.MaxTokens,
+			"context_window":           cfg.ContextWindow,
+			"auto_analyze_critical":    cfg.AutoAnalyzeCritical,
+			"show_archive_copilot_btn": cfg.IsArchiveCopilotBtnVisible(),
+			"is_custom":                isCustom,
+			"scope":                    "user",
 		}
 		if scope == "system" {
 			resp["scope"] = "system"
@@ -1876,7 +1877,7 @@ func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			s.RecordAuditLog(r, currentUser, "AI知识库", "更新模型配置", "system", "系统全局AI模型配置",
-				fmt.Sprintf("Provider: %s, 模型: %s, BaseURL: %s, ActiveModel: %s", newCfg.Provider, newCfg.Model, newCfg.BaseURL, newCfg.ActiveModelID),
+				fmt.Sprintf("Provider: %s, 模型: %s, BaseURL: %s, ActiveModel: %s, ShowArchiveCopilotBtn: %v", newCfg.Provider, newCfg.Model, newCfg.BaseURL, newCfg.ActiveModelID, newCfg.IsArchiveCopilotBtnVisible()),
 				"success", "", 0)
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{

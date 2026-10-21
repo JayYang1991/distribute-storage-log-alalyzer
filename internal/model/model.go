@@ -30,11 +30,12 @@ const (
 	PermRuleExport = "rule:export" // 导出规则
 
 	// 日志分析与操作权限
-	PermArchiveView   = "archive:view"   // 浏览日志归档与文件
-	PermArchiveUpload = "archive:upload" // 上传日志
-	PermArchiveDelete = "archive:delete" // 删除日志归档
-	PermSearchQuery   = "search:query"   // 日志全局检索
-	PermDiffView      = "diff:view"      // 基准差分对比
+	PermArchiveView    = "archive:view"    // 浏览日志归档与文件
+	PermArchiveUpload  = "archive:upload"  // 上传日志
+	PermArchiveDelete  = "archive:delete"  // 删除日志归档
+	PermSearchQuery    = "search:query"    // 日志全局检索
+	PermDiffView       = "diff:view"       // 基准差分对比
+	PermArchiveCopilot = "archive:copilot" // 在日志归档列表中显示并使用 Copilot 快捷按钮
 
 	// 误报白名单与工单审核权限
 	PermNoiseView   = "noise:view"   // 查看误报白名单与工单
@@ -77,6 +78,7 @@ var AllPermissionMetas = []PermissionMeta{
 	{Key: PermArchiveDelete, Label: "删除他人日志", Group: "日志与分析", Description: "删除其他成员上传的日志归档包 (用户默认可删除自己上传的日志)"},
 	{Key: PermSearchQuery, Label: "全局检索", Group: "日志与分析", Description: "在日志归档中执行多维度全文搜索"},
 	{Key: PermDiffView, Label: "差分对比", Group: "日志与分析", Description: "执行基准包与故障包的智能差分对比"},
+	{Key: PermArchiveCopilot, Label: "归档Copilot按钮", Group: "日志与分析", Description: "在日志归档列表中显示并使用 🤖 Copilot 操作按钮"},
 	{Key: PermNoiseView, Label: "查看误报库", Group: "误报治理", Description: "查看系统误报与假告警规则库列表及自身提报记录"},
 	{Key: PermNoiseAdd, Label: "免审直接添加", Group: "误报治理", Description: "点击标记误报或新增规则时可直接生效入库，无需管理员审核"},
 	{Key: PermNoiseReview, Label: "审核误报工单", Group: "误报治理", Description: "审核并批准/驳回普通工程师提交的误报规则工单"},
@@ -92,24 +94,26 @@ var DefaultUserPermissions = []string{
 	PermArchiveUpload,
 	PermSearchQuery,
 	PermDiffView,
+	PermArchiveCopilot,
 	PermNoiseView,
 }
 
 // User 用户实体
 type User struct {
-	ID               string    `json:"id"`
-	Username         string    `json:"username"`
-	PasswordHash     string    `json:"password_hash"`
-	Role             string    `json:"role"`               // admin | user
-	SpaceQuotaBytes  int64     `json:"space_quota_bytes"`  // 存储空间配额（字节），0为不限
-	UsedStorageBytes int64     `json:"used_storage_bytes"` // 已使用空间
-	Status           string    `json:"status"`             // active | disabled
-	DisplayName      string    `json:"display_name"`       // 真实姓名/昵称
-	Email            string    `json:"email"`              // 联系邮箱
-	Remark           string    `json:"remark"`             // 备注说明
-	Permissions      []string  `json:"permissions"`        // 细分权限列表
-	CreatedAt        time.Time `json:"created_at"`
-	UpdatedAt        time.Time `json:"updated_at"`
+	ID                    string    `json:"id"`
+	Username              string    `json:"username"`
+	PasswordHash          string    `json:"password_hash"`
+	Role                  string    `json:"role"`                    // admin | user
+	SpaceQuotaBytes       int64     `json:"space_quota_bytes"`       // 存储空间配额（字节），0为不限
+	UsedStorageBytes      int64     `json:"used_storage_bytes"`      // 已使用空间
+	Status                string    `json:"status"`                  // active | disabled
+	DisplayName           string    `json:"display_name"`            // 真实姓名/昵称
+	Email                 string    `json:"email"`                   // 联系邮箱
+	Remark                string    `json:"remark"`                  // 备注说明
+	Permissions           []string  `json:"permissions"`             // 细分权限列表
+	ArchiveCopilotVisible bool      `json:"archive_copilot_visible"` // 针对当前用户的归档列表 Copilot 按钮可视性 (动态鉴权结果)
+	CreatedAt             time.Time `json:"created_at"`
+	UpdatedAt             time.Time `json:"updated_at"`
 }
 
 // HasPermission 判断用户是否具备某个细分权限
@@ -121,8 +125,8 @@ func (u *User) HasPermission(perm string) bool {
 	if u.Role == RoleAdmin {
 		return true
 	}
-	// 普通用户默认具备上传日志和日志查看权限（即使未显式在 permissions 中配置）
-	if perm == PermArchiveView || perm == PermArchiveUpload {
+	// 普通用户默认具备上传日志、日志查看以及归档 Copilot 按钮权限（即使未显式在 permissions 中配置）
+	if perm == PermArchiveView || perm == PermArchiveUpload || perm == PermArchiveCopilot {
 		if len(u.Permissions) == 0 {
 			return true
 		}
@@ -1964,18 +1968,27 @@ type AIModelProfile struct {
 
 // AIConfig 大模型配置
 type AIConfig struct {
-	Enabled             bool             `json:"enabled"`                   // 是否启用 AI 分析
-	Provider            string           `json:"provider"`                  // openai, ollama, vllm, mock
-	BaseURL             string           `json:"base_url"`                  // 接口地址，如 http://localhost:11434/v1 或 https://api.deepseek.com/v1
-	APIKey              string           `json:"api_key"`                   // API 密钥 (本地 Ollama/vLLM 可为空)
-	Model               string           `json:"model"`                     // 模型名称，如 deepseek-r1:70b, qwen2.5:72b, gpt-4o
-	TimeoutSec          int              `json:"timeout_sec"`               // 请求超时时间 (秒)，默认 600 (10分钟)
-	ContextWindow       int              `json:"context_window,omitempty"`  // 部署上下文总上限，0 自动探测
-	MaxTokens           int              `json:"max_tokens,omitempty"`      // 单次最大输出 Token 上限，默认 8192
-	Temperature         *float64         `json:"temperature,omitempty"`     // 采样温度 (0.0 ~ 2.0，默认 0.35)
-	AutoAnalyzeCritical bool             `json:"auto_analyze_critical"`     // 是否对 CRITICAL/FATAL 级别日志自动执行后台分析
-	ActiveModelID       string           `json:"active_model_id,omitempty"` // 当前生效模型档案 ID
-	Models              []AIModelProfile `json:"models,omitempty"`          // 用户已配置的模型档案列表
+	Enabled               bool             `json:"enabled"`                            // 是否启用 AI 分析
+	Provider              string           `json:"provider"`                           // openai, ollama, vllm, mock
+	BaseURL               string           `json:"base_url"`                           // 接口地址，如 http://localhost:11434/v1 或 https://api.deepseek.com/v1
+	APIKey                string           `json:"api_key"`                            // API 密钥 (本地 Ollama/vLLM 可为空)
+	Model                 string           `json:"model"`                              // 模型名称，如 deepseek-r1:70b, qwen2.5:72b, gpt-4o
+	TimeoutSec            int              `json:"timeout_sec"`                        // 请求超时时间 (秒)，默认 600 (10分钟)
+	ContextWindow         int              `json:"context_window,omitempty"`           // 部署上下文总上限，0 自动探测
+	MaxTokens             int              `json:"max_tokens,omitempty"`               // 单次最大输出 Token 上限，默认 8192
+	Temperature           *float64         `json:"temperature,omitempty"`              // 采样温度 (0.0 ~ 2.0，默认 0.35)
+	AutoAnalyzeCritical   bool             `json:"auto_analyze_critical"`              // 是否对 CRITICAL/FATAL 级别日志自动执行后台分析
+	ActiveModelID         string           `json:"active_model_id,omitempty"`          // 当前生效模型档案 ID
+	Models                []AIModelProfile `json:"models,omitempty"`                   // 用户已配置的模型档案列表
+	ShowArchiveCopilotBtn *bool            `json:"show_archive_copilot_btn,omitempty"` // 是否对普通用户在归档列表显示 Copilot 按钮 (默认 true)
+}
+
+// IsArchiveCopilotBtnVisible 判断是否对普通用户在归档列表显示 Copilot 按钮 (默认为 true)
+func (c *AIConfig) IsArchiveCopilotBtnVisible() bool {
+	if c != nil && c.ShowArchiveCopilotBtn != nil {
+		return *c.ShowArchiveCopilotBtn
+	}
+	return true
 }
 
 // ValidateContextWindows rejects invalid limits before persisting/probing profiles.

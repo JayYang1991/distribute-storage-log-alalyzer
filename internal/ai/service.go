@@ -136,6 +136,13 @@ func (s *Service) GetConfig() model.AIConfig {
 	return s.cfg
 }
 
+// IsArchiveCopilotBtnVisible 获取系统全局当前是否对普通用户显示归档列表 Copilot 按钮
+func (s *Service) IsArchiveCopilotBtnVisible() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.cfg.IsArchiveCopilotBtnVisible()
+}
+
 // SetLimits 配置单文件 AI 容量限制与安全配额
 func (s *Service) SetLimits(limits model.SingleFileAILimits) {
 	s.mu.Lock()
