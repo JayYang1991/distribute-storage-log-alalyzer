@@ -51,6 +51,9 @@ func ValidateConfig(cfg model.DiagnosisConfig) error {
 	if cfg.QueueTimeoutSec != 0 && (cfg.QueueTimeoutSec < 30 || cfg.QueueTimeoutSec > 3600) {
 		return errors.New("queue_timeout_sec must be 0 (120 seconds) or 30..3600")
 	}
+	if cfg.DebateRoundsLimit < 0 || cfg.DebateRoundsLimit > 5 {
+		return errors.New("debate_rounds_limit must be 0 (default 2) or 1..5")
+	}
 	components := map[string]bool{}
 	for _, b := range cfg.Bindings {
 		if b.FallbackAgentID != "" && (!agents[b.FallbackAgentID] || b.FallbackAgentID == b.AgentID) {
@@ -82,7 +85,16 @@ func NewJob(owner, archive string, wf model.AIWorkflowDefinition, cfg model.Diag
 		return nil, errors.New("workflow must contain 1..32 stages")
 	}
 	now := time.Now().UTC()
-	j := &model.DiagnosisJob{ID: ID("dia-"), Owner: owner, ArchiveID: archive, Workflow: wf, Config: cfg, CreatedAt: now}
+	j := &model.DiagnosisJob{
+		ID:            ID("dia-"),
+		Owner:         owner,
+		ArchiveID:     archive,
+		Workflow:      wf,
+		Config:        cfg,
+		CreatedAt:     now,
+		Blackboard:    model.IncidentBlackboard{Events: []model.BlackboardEvent{}, Hypotheses: []model.BlackboardHypothesis{}},
+		HumanGuidance: []model.DiagnosisHumanGuidance{},
+	}
 	root := model.DiagnosisIssue{ID: ID("issue-"), Kind: "root", Title: wf.Name, AgentID: cfg.SREAgentID, Status: "in_progress", Phase: "component_analysis"}
 	j.Issues = append(j.Issues, root)
 	deps := []string{}

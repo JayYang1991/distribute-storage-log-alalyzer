@@ -4,12 +4,23 @@ import "time"
 
 // DiagnosisConfig is administrator-owned. A job retains its own immutable snapshot.
 type DiagnosisConfig struct {
-	Revision        int                `json:"revision"`
-	Agents          []DiagnosisAgent   `json:"agents"`
-	Bindings        []DiagnosisBinding `json:"bindings"`
-	SREAgentID      string             `json:"sre_agent_id"`
-	GeneralAgentID  string             `json:"general_agent_id,omitempty"`
-	QueueTimeoutSec int                `json:"queue_timeout_sec,omitempty"`
+	Revision          int                `json:"revision"`
+	Agents            []DiagnosisAgent   `json:"agents"`
+	Bindings          []DiagnosisBinding `json:"bindings"`
+	SREAgentID        string             `json:"sre_agent_id"`
+	GeneralAgentID    string             `json:"general_agent_id,omitempty"`
+	QueueTimeoutSec   int                `json:"queue_timeout_sec,omitempty"`
+	DebateRoundsLimit int                `json:"debate_rounds_limit,omitempty"`
+}
+
+func (c DiagnosisConfig) GetDebateRoundsLimit() int {
+	if c.DebateRoundsLimit <= 0 {
+		return 2
+	}
+	if c.DebateRoundsLimit > 5 {
+		return 5
+	}
+	return c.DebateRoundsLimit
 }
 
 type DiagnosisAgent struct {
@@ -29,38 +40,43 @@ type DiagnosisBinding struct {
 }
 
 type DiagnosisJob struct {
-	ID          string                   `json:"id"`
-	Owner       string                   `json:"owner"`
-	ArchiveID   string                   `json:"archive_id"`
-	Workflow    AIWorkflowDefinition     `json:"workflow"`
-	Config      DiagnosisConfig          `json:"config"`
-	Revision    int                      `json:"revision"`
-	Priority    int                      `json:"priority"`
-	WindowStart string                   `json:"window_start,omitempty"`
-	WindowEnd   string                   `json:"window_end,omitempty"`
-	CreatedAt   time.Time                `json:"created_at"`
-	UpdatedAt   time.Time                `json:"updated_at"`
-	Issues      []DiagnosisIssue         `json:"issues"`
-	Runs        []DiagnosisRun           `json:"runs"`
-	Evidence    []DiagnosisEvidence      `json:"evidence"`
-	Events      []WorkflowDiagnosisEvent `json:"events"`
-	Problems    []DiagnosisProblem       `json:"problems,omitempty"`
-	Messages    []DiagnosisMessage       `json:"messages,omitempty"`
+	ID            string                   `json:"id"`
+	Owner         string                   `json:"owner"`
+	ArchiveID     string                   `json:"archive_id"`
+	Workflow      AIWorkflowDefinition     `json:"workflow"`
+	Config        DiagnosisConfig          `json:"config"`
+	Revision      int                      `json:"revision"`
+	Priority      int                      `json:"priority"`
+	WindowStart   string                   `json:"window_start,omitempty"`
+	WindowEnd     string                   `json:"window_end,omitempty"`
+	CreatedAt     time.Time                `json:"created_at"`
+	UpdatedAt     time.Time                `json:"updated_at"`
+	Issues        []DiagnosisIssue         `json:"issues"`
+	Runs          []DiagnosisRun           `json:"runs"`
+	Evidence      []DiagnosisEvidence      `json:"evidence"`
+	Events        []WorkflowDiagnosisEvent `json:"events"`
+	Problems      []DiagnosisProblem       `json:"problems,omitempty"`
+	Messages      []DiagnosisMessage       `json:"messages,omitempty"`
+	Blackboard    IncidentBlackboard       `json:"blackboard"`
+	HumanGuidance []DiagnosisHumanGuidance `json:"human_guidance,omitempty"`
 }
 
-// DiagnosisMessage is a platform-authored request/reply, never a model-supplied
+// DiagnosisMessage is a platform-authored request/reply/challenge, never a model-supplied
 // identity or an instruction granting additional access. ThreadID is a verification issue.
 type DiagnosisMessage struct {
-	Sequence    int       `json:"sequence"`
-	ThreadID    string    `json:"thread_id"`
-	Kind        string    `json:"kind"` // request, reply, unavailable
-	FromIssueID string    `json:"from_issue_id"`
-	ToIssueID   string    `json:"to_issue_id"`
-	AgentID     string    `json:"agent_id,omitempty"`
-	Body        string    `json:"body"`
-	Verdict     string    `json:"verdict,omitempty"`
-	EvidenceIDs []string  `json:"evidence_ids,omitempty"`
-	At          time.Time `json:"at"`
+	Sequence        int       `json:"sequence"`
+	ThreadID        string    `json:"thread_id"`
+	Kind            string    `json:"kind"` // request, reply, challenge, unavailable
+	FromIssueID     string    `json:"from_issue_id"`
+	ToIssueID       string    `json:"to_issue_id"`
+	AgentID         string    `json:"agent_id,omitempty"`
+	Body            string    `json:"body"`
+	Verdict         string    `json:"verdict,omitempty"`
+	EvidenceIDs     []string  `json:"evidence_ids,omitempty"`
+	Round           int       `json:"round,omitempty"`
+	ParentMessageID int       `json:"parent_message_id,omitempty"`
+	Status          string    `json:"status,omitempty"` // pending, agreed, diverged
+	At              time.Time `json:"at"`
 }
 
 type DiagnosisProblem struct {
@@ -197,4 +213,44 @@ type DiagnosisCapability struct {
 	Kind      string `json:"kind"`
 	Available bool   `json:"available"`
 	Version   string `json:"version,omitempty"`
+}
+
+// BlackboardEvent represents a chronological factual event on the incident blackboard.
+type BlackboardEvent struct {
+	ID          string    `json:"id"`
+	Timestamp   string    `json:"timestamp"` // Log clock or physical time
+	Source      string    `json:"source"`    // Component, probe, or agent ID
+	Summary     string    `json:"summary"`
+	EvidenceIDs []string  `json:"evidence_ids,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+// BlackboardHypothesis represents a hypothesis node in the real-time hypothesis tree.
+type BlackboardHypothesis struct {
+	ID                 string    `json:"id"`
+	ParentID           string    `json:"parent_id,omitempty"`
+	Statement          string    `json:"statement"`
+	Component          string    `json:"component"`
+	Status             string    `json:"status"` // proposed, verified, refuted, insufficient
+	Confidence         float64   `json:"confidence"`
+	EvidenceIDs        []string  `json:"evidence_ids,omitempty"`
+	CounterEvidenceIDs []string  `json:"counter_evidence_ids,omitempty"`
+	ProposedBy         string    `json:"proposed_by"`
+	CreatedAt          time.Time `json:"created_at"`
+	UpdatedAt          time.Time `json:"updated_at"`
+}
+
+// IncidentBlackboard aggregates the chronological event timeline and hypothesis tree.
+type IncidentBlackboard struct {
+	Events     []BlackboardEvent      `json:"events,omitempty"`
+	Hypotheses []BlackboardHypothesis `json:"hypotheses,omitempty"`
+}
+
+// DiagnosisHumanGuidance stores non-blocking expert input injected during diagnosis.
+type DiagnosisHumanGuidance struct {
+	ID        string    `json:"id"`
+	Author    string    `json:"author"`
+	IssueID   string    `json:"issue_id,omitempty"`
+	Content   string    `json:"content"`
+	CreatedAt time.Time `json:"created_at"`
 }

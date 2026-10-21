@@ -946,6 +946,35 @@
                 <section class="card"><div class="card-header"><h4 class="card-title">诊断任务与子 Issue</h4></div><div class="card-body"><div id="ma-issues" class="ma-issues"></div></div></section>
                 <section class="card"><div class="card-header"><h4 class="card-title">分析结果与互证对话</h4></div><div class="card-body" id="ma-detail"></div></section>
               </div>
+              <section class="card" id="ma-blackboard-card" style="margin-top: 14px;">
+                <div class="card-header" style="display: flex; justify-content: space-between; align-items: center;">
+                  <h4 class="card-title">📋 故障黑板与实时假设树</h4>
+                  <span id="ma-blackboard-stats" class="ma-hint" style="margin: 0;"></span>
+                </div>
+                <div class="card-body">
+                  <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px;" id="ma-blackboard-layout">
+                    <div>
+                      <h5 style="margin-top: 0; font-size: 13px; color: var(--text-muted); font-weight: 600;">⏱️ 统一时钟事件流</h5>
+                      <div id="ma-blackboard-events" style="max-height: 240px; overflow-y: auto; font-size: 12px; border: 1px solid var(--border-color); border-radius: 4px; padding: 8px;"></div>
+                    </div>
+                    <div>
+                      <h5 style="margin-top: 0; font-size: 13px; color: var(--text-muted); font-weight: 600;">🌲 实时假设树与证据链</h5>
+                      <div id="ma-blackboard-hypotheses" style="max-height: 240px; overflow-y: auto; font-size: 12px; border: 1px solid var(--border-color); border-radius: 4px; padding: 8px;"></div>
+                    </div>
+                  </div>
+                </div>
+              </section>
+              <section class="card" id="ma-guidance-card" style="margin-top: 14px;">
+                <div class="card-header"><h4 class="card-title">🧑‍💻 专家在线协同指导（非阻塞 HITL）</h4></div>
+                <div class="card-body">
+                  <p class="ma-hint">运维专家可随时注入现场排查线索或指导建议，系统无缝合并至后续 Agent 思维上下文，不阻塞任务进行。</p>
+                  <div style="display: flex; gap: 8px; margin-bottom: 8px;">
+                    <input id="ma-guidance-input" class="form-control" placeholder="输入排查线索或指导建议（例如：10:15 前后存储节点有大量超时，优先关注网络心跳丢包）" maxlength="4000" style="flex: 1;" onkeydown="if(event.key==='Enter')app.submitMultiAgentGuidance()">
+                    <button class="btn btn-primary btn-sm" id="ma-guidance-submit" onclick="app.submitMultiAgentGuidance()">注入指导</button>
+                  </div>
+                  <div id="ma-guidance-list" style="max-height: 160px; overflow-y: auto; font-size: 12px;"></div>
+                </div>
+              </section>
               <details style="margin-top: 14px;"><summary>任务事件时间线</summary><pre id="ma-events" style="white-space: pre-wrap; max-height: 240px; overflow: auto;"></pre></details>
             </div>
           </div>
@@ -994,8 +1023,13 @@
                   <div class="table-responsive"><table><thead><tr><th>业务组件</th><th>主分析 Agent</th><th>备用 Agent</th><th>操作</th></tr></thead><tbody id="ma-bindings"></tbody></table></div>
                 </div></div>
                 <div class="card"><div class="card-header"><h4 class="card-title">SRE 汇总与兜底策略</h4></div><div class="card-body">
-                  <div class="ma-form-grid"><label>SRE 汇总 Agent<select id="ma-sre-agent" class="form-control" onchange="app.markMultiAgentConfigDirty()"></select></label><label>通用兜底 Agent<select id="ma-general-agent" class="form-control" onchange="app.markMultiAgentConfigDirty()"></select></label><label>每级排队时限（秒）<input id="ma-queue-timeout" class="form-control" type="number" min="30" max="3600" value="120" onchange="app.markMultiAgentConfigDirty()"></label></div>
-                  <p class="ma-hint">按组件专家、备用专家、通用专家依次尝试。无法完成的分析和互证会保留缺口并上报；SRE 及其兜底均不可执行时，任务明确失败。</p>
+                  <div class="ma-form-grid">
+                    <label>SRE 汇总 Agent<select id="ma-sre-agent" class="form-control" onchange="app.markMultiAgentConfigDirty()"></select></label>
+                    <label>通用兜底 Agent<select id="ma-general-agent" class="form-control" onchange="app.markMultiAgentConfigDirty()"></select></label>
+                    <label>每级排队时限（秒）<input id="ma-queue-timeout" class="form-control" type="number" min="30" max="3600" value="120" onchange="app.markMultiAgentConfigDirty()"></label>
+                    <label>互证辩论轮次上限（1~5 轮）<input id="ma-debate-rounds" class="form-control" type="number" min="1" max="5" value="2" onchange="app.markMultiAgentConfigDirty()"></label>
+                  </div>
+                  <p class="ma-hint">按组件专家、备用专家、通用专家依次尝试。辩论轮次上限控制互证追问深度（默认 2 轮），超限后强制收敛；无法完成的互证会保留缺口并上报。</p>
                 </div></div>
               </section>
               <section id="ma-panel-runtimes" role="tabpanel" aria-labelledby="ma-tab-runtimes" hidden>

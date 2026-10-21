@@ -327,6 +327,7 @@ func TestCollaborationPagingAndBudget(t *testing.T) {
 
 func TestCollaborationDepthAndAbandonedChildrenAreBounded(t *testing.T) {
 	j := fixture(t)
+	j.Config.DebateRoundsLimit = 3
 	now := time.Now()
 	r, _ := Claim(j, "builtin", now)
 	for depth := 0; depth < 4; depth++ {

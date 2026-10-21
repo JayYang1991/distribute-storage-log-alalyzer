@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -143,10 +144,12 @@ func RequestVerification(j *model.DiagnosisJob, runID, runtime string, follow mo
 	depth := 0
 	for ancestor := source; ancestor != nil && ancestor.Kind == "verification"; ancestor = Issue(j, ancestor.SourceIssueID) {
 		depth++
-		if depth >= 3 {
+		if depth >= 5 {
 			break
 		}
 	}
+	roundsLimit := j.Config.GetDebateRoundsLimit()
+	currentRound := depth + 1
 	child := model.DiagnosisIssue{ID: ID("issue-"), ParentID: source.ID, SourceIssueID: source.ID, TargetIssueID: targetID,
 		Kind: "verification", Title: "交叉验证：" + component, Question: question, Component: component,
 		RequestedEvidenceIDs: unique, RequestKey: follow.RequestID, RequestHash: fingerprint, Status: "todo", Phase: "queued", QueuedAt: now}
@@ -158,12 +161,22 @@ func RequestVerification(j *model.DiagnosisJob, runID, runtime string, follow mo
 	j.Issues = append(j.Issues, child)
 	source = Issue(j, sourceID) // append may relocate the slice
 	created := Issue(j, child.ID)
-	appendMessage(j, model.DiagnosisMessage{ThreadID: child.ID, Kind: "request", FromIssueID: source.ID, ToIssueID: child.ID, AgentID: source.AgentID, Body: question, EvidenceIDs: unique}, now)
+	appendMessage(j, model.DiagnosisMessage{
+		ThreadID:    child.ID,
+		Kind:        "request",
+		FromIssueID: source.ID,
+		ToIssueID:   child.ID,
+		AgentID:     source.AgentID,
+		Body:        question,
+		EvidenceIDs: unique,
+		Round:       currentRound,
+		Status:      "pending",
+	}, now)
 	Event(j, child.ID, "verification.created", question)
 	if target == nil {
 		markUnverified(j, created, "verification_target_unmatched", "互证目标不属于当前业务流，无法获得授权日志范围；需要管理员补充组件与专家配置", now)
-	} else if source.Attempts >= 3 || depth >= 3 {
-		markUnverified(j, created, "verification_rounds_exhausted", "互证续跑轮次或嵌套深度已达上限，需要人工验证", now)
+	} else if source.Attempts >= 3 || currentRound > roundsLimit {
+		markUnverified(j, created, "verification_rounds_exhausted", fmt.Sprintf("互证辩论轮次已达上限（%d 轮），系统强制收敛，需要人工验证", roundsLimit), now)
 	} else if created.AgentID == "" && !advanceRoute(j, created, now) {
 		markUnverified(j, created, "no_matching_agent", "互证目标没有专用、备用或已授权的通用专家", now)
 	}
@@ -197,7 +210,39 @@ func publishVerificationReply(j *model.DiagnosisJob, i *model.DiagnosisIssue, no
 		body += "\n" + i.Error
 		verdict = "insufficient"
 	}
-	appendMessage(j, model.DiagnosisMessage{ThreadID: i.ID, Kind: kind, FromIssueID: i.ID, ToIssueID: i.SourceIssueID, AgentID: i.AgentID, Body: boundedText(body, 4000), Verdict: verdict, EvidenceIDs: ids}, now)
+	replyRound := 1
+	var parentSeq int
+	for _, m := range j.Messages {
+		if m.ThreadID == i.ID && m.Kind == "request" {
+			replyRound = m.Round
+			parentSeq = m.Sequence
+			break
+		}
+	}
+	replyStatus := "pending"
+	roundsLimit := j.Config.GetDebateRoundsLimit()
+	if verdict == "supported" {
+		replyStatus = "agreed"
+	} else if verdict == "refuted" {
+		if replyRound >= roundsLimit {
+			replyStatus = "diverged"
+		} else {
+			replyStatus = "pending"
+		}
+	}
+	appendMessage(j, model.DiagnosisMessage{
+		ThreadID:        i.ID,
+		Kind:            kind,
+		FromIssueID:     i.ID,
+		ToIssueID:       i.SourceIssueID,
+		AgentID:         i.AgentID,
+		Body:            boundedText(body, 4000),
+		Verdict:         verdict,
+		EvidenceIDs:     ids,
+		Round:           replyRound,
+		ParentMessageID: parentSeq,
+		Status:          replyStatus,
+	}, now)
 	// Legacy jobs may have left the requester in_review rather than yielding.
 	if source := Issue(j, i.SourceIssueID); source != nil && source.Status == "in_review" && source.Attempts < 3 && j.Issues[0].Status == "in_progress" {
 		source.Status, source.Phase, source.QueuedAt = "todo", "waiting_verification", time.Time{}
@@ -233,4 +278,158 @@ func closeOutstandingVerifications(j *model.DiagnosisJob, sourceID string, now t
 		}
 		markUnverified(j, child, "verification_requester_exhausted", "发起者执行预算耗尽或已降级，本次互证不能继续，需要人工核查", now)
 	}
+}
+
+// PostHumanGuidance adds non-blocking expert guidance into the job context.
+func PostHumanGuidance(j *model.DiagnosisJob, author, issueID, content string, now time.Time) error {
+	trimmed := strings.TrimSpace(content)
+	if trimmed == "" {
+		return errors.New("guidance content cannot be empty")
+	}
+	if len(trimmed) > 4000 {
+		return errors.New("guidance content exceeds 4000 characters")
+	}
+	guidance := model.DiagnosisHumanGuidance{
+		ID:        ID("guide-"),
+		Author:    author,
+		IssueID:   issueID,
+		Content:   trimmed,
+		CreatedAt: now.UTC(),
+	}
+	j.HumanGuidance = append(j.HumanGuidance, guidance)
+	Event(j, issueID, "human.guidance", fmt.Sprintf("专家 %s 注入非阻塞建议：%s", author, boundedText(trimmed, 120)))
+	return nil
+}
+
+// PostBlackboardEvent adds a chronological event to the incident blackboard with anti-hallucination evidence validation.
+func PostBlackboardEvent(j *model.DiagnosisJob, event model.BlackboardEvent, now time.Time) (string, error) {
+	summary := strings.TrimSpace(event.Summary)
+	if summary == "" {
+		return "", errors.New("blackboard event summary is required")
+	}
+	if len(summary) > 2000 {
+		return "", errors.New("blackboard event summary exceeds 2000 characters")
+	}
+	// Verify evidence IDs against real registered platform evidence (anti-hallucination)
+	knownEvidence := map[string]bool{}
+	for _, e := range j.Evidence {
+		knownEvidence[e.ID] = true
+	}
+	for _, id := range event.EvidenceIDs {
+		if !knownEvidence[id] {
+			return "", fmt.Errorf("blackboard event references unknown evidence %q", id)
+		}
+	}
+	event.ID = ID("bbev-")
+	event.Summary = summary
+	event.CreatedAt = now.UTC()
+	if event.Timestamp == "" {
+		event.Timestamp = now.UTC().Format("2006-01-02 15:04:05")
+	}
+	j.Blackboard.Events = append(j.Blackboard.Events, event)
+	Event(j, "", "blackboard.event", fmt.Sprintf("[%s] %s: %s", event.Timestamp, event.Source, boundedText(summary, 120)))
+	return event.ID, nil
+}
+
+// PostBlackboardHypothesis posts or updates a hypothesis in the real-time hypothesis tree.
+func PostBlackboardHypothesis(j *model.DiagnosisJob, hyp model.BlackboardHypothesis, now time.Time) (string, error) {
+	stmt := strings.TrimSpace(hyp.Statement)
+	if stmt == "" {
+		return "", errors.New("blackboard hypothesis statement is required")
+	}
+	if len(stmt) > 2000 {
+		return "", errors.New("blackboard hypothesis statement exceeds 2000 characters")
+	}
+	if strings.TrimSpace(hyp.Component) == "" {
+		return "", errors.New("blackboard hypothesis component is required")
+	}
+	switch hyp.Status {
+	case "proposed", "verified", "refuted", "insufficient":
+	default:
+		return "", fmt.Errorf("invalid hypothesis status %q", hyp.Status)
+	}
+	// Anti-hallucination check: evidence IDs must be real registered platform evidence
+	knownEvidence := map[string]bool{}
+	for _, e := range j.Evidence {
+		knownEvidence[e.ID] = true
+	}
+	for _, id := range append(append([]string{}, hyp.EvidenceIDs...), hyp.CounterEvidenceIDs...) {
+		if !knownEvidence[id] {
+			return "", fmt.Errorf("blackboard hypothesis references unknown evidence %q", id)
+		}
+	}
+	if hyp.Status == "verified" && len(hyp.EvidenceIDs) == 0 {
+		return "", errors.New("verified hypothesis requires at least one platform evidence ID")
+	}
+	if hyp.ParentID != "" {
+		parentExists := false
+		for _, h := range j.Blackboard.Hypotheses {
+			if h.ID == hyp.ParentID {
+				parentExists = true
+				break
+			}
+		}
+		if !parentExists {
+			return "", fmt.Errorf("parent hypothesis %q not found", hyp.ParentID)
+		}
+	}
+	// Update in-place if ID is provided
+	if hyp.ID != "" {
+		for idx := range j.Blackboard.Hypotheses {
+			if j.Blackboard.Hypotheses[idx].ID == hyp.ID {
+				j.Blackboard.Hypotheses[idx].Statement = stmt
+				j.Blackboard.Hypotheses[idx].Status = hyp.Status
+				j.Blackboard.Hypotheses[idx].Confidence = hyp.Confidence
+				j.Blackboard.Hypotheses[idx].EvidenceIDs = hyp.EvidenceIDs
+				j.Blackboard.Hypotheses[idx].CounterEvidenceIDs = hyp.CounterEvidenceIDs
+				j.Blackboard.Hypotheses[idx].UpdatedAt = now.UTC()
+				Event(j, "", "blackboard.hypothesis_updated", fmt.Sprintf("假设 %s 状态更新为 %s", hyp.ID, hyp.Status))
+				return hyp.ID, nil
+			}
+		}
+	}
+	hyp.ID = ID("hyp-")
+	hyp.Statement = stmt
+	hyp.CreatedAt = now.UTC()
+	hyp.UpdatedAt = now.UTC()
+	j.Blackboard.Hypotheses = append(j.Blackboard.Hypotheses, hyp)
+	Event(j, "", "blackboard.hypothesis_added", fmt.Sprintf("新假设 [%s] %s: %s", hyp.Component, hyp.Status, boundedText(stmt, 120)))
+	return hyp.ID, nil
+}
+
+// SpawnSpecialistInquiry dynamically spawns an inquiry child issue dispatched to a specialist.
+func SpawnSpecialistInquiry(j *model.DiagnosisJob, runID, runtime, agentID, component, question string, evidenceIDs []string, now time.Time) (string, error) {
+	r, err := ActiveRun(j, runID, runtime, now)
+	if err != nil {
+		return "", err
+	}
+	source := Issue(j, r.IssueID)
+	// Validate agentID exists in config agents
+	agentFound := false
+	for _, a := range j.Config.Agents {
+		if a.ID == agentID {
+			agentFound = true
+			break
+		}
+	}
+	if !agentFound {
+		return "", fmt.Errorf("specialist agent %q is not registered in configuration", agentID)
+	}
+	followup := model.DiagnosisFollowup{
+		TargetComponent: component,
+		Question:        question,
+		EvidenceIDs:     evidenceIDs,
+	}
+	childID, err := RequestVerification(j, runID, runtime, followup, now)
+	if err != nil {
+		return "", err
+	}
+	if childID != "" {
+		if child := Issue(j, childID); child != nil {
+			child.AgentID = agentID
+			child.Title = fmt.Sprintf("专员咨询 [%s]：%s", agentID, boundedText(question, 40))
+		}
+	}
+	Event(j, source.ID, "specialist.spawned", fmt.Sprintf("动态调派专员 %s 排查组件 %s: %s", agentID, component, boundedText(question, 80)))
+	return childID, nil
 }

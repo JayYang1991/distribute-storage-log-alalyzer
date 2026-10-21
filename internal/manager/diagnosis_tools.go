@@ -97,7 +97,8 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 	if diagnosis.FindTool(diagnosis.ToolCatalog(), req.Name) == nil {
 		return nil, fmt.Errorf("unsupported diagnosis tool %q; use list_tools for exact names and parameters", req.Name)
 	}
-	if req.Name == "list_collaborators" || req.Name == "read_collaboration" || req.Name == "request_verification" {
+	if req.Name == "list_collaborators" || req.Name == "read_collaboration" || req.Name == "request_verification" ||
+		req.Name == "read_blackboard" || req.Name == "post_blackboard_event" || req.Name == "post_blackboard_hypothesis" || req.Name == "spawn_specialist_inquiry" {
 		var result any
 		err = s.updateDiagnosisWithProblems(jobID, func(job *model.DiagnosisJob) error {
 			run, e := diagnosis.ActiveRun(job, runID, runtime, time.Now())
@@ -117,6 +118,46 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 					return errors.New("verification payload required")
 				}
 				id, e := diagnosis.RequestVerification(job, runID, runtime, *req.Verification, time.Now())
+				if e != nil {
+					return e
+				}
+				result = map[string]any{"issue_id": id, "yield_required": id != "", "budget_exhausted": id == ""}
+			case "read_blackboard":
+				result = job.Blackboard
+			case "post_blackboard_event":
+				event := model.BlackboardEvent{
+					Timestamp:   req.Timestamp,
+					Source:      req.Source,
+					Summary:     req.Summary,
+					EvidenceIDs: req.EvidenceIDs,
+				}
+				if event.Source == "" {
+					event.Source = run.IssueID
+				}
+				id, e := diagnosis.PostBlackboardEvent(job, event, time.Now())
+				if e != nil {
+					return e
+				}
+				result = map[string]any{"event_id": id, "ok": true}
+			case "post_blackboard_hypothesis":
+				hyp := model.BlackboardHypothesis{
+					ID:                 req.ID,
+					ParentID:           req.ParentID,
+					Statement:          req.Statement,
+					Component:          req.Component,
+					Status:             req.Status,
+					Confidence:         req.Confidence,
+					EvidenceIDs:        req.EvidenceIDs,
+					CounterEvidenceIDs: req.CounterEvidenceIDs,
+					ProposedBy:         run.IssueID,
+				}
+				id, e := diagnosis.PostBlackboardHypothesis(job, hyp, time.Now())
+				if e != nil {
+					return e
+				}
+				result = map[string]any{"hypothesis_id": id, "ok": true}
+			case "spawn_specialist_inquiry":
+				id, e := diagnosis.SpawnSpecialistInquiry(job, runID, runtime, req.AgentID, req.Component, req.Question, req.EvidenceIDs, time.Now())
 				if e != nil {
 					return e
 				}

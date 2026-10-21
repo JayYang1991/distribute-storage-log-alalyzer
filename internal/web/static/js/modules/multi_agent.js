@@ -136,6 +136,74 @@
         walk("", 0);
       }
       el("ma-events").textContent = (job.events || []).slice(-100).map(event => `${new Date(event.at).toLocaleTimeString()} ${event.type} ${event.message}`).join("\n");
+      const bbCard = el("ma-blackboard-card");
+      if (bbCard) {
+        const bb = job.blackboard || { events: [], hypotheses: [] };
+        const eventsList = el("ma-blackboard-events");
+        const hypList = el("ma-blackboard-hypotheses");
+        const stats = el("ma-blackboard-stats");
+        if (stats) stats.textContent = `事件 ${(bb.events || []).length} 条 · 假设 ${(bb.hypotheses || []).length} 项`;
+        if (eventsList) {
+          eventsList.replaceChildren();
+          if (!(bb.events || []).length) {
+            eventsList.append(text("p", "暂无黑板事实事件（由专家通过 post_blackboard_event 贡献）"));
+          } else {
+            bb.events.forEach(ev => {
+              const item = document.createElement("div");
+              item.style.marginBottom = "6px";
+              item.style.borderBottom = "1px dashed var(--border-color)";
+              item.style.paddingBottom = "4px";
+              item.append(text("div", `[${ev.timestamp || "时间未指定"}] [${ev.source || "未知来源"}]`));
+              item.append(text("div", ev.summary));
+              if ((ev.evidence_ids || []).length) {
+                item.append(text("div", "证据: " + ev.evidence_ids.join(", ")));
+              }
+              eventsList.append(item);
+            });
+          }
+        }
+        if (hypList) {
+          hypList.replaceChildren();
+          if (!(bb.hypotheses || []).length) {
+            hypList.append(text("p", "暂无假设树节点（由专家通过 post_blackboard_hypothesis 贡献）"));
+          } else {
+            bb.hypotheses.forEach(h => {
+              const item = document.createElement("div");
+              item.style.marginBottom = "6px";
+              item.style.borderBottom = "1px dashed var(--border-color)";
+              item.style.paddingBottom = "4px";
+              const statusMap = { verified: "✅ 已验证", refuted: "❌ 已驳回", proposed: "💡 探索中", insufficient: "⚠️ 证据不足" };
+              item.append(text("div", `${statusMap[h.status] || h.status} · 组件：${h.component || "全局"}${h.confidence ? " · 置信度: " + (h.confidence * 100).toFixed(0) + "%" : ""}`));
+              item.append(text("div", h.statement));
+              if ((h.evidence_ids || []).length) {
+                item.append(text("div", "支持证据: " + h.evidence_ids.join(", ")));
+              }
+              if ((h.counter_evidence_ids || []).length) {
+                item.append(text("div", "反驳证据: " + h.counter_evidence_ids.join(", ")));
+              }
+              hypList.append(item);
+            });
+          }
+        }
+      }
+      const guidanceList = el("ma-guidance-list");
+      if (guidanceList) {
+        guidanceList.replaceChildren();
+        const guides = job.human_guidance || [];
+        if (!guides.length) {
+          guidanceList.append(text("p", "暂无专家指导。在上方输入框中随时输入指导建议并注入。"));
+        } else {
+          guides.forEach(g => {
+            const item = document.createElement("div");
+            item.style.marginBottom = "6px";
+            item.style.borderLeft = "3px solid var(--primary-color)";
+            item.style.paddingLeft = "8px";
+            item.append(text("div", `${g.author} · ${new Date(g.created_at).toLocaleTimeString()}`));
+            item.append(text("div", g.content));
+            guidanceList.append(item);
+          });
+        }
+      }
       if (!this.multiAgentDetailID || !job.issues.some(issue => issue.id === this.multiAgentDetailID)) this.multiAgentDetailID = job.issues.find(issue => issue.kind === "synthesis")?.id;
       this.renderMultiAgentDetail();
     },
@@ -158,8 +226,10 @@
         detail.append(text("h4", "互证对话"));
         messages.forEach(message => {
           const label = { request: "请求", reply: "回复", unavailable: "未能验证" }[message.kind] || message.kind;
+          const statusTag = message.status === "agreed" ? " [达成共识]" : message.status === "diverged" ? " [收敛终止]" : "";
+          const roundTag = message.round ? ` [第 ${message.round} 轮]` : "";
           const block = document.createElement("details"); block.open = true;
-          block.append(text("summary", `#${message.sequence} ${label} · ${message.agent_id || "平台"} · ${new Date(message.at).toLocaleTimeString()}`));
+          block.append(text("summary", `#${message.sequence}${roundTag} ${label}${statusTag} · ${message.agent_id || "平台"} · ${new Date(message.at).toLocaleTimeString()}`));
           block.append(text("p", `${message.from_issue_id} → ${message.to_issue_id}\n${message.body}`));
           if (message.verdict) block.append(text("p", "互证判断：" + message.verdict));
           (message.evidence_ids || []).forEach(id => {
@@ -231,6 +301,7 @@
       cfg.sre_agent_id = el("ma-sre-agent").value;
       cfg.general_agent_id = el("ma-general-agent").value;
       cfg.queue_timeout_sec = Number(el("ma-queue-timeout").value);
+      if (el("ma-debate-rounds")) cfg.debate_rounds_limit = Number(el("ma-debate-rounds").value || 2);
     },
 
     markMultiAgentConfigDirty() {
@@ -256,6 +327,7 @@
       el("ma-sre-agent").value = cfg.sre_agent_id || "";
       el("ma-general-agent").value = cfg.general_agent_id || "";
       el("ma-queue-timeout").value = cfg.queue_timeout_sec || 120;
+      if (el("ma-debate-rounds")) el("ma-debate-rounds").value = cfg.debate_rounds_limit || 2;
       this.renderMultiAgentExpertList();
       const agentName = id => cfg.agents.find(agent => agent.id === id)?.name || id || "未配置";
       const bindings = el("ma-bindings"); bindings.replaceChildren();
@@ -416,6 +488,24 @@
         el("ma-runtime-secret").textContent = `环境 ID：${result.runtime.id}\n注册凭据（仅本次显示，请安全保存）：${result.token}\n客户端使用 DIAGNOSIS_RUNTIME_TOKEN 配置；完成注册后由管理员批准。`;
         await this.loadMultiAgentRuntimes();
       } catch (error) { el("ma-admin-message").textContent = error.message; }
+    },
+
+    async submitMultiAgentGuidance() {
+      const input = el("ma-guidance-input");
+      const content = input?.value?.trim();
+      if (!content) return;
+      if (!this.multiAgentJob) {
+        this.showNotification("未选择诊断任务", "warning");
+        return;
+      }
+      try {
+        await this.multiAgentRequest(`jobs/${this.multiAgentJob.id}/human-guidance`, "POST", { content });
+        if (input) input.value = "";
+        this.showNotification("专家指导已成功注入后续 Agent 思维上下文", "success");
+        await this.selectMultiAgentJob(this.multiAgentJob.id);
+      } catch (err) {
+        this.showNotification(err.message, "danger");
+      }
     }
   });
 })();

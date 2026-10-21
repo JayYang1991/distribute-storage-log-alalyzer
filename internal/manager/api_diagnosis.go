@@ -205,6 +205,28 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 		diagnosisJSON(w, 200, map[string]bool{"ok": true})
 		return
 	}
+	if len(parts) == 3 && parts[2] == "human-guidance" && r.Method == http.MethodPost {
+		var req struct {
+			IssueID string `json:"issue_id,omitempty"`
+			Content string `json:"content"`
+		}
+		if err := diagnosisDecode(w, r, &req); err != nil {
+			diagnosisError(w, err)
+			return
+		}
+		err = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
+			if job.Issues[0].Status != "in_progress" {
+				return errors.New("任务不在运行中，无法注入指导建议")
+			}
+			return diagnosis.PostHumanGuidance(job, u.Username, req.IssueID, req.Content, time.Now())
+		})
+		if err != nil {
+			diagnosisError(w, err)
+			return
+		}
+		diagnosisJSON(w, 200, map[string]bool{"ok": true})
+		return
+	}
 	if len(parts) == 4 && parts[2] == "retry" && r.Method == http.MethodPost {
 		err = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
 			i := diagnosis.Issue(job, parts[3])
