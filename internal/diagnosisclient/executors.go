@@ -49,7 +49,7 @@ func (c *Client) Discover(ctx context.Context) []model.DiagnosisCapability {
 			cap.Available = err == nil
 			if err == nil && (e.Kind == "codex" || e.Kind == "claude" || e.Kind == "opencode") {
 				probe, cancel := context.WithTimeout(ctx, 2*time.Second)
-				cmd := exec.CommandContext(probe, path, "--version")
+				cmd := executorCommand(probe, path, "--version")
 				cmd.Env = executorEnvironment(c.Token)
 				hideExecutor(cmd)
 				var output limitedBuffer
@@ -180,7 +180,7 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	if session != nil && session.ID != "" {
 		input = prompt
 	}
-	cmd := exec.CommandContext(ctx, path, args...)
+	cmd := executorCommand(ctx, path, args...)
 	cmd.Dir = dir
 	cmd.Env = executorEnvironment(c.Token)
 	if e.Kind == "opencode" {
@@ -244,18 +244,39 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	}
 }
 
+func isSupportedWindowsExecutable(ext string) bool {
+	ext = strings.ToLower(ext)
+	return ext == ".exe" || ext == ".com" || ext == ".bat" || ext == ".cmd"
+}
+
+func isWindowsBatch(path string) bool {
+	ext := strings.ToLower(filepath.Ext(path))
+	return ext == ".bat" || ext == ".cmd"
+}
+
 func resolveExecutable(command string) (string, error) {
 	path, err := exec.LookPath(command)
 	if err != nil {
 		return "", err
 	}
 	if runtime.GOOS == "windows" {
-		ext := strings.ToLower(filepath.Ext(path))
-		if ext != ".exe" && ext != ".com" {
-			return "", fmt.Errorf("native executable required on Windows")
+		if !isSupportedWindowsExecutable(filepath.Ext(path)) {
+			return "", fmt.Errorf("native executable (.exe/.com) or batch script (.bat/.cmd) required on Windows")
 		}
 	}
 	return path, nil
+}
+
+func executorCommand(ctx context.Context, path string, args ...string) *exec.Cmd {
+	if runtime.GOOS == "windows" && isWindowsBatch(path) {
+		comspec := os.Getenv("COMSPEC")
+		if comspec == "" {
+			comspec = filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe")
+		}
+		cmdArgs := append([]string{"/c", path}, args...)
+		return exec.CommandContext(ctx, comspec, cmdArgs...)
+	}
+	return exec.CommandContext(ctx, path, args...)
 }
 
 func (c *Client) selectedExecutor(id string) (Executor, error) {

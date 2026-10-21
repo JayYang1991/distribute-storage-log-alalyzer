@@ -156,3 +156,27 @@ func TestRemoteHTTPManagerURLSupported(t *testing.T) {
 		}
 	}
 }
+
+func TestWindowsExecutableSupport(t *testing.T) {
+	for _, ext := range []string{".exe", ".EXE", ".com", ".COM", ".bat", ".BAT", ".cmd", ".CMD"} {
+		if !isSupportedWindowsExecutable(ext) {
+			t.Errorf("expected extension %s to be supported on Windows", ext)
+		}
+	}
+	for _, ext := range []string{".ps1", ".PS1", ".sh", ".py", ".js", ""} {
+		if isSupportedWindowsExecutable(ext) {
+			t.Errorf("expected extension %s to be rejected on Windows", ext)
+		}
+	}
+
+	for _, path := range []string{"test.bat", "TEST.BAT", "test.cmd", "C:\\bin\\agent.cmd"} {
+		if !isWindowsBatch(path) {
+			t.Errorf("expected %s to be recognized as batch", path)
+		}
+	}
+	for _, path := range []string{"test.exe", "test.com", "test.ps1", "agent"} {
+		if isWindowsBatch(path) {
+			t.Errorf("expected %s not to be recognized as batch", path)
+		}
+	}
+}

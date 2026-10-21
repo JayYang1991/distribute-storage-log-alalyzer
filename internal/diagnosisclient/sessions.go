@@ -11,7 +11,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -55,7 +54,7 @@ func supportsClaudeIssueProjects(version string) bool {
 func (s *nativeSession) checkClaudeVersion(ctx context.Context, path string) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, path, "--version")
+	cmd := executorCommand(ctx, path, "--version")
 	cmd.Env = executorEnvironment(s.c.Token)
 	hideExecutor(cmd)
 	var output limitedBuffer
@@ -243,7 +242,7 @@ func (s *nativeSession) cleanup(ctx context.Context) error {
 				return err
 			}
 			cleanupCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			cmd := exec.CommandContext(cleanupCtx, path, "session", "delete", id)
+			cmd := executorCommand(cleanupCtx, path, "session", "delete", id)
 			cmd.Dir = filepath.Join(s.dir, "work")
 			cmd.Env = openCodeEnvironment(executorEnvironment(s.c.Token))
 			var output limitedBuffer

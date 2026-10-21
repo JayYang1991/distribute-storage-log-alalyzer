@@ -106,7 +106,7 @@ Manager 使用 Go `crypto/rand` 生成 **16 字节随机数（128 位）**，转
 }
 ```
 
-Linux 可以把 `command` 改为实际路径，例如 `/usr/local/bin/opencode`；Windows 改为实际安装位置，例如 `C:/Tools/OpenCode/opencode.exe`。这些只是路径示例，不表示工具一定安装在此处。可分别通过 `command -v opencode`、`Get-Command opencode.exe` 确认。Windows 需要原生 `.exe` / `.com`，不能使用 npm 的 `.cmd` 启动包装器。
+Linux 可以把 `command` 改为实际路径，例如 `/usr/local/bin/opencode`；Windows 改为实际安装位置，例如 `C:/Tools/OpenCode/opencode.exe` 或自定义包装脚本 `C:/Tools/OpenCode/codeagent.bat`。这些只是路径示例，不表示工具一定安装在此处。可分别通过 `command -v opencode`、`Get-Command opencode.exe` 确认。Windows 支持原生 `.exe` / `.com` 以及 `.bat` / `.cmd` 批处理脚本（编写自定义 `.bat` 时，首行须为 `@echo off` 并使用 `%*` 透传下游参数，保留标准输入输出管道）。
 
 先以将来运行 daemon/服务的同一账号安装 OpenCode，执行 `opencode --version`、`opencode auth login`、`opencode models`。如需固定模型，在执行器中添加 `"model":{"model":"<provider>/<model>"}`，替换成 `opencode models` 的真实输出；也可用下面的 `agents add --model`。检查与发现仅确认本地可执行文件及配置，**不会验证模型余额或真正调用模型**。
 
@@ -197,7 +197,7 @@ $env:DIAGNOSIS_RUNTIME_TOKEN = '<运行环境注册凭据>'
 ./agent-cli daemon restart --config ./config.json
 ```
 
-Windows 使用相同参数与 `agent-cli.exe`。Windows 内置适配器要求可直接执行的本机程序，建议指定 `.exe` 的绝对路径；不自动通过 shell 执行 `.cmd`、`.bat` 或 PowerShell 脚本。
+Windows 使用相同参数与 `agent-cli.exe`。Windows 内置适配器支持可直接执行的本机程序（`.exe` / `.com`）及 `.bat` / `.cmd` 启动脚本（内部通过 `cmd.exe /c` 桥接，并使用进程树终止与窗口隐藏）；暂不直接支持 `.ps1` 脚本。
 
 修改配置后重启 daemon，再由它上报最新能力。`register` 适合初次接入或停止状态下的单次登记；不要在旧 daemon 仍运行时单独注册一份不同的配置。配置中的 `default_executor` 指定旧版未填写 executor_id 的专家使用哪个执行器；新建远程专家建议显式选择执行器 ID。
 
@@ -298,7 +298,7 @@ API 与通用 `command` 执行器继续使用上下文重放；通用命令尚�
 | `runtime token required` | 检查启动账号的环境变量；若改用文件凭据，删除 `runtime_token_env`。daemon start 继承启动时的环境，服务不会继承当前终端。 |
 | 注册返回 401 / invalid runtime credential | 确认使用 Manager 创建响应中的完整 `rt-key-...`，Manager 地址正确，未误用环境 ID 或模型密钥。 |
 | 登记成功但等待批准 / 403 | 管理员批准该 Runtime；客户端不能自我批准。 |
-| `available=false` | 检查 command 路径和服务账号 PATH；Windows 选择真正的 exe，不使用 cmd/bat。模型登录故障未必影响 available。 |
+| `available=false` | 检查 command 路径、扩展名及服务账号 PATH；Windows 支持 exe/com/bat/cmd，若使用自定义 bat 请确保首行 `@echo off` 并透传 `%*`。模型登录故障未必影响 available。 |
 | 运行但一直无任务 | 检查专家为 remote、Runtime 已批准、执行器 ID 正确且可用、组件已绑定、Issue 依赖完成；旧任务保留原配置快照。 |
 | OpenCode 执行失败或没有 completed answer | 用服务账号确认 OpenCode 登录、模型名、代理和版本；输出必须支持 JSON 事件和正常结束。平台只返回概括错误，避免泄露提供商响应。 |
 | 配置解析失败 | 使用无 BOM UTF-8、标准 JSON；检查路径转义、拼写和尾逗号。修改后运行 check 再重启。 |
