@@ -145,12 +145,13 @@ $env:DIAGNOSIS_RUNTIME_TOKEN = $credential.GetNetworkCredential().Password
 
 ## 初始化与 Agent 注册
 
-先在 Manager 的“诊断专家与执行环境”页面创建运行环境，获得注册凭据。不要把凭据写入命令参数或提交到仓库。
+先在 Manager 的“诊断专家与执行环境”页面创建运行环境，获得注册凭据。不要把凭据写入命令参数或提交到仓库。`--manager-url` 支持 `http://` 和 `https://` 协议（支持内网或远端 HTTP/HTTPS Manager）。
 
 Linux：
 
 ```bash
-./agent-cli init --manager-url https://analyzer.example.internal --config ./config.json
+# 支持 http:// 或 https:// 访问远端 Manager
+./agent-cli init --manager-url http://analyzer.example.internal:8080 --config ./config.json
 export DIAGNOSIS_RUNTIME_TOKEN='<运行环境注册凭据>'
 ./agent-cli agents list --config ./config.json
 ./agent-cli register --config ./config.json
@@ -161,7 +162,8 @@ export DIAGNOSIS_RUNTIME_TOKEN='<运行环境注册凭据>'
 Windows PowerShell：
 
 ```powershell
-.\agent-cli.exe init --manager-url https://analyzer.example.internal --config .\config.json
+# 支持 http:// 或 https:// 访问远端 Manager
+.\agent-cli.exe init --manager-url http://analyzer.example.internal:8080 --config .\config.json
 $env:DIAGNOSIS_RUNTIME_TOKEN = '<运行环境注册凭据>'
 .\agent-cli.exe agents list --config .\config.json
 .\agent-cli.exe register --config .\config.json

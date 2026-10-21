@@ -77,7 +77,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	fs := flag.NewFlagSet("agent-cli "+command, flag.ContinueOnError)
 	fs.SetOutput(out)
 	configPath := fs.String("config", agentcli.DefaultConfigPath(), "local configuration file")
-	manager := fs.String("manager-url", "", "Manager HTTPS URL")
+	manager := fs.String("manager-url", "", "Manager HTTP/HTTPS URL")
 	id := fs.String("id", "", "executor ID")
 	kind := fs.String("kind", "", "api, codex, claude, opencode or command")
 	name := fs.String("name", "", "executor display name")

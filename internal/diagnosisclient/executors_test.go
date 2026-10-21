@@ -118,3 +118,41 @@ func TestRegistrationRecoversAfterManagerFailure(t *testing.T) {
 		t.Fatal("client exited instead of retrying registration")
 	}
 }
+
+func TestRemoteHTTPManagerURLSupported(t *testing.T) {
+	for _, rawURL := range []string{
+		"http://192.168.1.100:8080",
+		"http://remote-manager.internal:8080",
+		"http://analyzer-prod.example.com",
+		"https://analyzer-prod.example.com:8443",
+		"http://localhost:8080",
+		"http://127.0.0.1:8080",
+	} {
+		c := Client{
+			ManagerURL: rawURL,
+			Token:      "test-token",
+			Executors:  []Executor{{ID: "codex", Kind: "codex", Command: "codex"}},
+		}
+		if err := c.Validate(); err != nil {
+			t.Fatalf("expected %s to be valid manager URL, got error: %v", rawURL, err)
+		}
+	}
+
+	for _, invalidURL := range []string{
+		"ftp://remote-manager.internal:8080",
+		"http://",
+		"http://user:pass@remote-manager.internal:8080",
+		"http://remote-manager.internal:8080?query=1",
+		"http://remote-manager.internal:8080#frag",
+		"",
+	} {
+		c := Client{
+			ManagerURL: invalidURL,
+			Token:      "test-token",
+			Executors:  []Executor{{ID: "codex", Kind: "codex", Command: "codex"}},
+		}
+		if err := c.Validate(); err == nil {
+			t.Fatalf("expected %s to be rejected as invalid manager URL", invalidURL)
+		}
+	}
+}

@@ -48,3 +48,20 @@ func TestCLIConfigurationLifecycle(t *testing.T) {
 		t.Fatalf("OpenCode config not saved: %+v %v", cfg, err)
 	}
 }
+
+func TestRemoteHTTPManagerCLI(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agent-remote-http.json")
+	ctx := context.Background()
+	var out bytes.Buffer
+
+	// Verify init succeeds with a remote HTTP URL
+	if err := run(ctx, []string{"init", "--manager-url", "http://192.168.1.100:8080", "--config", path}, &out); err != nil {
+		t.Fatalf("expected remote HTTP manager URL to succeed, got: %v", err)
+	}
+
+	t.Setenv("DIAGNOSIS_RUNTIME_TOKEN", "test-token")
+	// Verify check succeeds with remote HTTP URL
+	if err := run(ctx, []string{"check", "--config", path}, &out); err != nil {
+		t.Fatalf("expected check to succeed with remote HTTP manager URL, got: %v", err)
+	}
+}

@@ -64,9 +64,6 @@ func (c *Client) prepare() error {
 	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return fmt.Errorf("invalid manager URL")
 	}
-	if u.Scheme != "https" && u.Hostname() != "localhost" && u.Hostname() != "127.0.0.1" && u.Hostname() != "::1" {
-		return fmt.Errorf("remote manager connections require HTTPS")
-	}
 	if c.Token == "" {
 		return fmt.Errorf("runtime token required")
 	}
