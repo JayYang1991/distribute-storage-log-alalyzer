@@ -188,26 +188,11 @@ func (r *BoundedTimeSeriesReducer) AddSample(targetIdx int, ts string, unixSec i
 		return ErrInvalidVectorLength
 	}
 
-	// 严格在状态变更或首次入桶前拒绝所有非有限数值 (NaN, Inf) (解决 #8)
-	for m := 0; m < r.NumMetrics; m++ {
-		v := vals[m]
-		if v != v || v > math.MaxFloat64 || v < -math.MaxFloat64 {
-			return ErrNonFiniteValue
-		}
-	}
-
 	if r.replay != nil {
 		return r.replay.capture(r.targetNames[targetIdx], ts, line, vals)
 	}
 
 	var cachedCopy []float64
-	getCopy := func() []float64 {
-		if cachedCopy == nil {
-			cachedCopy = make([]float64, r.NumMetrics)
-			copy(cachedCopy, vals)
-		}
-		return cachedCopy
-	}
 
 	// 在线瞬态突变检测：捕获降采样后无法发现的局部陡增/断崖突变锚点 (解决 #3, #4: 严重度感知保全关键尾部)
 	prevVals := r.lastSampleVals[targetIdx]
@@ -215,6 +200,9 @@ func (r *BoundedTimeSeriesReducer) AddSample(targetIdx int, ts string, unixSec i
 		for m := 0; m < r.NumMetrics; m++ {
 			v := vals[m]
 			pv := prevVals[m]
+			if v < 10.0 && pv < 10.0 {
+				continue
+			}
 			diff := math.Abs(v - pv)
 			isAbrupt := false
 			if diff >= 20.0 && (v >= 30.0 || pv >= 30.0) {
@@ -227,12 +215,15 @@ func (r *BoundedTimeSeriesReducer) AddSample(targetIdx int, ts string, unixSec i
 				if pv > 0 {
 					severity = diff / pv
 				}
+				if cachedCopy == nil {
+					cachedCopy = append([]float64(nil), vals...)
+				}
 				newAnchor := AnomalyAnchor{
 					Timestamp:  ts,
 					LineNumber: line,
 					Value:      v,
 					Severity:   severity,
-					Values:     getCopy(),
+					Values:     cachedCopy,
 				}
 				if len(r.anomalyAnchors) < 500 {
 					if !r.reserve(int64(128 + 8*r.NumMetrics)) {
@@ -271,12 +262,17 @@ func (r *BoundedTimeSeriesReducer) AddSample(targetIdx int, ts string, unixSec i
 
 	env := r.envelopes[targetIdx][b]
 	if env == nil {
+		for m := 0; m < r.NumMetrics; m++ {
+			v := vals[m]
+			if v != v || v > math.MaxFloat64 || v < -math.MaxFloat64 {
+				return ErrNonFiniteValue
+			}
+		}
 		if !r.reserve(r.envelopeBytes()) {
 			return ErrResourceBudgetExceeded
 		}
-		valsCopy := getCopy()
-		sumsCopy := make([]float64, r.NumMetrics)
-		copy(sumsCopy, vals)
+		valsCopy := append([]float64(nil), vals...)
+		sumsCopy := append([]float64(nil), vals...)
 
 		env = &TargetBucketEnvelope{
 			HasData:     true,
@@ -304,9 +300,6 @@ func (r *BoundedTimeSeriesReducer) AddSample(targetIdx int, ts string, unixSec i
 	}
 
 	env.SampleCount++
-	for m := 0; m < r.NumMetrics; m++ {
-		env.SumVals[m] += vals[m]
-	}
 	env.LastTS = ts
 	env.LastLine = line
 	if len(env.LastVals) != r.NumMetrics {
@@ -316,11 +309,21 @@ func (r *BoundedTimeSeriesReducer) AddSample(targetIdx int, ts string, unixSec i
 
 	for m := 0; m < r.NumMetrics; m++ {
 		v := vals[m]
-		if v < env.MinSamples[m].Value {
-			env.MinSamples[m] = MetricPeakSample{Value: v, Timestamp: ts, LineNumber: line, Values: getCopy()}
+		if v != v || v > math.MaxFloat64 || v < -math.MaxFloat64 {
+			return ErrNonFiniteValue
 		}
+		env.SumVals[m] += v
 		if v > env.MaxSamples[m].Value {
-			env.MaxSamples[m] = MetricPeakSample{Value: v, Timestamp: ts, LineNumber: line, Values: getCopy()}
+			if cachedCopy == nil {
+				cachedCopy = append([]float64(nil), vals...)
+			}
+			env.MaxSamples[m] = MetricPeakSample{Value: v, Timestamp: ts, LineNumber: line, Values: cachedCopy}
+		}
+		if v < env.MinSamples[m].Value {
+			if cachedCopy == nil {
+				cachedCopy = append([]float64(nil), vals...)
+			}
+			env.MinSamples[m] = MetricPeakSample{Value: v, Timestamp: ts, LineNumber: line, Values: cachedCopy}
 		}
 	}
 	return nil
@@ -514,9 +517,15 @@ func (r *BoundedTimeSeriesReducer) BuildReducedTimeline(maxPoints int) ([]string
 		}
 	}
 
-	for tIdx := 0; tIdx < numTargets; tIdx++ {
-		// 扫描该 target 所有桶的 FirstTS 与 LastTS
-		for b := 0; b < r.NumBuckets; b++ {
+	type candSlot struct {
+		val  float64
+		ts   string
+		line int
+	}
+
+	// 1. 扫描常规桶的 FirstTS 与 LastTS（首个有数据的目标即可覆盖桶时间戳）
+	for b := 0; b < r.NumBuckets; b++ {
+		for tIdx := 0; tIdx < numTargets; tIdx++ {
 			env := r.envelopes[tIdx][b]
 			if env == nil || !env.HasData {
 				continue
@@ -534,65 +543,95 @@ func (r *BoundedTimeSeriesReducer) BuildReducedTimeline(maxPoints int) ([]string
 					globalLastSlot = &timeSlot{ts: env.LastTS, line: env.LastLine}
 				}
 			}
+			break
+		}
+	}
+
+	for tIdx := 0; tIdx < numTargets; tIdx++ {
+		numM := r.NumMetrics
+		if numM > 64 {
+			numM = 64
+		}
+		var maxSlots [64][5]candSlot
+		var nMaxSlots [64]int
+		var minSlots [64][5]candSlot
+		var nMinSlots [64]int
+		var targetGlobalMax [64]candSlot
+		var targetGlobalMin [64]candSlot
+		var hasGlobalMax [64]bool
+		var hasGlobalMin [64]bool
+
+		for b := 0; b < r.NumBuckets; b++ {
+			env := r.envelopes[tIdx][b]
+			if env == nil || !env.HasData {
+				continue
+			}
+
+			for m := 0; m < numM; m++ {
+				sMax := &env.MaxSamples[m]
+				if sMax.Timestamp != "" {
+					vMax := sMax.Value
+					if !hasGlobalMax[m] || vMax > targetGlobalMax[m].val {
+						targetGlobalMax[m] = candSlot{val: vMax, ts: sMax.Timestamp, line: sMax.LineNumber}
+						hasGlobalMax[m] = true
+					}
+					if nMaxSlots[m] < 5 {
+						maxSlots[m][nMaxSlots[m]] = candSlot{val: vMax, ts: sMax.Timestamp, line: sMax.LineNumber}
+						nMaxSlots[m]++
+					} else {
+						minIdx := 0
+						minVal := maxSlots[m][0].val
+						for i := 1; i < 5; i++ {
+							if maxSlots[m][i].val < minVal {
+								minVal = maxSlots[m][i].val
+								minIdx = i
+							}
+						}
+						if vMax > minVal {
+							maxSlots[m][minIdx] = candSlot{val: vMax, ts: sMax.Timestamp, line: sMax.LineNumber}
+						}
+					}
+				}
+
+				sMin := &env.MinSamples[m]
+				if sMin.Timestamp != "" {
+					vMin := sMin.Value
+					if !hasGlobalMin[m] || vMin < targetGlobalMin[m].val {
+						targetGlobalMin[m] = candSlot{val: vMin, ts: sMin.Timestamp, line: sMin.LineNumber}
+						hasGlobalMin[m] = true
+					}
+					if nMinSlots[m] < 5 {
+						minSlots[m][nMinSlots[m]] = candSlot{val: vMin, ts: sMin.Timestamp, line: sMin.LineNumber}
+						nMinSlots[m]++
+					} else {
+						maxIdx := 0
+						maxVal := minSlots[m][0].val
+						for i := 1; i < 5; i++ {
+							if minSlots[m][i].val > maxVal {
+								maxVal = minSlots[m][i].val
+								maxIdx = i
+							}
+						}
+						if vMin < maxVal {
+							minSlots[m][maxIdx] = candSlot{val: vMin, ts: sMin.Timestamp, line: sMin.LineNumber}
+						}
+					}
+				}
+			}
 		}
 
-		// 独立保留每个指标维度的全局极小值与全局极大值 (解决 #3: 杜绝 min 被绝对值排序吞噬)
-		for m := 0; m < r.NumMetrics; m++ {
-			type candidate struct {
-				val  float64
-				ts   string
-				line int
+		for m := 0; m < numM; m++ {
+			if hasGlobalMax[m] {
+				criticalMap[targetGlobalMax[m].ts] = targetGlobalMax[m].line
 			}
-			var maxCands []candidate
-			var minCands []candidate
-
-			var targetGlobalMax, targetGlobalMin *candidate
-
-			for b := 0; b < r.NumBuckets; b++ {
-				env := r.envelopes[tIdx][b]
-				if env == nil || !env.HasData {
-					continue
-				}
-				sMax := env.MaxSamples[m]
-				if sMax.Timestamp != "" && !math.IsNaN(sMax.Value) && !math.IsInf(sMax.Value, 0) {
-					c := candidate{val: sMax.Value, ts: sMax.Timestamp, line: sMax.LineNumber}
-					maxCands = append(maxCands, c)
-					if targetGlobalMax == nil || sMax.Value > targetGlobalMax.val {
-						targetGlobalMax = &c
-					}
-				}
-				sMin := env.MinSamples[m]
-				if sMin.Timestamp != "" && !math.IsNaN(sMin.Value) && !math.IsInf(sMin.Value, 0) {
-					c := candidate{val: sMin.Value, ts: sMin.Timestamp, line: sMin.LineNumber}
-					minCands = append(minCands, c)
-					if targetGlobalMin == nil || sMin.Value < targetGlobalMin.val {
-						targetGlobalMin = &c
-					}
-				}
+			if hasGlobalMin[m] {
+				criticalMap[targetGlobalMin[m].ts] = targetGlobalMin[m].line
 			}
-
-			// 绝对优先保全全局最高峰与全局最低点
-			if targetGlobalMax != nil {
-				criticalMap[targetGlobalMax.ts] = targetGlobalMax.line
+			for i := 0; i < nMaxSlots[m]; i++ {
+				criticalMap[maxSlots[m][i].ts] = maxSlots[m][i].line
 			}
-			if targetGlobalMin != nil {
-				criticalMap[targetGlobalMin.ts] = targetGlobalMin.line
-			}
-
-			// 极大值候选降序排列，取 Top 5
-			sort.Slice(maxCands, func(i, j int) bool {
-				return maxCands[i].val > maxCands[j].val
-			})
-			for i := 0; i < 5 && i < len(maxCands); i++ {
-				criticalMap[maxCands[i].ts] = maxCands[i].line
-			}
-
-			// 极小值候选升序排列，取 Top 5 (0.01 等微小值得到完全独立保全)
-			sort.Slice(minCands, func(i, j int) bool {
-				return minCands[i].val < minCands[j].val
-			})
-			for i := 0; i < 5 && i < len(minCands); i++ {
-				criticalMap[minCands[i].ts] = minCands[i].line
+			for i := 0; i < nMinSlots[m]; i++ {
+				criticalMap[minSlots[m][i].ts] = minSlots[m][i].line
 			}
 		}
 	}

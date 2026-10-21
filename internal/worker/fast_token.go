@@ -80,6 +80,12 @@ func ParseFloatBytes(b []byte) (float64, bool) {
 	if n == 0 {
 		return 0, false
 	}
+	if n == 4 && b[0] == '0' && b[1] == '.' && b[2] == '0' && b[3] == '0' {
+		return 0.0, true
+	}
+	if n == 1 && b[0] == '0' {
+		return 0.0, true
+	}
 
 	// 快速通道：短纯整数和常见带小数的浮点数（如 "0", "12.3", "100.00"）
 	hasDot := false

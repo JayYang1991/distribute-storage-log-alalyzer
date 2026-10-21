@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"fmt"
@@ -865,4 +866,77 @@ func TestNativeIostat_LargeTopologyHeatmapBudget(t *testing.T) {
 	}
 	t.Logf("✔ 大规模多盘热力图解析成功: 设备数=%d, 桶数=%d", len(resp.Heatmap.Cores), len(resp.Heatmap.Timestamps))
 }
+
+func TestNativeIostat_100MB_Profiling(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping in short mode")
+	}
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "profile_100mb_iostat.log")
+
+	var disks []string
+	for i := 0; i < 32; i++ {
+		disks = append(disks, fmt.Sprintf("sd%c", 'a'+i%26))
+	}
+	for i := 0; i < 8; i++ {
+		disks = append(disks, fmt.Sprintf("nvme%dn1", i))
+	}
+
+	t0 := time.Now()
+	f, err := os.Create(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := bufio.NewWriterSize(f, 1024*1024)
+	w.WriteString("Linux 5.15.0-generic (node-1) \t09/16/2026 \t_x86_64_\t(64 CPU)\n\n")
+
+	baseTime := time.Date(2026, 9, 16, 0, 0, 0, 0, time.UTC)
+	// 写约 100MB 数据
+	lineCount := 0
+	for s := 0; s < 15000; s++ {
+		curT := baseTime.Add(time.Duration(s) * time.Second)
+		fmt.Fprintf(w, "Time: %s\n", curT.Format("15:04:05"))
+		w.WriteString("Device            r/s     w/s     rkB/s     wkB/s   rrqm/s   wrqm/s  %rrqm  %wrqm r_await w_await aqu-sz rareq-sz wareq-sz  svctm  %util\n")
+		for _, d := range disks {
+			fmt.Fprintf(w, "%-12s   100.00  100.00   1024.00   2048.00     0.00     0.00   0.00   0.00   10.00   12.00   1.50    16.00    16.00   0.10  45.00\n", d)
+			lineCount++
+		}
+		if s%500 == 0 {
+			w.Flush()
+			fi, _ := f.Stat()
+			if fi.Size() >= 100*1024*1024 {
+				break
+			}
+		}
+	}
+	w.Flush()
+	f.Close()
+
+	fi, _ := os.Stat(logPath)
+	sizeMB := float64(fi.Size()) / (1024 * 1024)
+	t.Logf("生成测试文件完成: %.2f MB, 行数=%d, 耗时=%v", sizeMB, lineCount, time.Since(t0))
+
+	parser := GetNativeParser("native:iostat")
+	tParse := time.Now()
+	resp, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath:  logPath,
+		ViewMode:        "heatmap",
+		MetricDimension: "util",
+		BucketCount:     1000,
+		ForceStreaming:  true,
+	})
+	dur := time.Since(tParse)
+	if err != nil {
+		t.Fatalf("ParseStream failed: %v", err)
+	}
+	if resp.Heatmap == nil || len(resp.Heatmap.Cores) == 0 {
+		t.Fatalf("expected non-empty heatmap")
+	}
+	if len(resp.Heatmap.DeviceSummaries) == 0 {
+		t.Fatalf("expected non-empty device summaries")
+	}
+	t.Logf(">>> 解析耗时: %v, 文件大小: %.2f MB, 吞吐: %.2f MB/s, 系列数=%d",
+		dur, sizeMB, sizeMB/dur.Seconds(), len(resp.Series))
+}
+
 

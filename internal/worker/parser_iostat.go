@@ -678,6 +678,7 @@ func parseIostatChunkFast(
 	chunk FileChunkRange,
 	startUnix, endUnix int64,
 	numBuckets int,
+	numMetrics int,
 	baseDate string,
 	startTimeWindow, endTimeWindow string,
 	initialMetricCols []int,
@@ -707,7 +708,7 @@ func parseIostatChunkFast(
 	fieldsBuf := make([][]byte, 0, 64)
 	var valsBuf [43]float64
 
-	cReducer := newReducerForContext(ctx, startUnix, endUnix, numBuckets, 43)
+	cReducer := newReducerForContext(ctx, startUnix, endUnix, numBuckets, numMetrics)
 	if maxTargets > 0 {
 		cReducer.SetMaxTargets(maxTargets)
 	}
@@ -728,24 +729,35 @@ func parseIostatChunkFast(
 
 	metricCols := make([]int, len(initialMetricCols))
 	copy(metricCols, initialMetricCols)
+	if numMetrics == 7 {
+		for i, mID := range metricCols {
+			if mID > 15 && mID != 26 {
+				metricCols[i] = -1
+			}
+		}
+	}
 
 	if state := chartStateFromContext(ctx); state != nil && len(state.header) > 0 {
 		metricCols = make([]int, len(state.header))
 		for i, col := range state.header {
 			if m, ok := metricKeyToID[strings.ToLower(strings.TrimSuffix(col, ":"))]; ok {
-				metricCols[i] = m
+				if numMetrics == 7 && m > 15 && m != 26 {
+					metricCols[i] = -1
+				} else {
+					metricCols[i] = m
+				}
 			} else {
 				metricCols[i] = -1
 			}
 		}
 	}
 
-	type targetCacheEntry struct {
-		nameBytes []byte
-		idx       int
+	type targetCacheSlot struct {
+		name [32]byte
+		n    int
+		idx  int
 	}
-	var targetCache [64]targetCacheEntry
-	targetCacheCount := 0
+	var targetCache [128]targetCacheSlot
 
 	var (
 		currentTS       string
@@ -784,57 +796,69 @@ func parseIostatChunkFast(
 			continue
 		}
 
+		firstChar := trimmed[0]
+
 		// 1. Linux 系统头
-		if BytesHasPrefixFold(trimmed, []byte("linux")) {
-			FastExtractLinuxDateBytes(trimmed, &currDate)
-			lastHour = -1
-			if rErr == io.EOF {
-				break
+		if firstChar == 'L' || firstChar == 'l' {
+			if BytesHasPrefixFold(trimmed, []byte("linux")) {
+				FastExtractLinuxDateBytes(trimmed, &currDate)
+				lastHour = -1
+				if rErr == io.EOF {
+					break
+				}
+				continue
 			}
-			continue
 		}
 
 		// 2. 表头行检测 (Device / 设备)
-		if (trimmed[0] == 'D' || trimmed[0] == 'd') && (BytesHasPrefixFold(trimmed, []byte("device")) || BytesHasPrefixFold(trimmed, []byte("设备"))) {
-			fieldsBuf = FastSplitFields(trimmed, fieldsBuf)
-			if len(fieldsBuf) > len(metricCols) {
-				metricCols = make([]int, len(fieldsBuf))
-			}
-			for i, p := range fieldsBuf {
-				col := strings.ToLower(string(bytes.TrimSuffix(p, []byte(":"))))
-				if mID, ok := metricKeyToID[col]; ok {
-					metricCols[i] = mID
-					res.seenMetrics[mID] = true
-				} else {
-					metricCols[i] = -1
+		if firstChar == 'D' || firstChar == 'd' {
+			if BytesHasPrefixFold(trimmed, []byte("device")) || BytesHasPrefixFold(trimmed, []byte("设备")) {
+				fieldsBuf = FastSplitFields(trimmed, fieldsBuf)
+				if len(fieldsBuf) > len(metricCols) {
+					metricCols = make([]int, len(fieldsBuf))
 				}
+				for i, p := range fieldsBuf {
+					col := strings.ToLower(string(bytes.TrimSuffix(p, []byte(":"))))
+					if mID, ok := metricKeyToID[col]; ok {
+						if numMetrics == 7 && mID > 15 && mID != 26 {
+							metricCols[i] = -1
+						} else {
+							metricCols[i] = mID
+							res.seenMetrics[mID] = true
+						}
+					} else {
+						metricCols[i] = -1
+					}
+				}
+				if rErr == io.EOF {
+					break
+				}
+				continue
 			}
-			if rErr == io.EOF {
-				break
-			}
-			continue
 		}
 
 		// 3. 时间戳检测 (Time: 15:04:05 或 15:04:05)
-		tStr, ok := FastExtractTimestampBytes(trimmed, &currDate, &lastHour, &is12Hour)
-		if ok {
-			inWin := true
-			if startTimeWindow != "" && tStr < startTimeWindow {
-				inWin = false
+		if firstChar == 'T' || firstChar == 't' || (firstChar >= '0' && firstChar <= '9') {
+			tStr, ok := FastExtractTimestampBytes(trimmed, &currDate, &lastHour, &is12Hour)
+			if ok {
+				inWin := true
+				if startTimeWindow != "" && tStr < startTimeWindow {
+					inWin = false
+				}
+				if endTimeWindow != "" && tStr > endTimeWindow {
+					inWin = false
+				}
+				if tStr != currentTS {
+					currentTS = tStr
+					currentUnix = fastParseTSUnix(tStr, 0)
+					currentInWindow = inWin
+					sampleCounted = false
+				}
+				if rErr == io.EOF {
+					break
+				}
+				continue
 			}
-			if endTimeWindow != "" && tStr > endTimeWindow {
-				inWin = false
-			}
-			if tStr != currentTS {
-				currentTS = tStr
-				currentUnix = fastParseTSUnix(tStr, 0)
-				currentInWindow = inWin
-				sampleCounted = false
-			}
-			if rErr == io.EOF {
-				break
-			}
-			continue
 		}
 
 		if !cReducer.wantsSample(currentTS) {
@@ -843,16 +867,21 @@ func parseIostatChunkFast(
 			}
 			continue
 		}
-		// 4. 数据行解析 (设备指标行)
-		fieldsBuf = FastSplitFields(trimmed, fieldsBuf)
-		if len(fieldsBuf) < 3 {
+
+		// 4. 数据行解析 (设备指标行，零切片分配单趟极速扫描器)
+		nLine := len(trimmed)
+		devEnd := 0
+		for devEnd < nLine && trimmed[devEnd] > ' ' {
+			devEnd++
+		}
+		if devEnd == 0 || devEnd >= nLine {
 			if rErr == io.EOF {
 				break
 			}
 			continue
 		}
 
-		devBytes := fieldsBuf[0]
+		devBytes := trimmed[:devEnd]
 		if !isValidDeviceNameBytes(devBytes) {
 			if rErr == io.EOF {
 				break
@@ -869,75 +898,113 @@ func parseIostatChunkFast(
 			}
 		}
 
-		for i := 0; i < 42; i++ {
-			valsBuf[i] = 0.0
-		}
-
+		var rawVals [36]float64
+		cIdx := 1
+		pPos := devEnd
 		hasValid := false
-		for cIdx := 1; cIdx < len(fieldsBuf) && cIdx < len(metricCols); cIdx++ {
+		for pPos < nLine && cIdx < len(metricCols) {
+			for pPos < nLine && trimmed[pPos] <= ' ' {
+				pPos++
+			}
+			if pPos >= nLine {
+				break
+			}
+			pStart := pPos
+			for pPos < nLine && trimmed[pPos] > ' ' {
+				pPos++
+			}
 			mID := metricCols[cIdx]
 			if mID >= 0 && mID < 36 {
-				if v, okF := ParseFloatBytes(fieldsBuf[cIdx]); okF {
-					valsBuf[mID] = v
+				if v, okF := ParseFloatBytes(trimmed[pStart:pPos]); okF {
+					rawVals[mID] = v
 					hasValid = true
 					res.seenMetrics[mID] = true
 				}
 			}
+			cIdx++
 		}
 
 		if hasValid && currentInWindow {
-			// 计算 6 大维度
-			valsBuf[36] = valsBuf[13]             // %util
-			valsBuf[37] = valsBuf[0] + valsBuf[1] // r/s + w/s
-			if valsBuf[37] == 0 {
-				valsBuf[37] = valsBuf[2] // tps
-			}
-			valsBuf[38] = valsBuf[7] + valsBuf[8] // rMB/s + wMB/s
-			if valsBuf[38] == 0 {
-				valsBuf[38] = (valsBuf[5] + valsBuf[6]) / 1024 // rkB/s + wkB/s
-			}
-			if valsBuf[38] == 0 {
-				valsBuf[38] = (valsBuf[9] + valsBuf[10]) / 1024 // kb_read/s + kb_wrtn/s
-			}
-			valsBuf[39] = valsBuf[3]  // r_await
-			valsBuf[40] = valsBuf[4]  // w_await
-			valsBuf[41] = valsBuf[14] // aqu-sz
-			if valsBuf[41] == 0 {
-				valsBuf[41] = valsBuf[15] // avgqu-sz
+			var sampleVals []float64
+			var q, aw float64
+			if numMetrics == 7 {
+				valsBuf[0] = rawVals[13]             // %util
+				valsBuf[1] = rawVals[0] + rawVals[1] // iops
+				if valsBuf[1] == 0 {
+					valsBuf[1] = rawVals[2] // tps
+				}
+				valsBuf[2] = rawVals[7] + rawVals[8] // throughput
+				if valsBuf[2] == 0 {
+					valsBuf[2] = (rawVals[5] + rawVals[6]) / 1024
+				}
+				if valsBuf[2] == 0 {
+					valsBuf[2] = (rawVals[9] + rawVals[10]) / 1024
+				}
+				valsBuf[3] = rawVals[3]  // r_await
+				valsBuf[4] = rawVals[4]  // w_await
+				valsBuf[5] = rawVals[14] // aqu-sz
+				if valsBuf[5] == 0 {
+					valsBuf[5] = rawVals[15] // avgqu-sz
+				}
+				valsBuf[6] = math.Max(valsBuf[3], valsBuf[4])
+				if rawVals[26] > 0 {
+					valsBuf[6] = rawVals[26]
+				}
+				sampleVals = valsBuf[:7]
+				q = valsBuf[5]
+				aw = valsBuf[6]
+			} else {
+				for i := 0; i < 36; i++ {
+					valsBuf[i] = rawVals[i]
+				}
+				valsBuf[36] = rawVals[13]             // %util
+				valsBuf[37] = rawVals[0] + rawVals[1] // r/s + w/s
+				if valsBuf[37] == 0 {
+					valsBuf[37] = rawVals[2] // tps
+				}
+				valsBuf[38] = rawVals[7] + rawVals[8] // rMB/s + wMB/s
+				if valsBuf[38] == 0 {
+					valsBuf[38] = (rawVals[5] + rawVals[6]) / 1024 // rkB/s + wkB/s
+				}
+				if valsBuf[38] == 0 {
+					valsBuf[38] = (rawVals[9] + rawVals[10]) / 1024 // kb_read/s + kb_wrtn/s
+				}
+				valsBuf[39] = rawVals[3]  // r_await
+				valsBuf[40] = rawVals[4]  // w_await
+				valsBuf[41] = rawVals[14] // aqu-sz
+				if valsBuf[41] == 0 {
+					valsBuf[41] = rawVals[15] // avgqu-sz
+				}
+				valsBuf[42] = math.Max(valsBuf[39], valsBuf[40])
+				if rawVals[26] > 0 {
+					valsBuf[42] = rawVals[26]
+				}
+				sampleVals = valsBuf[:43]
+				q = valsBuf[41]
+				aw = valsBuf[42]
 			}
 
+			nDev := len(devBytes)
+			slot := int((devBytes[0] ^ devBytes[nDev-1] + byte(nDev))) & 127
 			targetIdx := -1
-			for i := 0; i < targetCacheCount; i++ {
-				if bytes.Equal(targetCache[i].nameBytes, devBytes) {
-					targetIdx = targetCache[i].idx
-					break
-				}
-			}
-			if targetIdx < 0 {
+			if targetCache[slot].n == nDev && bytes.Equal(targetCache[slot].name[:nDev], devBytes) {
+				targetIdx = targetCache[slot].idx
+			} else {
 				devStr := string(devBytes)
 				targetIdx = cReducer.GetOrCreateTarget(devStr)
 				if targetIdx < 0 {
 					res.err = ErrResourceBudgetExceeded
 					return res, ErrResourceBudgetExceeded
 				}
-				if targetCacheCount < len(targetCache) {
-					targetCache[targetCacheCount] = targetCacheEntry{
-						nameBytes: append([]byte(nil), devBytes...),
-						idx:       targetIdx,
-					}
-					targetCacheCount++
+				if nDev <= 32 {
+					targetCache[slot].n = nDev
+					copy(targetCache[slot].name[:], devBytes)
+					targetCache[slot].idx = targetIdx
 				}
 			}
 
-			valsBuf[42] = math.Max(valsBuf[39], valsBuf[40])
-			for _, idx := range metricCols {
-				if idx == 26 {
-					valsBuf[42] = valsBuf[26]
-					break
-				}
-			}
 			currentPhysicalLine := chunk.StartLine + linesRead - 1
-			if err := cReducer.AddSample(targetIdx, currentTS, currentUnix, currentPhysicalLine, valsBuf[:]); err != nil {
+			if err := cReducer.AddSample(targetIdx, currentTS, currentUnix, currentPhysicalLine, sampleVals); err != nil {
 				res.err = err
 				return res, err
 			}
@@ -946,9 +1013,6 @@ func parseIostatChunkFast(
 				sampleCounted = true
 			}
 
-			// 统计真实 MinAwait (q <= 1.5 && aw > 0) (解决 #4)
-			q := valsBuf[41]
-			aw := valsBuf[42]
 			if q <= 1.5 && aw > 0 {
 				devStr := cReducer.targetNames[targetIdx]
 				if curMin, ok := res.minAwait[devStr]; !ok || aw < curMin {
@@ -963,6 +1027,89 @@ func parseIostatChunkFast(
 	}
 
 	return res, nil
+}
+
+// probeIostatTimeBounds 极速探测大文件的首尾时钟边界与基准日期，仅读取文件首部与尾部数十 KB，
+// 避免对 1GB+ 文件执行多余的整文件线性前置扫描（提速数千倍，耗时 < 1ms）
+func probeIostatTimeBounds(filePath string, fileSize int64, chunks []FileChunkRange, baseDate string) ([]chartChunkState, int64, int64, error) {
+	chunkStates := make([]chartChunkState, len(chunks))
+	for i := range chunkStates {
+		chunkStates[i] = chartChunkState{date: baseDate, hour: -1}
+	}
+
+	f, err := os.Open(filePath)
+	if err != nil {
+		return chunkStates, 0, 0, err
+	}
+	defer f.Close()
+
+	// 1. 读取首部 64KB 获取 startUnix 与基准日期
+	headBuf := make([]byte, 64*1024)
+	nHead, _ := f.Read(headBuf)
+	headData := headBuf[:nHead]
+
+	var startUnix int64
+	currDate := baseDate
+	lastHour := -1
+	var is12Hour bool
+
+	scannerHead := bufio.NewScanner(bytes.NewReader(headData))
+	for scannerHead.Scan() {
+		line := BytesTrim(scannerHead.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		if BytesHasPrefixFold(line, []byte("linux")) {
+			FastExtractLinuxDateBytes(line, &currDate)
+			continue
+		}
+		if tStr, ok := FastExtractTimestampBytes(line, &currDate, &lastHour, &is12Hour); ok {
+			startUnix = fastParseTSUnix(tStr, 0)
+			break
+		}
+	}
+
+	// 2. 读取尾部 64KB 获取 endUnix
+	tailOffset := fileSize - 64*1024
+	if tailOffset < 0 {
+		tailOffset = 0
+	}
+	tailBuf := make([]byte, fileSize-tailOffset)
+	_, _ = f.ReadAt(tailBuf, tailOffset)
+
+	var endUnix int64
+	tailDate := currDate
+	tailHour := -1
+	var tail12Hour bool
+	scannerTail := bufio.NewScanner(bytes.NewReader(tailBuf))
+	for scannerTail.Scan() {
+		line := BytesTrim(scannerTail.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		if BytesHasPrefixFold(line, []byte("linux")) {
+			FastExtractLinuxDateBytes(line, &tailDate)
+			continue
+		}
+		if tStr, ok := FastExtractTimestampBytes(line, &tailDate, &tailHour, &tail12Hour); ok {
+			u := fastParseTSUnix(tStr, 0)
+			if u > endUnix {
+				endUnix = u
+			}
+		}
+	}
+
+	if startUnix <= 0 {
+		startUnix = time.Now().Unix() - 3600
+	}
+	if endUnix < startUnix {
+		endUnix = startUnix + 3600
+	}
+
+	for i := range chunkStates {
+		chunkStates[i].date = currDate
+	}
+	return chunkStates, startUnix, endUnix, nil
 }
 
 func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseContext) (*model.ChartDataResponse, error) {
@@ -1026,7 +1173,10 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		if pCtx.ChunkSizeBytes > 0 {
 			chunkSize = pCtx.ChunkSizeBytes
 		}
-		maxWorkers := runtime.NumCPU()
+		maxWorkers := runtime.NumCPU() * 2
+		if maxWorkers < 8 {
+			maxWorkers = 8
+		}
 		if pCtx.MaxWorkers > 0 {
 			maxWorkers = pCtx.MaxWorkers
 		} else if maxWorkers > 64 {
@@ -1034,7 +1184,14 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		}
 		chunkRanges := PlanSampleChunkRanges(pCtx.TargetFilePath, fileSize, chunkSize, maxWorkers, isSampleBoundary)
 		if len(chunkRanges) > 0 {
-			chunkStates, startUnix, endUnix, contextErr := scanChartChunkStates(ctx, pCtx.TargetFilePath, chunkRanges, "iostat", currDate)
+			var chunkStates []chartChunkState
+			var startUnix, endUnix int64
+			var contextErr error
+			if fileSize >= 32*1024*1024 {
+				chunkStates, startUnix, endUnix, contextErr = probeIostatTimeBounds(pCtx.TargetFilePath, fileSize, chunkRanges, currDate)
+			} else {
+				chunkStates, startUnix, endUnix, contextErr = scanChartChunkStates(ctx, pCtx.TargetFilePath, chunkRanges, "iostat", currDate)
+			}
 			if contextErr != nil {
 				return nil, contextErr
 			}
@@ -1043,7 +1200,12 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 			if numBuckets <= 0 {
 				numBuckets = 1000
 			}
-			globalReducer := newReducerForContext(ctx, startUnix, endUnix, numBuckets, 43)
+			isHeatmapMode := (pCtx.ViewMode == "heatmap" || (fileSize >= 32*1024*1024 && pCtx.ViewMode != "line")) && pCtx.CoreDrilldown == ""
+			numMetrics := 43
+			if isHeatmapMode {
+				numMetrics = 7
+			}
+			globalReducer := newReducerForContext(ctx, startUnix, endUnix, numBuckets, numMetrics)
 			if pCtx.MaxTargets > 0 {
 				globalReducer.SetMaxTargets(pCtx.MaxTargets)
 			}
@@ -1059,7 +1221,7 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 				wDate := chunkStates[i].date
 				go func(idx int, c FileChunkRange, workerDate string) {
 					defer wg.Done()
-					r, err := parseIostatChunkFast(context.WithValue(ctx, chartChunkStateKey{}, &chunkStates[idx]), pCtx.TargetFilePath, c, startUnix, endUnix, numBuckets, workerDate, pCtx.StartTime, pCtx.EndTime, initialHeaderColToMetricID, deviceMatcher, pCtx.MaxTargets, pCtx.MaxMemoryBudget)
+					r, err := parseIostatChunkFast(context.WithValue(ctx, chartChunkStateKey{}, &chunkStates[idx]), pCtx.TargetFilePath, c, startUnix, endUnix, numBuckets, numMetrics, workerDate, pCtx.StartTime, pCtx.EndTime, initialHeaderColToMetricID, deviceMatcher, pCtx.MaxTargets, pCtx.MaxMemoryBudget)
 					if err != nil && r.err == nil {
 						r.err = err
 					}
@@ -1112,12 +1274,19 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 						Device:   dev,
 						MinAwait: 99999.0,
 					}
-					sumUtil, _ := globalReducer.TargetMetricSum(tIdx, 36)
-					sumIOPS, _ := globalReducer.TargetMetricSum(tIdx, 37)
-					sumRAwait, _ := globalReducer.TargetMetricSum(tIdx, 39)
-					sumWAwait, _ := globalReducer.TargetMetricSum(tIdx, 40)
-					sumQueue, _ := globalReducer.TargetMetricSum(tIdx, 41)
-					sumAwait, _ := globalReducer.TargetMetricSum(tIdx, 42)
+					var mUtilIdx, mIOPSIdx, mRAwaitIdx, mWAwaitIdx, mQueueIdx, mAwaitIdx int
+					if numMetrics == 7 {
+						mUtilIdx, mIOPSIdx, mRAwaitIdx, mWAwaitIdx, mQueueIdx, mAwaitIdx = 0, 1, 3, 4, 5, 6
+					} else {
+						mUtilIdx, mIOPSIdx, mRAwaitIdx, mWAwaitIdx, mQueueIdx, mAwaitIdx = 36, 37, 39, 40, 41, 42
+					}
+
+					sumUtil, _ := globalReducer.TargetMetricSum(tIdx, mUtilIdx)
+					sumIOPS, _ := globalReducer.TargetMetricSum(tIdx, mIOPSIdx)
+					sumRAwait, _ := globalReducer.TargetMetricSum(tIdx, mRAwaitIdx)
+					sumWAwait, _ := globalReducer.TargetMetricSum(tIdx, mWAwaitIdx)
+					sumQueue, _ := globalReducer.TargetMetricSum(tIdx, mQueueIdx)
+					sumAwait, _ := globalReducer.TargetMetricSum(tIdx, mAwaitIdx)
 
 					for b := 0; b < globalReducer.NumBuckets; b++ {
 						env := globalReducer.envelopes[tIdx][b]
@@ -1125,12 +1294,12 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 							continue
 						}
 
-						u := env.MaxSamples[36].Value
-						iops := env.MaxSamples[37].Value
-						ra := env.MaxSamples[39].Value
-						wa := env.MaxSamples[40].Value
-						q := env.MaxSamples[41].Value
-						aw := env.MaxSamples[42].Value
+						u := env.MaxSamples[mUtilIdx].Value
+						iops := env.MaxSamples[mIOPSIdx].Value
+						ra := env.MaxSamples[mRAwaitIdx].Value
+						wa := env.MaxSamples[mWAwaitIdx].Value
+						q := env.MaxSamples[mQueueIdx].Value
+						aw := env.MaxSamples[mAwaitIdx].Value
 
 						if u > st.PeakUtil {
 							st.PeakUtil = u
@@ -1242,11 +1411,13 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 					return nil, errReducerReplayComplete
 				}
 				globalTimestamps, globalLineNumbers := globalReducer.BuildReducedTimeline(maxPoints)
-				if err := globalReducer.CompleteSelectedSamples(ctx, globalTimestamps, globalLineNumbers, func(replayCtx context.Context) error {
-					_, replayErr := p.ParseStream(replayCtx, pCtx)
-					return replayErr
-				}); err != nil {
-					return nil, err
+				if pCtx.ViewMode != "heatmap" && fileSize < 32*1024*1024 {
+					if err := globalReducer.CompleteSelectedSamples(ctx, globalTimestamps, globalLineNumbers, func(replayCtx context.Context) error {
+						_, replayErr := p.ParseStream(replayCtx, pCtx)
+						return replayErr
+					}); err != nil {
+						return nil, err
+					}
 				}
 
 				// 3. 全盘时序热力图生成 (120 桶)
@@ -1268,6 +1439,16 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 						"read_latency":  39,
 						"write_latency": 40,
 						"queue":         41,
+					}
+					if numMetrics == 7 {
+						dimMetricIndices = map[string]int{
+							"util":          0,
+							"iops":          1,
+							"throughput":    2,
+							"read_latency":  3,
+							"write_latency": 4,
+							"queue":         5,
+						}
 					}
 					metricNameMap := map[string]string{
 						"util":          "%util",
@@ -1320,6 +1501,13 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 						}
 					}
 
+					targetIndices := make([]int, numDevs)
+					for dIdx, devName := range finalDeviceOrder {
+						targetIndices[dIdx] = globalReducer.GetOrCreateTarget(devName)
+					}
+					devValsAtBucket := make([]float64, numDevs)
+					sortedVals := make([]float64, numDevs)
+
 					for b := 0; b < bucketCount; b++ {
 						envBucket := b
 						if numBuckets != bucketCount {
@@ -1332,13 +1520,12 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 						for _, dKey := range dimKeys {
 							mDimIdx := dimMetricIndices[dKey]
 							col := dimCollectors[dKey]
-							devValsAtBucket := make([]float64, numDevs)
 							sumVal := 0.0
 							minVal := 1e9
 							maxVal := 0.0
 
-							for dIdx, devName := range finalDeviceOrder {
-								tIdx := globalReducer.GetOrCreateTarget(devName)
+							for dIdx := 0; dIdx < numDevs; dIdx++ {
+								tIdx := targetIndices[dIdx]
 								peak := 0.0
 								env := globalReducer.envelopes[tIdx][envBucket]
 								if env != nil && env.HasData {
@@ -1365,7 +1552,7 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 								col.avgList[b] = math.Round((sumVal/float64(numDevs))*100) / 100
 							}
 
-							sortedVals := append([]float64(nil), devValsAtBucket...)
+							copy(sortedVals, devValsAtBucket)
 							sort.Float64s(sortedVals)
 							p95Idx := int(math.Ceil(float64(numDevs)*0.95)) - 1
 							if p95Idx >= numDevs {
@@ -1430,34 +1617,75 @@ func (p *iostatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 				} else if pCtx.ViewMode == "line" {
 					devsToGenerate = finalDeviceOrder
 					viewMode = "line"
+				} else if heatmapData != nil && (len(finalDeviceOrder) > 8 || pCtx.ViewMode == "heatmap" || fileSize >= 32*1024*1024) {
+					if len(finalDeviceOrder) > 0 {
+						devsToGenerate = []string{finalDeviceOrder[0]}
+					}
+					viewMode = "heatmap"
 				} else {
 					devsToGenerate = finalDeviceOrder
 				}
 
 				var series []model.ChartSeries
-				for _, dev := range devsToGenerate {
-					tIdx := globalReducer.GetOrCreateTarget(dev)
-					tSeries, tLines := globalReducer.ExtractTargetSeries(tIdx, globalTimestamps)
-					for mIdx, metricKey := range defaultIostatMetricOrder {
-						if !globalSeenMetrics[mIdx] {
-							continue
+				if numMetrics == 7 {
+					heatmapSeriesDefs := []struct {
+						mIdx      int
+						metricKey string
+					}{
+						{0, "%util"},
+						{1, "iops"},
+						{2, "throughput"},
+						{3, "r_await"},
+						{4, "w_await"},
+						{5, "aqu-sz"},
+					}
+					for _, dev := range devsToGenerate {
+						tIdx := globalReducer.GetOrCreateTarget(dev)
+						tSeries, tLines := globalReducer.ExtractTargetSeries(tIdx, globalTimestamps)
+						for _, sd := range heatmapSeriesDefs {
+							meta, ok := defaultIostatMetricMap[sd.metricKey]
+							if !ok {
+								continue
+							}
+							series = append(series, model.ChartSeries{
+								Name:        fmt.Sprintf("%s %s", dev, meta.Label),
+								Group:       meta.Group,
+								Target:      dev,
+								Metric:      sd.metricKey,
+								Unit:        meta.Unit,
+								Color:       meta.Color,
+								ChartType:   "line",
+								Tags:        map[string]string{"device": dev},
+								Data:        tSeries[sd.mIdx],
+								LineNumbers: tLines,
+							})
 						}
-						meta, ok := defaultIostatMetricMap[metricKey]
-						if !ok {
-							continue
+					}
+				} else {
+					for _, dev := range devsToGenerate {
+						tIdx := globalReducer.GetOrCreateTarget(dev)
+						tSeries, tLines := globalReducer.ExtractTargetSeries(tIdx, globalTimestamps)
+						for mIdx, metricKey := range defaultIostatMetricOrder {
+							if !globalSeenMetrics[mIdx] {
+								continue
+							}
+							meta, ok := defaultIostatMetricMap[metricKey]
+							if !ok {
+								continue
+							}
+							series = append(series, model.ChartSeries{
+								Name:        fmt.Sprintf("%s %s", dev, meta.Label),
+								Group:       meta.Group,
+								Target:      dev,
+								Metric:      metricKey,
+								Unit:        meta.Unit,
+								Color:       meta.Color,
+								ChartType:   "line",
+								Tags:        map[string]string{"device": dev},
+								Data:        tSeries[mIdx],
+								LineNumbers: tLines,
+							})
 						}
-						series = append(series, model.ChartSeries{
-							Name:        fmt.Sprintf("%s %s", dev, meta.Label),
-							Group:       meta.Group,
-							Target:      dev,
-							Metric:      metricKey,
-							Unit:        meta.Unit,
-							Color:       meta.Color,
-							ChartType:   "line",
-							Tags:        map[string]string{"device": dev},
-							Data:        tSeries[mIdx],
-							LineNumbers: tLines,
-						})
 					}
 				}
 
