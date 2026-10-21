@@ -5090,6 +5090,7 @@
         </div>
         <p id="ma-message" role="status" style="color: var(--text-muted);">关闭窗口后后台任务继续执行。</p>
         <div id="ma-progress" style="margin-bottom: 12px;"></div>
+        <section id="ma-problems" aria-live="polite" style="margin-bottom: 12px; overflow-wrap: anywhere;"></section>
         <div id="ma-issues" style="display: flex; flex-direction: column; gap: 8px;"></div>
         <div id="ma-detail" style="margin-top: 16px; white-space: pre-wrap; overflow-wrap: anywhere;"></div>
         <details style="margin-top: 14px;"><summary>任务事件时间线</summary><pre id="ma-events" style="white-space: pre-wrap; max-height: 240px; overflow: auto;"></pre></details>
@@ -5128,6 +5129,9 @@
         </div>
         <div id="ma-bindings" style="margin-top: 8px;"></div>
         <label style="display: block; margin-top: 12px;">SRE 汇总专家<select id="ma-sre-agent" class="form-control"></select></label>
+        <label style="display: block; margin-top: 8px;">通用兜底专家<select id="ma-general-agent" class="form-control"></select></label>
+        <label style="display: block; margin-top: 8px;">每级排队时限（秒）<input id="ma-queue-timeout" class="form-control" type="number" min="30" max="3600" value="120"></label>
+        <p>按组件专家、备用专家、通用专家依次尝试。无可用专家或等待超时会记录异常；未完成验证将作为缺失信息交给 SRE，不能确认为根因。SRE 及其兜底均不可执行时，任务明确失败并提示人工处理。修改仅影响新任务。</p>
         <p id="ma-admin-message" role="status"></p>
       </div>
       <div class="modal-footer"><button class="btn btn-primary" onclick="app.publishMultiAgentConfig()">保存并启用配置</button></div>
@@ -5145,7 +5149,7 @@
   <script src="/js/modules/rules.js?v=20260917"></script>
   <script src="/js/modules/charts.js?v=20260917"></script>
   <script src="/js/modules/ai.js?v=20260917"></script>
-  <script src="/js/modules/multi_agent.js?v=20261020"></script>
+  <script src="/js/modules/multi_agent.js?v=20261021-fallback"></script>
   <script src="/js/modules/audit.js?v=20260929"></script>
   <!-- 前端总入口与生命周期启动器 -->
   <script src="/js/app.js?v=20260917"></script>

@@ -3,7 +3,7 @@
   const app = window.app;
   const el = (id) => document.getElementById(id);
   const text = (tag, value) => { const node = document.createElement(tag); node.textContent = value; return node; };
-  const states = { todo: "待开始", in_progress: "进行中", blocked: "阻塞", in_review: "待 SRE 审阅", done: "已完成", cancelled: "已取消" };
+  const states = { todo: "待开始", in_progress: "进行中", blocked: "阻塞", in_review: "待 SRE 审阅", done: "已完成", failed: "失败，需人工处理", cancelled: "已取消" };
   const button = (label, action) => { const node = text("button", label); node.className = "btn btn-secondary btn-sm"; node.onclick = action; return node; };
   Object.assign(app, {
     multiAgentJob: null,
@@ -55,7 +55,7 @@
         const jobs = await this.multiAgentRequest("jobs");
         const selected = this.multiAgentJob?.id || "";
         const select = el("ma-job-select"); select.replaceChildren(text("option", "选择诊断任务")); select.firstChild.value = "";
-        jobs.forEach(job => { const option = text("option", `${job.title} · ${states[job.status] || job.status} · ${job.id}`); option.value = job.id; select.append(option); });
+        jobs.forEach(job => { const option = text("option", `${job.title} · ${states[job.status] || job.status}${job.problem_count ? " · 异常 " + job.problem_count + " / 未验证 " + (job.unverified_count || 0) : ""} · ${job.id}`); option.value = job.id; select.append(option); });
         if (jobs.some(job => job.id === selected)) { select.value = selected; await this.selectMultiAgentJob(selected); }
         el("ma-message").textContent = jobs.length ? "关闭窗口后后台任务继续执行；可从任务列表恢复查看。" : "暂无诊断任务。请从日志包的业务流窗口发起多 Agent 后台诊断。";
       } catch (error) { el("ma-message").textContent = error.message; }
@@ -80,21 +80,32 @@
     renderMultiAgentJob() {
       const container = el("ma-issues"); container.replaceChildren();
       const job = this.multiAgentJob;
+      const problems = el("ma-problems"); problems.replaceChildren();
       el("ma-cancel").disabled = !job || job.issues[0].status !== "in_progress";
       if (!job) { el("ma-progress").textContent = ""; el("ma-detail").replaceChildren(); return; }
       const components = job.issues.filter(issue => issue.kind === "component");
-      const submitted = components.filter(issue => ["in_review", "done"].includes(issue.status)).length;
+      const submitted = components.filter(issue => !issue.unverified && ["in_review", "done"].includes(issue.status)).length;
       const checks = job.issues.filter(issue => issue.kind === "verification");
-      el("ma-progress").textContent = `${states[job.issues[0].status]} · 组件结果 ${submitted}/${components.length} · 交叉验证 ${checks.filter(issue => ["in_review", "done"].includes(issue.status)).length}/${checks.length} · 证据 ${(job.evidence || []).length} · 配置版本 ${job.config.revision}`;
+      const gaps = job.issues.filter(issue => issue.unverified && issue.kind !== "root");
+      el("ma-progress").textContent = `${states[job.issues[0].status]} · 组件结果 ${submitted}/${components.length} · 交叉验证 ${checks.filter(issue => !issue.unverified && ["in_review", "done"].includes(issue.status)).length}/${checks.length} · 未完成验证 ${gaps.length} · 调度异常 ${(job.problems || []).length} · 证据 ${(job.evidence || []).length} · 配置版本 ${job.config.revision}`;
+      if ((job.problems || []).length) {
+        problems.append(text("h4", "调度与验证问题"));
+        if (gaps.length) problems.append(text("p", "存在未完成的验证，最终结果将保留验证缺口，需补充专家、日志范围或人工核查。"));
+        job.problems.forEach(problem => {
+          const row = text("p", `${problem.severity === "error" ? "需处理" : "提示"} · ${problem.code} · ${problem.message} · 专家 ${problem.agent_id || "未匹配"} `);
+          row.append(button("查看相关 Issue", () => { this.multiAgentDetailID = problem.issue_id; this.renderMultiAgentDetail(); })); problems.append(row);
+        });
+      }
       const card = (issue, depth) => {
         const node = document.createElement("div"); node.style.cssText = `padding:12px;border:1px solid var(--border-color);border-radius:8px;margin-left:${depth * 16}px;overflow-wrap:anywhere;`;
-        node.append(button(`${states[issue.status] || issue.status} · ${issue.title}`, () => { this.multiAgentDetailID = issue.id; this.renderMultiAgentDetail(); }));
+        node.append(button(`${issue.unverified ? "未完成验证" : (states[issue.status] || issue.status)} · ${issue.title}`, () => { this.multiAgentDetailID = issue.id; this.renderMultiAgentDetail(); }));
         const agent = job.config.agents.find(item => item.id === issue.agent_id);
         const run = (job.runs || []).filter(item => item.issue_id === issue.id).slice(-1)[0];
         let progress = `专家：${agent?.name || issue.agent_id} · 阶段：${issue.phase} · 执行 ${issue.attempts} 次`;
         if (run) progress += ` · 环境：${run.runtime_id} · ${Math.max(0, Math.floor(((run.status === "running" ? Date.now() : new Date(run.completed_at).getTime()) - new Date(run.started_at).getTime()) / 1000))} 秒`;
         node.append(text("p", progress));
-        if (issue.error) node.append(text("p", "阻塞原因：" + issue.error));
+        if (issue.error) node.append(text("p", "问题原因：" + issue.error));
+        if (issue.status === "todo" && issue.queued_at && new Date(issue.queued_at).getTime() > 0) node.append(text("p", `本级排队期限：${new Date(new Date(issue.queued_at).getTime() + (job.config.queue_timeout_sec || 120) * 1000).toLocaleString()}`));
         if (issue.question) node.append(text("p", "验证问题：" + issue.question));
         if (issue.status === "todo") {
           const pending = (issue.dependencies || []).filter(id => !["in_review", "done"].includes(job.issues.find(item => item.id === id)?.status));
@@ -122,12 +133,13 @@
       const issue = job?.issues.find(item => item.id === this.multiAgentDetailID);
       const detail = el("ma-detail");
       if (!issue) { detail.replaceChildren(); detail.dataset.version = ""; return; }
-      const version = `${job.id}:${issue.id}:${issue.memory_revision}:${issue.status}:${(job.evidence || []).length}:${(job.runs || []).length}`;
+      const version = `${job.id}:${job.revision}:${issue.id}:${issue.memory_revision}:${issue.status}:${(job.evidence || []).length}:${(job.runs || []).length}`;
       if (detail.dataset.version === version) return;
       detail.dataset.version = version;
       detail.replaceChildren();
       detail.append(text("h4", issue.title));
       detail.append(text("p", `Issue ${issue.id} · 记忆版本 ${issue.memory_revision}`));
+      if (issue.unverified) detail.append(text("p", "未完成验证：" + issue.error));
       if (issue.source_issue_id) detail.append(text("p", `验证来源：${issue.source_issue_id}\n验证目标：${issue.target_issue_id || issue.component}`));
       if (issue.result) detail.append(text("p", issue.result.report || issue.result.summary));
       if (issue.memory) { const memory = document.createElement("details"); memory.append(text("summary", "查看持久化分析状态"), text("p", issue.memory)); detail.append(memory); }
@@ -162,15 +174,21 @@
 
     renderMultiAgentConfig() {
       const cfg = this.multiAgentConfig;
-      ["ma-agent-select", "ma-binding-agent", "ma-binding-fallback", "ma-sre-agent"].forEach(id => {
+      ["ma-agent-select", "ma-binding-agent", "ma-binding-fallback", "ma-sre-agent", "ma-general-agent"].forEach(id => {
         const select = el(id); select.replaceChildren();
         if (id === "ma-agent-select") { const option = text("option", "新增专家"); option.value = ""; select.append(option); }
         if (id === "ma-binding-fallback") { const option = text("option", "不使用备用专家"); option.value = ""; select.append(option); }
+        if (id === "ma-general-agent") { const option = text("option", "未配置通用专家（无法分发时上报验证缺口）"); option.value = ""; select.append(option); }
         cfg.agents.forEach(agent => { const option = text("option", `${agent.name || agent.id} (${agent.id})`); option.value = agent.id; select.append(option); });
       });
       el("ma-sre-agent").value = cfg.sre_agent_id || "";
+      el("ma-general-agent").value = cfg.general_agent_id || "";
+      el("ma-queue-timeout").value = cfg.queue_timeout_sec || 120;
       const bindings = el("ma-bindings"); bindings.replaceChildren();
-      cfg.bindings.forEach(binding => { const row = text("p", `${binding.component} → ${binding.agent_id}${binding.fallback_agent_id ? "（备用：" + binding.fallback_agent_id + "）" : ""} `); row.append(button("移除", () => { cfg.bindings = cfg.bindings.filter(item => item !== binding); this.renderMultiAgentConfig(); })); bindings.append(row); });
+      cfg.bindings.forEach(binding => { const row = text("p", `${binding.component} → ${binding.agent_id}${binding.fallback_agent_id ? "（备用：" + binding.fallback_agent_id + "）" : ""} `); row.append(button("移除", () => {
+        cfg.sre_agent_id = el("ma-sre-agent").value; cfg.general_agent_id = el("ma-general-agent").value; cfg.queue_timeout_sec = Number(el("ma-queue-timeout").value);
+        cfg.bindings = cfg.bindings.filter(item => item !== binding); this.renderMultiAgentConfig();
+      })); bindings.append(row); });
     },
 
     editMultiAgentExpert(id) {
@@ -187,6 +205,8 @@
     saveMultiAgentExpert() {
       const cfg = this.multiAgentConfig;
       cfg.sre_agent_id = el("ma-sre-agent").value;
+      cfg.general_agent_id = el("ma-general-agent").value;
+      cfg.queue_timeout_sec = Number(el("ma-queue-timeout").value);
       const agent = { id: el("ma-agent-id").value.trim(), name: el("ma-agent-name").value.trim(), instructions: el("ma-agent-instructions").value.trim(), knowledge: el("ma-agent-knowledge").value, executor: el("ma-agent-executor").value, runtime_ids: el("ma-agent-runtimes").value.split(",").map(id => id.trim()).filter(Boolean) };
       agent.executor_id = agent.executor === "remote" ? el("ma-agent-local-executor").value.trim() : "";
       if (!agent.id || !agent.instructions) { el("ma-admin-message").textContent = "请填写专家 ID 和角色职责。"; return; }
@@ -198,6 +218,7 @@
 
     saveMultiAgentBinding() {
       const cfg = this.multiAgentConfig; cfg.sre_agent_id = el("ma-sre-agent").value;
+      cfg.general_agent_id = el("ma-general-agent").value; cfg.queue_timeout_sec = Number(el("ma-queue-timeout").value);
       const component = el("ma-binding-component").value.trim(); const agentID = el("ma-binding-agent").value;
       if (!component || !agentID) return;
       cfg.bindings = cfg.bindings.filter(binding => binding.component !== component); cfg.bindings.push({ component, agent_id: agentID, fallback_agent_id: el("ma-binding-fallback").value });
@@ -207,6 +228,8 @@
     async publishMultiAgentConfig() {
       try {
         this.multiAgentConfig.sre_agent_id = el("ma-sre-agent").value;
+        this.multiAgentConfig.general_agent_id = el("ma-general-agent").value;
+        this.multiAgentConfig.queue_timeout_sec = Number(el("ma-queue-timeout").value);
         this.multiAgentConfig = await this.multiAgentRequest("config", "PUT", this.multiAgentConfig);
         el("ma-admin-message").textContent = `配置版本 ${this.multiAgentConfig.revision} 已启用。`;
       } catch (error) { el("ma-admin-message").textContent = error.message; }

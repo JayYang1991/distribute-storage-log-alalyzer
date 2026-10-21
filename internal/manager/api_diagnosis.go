@@ -90,7 +90,13 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 			for n := len(jobs) - 1; n >= 0 && len(out) < 100; n-- {
 				j := &jobs[n]
 				if s.canViewDiagnosis(u, j) {
-					out = append(out, map[string]interface{}{"id": j.ID, "archive_id": j.ArchiveID, "title": j.Workflow.Name, "status": j.Issues[0].Status, "created_at": j.CreatedAt, "issue_count": len(j.Issues)})
+					gaps := 0
+					for _, issue := range j.Issues {
+						if issue.Unverified && issue.Kind != "root" {
+							gaps++
+						}
+					}
+					out = append(out, map[string]interface{}{"id": j.ID, "archive_id": j.ArchiveID, "title": j.Workflow.Name, "status": j.Issues[0].Status, "created_at": j.CreatedAt, "issue_count": len(j.Issues), "problem_count": len(j.Problems), "unverified_count": gaps})
 				}
 			}
 			diagnosisJSON(w, 200, out)
@@ -164,6 +170,8 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 			status := 201
 			if reused {
 				status = 200
+			} else {
+				logDiagnosisProblems(job.ID, job.Problems)
 			}
 			diagnosisJSON(w, status, job)
 		default:
@@ -477,7 +485,7 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 			http.Error(w, "runtime has no execution history for this issue", 403)
 			return
 		}
-		terminal := issue.Status == "done" || issue.Status == "cancelled" || j.Issues[0].Status == "done" || j.Issues[0].Status == "cancelled"
+		terminal := issue.Status == "done" || issue.Status == "cancelled" || issue.Status == "failed" || j.Issues[0].Status == "done" || j.Issues[0].Status == "cancelled" || j.Issues[0].Status == "failed"
 		diagnosisJSON(w, 200, map[string]interface{}{"status": issue.Status, "terminal": terminal})
 		return
 	}
@@ -490,7 +498,7 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		diagnosisJSON(w, 200, out)
 		return
 	}
-	err = s.store.UpdateDiagnosis(body.JobID, func(j *model.DiagnosisJob) error {
+	err = s.updateDiagnosisWithProblems(body.JobID, func(j *model.DiagnosisJob) error {
 		switch parts[0] {
 		case "heartbeat":
 			return diagnosis.Checkpoint(j, body.RunID, rt.ID, body.Memory, body.Phase, body.Revision, time.Now())
@@ -501,6 +509,14 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 			}
 			if e := diagnosis.Complete(j, body.RunID, rt.ID, body.Result, body.Revision, time.Now()); e != nil {
 				return e
+			}
+			for _, run := range j.Runs {
+				if run.ID == body.RunID {
+					if issue := diagnosis.Issue(j, run.IssueID); issue != nil && issue.Result != nil {
+						issue.Result.Report = diagnosisReport(issue.Result)
+					}
+					break
+				}
 			}
 			for n := range j.Runs {
 				if j.Runs[n].ID == body.RunID && j.Runs[n].Usage.TotalTokens == 0 {

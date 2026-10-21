@@ -137,6 +137,8 @@ $env:DIAGNOSIS_RUNTIME_TOKEN = $credential.GetNetworkCredential().Password
 
 `check` 通过后，`agents list` 应包含 `id=opencode-storage`、`kind=opencode`、`available=true`；之后在 Manager 批准环境并把对应业务专家绑定到该执行器。生成模型内容需要实际诊断任务；初始化和启动不会主动产生模型费用。
 
+组件备用专家、通用兜底专家与排队时限在 **Manager 的“专家与环境配置”** 中设置，不属于 agent-cli 本地 JSON 字段。Manager 按“专用 → 备用 → 通用”分发，默认每级排队 120 秒；无法执行时记录验证缺口，SRE 无法汇总时任务明确失败。问题显示在任务中心、报告和 Manager 日志。完整字段与处理规则见仓库 [MULTI_AGENT_DIAGNOSIS.md](MULTI_AGENT_DIAGNOSIS.md#分发兜底排队期限与问题上报)。为备用/通用专家配置远程执行时，仍需先注册并批准其 Runtime 和执行器，不会由诊断任务自行注册或放宽权限。
+
 ## 初始化与 Agent 注册
 
 先在 Manager 的“诊断专家与执行环境”页面创建运行环境，获得注册凭据。不要把凭据写入命令参数或提交到仓库。
@@ -273,7 +275,7 @@ Start-Service DistLogAgentCLI
 4. 本地 session 映射原子写入 `state_dir/sessions/<运行环境摘要>/<Issue配置摘要>/session.json`，固定工作目录为其旁的 `work/`。daemon 重启、任务再次领取或 SRE 等待互证后再次执行，使用保存的明确 ID 恢复，并补发最新任务快照；同一轮内仍只传增量工具结果。
 5. 原生调用失败时标记该会话不可继续。下一次平台允许的重试创建新会话，从 Manager 最近检查点恢复；旧 ID 保留到最终清理。不会在不确定的失败后立即隐式重复调用模型。跨机器调度时不迁移原生 session 文件，依赖 Manager 检查点重建。
 
-**何时销毁：**`in_review`、`todo` 和等待互证不是结束状态，session 会保留。客户端执行后及周期性登记时查询 `POST /api/diagnosis/client/session-status`（`job_id`、`issue_id`）；该接口只允许 Runtime 查询自己曾执行过的 Issue。Issue 或整个 Job 变为 `done` / `cancelled` 后清理本地会话，通常在下一次检查时完成；daemon 停止时保留，重新启动后继续检查。
+**何时销毁：**`in_review`、`todo` 和等待互证不是结束状态，session 会保留。客户端执行后及周期性登记时查询 `POST /api/diagnosis/client/session-status`（`job_id`、`issue_id`）；该接口只允许 Runtime 查询自己曾执行过的 Issue。Issue 或整个 Job 变为 `done` / `cancelled` / `failed` 后清理本地会话，通常在下一次检查时完成；daemon 停止时保留，重新启动后继续检查。
 
 - OpenCode 调用官方 `opencode session delete <id>`，确认成功或该 ID 已不存在后删除映射和专用工作目录。
 - Claude Code 删除本工具命名的专用 `projects/diagnosis-…` 目录中的 transcript、相关项目状态及本地映射，不触碰账号登录资料及其他项目。

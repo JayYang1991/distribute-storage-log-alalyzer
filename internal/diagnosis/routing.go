@@ -1,0 +1,257 @@
+package diagnosis
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"dist-log-analyzer/internal/model"
+)
+
+func QueueTimeout(cfg model.DiagnosisConfig) time.Duration {
+	if cfg.QueueTimeoutSec == 0 {
+		return 120 * time.Second
+	}
+	return time.Duration(cfg.QueueTimeoutSec) * time.Second
+}
+
+func containsString(items []string, value string) bool {
+	for _, item := range items {
+		if item == value {
+			return true
+		}
+	}
+	return false
+}
+
+func ReportProblem(j *model.DiagnosisJob, i *model.DiagnosisIssue, code, severity, message string, now time.Time) {
+	for _, old := range j.Problems {
+		if old.IssueID == i.ID && old.AgentID == i.AgentID && old.Code == code {
+			return
+		}
+	}
+	if len(j.Problems) >= 512 {
+		return
+	}
+	if len(message) > 2000 {
+		message = message[:2000]
+	}
+	j.Problems = append(j.Problems, model.DiagnosisProblem{ID: ID("problem-"), IssueID: i.ID, AgentID: i.AgentID, Code: code, Severity: severity, Message: message, At: now.UTC()})
+	Event(j, i.ID, "problem.reported", code+"："+message)
+}
+
+func routeCandidates(j *model.DiagnosisJob, i *model.DiagnosisIssue) []string {
+	candidates := []string{}
+	add := func(id string) {
+		if id != "" && !containsString(candidates, id) {
+			candidates = append(candidates, id)
+		}
+	}
+	if i.Kind == "synthesis" {
+		add(j.Config.SREAgentID)
+	} else {
+		for _, binding := range j.Config.Bindings {
+			if binding.Component == i.Component {
+				add(binding.AgentID)
+				add(binding.FallbackAgentID)
+				break
+			}
+		}
+	}
+	if len(candidates) == 0 {
+		add(i.AgentID)
+	}
+	add(j.Config.GeneralAgentID)
+	return candidates
+}
+
+// Move only forward through administrator-authorized candidates. Persist the
+// attempted routes so polling/restarts cannot bounce between primary/backup.
+func advanceRoute(j *model.DiagnosisJob, i *model.DiagnosisIssue, now time.Time) bool {
+	candidates := routeCandidates(j, i)
+	if i.AgentID != "" {
+		for _, id := range candidates {
+			if !containsString(i.RoutingTried, id) {
+				i.RoutingTried = append(i.RoutingTried, id)
+			}
+			if id == i.AgentID {
+				break
+			}
+		}
+	}
+	if i.Attempts >= 3 {
+		return false
+	}
+	for _, id := range candidates {
+		if containsString(i.RoutingTried, id) || Agent(j, id).ID == "" {
+			continue
+		}
+		i.AgentID, i.Status, i.Phase, i.QueuedAt = id, "todo", "fallback_queued", now
+		ReportProblem(j, i, "fallback_assigned", "warning", "按管理员策略转交专家 "+id, now)
+		Event(j, i.ID, "issue.fallback", "按管理员配置切换备用/通用专家 "+id)
+		return true
+	}
+	return false
+}
+
+func markUnverified(j *model.DiagnosisJob, i *model.DiagnosisIssue, code, reason string, now time.Time) {
+	i.Unverified, i.Error, i.Phase = true, reason, "unverified"
+	ReportProblem(j, i, code, "error", reason, now)
+	memory := i.Memory
+	if memory == "" {
+		memory = "平台记录：未能完成分析，需补充执行能力或人工验证。"
+	}
+	f := model.DiagnosisFinding{Summary: "未完成验证：" + i.Title, Verdict: "insufficient", Unknowns: []string{reason}, Memory: memory}
+	i.Result, i.Memory, i.Status = &f, memory, "in_review"
+	i.MemoryRevision++
+	if i.Kind == "synthesis" {
+		f.Summary = "诊断未完成：SRE 汇总专家不可执行，需要管理员处理。"
+		f.SchedulingProblems = append([]model.DiagnosisProblem{}, j.Problems...)
+		f.Report = f.Summary + "\n\n缺失信息：" + reason
+		for _, problem := range j.Problems {
+			f.Report += "\n[" + problem.Code + "] " + problem.Message
+		}
+		i.Status = "failed"
+		root := &j.Issues[0]
+		root.Status, root.Phase, root.Error, root.Result, root.Unverified = "failed", "needs_attention", reason, &f, true
+		for n := range j.Issues {
+			other := &j.Issues[n]
+			if other.Kind != "root" && other.ID != i.ID && (other.Status == "todo" || other.Status == "in_progress" || other.Status == "blocked") {
+				other.Status, other.Phase = "cancelled", "job_failed"
+			}
+		}
+		for n := range j.Runs {
+			if j.Runs[n].Status == "running" {
+				j.Runs[n].Status = "cancelled"
+				j.Runs[n].CompletedAt = now
+			}
+		}
+		Event(j, root.ID, "job.failed", reason)
+	}
+}
+
+func followupTarget(j *model.DiagnosisJob, follow model.DiagnosisFollowup) *model.DiagnosisIssue {
+	if follow.TargetIssueID != "" {
+		if target := Issue(j, follow.TargetIssueID); target != nil && target.Kind == "component" {
+			return target
+		}
+		return nil
+	}
+	for n := range j.Issues {
+		if j.Issues[n].Kind == "component" && j.Issues[n].Component == follow.TargetComponent {
+			return &j.Issues[n]
+		}
+	}
+	return nil
+}
+
+// Gaps are platform facts. A model cannot erase them or promote an incomplete
+// investigation to a confirmed root cause by omitting them in its answer.
+func applySchedulingGaps(j *model.DiagnosisJob, f *model.DiagnosisFinding) {
+	f.SchedulingProblems = append([]model.DiagnosisProblem{}, j.Problems...)
+	gap := false
+	for _, i := range j.Issues {
+		if !i.Unverified || i.Kind == "root" {
+			continue
+		}
+		gap = true
+		message := fmt.Sprintf("[%s] %s：%s", i.ID, i.Title, i.Error)
+		if !containsString(f.Unknowns, message) {
+			f.Unknowns = append(f.Unknowns, message)
+		}
+	}
+	if gap {
+		f.Verdict, f.RootCauseComponent, f.CausalLinks, f.Report = "insufficient", "", nil, ""
+		f.Summary = "诊断未闭环：存在未完成的组件分析或交叉验证，请查看缺失信息与调度异常。"
+	}
+}
+
+// MaintainQueues runs even when no remote client polls and builtin slots are
+// busy. A waiting dependency does not spend the downstream issue's queue time.
+func MaintainQueues(j *model.DiagnosisJob, now time.Time, unavailable func(model.DiagnosisAgent) string) bool {
+	if len(j.Issues) == 0 || j.Issues[0].Status != "in_progress" {
+		return false
+	}
+	changed := false
+	for n := range j.Issues {
+		i := &j.Issues[n]
+		if i.Kind == "root" {
+			continue
+		}
+		if i.Status == "blocked" {
+			reason := "专家执行失败且兜底路径已耗尽：" + i.Error
+			markUnverified(j, i, "execution_unresolved", reason, now)
+			changed = true
+		} else if Ready(j, i) {
+			if i.QueuedAt.IsZero() {
+				i.QueuedAt = now
+				changed = true
+				continue
+			}
+			if now.Sub(i.QueuedAt) < QueueTimeout(j.Config) {
+				continue
+			}
+			reason := unavailable(Agent(j, i.AgentID))
+			if reason == "" {
+				reason = "执行环境繁忙或未领取任务"
+			}
+			reason = "排队超过 " + QueueTimeout(j.Config).String() + "：" + reason
+			ReportProblem(j, i, "queue_timeout", "warning", reason, now)
+			if !advanceRoute(j, i, now) {
+				markUnverified(j, i, "routing_exhausted", reason+"；备用与通用专家均不可继续，需人工核查", now)
+			}
+			changed = true
+		}
+		if j.Issues[0].Status != "in_progress" {
+			break
+		}
+	}
+	return changed
+}
+
+func RuntimeUnavailable(agent model.DiagnosisAgent, runtimes []model.DiagnosisRuntime, now time.Time) string {
+	if agent.ID == "" {
+		return "没有匹配的专家配置"
+	}
+	if agent.Executor == "builtin" {
+		return ""
+	}
+	reasons := []string{}
+	for _, id := range agent.RuntimeIDs {
+		found := false
+		for _, rt := range runtimes {
+			if rt.ID != id {
+				continue
+			}
+			found = true
+			if !rt.Approved {
+				reasons = append(reasons, "运行环境未批准或已停用")
+				continue
+			}
+			if rt.LastSeen.IsZero() || now.Sub(rt.LastSeen) > 90*time.Second {
+				reasons = append(reasons, "运行环境离线")
+				continue
+			}
+			if agent.ExecutorID != "" {
+				available := false
+				for _, capability := range rt.Agents {
+					if capability.ID == agent.ExecutorID && capability.Available {
+						available = true
+					}
+				}
+				if !available {
+					reasons = append(reasons, "指定执行器未注册或不可用")
+					continue
+				}
+			}
+			return ""
+		}
+		if !found {
+			reasons = append(reasons, "运行环境不存在")
+		}
+	}
+	if len(reasons) == 0 {
+		return "没有允许的运行环境"
+	}
+	return strings.Join(reasons, "；")
+}

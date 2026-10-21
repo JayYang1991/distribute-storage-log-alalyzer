@@ -15,17 +15,39 @@ import (
 	"dist-log-analyzer/internal/model"
 )
 
+func logDiagnosisProblems(jobID string, problems []model.DiagnosisProblem) {
+	for _, problem := range problems {
+		log.Printf("[Diagnosis] job=%s issue=%s code=%s severity=%s message=%q", jobID, problem.IssueID, problem.Code, problem.Severity, problem.Message)
+	}
+}
+
+func (s *Server) updateDiagnosisWithProblems(jobID string, mutate func(*model.DiagnosisJob) error) error {
+	var problems []model.DiagnosisProblem
+	err := s.store.UpdateDiagnosis(jobID, func(job *model.DiagnosisJob) error {
+		count := len(job.Problems)
+		if err := mutate(job); err != nil {
+			return err
+		}
+		problems = append(problems, job.Problems[count:]...)
+		return nil
+	})
+	if err == nil {
+		logDiagnosisProblems(jobID, problems)
+	}
+	return err
+}
+
 // All scheduler admission and runtime updates share this lock. bbolt provides
 // atomic per-job mutations; this lock also enforces runtime capacity across jobs.
 func (s *Server) claimDiagnosis(runtime string) (*diagnosis.Task, error) {
 	s.diagnosisMu.Lock()
 	defer s.diagnosisMu.Unlock()
+	runtimes, err := s.store.ListDiagnosisRuntimes()
+	if err != nil {
+		return nil, err
+	}
 	var capabilities []string
 	if runtime != "builtin" && !strings.HasPrefix(runtime, "builtin/") {
-		runtimes, e := s.store.ListDiagnosisRuntimes()
-		if e != nil {
-			return nil, e
-		}
 		approved := false
 		for _, rt := range runtimes {
 			if rt.ID == runtime && rt.Approved {
@@ -58,8 +80,16 @@ func (s *Server) claimDiagnosis(runtime string) (*diagnosis.Task, error) {
 				expired = true
 			}
 		}
+		unavailable := func(agent model.DiagnosisAgent) string { return diagnosis.RuntimeUnavailable(agent, runtimes, now) }
 		if expired {
-			if err = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error { diagnosis.Reap(job, now); return nil }); err != nil {
+			diagnosis.Reap(j, now)
+		}
+		if diagnosis.MaintainQueues(j, now, unavailable) || expired {
+			if err = s.updateDiagnosisWithProblems(j.ID, func(job *model.DiagnosisJob) error {
+				diagnosis.Reap(job, now)
+				diagnosis.MaintainQueues(job, now, unavailable)
+				return nil
+			}); err != nil {
 				return nil, err
 			}
 			fresh, e := s.store.GetDiagnosis(j.ID)
@@ -197,9 +227,12 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 	result, err := diagnosis.Execute(ctx, task, complete, tool, checkpoint)
 	if err == nil {
 		result.Report = diagnosisReport(&result)
-		err = s.store.UpdateDiagnosis(task.JobID, func(j *model.DiagnosisJob) error {
+		err = s.updateDiagnosisWithProblems(task.JobID, func(j *model.DiagnosisJob) error {
 			if e := diagnosis.Complete(j, task.Run.ID, runtime, result, revision, time.Now()); e != nil {
 				return e
+			}
+			if issue := diagnosis.Issue(j, task.Issue.ID); issue != nil && issue.Result != nil {
+				issue.Result.Report = diagnosisReport(issue.Result)
 			}
 			for n := range j.Runs {
 				if j.Runs[n].ID == task.Run.ID {
@@ -214,7 +247,7 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 		if len(message) > 1000 {
 			message = message[:1000]
 		}
-		_ = s.store.UpdateDiagnosis(task.JobID, func(j *model.DiagnosisJob) error { return diagnosis.Fail(j, task.Run.ID, runtime, message, time.Now()) })
+		_ = s.updateDiagnosisWithProblems(task.JobID, func(j *model.DiagnosisJob) error { return diagnosis.Fail(j, task.Run.ID, runtime, message, time.Now()) })
 	}
 }
 
@@ -251,6 +284,12 @@ func diagnosisReport(f *model.DiagnosisFinding) string {
 		b.WriteString("\n缺失信息与后续检查\n")
 		for _, u := range f.Unknowns {
 			b.WriteString("- " + u + "\n")
+		}
+	}
+	if len(f.SchedulingProblems) > 0 {
+		b.WriteString("\n调度与验证异常\n")
+		for _, problem := range f.SchedulingProblems {
+			b.WriteString("- [" + problem.Severity + "/" + problem.Code + "] Issue " + problem.IssueID + "：" + problem.Message + "\n")
 		}
 	}
 	if len(f.SuggestedActions) > 0 {

@@ -22,19 +22,27 @@ type Task struct {
 	WindowEnd   string                    `json:"window_end,omitempty"`
 	Reports     []IssueReport             `json:"reports"`
 	Evidence    []model.DiagnosisEvidence `json:"evidence"`
+	Problems    []model.DiagnosisProblem  `json:"problems,omitempty"`
 }
 
 type IssueReport struct {
-	ID        string                  `json:"id"`
-	Component string                  `json:"component"`
-	Kind      string                  `json:"kind"`
-	Result    *model.DiagnosisFinding `json:"result"`
+	ID         string                  `json:"id"`
+	Component  string                  `json:"component"`
+	Kind       string                  `json:"kind"`
+	Result     *model.DiagnosisFinding `json:"result"`
+	Unverified bool                    `json:"unverified,omitempty"`
+	Error      string                  `json:"error,omitempty"`
 }
 
 func MakeTask(j *model.DiagnosisJob, r model.DiagnosisRun) Task {
 	i := Issue(j, r.IssueID)
 	t := Task{JobID: j.ID, Run: r, Issue: *i, Agent: Agent(j, i.AgentID), Workflow: j.Workflow.Name + "\n" + j.Workflow.Description}
 	t.WindowStart, t.WindowEnd = j.WindowStart, j.WindowEnd
+	problemStart := len(j.Problems) - 20
+	if problemStart < 0 {
+		problemStart = 0
+	}
+	t.Problems = append([]model.DiagnosisProblem{}, j.Problems[problemStart:]...)
 	for _, issue := range j.Issues {
 		if issue.Result != nil || issue.Kind == "component" {
 			var compact *model.DiagnosisFinding
@@ -43,9 +51,10 @@ func MakeTask(j *model.DiagnosisJob, r model.DiagnosisRun) Task {
 				copy.Report = ""
 				copy.Memory = ""
 				copy.Followups = nil
+				copy.SchedulingProblems = nil
 				compact = &copy
 			}
-			t.Reports = append(t.Reports, IssueReport{ID: issue.ID, Component: issue.Component, Kind: issue.Kind, Result: compact})
+			t.Reports = append(t.Reports, IssueReport{ID: issue.ID, Component: issue.Component, Kind: issue.Kind, Result: compact, Unverified: issue.Unverified, Error: issue.Error})
 		}
 	}
 	// Evidence can be retrieved by ID; retain only the newest samples in context.
@@ -88,6 +97,7 @@ read_evidence: evidence_id; returns an existing evidence item.
 get_log_statistics: file; scans one file using platform noise rules and returns coverage, noise statistics and evidence samples. Call this before drawing conclusions from absent warnings.
 For synthesis, review all supplied component reports and contradictory evidence. Only synthesis may assign final root_cause_component.
 Request independent cross-checks via result.followups, targeting component issue IDs from reports. State a falsifiable question. Do not count the same evidence twice as independent confirmation.
+If a component ID is unknown, a followup may name target_component instead. The Manager reports unmatched or unauthorized targets as unverified gaps; do not invent component IDs or expand log access. Reports with unverified=true and task problems identify incomplete work. Preserve these gaps in unknowns. A fallback assignment does not itself validate a hypothesis. Never claim a confirmed root cause while required verification remains unavailable.
 Return exactly ONE JSON object, without markdown fences:
 For a tool call: {"tool":{"name":"search_logs","query":"timeout"},"memory":"current observations, hypotheses, counterevidence and next steps"}
 For completion: {"result":{"summary":"中文结论","verdict":"supported|refuted|partial|insufficient","observations":[{"statement":"fact","evidence_ids":["ev-..."],"counter_evidence_ids":[]}],"hypotheses":[],"unknowns":[],"root_cause_component":"","memory":"analysis state for continuation","followups":[{"target_issue_id":"issue-...","question":"specific question","evidence_ids":[]}]}}

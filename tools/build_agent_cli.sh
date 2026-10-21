@@ -16,6 +16,8 @@ for agent_target in ${AGENT_CLI_TARGETS:-linux-amd64 linux-arm64 windows-amd64 w
     echo "Building $agent_target"
     CGO_ENABLED=0 GOOS="$agent_os" GOARCH="$agent_arch" go build -trimpath -ldflags="-s -w -X main.Version=$agent_version" -o "$agent_output/$agent_target/$agent_name" ./cmd/agent-cli
     cp docs/AGENT_CLI.md "$agent_output/$agent_target/README.md"
+    cp docs/AGENT_CLI.md "$agent_output/$agent_target/AGENT_CLI.md"
+    cp docs/MULTI_AGENT_DIAGNOSIS.md "$agent_output/$agent_target/MULTI_AGENT_DIAGNOSIS.md"
     cp scripts/agent-cli/config.example.json "$agent_output/$agent_target/config.example.json"
     cp scripts/agent-cli/config.opencode.example.json "$agent_output/$agent_target/config.opencode.example.json"
     if [ "$agent_os" = windows ]; then

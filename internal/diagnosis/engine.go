@@ -45,6 +45,12 @@ func ValidateConfig(cfg model.DiagnosisConfig) error {
 	if !agents[cfg.SREAgentID] {
 		return errors.New("SRE expert is required")
 	}
+	if cfg.GeneralAgentID != "" && !agents[cfg.GeneralAgentID] {
+		return errors.New("general fallback must reference an administrator-defined expert")
+	}
+	if cfg.QueueTimeoutSec != 0 && (cfg.QueueTimeoutSec < 30 || cfg.QueueTimeoutSec > 3600) {
+		return errors.New("queue_timeout_sec must be 0 (120 seconds) or 30..3600")
+	}
 	components := map[string]bool{}
 	for _, b := range cfg.Bindings {
 		if b.FallbackAgentID != "" && (!agents[b.FallbackAgentID] || b.FallbackAgentID == b.AgentID) {
@@ -89,12 +95,16 @@ func NewJob(owner, archive string, wf model.AIWorkflowDefinition, cfg model.Diag
 				break
 			}
 		}
-		if agent == "" {
-			return nil, fmt.Errorf("component %q has no administrator expert binding", comp)
-		}
 		st := stage
-		issue := model.DiagnosisIssue{ID: ID("issue-"), ParentID: root.ID, Kind: "component", Title: stage.Name + " / " + comp, Component: comp, Stage: &st, AgentID: agent, Status: "todo", Phase: "queued"}
+		issue := model.DiagnosisIssue{ID: ID("issue-"), ParentID: root.ID, Kind: "component", Title: stage.Name + " / " + comp, Component: comp, Stage: &st, AgentID: agent, Status: "todo", Phase: "queued", QueuedAt: now}
 		j.Issues = append(j.Issues, issue)
+		if agent == "" {
+			missing := &j.Issues[len(j.Issues)-1]
+			ReportProblem(j, missing, "missing_binding", "warning", "组件没有专用专家绑定，尝试管理员配置的通用专家", now)
+			if !advanceRoute(j, missing, now) {
+				markUnverified(j, missing, "no_matching_agent", "组件未绑定专家，且没有已授权的通用专家", now)
+			}
+		}
 		deps = append(deps, issue.ID)
 	}
 	j.Issues = append(j.Issues, model.DiagnosisIssue{ID: ID("issue-"), ParentID: root.ID, Kind: "synthesis", Title: "SRE 跨组件因果分析与最终报告", AgentID: cfg.SREAgentID, Dependencies: deps, Status: "todo", Phase: "waiting_dependencies"})
@@ -149,10 +159,12 @@ func Reap(j *model.DiagnosisJob, now time.Time) {
 		r.CompletedAt = now
 		issue := Issue(j, r.IssueID)
 		issue.Status, issue.Phase = "todo", "retry_queued"
+		issue.QueuedAt = now
 		if issue.Attempts >= 3 {
 			issue.Status, issue.Phase, issue.Error = "blocked", "attempts_exhausted", "执行重试次数已耗尽"
 		}
-		useFallback(j, issue)
+		ReportProblem(j, issue, "run_timed_out", "warning", "执行租约或总时限已到期", now)
+		useFallback(j, issue, now)
 		Event(j, issue.ID, "run.timed_out", issue.Phase)
 	}
 }
@@ -195,6 +207,7 @@ func Claim(j *model.DiagnosisJob, runtime string, now time.Time, capabilities ..
 			continue
 		}
 		issue.Status, issue.Phase, issue.Error = "in_progress", "analyzing", ""
+		issue.QueuedAt = time.Time{}
 		issue.Attempts++
 		r := model.DiagnosisRun{ID: ID("run-"), IssueID: issue.ID, RuntimeID: runtime, Status: "running", StartedAt: now, LeaseUntil: now.Add(90 * time.Second), Deadline: now.Add(10 * time.Minute)}
 		j.Runs = append(j.Runs, r)
@@ -316,13 +329,12 @@ func ValidateFinding(j *model.DiagnosisJob, issue *model.DiagnosisIssue, f model
 			return errors.New("root cause must name a workflow component with supporting hypothesis")
 		}
 	}
-	if len(f.Followups) > 4 || len(j.Issues)+len(f.Followups) > 64 {
+	if len(f.Followups) > 4 {
 		return errors.New("verification task budget exceeded")
 	}
 	for _, follow := range f.Followups {
-		t := Issue(j, follow.TargetIssueID)
-		if t == nil || t.Kind != "component" || strings.TrimSpace(follow.Question) == "" || len(follow.Question) > 4000 {
-			return errors.New("verification requires a component target and bounded question")
+		if (follow.TargetIssueID == "" && strings.TrimSpace(follow.TargetComponent) == "") || len(follow.TargetIssueID) > 100 || len(follow.TargetComponent) > 200 || strings.TrimSpace(follow.Question) == "" || len(follow.Question) > 4000 {
+			return errors.New("verification requires a target and bounded question")
 		}
 		for _, id := range follow.EvidenceIDs {
 			if !ids[id] {
@@ -353,34 +365,59 @@ func Complete(j *model.DiagnosisJob, runID, runtime string, f model.DiagnosisFin
 	if revision != issue.MemoryRevision {
 		return ErrConflict
 	}
+	f.SchedulingProblems = nil
+	if issue.Kind == "synthesis" {
+		applySchedulingGaps(j, &f)
+	}
 	if err := ValidateFinding(j, issue, f); err != nil {
 		return err
-	}
-	if issue.Kind == "synthesis" && len(f.Followups) > 0 && issue.Attempts >= 3 {
-		return errors.New("SRE verification round budget exhausted")
 	}
 	// Every request is linked to its source, and deduplicated across rounds.
 	newDeps := []string{}
 	for _, follow := range f.Followups {
+		issue = Issue(j, r.IssueID)
+		target := followupTarget(j, follow)
+		targetID, component := follow.TargetIssueID, follow.TargetComponent
+		if target != nil {
+			targetID, component = target.ID, target.Component
+		}
 		duplicate := false
 		for _, old := range j.Issues {
-			if old.Kind == "verification" && old.SourceIssueID == issue.ID && old.TargetIssueID == follow.TargetIssueID && old.Question == follow.Question {
+			if old.Kind == "verification" && old.SourceIssueID == issue.ID && old.TargetIssueID == targetID && old.Component == component && old.Question == follow.Question {
 				duplicate = true
 			}
 		}
 		if duplicate {
 			continue
 		}
-		target := Issue(j, follow.TargetIssueID)
-		child := model.DiagnosisIssue{ID: ID("issue-"), ParentID: issue.ID, Kind: "verification", Title: "交叉验证：" + target.Component, Question: follow.Question, Component: target.Component, Stage: target.Stage, AgentID: target.AgentID, SourceIssueID: issue.ID, Status: "todo", Phase: "queued"}
-		child.TargetIssueID = target.ID
+		if len(j.Issues) >= 64 {
+			issue.Unverified, issue.Error = true, "验证 Issue 数量已达 64 个上限，新增互证未能执行，需要人工核查"
+			ReportProblem(j, issue, "verification_budget_exhausted", "error", issue.Error+"；目标："+targetID+component+"；问题："+follow.Question, now)
+			continue
+		}
+		child := model.DiagnosisIssue{ID: ID("issue-"), ParentID: issue.ID, Kind: "verification", Title: "交叉验证：" + component, Question: follow.Question, Component: component, SourceIssueID: issue.ID, Status: "todo", Phase: "queued", QueuedAt: now}
+		child.TargetIssueID = targetID
+		if target != nil {
+			child.Stage, child.AgentID = target.Stage, target.AgentID
+		}
 		child.RequestedEvidenceIDs = append([]string{}, follow.EvidenceIDs...)
 		j.Issues = append(j.Issues, child)
+		created := &j.Issues[len(j.Issues)-1]
+		if target == nil {
+			markUnverified(j, created, "verification_target_unmatched", "互证目标不属于当前业务流，无法获得授权日志范围；需要管理员补充组件与专家配置", now)
+		} else if created.AgentID == "" && !advanceRoute(j, created, now) {
+			markUnverified(j, created, "no_matching_agent", "互证目标没有专用、备用或已授权的通用专家", now)
+		} else if issue.Kind == "synthesis" && issue.Attempts >= 3 {
+			markUnverified(j, created, "verification_rounds_exhausted", "SRE 已达到验证轮次上限，本次请求无法继续执行", now)
+		}
 		newDeps = append(newDeps, child.ID)
 		Event(j, child.ID, "verification.created", follow.Question)
 	}
 	// Appending issues may reallocate the slice; reacquire the source pointer.
 	issue = Issue(j, r.IssueID)
+	if issue.Kind == "synthesis" {
+		applySchedulingGaps(j, &f)
+	}
 	r.Status, r.CompletedAt = "succeeded", now
 	r.ResultHash = fingerprint
 	issue.Result = &f
@@ -393,12 +430,20 @@ func Complete(j *model.DiagnosisJob, runID, runtime string, f model.DiagnosisFin
 		}
 	}
 	if issue.Kind == "synthesis" {
-		if len(newDeps) > 0 {
+		pending := false
+		for _, id := range newDeps {
+			if child := Issue(j, id); child != nil && child.Status == "todo" {
+				pending = true
+			}
+		}
+		if pending {
 			issue.Status, issue.Phase = "todo", "waiting_verification"
 		} else {
 			for i := range j.Issues {
 				j.Issues[i].Status = "done"
-				j.Issues[i].Phase = "reviewed"
+				if !j.Issues[i].Unverified {
+					j.Issues[i].Phase = "reviewed"
+				}
 			}
 			Event(j, j.Issues[0].ID, "job.completed", f.Summary)
 		}
@@ -415,24 +460,17 @@ func Fail(j *model.DiagnosisJob, runID, runtime, message string, now time.Time) 
 	r.Status, r.CompletedAt = "failed", now
 	i := Issue(j, r.IssueID)
 	i.Status, i.Phase, i.Error = "blocked", "execution_failed", message
-	useFallback(j, i)
+	ReportProblem(j, i, "execution_failed", "warning", message, now)
+	useFallback(j, i, now)
 	Event(j, i.ID, "run.failed", message)
 	return nil
 }
 
-func useFallback(j *model.DiagnosisJob, i *model.DiagnosisIssue) {
+func useFallback(j *model.DiagnosisJob, i *model.DiagnosisIssue, now time.Time) {
 	if i.Attempts >= 3 {
 		return
 	}
-	for _, binding := range j.Config.Bindings {
-		if binding.Component == i.Component && binding.AgentID == i.AgentID && binding.FallbackAgentID != "" {
-			i.AgentID = binding.FallbackAgentID
-			i.Status = "todo"
-			i.Phase = "fallback_queued"
-			Event(j, i.ID, "issue.fallback", "按管理员配置切换备用专家 "+i.AgentID)
-			return
-		}
-	}
+	advanceRoute(j, i, now)
 }
 
 func Cancel(j *model.DiagnosisJob) error {

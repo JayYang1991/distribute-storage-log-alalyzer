@@ -4,10 +4,12 @@ import "time"
 
 // DiagnosisConfig is administrator-owned. A job retains its own immutable snapshot.
 type DiagnosisConfig struct {
-	Revision   int                `json:"revision"`
-	Agents     []DiagnosisAgent   `json:"agents"`
-	Bindings   []DiagnosisBinding `json:"bindings"`
-	SREAgentID string             `json:"sre_agent_id"`
+	Revision        int                `json:"revision"`
+	Agents          []DiagnosisAgent   `json:"agents"`
+	Bindings        []DiagnosisBinding `json:"bindings"`
+	SREAgentID      string             `json:"sre_agent_id"`
+	GeneralAgentID  string             `json:"general_agent_id,omitempty"`
+	QueueTimeoutSec int                `json:"queue_timeout_sec,omitempty"`
 }
 
 type DiagnosisAgent struct {
@@ -42,6 +44,17 @@ type DiagnosisJob struct {
 	Runs        []DiagnosisRun           `json:"runs"`
 	Evidence    []DiagnosisEvidence      `json:"evidence"`
 	Events      []WorkflowDiagnosisEvent `json:"events"`
+	Problems    []DiagnosisProblem       `json:"problems,omitempty"`
+}
+
+type DiagnosisProblem struct {
+	ID       string    `json:"id"`
+	IssueID  string    `json:"issue_id"`
+	AgentID  string    `json:"agent_id,omitempty"`
+	Code     string    `json:"code"`
+	Severity string    `json:"severity"`
+	Message  string    `json:"message"`
+	At       time.Time `json:"at"`
 }
 
 type DiagnosisIssue struct {
@@ -57,13 +70,16 @@ type DiagnosisIssue struct {
 	SourceIssueID        string            `json:"source_issue_id,omitempty"`
 	TargetIssueID        string            `json:"target_issue_id,omitempty"`
 	RequestedEvidenceIDs []string          `json:"requested_evidence_ids,omitempty"`
-	Status               string            `json:"status"` // todo, in_progress, blocked, in_review, done, cancelled
+	Status               string            `json:"status"` // todo, in_progress, blocked, in_review, done, failed, cancelled
 	Phase                string            `json:"phase"`
 	Error                string            `json:"error,omitempty"`
 	Attempts             int               `json:"attempts"`
 	MemoryRevision       int               `json:"memory_revision"`
 	Memory               string            `json:"memory,omitempty"`
 	Result               *DiagnosisFinding `json:"result,omitempty"`
+	QueuedAt             time.Time         `json:"queued_at,omitempty"`
+	RoutingTried         []string          `json:"routing_tried,omitempty"`
+	Unverified           bool              `json:"unverified,omitempty"`
 }
 
 type DiagnosisRun struct {
@@ -99,6 +115,7 @@ type DiagnosisFinding struct {
 	Followups          []DiagnosisFollowup   `json:"followups,omitempty"`
 	SuggestedActions   []SuggestedAction     `json:"suggested_actions,omitempty"`
 	CausalLinks        []DiagnosisCausalLink `json:"causal_links,omitempty"`
+	SchedulingProblems []DiagnosisProblem    `json:"scheduling_problems,omitempty"`
 }
 
 type DiagnosisCausalLink struct {
@@ -115,9 +132,10 @@ type DiagnosisClaim struct {
 }
 
 type DiagnosisFollowup struct {
-	TargetIssueID string   `json:"target_issue_id"`
-	Question      string   `json:"question"`
-	EvidenceIDs   []string `json:"evidence_ids,omitempty"`
+	TargetIssueID   string   `json:"target_issue_id"`
+	TargetComponent string   `json:"target_component,omitempty"`
+	Question        string   `json:"question"`
+	EvidenceIDs     []string `json:"evidence_ids,omitempty"`
 }
 
 type DiagnosisEvidence struct {
