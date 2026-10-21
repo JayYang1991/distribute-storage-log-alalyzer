@@ -1,75 +1,393 @@
-# LogKB 跨平台使用手册与运维指南
+# LogKB 详细操作指导手册与运维指南
 
-`logkb` 是一个用于生产级日志知识提取与检索的独立命令行工具。它从源码仓库扫描提取日志点，通过大模型构建结构化的“日志—触发条件—候选原因—排查证据”知识卡片，并生成可移植的向量知识库包 (`logkb.bundle/v1`)。
+`logkb` 是一个完全独立的命令行工具。它从源码仓库扫描提取日志点，通过大模型构建结构化的“日志—触发条件—候选原因—排查证据”知识卡片，并生成可移植的向量知识库包 (`logkb.bundle/v1`)。
 
-本文档包含 **Linux**、**Windows**、**macOS** 以及 **离线/内网气隙隔离环境 (Air-gapped)** 的详细安装、环境配置与实战操作指引。
+本文档严格按照**业务操作顺序**，详细介绍依赖准备、环境部署、全生命周期操作步骤（构建、导出、校验、导入、查询、评测）以及卸载与清理。
 
 ---
 
-## 1. 发布包下载与校验
+## 目录
 
-从 GitHub Release 下载对应平台的预编译发布包：
+1. [前置依赖清单与说明 (Qdrant 什么时候是必须的？)](#1-前置依赖清单与说明)
+2. [外部依赖的安装、启动、验证与卸载 (Qdrant & 模型)](#2-外部依赖的安装启动验证与卸载)
+3. [各平台工具包安装与环境配置](#3-各平台工具包安装与环境配置)
+4. [按顺序逐步操作指导 (Step-by-Step)](#4-按顺序逐步操作指导-step-by-step)
+   - [步骤一：环境与配置文件自检 (`doctor`)](#步骤一环境与配置文件自检-doctor)
+   - [步骤二：源码日志点盘点 (`scan`)](#步骤二源码日志点盘点-scan)
+   - [步骤三：执行知识库构建 (`build` / `status` / `resume`)](#步骤三执行知识库构建-build--status--resume)
+   - [步骤四：代码变动后的增量更新 (`update`)](#步骤四代码变动后的增量更新-update)
+   - [步骤五：打包导出知识库 (`export`)](#步骤五打包导出知识库-export)
+   - [步骤六：离线安全校验与卡片审查 (`verify` / `inspect`)](#步骤六离线安全校验与卡片审查-verify--inspect)
+   - [步骤七：向量库暂存导入 (`import`)](#步骤七向量库暂存导入-import)
+   - [步骤八：原子切换 Alias 激活生效 (`activate`)](#步骤八原子切换-alias-激活生效-activate)
+   - [步骤九：故障日志检索与证据排查 (`query`)](#步骤九故障日志检索与证据排查-query)
+   - [步骤十：标注数据集评测 (`evaluate`)](#步骤十标注数据集评测-evaluate)
+5. [离线/内网隔离机房 (Air-Gapped) 操作流程](#5-离线内网隔离机房-air-gapped-操作流程)
+6. [退出码规范与排错指南](#6-退出码规范与排错指南)
 
-| 平台与架构 | 发布包文件名 | 包含内容 |
-|---|---|---|
-| **Linux (x86_64 / amd64)** | `logkb-linux-amd64.tar.gz` | `bin/logkb`、配置模板、Schemas、Prompt、Docs |
-| **Linux (aarch64 / arm64)** | `logkb-linux-arm64.tar.gz` | `bin/logkb`、配置模板、Schemas、Prompt、Docs |
-| **Windows (x86_64 / amd64)** | `logkb-windows-amd64.zip` | `bin/logkb.exe`、配置模板、Schemas、Prompt、Docs |
+---
 
-### 校验下载完整性 (以 Linux amd64 为例)
+## 1. 前置依赖清单与说明
+
+在开始使用前，请明确各阶段对外部组件的依赖边界：
+
+### 💡 核心问题：Qdrant 向量数据库是不是必须的？
+
+**答案：不是所有阶段都需要 Qdrant。**
+
+| 阶段 / 命令 | 是否需要 Qdrant？ | 是否需要 LLM 分析模型？ | 是否需要 Embedding 服务？ | 是否需要源码仓库？ | 适用环境 |
+|---|:---:|:---:|:---:|:---:|---|
+| **代码扫描 (`scan`)** | ❌ 否 | ❌ 否 | ❌ 否 | **✅ 是** | 构建机 / 开发机 |
+| **知识库构建 (`build`)** | ❌ 否 | **✅ 是** | **✅ 是** | **✅ 是** | 构建机 / CI |
+| **打包导出 (`export`)** | ❌ 否 | ❌ 否 | ❌ 否 | ❌ 否 | 构建机 |
+| **离线校验 (`verify`)** | ❌ 否 | ❌ 否 | ❌ 否 | ❌ 否 | 任意机器 (纯离线) |
+| **暂存导入 (`import`)** | **✅ 是** | ❌ 否 | ❌ 否 | ❌ 否 | 现场机 / 诊断服务器 |
+| **切换激活 (`activate`)** | **✅ 是** | ❌ 否 | ❌ 否 | ❌ 否 | 现场机 / 诊断服务器 |
+| **故障查询 (`query`)** | **✅ 是** | ❌ 否 | **✅ 是** (用于将查询日志向量化) | ❌ 否 (卡片自含证据) | 现场机 / 诊断服务器 |
+
+- **在源码构建侧**：完全不需要启动或安装 Qdrant。导出的知识库包中已经预先计算并包含了全部日志向量和原因向量。
+- **在现场诊断侧**：导入 (`import`) 和故障查询 (`query`) 时必须运行 Qdrant 作为后端存储。
+
+---
+
+## 2. 外部依赖的安装、启动、验证与卸载
+
+### 2.1 Qdrant 向量数据库
+
+Qdrant 是一个开源高性能向量数据库，官方推荐版本为 `v1.8.x ~ v1.12.x`。
+
+#### 方式 A：Docker 容器运行 (推荐，Linux / Windows / macOS 通用)
+
+##### 1. 安装与启动
 ```bash
-sha256sum -c SHA256SUMS --ignore-missing
+# 启动 Qdrant 容器并持久化数据到当前目录的 qdrant_storage
+docker run -d --name qdrant \
+  -p 6333:6333 \
+  -p 6334:6334 \
+  -v $(pwd)/qdrant_storage:/qdrant/storage:z \
+  qdrant/qdrant:v1.11.0
+```
+
+##### 2. 验证连通性
+```bash
+curl http://127.0.0.1:6333/
+```
+预期输出：
+```json
+{"title":"qdrant - vector search engine","version":"1.11.0"}
+```
+
+##### 3. 停止与卸载清理
+```bash
+# 停止并删除容器
+docker stop qdrant && docker rm qdrant
+
+# 清理持久化向量数据 (注意：将永久删除已导入的集合)
+rm -rf $(pwd)/qdrant_storage
 ```
 
 ---
 
-## 2. Linux 平台使用指南 (RHEL / CentOS / Rocky / Ubuntu / Debian)
+#### 方式 B：Linux 原生二进制安装 (免 Docker 环境)
 
-### 2.1 安装与目录组织
+##### 1. 下载与解压
 ```bash
-# 1. 解压至工作目录或推荐安装路径
+# Linux amd64 下载官方独立二进制
+wget https://github.com/qdrant/qdrant/releases/download/v1.11.0/qdrant-x86_64-unknown-linux-gnu.tar.gz
+mkdir -p /opt/qdrant
+tar -zxvf qdrant-x86_64-unknown-linux-gnu.tar.gz -C /opt/qdrant
+chmod +x /opt/qdrant/qdrant
+```
+
+##### 2. 注册为 systemd 系统服务 (开机自启)
+创建服务文件 `/etc/systemd/system/qdrant.service`：
+```ini
+[Unit]
+Description=Qdrant Vector Database
+After=network.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/qdrant
+ExecStart=/opt/qdrant/qdrant
+Restart=always
+RestartSec=5
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+```
+启动服务：
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now qdrant
+sudo systemctl status qdrant
+```
+
+##### 3. 卸载与清理
+```bash
+# 停止并禁用系统服务
+sudo systemctl stop qdrant
+sudo systemctl disable qdrant
+sudo rm -f /etc/systemd/system/qdrant.service
+sudo systemctl daemon-reload
+
+# 删除二进制程序与持久化存储
+sudo rm -rf /opt/qdrant
+```
+
+---
+
+### 2.2 大模型与 Embedding 服务
+
+构建阶段需要配置兼容 OpenAI REST 规范的模型服务（如 OpenAI、Azure OpenAI、vLLM 或本地 Ollama）：
+
+#### 本地启动开源模型服务 (以 Ollama 为例，开发测试首选)
+```bash
+# 1. 下载并安装 Ollama (Linux 一键安装)
+curl -fsSL https://ollama.com/install.sh | sh
+
+# 2. 拉取 Embedding 与分析模型
+ollama pull nomic-embed-text
+ollama pull qwen2.5-coder:7b
+
+# 3. 验证本地兼容接口 (默认监听 11434)
+curl http://127.0.0.1:11434/v1/models
+```
+
+#### 卸载 Ollama
+```bash
+sudo systemctl stop ollama
+sudo systemctl disable ollama
+sudo rm -f /etc/systemd/system/ollama.service
+sudo rm -rf /usr/local/bin/ollama /usr/share/ollama ~/.ollama
+```
+
+---
+
+## 3. 各平台工具包安装与环境配置
+
+### 3.1 Linux 平台 (amd64 / arm64)
+
+```bash
+# 1. 下载并解压发布包
 mkdir -p /opt/logkb
 tar -zxvf logkb-linux-amd64.tar.gz -C /opt/logkb --strip-components=1
 cd /opt/logkb
 
-# 2. 赋予执行权限并加入 PATH (可选)
-chmod +x bin/logkb
+# 2. 临时或永久添加至 PATH
 export PATH="/opt/logkb/bin:$PATH"
+
+# 3. 检查版本
+logkb version --json
 ```
 
-### 2.2 环境变量配置
-为保证安全，API 密钥通过环境变量传递，不写入配置文件：
+### 3.2 Windows 平台 (PowerShell 7+ / Windows PowerShell)
+
+```powershell
+# 1. 解压安装包
+New-Item -ItemType Directory -Path "C:\Tools\logkb" -Force
+Expand-Archive -Path "logkb-windows-amd64.zip" -DestinationPath "C:\Tools\logkb" -Force
+cd "C:\Tools\logkb\logkb-windows-amd64"
+
+# 2. 将 bin 加入当前会话 PATH
+$env:Path += ";C:\Tools\logkb\logkb-windows-amd64\bin"
+
+# 3. 验证运行
+.\bin\logkb.exe version --json
+```
+
+### 3.3 macOS 平台 (Intel / Apple Silicon)
+
 ```bash
-# 在 ~/.bashrc 或部署脚本中配置：
-export LOGKB_ANALYSIS_KEY="sk-your-analysis-llm-key"
-export LOGKB_EMBEDDING_KEY="sk-your-embedding-key"
-export LOGKB_QDRANT_KEY=""  # 本地无鉴权可留空
+tar -zxvf logkb-linux-amd64.tar.gz
+# 移除 Gatekeeper 隔离属性
+xattr -d com.apple.quarantine bin/logkb 2>/dev/null || true
+./bin/logkb version --json
 ```
 
-### 2.3 配置文件准备 (`configs/config.json`)
+---
+
+## 4. 按顺序逐步操作指导 (Step-by-Step)
+
+完整生命周期包含从源码到生产排查的 10 个标准步骤：
+
+```text
+[构建侧 (有源码)]
+ 步骤 1: 自检配置 (doctor)
+    ↓
+ 步骤 2: 源码日志点盘点 (scan)
+    ↓
+ 步骤 3: 知识库分析与构建 (build / resume)
+    ↓
+ 步骤 4: 增量构建更新 (update，可选)
+    ↓
+ 步骤 5: 导出逻辑包 (export -> *.tar.gz)
+    ↓
+[流转: 拷贝归档包到现场环境]
+    ↓
+[现场侧 (无源码，运行 Qdrant)]
+ 步骤 6: 离线安全与校验和验证 (verify / inspect)
+    ↓
+ 步骤 7: 暂存导入 Qdrant (import --stage-only)
+    ↓
+ 步骤 8: 原子生效激活 (activate)
+    ↓
+ 步骤 9: 故障日志排查与根因检索 (query)
+    ↓
+ 步骤 10: 精度与召回评测 (evaluate，可选)
+```
+
+---
+
+### 步骤一：环境与配置文件自检 (`doctor`)
+
+在执行构建前，先验证配置文件的语法合规性以及模型服务的网络连通性。
+
+#### 1. 准备配置文件 `configs/config.json`
+从模板 `configs/config.template.json` 复制并修改：
+```bash
+cp configs/config.template.json configs/config.json
+```
+根据实际环境填写源码路径、模型 Base URL 与环境变量名。
+
+#### 2. 设置凭据环境变量
+```bash
+export LOGKB_ANALYSIS_KEY="sk-your-llm-api-key"
+export LOGKB_EMBEDDING_KEY="sk-your-embedding-api-key"
+```
+
+#### 3. 运行自检
+```bash
+logkb doctor --config configs/config.json
+```
+预期输出：
+```json
+{
+  "status": "ok",
+  "config_valid": true,
+  "schema_version": "logkb.config/v1",
+  "source_repo_id": "storage-engine",
+  "embedding_model": "text-embedding-3-small",
+  "analysis_model": "gpt-4o"
+}
+```
+
+---
+
+### 步骤二：源码日志点盘点 (`scan`)
+
+在不调用大模型、不消耗 Token、不启动数据库的前提下，扫描源码仓库并生成日志点盘点清单。
+
+```bash
+logkb scan --config configs/config.json --output /tmp/scanned_sites.json
+```
+
+- 该命令提取源码中的所有日志调用位置（函数、行号、Printf 模板、参数与错误码）。
+- 查看输出摘要（如扫描到的总日志数、语言分布与解析质量等级 `full_ast` / `partial_ast`）。
+
+---
+
+### 步骤三：执行知识库构建 (`build` / `status` / `resume`)
+
+本阶段以日志点为中心提取外层函数、分支条件证据包，调用大模型分析候选原因，并调用 Embedding 服务生成向量，存入本地工作目录。
+
+#### 1. 启动构建
+必须传入 `--run-id`（不可变构建批次标识）：
+```bash
+logkb build --config configs/config.json --run-id run-20261021-01
+```
+
+#### 2. 查询构建进度状态
+在另一终端查看当前任务状态：
+```bash
+logkb status --workspace /tmp/logkb-workspace --run-id run-20261021-01 --json
+```
+输出示例：
+```json
+{
+  "run_id": "run-20261021-01",
+  "total": 1280,
+  "succeeded": 950,
+  "failed": 2,
+  "pending": 328
+}
+```
+
+#### 3. 中断后断点续建 (`resume`)
+如果构建因网络中断、并发超限或人为 `Ctrl+C` 暂停，使用相同的 `--run-id` 执行断点续建：
+```bash
+logkb resume --config configs/config.json --run-id run-20261021-01
+```
+> **注意**：工具内置状态机，已成功的卡片直接跳过，未完成的任务自动重置为 `pending` 重新执行，**绝对不重复消耗已完成卡片的 Token**。
+
+---
+
+### 步骤四：代码变动后的增量更新 (`update`)
+
+当研发提交了新版本代码时，使用 `--base-run` 进行增量比对：
+```bash
+logkb update --config configs/config.json --base-run run-20261021-01 --run-id run-20261021-02
+```
+- 工具仅扫描两个 Commit 之间变动的文件。
+- 仅重算受影响文件的日志卡片，未变动部分直接继承复用。
+
+---
+
+### 步骤五：打包导出知识库 (`export`)
+
+构建完成后，将所有生成的卡片、双向量数据、校验规范与 Hash 校验和打包为单独的归档文件：
+
+```bash
+logkb export \
+  --workspace /tmp/logkb-workspace \
+  --run-id run-20261021-01 \
+  --output /data/kb-storage-engine-v1.0.tar.gz
+```
+- 输出的 `kb-storage-engine-v1.0.tar.gz` 是**完全自包含**的逻辑知识包。
+- 此时可将该文件安全传输至离线生产网络或现场诊断机器。
+
+---
+
+### 步骤六：离线安全校验与卡片审查 (`verify` / `inspect`)
+
+在接收端（或进入生产导入前），完全离线验证包的完整性与安全性。
+
+#### 1. 离线安全性校验 (`verify`)
+```bash
+logkb verify --bundle /data/kb-storage-engine-v1.0.tar.gz --json
+```
+预期输出：
+```json
+{
+  "verified": true,
+  "format": "logkb.bundle/v1",
+  "generation_id": "run-20261021-01",
+  "card_count": 1280,
+  "point_count": 1280
+}
+```
+> **安全防护**：校验器会自动拦截包含绝对路径、`../` 路径穿越攻击以及解包体积超限的文件。
+
+#### 2. 抽查特定卡片内容 (`inspect`)
+```bash
+logkb inspect --bundle /data/kb-storage-engine-v1.0.tar.gz --card <CARD_ID>
+```
+
+---
+
+### 步骤七：向量库暂存导入 (`import`)
+
+在现场服务器上，将数据包导入 Qdrant。
+
+> **前置条件**：现场服务器已按照 [第 2.1 节](#21-qdrant-向量数据库) 启动 Qdrant 数据库。
+
+准备轻量级现场查询配置文件 `configs/query.json`（**无需配置 LLM 分析大模型**）：
 ```json
 {
   "schema_version": "logkb.config/v1",
-  "source": {
-    "repo_path": "/data/git/storage-engine",
-    "repo_id": "storage-engine",
-    "ref": "v2.4.0",
-    "languages": ["cpp", "go"],
-    "exclude": ["vendor/**", "third_party/**", "build/**"],
-    "product_versions": ["2.4.0"]
-  },
-  "workspace": "/var/logkb/work",
-  "analysis": {
-    "base_url": "https://api.openai.com/v1",
-    "api_key_env": "LOGKB_ANALYSIS_KEY",
-    "model": "gpt-4o",
-    "context_window": 32768,
-    "max_input_tokens": 12000,
-    "max_output_tokens": 4096,
-    "temperature": 0,
-    "timeout_seconds": 180,
-    "concurrency": 4
-  },
+  "workspace": "/tmp/logkb-runtime",
   "embedding": {
     "base_url": "https://api.openai.com/v1",
     "api_key_env": "LOGKB_EMBEDDING_KEY",
@@ -77,15 +395,6 @@ export LOGKB_QDRANT_KEY=""  # 本地无鉴权可留空
     "dimensions": 1536,
     "distance": "Cosine",
     "batch_size": 32
-  },
-  "limits": {
-    "parse_workers": 4,
-    "max_call_depth": 2,
-    "max_context_symbols": 20,
-    "requests_per_minute": 60,
-    "tokens_per_minute": 120000,
-    "max_total_tokens": 20000000,
-    "max_retries": 3
   },
   "qdrant": {
     "url": "http://127.0.0.1:6333",
@@ -95,222 +404,151 @@ export LOGKB_QDRANT_KEY=""  # 本地无鉴权可留空
 }
 ```
 
-### 2.4 典型工作流执行
-
-#### ① 自检与日志点盘点 (Scan)
+执行暂存导入：
 ```bash
-# 验证配置和连通性
-logkb doctor --config configs/config.json
-
-# 仅离线扫描源码仓库，输出所有发现的日志调用点清单 (无需联网调用模型)
-logkb scan --config configs/config.json --output /tmp/scanned_sites.json
+logkb import --bundle /data/kb-storage-engine-v1.0.tar.gz --config configs/query.json --stage-only
 ```
-
-#### ② 知识库构建与断点恢复 (Build & Resume)
-```bash
-# 启动分析与向量构建流水线
-logkb build --config configs/config.json --run-id run-20261021
-
-# 查看当前任务进度
-logkb status --workspace /var/logkb/work --run-id run-20261021 --json
-
-# 若执行中因断网或超时中断，使用相同 run-id 断点续建（自动复用已成功卡片）：
-logkb resume --config configs/config.json --run-id run-20261021
-```
-
-#### ③ 导出与离线校验 (Export & Verify)
-```bash
-# 导出独立的 *.tar.gz 知识库包
-logkb export --workspace /var/logkb/work --run-id run-20261021 --output /data/kb-storage-v2.4.0.tar.gz
-
-# 离线校验完整性（检查文件哈希、防路径穿越校验）：
-logkb verify --bundle /data/kb-storage-v2.4.0.tar.gz --json
-```
+- 数据将写入名为 `kb_staging_<generation_id>` 的隔离临时集合。
+- **不会影响当前正在运行的线上 Alias 别名**，避免写入未完成导致线上查询异常。
 
 ---
 
-## 3. Windows 平台使用指南 (Windows 10 / 11 / Server)
+### 步骤八：原子切换 Alias 激活生效 (`activate`)
 
-在 Windows 平台推荐使用 **PowerShell 7+** 或系统自带的 Windows PowerShell。
+确认暂存数据导入无误后，原子切换 Alias：
 
-### 3.1 解压与安装 (PowerShell)
-```powershell
-# 1. 创建目录并解压
-New-Item -ItemType Directory -Path "C:\Tools\logkb" -Force
-Expand-Archive -Path "logkb-windows-amd64.zip" -DestinationPath "C:\Tools\logkb" -Force
-cd "C:\Tools\logkb\logkb-windows-amd64"
-
-# 2. 将 bin 目录加入当前环境 PATH
-$env:Path += ";C:\Tools\logkb\logkb-windows-amd64\bin"
-```
-
-### 3.2 环境变量配置 (PowerShell)
-```powershell
-$env:LOGKB_ANALYSIS_KEY = "sk-your-analysis-llm-key"
-$env:LOGKB_EMBEDDING_KEY = "sk-your-embedding-key"
-$env:LOGKB_QDRANT_KEY = ""
-
-# 若需持久化保存到当前用户：
-[System.Environment]::SetEnvironmentVariable('LOGKB_ANALYSIS_KEY', 'sk-your-analysis-llm-key', 'User')
-```
-
-### 3.3 配置文件注意事项 (路径格式)
-在 Windows 下编写 `configs\config.json` 时，路径使用正斜杠 `/` 或双反斜杠 `\\`：
-```json
-{
-  "source": {
-    "repo_path": "C:/Projects/storage-engine",
-    "repo_id": "storage-engine",
-    "ref": "main"
-  },
-  "workspace": "C:/Tools/logkb/work"
-}
-```
-
-### 3.4 执行常用命令 (PowerShell)
-```powershell
-# 1. 查看版本
-.\bin\logkb.exe version --json
-
-# 2. 自检与扫描
-.\bin\logkb.exe doctor --config .\configs\config.json
-.\bin\logkb.exe scan --config .\configs\config.json --output scan_result.json
-
-# 3. 故障日志排查查询 (Query)
-.\bin\logkb.exe query --config .\configs\query.template.json `
-  --repo storage-engine `
-  --commit 1234567890abcdef1234567890abcdef12345678 `
-  --text "replica write failed peer=node-2 err=110" `
-  --top-k 5 --json
-```
-
----
-
-## 4. macOS 平台使用指南 (Intel & Apple Silicon)
-
-### 4.1 安装与安全隔离解除 (Gatekeeper)
-如果是通过浏览器或非终端工具下载，macOS 会附加隔离属性。解压后需执行：
 ```bash
-# 解压
-tar -zxvf logkb-linux-amd64.tar.gz
-
-# 清除隔离属性 (避免提示“无法打开未受信任的开发者”)
-xattr -d com.apple.quarantine bin/logkb 2>/dev/null || true
-```
-
-### 4.2 配合本地轻量模型 (Ollama)
-在 macOS 上可使用本地 Ollama 充当兼容的 Embedding 或 LLM 服务：
-```bash
-# 启动 Ollama 本地模型服务
-ollama run nomic-embed-text
-ollama run llama3
-
-# 将 config.json 中的 base_url 指向本地:
-# "base_url": "http://127.0.0.1:11434/v1"
-```
-
----
-
-## 5. 离线气隙环境与现场诊断机器操作 (Air-gapped)
-
-在银行、军工或专网数据中心等严密隔离场景下，现场诊断服务器**禁止访问互联网**且**没有源码仓库**。
-
-### 5.1 构建机与现场机分工契约
-```text
-[构建环境 (可联网/有源码)]                 [现场诊断服务器 (纯内网/无源码/无分析模型)]
-1. logkb build (提取源码并调用模型)             │
-2. logkb export                               │
-       │                                      │
-       └──── 拷贝 *.tar.gz 知识包 ───────────► │
-                                              3. logkb verify (完全离线校验)
-                                              4. logkb import --stage-only
-                                              5. logkb activate
-                                              6. logkb query (直接向量库查候选原因与证据)
-```
-
-### 5.2 现场服务器操作步骤
-
-#### 步骤 1：离线校验导入包
-```bash
-# 离线验证包的格式版本、JSONL 完整性与 sha256
-./bin/logkb verify --bundle /mnt/usb/kb-storage-v2.4.0.tar.gz --json
-```
-
-#### 步骤 2：暂存导入到本地 Qdrant (`import`)
-现场只需要一份轻量查询配置 `query.json`（仅配置 Qdrant 与 Embedding，**无需** LLM 分析模型配置与密钥）：
-```bash
-./bin/logkb import --bundle /mnt/usb/kb-storage-v2.4.0.tar.gz --config configs/query.template.json --stage-only
+logkb activate --config configs/query.json --generation run-20261021-01
 ```
 输出：
 ```json
 {
-  "status": "staged",
-  "staging_collection": "kb_staging_run-20261021",
-  "generation_id": "run-20261021",
-  "card_count": 2840,
-  "stage_only": true
+  "status": "activated",
+  "generation": "run-20261021-01",
+  "active_alias": "storage_engine_kb"
 }
 ```
+- Qdrant 的 Alias 会在毫秒级内无缝切向新集合，旧集合保留用于故障快速回滚。
 
-#### 步骤 3：原子切换上线 (`activate`)
-```bash
-./bin/logkb activate --config configs/query.template.json --generation run-20261021
-```
+---
 
-#### 步骤 4：排查线上故障日志 (`query`)
-当系统发生告警或异常，直接将错误日志送入知识库：
+### 步骤九：故障日志检索与证据排查 (`query`)
+
+生产发生故障时，将告警日志输入工具，查询可能的原因和代码级证据：
+
 ```bash
-./bin/logkb query --config configs/query.template.json \
+logkb query --config configs/query.json \
   --repo storage-engine \
   --commit 1234567890abcdef1234567890abcdef12345678 \
   --text "replica write failed peer=node-2 err=110" \
   --top-k 3 --json
 ```
 
-现场机将直接输出：
-1. 源码中显示的直接触发条件（`direct_trigger`）；
-2. 候选根本原因（`candidate_causes`）；
-3. 知识包内**自带的源码片段证据**（`evidence`），无需连接原代码仓库；
-4. 建议的非破坏性现场排查与验证命令（`verification_steps`）。
+#### 输出结果解读：
+```json
+{
+  "generation_id": "run-20261021-01",
+  "status": "matched",
+  "degraded": false,
+  "matches": [
+    {
+      "card_id": "a1b2c3d4e5f6...",
+      "matched_by": ["log_dense", "cause_dense"],
+      "match_confidence": "uncalibrated",
+      "score": 0.032,
+      "card": {
+        "direct_trigger": {
+          "text": "writeToDisk call returned non-nil error"
+        },
+        "candidate_causes": [
+          {
+            "cause_id": "cause-1",
+            "description": "Payload size exceeded disk quota on target node",
+            "evidence_level": "source_supported"
+          }
+        ],
+        "evidence": [
+          {
+            "evidence_id": "ev-1",
+            "snippet": "if len(data) > 1000000 { ... return ErrDiskFull }"
+          }
+        ],
+        "verification_steps": [
+          {
+            "step_id": "step-1",
+            "read_only_action": "df -h /data"
+          }
+        ]
+      }
+    }
+  ]
+}
+```
+- **无需连接源码仓库**：`evidence` 字段直接携带对应代码上下文片段。
+- **无需调用分析大模型**：仅需 Embedding 将输入日志向量化，毫秒级返回排查指引与验证命令。
 
 ---
 
-## 6. 本地 Qdrant 快速启动参考
+### 步骤十：标注数据集评测 (`evaluate`)
 
-### Docker 容器单节点启动 (Linux / Windows / macOS)
+评估当前向量知识库的准确率与 Recall 指标：
 ```bash
-docker run -d --name qdrant-kb \
-  -p 6333:6333 -p 6334:6334 \
-  -v $(pwd)/qdrant_storage:/qdrant/storage:z \
-  qdrant/qdrant:v1.11.0
+logkb evaluate \
+  --config configs/query.json \
+  --dataset testdata/labeled_dataset.jsonl \
+  --output report.json
+```
+输出评测报告：
+```json
+{
+  "total_queries": 200,
+  "recall_at_1": 0.88,
+  "recall_at_5": 0.94,
+  "mrr": 0.902,
+  "degraded_rate": 0.0
+}
 ```
 
 ---
 
-## 7. CLI 命令与退出码速查表
+## 5. 离线/内网隔离机房 (Air-Gapped) 操作流程
 
-| 命令 | 核心参数 | 作用说明 |
-|---|---|---|
-| `version` | `--json` | 输出工具版本与支持的 Schema 版本 |
-| `doctor` | `--config <file>` | 自检环境、文件与模型服务连接 |
-| `scan` | `--config <file> [--output <file>]` | 仅离线扫描仓库日志点，不调用模型 |
-| `build` | `--config <file> --run-id <id>` | 完整构建流水线（提取、分析、向量化） |
-| `status` | `--workspace <path> --run-id <id>` | 查询持久化构建进度与失败/完成计数 |
-| `resume` | `--config <file> --run-id <id>` | 崩溃或中断后断点续建 |
-| `export` | `--workspace <path> --run-id <id> --output <tar.gz>` | 导出标准知识库包 |
-| `verify` | `--bundle <tar.gz> [--json]` | 离线安全性与校验和校验 |
-| `import` | `--bundle <tar.gz> --config <file> [--stage-only]` | 导入至向量库独立 staging 集合 |
-| `activate`| `--config <file> --generation <id>` | 原子切换 Alias 激活知识库版本 |
-| `query` | `--config <file> --repo <id> --text <log> [--top-k 5]` | 双向量与多路融合检索候选原因与证据 |
-| `inspect` | `--bundle <tar.gz> --card <card_id>` | 提取查看知识包内单张卡片详情 |
-| `evaluate`| `--config <file> --dataset <jsonl>` | 基准测试集评测 (Recall@1/5, MRR) |
+针对金融专网、物理隔离涉密机房，建议的操作流转方案：
 
-### 退出码 (Exit Codes)
-- **`0`**: 成功
-- **`2`**: 命令行参数或配置格式错误
-- **`3`**: 源码仓库无法读取或解析前置条件不满足
-- **`4`**: 模型 API 鉴权失败、限流退避或 Token 预算耗尽
-- **`5`**: 知识包损坏、校验和不符或路径遍历风险
-- **`6`**: Qdrant 数据库连接失败或 Alias 切换受阻
-- **`7`**: 评测指标未达预设阈值
-- **`130`**: 用户中断 (`Ctrl+C`)
+```text
+┌────────────────────────────────────────────────────────┐
+│ 1. 外部构建网络 (开发机 / CI 构建机)                   │
+│   - 安装 logkb                                         │
+│   - 配置代码路径与公网大模型 (GPT-4o / Embedding)       │
+│   - 执行 logkb build 与 logkb export                   │
+│   - 产出: kb-storage-engine-v1.0.tar.gz                │
+└──────────────────────────┬─────────────────────────────┘
+                           │ 刻录光盘 / 安全隔离单向摆渡
+                           ▼
+┌────────────────────────────────────────────────────────┐
+│ 2. 内部生产隔离网络 (诊断服务器)                        │
+│   - 安装运行 Qdrant (Docker 或原生二进制)              │
+│   - 配置本地 Embedding (内网部署的 Ollama / vLLM)      │
+│   - 执行 logkb verify 校验物理包                       │
+│   - 执行 logkb import 导入本地 Qdrant                  │
+│   - 执行 logkb activate 激活上线                       │
+│   - 发生故障时执行 logkb query 秒级推演原因与证据        │
+└────────────────────────────────────────────────────────┘
+```
+
+---
+
+## 6. 退出码规范与排错指南
+
+当命令在脚本或 CI/CD 中执行失败时，根据退出码快速定位问题：
+
+| 退出码 | 类别 | 常见原因与解决方法 |
+|:---:|---|---|
+| **`0`** | 成功 | 执行成功。 |
+| **`2`** | 参数/配置错误 | 缺少必填参数（如 `--config`、`--run-id`）或 JSON 配置字段格式不合法。请用 `doctor` 自检。 |
+| **`3`** | 输入前置条件错误 | 源码仓库路径 `repo_path` 不存在，或 Git Ref/Commit 无法解析。 |
+| **`4`** | 模型/配额超限 | HTTP 401（API Key 错误）、429（超出服务商速率配额）、Token 预算耗尽。请检查环境变量与配额。 |
+| **`5`** | 包格式/完整性错误 | 知识包被篡改导致 SHA-256 不符，或包内发现 `../` 路径穿越风险。 |
+| **`6`** | 数据库错误 | 目标 Qdrant 服务未启动（`connection refused`）或端口不通。请用 `curl http://127.0.0.1:6333/` 检查。 |
+| **`7`** | 评测未达标 | 运行 `evaluate` 时评测指标低于预期门槛。 |
+| **`130`**| 用户中断 | 用户通过终端按下 `Ctrl+C` 信号中断执行。 |
