@@ -85,6 +85,8 @@ export DIAGNOSIS_AI_API_KEY='<客户端模型凭据>'
 
 ## 交叉验证与记忆
 
+Agent 的目录、文件查找、高级全局搜索、差分、动态工具目录与调用示例见 [Agent 日志探查工具](AGENT_TOOLS.md)。Manager 每次领取均下发当前可用工具，客户端续跑时也重新注入；新增工具不依赖客户端本地的目录结构。
+
 Codex、Claude Code 和 OpenCode 按 Issue 复用各自原生 session；首轮注入角色与完整任务，工具循环后续轮次只传新增结果。映射保存在客户端 state_dir，daemon 重启或 SRE 等待验证后可按明确 ID 恢复。待审、阻塞和等待互证期间保留，Issue/Job 完成或取消后由客户端核实并清理。Manager 的 memory 检查点、结构化结论与证据继续作为持久状态，跨机器或原生会话失效后的下一次重试从检查点重建。API/通用 command 仍使用上下文重放。版本要求、清理范围和故障边界详见 [Agent CLI 会话生命周期](AGENT_CLI.md#同一-issue-的-session-与记忆生命周期)。
 
 专家通过 `request_verification` 工具或结果中的 `followups` 提出验证请求。平台按既有绑定创建验证子 Issue，并保存请求与回复。发起者提交阶段结果后释放 Run，等待验证完成或明确缺口，再按原 Issue ID 续跑、修正判断，之后才允许 SRE 汇总。按来源、目标、规范化问题与证据集合去重，新证据不会被旧问题吞掉；不建立两个原组件互相等待的依赖。完整对比、协议与边界见 [Multica 交互对比与优化](MULTICA_COLLABORATION_COMPARISON.md)。

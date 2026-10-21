@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -83,6 +84,18 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 	})
 	if err != nil {
 		return nil, err
+	}
+	if req.Name == "list_tools" {
+		if req.Query != "" {
+			if help := diagnosis.FindTool(diagnosisToolsForOwner(u), req.Query); help != nil {
+				return json.Marshal(help)
+			}
+			return nil, errors.New("unknown or unavailable tool; omit query to list tools")
+		}
+		return json.Marshal(diagnosisToolsForOwner(u))
+	}
+	if diagnosis.FindTool(diagnosis.ToolCatalog(), req.Name) == nil {
+		return nil, fmt.Errorf("unsupported diagnosis tool %q; use list_tools for exact names and parameters", req.Name)
 	}
 	if req.Name == "list_collaborators" || req.Name == "read_collaboration" || req.Name == "request_verification" {
 		var result any
@@ -159,10 +172,15 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 			allowed = append(allowed, f.RelativePath)
 		}
 	}
-	if len(allowed) > 512 {
-		return nil, errors.New("component scope exceeds 512 files; narrow administrator workflow patterns")
+	sort.Strings(allowed)
+	scopeFiles := append([]string{}, allowed...)
+	if req.Name == "list_directory" || req.Name == "find_files" {
+		return diagnosisFileCatalog(req, allowed, files)
 	}
 	if req.Name == "list_component_logs" {
+		if len(allowed) > 512 {
+			return nil, errors.New("legacy listing exceeds 512 files; use paged list_directory or find_files")
+		}
 		return json.Marshal(map[string]interface{}{"files": allowed, "coverage": "catalog only; files not yet fully analyzed"})
 	}
 	if len(allowed) == 0 {
@@ -182,6 +200,7 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 	}
 	var samples []model.DiagnosisEvidence
 	var stats *model.SingleFileAIScanStats
+	details := map[string]any{}
 	coverage := "bounded samples; not an exhaustive analysis"
 	switch req.Name {
 	case "get_log_statistics":
@@ -201,14 +220,23 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 			samples = append(samples, newDiagnosisEvidence(i.ID, req.File, event.LineNumber, end, event.Content))
 		}
 		coverage = "noise-filtered scan; truncated stack samples omitted: use read_log_context for original lines; inspect stats for selected clusters and scan windows; no alerts does not establish health"
-	case "search_logs":
-		if len(req.Query) > 256 {
-			return nil, errors.New("query too long")
+	case "compare_files", "compare_time_ranges", "compare_scopes":
+		if !u.HasPermission(model.PermDiffView) {
+			return nil, errors.New("owner lacks diff permission")
 		}
-		q := model.SearchQuery{ArchiveID: j.ArchiveID, FilePaths: allowed, Keyword: req.Query, Page: 1, PageSize: 20, Limit: 20, Level: "ALL"}
-		q.StartTime, q.EndTime = j.WindowStart, j.WindowEnd
+		var e error
+		samples, details, coverage, e = s.diagnosisDiff(ctx, j, *i, archive, req, scopeFiles, files)
+		if e != nil {
+			return nil, e
+		}
+	case "search_logs", "global_search":
+		q, meta, e := diagnosisSearchQuery(j, req, allowed)
+		if e != nil {
+			return nil, e
+		}
+		details = meta
 		// Empty query retrieves warning/error samples instead of the entire archive.
-		if req.Query == "" {
+		if strings.TrimSpace(req.Query) == "" && len(req.Terms) == 0 {
 			q.Keyword = "(?i)warn|error|fatal|panic|timeout"
 			q.IsRegex = true
 		}
@@ -216,7 +244,27 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 		if e != nil {
 			return nil, e
 		}
+		if !out.ExactFilePaths {
+			return nil, errors.New("storage Worker lacks exact-path search support; upgrade Worker before running diagnosis search")
+		}
 		coverage = fmt.Sprintf("%d total matches; returned %d samples; truncated=%t", out.TotalHits, len(out.Hits), out.Truncated)
+		details["total_hits"], details["page"], details["truncated"] = out.TotalHits, q.Page, out.Truncated
+		details["has_more"] = int64(q.Page*q.PageSize) < out.TotalHits
+		if int64(q.Page*q.PageSize) < out.TotalHits && q.Page < 1000 {
+			details["next_page"] = q.Page + 1
+		}
+		if q.Page == 1000 && int64(q.Page*q.PageSize) < out.TotalHits {
+			details["pagination_limit_reached"] = true
+		}
+		details["excluded_no_time_count"] = out.ExcludedNoTimeCount
+		details["histogram"], details["facets"], details["extracted_traces"] = out.Histogram, out.Facets, out.ExtractedTraces
+		if data, _ := json.Marshal(details); len(data) > 16000 {
+			delete(details, "histogram")
+			delete(details, "facets")
+			delete(details, "extracted_traces")
+			details["aggregations_omitted"] = true
+		}
+		coverage += "; totals apply to this file batch and time filter only; follow pagination; absent hits do not prove health"
 		for _, hit := range out.Hits {
 			found := false
 			for _, f := range allowed {
@@ -225,9 +273,11 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 				}
 			}
 			if !found || hit.LineNumber < 1 {
+				details["samples_omitted"] = true
 				continue
 			}
 			if len(hit.Content) > 16000 {
+				details["samples_omitted"] = true
 				continue
 			} // Do not silently label truncated text as complete evidence.
 			samples = append(samples, newDiagnosisEvidence(i.ID, hit.FilePath, hit.LineNumber, hit.LineNumber, hit.Content))
@@ -240,6 +290,12 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 		if e != nil {
 			return nil, e
 		}
+		if req.LineCount < 0 || req.LineCount > 100 {
+			return nil, errors.New("line_count must be 1..100 or omitted")
+		}
+		if req.LineCount > 0 && len(lines) > req.LineCount {
+			lines, more = lines[:req.LineCount], true
+		}
 		text := strings.Join(lines, "\n")
 		if len(text) > 64000 {
 			return nil, errors.New("log context exceeds 64 KiB; use search")
@@ -248,6 +304,10 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 			samples = append(samples, newDiagnosisEvidence(i.ID, req.File, int64(req.StartLine), int64(req.StartLine+len(lines)-1), text))
 		}
 		coverage = fmt.Sprintf("100-line window; has_more=%t", more)
+		details["has_more"] = more
+		if more {
+			details["next_start_line"] = req.StartLine + len(lines)
+		}
 	default:
 		return nil, errors.New("unsupported diagnosis tool")
 	}
@@ -269,6 +329,7 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 	}
 	if len(bounded) < len(samples) {
 		coverage += "; additional samples omitted by 64 KiB response budget"
+		details["samples_omitted"] = true
 	}
 	samples = bounded
 	err = s.store.UpdateDiagnosis(jobID, func(job *model.DiagnosisJob) error {
@@ -304,7 +365,15 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(map[string]interface{}{"evidence": samples, "coverage": coverage, "stats": stats})
+	// Evidence dedup may replace IDs; expose final IDs, not provisional ones.
+	if req.Name == "compare_files" {
+		ids := []string{}
+		for _, sample := range samples {
+			ids = append(ids, sample.ID)
+		}
+		details["evidence_ids"] = ids
+	}
+	return json.Marshal(map[string]interface{}{"evidence": samples, "coverage": coverage, "stats": stats, "details": details})
 }
 
 func (s *Server) scanDiagnosisFile(ctx context.Context, a *model.LogArchive, i model.DiagnosisIssue, file, start, end string) (*model.WorkerScanFileResponse, error) {

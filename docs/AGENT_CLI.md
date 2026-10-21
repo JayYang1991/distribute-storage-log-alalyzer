@@ -2,6 +2,8 @@
 
 `agent-cli` 是独立程序，不需要运行 Manager 或 Worker。它负责注册客户端与本机可执行的 Agent、保持后台运行、断线重连、领取诊断 Issue、提供受控日志工具调用并上传结果。
 
+目录浏览、文件查找、全局搜索、行窗口/时间段/目录配置差分已接入相同工具网关，完整参数、分页、权限范围及工具发现机制见 [Agent 工具说明](AGENT_TOOLS.md)。此版本诊断搜索需要同步升级存储 Worker 的精确路径能力。
+
 互证协作支持协作者目录、验证请求工具和持久化请求/回复。Agent 提交阶段结果后释放执行槽，待回复就绪按原 Issue 和 session 续跑；协议、预算与升级要求见 [Multica 交互对比与优化](MULTICA_COLLABORATION_COMPARISON.md)。使用新协作工具时应同时升级 Manager 与 agent-cli，配置文件与注册凭据无需重建。
 
 ## 交付文件

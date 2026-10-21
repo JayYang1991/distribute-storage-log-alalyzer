@@ -253,7 +253,6 @@ func DetectAllSubArchives(extractPath string) ([]model.SubArchiveItem, error) {
 	return allSubs, nil
 }
 
-
 // DefaultDiffLogLevels 默认差分对比日志级别 (高危级别：WARN, ERR, CRITIC)
 var DefaultDiffLogLevels = []string{"WARN", "ERROR", "CRITICAL", "FATAL"}
 
@@ -337,6 +336,12 @@ func (s *Server) CompareArchiveScopesWithOptions(archiveIDA, subPathA, archiveID
 }
 
 func (s *Server) CompareArchiveScopesWithOptionsContext(ctx context.Context, archiveIDA, subPathA, archiveIDB, subPathB string, logLevels []string, customProfile ...*model.ConfigDiffProfile) (*model.DiffReport, error) {
+	return s.compareArchiveScopesWithConfigRoots(ctx, archiveIDA, subPathA, archiveIDB, subPathB, logLevels, "", "", nil, customProfile...)
+}
+
+// Scoped diagnosis callers supply explicit allowed files and materialized remote
+// configuration roots. Browser callers retain their existing path compatibility.
+func (s *Server) compareArchiveScopesWithConfigRoots(ctx context.Context, archiveIDA, subPathA, archiveIDB, subPathB string, logLevels []string, configRootA, configRootB string, allowedFiles map[string]bool, customProfile ...*model.ConfigDiffProfile) (*model.DiffReport, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -425,6 +430,9 @@ func (s *Server) CompareArchiveScopesWithOptionsContext(ctx context.Context, arc
 	eventsAKeys := make(map[string]bool)
 	if diagA != nil {
 		for _, ev := range diagA.Events {
+			if allowedFiles != nil && !allowedFiles[ev.FilePath] {
+				continue
+			}
 			if isEventInScope(ev.FilePath, subPathA, rawFilesA) {
 				sevStr := string(ev.Severity)
 				if len(levelSet) > 0 && !levelSet[strings.ToUpper(sevStr)] {
@@ -447,6 +455,9 @@ func (s *Server) CompareArchiveScopesWithOptionsContext(ctx context.Context, arc
 
 	if diagB != nil {
 		for _, ev := range diagB.Events {
+			if allowedFiles != nil && !allowedFiles[ev.FilePath] {
+				continue
+			}
 			if isEventInScope(ev.FilePath, subPathB, rawFilesB) {
 				sevStr := string(ev.Severity)
 				if len(levelSet) > 0 && !levelSet[strings.ToUpper(sevStr)] {
@@ -517,7 +528,13 @@ func (s *Server) CompareArchiveScopesWithOptionsContext(ctx context.Context, arc
 	}
 
 	// 4. 配置与系统参数差分比对 (零代码自研扩展 / 智能自嗅探，支持实时感知 context 取消)
-	cfgReport, cfgErr := s.CompareScopedConfigsContext(ctx, arcA.ExtractPath, subPathA, arcB.ExtractPath, subPathB, activeProfile)
+	if configRootA == "" {
+		configRootA = arcA.ExtractPath
+	}
+	if configRootB == "" {
+		configRootB = arcB.ExtractPath
+	}
+	cfgReport, cfgErr := s.CompareScopedConfigsContext(ctx, configRootA, subPathA, configRootB, subPathB, activeProfile)
 	if cfgErr != nil {
 		return nil, cfgErr
 	}
@@ -1225,7 +1242,7 @@ func DetectFileTimeRange(fullPath string) (string, string, error) {
 		}
 
 		// 默认读取末尾 512KB，若未捕获时间戳且文件较大，向前拓展到 2MB 重试
-		if !scanTail(512 * 1024) && fi.Size() > 512*1024 {
+		if !scanTail(512*1024) && fi.Size() > 512*1024 {
 			scanTail(2 * 1024 * 1024)
 		}
 	}
@@ -1251,6 +1268,13 @@ func (s *Server) CompareFileTimeRanges(archiveID, filePath, startTimeA, endTimeA
 }
 
 func (s *Server) CompareFileTimeRangesWithOptions(archiveID, filePath, startTimeA, endTimeA, startTimeB, endTimeB string, logLevels []string, customProfile ...*model.ConfigDiffProfile) (*model.DiffReport, error) {
+	return s.CompareFileTimeRangesWithOptionsContext(context.Background(), archiveID, filePath, startTimeA, endTimeA, startTimeB, endTimeB, logLevels, customProfile...)
+}
+
+func (s *Server) CompareFileTimeRangesWithOptionsContext(ctx context.Context, archiveID, filePath, startTimeA, endTimeA, startTimeB, endTimeB string, logLevels []string, customProfile ...*model.ConfigDiffProfile) (*model.DiffReport, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var activeProfile *model.ConfigDiffProfile
 	if len(customProfile) > 0 && customProfile[0] != nil {
 		activeProfile = customProfile[0]
@@ -1267,7 +1291,7 @@ func (s *Server) CompareFileTimeRangesWithOptions(archiveID, filePath, startTime
 	// 1. 远程 Worker 存储节点感知与按需同步
 	// 2. 多层解压目录/单层包裹目录自适应穿透
 	// 3. 本地解压目录生命周期自动回退与自愈
-	localPath, cleanRelPath, cleanup, resolveErr := s.resolveSingleLogFile(context.Background(), arc, filePath)
+	localPath, cleanRelPath, cleanup, resolveErr := s.resolveSingleLogFile(ctx, arc, filePath)
 	if resolveErr != nil {
 		return nil, fmt.Errorf("目标日志文件不存在或为目录: %s (%v)", filePath, resolveErr)
 	}
@@ -1392,6 +1416,9 @@ func (s *Server) CompareFileTimeRangesWithOptions(archiveID, filePath, startTime
 	var sampleLinesA, sampleLinesB []string
 	overMaxEndCount := 0
 	for scanner.Scan() {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		lineNum++
 		line := scanner.Text()
 		if t, ok := extractAndParseLineTime(line); ok {
@@ -1428,6 +1455,12 @@ func (s *Server) CompareFileTimeRangesWithOptions(archiveID, filePath, startTime
 	}
 
 	// 告警事件比对
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	// 加载系统当前生效的误报过滤规则库
 	var noiseIdx *ai.NoiseIndex
 	if noiseRules, nErr := s.store.GetAINoiseRules(); nErr == nil && len(noiseRules) > 0 {
@@ -1438,7 +1471,7 @@ func (s *Server) CompareFileTimeRangesWithOptions(archiveID, filePath, startTime
 	eventsAKeys := make(map[string]bool)
 	if diag != nil {
 		for _, ev := range diag.Events {
-			if ev.FilePath != filePath && filepath.Base(ev.FilePath) != fileName {
+			if filepath.ToSlash(ev.FilePath) != filepath.ToSlash(filePath) {
 				continue
 			}
 			evTime, _ := extractAndParseLineTime(ev.Timestamp)
@@ -1633,4 +1666,3 @@ func compareTemplates(tplsA, tplsB []model.LogTemplate, defaultArchiveID, defaul
 
 	return newTpls, surgingTpls, suppressedCount
 }
-

@@ -74,6 +74,9 @@ func runNativeSessionHelper(kind string) int {
 		return 5
 	}
 	answer := `{"tool":{"name":"list_component_logs"},"memory":"round one memory"}`
+	if os.Getenv("TEST_NATIVE_TOOL") == "global_search" {
+		answer = `{"tool":{"name":"global_search","terms":["disk","timeout"],"operator":"AND"},"memory":"round one memory"}`
+	}
 	if resuming {
 		answer = `{"result":{"summary":"done","verdict":"insufficient","unknowns":["missing logs"],"memory":"round two memory"}}`
 	}
@@ -160,11 +163,12 @@ func TestNativeIssueSessions(t *testing.T) {
 				t.Fatal("session not restored", err)
 			}
 			task.Collaboration = diagnosis.CollaborationPage{Messages: []model.DiagnosisMessage{{Sequence: 2, Kind: "reply", Body: "peer-reply: disk clock differs", ToIssueID: task.Issue.ID}}}
+			task.Tools = []diagnosis.ToolDefinition{{Name: "manager-added-tool", Description: "Available on the new Manager", Parameters: map[string]string{"file": "relative archive file"}}}
 			if _, err = diagnosis.ExecuteSession(context.Background(), task, loaded.complete, tool, func(string, string) error { return nil }); err != nil {
 				t.Fatal("later issue run did not resume", err)
 			}
 			history, err := os.ReadFile(filepath.Join(loaded.dir, "work", "helper-history"))
-			if err != nil || !strings.Contains(string(history), "peer-reply: disk clock differs") || loaded.ID != current.ID {
+			if err != nil || !strings.Contains(string(history), "peer-reply: disk clock differs") || !strings.Contains(string(history), "manager-added-tool") || loaded.ID != current.ID {
 				t.Fatal("native continuation lost peer reply or changed session", err)
 			}
 			id, dir := current.ID, current.dir
@@ -270,6 +274,7 @@ func TestRemoteClientUsesNativeSessionLoop(t *testing.T) {
 	for _, kind := range []string{"codex", "claude", "opencode"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Setenv("TEST_EXECUTOR_HELPER", "session-"+kind)
+			t.Setenv("TEST_NATIVE_TOOL", "global_search")
 			home := t.TempDir()
 			t.Setenv("CODEX_HOME", home)
 			t.Setenv("CLAUDE_CONFIG_DIR", home)
@@ -280,6 +285,12 @@ func TestRemoteClientUsesNativeSessionLoop(t *testing.T) {
 				case "heartbeat":
 					fmt.Fprint(w, `{}`)
 				case "tool":
+					var request struct {
+						Tool diagnosis.ToolRequest `json:"tool"`
+					}
+					if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Tool.Name != "global_search" || len(request.Tool.Terms) != 2 || request.Tool.Operator != "AND" {
+						t.Error("native tool parameters were lost", request, err)
+					}
 					fmt.Fprint(w, `{"files":[]}`)
 				case "complete":
 					var body struct {

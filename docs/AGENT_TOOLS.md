@@ -1,0 +1,91 @@
+# Agent 日志探查工具与能力范围
+
+Agent CLI 通过 Manager 的受控工具网关调用日志能力；日志不必复制到客户端，也不要求客户端安装 grep、find、diff 或挂载 Manager/Worker 文件系统。内置模型、API、command、Codex、Claude Code、OpenCode 使用同一套 JSON 工具协议。
+
+## 能力核对
+
+| 能力 | 工具 | 行为与边界 |
+| --- | --- | --- |
+| 目录浏览 | `list_directory` | 目录、递归文件列表、大小/修改时间、分页；只显示包含授权文件的目录 |
+| 查找文件 | `find_files` | 相对路径/文件名 glob、路径文本搜索、目录限制、大小写选项与分页 |
+| 文件内容搜索 | `search_logs` | 单文件或全部授权文件；正则、全词、大小写、多关键词 AND/OR、级别及时间过滤 |
+| 全局关键字搜索 | `global_search` | 与 search_logs 相同，不指定 file 时遍历本 Issue 的授权文件；跨文件批次与命中结果分别翻页 |
+| 读取原文 | `read_log_context` | 保留物理行号；每次 1～100 行，可继续读取，生成证据 ID |
+| 消噪与聚类覆盖统计 | `get_log_statistics` | 复用单文件扫描、消噪、聚类筛选及覆盖告警；结果样本不等于全部原文 |
+| 搜索时序/级别分面/Trace | 搜索结果的 `details` | 返回底层检索引擎的 histogram、facets、extracted_traces；超出预算时明确标注 omitted |
+| 文件/配置文本差异 | `compare_files` | 两份原文行窗口的 LCS 差分，返回 equal/add/remove 和物理行号；两边原文都登记证据 |
+| 时间段差分 | `compare_time_ranges` | 复用项目现有时间段差分引擎，比较模式、异常和配置线索；支持取消和超时 |
+| 同包目录/子包差分 | `compare_scopes` | 复用已有模式、告警及配置差分；两边目录内每个文件都必须属于当前授权范围 |
+| 证据回查 | `read_evidence` | 按 ID 查询本 Job 已登记、可共享的证据 |
+| 协作互证 | `list_collaborators`、`request_verification`、`read_collaboration` | 专家目录、创建验证子 Issue、持久化请求与回复、原 Issue/session 续跑 |
+| 工具发现 | `list_tools` | Manager 实际支持的目录、参数、说明和示例；query 可指定一个工具，只读取详细帮助 |
+
+这是**当前诊断 Job 的只读探查能力**。组件专家使用管理员分配的文件范围，SRE 使用本业务流组件的文件合集；global 不表示整台机器、全部租户或所有日志包。历史 Job 的配置快照不自动扩大权限。任意跨包比较、上传/删除日志、修改权限、执行用户脚本或磁盘操作不通过这些诊断工具开放。图表生成、集群管理等其他页面功能也不等于客户端中的任意操作工具。
+
+差分还需要任务所有者保有 `diff:view` 权限；无权限时任务工具目录隐藏 compare 工具，运行时也重新校验。文件搜索的关键字是内容，不应当把 timeout、err 等当作文件路径。
+
+## Agent 如何知道并使用工具
+
+Manager 在每次领取任务返回 `task.tools`，包含每个工具的 name、description、parameters 和 example；同一个 Issue 的新 Run 也重新下发。执行器在模型 Task 中保留精确参数并压缩重复示例，防止工具说明重复挤占上下文。用 `list_tools` 的 query 参数可以随时取得单个工具的完整说明与示例。原生 session 的后续 Run 虽不重发整个系统提示词，仍会收到这一轮的新工具目录。
+
+模型应输出平台 JSON，不调用本机文件工具或 shell。一次响应只能包含一个 tool 或一个 result：
+
+```json
+{"tool":{"name":"find_files","pattern":"*.log","query":"storage","limit":100},"memory":"先定位授权的 storage 日志"}
+```
+
+Manager 返回目录结果后再按真实路径搜索：
+
+```json
+{"tool":{"name":"global_search","terms":["disk","timeout"],"operator":"AND","level":"ERROR","limit":20,"page":1},"memory":"跨授权文件核对磁盘超时"}
+```
+
+```json
+{"tool":{"name":"list_tools","query":"compare_time_ranges"},"memory":"核对时间段对比参数"}
+```
+
+这些 JSON 由 agent-cli 自动转发至 `/api/diagnosis/client/tool`，补充 job_id、run_id，并使用运行环境凭据认证。无需把注册 Token 注入模型，也不要让模型自己拼 HTTP 请求。
+
+拼错参数名（例如把 query 写成 keyword）会被拒绝，不能静默变成默认检索；执行器把解码错误反馈模型修正。工具执行失败时反馈 error、对应 tool_help 和恢复提示。三次无效 JSON 会终止本轮，网关的租约、权限与工具调用预算照常生效。说明与自动化测试能验证工具可见、字段可传递和出错后可纠正；不能保证任意真实模型总能选择正确的排障步骤。
+
+## 目录与搜索分页
+
+- `list_directory`：path 默认根目录，recursive 默认 false；offset 默认 0，limit 默认 100、最大 200。按相对路径稳定排序，读取 next_offset，直到 has_more=false。响应有字节预算，可能少于 limit。
+- `find_files`：pattern 匹配相对路径或文件名，支持 Go path.Match 的 `*`、`?`、字符集合；不支持 `**`。query 是路径字面子串，path 是目录前缀；默认忽略大小写，case_sensitive=true 可精确匹配。分页方式同上。
+- 搜索 query 最多 256 字节；terms 最多 8 项、每项最多 256 字节，提供 terms 时优先使用它。operator 为 AND/OR；is_regex 使用 Go 正则语法，另支持 whole_word、case_sensitive、level、start_time、end_time。
+- 每批扫描最多 512 个精确授权路径，每页最多返回 20 条命中，page 为 1～1000。先读取当前批的 next_page，再把 file_offset 改成 next_file_offset 并将 page 重置为 1。批次 totals 不是所有批次的汇总；最后一批 has_more_files=false。
+- 文件批次可以省略 file；指定 file 时只搜索该真实授权路径。路径白名单使用精确匹配，不使用网页旧版搜索的路径模糊匹配。
+- 空 query/terms 仍保留旧行为：搜索 WARN/ERROR/FATAL/PANIC/TIMEOUT 样本。要搜索其他内容应明确传参。无匹配、样本缺失、引擎截断或未知时间戳排除均不能直接证明健康。
+- details 标明 total_hits、has_more、truncated、scope_file_count、batch_file_count、excluded_no_time_count；聚合/样本超预算会标注 aggregations_omitted/samples_omitted。Worker 的命中熔断后翻页仍保留 truncated=true。
+- 搜索时间范围默认 Job 窗口，可进一步收窄；超出 Job 窗口会报错。原始行读取按物理行号定位，不套用时间过滤。
+
+旧 `list_component_logs` 继续可用；超过 512 个文件时提示改用分页目录接口，不再因此阻断目录浏览和分批全局搜索。
+
+## 差分与证据
+
+```json
+{"tool":{"name":"compare_files","file":"node-a/app.conf","file_b":"node-b/app.conf","start_line":1,"start_line_b":1,"line_count":100},"memory":"比较两节点配置原文"}
+```
+
+compare_files 的窗口最多各 100 行、合计最多 48 KiB。operations 的 a/b 是左右文件物理行号，evidence_ids 指向同时返回且已持久化的原文证据。left_has_more/right_has_more 及 next_start_line/next_start_line_b 支持继续读取；窗口相同不能解释为整个文件相同。
+
+compare_time_ranges 参数为 file、start_time/end_time（A）、start_time_b/end_time_b（B）；每边至少显式提供一个边界，且不得超出已配置 Job 窗口。compare_scopes 使用 path/path_b，在当前日志包内对比两个目录；包含任一未授权文件即报错，应缩小范围或改用 compare_files。
+
+模式/配置差分报告属于**派生分析**，不会伪造原文行号或证据 ID。应根据样例继续搜索/读取原文，引用真正登记的证据。无法安全映射到归档相对路径的临时样本位置会省略并标注 sample_locations_omitted；报告过大时返回汇总并标注 report_truncated。
+
+远端行窗口差分通过 Worker 原文接口执行。既有时间段/模式差分引擎可能按需拉取单文件到 Manager 临时目录；不会下载整个归档。远端目录的配置差分只暂存已授权且不超过 4 MiB 的文件（沿用配置解析器限制），最多 256 个、目录总计 32 MiB，完成或失败后清理。规模超限报错并要求缩小范围，不能把未比较的配置当成一致。
+
+## 升级与验证
+
+同时升级 **Manager、存储 Worker 和 agent-cli**；凭据、配置文件及原生 session 映射不变。Worker 搜索响应必须确认 exact_file_paths=true；旧 Worker 缺少此能力时诊断搜索拒绝执行并提示升级，避免把模糊路径扫描当成已授权的精确范围。
+
+```bash
+go test ./...
+go vet ./...
+go test -race ./internal/diagnosis ./internal/diagnosisclient
+go test -race ./internal/manager -run TestDiagnosis -count=1
+go test -race ./internal/worker -run TestSearch -count=1
+bash tools/build_agent_cli.sh
+```
+
+回归包括本地/远程目录发现、隐藏文件隔离、精确路径与旧缓存隔离、搜索分页/时间过滤、截断缓存、三种原生 CLI 的高级搜索参数转发、续跑的新工具目录、错误参数纠正、真实差分引擎、远端配置对比及权限/路径/预算/取消边界。模型和 Worker 通过可控测试服务驱动，不进行付费模型或真实集群操作。

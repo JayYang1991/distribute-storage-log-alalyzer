@@ -57,23 +57,25 @@ func encodeStringSliceUnambiguous(items []string) string {
 }
 
 type searchCacheKey struct {
-	extractDir    string
-	archiveID     string
-	filePath      string
-	filePathsStr  string
-	keyword       string
-	termsStr      string
-	operator      string
-	startTime     string
-	endTime       string
-	isRegex       bool
-	caseSensitive bool
-	wholeWord     bool
-	level         string
-	contextLines  int
+	extractDir     string
+	archiveID      string
+	filePath       string
+	filePathsStr   string
+	exactFilePaths bool
+	keyword        string
+	termsStr       string
+	operator       string
+	startTime      string
+	endTime        string
+	isRegex        bool
+	caseSensitive  bool
+	wholeWord      bool
+	level          string
+	contextLines   int
 }
 
 type searchCacheItem struct {
+	truncated           bool
 	allHits             []model.SearchHit
 	fileSummaries       []model.SearchFileSummary
 	histogram           []model.TimeHistogramBucket
@@ -112,7 +114,7 @@ func getCachedHits(key searchCacheKey) (*searchCacheItem, bool) {
 	return entry.value, true
 }
 
-func setCachedHits(key searchCacheKey, hits []model.SearchHit, summaries []model.SearchFileSummary, hist []model.TimeHistogramBucket, traces []string, facets map[string]map[string]int64, excludedNoTimeCount int64, ttl time.Duration) {
+func setCachedHits(key searchCacheKey, hits []model.SearchHit, summaries []model.SearchFileSummary, hist []model.TimeHistogramBucket, traces []string, facets map[string]map[string]int64, excludedNoTimeCount int64, truncated bool, ttl time.Duration) {
 	if ttl <= 0 {
 		ttl = 60 * time.Second
 	}
@@ -121,6 +123,7 @@ func setCachedHits(key searchCacheKey, hits []model.SearchHit, summaries []model
 
 	now := time.Now()
 	item := &searchCacheItem{
+		truncated:           truncated,
 		allHits:             hits,
 		fileSummaries:       summaries,
 		histogram:           hist,
@@ -161,9 +164,10 @@ func SearchLogs(extractDir string, q *model.SearchQuery) (*model.SearchResponse,
 func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQuery) (*model.SearchResponse, error) {
 	start := time.Now()
 	resp := &model.SearchResponse{
-		Page:     q.Page,
-		PageSize: q.PageSize,
-		Hits:     make([]model.SearchHit, 0),
+		ExactFilePaths: q.ExactFilePaths,
+		Page:           q.Page,
+		PageSize:       q.PageSize,
+		Hits:           make([]model.SearchHit, 0),
 	}
 	if resp.Page <= 0 {
 		resp.Page = 1
@@ -186,22 +190,24 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 
 	// 1. 检查短期结果缓存 (0ms 极速响应翻页与模式切换)
 	cacheKey := searchCacheKey{
-		extractDir:    extractDir,
-		archiveID:     q.ArchiveID,
-		filePath:      q.FilePath,
-		filePathsStr:  filePathsStr,
-		keyword:       q.Keyword,
-		termsStr:      termsStr,
-		operator:      operator,
-		startTime:     q.StartTime,
-		endTime:       q.EndTime,
-		isRegex:       q.IsRegex,
-		caseSensitive: q.CaseSensitive,
-		wholeWord:     q.WholeWord,
-		level:         targetLevel,
-		contextLines:  q.ContextLines,
+		extractDir:     extractDir,
+		archiveID:      q.ArchiveID,
+		filePath:       q.FilePath,
+		filePathsStr:   filePathsStr,
+		exactFilePaths: q.ExactFilePaths,
+		keyword:        q.Keyword,
+		termsStr:       termsStr,
+		operator:       operator,
+		startTime:      q.StartTime,
+		endTime:        q.EndTime,
+		isRegex:        q.IsRegex,
+		caseSensitive:  q.CaseSensitive,
+		wholeWord:      q.WholeWord,
+		level:          targetLevel,
+		contextLines:   q.ContextLines,
 	}
 	if cachedItem, ok := getCachedHits(cacheKey); ok {
+		resp.Truncated = cachedItem.truncated
 		resp.TotalHits = int64(len(cachedItem.allHits))
 		resp.ExcludedNoTimeCount = cachedItem.excludedNoTimeCount
 		resp.FileSummaries = cachedItem.fileSummaries
@@ -256,6 +262,13 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 			if len(q.FilePaths) > 0 {
 				matchedFile := false
 				for _, fp := range q.FilePaths {
+					if q.ExactFilePaths {
+						if filepath.ToSlash(rel) == fp {
+							matchedFile = true
+							break
+						}
+						continue
+					}
 					if fp != "" && (strings.EqualFold(rel, fp) || strings.Contains(strings.ToLower(rel), strings.ToLower(fp))) {
 						matchedFile = true
 						break
@@ -379,7 +392,7 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 	if isSingleFileSearch {
 		cacheTTL = 10 * time.Minute
 	}
-	setCachedHits(cacheKey, allMatchedHits, fileSummaries, hist, traces, facets, matcher.ExcludedNoTimeCount, cacheTTL)
+	setCachedHits(cacheKey, allMatchedHits, fileSummaries, hist, traces, facets, matcher.ExcludedNoTimeCount, isTruncated, cacheTTL)
 
 	resp.TotalHits = int64(len(allMatchedHits))
 	resp.ExcludedNoTimeCount = matcher.ExcludedNoTimeCount

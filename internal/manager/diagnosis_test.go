@@ -340,7 +340,7 @@ func TestDiagnosisRemoteClientEndToEnd(t *testing.T) {
 			return
 		}
 		body, _ := io.ReadAll(r.Body)
-		answer := `{"tool":{"name":"get_log_statistics","file":"storage.log"},"memory":"checking coverage and noise rules"}`
+		answer := `{"tool":{"name":"global_search","terms":["disk","failed"],"operator":"AND","level":"ERROR"},"memory":"checking archive content through advanced search"}`
 		if bytes.Contains(body, []byte("Tool result:")) || bytes.Contains(body, []byte(`\"kind\":\"synthesis\"`)) {
 			answer = `{"result":{"summary":"缺少关联证据","verdict":"insufficient","unknowns":["request ID missing"],"memory":"reviewed component evidence"}}`
 		}

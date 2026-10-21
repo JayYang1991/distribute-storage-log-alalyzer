@@ -130,6 +130,7 @@ func (s *Server) claimDiagnosis(runtime string) (*diagnosis.Task, error) {
 				return diagnosis.ErrConflict
 			}
 			t := diagnosis.MakeTask(job, *r)
+			t.Tools = diagnosisToolsForOwner(owner)
 			task = &t
 			return nil
 		})

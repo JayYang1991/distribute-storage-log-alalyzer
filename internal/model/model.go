@@ -862,22 +862,23 @@ type ArchiveCallbackReq struct {
 
 // SearchQuery 日志检索请求
 type SearchQuery struct {
-	ArchiveID     string   `json:"archive_id"`
-	FilePath      string   `json:"file_path"`
-	FilePaths     []string `json:"file_paths,omitempty"` // 限定多文件范围
-	Keyword       string   `json:"keyword"`
-	Terms         []string `json:"terms,omitempty"`    // 结构化多关键词列表
-	Operator      string   `json:"operator,omitempty"` // AND 或 OR (默认 AND)
-	IsRegex       bool     `json:"is_regex"`
-	CaseSensitive bool     `json:"case_sensitive"`
-	WholeWord     bool     `json:"whole_word"` // 全词匹配模式
-	Level         string   `json:"level"`      // ALL, INFO, WARN, ERROR, etc.
-	StartTime     string   `json:"start_time"`
-	EndTime       string   `json:"end_time"`
-	Page          int      `json:"page"`
-	PageSize      int      `json:"page_size"`
-	Limit         int      `json:"limit,omitempty"` // 兼容限制字段 (等同于 PageSize 或 maxResults)
-	ContextLines  int      `json:"context_lines"`   // 上下文前后行数，如 2
+	ArchiveID      string   `json:"archive_id"`
+	FilePath       string   `json:"file_path"`
+	FilePaths      []string `json:"file_paths,omitempty"`       // 限定多文件范围
+	ExactFilePaths bool     `json:"exact_file_paths,omitempty"` // Authorization scopes must not use legacy substring matching.
+	Keyword        string   `json:"keyword"`
+	Terms          []string `json:"terms,omitempty"`    // 结构化多关键词列表
+	Operator       string   `json:"operator,omitempty"` // AND 或 OR (默认 AND)
+	IsRegex        bool     `json:"is_regex"`
+	CaseSensitive  bool     `json:"case_sensitive"`
+	WholeWord      bool     `json:"whole_word"` // 全词匹配模式
+	Level          string   `json:"level"`      // ALL, INFO, WARN, ERROR, etc.
+	StartTime      string   `json:"start_time"`
+	EndTime        string   `json:"end_time"`
+	Page           int      `json:"page"`
+	PageSize       int      `json:"page_size"`
+	Limit          int      `json:"limit,omitempty"` // 兼容限制字段 (等同于 PageSize 或 maxResults)
+	ContextLines   int      `json:"context_lines"`   // 上下文前后行数，如 2
 }
 
 // NormalizedTerms 获取归一化检索词列表 (兼容单 Keyword 与分词 Terms)
@@ -1123,6 +1124,7 @@ type ConfigDiffReport struct {
 
 // SearchResponse 检索响应
 type SearchResponse struct {
+	ExactFilePaths      bool                        `json:"exact_file_paths,omitempty"`
 	TotalHits           int64                       `json:"total_hits"`
 	Page                int                         `json:"page"`
 	PageSize            int                         `json:"page_size"`
