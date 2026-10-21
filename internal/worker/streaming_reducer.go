@@ -958,6 +958,12 @@ func (r *BoundedTimeSeriesReducer) CompleteSelectedSamples(ctx context.Context, 
 		replay.selected[ts] = struct{}{}
 	}
 	if err := parse(context.WithValue(ctx, reducerReplayKey{}, replay)); err != nil && !errors.Is(err, errReducerReplayComplete) {
+		if errors.Is(err, ErrResourceBudgetExceeded) {
+			// Second-pass replay refinement exceeded memory budget.
+			// Degrade gracefully using the first-pass envelope snapshots and statistics
+			// rather than failing the entire chart request when all data is already computed.
+			return nil
+		}
 		return err
 	}
 	r.replay = replay

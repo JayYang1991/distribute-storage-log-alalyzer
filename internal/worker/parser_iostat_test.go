@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"math"
@@ -801,3 +802,67 @@ sda             90.00   10.00   4608.00    512.00     0.00     0.00   0.00   0.0
 	t.Logf("✔ 测试通过: sda 读均值=%.2fms, 写均值=%.2fms, 成功判定为 %s (%s)",
 		sda.AvgReadAwait, sda.AvgWriteAwait, sda.MediaType, sda.MediaReason)
 }
+
+func TestNativeIostat_LargeTopologyHeatmapBudget(t *testing.T) {
+	tmpDir := t.TempDir()
+	logPath := filepath.Join(tmpDir, "large_topo_iostat.log")
+
+	// 模拟具备 64 块磁盘 (大容量存储节点/Ceph OSD) 的 iostat 日志
+	var disks []string
+	for i := 0; i < 26; i++ {
+		disks = append(disks, fmt.Sprintf("sd%c", 'a'+i))
+	}
+	for i := 0; i < 26; i++ {
+		disks = append(disks, fmt.Sprintf("sda%c", 'a'+i))
+	}
+	for i := 0; i < 12; i++ {
+		disks = append(disks, fmt.Sprintf("nvme%dn1", i))
+	} // 总计 64 块设备
+
+	var buf bytes.Buffer
+	buf.WriteString("Linux 5.15.0-generic (storage-node-1) \t09/16/2026 \t_x86_64_\t(64 CPU)\n\n")
+
+	baseTime := time.Date(2026, 9, 16, 10, 0, 0, 0, time.UTC)
+	// 50 个采样周期
+	for s := 0; s < 50; s++ {
+		curT := baseTime.Add(time.Duration(s*20) * time.Second)
+		fmt.Fprintf(&buf, "Time: %s\n", curT.Format("15:04:05"))
+		buf.WriteString("Device            r/s     w/s     rkB/s     wkB/s   rrqm/s   wrqm/s  %rrqm  %wrqm r_await w_await aqu-sz rareq-sz wareq-sz  svctm  %util\n")
+		for _, d := range disks {
+			fmt.Fprintf(&buf, "%-12s   100.00  100.00   1024.00   2048.00     0.00     0.00   0.00   0.00   10.00   12.00   1.50    16.00    16.00   0.10  45.00\n", d)
+		}
+	}
+
+	if err := os.WriteFile(logPath, buf.Bytes(), 0644); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+
+	parser := GetNativeParser("native:iostat")
+	if parser == nil {
+		t.Fatal("native:iostat parser not found")
+	}
+
+	// 使用 1000 桶热力图模式解析 (即报错场景)
+	resp, err := parser.ParseStream(context.Background(), NativeParseContext{
+		TargetFilePath:  logPath,
+		ViewMode:        "heatmap",
+		MetricDimension: "util",
+		BucketCount:     1000,
+		ForceStreaming:  true,
+	})
+	if err != nil {
+		t.Fatalf("ParseStream with 64 disks and 1000 buckets failed: %v", err)
+	}
+
+	if resp.Heatmap == nil {
+		t.Fatalf("expected populated heatmap for 64 disks")
+	}
+	if len(resp.Heatmap.Cores) != 64 {
+		t.Fatalf("expected 64 devices in heatmap, got %d", len(resp.Heatmap.Cores))
+	}
+	if len(resp.Heatmap.DeviceSummaries) != 64 {
+		t.Fatalf("expected 64 device summaries in heatmap, got %d", len(resp.Heatmap.DeviceSummaries))
+	}
+	t.Logf("✔ 大规模多盘热力图解析成功: 设备数=%d, 桶数=%d", len(resp.Heatmap.Cores), len(resp.Heatmap.Timestamps))
+}
+

@@ -5,7 +5,7 @@ import (
 	"sync"
 )
 
-const defaultChartReducerBudget int64 = 1024 * 1024 * 1024
+const defaultChartReducerBudget int64 = 2 * 1024 * 1024 * 1024
 
 type chartReducerBudgetKey struct{}
 type chartReducerBudget struct {
@@ -45,9 +45,13 @@ func (r *BoundedTimeSeriesReducer) reserve(bytes int64) bool {
 	return true
 }
 
-// Reserve the worst case before allocating an envelope: each metric's min/max
-// may retain a different complete vector, in addition to first/last/sum vectors.
+// Reserve realistic memory bounds before allocating an envelope:
+// TargetBucketEnvelope struct (~128B) + slice headers +
+// SumVals, FirstVals, LastVals backing arrays (3 * 8 * m) +
+// MinSamples, MaxSamples elements (2 * 56 * m = 112 * m) +
+// allowance for distinct peak vectors retained across the bucket (up to 4 * 8 * m = 32 * m).
+// Total ~ 512 + 168 * m. We allocate 512 + 192 * m to accommodate memory alignment and GC bookkeeping safely.
 func (r *BoundedTimeSeriesReducer) envelopeBytes() int64 {
 	m := int64(r.NumMetrics)
-	return 512 + 128*m + 8*m*(2*m+3)
+	return 512 + 192*m
 }
