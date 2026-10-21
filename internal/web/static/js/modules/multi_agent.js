@@ -348,6 +348,23 @@
       this.renderMultiAgentConfigState();
     },
 
+    generateMultiAgentExpertID() {
+      const existing = new Set((this.multiAgentConfig?.agents || []).map(a => a.id));
+      let id = "";
+      do {
+        const rand = Math.random().toString(36).slice(2, 8);
+        const ts = Date.now().toString(36).slice(-4);
+        id = `agent-${ts}-${rand}`;
+      } while (existing.has(id));
+      return id;
+    },
+
+    regenerateMultiAgentExpertID() {
+      if (this.multiAgentEditingID) return;
+      const idInput = el("ma-agent-id");
+      if (idInput) idInput.value = this.generateMultiAgentExpertID();
+    },
+
     renderMultiAgentExpertList() {
       const cfg = this.multiAgentConfig;
       el("ma-agent-count").textContent = String(cfg.agents.length);
@@ -376,16 +393,27 @@
       el("ma-agent-editor-title").textContent = agent ? `编辑 Agent：${agent.name || agent.id}` : "新增 Agent";
       el("ma-save-agent").textContent = agent ? "保存 Agent 修改" : "添加 Agent 到配置";
       el("ma-agent-editor-message").textContent = "";
-      el("ma-agent-id").value = agent?.id || ""; el("ma-agent-id").disabled = !!agent;
+
+      const regenBtn = el("ma-agent-id-regen");
+      if (agent) {
+        el("ma-agent-id").value = agent.id;
+        el("ma-agent-id").disabled = true;
+        if (regenBtn) regenBtn.style.display = "none";
+      } else {
+        el("ma-agent-id").value = this.generateMultiAgentExpertID();
+        el("ma-agent-id").disabled = false;
+        if (regenBtn) regenBtn.style.display = "inline-block";
+      }
+
       el("ma-agent-name").value = agent?.name || "";
       el("ma-agent-instructions").value = agent?.instructions || "";
       el("ma-agent-knowledge").value = agent?.knowledge || "";
       el("ma-agent-executor").value = agent?.executor || "builtin";
       this.renderMultiAgentRuntimeChoices(agent?.runtime_ids || []);
-      el("ma-agent-local-executor").value = agent?.executor_id || "";
+      this.renderMultiAgentExecutorChoices(agent?.executor_id || "");
       this.toggleMultiAgentExecutor();
       el("ma-agent-editor").scrollIntoView({ block: "nearest", behavior: "smooth" });
-      el(agent ? "ma-agent-name" : "ma-agent-id").focus();
+      el("ma-agent-name").focus();
     },
 
     closeMultiAgentExpertEditor() {
@@ -409,11 +437,125 @@
       });
     },
 
+    renderMultiAgentExecutorChoices(selectedExecutorID) {
+      const select = el("ma-agent-local-executor");
+      if (!select) return;
+      select.replaceChildren();
+
+      const defaultOpt = document.createElement("option");
+      defaultOpt.value = "";
+      defaultOpt.textContent = "-- 留空使用客户端默认执行器 --";
+      select.append(defaultOpt);
+
+      let foundSelected = !selectedExecutorID;
+
+      this.multiAgentRuntimes.forEach(runtime => {
+        const rtLabel = `${runtime.name || runtime.id} (${runtime.approved ? "已批准" : "未批准"})`;
+        const caps = runtime.agents || [];
+        if (caps.length > 0) {
+          caps.forEach(cap => {
+            const opt = document.createElement("option");
+            opt.value = cap.id;
+            opt.dataset.runtimeId = runtime.id;
+            opt.textContent = `[${rtLabel}] ${cap.name || cap.id} · ${cap.id}${cap.available ? "" : " (不可用)"}`;
+            if (cap.id === selectedExecutorID) {
+              opt.selected = true;
+              foundSelected = true;
+            }
+            select.append(opt);
+          });
+        } else {
+          const opt = document.createElement("option");
+          opt.value = runtime.id;
+          opt.dataset.runtimeId = runtime.id;
+          opt.textContent = `[${rtLabel}] 客户端默认执行器`;
+          if (runtime.id === selectedExecutorID) {
+            opt.selected = true;
+            foundSelected = true;
+          }
+          select.append(opt);
+        }
+      });
+
+      const customInput = el("ma-agent-custom-executor-input");
+      const customBtn = el("ma-agent-custom-executor-btn");
+
+      if (selectedExecutorID && !foundSelected) {
+        const customOpt = document.createElement("option");
+        customOpt.value = selectedExecutorID;
+        customOpt.textContent = `自定义执行器：${selectedExecutorID}`;
+        customOpt.selected = true;
+        select.append(customOpt);
+      }
+
+      if (customInput) {
+        customInput.style.display = "none";
+        customInput.value = "";
+      }
+      if (customBtn) {
+        customBtn.textContent = "✏️ 手动输入";
+      }
+    },
+
+    onMultiAgentExecutorChoiceChange() {
+      const select = el("ma-agent-local-executor");
+      if (!select) return;
+      const selectedOption = select.selectedOptions ? select.selectedOptions[0] : (select.children ? select.children.find(o => o.selected) : null);
+      const runtimeId = selectedOption?.dataset?.runtimeId;
+      if (runtimeId) {
+        const runtimesSelect = el("ma-agent-runtimes");
+        if (runtimesSelect) {
+          const options = runtimesSelect.options || runtimesSelect.children || [];
+          for (const opt of options) {
+            if (opt.value === runtimeId) {
+              opt.selected = true;
+            }
+          }
+        }
+      }
+    },
+
+    toggleMultiAgentCustomExecutorInput() {
+      const select = el("ma-agent-local-executor");
+      const customInput = el("ma-agent-custom-executor-input");
+      const customBtn = el("ma-agent-custom-executor-btn");
+      if (!customInput || !select) return;
+
+      const isCustom = customInput.style.display !== "none";
+      if (isCustom) {
+        customInput.style.display = "none";
+        select.style.display = "";
+        if (customBtn) customBtn.textContent = "✏️ 手动输入";
+      } else {
+        customInput.style.display = "";
+        select.style.display = "none";
+        if (!customInput.value && select.value) {
+          customInput.value = select.value;
+        }
+        customInput.focus();
+        if (customBtn) customBtn.textContent = "📋 下拉选择";
+      }
+    },
+
     saveMultiAgentExpert() {
       const cfg = this.multiAgentConfig;
       this.captureMultiAgentPolicy();
-      const agent = { id: el("ma-agent-id").value.trim(), name: el("ma-agent-name").value.trim(), instructions: el("ma-agent-instructions").value.trim(), knowledge: el("ma-agent-knowledge").value, executor: el("ma-agent-executor").value, runtime_ids: [] };
-      agent.executor_id = agent.executor === "remote" ? el("ma-agent-local-executor").value.trim() : "";
+      let expertId = el("ma-agent-id").value.trim();
+      if (!expertId) {
+        expertId = this.generateMultiAgentExpertID();
+        el("ma-agent-id").value = expertId;
+      }
+      const agent = { id: expertId, name: el("ma-agent-name").value.trim(), instructions: el("ma-agent-instructions").value.trim(), knowledge: el("ma-agent-knowledge").value, executor: el("ma-agent-executor").value, runtime_ids: [] };
+      let executorId = "";
+      if (agent.executor === "remote") {
+        const customInput = el("ma-agent-custom-executor-input");
+        if (customInput && customInput.style.display !== "none" && customInput.value.trim()) {
+          executorId = customInput.value.trim();
+        } else {
+          executorId = el("ma-agent-local-executor")?.value?.trim() || "";
+        }
+      }
+      agent.executor_id = executorId;
       if (agent.executor === "remote") agent.runtime_ids = Array.from(el("ma-agent-runtimes").selectedOptions).map(option => option.value);
       const error = !agent.id || !agent.instructions ? "请填写 Agent ID 和角色职责。" : !this.multiAgentEditingID && cfg.agents.some(item => item.id === agent.id) ? "该 Agent ID 已存在，请使用不同 ID；修改已有 Agent 请点击列表中的编辑。" : agent.executor === "remote" && !agent.runtime_ids.length ? "请选择至少一个远程执行环境，或先在“执行环境”注册客户端。" : "";
       if (error) { el("ma-agent-editor-message").textContent = error; return; }
@@ -469,9 +611,10 @@
       const runtimes = await this.multiAgentRequest("runtimes");
       this.multiAgentRuntimes = runtimes;
       this.renderMultiAgentRuntimeChoices();
+      this.renderMultiAgentExecutorChoices(el("ma-agent-local-executor")?.value || "");
       if (this.multiAgentConfig) this.renderMultiAgentExpertList();
       const container = el("ma-runtimes"); container.replaceChildren();
-      const options = el("ma-executor-options"); options.replaceChildren();
+      const options = el("ma-executor-options"); if (options) options.replaceChildren();
       const executorIDs = new Set();
       runtimes.forEach(runtime => {
         const seen = new Date(runtime.last_seen).getTime();
@@ -482,7 +625,7 @@
         const capabilities = text("td", (runtime.agents || []).map(agent => `${agent.name || agent.id} · ${agent.id} (${agent.kind}) · ${agent.available ? "可执行" : "不可用"}${agent.version ? " · " + agent.version : ""}`).join("\n") || "尚未上报执行器，请启动客户端完成注册"); capabilities.className = "ma-multiline"; row.append(capabilities);
         const actions = document.createElement("td"); actions.append(button(runtime.approved ? "停用" : "批准", async () => { try { await this.multiAgentRequest("runtimes/" + runtime.id, "PUT", { approved: !runtime.approved }); await this.loadMultiAgentRuntimes(); } catch (error) { el("ma-admin-message").textContent = error.message; } })); row.append(actions);
         (runtime.agents || []).forEach(agent => {
-          if (runtime.approved && agent.available && !executorIDs.has(agent.id)) { executorIDs.add(agent.id); const option = text("option", agent.name || agent.id); option.value = agent.id; options.append(option); }
+          if (runtime.approved && agent.available && !executorIDs.has(agent.id)) { executorIDs.add(agent.id); if (options) { const option = text("option", agent.name || agent.id); option.value = agent.id; options.append(option); } }
         });
         container.append(row);
       });

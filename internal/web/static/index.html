@@ -982,13 +982,26 @@
                   <div class="card-header"><h4 class="card-title" id="ma-agent-editor-title">新增 Agent</h4><button class="btn btn-secondary btn-sm" onclick="app.closeMultiAgentExpertEditor()">取消编辑</button></div>
                   <div class="card-body">
                     <div class="ma-form-grid">
-                      <label>Agent ID（唯一）<input id="ma-agent-id" class="form-control" maxlength="80" placeholder="例如 storage-expert"></label>
+                      <label>Agent ID（自动生成）
+                        <div style="display: flex; gap: 6px; align-items: center;">
+                          <input id="ma-agent-id" class="form-control" maxlength="80" readonly placeholder="自动生成 Agent ID" style="background: rgba(255, 255, 255, 0.05); font-family: monospace;">
+                          <button type="button" class="btn btn-secondary btn-xs" id="ma-agent-id-regen" onclick="app.regenerateMultiAgentExpertID()" title="重新生成唯一 Agent ID" style="white-space: nowrap; padding: 4px 8px;">🔄 重新生成</button>
+                        </div>
+                      </label>
                       <label>显示名称<input id="ma-agent-name" class="form-control" maxlength="100" placeholder="例如 存储专家"></label>
                       <label>执行方式<select id="ma-agent-executor" class="form-control" onchange="app.toggleMultiAgentExecutor()"><option value="builtin">Manager 内置模型</option><option value="remote">远程客户端（Codex / Claude Code / OpenCode / API）</option></select></label>
                     </div>
                     <div id="ma-agent-remote-fields" class="ma-form-grid" hidden>
                       <label>允许的执行环境（可多选）<select id="ma-agent-runtimes" class="form-control" multiple size="3" aria-describedby="ma-runtime-help"></select><span class="ma-hint" id="ma-runtime-help">按 Ctrl / Command 多选；先在“执行环境”注册并批准客户端。</span></label>
-                      <label>客户端执行器 ID<input id="ma-agent-local-executor" class="form-control" list="ma-executor-options" placeholder="例如 codex、opencode；留空使用客户端默认值"><datalist id="ma-executor-options"></datalist></label>
+                      <label>客户端执行器 ID
+                        <div style="display: flex; gap: 6px; align-items: center;">
+                          <select id="ma-agent-local-executor" class="form-control" style="flex: 1;" onchange="app.onMultiAgentExecutorChoiceChange()">
+                            <option value="">-- 留空使用客户端默认执行器 --</option>
+                          </select>
+                          <button type="button" class="btn btn-secondary btn-xs" id="ma-agent-custom-executor-btn" onclick="app.toggleMultiAgentCustomExecutorInput()" title="切换手动输入自定义执行器 ID" style="white-space: nowrap; padding: 4px 8px;">✏️ 手动输入</button>
+                        </div>
+                        <input id="ma-agent-custom-executor-input" class="form-control" style="display: none; margin-top: 4px;" placeholder="输入自定义执行器 ID（例如 codex、opencode）">
+                      </label>
                     </div>
                     <label class="ma-field">角色职责与诊断要求（必填）<textarea id="ma-agent-instructions" class="form-control" rows="4" maxlength="32000" placeholder="说明负责的组件、排查步骤、证据要求及需要向其他专家互证的问题。"></textarea></label>
                     <label class="ma-field">专家参考知识<textarea id="ma-agent-knowledge" class="form-control" rows="3" maxlength="64000" placeholder="组件架构、常见故障与已确认的诊断知识（可选）"></textarea></label>
