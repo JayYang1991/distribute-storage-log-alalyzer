@@ -372,8 +372,8 @@ body {
   padding: 20px;
 }
 
-/* Multi-agent workbenches reuse the shared modal/card/table system. */
-.ma-workbench [hidden], #btn-ma-admin-entry[hidden] { display: none !important; }
+/* Multi-agent workbenches reuse the shared page tab/card/table system. */
+.ma-workbench [hidden], .rules-subtab-btn[hidden] { display: none !important; }
 .ma-body { overflow-y: auto; min-height: 0; }
 .ma-config-fields { border: 0; padding: 0; margin: 0; min-width: 0; }
 .ma-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 16px; }

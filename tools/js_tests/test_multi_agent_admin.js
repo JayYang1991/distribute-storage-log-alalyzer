@@ -10,25 +10,37 @@ function browser() {
     get value() { return this.tag === "select" && this.children.length ? (this.children.find(option => option.selected)?.value || this.children[0]?.value || "") : this._value; }
     set value(value) { this._value = String(value); if (this.tag === "select") this.children.forEach(option => { option.selected = option.value === String(value); }); }
     get selectedOptions() { return this.children.filter(option => option.selected); }
+    get firstChild() { return this.children[0]; }
+    get childElementCount() { return this.children.length; }
     append(...nodes) { this.children.push(...nodes); }
     replaceChildren(...nodes) { this.children = [...nodes]; this.textContent = ""; }
     setAttribute(name, value) { this.attributes[name] = value; }
     scrollIntoView() {} focus() {}
-    classList = { toggle() {}, contains() { return false; } };
+    classes = new Set();
+    classList = { toggle: (name, on) => { if (on) this.classes.add(name); else this.classes.delete(name); }, contains: name => this.classes.has(name), remove: name => this.classes.delete(name) };
   }
   const elements = new Map();
-  for (const match of html.matchAll(/<(\w+)[^>]*\bid="([^"]+)"[^>]*>/g)) elements.set(match[2], new Element(match[1]));
+  for (const match of html.matchAll(/<(\w+)[^>]*\bid="([^"]+)"[^>]*>/g)) {
+    const element = new Element(match[1]); element.id = match[2];
+    (match[0].match(/class="([^"]+)"/)?.[1] || "").split(/\s+/).forEach(name => element.classes.add(name));
+    elements.set(match[2], element);
+  }
   const get = id => { assert(elements.has(id), `missing real HTML element ${id}`); return elements.get(id); };
-  const context = { window: { app: {} }, document: { getElementById: get, createElement: tag => new Element(tag) }, console, setTimeout, clearTimeout };
+  const timers = new Set();
+  const context = { window: { app: {} }, localStorage: { getItem: () => null }, document: { addEventListener() {}, getElementById: get, createElement: tag => new Element(tag), querySelectorAll: selector => [...elements.values()].filter(element => selector.split(".").filter(Boolean).every(name => element.classes.has(name))) }, console, setTimeout: callback => { timers.add(callback); return callback; }, clearTimeout: timer => timers.delete(timer) };
+  context.document.querySelector = selector => context.document.querySelectorAll(selector)[0] || null;
+  context.document.body = new Element("body");
   vm.createContext(context);
-  vm.runInContext(fs.readFileSync(path.join(__dirname, "../../internal/web/static/js/modules/multi_agent.js"), "utf8"), context);
+  for (const module of ["core", "rules", "multi_agent"]) vm.runInContext(fs.readFileSync(path.join(__dirname, `../../internal/web/static/js/modules/${module}.js`), "utf8"), context);
   const app = context.window.app;
   app.currentUser = { username: "admin", role: "admin" };
-  app.openModal = () => {}; app.showNotification = () => {};
+  app.openModal = () => { throw new Error("multi-agent views must not open dialogs"); }; app.showNotification = () => {};
+  for (const method of ["loadRules", "loadNoiseRules", "loadPreprocessRules", "loadChartScripts", "loadExtractScripts", "loadTools", "loadAIKnowledgeInline"]) app[method] = () => {};
   let published = { revision: 0, agents: [], bindings: [], sre_agent_id: "", general_agent_id: "" };
   const calls = [];
   app.multiAgentRequest = async (endpoint, method, body) => {
     calls.push({ endpoint, method, body: body && JSON.parse(JSON.stringify(body)) });
+    if (endpoint === "jobs") return [];
     if (endpoint === "runtimes") return [{ id: "runtime-a", name: "分析节点", approved: true, last_seen: new Date().toISOString(), agents: [{ id: "opencode", kind: "opencode", available: true }] }];
     if (method === "PUT") published = { ...JSON.parse(JSON.stringify(body)), revision: published.revision + 1 };
     return JSON.parse(JSON.stringify(published));
@@ -36,12 +48,16 @@ function browser() {
   const add = (id, name = id) => {
     app.editMultiAgentExpert(""); get("ma-agent-id").value = id; get("ma-agent-name").value = name; get("ma-agent-instructions").value = "核查组件证据"; app.saveMultiAgentExpert();
   };
-  return { app, get, calls, add };
+  return { app, get, calls, add, timers, html };
 }
 
 async function run() {
   const b = browser(); const { app, get, add } = b;
   await app.openMultiAgentAdmin();
+  assert.equal(app.activeTab, "rules");
+  assert.equal(app.activeRulesSubTab, "multi-agent-admin");
+  assert.equal(get("rules-view-multi-agent-admin").style.display, "block");
+  assert(!b.html.includes('id="modal-multi-agent'), "agent views must be embedded in page tabs");
   assert.equal(get("ma-agent-empty").hidden, false);
   add("storage", "存储专家"); add("network", "网络专家"); add("sre", "SRE 专家");
   assert.equal(app.multiAgentConfig.agents.length, 3, "adding experts must append, not replace a selected one");
@@ -88,6 +104,33 @@ async function run() {
   const unavailable = browser(); unavailable.app.multiAgentRequest = async endpoint => { if (endpoint === "runtimes") throw new Error("offline"); return { agents: [], bindings: [] }; };
   await unavailable.app.openMultiAgentAdmin(); unavailable.add("builtin"); assert.equal(unavailable.app.multiAgentConfig.agents.length, 1, "runtime lookup failure must not block builtin expert creation");
   const denied = browser(); denied.app.currentUser.role = "user"; await denied.app.openMultiAgentAdmin(); assert.equal(denied.calls.length, 0);
+  await denied.app.switchRulesSubTab("multi-agent-admin");
+  assert.equal(denied.app.activeRulesSubTab, "multi-agent");
+  assert(!denied.calls.some(call => call.endpoint === "config"), "non-admin tab routes must not load configuration");
+  denied.app.loadRules = () => { throw new Error("task-only users must not load rule configuration"); };
+  await denied.app.switchTab("rules"); denied.app.updateUserUI();
+  assert.equal(denied.get("rules-subtab-btn-multi-agent-admin").hidden, true);
+  assert.equal(denied.get("rules-subtab-btn-ai-knowledge").hidden, true);
+  assert.equal(denied.get("rules-subtab-btn-multi-agent").hidden, false);
+  const tabs = browser(); await tabs.app.openMultiAgentCenter();
+  assert.equal(tabs.get("rules-view-multi-agent").style.display, "block");
+  assert.equal(tabs.get("rules-subtab-btn-multi-agent").classList.contains("btn-primary"), true);
+  const job = { id: "job", revision: 1, issues: [{ status: "in_progress" }] };
+  const option = { value: "job", selected: false }; tabs.get("ma-job-select").append(option);
+  tabs.app.multiAgentRequest = async () => job; tabs.app.renderMultiAgentJob = () => {};
+  await tabs.app.selectMultiAgentJob("job"); assert.equal(tabs.timers.size, 1);
+  tabs.app.switchRulesSubTab("ai-knowledge"); assert.equal(tabs.timers.size, 0);
+  assert.equal(tabs.get("rules-view-multi-agent").style.display, "none");
+  await tabs.app.selectMultiAgentJob("job"); assert.equal(tabs.timers.size, 0, "in-flight refresh must not restart polling after leaving the tab");
+  tabs.app.loadMultiAgentJobs = async () => tabs.app.selectMultiAgentJob("job");
+  await tabs.app.openMultiAgentCenter(); assert.equal(tabs.timers.size, 1, "returning to tasks resumes progress refresh");
+  tabs.app.switchTab("archives"); assert.equal(tabs.timers.size, 0);
+  const draft = browser(); await draft.app.openMultiAgentAdmin(); draft.add("retained");
+  await draft.app.openMultiAgentCenter(); await draft.app.openMultiAgentAdmin();
+  assert.equal(draft.app.multiAgentConfig.agents[0].id, "retained", "switching page tabs preserves unpublished experts");
+  const workflow = browser(); workflow.get("modal-workflow-ai").classes.add("active");
+  await workflow.app.openMultiAgentCenter();
+  assert.equal(workflow.get("modal-workflow-ai").classList.contains("active"), false, "workflow progress shortcut must release the underlying page");
   console.log("Multi-agent admin: multiple experts, duplicate guard, editing, bindings, remote selection, publish/reopen, draft recovery and permission checks passed");
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });

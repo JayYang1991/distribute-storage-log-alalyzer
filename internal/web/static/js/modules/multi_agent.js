@@ -21,15 +21,23 @@
     },
 
     async openMultiAgentCenter() {
-      this.openModal("modal-multi-agent");
-      el("ma-admin-button").hidden = this.currentUser?.role !== "admin";
-      await this.loadMultiAgentJobs();
+      return this.navigateMultiAgentTab("multi-agent");
+    },
+
+    navigateMultiAgentTab(tab) {
+      // The workflow dialog must release the page when opening task progress.
+      document.querySelectorAll(".modal-overlay.active").forEach(modal => this.closeModal(modal.id));
+      this.activeRulesSubTab = tab;
+      return this.switchTab("rules");
+    },
+
+    isMultiAgentCenterVisible() {
+      return this.activeTab === "rules" && this.activeRulesSubTab === "multi-agent";
     },
 
     closeMultiAgentCenter() {
       clearTimeout(this.multiAgentTimer);
       this.multiAgentTimer = null;
-      this.closeModal("modal-multi-agent");
     },
 
     async createMultiAgentDiagnosis() {
@@ -60,7 +68,7 @@
         const select = el("ma-job-select"); select.replaceChildren(text("option", "选择诊断任务")); select.firstChild.value = "";
         jobs.forEach(job => { const option = text("option", `${job.title} · ${states[job.status] || job.status}${job.problem_count ? " · 异常 " + job.problem_count + " / 未验证 " + (job.unverified_count || 0) : ""} · ${job.id}`); option.value = job.id; select.append(option); });
         if (jobs.some(job => job.id === selected)) { select.value = selected; await this.selectMultiAgentJob(selected); }
-        el("ma-message").textContent = jobs.length ? "关闭窗口后后台任务继续执行；可从任务列表恢复查看。" : "暂无诊断任务。请从日志包的业务流窗口发起多 Agent 后台诊断。";
+        el("ma-message").textContent = jobs.length ? "切换页签后后台任务继续执行；可从任务列表恢复查看。" : "暂无诊断任务。请从日志包的业务流窗口发起多 Agent 后台诊断。";
       } catch (error) { el("ma-message").textContent = error.message; }
     },
 
@@ -74,7 +82,7 @@
         const changed = this.multiAgentJob?.id !== job.id || this.multiAgentJob?.revision !== job.revision;
         this.multiAgentJob = job;
         if (changed || !el("ma-issues").childElementCount) this.renderMultiAgentJob();
-        if (job.issues[0].status === "in_progress" && el("modal-multi-agent").classList.contains("active")) {
+        if (job.issues[0].status === "in_progress" && this.isMultiAgentCenterVisible()) {
           this.multiAgentTimer = setTimeout(() => this.selectMultiAgentJob(id), 3000);
         }
       } catch (error) { el("ma-message").textContent = error.message; }
@@ -183,6 +191,11 @@
 
     async openMultiAgentAdmin() {
       if (this.currentUser?.role !== "admin") { this.showNotification("仅管理员可以配置 Agent 专家。", "warning"); return; }
+      return this.navigateMultiAgentTab("multi-agent-admin");
+    },
+
+    async loadMultiAgentAdmin() {
+      if (this.currentUser?.role !== "admin") { this.showNotification("仅管理员可以配置 Agent 专家。", "warning"); return; }
       try {
         const owner = this.currentUser.username;
         if (!this.multiAgentConfigDirty || this.multiAgentConfigOwner !== owner) {
@@ -194,7 +207,6 @@
         if (this.currentUser?.role !== "admin" || this.currentUser.username !== owner) return;
         this.multiAgentConfigOwner = owner;
         this.multiAgentConfig.agents ||= []; this.multiAgentConfig.bindings ||= [];
-        this.openModal("modal-multi-agent-admin");
         el("ma-runtime-secret").textContent = ""; el("ma-admin-message").textContent = "";
         this.renderMultiAgentConfig();
         this.switchMultiAgentAdminTab("agents");

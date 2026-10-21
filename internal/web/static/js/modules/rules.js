@@ -6,8 +6,12 @@
   // ================= 规则与引擎中心 分段子导航切换 =================
 
   switchRulesSubTab(tabId) {
-    const validTabs = ['service-categories', 'fault-rules', 'noise-shield', 'preprocess', 'chart-scripts', 'extract-scripts', 'tools', 'ai-knowledge'];
+    const validTabs = ['service-categories', 'fault-rules', 'noise-shield', 'preprocess', 'chart-scripts', 'extract-scripts', 'tools', 'ai-knowledge', 'multi-agent', 'multi-agent-admin'];
     if (!validTabs.includes(tabId)) tabId = 'service-categories';
+    const isAdmin = this.currentUser?.role === "admin";
+    const hasRulePerm = isAdmin || this.currentUser?.permissions?.some(p => p.startsWith("rule:"));
+    if (!hasRulePerm || (tabId === "multi-agent-admin" && !isAdmin)) tabId = "multi-agent";
+    this.closeMultiAgentCenter();
     this.activeRulesSubTab = tabId;
 
     validTabs.forEach(t => {
@@ -23,7 +27,12 @@
     });
 
     // 触发对应子视图的按需刷新
-    if (tabId === 'service-categories') {
+    if (tabId === 'multi-agent') {
+      document.getElementById("ma-admin-button").hidden = !isAdmin;
+      return this.loadMultiAgentJobs();
+    } else if (tabId === 'multi-agent-admin') {
+      return this.loadMultiAgentAdmin();
+    } else if (tabId === 'service-categories') {
       if (typeof this.renderCategoriesTable === 'function') this.renderCategoriesTable();
     } else if (tabId === 'fault-rules') {
       if (typeof this.renderRules === 'function') this.renderRules();

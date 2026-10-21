@@ -788,10 +788,11 @@ const app = {
   updateUserUI() {
     if (!this.currentUser) return;
     const isAdmin = this.currentUser.role === "admin";
-    const agentConfigEntry = document.getElementById("btn-ma-admin-entry");
-    if (agentConfigEntry) agentConfigEntry.hidden = !isAdmin;
     const hasRulePerm = isAdmin || (this.currentUser.permissions && this.currentUser.permissions.some(p => p.startsWith("rule:")));
     const hasAuditPerm = isAdmin || this.hasPermission("audit:view") || this.hasPermission("upgrade:view");
+    document.querySelectorAll(".rules-subtab-btn").forEach(button => {
+      button.hidden = button.id === "rules-subtab-btn-multi-agent-admin" ? !isAdmin : button.id !== "rules-subtab-btn-multi-agent" && !hasRulePerm;
+    });
 
     document.getElementById("user-name").innerText = this.currentUser.username;
     document.getElementById("user-role").innerText = isAdmin ? "系统超级管理员" : "业务分析用户";
@@ -802,7 +803,7 @@ const app = {
       const tab = item.dataset.tab;
       const requiredRole = item.dataset.role;
       if (tab === "rules") {
-        item.style.display = (isAdmin || hasRulePerm) ? "flex" : "none";
+        item.style.display = "flex";
       } else if (tab === "audit") {
         item.style.display = hasAuditPerm ? "flex" : "none";
       } else if (requiredRole === "admin") {
@@ -851,10 +852,12 @@ const app = {
 
     // 4. 路由隔离与默认着陆页：
     const allowedUserTabs = ["archives", "search", "diff"];
-    if (hasRulePerm) allowedUserTabs.push("rules");
+    allowedUserTabs.push("rules"); // All users can view their diagnosis tasks; sub-tabs enforce configuration permissions.
     if (hasAuditPerm) allowedUserTabs.push("audit");
     if (!isAdmin && !allowedUserTabs.includes(this.activeTab)) {
       this.switchTab("archives");
+    } else if (this.activeTab === "rules" && (!hasRulePerm || (!isAdmin && this.activeRulesSubTab === "multi-agent-admin"))) {
+      this.switchRulesSubTab("multi-agent");
     } else if (isAdmin && (!this.activeTab || this.activeTab === "")) {
       this.switchTab("dashboard");
     }
@@ -868,13 +871,14 @@ const app = {
     const hasRulePerm = isAdmin || (this.currentUser && this.currentUser.permissions && this.currentUser.permissions.some(p => p.startsWith("rule:")));
     const hasAuditPerm = isAdmin || this.hasPermission("audit:view") || this.hasPermission("upgrade:view");
     const allowedUserTabs = ["archives", "diff"];
-    if (hasRulePerm) allowedUserTabs.push("rules");
+    allowedUserTabs.push("rules"); // Task access does not grant access to rule or Agent configuration.
     if (hasAuditPerm) allowedUserTabs.push("audit");
     if (!isAdmin && !allowedUserTabs.includes(tabName)) {
       console.warn(`[Permission Denied] 用户无权访问视图: ${tabName}，自动重定向至日志归档分析视图`);
       tabName = "archives";
     }
 
+    if (tabName !== "rules") this.closeMultiAgentCenter?.();
     this.activeTab = tabName;
     document.querySelectorAll(".nav-item").forEach(item => {
       item.classList.toggle("active", item.dataset.tab === tabName);
@@ -909,7 +913,7 @@ const app = {
     } else if (tabName === "alarms" && isAdmin) {
       this.fetchAlarms();
     } else if (tabName === "rules") {
-      this.loadRules();
+      if (hasRulePerm) this.loadRules();
       if (isAdmin) {
         this.loadNoiseRules();
         this.loadPreprocessRules();
@@ -917,7 +921,7 @@ const app = {
         this.loadExtractScripts();
         this.loadTools();
       }
-      this.switchRulesSubTab(this.activeRulesSubTab || 'service-categories');
+      return this.switchRulesSubTab(this.activeRulesSubTab || 'service-categories');
     } else if (tabName === "audit") {
       this.loadAuditModules();
       this.switchAuditSubTab(this.activeAuditSubTab || 'audit');

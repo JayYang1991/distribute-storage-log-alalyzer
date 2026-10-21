@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>分布式系统日志分析系统 (Distributed System Log Analyzer)</title>
-  <link rel="stylesheet" href="/css/style.css?v=20261021-agents">
+  <link rel="stylesheet" href="/css/style.css?v=20261021-agent-tabs">
 </head>
 <body>
   <!-- 全局非阻塞 Toast 浮动消息容器 -->
@@ -399,8 +399,8 @@
             <button type="button" id="rules-subtab-btn-ai-knowledge" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('ai-knowledge')">
               🤖 AI 知识与模型配置
             </button>
-            <button type="button" class="btn btn-sm btn-secondary" onclick="app.openMultiAgentCenter()">🧩 多 Agent 诊断任务</button>
-            <button type="button" class="btn btn-sm btn-secondary" id="btn-ma-admin-entry" hidden onclick="app.openMultiAgentAdmin()">⚙️ Agent 专家配置</button>
+            <button type="button" id="rules-subtab-btn-multi-agent" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('multi-agent')">🧩 多 Agent 诊断任务</button>
+            <button type="button" class="btn btn-sm btn-secondary rules-subtab-btn" id="rules-subtab-btn-multi-agent-admin" hidden onclick="app.switchRulesSubTab('multi-agent-admin')">⚙️ Agent 专家配置</button>
           </div>
 
           <!-- 子视图 0: 系统服务定义与分类管理 -->
@@ -926,6 +926,93 @@
             </div>
           </div>
         </div>
+        <div class="rules-subview ma-workbench" id="rules-view-multi-agent" style="display: none;">
+          <div class="card">
+            <div class="card-header">
+              <h3 class="card-title">多 Agent 诊断任务中心</h3>
+            </div>
+            <div class="card-body ma-body">
+              <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px;">
+                <button class="btn btn-secondary btn-sm" onclick="app.loadMultiAgentJobs()">刷新任务</button>
+                <select id="ma-job-select" class="form-control" style="flex: 1; min-width: 240px;" onchange="app.selectMultiAgentJob(this.value)"><option value="">选择诊断任务</option></select>
+                <select id="ma-view" class="form-control" style="width: 110px;" onchange="app.renderMultiAgentJob()"><option value="tree">任务树</option><option value="board">看板</option></select>
+                <button class="btn btn-secondary btn-sm" id="ma-admin-button" onclick="app.openMultiAgentAdmin()">管理 Agent 专家</button>
+                <button class="btn btn-danger btn-sm" id="ma-cancel" onclick="app.cancelMultiAgentJob()" disabled>取消任务</button>
+              </div>
+              <p id="ma-message" role="status" style="color: var(--text-muted);">切换页签后后台任务继续执行。</p>
+              <div id="ma-progress" style="margin-bottom: 12px;"></div>
+              <section id="ma-problems" aria-live="polite" style="margin-bottom: 12px; overflow-wrap: anywhere;"></section>
+              <div class="ma-task-layout">
+                <section class="card"><div class="card-header"><h4 class="card-title">诊断任务与子 Issue</h4></div><div class="card-body"><div id="ma-issues" class="ma-issues"></div></div></section>
+                <section class="card"><div class="card-header"><h4 class="card-title">分析结果与互证对话</h4></div><div class="card-body" id="ma-detail"></div></section>
+              </div>
+              <details style="margin-top: 14px;"><summary>任务事件时间线</summary><pre id="ma-events" style="white-space: pre-wrap; max-height: 240px; overflow: auto;"></pre></details>
+            </div>
+          </div>
+        </div>
+
+        <div class="rules-subview ma-workbench" id="rules-view-multi-agent-admin" style="display: none;">
+          <div class="card">
+            <div class="card-header"><h3 class="card-title">⚙️ 多 Agent 专家配置</h3></div>
+            <div class="card-body ma-body">
+              <p class="ma-hint">添加多个 Agent 专家，按业务组件分工，由 SRE 专家汇总。远程客户端是执行环境，可承载多个不同角色的 Agent。</p>
+              <fieldset id="ma-config-fields" class="ma-config-fields">
+              <div class="ma-toolbar" role="tablist" aria-label="Agent 配置分类">
+                <button class="btn btn-primary btn-sm ma-admin-tab" id="ma-tab-agents" role="tab" aria-selected="true" aria-controls="ma-panel-agents" onclick="app.switchMultiAgentAdminTab('agents')">Agent 专家 <span id="ma-agent-count">0</span></button>
+                <button class="btn btn-secondary btn-sm ma-admin-tab" id="ma-tab-bindings" role="tab" aria-selected="false" aria-controls="ma-panel-bindings" onclick="app.switchMultiAgentAdminTab('bindings')">组件分工与汇总</button>
+                <button class="btn btn-secondary btn-sm ma-admin-tab" id="ma-tab-runtimes" role="tab" aria-selected="false" aria-controls="ma-panel-runtimes" onclick="app.switchMultiAgentAdminTab('runtimes')">执行环境</button>
+              </div>
+              <section id="ma-panel-agents" role="tabpanel" aria-labelledby="ma-tab-agents">
+                <div class="card">
+                  <div class="card-header"><h4 class="card-title">已配置的 Agent 专家</h4><button class="btn btn-primary btn-sm" id="ma-add-agent" onclick="app.editMultiAgentExpert('')">＋ 新增 Agent</button></div>
+                  <div class="card-body"><div class="table-responsive"><table id="ma-agent-table"><thead><tr><th>Agent 名称 / ID</th><th>执行方式</th><th>执行环境 / 执行器</th><th>当前分工</th><th>操作</th></tr></thead><tbody id="ma-agent-list"></tbody></table></div><p id="ma-agent-empty" class="ma-empty">尚未添加 Agent。点击“新增 Agent”，分别创建组件专家和 SRE 汇总专家。</p></div>
+                </div>
+                <div class="card" id="ma-agent-editor" hidden>
+                  <div class="card-header"><h4 class="card-title" id="ma-agent-editor-title">新增 Agent</h4><button class="btn btn-secondary btn-sm" onclick="app.closeMultiAgentExpertEditor()">取消编辑</button></div>
+                  <div class="card-body">
+                    <div class="ma-form-grid">
+                      <label>Agent ID（唯一）<input id="ma-agent-id" class="form-control" maxlength="80" placeholder="例如 storage-expert"></label>
+                      <label>显示名称<input id="ma-agent-name" class="form-control" maxlength="100" placeholder="例如 存储专家"></label>
+                      <label>执行方式<select id="ma-agent-executor" class="form-control" onchange="app.toggleMultiAgentExecutor()"><option value="builtin">Manager 内置模型</option><option value="remote">远程客户端（Codex / Claude Code / OpenCode / API）</option></select></label>
+                    </div>
+                    <div id="ma-agent-remote-fields" class="ma-form-grid" hidden>
+                      <label>允许的执行环境（可多选）<select id="ma-agent-runtimes" class="form-control" multiple size="3" aria-describedby="ma-runtime-help"></select><span class="ma-hint" id="ma-runtime-help">按 Ctrl / Command 多选；先在“执行环境”注册并批准客户端。</span></label>
+                      <label>客户端执行器 ID<input id="ma-agent-local-executor" class="form-control" list="ma-executor-options" placeholder="例如 codex、opencode；留空使用客户端默认值"><datalist id="ma-executor-options"></datalist></label>
+                    </div>
+                    <label class="ma-field">角色职责与诊断要求（必填）<textarea id="ma-agent-instructions" class="form-control" rows="4" maxlength="32000" placeholder="说明负责的组件、排查步骤、证据要求及需要向其他专家互证的问题。"></textarea></label>
+                    <label class="ma-field">专家参考知识<textarea id="ma-agent-knowledge" class="form-control" rows="3" maxlength="64000" placeholder="组件架构、常见故障与已确认的诊断知识（可选）"></textarea></label>
+                    <p id="ma-agent-editor-message" role="status"></p>
+                    <button class="btn btn-primary btn-sm" id="ma-save-agent" onclick="app.saveMultiAgentExpert()">添加 Agent 到配置</button>
+                  </div>
+                </div>
+              </section>
+              <section id="ma-panel-bindings" role="tabpanel" aria-labelledby="ma-tab-bindings" hidden>
+                <div class="card"><div class="card-header"><h4 class="card-title">组件与 Agent 分工</h4></div><div class="card-body">
+                  <p class="ma-hint">组件名称与业务流阶段一致；未填写组件时，业务流依次使用目标模块或阶段名称。可为每个组件指定不同 Agent。</p>
+                  <div class="ma-form-grid"><label>业务组件<input id="ma-binding-component" class="form-control" placeholder="例如 Storage"></label><label>主分析 Agent<select id="ma-binding-agent" class="form-control"></select></label><label>备用 Agent<select id="ma-binding-fallback" class="form-control"></select></label></div>
+                  <button class="btn btn-secondary btn-sm" onclick="app.saveMultiAgentBinding()">添加 / 更新分工</button>
+                  <div class="table-responsive"><table><thead><tr><th>业务组件</th><th>主分析 Agent</th><th>备用 Agent</th><th>操作</th></tr></thead><tbody id="ma-bindings"></tbody></table></div>
+                </div></div>
+                <div class="card"><div class="card-header"><h4 class="card-title">SRE 汇总与兜底策略</h4></div><div class="card-body">
+                  <div class="ma-form-grid"><label>SRE 汇总 Agent<select id="ma-sre-agent" class="form-control" onchange="app.markMultiAgentConfigDirty()"></select></label><label>通用兜底 Agent<select id="ma-general-agent" class="form-control" onchange="app.markMultiAgentConfigDirty()"></select></label><label>每级排队时限（秒）<input id="ma-queue-timeout" class="form-control" type="number" min="30" max="3600" value="120" onchange="app.markMultiAgentConfigDirty()"></label></div>
+                  <p class="ma-hint">按组件专家、备用专家、通用专家依次尝试。无法完成的分析和互证会保留缺口并上报；SRE 及其兜底均不可执行时，任务明确失败。</p>
+                </div></div>
+              </section>
+              <section id="ma-panel-runtimes" role="tabpanel" aria-labelledby="ma-tab-runtimes" hidden>
+                <div class="card"><div class="card-header"><h4 class="card-title">远程执行环境</h4><button class="btn btn-secondary btn-sm" onclick="app.refreshMultiAgentRuntimes()">刷新环境</button></div><div class="card-body">
+                  <p class="ma-hint">一个 agent-cli 客户端对应一个执行环境，客户端上报 Codex、Claude Code、OpenCode 或 API 执行器。Agent 专家在自己的配置中选择这些环境。</p>
+                  <div class="ma-toolbar"><input id="ma-runtime-name" class="form-control" placeholder="新客户端名称，例如 存储分析节点" maxlength="100" aria-label="新客户端名称"><button class="btn btn-secondary" onclick="app.provisionMultiAgentRuntime()">生成注册凭据</button></div>
+                  <pre id="ma-runtime-secret" role="status"></pre><p id="ma-runtime-message" role="status"></p>
+                  <div class="table-responsive"><table><thead><tr><th>环境名称 / ID</th><th>批准与连接状态</th><th>已注册执行器</th><th>操作</th></tr></thead><tbody id="ma-runtimes"></tbody></table></div>
+                </div></div>
+              </section>
+              </fieldset>
+            </div>
+            <div class="card-body ma-footer"><div><p id="ma-config-state" class="ma-hint"></p><p id="ma-admin-message" role="status"></p></div><button class="btn btn-primary" id="ma-publish-config" onclick="app.publishMultiAgentConfig()">保存并启用全部配置</button></div>
+          </div>
+        </div>
+
+
       </section>
 
         <!-- 7. 实时告警中心 Tab -->
@@ -5075,94 +5162,7 @@
   </div>
 
   <!-- 核心基座模块 (首先加载，构建 app 基础全局对象与通用工具) -->
-  <div class="modal-overlay" id="modal-multi-agent">
-    <div class="modal-content modal-workbench-xl ma-workbench">
-      <div class="modal-header">
-        <h3 class="modal-title">多 Agent 诊断任务中心</h3>
-        <button class="modal-close" onclick="app.closeMultiAgentCenter()">&times;</button>
-      </div>
-      <div class="modal-body ma-body">
-        <div style="display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px;">
-          <button class="btn btn-secondary btn-sm" onclick="app.loadMultiAgentJobs()">刷新任务</button>
-          <select id="ma-job-select" class="form-control" style="flex: 1; min-width: 240px;" onchange="app.selectMultiAgentJob(this.value)"><option value="">选择诊断任务</option></select>
-          <select id="ma-view" class="form-control" style="width: 110px;" onchange="app.renderMultiAgentJob()"><option value="tree">任务树</option><option value="board">看板</option></select>
-          <button class="btn btn-secondary btn-sm" id="ma-admin-button" onclick="app.openMultiAgentAdmin()">管理 Agent 专家</button>
-          <button class="btn btn-danger btn-sm" id="ma-cancel" onclick="app.cancelMultiAgentJob()" disabled>取消任务</button>
-        </div>
-        <p id="ma-message" role="status" style="color: var(--text-muted);">关闭窗口后后台任务继续执行。</p>
-        <div id="ma-progress" style="margin-bottom: 12px;"></div>
-        <section id="ma-problems" aria-live="polite" style="margin-bottom: 12px; overflow-wrap: anywhere;"></section>
-        <div class="ma-task-layout">
-          <section class="card"><div class="card-header"><h4 class="card-title">诊断任务与子 Issue</h4></div><div class="card-body"><div id="ma-issues" class="ma-issues"></div></div></section>
-          <section class="card"><div class="card-header"><h4 class="card-title">分析结果与互证对话</h4></div><div class="card-body" id="ma-detail"></div></section>
-        </div>
-        <details style="margin-top: 14px;"><summary>任务事件时间线</summary><pre id="ma-events" style="white-space: pre-wrap; max-height: 240px; overflow: auto;"></pre></details>
-      </div>
-    </div>
-  </div>
-
-  <div class="modal-overlay" id="modal-multi-agent-admin">
-    <div class="modal-content modal-workbench-xl ma-workbench">
-      <div class="modal-header"><h3 class="modal-title">⚙️ 多 Agent 专家配置</h3><button class="modal-close" aria-label="关闭 Agent 配置" onclick="app.closeModal('modal-multi-agent-admin')">&times;</button></div>
-      <div class="modal-body ma-body">
-        <p class="ma-hint">添加多个 Agent 专家，按业务组件分工，由 SRE 专家汇总。远程客户端是执行环境，可承载多个不同角色的 Agent。</p>
-        <fieldset id="ma-config-fields" class="ma-config-fields">
-        <div class="ma-toolbar" role="tablist" aria-label="Agent 配置分类">
-          <button class="btn btn-primary btn-sm ma-admin-tab" id="ma-tab-agents" role="tab" aria-selected="true" aria-controls="ma-panel-agents" onclick="app.switchMultiAgentAdminTab('agents')">Agent 专家 <span id="ma-agent-count">0</span></button>
-          <button class="btn btn-secondary btn-sm ma-admin-tab" id="ma-tab-bindings" role="tab" aria-selected="false" aria-controls="ma-panel-bindings" onclick="app.switchMultiAgentAdminTab('bindings')">组件分工与汇总</button>
-          <button class="btn btn-secondary btn-sm ma-admin-tab" id="ma-tab-runtimes" role="tab" aria-selected="false" aria-controls="ma-panel-runtimes" onclick="app.switchMultiAgentAdminTab('runtimes')">执行环境</button>
-        </div>
-        <section id="ma-panel-agents" role="tabpanel" aria-labelledby="ma-tab-agents">
-          <div class="card">
-            <div class="card-header"><h4 class="card-title">已配置的 Agent 专家</h4><button class="btn btn-primary btn-sm" id="ma-add-agent" onclick="app.editMultiAgentExpert('')">＋ 新增 Agent</button></div>
-            <div class="card-body"><div class="table-responsive"><table id="ma-agent-table"><thead><tr><th>Agent 名称 / ID</th><th>执行方式</th><th>执行环境 / 执行器</th><th>当前分工</th><th>操作</th></tr></thead><tbody id="ma-agent-list"></tbody></table></div><p id="ma-agent-empty" class="ma-empty">尚未添加 Agent。点击“新增 Agent”，分别创建组件专家和 SRE 汇总专家。</p></div>
-          </div>
-          <div class="card" id="ma-agent-editor" hidden>
-            <div class="card-header"><h4 class="card-title" id="ma-agent-editor-title">新增 Agent</h4><button class="btn btn-secondary btn-sm" onclick="app.closeMultiAgentExpertEditor()">取消编辑</button></div>
-            <div class="card-body">
-              <div class="ma-form-grid">
-                <label>Agent ID（唯一）<input id="ma-agent-id" class="form-control" maxlength="80" placeholder="例如 storage-expert"></label>
-                <label>显示名称<input id="ma-agent-name" class="form-control" maxlength="100" placeholder="例如 存储专家"></label>
-                <label>执行方式<select id="ma-agent-executor" class="form-control" onchange="app.toggleMultiAgentExecutor()"><option value="builtin">Manager 内置模型</option><option value="remote">远程客户端（Codex / Claude Code / OpenCode / API）</option></select></label>
-              </div>
-              <div id="ma-agent-remote-fields" class="ma-form-grid" hidden>
-                <label>允许的执行环境（可多选）<select id="ma-agent-runtimes" class="form-control" multiple size="3" aria-describedby="ma-runtime-help"></select><span class="ma-hint" id="ma-runtime-help">按 Ctrl / Command 多选；先在“执行环境”注册并批准客户端。</span></label>
-                <label>客户端执行器 ID<input id="ma-agent-local-executor" class="form-control" list="ma-executor-options" placeholder="例如 codex、opencode；留空使用客户端默认值"><datalist id="ma-executor-options"></datalist></label>
-              </div>
-              <label class="ma-field">角色职责与诊断要求（必填）<textarea id="ma-agent-instructions" class="form-control" rows="4" maxlength="32000" placeholder="说明负责的组件、排查步骤、证据要求及需要向其他专家互证的问题。"></textarea></label>
-              <label class="ma-field">专家参考知识<textarea id="ma-agent-knowledge" class="form-control" rows="3" maxlength="64000" placeholder="组件架构、常见故障与已确认的诊断知识（可选）"></textarea></label>
-              <p id="ma-agent-editor-message" role="status"></p>
-              <button class="btn btn-primary btn-sm" id="ma-save-agent" onclick="app.saveMultiAgentExpert()">添加 Agent 到配置</button>
-            </div>
-          </div>
-        </section>
-        <section id="ma-panel-bindings" role="tabpanel" aria-labelledby="ma-tab-bindings" hidden>
-          <div class="card"><div class="card-header"><h4 class="card-title">组件与 Agent 分工</h4></div><div class="card-body">
-            <p class="ma-hint">组件名称与业务流阶段一致；未填写组件时，业务流依次使用目标模块或阶段名称。可为每个组件指定不同 Agent。</p>
-            <div class="ma-form-grid"><label>业务组件<input id="ma-binding-component" class="form-control" placeholder="例如 Storage"></label><label>主分析 Agent<select id="ma-binding-agent" class="form-control"></select></label><label>备用 Agent<select id="ma-binding-fallback" class="form-control"></select></label></div>
-            <button class="btn btn-secondary btn-sm" onclick="app.saveMultiAgentBinding()">添加 / 更新分工</button>
-            <div class="table-responsive"><table><thead><tr><th>业务组件</th><th>主分析 Agent</th><th>备用 Agent</th><th>操作</th></tr></thead><tbody id="ma-bindings"></tbody></table></div>
-          </div></div>
-          <div class="card"><div class="card-header"><h4 class="card-title">SRE 汇总与兜底策略</h4></div><div class="card-body">
-            <div class="ma-form-grid"><label>SRE 汇总 Agent<select id="ma-sre-agent" class="form-control" onchange="app.markMultiAgentConfigDirty()"></select></label><label>通用兜底 Agent<select id="ma-general-agent" class="form-control" onchange="app.markMultiAgentConfigDirty()"></select></label><label>每级排队时限（秒）<input id="ma-queue-timeout" class="form-control" type="number" min="30" max="3600" value="120" onchange="app.markMultiAgentConfigDirty()"></label></div>
-            <p class="ma-hint">按组件专家、备用专家、通用专家依次尝试。无法完成的分析和互证会保留缺口并上报；SRE 及其兜底均不可执行时，任务明确失败。</p>
-          </div></div>
-        </section>
-        <section id="ma-panel-runtimes" role="tabpanel" aria-labelledby="ma-tab-runtimes" hidden>
-          <div class="card"><div class="card-header"><h4 class="card-title">远程执行环境</h4><button class="btn btn-secondary btn-sm" onclick="app.refreshMultiAgentRuntimes()">刷新环境</button></div><div class="card-body">
-            <p class="ma-hint">一个 agent-cli 客户端对应一个执行环境，客户端上报 Codex、Claude Code、OpenCode 或 API 执行器。Agent 专家在自己的配置中选择这些环境。</p>
-            <div class="ma-toolbar"><input id="ma-runtime-name" class="form-control" placeholder="新客户端名称，例如 存储分析节点" maxlength="100" aria-label="新客户端名称"><button class="btn btn-secondary" onclick="app.provisionMultiAgentRuntime()">生成注册凭据</button></div>
-            <pre id="ma-runtime-secret" role="status"></pre><p id="ma-runtime-message" role="status"></p>
-            <div class="table-responsive"><table><thead><tr><th>环境名称 / ID</th><th>批准与连接状态</th><th>已注册执行器</th><th>操作</th></tr></thead><tbody id="ma-runtimes"></tbody></table></div>
-          </div></div>
-        </section>
-        </fieldset>
-      </div>
-      <div class="modal-footer ma-footer"><div><p id="ma-config-state" class="ma-hint"></p><p id="ma-admin-message" role="status"></p></div><button class="btn btn-primary" id="ma-publish-config" onclick="app.publishMultiAgentConfig()">保存并启用全部配置</button></div>
-    </div>
-  </div>
-
-  <script src="/js/modules/core.js?v=20261021-agents"></script>
+  <script src="/js/modules/core.js?v=20261021-agent-tabs"></script>
   <!-- 各业务子模块 (挂载方法至 window.app) -->
   <script src="/js/modules/cluster.js?v=20260917"></script>
   <script src="/js/modules/archives.js?v=20260917"></script>
@@ -5170,10 +5170,10 @@
   <script src="/js/modules/csv.js?v=20260917"></script>
   <script src="/js/modules/diagnosis.js?v=20260917"></script>
   <script src="/js/modules/search.js?v=20260917"></script>
-  <script src="/js/modules/rules.js?v=20260917"></script>
+  <script src="/js/modules/rules.js?v=20261021-agent-tabs"></script>
   <script src="/js/modules/charts.js?v=20260917"></script>
   <script src="/js/modules/ai.js?v=20260917"></script>
-  <script src="/js/modules/multi_agent.js?v=20261021-agents"></script>
+  <script src="/js/modules/multi_agent.js?v=20261021-agent-tabs"></script>
   <script src="/js/modules/audit.js?v=20260929"></script>
   <!-- 前端总入口与生命周期启动器 -->
   <script src="/js/app.js?v=20260917"></script>
