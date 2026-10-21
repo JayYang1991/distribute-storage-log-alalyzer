@@ -131,6 +131,17 @@ func TestJavaScript_AIConfigInheritance(t *testing.T) {
 	}
 }
 
+func TestJavaScript_MultiAgentAdmin(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_multi_agent_admin.js")
+	if output, err := exec.Command(node, script).CombinedOutput(); err != nil {
+		t.Fatalf("multi-agent configuration: %v\n%s", err, output)
+	}
+}
+
 // TestJavaScript_ChartGroupAdjustGuards 看护前端 PUMP 分组微调保存 (undefined split 防御) 与 0ms 纯前端瞬切
 func TestJavaScript_ChartGroupAdjustGuards(t *testing.T) {
 	node, err := exec.LookPath("node")
@@ -144,4 +155,3 @@ func TestJavaScript_ChartGroupAdjustGuards(t *testing.T) {
 	}
 	t.Logf("✔ 前端图表分组与微调看护用例 100%% 通过:\n%s", string(output))
 }
-

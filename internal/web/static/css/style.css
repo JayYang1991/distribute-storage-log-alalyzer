@@ -372,6 +372,38 @@ body {
   padding: 20px;
 }
 
+/* Multi-agent workbenches reuse the shared modal/card/table system. */
+.ma-workbench [hidden], #btn-ma-admin-entry[hidden] { display: none !important; }
+.ma-body { overflow-y: auto; min-height: 0; }
+.ma-config-fields { border: 0; padding: 0; margin: 0; min-width: 0; }
+.ma-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 16px; }
+.ma-toolbar > input { flex: 1; min-width: 180px; }
+.ma-hint { color: var(--text-muted); font-size: 12px; line-height: 1.7; margin: 8px 0; }
+.ma-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-bottom: 16px; }
+.ma-form-grid label, .ma-field { display: block; font-size: 13px; color: var(--text-secondary); }
+.ma-form-grid .form-control, .ma-field .form-control { width: 100%; margin-top: 6px; }
+.ma-field { margin-bottom: 16px; }
+.ma-workbench .card { margin-bottom: 16px; }
+.ma-empty { padding: 24px 12px; text-align: center; color: var(--text-muted); line-height: 1.8; }
+.ma-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.ma-multiline { white-space: pre-line; overflow-wrap: anywhere; }
+.ma-footer { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+.ma-footer p { margin: 0; }
+.ma-footer .btn { flex-shrink: 0; }
+.ma-task-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+.ma-task-layout > .card { min-width: 0; }
+.ma-issues { display: flex; flex-direction: column; gap: 8px; }
+.ma-issue { padding: 12px; border: 1px solid var(--border-color); border-radius: var(--radius-md); background: var(--bg-card); overflow-wrap: anywhere; }
+#ma-detail, #ma-runtime-secret, #ma-events { white-space: pre-wrap; overflow-wrap: anywhere; }
+#ma-detail pre { max-height: 320px; overflow: auto; }
+#ma-agent-editor { scroll-margin-top: 12px; }
+@media (max-width: 1000px) { .ma-task-layout { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 600px) {
+  .ma-form-grid { grid-template-columns: minmax(0, 1fr); }
+  .ma-workbench .card-header, .ma-footer { flex-wrap: wrap; }
+  .ma-footer > .btn { width: 100%; }
+}
+
 /* 表格 */
 .table-responsive {
   min-width: 0;

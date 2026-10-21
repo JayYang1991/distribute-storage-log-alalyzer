@@ -788,6 +788,8 @@ const app = {
   updateUserUI() {
     if (!this.currentUser) return;
     const isAdmin = this.currentUser.role === "admin";
+    const agentConfigEntry = document.getElementById("btn-ma-admin-entry");
+    if (agentConfigEntry) agentConfigEntry.hidden = !isAdmin;
     const hasRulePerm = isAdmin || (this.currentUser.permissions && this.currentUser.permissions.some(p => p.startsWith("rule:")));
     const hasAuditPerm = isAdmin || this.hasPermission("audit:view") || this.hasPermission("upgrade:view");
 
