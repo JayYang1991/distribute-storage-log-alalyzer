@@ -618,7 +618,7 @@
       const executorIDs = new Set();
       runtimes.forEach(runtime => {
         const seen = new Date(runtime.last_seen).getTime();
-        const online = seen > 0 && Date.now() - seen < 90000;
+        const online = typeof runtime.online === "boolean" ? runtime.online : (seen > 0 && Math.abs(Date.now() - seen) < 90000);
         const row = document.createElement("tr");
         const identity = text("td", `${runtime.name}\n${runtime.id}\n${runtime.platform || "平台未上报"} · ${runtime.client_version || "旧版客户端"}`); identity.className = "ma-multiline";
         row.append(identity, text("td", `${runtime.approved ? "已批准" : "未批准"} · ${online ? "在线" : "离线"}`));

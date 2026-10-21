@@ -199,6 +199,7 @@ type DiagnosisRuntime struct {
 	ID            string                `json:"id"`
 	Name          string                `json:"name"`
 	Approved      bool                  `json:"approved"`
+	Online        bool                  `json:"online"`
 	TokenHash     string                `json:"-"`
 	LastSeen      time.Time             `json:"last_seen"`
 	Platform      string                `json:"platform,omitempty"`
