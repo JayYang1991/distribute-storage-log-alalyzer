@@ -20,8 +20,12 @@
       return response.json();
     },
 
-    async openMultiAgentCenter() {
-      return this.navigateMultiAgentTab("multi-agent");
+    async openMultiAgentCenter(archiveID) {
+      const targetID = archiveID || this.currentDiagnosisArchiveID || this.currentArchiveId;
+      if (targetID) {
+        return this.viewDiagnosis(targetID);
+      }
+      return this.navigateMultiAgentTab("multi-agent-admin");
     },
 
     navigateMultiAgentTab(tab) {
@@ -32,7 +36,8 @@
     },
 
     isMultiAgentCenterVisible() {
-      return this.activeTab === "rules" && this.activeRulesSubTab === "multi-agent";
+      const modal = el("modal-diagnosis");
+      return modal && modal.classList.contains("active") && this.activeDiagnosisSubTab === "multi-agent";
     },
 
     closeMultiAgentCenter() {
@@ -40,13 +45,110 @@
       this.multiAgentTimer = null;
     },
 
+    toggleNewDiagnosisForm(forceState) {
+      const card = el("ma-new-diagnosis-card");
+      if (!card) return;
+      const show = forceState !== undefined ? Boolean(forceState) : (card.style.display === "none");
+      card.style.display = show ? "block" : "none";
+      const btn = el("btn-ma-toggle-new");
+      if (btn) btn.textContent = show ? "✖ 收起新诊断" : "🚀 发起新诊断";
+      if (show) {
+        el("wf-ai-symptom-input")?.focus();
+      }
+    },
+
+    async refreshCurrentArchiveDiagnoses() {
+      const archiveID = this.currentDiagnosisArchiveID || this.currentArchiveId;
+      if (archiveID) {
+        await this.loadArchiveMultiAgentHistory(archiveID);
+      }
+    },
+
+    async loadArchiveMultiAgentHistory(archiveID, showNewForm = false) {
+      if (!archiveID) archiveID = this.currentDiagnosisArchiveID || this.currentArchiveId;
+      if (!archiveID) return;
+      try {
+        const jobs = await this.multiAgentRequest(`jobs?archive_id=${encodeURIComponent(archiveID)}`);
+        const select = el("ma-job-select");
+        const deleteBtn = el("btn-ma-delete-job");
+        if (!select) return;
+        select.replaceChildren();
+
+        if (!jobs || jobs.length === 0) {
+          const opt = text("option", "暂无历史诊断记录 (请发起新诊断)");
+          opt.value = "";
+          select.append(opt);
+          if (deleteBtn) deleteBtn.disabled = true;
+          this.multiAgentJob = null;
+          this.renderMultiAgentJob();
+          el("ma-message").textContent = "当前日志包暂无诊断记录。请在上方输入故障现象描述，启动 SRE 多 Agent 协同推演。";
+          this.toggleNewDiagnosisForm(true);
+          return;
+        }
+
+        jobs.forEach(job => {
+          const timeStr = job.created_at ? new Date(job.created_at).toLocaleString() : "";
+          const statusStr = states[job.status] || job.status;
+          const titleStr = (job.title || "无故障现象描述").substring(0, 30);
+          const label = `${timeStr} · ${statusStr} · ${titleStr} (${job.id})`;
+          const option = text("option", label);
+          option.value = job.id;
+          select.append(option);
+        });
+
+        let targetJobID = "";
+        if (this.multiAgentJob && jobs.some(j => j.id === this.multiAgentJob.id)) {
+          targetJobID = this.multiAgentJob.id;
+        } else {
+          const runningJob = jobs.find(j => j.status === "in_progress" || j.status === "todo");
+          targetJobID = runningJob ? runningJob.id : jobs[0].id;
+        }
+
+        select.value = targetJobID;
+        if (deleteBtn) deleteBtn.disabled = !targetJobID;
+        if (showNewForm) {
+          this.toggleNewDiagnosisForm(true);
+        } else {
+          this.toggleNewDiagnosisForm(false);
+        }
+        await this.selectMultiAgentJob(targetJobID);
+      } catch (error) {
+        el("ma-message").textContent = "加载诊断历史失败: " + error.message;
+      }
+    },
+
+    async deleteCurrentMultiAgentJob() {
+      const job = this.multiAgentJob;
+      if (!job || !job.id) return;
+      if (!confirm(`确定要彻底删除该诊断记录【${job.title || job.id}】吗？删除后数据不可恢复。`)) {
+        return;
+      }
+      try {
+        await this.multiAgentRequest(`jobs/${encodeURIComponent(job.id)}`, "DELETE");
+        if (this.showToast) {
+          this.showToast("诊断记录已彻底删除", "success");
+        } else {
+          alert("诊断记录已彻底删除");
+        }
+        this.multiAgentJob = null;
+        await this.loadArchiveMultiAgentHistory(this.currentDiagnosisArchiveID || this.currentArchiveId);
+      } catch (err) {
+        if (this.showToast) {
+          this.showToast("删除诊断记录失败: " + err.message, "danger");
+        } else {
+          alert("删除诊断记录失败: " + err.message);
+        }
+      }
+    },
+
     async createMultiAgentDiagnosis() {
       const symptom = (el("wf-ai-symptom-input")?.value || "").trim();
       if (!symptom) {
-        this.showNotification("请输入故障现象描述后再启动诊断", "warning");
+        if (this.showToast) this.showToast("请输入故障现象描述后再启动诊断", "warning");
+        else alert("请输入故障现象描述后再启动诊断");
         return;
       }
-      const archiveID = (this.sreDiagnosisContext && this.sreDiagnosisContext.archiveID) || (this.workflowAIContext && this.workflowAIContext.archiveID) || this.currentArchiveId;
+      const archiveID = this.currentDiagnosisArchiveID || this.currentArchiveId || (this.sreDiagnosisContext && this.sreDiagnosisContext.archiveID) || (this.workflowAIContext && this.workflowAIContext.archiveID);
       if (!archiveID || this.multiAgentCreating) return;
       this.multiAgentCreating = true;
       try {
@@ -62,9 +164,14 @@
         const job = await this.multiAgentRequest("jobs", "POST", request, { headers: { "Idempotency-Key": this.multiAgentCreation.key } });
         this.multiAgentCreation = null;
         this.multiAgentJob = job;
-        await this.openMultiAgentCenter();
+        this.toggleNewDiagnosisForm(false);
+        if (this.showToast) this.showToast("已成功启动 SRE 多 Agent 协同推演诊断", "success");
+        await this.loadArchiveMultiAgentHistory(archiveID);
         await this.selectMultiAgentJob(job.id);
-      } catch (error) { this.showNotification(error.message, "danger"); }
+      } catch (error) {
+        if (this.showToast) this.showToast(error.message, "danger");
+        else alert(error.message);
+      }
       finally { this.multiAgentCreating = false; }
     },
 
@@ -82,6 +189,8 @@
     async selectMultiAgentJob(id) {
       clearTimeout(this.multiAgentTimer);
       el("ma-job-select").value = id;
+      const deleteBtn = el("btn-ma-delete-job");
+      if (deleteBtn) deleteBtn.disabled = !id;
       if (!id) { this.multiAgentJob = null; this.renderMultiAgentJob(); return; }
       try {
         const job = await this.multiAgentRequest("jobs/" + encodeURIComponent(id));
@@ -154,6 +263,8 @@
       const job = this.multiAgentJob;
       const problems = el("ma-problems"); problems.replaceChildren();
       el("ma-cancel").disabled = !job || job.issues[0].status !== "in_progress";
+      const deleteBtn = el("btn-ma-delete-job");
+      if (deleteBtn) deleteBtn.disabled = !job;
       if (!job) { el("ma-progress").textContent = ""; el("ma-detail").replaceChildren(); return; }
       const components = job.issues.filter(issue => issue.kind === "component");
       const submitted = components.filter(issue => !issue.unverified && ["in_review", "done"].includes(issue.status)).length;

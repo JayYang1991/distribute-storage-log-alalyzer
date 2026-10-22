@@ -791,7 +791,7 @@ const app = {
     const hasRulePerm = isAdmin || (this.currentUser.permissions && this.currentUser.permissions.some(p => p.startsWith("rule:")));
     const hasAuditPerm = isAdmin || this.hasPermission("audit:view") || this.hasPermission("upgrade:view");
     document.querySelectorAll(".rules-subtab-btn").forEach(button => {
-      button.hidden = button.id === "rules-subtab-btn-multi-agent-admin" ? !isAdmin : button.id !== "rules-subtab-btn-multi-agent" && !hasRulePerm;
+      button.hidden = button.id === "rules-subtab-btn-multi-agent-admin" ? !isAdmin : !hasRulePerm;
     });
 
     document.getElementById("user-name").innerText = this.currentUser.username;
@@ -857,7 +857,7 @@ const app = {
     if (!isAdmin && !allowedUserTabs.includes(this.activeTab)) {
       this.switchTab("archives");
     } else if (this.activeTab === "rules" && (!hasRulePerm || (!isAdmin && this.activeRulesSubTab === "multi-agent-admin"))) {
-      this.switchRulesSubTab("multi-agent");
+      this.switchRulesSubTab("service-categories");
     } else if (isAdmin && (!this.activeTab || this.activeTab === "")) {
       this.switchTab("dashboard");
     }
@@ -1020,6 +1020,9 @@ const app = {
         clearTimeout(this.singleFileAIRenderTimer);
         this.singleFileAIRenderTimer = null;
       }
+    }
+    if (id === "modal-diagnosis") {
+      this.closeMultiAgentCenter();
     }
     if (id === "modal-file-browser") {
       const retSingleAiBtn = document.getElementById("btn-return-single-ai");

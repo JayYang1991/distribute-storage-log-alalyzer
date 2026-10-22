@@ -6,35 +6,47 @@
   // ================= 故障诊断报告 =================
 
   currentDiagnosisArchiveID: null,
+  activeDiagnosisSubTab: "multi-agent",
 
-  async viewDiagnosis(archiveID) {
-    this.currentDiagnosisArchiveID = archiveID;
+  switchDiagnosisTab(tab) {
+    this.activeDiagnosisSubTab = tab;
+    const isMA = tab === 'multi-agent';
+    const btnMA = document.getElementById("diag-tab-btn-multi-agent");
+    const btnRules = document.getElementById("diag-tab-btn-rules");
+    const viewMA = document.getElementById("diag-view-multi-agent");
+    const viewRules = document.getElementById("diag-view-rules");
     const btnRe = document.getElementById("btn-re-diagnose");
-    if (btnRe) {
-      btnRe.style.display = "inline-flex";
-      btnRe.disabled = false;
-      const text = document.getElementById("btn-re-diagnose-text");
-      if (text) text.innerText = "重新诊断";
-      const icon = document.getElementById("btn-re-diagnose-icon");
-      if (icon) icon.classList.remove("spin");
-    }
 
-    const body = document.getElementById("diag-modal-body");
-    body.innerHTML = "<p style='color: var(--text-muted);'>正在加载诊断报告...</p>";
-    const modal = document.getElementById("modal-diagnosis");
-    if (modal) {
-      modal.classList.add("maximized");
-      const icon = document.getElementById("icon-diag-maximize");
-      if (icon) icon.textContent = "🗗";
+    if (btnMA) {
+      btnMA.classList.toggle("btn-primary", isMA);
+      btnMA.classList.toggle("btn-secondary", !isMA);
     }
-    this.openModal("modal-diagnosis");
+    if (btnRules) {
+      btnRules.classList.toggle("btn-primary", !isMA);
+      btnRules.classList.toggle("btn-secondary", isMA);
+    }
+    if (viewMA) viewMA.style.display = isMA ? "flex" : "none";
+    if (viewRules) viewRules.style.display = isMA ? "none" : "block";
+    if (btnRe) btnRe.style.display = isMA ? "none" : "inline-flex";
 
+    if (!isMA && this.currentDiagnosisArchiveID) {
+      this.loadRulesDiagnosisReport(this.currentDiagnosisArchiveID);
+    }
+  },
+
+  async loadRulesDiagnosisReport(archiveID) {
+    const container = document.getElementById("diag-rules-report-content");
+    if (!container) return;
+    if (container.dataset.loadedArchiveID === archiveID && container.children.length > 0) {
+      return;
+    }
+    container.innerHTML = "<p style='color: var(--text-muted); padding: 20px;'>正在加载规则特征匹配诊断报告...</p>";
     try {
       const res = await this.api(`/api/reports/${archiveID}`);
       if (!res.ok) {
-        body.innerHTML = `
+        container.innerHTML = `
           <div style="text-align: center; padding: 40px 20px;">
-            <p style='color: var(--warning); font-size: 14px; margin-bottom: 16px;'>⚠️ 诊断报告生成中或不存在。</p>
+            <p style='color: var(--warning); font-size: 14px; margin-bottom: 16px;'>⚠️ 规则诊断报告生成中或不存在。</p>
             <button class="btn btn-primary" onclick="app.reDiagnoseCurrentReport()" style="display: inline-flex; align-items: center; gap: 6px;">
               <span>🔄</span> 立即执行诊断
             </button>
@@ -43,9 +55,48 @@
         return;
       }
       const rep = await res.json();
+      container.dataset.loadedArchiveID = archiveID;
       this.renderDiagnosisReport(rep);
     } catch (e) {
-      body.innerHTML = `<p style='color: var(--danger);'>加载失败: ${this.escape(e.message)}</p>`;
+      container.innerHTML = `<p style='color: var(--danger); padding: 20px;'>加载失败: ${this.escape(e.message)}</p>`;
+    }
+  },
+
+  async viewDiagnosis(archiveID, showNewForm = false) {
+    this.currentDiagnosisArchiveID = archiveID;
+    this.currentArchiveId = archiveID;
+
+    const modal = document.getElementById("modal-diagnosis");
+    if (modal) {
+      modal.classList.add("maximized");
+      const icon = document.getElementById("icon-diag-maximize");
+      if (icon) icon.textContent = "🗗";
+    }
+    this.openModal("modal-diagnosis");
+
+    // 默认展示多 Agent 协同诊断子视图
+    this.switchDiagnosisTab("multi-agent");
+
+    // 尝试拉取归档名称与服务类别补充到标题栏
+    const titleEl = document.getElementById("diag-modal-title");
+    if (titleEl) {
+      titleEl.textContent = `🛡️ 日志包智能诊断中心 · ${archiveID}`;
+    }
+    try {
+      this.api(`/api/reports/summary?archive_id=${encodeURIComponent(archiveID)}`).then(async res => {
+        if (res.ok) {
+          const s = await res.json();
+          if (titleEl) {
+            const cat = s.detected_category || s.category || "通用";
+            titleEl.textContent = `🛡️ 日志包智能诊断中心 · ${s.filename || archiveID} [服务: ${cat}]`;
+          }
+        }
+      }).catch(() => {});
+    } catch (_) {}
+
+    // 加载多 Agent 历史诊断任务与实时状态
+    if (typeof this.loadArchiveMultiAgentHistory === "function") {
+      await this.loadArchiveMultiAgentHistory(archiveID, showNewForm);
     }
   },
 
@@ -55,11 +106,11 @@
     }
     const btnReHeader = document.getElementById("btn-re-diagnose");
     if (btnReHeader) {
-      btnReHeader.style.display = "inline-flex";
+      btnReHeader.style.display = (this.activeDiagnosisSubTab === "rules") ? "inline-flex" : "none";
       btnReHeader.disabled = false;
     }
 
-    const body = document.getElementById("diag-modal-body");
+    const body = document.getElementById("diag-rules-report-content") || document.getElementById("diag-modal-body");
     const fatalCount = rep.severity_summary?.FATAL || 0;
     const critCount = rep.severity_summary?.CRITICAL || 0;
     const warnCount = rep.severity_summary?.WARNING || 0;

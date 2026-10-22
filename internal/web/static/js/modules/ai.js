@@ -4969,6 +4969,10 @@
     };
     this.workflowAIContext = this.sreDiagnosisContext;
 
+    if (typeof this.viewDiagnosis === "function") {
+      return this.viewDiagnosis(archiveID, true);
+    }
+
     const symptomInput = document.getElementById("wf-ai-symptom-input");
     if (symptomInput) symptomInput.value = "";
 

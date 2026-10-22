@@ -495,3 +495,87 @@ func TestDiagnosisExecutableRegistrationControlsRouting(t *testing.T) {
 		t.Fatal("client supplied approval in manifest")
 	}
 }
+
+func TestDiagnosisJobsFilterByArchiveAndDelete(t *testing.T) {
+	s, _ := diagnosisServer(t)
+
+	cfg := model.DiagnosisConfig{
+		Agents:     []model.DiagnosisAgent{{ID: "sre", Executor: "builtin", Instructions: "sre role"}},
+		Bindings:   []model.DiagnosisBinding{{Component: "storage", AgentID: "sre"}},
+		SREAgentID: "sre",
+	}
+	if err := s.store.SaveDiagnosisConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	// Save another archive
+	_ = s.store.SaveArchive(&model.LogArchive{ID: "archive-2", Status: "ready", ExtractPath: t.TempDir()})
+
+	// Create job 1 for "archive"
+	w1 := diagnosisRequest(s, "POST", "jobs", "admin-token", map[string]interface{}{
+		"archive_id": "archive",
+		"symptom":    "symptom for archive 1",
+	})
+	if w1.Code != 201 {
+		t.Fatalf("create job 1: %d %s", w1.Code, w1.Body)
+	}
+	var job1 model.DiagnosisJob
+	_ = json.Unmarshal(w1.Body.Bytes(), &job1)
+
+	// Create job 2 for "archive-2"
+	w2 := diagnosisRequest(s, "POST", "jobs", "admin-token", map[string]interface{}{
+		"archive_id": "archive-2",
+		"symptom":    "symptom for archive 2",
+	})
+	if w2.Code != 201 {
+		t.Fatalf("create job 2: %d %s", w2.Code, w2.Body)
+	}
+	var job2 model.DiagnosisJob
+	_ = json.Unmarshal(w2.Body.Bytes(), &job2)
+
+	// Query without filter -> returns both
+	reqAll := httptest.NewRequest("GET", "/api/diagnosis/jobs", nil)
+	reqAll.Header.Set("Authorization", "Bearer admin-token")
+	recAll := httptest.NewRecorder()
+	s.handleDiagnosis(recAll, reqAll)
+	if recAll.Code != 200 {
+		t.Fatalf("list all: %d %s", recAll.Code, recAll.Body)
+	}
+	var listAll []map[string]interface{}
+	_ = json.Unmarshal(recAll.Body.Bytes(), &listAll)
+	if len(listAll) != 2 {
+		t.Fatalf("expected 2 jobs, got %d", len(listAll))
+	}
+
+	// Query with archive_id=archive -> returns only job1
+	reqFiltered := httptest.NewRequest("GET", "/api/diagnosis/jobs?archive_id=archive", nil)
+	reqFiltered.Header.Set("Authorization", "Bearer admin-token")
+	recFiltered := httptest.NewRecorder()
+	s.handleDiagnosis(recFiltered, reqFiltered)
+	if recFiltered.Code != 200 {
+		t.Fatalf("list filtered: %d %s", recFiltered.Code, recFiltered.Body)
+	}
+	var listFiltered []map[string]interface{}
+	_ = json.Unmarshal(recFiltered.Body.Bytes(), &listFiltered)
+	if len(listFiltered) != 1 || listFiltered[0]["id"] != job1.ID {
+		t.Fatalf("expected 1 job for archive, got %v", listFiltered)
+	}
+
+	// Delete job 1
+	reqDel := httptest.NewRequest("DELETE", "/api/diagnosis/jobs/"+job1.ID, nil)
+	reqDel.Header.Set("Authorization", "Bearer admin-token")
+	recDel := httptest.NewRecorder()
+	s.handleDiagnosis(recDel, reqDel)
+	if recDel.Code != 200 {
+		t.Fatalf("delete job: %d %s", recDel.Code, recDel.Body)
+	}
+
+	// Verify job 1 is deleted
+	reqGet := httptest.NewRequest("GET", "/api/diagnosis/jobs/"+job1.ID, nil)
+	reqGet.Header.Set("Authorization", "Bearer admin-token")
+	recGet := httptest.NewRecorder()
+	s.handleDiagnosis(recGet, reqGet)
+	if recGet.Code != 404 {
+		t.Fatalf("expected 404 for deleted job, got %d", recGet.Code)
+	}
+}

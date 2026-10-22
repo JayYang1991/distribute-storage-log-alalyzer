@@ -164,6 +164,38 @@ func (s *Store) ListDiagnoses() ([]model.DiagnosisJob, error) {
 	return jobs, err
 }
 
+func (s *Store) DeleteDiagnosis(id string) error {
+	return s.update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(diagnosisBucket)
+		if b == nil {
+			return ErrDiagnosisNotFound
+		}
+		if b.Get([]byte(id)) == nil {
+			return ErrDiagnosisNotFound
+		}
+		if err := b.Delete([]byte(id)); err != nil {
+			return err
+		}
+		index := tx.Bucket([]byte("diagnosis_idempotency_v1"))
+		if index != nil {
+			var keysToDelete [][]byte
+			_ = index.ForEach(func(k, v []byte) error {
+				var record struct {
+					ID string `json:"id"`
+				}
+				if err := json.Unmarshal(v, &record); err == nil && record.ID == id {
+					keysToDelete = append(keysToDelete, append([]byte(nil), k...))
+				}
+				return nil
+			})
+			for _, k := range keysToDelete {
+				_ = index.Delete(k)
+			}
+		}
+		return nil
+	})
+}
+
 func (s *Store) GetDiagnosisConfig() (model.DiagnosisConfig, error) {
 	var cfg model.DiagnosisConfig
 	err := s.diagnosisSetting("config", &cfg, false)

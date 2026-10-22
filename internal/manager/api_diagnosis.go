@@ -81,6 +81,7 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 	if len(parts) == 1 {
 		switch r.Method {
 		case http.MethodGet:
+			archiveFilter := strings.TrimSpace(r.URL.Query().Get("archive_id"))
 			jobs, e := s.store.ListDiagnoses()
 			if e != nil {
 				diagnosisError(w, e)
@@ -89,6 +90,9 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 			out := []map[string]interface{}{}
 			for n := len(jobs) - 1; n >= 0 && len(out) < 100; n-- {
 				j := &jobs[n]
+				if archiveFilter != "" && j.ArchiveID != archiveFilter {
+					continue
+				}
 				if s.canViewDiagnosis(u, j) {
 					gaps := 0
 					for _, issue := range j.Issues {
@@ -193,9 +197,29 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "无诊断访问权限", 403)
 		return
 	}
-	if len(parts) == 2 && r.Method == http.MethodGet {
-		diagnosisJSON(w, 200, j)
-		return
+	if len(parts) == 2 {
+		switch r.Method {
+		case http.MethodGet:
+			diagnosisJSON(w, 200, j)
+			return
+		case http.MethodDelete:
+			if u.Role != "admin" && j.Owner != u.Username {
+				http.Error(w, "无权删除此诊断任务", http.StatusForbidden)
+				return
+			}
+			if len(j.Issues) > 0 && j.Issues[0].Status == "in_progress" {
+				_ = s.store.UpdateDiagnosis(j.ID, diagnosis.Cancel)
+			}
+			if err := s.store.DeleteDiagnosis(j.ID); err != nil {
+				diagnosisError(w, err)
+				return
+			}
+			diagnosisJSON(w, 200, map[string]bool{"ok": true})
+			return
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
 	}
 	if len(parts) == 3 && parts[2] == "events" && r.Method == http.MethodGet {
 		s.streamDiagnosisEvents(w, r, u, j.ID)
