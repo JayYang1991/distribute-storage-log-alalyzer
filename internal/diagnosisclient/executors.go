@@ -444,7 +444,7 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		if errOutput != "" {
 			return "", fmt.Errorf("agent executable %q failed (%v): %s", command, err, errOutput)
 		}
-		return "", fmt.Errorf("agent executable %q failed (%v); 无标准输出或错误输出 (input_mode=%q, input_len=%d, args=%d). 请在终端直接执行验证命令或检查是否需要登录/环境配置", command, err, e.InputMode, len(input), len(args))
+		return "", fmt.Errorf("agent executable %q failed (%v); 无标准输出或错误输出 (no stdout/stderr, input_mode=%q, input_len=%d, args=%d). 请在终端运行 'agent-cli test --id %s' 测试或检查是否需要登录/环境配置", command, err, e.InputMode, len(input), len(args), e.ID)
 	}
 	switch e.Kind {
 	case "opencode":
