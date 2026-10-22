@@ -12,6 +12,10 @@
     multiAgentConfig: null,
     multiAgentConfigDirty: false,
     multiAgentEditingID: null,
+    multiAgentEditingBindingIndex: -1,
+    multiAgentPreviewFilter: "all",
+    multiAgentPreviewPage: 1,
+    multiAgentPreviewLastData: null,
     multiAgentRuntimes: [],
 
     async multiAgentRequest(path, method = "GET", body = null, options = {}) {
@@ -555,14 +559,46 @@
       this.renderMultiAgentExpertList();
       const agentName = id => cfg.agents.find(agent => agent.id === id)?.name || id || "未配置";
       const bindings = el("ma-bindings"); bindings.replaceChildren();
-      cfg.bindings.forEach(binding => {
-        const row = document.createElement("tr"); row.append(text("td", binding.component), text("td", agentName(binding.agent_id)), text("td", binding.fallback_agent_id ? agentName(binding.fallback_agent_id) : "无"));
-        const actions = document.createElement("td"); actions.append(button("移除", async () => {
+      cfg.bindings.forEach((binding, idx) => {
+        const row = document.createElement("tr");
+        const fa = binding.file_access;
+        const faCell = document.createElement("td");
+        const badge = document.createElement("span");
+        badge.className = "badge";
+        if (!fa || fa.mode === "legacy") {
+          badge.style.cssText = "background: #475569; color: #fff; padding: 2px 6px; font-size: 0.75rem;";
+          badge.textContent = "旧版自动匹配 (兼容)";
+        } else {
+          const incCount = fa.include ? fa.include.length : 0;
+          const excCount = fa.exclude ? fa.exclude.length : 0;
+          badge.style.cssText = "background: #0284c7; color: #fff; padding: 2px 6px; font-size: 0.75rem;";
+          badge.textContent = `自定义 (${incCount} 允许, ${excCount} 排除)`;
+        }
+        faCell.append(badge);
+
+        row.append(
+          text("td", binding.component),
+          text("td", agentName(binding.agent_id)),
+          text("td", binding.fallback_agent_id ? agentName(binding.fallback_agent_id) : "无"),
+          faCell
+        );
+
+        const actions = document.createElement("td");
+        const group = document.createElement("div");
+        group.className = "ma-actions";
+        group.append(button("编辑", () => this.editMultiAgentBinding(idx)));
+        group.append(button("移除", async () => {
           this.captureMultiAgentPolicy();
           cfg.bindings = cfg.bindings.filter(item => item !== binding);
+          if (this.multiAgentEditingBindingIndex === idx) this.cancelMultiAgentBindingEdit();
+          this.renderMultiAgentConfig();
           await this.publishMultiAgentConfig();
-        })); row.append(actions); bindings.append(row);
+        }));
+        actions.append(group);
+        row.append(actions);
+        bindings.append(row);
       });
+      this.populateMultiAgentPreviewArchives();
       this.renderMultiAgentConfigState();
     },
 
@@ -797,14 +833,324 @@
       await this.publishMultiAgentConfig();
     },
 
+    onMultiAgentBindingModeChange() {
+      const mode = el("ma-binding-mode")?.value;
+      const customRules = el("ma-binding-custom-rules");
+      if (customRules) {
+        customRules.style.display = (mode === "legacy") ? "none" : "block";
+      }
+    },
+
+    addMultiAgentCommonPresets() {
+      const presets = [
+        "**/messages",
+        "**/messages.*",
+        "**/messages-*",
+        "**/syslog",
+        "**/syslog.*",
+        "**/syslog-*",
+        "**/dmesg",
+        "**/dmesg.*",
+        "**/*.conf",
+        "**/*.cfg",
+        "**/*.ini"
+      ];
+      const textarea = el("ma-binding-include");
+      if (!textarea) return;
+      const current = textarea.value.trim();
+      const lines = current ? current.split("\n").map(s => s.trim()).filter(Boolean) : [];
+      presets.forEach(p => {
+        if (!lines.includes(p)) lines.push(p);
+      });
+      textarea.value = lines.join("\n");
+      this.markMultiAgentConfigDirty();
+    },
+
+    editMultiAgentBinding(index) {
+      const cfg = this.multiAgentConfig;
+      if (!cfg || !cfg.bindings || !cfg.bindings[index]) return;
+      const binding = cfg.bindings[index];
+      this.multiAgentEditingBindingIndex = index;
+
+      el("ma-binding-component").value = binding.component || "";
+      el("ma-binding-agent").value = binding.agent_id || "";
+      el("ma-binding-fallback").value = binding.fallback_agent_id || "";
+
+      const fa = binding.file_access;
+      if (fa && fa.mode === "legacy") {
+        el("ma-binding-mode").value = "legacy";
+        el("ma-binding-include").value = "";
+        el("ma-binding-exclude").value = "";
+      } else {
+        el("ma-binding-mode").value = "custom";
+        el("ma-binding-include").value = (fa?.include || []).join("\n");
+        el("ma-binding-exclude").value = (fa?.exclude || []).join("\n");
+      }
+      this.onMultiAgentBindingModeChange();
+
+      const btnSave = el("btn-save-binding");
+      if (btnSave) btnSave.textContent = "保存分工修改";
+      const btnCancel = el("btn-cancel-binding-edit");
+      if (btnCancel) btnCancel.style.display = "inline-block";
+      const status = el("ma-binding-edit-status");
+      if (status) {
+        status.style.display = "inline-block";
+        status.textContent = `正在编辑分工：${binding.component}`;
+      }
+      el("ma-binding-component").focus();
+    },
+
+    cancelMultiAgentBindingEdit() {
+      this.multiAgentEditingBindingIndex = -1;
+      el("ma-binding-component").value = "";
+      el("ma-binding-agent").value = "";
+      el("ma-binding-fallback").value = "";
+      el("ma-binding-mode").value = "custom";
+      el("ma-binding-include").value = "";
+      el("ma-binding-exclude").value = "";
+      this.onMultiAgentBindingModeChange();
+
+      const btnSave = el("btn-save-binding");
+      if (btnSave) btnSave.textContent = "添加 / 保存组件分工";
+      const btnCancel = el("btn-cancel-binding-edit");
+      if (btnCancel) btnCancel.style.display = "none";
+      const status = el("ma-binding-edit-status");
+      if (status) status.style.display = "none";
+    },
+
     async saveMultiAgentBinding() {
-      const cfg = this.multiAgentConfig; this.captureMultiAgentPolicy();
-      const component = el("ma-binding-component").value.trim(); const agentID = el("ma-binding-agent").value;
-      if (!component || !agentID) { el("ma-admin-message").textContent = "请填写业务组件并选择主分析 Agent。"; return; }
-      if (el("ma-binding-fallback").value === agentID) { el("ma-admin-message").textContent = "备用 Agent 应与主分析 Agent 不同。"; return; }
-      cfg.bindings = cfg.bindings.filter(binding => binding.component !== component); cfg.bindings.push({ component, agent_id: agentID, fallback_agent_id: el("ma-binding-fallback").value });
+      const cfg = this.multiAgentConfig;
+      this.captureMultiAgentPolicy();
+      const component = el("ma-binding-component").value.trim();
+      const agentID = el("ma-binding-agent").value;
+      if (!component || !agentID) {
+        el("ma-admin-message").textContent = "请填写业务组件并选择主分析 Agent。";
+        return;
+      }
+      if (el("ma-binding-fallback").value === agentID) {
+        el("ma-admin-message").textContent = "备用 Agent 应与主分析 Agent 不同。";
+        return;
+      }
+
+      const mode = el("ma-binding-mode").value;
+      let fileAccess = null;
+      if (mode === "legacy") {
+        fileAccess = { mode: "legacy", include: [], exclude: [] };
+      } else {
+        const incText = el("ma-binding-include").value || "";
+        const excText = el("ma-binding-exclude").value || "";
+        const include = incText.split("\n").map(s => s.trim()).filter(Boolean);
+        const exclude = excText.split("\n").map(s => s.trim()).filter(Boolean);
+        fileAccess = { mode: "custom", include, exclude };
+      }
+
+      const newBinding = {
+        component,
+        agent_id: agentID,
+        fallback_agent_id: el("ma-binding-fallback").value,
+        file_access: fileAccess
+      };
+
+      if (this.multiAgentEditingBindingIndex >= 0 && this.multiAgentEditingBindingIndex < cfg.bindings.length) {
+        cfg.bindings[this.multiAgentEditingBindingIndex] = newBinding;
+      } else {
+        cfg.bindings = cfg.bindings.filter(b => b.component !== component);
+        cfg.bindings.push(newBinding);
+      }
+
+      this.cancelMultiAgentBindingEdit();
       this.renderMultiAgentConfig();
       await this.publishMultiAgentConfig();
+    },
+
+    async populateMultiAgentPreviewArchives() {
+      const select = el("ma-preview-archive");
+      if (!select) return;
+      const currentSelected = select.value;
+      select.replaceChildren();
+      try {
+        let archives = this.archives;
+        if (!archives || archives.length === 0) {
+          const res = await this.api("/api/archives", "GET");
+          if (res.ok) {
+            const data = await res.json();
+            archives = data.list || data.archives || data || [];
+          }
+        }
+        if (!archives || archives.length === 0) {
+          const opt = text("option", "暂无可用归档");
+          opt.value = "";
+          select.append(opt);
+          return;
+        }
+        archives.forEach(a => {
+          const opt = text("option", `${a.filename || a.id} (${a.id})`);
+          opt.value = a.id;
+          select.append(opt);
+        });
+        if (currentSelected && archives.some(a => a.id === currentSelected)) {
+          select.value = currentSelected;
+        } else if (this.currentArchiveId) {
+          select.value = this.currentArchiveId;
+        }
+      } catch (e) {
+        const opt = text("option", "加载归档失败");
+        opt.value = "";
+        select.append(opt);
+      }
+    },
+
+    setMultiAgentPreviewFilter(filter) {
+      this.multiAgentPreviewFilter = filter;
+      ["all", "allowed", "denied"].forEach(f => {
+        const b = el(`btn-prev-filter-${f}`);
+        if (b) {
+          if (f === filter) b.classList.add("active");
+          else b.classList.remove("active");
+        }
+      });
+      return this.runMultiAgentFilePreview(1);
+    },
+
+    async runMultiAgentFilePreview(page = 1) {
+      const archiveID = el("ma-preview-archive")?.value;
+      if (!archiveID) {
+        el("ma-admin-message").textContent = "请先选择一个用于测试规则的日志归档。";
+        return;
+      }
+      const component = (el("ma-binding-component")?.value || "").trim() || "测试组件";
+      const mode = el("ma-binding-mode")?.value || "custom";
+
+      let fileAccess = null;
+      if (mode === "legacy") {
+        fileAccess = { mode: "legacy", include: [], exclude: [] };
+      } else {
+        const incText = el("ma-binding-include")?.value || "";
+        const excText = el("ma-binding-exclude")?.value || "";
+        const include = incText.split("\n").map(s => s.trim()).filter(Boolean);
+        const exclude = excText.split("\n").map(s => s.trim()).filter(Boolean);
+        fileAccess = { mode: "custom", include, exclude };
+      }
+
+      const panel = el("ma-preview-panel");
+      if (panel) panel.style.display = "block";
+      const btn = el("btn-ma-run-preview");
+      if (btn) btn.disabled = true;
+
+      try {
+        const payload = {
+          archive_id: archiveID,
+          component: component,
+          file_access: fileAccess,
+          compare_legacy: true,
+          filter: this.multiAgentPreviewFilter || "all",
+          page: page,
+          page_size: 50
+        };
+        const data = await this.multiAgentRequest("config/preview-file-access", "POST", payload);
+        this.multiAgentPreviewLastData = data;
+        this.multiAgentPreviewPage = page;
+        this.renderMultiAgentPreviewResult(data);
+      } catch (err) {
+        el("ma-admin-message").textContent = "预览失败：" + err.message;
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    },
+
+    renderMultiAgentPreviewResult(data) {
+      const summary = el("ma-preview-summary");
+      if (summary) {
+        summary.replaceChildren();
+        const makeBadge = (label, val, bg) => {
+          const b = document.createElement("span");
+          b.className = "badge";
+          b.style.cssText = `background: ${bg}; color: #fff; padding: 4px 8px; font-weight: 500;`;
+          b.textContent = `${label}：${val}`;
+          return b;
+        };
+        summary.append(
+          makeBadge("归档总文件", data.total_files, "#475569"),
+          makeBadge("新规则允许", data.allowed_count, "#16a34a"),
+          makeBadge("新规则拒绝", data.denied_count, "#dc2626"),
+          makeBadge("旧规则允许", data.legacy_allowed_count, "#64748b"),
+          makeBadge("迁移新增", `+${data.added_count}`, "#0284c7"),
+          makeBadge("迁移减少", `-${data.removed_count}`, "#ea580c")
+        );
+      }
+
+      const tbody = el("ma-preview-table-body");
+      if (!tbody) return;
+      tbody.replaceChildren();
+
+      if (!data.entries || data.entries.length === 0) {
+        const tr = document.createElement("tr");
+        const td = document.createElement("td");
+        td.colSpan = 4;
+        td.style.cssText = "text-align: center; color: #94a3b8; padding: 24px;";
+        td.textContent = (data.total_files === 0)
+          ? "当前归档未包含任何文件"
+          : (this.multiAgentPreviewFilter === "allowed"
+            ? "新规则下没有任何文件被允许访问（规则完全隔离）"
+            : "当前过滤条件下没有匹配的文件");
+        tr.append(td);
+        tbody.append(tr);
+      } else {
+        data.entries.forEach(item => {
+          const tr = document.createElement("tr");
+          const tdPath = text("td", item.path);
+          tdPath.style.cssText = "word-break: break-all; font-family: monospace;";
+
+          const tdStatus = document.createElement("td");
+          const statusBadge = document.createElement("span");
+          statusBadge.className = "badge";
+          if (item.allowed) {
+            statusBadge.style.cssText = "background: #16a34a; color: #fff; padding: 2px 6px;";
+            statusBadge.textContent = "✔ 允许";
+          } else {
+            statusBadge.style.cssText = "background: #dc2626; color: #fff; padding: 2px 6px;";
+            statusBadge.textContent = "✖ 拒绝";
+          }
+          tdStatus.append(statusBadge);
+
+          const tdReason = text("td", item.reason || "-");
+          tdReason.style.cssText = "color: #94a3b8; font-size: 0.8rem;";
+
+          const tdLegacy = document.createElement("td");
+          const legBadge = document.createElement("span");
+          legBadge.className = "badge";
+          if (item.legacy_allowed) {
+            legBadge.style.cssText = "background: #64748b; color: #fff; padding: 2px 6px;";
+            legBadge.textContent = "旧版允许";
+          } else {
+            legBadge.style.cssText = "background: #334155; color: #94a3b8; padding: 2px 6px;";
+            legBadge.textContent = "旧版拒绝";
+          }
+          tdLegacy.append(legBadge);
+
+          tr.append(tdPath, tdStatus, tdReason, tdLegacy);
+          tbody.append(tr);
+        });
+      }
+
+      const pagination = el("ma-preview-pagination");
+      if (pagination) {
+        pagination.replaceChildren();
+        const curPage = data.page || 1;
+        const pageSize = data.page_size || 50;
+        const totalPages = Math.ceil(data.total_matched / pageSize) || 1;
+
+        const info = text("span", `第 ${curPage} / ${totalPages} 页 (共 ${data.total_matched} 条)`);
+        info.style.cssText = "color: #94a3b8; margin-right: 8px;";
+        pagination.append(info);
+
+        const btnPrev = button("上一页", () => this.runMultiAgentFilePreview(curPage - 1));
+        btnPrev.disabled = (curPage <= 1);
+        const btnNext = button("下一页", () => this.runMultiAgentFilePreview(curPage + 1));
+        btnNext.disabled = (!data.has_more);
+
+        pagination.append(btnPrev, btnNext);
+      }
     },
 
     async publishMultiAgentConfig() {

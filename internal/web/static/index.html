@@ -963,10 +963,89 @@
               </section>
               <section id="ma-panel-bindings" role="tabpanel" aria-labelledby="ma-tab-bindings" hidden>
                 <div class="card"><div class="card-header"><h4 class="card-title">组件与 Agent 分工</h4></div><div class="card-body">
-                  <p class="ma-hint">组件名称与业务流阶段一致；未填写组件时，业务流依次使用目标模块或阶段名称。可为每个组件指定不同 Agent。</p>
-                  <div class="ma-form-grid"><label>业务组件<input id="ma-binding-component" class="form-control" placeholder="例如 Storage"></label><label>主分析 Agent<select id="ma-binding-agent" class="form-control"></select></label><label>备用 Agent<select id="ma-binding-fallback" class="form-control"></select></label></div>
-                  <button class="btn btn-secondary btn-sm" onclick="app.saveMultiAgentBinding()">添加 / 更新分工</button>
-                  <div class="table-responsive"><table><thead><tr><th>业务组件</th><th>主分析 Agent</th><th>备用 Agent</th><th>操作</th></tr></thead><tbody id="ma-bindings"></tbody></table></div>
+                  <p class="ma-hint">组件名称与业务流阶段一致；未填写组件时，业务流依次使用目标模块或阶段名称。可为每个组件独立配置日志文件访问范围（包含与排除规则）。</p>
+                  <div class="ma-form-grid">
+                    <label>业务组件<input id="ma-binding-component" class="form-control" placeholder="例如 存储 OSD"></label>
+                    <label>主分析 Agent<select id="ma-binding-agent" class="form-control"></select></label>
+                    <label>备用 Agent<select id="ma-binding-fallback" class="form-control"></select></label>
+                    <label>规则模式<select id="ma-binding-mode" class="form-control" onchange="app.onMultiAgentBindingModeChange()"><option value="custom">自定义规则（推荐）</option><option value="legacy">旧版自动匹配（兼容模式）</option></select></label>
+                  </div>
+                  <div id="ma-binding-custom-rules" style="margin-top: 10px;">
+                    <div style="display: flex; gap: 8px; align-items: center; margin-bottom: 6px; flex-wrap: wrap;">
+                      <span class="ma-hint" style="margin: 0; font-weight: 500;">文件访问范围规则（基于归档相对路径，多条允许取并集，排除优先）：</span>
+                      <button type="button" class="btn btn-secondary btn-xs" id="btn-ma-add-common-presets" onclick="app.addMultiAgentCommonPresets()">➕ 添加公共日志预设 (messages/syslog/dmesg/conf)</button>
+                    </div>
+                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+                      <div>
+                        <label class="ma-field" style="margin: 0;">允许访问路径模式（每行一条）
+                          <textarea id="ma-binding-include" class="form-control" rows="4" placeholder="例如：&#10;**/ceph/osd.*.log&#10;**/ceph/osd.*.log.*&#10;**/messages&#10;**/ceph.conf"></textarea>
+                        </label>
+                      </div>
+                      <div>
+                        <label class="ma-field" style="margin: 0;">排除路径模式（每行一条，排除优先）
+                          <textarea id="ma-binding-exclude" class="form-control" rows="4" placeholder="例如：&#10;**/old/**&#10;**/backup/**"></textarea>
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+                  <div style="display: flex; gap: 8px; align-items: center; margin-top: 10px; flex-wrap: wrap;">
+                    <button class="btn btn-primary btn-sm" id="btn-save-binding" onclick="app.saveMultiAgentBinding()">添加 / 保存组件分工</button>
+                    <button class="btn btn-secondary btn-sm" id="btn-cancel-binding-edit" onclick="app.cancelMultiAgentBindingEdit()" style="display: none;">取消编辑</button>
+                    <span id="ma-binding-edit-status" class="badge" style="display: none; background: #3b82f6; color: #fff; padding: 4px 8px;"></span>
+                  </div>
+
+                  <!-- 规则匹配预览与迁移对比面板 -->
+                  <div class="card" style="margin-top: 16px; border: 1px solid var(--border-color, #334155); background: rgba(15, 23, 42, 0.4);">
+                    <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+                      <h5 class="card-title" style="margin: 0; font-size: 0.95rem;">🔍 文件访问匹配预览与迁移对比</h5>
+                      <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                        <label style="margin: 0; display: flex; align-items: center; gap: 6px; font-size: 0.85rem;">
+                          选择归档：
+                          <select id="ma-preview-archive" class="form-control" style="width: auto; min-width: 180px; padding: 4px 8px; height: 32px;"></select>
+                        </label>
+                        <button type="button" class="btn btn-secondary btn-sm" id="btn-ma-run-preview" onclick="app.runMultiAgentFilePreview(1)">执行匹配预览</button>
+                      </div>
+                    </div>
+                    <div class="card-body" id="ma-preview-panel" style="display: none;">
+                      <div id="ma-preview-summary" style="display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; font-size: 0.85rem;"></div>
+                      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 8px;">
+                        <div class="btn-group" role="group" aria-label="预览过滤">
+                          <button type="button" class="btn btn-secondary btn-xs active" id="btn-prev-filter-all" onclick="app.setMultiAgentPreviewFilter('all')">全部文件</button>
+                          <button type="button" class="btn btn-secondary btn-xs" id="btn-prev-filter-allowed" onclick="app.setMultiAgentPreviewFilter('allowed')">仅允许</button>
+                          <button type="button" class="btn btn-secondary btn-xs" id="btn-prev-filter-denied" onclick="app.setMultiAgentPreviewFilter('denied')">仅拒绝</button>
+                        </div>
+                        <div id="ma-preview-pagination" style="display: flex; gap: 6px; align-items: center; font-size: 0.85rem;"></div>
+                      </div>
+                      <div class="table-responsive" style="max-height: 280px; overflow-y: auto;">
+                        <table style="font-size: 0.82rem;">
+                          <thead>
+                            <tr>
+                              <th style="width: 45%;">相对路径</th>
+                              <th style="width: 12%;">状态</th>
+                              <th style="width: 28%;">命中规则 / 原因</th>
+                              <th style="width: 15%;">旧规则对比</th>
+                            </tr>
+                          </thead>
+                          <tbody id="ma-preview-table-body"></tbody>
+                        </table>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="table-responsive" style="margin-top: 16px;">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>业务组件</th>
+                          <th>主分析 Agent</th>
+                          <th>备用 Agent</th>
+                          <th>文件访问范围</th>
+                          <th>操作</th>
+                        </tr>
+                      </thead>
+                      <tbody id="ma-bindings"></tbody>
+                    </table>
+                  </div>
                 </div></div>
                 <div class="card"><div class="card-header"><h4 class="card-title">SRE 汇总与兜底策略</h4></div><div class="card-body">
                   <div class="ma-form-grid">

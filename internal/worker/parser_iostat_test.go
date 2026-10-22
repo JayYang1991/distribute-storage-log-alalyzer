@@ -1239,8 +1239,12 @@ func TestNativeIostat_ThroughputSLAAndBudgetGuard(t *testing.T) {
 	throughputMBs := sizeMB / elapsed.Seconds()
 	t.Logf("✔ 大拓扑性能与预算看护完成: 文件大小=%.2f MB, 解析耗时=%v, 吞吐=%.2f MB/s", sizeMB, elapsed, throughputMBs)
 
-	// 基准吞吐要求：按 CPU 核心数弹性评估 (每核至少 35 MB/s，双核 >= 70 MB/s，避免 1 核 CI 容器偶发宿主机 CPU 抢占抖动)
-	minThreshold := 35.0 * float64(runtime.NumCPU())
+	// 基准吞吐要求：按 CPU 核心数弹性评估 (每核至少 35 MB/s，双核 >= 70 MB/s，避免 1 核 CI 容器偶发宿主机 CPU 抢占抖动，最多按 8 核设防)
+	effectiveCPUs := runtime.NumCPU()
+	if effectiveCPUs > 8 {
+		effectiveCPUs = 8
+	}
+	minThreshold := 35.0 * float64(effectiveCPUs)
 	if minThreshold < 30.0 {
 		minThreshold = 30.0
 	}

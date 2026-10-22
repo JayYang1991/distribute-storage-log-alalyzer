@@ -75,7 +75,7 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "需要管理员权限", http.StatusForbidden)
 			return
 		}
-		s.handleDiagnosisAdmin(w, r, parts)
+		s.handleDiagnosisAdmin(w, r, parts, u)
 		return
 	}
 	if parts[0] != "jobs" {
@@ -287,7 +287,11 @@ func (s *Server) canViewDiagnosis(u *model.User, j *model.DiagnosisJob) bool {
 	return u != nil && (u.Role == "admin" || u.Username == j.Owner) && s.canUserAccessArchive(u, j.ArchiveID)
 }
 
-func (s *Server) handleDiagnosisAdmin(w http.ResponseWriter, r *http.Request, parts []string) {
+func (s *Server) handleDiagnosisAdmin(w http.ResponseWriter, r *http.Request, parts []string, u *model.User) {
+	if parts[0] == "config" && len(parts) == 2 && parts[1] == "preview-file-access" {
+		s.handleDiagnosisFileAccessPreview(w, r, u)
+		return
+	}
 	if parts[0] == "config" && len(parts) == 1 {
 		if r.Method == http.MethodGet {
 			cfg, err := s.store.GetDiagnosisConfig()
@@ -349,6 +353,7 @@ func (s *Server) handleDiagnosisAdmin(w http.ResponseWriter, r *http.Request, pa
 			diagnosisError(w, err)
 			return
 		}
+		s.RecordAuditLog(r, u, "diagnosis", "update_config", fmt.Sprintf("rev-%d", cfg.Revision), "Agent 专家配置", fmt.Sprintf("更新多 Agent 诊断配置：版本 %d，%d 个 Agent，%d 项组件分工", cfg.Revision, len(cfg.Agents), len(cfg.Bindings)), "success", "", 0)
 		diagnosisJSON(w, 200, cfg)
 		return
 	}
@@ -693,3 +698,158 @@ func (s *Server) streamDiagnosisEvents(w http.ResponseWriter, r *http.Request, u
 		}
 	}
 }
+
+type diagnosisFileAccessPreviewRequest struct {
+	ArchiveID     string                     `json:"archive_id"`
+	Component     string                     `json:"component"`
+	FileAccess    *model.ComponentFileAccess `json:"file_access"`
+	CompareLegacy bool                       `json:"compare_legacy"`
+	Filter        string                     `json:"filter"` // "all", "allowed", "denied"
+	Page          int                        `json:"page"`
+	PageSize      int                        `json:"page_size"`
+}
+
+func (s *Server) handleDiagnosisFileAccessPreview(w http.ResponseWriter, r *http.Request, u *model.User) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var req diagnosisFileAccessPreviewRequest
+	if err := diagnosisDecode(w, r, &req); err != nil {
+		diagnosisError(w, err)
+		return
+	}
+	req.ArchiveID = strings.TrimSpace(req.ArchiveID)
+	if req.ArchiveID == "" {
+		http.Error(w, "归档 ID 不能为空", http.StatusBadRequest)
+		return
+	}
+	if !s.canUserAccessArchive(u, req.ArchiveID) {
+		http.Error(w, "无归档访问权限", http.StatusForbidden)
+		return
+	}
+	archive, err := s.store.GetArchive(req.ArchiveID)
+	if err != nil || archive.Status != "ready" || archive.ExtractPath == "" {
+		http.Error(w, "归档尚未就绪或不存在", http.StatusBadRequest)
+		return
+	}
+	if err := diagnosis.ValidateComponentFileAccess(req.FileAccess); err != nil {
+		http.Error(w, "文件访问规则格式错误: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	files, err := (&serverArchiveCatalog{srv: s}).ListArchiveFiles(r.Context(), u, req.ArchiveID)
+	if err != nil {
+		diagnosisError(w, err)
+		return
+	}
+
+	type previewEntry struct {
+		Path          string `json:"path"`
+		Size          int64  `json:"size"`
+		Allowed       bool   `json:"allowed"`
+		Reason        string `json:"reason"`
+		LegacyAllowed bool   `json:"legacy_allowed"`
+	}
+
+	var allEntries []previewEntry
+	totalFiles := 0
+	allowedCount := 0
+	deniedCount := 0
+	legacyAllowedCount := 0
+	addedCount := 0
+	removedCount := 0
+	var addedFiles []string
+	var removedFiles []string
+
+	for _, f := range files {
+		if f.IsDirectory {
+			continue
+		}
+		totalFiles++
+		relPath := f.RelativePath
+		allowed, reason := diagnosis.MatchComponentFileAccess(req.Component, req.FileAccess, relPath)
+		legacyAllowed := diagnosis.MatchLegacyComponentFile(req.Component, relPath) && diagnosis.IsBaseSecurityAllowed(relPath)
+
+		if allowed {
+			allowedCount++
+		} else {
+			deniedCount++
+		}
+		if legacyAllowed {
+			legacyAllowedCount++
+		}
+
+		if allowed && !legacyAllowed {
+			addedCount++
+			if len(addedFiles) < 100 {
+				addedFiles = append(addedFiles, relPath)
+			}
+		} else if !allowed && legacyAllowed {
+			removedCount++
+			if len(removedFiles) < 100 {
+				removedFiles = append(removedFiles, relPath)
+			}
+		}
+
+		includeEntry := true
+		switch req.Filter {
+		case "allowed":
+			includeEntry = allowed
+		case "denied":
+			includeEntry = !allowed
+		}
+
+		if includeEntry {
+			allEntries = append(allEntries, previewEntry{
+				Path:          relPath,
+				Size:          f.Size,
+				Allowed:       allowed,
+				Reason:        reason,
+				LegacyAllowed: legacyAllowed,
+			})
+		}
+	}
+
+	page := req.Page
+	if page < 1 {
+		page = 1
+	}
+	pageSize := req.PageSize
+	if pageSize <= 0 {
+		pageSize = 50
+	}
+	if pageSize > 200 {
+		pageSize = 200
+	}
+
+	totalFiltered := len(allEntries)
+	start := (page - 1) * pageSize
+	if start > totalFiltered {
+		start = totalFiltered
+	}
+	end := start + pageSize
+	if end > totalFiltered {
+		end = totalFiltered
+	}
+
+	pagedList := allEntries[start:end]
+
+	resp := map[string]interface{}{
+		"total_files":          totalFiles,
+		"allowed_count":        allowedCount,
+		"denied_count":         deniedCount,
+		"legacy_allowed_count": legacyAllowedCount,
+		"added_count":          addedCount,
+		"removed_count":        removedCount,
+		"added_files":          addedFiles,
+		"removed_files":        removedFiles,
+		"page":                 page,
+		"page_size":            pageSize,
+		"total_matched":        totalFiltered,
+		"has_more":             end < totalFiltered,
+		"entries":              pagedList,
+	}
+	diagnosisJSON(w, http.StatusOK, resp)
+}
+

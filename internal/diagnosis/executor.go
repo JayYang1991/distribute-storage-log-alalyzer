@@ -48,7 +48,71 @@ func MakeTask(j *model.DiagnosisJob, r model.DiagnosisRun) Task {
 	t.WindowStart, t.WindowEnd = j.WindowStart, j.WindowEnd
 	t.Collaborators = Collaborators(j)
 	t.Tools = ToolCatalog()
-	t.Blackboard = j.Blackboard
+	if i.Kind == "synthesis" {
+		t.Blackboard = j.Blackboard
+	} else {
+		filteredBB := model.IncidentBlackboard{
+			Events:     []model.BlackboardEvent{},
+			Hypotheses: []model.BlackboardHypothesis{},
+		}
+		for _, ev := range j.Blackboard.Events {
+			evCopy := ev
+			var visibleEvIDs []string
+			hasOutOfScopeEv := false
+			for _, evID := range ev.EvidenceIDs {
+				evFile := ""
+				for _, e := range j.Evidence {
+					if e.ID == evID {
+						evFile = e.File
+						break
+					}
+				}
+				if evFile != "" && IsFileAllowedForIssue(j, i, evFile) {
+					visibleEvIDs = append(visibleEvIDs, evID)
+				} else if evFile != "" {
+					hasOutOfScopeEv = true
+				}
+			}
+			if len(ev.EvidenceIDs) > 0 && len(visibleEvIDs) == 0 && hasOutOfScopeEv && ev.Source != i.ID && ev.Source != i.Component {
+				continue
+			}
+			evCopy.EvidenceIDs = visibleEvIDs
+			filteredBB.Events = append(filteredBB.Events, evCopy)
+		}
+		for _, hyp := range j.Blackboard.Hypotheses {
+			hypCopy := hyp
+			var visibleEvIDs []string
+			for _, evID := range hyp.EvidenceIDs {
+				evFile := ""
+				for _, e := range j.Evidence {
+					if e.ID == evID {
+						evFile = e.File
+						break
+					}
+				}
+				if evFile != "" && IsFileAllowedForIssue(j, i, evFile) {
+					visibleEvIDs = append(visibleEvIDs, evID)
+				}
+			}
+			var visibleCounterEvIDs []string
+			for _, evID := range hyp.CounterEvidenceIDs {
+				evFile := ""
+				for _, e := range j.Evidence {
+					if e.ID == evID {
+						evFile = e.File
+						break
+					}
+				}
+				if evFile != "" && IsFileAllowedForIssue(j, i, evFile) {
+					visibleCounterEvIDs = append(visibleCounterEvIDs, evID)
+				}
+			}
+			hypCopy.EvidenceIDs = visibleEvIDs
+			hypCopy.CounterEvidenceIDs = visibleCounterEvIDs
+			filteredBB.Hypotheses = append(filteredBB.Hypotheses, hypCopy)
+		}
+		t.Blackboard = filteredBB
+	}
 	t.HumanGuidance = j.HumanGuidance
 	// Start with the newest page; older thread entries remain tool-readable.
 	startMessage, relevant := 0, 0
@@ -83,18 +147,27 @@ func MakeTask(j *model.DiagnosisJob, r model.DiagnosisRun) Task {
 				copy.Memory = ""
 				copy.Followups = nil
 				copy.SchedulingProblems = nil
+				if i.Kind != "synthesis" && issue.ID != i.ID && issue.SourceIssueID != i.ID && issue.TargetIssueID != i.ID {
+					copy.Observations = nil
+					copy.Hypotheses = nil
+					copy.CausalLinks = nil
+					copy.Summary = ""
+				}
 				compact = &copy
 			}
 			t.Reports = append(t.Reports, IssueReport{ID: issue.ID, Component: issue.Component, Kind: issue.Kind, Result: compact, Unverified: issue.Unverified, Error: issue.Error})
 		}
 	}
-	// Evidence can be retrieved by ID; retain only the newest samples in context.
+	// Evidence can be retrieved by ID; retain only authorized samples in context.
 	start := len(j.Evidence) - 12
 	if start < 0 {
 		start = 0
 	}
 	bytes := 0
 	for _, item := range j.Evidence[start:] {
+		if !IsFileAllowedForIssue(j, i, item.File) {
+			continue
+		}
 		copy := item
 		bytes += len(copy.Content)
 		if bytes > 24000 {

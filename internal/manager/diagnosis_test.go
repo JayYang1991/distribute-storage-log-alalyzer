@@ -330,7 +330,7 @@ func TestDiagnosisBuiltinToolLoopAndSynthesis(t *testing.T) {
 		fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", payload)
 	}))
 	defer mock.Close()
-	if err := s.store.SaveUserAIConfig("admin", &model.AIConfig{Enabled: true, Provider: "ollama", BaseURL: mock.URL, Model: "mock"}); err != nil {
+	if err := s.store.SaveUserAIConfig("admin", &model.AIConfig{Enabled: true, Provider: "ollama", BaseURL: mock.URL, Model: "mock", ContextWindow: 32768}); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.aiSvc.ReloadKnowledge(); err != nil {
@@ -396,7 +396,7 @@ func TestDiagnosisRemoteClientEndToEnd(t *testing.T) {
 	defer modelServer.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
-	client := diagnosisclient.Client{ManagerURL: manager.URL, Token: "remote-key", Model: model.AIConfig{Enabled: true, Provider: "ollama", BaseURL: modelServer.URL, Model: "mock"}}
+	client := diagnosisclient.Client{ManagerURL: manager.URL, Token: "remote-key", Model: model.AIConfig{Enabled: true, Provider: "ollama", BaseURL: modelServer.URL, Model: "mock", ContextWindow: 32768}}
 	done := make(chan error, 1)
 	go func() { done <- client.Run(ctx) }()
 	for ctx.Err() == nil {

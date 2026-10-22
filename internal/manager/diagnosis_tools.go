@@ -23,26 +23,7 @@ import (
 )
 
 func diagnosisFileAllowed(issue model.DiagnosisIssue, path string) bool {
-	if filepath.IsAbs(path) || strings.Contains(path, "\\") || strings.Contains(path, "..") || model.IsInternalIndexFile(path) {
-		return false
-	}
-	p := strings.ToLower(filepath.ToSlash(path))
-	ext := filepath.Ext(p)
-	if ext == ".secret" || ext == ".key" || ext == ".pem" || strings.Contains(p, "/.") || strings.HasPrefix(filepath.Base(p), ".") || strings.Contains(p, "hidden/") || strings.Contains(p, "private") {
-		return false
-	}
-	if issue.Component == "" || issue.Component == "General" || issue.Kind == "root" || issue.Kind == "synthesis" {
-		return true
-	}
-	comp := strings.ToLower(issue.Component)
-	if strings.Contains(filepath.Base(p), comp) || strings.Contains(p, comp) {
-		return true
-	}
-	base := filepath.Base(p)
-	if base == "messages" || base == "syslog" || base == "dmesg" || strings.HasPrefix(base, "messages.") || strings.HasPrefix(base, "syslog.") || ext == ".conf" || ext == ".cfg" || ext == ".ini" {
-		return true
-	}
-	return false
+	return diagnosis.IsFileAllowedForIssue(&model.DiagnosisJob{}, &issue, path)
 }
 
 func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string, req diagnosis.ToolRequest) (json.RawMessage, error) {
@@ -169,6 +150,9 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 	if req.Name == "read_evidence" {
 		for _, e := range j.Evidence {
 			if e.ID == req.EvidenceID {
+				if !diagnosis.IsFileAllowedForIssue(j, i, e.File) {
+					return nil, errors.New("evidence file outside assigned component scope")
+				}
 				return json.Marshal(e)
 			}
 		}
@@ -197,15 +181,7 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 				continue
 			}
 		}
-		ok := diagnosisFileAllowed(*i, f.RelativePath)
-		if i.Kind == "synthesis" {
-			for _, component := range j.Issues {
-				if component.Kind == "component" && diagnosisFileAllowed(component, f.RelativePath) {
-					ok = true
-				}
-			}
-		}
-		if ok {
+		if diagnosis.IsFileAllowedForIssue(j, i, f.RelativePath) {
 			allowed = append(allowed, f.RelativePath)
 		}
 	}

@@ -72,6 +72,11 @@ func ValidateConfig(cfg model.DiagnosisConfig) error {
 			return errors.New("component binding must be unique and reference an expert")
 		}
 		components[b.Component] = true
+		if b.FileAccess != nil {
+			if err := ValidateComponentFileAccess(b.FileAccess); err != nil {
+				return fmt.Errorf("component %q file access invalid: %w", b.Component, err)
+			}
+		}
 	}
 	return nil
 }

@@ -60,10 +60,17 @@ type DiagnosisAgent struct {
 	ExecutorID   string   `json:"executor_id,omitempty"`
 }
 
+type ComponentFileAccess struct {
+	Mode    string   `json:"mode"`              // "legacy" or "custom"
+	Include []string `json:"include"`           // relative glob patterns; if mode == "custom" and empty, denies all
+	Exclude []string `json:"exclude,omitempty"` // relative glob patterns; exclusion takes priority
+}
+
 type DiagnosisBinding struct {
-	Component       string `json:"component"`
-	AgentID         string `json:"agent_id"`
-	FallbackAgentID string `json:"fallback_agent_id,omitempty"`
+	Component       string               `json:"component"`
+	AgentID         string               `json:"agent_id"`
+	FallbackAgentID string               `json:"fallback_agent_id,omitempty"`
+	FileAccess      *ComponentFileAccess `json:"file_access,omitempty"`
 }
 
 type DiagnosisJob struct {
