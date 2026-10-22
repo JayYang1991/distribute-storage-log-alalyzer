@@ -20,12 +20,22 @@ for agent_target in ${AGENT_CLI_TARGETS:-linux-amd64 linux-arm64 windows-amd64 w
     cp docs/AGENT_TOOLS.md "$agent_output/$agent_target/AGENT_TOOLS.md"
     cp docs/MULTI_AGENT_DIAGNOSIS.md "$agent_output/$agent_target/MULTI_AGENT_DIAGNOSIS.md"
     cp docs/MULTICA_COLLABORATION_COMPARISON.md "$agent_output/$agent_target/MULTICA_COLLABORATION_COMPARISON.md"
+    cp scripts/agent-cli/config.example.json "$agent_output/$agent_target/config.json"
     cp scripts/agent-cli/config.example.json "$agent_output/$agent_target/config.example.json"
     cp scripts/agent-cli/config.opencode.example.json "$agent_output/$agent_target/config.opencode.example.json"
     if [ "$agent_os" = windows ]; then
         cp scripts/agent-cli/install-windows-service.ps1 "$agent_output/$agent_target/"
+        cp scripts/agent-cli/start.bat "$agent_output/$agent_target/"
+        cp scripts/agent-cli/stop.bat "$agent_output/$agent_target/"
+        cp scripts/agent-cli/status.bat "$agent_output/$agent_target/"
+        cp scripts/agent-cli/run.bat "$agent_output/$agent_target/"
     else
         cp scripts/agent-cli/agent-cli.service "$agent_output/$agent_target/"
+        cp scripts/agent-cli/start.sh "$agent_output/$agent_target/"
+        cp scripts/agent-cli/stop.sh "$agent_output/$agent_target/"
+        cp scripts/agent-cli/status.sh "$agent_output/$agent_target/"
+        cp scripts/agent-cli/run.sh "$agent_output/$agent_target/"
+        chmod +x "$agent_output/$agent_target"/*.sh
     fi
 done
 python3 - "$agent_output" <<'PY'

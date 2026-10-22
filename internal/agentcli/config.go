@@ -20,6 +20,15 @@ type Config struct {
 }
 
 func DefaultConfigPath() string {
+	if exe, err := os.Executable(); err == nil {
+		colocated := filepath.Join(filepath.Dir(exe), "config.json")
+		if _, err := os.Stat(colocated); err == nil {
+			return colocated
+		}
+	}
+	if _, err := os.Stat("config.json"); err == nil {
+		return "config.json"
+	}
 	dir, err := os.UserConfigDir()
 	if err != nil {
 		return "agent-cli.json"
