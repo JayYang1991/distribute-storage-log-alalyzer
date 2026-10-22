@@ -79,7 +79,9 @@ Manager 使用 Go `crypto/rand` 生成 **16 字节随机数（128 位）**，转
 | `id` / `name` | `id` 是 Manager 绑定所用的执行器 ID，例如 `opencode-storage`；`name` 是展示名称。不要与 Manager 中的专家 ID 或 Runtime ID 混淆。 |
 | `kind` | `opencode`、`codex`、`claude`、`api` 或 `command`。 |
 | `command` | CLI/command 的原生可执行文件路径；内置 CLI 未填时按 kind 从 PATH 查找。服务推荐使用绝对路径；路径内不能附带命令参数。API 不填。 |
-| `args` | 仅 `kind=command` 可使用的参数数组，不经 shell 展开。内置 CLI 适配器禁止自定义参数，以固定协议调用。 |
+| `input_mode` | 仅 `kind=command` 自定义执行器有效：`stdin`（默认，标准 JSON `{"system","prompt"}` 输入）、`prompt_stdin`（纯文本 Prompt 输入）或 `arg`（参数传递）。 |
+| `args` | 仅 `kind=command` 可使用的参数数组。支持动态参数映射宏：`{prompt}`、`{system}`、`{model}`。内置 CLI 适配器禁止自定义参数，以固定协议调用。 |
+| `env` | 仅 `kind=command` 支持的自定义环境变量映射字典（如 `{"MY_MODEL": "{model}"}`），支持动态参数映射宏。 |
 | `model.model` | CLI 的可选模型名；OpenCode 必须使用 `opencode models` 列出的 `provider/model` 格式。未指定时使用工具本地默认模型。API 类型必填。 |
 | `api_key_env` | 仅 API 执行器用于读取模型密钥的环境变量名。OpenCode 使用它自己的登录资料或提供商环境变量。 |
 | `model.base_url` | API 类型必填，模型服务端点，例如 `https://model.example.internal/v1`；与 Manager 地址不同。 |
@@ -191,6 +193,12 @@ $env:DIAGNOSIS_RUNTIME_TOKEN = '<运行环境注册凭据>'
 # 企业自定义可执行 Agent：stdin/stdout JSON 协议
 ./agent-cli agents add --config ./config.json --id storage-agent --kind command \
   --command /opt/company/storage-agent --arg diagnostic-json
+
+# 自定义 CLI/CodeAgent 工具（使用参数映射关系宏）：
+# 在 config.json 中可直接设置：
+# "args": ["run", "--model", "{model}", "--prompt", "{prompt}"], "input_mode": "arg"
+# 或使用纯文本输入：
+# "args": ["run", "-m", "{model}"], "input_mode": "prompt_stdin"
 
 ./agent-cli agents remove --config ./config.json --id claude
 ./agent-cli check --config ./config.json

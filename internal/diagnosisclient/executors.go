@@ -18,13 +18,15 @@ import (
 // Executor configuration is local and never accepted from a Manager task.
 // command protocol: JSON {system,prompt} on stdin, one expert envelope on stdout.
 type Executor struct {
-	ID        string         `json:"id"`
-	Name      string         `json:"name"`
-	Kind      string         `json:"kind"` // api, command, codex, claude, opencode
-	Command   string         `json:"command,omitempty"`
-	Args      []string       `json:"args,omitempty"`
-	Model     model.AIConfig `json:"model,omitempty"`
-	APIKeyEnv string         `json:"api_key_env,omitempty"`
+	ID        string            `json:"id"`
+	Name      string            `json:"name"`
+	Kind      string            `json:"kind"` // api, command, codex, claude, opencode
+	Command   string            `json:"command,omitempty"`
+	InputMode string            `json:"input_mode,omitempty"` // stdin (default JSON), prompt_stdin (raw text), arg ({prompt} in args)
+	Args      []string          `json:"args,omitempty"`
+	Env       map[string]string `json:"env,omitempty"`
+	Model     model.AIConfig    `json:"model,omitempty"`
+	APIKeyEnv string            `json:"api_key_env,omitempty"`
 }
 
 func (c *Client) localExecutors() []Executor {
@@ -130,8 +132,27 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	input := ""
 	switch e.Kind {
 	case "command":
-		data, _ := json.Marshal(map[string]string{"system": system, "prompt": prompt})
-		input = string(data)
+		inputMode := strings.ToLower(strings.TrimSpace(e.InputMode))
+		hasPromptArg := false
+		for i, arg := range args {
+			if strings.Contains(arg, "{prompt}") {
+				hasPromptArg = true
+			}
+			r := strings.NewReplacer(
+				"{prompt}", prompt,
+				"{system}", system,
+				"{model}", e.Model.Model,
+			)
+			args[i] = r.Replace(arg)
+		}
+		if inputMode == "prompt_stdin" {
+			input = system + "\n\nTask:\n" + prompt
+		} else if inputMode == "arg" || hasPromptArg {
+			input = ""
+		} else {
+			data, _ := json.Marshal(map[string]string{"system": system, "prompt": prompt})
+			input = string(data)
+		}
 	case "codex":
 		if len(e.Args) > 0 {
 			return "", fmt.Errorf("codex adapter does not accept arbitrary arguments")
@@ -183,6 +204,14 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	cmd := executorCommand(ctx, path, args...)
 	cmd.Dir = dir
 	cmd.Env = executorEnvironment(c.Token)
+	for k, v := range e.Env {
+		r := strings.NewReplacer(
+			"{prompt}", prompt,
+			"{system}", system,
+			"{model}", e.Model.Model,
+		)
+		cmd.Env = replaceEnvironment(cmd.Env, k, r.Replace(v))
+	}
 	if e.Kind == "opencode" {
 		cmd.Env = openCodeEnvironment(cmd.Env)
 	}
@@ -250,7 +279,18 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		}
 		return result.Result, nil
 	default:
-		return strings.TrimSpace(stdout.String()), nil
+		out := strings.TrimSpace(stdout.String())
+		// If command output contains leading/trailing logs, attempt to extract the inner JSON object
+		if start := strings.Index(out, "{"); start >= 0 {
+			if end := strings.LastIndex(out, "}"); end > start {
+				candidate := out[start : end+1]
+				var check map[string]interface{}
+				if json.Unmarshal([]byte(candidate), &check) == nil {
+					return candidate, nil
+				}
+			}
+		}
+		return out, nil
 	}
 }
 

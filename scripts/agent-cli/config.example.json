@@ -23,6 +23,14 @@
       "command": "opencode"
     },
     {
+      "id": "codeagent",
+      "name": "Custom Command Agent (Parameter Mapping)",
+      "kind": "command",
+      "command": "codeagent",
+      "input_mode": "prompt_stdin",
+      "args": ["run", "-m", "{model}"]
+    },
+    {
       "id": "storage-api",
       "name": "Storage expert model API",
       "kind": "api",

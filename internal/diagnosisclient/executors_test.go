@@ -28,11 +28,20 @@ func TestMain(m *testing.M) {
 			os.Exit(runNativeSessionHelper(strings.TrimPrefix(kind, "session-")))
 		}
 		input, _ := io.ReadAll(os.Stdin)
-		if !strings.Contains(string(input), "test-role") {
+		if kind != "custom-mapping" && !strings.Contains(string(input), "test-role") {
 			os.Exit(8)
 		}
 		answer := `{"result":{"summary":"checked","verdict":"insufficient","unknowns":["missing context"],"memory":"checked evidence"}}`
 		switch kind {
+		case "custom-mapping":
+			argsJoined := strings.Join(os.Args[1:], " ")
+			if !strings.Contains(argsJoined, "--role test-role --task test-prompt -m custom-model") || os.Getenv("MY_CUSTOM_VAR") != "custom-model" {
+				os.Exit(5)
+			}
+			// Test leading/trailing noise to verify auto-extract JSON
+			fmt.Println("[LOG] Initializing model custom-model...")
+			fmt.Println(answer)
+			fmt.Println("[LOG] Done.")
 		case "opencode":
 			if strings.Join(os.Args[1:], " ") != "run --format json --agent dist-log-diagnosis --model provider/test" || os.Getenv("OPENCODE_PERMISSION") != `{"*":"deny"}` || !strings.Contains(os.Getenv("OPENCODE_CONFIG_CONTENT"), `"permission":"deny"`) {
 				os.Exit(6)
@@ -151,6 +160,30 @@ func TestRegistrationLogsOnlyOnInitialOrStatusChange(t *testing.T) {
 	<-done
 	_ = customLog
 	_ = logCount
+}
+
+func TestCustomCommandParameterMapping(t *testing.T) {
+	exe, _ := os.Executable()
+	t.Setenv("TEST_EXECUTOR_HELPER", "custom-mapping")
+	c := Client{WorkDir: t.TempDir(), Token: "custom-token"}
+	e := Executor{
+		ID:        "my-codeagent",
+		Kind:      "command",
+		Command:   exe,
+		InputMode: "arg",
+		Args:      []string{"--role", "{system}", "--task", "{prompt}", "-m", "{model}"},
+		Model:     model.AIConfig{Model: "custom-model"},
+		Env: map[string]string{
+			"MY_CUSTOM_VAR": "{model}",
+		},
+	}
+	answer, err := c.commandComplete(context.Background(), e, "test-role", "test-prompt")
+	if err != nil {
+		t.Fatalf("commandComplete failed: %v", err)
+	}
+	if !strings.Contains(answer, `"verdict":"insufficient"`) {
+		t.Fatalf("unexpected answer: %s", answer)
+	}
 }
 
 func TestRemoteHTTPManagerURLSupported(t *testing.T) {
