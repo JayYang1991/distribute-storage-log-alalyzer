@@ -112,15 +112,10 @@ func (r *streamingReporter) Append(text string) {
 		return
 	}
 	r.mu.Lock()
-	r.pending.WriteString(text)
-	var toSend string
-	if r.pending.Len() >= 2048 {
-		toSend = r.pending.String()
-		r.pending.Reset()
-	}
-	r.mu.Unlock()
-	if toSend != "" && r.send != nil {
-		r.send(toSend)
+	defer r.mu.Unlock()
+	// Buffer in memory without blocking stdout/stderr pipe reads (capped at 128KB)
+	if r.pending.Len() < 128*1024 {
+		r.pending.WriteString(text)
 	}
 }
 
@@ -129,6 +124,10 @@ func (r *streamingReporter) Flush() {
 		return
 	}
 	r.mu.Lock()
+	if r.pending.Len() == 0 {
+		r.mu.Unlock()
+		return
+	}
 	toSend := r.pending.String()
 	r.pending.Reset()
 	r.mu.Unlock()
@@ -245,6 +244,11 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		isResumeStr = "true"
 	}
 
+	promptFile := filepath.Join(dir, "prompt.txt")
+	systemFile := filepath.Join(dir, "system.txt")
+	_ = os.WriteFile(promptFile, []byte(prompt), 0600)
+	_ = os.WriteFile(systemFile, []byte(system), 0600)
+
 	switch e.Kind {
 	case "command":
 		inputMode := strings.ToLower(strings.TrimSpace(e.InputMode))
@@ -255,12 +259,14 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		args = append([]string{}, chosenArgs...)
 		hasPromptArg := false
 		for i, arg := range args {
-			if strings.Contains(arg, "{prompt}") {
+			if strings.Contains(arg, "{prompt}") || strings.Contains(arg, "{prompt_file}") {
 				hasPromptArg = true
 			}
 			r := strings.NewReplacer(
 				"{prompt}", prompt,
+				"{prompt_file}", promptFile,
 				"{system}", system,
+				"{system_file}", systemFile,
 				"{model}", e.Model.Model,
 				"{session_id}", sessID,
 				"{issue_id}", issueID,
@@ -276,6 +282,8 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 			} else {
 				input = system + "\n\nTask:\n" + prompt
 			}
+		} else if inputMode == "stdin_prompt_only" || inputMode == "raw_prompt" {
+			input = prompt
 		} else if inputMode == "arg" || hasPromptArg {
 			input = ""
 		} else {
@@ -341,7 +349,9 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	for k, v := range e.Env {
 		r := strings.NewReplacer(
 			"{prompt}", prompt,
+			"{prompt_file}", promptFile,
 			"{system}", system,
+			"{system_file}", systemFile,
 			"{model}", e.Model.Model,
 			"{session_id}", sessID,
 			"{issue_id}", issueID,
@@ -390,7 +400,7 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		flushDone := make(chan struct{})
 		defer close(flushDone)
 		go func() {
-			ticker := time.NewTicker(1 * time.Second)
+			ticker := time.NewTicker(1500 * time.Millisecond)
 			defer ticker.Stop()
 			for {
 				select {
@@ -426,7 +436,7 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		if errOutput != "" {
 			return "", fmt.Errorf("agent executable %q failed (%v): %s", command, err, errOutput)
 		}
-		return "", fmt.Errorf("agent executable %q failed (%v); inspect local executor installation/login", command, err)
+		return "", fmt.Errorf("agent executable %q failed (%v); 无标准输出或错误输出 (input_mode=%q, input_len=%d, args=%d). 请在终端直接执行验证命令或检查是否需要登录/环境配置", command, err, e.InputMode, len(input), len(args))
 	}
 	switch e.Kind {
 	case "opencode":

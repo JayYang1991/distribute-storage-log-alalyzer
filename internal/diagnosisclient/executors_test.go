@@ -32,7 +32,7 @@ func TestMain(m *testing.M) {
 			os.Exit(runNativeSessionHelper(strings.TrimPrefix(kind, "session-")))
 		}
 		input, _ := io.ReadAll(os.Stdin)
-		if kind != "custom-mapping" && kind != "mode2-helper" && kind != "streaming-helper" && !strings.Contains(string(input), "test-role") {
+		if kind != "custom-mapping" && kind != "mode2-helper" && kind != "streaming-helper" && kind != "prompt-file-mapping" && !strings.Contains(string(input), "test-role") {
 			os.Exit(8)
 		}
 		answer := `{"result":{"summary":"checked","verdict":"insufficient","unknowns":["missing context"],"memory":"checked evidence"}}`
@@ -59,6 +59,17 @@ func TestMain(m *testing.M) {
 			fmt.Println("[LOG] Initializing model custom-model...")
 			fmt.Println(answer)
 			fmt.Println("[LOG] Done.")
+		case "prompt-file-mapping":
+			argsJoined := strings.Join(os.Args[1:], " ")
+			promptPath := os.Getenv("EXPECTED_PROMPT_FILE")
+			if promptPath == "" || !strings.Contains(argsJoined, "--file "+promptPath) {
+				os.Exit(7)
+			}
+			content, err := os.ReadFile(promptPath)
+			if err != nil || string(content) != "test-file-prompt" {
+				os.Exit(7)
+			}
+			fmt.Println(answer)
 		case "opencode":
 			if strings.Join(os.Args[1:], " ") != "run --format json --agent dist-log-diagnosis --model provider/test" || os.Getenv("OPENCODE_PERMISSION") != `{"*":"deny"}` || !strings.Contains(os.Getenv("OPENCODE_CONFIG_CONTENT"), `"permission":"deny"`) {
 				os.Exit(6)
@@ -197,6 +208,31 @@ func TestCustomCommandParameterMapping(t *testing.T) {
 	answer, err := c.commandComplete(context.Background(), e, "test-role", "test-prompt")
 	if err != nil {
 		t.Fatalf("commandComplete failed: %v", err)
+	}
+	if !strings.Contains(answer, `"verdict":"insufficient"`) {
+		t.Fatalf("unexpected answer: %s", answer)
+	}
+}
+
+func TestPromptFileParameterMapping(t *testing.T) {
+	exe, _ := os.Executable()
+	t.Setenv("TEST_EXECUTOR_HELPER", "prompt-file-mapping")
+	workDir := t.TempDir()
+	c := Client{WorkDir: workDir, Token: "custom-token"}
+	e := Executor{
+		ID:        "codeagent-file",
+		Kind:      "command",
+		Command:   exe,
+		InputMode: "arg",
+		Args:      []string{"--file", "{prompt_file}"},
+	}
+	// Run commandCompleteIn in an explicit directory so we can verify the file path
+	dir := filepath.Join(workDir, "test-exec-1")
+	_ = os.MkdirAll(dir, 0700)
+	t.Setenv("EXPECTED_PROMPT_FILE", filepath.Join(dir, "prompt.txt"))
+	answer, err := c.commandCompleteIn(context.Background(), e, "test-system", "test-file-prompt", dir, nil)
+	if err != nil {
+		t.Fatalf("commandCompleteIn failed: %v", err)
 	}
 	if !strings.Contains(answer, `"verdict":"insufficient"`) {
 		t.Fatalf("unexpected answer: %s", answer)

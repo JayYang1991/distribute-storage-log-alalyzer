@@ -86,15 +86,67 @@
       try {
         const job = await this.multiAgentRequest("jobs/" + encodeURIComponent(id));
         if (el("ma-job-select").value !== id) return;
-        const changed = this.multiAgentJob?.id !== job.id || this.multiAgentJob?.revision !== job.revision;
+        const prevJob = this.multiAgentJob;
         this.multiAgentJob = job;
-        if (changed || !el("ma-issues").childElementCount) this.renderMultiAgentJob();
+
+        const structuralChanged = !prevJob || prevJob.id !== job.id ||
+          prevJob.status !== job.status ||
+          (prevJob.issues || []).length !== (job.issues || []).length ||
+          (prevJob.problems || []).length !== (job.problems || []).length ||
+          (prevJob.runs || []).length !== (job.runs || []).length ||
+          (prevJob.runs || []).some((run, idx) => run.status !== job.runs[idx]?.status) ||
+          prevJob.issues.some((issue, idx) => issue.status !== job.issues[idx]?.status || issue.phase !== job.issues[idx]?.phase);
+
+        if (structuralChanged || !el("ma-issues").childElementCount) {
+          this.renderMultiAgentJob();
+        } else {
+          this.updateMultiAgentLiveProgress();
+        }
+
         if (job.issues[0].status === "in_progress" && this.isMultiAgentCenterVisible()) {
           const hasRunning = (job.runs || []).some(run => run.status === "running");
           const interval = hasRunning ? 1500 : 3000;
           this.multiAgentTimer = setTimeout(() => this.selectMultiAgentJob(id), interval);
         }
       } catch (error) { el("ma-message").textContent = error.message; }
+    },
+
+    updateMultiAgentLiveProgress() {
+      const job = this.multiAgentJob;
+      if (!job) return;
+      const components = job.issues.filter(issue => issue.kind === "component");
+      const submitted = components.filter(issue => !issue.unverified && ["in_review", "done"].includes(issue.status)).length;
+      const checks = job.issues.filter(issue => issue.kind === "verification");
+      const gaps = job.issues.filter(issue => issue.unverified && issue.kind !== "root");
+      const progEl = el("ma-progress");
+      if (progEl) {
+        progEl.textContent = `${states[job.issues[0].status]} · 组件结果 ${submitted}/${components.length} · 交叉验证 ${checks.filter(issue => !issue.unverified && ["in_review", "done"].includes(issue.status)).length}/${checks.length} · 未完成验证 ${gaps.length} · 调度异常 ${(job.problems || []).length} · 证据 ${(job.evidence || []).length} · 配置版本 ${job.config.revision}`;
+      }
+      const issue = job.issues.find(item => item.id === this.multiAgentDetailID);
+      if (issue) {
+        const runs = (job.runs || []).filter(run => run.issue_id === issue.id);
+        const activeRun = runs.slice(-1)[0];
+        const detail = el("ma-detail");
+        if (detail && activeRun) {
+          const terminalPre = detail.querySelector(".ma-terminal-block pre.ma-agent-terminal");
+          const summaryEl = detail.querySelector(".ma-terminal-summary");
+          const isRunning = activeRun.status === "running";
+          const statusIcon = isRunning ? "🟢 [运行中]" : (activeRun.status === "failed" ? "🔴 [执行失败]" : "⚪ [已完成]");
+          if (summaryEl) {
+            summaryEl.textContent = `🖥️ Agent 执行过程输出 ${statusIcon} · ${activeRun.id} · 环境: ${activeRun.runtime_id || "本地"}`;
+          }
+          if (terminalPre) {
+            const outputText = activeRun.output ? activeRun.output : (isRunning ? "Agent 正在启动并执行任务，等待第一批输出..." : "本次运行无标准控制台输出。");
+            if (terminalPre.textContent !== outputText) {
+              const shouldScroll = terminalPre.scrollTop + terminalPre.clientHeight >= terminalPre.scrollHeight - 30 || isRunning;
+              terminalPre.textContent = outputText;
+              if (shouldScroll) {
+                terminalPre.scrollTop = terminalPre.scrollHeight;
+              }
+            }
+          }
+        }
+      }
     },
 
     renderMultiAgentJob() {
@@ -224,9 +276,11 @@
       if (!issue) { detail.replaceChildren(); detail.dataset.version = ""; return; }
       const runs = (job.runs || []).filter(run => run.issue_id === issue.id);
       const activeRun = runs.slice(-1)[0];
-      const outputLen = activeRun?.output ? activeRun.output.length : 0;
-      const version = `${job.id}:${job.revision}:${issue.id}:${issue.memory_revision}:${issue.status}:${(job.evidence || []).length}:${runs.length}:${outputLen}:${activeRun?.status}`;
-      if (detail.dataset.version === version) return;
+      const version = `${job.id}:${issue.id}:${issue.memory_revision}:${issue.status}:${(job.evidence || []).length}:${runs.length}:${activeRun?.id}:${activeRun?.status}`;
+      if (detail.dataset.version === version) {
+        this.updateMultiAgentLiveProgress();
+        return;
+      }
       detail.dataset.version = version;
       detail.replaceChildren();
       detail.append(text("h4", issue.title));
