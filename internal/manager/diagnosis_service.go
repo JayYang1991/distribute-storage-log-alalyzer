@@ -100,6 +100,9 @@ func (s *Server) claimDiagnosis(runtime string) (*diagnosis.Task, error) {
 		}
 	}
 	for _, j := range jobs {
+		if len(j.Issues) == 0 || j.Issues[0].Status != "in_progress" {
+			continue
+		}
 		for _, r := range j.Runs {
 			if r.RuntimeID == runtime && r.Status == "running" {
 				return nil, nil
@@ -191,7 +194,7 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 					if e != nil {
 						return e
 					}
-					r.LeaseUntil = now.Add(j.Config.GetAgentTimeout())
+					r.LeaseUntil = now.Add(3 * time.Minute)
 					return nil
 				})
 				if err != nil {

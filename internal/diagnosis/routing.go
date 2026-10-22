@@ -9,10 +9,37 @@ import (
 )
 
 func QueueTimeout(cfg model.DiagnosisConfig) time.Duration {
-	if cfg.QueueTimeoutSec == 0 {
-		return 120 * time.Second
+	if cfg.QueueTimeoutSec <= 0 {
+		return 600 * time.Second
 	}
 	return time.Duration(cfg.QueueTimeoutSec) * time.Second
+}
+
+func isAgentBusyInJob(j *model.DiagnosisJob, issue *model.DiagnosisIssue, now time.Time) bool {
+	a := Agent(j, issue.AgentID)
+	if a.ID == "" {
+		return false
+	}
+	for _, r := range j.Runs {
+		if r.Status != "running" || r.IssueID == issue.ID {
+			continue
+		}
+		if !now.Before(r.LeaseUntil) || !now.Before(r.Deadline) {
+			continue
+		}
+		otherIssue := Issue(j, r.IssueID)
+		if otherIssue != nil && otherIssue.AgentID == issue.AgentID {
+			return true
+		}
+		if a.Executor == "remote" {
+			for _, rtID := range a.RuntimeIDs {
+				if rtID == r.RuntimeID {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func containsString(items []string, value string) bool {
@@ -214,6 +241,13 @@ func MaintainQueues(j *model.DiagnosisJob, now time.Time, unavailable func(model
 			if i.QueuedAt.IsZero() {
 				i.QueuedAt = now
 				changed = true
+				continue
+			}
+			if isAgentBusyInJob(j, i, now) {
+				if now.Sub(i.QueuedAt) > 30*time.Second {
+					i.QueuedAt = now
+					changed = true
+				}
 				continue
 			}
 			if now.Sub(i.QueuedAt) < QueueTimeout(j.Config) {

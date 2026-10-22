@@ -154,3 +154,55 @@ func TestDiagnosisSREFailureTerminatesAndAllowsSessionCleanup(t *testing.T) {
 		t.Fatal("terminal failure emitted repeated problems", err)
 	}
 }
+
+func TestClaimDiagnosisIgnoresZombieRunsInCompletedJobs(t *testing.T) {
+	s, wf := diagnosisServer(t)
+	rt := model.DiagnosisRuntime{ID: "worker-rt", Approved: true, LastSeen: time.Now()}
+	if err := s.store.SaveDiagnosisRuntime(rt); err != nil {
+		t.Fatal(err)
+	}
+	cfg := model.DiagnosisConfig{
+		Agents: []model.DiagnosisAgent{
+			{ID: "worker-agent", Executor: "remote", RuntimeIDs: []string{"worker-rt"}, Instructions: "diagnose"},
+		},
+		Bindings:   []model.DiagnosisBinding{{Component: "storage", AgentID: "worker-agent"}},
+		SREAgentID: "worker-agent",
+	}
+
+	// 1. Create a historical completed/failed job that has a zombie "running" run
+	oldJob, err := diagnosis.NewJob("admin", "archive", wf, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldJob.Issues[0].Status = "failed"
+	oldJob.Runs = append(oldJob.Runs, model.DiagnosisRun{
+		ID:        "run-zombie",
+		RuntimeID: "worker-rt",
+		IssueID:   oldJob.Issues[0].ID,
+		Status:    "running",
+	})
+	if err = s.store.CreateDiagnosis(oldJob); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Create a new in_progress job for the same worker runtime
+	newJob, err := diagnosis.NewJob("admin", "archive", wf, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.store.CreateDiagnosis(newJob); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Worker polls to claim task. Zombie run from oldJob must NOT block claim!
+	task, err := s.claimDiagnosis("worker-rt")
+	if err != nil {
+		t.Fatalf("unexpected error claiming diagnosis: %v", err)
+	}
+	if task == nil {
+		t.Fatal("expected task to be claimed, but got nil (blocked by zombie run in completed job)")
+	}
+	if task.JobID != newJob.ID {
+		t.Fatalf("expected claimed task from newJob %s, got %s", newJob.ID, task.JobID)
+	}
+}

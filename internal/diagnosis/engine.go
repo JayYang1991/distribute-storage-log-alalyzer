@@ -49,7 +49,7 @@ func ValidateConfig(cfg model.DiagnosisConfig) error {
 		return errors.New("general fallback must reference an administrator-defined expert")
 	}
 	if cfg.QueueTimeoutSec != 0 && (cfg.QueueTimeoutSec < 30 || cfg.QueueTimeoutSec > 3600) {
-		return errors.New("queue_timeout_sec must be 0 (120 seconds) or 30..3600")
+		return errors.New("queue_timeout_sec must be 0 (600 seconds) or 30..3600")
 	}
 	if cfg.DebateRoundsLimit < 0 || cfg.DebateRoundsLimit > 5 {
 		return errors.New("debate_rounds_limit must be 0 (default 2) or 1..5")
@@ -267,7 +267,7 @@ func Claim(j *model.DiagnosisJob, runtime string, now time.Time, capabilities ..
 		issue.QueuedAt = time.Time{}
 		issue.Attempts++
 		agentTimeout := j.Config.GetAgentTimeout()
-		r := model.DiagnosisRun{ID: ID("run-"), IssueID: issue.ID, RuntimeID: runtime, Status: "running", StartedAt: now, LeaseUntil: now.Add(agentTimeout), Deadline: now.Add(agentTimeout)}
+		r := model.DiagnosisRun{ID: ID("run-"), IssueID: issue.ID, RuntimeID: runtime, Status: "running", StartedAt: now, LeaseUntil: now.Add(3 * time.Minute), Deadline: now.Add(agentTimeout)}
 		r.MessageSequence = len(j.Messages)
 		j.Runs = append(j.Runs, r)
 		Event(j, issue.ID, "run.started", "已分配至 "+runtime)
@@ -310,8 +310,7 @@ func Checkpoint(j *model.DiagnosisJob, runID, runtime, memory, phase, logChunk s
 		}
 		j.Revision++
 	}
-	agentTimeout := j.Config.GetAgentTimeout()
-	r.LeaseUntil = now.Add(agentTimeout)
+	r.LeaseUntil = now.Add(3 * time.Minute)
 	if phase != "" && phase != issue.Phase {
 		issue.Phase = phase
 		Event(j, issue.ID, "issue.progress", phase)

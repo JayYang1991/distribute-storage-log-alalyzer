@@ -90,3 +90,115 @@ func TestJobOverallTimeoutInMaintainQueues(t *testing.T) {
 		t.Fatalf("expected insufficient verdict on timeout, got %v", j.Issues[0].Result)
 	}
 }
+
+func TestDiagnosisHeartbeatLeaseAndReap(t *testing.T) {
+	j := fixture(t)
+	now := time.Now()
+	r, err := Claim(j, "builtin", now)
+	if err != nil || r == nil {
+		t.Fatal(err)
+	}
+	// Initial lease is now + 3 minutes, deadline is now + 30 minutes
+	if diff := r.LeaseUntil.Sub(now); diff < 2*time.Minute || diff > 4*time.Minute {
+		t.Fatalf("expected LeaseUntil around 3m, got %v", diff)
+	}
+	if diff := r.Deadline.Sub(now); diff < 29*time.Minute || diff > 31*time.Minute {
+		t.Fatalf("expected Deadline around 30m, got %v", diff)
+	}
+
+	// At now + 2m, checkpoint extends LeaseUntil to (now + 2m) + 3m = now + 5m
+	now2 := now.Add(2 * time.Minute)
+	if err := Checkpoint(j, r.ID, "builtin", "working", "searching", "chunk", 0, now2); err != nil {
+		t.Fatal(err)
+	}
+	r = &j.Runs[0]
+	if diff := r.LeaseUntil.Sub(now2); diff < 2*time.Minute || diff > 4*time.Minute {
+		t.Fatalf("expected refreshed LeaseUntil around 3m from now2, got %v", diff)
+	}
+
+	// At now + 2m30s, run should still be active because LeaseUntil is now + 5m
+	Reap(j, now.Add(2*time.Minute+30*time.Second))
+	if j.Runs[0].Status != "running" {
+		t.Fatalf("expected run to still be running, got %s", j.Runs[0].Status)
+	}
+
+	// If no further checkpoint arrives, at now + 5m1s (> LeaseUntil), Reap times out the run
+	nowCrash := now.Add(5*time.Minute + time.Second)
+	Reap(j, nowCrash)
+	if j.Runs[0].Status != "timed_out" {
+		t.Fatalf("expected run to be timed_out after lease expiration, got %s", j.Runs[0].Status)
+	}
+}
+
+func TestMaintainQueues_RuntimeBusyInJobDoesNotTimeout(t *testing.T) {
+	cfg := model.DiagnosisConfig{
+		Agents: []model.DiagnosisAgent{
+			{ID: "expert", Instructions: "inspect", Executor: "builtin"},
+		},
+		Bindings: []model.DiagnosisBinding{
+			{Component: "storage", AgentID: "expert"},
+			{Component: "network", AgentID: "expert"},
+		},
+		SREAgentID: "expert",
+	}
+	j, err := NewJob("alice", "archive", "storage and network failure", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	// Claim first issue
+	r, err := Claim(j, "builtin", now)
+	if err != nil || r == nil {
+		t.Fatal(err)
+	}
+	// Verify job has multiple issues
+	if len(j.Issues) < 3 {
+		t.Fatalf("expected at least 3 issues, got %d", len(j.Issues))
+	}
+	// The other issue should be ready
+	issue2 := &j.Issues[2]
+	if !Ready(j, issue2) {
+		t.Fatalf("expected issue2 to be ready")
+	}
+
+	// Heartbeat checkpoints every 2 minutes simulate active agent reporting progress
+	for step := 2 * time.Minute; step <= 10*time.Minute; step += 2 * time.Minute {
+		curIssue := Issue(j, r.IssueID)
+		if err := Checkpoint(j, r.ID, "builtin", "", "searching", "", curIssue.MemoryRevision, now.Add(step)); err != nil {
+			t.Fatalf("checkpoint at %v failed: %v", step, err)
+		}
+	}
+
+	// Advance time past default QueueTimeout (600s = 10m)
+	now700 := now.Add(700 * time.Second)
+	_ = MaintainQueues(j, now700, func(model.DiagnosisAgent) string { return "" })
+	// Since expert is busy with Run 1, Issue 2 should NOT time out
+	if issue2.Status == "blocked" || issue2.Unverified {
+		t.Fatalf("issue2 timed out while agent was busy in job: status=%s, error=%s", issue2.Status, issue2.Error)
+	}
+	for _, p := range j.Problems {
+		if p.IssueID == issue2.ID && p.Code == "queue_timeout" {
+			t.Fatalf("queue_timeout reported while agent was busy in job: %v", p)
+		}
+	}
+
+	// Now complete Run 1
+	if err := Complete(j, r.ID, "builtin", finding(), 0, now700); err != nil {
+		t.Fatal(err)
+	}
+
+	// After completing Run 1, if another 650s passes with nobody claiming Issue 2, it should timeout
+	nowFree := now700.Add(650 * time.Second)
+	MaintainQueues(j, nowFree, func(model.DiagnosisAgent) string { return "" })
+	// Since expert is no longer busy and 650s > 600s, issue2 should have timed out
+	hasTimeout := false
+	for _, p := range j.Problems {
+		if p.IssueID == issue2.ID && p.Code == "queue_timeout" {
+			hasTimeout = true
+			break
+		}
+	}
+	if !hasTimeout {
+		t.Fatalf("expected queue_timeout after agent became free and QueueTimeout elapsed")
+	}
+}

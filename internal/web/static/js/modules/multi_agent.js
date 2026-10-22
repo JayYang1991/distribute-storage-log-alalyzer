@@ -289,7 +289,7 @@
         if (run) progress += ` · 环境：${run.runtime_id} · ${Math.max(0, Math.floor(((run.status === "running" ? Date.now() : new Date(run.completed_at).getTime()) - new Date(run.started_at).getTime()) / 1000))} 秒`;
         node.append(text("p", progress));
         if (issue.error) node.append(text("p", "问题原因：" + issue.error));
-        if (issue.status === "todo" && issue.queued_at && new Date(issue.queued_at).getTime() > 0) node.append(text("p", `本级排队期限：${new Date(new Date(issue.queued_at).getTime() + (job.config.queue_timeout_sec || 120) * 1000).toLocaleString()}`));
+        if (issue.status === "todo" && issue.queued_at && new Date(issue.queued_at).getTime() > 0) node.append(text("p", `本级排队期限：${new Date(new Date(issue.queued_at).getTime() + (job.config.queue_timeout_sec || 600) * 1000).toLocaleString()}`));
         if (issue.question) node.append(text("p", "验证问题：" + issue.question));
         if (issue.status === "todo") {
           const pending = (issue.dependencies || []).filter(id => !["in_review", "done"].includes(job.issues.find(item => item.id === id)?.status));
@@ -548,7 +548,7 @@
       });
       el("ma-sre-agent").value = cfg.sre_agent_id || "";
       el("ma-general-agent").value = cfg.general_agent_id || "";
-      el("ma-queue-timeout").value = cfg.queue_timeout_sec || 120;
+      el("ma-queue-timeout").value = cfg.queue_timeout_sec || 600;
       if (el("ma-agent-timeout")) el("ma-agent-timeout").value = cfg.agent_timeout_sec || 1800;
       if (el("ma-job-timeout")) el("ma-job-timeout").value = cfg.job_timeout_hours || 8;
       if (el("ma-debate-rounds")) el("ma-debate-rounds").value = cfg.debate_rounds_limit || 2;
