@@ -93,7 +93,9 @@ type DiagnosisJob struct {
 	Messages        []DiagnosisMessage       `json:"messages,omitempty"`
 	CoverageRecords []AnalysisCoverageRecord `json:"coverage_records,omitempty"`
 	Blackboard      IncidentBlackboard       `json:"blackboard"`
-	HumanGuidance   []DiagnosisHumanGuidance `json:"human_guidance,omitempty"`
+	HumanGuidance              []DiagnosisHumanGuidance     `json:"human_guidance,omitempty"`
+	AdditionalEvidenceRequests []AdditionalEvidenceRequest  `json:"additional_evidence_requests,omitempty"`
+	ToolBudgets                map[string]*ToolBudgetRecord `json:"tool_budgets,omitempty"`
 }
 
 // DiagnosisMessage is a platform-authored request/reply/challenge, never a model-supplied
@@ -329,3 +331,85 @@ type DiagnosisHumanGuidance struct {
 	Content   string    `json:"content"`
 	CreatedAt time.Time `json:"created_at"`
 }
+
+// ToolBudgetRecord tracks categorized invocation limits and remaining budgets per issue.
+type ToolBudgetRecord struct {
+	IssueID                 string `json:"issue_id"`
+	MetadataUsed            int    `json:"metadata_used"`
+	MetadataMax             int    `json:"metadata_max"`
+	ScanningUsed            int    `json:"scanning_used"`
+	ScanningMax             int    `json:"scanning_max"`
+	CollaborationUsed       int    `json:"collaboration_used"`
+	CollaborationMax        int    `json:"collaboration_max"`
+	LowBudgetWarningTrigger bool   `json:"low_budget_warning_trigger,omitempty"`
+}
+
+// RemainingMetadata returns remaining metadata calls.
+func (b *ToolBudgetRecord) RemainingMetadata() int {
+	rem := b.MetadataMax - b.MetadataUsed
+	if rem < 0 {
+		return 0
+	}
+	return rem
+}
+
+// RemainingScanning returns remaining scanning calls.
+func (b *ToolBudgetRecord) RemainingScanning() int {
+	rem := b.ScanningMax - b.ScanningUsed
+	if rem < 0 {
+		return 0
+	}
+	return rem
+}
+
+// RemainingCollaboration returns remaining collaboration calls.
+func (b *ToolBudgetRecord) RemainingCollaboration() int {
+	rem := b.CollaborationMax - b.CollaborationUsed
+	if rem < 0 {
+		return 0
+	}
+	return rem
+}
+
+// AdditionalEvidenceRequest represents a structured request for missing data.
+type AdditionalEvidenceRequest struct {
+	ID                       string    `json:"id"`
+	IssueID                  string    `json:"issue_id"`
+	AgentID                  string    `json:"agent_id,omitempty"`
+	MissingType              string    `json:"missing_type"` // file, metric, config, log
+	TargetNode               string    `json:"target_node,omitempty"`
+	TargetIdentifier         string    `json:"target_identifier"` // filename, metric name, device
+	TimeWindow               string    `json:"time_window,omitempty"`
+	Reason                   string    `json:"reason"`
+	HypothesisID             string    `json:"hypothesis_id,omitempty"`
+	SuggestedReadOnlyCommand string    `json:"suggested_read_only_command,omitempty"`
+	Status                   string    `json:"status"` // pending, fulfilled, unavailable
+	CreatedAt                time.Time `json:"created_at"`
+	UpdatedAt                time.Time `json:"updated_at"`
+}
+
+// BaselineDiscoveryItem describes an authorized baseline archive candidate.
+type BaselineDiscoveryItem struct {
+	ArchiveID           string   `json:"archive_id"`
+	ArchiveName         string   `json:"archive_name"`
+	ClusterVersion      string   `json:"cluster_version,omitempty"`
+	NodeRoles           []string `json:"node_roles,omitempty"`
+	TimeWindow          string   `json:"time_window,omitempty"`
+	IsComparable        bool     `json:"is_comparable"`
+	IncomparableReasons []string `json:"incomparable_reasons,omitempty"`
+	Completeness        string   `json:"completeness,omitempty"`
+	HealthNotice        string   `json:"health_notice"`
+}
+
+// DiagnosticKnowledgeItem represents an entry retrieved from local knowledge/rules.
+type DiagnosticKnowledgeItem struct {
+	Source             string   `json:"source"` // fault_rule, glossary, noise_shield, manual
+	Key                string   `json:"key"`
+	Title              string   `json:"title"`
+	Content            string   `json:"content"`
+	ApplicableServices []string `json:"applicable_services,omitempty"`
+	ApplicableVersion  string   `json:"applicable_version,omitempty"`
+	KnowledgeVersion   string   `json:"knowledge_version"`
+	Suggestion         string   `json:"suggestion,omitempty"`
+}
+

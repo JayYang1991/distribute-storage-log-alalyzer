@@ -27,6 +27,9 @@ Agent CLI 通过 Manager 的受控工具网关调用日志能力；日志不必�
 | 证据回查 | `read_evidence` | 按 ID 查询本 Job 已登记、可共享的证据 |
 | 事件黑板 | `read_blackboard`、`post_blackboard_event`、`post_blackboard_hypothesis` | 增量分页读取；事实事件强制证据校验，发生时间与登记时间解耦；假设支持版本冲突检查与历史记录 |
 | 协作互证 | `list_collaborators`、`request_verification`、`read_collaboration`、`spawn_specialist_inquiry` | 专家目录、创建验证子 Issue、动态招募专家、持久化请求与回复、原 Issue/session 续跑 |
+| 故障知识库检索 | `search_diagnostic_knowledge` | 检索本地故障规则、术语表、噪声抑制与专家手册；作为解释依据，不替代故障证据，不访问外网 |
+| 基线发现与比较 | `discover_baselines`、`compare_baseline` | 发现授权基线归档，核验版本/角色/完整性可比性（不得默认最新归档为健康基线），跨归档受限差分 |
+| 结构化补采请求 | `request_additional_evidence` | 生成缺失文件/指标/日志的补采请求与只读采集命令建议；保留证据血统，不自动执行远程修复 |
 | 工具发现 | `list_tools` | Manager 实际支持的目录、参数、说明和示例；query 可指定一个工具，只读取详细帮助 |
 
 这是**当前诊断 Job 的只读探查能力**。组件专家使用管理员分配的文件范围，SRE 使用本业务流组件的文件合集；global 不表示整台机器、全部租户或所有日志包。历史 Job 的配置快照不自动扩大权限。任意跨包比较、上传/删除日志、修改权限、执行用户脚本或磁盘操作不通过这些诊断工具开放。图表生成、集群管理等其他页面功能也不等于客户端中的任意操作工具。
@@ -101,6 +104,27 @@ compare_time_ranges 参数为 file、start_time/end_time（A）、start_time_b/e
 ### 4. 请求调用链路追踪 (`trace_request`)
 - `trace_request`: 传入 `trace_id`（如 Request ID、Op ID）。在授权文件范围内聚合该 Trace 经过的所有跳步（stages）。
 - 区分 `enqueue`、`dispatch`、`process`、`retry`、`ack`、`failure` 各阶段，计算跳步间延迟与总持续耗时。自动统计 `retries_detected`、标注 `failure_points`、检测链路完整度（`link_incomplete`）及潜在 ID 复用（`potential_id_reuse`），所有跳步保留物理行号和证据依据。
+
+## 工具预算、知识与补采闭环
+
+### 1. 分类成本预算与上下文控制
+- 工具调用按业务类别分类核算硬上限：元数据查询（`metadata`: 50 次）、重扫描/计算（`scanning`: 30 次）、专家互证与补采（`collaboration`: 15 次）。
+- 当某类别剩余额度 <= 2 时，响应自动返回 `budget_warning`，提醒模型及时预留总结机会，持久化已取得证据与 unknowns。
+- 缓存键包含 `archive_id`、`file_version`、`rule_version`、`scope_hash`、`query_hash` 及解析器版本，彻底杜绝跨权限缓存泄露。
+
+### 2. 诊断知识库检索 (`search_diagnostic_knowledge`)
+- 参数：`query`、`component`、`software_version`、`error_code`、`config_key`、`limit`。
+- 本地检索故障规则库、企业专有术语表、误报噪声过滤规则及管理员维护的专家手册。
+- 返回适用组件、版本与更新时间戳。知识作为诊断线索与解释依据，严禁替代当前故障的物理证据；完全离线，不默认连接外部网络。
+
+### 3. 基线发现与受限差分 (`discover_baselines` / `compare_baseline`)
+- `discover_baselines`: 扫描经用户授权可访问的其他归档包，系统级自动核验版本、节点角色、时间跨度及文件采集完整性是否可比；在结果中强制输出健康警示，**严禁默认将“最新归档”当做健康基线**。
+- `compare_baseline`: 参数包括 `baseline_archive_id`、`file`、`baseline_file`、`mode`。两端归档均重新经过当前 Issue 的授权范围校验，比对配置或行级差异，返回新增/缺失行统计与样例。
+
+### 4. 结构化补采请求 (`request_additional_evidence`)
+- 参数：`missing_type`（`file`、`metric`、`config`、`log`）、`target_identifier`、`target_node`、`time_window`、`reason`、`hypothesis_id`、`suggested_read_only_command`。
+- 将缺失信息与只读排查建议登记到任务的 `additional_evidence_requests`，追踪 `pending`/`fulfilled`/`unavailable` 状态。
+- **安全保障**：仅生成结构化只读采集建议与补采记录，严格禁止平台或客户端自动执行远程写入、重启或修复操作。
 
 ## 升级与验证
 

@@ -229,10 +229,23 @@ type ToolRequest struct {
 	Metric                string                   `json:"metric,omitempty"`
 	Device                string                   `json:"device,omitempty"`
 	Aggregation           string                   `json:"aggregation,omitempty"`
-	StepSeconds           int                      `json:"step_seconds,omitempty"`
-	TraceID               string                   `json:"trace_id,omitempty"`
-	AgentID               string                   `json:"agent_id,omitempty"`
-	Question              string                   `json:"question,omitempty"`
+	StepSeconds              int                      `json:"step_seconds,omitempty"`
+	TraceID                  string                   `json:"trace_id,omitempty"`
+	AgentID                  string                   `json:"agent_id,omitempty"`
+	Question                 string                   `json:"question,omitempty"`
+	ErrorCode                string                   `json:"error_code,omitempty"`
+	SoftwareVersion          string                   `json:"software_version,omitempty"`
+	ConfigKey                string                   `json:"config_key,omitempty"`
+	BaselineArchiveID        string                   `json:"baseline_archive_id,omitempty"`
+	BaselineFile             string                   `json:"baseline_file,omitempty"`
+	Mode                     string                   `json:"mode,omitempty"`
+	MissingType              string                   `json:"missing_type,omitempty"`
+	TargetNode               string                   `json:"target_node,omitempty"`
+	TargetIdentifier         string                   `json:"target_identifier,omitempty"`
+	TimeWindow               string                   `json:"time_window,omitempty"`
+	Reason                   string                   `json:"reason,omitempty"`
+	HypothesisID             string                   `json:"hypothesis_id,omitempty"`
+	SuggestedReadOnlyCommand string                   `json:"suggested_read_only_command,omitempty"`
 }
 
 func unwrapToolParams(data []byte) []byte {

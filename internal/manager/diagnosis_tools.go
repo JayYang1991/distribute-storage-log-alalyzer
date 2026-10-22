@@ -42,20 +42,18 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 		return nil, err
 	}
 	i := diagnosis.Issue(j, r.IssueID)
-	// Count calls before I/O, including invalid requests, to bound remote clients.
+	// Count calls before I/O, including invalid requests, to bound remote clients with categorized budgets.
+	var budgetWarning string
 	err = s.store.UpdateDiagnosis(jobID, func(job *model.DiagnosisJob) error {
 		if _, e := diagnosis.ActiveRun(job, runID, runtime, time.Now()); e != nil {
 			return e
 		}
-		calls := 0
-		for _, e := range job.Events {
-			if e.Type == "tool.called" && e.Message == runID {
-				calls++
-			}
+		// Categorized budget enforcement (metadata, scanning, collaboration)
+		_, warn, bErr := diagnosis.ConsumeToolBudget(job, i.ID, req.Name)
+		if bErr != nil {
+			return bErr
 		}
-		if calls >= 30 {
-			return errors.New("tool call budget exhausted")
-		}
+		budgetWarning = warn
 		diagnosis.Event(job, i.ID, "tool.called", runID)
 		return nil
 	})
@@ -455,6 +453,121 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 			return nil, err
 		}
 		return json.Marshal(traceRes)
+	}
+	if req.Name == "search_diagnostic_knowledge" {
+		rules, _ := s.store.ListRules()
+		glossary, _ := s.store.GetAIGlossary()
+		noiseRules, _ := s.store.GetAINoiseRules()
+		agentKnowledge := ""
+		for _, ag := range j.Config.Agents {
+			if ag.ID == i.AgentID {
+				agentKnowledge = ag.Knowledge
+				break
+			}
+		}
+		items, err := diagnosis.SearchDiagnosticKnowledge(rules, glossary, noiseRules, agentKnowledge, req.Query, req.Component, req.SoftwareVersion, req.ErrorCode, req.ConfigKey, req.Limit)
+		if err != nil {
+			return nil, err
+		}
+		res := map[string]any{
+			"total":          len(items),
+			"count":          len(items),
+			"disclaimer":     "知识库仅作为解释依据与诊断线索，不替代当前故障的真实日志证据；未连接外部未授权网络",
+			"results":        items,
+		}
+		if budgetWarning != "" {
+			res["budget_warning"] = budgetWarning
+		}
+		return json.Marshal(res)
+	}
+	if req.Name == "discover_baselines" {
+		allArchs, err := s.store.ListArchives(u.Username, u.Role == model.RoleAdmin)
+		if err != nil {
+			return nil, err
+		}
+		curArch, err := s.store.GetArchive(j.ArchiveID)
+		if err != nil {
+			return nil, err
+		}
+		var accessibleIDs []string
+		for _, a := range allArchs {
+			accessibleIDs = append(accessibleIDs, a.ID)
+		}
+		candidates, err := diagnosis.DiscoverBaselines(curArch, allArchs, accessibleIDs)
+		if err != nil {
+			return nil, err
+		}
+		res := map[string]any{
+			"current_archive_id": j.ArchiveID,
+			"candidates":         candidates,
+			"health_notice":      "不得默认选择最新归档为健康基线；需核验基线健康状态与采集完整度",
+		}
+		if budgetWarning != "" {
+			res["budget_warning"] = budgetWarning
+		}
+		return json.Marshal(res)
+	}
+	if req.Name == "compare_baseline" {
+		if strings.TrimSpace(req.BaselineArchiveID) == "" {
+			return nil, errors.New("baseline_archive_id is required")
+		}
+		if req.File == "" || req.BaselineFile == "" {
+			return nil, errors.New("file and baseline_file are required for compare_baseline")
+		}
+		allArchs, err := s.store.ListArchives(u.Username, u.Role == model.RoleAdmin)
+		if err != nil {
+			return nil, err
+		}
+		var baselineArch *model.LogArchive
+		for _, a := range allArchs {
+			if a.ID == req.BaselineArchiveID {
+				baselineArch = a
+				break
+			}
+		}
+		if baselineArch == nil {
+			return nil, fmt.Errorf("baseline archive %q not found or not accessible", req.BaselineArchiveID)
+		}
+		curArch, err := s.store.GetArchive(j.ArchiveID)
+		if err != nil {
+			return nil, err
+		}
+		baseCur, err := filepath.EvalSymlinks(curArch.ExtractPath)
+		if err != nil {
+			return nil, err
+		}
+		baseBL, err := filepath.EvalSymlinks(baselineArch.ExtractPath)
+		if err != nil {
+			return nil, err
+		}
+		diffRes, err := diagnosis.CompareBaselineFiles(baseCur, baseBL, req.File, req.BaselineFile, j, i)
+		if err != nil {
+			return nil, err
+		}
+		if budgetWarning != "" {
+			diffRes["budget_warning"] = budgetWarning
+		}
+		return json.Marshal(diffRes)
+	}
+	if req.Name == "request_additional_evidence" {
+		var createdReq *model.AdditionalEvidenceRequest
+		err = s.store.UpdateDiagnosis(jobID, func(job *model.DiagnosisJob) error {
+			var rErr error
+			createdReq, rErr = diagnosis.RecordAdditionalEvidenceRequest(job, i.ID, i.AgentID, req.MissingType, req.TargetNode, req.TargetIdentifier, req.TimeWindow, req.Reason, req.HypothesisID, req.SuggestedReadOnlyCommand, time.Now())
+			return rErr
+		})
+		if err != nil {
+			return nil, err
+		}
+		res := map[string]any{
+			"status":        "registered",
+			"request":       createdReq,
+			"safety_notice": "仅生成结构化只读采集建议与补采请求，不自动执行远程修复或命令动作",
+		}
+		if budgetWarning != "" {
+			res["budget_warning"] = budgetWarning
+		}
+		return json.Marshal(res)
 	}
 	if req.Name == "list_component_logs" {
 		if len(allowed) > 512 {
