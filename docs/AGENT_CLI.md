@@ -66,8 +66,8 @@ Manager 使用 Go `crypto/rand` 生成 **16 字节随机数（128 位）**，转
 | 顶层字段 | 设置方法 |
 | --- | --- |
 | `manager_url` | 必填，Manager 根地址，例如 `https://analyzer.example.internal`；不要加 `/api/diagnosis`、查询参数或用户名密码。远程连接要求 HTTPS，HTTP 仅允许回环地址调试。 |
-| `runtime_token_env` | 推荐填写 `DIAGNOSIS_RUNTIME_TOKEN`，表示从启动进程的环境读取凭据。它是变量名，不是凭据内容。 |
-| `runtime_token` | 可选，直接保存注册凭据；仅用于受文件权限保护的部署。选择此方式必须移除 `runtime_token_env`。 |
+| `runtime_token` | 直接在配置文件中保存注册凭据（推荐方式，所有配置统一放入配置文件，开箱即用）。 |
+| `runtime_token_env` | 可选，从环境变量读取凭据的变量名（如 `DIAGNOSIS_RUNTIME_TOKEN`）；若配置了此项且非空，将覆盖 `runtime_token`。 |
 | `state_dir` | 默认 `state`；相对路径以**配置文件所在目录**为基准，存放锁、控制状态和轮转日志。账号需要写权限；同一实例使用稳定目录。 |
 | `default_executor` | 某个 `executors[].id`；兼容未显式指定执行器的专家。为空时使用数组首项；建议显式指定。 |
 | `executors` | 本机执行器数组；使用非空数组。ID 必须唯一，每个 ID 长度 1～80 字节。 |
@@ -95,7 +95,7 @@ Manager 使用 Go `crypto/rand` 生成 **16 字节随机数（128 位）**，转
 ```json
 {
   "manager_url": "https://analyzer.example.internal",
-  "runtime_token_env": "DIAGNOSIS_RUNTIME_TOKEN",
+  "runtime_token": "<Manager签发的注册凭据>",
   "state_dir": "state",
   "default_executor": "opencode-storage",
   "executors": [
