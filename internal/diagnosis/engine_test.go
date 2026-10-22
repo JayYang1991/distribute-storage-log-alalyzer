@@ -35,18 +35,18 @@ func TestLeasesRejectStaleResultsAndPreserveMemory(t *testing.T) {
 	if r.Output != "line 1\n" {
 		t.Fatalf("expected output 'line 1\\n', got %q", r.Output)
 	}
-	Reap(j, now.Add(2*time.Minute))
-	r2, err := Claim(j, "builtin", now.Add(2*time.Minute))
+	Reap(j, now.Add(4*time.Minute))
+	r2, err := Claim(j, "builtin", now.Add(4*time.Minute))
 	if err != nil || r2 == nil {
 		t.Fatal(err)
 	}
 	if Issue(j, r2.IssueID).Memory != "first observation" {
 		t.Fatal("checkpoint lost")
 	}
-	if err := Complete(j, r.ID, "builtin", finding(), 1, now.Add(2*time.Minute)); err != ErrConflict {
+	if err := Complete(j, r.ID, "builtin", finding(), 1, now.Add(4*time.Minute)); err != ErrConflict {
 		t.Fatalf("stale result: %v", err)
 	}
-	if err := Complete(j, r2.ID, "builtin", finding(), 0, now.Add(2*time.Minute)); err != ErrConflict {
+	if err := Complete(j, r2.ID, "builtin", finding(), 0, now.Add(4*time.Minute)); err != ErrConflict {
 		t.Fatalf("stale memory: %v", err)
 	}
 	if err := Complete(j, r2.ID, "builtin", finding(), 1, now.Add(2*time.Minute)); err != nil {

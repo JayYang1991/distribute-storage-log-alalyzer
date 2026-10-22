@@ -422,6 +422,19 @@ if [ "$ROLE" == "manager" ]; then
     fi
 
     mkdir -p "$DATA_DIR"
+
+    # 自动初始化并同步各平台 Agent CLI 客户端最新安装包
+    echo "  ▶ 检查并同步 Agent CLI 客户端最新安装包..."
+    mkdir -p "$DATA_DIR/packages/agent-cli"
+    mkdir -p "$INSTALL_DIR/packages/agent-cli"
+    for src_pkg_dir in "$SCRIPT_DIR/packages/agent-cli" "$SCRIPT_DIR/data/packages/agent-cli" "$CURRENT_DIR/packages/agent-cli" "$CURRENT_DIR/data/packages/agent-cli"; do
+        if [ -d "$src_pkg_dir" ] && [ "$(ls -A "$src_pkg_dir" 2>/dev/null)" ]; then
+            cp -rf "$src_pkg_dir"/* "$DATA_DIR/packages/agent-cli/" 2>/dev/null || true
+            cp -rf "$src_pkg_dir"/* "$INSTALL_DIR/packages/agent-cli/" 2>/dev/null || true
+            echo "  ✔ [客户端安装包] 已成功为 Manager 初始化各平台 Agent 客户端最新安装包至: $DATA_DIR/packages/agent-cli"
+            break
+        fi
+    done
     MGR_HA_ARGS="--ha-mode=$HA_MODE"
     if [ -n "$PEER_URL" ]; then MGR_HA_ARGS="$MGR_HA_ARGS --peer-url=$PEER_URL"; fi
     if [ -n "$VIP" ]; then MGR_HA_ARGS="$MGR_HA_ARGS --vip=$VIP"; fi

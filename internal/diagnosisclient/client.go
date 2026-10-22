@@ -195,6 +195,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	go func() {
 		ticker := time.NewTicker(20 * time.Second)
 		defer ticker.Stop()
+		consecutiveFailures := 0
 		for {
 			select {
 			case <-done:
@@ -202,9 +203,16 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if checkpoint("", "") != nil {
-					cancel()
-					return
+				if err := checkpoint("", ""); err != nil {
+					consecutiveFailures++
+					c.logf("[AgentClient] heartbeat warning (%d/3) for run %s: %v", consecutiveFailures, t.Run.ID, err)
+					if consecutiveFailures >= 3 {
+						c.logf("[AgentClient] heartbeat lost after 3 retries; cancelling execution for run %s: %v", t.Run.ID, err)
+						cancel()
+						return
+					}
+				} else {
+					consecutiveFailures = 0
 				}
 			}
 		}

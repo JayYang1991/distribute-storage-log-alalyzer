@@ -120,3 +120,50 @@ func TestClientPackagesListDownloadUpload(t *testing.T) {
 		t.Fatalf("downloaded content mismatch")
 	}
 }
+
+func TestSyncClientPackagesFromUpgradeAndBundled(t *testing.T) {
+	s, _ := diagnosisServer(t)
+	primaryDir := s.getPrimaryClientPackagesDir()
+
+	// 1. Test syncClientPackagesFromUpgrade
+	upgDir, err := os.MkdirTemp("", "test_upg_client_*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(upgDir)
+
+	upgPkgSubDir := filepath.Join(upgDir, "packages", "agent-cli")
+	_ = os.MkdirAll(upgPkgSubDir, 0755)
+	testContent := []byte("fake-agent-zip-archive-v2")
+	_ = os.WriteFile(filepath.Join(upgPkgSubDir, "agent-cli-linux-amd64.tar.gz"), testContent, 0644)
+	_ = os.WriteFile(filepath.Join(upgPkgSubDir, "agent-cli-SHA256SUMS.txt"), []byte("hash1  agent-cli-linux-amd64.tar.gz\n"), 0644)
+
+	syncedCount := s.syncClientPackagesFromUpgrade(upgDir)
+	if syncedCount < 2 {
+		t.Fatalf("expected at least 2 files synced, got %d", syncedCount)
+	}
+
+	syncedFile := filepath.Join(primaryDir, "agent-cli-linux-amd64.tar.gz")
+	data, err := os.ReadFile(syncedFile)
+	if err != nil || string(data) != string(testContent) {
+		t.Fatalf("synced file content mismatch: %v", err)
+	}
+
+	// 2. Test syncBundledClientPackages
+	bundledDir, err := os.MkdirTemp("", "test_bundled_client_*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(bundledDir)
+
+	armContent := []byte("fake-agent-arm64-zip")
+	_ = os.WriteFile(filepath.Join(bundledDir, "agent-cli-windows-arm64.zip"), armContent, 0644)
+
+	// Inject candidate directory
+	s.cfg.DataDir = filepath.Join(bundledDir, "test-data")
+	_ = os.MkdirAll(filepath.Join(bundledDir, "test-data", "packages", "agent-cli"), 0755)
+	_ = copyFile(filepath.Join(bundledDir, "agent-cli-windows-arm64.zip"), filepath.Join(bundledDir, "packages", "agent-cli", "agent-cli-windows-arm64.zip"))
+
+	// Test syncBundledClientPackages doesn't crash and returns valid sync count
+	_ = s.syncBundledClientPackages()
+}

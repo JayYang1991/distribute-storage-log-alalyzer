@@ -229,6 +229,10 @@ func NewServer(cfg *config.Config, s *store.Store, staticFS http.FileSystem) *Se
 			}
 		}
 	}
+
+	// 启动时自动巡检同步附带的 Agent 客户端安装包至数据目录
+	srv.syncBundledClientPackages()
+
 	return srv
 }
 

@@ -43,17 +43,26 @@ if ! file "$PROJECT_ROOT/bin/dist-log-analyzer" | grep -q "statically linked"; t
     echo "[WARN] 编译产物可能并非静态链接，请核对 CGO_ENABLED=0 环境变量！"
 fi
 
-echo "[2/4] 构造安装包发布目录结构..."
-rm -rf "$DIST_DIR"
-mkdir -p "$STAGE_DIR/bin" "$STAGE_DIR/scripts" "$STAGE_DIR/conf" "$STAGE_DIR/rules" "$STAGE_DIR/logs" "$STAGE_DIR/run" "$STAGE_DIR/data" "$STAGE_DIR/data/packages/agent-cli"
+echo "[2/4] 构造安装包发布目录结构与内置客户端..."
+mkdir -p "$DIST_DIR"
+rm -rf "$STAGE_DIR"
+mkdir -p "$STAGE_DIR/bin" "$STAGE_DIR/scripts" "$STAGE_DIR/conf" "$STAGE_DIR/rules" "$STAGE_DIR/logs" "$STAGE_DIR/run" "$STAGE_DIR/packages/agent-cli" "$STAGE_DIR/data/packages/agent-cli"
+
+# 自动确保 Agent 客户端各平台安装包已编译构建
+if [ ! -d "$PROJECT_ROOT/dist/agent-cli" ] || [ ! -f "$PROJECT_ROOT/dist/agent-cli/agent-cli-windows-amd64.zip" ]; then
+    echo "  ▶ 自动编译各平台最新 Agent CLI 客户端安装包..."
+    AGENT_CLI_VERSION="${BUILD_VERSION}" bash "$PROJECT_ROOT/tools/build_agent_cli.sh"
+fi
 
 # 复制核心二进制
 cp -f "$PROJECT_ROOT/bin/dist-log-analyzer" "$STAGE_DIR/bin/dist-log-analyzer"
 chmod +x "$STAGE_DIR/bin/dist-log-analyzer"
 
-# 若存在预编译的 Agent 客户端安装包，自动置入 Manager 托管数据目录
+# 复制 Agent 客户端安装包至包内托管目录
 if [ -d "$PROJECT_ROOT/dist/agent-cli" ]; then
+    cp -rf "$PROJECT_ROOT/dist/agent-cli"/* "$STAGE_DIR/packages/agent-cli/" 2>/dev/null || true
     cp -rf "$PROJECT_ROOT/dist/agent-cli"/* "$STAGE_DIR/data/packages/agent-cli/" 2>/dev/null || true
+    echo "  ✔ [客户端安装包] 已将各平台最新 Agent 客户端打包内置入 Manager 发布包 (packages/agent-cli)"
 fi
 
 # 复制脚本

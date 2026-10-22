@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -211,7 +212,14 @@ func (c *Client) commandComplete(ctx context.Context, e Executor, system, prompt
 type testReporterKey struct{}
 
 func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prompt, dir string, session *nativeSession) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	turnTimeout := 8 * time.Minute
+	if deadline, ok := ctx.Deadline(); ok {
+		remaining := time.Until(deadline)
+		if remaining < turnTimeout && remaining > 0 {
+			turnTimeout = remaining
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, turnTimeout)
 	defer cancel()
 	command := e.Command
 	if command == "" {
@@ -434,6 +442,12 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		}
 	}
 	if err != nil {
+		if ctx.Err() != nil {
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				return "", fmt.Errorf("agent executable %q timed out (deadline exceeded, input_len=%d)", command, len(input))
+			}
+			return "", fmt.Errorf("agent executable %q was interrupted/cancelled (%v)", command, ctx.Err())
+		}
 		errOutput := strings.TrimSpace(stderrWriter.String())
 		if errOutput == "" {
 			errOutput = strings.TrimSpace(stdoutWriter.String())

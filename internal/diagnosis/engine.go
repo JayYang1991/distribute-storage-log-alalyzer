@@ -257,7 +257,7 @@ func Claim(j *model.DiagnosisJob, runtime string, now time.Time, capabilities ..
 		}
 		issue.QueuedAt = time.Time{}
 		issue.Attempts++
-		r := model.DiagnosisRun{ID: ID("run-"), IssueID: issue.ID, RuntimeID: runtime, Status: "running", StartedAt: now, LeaseUntil: now.Add(90 * time.Second), Deadline: now.Add(10 * time.Minute)}
+		r := model.DiagnosisRun{ID: ID("run-"), IssueID: issue.ID, RuntimeID: runtime, Status: "running", StartedAt: now, LeaseUntil: now.Add(3 * time.Minute), Deadline: now.Add(10 * time.Minute)}
 		r.MessageSequence = len(j.Messages)
 		j.Runs = append(j.Runs, r)
 		Event(j, issue.ID, "run.started", "已分配至 "+runtime)
@@ -300,7 +300,7 @@ func Checkpoint(j *model.DiagnosisJob, runID, runtime, memory, phase, logChunk s
 		}
 		j.Revision++
 	}
-	r.LeaseUntil = now.Add(90 * time.Second)
+	r.LeaseUntil = now.Add(3 * time.Minute)
 	if phase != "" && phase != issue.Phase {
 		issue.Phase = phase
 		Event(j, issue.ID, "issue.progress", phase)

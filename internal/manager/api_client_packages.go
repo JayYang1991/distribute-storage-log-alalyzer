@@ -92,6 +92,94 @@ func (s *Server) searchClientPackageFile(filename string) (string, os.FileInfo, 
 	return "", nil, os.ErrNotExist
 }
 
+// syncClientPackagesFromUpgrade extracts any bundled agent-cli packages from an uploaded upgrade archive
+// and synchronizes them into the Manager's primary packages directory.
+func (s *Server) syncClientPackagesFromUpgrade(upgradeTempDir string) int {
+	if upgradeTempDir == "" {
+		return 0
+	}
+	targetDir := s.getPrimaryClientPackagesDir()
+	_ = os.MkdirAll(targetDir, 0755)
+
+	count := 0
+	_ = filepath.Walk(upgradeTempDir, func(path string, info os.FileInfo, err error) error {
+		if err != nil || info == nil || info.IsDir() {
+			return nil
+		}
+		name := info.Name()
+		// Match agent-cli packages and checksum files
+		if strings.HasPrefix(name, "agent-cli-") || name == "SHA256SUMS" || name == "agent-cli-SHA256SUMS.txt" {
+			if strings.HasSuffix(name, ".zip") || strings.HasSuffix(name, ".tar.gz") || strings.HasSuffix(name, ".txt") || name == "SHA256SUMS" {
+				dst := filepath.Join(targetDir, name)
+				if copyErr := copyFile(path, dst); copyErr == nil {
+					count++
+				}
+			}
+		}
+		return nil
+	})
+	return count
+}
+
+// syncBundledClientPackages scans nearby distribution or bundled directories and ensures
+// the latest client packages are available in the primary data directory.
+func (s *Server) syncBundledClientPackages() int {
+	targetDir := s.getPrimaryClientPackagesDir()
+	_ = os.MkdirAll(targetDir, 0755)
+
+	candidates := []string{}
+	if exe, err := os.Executable(); err == nil {
+		execDir := filepath.Dir(exe)
+		candidates = append(candidates,
+			filepath.Join(execDir, "packages", "agent-cli"),
+			filepath.Join(execDir, "..", "packages", "agent-cli"),
+			filepath.Join(execDir, "..", "data", "packages", "agent-cli"),
+			filepath.Join(execDir, "dist", "agent-cli"),
+			filepath.Join(execDir, "..", "dist", "agent-cli"),
+		)
+	}
+	candidates = append(candidates,
+		filepath.Join("./packages", "agent-cli"),
+		filepath.Join("./dist", "agent-cli"),
+		filepath.Join("./data", "packages", "agent-cli"),
+	)
+
+	synced := 0
+	for _, cand := range candidates {
+		cand = filepath.Clean(cand)
+		if cand == targetDir {
+			continue
+		}
+		entries, err := os.ReadDir(cand)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if entry.IsDir() {
+				continue
+			}
+			name := entry.Name()
+			if !strings.HasPrefix(name, "agent-cli-") && name != "SHA256SUMS" && name != "agent-cli-SHA256SUMS.txt" {
+				continue
+			}
+			srcPath := filepath.Join(cand, name)
+			srcInfo, err := entry.Info()
+			if err != nil || srcInfo.Size() == 0 {
+				continue
+			}
+			dstPath := filepath.Join(targetDir, name)
+			dstInfo, err := os.Stat(dstPath)
+			// Copy if missing or if source file is newer or larger
+			if err != nil || os.IsNotExist(err) || dstInfo.Size() == 0 || srcInfo.ModTime().After(dstInfo.ModTime()) {
+				if copyErr := copyFile(srcPath, dstPath); copyErr == nil {
+					synced++
+				}
+			}
+		}
+	}
+	return synced
+}
+
 func (s *Server) handleClientPackages(w http.ResponseWriter, r *http.Request, parts []string) {
 	if s.cfg != nil && s.cfg.HAMode != "" && s.cfg.HAMode != "standalone" {
 		http.Error(w, "多 Agent 诊断当前仅支持 standalone Manager", http.StatusServiceUnavailable)

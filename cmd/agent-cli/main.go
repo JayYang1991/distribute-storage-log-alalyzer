@@ -90,6 +90,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	baseURL := fs.String("base-url", "", "model API URL")
 	keyEnv := fs.String("key-env", "DIAGNOSIS_AI_API_KEY", "model credential environment variable")
 	prompt := fs.String("prompt", "", "test probe prompt to send to agent")
+	promptFile := fs.String("prompt-file", "", "read test probe prompt from file")
 	asJSON := fs.Bool("json", false, "output test result in JSON format")
 	var extra repeatedArgs
 	fs.Var(&extra, "arg", "argument for command protocol (repeatable)")
@@ -229,9 +230,17 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	client := cfg.Client(path, Version)
 	switch command {
 	case "test":
+		probePrompt := *prompt
+		if *promptFile != "" {
+			data, err := os.ReadFile(*promptFile)
+			if err != nil {
+				return fmt.Errorf("read prompt file: %w", err)
+			}
+			probePrompt = string(data)
+		}
 		opts := diagnosisclient.TestOptions{
 			ExecutorID: *id,
-			Prompt:     *prompt,
+			Prompt:     probePrompt,
 			Out:        out,
 			LiveOutput: !*asJSON,
 			AsJSON:     *asJSON,

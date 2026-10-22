@@ -436,6 +436,13 @@ func (s *Server) handleSystemUpgrade(w http.ResponseWriter, r *http.Request) {
 	log.Printf("[System Upgrade] 管理员 %s 成功上传并更新了 Manager 本地程序版本 (来源: %s, 目标: %s)，准备协同分发升级各 Worker 节点",
 		currentUser.Username, header.Filename, currentBin)
 
+	// 同步提取并更新升级包内附带的各平台 Agent 客户端最新安装包
+	updatedPackages := s.syncClientPackagesFromUpgrade(tempDir)
+	if updatedPackages > 0 {
+		log.Printf("[System Upgrade] 成功随系统升级同步更新了 %d 个平台 Agent 客户端最新安装包至 %s",
+			updatedPackages, s.getPrimaryClientPackagesDir())
+	}
+
 	// 第二阶段：在 Manager 完成本地升级后，自动协同向各纳管 Worker 节点分发最新二进制并执行平滑升级
 	workerResults := s.dispatchUpgradeToWorkers(currentBin)
 	durationMs := time.Since(startTime).Milliseconds()
@@ -449,6 +456,9 @@ func (s *Server) handleSystemUpgrade(w http.ResponseWriter, r *http.Request) {
 	}
 
 	upgradeMessage := fmt.Sprintf("系统已先完成 Manager 管理节点升级，并已协同向 %d 个 Worker 节点推送新版本，集群正在平滑重启生效...", len(workerResults))
+	if updatedPackages > 0 {
+		upgradeMessage += fmt.Sprintf("（已同步更新 %d 个 Agent 客户端最新安装包）", updatedPackages)
+	}
 
 	// 持久化存储 UpgradeLog
 	upgradeLog := &model.UpgradeLog{

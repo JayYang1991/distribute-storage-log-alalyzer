@@ -191,7 +191,7 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 					if e != nil {
 						return e
 					}
-					r.LeaseUntil = now.Add(90 * time.Second)
+					r.LeaseUntil = now.Add(3 * time.Minute)
 					return nil
 				})
 				if err != nil {

@@ -12,16 +12,49 @@ fi
 
 BIN="$INSTALL_DIR/bin/dist-log-analyzer"
 BIN_BAK="$INSTALL_DIR/bin/dist-log-analyzer.bak"
-NEW_BIN="$1"
+NEW_TARGET="$1"
 
-if [ -z "$NEW_BIN" ]; then
-    echo "使用方法: $0 <新版本二进制路径 dist-log-analyzer>"
-    echo "示例: sudo $0 /tmp/dist-log-analyzer-new"
+if [ -z "$NEW_TARGET" ]; then
+    echo "使用方法: $0 <新版本二进制或安装包路径 dist-log-analyzer 或 *.tar.gz>"
+    echo "示例: sudo $0 /tmp/dist-log-analyzer-linux-amd64.tar.gz"
+    echo "      sudo $0 /tmp/dist-log-analyzer"
     exit 1
 fi
 
-if [ ! -f "$NEW_BIN" ]; then
-    echo "[ERROR] 未找到新版本二进制文件: $NEW_BIN"
+if [ ! -e "$NEW_TARGET" ]; then
+    echo "[ERROR] 未找到新版本文件或目录: $NEW_TARGET"
+    exit 1
+fi
+
+TMP_DIR=""
+NEW_BIN=""
+PKG_SRC_DIR=""
+
+if [ -f "$NEW_TARGET" ] && [[ "$NEW_TARGET" == *.tar.gz || "$NEW_TARGET" == *.tgz ]]; then
+    TMP_DIR=$(mktemp -d /tmp/dist-upg-XXXXXX)
+    echo "  ▶ 正在解压升级包: $NEW_TARGET..."
+    tar -zxvf "$NEW_TARGET" -C "$TMP_DIR" >/dev/null 2>&1
+    NEW_BIN=$(find "$TMP_DIR" -type f -name "dist-log-analyzer" | head -n 1)
+    PKG_SRC_DIR=$(find "$TMP_DIR" -type d -path "*/packages/agent-cli" | head -n 1)
+    if [ -z "$PKG_SRC_DIR" ]; then
+        PKG_SRC_DIR=$(find "$TMP_DIR" -type d -path "*/data/packages/agent-cli" | head -n 1)
+    fi
+elif [ -d "$NEW_TARGET" ]; then
+    NEW_BIN=$(find "$NEW_TARGET" -type f -name "dist-log-analyzer" | head -n 1)
+    PKG_SRC_DIR=$(find "$NEW_TARGET" -type d -path "*/packages/agent-cli" | head -n 1)
+else
+    NEW_BIN="$NEW_TARGET"
+    bin_parent="$(cd "$(dirname "$NEW_BIN")" && pwd)"
+    if [ -d "$bin_parent/../packages/agent-cli" ]; then
+        PKG_SRC_DIR="$bin_parent/../packages/agent-cli"
+    elif [ -d "$bin_parent/packages/agent-cli" ]; then
+        PKG_SRC_DIR="$bin_parent/packages/agent-cli"
+    fi
+fi
+
+if [ -z "$NEW_BIN" ] || [ ! -f "$NEW_BIN" ]; then
+    [ -n "$TMP_DIR" ] && rm -rf "$TMP_DIR"
+    echo "[ERROR] 升级包中未检测到核心可执行文件 dist-log-analyzer！中止升级。"
     exit 1
 fi
 
@@ -35,6 +68,7 @@ echo "=================================================================="
 echo "[1/4] 验证新版本二进制合法性与架构兼容性..."
 chmod +x "$NEW_BIN"
 if ! "$NEW_BIN" --help >/dev/null 2>&1; then
+    [ -n "$TMP_DIR" ] && rm -rf "$TMP_DIR"
     echo "[ERROR] 新版本二进制执行测试失败（可能架构不兼容或二进制损坏）！中止升级。"
     exit 1
 fi
@@ -48,17 +82,32 @@ fi
 TIMESTAMP=$(date +%Y%m%d_%H%M%S)
 BACKUP_DIR="$INSTALL_DIR/backups"
 mkdir -p "$BACKUP_DIR"
-for db_candidate in "$INSTALL_DIR/data/analyzer.db" /data/data/analyzer.db; do
+for db_candidate in "$INSTALL_DIR/data/analyzer.db" /data/data/analyzer.db /data/dist-log-manager/data/analyzer.db; do
     if [ -f "$db_candidate" ]; then
         echo "  ✔ 备份核心数据库快照: $db_candidate -> $BACKUP_DIR/analyzer_db_pre_upgrade_$TIMESTAMP.db"
         cp -f "$db_candidate" "$BACKUP_DIR/analyzer_db_pre_upgrade_$TIMESTAMP.db" 2>/dev/null || true
     fi
 done
 
-# 3. 替换二进制
-echo "[3/4] 替换为新版本程序..."
+# 3. 替换二进制与同步更新 Agent 客户端安装包
+echo "[3/4] 替换为新版本程序与配套资源..."
 cp -f "$NEW_BIN" "$BIN"
 chmod +x "$BIN"
+
+if [ -n "$PKG_SRC_DIR" ] && [ -d "$PKG_SRC_DIR" ] && [ "$(ls -A "$PKG_SRC_DIR" 2>/dev/null)" ]; then
+    echo "  ▶ 发现配套 Agent 客户端安装包，正在同步更新最新版本..."
+    for target_pkg_dir in "$INSTALL_DIR/packages/agent-cli" "$INSTALL_DIR/data/packages/agent-cli" /data/dist-log-manager/data/packages/agent-cli; do
+        if [ -d "$(dirname "$target_pkg_dir")" ]; then
+            mkdir -p "$target_pkg_dir"
+            cp -rf "$PKG_SRC_DIR"/* "$target_pkg_dir/" 2>/dev/null || true
+            echo "  ✔ [客户端安装包] 已同步更新至: $target_pkg_dir"
+        fi
+    done
+fi
+
+if [ -n "$TMP_DIR" ]; then
+    rm -rf "$TMP_DIR"
+fi
 
 # 4. 重启关联的全部 systemd 服务并执行存活健康检查
 echo "[4/4] 滚动重启受影响的服务并执行健康自检..."
