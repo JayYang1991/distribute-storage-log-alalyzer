@@ -96,7 +96,20 @@ func (c *Client) Register(ctx context.Context) (model.DiagnosisRuntime, error) {
 	if err := c.prepare(); err != nil {
 		return rt, err
 	}
-	err := c.call(ctx, "register", map[string]interface{}{"platform": runtime.GOOS + "/" + runtime.GOARCH, "client_version": c.Version, "agents": c.Discover(ctx)}, &rt)
+	payload := map[string]interface{}{
+		"platform":       runtime.GOOS + "/" + runtime.GOARCH,
+		"client_version": c.Version,
+		"agents":         c.Discover(ctx),
+		"host_capability": &model.HostExecutionCapability{
+			ProtocolVersions: []string{"host_native/v1"},
+			HostNative:       true,
+			OS:               runtime.GOOS,
+			Arch:             runtime.GOARCH,
+			CanCleanup:       true,
+			MaxConcurrency:   4,
+		},
+	}
+	err := c.call(ctx, "register", payload, &rt)
 	return rt, err
 }
 
@@ -176,6 +189,28 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	ctx, cancel := context.WithDeadline(parent, t.Run.Deadline)
 	defer cancel()
 	c.logf("[AgentClient] issue %s run %s", t.Issue.ID, t.Run.ID)
+
+	// Allocate isolated task workspace for this execution instance
+	ws, wsErr := NewTaskWorkspace(c.WorkDir, t.Run.RuntimeID, t.JobID, t.Issue.ID, t.Run.ID)
+	if wsErr != nil {
+		c.logf("[AgentClient] failed allocating task workspace: %v", wsErr)
+		_ = c.call(ctx, "fail", map[string]interface{}{
+			"job_id":   t.JobID,
+			"issue_id": t.Issue.ID,
+			"run_id":   t.Run.ID,
+			"error":    fmt.Sprintf("workspace allocation failed: %v", wsErr),
+		}, nil)
+		return
+	}
+
+	cleaner := NewTaskCleaner(c)
+	procRuntime := NewDefaultHostProcessRuntime()
+
+	// Guarantee workspace cleanup on all exit branches
+	defer func() {
+		_ = cleaner.CleanupInstance(context.Background(), ws, procRuntime, nil)
+	}()
+
 	var mu sync.Mutex
 	revision := t.Issue.MemoryRevision
 	checkpoint := func(memory, phase string, logChunk ...string) error {

@@ -1,129 +1,106 @@
-# Gemini 实施设计：Manager 授权下载与本地 Agent 沙箱分析
+# 本地 Agent 实施设计：Manager 授权下载与宿主机原生分析
 
-日期：2026-10-22
-代码阅读基线：`cbdd3bb`（实施前必须复核最新 HEAD）
+日期：2026-10-23
+代码阅读基线：`0a6cfd1`（实施前必须复核最新 HEAD）
 
-## 0. 给 Gemini 的任务指令
+本文采用用户指定的 Multica 设计理念：客户端在宿主机直接启动和管理原生 Agent，不提供沙箱隔离。每次任务执行使用独立目录，执行结束后清理。本文描述目标设计与实施要求。
 
-你负责按本文实现“平台发现和授权数据 → 按需下载日志 → 独立沙箱中运行原生 Agent → 平台验证证据并汇总”的完整功能。先阅读 `AGENTS.md`、`docs/AI_WORKFLOW.md`、现有实现和测试，检查工作区改动，再按本文分批实施、审查、测试和交付。不要以提示词限制、不同工作目录或工具注册成功代替功能与隔离验收。
+## 0. 实施指令
 
-本文生成阶段仅编写文档，没有启动 Gemini 或授权部署。用户将本文作为实施任务交给 Gemini 时，构成对本任务的明确委派；不永久改变默认 Codex 工作流，不调用其他实现代理。最终接受仍需 Codex 独立审查。遵循仓库每批验收后提交、推送的约定，禁止强推、改写历史、绕过 hooks 或提交无关改动。
+实现“平台发现和授权数据 → 按需下载日志 → 宿主机原生 Agent 自主分析 → 平台验证证据并汇总”。先阅读 `AGENTS.md`、`docs/AI_WORKFLOW.md`、现有实现与测试，检查工作区改动，再分批实施、审查、测试和交付。默认由 Codex 完成全流程；仅用户另行明确委派时才调用其他实现代理。
 
-本文是 `docs/GEMINI_MULTI_AGENT_OPTIMIZATION_TASK.md` 的后续架构设计：保留前文的数据权限、证据和协作要求，将执行架构升级为原生 Agent 在隔离环境内自主使用工具。前文中“只能通过 stdout JSON 每轮调用一个平台工具、禁止所有本地工具”的限制，仅保留给兼容模式，不应用于新的沙箱原生模式。现有已完成工具必须复用并复核，不重复建设。
+服务端代码负责数据授权、证据核验、租约和协作。提示词描述诊断任务与交付要求，不限制 Agent 只能通过接口访问日志；原生文件、Shell 和 MCP 工具正常可用。
 
-本任务不部署生产、不操作真实磁盘或真实集群，不在宿主机自动安装容器引擎，不自动改宿主防火墙。使用本地可丢弃测试环境验证；缺少环境时明确报告，不以不安全模式冒充完成。
+实施遵循每批验收后提交和推送的仓库约定，不绕过 hooks、不提交无关改动。部署及真实磁盘、集群操作遵循各自适用的授权。
 
-## 1. 目标、边界与关键决策
+## 1. 核心决策与边界
 
-### 1.1 产品目标
+### 1.1 运行理念
 
-1. Agent 能通过平台发现相关日志，并按需下载自己获准访问的完整文件或片段。
-2. Agent 能在沙箱内使用原生文件读取、全文搜索、编辑、Shell、Python/JavaScript、绘图等功能，自主编写和迭代分析脚本。
-3. 同一宿主机可运行多个组件任务，各任务不能读取彼此的数据、会话和凭据。
-4. 所有最终引用可映射到平台原始文件与行号；本地计算结果具有明确来源。
-5. 保留现有租约、重试、互证、续跑、部分结果和管理员文件范围机制。
+1. 本地客户端是任务调度与进程管理器，直接启动宿主机已安装的原生 CLI。
+2. Agent 使用宿主机账号的文件、Shell、Python/JavaScript、绘图、网络及本地工具能力，自主编写和迭代脚本。
+3. 不建立容器、VM、namespace、chroot、隔离网络、只读挂载或专属隔离 HOME；不以工作目录冒充安全边界。
+4. 使用宿主机已有 CLI 登录、模型配置、MCP 和 skills；平台桥接以增量方式接入，不清空用户工具配置。
+5. Manager 提供任务、协作、日志发现与授权下载、证据和结果管理；平台 API 是能力入口，不是 Agent 访问日志的唯一通道。
 
-### 1.2 安全边界
+### 1.2 权限含义
 
-- 工作目录是组织方式，不是访问隔离。同一系统用户通常能读其他任务目录。
-- 平台日志权限由 Manager 决定；本地 CLI、模型和脚本不能扩大授权。
-- 可信边界包含 Manager、存储 Worker、客户端 supervisor、宿主管理员及容器运行时。Agent、日志内容、脚本及产物均不可信。
-- 宿主管理员可以读取已下载数据；不要宣称容器可防宿主所有者。对不可信客户端宿主，必须保持服务端分析或选择受控服务器运行时。
-- 容器隔离适用于可信宿主上的任务隔离，不是对内核漏洞的绝对防护；更高要求可扩展 VM 后端。
-- 允许日志进入已批准模型服务意味着模型服务可能接收日志内容。网络关闭不能同时阻断必要模型推理；必须设计明确的模型出站通道。
-
-### 1.3 两种执行模式
-
-| 模式 | 用途 | 行为 |
+| 边界 | 本方案保证 | 本方案不保证 |
 | --- | --- | --- |
-| `platform_only` | 兼容既有客户端与 API 执行器 | 使用当前平台工具 JSON 循环，不宣称具备本地隔离计算 |
-| `sandbox_native` | 本设计新增 | 原生 CLI 在任务沙箱内运行，可直接使用本地工具；平台能力经受控桥接调用 |
+| Manager API | 每次请求验证身份、任务归属、租约及文件范围 | 无法限制 Agent 使用其他已获授权的宿主机访问渠道 |
+| 本地工作目录 | 每次执行使用唯一目录，独立存放输入、脚本、产物和临时状态，结束即清理 | 不阻止同账号进程读取其他任务或宿主文件 |
+| 本地账号 | 遵循宿主操作系统现有权限 | 不建立组件之间的文件、凭据或网络隔离 |
+| 证据登记 | 从服务端来源独立核验引用 | 不因客户端上报而信任本地内容、执行记录或结论 |
+| 撤销与取消 | 拒绝后续平台调用，通知客户端停止受管进程 | 不能远程收回已下载数据或保证离线副本已删除 |
 
-不新增“宿主无限权限但宣称隔离”的模式。管理员明确选择模式及允许的运行时；不满足沙箱能力时排队、报告不可用，或按预先配置的策略降级到 platform_only，不能静默回退宿主执行。
+因此，组件文件范围表示**平台可向该任务提供哪些数据**，不是宿主机文件访问 ACL。运行宿主、账号和本地 Agent 属于受信任的执行环境；日志、报告和产物仍按不可信输入处理。同账号的 Agent 可能读取宿主凭据及其他任务文件，客户端不宣称可以阻止这些行为。
 
-## 2. 当前实现与复用位置
+### 1.3 执行模式
 
-- `internal/model/diagnosis.go`：任务、run、runtime、组件配置；当前已有 `ComponentFileAccess`，包括 legacy/custom 和 include/exclude。
-- `internal/diagnosis/file_access.go`：现有路径策略。以实际实现为准，测试覆盖后复用。
-- `internal/diagnosis/executor.go`：现有 JSON 循环、任务上下文；必须与 sandbox_native 分流。
-- `internal/diagnosis/collaboration.go`、`routing.go`、`engine.go`：调度、互证、租约及结果接受。
-- `internal/manager/api_diagnosis.go`：client register/claim/tool/heartbeat/complete 等现有端点。
-- `internal/manager/diagnosis_tools.go`、`diagnosis_file_tools.go`：授权、远端 Worker 路由和证据。
-- `internal/diagnosisclient/client.go`：客户端领取任务、心跳和结果回传。
-- `internal/diagnosisclient/executors.go`：Claude/Codex/OpenCode/command 适配与工具限制。
-- `internal/diagnosisclient/sessions.go`：会话持久化与恢复。
-- `internal/web/static/js/modules/multi_agent.js`、`index.html`：管理员与任务界面。
-- `internal/store/store_diagnosis.go`、`docs/AGENT_CLI.md`、`docs/AGENT_TOOLS.md`：存储和文档。
+本地客户端使用 `host_native` 执行协议。Manager 仅向满足协议及能力要求的客户端派发任务；能力不足时明确报告，不派发任务。
 
-当前 Claude 原生工具被关闭；OpenCode 原生工具被 deny；Codex 使用 read-only 与忽略用户配置；自定义 command 并不自动获得等价隔离。新的原生执行模式必须在完成外层沙箱后才调整这些限制，不能只删除 CLI 参数。
+服务端 API 模型执行器如果仍需要模型工具调用循环，可保留其传输实现，但不能复用“本地无日志、禁止 Shell/MCP、只能接口取日志”的提示词作为权限控制，也不得成为本地 CLI 的兼容执行路径。接口授权由服务端代码执行。
 
-## 3. 整体架构与职责
+## 2. 实现位置
 
-```text
-Manager                         本地客户端可信 supervisor
- ├─任务/租约/权限                 ├─调度与心跳
- ├─文件目录与检索  ←控制连接→     ├─任务级平台工具 broker
- ├─下载授权/清单                  ├─下载、校验、只读发布
- ├─Worker 数据读取 ←数据流→       ├─沙箱创建、暂停、终止、清理
- ├─证据核验/产物登记              └─模型连接代理
- └─互证与 SRE 汇总                          │
-                                    组件任务独立沙箱
-                                    ├─原生 Agent CLI
-                                    ├─inputs 只读
-                                    ├─workspace 可写
-                                    └─outputs 可写
-```
+- `internal/diagnosis/executor.go`：服务端模型协议、诊断上下文和结果校验；与本地原生执行协议分离。
+- `internal/diagnosisclient/executors.go`、`opencode.go`：宿主 CLI 启动、原生工具与事件、任务目录和平台 bridge 接入。
+- `internal/diagnosisclient/sessions.go`：Run 级会话标识、任务上下文恢复和会话清理，不按专家共享可变会话。
+- `internal/diagnosisclient/client.go`：注册、领取、独立心跳、结果回传、终态清理和崩溃恢复。
+- `internal/model/diagnosis.go`、`internal/diagnosis/file_access.go`：组件文件策略、include/exclude、服务端路径校验和运行状态模型。
+- `internal/diagnosis/collaboration.go`、`routing.go`、`engine.go`：互证、调度、租约和结果接受。
+- `internal/manager/api_diagnosis.go`、`diagnosis_tools.go`、`diagnosis_file_tools.go`：授权网关、Worker 路由、工具与证据能力。
+- `internal/store/store_diagnosis.go`：结构化检查点、执行结果和清理状态持久化。
+- `internal/web/static/js/modules/multi_agent.js`、`index.html`：运行能力、任务进度及清理状态展示。
+- `docs/AGENT_CLI.md`、`docs/AGENT_TOOLS.md` 及相关测试：执行协议、目录生命周期和工具使用说明。
 
-### 3.1 Manager
+## 3. 架构与职责
 
-- 维护组件文件访问策略和任务策略快照。
-- 验证运行时批准状态、任务所有者归档权限、当前有效租约和每次下载请求。
-- 生成授权文件清单和下载 grant，按存储所有权从 Manager/Worker 流式读取。
-- 维护下载配额、版本、撤销状态和审计记录。
-- 核验原始证据与派生产物，接受最终结构化结果。
-- 调度跨组件互证、动态专家及 SRE；不给组件专家自动开放其他组件日志。
+Manager 管理任务、权限和证据，通过控制连接与客户端 supervisor 通信。Supervisor 在宿主机直接启动 CLI，维护下载、进程、心跳、会话和任务级工具 broker。CLI 同时使用原生工具与平台工具，在一次会话内持续调用工具并接受平台响应。
 
-### 3.2 本地 supervisor
+### Manager
 
-- 是唯一持有 Manager runtime token、控制容器引擎及共享缓存的进程。
-- 使用本地管理员配置的固定镜像、执行器及资源策略；Manager 任务不能传入任意宿主命令、挂载路径或镜像。
-- 限制并发、下载、磁盘、运行时间；每个 run 独立计量和心跳。
-- 提供绑定具体 sandbox/job/issue/run 的 broker，不能相信 Agent 传来的身份字段。
-- 管理下载续传、哈希校验、原子发布与沙箱生命周期。
-- 收集 CLI 的结构化事件和产物，不能把 stdout 中随意出现的 JSON 当成授权命令。
+- 维护任务文件策略快照，验证运行时批准状态、用户归档权限、有效租约和每次平台调用。
+- 生成下载 manifest/grant，通过 Manager/Worker 流式读取已授权文件。
+- 管理配额、版本、撤销、证据核验、产物、互证与 SRE 汇总。
+- 不接受模型声明的身份作为授权依据，不把组件角色提示词视为权限。
 
-### 3.3 Agent
+### 客户端 supervisor
 
-- 通过平台工具发现、检索和申请数据。
-- 直接使用本地工具分析已下载数据，不需要每个 grep、Python 计算都经过 Manager。
-- 需要新增日志时继续调用 broker，不可直接访问 Worker 或原始存储。
-- 通过证据登记工具提交出处，通过产物工具提交派生分析，通过完成工具提交最终报告。
+- 使用本地管理员配置的可执行文件、参数模板和工作目录根，远程任务不能替换启动程序或拼接任意启动参数。
+- 直接创建宿主机进程，独立维护心跳、并发槽、超时、下载和清理。
+- 提供绑定 runtime/job/issue/run/lease generation 的 broker；身份来自连接上下文，不相信模型传入的 ID。
+- 管理平台 token，不主动向 CLI 环境、命令行和输出传播。此措施减少意外泄漏，不承诺对同账号进程隔离凭据。
+- 解析 CLI 结构化事件和明确的完成协议，不把任意 stdout JSON 当成授权命令。
 
-## 4. Manager 数据权限与策略
+### Agent
 
-权限有效范围 = 用户归档权限 ∩ 任务组件文件范围 ∩ 运行时/下载策略 ∩ 当前有效租约。
+- 可通过平台发现、检索和下载数据，也可直接读取宿主机账号可访问的日志和已有本地文件。
+- 自主执行搜索、脚本、统计、绘图和依赖工具；不要求每次本地操作都经过 Manager。
+- 使用平台工具协作、登记证据、提交产物和最终报告。未登记的本地来源可作为分析线索，但不能伪装成平台已验证证据。
 
-- 组件主专家、备用和通用接管者均继承该组件范围。
-- 互证子任务使用目标组件范围；动态招募不授予新文件权限。
-- SRE 使用参与组件范围的并集，不能因 Kind=synthesis 直接全包放行。
-- 当前有组件规则及共享证据过滤实现时，逐项验收再复用。
-- evidence、黑板、协作、任务摘要及恢复上下文同样检查可见性；不得借报告原文绕过文件权限。
-- 文件范围与任务配置为快照，配额及撤销为运行时限制。修改配置通常只影响新任务；紧急撤权取消 run、吊销 grant、终止沙箱。
-- 已下载内容无法通过服务器配置变化自动收回；展示并审计本地清理状态，离线客户端不能声称已完成撤销。
+## 4. 平台数据授权
 
-建议新增管理员策略：execution_mode、允许运行时、允许镜像 profile、最大并发、单文件/任务下载字节、文件数、CPU/内存/进程/磁盘上限、最长运行时间、空闲等待时限、保留时间、模型出站 profile、依赖策略、允许平台工具集合。有效值取服务端策略与本地宿主策略中更严格者。所有上限非无限且可配置。
+平台提供数据的有效范围 = 用户归档权限 ∩ 任务组件文件范围 ∩ 运行时/下载策略 ∩ 当前有效租约。
 
-## 5. 文件发现、授权下载与版本清单
+- 组件主专家、备用和通用接管者继承该组件范围；互证子任务使用目标组件范围，动态招募不自动扩大范围。
+- SRE 使用参与组件范围的并集，不能因 synthesis 身份直接全包放行。
+- evidence、黑板、协作、任务摘要及恢复上下文同样校验平台可见性。
+- 文件范围与任务配置形成快照；紧急撤权取消 run、吊销 grant，并通知客户端停止执行。
+- 平台不下发 Worker cluster token。Worker 自身仍验证访问凭据；不以客户端网络隔离保证 Worker 安全。
+- 已下载或经其他渠道取得的内容不受上述 API 授权约束，不能宣称撤权后 Agent 无法读取本地副本。
 
-### 5.1 发现与下载分离
+策略包括允许运行时、并发、下载字节/文件数、产物大小、运行时长、清理重试策略和允许的平台工具集合。平台配额由服务端强制执行；本地资源计量与调度是运维能力，不是恶意进程隔离。
 
-继续使用 list_directory/find_files/search_logs 等原子工具定位文件。Agent 可申请整文件、行窗口或时间窗口，不能默认下载整个归档。Manager 返回不透明 file_id；后续使用 ID，不接受宿主路径、Worker URL 或任意下载地址。
+## 5. 发现、下载与来源清单
 
-首版默认由 Manager 代理流式下载，避免给 Agent/客户端暴露集群 token。Worker 按固定内部接口读取指定归档及文件。直接 Worker 下载作为后续优化，需独立短期、受限授权，不复用集群凭据。
+### 5.1 按需下载
+
+复用 list_directory/find_files/search_logs 定位平台日志，支持完整文件、行窗口和时间窗口。Manager 使用不透明 file_id，不接受任意 Worker URL、下载地址或宿主路径。默认经 Manager 流式下载，不把大文件正文塞入工具 JSON 或 stdout。
+
+平台无需在分析前下载整个归档。本地已有日志可直接分析；若需作为平台证据，必须另行映射到可核验的服务端来源。
 
 ### 5.2 manifest 契约
-
-每个 materialization 至少包含：
 
 ```json
 {
@@ -147,235 +124,196 @@ Manager                         本地客户端可信 supervisor
 }
 ```
 
-这是协议示例，不是真实数据。字段名称可结合现有模型调整，但语义不可省略。
+- 完整文件按原始字节传输；压缩日志按统一规则导出可寻址文本，记录与源文件的关系。
+- 连续窗口保留原始起点；时间过滤的非连续行保存分段映射。保留空行、换行、编码及多字节处理规则。
+- source_version 使用不可变快照或已验证的存储版本，不能仅依赖大小和 mtime；片段 hash 不冒充完整源 hash。
+- 大文件导出和哈希异步执行，返回 pending，不在存储事务内做大文件 I/O。源文件变更返回 source_changed，不拼接两个版本。
+- Supervisor 校验来源与 hash，下载至 `.part` 后原子发布。服务端清单才是权威，本地 manifest 和输入文件都可能被修改，目录或文件权限不作为不可篡改保证。
 
-- 完整文件按原始字节传输，压缩日志先按平台统一规则导出可寻址文本，明确原文件与导出内容的关系。
-- 连续行窗口保存原行起点；时间过滤通常产生不连续行，必须保存逐段映射，不能用一个起点假装连续。
-- 保留空行、换行和编码规则；明确末尾换行及多字节字符处理，与平台证据读取一致。
-- source_version 不能仅依赖大小和 mtime 保证不可变；首次导出生成不可变快照/版本并持久化，或使用现有已验证的不可变存储版本。
-- 大文件哈希和导出异步完成，返回 pending，不在 store 事务中进行大文件 I/O。
-- 变更期间返回 source_changed/409，不混合两个版本；无完整源哈希时保留未知，不能把片段哈希当完整文件哈希。
-- 本地 supervisor 验证 manifest 来源与内容哈希，.part 校验完成后原子发布为只读文件。Agent 提供的 manifest 不是权威清单。
+### 5.3 生命周期与配额
 
-### 5.3 下载生命周期
+请求 → 授权/配额预留 → preparing → ready → downloading → verified → available；另有 failed/cancelled/expired。
 
-请求 → 授权/配额预留 → preparing → ready → downloading → verified → mounted；失败有明确 failed/cancelled/expired 状态。
+- 幂等键避免重复预留；grant 绑定 runtime/job/issue/run、lease generation、文件版本和范围，短期有效，不在 URL 日志或命令行输出 secret。
+- Range 续传仅针对同一导出版本，以强 ETag 校验；不支持时完整重试。
+- 分别计量逻辑授权字节、实际传输和重试开销；撤权阻止新请求，长流周期检查取消，结算释放预留。
 
-- 每次请求带幂等键，重复请求不重复预留配额。
-- grant 绑定 runtime、job、issue、run/lease generation、file version 和导出范围；短期有效，不写入命令行或日志 URL。
-- Range 续传仅用于同一 ready materialization，以强版本/ETag 校验；不支持时明确完整重试。
-- 区分逻辑授权数据字节、实际传输字节及重试开销，分别限额，避免重复续传绕过带宽预算。
-- 撤权或过期阻止新请求；长流周期检查取消。先预留再结算，避免并发超额。
+## 6. 宿主机目录、进程和资源
 
-## 6. 客户端任务目录与沙箱
+### 6.1 每次执行独立目录
 
-### 6.1 存储结构
+任务目录必须按执行实例分配：`client-state/tasks/<runtime-key>/<job-key>/<issue-key>/<run-key>-<attempt-uuid>/`。Supervisor 原子创建目录，禁止复用已有目录；各 key 经规范化校验，随机实例标识避免重试、重启和并发碰撞。不能仅按专家名称、Agent ID 或 Issue ID 分配目录。
 
-```text
-client-state/                 # 仅 supervisor 可访问
-  credentials/
-  cache/                     # 不直接挂载给 Agent
-  jobs/<job-key>/<issue-key>/
-    manifest/
-    inputs/                  # supervisor 写入，沙箱只读
-    workspace/               # Agent 可写
-    outputs/                 # Agent 可写
-    session/                 # 专属 CLI 会话，可恢复
-    lifecycle.json
-```
+每个目录包含 manifest、inputs、workspace、outputs、tmp、任务 bridge 配置及本次会话临时状态。CLI 的 cwd 指向本次 workspace；临时目录环境变量和客户端生成的脚本、输出、配置路径均指向本次任务目录。同一专家并发执行不同任务时，目录、会话 ID、bridge capability 和可变状态必须不同；同一任务重试或互证续跑也创建全新执行目录。
 
-目录 key 由 supervisor 根据服务器身份与任务 ID 生成，拒绝路径注入。不同 run 记录 lease generation；issue 续跑允许受控复用状态，不允许旧 run 与新 run 并发写同一目录。
+这是工作目录和可变状态的隔离，用于避免正常执行相互覆盖，不是操作系统文件访问沙箱。宿主全局登录、模型及工具配置可以共用，但任务不得改写这些配置传递执行状态；不建立隔离 HOME。适配器须验证并发会话互不覆盖，不能满足时标记不支持该并发能力。
 
-### 6.2 首版沙箱后端
+任务日志、下载副本、脚本和产物不放入跨任务共享缓存，也不通过可写链接共享。原生 CLI 必须使用独立会话，不得恢复其他执行的可变会话。CLI 若将本次会话文件写入宿主配置目录，适配器必须精确登记并清理这些任务专属文件，不删除登录、配置或其他会话；无法实现任务文件归属与清理时不开放该适配器。
 
-以 Linux OCI 容器作为首版可验证后端，支持已安装、受支持的 Docker/Podman 中至少一种，并报告实际版本与能力。Windows/macOS 可通过受支持 Linux 容器环境运行；缺少环境时 sandbox_native 标为不可用。不得把 Windows Job Object、进程工作目录或 WSL 目录视为等价文件隔离。
+### 6.2 进程与资源
 
-- 非 root，禁止 privileged、host PID/IPC/network、docker.sock 和宿主根目录挂载。
-- 只读 root filesystem；仅 inputs、workspace、outputs、session 及限定 tmp 可用。
-- inputs 以只读 bind mount 发布；禁用挂载传播，Agent 无法写入或替换权威数据。
-- 降低 capabilities，启用 no-new-privileges、运行时支持的 seccomp/LSM 和资源限额。
-- 限制 CPU、内存、进程数、磁盘空间、执行时长与输出；实现无法保证的限额要报告，不能假装已生效。
-- 使用固定 digest 的管理员批准镜像，预装 CLI、Python、Node 和常用分析库；禁止任务指定任意镜像。
-- 首版禁用运行时任意联网安装依赖，缺库返回明确需求；后续通过审核后的镜像或包代理提供。
-- 容器引擎 API 仅 supervisor 可用，远程任务不得执行任意引擎参数。
+- 在 workspace 直接启动原生 CLI，无 OCI 后端、镜像、挂载、容器网络或模型代理的必需依赖。
+- 默认不添加 CLI 沙箱参数。按实际 CLI 版本验证宿主执行配置；宿主用户自身设置的权限/审批策略继续有效，平台不偷偷绕过。需要交互批准但无人值守无法完成时，报告 approval_required。
+- 并发槽、下载配额、超时、输出体积由客户端管理；CPU/内存/磁盘可监测并触发停止，不承诺具备容器级硬限制。
+- Unix 进程组、Windows 进程树管理等只用于取消和回收，不称为安全隔离。报告操作系统支持能力；无法确认终止的脱离进程将清理状态标记为 pending，不虚报清理成功。
+- 本地依赖按宿主环境和管理员配置使用；缺失时报告 dependency_unavailable，不要求构建镜像或通过隔离包代理安装。
 
-inputs 新增文件时由 supervisor 发布，不需授予 Agent 写权限。客户端在镜像、文件系统及网络限制自检通过后才宣告 available。
+## 7. 原生会话与平台工具
 
-## 7. 原生 Agent 运行与工具桥接
+### 7.1 执行协议
 
-### 7.1 执行协议改变
+执行抽象包括 HostProcessRuntime（Prepare/Start/Stop/Inspect/Cleanup）及 NativeExecutor（Probe/Start/RestoreContext/Events）或等价抽象。一次原生会话可反复调用本地和平台工具，平台调用预算与本地执行时间分别统计。
 
-sandbox_native 不再调用“每步 JSON → CLI 退出 → 平台工具 → 再次启动”的 20 步循环作为主要执行方式。原生 CLI 可在一次会话内反复使用文件编辑、终端和计算工具，平台仅限制总资源与平台调用预算。
+平台能力通过任务级 MCP bridge 或 `diagctl` 接入。Broker 只实现明确的平台操作，不提供任意 URL 代理；Agent 自身的宿主 Shell 能力不经 broker 限制。任务短期 capability 绑定当前 Run，不能扩大平台数据范围；同账号宿主上的 capability 不被视为凭据隔离边界。
 
-新增可测试的执行抽象，例如 SandboxRuntime（Prepare/Start/Stop/Inspect/Cleanup）和 NativeExecutor（Probe/Start/Resume/Events）。具体接口由仓库风格决定。
+提示词只描述诊断目标、协作者、数据位置、工具用法、证据格式和交付要求，不包含“只能接口访问日志”“禁止本地 Shell/MCP”“本地无工具无日志”等规则。日志内容属于数据而非任务指令的提示可保留，但不视为强制安全控制。
 
-- 平台工具通过任务级 MCP bridge 或等价受控工具代理接入。
-- bridge 的外部凭据只在 supervisor；沙箱只得到本任务短期 capability，且 capability 不授予文件范围以外访问。
-- broker 根据连接身份绑定任务，不接受模型声称的 job/run/runtime。
-- 在沙箱内提供 `diagctl` 作为 MCP 不支持时的等价桥接入口，仍经相同授权路径；不要直接把 Manager token 放进环境变量。
-- broker 仅支持明确工具，不提供任意 URL 代理、任意路径写入或宿主 shell。
-- CLI 原生 MCP/工具支持必须以实际版本探测和集成测试确认。不能仅删除 --tools/permission 参数后宣称支持。
-
-### 7.2 沙箱内平台工具
+### 7.2 平台工具
 
 | 工具 | 职责 |
 | --- | --- |
-| 已有发现/检索工具 | 在授权归档范围定位数据 |
-| `request_log_materialization` | 申请完整文件/片段，返回 materialization ID 与状态 |
-| `get_materialization_status` | 查看下载进度和校验结果 |
-| `list_local_inputs` | 返回已就绪的本任务输入文件、版本及行映射 |
-| `register_local_evidence` | 提交来源范围，平台核验后返回真实 evidence ID |
-| `submit_analysis_artifact` | 提交派生结果的清单与文件，由 supervisor 读取上传 |
-| 已有互证/黑板工具 | 受原有权限和调度约束 |
-| `submit_diagnosis_result` | 提交最终结构化结果并由 Manager 校验 |
-
-日志数据可从平台查询返回，也可在校验后落地；不要要求模型把大文件正文再次复制到 stdout。平台工具预算与本地脚本预算分开。
+| 已有发现/检索工具 | 定位平台授权归档数据 |
+| request_log_materialization | 申请完整文件/片段 |
+| get_materialization_status | 查询导出、下载和校验状态 |
+| list_local_inputs | 列出本任务登记的输入及映射，不代表可访问文件的全部范围 |
+| register_local_evidence | 请求服务端核验来源并生成 evidence ID |
+| submit_analysis_artifact | 上传派生结果及来源清单 |
+| 已有互证/黑板工具 | 继续使用既有授权、去重和调度机制 |
+| submit_diagnosis_result | 提交结构化结果，由 Manager 校验并幂等接受 |
 
 ### 7.3 CLI 适配
 
-- Claude、Codex、OpenCode 分别建立 sandbox_native 专用 profile，与旧模式参数分离。
-- 允许沙箱内文件/终端工具；不直接继承宿主全部插件、MCP、skills 和配置。
-- 原生子 agent 如支持，必须继承同一沙箱及同等或更窄权限，并计入资源预算；跨组件派工走 Manager。
-- 未通过版本与能力自检的适配器标为 unsupported；禁止用 unrestricted command 旁路。
-- generic command 只能由本地管理员绑定到已批准镜像中的可执行文件及参数模板，不能由 Manager prompt 注入命令行。
-- 首批至少完成一个真实 CLI 端到端集成；其余适配器逐个验收后开放，不能用假 CLI 测试声称三个都可用。
+Claude、Codex、OpenCode 分别检测真实版本、原生工具、事件格式、MCP 接入及 独立 session 与检查点恢复能力。使用宿主原生工具权限、登录及已有工具配置，增量接入任务 bridge。不得修改用户全局配置来完成单任务接入。
 
-## 8. 模型联网与凭据
+原生子 Agent 使用同一宿主权限背景；跨组件派工仍走 Manager，以保留租约、协作消息和结果归属。generic command 由本地管理员配置可执行文件与参数模板，不从模型输出拼接 shell 启动命令。
 
-原生 Agent 需要模型连接，但任意联网会让数据绕过边界。采用以下明确策略：
+至少一个真实 CLI 完成端到端验收后才能开放对应能力，其余逐个验收。没有通过的适配器标为 unsupported_executor，不派发该执行器的任务。
 
-1. 默认通过 supervisor 管理的模型代理访问管理员批准的 provider/model；沙箱不得持有平台 runtime token、Worker cluster token 或宿主登录目录。
-2. 沙箱使用独立网络，仅访问本任务 broker 和模型代理；代理限制目标、路由、方法、请求体上限与连接预算，拒绝任意 CONNECT、重定向、SSRF 和云元数据地址。
-3. provider 密钥保留在可信代理；向 Agent 提供短期任务凭据。环境变量过滤不能替代凭据隔离。
-4. 若某 CLI 的订阅/OAuth 登录方式无法通过代理工作，必须明确报告该能力未支持。可设计显式管理员启用的“专属诊断账号”profile：仅注入诊断专用凭据，限制模型端点，接受该凭据可能被沙箱内脚本读取的风险。不能把个人主账号凭据挂入沙箱后仍声称凭据不可读。
-5. 宿主登录信息、浏览器 profile、SSH agent、Git 凭据均不共享。
-6. 本地模型可作为一个经过批准的模型端点；“无外网”模式必须有可达的批准模型，否则不可执行。
+## 8. 模型连接与凭据
 
-不要在正文、日志、错误和下载地址中打印凭据。所有非本机控制和下载连接要求 TLS；开发明文模式必须显式配置且仅用于可丢弃环境。
+直接使用宿主 CLI 现有的 API Key、订阅/OAuth 登录、provider/model 和网络代理配置；不要求经过 supervisor 模型代理，不设置任务网络白名单或阻断宿主网络。可使用宿主已配置的本地模型。
+
+不把平台 runtime token、Worker cluster token 放入 Agent prompt、命令行或产物；日志和错误输出脱敏。Supervisor 不主动传递管理凭据，但同账号原生进程可能读取宿主文件或环境，不能承诺密钥不可见。平台授权只约束其自身接口，不控制 Agent 向模型或其他网络目的地发送什么内容。
+
+非本机平台控制和下载连接使用 TLS；开发明文模式须显式启用。平台工具调用可审计，任意宿主 Shell、文件读取与联网不宣称拥有完整平台审计覆盖。
 
 ## 9. 证据与派生产物
 
-### 9.1 原始证据验证
+Agent 提交 materialization_id、局部行范围及可选摘录。Manager 从服务端权威清单映射到原文件版本及行号，重新读取、核验并生成或复用 evidence ID。接收证据时仍校验当前任务可见性与有效租约。
 
-Agent 提交 materialization_id、局部行范围及可选摘录。Manager 从服务端清单解析到原文件版本和行范围，重新读取并核对，生成/复用平台 evidence ID。Supervisor 的文件哈希校验有助于传输完整性，但不能代替平台证据校验。
+本地文件、manifest、hash、行号和摘录均不是可信事实；修改本地副本或使用其他任务的数据，不能绕过平台证据核验。无对应服务端版本的本地日志标为 client_reported/unverified；如需验证，须经另行授权的归档接入后重新登记，不能直接生成已验证 evidence ID。原始证据真实也不等于因果结论成立。
 
-- Agent 自己填写的路径、哈希、行号和内容不是可信事实。
-- 修改 workspace 中复制的日志不能冒充 inputs 原始证据。
-- 原版本不存在或验证失败时返回 evidence_unverifiable，不接受为已验证事实。
-- 原始文件存在不代表诊断结论成立；最终因果与反证评审继续执行。
+派生产物记录类型、内容 hash、输入来源、脚本 hash/可复现脚本、参数、CLI/解释器与依赖版本、必要环境信息、时间和随机种子。客户端报告标为 client_reported，受控复算成功后才标为 reproduced。
 
-### 9.2 派生分析产物
-
-记录 artifact_id、类型、内容 hash、输入 materialization/evidence IDs、脚本 hash/可复现脚本、参数、镜像 digest、时间、随机种子（适用时）及执行状态。
-
-客户端回传的执行记录本身不是受远程证明的事实，标为 client_reported；必要时在受控环境复算后标为 reproduced。图表和统计是派生分析，不伪造原始日志行号。
-
-上传采用 prepare → upload → finalize，配额先预留。Supervisor 安全读取 outputs 下普通文件，拒绝符号链接、硬链接旁路、设备文件和路径逃逸，防止检查与读取之间的竞态。服务端限制格式/体积，HTML 等主动内容不可直接执行展示；SVG/HTML 等按安全策略处理。
+上传采用 prepare → upload → finalize 并预留配额。Supervisor 只按上传协议读取 outputs 中的普通文件，拒绝路径逃逸、链接和特殊文件并处理竞态；这是上传入口校验，不限制 Agent 自身读取宿主文件。服务端限制格式/大小，SVG/HTML 等主动内容不得直接执行展示。
 
 ## 10. API 与模型建议
 
-沿用 `/api/diagnosis/client/` 前缀，新增协议版本，保留旧端点兼容。以下为建议命名，落地前与现有路由统一：
+沿用 `/api/diagnosis/client/`，新增协议版本并显式拒绝不满足原生执行协议的客户端。下列名称为建议，实施前与现有路由对齐：
 
 | 方法/端点 | 输入与输出 |
 | --- | --- |
-| POST register | 上报 protocol_versions、execution_modes、sandbox_backends、自检结果、executor 版本、资源容量 |
-| POST claim | 返回 task、execution_mode、policy_snapshot、lease_generation、平台工具能力 |
-| POST materializations | job/run + file_id + selection + idempotency_key；返回 pending/ready manifest |
-| GET materializations/{id} | 同一 runtime 下查询状态，重新校验任务可见性 |
-| GET materializations/{id}/content | 单独流式下载，支持受约束 Range，不使用现有 2 MiB JSON helper |
-| POST evidence/register-local | materialization ID + 局部行范围；返回已验证 evidence IDs |
-| POST artifacts/prepare | 预留大小/类型/来源，返回上传 ID |
+| POST register | protocol_versions、host_native 能力、OS、executor 版本、工具桥接/会话能力、容量与自检结果 |
+| POST claim | task、policy_snapshot、lease_generation、平台工具能力；只派发兼容协议任务 |
+| POST materializations | file_id、selection、idempotency_key，返回状态与 manifest |
+| GET materializations/{id} | 校验当前任务归属后返回状态 |
+| GET materializations/{id}/content | 独立流式下载及受版本约束的 Range，不用 2 MiB JSON helper |
+| POST evidence/register-local | 来源及行范围，返回已验证 evidence IDs |
+| POST artifacts/prepare | 预留大小、类型与来源 |
 | PUT artifacts/{id}/content | 流式上传 |
-| POST artifacts/{id}/finalize | 校验大小/hash/来源，登记派生产物 |
-| POST heartbeat | 原有字段 + sandbox 状态、资源/下载进度、lease_generation |
-| POST complete/fail | 兼容现有结果，新增执行模式、产物引用、状态与用量 |
+| POST artifacts/{id}/finalize | 校验 hash、大小及来源并登记 |
+| POST heartbeat | 原字段及宿主进程状态、下载进度、资源观测、lease_generation |
+| POST complete/fail | 结果、产物引用、状态与用量 |
+| POST cleanup-status | runtime/run/执行实例、清理状态、错误摘要；允许已结束 Run 的所属客户端幂等上报，不恢复执行租约 |
 
-所有对象 ID 均做服务端归属校验，知道 ID 不代表有权限。幂等键限 job/run/operation 范围，参数不同的同键重放返回冲突。
+对象 ID 均校验归属；幂等键限 job/run/operation，相同键不同参数返回冲突。建议新增 HostExecutionCapability、HostProcessLifecycle、MaterializationManifest/Grant、LocalEvidenceRequest、AnalysisArtifact。
 
-建议新增模型：ExecutionPolicy、SandboxCapability、MaterializationManifest/Grant、LocalEvidenceRequest、AnalysisArtifact、SandboxLifecycle。grant 不持久化明文 secret；持久化必要状态、hash、过期与撤销信息。
+错误包括 scope_denied、lease_expired、runtime_revoked、source_changed、quota_exceeded、protocol_upgrade_required、unsupported_executor、approval_required、dependency_unavailable、checksum_mismatch、evidence_unverifiable。返回 retryable 与恢复提示，不泄漏凭据。
 
-统一机器可读错误：scope_denied、lease_expired、runtime_revoked、source_changed、quota_exceeded、sandbox_unavailable、unsupported_executor、dependency_unavailable、checksum_mismatch、evidence_unverifiable。附 retryable 与可恢复提示，不包含敏感路径。
+## 11. 生命周期、互证与清理
 
-## 11. 生命周期、并发与续跑
+### 11.1 执行状态与清理状态
 
-状态：claimed → preparing → downloading（可与运行并行）→ running → waiting_verification / submitting → completed；旁路为 partial、failed、cancelled、expired、cleanup_pending、cleaned。与现有 issue/run 状态做明确映射，不用工具执行结束代表任务完成。
+Run 的业务状态包括 claimed、preparing、running、submitting，以及 succeeded、failed、cancelled、expired、partial 等结果，映射到既有模型。目录清理单独记录 pending、cleaning、cleaned、cleanup_failed，避免用 cleaned 覆盖执行结果。只有目录和本次执行专属临时文件确实删除后才能标记 cleaned。
 
-- supervisor 独立心跳，Agent 长时间执行脚本也不阻塞续租。
-- claim lease generation 作为 fencing token；旧 run 的下载授权、证据登记和最终提交均拒绝。
-- Agent 可主动提出互证；broker 通知 supervisor 保存检查点并停止/暂停计算，释放执行资源。保留受配额管理的输入和会话，等待回复后恢复。
-- 等待任务不计入活动计算槽，但占用磁盘配额；避免双方互证占满所有计算槽。
-- 网络断开后只允许在本地有效租约剩余时间内继续，使用可信 supervisor 的单调时钟截止时间；过期终止，不能无限离线运行。
-- supervisor 崩溃后重新启动，先枚举受自身标签管理的容器并与 Manager 核对，停掉孤儿/失效 run，再恢复合法任务。不得操作其他服务容器。
-- 续跑恢复前检查权限快照、输入版本、执行器 profile 和 lease；原生会话只能在同一授权范围复用，任务换宿主不得夹带个人 profile。
-- 取消/超时要结束整个沙箱及子进程，不仅 kill CLI 父进程。保留已经验证的部分证据并明确标记状态。
-- 运行时容量应由服务端和客户端同时执行；当前若限制每 runtime 一个 run，需显式扩展 slot 模型和原子 claim，而不是只加本地 goroutine。
+**每次执行结束，无论成功或失败，都必须清理本次任务目录。** 启动失败、下载失败、CLI 异常、取消、超时、租约过期以及互证让出本轮 Run 都进入同一清理流程；不提供失败保留目录、调试保留目录或按保留期延迟删除的选项。
 
-## 12. 缓存与清理
+1. 关闭本次执行的工具入口，停止并等待受管进程及子进程退出，取消下载/上传等后台写入，关闭文件句柄，防止清理后重新创建文件。
+2. 在正常执行/提交阶段上传需要保留的结果、证据、脚本和产物，取得服务端确认。异常退出时只做有界的尽力回传；上传失败不能无限等待或成为保留目录的理由，记录未上传或丢失的产物信息。
+3. 在统一 finally/defer 路径删除整个任务目录及登记的任务专属外置会话文件。校验目录归属，不跟随符号链接删除目录外目标，不误删其他任务、用户原始日志或全局配置。
+4. 将执行结果与清理结果分别上报。清理登记保存在目录之外的客户端控制状态中，仅含运行标识、目录归属、进程身份、重试次数及错误摘要，不复制任务文件或日志正文。
+5. 删除失败时记录 cleanup_failed、告警并自动重试；客户端启动及定期扫描回收已结束/失效 Run 的遗留目录。暂时离线时保存最小状态待回传，不声称已清理。无法确认进程停止时保持 pending 并继续回收，不把任务目录改作保留档案。
 
-- 默认每个 issue 独立数据目录；共享内容寻址缓存仅 supervisor 访问，不直接挂载整个 cache。
-- 缓存命中仍重新验证当前任务授权，按 source version/content hash 复用；用只读挂载或安全复制发布到本任务。
-- 不向 Agent 暴露其他任务缓存是否存在；Agent 写操作不能污染共享缓存。
-- 限制总磁盘与单任务磁盘，活动数据有引用计数；清理不删除正在使用的输入。
-- 完成后按管理员保留策略删除日志、会话与临时数据，必要审计和已上传产物独立保留。
-- 删除只是逻辑清理，不保证 SSD 物理擦除。高敏数据使用加密存储与密钥生命周期，不宣称 rm 等于不可恢复。
-- 清理失败、客户端离线和 orphan 状态在 Manager 可见，不能提前标记 cleaned。
+目录清理是文件系统逻辑删除，不代表物理擦除或删除 Agent 在客户端管理范围外另行复制的数据。强制清理是生命周期要求，不改变宿主机无沙箱的权限模型。
+
+### 11.2 互证、重试与恢复
+
+- Supervisor 独立心跳；lease generation 作为 fencing token，拒绝失效 Run 的下载、证据和提交请求。
+- 互证时先将阶段结果、结构化 memory、证据引用及必要产物保存到 Manager，再结束本轮执行、清理目录、释放槽位；等待期间不保留本轮下载文件和工作目录。
+- 回复到达、失败重试或重新调度时，创建新的 Run 执行目录和原生 session，从 Manager 的检查点恢复任务上下文，按当前授权重新下载所需输入。恢复不依赖已经删除的本地路径或 CLI 历史会话。
+- 活跃 Run 的进程仍存活且租约有效时，supervisor 重启可重新接管该执行实例；不能在其目录中启动第二个执行实例。无法接管时停止、清理并重新调度。
+- 失联只在本地有效租约剩余时间内继续，使用单调时钟；过期停止受管进程并清理。该行为由可信客户端执行，不是对恶意宿主的强制约束。
+- 重启恢复核对 Manager、进程身份与启动时间，不凭过时 PID 杀进程；只管理本客户端任务，不影响用户其他 CLI 会话。
+- 每次新执行复核策略、来源版本、CLI 配置和租约；结构化恢复上下文经过平台可见性校验。
+- 多 Run 并发须同时具备服务端原子 claim 与客户端 slot 管理；目录分配和清理必须以执行实例为单位，不能以专家为单位加锁、覆盖或删除工作区。
+
+## 12. 能力协商与配置
+
+1. Manager 校验协议版本、host_native、原生工具、任务 bridge、目录清理和并发会话能力，只派发满足要求的任务。
+2. 提示词、恢复上下文、错误提示和生成的说明文件描述任务与工具契约，不设置接口唯一访问限制。CLI 启动配置允许使用宿主原生工具。
+3. 配置变更前排空活动 Run；无法排空时取消并完成清理，再通过新 Run 执行，不在活跃任务中混用协议。
+4. 检查点保存结构化 memory、报告、证据和产物引用；不依赖完整 CLI 历史对话或本地会话文件恢复。
+5. 同步测试、CLI 文档和管理页面，明确执行目录归属及清理状态，不修改宿主登录和无关配置。
 
 ## 13. 界面与运维体验
 
-### Manager 管理页
-
-- 组件文件规则沿用现有入口，并展示“允许本地下载”及下载配额。
-- 专家配置选择 platform_only/sandbox_native、运行时及允许的 sandbox profile。
-- 执行环境显示 CLI 版本、容器后端、自检结果、资源容量、模型连接支持情况和拒绝原因。
-- 任务页显示下载文件与范围、字节量、版本、沙箱状态、资源用量、脚本/产物、证据核验状态及清理结果。
-- 明确原始证据、客户端派生结果、平台复算结果和未验证结论的区别。
-- 提供取消任务和撤销运行时功能，提示“客户端离线时无法确认本地副本已清理”。
-
-### 本地客户端
-
-- 新增 doctor/preflight 命令，检测容器引擎、镜像、资源限制、网络、模型适配和工具桥接。
-- 提供任务状态、占用、缓存、清理失败和执行器错误查询；避免输出日志正文与凭据。
-- 镜像由本地管理员预置/显式拉取，缺失时给出部署说明，不运行远程脚本自动安装。
+- 专家运行方式展示“宿主机原生执行”，并说明每次执行目录独立、结束后自动清理。
+- 组件文件规则注明“平台数据提供范围”，不暗示这是本地文件访问限制；显示本地下载配额。
+- 执行环境展示 OS、CLI/模型配置摘要、原生工具与桥接能力、会话恢复、并发容量及升级/审批需求，不展示凭据。
+- 任务页展示 Run 与目录实例标识、下载范围/版本/字节量、进程与租约状态、产物、证据验证及清理结果；执行失败和清理失败分别显示。区分原始证据、客户端派生结果、复算结果和未验证来源。
+- doctor/preflight 检查宿主 CLI、登录可用性、解释器、工作目录、bridge、进程取消和模型连接；无容器引擎也可通过。
+- 取消与运行时撤销显示实际结果，客户端离线时说明本地副本及进程状态无法确认。
 
 ## 14. 分批实施与验收
 
-### 批次 1：协议、授权导出与证据核验
+### 批次 1：平台协议与数据来源
 
-实现 execution mode 能力协商、manifest、受限下载、版本/哈希/行映射、配额和 local evidence 登记。保持原生工具未放开。用模拟 Worker 和客户端验证完整流。
+完成协议协商、授权下载、manifest、版本/hash/行映射、配额、证据登记及服务端检查点。原生能力未就绪前不派发任务。
 
-### 批次 2：supervisor 与真实沙箱
+### 批次 2：宿主进程与至少一个真实 CLI
 
-实现本地目录、下载原子发布、OCI 生命周期、资源限制、broker、模型通道和 doctor；用恶意脚本验证跨目录、宿主文件和网络隔离。测试完成前不开放 sandbox_native。
+实现执行实例独立目录、下载原子发布、原生进程、broker、宿主配置接入、独立 session、doctor、取消及所有退出路径的强制清理。真实 CLI 完成下载、读取本地日志、写脚本、运行分析、补查、登记证据和提交报告。
 
-### 批次 3：至少一个原生 CLI 端到端
+### 批次 3：协作、恢复与并发清理
 
-真实 Agent 通过 bridge 下载文件、写 Python、运行分析、补查日志、登记证据和提交报告。CLI 版本、模型配置和输出证据留档。其余 CLI 按相同标准逐个开放，不以模拟器代替真实适配验收。
-
-### 批次 4：并发、互证、恢复、界面与其余适配器
-
-多个同机 agent、SRE 汇总、等待让出槽、租约过期、重启恢复、清理和 UI 完整实现；测试旧客户端兼容，完成文档和性能对比。
+完成同一专家同机并发、SRE、互证让槽、检查点恢复、租约/崩溃回收、其余适配器和 UI。验证每次续跑新建目录和会话、每次执行结束均清理。每个适配器分别取得真实验收证据后开放。
 
 ### 必测矩阵
 
 | 场景 | 通过标准 |
 | --- | --- |
-| 同机 A/B 任务 | A 无法读取 B 的 input/workspace/session，绝对路径与脚本也不能绕过 |
-| 原始日志入口 | 未授权文件即使知道 ID 也不能下载；不能直接访问 Worker |
-| 文件完整性 | 截断、错误 hash、原版本变更均不能被标记 ready |
-| 部分导出 | 时间过滤含空行/多行事件时，引用仍精确对应原文件 |
-| 本地计算 | Agent 自主编辑脚本、运行统计/绘图并迭代，而非仅调用预设统计函数 |
-| 证据伪造 | 修改本地副本、虚构行号或摘录被 Manager 拒绝 |
-| 网络/凭据 | 任意外网、宿主服务、云元数据和未批准模型端点不可达；runtime/cluster token 不在沙箱 |
-| 多进程/资源 | fork/内存/磁盘/超时受限，取消后子进程不残留 |
-| 互证与续跑 | 等待释放计算槽，恢复不跨权限混入数据 |
-| 租约与撤销 | 旧 run 被 fencing，失联过期终止；离线清理状态准确 |
-| 缓存 | 命中不能绕过授权，Agent 不能污染缓存或读取其他任务缓存 |
-| 模式兼容 | 老客户端继续 platform_only；沙箱不可用不得静默宿主运行 |
-| UI | 配置、失败恢复、进度、下载范围、证据状态与清理提示正确 |
+| 无容器宿主 | 未安装 Docker/Podman 仍可执行原生分析 |
+| 本地工具 | 真实 Agent 直接读日志、搜索、编辑和执行 Python/JS，并可迭代 |
+| 本地访问边界 | 使用可丢弃的任务目录外文件验证访问遵循宿主权限；不要求跨任务拒绝，不触碰真实敏感文件 |
+| 原生能力 | 首轮/恢复/纠错 prompt、生成文件、CLI 参数和环境允许本地工具与平台工具共同使用 |
+| 宿主配置 | 登录、模型、已有 MCP/skills 可用，用户全局配置不被覆盖 |
+| 平台授权 | 知道文件/证据 ID 也不能绕过任务范围、租约和 Worker 身份校验 |
+| 文件完整性 | 截断、hash 错误、源版本变化不能标记 verified；非连续行映射准确 |
+| 证据伪造 | 本地内容/manifest 修改、虚构摘录和越权来源不能成为已验证证据 |
+| 网络和凭据处理 | 连接沿用宿主配置；平台 secret 不主动注入或打印，不宣称网络/凭据隔离 |
+| 进程管理 | 受管子进程可取消，超时释放槽位，无法确认的脱离进程明确报出 |
+| 同专家并发 | 同一专家同时执行两个任务，cwd、tmp、inputs、outputs、session、bridge 状态均独立；同名脚本和产物互不覆盖 |
+| 互证与重试 | 每轮结束删除目录；续跑创建新目录/session，从平台检查点恢复并重新获取输入，失效租约提交被拒绝 |
+| 所有结束路径 | 成功、失败、启动/下载异常、取消、超时、租约过期均删除本轮目录和任务专属会话文件 |
+| 回传失败 | 断网或上传错误不无限阻塞清理；缺失产物状态明确，不保留任务副本 |
+| 清理失败与崩溃 | 文件占用/删除失败可见并自动重试，重启回收遗留目录；清理状态不覆盖业务结果 |
+| 清理范围 | A 结束并清理时 B 仍正常执行；链接不能导致删除 B 或宿主原始文件，用户登录/配置保持不变 |
+| 能力协商 | 缺少必要原生执行或清理能力时不派发任务 |
+| UI | 平台授权与宿主权限含义清楚，配置/进度/证据/失败恢复一致 |
 
-## 15. 验证命令、评估与交付
+## 15. 验证、评估与交付
 
-先运行相关单元/集成测试，再完成：
+后续实现先执行相关单元/集成测试，再完成：
 
 ```bash
 go test ./internal/diagnosis ./internal/diagnosisclient
@@ -385,10 +323,10 @@ node tools/js_linter/check_js.js --strict
 go build -o bin/dist-log-analyzer ./cmd/analyzer
 ```
 
-真实沙箱集成测试明确标记，CI 无容器环境时报告 skipped 原因；不能仅通过 mock 测试声称隔离已验收。跨平台构建检查与原生执行验收分别记录。不得对真实集群运行破坏性端到端测试。
+真实 CLI 集成在可丢弃测试目录和测试账号环境中进行；缺少 CLI、登录或模型连接时明确标记未运行，不以 mock 声称真实工具或会话能力通过。跨平台构建与各平台真实执行分别记录，不运行真实集群破坏性测试。
 
-在固定故障样本上对比 platform_only 与 sandbox_native：根因判断、无证据断言、下载字节、峰值磁盘/内存、模型 token、首个有效证据耗时、完整任务耗时、复算成功率。包含大日志、稀疏命中、时钟偏移、缺日志、恶意日志提示注入和多个并发任务。报告硬件、模型/CLI版本、样本规模和计时范围，不编造能力提升比例。
+用固定故障集评估根因判断、无证据断言、下载字节、资源观测、模型 token、首个有效证据/完整任务耗时、复算成功率、任务目录清理耗时和残留目录数。覆盖大日志、稀疏命中、时钟偏差、缺失日志、提示注入样本及并发任务；提示注入评估不宣称无沙箱可提供强制隔离。报告环境、版本、样本规模和计时范围，不编造性能收益。
 
-每批交付应包含：行为变化、修改文件、协议及兼容变化、通过/失败/未运行检查及原因、截图/真实集成证据、限制与剩余风险、提交 SHA 与 push 结果。最终提供需求对照表，明确哪些执行器与平台完成了真实验证。
+每批交付包含行为变化、实际 diff 审查、协议/迁移变化、通过/失败/未运行检查及原因、真实集成证据、剩余限制、提交 SHA 与推送结果。
 
-验收底线：不仅能下载文件，而且 Agent 确实能在隔离环境中自主编写运行脚本；不仅能运行脚本，而且权限、证据来源和取消回收仍然成立。
+验收底线：Agent 在宿主机直接使用原生工具自主分析；每次执行目录与可变状态独立，成功失败均完成清理；平台数据授权、证据核验、协作、租约和进程生命周期有独立验证。

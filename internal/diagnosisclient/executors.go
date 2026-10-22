@@ -593,3 +593,96 @@ func ValidateExecutors(items []Executor) error {
 	}
 	return nil
 }
+
+// DoctorExecutorStatus tracks health of an individual local executor.
+type DoctorExecutorStatus struct {
+	ID        string `json:"id"`
+	Kind      string `json:"kind"`
+	Available bool   `json:"available"`
+	Version   string `json:"version,omitempty"`
+	Error     string `json:"error,omitempty"`
+}
+
+// DoctorReport aggregates preflight inspection results of the host environment.
+type DoctorReport struct {
+	HostOS             string                 `json:"host_os"`
+	HostArch           string                 `json:"host_arch"`
+	CanWriteWorkspace  bool                   `json:"can_write_workspace"`
+	HasPython          bool                   `json:"has_python"`
+	HasNode            bool                   `json:"has_node"`
+	HasShell           bool                   `json:"has_shell"`
+	Executors          []DoctorExecutorStatus `json:"executors"`
+	Ready              bool                   `json:"ready"`
+}
+
+// Doctor runs non-invasive preflight checks against host tools and write permissions.
+func (c *Client) Doctor(ctx context.Context) DoctorReport {
+	report := DoctorReport{
+		HostOS:   runtime.GOOS,
+		HostArch: runtime.GOARCH,
+	}
+
+	// 1. Check workspace write permission
+	base := c.WorkDir
+	if base == "" {
+		base = "client-state"
+	}
+	testDir := filepath.Join(base, "tmp_doctor_test")
+	if err := os.MkdirAll(testDir, 0700); err == nil {
+		report.CanWriteWorkspace = true
+		_ = os.Remove(testDir)
+	}
+
+	// 2. Check local script interpreters
+	_, pyErr := resolveExecutable("python3")
+	if pyErr != nil {
+		_, pyErr = resolveExecutable("python")
+	}
+	report.HasPython = pyErr == nil
+
+	_, nodeErr := resolveExecutable("node")
+	report.HasNode = nodeErr == nil
+
+	shCmd := "sh"
+	if runtime.GOOS == "windows" {
+		shCmd = "cmd.exe"
+	}
+	_, shErr := resolveExecutable(shCmd)
+	report.HasShell = shErr == nil
+
+	// 3. Check configured executors
+	availCount := 0
+	for _, e := range c.localExecutors() {
+		status := DoctorExecutorStatus{
+			ID:   e.ID,
+			Kind: e.Kind,
+		}
+		if e.Kind == "api" {
+			status.Available = e.Model.BaseURL != "" && e.Model.Model != ""
+			if !status.Available {
+				status.Error = "missing base_url or model"
+			}
+		} else {
+			cmd := e.Command
+			if cmd == "" {
+				cmd = e.Kind
+			}
+			p, err := resolveExecutable(cmd)
+			status.Available = err == nil
+			if err != nil {
+				status.Error = err.Error()
+			} else {
+				status.Version = p
+			}
+		}
+		if status.Available {
+			availCount++
+		}
+		report.Executors = append(report.Executors, status)
+	}
+
+	// Ready if workspace is writable and at least one executor is available (no container required)
+	report.Ready = report.CanWriteWorkspace && availCount > 0
+	return report
+}
+

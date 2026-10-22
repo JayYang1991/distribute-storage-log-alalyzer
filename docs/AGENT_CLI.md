@@ -336,13 +336,12 @@ Start-Service DistLogAgentCLI
 
 ## 执行协议与数据边界
 
+- 运行理念：客户端在宿主机直接启动原生 CLI（Codex、Claude、OpenCode 或命令执行器），不提供容器/VM沙箱隔离。Agent 享有宿主账号的标准文件、Shell、Python/JS、本地工具与网络能力，自主编写和迭代脚本；每次执行使用独立目录，执行结束后强制清理。
 - API：使用本地模型配置，复用有预算的 JSON 工具循环。
-- Codex：首次 `codex exec`，后续 `codex exec … resume <thread_id> -`；不使用 `--ephemeral`，通过 stdin 输入新一轮内容，保持 read-only sandbox、Issue 专用工作目录和 JSONL 结果解析；忽略用户 config.toml，避免默认加载其中的 MCP 配置，不使用绕过审批或 sandbox 的参数。需要支持 `--ignore-user-config` 和 `exec resume` 的 CLI 版本；认证仍由原来的 `CODEX_HOME` 管理，自定义 provider 需要企业 JSON wrapper 接入。协议参照 [OpenAI Docs：非交互会话恢复](https://developers.openai.com/codex/noninteractive/)。
-- Claude Code：print JSON 模式，首轮读取 `session_id`，后续 `--resume <session_id>`；移除 `--no-session-persistence`，禁用原生工具并使用空的严格 MCP 配置。原来的 `CLAUDE_CONFIG_DIR` 保持不变，Issue 专用项目名由 `CLAUDE_CODE_PROJECT_DIR_NAME` 指定，以便隔离与清理会话。**需要 Claude Code v2.1.234 或更新版本**；此变量的支持范围和恢复参数见 [官方会话文档](https://code.claude.com/docs/en/sessions)及 [CLI 参数](https://code.claude.com/docs/en/cli-reference)。
-- OpenCode：首次 `opencode run --format json --agent dist-log-diagnosis`，从事件读取 `sessionID`，后续追加 `--session <sessionID>`；解析完成的 text 事件，拒绝 error、截断或未正常结束的输出。专用 primary Agent 和全局权限设为 deny，禁用分享、自动升级及默认插件，使用 Issue 专用工作目录。原生日志/文件/shell/MCP 工具不能代替平台授权日志工具。提供商认证仍由 OpenCode 管理；自定义全局插件及本机程序属于可信部署配置，需使用专用服务账号审查，不提供操作系统级隔离。实现核对了 [官方 run 源码 v1.2.27](https://github.com/anomalyco/opencode/blob/v1.2.27/packages/opencode/src/cli/cmd/run.ts)、[CLI 参数](https://opencode.ai/docs/cli/)和[权限配置](https://opencode.ai/docs/permissions/)；目标安装须支持这些参数及 JSON 事件协议。
-- command：本机明确配置的可执行程序接收 `{"system":"...","prompt":"..."}`，返回与平台工具循环一致的 JSON envelope。该程序属于受信任的本地插件，不提供任意程序的操作系统级隔离保证。
-
-外部进程不继承 DIAGNOSIS_* / AGENT_CLI_* 控制面凭据环境变量；日志工具调用由 agent-cli 使用自己的凭据代理。CLI 自身的登录资料留在本机。模型调用内容仍可能发送给对应提供方，选择执行环境时需符合日志数据策略。
+- Codex / Claude / OpenCode：在独立任务工作区（`tasks/<rt>/<job>/<issue>/<instance>/workspace`）直接启动宿主机原生 CLI，增量接入任务 bridge；保持宿主用户已有登录、模型和工具配置，任务结束后整个执行目录无条件删除并上报清理状态。
+- command：本机明确配置的可执行程序，通过 stdin/stdout 与任务级 broker 交互。
+- 平台数据授权：Manager 提供任务、协作、日志发现与授权下载、证据和结果管理。日志切片或整文件按需下载至本次任务的 `inputs/` 目录，由服务端权威清单独立核验证据。
+- 外部进程不继承 DIAGNOSIS_* / AGENT_CLI_* 控制面凭据环境变量；日志工具调用由 agent-cli 使用自己的凭据代理。CLI 自身的登录资料留在本机。模型调用内容仍可能发送给对应提供方，选择执行环境时需符合日志数据策略。
 
 协议、记忆、日志权限和 Issue 生命周期详见仓库 `docs/MULTI_AGENT_DIAGNOSIS.md`。Codex、Claude、OpenCode 适配器的解析有固定协议测试；实际第三方账号连通性需在目标环境验证，不会自动发起付费模型调用。
 

@@ -471,16 +471,17 @@ func (s *Server) authenticateDiagnosisRuntime(r *http.Request) (model.DiagnosisR
 }
 
 func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, parts []string) {
-	if r.Method != http.MethodPost || len(parts) != 1 {
+	if len(parts) == 0 {
 		w.WriteHeader(405)
 		return
 	}
 	var registration struct {
-		Platform string                      `json:"platform"`
-		Version  string                      `json:"client_version"`
-		Agents   []model.DiagnosisCapability `json:"agents"`
+		Platform       string                         `json:"platform"`
+		Version        string                         `json:"client_version"`
+		Agents         []model.DiagnosisCapability    `json:"agents"`
+		HostCapability *model.HostExecutionCapability `json:"host_capability,omitempty"`
 	}
-	if parts[0] == "register" {
+	if parts[0] == "register" && r.Method == http.MethodPost {
 		if e := diagnosisDecode(w, r, &registration); e != nil {
 			diagnosisError(w, e)
 			return
@@ -513,6 +514,9 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 	}
 	if parts[0] == "register" {
 		rt.Platform, rt.ClientVersion, rt.Agents = registration.Platform, registration.Version, registration.Agents
+		if registration.HostCapability != nil {
+			rt.HostCapability = registration.HostCapability
+		}
 		rt.LastSeen = time.Now().UTC()
 		err = s.store.SaveDiagnosisRuntime(rt)
 		s.diagnosisMu.Unlock()
@@ -536,7 +540,26 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		diagnosisError(w, err)
 		return
 	}
-	if parts[0] == "claim" {
+
+	// Dispatch new multi-part endpoints
+	if parts[0] == "materializations" {
+		s.handleDiagnosisMaterializations(w, r, parts[1:], rt)
+		return
+	}
+	if parts[0] == "evidence" && len(parts) >= 2 && parts[1] == "register-local" {
+		s.handleRegisterLocalEvidence(w, r, rt)
+		return
+	}
+	if parts[0] == "artifacts" {
+		s.handleDiagnosisArtifacts(w, r, parts[1:], rt)
+		return
+	}
+	if parts[0] == "cleanup-status" {
+		s.handleCleanupStatus(w, r, rt)
+		return
+	}
+
+	if parts[0] == "claim" && r.Method == http.MethodPost {
 		task, e := s.claimDiagnosis(rt.ID)
 		if e != nil {
 			diagnosisError(w, e)

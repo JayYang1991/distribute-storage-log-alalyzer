@@ -96,6 +96,8 @@ type DiagnosisJob struct {
 	HumanGuidance              []DiagnosisHumanGuidance     `json:"human_guidance,omitempty"`
 	AdditionalEvidenceRequests []AdditionalEvidenceRequest  `json:"additional_evidence_requests,omitempty"`
 	ToolBudgets                map[string]*ToolBudgetRecord `json:"tool_budgets,omitempty"`
+	Materializations           map[string]*MaterializationRecord `json:"materializations,omitempty"`
+	Artifacts                  []AnalysisArtifact                `json:"artifacts,omitempty"`
 }
 
 // DiagnosisMessage is a platform-authored request/reply/challenge, never a model-supplied
@@ -166,6 +168,10 @@ type DiagnosisRun struct {
 	Output          string         `json:"output,omitempty"`
 	Usage           DiagnosisUsage `json:"usage"`
 	MessageSequence int            `json:"message_sequence,omitempty"`
+	ExecutionInstanceID string     `json:"execution_instance_id,omitempty"`
+	CleanupStatus   string         `json:"cleanup_status,omitempty"` // pending, cleaning, cleaned, cleanup_failed
+	CleanupError    string         `json:"cleanup_error,omitempty"`
+	CleanedAt       time.Time      `json:"cleaned_at,omitempty"`
 }
 
 type DiagnosisUsage struct {
@@ -240,9 +246,10 @@ type DiagnosisRuntime struct {
 	Online        bool                  `json:"online"`
 	TokenHash     string                `json:"-"`
 	LastSeen      time.Time             `json:"last_seen"`
-	Platform      string                `json:"platform,omitempty"`
-	ClientVersion string                `json:"client_version,omitempty"`
-	Agents        []DiagnosisCapability `json:"agents,omitempty"`
+	Platform      string                   `json:"platform,omitempty"`
+	ClientVersion string                   `json:"client_version,omitempty"`
+	Agents        []DiagnosisCapability    `json:"agents,omitempty"`
+	HostCapability *HostExecutionCapability `json:"host_capability,omitempty"`
 }
 
 type DiagnosisCapability struct {
@@ -411,5 +418,109 @@ type DiagnosticKnowledgeItem struct {
 	ApplicableVersion  string   `json:"applicable_version,omitempty"`
 	KnowledgeVersion   string   `json:"knowledge_version"`
 	Suggestion         string   `json:"suggestion,omitempty"`
+}
+
+// HostExecutionCapability describes a client runtime's host native execution abilities.
+type HostExecutionCapability struct {
+	ProtocolVersions []string `json:"protocol_versions,omitempty"` // e.g. ["host_native/v1"]
+	HostNative       bool     `json:"host_native,omitempty"`
+	OS               string   `json:"os,omitempty"`
+	Arch             string   `json:"arch,omitempty"`
+	ExecutorVersion  string   `json:"executor_version,omitempty"`
+	CanCleanup       bool     `json:"can_cleanup,omitempty"`
+	MaxConcurrency   int      `json:"max_concurrency,omitempty"`
+}
+
+// MaterializationSelection specifies which part of a file to download.
+type MaterializationSelection struct {
+	Kind      string `json:"kind"` // "full", "line_window", "time_window"
+	StartLine int64  `json:"start_line,omitempty"`
+	EndLine   int64  `json:"end_line,omitempty"`
+	StartTime string `json:"start_time,omitempty"`
+	EndTime   string `json:"end_time,omitempty"`
+}
+
+// MaterializationManifest is the server-authoritative specification of materialized content.
+type MaterializationManifest struct {
+	SchemaVersion      int                      `json:"schema_version"`
+	MaterializationID  string                   `json:"materialization_id"`
+	JobID              string                   `json:"job_id"`
+	IssueID            string                   `json:"issue_id"`
+	PolicyRevision     int                      `json:"policy_revision"`
+	ArchiveID          string                   `json:"archive_id"`
+	FileID             string                   `json:"file_id"`
+	SourceRelativePath string                   `json:"source_relative_path"`
+	SourceVersion      string                   `json:"source_version"`
+	SourceSHA256       string                   `json:"source_sha256,omitempty"`
+	ContentSHA256      string                   `json:"content_sha256"`
+	ContentSize        int64                    `json:"content_size"`
+	Selection          MaterializationSelection `json:"selection"`
+	LocalRelativePath  string                   `json:"local_relative_path"`
+	LineMapID          string                   `json:"line_map_id,omitempty"`
+	Complete           bool                     `json:"complete"`
+	Encoding           string                   `json:"encoding"`
+}
+
+// MaterializationRecord tracks an authorized download artifact on the Manager.
+type MaterializationRecord struct {
+	Manifest       MaterializationManifest `json:"manifest"`
+	Status         string                  `json:"status"` // preparing, ready, downloading, verified, available, failed, cancelled, expired
+	ErrorMessage   string                  `json:"error_message,omitempty"`
+	ExpiresAt      time.Time               `json:"expires_at"`
+	CreatedAt      time.Time               `json:"created_at"`
+	IdempotencyKey string                  `json:"idempotency_key,omitempty"`
+	RuntimeID      string                  `json:"runtime_id"`
+	RunID          string                  `json:"run_id"`
+	SourceData     []byte                  `json:"source_data,omitempty"`
+}
+
+// LocalEvidenceRegisterRequest requests server-side validation of client local observations.
+type LocalEvidenceRegisterRequest struct {
+	JobID             string `json:"job_id"`
+	RunID             string `json:"run_id"`
+	MaterializationID string `json:"materialization_id"`
+	LocalStartLine    int64  `json:"local_start_line"`
+	LocalEndLine      int64  `json:"local_end_line"`
+	Excerpt           string `json:"excerpt,omitempty"`
+	Statement         string `json:"statement,omitempty"`
+}
+
+// AnalysisArtifactPrepareRequest reserves quota for a derived analysis artifact.
+type AnalysisArtifactPrepareRequest struct {
+	JobID                 string   `json:"job_id"`
+	RunID                 string   `json:"run_id"`
+	Filename              string   `json:"filename"`
+	FileType              string   `json:"file_type"` // chart, table, script, log, json, csv
+	SizeBytes             int64    `json:"size_bytes"`
+	SHA256                string   `json:"sha256,omitempty"`
+	SourceMaterialization []string `json:"source_materializations,omitempty"`
+	ReproducibleScript    string   `json:"reproducible_script,omitempty"`
+}
+
+// AnalysisArtifact records an uploaded output artifact.
+type AnalysisArtifact struct {
+	ID                    string    `json:"id"`
+	JobID                 string    `json:"job_id"`
+	RunID                 string    `json:"run_id"`
+	Filename              string    `json:"filename"`
+	FileType              string    `json:"file_type"`
+	SizeBytes             int64     `json:"size_bytes"`
+	SHA256                string    `json:"sha256"`
+	SourceMaterialization []string  `json:"source_materializations,omitempty"`
+	Status                string    `json:"status"` // prepared, uploaded, finalized, verified
+	StoragePath           string    `json:"-"`
+	CreatedAt             time.Time `json:"created_at"`
+}
+
+// CleanupStatusReport records client directory cleanup state per execution instance.
+type CleanupStatusReport struct {
+	RuntimeID           string    `json:"runtime_id"`
+	JobID               string    `json:"job_id"`
+	IssueID             string    `json:"issue_id"`
+	RunID               string    `json:"run_id"`
+	ExecutionInstanceID string    `json:"execution_instance_id"`
+	Status              string    `json:"status"` // pending, cleaning, cleaned, cleanup_failed
+	ErrorSummary        string    `json:"error_summary,omitempty"`
+	CleanedAt           time.Time `json:"cleaned_at"`
 }
 

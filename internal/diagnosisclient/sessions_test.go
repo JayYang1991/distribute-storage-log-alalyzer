@@ -309,6 +309,8 @@ func TestRemoteClientUsesNativeSessionLoop(t *testing.T) {
 					fmt.Fprint(w, `{}`)
 				case "session-status":
 					fmt.Fprint(w, `{"terminal":false}`)
+				case "cleanup-status":
+					fmt.Fprint(w, `{"status":"recorded"}`)
 				default:
 					t.Error("unexpected native execution request", r.URL.Path)
 					w.WriteHeader(400)

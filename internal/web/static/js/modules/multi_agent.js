@@ -456,7 +456,12 @@
           const runBlock = document.createElement("details");
           runBlock.style.marginBottom = "8px";
           const runStatus = run.status === "running" ? "🟢 运行中" : run.status === "failed" ? "🔴 失败" : "⚪ 完成";
-          runBlock.append(text("summary", `${run.id} · ${runStatus} · ${run.runtime_id} · Token ${run.usage?.total_tokens || "未提供"}`));
+          const cleanLabel = run.cleanup_status === "cleaned" ? " · 🧹 目录已清理" : (run.cleanup_status === "cleaning" ? " · ⏳ 正在清理" : (run.cleanup_status === "cleanup_failed" ? " · ⚠️ 清理失败" : ""));
+          const instLabel = run.execution_instance_id ? ` · 实例: ${run.execution_instance_id}` : "";
+          runBlock.append(text("summary", `${run.id} · ${runStatus} · 宿主机原生执行 (${run.runtime_id})${instLabel}${cleanLabel} · Token ${run.usage?.total_tokens || "未提供"}`));
+          if (run.cleanup_error) {
+            runBlock.append(text("p", "清理告警：" + run.cleanup_error));
+          }
           if (run.output) {
             const runPre = document.createElement("pre");
             runPre.className = "ma-agent-terminal";
@@ -469,7 +474,12 @@
         });
       }
       const evidence = issue.kind === "synthesis" ? (job.evidence || []) : (job.evidence || []).filter(item => item.issue_id === issue.id);
-      evidence.forEach(item => { const block = document.createElement("details"); block.append(text("summary", `${item.id} · ${item.file}:${item.line_start}-${item.line_end}`), text("pre", item.content)); detail.append(block); });
+      evidence.forEach(item => {
+        const block = document.createElement("details");
+        const verTag = item.file_version ? " [已核验权威来源]" : "";
+        block.append(text("summary", `${item.id}${verTag} · ${item.file}:${item.line_start}-${item.line_end}`), text("pre", item.content));
+        detail.append(block);
+      });
     },
 
     async cancelMultiAgentJob() {
@@ -628,9 +638,9 @@
       cfg.agents.forEach(agent => {
         const row = document.createElement("tr");
         const identity = text("td", `${agent.name || agent.id}\n${agent.id}`); identity.className = "ma-multiline";
-        row.append(identity, text("td", agent.executor === "remote" ? "远程客户端" : "内置模型"));
+        row.append(identity, text("td", agent.executor === "remote" ? "宿主机原生执行" : "内置模型"));
         const environments = (agent.runtime_ids || []).map(id => this.multiAgentRuntimes.find(runtime => runtime.id === id)?.name || id);
-        const executor = text("td", agent.executor === "remote" ? `${environments.join("、") || "未选择执行环境"}\n执行器：${agent.executor_id || "客户端默认"}` : "使用 Manager 模型配置"); executor.className = "ma-multiline"; row.append(executor);
+        const executor = text("td", agent.executor === "remote" ? `${environments.join("、") || "未选择执行环境"}\n执行器：${agent.executor_id || "客户端默认"} (独立执行目录/结束清理)` : "使用 Manager 模型配置"); executor.className = "ma-multiline"; row.append(executor);
         const assignments = cfg.bindings.filter(binding => binding.agent_id === agent.id || binding.fallback_agent_id === agent.id).map(binding => binding.component + (binding.fallback_agent_id === agent.id ? "（备用）" : ""));
         if (cfg.sre_agent_id === agent.id) assignments.push("SRE 汇总");
         if (cfg.general_agent_id === agent.id) assignments.push("通用兜底");
