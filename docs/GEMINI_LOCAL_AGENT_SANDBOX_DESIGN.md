@@ -330,3 +330,146 @@ go build -o bin/dist-log-analyzer ./cmd/analyzer
 每批交付包含行为变化、实际 diff 审查、协议/迁移变化、通过/失败/未运行检查及原因、真实集成证据、剩余限制、提交 SHA 与推送结果。
 
 验收底线：Agent 在宿主机直接使用原生工具自主分析；每次执行目录与可变状态独立，成功失败均完成清理；平台数据授权、证据核验、协作、租约和进程生命周期有独立验证。
+
+## 16. 实现审核与验收记录（2026-10-23）
+
+### 16.1 审核结论与范围
+
+**结论：不符合设计预期，暂不通过验收。** 当前实现增加了目录、下载、证据、产物和清理的辅助模块，但实际执行链路仍使用原有受限 CLI、平台 JSON 工具循环及 Issue 级持久会话。不能将新增类型、辅助函数的单元测试通过或 UI 文案变更视为宿主机原生分析闭环完成。
+
+- 审核基线：`6140b0ea33bf984f27d417a122edd8ecb6276a81`，比较父提交 `0a6cfd1`，并沿调用链检查未修改的执行器、会话、调度和权限代码。
+- 审核开始时工作区干净；本次交付只向原设计文档写入审核结果，不修改业务实现、不接受该实现批次。
+- 以下路径及行号以审核基线为准。P1 为必须修复的验收阻断项；P2 为配套一致性问题。
+
+### 16.2 问题清单（按修复优先级）
+
+#### R1 · P1：原生工具禁用和接口唯一访问指令仍在实际执行路径中
+
+证据：`internal/diagnosisclient/executors.go:268,323,340`、`internal/diagnosisclient/opencode.go:12`、`internal/diagnosis/executor.go:314,531`。
+
+- Codex 仍追加 `--sandbox read-only --ignore-user-config`；Claude 仍使用 `--tools "" --strict-mcp-config` 和空 MCP 配置。
+- OpenCode 仍覆盖工具权限为 deny，禁用默认插件，并注入 `do not use native tools`。
+- 生成的 README、首轮系统提示及纠错提示仍要求禁止本地 Shell/MCP、只能通过平台 JSON 获取日志。
+
+这直接违背 §1、§6.2、§7 和用户明确要求。应移除限制，沿用宿主已有配置，以真实 CLI 验证文件读写、脚本执行和平台工具可在同一会话使用；不得通过跳过用户审批策略实现。
+
+#### R2 · P1：新目录未成为 CLI 的实际工作目录，Run 结束清理不覆盖实际任务数据
+
+证据：`internal/diagnosisclient/client.go:194-211,259`、`internal/diagnosisclient/sessions.go:100-145,239-240,399-440`。
+
+`execute` 创建 TaskWorkspace 后，仅在 defer 中删除它；没有把 workspace/tmp/inputs/outputs 接入 CLI。实际执行仍由 `issueSession` 在 `sessions/<摘要>/work` 启动。会话 key 不包含 Run 或执行实例，同一 Issue 的重试、互证续跑继续复用目录和 session；`reapSessions` 在等待互证或 Manager 不可达时保留实际会话目录。
+
+因此当前“cleaned”可能只表示删除了未用于执行的新目录，并不证明脚本、日志或会话已清理。应将实际 cwd、临时目录、bridge 和会话状态全部绑定执行实例，Run 结束即回收，从平台检查点创建新执行实例恢复。必须用真实 execute 路径验证，不能只测试 NewTaskWorkspace。
+
+#### R3 · P1：新增 broker、进程运行时和遗留目录回收没有接入生产闭环
+
+证据：`internal/diagnosisclient/broker.go:27`、`host_runtime.go:30`、`workspace.go:119`；全仓调用检索及 `client.go:187-378`。
+
+- `NewTaskBroker` 没有生产调用方，没有将新下载、证据、产物能力暴露为任务 MCP/diagctl 入口；现有执行循环仍只调用旧 `tool` 接口。
+- 新 HostProcessRuntime 的 Prepare/Start/Wait 未用于实际 CLI 启动；cleanup 收到的 cmd 固定为 nil。
+- `ReapOrphanedWorkspaces` 只有测试调用，未接入启动或周期扫描。
+- `cleanup.go:23-70` 仅短间隔重试三次，忽略进程 Stop 与状态上报错误，没有持久待重试登记；调用方也忽略返回错误。无法保证进程已退出、崩溃后回收或离线后补报。
+
+应接通任务级工具入口、进程归属与等待退出、持久清理队列及启动恢复；实际执行、外置会话和后台写入全部回收后才报告 cleaned。
+
+#### R4 · P1：下载、证据接口缺少持续租约与来源归属授权
+
+证据：`internal/manager/diagnosis_materialization.go:276-327,404-500`。
+
+创建 materialization 时检查 Run 和租约，但 status/content 仅检查 materialization 的 Runtime ID，不复核 Run 状态、当前租约、记录有效期及任务当前权限。证据登记仅检查请求 Run 的 Runtime ID，没有检查 Run 仍有效，也没有要求 materialization 属于该 Run/Issue 或重新核验来源在当前组件范围内。已批准 Runtime 可在 Run 结束后继续下载、登记证据；知道同 Job 其他组件 materialization ID 时存在跨组件证据来源绕过。
+
+临时回归测试已确认：将 Run 设置为 failed、LeaseUntil 设置为过去后，下载和登记证据均返回 HTTP 200。应统一复用每次调用的任务授权与 fencing 校验；长流还须检查撤销。Runtime 已批准不等于拥有任意任务数据权限。
+
+#### R5 · P1：产物与清理状态接口允许跨 Runtime 修改其他任务
+
+证据：`internal/manager/diagnosis_materialization.go:506-716`。
+
+产物 prepare/content/finalize 以及 cleanup-status 没有验证认证 Runtime 与目标 Run 的归属；产物还缺少活动租约、来源可见性校验。清理接口允许已结束 Run 上报是正确需求，但仍必须核对所属客户端、执行实例、合法状态及幂等性。
+
+临时回归测试已确认：使用第二个已批准 Runtime 的 token，对第一个 Runtime 的 Job/Run 执行 artifacts/prepare 和 cleanup-status，均返回 HTTP 200。应拒绝跨 Runtime 操作；未知 Run 也不能返回成功记录状态。
+
+#### R6 · P1：文件完整性、来源版本和 Manager–Worker 路由不满足设计
+
+证据：`internal/manager/diagnosis_materialization.go:123-237,719-754`、`internal/model/diagnosis.go:465-477`。
+
+- full 先 `os.ReadFile` 读取完整文件，再截取前 64 MiB，却仍标记 `complete=true`。大文件会静默丢失尾部，下载 hash 仍能通过，因为 hash 仅覆盖截断后的内容。
+- source_version 仅使用归档 UploadTime 秒数；并非源文件的不可变版本。fallback 重新读取文件时不校验版本/hash，并且没有重新执行安全子路径检查。
+- 持有全局 diagnosisMu 进行文件读取与哈希，并将正文 SourceData 放入 Job 的 JSON 持久结构；缺少独立流式存储、异步导出与累计配额。大文件和多次下载会增加锁等待、内存及存储开销。
+- 直接读取 Manager 本机 archive.ExtractPath，没有沿既有 Worker 路由获取远端归档。Manager 与 Worker 分机且路径不共享时无法下载。
+- time_window 未实现；LineMapID 只是字符串，没有非连续行映射；幂等键命中不比较参数，Range 未校验 If-Range。
+
+应实现 Worker 授权流式导出、不可变导出版本及完整性契约；完整文件不得静默截断。暂不支持的 selection 或能力应明确拒绝并避免宣称已实现。
+
+#### R7 · P1：产物上传没有保存正文，也未执行 finalize 完整性校验
+
+证据：`internal/manager/diagnosis_materialization.go:568-658`。
+
+content 读取正文后只更新大小/hash/status，未持久化正文；用实际值覆盖 prepare 的预期值，没有比较。`LimitReader(32 MiB)` 会截断超限请求而非检测超限；finalize 不要求 uploaded 状态，不核验 hash/大小，prepared 产物也可以直接 finalized。结果可能显示已提交，但无可取回内容；客户端结束清理后产物丢失。
+
+应采用独立产物存储，保留预期值，检测超限、校验内容及状态转换，持久化成功后才确认 finalize，并保留来源、脚本和可复现元数据。
+
+#### R8 · P1：上传与清理路径缺少设计要求的归属及链接防护
+
+证据：`internal/diagnosisclient/broker.go:118-141`、`workspace.go:103-115`。
+
+上传使用 os.Stat/os.ReadFile，会跟随 outputs 中的符号链接，还回退读取 workspace；不限制普通文件，读取前没有大小上限和竞态防护。即使宿主 Agent 本来可读外部文件，平台上传入口仍需遵守 §9 的 outputs 普通文件约束。
+
+清理仅以路径中包含 `tasks` 字符串判断归属，没有核验预期根、目录层级与登记实例，也未防护祖先目录被替换为链接。现有“目录内链接不影响外部文件”的测试不能覆盖祖先链接和错误 RootDir。应使用可信执行实例登记和目录归属校验，增加上述路径场景测试。
+
+#### R9 · P1：能力协商没有派发门禁，同机多 Run 并发尚未实现
+
+证据：`internal/diagnosisclient/client.go:103-109,130-179`、`internal/manager/api_diagnosis.go:514-518`、`internal/manager/diagnosis_service.go:42-115`。
+
+注册无条件声明 host_native、CanCleanup 和 MaxConcurrency=4，包括 API 执行器；Manager 只保存能力字段，没有以协议版本、桥接、清理和适配器验收能力作为 claim 门禁。客户端同步 execute，Manager 发现该 Runtime 已有 running Run 就拒绝再次派发，因此单 Runtime 实际仍串行。
+
+应按实际探测和真实验收声明能力，拒绝不兼容客户端，落实原子 claim 和客户端 slot 管理。现有并发目录测试只证明两个 TaskWorkspace 不同，不能证明同一专家的两个实际任务同时运行且互不影响。
+
+#### R10 · P2：界面与使用文档提前宣称已完成能力
+
+证据：`internal/web/static/js/modules/multi_agent.js:459-483,641-643`、`docs/AGENT_CLI.md:339-364`。
+
+UI 将 Run 统一标为宿主机原生执行，并仅凭 file_version 非空显示“已核验权威来源”；没有依据执行器真实能力和验证状态区分。AGENT_CLI 一方面宣称每次执行结束强制清理，另一方面仍要求互证、重试和失联时保留 Issue 会话。这会掩盖 R1–R3、R6 和 R9。
+
+应随实际能力更新文案与状态模型，明确原始证据、client_reported 和 reproduced，删除相互矛盾的会话生命周期说明。
+
+### 16.3 已有可复用实现与验收边界
+
+| 项目 | 审核结果 |
+| --- | --- |
+| TaskWorkspace 随机实例目录及常规兄弟目录清理 | 辅助函数测试通过；尚未接入实际 CLI cwd/session |
+| Downloader `.part`、SHA256 和 rename | 已有实现及 mock 测试；本环境依赖监听端口的测试未完成，不能计为真实 CLI 验收 |
+| materialization 首次申请的 Run/租约及组件范围检查 | 基本正反例通过；后续下载和证据授权不完整 |
+| 行窗口来源行号偏移 | 既有测试通过；不覆盖非连续时间窗口和编码/换行完整性 |
+| 清理状态独立于业务状态、UI 展示字段 | 已添加；状态可信性、实际数据清理及跨 Runtime 授权未通过 |
+| HostProcessRuntime、Doctor、broker | 有辅助模块；不能替代实际接入和端到端验收 |
+
+### 16.4 独立检查与复现结果
+
+环境：Linux/amd64，Go 1.26.8，Node.js v24.21.0。所有检查针对本地代码与临时夹具，未操作真实集群或调用 Gemini 实施代理。
+
+| 检查 | 结果 | 说明 |
+| --- | --- | --- |
+| 实际 diff 与执行调用链审核 | 不通过 | R1–R9 阻断设计验收 |
+| `go test ./internal/diagnosis ./internal/diagnosisclient ./internal/manager -count=1` | 受环境阻断 | diagnosis 包通过；client/manager 的 httptest 监听 `[::1]:0` 被拒绝：`socket: operation not permitted`，未完成套件，不能算通过或据此判为业务回归 |
+| `go test ./internal/manager -run TestDiagnosis -count=1` | 受环境阻断 | Worker HTTP 测试监听端口被拒绝 |
+| `go test ./internal/manager -run 'Test(DiagnosisMaterializationAndLocalEvidence\|LineWindowMaterializationAndLineMapping)$' -count=1` | 通过 | 两项既有 handler 测试，无真实监听；表内命令的 `\|` 为 Markdown 转义，Shell 使用普通 `|` |
+| `go test ./internal/diagnosisclient -run 'Test(TaskWorkspaceCreationAndCleanup\|ReapOrphanedWorkspaces\|HostProcessRuntimePreparation\|ClientDoctorPreflight\|ConcurrentRunsIsolationForSameExpert\|CleanupNotBlockedOnNetworkError)$' -count=1` | 通过 | 六项可在当前环境运行的辅助测试；Shell 使用普通 `|` |
+| 临时 `TestReviewHostNativeAuthorization` | 失败，已复现缺陷 | 过期/failed Run 下载、过期/failed Run 登记证据、其他 Runtime 准备产物、其他 Runtime 上报清理均意外返回 200 |
+| `node tools/js_linter/check_js.js --strict` | 通过 | 13 个 JavaScript 文件无阻断错误，不代表 UI 语义正确 |
+| `go build -o /tmp/host-native-review-analyzer ./cmd/analyzer` | 通过 | 构建输出放临时目录，未修改仓库二进制 |
+| `go test ./...` | 未运行 | 相关包已确认存在监听权限阻断，不重复扩大同类检查 |
+| 真实 CLI、模型连接、跨平台运行、完整多 Run/崩溃恢复 E2E | 未运行 | 当前执行链路尚未接通，且未准备一次性 CLI 测试账号/环境；无真实验收证据 |
+
+授权复现方法：使用现有 diagnosisServer/diagnosisRequest 内存 HTTP 夹具，创建并批准 Runtime A、领取 Run、申请 storage.log；将 Run 改为 failed 且 LeaseUntil 设为过去，再请求 content 和 evidence/register-local；另创建并批准 Runtime B，用 B 的 token 对 A 的 Job/Run 调用 artifacts/prepare 和 cleanup-status。四项均以应拒绝为断言，实际全部返回 200。临时测试已移除，保留复现步骤与结果；本次只交付审核文档。
+
+现有新增测试主要直接调用辅助函数或 handler，未验证从 claim → 原生 CLI → broker → 下载 → 本地脚本 → 证据/产物 → complete → 实际目录清理的完整链路。因此这些测试即使全部通过，也不能覆盖上述设计偏差。
+
+### 16.5 修复与重新验收要求
+
+1. 优先修复 R4/R5 的服务端授权；补充跨 Runtime、跨组件、过期/撤销 Run 和无效执行实例的拒绝用例。
+2. 接通 R1–R3 的真实执行链路：删除原生工具限制，按执行实例创建 cwd/tmp/session/bridge，所有终止路径清理实际任务数据；实现持久清理重试与崩溃回收。
+3. 完成 R6–R8 的来源、流式下载、配额、产物持久化和路径校验，覆盖 >64 MiB 文件、远端 Worker、源变更、链接和上传超限/校验失败。
+4. 落实 R9 的门禁和并发槽位，逐个 CLI 验收后开放；修正文档和 UI 的能力声明。
+5. 在允许本地测试监听的环境重跑相关套件与全量测试，再执行 §14 必测矩阵。至少一个真实 CLI 完整闭环、同专家并发两任务、每次 Run 结束无残留及断网/崩溃恢复通过后，才可重新申请接受实现批次。
+
+本次审核不降低原设计验收标准，也不将未运行项视为通过。
