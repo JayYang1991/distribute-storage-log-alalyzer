@@ -53,6 +53,10 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 	}
 	path := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/diagnosis/"), "/")
 	parts := strings.Split(path, "/")
+	if parts[0] == "client-packages" {
+		s.handleClientPackages(w, r, parts[1:])
+		return
+	}
 	if parts[0] == "client" {
 		s.handleDiagnosisClient(w, r, parts[1:])
 		return

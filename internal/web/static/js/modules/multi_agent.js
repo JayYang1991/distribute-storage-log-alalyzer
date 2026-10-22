@@ -902,6 +902,164 @@
       } catch (err) {
         this.showNotification(err.message, "danger");
       }
+    },
+
+    openAgentCliDownloadModal() {
+      this.openModal("modal-agent-cli-download");
+      this.loadAgentCliPackagesList();
+      this.renderAgentCliConfigTemplate();
+    },
+
+    async loadAgentCliPackagesList() {
+      const grid = el("agent-cli-packages-grid");
+      if (!grid) return;
+      grid.innerHTML = "<p style='color: var(--text-muted); font-size: 12px;'>正在加载 Manager 节点安装包信息...</p>";
+      try {
+        const res = await this.api("/api/diagnosis/client-packages");
+        if (!res.ok) throw new Error(await res.text());
+        const data = await res.json();
+
+        const pathEl = el("agent-cli-server-path");
+        if (pathEl && data.packages_dir) {
+          pathEl.textContent = data.packages_dir;
+        }
+
+        grid.replaceChildren();
+        (data.items || []).forEach(item => {
+          const card = document.createElement("div");
+          card.style.cssText = "background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 6px; padding: 12px; display: flex; flex-direction: column; justify-content: space-between; gap: 8px;";
+
+          const isWin = item.os === "windows";
+          const osIcon = isWin ? "🪟" : "🐧";
+
+          const top = document.createElement("div");
+          const title = document.createElement("div");
+          title.style.cssText = "font-weight: 600; font-size: 13px; color: var(--text-primary); display: flex; align-items: center; gap: 6px;";
+          title.textContent = `${osIcon} ${item.platform_name}`;
+
+          const fileDesc = document.createElement("div");
+          fileDesc.style.cssText = "font-size: 11px; color: var(--text-dim); margin-top: 4px; font-family: monospace; word-break: break-all;";
+          fileDesc.textContent = item.filename;
+
+          top.append(title, fileDesc);
+
+          const bottom = document.createElement("div");
+          bottom.style.cssText = "display: flex; flex-direction: column; gap: 6px; margin-top: 4px;";
+
+          const statusRow = document.createElement("div");
+          statusRow.style.cssText = "display: flex; justify-content: space-between; align-items: center; font-size: 11px;";
+
+          if (item.available) {
+            statusRow.innerHTML = `<span class="badge" style="background: rgba(16, 185, 129, 0.15); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.3);">✅ 就绪 (${item.size_human})</span>`;
+            const dlBtn = document.createElement("a");
+            dlBtn.className = "btn btn-primary btn-sm";
+            dlBtn.style.cssText = "display: inline-flex; align-items: center; justify-content: center; gap: 4px; text-decoration: none; font-size: 12px; font-weight: 500; padding: 5px 10px;";
+            dlBtn.href = `/api/diagnosis/client-packages/download?target=${encodeURIComponent(item.target)}&token=${encodeURIComponent(this.token || "")}`;
+            dlBtn.download = item.filename;
+            dlBtn.textContent = "📥 下载安装包";
+            bottom.append(statusRow, dlBtn);
+          } else {
+            statusRow.innerHTML = `<span class="badge" style="background: rgba(245, 158, 11, 0.15); color: #f59e0b; border: 1px solid rgba(245, 158, 11, 0.3);">⚠️ Manager 节点未就绪</span>`;
+            const upBtn = document.createElement("button");
+            upBtn.type = "button";
+            upBtn.className = "btn btn-secondary btn-sm";
+            upBtn.style.cssText = "font-size: 12px; padding: 4px 8px;";
+            upBtn.textContent = "📤 上传该安装包";
+            upBtn.onclick = () => this.triggerAgentCliPackageUpload(item.filename);
+            bottom.append(statusRow, upBtn);
+          }
+
+          card.append(top, bottom);
+          grid.append(card);
+        });
+
+      } catch (err) {
+        grid.innerHTML = `<p style="color: var(--danger); font-size: 12px;">探测安装包失败: ${this.escape(err.message)}</p>`;
+      }
+    },
+
+    renderAgentCliConfigTemplate() {
+      const templateEl = el("agent-cli-config-template");
+      if (!templateEl) return;
+      const hostURL = window.location.origin;
+      const sampleConfig = {
+        manager_url: hostURL,
+        token: "<YOUR_RUNTIME_TOKEN>",
+        executors: [
+          {
+            id: "my-codeagent",
+            kind: "command",
+            command: "codeagent",
+            input_mode: "prompt_stdin",
+            args: "--session-id {session_id} -p",
+            timeout_seconds: 300
+          },
+          {
+            id: "my-opencode",
+            kind: "command",
+            command: "opencode",
+            input_mode: "prompt_stdin",
+            args: "run --session {session_id}",
+            timeout_seconds: 300
+          }
+        ]
+      };
+      templateEl.textContent = JSON.stringify(sampleConfig, null, 2);
+    },
+
+    async copyAgentCliConfigTemplate() {
+      const templateEl = el("agent-cli-config-template");
+      const text = templateEl?.textContent || "";
+      if (!text) return;
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          await navigator.clipboard.writeText(text);
+        } else {
+          const ta = document.createElement("textarea");
+          ta.value = text;
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand("copy");
+          document.body.removeChild(ta);
+        }
+        if (this.showToast) this.showToast("已成功复制客户端 config.json 示例到剪贴板！", "success");
+        else alert("已成功复制客户端 config.json 示例到剪贴板！");
+      } catch (err) {
+        alert("复制失败，请手动选取复制: " + err.message);
+      }
+    },
+
+    triggerAgentCliPackageUpload(suggestedFilename) {
+      const input = el("agent-cli-file-input");
+      if (input) {
+        input.value = "";
+        input.dataset.suggested = suggestedFilename || "";
+        input.click();
+      }
+    },
+
+    async handleAgentCliPackageFileSelected(input) {
+      if (!input || !input.files || input.files.length === 0) return;
+      const file = input.files[0];
+      if (!file.name.startsWith("agent-cli-") || (!file.name.endsWith(".zip") && !file.name.endsWith(".tar.gz"))) {
+        alert("请选择合法的 agent-cli 安装包文件 (例如 agent-cli-windows-amd64.zip 或 agent-cli-linux-amd64.tar.gz)");
+        return;
+      }
+      const formData = new FormData();
+      formData.append("package_file", file, file.name);
+
+      if (this.showToast) this.showToast(`正在上传 ${file.name} 至 Manager 节点...`, "info");
+      try {
+        const res = await this.api("/api/diagnosis/client-packages/upload", "POST", formData);
+        if (!res.ok) throw new Error(await res.text());
+        if (this.showToast) this.showToast(`安装包 ${file.name} 上传成功！`, "success");
+        else alert(`安装包 ${file.name} 上传成功！`);
+        await this.loadAgentCliPackagesList();
+      } catch (err) {
+        alert("上传安装包失败: " + err.message);
+      }
     }
   });
 })();

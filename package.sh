@@ -45,11 +45,16 @@ fi
 
 echo "[2/4] 构造安装包发布目录结构..."
 rm -rf "$DIST_DIR"
-mkdir -p "$STAGE_DIR/bin" "$STAGE_DIR/scripts" "$STAGE_DIR/conf" "$STAGE_DIR/rules" "$STAGE_DIR/logs" "$STAGE_DIR/run" "$STAGE_DIR/data"
+mkdir -p "$STAGE_DIR/bin" "$STAGE_DIR/scripts" "$STAGE_DIR/conf" "$STAGE_DIR/rules" "$STAGE_DIR/logs" "$STAGE_DIR/run" "$STAGE_DIR/data" "$STAGE_DIR/data/packages/agent-cli"
 
 # 复制核心二进制
 cp -f "$PROJECT_ROOT/bin/dist-log-analyzer" "$STAGE_DIR/bin/dist-log-analyzer"
 chmod +x "$STAGE_DIR/bin/dist-log-analyzer"
+
+# 若存在预编译的 Agent 客户端安装包，自动置入 Manager 托管数据目录
+if [ -d "$PROJECT_ROOT/dist/agent-cli" ]; then
+    cp -rf "$PROJECT_ROOT/dist/agent-cli"/* "$STAGE_DIR/data/packages/agent-cli/" 2>/dev/null || true
+fi
 
 # 复制脚本
 cp -f "$PROJECT_ROOT/scripts/install.sh" "$STAGE_DIR/install.sh"

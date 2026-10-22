@@ -1,6 +1,7 @@
 # Binaries and packages
 bin/
 dist/
+data/
 *.tar.gz
 *.sha256
 

@@ -910,7 +910,12 @@
 
         <div class="rules-subview ma-workbench" id="rules-view-multi-agent-admin" style="display: none;">
           <div class="card">
-            <div class="card-header"><h3 class="card-title">⚙️ 多 Agent 专家配置</h3></div>
+            <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+              <h3 class="card-title" style="margin: 0;">⚙️ 多 Agent 专家配置</h3>
+              <button class="btn btn-primary btn-sm" onclick="app.openAgentCliDownloadModal()" style="background: linear-gradient(135deg, #0ea5e9, #6366f1); border: none; color: #fff; display: inline-flex; align-items: center; gap: 6px;">
+                <span>📥 下载客户端与部署指导</span>
+              </button>
+            </div>
             <div class="card-body ma-body">
               <p class="ma-hint">添加多个 Agent 专家，按业务组件分工，由 SRE 专家汇总。远程客户端是执行环境，可承载多个不同角色的 Agent。</p>
               <fieldset id="ma-config-fields" class="ma-config-fields">
@@ -974,7 +979,7 @@
                 </div></div>
               </section>
               <section id="ma-panel-runtimes" role="tabpanel" aria-labelledby="ma-tab-runtimes" hidden>
-                <div class="card"><div class="card-header"><h4 class="card-title">远程执行环境</h4><button class="btn btn-secondary btn-sm" onclick="app.refreshMultiAgentRuntimes()">刷新环境</button></div><div class="card-body">
+                <div class="card"><div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;"><h4 class="card-title" style="margin: 0;">远程执行环境</h4><div style="display: flex; gap: 8px; align-items: center;"><button class="btn btn-primary btn-sm" onclick="app.openAgentCliDownloadModal()" style="background: linear-gradient(135deg, #0ea5e9, #6366f1); border: none; color: #fff;">📥 下载 Agent 客户端</button><button class="btn btn-secondary btn-sm" onclick="app.refreshMultiAgentRuntimes()">刷新环境</button></div></div><div class="card-body">
                   <p class="ma-hint">一个 agent-cli 客户端对应一个执行环境，客户端上报 Codex、Claude Code、OpenCode 或 API 执行器。Agent 专家在自己的配置中选择这些环境。</p>
                   <div class="ma-toolbar"><input id="ma-runtime-name" class="form-control" placeholder="新客户端名称，例如 存储分析节点" maxlength="100" aria-label="新客户端名称"><button class="btn btn-secondary" onclick="app.provisionMultiAgentRuntime()">生成注册凭据</button></div>
                   <pre id="ma-runtime-secret" role="status"></pre><p id="ma-runtime-message" role="status"></p>
@@ -2521,6 +2526,9 @@
           </button>
         </div>
         <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0;">
+          <button class="btn btn-secondary btn-xs" id="btn-diag-client-download" onclick="event.stopPropagation(); app.openAgentCliDownloadModal()" title="下载 Agent 客户端并接入此 Manager 节点" style="display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; font-size: 11px;">
+            <span>📥 客户端</span>
+          </button>
           <button class="btn btn-secondary btn-xs" id="btn-diag-open-cfg" onclick="event.stopPropagation(); app.openAIConfigModal()" title="设置或更换外部 AI 推理模型 (Ollama/DeepSeek/OpenAI等)" style="display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; font-size: 11px;">
             <span>⚙️ 模型设置</span>
           </button>
@@ -2625,6 +2633,131 @@
         <div id="diag-view-rules" style="display: none; height: 100%; overflow-y: auto; padding: 16px;">
           <div id="diag-rules-report-content"></div>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 模态框: Agent 客户端下载与部署操作指导 -->
+  <div class="modal-overlay" id="modal-agent-cli-download" style="z-index: 10009;">
+    <div class="modal-content modal-workbench-xl" style="max-width: 960px; width: 95vw; max-height: 90vh; display: flex; flex-direction: column;">
+      <div class="modal-header" style="display: flex; justify-content: space-between; align-items: center;">
+        <h3 class="modal-title">📥 Agent 客户端安装包下载与操作指导</h3>
+        <button class="modal-close" onclick="app.closeModal('modal-agent-cli-download')">&times;</button>
+      </div>
+      <div class="modal-body" style="overflow-y: auto; padding: 18px 24px; display: flex; flex-direction: column; gap: 18px;">
+        
+        <!-- 区块 1: 安装包下载矩阵 -->
+        <div class="card" style="margin: 0;">
+          <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+            <div>
+              <h4 class="card-title" style="margin: 0; font-size: 14px;">📦 Manager 节点客户端安装包</h4>
+              <span style="font-size: 11px; color: var(--text-dim);">托管目录: <code id="agent-cli-server-path">./data/packages/agent-cli/</code></span>
+            </div>
+            <div style="display: flex; gap: 8px; align-items: center;">
+              <button type="button" class="btn btn-secondary btn-xs" onclick="app.loadAgentCliPackagesList()">🔄 刷新状态</button>
+              <input type="file" id="agent-cli-file-input" style="display: none;" onchange="app.handleAgentCliPackageFileSelected(this)">
+              <button type="button" class="btn btn-secondary btn-xs" onclick="app.triggerAgentCliPackageUpload()" title="手动上传预编译的安装包至 Manager 节点">📤 上传安装包</button>
+            </div>
+          </div>
+          <div class="card-body" style="padding: 12px;">
+            <div id="agent-cli-packages-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px;">
+              <p style="color: var(--text-muted); font-size: 12px;">正在探测 Manager 节点安装包...</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- 区块 2: 全流程实操指引 -->
+        <div class="card" style="margin: 0;">
+          <div class="card-header">
+            <h4 class="card-title" style="margin: 0; font-size: 14px;">📖 客户端接入与实操操作指引</h4>
+          </div>
+          <div class="card-body" style="padding: 16px; display: flex; flex-direction: column; gap: 16px; font-size: 13px; line-height: 1.6;">
+
+            <!-- 步骤 1: 解压安装包 -->
+            <div>
+              <div style="font-weight: 600; color: var(--text-primary); margin-bottom: 4px;">
+                <span class="badge" style="background: var(--primary-color); color: #fff; margin-right: 6px;">步骤 1</span>
+                解压客户端压缩包到任意工作目录
+              </div>
+              <div style="background: var(--bg-card); padding: 8px 12px; border-radius: 4px; border: 1px solid var(--border-color); font-family: monospace; font-size: 12px;">
+                <div><strong>Windows:</strong> 解压 <code>agent-cli-windows-amd64.zip</code> 到任意目录 (例如 <code>D:\work\agent-cli</code>)</div>
+                <div style="margin-top: 4px;"><strong>Linux:</strong> <code>tar -zxvf agent-cli-linux-amd64.tar.gz && cd agent-cli-linux-amd64</code></div>
+              </div>
+            </div>
+
+            <!-- 步骤 2: 配置 config.json -->
+            <div>
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+                <div style="font-weight: 600; color: var(--text-primary);">
+                  <span class="badge" style="background: var(--primary-color); color: #fff; margin-right: 6px;">步骤 2</span>
+                  创建并编辑 <code>config.json</code>（已依据当前 Manager 自动生成模版）
+                </div>
+                <button type="button" class="btn btn-secondary btn-xs" onclick="app.copyAgentCliConfigTemplate()">📋 一键复制配置内容</button>
+              </div>
+              <p style="margin: 0 0 6px 0; font-size: 12px; color: var(--text-dim);">
+                提示：下方 <code>manager_url</code> 已自动匹配当前服务地址；可将 <code>&lt;YOUR_TOKEN&gt;</code> 替换为您在“执行环境”中生成的凭据。
+              </p>
+              <pre id="agent-cli-config-template" style="background: #111827; color: #f3f4f6; padding: 12px; border-radius: 6px; font-size: 12px; max-height: 220px; overflow-y: auto; margin: 0; font-family: 'Consolas', 'Monaco', monospace; border: 1px solid var(--border-color); white-space: pre-wrap;"></pre>
+            </div>
+
+            <!-- 步骤 3: 脱机测试本地 Agent -->
+            <div>
+              <div style="font-weight: 600; color: var(--text-primary); margin-bottom: 4px;">
+                <span class="badge" style="background: #10b981; color: #fff; margin-right: 6px;">步骤 3</span>
+                离线执行 Agent 连通性测试 (自检排错)
+              </div>
+              <p style="margin: 0 0 6px 0; font-size: 12px; color: var(--text-dim);">
+                在启动客户端服务前，可先使用内建探针单体测试本地的命令行工具（如 <code>codeagent</code>），验证命令是否存在、参数模式是否匹配及登录状态：
+              </p>
+              <div style="background: var(--bg-card); padding: 8px 12px; border-radius: 4px; border: 1px solid var(--border-color); font-family: monospace; font-size: 12px;">
+                <div><strong>Windows PowerShell:</strong> <code>.\agent-cli.exe test --id my-codeagent</code></div>
+                <div style="margin-top: 4px;"><strong>Linux Bash:</strong> <code>./agent-cli test --id my-codeagent</code></div>
+                <div style="margin-top: 4px; color: var(--success); font-size: 11px;">看到 <code>✔ Test PASSED!</code> 输出即表明本地工具完全正常，可以接入 Manager。</div>
+              </div>
+            </div>
+
+            <!-- 步骤 4: 启动客户端服务 -->
+            <div>
+              <div style="font-weight: 600; color: var(--text-primary); margin-bottom: 4px;">
+                <span class="badge" style="background: #6366f1; color: #fff; margin-right: 6px;">步骤 4</span>
+                启动客户端服务（支持前台调试与后台守护）
+              </div>
+              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+                <div style="background: var(--bg-card); padding: 10px; border-radius: 4px; border: 1px solid var(--border-color); font-size: 12px;">
+                  <div style="font-weight: 600; margin-bottom: 4px;">🪟 Windows 环境:</div>
+                  <ul style="margin: 0; padding-left: 16px;">
+                    <li><strong>前台交互调试:</strong> 双击 <code>run.bat</code></li>
+                    <li><strong>后台守护进程:</strong> 双击 <code>start.bat</code> (停止: <code>stop.bat</code>, 状态: <code>status.bat</code>)</li>
+                    <li><strong>注册系统服务:</strong> PowerShell 管理员运行 <code>.\install-windows-service.ps1</code></li>
+                  </ul>
+                </div>
+                <div style="background: var(--bg-card); padding: 10px; border-radius: 4px; border: 1px solid var(--border-color); font-size: 12px;">
+                  <div style="font-weight: 600; margin-bottom: 4px;">🐧 Linux 环境:</div>
+                  <ul style="margin: 0; padding-left: 16px;">
+                    <li><strong>前台交互调试:</strong> 执行 <code>./run.sh</code></li>
+                    <li><strong>后台守护进程:</strong> 执行 <code>./start.sh</code> (停止: <code>./stop.sh</code>, 状态: <code>./status.sh</code>)</li>
+                    <li><strong>注册 systemd 服务:</strong> 拷贝 <code>agent-cli.service</code> 至 <code>/etc/systemd/system/</code></li>
+                  </ul>
+                </div>
+              </div>
+            </div>
+
+            <!-- 步骤 5: 确认接入 -->
+            <div style="background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.2); border-radius: 4px; padding: 10px 14px;">
+              <div style="font-weight: 600; color: var(--success); margin-bottom: 2px;">
+                🎉 步骤 5：在 Manager 界面确认连接
+              </div>
+              <div style="font-size: 12px; color: var(--text-primary);">
+                客户端启动后会自动向 Manager 发起心跳注册。您可以在本系统的 <strong>“⚙️ Agent 专家配置” -&gt; “执行环境”</strong> 列表中看到该客户端，状态变为绿色 <span class="badge" style="background: #10b981; color: #fff;">已连接</span>，且会自动汇总其上报的全部本地 Agent 执行器。
+              </div>
+            </div>
+
+          </div>
+        </div>
+
+      </div>
+      <div class="modal-footer" style="display: flex; justify-content: flex-end;">
+        <button type="button" class="btn btn-secondary" onclick="app.closeModal('modal-agent-cli-download')">关闭</button>
       </div>
     </div>
   </div>
