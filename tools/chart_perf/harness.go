@@ -11,7 +11,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -350,7 +349,7 @@ func executeSupervisedChild(
 	}
 
 	cmd := exec.Command(selfExe, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	setChildProcessGroup(cmd)
 	cmd.Env = append(os.Environ(), "TMPDIR="+childTmpDir)
 
 	stdoutBuf := &boundedWriter{limit: 4 * 1024 * 1024} // 4MB 上限
@@ -399,12 +398,10 @@ func executeSupervisedChild(
 
 			if err != nil {
 				// 检查子进程是否因内核 OOM Killer 强行 SIGKILL (非 supervisor 看护主动终止)
-				if exitErr, ok := err.(*exec.ExitError); ok {
-					if status, ok := exitErr.Sys().(syscall.WaitStatus); ok && status.Signaled() && status.Signal() == syscall.SIGKILL {
-						res.Status = "OOM"
-						res.Error = fmt.Sprintf("child killed by kernel OOM killer (signal 9), stderr: %s", strings.TrimSpace(stderrBuf.String()))
-						return res
-					}
+				if isOOMKilled(err) {
+					res.Status = "OOM"
+					res.Error = fmt.Sprintf("child killed by kernel OOM killer (signal 9), stderr: %s", strings.TrimSpace(stderrBuf.String()))
+					return res
 				}
 				res.Status = "ERROR"
 				res.Error = fmt.Sprintf("child process exited with error: %v, stderr: %s", err, strings.TrimSpace(stderrBuf.String()))
@@ -474,7 +471,7 @@ func executeSupervisedChild(
 		case <-timeoutChan:
 			killedReason = "TIMEOUT"
 			res.Error = fmt.Sprintf("execution exceeded timeout deadline of %ds", timeoutSec)
-			_ = syscall.Kill(-pid, syscall.SIGKILL)
+			killProcessGroup(pid)
 
 		case <-ticker.C:
 			curRSS, rssErr := readProcRSSMB(pid)
@@ -485,7 +482,7 @@ func executeSupervisedChild(
 				if curRSS > float64(memBudgetMB) {
 					killedReason = "SafetyBudgetExceeded"
 					res.Error = fmt.Sprintf("RSS %.1fMB exceeded supervisor safety budget of %dMB", curRSS, memBudgetMB)
-					_ = syscall.Kill(-pid, syscall.SIGKILL)
+					killProcessGroup(pid)
 				}
 			}
 		}

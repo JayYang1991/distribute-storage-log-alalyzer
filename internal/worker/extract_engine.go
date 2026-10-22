@@ -13,7 +13,6 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"syscall"
 	"time"
 
 	"dist-log-analyzer/internal/model"
@@ -155,13 +154,7 @@ func ExecuteCustomExtractScriptWithLogger(ctx context.Context, rule *model.Extra
 	defer cancel()
 
 	cmd := exec.CommandContext(execCtx, interpreter, tmpScript, archivePath, extractDir)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		if cmd.Process != nil && cmd.Process.Pid > 0 {
-			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		}
-		return nil
-	}
+	prepareSubprocess(cmd)
 
 	// 强制工作目录锁定在目标解压目录内
 	cmd.Dir = extractDir

@@ -17,7 +17,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"dist-log-analyzer/internal/model"
@@ -410,13 +409,7 @@ func (e *ChartEngine) ExecuteScriptWithOptions(
 	defer cancel()
 
 	cmd := exec.CommandContext(execCtx, interpreter, tmpScript, targetFilePath)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error {
-		if cmd.Process != nil && cmd.Process.Pid > 0 {
-			return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		}
-		return nil
-	}
+	prepareSubprocess(cmd)
 
 	// 环境变量脱敏白名单过滤：严禁向自定义脚本透传宿主机全量敏感环境变量 (如集群通信 Token、密钥与密码)
 	var safeEnv []string

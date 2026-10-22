@@ -24,7 +24,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"dist-log-analyzer/internal/diskutil"
@@ -199,15 +198,7 @@ func (a *Agent) getDiskCapacity() (totalBytes, usedBytes, freeBytes int64) {
 		return 0, 0, 0
 	}
 
-	var stat syscall.Statfs_t
-	if err := syscall.Statfs(a.cfg.DataDir, &stat); err == nil {
-		totalBytes = int64(stat.Blocks * uint64(stat.Bsize))
-		freeBytes = int64(stat.Bavail * uint64(stat.Bsize))
-		usedBytes = totalBytes - freeBytes
-		if usedBytes < 0 {
-			usedBytes = 0
-		}
-	}
+	totalBytes, usedBytes, freeBytes, _ = getDiskCapacity(a.cfg.DataDir)
 	return
 }
 
@@ -1813,14 +1804,11 @@ func (a *Agent) collectSystemResource() model.SystemResource {
 		res.DiskFreeMB = 0
 		res.DiskUsedPercent = 0
 	} else {
-		var stat syscall.Statfs_t
-		if err := syscall.Statfs(a.cfg.DataDir, &stat); err == nil {
-			totalMB := int64(stat.Blocks * uint64(stat.Bsize) / (1024 * 1024))
-			freeMB := int64(stat.Bavail * uint64(stat.Bsize) / (1024 * 1024))
-			usedMB := totalMB - freeMB
-			if usedMB < 0 {
-				usedMB = 0
-			}
+		totalBytes, usedBytes, freeBytes, err := getDiskCapacity(a.cfg.DataDir)
+		if err == nil {
+			totalMB := totalBytes / (1024 * 1024)
+			freeMB := freeBytes / (1024 * 1024)
+			usedMB := usedBytes / (1024 * 1024)
 			res.DiskTotalMB = totalMB
 			res.DiskUsedMB = usedMB
 			res.DiskFreeMB = freeMB
@@ -2118,7 +2106,7 @@ func (a *Agent) restartWorkerService() {
 	newCmd.Env = os.Environ()
 	newCmd.Stdout = os.Stdout
 	newCmd.Stderr = os.Stderr
-	newCmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	setDetachedProcGroup(newCmd)
 	if err := newCmd.Start(); err == nil {
 		log.Printf("[Worker Agent] 成功平滑拉起新版本 Worker 进程 (PID: %d)，旧进程退出", newCmd.Process.Pid)
 		os.Exit(0)
