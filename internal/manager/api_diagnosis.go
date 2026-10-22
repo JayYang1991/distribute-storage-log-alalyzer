@@ -384,6 +384,37 @@ func (s *Server) handleDiagnosisAdmin(w http.ResponseWriter, r *http.Request, pa
 		http.NotFound(w, r)
 		return
 	}
+	if len(parts) == 2 && r.Method == http.MethodDelete {
+		runtimeID := parts[1]
+		found := false
+		for _, rt := range runtimes {
+			if rt.ID == runtimeID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			http.NotFound(w, r)
+			return
+		}
+		cfg, err := s.store.GetDiagnosisConfig()
+		if err == nil {
+			for _, a := range cfg.Agents {
+				for _, rid := range a.RuntimeIDs {
+					if rid == runtimeID {
+						http.Error(w, fmt.Sprintf("运行环境已被 Agent 专家「%s」引用，请先在配置中解除引用", a.Name), http.StatusBadRequest)
+						return
+					}
+				}
+			}
+		}
+		if err = s.store.DeleteDiagnosisRuntime(runtimeID); err != nil {
+			diagnosisError(w, err)
+			return
+		}
+		diagnosisJSON(w, 200, map[string]interface{}{"status": "deleted", "id": runtimeID})
+		return
+	}
 	w.WriteHeader(405)
 }
 

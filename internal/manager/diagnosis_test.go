@@ -115,6 +115,42 @@ func TestDiagnosisRuntimeCredentialProvisioning(t *testing.T) {
 			t.Fatal("unapproved runtime claimed work")
 		}
 	}
+
+	// Verify DELETE /runtimes/:id behavior
+	wDel := diagnosisRequest(s, "POST", "runtimes", "admin-token", map[string]string{"name": "Temp Runtime"})
+	var tempCreated struct {
+		Runtime model.DiagnosisRuntime `json:"runtime"`
+	}
+	if json.Unmarshal(wDel.Body.Bytes(), &tempCreated) != nil {
+		t.Fatal("failed to provision temp runtime")
+	}
+	// 1. Delete standalone unreferenced runtime succeeds
+	wDelResp := diagnosisRequest(s, "DELETE", "runtimes/"+tempCreated.Runtime.ID, "admin-token", nil)
+	if wDelResp.Code != 200 {
+		t.Fatalf("expected 200 deleting unused runtime, got %d %s", wDelResp.Code, wDelResp.Body)
+	}
+	// 2. Deleting nonexistent runtime returns 404
+	wDel404 := diagnosisRequest(s, "DELETE", "runtimes/"+tempCreated.Runtime.ID, "admin-token", nil)
+	if wDel404.Code != 404 {
+		t.Fatalf("expected 404 deleting nonexistent runtime, got %d", wDel404.Code)
+	}
+	// 3. Deleting referenced runtime is blocked with 400
+	wRef := diagnosisRequest(s, "POST", "runtimes", "admin-token", map[string]string{"name": "Referenced Runtime"})
+	var refCreated struct {
+		Runtime model.DiagnosisRuntime `json:"runtime"`
+	}
+	_ = json.Unmarshal(wRef.Body.Bytes(), &refCreated)
+	// Save config that references this runtime
+	_ = s.store.SaveDiagnosisConfig(model.DiagnosisConfig{
+		Agents: []model.DiagnosisAgent{
+			{ID: "ref-agent", Name: "引用专家", Executor: "remote", RuntimeIDs: []string{refCreated.Runtime.ID}, Instructions: "test"},
+		},
+		SREAgentID: "ref-agent",
+	})
+	wBlocked := diagnosisRequest(s, "DELETE", "runtimes/"+refCreated.Runtime.ID, "admin-token", nil)
+	if wBlocked.Code != 400 || !strings.Contains(wBlocked.Body.String(), "引用") {
+		t.Fatalf("expected 400 blocking deletion of referenced runtime, got %d %s", wBlocked.Code, wBlocked.Body)
+	}
 }
 
 func TestDiagnosisSessionStatusIsScopedToRuntimeHistory(t *testing.T) {

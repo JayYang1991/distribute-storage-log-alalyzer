@@ -45,8 +45,8 @@ function browser() {
     if (method === "PUT") published = { ...JSON.parse(JSON.stringify(body)), revision: published.revision + 1 };
     return JSON.parse(JSON.stringify(published));
   };
-  const add = (id, name = id) => {
-    app.editMultiAgentExpert(""); get("ma-agent-id").value = id; get("ma-agent-name").value = name; get("ma-agent-instructions").value = "核查组件证据"; app.saveMultiAgentExpert();
+  const add = async (id, name = id) => {
+    app.editMultiAgentExpert(""); get("ma-agent-id").value = id; get("ma-agent-name").value = name; get("ma-agent-instructions").value = "核查组件证据"; await app.saveMultiAgentExpert();
   };
   return { app, get, calls, add, timers, html };
 }
@@ -59,22 +59,23 @@ async function run() {
   assert.equal(get("rules-view-multi-agent-admin").style.display, "block");
   assert(!b.html.includes('id="modal-multi-agent'), "agent views must be embedded in page tabs");
   assert.equal(get("ma-agent-empty").hidden, false);
-  add("storage", "存储专家"); add("network", "网络专家"); add("sre", "SRE 专家");
+  await add("storage", "存储专家"); await add("network", "网络专家"); await add("sre", "SRE 专家");
   assert.equal(app.multiAgentConfig.agents.length, 3, "adding experts must append, not replace a selected one");
   assert.equal(get("ma-agent-list").children.length, 3);
   assert.equal(get("ma-agent-count").textContent, "3");
-  assert(get("ma-config-state").textContent.includes("有未发布更改"));
-  add("storage", "accidental replacement");
+  assert(get("ma-config-state").textContent.includes("配置版本"));
+  await add("storage", "accidental replacement");
   assert.equal(app.multiAgentConfig.agents[0].name, "存储专家");
   assert(get("ma-agent-editor-message").textContent.includes("已存在"));
   app.editMultiAgentExpert("network");
   assert.equal(get("ma-agent-id").disabled, true);
-  get("ma-agent-name").value = "网络分析专家"; app.saveMultiAgentExpert();
+  get("ma-agent-name").value = "网络分析专家"; await app.saveMultiAgentExpert();
   assert.equal(app.multiAgentConfig.agents.length, 3);
   assert.equal(app.multiAgentConfig.agents[1].name, "网络分析专家");
-  get("ma-sre-agent").value = "sre"; app.markMultiAgentConfigDirty();
-  get("ma-binding-component").value = "Storage"; get("ma-binding-agent").value = "storage"; get("ma-binding-fallback").value = "network"; app.saveMultiAgentBinding();
-  app.removeMultiAgentExpert("storage");
+  get("ma-sre-agent").value = "sre";
+  get("ma-binding-component").value = "Storage"; get("ma-binding-agent").value = "storage"; get("ma-binding-fallback").value = "network"; await app.saveMultiAgentBinding();
+  app.markMultiAgentConfigDirty();
+  await app.removeMultiAgentExpert("storage");
   assert.equal(app.multiAgentConfig.agents.length, 3, "referenced experts cannot be removed silently");
   assert(get("ma-admin-message").textContent.includes("仍被"));
   const getsBefore = b.calls.filter(call => call.endpoint === "config").length;
@@ -99,25 +100,29 @@ async function run() {
   app.toggleMultiAgentCustomExecutorInput();
   assert.equal(get("ma-agent-custom-executor-input").style.display, "none");
 
-  app.saveMultiAgentExpert();
+  await app.saveMultiAgentExpert();
   assert(get("ma-agent-editor-message").textContent.includes("至少一个"));
-  get("ma-agent-runtimes").children[0].selected = true; get("ma-agent-local-executor").value = "opencode"; app.saveMultiAgentExpert();
+  get("ma-agent-runtimes").children[0].selected = true; get("ma-agent-local-executor").value = "opencode"; await app.saveMultiAgentExpert();
   assert.equal(app.multiAgentConfig.agents[3].runtime_ids[0], "runtime-a");
   assert.equal(app.multiAgentConfig.agents[3].executor_id, "opencode");
   await app.publishMultiAgentConfig();
-  const saved = b.calls.find(call => call.method === "PUT").body;
+  const saved = b.calls.filter(call => call.method === "PUT").pop().body;
   assert.equal(saved.agents.length, 4); assert.equal(saved.bindings[0].fallback_agent_id, "network"); assert.equal(saved.sre_agent_id, "sre");
   assert.equal(app.multiAgentConfigDirty, false);
   await app.openMultiAgentAdmin(); assert.equal(app.multiAgentConfig.agents.length, 4, "published experts must survive reload");
 
-  const failure = browser(); await failure.app.openMultiAgentAdmin(); failure.add("first");
+  const failure = browser(); await failure.app.openMultiAgentAdmin(); await failure.add("first");
   failure.app.multiAgentRequest = async () => { throw new Error("503"); };
   await failure.app.publishMultiAgentConfig();
   assert.equal(failure.app.multiAgentConfigDirty, true); assert.equal(failure.get("ma-config-fields").disabled, false);
   assert(failure.get("ma-admin-message").textContent.includes("503"));
 
-  const unavailable = browser(); unavailable.app.multiAgentRequest = async endpoint => { if (endpoint === "runtimes") throw new Error("offline"); return { agents: [], bindings: [] }; };
-  await unavailable.app.openMultiAgentAdmin(); unavailable.add("builtin"); assert.equal(unavailable.app.multiAgentConfig.agents.length, 1, "runtime lookup failure must not block builtin expert creation");
+  const unavailable = browser(); unavailable.app.multiAgentRequest = async (endpoint, method, body) => {
+    if (endpoint === "runtimes") throw new Error("offline");
+    if (method === "PUT") return { ...JSON.parse(JSON.stringify(body)), revision: 1 };
+    return { revision: 0, agents: [], bindings: [] };
+  };
+  await unavailable.app.openMultiAgentAdmin(); await unavailable.add("builtin"); assert.equal(unavailable.app.multiAgentConfig.agents.length, 1, "runtime lookup failure must not block builtin expert creation");
   const denied = browser(); denied.app.currentUser.role = "user"; await denied.app.openMultiAgentAdmin(); assert.equal(denied.calls.length, 0);
   await denied.app.switchRulesSubTab("multi-agent-admin");
   assert.equal(denied.app.activeRulesSubTab, "multi-agent");

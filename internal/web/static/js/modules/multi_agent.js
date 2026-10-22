@@ -319,7 +319,7 @@
 
     renderMultiAgentConfigState() {
       const cfg = this.multiAgentConfig;
-      el("ma-config-state").textContent = `配置版本 ${cfg.revision || 0} · ${cfg.agents.length} 个 Agent · ${cfg.bindings.length} 项组件分工 · ${this.multiAgentConfigDirty ? "有未发布更改，点击右侧保存后生效" : "当前已发布配置"}。仅影响新诊断任务。`;
+      el("ma-config-state").textContent = `配置版本 ${cfg.revision || 0} · ${cfg.agents.length} 个 Agent · ${cfg.bindings.length} 项组件分工。修改自动持久化生效，仅影响新诊断任务。`;
     },
 
     renderMultiAgentConfig() {
@@ -340,9 +340,10 @@
       const bindings = el("ma-bindings"); bindings.replaceChildren();
       cfg.bindings.forEach(binding => {
         const row = document.createElement("tr"); row.append(text("td", binding.component), text("td", agentName(binding.agent_id)), text("td", binding.fallback_agent_id ? agentName(binding.fallback_agent_id) : "无"));
-        const actions = document.createElement("td"); actions.append(button("移除", () => {
-          this.captureMultiAgentPolicy(); this.multiAgentConfigDirty = true;
-          cfg.bindings = cfg.bindings.filter(item => item !== binding); this.renderMultiAgentConfig();
+        const actions = document.createElement("td"); actions.append(button("移除", async () => {
+          this.captureMultiAgentPolicy();
+          cfg.bindings = cfg.bindings.filter(item => item !== binding);
+          await this.publishMultiAgentConfig();
         })); row.append(actions); bindings.append(row);
       });
       this.renderMultiAgentConfigState();
@@ -537,7 +538,7 @@
       }
     },
 
-    saveMultiAgentExpert() {
+    async saveMultiAgentExpert() {
       const cfg = this.multiAgentConfig;
       this.captureMultiAgentPolicy();
       let expertId = el("ma-agent-id").value.trim();
@@ -562,29 +563,31 @@
       const index = cfg.agents.findIndex(item => item.id === this.multiAgentEditingID);
       if (index >= 0) cfg.agents[index] = agent; else cfg.agents.push(agent);
       if (!cfg.sre_agent_id) cfg.sre_agent_id = agent.id;
-      this.multiAgentConfigDirty = true;
-      this.renderMultiAgentConfig(); this.closeMultiAgentExpertEditor();
-      el("ma-admin-message").textContent = `Agent「${agent.name || agent.id}」已加入配置，共 ${cfg.agents.length} 个。可继续新增或配置组件分工，完成后保存并启用。`;
+      this.closeMultiAgentExpertEditor();
+      this.renderMultiAgentConfig();
+      await this.publishMultiAgentConfig();
     },
 
-    removeMultiAgentExpert(id) {
+    async removeMultiAgentExpert(id) {
       this.captureMultiAgentPolicy();
       const cfg = this.multiAgentConfig;
       if (cfg.sre_agent_id === id || cfg.general_agent_id === id || cfg.bindings.some(binding => binding.agent_id === id || binding.fallback_agent_id === id)) {
         el("ma-admin-message").textContent = "此 Agent 仍被组件分工、SRE 或兜底策略引用，请先调整相关分工再移除。"; return;
       }
-      cfg.agents = cfg.agents.filter(agent => agent.id !== id); this.multiAgentConfigDirty = true;
+      cfg.agents = cfg.agents.filter(agent => agent.id !== id);
       if (this.multiAgentEditingID === id) this.closeMultiAgentExpertEditor();
       this.renderMultiAgentConfig();
+      await this.publishMultiAgentConfig();
     },
 
-    saveMultiAgentBinding() {
+    async saveMultiAgentBinding() {
       const cfg = this.multiAgentConfig; this.captureMultiAgentPolicy();
       const component = el("ma-binding-component").value.trim(); const agentID = el("ma-binding-agent").value;
       if (!component || !agentID) { el("ma-admin-message").textContent = "请填写业务组件并选择主分析 Agent。"; return; }
       if (el("ma-binding-fallback").value === agentID) { el("ma-admin-message").textContent = "备用 Agent 应与主分析 Agent 不同。"; return; }
       cfg.bindings = cfg.bindings.filter(binding => binding.component !== component); cfg.bindings.push({ component, agent_id: agentID, fallback_agent_id: el("ma-binding-fallback").value });
-      this.multiAgentConfigDirty = true; this.renderMultiAgentConfig();
+      this.renderMultiAgentConfig();
+      await this.publishMultiAgentConfig();
     },
 
     async publishMultiAgentConfig() {
@@ -597,7 +600,10 @@
         this.multiAgentConfig = await this.multiAgentRequest("config", "PUT", this.multiAgentConfig);
         this.multiAgentConfigDirty = false; this.renderMultiAgentConfig();
         el("ma-admin-message").textContent = `配置版本 ${this.multiAgentConfig.revision} 已启用。`;
-      } catch (error) { el("ma-admin-message").textContent = error.message; }
+      } catch (error) {
+        this.multiAgentConfigDirty = true;
+        el("ma-admin-message").textContent = error.message;
+      }
       finally { this.multiAgentPublishing = false; el("ma-publish-config").disabled = false; el("ma-config-fields").disabled = false; }
     },
 
@@ -623,7 +629,34 @@
         const identity = text("td", `${runtime.name}\n${runtime.id}\n${runtime.platform || "平台未上报"} · ${runtime.client_version || "旧版客户端"}`); identity.className = "ma-multiline";
         row.append(identity, text("td", `${runtime.approved ? "已批准" : "未批准"} · ${online ? "在线" : "离线"}`));
         const capabilities = text("td", (runtime.agents || []).map(agent => `${agent.name || agent.id} · ${agent.id} (${agent.kind}) · ${agent.available ? "可执行" : "不可用"}${agent.version ? " · " + agent.version : ""}`).join("\n") || "尚未上报执行器，请启动客户端完成注册"); capabilities.className = "ma-multiline"; row.append(capabilities);
-        const actions = document.createElement("td"); actions.append(button(runtime.approved ? "停用" : "批准", async () => { try { await this.multiAgentRequest("runtimes/" + runtime.id, "PUT", { approved: !runtime.approved }); await this.loadMultiAgentRuntimes(); } catch (error) { el("ma-admin-message").textContent = error.message; } })); row.append(actions);
+        const actions = document.createElement("td");
+        actions.append(button(runtime.approved ? "停用" : "批准", async () => {
+          try {
+            await this.multiAgentRequest("runtimes/" + runtime.id, "PUT", { approved: !runtime.approved });
+            await this.loadMultiAgentRuntimes();
+          } catch (error) {
+            el("ma-admin-message").textContent = error.message;
+          }
+        }));
+        actions.append(button("删除", async () => {
+          const cfg = this.multiAgentConfig;
+          const referencedBy = (cfg?.agents || []).find(a => (a.runtime_ids || []).includes(runtime.id));
+          if (referencedBy) {
+            alert(`环境「${runtime.name || runtime.id}」仍被 Agent 专家「${referencedBy.name || referencedBy.id}」引用，请先在 Agent 配置中移除该环境后再删除。`);
+            return;
+          }
+          if (!confirm(`确定要彻底删除执行环境「${runtime.name || runtime.id}」吗？已生成的注册凭据将永久失效。`)) {
+            return;
+          }
+          try {
+            await this.multiAgentRequest("runtimes/" + runtime.id, "DELETE");
+            await this.loadMultiAgentRuntimes();
+            el("ma-admin-message").textContent = `执行环境「${runtime.name || runtime.id}」已删除。`;
+          } catch (error) {
+            el("ma-admin-message").textContent = error.message;
+          }
+        }));
+        row.append(actions);
         (runtime.agents || []).forEach(agent => {
           if (runtime.approved && agent.available && !executorIDs.has(agent.id)) { executorIDs.add(agent.id); if (options) { const option = text("option", agent.name || agent.id); option.value = agent.id; options.append(option); } }
         });
