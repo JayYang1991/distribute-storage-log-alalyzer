@@ -1,6 +1,6 @@
 {
   "manager_url": "https://analyzer.example.internal",
-  "runtime_token_env": "DIAGNOSIS_RUNTIME_TOKEN",
+  "runtime_token": "replace-with-your-runtime-token",
   "state_dir": "state",
   "default_executor": "opencode-storage",
   "executors": [
