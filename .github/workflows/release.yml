@@ -48,6 +48,12 @@ jobs:
           LOGKB_VERSION: ${{ github.ref_name }}
         run: bash tools/build_logkb.sh
 
+      - name: Clean up previous release if exists
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete "${{ github.ref_name }}" --yes || true
+
       - name: Create GitHub Release and Upload Assets
         uses: softprops/action-gh-release@v2
         with:
@@ -63,11 +69,11 @@ jobs:
             dist/agent-cli/agent-cli-linux-arm64.tar.gz
             dist/agent-cli/agent-cli-windows-amd64.zip
             dist/agent-cli/agent-cli-windows-arm64.zip
-            dist/agent-cli/SHA256SUMS
+            dist/agent-cli/agent-cli-SHA256SUMS.txt
             dist/logkb/logkb-linux-amd64.tar.gz
             dist/logkb/logkb-linux-arm64.tar.gz
             dist/logkb/logkb-windows-amd64.zip
-            dist/logkb/SHA256SUMS
+            dist/logkb/logkb-SHA256SUMS.txt
           body: |
             ## 📦 分布式系统日志分析系统 (Distributed System Log Analyzer) 发布包
 

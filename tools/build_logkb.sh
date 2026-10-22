@@ -63,11 +63,9 @@ for directory in sorted(root.iterdir()):
             archive.add(directory, arcname=prefix)
     artifacts.append(target)
 
-checksum_path = root / 'SHA256SUMS'
-with checksum_path.open('w', encoding='ascii') as checksum:
-    for item in artifacts:
-        digest = hashlib.sha256(item.read_bytes()).hexdigest()
-        checksum.write(f"{digest}  {item.name}\n")
+checksum_content = "".join(f"{hashlib.sha256(item.read_bytes()).hexdigest()}  {item.name}\n" for item in artifacts)
+(root / 'SHA256SUMS').write_text(checksum_content, encoding='ascii')
+(root / 'logkb-SHA256SUMS.txt').write_text(checksum_content, encoding='ascii')
 
 print(f"LogKB artifacts generated in {root}: {[a.name for a in artifacts]}")
 PY

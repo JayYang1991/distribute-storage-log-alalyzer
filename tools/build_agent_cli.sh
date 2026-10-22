@@ -52,7 +52,8 @@ for directory in sorted(root.iterdir()):
         target=root/(prefix+'.tar.gz')
         with tarfile.open(target,'w:gz') as archive:archive.add(directory,arcname=prefix)
     artifacts.append(target)
-with (root/'SHA256SUMS').open('w',encoding='ascii') as checksum:
-    for item in artifacts:checksum.write(hashlib.sha256(item.read_bytes()).hexdigest()+'  '+item.name+'\n')
+content=''.join(hashlib.sha256(item.read_bytes()).hexdigest()+'  '+item.name+'\n' for item in artifacts)
+(root/'SHA256SUMS').write_text(content,encoding='ascii')
+(root/'agent-cli-SHA256SUMS.txt').write_text(content,encoding='ascii')
 print('Artifacts: '+str(root))
 PY
