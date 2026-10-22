@@ -251,7 +251,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 				_ = c.call(ctx, "heartbeat", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "log_chunk": toSend}, nil)
 			}
 			return nil
-		})
+		}, ai.StreamOptions{MaxTokens: 2048})
 		if pendingChunk.Len() > 0 {
 			_ = c.call(ctx, "heartbeat", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "log_chunk": pendingChunk.String()}, nil)
 		}

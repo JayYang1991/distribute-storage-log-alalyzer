@@ -20,7 +20,7 @@ func (s *Service) CompleteDiagnosis(ctx context.Context, username, system, promp
 		}
 		answer.WriteString(chunk)
 		return nil
-	})
+	}, StreamOptions{MaxTokens: 2048})
 	usage := TokenUsage{}
 	if outcome != nil {
 		usage = outcome.Usage
