@@ -74,7 +74,7 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 	if diagnosis.FindTool(diagnosis.ToolCatalog(), req.Name) == nil {
 		return nil, fmt.Errorf("unsupported diagnosis tool %q; use list_tools for exact names and parameters", req.Name)
 	}
-	if req.Name == "list_collaborators" || req.Name == "read_collaboration" || req.Name == "request_verification" ||
+	if req.Name == "list_collaborators" || req.Name == "list_specialists" || req.Name == "read_collaboration" || req.Name == "request_verification" ||
 		req.Name == "read_blackboard" || req.Name == "post_blackboard_event" || req.Name == "post_blackboard_hypothesis" || req.Name == "spawn_specialist_inquiry" {
 		var result any
 		err = s.updateDiagnosisWithProblems(jobID, func(job *model.DiagnosisJob) error {
@@ -85,6 +85,9 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 			switch req.Name {
 			case "list_collaborators":
 				result = diagnosis.Collaborators(job)
+			case "list_specialists":
+				runtimes, _ := s.store.ListDiagnosisRuntimes()
+				result = diagnosis.ListSpecialists(job, runtimes)
 			case "read_collaboration":
 				if req.AfterSequence < 0 || req.AfterSequence > len(job.Messages) {
 					return errors.New("invalid collaboration cursor")
@@ -100,16 +103,25 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 				}
 				result = map[string]any{"issue_id": id, "yield_required": id != "", "budget_exhausted": id == ""}
 			case "read_blackboard":
-				result = job.Blackboard
+				result = diagnosis.ReadBlackboardPaged(job, i, req)
 			case "post_blackboard_event":
 				event := model.BlackboardEvent{
 					Timestamp:   req.Timestamp,
+					EventTime:   req.EventTime,
 					Source:      req.Source,
 					Summary:     req.Summary,
 					EvidenceIDs: req.EvidenceIDs,
 				}
 				if event.Source == "" {
 					event.Source = run.IssueID
+				}
+				// Verify all cited evidence is within caller's authorized scope
+				for _, id := range event.EvidenceIDs {
+					for _, ev := range job.Evidence {
+						if ev.ID == id && !diagnosis.IsFileAllowedForIssue(job, i, ev.File) {
+							return fmt.Errorf("blackboard event cites evidence %q outside assigned scope", id)
+						}
+					}
 				}
 				id, e := diagnosis.PostBlackboardEvent(job, event, time.Now())
 				if e != nil {
@@ -118,15 +130,26 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 				result = map[string]any{"event_id": id, "ok": true}
 			case "post_blackboard_hypothesis":
 				hyp := model.BlackboardHypothesis{
-					ID:                 req.ID,
-					ParentID:           req.ParentID,
-					Statement:          req.Statement,
-					Component:          req.Component,
-					Status:             req.Status,
-					Confidence:         req.Confidence,
-					EvidenceIDs:        req.EvidenceIDs,
-					CounterEvidenceIDs: req.CounterEvidenceIDs,
-					ProposedBy:         run.IssueID,
+					ID:                    req.ID,
+					ParentID:              req.ParentID,
+					Version:               req.Version,
+					Statement:             req.Statement,
+					Component:             req.Component,
+					Status:                req.Status,
+					Confidence:            req.Confidence,
+					EvidenceIDs:           req.EvidenceIDs,
+					CounterEvidenceIDs:    req.CounterEvidenceIDs,
+					VerifiedBy:            req.VerifiedBy,
+					UnexcludedAlternative: req.UnexcludedAlternative,
+					ProposedBy:            run.IssueID,
+				}
+				// Verify all cited evidence is within caller's authorized scope
+				for _, id := range append(append([]string{}, hyp.EvidenceIDs...), hyp.CounterEvidenceIDs...) {
+					for _, ev := range job.Evidence {
+						if ev.ID == id && !diagnosis.IsFileAllowedForIssue(job, i, ev.File) {
+							return fmt.Errorf("blackboard hypothesis cites evidence %q outside assigned scope", id)
+						}
+					}
 				}
 				id, e := diagnosis.PostBlackboardHypothesis(job, hyp, time.Now())
 				if e != nil {
@@ -189,6 +212,160 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 	scopeFiles := append([]string{}, allowed...)
 	if req.Name == "list_directory" || req.Name == "find_files" {
 		return diagnosisFileCatalog(req, allowed, files)
+	}
+	if req.Name == "find_evidence" {
+		var matched []model.DiagnosisEvidence
+		for _, ev := range j.Evidence {
+			if !diagnosis.IsFileAllowedForIssue(j, i, ev.File) {
+				continue
+			}
+			if req.File != "" && !strings.Contains(strings.ToLower(ev.File), strings.ToLower(req.File)) {
+				continue
+			}
+			if req.IssueID != "" && ev.IssueID != req.IssueID {
+				continue
+			}
+			if req.Query != "" && !strings.Contains(strings.ToLower(ev.Content), strings.ToLower(req.Query)) {
+				continue
+			}
+			if req.Entity != "" && !strings.Contains(strings.ToLower(ev.Content), strings.ToLower(req.Entity)) && !strings.Contains(strings.ToLower(ev.File), strings.ToLower(req.Entity)) {
+				continue
+			}
+			matched = append(matched, ev)
+		}
+		offset := req.Offset
+		if offset < 0 {
+			offset = 0
+		}
+		limit := req.Limit
+		if limit <= 0 {
+			limit = 20
+		}
+		if limit > 100 {
+			limit = 100
+		}
+		total := len(matched)
+		hasMore := false
+		paged := []model.DiagnosisEvidence{}
+		if offset < total {
+			end := offset + limit
+			if end >= total {
+				end = total
+			} else {
+				hasMore = true
+			}
+			paged = matched[offset:end]
+		}
+		return json.Marshal(map[string]any{
+			"total":             total,
+			"offset":            offset,
+			"limit":             limit,
+			"has_more":          hasMore,
+			"evidence":          paged,
+			"scope_files_count": len(allowed),
+		})
+	}
+	if req.Name == "get_analysis_coverage" {
+		type FileCoverageItem struct {
+			File                 string `json:"file"`
+			Status               string `json:"status"` // covered, partially_covered, uncovered, failed
+			Tool                 string `json:"last_tool,omitempty"`
+			LinesScanned         int64  `json:"lines_scanned,omitempty"`
+			Hits                 int64  `json:"hits,omitempty"`
+			Truncated            bool   `json:"truncated,omitempty"`
+			PaginationIncomplete bool   `json:"pagination_incomplete,omitempty"`
+			NoiseFiltered        int64  `json:"noise_filtered,omitempty"`
+			Failed               bool   `json:"failed,omitempty"`
+			FailureReason        string `json:"failure_reason,omitempty"`
+			LastScannedAt        string `json:"last_scanned_at,omitempty"`
+		}
+
+		covMap := map[string]model.AnalysisCoverageRecord{}
+		for _, rec := range j.CoverageRecords {
+			covMap[rec.File] = rec
+		}
+
+		var items []FileCoverageItem
+		coveredCount := 0
+		partiallyCoveredCount := 0
+		uncoveredCount := 0
+		failedCount := 0
+
+		for _, f := range allowed {
+			if req.File != "" && !strings.Contains(strings.ToLower(f), strings.ToLower(req.File)) {
+				continue
+			}
+			if req.Path != "" && !strings.HasPrefix(f, strings.TrimPrefix(req.Path, "/")) {
+				continue
+			}
+			item := FileCoverageItem{File: f, Status: "uncovered"}
+			if rec, ok := covMap[f]; ok {
+				item.Tool = rec.Tool
+				item.LinesScanned = rec.LinesScanned
+				item.Hits = rec.Hits
+				item.Truncated = rec.Truncated
+				item.PaginationIncomplete = rec.PaginationIncomplete
+				item.NoiseFiltered = rec.NoiseFiltered
+				item.Failed = rec.Failed
+				item.FailureReason = rec.FailureReason
+				if !rec.LastScannedAt.IsZero() {
+					item.LastScannedAt = rec.LastScannedAt.Format(time.RFC3339)
+				}
+				if rec.Failed {
+					item.Status = "failed"
+					failedCount++
+				} else if rec.Truncated || rec.PaginationIncomplete || rec.NoiseFiltered > 0 {
+					item.Status = "partially_covered"
+					partiallyCoveredCount++
+				} else {
+					item.Status = "covered"
+					coveredCount++
+				}
+			} else {
+				uncoveredCount++
+			}
+			items = append(items, item)
+		}
+
+		offset := req.Offset
+		if offset < 0 {
+			offset = 0
+		}
+		limit := req.Limit
+		if limit <= 0 {
+			limit = 50
+		}
+		if limit > 200 {
+			limit = 200
+		}
+		total := len(items)
+		hasMore := false
+		paged := []FileCoverageItem{}
+		if offset < total {
+			end := offset + limit
+			if end >= total {
+				end = total
+			} else {
+				hasMore = true
+			}
+			paged = items[offset:end]
+		}
+
+		return json.Marshal(map[string]any{
+			"total_authorized_files":  len(allowed),
+			"matched_files":           total,
+			"offset":                  offset,
+			"limit":                   limit,
+			"has_more":                hasMore,
+			"covered_count":           coveredCount,
+			"partially_covered_count": partiallyCoveredCount,
+			"uncovered_count":         uncoveredCount,
+			"failed_count":            failedCount,
+			"window_start":            j.WindowStart,
+			"window_end":              j.WindowEnd,
+			"summary_health_warning":  "未命中日志警告或存在未分析文件不代表系统健康；必须核查未覆盖文件与采样截断情况",
+			"files":                   paged,
+		})
 	}
 	if req.Name == "list_component_logs" {
 		if len(allowed) > 512 {
@@ -372,6 +549,75 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 				job.Evidence = append(job.Evidence, sample)
 			}
 		}
+		// Track analysis coverage from tool execution
+		now := time.Now()
+		updateCoverage := func(rec model.AnalysisCoverageRecord) {
+			found := false
+			for idx := range job.CoverageRecords {
+				if job.CoverageRecords[idx].File == rec.File {
+					job.CoverageRecords[idx] = rec
+					found = true
+					break
+				}
+			}
+			if !found {
+				job.CoverageRecords = append(job.CoverageRecords, rec)
+			}
+		}
+
+		if req.Name == "get_log_statistics" && stats != nil {
+			rec := model.AnalysisCoverageRecord{
+				File:          req.File,
+				Tool:          "get_log_statistics",
+				StartTime:     j.WindowStart,
+				EndTime:       j.WindowEnd,
+				LinesScanned:  stats.TotalLinesScanned,
+				Hits:          int64(len(samples)),
+				Sampled:       int64(len(samples)),
+				Truncated:     stats.IsTruncated,
+				NoiseFiltered: int64(stats.SuppressedNoises),
+				LastScannedAt: now,
+			}
+			updateCoverage(rec)
+		} else if req.Name == "search_logs" || req.Name == "global_search" {
+			for _, f := range allowed {
+				fHits := int64(0)
+				for _, sample := range samples {
+					if sample.File == f {
+						fHits++
+					}
+				}
+				trunc, _ := details["truncated"].(bool)
+				hasMore, _ := details["has_more"].(bool)
+				noTime, _ := details["excluded_no_time_count"].(int)
+				rec := model.AnalysisCoverageRecord{
+					File:                 f,
+					Tool:                 req.Name,
+					StartTime:            req.StartTime,
+					EndTime:              req.EndTime,
+					Hits:                 fHits,
+					Sampled:              fHits,
+					Truncated:            trunc,
+					PaginationIncomplete: hasMore,
+					NoTimestampCount:     int64(noTime),
+					LastScannedAt:        now,
+				}
+				updateCoverage(rec)
+			}
+		} else if req.Name == "read_log_context" && req.File != "" {
+			more, _ := details["has_more"].(bool)
+			rec := model.AnalysisCoverageRecord{
+				File:                 req.File,
+				Tool:                 "read_log_context",
+				LinesScanned:         int64(len(samples)),
+				Hits:                 int64(len(samples)),
+				Sampled:              int64(len(samples)),
+				PaginationIncomplete: more,
+				LastScannedAt:        now,
+			}
+			updateCoverage(rec)
+		}
+
 		diagnosis.Event(job, i.ID, "evidence.collected", fmt.Sprintf("%s: %d samples", req.Name, len(samples)))
 		return nil
 	})

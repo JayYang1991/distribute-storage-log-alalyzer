@@ -301,7 +301,80 @@ func PostHumanGuidance(j *model.DiagnosisJob, author, issueID, content string, n
 	return nil
 }
 
-// PostBlackboardEvent adds a chronological event to the incident blackboard with anti-hallucination evidence validation.
+// ListSpecialists lists configured specialist agents and runtime availability.
+func ListSpecialists(j *model.DiagnosisJob, runtimes []model.DiagnosisRuntime) []SpecialistInfo {
+	out := []SpecialistInfo{}
+	for _, a := range j.Config.Agents {
+		comps := []string{}
+		for _, b := range j.Config.Bindings {
+			if b.AgentID == a.ID || b.FallbackAgentID == a.ID {
+				comps = append(comps, b.Component)
+			}
+		}
+		if j.Config.SREAgentID == a.ID {
+			comps = append(comps, "SRE Synthesis")
+		}
+		if j.Config.GeneralAgentID == a.ID {
+			comps = append(comps, "General Fallback")
+		}
+		sort.Strings(comps)
+
+		available := true
+		if a.Executor == "remote" {
+			available = false
+			for _, r := range runtimes {
+				if r.Approved && r.Online {
+					if len(a.RuntimeIDs) == 0 {
+						available = true
+						break
+					}
+					for _, rid := range a.RuntimeIDs {
+						if r.ID == rid {
+							available = true
+							break
+						}
+					}
+				}
+			}
+		}
+
+		active := false
+		for _, i := range j.Issues {
+			if i.AgentID == a.ID && i.Status != "done" && i.Status != "failed" && i.Status != "cancelled" {
+				active = true
+				break
+			}
+		}
+
+		exp := a.Instructions
+		if len(exp) > 300 {
+			exp = boundedText(exp, 300)
+		}
+
+		out = append(out, SpecialistInfo{
+			AgentID:            a.ID,
+			Name:               a.Name,
+			Expertise:          exp,
+			AssignedComponents: comps,
+			Executor:           a.Executor,
+			Available:          available,
+			ActiveInJob:        active,
+		})
+	}
+	return out
+}
+
+type SpecialistInfo struct {
+	AgentID            string   `json:"agent_id"`
+	Name               string   `json:"name"`
+	Expertise          string   `json:"expertise"`
+	AssignedComponents []string `json:"assigned_components"`
+	Executor           string   `json:"executor"`
+	Available          bool     `json:"available"`
+	ActiveInJob        bool     `json:"active_in_job"`
+}
+
+// PostBlackboardEvent adds a chronological factual event to the incident blackboard with anti-hallucination evidence validation.
 func PostBlackboardEvent(j *model.DiagnosisJob, event model.BlackboardEvent, now time.Time) (string, error) {
 	summary := strings.TrimSpace(event.Summary)
 	if summary == "" {
@@ -309,6 +382,9 @@ func PostBlackboardEvent(j *model.DiagnosisJob, event model.BlackboardEvent, now
 	}
 	if len(summary) > 2000 {
 		return "", errors.New("blackboard event summary exceeds 2000 characters")
+	}
+	if len(event.EvidenceIDs) == 0 {
+		return "", errors.New("blackboard factual events require at least one registered platform evidence ID; unverified observations must be proposed as hypotheses instead")
 	}
 	// Verify evidence IDs against real registered platform evidence (anti-hallucination)
 	knownEvidence := map[string]bool{}
@@ -322,16 +398,22 @@ func PostBlackboardEvent(j *model.DiagnosisJob, event model.BlackboardEvent, now
 	}
 	event.ID = ID("bbev-")
 	event.Summary = summary
-	event.CreatedAt = now.UTC()
-	if event.Timestamp == "" {
-		event.Timestamp = now.UTC().Format("2006-01-02 15:04:05")
+	if event.EventTime == "" && event.Timestamp != "" {
+		event.EventTime = event.Timestamp
 	}
+	event.Timestamp = event.EventTime // Compatibility alias; unknown stays empty!
+	event.RecordedAt = now.UTC()
+	event.CreatedAt = now.UTC()
 	j.Blackboard.Events = append(j.Blackboard.Events, event)
-	Event(j, "", "blackboard.event", fmt.Sprintf("[%s] %s: %s", event.Timestamp, event.Source, boundedText(summary, 120)))
+	timeLabel := event.EventTime
+	if timeLabel == "" {
+		timeLabel = "unknown-time"
+	}
+	Event(j, "", "blackboard.event", fmt.Sprintf("[%s] %s: %s", timeLabel, event.Source, boundedText(summary, 120)))
 	return event.ID, nil
 }
 
-// PostBlackboardHypothesis posts or updates a hypothesis in the real-time hypothesis tree.
+// PostBlackboardHypothesis posts or updates a hypothesis in the real-time hypothesis tree with version conflict checking.
 func PostBlackboardHypothesis(j *model.DiagnosisJob, hyp model.BlackboardHypothesis, now time.Time) (string, error) {
 	stmt := strings.TrimSpace(hyp.Statement)
 	if stmt == "" {
@@ -342,6 +424,9 @@ func PostBlackboardHypothesis(j *model.DiagnosisJob, hyp model.BlackboardHypothe
 	}
 	if strings.TrimSpace(hyp.Component) == "" {
 		return "", errors.New("blackboard hypothesis component is required")
+	}
+	if hyp.Confidence < 0.0 || hyp.Confidence > 1.0 {
+		return "", errors.New("blackboard hypothesis confidence must be between 0.0 and 1.0")
 	}
 	switch hyp.Status {
 	case "proposed", "verified", "refuted", "insufficient":
@@ -358,8 +443,16 @@ func PostBlackboardHypothesis(j *model.DiagnosisJob, hyp model.BlackboardHypothe
 			return "", fmt.Errorf("blackboard hypothesis references unknown evidence %q", id)
 		}
 	}
-	if hyp.Status == "verified" && len(hyp.EvidenceIDs) == 0 {
-		return "", errors.New("verified hypothesis requires at least one platform evidence ID")
+	if hyp.Status == "verified" {
+		if len(hyp.EvidenceIDs) == 0 {
+			return "", errors.New("verified hypothesis requires at least one platform evidence ID")
+		}
+		if len(hyp.CounterEvidenceIDs) > 0 && strings.TrimSpace(hyp.UnexcludedAlternative) == "" {
+			return "", errors.New("verified hypothesis with counter-evidence must document unexcluded alternatives or counter-evidence analysis")
+		}
+		if strings.TrimSpace(hyp.VerifiedBy) == "" {
+			hyp.VerifiedBy = hyp.ProposedBy
+		}
 	}
 	if hyp.ParentID != "" {
 		parentExists := false
@@ -376,25 +469,168 @@ func PostBlackboardHypothesis(j *model.DiagnosisJob, hyp model.BlackboardHypothe
 	// Update in-place if ID is provided
 	if hyp.ID != "" {
 		for idx := range j.Blackboard.Hypotheses {
-			if j.Blackboard.Hypotheses[idx].ID == hyp.ID {
-				j.Blackboard.Hypotheses[idx].Statement = stmt
-				j.Blackboard.Hypotheses[idx].Status = hyp.Status
-				j.Blackboard.Hypotheses[idx].Confidence = hyp.Confidence
-				j.Blackboard.Hypotheses[idx].EvidenceIDs = hyp.EvidenceIDs
-				j.Blackboard.Hypotheses[idx].CounterEvidenceIDs = hyp.CounterEvidenceIDs
-				j.Blackboard.Hypotheses[idx].UpdatedAt = now.UTC()
-				Event(j, "", "blackboard.hypothesis_updated", fmt.Sprintf("假设 %s 状态更新为 %s", hyp.ID, hyp.Status))
+			target := &j.Blackboard.Hypotheses[idx]
+			if target.ID == hyp.ID {
+				// Optimistic locking version check
+				if hyp.Version > 0 && target.Version > 0 && hyp.Version != target.Version {
+					return "", fmt.Errorf("hypothesis version conflict: expected version %d, but current version is %d", hyp.Version, target.Version)
+				}
+				// Record historical version
+				hist := model.BlackboardHypothesisVersion{
+					Version:               target.Version,
+					Statement:             target.Statement,
+					Status:                target.Status,
+					Confidence:            target.Confidence,
+					EvidenceIDs:           append([]string{}, target.EvidenceIDs...),
+					CounterEvidenceIDs:    append([]string{}, target.CounterEvidenceIDs...),
+					VerifiedBy:            target.VerifiedBy,
+					UnexcludedAlternative: target.UnexcludedAlternative,
+					UpdatedBy:             hyp.ProposedBy,
+					UpdatedAt:             target.UpdatedAt,
+				}
+				target.History = append(target.History, hist)
+				target.Version++
+				target.Statement = stmt
+				target.Status = hyp.Status
+				target.Confidence = hyp.Confidence
+				target.EvidenceIDs = hyp.EvidenceIDs
+				target.CounterEvidenceIDs = hyp.CounterEvidenceIDs
+				if hyp.VerifiedBy != "" {
+					target.VerifiedBy = hyp.VerifiedBy
+				}
+				if hyp.UnexcludedAlternative != "" {
+					target.UnexcludedAlternative = hyp.UnexcludedAlternative
+				}
+				target.UpdatedAt = now.UTC()
+				Event(j, "", "blackboard.hypothesis_updated", fmt.Sprintf("假设 %s 状态更新为 %s (v%d)", hyp.ID, hyp.Status, target.Version))
 				return hyp.ID, nil
 			}
 		}
+		return "", fmt.Errorf("hypothesis %q not found", hyp.ID)
 	}
 	hyp.ID = ID("hyp-")
 	hyp.Statement = stmt
+	hyp.Version = 1
 	hyp.CreatedAt = now.UTC()
 	hyp.UpdatedAt = now.UTC()
 	j.Blackboard.Hypotheses = append(j.Blackboard.Hypotheses, hyp)
-	Event(j, "", "blackboard.hypothesis_added", fmt.Sprintf("新假设 [%s] %s: %s", hyp.Component, hyp.Status, boundedText(stmt, 120)))
+	Event(j, "", "blackboard.hypothesis_added", fmt.Sprintf("新假设 [%s] %s (v1): %s", hyp.Component, hyp.Status, boundedText(stmt, 120)))
 	return hyp.ID, nil
+}
+
+type BlackboardPage struct {
+	Events            []model.BlackboardEvent      `json:"events"`
+	TotalEvents       int                          `json:"total_events"`
+	HasMoreEvents     bool                         `json:"has_more_events"`
+	Hypotheses        []model.BlackboardHypothesis `json:"hypotheses"`
+	TotalHypotheses   int                          `json:"total_hypotheses"`
+	HasMoreHypotheses bool                         `json:"has_more_hypotheses"`
+}
+
+// ReadBlackboardPaged reads blackboard events and hypotheses with scope isolation, pagination and cursors.
+func ReadBlackboardPaged(j *model.DiagnosisJob, issue *model.DiagnosisIssue, req ToolRequest) BlackboardPage {
+	// 1. Filter events: sanitize out-of-scope evidence IDs and omit foreign events with only out-of-scope evidence
+	allowedEvIDs := map[string]bool{}
+	for _, e := range j.Evidence {
+		if IsFileAllowedForIssue(j, issue, e.File) {
+			allowedEvIDs[e.ID] = true
+		}
+	}
+
+	var visibleEvents []model.BlackboardEvent
+	sincePassed := req.SinceEventID == ""
+	for _, ev := range j.Blackboard.Events {
+		if !sincePassed {
+			if ev.ID == req.SinceEventID {
+				sincePassed = true
+			}
+			continue
+		}
+		// Sanitize evidence IDs
+		var sanitizedEvIDs []string
+		for _, id := range ev.EvidenceIDs {
+			if allowedEvIDs[id] {
+				sanitizedEvIDs = append(sanitizedEvIDs, id)
+			}
+		}
+		if len(ev.EvidenceIDs) > 0 && len(sanitizedEvIDs) == 0 && issue != nil && issue.Kind == "component" && ev.Source != issue.Component && ev.Source != issue.ID {
+			continue // foreign event with only out-of-scope evidence
+		}
+		cloned := ev
+		cloned.EvidenceIDs = sanitizedEvIDs
+		visibleEvents = append(visibleEvents, cloned)
+	}
+
+	// 2. Filter hypotheses
+	var visibleHypotheses []model.BlackboardHypothesis
+	for _, hyp := range j.Blackboard.Hypotheses {
+		if req.SinceVersion > 0 && hyp.Version <= req.SinceVersion {
+			continue
+		}
+		if req.Component != "" && !strings.EqualFold(hyp.Component, req.Component) {
+			continue
+		}
+		if req.Status != "" && !strings.EqualFold(hyp.Status, req.Status) {
+			continue
+		}
+		cloned := hyp
+		var sanitizedEvIDs []string
+		for _, id := range hyp.EvidenceIDs {
+			if allowedEvIDs[id] {
+				sanitizedEvIDs = append(sanitizedEvIDs, id)
+			}
+		}
+		var sanitizedCounterIDs []string
+		for _, id := range hyp.CounterEvidenceIDs {
+			if allowedEvIDs[id] {
+				sanitizedCounterIDs = append(sanitizedCounterIDs, id)
+			}
+		}
+		cloned.EvidenceIDs = sanitizedEvIDs
+		cloned.CounterEvidenceIDs = sanitizedCounterIDs
+		visibleHypotheses = append(visibleHypotheses, cloned)
+	}
+
+	offset := req.Offset
+	if offset < 0 {
+		offset = 0
+	}
+	limit := req.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+
+	page := BlackboardPage{
+		Events:          []model.BlackboardEvent{},
+		TotalEvents:     len(visibleEvents),
+		Hypotheses:      []model.BlackboardHypothesis{},
+		TotalHypotheses: len(visibleHypotheses),
+	}
+
+	if offset < len(visibleEvents) {
+		end := offset + limit
+		if end >= len(visibleEvents) {
+			end = len(visibleEvents)
+		} else {
+			page.HasMoreEvents = true
+		}
+		page.Events = visibleEvents[offset:end]
+	}
+
+	if offset < len(visibleHypotheses) {
+		end := offset + limit
+		if end >= len(visibleHypotheses) {
+			end = len(visibleHypotheses)
+		} else {
+			page.HasMoreHypotheses = true
+		}
+		page.Hypotheses = visibleHypotheses[offset:end]
+	}
+
+	return page
 }
 
 // SpawnSpecialistInquiry dynamically spawns an inquiry child issue dispatched to a specialist.

@@ -141,6 +141,19 @@ Manager 每次调度都会维护等待队列，即使没有远程客户端上线
 
 结果包含 summary、verdict（supported/refuted/partial/insufficient）、observations、hypotheses、unknowns、memory，可选 followups、suggested_actions 和 SRE 专属 causal_links/root_cause_component。事实和假设必须引用已登记证据；证据不足时必须说明缺失信息。相同来源、位置、版本和内容的证据复用 ID，不能通过重复读取获得多份独立支持。
 
+### 批次 B 证据检索、覆盖检查与黑板可靠性
+
+- **`find_evidence` 证据检索**：支持按文件路径、关键词、实体标识、采集 Issue 及时间窗过滤已登记证据，分页返回并复用已有证据 ID。检索结果严格执行调用者组件文件授权范围，越权证据完全隔离不可见。
+- **`get_analysis_coverage` 覆盖检查**：基于真实工具（`search_logs`、`global_search`、`get_log_statistics`、`read_log_context` 等）执行记录，统计授权范围内文件的扫描、消噪、截断、未分析状态。响应明确返回 `summary_health_warning` 提示“未命中日志警告或存在未分析文件不代表系统健康”。
+- **`list_specialists` 专家发现**：提供管理员配置的可招募专家 ID、专长说明、授权组件及运行可用性（内置始终可用，远程检查 Runtime 在线状态）。招募前无需猜测 ID，严格杜绝凭据与 Token 泄露。
+- **黑板可靠性与校验**：
+  - 区分事件发生时间 `event_time` 与发布记录时间 `recorded_at`；未知事件时间保持未知，不伪造系统时钟。
+  - 事实事件（`post_blackboard_event`）强制要求至少一条真实登记证据，无证据内容必须以假设（hypothesis）形式提出。
+  - 假设更新（`post_blackboard_hypothesis`）采用乐观锁版本冲突检查（`version`）并维护完整历史记录（`history`）；置信度限制在 `[0.0, 1.0]` 区间；状态设为 `verified` 时必须具备支撑证据，且若存在反证必须记录未排除替代解释（`unexcluded_alternative`）与验证人（`verified_by`）。
+  - 黑板增量与分页读取（`read_blackboard`）：支持游标 `since_event_id`、`since_version` 及组件、状态过滤与条数限制，防止全量上下文膨胀，并自动对越权证据执行视图脱敏。
+- **确定性结论校验**：
+  - `ValidateFinding` 校验结构和时间约束：因果链（`causal_links`）原因事件时间严禁晚于结果事件时间；SRE 综合分析在互证子任务未结束时严禁声明 `supported`；引用范围外证据直接拒绝。
+
 Issue 的 memory、memory_revision、历史 Run 和事件是平台记忆。每轮恢复时注入角色快照、任务、上次记忆和报告；客户端丢失会话也可恢复。当前 API 执行器每轮创建模型调用上下文，不依赖第三方原生会话 ID。历史诊断不会自动进入其他任务的专家知识。
 
 SRE 结果通过校验后关闭根 Issue；组件结果在此之前保留“待审阅”。摘要、根因、处置建议和 Mermaid 文本从同一结构化结果生成，界面按文本显示，避免模型 HTML 注入。引用存在性校验不代表语义或因果正确性；有证据争议时应保留候选原因、反证与未知项。

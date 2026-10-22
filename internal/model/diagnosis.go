@@ -74,25 +74,26 @@ type DiagnosisBinding struct {
 }
 
 type DiagnosisJob struct {
-	ID            string                   `json:"id"`
-	Owner         string                   `json:"owner"`
-	ArchiveID     string                   `json:"archive_id"`
-	Symptom       string                   `json:"symptom"`
-	Config        DiagnosisConfig          `json:"config"`
-	Revision      int                      `json:"revision"`
-	Priority      int                      `json:"priority"`
-	WindowStart   string                   `json:"window_start,omitempty"`
-	WindowEnd     string                   `json:"window_end,omitempty"`
-	CreatedAt     time.Time                `json:"created_at"`
-	UpdatedAt     time.Time                `json:"updated_at"`
-	Issues        []DiagnosisIssue         `json:"issues"`
-	Runs          []DiagnosisRun           `json:"runs"`
-	Evidence      []DiagnosisEvidence      `json:"evidence"`
-	Events        []WorkflowDiagnosisEvent `json:"events"`
-	Problems      []DiagnosisProblem       `json:"problems,omitempty"`
-	Messages      []DiagnosisMessage       `json:"messages,omitempty"`
-	Blackboard    IncidentBlackboard       `json:"blackboard"`
-	HumanGuidance []DiagnosisHumanGuidance `json:"human_guidance,omitempty"`
+	ID              string                   `json:"id"`
+	Owner           string                   `json:"owner"`
+	ArchiveID       string                   `json:"archive_id"`
+	Symptom         string                   `json:"symptom"`
+	Config          DiagnosisConfig          `json:"config"`
+	Revision        int                      `json:"revision"`
+	Priority        int                      `json:"priority"`
+	WindowStart     string                   `json:"window_start,omitempty"`
+	WindowEnd       string                   `json:"window_end,omitempty"`
+	CreatedAt       time.Time                `json:"created_at"`
+	UpdatedAt       time.Time                `json:"updated_at"`
+	Issues          []DiagnosisIssue         `json:"issues"`
+	Runs            []DiagnosisRun           `json:"runs"`
+	Evidence        []DiagnosisEvidence      `json:"evidence"`
+	Events          []WorkflowDiagnosisEvent `json:"events"`
+	Problems        []DiagnosisProblem       `json:"problems,omitempty"`
+	Messages        []DiagnosisMessage       `json:"messages,omitempty"`
+	CoverageRecords []AnalysisCoverageRecord `json:"coverage_records,omitempty"`
+	Blackboard      IncidentBlackboard       `json:"blackboard"`
+	HumanGuidance   []DiagnosisHumanGuidance `json:"human_guidance,omitempty"`
 }
 
 // DiagnosisMessage is a platform-authored request/reply/challenge, never a model-supplied
@@ -250,29 +251,68 @@ type DiagnosisCapability struct {
 	Version   string `json:"version,omitempty"`
 }
 
+// AnalysisCoverageRecord tracks scan and coverage statistics per file.
+type AnalysisCoverageRecord struct {
+	File                 string    `json:"file"`
+	Tool                 string    `json:"tool"`
+	StartTime            string    `json:"start_time,omitempty"`
+	EndTime              string    `json:"end_time,omitempty"`
+	LinesScanned         int64     `json:"lines_scanned,omitempty"`
+	Hits                 int64     `json:"hits,omitempty"`
+	Sampled              int64     `json:"sampled,omitempty"`
+	Truncated            bool      `json:"truncated,omitempty"`
+	PaginationIncomplete bool      `json:"pagination_incomplete,omitempty"`
+	NoTimestampCount     int64     `json:"no_timestamp_count,omitempty"`
+	NoiseFiltered        int64     `json:"noise_filtered,omitempty"`
+	Failed               bool      `json:"failed,omitempty"`
+	FailureReason        string    `json:"failure_reason,omitempty"`
+	LastScannedAt        time.Time `json:"last_scanned_at"`
+}
+
 // BlackboardEvent represents a chronological factual event on the incident blackboard.
+// EventTime reflects log/incident clock (empty if unknown); RecordedAt reflects platform registration time.
 type BlackboardEvent struct {
 	ID          string    `json:"id"`
-	Timestamp   string    `json:"timestamp"` // Log clock or physical time
-	Source      string    `json:"source"`    // Component, probe, or agent ID
+	EventTime   string    `json:"event_time,omitempty"` // Log clock or incident time; empty if unknown
+	Timestamp   string    `json:"timestamp,omitempty"`  // Compatibility alias for EventTime
+	RecordedAt  time.Time `json:"recorded_at"`          // Platform time when event was posted
+	CreatedAt   time.Time `json:"created_at"`           // Compatibility alias for RecordedAt
+	Source      string    `json:"source"`               // Component, probe, or agent ID
 	Summary     string    `json:"summary"`
 	EvidenceIDs []string  `json:"evidence_ids,omitempty"`
-	CreatedAt   time.Time `json:"created_at"`
+}
+
+// BlackboardHypothesisVersion stores historical versions of a hypothesis.
+type BlackboardHypothesisVersion struct {
+	Version               int       `json:"version"`
+	Statement             string    `json:"statement"`
+	Status                string    `json:"status"`
+	Confidence            float64   `json:"confidence"`
+	EvidenceIDs           []string  `json:"evidence_ids,omitempty"`
+	CounterEvidenceIDs    []string  `json:"counter_evidence_ids,omitempty"`
+	VerifiedBy            string    `json:"verified_by,omitempty"`
+	UnexcludedAlternative string    `json:"unexcluded_alternative,omitempty"`
+	UpdatedBy             string    `json:"updated_by"`
+	UpdatedAt             time.Time `json:"updated_at"`
 }
 
 // BlackboardHypothesis represents a hypothesis node in the real-time hypothesis tree.
 type BlackboardHypothesis struct {
-	ID                 string    `json:"id"`
-	ParentID           string    `json:"parent_id,omitempty"`
-	Statement          string    `json:"statement"`
-	Component          string    `json:"component"`
-	Status             string    `json:"status"` // proposed, verified, refuted, insufficient
-	Confidence         float64   `json:"confidence"`
-	EvidenceIDs        []string  `json:"evidence_ids,omitempty"`
-	CounterEvidenceIDs []string  `json:"counter_evidence_ids,omitempty"`
-	ProposedBy         string    `json:"proposed_by"`
-	CreatedAt          time.Time `json:"created_at"`
-	UpdatedAt          time.Time `json:"updated_at"`
+	ID                    string                        `json:"id"`
+	ParentID              string                        `json:"parent_id,omitempty"`
+	Version               int                           `json:"version"`
+	Statement             string                        `json:"statement"`
+	Component             string                        `json:"component"`
+	Status                string                        `json:"status"` // proposed, verified, refuted, insufficient
+	Confidence            float64                       `json:"confidence"`
+	EvidenceIDs           []string                      `json:"evidence_ids,omitempty"`
+	CounterEvidenceIDs    []string                      `json:"counter_evidence_ids,omitempty"`
+	ProposedBy            string                        `json:"proposed_by"`
+	VerifiedBy            string                        `json:"verified_by,omitempty"`
+	UnexcludedAlternative string                        `json:"unexcluded_alternative,omitempty"`
+	History               []BlackboardHypothesisVersion `json:"history,omitempty"`
+	CreatedAt             time.Time                     `json:"created_at"`
+	UpdatedAt             time.Time                     `json:"updated_at"`
 }
 
 // IncidentBlackboard aggregates the chronological event timeline and hypothesis tree.

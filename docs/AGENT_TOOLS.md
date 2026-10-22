@@ -12,12 +12,16 @@ Agent CLI 通过 Manager 的受控工具网关调用日志能力；日志不必�
 | 全局关键字搜索 | `global_search` | 与 search_logs 相同，不指定 file 时遍历本 Issue 的授权文件；跨文件批次与命中结果分别翻页 |
 | 读取原文 | `read_log_context` | 保留物理行号；每次 1～100 行，可继续读取，生成证据 ID |
 | 消噪与聚类覆盖统计 | `get_log_statistics` | 复用单文件扫描、消噪、聚类筛选及覆盖告警；结果样本不等于全部原文 |
+| 证据检索 | `find_evidence` | 按文件、关键词、实体、采集 Issue、时间过滤检索已登记证据，分页返回，受统一文件范围约束 |
+| 覆盖检查 | `get_analysis_coverage` | 返回授权范围内文件的扫描、消噪、截断、未分析状态及覆盖告警；未命中不等于健康 |
+| 专家发现 | `list_specialists` | 查看已配置专家的专长、授权组件与运行可用性；招募前无需猜测 ID，不暴露凭据 |
 | 搜索时序/级别分面/Trace | 搜索结果的 `details` | 返回底层检索引擎的 histogram、facets、extracted_traces；超出预算时明确标注 omitted |
 | 文件/配置文本差异 | `compare_files` | 两份原文行窗口的 LCS 差分，返回 equal/add/remove 和物理行号；两边原文都登记证据 |
 | 时间段差分 | `compare_time_ranges` | 复用项目现有时间段差分引擎，比较模式、异常和配置线索；支持取消和超时 |
 | 同包目录/子包差分 | `compare_scopes` | 复用已有模式、告警及配置差分；两边目录内每个文件都必须属于当前授权范围 |
 | 证据回查 | `read_evidence` | 按 ID 查询本 Job 已登记、可共享的证据 |
-| 协作互证 | `list_collaborators`、`request_verification`、`read_collaboration` | 专家目录、创建验证子 Issue、持久化请求与回复、原 Issue/session 续跑 |
+| 事件黑板 | `read_blackboard`、`post_blackboard_event`、`post_blackboard_hypothesis` | 增量分页读取；事实事件强制证据校验，发生时间与登记时间解耦；假设支持版本冲突检查与历史记录 |
+| 协作互证 | `list_collaborators`、`request_verification`、`read_collaboration`、`spawn_specialist_inquiry` | 专家目录、创建验证子 Issue、动态招募专家、持久化请求与回复、原 Issue/session 续跑 |
 | 工具发现 | `list_tools` | Manager 实际支持的目录、参数、说明和示例；query 可指定一个工具，只读取详细帮助 |
 
 这是**当前诊断 Job 的只读探查能力**。组件专家使用管理员分配的文件范围，SRE 使用本业务流组件的文件合集；global 不表示整台机器、全部租户或所有日志包。历史 Job 的配置快照不自动扩大权限。任意跨包比较、上传/删除日志、修改权限、执行用户脚本或磁盘操作不通过这些诊断工具开放。图表生成、集群管理等其他页面功能也不等于客户端中的任意操作工具。

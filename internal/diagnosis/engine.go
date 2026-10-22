@@ -345,9 +345,17 @@ func ValidateFinding(j *model.DiagnosisJob, issue *model.DiagnosisIssue, f model
 	if f.Verdict == "insufficient" && len(f.Unknowns) == 0 {
 		return errors.New("insufficient verdict must describe missing evidence")
 	}
-	ids := map[string]bool{}
+	evMap := map[string]model.DiagnosisEvidence{}
 	for _, e := range j.Evidence {
-		ids[e.ID] = true
+		evMap[e.ID] = e
+	}
+	// Check that synthesis does not claim supported when verifications are pending
+	if issue.Kind == "synthesis" && f.Verdict == "supported" {
+		for _, child := range j.Issues {
+			if child.Kind == "verification" && (child.Status == "todo" || child.Status == "in_progress" || child.Status == "blocked") {
+				return errors.New("synthesis cannot declare supported verdict while verification tasks are still pending or in progress")
+			}
+		}
 	}
 	for _, link := range f.CausalLinks {
 		if issue.Kind != "synthesis" || len(link.EvidenceIDs) == 0 || link.Explanation == "" {
@@ -368,8 +376,31 @@ func ValidateFinding(j *model.DiagnosisJob, issue *model.DiagnosisIssue, f model
 			return errors.New("causal link must reference different components")
 		}
 		for _, id := range link.EvidenceIDs {
-			if !ids[id] {
+			ev, ok := evMap[id]
+			if !ok {
 				return errors.New("causal link references unknown evidence")
+			}
+			if ev.File != "" && !IsFileAllowedForIssue(j, issue, ev.File) {
+				return fmt.Errorf("causal link cites evidence %q outside assigned scope", id)
+			}
+		}
+		// Deterministic temporal constraint check on causal link evidence timestamps
+		if len(link.EvidenceIDs) >= 2 {
+			var tFrom, tTo time.Time
+			for _, id := range link.EvidenceIDs {
+				ev := evMap[id]
+				parsed := parseFirstTimestamp(ev.Content)
+				if !parsed.IsZero() {
+					if strings.Contains(strings.ToLower(ev.File), strings.ToLower(link.From)) && tFrom.IsZero() {
+						tFrom = parsed
+					}
+					if strings.Contains(strings.ToLower(ev.File), strings.ToLower(link.To)) && tTo.IsZero() {
+						tTo = parsed
+					}
+				}
+			}
+			if !tFrom.IsZero() && !tTo.IsZero() && tFrom.After(tTo) {
+				return fmt.Errorf("causal link temporal constraint violated: cause %s (%s) occurred after effect %s (%s)", link.From, tFrom.Format(time.RFC3339), link.To, tTo.Format(time.RFC3339))
 			}
 		}
 	}
@@ -379,8 +410,12 @@ func ValidateFinding(j *model.DiagnosisJob, issue *model.DiagnosisIssue, f model
 			return errors.New("claims must cite platform evidence")
 		}
 		for _, id := range append(append([]string{}, c.EvidenceIDs...), c.CounterEvidenceIDs...) {
-			if !ids[id] {
+			ev, ok := evMap[id]
+			if !ok {
 				return fmt.Errorf("unknown evidence %q", id)
+			}
+			if ev.File != "" && !IsFileAllowedForIssue(j, issue, ev.File) {
+				return fmt.Errorf("claim cites evidence %q from unauthorized file %q", id, ev.File)
 			}
 		}
 	}
@@ -409,12 +444,44 @@ func ValidateFinding(j *model.DiagnosisJob, issue *model.DiagnosisIssue, f model
 			return errors.New("verification requires a target and bounded question")
 		}
 		for _, id := range follow.EvidenceIDs {
-			if !ids[id] {
+			ev, ok := evMap[id]
+			if !ok {
 				return errors.New("verification references unknown evidence")
+			}
+			if ev.File != "" && !IsFileAllowedForIssue(j, issue, ev.File) {
+				return fmt.Errorf("verification cites evidence %q outside assigned scope", id)
 			}
 		}
 	}
 	return nil
+}
+
+func parseFirstTimestamp(content string) time.Time {
+	formats := []string{
+		"2006-01-02 15:04:05.000000",
+		"2006-01-02 15:04:05.000",
+		"2006-01-02 15:04:05",
+		"2006-01-02T15:04:05.000000",
+		"2006-01-02T15:04:05Z07:00",
+		"2006-01-02T15:04:05",
+		"2006/01/02 15:04:05",
+	}
+	lines := strings.SplitN(content, "\n", 5)
+	for _, line := range lines {
+		line = strings.TrimSpace(line)
+		if len(line) < 19 {
+			continue
+		}
+		for _, f := range formats {
+			prefixLen := len(f)
+			if len(line) >= prefixLen {
+				if t, err := time.Parse(f, line[:prefixLen]); err == nil {
+					return t
+				}
+			}
+		}
+	}
+	return time.Time{}
 }
 
 func Complete(j *model.DiagnosisJob, runID, runtime string, f model.DiagnosisFinding, revision int, now time.Time) error {
