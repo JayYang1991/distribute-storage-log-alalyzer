@@ -16,6 +16,7 @@ type Config struct {
 	TokenEnv        string                     `json:"runtime_token_env,omitempty"`
 	StateDir        string                     `json:"state_dir,omitempty"`
 	DefaultExecutor string                     `json:"default_executor,omitempty"`
+	MaxRetries      int                        `json:"max_retries,omitempty"`
 	Executors       []diagnosisclient.Executor `json:"executors"`
 }
 
@@ -109,5 +110,5 @@ func (cfg Config) Client(configPath, version string) *diagnosisclient.Client {
 			items[n].Model.APIKey = os.Getenv(items[n].APIKeyEnv)
 		}
 	}
-	return &diagnosisclient.Client{ManagerURL: cfg.ManagerURL, Token: token, Executors: items, DefaultExecutor: cfg.DefaultExecutor, WorkDir: cfg.StatePath(configPath), Version: version}
+	return &diagnosisclient.Client{ManagerURL: cfg.ManagerURL, Token: token, Executors: items, DefaultExecutor: cfg.DefaultExecutor, MaxRetries: cfg.MaxRetries, WorkDir: cfg.StatePath(configPath), Version: version}
 }

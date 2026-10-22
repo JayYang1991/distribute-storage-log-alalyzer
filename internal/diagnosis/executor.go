@@ -30,6 +30,7 @@ type Task struct {
 	Tools         []ToolDefinition               `json:"tools,omitempty"`
 	Blackboard    model.IncidentBlackboard       `json:"blackboard"`
 	HumanGuidance []model.DiagnosisHumanGuidance `json:"human_guidance,omitempty"`
+	MaxRetries    int                            `json:"max_retries,omitempty"`
 }
 
 type IssueReport struct {
@@ -43,7 +44,7 @@ type IssueReport struct {
 
 func MakeTask(j *model.DiagnosisJob, r model.DiagnosisRun) Task {
 	i := Issue(j, r.IssueID)
-	t := Task{JobID: j.ID, Run: r, Issue: *i, Agent: Agent(j, i.AgentID), Symptom: j.Symptom, Workflow: j.Symptom}
+	t := Task{JobID: j.ID, Run: r, Issue: *i, Agent: Agent(j, i.AgentID), Symptom: j.Symptom, Workflow: j.Symptom, MaxRetries: j.Config.GetClientMaxRetries()}
 	t.WindowStart, t.WindowEnd = j.WindowStart, j.WindowEnd
 	t.Collaborators = Collaborators(j)
 	t.Tools = ToolCatalog()

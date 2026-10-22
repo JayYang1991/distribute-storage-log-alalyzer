@@ -29,6 +29,7 @@ type Client struct {
 	DefaultExecutor string
 	WorkDir         string
 	Version         string
+	MaxRetries      int
 	OnState         func(string)
 	Logger          *log.Logger
 }
@@ -224,7 +225,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	}
 	llm := ai.NewClient(executor.Model)
 	var usage model.DiagnosisUsage
-	complete := func(ctx context.Context, system, prompt string) (string, error) {
+	singleComplete := func(ctx context.Context, system, prompt string) (string, error) {
 		if selectErr != nil {
 			return "", selectErr
 		}
@@ -264,6 +265,51 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			err = fmt.Errorf("remote model stream did not complete")
 		}
 		return b.String(), err
+	}
+
+	maxRetries := c.MaxRetries
+	if t.MaxRetries > 0 {
+		maxRetries = t.MaxRetries
+	}
+	if maxRetries <= 0 {
+		maxRetries = 3
+	}
+
+	complete := func(ctx context.Context, system, prompt string) (string, error) {
+		if selectErr != nil {
+			return "", selectErr
+		}
+		var lastErr error
+		for attempt := 1; attempt <= maxRetries; attempt++ {
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			ans, err := singleComplete(ctx, system, prompt)
+			if err == nil {
+				return ans, nil
+			}
+			lastErr = err
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			if attempt < maxRetries {
+				backoff := time.Duration(attempt*2) * time.Second
+				execID := executor.ID
+				if execID == "" {
+					execID = executor.Kind
+				}
+				c.logf("[AgentClient] agent executable %q call failed (attempt %d/%d): %v; retrying in %v...", execID, attempt, maxRetries, err, backoff)
+				if session != nil {
+					session.resetAfterFailure()
+				}
+				select {
+				case <-ctx.Done():
+					return "", ctx.Err()
+				case <-time.After(backoff):
+				}
+			}
+		}
+		return "", lastErr
 	}
 	tool := func(ctx context.Context, req diagnosis.ToolRequest) (json.RawMessage, error) {
 		var out json.RawMessage

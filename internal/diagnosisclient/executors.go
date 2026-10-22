@@ -212,10 +212,10 @@ func (c *Client) commandComplete(ctx context.Context, e Executor, system, prompt
 type testReporterKey struct{}
 
 func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prompt, dir string, session *nativeSession) (string, error) {
-	turnTimeout := 8 * time.Minute
+	turnTimeout := 30 * time.Minute
 	if deadline, ok := ctx.Deadline(); ok {
 		remaining := time.Until(deadline)
-		if remaining < turnTimeout && remaining > 0 {
+		if remaining > 0 {
 			turnTimeout = remaining
 		}
 	}

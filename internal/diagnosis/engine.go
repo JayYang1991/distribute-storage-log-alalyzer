@@ -54,6 +54,15 @@ func ValidateConfig(cfg model.DiagnosisConfig) error {
 	if cfg.DebateRoundsLimit < 0 || cfg.DebateRoundsLimit > 5 {
 		return errors.New("debate_rounds_limit must be 0 (default 2) or 1..5")
 	}
+	if cfg.AgentTimeoutSec != 0 && (cfg.AgentTimeoutSec < 60 || cfg.AgentTimeoutSec > 86400) {
+		return errors.New("agent_timeout_sec must be 0 (default 1800s/30m) or 60..86400")
+	}
+	if cfg.JobTimeoutHours != 0 && (cfg.JobTimeoutHours < 1 || cfg.JobTimeoutHours > 72) {
+		return errors.New("job_timeout_hours must be 0 (default 8h) or 1..72")
+	}
+	if cfg.ClientMaxRetries < 0 || cfg.ClientMaxRetries > 10 {
+		return errors.New("client_max_retries must be 0..10")
+	}
 	components := map[string]bool{}
 	for _, b := range cfg.Bindings {
 		if b.FallbackAgentID != "" && (!agents[b.FallbackAgentID] || b.FallbackAgentID == b.AgentID) {
@@ -257,7 +266,8 @@ func Claim(j *model.DiagnosisJob, runtime string, now time.Time, capabilities ..
 		}
 		issue.QueuedAt = time.Time{}
 		issue.Attempts++
-		r := model.DiagnosisRun{ID: ID("run-"), IssueID: issue.ID, RuntimeID: runtime, Status: "running", StartedAt: now, LeaseUntil: now.Add(3 * time.Minute), Deadline: now.Add(10 * time.Minute)}
+		agentTimeout := j.Config.GetAgentTimeout()
+		r := model.DiagnosisRun{ID: ID("run-"), IssueID: issue.ID, RuntimeID: runtime, Status: "running", StartedAt: now, LeaseUntil: now.Add(agentTimeout), Deadline: now.Add(agentTimeout)}
 		r.MessageSequence = len(j.Messages)
 		j.Runs = append(j.Runs, r)
 		Event(j, issue.ID, "run.started", "已分配至 "+runtime)
@@ -300,7 +310,8 @@ func Checkpoint(j *model.DiagnosisJob, runID, runtime, memory, phase, logChunk s
 		}
 		j.Revision++
 	}
-	r.LeaseUntil = now.Add(3 * time.Minute)
+	agentTimeout := j.Config.GetAgentTimeout()
+	r.LeaseUntil = now.Add(agentTimeout)
 	if phase != "" && phase != issue.Phase {
 		issue.Phase = phase
 		Event(j, issue.ID, "issue.progress", phase)

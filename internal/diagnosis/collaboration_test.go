@@ -261,12 +261,13 @@ func TestCollaborationLateReplyAndRetryRedelivery(t *testing.T) {
 		t.Fatal("reply lost at completion boundary")
 	}
 	before := MakeTask(j, *resumed).Collaboration
-	Reap(j, now.Add(4*time.Minute))
-	retry, _ := Claim(j, "builtin/0", now.Add(4*time.Minute))
+	timeout := j.Config.GetAgentTimeout()
+	Reap(j, now.Add(timeout+time.Minute))
+	retry, _ := Claim(j, "builtin/0", now.Add(timeout+time.Minute))
 	if retry == nil || retry.IssueID != r.IssueID || len(MakeTask(j, *retry).Collaboration.Messages) != len(before.Messages) {
 		t.Fatal("failed turn consumed replies")
 	}
-	completeRun(t, j, retry, now.Add(4*time.Minute))
+	completeRun(t, j, retry, now.Add(timeout+time.Minute))
 }
 
 func TestCollaborationUnavailableReplyResumesRequester(t *testing.T) {

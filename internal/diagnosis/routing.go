@@ -174,6 +174,32 @@ func MaintainQueues(j *model.DiagnosisJob, now time.Time, unavailable func(model
 	if len(j.Issues) == 0 || j.Issues[0].Status != "in_progress" {
 		return false
 	}
+	if !j.CreatedAt.IsZero() && now.Sub(j.CreatedAt) >= j.Config.GetJobTimeout() {
+		timeoutMsg := fmt.Sprintf("诊断任务执行超过最大总时限 (%v)，已超时终止", j.Config.GetJobTimeout())
+		root := &j.Issues[0]
+		f := model.DiagnosisFinding{
+			Summary:            timeoutMsg,
+			Verdict:            "insufficient",
+			Unknowns:           []string{timeoutMsg},
+			SchedulingProblems: append([]model.DiagnosisProblem{}, j.Problems...),
+			Report:             timeoutMsg,
+		}
+		root.Status, root.Phase, root.Error, root.Result, root.Unverified = "failed", "timeout", timeoutMsg, &f, true
+		for n := range j.Issues {
+			other := &j.Issues[n]
+			if other.Kind != "root" && (other.Status == "todo" || other.Status == "in_progress" || other.Status == "blocked") {
+				other.Status, other.Phase = "cancelled", "job_timeout"
+			}
+		}
+		for n := range j.Runs {
+			if j.Runs[n].Status == "running" {
+				j.Runs[n].Status = "cancelled"
+				j.Runs[n].CompletedAt = now
+			}
+		}
+		Event(j, root.ID, "job.timeout", timeoutMsg)
+		return true
+	}
 	changed := false
 	for n := range j.Issues {
 		i := &j.Issues[n]

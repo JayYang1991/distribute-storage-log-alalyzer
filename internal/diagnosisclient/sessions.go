@@ -236,6 +236,20 @@ func (s *nativeSession) complete(ctx context.Context, system, prompt string) (st
 	return answer, err
 }
 
+func (s *nativeSession) resetAfterFailure() {
+	if s == nil {
+		return
+	}
+	if s.ID != "" {
+		s.Retired = append(s.Retired, s.ID)
+	}
+	s.ID, s.Broken, s.RanOnce = "", false, false
+	if s.Kind == "command" {
+		s.ID = issueUUID(s.IssueID)
+	}
+	_ = s.save()
+}
+
 func replaceEnvironment(env []string, key, value string) []string {
 	out := make([]string, 0, len(env)+1)
 	for _, entry := range env {

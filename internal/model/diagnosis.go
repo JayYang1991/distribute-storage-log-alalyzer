@@ -11,6 +11,33 @@ type DiagnosisConfig struct {
 	GeneralAgentID    string             `json:"general_agent_id,omitempty"`
 	QueueTimeoutSec   int                `json:"queue_timeout_sec,omitempty"`
 	DebateRoundsLimit int                `json:"debate_rounds_limit,omitempty"`
+	AgentTimeoutSec   int                `json:"agent_timeout_sec,omitempty"`
+	JobTimeoutHours   int                `json:"job_timeout_hours,omitempty"`
+	ClientMaxRetries  int                `json:"client_max_retries,omitempty"`
+}
+
+func (c DiagnosisConfig) GetAgentTimeout() time.Duration {
+	if c.AgentTimeoutSec <= 0 {
+		return 30 * time.Minute
+	}
+	return time.Duration(c.AgentTimeoutSec) * time.Second
+}
+
+func (c DiagnosisConfig) GetJobTimeout() time.Duration {
+	if c.JobTimeoutHours <= 0 {
+		return 8 * time.Hour
+	}
+	return time.Duration(c.JobTimeoutHours) * time.Hour
+}
+
+func (c DiagnosisConfig) GetClientMaxRetries() int {
+	if c.ClientMaxRetries <= 0 {
+		return 3
+	}
+	if c.ClientMaxRetries > 10 {
+		return 10
+	}
+	return c.ClientMaxRetries
 }
 
 func (c DiagnosisConfig) GetDebateRoundsLimit() int {
