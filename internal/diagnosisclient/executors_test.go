@@ -2,6 +2,7 @@ package diagnosisclient
 
 import (
 	"context"
+	"dist-log-analyzer/internal/diagnosis"
 	"dist-log-analyzer/internal/model"
 	"encoding/json"
 	"fmt"
@@ -9,6 +10,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -28,11 +31,20 @@ func TestMain(m *testing.M) {
 			os.Exit(runNativeSessionHelper(strings.TrimPrefix(kind, "session-")))
 		}
 		input, _ := io.ReadAll(os.Stdin)
-		if kind != "custom-mapping" && !strings.Contains(string(input), "test-role") {
+		if kind != "custom-mapping" && kind != "mode2-helper" && !strings.Contains(string(input), "test-role") {
 			os.Exit(8)
 		}
 		answer := `{"result":{"summary":"checked","verdict":"insufficient","unknowns":["missing context"],"memory":"checked evidence"}}`
 		switch kind {
+		case "mode2-helper":
+			argsJoined := strings.Join(os.Args[1:], " ")
+			recordFile := os.Getenv("MODE2_RECORD_FILE")
+			if recordFile != "" {
+				f, _ := os.OpenFile(recordFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+				fmt.Fprintf(f, "ARGS:%s\nSTDIN:%s\n---\n", argsJoined, string(input))
+				f.Close()
+			}
+			fmt.Println(answer)
 		case "custom-mapping":
 			argsJoined := strings.Join(os.Args[1:], " ")
 			if !strings.Contains(argsJoined, "--role test-role --task test-prompt -m custom-model") || os.Getenv("MY_CUSTOM_VAR") != "custom-model" {
@@ -245,5 +257,109 @@ func TestWindowsExecutableSupport(t *testing.T) {
 		if isWindowsBatch(path) {
 			t.Errorf("expected %s not to be recognized as batch", path)
 		}
+	}
+}
+
+func TestIssueUUIDStandardRFC4122(t *testing.T) {
+	uuidRegex := regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	for _, id := range []string{
+		"issue-b2ad64a651206a57af89dde2ab7bbc51",
+		"run-b18706e1c8dea51fad21f3f5608a7570",
+		"550e8400-e29b-41d4-a716-446655440000",
+		"custom-string-without-hex",
+		"",
+	} {
+		u := issueUUID(id)
+		if !uuidRegex.MatchString(u) {
+			t.Fatalf("issueUUID(%q) = %q; expected standard RFC 4122 UUID", id, u)
+		}
+	}
+	u1 := issueUUID("issue-b2ad64a651206a57af89dde2ab7bbc51")
+	u2 := issueUUID("issue-b2ad64a651206a57af89dde2ab7bbc51")
+	if u1 != u2 || u1 != "b2ad64a6-5120-6a57-af89-dde2ab7bbc51" {
+		t.Fatalf("unexpected deterministic UUID: %s", u1)
+	}
+}
+
+func TestCommandSessionMode2NewAndResume(t *testing.T) {
+	recordFile := filepath.Join(t.TempDir(), "mode2_calls.log")
+	t.Setenv("TEST_EXECUTOR_HELPER", "mode2-helper")
+	t.Setenv("MODE2_RECORD_FILE", recordFile)
+
+	exe, _ := os.Executable()
+	c := Client{WorkDir: t.TempDir(), Token: "test-token"}
+	e := Executor{
+		ID:         "codeagent-mode2",
+		Kind:       "command",
+		Command:    exe,
+		InputMode:  "prompt_stdin",
+		Model:      model.AIConfig{Model: "custom-model"},
+		Args:       []string{"run", "-m", "{model}", "--session-id", "{session_id}", "--resume-flag", "{is_resume}"},
+		ResumeArgs: []string{"resume", "-m", "{model}", "--session-id", "{session_id}", "--resume-flag", "{is_resume}"},
+	}
+
+	task := diagnosis.Task{
+		JobID: "job-100",
+		Issue: model.DiagnosisIssue{ID: "issue-b2ad64a651206a57af89dde2ab7bbc51"},
+		Run:   model.DiagnosisRun{ID: "run-b18706e1c8dea51fad21f3f5608a7570"},
+		Agent: model.DiagnosisAgent{ID: "codeagent-mode2", ExecutorID: "codeagent-mode2"},
+	}
+
+	// Round 1: New session
+	s1, err := c.issueSession(task, e)
+	if err != nil {
+		t.Fatalf("issueSession round 1 failed: %v", err)
+	}
+	ans1, err := s1.complete(context.Background(), "test-system-role", "test-prompt-one")
+	if err != nil {
+		t.Fatalf("complete round 1 failed: %v", err)
+	}
+	if !strings.Contains(ans1, `"verdict":"insufficient"`) {
+		t.Fatalf("unexpected answer round 1: %s", ans1)
+	}
+
+	// Round 2: Resume session (same issue, second run)
+	task.Run.ID = "run-second-turn"
+	s2, err := c.issueSession(task, e)
+	if err != nil {
+		t.Fatalf("issueSession round 2 failed: %v", err)
+	}
+	ans2, err := s2.complete(context.Background(), "test-system-role", "test-prompt-two")
+	if err != nil {
+		t.Fatalf("complete round 2 failed: %v", err)
+	}
+	if !strings.Contains(ans2, `"verdict":"insufficient"`) {
+		t.Fatalf("unexpected answer round 2: %s", ans2)
+	}
+
+	// Verify logged commands and inputs
+	contentBytes, err := os.ReadFile(recordFile)
+	if err != nil {
+		t.Fatalf("failed to read record file: %v", err)
+	}
+	blocks := strings.Split(strings.TrimSpace(string(contentBytes)), "---")
+	if len(blocks) < 2 {
+		t.Fatalf("expected at least 2 execution blocks, got %d:\n%s", len(blocks), string(contentBytes))
+	}
+
+	// Round 1 assertions
+	round1 := blocks[0]
+	if !strings.Contains(round1, "ARGS:run -m custom-model --session-id b2ad64a6-5120-6a57-af89-dde2ab7bbc51 --resume-flag false") {
+		t.Fatalf("round 1 args mismatch: %s", round1)
+	}
+	if !strings.Contains(round1, "test-system-role") || !strings.Contains(round1, "test-prompt-one") {
+		t.Fatalf("round 1 stdin should contain both system and prompt: %s", round1)
+	}
+
+	// Round 2 assertions
+	round2 := blocks[1]
+	if !strings.Contains(round2, "ARGS:resume -m custom-model --session-id b2ad64a6-5120-6a57-af89-dde2ab7bbc51 --resume-flag true") {
+		t.Fatalf("round 2 args mismatch: %s", round2)
+	}
+	if strings.Contains(round2, "test-system-role") {
+		t.Fatalf("round 2 stdin should NOT repeat system role: %s", round2)
+	}
+	if !strings.Contains(round2, "test-prompt-two") {
+		t.Fatalf("round 2 stdin should contain prompt-two: %s", round2)
 	}
 }

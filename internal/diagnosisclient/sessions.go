@@ -23,9 +23,11 @@ import (
 type nativeSession struct {
 	JobID      string   `json:"job_id"`
 	IssueID    string   `json:"issue_id"`
+	RunID      string   `json:"run_id,omitempty"`
 	ExecutorID string   `json:"executor_id"`
 	Kind       string   `json:"kind"`
 	ID         string   `json:"session_id"`
+	RanOnce    bool     `json:"ran_once,omitempty"`
 	Retired    []string `json:"retired,omitempty"`
 	Broken     bool     `json:"broken,omitempty"`
 	Home       string   `json:"home"`
@@ -66,7 +68,7 @@ func (s *nativeSession) checkClaudeVersion(ctx context.Context, path string) err
 	return nil
 }
 
-func nativeKind(kind string) bool { return kind == "codex" || kind == "claude" || kind == "opencode" }
+func nativeKind(kind string) bool { return kind == "codex" || kind == "claude" || kind == "opencode" || kind == "command" }
 
 func sessionHash(value string) string {
 	h := sha256.Sum256([]byte(value))
@@ -103,7 +105,7 @@ func (c *Client) issueSession(t diagnosis.Task, e Executor) (*nativeSession, err
 	if err = os.MkdirAll(filepath.Join(dir, "work"), 0700); err != nil {
 		return nil, err
 	}
-	s := &nativeSession{JobID: t.JobID, IssueID: t.Issue.ID, ExecutorID: e.ID, Kind: e.Kind, Project: "diagnosis-" + key, dir: dir, c: c, e: e}
+	s := &nativeSession{JobID: t.JobID, IssueID: t.Issue.ID, RunID: t.Run.ID, ExecutorID: e.ID, Kind: e.Kind, Project: "diagnosis-" + key, dir: dir, c: c, e: e}
 	if e.Kind == "claude" || e.Kind == "codex" {
 		s.Home, err = nativeHome(e.Kind)
 		if err != nil {
@@ -116,7 +118,8 @@ func (c *Client) issueSession(t diagnosis.Task, e Executor) (*nativeSession, err
 		if len(data) > 64000 || json.Unmarshal(data, &saved) != nil || saved.JobID != s.JobID || saved.IssueID != s.IssueID || saved.ExecutorID != s.ExecutorID || saved.Kind != s.Kind || saved.Home != s.Home || saved.Project != s.Project {
 			return nil, fmt.Errorf("invalid local issue session state")
 		}
-		s.ID, s.Retired, s.Broken = saved.ID, saved.Retired, saved.Broken
+		s.ID, s.Retired, s.Broken, s.RanOnce = saved.ID, saved.Retired, saved.Broken, saved.RanOnce
+		s.RunID = t.Run.ID
 		for _, id := range append(append([]string{}, s.Retired...), s.ID) {
 			if id != "" && !validSessionID(s.Kind, id) {
 				return nil, fmt.Errorf("invalid native session ID")
@@ -125,11 +128,17 @@ func (c *Client) issueSession(t diagnosis.Task, e Executor) (*nativeSession, err
 	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
+	if e.Kind == "command" && s.ID == "" {
+		s.ID = issueUUID(t.Issue.ID)
+	}
 	if s.Broken {
 		if s.ID != "" {
 			s.Retired = append(s.Retired, s.ID)
 		}
-		s.ID, s.Broken = "", false
+		s.ID, s.Broken, s.RanOnce = "", false, false
+		if e.Kind == "command" {
+			s.ID = issueUUID(t.Issue.ID)
+		}
 	}
 	return s, s.save()
 }
@@ -166,6 +175,23 @@ func (s *nativeSession) save() error {
 }
 
 func (s *nativeSession) capture(output []byte) error {
+	if s.Kind == "command" {
+		if s.ID == "" {
+			s.ID = issueUUID(s.IssueID)
+		}
+		if start := bytes.IndexByte(output, '{'); start >= 0 {
+			if end := bytes.LastIndexByte(output, '}'); end > start {
+				var event struct {
+					SessionID string `json:"session_id"`
+				}
+				if json.Unmarshal(output[start:end+1], &event) == nil && event.SessionID != "" && validSessionID(s.Kind, event.SessionID) {
+					s.ID = event.SessionID
+				}
+			}
+		}
+		s.RanOnce = true
+		return s.save()
+	}
 	for _, line := range bytes.Split(output, []byte{'\n'}) {
 		var event struct {
 			Type       string `json:"type"`
@@ -232,6 +258,9 @@ func (s *nativeSession) cleanup(ctx context.Context) error {
 			return fmt.Errorf("invalid cleanup session ID")
 		}
 		switch s.Kind {
+		case "command":
+			// Local files in s.dir are cleaned when directory is purged
+			return nil
 		case "opencode":
 			command := s.e.Command
 			if command == "" {

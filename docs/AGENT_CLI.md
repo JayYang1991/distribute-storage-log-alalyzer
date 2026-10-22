@@ -80,8 +80,9 @@ Manager 使用 Go `crypto/rand` 生成 **16 字节随机数（128 位）**，转
 | `kind` | `opencode`、`codex`、`claude`、`api` 或 `command`。 |
 | `command` | CLI/command 的原生可执行文件路径；内置 CLI 未填时按 kind 从 PATH 查找。服务推荐使用绝对路径；路径内不能附带命令参数。API 不填。 |
 | `input_mode` | 仅 `kind=command` 自定义执行器有效：`stdin`（默认，标准 JSON `{"system","prompt"}` 输入）、`prompt_stdin`（纯文本 Prompt 输入）或 `arg`（参数传递）。 |
-| `args` | 仅 `kind=command` 可使用的参数数组。支持动态参数映射宏：`{prompt}`、`{system}`、`{model}`。内置 CLI 适配器禁止自定义参数，以固定协议调用。 |
-| `env` | 仅 `kind=command` 支持的自定义环境变量映射字典（如 `{"MY_MODEL": "{model}"}`），支持动态参数映射宏。 |
+| `args` | 仅 `kind=command` 可使用的参数数组（用于新建会话或默认单轮执行）。支持动态参数映射宏：`{session_id}`（标准 RFC 4122 UUID 格式，如 `b2ad64a6-5120-6a57-af89-dde2ab7bbc51`）、`{prompt}`、`{system}`、`{model}`、`{is_resume}`、`{issue_id}`、`{run_id}`、`{job_id}`。内置 CLI 适配器禁止自定义参数，以固定协议调用。 |
+| `resume_args` | 仅 `kind=command` 可选：恢复会话专用参数数组（用于模式 2：显式区分新建与恢复）。同一 Issue 进行第 2 轮及后续多轮交互时生效；恢复时标准输入自动仅传入增量 `prompt`，避免重复消耗 token。未配置时自动回退沿用 `args`。 |
+| `env` | 仅 `kind=command` 支持的自定义环境变量映射字典（如 `{"MY_MODEL": "{model}", "MY_SESSION": "{session_id}"}`），支持动态参数映射宏。 |
 | `model.model` | CLI 的可选模型名；OpenCode 必须使用 `opencode models` 列出的 `provider/model` 格式。未指定时使用工具本地默认模型。API 类型必填。 |
 | `api_key_env` | 仅 API 执行器用于读取模型密钥的环境变量名。OpenCode 使用它自己的登录资料或提供商环境变量。 |
 | `model.base_url` | API 类型必填，模型服务端点，例如 `https://model.example.internal/v1`；与 Manager 地址不同。 |
@@ -195,10 +196,19 @@ $env:DIAGNOSIS_RUNTIME_TOKEN = '<运行环境注册凭据>'
   --command /opt/company/storage-agent --arg diagnostic-json
 
 # 自定义 CLI/CodeAgent 工具（使用参数映射关系宏）：
-# 在 config.json 中可直接设置：
-# "args": ["run", "--model", "{model}", "--prompt", "{prompt}"], "input_mode": "arg"
-# 或使用纯文本输入：
-# "args": ["run", "-m", "{model}"], "input_mode": "prompt_stdin"
+# 在 config.json 中可直接设置（模式 2：显式区分新建与恢复）：
+# {
+#   "id": "codeagent",
+#   "kind": "command",
+#   "command": "codeagent",
+#   "input_mode": "prompt_stdin",
+#   "args": ["run", "-m", "{model}", "--session-id", "{session_id}"],
+#   "resume_args": ["resume", "-m", "{model}", "--session-id", "{session_id}"]
+# }
+# 说明：
+# - 首次新建会话：执行 args，{session_id} 替换为标准 RFC 4122 UUID，stdin 传入完整 System Prompt + 任务 Prompt；
+# - 后续恢复会话：自动切换为 resume_args，{session_id} 保持相同 UUID，stdin 自动仅传入增量 Prompt。
+# 若工具不区分新建与恢复命令，可省略 resume_args。
 
 ./agent-cli agents remove --config ./config.json --id claude
 ./agent-cli check --config ./config.json

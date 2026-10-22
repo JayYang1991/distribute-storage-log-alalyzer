@@ -3,6 +3,8 @@ package diagnosisclient
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -18,15 +20,32 @@ import (
 // Executor configuration is local and never accepted from a Manager task.
 // command protocol: JSON {system,prompt} on stdin, one expert envelope on stdout.
 type Executor struct {
-	ID        string            `json:"id"`
-	Name      string            `json:"name"`
-	Kind      string            `json:"kind"` // api, command, codex, claude, opencode
-	Command   string            `json:"command,omitempty"`
-	InputMode string            `json:"input_mode,omitempty"` // stdin (default JSON), prompt_stdin (raw text), arg ({prompt} in args)
-	Args      []string          `json:"args,omitempty"`
-	Env       map[string]string `json:"env,omitempty"`
-	Model     model.AIConfig    `json:"model,omitempty"`
-	APIKeyEnv string            `json:"api_key_env,omitempty"`
+	ID         string            `json:"id"`
+	Name       string            `json:"name"`
+	Kind       string            `json:"kind"` // api, command, codex, claude, opencode
+	Command    string            `json:"command,omitempty"`
+	InputMode  string            `json:"input_mode,omitempty"` // stdin (default JSON), prompt_stdin (raw text), arg ({prompt} in args)
+	Args       []string          `json:"args,omitempty"`
+	ResumeArgs []string          `json:"resume_args,omitempty"` // Mode 2: separate args when resuming an existing session
+	Env        map[string]string `json:"env,omitempty"`
+	Model      model.AIConfig    `json:"model,omitempty"`
+	APIKeyEnv  string            `json:"api_key_env,omitempty"`
+}
+
+// issueUUID converts an issue or arbitrary ID into a deterministic, RFC 4122 compliant standard UUID (8-4-4-4-12).
+func issueUUID(id string) string {
+	clean := strings.TrimPrefix(id, "issue-")
+	clean = strings.TrimPrefix(clean, "run-")
+	clean = strings.TrimPrefix(clean, "job-")
+	clean = strings.ReplaceAll(clean, "-", "")
+	if len(clean) == 32 {
+		if _, err := hex.DecodeString(clean); err == nil {
+			return strings.ToLower(fmt.Sprintf("%s-%s-%s-%s-%s", clean[0:8], clean[8:12], clean[12:16], clean[16:20], clean[20:32]))
+		}
+	}
+	h := sha256.Sum256([]byte(id))
+	hexStr := hex.EncodeToString(h[:16])
+	return strings.ToLower(fmt.Sprintf("%s-%s-%s-%s-%s", hexStr[0:8], hexStr[8:12], hexStr[12:16], hexStr[16:20], hexStr[20:32]))
 }
 
 func (c *Client) localExecutors() []Executor {
@@ -130,9 +149,36 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	}
 	args := append([]string{}, e.Args...)
 	input := ""
+	sessID := ""
+	issueID := ""
+	runID := ""
+	jobID := ""
+	isResume := session != nil && session.RanOnce
+	if session != nil {
+		sessID = session.ID
+		if sessID == "" {
+			sessID = issueUUID(session.IssueID)
+		}
+		issueID = session.IssueID
+		jobID = session.JobID
+		runID = session.RunID
+	}
+	if sessID == "" {
+		sessID = issueUUID(prompt)
+	}
+	isResumeStr := "false"
+	if isResume {
+		isResumeStr = "true"
+	}
+
 	switch e.Kind {
 	case "command":
 		inputMode := strings.ToLower(strings.TrimSpace(e.InputMode))
+		chosenArgs := e.Args
+		if isResume && len(e.ResumeArgs) > 0 {
+			chosenArgs = e.ResumeArgs
+		}
+		args = append([]string{}, chosenArgs...)
 		hasPromptArg := false
 		for i, arg := range args {
 			if strings.Contains(arg, "{prompt}") {
@@ -142,16 +188,30 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 				"{prompt}", prompt,
 				"{system}", system,
 				"{model}", e.Model.Model,
+				"{session_id}", sessID,
+				"{issue_id}", issueID,
+				"{run_id}", runID,
+				"{job_id}", jobID,
+				"{is_resume}", isResumeStr,
 			)
 			args[i] = r.Replace(arg)
 		}
 		if inputMode == "prompt_stdin" {
-			input = system + "\n\nTask:\n" + prompt
+			if isResume {
+				input = prompt
+			} else {
+				input = system + "\n\nTask:\n" + prompt
+			}
 		} else if inputMode == "arg" || hasPromptArg {
 			input = ""
 		} else {
-			data, _ := json.Marshal(map[string]string{"system": system, "prompt": prompt})
-			input = string(data)
+			if isResume {
+				data, _ := json.Marshal(map[string]string{"prompt": prompt})
+				input = string(data)
+			} else {
+				data, _ := json.Marshal(map[string]string{"system": system, "prompt": prompt})
+				input = string(data)
+			}
 		}
 	case "codex":
 		if len(e.Args) > 0 {
@@ -198,7 +258,7 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	default:
 		return "", fmt.Errorf("unsupported command adapter")
 	}
-	if session != nil && session.ID != "" {
+	if session != nil && session.ID != "" && e.Kind != "command" {
 		input = prompt
 	}
 	cmd := executorCommand(ctx, path, args...)
@@ -209,6 +269,11 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 			"{prompt}", prompt,
 			"{system}", system,
 			"{model}", e.Model.Model,
+			"{session_id}", sessID,
+			"{issue_id}", issueID,
+			"{run_id}", runID,
+			"{job_id}", jobID,
+			"{is_resume}", isResumeStr,
 		)
 		cmd.Env = replaceEnvironment(cmd.Env, k, r.Replace(v))
 	}
@@ -362,7 +427,7 @@ func ValidateExecutors(items []Executor) error {
 				return fmt.Errorf("command executor requires a command")
 			}
 		case "codex", "claude", "opencode":
-			if len(e.Args) > 0 {
+			if len(e.Args) > 0 || len(e.ResumeArgs) > 0 {
 				return fmt.Errorf("built-in CLI adapters do not accept custom args")
 			}
 		default:

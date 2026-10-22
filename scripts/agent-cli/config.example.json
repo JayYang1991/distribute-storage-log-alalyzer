@@ -24,11 +24,12 @@
     },
     {
       "id": "codeagent",
-      "name": "Custom Command Agent (Parameter Mapping)",
+      "name": "Custom Command Agent (Parameter Mapping Mode 2)",
       "kind": "command",
       "command": "codeagent",
       "input_mode": "prompt_stdin",
-      "args": ["run", "-m", "{model}"]
+      "args": ["run", "-m", "{model}", "--session-id", "{session_id}"],
+      "resume_args": ["resume", "-m", "{model}", "--session-id", "{session_id}"]
     },
     {
       "id": "storage-api",
