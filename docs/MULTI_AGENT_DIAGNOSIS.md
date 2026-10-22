@@ -28,7 +28,7 @@ export DIAGNOSIS_AI_API_KEY='<客户端模型凭据>'
 
 客户端与非回环 Manager 的连接必须使用 HTTPS，可在 Manager 前配置企业现有反向代理。本地验收允许 `http://127.0.0.1:<port>`。客户端注册凭据是持续使用的 Runtime 身份凭据，数据库只保存其 SHA-256 摘要；不应放进提示词、URL、仓库或截图。停用旧环境并创建新环境可更换凭据，既有任务中的绑定快照需要重新创建诊断才能使用新 ID。
 
-独立 `agent-cli` 提供常驻 daemon、可执行 Agent 注册、Codex/Claude/OpenCode/通用 JSON 命令及模型 API 适配器。完整配置字段、Windows/Linux 接入步骤及 Manager 签发 `DIAGNOSIS_RUNTIME_TOKEN` 的方法详见 [AGENT_CLI.md](AGENT_CLI.md)。主程序的 `agent-client` 子命令保留模型 API 接入兼容性。平台不自动执行报告中的处置命令。
+独立 `agent-cli` 提供常驻 daemon、可执行 Agent 注册、Codex/Claude/OpenCode/通用 JSON 命令及模型 API 适配器，并内置 `agent-cli test` 支持在脱机离线状态下一键本地自测执行器连通性与参数映射。完整配置字段、测试命令、Windows/Linux 接入步骤及 Manager 签发 `DIAGNOSIS_RUNTIME_TOKEN` 的方法详见 [AGENT_CLI.md](AGENT_CLI.md)。主程序的 `agent-client` 子命令保留模型 API 接入兼容性。平台不自动执行报告中的处置命令。
 
 日志片段可能发送给客户端所配置的模型服务，管理员应只批准满足数据策略的环境。本版没有通用自动脱敏和离线证据包下载功能；敏感日志接入前需使用既有预处理能力或受信任的内部模型。
 

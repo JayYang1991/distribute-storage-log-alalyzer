@@ -150,24 +150,58 @@ $env:DIAGNOSIS_RUNTIME_TOKEN = $credential.GetNetworkCredential().Password
 
 为了在接入集群前排查本地执行器是否能正常启动、登录态是否有效以及参数模式是否匹配，`agent-cli` 提供了完全脱机、不依赖 Manager 连接的本地独立测试指令：
 
+### 1. 常用测试命令
+
+**Linux / macOS:**
 ```bash
-# 测试默认执行器（或配置中的首个执行器）
+# 测试默认执行器（或配置列表中的首个 Agent）
 ./agent-cli test --config ./config.json
 
 # 指定测试某个具体的 Agent 执行器（如自定义 command 或 codeagent）
 ./agent-cli test --config ./config.json --id my-codeagent
 
 # 自定义测试提示词探测输出
-./agent-cli test --config ./config.json --id my-codeagent --prompt "请输出当前状态"
+./agent-cli test --config ./config.json --id my-codeagent --prompt "你好，请确认能够正常回复"
 
 # 结构化 JSON 格式输出（便于 CI/CD 自动化集成）
 ./agent-cli test --config ./config.json --id my-codeagent --json
+
+# 也可以使用 agents 子命令格式
+./agent-cli agents test --config ./config.json --id my-codeagent
 ```
 
-测试命令具有以下特性：
-- **实时控制台流式输出**：实时打印执行器标准输出与标准错误日志。
-- **动态宏测试**：自动注入 `{prompt_file}`、`{system_file}`、`{session_id}` 等参数，方便验证文件传参或 stdin 管道模式。
-- **智能排查指引**：若进程退出码非 0（如 `exit status 1` 静默退出、`命令行太长`），测试命令会自动在终端高亮提供具体的配置修复建议（如：切换为文件宏传参、检查登录认证、切换 `input_mode`）。
+**Windows PowerShell:**
+```powershell
+# 测试默认执行器
+.\agent-cli.exe test --config .\config.json
+
+# 指定测试自定义 codeagent
+.\agent-cli.exe test --config .\config.json --id codeagent
+
+# 自定义测试提示词
+.\agent-cli.exe test --config .\config.json --id codeagent --prompt "请输出当前状态"
+
+# 自动化脚本中通过退出码判断是否健康
+.\agent-cli.exe test --config .\config.json --id codeagent
+if ($LASTEXITCODE -eq 0) { Write-Host "Agent 测试通过" } else { Write-Host "Agent 测试失败" }
+```
+
+### 2. 测试特性与机制
+
+- **完全脱机独立**：无需启动 Manager、无需网络连通集群、无需配置 `runtime_token`，适合在开发或初始装机环境脱机自验。
+- **实时控制台流式输出**：测试执行过程中，本地可执行程序或 API 的实时 stdout / stderr 会直接流式打印在当前终端。
+- **参数宏动态模拟**：测试运行会自动创建隔离的临时会话目录，并注入 `{prompt_file}`、`{system_file}`、`{session_id}` 等动态宏。
+- **退出码标准设计**：测试通过返回退出码 `0`，执行失败返回退出码 `1`，原生支持 Shell 脚本与流水线门禁。
+
+### 3. 各类型 Agent 测试排错与参数推荐
+
+| 适配器类型 | 配置模式 | 常见问题 | 推荐测试方案 |
+| --- | --- | --- | --- |
+| **自定义命令 (codeagent)** | `"kind": "command"` | 报错 `exit status 1` 且无输出 | 通常是缺少登录态（如需手动执行 `codeagent login`）、缺少启动子命令（如需 `args: ["run", ...]`），或需要交互式 TTY。直接在终端手动运行一次该命令确认其行为。 |
+| **Windows 批处理 (.cmd/.bat)** | `"command": "codeagent.cmd"` | 提示 `命令行太长` | Windows `cmd.exe` 有 8191 字符上限。**严禁在 args 中使用 `{prompt}`**，改用文件宏：`"args": ["--file", "{prompt_file}"]` 并设 `"input_mode": "arg"`。 |
+| **管道输入模式 (stdin)** | `"input_mode": "prompt_stdin"` | 进程卡住或 EOF 直接退出 | 工具不支持 stdin 读取或读完后要求交互。若仅需任务文本，改用 `"input_mode": "stdin_prompt_only"`；若工具仅支持参数传参，改用 `"input_mode": "arg"`。 |
+| **大模型 API** | `"kind": "api"` | 401 Unauthorized / 连接超时 | 检查 `model.base_url` 是否通畅，以及环境变量（如 `DIAGNOSIS_AI_API_KEY`）是否在当前终端正确 export。 |
+| **Codex / Claude / OpenCode** | 内置 CLI 适配器 | 模型调用报错 | 检查对应 CLI 工具在当前运行用户下的全局登录资料与提供商配置。 |
 
 ## 初始化与 Agent 注册
 
