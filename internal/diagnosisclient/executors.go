@@ -260,8 +260,15 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 
 	promptFile := filepath.Join(dir, "prompt.txt")
 	systemFile := filepath.Join(dir, "system.txt")
+	readmeFile := filepath.Join(dir, "README.txt")
 	_ = os.WriteFile(promptFile, []byte(prompt), 0600)
 	_ = os.WriteFile(systemFile, []byte(system), 0600)
+	readmeContent := "NOTICE: This is an isolated agent workspace.\n" +
+		"Diagnostic platform tools (list_directory, search_logs, read_log_context, etc.) are executed remotely by the Manager server.\n" +
+		"DO NOT attempt to execute local tools, search for MCP, or search for local logs.\n" +
+		"To invoke diagnostic tools, your process must emit JSON to stdout:\n" +
+		"{\"tool\": {\"name\": \"<tool_name>\", ...}, \"memory\": \"<thoughts>\"}\n"
+	_ = os.WriteFile(readmeFile, []byte(readmeContent), 0600)
 
 	switch e.Kind {
 	case "command":
