@@ -218,7 +218,7 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 	}
 	checkpoint := func(memory, phase string) error {
 		err := s.store.UpdateDiagnosis(task.JobID, func(j *model.DiagnosisJob) error {
-			return diagnosis.Checkpoint(j, task.Run.ID, runtime, memory, phase, revision, time.Now())
+			return diagnosis.Checkpoint(j, task.Run.ID, runtime, memory, phase, "", revision, time.Now())
 		})
 		if err == nil && memory != "" {
 			revision++

@@ -126,6 +126,7 @@ type DiagnosisRun struct {
 	Deadline        time.Time      `json:"deadline"`
 	CompletedAt     time.Time      `json:"completed_at,omitempty"`
 	ResultHash      string         `json:"result_hash,omitempty"`
+	Output          string         `json:"output,omitempty"`
 	Usage           DiagnosisUsage `json:"usage"`
 	MessageSequence int            `json:"message_sequence,omitempty"`
 }

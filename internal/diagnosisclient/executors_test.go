@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -31,11 +32,15 @@ func TestMain(m *testing.M) {
 			os.Exit(runNativeSessionHelper(strings.TrimPrefix(kind, "session-")))
 		}
 		input, _ := io.ReadAll(os.Stdin)
-		if kind != "custom-mapping" && kind != "mode2-helper" && !strings.Contains(string(input), "test-role") {
+		if kind != "custom-mapping" && kind != "mode2-helper" && kind != "streaming-helper" && !strings.Contains(string(input), "test-role") {
 			os.Exit(8)
 		}
 		answer := `{"result":{"summary":"checked","verdict":"insufficient","unknowns":["missing context"],"memory":"checked evidence"}}`
 		switch kind {
+		case "streaming-helper":
+			fmt.Println("[STEP 1] Starting codeagent reasoning...")
+			fmt.Println("[STEP 2] Inspecting cluster storage status...")
+			fmt.Println(answer)
 		case "mode2-helper":
 			argsJoined := strings.Join(os.Args[1:], " ")
 			recordFile := os.Getenv("MODE2_RECORD_FILE")
@@ -361,5 +366,73 @@ func TestCommandSessionMode2NewAndResume(t *testing.T) {
 	}
 	if !strings.Contains(round2, "test-prompt-two") {
 		t.Fatalf("round 2 stdin should contain prompt-two: %s", round2)
+	}
+}
+
+func TestCommandStreamingOutputViaHeartbeat(t *testing.T) {
+	t.Setenv("TEST_EXECUTOR_HELPER", "streaming-helper")
+	exe, _ := os.Executable()
+
+	var chunks []string
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "heartbeat") {
+			var body struct {
+				JobID    string `json:"job_id"`
+				RunID    string `json:"run_id"`
+				LogChunk string `json:"log_chunk"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.LogChunk != "" {
+				mu.Lock()
+				chunks = append(chunks, body.LogChunk)
+				mu.Unlock()
+			}
+			w.WriteHeader(200)
+			return
+		}
+		w.WriteHeader(404)
+	}))
+	defer srv.Close()
+
+	c := Client{
+		ManagerURL: srv.URL,
+		Token:      "test-token",
+		WorkDir:    t.TempDir(),
+		HTTP:       srv.Client(),
+	}
+	e := Executor{
+		ID:        "codeagent-stream",
+		Kind:      "command",
+		Command:   exe,
+		InputMode: "prompt_stdin",
+		Args:      []string{"run", "-m", "{model}"},
+	}
+	task := diagnosis.Task{
+		JobID: "job-stream-1",
+		Issue: model.DiagnosisIssue{ID: "issue-b2ad64a651206a57af89dde2ab7bbc51"},
+		Run:   model.DiagnosisRun{ID: "run-stream-1"},
+		Agent: model.DiagnosisAgent{ID: "codeagent-stream", ExecutorID: "codeagent-stream"},
+	}
+
+	session, err := c.issueSession(task, e)
+	if err != nil {
+		t.Fatalf("issueSession failed: %v", err)
+	}
+
+	answer, err := session.complete(context.Background(), "test-system", "test-prompt")
+	if err != nil {
+		t.Fatalf("complete failed: %v", err)
+	}
+	if !strings.Contains(answer, `"verdict":"insufficient"`) {
+		t.Fatalf("unexpected answer: %s", answer)
+	}
+
+	mu.Lock()
+	combined := strings.Join(chunks, "")
+	mu.Unlock()
+
+	if !strings.Contains(combined, "[STEP 1]") || !strings.Contains(combined, "[STEP 2]") {
+		t.Fatalf("expected streaming heartbeat to capture steps, got: %q", combined)
 	}
 }

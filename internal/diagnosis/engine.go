@@ -261,7 +261,7 @@ func Claim(j *model.DiagnosisJob, runtime string, now time.Time, capabilities ..
 		r.MessageSequence = len(j.Messages)
 		j.Runs = append(j.Runs, r)
 		Event(j, issue.ID, "run.started", "已分配至 "+runtime)
-		return &r, nil
+		return &j.Runs[len(j.Runs)-1], nil
 	}
 	return nil, nil
 }
@@ -276,7 +276,7 @@ func ActiveRun(j *model.DiagnosisJob, runID, runtime string, now time.Time) (*mo
 	return nil, ErrConflict
 }
 
-func Checkpoint(j *model.DiagnosisJob, runID, runtime, memory, phase string, revision int, now time.Time) error {
+func Checkpoint(j *model.DiagnosisJob, runID, runtime, memory, phase, logChunk string, revision int, now time.Time) error {
 	r, err := ActiveRun(j, runID, runtime, now)
 	if err != nil {
 		return err
@@ -285,12 +285,20 @@ func Checkpoint(j *model.DiagnosisJob, runID, runtime, memory, phase string, rev
 	if issue.MemoryRevision != revision {
 		return ErrConflict
 	}
-	if len(memory) > 32000 || len(phase) > 160 {
+	if len(memory) > 32000 || len(phase) > 160 || len(logChunk) > 64000 {
 		return errors.New("checkpoint too large")
 	}
 	if memory != "" {
 		issue.Memory = memory
 		issue.MemoryRevision++
+	}
+	if logChunk != "" {
+		r.Output += logChunk
+		const maxOutput = 128 * 1024
+		if len(r.Output) > maxOutput {
+			r.Output = r.Output[len(r.Output)-maxOutput:]
+		}
+		j.Revision++
 	}
 	r.LeaseUntil = now.Add(90 * time.Second)
 	if phase != "" && phase != issue.Phase {

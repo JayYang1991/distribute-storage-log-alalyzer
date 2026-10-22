@@ -520,6 +520,7 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		Memory   string                 `json:"memory"`
 		Phase    string                 `json:"phase"`
 		Error    string                 `json:"error"`
+		LogChunk string                 `json:"log_chunk,omitempty"`
 		Tool     diagnosis.ToolRequest  `json:"tool"`
 		Result   model.DiagnosisFinding `json:"result"`
 		Usage    model.DiagnosisUsage   `json:"usage"`
@@ -565,7 +566,7 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 	err = s.updateDiagnosisWithProblems(body.JobID, func(j *model.DiagnosisJob) error {
 		switch parts[0] {
 		case "heartbeat":
-			return diagnosis.Checkpoint(j, body.RunID, rt.ID, body.Memory, body.Phase, body.Revision, time.Now())
+			return diagnosis.Checkpoint(j, body.RunID, rt.ID, body.Memory, body.Phase, body.LogChunk, body.Revision, time.Now())
 		case "complete":
 			body.Result.Report = diagnosisReport(&body.Result)
 			if body.Usage.PromptTokens < 0 || body.Usage.CompletionTokens < 0 || body.Usage.TotalTokens < 0 || body.Usage.TotalTokens > 100000000 {
@@ -591,6 +592,14 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		case "fail":
 			if len(body.Error) > 1000 {
 				return errors.New("error too long")
+			}
+			for n := range j.Runs {
+				if j.Runs[n].ID == body.RunID && body.Error != "" {
+					if j.Runs[n].Output != "" && !strings.HasSuffix(j.Runs[n].Output, "\n") {
+						j.Runs[n].Output += "\n"
+					}
+					j.Runs[n].Output += "[ERROR] " + body.Error + "\n"
+				}
 			}
 			return diagnosis.Fail(j, body.RunID, rt.ID, body.Error, time.Now())
 		default:

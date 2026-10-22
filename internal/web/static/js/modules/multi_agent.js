@@ -90,7 +90,9 @@
         this.multiAgentJob = job;
         if (changed || !el("ma-issues").childElementCount) this.renderMultiAgentJob();
         if (job.issues[0].status === "in_progress" && this.isMultiAgentCenterVisible()) {
-          this.multiAgentTimer = setTimeout(() => this.selectMultiAgentJob(id), 3000);
+          const hasRunning = (job.runs || []).some(run => run.status === "running");
+          const interval = hasRunning ? 1500 : 3000;
+          this.multiAgentTimer = setTimeout(() => this.selectMultiAgentJob(id), interval);
         }
       } catch (error) { el("ma-message").textContent = error.message; }
     },
@@ -220,12 +222,42 @@
       const issue = job?.issues.find(item => item.id === this.multiAgentDetailID);
       const detail = el("ma-detail");
       if (!issue) { detail.replaceChildren(); detail.dataset.version = ""; return; }
-      const version = `${job.id}:${job.revision}:${issue.id}:${issue.memory_revision}:${issue.status}:${(job.evidence || []).length}:${(job.runs || []).length}`;
+      const runs = (job.runs || []).filter(run => run.issue_id === issue.id);
+      const activeRun = runs.slice(-1)[0];
+      const outputLen = activeRun?.output ? activeRun.output.length : 0;
+      const version = `${job.id}:${job.revision}:${issue.id}:${issue.memory_revision}:${issue.status}:${(job.evidence || []).length}:${runs.length}:${outputLen}:${activeRun?.status}`;
       if (detail.dataset.version === version) return;
       detail.dataset.version = version;
       detail.replaceChildren();
       detail.append(text("h4", issue.title));
       detail.append(text("p", `Issue ${issue.id} · 记忆版本 ${issue.memory_revision}`));
+
+      if (activeRun) {
+        const terminalBlock = document.createElement("details");
+        terminalBlock.className = "ma-terminal-block";
+        terminalBlock.open = true;
+
+        const isRunning = activeRun.status === "running";
+        const statusIcon = isRunning ? "🟢 [运行中]" : (activeRun.status === "failed" ? "🔴 [执行失败]" : "⚪ [已完成]");
+        const summaryText = `🖥️ Agent 执行过程输出 ${statusIcon} · ${activeRun.id} · 环境: ${activeRun.runtime_id || "本地"}`;
+
+        const summary = document.createElement("summary");
+        summary.className = "ma-terminal-summary";
+        summary.textContent = summaryText;
+
+        const pre = document.createElement("pre");
+        pre.className = "ma-agent-terminal";
+        const outputText = activeRun.output ? activeRun.output : (isRunning ? "Agent 正在启动并执行任务，等待第一批输出..." : "本次运行无标准控制台输出。");
+        pre.textContent = outputText;
+
+        terminalBlock.append(summary, pre);
+        detail.append(terminalBlock);
+
+        requestAnimationFrame(() => {
+          pre.scrollTop = pre.scrollHeight;
+        });
+      }
+
       if (issue.unverified) detail.append(text("p", "未完成验证：" + issue.error));
       if (issue.source_issue_id) detail.append(text("p", `验证来源：${issue.source_issue_id}\n验证目标：${issue.target_issue_id || issue.component}`));
       const messages = (job.messages || []).filter(message => message.from_issue_id === issue.id || message.to_issue_id === issue.id || message.thread_id === issue.id);
@@ -249,8 +281,24 @@
       }
       if (issue.result) detail.append(text("p", issue.result.report || issue.result.summary));
       if (issue.memory) { const memory = document.createElement("details"); memory.append(text("summary", "查看持久化分析状态"), text("p", issue.memory)); detail.append(memory); }
-      const runs = (job.runs || []).filter(run => run.issue_id === issue.id);
-      detail.append(text("p", "执行历史：\n" + runs.map(run => `${run.id} · ${run.status} · ${run.runtime_id} · Token ${run.usage?.total_tokens || "未提供"}`).join("\n")));
+      if (runs.length) {
+        detail.append(text("h4", "执行历史与运行记录"));
+        runs.forEach(run => {
+          const runBlock = document.createElement("details");
+          runBlock.style.marginBottom = "8px";
+          const runStatus = run.status === "running" ? "🟢 运行中" : run.status === "failed" ? "🔴 失败" : "⚪ 完成";
+          runBlock.append(text("summary", `${run.id} · ${runStatus} · ${run.runtime_id} · Token ${run.usage?.total_tokens || "未提供"}`));
+          if (run.output) {
+            const runPre = document.createElement("pre");
+            runPre.className = "ma-agent-terminal";
+            runPre.textContent = run.output;
+            runBlock.append(runPre);
+          } else {
+            runBlock.append(text("p", "无保存的控制台输出。"));
+          }
+          detail.append(runBlock);
+        });
+      }
       const evidence = issue.kind === "synthesis" ? (job.evidence || []) : (job.evidence || []).filter(item => item.issue_id === issue.id);
       evidence.forEach(item => { const block = document.createElement("details"); block.append(text("summary", `${item.id} · ${item.file}:${item.line_start}-${item.line_end}`), text("pre", item.content)); detail.append(block); });
     },

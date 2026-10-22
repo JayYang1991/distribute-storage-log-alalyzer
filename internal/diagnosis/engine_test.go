@@ -29,8 +29,11 @@ func TestLeasesRejectStaleResultsAndPreserveMemory(t *testing.T) {
 	if err != nil || r == nil {
 		t.Fatal(err)
 	}
-	if err := Checkpoint(j, r.ID, "builtin", "first observation", "searching", 0, now); err != nil {
+	if err := Checkpoint(j, r.ID, "builtin", "first observation", "searching", "line 1\n", 0, now); err != nil {
 		t.Fatal(err)
+	}
+	if r.Output != "line 1\n" {
+		t.Fatalf("expected output 'line 1\\n', got %q", r.Output)
 	}
 	Reap(j, now.Add(2*time.Minute))
 	r2, err := Claim(j, "builtin", now.Add(2*time.Minute))

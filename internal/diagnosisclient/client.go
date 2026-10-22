@@ -34,6 +34,9 @@ type Client struct {
 }
 
 func (c *Client) call(ctx context.Context, op string, body interface{}, out interface{}) error {
+	if c.ManagerURL == "" {
+		return fmt.Errorf("manager URL is empty")
+	}
 	data, err := json.Marshal(body)
 	if err != nil {
 		return err
@@ -44,7 +47,11 @@ func (c *Client) call(ctx context.Context, op string, body interface{}, out inte
 	}
 	req.Header.Set("Authorization", "Bearer "+c.Token)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := c.HTTP.Do(req)
+	client := c.HTTP
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("manager connection failed")
 	}
@@ -216,13 +223,25 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			return c.commandComplete(ctx, executor, system, prompt)
 		}
 		var b strings.Builder
+		lastFlush := time.Now()
+		var pendingChunk strings.Builder
 		outcome, err := llm.StreamChatWithOutcome(ctx, prompt, ai.AssemblyResult{Prompt: prompt, SystemPrompt: system}, func(chunk string) error {
 			if b.Len()+len(chunk) > 64000 {
 				return fmt.Errorf("model output exceeds budget")
 			}
 			b.WriteString(chunk)
+			pendingChunk.WriteString(chunk)
+			if time.Since(lastFlush) >= 1*time.Second || pendingChunk.Len() >= 2048 {
+				toSend := pendingChunk.String()
+				pendingChunk.Reset()
+				lastFlush = time.Now()
+				_ = c.call(ctx, "heartbeat", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "log_chunk": toSend}, nil)
+			}
 			return nil
 		})
+		if pendingChunk.Len() > 0 {
+			_ = c.call(ctx, "heartbeat", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "log_chunk": pendingChunk.String()}, nil)
+		}
 		if outcome != nil {
 			u := outcome.Usage
 			usage.PromptTokens += u.PromptTokens

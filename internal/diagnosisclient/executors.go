@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"dist-log-analyzer/internal/model"
@@ -98,6 +99,79 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 		return 0, fmt.Errorf("executor output budget exceeded")
 	}
 	return b.Buffer.Write(p)
+}
+
+type streamingReporter struct {
+	mu      sync.Mutex
+	pending strings.Builder
+	send    func(string)
+}
+
+func (r *streamingReporter) Append(text string) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.pending.WriteString(text)
+	var toSend string
+	if r.pending.Len() >= 2048 {
+		toSend = r.pending.String()
+		r.pending.Reset()
+	}
+	r.mu.Unlock()
+	if toSend != "" && r.send != nil {
+		r.send(toSend)
+	}
+}
+
+func (r *streamingReporter) Flush() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	toSend := r.pending.String()
+	r.pending.Reset()
+	r.mu.Unlock()
+	if toSend != "" && r.send != nil {
+		r.send(toSend)
+	}
+}
+
+type streamWriter struct {
+	mu       sync.Mutex
+	buf      bytes.Buffer
+	limit    int
+	reporter *streamingReporter
+}
+
+func (w *streamWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	n := len(p)
+	if w.buf.Len() < w.limit {
+		space := w.limit - w.buf.Len()
+		if len(p) > space {
+			w.buf.Write(p[:space])
+		} else {
+			w.buf.Write(p)
+		}
+	}
+	w.mu.Unlock()
+	if w.reporter != nil {
+		w.reporter.Append(string(p))
+	}
+	return n, nil
+}
+
+func (w *streamWriter) Bytes() []byte {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.Bytes()
+}
+
+func (w *streamWriter) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.String()
 }
 
 func executorEnvironment(secrets ...string) []string {
@@ -289,21 +363,62 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	}
 	cmd.Stdin = strings.NewReader(input)
 	hideExecutor(cmd)
-	var stdout, stderr limitedBuffer
-	stdout.limit = 2 << 20
-	stderr.limit = 32 << 10
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	err = cmd.Run()
+
+	var reporter *streamingReporter
+	if session != nil && session.c != nil && session.c.ManagerURL != "" && session.JobID != "" && session.RunID != "" {
+		reporter = &streamingReporter{
+			send: func(chunk string) {
+				_ = session.c.call(ctx, "heartbeat", map[string]interface{}{
+					"job_id":    session.JobID,
+					"run_id":    session.RunID,
+					"log_chunk": chunk,
+				}, nil)
+			},
+		}
+	}
+
+	stdoutWriter := &streamWriter{limit: 2 << 20, reporter: reporter}
+	stderrWriter := &streamWriter{limit: 32 << 10, reporter: reporter}
+	cmd.Stdout = stdoutWriter
+	cmd.Stderr = stderrWriter
+
+	if err = cmd.Start(); err != nil {
+		return "", err
+	}
+
+	if reporter != nil {
+		flushDone := make(chan struct{})
+		defer close(flushDone)
+		go func() {
+			ticker := time.NewTicker(1 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-flushDone:
+					return
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					reporter.Flush()
+				}
+			}
+		}()
+	}
+
+	err = cmd.Wait()
+	if reporter != nil {
+		reporter.Flush()
+	}
+
 	if session != nil {
-		if captureErr := session.capture(stdout.Bytes()); captureErr != nil && err == nil {
+		if captureErr := session.capture(stdoutWriter.Bytes()); captureErr != nil && err == nil {
 			return "", captureErr
 		}
 	}
 	if err != nil {
-		errOutput := strings.TrimSpace(stderr.String())
+		errOutput := strings.TrimSpace(stderrWriter.String())
 		if errOutput == "" {
-			errOutput = strings.TrimSpace(stdout.String())
+			errOutput = strings.TrimSpace(stdoutWriter.String())
 		}
 		if len(errOutput) > 500 {
 			errOutput = errOutput[:500] + "..."
@@ -315,10 +430,10 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	}
 	switch e.Kind {
 	case "opencode":
-		return parseOpenCodeOutput(stdout.String())
+		return parseOpenCodeOutput(stdoutWriter.String())
 	case "codex":
 		answer := ""
-		for _, line := range strings.Split(stdout.String(), "\n") {
+		for _, line := range strings.Split(stdoutWriter.String(), "\n") {
 			var event struct {
 				Type string `json:"type"`
 				Item struct {
@@ -339,12 +454,12 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 			Result  string `json:"result"`
 			IsError bool   `json:"is_error"`
 		}
-		if json.Unmarshal(stdout.Bytes(), &result) != nil || result.IsError || result.Result == "" {
+		if json.Unmarshal(stdoutWriter.Bytes(), &result) != nil || result.IsError || result.Result == "" {
 			return "", fmt.Errorf("claude produced no final result")
 		}
 		return result.Result, nil
 	default:
-		out := strings.TrimSpace(stdout.String())
+		out := strings.TrimSpace(stdoutWriter.String())
 		// If command output contains leading/trailing logs, attempt to extract the inner JSON object
 		if start := strings.Index(out, "{"); start >= 0 {
 			if end := strings.LastIndex(out, "}"); end > start {
