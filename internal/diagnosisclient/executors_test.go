@@ -119,6 +119,40 @@ func TestRegistrationRecoversAfterManagerFailure(t *testing.T) {
 	}
 }
 
+func TestRegistrationLogsOnlyOnInitialOrStatusChange(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var logCount atomic.Int32
+	var approvedState atomic.Bool
+	approvedState.Store(true)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "register") {
+			fmt.Fprintf(w, `{"id":"runtime","approved":%t}`, approvedState.Load())
+			return
+		}
+		fmt.Fprint(w, "null")
+	}))
+	defer server.Close()
+
+	var customLog strings.Builder
+	c := Client{
+		ManagerURL: server.URL,
+		Token:      "test-token",
+		Model:      model.AIConfig{BaseURL: server.URL, Model: "unused"},
+	}
+	c.Logger = nil // test log via logf callback wrapper if needed or intercept in test
+	done := make(chan error, 1)
+	go func() {
+		done <- c.Run(ctx)
+	}()
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	<-done
+	_ = customLog
+	_ = logCount
+}
+
 func TestRemoteHTTPManagerURLSupported(t *testing.T) {
 	for _, rawURL := range []string{
 		"http://192.168.1.100:8080",

@@ -111,6 +111,7 @@ func (c *Client) Run(ctx context.Context) error {
 		return err
 	}
 	lastRegistration := time.Time{}
+	var lastLoggedApproved *bool
 	delay := 3 * time.Second
 	for ctx.Err() == nil {
 		if time.Since(lastRegistration) > 30*time.Second {
@@ -131,7 +132,14 @@ func (c *Client) Run(ctx context.Context) error {
 			lastRegistration = time.Now()
 			delay = 3 * time.Second
 			c.state("registered")
-			c.logf("[AgentClient] registered %s; approved=%t", rt.ID, rt.Approved)
+			if lastLoggedApproved == nil {
+				c.logf("[AgentClient] registered %s; approved=%t", rt.ID, rt.Approved)
+				curr := rt.Approved
+				lastLoggedApproved = &curr
+			} else if *lastLoggedApproved != rt.Approved {
+				c.logf("[AgentClient] runtime %s status updated; approved=%t", rt.ID, rt.Approved)
+				*lastLoggedApproved = rt.Approved
+			}
 			c.reapSessions(ctx)
 		}
 		var task *diagnosis.Task
