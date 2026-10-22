@@ -93,7 +93,11 @@ export DIAGNOSIS_AI_API_KEY='<客户端模型凭据>'
 }
 ```
 
-可用工具：`list_component_logs`、`search_logs`、`read_log_context`、`get_log_statistics`、`read_evidence`，以及协作工具 `list_collaborators`、`request_verification`、`read_collaboration`。日志位于远端 Worker 时在该 Worker 检索/扫描，不下载整个归档，也不在 Manager 打开远端绝对路径。跨组件原始文件访问仅对 SRE 开放；组件专家可读取同一诊断中已被授权收集的共享证据以交叉核对。
+可用工具：
+- 基础探查：`list_directory`、`find_files`、`search_logs`、`global_search`、`read_log_context`、`get_log_statistics`、`compare_files`、`compare_time_ranges`、`compare_scopes`、`list_tools`
+- 证据与协作：`read_evidence`、`find_evidence`、`get_analysis_coverage`、`list_specialists`、`list_collaborators`、`request_verification`、`read_collaboration`、`read_blackboard`、`post_blackboard_event`、`post_blackboard_hypothesis`
+- 结构化时序与追踪：`list_metrics`、`query_metrics`、`resolve_entity`、`query_event_timeline`、`trace_request`
+日志位于远端 Worker 时在该 Worker 检索/扫描，不下载整个归档，也不在 Manager 打开远端绝对路径。跨组件原始文件访问仅对 SRE 开放；组件专家可读取同一诊断中已被授权收集的共享证据以交叉核对。
 
 `get_log_statistics` 逐文件复用现有扫描与白名单消噪，返回统计和有界事件样本；普通 search/read 返回原始日志，便于复核被消噪的事实。所有引用须使用网关生成的证据 ID。证据保存文件版本指纹、行号、内容摘要；检测到同一文件版本变化时拒绝混合新证据，需重新创建诊断。文件版本为元数据指纹，内容 SHA-256 对应保存的片段，不等价于整包不可变快照。
 

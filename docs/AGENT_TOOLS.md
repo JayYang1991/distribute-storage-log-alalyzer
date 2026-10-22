@@ -15,6 +15,11 @@ Agent CLI 通过 Manager 的受控工具网关调用日志能力；日志不必�
 | 证据检索 | `find_evidence` | 按文件、关键词、实体、采集 Issue、时间过滤检索已登记证据，分页返回，受统一文件范围约束 |
 | 覆盖检查 | `get_analysis_coverage` | 返回授权范围内文件的扫描、消噪、截断、未分析状态及覆盖告警；未命中不等于健康 |
 | 专家发现 | `list_specialists` | 查看已配置专家的专长、授权组件与运行可用性；招募前无需猜测 ID，不暴露凭据 |
+| 指标目录 | `list_metrics` | 发现授权文件支持的原生指标解析器（iostat、mpstat、sar、vmstat、meminfo等）、采样间隔与设备列表 |
+| 指标时序查询 | `query_metrics` | 流式解析指标时序，支持设备筛选、平均/最大/最小下采样聚合，明确保留派生算法与缺失区间 |
+| 实体关系解析 | `resolve_entity` | 解析节点、IP、OSD、设备及服务对应关系与证据依据，保留一对多候选与歧义，杜绝幻觉 |
+| 跨文件事件时序 | `query_event_timeline` | 归一化跨文件日志事件至 UTC RFC3339Nano，标注时钟同步不确定性，防止假定微秒跨节点因果 |
+| 请求/Trace追踪 | `trace_request` | 聚合请求/Trace各阶段跳步、耗时、重试与失败点，检测链路完整度与 ID 复用，追溯证据 |
 | 搜索时序/级别分面/Trace | 搜索结果的 `details` | 返回底层检索引擎的 histogram、facets、extracted_traces；超出预算时明确标注 omitted |
 | 文件/配置文本差异 | `compare_files` | 两份原文行窗口的 LCS 差分，返回 equal/add/remove 和物理行号；两边原文都登记证据 |
 | 时间段差分 | `compare_time_ranges` | 复用项目现有时间段差分引擎，比较模式、异常和配置线索；支持取消和超时 |
@@ -78,6 +83,24 @@ compare_time_ranges 参数为 file、start_time/end_time（A）、start_time_b/e
 模式/配置差分报告属于**派生分析**，不会伪造原文行号或证据 ID。应根据样例继续搜索/读取原文，引用真正登记的证据。无法安全映射到归档相对路径的临时样本位置会省略并标注 sample_locations_omitted；报告过大时返回汇总并标注 report_truncated。
 
 远端行窗口差分通过 Worker 原文接口执行。既有时间段/模式差分引擎可能按需拉取单文件到 Manager 临时目录；不会下载整个归档。远端目录的配置差分只暂存已授权且不超过 4 MiB 的文件（沿用配置解析器限制），最多 256 个、目录总计 32 MiB，完成或失败后清理。规模超限报错并要求缩小范围，不能把未比较的配置当成一致。
+
+## 结构化时序、实体与调用链探查
+
+### 1. 指标发现与流式查询 (`list_metrics` / `query_metrics`)
+- `list_metrics`: 在授权文件范围内匹配原生指标解析器（`native:iostat`、`native:mpstat`、`native:sar_dev`、`native:vmstat`、`native:meminfo` 等），返回可用指标集、设备列表、物理单位及预估采样间隔。
+- `query_metrics`: 参数包括 `file`、`metric`（如 `%util`、`r/s`、`%usr`）、可选 `device`、`start_time`/`end_time`、`aggregation`（`avg`、`max`、`min`、`raw`）、`limit`。透明返回算法派生版本（`derivation`）及统计指标（`min`/`max`/`avg`），不支持的格式明确报错，拒绝虚构行号。
+
+### 2. 实体关系解析 (`resolve_entity`)
+- `resolve_entity`: 传入 `entity`（如 `osd.4`、`192.168.1.10`、`sdb`）。严格基于授权文件路径层级与文件上下文真实出现内容进行关联分析。返回候选节点、IP、设备、关联文件与物理行号证据依据（`evidence_basis`）。
+- 存在多节点或多 IP 对应时，显式在 `ambiguities` 中声明一对多歧义，杜绝强行绑定或幻觉。
+
+### 3. 跨文件事件时序 (`query_event_timeline`)
+- `query_event_timeline`: 参数包括 `query`、`level`（`ALL`、`ERROR`、`WARN` 等）、`start_time`/`end_time`、`offset`、`limit`。
+- 将多节点跨文件日志事件归一化至 UTC RFC3339Nano 标准时间戳。归档缺乏 PTP/NTP 时钟同步证据时，标注 `clock_offset_uncertainty` 与 `causality_warning`，防止误把跨节点毫秒顺序直接断言为强因果关系。
+
+### 4. 请求调用链路追踪 (`trace_request`)
+- `trace_request`: 传入 `trace_id`（如 Request ID、Op ID）。在授权文件范围内聚合该 Trace 经过的所有跳步（stages）。
+- 区分 `enqueue`、`dispatch`、`process`、`retry`、`ack`、`failure` 各阶段，计算跳步间延迟与总持续耗时。自动统计 `retries_detected`、标注 `failure_points`、检测链路完整度（`link_incomplete`）及潜在 ID 复用（`potential_id_reuse`），所有跳步保留物理行号和证据依据。
 
 ## 升级与验证
 

@@ -367,6 +367,95 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 			"files":                   paged,
 		})
 	}
+	if req.Name == "list_metrics" {
+		base, err := filepath.EvalSymlinks(archive.ExtractPath)
+		if err != nil {
+			return nil, err
+		}
+		catalog, err := diagnosis.ListMetricsCatalog(base, allowed)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]any{
+			"total_metric_files": len(catalog),
+			"metrics":            catalog,
+		})
+	}
+	if req.Name == "query_metrics" {
+		if req.File == "" {
+			return nil, errors.New("file is required for query_metrics")
+		}
+		if !diagnosis.IsFileAllowedForIssue(j, i, req.File) {
+			return nil, errors.New("file outside assigned component scope")
+		}
+		base, err := filepath.EvalSymlinks(archive.ExtractPath)
+		if err != nil {
+			return nil, err
+		}
+		metricRes, err := diagnosis.QueryMetricsStream(ctx, base, req.File, req.Metric, req.Device, req.StartTime, req.EndTime, req.Aggregation, req.StepSeconds, req.Limit)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(metricRes)
+	}
+	if req.Name == "resolve_entity" {
+		if strings.TrimSpace(req.Entity) == "" {
+			return nil, errors.New("entity is required for resolve_entity")
+		}
+		base, err := filepath.EvalSymlinks(archive.ExtractPath)
+		if err != nil {
+			return nil, err
+		}
+		res := diagnosis.ResolveEntity(base, allowed, req.Entity)
+		return json.Marshal(res)
+	}
+	if req.Name == "query_event_timeline" {
+		base, err := filepath.EvalSymlinks(archive.ExtractPath)
+		if err != nil {
+			return nil, err
+		}
+		targetFiles := allowed
+		if req.File != "" {
+			if !diagnosis.IsFileAllowedForIssue(j, i, req.File) {
+				return nil, errors.New("file outside assigned component scope")
+			}
+			targetFiles = []string{req.File}
+		}
+		events, total, hasMore, err := diagnosis.QueryEventTimeline(base, targetFiles, req.Query, req.StartTime, req.EndTime, req.Level, req.Offset, req.Limit)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]any{
+			"total":             total,
+			"offset":            req.Offset,
+			"limit":             req.Limit,
+			"has_more":          hasMore,
+			"events":            events,
+			"clock_sync_status": "unsynchronized_or_unknown",
+			"causality_warning": "without clock synchronization evidence, millisecond-level cross-node ordering must NOT be assumed as definitive causal sequence",
+		})
+	}
+	if req.Name == "trace_request" {
+		if strings.TrimSpace(req.TraceID) == "" {
+			return nil, errors.New("trace_id is required for trace_request")
+		}
+		base, err := filepath.EvalSymlinks(archive.ExtractPath)
+		if err != nil {
+			return nil, err
+		}
+		targetFiles := allowed
+		if req.File != "" {
+			if !diagnosis.IsFileAllowedForIssue(j, i, req.File) {
+				return nil, errors.New("file outside assigned component scope")
+			}
+			targetFiles = []string{req.File}
+		}
+		traceRes, err := diagnosis.TraceRequestAggregator(base, targetFiles, req.TraceID, req.Offset, req.Limit)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(traceRes)
+	}
 	if req.Name == "list_component_logs" {
 		if len(allowed) > 512 {
 			return nil, errors.New("legacy listing exceeds 512 files; use paged list_directory or find_files")

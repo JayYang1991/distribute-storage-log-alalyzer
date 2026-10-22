@@ -226,6 +226,11 @@ type ToolRequest struct {
 	SinceVersion          int                      `json:"since_version,omitempty"`
 	Entity                string                   `json:"entity,omitempty"`
 	IssueID               string                   `json:"issue_id,omitempty"`
+	Metric                string                   `json:"metric,omitempty"`
+	Device                string                   `json:"device,omitempty"`
+	Aggregation           string                   `json:"aggregation,omitempty"`
+	StepSeconds           int                      `json:"step_seconds,omitempty"`
+	TraceID               string                   `json:"trace_id,omitempty"`
 	AgentID               string                   `json:"agent_id,omitempty"`
 	Question              string                   `json:"question,omitempty"`
 }
