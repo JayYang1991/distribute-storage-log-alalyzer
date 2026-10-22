@@ -216,9 +216,13 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 	tool := func(ctx context.Context, req diagnosis.ToolRequest) (json.RawMessage, error) {
 		return s.diagnosisTool(ctx, task.JobID, task.Run.ID, runtime, req)
 	}
-	checkpoint := func(memory, phase string) error {
+	checkpoint := func(memory, phase string, logChunk ...string) error {
+		chunk := ""
+		if len(logChunk) > 0 {
+			chunk = logChunk[0]
+		}
 		err := s.store.UpdateDiagnosis(task.JobID, func(j *model.DiagnosisJob) error {
-			return diagnosis.Checkpoint(j, task.Run.ID, runtime, memory, phase, "", revision, time.Now())
+			return diagnosis.Checkpoint(j, task.Run.ID, runtime, memory, phase, chunk, revision, time.Now())
 		})
 		if err == nil && memory != "" {
 			revision++

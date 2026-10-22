@@ -177,10 +177,14 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	c.logf("[AgentClient] issue %s run %s", t.Issue.ID, t.Run.ID)
 	var mu sync.Mutex
 	revision := t.Issue.MemoryRevision
-	checkpoint := func(memory, phase string) error {
+	checkpoint := func(memory, phase string, logChunk ...string) error {
 		mu.Lock()
 		defer mu.Unlock()
-		err := c.call(ctx, "heartbeat", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "revision": revision, "memory": memory, "phase": phase}, nil)
+		payload := map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "revision": revision, "memory": memory, "phase": phase}
+		if len(logChunk) > 0 && logChunk[0] != "" {
+			payload["log_chunk"] = logChunk[0]
+		}
+		err := c.call(ctx, "heartbeat", payload, nil)
 		if err == nil && memory != "" {
 			revision++
 		}

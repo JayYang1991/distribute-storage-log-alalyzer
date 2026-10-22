@@ -53,7 +53,7 @@ func TestToolCatalogDiscoveryAndParameterRecovery(t *testing.T) {
 				}
 				return json.RawMessage(`{"entries":[],"has_more":false}`), nil
 			}
-			if _, err := execute(context.Background(), supplied, complete, tool, func(string, string) error { return nil }, incremental); err != nil || calls != 4 || toolCalls != 2 {
+			if _, err := execute(context.Background(), supplied, complete, tool, func(string, string, ...string) error { return nil }, incremental); err != nil || calls != 4 || toolCalls != 2 {
 				t.Fatal("tool recovery failed", calls, toolCalls, err)
 			}
 		})

@@ -152,7 +152,12 @@ func TestNativeIssueSessions(t *testing.T) {
 				return json.RawMessage(`{"files":[]}`), nil
 			}
 			memory := ""
-			finding, err := diagnosis.ExecuteSession(context.Background(), task, complete, tool, func(m, _ string) error { memory = m; return nil })
+			finding, err := diagnosis.ExecuteSession(context.Background(), task, complete, tool, func(m, _ string, _ ...string) error {
+				if m != "" {
+					memory = m
+				}
+				return nil
+			})
 			if err != nil || finding.Memory != "round two memory" || memory != "round one memory" || calls != 2 {
 				t.Fatalf("session loop failed: %+v %v", finding, err)
 			}
@@ -164,7 +169,7 @@ func TestNativeIssueSessions(t *testing.T) {
 			}
 			task.Collaboration = diagnosis.CollaborationPage{Messages: []model.DiagnosisMessage{{Sequence: 2, Kind: "reply", Body: "peer-reply: disk clock differs", ToIssueID: task.Issue.ID}}}
 			task.Tools = []diagnosis.ToolDefinition{{Name: "manager-added-tool", Description: "Available on the new Manager", Parameters: map[string]string{"file": "relative archive file"}}}
-			if _, err = diagnosis.ExecuteSession(context.Background(), task, loaded.complete, tool, func(string, string) error { return nil }); err != nil {
+			if _, err = diagnosis.ExecuteSession(context.Background(), task, loaded.complete, tool, func(string, string, ...string) error { return nil }); err != nil {
 				t.Fatal("later issue run did not resume", err)
 			}
 			history, err := os.ReadFile(filepath.Join(loaded.dir, "work", "helper-history"))

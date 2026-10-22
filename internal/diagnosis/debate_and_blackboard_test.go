@@ -303,7 +303,7 @@ func TestHumanGuidanceNonBlocking(t *testing.T) {
 		return nil, nil
 	}
 
-	finding, err := Execute(context.Background(), task, complete, tool, func(string, string) error { return nil })
+	finding, err := Execute(context.Background(), task, complete, tool, func(string, string, ...string) error { return nil })
 	if err != nil {
 		t.Fatalf("execution failed: %v", err)
 	}
