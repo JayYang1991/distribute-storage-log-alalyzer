@@ -32,11 +32,14 @@ func TestMain(m *testing.M) {
 			os.Exit(runNativeSessionHelper(strings.TrimPrefix(kind, "session-")))
 		}
 		input, _ := io.ReadAll(os.Stdin)
-		if kind != "custom-mapping" && kind != "mode2-helper" && kind != "streaming-helper" && kind != "prompt-file-mapping" && !strings.Contains(string(input), "test-role") {
+		if kind != "custom-mapping" && kind != "mode2-helper" && kind != "streaming-helper" && kind != "prompt-file-mapping" && kind != "test-executor-helper" && !strings.Contains(string(input), "test-role") {
 			os.Exit(8)
 		}
 		answer := `{"result":{"summary":"checked","verdict":"insufficient","unknowns":["missing context"],"memory":"checked evidence"}}`
 		switch kind {
+		case "test-executor-helper":
+			fmt.Println("[TEST] Agent initialized successfully.")
+			fmt.Println(answer)
 		case "streaming-helper":
 			fmt.Println("[STEP 1] Starting codeagent reasoning...")
 			fmt.Println("[STEP 2] Inspecting cluster storage status...")

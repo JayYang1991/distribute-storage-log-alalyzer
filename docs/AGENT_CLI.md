@@ -146,6 +146,29 @@ $env:DIAGNOSIS_RUNTIME_TOKEN = $credential.GetNetworkCredential().Password
 
 组件备用专家、通用兜底专家与排队时限在 **Manager 的“专家与环境配置”** 中设置，不属于 agent-cli 本地 JSON 字段。Manager 按“专用 → 备用 → 通用”分发，默认每级排队 120 秒；无法执行时记录验证缺口，SRE 无法汇总时任务明确失败。问题显示在任务中心、报告和 Manager 日志。完整字段与处理规则见仓库 [MULTI_AGENT_DIAGNOSIS.md](MULTI_AGENT_DIAGNOSIS.md#分发兜底排队期限与问题上报)。为备用/通用专家配置远程执行时，仍需先注册并批准其 Runtime 和执行器，不会由诊断任务自行注册或放宽权限。
 
+## 本地独立测试已配置的 Agent (agent-cli test)
+
+为了在接入集群前排查本地执行器是否能正常启动、登录态是否有效以及参数模式是否匹配，`agent-cli` 提供了完全脱机、不依赖 Manager 连接的本地独立测试指令：
+
+```bash
+# 测试默认执行器（或配置中的首个执行器）
+./agent-cli test --config ./config.json
+
+# 指定测试某个具体的 Agent 执行器（如自定义 command 或 codeagent）
+./agent-cli test --config ./config.json --id my-codeagent
+
+# 自定义测试提示词探测输出
+./agent-cli test --config ./config.json --id my-codeagent --prompt "请输出当前状态"
+
+# 结构化 JSON 格式输出（便于 CI/CD 自动化集成）
+./agent-cli test --config ./config.json --id my-codeagent --json
+```
+
+测试命令具有以下特性：
+- **实时控制台流式输出**：实时打印执行器标准输出与标准错误日志。
+- **动态宏测试**：自动注入 `{prompt_file}`、`{system_file}`、`{session_id}` 等参数，方便验证文件传参或 stdin 管道模式。
+- **智能排查指引**：若进程退出码非 0（如 `exit status 1` 静默退出、`命令行太长`），测试命令会自动在终端高亮提供具体的配置修复建议（如：切换为文件宏传参、检查登录认证、切换 `input_mode`）。
+
 ## 初始化与 Agent 注册
 
 先在 Manager 的“诊断专家与执行环境”页面创建运行环境，获得注册凭据。不要把凭据写入命令参数或提交到仓库。`--manager-url` 支持 `http://` 和 `https://` 协议（支持内网或远端 HTTP/HTTPS Manager）。

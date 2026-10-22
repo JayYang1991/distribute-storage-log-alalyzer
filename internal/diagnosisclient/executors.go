@@ -196,13 +196,19 @@ func executorEnvironment(secrets ...string) []string {
 }
 
 func (c *Client) commandComplete(ctx context.Context, e Executor, system, prompt string) (string, error) {
-	dir, err := os.MkdirTemp(c.WorkDir, "diagnosis-exec-")
+	workDir := c.WorkDir
+	if workDir != "" {
+		_ = os.MkdirAll(workDir, 0700)
+	}
+	dir, err := os.MkdirTemp(workDir, "diagnosis-exec-")
 	if err != nil {
 		return "", err
 	}
 	defer os.RemoveAll(dir)
 	return c.commandCompleteIn(ctx, e, system, prompt, dir, nil)
 }
+
+type testReporterKey struct{}
 
 func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prompt, dir string, session *nativeSession) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
@@ -375,7 +381,9 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	hideExecutor(cmd)
 
 	var reporter *streamingReporter
-	if session != nil && session.c != nil && session.c.ManagerURL != "" && session.JobID != "" && session.RunID != "" {
+	if customReporter, ok := ctx.Value(testReporterKey{}).(*streamingReporter); ok && customReporter != nil {
+		reporter = customReporter
+	} else if session != nil && session.c != nil && session.c.ManagerURL != "" && session.JobID != "" && session.RunID != "" {
 		reporter = &streamingReporter{
 			send: func(chunk string) {
 				_ = session.c.call(ctx, "heartbeat", map[string]interface{}{

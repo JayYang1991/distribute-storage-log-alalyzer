@@ -34,7 +34,11 @@ const help = `agent-cli: persistent multi-agent execution node
 Commands:
   init --manager-url URL --config FILE     Create local configuration (no overwrite)
   check --config FILE                     Validate configuration without connecting
+  test [--config FILE] [--id ID] [--prompt TEXT] [--json]
+                                          Test a configured agent executor locally
   agents list --config FILE               Discover configured local executors
+  agents test [--config FILE] [--id ID] [--prompt TEXT] [--json]
+                                          Test a configured agent executor locally
   agents add --config FILE --id ID --kind api|codex|claude|opencode|command
              [--command PATH] [--arg VALUE ...] [--model MODEL --base-url URL --key-env NAME]
   agents remove --config FILE --id ID      Remove a local executor
@@ -85,6 +89,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	modelName := fs.String("model", "", "model name")
 	baseURL := fs.String("base-url", "", "model API URL")
 	keyEnv := fs.String("key-env", "DIAGNOSIS_AI_API_KEY", "model credential environment variable")
+	prompt := fs.String("prompt", "", "test probe prompt to send to agent")
+	asJSON := fs.Bool("json", false, "output test result in JSON format")
 	var extra repeatedArgs
 	fs.Var(&extra, "arg", "argument for command protocol (repeatable)")
 	if err := fs.Parse(rest); err != nil {
@@ -157,6 +163,20 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		switch action {
 		case "list":
 			return json.NewEncoder(out).Encode(cfg.Client(path, Version).Discover(ctx))
+		case "test":
+			client := cfg.Client(path, Version)
+			opts := diagnosisclient.TestOptions{
+				ExecutorID: *id,
+				Prompt:     *prompt,
+				Out:        out,
+				LiveOutput: !*asJSON,
+				AsJSON:     *asJSON,
+			}
+			res, testErr := client.TestExecutor(ctx, opts)
+			if *asJSON && res != nil {
+				_ = json.NewEncoder(out).Encode(res)
+			}
+			return testErr
 		case "add":
 			if *id == "" || *kind == "" {
 				return fmt.Errorf("--id and --kind required")
@@ -208,6 +228,19 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	client := cfg.Client(path, Version)
 	switch command {
+	case "test":
+		opts := diagnosisclient.TestOptions{
+			ExecutorID: *id,
+			Prompt:     *prompt,
+			Out:        out,
+			LiveOutput: !*asJSON,
+			AsJSON:     *asJSON,
+		}
+		res, testErr := client.TestExecutor(ctx, opts)
+		if *asJSON && res != nil {
+			_ = json.NewEncoder(out).Encode(res)
+		}
+		return testErr
 	case "check":
 		if err = client.Validate(); err != nil {
 			return err
