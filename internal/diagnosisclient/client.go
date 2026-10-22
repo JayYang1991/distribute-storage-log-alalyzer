@@ -250,8 +250,14 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	}
 	mu.Unlock()
 	if err != nil {
-		// Keep provider errors and local credentials out of platform diagnostics.
-		_ = c.call(ctx, "fail", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "error": "远程专家执行或结果校验失败；请检查客户端连接与模型输出协议"}, nil)
-		c.logf("[AgentClient] run %s failed", t.Run.ID)
+		c.logf("[AgentClient] run %s failed: %v", t.Run.ID, err)
+		failMsg := err.Error()
+		if c.Token != "" {
+			failMsg = strings.ReplaceAll(failMsg, c.Token, "[REDACTED]")
+		}
+		if len(failMsg) > 300 {
+			failMsg = failMsg[:300] + "..."
+		}
+		_ = c.call(ctx, "fail", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "error": fmt.Sprintf("执行失败: %s", failMsg)}, nil)
 	}
 }

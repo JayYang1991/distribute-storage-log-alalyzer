@@ -207,7 +207,17 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		}
 	}
 	if err != nil {
-		return "", fmt.Errorf("agent executable failed; inspect local executor installation/login")
+		errOutput := strings.TrimSpace(stderr.String())
+		if errOutput == "" {
+			errOutput = strings.TrimSpace(stdout.String())
+		}
+		if len(errOutput) > 500 {
+			errOutput = errOutput[:500] + "..."
+		}
+		if errOutput != "" {
+			return "", fmt.Errorf("agent executable %q failed (%v): %s", command, err, errOutput)
+		}
+		return "", fmt.Errorf("agent executable %q failed (%v); inspect local executor installation/login", command, err)
 	}
 	switch e.Kind {
 	case "opencode":
