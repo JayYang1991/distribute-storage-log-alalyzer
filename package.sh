@@ -46,7 +46,7 @@ fi
 echo "[2/4] 构造安装包发布目录结构与内置客户端..."
 mkdir -p "$DIST_DIR"
 rm -rf "$STAGE_DIR"
-mkdir -p "$STAGE_DIR/bin" "$STAGE_DIR/scripts" "$STAGE_DIR/conf" "$STAGE_DIR/rules" "$STAGE_DIR/logs" "$STAGE_DIR/run" "$STAGE_DIR/packages/agent-cli" "$STAGE_DIR/data/packages/agent-cli"
+mkdir -p "$STAGE_DIR/bin" "$STAGE_DIR/scripts" "$STAGE_DIR/conf" "$STAGE_DIR/rules" "$STAGE_DIR/logs" "$STAGE_DIR/run" "$STAGE_DIR/packages/agent-cli"
 
 # 自动确保 Agent 客户端各平台安装包已编译构建
 if [ ! -d "$PROJECT_ROOT/dist/agent-cli" ] || [ ! -f "$PROJECT_ROOT/dist/agent-cli/agent-cli-windows-amd64.zip" ]; then
@@ -58,10 +58,9 @@ fi
 cp -f "$PROJECT_ROOT/bin/dist-log-analyzer" "$STAGE_DIR/bin/dist-log-analyzer"
 chmod +x "$STAGE_DIR/bin/dist-log-analyzer"
 
-# 复制 Agent 客户端安装包至包内托管目录
+# 复制 Agent 客户端安装包至包内托管目录 (仅打包最终压缩包与校验文件，严禁打包中间编译临时目录)
 if [ -d "$PROJECT_ROOT/dist/agent-cli" ]; then
-    cp -rf "$PROJECT_ROOT/dist/agent-cli"/* "$STAGE_DIR/packages/agent-cli/" 2>/dev/null || true
-    cp -rf "$PROJECT_ROOT/dist/agent-cli"/* "$STAGE_DIR/data/packages/agent-cli/" 2>/dev/null || true
+    cp -f "$PROJECT_ROOT/dist/agent-cli"/*.tar.gz "$PROJECT_ROOT/dist/agent-cli"/*.zip "$PROJECT_ROOT/dist/agent-cli"/*SHA256* "$STAGE_DIR/packages/agent-cli/" 2>/dev/null || true
     echo "  ✔ [客户端安装包] 已将各平台最新 Agent 客户端打包内置入 Manager 发布包 (packages/agent-cli)"
 fi
 
