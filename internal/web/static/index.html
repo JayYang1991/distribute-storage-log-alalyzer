@@ -4777,24 +4777,24 @@
               🚨 故障现象描述 <span style="color: #f87171;">*</span>
               <span style="font-size: 11px; font-weight: normal; color: var(--text-dim); margin-left: 6px;">(SRE 智能体将根据您描述的具体现象，自动分析并调度分发给各专业领域 Agent)</span>
             </label>
-            <textarea id="wf-ai-symptom-input" class="form-control" rows="3" placeholder="例如：写入请求出现大量超时，部分存储节点磁盘 I/O 延迟突增，元数据服务响应缓慢..." style="width: 100%; font-size: 13px; resize: vertical; line-height: 1.5;"></textarea>
+            <textarea id="wf-modal-symptom-input" class="form-control" rows="3" placeholder="例如：写入请求出现大量超时，部分存储节点磁盘 I/O 延迟突增，元数据服务响应缓慢..." style="width: 100%; font-size: 13px; resize: vertical; line-height: 1.5;"></textarea>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
             <div style="flex:1;min-width:180px;">
               <label style="font-size: 11px; color: var(--text-dim); display: block; margin-bottom: 2px;">日志时间窗口 (起，可选):</label>
-              <input id="ma-window-start" class="form-control" placeholder="YYYY-MM-DD HH:mm:ss" aria-label="诊断日志开始时间">
+              <input id="wf-modal-window-start" class="form-control" placeholder="YYYY-MM-DD HH:mm:ss" aria-label="诊断日志开始时间">
             </div>
             <div style="flex:1;min-width:180px;">
               <label style="font-size: 11px; color: var(--text-dim); display: block; margin-bottom: 2px;">日志时间窗口 (止，可选):</label>
-              <input id="ma-window-end" class="form-control" placeholder="YYYY-MM-DD HH:mm:ss" aria-label="诊断日志结束时间">
+              <input id="wf-modal-window-end" class="form-control" placeholder="YYYY-MM-DD HH:mm:ss" aria-label="诊断日志结束时间">
             </div>
             <div style="width:130px;">
               <label style="font-size: 11px; color: var(--text-dim); display: block; margin-bottom: 2px;">任务优先级:</label>
-              <select id="ma-priority" class="form-control" aria-label="诊断优先级"><option value="0">普通优先级</option><option value="1">较高优先级</option><option value="2">高优先级</option><option value="3">紧急优先级</option></select>
+              <select id="wf-modal-priority" class="form-control" aria-label="诊断优先级"><option value="0">普通优先级</option><option value="1">较高优先级</option><option value="2">高优先级</option><option value="3">紧急优先级</option></select>
             </div>
           </div>
           <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px;">
-            <button type="button" class="btn btn-primary btn-sm" id="btn-start-sre-diagnosis" onclick="app.createMultiAgentDiagnosis()">🚀 启动 SRE 协同诊断</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-start-modal-sre-diagnosis" onclick="app.createMultiAgentDiagnosis()">🚀 启动 SRE 协同诊断</button>
             <button type="button" class="btn btn-secondary btn-sm" onclick="app.openMultiAgentCenter()">📊 诊断任务中心</button>
           </div>
         </div>
