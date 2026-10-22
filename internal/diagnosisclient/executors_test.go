@@ -32,7 +32,7 @@ func TestMain(m *testing.M) {
 			os.Exit(runNativeSessionHelper(strings.TrimPrefix(kind, "session-")))
 		}
 		input, _ := io.ReadAll(os.Stdin)
-		if kind != "custom-mapping" && kind != "mode2-helper" && kind != "streaming-helper" && kind != "prompt-file-mapping" && kind != "test-executor-helper" && !strings.Contains(string(input), "test-role") {
+		if kind != "custom-mapping" && kind != "mode2-helper" && kind != "mode2-flaky-helper" && kind != "collision-helper" && kind != "streaming-helper" && kind != "prompt-file-mapping" && kind != "test-executor-helper" && !strings.Contains(string(input), "test-role") {
 			os.Exit(8)
 		}
 		answer := `{"result":{"summary":"checked","verdict":"insufficient","unknowns":["missing context"],"memory":"checked evidence"}}`
@@ -73,6 +73,47 @@ func TestMain(m *testing.M) {
 				os.Exit(7)
 			}
 			fmt.Println(answer)
+		case "mode2-flaky-helper":
+			argsJoined := strings.Join(os.Args[1:], " ")
+			recordFile := os.Getenv("MODE2_RECORD_FILE")
+			if recordFile != "" {
+				f, _ := os.OpenFile(recordFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+				fmt.Fprintf(f, "%s\n", argsJoined)
+				f.Close()
+			}
+			stateFile := os.Getenv("MODE2_STATE_FILE")
+			stateBytes, _ := os.ReadFile(stateFile)
+			state := string(stateBytes)
+			isRun := strings.Contains(argsJoined, "run ")
+			isResume := strings.Contains(argsJoined, "resume ")
+			if isRun {
+				if strings.Contains(state, "CREATED") {
+					fmt.Fprintf(os.Stderr, "Error: Session ID is already in use.\n")
+					os.Exit(1)
+				}
+				_ = os.WriteFile(stateFile, []byte("CREATED\n"), 0644)
+				fmt.Println(`{"tool":{"name":"list_directory","path":""},"memory":"checking files"}`)
+				os.Exit(0)
+			}
+			if isResume {
+				if !strings.Contains(state, "RESUME_FAILED") {
+					_ = os.WriteFile(stateFile, []byte("CREATED\nRESUME_FAILED\n"), 0644)
+					fmt.Fprintf(os.Stderr, "Execution error\n")
+					os.Exit(1)
+				}
+				fmt.Println(`{"result":{"summary":"diagnosed","verdict":"root_cause_identified","unknowns":[],"memory":"done"}}`)
+				os.Exit(0)
+			}
+			os.Exit(2)
+		case "collision-helper":
+			argsJoined := strings.Join(os.Args[1:], " ")
+			collidingID := os.Getenv("COLLIDING_SESSION_ID")
+			if collidingID != "" && strings.Contains(argsJoined, collidingID) {
+				fmt.Fprintf(os.Stderr, "Error: Session ID %s is already in use.\n", collidingID)
+				os.Exit(1)
+			}
+			fmt.Println(`{"result":{"summary":"recovered","verdict":"root_cause_identified","unknowns":[],"memory":"done"}}`)
+			os.Exit(0)
 		case "opencode":
 			if strings.Join(os.Args[1:], " ") != "run --format json --agent dist-log-diagnosis --model provider/test" || os.Getenv("OPENCODE_PERMISSION") != `{"*":"deny"}` || !strings.Contains(os.Getenv("OPENCODE_CONFIG_CONTENT"), `"permission":"deny"`) {
 				os.Exit(6)

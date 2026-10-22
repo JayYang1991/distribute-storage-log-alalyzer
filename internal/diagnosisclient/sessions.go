@@ -68,7 +68,9 @@ func (s *nativeSession) checkClaudeVersion(ctx context.Context, path string) err
 	return nil
 }
 
-func nativeKind(kind string) bool { return kind == "codex" || kind == "claude" || kind == "opencode" || kind == "command" }
+func nativeKind(kind string) bool {
+	return kind == "codex" || kind == "claude" || kind == "opencode" || kind == "command"
+}
 
 func sessionHash(value string) string {
 	h := sha256.Sum256([]byte(value))
@@ -129,7 +131,7 @@ func (c *Client) issueSession(t diagnosis.Task, e Executor) (*nativeSession, err
 		return nil, err
 	}
 	if e.Kind == "command" && s.ID == "" {
-		s.ID = issueUUID(t.Issue.ID)
+		s.ID = issueSessionID(t.Issue.ID, s.Retired)
 	}
 	if s.Broken {
 		if s.ID != "" {
@@ -137,10 +139,17 @@ func (c *Client) issueSession(t diagnosis.Task, e Executor) (*nativeSession, err
 		}
 		s.ID, s.Broken, s.RanOnce = "", false, false
 		if e.Kind == "command" {
-			s.ID = issueUUID(t.Issue.ID)
+			s.ID = issueSessionID(t.Issue.ID, s.Retired)
 		}
 	}
 	return s, s.save()
+}
+
+func issueSessionID(issueID string, retired []string) string {
+	if len(retired) == 0 {
+		return issueUUID(issueID)
+	}
+	return issueUUID(fmt.Sprintf("%s-retired-%d", issueID, len(retired)))
 }
 
 func validSessionID(kind, id string) bool {
@@ -232,6 +241,9 @@ func (s *nativeSession) complete(ctx context.Context, system, prompt string) (st
 	if err != nil {
 		s.Broken = true
 		_ = s.save()
+	} else if s.Broken {
+		s.Broken = false
+		_ = s.save()
 	}
 	return answer, err
 }
@@ -240,13 +252,23 @@ func (s *nativeSession) resetAfterFailure() {
 	if s == nil {
 		return
 	}
+	s.Broken = false
+	_ = s.save()
+}
+
+func (s *nativeSession) rotateCollidingID() {
+	if s == nil || s.RanOnce {
+		return
+	}
 	if s.ID != "" {
 		s.Retired = append(s.Retired, s.ID)
 	}
-	s.ID, s.Broken, s.RanOnce = "", false, false
 	if s.Kind == "command" {
-		s.ID = issueUUID(s.IssueID)
+		s.ID = issueSessionID(s.IssueID, s.Retired)
+	} else {
+		s.ID = ""
 	}
+	s.Broken = false
 	_ = s.save()
 }
 
@@ -406,7 +428,7 @@ func (c *Client) reapSessions(ctx context.Context) {
 		}
 		// Validate home and directory ownership again before any native cleanup.
 		home := ""
-		if e.Kind != "opencode" {
+		if e.Kind == "claude" || e.Kind == "codex" {
 			home, err = nativeHome(e.Kind)
 		}
 		if err != nil || saved.Home != home || saved.Project != "diagnosis-"+entry.Name() {

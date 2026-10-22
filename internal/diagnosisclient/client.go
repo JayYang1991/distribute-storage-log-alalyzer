@@ -300,7 +300,11 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 				}
 				c.logf("[AgentClient] agent executable %q call failed (attempt %d/%d): %v; retrying in %v...", execID, attempt, maxRetries, err, backoff)
 				if session != nil {
-					session.resetAfterFailure()
+					if !session.RanOnce && isSessionCollisionError(err) {
+						session.rotateCollidingID()
+					} else {
+						session.resetAfterFailure()
+					}
 				}
 				select {
 				case <-ctx.Done():
@@ -337,4 +341,13 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		}
 		_ = c.call(ctx, "fail", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "error": fmt.Sprintf("执行失败: %s", failMsg)}, nil)
 	}
+}
+
+func isSessionCollisionError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return (strings.Contains(msg, "session") || strings.Contains(msg, "session id") || strings.Contains(msg, "thread")) &&
+		(strings.Contains(msg, "already in use") || strings.Contains(msg, "already exists") || strings.Contains(msg, "conflict"))
 }

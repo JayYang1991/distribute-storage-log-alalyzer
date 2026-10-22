@@ -443,8 +443,8 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		reporter.Flush()
 	}
 
-	if session != nil {
-		if captureErr := session.capture(stdoutWriter.Bytes()); captureErr != nil && err == nil {
+	if session != nil && err == nil {
+		if captureErr := session.capture(stdoutWriter.Bytes()); captureErr != nil {
 			return "", captureErr
 		}
 	}
