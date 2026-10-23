@@ -74,6 +74,42 @@
       }
     },
 
+    toggleBlackboardCard(forceState) {
+      const body = el("ma-blackboard-body");
+      if (!body) return;
+      const isHidden = body.style.display === "none";
+      const targetState = forceState !== undefined ? Boolean(forceState) : isHidden;
+      body.style.display = targetState ? "block" : "none";
+      const icon = el("ma-blackboard-toggle-icon");
+      if (icon) icon.textContent = targetState ? "▾" : "▸";
+      const btn = el("btn-toggle-blackboard");
+      if (btn) btn.textContent = targetState ? "收起" : "展开";
+    },
+
+    toggleBlackboardSection(section, forceState) {
+      const content = el(`ma-blackboard-${section}`);
+      if (!content) return;
+      const isHidden = content.style.display === "none";
+      const targetState = forceState !== undefined ? Boolean(forceState) : isHidden;
+      content.style.display = targetState ? "flex" : "none";
+      const icon = el(`ma-bb-${section}-toggle-icon`);
+      if (icon) icon.textContent = targetState ? "▾" : "▸";
+      const btn = el(`btn-toggle-bb-${section}`);
+      if (btn) btn.textContent = targetState ? "收起" : "展开";
+    },
+
+    toggleGuidanceCard(forceState) {
+      const body = el("ma-guidance-body");
+      if (!body) return;
+      const isHidden = body.style.display === "none";
+      const targetState = forceState !== undefined ? Boolean(forceState) : isHidden;
+      body.style.display = targetState ? "block" : "none";
+      const icon = el("ma-guidance-toggle-icon");
+      if (icon) icon.textContent = targetState ? "▾" : "▸";
+      const btn = el("btn-toggle-guidance");
+      if (btn) btn.textContent = targetState ? "收起" : "展开";
+    },
+
     async refreshCurrentArchiveDiagnoses() {
       const archiveID = this.currentDiagnosisArchiveID || this.currentArchiveId;
       if (archiveID) {
@@ -1051,45 +1087,315 @@
         const eventsList = el("ma-blackboard-events");
         const hypList = el("ma-blackboard-hypotheses");
         const stats = el("ma-blackboard-stats");
-        if (stats) stats.textContent = `事件 ${(bb.events || []).length} 条 · 假设 ${(bb.hypotheses || []).length} 项`;
+        const events = bb.events || [];
+        const hypotheses = bb.hypotheses || [];
+        if (stats) stats.textContent = `事件 ${events.length} 条 · 假设 ${hypotheses.length} 项`;
+
+        const eventsBadge = el("ma-bb-events-badge");
+        if (eventsBadge) eventsBadge.textContent = String(events.length);
+        const hypBadge = el("ma-bb-hypotheses-badge");
+        if (hypBadge) hypBadge.textContent = String(hypotheses.length);
+
         if (eventsList) {
           eventsList.replaceChildren();
-          if (!(bb.events || []).length) {
-            eventsList.append(text("p", "暂无黑板事实事件（由专家通过 post_blackboard_event 贡献）"));
+          if (!events.length) {
+            const emptyP = document.createElement("p");
+            emptyP.style.color = "var(--text-dim)";
+            emptyP.style.textAlign = "center";
+            emptyP.style.padding = "24px 8px";
+            emptyP.style.margin = "0";
+            emptyP.style.fontSize = "12px";
+            emptyP.textContent = "暂无黑板事实事件（由 SRE 及各组件专家通过 post_blackboard_event 发布）";
+            eventsList.append(emptyP);
           } else {
-            bb.events.forEach(ev => {
+            events.forEach((ev, idx) => {
               const item = document.createElement("div");
-              item.style.marginBottom = "6px";
-              item.style.borderBottom = "1px dashed var(--border-color)";
-              item.style.paddingBottom = "4px";
-              item.append(text("div", `[${ev.timestamp || "时间未指定"}] [${ev.source || "未知来源"}]`));
-              item.append(text("div", ev.summary));
-              if ((ev.evidence_ids || []).length) {
-                item.append(text("div", "证据: " + ev.evidence_ids.join(", ")));
+              item.className = "ma-bb-item ma-bb-event-card";
+              item.style.display = "flex";
+              item.style.flexDirection = "column";
+              item.style.gap = "6px";
+              item.style.padding = "9px 12px";
+              item.style.borderRadius = "6px";
+              item.style.border = "1px solid var(--border-color, rgba(255, 255, 255, 0.08))";
+              item.style.background = "var(--bg-secondary, rgba(30, 41, 59, 0.45))";
+
+              // Header row
+              const header = document.createElement("div");
+              header.style.display = "flex";
+              header.style.justifyContent = "space-between";
+              header.style.alignItems = "center";
+              header.style.flexWrap = "wrap";
+              header.style.gap = "6px";
+
+              const leftMeta = document.createElement("div");
+              leftMeta.style.display = "flex";
+              leftMeta.style.alignItems = "center";
+              leftMeta.style.gap = "6px";
+
+              const seqBadge = document.createElement("span");
+              seqBadge.style.fontSize = "11px";
+              seqBadge.style.color = "var(--text-dim)";
+              seqBadge.style.fontFamily = "monospace";
+              seqBadge.textContent = `#${idx + 1}`;
+              leftMeta.append(seqBadge);
+
+              const sourceBadge = document.createElement("span");
+              sourceBadge.className = "badge";
+              sourceBadge.style.fontSize = "10.5px";
+              sourceBadge.style.fontWeight = "600";
+              const src = ev.source || "系统";
+              if (src.toLowerCase().includes("sre")) {
+                sourceBadge.style.background = "rgba(99, 102, 241, 0.15)";
+                sourceBadge.style.color = "#818cf8";
+                sourceBadge.style.border = "1px solid rgba(99, 102, 241, 0.3)";
+              } else if (src.toLowerCase().includes("storage")) {
+                sourceBadge.style.background = "rgba(14, 165, 233, 0.15)";
+                sourceBadge.style.color = "#38bdf8";
+                sourceBadge.style.border = "1px solid rgba(14, 165, 233, 0.3)";
+              } else {
+                sourceBadge.style.background = "rgba(148, 163, 184, 0.15)";
+                sourceBadge.style.color = "#cbd5e1";
+                sourceBadge.style.border = "1px solid rgba(148, 163, 184, 0.3)";
               }
+              sourceBadge.textContent = src;
+              leftMeta.append(sourceBadge);
+
+              const timeSpan = document.createElement("span");
+              timeSpan.style.fontSize = "11px";
+              timeSpan.style.color = "var(--text-dim)";
+              timeSpan.textContent = ev.timestamp || (ev.event_time ? new Date(ev.event_time).toLocaleTimeString() : "未指定时钟");
+              leftMeta.append(timeSpan);
+              header.append(leftMeta);
+
+              // Toggle button for event item
+              const toggleItemBtn = document.createElement("button");
+              toggleItemBtn.type = "button";
+              toggleItemBtn.className = "btn btn-secondary btn-xs";
+              toggleItemBtn.style.padding = "1px 6px";
+              toggleItemBtn.style.fontSize = "10px";
+              toggleItemBtn.textContent = "折叠";
+              header.append(toggleItemBtn);
+
+              item.append(header);
+
+              // Summary
+              const summaryEl = document.createElement("div");
+              summaryEl.style.fontSize = "12px";
+              summaryEl.style.color = "var(--text-primary)";
+              summaryEl.style.lineHeight = "1.5";
+              summaryEl.style.wordBreak = "break-word";
+              summaryEl.style.whiteSpace = "pre-wrap";
+              summaryEl.textContent = ev.summary || "(无事实事件摘要)";
+              item.append(summaryEl);
+
+              // Evidence list
+              const evContainer = document.createElement("div");
+              if ((ev.evidence_ids || []).length) {
+                evContainer.style.display = "flex";
+                evContainer.style.flexWrap = "wrap";
+                evContainer.style.gap = "6px";
+                evContainer.style.alignItems = "center";
+                evContainer.style.marginTop = "2px";
+
+                const label = document.createElement("span");
+                label.style.fontSize = "11px";
+                label.style.color = "var(--text-dim)";
+                label.textContent = "🔗 关联证据:";
+                evContainer.append(label);
+
+                ev.evidence_ids.forEach(eid => {
+                  const pill = document.createElement("span");
+                  pill.className = "ma-bb-evidence-pill";
+                  pill.textContent = `🔍 ${eid}`;
+                  evContainer.append(pill);
+                });
+                item.append(evContainer);
+              }
+
+              toggleItemBtn.onclick = () => {
+                const isHidden = summaryEl.style.display === "none";
+                summaryEl.style.display = isHidden ? "block" : "none";
+                if (evContainer) evContainer.style.display = isHidden ? "flex" : "none";
+                toggleItemBtn.textContent = isHidden ? "折叠" : "展开";
+              };
+
               eventsList.append(item);
             });
           }
         }
+
         if (hypList) {
           hypList.replaceChildren();
-          if (!(bb.hypotheses || []).length) {
-            hypList.append(text("p", "暂无假设树节点（由专家通过 post_blackboard_hypothesis 贡献）"));
+          if (!hypotheses.length) {
+            const emptyP = document.createElement("p");
+            emptyP.style.color = "var(--text-dim)";
+            emptyP.style.textAlign = "center";
+            emptyP.style.padding = "24px 8px";
+            emptyP.style.margin = "0";
+            emptyP.style.fontSize = "12px";
+            emptyP.textContent = "暂无假设树节点（由各专家通过 post_blackboard_hypothesis 发布与驳证）";
+            hypList.append(emptyP);
           } else {
-            bb.hypotheses.forEach(h => {
+            hypotheses.forEach(h => {
               const item = document.createElement("div");
-              item.style.marginBottom = "6px";
-              item.style.borderBottom = "1px dashed var(--border-color)";
-              item.style.paddingBottom = "4px";
-              const statusMap = { verified: "✅ 已验证", refuted: "❌ 已驳回", proposed: "💡 探索中", insufficient: "⚠️ 证据不足" };
-              item.append(text("div", `${statusMap[h.status] || h.status} · 组件：${h.component || "全局"}${h.confidence ? " · 置信度: " + (h.confidence * 100).toFixed(0) + "%" : ""}`));
-              item.append(text("div", h.statement));
+              item.className = "ma-bb-item ma-bb-hypothesis-card";
+              item.style.display = "flex";
+              item.style.flexDirection = "column";
+              item.style.gap = "6px";
+              item.style.padding = "9px 12px";
+              item.style.borderRadius = "6px";
+              item.style.border = "1px solid var(--border-color, rgba(255, 255, 255, 0.08))";
+              item.style.background = "var(--bg-secondary, rgba(30, 41, 59, 0.45))";
+
+              // Header
+              const header = document.createElement("div");
+              header.style.display = "flex";
+              header.style.justifyContent = "space-between";
+              header.style.alignItems = "center";
+              header.style.flexWrap = "wrap";
+              header.style.gap = "6px";
+
+              const leftMeta = document.createElement("div");
+              leftMeta.style.display = "flex";
+              leftMeta.style.alignItems = "center";
+              leftMeta.style.gap = "6px";
+              leftMeta.style.flexWrap = "wrap";
+
+              const statusBadge = document.createElement("span");
+              statusBadge.className = "badge";
+              statusBadge.style.fontSize = "10.5px";
+              statusBadge.style.fontWeight = "600";
+              const s = h.status || "proposed";
+              if (s === "verified") {
+                statusBadge.style.background = "rgba(34, 197, 94, 0.15)";
+                statusBadge.style.color = "#4ade80";
+                statusBadge.style.border = "1px solid rgba(34, 197, 94, 0.3)";
+                statusBadge.textContent = "✅ 已验证";
+              } else if (s === "refuted") {
+                statusBadge.style.background = "rgba(239, 68, 68, 0.15)";
+                statusBadge.style.color = "#f87171";
+                statusBadge.style.border = "1px solid rgba(239, 68, 68, 0.3)";
+                statusBadge.textContent = "❌ 已驳回";
+              } else if (s === "insufficient") {
+                statusBadge.style.background = "rgba(168, 85, 247, 0.15)";
+                statusBadge.style.color = "#c084fc";
+                statusBadge.style.border = "1px solid rgba(168, 85, 247, 0.3)";
+                statusBadge.textContent = "⚠️ 证据不足";
+              } else {
+                statusBadge.style.background = "rgba(245, 158, 11, 0.15)";
+                statusBadge.style.color = "#fbbf24";
+                statusBadge.style.border = "1px solid rgba(245, 158, 11, 0.3)";
+                statusBadge.textContent = "💡 探索中";
+              }
+              leftMeta.append(statusBadge);
+
+              if (h.component) {
+                const compBadge = document.createElement("span");
+                compBadge.className = "badge";
+                compBadge.style.fontSize = "10.5px";
+                compBadge.style.background = "rgba(56, 189, 248, 0.12)";
+                compBadge.style.color = "#38bdf8";
+                compBadge.style.border = "1px solid rgba(56, 189, 248, 0.25)";
+                compBadge.textContent = h.component;
+                leftMeta.append(compBadge);
+              }
+
+              if (h.confidence !== undefined && h.confidence !== null && h.confidence > 0) {
+                const confBadge = document.createElement("span");
+                confBadge.style.fontSize = "11px";
+                confBadge.style.color = "var(--text-dim)";
+                confBadge.textContent = `置信度: ${(h.confidence * 100).toFixed(0)}%`;
+                leftMeta.append(confBadge);
+              }
+              header.append(leftMeta);
+
+              // Toggle button for hypothesis item
+              const toggleItemBtn = document.createElement("button");
+              toggleItemBtn.type = "button";
+              toggleItemBtn.className = "btn btn-secondary btn-xs";
+              toggleItemBtn.style.padding = "1px 6px";
+              toggleItemBtn.style.fontSize = "10px";
+              toggleItemBtn.textContent = "折叠";
+              header.append(toggleItemBtn);
+
+              item.append(header);
+
+              // Statement
+              const stmtEl = document.createElement("div");
+              stmtEl.style.fontSize = "12.5px";
+              stmtEl.style.fontWeight = "500";
+              stmtEl.style.color = "var(--text-primary)";
+              stmtEl.style.lineHeight = "1.5";
+              stmtEl.style.wordBreak = "break-word";
+              stmtEl.textContent = h.statement || "(无假设陈述)";
+              item.append(stmtEl);
+
+              // Extra details
+              const detailsEl = document.createElement("div");
+              detailsEl.style.display = "flex";
+              detailsEl.style.flexDirection = "column";
+              detailsEl.style.gap = "4px";
+              detailsEl.style.marginTop = "2px";
+
               if ((h.evidence_ids || []).length) {
-                item.append(text("div", "支持证据: " + h.evidence_ids.join(", ")));
+                const supRow = document.createElement("div");
+                supRow.style.display = "flex";
+                supRow.style.flexWrap = "wrap";
+                supRow.style.gap = "6px";
+                supRow.style.alignItems = "center";
+                const supLabel = document.createElement("span");
+                supLabel.style.fontSize = "11px";
+                supLabel.style.color = "#4ade80";
+                supLabel.textContent = "🟢 支持证据:";
+                supRow.append(supLabel);
+                h.evidence_ids.forEach(eid => {
+                  const pill = document.createElement("span");
+                  pill.className = "ma-bb-evidence-pill";
+                  pill.textContent = `🔍 ${eid}`;
+                  supRow.append(pill);
+                });
+                detailsEl.append(supRow);
               }
+
               if ((h.counter_evidence_ids || []).length) {
-                item.append(text("div", "反驳证据: " + h.counter_evidence_ids.join(", ")));
+                const cntRow = document.createElement("div");
+                cntRow.style.display = "flex";
+                cntRow.style.flexWrap = "wrap";
+                cntRow.style.gap = "6px";
+                cntRow.style.alignItems = "center";
+                const cntLabel = document.createElement("span");
+                cntLabel.style.fontSize = "11px";
+                cntLabel.style.color = "#f87171";
+                cntLabel.textContent = "🔴 反驳证据:";
+                cntRow.append(cntLabel);
+                h.counter_evidence_ids.forEach(eid => {
+                  const pill = document.createElement("span");
+                  pill.className = "ma-bb-counter-evidence-pill";
+                  pill.textContent = `❌ ${eid}`;
+                  cntRow.append(pill);
+                });
+                detailsEl.append(cntRow);
               }
+
+              if (h.unexcluded_alternative) {
+                const altEl = document.createElement("div");
+                altEl.style.fontSize = "11px";
+                altEl.style.color = "var(--text-dim)";
+                altEl.textContent = `⚠️ 未排除的替代假设: ${h.unexcluded_alternative}`;
+                detailsEl.append(altEl);
+              }
+
+              if (detailsEl.childNodes.length > 0) {
+                item.append(detailsEl);
+              }
+
+              toggleItemBtn.onclick = () => {
+                const isHidden = stmtEl.style.display === "none";
+                stmtEl.style.display = isHidden ? "block" : "none";
+                detailsEl.style.display = isHidden ? "flex" : "none";
+                toggleItemBtn.textContent = isHidden ? "折叠" : "展开";
+              };
+
               hypList.append(item);
             });
           }
@@ -1100,16 +1406,54 @@
       if (guidanceList) {
         guidanceList.replaceChildren();
         const guides = job.human_guidance || [];
+        const guidanceStats = el("ma-guidance-stats");
+        if (guidanceStats) guidanceStats.textContent = `指导记录 ${guides.length} 条`;
+
         if (!guides.length) {
-          guidanceList.append(text("p", "暂无专家指导。在上方输入框中随时输入指导建议并注入。"));
+          const emptyP = document.createElement("p");
+          emptyP.style.color = "var(--text-dim)";
+          emptyP.style.margin = "0";
+          emptyP.style.padding = "10px 0";
+          emptyP.style.fontSize = "12px";
+          emptyP.textContent = "暂无专家协同指导。可在上方随时输入关键现场线索并注入。";
+          guidanceList.append(emptyP);
         } else {
           guides.forEach(g => {
             const item = document.createElement("div");
-            item.style.marginBottom = "6px";
-            item.style.borderLeft = "3px solid var(--primary-color)";
-            item.style.paddingLeft = "8px";
-            item.append(text("div", `${g.author} · ${new Date(g.created_at).toLocaleTimeString()}`));
-            item.append(text("div", g.content));
+            item.className = "ma-bb-item";
+            item.style.padding = "8px 12px";
+            item.style.display = "flex";
+            item.style.flexDirection = "column";
+            item.style.gap = "4px";
+            item.style.borderLeft = "3px solid #38bdf8";
+
+            const metaRow = document.createElement("div");
+            metaRow.style.display = "flex";
+            metaRow.style.justifyContent = "space-between";
+            metaRow.style.alignItems = "center";
+
+            const authorSpan = document.createElement("span");
+            authorSpan.style.fontSize = "11.5px";
+            authorSpan.style.fontWeight = "600";
+            authorSpan.style.color = "var(--text-primary)";
+            authorSpan.textContent = `👤 ${g.author || "专家"}`;
+            metaRow.append(authorSpan);
+
+            const timeSpan = document.createElement("span");
+            timeSpan.style.fontSize = "11px";
+            timeSpan.style.color = "var(--text-dim)";
+            timeSpan.textContent = g.created_at ? new Date(g.created_at).toLocaleString() : "";
+            metaRow.append(timeSpan);
+            item.append(metaRow);
+
+            const contentDiv = document.createElement("div");
+            contentDiv.style.fontSize = "12px";
+            contentDiv.style.color = "var(--text-primary)";
+            contentDiv.style.lineHeight = "1.5";
+            contentDiv.style.whiteSpace = "pre-wrap";
+            contentDiv.textContent = g.content;
+            item.append(contentDiv);
+
             guidanceList.append(item);
           });
         }
