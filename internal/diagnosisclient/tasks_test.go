@@ -1,10 +1,19 @@
 package diagnosisclient
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"dist-log-analyzer/internal/diagnosis"
+	"dist-log-analyzer/internal/model"
 )
 
 func TestActiveTaskLifecycleTracking(t *testing.T) {
@@ -128,5 +137,78 @@ func TestTailSnippet(t *testing.T) {
 	resLong := tailSnippet("1234567890", "abcdefghijklmnopqrstuvwxyz", 10)
 	if len(resLong) > 13 || resLong[:3] != "..." {
 		t.Fatalf("expected truncated snippet, got %q", resLong)
+	}
+}
+
+func TestPreMaterializeConfiguredInputs(t *testing.T) {
+	logContent := "2026-10-23T09:00:00 osd.3 slow request observed\n"
+	h := sha256.Sum256([]byte(logContent))
+	expectedSHA256 := hex.EncodeToString(h[:])
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/diagnosis/client/materializations" && r.Method == "POST":
+			var req map[string]interface{}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			fileID := req["file_id"].(string)
+			manifest := model.MaterializationManifest{
+				MaterializationID: "mat-osd-3",
+				JobID:             "job-100",
+				FileID:            fileID,
+				LocalRelativePath: "inputs/" + filepath.Base(fileID),
+				ContentSHA256:     expectedSHA256,
+				ContentSize:       int64(len(logContent)),
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(manifest)
+		case r.URL.Path == "/api/diagnosis/client/materializations/mat-osd-3/content" && r.Method == "GET":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(logContent))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	tempDir := t.TempDir()
+	ws, err := NewTaskWorkspace(tempDir, "rt-1", "job-100", "issue-200", "run-300")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	client := &Client{
+		ManagerURL: server.URL,
+		Token:      "test-token",
+		WorkDir:    tempDir,
+	}
+	broker := NewTaskBroker(client, ws)
+
+	task := diagnosis.Task{
+		JobID:           "job-100",
+		Run:             model.DiagnosisRun{ID: "run-300"},
+		Issue:           model.DiagnosisIssue{ID: "issue-200", Component: "ceph-osd"},
+		ConfiguredFiles: []string{"ceph-osd.3.log"},
+	}
+
+	ctx := context.Background()
+	client.preMaterializeConfiguredInputs(ctx, task, broker)
+
+	// Verify file was downloaded to inputs/
+	targetFile := filepath.Join(ws.InputsDir, "ceph-osd.3.log")
+	data, err := os.ReadFile(targetFile)
+	if err != nil {
+		t.Fatalf("failed to read materialized file: %v", err)
+	}
+	if string(data) != logContent {
+		t.Fatalf("materialized content mismatch: got %q, expected %q", string(data), logContent)
+	}
+
+	// Verify ListLocalInputs sees it
+	inputs, err := broker.ListLocalInputs()
+	if err != nil {
+		t.Fatalf("ListLocalInputs failed: %v", err)
+	}
+	if len(inputs) != 1 || inputs[0].MaterializationID != "mat-osd-3" {
+		t.Fatalf("unexpected local inputs: %+v", inputs)
 	}
 }

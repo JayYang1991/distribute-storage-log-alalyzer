@@ -359,6 +359,9 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	procRuntime := NewDefaultHostProcessRuntime()
 	broker := NewTaskBroker(c, ws)
 
+	// Automatically pre-materialize configured component log files into inputs/
+	c.preMaterializeConfiguredInputs(ctx, t, broker)
+
 	var session *nativeSession
 	if selectErr == nil && nativeKind(executor.Kind) {
 		session, selectErr = c.runSession(t, executor, ws)
@@ -697,6 +700,122 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			failMsg = failMsg[:300] + "..."
 		}
 		_ = c.call(ctx, "fail", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "error": fmt.Sprintf("执行失败: %s", failMsg)}, nil)
+	}
+}
+
+func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis.Task, broker *TaskBroker) {
+	if broker == nil {
+		return
+	}
+	candidates := t.ConfiguredFiles
+	if len(candidates) == 0 && t.FileAccess != nil && len(t.FileAccess.Include) > 0 {
+		candidates = t.FileAccess.Include
+	}
+	if len(candidates) == 0 {
+		return
+	}
+
+	c.logf("[AgentClient] checking pre-materialization for %d configured file patterns on run %s", len(candidates), t.Run.ID)
+	downloaded := 0
+
+	for _, rawPattern := range candidates {
+		pattern := strings.TrimSpace(rawPattern)
+		pattern = strings.TrimPrefix(pattern, "./")
+		if pattern == "" {
+			continue
+		}
+
+		// If pattern contains wildcards (* or ?), resolve via find_files tool
+		if strings.ContainsAny(pattern, "*?") {
+			var findOut struct {
+				Entries []struct {
+					Path string `json:"path"`
+					Name string `json:"name"`
+				} `json:"entries"`
+			}
+			err := c.call(ctx, "tool", map[string]interface{}{
+				"job_id": t.JobID,
+				"run_id": t.Run.ID,
+				"tool": diagnosis.ToolRequest{
+					Name:    "find_files",
+					Pattern: pattern,
+					Limit:   5,
+				},
+			}, &findOut)
+			if err != nil {
+				c.logf("[AgentClient] find_files for pattern %q failed: %v", pattern, err)
+				continue
+			}
+			for _, entry := range findOut.Entries {
+				if entry.Path == "" {
+					continue
+				}
+				c.trackTaskUpdate(t.Run.ID, func(tk *ActiveTask) {
+					tk.CurrentAction = fmt.Sprintf("自动预下载组件日志: %s", filepath.Base(entry.Path))
+				})
+				manifest, localPath, dlErr := broker.RequestMaterialization(ctx, entry.Path, model.MaterializationSelection{Kind: "full"})
+				if dlErr != nil {
+					c.logf("[AgentClient] pre-materialization failed for %s: %v", entry.Path, dlErr)
+				} else {
+					downloaded++
+					hashShort := manifest.ContentSHA256
+					if len(hashShort) > 8 {
+						hashShort = hashShort[:8]
+					}
+					c.logf("[AgentClient] pre-materialized %s -> %s (SHA256: %s)", entry.Path, localPath, hashShort)
+				}
+			}
+			continue
+		}
+
+		// Exact file path or name
+		c.trackTaskUpdate(t.Run.ID, func(tk *ActiveTask) {
+			tk.CurrentAction = fmt.Sprintf("自动预下载组件日志: %s", filepath.Base(pattern))
+		})
+		manifest, localPath, dlErr := broker.RequestMaterialization(ctx, pattern, model.MaterializationSelection{Kind: "full"})
+		if dlErr != nil {
+			// If direct download failed, try find_files to resolve path in archive subdirectories
+			var findOut struct {
+				Entries []struct {
+					Path string `json:"path"`
+				} `json:"entries"`
+			}
+			fErr := c.call(ctx, "tool", map[string]interface{}{
+				"job_id": t.JobID,
+				"run_id": t.Run.ID,
+				"tool": diagnosis.ToolRequest{
+					Name:    "find_files",
+					Pattern: "*" + pattern,
+					Limit:   3,
+				},
+			}, &findOut)
+			if fErr == nil && len(findOut.Entries) > 0 && findOut.Entries[0].Path != "" {
+				resolvedPath := findOut.Entries[0].Path
+				if m2, lp2, err2 := broker.RequestMaterialization(ctx, resolvedPath, model.MaterializationSelection{Kind: "full"}); err2 == nil {
+					downloaded++
+					h2 := m2.ContentSHA256
+					if len(h2) > 8 {
+						h2 = h2[:8]
+					}
+					c.logf("[AgentClient] pre-materialized resolved %s -> %s (SHA256: %s)", resolvedPath, lp2, h2)
+					continue
+				}
+			}
+			c.logf("[AgentClient] pre-materialization failed for %s: %v", pattern, dlErr)
+		} else {
+			downloaded++
+			h := manifest.ContentSHA256
+			if len(h) > 8 {
+				h = h[:8]
+			}
+			c.logf("[AgentClient] pre-materialized %s -> %s (SHA256: %s)", pattern, localPath, h)
+		}
+	}
+
+	if downloaded > 0 {
+		c.trackTaskUpdate(t.Run.ID, func(tk *ActiveTask) {
+			tk.CurrentAction = fmt.Sprintf("预下载完成 (%d 个日志文件就绪)，启动智能体推演", downloaded)
+		})
 	}
 }
 

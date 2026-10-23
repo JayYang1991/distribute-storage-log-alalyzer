@@ -440,4 +440,19 @@ func TestMakeTask_Isolation(t *testing.T) {
 	if len(taskSRE.Blackboard.Events) != 2 {
 		t.Fatalf("SRE task should receive all blackboard events, got %d", len(taskSRE.Blackboard.Events))
 	}
+
+	// 3. Verify ConfiguredFiles and FileAccess are populated for component agent
+	if len(taskOSD.ConfiguredFiles) != 1 || taskOSD.ConfiguredFiles[0] != "**/osd.*.log" {
+		t.Fatalf("expected configured file **/osd.*.log, got: %v", taskOSD.ConfiguredFiles)
+	}
+	if taskOSD.FileAccess == nil || taskOSD.FileAccess.Mode != "custom" {
+		t.Fatalf("expected custom FileAccess on OSD task, got: %+v", taskOSD.FileAccess)
+	}
+
+	// 4. Verify Materialization and Local Input tools are in ToolCatalog
+	for _, expectedTool := range []string{"request_log_materialization", "list_local_inputs", "register_local_evidence", "submit_analysis_artifact"} {
+		if FindTool(taskOSD.Tools, expectedTool) == nil {
+			t.Fatalf("missing required tool %q in task tools catalog", expectedTool)
+		}
+	}
 }
