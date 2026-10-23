@@ -4,12 +4,15 @@ package diagnosisclient
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -56,6 +59,8 @@ type Client struct {
 	MaxConcurrency  int
 	OnState         func(string)
 	Logger          *log.Logger
+	ConfigPath      string
+	OnTokenReceived func(string) error
 
 	tasksMu     sync.RWMutex
 	activeTasks map[string]*ActiveTask
@@ -131,7 +136,9 @@ func (c *Client) call(ctx context.Context, op string, body interface{}, out inte
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.Token)
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
 	req.Header.Set("Content-Type", "application/json")
 	client := c.HTTP
 	if client == nil {
@@ -157,9 +164,6 @@ func (c *Client) prepare() error {
 	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return fmt.Errorf("invalid manager URL")
 	}
-	if c.Token == "" {
-		return fmt.Errorf("runtime token required")
-	}
 	if err := ValidateExecutors(c.localExecutors()); err != nil {
 		return err
 	}
@@ -168,6 +172,9 @@ func (c *Client) prepare() error {
 			return err
 		}
 	}
+	if c.WorkDir == "" {
+		c.WorkDir = "state"
+	}
 	if c.HTTP == nil {
 		c.HTTP = &http.Client{Timeout: 45 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
 	}
@@ -175,6 +182,45 @@ func (c *Client) prepare() error {
 }
 
 func (c *Client) Validate() error { return c.prepare() }
+
+type clientRegistrationIdentity struct {
+	ClientID        string `json:"client_id"`
+	RegistrationKey string `json:"registration_key"`
+}
+
+func (c *Client) getOrGenerateRegistrationIdentity() (string, string, error) {
+	workDir := c.WorkDir
+	if workDir == "" {
+		workDir = "state"
+	}
+	idFile := filepath.Join(workDir, "registration_identity.json")
+	data, err := os.ReadFile(idFile)
+	if err == nil {
+		var id clientRegistrationIdentity
+		if json.Unmarshal(data, &id) == nil && id.ClientID != "" && id.RegistrationKey != "" {
+			return id.ClientID, id.RegistrationKey, nil
+		}
+	}
+	if err := os.MkdirAll(workDir, 0700); err != nil {
+		return "", "", err
+	}
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", "", err
+	}
+	clientID := "runtime-" + hex.EncodeToString(b[:])
+
+	var k [16]byte
+	if _, err := rand.Read(k[:]); err != nil {
+		return "", "", err
+	}
+	regKey := hex.EncodeToString(k[:])
+
+	id := clientRegistrationIdentity{ClientID: clientID, RegistrationKey: regKey}
+	encoded, _ := json.MarshalIndent(id, "", "  ")
+	_ = os.WriteFile(idFile, encoded, 0600)
+	return clientID, regKey, nil
+}
 
 func (c *Client) Register(ctx context.Context) (model.DiagnosisRuntime, error) {
 	var rt model.DiagnosisRuntime
@@ -198,6 +244,51 @@ func (c *Client) Register(ctx context.Context) (model.DiagnosisRuntime, error) {
 			MaxConcurrency:   maxConcurrency,
 		},
 	}
+	if c.Token == "" {
+		clientID, regKey, idErr := c.getOrGenerateRegistrationIdentity()
+		if idErr != nil {
+			return rt, fmt.Errorf("generate registration identity: %w", idErr)
+		}
+		payload["client_id"] = clientID
+		payload["registration_key"] = regKey
+		hostname, _ := os.Hostname()
+		if hostname == "" {
+			hostname = clientID
+		}
+		payload["name"] = hostname
+
+		var resp struct {
+			model.DiagnosisRuntime
+			Runtime *model.DiagnosisRuntime `json:"runtime,omitempty"`
+			Token   string                  `json:"token,omitempty"`
+			Status  string                  `json:"status,omitempty"`
+			Message string                  `json:"message,omitempty"`
+		}
+		if err := c.call(ctx, "register", payload, &resp); err != nil {
+			return rt, err
+		}
+		resRt := resp.DiagnosisRuntime
+		if resp.Runtime != nil && resp.Runtime.ID != "" {
+			resRt = *resp.Runtime
+		}
+		if resp.Token != "" {
+			c.Token = resp.Token
+			if c.OnTokenReceived != nil {
+				if err := c.OnTokenReceived(resp.Token); err != nil {
+					c.logf("[AgentClient] 写入配置文件失败: %v", err)
+				} else {
+					c.logf("[AgentClient] Token 已成功自动写入配置文件: %s", c.ConfigPath)
+				}
+			}
+			workDir := c.WorkDir
+			if workDir == "" {
+				workDir = "state"
+			}
+			_ = os.Remove(filepath.Join(workDir, "registration_identity.json"))
+		}
+		return resRt, nil
+	}
+
 	err := c.call(ctx, "register", payload, &rt)
 	return rt, err
 }
@@ -234,11 +325,15 @@ func (c *Client) Run(ctx context.Context) error {
 	cleaner := NewTaskCleaner(c)
 
 	for ctx.Err() == nil {
-		if time.Since(lastRegistration) > 30*time.Second {
+		regInterval := 30 * time.Second
+		if c.Token == "" {
+			regInterval = 3 * time.Second
+		}
+		if time.Since(lastRegistration) > regInterval {
 			rt, err := c.Register(ctx)
 			if err != nil {
 				c.state("disconnected")
-				c.logf("[AgentClient] registration unavailable; retrying")
+				c.logf("[AgentClient] registration unavailable; retrying: %v", err)
 				select {
 				case <-ctx.Done():
 					return nil
@@ -251,7 +346,11 @@ func (c *Client) Run(ctx context.Context) error {
 			}
 			lastRegistration = time.Now()
 			delay = 3 * time.Second
-			c.state("registered")
+			if c.Token == "" {
+				c.state("waiting_for_approval")
+			} else {
+				c.state("registered")
+			}
 			if lastLoggedApproved == nil {
 				c.logf("[AgentClient] registered %s; approved=%t", rt.ID, rt.Approved)
 				curr := rt.Approved
@@ -260,8 +359,19 @@ func (c *Client) Run(ctx context.Context) error {
 				c.logf("[AgentClient] runtime %s status updated; approved=%t", rt.ID, rt.Approved)
 				*lastLoggedApproved = rt.Approved
 			}
-			c.reapSessions(ctx)
-			cleaner.ProcessPendingCleanups(ctx)
+			if c.Token != "" {
+				c.reapSessions(ctx)
+				cleaner.ProcessPendingCleanups(ctx)
+			}
+		}
+
+		if c.Token == "" {
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(1 * time.Second):
+			}
+			continue
 		}
 
 		select {

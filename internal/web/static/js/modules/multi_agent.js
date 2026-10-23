@@ -2905,6 +2905,11 @@
           try {
             await this.multiAgentRequest("runtimes/" + runtime.id, "PUT", { approved: !runtime.approved });
             await this.loadMultiAgentRuntimes();
+            if (!runtime.approved) {
+              this.showNotification(`已批准执行环境「${runtime.name || runtime.id}」，Token 已自动生成并将同步写入客户端配置文件。`, "success");
+            } else {
+              this.showNotification(`已停用执行环境「${runtime.name || runtime.id}」。`, "info");
+            }
           } catch (error) {
             el("ma-admin-message").textContent = error.message;
           }

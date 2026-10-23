@@ -18,17 +18,30 @@
 
 ## DIAGNOSIS_RUNTIME_TOKEN 从哪里来
 
-**它是 Manager 签发的运行环境注册凭据。** `DIAGNOSIS_RUNTIME_TOKEN` 只是默认存放该凭据的环境变量名。不要把 Runtime ID、管理员登录 Token、Manager–Worker 集群 Token 或模型 API Key 填到这个变量中。CLI 的 `init` 和 `register` 都不会生成这个凭据，也不能自行批准运行环境。
+**它是 Manager 签发的运行环境注册凭据。** `DIAGNOSIS_RUNTIME_TOKEN` 存放该凭据（亦可直接写入配置文件 `config.json` 的 `runtime_token` 字段）。CLI 客户端**不需要预先配置或携带 Token**，可直接连接 Manager 发起注册；管理员在 Web 界面批准后，系统自动生成 Token 并下发写入客户端配置文件，完全自动化且向前兼容。
 
-### 管理页面生成（推荐）
+### 客户端直连注册与自动签发（推荐）
+
+1. 客户端机器仅需配置目标 Manager 地址（无需填写 Token）：
+   ```bash
+   ./agent-cli init --manager-url http://analyzer.example.internal:8080 --config ./config.json
+   ```
+2. 启动客户端或发起注册：
+   ```bash
+   ./agent-cli register --config ./config.json
+   # 或直接后台启动 daemon：./agent-cli daemon start --config ./config.json
+   ```
+   客户端会自动连接 Manager 并上报本机发现的执行器能力，状态置为待批准。
+3. 管理员在 Manager Web 界面的“多 Agent 诊断任务”→“专家与环境配置”→“远程执行环境”列表中核对该节点，点击【批准】。
+4. Manager 批准后会自动生成通信 Token，客户端在收到批准后**自动将 Token 写入本地配置文件 `config.json` (`runtime_token`)**。后续无论重启还是后台运行均自动持久生效，无需人工复制粘贴。
+
+### 手动管理页面生成（传统兼容方式）
 
 1. 管理员登录 Manager，进入“多 Agent 诊断任务”面板，打开“专家与环境配置”。
 2. 在“执行环境”填写可识别的客户端名称，例如 `storage-opencode-linux-01`，点击“生成注册凭据”。每台机器建议创建独立环境。
 3. 立即安全保存页面显示的 **环境 ID** 和 **注册凭据**。注册凭据只在创建响应中显示一次，后续列表无法找回。
-4. 将注册凭据设置到目标机器的 `DIAGNOSIS_RUNTIME_TOKEN`，然后运行 `agent-cli register --config ...` 上报执行能力。
+4. 将注册凭据设置到目标机器的 `DIAGNOSIS_RUNTIME_TOKEN`（或写入 `config.json` 的 `runtime_token`），然后运行 `agent-cli register --config ...` 上报执行能力。
 5. 管理员核对机器、能力清单后点击批准；再将专家设为 `remote`，选择该 Runtime ID 和可用执行器 ID，保存配置。组件绑定和 SRE 专家也在管理页面配置。
-
-生成时环境默认未批准，允许登记能力，领取 Issue 会被拒绝。CLI 会保持运行等待批准。角色职责、知识、日志权限及组件绑定由 Manager 管理；本地配置只决定这台机器提供什么执行器。
 
 ### 通过管理 API 生成
 

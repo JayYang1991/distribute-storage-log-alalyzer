@@ -111,5 +111,26 @@ func (cfg Config) Client(configPath, version string) *diagnosisclient.Client {
 			items[n].Model.APIKey = os.Getenv(items[n].APIKeyEnv)
 		}
 	}
-	return &diagnosisclient.Client{ManagerURL: cfg.ManagerURL, Token: token, Executors: items, DefaultExecutor: cfg.DefaultExecutor, MaxRetries: cfg.MaxRetries, MaxConcurrency: cfg.MaxConcurrency, WorkDir: cfg.StatePath(configPath), Version: version}
+	return &diagnosisclient.Client{
+		ManagerURL:      cfg.ManagerURL,
+		Token:           token,
+		Executors:       items,
+		DefaultExecutor: cfg.DefaultExecutor,
+		MaxRetries:      cfg.MaxRetries,
+		MaxConcurrency:  cfg.MaxConcurrency,
+		WorkDir:         cfg.StatePath(configPath),
+		ConfigPath:      configPath,
+		Version:         version,
+		OnTokenReceived: func(tok string) error {
+			loaded, err := LoadConfig(configPath)
+			if err != nil {
+				loaded = cfg
+			}
+			loaded.Token = tok
+			if loaded.TokenEnv == "DIAGNOSIS_RUNTIME_TOKEN" && os.Getenv("DIAGNOSIS_RUNTIME_TOKEN") == "" {
+				loaded.TokenEnv = ""
+			}
+			return SaveConfig(configPath, loaded)
+		},
+	}
 }

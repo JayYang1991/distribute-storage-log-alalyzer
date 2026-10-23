@@ -250,12 +250,19 @@ func (s *Store) diagnosisSetting(key string, value interface{}, write bool) erro
 }
 
 type storedDiagnosisRuntime struct {
-	Runtime model.DiagnosisRuntime `json:"runtime"`
-	Hash    string                 `json:"hash"`
+	Runtime             model.DiagnosisRuntime `json:"runtime"`
+	Hash                string                 `json:"hash"`
+	ApprovedToken       string                 `json:"approved_token,omitempty"`
+	RegistrationKeyHash string                 `json:"reg_key_hash,omitempty"`
 }
 
 func (s *Store) SaveDiagnosisRuntime(rt model.DiagnosisRuntime) error {
-	return s.diagnosisSetting("runtime:"+rt.ID, &storedDiagnosisRuntime{Runtime: rt, Hash: rt.TokenHash}, true)
+	return s.diagnosisSetting("runtime:"+rt.ID, &storedDiagnosisRuntime{
+		Runtime:             rt,
+		Hash:                rt.TokenHash,
+		ApprovedToken:       rt.ApprovedToken,
+		RegistrationKeyHash: rt.RegistrationKeyHash,
+	}, true)
 }
 
 func (s *Store) DeleteDiagnosisRuntime(id string) error {
@@ -282,6 +289,8 @@ func (s *Store) ListDiagnosisRuntimes() ([]model.DiagnosisRuntime, error) {
 				return err
 			}
 			entry.Runtime.TokenHash = entry.Hash
+			entry.Runtime.ApprovedToken = entry.ApprovedToken
+			entry.Runtime.RegistrationKeyHash = entry.RegistrationKeyHash
 			items = append(items, entry.Runtime)
 		}
 		return nil

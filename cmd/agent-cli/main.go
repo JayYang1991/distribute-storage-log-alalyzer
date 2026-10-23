@@ -269,7 +269,11 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		if err = client.Validate(); err != nil {
 			return err
 		}
-		fmt.Fprintln(out, "Configuration valid")
+		if client.Token == "" {
+			fmt.Fprintln(out, "Configuration valid (未配置 Token：直接连接 Manager，界面批准后将自动写入 Token)")
+		} else {
+			fmt.Fprintln(out, "Configuration valid")
+		}
 		return nil
 	case "register":
 		ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
@@ -277,6 +281,27 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		rt, e := client.Register(ctx)
 		if e != nil {
 			return e
+		}
+		if client.Token == "" && !rt.Approved {
+			fmt.Fprintln(out, "已成功连接 Manager 并提交执行器注册申请 (Runtime ID: "+rt.ID+")。")
+			fmt.Fprintln(out, "正在等待管理员在 Manager 界面批准 (按 Ctrl+C 可退出，审批后启动 daemon 亦可自动同步获取 Token)...")
+			ticker := time.NewTicker(2 * time.Second)
+			defer ticker.Stop()
+			for !rt.Approved && client.Token == "" {
+				select {
+				case <-ctx.Done():
+					fmt.Fprintln(out, "等待审批超时。可在 Manager 界面批准后直接启动 daemon，将自动完成 Token 同步。")
+					return json.NewEncoder(out).Encode(rt)
+				case <-ticker.C:
+					updatedRt, err := client.Register(ctx)
+					if err == nil {
+						rt = updatedRt
+					}
+				}
+			}
+			if client.Token != "" {
+				fmt.Fprintln(out, "✅ 管理员已在界面批准！Token 已自动生成并写入配置文件。")
+			}
 		}
 		return json.NewEncoder(out).Encode(rt)
 	default:

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -195,3 +196,76 @@ func TestCLITasksCommandWithDaemon(t *testing.T) {
 	// Stop daemon
 	_ = agentcli.Stop(path)
 }
+
+func TestCLITokenlessRegisterAndApprove(t *testing.T) {
+	callCount := 0
+	manager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "register") {
+			callCount++
+			if callCount == 1 {
+				// 首次注册：待批准
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"status":  "pending_approval",
+					"runtime": map[string]interface{}{"id": "runtime-cli-test", "approved": false},
+				})
+				return
+			}
+			// 轮询：已批准，下发自动签发的 Token
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"status":  "approved",
+				"runtime": map[string]interface{}{"id": "runtime-cli-test", "approved": true},
+				"token":   "rt-key-cli-test-token-777",
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer manager.Close()
+
+	path := filepath.Join(t.TempDir(), "config.json")
+	ctx := context.Background()
+	var out bytes.Buffer
+
+	// 1. 初始化配置，不设置任何 Token
+	if err := run(ctx, []string{"init", "--manager-url", manager.URL, "--config", path}, &out); err != nil {
+		t.Fatalf("init failed: %v", err)
+	}
+
+	// 确保无环境变量 Token
+	t.Setenv("DIAGNOSIS_RUNTIME_TOKEN", "")
+
+	// 2. 检查 check 命令：无 Token 亦可通过校验
+	out.Reset()
+	if err := run(ctx, []string{"check", "--config", path}, &out); err != nil {
+		t.Fatalf("expected check to succeed without token, got: %v", err)
+	}
+	if !strings.Contains(out.String(), "Configuration valid") {
+		t.Fatalf("expected Configuration valid, got: %s", out.String())
+	}
+
+	// 3. 运行 register 命令：直连申请，自动轮询并写入 Token
+	out.Reset()
+	if err := run(ctx, []string{"register", "--config", path}, &out); err != nil {
+		t.Fatalf("register failed: %v", err)
+	}
+
+	outputStr := out.String()
+	if !strings.Contains(outputStr, "已成功连接 Manager 并提交执行器注册申请") {
+		t.Fatalf("expected registration submission output, got: %s", outputStr)
+	}
+	if !strings.Contains(outputStr, "管理员已在界面批准！Token 已自动生成并写入配置文件") {
+		t.Fatalf("expected token generated and written output, got: %s", outputStr)
+	}
+
+	// 4. 验证配置文件内容已写入 Token
+	savedCfg, err := agentcli.LoadConfig(path)
+	if err != nil {
+		t.Fatalf("failed to load saved config: %v", err)
+	}
+	if savedCfg.Token != "rt-key-cli-test-token-777" {
+		t.Fatalf("expected saved token %q, got %q", "rt-key-cli-test-token-777", savedCfg.Token)
+	}
+}
+

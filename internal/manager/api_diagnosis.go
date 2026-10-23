@@ -450,6 +450,12 @@ func (s *Server) handleDiagnosisAdmin(w http.ResponseWriter, r *http.Request, pa
 		for _, rt := range runtimes {
 			if rt.ID == parts[1] {
 				rt.Approved = body.Approved
+				if body.Approved && rt.TokenHash == "" {
+					token := diagnosis.ID("rt-key-")
+					h := sha256.Sum256([]byte(token))
+					rt.TokenHash = hex.EncodeToString(h[:])
+					rt.ApprovedToken = token
+				}
 				if err = s.store.SaveDiagnosisRuntime(rt); err != nil {
 					diagnosisError(w, err)
 					return
@@ -521,10 +527,13 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		return
 	}
 	var registration struct {
-		Platform       string                         `json:"platform"`
-		Version        string                         `json:"client_version"`
-		Agents         []model.DiagnosisCapability    `json:"agents"`
-		HostCapability *model.HostExecutionCapability `json:"host_capability,omitempty"`
+		ClientID        string                         `json:"client_id,omitempty"`
+		Name            string                         `json:"name,omitempty"`
+		RegistrationKey string                         `json:"registration_key,omitempty"`
+		Platform        string                         `json:"platform"`
+		Version         string                         `json:"client_version"`
+		Agents          []model.DiagnosisCapability    `json:"agents"`
+		HostCapability  *model.HostExecutionCapability `json:"host_capability,omitempty"`
 	}
 	if parts[0] == "register" && r.Method == http.MethodPost {
 		if e := diagnosisDecode(w, r, &registration); e != nil {
@@ -549,28 +558,187 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 				return
 			}
 		}
+
+		s.diagnosisMu.Lock()
+		authHeader := r.Header.Get("Authorization")
+		token := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
+		if token != "" {
+			// 携带有效 Token 的注册请求（向前兼容旧版与已持有 Token 的客户端）
+			rt, err := s.authenticateDiagnosisRuntime(r)
+			if err != nil {
+				s.diagnosisMu.Unlock()
+				http.Error(w, "运行环境认证失败", 401)
+				return
+			}
+			rt.Platform, rt.ClientVersion, rt.Agents = registration.Platform, registration.Version, registration.Agents
+			if registration.HostCapability != nil {
+				rt.HostCapability = registration.HostCapability
+			}
+			rt.LastSeen = time.Now().UTC()
+			err = s.store.SaveDiagnosisRuntime(rt)
+			s.diagnosisMu.Unlock()
+			if err != nil {
+				diagnosisError(w, err)
+				return
+			}
+			rt.Online = !rt.LastSeen.IsZero() && time.Now().UTC().Sub(rt.LastSeen) <= 90*time.Second
+			diagnosisJSON(w, 200, rt)
+			return
+		}
+
+		// 未携带 Token 的直连注册请求：直接连接 Manager，界面批准后自动签发 Token
+		clientID := strings.TrimSpace(registration.ClientID)
+		if clientID == "" {
+			clientID = diagnosis.ID("runtime-")
+		}
+		name := strings.TrimSpace(registration.Name)
+		if name == "" {
+			name = "node-" + clientID
+		}
+		regKey := strings.TrimSpace(registration.RegistrationKey)
+		if regKey == "" {
+			s.diagnosisMu.Unlock()
+			http.Error(w, "未携带 Token 的执行器必须提供 registration_key", 400)
+			return
+		}
+
+		runtimes, err := s.store.ListDiagnosisRuntimes()
+		if err != nil {
+			s.diagnosisMu.Unlock()
+			diagnosisError(w, err)
+			return
+		}
+
+		var existing *model.DiagnosisRuntime
+		for i := range runtimes {
+			if runtimes[i].ID == clientID {
+				existing = &runtimes[i]
+				break
+			}
+		}
+
+		regHash := sha256.Sum256([]byte(regKey))
+		regHashStr := hex.EncodeToString(regHash[:])
+
+		if existing == nil {
+			// 新执行器初次申请接入，创建待批准记录
+			rt := model.DiagnosisRuntime{
+				ID:                  clientID,
+				Name:                name,
+				Approved:            false,
+				RegistrationKeyHash: regHashStr,
+				Platform:            registration.Platform,
+				ClientVersion:       registration.Version,
+				Agents:              registration.Agents,
+				HostCapability:      registration.HostCapability,
+				LastSeen:            time.Now().UTC(),
+			}
+			if err := s.store.SaveDiagnosisRuntime(rt); err != nil {
+				s.diagnosisMu.Unlock()
+				diagnosisError(w, err)
+				return
+			}
+			s.diagnosisMu.Unlock()
+			rt.Online = true
+			diagnosisJSON(w, 200, map[string]interface{}{
+				"id":              rt.ID,
+				"name":            rt.Name,
+				"approved":        rt.Approved,
+				"online":          rt.Online,
+				"platform":        rt.Platform,
+				"client_version":  rt.ClientVersion,
+				"agents":          rt.Agents,
+				"host_capability": rt.HostCapability,
+				"last_seen":       rt.LastSeen,
+				"status":          "pending_approval",
+				"runtime":         rt,
+				"message":         "执行器已连接并成功提交注册申请，等待管理员在界面批准",
+			})
+			return
+		}
+
+		// 已存在该执行器记录：校验 registration_key
+		if existing.RegistrationKeyHash != "" && subtle.ConstantTimeCompare([]byte(existing.RegistrationKeyHash), []byte(regHashStr)) != 1 {
+			s.diagnosisMu.Unlock()
+			http.Error(w, "执行器身份校验失败：Registration key 不匹配", 403)
+			return
+		}
+		if existing.RegistrationKeyHash == "" {
+			existing.RegistrationKeyHash = regHashStr
+		}
+		if existing.Name == "" && name != "" {
+			existing.Name = name
+		}
+		existing.Platform = registration.Platform
+		existing.ClientVersion = registration.Version
+		existing.Agents = registration.Agents
+		if registration.HostCapability != nil {
+			existing.HostCapability = registration.HostCapability
+		}
+		existing.LastSeen = time.Now().UTC()
+
+		if !existing.Approved {
+			if err := s.store.SaveDiagnosisRuntime(*existing); err != nil {
+				s.diagnosisMu.Unlock()
+				diagnosisError(w, err)
+				return
+			}
+			s.diagnosisMu.Unlock()
+			existing.Online = true
+			diagnosisJSON(w, 200, map[string]interface{}{
+				"id":              existing.ID,
+				"name":            existing.Name,
+				"approved":        existing.Approved,
+				"online":          existing.Online,
+				"platform":        existing.Platform,
+				"client_version":  existing.ClientVersion,
+				"agents":          existing.Agents,
+				"host_capability": existing.HostCapability,
+				"last_seen":       existing.LastSeen,
+				"status":          "pending_approval",
+				"runtime":         *existing,
+				"message":         "执行器已提交注册，等待管理员在界面批准",
+			})
+			return
+		}
+
+		// 执行环境已由管理员在界面批准：自动签发 Token
+		if existing.TokenHash == "" {
+			token := diagnosis.ID("rt-key-")
+			h := sha256.Sum256([]byte(token))
+			existing.TokenHash = hex.EncodeToString(h[:])
+			existing.ApprovedToken = token
+		}
+		tokenToReturn := existing.ApprovedToken
+		if err := s.store.SaveDiagnosisRuntime(*existing); err != nil {
+			s.diagnosisMu.Unlock()
+			diagnosisError(w, err)
+			return
+		}
+		s.diagnosisMu.Unlock()
+		existing.Online = true
+		diagnosisJSON(w, 200, map[string]interface{}{
+			"id":              existing.ID,
+			"name":            existing.Name,
+			"approved":        existing.Approved,
+			"online":          existing.Online,
+			"platform":        existing.Platform,
+			"client_version":  existing.ClientVersion,
+			"agents":          existing.Agents,
+			"host_capability": existing.HostCapability,
+			"last_seen":       existing.LastSeen,
+			"status":          "approved",
+			"runtime":         *existing,
+			"token":           tokenToReturn,
+			"message":         "执行环境已获批准，Token 自动签发",
+		})
+		return
 	}
 	s.diagnosisMu.Lock()
 	rt, err := s.authenticateDiagnosisRuntime(r)
 	if err != nil {
 		s.diagnosisMu.Unlock()
 		http.Error(w, "运行环境认证失败", 401)
-		return
-	}
-	if parts[0] == "register" {
-		rt.Platform, rt.ClientVersion, rt.Agents = registration.Platform, registration.Version, registration.Agents
-		if registration.HostCapability != nil {
-			rt.HostCapability = registration.HostCapability
-		}
-		rt.LastSeen = time.Now().UTC()
-		err = s.store.SaveDiagnosisRuntime(rt)
-		s.diagnosisMu.Unlock()
-		if err != nil {
-			diagnosisError(w, err)
-			return
-		}
-		rt.Online = !rt.LastSeen.IsZero() && time.Now().UTC().Sub(rt.LastSeen) <= 90*time.Second
-		diagnosisJSON(w, 200, rt)
 		return
 	}
 	if !rt.Approved {
