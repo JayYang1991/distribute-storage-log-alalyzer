@@ -431,7 +431,7 @@
       return this.deleteMultiAgentJobByID(job.id, job.symptom || job.title);
     },
 
-    async createMultiAgentDiagnosis() {
+    async createMultiAgentDiagnosis(force = false) {
       const symptom = (el("wf-ai-symptom-input")?.value || "").trim();
       if (!symptom) {
         if (this.showToast) this.showToast("请输入故障现象描述后再启动诊断", "warning");
@@ -440,20 +440,59 @@
       }
       const archiveID = this.currentDiagnosisArchiveID || this.currentArchiveId || (this.sreDiagnosisContext && this.sreDiagnosisContext.archiveID) || (this.workflowAIContext && this.workflowAIContext.archiveID);
       if (!archiveID || this.multiAgentCreating) return;
+
+      const btnStart = el("btn-start-sre-diagnosis");
+      const origBtnText = btnStart ? btnStart.textContent : "🚀 开始诊断";
+
+      // 1. 前置存活预检 (未强制时先做预检)
+      if (!force) {
+        if (btnStart) {
+          btnStart.disabled = true;
+          btnStart.textContent = "🔍 存活预检中...";
+        }
+        try {
+          const preflight = await this.multiAgentRequest("preflight", "POST", {
+            archive_id: archiveID,
+            symptom: symptom
+          });
+          if (preflight && preflight.has_offline) {
+            this.showPreflightModal(preflight, archiveID, symptom);
+            if (btnStart) {
+              btnStart.disabled = false;
+              btnStart.textContent = origBtnText;
+            }
+            return;
+          }
+        } catch (pfErr) {
+          console.warn("[Preflight] 预检异常，降级直连创建:", pfErr);
+        } finally {
+          if (btnStart) {
+            btnStart.disabled = false;
+            btnStart.textContent = origBtnText;
+          }
+        }
+      }
+
       this.multiAgentCreating = true;
+      if (btnStart) {
+        btnStart.disabled = true;
+        btnStart.textContent = "⏳ 启动任务中...";
+      }
       try {
         const request = {
           archive_id: archiveID,
           symptom: symptom,
           window_start: el("ma-window-start")?.value.trim() || "",
           window_end: el("ma-window-end")?.value.trim() || "",
-          priority: Number(el("ma-priority")?.value || 0)
+          priority: Number(el("ma-priority")?.value || 0),
+          force: Boolean(force)
         };
         const signature = JSON.stringify(request);
         if (this.multiAgentCreation?.signature !== signature) this.multiAgentCreation = { signature, key: `diagnosis-${Date.now()}-${Math.random().toString(36).slice(2)}` };
         const job = await this.multiAgentRequest("jobs", "POST", request, { headers: { "Idempotency-Key": this.multiAgentCreation.key } });
         this.multiAgentCreation = null;
         this.multiAgentJob = job;
+        this.closeModal("modal-diagnosis-preflight");
         this.toggleNewDiagnosisForm(false);
         if (this.showToast) this.showToast("已成功启动 SRE 多 Agent 协同推演诊断", "success");
         await this.loadArchiveMultiAgentHistory(archiveID);
@@ -462,7 +501,125 @@
         if (this.showToast) this.showToast(error.message, "danger");
         else alert(error.message);
       }
-      finally { this.multiAgentCreating = false; }
+      finally {
+        this.multiAgentCreating = false;
+        if (btnStart) {
+          btnStart.disabled = false;
+          btnStart.textContent = origBtnText;
+        }
+      }
+    },
+
+    showPreflightModal(preflight, archiveID, symptom) {
+      this.lastPreflightData = { preflight, archiveID, symptom };
+      const listEl = el("ma-preflight-agents-list");
+      const titleEl = el("ma-preflight-summary-title");
+      const descEl = el("ma-preflight-summary-desc");
+      const btnForce = el("btn-preflight-force");
+
+      if (titleEl) {
+        titleEl.textContent = preflight.ready 
+          ? `⚠️ 发现 ${preflight.offline_count} 个专职专家离线 (具备自动兜底路径)` 
+          : `🛑 发现 ${preflight.offline_count} 个必需专家离线且无可用兜底`;
+      }
+      if (descEl) {
+        descEl.textContent = preflight.summary;
+      }
+      if (btnForce) {
+        btnForce.textContent = preflight.ready ? "⚡ 启动诊断 (使用可用专家兜底)" : "⚠️ 仍然强制启动任务";
+      }
+
+      if (listEl) {
+        listEl.replaceChildren();
+        (preflight.required_agents || []).forEach(agent => {
+          const row = document.createElement("div");
+          row.style.cssText = "display: flex; justify-content: space-between; align-items: center; background: var(--bg-card); padding: 8px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border-color);";
+
+          const left = document.createElement("div");
+          left.style.cssText = "display: flex; align-items: center; gap: 8px;";
+          const avatar = document.createElement("span");
+          avatar.style.fontSize = "16px";
+          avatar.textContent = this.getAgentAvatar(agent.agent_id, agent.agent_name);
+          left.append(avatar);
+
+          const info = document.createElement("div");
+          const nameLine = document.createElement("div");
+          nameLine.style.cssText = "font-size: 13px; font-weight: 600; color: var(--text-primary);";
+          nameLine.textContent = `${agent.agent_name || agent.agent_id} [${agent.component}]`;
+          info.append(nameLine);
+
+          if (agent.reason) {
+            const reasonLine = document.createElement("div");
+            reasonLine.style.cssText = "font-size: 11px; color: #f87171;";
+            reasonLine.textContent = `原因: ${agent.reason}`;
+            info.append(reasonLine);
+          } else if (agent.executor === "builtin") {
+            const reasonLine = document.createElement("div");
+            reasonLine.style.cssText = "font-size: 11px; color: var(--text-dim);";
+            reasonLine.textContent = "Manager 本地内置智能体引擎";
+            info.append(reasonLine);
+          }
+          left.append(info);
+          row.append(left);
+
+          const right = document.createElement("div");
+          right.style.cssText = "display: flex; align-items: center; gap: 6px;";
+          const pill = document.createElement("span");
+          pill.className = "ma-badge-pill";
+          pill.style.fontSize = "11px";
+
+          if (agent.status === "online") {
+            pill.style.background = "rgba(34, 197, 94, 0.15)";
+            pill.style.color = "#4ade80";
+            pill.textContent = "🟢 在线就绪";
+          } else {
+            pill.style.background = "rgba(239, 68, 68, 0.15)";
+            pill.style.color = "#f87171";
+            pill.textContent = "🔴 离线未就绪";
+          }
+          right.append(pill);
+
+          if (agent.can_fallback) {
+            const fbPill = document.createElement("span");
+            fbPill.className = "ma-badge-pill";
+            fbPill.style.cssText = "font-size: 10px; background: rgba(99, 102, 241, 0.1); color: #818cf8;";
+            fbPill.textContent = "可自动兜底";
+            right.append(fbPill);
+          }
+          row.append(right);
+
+          listEl.append(row);
+        });
+      }
+
+      this.openModal("modal-diagnosis-preflight");
+    },
+
+    async recheckPreflight() {
+      const btn = el("btn-preflight-recheck");
+      if (btn) btn.disabled = true;
+      try {
+        const symptom = (el("wf-ai-symptom-input")?.value || "").trim();
+        const archiveID = this.currentDiagnosisArchiveID || this.currentArchiveId;
+        const preflight = await this.multiAgentRequest("preflight", "POST", { archive_id: archiveID, symptom: symptom });
+        if (!preflight.has_offline) {
+          if (this.showToast) this.showToast("专家执行环境已全部上线！", "success");
+          this.closeModal("modal-diagnosis-preflight");
+          await this.createMultiAgentDiagnosis(true);
+        } else {
+          this.showPreflightModal(preflight, archiveID, symptom);
+          if (this.showToast) this.showToast(`仍有 ${preflight.offline_count} 个专家离线`, "warning");
+        }
+      } catch (err) {
+        if (this.showToast) this.showToast("预检失败: " + err.message, "danger");
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    },
+
+    confirmForceDiagnosis() {
+      this.closeModal("modal-diagnosis-preflight");
+      this.createMultiAgentDiagnosis(true);
     },
 
     async loadMultiAgentJobs() {

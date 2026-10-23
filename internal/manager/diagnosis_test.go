@@ -201,7 +201,7 @@ func TestDiagnosisSessionStatusIsScopedToRuntimeHistory(t *testing.T) {
 func TestDiagnosisRemoteAuthorizationAndEvidence(t *testing.T) {
 	s, wf := diagnosisServer(t)
 	h := sha256.Sum256([]byte("runtime-secret"))
-	rt := model.DiagnosisRuntime{ID: "remote", Approved: true, TokenHash: hex.EncodeToString(h[:])}
+	rt := model.DiagnosisRuntime{ID: "remote", Approved: true, TokenHash: hex.EncodeToString(h[:]), LastSeen: time.Now().UTC()}
 	if err := s.store.SaveDiagnosisRuntime(rt); err != nil {
 		t.Fatal(err)
 	}

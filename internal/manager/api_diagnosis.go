@@ -78,6 +78,10 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 		s.handleDiagnosisAdmin(w, r, parts, u)
 		return
 	}
+	if parts[0] == "preflight" {
+		s.handleDiagnosisPreflight(w, r, u)
+		return
+	}
 	if parts[0] != "jobs" {
 		http.NotFound(w, r)
 		return
@@ -115,6 +119,7 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 				Priority    int    `json:"priority"`
 				WindowStart string `json:"window_start,omitempty"`
 				WindowEnd   string `json:"window_end,omitempty"`
+				Force       bool   `json:"force,omitempty"`
 			}
 			if err := diagnosisDecode(w, r, &body); err != nil {
 				diagnosisError(w, err)
@@ -139,10 +144,39 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 				diagnosisError(w, e)
 				return
 			}
+			runtimes, e := s.store.ListDiagnosisRuntimes()
+			if e != nil {
+				diagnosisError(w, e)
+				return
+			}
+			now := time.Now().UTC()
+			preflight := diagnosis.CheckPreflight(cfg, body.Symptom, runtimes, now)
+			if !body.Force && !preflight.Ready {
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				w.WriteHeader(http.StatusConflict)
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"error":            "前置存活预检未通过：" + preflight.Summary,
+					"preflight_failed": true,
+					"preflight":        preflight,
+				})
+				return
+			}
 			job, e := diagnosis.NewJob(u.Username, body.ArchiveID, body.Symptom, cfg)
 			if e != nil {
 				diagnosisError(w, e)
 				return
+			}
+			if preflight.HasOffline {
+				for _, reqAgent := range preflight.RequiredAgents {
+					if reqAgent.Status == "offline" {
+						for idx := range job.Issues {
+							iss := &job.Issues[idx]
+							if iss.AgentID == reqAgent.AgentID || (iss.Component != "" && iss.Component == reqAgent.Component) {
+								diagnosis.ReportProblem(job, iss, "agent_offline", "warning", fmt.Sprintf("专家 [%s] 执行器当前离线：%s", reqAgent.AgentName, reqAgent.Reason), now)
+							}
+						}
+					}
+				}
 			}
 			if body.Priority < 0 || body.Priority > 3 {
 				http.Error(w, "priority must be 0..3", 400)
@@ -875,3 +909,41 @@ func (s *Server) handleDiagnosisFileAccessPreview(w http.ResponseWriter, r *http
 	}
 	diagnosisJSON(w, http.StatusOK, resp)
 }
+
+func (s *Server) handleDiagnosisPreflight(w http.ResponseWriter, r *http.Request, u *model.User) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		ArchiveID string `json:"archive_id"`
+		Symptom   string `json:"symptom"`
+	}
+	if err := diagnosisDecode(w, r, &body); err != nil {
+		diagnosisError(w, err)
+		return
+	}
+	body.Symptom = strings.TrimSpace(body.Symptom)
+	if body.Symptom == "" {
+		http.Error(w, "请提供具体的故障现象描述", 400)
+		return
+	}
+	if body.ArchiveID != "" && !s.canUserAccessArchive(u, body.ArchiveID) {
+		http.Error(w, "无归档访问权限", 403)
+		return
+	}
+	cfg, err := s.store.GetDiagnosisConfig()
+	if err != nil {
+		diagnosisError(w, err)
+		return
+	}
+	runtimes, err := s.store.ListDiagnosisRuntimes()
+	if err != nil {
+		diagnosisError(w, err)
+		return
+	}
+	now := time.Now().UTC()
+	result := diagnosis.CheckPreflight(cfg, body.Symptom, runtimes, now)
+	diagnosisJSON(w, 200, result)
+}
+

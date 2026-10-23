@@ -250,14 +250,18 @@ func MaintainQueues(j *model.DiagnosisJob, now time.Time, unavailable func(model
 				}
 				continue
 			}
-			if now.Sub(i.QueuedAt) < QueueTimeout(j.Config) {
+			reason := unavailable(Agent(j, i.AgentID))
+			timeout := QueueTimeout(j.Config)
+			if reason != "" && timeout > 30*time.Second {
+				timeout = 30 * time.Second
+			}
+			if now.Sub(i.QueuedAt) < timeout {
 				continue
 			}
-			reason := unavailable(Agent(j, i.AgentID))
 			if reason == "" {
 				reason = "执行环境繁忙或未领取任务"
 			}
-			reason = "排队超过 " + QueueTimeout(j.Config).String() + "：" + reason
+			reason = "排队超过 " + timeout.String() + "：" + reason
 			ReportProblem(j, i, "queue_timeout", "warning", reason, now)
 			if !advanceRoute(j, i, now) {
 				markUnverified(j, i, "routing_exhausted", reason+"；备用与通用专家均不可继续，需人工核查", now)

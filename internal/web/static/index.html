@@ -2950,6 +2950,48 @@
     </div>
   </div>
 
+  <!-- 模态框: 诊断执行器前置存活预检警告与确认 -->
+  <div class="modal-overlay" id="modal-diagnosis-preflight" style="z-index: 10010;">
+    <div class="modal-content" style="max-width: 680px; width: 95vw; display: flex; flex-direction: column;">
+      <div class="modal-header" style="display: flex; justify-content: space-between; align-items: center;">
+        <h3 class="modal-title" style="display: flex; align-items: center; gap: 8px;">
+          <span>🛡️ 执行环境存活预检提示</span>
+        </h3>
+        <button class="modal-close" onclick="app.closeModal('modal-diagnosis-preflight')">&times;</button>
+      </div>
+      <div class="modal-body" style="padding: 16px 20px; display: flex; flex-direction: column; gap: 12px;">
+        <div id="ma-preflight-summary-wrap" class="alert alert-warning" style="margin: 0; padding: 10px 14px; font-size: 13px;">
+          <div style="font-weight: 600; margin-bottom: 4px;" id="ma-preflight-summary-title">⚠️ 检测到部分专家执行器处于离线状态</div>
+          <div style="font-size: 12px; color: var(--text-muted);" id="ma-preflight-summary-desc">以下组件所绑定的独立执行环境当前未正常上报心跳。若直接启动，可能进入排队等待或转由通用专家分析。</div>
+        </div>
+
+        <div style="font-size: 12px; font-weight: 600; color: var(--text-primary); margin-top: 4px;">📋 诊断所需专业智能体清单与存活状态：</div>
+        <div id="ma-preflight-agents-list" style="display: flex; flex-direction: column; gap: 8px; max-height: 240px; overflow-y: auto;">
+          <!-- 动态渲染每个 Agent 的存活卡片 -->
+        </div>
+
+        <div id="ma-preflight-guide" style="background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 10px 14px; font-size: 12px; line-height: 1.6;">
+          <strong style="color: var(--text-primary);">💡 建议处理指引：</strong>
+          <ul style="margin: 4px 0 0 18px; padding: 0; color: var(--text-muted);">
+            <li>检查对应目标机器上是否已执行 <code>agent-cli daemon start</code> 启动客户端服务；</li>
+            <li>若尚未部署独立客户端，可点击下方【📥 客户端指导】下载对应架构的安装包一键接入；</li>
+            <li>您也可以选择【⚡ 强制启动】，系统将尝试使用 Manager 内置通用模型自动兜底推演。</li>
+          </ul>
+        </div>
+      </div>
+      <div class="modal-footer" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; padding: 12px 20px; background: var(--bg-secondary); border-top: 1px solid var(--border-color);">
+        <div style="display: flex; gap: 6px;">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="app.openAgentCliDownloadModal()" style="display: inline-flex; align-items: center; gap: 4px;">📥 客户端指导</button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="app.recheckPreflight()" id="btn-preflight-recheck" style="display: inline-flex; align-items: center; gap: 4px;">🔄 重新检测</button>
+        </div>
+        <div style="display: flex; gap: 8px;">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="app.closeModal('modal-diagnosis-preflight')">取消</button>
+          <button type="button" class="btn btn-warning btn-sm" id="btn-preflight-force" onclick="app.confirmForceDiagnosis()" style="font-weight: 600;">⚡ 强制启动 (使用兜底)</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- 模态框 6: 添加自定义规则 -->
   <div class="modal-overlay" id="modal-rule">
     <div class="modal-content">
