@@ -359,31 +359,6 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	procRuntime := NewDefaultHostProcessRuntime()
 	broker := NewTaskBroker(c, ws)
 
-	// Automatically pre-materialize configured component log files into inputs/
-	c.preMaterializeConfiguredInputs(ctx, t, broker)
-
-	var session *nativeSession
-	if selectErr == nil && nativeKind(executor.Kind) {
-		session, selectErr = c.runSession(t, executor, ws)
-	}
-
-	c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {
-		task.Phase = "ready"
-		task.CurrentAction = "执行会话就绪，启动智能体推演循环"
-	})
-
-	// Guarantee workspace cleanup and host process termination on all exit branches
-	defer func() {
-		if session != nil {
-			_ = session.cleanup(context.Background())
-		}
-		var activeCmd *exec.Cmd
-		if session != nil {
-			activeCmd = session.activeCmd
-		}
-		_ = cleaner.CleanupInstance(context.Background(), ws, procRuntime, activeCmd)
-	}()
-
 	var mu sync.Mutex
 	revision := t.Issue.MemoryRevision
 	checkpoint := func(memory, phase string, logChunk ...string) error {
@@ -410,6 +385,63 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		}
 		return err
 	}
+
+	// Emit Precheck Process Logs to Console
+	var precheckLog strings.Builder
+	precheckLog.WriteString("==================== 诊断任务前置环境预检查 ====================\n")
+	precheckLog.WriteString(fmt.Sprintf("[PRECHECK] 关联任务: Job=%s, Issue=%s (%s), Run=%s (第 %d 次尝试)\n", t.JobID, t.Issue.ID, t.Issue.Title, t.Run.ID, t.Issue.Attempts))
+	precheckLog.WriteString(fmt.Sprintf("[PRECHECK] 诊断专家: %s (ID: %s, 执行器: %s [%s])\n", t.Agent.Name, t.Agent.ID, execID, execKind))
+	precheckLog.WriteString(fmt.Sprintf("[PRECHECK] 任务工作空间: %s\n", ws.RootDir))
+	precheckLog.WriteString(fmt.Sprintf("  • inputs/     : %s\n", ws.InputsDir))
+	precheckLog.WriteString(fmt.Sprintf("  • workspace/  : %s\n", ws.WorkspaceDir))
+	precheckLog.WriteString(fmt.Sprintf("  • outputs/    : %s\n", ws.OutputsDir))
+	if executor.Command != "" || executor.Kind != "" {
+		cmdToCheck := executor.Command
+		if cmdToCheck == "" {
+			cmdToCheck = executor.Kind
+		}
+		resolvedPath, resErr := resolveExecutable(cmdToCheck)
+		if resErr == nil {
+			precheckLog.WriteString(fmt.Sprintf("[PRECHECK] 执行器可执行文件检查: %s (就绪，具备执行权限)\n", resolvedPath))
+		} else {
+			precheckLog.WriteString(fmt.Sprintf("[PRECHECK] 执行器可执行文件检查: %v\n", resErr))
+		}
+	}
+	if len(t.ConfiguredFiles) > 0 {
+		precheckLog.WriteString(fmt.Sprintf("[PRECHECK] 组件日志配置检查: 包含规则 = %v\n", t.ConfiguredFiles))
+	} else if t.FileAccess != nil && len(t.FileAccess.Include) > 0 {
+		precheckLog.WriteString(fmt.Sprintf("[PRECHECK] 组件日志配置检查: 包含规则 = %v\n", t.FileAccess.Include))
+	} else {
+		precheckLog.WriteString("[PRECHECK] 组件日志配置检查: 使用兼容旧版全量/缺省规则\n")
+	}
+	_ = checkpoint("", "precheck", precheckLog.String())
+
+	// Automatically pre-materialize configured component log files into inputs/
+	c.preMaterializeConfiguredInputs(ctx, t, broker, func(chunk string) {
+		_ = checkpoint("", "precheck", chunk)
+	})
+
+	var session *nativeSession
+	if selectErr == nil && nativeKind(executor.Kind) {
+		session, selectErr = c.runSession(t, executor, ws)
+	}
+
+	c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {
+		task.Phase = "ready"
+		task.CurrentAction = "执行会话就绪，启动智能体推演循环"
+	})
+
+	// Guarantee workspace cleanup and host process termination on all exit branches
+	defer func() {
+		if session != nil {
+			_ = session.cleanup(context.Background())
+		}
+		var activeCmd *exec.Cmd
+		if session != nil {
+			activeCmd = session.activeCmd
+		}
+		_ = cleaner.CleanupInstance(context.Background(), ws, procRuntime, activeCmd)
+	}()
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
@@ -443,6 +475,13 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		if selectErr != nil {
 			return "", selectErr
 		}
+		ctx = WithTaskMeta(ctx, TaskMeta{
+			JobID:      t.JobID,
+			RunID:      t.Run.ID,
+			IssueID:    t.Issue.ID,
+			AgentID:    t.Agent.ID,
+			ExecutorID: execID,
+		})
 		if executor.Kind != "api" {
 			c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {
 				task.Phase = "reasoning"
@@ -469,6 +508,13 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			task.Phase = "reasoning"
 			task.CurrentAction = "大模型因果推演中 (流式生成)"
 		})
+		var apiStartBanner strings.Builder
+		apiStartBanner.WriteString("\n" + strings.Repeat("=", 80) + "\n")
+		apiStartBanner.WriteString(fmt.Sprintf("[AGENT-CLI CALL] API 模型调用: Provider=%s, Model=%s, BaseURL=%s\n", executor.Model.Provider, executor.Model.Model, executor.Model.BaseURL))
+		apiStartBanner.WriteString(strings.Repeat("-", 80) + "\n")
+		apiStartBanner.WriteString("[MODEL OUTPUT START]\n")
+		_ = c.call(ctx, "heartbeat", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "log_chunk": apiStartBanner.String()}, nil)
+
 		outcome, err := llm.StreamChatWithOutcome(ctx, prompt, ai.AssemblyResult{Prompt: prompt, SystemPrompt: system}, func(chunk string) error {
 			if b.Len()+len(chunk) > 64000 {
 				return fmt.Errorf("model output exceeds budget")
@@ -494,6 +540,12 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			usage.PromptTokens += u.PromptTokens
 			usage.CompletionTokens += u.CompletionTokens
 			usage.TotalTokens += u.TotalTokens
+			var apiEndBanner strings.Builder
+			apiEndBanner.WriteString(fmt.Sprintf("\n[MODEL OUTPUT END] (Tokens: Prompt=%d, Completion=%d, Total=%d)\n", u.PromptTokens, u.CompletionTokens, u.TotalTokens))
+			apiEndBanner.WriteString(strings.Repeat("=", 80) + "\n\n")
+			_ = c.call(ctx, "heartbeat", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "log_chunk": apiEndBanner.String()}, nil)
+		} else {
+			_ = c.call(ctx, "heartbeat", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "log_chunk": "\n[MODEL OUTPUT END]\n" + strings.Repeat("=", 80) + "\n\n"}, nil)
 		}
 		if err == nil && (outcome == nil || !outcome.Completed) {
 			err = fmt.Errorf("remote model stream did not complete")
@@ -703,7 +755,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	}
 }
 
-func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis.Task, broker *TaskBroker) {
+func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis.Task, broker *TaskBroker, logFn ...func(string)) {
 	if broker == nil {
 		return
 	}
@@ -715,7 +767,14 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 		return
 	}
 
+	emitLog := func(msg string) {
+		if len(logFn) > 0 && logFn[0] != nil {
+			logFn[0](msg)
+		}
+	}
+
 	c.logf("[AgentClient] checking pre-materialization for %d configured file patterns on run %s", len(candidates), t.Run.ID)
+	emitLog(fmt.Sprintf("[PRECHECK] 开始根据组件配置自动下载日志 (共 %d 个匹配规则)...\n", len(candidates)))
 	downloaded := 0
 
 	for _, rawPattern := range candidates {
@@ -744,6 +803,7 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 			}, &findOut)
 			if err != nil {
 				c.logf("[AgentClient] find_files for pattern %q failed: %v", pattern, err)
+				emitLog(fmt.Sprintf("[PRECHECK] 通配符模式匹配失败 (%s): %v\n", pattern, err))
 				continue
 			}
 			for _, entry := range findOut.Entries {
@@ -753,9 +813,11 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 				c.trackTaskUpdate(t.Run.ID, func(tk *ActiveTask) {
 					tk.CurrentAction = fmt.Sprintf("自动预下载组件日志: %s", filepath.Base(entry.Path))
 				})
+				emitLog(fmt.Sprintf("[PRECHECK] 发现匹配日志文件 %s，正在下载到 inputs/...\n", entry.Path))
 				manifest, localPath, dlErr := broker.RequestMaterialization(ctx, entry.Path, model.MaterializationSelection{Kind: "full"})
 				if dlErr != nil {
 					c.logf("[AgentClient] pre-materialization failed for %s: %v", entry.Path, dlErr)
+					emitLog(fmt.Sprintf("[PRECHECK] 下载日志失败 (%s): %v\n", entry.Path, dlErr))
 				} else {
 					downloaded++
 					hashShort := manifest.ContentSHA256
@@ -763,6 +825,7 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 						hashShort = hashShort[:8]
 					}
 					c.logf("[AgentClient] pre-materialized %s -> %s (SHA256: %s)", entry.Path, localPath, hashShort)
+					emitLog(fmt.Sprintf("[PRECHECK] 下载日志成功: %s -> inputs/%s (SHA256: %s)\n", entry.Path, filepath.Base(localPath), hashShort))
 				}
 			}
 			continue
@@ -772,6 +835,7 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 		c.trackTaskUpdate(t.Run.ID, func(tk *ActiveTask) {
 			tk.CurrentAction = fmt.Sprintf("自动预下载组件日志: %s", filepath.Base(pattern))
 		})
+		emitLog(fmt.Sprintf("[PRECHECK] 正在下载指定组件日志: %s -> inputs/...\n", pattern))
 		manifest, localPath, dlErr := broker.RequestMaterialization(ctx, pattern, model.MaterializationSelection{Kind: "full"})
 		if dlErr != nil {
 			// If direct download failed, try find_files to resolve path in archive subdirectories
@@ -791,6 +855,7 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 			}, &findOut)
 			if fErr == nil && len(findOut.Entries) > 0 && findOut.Entries[0].Path != "" {
 				resolvedPath := findOut.Entries[0].Path
+				emitLog(fmt.Sprintf("[PRECHECK] 精确路径未命中，通过归档索引定位到: %s，正在下载...\n", resolvedPath))
 				if m2, lp2, err2 := broker.RequestMaterialization(ctx, resolvedPath, model.MaterializationSelection{Kind: "full"}); err2 == nil {
 					downloaded++
 					h2 := m2.ContentSHA256
@@ -798,10 +863,12 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 						h2 = h2[:8]
 					}
 					c.logf("[AgentClient] pre-materialized resolved %s -> %s (SHA256: %s)", resolvedPath, lp2, h2)
+					emitLog(fmt.Sprintf("[PRECHECK] 下载日志成功: %s -> inputs/%s (SHA256: %s)\n", resolvedPath, filepath.Base(lp2), h2))
 					continue
 				}
 			}
 			c.logf("[AgentClient] pre-materialization failed for %s: %v", pattern, dlErr)
+			emitLog(fmt.Sprintf("[PRECHECK] 下载日志失败 (%s): %v\n", pattern, dlErr))
 		} else {
 			downloaded++
 			h := manifest.ContentSHA256
@@ -809,6 +876,7 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 				h = h[:8]
 			}
 			c.logf("[AgentClient] pre-materialized %s -> %s (SHA256: %s)", pattern, localPath, h)
+			emitLog(fmt.Sprintf("[PRECHECK] 下载日志成功: %s -> inputs/%s (SHA256: %s)\n", pattern, filepath.Base(localPath), h))
 		}
 	}
 
@@ -816,7 +884,11 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 		c.trackTaskUpdate(t.Run.ID, func(tk *ActiveTask) {
 			tk.CurrentAction = fmt.Sprintf("预下载完成 (%d 个日志文件就绪)，启动智能体推演", downloaded)
 		})
+		emitLog(fmt.Sprintf("[PRECHECK] 组件日志预下载就绪: 共 %d 个日志文件已放置在 inputs/ 目录。\n", downloaded))
+	} else {
+		emitLog("[PRECHECK] 未找到匹配的日志文件或无需预下载。\n")
 	}
+	emitLog("================================================================\n\n")
 }
 
 func tailSnippet(current, chunk string, maxLen int) string {

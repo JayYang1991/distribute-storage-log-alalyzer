@@ -168,6 +168,15 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 				diagnosisError(w, e)
 				return
 			}
+			if len(job.Issues) > 0 {
+				verdict := "通过"
+				if !preflight.Ready {
+					verdict = "未通过"
+				} else if preflight.HasWarning {
+					verdict = "告警运行"
+				}
+				diagnosis.Event(job, job.Issues[0].ID, "job.preflight", fmt.Sprintf("前置环境与依赖检查: %s (%s)", verdict, preflight.Summary))
+			}
 			if preflight.HasOffline {
 				for _, reqAgent := range preflight.RequiredAgents {
 					if reqAgent.Status == "offline" {

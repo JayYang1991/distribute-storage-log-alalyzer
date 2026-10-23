@@ -210,6 +210,27 @@ func (c *Client) commandComplete(ctx context.Context, e Executor, system, prompt
 }
 
 type testReporterKey struct{}
+type taskMetaContextKey struct{}
+
+// TaskMeta carries task telemetry through context for executor execution.
+type TaskMeta struct {
+	JobID      string
+	RunID      string
+	IssueID    string
+	AgentID    string
+	ExecutorID string
+}
+
+func WithTaskMeta(ctx context.Context, meta TaskMeta) context.Context {
+	return context.WithValue(ctx, taskMetaContextKey{}, meta)
+}
+
+func getTaskMeta(ctx context.Context) *TaskMeta {
+	if v, ok := ctx.Value(taskMetaContextKey{}).(TaskMeta); ok {
+		return &v
+	}
+	return nil
+}
 
 func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prompt, dir string, session *nativeSession) (string, error) {
 	turnTimeout := 30 * time.Minute
@@ -249,6 +270,10 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		issueID = session.IssueID
 		jobID = session.JobID
 		runID = session.RunID
+	} else if meta := getTaskMeta(ctx); meta != nil {
+		jobID = meta.JobID
+		runID = meta.RunID
+		issueID = meta.IssueID
 	}
 	if sessID == "" {
 		sessID = issueUUID(prompt)
@@ -409,14 +434,49 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 				}, nil)
 			},
 		}
+	} else if c != nil && c.ManagerURL != "" && jobID != "" && runID != "" {
+		reporter = &streamingReporter{
+			send: func(chunk string) {
+				_ = c.call(ctx, "heartbeat", map[string]interface{}{
+					"job_id":    jobID,
+					"run_id":    runID,
+					"log_chunk": chunk,
+				}, nil)
+			},
+		}
 	}
 
 	stdoutWriter := &streamWriter{limit: 2 << 20, reporter: reporter}
-	stderrWriter := &streamWriter{limit: 32 << 10, reporter: reporter}
+	stderrWriter := &streamWriter{limit: 2 << 20, reporter: reporter}
 	cmd.Stdout = stdoutWriter
 	cmd.Stderr = stderrWriter
 
+	cmdLine := path
+	if len(args) > 0 {
+		cmdLine += " " + strings.Join(args, " ")
+	}
+	if c != nil && c.Token != "" {
+		cmdLine = strings.ReplaceAll(cmdLine, c.Token, "[REDACTED]")
+	}
+
+	var banner strings.Builder
+	banner.WriteString("\n" + strings.Repeat("=", 80) + "\n")
+	banner.WriteString(fmt.Sprintf("[AGENT-CLI CALL] 执行器命令启动: %s [%s]\n", e.ID, e.Kind))
+	banner.WriteString(fmt.Sprintf("[COMMAND] %s\n", cmdLine))
+	banner.WriteString(fmt.Sprintf("[WORKING DIR] %s\n", dir))
+	banner.WriteString(strings.Repeat("-", 80) + "\n")
+	banner.WriteString("[EXECUTOR OUTPUT START]\n")
+
+	if reporter != nil {
+		reporter.Append(banner.String())
+		reporter.Flush()
+	}
+
 	if err = cmd.Start(); err != nil {
+		if reporter != nil {
+			reporter.Append(fmt.Sprintf("[ERROR] 命令启动失败: %v\n[EXECUTOR OUTPUT END]\n%s\n\n", err, strings.Repeat("=", 80)))
+			reporter.Flush()
+		}
 		return "", err
 	}
 	if session != nil {
@@ -447,6 +507,8 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		session.activeCmd = nil
 	}
 	if reporter != nil {
+		reporter.Flush()
+		reporter.Append("\n[EXECUTOR OUTPUT END]\n" + strings.Repeat("=", 80) + "\n\n")
 		reporter.Flush()
 	}
 
