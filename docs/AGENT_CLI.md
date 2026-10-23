@@ -103,6 +103,48 @@ Manager 使用 Go `crypto/rand` 生成 **16 字节随机数（128 位）**，转
 | `model.api_key` | 可选明文模型密钥，仅在受保护配置内使用；优先使用 `api_key_env`。 |
 | `model.timeout_sec` | API 请求超时秒数；示例 300。CLI 每轮子进程当前固定最多 3 分钟，不由这个字段控制。 |
 
+### Windows 接入 agy
+
+`agy` 的流式打印协议与通用 command 执行器的 JSON 协议不同。使用仓库的
+`tools/agy_bridge.cjs` 将完整角色和任务通过 stdin 转换成 NDJSON，再提取
+`event=result` 中成功的 `response`。桥接器需要 Node.js，保持 agy 原有登录和权限设置。
+不要让模型通过原生工具读取 `prompt.txt`，这会在无人值守模式触发工具权限拒绝；
+也不要把整个 `{prompt}` 展开到 Windows 命令行。
+
+把 `agy_bridge.cjs` 复制到 Windows 客户端目录后，例如 `C:/Tools/dist-log-agent/`，
+使用以下执行器配置。`command` 必须替换为 `Get-Command node` 返回的真实路径，
+第二个参数替换为 `Get-Command agy` 返回的真实路径：
+
+```json
+{
+  "manager_url": "http://127.0.0.1:18080",
+  "state_dir": "state",
+  "default_executor": "agy",
+  "executors": [{
+    "id": "agy",
+    "name": "Windows agy",
+    "kind": "command",
+    "command": "C:/Program Files/nodejs/node.exe",
+    "input_mode": "stdin",
+    "args": [
+      "C:/Tools/dist-log-agent/agy_bridge.cjs",
+      "C:/Users/your-user/AppData/Local/agy/bin/agy.exe"
+    ]
+  }]
+}
+```
+
+先运行 `agent-cli.exe test --config config.json --id agy` 验证真实模型调用，
+再启动 daemon、批准 Runtime 并绑定专家。WSL 本机 Manager 可监听
+`127.0.0.1:18080`，Windows 客户端通过 localhost 转发连接。
+
+桥接器要求模型通过平台 JSON 工具调用收集证据，不自动批准 agy 原生工具。
+每轮使用新 agy 对话，通用 command 的增量上下文会在当前任务工作目录的
+`.agy-bridge-history.json` 中重放，随平台工作目录清理；agy 自身保存的对话记录
+仍由 agy 管理。桥接器单轮模型时限 120 秒、外层时限 150 秒，输入限制 16 MiB、
+模型流输出限制 4 MiB。缺少成功结果、协议错误或子进程失败都会返回非零退出码。
+可运行 `node --test tools/agy_bridge.test.cjs` 验证桥接协议。
+
 ### OpenCode 最小配置（Linux / Windows 通用）
 
 ```json

@@ -455,8 +455,11 @@ func ValidateFinding(j *model.DiagnosisJob, issue *model.DiagnosisIssue, f model
 		}
 	}
 	claims := append(append([]model.DiagnosisClaim{}, f.Observations...), f.Hypotheses...)
-	for _, c := range claims {
-		if c.Statement == "" || len(c.EvidenceIDs) == 0 {
+	for n, c := range claims {
+		// Observations assert facts and need supporting evidence. A hypothesis
+		// may instead be refuted entirely by registered counterevidence.
+		counterOnlyHypothesis := n >= len(f.Observations) && len(c.CounterEvidenceIDs) > 0
+		if c.Statement == "" || (len(c.EvidenceIDs) == 0 && !counterOnlyHypothesis) {
 			return errors.New("claims must cite platform evidence")
 		}
 		for _, id := range append(append([]string{}, c.EvidenceIDs...), c.CounterEvidenceIDs...) {

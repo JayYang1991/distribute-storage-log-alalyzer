@@ -1,0 +1,92 @@
+package diagnosisclient
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"dist-log-analyzer/internal/diagnosis"
+	"dist-log-analyzer/internal/model"
+)
+
+func TestCompletionValidationErrorBoundedAndRedacted(t *testing.T) {
+	const token = "rt-key-private-test-credential"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, "claims must cite platform evidence "+token+strings.Repeat("x", 4000))
+	}))
+	defer srv.Close()
+	c := Client{ManagerURL: srv.URL, Token: token}
+	err := c.call(context.Background(), "complete", map[string]string{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "claims must cite platform evidence") ||
+		!strings.Contains(err.Error(), "[REDACTED]") || strings.Contains(err.Error(), token) || len(err.Error()) > 2100 {
+		t.Fatalf("unexpected validation diagnostic: %v", err)
+	}
+	// Other operations retain their existing error surface.
+	err = c.call(context.Background(), "claim", map[string]string{}, nil)
+	if err == nil || err.Error() != "manager claim returned HTTP 400" {
+		t.Fatalf("unexpected claim diagnostic: %v", err)
+	}
+}
+
+func TestCompletionValidationCorrectionIsBoundedAndScoped(t *testing.T) {
+	for _, tc := range []struct {
+		name                                       string
+		status, rejections, wantComplete, wantFail int32
+	}{
+		{"correct rejected finding", 400, 1, 2, 0},
+		{"stop after three invalid findings", 400, 9, 3, 1},
+		{"do not retry lease conflict", 409, 9, 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var submissions, modelCalls, failures atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case strings.HasSuffix(r.URL.Path, "/complete"):
+					if submissions.Add(1) <= tc.rejections {
+						http.Error(w, "claim cites unauthorized evidence ev-foreign", int(tc.status))
+					} else {
+						fmt.Fprint(w, `{}`)
+					}
+				case strings.HasSuffix(r.URL.Path, "/fail"):
+					failures.Add(1)
+					fmt.Fprint(w, `{}`)
+				case strings.HasSuffix(r.URL.Path, "/heartbeat"):
+					fmt.Fprint(w, `{}`)
+				default:
+					if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+						fmt.Fprint(w, `{}`)
+						return
+					}
+					body, _ := io.ReadAll(r.Body)
+					if modelCalls.Add(1) > 1 && (!strings.Contains(string(body), "Previous finding rejected") || !strings.Contains(string(body), "do not expand your file scope")) {
+						t.Error("correction omitted validation reason or evidence scope")
+					}
+					answer := `{"result":{"summary":"need further evidence","verdict":"insufficient","unknowns":["missing request correlation"],"memory":"reviewed evidence"}}`
+					data, _ := json.Marshal(map[string]any{"choices": []map[string]any{{"delta": map[string]string{"content": answer}}}})
+					w.Header().Set("Content-Type", "text/event-stream")
+					fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", data)
+				}
+			}))
+			defer srv.Close()
+			c := Client{ManagerURL: srv.URL, Token: "runtime", WorkDir: t.TempDir(),
+				Executors: []Executor{{ID: "api", Kind: "api", Model: model.AIConfig{Enabled: true, Provider: "ollama", BaseURL: srv.URL, Model: "mock"}}}}
+			task := diagnosis.Task{JobID: "job", Issue: model.DiagnosisIssue{ID: "issue", Kind: "component", Component: "network"},
+				Run:   model.DiagnosisRun{ID: "run", Deadline: time.Now().Add(time.Minute)},
+				Agent: model.DiagnosisAgent{ID: "network", Executor: "remote", ExecutorID: "api"}}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			c.execute(ctx, task)
+			if submissions.Load() != tc.wantComplete || modelCalls.Load() != tc.wantComplete || failures.Load() != tc.wantFail {
+				t.Fatalf("submissions=%d models=%d failures=%d", submissions.Load(), modelCalls.Load(), failures.Load())
+			}
+		})
+	}
+}

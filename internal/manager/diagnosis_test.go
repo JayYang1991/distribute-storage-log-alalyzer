@@ -240,6 +240,22 @@ func TestDiagnosisRemoteAuthorizationAndEvidence(t *testing.T) {
 	if err != nil || len(j.Evidence) != 1 {
 		t.Fatalf("evidence not persisted: %v", err)
 	}
+	if !j.Evidence[0].Verified || !strings.Contains(w.Body.String(), `"verified":true`) {
+		t.Fatal("authoritative server evidence was marked unverified")
+	}
+	// Re-reading identical content upgrades a legacy record and keeps its ID.
+	oldID := j.Evidence[0].ID
+	if err = s.store.UpdateDiagnosis(job.ID, func(job *model.DiagnosisJob) error {
+		job.Evidence[0].Verified = false
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w = call(diagnosis.ToolRequest{Name: "read_log_context", File: "storage.log", StartLine: 1})
+	j, err = s.store.GetDiagnosis(job.ID)
+	if w.Code != 200 || err != nil || len(j.Evidence) != 1 || !j.Evidence[0].Verified || j.Evidence[0].ID != oldID {
+		t.Fatalf("legacy evidence was not verified on re-read: %d %v", w.Code, err)
+	}
 	f := model.DiagnosisFinding{Summary: "disk error observed", Verdict: "partial", Memory: "next: check propagation", Observations: []model.DiagnosisClaim{{Statement: "disk error", EvidenceIDs: []string{j.Evidence[0].ID}}}}
 	w = diagnosisRequest(s, "POST", "client/complete", "runtime-secret", map[string]interface{}{"job_id": job.ID, "run_id": task.Run.ID, "result": f, "revision": 0})
 	if w.Code != 200 {

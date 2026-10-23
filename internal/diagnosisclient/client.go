@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -64,6 +65,12 @@ type Client struct {
 
 	tasksMu     sync.RWMutex
 	activeTasks map[string]*ActiveTask
+}
+
+type completionValidationError struct{ detail string }
+
+func (e *completionValidationError) Error() string {
+	return "manager complete returned HTTP 400: " + e.detail
 }
 
 func (c *Client) trackTaskStart(task *ActiveTask) {
@@ -150,6 +157,19 @@ func (c *Client) call(ctx context.Context, op string, body interface{}, out inte
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
+		// Completion validation errors explain how an expert's finding violated
+		// the protocol. Preserve a bounded diagnostic instead of hiding the cause
+		// behind a bare HTTP 400; never include the runtime credential.
+		if op == "complete" && resp.StatusCode == http.StatusBadRequest {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+			detail := strings.TrimSpace(string(body))
+			if c.Token != "" {
+				detail = strings.ReplaceAll(detail, c.Token, "[REDACTED]")
+			}
+			if detail != "" {
+				return &completionValidationError{detail: detail}
+			}
+		}
 		return fmt.Errorf("manager %s returned HTTP %d", op, resp.StatusCode)
 	}
 	if out == nil {
@@ -838,16 +858,33 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	if session != nil {
 		execute = diagnosis.ExecuteSession
 	}
-	result, err := execute(ctx, t, complete, tool, checkpoint)
-	mu.Lock()
-	if err == nil {
+	var err error
+	for correction := 0; correction < 3; correction++ {
+		var result model.DiagnosisFinding
+		result, err = execute(ctx, t, complete, tool, checkpoint)
+		if err != nil {
+			break
+		}
 		c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {
 			task.Phase = "reporting"
 			task.CurrentAction = "诊断完成，向管理端上报分析发现与结论"
 		})
+		mu.Lock()
 		err = c.call(ctx, "complete", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "revision": revision, "result": result, "usage": usage}, nil)
+		mu.Unlock()
+		var validation *completionValidationError
+		if !errors.As(err, &validation) || correction == 2 {
+			break
+		}
+		// The rejected finding has not changed the job. Let the model correct
+		// its result within the same lease and existing server-side tool budget.
+		// In particular, peer replies never grant access to foreign evidence.
+		t.Agent.Instructions += "\nPrevious finding rejected by Manager validation: " + validation.detail +
+			"\nCorrect the finding using only registered evidence authorized for this component. " +
+			"Peer reports and verification replies do not expand your file scope. " +
+			"Do not cite evidence from another component's files; leave its conclusions for SRE synthesis."
+		_ = checkpoint("", "修正结果校验", "\n[VALIDATION CORRECTION] "+validation.detail+"\n")
 	}
-	mu.Unlock()
 	if err != nil {
 		c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {
 			task.Phase = "failed"

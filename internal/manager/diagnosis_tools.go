@@ -740,8 +740,12 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 		}
 		for n, sample := range samples {
 			duplicate := false
-			for _, old := range job.Evidence {
+			for oldIndex, old := range job.Evidence {
 				if old.File == sample.File && old.FileVersion == sample.FileVersion && old.LineStart == sample.LineStart && old.LineEnd == sample.LineEnd && old.SHA256 == sample.SHA256 {
+					// Matching a fresh authoritative read also verifies an older
+					// record without changing its stable evidence ID.
+					old.Verified = old.Verified || sample.Verified
+					job.Evidence[oldIndex] = old
 					samples[n] = old
 					duplicate = true
 					break
@@ -892,7 +896,9 @@ func (s *Server) scanDiagnosisFile(ctx context.Context, a *model.LogArchive, i m
 
 func newDiagnosisEvidence(issue, file string, start, end int64, content string) model.DiagnosisEvidence {
 	h := sha256.Sum256([]byte(content))
-	return model.DiagnosisEvidence{ID: diagnosis.ID("ev-"), IssueID: issue, File: file, LineStart: start, LineEnd: end, Content: content, SHA256: hex.EncodeToString(h[:]), CreatedAt: time.Now().UTC()}
+	// All callers supply content read by Manager or its authenticated Worker,
+	// including locally reported excerpts re-read from server materialization.
+	return model.DiagnosisEvidence{ID: diagnosis.ID("ev-"), IssueID: issue, File: file, LineStart: start, LineEnd: end, Content: content, SHA256: hex.EncodeToString(h[:]), Verified: true, CreatedAt: time.Now().UTC()}
 }
 
 func (s *Server) readDiagnosisLines(ctx context.Context, a *model.LogArchive, file string, start int) ([]string, bool, error) {
