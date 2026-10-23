@@ -7,6 +7,7 @@
   const button = (label, action) => { const node = text("button", label); node.className = "btn btn-secondary btn-sm"; node.onclick = action; return node; };
   Object.assign(app, {
     multiAgentJob: null,
+    multiAgentJobsList: [],
     multiAgentTimer: null,
     multiAgentDetailID: null,
     multiAgentConfig: null,
@@ -80,47 +81,311 @@
       }
     },
 
+    setMultiAgentMessage(msg, isError = false) {
+      const p = el("ma-message");
+      if (!p) return;
+      if (!msg) {
+        p.textContent = "";
+        p.style.display = "none";
+        return;
+      }
+      p.textContent = msg;
+      p.style.display = "block";
+      p.style.color = isError ? "var(--danger)" : "var(--text-muted)";
+      p.style.background = isError ? "rgba(239, 68, 68, 0.1)" : "rgba(148, 163, 184, 0.08)";
+    },
+
+    switchToNewDiagnosis() {
+      if (typeof this.switchDiagnosisTab === "function") {
+        this.switchDiagnosisTab("multi-agent");
+      }
+      this.toggleNewDiagnosisForm(true);
+    },
+
+    async openJobInWorkbench(id) {
+      if (typeof this.switchDiagnosisTab === "function") {
+        this.switchDiagnosisTab("multi-agent");
+      }
+      await this.selectMultiAgentJob(id);
+    },
+
+    updateMultiAgentCurrentJobBar(job) {
+      const statusPill = el("ma-current-job-status-pill");
+      const descEl = el("ma-current-job-desc");
+      const timeEl = el("ma-current-job-time");
+      if (!job) {
+        if (statusPill) {
+          statusPill.textContent = "未选择任务";
+          statusPill.style.background = "rgba(148, 163, 184, 0.15)";
+          statusPill.style.color = "var(--text-muted)";
+        }
+        if (descEl) {
+          descEl.textContent = "暂无诊断任务，请发起新诊断或从历史列表选择";
+          descEl.title = "";
+        }
+        if (timeEl) timeEl.textContent = "";
+        return;
+      }
+      const st = (job.issues && job.issues.length ? job.issues[0].status : (job.status || "todo"));
+      const label = states[st] || st;
+      if (statusPill) {
+        let bg = "rgba(148, 163, 184, 0.15)";
+        let fg = "var(--text-muted)";
+        if (st === "in_progress") { bg = "rgba(14, 165, 233, 0.2)"; fg = "#38bdf8"; }
+        else if (st === "done") { bg = "rgba(34, 197, 94, 0.2)"; fg = "#4ade80"; }
+        else if (st === "failed") { bg = "rgba(239, 68, 68, 0.2)"; fg = "#f87171"; }
+        else if (st === "blocked") { bg = "rgba(245, 158, 11, 0.2)"; fg = "#fbbf24"; }
+        else if (st === "in_review") { bg = "rgba(168, 85, 247, 0.2)"; fg = "#c084fc"; }
+        statusPill.textContent = (st === "in_progress" ? "🔄 " : (st === "done" ? "✅ " : "")) + label;
+        statusPill.style.background = bg;
+        statusPill.style.color = fg;
+      }
+      if (descEl) {
+        const textStr = job.symptom || job.title || "无故障现象描述";
+        descEl.textContent = textStr;
+        descEl.title = `${textStr} (${job.id})`;
+      }
+      if (timeEl) {
+        const timeStr = job.created_at ? new Date(job.created_at).toLocaleString() : "";
+        timeEl.textContent = `· ID: ${job.id} ${timeStr ? "· " + timeStr : ""}`;
+      }
+    },
+
+    renderMultiAgentHistoryTable() {
+      const tbody = el("ma-history-tbody");
+      const emptyCard = el("ma-history-empty");
+      const table = el("ma-history-table");
+      const badgeTotal = el("ma-history-badge-total");
+      const badgeRunning = el("ma-history-badge-running");
+      const badgeDone = el("ma-history-badge-done");
+
+      const jobs = this.multiAgentJobsList || [];
+      const total = jobs.length;
+      let runningCount = 0;
+      let doneCount = 0;
+      jobs.forEach(j => {
+        if (j.status === "in_progress") runningCount++;
+        else if (j.status === "done") doneCount++;
+      });
+
+      if (badgeTotal) badgeTotal.textContent = `共 ${total} 条`;
+      if (badgeRunning) {
+        badgeRunning.textContent = `${runningCount} 进行中`;
+        badgeRunning.style.display = runningCount > 0 ? "inline-block" : "none";
+      }
+      if (badgeDone) {
+        badgeDone.textContent = `${doneCount} 已完成`;
+        badgeDone.style.display = doneCount > 0 ? "inline-block" : "none";
+      }
+
+      if (!tbody) return;
+      tbody.replaceChildren();
+
+      if (total === 0) {
+        if (table) table.style.display = "none";
+        if (emptyCard) emptyCard.style.display = "block";
+        return;
+      }
+
+      if (table) table.style.display = "table";
+      if (emptyCard) emptyCard.style.display = "none";
+
+      jobs.forEach(job => {
+        const tr = document.createElement("tr");
+        tr.style.borderBottom = "1px solid var(--border-color)";
+
+        // 1. 任务 ID
+        const tdID = document.createElement("td");
+        tdID.style.padding = "10px 14px";
+        const code = document.createElement("code");
+        code.style.cssText = "font-size: 11px; padding: 2px 6px; background: rgba(99, 102, 241, 0.1); color: #818cf8; border-radius: 4px; user-select: all;";
+        code.textContent = job.id;
+        code.title = `任务唯一标识: ${job.id}`;
+        tdID.append(code);
+        tr.append(tdID);
+
+        // 2. 故障现象描述
+        const tdTitle = document.createElement("td");
+        tdTitle.style.padding = "10px 14px";
+        const titleLink = document.createElement("a");
+        titleLink.href = "javascript:void(0)";
+        titleLink.style.cssText = "font-weight: 600; color: var(--text-primary); text-decoration: none; cursor: pointer; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.4;";
+        titleLink.textContent = job.title || "无故障现象描述";
+        titleLink.title = `点击直接进入协同推演工作台: ${job.title || job.id}`;
+        titleLink.onclick = () => this.openJobInWorkbench(job.id);
+        tdTitle.append(titleLink);
+        tr.append(tdTitle);
+
+        // 3. 状态 Badge
+        const tdStatus = document.createElement("td");
+        tdStatus.style.padding = "10px 14px";
+        const statusSpan = document.createElement("span");
+        statusSpan.className = "ma-badge-pill";
+        statusSpan.style.fontSize = "11px";
+        const st = job.status || "todo";
+        const stLabel = states[st] || st;
+        if (st === "in_progress") {
+          statusSpan.style.background = "rgba(14, 165, 233, 0.15)";
+          statusSpan.style.color = "#38bdf8";
+          statusSpan.textContent = "🔄 进行中";
+        } else if (st === "done") {
+          statusSpan.style.background = "rgba(34, 197, 94, 0.15)";
+          statusSpan.style.color = "#4ade80";
+          statusSpan.textContent = "✅ 已完成";
+        } else if (st === "failed") {
+          statusSpan.style.background = "rgba(239, 68, 68, 0.15)";
+          statusSpan.style.color = "#f87171";
+          statusSpan.textContent = "❌ 失败";
+        } else if (st === "blocked") {
+          statusSpan.style.background = "rgba(245, 158, 11, 0.15)";
+          statusSpan.style.color = "#fbbf24";
+          statusSpan.textContent = "⚠️ 阻塞";
+        } else if (st === "in_review") {
+          statusSpan.style.background = "rgba(168, 85, 247, 0.15)";
+          statusSpan.style.color = "#c084fc";
+          statusSpan.textContent = "🧐 待审阅";
+        } else if (st === "cancelled") {
+          statusSpan.style.background = "rgba(148, 163, 184, 0.15)";
+          statusSpan.style.color = "#94a3b8";
+          statusSpan.textContent = "🚫 已取消";
+        } else {
+          statusSpan.style.background = "rgba(148, 163, 184, 0.15)";
+          statusSpan.style.color = "var(--text-muted)";
+          statusSpan.textContent = stLabel;
+        }
+        tdStatus.append(statusSpan);
+        tr.append(tdStatus);
+
+        // 4. 优先级
+        const tdPriority = document.createElement("td");
+        tdPriority.style.padding = "10px 14px";
+        const priLabels = { 0: "普通", 1: "较高", 2: "高", 3: "紧急" };
+        const priColors = { 0: "var(--text-muted)", 1: "#38bdf8", 2: "#fbbf24", 3: "#f87171" };
+        const priVal = job.priority || 0;
+        const priSpan = document.createElement("span");
+        priSpan.style.fontSize = "12px";
+        priSpan.style.fontWeight = priVal >= 2 ? "600" : "normal";
+        priSpan.style.color = priColors[priVal] || "var(--text-muted)";
+        priSpan.textContent = priLabels[priVal] || `P${priVal}`;
+        tdPriority.append(priSpan);
+        tr.append(tdPriority);
+
+        // 5. 子任务 / Issue
+        const tdIssues = document.createElement("td");
+        tdIssues.style.padding = "10px 14px";
+        const issueCount = job.issue_count !== undefined ? job.issue_count : (job.issues ? job.issues.length : 0);
+        tdIssues.textContent = `${issueCount} 个子任务`;
+        tdIssues.style.fontSize = "12px";
+        tdIssues.style.color = "var(--text-muted)";
+        tr.append(tdIssues);
+
+        // 6. 异常 / 警示
+        const tdProblems = document.createElement("td");
+        tdProblems.style.padding = "10px 14px";
+        const probCount = job.problem_count || 0;
+        const unvCount = job.unverified_count || 0;
+        if (probCount > 0 || unvCount > 0) {
+          const probBadge = document.createElement("span");
+          probBadge.className = "ma-badge-pill";
+          probBadge.style.cssText = "font-size: 11px; background: rgba(245, 158, 11, 0.15); color: #fbbf24;";
+          probBadge.textContent = `⚠️ 告警 ${probCount}${unvCount ? " / 未验证 " + unvCount : ""}`;
+          tdProblems.append(probBadge);
+        } else {
+          const okSpan = document.createElement("span");
+          okSpan.style.cssText = "font-size: 12px; color: #4ade80;";
+          okSpan.textContent = "✔️ 正常";
+          tdProblems.append(okSpan);
+        }
+        tr.append(tdProblems);
+
+        // 7. 创建时间
+        const tdTime = document.createElement("td");
+        tdTime.style.padding = "10px 14px";
+        tdTime.style.fontSize = "12px";
+        tdTime.style.color = "var(--text-dim)";
+        tdTime.textContent = job.created_at ? new Date(job.created_at).toLocaleString() : "-";
+        tr.append(tdTime);
+
+        // 8. 操作按钮
+        const tdActions = document.createElement("td");
+        tdActions.style.padding = "10px 14px";
+        tdActions.style.textAlign = "center";
+        const actWrap = document.createElement("div");
+        actWrap.style.cssText = "display: flex; gap: 6px; justify-content: center; align-items: center;";
+
+        const btnOpen = document.createElement("button");
+        btnOpen.type = "button";
+        btnOpen.className = "btn btn-primary btn-xs";
+        btnOpen.style.cssText = "padding: 3px 8px; font-size: 11px; display: inline-flex; align-items: center; gap: 3px;";
+        btnOpen.textContent = "🔍 查看推演";
+        btnOpen.title = "在协同推演工作台中查看任务流与智能体工作区";
+        btnOpen.onclick = () => this.openJobInWorkbench(job.id);
+        actWrap.append(btnOpen);
+
+        const btnDel = document.createElement("button");
+        btnDel.type = "button";
+        btnDel.className = "btn btn-danger btn-xs";
+        btnDel.style.cssText = "padding: 3px 8px; font-size: 11px; display: inline-flex; align-items: center; gap: 3px;";
+        btnDel.textContent = "🗑️ 删除";
+        btnDel.title = "彻底删除此诊断记录";
+        btnDel.onclick = () => this.deleteMultiAgentJobByID(job.id, job.title || job.id);
+        actWrap.append(btnDel);
+
+        tdActions.append(actWrap);
+        tr.append(tdActions);
+
+        tbody.append(tr);
+      });
+    },
+
     async loadArchiveMultiAgentHistory(archiveID, showNewForm = false) {
       if (!archiveID) archiveID = this.currentDiagnosisArchiveID || this.currentArchiveId;
-      if (!archiveID) return;
+      if (!archiveID) {
+        this.setMultiAgentMessage("");
+        return;
+      }
       try {
+        this.setMultiAgentMessage("正在加载诊断历史记录...");
         const jobs = await this.multiAgentRequest(`jobs?archive_id=${encodeURIComponent(archiveID)}`);
+        this.multiAgentJobsList = Array.isArray(jobs) ? jobs : [];
         const select = el("ma-job-select");
         const deleteBtn = el("btn-ma-delete-job");
-        if (!select) return;
-        select.replaceChildren();
+        if (select) {
+          select.replaceChildren();
+          if (!this.multiAgentJobsList.length) {
+            const opt = text("option", "暂无历史诊断记录");
+            opt.value = "";
+            select.append(opt);
+          } else {
+            this.multiAgentJobsList.forEach(job => {
+              const opt = text("option", `${job.title || job.id} (${job.id})`);
+              opt.value = job.id;
+              select.append(opt);
+            });
+          }
+        }
 
-        if (!jobs || jobs.length === 0) {
-          const opt = text("option", "暂无历史诊断记录 (请发起新诊断)");
-          opt.value = "";
-          select.append(opt);
+        // Render historical table in the history tab
+        this.renderMultiAgentHistoryTable();
+
+        if (!this.multiAgentJobsList || this.multiAgentJobsList.length === 0) {
           if (deleteBtn) deleteBtn.disabled = true;
           this.multiAgentJob = null;
           this.renderMultiAgentJob();
-          el("ma-message").textContent = "当前日志包暂无诊断记录。请在上方输入故障现象描述，启动 SRE 多 Agent 协同推演。";
+          this.setMultiAgentMessage("当前日志包暂无诊断记录。请在上方输入故障现象描述，启动 SRE 多 Agent 协同推演。");
           this.toggleNewDiagnosisForm(true);
           return;
         }
 
-        jobs.forEach(job => {
-          const timeStr = job.created_at ? new Date(job.created_at).toLocaleString() : "";
-          const statusStr = states[job.status] || job.status;
-          const titleStr = (job.title || "无故障现象描述").substring(0, 30);
-          const label = `${timeStr} · ${statusStr} · ${titleStr} (${job.id})`;
-          const option = text("option", label);
-          option.value = job.id;
-          select.append(option);
-        });
-
         let targetJobID = "";
-        if (this.multiAgentJob && jobs.some(j => j.id === this.multiAgentJob.id)) {
+        if (this.multiAgentJob && this.multiAgentJobsList.some(j => j.id === this.multiAgentJob.id)) {
           targetJobID = this.multiAgentJob.id;
         } else {
-          const runningJob = jobs.find(j => j.status === "in_progress" || j.status === "todo");
-          targetJobID = runningJob ? runningJob.id : jobs[0].id;
+          const runningJob = this.multiAgentJobsList.find(j => j.status === "in_progress" || j.status === "todo");
+          targetJobID = runningJob ? runningJob.id : this.multiAgentJobsList[0].id;
         }
 
-        select.value = targetJobID;
+        if (select) select.value = targetJobID;
         if (deleteBtn) deleteBtn.disabled = !targetJobID;
         if (showNewForm) {
           this.toggleNewDiagnosisForm(true);
@@ -128,25 +393,28 @@
           this.toggleNewDiagnosisForm(false);
         }
         await this.selectMultiAgentJob(targetJobID);
+        this.setMultiAgentMessage("");
       } catch (error) {
-        el("ma-message").textContent = "加载诊断历史失败: " + error.message;
+        this.setMultiAgentMessage("加载诊断历史失败: " + error.message, true);
       }
     },
 
-    async deleteCurrentMultiAgentJob() {
-      const job = this.multiAgentJob;
-      if (!job || !job.id) return;
-      if (!confirm(`确定要彻底删除该诊断记录【${job.title || job.id}】吗？删除后数据不可恢复。`)) {
+    async deleteMultiAgentJobByID(jobID, title) {
+      if (!jobID) return;
+      if (!confirm(`确定要彻底删除该诊断记录【${title || jobID}】吗？删除后数据不可恢复。`)) {
         return;
       }
       try {
-        await this.multiAgentRequest(`jobs/${encodeURIComponent(job.id)}`, "DELETE");
+        await this.multiAgentRequest(`jobs/${encodeURIComponent(jobID)}`, "DELETE");
         if (this.showToast) {
           this.showToast("诊断记录已彻底删除", "success");
         } else {
           alert("诊断记录已彻底删除");
         }
-        this.multiAgentJob = null;
+        if (this.multiAgentJob && this.multiAgentJob.id === jobID) {
+          this.multiAgentJob = null;
+          this.renderMultiAgentJob();
+        }
         await this.loadArchiveMultiAgentHistory(this.currentDiagnosisArchiveID || this.currentArchiveId);
       } catch (err) {
         if (this.showToast) {
@@ -155,6 +423,12 @@
           alert("删除诊断记录失败: " + err.message);
         }
       }
+    },
+
+    async deleteCurrentMultiAgentJob() {
+      const job = this.multiAgentJob;
+      if (!job || !job.id) return;
+      return this.deleteMultiAgentJobByID(job.id, job.symptom || job.title);
     },
 
     async createMultiAgentDiagnosis() {
@@ -204,36 +478,55 @@
 
     async selectMultiAgentJob(id) {
       clearTimeout(this.multiAgentTimer);
-      el("ma-job-select").value = id;
+      const select = el("ma-job-select");
+      if (select) select.value = id || "";
       const deleteBtn = el("btn-ma-delete-job");
       if (deleteBtn) deleteBtn.disabled = !id;
-      if (!id) { this.multiAgentJob = null; this.renderMultiAgentJob(); return; }
+      if (!id) {
+        this.multiAgentJob = null;
+        this.renderMultiAgentJob();
+        this.setMultiAgentMessage("");
+        return;
+      }
       try {
         const job = await this.multiAgentRequest("jobs/" + encodeURIComponent(id));
-        if (el("ma-job-select").value !== id) return;
+        if (select && select.value !== id) return;
         const prevJob = this.multiAgentJob;
         this.multiAgentJob = job;
 
+        const prevIssues = (prevJob && prevJob.issues) || [];
+        const currIssues = (job && job.issues) || [];
+        const prevRuns = (prevJob && prevJob.runs) || [];
+        const currRuns = (job && job.runs) || [];
+        const prevProblems = (prevJob && prevJob.problems) || [];
+        const currProblems = (job && job.problems) || [];
+
         const structuralChanged = !prevJob || prevJob.id !== job.id ||
           prevJob.status !== job.status ||
-          (prevJob.issues || []).length !== (job.issues || []).length ||
-          (prevJob.problems || []).length !== (job.problems || []).length ||
-          (prevJob.runs || []).length !== (job.runs || []).length ||
-          (prevJob.runs || []).some((run, idx) => run.status !== job.runs[idx]?.status) ||
-          prevJob.issues.some((issue, idx) => issue.status !== job.issues[idx]?.status || issue.phase !== job.issues[idx]?.phase);
+          prevIssues.length !== currIssues.length ||
+          prevProblems.length !== currProblems.length ||
+          prevRuns.length !== currRuns.length ||
+          prevRuns.some((run, idx) => run.status !== currRuns[idx]?.status) ||
+          prevIssues.some((issue, idx) => issue.status !== currIssues[idx]?.status || issue.phase !== currIssues[idx]?.phase);
 
-        if (structuralChanged || !el("ma-issues").childElementCount) {
+        if (structuralChanged || !el("ma-issues") || !el("ma-issues").childElementCount) {
           this.renderMultiAgentJob();
         } else {
           this.updateMultiAgentLiveProgress();
         }
 
-        if (job.issues[0].status === "in_progress" && this.isMultiAgentCenterVisible()) {
-          const hasRunning = (job.runs || []).some(run => run.status === "running");
+        // Successfully loaded and rendered job: clear any loading/error message
+        this.setMultiAgentMessage("");
+
+        const isRunning = currIssues.length > 0 && currIssues[0].status === "in_progress";
+        if (isRunning && this.isMultiAgentCenterVisible()) {
+          const hasRunning = currRuns.some(run => run.status === "running");
           const interval = hasRunning ? 1500 : 3000;
           this.multiAgentTimer = setTimeout(() => this.selectMultiAgentJob(id), interval);
         }
-      } catch (error) { el("ma-message").textContent = error.message; }
+      } catch (error) {
+        this.setMultiAgentMessage("加载诊断任务失败: " + error.message, true);
+      }
     },
 
     getAgentAvatar(agentId, role) {
@@ -397,10 +690,13 @@
       const problems = el("ma-problems");
       if (problems) problems.replaceChildren();
 
+      const isRunning = job && job.issues && job.issues.length > 0 && job.issues[0].status === "in_progress";
       const cancelBtn = el("ma-cancel");
-      if (cancelBtn) cancelBtn.disabled = !job || job.issues[0].status !== "in_progress";
+      if (cancelBtn) cancelBtn.disabled = !isRunning;
       const deleteBtn = el("btn-ma-delete-job");
       if (deleteBtn) deleteBtn.disabled = !job;
+
+      this.updateMultiAgentCurrentJobBar(job);
 
       if (!job) {
         const countBadge = el("ma-issue-count-badge");
@@ -410,6 +706,8 @@
         el("ma-metrics-ribbon")?.replaceChildren();
         return;
       }
+
+      this.setMultiAgentMessage("");
 
       // 1. Squad Cockpit Ribbon & Pipeline Metrics
       this.renderMultiAgentSquadRibbon(job);

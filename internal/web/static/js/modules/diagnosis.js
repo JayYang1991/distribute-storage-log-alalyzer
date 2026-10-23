@@ -11,9 +11,13 @@
   switchDiagnosisTab(tab) {
     this.activeDiagnosisSubTab = tab;
     const isMA = tab === 'multi-agent';
+    const isHistory = tab === 'history';
+    const isRules = tab === 'rules';
     const btnMA = document.getElementById("diag-tab-btn-multi-agent");
+    const btnHistory = document.getElementById("diag-tab-btn-history");
     const btnRules = document.getElementById("diag-tab-btn-rules");
     const viewMA = document.getElementById("diag-view-multi-agent");
+    const viewHistory = document.getElementById("diag-view-history");
     const viewRules = document.getElementById("diag-view-rules");
     const btnRe = document.getElementById("btn-re-diagnose");
 
@@ -21,15 +25,22 @@
       btnMA.classList.toggle("btn-primary", isMA);
       btnMA.classList.toggle("btn-secondary", !isMA);
     }
+    if (btnHistory) {
+      btnHistory.classList.toggle("btn-primary", isHistory);
+      btnHistory.classList.toggle("btn-secondary", !isHistory);
+    }
     if (btnRules) {
-      btnRules.classList.toggle("btn-primary", !isMA);
-      btnRules.classList.toggle("btn-secondary", isMA);
+      btnRules.classList.toggle("btn-primary", isRules);
+      btnRules.classList.toggle("btn-secondary", !isRules);
     }
     if (viewMA) viewMA.style.display = isMA ? "flex" : "none";
-    if (viewRules) viewRules.style.display = isMA ? "none" : "block";
-    if (btnRe) btnRe.style.display = isMA ? "none" : "inline-flex";
+    if (viewHistory) viewHistory.style.display = isHistory ? "flex" : "none";
+    if (viewRules) viewRules.style.display = isRules ? "block" : "none";
+    if (btnRe) btnRe.style.display = isRules ? "inline-flex" : "none";
 
-    if (!isMA && this.currentDiagnosisArchiveID) {
+    if (isHistory && typeof this.renderMultiAgentHistoryTable === "function") {
+      this.renderMultiAgentHistoryTable();
+    } else if (isRules && this.currentDiagnosisArchiveID) {
       this.loadRulesDiagnosisReport(this.currentDiagnosisArchiveID);
     }
   },
