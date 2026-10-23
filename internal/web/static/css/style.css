@@ -5598,6 +5598,59 @@ th.sortable-th.sorted-desc .sort-indicator {
   word-break: break-all;
 }
 
+/* SRE 因果依赖流 (DAG Flow Stepper) */
+.ma-dag-ribbon {
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  padding: 10px 14px;
+  margin-bottom: 12px;
+}
+
+.ma-dag-nodes {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+
+.ma-dag-node {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.18s cubic-bezier(0.4, 0, 0.2, 1);
+  font-size: 12px;
+  color: var(--text-primary);
+  user-select: none;
+}
+
+.ma-dag-node:hover {
+  border-color: #6366f1;
+  background: rgba(99, 102, 241, 0.08);
+  transform: translateY(-1px);
+  box-shadow: 0 2px 8px rgba(99, 102, 241, 0.12);
+}
+
+.ma-dag-node.active {
+  border-color: #6366f1;
+  background: rgba(99, 102, 241, 0.14);
+  box-shadow: 0 0 0 1.5px #6366f1;
+}
+
+.ma-dag-arrow {
+  color: var(--text-dim);
+  font-size: 13px;
+  user-select: none;
+  font-weight: bold;
+}
+
 
 
 

@@ -19,10 +19,15 @@
     multiAgentPreviewLastData: null,
     multiAgentRuntimes: [],
     multiAgentInspectorTab: "thread",
+    multiAgentUserTabSelected: false,
+    currentPeekEvidenceID: null,
     multiAgentFilterAgentID: null,
     multiAgentEvidenceFilter: "all",
 
-    switchMultiAgentInspectorTab(tab) {
+    switchMultiAgentInspectorTab(tab, userInitiated = true) {
+      if (userInitiated) {
+        this.multiAgentUserTabSelected = true;
+      }
       this.multiAgentInspectorTab = tab || "thread";
       const tabs = document.querySelectorAll(".ma-inspector-tab-btn");
       tabs.forEach(btn => {
@@ -120,6 +125,177 @@
       if (icon) icon.textContent = targetState ? "▾" : "▸";
       const btn = el("btn-toggle-guidance");
       if (btn) btn.textContent = targetState ? "收起" : "展开";
+    },
+
+    scrollToBlackboard() {
+      this.toggleBlackboardCard(true);
+      this.toggleBlackboardSection("events", true);
+      this.toggleBlackboardSection("hypotheses", true);
+      const card = el("ma-blackboard-card");
+      if (card) {
+        card.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    },
+
+    injectContextualGuidance(contextText) {
+      this.toggleGuidanceCard(true);
+      const input = el("ma-guidance-input");
+      if (input) {
+        input.value = contextText || "";
+        const card = el("ma-guidance-card");
+        if (card) {
+          card.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+        input.focus();
+        input.setSelectionRange(input.value.length, input.value.length);
+      }
+    },
+
+    peekDiagnosisEvidence(evID) {
+      if (!evID) return;
+      this.currentPeekEvidenceID = evID;
+      const job = this.multiAgentJob;
+      let ev = (job?.evidence || []).find(e => e.id === evID);
+      if (!ev && job?.issues) {
+        for (const iss of job.issues) {
+          const found = (iss.result?.evidence || []).find(e => e.id === evID);
+          if (found) { ev = found; break; }
+        }
+      }
+      if (!ev) {
+        ev = {
+          id: evID,
+          component: "SRE",
+          file: "(未定位到具体文件路径)",
+          start_line: 0,
+          content: `未在当前任务缓存中找到证据条目 ${evID} 的文本快照。请在右侧检查器的“权威证据”面板中刷新查看。`
+        };
+      }
+
+      const titleEl = el("peek-evidence-title");
+      if (titleEl) titleEl.textContent = `权威证据快照 #${ev.id}`;
+      const idEl = el("peek-evidence-id");
+      if (idEl) idEl.textContent = ev.id;
+      const compEl = el("peek-evidence-component");
+      if (compEl) compEl.textContent = ev.component || "SRE / 全局";
+      const badgeEl = el("peek-evidence-component-badge");
+      if (badgeEl) badgeEl.textContent = ev.component || "SRE";
+      const fileEl = el("peek-evidence-file");
+      if (fileEl) fileEl.textContent = ev.file || "(未绑定具体文件)";
+      const lineEl = el("peek-evidence-line");
+      if (lineEl) lineEl.textContent = ev.start_line ? `第 ${ev.start_line}${ev.end_line ? ` - ${ev.end_line}` : ""} 行` : "N/A";
+      const contentEl = el("peek-evidence-content");
+      if (contentEl) contentEl.textContent = ev.content || ev.summary || "(无原始日志快照内容)";
+
+      this.openModal("modal-diagnosis-evidence-peek");
+    },
+
+    goToEvidenceTabFromPeek() {
+      this.closeModal("modal-diagnosis-evidence-peek");
+      this.switchMultiAgentInspectorTab("evidence", true);
+      const targetPill = document.querySelector(`.ma-evidence-card[data-evidence-id="${this.currentPeekEvidenceID}"]`);
+      if (targetPill) {
+        targetPill.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    },
+
+    renderMultiAgentDAGRibbon(job) {
+      const ribbon = el("ma-dag-ribbon");
+      if (!ribbon) return;
+      if (!job || !job.issues || !job.issues.length) {
+        ribbon.style.display = "none";
+        return;
+      }
+      ribbon.style.display = "block";
+
+      const total = job.issues.length;
+      const done = job.issues.filter(i => ["done", "blocked", "failed", "cancelled"].includes(i.status)).length;
+      const running = job.issues.filter(i => i.status === "in_progress").length;
+      const sumEl = el("ma-dag-flow-summary");
+      if (sumEl) sumEl.textContent = `${total} 个编排任务节点 · ${done} 完成 · ${running} 进行中`;
+
+      const nodesContainer = el("ma-dag-nodes");
+      if (!nodesContainer) return;
+      nodesContainer.replaceChildren();
+
+      // Topological sorting: root -> component / verification -> synthesis
+      const rootIssues = job.issues.filter(i => i.kind === "root" || (!i.parent_id && i.kind !== "synthesis"));
+      const midIssues = job.issues.filter(i => i.kind !== "root" && i.kind !== "synthesis" && (i.parent_id || rootIssues.every(r => r.id !== i.id)));
+      const synthIssues = job.issues.filter(i => i.kind === "synthesis");
+      const orderedIssues = [...rootIssues, ...midIssues, ...synthIssues];
+
+      orderedIssues.forEach((issue, idx) => {
+        if (idx > 0) {
+          const arrow = document.createElement("span");
+          arrow.className = "ma-dag-arrow";
+          arrow.textContent = "➔";
+          nodesContainer.append(arrow);
+        }
+
+        const node = document.createElement("div");
+        node.className = "ma-dag-node" + (issue.id === this.multiAgentDetailID ? " active" : "");
+        node.dataset.issueId = issue.id;
+
+        // Choose appropriate icon
+        let icon = "🧩";
+        const aid = (issue.agent_id || "").toLowerCase();
+        const tit = (issue.title || "").toLowerCase();
+        if (issue.kind === "synthesis") {
+          icon = "🎯";
+        } else if (issue.kind === "root") {
+          icon = "🚨";
+        } else if (issue.kind === "verification") {
+          icon = "🤝";
+        } else if (aid.includes("storage") || tit.includes("存储") || tit.includes("io") || tit.includes("disk")) {
+          icon = "💾";
+        } else if (aid.includes("net") || tit.includes("网络") || tit.includes("rpc") || tit.includes("tcp")) {
+          icon = "🌐";
+        } else if (aid.includes("meta") || tit.includes("元数据") || tit.includes("mds")) {
+          icon = "📑";
+        } else if (aid.includes("os") || tit.includes("系统") || tit.includes("内核")) {
+          icon = "🖥️";
+        }
+
+        // Status text and style
+        let statusHtml = '<span style="color:var(--text-dim);">待处理</span>';
+        if (issue.status === "in_progress") {
+          statusHtml = '<span style="color:#10b981; font-weight:600;">🟢 分析中</span>';
+        } else if (["in_review", "done"].includes(issue.status)) {
+          statusHtml = issue.unverified ? '<span style="color:#f59e0b;">⚠️ 缺口</span>' : '<span style="color:#10b981;">✅ 完成</span>';
+        } else if (issue.status === "blocked") {
+          statusHtml = '<span style="color:#ef4444; font-weight:600;">🔴 阻塞</span>';
+        } else if (issue.phase === "waiting_verification") {
+          statusHtml = '<span style="color:#8b5cf6;">🟣 互证中</span>';
+        }
+
+        const agent = job.config?.agents?.find(a => a.id === issue.agent_id);
+        const agentName = agent?.name || issue.agent_id || "专家";
+
+        node.innerHTML = `
+          <span>${icon}</span>
+          <span style="font-weight: 600; max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="#${issue.id} ${issue.title}">#${issue.id} ${agentName}</span>
+          <span>${statusHtml}</span>
+        `;
+
+        node.onclick = () => {
+          this.multiAgentDetailID = issue.id;
+          this.multiAgentUserTabSelected = false; // Reset to allow adaptive focus for newly chosen issue
+          document.querySelectorAll(".ma-issue-card").forEach(c => c.classList.toggle("selected", c.dataset.issueId === issue.id));
+          this.updateMultiAgentDAGRibbonActive();
+          this.renderMultiAgentDetail(true);
+          const targetCard = document.querySelector(`.ma-issue-card[data-issue-id="${issue.id}"]`);
+          if (targetCard) targetCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        };
+
+        nodesContainer.append(node);
+      });
+    },
+
+    updateMultiAgentDAGRibbonActive() {
+      const currentID = this.multiAgentDetailID;
+      document.querySelectorAll(".ma-dag-node").forEach(node => {
+        node.classList.toggle("active", node.dataset.issueId === currentID);
+      });
     },
 
     async refreshCurrentArchiveDiagnoses() {
@@ -917,6 +1093,7 @@
       // 1. Squad Cockpit Ribbon & Pipeline Metrics
       this.renderMultiAgentSquadRibbon(job);
       this.renderMultiAgentMetricsRibbon(job);
+      this.renderMultiAgentDAGRibbon(job);
 
       // 2. Problems & Warnings
       if (problems && (job.problems || []).length) {
@@ -953,6 +1130,7 @@
       const buildCard = (issue, depth) => {
         const card = document.createElement("div");
         card.className = "ma-issue-card" + (issue.id === this.multiAgentDetailID ? " selected" : "");
+        card.dataset.issueId = issue.id;
         if (depth > 0) {
           card.style.marginLeft = `${depth * 18}px`;
         }
@@ -1038,12 +1216,28 @@
           sub.append(runSpan);
         }
 
+        const injectBtn = document.createElement("button");
+        injectBtn.type = "button";
+        injectBtn.className = "btn btn-secondary btn-xs";
+        injectBtn.style.padding = "1px 6px";
+        injectBtn.style.fontSize = "10.5px";
+        injectBtn.style.marginLeft = "auto";
+        injectBtn.title = "针对此任务快速注入专家线索到协同输入框";
+        injectBtn.textContent = "💬 注入线索";
+        injectBtn.onclick = (e) => {
+          e.stopPropagation();
+          this.injectContextualGuidance(`[针对任务 #${issue.id} · ${issue.title}] 补充线索: `);
+        };
+        sub.append(injectBtn);
+
         card.append(top, titleEl, sub);
 
         card.onclick = () => {
           this.multiAgentDetailID = issue.id;
+          this.multiAgentUserTabSelected = false; // Reset to allow adaptive focus for newly chosen issue
           document.querySelectorAll(".ma-issue-card").forEach(c => c.classList.remove("selected"));
           card.classList.add("selected");
+          this.updateMultiAgentDAGRibbonActive();
           this.renderMultiAgentDetail(true);
         };
         return card;
@@ -1102,6 +1296,8 @@
         const events = bb.events || [];
         const hypotheses = bb.hypotheses || [];
         if (stats) stats.textContent = `事件 ${events.length} 条 · 假设 ${hypotheses.length} 项`;
+        const hudBbStats = el("ma-hud-bb-stats");
+        if (hudBbStats) hudBbStats.textContent = String(events.length + hypotheses.length);
 
         const eventsBadge = el("ma-bb-events-badge");
         if (eventsBadge) eventsBadge.textContent = String(events.length);
@@ -1218,7 +1414,13 @@
                 ev.evidence_ids.forEach(eid => {
                   const pill = document.createElement("span");
                   pill.className = "ma-bb-evidence-pill";
+                  pill.style.cursor = "pointer";
+                  pill.title = "点击快速透视原始日志证据快照";
                   pill.textContent = `🔍 ${eid}`;
+                  pill.onclick = (e) => {
+                    e.stopPropagation();
+                    this.peekDiagnosisEvidence(eid);
+                  };
                   evContainer.append(pill);
                 });
                 item.append(evContainer);
@@ -1277,58 +1479,35 @@
               statusBadge.className = "badge";
               statusBadge.style.fontSize = "10.5px";
               statusBadge.style.fontWeight = "600";
-              const s = h.status || "proposed";
-              if (s === "verified") {
-                statusBadge.style.background = "rgba(34, 197, 94, 0.15)";
-                statusBadge.style.color = "#4ade80";
-                statusBadge.style.border = "1px solid rgba(34, 197, 94, 0.3)";
-                statusBadge.textContent = "✅ 已验证";
-              } else if (s === "refuted") {
-                statusBadge.style.background = "rgba(239, 68, 68, 0.15)";
-                statusBadge.style.color = "#f87171";
-                statusBadge.style.border = "1px solid rgba(239, 68, 68, 0.3)";
-                statusBadge.textContent = "❌ 已驳回";
-              } else if (s === "insufficient") {
-                statusBadge.style.background = "rgba(168, 85, 247, 0.15)";
-                statusBadge.style.color = "#c084fc";
-                statusBadge.style.border = "1px solid rgba(168, 85, 247, 0.3)";
-                statusBadge.textContent = "⚠️ 证据不足";
-              } else {
-                statusBadge.style.background = "rgba(245, 158, 11, 0.15)";
-                statusBadge.style.color = "#fbbf24";
-                statusBadge.style.border = "1px solid rgba(245, 158, 11, 0.3)";
-                statusBadge.textContent = "💡 探索中";
-              }
-              leftMeta.append(statusBadge);
+                    // Toggle and feedback buttons for hypothesis item
+              const actionRow = document.createElement("div");
+              actionRow.style.display = "flex";
+              actionRow.style.gap = "4px";
+              actionRow.style.alignItems = "center";
 
-              if (h.component) {
-                const compBadge = document.createElement("span");
-                compBadge.className = "badge";
-                compBadge.style.fontSize = "10.5px";
-                compBadge.style.background = "rgba(56, 189, 248, 0.12)";
-                compBadge.style.color = "#38bdf8";
-                compBadge.style.border = "1px solid rgba(56, 189, 248, 0.25)";
-                compBadge.textContent = h.component;
-                leftMeta.append(compBadge);
-              }
+              const injectHypBtn = document.createElement("button");
+              injectHypBtn.type = "button";
+              injectHypBtn.className = "btn btn-secondary btn-xs";
+              injectHypBtn.style.padding = "1px 6px";
+              injectHypBtn.style.fontSize = "10px";
+              injectHypBtn.title = "针对此假设注入专家线索或反馈";
+              injectHypBtn.textContent = "💬 注入反馈";
+              injectHypBtn.onclick = (e) => {
+                e.stopPropagation();
+                const snippet = (h.statement || "").slice(0, 32);
+                this.injectContextualGuidance(`[针对假设 "${snippet}..." 补充线索/质询] `);
+              };
+              actionRow.append(injectHypBtn);
 
-              if (h.confidence !== undefined && h.confidence !== null && h.confidence > 0) {
-                const confBadge = document.createElement("span");
-                confBadge.style.fontSize = "11px";
-                confBadge.style.color = "var(--text-dim)";
-                confBadge.textContent = `置信度: ${(h.confidence * 100).toFixed(0)}%`;
-                leftMeta.append(confBadge);
-              }
-              header.append(leftMeta);
-
-              // Toggle button for hypothesis item
               const toggleItemBtn = document.createElement("button");
               toggleItemBtn.type = "button";
               toggleItemBtn.className = "btn btn-secondary btn-xs";
               toggleItemBtn.style.padding = "1px 6px";
               toggleItemBtn.style.fontSize = "10px";
               toggleItemBtn.textContent = "折叠";
-              header.append(toggleItemBtn);
+              actionRow.append(toggleItemBtn);
+
+              header.append(actionRow);
 
               item.append(header);
 
@@ -1363,7 +1542,13 @@
                 h.evidence_ids.forEach(eid => {
                   const pill = document.createElement("span");
                   pill.className = "ma-bb-evidence-pill";
+                  pill.style.cursor = "pointer";
+                  pill.title = "点击快速透视原始日志证据快照";
                   pill.textContent = `🔍 ${eid}`;
+                  pill.onclick = (e) => {
+                    e.stopPropagation();
+                    this.peekDiagnosisEvidence(eid);
+                  };
                   supRow.append(pill);
                 });
                 detailsEl.append(supRow);
@@ -1383,7 +1568,13 @@
                 h.counter_evidence_ids.forEach(eid => {
                   const pill = document.createElement("span");
                   pill.className = "ma-bb-counter-evidence-pill";
+                  pill.style.cursor = "pointer";
+                  pill.title = "点击快速透视原始日志证据快照";
                   pill.textContent = `❌ ${eid}`;
+                  pill.onclick = (e) => {
+                    e.stopPropagation();
+                    this.peekDiagnosisEvidence(eid);
+                  };
                   cntRow.append(pill);
                 });
                 detailsEl.append(cntRow);
@@ -1548,16 +1739,33 @@
         tabTerminalDot.style.display = (activeRun?.status === "running") ? "inline" : "none";
       }
 
-      // Auto-fallback active tab if selected tab has no content
+      // Adaptive focus by status if the user hasn't explicitly chosen a tab for this inspection
       let activeTab = this.multiAgentInspectorTab || "thread";
-      if (activeTab === "thread" && !messages.length && activeRun?.status === "running") {
-        activeTab = "terminal";
+      if (!this.multiAgentUserTabSelected) {
+        if (issue.status === "in_progress") {
+          activeTab = "terminal";
+        } else if (issue.status === "done" || (issue.result && (issue.result.summary || issue.result.root_cause)) || (issue.findings && issue.findings.length)) {
+          activeTab = "findings";
+        } else if (messages.length > 0) {
+          activeTab = "thread";
+        } else if (evidence.length > 0) {
+          activeTab = "evidence";
+        } else {
+          activeTab = "findings";
+        }
+        this.multiAgentInspectorTab = activeTab;
+      } else {
+        // Auto-fallback active tab if selected tab has no content
+        if (activeTab === "thread" && !messages.length && activeRun?.status === "running") {
+          activeTab = "terminal";
+        }
       }
 
       // Sync active tab buttons
       document.querySelectorAll(".ma-inspector-tab-btn").forEach(btn => {
         btn.classList.toggle("active", btn.dataset.tab === activeTab);
       });
+      this.updateMultiAgentDAGRibbonActive();
 
       detail.replaceChildren();
 
@@ -1767,8 +1975,14 @@
           const grid = document.createElement("div");
           grid.className = "ma-evidence-grid";
           filteredEvidence.forEach(item => {
+            const isTarget = item.id === this.currentPeekEvidenceID;
             const card = document.createElement("div");
-            card.className = "ma-evidence-item";
+            card.className = "ma-evidence-item ma-evidence-card" + (isTarget ? " active" : "");
+            card.dataset.evidenceId = item.id;
+            if (isTarget) {
+              card.style.borderColor = "#38bdf8";
+              card.style.boxShadow = "0 0 0 2px rgba(56, 189, 248, 0.25)";
+            }
 
             const header = document.createElement("div");
             header.className = "ma-evidence-header";
