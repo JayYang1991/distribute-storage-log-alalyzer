@@ -74,6 +74,18 @@
       }
     },
 
+    toggleIssuesPanel(forceState) {
+      const body = el("ma-issues-body");
+      if (!body) return;
+      const isHidden = body.style.display === "none";
+      const targetState = forceState !== undefined ? Boolean(forceState) : isHidden;
+      body.style.display = targetState ? "block" : "none";
+      const icon = el("ma-issues-toggle-icon");
+      if (icon) icon.textContent = targetState ? "▾" : "▸";
+      const btn = el("btn-toggle-issues-panel");
+      if (btn) btn.textContent = targetState ? "收起看板" : "展开看板";
+    },
+
     toggleBlackboardCard(forceState) {
       const body = el("ma-blackboard-body");
       if (!body) return;

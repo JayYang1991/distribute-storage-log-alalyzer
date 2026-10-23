@@ -2693,26 +2693,30 @@
 
           <section id="ma-problems" aria-live="polite" style="margin-bottom: 12px; overflow-wrap: anywhere;"></section>
 
-          <!-- Multica Dual-Mode Canvas (Taskflow Canvas + Inspector Workspace) -->
+          <!-- Multica Dual-Mode Canvas (Taskflow Canvas (Top) + SRE Causal Inspector (Bottom)) 上下结构展示 -->
           <div class="ma-canvas-grid">
-            <!-- 左侧：任务流画布 (DAG 拓扑树 / Multica 看板) -->
+            <!-- 上部：任务看板与协同流转 (DAG 拓扑树 / Multica 看板) -->
             <section class="ma-card-panel" id="ma-issues-panel">
-              <div class="ma-panel-header">
-                <h4 class="ma-panel-title">📋 任务流转与子 Issue</h4>
-                <div style="display: flex; gap: 4px; align-items: center;">
+              <div class="ma-panel-header" style="cursor: pointer; user-select: none;" onclick="app.toggleIssuesPanel()">
+                <div style="display: flex; align-items: center; gap: 8px;">
+                  <span id="ma-issues-toggle-icon" style="font-size: 13px; color: var(--text-muted); transition: transform 0.2s;">▾</span>
+                  <h4 class="ma-panel-title">📋 任务看板与协同流转 (Taskflow & Kanban)</h4>
                   <span id="ma-issue-count-badge" class="ma-badge-pill" style="background: rgba(99, 102, 241, 0.1); color: #6366f1;">0 个任务</span>
                 </div>
+                <div style="display: flex; gap: 8px; align-items: center;">
+                  <button type="button" class="btn btn-secondary btn-xs" id="btn-toggle-issues-panel" onclick="event.stopPropagation(); app.toggleIssuesPanel()" style="padding: 2px 8px; font-size: 11px;">收起看板</button>
+                </div>
               </div>
-              <div class="ma-panel-body">
+              <div class="ma-panel-body" id="ma-issues-body" style="padding: 12px; max-height: 480px; overflow-y: auto;">
                 <div id="ma-issues" class="ma-issues"></div>
               </div>
             </section>
 
-            <!-- 右侧：智能体深度工作区 (Inspector Workspace) -->
+            <!-- 下部：SRE 智能体深度工作区与跨组件因果推演 (Inspector Workspace) -->
             <section class="ma-card-panel" id="ma-inspector-panel">
               <div class="ma-inspector-header" id="ma-inspector-header">
                 <div class="ma-inspector-headline">
-                  <h4 class="ma-inspector-title" id="ma-selected-issue-title">请在左侧选择诊断任务</h4>
+                  <h4 class="ma-inspector-title" id="ma-selected-issue-title">请选择上方任务查看 SRE 跨组件因果分析与执行详情</h4>
                   <div id="ma-selected-issue-badges" style="display: flex; gap: 6px; align-items: center;"></div>
                 </div>
               </div>
@@ -2733,7 +2737,7 @@
                   📜 执行审计与目录 <span class="ma-inspector-tab-count" id="ma-tab-count-audit">0</span>
                 </button>
               </nav>
-              <div class="ma-panel-body" id="ma-detail" style="flex: 1; padding: 14px;"></div>
+              <div class="ma-panel-body" id="ma-detail" style="flex: 1; padding: 14px; min-height: 280px;"></div>
             </section>
           </div>
 

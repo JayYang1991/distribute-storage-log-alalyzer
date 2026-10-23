@@ -591,20 +591,25 @@ body {
   color: #6366f1;
 }
 
-/* 3. Modern Dual-Mode Canvas (Tree / Kanban + Inspector) */
+/* 3. Modern Dual-Mode Canvas (Taskflow & Kanban (Top) + Inspector & Causal Analysis (Bottom)) */
 .ma-canvas-grid {
-  display: grid;
-  grid-template-columns: minmax(360px, 440px) minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   gap: 16px;
-  align-items: stretch;
-  flex: 1;
-  min-height: 480px;
+  width: 100%;
   margin-bottom: 14px;
 }
-@media (max-width: 1050px) {
-  .ma-canvas-grid {
-    grid-template-columns: 1fr;
-  }
+
+#ma-issues-panel {
+  width: 100%;
+  flex-shrink: 0;
+  transition: all 0.2s ease;
+}
+
+#ma-inspector-panel {
+  width: 100%;
+  min-height: 480px;
+  flex: 1;
 }
 
 .ma-card-panel {
@@ -713,24 +718,23 @@ body {
 
 /* 5. Multica Kanban Board View */
 .ma-kanban-board {
-  display: flex;
-  gap: 12px;
-  overflow-x: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 14px;
+  width: 100%;
   padding-bottom: 6px;
-  height: 100%;
+  min-height: 200px;
 }
 .ma-kanban-column {
-  flex: 1;
-  min-width: 240px;
-  max-width: 320px;
+  min-width: 220px;
   background: var(--bg-secondary);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-sm);
-  padding: 8px;
+  padding: 10px;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  height: 100%;
+  min-height: 200px;
 }
 .ma-kanban-header {
   display: flex;
