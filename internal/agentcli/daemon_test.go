@@ -43,6 +43,16 @@ func TestDaemonControlSingleInstanceAndShutdown(t *testing.T) {
 	if !ready {
 		t.Fatal("daemon did not expose control endpoint")
 	}
+	tasks, st, err := QueryTasks(path)
+	if err != nil {
+		t.Fatalf("QueryTasks failed: %v", err)
+	}
+	if st.PID == 0 {
+		t.Fatalf("expected non-zero PID in status, got %d", st.PID)
+	}
+	if len(tasks) != 0 {
+		t.Fatalf("expected 0 active tasks on idle daemon, got %d", len(tasks))
+	}
 	if err := RunDaemon(ctx, path, "duplicate"); err == nil {
 		t.Fatal("duplicate daemon accepted")
 	}

@@ -3,11 +3,17 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"dist-log-analyzer/internal/agentcli"
+	"dist-log-analyzer/internal/diagnosisclient"
+	"dist-log-analyzer/internal/model"
 )
 
 func TestCLIConfigurationLifecycle(t *testing.T) {
@@ -64,4 +70,128 @@ func TestRemoteHTTPManagerCLI(t *testing.T) {
 	if err := run(ctx, []string{"check", "--config", path}, &out); err != nil {
 		t.Fatalf("expected check to succeed with remote HTTP manager URL, got: %v", err)
 	}
+}
+
+func TestCLITasksFormatting(t *testing.T) {
+	st := agentcli.Status{
+		PID:     12345,
+		Started: time.Now().Add(-10 * time.Minute),
+		State:   "executing",
+		Version: "1.0.0",
+	}
+
+	tasks := []diagnosisclient.ActiveTask{
+		{
+			JobID:         "job-test-01",
+			IssueID:       "issue-01",
+			IssueTitle:    "OSD Slow Requests on ceph-osd.3",
+			Component:     "ceph-osd",
+			RunID:         "run-abc-123",
+			Attempt:       2,
+			AgentID:       "ceph-expert",
+			AgentName:     "Ceph 诊断专家",
+			ExecutorID:    "codex",
+			ExecutorKind:  "codex",
+			StartedAt:     time.Now().Add(-2 * time.Minute),
+			Phase:         "calling_tool",
+			Step:          3,
+			CurrentAction: "执行诊断工具 search_logs (query=heartbeat_check, file=ceph-osd.3.log)",
+			LastOutput:    "[TOOL CALL] search_logs {\"query\":\"heartbeat_check\"}",
+		},
+	}
+
+	var out bytes.Buffer
+	printActiveTasks(&out, st, tasks)
+	output := out.String()
+
+	if !strings.Contains(output, "job-test-01") {
+		t.Fatalf("missing job_id in output: %s", output)
+	}
+	if !strings.Contains(output, "OSD Slow Requests on ceph-osd.3") {
+		t.Fatalf("missing issue title in output: %s", output)
+	}
+	if !strings.Contains(output, "Ceph 诊断专家") {
+		t.Fatalf("missing agent name in output: %s", output)
+	}
+	if !strings.Contains(output, "calling_tool") || !strings.Contains(output, "步骤: 3") {
+		t.Fatalf("missing phase or step in output: %s", output)
+	}
+	if !strings.Contains(output, "执行诊断工具 search_logs") {
+		t.Fatalf("missing current action in output: %s", output)
+	}
+	if !strings.Contains(output, "[TOOL CALL] search_logs") {
+		t.Fatalf("missing last output snippet in output: %s", output)
+	}
+
+	// Test empty tasks
+	out.Reset()
+	printActiveTasks(&out, st, nil)
+	if !strings.Contains(out.String(), "当前无正在执行的诊断任务 (空闲待命)") {
+		t.Fatalf("expected idle message on empty tasks: %s", out.String())
+	}
+}
+
+func TestCLITasksCommandWithDaemon(t *testing.T) {
+	manager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "register") {
+			fmt.Fprint(w, `{"id":"test-runtime","approved":true}`)
+		} else {
+			fmt.Fprint(w, "null")
+		}
+	}))
+	defer manager.Close()
+
+	path := filepath.Join(t.TempDir(), "config.json")
+	cfg := agentcli.Config{
+		ManagerURL: manager.URL,
+		Token:      "test-token",
+		Executors: []diagnosisclient.Executor{{
+			ID:    "api",
+			Kind:  "api",
+			Model: model.AIConfig{BaseURL: manager.URL, Model: "unused"},
+		}},
+	}
+	if err := agentcli.SaveConfig(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go func() {
+		_ = agentcli.RunDaemon(ctx, path, "test")
+	}()
+
+	ready := false
+	for n := 0; n < 200; n++ {
+		if _, e := agentcli.Control(path, "status"); e == nil {
+			ready = true
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !ready {
+		t.Fatal("daemon did not become ready")
+	}
+
+	var out bytes.Buffer
+	// Test tasks command (text mode)
+	if err := run(ctx, []string{"tasks", "--config", path}, &out); err != nil {
+		t.Fatalf("run tasks failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "Agent Daemon: 运行中") || !strings.Contains(out.String(), "当前无正在执行的诊断任务") {
+		t.Fatalf("unexpected tasks output: %s", out.String())
+	}
+
+	// Test tasks command (--json mode)
+	out.Reset()
+	if err := run(ctx, []string{"tasks", "--config", path, "--json"}, &out); err != nil {
+		t.Fatalf("run tasks --json failed: %v", err)
+	}
+	if strings.TrimSpace(out.String()) != "[]" {
+		t.Fatalf("expected '[]', got: %q", out.String())
+	}
+
+	// Stop daemon
+	_ = agentcli.Stop(path)
 }

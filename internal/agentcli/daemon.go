@@ -18,6 +18,8 @@ import (
 	"sync"
 	"time"
 
+	"dist-log-analyzer/internal/diagnosisclient"
+
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -26,10 +28,11 @@ type daemonAddress struct {
 	Token   string `json:"token"`
 }
 type Status struct {
-	PID     int       `json:"pid"`
-	Started time.Time `json:"started"`
-	State   string    `json:"state"`
-	Version string    `json:"version"`
+	PID         int                          `json:"pid"`
+	Started     time.Time                    `json:"started"`
+	State       string                       `json:"state"`
+	Version     string                       `json:"version"`
+	ActiveTasks []diagnosisclient.ActiveTask `json:"active_tasks,omitempty"`
 }
 
 func stateDirectory(path string) (string, error) {
@@ -78,6 +81,18 @@ func Control(path, op string) (Status, error) {
 	}
 	err = json.NewDecoder(io.LimitReader(resp.Body, 64000)).Decode(&status)
 	return status, err
+}
+
+// QueryTasks queries the running daemon for active diagnosis tasks and overall status.
+func QueryTasks(path string) ([]diagnosisclient.ActiveTask, Status, error) {
+	st, err := Control(path, "status")
+	if err != nil {
+		return nil, st, err
+	}
+	if st.ActiveTasks == nil {
+		st.ActiveTasks = []diagnosisclient.ActiveTask{}
+	}
+	return st.ActiveTasks, st, nil
 }
 
 func Start(path string) error {
@@ -189,14 +204,23 @@ func RunDaemon(parent context.Context, path, version string) error {
 			w.WriteHeader(401)
 			return
 		}
-		if (r.URL.Path != "/status" || r.Method != "GET") && (r.URL.Path != "/stop" || r.Method != "POST") {
+		if (r.URL.Path != "/status" && r.URL.Path != "/tasks" && r.URL.Path != "/task" || r.Method != "GET") && (r.URL.Path != "/stop" || r.Method != "POST") {
 			w.WriteHeader(404)
 			return
 		}
 		mu.Lock()
+		status.ActiveTasks = client.GetActiveTasks()
 		snapshot := status
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/tasks" || r.URL.Path == "/task" {
+			tasks := snapshot.ActiveTasks
+			if tasks == nil {
+				tasks = []diagnosisclient.ActiveTask{}
+			}
+			_ = json.NewEncoder(w).Encode(tasks)
+			return
+		}
 		_ = json.NewEncoder(w).Encode(snapshot)
 		if r.URL.Path == "/stop" {
 			cancel()

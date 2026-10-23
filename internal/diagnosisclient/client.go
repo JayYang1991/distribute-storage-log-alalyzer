@@ -11,7 +11,9 @@ import (
 	"net/http"
 	"net/url"
 	"os/exec"
+	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +22,26 @@ import (
 	"dist-log-analyzer/internal/diagnosis"
 	"dist-log-analyzer/internal/model"
 )
+
+// ActiveTask holds real-time execution telemetry for an active diagnosis task on this client node.
+type ActiveTask struct {
+	JobID         string    `json:"job_id"`
+	IssueID       string    `json:"issue_id"`
+	IssueTitle    string    `json:"issue_title"`
+	Component     string    `json:"component,omitempty"`
+	RunID         string    `json:"run_id"`
+	Attempt       int       `json:"attempt,omitempty"`
+	AgentID       string    `json:"agent_id"`
+	AgentName     string    `json:"agent_name,omitempty"`
+	ExecutorID    string    `json:"executor_id,omitempty"`
+	ExecutorKind  string    `json:"executor_kind,omitempty"`
+	StartedAt     time.Time `json:"started_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+	Phase         string    `json:"phase"`
+	Step          int       `json:"step,omitempty"`
+	CurrentAction string    `json:"current_action"`
+	LastOutput    string    `json:"last_output,omitempty"`
+}
 
 type Client struct {
 	ManagerURL      string
@@ -34,6 +56,67 @@ type Client struct {
 	MaxConcurrency  int
 	OnState         func(string)
 	Logger          *log.Logger
+
+	tasksMu     sync.RWMutex
+	activeTasks map[string]*ActiveTask
+}
+
+func (c *Client) trackTaskStart(task *ActiveTask) {
+	if task == nil {
+		return
+	}
+	c.tasksMu.Lock()
+	defer c.tasksMu.Unlock()
+	if c.activeTasks == nil {
+		c.activeTasks = make(map[string]*ActiveTask)
+	}
+	c.activeTasks[task.RunID] = task
+}
+
+func (c *Client) trackTaskUpdate(runID string, updateFn func(t *ActiveTask)) {
+	if runID == "" || updateFn == nil {
+		return
+	}
+	c.tasksMu.Lock()
+	defer c.tasksMu.Unlock()
+	if c.activeTasks == nil {
+		return
+	}
+	if task, ok := c.activeTasks[runID]; ok && task != nil {
+		updateFn(task)
+		task.UpdatedAt = time.Now().UTC()
+	}
+}
+
+func (c *Client) trackTaskEnd(runID string) {
+	if runID == "" {
+		return
+	}
+	c.tasksMu.Lock()
+	defer c.tasksMu.Unlock()
+	if c.activeTasks == nil {
+		return
+	}
+	delete(c.activeTasks, runID)
+}
+
+// GetActiveTasks returns a snapshot copy of all tasks currently executing on this client node.
+func (c *Client) GetActiveTasks() []ActiveTask {
+	c.tasksMu.RLock()
+	defer c.tasksMu.RUnlock()
+	if len(c.activeTasks) == 0 {
+		return []ActiveTask{}
+	}
+	res := make([]ActiveTask, 0, len(c.activeTasks))
+	for _, t := range c.activeTasks {
+		if t != nil {
+			res = append(res, *t)
+		}
+	}
+	sort.Slice(res, func(i, j int) bool {
+		return res[i].StartedAt.Before(res[j].StartedAt)
+	})
+	return res
 }
 
 func (c *Client) call(ctx context.Context, op string, body interface{}, out interface{}) error {
@@ -228,10 +311,41 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	defer cancel()
 	c.logf("[AgentClient] issue %s run %s", t.Issue.ID, t.Run.ID)
 
+	executor, selectErr := c.selectedExecutor(t.Agent.ExecutorID)
+	execID := ""
+	execKind := ""
+	if selectErr == nil {
+		execID = executor.ID
+		execKind = executor.Kind
+	}
+
+	c.trackTaskStart(&ActiveTask{
+		JobID:         t.JobID,
+		IssueID:       t.Issue.ID,
+		IssueTitle:    t.Issue.Title,
+		Component:     t.Issue.Component,
+		RunID:         t.Run.ID,
+		Attempt:       t.Issue.Attempts,
+		AgentID:       t.Agent.ID,
+		AgentName:     t.Agent.Name,
+		ExecutorID:    execID,
+		ExecutorKind:  execKind,
+		StartedAt:     time.Now().UTC(),
+		UpdatedAt:     time.Now().UTC(),
+		Phase:         "initializing",
+		Step:          0,
+		CurrentAction: "分配隔离工作目录与执行环境",
+	})
+	defer c.trackTaskEnd(t.Run.ID)
+
 	// Allocate isolated task workspace for this execution instance
 	ws, wsErr := NewTaskWorkspace(c.WorkDir, t.Run.RuntimeID, t.JobID, t.Issue.ID, t.Run.ID)
 	if wsErr != nil {
 		c.logf("[AgentClient] failed allocating task workspace: %v", wsErr)
+		c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {
+			task.Phase = "failed"
+			task.CurrentAction = fmt.Sprintf("工作空间分配失败: %v", wsErr)
+		})
 		_ = c.call(ctx, "fail", map[string]interface{}{
 			"job_id":   t.JobID,
 			"issue_id": t.Issue.ID,
@@ -245,11 +359,15 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	procRuntime := NewDefaultHostProcessRuntime()
 	broker := NewTaskBroker(c, ws)
 
-	executor, selectErr := c.selectedExecutor(t.Agent.ExecutorID)
 	var session *nativeSession
 	if selectErr == nil && nativeKind(executor.Kind) {
 		session, selectErr = c.runSession(t, executor, ws)
 	}
+
+	c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {
+		task.Phase = "ready"
+		task.CurrentAction = "执行会话就绪，启动智能体推演循环"
+	})
 
 	// Guarantee workspace cleanup and host process termination on all exit branches
 	defer func() {
@@ -268,6 +386,17 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	checkpoint := func(memory, phase string, logChunk ...string) error {
 		mu.Lock()
 		defer mu.Unlock()
+		if phase != "" {
+			c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {
+				task.Phase = phase
+				task.CurrentAction = fmt.Sprintf("推进诊断步骤: %s", phase)
+			})
+		}
+		if len(logChunk) > 0 && logChunk[0] != "" {
+			c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {
+				task.LastOutput = tailSnippet(task.LastOutput, logChunk[0], 300)
+			})
+		}
 		payload := map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "revision": revision, "memory": memory, "phase": phase}
 		if len(logChunk) > 0 && logChunk[0] != "" {
 			payload["log_chunk"] = logChunk[0]
@@ -312,20 +441,40 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			return "", selectErr
 		}
 		if executor.Kind != "api" {
+			c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {
+				task.Phase = "reasoning"
+				task.CurrentAction = fmt.Sprintf("运行本地执行器 (%s) 推演", executor.Kind)
+			})
+			var outStr string
+			var err error
 			if session != nil {
-				return session.complete(ctx, system, prompt)
+				outStr, err = session.complete(ctx, system, prompt)
+			} else {
+				outStr, err = c.commandComplete(ctx, executor, system, prompt)
 			}
-			return c.commandComplete(ctx, executor, system, prompt)
+			if outStr != "" {
+				c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {
+					task.LastOutput = tailSnippet(task.LastOutput, outStr, 300)
+				})
+			}
+			return outStr, err
 		}
 		var b strings.Builder
 		lastFlush := time.Now()
 		var pendingChunk strings.Builder
+		c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {
+			task.Phase = "reasoning"
+			task.CurrentAction = "大模型因果推演中 (流式生成)"
+		})
 		outcome, err := llm.StreamChatWithOutcome(ctx, prompt, ai.AssemblyResult{Prompt: prompt, SystemPrompt: system}, func(chunk string) error {
 			if b.Len()+len(chunk) > 64000 {
 				return fmt.Errorf("model output exceeds budget")
 			}
 			b.WriteString(chunk)
 			pendingChunk.WriteString(chunk)
+			c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {
+				task.LastOutput = tailSnippet(task.LastOutput, chunk, 300)
+			})
 			if time.Since(lastFlush) >= 1*time.Second || pendingChunk.Len() >= 2048 {
 				toSend := pendingChunk.String()
 				pendingChunk.Reset()
@@ -366,6 +515,14 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			if ctx.Err() != nil {
 				return "", ctx.Err()
 			}
+			c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {
+				task.Step++
+				if attempt == 1 {
+					task.CurrentAction = fmt.Sprintf("智能体诊断分析 (步骤 %d)", task.Step)
+				} else {
+					task.CurrentAction = fmt.Sprintf("智能体诊断分析 (重试 %d/%d, 步骤 %d)", attempt, maxRetries, task.Step)
+				}
+			})
 			ans, err := singleComplete(ctx, system, prompt)
 			if err == nil {
 				return ans, nil
@@ -381,6 +538,10 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 					execID = executor.Kind
 				}
 				c.logf("[AgentClient] agent executable %q call failed (attempt %d/%d): %v; retrying in %v...", execID, attempt, maxRetries, err, backoff)
+				c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {
+					task.Phase = "retrying"
+					task.CurrentAction = fmt.Sprintf("执行异常 (%v)，等待 %v 后重试 (%d/%d)", err, backoff, attempt+1, maxRetries)
+				})
 				if session != nil {
 					if !session.RanOnce && isSessionCollisionError(err) {
 						session.rotateCollidingID()
@@ -398,6 +559,21 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		return "", lastErr
 	}
 	tool := func(ctx context.Context, req diagnosis.ToolRequest) (json.RawMessage, error) {
+		c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {
+			task.Phase = "tool"
+			brief := formatToolBrief(req)
+			if brief != "" {
+				task.CurrentAction = fmt.Sprintf("执行诊断工具 %s (%s)", req.Name, brief)
+			} else {
+				task.CurrentAction = fmt.Sprintf("执行诊断工具 %s", req.Name)
+			}
+		})
+		defer func() {
+			c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {
+				task.Phase = "tool_done"
+				task.CurrentAction = fmt.Sprintf("工具 %s 执行完毕，整理结果交回智能体", req.Name)
+			})
+		}()
 		reqBytes, _ := json.Marshal(req)
 		switch req.Name {
 		case "request_log_materialization":
@@ -500,10 +676,18 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	result, err := execute(ctx, t, complete, tool, checkpoint)
 	mu.Lock()
 	if err == nil {
+		c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {
+			task.Phase = "reporting"
+			task.CurrentAction = "诊断完成，向管理端上报分析发现与结论"
+		})
 		err = c.call(ctx, "complete", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "revision": revision, "result": result, "usage": usage}, nil)
 	}
 	mu.Unlock()
 	if err != nil {
+		c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {
+			task.Phase = "failed"
+			task.CurrentAction = fmt.Sprintf("诊断执行失败: %v", err)
+		})
 		c.logf("[AgentClient] run %s failed: %v", t.Run.ID, err)
 		failMsg := err.Error()
 		if c.Token != "" {
@@ -514,6 +698,38 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		}
 		_ = c.call(ctx, "fail", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "error": fmt.Sprintf("执行失败: %s", failMsg)}, nil)
 	}
+}
+
+func tailSnippet(current, chunk string, maxLen int) string {
+	combined := strings.TrimSpace(current + " " + chunk)
+	if len(combined) <= maxLen {
+		return combined
+	}
+	return "..." + combined[len(combined)-maxLen:]
+}
+
+func formatToolBrief(req diagnosis.ToolRequest) string {
+	var parts []string
+	if req.File != "" {
+		parts = append(parts, "file="+filepath.Base(req.File))
+	}
+	if req.Path != "" {
+		parts = append(parts, "path="+filepath.Base(req.Path))
+	}
+	if req.Query != "" {
+		q := req.Query
+		if len(q) > 25 {
+			q = q[:22] + "..."
+		}
+		parts = append(parts, "query="+q)
+	}
+	if req.EvidenceID != "" {
+		parts = append(parts, "evidence="+req.EvidenceID)
+	}
+	if req.StartLine > 0 {
+		parts = append(parts, fmt.Sprintf("line=%d", req.StartLine))
+	}
+	return strings.Join(parts, ", ")
 }
 
 func isSessionCollisionError(err error) bool {

@@ -44,6 +44,7 @@ Commands:
   agents remove --config FILE --id ID      Remove a local executor
   register --config FILE                   Register runtime and executable agent capabilities once
   run --config FILE                        Run continuously in foreground (for systemd)
+  tasks [--config FILE] [--json]           Show currently running diagnosis tasks, agent actions and steps
   daemon start|stop|restart|status --config FILE
   service run --config FILE                Windows Service Control Manager entry point
   version
@@ -152,6 +153,20 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			return fmt.Errorf("use packaged service installation scripts")
 		}
 		return agentcli.RunService(path, Version)
+	}
+	if command == "tasks" || command == "task" {
+		tasks, st, err := agentcli.QueryTasks(path)
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			if tasks == nil {
+				tasks = []diagnosisclient.ActiveTask{}
+			}
+			return json.NewEncoder(out).Encode(tasks)
+		}
+		printActiveTasks(out, st, tasks)
+		return nil
 	}
 	if command == "run" {
 		return agentcli.RunDaemon(ctx, path, Version)
@@ -267,4 +282,53 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	default:
 		return fmt.Errorf("unknown command %q", command)
 	}
+}
+
+func printActiveTasks(out io.Writer, st agentcli.Status, tasks []diagnosisclient.ActiveTask) {
+	uptime := time.Since(st.Started).Round(time.Second)
+	fmt.Fprintf(out, "Agent Daemon: 运行中 (PID: %d, 状态: %s, 运行时间: %v, 版本: %s)\n", st.PID, st.State, uptime, st.Version)
+	if len(tasks) == 0 {
+		fmt.Fprintln(out, "当前无正在执行的诊断任务 (空闲待命)。")
+		return
+	}
+	fmt.Fprintf(out, "当前正在执行的任务 (%d 个):\n", len(tasks))
+	fmt.Fprintln(out, strings.Repeat("-", 80))
+	for i, t := range tasks {
+		issueTitle := t.IssueTitle
+		if issueTitle == "" {
+			issueTitle = t.IssueID
+		}
+		comp := t.Component
+		if comp == "" {
+			comp = "未指定组件"
+		}
+		agentDesc := t.AgentName
+		if agentDesc == "" {
+			agentDesc = t.AgentID
+		}
+		if t.ExecutorID != "" || t.ExecutorKind != "" {
+			agentDesc += fmt.Sprintf(" (执行器: %s [%s])", t.ExecutorID, t.ExecutorKind)
+		}
+		elapsed := time.Since(t.StartedAt).Round(time.Second)
+		startedStr := t.StartedAt.Local().Format("15:04:05")
+
+		fmt.Fprintf(out, "[任务 %d] Job: %s | Issue: %s\n", i+1, t.JobID, issueTitle)
+		fmt.Fprintf(out, "  • 关联 RunID:    %s (第 %d 次尝试)\n", t.RunID, t.Attempt)
+		fmt.Fprintf(out, "  • 故障组件:      %s\n", comp)
+		fmt.Fprintf(out, "  • 诊断专家:      %s\n", agentDesc)
+		fmt.Fprintf(out, "  • 阶段/步骤:     %s (步骤: %d)\n", t.Phase, t.Step)
+		fmt.Fprintf(out, "  • 当前动作:      %s\n", t.CurrentAction)
+		fmt.Fprintf(out, "  • 耗时:          %v (开始于 %s)\n", elapsed, startedStr)
+		if strings.TrimSpace(t.LastOutput) != "" {
+			cleanOut := strings.TrimSpace(t.LastOutput)
+			if len(cleanOut) > 200 {
+				cleanOut = "..." + cleanOut[len(cleanOut)-200:]
+			}
+			fmt.Fprintf(out, "  • 最新输出摘要:  %s\n", cleanOut)
+		}
+		if i < len(tasks)-1 {
+			fmt.Fprintln(out, strings.Repeat("-", 80))
+		}
+	}
+	fmt.Fprintln(out, strings.Repeat("-", 80))
 }
