@@ -875,4 +875,3 @@ func (s *Server) handleDiagnosisFileAccessPreview(w http.ResponseWriter, r *http
 	}
 	diagnosisJSON(w, http.StatusOK, resp)
 }
-

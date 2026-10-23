@@ -263,10 +263,11 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	readmeFile := filepath.Join(dir, "README.txt")
 	_ = os.WriteFile(promptFile, []byte(prompt), 0600)
 	_ = os.WriteFile(systemFile, []byte(system), 0600)
-	readmeContent := "NOTICE: This is an isolated agent workspace.\n" +
-		"Diagnostic platform tools (list_directory, search_logs, read_log_context, etc.) are executed remotely by the Manager server.\n" +
-		"DO NOT attempt to execute local tools, search for MCP, or search for local logs.\n" +
-		"To invoke diagnostic tools, your process must emit JSON to stdout:\n" +
+	readmeContent := "NOTICE: This is an isolated agent workspace for execution instance.\n" +
+		"Host native capabilities (Shell, Python, scripts, local file analysis) are available.\n" +
+		"Authorized inputs reside in ../inputs and outputs should be written to ../outputs.\n" +
+		"Diagnostic platform tools (list_directory, search_logs, read_log_context, request_log_materialization, register_local_evidence, submit_analysis_artifact, etc.) are available.\n" +
+		"To invoke platform tools, your process can emit JSON to stdout:\n" +
 		"{\"tool\": {\"name\": \"<tool_name>\", ...}, \"memory\": \"<thoughts>\"}\n"
 	_ = os.WriteFile(readmeFile, []byte(readmeContent), 0600)
 
@@ -320,7 +321,7 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		if len(e.Args) > 0 {
 			return "", fmt.Errorf("codex adapter does not accept arbitrary arguments")
 		}
-		args = []string{"exec", "--sandbox", "read-only", "--skip-git-repo-check", "--ignore-user-config", "--json"}
+		args = []string{"exec", "--skip-git-repo-check", "--json"}
 		if session == nil {
 			args = append(args, "--ephemeral")
 		}
@@ -336,7 +337,7 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		if len(e.Args) > 0 {
 			return "", fmt.Errorf("claude adapter does not accept arbitrary arguments")
 		}
-		args = []string{"-p", "--output-format", "json", "--tools", "", "--strict-mcp-config", "--mcp-config", `{"mcpServers":{}}`}
+		args = []string{"-p", "--output-format", "json"}
 		if session == nil {
 			args = append(args, "--no-session-persistence")
 		} else if session.ID != "" {
@@ -350,7 +351,7 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		if len(e.Args) > 0 {
 			return "", fmt.Errorf("opencode adapter does not accept arbitrary arguments")
 		}
-		args = []string{"run", "--format", "json", "--agent", "dist-log-diagnosis"}
+		args = []string{"run", "--format", "json"}
 		if session != nil && session.ID != "" {
 			args = append(args, "--session", session.ID)
 		}
@@ -418,6 +419,9 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	if err = cmd.Start(); err != nil {
 		return "", err
 	}
+	if session != nil {
+		session.activeCmd = cmd
+	}
 
 	if reporter != nil {
 		flushDone := make(chan struct{})
@@ -439,6 +443,9 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	}
 
 	err = cmd.Wait()
+	if session != nil {
+		session.activeCmd = nil
+	}
 	if reporter != nil {
 		reporter.Flush()
 	}
@@ -605,14 +612,14 @@ type DoctorExecutorStatus struct {
 
 // DoctorReport aggregates preflight inspection results of the host environment.
 type DoctorReport struct {
-	HostOS             string                 `json:"host_os"`
-	HostArch           string                 `json:"host_arch"`
-	CanWriteWorkspace  bool                   `json:"can_write_workspace"`
-	HasPython          bool                   `json:"has_python"`
-	HasNode            bool                   `json:"has_node"`
-	HasShell           bool                   `json:"has_shell"`
-	Executors          []DoctorExecutorStatus `json:"executors"`
-	Ready              bool                   `json:"ready"`
+	HostOS            string                 `json:"host_os"`
+	HostArch          string                 `json:"host_arch"`
+	CanWriteWorkspace bool                   `json:"can_write_workspace"`
+	HasPython         bool                   `json:"has_python"`
+	HasNode           bool                   `json:"has_node"`
+	HasShell          bool                   `json:"has_shell"`
+	Executors         []DoctorExecutorStatus `json:"executors"`
+	Ready             bool                   `json:"ready"`
 }
 
 // Doctor runs non-invasive preflight checks against host tools and write permissions.
@@ -685,4 +692,3 @@ func (c *Client) Doctor(ctx context.Context) DoctorReport {
 	report.Ready = report.CanWriteWorkspace && availCount > 0
 	return report
 }
-

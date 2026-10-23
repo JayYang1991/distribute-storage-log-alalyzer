@@ -74,28 +74,28 @@ type DiagnosisBinding struct {
 }
 
 type DiagnosisJob struct {
-	ID              string                   `json:"id"`
-	Owner           string                   `json:"owner"`
-	ArchiveID       string                   `json:"archive_id"`
-	Symptom         string                   `json:"symptom"`
-	Config          DiagnosisConfig          `json:"config"`
-	Revision        int                      `json:"revision"`
-	Priority        int                      `json:"priority"`
-	WindowStart     string                   `json:"window_start,omitempty"`
-	WindowEnd       string                   `json:"window_end,omitempty"`
-	CreatedAt       time.Time                `json:"created_at"`
-	UpdatedAt       time.Time                `json:"updated_at"`
-	Issues          []DiagnosisIssue         `json:"issues"`
-	Runs            []DiagnosisRun           `json:"runs"`
-	Evidence        []DiagnosisEvidence      `json:"evidence"`
-	Events          []WorkflowDiagnosisEvent `json:"events"`
-	Problems        []DiagnosisProblem       `json:"problems,omitempty"`
-	Messages        []DiagnosisMessage       `json:"messages,omitempty"`
-	CoverageRecords []AnalysisCoverageRecord `json:"coverage_records,omitempty"`
-	Blackboard      IncidentBlackboard       `json:"blackboard"`
-	HumanGuidance              []DiagnosisHumanGuidance     `json:"human_guidance,omitempty"`
-	AdditionalEvidenceRequests []AdditionalEvidenceRequest  `json:"additional_evidence_requests,omitempty"`
-	ToolBudgets                map[string]*ToolBudgetRecord `json:"tool_budgets,omitempty"`
+	ID                         string                            `json:"id"`
+	Owner                      string                            `json:"owner"`
+	ArchiveID                  string                            `json:"archive_id"`
+	Symptom                    string                            `json:"symptom"`
+	Config                     DiagnosisConfig                   `json:"config"`
+	Revision                   int                               `json:"revision"`
+	Priority                   int                               `json:"priority"`
+	WindowStart                string                            `json:"window_start,omitempty"`
+	WindowEnd                  string                            `json:"window_end,omitempty"`
+	CreatedAt                  time.Time                         `json:"created_at"`
+	UpdatedAt                  time.Time                         `json:"updated_at"`
+	Issues                     []DiagnosisIssue                  `json:"issues"`
+	Runs                       []DiagnosisRun                    `json:"runs"`
+	Evidence                   []DiagnosisEvidence               `json:"evidence"`
+	Events                     []WorkflowDiagnosisEvent          `json:"events"`
+	Problems                   []DiagnosisProblem                `json:"problems,omitempty"`
+	Messages                   []DiagnosisMessage                `json:"messages,omitempty"`
+	CoverageRecords            []AnalysisCoverageRecord          `json:"coverage_records,omitempty"`
+	Blackboard                 IncidentBlackboard                `json:"blackboard"`
+	HumanGuidance              []DiagnosisHumanGuidance          `json:"human_guidance,omitempty"`
+	AdditionalEvidenceRequests []AdditionalEvidenceRequest       `json:"additional_evidence_requests,omitempty"`
+	ToolBudgets                map[string]*ToolBudgetRecord      `json:"tool_budgets,omitempty"`
 	Materializations           map[string]*MaterializationRecord `json:"materializations,omitempty"`
 	Artifacts                  []AnalysisArtifact                `json:"artifacts,omitempty"`
 }
@@ -156,22 +156,22 @@ type DiagnosisIssue struct {
 }
 
 type DiagnosisRun struct {
-	ID              string         `json:"id"`
-	IssueID         string         `json:"issue_id"`
-	RuntimeID       string         `json:"runtime_id"`
-	Status          string         `json:"status"`
-	StartedAt       time.Time      `json:"started_at"`
-	LeaseUntil      time.Time      `json:"lease_until"`
-	Deadline        time.Time      `json:"deadline"`
-	CompletedAt     time.Time      `json:"completed_at,omitempty"`
-	ResultHash      string         `json:"result_hash,omitempty"`
-	Output          string         `json:"output,omitempty"`
-	Usage           DiagnosisUsage `json:"usage"`
-	MessageSequence int            `json:"message_sequence,omitempty"`
-	ExecutionInstanceID string     `json:"execution_instance_id,omitempty"`
-	CleanupStatus   string         `json:"cleanup_status,omitempty"` // pending, cleaning, cleaned, cleanup_failed
-	CleanupError    string         `json:"cleanup_error,omitempty"`
-	CleanedAt       time.Time      `json:"cleaned_at,omitempty"`
+	ID                  string         `json:"id"`
+	IssueID             string         `json:"issue_id"`
+	RuntimeID           string         `json:"runtime_id"`
+	Status              string         `json:"status"`
+	StartedAt           time.Time      `json:"started_at"`
+	LeaseUntil          time.Time      `json:"lease_until"`
+	Deadline            time.Time      `json:"deadline"`
+	CompletedAt         time.Time      `json:"completed_at,omitempty"`
+	ResultHash          string         `json:"result_hash,omitempty"`
+	Output              string         `json:"output,omitempty"`
+	Usage               DiagnosisUsage `json:"usage"`
+	MessageSequence     int            `json:"message_sequence,omitempty"`
+	ExecutionInstanceID string         `json:"execution_instance_id,omitempty"`
+	CleanupStatus       string         `json:"cleanup_status,omitempty"` // pending, cleaning, cleaned, cleanup_failed
+	CleanupError        string         `json:"cleanup_error,omitempty"`
+	CleanedAt           time.Time      `json:"cleaned_at,omitempty"`
 }
 
 type DiagnosisUsage struct {
@@ -227,6 +227,7 @@ type DiagnosisEvidence struct {
 	Content     string    `json:"content"`
 	SHA256      string    `json:"sha256"`
 	FileVersion string    `json:"file_version,omitempty"`
+	Verified    bool      `json:"verified,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
 }
 
@@ -240,15 +241,15 @@ type WorkflowDiagnosisEvent struct {
 
 // Runtime secrets are never serialized in administrator responses.
 type DiagnosisRuntime struct {
-	ID            string                `json:"id"`
-	Name          string                `json:"name"`
-	Approved      bool                  `json:"approved"`
-	Online        bool                  `json:"online"`
-	TokenHash     string                `json:"-"`
-	LastSeen      time.Time             `json:"last_seen"`
-	Platform      string                   `json:"platform,omitempty"`
-	ClientVersion string                   `json:"client_version,omitempty"`
-	Agents        []DiagnosisCapability    `json:"agents,omitempty"`
+	ID             string                   `json:"id"`
+	Name           string                   `json:"name"`
+	Approved       bool                     `json:"approved"`
+	Online         bool                     `json:"online"`
+	TokenHash      string                   `json:"-"`
+	LastSeen       time.Time                `json:"last_seen"`
+	Platform       string                   `json:"platform,omitempty"`
+	ClientVersion  string                   `json:"client_version,omitempty"`
+	Agents         []DiagnosisCapability    `json:"agents,omitempty"`
 	HostCapability *HostExecutionCapability `json:"host_capability,omitempty"`
 }
 
@@ -502,11 +503,15 @@ type AnalysisArtifact struct {
 	ID                    string    `json:"id"`
 	JobID                 string    `json:"job_id"`
 	RunID                 string    `json:"run_id"`
+	RuntimeID             string    `json:"runtime_id,omitempty"`
 	Filename              string    `json:"filename"`
 	FileType              string    `json:"file_type"`
 	SizeBytes             int64     `json:"size_bytes"`
 	SHA256                string    `json:"sha256"`
+	ExpectedSizeBytes     int64     `json:"expected_size_bytes,omitempty"`
+	ExpectedSHA256        string    `json:"expected_sha256,omitempty"`
 	SourceMaterialization []string  `json:"source_materializations,omitempty"`
+	ReproducibleScript    string    `json:"reproducible_script,omitempty"`
 	Status                string    `json:"status"` // prepared, uploaded, finalized, verified
 	StoragePath           string    `json:"-"`
 	CreatedAt             time.Time `json:"created_at"`
@@ -523,4 +528,3 @@ type CleanupStatusReport struct {
 	ErrorSummary        string    `json:"error_summary,omitempty"`
 	CleanedAt           time.Time `json:"cleaned_at"`
 }
-

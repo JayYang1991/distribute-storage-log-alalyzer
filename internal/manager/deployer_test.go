@@ -552,12 +552,3 @@ func TestWorkerServiceTemplateDecoupledFstabAndDynamicMount(t *testing.T) {
 		t.Errorf("scripts/install.sh 中 Manager 服务未包含 UUID 持久化绑定逻辑")
 	}
 }
-
-
-
-
-
-
-
-
-

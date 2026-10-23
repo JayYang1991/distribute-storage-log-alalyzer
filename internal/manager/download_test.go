@@ -221,13 +221,13 @@ func TestDownloadArchivePackage(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(archiveDir, rawFileName), []byte(rawPackageContent), 0644)
 
 	archive := &model.LogArchive{
-		ID:          "arc-sample-03",
-		Filename:    rawFileName,
-		Username:    adminUser.Username,
-		UserID:      adminUser.ID,
-		Format:      "tar.gz",
-		Status:      "ready",
-		UploadTime:  time.Now(),
+		ID:         "arc-sample-03",
+		Filename:   rawFileName,
+		Username:   adminUser.Username,
+		UserID:     adminUser.ID,
+		Format:     "tar.gz",
+		Status:     "ready",
+		UploadTime: time.Now(),
 	}
 	_ = st.SaveArchive(archive)
 

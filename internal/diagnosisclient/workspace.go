@@ -3,7 +3,6 @@ package diagnosisclient
 import (
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -28,6 +27,7 @@ func sanitizeTaskKey(key string) string {
 
 // TaskWorkspace represents an isolated directory instance allocated for a single execution run.
 type TaskWorkspace struct {
+	BaseDir      string `json:"base_dir"`
 	InstanceID   string `json:"instance_id"`
 	RuntimeID    string `json:"runtime_id"`
 	JobID        string `json:"job_id"`
@@ -67,6 +67,7 @@ func NewTaskWorkspace(baseDir, runtimeID, jobID, issueID, runID string) (*TaskWo
 	taskRoot := filepath.Join(baseDir, "tasks", rtKey, jobKey, issueKey, instanceID)
 
 	ws := &TaskWorkspace{
+		BaseDir:      baseDir,
 		InstanceID:   instanceID,
 		RuntimeID:    runtimeID,
 		JobID:        jobID,
@@ -99,19 +100,54 @@ func NewTaskWorkspace(baseDir, runtimeID, jobID, issueID, runID string) (*TaskWo
 	return ws, nil
 }
 
-// Cleanup safely removes the entire execution instance directory.
+// Cleanup safely removes the entire execution instance directory with strict attribution and symlink protection.
 func (w *TaskWorkspace) Cleanup() error {
 	if w == nil || w.RootDir == "" {
 		return nil
 	}
 	clean := filepath.Clean(w.RootDir)
-	// Safety checks: ensure it is a subfolder under tasks/ and not root or empty
-	if !strings.Contains(clean, filepath.Join("tasks", "")) {
-		return errors.New("safety check failed: refusing to delete directory outside tasks/")
+	base := w.BaseDir
+	if base == "" {
+		base = "client-state"
 	}
-	if clean == "/" || clean == "." || len(clean) < 10 {
-		return errors.New("safety check failed: directory path too short or top-level")
+	baseAbs, err := filepath.Abs(base)
+	if err != nil {
+		return fmt.Errorf("safety check failed resolving base dir: %w", err)
 	}
+	expectedTasksRoot := filepath.Clean(filepath.Join(baseAbs, "tasks"))
+
+	rel, err := filepath.Rel(expectedTasksRoot, clean)
+	if err != nil || strings.HasPrefix(rel, "..") || rel == "." {
+		return fmt.Errorf("safety check failed: refusing to delete directory outside tasks/: %s", clean)
+	}
+
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	if len(parts) != 4 {
+		return fmt.Errorf("safety check failed: directory depth is %d, expected exactly 4 parts: %s", len(parts), clean)
+	}
+	if w.InstanceID != "" && parts[3] != w.InstanceID {
+		return fmt.Errorf("safety check failed: directory instance %q does not match workspace %q", parts[3], w.InstanceID)
+	}
+
+	// Verify no component along the ancestor path down to clean is a symlink
+	curr := expectedTasksRoot
+	for _, p := range parts {
+		curr = filepath.Join(curr, p)
+		lstat, err := os.Lstat(curr)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return fmt.Errorf("safety check failed reading %s: %w", curr, err)
+		}
+		if lstat.Mode()&os.ModeSymlink != 0 {
+			if curr == clean {
+				return os.Remove(curr)
+			}
+			return fmt.Errorf("safety check failed: ancestor path %s is a symlink", curr)
+		}
+	}
+
 	return os.RemoveAll(clean)
 }
 
@@ -163,4 +199,3 @@ func ReapOrphanedWorkspaces(baseDir string, activeInstanceIDs map[string]bool, m
 
 	return reaped, err
 }
-

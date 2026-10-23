@@ -304,4 +304,3 @@ func TestUserChangePassword(t *testing.T) {
 
 	t.Log("✔ 密码修改安全权限与二次身份核验单元测试全量验证通过！")
 }
-

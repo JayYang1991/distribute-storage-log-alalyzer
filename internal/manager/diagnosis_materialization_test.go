@@ -204,8 +204,8 @@ func TestDiagnosisMaterializationAndLocalEvidence(t *testing.T) {
 		t.Fatalf("register local evidence: %d %s", w.Code, w.Body)
 	}
 	var evResp struct {
-		EvidenceID string                 `json:"evidence_id"`
-		Verified   bool                   `json:"verified"`
+		EvidenceID string                  `json:"evidence_id"`
+		Verified   bool                    `json:"verified"`
 		Evidence   model.DiagnosisEvidence `json:"evidence"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &evResp); err != nil || !evResp.Verified || evResp.EvidenceID == "" {
@@ -426,3 +426,184 @@ func TestLineWindowMaterializationAndLineMapping(t *testing.T) {
 	}
 }
 
+func TestReviewHostNativeAuthorization(t *testing.T) {
+	s, symptom := diagnosisServer(t)
+
+	// 1. Provision and register Runtime A
+	wA := diagnosisRequest(s, "POST", "runtimes", "admin-token", map[string]string{"name": "Runtime A"})
+	var createdA struct {
+		Runtime model.DiagnosisRuntime `json:"runtime"`
+		Token   string                 `json:"token"`
+	}
+	_ = json.Unmarshal(wA.Body.Bytes(), &createdA)
+	diagnosisRequest(s, "PUT", "runtimes/"+createdA.Runtime.ID, "admin-token", map[string]bool{"approved": true})
+
+	regPayloadA := map[string]interface{}{
+		"platform":       "linux/amd64",
+		"client_version": "v1.0.0",
+		"agents": []model.DiagnosisCapability{
+			{ID: "cmd-exec", Name: "Host Native", Kind: "command", Available: true},
+		},
+		"host_capability": &model.HostExecutionCapability{
+			ProtocolVersions: []string{"host_native/v1"},
+			HostNative:       true,
+			OS:               "linux",
+			Arch:             "amd64",
+			CanCleanup:       true,
+			MaxConcurrency:   2,
+		},
+	}
+	diagnosisRequest(s, "POST", "client/register", createdA.Token, regPayloadA)
+
+	// 2. Provision and register Runtime B
+	wB := diagnosisRequest(s, "POST", "runtimes", "admin-token", map[string]string{"name": "Runtime B"})
+	var createdB struct {
+		Runtime model.DiagnosisRuntime `json:"runtime"`
+		Token   string                 `json:"token"`
+	}
+	_ = json.Unmarshal(wB.Body.Bytes(), &createdB)
+	diagnosisRequest(s, "PUT", "runtimes/"+createdB.Runtime.ID, "admin-token", map[string]bool{"approved": true})
+	diagnosisRequest(s, "POST", "client/register", createdB.Token, regPayloadA)
+
+	// 3. Bind agent and create diagnosis job
+	diagCfg := model.DiagnosisConfig{
+		Agents: []model.DiagnosisAgent{
+			{ID: "expert", Name: "Storage Expert", Executor: "remote", ExecutorID: "cmd-exec", RuntimeIDs: []string{createdA.Runtime.ID}, Instructions: "inspect storage"},
+		},
+		Bindings: []model.DiagnosisBinding{
+			{
+				Component: "storage",
+				AgentID:   "expert",
+				FileAccess: &model.ComponentFileAccess{
+					Mode:    "custom",
+					Include: []string{"*.log"},
+				},
+			},
+		},
+		SREAgentID: "expert",
+	}
+	_ = s.store.SaveDiagnosisConfig(diagCfg)
+
+	wJob := diagnosisRequest(s, "POST", "jobs", "admin-token", map[string]interface{}{
+		"archive_id": "archive",
+		"symptom":    symptom,
+		"priority":   1,
+	})
+	if wJob.Code != 201 {
+		t.Fatalf("create job: %d %s", wJob.Code, wJob.Body)
+	}
+	var jobCreated map[string]interface{}
+	_ = json.Unmarshal(wJob.Body.Bytes(), &jobCreated)
+	jobID := jobCreated["id"].(string)
+
+	// Claim task with Runtime A
+	wClaim := diagnosisRequest(s, "POST", "client/claim", createdA.Token, struct{}{})
+	if wClaim.Code != 200 {
+		t.Fatalf("claim: %d %s", wClaim.Code, wClaim.Body)
+	}
+	var task struct {
+		JobID string             `json:"job_id"`
+		Run   model.DiagnosisRun `json:"run"`
+	}
+	_ = json.Unmarshal(wClaim.Body.Bytes(), &task)
+	runID := task.Run.ID
+
+	// Create materialization with Runtime A
+	matReq := map[string]interface{}{
+		"job_id":          jobID,
+		"run_id":          runID,
+		"file_id":         "storage.log",
+		"selection":       model.MaterializationSelection{Kind: "full"},
+		"idempotency_key": "idemp-auth-1",
+	}
+	wMat := diagnosisRequest(s, "POST", "client/materializations", createdA.Token, matReq)
+	if wMat.Code != 200 {
+		t.Fatalf("create materialization: %d %s", wMat.Code, wMat.Body)
+	}
+	var manifest model.MaterializationManifest
+	_ = json.Unmarshal(wMat.Body.Bytes(), &manifest)
+
+	// Test Idempotency Conflict: same idempotency key with different selection
+	matReqConflict := map[string]interface{}{
+		"job_id":          jobID,
+		"run_id":          runID,
+		"file_id":         "storage.log",
+		"selection":       model.MaterializationSelection{Kind: "line_window", StartLine: 1, EndLine: 5},
+		"idempotency_key": "idemp-auth-1",
+	}
+	wConflict := diagnosisRequest(s, "POST", "client/materializations", createdA.Token, matReqConflict)
+	if wConflict.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict for different params with same idempotency key, got %d", wConflict.Code)
+	}
+
+	// Now simulate Run A failure and expired lease
+	_ = s.store.UpdateDiagnosis(jobID, func(job *model.DiagnosisJob) error {
+		for idx := range job.Runs {
+			if job.Runs[idx].ID == runID {
+				job.Runs[idx].Status = "failed"
+				job.Runs[idx].LeaseUntil = time.Now().UTC().Add(-10 * time.Minute)
+				break
+			}
+		}
+		return nil
+	})
+
+	// 4. Test R4: Inactive/failed/expired Run downloading content must be rejected (403)
+	wDl := diagnosisRequest(s, "GET", "client/materializations/"+manifest.MaterializationID+"/content", createdA.Token, nil)
+	if wDl.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden for download on failed/expired run, got %d %s", wDl.Code, wDl.Body)
+	}
+
+	// 5. Test R4: Inactive/failed/expired Run registering evidence must be rejected (403)
+	evReq := model.LocalEvidenceRegisterRequest{
+		JobID:             jobID,
+		RunID:             runID,
+		MaterializationID: manifest.MaterializationID,
+		LocalStartLine:    1,
+		LocalEndLine:      1,
+		Excerpt:           "storage node online",
+	}
+	wEv := diagnosisRequest(s, "POST", "client/evidence/register-local", createdA.Token, evReq)
+	if wEv.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden for evidence registration on failed/expired run, got %d %s", wEv.Code, wEv.Body)
+	}
+
+	// 6. Test R5: Runtime B attempting to operate on Runtime A's Run / Artifacts must be rejected (403)
+	prepReq := model.AnalysisArtifactPrepareRequest{
+		JobID:     jobID,
+		RunID:     runID,
+		Filename:  "cross_runtime_exploit.json",
+		FileType:  "json",
+		SizeBytes: 1024,
+	}
+	wCrossPrep := diagnosisRequest(s, "POST", "client/artifacts/prepare", createdB.Token, prepReq)
+	if wCrossPrep.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden for cross-runtime artifact prepare, got %d %s", wCrossPrep.Code, wCrossPrep.Body)
+	}
+
+	// 7. Test R5: Runtime B attempting to report cleanup-status on Runtime A's Run must be rejected (403)
+	cleanReport := model.CleanupStatusReport{
+		RuntimeID:           createdB.Runtime.ID,
+		JobID:               jobID,
+		RunID:               runID,
+		ExecutionInstanceID: "inst-b-exploit",
+		Status:              "cleaned",
+	}
+	wCrossClean := diagnosisRequest(s, "POST", "client/cleanup-status", createdB.Token, cleanReport)
+	if wCrossClean.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 Forbidden for cross-runtime cleanup status report, got %d %s", wCrossClean.Code, wCrossClean.Body)
+	}
+
+	// 8. Test Invalid cleanup status string rejected (400)
+	badCleanReport := model.CleanupStatusReport{
+		RuntimeID:           createdA.Runtime.ID,
+		JobID:               jobID,
+		RunID:               runID,
+		ExecutionInstanceID: "inst-a",
+		Status:              "bogus_status",
+	}
+	wBadClean := diagnosisRequest(s, "POST", "client/cleanup-status", createdA.Token, badCleanReport)
+	if wBadClean.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 Bad Request for invalid cleanup status, got %d %s", wBadClean.Code, wBadClean.Body)
+	}
+}

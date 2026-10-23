@@ -470,10 +470,10 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 			return nil, err
 		}
 		res := map[string]any{
-			"total":          len(items),
-			"count":          len(items),
-			"disclaimer":     "知识库仅作为解释依据与诊断线索，不替代当前故障的真实日志证据；未连接外部未授权网络",
-			"results":        items,
+			"total":      len(items),
+			"count":      len(items),
+			"disclaimer": "知识库仅作为解释依据与诊断线索，不替代当前故障的真实日志证据；未连接外部未授权网络",
+			"results":    items,
 		}
 		if budgetWarning != "" {
 			res["budget_warning"] = budgetWarning

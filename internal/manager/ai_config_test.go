@@ -298,4 +298,3 @@ func TestAIConfig_MultiModel_CRUD_And_Switch(t *testing.T) {
 		t.Errorf("expected unmasked secret key preserved for m-deep, got %s", userCfgUnmasked.Models[1].APIKey)
 	}
 }
-

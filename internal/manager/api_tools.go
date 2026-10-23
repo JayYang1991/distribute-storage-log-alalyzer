@@ -110,7 +110,6 @@ except Exception as e:
 	return content, nil
 }
 
-
 // handleTools 列表查看与上传工具程序 (上传仅管理员)
 func (s *Server) handleTools(w http.ResponseWriter, r *http.Request) {
 	currentUser, err := s.authenticate(r)
@@ -632,8 +631,8 @@ func (s *Server) handleToolsSyncAll(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
-		"status":         "ok",
-		"message":        fmt.Sprintf("已触发 %d 个启用工具程序的集群全量同步", count),
+		"status":       "ok",
+		"message":      fmt.Sprintf("已触发 %d 个启用工具程序的集群全量同步", count),
 		"synced_tools": count,
 	})
 }
@@ -1009,4 +1008,3 @@ func (s *Server) handleWorkerToolsProxy(w http.ResponseWriter, r *http.Request) 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(list)
 }
-

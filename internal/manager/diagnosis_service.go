@@ -99,15 +99,32 @@ func (s *Server) claimDiagnosis(runtime string) (*diagnosis.Task, error) {
 			jobs[idx] = *fresh
 		}
 	}
+	var callingRT *model.DiagnosisRuntime
+	for _, rt := range runtimes {
+		if rt.ID == runtime {
+			callingRT = &rt
+			break
+		}
+	}
+
+	maxConcurrency := 1
+	if callingRT != nil && callingRT.HostCapability != nil && callingRT.HostCapability.MaxConcurrency > 0 {
+		maxConcurrency = callingRT.HostCapability.MaxConcurrency
+	}
+
+	activeCount := 0
 	for _, j := range jobs {
 		if len(j.Issues) == 0 || j.Issues[0].Status != "in_progress" {
 			continue
 		}
 		for _, r := range j.Runs {
 			if r.RuntimeID == runtime && r.Status == "running" {
-				return nil, nil
+				activeCount++
 			}
 		}
+	}
+	if activeCount >= maxConcurrency {
+		return nil, nil
 	}
 	for idx := range jobs {
 		j := &jobs[idx]

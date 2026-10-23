@@ -437,4 +437,3 @@ func TestHALoginOnStandby(t *testing.T) {
 	}
 	t.Logf("Standby 节点正确拦截写操作: %d %s", wWrite.Code, wWrite.Body.String())
 }
-

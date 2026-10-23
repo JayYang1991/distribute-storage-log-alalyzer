@@ -578,5 +578,3 @@ func (sc *Scheduler) prewarmChartCaches(targetFiles []*model.LogFileItem, baseDi
 	}
 	wg.Wait()
 }
-
-

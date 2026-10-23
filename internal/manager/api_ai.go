@@ -1836,8 +1836,8 @@ func (s *Server) handleAIKnowledge(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var payload struct {
-			Glossary   []model.AIGlossaryTerm       `json:"glossary"`
-			NoiseRules []model.AINoiseRule          `json:"noise_rules"`
+			Glossary   []model.AIGlossaryTerm `json:"glossary"`
+			NoiseRules []model.AINoiseRule    `json:"noise_rules"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 			http.Error(w, "参数解析失败: "+err.Error(), http.StatusBadRequest)

@@ -267,4 +267,3 @@ func TestExtractLogAPI_LargeLogAndMultiScriptRecords(t *testing.T) {
 		t.Errorf("ExtractLog missing expected line steps")
 	}
 }
-

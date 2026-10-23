@@ -359,4 +359,3 @@ func TestCleanupNotBlockedOnNetworkError(t *testing.T) {
 		t.Fatalf("workspace root must be deleted even if reporting status over network fails")
 	}
 }
-

@@ -1100,4 +1100,3 @@ func CompareTimeRangeConfigs(linesA, linesB []string, profile *model.ConfigDiffP
 
 	return report
 }
-

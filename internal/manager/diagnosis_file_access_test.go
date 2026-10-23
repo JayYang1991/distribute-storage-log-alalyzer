@@ -79,12 +79,12 @@ func TestDiagnosisFileAccess_PreviewAPI(t *testing.T) {
 	}
 
 	var resp struct {
-		TotalFiles         int    `json:"total_files"`
-		AllowedCount       int    `json:"allowed_count"`
-		DeniedCount        int    `json:"denied_count"`
-		LegacyAllowedCount int    `json:"legacy_allowed_count"`
-		AddedCount         int    `json:"added_count"`
-		RemovedCount       int    `json:"removed_count"`
+		TotalFiles         int      `json:"total_files"`
+		AllowedCount       int      `json:"allowed_count"`
+		DeniedCount        int      `json:"denied_count"`
+		LegacyAllowedCount int      `json:"legacy_allowed_count"`
+		AddedCount         int      `json:"added_count"`
+		RemovedCount       int      `json:"removed_count"`
 		AddedFiles         []string `json:"added_files"`
 		RemovedFiles       []string `json:"removed_files"`
 		Entries            []struct {

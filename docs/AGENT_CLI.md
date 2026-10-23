@@ -345,25 +345,17 @@ Start-Service DistLogAgentCLI
 
 协议、记忆、日志权限和 Issue 生命周期详见仓库 `docs/MULTI_AGENT_DIAGNOSIS.md`。Codex、Claude、OpenCode 适配器的解析有固定协议测试；实际第三方账号连通性需在目标环境验证，不会自动发起付费模型调用。
 
-## 同一 Issue 的 session 与记忆生命周期
+## 执行实例生命周期与检查点恢复
 
-三个内置 CLI 都默认复用原生会话，无需新增配置字段。会话身份由 Manager/Runtime、Job ID、Issue ID、专家 ID 和本地执行器配置共同隔离，始终使用明确的 session ID，不使用 `--last` 或“继续最近会话”。同一执行器处理不同 Issue 时不会共用会话；同一 Issue 的专家或执行器配置改变时使用新的会话。
+每个 Run 对应一个独立的执行实例（Execution Instance）。会话身份由 Manager/Runtime、Job ID、Issue ID、Run ID 和随机实例 ID 共同隔离，工作区直接挂载在 `tasks/<rt>/<job>/<issue>/<instance>/workspace`。
 
-1. 首轮创建原生会话，输入平台协议、角色职责、任务快照、Manager 保存的 memory 和已有证据/报告。
-2. 后续工具轮次恢复同一 session，只传新工具结果；JSON 格式修正也作为新一轮输入，不再重复拼接历史。原生 CLI 保留此前输入和输出，并按自身策略压缩上下文。
-3. 每次工具调用前仍提交 Manager memory 检查点；最终诊断结论、证据和最终 memory 仍由 Manager 保存。平台预算、租约、记忆版本和结果验证继续生效。
-4. 本地 session 映射原子写入 `state_dir/sessions/<运行环境摘要>/<Issue配置摘要>/session.json`，固定工作目录为其旁的 `work/`。daemon 重启、任务再次领取或 SRE 等待互证后再次执行，使用保存的明确 ID 恢复，并补发最新任务快照；同一轮内仍只传增量工具结果。
-5. 原生调用失败时标记该会话不可继续。下一次平台允许的重试创建新会话，从 Manager 最近检查点恢复；旧 ID 保留到最终清理。不会在不确定的失败后立即隐式重复调用模型。跨机器调度时不迁移原生 session 文件，依赖 Manager 检查点重建。
+1. **单次 Run 独立环境**：首轮创建原生会话与执行目录，输入平台协议、角色职责、任务快照、Manager 保存的 memory 和已有权威证据/报告。执行期间的增量工具调用、日志拉取与本地脚本均在当前实例目录隔离进行。
+2. **状态与检查点提交**：每次工具调用与阶段推进时向 Manager 提交 memory/log 检查点；最终诊断结论、证据和产物由 Manager 持久化保存并由服务端权威清单核验。
+3. **结束即时强制清理**：在所有退出路径（执行成功、失败、超时、取消、租约失效、让槽等待互证）下，客户端立即终止关联的宿主子进程，并无条件删除本次 Run 的全部目录（`workspace/`、`tmp/`、`inputs/`、`outputs/`）及会话临时状态，向 Manager 上报清理结果。
+4. **检查点重建与续跑**：互证续跑、重试或跨机调度时不保留或复用旧本地目录，而是由 Manager 派发新的 Run 并分配全新执行实例，从 Manager 检查点恢复记忆与证据，按需重新物化输入日志。
+5. **持久化清理队列**：若清理因文件句柄占用或 Manager 瞬时不可达而未完成，清理任务记录至客户端持久化队列（`cleanup_queue.json`），在守护进程周期扫描和下一次启动时持续重试，确保无孤儿目录残留。
 
-**何时销毁：**`in_review`、`todo` 和等待互证不是结束状态，session 会保留。客户端执行后及周期性登记时查询 `POST /api/diagnosis/client/session-status`（`job_id`、`issue_id`）；该接口只允许 Runtime 查询自己曾执行过的 Issue。Issue 或整个 Job 变为 `done` / `cancelled` / `failed` 后清理本地会话，通常在下一次检查时完成；daemon 停止时保留，重新启动后继续检查。
-
-- OpenCode 调用官方 `opencode session delete <id>`，确认成功或该 ID 已不存在后删除映射和专用工作目录。
-- Claude Code 删除本工具命名的专用 `projects/diagnosis-…` 目录中的 transcript、相关项目状态及本地映射，不触碰账号登录资料及其他项目。
-- Codex 只删除 session ID 匹配且首行元数据中的 ID、工作目录均属于当前 Issue 的 rollout 文件，再删除本地映射。原生数据库索引、工具自身运行日志和提供商侧记录不在此清理范围；不直接修改第三方 SQLite 内部表。
-
-Manager 失联、权限撤销、第三方工具不可用或清理失败时，保留会话等待核实/重试，避免误删仍需继续的 Issue。更换 Runtime 凭据、服务账号、CLI 数据目录或移除执行器前，应先完成/取消相关 Issue 并让旧客户端完成清理，否则旧作用域缓存可能需要运维按记录的 session ID 清理。会话文件可能包含诊断日志内容，服务账号和 state_dir 仍需适当文件权限；删除本地会话不等于删除 Manager 的诊断结果。
-
-API 与通用 `command` 执行器继续使用上下文重放；通用命令尚未约定原生 session 创建/恢复/删除协议，不会擅自传入第三方 CLI 参数。
+API 与通用 `command` 执行器同样遵循单次 Run 独立工作区与检查点恢复机制，确保同机并发和异常中断下的安全与数据清理。
 
 ## 常见接入问题
 

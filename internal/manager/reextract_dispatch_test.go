@@ -471,4 +471,3 @@ func TestReExtractArchive_SyncsGlobalDefaultMergePrefixes(t *testing.T) {
 	}
 	t.Logf("✔ 重新解压自动继承并同步全局自定义前缀规则验证全部通过！")
 }
-

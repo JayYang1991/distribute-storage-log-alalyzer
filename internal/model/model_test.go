@@ -109,15 +109,15 @@ func TestParseValueMapping(t *testing.T) {
 
 func TestLookupValueMapping(t *testing.T) {
 	mapping := map[string]string{
-		"[code]0x15":   "SCSI底层响应超时重置",
-		"[code]0x20":   "物理介质坏道ECC错误",
-		"[1]sda":       "系统引导盘",
-		"[1]sdb":       "业务数据盘",
-		"[status]0":    "健康运行",
-		"[status]1":    "离线异常",
-		"[errno]0":     "成功无错误",
-		"[errno]1":     "操作未允许权限被拒",
-		"0x99":         "通用全局错误码",
+		"[code]0x15": "SCSI底层响应超时重置",
+		"[code]0x20": "物理介质坏道ECC错误",
+		"[1]sda":     "系统引导盘",
+		"[1]sdb":     "业务数据盘",
+		"[status]0":  "健康运行",
+		"[status]1":  "离线异常",
+		"[errno]0":   "成功无错误",
+		"[errno]1":   "操作未允许权限被拒",
+		"0x99":       "通用全局错误码",
 	}
 
 	// 1. 测试按分组名称精准匹配

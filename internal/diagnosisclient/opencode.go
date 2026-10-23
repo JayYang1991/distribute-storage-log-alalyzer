@@ -11,11 +11,7 @@ import (
 // These permissions are an OpenCode policy, not an operating-system sandbox.
 func openCodeEnvironment(base []string) []string {
 	overrides := []string{
-		`OPENCODE_CONFIG_CONTENT={"share":"disabled","autoupdate":false,"permission":"deny","agent":{"dist-log-diagnosis":{"description":"Platform diagnostic JSON protocol","mode":"primary","permission":"deny","prompt":"Follow the supplied diagnostic role and task. Return only the platform JSON envelope. Request logs through that envelope; do not use native tools."}}}`,
-		`OPENCODE_PERMISSION={"*":"deny"}`,
 		`OPENCODE_DISABLE_AUTOUPDATE=true`,
-		`OPENCODE_DISABLE_CLAUDE_CODE=true`,
-		`OPENCODE_DISABLE_DEFAULT_PLUGINS=true`,
 		`OPENCODE_AUTO_SHARE=false`,
 	}
 	keys := map[string]bool{}

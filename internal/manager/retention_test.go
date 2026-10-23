@@ -46,11 +46,11 @@ func TestArchivePinningAndRetention(t *testing.T) {
 
 	// 配置保留天数 30 天
 	retCfg := &model.RetentionConfig{
-		RetentionDays:            30,
-		HighWatermarkPercent:     85,
+		RetentionDays:             30,
+		HighWatermarkPercent:      85,
 		EmergencyWatermarkPercent: 92,
-		TargetWatermarkPercent:   75,
-		AutoCleanEnabled:         true,
+		TargetWatermarkPercent:    75,
+		AutoCleanEnabled:          true,
 	}
 	if err := s.SaveRetentionConfig(retCfg); err != nil {
 		t.Fatalf("failed to save retention config: %v", err)
@@ -264,7 +264,7 @@ func TestRecoverStaleArchives_ReextractNoFalseAlarm(t *testing.T) {
 		Filename:         "historical_logs.tar.gz",
 		Username:         "admin",
 		Status:           "extracting",
-		UploadTime:       time.Now().AddDate(0, 0, -5), // 5 天前上传
+		UploadTime:       time.Now().AddDate(0, 0, -5),     // 5 天前上传
 		ExtractStartTime: time.Now().Add(-1 * time.Minute), // 1 分钟前刚触发重新解压
 	}
 
@@ -310,4 +310,3 @@ func TestRecoverStaleArchives_ReextractNoFalseAlarm(t *testing.T) {
 		t.Fatalf("自愈错误提示不符合预期: %s", a2.ErrorMsg)
 	}
 }
-

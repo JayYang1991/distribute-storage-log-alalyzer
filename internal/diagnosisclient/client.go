@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"os/exec"
 	"runtime"
 	"strings"
 	"sync"
@@ -30,6 +31,7 @@ type Client struct {
 	WorkDir         string
 	Version         string
 	MaxRetries      int
+	MaxConcurrency  int
 	OnState         func(string)
 	Logger          *log.Logger
 }
@@ -96,6 +98,10 @@ func (c *Client) Register(ctx context.Context) (model.DiagnosisRuntime, error) {
 	if err := c.prepare(); err != nil {
 		return rt, err
 	}
+	maxConcurrency := c.MaxConcurrency
+	if maxConcurrency <= 0 {
+		maxConcurrency = 4
+	}
 	payload := map[string]interface{}{
 		"platform":       runtime.GOOS + "/" + runtime.GOARCH,
 		"client_version": c.Version,
@@ -106,7 +112,7 @@ func (c *Client) Register(ctx context.Context) (model.DiagnosisRuntime, error) {
 			OS:               runtime.GOOS,
 			Arch:             runtime.GOARCH,
 			CanCleanup:       true,
-			MaxConcurrency:   4,
+			MaxConcurrency:   maxConcurrency,
 		},
 	}
 	err := c.call(ctx, "register", payload, &rt)
@@ -134,6 +140,14 @@ func (c *Client) Run(ctx context.Context) error {
 	lastRegistration := time.Time{}
 	var lastLoggedApproved *bool
 	delay := 3 * time.Second
+
+	maxSlots := c.MaxConcurrency
+	if maxSlots <= 0 {
+		maxSlots = 4
+	}
+	sem := make(chan struct{}, maxSlots)
+	cleaner := NewTaskCleaner(c)
+
 	for ctx.Err() == nil {
 		if time.Since(lastRegistration) > 30*time.Second {
 			rt, err := c.Register(ctx)
@@ -162,19 +176,35 @@ func (c *Client) Run(ctx context.Context) error {
 				*lastLoggedApproved = rt.Approved
 			}
 			c.reapSessions(ctx)
+			cleaner.ProcessPendingCleanups(ctx)
 		}
-		var task *diagnosis.Task
-		err := c.call(ctx, "claim", struct{}{}, &task)
-		if err == nil && task != nil {
+
+		select {
+		case sem <- struct{}{}:
+			var task *diagnosis.Task
+			err := c.call(ctx, "claim", struct{}{}, &task)
+			if err == nil && task != nil {
+				c.state("executing")
+				go func(t diagnosis.Task) {
+					defer func() {
+						<-sem
+					}()
+					c.execute(ctx, t)
+				}(*task)
+			} else {
+				<-sem
+				if err != nil {
+					c.state("waiting_access_or_connection")
+					lastRegistration = time.Time{}
+					c.logf("[AgentClient] waiting for manager access or capacity")
+				} else {
+					c.state("idle")
+				}
+			}
+		default:
 			c.state("executing")
-			c.execute(ctx, *task)
-		} else if err != nil {
-			c.state("waiting_access_or_connection")
-			lastRegistration = time.Time{}
-			c.logf("[AgentClient] waiting for manager access or capacity")
-		} else {
-			c.state("idle")
 		}
+
 		select {
 		case <-ctx.Done():
 			return nil
@@ -205,10 +235,24 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 
 	cleaner := NewTaskCleaner(c)
 	procRuntime := NewDefaultHostProcessRuntime()
+	broker := NewTaskBroker(c, ws)
 
-	// Guarantee workspace cleanup on all exit branches
+	executor, selectErr := c.selectedExecutor(t.Agent.ExecutorID)
+	var session *nativeSession
+	if selectErr == nil && nativeKind(executor.Kind) {
+		session, selectErr = c.runSession(t, executor, ws)
+	}
+
+	// Guarantee workspace cleanup and host process termination on all exit branches
 	defer func() {
-		_ = cleaner.CleanupInstance(context.Background(), ws, procRuntime, nil)
+		if session != nil {
+			_ = session.cleanup(context.Background())
+		}
+		var activeCmd *exec.Cmd
+		if session != nil {
+			activeCmd = session.activeCmd
+		}
+		_ = cleaner.CleanupInstance(context.Background(), ws, procRuntime, activeCmd)
 	}()
 
 	var mu sync.Mutex
@@ -253,11 +297,6 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			}
 		}
 	}()
-	executor, selectErr := c.selectedExecutor(t.Agent.ExecutorID)
-	var session *nativeSession
-	if selectErr == nil && nativeKind(executor.Kind) {
-		session, selectErr = c.issueSession(t, executor)
-	}
 	llm := ai.NewClient(executor.Model)
 	var usage model.DiagnosisUsage
 	singleComplete := func(ctx context.Context, system, prompt string) (string, error) {
@@ -351,9 +390,100 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		return "", lastErr
 	}
 	tool := func(ctx context.Context, req diagnosis.ToolRequest) (json.RawMessage, error) {
-		var out json.RawMessage
-		err := c.call(ctx, "tool", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "tool": req}, &out)
-		return out, err
+		reqBytes, _ := json.Marshal(req)
+		switch req.Name {
+		case "request_log_materialization":
+			var args struct {
+				FileID    string                         `json:"file_id"`
+				File      string                         `json:"file"`
+				Selection model.MaterializationSelection `json:"selection"`
+			}
+			if err := json.Unmarshal(reqBytes, &args); err != nil {
+				return nil, fmt.Errorf("invalid request_log_materialization arguments: %w", err)
+			}
+			fileID := args.FileID
+			if fileID == "" {
+				fileID = args.File
+			}
+			manifest, localPath, err := broker.RequestMaterialization(ctx, fileID, args.Selection)
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(map[string]interface{}{
+				"manifest":   manifest,
+				"local_path": localPath,
+				"status":     "ready",
+			})
+		case "get_materialization_status":
+			var args struct {
+				MaterializationID string `json:"materialization_id"`
+				ID                string `json:"id"`
+			}
+			if err := json.Unmarshal(reqBytes, &args); err != nil {
+				return nil, fmt.Errorf("invalid get_materialization_status arguments: %w", err)
+			}
+			matID := args.MaterializationID
+			if matID == "" {
+				matID = args.ID
+			}
+			var resp map[string]interface{}
+			err := c.call(ctx, fmt.Sprintf("materializations/%s", matID), nil, &resp)
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(resp)
+		case "list_local_inputs":
+			inputs, err := broker.ListLocalInputs()
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(map[string]interface{}{
+				"inputs": inputs,
+			})
+		case "register_local_evidence":
+			var args struct {
+				MaterializationID string `json:"materialization_id"`
+				StartLine         int64  `json:"start_line"`
+				EndLine           int64  `json:"end_line"`
+				Excerpt           string `json:"excerpt"`
+				Statement         string `json:"statement"`
+			}
+			if err := json.Unmarshal(reqBytes, &args); err != nil {
+				return nil, fmt.Errorf("invalid register_local_evidence arguments: %w", err)
+			}
+			ev, err := broker.RegisterLocalEvidence(ctx, args.MaterializationID, args.StartLine, args.EndLine, args.Excerpt, args.Statement)
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(map[string]interface{}{
+				"evidence_id": ev.ID,
+				"evidence":    ev,
+				"verified":    true,
+			})
+		case "submit_analysis_artifact":
+			var args struct {
+				Filename              string   `json:"filename"`
+				FileType              string   `json:"file_type"`
+				SourceMaterialization []string `json:"source_materializations"`
+				Script                string   `json:"script"`
+			}
+			if err := json.Unmarshal(reqBytes, &args); err != nil {
+				return nil, fmt.Errorf("invalid submit_analysis_artifact arguments: %w", err)
+			}
+			art, err := broker.SubmitAnalysisArtifact(ctx, args.Filename, args.FileType, args.SourceMaterialization, args.Script)
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(map[string]interface{}{
+				"artifact_id": art.ID,
+				"artifact":    art,
+				"status":      "finalized",
+			})
+		default:
+			var out json.RawMessage
+			err := c.call(ctx, "tool", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "tool": req}, &out)
+			return out, err
+		}
 	}
 	execute := diagnosis.Execute
 	if session != nil {

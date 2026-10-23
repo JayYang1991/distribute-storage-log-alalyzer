@@ -627,5 +627,3 @@ func TestArchive_ChartCompare_GroupReuseAndTargetGroup(t *testing.T) {
 		t.Errorf("写时延分组下期望命中 w_await 指标图")
 	}
 }
-
-

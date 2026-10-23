@@ -835,7 +835,7 @@ func TestRulesImportExportLayerAndRole(t *testing.T) {
 		StorageType: "Generic",
 		Severity:    model.SeverityCritical,
 		Pattern:     "bad sector detected",
-		Layer:       model.LayerHardware, // 1
+		Layer:       model.LayerHardware,  // 1
 		Role:        model.RuleRoleOrigin, // origin
 		Enabled:     true,
 		CreatedAt:   time.Now(),
@@ -847,7 +847,7 @@ func TestRulesImportExportLayerAndRole(t *testing.T) {
 		StorageType: "Generic",
 		Severity:    model.SeverityWarning,
 		Pattern:     "qos limit reached",
-		Layer:       model.LayerService,   // 4
+		Layer:       model.LayerService,    // 4
 		Role:        model.RuleRoleSymptom, // symptom
 		Enabled:     true,
 		CreatedAt:   time.Now(),
@@ -989,5 +989,3 @@ func TestRulesImportExportLayerAndRole(t *testing.T) {
 
 	t.Logf("✔ 规则导入导出分层与角色全链路测试全部通过！")
 }
-
-

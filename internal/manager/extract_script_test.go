@@ -66,15 +66,15 @@ func TestExtractScriptRules_ManagementAndPermissions(t *testing.T) {
 	})
 
 	newRule := model.ExtractScriptRule{
-		Name:             "自定义 XZ 包解压",
-		ArchivePattern:   `(?i).*\.tar\.xz$`,
-		Priority:         20,
-		Interpreter:      "/bin/bash",
-		ScriptContent:    "tar -xJf \"$1\" -C \"$2\"",
-		AutoUnpackNested: true,
+		Name:              "自定义 XZ 包解压",
+		ArchivePattern:    `(?i).*\.tar\.xz$`,
+		Priority:          20,
+		Interpreter:       "/bin/bash",
+		ScriptContent:     "tar -xJf \"$1\" -C \"$2\"",
+		AutoUnpackNested:  true,
 		AutoMergePrefixes: true,
-		TimeoutSec:       600,
-		Enabled:          true,
+		TimeoutSec:        600,
+		Enabled:           true,
 	}
 	reqBody, _ := json.Marshal(newRule)
 
@@ -150,7 +150,7 @@ tar -xf "$1" -C "$2"`
 	}
 
 	var testResp struct {
-		Matched bool                    `json:"matched"`
+		Matched bool                     `json:"matched"`
 		Rule    *model.ExtractScriptRule `json:"rule"`
 	}
 	if err := json.Unmarshal(wTestAdmin.Body.Bytes(), &testResp); err != nil {
@@ -235,14 +235,14 @@ func TestReDiagnose_LocalFallbackUsesExtractRules(t *testing.T) {
 
 	// 1. 配置一条针对 .custom 归档包的定制解压脚本规则 (将内部数据转换为 custom_out.log)
 	customRule := &model.ExtractScriptRule{
-		ID:                "rule_recheck_custom",
-		Name:              "专用分析转换器",
-		ArchivePattern:    `(?i).*\.custom$`,
-		Priority:          100,
-		Interpreter:       "/bin/bash",
-		ScriptContent:     `echo "custom converted line 1" > "$2/custom_out.log"`,
-		TimeoutSec:        30,
-		Enabled:           true,
+		ID:             "rule_recheck_custom",
+		Name:           "专用分析转换器",
+		ArchivePattern: `(?i).*\.custom$`,
+		Priority:       100,
+		Interpreter:    "/bin/bash",
+		ScriptContent:  `echo "custom converted line 1" > "$2/custom_out.log"`,
+		TimeoutSec:     30,
+		Enabled:        true,
 	}
 	if err := s.SaveExtractScript(customRule); err != nil {
 		t.Fatalf("保存定制解压脚本失败: %v", err)
@@ -259,14 +259,14 @@ func TestReDiagnose_LocalFallbackUsesExtractRules(t *testing.T) {
 	// 3. 构建归档元数据 (ExtractPath 初始不存在，模拟需要本地兜底解包的场景)
 	userExtractDir := filepath.Join(s.GetDataDir(), "users", "admin", "extracted", "arc_recheck_1")
 	arc := &model.LogArchive{
-		ID:             "arc_recheck_1",
-		Filename:       "test_device.custom",
-		Username:       "admin",
-		UserID:         "u_admin",
-		Status:         "ready",
-		ExtractPath:    userExtractDir, // 此时该物理目录尚未创建
-		Category:       "Generic",
-		UploadTime:     time.Now(),
+		ID:          "arc_recheck_1",
+		Filename:    "test_device.custom",
+		Username:    "admin",
+		UserID:      "u_admin",
+		Status:      "ready",
+		ExtractPath: userExtractDir, // 此时该物理目录尚未创建
+		Category:    "Generic",
+		UploadTime:  time.Now(),
 	}
 	_ = s.SaveArchive(arc)
 
@@ -291,4 +291,3 @@ func TestReDiagnose_LocalFallbackUsesExtractRules(t *testing.T) {
 		t.Fatalf("归档包 AppliedExtractScriptID 未正确更新，预期 rule_recheck_custom，实际: %s", updatedArc.AppliedExtractScriptID)
 	}
 }
-

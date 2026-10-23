@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -24,6 +25,7 @@ type nativeSession struct {
 	JobID      string   `json:"job_id"`
 	IssueID    string   `json:"issue_id"`
 	RunID      string   `json:"run_id,omitempty"`
+	InstanceID string   `json:"instance_id,omitempty"`
 	ExecutorID string   `json:"executor_id"`
 	Kind       string   `json:"kind"`
 	ID         string   `json:"session_id"`
@@ -33,6 +35,8 @@ type nativeSession struct {
 	Home       string   `json:"home"`
 	Project    string   `json:"project"`
 	dir        string
+	ws         *TaskWorkspace
+	activeCmd  *exec.Cmd
 	c          *Client
 	e          Executor
 }
@@ -95,6 +99,41 @@ func nativeHome(kind string) (string, error) {
 		home = filepath.Join(userHome, name)
 	}
 	return filepath.Abs(home)
+}
+
+func (s *nativeSession) workDir() string {
+	if s.ws != nil && s.ws.WorkspaceDir != "" {
+		return s.ws.WorkspaceDir
+	}
+	return filepath.Join(s.dir, "work")
+}
+
+func (c *Client) runSession(t diagnosis.Task, e Executor, ws *TaskWorkspace) (*nativeSession, error) {
+	var err error
+	dir := ws.RootDir
+	s := &nativeSession{
+		JobID:      t.JobID,
+		IssueID:    t.Issue.ID,
+		RunID:      t.Run.ID,
+		InstanceID: ws.InstanceID,
+		ExecutorID: e.ID,
+		Kind:       e.Kind,
+		Project:    "diagnosis-" + ws.InstanceID,
+		dir:        dir,
+		ws:         ws,
+		c:          c,
+		e:          e,
+	}
+	if e.Kind == "claude" || e.Kind == "codex" {
+		s.Home, err = nativeHome(e.Kind)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if e.Kind == "command" && s.ID == "" {
+		s.ID = issueSessionID(t.Issue.ID, s.Retired)
+	}
+	return s, s.save()
 }
 
 func (c *Client) issueSession(t diagnosis.Task, e Executor) (*nativeSession, error) {
@@ -237,7 +276,7 @@ func (s *nativeSession) capture(output []byte) error {
 }
 
 func (s *nativeSession) complete(ctx context.Context, system, prompt string) (string, error) {
-	answer, err := s.c.commandCompleteIn(ctx, s.e, system, prompt, filepath.Join(s.dir, "work"), s)
+	answer, err := s.c.commandCompleteIn(ctx, s.e, system, prompt, s.workDir(), s)
 	if err != nil {
 		s.Broken = true
 		_ = s.save()
@@ -308,7 +347,7 @@ func (s *nativeSession) cleanup(ctx context.Context) error {
 			}
 			cleanupCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			cmd := executorCommand(cleanupCtx, path, "session", "delete", id)
-			cmd.Dir = filepath.Join(s.dir, "work")
+			cmd.Dir = s.workDir()
 			cmd.Env = openCodeEnvironment(executorEnvironment(s.c.Token))
 			var output limitedBuffer
 			output.limit = 4096
@@ -342,13 +381,12 @@ func (s *nativeSession) cleanup(ctx context.Context) error {
 		}
 	}
 	if s.Kind == "claude" {
-		// Project is derived from our directory key, never from provider output.
-		if s.Project != "diagnosis-"+filepath.Base(s.dir) {
-			return fmt.Errorf("invalid Claude project scope")
-		}
 		if err := os.RemoveAll(filepath.Join(s.Home, "projects", s.Project)); err != nil {
 			return err
 		}
+	}
+	if s.ws != nil {
+		return s.ws.Cleanup()
 	}
 	return os.RemoveAll(s.dir)
 }
@@ -382,7 +420,8 @@ func (s *nativeSession) removeCodexRollout(id string) error {
 					CWD string `json:"cwd"`
 				} `json:"payload"`
 			}
-			if json.Unmarshal(line, &meta) != nil || meta.Type != "session_meta" || meta.Payload.ID != id || filepath.Clean(meta.Payload.CWD) != filepath.Join(s.dir, "work") {
+			expectedCWD := s.workDir()
+			if json.Unmarshal(line, &meta) != nil || meta.Type != "session_meta" || meta.Payload.ID != id || (filepath.Clean(meta.Payload.CWD) != filepath.Clean(expectedCWD) && filepath.Clean(meta.Payload.CWD) != filepath.Join(s.dir, "work")) {
 				return fmt.Errorf("refusing to remove an unowned Codex transcript")
 			}
 			return os.Remove(path)
@@ -395,10 +434,14 @@ func (s *nativeSession) removeCodexRollout(id string) error {
 }
 
 // Called between issues and after execution, including after daemon restart.
-// Waiting for review/verification is not terminal and must retain the session.
 func (c *Client) reapSessions(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
+
+	cleaner := NewTaskCleaner(c)
+	cleaner.ProcessPendingCleanups(ctx)
+	_, _ = ReapOrphanedWorkspaces(c.WorkDir, nil, 1*time.Hour)
+
 	entries, err := os.ReadDir(c.sessionRoot())
 	if err != nil {
 		return

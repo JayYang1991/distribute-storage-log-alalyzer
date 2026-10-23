@@ -517,6 +517,3 @@ func TestDeleteArchiveCleansDiskSpace(t *testing.T) {
 		t.Errorf("Expected archive to be removed from database, but found: %+v", deletedArc)
 	}
 }
-
-
-

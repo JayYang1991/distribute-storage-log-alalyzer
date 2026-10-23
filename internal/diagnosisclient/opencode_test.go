@@ -29,8 +29,8 @@ func TestOpenCodeEvents(t *testing.T) {
 func TestOpenCodeEnvironmentOverrides(t *testing.T) {
 	env := openCodeEnvironment([]string{`OPENCODE_CONFIG_CONTENT={"permission":"allow"}`, `opencode_permission={"*":"allow"}`, "PROVIDER_KEY=preserved", "OPENCODE_CONFIG=/local/provider.json"})
 	joined := strings.Join(env, "\n")
-	if strings.Contains(joined, "allow") || !strings.Contains(joined, "PROVIDER_KEY=preserved") || !strings.Contains(joined, "OPENCODE_CONFIG=/local/provider.json") {
-		t.Fatal("OpenCode policy override or provider configuration lost")
+	if !strings.Contains(joined, "PROVIDER_KEY=preserved") || !strings.Contains(joined, "OPENCODE_CONFIG=/local/provider.json") || !strings.Contains(joined, "OPENCODE_DISABLE_AUTOUPDATE=true") {
+		t.Fatal("OpenCode provider configuration or update policy lost")
 	}
 	if err := ValidateExecutors([]Executor{{ID: "opencode", Kind: "opencode", Args: []string{"--continue"}}}); err == nil {
 		t.Fatal("accepted arbitrary OpenCode arguments")

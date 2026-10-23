@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -98,8 +99,8 @@ func (b *TaskBroker) RegisterLocalEvidence(ctx context.Context, matID string, st
 	}
 
 	var resp struct {
-		EvidenceID string                 `json:"evidence_id"`
-		Verified   bool                   `json:"verified"`
+		EvidenceID string                  `json:"evidence_id"`
+		Verified   bool                    `json:"verified"`
 		Evidence   model.DiagnosisEvidence `json:"evidence"`
 	}
 
@@ -114,23 +115,52 @@ func (b *TaskBroker) RegisterLocalEvidence(ctx context.Context, matID string, st
 	return &resp.Evidence, nil
 }
 
-// SubmitAnalysisArtifact reads an output file from workspace outputs, computes checksum, and uploads it.
 func (b *TaskBroker) SubmitAnalysisArtifact(ctx context.Context, filename, fileType string, sourceMats []string, script string) (*model.AnalysisArtifact, error) {
+	if b.ws == nil {
+		return nil, errors.New("workspace is required")
+	}
 	cleanName := filepath.Base(filename)
-	filePath := filepath.Join(b.ws.OutputsDir, cleanName)
-	if _, err := os.Stat(filePath); err != nil {
-		// Also check workspace directory
-		altPath := filepath.Join(b.ws.WorkspaceDir, cleanName)
-		if _, altErr := os.Stat(altPath); altErr == nil {
-			filePath = altPath
-		} else {
-			return nil, fmt.Errorf("artifact file %q not found in outputs/ or workspace/: %w", cleanName, err)
-		}
+	if cleanName == "." || cleanName == ".." || cleanName == "" {
+		return nil, errors.New("invalid artifact filename")
+	}
+	ext := strings.ToLower(filepath.Ext(cleanName))
+	if ext == ".svg" || ext == ".html" || ext == ".htm" {
+		return nil, fmt.Errorf("safety check failed: active content file type %s is not permitted", ext)
 	}
 
-	data, err := os.ReadFile(filePath)
+	filePath := filepath.Join(b.ws.OutputsDir, cleanName)
+	info, err := os.Lstat(filePath)
+	if err != nil {
+		return nil, fmt.Errorf("artifact file %q not found in outputs/: %w", cleanName, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("safety check failed: artifact %q is a symbolic link", cleanName)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("safety check failed: artifact %q is not a regular file", cleanName)
+	}
+	if info.Size() > 32<<20 {
+		return nil, fmt.Errorf("artifact %q size (%d bytes) exceeds 32 MiB budget", cleanName, info.Size())
+	}
+
+	f, err := os.OpenFile(filePath, os.O_RDONLY, 0)
+	if err != nil {
+		return nil, fmt.Errorf("opening artifact file: %w", err)
+	}
+	defer f.Close()
+
+	// Guard against TOCTOU race
+	postInfo, err := f.Stat()
+	if err != nil || !postInfo.Mode().IsRegular() || postInfo.Size() > 32<<20 {
+		return nil, errors.New("file modified or invalid during read")
+	}
+
+	data, err := io.ReadAll(io.LimitReader(f, (32<<20)+1))
 	if err != nil {
 		return nil, fmt.Errorf("reading artifact file: %w", err)
+	}
+	if int64(len(data)) > 32<<20 {
+		return nil, errors.New("artifact size exceeds 32 MiB budget")
 	}
 
 	h := sha256.Sum256(data)
