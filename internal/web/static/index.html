@@ -2672,12 +2672,64 @@
           </div>
 
           <p id="ma-message" role="status" style="color: var(--text-muted); margin-bottom: 8px;">加载诊断任务中...</p>
-          <div id="ma-progress" style="margin-bottom: 12px;"></div>
-          <section id="ma-problems" aria-live="polite" style="margin-bottom: 12px; overflow-wrap: anywhere;"></section>
-          <div class="ma-task-layout">
-            <section class="card"><div class="card-header"><h4 class="card-title">诊断任务与子 Issue</h4></div><div class="card-body"><div id="ma-issues" class="ma-issues"></div></div></section>
-            <section class="card"><div class="card-header"><h4 class="card-title">分析结果与互证对话</h4></div><div class="card-body" id="ma-detail"></div></section>
+          
+          <!-- Multica Squad Cockpit Ribbon -->
+          <div id="ma-squad-ribbon" class="ma-squad-ribbon" style="display: none;">
+            <div class="ma-squad-title">🤖 协同小队 (Squad):</div>
+            <div id="ma-squad-members" class="ma-squad-members"></div>
           </div>
+
+          <!-- Multica Pipeline Metrics Ribbon -->
+          <div id="ma-metrics-ribbon" class="ma-metrics-ribbon"></div>
+          <div id="ma-progress" style="display: none;"></div>
+
+          <section id="ma-problems" aria-live="polite" style="margin-bottom: 12px; overflow-wrap: anywhere;"></section>
+
+          <!-- Multica Dual-Mode Canvas (Taskflow Canvas + Inspector Workspace) -->
+          <div class="ma-canvas-grid">
+            <!-- 左侧：任务流画布 (DAG 拓扑树 / Multica 看板) -->
+            <section class="ma-card-panel" id="ma-issues-panel">
+              <div class="ma-panel-header">
+                <h4 class="ma-panel-title">📋 任务流转与子 Issue</h4>
+                <div style="display: flex; gap: 4px; align-items: center;">
+                  <span id="ma-issue-count-badge" class="ma-badge-pill" style="background: rgba(99, 102, 241, 0.1); color: #6366f1;">0 个任务</span>
+                </div>
+              </div>
+              <div class="ma-panel-body">
+                <div id="ma-issues" class="ma-issues"></div>
+              </div>
+            </section>
+
+            <!-- 右侧：智能体深度工作区 (Inspector Workspace) -->
+            <section class="ma-card-panel" id="ma-inspector-panel">
+              <div class="ma-inspector-header" id="ma-inspector-header">
+                <div class="ma-inspector-headline">
+                  <h4 class="ma-inspector-title" id="ma-selected-issue-title">请在左侧选择诊断任务</h4>
+                  <div id="ma-selected-issue-badges" style="display: flex; gap: 6px; align-items: center;"></div>
+                </div>
+              </div>
+              <nav class="ma-inspector-tabs" id="ma-inspector-tabs" aria-label="Issue 详细信息标签">
+                <button type="button" class="ma-inspector-tab-btn active" data-tab="thread" onclick="app.switchMultiAgentInspectorTab('thread')">
+                  💬 协同对话 <span class="ma-inspector-tab-count" id="ma-tab-count-thread">0</span>
+                </button>
+                <button type="button" class="ma-inspector-tab-btn" data-tab="terminal" onclick="app.switchMultiAgentInspectorTab('terminal')">
+                  🖥️ 实时控制台 <span class="ma-inspector-tab-count" id="ma-tab-count-terminal" style="display: none;">●</span>
+                </button>
+                <button type="button" class="ma-inspector-tab-btn" data-tab="evidence" onclick="app.switchMultiAgentInspectorTab('evidence')">
+                  🔍 权威证据库 <span class="ma-inspector-tab-count" id="ma-tab-count-evidence">0</span>
+                </button>
+                <button type="button" class="ma-inspector-tab-btn" data-tab="findings" onclick="app.switchMultiAgentInspectorTab('findings')">
+                  🧠 结论与推演
+                </button>
+                <button type="button" class="ma-inspector-tab-btn" data-tab="audit" onclick="app.switchMultiAgentInspectorTab('audit')">
+                  📜 执行审计与目录 <span class="ma-inspector-tab-count" id="ma-tab-count-audit">0</span>
+                </button>
+              </nav>
+              <div class="ma-panel-body" id="ma-detail" style="flex: 1; padding: 14px;"></div>
+            </section>
+          </div>
+
+          <!-- 底部：黑板态势与专家在线协同指导 -->
           <section class="card" id="ma-blackboard-card" style="margin-top: 14px;">
             <div class="card-header" style="display: flex; justify-content: space-between; align-items: center;">
               <h4 class="card-title">📋 故障黑板与实时假设树</h4>
