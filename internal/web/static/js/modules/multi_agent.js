@@ -23,6 +23,7 @@
     currentPeekEvidenceID: null,
     multiAgentFilterAgentID: null,
     multiAgentEvidenceFilter: "all",
+    multiAgentSelectedRunID: null,
 
     switchMultiAgentInspectorTab(tab, userInitiated = true) {
       if (userInitiated) {
@@ -279,6 +280,7 @@
 
         node.onclick = () => {
           this.multiAgentDetailID = issue.id;
+          this.multiAgentSelectedRunID = null;
           this.multiAgentUserTabSelected = false; // Reset to allow adaptive focus for newly chosen issue
           document.querySelectorAll(".ma-issue-card").forEach(c => c.classList.toggle("selected", c.dataset.issueId === issue.id));
           this.updateMultiAgentDAGRibbonActive();
@@ -1108,7 +1110,7 @@
           link.href = "javascript:void(0)";
           link.textContent = "查看对应 Issue";
           link.style.marginLeft = "6px";
-          link.onclick = () => { this.multiAgentDetailID = problem.issue_id; this.renderMultiAgentDetail(true); };
+          link.onclick = () => { this.multiAgentDetailID = problem.issue_id; this.multiAgentSelectedRunID = null; this.renderMultiAgentDetail(true); };
           row.append(link);
           wrap.append(row);
         });
@@ -1234,6 +1236,7 @@
 
         card.onclick = () => {
           this.multiAgentDetailID = issue.id;
+          this.multiAgentSelectedRunID = null;
           this.multiAgentUserTabSelected = false; // Reset to allow adaptive focus for newly chosen issue
           document.querySelectorAll(".ma-issue-card").forEach(c => c.classList.remove("selected"));
           card.classList.add("selected");
@@ -1686,12 +1689,18 @@
       }
 
       const runs = (job.runs || []).filter(run => run.issue_id === issue.id);
-      const activeRun = runs.slice(-1)[0];
+      let selectedRun = runs.find(run => run.id === this.multiAgentSelectedRunID);
+      if (!selectedRun) {
+        selectedRun = runs.slice(-1)[0];
+        this.multiAgentSelectedRunID = selectedRun?.id || null;
+      }
+      const activeRun = selectedRun;
+      const latestRun = runs.slice(-1)[0];
       const messages = (job.messages || []).filter(m => m.from_issue_id === issue.id || m.to_issue_id === issue.id || m.thread_id === issue.id);
       const evidence = issue.kind === "synthesis" ? (job.evidence || []) : (job.evidence || []).filter(item => item.issue_id === issue.id);
 
       // Versioning to prevent excessive re-renders during polling
-      const version = `${job.id}:${issue.id}:${issue.memory_revision}:${issue.status}:${evidence.length}:${runs.length}:${activeRun?.id}:${activeRun?.status}:${this.multiAgentInspectorTab}`;
+      const version = `${job.id}:${issue.id}:${issue.memory_revision}:${issue.status}:${evidence.length}:${runs.length}:${activeRun?.id}:${activeRun?.status}:${this.multiAgentSelectedRunID}:${this.multiAgentInspectorTab}`;
       if (!force && detail.dataset.version === version) {
         this.updateMultiAgentLiveProgress();
         return;
@@ -1736,7 +1745,7 @@
       if (tabAuditCount) tabAuditCount.textContent = runs.length;
       const tabTerminalDot = el("ma-tab-count-terminal");
       if (tabTerminalDot) {
-        tabTerminalDot.style.display = (activeRun?.status === "running") ? "inline" : "none";
+        tabTerminalDot.style.display = (latestRun?.status === "running") ? "inline" : "none";
       }
 
       // Adaptive focus by status if the user hasn't explicitly chosen a tab for this inspection
@@ -1897,6 +1906,36 @@
           termContainer.className = "ma-terminal-block";
           termContainer.style.margin = "0";
 
+          // If this issue has multiple attempts/runs, render the round history bar
+          if (runs.length > 1) {
+            const switcher = document.createElement("div");
+            switcher.className = "ma-terminal-round-switcher";
+            switcher.style.cssText = "display: flex; gap: 6px; align-items: center; margin-bottom: 10px; flex-wrap: wrap; padding: 6px 10px; background: rgba(99, 102, 241, 0.06); border: 1px solid rgba(99, 102, 241, 0.18); border-radius: 6px;";
+
+            const label = document.createElement("span");
+            label.style.cssText = "font-size: 11.5px; font-weight: 700; color: var(--text-primary); margin-right: 4px;";
+            label.textContent = "⏱️ 执行轮次历史:";
+            switcher.append(label);
+
+            runs.forEach((r, idx) => {
+              const isSelected = r.id === activeRun.id;
+              const rBtn = document.createElement("button");
+              rBtn.type = "button";
+              rBtn.className = `btn btn-xs ${isSelected ? "btn-primary" : "btn-secondary"}`;
+              rBtn.style.cssText = `padding: 2px 8px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; ${isSelected ? "font-weight: 700;" : ""}`;
+              const statusSymbol = r.status === "running" ? "🟢" : (r.status === "failed" ? "🔴" : "⚪");
+              const statusText = r.status === "running" ? "运行中" : (r.status === "failed" ? "失败" : "已结束");
+              rBtn.innerHTML = `<span>${statusSymbol}</span> <span>第 ${idx + 1} 轮 (${statusText})</span>`;
+              rBtn.title = `Run ID: ${r.id} | 开始时间: ${new Date(r.started_at).toLocaleTimeString()}`;
+              rBtn.onclick = () => {
+                this.multiAgentSelectedRunID = r.id;
+                this.renderMultiAgentDetail(true);
+              };
+              switcher.append(rBtn);
+            });
+            termContainer.append(switcher);
+          }
+
           const termBar = document.createElement("div");
           termBar.className = "ma-terminal-summary";
           termBar.style.display = "flex";
@@ -1905,9 +1944,11 @@
 
           const isRunning = activeRun.status === "running";
           const statusIcon = isRunning ? "🟢 正在执行" : (activeRun.status === "failed" ? "🔴 执行失败" : "⚪ 已完成");
+          const runIdx = runs.findIndex(r => r.id === activeRun.id);
+          const roundText = runIdx >= 0 ? `第 ${runIdx + 1} 轮 (Attempt #${runIdx + 1}) · ` : "";
           const summaryText = document.createElement("span");
           summaryText.className = "ma-terminal-summary-text";
-          summaryText.textContent = `${statusIcon} · ${activeRun.id} · 环境: ${activeRun.runtime_id || "本地"}`;
+          summaryText.textContent = `${statusIcon} · ${roundText}${activeRun.id} · 环境: ${activeRun.runtime_id || "本地"}`;
 
           const actions = document.createElement("div");
           actions.style.display = "flex";
@@ -2070,6 +2111,14 @@
 
             const head = document.createElement("div");
             head.className = "ma-run-audit-header";
+            head.style.display = "flex";
+            head.style.justifyContent = "space-between";
+            head.style.alignItems = "center";
+
+            const headLeft = document.createElement("div");
+            headLeft.style.display = "flex";
+            headLeft.style.alignItems = "center";
+            headLeft.style.gap = "8px";
 
             const runTitle = document.createElement("strong");
             runTitle.textContent = `Attempt #${idx + 1} (${run.id})`;
@@ -2077,7 +2126,20 @@
             const runStatus = document.createElement("span");
             runStatus.className = "ma-badge-pill";
             runStatus.textContent = run.status === "running" ? "🟢 运行中" : (run.status === "failed" ? "🔴 失败" : "⚪ 已结束");
-            head.append(runTitle, runStatus);
+            headLeft.append(runTitle, runStatus);
+
+            const jumpBtn = document.createElement("button");
+            jumpBtn.type = "button";
+            jumpBtn.className = "btn btn-secondary btn-xs";
+            jumpBtn.style.padding = "2px 8px";
+            jumpBtn.style.fontSize = "11px";
+            jumpBtn.textContent = "🖥️ 在控制台中查看此轮";
+            jumpBtn.onclick = () => {
+              this.multiAgentSelectedRunID = run.id;
+              this.switchMultiAgentInspectorTab("terminal", true);
+            };
+
+            head.append(headLeft, jumpBtn);
 
             const details = document.createElement("div");
             details.style.cssText = "display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px; font-size: 12px; margin-top: 8px;";
@@ -2089,6 +2151,25 @@
             `;
 
             card.append(head, details);
+
+            if (run.output) {
+              const logDetails = document.createElement("details");
+              logDetails.style.cssText = "margin-top: 10px; background: rgba(0,0,0,0.03); border: 1px solid var(--border-color); border-radius: 4px; padding: 6px 10px;";
+              const summary = document.createElement("summary");
+              summary.style.cssText = "cursor: pointer; font-size: 12px; font-weight: 600; color: var(--text-primary);";
+              summary.textContent = `📜 查看第 ${idx + 1} 轮执行控制台日志 (${(run.output.length / 1024).toFixed(1)} KB)`;
+              const pre = document.createElement("pre");
+              pre.style.cssText = "margin-top: 8px; max-height: 260px; overflow-y: auto; font-size: 11.5px; background: var(--bg-tertiary); padding: 8px; border-radius: 4px; white-space: pre-wrap; font-family: var(--font-mono, monospace);";
+              pre.textContent = run.output;
+              logDetails.append(summary, pre);
+              card.append(logDetails);
+            } else {
+              const emptyOutput = document.createElement("div");
+              emptyOutput.style.cssText = "margin-top: 8px; font-size: 11.5px; color: var(--text-dim); font-style: italic;";
+              emptyOutput.textContent = run.status === "running" ? "⏳ 正在执行中，等待输出..." : "本次执行无控制台日志输出";
+              card.append(emptyOutput);
+            }
+
             auditList.append(card);
           });
           detail.append(auditList);
