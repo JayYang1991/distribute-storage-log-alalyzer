@@ -221,3 +221,54 @@ func TestSRESymptomDispatchAndSynthesis(t *testing.T) {
 		t.Fatal("expected error for empty symptom")
 	}
 }
+
+func TestClaimWithConcurrencyMultipleIssuesInSameJob(t *testing.T) {
+	cfg := model.DiagnosisConfig{
+		Agents: []model.DiagnosisAgent{
+			{ID: "agent-remote", Instructions: "inspect", Executor: "remote", RuntimeIDs: []string{"rt-1"}},
+			{ID: "sre-agent", Instructions: "orchestrate", Executor: "builtin"},
+		},
+		Bindings: []model.DiagnosisBinding{
+			{Component: "storage", AgentID: "agent-remote"},
+			{Component: "network", AgentID: "agent-remote"},
+		},
+		SREAgentID: "sre-agent",
+	}
+	now := time.Now()
+
+	// 1. With maxConcurrency = 1, first claim succeeds, second returns ErrConflict
+	j1, err := NewJob("alice", "archive", "整体系统故障，同时出现 storage 和 network 异常", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r1, err := ClaimWithConcurrency(j1, "rt-1", now, 1)
+	if err != nil || r1 == nil {
+		t.Fatalf("expected r1 claimed, got err: %v", err)
+	}
+	r2, err := ClaimWithConcurrency(j1, "rt-1", now, 1)
+	if r2 != nil || err != ErrConflict {
+		t.Fatalf("expected ErrConflict for second claim under concurrency=1, got r2: %v, err: %v", r2, err)
+	}
+
+	// 2. Now test with maxConcurrency = 2 on a fresh job
+	j2, err := NewJob("alice", "archive", "整体系统故障，同时出现 storage 和 network 异常", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c1, err := ClaimWithConcurrency(j2, "rt-1", now, 2)
+	if err != nil || c1 == nil {
+		t.Fatalf("expected c1 claimed, got err: %v", err)
+	}
+	c2, err := ClaimWithConcurrency(j2, "rt-1", now, 2)
+	if err != nil || c2 == nil {
+		t.Fatalf("expected c2 claimed concurrently, got err: %v", err)
+	}
+	if c1.IssueID == c2.IssueID {
+		t.Fatalf("expected two different issues claimed, got same: %s", c1.IssueID)
+	}
+	// 3rd claim should hit capacity (activeInJob=2 >= maxConcurrency=2)
+	c3, err := ClaimWithConcurrency(j2, "rt-1", now, 2)
+	if c3 != nil || err != ErrConflict {
+		t.Fatalf("expected ErrConflict when maxConcurrency=2 reached, got c3: %v, err: %v", c3, err)
+	}
+}

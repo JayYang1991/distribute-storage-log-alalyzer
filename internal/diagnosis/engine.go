@@ -264,12 +264,21 @@ func Reap(j *model.DiagnosisJob, now time.Time) {
 	}
 }
 
-func Claim(j *model.DiagnosisJob, runtime string, now time.Time, capabilities ...[]string) (*model.DiagnosisRun, error) {
+// ClaimWithConcurrency admits a ready issue for the specified runtime while honoring
+// the runtime's configured maximum concurrency limit within the job.
+func ClaimWithConcurrency(j *model.DiagnosisJob, runtime string, now time.Time, maxConcurrency int, capabilities ...[]string) (*model.DiagnosisRun, error) {
 	Reap(j, now)
+	if maxConcurrency <= 0 {
+		maxConcurrency = 1
+	}
+	activeInJob := 0
 	for _, r := range j.Runs {
 		if r.RuntimeID == runtime && r.Status == "running" {
-			return nil, ErrConflict
+			activeInJob++
 		}
+	}
+	if activeInJob >= maxConcurrency {
+		return nil, ErrConflict
 	}
 	for i := range j.Issues {
 		issue := &j.Issues[i]
@@ -315,6 +324,11 @@ func Claim(j *model.DiagnosisJob, runtime string, now time.Time, capabilities ..
 		return &j.Runs[len(j.Runs)-1], nil
 	}
 	return nil, nil
+}
+
+// Claim maintains backward compatibility for single-slot environments and legacy tests.
+func Claim(j *model.DiagnosisJob, runtime string, now time.Time, capabilities ...[]string) (*model.DiagnosisRun, error) {
+	return ClaimWithConcurrency(j, runtime, now, 1, capabilities...)
 }
 
 func ActiveRun(j *model.DiagnosisJob, runID, runtime string, now time.Time) (*model.DiagnosisRun, error) {

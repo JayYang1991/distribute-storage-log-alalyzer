@@ -133,8 +133,11 @@ func (s *Server) claimDiagnosis(runtime string) (*diagnosis.Task, error) {
 			continue
 		}
 		// Probe on the detached snapshot to avoid writing idle jobs every poll.
-		r, e := diagnosis.Claim(j, runtime, now, capabilities)
+		r, e := diagnosis.ClaimWithConcurrency(j, runtime, now, maxConcurrency, capabilities)
 		if e != nil {
+			if e == diagnosis.ErrConflict {
+				continue
+			}
 			return nil, e
 		}
 		if r == nil {
@@ -142,7 +145,7 @@ func (s *Server) claimDiagnosis(runtime string) (*diagnosis.Task, error) {
 		}
 		var task *diagnosis.Task
 		err = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
-			r, e := diagnosis.Claim(job, runtime, now, capabilities)
+			r, e := diagnosis.ClaimWithConcurrency(job, runtime, now, maxConcurrency, capabilities)
 			if e != nil {
 				return e
 			}
@@ -154,7 +157,13 @@ func (s *Server) claimDiagnosis(runtime string) (*diagnosis.Task, error) {
 			task = &t
 			return nil
 		})
-		return task, err
+		if err != nil {
+			if err == diagnosis.ErrConflict {
+				continue
+			}
+			return nil, err
+		}
+		return task, nil
 	}
 	return nil, nil
 }

@@ -139,6 +139,8 @@ func (c *Client) Run(ctx context.Context) error {
 	}
 	lastRegistration := time.Time{}
 	var lastLoggedApproved *bool
+	var lastWaitErrStr string
+	var lastWaitLogTime time.Time
 	delay := 3 * time.Second
 
 	maxSlots := c.MaxConcurrency
@@ -196,8 +198,14 @@ func (c *Client) Run(ctx context.Context) error {
 				if err != nil {
 					c.state("waiting_access_or_connection")
 					lastRegistration = time.Time{}
-					c.logf("[AgentClient] waiting for manager access or capacity")
+					errStr := err.Error()
+					if errStr != lastWaitErrStr || time.Since(lastWaitLogTime) >= 60*time.Second {
+						c.logf("[AgentClient] waiting for manager access or capacity: %v", err)
+						lastWaitErrStr = errStr
+						lastWaitLogTime = time.Now()
+					}
 				} else {
+					lastWaitErrStr = ""
 					c.state("idle")
 				}
 			}

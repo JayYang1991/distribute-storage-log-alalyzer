@@ -206,3 +206,61 @@ func TestClaimDiagnosisIgnoresZombieRunsInCompletedJobs(t *testing.T) {
 		t.Fatalf("expected claimed task from newJob %s, got %s", newJob.ID, task.JobID)
 	}
 }
+
+func TestClaimDiagnosisMultiConcurrencyRemoteRuntime(t *testing.T) {
+	s, _ := diagnosisServer(t)
+	tokenHash := sha256.Sum256([]byte("token-multi"))
+	rt := model.DiagnosisRuntime{
+		ID:        "multi-rt",
+		TokenHash: hex.EncodeToString(tokenHash[:]),
+		Approved:  true,
+		LastSeen:  time.Now(),
+		HostCapability: &model.HostExecutionCapability{
+			MaxConcurrency: 2,
+		},
+	}
+	if err := s.store.SaveDiagnosisRuntime(rt); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := model.DiagnosisConfig{
+		Agents: []model.DiagnosisAgent{
+			{ID: "multi-agent", Executor: "remote", RuntimeIDs: []string{"multi-rt"}, Instructions: "inspect"},
+			{ID: "sre-agent", Executor: "builtin", Instructions: "orchestrate"},
+		},
+		Bindings: []model.DiagnosisBinding{
+			{Component: "storage", AgentID: "multi-agent"},
+			{Component: "network", AgentID: "multi-agent"},
+		},
+		SREAgentID: "sre-agent",
+	}
+
+	job, err := diagnosis.NewJob("admin", "archive", "整体系统故障，同时出现 storage 与 network 异常", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.store.CreateDiagnosis(job); err != nil {
+		t.Fatal(err)
+	}
+
+	// Claim 1: should successfully get first task
+	task1, err := s.claimDiagnosis("multi-rt")
+	if err != nil || task1 == nil {
+		t.Fatalf("expected task1 claimed, got task: %v, err: %v", task1, err)
+	}
+
+	// Claim 2: should successfully get second task concurrently in same job
+	task2, err := s.claimDiagnosis("multi-rt")
+	if err != nil || task2 == nil {
+		t.Fatalf("expected task2 claimed, got task: %v, err: %v", task2, err)
+	}
+	if task1.Issue.ID == task2.Issue.ID {
+		t.Fatalf("expected different issues, got same: %s", task1.Issue.ID)
+	}
+
+	// Claim 3: capacity reached (activeCount=2 >= maxConcurrency=2), must return nil, nil (no 409 error)
+	task3, err := s.claimDiagnosis("multi-rt")
+	if err != nil || task3 != nil {
+		t.Fatalf("expected nil, nil when capacity reached, got task: %v, err: %v", task3, err)
+	}
+}
