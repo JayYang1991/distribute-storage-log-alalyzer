@@ -4,6 +4,8 @@ dist/
 data/
 *.tar.gz
 *.sha256
+.gocache/
+.cache/
 
 # Logs and test artifacts
 *.log
