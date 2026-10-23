@@ -26,14 +26,26 @@ type PreflightResult struct {
 	OfflineCount   int                    `json:"offline_count"`
 	RequiredAgents []PreflightAgentStatus `json:"required_agents"`
 	Summary        string                 `json:"summary"`
+	TriagePlan     *SRETriageResult       `json:"triage_plan,omitempty"`
 }
 
 // CheckPreflight evaluates whether all required agents for the given symptom have active and
 // responsive execution environments before launching a multi-agent diagnosis job.
 func CheckPreflight(cfg model.DiagnosisConfig, symptom string, runtimes []model.DiagnosisRuntime, now time.Time) PreflightResult {
+	return CheckPreflightWithTriage(cfg, symptom, runtimes, now, nil)
+}
+
+// CheckPreflightWithTriage evaluates preflight readiness specifically for the components
+// dynamically triaged and orchestrated by the SRE Leader Agent.
+func CheckPreflightWithTriage(cfg model.DiagnosisConfig, symptom string, runtimes []model.DiagnosisRuntime, now time.Time, triage *SRETriageResult) PreflightResult {
+	if triage == nil || len(triage.DispatchedTasks) == 0 {
+		triage = fallbackSRETriage(symptom, cfg)
+	}
+
 	res := PreflightResult{
 		Ready:          true,
 		RequiredAgents: []PreflightAgentStatus{},
+		TriagePlan:     triage,
 	}
 	if now.IsZero() {
 		now = time.Now().UTC()
@@ -80,8 +92,11 @@ func CheckPreflight(cfg model.DiagnosisConfig, symptom string, runtimes []model.
 	}
 	res.RequiredAgents = append(res.RequiredAgents, sreStatus)
 
-	// 2. Check Dispatched Component Agents
-	targetComponents := selectDispatchedComponents(symptom, cfg)
+	// 2. Check Dispatched Component Agents from SRE Triage
+	var targetComponents []string
+	for _, t := range triage.DispatchedTasks {
+		targetComponents = append(targetComponents, t.Component)
+	}
 	for _, comp := range targetComponents {
 		agentID := ""
 		fallbackAgentID := ""

@@ -1,6 +1,7 @@
 package manager
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
@@ -150,7 +151,8 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			now := time.Now().UTC()
-			preflight := diagnosis.CheckPreflight(cfg, body.Symptom, runtimes, now)
+			triage := diagnosis.TriageWithSREAgent(r.Context(), s.sreCompleteFunc(u.Username), body.Symptom, cfg)
+			preflight := diagnosis.CheckPreflightWithTriage(cfg, body.Symptom, runtimes, now, triage)
 			if !body.Force && !preflight.Ready {
 				w.Header().Set("Content-Type", "application/json; charset=utf-8")
 				w.WriteHeader(http.StatusConflict)
@@ -161,7 +163,7 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 				})
 				return
 			}
-			job, e := diagnosis.NewJob(u.Username, body.ArchiveID, body.Symptom, cfg)
+			job, e := diagnosis.NewJobWithTriage(u.Username, body.ArchiveID, body.Symptom, cfg, triage)
 			if e != nil {
 				diagnosisError(w, e)
 				return
@@ -910,6 +912,16 @@ func (s *Server) handleDiagnosisFileAccessPreview(w http.ResponseWriter, r *http
 	diagnosisJSON(w, http.StatusOK, resp)
 }
 
+func (s *Server) sreCompleteFunc(username string) diagnosis.CompleteFunc {
+	if s.aiSvc == nil {
+		return nil
+	}
+	return func(ctx context.Context, system, prompt string) (string, error) {
+		answer, _, err := s.aiSvc.CompleteDiagnosis(ctx, username, system, prompt)
+		return answer, err
+	}
+}
+
 func (s *Server) handleDiagnosisPreflight(w http.ResponseWriter, r *http.Request, u *model.User) {
 	if r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -943,7 +955,8 @@ func (s *Server) handleDiagnosisPreflight(w http.ResponseWriter, r *http.Request
 		return
 	}
 	now := time.Now().UTC()
-	result := diagnosis.CheckPreflight(cfg, body.Symptom, runtimes, now)
+	triage := diagnosis.TriageWithSREAgent(r.Context(), s.sreCompleteFunc(u.Username), body.Symptom, cfg)
+	result := diagnosis.CheckPreflightWithTriage(cfg, body.Symptom, runtimes, now, triage)
 	diagnosisJSON(w, 200, result)
 }
 

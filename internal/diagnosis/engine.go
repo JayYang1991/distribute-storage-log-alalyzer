@@ -82,28 +82,19 @@ func ValidateConfig(cfg model.DiagnosisConfig) error {
 }
 
 func selectDispatchedComponents(symptom string, cfg model.DiagnosisConfig) []string {
-	if len(cfg.Bindings) == 0 {
-		return []string{"General"}
+	triage := fallbackSRETriage(symptom, cfg)
+	var comps []string
+	for _, t := range triage.DispatchedTasks {
+		comps = append(comps, t.Component)
 	}
-	symptomLower := strings.ToLower(symptom)
-	var matched []string
-	for _, b := range cfg.Bindings {
-		comp := b.Component
-		if strings.Contains(symptomLower, strings.ToLower(comp)) {
-			matched = append(matched, comp)
-		}
-	}
-	if len(matched) > 0 {
-		return matched
-	}
-	var all []string
-	for _, b := range cfg.Bindings {
-		all = append(all, b.Component)
-	}
-	return all
+	return comps
 }
 
 func NewJob(owner, archive, symptom string, cfg model.DiagnosisConfig) (*model.DiagnosisJob, error) {
+	return NewJobWithTriage(owner, archive, symptom, cfg, nil)
+}
+
+func NewJobWithTriage(owner, archive, symptom string, cfg model.DiagnosisConfig, triage *SRETriageResult) (*model.DiagnosisJob, error) {
 	if err := ValidateConfig(cfg); err != nil {
 		return nil, err
 	}
@@ -111,6 +102,10 @@ func NewJob(owner, archive, symptom string, cfg model.DiagnosisConfig) (*model.D
 	if symptom == "" {
 		return nil, errors.New("symptom description is required")
 	}
+	if triage == nil || len(triage.DispatchedTasks) == 0 {
+		triage = fallbackSRETriage(symptom, cfg)
+	}
+
 	now := time.Now().UTC()
 	j := &model.DiagnosisJob{
 		ID:            ID("dia-"),
@@ -122,12 +117,24 @@ func NewJob(owner, archive, symptom string, cfg model.DiagnosisConfig) (*model.D
 		Blackboard:    model.IncidentBlackboard{Events: []model.BlackboardEvent{}, Hypotheses: []model.BlackboardHypothesis{}},
 		HumanGuidance: []model.DiagnosisHumanGuidance{},
 	}
-	root := model.DiagnosisIssue{ID: ID("issue-"), Kind: "root", Title: symptom, AgentID: cfg.SREAgentID, Status: "in_progress", Phase: "triage"}
+	root := model.DiagnosisIssue{
+		ID:       ID("issue-"),
+		Kind:     "root",
+		Title:    symptom,
+		AgentID:  cfg.SREAgentID,
+		Status:   "in_progress",
+		Phase:    "triage",
+		Memory:   triage.Analysis,
+		Question: triage.Analysis,
+	}
 	j.Issues = append(j.Issues, root)
 
-	targetComponents := selectDispatchedComponents(symptom, cfg)
-	deps := []string{}
-	for _, comp := range targetComponents {
+	compToIssue := make(map[string]string)
+	var allCompIssueIDs []string
+
+	// First pass: create all component issues
+	for _, task := range triage.DispatchedTasks {
+		comp := task.Component
 		agent := ""
 		for _, b := range cfg.Bindings {
 			if b.Component == comp {
@@ -135,11 +142,16 @@ func NewJob(owner, archive, symptom string, cfg model.DiagnosisConfig) (*model.D
 				break
 			}
 		}
+		title := "排查 " + comp + " 异常：" + boundedText(task.Focus, 60)
+		if task.Focus == "" {
+			title = "排查 " + comp + " 异常：" + boundedText(symptom, 60)
+		}
 		issue := model.DiagnosisIssue{
 			ID:        ID("issue-"),
 			ParentID:  root.ID,
 			Kind:      "component",
-			Title:     "排查 " + comp + " 异常：" + boundedText(symptom, 60),
+			Title:     title,
+			Question:  task.Focus,
 			Component: comp,
 			AgentID:   agent,
 			Status:    "todo",
@@ -147,6 +159,10 @@ func NewJob(owner, archive, symptom string, cfg model.DiagnosisConfig) (*model.D
 			QueuedAt:  now,
 		}
 		j.Issues = append(j.Issues, issue)
+		currIssueID := issue.ID
+		compToIssue[comp] = currIssueID
+		allCompIssueIDs = append(allCompIssueIDs, currIssueID)
+
 		if agent == "" {
 			missing := &j.Issues[len(j.Issues)-1]
 			ReportProblem(j, missing, "missing_binding", "warning", "组件没有专用专家绑定，尝试管理员配置的通用专家", now)
@@ -154,20 +170,40 @@ func NewJob(owner, archive, symptom string, cfg model.DiagnosisConfig) (*model.D
 				markUnverified(j, missing, "no_matching_agent", "组件未绑定专家，且没有已授权的通用专家", now)
 			}
 		}
-		deps = append(deps, issue.ID)
 	}
 
+	// Second pass: wire up DAG dependencies from SRE plan
+	for _, task := range triage.DispatchedTasks {
+		issID, ok := compToIssue[task.Component]
+		if !ok {
+			continue
+		}
+		iss := Issue(j, issID)
+		if iss == nil {
+			continue
+		}
+		for _, depComp := range task.DependsOn {
+			if depIssID, depOk := compToIssue[depComp]; depOk && depIssID != issID {
+				iss.Dependencies = append(iss.Dependencies, depIssID)
+			}
+		}
+		if len(iss.Dependencies) > 0 {
+			iss.Phase = "waiting_dependencies"
+		}
+	}
+
+	// SRE Synthesis Issue awaits all dispatched component issues
 	j.Issues = append(j.Issues, model.DiagnosisIssue{
 		ID:           ID("issue-"),
 		ParentID:     root.ID,
 		Kind:         "synthesis",
 		Title:        "SRE 跨组件因果分析与最终报告",
 		AgentID:      cfg.SREAgentID,
-		Dependencies: deps,
+		Dependencies: allCompIssueIDs,
 		Status:       "todo",
 		Phase:        "waiting_dependencies",
 	})
-	Event(j, root.ID, "job.created", "SRE 智能体已创建诊断任务并完成初次专业分发")
+	Event(j, root.ID, "job.created", fmt.Sprintf("SRE 智能体已创建诊断任务并完成动态分发（已编排 %d 个专职任务）: %s", len(triage.DispatchedTasks), boundedText(triage.Analysis, 120)))
 	return j, nil
 }
 
