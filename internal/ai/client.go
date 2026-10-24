@@ -48,10 +48,11 @@ type TokenUsage struct {
 
 // Client 统一大模型流式通信客户端
 type Client struct {
-	cfg        model.AIConfig
-	httpClient *http.Client
-	usageMu    sync.RWMutex
-	lastUsage  TokenUsage
+	executionProxy *executionProxy
+	cfg            model.AIConfig
+	httpClient     *http.Client
+	usageMu        sync.RWMutex
+	lastUsage      TokenUsage
 }
 
 // GetLastUsage 获取最近一次调用的 Token 消耗与缓存命中详情
@@ -135,6 +136,9 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 
 // StreamChatWithOutcome 发起流式对话推理并返回细粒度的终态类型、Token 累积消耗与告警
 func (c *Client) StreamChatWithOutcome(ctx context.Context, prompt string, asm AssemblyResult, onChunk StreamCallback, opts ...StreamOptions) (*StreamChatOutcome, error) {
+	if c.cfg.Provider == model.AIProviderExecutionClient {
+		return c.streamExecutionProxy(ctx, prompt, asm, onChunk, opts...)
+	}
 	baseURL := strings.TrimSpace(c.cfg.BaseURL)
 	if baseURL == "" {
 		return nil, fmt.Errorf("未配置外部大模型服务地址 (BaseURL)")

@@ -256,6 +256,7 @@ type WorkflowDiagnosisEvent struct {
 
 // Runtime secrets are never serialized in administrator responses.
 type DiagnosisRuntime struct {
+	ModelProxy          bool                     `json:"model_proxy,omitempty"`
 	ID                  string                   `json:"id"`
 	Name                string                   `json:"name"`
 	Approved            bool                     `json:"approved"`

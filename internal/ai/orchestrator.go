@@ -501,7 +501,7 @@ func (co *CopilotOrchestrator) executeRunPipeline(
 	})
 
 	// 检查模型客户端配置
-	if strings.TrimSpace(cfg.BaseURL) == "" {
+	if !cfg.IsConfigured() {
 		if run != nil {
 			run.Fail("ai_not_configured", "当前未配置大模型服务 (BaseURL)，请在 AI 设置中配置后重试", false)
 		}

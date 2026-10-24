@@ -586,7 +586,7 @@ func (s *Server) replaySingleFileCache(
 
 	if err := streamer.WriteData(map[string]interface{}{
 		"type":        "llm_start",
-		"is_external": strings.TrimSpace(cfg.BaseURL) != "",
+		"is_external": cfg.IsConfigured(),
 		"provider":    cfg.Provider,
 		"model":       cfg.Model,
 		"base_url":    cfg.BaseURL,
@@ -1443,13 +1443,15 @@ func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			cfg = s.aiSvc.GetConfig()
-			configured = strings.TrimSpace(cfg.BaseURL) != ""
+			configured = cfg.IsConfigured()
 			isCustom = false
 		} else {
 			cfg, isCustom = s.aiSvc.GetEffectiveConfig(currentUser.Username)
-			configured = strings.TrimSpace(cfg.BaseURL) != ""
+			configured = cfg.IsConfigured()
 			// 强安全隔离：若为个人继承系统默认配置，绝不向前端暴露系统全局的真实 BaseURL、APIKey 和 Model 敏感信息！
 			if !isCustom {
+				cfg.RuntimeID = ""
+				cfg.ExecutorID = ""
 				cfg.BaseURL = ""
 				cfg.APIKey = ""
 				cfg.Model = ""
@@ -1477,6 +1479,8 @@ func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 		}
 
 		resp := map[string]interface{}{
+			"runtime_id":               cfg.RuntimeID,
+			"executor_id":              cfg.ExecutorID,
 			"configured":               configured,
 			"enabled":                  cfg.Enabled,
 			"provider":                 cfg.Provider,
@@ -1525,6 +1529,10 @@ func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 			newCfg.Models = unmaskProfiles(newCfg.Models, oldCfg.Models, oldCfg.APIKey)
 			newCfg.EnsureModelProfiles()
 			newCfg.SyncActiveFields()
+			if err := s.validateExecutionProfiles(&newCfg); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
 
 			if err := s.aiSvc.UpdateConfig(newCfg); err != nil {
 				http.Error(w, "更新系统全局配置失败: "+err.Error(), http.StatusInternalServerError)
@@ -1554,7 +1562,11 @@ func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 		newCfg.Models = unmaskProfiles(newCfg.Models, oldCfg.Models, oldCfg.APIKey)
 		newCfg.EnsureModelProfiles()
 		newCfg.SyncActiveFields()
-		if strings.TrimSpace(newCfg.BaseURL) == "" {
+		if err := s.validateExecutionProfiles(&newCfg); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if !newCfg.IsConfigured() {
 			if err := s.aiSvc.DeleteUserConfig(currentUser.Username); err != nil {
 				http.Error(w, "恢复全局配置失败: "+err.Error(), http.StatusInternalServerError)
 				return
@@ -1782,10 +1794,17 @@ func (s *Server) handleAIConfigTest(w http.ResponseWriter, r *http.Request) {
 		}
 		effective = s.aiSvc.GetConfig()
 	}
-	if r.URL.Query().Get("effective") == "true" && strings.TrimSpace(testCfg.BaseURL) == "" && strings.TrimSpace(testCfg.Model) == "" && testCfg.APIKey == "" {
+	if r.URL.Query().Get("effective") == "true" && !testCfg.IsConfigured() && strings.TrimSpace(testCfg.Model) == "" && testCfg.APIKey == "" {
 		testCfg = effective
 	}
-	if strings.Contains(testCfg.APIKey, "****") || testCfg.APIKey == "" {
+	if testCfg.Provider == model.AIProviderExecutionClient {
+		if err := s.executionRuntime(testCfg, true); err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		testCfg.BaseURL, testCfg.APIKey = "", ""
+	}
+	if testCfg.Provider != model.AIProviderExecutionClient && (strings.Contains(testCfg.APIKey, "****") || testCfg.APIKey == "") {
 		testCfg.APIKey = ""
 		sameEndpoint := func(endpoint string) bool {
 			return strings.TrimRight(strings.TrimSpace(endpoint), "/") == strings.TrimRight(strings.TrimSpace(testCfg.BaseURL), "/")

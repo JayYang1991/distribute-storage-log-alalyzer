@@ -20,16 +20,17 @@ import (
 
 // Service AI 分析与领域知识管理中枢
 type Service struct {
-	store        *store.Store
-	mu           sync.RWMutex
-	cfg          model.AIConfig
-	limits       model.SingleFileAILimits
-	client       *Client
-	userClients  sync.Map
-	assembler    *ContextAssembler
-	copilot      *CopilotManager
-	cacheMgr     *SingleFileAICacheManager
-	orchestrator *CopilotOrchestrator
+	executionProxy *executionProxy
+	store          *store.Store
+	mu             sync.RWMutex
+	cfg            model.AIConfig
+	limits         model.SingleFileAILimits
+	client         *Client
+	userClients    sync.Map
+	assembler      *ContextAssembler
+	copilot        *CopilotManager
+	cacheMgr       *SingleFileAICacheManager
+	orchestrator   *CopilotOrchestrator
 }
 
 // NewService 初始化 AI Service
@@ -38,10 +39,11 @@ func NewService(s *store.Store, defaultCfg model.AIConfig) (*Service, error) {
 	copilotMgr.AttachStore(s)
 
 	svc := &Service{
-		store:    s,
-		cfg:      defaultCfg,
-		copilot:  copilotMgr,
-		cacheMgr: NewSingleFileAICacheManager(s),
+		executionProxy: &executionProxy{},
+		store:          s,
+		cfg:            defaultCfg,
+		copilot:        copilotMgr,
+		cacheMgr:       NewSingleFileAICacheManager(s),
 	}
 	svc.orchestrator = NewCopilotOrchestrator(s, svc)
 
@@ -70,7 +72,7 @@ func NewService(s *store.Store, defaultCfg model.AIConfig) (*Service, error) {
 	if strings.TrimSpace(svc.cfg.BaseURL) == "" && len(svc.cfg.Models) > 0 {
 		svc.cfg.SyncActiveFields()
 	}
-	svc.client = NewClient(svc.cfg)
+	svc.client = svc.newClient(svc.cfg)
 	svc.assembler = NewContextAssembler(AssemblerOptions{
 		GlossaryTerms: glossary,
 		NoiseRules:    noiseRules,
@@ -103,7 +105,7 @@ func (s *Service) ReloadKnowledge() error {
 
 // UpdateConfig 更新 AI 配置并重启客户端
 func (s *Service) UpdateConfig(cfg model.AIConfig) error {
-	if strings.TrimSpace(cfg.BaseURL) == "" && len(cfg.Models) > 0 {
+	if !cfg.IsConfigured() && len(cfg.Models) > 0 {
 		cfg.SyncActiveFields()
 	}
 	s.mu.Lock()
@@ -115,7 +117,7 @@ func (s *Service) UpdateConfig(cfg model.AIConfig) error {
 		}
 	}
 	s.cfg = cfg
-	s.client = NewClient(cfg)
+	s.client = s.newClient(cfg)
 	return nil
 }
 
@@ -171,7 +173,7 @@ func (s *Service) GetEffectiveConfig(username string) (model.AIConfig, bool) {
 	}
 	if s.store == nil {
 		if value, ok := s.userClients.Load(username); ok {
-			if client, ok := value.(*Client); ok && strings.TrimSpace(client.cfg.BaseURL) != "" {
+			if client, ok := value.(*Client); ok && client.cfg.IsConfigured() {
 				return client.cfg, true
 			}
 		}
@@ -186,10 +188,10 @@ func (s *Service) UpdateUserConfig(username string, cfg model.AIConfig) error {
 	if strings.TrimSpace(username) == "" {
 		return fmt.Errorf("username cannot be empty")
 	}
-	if strings.TrimSpace(cfg.BaseURL) == "" && len(cfg.Models) > 0 {
+	if !cfg.IsConfigured() && len(cfg.Models) > 0 {
 		cfg.SyncActiveFields()
 	}
-	if strings.TrimSpace(cfg.BaseURL) == "" {
+	if !cfg.IsConfigured() {
 		return s.DeleteUserConfig(username)
 	}
 	if s.store != nil {
@@ -197,7 +199,7 @@ func (s *Service) UpdateUserConfig(username string, cfg model.AIConfig) error {
 			return err
 		}
 	}
-	s.userClients.Store(username, NewClient(cfg))
+	s.userClients.Store(username, s.newClient(cfg))
 	return nil
 }
 
@@ -224,7 +226,7 @@ func (s *Service) getClientForUser(username string) (*Client, model.AIConfig) {
 				return c, c.cfg
 			}
 		}
-		c := NewClient(cfg)
+		c := s.newClient(cfg)
 		s.userClients.Store(username, c)
 		return c, cfg
 	}
@@ -233,7 +235,7 @@ func (s *Service) getClientForUser(username string) (*Client, model.AIConfig) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.client == nil || !reflect.DeepEqual(s.client.cfg, cfg) {
-		return NewClient(cfg), cfg
+		return s.newClient(cfg), cfg
 	}
 	return s.client, s.cfg
 }
@@ -539,6 +541,8 @@ func (s *Service) captureExecutionSnapshot(
 	effectiveTemp := strconv.FormatFloat(cfg.GetEffectiveTemperature(), 'g', -1, 64)
 
 	cacheKey := BuildSingleFileInferenceCacheKey(SingleFileInferenceCacheParams{
+		RuntimeID:           cfg.RuntimeID,
+		ExecutorID:          cfg.ExecutorID,
 		ArchiveID:           archiveID,
 		Username:            username,
 		RelPath:             relPath,
@@ -651,7 +655,7 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 
 			if cbs.OnLLMStart != nil {
 				if err := cbs.OnLLMStart(SingleFileLLMStartInfo{
-					IsExternal:   strings.TrimSpace(client.cfg.BaseURL) != "",
+					IsExternal:   client.cfg.IsConfigured(),
 					Provider:     client.cfg.Provider,
 					Model:        cfg.Model,
 					BaseURL:      client.cfg.BaseURL,
@@ -696,7 +700,7 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 				Status:           status,
 				Stats:            cachedStats,
 				Events:           cachedRec.Events,
-				IsExternal:       strings.TrimSpace(client.cfg.BaseURL) != "",
+				IsExternal:       client.cfg.IsConfigured(),
 				SystemPrompt:     cachedRec.SystemPrompt,
 				Prompt:           cachedRec.Prompt,
 				RawResponse:      rawResp,
@@ -909,7 +913,7 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 		return nil
 	}
 
-	isExternal := strings.TrimSpace(client.cfg.BaseURL) != ""
+	isExternal := client.cfg.IsConfigured()
 	if !isExternal {
 		return nil, fmt.Errorf("未配置外部大模型服务地址 (BaseURL)，请在系统【AI 设置】中配置可用的大模型服务")
 	}
@@ -1167,7 +1171,7 @@ func (s *Service) StreamSingleFileChat(
 	onChunk StreamCallback,
 ) error {
 	client, _ := s.getClientForUser(username)
-	isExternal := strings.TrimSpace(client.cfg.BaseURL) != ""
+	isExternal := client.cfg.IsConfigured()
 	if !isExternal {
 		return fmt.Errorf("未配置外部大模型服务地址 (BaseURL)，请在系统【AI 设置】中配置可用的大模型服务")
 	}
@@ -1442,6 +1446,16 @@ func (s *Service) StreamSingleFileChat(
 
 // TestConfig 验证指定的大模型配置是否可用
 func (s *Service) TestConfig(ctx context.Context, cfg model.AIConfig) (*TestResult, error) {
+	if cfg.Provider == model.AIProviderExecutionClient {
+		start := time.Now()
+		out, err := s.newClient(cfg).StreamChatWithOutcome(ctx, "请只回复 OK", AssemblyResult{SystemPrompt: "执行客户端代理连通性测试"}, func(string) error { return nil })
+		result := &TestResult{Model: cfg.ExecutorID, LatencyMs: time.Since(start).Milliseconds(), Success: err == nil && out != nil && out.Completed, Message: "执行客户端代理响应成功", ContextWindow: cfg.ContextWindow, ContextSource: "configured"}
+		if err != nil {
+			result.Message = "执行客户端代理测试失败"
+			result.Details = err.Error()
+		}
+		return result, nil
+	}
 	return TestConnection(ctx, cfg)
 }
 

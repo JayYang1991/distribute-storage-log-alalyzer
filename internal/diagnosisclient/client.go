@@ -252,6 +252,7 @@ func (c *Client) Register(ctx context.Context) (model.DiagnosisRuntime, error) {
 		maxConcurrency = 4
 	}
 	payload := map[string]interface{}{
+		"model_proxy":    true,
 		"platform":       runtime.GOOS + "/" + runtime.GOARCH,
 		"client_version": c.Version,
 		"agents":         c.Discover(ctx),
@@ -436,6 +437,10 @@ func (c *Client) Run(ctx context.Context) error {
 }
 
 func (c *Client) execute(parent context.Context, t diagnosis.Task) {
+	if t.Kind == "model_proxy" {
+		c.executeModelProxy(parent, t)
+		return
+	}
 	defer c.reapSessions(parent)
 	ctx, cancel := context.WithDeadline(parent, t.Run.Deadline)
 	defer cancel()

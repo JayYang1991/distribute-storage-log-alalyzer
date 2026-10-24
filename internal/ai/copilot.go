@@ -791,7 +791,7 @@ func (cm *CopilotManager) AsyncUpdateTroubleshootingStateMachine(
 
 		// 2. 如果配置了可用的大模型，优先通过轻量请求调用模型执行因果互斥流转
 		var nextSM *model.TroubleshootingStateMachine
-		if client != nil && strings.TrimSpace(client.cfg.BaseURL) != "" {
+		if client != nil && client.cfg.IsConfigured() {
 			prompt := fmt.Sprintf(`你是一个分布式系统故障排查因果状态机更新器。请根据上轮排查问答，增量更新排障因果状态。
 
 【上一版状态机基准 (JSON)】:
@@ -920,7 +920,7 @@ func (cm *CopilotManager) StreamCopilotChatForUser(
 		return fmt.Errorf("user message is empty")
 	}
 
-	if strings.TrimSpace(client.cfg.BaseURL) == "" {
+	if !client.cfg.IsConfigured() {
 		return fmt.Errorf("未配置外部大模型服务 (BaseURL)，无法启动 AI Copilot 对话")
 	}
 

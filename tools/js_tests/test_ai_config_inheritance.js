@@ -8,13 +8,15 @@ function browser(config) {
   const getElement = id => {
     if (!elements.has(id)) elements.set(id, {
       style: {}, classList: { add() {}, remove() {} }, focus() {}, addEventListener() {}, setAttribute() {}, removeAttribute() {},
-      value: "", innerText: "", innerHTML: ""
+      value: "", innerText: "", innerHTML: "", children: [],
+      append(...items) { this.children.push(...items); },
+      replaceChildren(...items) { this.children = [...items]; },
     });
     return elements.get(id);
   };
   const alerts = [], confirms = [], calls = [];
   const context = {
-    window: { app: {} }, document: { getElementById: getElement }, console,
+    window: { app: {} }, document: { getElementById: getElement, createElement: () => ({ value: "", textContent: "", disabled: false }) }, console,
     alert: message => alerts.push(message), confirm: message => { confirms.push(message); return false; }
   };
   vm.createContext(context);
@@ -139,7 +141,44 @@ async function run() {
     b.app.addNewAIModelProfile();
     assert.equal(b.getElement("ai-cfg-contextwindow").value, 0, "new profiles must start with automatic discovery");
   }
-  console.log("AI configuration inheritance frontend tests passed");
+  {
+    const proxyProfile = { id: "proxy", provider: "execution_client", runtime_id: "host", executor_id: "codex", name: "客户端模型", model: "codex" };
+    const config = { configured: true, is_custom: true, active_model_id: "proxy", models: [proxyProfile] };
+    const b = browser(config);
+    b.app.currentUser = { role: "admin" };
+    b.app._aiConfigData = config;
+    const runtime = { id: "host", name: "执行节点", online: true, model_proxy: true, agents: [{ id: "codex", kind: "codex", available: true }] };
+    b.app.api = async (url, method, body) => {
+      b.calls.push({ url, method, body });
+      return { ok: true, json: async () => url === "/api/ai/execution-runtimes" ? [runtime, { id: "old", name: "旧客户端", model_proxy: false }] : config };
+    };
+    b.app.editAIModelProfile("proxy");
+    await b.app.loadAIExecutionRuntimes();
+    assert.equal(b.getElement("ai-cfg-baseurl-group").style.display, "none");
+    assert.equal(b.getElement("ai-cfg-apikey-group").style.display, "none");
+    assert.equal(b.getElement("ai-cfg-model-group").style.display, "none");
+    assert.equal(b.getElement("ai-cfg-runtime").value, "host");
+    assert.equal(b.getElement("ai-cfg-executor").value, "codex");
+    assert(b.getElement("ai-cfg-runtime").children.find(item => item.value === "old").disabled);
+    b.getElement("ai-cfg-baseurl").value = "https://old.invalid";
+    b.getElement("ai-cfg-apikey").value = "old-secret";
+    b.app.loadEffectiveAIConfig = async () => {};
+    b.app.closeModal = () => {};
+    await b.app.saveAIConfig();
+    const saved = b.calls.find(call => call.method === "POST");
+    assert(saved, "proxy configuration must save without an API endpoint");
+    assert.equal(saved.body.provider, "execution_client");
+    assert.equal(saved.body.runtime_id, "host");
+    assert.equal(saved.body.executor_id, "codex");
+    assert.equal(saved.body.api_key, "");
+    assert.equal(saved.body.base_url, "");
+    assert.equal(saved.body.models[0].api_key, "");
+    b.getElement("ai-cfg-provider").value = "openai";
+    b.app.onAIProviderChange();
+    assert.equal(b.getElement("ai-cfg-execution-group").style.display, "none");
+    assert.equal(b.getElement("ai-cfg-baseurl-group").style.display, "block");
+  }
+  console.log("AI configuration inheritance and execution-client profile frontend tests passed");
 }
 
 run().catch(error => { console.error(error); process.exitCode = 1; });

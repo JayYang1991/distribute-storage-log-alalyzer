@@ -522,7 +522,7 @@ func (s *Server) replayCachedRecordThroughCallbacks(
 
 	if cb.OnLLMStart != nil {
 		if err := cb.OnLLMStart(ai.SingleFileLLMStartInfo{
-			IsExternal: strings.TrimSpace(cfg.BaseURL) != "",
+			IsExternal: cfg.IsConfigured(),
 			Model:      cfg.Model,
 			Provider:   cfg.Provider,
 			BaseURL:    cfg.BaseURL,
@@ -577,7 +577,7 @@ func (s *Server) replayCachedRecordThroughCallbacks(
 		AgentTraces:      cachedRec.AgentTraces,
 		PeerEvidences:    cachedRec.PeerEvidences,
 		Prompt:           cachedRec.Prompt,
-		IsExternal:       strings.TrimSpace(cfg.BaseURL) != "",
+		IsExternal:       cfg.IsConfigured(),
 	}
 	if res.Status == "" {
 		res.Status = "completed"

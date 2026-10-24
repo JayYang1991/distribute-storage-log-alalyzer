@@ -548,6 +548,7 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		return
 	}
 	var registration struct {
+		ModelProxy      bool                           `json:"model_proxy"`
 		ClientID        string                         `json:"client_id,omitempty"`
 		Name            string                         `json:"name,omitempty"`
 		RegistrationKey string                         `json:"registration_key,omitempty"`
@@ -592,6 +593,7 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 				return
 			}
 			rt.Platform, rt.ClientVersion, rt.Agents = registration.Platform, registration.Version, registration.Agents
+			rt.ModelProxy = registration.ModelProxy
 			if registration.HostCapability != nil {
 				rt.HostCapability = registration.HostCapability
 			}
@@ -693,6 +695,7 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		existing.Platform = registration.Platform
 		existing.ClientVersion = registration.Version
 		existing.Agents = registration.Agents
+		existing.ModelProxy = registration.ModelProxy
 		if registration.HostCapability != nil {
 			existing.HostCapability = registration.HostCapability
 		}
@@ -776,6 +779,29 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 	}
 
 	// Dispatch new multi-part endpoints
+	if parts[0] == "model-complete" {
+		s.handleExecutionModelComplete(w, r, rt)
+		return
+	}
+	if parts[0] == "model-status" {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(405)
+			return
+		}
+		var body struct {
+			RequestID string `json:"request_id"`
+		}
+		if err := diagnosisDecode(w, r, &body); err != nil {
+			diagnosisError(w, err)
+			return
+		}
+		s.modelProxyMu.Lock()
+		pending := s.modelProxyRequests[body.RequestID]
+		active := pending != nil && pending.runtimeID == rt.ID && pending.claimed && !pending.completed && pending.ctx.Err() == nil
+		s.modelProxyMu.Unlock()
+		diagnosisJSON(w, 200, map[string]bool{"active": active})
+		return
+	}
 	if parts[0] == "materializations" {
 		s.handleDiagnosisMaterializations(w, r, parts[1:], rt)
 		return
@@ -794,6 +820,10 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 	}
 
 	if parts[0] == "claim" && r.Method == http.MethodPost {
+		if task := s.claimExecutionModel(rt); task != nil {
+			diagnosisJSON(w, 200, task)
+			return
+		}
 		task, e := s.claimDiagnosis(rt.ID)
 		if e != nil {
 			diagnosisError(w, e)

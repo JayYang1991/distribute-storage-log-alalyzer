@@ -37,6 +37,8 @@ func TestMain(m *testing.M) {
 		}
 		answer := `{"result":{"summary":"checked","verdict":"insufficient","unknowns":["missing context"],"memory":"checked evidence"}}`
 		switch kind {
+		case "model-proxy":
+			fmt.Print("Markdown正文\n{\"nested\":true}\n结尾")
 		case "test-executor-helper":
 			fmt.Println("[TEST] Agent initialized successfully.")
 			fmt.Println(answer)

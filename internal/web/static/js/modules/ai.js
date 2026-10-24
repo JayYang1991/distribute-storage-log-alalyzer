@@ -722,6 +722,7 @@
 
     if (nameInput) nameInput.value = m.name || m.model || "";
     if (provSel) provSel.value = m.provider || "ollama";
+    this._aiExecutionSelection = { runtimeID: m.runtime_id || "", executorID: m.executor_id || "" };
     if (urlInput) {
       urlInput.value = m.base_url || "";
       urlInput.setAttribute("required", "required");
@@ -765,6 +766,7 @@
     const editingBadge = document.getElementById("ai-model-form-editing-badge");
 
     if (nameInput) nameInput.value = `推理模型 ${nextIdx}`;
+    this._aiExecutionSelection = { runtimeID: "", executorID: "" };
     if (provSel) provSel.value = "ollama";
     if (urlInput) {
       urlInput.value = "http://127.0.0.1:11434/v1";
@@ -1051,6 +1053,7 @@
 
         if (nameInput) nameInput.value = cfg.is_custom ? (cfg.model || "默认模型") : "";
         if (provSel) provSel.value = cfg.provider || "ollama";
+        this._aiExecutionSelection = { runtimeID: cfg.runtime_id || "", executorID: cfg.executor_id || "" };
         if (urlInput) {
           urlInput.value = cfg.base_url || "";
           urlInput.placeholder = cfg.is_custom ? "例如: http://127.0.0.1:11434/v1" : "当前正在继承系统团队默认配置 (如需自定义请输入)";
@@ -1150,12 +1153,79 @@
     }
   },
 
+  async loadAIExecutionRuntimes() {
+    const loadID = (this._aiExecutionLoadID || 0) + 1;
+    this._aiExecutionLoadID = loadID;
+    const token = this.token;
+    const runtimeSelect = document.getElementById("ai-cfg-runtime");
+    const status = document.getElementById("ai-cfg-execution-status");
+    runtimeSelect.disabled = true;
+    runtimeSelect.value = "";
+    document.getElementById("ai-cfg-executor").value = "";
+    status.textContent = "正在获取已注册的执行环境…";
+    try {
+      const response = await this.api("/api/ai/execution-runtimes");
+      if (!response.ok) throw new Error(await response.text());
+      const runtimes = await response.json();
+      if (loadID !== this._aiExecutionLoadID || token !== this.token || document.getElementById("ai-cfg-provider").value !== "execution_client") return;
+      this._aiExecutionRuntimes = runtimes;
+      runtimeSelect.replaceChildren();
+      const option = document.createElement("option"); option.value = ""; option.textContent = "请选择已注册的执行环境"; runtimeSelect.append(option);
+      runtimes.forEach(runtime => {
+        const item = document.createElement("option"); item.value = runtime.id;
+        item.textContent = `${runtime.name || runtime.id} · ${runtime.online ? "在线" : "离线"}${runtime.model_proxy ? "" : "（需升级客户端）"}`;
+        item.disabled = !runtime.model_proxy;
+        runtimeSelect.append(item);
+      });
+      const selection = this._aiExecutionSelection || {};
+      if (selection.runtimeID && !runtimes.some(runtime => runtime.id === selection.runtimeID)) {
+        const missing = document.createElement("option"); missing.value = selection.runtimeID; missing.textContent = "原执行环境已不可用，请重新选择"; missing.disabled = true; runtimeSelect.append(missing);
+      }
+      runtimeSelect.value = selection.runtimeID || "";
+      this.onAIExecutionRuntimeChange(selection.executorID || "");
+      status.textContent = runtimes.some(runtime => runtime.model_proxy)
+        ? "使用客户端已有的模型配置或登录状态，无需 API 地址和 Key。原生执行器在完成后返回文本，采样参数由客户端决定。"
+        : "暂无支持模型代理的已批准环境，请注册或升级客户端，并由管理员批准。";
+    } catch (error) {
+      if (loadID === this._aiExecutionLoadID && token === this.token) status.textContent = "获取执行环境失败：" + error.message;
+    } finally {
+      if (loadID === this._aiExecutionLoadID && token === this.token) runtimeSelect.disabled = false;
+    }
+  },
+
+  onAIExecutionRuntimeChange(executorID = "") {
+    const runtimeID = document.getElementById("ai-cfg-runtime").value;
+    const select = document.getElementById("ai-cfg-executor");
+    select.replaceChildren();
+    const empty = document.createElement("option"); empty.value = ""; empty.textContent = "请选择客户端执行器"; select.append(empty);
+    const runtime = (this._aiExecutionRuntimes || []).find(item => item.id === runtimeID);
+    (runtime?.agents || []).forEach(agent => {
+      const option = document.createElement("option"); option.value = agent.id;
+      option.textContent = `${agent.name || agent.id} (${agent.kind})${agent.available ? "" : " · 不可用"}`;
+      option.disabled = !agent.available || !runtime.model_proxy; select.append(option);
+    });
+    select.value = executorID;
+    this._aiExecutionSelection = { runtimeID, executorID };
+  },
+
+  onAIExecutionExecutorChange() {
+    this._aiExecutionSelection = {
+      runtimeID: document.getElementById("ai-cfg-runtime").value,
+      executorID: document.getElementById("ai-cfg-executor").value,
+    };
+  },
+
   onAIProviderChange() {
     const prov = document.getElementById("ai-cfg-provider").value;
     const urlGroup = document.getElementById("ai-cfg-baseurl-group");
     const keyGroup = document.getElementById("ai-cfg-apikey-group");
     const urlInput = document.getElementById("ai-cfg-baseurl");
     const modelInput = document.getElementById("ai-cfg-model");
+    const proxy = prov === "execution_client";
+    document.getElementById("ai-cfg-execution-group").style.display = proxy ? "block" : "none";
+    document.getElementById("ai-cfg-model-group").style.display = proxy ? "none" : "block";
+    urlInput.required = !proxy;
+    modelInput.required = !proxy;
 
     // 隐藏可能残留的上一次测试结果
     const testResultEl = document.getElementById("ai-cfg-test-result");
@@ -1164,8 +1234,13 @@
       testResultEl.innerHTML = "";
     }
 
-    urlGroup.style.display = "block";
-    keyGroup.style.display = "block";
+    urlGroup.style.display = proxy ? "none" : "block";
+    keyGroup.style.display = proxy ? "none" : "block";
+    if (proxy) {
+      this.loadAIExecutionRuntimes();
+      return;
+    }
+    this._aiExecutionLoadID = (this._aiExecutionLoadID || 0) + 1;
     if (prov === "ollama") {
       if (!urlInput.value || urlInput.value.includes("deepseek.com")) urlInput.value = "http://127.0.0.1:11434/v1";
       if (!modelInput.value || modelInput.value.includes("builtin")) modelInput.value = "deepseek-r1:70b";
@@ -1178,9 +1253,13 @@
 
   async testAIConfig() {
     const provider = document.getElementById("ai-cfg-provider").value;
-    const baseURL = document.getElementById("ai-cfg-baseurl").value.trim();
-    const model = document.getElementById("ai-cfg-model").value.trim();
-    const apiKey = document.getElementById("ai-cfg-apikey").value.trim();
+    const proxy = provider === "execution_client";
+    const runtimeID = proxy ? document.getElementById("ai-cfg-runtime").value : "";
+    const executorID = proxy ? document.getElementById("ai-cfg-executor").value : "";
+    const baseURL = proxy ? "" : document.getElementById("ai-cfg-baseurl").value.trim();
+    const model = proxy ? executorID : document.getElementById("ai-cfg-model").value.trim();
+    const apiKey = proxy ? "" : document.getElementById("ai-cfg-apikey").value.trim();
+    if (proxy && (!runtimeID || !executorID)) { alert("请选择执行环境和客户端执行器"); return; }
     const timeoutSec = parseInt(document.getElementById("ai-cfg-timeout").value, 10) || 600;
     const tempNum = parseFloat(document.getElementById("ai-cfg-temperature-num").value) || 0.35;
 
@@ -1189,8 +1268,8 @@
     const testText = document.getElementById("btn-ai-cfg-test-text");
     const resultBox = document.getElementById("ai-cfg-test-result");
 
-    const testInherited = !baseURL && !model && !apiKey && this._currentAIScope !== "system" && this._effectiveAIConfigData && this._effectiveAIConfigData.configured && !this._effectiveAIConfigData.is_custom;
-    if (!baseURL && !testInherited) {
+    const testInherited = !proxy && !baseURL && !model && !apiKey && this._currentAIScope !== "system" && this._effectiveAIConfigData && this._effectiveAIConfigData.configured && !this._effectiveAIConfigData.is_custom;
+    if (!proxy && !baseURL && !testInherited) {
       alert("请先填写有效的接口 Base URL");
       document.getElementById("ai-cfg-baseurl").focus();
       return;
@@ -1225,6 +1304,8 @@
     try {
       const res = await this.api(postURL, "POST", {
         provider,
+        runtime_id: runtimeID,
+        executor_id: executorID,
         base_url: baseURL,
         model,
         api_key: apiKey,
@@ -1306,9 +1387,13 @@
     const enabled = document.getElementById("ai-cfg-enabled").checked;
     const profileName = (document.getElementById("ai-cfg-profile-name").value || "").trim();
     const provider = document.getElementById("ai-cfg-provider").value;
-    const baseURL = document.getElementById("ai-cfg-baseurl").value.trim();
-    const model = document.getElementById("ai-cfg-model").value.trim();
-    const apiKey = document.getElementById("ai-cfg-apikey").value.trim();
+    const proxy = provider === "execution_client";
+    const runtimeID = proxy ? document.getElementById("ai-cfg-runtime").value : "";
+    const executorID = proxy ? document.getElementById("ai-cfg-executor").value : "";
+    const baseURL = proxy ? "" : document.getElementById("ai-cfg-baseurl").value.trim();
+    const model = proxy ? executorID : document.getElementById("ai-cfg-model").value.trim();
+    const apiKey = proxy ? "" : document.getElementById("ai-cfg-apikey").value.trim();
+    if (proxy && (!runtimeID || !executorID)) { alert("请选择执行环境和客户端执行器"); return; }
     const timeoutSec = parseInt(document.getElementById("ai-cfg-timeout").value, 10) || 600;
     const autoCrit = document.getElementById("ai-cfg-auto-critical").checked;
     const showArchiveCopilotEl = document.getElementById("ai-cfg-show-archive-copilot");
@@ -1323,13 +1408,13 @@
     const isAdmin = this.currentUser && this.currentUser.role === "admin";
     const isSystemScope = this._currentAIScope === "system" && isAdmin;
 
-    if (!isSystemScope && !baseURL && !model) {
+    if (!proxy && !isSystemScope && !baseURL && !model) {
       alert("您当前处于继承系统默认配置状态。如需自定义个人专属模型，请填写接口 Base URL 与模型名称，或直接点击上方的【⚡ 快捷填入】模板。");
       document.getElementById("ai-cfg-baseurl").focus();
       return;
     }
 
-    if (!baseURL) {
+    if (!proxy && !baseURL) {
       alert("请填写有效的接口 Base URL");
       document.getElementById("ai-cfg-baseurl").focus();
       return;
@@ -1358,6 +1443,8 @@
         id: newId,
         name: profileName || model,
         provider: provider,
+        runtime_id: runtimeID,
+        executor_id: executorID,
         base_url: baseURL,
         model: model,
         api_key: apiKey,
@@ -1374,9 +1461,11 @@
     } else {
       targetProfile.name = profileName || model;
       targetProfile.provider = provider;
+      targetProfile.runtime_id = runtimeID;
+      targetProfile.executor_id = executorID;
       targetProfile.base_url = baseURL;
       targetProfile.model = model;
-      if (apiKey) targetProfile.api_key = apiKey;
+      if (apiKey || proxy) targetProfile.api_key = apiKey;
       targetProfile.temperature = tempNum;
       targetProfile.timeout_sec = timeoutSec;
       targetProfile.max_tokens = maxTokens;
@@ -1391,6 +1480,8 @@
     const activeProfile = models.find(x => x.id === activeId) || models[0];
 
     const postPayload = {
+      runtime_id: activeProfile ? activeProfile.runtime_id : runtimeID,
+      executor_id: activeProfile ? activeProfile.executor_id : executorID,
       enabled: enabled,
       provider: activeProfile ? activeProfile.provider : provider,
       base_url: activeProfile ? activeProfile.base_url : baseURL,

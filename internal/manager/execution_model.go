@@ -1,0 +1,197 @@
+package manager
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"dist-log-analyzer/internal/ai"
+	"dist-log-analyzer/internal/diagnosis"
+	"dist-log-analyzer/internal/model"
+)
+
+type modelProxyResponse struct {
+	Text  string        `json:"text"`
+	Error string        `json:"error"`
+	Usage ai.TokenUsage `json:"usage"`
+}
+
+type modelProxyRequest struct {
+	runtimeID          string
+	task               diagnosis.Task
+	ctx                context.Context
+	claimed, completed bool
+	response           chan modelProxyResponse
+}
+
+func (s *Server) executionRuntime(cfg model.AIConfig, online bool) error {
+	if cfg.Provider != model.AIProviderExecutionClient {
+		return nil
+	}
+	if !cfg.IsConfigured() {
+		return errors.New("请选择执行环境和执行器")
+	}
+	runtimes, err := s.store.ListDiagnosisRuntimes()
+	if err != nil {
+		return err
+	}
+	for _, rt := range runtimes {
+		if rt.ID != cfg.RuntimeID {
+			continue
+		}
+		if !rt.Approved {
+			return errors.New("执行环境尚未批准或已停用")
+		}
+		if !rt.ModelProxy {
+			return errors.New("执行环境不支持模型代理，请升级并重新注册客户端")
+		}
+		if online && (rt.LastSeen.IsZero() || time.Since(rt.LastSeen) > 90*time.Second) {
+			return errors.New("执行环境当前离线")
+		}
+		for _, cap := range rt.Agents {
+			if cap.ID == cfg.ExecutorID && cap.Available {
+				return nil
+			}
+		}
+		return errors.New("所选执行器不存在或当前不可用")
+	}
+	return errors.New("所选执行环境不存在")
+}
+
+func (s *Server) validateExecutionProfiles(cfg *model.AIConfig) error {
+	// Proxy profiles never retain API credentials, including masked fallback keys.
+	for i := range cfg.Models {
+		p := &cfg.Models[i]
+		if p.Provider != model.AIProviderExecutionClient {
+			continue
+		}
+		p.BaseURL, p.APIKey, p.Model = "", "", p.ExecutorID
+		if err := s.executionRuntime(model.AIConfig{Provider: p.Provider, RuntimeID: p.RuntimeID, ExecutorID: p.ExecutorID}, false); err != nil {
+			return err
+		}
+	}
+	if cfg.Provider == model.AIProviderExecutionClient {
+		cfg.BaseURL, cfg.APIKey, cfg.Model = "", "", cfg.ExecutorID
+		return s.executionRuntime(*cfg, false)
+	}
+	return nil
+}
+
+func (s *Server) completeExecutionModel(ctx context.Context, cfg model.AIConfig, request model.ExecutionModelRequest) (string, ai.TokenUsage, error) {
+	if s.cfg != nil && s.cfg.HAMode != "" && s.cfg.HAMode != "standalone" {
+		return "", ai.TokenUsage{}, errors.New("执行客户端代理当前仅支持 standalone Manager")
+	}
+	if err := s.executionRuntime(cfg, true); err != nil {
+		return "", ai.TokenUsage{}, err
+	}
+	if len(request.System)+len(request.Prompt) > 2<<20 {
+		return "", ai.TokenUsage{}, errors.New("模型代理请求超过 2 MiB 限制")
+	}
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		deadline = time.Now().Add(10 * time.Minute)
+	}
+	ctx, cancel := context.WithDeadline(ctx, deadline)
+	defer cancel()
+	id := diagnosis.ID("model-")
+	pending := &modelProxyRequest{runtimeID: cfg.RuntimeID, ctx: ctx, response: make(chan modelProxyResponse, 1), task: diagnosis.Task{Kind: "model_proxy", JobID: id, ModelRequest: &request, Run: model.DiagnosisRun{ID: id, Deadline: deadline}, Agent: model.DiagnosisAgent{ExecutorID: cfg.ExecutorID}}}
+	s.modelProxyMu.Lock()
+	if s.modelProxyRequests == nil {
+		s.modelProxyRequests = make(map[string]*modelProxyRequest)
+	}
+	if len(s.modelProxyRequests) >= 128 {
+		s.modelProxyMu.Unlock()
+		return "", ai.TokenUsage{}, errors.New("模型代理请求队列已满")
+	}
+	s.modelProxyRequests[id] = pending
+	s.modelProxyMu.Unlock()
+	defer func() { s.modelProxyMu.Lock(); delete(s.modelProxyRequests, id); s.modelProxyMu.Unlock() }()
+	select {
+	case <-ctx.Done():
+		return "", ai.TokenUsage{}, ctx.Err()
+	case <-s.ServerContext().Done():
+		return "", ai.TokenUsage{}, errors.New("Manager 已停止")
+	case response := <-pending.response:
+		if response.Error != "" {
+			return "", response.Usage, fmt.Errorf("客户端执行失败：%s", response.Error)
+		}
+		return response.Text, response.Usage, nil
+	}
+}
+
+func (s *Server) claimExecutionModel(rt model.DiagnosisRuntime) *diagnosis.Task {
+	if !rt.ModelProxy {
+		return nil
+	}
+	s.modelProxyMu.Lock()
+	defer s.modelProxyMu.Unlock()
+	for _, request := range s.modelProxyRequests {
+		if request.runtimeID == rt.ID && !request.claimed && request.ctx.Err() == nil {
+			request.claimed = true
+			task := request.task
+			return &task
+		}
+	}
+	return nil
+}
+
+func (s *Server) handleExecutionModelComplete(w http.ResponseWriter, r *http.Request, rt model.DiagnosisRuntime) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(405)
+		return
+	}
+	var body struct {
+		RequestID string `json:"request_id"`
+		modelProxyResponse
+	}
+	if err := diagnosisDecode(w, r, &body); err != nil {
+		diagnosisError(w, err)
+		return
+	}
+	if len(body.Text) > 512<<10 || len(body.Error) > 2000 || body.Usage.PromptTokens < 0 || body.Usage.CompletionTokens < 0 || body.Usage.TotalTokens < 0 || (strings.TrimSpace(body.Text) == "" && body.Error == "") {
+		http.Error(w, "无效的模型代理响应", 400)
+		return
+	}
+	s.modelProxyMu.Lock()
+	defer s.modelProxyMu.Unlock()
+	request := s.modelProxyRequests[body.RequestID]
+	if request == nil || request.runtimeID != rt.ID || !request.claimed || request.completed || request.ctx.Err() != nil {
+		http.Error(w, "请求不存在、已结束或不属于此客户端", 409)
+		return
+	}
+	request.completed = true
+	request.response <- body.modelProxyResponse
+	diagnosisJSON(w, 200, map[string]bool{"ok": true})
+}
+
+func (s *Server) handleAIExecutionRuntimes(w http.ResponseWriter, r *http.Request) {
+	u, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, "需要有效登录凭据", 401)
+		return
+	}
+	if u.Status != "active" || u.Role == "guest" {
+		http.Error(w, "无权访问执行环境", 403)
+		return
+	}
+	if r.Method != http.MethodGet {
+		w.WriteHeader(405)
+		return
+	}
+	runtimes, err := s.store.ListDiagnosisRuntimes()
+	if err != nil {
+		diagnosisError(w, err)
+		return
+	}
+	out := []map[string]interface{}{}
+	for _, rt := range runtimes {
+		if !rt.Approved {
+			continue
+		}
+		out = append(out, map[string]interface{}{"id": rt.ID, "name": rt.Name, "model_proxy": rt.ModelProxy, "online": !rt.LastSeen.IsZero() && time.Since(rt.LastSeen) <= 90*time.Second, "agents": rt.Agents})
+	}
+	diagnosisJSON(w, 200, out)
+}

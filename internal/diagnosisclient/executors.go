@@ -277,7 +277,11 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		issueID = meta.IssueID
 	}
 	if sessID == "" {
-		sessID = issueUUID(prompt)
+		if proxy, _ := ctx.Value(modelProxyContextKey{}).(bool); proxy {
+			sessID = issueUUID(dir) // Repeated identical model prompts still require fresh native sessions.
+		} else {
+			sessID = issueUUID(prompt)
+		}
 	}
 	isResumeStr := "false"
 	if isResume {
@@ -295,6 +299,9 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		"Diagnostic platform tools (list_directory, search_logs, read_log_context, request_log_materialization, register_local_evidence, submit_analysis_artifact, etc.) are available.\n" +
 		"To invoke platform tools, your process can emit JSON to stdout:\n" +
 		"{\"tool\": {\"name\": \"<tool_name>\", ...}, \"memory\": \"<thoughts>\"}\n"
+	if proxy, _ := ctx.Value(modelProxyContextKey{}).(bool); proxy {
+		readmeContent = "This is an isolated text-completion workspace. Follow system.txt and prompt.txt and return the requested model response. No diagnostic platform tools, archive inputs, or diagnosis session are available.\n"
+	}
 	_ = os.WriteFile(readmeFile, []byte(readmeContent), 0600)
 
 	switch e.Kind {
@@ -588,6 +595,9 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		return result.Result, nil
 	default:
 		out := strings.TrimSpace(stdoutWriter.String())
+		if proxy, _ := ctx.Value(modelProxyContextKey{}).(bool); proxy {
+			return out, nil
+		}
 		// If command output contains leading/trailing logs, attempt to extract the inner JSON object
 		if start := strings.Index(out, "{"); start >= 0 {
 			if end := strings.LastIndex(out, "}"); end > start {

@@ -1,0 +1,104 @@
+package diagnosisclient
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"dist-log-analyzer/internal/ai"
+	"dist-log-analyzer/internal/diagnosis"
+	"dist-log-analyzer/internal/model"
+)
+
+type modelProxyContextKey struct{}
+
+func (c *Client) executeModelProxy(parent context.Context, task diagnosis.Task) {
+	ctx, cancel := context.WithDeadline(parent, task.Run.Deadline)
+	defer cancel()
+	// Stop local work when the caller cancels, the Manager restarts, or access is revoked.
+	go func() {
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		failures := 0
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				var state struct {
+					Active bool `json:"active"`
+				}
+				probe, stop := context.WithTimeout(ctx, 5*time.Second)
+				err := c.call(probe, "model-status", map[string]string{"request_id": task.Run.ID}, &state)
+				stop()
+				if err != nil {
+					failures++
+				} else {
+					failures = 0
+				}
+				if (err == nil && !state.Active) || failures >= 3 {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	c.trackTaskStart(&ActiveTask{RunID: task.Run.ID, JobID: task.JobID, IssueTitle: "AI 模型代理请求", ExecutorID: task.Agent.ExecutorID, StartedAt: time.Now().UTC(), Phase: "reasoning", CurrentAction: "执行模型代理请求"})
+	defer c.trackTaskEnd(task.Run.ID)
+	answer, usage, err := c.completeModelProxy(ctx, task)
+	body := map[string]interface{}{"request_id": task.Run.ID, "text": answer, "usage": usage}
+	if err != nil {
+		body["text"] = ""
+		detail := err.Error()
+		if len(detail) > 2000 {
+			detail = detail[:2000]
+		}
+		body["error"] = detail
+	}
+	// Submit failures even when the execution deadline has just expired.
+	submit, stop := context.WithTimeout(parent, 10*time.Second)
+	defer stop()
+	if err := c.call(submit, "model-complete", body, nil); err != nil {
+		c.logf("[ModelProxy] result submission failed: %v", err)
+	}
+}
+
+func (c *Client) completeModelProxy(ctx context.Context, task diagnosis.Task) (string, ai.TokenUsage, error) {
+	request := task.ModelRequest
+	if request == nil || len(request.System)+len(request.Prompt) > 2<<20 {
+		return "", ai.TokenUsage{}, errors.New("invalid model proxy request")
+	}
+	executor, err := c.selectedExecutor(task.Agent.ExecutorID)
+	if err != nil {
+		return "", ai.TokenUsage{}, err
+	}
+	if executor.Kind != "api" {
+		// Fresh isolated working directory; no diagnosis tools, files or session are granted.
+		answer, err := c.commandComplete(context.WithValue(ctx, modelProxyContextKey{}, true), executor, request.System, request.Prompt)
+		if len(answer) > 512<<10 {
+			return "", ai.TokenUsage{}, errors.New("model proxy output exceeds limit")
+		}
+		return answer, ai.TokenUsage{}, err
+	}
+	if executor.Model.Provider == model.AIProviderExecutionClient {
+		return "", ai.TokenUsage{}, errors.New("recursive execution client proxy is not supported")
+	}
+	client := ai.NewClient(executor.Model)
+	var answer strings.Builder
+	out, err := client.StreamChatWithOutcome(ctx, request.Prompt, ai.AssemblyResult{SystemPrompt: request.System}, func(chunk string) error {
+		if answer.Len()+len(chunk) > 512<<10 {
+			return errors.New("model proxy output exceeds limit")
+		}
+		answer.WriteString(chunk)
+		return nil
+	}, ai.StreamOptions{MaxTokens: request.MaxTokens})
+	usage := ai.TokenUsage{}
+	if out != nil {
+		usage = out.Usage
+	}
+	if err == nil && (out == nil || !out.Completed) {
+		err = errors.New("client model response did not complete")
+	}
+	return answer.String(), usage, err
+}

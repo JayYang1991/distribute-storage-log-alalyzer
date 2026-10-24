@@ -46,6 +46,8 @@ type Server struct {
 	serverCtx           context.Context
 	serverCancel        context.CancelFunc
 	diagnosisMu         sync.Mutex
+	modelProxyMu        sync.Mutex
+	modelProxyRequests  map[string]*modelProxyRequest
 }
 
 func (s *Server) ServerContext() context.Context {
@@ -174,6 +176,9 @@ func NewServer(cfg *config.Config, s *store.Store, staticFS http.FileSystem) *Se
 		aiService.SetCacheMetricsRecorder(srv.singleFileMetrics)
 	}
 	srv.serverCtx, srv.serverCancel = context.WithCancel(context.Background())
+	if aiService != nil {
+		aiService.SetExecutionProxy(srv.completeExecutionModel)
+	}
 	if s != nil {
 		if recCount, recErr := s.RecoverInterruptedSingleFileRuns(); recErr != nil {
 			log.Printf("[SingleFileAI] 恢复未完成中断任务失败: %v", recErr)
@@ -358,6 +363,7 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/ai/config", s.handleAIConfig)
 	mux.HandleFunc("/api/ai/config/switch", s.handleAIConfigSwitch)
 	mux.HandleFunc("/api/ai/config/test", s.handleAIConfigTest)
+	mux.HandleFunc("/api/ai/execution-runtimes", s.handleAIExecutionRuntimes)
 	mux.HandleFunc("/api/ai/knowledge", s.handleAIKnowledge)
 	mux.HandleFunc("/api/ai/glossary/export", s.handleAIGlossaryExport)
 	mux.HandleFunc("/api/ai/glossary/template", s.handleAIGlossaryExport)

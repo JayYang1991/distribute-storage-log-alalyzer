@@ -5366,12 +5366,25 @@
                 <option value="ollama">Ollama (本地私有化 - 内网最简部署 DeepSeek/Qwen)</option>
                 <option value="vllm">vLLM / TGI (企业级高吞吐私有推理集群)</option>
                 <option value="openai">OpenAI 协议兼容接口 (DeepSeek / 通义千问 / Kimi / 公共云API)</option>
+                <option value="execution_client">执行客户端代理（使用已注册的执行环境）</option>
               </select>
             </div>
 
             <div class="form-group" id="ai-cfg-baseurl-group">
               <label class="form-label">接口 Base URL *</label>
               <input type="text" class="form-control" id="ai-cfg-baseurl" placeholder="例如: http://127.0.0.1:11434/v1 或 https://api.deepseek.com/v1" required>
+            </div>
+
+            <div id="ai-cfg-execution-group" style="display: none;">
+              <div class="form-group">
+                <label class="form-label" for="ai-cfg-runtime">执行环境 *</label>
+                <select class="form-control" id="ai-cfg-runtime" onchange="app.onAIExecutionRuntimeChange()"><option value="">请选择已注册的执行环境</option></select>
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="ai-cfg-executor">客户端执行器 *</label>
+                <select class="form-control" id="ai-cfg-executor" onchange="app.onAIExecutionExecutorChange()"><option value="">请选择执行器</option></select>
+              </div>
+              <p id="ai-cfg-execution-status" role="status" class="ma-hint">使用客户端本机已有的模型配置或登录状态，无需填写 API 地址和 Key。</p>
             </div>
 
             <div class="form-group" id="ai-cfg-model-group">

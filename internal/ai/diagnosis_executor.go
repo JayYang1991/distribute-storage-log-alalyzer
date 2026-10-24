@@ -10,7 +10,7 @@ import (
 // tool loops are bounded by the diagnosis executor independently of HTTP clients.
 func (s *Service) CompleteDiagnosis(ctx context.Context, username, system, prompt string) (string, TokenUsage, error) {
 	client, cfg := s.getClientForUser(username)
-	if !cfg.Enabled || strings.TrimSpace(cfg.BaseURL) == "" {
+	if !cfg.Enabled || !cfg.IsConfigured() {
 		return "", TokenUsage{}, fmt.Errorf("未启用或配置 AI 模型")
 	}
 	var answer strings.Builder

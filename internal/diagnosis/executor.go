@@ -14,6 +14,7 @@ import (
 // Task is the portable execution contract. It never contains credentials or
 // Manager/Worker filesystem paths. Context is bounded before being dispatched.
 type Task struct {
+	ModelRequest    *model.ExecutionModelRequest   `json:"model_request,omitempty"`
 	Kind            string                         `json:"kind,omitempty"`
 	Squad           *SquadContext                  `json:"squad,omitempty"`
 	Skills          []model.DiagnosisSkill         `json:"skills,omitempty"`

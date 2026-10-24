@@ -1867,6 +1867,8 @@ type AINoiseProposal struct {
 
 // AIModelProfile 单个大模型服务配置档案
 type AIModelProfile struct {
+	RuntimeID     string   `json:"runtime_id,omitempty"`
+	ExecutorID    string   `json:"executor_id,omitempty"`
 	ID            string   `json:"id"`                       // 唯一标识 (UUID 或 prof-xxx)
 	Name          string   `json:"name"`                     // 展示备注名称 (如 "Ollama 本地私有 R1", "阿里云百炼 Qwen-Plus")
 	Provider      string   `json:"provider"`                 // openai, ollama, vllm, mock
@@ -1883,6 +1885,8 @@ type AIModelProfile struct {
 
 // AIConfig 大模型配置
 type AIConfig struct {
+	RuntimeID             string           `json:"runtime_id,omitempty"`
+	ExecutorID            string           `json:"executor_id,omitempty"`
 	Enabled               bool             `json:"enabled"`                            // 是否启用 AI 分析
 	Provider              string           `json:"provider"`                           // openai, ollama, vllm, mock
 	BaseURL               string           `json:"base_url"`                           // 接口地址，如 http://localhost:11434/v1 或 https://api.deepseek.com/v1
@@ -1896,6 +1900,15 @@ type AIConfig struct {
 	ActiveModelID         string           `json:"active_model_id,omitempty"`          // 当前生效模型档案 ID
 	Models                []AIModelProfile `json:"models,omitempty"`                   // 用户已配置的模型档案列表
 	ShowArchiveCopilotBtn *bool            `json:"show_archive_copilot_btn,omitempty"` // 是否对普通用户在归档列表显示 Copilot 按钮 (默认 true)
+}
+
+const AIProviderExecutionClient = "execution_client"
+
+func (c AIConfig) IsConfigured() bool {
+	if c.Provider == AIProviderExecutionClient {
+		return strings.TrimSpace(c.RuntimeID) != "" && strings.TrimSpace(c.ExecutorID) != ""
+	}
+	return strings.TrimSpace(c.BaseURL) != ""
 }
 
 // IsArchiveCopilotBtnVisible 判断是否对普通用户在归档列表显示 Copilot 按钮 (默认为 true)
@@ -1937,12 +1950,14 @@ func (c *AIConfig) GetEffectiveTemperature() float64 {
 // EnsureModelProfiles 确保 Models 列表中至少包含一个有效 Profile 并保证 ActiveModelID 有效
 func (c *AIConfig) EnsureModelProfiles() {
 	if len(c.Models) == 0 {
-		if strings.TrimSpace(c.BaseURL) != "" || strings.TrimSpace(c.Model) != "" {
+		if c.IsConfigured() || strings.TrimSpace(c.Model) != "" {
 			name := c.Model
 			if name == "" {
 				name = "默认模型"
 			}
 			defaultProfile := AIModelProfile{
+				RuntimeID:     c.RuntimeID,
+				ExecutorID:    c.ExecutorID,
 				ID:            "default",
 				Name:          name,
 				Provider:      c.Provider,
@@ -1976,6 +1991,8 @@ func (c *AIConfig) SyncActiveFields() {
 	c.EnsureModelProfiles()
 	for _, m := range c.Models {
 		if m.ID == c.ActiveModelID {
+			c.RuntimeID = m.RuntimeID
+			c.ExecutorID = m.ExecutorID
 			c.Provider = m.Provider
 			c.BaseURL = m.BaseURL
 			c.APIKey = m.APIKey
