@@ -107,6 +107,29 @@ func TestActiveTaskLifecycleTracking(t *testing.T) {
 	}
 }
 
+func TestProxyTaskKeepsDaemonExecuting(t *testing.T) {
+	state := ""
+	client := &Client{OnState: func(value string) { state = value }}
+	client.trackTaskStart(&ActiveTask{RunID: "model-request", IssueTitle: "AI 模型代理请求"})
+	tasks := client.GetActiveTasks()
+	if len(tasks) != 1 || tasks[0].StartedAt.IsZero() || tasks[0].UpdatedAt.IsZero() || tasks[0].UpdatedAt.Before(tasks[0].StartedAt) {
+		t.Fatalf("proxy telemetry lacks valid timestamps: %+v", tasks)
+	}
+	client.state("idle")
+	if state != "executing" {
+		t.Fatalf("active proxy incorrectly reported %q", state)
+	}
+	client.state("disconnected")
+	if state != "disconnected" {
+		t.Fatalf("connection failures must remain visible: %q", state)
+	}
+	client.trackTaskEnd("model-request")
+	client.state("idle")
+	if state != "idle" {
+		t.Fatalf("completed proxy did not return to idle: %q", state)
+	}
+}
+
 func TestToolBriefFormatting(t *testing.T) {
 	req := diagnosis.ToolRequest{
 		Name:      "request_log_materialization",

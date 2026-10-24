@@ -82,6 +82,12 @@ func (c *Client) trackTaskStart(task *ActiveTask) {
 	if c.activeTasks == nil {
 		c.activeTasks = make(map[string]*ActiveTask)
 	}
+	if task.StartedAt.IsZero() {
+		task.StartedAt = time.Now().UTC()
+	}
+	if task.UpdatedAt.IsZero() {
+		task.UpdatedAt = task.StartedAt
+	}
 	c.activeTasks[task.RunID] = task
 }
 
@@ -315,6 +321,13 @@ func (c *Client) Register(ctx context.Context) (model.DiagnosisRuntime, error) {
 }
 
 func (c *Client) state(value string) {
+	if value == "idle" {
+		c.tasksMu.RLock()
+		if len(c.activeTasks) > 0 {
+			value = "executing"
+		}
+		c.tasksMu.RUnlock()
+	}
 	if c.OnState != nil {
 		c.OnState(value)
 	}

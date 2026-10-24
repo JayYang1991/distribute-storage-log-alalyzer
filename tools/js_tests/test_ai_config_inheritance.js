@@ -178,6 +178,35 @@ async function run() {
     assert.equal(b.getElement("ai-cfg-execution-group").style.display, "none");
     assert.equal(b.getElement("ai-cfg-baseurl-group").style.display, "block");
   }
+  for (const scenario of [
+    { name: "inherited proxy", allowed: true },
+    { name: "new personal proxy", editing: "new", allowed: false },
+    { name: "partially selected runtime", runtime: "host", allowed: false },
+    { name: "empty system profile", scope: "system", allowed: false },
+    { name: "incomplete custom profile", custom: true, allowed: false },
+  ]) {
+    const b = browser(inherited);
+    b.app._effectiveAIConfigData = { configured: true, is_custom: !!scenario.custom, provider: "execution_client" };
+    b.app._currentAIScope = scenario.scope || "user";
+    b.app._editingModelId = scenario.editing || null;
+    b.getElement("ai-cfg-provider").value = "execution_client";
+    b.getElement("ai-cfg-runtime").value = scenario.runtime || "";
+    b.app.api = async (url, method, body) => {
+      b.calls.push({ url, method, body });
+      return { ok: true, json: async () => ({ success: true, message: "proxy ready", latency_ms: 1 }) };
+    };
+    await b.app.testAIConfig();
+    if (scenario.allowed) {
+      assert.equal(b.alerts.length, 0, scenario.name);
+      assert.equal(b.calls.length, 1, scenario.name);
+      assert.equal(b.calls[0].url, "/api/ai/config/test?effective=true");
+      assert.equal(b.calls[0].body.runtime_id, "");
+      assert.equal(b.calls[0].body.api_key, "");
+    } else {
+      assert.equal(b.calls.length, 0, scenario.name);
+      assert(b.alerts[0].includes("请选择执行环境"), scenario.name);
+    }
+  }
   console.log("AI configuration inheritance and execution-client profile frontend tests passed");
 }
 

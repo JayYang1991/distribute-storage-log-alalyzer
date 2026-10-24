@@ -1042,6 +1042,7 @@
         this.editAIModelProfile(activeProfile.id);
       } else {
         // 无模型时回填根配置
+        this._editingModelId = null;
         const nameInput = document.getElementById("ai-cfg-profile-name");
         const provSel = document.getElementById("ai-cfg-provider");
         const urlInput = document.getElementById("ai-cfg-baseurl");
@@ -1259,7 +1260,6 @@
     const baseURL = proxy ? "" : document.getElementById("ai-cfg-baseurl").value.trim();
     const model = proxy ? executorID : document.getElementById("ai-cfg-model").value.trim();
     const apiKey = proxy ? "" : document.getElementById("ai-cfg-apikey").value.trim();
-    if (proxy && (!runtimeID || !executorID)) { alert("请选择执行环境和客户端执行器"); return; }
     const timeoutSec = parseInt(document.getElementById("ai-cfg-timeout").value, 10) || 600;
     const tempNum = parseFloat(document.getElementById("ai-cfg-temperature-num").value) || 0.35;
 
@@ -1268,7 +1268,10 @@
     const testText = document.getElementById("btn-ai-cfg-test-text");
     const resultBox = document.getElementById("ai-cfg-test-result");
 
-    const testInherited = !proxy && !baseURL && !model && !apiKey && this._currentAIScope !== "system" && this._effectiveAIConfigData && this._effectiveAIConfigData.configured && !this._effectiveAIConfigData.is_custom;
+    const testInherited = !baseURL && !model && !apiKey && !runtimeID && !executorID
+      && this._currentAIScope !== "system" && this._editingModelId !== "new"
+      && this._effectiveAIConfigData?.configured && !this._effectiveAIConfigData.is_custom;
+    if (proxy && !testInherited && (!runtimeID || !executorID)) { alert("请选择执行环境和客户端执行器"); return; }
     if (!proxy && !baseURL && !testInherited) {
       alert("请先填写有效的接口 Base URL");
       document.getElementById("ai-cfg-baseurl").focus();
