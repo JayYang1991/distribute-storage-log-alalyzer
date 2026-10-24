@@ -1,0 +1,440 @@
+package diagnosis
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"dist-log-analyzer/internal/model"
+)
+
+const maxSquadIssues = 96
+const maxSquadRounds = 16
+
+func ValidateSquads(cfg model.DiagnosisConfig) error {
+	if len(cfg.Squads) > 64 {
+		return errors.New("最多配置 64 个小队")
+	}
+	agents := map[string]bool{}
+	for _, a := range cfg.Agents {
+		agents[a.ID] = true
+	}
+	seen := map[string]bool{}
+	for _, s := range cfg.Squads {
+		if strings.TrimSpace(s.ID) == "" || len(s.ID) > 80 || seen[s.ID] || strings.TrimSpace(s.Name) == "" || len(s.Name) > 100 || len(s.Description) > 2000 || len(s.Instructions) > 16000 {
+			return errors.New("小队 ID 必须唯一且名称必填，配置不能超过长度限制")
+		}
+		seen[s.ID] = true
+		members := map[string]bool{}
+		if len(s.MemberIDs) == 0 || len(s.MemberIDs) > 32 {
+			return errors.New("小队需要 1..32 个智能体成员")
+		}
+		for _, id := range s.MemberIDs {
+			if !agents[id] || members[id] {
+				return fmt.Errorf("小队 %s 引用了不存在或重复的智能体 %s", s.ID, id)
+			}
+			members[id] = true
+		}
+		if !members[s.LeaderAgentID] {
+			return fmt.Errorf("小队 %s 的默认接收智能体必须属于小队", s.ID)
+		}
+	}
+	return nil
+}
+
+func NewSquadJob(owner, title, description, squadID string, cfg model.DiagnosisConfig) (*model.DiagnosisJob, error) {
+	if err := ValidateConfig(cfg); err != nil {
+		return nil, err
+	}
+	title = strings.TrimSpace(title)
+	description = strings.TrimSpace(description)
+	if title == "" || len(title) > 200 || len(description) > 32000 {
+		return nil, errors.New("任务标题必填（最多 200 字节），说明最多 32000 字节")
+	}
+	var squad *model.AgentSquad
+	for _, s := range cfg.Squads {
+		if s.ID == squadID {
+			copy := s
+			squad = &copy
+			break
+		}
+	}
+	if squad == nil {
+		return nil, errors.New("请选择已配置的小队")
+	}
+	// Detach slices and maps so later config edits cannot alter an active workflow.
+	data, _ := json.Marshal(cfg)
+	var snapshot model.DiagnosisConfig
+	if err := json.Unmarshal(data, &snapshot); err != nil {
+		return nil, err
+	}
+	for _, s := range snapshot.Squads {
+		if s.ID == squadID {
+			copy := s
+			squad = &copy
+			break
+		}
+	}
+	members := []model.DiagnosisAgent{}
+	skillIDs := map[string]bool{}
+	for _, a := range snapshot.Agents {
+		if containsString(squad.MemberIDs, a.ID) {
+			members = append(members, a)
+			for _, id := range a.SkillIDs {
+				skillIDs[id] = true
+			}
+		}
+	}
+	skills := []model.DiagnosisSkill{}
+	for _, s := range snapshot.Skills {
+		if skillIDs[s.ID] {
+			skills = append(skills, s)
+		}
+	}
+	snapshot.Agents = members
+	snapshot.Skills = skills
+	snapshot.Squads = []model.AgentSquad{*squad}
+	snapshot.Bindings = nil
+	snapshot.GeneralAgentID = ""
+	snapshot.SREAgentID = squad.LeaderAgentID
+	now := time.Now().UTC()
+	j := &model.DiagnosisJob{ID: ID("task-"), Kind: "squad", Owner: owner, Symptom: title, TaskDescription: description, Squad: squad, Config: snapshot, CreatedAt: now}
+	root := model.DiagnosisIssue{ID: ID("issue-"), Kind: "root", Title: title, Question: description, AgentID: squad.LeaderAgentID, Status: "in_progress", Phase: "squad_workflow"}
+	leader := model.DiagnosisIssue{ID: ID("issue-"), ParentID: root.ID, Kind: "squad_leader", Title: "接收任务并规划下一阶段", Question: description, AgentID: squad.LeaderAgentID, Status: "todo", Phase: "queued", QueuedAt: now}
+	j.Issues = []model.DiagnosisIssue{root, leader}
+	Event(j, root.ID, "squad.created", "任务已交给默认接收智能体；由其决定分派与后续流程")
+	return j, nil
+}
+
+func squadTerminal(status string) bool {
+	return status == "done" || status == "failed" || status == "cancelled"
+}
+
+func squadReady(j *model.DiagnosisJob, i *model.DiagnosisIssue) bool {
+	for _, id := range i.Dependencies {
+		dep := Issue(j, id)
+		if dep == nil {
+			return false
+		}
+		if i.Kind == "squad_leader" {
+			if !squadTerminal(dep.Status) {
+				return false
+			}
+		} else if dep.Status != "done" {
+			return false
+		}
+	}
+	return true
+}
+
+type SquadTaskView struct {
+	ID           string   `json:"id"`
+	AgentID      string   `json:"agent_id"`
+	Kind         string   `json:"kind"`
+	Title        string   `json:"title"`
+	Instructions string   `json:"instructions,omitempty"`
+	Status       string   `json:"status"`
+	Dependencies []string `json:"dependencies,omitempty"`
+	Summary      string   `json:"summary,omitempty"`
+	Report       string   `json:"report,omitempty"`
+	Error        string   `json:"error,omitempty"`
+	Truncated    bool     `json:"truncated,omitempty"`
+}
+
+type SquadContext struct {
+	ID              string                 `json:"id"`
+	Name            string                 `json:"name"`
+	LeaderAgentID   string                 `json:"leader_agent_id"`
+	Instructions    string                 `json:"instructions,omitempty"`
+	TaskDescription string                 `json:"task_description"`
+	Members         []model.DiagnosisAgent `json:"members"`
+	Tasks           []SquadTaskView        `json:"tasks"`
+	RoundLimit      int                    `json:"round_limit"`
+}
+
+func SquadToolCatalog() []ToolDefinition {
+	return []ToolDefinition{
+		{Name: "list_tools", Description: "List tools available for this general squad workflow.", Parameters: map[string]string{}},
+		{Name: "list_squad_members", Description: "Read the authorized squad roster; membership grants no extra permissions.", Parameters: map[string]string{}},
+		{Name: "read_squad_tasks", Description: "Read workflow stage status and results. Only the leader delegates through result.assignments.", Parameters: map[string]string{"offset": "0-based task offset, default 0; returns one complete stage deliverable per page"}},
+	}
+}
+
+func MakeSquadTask(j *model.DiagnosisJob, r model.DiagnosisRun, t Task) Task {
+	t.Kind = "squad"
+	t.Tools = SquadToolCatalog()
+	t.HumanGuidance = j.HumanGuidance
+	i := Issue(j, r.IssueID)
+	sc := &SquadContext{ID: j.Squad.ID, Name: j.Squad.Name, LeaderAgentID: j.Squad.LeaderAgentID, TaskDescription: j.TaskDescription, RoundLimit: maxSquadRounds}
+	if i.Kind == "squad_leader" {
+		sc.Instructions = j.Squad.Instructions
+	}
+	// The roster conveys role descriptions, not runtime credentials or unrelated agents.
+	for _, a := range j.Config.Agents {
+		sc.Members = append(sc.Members, model.DiagnosisAgent{ID: a.ID, Name: a.Name, Instructions: boundedText(a.Instructions, 2000)})
+	}
+	for _, stage := range j.Issues {
+		if stage.Kind == "root" {
+			continue
+		}
+		// Members see only their own stage and prerequisite deliverables.
+		if i.Kind != "squad_leader" && stage.ID != i.ID && !containsString(i.Dependencies, stage.ID) {
+			continue
+		}
+		v := SquadTaskView{ID: stage.ID, AgentID: stage.AgentID, Kind: stage.Kind, Title: stage.Title, Instructions: boundedText(stage.Question, 1000), Status: stage.Status, Dependencies: stage.Dependencies, Error: stage.Error}
+		if stage.Result != nil {
+			v.Summary = boundedText(stage.Result.Summary, 800)
+			v.Report = boundedText(stage.Result.Report, 2000)
+		}
+		if len(sc.Tasks) >= 12 && !containsString(i.Dependencies, stage.ID) {
+			v.Report = ""
+			v.Instructions = ""
+			v.Summary = boundedText(v.Summary, 200)
+		}
+		v.Truncated = v.Instructions != stage.Question
+		if stage.Result != nil {
+			v.Truncated = v.Truncated || v.Report != stage.Result.Report || v.Summary != stage.Result.Summary
+		}
+		sc.Tasks = append(sc.Tasks, v)
+	}
+	t.Squad = sc
+	return t
+}
+
+const squadExecutorInstructions = `You are executing a general-purpose squad workflow, not necessarily a diagnosis.
+Use task.kind, task.issue, task.squad and your expert role. The squad's leader_agent_id receives the original task first and exclusively controls dispatch and stage transitions. Squad instructions apply to the leader only. Members execute their assigned question and return a deliverable. Membership does not grant filesystem, network, credential or deployment permissions; use only the permissions and tools of your configured runtime. Use skills available in this task.
+Return exactly one JSON envelope: {"result":{"summary":"short outcome","memory":"continuation notes","report":"deliverable text","workflow_action":"complete|dispatch|blocked","assignments":[]}} or {"tool":{"name":"read_squad_tasks"},"memory":"notes"}.
+LEADER: choose workflow_action=dispatch and a nonempty assignments array to create the next stage. Each assignment: {"request_id":"unique-stage-key","agent_id":"exact roster ID","title":"task title","instructions":"concrete acceptance criteria and context","depends_on":[]}. Dependencies reference request_id values in this same batch and must form an acyclic graph. Dispatch only to squad members. Do not perform another turn or poll after dispatch: return the result and stop; the Manager releases your slot, executes the stage, then queues a fresh leader turn after every child is terminal. You then inspect results (including failed children), decide the next stage, revise work, or deliver with workflow_action=complete. Never claim the parent delivered merely because you dispatched. Use workflow_action=blocked with a clear summary if human input is needed. Limits: 16 leader rounds, 16 assignments per stage, 96 total workflow nodes. Do not assume all members must be activated.
+MEMBER: perform only the assigned stage; return workflow_action=complete, or blocked if you cannot proceed. Do not dispatch other agents or close the parent's workflow. Provide reusable output in report; task-local files are cleaned at run end and are not shared with other stages. report and prerequisite reports are the handoff mechanism. Do not invent log evidence or diagnosis verdicts for general tasks.
+Task stage reports may be truncated in the initial context (truncated=true). Use read_squad_tasks with offset to retrieve one full stage deliverable per page; continue while has_more. Tools advertised in task.tools are authoritative. Archive/diagnostic tools are unavailable in this workflow. Tool discovery is read-only; delegation happens atomically when the Manager accepts the leader's result.`
+
+func validateSquadResult(j *model.DiagnosisJob, i *model.DiagnosisIssue, f model.DiagnosisFinding) error {
+	if strings.TrimSpace(f.Summary) == "" || strings.TrimSpace(f.Memory) == "" || len(f.Summary) > 8000 || len(f.Memory) > 32000 || len(f.Report) > 64000 {
+		return errors.New("小队结果需要 summary 和 memory，并符合内容长度限制")
+	}
+	if f.WorkflowAction != "complete" && f.WorkflowAction != "dispatch" && f.WorkflowAction != "blocked" {
+		return errors.New("workflow_action 必须为 complete、dispatch 或 blocked")
+	}
+	if len(f.Followups) > 0 {
+		return errors.New("通用小队不能调用诊断互证流程")
+	}
+	if f.WorkflowAction != "dispatch" && len(f.Assignments) > 0 {
+		return errors.New("只有 dispatch 结果可包含 assignments")
+	}
+	if i.Kind != "squad_leader" && (len(f.Assignments) > 0 || f.WorkflowAction == "dispatch") {
+		return errors.New("只有小队默认接收智能体可以分发任务")
+	}
+	if f.WorkflowAction != "dispatch" {
+		return nil
+	}
+	if len(f.Assignments) == 0 || len(f.Assignments) > 16 || len(j.Issues)+len(f.Assignments)+1 > maxSquadIssues {
+		return errors.New("小队阶段任务数超限或 assignments 为空")
+	}
+	rounds := 0
+	for _, stage := range j.Issues {
+		if stage.Kind == "squad_leader" {
+			rounds++
+		}
+	}
+	if rounds >= maxSquadRounds {
+		return errors.New("小队已达到 16 轮流程上限，请交付结果或请求人工处理")
+	}
+	byKey := map[string]model.SquadAssignment{}
+	for _, a := range f.Assignments {
+		if strings.TrimSpace(a.RequestID) == "" || len(a.RequestID) > 80 || !containsString(j.Squad.MemberIDs, a.AgentID) || strings.TrimSpace(a.Title) == "" || len(a.Title) > 200 || strings.TrimSpace(a.Instructions) == "" || len(a.Instructions) > 16000 {
+			return errors.New("分派必须提供有效 request_id、小队成员、标题及具体任务说明")
+		}
+		if _, ok := byKey[a.RequestID]; ok {
+			return errors.New("重复的分派 request_id")
+		}
+		byKey[a.RequestID] = a
+	}
+	state := map[string]int{}
+	var visit func(string) error
+	visit = func(key string) error {
+		if state[key] == 1 {
+			return errors.New("小队阶段依赖形成循环")
+		}
+		if state[key] == 2 {
+			return nil
+		}
+		a, ok := byKey[key]
+		if !ok {
+			return errors.New("阶段依赖只能引用本批次的 request_id")
+		}
+		state[key] = 1
+		deps := map[string]bool{}
+		for _, dep := range a.DependsOn {
+			if deps[dep] {
+				return errors.New("重复的阶段依赖")
+			}
+			deps[dep] = true
+			if err := visit(dep); err != nil {
+				return err
+			}
+		}
+		state[key] = 2
+		return nil
+	}
+	for key := range byKey {
+		if err := visit(key); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// CompleteSquad validates before mutation, is lease-fenced and idempotent. Only
+// this path can create child work and wake the leader after the stage barrier.
+func CompleteSquad(j *model.DiagnosisJob, runID, runtime string, f model.DiagnosisFinding, revision int, now time.Time) error {
+	data, _ := json.Marshal(f)
+	sum := sha256.Sum256(data)
+	hash := hex.EncodeToString(sum[:])
+	for _, old := range j.Runs {
+		if old.ID == runID && old.RuntimeID == runtime && old.Status == "succeeded" {
+			if old.ResultHash == hash {
+				return nil
+			}
+			return ErrConflict
+		}
+	}
+	r, err := ActiveRun(j, runID, runtime, now)
+	if err != nil {
+		return err
+	}
+	i := Issue(j, r.IssueID)
+	if i.MemoryRevision != revision {
+		return ErrConflict
+	}
+	if err = validateSquadResult(j, i, f); err != nil {
+		return err
+	}
+	id := i.ID
+	r.Status = "succeeded"
+	r.CompletedAt = now
+	r.ResultHash = hash
+	i.Result = &f
+	i.Memory = f.Memory
+	i.MemoryRevision++
+	i.Status = "done"
+	i.Phase = "completed"
+	if i.Kind == "squad_leader" {
+		switch f.WorkflowAction {
+		case "dispatch":
+			ids := map[string]string{}
+			for _, a := range f.Assignments {
+				ids[a.RequestID] = ID("issue-")
+			}
+			deps := []string{}
+			for _, a := range f.Assignments {
+				child := model.DiagnosisIssue{ID: ids[a.RequestID], ParentID: id, Kind: "squad_member", AgentID: a.AgentID, Title: a.Title, Question: a.Instructions, Status: "todo", Phase: "queued", QueuedAt: now, RequestKey: a.RequestID}
+				for _, dep := range a.DependsOn {
+					child.Dependencies = append(child.Dependencies, ids[dep])
+				}
+				j.Issues = append(j.Issues, child)
+				deps = append(deps, child.ID)
+				Event(j, child.ID, "squad.dispatched", a.AgentID+"："+a.Title)
+			}
+			j.Issues = append(j.Issues, model.DiagnosisIssue{ID: ID("issue-"), ParentID: j.Issues[0].ID, Kind: "squad_leader", Title: "复核阶段结果并决定后续流程", AgentID: j.Squad.LeaderAgentID, Status: "todo", Phase: "waiting_members", Dependencies: deps})
+			j.Issues[0].Phase = "waiting_members"
+		case "complete":
+			j.Issues[0].Status = "done"
+			j.Issues[0].Phase = "delivered"
+			j.Issues[0].Result = &f
+			Event(j, j.Issues[0].ID, "squad.delivered", f.Summary)
+		case "blocked":
+			j.Issues[0].Status = "blocked"
+			j.Issues[0].Phase = "human_input_required"
+			j.Issues[0].Error = f.Summary
+		}
+	} else if f.WorkflowAction == "blocked" {
+		i.Status = "failed"
+		i.Phase = "member_blocked"
+		i.Error = f.Summary
+	}
+	Event(j, id, "run.completed", f.Summary)
+	return nil
+}
+
+func ResumeSquad(j *model.DiagnosisJob, guidance string, now time.Time) error {
+	if j.Kind != "squad" || j.Issues[0].Status != "blocked" || strings.TrimSpace(guidance) == "" || len(guidance) > 16000 {
+		return errors.New("仅可用有效补充说明恢复等待人工处理的小队任务")
+	}
+	rounds := 0
+	for _, i := range j.Issues {
+		if i.Kind == "squad_leader" {
+			rounds++
+		}
+	}
+	if len(j.Issues) >= maxSquadIssues || rounds >= maxSquadRounds {
+		return errors.New("小队流程已达轮次或节点上限，请新建任务")
+	}
+	j.Issues[0].Status = "in_progress"
+	j.Issues[0].Phase = "resumed"
+	j.Issues[0].Error = ""
+	j.HumanGuidance = append(j.HumanGuidance, model.DiagnosisHumanGuidance{ID: ID("guidance-"), Author: "admin", Content: guidance, CreatedAt: now})
+	j.Issues = append(j.Issues, model.DiagnosisIssue{ID: ID("issue-"), ParentID: j.Issues[0].ID, Kind: "squad_leader", Title: "根据人工补充继续处理", Question: guidance, AgentID: j.Squad.LeaderAgentID, Status: "todo", Phase: "queued", QueuedAt: now})
+	Event(j, j.Issues[0].ID, "squad.resumed", guidance)
+	return nil
+}
+
+func MaintainSquadQueues(j *model.DiagnosisJob, now time.Time, unavailable func(model.DiagnosisAgent) string) bool {
+	if len(j.Issues) == 0 || j.Issues[0].Status != "in_progress" {
+		return false
+	}
+	if now.Sub(j.CreatedAt) >= j.Config.GetJobTimeout() {
+		_ = Cancel(j)
+		j.Issues[0].Status = "failed"
+		j.Issues[0].Error = "小队任务超过总时限"
+		Event(j, j.Issues[0].ID, "squad.timeout", j.Issues[0].Error)
+		return true
+	}
+	changed := false
+	for n := range j.Issues {
+		i := &j.Issues[n]
+		if i.Kind == "root" || squadTerminal(i.Status) || i.Status == "in_progress" {
+			continue
+		}
+		if i.Kind == "squad_member" && i.Status == "todo" {
+			for _, id := range i.Dependencies {
+				dep := Issue(j, id)
+				if dep != nil && (dep.Status == "failed" || dep.Status == "cancelled") {
+					i.Status = "failed"
+					i.Phase = "dependency_failed"
+					i.Error = "前置任务失败，交由队长决定后续流程"
+					changed = true
+					break
+				}
+			}
+		}
+		if i.Status == "todo" && squadReady(j, i) {
+			if i.QueuedAt.IsZero() {
+				i.QueuedAt = now
+				changed = true
+			} else if !isAgentBusyInJob(j, i, now) && now.Sub(i.QueuedAt) >= QueueTimeout(j.Config) {
+				i.Status = "blocked"
+				i.Error = "等待执行环境超时：" + unavailable(Agent(j, i.AgentID))
+				changed = true
+			}
+		}
+		if i.Status == "blocked" {
+			if i.Kind == "squad_leader" {
+				j.Issues[0].Status = "blocked"
+				j.Issues[0].Phase = "human_input_required"
+				j.Issues[0].Error = i.Error
+				i.Status = "failed"
+				i.Phase = "execution_failed"
+			} else {
+				i.Status = "failed"
+				i.Phase = "execution_failed"
+			}
+			Event(j, i.ID, "squad.execution_blocked", i.Error)
+			changed = true
+		}
+	}
+	return changed
+}

@@ -1,0 +1,145 @@
+package manager
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"dist-log-analyzer/internal/diagnosis"
+	"dist-log-analyzer/internal/model"
+)
+
+func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts []string, u *model.User) {
+	if len(parts) == 1 {
+		switch r.Method {
+		case http.MethodGet:
+			jobs, err := s.store.ListDiagnoses()
+			if err != nil {
+				diagnosisError(w, err)
+				return
+			}
+			out := []map[string]interface{}{}
+			for n := len(jobs) - 1; n >= 0 && len(out) < 100; n-- {
+				j := jobs[n]
+				if j.Kind != "squad" || !s.canViewDiagnosis(u, &j) {
+					continue
+				}
+				out = append(out, map[string]interface{}{"id": j.ID, "title": j.Symptom, "squad": j.Squad, "status": j.Issues[0].Status, "phase": j.Issues[0].Phase, "created_at": j.CreatedAt})
+			}
+			diagnosisJSON(w, 200, out)
+		case http.MethodPost:
+			var body struct {
+				SquadID     string `json:"squad_id"`
+				Title       string `json:"title"`
+				Description string `json:"description"`
+				Priority    int    `json:"priority"`
+			}
+			if err := diagnosisDecode(w, r, &body); err != nil {
+				diagnosisError(w, err)
+				return
+			}
+			if body.Priority < 0 || body.Priority > 3 {
+				http.Error(w, "priority must be 0..3", 400)
+				return
+			}
+			cfg, err := s.store.GetDiagnosisConfig()
+			if err != nil {
+				diagnosisError(w, err)
+				return
+			}
+			job, err := diagnosis.NewSquadJob(u.Username, body.Title, body.Description, body.SquadID, cfg)
+			if err != nil {
+				diagnosisError(w, err)
+				return
+			}
+			job.Priority = body.Priority
+			key := r.Header.Get("Idempotency-Key")
+			if len(key) > 128 {
+				http.Error(w, "idempotency key too long", 400)
+				return
+			}
+			payload, _ := json.Marshal(body)
+			created, reused, err := s.store.CreateDiagnosisOnce(job, key, string(payload))
+			if err != nil {
+				diagnosisError(w, err)
+				return
+			}
+			status := 201
+			if reused {
+				status = 200
+			}
+			diagnosisJSON(w, status, created)
+		default:
+			w.WriteHeader(405)
+		}
+		return
+	}
+	if len(parts) == 3 && parts[2] == "resume" && r.Method == http.MethodPost {
+		var body struct {
+			Guidance string `json:"guidance"`
+		}
+		if err := diagnosisDecode(w, r, &body); err != nil {
+			diagnosisError(w, err)
+			return
+		}
+		err := s.store.UpdateDiagnosis(parts[1], func(job *model.DiagnosisJob) error {
+			if !s.canViewDiagnosis(u, job) {
+				return errors.New("无小队任务访问权限")
+			}
+			return diagnosis.ResumeSquad(job, strings.TrimSpace(body.Guidance), time.Now().UTC())
+		})
+		if err != nil {
+			diagnosisError(w, err)
+			return
+		}
+		diagnosisJSON(w, 200, map[string]bool{"ok": true})
+		return
+	}
+	http.NotFound(w, r)
+}
+
+func (s *Server) squadTool(j *model.DiagnosisJob, runID, runtime string, req diagnosis.ToolRequest) (json.RawMessage, error) {
+	run, err := diagnosis.ActiveRun(j, runID, runtime, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	// No diagnostic/file APIs are exposed merely by joining a squad.
+	catalog := diagnosis.SquadToolCatalog()
+	switch req.Name {
+	case "list_tools":
+		if req.Query != "" {
+			if help := diagnosis.FindTool(catalog, req.Query); help != nil {
+				return json.Marshal(help)
+			}
+			return nil, errors.New("unknown squad tool")
+		}
+		return json.Marshal(catalog)
+	case "list_squad_members":
+		task := diagnosis.MakeTask(j, *run)
+		return json.Marshal(task.Squad.Members)
+	case "read_squad_tasks":
+		task := diagnosis.MakeTask(j, *run)
+		// One stage per page; full deliverables remain available without unbounded context.
+		offset := req.Offset
+		if offset < 0 || offset > len(task.Squad.Tasks) {
+			return nil, errors.New("invalid task offset")
+		}
+		items := []diagnosis.SquadTaskView{}
+		if offset < len(task.Squad.Tasks) {
+			view := task.Squad.Tasks[offset]
+			source := diagnosis.Issue(j, view.ID)
+			view.Truncated = false
+			view.Instructions = source.Question
+			if source.Result != nil {
+				view.Report = source.Result.Report
+				view.Summary = source.Result.Summary
+			}
+			items = append(items, view)
+		}
+		return json.Marshal(map[string]interface{}{"tasks": items, "total": len(task.Squad.Tasks), "next_offset": offset + len(items), "has_more": offset+len(items) < len(task.Squad.Tasks)})
+	default:
+		return nil, errors.New("通用小队不支持此平台工具；仅允许查询成员和任务状态")
+	}
+}

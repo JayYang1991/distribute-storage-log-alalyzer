@@ -71,6 +71,14 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "无权执行诊断操作", http.StatusForbidden)
 		return
 	}
+	if parts[0] == "squad-tasks" {
+		if u.Role != "admin" {
+			http.Error(w, "小队任务需要管理员权限", http.StatusForbidden)
+			return
+		}
+		s.handleSquadTasks(w, r, parts, u)
+		return
+	}
 	if parts[0] == "config" || parts[0] == "runtimes" {
 		if u.Role != "admin" {
 			http.Error(w, "需要管理员权限", http.StatusForbidden)
@@ -99,6 +107,9 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 			out := []map[string]interface{}{}
 			for n := len(jobs) - 1; n >= 0 && len(out) < 100; n-- {
 				j := &jobs[n]
+				if j.Kind == "squad" {
+					continue
+				}
 				if archiveFilter != "" && j.ArchiveID != archiveFilter {
 					continue
 				}
@@ -329,6 +340,9 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) canViewDiagnosis(u *model.User, j *model.DiagnosisJob) bool {
+	if j.Kind == "squad" {
+		return u != nil && u.Status == "active" && u.Role == "admin"
+	}
 	return u != nil && (u.Role == "admin" || u.Username == j.Owner) && s.canUserAccessArchive(u, j.ArchiveID)
 }
 
@@ -837,7 +851,9 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		case "heartbeat":
 			return diagnosis.Checkpoint(j, body.RunID, rt.ID, body.Memory, body.Phase, body.LogChunk, body.Revision, time.Now())
 		case "complete":
-			body.Result.Report = diagnosisReport(&body.Result)
+			if j.Kind != "squad" {
+				body.Result.Report = diagnosisReport(&body.Result)
+			}
 			if body.Usage.PromptTokens < 0 || body.Usage.CompletionTokens < 0 || body.Usage.TotalTokens < 0 || body.Usage.TotalTokens > 100000000 {
 				return errors.New("invalid token usage")
 			}
@@ -847,7 +863,9 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 			for _, run := range j.Runs {
 				if run.ID == body.RunID {
 					if issue := diagnosis.Issue(j, run.IssueID); issue != nil && issue.Result != nil {
-						issue.Result.Report = diagnosisReport(issue.Result)
+						if j.Kind != "squad" {
+							issue.Result.Report = diagnosisReport(issue.Result)
+						}
 					}
 					break
 				}
@@ -1136,4 +1154,3 @@ func (s *Server) handleDiagnosisPreflight(w http.ResponseWriter, r *http.Request
 	result := diagnosis.CheckPreflightWithTriage(cfg, body.Symptom, runtimes, now, triage)
 	diagnosisJSON(w, 200, result)
 }
-

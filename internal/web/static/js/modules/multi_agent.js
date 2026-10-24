@@ -2205,7 +2205,7 @@
         }
         if (this.currentUser?.role !== "admin" || this.currentUser.username !== owner) return;
         this.multiAgentConfigOwner = owner;
-        this.multiAgentConfig.skills ||= []; this.multiAgentConfig.agents ||= []; this.multiAgentConfig.bindings ||= [];
+        this.multiAgentConfig.squads ||= []; this.multiAgentConfig.skills ||= []; this.multiAgentConfig.agents ||= []; this.multiAgentConfig.bindings ||= [];
         el("ma-runtime-secret").textContent = ""; el("ma-admin-message").textContent = "";
         this.renderMultiAgentConfig();
         this.switchMultiAgentAdminTab("agents");
@@ -2215,14 +2215,17 @@
     },
 
     switchMultiAgentAdminTab(tab) {
+      clearTimeout(this.squadTaskTimer);
+      if (tab === "squads" && this.multiAgentConfig) this.renderAgentSquads();
       if (tab === "agents" && this.multiAgentConfig) this.renderMultiAgentExpertList();
-      ["agents", "skills", "bindings", "runtimes"].forEach(name => {
+      ["agents", "squads", "skills", "bindings", "runtimes"].forEach(name => {
         const active = name === tab;
         el("ma-panel-" + name).hidden = !active;
         const control = el("ma-tab-" + name);
         control.classList.toggle("btn-primary", active); control.classList.toggle("btn-secondary", !active);
         control.setAttribute("aria-selected", String(active));
       });
+      if (tab === "squads" && this.multiAgentConfig) this.loadSquadTasks();
     },
 
     captureMultiAgentPolicy() {
@@ -2243,7 +2246,7 @@
 
     renderMultiAgentConfigState() {
       const cfg = this.multiAgentConfig;
-      el("ma-config-state").textContent = `配置版本 ${cfg.revision || 0} · ${cfg.agents.length} 个 Agent · ${cfg.bindings.length} 项组件分工。修改自动持久化生效，仅影响新诊断任务。`;
+      el("ma-config-state").textContent = `配置版本 ${cfg.revision || 0} · ${cfg.agents.length} 个 Agent · ${(cfg.squads || []).length} 个自建小队 · ${cfg.bindings.length} 项组件分工。修改自动持久化生效，仅影响新任务。`;
     },
 
     renderMultiAgentConfig() {
@@ -2263,6 +2266,7 @@
       if (el("ma-debate-rounds")) el("ma-debate-rounds").value = cfg.debate_rounds_limit || 2;
       this.renderMultiAgentExpertList();
       this.renderMultiAgentSkills();
+      this.renderAgentSquads();
       const agentName = id => cfg.agents.find(agent => agent.id === id)?.name || id || "未配置";
       const bindings = el("ma-bindings"); bindings.replaceChildren();
       cfg.bindings.forEach((binding, idx) => {
@@ -2603,8 +2607,8 @@
     async removeMultiAgentExpert(id) {
       this.captureMultiAgentPolicy();
       const cfg = this.multiAgentConfig;
-      if (cfg.sre_agent_id === id || cfg.general_agent_id === id || cfg.bindings.some(binding => binding.agent_id === id || binding.fallback_agent_id === id)) {
-        el("ma-admin-message").textContent = "此 Agent 仍被组件分工、SRE 或兜底策略引用，请先调整相关分工再移除。"; return;
+      if ((cfg.squads || []).some(squad => squad.member_ids.includes(id)) || cfg.sre_agent_id === id || cfg.general_agent_id === id || cfg.bindings.some(binding => binding.agent_id === id || binding.fallback_agent_id === id)) {
+        el("ma-admin-message").textContent = "此 Agent 仍被小队、组件分工、SRE 或兜底策略引用，请先调整相关分工再移除。"; return;
       }
       cfg.agents = cfg.agents.filter(agent => agent.id !== id);
       if (this.multiAgentEditingID === id) this.closeMultiAgentExpertEditor();

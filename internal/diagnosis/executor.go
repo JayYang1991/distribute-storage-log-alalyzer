@@ -14,6 +14,8 @@ import (
 // Task is the portable execution contract. It never contains credentials or
 // Manager/Worker filesystem paths. Context is bounded before being dispatched.
 type Task struct {
+	Kind            string                         `json:"kind,omitempty"`
+	Squad           *SquadContext                  `json:"squad,omitempty"`
 	Skills          []model.DiagnosisSkill         `json:"skills,omitempty"`
 	JobID           string                         `json:"job_id"`
 	Run             model.DiagnosisRun             `json:"run"`
@@ -55,6 +57,9 @@ func MakeTask(j *model.DiagnosisJob, r model.DiagnosisRun) Task {
 				break
 			}
 		}
+	}
+	if j.Kind == "squad" {
+		return MakeSquadTask(j, r, t)
 	}
 	t.WindowStart, t.WindowEnd = j.WindowStart, j.WindowEnd
 	t.Collaborators = Collaborators(j)
@@ -504,7 +509,11 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 	}
 	// The Manager's catalog travels in every task, including native session
 	// continuations whose system prompt is only sent on their first turn.
-	system := executorInstructions + "\nExpert role:\n" + t.Agent.Instructions + "\nVersioned knowledge snapshot:\n" + t.Agent.Knowledge
+	instructions := executorInstructions
+	if t.Kind == "squad" {
+		instructions = squadExecutorInstructions
+	}
+	system := instructions + "\nExpert role:\n" + t.Agent.Instructions + "\nVersioned knowledge snapshot:\n" + t.Agent.Knowledge
 	for _, skill := range t.Skills {
 		system += "\nShared skill: " + skill.Name + " (" + skill.ID + ")\n" + skill.Content
 	}
@@ -557,7 +566,7 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 			continue
 		}
 		if envelope.Result != nil {
-			if step == 0 && isBogusToolMissingResult(envelope.Result) {
+			if t.Kind != "squad" && step == 0 && isBogusToolMissingResult(envelope.Result) {
 				invalidResponses++
 				if invalidResponses >= 3 {
 					return *envelope.Result, nil

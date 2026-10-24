@@ -41,6 +41,9 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 	if err != nil {
 		return nil, err
 	}
+	if j.Kind == "squad" {
+		return s.squadTool(j, runID, runtime, req)
+	}
 	i := diagnosis.Issue(j, r.IssueID)
 	// Count calls before I/O, including invalid requests, to bound remote clients with categorized budgets.
 	var budgetWarning string

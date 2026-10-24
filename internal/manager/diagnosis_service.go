@@ -128,8 +128,8 @@ func (s *Server) claimDiagnosis(runtime string) (*diagnosis.Task, error) {
 	}
 	for idx := range jobs {
 		j := &jobs[idx]
-		owner, err := s.store.GetUserByUsername(j.Owner)
-		if err != nil || owner.Role == "guest" || !s.canUserAccessArchive(owner, j.ArchiveID) {
+		owner, err := s.diagnosisOwner(j)
+		if err != nil {
 			continue
 		}
 		// Probe on the detached snapshot to avoid writing idle jobs every poll.
@@ -153,7 +153,9 @@ func (s *Server) claimDiagnosis(runtime string) (*diagnosis.Task, error) {
 				return diagnosis.ErrConflict
 			}
 			t := diagnosis.MakeTask(job, *r)
-			t.Tools = diagnosisToolsForOwner(owner)
+			if job.Kind != "squad" {
+				t.Tools = diagnosisToolsForOwner(owner)
+			}
 			task = &t
 			return nil
 		})
@@ -260,13 +262,17 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 	}
 	result, err := diagnosis.Execute(ctx, task, complete, tool, checkpoint)
 	if err == nil {
-		result.Report = diagnosisReport(&result)
+		if j.Kind != "squad" {
+			result.Report = diagnosisReport(&result)
+		}
 		err = s.updateDiagnosisWithProblems(task.JobID, func(j *model.DiagnosisJob) error {
 			if e := diagnosis.Complete(j, task.Run.ID, runtime, result, revision, time.Now()); e != nil {
 				return e
 			}
 			if issue := diagnosis.Issue(j, task.Issue.ID); issue != nil && issue.Result != nil {
-				issue.Result.Report = diagnosisReport(issue.Result)
+				if j.Kind != "squad" {
+					issue.Result.Report = diagnosisReport(issue.Result)
+				}
 			}
 			for n := range j.Runs {
 				if j.Runs[n].ID == task.Run.ID {
@@ -287,6 +293,12 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 
 func (s *Server) diagnosisOwner(j *model.DiagnosisJob) (*model.User, error) {
 	u, err := s.store.GetUserByUsername(j.Owner)
+	if j.Kind == "squad" {
+		if err != nil || u == nil || u.Role != "admin" || u.Status != "active" {
+			return nil, errors.New("小队任务所有者需要有效管理员权限")
+		}
+		return u, nil
+	}
 	if err != nil || u == nil || u.Role == "guest" || !s.canUserAccessArchive(u, j.ArchiveID) {
 		return nil, errors.New("diagnosis owner no longer has archive access")
 	}

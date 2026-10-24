@@ -56,6 +56,9 @@ func ValidateConfig(cfg model.DiagnosisConfig) error {
 		}
 		agents[a.ID] = true
 	}
+	if err := ValidateSquads(cfg); err != nil {
+		return err
+	}
 	if !agents[cfg.SREAgentID] && (len(cfg.Agents) > 0 || cfg.SREAgentID != "") {
 		return errors.New("SRE expert is required")
 	}
@@ -249,6 +252,9 @@ func Issue(j *model.DiagnosisJob, id string) *model.DiagnosisIssue {
 func Ready(j *model.DiagnosisJob, issue *model.DiagnosisIssue) bool {
 	if j.Issues[0].Status != "in_progress" || issue.Kind == "root" || issue.Status != "todo" {
 		return false
+	}
+	if j.Kind == "squad" {
+		return squadReady(j, issue)
 	}
 	for _, dep := range issue.Dependencies {
 		d := Issue(j, dep)
@@ -555,6 +561,9 @@ func parseFirstTimestamp(content string) time.Time {
 }
 
 func Complete(j *model.DiagnosisJob, runID, runtime string, f model.DiagnosisFinding, revision int, now time.Time) error {
+	if j.Kind == "squad" {
+		return CompleteSquad(j, runID, runtime, f, revision, now)
+	}
 	data, _ := json.Marshal(f)
 	hash := sha256.Sum256(data)
 	fingerprint := hex.EncodeToString(hash[:])
@@ -649,7 +658,7 @@ func useFallback(j *model.DiagnosisJob, i *model.DiagnosisIssue, now time.Time) 
 }
 
 func Cancel(j *model.DiagnosisJob) error {
-	if j.Issues[0].Status != "in_progress" {
+	if j.Issues[0].Status != "in_progress" && !(j.Kind == "squad" && j.Issues[0].Status == "blocked") {
 		return ErrConflict
 	}
 	for i := range j.Issues {
@@ -664,6 +673,6 @@ func Cancel(j *model.DiagnosisJob) error {
 			j.Runs[i].CompletedAt = time.Now().UTC()
 		}
 	}
-	Event(j, j.Issues[0].ID, "job.cancelled", "用户取消诊断")
+	Event(j, j.Issues[0].ID, "job.cancelled", "用户取消任务")
 	return nil
 }

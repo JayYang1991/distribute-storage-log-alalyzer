@@ -917,10 +917,11 @@
               </button>
             </div>
             <div class="card-body ma-body">
-              <p class="ma-hint">添加多个 Agent 专家，按业务组件分工，由 SRE 专家汇总。远程客户端是执行环境，可承载多个不同角色的 Agent。</p>
+              <p class="ma-hint">配置 Agent 专家、共享技能与协作小队。预置 SRE 流程用于日志诊断，自建小队可接收通用任务；远程客户端可承载多个不同角色的 Agent。</p>
               <fieldset id="ma-config-fields" class="ma-config-fields">
               <div class="ma-toolbar" role="tablist" aria-label="Agent 配置分类">
                 <button class="btn btn-primary btn-sm ma-admin-tab" id="ma-tab-agents" role="tab" aria-selected="true" aria-controls="ma-panel-agents" onclick="app.switchMultiAgentAdminTab('agents')">Agent 专家 <span id="ma-agent-count">0</span></button>
+                <button class="btn btn-secondary btn-sm ma-admin-tab" id="ma-tab-squads" role="tab" aria-selected="false" aria-controls="ma-panel-squads" onclick="app.switchMultiAgentAdminTab('squads')">小队与任务</button>
                 <button class="btn btn-secondary btn-sm ma-admin-tab" id="ma-tab-skills" role="tab" aria-selected="false" aria-controls="ma-panel-skills" onclick="app.switchMultiAgentAdminTab('skills')">共享技能库</button>
                 <button class="btn btn-secondary btn-sm ma-admin-tab" id="ma-tab-bindings" role="tab" aria-selected="false" aria-controls="ma-panel-bindings" onclick="app.switchMultiAgentAdminTab('bindings')">组件分工与汇总</button>
                 <button class="btn btn-secondary btn-sm ma-admin-tab" id="ma-tab-runtimes" role="tab" aria-selected="false" aria-controls="ma-panel-runtimes" onclick="app.switchMultiAgentAdminTab('runtimes')">执行环境</button>
@@ -962,6 +963,34 @@
                     <button class="btn btn-primary btn-sm" id="ma-save-agent" onclick="app.saveMultiAgentExpert()">添加 Agent 到配置</button>
                   </div>
                 </div>
+              </section>
+              <section id="ma-panel-squads" role="tabpanel" aria-labelledby="ma-tab-squads" hidden>
+                <div class="card"><div class="card-header"><h4 class="card-title">预置 SRE 诊断小队</h4><span class="badge">系统预置</span></div><div class="card-body"><p class="ma-hint">保留现有日志归档诊断入口：SRE 自动分诊、按组件分工调度并汇总。管理员自建小队从下方独立接收通用任务，无需上传日志归档。</p></div></div>
+                <div class="card"><div class="card-header"><h4 class="card-title">管理员自建小队</h4><button class="btn btn-primary btn-sm" onclick="app.editAgentSquad('')">＋ 创建小队</button></div><div class="card-body" id="ma-squad-list"></div></div>
+                <div class="card" id="ma-squad-editor" hidden><div class="card-body">
+                  <label class="ma-field">小队名称<input id="ma-squad-name" class="form-control" maxlength="100" placeholder="例如 研发交付小队"></label>
+                  <label class="ma-field">小队用途<input id="ma-squad-description" class="form-control" maxlength="1000" placeholder="说明这个小队适合处理哪些任务"></label>
+                  <label class="ma-field">默认接收任务的智能体<select id="ma-squad-leader" class="form-control"></select><span class="ma-hint">由该智能体接收任务、分派阶段工作、复核结果并决定后续流程，保存时自动加入成员。</span></label>
+                  <label class="ma-field">小队成员（可多选）<select id="ma-squad-member-picker" class="form-control" multiple size="5"></select></label>
+                  <label class="ma-field">队长调度规则<textarea id="ma-squad-instructions" class="form-control" rows="4" maxlength="16000" placeholder="例如：先交给需求专家澄清，再交给实施专家，最后由验证专家复核。"></textarea></label>
+                  <p id="ma-squad-editor-message" role="status"></p>
+                  <button class="btn btn-primary btn-sm" onclick="app.saveAgentSquad()">保存小队</button>
+                  <button class="btn btn-secondary btn-sm" onclick="document.getElementById('ma-squad-editor').hidden=true">取消编辑</button>
+                </div></div>
+                <div class="card"><div class="card-header"><h4 class="card-title">交给小队的新任务</h4></div><div class="card-body">
+                  <label class="ma-field">接收小队<select id="ma-squad-task-squad" class="form-control"></select></label>
+                  <label class="ma-field">任务标题<input id="ma-squad-task-title" class="form-control" maxlength="200" placeholder="例如 编写发布前检查方案"></label>
+                  <label class="ma-field">目标、输入与交付要求<textarea id="ma-squad-task-description" class="form-control" rows="4" maxlength="32000" placeholder="描述目标和验收标准，小队默认接收者将自行决定分派与阶段顺序。"></textarea></label>
+                  <button class="btn btn-primary btn-sm" id="ma-squad-task-submit" onclick="app.createSquadTask()">提交小队任务</button>
+                  <p id="ma-squad-task-message" role="status"></p>
+                </div></div>
+                <div class="card"><div class="card-header"><h4 class="card-title">小队任务</h4><button class="btn btn-secondary btn-sm" onclick="app.loadSquadTasks()">刷新任务</button></div><div class="card-body" id="ma-squad-tasks"></div></div>
+                <div class="card" id="ma-squad-task-detail" hidden><div class="card-header"><h4 class="card-title" id="ma-squad-task-detail-title"></h4><button class="btn btn-secondary btn-sm" id="ma-squad-task-cancel" onclick="app.cancelSquadTask()">取消任务</button></div><div class="card-body">
+                  <p id="ma-squad-task-status" role="status"></p>
+                  <pre id="ma-squad-task-result" style="white-space:pre-wrap; max-height:400px; overflow:auto;"></pre>
+                  <div id="ma-squad-task-stages"></div>
+                  <div id="ma-squad-resume" hidden><label class="ma-field">人工补充说明<textarea id="ma-squad-resume-guidance" class="form-control" rows="3" maxlength="16000"></textarea></label><button class="btn btn-primary btn-sm" onclick="app.resumeSquadTask()">交给队长继续处理</button></div>
+                </div></div>
               </section>
               <section id="ma-panel-skills" role="tabpanel" aria-labelledby="ma-tab-skills" hidden>
                 <div class="card"><div class="card-header"><h4 class="card-title">共享技能库</h4><button class="btn btn-primary btn-sm" onclick="app.editMultiAgentSkill('')">＋ 创建 Skill</button></div>
@@ -5646,7 +5675,8 @@
   <script src="/js/modules/rules.js?v=20261021-agent-tabs"></script>
   <script src="/js/modules/charts.js?v=20260917"></script>
   <script src="/js/modules/ai.js?v=20260917"></script>
-  <script src="/js/modules/multi_agent.js?v=20261021-agent-tabs"></script>
+  <script src="/js/modules/multi_agent.js?v=20261024-squads"></script>
+  <script src="/js/modules/squads.js?v=20261024-squads"></script>
   <script src="/js/modules/audit.js?v=20260929"></script>
   <!-- 前端总入口与生命周期启动器 -->
   <script src="/js/app.js?v=20260917"></script>

@@ -4,6 +4,7 @@ import "time"
 
 // DiagnosisConfig is administrator-owned. A job retains its own immutable snapshot.
 type DiagnosisConfig struct {
+	Squads            []AgentSquad       `json:"squads,omitempty"`
 	Skills            []DiagnosisSkill   `json:"skills,omitempty"`
 	Revision          int                `json:"revision"`
 	Agents            []DiagnosisAgent   `json:"agents"`
@@ -76,6 +77,9 @@ type DiagnosisBinding struct {
 }
 
 type DiagnosisJob struct {
+	Kind                       string                            `json:"kind,omitempty"`
+	Squad                      *AgentSquad                       `json:"squad,omitempty"`
+	TaskDescription            string                            `json:"task_description,omitempty"`
 	ID                         string                            `json:"id"`
 	Owner                      string                            `json:"owner"`
 	ArchiveID                  string                            `json:"archive_id"`
@@ -185,6 +189,8 @@ type DiagnosisUsage struct {
 // Findings distinguish observations from hypotheses; evidence location validation
 // does not assert that an inference is semantically correct.
 type DiagnosisFinding struct {
+	WorkflowAction     string                `json:"workflow_action,omitempty"`
+	Assignments        []SquadAssignment     `json:"assignments,omitempty"`
 	Summary            string                `json:"summary"`
 	Verdict            string                `json:"verdict"` // supported, refuted, partial, insufficient
 	Observations       []DiagnosisClaim      `json:"observations"`
