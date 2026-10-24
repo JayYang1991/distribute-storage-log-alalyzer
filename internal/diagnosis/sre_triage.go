@@ -22,6 +22,10 @@ type SREDispatchedTask struct {
 type SRETriageResult struct {
 	Analysis        string              `json:"analysis"`
 	DispatchedTasks []SREDispatchedTask `json:"dispatched_tasks"`
+	Mode            string              `json:"mode,omitempty"`
+	SystemPrompt    string              `json:"system_prompt,omitempty"`
+	UserPrompt      string              `json:"user_prompt,omitempty"`
+	RawOutput       string              `json:"raw_output,omitempty"`
 }
 
 // BuildSRETriagePrompt constructs the system and user prompts for the SRE Leader Agent.
@@ -66,7 +70,7 @@ func BuildSRETriagePrompt(symptom string, cfg model.DiagnosisConfig) (system str
 		}
 		pBuilder.WriteString(fmt.Sprintf("- 组件名称: %s | 专职智能体: %s", comp, agentName))
 		if instructions != "" {
-			pBuilder.WriteString(fmt.Sprintf(" | 专业领域: %s", boundedText(instructions, 100)))
+			pBuilder.WriteString(fmt.Sprintf(" | 专业领域与职责: %s", strings.TrimSpace(instructions)))
 		}
 		pBuilder.WriteString("\n")
 	}
@@ -385,19 +389,31 @@ func fallbackSRETriage(symptom string, cfg model.DiagnosisConfig) *SRETriageResu
 // If the model call fails, times out, or returns invalid results, it smoothly falls back to rule matching.
 func TriageWithSREAgent(ctx context.Context, complete CompleteFunc, symptom string, cfg model.DiagnosisConfig) *SRETriageResult {
 	symptom = strings.TrimSpace(symptom)
+	sysPrompt, userPrompt := BuildSRETriagePrompt(symptom, cfg)
 	if symptom == "" {
-		return fallbackSRETriage(symptom, cfg)
+		res := fallbackSRETriage(symptom, cfg)
+		res.SystemPrompt = sysPrompt
+		res.UserPrompt = userPrompt
+		res.Mode = "fallback_rules"
+		return res
 	}
 
 	if complete != nil {
-		sysPrompt, userPrompt := BuildSRETriagePrompt(symptom, cfg)
 		resp, err := complete(ctx, sysPrompt, userPrompt)
 		if err == nil && strings.TrimSpace(resp) != "" {
 			if result, parseErr := ParseSRETriageResult(resp, cfg); parseErr == nil && len(result.DispatchedTasks) > 0 {
+				result.SystemPrompt = sysPrompt
+				result.UserPrompt = userPrompt
+				result.RawOutput = resp
+				result.Mode = "llm"
 				return result
 			}
 		}
 	}
 
-	return fallbackSRETriage(symptom, cfg)
+	res := fallbackSRETriage(symptom, cfg)
+	res.SystemPrompt = sysPrompt
+	res.UserPrompt = userPrompt
+	res.Mode = "fallback_rules"
+	return res
 }

@@ -2645,13 +2645,9 @@
         <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
           <h3 class="modal-title" id="diag-modal-title">🛡️ 日志包智能诊断中心</h3>
           <div class="btn-group" style="display: inline-flex; border-radius: 4px; overflow: hidden; border: 1px solid var(--border-color);">
-            <button type="button" class="btn btn-sm btn-primary" id="diag-tab-btn-multi-agent" onclick="event.stopPropagation(); app.switchDiagnosisTab('multi-agent')">🤖 SRE 协同诊断工作台</button>
-            <button type="button" class="btn btn-sm btn-secondary" id="diag-tab-btn-history" onclick="event.stopPropagation(); app.switchDiagnosisTab('history')">📜 历史诊断任务</button>
+            <button type="button" class="btn btn-sm btn-primary" id="diag-tab-btn-multi-agent" onclick="event.stopPropagation(); app.switchDiagnosisTab('multi-agent')">🤖 SRE 协同推演工作台</button>
             <button type="button" class="btn btn-sm btn-secondary" id="diag-tab-btn-rules" onclick="event.stopPropagation(); app.switchDiagnosisTab('rules')">🛡️ 规则特征匹配报告</button>
           </div>
-          <button class="btn btn-secondary btn-sm" id="btn-re-diagnose" onclick="event.stopPropagation(); app.reDiagnoseCurrentReport()" title="使用最新的故障匹配规则与误报过滤配置重新诊断当前日志包并刷新报告" style="display: none; padding: 4px 10px; font-size: 12px; align-items: center; gap: 5px;">
-            <span id="btn-re-diagnose-icon">🔄</span> <span id="btn-re-diagnose-text">重新诊断</span>
-          </button>
         </div>
         <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0;">
           <button class="btn btn-secondary btn-xs" id="btn-diag-client-download" onclick="event.stopPropagation(); app.openAgentCliDownloadModal()" title="下载 Agent 客户端并接入此 Manager 节点" style="display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; font-size: 11px;">
@@ -2667,98 +2663,135 @@
         </div>
       </div>
       <div class="modal-body" id="diag-modal-body" style="padding: 0; display: flex; flex-direction: column; overflow: hidden; flex: 1;">
-        <!-- 子视图 1: 多 Agent 协同诊断工作台 -->
-        <div id="diag-view-multi-agent" style="display: flex; flex-direction: column; height: 100%; overflow-y: auto; padding: 14px;">
-          <!-- 当前任务状态条与工作台控制栏 -->
-          <div style="display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin-bottom: 12px; background: var(--bg-secondary); padding: 8px 14px; border-radius: var(--radius-sm); border: 1px solid var(--border-color); flex-shrink: 0;">
-            <div style="display: flex; align-items: center; gap: 10px; flex: 1; min-width: 280px; overflow: hidden;">
-              <span id="ma-current-label" style="font-size: 12px; font-weight: 600; color: var(--text-muted); white-space: nowrap;">当前诊断:</span>
-              <div id="ma-current-job-badge" style="display: flex; align-items: center; gap: 8px; overflow: hidden; white-space: nowrap;">
-                <span class="ma-badge-pill" id="ma-current-job-status-pill" style="background: rgba(148, 163, 184, 0.15); color: var(--text-muted); font-size: 11px;">未选择任务</span>
-                <span id="ma-current-job-desc" style="font-size: 13px; font-weight: 600; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis;" title="暂无诊断任务">暂无诊断任务</span>
-                <span id="ma-current-job-time" style="font-size: 11px; color: var(--text-dim); white-space: nowrap;"></span>
-              </div>
-              <!-- 保留隐藏兼容元素供现有测试桩与状态映射使用 -->
-              <select id="ma-job-select" style="display: none;"><option value=""></option></select>
+        <!-- 子视图 1: 多 Agent 协同诊断工作台 (含当前任务与历史查询页签) -->
+        <div id="diag-view-multi-agent" style="display: flex; flex-direction: column; height: 100%; overflow: hidden; padding: 14px;">
+          
+          <!-- SRE 工作台内部页签导航 (区别当前推演任务与查询历史任务) -->
+          <div class="sre-workbench-subtabs-bar" style="display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid var(--border-color); margin-bottom: 12px; flex-shrink: 0; background: var(--bg-card); padding: 4px 8px 0 8px; border-radius: var(--radius-sm) var(--radius-sm) 0 0;">
+            <div style="display: flex; gap: 4px; align-items: flex-end;">
+              <button type="button" class="btn btn-sm btn-primary" id="ma-subtab-btn-active" onclick="app.switchWorkbenchSubTab('active')" style="display: inline-flex; align-items: center; gap: 6px; font-weight: 600; padding: 7px 18px; border-radius: 6px 6px 0 0; border-bottom: none; cursor: pointer;">
+                <span>⚡ 当前诊断与推演任务</span>
+                <span class="ma-badge-pill" id="ma-nav-active-pill" style="font-size: 11px; padding: 1px 7px; background: rgba(255, 255, 255, 0.2); color: #fff;">活跃</span>
+              </button>
+              <button type="button" class="btn btn-sm btn-secondary" id="ma-subtab-btn-history" onclick="app.switchWorkbenchSubTab('history')" style="display: inline-flex; align-items: center; gap: 6px; font-weight: 500; padding: 7px 18px; border-radius: 6px 6px 0 0; border-bottom: none; cursor: pointer;">
+                <span>📜 历史诊断与小队任务查询</span>
+                <span class="badge" id="ma-nav-history-count" style="font-size: 11px; padding: 1px 7px; background: rgba(99, 102, 241, 0.2); color: #818cf8;">0</span>
+              </button>
             </div>
-            <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
-              <button type="button" id="ma-history-button" class="btn btn-secondary btn-sm" onclick="app.switchDiagnosisTab('history')" title="切换至历史诊断任务表格">📜 历史任务列表</button>
-              <button type="button" class="btn btn-secondary btn-sm" onclick="app.refreshMultiAgentWorkbench()" title="刷新当前任务">🔄 刷新</button>
-              <button type="button" class="btn btn-danger btn-sm" id="btn-ma-delete-job" onclick="app.deleteCurrentMultiAgentJob()" title="删除当前选中的诊断记录" disabled>🗑️ 删除记录</button>
-              <button type="button" class="btn btn-primary btn-sm" id="btn-ma-toggle-new" onclick="app.toggleNewDiagnosisForm()" style="background: linear-gradient(135deg, #0ea5e9, #6366f1); border: none; color: #fff;">🚀 发起新诊断</button>
-              <button type="button" class="btn btn-secondary btn-sm" id="ma-return-squad-tasks" hidden onclick="app.returnToSquadTasks()">返回小队任务</button>
-              <select id="ma-view" class="form-control" style="width: 95px;" onchange="app.renderMultiAgentJob()"><option value="tree">任务树</option><option value="board">看板</option></select>
-              <button class="btn btn-danger btn-sm" id="ma-cancel" onclick="app.cancelMultiAgentJob()" disabled>取消运行</button>
+            <div style="display: flex; gap: 6px; align-items: center; padding-bottom: 4px;">
+              <button type="button" class="btn btn-primary btn-xs" onclick="app.switchToNewDiagnosis()" style="background: linear-gradient(135deg, #0ea5e9, #6366f1); border: none; color: #fff; font-weight: 500;">🚀 发起新任务</button>
             </div>
           </div>
 
-          <!-- 新诊断录入卡片 (有历史记录时默认折叠，无历史记录或点击“发起新诊断”时展开) -->
-          <div id="ma-new-diagnosis-card" class="card" style="display: none; margin-bottom: 14px; border: 1px solid rgba(99, 102, 241, 0.4); background: rgba(99, 102, 241, 0.03); flex-shrink: 0;">
-            <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; padding: 10px 14px;">
-              <h4 class="card-title" style="color: var(--primary-color); font-size: 13px; margin: 0;">🚀 发起 SRE 多 Agent 协同智能推演诊断</h4>
-              <button type="button" class="btn btn-secondary btn-xs" onclick="app.toggleNewDiagnosisForm(false)">✖ 收起</button>
+          <!-- 子面板 A: 当前任务工作台 (实时推演、DAG、看板、Inspector) -->
+          <div id="ma-subpane-active" style="display: flex; flex-direction: column; flex: 1; min-height: 0; overflow-y: auto;">
+            <!-- 当前任务状态条与工作台控制栏 -->
+            <div style="display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin-bottom: 12px; background: var(--bg-secondary); padding: 8px 14px; border-radius: var(--radius-sm); border: 1px solid var(--border-color); flex-shrink: 0;">
+              <div style="display: flex; align-items: center; gap: 10px; flex: 1; min-width: 280px; overflow: hidden;">
+                <span id="ma-current-label" style="font-size: 12px; font-weight: 600; color: var(--text-muted); white-space: nowrap;">当前诊断:</span>
+                <div id="ma-current-job-badge" style="display: flex; align-items: center; gap: 8px; overflow: hidden; white-space: nowrap;">
+                  <span class="ma-badge-pill" id="ma-current-job-status-pill" style="background: rgba(148, 163, 184, 0.15); color: var(--text-muted); font-size: 11px;">未选择任务</span>
+                  <span id="ma-current-job-desc" style="font-size: 13px; font-weight: 600; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis;" title="暂无诊断任务">暂无诊断任务</span>
+                  <span id="ma-current-job-time" style="font-size: 11px; color: var(--text-dim); white-space: nowrap;"></span>
+                </div>
+                <!-- 保留隐藏兼容元素供现有测试桩与状态映射使用 -->
+                <select id="ma-job-select" style="display: none;"><option value=""></option></select>
+              </div>
+              <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
+                <button type="button" class="btn btn-secondary btn-sm" onclick="app.refreshMultiAgentWorkbench()" title="刷新当前任务">🔄 刷新</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="ma-return-squad-tasks" hidden onclick="app.returnToSquadTasks()">返回小队任务</button>
+                <select id="ma-view" class="form-control" style="width: 95px;" onchange="app.renderMultiAgentJob()"><option value="tree">任务树</option><option value="board">看板</option></select>
+                <button class="btn btn-danger btn-sm" id="ma-cancel" onclick="app.cancelMultiAgentJob()" style="display: none;">停止任务</button>
+              </div>
             </div>
-            <div class="card-body" style="padding: 12px 14px;">
-              <div style="display: flex; flex-direction: column; gap: 8px;">
-                <label style="font-size: 12px; font-weight: 600; color: var(--text-primary); margin: 0;">
-                  🚨 故障现象描述 <span style="color: #f87171;">*</span>
-                  <span style="font-size: 11px; font-weight: normal; color: var(--text-dim); margin-left: 6px;">(SRE 智能体将根据您描述的具体现象，自动分析并调度分发给各专业领域 Agent)</span>
-                </label>
-                <textarea id="wf-ai-symptom-input" class="form-control" rows="3" placeholder="例如：写入请求出现大量超时，部分存储节点磁盘 I/O 延迟突增，元数据服务响应缓慢..." style="width: 100%; font-size: 13px; resize: vertical; line-height: 1.5;"></textarea>
-                <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
-                  <div style="flex:1;min-width:180px;">
-                    <label style="font-size: 11px; color: var(--text-dim); display: block; margin-bottom: 2px;">日志时间窗口 (起，可选):</label>
-                    <input id="ma-window-start" class="form-control" placeholder="YYYY-MM-DD HH:mm:ss" aria-label="诊断日志开始时间">
+
+            <!-- 新任务录入卡片 (支持派发给指定小队或 SRE 全局推演) -->
+            <div id="ma-new-diagnosis-card" class="card" style="display: none; margin-bottom: 14px; border: 1px solid rgba(99, 102, 241, 0.4); background: rgba(99, 102, 241, 0.03); flex-shrink: 0;">
+              <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; padding: 10px 14px;">
+                <h4 class="card-title" id="ma-new-card-title" style="color: var(--primary-color); font-size: 13px; margin: 0;">🚀 发起 SRE 多 Agent 协同推演或派发指定小队</h4>
+                <button type="button" class="btn btn-secondary btn-xs" onclick="app.toggleNewDiagnosisForm(false)">✖ 收起</button>
+              </div>
+              <div class="card-body" style="padding: 12px 14px;">
+                <div style="display: flex; flex-direction: column; gap: 10px;">
+                  <!-- 执行主体 / 派发指定小队选择器 -->
+                  <div style="background: rgba(99, 102, 241, 0.06); padding: 8px 12px; border-radius: var(--radius-sm); border: 1px solid rgba(99, 102, 241, 0.2);">
+                    <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+                      <label style="font-size: 12px; font-weight: 600; color: var(--text-primary); margin: 0; display: flex; align-items: center; gap: 6px;">
+                        <span>🎯 任务执行主体 / 派发指定小队 <span style="color: #f87171;">*</span></span>
+                      </label>
+                      <span id="ma-dispatch-mode-tip" style="font-size: 11px; font-weight: 500; color: #818cf8;">🤖 SRE 全局智能分诊</span>
+                    </div>
+                    <select id="ma-dispatch-target" class="form-control" onchange="app.onDispatchTargetChange()" style="width: 100%; font-size: 13px; font-weight: 500;">
+                      <option value="sre">🤖 SRE 全局多 Agent 智能协同诊断 (默认结合日志特征与各领域专家分工自动分诊)</option>
+                      <!-- JS 动态填充已配置的小队 -->
+                    </select>
                   </div>
-                  <div style="flex:1;min-width:180px;">
-                    <label style="font-size: 11px; color: var(--text-dim); display: block; margin-bottom: 2px;">日志时间窗口 (止，可选):</label>
-                    <input id="ma-window-end" class="form-control" placeholder="YYYY-MM-DD HH:mm:ss" aria-label="诊断日志结束时间">
+
+                  <!-- 故障现象或任务目标描述 -->
+                  <div>
+                    <label style="font-size: 12px; font-weight: 600; color: var(--text-primary); margin: 0; display: flex; align-items: center; justify-content: space-between;">
+                      <span>
+                        <span id="ma-symptom-label-icon">🚨</span> <span id="ma-symptom-label-text">故障现象描述 / 任务目标</span> <span style="color: #f87171;">*</span>
+                      </span>
+                      <span id="ma-dispatch-symptom-hint" style="font-size: 11px; font-weight: normal; color: var(--text-dim);">(SRE 智能体将根据您描述的具体现象，自动分析并调度分发给各专业领域 Agent)</span>
+                    </label>
+                    <textarea id="wf-ai-symptom-input" class="form-control" rows="3" placeholder="例如：写入请求出现大量超时，部分存储节点磁盘 I/O 延迟突增，元数据服务响应缓慢..." style="width: 100%; font-size: 13px; resize: vertical; line-height: 1.5; margin-top: 4px;"></textarea>
                   </div>
-                  <div style="width:130px;">
-                    <label style="font-size: 11px; color: var(--text-dim); display: block; margin-bottom: 2px;">任务优先级:</label>
-                    <select id="ma-priority" class="form-control" aria-label="诊断优先级"><option value="0">普通优先级</option><option value="1">较高优先级</option><option value="2">高优先级</option><option value="3">紧急优先级</option></select>
-                  </div>
-                  <div style="align-self: flex-end; margin-top: 4px;">
-                    <button type="button" class="btn btn-primary btn-sm" id="btn-start-sre-diagnosis" onclick="app.createMultiAgentDiagnosis()" style="background: linear-gradient(135deg, #0ea5e9, #6366f1); border: none; color: #fff; padding: 6px 18px; font-size: 13px; font-weight: 500;">🚀 开始诊断</button>
+
+                  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                    <div id="ma-window-start-group" style="flex:1;min-width:180px;">
+                      <label style="font-size: 11px; color: var(--text-dim); display: block; margin-bottom: 2px;">日志时间窗口 (起，可选):</label>
+                      <input id="ma-window-start" class="form-control" placeholder="YYYY-MM-DD HH:mm:ss" aria-label="诊断日志开始时间" oninput="app.validateDiagnosisTimeWindow()" onblur="app.validateDiagnosisTimeWindow()">
+                    </div>
+                    <div id="ma-window-end-group" style="flex:1;min-width:180px;">
+                      <label style="font-size: 11px; color: var(--text-dim); display: block; margin-bottom: 2px;">日志时间窗口 (止，可选):</label>
+                      <input id="ma-window-end" class="form-control" placeholder="YYYY-MM-DD HH:mm:ss" aria-label="诊断日志结束时间" oninput="app.validateDiagnosisTimeWindow()" onblur="app.validateDiagnosisTimeWindow()">
+                    </div>
+                    <div id="ma-window-time-error" style="display: none; width: 100%; color: #ef4444; font-size: 11px; margin-top: 2px; font-weight: 500;">⚠️ 日志时间窗口起始时间不能大于结束时间，请调整后再启动诊断</div>
+                    <div style="width:130px;">
+                      <label style="font-size: 11px; color: var(--text-dim); display: block; margin-bottom: 2px;">任务优先级:</label>
+                      <select id="ma-priority" class="form-control" aria-label="诊断优先级"><option value="0">普通优先级</option><option value="1">较高优先级</option><option value="2">高优先级</option><option value="3">紧急优先级</option></select>
+                    </div>
+                    <div style="align-self: flex-end; margin-top: 4px;">
+                      <button type="button" class="btn btn-primary btn-sm" id="btn-start-sre-diagnosis" onclick="app.createMultiAgentDiagnosis()" style="background: linear-gradient(135deg, #0ea5e9, #6366f1); border: none; color: #fff; padding: 6px 18px; font-size: 13px; font-weight: 500;">🚀 开始诊断</button>
+                    </div>
                   </div>
                 </div>
               </div>
             </div>
-          </div>
 
-          <p id="ma-message" role="status" style="display: none; color: var(--text-muted); margin-bottom: 8px; font-size: 12px; padding: 6px 12px; border-radius: 4px; background: rgba(148, 163, 184, 0.08);"></p>
-          
-          <!-- Multica Squad Cockpit Ribbon -->
-          <div id="ma-squad-ribbon" class="ma-squad-ribbon" style="display: none;">
-            <div class="ma-squad-title">🤖 协同小队 (Squad):</div>
-            <div id="ma-squad-members" class="ma-squad-members"></div>
-          </div>
-
-          <!-- Multica Pipeline Metrics Ribbon -->
-          <div id="ma-metrics-ribbon" class="ma-metrics-ribbon"></div>
-          <section class="card" id="ma-acceptance-card" style="flex-shrink:0;" hidden><div class="card-header"><h4 class="card-title">自动验收标准</h4><span id="ma-acceptance-status" role="status"></span></div><div class="card-body"><p class="ma-hint">队长从任务目标自动生成标准并固化；最终交付需逐项提交结论与阶段依据。平台校验完整性，验证结论由队长负责。</p><div id="ma-acceptance-items"></div></div></section>
-          <div id="ma-progress" style="display: none;"></div>
-
-          <!-- SRE 动态因果依赖拓扑走廊 (DAG Pipeline Flow Ribbon) -->
-          <div id="ma-dag-ribbon" class="ma-dag-ribbon" style="display: none;">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 6px;">
-              <div style="display: flex; align-items: center; gap: 8px;">
-                <span style="font-size: 12px; font-weight: 700; color: var(--text-primary); display: flex; align-items: center; gap: 4px;">
-                  <span id="ma-dag-label">⚡ SRE 因果依赖流 (DAG Topology Flow):</span>
-                </span>
-                <span id="ma-dag-flow-summary" style="font-size: 11px; color: var(--text-dim);"></span>
-              </div>
-              <div style="display: flex; align-items: center; gap: 8px;">
-                <button type="button" class="btn btn-secondary btn-xs" id="btn-quick-bb-hud" onclick="app.scrollToBlackboard()" style="padding: 2px 8px; font-size: 11px;" title="平滑滚动至故障黑板与实时假设树">
-                  📋 故障黑板速览 (<span id="ma-hud-bb-stats">0</span>)
-                </button>
-              </div>
+            <p id="ma-message" role="status" style="display: none; color: var(--text-muted); margin-bottom: 8px; font-size: 12px; padding: 6px 12px; border-radius: 4px; background: rgba(148, 163, 184, 0.08);"></p>
+            
+            <!-- Multica Squad Cockpit Ribbon -->
+            <div id="ma-squad-ribbon" class="ma-squad-ribbon" style="display: none;">
+              <div class="ma-squad-title">🤖 协同小队 (Squad):</div>
+              <div id="ma-squad-members" class="ma-squad-members"></div>
             </div>
-            <div id="ma-dag-nodes" class="ma-dag-nodes"></div>
-          </div>
 
-          <!-- Multica Dual-Mode Canvas (Taskflow Canvas (Top) + SRE Causal Inspector (Bottom)) 上下结构展示 -->
-          <div class="ma-canvas-grid">
+            <!-- Multica Pipeline Metrics Ribbon -->
+            <div id="ma-metrics-ribbon" class="ma-metrics-ribbon"></div>
+            <section class="card" id="ma-acceptance-card" style="flex-shrink:0;" hidden><div class="card-header"><h4 class="card-title">自动验收标准</h4><span id="ma-acceptance-status" role="status"></span></div><div class="card-body"><p class="ma-hint">队长从任务目标自动生成标准并固化；最终交付需逐项提交结论与阶段依据。平台校验完整性，验证结论由队长负责。</p><div id="ma-acceptance-items"></div></div></section>
+            <div id="ma-progress" style="display: none;"></div>
+
+            <!-- SRE 动态因果依赖拓扑走廊 (DAG Pipeline Flow Ribbon) -->
+            <div id="ma-dag-ribbon" class="ma-dag-ribbon" style="display: none;">
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 6px;">
+                <div style="display: flex; align-items: center; gap: 8px;">
+                  <span style="font-size: 12px; font-weight: 700; color: var(--text-primary); display: flex; align-items: center; gap: 4px;">
+                    <span id="ma-dag-label">⚡ SRE 因果依赖流 (DAG Topology Flow):</span>
+                  </span>
+                  <span id="ma-dag-flow-summary" style="font-size: 11px; color: var(--text-dim);"></span>
+                </div>
+                <div style="display: flex; align-items: center; gap: 8px;">
+                  <button type="button" class="btn btn-secondary btn-xs" id="btn-quick-bb-hud" onclick="app.scrollToBlackboard()" style="padding: 2px 8px; font-size: 11px;" title="平滑滚动至故障黑板与实时假设树">
+                    📋 故障黑板速览 (<span id="ma-hud-bb-stats">0</span>)
+                  </button>
+                </div>
+              </div>
+              <div id="ma-dag-nodes" class="ma-dag-nodes"></div>
+            </div>
+
+            <div class="ma-canvas-grid">
             <!-- 上部：任务看板与协同流转 (DAG 拓扑树 / Multica 看板) -->
             <section class="ma-card-panel" id="ma-issues-panel">
               <div class="ma-panel-header" style="cursor: pointer; user-select: none;" onclick="app.toggleIssuesPanel()">
@@ -2876,54 +2909,84 @@
             </div>
           </section>
           <details style="margin-top: 14px; border: 1px solid var(--border-color); border-radius: 6px; padding: 8px 12px; background: var(--bg-card);"><summary style="cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--text-muted);">⏱️ 任务底层事件原始流</summary><pre id="ma-events" style="white-space: pre-wrap; max-height: 240px; overflow: auto; margin-top: 8px; font-size: 11.5px;"></pre></details>
-        </div>
+          </div>
 
-        <!-- 子视图 2: 历史诊断任务独立页签 (表格) -->
-        <div id="diag-view-history" style="display: none; flex-direction: column; height: 100%; overflow-y: auto; padding: 14px;">
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; background: var(--bg-secondary); padding: 10px 14px; border-radius: var(--radius-sm); border: 1px solid var(--border-color); flex-shrink: 0; flex-wrap: wrap; gap: 8px;">
-            <div style="display: flex; align-items: center; gap: 12px;">
-              <h4 style="margin: 0; font-size: 14px; font-weight: 600; color: var(--text-primary); display: flex; align-items: center; gap: 6px;">
-                <span>📜 历史多 Agent 协同诊断任务</span>
-              </h4>
-              <div style="display: flex; gap: 6px; align-items: center; font-size: 12px;">
-                <span class="badge" style="background: rgba(99, 102, 241, 0.15); color: #818cf8;" id="ma-history-badge-total">共 0 条</span>
-                <span class="badge" style="background: rgba(14, 165, 233, 0.15); color: #38bdf8;" id="ma-history-badge-running">0 进行中</span>
-                <span class="badge" style="background: rgba(34, 197, 94, 0.15); color: #4ade80;" id="ma-history-badge-done">0 已完成</span>
+          <!-- 子面板 B: 历史诊断与小队任务查询页签 -->
+          <div id="ma-subpane-history" style="display: none; flex-direction: column; flex: 1; min-height: 0; overflow-y: auto;">
+            <!-- 统计与检索控制栏 -->
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; background: var(--bg-secondary); padding: 10px 14px; border-radius: var(--radius-sm); border: 1px solid var(--border-color); flex-shrink: 0; flex-wrap: wrap; gap: 10px;">
+              <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+                <h4 style="margin: 0; font-size: 14px; font-weight: 600; color: var(--text-primary); display: flex; align-items: center; gap: 6px;">
+                  <span>📜 历史诊断与小队任务档案</span>
+                </h4>
+                <div style="display: flex; gap: 6px; align-items: center; font-size: 12px; flex-wrap: wrap;">
+                  <span class="badge" style="background: rgba(99, 102, 241, 0.15); color: #818cf8;" id="ma-history-badge-total">共 0 条</span>
+                  <span class="badge" style="background: rgba(14, 165, 233, 0.15); color: #38bdf8;" id="ma-history-badge-running">0 进行中</span>
+                  <span class="badge" style="background: rgba(34, 197, 94, 0.15); color: #4ade80;" id="ma-history-badge-done">0 已完成</span>
+                  <span class="badge" style="background: rgba(168, 85, 247, 0.15); color: #c084fc; display: none;" id="ma-history-badge-squads">0 小队任务</span>
+                </div>
+              </div>
+              <div style="display: flex; gap: 8px; align-items: center;">
+                <button type="button" class="btn btn-secondary btn-sm" onclick="app.refreshCurrentArchiveDiagnoses()" title="刷新历史任务列表">🔄 刷新列表</button>
+                <button type="button" class="btn btn-primary btn-sm" onclick="app.switchToNewDiagnosis()" style="background: linear-gradient(135deg, #0ea5e9, #6366f1); border: none; color: #fff; font-weight: 500;">🚀 发起新任务</button>
               </div>
             </div>
-            <div style="display: flex; gap: 8px; align-items: center;">
-              <button type="button" class="btn btn-secondary btn-sm" onclick="app.refreshCurrentArchiveDiagnoses()" title="刷新历史诊断任务列表">🔄 刷新列表</button>
-              <button type="button" class="btn btn-primary btn-sm" onclick="app.switchToNewDiagnosis()" style="background: linear-gradient(135deg, #0ea5e9, #6366f1); border: none; color: #fff; font-weight: 500;">🚀 发起新诊断</button>
-            </div>
-          </div>
 
-          <!-- 历史诊断任务表格容器 -->
-          <div id="ma-history-table-wrapper" class="table-responsive card" style="margin: 0; flex: 1; border: 1px solid var(--border-color); background: var(--bg-card); overflow: auto;">
-            <table class="data-table" id="ma-history-table" style="width: 100%; font-size: 13px; border-collapse: collapse;">
-              <thead>
-                <tr style="background: var(--bg-secondary); border-bottom: 1px solid var(--border-color); text-align: left;">
-                  <th style="padding: 10px 14px; width: 140px; font-weight: 600; color: var(--text-muted); font-size: 12px;">任务 ID</th>
-                  <th style="padding: 10px 14px; min-width: 220px; font-weight: 600; color: var(--text-muted); font-size: 12px;">故障现象描述</th>
-                  <th style="padding: 10px 14px; width: 100px; font-weight: 600; color: var(--text-muted); font-size: 12px;">状态</th>
-                  <th style="padding: 10px 14px; width: 85px; font-weight: 600; color: var(--text-muted); font-size: 12px;">优先级</th>
-                  <th style="padding: 10px 14px; width: 110px; font-weight: 600; color: var(--text-muted); font-size: 12px;">子任务 / Issue</th>
-                  <th style="padding: 10px 14px; width: 110px; font-weight: 600; color: var(--text-muted); font-size: 12px;">异常 / 警示</th>
-                  <th style="padding: 10px 14px; width: 155px; font-weight: 600; color: var(--text-muted); font-size: 12px;">创建时间</th>
-                  <th style="padding: 10px 14px; width: 160px; font-weight: 600; color: var(--text-muted); font-size: 12px; text-align: center;">操作</th>
-                </tr>
-              </thead>
-              <tbody id="ma-history-tbody">
-                <!-- JS 动态渲染行 -->
-              </tbody>
-            </table>
-            <div id="ma-history-empty" style="display: none; padding: 48px 20px; text-align: center;">
-              <div style="font-size: 36px; margin-bottom: 12px;">🤖</div>
-              <p style="font-size: 14px; font-weight: 600; color: var(--text-primary); margin-bottom: 6px;">当前日志包暂无多 Agent 协同诊断记录</p>
-              <p style="font-size: 12px; color: var(--text-muted); max-width: 480px; margin: 0 auto 16px;">输入具体的系统故障现象后，SRE 专家与各专业领域智能体即可协同并行推演、提取日志事实、交叉验证并出具根因定位报告。</p>
-              <button type="button" class="btn btn-primary" onclick="app.switchToNewDiagnosis()" style="background: linear-gradient(135deg, #0ea5e9, #6366f1); border: none; color: #fff; padding: 8px 22px; font-weight: 500;">🚀 立即发起首次诊断</button>
+            <!-- 组合搜索与多维过滤条 -->
+            <div style="display: flex; gap: 8px; align-items: center; margin-bottom: 12px; flex-wrap: wrap; background: var(--bg-card); padding: 8px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
+              <div style="flex: 1; min-width: 200px;">
+                <input type="text" id="ma-history-search-input" class="form-control" placeholder="🔍 快速搜索任务 ID、故障现象描述、小队..." oninput="app.filterMultiAgentHistoryTable()" style="font-size: 12px; padding: 5px 10px;">
+              </div>
+              <div style="width: 170px;">
+                <select id="ma-history-filter-type" class="form-control" onchange="app.filterMultiAgentHistoryTable()" style="font-size: 12px; padding: 5px 10px;">
+                  <option value="all">全部类型 (SRE + 小队)</option>
+                  <option value="diagnosis">🤖 SRE 协同诊断</option>
+                  <option value="squad">👥 指定小队任务</option>
+                </select>
+              </div>
+              <div style="width: 140px;">
+                <select id="ma-history-filter-status" class="form-control" onchange="app.filterMultiAgentHistoryTable()" style="font-size: 12px; padding: 5px 10px;">
+                  <option value="all">全部执行状态</option>
+                  <option value="in_progress">🔄 进行中</option>
+                  <option value="done">✅ 已完成</option>
+                  <option value="failed">❌ 失败</option>
+                  <option value="blocked">⚠️ 阻塞中</option>
+                </select>
+              </div>
+            </div>
+
+            <!-- 历史诊断与小队任务表格容器 -->
+            <div id="ma-history-table-wrapper" class="table-responsive card" style="margin: 0; flex: 1; border: 1px solid var(--border-color); background: var(--bg-card); overflow: auto;">
+              <table class="data-table" id="ma-history-table" style="width: 100%; font-size: 13px; border-collapse: collapse;">
+                <thead>
+                  <tr style="background: var(--bg-secondary); border-bottom: 1px solid var(--border-color); text-align: left;">
+                    <th style="padding: 10px 14px; width: 140px; font-weight: 600; color: var(--text-muted); font-size: 12px;">任务 ID</th>
+                    <th style="padding: 10px 14px; width: 130px; font-weight: 600; color: var(--text-muted); font-size: 12px;">执行主体</th>
+                    <th style="padding: 10px 14px; min-width: 220px; font-weight: 600; color: var(--text-muted); font-size: 12px;">故障现象 / 任务描述</th>
+                    <th style="padding: 10px 14px; width: 100px; font-weight: 600; color: var(--text-muted); font-size: 12px;">状态</th>
+                    <th style="padding: 10px 14px; width: 85px; font-weight: 600; color: var(--text-muted); font-size: 12px;">优先级</th>
+                    <th style="padding: 10px 14px; width: 110px; font-weight: 600; color: var(--text-muted); font-size: 12px;">子任务 / 阶段</th>
+                    <th style="padding: 10px 14px; width: 110px; font-weight: 600; color: var(--text-muted); font-size: 12px;">异常 / 验收</th>
+                    <th style="padding: 10px 14px; width: 155px; font-weight: 600; color: var(--text-muted); font-size: 12px;">创建时间</th>
+                    <th style="padding: 10px 14px; width: 170px; font-weight: 600; color: var(--text-muted); font-size: 12px; text-align: center;">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="ma-history-tbody">
+                  <!-- JS 动态渲染行 -->
+                </tbody>
+              </table>
+              <div id="ma-history-empty" style="display: none; padding: 48px 20px; text-align: center;">
+                <div style="font-size: 36px; margin-bottom: 12px;">🤖</div>
+                <p style="font-size: 14px; font-weight: 600; color: var(--text-primary); margin-bottom: 6px;">暂无协同诊断或小队任务记录</p>
+                <p style="font-size: 12px; color: var(--text-muted); max-width: 480px; margin: 0 auto 16px;">输入故障现象或目标描述后，可选择由 SRE 专家智能协同推演，或派发至指定小队闭环执行。</p>
+                <button type="button" class="btn btn-primary" onclick="app.switchToNewDiagnosis()" style="background: linear-gradient(135deg, #0ea5e9, #6366f1); border: none; color: #fff; padding: 8px 22px; font-weight: 500;">🚀 立即发起首次任务</button>
+              </div>
             </div>
           </div>
         </div>
+
+        <!-- 保持兼容的隐藏容器供原有引用 -->
+        <div id="diag-view-history" style="display: none;"></div>
 
         <!-- 子视图 3: 规则特征匹配报告 -->
         <div id="diag-view-rules" style="display: none; height: 100%; overflow-y: auto; padding: 16px;">

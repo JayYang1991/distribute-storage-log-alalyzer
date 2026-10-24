@@ -68,14 +68,131 @@
       this.multiAgentTimer = null;
     },
 
+    validateDiagnosisTimeWindow() {
+      const startEl = el("ma-window-start");
+      const endEl = el("ma-window-end");
+      const errEl = el("ma-window-time-error");
+      const startVal = (startEl?.value || "").trim();
+      const endVal = (endEl?.value || "").trim();
+
+      if (!startVal || !endVal) {
+        if (startEl) {
+          startEl.style.borderColor = "";
+          startEl.style.boxShadow = "";
+        }
+        if (endEl) {
+          endEl.style.borderColor = "";
+          endEl.style.boxShadow = "";
+        }
+        if (errEl) errEl.style.display = "none";
+        return true;
+      }
+
+      const sNorm = startVal.replace(/\//g, "-");
+      const eNorm = endVal.replace(/\//g, "-");
+      const sTime = new Date(sNorm).getTime();
+      const eTime = new Date(eNorm).getTime();
+
+      let isInvalid = false;
+      if (!isNaN(sTime) && !isNaN(eTime)) {
+        isInvalid = sTime > eTime;
+      } else {
+        isInvalid = sNorm > eNorm;
+      }
+
+      if (isInvalid) {
+        if (startEl) {
+          startEl.style.borderColor = "#ef4444";
+          startEl.style.boxShadow = "0 0 0 1px #ef4444";
+        }
+        if (endEl) {
+          endEl.style.borderColor = "#ef4444";
+          endEl.style.boxShadow = "0 0 0 1px #ef4444";
+        }
+        if (errEl) {
+          errEl.style.display = "block";
+          errEl.textContent = "⚠️ 日志时间窗口起始时间不能大于结束时间，请调整后再启动诊断";
+        }
+        return false;
+      }
+
+      if (startEl) {
+        startEl.style.borderColor = "";
+        startEl.style.boxShadow = "";
+      }
+      if (endEl) {
+        endEl.style.borderColor = "";
+        endEl.style.boxShadow = "";
+      }
+      if (errEl) errEl.style.display = "none";
+      return true;
+    },
+
+    async detectAndFillArchiveTimeWindow(targetArchiveID) {
+      const archiveID = targetArchiveID || this.currentDiagnosisArchiveID || this.currentArchiveId || (this.sreDiagnosisContext && this.sreDiagnosisContext.archiveID);
+      if (!archiveID) return;
+
+      const startEl = el("ma-window-start");
+      const endEl = el("ma-window-end");
+      if (!startEl || !endEl) return;
+
+      // 如果两个输入框都已由用户手动填写过，则不覆盖
+      if (startEl.value.trim() && endEl.value.trim() && startEl.dataset.autoFilled !== "true") {
+        this.validateDiagnosisTimeWindow();
+        return;
+      }
+
+      // 1. 尝试从当前内存中的诊断报告事件中提取时间极速预填
+      try {
+        const rep = this.currentDiagnosisReport || (this.report && this.report.archive_id === archiveID ? this.report : null);
+        if (rep && rep.events && rep.events.length > 0) {
+          const validTimestamps = rep.events.map(e => (e.timestamp || "").trim()).filter(Boolean).sort();
+          if (validTimestamps.length > 0) {
+            if (!startEl.value.trim() || startEl.dataset.autoFilled === "true") {
+              startEl.value = validTimestamps[0];
+              startEl.dataset.autoFilled = "true";
+            }
+            if (!endEl.value.trim() || endEl.dataset.autoFilled === "true") {
+              endEl.value = validTimestamps[validTimestamps.length - 1];
+              endEl.dataset.autoFilled = "true";
+            }
+            this.validateDiagnosisTimeWindow();
+          }
+        }
+      } catch (_) {}
+
+      // 2. 异步请求后端归档包全局时间跨度探测端点 (融合规则事件与物理日志文件首尾时间)
+      try {
+        const res = await this.api(`/api/archives/${encodeURIComponent(archiveID)}/file-timerange`);
+        if (res && res.ok) {
+          const data = await res.json();
+          if (data && (data.start_time || data.end_time)) {
+            if (data.start_time && (!startEl.value.trim() || startEl.dataset.autoFilled === "true")) {
+              startEl.value = data.start_time;
+              startEl.dataset.autoFilled = "true";
+            }
+            if (data.end_time && (!endEl.value.trim() || endEl.dataset.autoFilled === "true")) {
+              endEl.value = data.end_time;
+              endEl.dataset.autoFilled = "true";
+            }
+            this.validateDiagnosisTimeWindow();
+          }
+        }
+      } catch (err) {
+        console.warn("[MultiAgent] 探测日志包时间跨度异常:", err);
+      }
+    },
+
     toggleNewDiagnosisForm(forceState) {
       const card = el("ma-new-diagnosis-card");
       if (!card) return;
       const show = forceState !== undefined ? Boolean(forceState) : (card.style.display === "none");
       card.style.display = show ? "block" : "none";
       const btn = el("btn-ma-toggle-new");
-      if (btn) btn.textContent = show ? "✖ 收起新诊断" : "🚀 发起新诊断";
+      if (btn) btn.textContent = show ? "✖ 收起新任务" : "🚀 发起新诊断";
       if (show) {
+        this.populateSquadDispatchOptions();
+        this.detectAndFillArchiveTimeWindow();
         el("wf-ai-symptom-input")?.focus();
       }
     },
@@ -320,17 +437,137 @@
       p.style.background = isError ? "rgba(239, 68, 68, 0.1)" : "rgba(148, 163, 184, 0.08)";
     },
 
+    switchWorkbenchSubTab(subTab = "active") {
+      this.workbenchSubTab = subTab;
+      const isHistory = subTab === "history";
+      const btnActive = el("ma-subtab-btn-active");
+      const btnHistory = el("ma-subtab-btn-history");
+      const paneActive = el("ma-subpane-active");
+      const paneHistory = el("ma-subpane-history");
+
+      if (btnActive) {
+        btnActive.classList.toggle("btn-primary", !isHistory);
+        btnActive.classList.toggle("btn-secondary", isHistory);
+      }
+      if (btnHistory) {
+        btnHistory.classList.toggle("btn-primary", isHistory);
+        btnHistory.classList.toggle("btn-secondary", !isHistory);
+      }
+      if (paneActive) paneActive.style.display = isHistory ? "none" : "flex";
+      if (paneHistory) paneHistory.style.display = isHistory ? "flex" : "none";
+
+      if (isHistory) {
+        this.renderMultiAgentHistoryTable();
+      }
+    },
+
+    onDispatchTargetChange() {
+      const target = el("ma-dispatch-target")?.value || "sre";
+      const isSquad = target !== "sre";
+      const tipEl = el("ma-dispatch-mode-tip");
+      const hintEl = el("ma-dispatch-symptom-hint");
+      const btnStart = el("btn-start-sre-diagnosis");
+      const symptomTitle = el("ma-symptom-label-text");
+      const iconEl = el("ma-symptom-label-icon");
+
+      if (isSquad) {
+        const squadId = target.replace(/^squad_/, "");
+        const squad = (this.multiAgentConfig?.squads || []).find(s => s.id === squadId);
+        const sName = squad ? squad.name : squadId;
+        if (tipEl) tipEl.textContent = `👥 指定小队闭环: ${sName}`;
+        if (hintEl) hintEl.textContent = `(任务将派发给 ${sName} 的队长，由其固化验收标准、分解任务并协调队员执行)`;
+        if (btnStart) btnStart.textContent = "🚀 派发至指定小队";
+        if (symptomTitle) symptomTitle.textContent = "任务目标与交付要求";
+        if (iconEl) iconEl.textContent = "🎯";
+      } else {
+        if (tipEl) tipEl.textContent = "🤖 SRE 全局智能分诊";
+        if (hintEl) hintEl.textContent = "(SRE 智能体将根据您描述的具体现象，自动分析并调度分发给各专业领域 Agent)";
+        if (btnStart) btnStart.textContent = "🚀 开始诊断";
+        if (symptomTitle) symptomTitle.textContent = "故障现象描述 / 任务目标";
+        if (iconEl) iconEl.textContent = "🚨";
+      }
+    },
+
+    async populateSquadDispatchOptions() {
+      const select = el("ma-dispatch-target");
+      if (!select) return;
+      if (!this.multiAgentConfig) {
+        try {
+          this.multiAgentConfig = await this.multiAgentRequest("config");
+        } catch (_) {}
+      }
+      const currentVal = select.value || "sre";
+      select.replaceChildren();
+
+      const sreOpt = text("option", "🤖 SRE 全局多 Agent 智能协同诊断 (默认结合日志特征与各领域专家分工自动分诊)");
+      sreOpt.value = "sre";
+      select.append(sreOpt);
+
+      const squads = this.multiAgentConfig?.squads || [];
+      if (squads.length) {
+        const group = document.createElement("optgroup");
+        group.label = "👥 专业运维保障小队 (Leader 自主规划与阶段闭环)";
+        squads.forEach(sq => {
+          const leaderStr = sq.leader_id || sq.default_receiver_id || "默认接收者";
+          const opt = text("option", `👥 ${sq.name} (${sq.id}) · 队长: ${leaderStr}`);
+          opt.value = `squad_${sq.id}`;
+          group.append(opt);
+        });
+        select.append(group);
+      }
+      if (Array.from(select.options).some(o => o.value === currentVal)) {
+        select.value = currentVal;
+      } else {
+        select.value = "sre";
+      }
+      this.onDispatchTargetChange();
+    },
+
+    filterMultiAgentHistoryTable() {
+      const searchKey = (el("ma-history-search-input")?.value || "").trim().toLowerCase();
+      const filterType = el("ma-history-filter-type")?.value || "all";
+      const filterStatus = el("ma-history-filter-status")?.value || "all";
+
+      const allJobs = this.multiAgentAllJobsList || [];
+      this.multiAgentJobsList = allJobs.filter(job => {
+        // 1. 类型筛选
+        if (filterType === "diagnosis" && job.kind === "squad") return false;
+        if (filterType === "squad" && job.kind !== "squad") return false;
+
+        // 2. 状态筛选
+        if (filterStatus !== "all" && job.status !== filterStatus) return false;
+
+        // 3. 关键字搜索
+        if (searchKey) {
+          const id = (job.id || "").toLowerCase();
+          const title = (job.title || job.symptom || "").toLowerCase();
+          const squadName = (job.squad?.name || "").toLowerCase();
+          if (!id.includes(searchKey) && !title.includes(searchKey) && !squadName.includes(searchKey)) {
+            return false;
+          }
+        }
+        return true;
+      });
+
+      this.renderMultiAgentHistoryTable();
+    },
+
     switchToNewDiagnosis() {
       if (typeof this.switchDiagnosisTab === "function") {
         this.switchDiagnosisTab("multi-agent");
       }
+      this.switchWorkbenchSubTab("active");
+      this.populateSquadDispatchOptions();
       this.toggleNewDiagnosisForm(true);
+      this.detectAndFillArchiveTimeWindow();
+      el("wf-ai-symptom-input")?.focus();
     },
 
     async openJobInWorkbench(id) {
       if (typeof this.switchDiagnosisTab === "function") {
         this.switchDiagnosisTab("multi-agent");
       }
+      this.switchWorkbenchSubTab("active");
       await this.selectMultiAgentJob(id);
     },
 
@@ -383,17 +620,24 @@
       const badgeTotal = el("ma-history-badge-total");
       const badgeRunning = el("ma-history-badge-running");
       const badgeDone = el("ma-history-badge-done");
+      const badgeSquads = el("ma-history-badge-squads");
+      const navBadge = el("ma-nav-history-count");
 
+      const allJobs = this.multiAgentAllJobsList || [];
       const jobs = this.multiAgentJobsList || [];
-      const total = jobs.length;
+      const totalAll = allJobs.length;
       let runningCount = 0;
       let doneCount = 0;
-      jobs.forEach(j => {
+      let squadCount = 0;
+
+      allJobs.forEach(j => {
         if (j.status === "in_progress") runningCount++;
         else if (j.status === "done") doneCount++;
+        if (j.kind === "squad") squadCount++;
       });
 
-      if (badgeTotal) badgeTotal.textContent = `共 ${total} 条`;
+      if (badgeTotal) badgeTotal.textContent = `共 ${totalAll} 条`;
+      if (navBadge) navBadge.textContent = String(totalAll);
       if (badgeRunning) {
         badgeRunning.textContent = `${runningCount} 进行中`;
         badgeRunning.style.display = runningCount > 0 ? "inline-block" : "none";
@@ -402,11 +646,15 @@
         badgeDone.textContent = `${doneCount} 已完成`;
         badgeDone.style.display = doneCount > 0 ? "inline-block" : "none";
       }
+      if (badgeSquads) {
+        badgeSquads.textContent = `${squadCount} 小队任务`;
+        badgeSquads.style.display = squadCount > 0 ? "inline-block" : "none";
+      }
 
       if (!tbody) return;
       tbody.replaceChildren();
 
-      if (total === 0) {
+      if (jobs.length === 0) {
         if (table) table.style.display = "none";
         if (emptyCard) emptyCard.style.display = "block";
         return;
@@ -418,6 +666,7 @@
       jobs.forEach(job => {
         const tr = document.createElement("tr");
         tr.style.borderBottom = "1px solid var(--border-color)";
+        const isSquad = job.kind === "squad";
 
         // 1. 任务 ID
         const tdID = document.createElement("td");
@@ -429,101 +678,105 @@
         tdID.append(code);
         tr.append(tdID);
 
-        // 2. 故障现象描述
+        // 2. 执行主体 (SRE 或 指定小队)
+        const tdExecutor = document.createElement("td");
+        tdExecutor.style.padding = "10px 14px";
+        const execBadge = document.createElement("span");
+        execBadge.className = "ma-badge-pill";
+        if (isSquad) {
+          execBadge.style.cssText = "font-size: 11px; background: rgba(168, 85, 247, 0.15); color: #c084fc; font-weight: 500;";
+          execBadge.textContent = `👥 ${job.squad?.name || "小队任务"}`;
+          execBadge.title = `小队 ID: ${job.squad?.id || "-"}`;
+        } else {
+          execBadge.style.cssText = "font-size: 11px; background: rgba(99, 102, 241, 0.15); color: #818cf8; font-weight: 500;";
+          execBadge.textContent = "🤖 SRE 协同推演";
+          execBadge.title = "SRE 全局专家协同诊断";
+        }
+        tdExecutor.append(execBadge);
+        tr.append(tdExecutor);
+
+        // 3. 故障现象 / 任务描述
         const tdTitle = document.createElement("td");
         tdTitle.style.padding = "10px 14px";
         const titleLink = document.createElement("a");
         titleLink.href = "javascript:void(0)";
         titleLink.style.cssText = "font-weight: 600; color: var(--text-primary); text-decoration: none; cursor: pointer; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; line-height: 1.4;";
-        titleLink.textContent = job.title || "无故障现象描述";
-        titleLink.title = `点击直接进入协同推演工作台: ${job.title || job.id}`;
-        titleLink.onclick = () => this.openJobInWorkbench(job.id);
+        titleLink.textContent = job.title || job.symptom || "无任务描述";
+        titleLink.title = `点击直接载入工作台: ${job.title || job.symptom || job.id}`;
+        titleLink.onclick = () => {
+          if (isSquad) this.openSquadWorkbench(job.id);
+          else this.openJobInWorkbench(job.id);
+        };
         tdTitle.append(titleLink);
         tr.append(tdTitle);
 
-        // 3. 状态 Badge
+        // 4. 状态 Badge
         const tdStatus = document.createElement("td");
         tdStatus.style.padding = "10px 14px";
         const statusSpan = document.createElement("span");
         statusSpan.className = "ma-badge-pill";
         statusSpan.style.fontSize = "11px";
         const st = job.status || "todo";
-        const stLabel = states[st] || st;
-        if (st === "in_progress") {
-          statusSpan.style.background = "rgba(14, 165, 233, 0.15)";
-          statusSpan.style.color = "#38bdf8";
-          statusSpan.textContent = "🔄 进行中";
-        } else if (st === "done") {
-          statusSpan.style.background = "rgba(34, 197, 94, 0.15)";
-          statusSpan.style.color = "#4ade80";
-          statusSpan.textContent = "✅ 已完成";
-        } else if (st === "failed") {
-          statusSpan.style.background = "rgba(239, 68, 68, 0.15)";
-          statusSpan.style.color = "#f87171";
-          statusSpan.textContent = "❌ 失败";
-        } else if (st === "blocked") {
-          statusSpan.style.background = "rgba(245, 158, 11, 0.15)";
-          statusSpan.style.color = "#fbbf24";
-          statusSpan.textContent = "⚠️ 阻塞";
-        } else if (st === "in_review") {
-          statusSpan.style.background = "rgba(168, 85, 247, 0.15)";
-          statusSpan.style.color = "#c084fc";
-          statusSpan.textContent = "🧐 待审阅";
-        } else if (st === "cancelled") {
-          statusSpan.style.background = "rgba(148, 163, 184, 0.15)";
-          statusSpan.style.color = "#94a3b8";
-          statusSpan.textContent = "🚫 已取消";
-        } else {
-          statusSpan.style.background = "rgba(148, 163, 184, 0.15)";
-          statusSpan.style.color = "var(--text-muted)";
-          statusSpan.textContent = stLabel;
-        }
+        let bg = "rgba(148, 163, 184, 0.15)";
+        let fg = "var(--text-muted)";
+        if (st === "in_progress") { bg = "rgba(14, 165, 233, 0.2)"; fg = "#38bdf8"; }
+        else if (st === "done") { bg = "rgba(34, 197, 94, 0.2)"; fg = "#4ade80"; }
+        else if (st === "failed") { bg = "rgba(239, 68, 68, 0.2)"; fg = "#f87171"; }
+        else if (st === "blocked") { bg = "rgba(245, 158, 11, 0.2)"; fg = "#fbbf24"; }
+        statusSpan.style.background = bg;
+        statusSpan.style.color = fg;
+        statusSpan.textContent = (st === "in_progress" ? "🔄 " : (st === "done" ? "✅ " : "")) + (states[st] || st);
         tdStatus.append(statusSpan);
         tr.append(tdStatus);
 
-        // 4. 优先级
-        const tdPriority = document.createElement("td");
-        tdPriority.style.padding = "10px 14px";
-        const priLabels = { 0: "普通", 1: "较高", 2: "高", 3: "紧急" };
-        const priColors = { 0: "var(--text-muted)", 1: "#38bdf8", 2: "#fbbf24", 3: "#f87171" };
+        // 5. 优先级
+        const tdPri = document.createElement("td");
+        tdPri.style.padding = "10px 14px";
+        const priLabels = ["普通", "较高", "高", "紧急"];
+        const priColors = ["var(--text-dim)", "#38bdf8", "#fbbf24", "#f87171"];
         const priVal = job.priority || 0;
         const priSpan = document.createElement("span");
-        priSpan.style.fontSize = "12px";
-        priSpan.style.fontWeight = priVal >= 2 ? "600" : "normal";
-        priSpan.style.color = priColors[priVal] || "var(--text-muted)";
-        priSpan.textContent = priLabels[priVal] || `P${priVal}`;
-        tdPriority.append(priSpan);
-        tr.append(tdPriority);
+        priSpan.style.cssText = `font-size: 11px; font-weight: 500; color: ${priColors[priVal] || priColors[0]};`;
+        priSpan.textContent = priLabels[priVal] || "普通";
+        tdPri.append(priSpan);
+        tr.append(tdPri);
 
-        // 5. 子任务 / Issue
+        // 6. 子任务 / 阶段
         const tdIssues = document.createElement("td");
         tdIssues.style.padding = "10px 14px";
-        const issueCount = job.issue_count !== undefined ? job.issue_count : (job.issues ? job.issues.length : 0);
-        tdIssues.textContent = `${issueCount} 个子任务`;
+        const issueCount = job.issue_count !== undefined ? job.issue_count : (job.issues ? job.issues.length : 1);
+        tdIssues.textContent = isSquad ? `${job.phase || "阶段协同"}` : `${issueCount} 个子任务`;
         tdIssues.style.fontSize = "12px";
         tdIssues.style.color = "var(--text-muted)";
         tr.append(tdIssues);
 
-        // 6. 异常 / 警示
+        // 7. 异常 / 警示 / 验收
         const tdProblems = document.createElement("td");
         tdProblems.style.padding = "10px 14px";
-        const probCount = job.problem_count || 0;
-        const unvCount = job.unverified_count || 0;
-        if (probCount > 0 || unvCount > 0) {
-          const probBadge = document.createElement("span");
-          probBadge.className = "ma-badge-pill";
-          probBadge.style.cssText = "font-size: 11px; background: rgba(245, 158, 11, 0.15); color: #fbbf24;";
-          probBadge.textContent = `⚠️ 告警 ${probCount}${unvCount ? " / 未验证 " + unvCount : ""}`;
-          tdProblems.append(probBadge);
+        if (isSquad) {
+          const accSpan = document.createElement("span");
+          accSpan.style.cssText = "font-size: 11px; color: #38bdf8;";
+          accSpan.textContent = "📋 验收闭环";
+          tdProblems.append(accSpan);
         } else {
-          const okSpan = document.createElement("span");
-          okSpan.style.cssText = "font-size: 12px; color: #4ade80;";
-          okSpan.textContent = "✔️ 正常";
-          tdProblems.append(okSpan);
+          const probCount = job.problem_count || 0;
+          const unvCount = job.unverified_count || 0;
+          if (probCount > 0 || unvCount > 0) {
+            const probBadge = document.createElement("span");
+            probBadge.className = "ma-badge-pill";
+            probBadge.style.cssText = "font-size: 11px; background: rgba(245, 158, 11, 0.15); color: #fbbf24;";
+            probBadge.textContent = `⚠️ 告警 ${probCount}${unvCount ? " / 未验证 " + unvCount : ""}`;
+            tdProblems.append(probBadge);
+          } else {
+            const okSpan = document.createElement("span");
+            okSpan.style.cssText = "font-size: 12px; color: #4ade80;";
+            okSpan.textContent = "✔️ 正常";
+            tdProblems.append(okSpan);
+          }
         }
         tr.append(tdProblems);
 
-        // 7. 创建时间
+        // 8. 创建时间
         const tdTime = document.createElement("td");
         tdTime.style.padding = "10px 14px";
         tdTime.style.fontSize = "12px";
@@ -531,7 +784,7 @@
         tdTime.textContent = job.created_at ? new Date(job.created_at).toLocaleString() : "-";
         tr.append(tdTime);
 
-        // 8. 操作按钮
+        // 9. 操作按钮
         const tdActions = document.createElement("td");
         tdActions.style.padding = "10px 14px";
         tdActions.style.textAlign = "center";
@@ -542,9 +795,12 @@
         btnOpen.type = "button";
         btnOpen.className = "btn btn-primary btn-xs";
         btnOpen.style.cssText = "padding: 3px 8px; font-size: 11px; display: inline-flex; align-items: center; gap: 3px;";
-        btnOpen.textContent = "🔍 查看推演";
-        btnOpen.title = "在协同推演工作台中查看任务流与智能体工作区";
-        btnOpen.onclick = () => this.openJobInWorkbench(job.id);
+        btnOpen.textContent = "🔍 载入工作台";
+        btnOpen.title = "在 SRE 协同推演工作台中载入并查看推演细节";
+        btnOpen.onclick = () => {
+          if (isSquad) this.openSquadWorkbench(job.id);
+          else this.openJobInWorkbench(job.id);
+        };
         actWrap.append(btnOpen);
 
         const btnDel = document.createElement("button");
@@ -552,8 +808,8 @@
         btnDel.className = "btn btn-danger btn-xs";
         btnDel.style.cssText = "padding: 3px 8px; font-size: 11px; display: inline-flex; align-items: center; gap: 3px;";
         btnDel.textContent = "🗑️ 删除";
-        btnDel.title = "彻底删除此诊断记录";
-        btnDel.onclick = () => this.deleteMultiAgentJobByID(job.id, job.title || job.id);
+        btnDel.title = "彻底删除此记录";
+        btnDel.onclick = () => this.deleteMultiAgentJobByID(job.id, job.title || job.symptom || job.id);
         actWrap.append(btnDel);
 
         tdActions.append(actWrap);
@@ -565,39 +821,75 @@
 
     async loadArchiveMultiAgentHistory(archiveID, showNewForm = false) {
       if (!archiveID) archiveID = this.currentDiagnosisArchiveID || this.currentArchiveId;
-      if (!archiveID) {
-        this.setMultiAgentMessage("");
-        return;
-      }
       try {
-        this.setMultiAgentMessage("正在加载诊断历史记录...");
-        const jobs = await this.multiAgentRequest(`jobs?archive_id=${encodeURIComponent(archiveID)}`);
-        this.multiAgentJobsList = Array.isArray(jobs) ? jobs : [];
+        this.setMultiAgentMessage("正在加载诊断历史与小队任务记录...");
+        
+        // 并发拉取诊断任务与小队任务
+        const promises = [];
+        if (archiveID) {
+          promises.push(this.multiAgentRequest(`jobs?archive_id=${encodeURIComponent(archiveID)}`).catch(e => {
+            console.warn("加载诊断任务失败:", e);
+            return [];
+          }));
+        } else {
+          promises.push(Promise.resolve([]));
+        }
+
+        promises.push(this.multiAgentRequest("squad-tasks").catch(e => {
+          return [];
+        }));
+
+        const [diagJobs, squadJobs] = await Promise.all(promises);
+
+        const formattedDiag = (Array.isArray(diagJobs) ? diagJobs : []).map(j => ({
+          ...j,
+          kind: "diagnosis"
+        }));
+
+        const formattedSquad = (Array.isArray(squadJobs) ? squadJobs : []).map(st => ({
+          ...st,
+          kind: "squad",
+          title: st.title || st.symptom || "小队任务",
+          symptom: st.title || st.symptom || "小队任务",
+          status: st.status || "todo",
+          priority: st.priority || 0,
+          issue_count: 1
+        }));
+
+        // 合并并按创建时间倒序
+        const allJobs = [...formattedDiag, ...formattedSquad].sort((a, b) => {
+          return new Date(b.created_at || 0) - new Date(a.created_at || 0);
+        });
+
+        this.multiAgentAllJobsList = allJobs;
+        this.multiAgentJobsList = allJobs;
+
         const select = el("ma-job-select");
         const deleteBtn = el("btn-ma-delete-job");
         if (select) {
           select.replaceChildren();
           if (!this.multiAgentJobsList.length) {
-            const opt = text("option", "暂无历史诊断记录");
+            const opt = text("option", "暂无任务记录");
             opt.value = "";
             select.append(opt);
           } else {
             this.multiAgentJobsList.forEach(job => {
-              const opt = text("option", `${job.title || job.id} (${job.id})`);
+              const prefix = job.kind === "squad" ? "👥 [小队] " : "🤖 [SRE] ";
+              const opt = text("option", `${prefix}${job.title || job.id} (${job.id})`);
               opt.value = job.id;
               select.append(opt);
             });
           }
         }
 
-        // Render historical table in the history tab
+        // 渲染历史面板表格
         this.renderMultiAgentHistoryTable();
 
         if (!this.multiAgentJobsList || this.multiAgentJobsList.length === 0) {
           if (deleteBtn) deleteBtn.disabled = true;
           this.multiAgentJob = null;
           this.renderMultiAgentJob();
-          this.setMultiAgentMessage("当前日志包暂无诊断记录。请在上方输入故障现象描述，启动 SRE 多 Agent 协同推演。");
+          this.setMultiAgentMessage("当前暂无任务记录。请在上方输入故障现象描述，启动 SRE 协同推演或派发指定小队。");
           this.toggleNewDiagnosisForm(true);
           return;
         }
@@ -606,8 +898,17 @@
         if (this.multiAgentJob && this.multiAgentJobsList.some(j => j.id === this.multiAgentJob.id)) {
           targetJobID = this.multiAgentJob.id;
         } else {
-          const runningJob = this.multiAgentJobsList.find(j => j.status === "in_progress" || j.status === "todo");
-          targetJobID = runningJob ? runningJob.id : this.multiAgentJobsList[0].id;
+          // 优先选择与当前日志归档 archiveID 绑定的任务 (进行中优先，其次最新)
+          const archiveJobs = archiveID ? this.multiAgentJobsList.filter(j => j.archive_id === archiveID) : [];
+          const archiveRunning = archiveJobs.find(j => j.status === "in_progress" || j.status === "todo");
+          if (archiveRunning) {
+            targetJobID = archiveRunning.id;
+          } else if (archiveJobs.length > 0) {
+            targetJobID = archiveJobs[0].id;
+          } else {
+            const anyRunning = this.multiAgentJobsList.find(j => j.status === "in_progress" || j.status === "todo");
+            targetJobID = anyRunning ? anyRunning.id : this.multiAgentJobsList[0].id;
+          }
         }
 
         if (select) select.value = targetJobID;
@@ -626,15 +927,15 @@
 
     async deleteMultiAgentJobByID(jobID, title) {
       if (!jobID) return;
-      if (!confirm(`确定要彻底删除该诊断记录【${title || jobID}】吗？删除后数据不可恢复。`)) {
+      if (!confirm(`确定要彻底删除该记录【${title || jobID}】吗？删除后数据不可恢复。`)) {
         return;
       }
       try {
         await this.multiAgentRequest(`jobs/${encodeURIComponent(jobID)}`, "DELETE");
         if (this.showToast) {
-          this.showToast("诊断记录已彻底删除", "success");
+          this.showToast("记录已彻底删除", "success");
         } else {
-          alert("诊断记录已彻底删除");
+          alert("记录已彻底删除");
         }
         if (this.multiAgentJob && this.multiAgentJob.id === jobID) {
           this.multiAgentJob = null;
@@ -643,9 +944,9 @@
         await this.loadArchiveMultiAgentHistory(this.currentDiagnosisArchiveID || this.currentArchiveId);
       } catch (err) {
         if (this.showToast) {
-          this.showToast("删除诊断记录失败: " + err.message, "danger");
+          this.showToast("删除记录失败: " + err.message, "danger");
         } else {
-          alert("删除诊断记录失败: " + err.message);
+          alert("删除记录失败: " + err.message);
         }
       }
     },
@@ -657,10 +958,58 @@
     },
 
     async createMultiAgentDiagnosis(force = false) {
+      if (!this.validateDiagnosisTimeWindow()) {
+        const msg = "日志时间窗口起始时间不能大于结束时间，请调整后再启动诊断";
+        if (this.showToast) this.showToast(msg, "danger");
+        else alert(msg);
+        el("ma-window-start")?.focus();
+        return;
+      }
       const symptom = (el("wf-ai-symptom-input")?.value || "").trim();
       if (!symptom) {
-        if (this.showToast) this.showToast("请输入故障现象描述后再启动诊断", "warning");
-        else alert("请输入故障现象描述后再启动诊断");
+        if (this.showToast) this.showToast("请输入故障现象描述或任务目标后再启动", "warning");
+        else alert("请输入故障现象描述或任务目标后再启动");
+        return;
+      }
+      const dispatchTarget = el("ma-dispatch-target")?.value || "sre";
+      const isSquadTarget = dispatchTarget !== "sre";
+
+      // 如果是派发给指定小队
+      if (isSquadTarget) {
+        const squadId = dispatchTarget.replace(/^squad_/, "");
+        const btnStart = el("btn-start-sre-diagnosis");
+        const origBtnText = btnStart ? btnStart.textContent : "🚀 派发至指定小队";
+        if (this.multiAgentCreating) return;
+        this.multiAgentCreating = true;
+        if (btnStart) {
+          btnStart.disabled = true;
+          btnStart.textContent = "⏳ 派发任务中...";
+        }
+        try {
+          const body = {
+            squad_id: squadId,
+            title: symptom.length > 50 ? symptom.slice(0, 50) + "..." : symptom,
+            description: symptom,
+            priority: Number(el("ma-priority")?.value || 0)
+          };
+          const key = `squad-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+          const job = await this.multiAgentRequest("squad-tasks", "POST", body, { headers: { "Idempotency-Key": key } });
+          if (this.showToast) this.showToast("任务已成功派发至指定小队，队长正在规划阶段与验收标准", "success");
+          else alert("任务已成功派发至指定小队");
+          this.toggleNewDiagnosisForm(false);
+          this.switchWorkbenchSubTab("active");
+          await this.openSquadWorkbench(job.id);
+          await this.loadArchiveMultiAgentHistory(this.currentDiagnosisArchiveID || this.currentArchiveId);
+        } catch (error) {
+          if (this.showToast) this.showToast("派发小队任务失败: " + error.message, "danger");
+          else alert("派发小队任务失败: " + error.message);
+        } finally {
+          this.multiAgentCreating = false;
+          if (btnStart) {
+            btnStart.disabled = false;
+            btnStart.textContent = origBtnText;
+          }
+        }
         return;
       }
       const archiveID = this.currentDiagnosisArchiveID || this.currentArchiveId || (this.sreDiagnosisContext && this.sreDiagnosisContext.archiveID) || (this.workflowAIContext && this.workflowAIContext.archiveID);
@@ -932,7 +1281,16 @@
       const issue = job.issues.find(item => item.id === this.multiAgentDetailID);
       if (issue) {
         const runs = (job.runs || []).filter(run => run.issue_id === issue.id);
-        const activeRun = runs.slice(-1)[0];
+        let activeRun = runs.slice(-1)[0];
+        if (!activeRun && (issue.kind === "root" || issue.phase === "triage" || issue.triage_output)) {
+          activeRun = {
+            id: `run-triage-${job.id}`,
+            issue_id: issue.id,
+            runtime_id: "sre-orchestrator",
+            status: "completed",
+            output: issue.triage_output || ""
+          };
+        }
         const detail = el("ma-detail");
         if (detail && activeRun && this.multiAgentInspectorTab === "terminal") {
           const terminalPre = detail.querySelector("pre.ma-agent-terminal");
@@ -1076,9 +1434,14 @@
       const problems = el("ma-problems");
       if (problems) problems.replaceChildren();
 
-      const isRunning = job && job.issues && job.issues.length > 0 && job.issues[0].status === "in_progress";
+      const isRunning = Boolean(job && job.issues && job.issues.length > 0 && job.issues[0].status === "in_progress");
+      const canStop = Boolean(isRunning || (job?.kind === "squad" && job.issues?.[0]?.status === "blocked"));
       const cancelBtn = el("ma-cancel");
-      if (cancelBtn) cancelBtn.disabled = !isRunning && !(job?.kind === "squad" && job.issues[0]?.status === "blocked");
+      if (cancelBtn) {
+        cancelBtn.textContent = "停止任务";
+        cancelBtn.disabled = !canStop;
+        cancelBtn.style.display = canStop ? "inline-block" : "none";
+      }
       const deleteBtn = el("btn-ma-delete-job");
       if (deleteBtn) deleteBtn.disabled = !job;
 
@@ -1712,6 +2075,22 @@
         selectedRun = runs.slice(-1)[0];
         this.multiAgentSelectedRunID = selectedRun?.id || null;
       }
+      if (!selectedRun && (issue.kind === "root" || issue.phase === "triage" || issue.triage_output)) {
+        let triageOut = issue.triage_output;
+        if (!triageOut) {
+          triageOut = `\n================================================================================\n[SRE TRIAGE / 第一步任务分发编排] SRE 智能总指挥 (Agent: ${issue.agent_id || "sre"})\n[PHASE] 分布式系统多 Agent 故障分诊、领域专家唤醒与因果依赖拓扑编排\n--------------------------------------------------------------------------------\n[DISPATCHED PROMPT / 下发提示词与上下文]\n--- [SYSTEM PROMPT / 角色设定] ---\n你是负责分布式存储集群的顶级 SRE 专家兼诊断总指挥（Incident Commander）。\n你的核心职责是：针对用户上报的故障现象，调用大模型分析识别故障疑点，动态决定需要唤醒编排哪些组件专家进行排查，为每个专家制定清晰精准的排查重点（focus），并编织因果依赖关系（depends_on）。\n\n--- [TASK PROMPT / 任务提示词] ---\n【故障现象】：\n${job.symptom || issue.title}\n--------------------------------------------------------------------------------\n[EXECUTOR OUTPUT START]\n【SRE 智能体初步因果推测与整体排查思路】：\n${issue.memory || issue.question || "已完成初步分诊与任务下发"}\n[EXECUTOR OUTPUT END]\n================================================================================\n`;
+        }
+        selectedRun = {
+          id: `run-triage-${job.id}`,
+          issue_id: issue.id,
+          runtime_id: "sre-orchestrator",
+          status: "completed",
+          started_at: job.created_at,
+          completed_at: job.created_at,
+          output: triageOut,
+          cleanup_status: "cleaned"
+        };
+      }
       const activeRun = selectedRun;
       const latestRun = runs.slice(-1)[0];
       const messages = (job.messages || []).filter(m => (job.kind === "squad" && issue.kind === "root") || m.from_issue_id === issue.id || m.to_issue_id === issue.id || m.thread_id === issue.id);
@@ -1974,15 +2353,47 @@
           actions.style.display = "flex";
           actions.style.gap = "6px";
 
+          // 提取控制台中下发的提示词块
+          const promptMatch = activeRun.output ? activeRun.output.match(/\[DISPATCHED PROMPT \/ 下发提示词与上下文\]([\s\S]*?)\[(?:EXECUTOR|MODEL) OUTPUT START\]/) : null;
+          let extractedPrompt = promptMatch ? promptMatch[1].trim() : "";
+          if (!extractedPrompt && selectedIssue) {
+            extractedPrompt = `[TASK / 任务说明]\n${selectedIssue.symptom || selectedIssue.title || ""}\n\n[COMPONENT / 目标组件]: ${selectedIssue.component || "通用"}`;
+          }
+
+          if (extractedPrompt) {
+            const copyPromptBtn = document.createElement("button");
+            copyPromptBtn.className = "btn btn-secondary btn-xs";
+            copyPromptBtn.textContent = "📑 复制下发提示词";
+            copyPromptBtn.title = "一键复制下发给 Agent 的 Prompt 提示词";
+            copyPromptBtn.onclick = () => {
+              navigator.clipboard.writeText(extractedPrompt);
+              this.showNotification("下发提示词已复制到剪贴板", "success");
+            };
+            actions.append(copyPromptBtn);
+          }
+
           const copyBtn = document.createElement("button");
           copyBtn.className = "btn btn-secondary btn-xs";
-          copyBtn.textContent = "📋 复制日志";
+          copyBtn.textContent = "📋 复制控制台";
           copyBtn.onclick = () => {
             navigator.clipboard.writeText(activeRun.output || "");
             this.showNotification("控制台输出已复制到剪贴板", "success");
           };
           actions.append(copyBtn);
           termBar.append(summaryText, actions);
+
+          if (extractedPrompt) {
+            const promptDetails = document.createElement("details");
+            promptDetails.style.cssText = "margin-bottom: 8px; border: 1px solid rgba(99, 102, 241, 0.25); background: rgba(99, 102, 241, 0.04); border-radius: 6px; padding: 6px 10px; font-size: 11.5px;";
+            promptDetails.innerHTML = `
+              <summary style="cursor: pointer; font-weight: 600; color: #818cf8; user-select: none; display: flex; align-items: center; justify-content: space-between;">
+                <span>📑 查看当前下发给 Agent 的提示词与上下文 (Prompt)</span>
+                <span style="font-size: 10px; color: var(--text-dim);">点击折叠/展开</span>
+              </summary>
+              <pre style="margin-top: 8px; margin-bottom: 0; padding: 8px; background: rgba(15, 23, 42, 0.85); color: #e2e8f0; border-radius: 4px; font-size: 11.5px; line-height: 1.45; white-space: pre-wrap; word-break: break-all; max-height: 240px; overflow-y: auto;">${this.escape(extractedPrompt)}</pre>
+            `;
+            termContainer.append(promptDetails);
+          }
 
           const pre = document.createElement("pre");
           pre.className = "ma-agent-terminal";

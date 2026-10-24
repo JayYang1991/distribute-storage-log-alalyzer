@@ -619,6 +619,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			IssueID:    t.Issue.ID,
 			AgentID:    t.Agent.ID,
 			ExecutorID: execID,
+			Revision:   revision,
 		})
 		if executor.Kind != "api" {
 			c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {
@@ -650,8 +651,18 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		apiStartBanner.WriteString("\n" + strings.Repeat("=", 80) + "\n")
 		apiStartBanner.WriteString(fmt.Sprintf("[AGENT-CLI CALL] API 模型调用: Provider=%s, Model=%s, BaseURL=%s\n", executor.Model.Provider, executor.Model.Model, executor.Model.BaseURL))
 		apiStartBanner.WriteString(strings.Repeat("-", 80) + "\n")
+		apiStartBanner.WriteString("[DISPATCHED PROMPT / 下发提示词与上下文]\n")
+		if strings.TrimSpace(system) != "" {
+			apiStartBanner.WriteString("--- [SYSTEM PROMPT / 角色设定] ---\n")
+			apiStartBanner.WriteString(strings.TrimSpace(system))
+			apiStartBanner.WriteString("\n\n")
+		}
+		apiStartBanner.WriteString("--- [TASK PROMPT / 任务提示词] ---\n")
+		apiStartBanner.WriteString(strings.TrimSpace(prompt))
+		apiStartBanner.WriteString("\n")
+		apiStartBanner.WriteString(strings.Repeat("-", 80) + "\n")
 		apiStartBanner.WriteString("[MODEL OUTPUT START]\n")
-		_ = c.call(ctx, "heartbeat", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "log_chunk": apiStartBanner.String()}, nil)
+		_ = c.call(ctx, "heartbeat", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "revision": revision, "log_chunk": apiStartBanner.String()}, nil)
 
 		outcome, err := llm.StreamChatWithOutcome(ctx, prompt, ai.AssemblyResult{Prompt: prompt, SystemPrompt: system}, func(chunk string) error {
 			if b.Len()+len(chunk) > 64000 {
@@ -666,12 +677,12 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 				toSend := pendingChunk.String()
 				pendingChunk.Reset()
 				lastFlush = time.Now()
-				_ = c.call(ctx, "heartbeat", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "log_chunk": toSend}, nil)
+				_ = c.call(ctx, "heartbeat", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "revision": revision, "log_chunk": toSend}, nil)
 			}
 			return nil
 		}, ai.StreamOptions{MaxTokens: 2048})
 		if pendingChunk.Len() > 0 {
-			_ = c.call(ctx, "heartbeat", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "log_chunk": pendingChunk.String()}, nil)
+			_ = c.call(ctx, "heartbeat", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "revision": revision, "log_chunk": pendingChunk.String()}, nil)
 		}
 		if outcome != nil {
 			u := outcome.Usage

@@ -10,38 +10,46 @@
 
   switchDiagnosisTab(tab) {
     this.activeDiagnosisSubTab = tab;
-    const isMA = tab === 'multi-agent';
-    const isHistory = tab === 'history';
     const isRules = tab === 'rules';
+    const isHistory = tab === 'history';
+    const isMA = tab === 'multi-agent' || isHistory;
     const btnMA = document.getElementById("diag-tab-btn-multi-agent");
-    const btnHistory = document.getElementById("diag-tab-btn-history");
     const btnRules = document.getElementById("diag-tab-btn-rules");
     const viewMA = document.getElementById("diag-view-multi-agent");
-    const viewHistory = document.getElementById("diag-view-history");
     const viewRules = document.getElementById("diag-view-rules");
-    const btnRe = document.getElementById("btn-re-diagnose");
 
     if (btnMA) {
-      btnMA.classList.toggle("btn-primary", isMA);
-      btnMA.classList.toggle("btn-secondary", !isMA);
-    }
-    if (btnHistory) {
-      btnHistory.classList.toggle("btn-primary", isHistory);
-      btnHistory.classList.toggle("btn-secondary", !isHistory);
+      btnMA.classList.toggle("btn-primary", !isRules);
+      btnMA.classList.toggle("btn-secondary", isRules);
     }
     if (btnRules) {
       btnRules.classList.toggle("btn-primary", isRules);
       btnRules.classList.toggle("btn-secondary", !isRules);
     }
     if (viewMA) viewMA.style.display = isMA ? "flex" : "none";
-    if (viewHistory) viewHistory.style.display = isHistory ? "flex" : "none";
     if (viewRules) viewRules.style.display = isRules ? "block" : "none";
-    if (btnRe) btnRe.style.display = isRules ? "inline-flex" : "none";
 
-    if (isHistory && typeof this.renderMultiAgentHistoryTable === "function") {
-      this.renderMultiAgentHistoryTable();
-    } else if (isRules && this.currentDiagnosisArchiveID) {
-      this.loadRulesDiagnosisReport(this.currentDiagnosisArchiveID);
+    if (isMA) {
+      if (typeof this.switchWorkbenchSubTab === "function") {
+        this.switchWorkbenchSubTab(isHistory ? "history" : "active");
+      }
+    } else if (isRules) {
+      const archiveID = this.currentDiagnosisArchiveID || this.currentArchiveId || this.multiAgentJob?.archive_id;
+      if (archiveID) {
+        this.currentDiagnosisArchiveID = archiveID;
+        this.loadRulesDiagnosisReport(archiveID);
+      } else {
+        const container = document.getElementById("diag-rules-report-content");
+        if (container) {
+          container.innerHTML = `
+            <div style="text-align: center; padding: 48px 20px;">
+              <div style="font-size: 36px; margin-bottom: 12px;">🛡️</div>
+              <p style="font-size: 14px; font-weight: 600; color: var(--text-primary); margin-bottom: 6px;">当前任务未绑定具体日志包归档</p>
+              <p style="font-size: 12px; color: var(--text-muted); max-width: 480px; margin: 0 auto 16px;">规则特征匹配报告是针对具体日志包的静态模式分析，请在主页日志包列表打开特定归档的智能诊断。</p>
+            </div>
+          `;
+        }
+      }
     }
   },
 
@@ -115,12 +123,9 @@
   renderDiagnosisReport(rep) {
     if (rep && rep.archive_id) {
       this.currentDiagnosisArchiveID = rep.archive_id;
+      this.currentDiagnosisReport = rep;
     }
-    const btnReHeader = document.getElementById("btn-re-diagnose");
-    if (btnReHeader) {
-      btnReHeader.style.display = (this.activeDiagnosisSubTab === "rules") ? "inline-flex" : "none";
-      btnReHeader.disabled = false;
-    }
+
 
     const body = document.getElementById("diag-rules-report-content") || document.getElementById("diag-modal-body");
     const fatalCount = rep.severity_summary?.FATAL || 0;
@@ -895,19 +900,11 @@
   },
 
   async reDiagnoseCurrentReport() {
-    const archiveID = this.currentDiagnosisArchiveID;
+    const archiveID = this.currentDiagnosisArchiveID || this.currentArchiveId || this.multiAgentJob?.archive_id;
     if (!archiveID) {
       if (this.showToast) this.showToast("未指定待重新诊断的归档包", "warning");
+      else alert("未指定待重新诊断的归档包");
       return;
-    }
-
-    const btnRe = document.getElementById("btn-re-diagnose");
-    const textRe = document.getElementById("btn-re-diagnose-text");
-    const iconRe = document.getElementById("btn-re-diagnose-icon");
-    if (btnRe) {
-      btnRe.disabled = true;
-      if (textRe) textRe.innerText = "诊断中...";
-      if (iconRe) iconRe.classList.add("spin");
     }
 
     const subBtns = document.querySelectorAll(".btn-re-diagnose-action");
@@ -941,11 +938,6 @@
         alert("重新诊断失败: " + e.message);
       }
     } finally {
-      if (btnRe) {
-        btnRe.disabled = false;
-        if (textRe) textRe.innerText = "重新诊断";
-        if (iconRe) iconRe.classList.remove("spin");
-      }
       const refreshedSubBtns = document.querySelectorAll(".btn-re-diagnose-action");
       refreshedSubBtns.forEach(b => {
         b.disabled = false;

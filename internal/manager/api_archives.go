@@ -727,11 +727,22 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 快速探测目标日志文件的时间跨度 (起始时间与结束时间)
-	if len(parts) == 2 && parts[1] == "file-timerange" {
+	// 快速探测目标日志文件或全量日志包的时间跨度 (起始时间与结束时间)
+	if len(parts) == 2 && (parts[1] == "file-timerange" || parts[1] == "timerange") {
 		targetFile := r.URL.Query().Get("file")
 		if targetFile == "" {
-			http.Error(w, "缺少 file 参数", http.StatusBadRequest)
+			startTime, endTime, err := s.detectArchiveGlobalTimeRange(r.Context(), archive)
+			if err != nil {
+				http.Error(w, fmt.Sprintf("探测归档包时间跨度失败: %v", err), http.StatusInternalServerError)
+				return
+			}
+			resp := map[string]string{
+				"archive_id": archive.ID,
+				"start_time": startTime,
+				"end_time":   endTime,
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(resp)
 			return
 		}
 		localPath, cleanRelPath, cleanup, err := s.resolveSingleLogFile(r.Context(), archive, targetFile)
@@ -3048,4 +3059,64 @@ func (s *Server) handleChartCompare(w http.ResponseWriter, r *http.Request, arch
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(response)
+}
+
+// detectArchiveGlobalTimeRange 探测全量日志包的时间跨度，优先提取规则匹配报告事件的最早/最晚时间，并融合日志文件物理时间
+func (s *Server) detectArchiveGlobalTimeRange(ctx context.Context, archive *model.LogArchive) (string, string, error) {
+	if archive == nil {
+		return "", "", errors.New("归档不存在")
+	}
+
+	var minTime, maxTime string
+
+	// 1. 尝试从已扫描生成的诊断报告中提取所有异常事件的时间跨度
+	if rep, err := s.store.GetReport(archive.ID); err == nil && rep != nil && len(rep.Events) > 0 {
+		for _, ev := range rep.Events {
+			ts := strings.TrimSpace(ev.Timestamp)
+			if ts == "" {
+				continue
+			}
+			if minTime == "" || ts < minTime {
+				minTime = ts
+			}
+			if maxTime == "" || ts > maxTime {
+				maxTime = ts
+			}
+		}
+	}
+
+	// 2. 尝试从解压物理文件快速探测日志首末时间
+	files := s.getArchiveFiles(archive)
+	if len(files) > 0 {
+		count := 0
+		for _, f := range files {
+			if f.IsDirectory {
+				continue
+			}
+			lower := strings.ToLower(f.RelativePath)
+			if strings.HasSuffix(lower, ".log") || strings.HasSuffix(lower, ".txt") || strings.Contains(lower, "log") {
+				localPath, _, cleanup, rErr := s.resolveSingleLogFile(ctx, archive, f.RelativePath)
+				if rErr == nil {
+					sTime, eTime, dErr := DetectFileTimeRange(localPath)
+					if cleanup != nil {
+						cleanup()
+					}
+					if dErr == nil {
+						if sTime != "" && (minTime == "" || sTime < minTime) {
+							minTime = sTime
+						}
+						if eTime != "" && (maxTime == "" || eTime > maxTime) {
+							maxTime = eTime
+						}
+					}
+				}
+				count++
+				if count >= 15 {
+					break
+				}
+			}
+		}
+	}
+
+	return minTime, maxTime, nil
 }

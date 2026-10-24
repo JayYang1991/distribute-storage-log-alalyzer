@@ -137,15 +137,60 @@ func NewJobWithTriage(owner, archive, symptom string, cfg model.DiagnosisConfig,
 		Blackboard:    model.IncidentBlackboard{Events: []model.BlackboardEvent{}, Hypotheses: []model.BlackboardHypothesis{}},
 		HumanGuidance: []model.DiagnosisHumanGuidance{},
 	}
+	sysPrompt := triage.SystemPrompt
+	userPrompt := triage.UserPrompt
+	if sysPrompt == "" || userPrompt == "" {
+		sysPrompt, userPrompt = BuildSRETriagePrompt(symptom, cfg)
+	}
+
+	modeDesc := "SRE 智能体调用大模型动态推理与智能编排"
+	if triage.Mode == "fallback_rules" || triage.RawOutput == "" {
+		modeDesc = "SRE 领域规则与系统组件绑定分发"
+	}
+
+	var rootOutput strings.Builder
+	rootOutput.WriteString("\n" + strings.Repeat("=", 80) + "\n")
+	rootOutput.WriteString(fmt.Sprintf("[SRE TRIAGE / 第一步任务分发编排] SRE 智能总指挥 (Agent: %s)\n", cfg.SREAgentID))
+	rootOutput.WriteString("[PHASE] 分布式存储系统故障分诊、领域专家唤醒与因果依赖拓扑（DAG）动态编排\n")
+	rootOutput.WriteString(fmt.Sprintf("[EXECUTION MODE] %s\n", modeDesc))
+	rootOutput.WriteString(strings.Repeat("-", 80) + "\n")
+	rootOutput.WriteString("[DISPATCHED PROMPT / 下发提示词与上下文]\n")
+	if strings.TrimSpace(sysPrompt) != "" {
+		rootOutput.WriteString("--- [SYSTEM PROMPT / 角色设定] ---\n")
+		rootOutput.WriteString(strings.TrimSpace(sysPrompt))
+		rootOutput.WriteString("\n\n")
+	}
+	rootOutput.WriteString("--- [TASK PROMPT / 任务提示词] ---\n")
+	rootOutput.WriteString(strings.TrimSpace(userPrompt))
+	rootOutput.WriteString("\n" + strings.Repeat("-", 80) + "\n")
+	rootOutput.WriteString("[EXECUTOR OUTPUT START]\n")
+	if triage.RawOutput != "" {
+		rootOutput.WriteString(fmt.Sprintf("【SRE 模型原始推理决策】：\n%s\n\n", strings.TrimSpace(triage.RawOutput)))
+	}
+	rootOutput.WriteString(fmt.Sprintf("【SRE 智能体初步因果推测与整体排查思路】：\n%s\n\n", triage.Analysis))
+	rootOutput.WriteString(fmt.Sprintf("【已动态编排并下发专职任务清单 (共 %d 个)】：\n", len(triage.DispatchedTasks)))
+	for idx, t := range triage.DispatchedTasks {
+		depsStr := "无 (可并行排查)"
+		if len(t.DependsOn) > 0 {
+			depsStr = strings.Join(t.DependsOn, ", ")
+		}
+		rootOutput.WriteString(fmt.Sprintf("  %d. 专职组件: %s\n     唤醒原因: %s\n     排查重点: %s\n     因果前置依赖: %s\n", idx+1, t.Component, t.Reason, t.Focus, depsStr))
+	}
+	rootOutput.WriteString("[EXECUTOR OUTPUT END]\n")
+	rootOutput.WriteString(strings.Repeat("=", 80) + "\n")
+
 	root := model.DiagnosisIssue{
-		ID:       ID("issue-"),
-		Kind:     "root",
-		Title:    symptom,
-		AgentID:  cfg.SREAgentID,
-		Status:   "in_progress",
-		Phase:    "triage",
-		Memory:   triage.Analysis,
-		Question: triage.Analysis,
+		ID:           ID("issue-"),
+		Kind:         "root",
+		Title:        symptom,
+		AgentID:      cfg.SREAgentID,
+		Status:       "in_progress",
+		Phase:        "triage",
+		Memory:       triage.Analysis,
+		Question:     triage.Analysis,
+		TriageOutput: rootOutput.String(),
+		TriagePrompt: userPrompt,
+		TriageSystem: sysPrompt,
 	}
 	j.Issues = append(j.Issues, root)
 
@@ -370,7 +415,7 @@ func Checkpoint(j *model.DiagnosisJob, runID, runtime, memory, phase, logChunk s
 		return err
 	}
 	issue := Issue(j, r.IssueID)
-	if issue.MemoryRevision != revision {
+	if memory != "" && issue.MemoryRevision != revision {
 		return ErrConflict
 	}
 	if len(memory) > 32000 || len(phase) > 160 || len(logChunk) > 64000 {

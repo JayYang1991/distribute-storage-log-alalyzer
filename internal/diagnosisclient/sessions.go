@@ -25,6 +25,7 @@ type nativeSession struct {
 	JobID      string   `json:"job_id"`
 	IssueID    string   `json:"issue_id"`
 	RunID      string   `json:"run_id,omitempty"`
+	Revision   int      `json:"revision,omitempty"`
 	InstanceID string   `json:"instance_id,omitempty"`
 	ExecutorID string   `json:"executor_id"`
 	Kind       string   `json:"kind"`
@@ -115,6 +116,7 @@ func (c *Client) runSession(t diagnosis.Task, e Executor, ws *TaskWorkspace) (*n
 		JobID:      t.JobID,
 		IssueID:    t.Issue.ID,
 		RunID:      t.Run.ID,
+		Revision:   t.Issue.MemoryRevision,
 		InstanceID: ws.InstanceID,
 		ExecutorID: e.ID,
 		Kind:       e.Kind,

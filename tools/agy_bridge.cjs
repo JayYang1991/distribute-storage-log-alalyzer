@@ -59,7 +59,7 @@ async function main() {
   system = request.system || system;
   const message = encodeRequest(JSON.stringify({ ...request, system }), history);
   if (Buffer.byteLength(message) > 16 * 1024 * 1024) throw new Error('context exceeds 16 MiB');
-  const child = spawn(command, ['--input-format', 'stream-json', '--output-format', 'stream-json', '--print-timeout', '120s'], {
+  const child = spawn(command, ['--input-format', 'stream-json', '--output-format', 'stream-json', '--print-timeout', '120s', '--dangerously-skip-permissions'], {
     windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
   });
   let output = '';

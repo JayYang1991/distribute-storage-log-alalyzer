@@ -219,6 +219,7 @@ type TaskMeta struct {
 	IssueID    string
 	AgentID    string
 	ExecutorID string
+	Revision   int
 }
 
 func WithTaskMeta(ctx context.Context, meta TaskMeta) context.Context {
@@ -421,6 +422,13 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	cmd.Stdin = strings.NewReader(input)
 	hideExecutor(cmd)
 
+	var taskRev int
+	if meta := getTaskMeta(ctx); meta != nil {
+		taskRev = meta.Revision
+	} else if session != nil {
+		taskRev = session.Revision
+	}
+
 	var reporter *streamingReporter
 	if customReporter, ok := ctx.Value(testReporterKey{}).(*streamingReporter); ok && customReporter != nil {
 		reporter = customReporter
@@ -430,6 +438,7 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 				_ = session.c.call(ctx, "heartbeat", map[string]interface{}{
 					"job_id":    session.JobID,
 					"run_id":    session.RunID,
+					"revision":  taskRev,
 					"log_chunk": chunk,
 				}, nil)
 			},
@@ -440,6 +449,7 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 				_ = c.call(ctx, "heartbeat", map[string]interface{}{
 					"job_id":    jobID,
 					"run_id":    runID,
+					"revision":  taskRev,
 					"log_chunk": chunk,
 				}, nil)
 			},
@@ -464,6 +474,16 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	banner.WriteString(fmt.Sprintf("[AGENT-CLI CALL] 执行器命令启动: %s [%s]\n", e.ID, e.Kind))
 	banner.WriteString(fmt.Sprintf("[COMMAND] %s\n", cmdLine))
 	banner.WriteString(fmt.Sprintf("[WORKING DIR] %s\n", dir))
+	banner.WriteString(strings.Repeat("-", 80) + "\n")
+	banner.WriteString("[DISPATCHED PROMPT / 下发提示词与上下文]\n")
+	if strings.TrimSpace(system) != "" {
+		banner.WriteString("--- [SYSTEM PROMPT / 角色设定] ---\n")
+		banner.WriteString(strings.TrimSpace(system))
+		banner.WriteString("\n\n")
+	}
+	banner.WriteString("--- [TASK PROMPT / 任务提示词] ---\n")
+	banner.WriteString(strings.TrimSpace(prompt))
+	banner.WriteString("\n")
 	banner.WriteString(strings.Repeat("-", 80) + "\n")
 	banner.WriteString("[EXECUTOR OUTPUT START]\n")
 

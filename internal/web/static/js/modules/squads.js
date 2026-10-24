@@ -37,10 +37,13 @@
     setMultiAgentWorkbenchMode(isSquad) {
       this.squadWorkbench = Boolean(isSquad);
       this.renderSquadAcceptance(isSquad ? this.multiAgentJob : null);
-      ["diag-tab-btn-history", "diag-tab-btn-rules", "ma-history-button", "btn-ma-toggle-new", "btn-ma-delete-job", "btn-quick-bb-hud", "ma-blackboard-card"].forEach(id => { if (el(id)) el(id).hidden = Boolean(isSquad); });
-      el("ma-return-squad-tasks").hidden = !isSquad;
-      if (isSquad) { el("ma-new-diagnosis-card").style.display = "none"; el("btn-re-diagnose").style.display = "none"; }
-      el("diag-tab-btn-multi-agent").textContent = isSquad ? "🤖 小队协作工作台" : "🤖 SRE 协同诊断工作台";
+      // 小队模式仅隐藏黑板卡片等专属组件，不隐藏规则报告、历史查询与新任务发起
+      ["btn-quick-bb-hud", "ma-blackboard-card"].forEach(id => { if (el(id)) el(id).hidden = Boolean(isSquad); });
+      if (el("diag-tab-btn-rules")) el("diag-tab-btn-rules").hidden = false;
+      if (el("ma-history-button")) el("ma-history-button").hidden = false;
+      if (el("btn-ma-toggle-new")) el("btn-ma-toggle-new").hidden = false;
+      if (el("ma-return-squad-tasks")) el("ma-return-squad-tasks").hidden = !isSquad;
+      el("diag-tab-btn-multi-agent").textContent = isSquad ? "🤖 小队协作工作台" : "🤖 SRE 协同推演工作台";
       el("ma-current-label").textContent = isSquad ? "当前任务:" : "当前诊断:";
       el("ma-dag-label").textContent = isSquad ? "⚡ 小队阶段依赖流:" : "⚡ SRE 因果依赖流 (DAG Topology Flow):";
       el("ma-guidance-title").textContent = isSquad ? "💬 小队讨论与补充说明" : "🧑‍💻 专家在线协同指导（非阻塞 HITL）";
@@ -61,7 +64,11 @@
       const select = el("ma-job-select"); const option = text("option", id); option.value = id; select.replaceChildren(option); select.value = id;
       el("ma-view").value = "board";
       this.setMultiAgentWorkbenchMode(true);
-      this.openModal("modal-diagnosis"); this.switchDiagnosisTab("multi-agent");
+      this.openModal("modal-diagnosis");
+      this.switchDiagnosisTab("multi-agent");
+      if (typeof this.switchWorkbenchSubTab === "function") {
+        this.switchWorkbenchSubTab("active");
+      }
       await this.selectMultiAgentJob(id);
     },
 

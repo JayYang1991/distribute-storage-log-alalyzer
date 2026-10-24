@@ -161,6 +161,9 @@ type DiagnosisIssue struct {
 	RequestKey           string            `json:"request_key,omitempty"`
 	RequestHash          string            `json:"request_hash,omitempty"`
 	RequestAliases       []string          `json:"request_aliases,omitempty"`
+	TriageOutput         string            `json:"triage_output,omitempty"`
+	TriagePrompt         string            `json:"triage_prompt,omitempty"`
+	TriageSystem         string            `json:"triage_system,omitempty"`
 }
 
 type DiagnosisRun struct {
