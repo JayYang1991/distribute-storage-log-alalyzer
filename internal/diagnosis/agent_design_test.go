@@ -22,7 +22,7 @@ func TestDesignAgentReviewPipeline(t *testing.T) {
 				if strings.Contains(prompt, "private skill content") {
 					t.Fatal("unnecessary skill content exposed")
 				}
-				if calls == 1 {
+				if calls%2 == 1 {
 					if !strings.Contains(system, "设计") || !strings.Contains(prompt, "分析磁盘慢") {
 						t.Fatal("designer did not receive requirements")
 					}
@@ -36,10 +36,76 @@ func TestDesignAgentReviewPipeline(t *testing.T) {
 				}
 				return `{"approved":false,"summary":"缺少反证步骤","issues":["补充排除链路故障的步骤"]}`, nil
 			})
-			if err != nil || calls != 2 || result.Review.Approved != approved || result.Draft.Instructions != draft.Instructions {
+			expectedRounds, reason := 1, "approved"
+			if !approved {
+				expectedRounds, reason = MaxAgentDesignRounds, "max_rounds"
+			}
+			if err != nil || calls != 2*expectedRounds || len(result.Rounds) != expectedRounds || result.StopReason != reason || result.Review.Approved != approved || result.Draft.Instructions != draft.Instructions {
 				t.Fatalf("pipeline result: %+v, calls=%d, err=%v", result, calls, err)
 			}
 		})
+	}
+}
+
+func TestDesignAgentRewritesUntilApproved(t *testing.T) {
+	calls := 0
+	result, err := DesignAgent(context.Background(), "分析磁盘慢", AgentDesignDraft{Name: "原名称"}, model.DiagnosisConfig{}, func(ctx context.Context, system, prompt string) (string, error) {
+		calls++
+		if !strings.Contains(prompt, "分析磁盘慢") || !strings.Contains(prompt, "原名称") {
+			t.Fatal("original requirements lost during revision")
+		}
+		switch calls {
+		case 1:
+			return `{"name":"专家","instructions":"初稿"}`, nil
+		case 2:
+			return `{"approved":false,"summary":"缺少证据","issues":["补充反证步骤"]}`, nil
+		case 3:
+			if !strings.Contains(prompt, "初稿") || !strings.Contains(prompt, "补充反证步骤") || !strings.Contains(system, "不得通过删除目标") {
+				t.Fatal("rewrite missing rejected draft or review feedback")
+			}
+			return `{"name":"专家","instructions":"修订稿：补充反证步骤"}`, nil
+		case 4:
+			if !strings.Contains(prompt, "修订稿：补充反证步骤") || !strings.Contains(prompt, "缺少证据") {
+				t.Fatal("review missing revised draft or earlier findings")
+			}
+			return `{"approved":true,"summary":"已补充反证，满足要求","issues":[]}`, nil
+		default:
+			t.Fatal("continued after approval")
+			return "", nil
+		}
+	})
+	if err != nil || calls != 4 || !result.Review.Approved || result.StopReason != "approved" || len(result.Rounds) != 2 || result.Rounds[0].Review.Approved || !strings.Contains(result.Draft.Instructions, "修订稿") {
+		t.Fatalf("rewrite pipeline: %+v calls=%d err=%v", result, calls, err)
+	}
+}
+
+func TestDesignAgentInterruptedRevision(t *testing.T) {
+	for _, timeout := range []bool{true, false} {
+		ctx, cancel := context.WithCancel(context.Background())
+		calls := 0
+		result, err := DesignAgent(ctx, "分析磁盘慢", AgentDesignDraft{}, model.DiagnosisConfig{}, func(context.Context, string, string) (string, error) {
+			calls++
+			switch calls {
+			case 1:
+				return `{"name":"专家","instructions":"已审核的初稿"}`, nil
+			case 2:
+				return `{"approved":false,"summary":"不完整","issues":["补充步骤"]}`, nil
+			default:
+				cancel()
+				return "", context.Canceled
+			}
+		})
+		cancel()
+		if !errors.Is(err, context.Canceled) || calls != 3 || result.Review.Approved {
+			t.Fatalf("cancellation: %+v %v calls=%d", result, err, calls)
+		}
+		if timeout {
+			// Deadline interruption preserves the last reviewed draft, never a revision in progress.
+			preserved, err := agentDesignInterrupted(result, context.DeadlineExceeded)
+			if err != nil || preserved.StopReason != "timeout" || preserved.Draft.Instructions != "已审核的初稿" || preserved.Review.Approved {
+				t.Fatalf("deadline: %+v %v", preserved, err)
+			}
+		}
 	}
 }
 

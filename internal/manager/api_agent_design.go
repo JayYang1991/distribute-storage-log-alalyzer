@@ -35,7 +35,7 @@ func (s *Server) handleAgentDesign(w http.ResponseWriter, r *http.Request, u *mo
 		http.Error(w, "请先配置并启用 AI 模型", http.StatusServiceUnavailable)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
 	result, err := diagnosis.DesignAgent(ctx, body.Description, body.Current, cfg, func(ctx context.Context, system, prompt string) (string, error) {
 		answer, _, err := s.aiSvc.CompleteDiagnosis(ctx, u.Username, system, prompt)

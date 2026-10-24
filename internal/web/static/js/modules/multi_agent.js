@@ -2926,7 +2926,7 @@
       el("ma-agent-design-preview").hidden = true;
       el("ma-agent-design-apply").disabled = true;
       el("ma-agent-design-generate").disabled = true;
-      el("ma-agent-design-status").textContent = "设计专家正在生成草稿，随后由审核专家独立审核，请稍候…";
+      el("ma-agent-design-status").textContent = "设计专家正在生成草稿；审核不通过将自动打回重写并重新审核，请稍候…";
       try {
         const result = await this.multiAgentRequest("config/agent-design", "POST", {
           description, current: this.captureMultiAgentExpertDraft(),
@@ -2937,10 +2937,15 @@
         const skillNames = (draft.skill_ids || []).map(id => this.multiAgentConfig.skills?.find(skill => skill.id === id)?.name || id);
         el("ma-agent-design-draft").value = `${draft.name}\n\n${draft.instructions}\n\n参考知识：\n${draft.knowledge || "无"}\n\n关联技能：${skillNames.join("、") || "无"}`;
         el("ma-agent-design-review").textContent = `${result.review.approved ? "审核通过" : "审核未通过"}：${result.review.summary}\n${(result.review.issues || []).join("\n")}`;
+        el("ma-agent-design-history").textContent = (result.rounds || []).map(round => `第 ${round.round} 轮 · ${round.review.approved ? "通过" : "打回重写"}：${round.review.summary}\n${(round.review.issues || []).join("\n")}`).join("\n\n");
         el("ma-agent-design-notes").textContent = `假设：\n${(draft.assumptions || []).join("\n") || "无"}\n待补充：\n${(draft.missing || []).join("\n") || "无"}`;
         el("ma-agent-design-preview").hidden = false;
         el("ma-agent-design-apply").disabled = !result.review.approved;
-        el("ma-agent-design-status").textContent = result.review.approved ? "生成与审核完成，可回填草稿。" : "请根据审核意见补充需求后重新生成。";
+        el("ma-agent-design-status").textContent = result.review.approved
+          ? `生成与审核完成${result.rounds?.length ? `，共 ${result.rounds.length} 轮` : ""}，可回填草稿。`
+          : result.stop_reason === "timeout"
+            ? "自动重写审核已超时，以下为最后已审核但未通过的草稿，不能回填。请根据意见补充需求后重新生成。"
+            : "自动重写审核已达到轮次上限，草稿仍未通过，不能回填。请根据意见补充需求后重新生成。";
       } catch (error) {
         if (this.multiAgentDesignRequest === controller && error.name !== "AbortError") {
           el("ma-agent-design-status").textContent = "生成或审核失败：" + error.message;

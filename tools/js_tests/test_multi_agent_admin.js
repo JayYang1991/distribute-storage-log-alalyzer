@@ -164,12 +164,20 @@ async function run() {
   designGet("ma-agent-executor").value = "remote";
   designGet("ma-agent-design-description").value = "分析磁盘慢";
   const designResult = { draft: { name: "磁盘专家", instructions: "检查证据与反证", knowledge: "", skill_ids: [], assumptions: ["日志可用"], missing: ["设备健康信息"] }, review: { approved: true, summary: "审核通过", issues: [] } };
+  designResult.rounds = [
+    { round: 1, review: { approved: false, summary: "缺少反证", issues: ["补充反证步骤"] } },
+    { round: 2, review: designResult.review },
+  ];
+  designResult.stop_reason = "approved";
   let designCalls = 0;
   design.app.multiAgentRequest = async endpoint => {
     assert.equal(endpoint, "config/agent-design", "generation must not publish config");
     designCalls++; return designResult;
   };
   await design.app.generateMultiAgentExpertDraft();
+  assert(designGet("ma-agent-design-history").textContent.includes("补充反证步骤"));
+  assert(designGet("ma-agent-design-history").textContent.includes("第 2 轮 · 通过"));
+  assert(designGet("ma-agent-design-status").textContent.includes("共 2 轮"));
   assert.equal(designGet("ma-agent-instructions").value, "", "generation must not overwrite fields before apply");
   designGet("ma-agent-name").value = "手动修改";
   design.app.applyMultiAgentExpertDraft();
@@ -180,11 +188,17 @@ async function run() {
   assert.equal(designGet("ma-agent-id").value, "keep-id");
   assert.equal(designGet("ma-agent-executor").value, "remote");
   designResult.review = { approved: false, summary: "缺少步骤", issues: ["补充排查方法"] };
+  designResult.stop_reason = "max_rounds";
   await design.app.generateMultiAgentExpertDraft();
   assert.equal(designGet("ma-agent-design-apply").disabled, true);
+  assert(designGet("ma-agent-design-status").textContent.includes("达到轮次上限"));
   designGet("ma-agent-instructions").value = "保留原职责";
   design.app.applyMultiAgentExpertDraft();
   assert.equal(designGet("ma-agent-instructions").value, "保留原职责");
+  designResult.stop_reason = "timeout";
+  await design.app.generateMultiAgentExpertDraft();
+  assert.equal(designGet("ma-agent-design-apply").disabled, true);
+  assert(designGet("ma-agent-design-status").textContent.includes("已超时"));
   let resolveDesign;
   design.app.multiAgentRequest = () => new Promise(resolve => { resolveDesign = resolve; });
   const pendingDesign = design.app.generateMultiAgentExpertDraft();
@@ -192,7 +206,7 @@ async function run() {
   resolveDesign(designResult); await pendingDesign;
   assert.equal(design.app.multiAgentDesignResult, null, "late response after closing must be ignored");
   assert.equal(designGet("ma-agent-design-preview").hidden, true);
-  assert.equal(designCalls, 3);
+  assert.equal(designCalls, 4);
   console.log("Multi-agent admin: expert CRUD, routing, permissions, reviewed draft application and stale response guards passed");
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });

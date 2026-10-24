@@ -34,6 +34,12 @@ func TestAgentDesignAPI(t *testing.T) {
 		calls++
 		answer := `{"name":"磁盘专家","instructions":"检查证据与反证","knowledge":"","skill_ids":[]}`
 		if calls == 2 {
+			answer = `{"approved":false,"summary":"缺少具体反证步骤","issues":["补充排除网络原因的方法"]}`
+		}
+		if calls == 3 {
+			answer = `{"name":"磁盘专家","instructions":"检查证据与反证，排除网络原因","knowledge":"","skill_ids":[]}`
+		}
+		if calls == 4 {
 			answer = `{"approved":true,"summary":"职责明确，可检查证据","issues":[]}`
 		}
 		payload, _ := json.Marshal(map[string]interface{}{"choices": []map[string]interface{}{{"delta": map[string]string{"content": answer}, "finish_reason": "stop"}}})
@@ -46,7 +52,7 @@ func TestAgentDesignAPI(t *testing.T) {
 	}
 	w = diagnosisRequest(s, "POST", "config/agent-design", "admin-token", map[string]interface{}{"description": "分析磁盘慢"})
 	var result diagnosis.AgentDesignResult
-	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || !result.Review.Approved || calls != 2 {
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || !result.Review.Approved || calls != 4 || len(result.Rounds) != 2 || result.StopReason != "approved" || !strings.Contains(result.Draft.Instructions, "排除网络原因") {
 		t.Fatalf("generate: %d %s calls=%d", w.Code, w.Body, calls)
 	}
 	cfg, err := s.store.GetDiagnosisConfig()
@@ -54,7 +60,7 @@ func TestAgentDesignAPI(t *testing.T) {
 		t.Fatalf("generation persisted configuration: %+v %v", cfg, err)
 	}
 	w = diagnosisRequest(s, "POST", "config/agent-design", "admin-token", map[string]string{"description": strings.Repeat("a", 8001)})
-	if w.Code != 400 || calls != 2 {
+	if w.Code != 400 || calls != 4 {
 		t.Fatalf("oversized input: %d, calls=%d", w.Code, calls)
 	}
 }

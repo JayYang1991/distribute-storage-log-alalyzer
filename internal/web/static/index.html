@@ -959,13 +959,14 @@
                     <div class="card">
                       <div class="card-header"><h4 class="card-title">AI 生成职责与能力</h4><span class="badge">系统预置助手</span></div>
                       <div class="card-body">
-                        <p class="ma-hint">Agent 设计专家：将简单需求展开为职责、能力边界、执行步骤和输出要求。Agent 审核专家：独立检查需求覆盖、可执行性及技能依赖。使用当前管理员的 AI 模型，依次生成和审核。</p>
+                        <p class="ma-hint">Agent 设计专家：将简单需求展开为职责、能力边界、执行步骤和输出要求。Agent 审核专家：独立检查需求覆盖、可执行性及技能依赖；不满足要求时打回重写并再次审核，直到通过。使用当前管理员的 AI 模型。</p>
                         <label class="ma-field">描述这个 Agent 要做什么<textarea id="ma-agent-design-description" class="form-control" rows="2" maxlength="2500" placeholder="例如：分析存储集群磁盘慢，区分设备、链路和负载问题，并给出证据与下一步建议。"></textarea></label>
                         <button type="button" class="btn btn-secondary btn-sm" id="ma-agent-design-generate" onclick="app.generateMultiAgentExpertDraft()">AI 生成职责与能力</button>
                         <p id="ma-agent-design-status" role="status" aria-live="polite"></p>
                         <div id="ma-agent-design-preview" hidden>
                           <label class="ma-field">生成草稿<textarea id="ma-agent-design-draft" class="form-control" rows="9" readonly></textarea></label>
                           <p id="ma-agent-design-review" class="ma-multiline"></p>
+                          <p id="ma-agent-design-history" class="ma-multiline"></p>
                           <p id="ma-agent-design-notes" class="ma-multiline"></p>
                           <button type="button" class="btn btn-secondary btn-sm" id="ma-agent-design-apply" onclick="app.applyMultiAgentExpertDraft()" disabled>回填已审核草稿</button>
                           <span class="ma-hint">回填后可以继续编辑，点击下方保存按钮才会保存配置。</span>

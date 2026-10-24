@@ -35,9 +35,18 @@ type AgentDesignReview struct {
 }
 
 type AgentDesignResult struct {
-	Draft  AgentDesignDraft  `json:"draft"`
+	Draft      AgentDesignDraft   `json:"draft"`
+	Review     AgentDesignReview  `json:"review"`
+	Rounds     []AgentDesignRound `json:"rounds"`
+	StopReason string             `json:"stop_reason"`
+}
+
+type AgentDesignRound struct {
+	Round  int               `json:"round"`
 	Review AgentDesignReview `json:"review"`
 }
+
+const MaxAgentDesignRounds = 5
 
 type AgentDesignCompletion func(context.Context, string, string) (string, error)
 
@@ -70,20 +79,64 @@ func DesignAgent(ctx context.Context, description string, current AgentDesignDra
 		return result, errors.New("设计上下文过大，请缩短现有描述或技能说明")
 	}
 	assistants := AgentDesignAssistants()
-	raw, err := complete(ctx, assistants[0].Instructions+` 仅返回 JSON：{"name":"名称","instructions":"完整职责与能力描述","knowledge":"已确认参考知识","skill_ids":[],"assumptions":[],"missing":[]}。未知知识不要编造；assumptions 说明假设，missing 说明待补充依赖，这些限制也必须写入 instructions，确保保存后仍然有效。existing_agents 用于检查职责重叠和协作关系；技能元数据仅用于选配，不代表已经具备工具或执行权限。`, string(input))
+	for round := 1; round <= MaxAgentDesignRounds; round++ {
+		if err := ctx.Err(); err != nil {
+			return agentDesignInterrupted(result, err)
+		}
+		var previous interface{}
+		if round > 1 {
+			previous = map[string]interface{}{"draft": result.Draft, "review": result.Review}
+		}
+		// Each revision retains the original requirements and all review findings.
+		designInput, _ := json.Marshal(map[string]interface{}{"request": json.RawMessage(input), "previous": previous, "review_history": result.Rounds})
+		draft, review, err := designAgentRound(ctx, assistants, designInput, input, result.Rounds, cfg, complete)
+		if err != nil {
+			if ctx.Err() != nil {
+				return agentDesignInterrupted(result, ctx.Err())
+			}
+			return result, err
+		}
+		result.Draft, result.Review = draft, review
+		result.Rounds = append(result.Rounds, AgentDesignRound{round, review})
+		if review.Approved {
+			result.StopReason = "approved"
+			return result, nil
+		}
+	}
+	result.StopReason = "max_rounds"
+	return result, nil
+}
+
+func agentDesignInterrupted(result AgentDesignResult, err error) (AgentDesignResult, error) {
+	if errors.Is(err, context.DeadlineExceeded) && len(result.Rounds) > 0 {
+		result.StopReason = "timeout"
+		return result, nil // Preserve only the last reviewed draft; it is still rejected.
+	}
+	return result, err
+}
+
+func designAgentRound(ctx context.Context, assistants []model.DiagnosisAgent, designInput, input []byte, history []AgentDesignRound, cfg model.DiagnosisConfig, complete AgentDesignCompletion) (AgentDesignDraft, AgentDesignReview, error) {
+	var result AgentDesignResult
+	raw, err := complete(ctx, assistants[0].Instructions+` 仅返回 JSON：{"name":"名称","instructions":"完整职责与能力描述","knowledge":"已确认参考知识","skill_ids":[],"assumptions":[],"missing":[]}。未知知识不要编造；assumptions 说明假设，missing 说明待补充依赖，这些限制也必须写入 instructions，确保保存后仍然有效。existing_agents 用于检查职责重叠和协作关系；技能元数据仅用于选配，不代表已经具备工具或执行权限。previous 非空时，必须根据审核意见逐项重写，保留原始需求和已满足的要求，不得通过删除目标、降低标准或虚构能力来规避问题。返回完整修订草稿。`, string(designInput))
 	if err != nil {
-		return result, fmt.Errorf("设计专家生成失败：%w", err)
+		return result.Draft, result.Review, fmt.Errorf("设计专家生成失败：%w", err)
 	}
 	if err := decodeAgentDesignJSON(raw, &result.Draft); err != nil {
-		return result, fmt.Errorf("设计草稿格式错误：%w", err)
+		return result.Draft, result.Review, fmt.Errorf("设计草稿格式错误：%w", err)
 	}
 	if err := validateAgentDesignDraft(result.Draft, cfg, true); err != nil {
-		return result, err
+		return result.Draft, result.Review, err
 	}
-	reviewInput, _ := json.Marshal(map[string]interface{}{"request": json.RawMessage(input), "draft": result.Draft})
-	raw, err = complete(ctx, assistants[1].Instructions+` 仅返回 JSON：{"approved":false,"summary":"审核结论及检查依据","issues":["具体缺陷和修改建议"]}。通过时 approved=true 且 issues 为空；未通过时必须给出问题。`, string(reviewInput))
+	if err := ctx.Err(); err != nil {
+		return result.Draft, result.Review, err
+	}
+	reviewInput, _ := json.Marshal(map[string]interface{}{"request": json.RawMessage(input), "draft": result.Draft, "review_history": history})
+	raw, err = complete(ctx, assistants[1].Instructions+` 仅返回 JSON：{"approved":false,"summary":"审核结论及检查依据","issues":["具体缺陷和修改建议"]}。通过时 approved=true 且 issues 为空；未通过时必须给出问题。每次都按原始需求完整审核，并确认历史问题均已解决，不能因重写次数增加而降低标准；不得接受通过删减原始目标来规避问题。`, string(reviewInput))
 	if err != nil {
-		return result, fmt.Errorf("审核专家执行失败：%w", err)
+		return result.Draft, result.Review, fmt.Errorf("审核专家执行失败：%w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return result.Draft, result.Review, err
 	}
 	// A missing approval flag must never be treated as approval.
 	var review struct {
@@ -92,13 +145,13 @@ func DesignAgent(ctx context.Context, description string, current AgentDesignDra
 		Issues   []string `json:"issues"`
 	}
 	if err := decodeAgentDesignJSON(raw, &review); err != nil {
-		return result, fmt.Errorf("审核结果格式错误：%w", err)
+		return result.Draft, result.Review, fmt.Errorf("审核结果格式错误：%w", err)
 	}
 	if review.Approved == nil || strings.TrimSpace(review.Summary) == "" || len(review.Summary) > 8000 || !validDesignNotes(review.Issues) || (*review.Approved && len(review.Issues) > 0) || (!*review.Approved && len(review.Issues) == 0) {
-		return result, errors.New("审核结果缺少明确结论或问题清单与结论矛盾")
+		return result.Draft, result.Review, errors.New("审核结果缺少明确结论或问题清单与结论矛盾")
 	}
 	result.Review = AgentDesignReview{*review.Approved, review.Summary, review.Issues}
-	return result, nil
+	return result.Draft, result.Review, nil
 }
 
 func decodeAgentDesignJSON(raw string, out interface{}) error {
