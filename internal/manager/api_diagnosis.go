@@ -304,6 +304,9 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		err = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
+			if job.Kind == "squad" {
+				return diagnosis.PostSquadDiscussion(job, u.Username, req.IssueID, req.Content, time.Now())
+			}
 			if job.Issues[0].Status != "in_progress" {
 				return errors.New("任务不在运行中，无法注入指导建议")
 			}

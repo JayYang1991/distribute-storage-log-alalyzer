@@ -74,6 +74,7 @@
   },
 
   async viewDiagnosis(archiveID, showNewForm = false) {
+    if (this.setMultiAgentWorkbenchMode) this.setMultiAgentWorkbenchMode(false);
     this.currentDiagnosisArchiveID = archiveID;
     this.currentArchiveId = archiveID;
 

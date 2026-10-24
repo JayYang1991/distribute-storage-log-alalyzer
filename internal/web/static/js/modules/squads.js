@@ -12,6 +12,94 @@
     squadTaskJob: null,
     squadSubmission: null,
 
+    setMultiAgentWorkbenchMode(isSquad) {
+      this.squadWorkbench = Boolean(isSquad);
+      ["diag-tab-btn-history", "diag-tab-btn-rules", "ma-history-button", "btn-ma-toggle-new", "btn-ma-delete-job", "btn-quick-bb-hud", "ma-blackboard-card"].forEach(id => { if (el(id)) el(id).hidden = Boolean(isSquad); });
+      el("ma-return-squad-tasks").hidden = !isSquad;
+      if (isSquad) { el("ma-new-diagnosis-card").style.display = "none"; el("btn-re-diagnose").style.display = "none"; }
+      el("diag-tab-btn-multi-agent").textContent = isSquad ? "🤖 小队协作工作台" : "🤖 SRE 协同诊断工作台";
+      el("ma-current-label").textContent = isSquad ? "当前任务:" : "当前诊断:";
+      el("ma-dag-label").textContent = isSquad ? "⚡ 小队阶段依赖流:" : "⚡ SRE 因果依赖流 (DAG Topology Flow):";
+      el("ma-guidance-title").textContent = isSquad ? "💬 小队讨论与补充说明" : "🧑‍💻 专家在线协同指导（非阻塞 HITL）";
+      el("ma-guidance-description").textContent = isSquad ? "讨论会记录到协同对话；运行中的任务会在后续执行中读取。对已结束任务发表评论不会重新执行。" : "运维专家可随时注入现场排查线索或指导建议，系统无缝合并至后续 Agent 思维上下文，不阻塞任务进行。";
+      el("ma-guidance-submit").textContent = isSquad ? "发送讨论" : "注入指导";
+      el("ma-guidance-input").placeholder = isSquad ? "输入讨论或补充说明" : "输入排查线索或指导建议";
+      el("ma-guidance-list").hidden = Boolean(isSquad);
+      el("ma-squad-resume-workbench").hidden = !isSquad || this.multiAgentJob?.issues?.[0]?.status !== "blocked";
+      document.querySelector('.ma-inspector-tab-btn[data-tab="evidence"]').hidden = Boolean(isSquad);
+      const findings = document.querySelector('.ma-inspector-tab-btn[data-tab="findings"]'); findings.textContent = isSquad ? "📋 交付结果与记忆" : "🧠 结论与推演";
+      if (isSquad && this.multiAgentJob?.kind === "squad") el("diag-modal-title").textContent = `🤖 小队协作工作台 · ${this.multiAgentJob.squad.name}`;
+    },
+
+    async openSquadWorkbench(id) {
+      clearTimeout(this.squadTaskTimer); clearTimeout(this.multiAgentTimer);
+      this.multiAgentJob = null; this.multiAgentFilterAgentID = null; this.multiAgentDetailID = null; this.multiAgentSelectedRunID = null;
+      this.multiAgentInspectorTab = "thread"; this.multiAgentUserTabSelected = true;
+      const select = el("ma-job-select"); const option = text("option", id); option.value = id; select.replaceChildren(option); select.value = id;
+      el("ma-view").value = "board";
+      this.setMultiAgentWorkbenchMode(true);
+      this.openModal("modal-diagnosis"); this.switchDiagnosisTab("multi-agent");
+      await this.selectMultiAgentJob(id);
+    },
+
+    async returnToSquadTasks() {
+      this.closeMultiAgentCenter(); this.closeModal("modal-diagnosis");
+      this.switchMultiAgentAdminTab("squads");
+    },
+
+    async refreshMultiAgentWorkbench() {
+      if (this.multiAgentJob?.kind === "squad") await this.selectMultiAgentJob(this.multiAgentJob.id);
+      else await this.refreshCurrentArchiveDiagnoses();
+    },
+
+    captureSquadDiscussionDraft() {
+      const input = el("ma-squad-discussion-input");
+      this.squadComposerFocus = input && document.activeElement === input ? { key: input.dataset.draftKey, start: input.selectionStart, end: input.selectionEnd } : null;
+    },
+
+    renderSquadDiscussion(detail, job, issue, messages) {
+      const stream = document.createElement("div"); stream.className = "ma-thread-stream";
+      if (!messages.length) stream.append(text("p", "暂无讨论。队长分派、成员交付与补充消息会记录在这里。"));
+      messages.forEach(msg => {
+        const bubble = document.createElement("div"); bubble.className = "ma-thread-bubble " + (msg.kind === "dispatch" ? "request" : "reply");
+        const header = document.createElement("div"); header.className = "ma-thread-top";
+        const agent = job.config.agents.find(item => item.id === msg.agent_id);
+        header.append(text("strong", msg.author ? `👤 ${msg.author}` : (agent?.name || msg.agent_id || "平台")));
+        header.append(text("span", `${msg.kind === "dispatch" ? "任务分派" : msg.kind === "result" ? "阶段交付" : "讨论"} · ${new Date(msg.at).toLocaleString()}`));
+        const body = text("div", msg.body); body.className = "ma-thread-body"; bubble.append(header, body);
+        if (msg.thread_id && msg.thread_id !== issue.id && job.issues.some(item => item.id === msg.thread_id)) bubble.append(button("查看相关阶段", () => { this.multiAgentDetailID = msg.thread_id; this.multiAgentUserTabSelected = true; this.renderMultiAgentDetail(true); }));
+        stream.append(bubble);
+      });
+      detail.append(stream);
+      const label = text("label", "补充讨论"); label.className = "ma-field";
+      const input = document.createElement("textarea"); input.id = "ma-squad-discussion-input"; input.className = "form-control"; input.rows = 3; input.maxLength = 4000; input.placeholder = "输入本任务或阶段的讨论、问题与补充说明";
+      const key = job.id + ":" + issue.id; this.squadDiscussionDrafts ||= {};
+      input.dataset.draftKey = key; input.value = this.squadDiscussionDrafts[key] || "";
+      input.oninput = () => { this.squadDiscussionDrafts[key] = input.value; };
+      label.append(input); detail.append(label);
+      if (this.squadComposerFocus?.key === key) { input.focus(); input.setSelectionRange(this.squadComposerFocus.start, this.squadComposerFocus.end); }
+      const send = button("发送讨论", async () => {
+        if (!input.value.trim()) return;
+        send.disabled = true;
+        try {
+          await this.multiAgentRequest(`jobs/${encodeURIComponent(job.id)}/human-guidance`, "POST", { issue_id: issue.id, content: input.value.trim() });
+          delete this.squadDiscussionDrafts[key]; input.value = "";
+          await this.selectMultiAgentJob(job.id);
+        } catch (error) { this.showNotification(error.message, "danger"); }
+        finally { send.disabled = false; }
+      });
+      detail.append(send);
+    },
+
+    async resumeSquadFromWorkbench() {
+      const job = this.multiAgentJob; const input = el("ma-guidance-input");
+      if (job?.kind !== "squad") return;
+      try {
+        await this.multiAgentRequest(`squad-tasks/${encodeURIComponent(job.id)}/resume`, "POST", { guidance: input.value.trim() });
+        input.value = ""; await this.selectMultiAgentJob(job.id);
+      } catch (error) { this.showNotification(error.message, "danger"); }
+    },
+
     renderAgentSquads() {
       const cfg = this.multiAgentConfig;
       const list = el("ma-squad-list"); list.replaceChildren();
@@ -88,6 +176,7 @@
         message.textContent = "任务已交给默认接收者，由其决定后续分派。";
         el("ma-squad-task-title").value = ""; el("ma-squad-task-description").value = "";
         await this.loadSquadTasks();
+        await this.openSquadWorkbench(job.id);
       } catch (error) { message.textContent = error.message; }
       finally { el("ma-squad-task-submit").disabled = false; }
     },
@@ -104,7 +193,7 @@
         if (!jobs.length) list.append(text("p", "暂无小队任务。任务无需绑定日志归档。"));
         jobs.forEach(job => {
           const row = document.createElement("div"); row.className = "ma-actions";
-          row.append(text("span", `${job.title} · ${job.squad?.name || "小队"} · ${states[job.status] || job.status}`), button("查看流程", async () => { this.squadTaskID = job.id; await this.loadSquadTasks(); })); list.append(row);
+          row.append(text("span", `${job.title} · ${job.squad?.name || "小队"} · ${states[job.status] || job.status}`), button("打开看板与讨论", () => this.openSquadWorkbench(job.id)), button("阶段摘要", async () => { this.squadTaskID = job.id; await this.loadSquadTasks(); })); list.append(row);
         });
         if (this.squadTaskID) {
           const job = await this.multiAgentRequest(`jobs/${encodeURIComponent(this.squadTaskID)}`);

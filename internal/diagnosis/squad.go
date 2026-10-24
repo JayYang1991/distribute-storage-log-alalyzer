@@ -146,20 +146,23 @@ type SquadTaskView struct {
 }
 
 type SquadContext struct {
-	ID              string                 `json:"id"`
-	Name            string                 `json:"name"`
-	LeaderAgentID   string                 `json:"leader_agent_id"`
-	Instructions    string                 `json:"instructions,omitempty"`
-	TaskDescription string                 `json:"task_description"`
-	Members         []model.DiagnosisAgent `json:"members"`
-	Tasks           []SquadTaskView        `json:"tasks"`
-	RoundLimit      int                    `json:"round_limit"`
+	Discussion      []model.DiagnosisMessage `json:"discussion,omitempty"`
+	ID              string                   `json:"id"`
+	Name            string                   `json:"name"`
+	LeaderAgentID   string                   `json:"leader_agent_id"`
+	Instructions    string                   `json:"instructions,omitempty"`
+	TaskDescription string                   `json:"task_description"`
+	Members         []model.DiagnosisAgent   `json:"members"`
+	Tasks           []SquadTaskView          `json:"tasks"`
+	RoundLimit      int                      `json:"round_limit"`
 }
 
 func SquadToolCatalog() []ToolDefinition {
 	return []ToolDefinition{
 		{Name: "list_tools", Description: "List tools available for this general squad workflow.", Parameters: map[string]string{}},
 		{Name: "list_squad_members", Description: "Read the authorized squad roster; membership grants no extra permissions.", Parameters: map[string]string{}},
+		{Name: "read_squad_discussion", Description: "Read authorized stage discussion messages with full content, 12 per page.", Parameters: map[string]string{"after_sequence": "optional sequence cursor, default 0; follow next_sequence while has_more"}},
+		{Name: "post_squad_message", Description: "Post a progress update or question to this stage discussion. Does not dispatch work or change workflow status.", Parameters: map[string]string{"summary": "required message text, at most 4000 bytes"}},
 		{Name: "read_squad_tasks", Description: "Read workflow stage status and results. Only the leader delegates through result.assignments.", Parameters: map[string]string{"offset": "0-based task offset, default 0; returns one complete stage deliverable per page"}},
 	}
 }
@@ -167,8 +170,13 @@ func SquadToolCatalog() []ToolDefinition {
 func MakeSquadTask(j *model.DiagnosisJob, r model.DiagnosisRun, t Task) Task {
 	t.Kind = "squad"
 	t.Tools = SquadToolCatalog()
-	t.HumanGuidance = j.HumanGuidance
+	t.HumanGuidance = nil
 	i := Issue(j, r.IssueID)
+	for _, g := range j.HumanGuidance {
+		if i.Kind == "squad_leader" || g.IssueID == "" || g.IssueID == j.Issues[0].ID || g.IssueID == i.ID || containsString(i.Dependencies, g.IssueID) {
+			t.HumanGuidance = append(t.HumanGuidance, g)
+		}
+	}
 	sc := &SquadContext{ID: j.Squad.ID, Name: j.Squad.Name, LeaderAgentID: j.Squad.LeaderAgentID, TaskDescription: j.TaskDescription, RoundLimit: maxSquadRounds}
 	if i.Kind == "squad_leader" {
 		sc.Instructions = j.Squad.Instructions
@@ -201,6 +209,7 @@ func MakeSquadTask(j *model.DiagnosisJob, r model.DiagnosisRun, t Task) Task {
 		}
 		sc.Tasks = append(sc.Tasks, v)
 	}
+	sc.Discussion = SquadDiscussion(j, i)
 	t.Squad = sc
 	return t
 }
@@ -210,7 +219,7 @@ Use task.kind, task.issue, task.squad and your expert role. The squad's leader_a
 Return exactly one JSON envelope: {"result":{"summary":"short outcome","memory":"continuation notes","report":"deliverable text","workflow_action":"complete|dispatch|blocked","assignments":[]}} or {"tool":{"name":"read_squad_tasks"},"memory":"notes"}.
 LEADER: choose workflow_action=dispatch and a nonempty assignments array to create the next stage. Each assignment: {"request_id":"unique-stage-key","agent_id":"exact roster ID","title":"task title","instructions":"concrete acceptance criteria and context","depends_on":[]}. Dependencies reference request_id values in this same batch and must form an acyclic graph. Dispatch only to squad members. Do not perform another turn or poll after dispatch: return the result and stop; the Manager releases your slot, executes the stage, then queues a fresh leader turn after every child is terminal. You then inspect results (including failed children), decide the next stage, revise work, or deliver with workflow_action=complete. Never claim the parent delivered merely because you dispatched. Use workflow_action=blocked with a clear summary if human input is needed. Limits: 16 leader rounds, 16 assignments per stage, 96 total workflow nodes. Do not assume all members must be activated.
 MEMBER: perform only the assigned stage; return workflow_action=complete, or blocked if you cannot proceed. Do not dispatch other agents or close the parent's workflow. Provide reusable output in report; task-local files are cleaned at run end and are not shared with other stages. report and prerequisite reports are the handoff mechanism. Do not invent log evidence or diagnosis verdicts for general tasks.
-Task stage reports may be truncated in the initial context (truncated=true). Use read_squad_tasks with offset to retrieve one full stage deliverable per page; continue while has_more. Tools advertised in task.tools are authoritative. Archive/diagnostic tools are unavailable in this workflow. Tool discovery is read-only; delegation happens atomically when the Manager accepts the leader's result.`
+Task stage reports may be truncated in the initial context (truncated=true). Use read_squad_tasks with offset to retrieve one full stage deliverable per page; continue while has_more. Tools advertised in task.tools are authoritative. Archive/diagnostic tools are unavailable in this workflow. Use post_squad_message for stage progress and questions; comments never route work automatically. Delegation happens atomically when the Manager accepts the leader's result.`
 
 func validateSquadResult(j *model.DiagnosisJob, i *model.DiagnosisIssue, f model.DiagnosisFinding) error {
 	if strings.TrimSpace(f.Summary) == "" || strings.TrimSpace(f.Memory) == "" || len(f.Summary) > 8000 || len(f.Memory) > 32000 || len(f.Report) > 64000 {
@@ -337,6 +346,7 @@ func CompleteSquad(j *model.DiagnosisJob, runID, runtime string, f model.Diagnos
 				}
 				j.Issues = append(j.Issues, child)
 				deps = append(deps, child.ID)
+				squadMessage(j, id, child.ID, child.ID, j.Squad.LeaderAgentID, "", "dispatch", a.Title+"\n"+a.Instructions, now)
 				Event(j, child.ID, "squad.dispatched", a.AgentID+"："+a.Title)
 			}
 			j.Issues = append(j.Issues, model.DiagnosisIssue{ID: ID("issue-"), ParentID: j.Issues[0].ID, Kind: "squad_leader", Title: "复核阶段结果并决定后续流程", AgentID: j.Squad.LeaderAgentID, Status: "todo", Phase: "waiting_members", Dependencies: deps})
@@ -356,11 +366,12 @@ func CompleteSquad(j *model.DiagnosisJob, runID, runtime string, f model.Diagnos
 		i.Phase = "member_blocked"
 		i.Error = f.Summary
 	}
+	squadMessage(j, id, j.Issues[0].ID, id, Issue(j, id).AgentID, "", "result", f.Summary+"\n"+f.Report, now)
 	Event(j, id, "run.completed", f.Summary)
 	return nil
 }
 
-func ResumeSquad(j *model.DiagnosisJob, guidance string, now time.Time) error {
+func ResumeSquad(j *model.DiagnosisJob, guidance string, now time.Time, authors ...string) error {
 	if j.Kind != "squad" || j.Issues[0].Status != "blocked" || strings.TrimSpace(guidance) == "" || len(guidance) > 16000 {
 		return errors.New("仅可用有效补充说明恢复等待人工处理的小队任务")
 	}
@@ -376,7 +387,12 @@ func ResumeSquad(j *model.DiagnosisJob, guidance string, now time.Time) error {
 	j.Issues[0].Status = "in_progress"
 	j.Issues[0].Phase = "resumed"
 	j.Issues[0].Error = ""
-	j.HumanGuidance = append(j.HumanGuidance, model.DiagnosisHumanGuidance{ID: ID("guidance-"), Author: "admin", Content: guidance, CreatedAt: now})
+	author := "admin"
+	if len(authors) > 0 && authors[0] != "" {
+		author = authors[0]
+	}
+	j.HumanGuidance = append(j.HumanGuidance, model.DiagnosisHumanGuidance{ID: ID("guidance-"), Author: author, Content: guidance, CreatedAt: now})
+	squadMessage(j, j.Issues[0].ID, j.Issues[0].ID, j.Issues[0].ID, "", author, "comment", "恢复任务："+guidance, now)
 	j.Issues = append(j.Issues, model.DiagnosisIssue{ID: ID("issue-"), ParentID: j.Issues[0].ID, Kind: "squad_leader", Title: "根据人工补充继续处理", Question: guidance, AgentID: j.Squad.LeaderAgentID, Status: "todo", Phase: "queued", QueuedAt: now})
 	Event(j, j.Issues[0].ID, "squad.resumed", guidance)
 	return nil

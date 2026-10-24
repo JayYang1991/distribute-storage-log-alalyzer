@@ -169,3 +169,31 @@ func TestSquadOwnerDemotionStopsExecution(t *testing.T) {
 		t.Fatalf("demoted owner retained execution: %d %s", w.Code, w.Body)
 	}
 }
+
+func TestSquadDiscussionAPIAndTools(t *testing.T) {
+	s, _ := squadServer(t)
+	w := diagnosisRequest(s, "POST", "squad-tasks", "admin-token", map[string]string{"squad_id": "delivery", "title": "discuss"})
+	var job model.DiagnosisJob
+	if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &job) != nil {
+		t.Fatal(w.Body)
+	}
+	task, err := s.claimDiagnosis("squad-runtime")
+	if err != nil || task == nil {
+		t.Fatal(err)
+	}
+	w = diagnosisRequest(s, "POST", "jobs/"+job.ID+"/human-guidance", "admin-token", map[string]string{"issue_id": task.Issue.ID, "content": "administrator discussion"})
+	if w.Code != 200 {
+		t.Fatalf("post discussion: %d %s", w.Code, w.Body)
+	}
+	if _, err = s.diagnosisTool(context.Background(), job.ID, task.Run.ID, "squad-runtime", diagnosis.ToolRequest{Name: "post_squad_message", Summary: "leader update"}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := s.diagnosisTool(context.Background(), job.ID, task.Run.ID, "squad-runtime", diagnosis.ToolRequest{Name: "read_squad_discussion"})
+	if err != nil || !bytes.Contains(out, []byte("administrator discussion")) || !bytes.Contains(out, []byte("leader update")) {
+		t.Fatalf("discussion unavailable: %s %v", out, err)
+	}
+	current, _ := s.store.GetDiagnosis(job.ID)
+	if current.Messages[0].Author != "admin" || current.Messages[1].AgentID != "leader" {
+		t.Fatal("discussion actor identities incorrect")
+	}
+}

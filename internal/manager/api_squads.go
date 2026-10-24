@@ -88,7 +88,7 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 			if !s.canViewDiagnosis(u, job) {
 				return errors.New("无小队任务访问权限")
 			}
-			return diagnosis.ResumeSquad(job, strings.TrimSpace(body.Guidance), time.Now().UTC())
+			return diagnosis.ResumeSquad(job, strings.TrimSpace(body.Guidance), time.Now().UTC(), u.Username)
 		})
 		if err != nil {
 			diagnosisError(w, err)
@@ -116,6 +116,20 @@ func (s *Server) squadTool(j *model.DiagnosisJob, runID, runtime string, req dia
 			return nil, errors.New("unknown squad tool")
 		}
 		return json.Marshal(catalog)
+	case "read_squad_discussion":
+		page, err := diagnosis.ReadSquadDiscussion(j, diagnosis.Issue(j, run.IssueID), req.AfterSequence)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(page)
+	case "post_squad_message":
+		err := s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
+			return diagnosis.PostSquadAgentMessage(job, runID, runtime, req.Summary, time.Now().UTC())
+		})
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]bool{"ok": true})
 	case "list_squad_members":
 		task := diagnosis.MakeTask(j, *run)
 		return json.Marshal(task.Squad.Members)

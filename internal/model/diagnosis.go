@@ -109,6 +109,7 @@ type DiagnosisJob struct {
 // DiagnosisMessage is a platform-authored request/reply/challenge, never a model-supplied
 // identity or an instruction granting additional access. ThreadID is a verification issue.
 type DiagnosisMessage struct {
+	Author          string    `json:"author,omitempty"`
 	Sequence        int       `json:"sequence"`
 	ThreadID        string    `json:"thread_id"`
 	Kind            string    `json:"kind"` // request, reply, challenge, unavailable

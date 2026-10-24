@@ -244,7 +244,7 @@
         if (issue.kind === "synthesis") {
           icon = "🎯";
         } else if (issue.kind === "root") {
-          icon = "🚨";
+          icon = job.kind === "squad" ? "📋" : "🚨";
         } else if (issue.kind === "verification") {
           icon = "🤝";
         } else if (aid.includes("storage") || tit.includes("存储") || tit.includes("io") || tit.includes("disk")) {
@@ -260,7 +260,7 @@
         // Status text and style
         let statusHtml = '<span style="color:var(--text-dim);">待处理</span>';
         if (issue.status === "in_progress") {
-          statusHtml = '<span style="color:#10b981; font-weight:600;">🟢 分析中</span>';
+          statusHtml = job.kind === "squad" ? '<span style="color:#10b981;font-weight:600;">🟢 执行中</span>' : '<span style="color:#10b981; font-weight:600;">🟢 分析中</span>';
         } else if (["in_review", "done"].includes(issue.status)) {
           statusHtml = issue.unverified ? '<span style="color:#f59e0b;">⚠️ 缺口</span>' : '<span style="color:#10b981;">✅ 完成</span>';
         } else if (issue.status === "blocked") {
@@ -272,12 +272,11 @@
         const agent = job.config?.agents?.find(a => a.id === issue.agent_id);
         const agentName = agent?.name || issue.agent_id || "专家";
 
-        node.innerHTML = `
-          <span>${icon}</span>
-          <span style="font-weight: 600; max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="#${issue.id} ${issue.title}">#${issue.id} ${agentName}</span>
-          <span>${statusHtml}</span>
-        `;
-
+        const iconNode = text("span", icon);
+        const nameNode = text("span", `#${issue.id} ${agentName}`); nameNode.title = `#${issue.id} ${issue.title}`;
+        nameNode.style.cssText = "font-weight:600;max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap";
+        const statusNode = document.createElement("span"); statusNode.innerHTML = statusHtml;
+        node.append(iconNode, nameNode, statusNode);
         node.onclick = () => {
           this.multiAgentDetailID = issue.id;
           this.multiAgentSelectedRunID = null;
@@ -875,6 +874,7 @@
         const job = await this.multiAgentRequest("jobs/" + encodeURIComponent(id));
         if (select && select.value !== id) return;
         const prevJob = this.multiAgentJob;
+        if (prevJob?.id === job.id && prevJob.revision > job.revision) return;
         this.multiAgentJob = job;
 
         const prevIssues = (prevJob && prevJob.issues) || [];
@@ -885,6 +885,8 @@
         const currProblems = (job && job.problems) || [];
 
         const structuralChanged = !prevJob || prevJob.id !== job.id ||
+          (prevJob.messages || []).length !== (job.messages || []).length ||
+          (prevJob.human_guidance || []).length !== (job.human_guidance || []).length ||
           prevJob.status !== job.status ||
           prevIssues.length !== currIssues.length ||
           prevProblems.length !== currProblems.length ||
@@ -1015,7 +1017,7 @@
       if (!metricsContainer || !job) return;
       metricsContainer.replaceChildren();
 
-      const components = job.issues.filter(issue => issue.kind === "component");
+      const components = job.issues.filter(issue => issue.kind === (job.kind === "squad" ? "squad_member" : "component"));
       const submitted = components.filter(issue => !issue.unverified && ["in_review", "done"].includes(issue.status)).length;
       const checks = job.issues.filter(issue => issue.kind === "verification");
       const checksDone = checks.filter(issue => !issue.unverified && ["in_review", "done"].includes(issue.status)).length;
@@ -1026,13 +1028,13 @@
       // 1. Overall Status
       const p1 = document.createElement("div");
       p1.className = "ma-metric-pill" + (job.issues[0].status === "done" ? " success" : (job.issues[0].status === "in_progress" ? " info" : ""));
-      p1.innerHTML = `<span>📊 诊断状态:</span> <strong>${states[job.issues[0].status] || job.issues[0].status}</strong>`;
+      p1.innerHTML = `<span>📊 ${job.kind === "squad" ? "任务状态" : "诊断状态"}:</span> <strong>${states[job.issues[0].status] || job.issues[0].status}</strong>`;
       metricsContainer.append(p1);
 
       // 2. Component Progress
       const p2 = document.createElement("div");
       p2.className = "ma-metric-pill" + (submitted === components.length && components.length > 0 ? " success" : "");
-      p2.innerHTML = `<span>🧩 组件排查:</span> <strong>${submitted}/${components.length}</strong>`;
+      p2.innerHTML = `<span>🧩 ${job.kind === "squad" ? "成员阶段" : "组件排查"}:</span> <strong>${submitted}/${components.length}</strong>`;
       metricsContainer.append(p2);
 
       // 3. Peering Cross-Verification
@@ -1047,7 +1049,7 @@
       const p4 = document.createElement("div");
       p4.className = "ma-metric-pill" + (verifiedEvidence > 0 ? " success" : "");
       p4.innerHTML = `<span>🛡️ 权威证据:</span> <strong>${verifiedEvidence}</strong>/${(job.evidence || []).length} 条`;
-      metricsContainer.append(p4);
+      if (job.kind !== "squad") metricsContainer.append(p4);
 
       // 5. Host Workspace Sanitation Audit
       if ((job.runs || []).length > 0) {
@@ -1070,12 +1072,13 @@
       const container = el("ma-issues");
       if (container) container.replaceChildren();
       const job = this.multiAgentJob;
+      this.setMultiAgentWorkbenchMode(job?.kind === "squad");
       const problems = el("ma-problems");
       if (problems) problems.replaceChildren();
 
       const isRunning = job && job.issues && job.issues.length > 0 && job.issues[0].status === "in_progress";
       const cancelBtn = el("ma-cancel");
-      if (cancelBtn) cancelBtn.disabled = !isRunning;
+      if (cancelBtn) cancelBtn.disabled = !isRunning && !(job?.kind === "squad" && job.issues[0]?.status === "blocked");
       const deleteBtn = el("btn-ma-delete-job");
       if (deleteBtn) deleteBtn.disabled = !job;
 
@@ -1151,7 +1154,10 @@
         badgesWrap.style.alignItems = "center";
 
         const kindBadge = document.createElement("span");
-        if (issue.kind === "synthesis") {
+        if (job.kind === "squad") {
+          kindBadge.className = "ma-badge-pill ma-badge-component";
+          kindBadge.textContent = issue.kind === "root" ? "📋 小队任务" : issue.kind === "squad_leader" ? "👑 队长协调" : "🧩 阶段执行";
+        } else if (issue.kind === "synthesis") {
           kindBadge.className = "ma-badge-pill ma-badge-synthesis";
           kindBadge.textContent = "👑 根因综合";
         } else if (issue.kind === "verification") {
@@ -1168,7 +1174,7 @@
         if (issue.status === "in_progress") {
           statusPill.style.background = "rgba(16, 185, 129, 0.15)";
           statusPill.style.color = "#059669";
-          statusPill.textContent = "🟢 分析中";
+          statusPill.textContent = job.kind === "squad" ? "🟢 执行中" : "🟢 分析中";
         } else if (isWaiting) {
           statusPill.style.background = "rgba(139, 92, 246, 0.15)";
           statusPill.style.color = "#7c3aed";
@@ -1181,6 +1187,8 @@
           statusPill.style.background = "rgba(100, 116, 139, 0.15)";
           statusPill.style.color = "#475569";
           statusPill.textContent = issue.unverified ? "⚠️ 未核验缺口" : "⚪ 完成";
+        } else if (["failed", "cancelled"].includes(issue.status)) {
+          statusPill.textContent = states[issue.status];
         } else {
           statusPill.style.background = "rgba(148, 163, 184, 0.15)";
           statusPill.style.color = "#64748b";
@@ -1224,11 +1232,15 @@
         injectBtn.style.padding = "1px 6px";
         injectBtn.style.fontSize = "10.5px";
         injectBtn.style.marginLeft = "auto";
-        injectBtn.title = "针对此任务快速注入专家线索到协同输入框";
-        injectBtn.textContent = "💬 注入线索";
+        injectBtn.title = job.kind === "squad" ? "针对当前阶段补充讨论" : "针对此任务快速注入专家线索到协同输入框";
+        injectBtn.textContent = job.kind === "squad" ? "💬 补充讨论" : "💬 注入线索";
         injectBtn.onclick = (e) => {
           e.stopPropagation();
-          this.injectContextualGuidance(`[针对任务 #${issue.id} · ${issue.title}] 补充线索: `);
+          if (job.kind === "squad") {
+            this.multiAgentDetailID = issue.id; this.multiAgentUserTabSelected = true; this.multiAgentInspectorTab = "thread";
+            this.renderMultiAgentJob();
+          }
+          this.injectContextualGuidance(`[针对任务 #${issue.id} · ${issue.title}] ${job.kind === "squad" ? "补充讨论" : "补充线索"}: `);
         };
         sub.append(injectBtn);
 
@@ -1250,7 +1262,12 @@
       const viewMode = el("ma-view") ? el("ma-view").value : "tree";
       if (viewMode === "board") {
         container.className = "ma-kanban-board";
-        const columns = [
+        const columns = job.kind === "squad" ? [
+          { key: "todo", title: "📋 待执行", filter: i => i.status === "todo" && !i.dependencies?.length },
+          { key: "running", title: "⚡ 执行中", filter: i => i.status === "in_progress" },
+          { key: "waiting", title: "⏳ 等待 / 阻塞", filter: i => (i.status === "todo" && i.dependencies?.length) || i.status === "blocked" },
+          { key: "done", title: "✅ 已结束", filter: i => ["done", "failed", "cancelled"].includes(i.status) }
+        ] : [
           { key: "todo", title: "📋 待调度 (To Do)", filter: i => i.status === "todo" && i.phase !== "waiting_verification" },
           { key: "analyzing", title: "⚡ 正在推演 (Analyzing)", filter: i => i.status === "in_progress" },
           { key: "peering", title: "🤝 互证/等待中 (Peering)", filter: i => i.phase === "waiting_verification" || i.status === "in_review" },
@@ -1280,8 +1297,9 @@
         });
       } else {
         container.className = "ma-issues";
+        const visibleIDs = new Set(issuesToRender.map(issue => issue.id));
         const walk = (parent, depth) => {
-          issuesToRender.filter(iss => (iss.parent_id || "") === parent).forEach(iss => {
+          issuesToRender.filter(iss => (iss.parent_id && visibleIDs.has(iss.parent_id) ? iss.parent_id : "") === parent).forEach(iss => {
             container.append(buildCard(iss, depth));
             walk(iss.id, depth + 1);
           });
@@ -1613,7 +1631,7 @@
         guidanceList.replaceChildren();
         const guides = job.human_guidance || [];
         const guidanceStats = el("ma-guidance-stats");
-        if (guidanceStats) guidanceStats.textContent = `指导记录 ${guides.length} 条`;
+        if (guidanceStats) guidanceStats.textContent = job.kind === "squad" ? `讨论记录 ${(job.messages || []).length} 条` : `指导记录 ${guides.length} 条`;
 
         if (!guides.length) {
           const emptyP = document.createElement("p");
@@ -1696,11 +1714,11 @@
       }
       const activeRun = selectedRun;
       const latestRun = runs.slice(-1)[0];
-      const messages = (job.messages || []).filter(m => m.from_issue_id === issue.id || m.to_issue_id === issue.id || m.thread_id === issue.id);
+      const messages = (job.messages || []).filter(m => (job.kind === "squad" && issue.kind === "root") || m.from_issue_id === issue.id || m.to_issue_id === issue.id || m.thread_id === issue.id);
       const evidence = issue.kind === "synthesis" ? (job.evidence || []) : (job.evidence || []).filter(item => item.issue_id === issue.id);
 
       // Versioning to prevent excessive re-renders during polling
-      const version = `${job.id}:${issue.id}:${issue.memory_revision}:${issue.status}:${evidence.length}:${runs.length}:${activeRun?.id}:${activeRun?.status}:${this.multiAgentSelectedRunID}:${this.multiAgentInspectorTab}`;
+      const version = `${job.id}:${issue.id}:${issue.memory_revision}:${issue.status}:${messages.length}:${evidence.length}:${runs.length}:${activeRun?.id}:${activeRun?.status}:${this.multiAgentSelectedRunID}:${this.multiAgentInspectorTab}`;
       if (!force && detail.dataset.version === version) {
         this.updateMultiAgentLiveProgress();
         return;
@@ -1727,7 +1745,7 @@
         statusPill.textContent = states[issue.status] || issue.status;
         badgesEl.append(statusPill);
 
-        if (issue.status === "blocked" && issue.attempts < 3) {
+        if (job.kind !== "squad" && issue.status === "blocked" && issue.attempts < 3) {
           const retryBtn = document.createElement("button");
           retryBtn.className = "btn btn-danger btn-xs";
           retryBtn.textContent = "🔄 重试 Issue";
@@ -1776,10 +1794,12 @@
       });
       this.updateMultiAgentDAGRibbonActive();
 
+      if (job.kind === "squad") this.captureSquadDiscussionDraft();
       detail.replaceChildren();
 
       // 3. Render active Tab Content
       if (activeTab === "thread") {
+        if (job.kind === "squad") { this.renderSquadDiscussion(detail, job, issue, messages); return; }
         // === Tab 1: 💬 Multica 协同对话流 ===
         if (!messages.length) {
           const empty = document.createElement("div");
@@ -2076,10 +2096,10 @@
         if (issue.result) {
           const repCard = document.createElement("div");
           repCard.className = "card";
-          repCard.innerHTML = `
-            <div class="card-header"><h5 class="card-title" style="margin:0;font-size:13px;">📋 分析结论报告 (${issue.result.verdict || "结果"})</h5></div>
-            <div class="card-body" style="padding:14px; font-size:13px; line-height:1.6; white-space:pre-wrap;">${issue.result.report || issue.result.summary || "未提供详细报告"}</div>
-          `;
+          const header = document.createElement("div"); header.className = "card-header";
+          header.append(text("h5", job.kind === "squad" ? "📋 阶段交付结果" : `📋 分析结论报告 (${issue.result.verdict || "结果"})`));
+          const body = text("div", issue.result.report || issue.result.summary || "未提供详细报告"); body.className = "card-body"; body.style.whiteSpace = "pre-wrap";
+          repCard.append(header, body);
           findingsWrap.append(repCard);
         }
 
@@ -2088,15 +2108,13 @@
           const memCard = document.createElement("details");
           memCard.className = "card";
           memCard.style.padding = "10px 14px";
-          memCard.innerHTML = `
-            <summary style="font-size:13px;font-weight:600;cursor:pointer;">🧠 查看专家持久化分析记忆 (Memory Rev ${issue.memory_revision})</summary>
-            <pre style="margin-top:10px;font-size:12px;white-space:pre-wrap;">${issue.memory}</pre>
-          `;
+          memCard.append(text("summary", `🧠 查看持久化执行记忆 (Memory Rev ${issue.memory_revision})`));
+          const memory = text("pre", issue.memory); memory.style.whiteSpace = "pre-wrap"; memCard.append(memory);
           findingsWrap.append(memCard);
         }
 
         if (!issue.result && !issue.memory) {
-          findingsWrap.innerHTML = `<div class="ma-empty">当前任务尚未输出诊断结论或分析记忆。</div>`;
+          findingsWrap.append(text("div", job.kind === "squad" ? "当前阶段尚未输出交付结果。" : "当前任务尚未输出诊断结论或分析记忆。"));
         }
         detail.append(findingsWrap);
       } else if (activeTab === "audit") {
@@ -3033,9 +3051,9 @@
         return;
       }
       try {
-        await this.multiAgentRequest(`jobs/${this.multiAgentJob.id}/human-guidance`, "POST", { content });
+        await this.multiAgentRequest(`jobs/${this.multiAgentJob.id}/human-guidance`, "POST", { content, ...(this.multiAgentJob.kind === "squad" ? { issue_id: this.multiAgentDetailID } : {}) });
         if (input) input.value = "";
-        this.showNotification("专家指导已成功注入后续 Agent 思维上下文", "success");
+        this.showNotification(this.multiAgentJob.kind === "squad" ? "讨论已记录；已结束的任务不会自动重新执行。" : "专家指导已成功注入后续 Agent 思维上下文", "success");
         await this.selectMultiAgentJob(this.multiAgentJob.id);
       } catch (err) {
         this.showNotification(err.message, "danger");
