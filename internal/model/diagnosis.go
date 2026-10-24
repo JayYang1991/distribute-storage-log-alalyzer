@@ -4,6 +4,7 @@ import "time"
 
 // DiagnosisConfig is administrator-owned. A job retains its own immutable snapshot.
 type DiagnosisConfig struct {
+	Skills            []DiagnosisSkill   `json:"skills,omitempty"`
 	Revision          int                `json:"revision"`
 	Agents            []DiagnosisAgent   `json:"agents"`
 	Bindings          []DiagnosisBinding `json:"bindings"`
@@ -51,6 +52,7 @@ func (c DiagnosisConfig) GetDebateRoundsLimit() int {
 }
 
 type DiagnosisAgent struct {
+	SkillIDs     []string `json:"skill_ids,omitempty"`
 	ID           string   `json:"id"`
 	Name         string   `json:"name"`
 	Instructions string   `json:"instructions"`
@@ -241,18 +243,18 @@ type WorkflowDiagnosisEvent struct {
 
 // Runtime secrets are never serialized in administrator responses.
 type DiagnosisRuntime struct {
-	ID             string                   `json:"id"`
-	Name           string                   `json:"name"`
-	Approved       bool                     `json:"approved"`
-	Online         bool                     `json:"online"`
+	ID                  string                   `json:"id"`
+	Name                string                   `json:"name"`
+	Approved            bool                     `json:"approved"`
+	Online              bool                     `json:"online"`
 	TokenHash           string                   `json:"-"`
 	ApprovedToken       string                   `json:"-"`
 	RegistrationKeyHash string                   `json:"-"`
 	LastSeen            time.Time                `json:"last_seen"`
-	Platform       string                   `json:"platform,omitempty"`
-	ClientVersion  string                   `json:"client_version,omitempty"`
-	Agents         []DiagnosisCapability    `json:"agents,omitempty"`
-	HostCapability *HostExecutionCapability `json:"host_capability,omitempty"`
+	Platform            string                   `json:"platform,omitempty"`
+	ClientVersion       string                   `json:"client_version,omitempty"`
+	Agents              []DiagnosisCapability    `json:"agents,omitempty"`
+	HostCapability      *HostExecutionCapability `json:"host_capability,omitempty"`
 }
 
 type DiagnosisCapability struct {

@@ -921,6 +921,7 @@
               <fieldset id="ma-config-fields" class="ma-config-fields">
               <div class="ma-toolbar" role="tablist" aria-label="Agent 配置分类">
                 <button class="btn btn-primary btn-sm ma-admin-tab" id="ma-tab-agents" role="tab" aria-selected="true" aria-controls="ma-panel-agents" onclick="app.switchMultiAgentAdminTab('agents')">Agent 专家 <span id="ma-agent-count">0</span></button>
+                <button class="btn btn-secondary btn-sm ma-admin-tab" id="ma-tab-skills" role="tab" aria-selected="false" aria-controls="ma-panel-skills" onclick="app.switchMultiAgentAdminTab('skills')">共享技能库</button>
                 <button class="btn btn-secondary btn-sm ma-admin-tab" id="ma-tab-bindings" role="tab" aria-selected="false" aria-controls="ma-panel-bindings" onclick="app.switchMultiAgentAdminTab('bindings')">组件分工与汇总</button>
                 <button class="btn btn-secondary btn-sm ma-admin-tab" id="ma-tab-runtimes" role="tab" aria-selected="false" aria-controls="ma-panel-runtimes" onclick="app.switchMultiAgentAdminTab('runtimes')">执行环境</button>
               </div>
@@ -956,10 +957,26 @@
                     </div>
                     <label class="ma-field">角色职责与诊断要求（必填）<textarea id="ma-agent-instructions" class="form-control" rows="4" maxlength="32000" placeholder="说明负责的组件、排查步骤、证据要求及需要向其他专家互证的问题。"></textarea></label>
                     <label class="ma-field">专家参考知识<textarea id="ma-agent-knowledge" class="form-control" rows="3" maxlength="64000" placeholder="组件架构、常见故障与已确认的诊断知识（可选）"></textarea></label>
+                    <label class="ma-field">添加共享技能（可多选）<select id="ma-agent-skills" class="form-control" multiple size="4"></select><span class="ma-hint">从共享技能库添加；取消选择即可移除。技能文件随新任务下发并加载。</span></label>
                     <p id="ma-agent-editor-message" role="status"></p>
                     <button class="btn btn-primary btn-sm" id="ma-save-agent" onclick="app.saveMultiAgentExpert()">添加 Agent 到配置</button>
                   </div>
                 </div>
+              </section>
+              <section id="ma-panel-skills" role="tabpanel" aria-labelledby="ma-tab-skills" hidden>
+                <div class="card"><div class="card-header"><h4 class="card-title">共享技能库</h4><button class="btn btn-primary btn-sm" onclick="app.editMultiAgentSkill('')">＋ 创建 Skill</button></div>
+                  <div class="card-body"><p class="ma-hint">创建可复用的技能，分享给多个 Agent。保存后的更新随新诊断任务下发到客户端工作空间；运行中的任务保留原版本。</p><div id="ma-skill-list"></div></div></div>
+                <div class="card" id="ma-skill-editor" hidden><div class="card-body">
+                  <label class="ma-field">技能 ID<input id="ma-skill-id" class="form-control" maxlength="64" placeholder="例如 storage-review（小写字母、数字、连字符）"></label>
+                  <label class="ma-field">技能名称<input id="ma-skill-name" class="form-control" maxlength="100"></label>
+                  <label class="ma-field">适用场景 / 描述<input id="ma-skill-description" class="form-control" maxlength="1000"></label>
+                  <label class="ma-field">SKILL.md 正文<textarea id="ma-skill-content" class="form-control" rows="10" maxlength="32000" placeholder="填写适用场景、检查步骤、执行方法及交付要求。客户端自动添加 name / description 元数据。"></textarea></label>
+                  <label class="ma-field">附属文件（可选，JSON 路径到文本映射）<textarea id="ma-skill-files" class="form-control" rows="3" placeholder='{"references/checklist.md":"检查清单"}'></textarea></label>
+                  <label class="ma-field">分享给 Agent（可多选）<select id="ma-skill-agents" class="form-control" multiple size="4"></select></label>
+                  <p id="ma-skill-message" role="status"></p>
+                  <button class="btn btn-primary btn-sm" onclick="app.saveMultiAgentSkill()">保存共享技能</button>
+                  <button class="btn btn-secondary btn-sm" onclick="document.getElementById('ma-skill-editor').hidden=true">取消</button>
+                </div></div>
               </section>
               <section id="ma-panel-bindings" role="tabpanel" aria-labelledby="ma-tab-bindings" hidden>
                 <div class="card"><div class="card-header"><h4 class="card-title">组件与 Agent 分工</h4></div><div class="card-body">

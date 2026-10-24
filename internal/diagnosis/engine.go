@@ -26,8 +26,22 @@ func ID(prefix string) string {
 }
 
 func ValidateConfig(cfg model.DiagnosisConfig) error {
+	if err := model.ValidateDiagnosisSkills(cfg.Skills); err != nil {
+		return err
+	}
+	skills := map[string]bool{}
+	for _, skill := range cfg.Skills {
+		skills[skill.ID] = true
+	}
 	agents := map[string]bool{}
 	for _, a := range cfg.Agents {
+		selected := map[string]bool{}
+		for _, id := range a.SkillIDs {
+			if !skills[id] || selected[id] {
+				return fmt.Errorf("agent %s references missing or duplicate skill %s", a.ID, id)
+			}
+			selected[id] = true
+		}
 		if len(a.ID) > 80 || len(a.Instructions) > 32000 || len(a.Knowledge) > 64000 {
 			return errors.New("expert configuration exceeds size limit")
 		}
@@ -42,7 +56,7 @@ func ValidateConfig(cfg model.DiagnosisConfig) error {
 		}
 		agents[a.ID] = true
 	}
-	if !agents[cfg.SREAgentID] {
+	if !agents[cfg.SREAgentID] && (len(cfg.Agents) > 0 || cfg.SREAgentID != "") {
 		return errors.New("SRE expert is required")
 	}
 	if cfg.GeneralAgentID != "" && !agents[cfg.GeneralAgentID] {
@@ -97,6 +111,9 @@ func NewJob(owner, archive, symptom string, cfg model.DiagnosisConfig) (*model.D
 func NewJobWithTriage(owner, archive, symptom string, cfg model.DiagnosisConfig, triage *SRETriageResult) (*model.DiagnosisJob, error) {
 	if err := ValidateConfig(cfg); err != nil {
 		return nil, err
+	}
+	if len(cfg.Agents) == 0 {
+		return nil, errors.New("SRE expert is required to start diagnosis")
 	}
 	symptom = strings.TrimSpace(symptom)
 	if symptom == "" {

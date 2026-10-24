@@ -14,6 +14,7 @@ import (
 // Task is the portable execution contract. It never contains credentials or
 // Manager/Worker filesystem paths. Context is bounded before being dispatched.
 type Task struct {
+	Skills          []model.DiagnosisSkill         `json:"skills,omitempty"`
 	JobID           string                         `json:"job_id"`
 	Run             model.DiagnosisRun             `json:"run"`
 	Issue           model.DiagnosisIssue           `json:"issue"`
@@ -47,6 +48,14 @@ type IssueReport struct {
 func MakeTask(j *model.DiagnosisJob, r model.DiagnosisRun) Task {
 	i := Issue(j, r.IssueID)
 	t := Task{JobID: j.ID, Run: r, Issue: *i, Agent: Agent(j, i.AgentID), Symptom: j.Symptom, Workflow: j.Symptom, MaxRetries: j.Config.GetClientMaxRetries()}
+	for _, skill := range j.Config.Skills {
+		for _, id := range t.Agent.SkillIDs {
+			if skill.ID == id {
+				t.Skills = append(t.Skills, skill)
+				break
+			}
+		}
+	}
 	t.WindowStart, t.WindowEnd = j.WindowStart, j.WindowEnd
 	t.Collaborators = Collaborators(j)
 	t.Tools = ToolCatalog()
@@ -496,6 +505,9 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 	// The Manager's catalog travels in every task, including native session
 	// continuations whose system prompt is only sent on their first turn.
 	system := executorInstructions + "\nExpert role:\n" + t.Agent.Instructions + "\nVersioned knowledge snapshot:\n" + t.Agent.Knowledge
+	for _, skill := range t.Skills {
+		system += "\nShared skill: " + skill.Name + " (" + skill.ID + ")\n" + skill.Content
+	}
 	prompt := "Task and previous memory:\n" + string(data)
 	if len(t.ConfiguredFiles) > 0 {
 		prompt += "\n\nConfigured Component Logs: " + strings.Join(t.ConfiguredFiles, ", ") + "\nThese authorized component log files are available locally under $TASK_INPUTS (inputs/) or via request_log_materialization.\n"

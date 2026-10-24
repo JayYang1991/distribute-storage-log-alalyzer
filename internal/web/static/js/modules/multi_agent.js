@@ -2205,7 +2205,7 @@
         }
         if (this.currentUser?.role !== "admin" || this.currentUser.username !== owner) return;
         this.multiAgentConfigOwner = owner;
-        this.multiAgentConfig.agents ||= []; this.multiAgentConfig.bindings ||= [];
+        this.multiAgentConfig.skills ||= []; this.multiAgentConfig.agents ||= []; this.multiAgentConfig.bindings ||= [];
         el("ma-runtime-secret").textContent = ""; el("ma-admin-message").textContent = "";
         this.renderMultiAgentConfig();
         this.switchMultiAgentAdminTab("agents");
@@ -2216,7 +2216,7 @@
 
     switchMultiAgentAdminTab(tab) {
       if (tab === "agents" && this.multiAgentConfig) this.renderMultiAgentExpertList();
-      ["agents", "bindings", "runtimes"].forEach(name => {
+      ["agents", "skills", "bindings", "runtimes"].forEach(name => {
         const active = name === tab;
         el("ma-panel-" + name).hidden = !active;
         const control = el("ma-tab-" + name);
@@ -2262,6 +2262,7 @@
       if (el("ma-job-timeout")) el("ma-job-timeout").value = cfg.job_timeout_hours || 8;
       if (el("ma-debate-rounds")) el("ma-debate-rounds").value = cfg.debate_rounds_limit || 2;
       this.renderMultiAgentExpertList();
+      this.renderMultiAgentSkills();
       const agentName = id => cfg.agents.find(agent => agent.id === id)?.name || id || "未配置";
       const bindings = el("ma-bindings"); bindings.replaceChildren();
       cfg.bindings.forEach((binding, idx) => {
@@ -2307,6 +2308,69 @@
       this.renderMultiAgentConfigState();
     },
 
+    renderMultiAgentSkills() {
+      const list = el("ma-skill-list"); list.replaceChildren();
+      const cfg = this.multiAgentConfig;
+      if (!(cfg.skills || []).length) list.append(text("p", "暂无共享技能，点击“创建 Skill”开始。"));
+      (cfg.skills || []).forEach(skill => {
+        const card = document.createElement("div"); card.className = "card card-body";
+        card.append(text("h4", `${skill.name} (${skill.id})`), text("p", skill.description));
+        const members = cfg.agents.filter(agent => (agent.skill_ids || []).includes(skill.id));
+        card.append(text("p", "已分享：" + (members.map(agent => agent.name || agent.id).join("、") || "尚未添加到 Agent")));
+        const actions = document.createElement("div"); actions.className = "ma-actions";
+        actions.append(button("编辑 / 分享", () => this.editMultiAgentSkill(skill.id)), button("删除技能", async () => {
+          if (!confirm(`删除技能“${skill.name}”并移除所有 Agent 绑定？`)) return;
+          this.multiAgentConfigDirty = true;
+          cfg.skills = cfg.skills.filter(item => item.id !== skill.id);
+          cfg.agents.forEach(agent => { agent.skill_ids = (agent.skill_ids || []).filter(id => id !== skill.id); });
+          el("ma-skill-editor").hidden = true;
+          await this.publishMultiAgentConfig(); this.renderMultiAgentConfig();
+        }));
+        card.append(actions); list.append(card);
+      });
+    },
+
+    editMultiAgentSkill(id) {
+      const cfg = this.multiAgentConfig;
+      const skill = (cfg.skills || []).find(item => item.id === id);
+      el("ma-skill-editor").hidden = false;
+      el("ma-skill-id").value = skill?.id || ""; el("ma-skill-id").disabled = !!skill;
+      el("ma-skill-name").value = skill?.name || "";
+      el("ma-skill-description").value = skill?.description || "";
+      el("ma-skill-content").value = skill?.content || "";
+      el("ma-skill-files").value = JSON.stringify(skill?.files || {}, null, 2);
+      el("ma-skill-message").textContent = "";
+      const select = el("ma-skill-agents"); select.replaceChildren();
+      cfg.agents.forEach(agent => {
+        const option = text("option", agent.name || agent.id); option.value = agent.id;
+        option.selected = (agent.skill_ids || []).includes(id); select.append(option);
+      });
+      el("ma-skill-name").focus();
+    },
+
+    async saveMultiAgentSkill() {
+      const cfg = this.multiAgentConfig;
+      try {
+        const skill = { id: el("ma-skill-id").value.trim(), name: el("ma-skill-name").value.trim(), description: el("ma-skill-description").value.trim(), content: el("ma-skill-content").value, files: JSON.parse(el("ma-skill-files").value || "{}") };
+        if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(skill.id) || !skill.name || !skill.content.trim()) throw new Error("请填写合法技能 ID、名称和 SKILL.md 正文。");
+        if (!skill.files || Array.isArray(skill.files) || typeof skill.files !== "object" || Object.values(skill.files).some(value => typeof value !== "string")) throw new Error("附属文件必须是路径到文本的 JSON 对象。");
+        cfg.skills ||= [];
+        const index = cfg.skills.findIndex(item => item.id === skill.id);
+        if (index >= 0 && !el("ma-skill-id").disabled) throw new Error("技能 ID 已存在，请通过编辑更新。");
+        const selected = Array.from(el("ma-skill-agents").selectedOptions).map(option => option.value);
+        this.multiAgentConfigDirty = true;
+        if (index >= 0) cfg.skills[index] = skill; else cfg.skills.push(skill);
+        cfg.agents.forEach(agent => {
+          agent.skill_ids = (agent.skill_ids || []).filter(id => id !== skill.id);
+          if (selected.includes(agent.id)) agent.skill_ids.push(skill.id);
+        });
+        await this.publishMultiAgentConfig();
+        if (!this.multiAgentConfigDirty) el("ma-skill-editor").hidden = true;
+        else el("ma-skill-message").textContent = "技能尚未保存，请处理下方配置错误后重试同步。";
+        this.renderMultiAgentConfig();
+      } catch (error) { el("ma-skill-message").textContent = error.message; }
+    },
+
     generateMultiAgentExpertID() {
       const existing = new Set((this.multiAgentConfig?.agents || []).map(a => a.id));
       let id = "";
@@ -2342,7 +2406,8 @@
         const assignments = cfg.bindings.filter(binding => binding.agent_id === agent.id || binding.fallback_agent_id === agent.id).map(binding => binding.component + (binding.fallback_agent_id === agent.id ? "（备用）" : ""));
         if (cfg.sre_agent_id === agent.id) assignments.push("SRE 汇总");
         if (cfg.general_agent_id === agent.id) assignments.push("通用兜底");
-        row.append(text("td", assignments.join("、") || "待分配组件"));
+        const skillNames = (agent.skill_ids || []).map(id => cfg.skills?.find(skill => skill.id === id)?.name || id);
+        row.append(text("td", (assignments.join("、") || "待分配组件") + (skillNames.length ? " · 技能：" + skillNames.join("、") : "")));
         const actions = document.createElement("td"); const group = document.createElement("div"); group.className = "ma-actions";
         group.append(button("编辑", () => this.editMultiAgentExpert(agent.id)), button("移除", () => this.removeMultiAgentExpert(agent.id))); actions.append(group); row.append(actions); agents.append(row);
       });
@@ -2367,6 +2432,11 @@
         if (regenBtn) regenBtn.style.display = "inline-block";
       }
 
+      const skillSelect = el("ma-agent-skills"); skillSelect.replaceChildren();
+      (this.multiAgentConfig.skills || []).forEach(skill => {
+        const option = text("option", `${skill.name} · ${skill.id}`); option.value = skill.id;
+        option.selected = (agent?.skill_ids || []).includes(skill.id); skillSelect.append(option);
+      });
       el("ma-agent-name").value = agent?.name || "";
       el("ma-agent-instructions").value = agent?.instructions || "";
       el("ma-agent-knowledge").value = agent?.knowledge || "";
@@ -2517,6 +2587,7 @@
           executorId = el("ma-agent-local-executor")?.value?.trim() || "";
         }
       }
+      agent.skill_ids = Array.from(el("ma-agent-skills").selectedOptions).map(option => option.value);
       agent.executor_id = executorId;
       if (agent.executor === "remote") agent.runtime_ids = Array.from(el("ma-agent-runtimes").selectedOptions).map(option => option.value);
       const error = !agent.id || !agent.instructions ? "请填写 Agent ID 和角色职责。" : !this.multiAgentEditingID && cfg.agents.some(item => item.id === agent.id) ? "该 Agent ID 已存在，请使用不同 ID；修改已有 Agent 请点击列表中的编辑。" : agent.executor === "remote" && !agent.runtime_ids.length ? "请选择至少一个远程执行环境，或先在“执行环境”注册客户端。" : "";
@@ -2865,7 +2936,7 @@
       if (this.multiAgentPublishing) return;
       if (!el("ma-agent-editor").hidden) { el("ma-admin-message").textContent = "请先添加 / 保存正在编辑的 Agent，或取消编辑后再发布配置。"; return; }
       this.captureMultiAgentPolicy();
-      if (!this.multiAgentConfig.agents.length || !this.multiAgentConfig.sre_agent_id) { el("ma-admin-message").textContent = "请至少添加一个 Agent，并选择 SRE 汇总 Agent。"; return; }
+      if (this.multiAgentConfig.agents.length && !this.multiAgentConfig.sre_agent_id) { el("ma-admin-message").textContent = "请至少添加一个 Agent，并选择 SRE 汇总 Agent。"; return; }
       this.multiAgentPublishing = true; el("ma-publish-config").disabled = true; el("ma-config-fields").disabled = true;
       try {
         this.multiAgentConfig = await this.multiAgentRequest("config", "PUT", this.multiAgentConfig);

@@ -485,6 +485,11 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		return
 	}
 
+	if err := InstallTaskSkills(ws, t.Skills); err != nil {
+		_ = c.call(ctx, "fail", map[string]interface{}{"job_id": t.JobID, "issue_id": t.Issue.ID, "run_id": t.Run.ID, "error": "skill installation failed: " + err.Error()}, nil)
+		_ = ws.Cleanup()
+		return
+	}
 	cleaner := NewTaskCleaner(c)
 	procRuntime := NewDefaultHostProcessRuntime()
 	broker := NewTaskBroker(c, ws)
@@ -522,6 +527,9 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	precheckLog.WriteString(fmt.Sprintf("[PRECHECK] 关联任务: Job=%s, Issue=%s (%s), Run=%s (第 %d 次尝试)\n", t.JobID, t.Issue.ID, t.Issue.Title, t.Run.ID, t.Issue.Attempts))
 	precheckLog.WriteString(fmt.Sprintf("[PRECHECK] 诊断专家: %s (ID: %s, 执行器: %s [%s])\n", t.Agent.Name, t.Agent.ID, execID, execKind))
 	precheckLog.WriteString(fmt.Sprintf("[PRECHECK] 任务工作空间: %s\n", ws.RootDir))
+	for _, skill := range t.Skills {
+		precheckLog.WriteString(fmt.Sprintf("[PRECHECK] 已加载共享技能: %s (%s) -> %s\n", skill.Name, skill.ID, filepath.Join(ws.WorkspaceDir, ".agents", "skills", skill.ID, "SKILL.md")))
+	}
 	precheckLog.WriteString(fmt.Sprintf("  • inputs/     : %s\n", ws.InputsDir))
 	precheckLog.WriteString(fmt.Sprintf("  • workspace/  : %s\n", ws.WorkspaceDir))
 	precheckLog.WriteString(fmt.Sprintf("  • outputs/    : %s\n", ws.OutputsDir))
