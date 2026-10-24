@@ -1,0 +1,60 @@
+package manager
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"dist-log-analyzer/internal/diagnosis"
+	"dist-log-analyzer/internal/model"
+)
+
+func TestAgentDesignAPI(t *testing.T) {
+	s, _ := diagnosisServer(t)
+	if w := diagnosisRequest(s, "GET", "config/agent-design", "", nil); w.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated: %d", w.Code)
+	}
+	w := diagnosisRequest(s, "GET", "config/agent-design", "admin-token", nil)
+	var assistants []model.DiagnosisAgent
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &assistants) != nil || len(assistants) != 2 || assistants[0].ID == assistants[1].ID {
+		t.Fatalf("presets: %d %s", w.Code, w.Body)
+	}
+	if w := diagnosisRequest(s, "DELETE", "config/agent-design", "admin-token", nil); w.Code != 405 {
+		t.Fatalf("method: %d", w.Code)
+	}
+	calls := 0
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			http.NotFound(w, r)
+			return
+		}
+		calls++
+		answer := `{"name":"磁盘专家","instructions":"检查证据与反证","knowledge":"","skill_ids":[]}`
+		if calls == 2 {
+			answer = `{"approved":true,"summary":"职责明确，可检查证据","issues":[]}`
+		}
+		payload, _ := json.Marshal(map[string]interface{}{"choices": []map[string]interface{}{{"delta": map[string]string{"content": answer}, "finish_reason": "stop"}}})
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", payload)
+	}))
+	defer mock.Close()
+	if err := s.store.SaveUserAIConfig("admin", &model.AIConfig{Enabled: true, Provider: "ollama", BaseURL: mock.URL, Model: "mock", ContextWindow: 32768}); err != nil {
+		t.Fatal(err)
+	}
+	w = diagnosisRequest(s, "POST", "config/agent-design", "admin-token", map[string]interface{}{"description": "分析磁盘慢"})
+	var result diagnosis.AgentDesignResult
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || !result.Review.Approved || calls != 2 {
+		t.Fatalf("generate: %d %s calls=%d", w.Code, w.Body, calls)
+	}
+	cfg, err := s.store.GetDiagnosisConfig()
+	if err != nil || cfg.Revision != 0 || len(cfg.Agents) != 0 {
+		t.Fatalf("generation persisted configuration: %+v %v", cfg, err)
+	}
+	w = diagnosisRequest(s, "POST", "config/agent-design", "admin-token", map[string]string{"description": strings.Repeat("a", 8001)})
+	if w.Code != 400 || calls != 2 {
+		t.Fatalf("oversized input: %d, calls=%d", w.Code, calls)
+	}
+}

@@ -10,6 +10,7 @@ function browser() {
     get value() { return this.tag === "select" && this.children.length ? (this.children.find(option => option.selected)?.value || this.children[0]?.value || "") : this._value; }
     set value(value) { this._value = String(value); if (this.tag === "select") this.children.forEach(option => { option.selected = option.value === String(value); }); }
     get selectedOptions() { return this.children.filter(option => option.selected); }
+    get options() { return this.children; }
     get firstChild() { return this.children[0]; }
     get childElementCount() { return this.children.length; }
     append(...nodes) { this.children.push(...nodes); }
@@ -30,6 +31,7 @@ function browser() {
   const context = { window: { app: {} }, localStorage: { getItem: () => null }, document: { addEventListener() {}, getElementById: get, createElement: tag => new Element(tag), querySelectorAll: selector => [...elements.values()].filter(element => selector.split(".").filter(Boolean).every(name => element.classes.has(name))) }, console, setTimeout: callback => { timers.add(callback); return callback; }, clearTimeout: timer => timers.delete(timer) };
   context.document.querySelector = selector => context.document.querySelectorAll(selector)[0] || null;
   context.document.body = new Element("body");
+  context.AbortController = AbortController;
   vm.createContext(context);
   for (const module of ["core", "rules", "multi_agent"]) vm.runInContext(fs.readFileSync(path.join(__dirname, `../../internal/web/static/js/modules/${module}.js`), "utf8"), context);
   const app = context.window.app;
@@ -155,6 +157,42 @@ async function run() {
   const workflow = browser(); workflow.get("modal-workflow-ai").classes.add("active");
   await workflow.app.openMultiAgentCenter();
   assert.equal(workflow.get("modal-workflow-ai").classList.contains("active"), false, "workflow progress shortcut must release the underlying page");
-  console.log("Multi-agent admin: multiple experts, duplicate guard, editing, bindings, remote selection, publish/reopen, draft recovery and permission checks passed");
+  const design = browser(); await design.app.openMultiAgentAdmin();
+  design.app.editMultiAgentExpert("");
+  const designGet = design.get;
+  designGet("ma-agent-id").value = "keep-id";
+  designGet("ma-agent-executor").value = "remote";
+  designGet("ma-agent-design-description").value = "分析磁盘慢";
+  const designResult = { draft: { name: "磁盘专家", instructions: "检查证据与反证", knowledge: "", skill_ids: [], assumptions: ["日志可用"], missing: ["设备健康信息"] }, review: { approved: true, summary: "审核通过", issues: [] } };
+  let designCalls = 0;
+  design.app.multiAgentRequest = async endpoint => {
+    assert.equal(endpoint, "config/agent-design", "generation must not publish config");
+    designCalls++; return designResult;
+  };
+  await design.app.generateMultiAgentExpertDraft();
+  assert.equal(designGet("ma-agent-instructions").value, "", "generation must not overwrite fields before apply");
+  designGet("ma-agent-name").value = "手动修改";
+  design.app.applyMultiAgentExpertDraft();
+  assert.equal(designGet("ma-agent-name").value, "手动修改", "stale draft must not overwrite edits");
+  await design.app.generateMultiAgentExpertDraft();
+  design.app.applyMultiAgentExpertDraft();
+  assert.equal(designGet("ma-agent-instructions").value, designResult.draft.instructions);
+  assert.equal(designGet("ma-agent-id").value, "keep-id");
+  assert.equal(designGet("ma-agent-executor").value, "remote");
+  designResult.review = { approved: false, summary: "缺少步骤", issues: ["补充排查方法"] };
+  await design.app.generateMultiAgentExpertDraft();
+  assert.equal(designGet("ma-agent-design-apply").disabled, true);
+  designGet("ma-agent-instructions").value = "保留原职责";
+  design.app.applyMultiAgentExpertDraft();
+  assert.equal(designGet("ma-agent-instructions").value, "保留原职责");
+  let resolveDesign;
+  design.app.multiAgentRequest = () => new Promise(resolve => { resolveDesign = resolve; });
+  const pendingDesign = design.app.generateMultiAgentExpertDraft();
+  design.app.closeMultiAgentExpertEditor();
+  resolveDesign(designResult); await pendingDesign;
+  assert.equal(design.app.multiAgentDesignResult, null, "late response after closing must be ignored");
+  assert.equal(designGet("ma-agent-design-preview").hidden, true);
+  assert.equal(designCalls, 3);
+  console.log("Multi-agent admin: expert CRUD, routing, permissions, reviewed draft application and stale response guards passed");
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });

@@ -13,6 +13,9 @@
     multiAgentConfig: null,
     multiAgentConfigDirty: false,
     multiAgentEditingID: null,
+    multiAgentDesignResult: null,
+    multiAgentDesignRequest: null,
+    multiAgentDesignSnapshot: null,
     multiAgentEditingBindingIndex: -1,
     multiAgentPreviewFilter: "all",
     multiAgentPreviewPage: 1,
@@ -2847,6 +2850,7 @@
     },
 
     editMultiAgentExpert(id) {
+      this.resetMultiAgentExpertDesign();
       const agent = this.multiAgentConfig.agents.find(item => item.id === id);
       this.multiAgentEditingID = agent?.id || null;
       el("ma-agent-editor").hidden = false;
@@ -2882,8 +2886,93 @@
     },
 
     closeMultiAgentExpertEditor() {
+      this.resetMultiAgentExpertDesign();
       el("ma-agent-editor").hidden = true;
       this.multiAgentEditingID = null;
+    },
+
+    resetMultiAgentExpertDesign() {
+      if (this.multiAgentDesignRequest) this.multiAgentDesignRequest.abort();
+      this.multiAgentDesignRequest = null;
+      this.multiAgentDesignResult = null;
+      this.multiAgentDesignSnapshot = null;
+      el("ma-agent-design-description").value = "";
+      el("ma-agent-design-status").textContent = "";
+      el("ma-agent-design-preview").hidden = true;
+      el("ma-agent-design-apply").disabled = true;
+      el("ma-agent-design-generate").disabled = false;
+    },
+
+    captureMultiAgentExpertDraft() {
+      return {
+        name: el("ma-agent-name").value,
+        instructions: el("ma-agent-instructions").value,
+        knowledge: el("ma-agent-knowledge").value,
+        skill_ids: Array.from(el("ma-agent-skills").selectedOptions).map(option => option.value),
+      };
+    },
+
+    async generateMultiAgentExpertDraft() {
+      const description = el("ma-agent-design-description").value.trim();
+      if (!description) {
+        el("ma-agent-design-status").textContent = "请先简单描述这个 Agent 要完成的任务。";
+        return;
+      }
+      if (this.multiAgentDesignRequest) this.multiAgentDesignRequest.abort();
+      const controller = new AbortController();
+      this.multiAgentDesignRequest = controller;
+      this.multiAgentDesignResult = null;
+      this.multiAgentDesignSnapshot = JSON.stringify(this.captureMultiAgentExpertDraft());
+      el("ma-agent-design-preview").hidden = true;
+      el("ma-agent-design-apply").disabled = true;
+      el("ma-agent-design-generate").disabled = true;
+      el("ma-agent-design-status").textContent = "设计专家正在生成草稿，随后由审核专家独立审核，请稍候…";
+      try {
+        const result = await this.multiAgentRequest("config/agent-design", "POST", {
+          description, current: this.captureMultiAgentExpertDraft(),
+        }, { signal: controller.signal });
+        if (this.multiAgentDesignRequest !== controller) return;
+        this.multiAgentDesignResult = result;
+        const draft = result.draft;
+        const skillNames = (draft.skill_ids || []).map(id => this.multiAgentConfig.skills?.find(skill => skill.id === id)?.name || id);
+        el("ma-agent-design-draft").value = `${draft.name}\n\n${draft.instructions}\n\n参考知识：\n${draft.knowledge || "无"}\n\n关联技能：${skillNames.join("、") || "无"}`;
+        el("ma-agent-design-review").textContent = `${result.review.approved ? "审核通过" : "审核未通过"}：${result.review.summary}\n${(result.review.issues || []).join("\n")}`;
+        el("ma-agent-design-notes").textContent = `假设：\n${(draft.assumptions || []).join("\n") || "无"}\n待补充：\n${(draft.missing || []).join("\n") || "无"}`;
+        el("ma-agent-design-preview").hidden = false;
+        el("ma-agent-design-apply").disabled = !result.review.approved;
+        el("ma-agent-design-status").textContent = result.review.approved ? "生成与审核完成，可回填草稿。" : "请根据审核意见补充需求后重新生成。";
+      } catch (error) {
+        if (this.multiAgentDesignRequest === controller && error.name !== "AbortError") {
+          el("ma-agent-design-status").textContent = "生成或审核失败：" + error.message;
+        }
+      } finally {
+        if (this.multiAgentDesignRequest === controller) {
+          this.multiAgentDesignRequest = null;
+          el("ma-agent-design-generate").disabled = false;
+        }
+      }
+    },
+
+    applyMultiAgentExpertDraft() {
+      const result = this.multiAgentDesignResult;
+      if (!result?.review.approved) return;
+      if (JSON.stringify(this.captureMultiAgentExpertDraft()) !== this.multiAgentDesignSnapshot) {
+        el("ma-agent-design-status").textContent = "表单已修改，请重新生成并审核，避免覆盖您的修改。";
+        return;
+      }
+      const draft = result.draft;
+      const selected = new Set(draft.skill_ids || []);
+      if ([...selected].some(id => !this.multiAgentConfig.skills?.some(skill => skill.id === id))) {
+        el("ma-agent-design-status").textContent = "关联技能已变更，请重新生成并审核。";
+        return;
+      }
+      el("ma-agent-name").value = draft.name;
+      el("ma-agent-instructions").value = draft.instructions;
+      el("ma-agent-knowledge").value = draft.knowledge || "";
+      Array.from(el("ma-agent-skills").options).forEach(option => { option.selected = selected.has(option.value); });
+      el("ma-agent-design-apply").disabled = true;
+      this.multiAgentDesignResult = null;
+      el("ma-agent-design-status").textContent = "已回填审核通过的草稿。请检查后保存 Agent 配置。";
     },
 
     toggleMultiAgentExecutor() {

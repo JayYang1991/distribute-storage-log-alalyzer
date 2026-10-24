@@ -956,6 +956,22 @@
                         <input id="ma-agent-custom-executor-input" class="form-control" style="display: none; margin-top: 4px;" placeholder="输入自定义执行器 ID（例如 codex、opencode）">
                       </label>
                     </div>
+                    <div class="card">
+                      <div class="card-header"><h4 class="card-title">AI 生成职责与能力</h4><span class="badge">系统预置助手</span></div>
+                      <div class="card-body">
+                        <p class="ma-hint">Agent 设计专家：将简单需求展开为职责、能力边界、执行步骤和输出要求。Agent 审核专家：独立检查需求覆盖、可执行性及技能依赖。使用当前管理员的 AI 模型，依次生成和审核。</p>
+                        <label class="ma-field">描述这个 Agent 要做什么<textarea id="ma-agent-design-description" class="form-control" rows="2" maxlength="2500" placeholder="例如：分析存储集群磁盘慢，区分设备、链路和负载问题，并给出证据与下一步建议。"></textarea></label>
+                        <button type="button" class="btn btn-secondary btn-sm" id="ma-agent-design-generate" onclick="app.generateMultiAgentExpertDraft()">AI 生成职责与能力</button>
+                        <p id="ma-agent-design-status" role="status" aria-live="polite"></p>
+                        <div id="ma-agent-design-preview" hidden>
+                          <label class="ma-field">生成草稿<textarea id="ma-agent-design-draft" class="form-control" rows="9" readonly></textarea></label>
+                          <p id="ma-agent-design-review" class="ma-multiline"></p>
+                          <p id="ma-agent-design-notes" class="ma-multiline"></p>
+                          <button type="button" class="btn btn-secondary btn-sm" id="ma-agent-design-apply" onclick="app.applyMultiAgentExpertDraft()" disabled>回填已审核草稿</button>
+                          <span class="ma-hint">回填后可以继续编辑，点击下方保存按钮才会保存配置。</span>
+                        </div>
+                      </div>
+                    </div>
                     <label class="ma-field">角色职责与诊断要求（必填）<textarea id="ma-agent-instructions" class="form-control" rows="4" maxlength="32000" placeholder="说明负责的组件、排查步骤、证据要求及需要向其他专家互证的问题。"></textarea></label>
                     <label class="ma-field">专家参考知识<textarea id="ma-agent-knowledge" class="form-control" rows="3" maxlength="64000" placeholder="组件架构、常见故障与已确认的诊断知识（可选）"></textarea></label>
                     <label class="ma-field">添加共享技能（可多选）<select id="ma-agent-skills" class="form-control" multiple size="4"></select><span class="ma-hint">从共享技能库添加；取消选择即可移除。技能文件随新任务下发并加载。</span></label>

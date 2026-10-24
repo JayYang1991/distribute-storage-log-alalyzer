@@ -350,6 +350,10 @@ func (s *Server) canViewDiagnosis(u *model.User, j *model.DiagnosisJob) bool {
 }
 
 func (s *Server) handleDiagnosisAdmin(w http.ResponseWriter, r *http.Request, parts []string, u *model.User) {
+	if parts[0] == "config" && len(parts) == 2 && parts[1] == "agent-design" {
+		s.handleAgentDesign(w, r, u)
+		return
+	}
 	if parts[0] == "config" && len(parts) == 2 && parts[1] == "preview-file-access" {
 		s.handleDiagnosisFileAccessPreview(w, r, u)
 		return
