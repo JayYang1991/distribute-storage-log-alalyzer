@@ -207,6 +207,64 @@ async function run() {
   assert.equal(design.app.multiAgentDesignResult, null, "late response after closing must be ignored");
   assert.equal(designGet("ma-agent-design-preview").hidden, true);
   assert.equal(designCalls, 4);
-  console.log("Multi-agent admin: expert CRUD, routing, permissions, reviewed draft application and stale response guards passed");
+  const skillDesign = browser(); await skillDesign.app.openMultiAgentAdmin();
+  await skillDesign.add("skill-owner");
+  skillDesign.app.editMultiAgentSkill("");
+  const skillGet = skillDesign.get;
+  skillGet("ma-skill-agents").children[0].selected = true;
+  skillGet("ma-skill-design-description").value = "创建磁盘检查 Skill";
+  const skillResult = {
+    draft: { id: "disk-check", name: "磁盘检查", description: "磁盘排查", content: "使用 references/check.md 收集证据", files: { "references/check.md": "检查清单" }, assumptions: [], missing: [] },
+    review: { approved: true, summary: "通过", issues: [] },
+    rounds: [{ round: 1, review: { approved: false, summary: "缺少引用", issues: ["引用检查清单"] } }, { round: 2, review: { approved: true, summary: "通过", issues: [] } }],
+    stop_reason: "approved",
+  };
+  let skillCalls = 0;
+  skillDesign.app.multiAgentRequest = async (endpoint, method, body) => {
+    assert.equal(endpoint, "config/skill-design", "generation must not save config");
+    assert.equal(body.editing_id, "");
+    skillCalls++; return skillResult;
+  };
+  await skillDesign.app.generateMultiAgentSkillDraft();
+  assert.equal(skillGet("ma-skill-content").value, "");
+  assert(skillGet("ma-skill-design-history").textContent.includes("引用检查清单"));
+  skillGet("ma-skill-name").value = "手动编辑";
+  skillDesign.app.applyMultiAgentSkillDraft();
+  assert.equal(skillGet("ma-skill-name").value, "手动编辑", "stale skill draft must not overwrite edits");
+  await skillDesign.app.generateMultiAgentSkillDraft();
+  skillDesign.app.applyMultiAgentSkillDraft();
+  assert.equal(skillGet("ma-skill-id").value, "disk-check");
+  assert.equal(skillGet("ma-skill-content").value, skillResult.draft.content);
+  assert.equal(JSON.parse(skillGet("ma-skill-files").value)["references/check.md"], "检查清单");
+  assert.equal(skillGet("ma-skill-agents").selectedOptions.length, 1, "AI must preserve sharing selection");
+  assert.equal(skillDesign.app.multiAgentConfig.skills?.length || 0, 0, "applying must not publish skill");
+  skillResult.review = { approved: false, summary: "仍缺少步骤", issues: ["补充验证"] };
+  skillResult.stop_reason = "max_rounds";
+  await skillDesign.app.generateMultiAgentSkillDraft();
+  assert.equal(skillGet("ma-skill-design-apply").disabled, true);
+  assert(skillGet("ma-skill-design-status").textContent.includes("达到轮次上限"));
+  skillDesign.app.applyMultiAgentSkillDraft();
+  assert.equal(skillGet("ma-skill-content").value, skillResult.draft.content);
+  skillGet("ma-skill-files").value = "invalid JSON";
+  await skillDesign.app.generateMultiAgentSkillDraft();
+  assert.equal(skillCalls, 3, "invalid supporting file JSON must not reach API");
+  skillGet("ma-skill-files").value = "{}";
+  let resolveSkill;
+  skillDesign.app.multiAgentRequest = () => new Promise(resolve => { resolveSkill = resolve; });
+  const pendingSkill = skillDesign.app.generateMultiAgentSkillDraft();
+  skillDesign.app.closeMultiAgentSkillEditor();
+  resolveSkill(skillResult); await pendingSkill;
+  assert.equal(skillDesign.app.multiAgentSkillDesignResult, null);
+  assert.equal(skillGet("ma-skill-design-preview").hidden, true);
+  skillDesign.app.multiAgentConfig.skills = [{ ...skillResult.draft }];
+  skillDesign.app.editMultiAgentSkill("disk-check");
+  skillGet("ma-skill-design-description").value = "改进现有技能";
+  skillResult.review = { approved: true, summary: "通过", issues: [] };
+  skillDesign.app.multiAgentRequest = async (endpoint, method, body) => { assert.equal(body.editing_id, "disk-check"); return skillResult; };
+  await skillDesign.app.generateMultiAgentSkillDraft();
+  skillDesign.app.applyMultiAgentSkillDraft();
+  assert.equal(skillGet("ma-skill-id").value, "disk-check");
+  assert.equal(skillGet("ma-skill-id").disabled, true);
+  console.log("Multi-agent admin: experts, skills, reviewed draft application, sharing preservation and stale response guards passed");
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });

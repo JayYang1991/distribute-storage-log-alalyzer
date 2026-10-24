@@ -138,6 +138,11 @@ func designAgentRound(ctx context.Context, assistants []model.DiagnosisAgent, de
 	if err := ctx.Err(); err != nil {
 		return result.Draft, result.Review, err
 	}
+	result.Review, err = parseDesignReview(raw)
+	return result.Draft, result.Review, err
+}
+
+func parseDesignReview(raw string) (AgentDesignReview, error) {
 	// A missing approval flag must never be treated as approval.
 	var review struct {
 		Approved *bool    `json:"approved"`
@@ -145,13 +150,12 @@ func designAgentRound(ctx context.Context, assistants []model.DiagnosisAgent, de
 		Issues   []string `json:"issues"`
 	}
 	if err := decodeAgentDesignJSON(raw, &review); err != nil {
-		return result.Draft, result.Review, fmt.Errorf("审核结果格式错误：%w", err)
+		return AgentDesignReview{}, fmt.Errorf("审核结果格式错误：%w", err)
 	}
 	if review.Approved == nil || strings.TrimSpace(review.Summary) == "" || len(review.Summary) > 8000 || !validDesignNotes(review.Issues) || (*review.Approved && len(review.Issues) > 0) || (!*review.Approved && len(review.Issues) == 0) {
-		return result.Draft, result.Review, errors.New("审核结果缺少明确结论或问题清单与结论矛盾")
+		return AgentDesignReview{}, errors.New("审核结果缺少明确结论或问题清单与结论矛盾")
 	}
-	result.Review = AgentDesignReview{*review.Approved, review.Summary, review.Issues}
-	return result.Draft, result.Review, nil
+	return AgentDesignReview{*review.Approved, review.Summary, review.Issues}, nil
 }
 
 func decodeAgentDesignJSON(raw string, out interface{}) error {

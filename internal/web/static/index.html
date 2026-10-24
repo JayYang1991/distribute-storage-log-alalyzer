@@ -1013,6 +1013,23 @@
                 <div class="card"><div class="card-header"><h4 class="card-title">共享技能库</h4><button class="btn btn-primary btn-sm" onclick="app.editMultiAgentSkill('')">＋ 创建 Skill</button></div>
                   <div class="card-body"><p class="ma-hint">创建可复用的技能，分享给多个 Agent。保存后的更新随新诊断任务下发到客户端工作空间；运行中的任务保留原版本。</p><div id="ma-skill-list"></div></div></div>
                 <div class="card" id="ma-skill-editor" hidden><div class="card-body">
+                  <div class="card">
+                    <div class="card-header"><h4 class="card-title">AI 生成 Skill</h4><span class="badge">系统预置助手</span></div>
+                    <div class="card-body">
+                      <p class="ma-hint">Skill 创建专家生成适用场景、SKILL.md 正文和必要附属文件；Skill 审核专家独立审核，未通过时自动打回修改再审。最多 5 轮、10 分钟，仅通过的草稿可以回填。</p>
+                      <label class="ma-field">描述 Skill 的目标与要求<textarea id="ma-skill-design-description" class="form-control" rows="2" maxlength="2500" placeholder="例如：创建磁盘延迟排查技能，包含证据收集、反证步骤、检查清单和报告格式。"></textarea></label>
+                      <button type="button" class="btn btn-secondary btn-sm" id="ma-skill-design-generate" onclick="app.generateMultiAgentSkillDraft()">AI 生成 Skill</button>
+                      <p id="ma-skill-design-status" role="status" aria-live="polite"></p>
+                      <div id="ma-skill-design-preview" hidden>
+                        <label class="ma-field">生成草稿<textarea id="ma-skill-design-draft" class="form-control" rows="10" readonly></textarea></label>
+                        <p id="ma-skill-design-review" class="ma-multiline"></p>
+                        <p id="ma-skill-design-history" class="ma-multiline"></p>
+                        <p id="ma-skill-design-notes" class="ma-multiline"></p>
+                        <button type="button" class="btn btn-secondary btn-sm" id="ma-skill-design-apply" onclick="app.applyMultiAgentSkillDraft()" disabled>回填已审核草稿</button>
+                        <span class="ma-hint">回填后可编辑，点击“保存共享技能”才会保存。生成的脚本不会自动执行。</span>
+                      </div>
+                    </div>
+                  </div>
                   <label class="ma-field">技能 ID<input id="ma-skill-id" class="form-control" maxlength="64" placeholder="例如 storage-review（小写字母、数字、连字符）"></label>
                   <label class="ma-field">技能名称<input id="ma-skill-name" class="form-control" maxlength="100"></label>
                   <label class="ma-field">适用场景 / 描述<input id="ma-skill-description" class="form-control" maxlength="1000"></label>
@@ -1021,7 +1038,7 @@
                   <label class="ma-field">分享给 Agent（可多选）<select id="ma-skill-agents" class="form-control" multiple size="4"></select></label>
                   <p id="ma-skill-message" role="status"></p>
                   <button class="btn btn-primary btn-sm" onclick="app.saveMultiAgentSkill()">保存共享技能</button>
-                  <button class="btn btn-secondary btn-sm" onclick="document.getElementById('ma-skill-editor').hidden=true">取消</button>
+                  <button class="btn btn-secondary btn-sm" onclick="app.closeMultiAgentSkillEditor()">取消</button>
                 </div></div>
               </section>
               <section id="ma-panel-bindings" role="tabpanel" aria-labelledby="ma-tab-bindings" hidden>

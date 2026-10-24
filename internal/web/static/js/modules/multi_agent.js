@@ -16,6 +16,10 @@
     multiAgentDesignResult: null,
     multiAgentDesignRequest: null,
     multiAgentDesignSnapshot: null,
+    multiAgentEditingSkillID: null,
+    multiAgentSkillDesignResult: null,
+    multiAgentSkillDesignRequest: null,
+    multiAgentSkillDesignSnapshot: null,
     multiAgentEditingBindingIndex: -1,
     multiAgentPreviewFilter: "all",
     multiAgentPreviewPage: 1,
@@ -2759,7 +2763,7 @@
           this.multiAgentConfigDirty = true;
           cfg.skills = cfg.skills.filter(item => item.id !== skill.id);
           cfg.agents.forEach(agent => { agent.skill_ids = (agent.skill_ids || []).filter(id => id !== skill.id); });
-          el("ma-skill-editor").hidden = true;
+          this.closeMultiAgentSkillEditor();
           await this.publishMultiAgentConfig(); this.renderMultiAgentConfig();
         }));
         card.append(actions); list.append(card);
@@ -2767,8 +2771,10 @@
     },
 
     editMultiAgentSkill(id) {
+      this.resetMultiAgentSkillDesign();
       const cfg = this.multiAgentConfig;
       const skill = (cfg.skills || []).find(item => item.id === id);
+      this.multiAgentEditingSkillID = skill?.id || null;
       el("ma-skill-editor").hidden = false;
       el("ma-skill-id").value = skill?.id || ""; el("ma-skill-id").disabled = !!skill;
       el("ma-skill-name").value = skill?.name || "";
@@ -2782,6 +2788,104 @@
         option.selected = (agent.skill_ids || []).includes(id); select.append(option);
       });
       el("ma-skill-name").focus();
+    },
+
+    closeMultiAgentSkillEditor() {
+      this.resetMultiAgentSkillDesign();
+      this.multiAgentEditingSkillID = null;
+      el("ma-skill-editor").hidden = true;
+    },
+
+    resetMultiAgentSkillDesign() {
+      if (this.multiAgentSkillDesignRequest) this.multiAgentSkillDesignRequest.abort();
+      this.multiAgentSkillDesignRequest = null;
+      this.multiAgentSkillDesignResult = null;
+      this.multiAgentSkillDesignSnapshot = null;
+      el("ma-skill-design-description").value = "";
+      el("ma-skill-design-status").textContent = "";
+      el("ma-skill-design-preview").hidden = true;
+      el("ma-skill-design-apply").disabled = true;
+      el("ma-skill-design-generate").disabled = false;
+    },
+
+    captureMultiAgentSkillDraft() {
+      return {
+        id: el("ma-skill-id").value.trim(), name: el("ma-skill-name").value,
+        description: el("ma-skill-description").value, content: el("ma-skill-content").value,
+        files: JSON.parse(el("ma-skill-files").value || "{}"),
+      };
+    },
+
+    captureMultiAgentSkillDesignSnapshot() {
+      return JSON.stringify({
+        current: this.captureMultiAgentSkillDraft(),
+        editing_id: this.multiAgentEditingSkillID,
+        agents: Array.from(el("ma-skill-agents").selectedOptions).map(option => option.value),
+      });
+    },
+
+    async generateMultiAgentSkillDraft() {
+      const description = el("ma-skill-design-description").value.trim();
+      if (!description) { el("ma-skill-design-status").textContent = "请先描述 Skill 要完成的任务。"; return; }
+      let current;
+      try {
+        current = this.captureMultiAgentSkillDraft();
+        if (!current.files || Array.isArray(current.files) || typeof current.files !== "object" || Object.values(current.files).some(value => typeof value !== "string")) throw new Error("附属文件必须是路径到文本的 JSON 对象。");
+        this.multiAgentSkillDesignSnapshot = this.captureMultiAgentSkillDesignSnapshot();
+      } catch (error) { el("ma-skill-design-status").textContent = "请先修正当前附属文件 JSON：" + error.message; return; }
+      if (this.multiAgentSkillDesignRequest) this.multiAgentSkillDesignRequest.abort();
+      const controller = new AbortController();
+      this.multiAgentSkillDesignRequest = controller;
+      this.multiAgentSkillDesignResult = null;
+      el("ma-skill-design-preview").hidden = true;
+      el("ma-skill-design-apply").disabled = true;
+      el("ma-skill-design-generate").disabled = true;
+      el("ma-skill-design-status").textContent = "Skill 创建专家正在生成，审核未通过将自动打回修改并再次审核，请稍候…";
+      try {
+        const result = await this.multiAgentRequest("config/skill-design", "POST", {
+          description, current, editing_id: this.multiAgentEditingSkillID || "",
+        }, { signal: controller.signal });
+        if (this.multiAgentSkillDesignRequest !== controller) return;
+        this.multiAgentSkillDesignResult = result;
+        const draft = result.draft;
+        el("ma-skill-design-draft").value = `${draft.name} (${draft.id})\n${draft.description}\n\n${draft.content}\n\n附属文件：\n${JSON.stringify(draft.files || {}, null, 2)}`;
+        el("ma-skill-design-review").textContent = `${result.review.approved ? "审核通过" : "审核未通过"}：${result.review.summary}\n${(result.review.issues || []).join("\n")}`;
+        el("ma-skill-design-history").textContent = (result.rounds || []).map(round => `第 ${round.round} 轮 · ${round.review.approved ? "通过" : "打回修改"}：${round.review.summary}\n${(round.review.issues || []).join("\n")}`).join("\n\n");
+        el("ma-skill-design-notes").textContent = `假设：\n${(draft.assumptions || []).join("\n") || "无"}\n待补充：\n${(draft.missing || []).join("\n") || "无"}`;
+        el("ma-skill-design-preview").hidden = false;
+        el("ma-skill-design-apply").disabled = !result.review.approved;
+        el("ma-skill-design-status").textContent = result.review.approved
+          ? `生成与审核完成，共 ${result.rounds.length} 轮，可回填草稿。`
+          : result.stop_reason === "timeout"
+            ? "自动修改审核已超时，展示最后已审核但未通过的草稿，不能回填。请补充需求后重新生成。"
+            : "自动修改审核达到轮次上限，仍未通过，不能回填。请根据审核意见补充需求后重新生成。";
+      } catch (error) {
+        if (this.multiAgentSkillDesignRequest === controller && error.name !== "AbortError") el("ma-skill-design-status").textContent = "生成或审核失败：" + error.message;
+      } finally {
+        if (this.multiAgentSkillDesignRequest === controller) {
+          this.multiAgentSkillDesignRequest = null;
+          el("ma-skill-design-generate").disabled = false;
+        }
+      }
+    },
+
+    applyMultiAgentSkillDraft() {
+      const result = this.multiAgentSkillDesignResult;
+      if (!result?.review.approved) return;
+      let snapshot;
+      try { snapshot = this.captureMultiAgentSkillDesignSnapshot(); } catch (error) { el("ma-skill-design-status").textContent = "表单 JSON 已修改，请修正后重新生成。"; return; }
+      if (snapshot !== this.multiAgentSkillDesignSnapshot) { el("ma-skill-design-status").textContent = "表单已修改，请重新生成并审核，避免覆盖您的修改。"; return; }
+      const draft = result.draft;
+      if ((this.multiAgentConfig.skills || []).some(skill => skill.id === draft.id && skill.id !== this.multiAgentEditingSkillID)) { el("ma-skill-design-status").textContent = "技能 ID 已存在，请调整 ID 后重新生成。"; return; }
+      if (this.multiAgentEditingSkillID && draft.id !== this.multiAgentEditingSkillID) { el("ma-skill-design-status").textContent = "草稿不能更改已有技能 ID，请重新生成。"; return; }
+      el("ma-skill-id").value = draft.id;
+      el("ma-skill-name").value = draft.name;
+      el("ma-skill-description").value = draft.description;
+      el("ma-skill-content").value = draft.content;
+      el("ma-skill-files").value = JSON.stringify(draft.files || {}, null, 2);
+      this.multiAgentSkillDesignResult = null;
+      el("ma-skill-design-apply").disabled = true;
+      el("ma-skill-design-status").textContent = "已回填审核通过的 Skill 草稿。请检查后保存共享技能。";
     },
 
     async saveMultiAgentSkill() {
@@ -2801,7 +2905,7 @@
           if (selected.includes(agent.id)) agent.skill_ids.push(skill.id);
         });
         await this.publishMultiAgentConfig();
-        if (!this.multiAgentConfigDirty) el("ma-skill-editor").hidden = true;
+        if (!this.multiAgentConfigDirty) this.closeMultiAgentSkillEditor();
         else el("ma-skill-message").textContent = "技能尚未保存，请处理下方配置错误后重试同步。";
         this.renderMultiAgentConfig();
       } catch (error) { el("ma-skill-message").textContent = error.message; }
