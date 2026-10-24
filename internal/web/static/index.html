@@ -2645,8 +2645,8 @@
         <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
           <h3 class="modal-title" id="diag-modal-title">🛡️ 日志包智能诊断中心</h3>
           <div class="btn-group" style="display: inline-flex; border-radius: 4px; overflow: hidden; border: 1px solid var(--border-color);">
-            <button type="button" class="btn btn-sm btn-primary" id="diag-tab-btn-multi-agent" onclick="event.stopPropagation(); app.switchDiagnosisTab('multi-agent')">🤖 SRE 协同推演工作台</button>
-            <button type="button" class="btn btn-sm btn-secondary" id="diag-tab-btn-rules" onclick="event.stopPropagation(); app.switchDiagnosisTab('rules')">🛡️ 规则特征匹配报告</button>
+            <button type="button" class="btn btn-sm btn-primary" id="diag-tab-btn-rules" onclick="event.stopPropagation(); app.switchDiagnosisTab('rules')">🛡️ 规则特征匹配报告</button>
+            <button type="button" class="btn btn-sm btn-secondary" id="diag-tab-btn-multi-agent" onclick="event.stopPropagation(); app.switchDiagnosisTab('multi-agent')">🤖 SRE 协同推演工作台</button>
           </div>
         </div>
         <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0;">
@@ -2663,8 +2663,13 @@
         </div>
       </div>
       <div class="modal-body" id="diag-modal-body" style="padding: 0; display: flex; flex-direction: column; overflow: hidden; flex: 1;">
-        <!-- 子视图 1: 多 Agent 协同诊断工作台 (含当前任务与历史查询页签) -->
-        <div id="diag-view-multi-agent" style="display: flex; flex-direction: column; height: 100%; overflow: hidden; padding: 14px;">
+        <!-- 子视图 1: 规则特征匹配报告 (默认置前展示) -->
+        <div id="diag-view-rules" style="display: block; height: 100%; overflow-y: auto; padding: 16px;">
+          <div id="diag-rules-report-content"></div>
+        </div>
+
+        <!-- 子视图 2: 多 Agent 协同诊断工作台 (含当前任务与历史查询页签) -->
+        <div id="diag-view-multi-agent" style="display: none; flex-direction: column; height: 100%; overflow: hidden; padding: 14px;">
           
           <!-- SRE 工作台内部页签导航 (区别当前推演任务与查询历史任务) -->
           <div class="sre-workbench-subtabs-bar" style="display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid var(--border-color); margin-bottom: 12px; flex-shrink: 0; background: var(--bg-card); padding: 4px 8px 0 8px; border-radius: var(--radius-sm) var(--radius-sm) 0 0;">
@@ -2986,12 +2991,9 @@
         </div>
 
         <!-- 保持兼容的隐藏容器供原有引用 -->
-        <div id="diag-view-history" style="display: none;"></div>
+        <div id="diag-view-history" style="display: none;"><button id="btn-ma-delete-job" style="display: none;" hidden></button></div>
 
-        <!-- 子视图 3: 规则特征匹配报告 -->
-        <div id="diag-view-rules" style="display: none; height: 100%; overflow-y: auto; padding: 16px;">
-          <div id="diag-rules-report-content"></div>
-        </div>
+
       </div>
     </div>
   </div>

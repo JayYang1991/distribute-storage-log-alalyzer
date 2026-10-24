@@ -2356,8 +2356,8 @@
           // 提取控制台中下发的提示词块
           const promptMatch = activeRun.output ? activeRun.output.match(/\[DISPATCHED PROMPT \/ 下发提示词与上下文\]([\s\S]*?)\[(?:EXECUTOR|MODEL) OUTPUT START\]/) : null;
           let extractedPrompt = promptMatch ? promptMatch[1].trim() : "";
-          if (!extractedPrompt && selectedIssue) {
-            extractedPrompt = `[TASK / 任务说明]\n${selectedIssue.symptom || selectedIssue.title || ""}\n\n[COMPONENT / 目标组件]: ${selectedIssue.component || "通用"}`;
+          if (!extractedPrompt && issue) {
+            extractedPrompt = `[TASK / 任务说明]\n${issue.symptom || issue.title || ""}\n\n[COMPONENT / 目标组件]: ${issue.component || "通用"}`;
           }
 
           if (extractedPrompt) {
@@ -2645,7 +2645,7 @@
 
     switchMultiAgentAdminTab(tab) {
       clearTimeout(this.squadTaskTimer);
-      if (tab === "squads" && this.multiAgentConfig) this.renderAgentSquads();
+      if (tab === "squads" && this.multiAgentConfig && typeof this.renderAgentSquads === "function") this.renderAgentSquads();
       if (tab === "agents" && this.multiAgentConfig) this.renderMultiAgentExpertList();
       ["agents", "squads", "skills", "bindings", "runtimes"].forEach(name => {
         const active = name === tab;
@@ -2695,7 +2695,7 @@
       if (el("ma-debate-rounds")) el("ma-debate-rounds").value = cfg.debate_rounds_limit || 2;
       this.renderMultiAgentExpertList();
       this.renderMultiAgentSkills();
-      this.renderAgentSquads();
+      if (typeof this.renderAgentSquads === "function") this.renderAgentSquads();
       const agentName = id => cfg.agents.find(agent => agent.id === id)?.name || id || "未配置";
       const bindings = el("ma-bindings"); bindings.replaceChildren();
       cfg.bindings.forEach((binding, idx) => {

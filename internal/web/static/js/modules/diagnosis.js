@@ -94,8 +94,12 @@
     }
     this.openModal("modal-diagnosis");
 
-    // 默认展示多 Agent 协同诊断子视图
-    this.switchDiagnosisTab("multi-agent");
+    // 默认展示“规则特征匹配报告”子视图，并置于最前；若显式指定发起新任务则切换至多 Agent
+    if (showNewForm) {
+      this.switchDiagnosisTab("multi-agent");
+    } else {
+      this.switchDiagnosisTab("rules");
+    }
 
     // 尝试拉取归档名称与服务类别补充到标题栏
     const titleEl = document.getElementById("diag-modal-title");

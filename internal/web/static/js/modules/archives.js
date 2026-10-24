@@ -128,13 +128,13 @@
 
         let reportBtn = "";
         if (hasReport) {
-          reportBtn = `<button class="btn btn-primary btn-sm btn-archive-report" onclick="app.viewDiagnosis('${a.id}')" title="查看智能诊断报告与核心根因定位结论">🛡️ 诊断报告</button>`;
+          reportBtn = `<button class="btn btn-primary btn-sm btn-archive-report" onclick="app.viewDiagnosis('${a.id}')" title="进入AI智能诊断中心与查看根因定位">🤖 AI智能诊断</button>`;
         } else if (isDiagnosing) {
           reportBtn = `<button class="btn btn-secondary btn-sm" disabled style="opacity:0.75; cursor:wait;" title="诊断分析正在后台执行中，稍候完成后将自动开放报告">⏳ 诊断中...</button>`;
         } else if (a.diagnose_status === "failed") {
           reportBtn = `<button class="btn btn-warning btn-sm" onclick="app.retryArchive('${a.id}')" title="后台诊断发生异常，点击可重试">⚠️ 重试诊断</button>`;
         } else {
-          reportBtn = `<button class="btn btn-primary btn-sm btn-archive-report" onclick="app.viewDiagnosis('${a.id}')" title="查看智能诊断报告与核心根因定位结论">🛡️ 诊断报告</button>`;
+          reportBtn = `<button class="btn btn-primary btn-sm btn-archive-report" onclick="app.viewDiagnosis('${a.id}')" title="进入AI智能诊断中心与查看根因定位">🤖 AI智能诊断</button>`;
         }
 
         const storageNodeBadge = a.storage_node_name
