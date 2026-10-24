@@ -19,6 +19,7 @@ func newSquadFixture(t *testing.T) *model.DiagnosisJob {
 	if err != nil {
 		t.Fatal(err)
 	}
+	j.Acceptance = nil // Exercise backward compatibility for pre-contract workflows.
 	return j
 }
 func squadResult(action string) model.DiagnosisFinding {

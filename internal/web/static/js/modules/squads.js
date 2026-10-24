@@ -12,8 +12,31 @@
     squadTaskJob: null,
     squadSubmission: null,
 
+    renderSquadAcceptance(job) {
+      const contract = job?.kind === "squad" ? job.acceptance : null;
+      el("ma-acceptance-card").hidden = !contract;
+      if (!contract) return;
+      const labels = { planning: "正在生成标准", pending: "待验收", failed: "存在未通过项", passed: "验收通过" };
+      el("ma-acceptance-status").textContent = labels[contract.status] || contract.status;
+      const list = el("ma-acceptance-items"); list.replaceChildren();
+      if (!(contract.criteria || []).length) list.append(text("p", "队长首次执行将自动生成验收清单，无需额外配置。"));
+      (contract.criteria || []).forEach(criterion => {
+        const check = (contract.checks || []).find(item => item.criterion_id === criterion.id);
+        const status = check?.status === "passed" ? "✅ 通过" : check?.status === "failed" ? "❌ 未通过" : "⏳ 待确认";
+        const card = document.createElement("div"); card.className = "card card-body";
+        card.append(text("strong", `${criterion.id} · ${criterion.description} · ${status}`), text("p", "验证方法：" + criterion.verification));
+        if (check) card.append(text("p", "验收结论：" + check.reason));
+        (check?.evidence_issue_ids || []).forEach(id => card.append(button("查看验收依据", () => {
+          this.multiAgentDetailID = id; this.multiAgentUserTabSelected = true; this.switchMultiAgentInspectorTab("findings", true);
+          el("ma-inspector-panel").scrollIntoView({ block: "start", behavior: "smooth" });
+        })));
+        list.append(card);
+      });
+    },
+
     setMultiAgentWorkbenchMode(isSquad) {
       this.squadWorkbench = Boolean(isSquad);
+      this.renderSquadAcceptance(isSquad ? this.multiAgentJob : null);
       ["diag-tab-btn-history", "diag-tab-btn-rules", "ma-history-button", "btn-ma-toggle-new", "btn-ma-delete-job", "btn-quick-bb-hud", "ma-blackboard-card"].forEach(id => { if (el(id)) el(id).hidden = Boolean(isSquad); });
       el("ma-return-squad-tasks").hidden = !isSquad;
       if (isSquad) { el("ma-new-diagnosis-card").style.display = "none"; el("btn-re-diagnose").style.display = "none"; }

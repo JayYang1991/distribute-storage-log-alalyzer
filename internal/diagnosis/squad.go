@@ -102,9 +102,9 @@ func NewSquadJob(owner, title, description, squadID string, cfg model.DiagnosisC
 	snapshot.GeneralAgentID = ""
 	snapshot.SREAgentID = squad.LeaderAgentID
 	now := time.Now().UTC()
-	j := &model.DiagnosisJob{ID: ID("task-"), Kind: "squad", Owner: owner, Symptom: title, TaskDescription: description, Squad: squad, Config: snapshot, CreatedAt: now}
+	j := &model.DiagnosisJob{ID: ID("task-"), Kind: "squad", Acceptance: &model.SquadAcceptance{Version: 1, Status: "planning"}, Owner: owner, Symptom: title, TaskDescription: description, Squad: squad, Config: snapshot, CreatedAt: now}
 	root := model.DiagnosisIssue{ID: ID("issue-"), Kind: "root", Title: title, Question: description, AgentID: squad.LeaderAgentID, Status: "in_progress", Phase: "squad_workflow"}
-	leader := model.DiagnosisIssue{ID: ID("issue-"), ParentID: root.ID, Kind: "squad_leader", Title: "接收任务并规划下一阶段", Question: description, AgentID: squad.LeaderAgentID, Status: "todo", Phase: "queued", QueuedAt: now}
+	leader := model.DiagnosisIssue{ID: ID("issue-"), ParentID: root.ID, Kind: "squad_leader", Title: "生成并固化任务验收标准", Question: description, AgentID: squad.LeaderAgentID, Status: "todo", Phase: "queued", QueuedAt: now}
 	j.Issues = []model.DiagnosisIssue{root, leader}
 	Event(j, root.ID, "squad.created", "任务已交给默认接收智能体；由其决定分派与后续流程")
 	return j, nil
@@ -146,6 +146,7 @@ type SquadTaskView struct {
 }
 
 type SquadContext struct {
+	Acceptance      *model.SquadAcceptance   `json:"acceptance,omitempty"`
 	Discussion      []model.DiagnosisMessage `json:"discussion,omitempty"`
 	ID              string                   `json:"id"`
 	Name            string                   `json:"name"`
@@ -177,7 +178,7 @@ func MakeSquadTask(j *model.DiagnosisJob, r model.DiagnosisRun, t Task) Task {
 			t.HumanGuidance = append(t.HumanGuidance, g)
 		}
 	}
-	sc := &SquadContext{ID: j.Squad.ID, Name: j.Squad.Name, LeaderAgentID: j.Squad.LeaderAgentID, TaskDescription: j.TaskDescription, RoundLimit: maxSquadRounds}
+	sc := &SquadContext{Acceptance: j.Acceptance, ID: j.Squad.ID, Name: j.Squad.Name, LeaderAgentID: j.Squad.LeaderAgentID, TaskDescription: j.TaskDescription, RoundLimit: maxSquadRounds}
 	if i.Kind == "squad_leader" {
 		sc.Instructions = j.Squad.Instructions
 	}
@@ -214,9 +215,11 @@ func MakeSquadTask(j *model.DiagnosisJob, r model.DiagnosisRun, t Task) Task {
 	return t
 }
 
-const squadExecutorInstructions = `You are executing a general-purpose squad workflow, not necessarily a diagnosis.
+const squadExecutorInstructions = `AUTOMATIC ACCEPTANCE CONTRACT: When task.squad.acceptance exists and criteria is empty, your FIRST leader turn must generate 1..12 concrete, observable acceptance criteria from the original goal, inputs and delivery requirements. Return workflow_action="plan", summary, memory, and acceptance_criteria:[{"id":"C1","description":"specific required outcome","verification":"how to verify it and what evidence is needed"}]. Do not dispatch or deliver on that turn. Include coverage of the requested deliverable, correctness, constraints and verification as appropriate; do not invent unrelated scope. The platform freezes these criteria for this task. If the goal is too ambiguous to define meaningful criteria, return blocked with a focused clarification instead of silently weakening the goal. No additional user configuration or mandatory approval is required for a clear goal.
+On all subsequent turns, use the frozen criteria to guide assignments and verification. Never replace, remove or lower criteria. Each criterion is required. To finish, include report and acceptance_checks for EVERY criterion: [{"criterion_id":"C1","status":"passed|failed|unknown","reason":"specific verification finding","evidence_issue_ids":["exact completed stage ID"]}]. Only passed checks with nonempty reasons and actual report-bearing stage references can pass the platform gate. Reference your current leader issue ID only when your own nonempty report contains the verifiable deliverable/check evidence. For delegated work, cite completed member/leader stages with recorded reports; failed/pending/cancelled stages cannot be passing evidence. The platform binds references to report hashes. A claim is not a test: never claim to have executed a check you did not run. Use independent verification when useful. If any item failed or cannot be verified, dispatch repair/verification work or return blocked; do not declare complete. Include partial acceptance_checks on dispatch/blocked to record progress. Standards may only be generated once; a changed goal needs a new task. Legacy tasks without an acceptance field retain their original protocol.
+You are executing a general-purpose squad workflow, not necessarily a diagnosis.
 Use task.kind, task.issue, task.squad and your expert role. The squad's leader_agent_id receives the original task first and exclusively controls dispatch and stage transitions. Squad instructions apply to the leader only. Members execute their assigned question and return a deliverable. Membership does not grant filesystem, network, credential or deployment permissions; use only the permissions and tools of your configured runtime. Use skills available in this task.
-Return exactly one JSON envelope: {"result":{"summary":"short outcome","memory":"continuation notes","report":"deliverable text","workflow_action":"complete|dispatch|blocked","assignments":[]}} or {"tool":{"name":"read_squad_tasks"},"memory":"notes"}.
+Return exactly one JSON envelope: {"result":{"summary":"short outcome","memory":"continuation notes","report":"deliverable text","workflow_action":"plan|complete|dispatch|blocked","assignments":[]}} or {"tool":{"name":"read_squad_tasks"},"memory":"notes"}.
 LEADER: choose workflow_action=dispatch and a nonempty assignments array to create the next stage. Each assignment: {"request_id":"unique-stage-key","agent_id":"exact roster ID","title":"task title","instructions":"concrete acceptance criteria and context","depends_on":[]}. Dependencies reference request_id values in this same batch and must form an acyclic graph. Dispatch only to squad members. Do not perform another turn or poll after dispatch: return the result and stop; the Manager releases your slot, executes the stage, then queues a fresh leader turn after every child is terminal. You then inspect results (including failed children), decide the next stage, revise work, or deliver with workflow_action=complete. Never claim the parent delivered merely because you dispatched. Use workflow_action=blocked with a clear summary if human input is needed. Limits: 16 leader rounds, 16 assignments per stage, 96 total workflow nodes. Do not assume all members must be activated.
 MEMBER: perform only the assigned stage; return workflow_action=complete, or blocked if you cannot proceed. Do not dispatch other agents or close the parent's workflow. Provide reusable output in report; task-local files are cleaned at run end and are not shared with other stages. report and prerequisite reports are the handoff mechanism. Do not invent log evidence or diagnosis verdicts for general tasks.
 Task stage reports may be truncated in the initial context (truncated=true). Use read_squad_tasks with offset to retrieve one full stage deliverable per page; continue while has_more. Tools advertised in task.tools are authoritative. Archive/diagnostic tools are unavailable in this workflow. Use post_squad_message for stage progress and questions; comments never route work automatically. Delegation happens atomically when the Manager accepts the leader's result.`
@@ -225,8 +228,8 @@ func validateSquadResult(j *model.DiagnosisJob, i *model.DiagnosisIssue, f model
 	if strings.TrimSpace(f.Summary) == "" || strings.TrimSpace(f.Memory) == "" || len(f.Summary) > 8000 || len(f.Memory) > 32000 || len(f.Report) > 64000 {
 		return errors.New("小队结果需要 summary 和 memory，并符合内容长度限制")
 	}
-	if f.WorkflowAction != "complete" && f.WorkflowAction != "dispatch" && f.WorkflowAction != "blocked" {
-		return errors.New("workflow_action 必须为 complete、dispatch 或 blocked")
+	if f.WorkflowAction != "complete" && f.WorkflowAction != "dispatch" && f.WorkflowAction != "blocked" && f.WorkflowAction != "plan" {
+		return errors.New("workflow_action 必须为 plan、complete、dispatch 或 blocked")
 	}
 	if len(f.Followups) > 0 {
 		return errors.New("通用小队不能调用诊断互证流程")
@@ -236,6 +239,9 @@ func validateSquadResult(j *model.DiagnosisJob, i *model.DiagnosisIssue, f model
 	}
 	if i.Kind != "squad_leader" && (len(f.Assignments) > 0 || f.WorkflowAction == "dispatch") {
 		return errors.New("只有小队默认接收智能体可以分发任务")
+	}
+	if err := validateSquadAcceptance(j, i, f); err != nil {
+		return err
 	}
 	if f.WorkflowAction != "dispatch" {
 		return nil
@@ -300,6 +306,9 @@ func validateSquadResult(j *model.DiagnosisJob, i *model.DiagnosisIssue, f model
 // CompleteSquad validates before mutation, is lease-fenced and idempotent. Only
 // this path can create child work and wake the leader after the stage barrier.
 func CompleteSquad(j *model.DiagnosisJob, runID, runtime string, f model.DiagnosisFinding, revision int, now time.Time) error {
+	for n := range f.AcceptanceChecks {
+		f.AcceptanceChecks[n].EvidenceHashes = nil
+	}
 	data, _ := json.Marshal(f)
 	sum := sha256.Sum256(data)
 	hash := hex.EncodeToString(sum[:])
@@ -323,6 +332,7 @@ func CompleteSquad(j *model.DiagnosisJob, runID, runtime string, f model.Diagnos
 		return err
 	}
 	id := i.ID
+	applySquadAcceptance(j, i, f)
 	r.Status = "succeeded"
 	r.CompletedAt = now
 	r.ResultHash = hash
@@ -333,6 +343,10 @@ func CompleteSquad(j *model.DiagnosisJob, runID, runtime string, f model.Diagnos
 	i.Phase = "completed"
 	if i.Kind == "squad_leader" {
 		switch f.WorkflowAction {
+		case "plan":
+			j.Issues = append(j.Issues, model.DiagnosisIssue{ID: ID("issue-"), ParentID: j.Issues[0].ID, Kind: "squad_leader", Title: "依据验收标准组织任务执行", AgentID: j.Squad.LeaderAgentID, Status: "todo", Phase: "queued", QueuedAt: now})
+			j.Issues[0].Phase = "acceptance_planned"
+			Event(j, id, "squad.acceptance_planned", "队长已生成验收标准，后续执行和交付必须满足全部条目")
 		case "dispatch":
 			ids := map[string]string{}
 			for _, a := range f.Assignments {

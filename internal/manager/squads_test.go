@@ -55,6 +55,12 @@ func TestSquadTaskAPIExecutionAndAuthorization(t *testing.T) {
 		return task
 	}
 	lead := claim()
+	plan := model.DiagnosisFinding{Summary: "criteria generated", Memory: "criteria", WorkflowAction: "plan", AcceptanceCriteria: []model.SquadAcceptanceCriterion{{ID: "C1", Description: "Deliver a release checklist", Verification: "Check the recorded final report"}}}
+	w = diagnosisRequest(s, "POST", "client/complete", "squad-runtime-token", map[string]any{"job_id": job.ID, "run_id": lead.Run.ID, "revision": lead.Issue.MemoryRevision, "result": plan})
+	if w.Code != 200 {
+		t.Fatalf("plan: %d %s", w.Code, w.Body)
+	}
+	lead = claim()
 	if lead.Agent.ID != "leader" || lead.Squad.Instructions == "" {
 		t.Fatal("default receiver not briefed")
 	}
@@ -89,6 +95,7 @@ func TestSquadTaskAPIExecutionAndAuthorization(t *testing.T) {
 	if review.Agent.ID != "leader" || review.Issue.ID == lead.Issue.ID {
 		t.Fatal("leader not re-triggered")
 	}
+	result.AcceptanceChecks = []model.SquadAcceptanceCheck{{CriterionID: "C1", Status: "passed", Reason: "Final report provides the requested checklist", EvidenceIssueIDs: []string{review.Issue.ID}}}
 	if w = complete(review, result); w.Code != 200 {
 		t.Fatalf("delivery: %d %s", w.Code, w.Body)
 	}

@@ -77,6 +77,7 @@ type DiagnosisBinding struct {
 }
 
 type DiagnosisJob struct {
+	Acceptance                 *SquadAcceptance                  `json:"acceptance,omitempty"`
 	Kind                       string                            `json:"kind,omitempty"`
 	Squad                      *AgentSquad                       `json:"squad,omitempty"`
 	TaskDescription            string                            `json:"task_description,omitempty"`
@@ -190,20 +191,22 @@ type DiagnosisUsage struct {
 // Findings distinguish observations from hypotheses; evidence location validation
 // does not assert that an inference is semantically correct.
 type DiagnosisFinding struct {
-	WorkflowAction     string                `json:"workflow_action,omitempty"`
-	Assignments        []SquadAssignment     `json:"assignments,omitempty"`
-	Summary            string                `json:"summary"`
-	Verdict            string                `json:"verdict"` // supported, refuted, partial, insufficient
-	Observations       []DiagnosisClaim      `json:"observations"`
-	Hypotheses         []DiagnosisClaim      `json:"hypotheses"`
-	Unknowns           []string              `json:"unknowns"`
-	RootCauseComponent string                `json:"root_cause_component,omitempty"`
-	Report             string                `json:"report,omitempty"`
-	Memory             string                `json:"memory"`
-	Followups          []DiagnosisFollowup   `json:"followups,omitempty"`
-	SuggestedActions   []SuggestedAction     `json:"suggested_actions,omitempty"`
-	CausalLinks        []DiagnosisCausalLink `json:"causal_links,omitempty"`
-	SchedulingProblems []DiagnosisProblem    `json:"scheduling_problems,omitempty"`
+	AcceptanceCriteria []SquadAcceptanceCriterion `json:"acceptance_criteria,omitempty"`
+	AcceptanceChecks   []SquadAcceptanceCheck     `json:"acceptance_checks,omitempty"`
+	WorkflowAction     string                     `json:"workflow_action,omitempty"`
+	Assignments        []SquadAssignment          `json:"assignments,omitempty"`
+	Summary            string                     `json:"summary"`
+	Verdict            string                     `json:"verdict"` // supported, refuted, partial, insufficient
+	Observations       []DiagnosisClaim           `json:"observations"`
+	Hypotheses         []DiagnosisClaim           `json:"hypotheses"`
+	Unknowns           []string                   `json:"unknowns"`
+	RootCauseComponent string                     `json:"root_cause_component,omitempty"`
+	Report             string                     `json:"report,omitempty"`
+	Memory             string                     `json:"memory"`
+	Followups          []DiagnosisFollowup        `json:"followups,omitempty"`
+	SuggestedActions   []SuggestedAction          `json:"suggested_actions,omitempty"`
+	CausalLinks        []DiagnosisCausalLink      `json:"causal_links,omitempty"`
+	SchedulingProblems []DiagnosisProblem         `json:"scheduling_problems,omitempty"`
 }
 
 type DiagnosisCausalLink struct {
