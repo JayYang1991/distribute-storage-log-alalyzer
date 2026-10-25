@@ -791,7 +791,10 @@ const app = {
     const hasRulePerm = isAdmin || (this.currentUser.permissions && this.currentUser.permissions.some(p => p.startsWith("rule:")));
     const hasAuditPerm = isAdmin || this.hasPermission("audit:view") || this.hasPermission("upgrade:view");
     document.querySelectorAll(".rules-subtab-btn").forEach(button => {
-      button.hidden = button.id === "rules-subtab-btn-multi-agent-admin" ? !isAdmin : !hasRulePerm;
+      button.hidden = !hasRulePerm;
+    });
+    document.querySelectorAll(".ai-center-subtab-btn").forEach(button => {
+      button.hidden = !isAdmin;
     });
 
     document.getElementById("user-name").innerText = this.currentUser.username;
@@ -856,8 +859,10 @@ const app = {
     if (hasAuditPerm) allowedUserTabs.push("audit");
     if (!isAdmin && !allowedUserTabs.includes(this.activeTab)) {
       this.switchTab("archives");
-    } else if (this.activeTab === "rules" && (!hasRulePerm || (!isAdmin && this.activeRulesSubTab === "multi-agent-admin"))) {
+    } else if (this.activeTab === "rules" && !hasRulePerm) {
       this.switchRulesSubTab("service-categories");
+    } else if (this.activeTab === "ai-center" && !isAdmin) {
+      this.switchTab("archives");
     } else if (isAdmin && (!this.activeTab || this.activeTab === "")) {
       this.switchTab("dashboard");
     }
@@ -878,7 +883,7 @@ const app = {
       tabName = "archives";
     }
 
-    if (tabName !== "rules") this.closeMultiAgentCenter?.();
+    if (tabName !== "rules" && tabName !== "ai-center") this.closeMultiAgentCenter?.();
     this.activeTab = tabName;
     document.querySelectorAll(".nav-item").forEach(item => {
       item.classList.toggle("active", item.dataset.tab === tabName);
@@ -889,7 +894,8 @@ const app = {
       nodes: ["集群节点与安装", "管理分布式计算节点与一键 SSH 远程部署业务组件"],
       users: ["用户与存储空间", "多租户权限控制与用户独立存储空间沙箱配额管理"],
       archives: ["日志归档与文件", "常用格式压缩包上传、解包文件树目录与日志在线查看"],
-      rules: ["规则与引擎中心", "统一配置分布式系统故障特征库、消噪白名单、预处理流水线及 AI 智能模型"],
+      rules: ["规则与引擎中心", "统一配置分布式系统故障特征库、消噪白名单、预处理流水线及各类辅助分析脚本与工具库"],
+      "ai-center": ["AI 与 Agent 中心", "集中管理大语言模型推理配置、领域专有知识术语库及多 Agent 专家协作小队"],
       noise: ["误报过滤日志库", "维护良性/偶发错误日志抑制规则，防止误打印干扰智能诊断与异常检测"],
       diff: ["基准差分对比", "双日志包横向对比，全方位定位文件增减、告警激增及全新异常日志模式 (Zero-Shot Patterns)"],
       alarms: ["实时告警中心", "业务计算节点异常自检、硬件磁盘故障、节点失联与系统告警全生命周期监控"],
@@ -922,6 +928,8 @@ const app = {
         this.loadTools();
       }
       return this.switchRulesSubTab(this.activeRulesSubTab || 'service-categories');
+    } else if (tabName === "ai-center") {
+      return this.switchAICenterSubTab(this.activeAICenterSubTab || 'ai-knowledge');
     } else if (tabName === "audit") {
       this.loadAuditModules();
       this.switchAuditSubTab(this.activeAuditSubTab || 'audit');

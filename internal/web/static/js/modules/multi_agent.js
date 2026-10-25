@@ -61,8 +61,9 @@
     navigateMultiAgentTab(tab) {
       // The workflow dialog must release the page when opening task progress.
       document.querySelectorAll(".modal-overlay.active").forEach(modal => this.closeModal(modal.id));
+      this.activeAICenterSubTab = tab;
       this.activeRulesSubTab = tab;
-      return this.switchTab("rules");
+      return this.switchTab("ai-center");
     },
 
     isMultiAgentCenterVisible() {
@@ -2651,15 +2652,23 @@
     },
 
     switchMultiAgentAdminTab(tab) {
+      if (tab === "runtimes") {
+        if (typeof this.switchAICenterSubTab === "function") {
+          return this.switchAICenterSubTab("runtimes");
+        }
+      }
       clearTimeout(this.squadTaskTimer);
       if (tab === "squads" && this.multiAgentConfig && typeof this.renderAgentSquads === "function") this.renderAgentSquads();
       if (tab === "agents" && this.multiAgentConfig) this.renderMultiAgentExpertList();
-      ["agents", "squads", "skills", "bindings", "runtimes"].forEach(name => {
+      ["agents", "squads", "skills", "bindings"].forEach(name => {
         const active = name === tab;
-        el("ma-panel-" + name).hidden = !active;
+        const panel = el("ma-panel-" + name);
+        if (panel) panel.hidden = !active;
         const control = el("ma-tab-" + name);
-        control.classList.toggle("btn-primary", active); control.classList.toggle("btn-secondary", !active);
-        control.setAttribute("aria-selected", String(active));
+        if (control) {
+          control.classList.toggle("btn-primary", active); control.classList.toggle("btn-secondary", !active);
+          control.setAttribute("aria-selected", String(active));
+        }
       });
       if (tab === "squads" && this.multiAgentConfig) this.loadSquadTasks();
     },

@@ -1557,8 +1557,8 @@
   _currentKnowledgeData: null,
 
   async openAIKnowledgeModal() {
-    this.switchTab("rules");
-    this.switchRulesSubTab("ai-knowledge");
+    this.switchTab("ai-center");
+    this.switchAICenterSubTab("ai-knowledge");
   },
 
   async loadAIKnowledgeInline() {

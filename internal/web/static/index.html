@@ -42,6 +42,10 @@
           <span class="icon">🛡️</span>
           <span>规则与引擎中心</span>
         </div>
+        <div class="nav-item" data-tab="ai-center" id="nav-ai-center" data-role="admin">
+          <span class="icon">🤖</span>
+          <span>AI 与 Agent 中心</span>
+        </div>
         <div class="nav-item" data-tab="diff" data-role="all">
           <span class="icon">⚖️</span>
           <span>基准差分对比</span>
@@ -396,10 +400,6 @@
             <button type="button" id="rules-subtab-btn-tools" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('tools')">
               🛠️ 工具程序库 (<span id="subtab-tools-count">0</span>)
             </button>
-            <button type="button" id="rules-subtab-btn-ai-knowledge" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('ai-knowledge')">
-              🤖 AI 知识与模型配置
-            </button>
-            <button type="button" class="btn btn-sm btn-secondary rules-subtab-btn" id="rules-subtab-btn-multi-agent-admin" hidden onclick="app.switchRulesSubTab('multi-agent-admin')">⚙️ Agent 专家配置</button>
           </div>
 
           <!-- 子视图 0: 系统服务定义与分类管理 -->
@@ -846,8 +846,25 @@
           </div>
         </div>
 
+      </section>
+
+        <!-- 6. AI 与 Agent 中心 Tab (新建分组) -->
+        <section class="tab-pane" id="pane-ai-center" style="display: none;">
+          <!-- AI 与 Agent 中心 顶部分段子导航 -->
+          <div class="ai-center-subtab-bar" style="display: flex; gap: 8px; margin-bottom: 16px; border-bottom: 1px solid var(--border-color); padding-bottom: 10px; flex-wrap: wrap; align-items: center;">
+            <button type="button" id="ai-subtab-btn-ai-knowledge" class="btn btn-sm btn-primary ai-center-subtab-btn" onclick="app.switchAICenterSubTab('ai-knowledge')">
+              🤖 AI 模型与知识配置
+            </button>
+            <button type="button" id="ai-subtab-btn-multi-agent-admin" class="btn btn-sm btn-secondary ai-center-subtab-btn" onclick="app.switchAICenterSubTab('multi-agent-admin')">
+              ⚙️ Agent 专家配置
+            </button>
+            <button type="button" id="ai-subtab-btn-runtimes" class="btn btn-sm btn-secondary ai-center-subtab-btn" onclick="app.switchAICenterSubTab('runtimes')">
+              🖥️ 执行环境
+            </button>
+          </div>
+
         <!-- 子视图 5: AI 大模型增强根因分析 (RCA) 与企业专有知识库 -->
-        <div id="rules-view-ai-knowledge" class="rules-subview" style="display: none;">
+        <div id="rules-view-ai-knowledge" class="ai-center-subview" style="display: block;">
           <div class="stats-grid" style="margin-bottom: 20px;">
             <div class="stat-card" style="border-left: 4px solid #38bdf8;">
               <div class="stat-icon blue">📖</div>
@@ -908,7 +925,7 @@
           </div>
         </div>
 
-        <div class="rules-subview ma-workbench" id="rules-view-multi-agent-admin" style="display: none;">
+        <div class="ai-center-subview ma-workbench" id="rules-view-multi-agent-admin" style="display: none;">
           <div class="card">
             <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
               <h3 class="card-title" style="margin: 0;">⚙️ 多 Agent 专家配置</h3>
@@ -924,7 +941,6 @@
                 <button class="btn btn-secondary btn-sm ma-admin-tab" id="ma-tab-squads" role="tab" aria-selected="false" aria-controls="ma-panel-squads" onclick="app.switchMultiAgentAdminTab('squads')">小队与任务</button>
                 <button class="btn btn-secondary btn-sm ma-admin-tab" id="ma-tab-skills" role="tab" aria-selected="false" aria-controls="ma-panel-skills" onclick="app.switchMultiAgentAdminTab('skills')">共享技能库</button>
                 <button class="btn btn-secondary btn-sm ma-admin-tab" id="ma-tab-bindings" role="tab" aria-selected="false" aria-controls="ma-panel-bindings" onclick="app.switchMultiAgentAdminTab('bindings')">组件分工与汇总</button>
-                <button class="btn btn-secondary btn-sm ma-admin-tab" id="ma-tab-runtimes" role="tab" aria-selected="false" aria-controls="ma-panel-runtimes" onclick="app.switchMultiAgentAdminTab('runtimes')">执行环境</button>
               </div>
               <section id="ma-panel-agents" role="tabpanel" aria-labelledby="ma-tab-agents">
                 <div class="card">
@@ -1139,22 +1155,24 @@
                   <p class="ma-hint">按组件专家、备用专家、通用专家依次尝试。单次 Agent 超时控制长推理单次租约（默认 1800 秒/30 分钟），全局时限控制全流程最长耗时（默认 8 小时）；辩论轮次上限控制互证追问深度（默认 2 轮），超限后强制收敛；无法完成的互证会保留缺口并上报。</p>
                 </div></div>
               </section>
-              <section id="ma-panel-runtimes" role="tabpanel" aria-labelledby="ma-tab-runtimes" hidden>
-                <div class="card"><div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;"><h4 class="card-title" style="margin: 0;">远程执行环境</h4><div style="display: flex; gap: 8px; align-items: center;"><button class="btn btn-primary btn-sm" onclick="app.openAgentCliDownloadModal()" style="background: linear-gradient(135deg, #0ea5e9, #6366f1); border: none; color: #fff;">📥 下载 Agent 客户端</button><button class="btn btn-secondary btn-sm" onclick="app.refreshMultiAgentRuntimes()">刷新环境</button></div></div><div class="card-body">
-                  <p class="ma-hint">一个 agent-cli 客户端对应一个执行环境，客户端上报 Codex、Claude Code、OpenCode 或 API 执行器。客户端直接连接 Manager 即可自动发起注册，管理员点击【批准】后系统自动生成 Token 写入客户端配置文件；亦可通过下方手动生成凭据接入。</p>
-                  <div class="ma-toolbar"><input id="ma-runtime-name" class="form-control" placeholder="新客户端名称，例如 存储分析节点" maxlength="100" aria-label="新客户端名称"><button class="btn btn-secondary" onclick="app.provisionMultiAgentRuntime()">生成注册凭据</button></div>
-                  <pre id="ma-runtime-secret" role="status"></pre><p id="ma-runtime-message" role="status"></p>
-                  <div class="table-responsive"><table><thead><tr><th>环境名称 / ID</th><th>批准与连接状态</th><th>已注册执行器</th><th>操作</th></tr></thead><tbody id="ma-runtimes"></tbody></table></div>
-                </div></div>
-              </section>
               </fieldset>
             </div>
             <div class="card-body ma-footer"><div><p id="ma-config-state" class="ma-hint"></p><p id="ma-admin-message" role="status"></p></div><button class="btn btn-primary" id="ma-publish-config" onclick="app.publishMultiAgentConfig()">立即同步配置</button></div>
           </div>
         </div>
 
-
-      </section>
+        <!-- 子视图 3: 远程执行环境与客户端管理 -->
+        <div class="ai-center-subview ma-workbench" id="rules-view-runtimes" style="display: none;">
+              <section id="ma-panel-runtimes" role="tabpanel" aria-labelledby="ai-subtab-btn-runtimes">
+                <div class="card"><div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;"><h4 class="card-title" style="margin: 0;">🖥️ 远程执行环境与客户端</h4><div style="display: flex; gap: 8px; align-items: center;"><button class="btn btn-primary btn-sm" onclick="app.openAgentCliDownloadModal()" style="background: linear-gradient(135deg, #0ea5e9, #6366f1); border: none; color: #fff;">📥 下载 Agent 客户端</button><button class="btn btn-secondary btn-sm" onclick="app.refreshMultiAgentRuntimes()">🔄 刷新环境</button></div></div><div class="card-body">
+                  <p class="ma-hint">一个 agent-cli 客户端对应一个执行环境，客户端上报 Codex、Claude Code、OpenCode 或 API 执行器。客户端直接连接 Manager 即可自动发起注册，管理员点击【批准】后系统自动生成 Token 写入客户端配置文件；亦可通过下方手动生成凭据接入。</p>
+                  <div class="ma-toolbar"><input id="ma-runtime-name" class="form-control" placeholder="新客户端名称，例如 存储分析节点" maxlength="100" aria-label="新客户端名称"><button class="btn btn-secondary" onclick="app.provisionMultiAgentRuntime()">生成注册凭据</button></div>
+                  <pre id="ma-runtime-secret" role="status"></pre><p id="ma-runtime-message" role="status"></p>
+                  <div class="table-responsive"><table><thead><tr><th>环境名称 / ID</th><th>批准与连接状态</th><th>已注册执行器</th><th>操作</th></tr></thead><tbody id="ma-runtimes"></tbody></table></div>
+                </div></div>
+              </section>
+        </div>
+        </section>
 
         <!-- 7. 实时告警中心 Tab -->
         <section class="tab-pane" id="pane-alarms" style="display: none;">

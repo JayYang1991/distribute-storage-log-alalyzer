@@ -6,11 +6,20 @@
   // ================= 规则与引擎中心 分段子导航切换 =================
 
   switchRulesSubTab(tabId) {
-    const validTabs = ['service-categories', 'fault-rules', 'noise-shield', 'preprocess', 'chart-scripts', 'extract-scripts', 'tools', 'ai-knowledge', 'multi-agent-admin'];
+    if (tabId === 'ai-knowledge' || tabId === 'multi-agent-admin' || tabId === 'runtimes') {
+      const isAdmin = this.currentUser?.role === "admin";
+      if (!isAdmin) {
+        tabId = 'service-categories';
+      } else {
+        this.switchTab('ai-center');
+        return this.switchAICenterSubTab(tabId);
+      }
+    }
+    const validTabs = ['service-categories', 'fault-rules', 'noise-shield', 'preprocess', 'chart-scripts', 'extract-scripts', 'tools'];
     if (!validTabs.includes(tabId)) tabId = 'service-categories';
     const isAdmin = this.currentUser?.role === "admin";
     const hasRulePerm = isAdmin || this.currentUser?.permissions?.some(p => p.startsWith("rule:"));
-    if (!hasRulePerm || (tabId === "multi-agent-admin" && !isAdmin)) tabId = "service-categories";
+    if (!hasRulePerm) tabId = "service-categories";
     this.closeMultiAgentCenter();
     this.activeRulesSubTab = tabId;
 
@@ -27,9 +36,7 @@
     });
 
     // 触发对应子视图的按需刷新
-    if (tabId === 'multi-agent-admin') {
-      return this.loadMultiAgentAdmin();
-    } else if (tabId === 'service-categories') {
+    if (tabId === 'service-categories') {
       if (typeof this.renderCategoriesTable === 'function') this.renderCategoriesTable();
     } else if (tabId === 'fault-rules') {
       if (typeof this.renderRules === 'function') this.renderRules();
@@ -43,6 +50,37 @@
       if (typeof this.renderExtractScripts === 'function') this.renderExtractScripts();
     } else if (tabId === 'tools') {
       if (typeof this.renderTools === 'function') this.renderTools();
+    }
+  },
+
+  // ================= AI 与 Agent 中心 分段子导航切换 =================
+
+  switchAICenterSubTab(tabId) {
+    const validTabs = ['ai-knowledge', 'multi-agent-admin', 'runtimes'];
+    if (!validTabs.includes(tabId)) tabId = 'ai-knowledge';
+    const isAdmin = this.currentUser?.role === "admin";
+    if (tabId !== "ai-knowledge" && !isAdmin) tabId = "ai-knowledge";
+    this.closeMultiAgentCenter();
+    this.activeAICenterSubTab = tabId;
+
+    validTabs.forEach(t => {
+      const btn = document.getElementById(`ai-subtab-btn-${t}`);
+      if (btn) {
+        btn.classList.toggle('btn-primary', t === tabId);
+        btn.classList.toggle('btn-secondary', t !== tabId);
+      }
+      const view = document.getElementById(`rules-view-${t}`);
+      if (view) {
+        view.style.display = t === tabId ? 'block' : 'none';
+      }
+    });
+
+    if (tabId === 'multi-agent-admin') {
+      return this.loadMultiAgentAdmin();
+    } else if (tabId === 'runtimes') {
+      if (typeof this.refreshMultiAgentRuntimes === 'function') {
+        this.refreshMultiAgentRuntimes();
+      }
     } else if (tabId === 'ai-knowledge') {
       if (typeof this.loadAIKnowledgeInline === 'function') {
         this.loadAIKnowledgeInline();

@@ -56,8 +56,8 @@ function browser() {
 async function run() {
   const b = browser(); const { app, get, add } = b;
   await app.openMultiAgentAdmin();
-  assert.equal(app.activeTab, "rules");
-  assert.equal(app.activeRulesSubTab, "multi-agent-admin");
+  assert.equal(app.activeTab, "ai-center");
+  assert.equal(app.activeAICenterSubTab, "multi-agent-admin");
   assert.equal(get("rules-view-multi-agent-admin").style.display, "block");
   assert(!b.html.includes('id="modal-multi-agent'), "agent views must be embedded in page tabs");
   assert.equal(get("ma-agent-empty").hidden, false);
@@ -131,8 +131,8 @@ async function run() {
   assert(!denied.calls.some(call => call.endpoint === "config"), "non-admin tab routes must not load configuration");
   denied.app.loadRules = () => { throw new Error("task-only users must not load rule configuration"); };
   await denied.app.switchTab("rules"); denied.app.updateUserUI();
-  assert.equal(denied.get("rules-subtab-btn-multi-agent-admin").hidden, true);
-  assert.equal(denied.get("rules-subtab-btn-ai-knowledge").hidden, true);
+  assert.equal(denied.get("ai-subtab-btn-multi-agent-admin").hidden, true);
+  assert.equal(denied.get("ai-subtab-btn-ai-knowledge").hidden, true);
   const tabs = browser();
   tabs.app.currentArchiveId = "archive-1";
   tabs.app.viewDiagnosis = () => {
