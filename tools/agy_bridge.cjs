@@ -59,7 +59,8 @@ async function main() {
   system = request.system || system;
   const message = encodeRequest(JSON.stringify({ ...request, system }), history);
   if (Buffer.byteLength(message) > 16 * 1024 * 1024) throw new Error('context exceeds 16 MiB');
-  const child = spawn(command, ['--input-format', 'stream-json', '--output-format', 'stream-json', '--print-timeout', '120s', '--dangerously-skip-permissions'], {
+  const effort = process.env.AGY_EFFORT || 'low';
+  const child = spawn(command, ['--input-format', 'stream-json', '--output-format', 'stream-json', '--effort', effort, '--print-timeout', '280s', '--dangerously-skip-permissions'], {
     windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
   });
   let output = '';
@@ -68,7 +69,7 @@ async function main() {
   const timer = setTimeout(() => {
     failure = new Error('agy bridge timed out');
     child.kill();
-  }, 150000);
+  }, 300000);
   child.stdout.setEncoding('utf8');
   child.stdout.on('data', chunk => {
     output += chunk;
