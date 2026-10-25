@@ -3750,22 +3750,14 @@
       const hostURL = window.location.origin;
       const sampleConfig = {
         manager_url: hostURL,
+        state_dir: "state",
+        default_executor: "opencode",
         executors: [
           {
-            id: "my-codeagent",
-            kind: "command",
-            command: "codeagent",
-            input_mode: "prompt_stdin",
-            args: "--session-id {session_id} -p",
-            timeout_seconds: 300
-          },
-          {
-            id: "my-opencode",
-            kind: "command",
-            command: "opencode",
-            input_mode: "prompt_stdin",
-            args: "run --session {session_id}",
-            timeout_seconds: 300
+            id: "opencode",
+            name: "Local OpenCode",
+            kind: "opencode",
+            command: "opencode"
           }
         ]
       };

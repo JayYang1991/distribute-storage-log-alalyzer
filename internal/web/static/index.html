@@ -3119,11 +3119,11 @@
                 离线执行 Agent 连通性测试 (自检排错)
               </div>
               <p style="margin: 0 0 6px 0; font-size: 12px; color: var(--text-dim);">
-                在启动客户端服务前，可先使用内建探针单体测试本地的命令行工具（如 <code>codeagent</code>），验证命令是否存在、参数模式是否匹配及登录状态：
+                在启动客户端服务前，可先使用内建探针单体测试本地的命令行工具（如 <code>OpenCode</code>），验证命令是否存在、参数模式是否匹配及登录状态：
               </p>
               <div style="background: var(--bg-card); padding: 8px 12px; border-radius: 4px; border: 1px solid var(--border-color); font-family: monospace; font-size: 12px;">
-                <div><strong>Windows PowerShell:</strong> <code>.\agent-cli.exe test --id my-codeagent</code></div>
-                <div style="margin-top: 4px;"><strong>Linux Bash:</strong> <code>./agent-cli test --id my-codeagent</code></div>
+                <div><strong>Windows PowerShell:</strong> <code>.\agent-cli.exe test --config .\config.json --id opencode</code></div>
+                <div style="margin-top: 4px;"><strong>Linux Bash:</strong> <code>./agent-cli test --config ./config.json --id opencode</code></div>
                 <div style="margin-top: 4px; color: var(--success); font-size: 11px;">看到 <code>✔ Test PASSED!</code> 输出即表明本地工具完全正常，可以接入 Manager。</div>
               </div>
             </div>

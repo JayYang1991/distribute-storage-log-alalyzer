@@ -1002,6 +1002,8 @@ const app = {
         }
       });
       el.style.zIndex = maxZ;
+      // Let the active class override dialogs initially hidden inline.
+      if (el.style.display === "none") el.style.display = "";
       el.classList.add("active");
       document.body.style.overflow = "hidden";
       setTimeout(() => {
