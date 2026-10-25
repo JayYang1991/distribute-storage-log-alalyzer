@@ -1174,7 +1174,9 @@ func (s *Server) handleDiagnosisPreflight(w http.ResponseWriter, r *http.Request
 		return
 	}
 	now := time.Now().UTC()
-	triage := diagnosis.TriageWithSREAgent(r.Context(), s.sreCompleteFunc(u.Username), body.Symptom, cfg)
-	result := diagnosis.CheckPreflightWithTriage(cfg, body.Symptom, runtimes, now, triage)
+	// Liveness is a local readiness check, not an inference request. Model
+	// triage runs once during actual job creation; preflight must not consume
+	// quota or wait minutes when the provider is unavailable.
+	result := diagnosis.CheckPreflight(cfg, body.Symptom, runtimes, now)
 	diagnosisJSON(w, 200, result)
 }

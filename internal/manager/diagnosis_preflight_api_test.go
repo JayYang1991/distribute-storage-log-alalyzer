@@ -1,8 +1,11 @@
 package manager
 
 import (
+	"dist-log-analyzer/internal/ai"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -88,5 +91,35 @@ func TestDiagnosisPreflightAPI_EndpointAndJobEnforcement(t *testing.T) {
 	}
 	if !hasOfflineProb {
 		t.Fatalf("expected agent_offline problem code in job problems, got: %+v", createdJob.Problems)
+	}
+}
+
+func TestDiagnosisPreflightDoesNotCallModel(t *testing.T) {
+	srv, _ := diagnosisServer(t)
+	var calls int32
+	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		http.Error(w, "provider unavailable", 503)
+	}))
+	defer llm.Close()
+	svc, err := ai.NewService(srv.store, model.AIConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.aiSvc = svc
+	if err := svc.UpdateConfig(model.AIConfig{Enabled: true, Provider: "openai", BaseURL: llm.URL, Model: "test"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.store.SaveDiagnosisConfig(model.DiagnosisConfig{
+		SREAgentID: "sre", Agents: []model.DiagnosisAgent{{ID: "sre", Name: "SRE", Executor: "builtin", Instructions: "synthesize"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w := diagnosisRequest(srv, http.MethodPost, "preflight", "admin-token", map[string]interface{}{"archive_id": "archive", "symptom": "storage timeout"})
+	if w.Code != 200 {
+		t.Fatalf("preflight failed: %d %s", w.Code, w.Body.String())
+	}
+	if atomic.LoadInt32(&calls) != 0 {
+		t.Fatal("liveness preflight consumed model calls")
 	}
 }

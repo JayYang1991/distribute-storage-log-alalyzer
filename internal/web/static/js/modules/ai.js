@@ -2818,6 +2818,8 @@
       this.singleFileAIContext.finalContent = snap.live_content;
       this.singleFileAIContext.buffer = snap.live_content;
       contentEl.innerHTML = this.formatMarkdown(snap.live_content);
+    } else if (snap.status === "cancelled" && contentEl) {
+      contentEl.innerHTML = `<div style="padding: 16px; color: var(--text-muted);">⏹ 分析已取消。可调整时间窗口或采样深度后重新分析。</div>`;
     } else if (snap.error && contentEl) {
       contentEl.innerHTML = `
         <div style="padding: 16px; border-radius: 6px; background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.4); color: #fca5a5; margin: 10px 0;">

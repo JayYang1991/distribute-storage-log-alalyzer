@@ -217,6 +217,16 @@ async function runTests() {
     console.log("  ✔ PASS: SSE 游标推进与容错正常");
   }
 
+  {
+    const sandbox = createMockBrowser();
+    const app = loadApp(sandbox);
+    app.singleFileAIContext = {};
+    app.applySingleFileAIRunSnapshot({run_id:"cancelled-run",status:"cancelled",stage:"done",error:"任务已成功取消"});
+    const html = sandbox.domElements["single-ai-content"].innerHTML;
+    assert(html.includes("分析已取消"), "intentional cancellation needs a neutral outcome");
+    assert(!html.includes("大模型推理失败"), "cancellation is not a provider failure");
+  }
+
   // Test 5: 快照恢复支持实时 live_content 与 P95 近似标记
   {
     console.log("▶ Test 5: applySingleFileAIRunSnapshot 支持 live_content 与 P95 近似标记");
