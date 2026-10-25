@@ -149,3 +149,36 @@ func TestDesignAgentFailsClosed(t *testing.T) {
 		t.Fatal("empty request reached model")
 	}
 }
+
+func TestDesignReviewReasoningWithoutOpeningTag(t *testing.T) {
+	raw := "We need review the draft. A rejected result must remain rejected.\n</think>" + `{"approved":false,"summary":"缺少具体证据步骤","issues":["补充路径和行号检查"]}`
+	review, err := parseDesignReview(raw)
+	if err != nil || review.Approved || len(review.Issues) != 1 {
+		t.Fatalf("reasoning-prefixed rejection lost: %+v, %v", review, err)
+	}
+	_, err = parseDesignReview("We need output JSON, but no final answer was produced")
+	if err == nil {
+		t.Fatal("accepted reasoning without a final review")
+	}
+	_, err = parseDesignReview("analysis</think>" + `{"summary":"missing decision","issues":[]}`)
+	if err == nil {
+		t.Fatal("missing explicit approval was accepted")
+	}
+}
+
+func TestDesignReviewStructuredFindings(t *testing.T) {
+	raw := `{"approved":false,"summary":"需要补充证据","issues":[{"category":"证据","severity":"high","issue":"未核对行号","suggestion":"使用 read_log_context 核验"}]}`
+	review, err := parseDesignReview(raw)
+	if err != nil || review.Approved || len(review.Issues) != 1 || !strings.Contains(review.Issues[0], "read_log_context") {
+		t.Fatalf("structured rejection lost: %+v %v", review, err)
+	}
+	for _, invalid := range []string{
+		`{"approved":true,"summary":"contradictory","issues":[{"issue":"must fix"}]}`,
+		`{"approved":false,"summary":"empty issue","issues":[{}]}`,
+		`{"approved":false,"summary":"number","issues":[1]}`,
+	} {
+		if _, err := parseDesignReview(invalid); err == nil {
+			t.Fatalf("accepted invalid review: %s", invalid)
+		}
+	}
+}

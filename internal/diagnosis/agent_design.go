@@ -71,7 +71,8 @@ func DesignAgent(ctx context.Context, description string, current AgentDesignDra
 	for _, a := range cfg.Agents {
 		peers = append(peers, peer{a.ID, a.Name, a.Instructions})
 	}
-	input, err := json.Marshal(map[string]interface{}{"description": description, "current": current, "available_skills": available, "existing_agents": peers})
+	input, err := json.Marshal(map[string]interface{}{"description": description, "current": current, "available_skills": available, "existing_agents": peers,
+		"runtime_context": "平台在诊断任务开始时提供归档ID、文件目录以及受控只读日志工具（list_tools、list_directory、find_files、search_logs、read_log_context，含物理行号窗口），访问范围由任务和组件分工限定；共享技能为空不表示没有平台工具。任务运行时才能确定的归档和路径不需要在角色设计阶段存在，职责中必须先发现和校验路径再读取；没有权限或缺失证据时返回待补充，不能虚构读取成功。远程专家还须由管理员配置已批准在线的执行环境与可执行的执行器，设计输出不授予权限。"})
 	if err != nil {
 		return result, err
 	}
@@ -145,26 +146,45 @@ func designAgentRound(ctx context.Context, assistants []model.DiagnosisAgent, de
 func parseDesignReview(raw string) (AgentDesignReview, error) {
 	// A missing approval flag must never be treated as approval.
 	var review struct {
-		Approved *bool    `json:"approved"`
-		Summary  string   `json:"summary"`
-		Issues   []string `json:"issues"`
+		Approved *bool             `json:"approved"`
+		Summary  string            `json:"summary"`
+		Issues   []json.RawMessage `json:"issues"`
 	}
 	if err := decodeAgentDesignJSON(raw, &review); err != nil {
 		return AgentDesignReview{}, fmt.Errorf("审核结果格式错误：%w", err)
 	}
-	if review.Approved == nil || strings.TrimSpace(review.Summary) == "" || len(review.Summary) > 8000 || !validDesignNotes(review.Issues) || (*review.Approved && len(review.Issues) > 0) || (!*review.Approved && len(review.Issues) == 0) {
+	issues := make([]string, 0, len(review.Issues))
+	for _, rawIssue := range review.Issues {
+		var note string
+		if err := json.Unmarshal(rawIssue, &note); err != nil {
+			// Preserve structured reviewer findings instead of aborting revision.
+			var finding struct {
+				Issue      string `json:"issue"`
+				Suggestion string `json:"suggestion"`
+			}
+			if json.Unmarshal(rawIssue, &finding) != nil || strings.TrimSpace(finding.Issue) == "" {
+				return AgentDesignReview{}, errors.New("审核问题必须为文字或包含 issue 的修改意见")
+			}
+			note = finding.Issue
+			if strings.TrimSpace(finding.Suggestion) != "" {
+				note += " 修改建议：" + finding.Suggestion
+			}
+		}
+		issues = append(issues, note)
+	}
+	if review.Approved == nil || strings.TrimSpace(review.Summary) == "" || len(review.Summary) > 8000 || !validDesignNotes(issues) || (*review.Approved && len(review.Issues) > 0) || (!*review.Approved && len(review.Issues) == 0) {
 		return AgentDesignReview{}, errors.New("审核结果缺少明确结论或问题清单与结论矛盾")
 	}
-	return AgentDesignReview{*review.Approved, review.Summary, review.Issues}, nil
+	return AgentDesignReview{*review.Approved, review.Summary, issues}, nil
 }
 
 func decodeAgentDesignJSON(raw string, out interface{}) error {
 	raw = strings.TrimSpace(raw)
 	// Reasoning providers may stream a separate thought block before JSON.
-	if strings.HasPrefix(raw, "<think>") {
-		if end := strings.Index(raw, "</think>"); end >= 0 {
-			raw = strings.TrimSpace(raw[end+len("</think>"):])
-		}
+	// Some reasoning providers omit the opening tag but still return a closing
+	// </think> before their final answer. Never interpret the reasoning as JSON.
+	if end := strings.LastIndex(raw, "</think>"); end >= 0 {
+		raw = strings.TrimSpace(raw[end+len("</think>"):])
 	}
 	if strings.HasPrefix(raw, "```") {
 		if n := strings.IndexByte(raw, '\n'); n >= 0 && strings.HasSuffix(raw, "```") {
