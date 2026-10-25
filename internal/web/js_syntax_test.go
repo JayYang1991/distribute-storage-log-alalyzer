@@ -136,9 +136,11 @@ func TestJavaScript_CopilotNavigation(t *testing.T) {
 	if err != nil {
 		t.Skip("Node.js is required for frontend behavior checks")
 	}
-	script := filepath.Join("..", "..", "tools", "js_tests", "test_copilot_navigation.js")
-	if output, err := exec.Command(node, script).CombinedOutput(); err != nil {
-		t.Fatalf("Copilot navigation: %v\n%s", err, output)
+	for _, name := range []string{"test_copilot_navigation.js", "test_copilot_isolation.js"} {
+		script := filepath.Join("..", "..", "tools", "js_tests", name)
+		if output, err := exec.Command(node, script).CombinedOutput(); err != nil {
+			t.Fatalf("Copilot %s: %v\n%s", name, err, output)
+		}
 	}
 }
 

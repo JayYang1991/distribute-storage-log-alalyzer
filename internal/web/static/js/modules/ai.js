@@ -5140,12 +5140,25 @@
   async openArchiveCopilot(archiveID) {
     if (!archiveID) return;
     if (this.copilotWorkbenchState.archiveID !== archiveID) {
-      await this.abortCurrentCopilotRun();
+      const previous = this.copilotWorkbenchState;
+      // Switch ownership synchronously. A slow cancellation must not keep the
+      // previous archive attached to the visible panel or overwrite a new open.
+      this.copilotWorkbenchState = {
+        archiveID, activeRunID: null, eventSource: null, submitting: false,
+        isResizing: false, historyMessages: [], executedActionIDs: new Set(),
+        actionExecutionStates: new Map(), selectedFile: null
+      };
+      this.abortCurrentCopilotRun(previous);
       const list = document.getElementById("copilot-stream-messages");
       if (list) list.innerHTML = "";
-      this.copilotWorkbenchState.executedActionIDs.clear();
+      const input = document.getElementById("copilot-prompt-input");
+      if (input) input.value = "";
+      this.finishCopilotRun();
     }
-    this.copilotWorkbenchState.archiveID = archiveID;
+    const state = this.copilotWorkbenchState;
+    const loadID = (state.loadID || 0) + 1;
+    state.loadID = loadID;
+    const isCurrent = () => this.copilotWorkbenchState === state && state.loadID === loadID;
 
     // Read the effective state independently of the settings editor. Inherited
     // endpoints are intentionally redacted and must not be treated as missing.
@@ -5153,9 +5166,11 @@
     try {
       effectiveConfig = await this.loadEffectiveAIConfig();
     } catch (e) {
+      if (!isCurrent()) return;
       alert("读取当前生效的大模型配置失败，请重试：" + e.message);
       return;
     }
+    if (!isCurrent()) return;
 
     if (!effectiveConfig.configured) {
       if (confirm("检测到系统尚未配置 AI 大模型服务地址 (BaseURL)。\n只需配置大模型 (如本地 Ollama、DeepSeek、Qwen 或通用 OpenAI 服务) 即可开启日志包全能排障 Copilot。\n\n是否立即前往设置？")) {
@@ -5194,7 +5209,7 @@
         const res = await this.api(`/api/reports/ai-copilot/history?archive_id=${encodeURIComponent(archiveID)}`);
         if (!res.ok) throw new Error(await res.text());
         const data = await res.json();
-        if (this.copilotWorkbenchState.archiveID !== archiveID || this.copilotWorkbenchState.activeRunID || this.copilotWorkbenchState.submitting) return;
+        if (!isCurrent() || state.activeRunID || state.submitting) return;
         const list = document.getElementById("copilot-stream-messages");
         if (list) list.innerHTML = "";
         for (const message of (data.history || [])) {
@@ -5210,6 +5225,7 @@
           }
         }
       } catch (e) {
+        if (!isCurrent()) return;
         this.toastError("读取 Copilot 记忆失败: " + e.message);
       }
     }
@@ -5310,19 +5326,23 @@
   },
 
   async clearCurrentCopilotMessages() {
-    const archiveID = this.copilotWorkbenchState.archiveID;
+    const state = this.copilotWorkbenchState;
+    const archiveID = state.archiveID;
     if (!archiveID) return;
     await this.abortCurrentCopilotRun();
+    if (this.copilotWorkbenchState !== state) return;
+    state.loadID = (state.loadID || 0) + 1;
     const res = await this.api(`/api/reports/ai-copilot/history?archive_id=${encodeURIComponent(archiveID)}`, "DELETE");
     if (!res.ok) { this.toastError("清除 Copilot 记忆失败"); return; }
-    if (this.copilotWorkbenchState.archiveID !== archiveID) return;
+    if (this.copilotWorkbenchState !== state) return;
     const list = document.getElementById("copilot-stream-messages");
     if (list) list.innerHTML = "";
     this.copilotWorkbenchState.historyMessages = [];
   },
 
-  async abortCurrentCopilotRun() {
-    const runID = this.copilotWorkbenchState.activeRunID;
+  async abortCurrentCopilotRun(state = this.copilotWorkbenchState) {
+    const runID = state.activeRunID;
+    this.finishCopilotRun(state);
     if (!runID) return;
 
     try {
@@ -5331,23 +5351,13 @@
       console.warn("取消任务请求异常", e);
     }
 
-    if (this.copilotWorkbenchState.eventSource) {
-      this.copilotWorkbenchState.eventSource.close();
-      this.copilotWorkbenchState.eventSource = null;
+    if (this.copilotWorkbenchState === state && !state.activeRunID) {
+      this.appendCopilotAssistantMessage("⚠️ *[任务已被取消]*");
     }
-    this.copilotWorkbenchState.activeRunID = null;
-
-    const abortBtn = document.getElementById("btn-copilot-abort");
-    const sendBtn = document.getElementById("btn-copilot-send");
-    const statusBar = document.getElementById("copilot-status-bar");
-    if (abortBtn) abortBtn.style.display = "none";
-    if (sendBtn) sendBtn.style.display = "inline-block";
-    if (statusBar) statusBar.style.display = "none";
-
-    this.appendCopilotAssistantMessage("⚠️ *[任务已被取消]*");
   },
 
   async submitCurrentCopilotRun(overridePrompt) {
+    const state = this.copilotWorkbenchState;
     if (this.copilotWorkbenchState.activeRunID || this.copilotWorkbenchState.submitting) return;
     const input = document.getElementById("copilot-prompt-input");
     const text = overridePrompt || (input ? input.value.trim() : "");
@@ -5400,9 +5410,8 @@
 
       const runData = await res.json();
       const runID = runData.run_id;
-      if (this.copilotWorkbenchState.archiveID !== archiveID) {
+      if (this.copilotWorkbenchState !== state) {
         await this.api("/api/copilot/runs/cancel", "POST", { run_id: runID });
-        this.finishCopilotRun();
         return;
       }
       this.copilotWorkbenchState.activeRunID = runID;
@@ -5417,28 +5426,31 @@
 
       const es = new EventSource(sseUrl);
       this.copilotWorkbenchState.eventSource = es;
+      const onEvent = (name, handler) => es.addEventListener(name, (event) => {
+        if (this.copilotWorkbenchState === state && state.eventSource === es) handler(event);
+      });
 
       let bufferText = "";
 
-      es.addEventListener("run.started", () => {
+      onEvent("run.started", () => {
         if (statusText) statusText.innerText = "模型推理与证据下钻中...";
       });
 
-      es.addEventListener("tool.status", (e) => {
+      onEvent("tool.status", (e) => {
         try {
           const tData = JSON.parse(e.data);
           if (statusText) statusText.innerText = `⚙️ ${tData.summary || tData.tool_name}`;
         } catch (_) {}
       });
 
-      es.addEventListener("evidence.added", (e) => {
+      onEvent("evidence.added", (e) => {
         try {
           const ev = JSON.parse(e.data);
           this.renderCopilotEvidenceCard(assistantBubble, ev);
         } catch (_) {}
       });
 
-      es.addEventListener("message.delta", (e) => {
+      onEvent("message.delta", (e) => {
         try {
           const m = JSON.parse(e.data);
           bufferText += (m.delta_text || "");
@@ -5450,18 +5462,18 @@
         } catch (_) {}
       });
 
-      es.addEventListener("action.proposed", (e) => {
+      onEvent("action.proposed", (e) => {
         try {
           const action = JSON.parse(e.data);
           this.renderCopilotActionCard(assistantBubble, action);
         } catch (_) {}
       });
 
-      es.addEventListener("run.completed", () => {
+      onEvent("run.completed", () => {
         this.finishCopilotRun();
       });
 
-      es.addEventListener("run.failed", (e) => {
+      onEvent("run.failed", (e) => {
         try {
           const f = JSON.parse(e.data);
           this.finishCopilotRun();
@@ -5475,26 +5487,28 @@
       });
 
       es.onerror = () => {
-        this.finishCopilotRun();
+        if (this.copilotWorkbenchState === state && state.eventSource === es) this.finishCopilotRun(state);
       };
 
     } catch (err) {
+      if (this.copilotWorkbenchState !== state) return;
       this.finishCopilotRun();
       const textEl = assistantBubble.querySelector(".copilot-text-body");
       if (textEl) {
         textEl.innerHTML = `<span style="color: #ef4444;">❌ 启动失败: ${this.escape(err.message)}</span>`;
       }
     } finally {
-      this.copilotWorkbenchState.submitting = false;
+      state.submitting = false;
     }
   },
 
-  finishCopilotRun() {
-    if (this.copilotWorkbenchState.eventSource) {
-      this.copilotWorkbenchState.eventSource.close();
-      this.copilotWorkbenchState.eventSource = null;
+  finishCopilotRun(state = this.copilotWorkbenchState) {
+    if (state.eventSource) {
+      state.eventSource.close();
+      state.eventSource = null;
     }
-    this.copilotWorkbenchState.activeRunID = null;
+    state.activeRunID = null;
+    if (this.copilotWorkbenchState !== state) return;
 
     const abortBtn = document.getElementById("btn-copilot-abort");
     const sendBtn = document.getElementById("btn-copilot-send");
@@ -5575,6 +5589,7 @@
 
   renderCopilotActionCard(bubble, action, allowAutoExecute = true) {
     if (!bubble || !action) return;
+    const state = this.copilotWorkbenchState;
     const container = bubble.querySelector(".copilot-actions-container");
     if (!container) return;
 
@@ -5614,17 +5629,21 @@
       </div>
     `;
     const openButton = card.querySelector("button");
-    if (openButton) openButton.addEventListener("click", () => this.executeCopilotAction(action, true));
+    if (openButton) openButton.addEventListener("click", () => {
+      if (this.copilotWorkbenchState === state) this.executeCopilotAction(action, true);
+    });
     for (const path of candidates) {
       const button = document.createElement("button");
       button.className = "btn btn-secondary btn-sm";
       button.style.cssText = "display:block;white-space:normal;overflow-wrap:anywhere;text-align:left;margin-top:6px";
       button.textContent = path;
       button.addEventListener("click", async () => {
+        if (this.copilotWorkbenchState !== state) return;
         const archiveID = action.params.archive_id;
         const res = await this.api(`/api/reports/ai-copilot/history?archive_id=${encodeURIComponent(archiveID)}`, "POST", {
           file_path: path, action_type: action.type
         });
+        if (this.copilotWorkbenchState !== state) return;
         if (!res.ok) { this.toastError("保存文件选择失败，请重试"); return; }
         this.executeCopilotAction({ ...action, action_id: action.action_id + ":" + path,
           params: { ...action.params, target_files: [path], file_candidates: [] } }, true);
@@ -5654,8 +5673,10 @@
     }
 
     if (!action || !action.type) return;
+    const state = this.copilotWorkbenchState;
     const params = action.params || {};
-    const aid = params.archive_id || this.copilotWorkbenchState.archiveID;
+    const aid = params.archive_id || state.archiveID;
+    if (state.archiveID && aid !== state.archiveID) return;
     if ((params.file_candidates || []).length) return;
     if (!isUserTriggered && action.execution_policy !== "direct_execute") return;
 
@@ -5666,17 +5687,17 @@
     // - 若为用户主动点击 (isUserTriggered === true)，允许在 completed 状态下再次点击定位；
     // - 允许失败 (failed) 后重试。
     if (action.action_id) {
-      if (!this.copilotWorkbenchState.actionExecutionStates) {
-        this.copilotWorkbenchState.actionExecutionStates = new Map();
+      if (!state.actionExecutionStates) {
+        state.actionExecutionStates = new Map();
       }
-      const st = this.copilotWorkbenchState.actionExecutionStates.get(action.action_id);
+      const st = state.actionExecutionStates.get(action.action_id);
       if (st === "running") {
         return;
       }
       if (!isUserTriggered && st === "completed") {
         return;
       }
-      this.copilotWorkbenchState.actionExecutionStates.set(action.action_id, "running");
+      state.actionExecutionStates.set(action.action_id, "running");
     }
 
     // 统一异步执行包装器，保障所有动作均有确定终态流转
@@ -5684,14 +5705,14 @@
       try {
         await runner();
         if (action.action_id) {
-          this.copilotWorkbenchState.actionExecutionStates.set(action.action_id, "completed");
+          state.actionExecutionStates.set(action.action_id, "completed");
         }
       } catch (err) {
         console.error(`执行动作 ${action.type} 失败:`, err);
         if (action.action_id) {
-          this.copilotWorkbenchState.actionExecutionStates.set(action.action_id, "failed");
+          state.actionExecutionStates.set(action.action_id, "failed");
         }
-        if (typeof this.toastError === "function") {
+        if (this.copilotWorkbenchState === state && typeof this.toastError === "function") {
           this.toastError(`操作失败: ${err.message || err}`);
         }
       }
@@ -5808,6 +5829,7 @@
         runAsyncAction(async () => {
           if (typeof this.openArchiveChartsGallery === "function") {
             await this.openArchiveChartsGallery(aid);
+            if (this.copilotWorkbenchState !== state) return;
             if (params.chart_filter || params.rule_id || (params.target_files || []).length) {
               const files = params.target_files || [];
               const query = (params.chart_filter || "").toLowerCase();
@@ -5871,7 +5893,7 @@
       default:
         console.warn("未知或未授权的前端动作类型:", action.type);
         if (action.action_id) {
-          this.copilotWorkbenchState.actionExecutionStates.set(action.action_id, "failed");
+          state.actionExecutionStates.set(action.action_id, "failed");
         }
     }
   },
