@@ -1,0 +1,520 @@
+{
+  "captured_on": "2026-10-25",
+  "source": "http://127.0.0.1:19080/",
+  "method": "Simulated browser UI screenshots (ChatGPT in-app browser)",
+  "application_code_commit": "260639e",
+  "data": "Synthetic demonstration archives; blank or masked credential fields",
+  "screenshots": [
+    {
+      "file": "01-login.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 22912,
+      "sha256": "c26a383b5fed1199ad628cf0667fa59bf11535d05a19bd008657e71dfbcc666b"
+    },
+    {
+      "file": "02-dashboard.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 90731,
+      "sha256": "4243b1c011ad653c5cf56ccf2d6734002ac202dbd0204a22e2627422adabb256"
+    },
+    {
+      "file": "03-archives-upload.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 98342,
+      "sha256": "432a4c46d56fdddd14522c36f912bc5cbd5f0fee82b2cfa2d939f7045c81acac"
+    },
+    {
+      "file": "04-retention-settings.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 63706,
+      "sha256": "e22cf5ca8bcbfb46bf3b960bcd91f3c8ecc7f3edd0dd7d7f0f432a16c352af57"
+    },
+    {
+      "file": "05-archive-actions.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 92794,
+      "sha256": "f63509e6d35d78b24de4f49835094865a5adf07af1d1d04e0b3b23bfa5df5a51"
+    },
+    {
+      "file": "06-archive-metadata.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 39144,
+      "sha256": "2268484529e816fffecceb5200d4db025126f0b5f577517041b1a0274966b580"
+    },
+    {
+      "file": "07-file-browser.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 66504,
+      "sha256": "fddccb92e6fc84725117313393f46c0ae69f6abd002ea9892ad320e4c6a817e4"
+    },
+    {
+      "file": "08-search-results.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 84786,
+      "sha256": "1173d5a5338710f1522b10b9357f842d3a49c2d8e94022738fed9ccf16fe599a"
+    },
+    {
+      "file": "09-single-file-ai-settings.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 53306,
+      "sha256": "8324cf6c0c6abf1dcb5712aec1e6a254bb2b85e7e8aaf8c14bc1054cc7d11307"
+    },
+    {
+      "file": "10-single-file-ai-progress.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 49750,
+      "sha256": "dc28ebb665e23739cf0e56b6ee2d3ed9b5aefd1eaec628d409aee6dbe4c7b730"
+    },
+    {
+      "file": "11-charts-gallery.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 49113,
+      "sha256": "87e688f69a46d9c03a6b231a2b8f0f19bd760b0b75b23b859b859b733b48a678"
+    },
+    {
+      "file": "12-iostat-chart.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 77702,
+      "sha256": "7d68b71b55689f1d5edc9882b29de077c951b9c33cc387d05b9f4d2d3a83d6a4"
+    },
+    {
+      "file": "13-iostat-line.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 77014,
+      "sha256": "685ff1a6550dd2f3e8152f29ec85149c9b06a172237df36794be5cf138fc4493"
+    },
+    {
+      "file": "14-perf-flamegraph.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 55102,
+      "sha256": "3dbf3dce0d146bef2b5be63c47a1ebc73fec905e05791154200b3fed64c98746"
+    },
+    {
+      "file": "15-chart-comparison.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 47783,
+      "sha256": "68fb4c8d029840da2536fd8ba49e01160154e7af42636b93b94c493a052cadaf"
+    },
+    {
+      "file": "16-csv-viewer.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 99559,
+      "sha256": "c6c513b08981b537aa08cc42f0182955e72e5a3e0f5810eeadf86e2d1b5837ed"
+    },
+    {
+      "file": "17-archive-copilot.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 103207,
+      "sha256": "e00b937af6e55107531939b3b48d26ce5f422219d67ee844a4194ab528252510"
+    },
+    {
+      "file": "18-diagnosis-rules.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 133575,
+      "sha256": "31531fde29776c09b5c9e1163ad7fdd847913aa9bd077e7c7e33b278792d4a61"
+    },
+    {
+      "file": "19-sre-workbench.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 84265,
+      "sha256": "99583232d6d3e4080d5c79032d89dc5a2c149196b0d43c69a61a66cb39a05c0d"
+    },
+    {
+      "file": "20-diagnosis-copilot.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 134833,
+      "sha256": "afd203e526022036376bde5079a076f7e140bf3a8983bca31847747330dbf01b"
+    },
+    {
+      "file": "21-cluster-nodes.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 77645,
+      "sha256": "52628e8c1bfabadf910fdee617cfe01e80c417fb0db7351ad687da780b7d92b2"
+    },
+    {
+      "file": "22-worker-ssh-install.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 62983,
+      "sha256": "4b2038f36b240f3c5fe66367aef43ac812ffc73c0744aea5cefd10ddb5a2ca78"
+    },
+    {
+      "file": "23-worker-offline-command.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 30361,
+      "sha256": "22180de0ec79b57a46bcfbe446972e7f9ece38c1c715a8b22db27b156c95bc1c"
+    },
+    {
+      "file": "24-ha-network.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 70765,
+      "sha256": "0db45fb8c16075de93a652942c0cf633759eb8e4e524bbc25e0b31bd4b2653e0"
+    },
+    {
+      "file": "25-worker-maintenance.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 29566,
+      "sha256": "5a140a787060fbe2c12494a53cdbc92b2a5840312f8a5c92febd4b7a2dbf15d4"
+    },
+    {
+      "file": "26-users.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 55477,
+      "sha256": "4010925de9958b17323bb00494aa0ce6666091554997e19af90a3e2fb4105ea1"
+    },
+    {
+      "file": "27-user-create-permissions.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 55227,
+      "sha256": "b44b688a319afacae965d60759330e74ce86b11a8ef46d99689e1d627ced587a"
+    },
+    {
+      "file": "28-service-categories.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 87400,
+      "sha256": "e57d268d4d746ae5a77577d0817a064b209b00d875b8cafea7cb364b54db706e"
+    },
+    {
+      "file": "29-service-category-editor.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 37546,
+      "sha256": "48e9d357d21e4b54e3a8d88629b173f1f3be3549f9474c6b16b3b37fbc3175d8"
+    },
+    {
+      "file": "30-fault-rules.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 119189,
+      "sha256": "f7b86e042f95a9cf6482c2273dfbfc5e6c05f3b7700c11421ed307eaf76f7fe4"
+    },
+    {
+      "file": "31-fault-rule-editor.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 78624,
+      "sha256": "5257983746e2c9c5387ce8bed1a6f50b84ca0cebff03ebe4d1d3a15322783e6c"
+    },
+    {
+      "file": "32-noise-shield.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 118634,
+      "sha256": "4cd754fe9bb83785689d6f14d7ea10a9ce84203fa174e7c1679b12b6b91eb0f6"
+    },
+    {
+      "file": "33-noise-rule-editor.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 50079,
+      "sha256": "ea41e958c4c12d4d35a040eb5c02cf966ee897316449d5969828f0a0620e4a1e"
+    },
+    {
+      "file": "34-preprocess.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 118198,
+      "sha256": "778d23eeb315818306192f07ad1da80199bedbac0484e96a1c68413c3858c774"
+    },
+    {
+      "file": "35-preprocess-test.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 42912,
+      "sha256": "fc1e972cc42b678322eb4db1cabb941553cc4fd490b26720c1d0f33a633f23e8"
+    },
+    {
+      "file": "36-chart-script-library.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 112701,
+      "sha256": "319e4769e92d337e58c6bed1134652ed14c33ac0e6d14de7c07877c2528612e4"
+    },
+    {
+      "file": "37-chart-script-editor.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 94991,
+      "sha256": "5d5ef18d55fb671e7d41a40056115153a9d50d735bb7893ec15ea3a1cb362e23"
+    },
+    {
+      "file": "38-extract-script-library.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 97991,
+      "sha256": "e1825f20828ea8ea6c81b3b7eb7bfc24c78293f07993492590a07c07132d5e10"
+    },
+    {
+      "file": "39-extract-script-editor.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 62206,
+      "sha256": "3d25a2002bf567b5394424c5c53dd693b05036eed077e0ab9370dfca2da53c14"
+    },
+    {
+      "file": "40-tools-library.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 98497,
+      "sha256": "103ff27506fc7c8c66e11b337c6d4873a74bc8b37abcf9f61b68b39de9cdac93"
+    },
+    {
+      "file": "41-tool-upload.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 45854,
+      "sha256": "0185390a679eba483ed121f0481518999257ce135bd53e7dd434fbf0e495d306"
+    },
+    {
+      "file": "42-ai-knowledge.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 143312,
+      "sha256": "8f9708dd1ebabf946d9b3847e4559cf5f4751e3dc2112d22b39700772fcb5e86"
+    },
+    {
+      "file": "43-ai-model-settings.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 79096,
+      "sha256": "9166fd8661c428c0b1e4fd45a2d69a7ab1d57d1f2c3a5c8f023196c02ec4e609"
+    },
+    {
+      "file": "44-ai-api-settings.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 79662,
+      "sha256": "2612af3f54f7099911f449b8a96893223e2da21c7e3fe9cbffebfbaf6ccdae23"
+    },
+    {
+      "file": "45-glossary-editor.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 54047,
+      "sha256": "d026330e82f97240b39cecc6865d2cd23d0b58dc438457207c71e4807b27104f"
+    },
+    {
+      "file": "46-agent-center.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 63138,
+      "sha256": "261b073ce29b00017010d7900d91bfe8bbfcca9a42f6e88187608e092f522e36"
+    },
+    {
+      "file": "47-agent-editor.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 85993,
+      "sha256": "dbfb4c574e8295b8bf83d0dd5463b3b883e50f992058693ef28e3af19c295862"
+    },
+    {
+      "file": "48-agent-remote-runtime.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 96451,
+      "sha256": "f32894d0f68ce6c0fe53f91920047dfa1bb8f6b5138d7094bc6832fd76ec1d34"
+    },
+    {
+      "file": "49-component-bindings.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 100801,
+      "sha256": "153adc6cdeb93e9425f3f8c9157548e9496b5ea80eca6ebb9e1d31ec58761f1a"
+    },
+    {
+      "file": "50-squad-tasks.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 81018,
+      "sha256": "25d335a6cbcc7e1cace3845a8127a081c57dba4259356e72b15d77b0fd1e9177"
+    },
+    {
+      "file": "51-squad-editor.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 82216,
+      "sha256": "8af7275babebbe052cd2debe356506dfcba67592a6bc21de329f9ec1baba1673"
+    },
+    {
+      "file": "52-shared-skills.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 64834,
+      "sha256": "26be5dde79adfdd6ad7f8c33f5f7861a49da5a9046ed1b353153351950c82c5d"
+    },
+    {
+      "file": "53-skill-editor.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 86047,
+      "sha256": "d94f8c53975a3654e430b75b4aad2b0e67ba3e6a8e0575c0309faa7114a1832f"
+    },
+    {
+      "file": "54-execution-runtimes.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 70451,
+      "sha256": "241fa24f298de09ce90c0ef6898f7f64b1b2b2273fa654320dc75592ee1c8083"
+    },
+    {
+      "file": "55-agent-client-download.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 79613,
+      "sha256": "6a9203ddd024f4092644444f8cc71852239e7a95241905cdb4aedc56063fb988"
+    },
+    {
+      "file": "56-diff-cross-package.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 95086,
+      "sha256": "f1ef4af6214e6048392c5e3a11f68627416896ed6e52efbbbacabcf8ab161b7c"
+    },
+    {
+      "file": "57-diff-report.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 123881,
+      "sha256": "9ad5f60f583691c490c0b5024dcc5ee778591a7f96a400efccb232f6e25a5b98"
+    },
+    {
+      "file": "58-config-rule-playground.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 55097,
+      "sha256": "3a6b5e02d495255f2cd829831cc0a91bf94e8d1a7e3af2561c790e00c053fe84"
+    },
+    {
+      "file": "59-diff-within-archive.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 111013,
+      "sha256": "167943ef2d2d1cae7b1abcd2202ddfb17de4e90d9416ea56f196632d80771211"
+    },
+    {
+      "file": "60-diff-time-ranges.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 119664,
+      "sha256": "9bccbc293802833badda0c026eae7e37d0188b9fbd8c34e310226e7eec7de3ba"
+    },
+    {
+      "file": "61-alarms.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 55302,
+      "sha256": "dbc99b58450a45043f96d280641b3a0eabb875059533f22f0fa17715f2704e49"
+    },
+    {
+      "file": "62-audit-log.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 127081,
+      "sha256": "a247873d0a0a65ffd340933ecbae4b670ff2478050682ea65567a603597e35fd"
+    },
+    {
+      "file": "63-audit-detail.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 54425,
+      "sha256": "9a448d241e958c222c6b1e1089267163984a36b9c60b396344660b37b763a763"
+    },
+    {
+      "file": "64-upgrade-history.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 55702,
+      "sha256": "82bee70b71affbdd157263a4876a77cab12d539502682cb36b3ed854a1ea94e8"
+    },
+    {
+      "file": "65-system-upgrade.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 47090,
+      "sha256": "28890e4d98e9fd08458a7167a863e4fa822404b3f05379d2a3b13c29bd345bb0"
+    },
+    {
+      "file": "66-personal-password.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 32114,
+      "sha256": "cdf585d8f620a51ffbf0eaf5f06a68c827b2b6e26094ba84c8038e8c22c3da96"
+    },
+    {
+      "file": "67-node-log.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 33499,
+      "sha256": "44171aaf36eb1ce8689b520a02b33f779f7eab6a642331dc2060cc0de4efa5ca"
+    },
+    {
+      "file": "68-extraction-pipeline.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 55721,
+      "sha256": "957ee3df467e06b71a992a1d6a1610471779f8b81b8a54dbf94056b4d5c128b4"
+    },
+    {
+      "file": "69-extract-rule-test.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 30249,
+      "sha256": "d59c0d483cfb9bf7037c4e81aebfe772a07853223843318eb3f17de74038b695"
+    },
+    {
+      "file": "70-preprocess-rule-editor.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 39976,
+      "sha256": "af569188df2dacdbb5d7ad4e7268fb24e09622804da04bab4aa5336ff52cf3a6"
+    },
+    {
+      "file": "71-user-edit-quota.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 46258,
+      "sha256": "0d99dfa7fa0e05d57deb292a85a150799bb0b9e0959a8ecda335f6842eb020c6"
+    },
+    {
+      "file": "72-agent-instructions.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 80213,
+      "sha256": "1e97c00aa7ac998cda040c290d0bca176e2c871df1009f7bca16e23d319363c2"
+    },
+    {
+      "file": "73-skill-content-files.jpg",
+      "width": 1440,
+      "height": 1000,
+      "bytes": 64127,
+      "sha256": "c7aee7f343e8498bbde6c851a8435a47f2f068ec742cbf7bf0175cfbb0a64a64"
+    }
+  ]
+}
