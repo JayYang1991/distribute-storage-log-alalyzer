@@ -1685,7 +1685,7 @@
     }
   },
 
-  // 归档操作下拉菜单切换与展示控制
+  // 归档操作下拉菜单切换与智能视口防遮挡展示控制
   toggleArchiveDropdown(event, archiveId) {
     if (event) {
       event.preventDefault();
@@ -1693,23 +1693,115 @@
     }
     const menuId = `archive-dropdown-menu-${archiveId}`;
     const targetMenu = document.getElementById(menuId);
-    const wasOpen = targetMenu && targetMenu.classList.contains("show");
+    if (!targetMenu) return;
+
+    const wasOpen = targetMenu.classList.contains("show");
     this.closeAllArchiveDropdowns();
-    if (targetMenu && !wasOpen) {
-      targetMenu.classList.add("show");
+    if (wasOpen) return;
+
+    // 获取触发按钮元素用于精确定位
+    let triggerBtn = null;
+    if (event) {
+      triggerBtn = event.currentTarget || (event.target && event.target.closest("button"));
+    }
+    if (!triggerBtn && targetMenu.parentElement) {
+      triggerBtn = targetMenu.parentElement.querySelector("button");
+    }
+
+    targetMenu.classList.add("show");
+
+    // 基于视口坐标 (Viewport Fixed Positioning) 的防遮挡与防溢出定位:
+    // 向上展开时用 bottom 锚定按钮上缘、向下展开时用 top 锚定按钮下缘,
+    // 高度严格钳制在该方向可用空间内,不依赖展开瞬间的菜单测高,保证不越过视口边界。
+    if (triggerBtn) {
+      const rect = triggerBtn.getBoundingClientRect();
+      const viewportWidth = window.innerWidth;
+      const viewportHeight = window.innerHeight;
+
+      const menuWidth = Math.max(targetMenu.offsetWidth || 0, 175);
+      const menuHeight = targetMenu.offsetHeight || 260;
+
+      // 上下可用视口净空间 (保留安全边距 8px)
+      const spaceBelow = viewportHeight - rect.bottom - 8;
+      const spaceAbove = rect.top - 8;
+
+      // 下方放不下完整菜单且上方更宽敞时自动向上展开 (Dropup)
+      const placement = (spaceBelow < menuHeight && spaceAbove > spaceBelow) ? "top" : "bottom";
+      const available = Math.floor(placement === "top" ? spaceAbove : spaceBelow);
+      targetMenu.style.maxHeight = `${available}px`;
+      targetMenu.style.overflowY = "auto";
+
+      if (placement === "top") {
+        targetMenu.style.bottom = `${Math.round(viewportHeight - rect.top + 4)}px`;
+        targetMenu.style.top = "auto";
+      } else {
+        targetMenu.style.top = `${Math.round(rect.bottom + 4)}px`;
+        targetMenu.style.bottom = "auto";
+      }
+
+      // 水平方向右对齐触发按钮，且自适应避免超出屏幕左右边界
+      let left = rect.right - menuWidth;
+      if (left + menuWidth > viewportWidth - 8) {
+        left = viewportWidth - menuWidth - 8;
+      }
+      if (left < 8) {
+        left = 8;
+      }
+
+      targetMenu.setAttribute("data-placement", placement);
+      targetMenu.style.position = "fixed";
+      targetMenu.style.left = `${Math.round(left)}px`;
+      targetMenu.style.right = "auto";
+      targetMenu.style.zIndex = "10500";
     }
   },
 
   closeAllArchiveDropdowns() {
     document.querySelectorAll(".archive-dropdown-menu.show").forEach(menu => {
       menu.classList.remove("show");
+      menu.style.position = "";
+      menu.style.top = "";
+      menu.style.left = "";
+      menu.style.right = "";
+      menu.style.bottom = "";
+      menu.style.zIndex = "";
+      menu.style.maxHeight = "";
+      menu.style.overflowY = "";
+      menu.removeAttribute("data-placement");
     });
   },
 
   });
 
+  // 全局交互监听：点击外部或下拉操作项关闭菜单
   document.addEventListener("click", (e) => {
-    if (!e.target.closest(".archive-dropdown")) {
+    if (e.target.closest(".archive-dropdown-item")) {
+      if (window.app && typeof window.app.closeAllArchiveDropdowns === "function") {
+        window.app.closeAllArchiveDropdowns();
+      }
+    } else if (!e.target.closest(".archive-dropdown")) {
+      if (window.app && typeof window.app.closeAllArchiveDropdowns === "function") {
+        window.app.closeAllArchiveDropdowns();
+      }
+    }
+  });
+
+  // 页面或表格滚动时关闭悬浮下拉菜单，防止菜单脱离触发按钮漂移
+  window.addEventListener("scroll", (e) => {
+    if (e.target && e.target.closest && e.target.closest(".archive-dropdown-menu")) return;
+    if (window.app && typeof window.app.closeAllArchiveDropdowns === "function") {
+      window.app.closeAllArchiveDropdowns();
+    }
+  }, { capture: true, passive: true });
+
+  window.addEventListener("resize", () => {
+    if (window.app && typeof window.app.closeAllArchiveDropdowns === "function") {
+      window.app.closeAllArchiveDropdowns();
+    }
+  }, { passive: true });
+
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
       if (window.app && typeof window.app.closeAllArchiveDropdowns === "function") {
         window.app.closeAllArchiveDropdowns();
       }

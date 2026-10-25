@@ -1035,27 +1035,56 @@ tr:hover td {
 }
 
 .archive-dropdown-menu {
-  position: absolute;
-  right: 0;
-  top: 100%;
-  margin-top: 4px;
-  min-width: 160px;
+  position: fixed;
+  margin: 0;
+  min-width: 175px;
   background: var(--bg-card, #1e293b);
   border: 1px solid var(--border-color, #334155);
   border-radius: var(--radius-sm, 6px);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
-  z-index: 1050;
-  padding: 4px 0;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  z-index: 10500;
+  padding: 5px 0;
   display: none;
+  box-sizing: border-box;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  scrollbar-width: thin;
 }
 
 .archive-dropdown-menu.show {
   display: flex;
   flex-direction: column;
+  animation: archiveDropdownFadeIn 0.15s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.archive-dropdown-menu[data-placement="top"].show {
+  animation: archiveDropupFadeIn 0.15s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@keyframes archiveDropdownFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes archiveDropupFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .archive-dropdown-item {
-  padding: 6px 12px;
+  padding: 7px 14px;
   font-size: 12px;
   color: var(--text-main, #f1f5f9);
   background: transparent;
@@ -1069,11 +1098,12 @@ tr:hover td {
   width: 100%;
   white-space: nowrap;
   box-sizing: border-box;
+  user-select: none;
 }
 
 .archive-dropdown-item:hover {
   background: rgba(255, 255, 255, 0.08);
-  color: var(--primary);
+  color: var(--primary, #38bdf8);
 }
 
 .archive-dropdown-item.danger {
