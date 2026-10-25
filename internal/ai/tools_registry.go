@@ -129,7 +129,9 @@ func (tr *ToolRegistry) GeneratePromptCatalog() string {
 		case "inspect_device_metric":
 			sb.WriteString("  参数格式: {\"device_name\": \"目标设备名如 osd.2\"}\n")
 		case "list_archive_charts":
-			sb.WriteString("  参数格式: {}。用户要求查看图表时优先调用此工具，再给出 open_charts 动作；图表目录无需通过日志时序工具探测。\n")
+			sb.WriteString("  参数格式: {\"filter\":\"可选图表类型/节点/路径，例如 perf 或 iostat\"}。用户要求特定图表时带上 filter，再给出 open_charts 动作；图表目录无需通过日志时序工具探测。\n")
+		case "list_archive_files":
+			sb.WriteString("  参数格式: {\"name\":\"客户描述的文件名或路径片段\"}。返回真实完整相对路径；重名须让客户选择。\n")
 		case "execute_archive_diff":
 			sb.WriteString("  参数格式: {\"baseline_archive_id\": \"基准归档ID\"}\n")
 		case "read_diagnosis_report":
@@ -451,10 +453,55 @@ func (tr *ToolRegistry) registerDefaultTools() {
 	})
 
 	tr.Register(&ToolContract{
+		Name: "list_archive_files", Description: "按文件名或路径片段搜索归档真实文件目录，供浏览和单文件 AI 分析定位",
+		RequiredPermission: model.PermArchiveView, Timeout: 15 * time.Second,
+		Handler: func(ctx context.Context, env *ToolEnvironment, input string) (*model.ToolResult, error) {
+			var args struct {
+				Name string `json:"name"`
+			}
+			if err := json.Unmarshal([]byte(input), &args); err != nil {
+				return nil, err
+			}
+			var idx *ArchiveNodeIndex
+			var err error
+			if env.CatalogService != nil {
+				files, listErr := env.CatalogService.ListArchiveFiles(ctx, env.CurrentUser, env.ArchiveID)
+				err = listErr
+				idx = BuildArchiveNodeIndexFromFiles(files)
+			} else {
+				idx, err = BuildArchiveNodeIndex(env.ExtractDir)
+			}
+			if err != nil {
+				return nil, err
+			}
+			files := idx.AllFiles
+			if strings.TrimSpace(args.Name) != "" {
+				files = resolveCopilotFiles(idx, []string{args.Name})
+			}
+			var b strings.Builder
+			fmt.Fprintf(&b, "匹配文件数: %d\n", len(files))
+			for i, path := range files {
+				if i >= 100 || b.Len() > 12000 {
+					b.WriteString("其余结果已省略，请补充目录或节点缩小范围。\n")
+					break
+				}
+				b.WriteString(path + "\n")
+			}
+			return &model.ToolResult{Status: "success", RawText: b.String()}, nil
+		},
+	})
+
+	tr.Register(&ToolContract{
 		Name: "list_archive_charts", Aliases: []string{"ListArchiveCharts"},
 		Description:        "列出当前归档实际可用的图表、文件、节点和指标分类，与界面图表全景一致",
 		RequiredPermission: model.PermArchiveView, Timeout: 5 * time.Second,
 		Handler: func(ctx context.Context, env *ToolEnvironment, input string) (*model.ToolResult, error) {
+			var args struct {
+				Filter string `json:"filter"`
+			}
+			if err := json.Unmarshal([]byte(input), &args); err != nil {
+				return nil, err
+			}
 			if env.CatalogService == nil {
 				return nil, fmt.Errorf("归档图表目录服务未就绪")
 			}
@@ -467,12 +514,20 @@ func (tr *ToolRegistry) registerDefaultTools() {
 			}
 			var text strings.Builder
 			fmt.Fprintf(&text, "=== 归档可用图表 ===\n图表总数: %d，节点数: %d\n", charts.TotalCharts, len(charts.Nodes))
-			for i, chart := range charts.Charts {
+			matched := make([]model.AvailableChartItem, 0)
+			filter := strings.ToLower(strings.TrimSpace(args.Filter))
+			for _, chart := range charts.Charts {
+				if filter == "" || strings.Contains(strings.ToLower(chart.RuleName+" "+chart.Category+" "+chart.FileRelativePath+" "+chart.HostOrNode+" "+chart.ViewMode), filter) {
+					matched = append(matched, chart)
+				}
+			}
+			fmt.Fprintf(&text, "匹配图表数: %d\n", len(matched))
+			for i, chart := range matched {
 				if i >= 25 || text.Len() >= 6000 {
 					text.WriteString("其余图表可在图表全景中查看。\n")
 					break
 				}
-				fmt.Fprintf(&text, "- %s [%s] 节点: %s，文件: %s\n", chart.RuleName, chart.Category, chart.HostOrNode, chart.FileRelativePath)
+				fmt.Fprintf(&text, "- %s [%s] rule_id: %s，节点: %s，文件: %s\n", chart.RuleName, chart.Category, chart.RuleID, chart.HostOrNode, chart.FileRelativePath)
 			}
 			text.WriteString("使用 open_charts 动作打开此归档图表全景；可通过 chart_filter 指定图表类型。")
 			return &model.ToolResult{Status: "success", RawText: text.String()}, nil

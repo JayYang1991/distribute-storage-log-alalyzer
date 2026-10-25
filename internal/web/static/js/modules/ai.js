@@ -5140,6 +5140,9 @@
   async openArchiveCopilot(archiveID) {
     if (!archiveID) return;
     if (this.copilotWorkbenchState.archiveID !== archiveID) {
+      await this.abortCurrentCopilotRun();
+      const list = document.getElementById("copilot-stream-messages");
+      if (list) list.innerHTML = "";
       this.copilotWorkbenchState.executedActionIDs.clear();
     }
     this.copilotWorkbenchState.archiveID = archiveID;
@@ -5185,6 +5188,31 @@
 
     // 初始化面板拖拽调节宽度
     this.initCopilotResizer();
+
+    if (!this.copilotWorkbenchState.activeRunID && !this.copilotWorkbenchState.submitting) {
+      try {
+        const res = await this.api(`/api/reports/ai-copilot/history?archive_id=${encodeURIComponent(archiveID)}`);
+        if (!res.ok) throw new Error(await res.text());
+        const data = await res.json();
+        if (this.copilotWorkbenchState.archiveID !== archiveID || this.copilotWorkbenchState.activeRunID || this.copilotWorkbenchState.submitting) return;
+        const list = document.getElementById("copilot-stream-messages");
+        if (list) list.innerHTML = "";
+        for (const message of (data.history || [])) {
+          if (message.role === "user") this.appendCopilotUserMessage(message.content);
+          else if (message.role === "assistant") {
+            const parts = message.content.split("\n[服务端核验动作与候选目录] ");
+            const bubble = this.createCopilotAssistantBubble();
+            const textBody = bubble?.querySelector(".copilot-text-body");
+            if (textBody) textBody.innerHTML = this.renderMarkdown(parts[0].replace(/```(?:action_proposal|action_directive)[\s\S]*?```/g, ""));
+            if (parts[1]) {
+              try { this.renderCopilotActionCard(bubble, JSON.parse(parts[1]), false); } catch (_) {}
+            }
+          }
+        }
+      } catch (e) {
+        this.toastError("读取 Copilot 记忆失败: " + e.message);
+      }
+    }
 
     // 聚焦输入框与回车监听
     const input = document.getElementById("copilot-prompt-input");
@@ -5281,7 +5309,13 @@
     }
   },
 
-  clearCurrentCopilotMessages() {
+  async clearCurrentCopilotMessages() {
+    const archiveID = this.copilotWorkbenchState.archiveID;
+    if (!archiveID) return;
+    await this.abortCurrentCopilotRun();
+    const res = await this.api(`/api/reports/ai-copilot/history?archive_id=${encodeURIComponent(archiveID)}`, "DELETE");
+    if (!res.ok) { this.toastError("清除 Copilot 记忆失败"); return; }
+    if (this.copilotWorkbenchState.archiveID !== archiveID) return;
     const list = document.getElementById("copilot-stream-messages");
     if (list) list.innerHTML = "";
     this.copilotWorkbenchState.historyMessages = [];
@@ -5314,6 +5348,7 @@
   },
 
   async submitCurrentCopilotRun(overridePrompt) {
+    if (this.copilotWorkbenchState.activeRunID || this.copilotWorkbenchState.submitting) return;
     const input = document.getElementById("copilot-prompt-input");
     const text = overridePrompt || (input ? input.value.trim() : "");
     if (!text) return;
@@ -5324,6 +5359,7 @@
       return;
     }
 
+    this.copilotWorkbenchState.submitting = true;
     if (input && !overridePrompt) input.value = "";
 
     // 渲染用户提问气泡
@@ -5345,7 +5381,8 @@
 
     try {
       // 1. POST /api/copilot/runs 创建任务
-      const activeFileRel = (this.currentViewingFile && this.currentViewingFile.archiveID === archiveID && this.currentViewingFile.relPath) ? this.currentViewingFile.relPath : "";
+      const selected = this.copilotWorkbenchState.selectedFile;
+      const activeFileRel = (selected && selected.archiveID === archiveID) ? selected.relPath : ((this.currentViewingFile && this.currentViewingFile.archiveID === archiveID && this.currentViewingFile.relPath) ? this.currentViewingFile.relPath : "");
       const payload = {
         archive_id: archiveID,
         message: text,
@@ -5363,6 +5400,11 @@
 
       const runData = await res.json();
       const runID = runData.run_id;
+      if (this.copilotWorkbenchState.archiveID !== archiveID) {
+        await this.api("/api/copilot/runs/cancel", "POST", { run_id: runID });
+        this.finishCopilotRun();
+        return;
+      }
       this.copilotWorkbenchState.activeRunID = runID;
 
       // 2. 建立 SSE 单向流订阅
@@ -5442,6 +5484,8 @@
       if (textEl) {
         textEl.innerHTML = `<span style="color: #ef4444;">❌ 启动失败: ${this.escape(err.message)}</span>`;
       }
+    } finally {
+      this.copilotWorkbenchState.submitting = false;
     }
   },
 
@@ -5529,7 +5573,7 @@
     this.scrollCopilotToBottom();
   },
 
-  renderCopilotActionCard(bubble, action) {
+  renderCopilotActionCard(bubble, action, allowAutoExecute = true) {
     if (!bubble || !action) return;
     const container = bubble.querySelector(".copilot-actions-container");
     if (!container) return;
@@ -5538,8 +5582,7 @@
     card.className = "copilot-action-card";
 
     const isDirect = action.execution_policy === "direct_execute";
-    const actionKey = action.type;
-    const actionDataJSON = JSON.stringify(action).replace(/"/g, '&quot;');
+    const candidates = action.params?.file_candidates || [];
 
     let paramsPreview = "";
     if (action.params) {
@@ -5564,17 +5607,35 @@
       <div class="copilot-action-footer">
         ${isDirect ? `
           <span style="font-size: 11px; color: #4ade80;">✔ 已为您就绪</span>
-          <button class="btn btn-primary btn-xs" onclick="app.executeCopilotAction('${actionDataJSON}', true)">打开查看</button>
+          <button class="btn btn-primary btn-xs">打开查看</button>
         ` : `
-          <button class="btn btn-primary btn-sm" onclick="app.executeCopilotAction('${actionDataJSON}', true)">🚀 立即执行此操作</button>
+          ${candidates.length ? '<span>请选择完整文件路径：</span>' : '<button class="btn btn-primary btn-sm">🚀 立即执行此操作</button>'}
         `}
       </div>
     `;
+    const openButton = card.querySelector("button");
+    if (openButton) openButton.addEventListener("click", () => this.executeCopilotAction(action, true));
+    for (const path of candidates) {
+      const button = document.createElement("button");
+      button.className = "btn btn-secondary btn-sm";
+      button.style.cssText = "display:block;white-space:normal;overflow-wrap:anywhere;text-align:left;margin-top:6px";
+      button.textContent = path;
+      button.addEventListener("click", async () => {
+        const archiveID = action.params.archive_id;
+        const res = await this.api(`/api/reports/ai-copilot/history?archive_id=${encodeURIComponent(archiveID)}`, "POST", {
+          file_path: path, action_type: action.type
+        });
+        if (!res.ok) { this.toastError("保存文件选择失败，请重试"); return; }
+        this.executeCopilotAction({ ...action, action_id: action.action_id + ":" + path,
+          params: { ...action.params, target_files: [path], file_candidates: [] } }, true);
+      });
+      card.querySelector(".copilot-action-footer").appendChild(button);
+    }
     container.appendChild(card);
     this.scrollCopilotToBottom();
 
     // 如果是 Tier 1 direct_execute，自动执行一次 (isUserTriggered = false)
-    if (isDirect) {
+    if (allowAutoExecute && isDirect && !candidates.length) {
       try {
         this.executeCopilotAction(JSON.stringify(action), false);
       } catch (_) {}
@@ -5593,6 +5654,10 @@
     }
 
     if (!action || !action.type) return;
+    const params = action.params || {};
+    const aid = params.archive_id || this.copilotWorkbenchState.archiveID;
+    if ((params.file_candidates || []).length) return;
+    if (!isUserTriggered && action.execution_policy !== "direct_execute") return;
 
     // 动作执行状态机 (running | completed | failed)
     // 区分“自动重放去重”与“用户主动再次打开”：
@@ -5613,9 +5678,6 @@
       }
       this.copilotWorkbenchState.actionExecutionStates.set(action.action_id, "running");
     }
-
-    const params = action.params || {};
-    const aid = params.archive_id || this.copilotWorkbenchState.archiveID;
 
     // 统一异步执行包装器，保障所有动作均有确定终态流转
     const runAsyncAction = async (runner) => {
@@ -5679,7 +5741,7 @@
           const targetFiles = Array.isArray(params.target_files) ? params.target_files : [];
           const singleFilePath = targetFiles.length === 1 ? targetFiles[0] : "";
 
-          if (typeof this.doSearch === "function") {
+          if (typeof this.doSearch === "function" && terms.length) {
             const ok = await this.doSearch(1, false, {
               archive_id: aid,
               terms: terms,
@@ -5703,8 +5765,20 @@
       case "open_diff":
         runAsyncAction(async () => {
           this.switchTab("diff");
+          const diffMode = params.mode === "intra_package" ? "intra" : (params.mode === "time_range" ? "timerange" : "inter");
+          const modeRadio = document.querySelector(`input[name="diff-mode"][value="${diffMode}"]`);
+          if (modeRadio) modeRadio.checked = true;
+          if (diffMode !== "inter") {
+            const parent = document.getElementById(diffMode === "intra" ? "diff-parent-archive" : "diff-timerange-archive");
+            if (parent) parent.value = aid;
+          }
+          if (typeof this.onDiffModeChange === "function") this.onDiffModeChange();
           const selA = document.getElementById("diff-archive-a");
           const selB = document.getElementById("diff-archive-b");
+          if (selA && !params.baseline_archive_id) {
+            selA.value = "";
+            this.updateDiffArchivePreview('a');
+          }
           // 标准规范：A 为基准对比包 (Baseline)，B 为待测/故障包 (Target)
           if (selA && params.baseline_archive_id) {
             selA.value = params.baseline_archive_id;
@@ -5720,8 +5794,10 @@
       case "open_single_file_ai":
         runAsyncAction(async () => {
           const targetFile = (params.target_files && params.target_files.length > 0) ? params.target_files[0] : "";
+          if (!targetFile || params.target_files.length !== 1) throw new Error("请选择唯一的文件路径");
+          this.copilotWorkbenchState.selectedFile = { archiveID: aid, relPath: targetFile };
           if (typeof this.openSingleFileAIModal === "function") {
-            this.openSingleFileAIModal(aid, targetFile);
+            await this.openSingleFileAIModal(aid, targetFile);
           } else {
             await this.viewFiles(aid, targetFile);
           }
@@ -5731,7 +5807,28 @@
       case "open_charts":
         runAsyncAction(async () => {
           if (typeof this.openArchiveChartsGallery === "function") {
-            this.openArchiveChartsGallery(aid, params.chart_filter);
+            await this.openArchiveChartsGallery(aid);
+            if (params.chart_filter || params.rule_id || (params.target_files || []).length) {
+              const files = params.target_files || [];
+              const query = (params.chart_filter || "").toLowerCase();
+              const matches = (this.galleryState.charts || []).filter(chart =>
+                (!params.rule_id || chart.rule_id === params.rule_id) &&
+                (!files.length || files.includes(chart.file_relative_path)) &&
+                (!query || [chart.rule_name, chart.file_relative_path, chart.category, chart.view_mode].join(" ").toLowerCase().includes(query)));
+              if (matches.length === 1) {
+                const startTime = params.time_range?.start || params.time_range?.start_time || params.start_time || "";
+                const endTime = params.time_range?.end || params.time_range?.end_time || params.end_time || "";
+                await this.openChartView(aid, matches[0].file_relative_path, matches[0].rule_id, startTime, endTime);
+              }
+              else if (!matches.length) throw new Error("未找到匹配的图表，请在图表全景确认可用类型");
+              else {
+                const keys = new Set(matches.map(chart => chart.rule_id + ":" + chart.file_relative_path));
+                this.galleryState.families = this.galleryState.families.map(family => ({ ...family,
+                  node_items: family.node_items.filter(chart => keys.has(chart.rule_id + ":" + chart.file_relative_path))
+                })).filter(family => family.node_items.length);
+                this.renderGalleryFamilies();
+              }
+            }
           } else {
             this.switchTab("charts");
           }
@@ -5741,9 +5838,35 @@
       case "open_file_viewer":
         runAsyncAction(async () => {
           const f = (params.target_files && params.target_files.length > 0) ? params.target_files[0] : "";
+          if (f) this.copilotWorkbenchState.selectedFile = { archiveID: aid, relPath: f };
           await this.viewFiles(aid, f, params.jump_to_line || 1);
         });
         break;
+
+      case "open_diagnosis":
+        runAsyncAction(() => this.viewDiagnosis(aid)); break;
+      case "open_extract_logs":
+        runAsyncAction(() => this.viewExtractLogs(aid)); break;
+      case "open_archive_error":
+        runAsyncAction(() => this.showArchiveError(aid)); break;
+      case "open_archive_metadata":
+        runAsyncAction(() => this.openEditArchiveMetaModal(aid)); break;
+      case "share_archive":
+        runAsyncAction(() => this.shareArchive(aid)); break;
+      case "download_archive":
+        runAsyncAction(() => this.downloadArchive(aid)); break;
+      case "pin_archive":
+        runAsyncAction(() => this.toggleArchivePin(aid, true)); break;
+      case "unpin_archive":
+        runAsyncAction(() => this.toggleArchivePin(aid, false)); break;
+      case "retry_archive":
+        runAsyncAction(() => this.retryArchive(aid)); break;
+      case "redetect_archive":
+        runAsyncAction(() => this.redetectArchiveCategory(aid)); break;
+      case "reextract_archive":
+        runAsyncAction(() => this.reExtractArchive(aid)); break;
+      case "delete_archive":
+        runAsyncAction(() => this.deleteArchive(aid)); break;
 
       default:
         console.warn("未知或未授权的前端动作类型:", action.type);

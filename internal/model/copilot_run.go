@@ -77,6 +77,9 @@ type CopilotActionParams struct {
 	Mode              string              `json:"mode,omitempty"`
 	JumpToLine        int64               `json:"jump_to_line,omitempty"`
 	ChartFilter       string              `json:"chart_filter,omitempty"`
+	FileName          string              `json:"file_name,omitempty"`
+	RuleID            string              `json:"rule_id,omitempty"`
+	FileCandidates    []string            `json:"file_candidates,omitempty"`
 }
 
 // CopilotActionProposal 服务端校验通过的动作提议

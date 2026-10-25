@@ -571,7 +571,7 @@ func (co *CopilotOrchestrator) executeRunPipeline(
 
 	maxExploreTurns := 3
 	currentTurn := 0
-	conversationLog := req.Message
+	conversationLog := co.conversationWithMemory(run.Username, archive.ID, req.Message)
 	var finalOutput string
 	seq := 0
 	needFinalSummary := false
@@ -700,7 +700,7 @@ func (co *CopilotOrchestrator) executeRunPipeline(
 	}
 
 	// 5. 从大模型回复中提取并校验动作提议（Action Proposal）
-	if remoteCopilotArchive(archive) && strings.Contains(finalOutput, "target_files") {
+	if remoteCopilotArchive(archive) && (strings.Contains(finalOutput, "target_files") || strings.Contains(finalOutput, "file_name")) {
 		if service := co.getArchiveCatalogService(); service != nil {
 			if files, err := service.ListArchiveFiles(ctx, currentUser, archive.ID); err == nil {
 				nodeIndex = BuildArchiveNodeIndexFromFiles(files)
@@ -714,6 +714,22 @@ func (co *CopilotOrchestrator) executeRunPipeline(
 			Data:  proposal,
 		})
 	}
+	run.mu.Lock()
+	if ctx.Err() != nil || run.Status != model.RunStatusRunning {
+		run.mu.Unlock()
+		return
+	}
+	if co.aiSvc.copilot != nil {
+		memoryAnswer := finalOutput
+		if proposal != nil {
+			validated, _ := json.Marshal(proposal)
+			memoryAnswer += "\n[服务端核验动作与候选目录] " + string(validated)
+		}
+		co.aiSvc.copilot.AppendTurn(run.Username, archive.ID, "", CopilotTurn{
+			UserMessage: req.Message, AssistantAnswer: memoryAnswer,
+		})
+	}
+	run.mu.Unlock()
 
 	// 6. 标记任务完成
 	if run != nil {
@@ -850,13 +866,14 @@ func (co *CopilotOrchestrator) buildSystemPrompt(
 
 	sb.WriteString("\n")
 	sb.WriteString(co.registry.GeneratePromptCatalog())
+	sb.WriteString(copilotNavigationPrompt())
 	sb.WriteString("\n")
 
 	sb.WriteString("【页面动作卡片支持协议规范】\n")
 	sb.WriteString("除自主调用工具外，若用户希望打开前端交互页面（如检索视图、单文件分析弹窗、图表、差分比对），请在回复末尾追加结构化动作提议块：\n")
 	sb.WriteString("```action_proposal\n")
 	sb.WriteString("{\n")
-	sb.WriteString("  \"type\": \"open_search\" | \"open_diff\" | \"open_single_file_ai\" | \"open_charts\" | \"open_file_viewer\",\n")
+	sb.WriteString("  \"type\": \"open_search\",\n")
 	sb.WriteString("  \"title\": \"简短动作标题\",\n")
 	sb.WriteString("  \"summary\": \"操作目的说明\",\n")
 	sb.WriteString("  \"params\": {\n")
@@ -864,10 +881,11 @@ func (co *CopilotOrchestrator) buildSystemPrompt(
 	sb.WriteString("    \"query\": { \"operator\": \"any\", \"terms\": [\"关键词1\", \"关键词2\"], \"mode\": \"literal\" },\n")
 	sb.WriteString("    \"time_range\": { \"start\": \"2026-10-16T10:30:00+08:00\", \"end\": \"2026-10-16T11:00:00+08:00\" },\n")
 	sb.WriteString("    \"baseline_archive_id\": \"若用户要求对比则填\",\n")
-	sb.WriteString("    \"mode\": \"cross_package\" | \"intra_package\"\n")
+	sb.WriteString("    \"mode\": \"cross_package\"\n")
 	sb.WriteString("  }\n")
 	sb.WriteString("}\n")
 	sb.WriteString("```\n\n")
+	sb.WriteString("以上为格式示例，只传与动作相关的参数。type 使用功能目录中的准确名称。可选参数：file_name（文件名/路径片段）、chart_filter（perf/iostat 等）、rule_id（图表规则）、jump_to_line（行号）。\n")
 
 	sb.WriteString("【输出规范与原则】\n")
 	sb.WriteString("1. 严谨客观：区分“已验证事实”（有日志支撑）与“待验证假设”（可能根因）；禁止捏造不存在的文件路径或虚构行数；\n")
@@ -902,14 +920,7 @@ func (co *CopilotOrchestrator) ExtractAndValidateAction(
 	summary, _ := raw["summary"].(string)
 
 	// 白名单校验
-	allowedTypes := map[string]bool{
-		"open_search":         true,
-		"open_diff":           true,
-		"open_single_file_ai": true,
-		"open_charts":         true,
-		"open_file_viewer":    true,
-	}
-	if !allowedTypes[actionType] {
+	if _, allowed := copilotPages[actionType]; !allowed {
 		return nil
 	}
 
@@ -927,6 +938,12 @@ func (co *CopilotOrchestrator) ExtractAndValidateAction(
 
 	// 解析 params 载荷
 	if pMap, ok := raw["params"].(map[string]interface{}); ok {
+		if name, ok := pMap["file_name"].(string); ok {
+			proposal.Params.FileName = strings.TrimSpace(name)
+		}
+		if ruleID, ok := pMap["rule_id"].(string); ok {
+			proposal.Params.RuleID = strings.TrimSpace(ruleID)
+		}
 		if tFiles, ok := pMap["target_files"].([]interface{}); ok {
 			for _, tf := range tFiles {
 				if s, ok := tf.(string); ok && strings.TrimSpace(s) != "" {
@@ -1022,6 +1039,44 @@ func (co *CopilotOrchestrator) ExtractAndValidateAction(
 		}
 	}
 
+	// Resolve descriptive file names before existence validation. Ambiguous names
+	// become an explicit directory choice; never silently open the first result.
+	if actionType == "open_single_file_ai" || actionType == "open_file_viewer" {
+		if index == nil && !remoteCopilotArchive(archive) && archive.ExtractPath != "" {
+			index, _ = BuildArchiveNodeIndex(archive.ExtractPath)
+		}
+		names := proposal.Params.TargetFiles
+		if proposal.Params.FileName != "" {
+			names = []string{proposal.Params.FileName}
+		} else if len(names) == 1 && strings.Contains(strings.ToLower(userMsg), strings.ToLower(filepath.Base(names[0]))) {
+			// A model may guess one full path after listing a duplicated basename.
+			// Only narrow to a directory when the user actually named that directory.
+			qualified := strings.Contains(strings.ToLower(userMsg), strings.ToLower(names[0]))
+			for _, segment := range strings.Split(filepath.ToSlash(filepath.Dir(names[0])), "/") {
+				if len(segment) > 3 && strings.Contains(strings.ToLower(userMsg), strings.ToLower(segment)) {
+					qualified = true
+				}
+			}
+			if !qualified {
+				names = []string{filepath.Base(names[0])}
+			}
+		}
+		if len(names) > 0 {
+			files := resolveCopilotFiles(index, names)
+			if len(files) == 0 {
+				return nil
+			}
+			proposal.Params.TargetFiles = files
+			if len(files) > 1 {
+				proposal.Params.FileCandidates = files
+				proposal.Params.TargetFiles = nil
+			}
+		}
+		if actionType == "open_single_file_ai" && len(proposal.Params.TargetFiles) == 0 && len(proposal.Params.FileCandidates) == 0 {
+			return nil
+		}
+	}
+
 	// 服务端参数存在性核验与修正
 	if len(proposal.Params.TargetFiles) > 0 && archive.ExtractPath != "" {
 		validFiles := make([]string, 0, len(proposal.Params.TargetFiles))
@@ -1048,7 +1103,7 @@ func (co *CopilotOrchestrator) ExtractAndValidateAction(
 
 	// 裁决策略（Policy Engine）：由服务端决定 execution_policy，绝不接受模型任意命令
 	switch actionType {
-	case "open_file_viewer", "open_charts":
+	case "open_file_viewer", "open_charts", "open_diagnosis", "open_extract_logs", "open_archive_error", "open_archive_metadata":
 		// 若用户在 Prompt 中有明确直接指令（如 "打开图表" / "看第10行"）
 		proposal.Tier = "tier_1"
 		proposal.ExecutionPolicy = "direct_execute"
@@ -1057,6 +1112,9 @@ func (co *CopilotOrchestrator) ExtractAndValidateAction(
 		proposal.ExecutionPolicy = "user_confirm"
 	default:
 		proposal.Tier = "tier_3"
+		proposal.ExecutionPolicy = "user_confirm"
+	}
+	if len(proposal.Params.FileCandidates) > 0 {
 		proposal.ExecutionPolicy = "user_confirm"
 	}
 

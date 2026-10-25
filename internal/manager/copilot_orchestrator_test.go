@@ -265,10 +265,15 @@ func TestCopilotOrchestrator_SecurityAndActionPolicy(t *testing.T) {
 	}
 
 	// 2. 验证非白名单动作类型被拒绝
-	unauthorizedOutput := "```action_proposal\n{\n  \"type\": \"delete_archive\",\n  \"title\": \"删除日志包\"\n}\n```"
+	unauthorizedOutput := "```action_proposal\n{\n  \"type\": \"execute_shell\",\n  \"title\": \"执行任意命令\"\n}\n```"
 	rejected := orchestrator.ExtractAndValidateAction("run_sec_02", archive, nil, unauthorizedOutput, "删除归档")
 	if rejected != nil {
 		t.Errorf("预期拒绝非只读非白名单动作，实际放行了: %s", rejected.Type)
+	}
+	deleteOutput := "```action_proposal\n{\"type\":\"delete_archive\",\"params\":{}}\n```"
+	deleteProposal := orchestrator.ExtractAndValidateAction("run_sec_delete", archive, nil, deleteOutput, "删除归档")
+	if deleteProposal == nil || deleteProposal.ExecutionPolicy != "user_confirm" {
+		t.Fatalf("归档管理操作必须经用户确认: %+v", deleteProposal)
 	}
 
 	// 3. 验证只读低成本导航为 Tier 1 direct_execute

@@ -7494,6 +7494,8 @@ print(json.dumps(result))
 
   async openArchiveChartsGallery(archiveID, chartFilter = "") {
     if (!archiveID) return;
+    this.galleryState.charts = [];
+    this.galleryState.families = [];
     this.galleryState.archiveID = archiveID;
     this.galleryState.activeCategory = "__all__";
     this.galleryState.selectedNodes.clear();
@@ -7773,7 +7775,7 @@ print(json.dumps(result))
             ${isCompareEnabled ? `<input type="checkbox" class="fam-node-checkbox-${fam.rule_id}" value="${this.escape(ni.file_relative_path)}" data-node="${this.escape(ni.host_or_node)}" checked style="cursor: pointer;">` : ''}
             <span class="badge badge-primary" style="font-size: 11px; flex-shrink: 0;">🖥️ ${this.escape(ni.host_or_node)}</span>
             <div style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: #cbd5e1;" title="${this.escape(ni.file_relative_path)}">
-              ${this.escape(ni.file_name)}
+              ${this.escape(ni.file_relative_path)}
               <span style="font-size: 11px; color: var(--text-dim); margin-left: 4px;">(${ni.file_size_formatted})</span>
             </div>
           </div>

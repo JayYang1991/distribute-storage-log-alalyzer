@@ -131,6 +131,17 @@ func TestJavaScript_AIConfigInheritance(t *testing.T) {
 	}
 }
 
+func TestJavaScript_CopilotNavigation(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_copilot_navigation.js")
+	if output, err := exec.Command(node, script).CombinedOutput(); err != nil {
+		t.Fatalf("Copilot navigation: %v\n%s", err, output)
+	}
+}
+
 func TestJavaScript_MultiAgentAdmin(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {

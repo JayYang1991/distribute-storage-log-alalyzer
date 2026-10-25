@@ -24,6 +24,14 @@ jobs:
           go-version: '1.22'
           cache: true
 
+      - name: Set up Node.js for frontend acceptance
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Check frontend contracts
+        run: node tools/js_linter/check_js.js --strict
+
       - name: Run Unit Tests
         run: |
           go test -v ./...

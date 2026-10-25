@@ -1321,7 +1321,7 @@ func (s *Server) handleAICopilotHistory(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if currentUser.Role == "guest" {
+	if currentUser.Role == "guest" || currentUser.Status != "active" {
 		http.Error(w, "访客模式不支持访问 Copilot 会话历史", http.StatusForbidden)
 		return
 	}
@@ -1339,6 +1339,35 @@ func (s *Server) handleAICopilotHistory(w http.ResponseWriter, r *http.Request) 
 	}
 
 	switch r.Method {
+	case http.MethodPost:
+		var selection struct {
+			FilePath   string `json:"file_path"`
+			ActionType string `json:"action_type"`
+		}
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384)).Decode(&selection) != nil ||
+			(selection.ActionType != "open_single_file_ai" && selection.ActionType != "open_file_viewer") {
+			http.Error(w, "无效的文件选择", http.StatusBadRequest)
+			return
+		}
+		files, err := (&serverArchiveCatalog{srv: s}).ListArchiveFiles(r.Context(), currentUser, archiveID)
+		if err != nil {
+			http.Error(w, "读取归档目录失败", http.StatusBadGateway)
+			return
+		}
+		found := false
+		for _, file := range files {
+			if file != nil && !file.IsDirectory && file.RelativePath == selection.FilePath {
+				found = true
+				break
+			}
+		}
+		if !found {
+			http.Error(w, "所选文件不存在", http.StatusBadRequest)
+			return
+		}
+		s.aiSvc.RecordCopilotFileSelection(currentUser.Username, archiveID, selection.FilePath, selection.ActionType)
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 	case http.MethodGet:
 		history := s.aiSvc.GetCopilotHistoryForUser(currentUser.Username, archiveID)
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
