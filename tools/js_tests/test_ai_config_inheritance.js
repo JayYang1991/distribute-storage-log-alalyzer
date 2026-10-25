@@ -7,7 +7,7 @@ function browser(config) {
   const elements = new Map();
   const getElement = id => {
     if (!elements.has(id)) elements.set(id, {
-      style: {}, classList: { add() {}, remove() {} }, focus() {}, addEventListener() {}, setAttribute() {}, removeAttribute() {},
+      querySelectorAll() { return []; }, style: {}, classList: { add() {}, remove() {} }, focus() {}, addEventListener() {}, setAttribute() {}, removeAttribute() {},
       value: "", innerText: "", innerHTML: "", children: [],
       append(...items) { this.children.push(...items); },
       replaceChildren(...items) { this.children = [...items]; },
@@ -206,6 +206,33 @@ async function run() {
       assert.equal(b.calls.length, 0, scenario.name);
       assert(b.alerts[0].includes("请选择执行环境"), scenario.name);
     }
+  }
+  {
+    const b = browser(inherited);
+    b.app.currentUser = { role: "admin" };
+    const pendingRequests = [];
+    b.app.api = () => new Promise(resolve => pendingRequests.push(resolve));
+    b.app.loadEffectiveAIConfig = async () => {};
+    b.app.openModal = () => {};
+    const oldLoad = b.app.openAIConfigModal();
+    b.app._currentAIScope = "system";
+    const latestLoad = b.app.openAIConfigModal();
+    pendingRequests[1]({ ok: true, json: async () => ({ scope: "system", model: "system-latest" }) });
+    await latestLoad;
+    pendingRequests[0]({ ok: true, json: async () => ({ scope: "user", model: "personal-stale" }) });
+    await oldLoad;
+    assert.equal(b.app._aiConfigData.model, "system-latest", "earlier scope response must not overwrite the current editor");
+    const input = { disabled: false, type: "text" };
+    const disabled = { disabled: true, type: "text" };
+    const scope = { id: "ai-cfg-scope-select", disabled: false };
+    b.getElement("form-ai-config").querySelectorAll = selector => selector === "input, select, button" ? [input, disabled, scope] : [];
+    b.app.setAIConfigLoading(true);
+    b.app.setAIConfigLoading(true);
+    assert(input.disabled, "editing must be blocked until the selected scope has loaded");
+    assert(!scope.disabled, "scope switching remains available while loading");
+    b.app.setAIConfigLoading(false);
+    assert(!input.disabled);
+    assert(disabled.disabled, "pre-existing disabled state must be preserved");
   }
   console.log("AI configuration inheritance and execution-client profile frontend tests passed");
 }

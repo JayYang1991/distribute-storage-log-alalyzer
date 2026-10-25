@@ -948,7 +948,31 @@
     }
   },
 
+  setAIConfigLoading(loading) {
+    const form = document.getElementById("form-ai-config");
+    if (!form) return;
+    if (loading) {
+      if (!this._aiConfigDisabledControls) {
+        this._aiConfigDisabledControls = Array.from(form.querySelectorAll("input, select, button"))
+          .filter(control => control.id !== "ai-cfg-scope-select" && control.type !== "button")
+          .map(control => ({ control, disabled: control.disabled }));
+        // Preset, add-model and test buttons also modify or consume the editor.
+        Array.from(form.querySelectorAll("button[type='button']"))
+          .filter(control => !String(control.getAttribute("onclick") || "").includes("closeModal"))
+          .forEach(control => this._aiConfigDisabledControls.push({ control, disabled: control.disabled }));
+      }
+      this._aiConfigDisabledControls.forEach(({ control }) => { control.disabled = true; });
+    } else if (this._aiConfigDisabledControls) {
+      this._aiConfigDisabledControls.forEach(({ control, disabled }) => { control.disabled = disabled; });
+      this._aiConfigDisabledControls = null;
+    }
+    form.setAttribute("aria-busy", String(loading));
+  },
+
   async openAIConfigModal() {
+    const loadID = (this._aiConfigModalLoadID || 0) + 1;
+    this._aiConfigModalLoadID = loadID;
+    this.setAIConfigLoading(true);
     const configToken = this.token;
     const configEpoch = this._aiConfigEpoch || 0;
     try {
@@ -981,10 +1005,10 @@
       const res = await this.api(url);
       if (!res.ok) throw new Error(await res.text());
       const cfg = await res.json();
-      if (configToken !== this.token || configEpoch !== (this._aiConfigEpoch || 0)) return;
+      if (loadID !== this._aiConfigModalLoadID || configToken !== this.token || configEpoch !== (this._aiConfigEpoch || 0)) return;
       this._aiConfigData = cfg;
       await this.loadEffectiveAIConfig();
-      if (configToken !== this.token || configEpoch !== (this._aiConfigEpoch || 0)) return;
+      if (loadID !== this._aiConfigModalLoadID || configToken !== this.token || configEpoch !== (this._aiConfigEpoch || 0)) return;
 
       document.getElementById("ai-cfg-enabled").checked = cfg.enabled !== false;
       document.getElementById("ai-cfg-auto-critical").checked = !!cfg.auto_analyze_critical;
@@ -1085,7 +1109,11 @@
 
       this.openModal("modal-ai-config");
     } catch (e) {
-      alert("获取 AI 配置失败: " + e.message);
+      if (loadID === this._aiConfigModalLoadID && configToken === this.token) {
+        alert("获取 AI 配置失败: " + e.message);
+      }
+    } finally {
+      if (loadID === this._aiConfigModalLoadID) this.setAIConfigLoading(false);
     }
   },
 
