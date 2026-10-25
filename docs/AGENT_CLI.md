@@ -35,40 +35,13 @@
 3. 管理员在 Manager Web 界面的“多 Agent 诊断任务”→“专家与环境配置”→“远程执行环境”列表中核对该节点，点击【批准】。
 4. Manager 批准后会自动生成通信 Token，客户端在收到批准后**自动将 Token 写入本地配置文件 `config.json` (`runtime_token`)**。后续无论重启还是后台运行均自动持久生效，无需人工复制粘贴。
 
-### 手动管理页面生成（传统兼容方式）
-
-1. 管理员登录 Manager，进入“多 Agent 诊断任务”面板，打开“专家与环境配置”。
-2. 在“执行环境”填写可识别的客户端名称，例如 `storage-opencode-linux-01`，点击“生成注册凭据”。每台机器建议创建独立环境。
-3. 立即安全保存页面显示的 **环境 ID** 和 **注册凭据**。注册凭据只在创建响应中显示一次，后续列表无法找回。
-4. 将注册凭据设置到目标机器的 `DIAGNOSIS_RUNTIME_TOKEN`（或写入 `config.json` 的 `runtime_token`），然后运行 `agent-cli register --config ...` 上报执行能力。
-5. 管理员核对机器、能力清单后点击批准；再将专家设为 `remote`，选择该 Runtime ID 和可用执行器 ID，保存配置。组件绑定和 SRE 专家也在管理页面配置。
-
-### 通过管理 API 生成
-
-下面 PowerShell 示例假定已通过现有登录流程取得管理员会话 Token，并将其放入当前会话的 `ANALYZER_ADMIN_TOKEN`。这是管理会话凭据，与新签发的运行环境凭据不同；不要把它传给 daemon。
-
-```powershell
-$manager = 'https://analyzer.example.internal'
-$adminHeaders = @{ Authorization = "Bearer $env:ANALYZER_ADMIN_TOKEN" }
-$created = Invoke-RestMethod -Method Post -Uri "$manager/api/diagnosis/runtimes" `
-  -Headers $adminHeaders -ContentType 'application/json' `
-  -Body '{"name":"storage-opencode-windows-01"}'
-# 仅为同一会话中的 CLI 设置注册凭据，不输出到终端
-$env:DIAGNOSIS_RUNTIME_TOKEN = $created.token
-$runtimeId = $created.runtime.id
-.\agent-cli.exe register --config .\config.json
-# 管理员核对登记结果后批准；也可在管理页面完成
-Invoke-RestMethod -Method Put -Uri "$manager/api/diagnosis/runtimes/$runtimeId" `
-  -Headers $adminHeaders -ContentType 'application/json' -Body '{"approved":true}'
-```
-
-Linux 也可调用同一接口：`POST /api/diagnosis/runtimes`，Header 为 `Authorization: Bearer <管理员会话Token>`，JSON 为 `{"name":"storage-opencode-linux-01"}`。返回 `201`，结构为 `{"runtime":{"id":"runtime-…","approved":false,...},"token":"rt-key-…"}`。妥善保存创建响应中的 token；只有创建接口返回明文。批准接口为 `PUT /api/diagnosis/runtimes/{id}`，JSON 为 `{"approved":true}`，同样需要管理员会话。
+手动创建环境和生成凭据的页面及 API 已移除。管理员通过 `GET /api/diagnosis/runtimes` 查看客户端自动登记的环境，再通过页面或 `PUT /api/diagnosis/runtimes/{id}`、`{"approved":true}` 批准。`POST /api/diagnosis/runtimes` 返回 405。已有客户端保存的凭据继续有效，无需重新注册。
 
 ### 生成算法、保存和更换
 
-Manager 使用 Go `crypto/rand` 生成 **16 字节随机数（128 位）**，转为 32 位十六进制并加 `rt-key-` 前缀。数据库只保存该完整字符串的 SHA-256 哈希；客户端通过 HTTPS 的 Bearer Header 传送明文，服务端比对哈希认证。随机生成代码在 `internal/diagnosis/engine.go` 的 `ID`，签发与认证在 `internal/manager/api_diagnosis.go`。
+Manager 在批准后使用 Go `crypto/rand` 生成 **16 字节随机数（128 位）**，转为 32 位十六进制并加 `rt-key-` 前缀，通过客户端注册握手自动下发。客户端将凭据保存至本地配置，后续通过 HTTPS 的 Bearer Header 发送，服务端比对 SHA-256 哈希认证。随机生成代码在 `internal/diagnosis/engine.go` 的 `ID`，签发与认证在 `internal/manager/api_diagnosis.go`。
 
-当前凭据没有自动到期时间，没有明文找回或原环境内轮换接口。丢失或泄露时，管理员先停用旧环境（`approved=false`），创建新环境和新凭据，更新目标机器配置，重启并登记，批准新环境，更新专家允许的 Runtime ID。停用会禁止后续领取和任务操作；已发送到模型的内容无法撤回。既有任务保存了旧配置快照，不能仅靠更改专家配置迁移，应取消受影响任务并按新配置重建。停用环境仍可登记能力，但不会因此自动重新获得批准。
+当前凭据没有自动到期时间，没有原环境内轮换接口。丢失或泄露时，管理员先停用旧环境（`approved=false`），让客户端使用新的独立 `state_dir` 和不带旧凭据的配置重新登记，再批准新环境并更新专家允许的 Runtime ID。停用会禁止后续领取和任务操作；已发送到模型的内容无法撤回。既有任务保存了旧配置快照，不能仅靠更改专家配置迁移，应取消受影响任务并按新配置重建。停用环境仍可登记能力，但不会因此自动重新获得批准。
 
 ## 配置文件放在哪里、如何填写
 
@@ -79,7 +52,7 @@ Manager 使用 Go `crypto/rand` 生成 **16 字节随机数（128 位）**，转
 | 顶层字段 | 设置方法 |
 | --- | --- |
 | `manager_url` | 必填，Manager 根地址，例如 `https://analyzer.example.internal`；不要加 `/api/diagnosis`、查询参数或用户名密码。远程连接要求 HTTPS，HTTP 仅允许回环地址调试。 |
-| `runtime_token` | 直接在配置文件中保存注册凭据（推荐方式，所有配置统一放入配置文件，开箱即用）。 |
+| `runtime_token` | 管理员批准后由客户端自动保存，新配置无需填写；兼容已有凭据。 |
 | `runtime_token_env` | 可选，从环境变量读取凭据的变量名（如 `DIAGNOSIS_RUNTIME_TOKEN`）；若配置了此项且非空，将覆盖 `runtime_token`。 |
 | `state_dir` | 默认 `state`；相对路径以**配置文件所在目录**为基准，存放锁、控制状态和轮转日志。账号需要写权限；同一实例使用稳定目录。 |
 | `default_executor` | 某个 `executors[].id`；兼容未显式指定执行器的专家。为空时使用数组首项；建议显式指定。 |
@@ -150,7 +123,6 @@ Manager 使用 Go `crypto/rand` 生成 **16 字节随机数（128 位）**，转
 ```json
 {
   "manager_url": "https://analyzer.example.internal",
-  "runtime_token": "<Manager签发的注册凭据>",
   "state_dir": "state",
   "default_executor": "opencode-storage",
   "executors": [
@@ -175,22 +147,17 @@ Linux 注册并启动：
 ```bash
 cp config.opencode.example.json config.json
 # 编辑 config.json，填写实际 Manager 地址和 OpenCode 路径
-read -r -s -p 'Manager 签发的注册凭据: ' DIAGNOSIS_RUNTIME_TOKEN
-echo
-export DIAGNOSIS_RUNTIME_TOKEN
 ./agent-cli check --config ./config.json
 ./agent-cli agents list --config ./config.json
 ./agent-cli register --config ./config.json
 ./agent-cli daemon start --config ./config.json
 ```
 
-Windows PowerShell 注册并启动（凭据输入示例仅在当前终端有效）：
+Windows PowerShell 注册并启动：
 
 ```powershell
 Copy-Item .\config.opencode.example.json .\config.json
 # 编辑 config.json，填写实际 Manager 地址和 opencode.exe 路径
-$credential = Get-Credential -UserName 'runtime' -Message '密码栏填 Manager 签发的注册凭据'
-$env:DIAGNOSIS_RUNTIME_TOKEN = $credential.GetNetworkCredential().Password
 .\agent-cli.exe check --config .\config.json
 .\agent-cli.exe agents list --config .\config.json
 .\agent-cli.exe register --config .\config.json
@@ -260,14 +227,13 @@ if ($LASTEXITCODE -eq 0) { Write-Host "Agent 测试通过" } else { Write-Host "
 
 ## 初始化与 Agent 注册
 
-先在 Manager 的“诊断专家与执行环境”页面创建运行环境，获得注册凭据。不要把凭据写入命令参数或提交到仓库。`--manager-url` 支持 `http://` 和 `https://` 协议（支持内网或远端 HTTP/HTTPS Manager）。
+先初始化客户端并配置 Manager 地址，客户端会自动注册；管理员在“执行环境”核对并批准后，凭据自动保存。不要把凭据写入命令参数或提交到仓库。远程 Manager 使用 HTTPS，HTTP 仅用于回环地址调试。
 
 Linux：
 
 ```bash
 # 支持 http:// 或 https:// 访问远端 Manager
 ./agent-cli init --manager-url http://analyzer.example.internal:8080 --config ./config.json
-export DIAGNOSIS_RUNTIME_TOKEN='<运行环境注册凭据>'
 ./agent-cli agents list --config ./config.json
 ./agent-cli register --config ./config.json
 ./agent-cli daemon start --config ./config.json
@@ -279,7 +245,6 @@ Windows PowerShell：
 ```powershell
 # 支持 http:// 或 https:// 访问远端 Manager
 .\agent-cli.exe init --manager-url http://analyzer.example.internal:8080 --config .\config.json
-$env:DIAGNOSIS_RUNTIME_TOKEN = '<运行环境注册凭据>'
 .\agent-cli.exe agents list --config .\config.json
 .\agent-cli.exe register --config .\config.json
 .\agent-cli.exe daemon start --config .\config.json

@@ -1165,9 +1165,8 @@
         <div class="ai-center-subview ma-workbench" id="rules-view-runtimes" style="display: none;">
               <section id="ma-panel-runtimes" role="tabpanel" aria-labelledby="ai-subtab-btn-runtimes">
                 <div class="card"><div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;"><h4 class="card-title" style="margin: 0;">🖥️ 远程执行环境与客户端</h4><div style="display: flex; gap: 8px; align-items: center;"><button class="btn btn-primary btn-sm" onclick="app.openAgentCliDownloadModal()" style="background: linear-gradient(135deg, #0ea5e9, #6366f1); border: none; color: #fff;">📥 下载 Agent 客户端</button><button class="btn btn-secondary btn-sm" onclick="app.refreshMultiAgentRuntimes()">🔄 刷新环境</button></div></div><div class="card-body">
-                  <p class="ma-hint">一个 agent-cli 客户端对应一个执行环境，客户端上报 Codex、Claude Code、OpenCode 或 API 执行器。客户端直接连接 Manager 即可自动发起注册，管理员点击【批准】后系统自动生成 Token 写入客户端配置文件；亦可通过下方手动生成凭据接入。</p>
-                  <div class="ma-toolbar"><input id="ma-runtime-name" class="form-control" placeholder="新客户端名称，例如 存储分析节点" maxlength="100" aria-label="新客户端名称"><button class="btn btn-secondary" onclick="app.provisionMultiAgentRuntime()">生成注册凭据</button></div>
-                  <pre id="ma-runtime-secret" role="status"></pre><p id="ma-runtime-message" role="status"></p>
+                  <p class="ma-hint">一个 agent-cli 客户端对应一个执行环境，客户端上报 Codex、Claude Code、OpenCode 或 API 执行器。客户端直接连接 Manager 即可自动发起注册，管理员点击【批准】后系统自动签发 Token，并由客户端自动保存至配置文件。</p>
+                  <p id="ma-runtime-message" role="status"></p>
                   <div class="table-responsive"><table><thead><tr><th>环境名称 / ID</th><th>批准与连接状态</th><th>已注册执行器</th><th>操作</th></tr></thead><tbody id="ma-runtimes"></tbody></table></div>
                 </div></div>
               </section>
@@ -3108,7 +3107,7 @@
                 <button type="button" class="btn btn-secondary btn-xs" onclick="app.copyAgentCliConfigTemplate()">📋 一键复制配置内容</button>
               </div>
               <p style="margin: 0 0 6px 0; font-size: 12px; color: var(--text-dim);">
-                提示：下方 <code>manager_url</code> 已自动匹配当前服务地址；可将 <code>&lt;YOUR_TOKEN&gt;</code> 替换为您在“执行环境”中生成的凭据。
+                提示：下方 <code>manager_url</code> 已自动匹配当前服务地址。启动客户端即可自动注册；请在“执行环境”中核对并批准，凭据由客户端自动保存。
               </p>
               <pre id="agent-cli-config-template" style="background: #111827; color: #f3f4f6; padding: 12px; border-radius: 6px; font-size: 12px; max-height: 220px; overflow-y: auto; margin: 0; font-family: 'Consolas', 'Monaco', monospace; border: 1px solid var(--border-color); white-space: pre-wrap;"></pre>
             </div>

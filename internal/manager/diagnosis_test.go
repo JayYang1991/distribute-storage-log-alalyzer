@@ -62,23 +62,27 @@ func diagnosisRequest(s *Server, method, path, token string, body interface{}) *
 	return w
 }
 
-func TestDiagnosisRuntimeCredentialProvisioning(t *testing.T) {
+type legacyRuntimeTestFixture struct {
+	Runtime model.DiagnosisRuntime
+	Token   string
+}
+
+// Existing token-bearing clients remain supported without a provisioning API.
+func seedLegacyRuntime(t *testing.T, s *Server, name string) legacyRuntimeTestFixture {
+	t.Helper()
+	token := diagnosis.ID("rt-key-")
+	hash := sha256.Sum256([]byte(token))
+	rt := model.DiagnosisRuntime{ID: diagnosis.ID("runtime-"), Name: name, TokenHash: hex.EncodeToString(hash[:])}
+	if err := s.store.SaveDiagnosisRuntime(rt); err != nil {
+		t.Fatal(err)
+	}
+	return legacyRuntimeTestFixture{Runtime: rt, Token: token}
+}
+
+func TestDiagnosisRuntimeLegacyCredentials(t *testing.T) {
 	s, _ := diagnosisServer(t)
-	seen := map[string]bool{}
 	for n := 0; n < 2; n++ {
-		w := diagnosisRequest(s, "POST", "runtimes", "admin-token", map[string]string{"name": "OpenCode host"})
-		var created struct {
-			Runtime model.DiagnosisRuntime `json:"runtime"`
-			Token   string                 `json:"token"`
-		}
-		if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &created) != nil {
-			t.Fatalf("provision: %d %s", w.Code, w.Body)
-		}
-		entropy, err := hex.DecodeString(strings.TrimPrefix(created.Token, "rt-key-"))
-		if err != nil || len(entropy) != 16 || !strings.HasPrefix(created.Token, "rt-key-") || seen[created.Token] || created.Runtime.Approved {
-			t.Fatal("invalid credential or runtime self-approved")
-		}
-		seen[created.Token] = true
+		created := seedLegacyRuntime(t, s, "OpenCode host")
 		hash := sha256.Sum256([]byte(created.Token))
 		runtimes, err := s.store.ListDiagnosisRuntimes()
 		if err != nil {
@@ -93,7 +97,7 @@ func TestDiagnosisRuntimeCredentialProvisioning(t *testing.T) {
 		if !found {
 			t.Fatal("runtime credential hash was not stored")
 		}
-		w = diagnosisRequest(s, "GET", "runtimes", "admin-token", nil)
+		w := diagnosisRequest(s, "GET", "runtimes", "admin-token", nil)
 		if w.Code != 200 || strings.Contains(w.Body.String(), created.Token) || strings.Contains(w.Body.String(), hex.EncodeToString(hash[:])) {
 			t.Fatal("runtime list exposed a credential")
 		}
@@ -117,13 +121,7 @@ func TestDiagnosisRuntimeCredentialProvisioning(t *testing.T) {
 	}
 
 	// Verify DELETE /runtimes/:id behavior
-	wDel := diagnosisRequest(s, "POST", "runtimes", "admin-token", map[string]string{"name": "Temp Runtime"})
-	var tempCreated struct {
-		Runtime model.DiagnosisRuntime `json:"runtime"`
-	}
-	if json.Unmarshal(wDel.Body.Bytes(), &tempCreated) != nil {
-		t.Fatal("failed to provision temp runtime")
-	}
+	tempCreated := seedLegacyRuntime(t, s, "Temp Runtime")
 	// 1. Delete standalone unreferenced runtime succeeds
 	wDelResp := diagnosisRequest(s, "DELETE", "runtimes/"+tempCreated.Runtime.ID, "admin-token", nil)
 	if wDelResp.Code != 200 {
@@ -135,11 +133,7 @@ func TestDiagnosisRuntimeCredentialProvisioning(t *testing.T) {
 		t.Fatalf("expected 404 deleting nonexistent runtime, got %d", wDel404.Code)
 	}
 	// 3. Deleting referenced runtime is blocked with 400
-	wRef := diagnosisRequest(s, "POST", "runtimes", "admin-token", map[string]string{"name": "Referenced Runtime"})
-	var refCreated struct {
-		Runtime model.DiagnosisRuntime `json:"runtime"`
-	}
-	_ = json.Unmarshal(wRef.Body.Bytes(), &refCreated)
+	refCreated := seedLegacyRuntime(t, s, "Referenced Runtime")
 	// Save config that references this runtime
 	_ = s.store.SaveDiagnosisConfig(model.DiagnosisConfig{
 		Agents: []model.DiagnosisAgent{
@@ -150,6 +144,25 @@ func TestDiagnosisRuntimeCredentialProvisioning(t *testing.T) {
 	wBlocked := diagnosisRequest(s, "DELETE", "runtimes/"+refCreated.Runtime.ID, "admin-token", nil)
 	if wBlocked.Code != 400 || !strings.Contains(wBlocked.Body.String(), "引用") {
 		t.Fatalf("expected 400 blocking deletion of referenced runtime, got %d %s", wBlocked.Code, wBlocked.Body)
+	}
+}
+
+func TestDiagnosisRuntimeManualProvisioningRemoved(t *testing.T) {
+	s, _ := diagnosisServer(t)
+	before, err := s.store.ListDiagnosisRuntimes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := diagnosisRequest(s, "POST", "runtimes", "admin-token", map[string]string{"name": "Obsolete manual registration"})
+	if w.Code != http.StatusMethodNotAllowed || w.Header().Get("Allow") != http.MethodGet {
+		t.Fatalf("manual provisioning still available: %d %s", w.Code, w.Body)
+	}
+	after, err := s.store.ListDiagnosisRuntimes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after) != len(before) {
+		t.Fatal("rejected request created a runtime")
 	}
 }
 

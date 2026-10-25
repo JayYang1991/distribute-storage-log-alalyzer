@@ -18,17 +18,10 @@ func TestDiagnosisMaterializationAndLocalEvidence(t *testing.T) {
 	s, symptom := diagnosisServer(t)
 
 	// 1. Provision runtime
-	w := diagnosisRequest(s, "POST", "runtimes", "admin-token", map[string]string{"name": "Host Native Runtime"})
-	var created struct {
-		Runtime model.DiagnosisRuntime `json:"runtime"`
-		Token   string                 `json:"token"`
-	}
-	if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &created) != nil {
-		t.Fatalf("provision runtime: %d %s", w.Code, w.Body)
-	}
+	created := seedLegacyRuntime(t, s, "Host Native Runtime")
 
 	// Approve runtime
-	w = diagnosisRequest(s, "PUT", "runtimes/"+created.Runtime.ID, "admin-token", map[string]bool{"approved": true})
+	w := diagnosisRequest(s, "PUT", "runtimes/"+created.Runtime.ID, "admin-token", map[string]bool{"approved": true})
 	if w.Code != 200 {
 		t.Fatalf("approve runtime: %d %s", w.Code, w.Body)
 	}
@@ -312,12 +305,7 @@ func TestLineWindowMaterializationAndLineMapping(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(archive.ExtractPath, "storage.log"), []byte(multiLines), 0600)
 
 	// Provision runtime
-	w := diagnosisRequest(s, "POST", "runtimes", "admin-token", map[string]string{"name": "LineWindow Test Runtime"})
-	var created struct {
-		Runtime model.DiagnosisRuntime `json:"runtime"`
-		Token   string                 `json:"token"`
-	}
-	_ = json.Unmarshal(w.Body.Bytes(), &created)
+	created := seedLegacyRuntime(t, s, "LineWindow Test Runtime")
 	// Approve runtime
 	_ = diagnosisRequest(s, "PUT", "runtimes/"+created.Runtime.ID, "admin-token", map[string]bool{"approved": true})
 
@@ -344,7 +332,7 @@ func TestLineWindowMaterializationAndLineMapping(t *testing.T) {
 	_ = s.store.SaveDiagnosisConfig(diagCfg)
 
 	// Create job & claim
-	w = diagnosisRequest(s, "POST", "jobs", "admin-token", map[string]interface{}{
+	w := diagnosisRequest(s, "POST", "jobs", "admin-token", map[string]interface{}{
 		"archive_id": "archive",
 		"symptom":    symptom,
 		"priority":   1,
@@ -430,12 +418,7 @@ func TestReviewHostNativeAuthorization(t *testing.T) {
 	s, symptom := diagnosisServer(t)
 
 	// 1. Provision and register Runtime A
-	wA := diagnosisRequest(s, "POST", "runtimes", "admin-token", map[string]string{"name": "Runtime A"})
-	var createdA struct {
-		Runtime model.DiagnosisRuntime `json:"runtime"`
-		Token   string                 `json:"token"`
-	}
-	_ = json.Unmarshal(wA.Body.Bytes(), &createdA)
+	createdA := seedLegacyRuntime(t, s, "Runtime A")
 	diagnosisRequest(s, "PUT", "runtimes/"+createdA.Runtime.ID, "admin-token", map[string]bool{"approved": true})
 
 	regPayloadA := map[string]interface{}{
@@ -456,12 +439,7 @@ func TestReviewHostNativeAuthorization(t *testing.T) {
 	diagnosisRequest(s, "POST", "client/register", createdA.Token, regPayloadA)
 
 	// 2. Provision and register Runtime B
-	wB := diagnosisRequest(s, "POST", "runtimes", "admin-token", map[string]string{"name": "Runtime B"})
-	var createdB struct {
-		Runtime model.DiagnosisRuntime `json:"runtime"`
-		Token   string                 `json:"token"`
-	}
-	_ = json.Unmarshal(wB.Body.Bytes(), &createdB)
+	createdB := seedLegacyRuntime(t, s, "Runtime B")
 	diagnosisRequest(s, "PUT", "runtimes/"+createdB.Runtime.ID, "admin-token", map[string]bool{"approved": true})
 	diagnosisRequest(s, "POST", "client/register", createdB.Token, regPayloadA)
 

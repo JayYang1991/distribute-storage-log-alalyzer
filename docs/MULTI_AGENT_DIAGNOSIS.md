@@ -14,7 +14,7 @@
 
 ## 远程客户端
 
-在配置的“执行环境”页创建运行环境，安全保存仅显示一次的注册凭据。客户端启动后上报注册，再由管理员批准；随后新增/编辑远程 Agent，在“允许的执行环境”中选择一个或多个 Runtime，并指定客户端执行器 ID（Codex、Claude Code、OpenCode 或 API）。一个客户端可承载多个专家角色，注册客户端不会自动创建这些专家。执行环境列表展示批准状态、连接状态与上报执行器；环境读取失败不阻止新增内置模型 Agent。
+客户端连接 Manager 后自动登记执行环境并上报执行器，由管理员在“执行环境”页核对并批准，凭据自动签发并保存到客户端配置；无需预先创建环境或手动生成凭据。随后新增/编辑远程 Agent，在“允许的执行环境”中选择一个或多个 Runtime，并指定客户端执行器 ID（Codex、Claude Code、OpenCode 或 API）。一个客户端可承载多个专家角色，注册客户端不会自动创建这些专家。执行环境列表展示批准状态、连接状态与上报执行器；环境读取失败不阻止新增内置模型 Agent。
 
 ```bash
 export DIAGNOSIS_MANAGER_URL='https://analyzer.example.internal'
@@ -40,7 +40,7 @@ export DIAGNOSIS_AI_API_KEY='<客户端模型凭据>'
 |---|---|---|
 | `/api/diagnosis/config` | GET / PUT | 读取/更新专家与绑定；PUT 携带当前 revision，过期版本返回 409 |
 | `/api/diagnosis/config/preview-file-access` | POST | 预览组件文件访问规则命中情况与旧版迁移差异，支持分页与状态过滤 |
-| `/api/diagnosis/runtimes` | GET / POST | 列举环境/创建注册凭据，POST 请求为 `{"name":"环境名称"}` |
+| `/api/diagnosis/runtimes` | GET | 列举客户端自动登记的环境；手动创建接口已移除 |
 | `/api/diagnosis/runtimes/{id}` | PUT | `{"approved":true}` 批准；false 停用 |
 
 ### 组件文件访问范围规则（批次 A）

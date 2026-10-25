@@ -2643,7 +2643,7 @@
         if (this.currentUser?.role !== "admin" || this.currentUser.username !== owner) return;
         this.multiAgentConfigOwner = owner;
         this.multiAgentConfig.squads ||= []; this.multiAgentConfig.skills ||= []; this.multiAgentConfig.agents ||= []; this.multiAgentConfig.bindings ||= [];
-        el("ma-runtime-secret").textContent = ""; el("ma-admin-message").textContent = "";
+        el("ma-admin-message").textContent = "";
         this.renderMultiAgentConfig();
         this.switchMultiAgentAdminTab("agents");
         this.closeMultiAgentExpertEditor();
@@ -3649,15 +3649,7 @@
         });
         container.append(row);
       });
-      if (!runtimes.length) { const row = document.createElement("tr"); const cell = text("td", "暂无远程执行环境。内置 Agent 可直接配置；远程 Agent 请先生成凭据并注册客户端。"); cell.colSpan = 4; cell.className = "ma-empty"; row.append(cell); container.append(row); }
-    },
-
-    async provisionMultiAgentRuntime() {
-      try {
-        const result = await this.multiAgentRequest("runtimes", "POST", { name: el("ma-runtime-name").value.trim() });
-        el("ma-runtime-secret").textContent = `环境 ID：${result.runtime.id}\n注册凭据（仅本次显示，请安全保存）：${result.token}\n客户端使用 DIAGNOSIS_RUNTIME_TOKEN 配置；完成注册后由管理员批准。`;
-        await this.loadMultiAgentRuntimes();
-      } catch (error) { el("ma-admin-message").textContent = error.message; }
+      if (!runtimes.length) { const row = document.createElement("tr"); const cell = text("td", "暂无远程执行环境。内置 Agent 可直接配置；远程 Agent 请启动客户端连接 Manager，自动注册后在此批准。"); cell.colSpan = 4; cell.className = "ma-empty"; row.append(cell); container.append(row); }
     },
 
     async submitMultiAgentGuidance() {
@@ -3758,7 +3750,6 @@
       const hostURL = window.location.origin;
       const sampleConfig = {
         manager_url: hostURL,
-        token: "<YOUR_RUNTIME_TOKEN>",
         executors: [
           {
             id: "my-codeagent",

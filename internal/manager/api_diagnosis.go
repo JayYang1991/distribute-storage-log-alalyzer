@@ -434,34 +434,17 @@ func (s *Server) handleDiagnosisAdmin(w http.ResponseWriter, r *http.Request, pa
 		diagnosisError(w, err)
 		return
 	}
-	if len(parts) == 1 && r.Method == http.MethodGet {
+	if len(parts) == 1 {
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
 		now := time.Now().UTC()
 		for i := range runtimes {
 			runtimes[i].Online = !runtimes[i].LastSeen.IsZero() && now.Sub(runtimes[i].LastSeen) <= 90*time.Second
 		}
 		diagnosisJSON(w, 200, runtimes)
-		return
-	}
-	if len(parts) == 1 && r.Method == http.MethodPost {
-		var body struct {
-			Name string `json:"name"`
-		}
-		if err := diagnosisDecode(w, r, &body); err != nil {
-			diagnosisError(w, err)
-			return
-		}
-		if strings.TrimSpace(body.Name) == "" || len(body.Name) > 100 {
-			http.Error(w, "运行环境名称必填且不超过100字节", 400)
-			return
-		}
-		token := diagnosis.ID("rt-key-")
-		h := sha256.Sum256([]byte(token))
-		rt := model.DiagnosisRuntime{ID: diagnosis.ID("runtime-"), Name: body.Name, TokenHash: hex.EncodeToString(h[:])}
-		if err = s.store.SaveDiagnosisRuntime(rt); err != nil {
-			diagnosisError(w, err)
-			return
-		}
-		diagnosisJSON(w, 201, map[string]interface{}{"runtime": rt, "token": token})
 		return
 	}
 	if len(parts) == 2 && r.Method == http.MethodPut {
