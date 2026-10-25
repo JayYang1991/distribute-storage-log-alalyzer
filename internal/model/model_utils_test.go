@@ -1,6 +1,7 @@
 package model
 
 import (
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -154,10 +155,15 @@ func TestSingleFileAILimitsNormalize(t *testing.T) {
 	if norm.MaxScanCPU < 1 || norm.MaxScanCPU > 4 {
 		t.Errorf("MaxScanCPU 应被钳制到 1~4: %+v", norm)
 	}
-	// 合法自定义值保持原样
-	norm2 := SingleFileAILimits{MaxActiveGlobal: 8, MaxScanCPU: 2, MaxInputBytes: 100}.Normalize()
-	if norm2.MaxActiveGlobal != 8 || norm2.MaxScanCPU != 2 || norm2.MaxInputBytes != 100 {
-		t.Errorf("合法自定义值应保留: %+v", norm2)
+	// CPU limits must honor the runtime budget on both single- and multi-core hosts.
+	previous := runtime.GOMAXPROCS(0)
+	defer runtime.GOMAXPROCS(previous)
+	for _, budget := range []int{1, 2} {
+		runtime.GOMAXPROCS(budget)
+		norm2 := SingleFileAILimits{MaxActiveGlobal: 8, MaxScanCPU: 2, MaxInputBytes: 100}.Normalize()
+		if norm2.MaxActiveGlobal != 8 || norm2.MaxScanCPU != budget || norm2.MaxInputBytes != 100 {
+			t.Errorf("自定义值应保留且 CPU 不超过运行预算 %d: %+v", budget, norm2)
+		}
 	}
 }
 
