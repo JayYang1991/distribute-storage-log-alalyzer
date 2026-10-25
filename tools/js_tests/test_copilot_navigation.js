@@ -77,3 +77,21 @@ app.galleryState = { charts: [
   assert.strictEqual(cleared[0][1], "DELETE", "clearing must delete server memory");
   console.log("PASS Copilot chart routing, node choice, file choice, mutation guard and memory reset");
 })().catch(err => { console.error(err); process.exitCode=1; });
+
+// A Copilot action must not leave its panel above the dialog it just opened.
+{
+  const panel = { id:"copilot-workbench-panel", style:{zIndex:"10050",display:"flex"} };
+  const first = { id:"modal-one", style:{}, classList:{add(){}}, querySelector(){return null;} };
+  const second = { id:"modal-two", style:{display:"none"}, classList:{add(){}}, querySelector(){return null;} };
+  const modalNodes = {"modal-one":first,"modal-two":second};
+  let active = [panel];
+  const modalWindow = {getComputedStyle(node){return {zIndex:node.style.zIndex || "1000",display:node.style.display || "flex"};}};
+  const modalContext = {window:modalWindow, localStorage:{getItem(){return null;}},document:{getElementById(id){return modalNodes[id];},querySelectorAll(){return active;},body:{style:{}}},setTimeout(){}};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname,"../../internal/web/static/js/modules/core.js"),"utf8"),modalContext);
+  modalWindow.app.openModal("modal-one");
+  assert(Number(first.style.zIndex)>10050,"new dialog must appear above Copilot");
+  active=[panel,first];
+  modalWindow.app.openModal("modal-two");
+  assert(Number(second.style.zIndex)>Number(first.style.zIndex),"nested dialog must remain above the previous dialog");
+  assert.equal(second.style.display,"","inline hidden dialogs must become visible");
+}
