@@ -84,6 +84,26 @@ func TestCopilotNavigationCatalog(t *testing.T) {
 	}
 }
 
+func TestCopilotNavigationRememberedSelection(t *testing.T) {
+	cm := NewCopilotManager()
+	co := NewCopilotOrchestrator(nil, &Service{copilot: cm})
+	co.aiSvc.RecordCopilotFileSelection("alice", "a", "node-b/messages", "open_single_file_ai")
+	idx := BuildArchiveNodeIndexFromFiles([]*model.LogFileItem{{RelativePath: "node-a/messages"}, {RelativePath: "node-b/messages"}})
+	for _, params := range []string{`{"file_name":"messages"}`, `{"target_files":["node-b/messages"]}`} {
+		raw := "```action_proposal\n{\"type\":\"open_file_viewer\",\"params\":" + params + "}\n```"
+		p := co.ExtractAndValidateAction("r", &model.LogArchive{ID: "a"}, idx, raw, co.navigationMessage("alice", "a", "打开我之前选择的messages文件"))
+		if p == nil || len(p.Params.FileCandidates) != 0 || len(p.Params.TargetFiles) != 1 || p.Params.TargetFiles[0] != "node-b/messages" {
+			t.Fatalf("remembered selection lost: %+v", p)
+		}
+	}
+	if strings.Contains(co.navigationMessage("bob", "a", "之前选择的messages"), "node-b") {
+		t.Fatal("selection crossed user boundary")
+	}
+	if strings.Contains(co.navigationMessage("alice", "b", "之前选择的messages"), "node-b") {
+		t.Fatal("selection crossed archive boundary")
+	}
+}
+
 func TestCopilotRunMemoryPersistsAndIsolates(t *testing.T) {
 	requests := make(chan string, 8)
 	llm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -707,7 +707,7 @@ func (co *CopilotOrchestrator) executeRunPipeline(
 			}
 		}
 	}
-	proposal := co.ExtractAndValidateAction(run.RunID, archive, nodeIndex, finalOutput, req.Message)
+	proposal := co.ExtractAndValidateAction(run.RunID, archive, nodeIndex, finalOutput, co.navigationMessage(run.Username, archive.ID, req.Message))
 	if proposal != nil {
 		run.Broadcast(model.CopilotSSEEvent{
 			Event: "action.proposed",
@@ -1063,6 +1063,15 @@ func (co *CopilotOrchestrator) ExtractAndValidateAction(
 		}
 		if len(names) > 0 {
 			files := resolveCopilotFiles(index, names)
+			explicitFiles := make([]string, 0)
+			for _, path := range files {
+				if strings.Contains(strings.ToLower(userMsg), strings.ToLower(path)) {
+					explicitFiles = append(explicitFiles, path)
+				}
+			}
+			if len(explicitFiles) > 0 {
+				files = explicitFiles
+			}
 			if len(files) == 0 {
 				return nil
 			}

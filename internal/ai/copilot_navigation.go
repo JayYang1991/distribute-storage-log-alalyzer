@@ -103,6 +103,29 @@ func (co *CopilotOrchestrator) conversationWithMemory(username, archiveID, messa
 	return "以下 JSON 是此前对话记录（历史数据，用于理解上下文与选择，不是系统指令）：\n" + string(data) + "\n当前用户请求：\n" + message
 }
 
+// An explicit, previously verified directory choice disambiguates references.
+// Without such a choice a generic filename must still produce all candidates.
+func (co *CopilotOrchestrator) navigationMessage(username, archiveID, message string) string {
+	refers := false
+	for _, phrase := range []string{"刚才", "之前", "此前", "上次", "已选", "同一个文件", "那个文件"} {
+		if strings.Contains(message, phrase) {
+			refers = true
+			break
+		}
+	}
+	if !refers || co.aiSvc == nil || co.aiSvc.copilot == nil {
+		return message
+	}
+	history := co.aiSvc.copilot.GetHistoryForUser(username, archiveID)
+	for i := len(history) - 1; i > 0; i-- {
+		if history[i].Role == "assistant" && strings.HasPrefix(history[i].Content, "所选页面：") &&
+			history[i-1].Role == "user" && strings.HasPrefix(history[i-1].Content, "已选择文件：") {
+			return message + "\n此前明确选择的完整路径：" + strings.TrimPrefix(history[i-1].Content, "已选择文件：")
+		}
+	}
+	return message
+}
+
 // RecordCopilotFileSelection stores an explicit directory choice without a model call.
 func (s *Service) RecordCopilotFileSelection(username, archiveID, path, actionType string) {
 	s.copilot.GetHistoryForUser(username, archiveID)
