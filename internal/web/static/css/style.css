@@ -3689,6 +3689,35 @@ th.sortable-th {
   transition: color 0.15s ease;
 }
 
+/* 故障规则表多端自适应压缩:笔记本(1280~1536)下 11 列内容按比例分栏并强制换行,
+   消除容器内横向滚动(长正则/长建议文本 break-all 收缩最小内容宽度) */
+#table-rules {
+  table-layout: fixed;
+}
+#table-rules th:nth-child(1), #table-rules td:nth-child(1) { width: 12%; }
+#table-rules th:nth-child(2), #table-rules td:nth-child(2) { width: 6%; }
+#table-rules th:nth-child(3), #table-rules td:nth-child(3) { width: 8%; }
+#table-rules th:nth-child(4), #table-rules td:nth-child(4) { width: 6%; }
+#table-rules th:nth-child(5), #table-rules td:nth-child(5) { width: 14%; }
+#table-rules th:nth-child(6), #table-rules td:nth-child(6) { width: 8%; }
+#table-rules th:nth-child(7), #table-rules td:nth-child(7) { width: 4%; }
+#table-rules th:nth-child(8), #table-rules td:nth-child(8) { width: 11%; }
+#table-rules th:nth-child(9), #table-rules td:nth-child(9) { width: 11%; }
+#table-rules th:nth-child(10), #table-rules td:nth-child(10) { width: 5%; }
+#table-rules th:nth-child(11), #table-rules td:nth-child(11) { width: 15%; }
+#table-rules td:nth-child(11) > div {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+#table-rules td code {
+  white-space: normal;
+  word-break: break-all;
+  overflow-wrap: anywhere;
+}
+#table-rules td {
+  overflow-wrap: break-word;
+}
+
 th.sortable-th:hover {
   color: var(--primary) !important;
 }
@@ -3803,6 +3832,23 @@ th.sortable-th.sorted-desc .sort-indicator {
   .modal-content {
     width: 96vw !important;
     max-height: 94vh !important;
+  }
+}
+
+/* 笔记本标准视口补充:1024~1440 区间宽下拉与点位药丸同样允许收缩,避免挤出工具栏 */
+@media (max-width: 1440px) {
+  .chart-select-dropdown.wide-dropdown {
+    min-width: min(420px, 60vw);
+    max-width: min(640px, 90vw);
+  }
+  .pump-point-pills {
+    width: auto;
+    min-width: 0;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+  .chart-searchable-select {
+    min-width: min(230px, 24vw);
   }
 }
 
