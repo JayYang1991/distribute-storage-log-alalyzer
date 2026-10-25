@@ -196,6 +196,28 @@ func (s *Server) handleAIDiagnosisStream(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	// Keep non-rule ERROR/WARN evidence available to RCA as it is in the UI.
+	contextualReport := *report
+	contextualReport.ObservedPatterns = nil
+	for _, pattern := range s.archiveLogTemplates(archive) {
+		level := strings.ToUpper(pattern.Level)
+		if level != "WARN" && level != "WARNING" && level != "ERROR" && level != "ERR" && level != "FATAL" && level != "CRITICAL" {
+			continue
+		}
+		if len(contextualReport.ObservedPatterns) >= 20 {
+			break
+		}
+		sample := []rune(pattern.Sample)
+		if len(sample) > 1000 {
+			pattern.Sample = string(sample[:1000])
+		}
+		if len(pattern.Files) > 10 {
+			pattern.Files = pattern.Files[:10]
+		}
+		contextualReport.ObservedPatterns = append(contextualReport.ObservedPatterns, pattern)
+	}
+	report = &contextualReport
+
 	streamer, err := newSSEStreamer(w)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)

@@ -497,3 +497,22 @@ func TestContextAssembler_CausalRanking(t *testing.T) {
 	}
 }
 
+func TestRCAIncludesNonRuleAnomalyEvidence(t *testing.T) {
+	rep := &model.DiagnosisReport{HealthScore: 100, ObservedPatterns: []model.LogTemplate{
+		{Level: "ERROR", Count: 22, SampleFile: "node-a/var/log/storage.log", SampleLine: 56, Sample: "journal commit timeout", Files: []string{"node-a/var/log/storage.log", "node-b/var/log/storage.log"}},
+		{Level: "WARN", Count: 10, SampleFile: "node-b/var/log/storage.log", SampleLine: 1, Sample: "slow disk write"},
+		{Level: "INFO", Sample: "ordinary informational message"},
+	}}
+	prompt := NewContextAssembler(AssemblerOptions{}).AssembleWithOptions(rep, []model.MetricAnomaly{
+		{SourceFile: "node-a/var/log/iostat.log", Device: "/dev/sdb", MetricType: "%util", PeakValue: 95},
+		{SourceFile: "node-b/var/log/iostat.log", Device: "/dev/sdb", MetricType: "%util", PeakValue: 95},
+	}).DynamicUserPrompt
+	for _, want := range []string{"node-a/var/log/storage.log:L56", "采样计数=22", "node-b/var/log/storage.log:L1", "journal commit timeout", "不能用来否定原始异常", "node-a/var/log/iostat.log", "node-b/var/log/iostat.log", "逐节点数量须另行核验"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("RCA missing %q", want)
+		}
+	}
+	if strings.Contains(prompt, "日志整体平稳") || strings.Contains(prompt, "ordinary informational message") {
+		t.Fatal("RCA contains unsupported health claim or unrelated sample")
+	}
+}

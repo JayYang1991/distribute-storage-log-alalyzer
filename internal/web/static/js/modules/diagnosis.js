@@ -480,8 +480,8 @@
       eventsHtml = rcaPromptBanner + unsuppressedHtml + suppressedHtml;
     } else {
       eventsHtml = `<div style="text-align: center; color: var(--success); padding: 30px;">
-        <h2>🎉 未检出高危分布式系统故障特征</h2>
-        <p style="margin-top: 8px; color: var(--text-muted); font-size: 13px;">该日志包各项运行指标平稳正常！</p>
+        <h2>ℹ️ 未命中预设高危故障规则</h2>
+        <p style="margin-top: 8px; color: var(--text-muted); font-size: 13px;">未命中规则不等于系统健康。请继续核对原始 ERROR/WARN、异常聚类、性能指标和扫描覆盖范围。</p>
       </div>`;
     }
 
@@ -598,7 +598,7 @@
       <div class="health-score-container">
         <div class="score-circle" style="border-color: ${scoreColor};">
           <div class="score-num" style="color: ${scoreColor};">${rep.health_score}</div>
-          <div class="score-unit">系统健康分</div>
+          <div class="score-unit">规则匹配评分</div>
         </div>
         <div style="flex: 1;">
           <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap; margin-bottom: 6px;">
@@ -610,7 +610,7 @@
               <span class="btn-re-diag-subicon">🔄</span> 重新诊断
             </button>
           </div>
-          <p style="color: var(--text-muted); font-size: 13px; line-height: 1.5;">${this.escape(rep.summary_text)}</p>
+          <p style="color: var(--text-muted); font-size: 13px; line-height: 1.5;">${this.escape((rep.total_events || 0) === 0 && !(rep.pattern_mutations || []).length ? "未命中预设高危故障规则；不代表没有 ERROR/WARN 或系统健康，请结合原始日志及指标核验。" : rep.summary_text)}</p>
           <div style="display: flex; gap: 14px; margin-top: 12px; flex-wrap: wrap;">
             <span class="badge badge-fatal">致命错误 (FATAL): ${fatalCount}</span>
             <span class="badge badge-danger">严重错误 (CRITICAL): ${critCount}</span>

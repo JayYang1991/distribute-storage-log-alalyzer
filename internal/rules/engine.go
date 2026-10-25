@@ -429,7 +429,7 @@ func (e *Engine) DiagnoseDirectory(archiveID, userID, archiveName, rootDir strin
 	}
 
 	if report.TotalEvents == 0 && len(mutations) == 0 {
-		report.SummaryText = "恭喜！未在日志包中匹配到预设的已知高危分布式系统故障特征或异常突变模式，集群日志运行状态总体良好。"
+		report.SummaryText = "本次未命中预设高危故障规则或异常突变模式；该结果受规则覆盖与扫描范围限制，不代表没有 ERROR/WARN，也不能据此证明系统健康。"
 	} else {
 		report.SummaryText = fmt.Sprintf("本次共检出 %d 处系统异常事件 (致命: %d, 严重: %d, 警告: %d)%s。系统健康评估分为 %d 分，请及时查看下方详细排查与自愈建议！",
 			report.TotalEvents,
@@ -1192,4 +1192,3 @@ func parseLogTimeToTime(tsStr string) (time.Time, bool) {
 	}
 	return time.Time{}, false
 }
-

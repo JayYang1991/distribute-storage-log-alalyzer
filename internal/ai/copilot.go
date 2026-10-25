@@ -979,17 +979,33 @@ func (cm *CopilotManager) StreamCopilotChatForUser(
 		var coreFactsBuilder strings.Builder
 		coreFactsBuilder.WriteString("### 当前诊断报告基础事实背景:\n")
 		coreFactsBuilder.WriteString(fmt.Sprintf("- 日志归档: `%s` (ID: %s)\n", report.ArchiveName, archiveID))
-		coreFactsBuilder.WriteString(fmt.Sprintf("- 综合健康评分: %d/100, 检出异常事件数: %d\n", report.HealthScore, report.TotalEvents))
+		coreFactsBuilder.WriteString(fmt.Sprintf("- 规则匹配评分: %d/100（不代表健康）, 规则事件数: %d\n", report.HealthScore, report.TotalEvents))
 		if report.AIAnalysis != nil && report.AIAnalysis.RootCause != "" {
 			coreFactsBuilder.WriteString(fmt.Sprintf("- 初始确诊根因: %s\n", report.AIAnalysis.RootCause))
 		}
 		if report.AIAnalysis != nil && report.AIAnalysis.BrokenStage != "" {
 			coreFactsBuilder.WriteString(fmt.Sprintf("- 受阻业务流程阶段: %s\n", report.AIAnalysis.BrokenStage))
 		}
-		if report.SummaryText != "" {
+		if report.TotalEvents == 0 {
+			coreFactsBuilder.WriteString("- 未命中高危规则，不表示没有 ERROR/WARN。\n")
+		} else if report.SummaryText != "" {
 			coreFactsBuilder.WriteString(fmt.Sprintf("- 摘要: %s\n", report.SummaryText))
 		}
-		coreFactsBuilder.WriteString("\n")
+		coreFactsBuilder.WriteString("\n规则零命中不等于系统健康。以下是有界采样的原始异常模式，不代表全量计数。\n")
+		for i, pattern := range report.ObservedPatterns {
+			if i >= 20 {
+				break
+			}
+			level := strings.ToUpper(pattern.Level)
+			if level == "INFO" || level == "DEBUG" || level == "TRACE" {
+				continue
+			}
+			sample := []rune(pattern.Sample)
+			if len(sample) > 400 {
+				sample = sample[:400]
+			}
+			coreFactsBuilder.WriteString(fmt.Sprintf("- %s 采样计数=%d %s:L%d 原文=%s\n", level, pattern.Count, pattern.SampleFile, pattern.SampleLine, string(sample)))
+		}
 
 		coreFactsText := coreFactsBuilder.String()
 		if tokenMgr.EstimateTokens(coreFactsText) > coreFactsHardCap {
@@ -1103,8 +1119,9 @@ func (cm *CopilotManager) StreamCopilotChatForUser(
 	}
 
 	// 5. 调用外部大模型，驱动 ReAct 探针交互循环 (最多 3 步) 与 400 Context Exceeded 熔断自愈
-	asm := assembler.Assemble(report)
-	asm.SystemPrompt = "你是一位分布式系统专家级 AI 运维排障助手 (AI SRE Copilot)。"
+	// StreamChat prioritizes DynamicUserPrompt/StaticSystemPrompt over prompt.
+	// A report assembly here silently discarded the latest question and history.
+	asm := AssemblyResult{SystemPrompt: "你是一位分布式系统专家级 AI 运维排障助手 (AI SRE Copilot)。直接回答最新追问，依据会话证据，不要重复生成固定格式的 RCA。"}
 
 	var reactTraces []string
 	var fullAnswerBuilder strings.Builder

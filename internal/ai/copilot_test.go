@@ -2,6 +2,7 @@ package ai
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -113,7 +114,18 @@ func TestCopilot_StreamChat_Integration(t *testing.T) {
 		t.Fatalf("expected error when BaseURL is empty, got nil")
 	}
 
+	receivedPrompts := make(chan string, 10)
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			var body struct {
+				Messages []struct {
+					Content string `json:"content"`
+				} `json:"messages"`
+			}
+			if json.NewDecoder(r.Body).Decode(&body) == nil && len(body.Messages) > 1 {
+				receivedPrompts <- body.Messages[1].Content
+			}
+		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"时序分析表明，PEER_WAL_COMMIT 阶段发生阻塞。推荐命令: iostat -xz 1\"}}]}\n\n"))
@@ -171,6 +183,15 @@ func TestCopilot_StreamChat_Integration(t *testing.T) {
 	hist = aiService.GetCopilotHistory(archiveID)
 	if len(hist) != 4 {
 		t.Fatalf("expected 4 messages in history after round 2, got %d", len(hist))
+	}
+
+	first := <-receivedPrompts
+	second := <-receivedPrompts
+	if !strings.Contains(first, "为什么判定为磁盘原因而非网络问题？") {
+		t.Fatal("latest question was replaced by the report template")
+	}
+	if !strings.Contains(second, "请给出具体的排查命令") || !strings.Contains(second, "为什么判定为磁盘原因而非网络问题？") || !strings.Contains(second, "iostat -xz 1") {
+		t.Fatal("followup lost current question or previous turn")
 	}
 
 	// Round 3: Clear history

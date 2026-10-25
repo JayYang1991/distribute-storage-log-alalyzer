@@ -94,6 +94,13 @@ func (s *Server) handleAnalysisTemplates(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "归档包不存在", http.StatusNotFound)
 		return
 	}
+	templates := s.archiveLogTemplates(arc)
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(templates)
+}
+
+// archiveLogTemplates uses the same bounded scan for UI and AI context.
+func (s *Server) archiveLogTemplates(arc *model.LogArchive) []model.LogTemplate {
 	miner := indexer.NewDrainMiner(0.55, 4)
 	if prepRules, pErr := s.store.ListPreprocessRules(); pErr == nil {
 		var activeRules []*model.PreprocessRule
@@ -116,8 +123,7 @@ func (s *Server) handleAnalysisTemplates(w http.ResponseWriter, r *http.Request)
 		}
 		templates[i].ArchiveID = arc.ID
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(templates)
+	return templates
 }
 
 // handleSystemUpgrade 管理员上传新版安装包执行一键平滑升级

@@ -823,18 +823,20 @@ type LogPatternMutation struct {
 
 // DiagnosisReport 压缩包自动诊断报告
 type DiagnosisReport struct {
-	ArchiveID       string           `json:"archive_id"`
-	UserID          string           `json:"user_id"`
-	ArchiveName     string           `json:"archive_name"`
-	Category        string           `json:"category,omitempty"` // 所属组件分类
-	Status          string           `json:"status"`             // pending, running, completed, failed
-	TotalEvents     int              `json:"total_events"`
-	SeveritySummary map[string]int   `json:"severity_summary"`
-	StorageSummary  map[string]int   `json:"storage_summary"`
-	Events          []DiagnosisEvent `json:"events"`
-	HealthScore     int              `json:"health_score"` // 0-100
-	SummaryText     string           `json:"summary_text"`
-	AnalyzedAt      time.Time        `json:"analyzed_at"`
+	// Bounded raw anomaly patterns supplement rule matches during RCA.
+	ObservedPatterns []LogTemplate    `json:"observed_patterns,omitempty"`
+	ArchiveID        string           `json:"archive_id"`
+	UserID           string           `json:"user_id"`
+	ArchiveName      string           `json:"archive_name"`
+	Category         string           `json:"category,omitempty"` // 所属组件分类
+	Status           string           `json:"status"`             // pending, running, completed, failed
+	TotalEvents      int              `json:"total_events"`
+	SeveritySummary  map[string]int   `json:"severity_summary"`
+	StorageSummary   map[string]int   `json:"storage_summary"`
+	Events           []DiagnosisEvent `json:"events"`
+	HealthScore      int              `json:"health_score"` // 0-100
+	SummaryText      string           `json:"summary_text"`
+	AnalyzedAt       time.Time        `json:"analyzed_at"`
 
 	// 根因智能收敛与次生抑制分析增强结果
 	RootCauses      []DiagnosisEvent `json:"root_causes,omitempty"`      // 经四级仲裁收敛后的 1~2 项核心根因事件
@@ -1768,13 +1770,14 @@ type AICopilotSessionData struct {
 
 // MetricAnomaly 描述特定时段内的底层硬件/系统指标突变区段 (用于多模态时空对齐)
 type MetricAnomaly struct {
-	Timestamp  string  `json:"timestamp"`   // 突变发生时段 (如 "2026-10-02 00:15:30")
-	Device     string  `json:"device"`      // 异常设备名 (如 "/dev/sdb")
-	MetricType string  `json:"metric_type"` // "await", "%util", "retrans_rate"
-	PeakValue  float64 `json:"peak_value"`  // 突变峰值
-	Baseline   float64 `json:"baseline"`    // 正常基线值
-	Unit       string  `json:"unit"`        // 单位 (ms, %)
-	Severity   string  `json:"severity"`    // CRITICAL / WARN
+	SourceFile string  `json:"source_file,omitempty"` // Archive-relative source; same disk name on different nodes is not the same device.
+	Timestamp  string  `json:"timestamp"`             // 突变发生时段 (如 "2026-10-02 00:15:30")
+	Device     string  `json:"device"`                // 异常设备名 (如 "/dev/sdb")
+	MetricType string  `json:"metric_type"`           // "await", "%util", "retrans_rate"
+	PeakValue  float64 `json:"peak_value"`            // 突变峰值
+	Baseline   float64 `json:"baseline"`              // 正常基线值
+	Unit       string  `json:"unit"`                  // 单位 (ms, %)
+	Severity   string  `json:"severity"`              // CRITICAL / WARN
 }
 
 // AIAnalysisResult 大模型深度根因与传播链推导结果

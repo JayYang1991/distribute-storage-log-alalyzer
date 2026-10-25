@@ -351,6 +351,11 @@ func (s *Service) scanMetricAnomalies(extractPath string) []model.MetricAnomaly 
 		if strings.Contains(name, "iostat") {
 			spikes, err := ExtractCriticalSpikesFromFile(path, 10)
 			if err == nil && len(spikes) > 0 {
+				for i := range spikes {
+					if rel, relErr := filepath.Rel(extractPath, path); relErr == nil {
+						spikes[i].SourceFile = filepath.ToSlash(rel)
+					}
+				}
 				results = append(results, spikes...)
 			}
 			if len(results) >= 20 {
