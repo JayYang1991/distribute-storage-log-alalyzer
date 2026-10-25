@@ -1261,7 +1261,7 @@ func (s *Server) handleAICopilotStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if currentUser.Role == "guest" {
+	if currentUser.Role == "guest" || currentUser.Status != "active" {
 		http.Error(w, "访客模式不支持使用 AI Copilot 交互助手", http.StatusForbidden)
 		return
 	}
@@ -1269,6 +1269,10 @@ func (s *Server) handleAICopilotStream(w http.ResponseWriter, r *http.Request) {
 	archiveID := strings.TrimSpace(r.URL.Query().Get("archive_id"))
 	if archiveID == "" {
 		http.Error(w, "缺少 archive_id 参数", http.StatusBadRequest)
+		return
+	}
+	if !s.canUserAccessArchive(currentUser, archiveID) {
+		http.Error(w, "缺少目标归档访问权限或归档不存在", http.StatusForbidden)
 		return
 	}
 
@@ -1315,6 +1319,15 @@ func (s *Server) handleAICopilotStream(w http.ResponseWriter, r *http.Request) {
 
 // handleAICopilotHistory 获取或清理多轮排障历史会话 (用户级隔离)
 func (s *Server) handleAICopilotHistory(w http.ResponseWriter, r *http.Request) {
+	s.handleCopilotHistory(w, r, false)
+}
+
+func (s *Server) handleArchiveCopilotHistory(w http.ResponseWriter, r *http.Request) {
+	s.handleCopilotHistory(w, r, true)
+}
+
+func (s *Server) handleCopilotHistory(w http.ResponseWriter, r *http.Request, archiveScope bool) {
+	w.Header().Set("Cache-Control", "no-store")
 	currentUser, err := s.authenticate(r)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusUnauthorized)
@@ -1340,6 +1353,10 @@ func (s *Server) handleAICopilotHistory(w http.ResponseWriter, r *http.Request) 
 
 	switch r.Method {
 	case http.MethodPost:
+		if !archiveScope {
+			http.Error(w, "此入口不支持归档导航文件选择", http.StatusMethodNotAllowed)
+			return
+		}
 		var selection struct {
 			FilePath   string `json:"file_path"`
 			ActionType string `json:"action_type"`
@@ -1369,7 +1386,12 @@ func (s *Server) handleAICopilotHistory(w http.ResponseWriter, r *http.Request) 
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 	case http.MethodGet:
-		history := s.aiSvc.GetCopilotHistoryForUser(currentUser.Username, archiveID)
+		var history []model.AICopilotMessage
+		if archiveScope {
+			history = s.aiSvc.GetArchiveCopilotHistoryForUser(currentUser.Username, archiveID)
+		} else {
+			history = s.aiSvc.GetCopilotHistoryForUser(currentUser.Username, archiveID)
+		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"archive_id": archiveID,
@@ -1377,7 +1399,11 @@ func (s *Server) handleAICopilotHistory(w http.ResponseWriter, r *http.Request) 
 		})
 
 	case http.MethodDelete:
-		s.aiSvc.ClearCopilotHistoryForUser(currentUser.Username, archiveID)
+		if archiveScope {
+			s.aiSvc.ClearArchiveCopilotHistoryForUser(currentUser.Username, archiveID)
+		} else {
+			s.aiSvc.ClearCopilotHistoryForUser(currentUser.Username, archiveID)
+		}
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"status":     "ok",

@@ -29,20 +29,21 @@ type Service struct {
 	userClients    sync.Map
 	assembler      *ContextAssembler
 	copilot        *CopilotManager
+	archiveCopilot *CopilotManager
 	cacheMgr       *SingleFileAICacheManager
 	orchestrator   *CopilotOrchestrator
 }
 
 // NewService 初始化 AI Service
 func NewService(s *store.Store, defaultCfg model.AIConfig) (*Service, error) {
-	copilotMgr := NewCopilotManager()
-	copilotMgr.AttachStore(s)
+	copilotMgr := newScopedCopilotManager("diagnosis", s)
 
 	svc := &Service{
 		executionProxy: &executionProxy{},
 		store:          s,
 		cfg:            defaultCfg,
 		copilot:        copilotMgr,
+		archiveCopilot: newScopedCopilotManager("archive", s),
 		cacheMgr:       NewSingleFileAICacheManager(s),
 	}
 	svc.orchestrator = NewCopilotOrchestrator(s, svc)

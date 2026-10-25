@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"dist-log-analyzer/internal/model"
 )
 
 // The catalog is both the model's navigation reference and the server whitelist.
@@ -83,10 +85,10 @@ func resolveCopilotFiles(index *ArchiveNodeIndex, names []string) []string {
 
 // Keep history outside the system instructions and bound it by complete messages.
 func (co *CopilotOrchestrator) conversationWithMemory(username, archiveID, message string) string {
-	if co.aiSvc == nil || co.aiSvc.copilot == nil {
+	if co.aiSvc == nil || co.aiSvc.archiveCopilot == nil {
 		return message
 	}
-	history := co.aiSvc.copilot.GetHistoryForUser(username, archiveID)
+	history := co.aiSvc.archiveCopilot.GetHistoryForUser(username, archiveID)
 	start, size := len(history), 0
 	for start > 0 && len(history)-start < 16 {
 		n := len(history[start-1].Content)
@@ -113,10 +115,10 @@ func (co *CopilotOrchestrator) navigationMessage(username, archiveID, message st
 			break
 		}
 	}
-	if !refers || co.aiSvc == nil || co.aiSvc.copilot == nil {
+	if !refers || co.aiSvc == nil || co.aiSvc.archiveCopilot == nil {
 		return message
 	}
-	history := co.aiSvc.copilot.GetHistoryForUser(username, archiveID)
+	history := co.aiSvc.archiveCopilot.GetHistoryForUser(username, archiveID)
 	for i := len(history) - 1; i > 0; i-- {
 		if history[i].Role == "assistant" && strings.HasPrefix(history[i].Content, "所选页面：") &&
 			history[i-1].Role == "user" && strings.HasPrefix(history[i-1].Content, "已选择文件：") {
@@ -128,9 +130,17 @@ func (co *CopilotOrchestrator) navigationMessage(username, archiveID, message st
 
 // RecordCopilotFileSelection stores an explicit directory choice without a model call.
 func (s *Service) RecordCopilotFileSelection(username, archiveID, path, actionType string) {
-	s.copilot.GetHistoryForUser(username, archiveID)
-	s.copilot.AppendTurn(username, archiveID, "", CopilotTurn{
+	s.archiveCopilot.GetHistoryForUser(username, archiveID)
+	s.archiveCopilot.AppendTurn(username, archiveID, "", CopilotTurn{
 		UserMessage:     "已选择文件：" + path,
 		AssistantAnswer: "所选页面：" + actionType + "；完整路径：" + path,
 	})
+}
+
+func (s *Service) GetArchiveCopilotHistoryForUser(username, archiveID string) []model.AICopilotMessage {
+	return s.archiveCopilot.GetHistoryForUser(username, archiveID)
+}
+
+func (s *Service) ClearArchiveCopilotHistoryForUser(username, archiveID string) {
+	s.archiveCopilot.ClearSessionForUser(username, archiveID)
 }

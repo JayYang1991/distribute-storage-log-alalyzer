@@ -12,8 +12,8 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 const response = data => ({ ok: true, json: async () => data });
 function setup() {
   const nodes = new Map();
-  const document = { getElementById(id) {
-    if (!nodes.has(id)) nodes.set(id, { innerHTML: "", innerText: "", value: "", style: {},
+  const document = { addEventListener() {}, getElementById(id) {
+    if (!nodes.has(id)) nodes.set(id, { innerHTML: "", innerText: "", value: "", style: {}, dataset: {}, children: [],
       classList: { add() {}, remove() {} }, focus() {}, addEventListener() {} });
     return nodes.get(id);
   }};
@@ -25,14 +25,16 @@ function setup() {
     emit(name, data) { this.handlers[name]?.({ data: JSON.stringify(data) }); }
   }
   const app = {};
-  const ctx = { window: { app }, document, console, Set, Map, EventSource,
+  const ctx = { window: { app }, document, console, Set, Map, EventSource, AbortController,
     localStorage: { getItem: () => "test-token" } };
   vm.createContext(ctx);
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../../internal/web/static/js/modules/ai.js"), "utf8"), ctx);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, "../../internal/web/static/js/modules/diagnosis.js"), "utf8"), ctx);
   app.loadEffectiveAIConfig = async () => ({ configured: true });
   app.renderCopilotStarterChips = () => {};
   app.initCopilotResizer = () => {};
   app.escape = String;
+  app.formatMarkdown = String;
   app.toastError = message => { throw new Error(message); };
   app.appendCopilotUserMessage = text => { document.getElementById("copilot-stream-messages").innerHTML += text; };
   app.appendCopilotAssistantMessage = text => { document.getElementById("copilot-stream-messages").innerHTML += text; };
@@ -42,6 +44,48 @@ function setup() {
 }
 
 (async () => {
+  // Each entry point uses a separate API and its own DOM, even for one archive.
+  {
+    const {app, document, messages} = setup();
+    const urls = [];
+    app.api = async url => {
+      urls.push(url);
+      const scope = url.startsWith("/api/copilot/history") ? "archive" : "diagnosis";
+      return response({history:[{role:"user",content:scope+"-"+new URL("http://test"+url).searchParams.get("archive_id")} ]});
+    };
+    await app.openArchiveCopilot("A");
+    app.currentDiagnosisArchiveID="A"; app.bindDiagnosisCopilot("A");
+    await app.loadCopilotHistory("A");
+    assert.strictEqual(messages(),"archive-A");
+    assert.ok(document.getElementById("diagnosis-copilot-messages-list").innerHTML.includes("diagnosis-A"));
+    assert.ok(urls[0].startsWith("/api/copilot/history?"));
+    assert.ok(urls[1].startsWith("/api/reports/ai-copilot/history?"));
+  }
+  // A late diagnosis history cannot replace B or the reopened A session.
+  {
+    const {app, document} = setup(); const pending=[];
+    app.api=() => { const d=deferred(); pending.push(d); return d.promise; };
+    app.currentDiagnosisArchiveID="A"; app.bindDiagnosisCopilot("A");
+    const first=app.loadCopilotHistory("A");
+    app.currentDiagnosisArchiveID="B"; app.bindDiagnosisCopilot("B");
+    const second=app.loadCopilotHistory("B");
+    pending[1].resolve(response({history:[{role:"user",content:"diagnosis-B"}]})); await second;
+    pending[0].resolve(response({history:[{role:"user",content:"diagnosis-A-stale"}]})); await first;
+    assert.ok(document.getElementById("diagnosis-copilot-messages-list").innerHTML.includes("diagnosis-B"));
+    assert.ok(!document.getElementById("diagnosis-copilot-messages-list").innerHTML.includes("diagnosis-A-stale"));
+  }
+  // A stale report must not change the current archive or trigger its Copilot.
+  {
+    const {app}=setup(); const pending=[]; const rendered=[];
+    app.api=() => { const d=deferred(); pending.push(d); return d.promise; };
+    app.renderDiagnosisReport=rep => { rendered.push(rep.archive_id); app.currentDiagnosisArchiveID=rep.archive_id; };
+    app.currentDiagnosisArchiveID="A"; const first=app.loadRulesDiagnosisReport("A");
+    app.currentDiagnosisArchiveID="B"; const second=app.loadRulesDiagnosisReport("B");
+    pending[1].resolve(response({archive_id:"B"})); await second;
+    pending[0].resolve(response({archive_id:"A"})); await first;
+    assert.deepStrictEqual(rendered,["B"]);
+    assert.strictEqual(app.currentDiagnosisArchiveID,"B");
+  }
   // Slow history from A must not overwrite B, including A -> B -> A.
   {
     const {app, messages, document} = setup();

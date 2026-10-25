@@ -31,6 +31,7 @@ type CopilotSession struct {
 
 // CopilotManager 负责管理所有归档与单文件排障多轮会话 (支持持久化、TTL、LRU 与全场景预算治理)
 type CopilotManager struct {
+	scope       string // Entry point namespace for archive-level sessions.
 	mu          sync.RWMutex
 	store       *store.Store
 	sessions    map[string]*CopilotSession
@@ -58,6 +59,13 @@ func (cm *CopilotManager) AttachStore(s *store.Store) {
 	cm.store = s
 }
 
+func newScopedCopilotManager(scope string, s *store.Store) *CopilotManager {
+	cm := NewCopilotManager()
+	cm.scope = scope
+	cm.AttachStore(s)
+	return cm
+}
+
 // SessionKey 构建会话全局唯一键 (username:archiveID[:filePath])
 func (cm *CopilotManager) SessionKey(username, archiveID string, filePath ...string) string {
 	u := strings.TrimSpace(username)
@@ -65,6 +73,11 @@ func (cm *CopilotManager) SessionKey(username, archiveID string, filePath ...str
 	fp := ""
 	if len(filePath) > 0 {
 		fp = strings.TrimSpace(filePath[0])
+	}
+	if cm.scope != "" && fp == "" {
+		// Preserve old mixed histories without reusing them in either entry point.
+		key, _ := json.Marshal([]string{"copilot-v2", cm.scope, u, a})
+		return string(key)
 	}
 
 	parts := make([]string, 0, 3)

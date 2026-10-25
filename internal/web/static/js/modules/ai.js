@@ -451,7 +451,6 @@
   // AI 推演中断控制器
   mainAIAbortCtrl: null,
   singleFileAIAbortCtrl: null,
-  copilotAbortCtrl: null,
   singleFileChatAbortCtrl: null,
 
   stopAIDiagnosisStream() {
@@ -2252,20 +2251,36 @@
 
   // ================= AI 排障 Copilot 多轮交互 =================
 
+  bindDiagnosisCopilot(archiveID, replace = false) {
+    let state = this.diagnosisCopilotState;
+    if (!state || replace || state.archiveID !== archiveID) {
+      if (state?.request) state.request.abort();
+      state = { archiveID, request: null, loadID: 0 };
+      this.diagnosisCopilotState = state;
+    }
+    return state;
+  },
+
   sendCopilotQuickMessage(archiveID, msg) {
-    const input = document.getElementById("copilot-input-text");
+    const input = document.getElementById("diagnosis-copilot-input-text");
     if (input) input.value = msg;
     this.submitCopilotMessage(archiveID);
   },
 
   async loadCopilotHistory(archiveID) {
-    const listEl = document.getElementById("copilot-messages-list");
+    const listEl = document.getElementById("diagnosis-copilot-messages-list");
     if (!listEl) return;
+    const state = this.diagnosisCopilotState;
+    if (!state || state.archiveID !== archiveID || this.currentDiagnosisArchiveID !== archiveID) return;
+    const loadID = ++state.loadID;
+    const isCurrent = () => this.diagnosisCopilotState === state && state.loadID === loadID &&
+      this.currentDiagnosisArchiveID === archiveID && document.getElementById("diagnosis-copilot-messages-list") === listEl;
 
     try {
       const res = await this.api(`/api/reports/ai-copilot/history?archive_id=${encodeURIComponent(archiveID)}`);
       if (!res.ok) return;
       const data = await res.json();
+      if (!isCurrent() || state.request) return;
       if (!data.history || data.history.length === 0) {
         listEl.innerHTML = `<div style="color: var(--text-dim); text-align: center; font-size: 11px; padding: 10px;">💡 可点击上方快捷标签或在下方输入框向 AI 发问，深入下钻本次日志故障细节...</div>`;
         return;
@@ -2298,13 +2313,12 @@
   },
 
   stopCopilotMessage() {
-    if (this.copilotAbortCtrl) {
-      this.copilotAbortCtrl.abort();
-      this.copilotAbortCtrl = null;
-    }
-    const stopBtn = document.getElementById("btn-copilot-stop");
+    const state = this.diagnosisCopilotState;
+    if (state?.request) state.request.abort();
+    if (state) state.request = null;
+    const stopBtn = document.getElementById("btn-diagnosis-copilot-stop");
     if (stopBtn) stopBtn.style.display = "none";
-    const sendBtn = document.getElementById("btn-copilot-send");
+    const sendBtn = document.getElementById("btn-diagnosis-copilot-send");
     if (sendBtn) {
       sendBtn.disabled = false;
       sendBtn.innerHTML = "发送追问 🚀";
@@ -2312,19 +2326,23 @@
   },
 
   async submitCopilotMessage(archiveID) {
-    const input = document.getElementById("copilot-input-text");
-    const sendBtn = document.getElementById("btn-copilot-send");
-    const stopBtn = document.getElementById("btn-copilot-stop");
-    const listEl = document.getElementById("copilot-messages-list");
+    const input = document.getElementById("diagnosis-copilot-input-text");
+    const sendBtn = document.getElementById("btn-diagnosis-copilot-send");
+    const stopBtn = document.getElementById("btn-diagnosis-copilot-stop");
+    const listEl = document.getElementById("diagnosis-copilot-messages-list");
     if (!input || !listEl) return;
+    const state = this.diagnosisCopilotState;
+    if (!state || state.archiveID !== archiveID || this.currentDiagnosisArchiveID !== archiveID) return;
 
     const userMsg = input.value.trim();
     if (!userMsg) return;
 
-    if (this.copilotAbortCtrl) {
-      this.copilotAbortCtrl.abort();
-    }
-    this.copilotAbortCtrl = new AbortController();
+    if (state.request) state.request.abort();
+    const controller = new AbortController();
+    state.request = controller;
+    state.loadID++;
+    const isCurrent = () => this.diagnosisCopilotState === state && state.request === controller &&
+      this.currentDiagnosisArchiveID === archiveID && document.getElementById("diagnosis-copilot-messages-list") === listEl;
 
     input.value = "";
     if (sendBtn) {
@@ -2375,8 +2393,9 @@
       const token = localStorage.getItem("token") || "";
       const streamUrl = `/api/reports/ai-copilot/stream?archive_id=${encodeURIComponent(archiveID)}&message=${encodeURIComponent(userMsg)}&token=${encodeURIComponent(token)}`;
       const response = await fetch(streamUrl, {
-        signal: this.copilotAbortCtrl.signal
+        signal: controller.signal
       });
+      if (!isCurrent()) return;
       if (!response.ok) {
         throw new Error(await response.text());
       }
@@ -2387,6 +2406,7 @@
 
       while (true) {
         const { done, value } = await reader.read();
+        if (!isCurrent()) return;
         if (done) break;
 
         const text = decoder.decode(value, { stream: true });
@@ -2419,6 +2439,7 @@
 
       contentSpan.innerHTML = this.formatMarkdown(answerBuffer);
     } catch (err) {
+      if (!isCurrent()) return;
       if (err.name === "AbortError") {
         if (answerBuffer && answerBuffer.trim()) {
           answerBuffer += `\n\n> ⚠️ **用户已停止生成**`;
@@ -2433,11 +2454,12 @@
         contentSpan.innerHTML = `<span style="color: #ef4444;">❌ 响应异常: ${this.escape(err.message)}</span>`;
       }
     } finally {
-      this.copilotAbortCtrl = null;
-      if (stopBtn) {
+      const ownsRequest = this.diagnosisCopilotState === state && state.request === controller;
+      if (ownsRequest) state.request = null;
+      if (ownsRequest && stopBtn) {
         stopBtn.style.display = "none";
       }
-      if (sendBtn) {
+      if (ownsRequest && sendBtn) {
         sendBtn.disabled = false;
         sendBtn.innerHTML = "发送追问 🚀";
       }
@@ -2446,6 +2468,8 @@
   },
 
   async clearCopilotHistory(archiveID) {
+    const state = this.diagnosisCopilotState;
+    if (!state || state.archiveID !== archiveID || this.currentDiagnosisArchiveID !== archiveID) return;
     const ok = await this.confirmModal({
       title: "清空 AI 会话历史",
       message: "确定要清空针对该归档日志的所有 AI Copilot 问答与追问历史吗？",
@@ -2454,12 +2478,15 @@
       confirmText: "清空历史",
       cancelText: "取消"
     });
-    if (!ok) return;
+    if (!ok || this.diagnosisCopilotState !== state) return;
+    this.stopCopilotMessage();
+    state.loadID++;
 
     try {
       const res = await this.api(`/api/reports/ai-copilot/history?archive_id=${encodeURIComponent(archiveID)}`, "DELETE");
+      if (this.diagnosisCopilotState !== state) return;
       if (!res.ok) throw new Error(await res.text());
-      const listEl = document.getElementById("copilot-messages-list");
+      const listEl = document.getElementById("diagnosis-copilot-messages-list");
       if (listEl) {
         listEl.innerHTML = `<div style="color: var(--text-dim); text-align: center; font-size: 11px; padding: 10px;">💡 可点击上方快捷标签或在下方输入框向 AI 发问，深入下钻本次日志故障细节...</div>`;
       }
@@ -5206,7 +5233,7 @@
 
     if (!this.copilotWorkbenchState.activeRunID && !this.copilotWorkbenchState.submitting) {
       try {
-        const res = await this.api(`/api/reports/ai-copilot/history?archive_id=${encodeURIComponent(archiveID)}`);
+        const res = await this.api(`/api/copilot/history?archive_id=${encodeURIComponent(archiveID)}`);
         if (!res.ok) throw new Error(await res.text());
         const data = await res.json();
         if (!isCurrent() || state.activeRunID || state.submitting) return;
@@ -5332,7 +5359,7 @@
     await this.abortCurrentCopilotRun();
     if (this.copilotWorkbenchState !== state) return;
     state.loadID = (state.loadID || 0) + 1;
-    const res = await this.api(`/api/reports/ai-copilot/history?archive_id=${encodeURIComponent(archiveID)}`, "DELETE");
+    const res = await this.api(`/api/copilot/history?archive_id=${encodeURIComponent(archiveID)}`, "DELETE");
     if (!res.ok) { this.toastError("清除 Copilot 记忆失败"); return; }
     if (this.copilotWorkbenchState !== state) return;
     const list = document.getElementById("copilot-stream-messages");
@@ -5640,7 +5667,7 @@
       button.addEventListener("click", async () => {
         if (this.copilotWorkbenchState !== state) return;
         const archiveID = action.params.archive_id;
-        const res = await this.api(`/api/reports/ai-copilot/history?archive_id=${encodeURIComponent(archiveID)}`, "POST", {
+        const res = await this.api(`/api/copilot/history?archive_id=${encodeURIComponent(archiveID)}`, "POST", {
           file_path: path, action_type: action.type
         });
         if (this.copilotWorkbenchState !== state) return;

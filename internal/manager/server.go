@@ -357,6 +357,7 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/reports/ai-copilot/export", s.handleAICopilotExport)
 	// 新一代基于 Run 模型的 Copilot Orchestrator 控制层 (任务异步化 + 单向 SSE + 确定性动作)
 	mux.HandleFunc("/api/copilot/runs", s.handleCopilotRuns)
+	mux.HandleFunc("/api/copilot/history", s.handleArchiveCopilotHistory)
 	mux.HandleFunc("/api/copilot/runs/events", s.handleCopilotRunEvents)
 	mux.HandleFunc("/api/copilot/runs/cancel", s.handleCopilotRunCancel)
 	mux.HandleFunc("/api/copilot/sessions/context", s.handleCopilotSessionContext)

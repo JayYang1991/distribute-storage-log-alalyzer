@@ -207,6 +207,9 @@ type CopilotOrchestrator struct {
 
 // NewCopilotOrchestrator 初始化编排器
 func NewCopilotOrchestrator(s *store.Store, aiSvc *Service) *CopilotOrchestrator {
+	if aiSvc != nil && aiSvc.archiveCopilot == nil {
+		aiSvc.archiveCopilot = newScopedCopilotManager("archive", s)
+	}
 	return &CopilotOrchestrator{
 		store:          s,
 		aiSvc:          aiSvc,
@@ -719,13 +722,13 @@ func (co *CopilotOrchestrator) executeRunPipeline(
 		run.mu.Unlock()
 		return
 	}
-	if co.aiSvc.copilot != nil {
+	if co.aiSvc.archiveCopilot != nil {
 		memoryAnswer := finalOutput
 		if proposal != nil {
 			validated, _ := json.Marshal(proposal)
 			memoryAnswer += "\n[服务端核验动作与候选目录] " + string(validated)
 		}
-		co.aiSvc.copilot.AppendTurn(run.Username, archive.ID, "", CopilotTurn{
+		co.aiSvc.archiveCopilot.AppendTurn(run.Username, archive.ID, "", CopilotTurn{
 			UserMessage: req.Message, AssistantAnswer: memoryAnswer,
 		})
 	}

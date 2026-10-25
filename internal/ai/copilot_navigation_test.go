@@ -86,7 +86,7 @@ func TestCopilotNavigationCatalog(t *testing.T) {
 
 func TestCopilotNavigationRememberedSelection(t *testing.T) {
 	cm := NewCopilotManager()
-	co := NewCopilotOrchestrator(nil, &Service{copilot: cm})
+	co := NewCopilotOrchestrator(nil, &Service{archiveCopilot: cm})
 	co.aiSvc.RecordCopilotFileSelection("alice", "a", "node-b/messages", "open_single_file_ai")
 	idx := BuildArchiveNodeIndexFromFiles([]*model.LogFileItem{{RelativePath: "node-a/messages"}, {RelativePath: "node-b/messages"}})
 	for _, params := range []string{`{"file_name":"messages"}`, `{"target_files":["node-b/messages"]}`} {
@@ -149,7 +149,7 @@ func TestCopilotRunMemoryPersistsAndIsolates(t *testing.T) {
 		aiCfg := model.AIConfig{Enabled: true, BaseURL: llm.URL}
 		cm := NewCopilotManager()
 		cm.AttachStore(st)
-		return NewCopilotOrchestrator(st, &Service{store: st, cfg: aiCfg, client: NewClient(aiCfg), copilot: cm})
+		return NewCopilotOrchestrator(st, &Service{store: st, cfg: aiCfg, client: NewClient(aiCfg), archiveCopilot: cm})
 	}
 	co := newOrchestrator()
 	run := func(co *CopilotOrchestrator, text string) string {
@@ -179,7 +179,7 @@ func TestCopilotRunMemoryPersistsAndIsolates(t *testing.T) {
 	if strings.Contains(co.conversationWithMemory("bob", "a", "hi"), "node-a") || strings.Contains(co.conversationWithMemory("alice", "b", "hi"), "node-a") {
 		t.Fatal("history crossed user/archive boundary")
 	}
-	co.aiSvc.copilot.ClearSessionForUser("alice", "a")
+	co.aiSvc.archiveCopilot.ClearSessionForUser("alice", "a")
 	if got := run(co, "新的话题"); strings.Contains(got, "node-a") {
 		t.Fatalf("cleared history replayed: %s", got)
 	}

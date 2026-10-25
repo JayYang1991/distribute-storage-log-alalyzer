@@ -56,12 +56,17 @@
   async loadRulesDiagnosisReport(archiveID) {
     const container = document.getElementById("diag-rules-report-content");
     if (!container) return;
+    const loadID = (this.diagnosisReportLoadID || 0) + 1;
+    this.diagnosisReportLoadID = loadID;
+    const isCurrent = () => this.currentDiagnosisArchiveID === archiveID && this.diagnosisReportLoadID === loadID;
     if (container.dataset.loadedArchiveID === archiveID && container.children.length > 0) {
       return;
     }
     container.innerHTML = "<p style='color: var(--text-muted); padding: 20px;'>正在加载规则特征匹配诊断报告...</p>";
+    container.dataset.loadedArchiveID = "";
     try {
       const res = await this.api(`/api/reports/${archiveID}`);
+      if (!isCurrent()) return;
       if (!res.ok) {
         container.innerHTML = `
           <div style="text-align: center; padding: 40px 20px;">
@@ -74,9 +79,11 @@
         return;
       }
       const rep = await res.json();
+      if (!isCurrent() || rep.archive_id !== archiveID) return;
       container.dataset.loadedArchiveID = archiveID;
       this.renderDiagnosisReport(rep);
     } catch (e) {
+      if (!isCurrent()) return;
       container.innerHTML = `<p style='color: var(--danger); padding: 20px;'>加载失败: ${this.escape(e.message)}</p>`;
     }
   },
@@ -85,6 +92,7 @@
     if (this.setMultiAgentWorkbenchMode) this.setMultiAgentWorkbenchMode(false);
     this.currentDiagnosisArchiveID = archiveID;
     this.currentArchiveId = archiveID;
+    this.bindDiagnosisCopilot(archiveID);
 
     const modal = document.getElementById("modal-diagnosis");
     if (modal) {
@@ -110,6 +118,7 @@
       this.api(`/api/reports/summary?archive_id=${encodeURIComponent(archiveID)}`).then(async res => {
         if (res.ok) {
           const s = await res.json();
+          if (this.currentDiagnosisArchiveID !== archiveID) return;
           if (titleEl) {
             const cat = s.detected_category || s.category || "通用";
             titleEl.textContent = `🛡️ 日志包智能诊断中心 · ${s.filename || archiveID} [服务: ${cat}]`;
@@ -125,6 +134,8 @@
   },
 
   renderDiagnosisReport(rep) {
+    if (this.currentDiagnosisArchiveID && rep?.archive_id !== this.currentDiagnosisArchiveID) return;
+    this.bindDiagnosisCopilot(rep.archive_id, true);
     if (rep && rep.archive_id) {
       this.currentDiagnosisArchiveID = rep.archive_id;
       this.currentDiagnosisReport = rep;
@@ -570,15 +581,15 @@
         </div>
 
         <!-- 消息记录流式展示区 -->
-        <div id="copilot-messages-list" style="max-height: 320px; overflow-y: auto; background: rgba(15,23,42,0.6); border: 1px solid rgba(255,255,255,0.06); border-radius: 6px; padding: 12px; font-size: 12px; margin-bottom: 10px; display: flex; flex-direction: column; gap: 8px;">
+        <div id="diagnosis-copilot-messages-list" style="max-height: 320px; overflow-y: auto; background: rgba(15,23,42,0.6); border: 1px solid rgba(255,255,255,0.06); border-radius: 6px; padding: 12px; font-size: 12px; margin-bottom: 10px; display: flex; flex-direction: column; gap: 8px;">
           <div style="color: var(--text-dim); text-align: center; font-size: 11px; padding: 10px;">💡 可点击上方快捷标签或在下方输入框向 AI 发问，深入下钻本次日志故障细节...</div>
         </div>
 
         <!-- 追问输入框 (吸底固定防小屏截断) -->
         <div class="copilot-input-bar-sticky" style="display: flex; gap: 8px;">
-          <input type="text" id="copilot-input-text" class="form-control" style="font-size: 12px; background: rgba(30,41,59,0.8);" placeholder="向 AI Copilot 深入追问本次故障（输入后按回车发送）" onkeydown="if(event.key==='Enter') app.submitCopilotMessage('${rep.archive_id}')">
-          <button class="btn btn-sm btn-danger" id="btn-copilot-stop" onclick="app.stopCopilotMessage()" style="display: none; white-space: nowrap; font-size: 12px; background: #ef4444; border: none; color: #fff; font-weight: 600;">⏹️ 停止</button>
-          <button class="btn btn-sm btn-primary" id="btn-copilot-send" onclick="app.submitCopilotMessage('${rep.archive_id}')" style="white-space: nowrap; font-size: 12px;">发送追问 🚀</button>
+          <input type="text" id="diagnosis-copilot-input-text" class="form-control" style="font-size: 12px; background: rgba(30,41,59,0.8);" placeholder="向 AI Copilot 深入追问本次故障（输入后按回车发送）" onkeydown="if(event.key==='Enter') app.submitCopilotMessage('${rep.archive_id}')">
+          <button class="btn btn-sm btn-danger" id="btn-diagnosis-copilot-stop" onclick="app.stopCopilotMessage()" style="display: none; white-space: nowrap; font-size: 12px; background: #ef4444; border: none; color: #fff; font-weight: 600;">⏹️ 停止</button>
+          <button class="btn btn-sm btn-primary" id="btn-diagnosis-copilot-send" onclick="app.submitCopilotMessage('${rep.archive_id}')" style="white-space: nowrap; font-size: 12px;">发送追问 🚀</button>
         </div>
       </div>
     `;
@@ -659,7 +670,7 @@
 
     this.loadArchiveTemplates(rep.archive_id);
     setTimeout(() => {
-      if (this.loadCopilotHistory) {
+      if (this.loadCopilotHistory && this.currentDiagnosisArchiveID === rep.archive_id) {
         this.loadCopilotHistory(rep.archive_id);
       }
     }, 120);
@@ -928,6 +939,7 @@
         throw new Error(errText || `HTTP ${res.status}`);
       }
       const rep = await res.json();
+      if (this.currentDiagnosisArchiveID !== archiveID || rep.archive_id !== archiveID) return;
       this.renderDiagnosisReport(rep);
       if (this.showToast) {
         this.showToast("🎉 重新诊断完成，诊断报告与指标已刷新！", "success");
