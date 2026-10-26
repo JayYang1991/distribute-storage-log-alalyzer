@@ -596,7 +596,7 @@ func (s *Server) handleAuditModules(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	modules := []map[string]interface{}{
-		{"name": "用户管理", "actions": []string{"创建用户", "修改用户", "删除用户", "修改密码"}},
+		{"name": "用户管理", "actions": []string{"创建用户", "修改用户", "删除用户", "修改密码", "导入用户"}},
 		{"name": "故障规则", "actions": []string{"新增规则", "修改规则", "删除规则", "批量导入规则", "重置预设规则"}},
 		{"name": "误报治理", "actions": []string{"新增误报规则", "提交误报提案", "删除误报规则", "批准误报提案", "驳回误报提案", "删除误报提案"}},
 		{"name": "系统升级", "actions": []string{"平滑升级系统"}},

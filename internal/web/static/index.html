@@ -260,7 +260,12 @@
           <div class="card">
             <div class="card-header">
               <span class="card-title">👥 多用户列表与独立存储空间隔离管理</span>
-              <button class="btn btn-primary btn-sm" onclick="app.openCreateUserModal();">➕ 创建新用户</button>
+              <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                <button class="btn btn-secondary btn-sm" onclick="app.downloadUserJsonTemplate();" title="下载标准系统用户 JSON 导入模板">📄 JSON 模板</button>
+                <button class="btn btn-secondary btn-sm" onclick="app.triggerImportUsers();" title="从本地 JSON 文件批量导入系统用户">📤 导入用户 (JSON)</button>
+                <input type="file" id="input-import-users-file" accept=".json,application/json" style="display: none;" onchange="app.handleImportUsersFile(event)">
+                <button class="btn btn-primary btn-sm" onclick="app.openCreateUserModal();">➕ 创建新用户</button>
+              </div>
             </div>
             <div class="card-body">
               <div class="table-responsive">
@@ -2071,6 +2076,21 @@
         <button class="modal-close" onclick="app.closeModal('modal-user')">&times;</button>
       </div>
       <div class="modal-body">
+        <!-- JSON 导入快捷工具条 -->
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; padding: 10px 14px; background: rgba(59, 130, 246, 0.08); border: 1px dashed rgba(59, 130, 246, 0.35); border-radius: var(--radius-sm);">
+          <div>
+            <div style="font-size: 13px; font-weight: 500; color: var(--text-primary); display: flex; align-items: center; gap: 8px;">
+              <span>📄 通过 JSON 文件导入配置</span>
+              <a href="javascript:void(0)" onclick="app.downloadUserJsonTemplate();" style="font-size: 11px; color: #38bdf8; text-decoration: underline;">下载示例模板</a>
+            </div>
+            <div style="font-size: 11px; color: var(--text-secondary); margin-top: 2px;">支持导入 JSON 文件自动解析填充表单，或直接一键批量导入多用户</div>
+          </div>
+          <button type="button" class="btn btn-secondary btn-xs" onclick="document.getElementById('input-modal-user-import').click();" style="white-space: nowrap;">
+            📁 选择 JSON 导入
+          </button>
+          <input type="file" id="input-modal-user-import" accept=".json,application/json" style="display: none;" onchange="app.handleModalUserImport(event)">
+        </div>
+
         <form id="form-user" onsubmit="event.preventDefault(); app.submitUser();">
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
             <div class="form-group">
@@ -2080,6 +2100,16 @@
             <div class="form-group">
               <label class="form-label">登录密码 *</label>
               <input type="password" class="form-control" id="user-password" placeholder="设置登录密码" required>
+            </div>
+          </div>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+            <div class="form-group">
+              <label class="form-label">姓名 / 显示名 (可选)</label>
+              <input type="text" class="form-control" id="user-displayname" placeholder="例如: 张工 (运维)" autocomplete="off">
+            </div>
+            <div class="form-group">
+              <label class="form-label">联系邮箱 (可选)</label>
+              <input type="email" class="form-control" id="user-email" placeholder="例如: zhang@corp.com" autocomplete="off">
             </div>
           </div>
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
