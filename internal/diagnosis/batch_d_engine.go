@@ -24,9 +24,9 @@ const (
 // ToolCategory returns the budget category for a given tool name.
 func ToolCategory(toolName string) string {
 	switch toolName {
-	case "list_directory", "find_files", "list_tools", "list_specialists", "list_collaborators", "list_metrics", "search_diagnostic_knowledge", "discover_baselines", "read_blackboard", "list_component_logs":
+	case "plan_log_analysis", "list_directory", "find_files", "list_tools", "list_specialists", "list_collaborators", "list_metrics", "search_diagnostic_knowledge", "discover_baselines", "read_blackboard", "list_component_logs":
 		return "metadata"
-	case "search_logs", "global_search", "read_log_context", "get_log_statistics", "query_metrics", "compare_files", "compare_time_ranges", "compare_scopes", "query_event_timeline", "trace_request", "compare_baseline", "find_evidence":
+	case "run_log_analysis", "export_match_results", "search_logs", "global_search", "read_log_context", "get_log_statistics", "query_metrics", "compare_files", "compare_time_ranges", "compare_scopes", "query_event_timeline", "trace_request", "compare_baseline", "find_evidence":
 		return "scanning"
 	case "request_verification", "spawn_specialist_inquiry", "request_additional_evidence", "post_blackboard_event", "post_blackboard_hypothesis":
 		return "collaboration"

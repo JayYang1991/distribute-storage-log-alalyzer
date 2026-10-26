@@ -75,6 +75,7 @@ func (a *Agent) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/worker/tasks/analyze", a.handleAnalyzeTask)
 	mux.HandleFunc("/api/worker/tasks/diagnose", a.handleDiagnoseTask)
 	mux.HandleFunc("/api/worker/tasks/search", a.handleSearchTask)
+	mux.HandleFunc("/api/worker/tasks/log-analysis", a.handleLogAnalysis)
 
 	// 新增：定向存储与日志查看专用接口
 	mux.HandleFunc("/api/worker/storage/upload", a.handleStorageUpload)

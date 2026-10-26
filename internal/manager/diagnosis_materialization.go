@@ -3,6 +3,8 @@ package manager
 import (
 	"context"
 	"crypto/sha256"
+	"dist-log-analyzer/internal/logdata"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -137,6 +139,19 @@ func (s *Server) handleCreateMaterialization(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	if req.Selection.Kind == "time_window" {
+		if req.Selection.StartTime == "" && req.Selection.EndTime == "" {
+			http.Error(w, "time_window requires at least one explicit bound", 400)
+			return
+		}
+		opts, e := logdata.BoundOptions(logdata.ScanOptions{StartTime: req.Selection.StartTime, EndTime: req.Selection.EndTime, Timezone: req.Selection.Timezone}, j.WindowStart, j.WindowEnd)
+		if e != nil {
+			diagnosisError(w, e)
+			return
+		}
+		req.Selection.StartTime = opts.StartTime
+		req.Selection.EndTime = opts.EndTime
+	}
 	// Check idempotency key if provided
 	if req.IdempotencyKey != "" && j.Materializations != nil {
 		for _, existing := range j.Materializations {
@@ -151,11 +166,6 @@ func (s *Server) handleCreateMaterialization(w http.ResponseWriter, r *http.Requ
 		}
 	}
 
-	if req.Selection.Kind == "time_window" {
-		http.Error(w, "unsupported selection kind: time_window is not implemented yet; please use line_window or full", http.StatusBadRequest)
-		return
-	}
-
 	archive, err := s.store.GetArchive(j.ArchiveID)
 	if err != nil {
 		diagnosisError(w, fmt.Errorf("archive not found: %w", err))
@@ -166,11 +176,29 @@ func (s *Server) handleCreateMaterialization(w http.ResponseWriter, r *http.Requ
 	var contentBytes []byte
 	var stagedPath, stagedHash string
 	var stagedSize int64
+	var windowResult logdata.ScanResult
 	isComplete := false
 	sourceVer := ""
 
 	if isRemoteWorker {
 		switch req.Selection.Kind {
+		case "time_window":
+			source, sourceHash, _, version, e := s.stageLargeLog(r.Context(), archive, reqFileClean, j.Owner)
+			if e != nil {
+				diagnosisError(w, e)
+				return
+			}
+			sourceVer = version
+			stagedPath = s.materializationDataPath(diagnosis.ID("window-"))
+			windowResult, stagedHash, stagedSize, err = logdata.MaterializeTimeWindow(r.Context(), source, stagedPath+".matches", stagedPath, logdata.ScanOptions{StartTime: req.Selection.StartTime, EndTime: req.Selection.EndTime, Timezone: req.Selection.Timezone})
+			if err != nil {
+				diagnosisError(w, err)
+				return
+			}
+			if windowResult.SourceSHA256 != sourceHash {
+				http.Error(w, "source_changed", 409)
+				return
+			}
 		case "line_window":
 			if req.Selection.StartLine <= 0 {
 				req.Selection.StartLine = 1
@@ -231,6 +259,23 @@ func (s *Server) handleCreateMaterialization(w http.ResponseWriter, r *http.Requ
 		sourceVer = fmt.Sprintf("%d-%d", info.Size(), info.ModTime().UnixNano())
 
 		switch req.Selection.Kind {
+		case "time_window":
+			source, sourceHash, _, version, e := s.stageLargeLog(r.Context(), archive, reqFileClean, j.Owner)
+			if e != nil {
+				diagnosisError(w, e)
+				return
+			}
+			sourceVer = version
+			stagedPath = s.materializationDataPath(diagnosis.ID("window-"))
+			windowResult, stagedHash, stagedSize, err = logdata.MaterializeTimeWindow(r.Context(), source, stagedPath+".matches", stagedPath, logdata.ScanOptions{StartTime: req.Selection.StartTime, EndTime: req.Selection.EndTime, Timezone: req.Selection.Timezone})
+			if err != nil {
+				diagnosisError(w, err)
+				return
+			}
+			if windowResult.SourceSHA256 != sourceHash {
+				http.Error(w, "source_changed", 409)
+				return
+			}
 		case "line_window":
 			if req.Selection.StartLine <= 0 {
 				req.Selection.StartLine = 1
@@ -298,8 +343,23 @@ func (s *Server) handleCreateMaterialization(w http.ResponseWriter, r *http.Requ
 
 	if stagedPath != "" {
 		manifest.ContentSHA256 = stagedHash
-		manifest.SourceSHA256 = stagedHash
+		if req.Selection.Kind == "full" {
+			manifest.SourceSHA256 = stagedHash
+		} else {
+			manifest.SourceSHA256 = windowResult.SourceSHA256
+		}
 		manifest.ContentSize = stagedSize
+	}
+	manifest.SelectionComplete = isComplete
+	if req.Selection.Kind == "line_window" && len(contentBytes) > 0 {
+		manifest.ActualStartLine = req.Selection.StartLine
+		manifest.ActualEndLine = req.Selection.StartLine + int64(strings.Count(string(contentBytes), "\n"))
+		manifest.SelectionComplete = manifest.ActualEndLine >= req.Selection.EndLine
+	}
+	if req.Selection.Kind == "time_window" {
+		manifest.SelectionComplete = windowResult.ScanComplete && windowResult.UnparsedRecords == 0 && windowResult.ExcludedNoTimestamp == 0
+		manifest.UnparsedRecords = windowResult.UnparsedRecords
+		manifest.ExcludedNoTimestamp = windowResult.ExcludedNoTimestamp
 	}
 	// Persist materialized content to disk to avoid holding large payload in store JSON
 	diskPath := s.materializationDataPath(matID)
@@ -316,6 +376,13 @@ func (s *Server) handleCreateMaterialization(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	if req.Selection.Kind == "time_window" {
+		if err = os.Rename(stagedPath+".map", diskPath+".map"); err != nil {
+			diagnosisError(w, err)
+			return
+		}
+		_ = os.Remove(stagedPath)
+	}
 	rec := &model.MaterializationRecord{
 		Manifest:       manifest,
 		Status:         "ready",
@@ -562,6 +629,34 @@ func (s *Server) handleRegisterLocalEvidence(w http.ResponseWriter, r *http.Requ
 		origEnd = matRec.Manifest.Selection.StartLine + req.LocalEndLine - 1
 	}
 
+	if matRec.Manifest.Selection.Kind == "time_window" {
+		f, e := os.Open(diskPath + ".map")
+		if e != nil {
+			diagnosisError(w, e)
+			return
+		}
+		defer f.Close()
+		if _, e = f.Seek((req.LocalStartLine-1)*8, io.SeekStart); e != nil {
+			diagnosisError(w, e)
+			return
+		}
+		var previous int64
+		for n := req.LocalStartLine; n <= req.LocalEndLine; n++ {
+			var physical int64
+			if e = binary.Read(f, binary.LittleEndian, &physical); e != nil {
+				diagnosisError(w, e)
+				return
+			}
+			if n == req.LocalStartLine {
+				origStart = physical
+			} else if physical != previous+1 {
+				http.Error(w, "time-window evidence spans omitted source lines; register separate contiguous ranges", 400)
+				return
+			}
+			previous = physical
+			origEnd = physical
+		}
+	}
 	ev := newDiagnosisEvidence(targetRun.IssueID, matRec.Manifest.SourceRelativePath, origStart, origEnd, serverContent)
 	ev.FileVersion = matRec.Manifest.SourceVersion
 	ev.Verified = true

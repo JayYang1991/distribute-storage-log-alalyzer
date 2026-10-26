@@ -27,7 +27,11 @@ func diagnosisFileAllowed(issue model.DiagnosisIssue, path string) bool {
 }
 
 func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string, req diagnosis.ToolRequest) (json.RawMessage, error) {
-	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	timeout := 60 * time.Second
+	if req.Name == "run_log_analysis" {
+		timeout = 30 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	j, err := s.store.GetDiagnosis(jobID)
 	if err != nil {
@@ -211,6 +215,46 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 	}
 	sort.Strings(allowed)
 	scopeFiles := append([]string{}, allowed...)
+	if req.Name == "plan_log_analysis" {
+		limit := req.Limit
+		if limit == 0 {
+			limit = 20
+		}
+		if req.Offset < 0 || limit < 1 || limit > 100 {
+			return nil, errors.New("invalid plan pagination")
+		}
+		var entries []map[string]any
+		for _, file := range files {
+			if file.IsDirectory || !diagnosis.IsFileAllowedForIssue(j, i, file.RelativePath) || req.File != "" && req.File != file.RelativePath {
+				continue
+			}
+			var reused []string
+			for _, analysis := range j.LogAnalyses {
+				if analysis.File == file.RelativePath {
+					reused = append(reused, analysis.ID)
+				}
+			}
+			strategy := "reuse cached deterministic results, otherwise complete local or Worker scan"
+			if file.Size >= 500<<20 {
+				strategy = "large file: full streaming materialization with disk quota, then native local scan; use Worker full scan if local resources are insufficient"
+			}
+			entries = append(entries, map[string]any{"file": file.RelativePath, "size_bytes": file.Size, "source_version": fmt.Sprintf("%d-%d", file.Size, file.ModTime.UnixNano()), "strategy": strategy, "reusable_analysis_ids": reused, "required_checks": []string{"input hash/version validated", "complete scan of the task time scope", "exact count and explicit parsing exclusions", "first/last and distinct anomaly evidence", "counter-evidence and recovery checks", "independent platform coverage before final root cause"}})
+		}
+		total := len(entries)
+		start := req.Offset
+		if start > total {
+			start = total
+		}
+		end := start + limit
+		if end > total {
+			end = total
+		}
+		return json.Marshal(map[string]any{"entries": entries[start:end], "total": total, "next_offset": end, "has_more": end < total, "notice": "A plan is not completion evidence; use registered raw evidence and complete analysis records."})
+	}
+
+	if req.Name == "run_log_analysis" || req.Name == "export_match_results" {
+		return s.runFullLogTool(ctx, j, *i, runID, runtime, req)
+	}
 	if req.Name == "list_directory" || req.Name == "find_files" {
 		return diagnosisFileCatalog(req, allowed, files)
 	}
@@ -644,6 +688,9 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 		}
 		coverage = fmt.Sprintf("%d total matches; returned %d samples; truncated=%t", out.TotalHits, len(out.Hits), out.Truncated)
 		details["total_hits"], details["page"], details["truncated"] = out.TotalHits, q.Page, out.Truncated
+		details["match_count_exact"] = false
+		details["scan_complete"] = false
+		details["completeness_notice"] = "Legacy bounded search preview; use run_log_analysis for authoritative complete scans/counts and full match export."
 		details["has_more"] = int64(q.Page*q.PageSize) < out.TotalHits
 		if int64(q.Page*q.PageSize) < out.TotalHits && q.Page < 1000 {
 			details["next_page"] = q.Page + 1
@@ -678,8 +725,8 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 			samples = append(samples, newDiagnosisEvidence(i.ID, hit.FilePath, hit.LineNumber, hit.LineNumber, hit.Content))
 		}
 	case "read_log_context":
-		if req.File == "" || req.StartLine < 1 || req.StartLine > 10000000 {
-			return nil, errors.New("file and start_line in 1..10000000 required")
+		if req.File == "" || req.StartLine < 1 {
+			return nil, errors.New("file and positive 64-bit start_line required")
 		}
 		lines, more, e := s.readDiagnosisLines(ctx, archive, req.File, req.StartLine)
 		if e != nil {

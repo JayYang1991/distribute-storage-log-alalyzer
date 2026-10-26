@@ -1,6 +1,10 @@
 package model
 
-import "time"
+import (
+	"time"
+
+	"dist-log-analyzer/internal/logdata"
+)
 
 // DiagnosisConfig is administrator-owned. A job retains its own immutable snapshot.
 type DiagnosisConfig struct {
@@ -77,6 +81,7 @@ type DiagnosisBinding struct {
 }
 
 type DiagnosisJob struct {
+	LogAnalyses                []LogAnalysisRecord               `json:"log_analyses,omitempty"`
 	Acceptance                 *SquadAcceptance                  `json:"acceptance,omitempty"`
 	Kind                       string                            `json:"kind,omitempty"`
 	Squad                      *AgentSquad                       `json:"squad,omitempty"`
@@ -452,6 +457,7 @@ type HostExecutionCapability struct {
 
 // MaterializationSelection specifies which part of a file to download.
 type MaterializationSelection struct {
+	Timezone  string `json:"timezone,omitempty"`
 	Kind      string `json:"kind"` // "full", "line_window", "time_window"
 	StartLine int64  `json:"start_line,omitempty"`
 	EndLine   int64  `json:"end_line,omitempty"`
@@ -461,24 +467,29 @@ type MaterializationSelection struct {
 
 // MaterializationManifest is the server-authoritative specification of materialized content.
 type MaterializationManifest struct {
-	Owner              string                   `json:"owner,omitempty"`
-	SchemaVersion      int                      `json:"schema_version"`
-	MaterializationID  string                   `json:"materialization_id"`
-	JobID              string                   `json:"job_id"`
-	IssueID            string                   `json:"issue_id"`
-	PolicyRevision     int                      `json:"policy_revision"`
-	ArchiveID          string                   `json:"archive_id"`
-	FileID             string                   `json:"file_id"`
-	SourceRelativePath string                   `json:"source_relative_path"`
-	SourceVersion      string                   `json:"source_version"`
-	SourceSHA256       string                   `json:"source_sha256,omitempty"`
-	ContentSHA256      string                   `json:"content_sha256"`
-	ContentSize        int64                    `json:"content_size"`
-	Selection          MaterializationSelection `json:"selection"`
-	LocalRelativePath  string                   `json:"local_relative_path"`
-	LineMapID          string                   `json:"line_map_id,omitempty"`
-	Complete           bool                     `json:"complete"`
-	Encoding           string                   `json:"encoding"`
+	SelectionComplete   bool                     `json:"selection_complete"`
+	ActualStartLine     int64                    `json:"actual_start_line,omitempty"`
+	ActualEndLine       int64                    `json:"actual_end_line,omitempty"`
+	UnparsedRecords     int64                    `json:"unparsed_records,omitempty"`
+	ExcludedNoTimestamp int64                    `json:"excluded_no_timestamp,omitempty"`
+	Owner               string                   `json:"owner,omitempty"`
+	SchemaVersion       int                      `json:"schema_version"`
+	MaterializationID   string                   `json:"materialization_id"`
+	JobID               string                   `json:"job_id"`
+	IssueID             string                   `json:"issue_id"`
+	PolicyRevision      int                      `json:"policy_revision"`
+	ArchiveID           string                   `json:"archive_id"`
+	FileID              string                   `json:"file_id"`
+	SourceRelativePath  string                   `json:"source_relative_path"`
+	SourceVersion       string                   `json:"source_version"`
+	SourceSHA256        string                   `json:"source_sha256,omitempty"`
+	ContentSHA256       string                   `json:"content_sha256"`
+	ContentSize         int64                    `json:"content_size"`
+	Selection           MaterializationSelection `json:"selection"`
+	LocalRelativePath   string                   `json:"local_relative_path"`
+	LineMapID           string                   `json:"line_map_id,omitempty"`
+	Complete            bool                     `json:"complete"`
+	Encoding            string                   `json:"encoding"`
 }
 
 // MaterializationRecord tracks an authorized download artifact on the Manager.
@@ -546,4 +557,19 @@ type CleanupStatusReport struct {
 	Status              string    `json:"status"` // pending, cleaning, cleaned, cleanup_failed
 	ErrorSummary        string    `json:"error_summary,omitempty"`
 	CleanedAt           time.Time `json:"cleaned_at"`
+}
+
+// LogAnalysisRecord separates execution attestation from raw-evidence verification.
+type LogAnalysisRecord struct {
+	DatasetAvailable  bool               `json:"dataset_available"`
+	ID                string             `json:"id"`
+	IssueID           string             `json:"issue_id"`
+	RunID             string             `json:"run_id"`
+	File              string             `json:"file"`
+	SourceVersion     string             `json:"source_version"`
+	MaterializationID string             `json:"materialization_id,omitempty"`
+	Execution         string             `json:"execution"`
+	ResultKey         string             `json:"result_key"`
+	Result            logdata.ScanResult `json:"result"`
+	CreatedAt         time.Time          `json:"created_at"`
 }

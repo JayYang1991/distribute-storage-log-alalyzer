@@ -1508,6 +1508,57 @@
       }
     },
 
+    renderMultiAgentLogData(job) {
+      const panel = el("ma-log-data-process");
+      const container = el("ma-log-data-records");
+      const analyses = job?.log_analyses || [];
+      const manifests = Object.values(job?.materializations || {});
+      panel.hidden = !analyses.length && !manifests.length;
+      const key = JSON.stringify([job?.id, analyses, manifests]);
+      if (container.dataset.renderKey === key) return;
+      const opened = new Set(Array.from(container.children).filter(node => node.open).map(node => node.dataset.recordId));
+      container.replaceChildren();
+      container.dataset.renderKey = key;
+      for (const entry of manifests) {
+        const manifest = entry.manifest || {};
+        const row = document.createElement("p");
+        row.textContent = `输入：${manifest.source_relative_path} · ${manifest.content_size} bytes · ${manifest.selection?.kind || "full"} · 状态 ${entry.status} · ${manifest.complete ? "完整文件" : "仅选定切片"} · 版本 ${manifest.source_version} · SHA256 ${manifest.content_sha256}`;
+        container.append(row);
+      }
+      for (const analysis of analyses) {
+        const result = analysis.result || {};
+        const detail = document.createElement("details");
+        detail.className = "ma-design-step";
+        detail.dataset.recordId = analysis.id;
+        detail.open = opened.has(analysis.id);
+        const summary = document.createElement("summary");
+        summary.textContent = `${analysis.file} · ${analysis.execution === "platform" ? "平台独立计算" : "本地客户端计算报告"} · ${result.scan_complete ? "扫描完成" : "扫描未完成"} · 匹配 ${result.match_count}（${result.match_count_exact ? "精确" : "非精确"}）· ${result.cache_hit ? "复用计算缓存" : "本轮新计算"}`;
+        const coverage = document.createElement("p");
+        coverage.textContent = `扫描 ${result.bytes_scanned}/${result.total_bytes} bytes，${result.lines_scanned} 行；未解析 ${result.unparsed_records} 行，无时间戳排除 ${result.excluded_no_timestamp} 行。预览${result.preview_truncated ? "已截断" : "未截断"}；完整匹配集${result.result_set_complete ? "完整" : "不完整"}。耗时 ${result.duration_ms} ms。`;
+        const pre = document.createElement("pre");
+        pre.textContent = JSON.stringify({ analysis_id: analysis.id, source_version: analysis.source_version, parameters: result.options, clusters: result.clusters, preview: result.preview, errors: result.errors }, null, 2);
+        const download = document.createElement("button");
+        download.className = "btn btn-secondary btn-sm";
+        download.textContent = analysis.dataset_available ? "📥 下载完整匹配 JSONL" : "匹配集尚未上传";
+        download.disabled = !analysis.dataset_available;
+        download.onclick = () => this.downloadMultiAgentMatches(job.id, analysis.id);
+        detail.append(summary, coverage, download, pre);
+        container.append(detail);
+      }
+    },
+
+    async downloadMultiAgentMatches(jobID, analysisID) {
+      try {
+        const ticket = await this.multiAgentRequest(`jobs/${encodeURIComponent(jobID)}/log-analyses/${encodeURIComponent(analysisID)}/content`);
+        const link = document.createElement("a");
+        link.href = ticket.url;
+        link.download = analysisID + ".jsonl";
+        document.body.append(link);
+        link.click();
+        link.remove();
+      } catch (error) { this.showNotification("完整匹配下载失败：" + error.message, "error"); }
+    },
+
     renderMultiAgentJob() {
       const container = el("ma-issues");
       if (container) container.replaceChildren();
@@ -1544,6 +1595,7 @@
       this.renderMultiAgentSquadRibbon(job);
       this.renderMultiAgentMetricsRibbon(job);
       this.renderMultiAgentDAGRibbon(job);
+      this.renderMultiAgentLogData(job);
 
       // 2. Problems & Warnings
       if (problems && (job.problems || []).length) {

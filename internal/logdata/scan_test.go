@@ -3,8 +3,10 @@ package logdata
 import (
 	"bufio"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -61,5 +63,40 @@ func TestTimeScopeAndUnparsedRecordsAreExplicit(t *testing.T) {
 	}
 	if _, e = os.Stat(filepath.Join(root, "cancel")); !os.IsNotExist(e) {
 		t.Fatal("published incomplete result")
+	}
+}
+
+func TestTimeMaterializationMapsUnorderedSourceLines(t *testing.T) {
+	root := t.TempDir()
+	input := filepath.Join(root, "source")
+	_ = os.WriteFile(input, []byte("2026-10-25 10:00:01 [ERROR] one\n2026-10-25 11:00:00 [INFO] omitted\n2026-10-25 10:00:02 [ERROR] two\n"), 0600)
+	output := filepath.Join(root, "window")
+	r, hash, size, e := MaterializeTimeWindow(context.Background(), input, output+".jsonl", output, ScanOptions{StartTime: "2026-10-25 10:00:00", EndTime: "2026-10-25 10:00:03"})
+	if e != nil || r.MatchCount != 2 || size == 0 || hash == "" {
+		t.Fatal(r, e)
+	}
+	mapFile, _ := os.Open(output + ".map")
+	defer mapFile.Close()
+	var first, last int64
+	_ = binary.Read(mapFile, binary.LittleEndian, &first)
+	_ = binary.Read(mapFile, binary.LittleEndian, &last)
+	if first != 1 || last != 3 {
+		t.Fatal("wrong physical mapping", first, last)
+	}
+	f, _ := os.Open(output)
+	data, _ := io.ReadAll(f)
+	f.Close()
+	if strings.Contains(string(data), "omitted") {
+		t.Fatal("window contains excluded line")
+	}
+}
+func TestBoundOptionsCannotExpandWindowViaTimezone(t *testing.T) {
+	_, e := BoundOptions(ScanOptions{StartTime: "2026-10-25 10:00:00", Timezone: "Asia/Shanghai"}, "2026-10-25 10:00:00", "")
+	if e == nil {
+		t.Fatal("timezone expanded scope")
+	}
+	opts, e := BoundOptions(ScanOptions{Timezone: "Asia/Shanghai"}, "2026-10-25 10:00:00", "2026-10-25 11:00:00")
+	if e != nil || opts.StartTime != "2026-10-25T10:00:00Z" {
+		t.Fatal(opts, e)
 	}
 }

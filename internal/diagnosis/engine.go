@@ -547,6 +547,35 @@ func ValidateFinding(j *model.DiagnosisJob, issue *model.DiagnosisIssue, f model
 		return errors.New("only SRE synthesis can assign final root cause")
 	}
 	if f.RootCauseComponent != "" {
+		checked := map[string]bool{}
+		for _, claim := range f.Hypotheses {
+			for _, id := range claim.EvidenceIDs {
+				for _, ev := range j.Evidence {
+					if ev.ID != id || ev.File == "" {
+						continue
+					}
+					if checked[ev.File] {
+						continue
+					}
+					complete := false
+					for _, a := range j.LogAnalyses {
+						r := a.Result
+						if a.File == ev.File && ev.FileVersion != "" && a.SourceVersion == strings.ReplaceAll(ev.FileVersion, "_", "-") && a.Execution == "platform" && r.ScanComplete && r.MatchCountExact && r.ResultSetComplete && r.UnparsedRecords == 0 && r.ExcludedNoTimestamp == 0 && r.Options.Query == "" && len(r.Options.Terms) == 0 && (r.Options.Level == "" || r.Options.Level == "ALL") {
+							complete = true
+						}
+					}
+					if !complete {
+						return errors.New("final root cause requires a complete platform run_log_analysis of each supporting evidence file; local reports, bounded previews, excluded or unparsed records cannot establish completeness; keep a partial hypothesis and unknowns")
+					}
+					checked[ev.File] = true
+				}
+			}
+		}
+		if len(checked) == 0 {
+			return errors.New("final root cause requires source-file evidence and complete analysis checks")
+		}
+	}
+	if f.RootCauseComponent != "" {
 		found := false
 		for _, i := range j.Issues {
 			if i.Kind == "component" && i.Component == f.RootCauseComponent {

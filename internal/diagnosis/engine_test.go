@@ -2,8 +2,10 @@ package diagnosis
 
 import (
 	"dist-log-analyzer/internal/config"
+	"dist-log-analyzer/internal/logdata"
 	"dist-log-analyzer/internal/model"
 	"dist-log-analyzer/internal/store"
+	"strings"
 	"testing"
 	"time"
 )
@@ -270,5 +272,46 @@ func TestClaimWithConcurrencyMultipleIssuesInSameJob(t *testing.T) {
 	c3, err := ClaimWithConcurrency(j2, "rt-1", now, 2)
 	if c3 != nil || err != ErrConflict {
 		t.Fatalf("expected ErrConflict when maxConcurrency=2 reached, got c3: %v, err: %v", c3, err)
+	}
+}
+
+func TestFinalRootCauseRequiresMatchingCompletePlatformCoverage(t *testing.T) {
+	j := fixture(t)
+	var synthesis *model.DiagnosisIssue
+	for n := range j.Issues {
+		if j.Issues[n].Kind == "synthesis" {
+			synthesis = &j.Issues[n]
+		}
+	}
+	j.Evidence = []model.DiagnosisEvidence{{ID: "ev", File: "storage.log", FileVersion: "123-456", Verified: true, Content: "disk timeout"}}
+	f := finding()
+	f.Verdict = "partial"
+	f.RootCauseComponent = "storage"
+	f.Hypotheses = []model.DiagnosisClaim{{Statement: "disk is the cause", EvidenceIDs: []string{"ev"}}}
+	if e := ValidateFinding(j, synthesis, f); e == nil || !strings.Contains(e.Error(), "complete platform") {
+		t.Fatalf("missing coverage accepted: %v", e)
+	}
+	full := model.LogAnalysisRecord{File: "storage.log", SourceVersion: "123-456", Execution: "platform", Result: logdata.ScanResult{ScanComplete: true, MatchCountExact: true, ResultSetComplete: true}}
+	j.LogAnalyses = []model.LogAnalysisRecord{full}
+	if e := ValidateFinding(j, synthesis, f); e != nil {
+		t.Fatal(e)
+	}
+	j.LogAnalyses[0].Execution = "native_client_reported"
+	if e := ValidateFinding(j, synthesis, f); e == nil {
+		t.Fatal("local self-report accepted as independent verification")
+	}
+	j.LogAnalyses[0] = full
+	j.LogAnalyses[0].Result.UnparsedRecords = 1
+	if e := ValidateFinding(j, synthesis, f); e == nil {
+		t.Fatal("unparsed evidence accepted as exhaustive")
+	}
+	j.LogAnalyses[0] = full
+	j.LogAnalyses[0].SourceVersion = "old-version"
+	if e := ValidateFinding(j, synthesis, f); e == nil {
+		t.Fatal("stale coverage accepted")
+	}
+	f.RootCauseComponent = ""
+	if e := ValidateFinding(j, synthesis, f); e != nil {
+		t.Fatal("partial hypotheses must remain allowed", e)
 	}
 }

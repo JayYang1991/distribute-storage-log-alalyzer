@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 )
 
 type ContextReader struct {
@@ -48,7 +49,9 @@ func Reserve(dir string, needed int64) error {
 		i, err := e.Info()
 		if err == nil {
 			size += i.Size()
-			all = append(all, entry{filepath.Join(dir, e.Name()), i})
+			if !strings.HasSuffix(e.Name(), ".part") && !strings.HasSuffix(e.Name(), ".upload") {
+				all = append(all, entry{filepath.Join(dir, e.Name()), i})
+			}
 		}
 	}
 	sort.Slice(all, func(i, j int) bool { return all[i].i.ModTime().Before(all[j].i.ModTime()) })

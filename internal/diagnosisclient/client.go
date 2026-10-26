@@ -157,7 +157,7 @@ func (c *Client) call(ctx context.Context, op string, body interface{}, out inte
 	if client == nil {
 		client = http.DefaultClient
 	}
-	if op == "materializations" {
+	if op == "materializations" || op == "tool" {
 		copyClient := *client
 		copyClient.Timeout = 0
 		client = &copyClient
@@ -268,7 +268,7 @@ func (c *Client) Register(ctx context.Context) (model.DiagnosisRuntime, error) {
 		"client_version": c.Version,
 		"agents":         c.Discover(ctx),
 		"host_capability": &model.HostExecutionCapability{
-			ProtocolVersions: []string{"host_native/v1"},
+			ProtocolVersions: []string{"host_native/v1", "materialization_v2", "resumable_download", "local_scan_v1", "coverage_v2"},
 			HostNative:       true,
 			OS:               runtime.GOOS,
 			Arch:             runtime.GOARCH,
@@ -803,6 +803,15 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		}()
 		reqBytes, _ := json.Marshal(req)
 		switch req.Name {
+		case "run_log_analysis":
+			return broker.runLogAnalysis(ctx, t, req)
+		case "export_match_results":
+			if data, e := broker.exportMatches(req.ID); e == nil {
+				return data, nil
+			}
+			var out json.RawMessage
+			e := c.call(ctx, "tool", map[string]any{"job_id": t.JobID, "run_id": t.Run.ID, "tool": req}, &out)
+			return out, e
 		case "request_log_materialization":
 			var args struct {
 				FileID    string                         `json:"file_id"`

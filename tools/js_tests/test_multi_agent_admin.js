@@ -56,6 +56,17 @@ function browser() {
 }
 
 async function run() {
+  const logProcess = browser();
+  const logJob = { id: "job-data", log_analyses: [{ id: "analysis-one", file: "node-a/storage.log", execution: "platform", dataset_available: true, result: { scan_complete: true, match_count_exact: true, result_set_complete: true, preview_truncated: true, bytes_scanned: 900, total_bytes: 900, lines_scanned: 100, match_count: 90, unparsed_records: 0, excluded_no_timestamp: 0, duration_ms: 5 } }] };
+  logProcess.app.renderMultiAgentLogData(logJob);
+  const analysisDetail = logProcess.get("ma-log-data-records").children[0];
+  assert(analysisDetail.children[1].textContent.includes("预览已截断；完整匹配集完整"));
+  analysisDetail.open = true;
+  logJob.log_analyses[0].result.cache_hit = true;
+  logProcess.app.renderMultiAgentLogData(logJob);
+  assert.equal(logProcess.get("ma-log-data-records").children[0].open, true);
+  logProcess.app.renderMultiAgentLogData(null);
+  assert.equal(logProcess.get("ma-log-data-process").hidden, true);
   const trace = browser();
   trace.app.resetMultiAgentDesignProcess("agent", true);
   const traceStep = { id: 1, round: 1, assistant_id: "agent-designer", assistant_name: "设计专家", status: "running", started_at: "2026-10-26T10:00:00Z", system_prompt: "<script>alert(1)</script>", user_prompt: "需求" };

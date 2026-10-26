@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	_ "time/tzdata"
 	"unicode/utf8"
 )
 
@@ -34,11 +35,12 @@ type ScanOptions struct {
 	Timezone      string   `json:"timezone,omitempty"`
 }
 type LogMatch struct {
-	Line    int64  `json:"line"`
-	Offset  int64  `json:"offset"`
-	Time    string `json:"time,omitempty"`
-	Level   string `json:"level"`
-	Content string `json:"content"`
+	ContentTruncated bool   `json:"content_truncated,omitempty"`
+	Line             int64  `json:"line"`
+	Offset           int64  `json:"offset"`
+	Time             string `json:"time,omitempty"`
+	Level            string `json:"level"`
+	Content          string `json:"content"`
 }
 type LogCluster struct {
 	Template string   `json:"template"`
@@ -92,15 +94,21 @@ func ParseTimestamp(line string, loc *time.Location) (time.Time, bool) {
 	}
 	return time.Time{}, false
 }
+
+var levelPattern = regexp.MustCompile(`(?i)(?:^|[\s\[\(])(TRACE|DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL|FATAL)(?:[\]\)\s:]|$)`)
+
 func Level(line string) string {
-	upper := strings.ToUpper(line)
-	for _, s := range []string{"CRITICAL", "FATAL", "ERROR", "WARN", "INFO", "DEBUG", "TRACE"} {
-		if strings.Contains(upper, s) {
-			return s
-		}
+	m := levelPattern.FindStringSubmatch(line)
+	if len(m) < 2 {
+		return "UNKNOWN"
 	}
-	return "UNKNOWN"
+	level := strings.ToUpper(m[1])
+	if level == "WARNING" {
+		return "WARN"
+	}
+	return level
 }
+
 func boundedLine(ctx context.Context, r *bufio.Reader) ([]byte, int64, bool, error) {
 	var line []byte
 	var n int64
@@ -279,6 +287,10 @@ func RunScan(ctx context.Context, input, output string, opts ScanOptions) (res S
 			if e = enc.Encode(m); e != nil {
 				return res, e
 			}
+			if len(m.Content) > 4096 {
+				m.Content = m.Content[:4096]
+				m.ContentTruncated = true
+			}
 			if len(res.Preview) < 10 {
 				res.Preview = append(res.Preview, m)
 			}
@@ -369,4 +381,54 @@ func (w *quotaWriter) Write(b []byte) (int, error) {
 	n, e := w.Writer.Write(b)
 	w.N += int64(n)
 	return n, e
+}
+
+// BoundOptions normalizes explicit bounds to UTC instants while the timezone
+// still controls timestamp-less-zone records. Job bounds are UTC by contract.
+func BoundOptions(opts ScanOptions, jobStart, jobEnd string) (ScanOptions, error) {
+	loc := time.UTC
+	var e error
+	if opts.Timezone != "" {
+		loc, e = time.LoadLocation(opts.Timezone)
+		if e != nil {
+			return opts, e
+		}
+	}
+	values := []*string{&opts.StartTime, &opts.EndTime}
+	jobs := []string{jobStart, jobEnd}
+	for i, v := range values {
+		explicit := *v != ""
+		if !explicit {
+			*v = jobs[i]
+		}
+		if *v == "" {
+			continue
+		}
+		zone := loc
+		if !explicit {
+			zone = time.UTC
+		}
+		t, ok := ParseTimestamp(*v, zone)
+		if !ok {
+			return opts, errors.New("invalid analysis time bound")
+		}
+		if jobs[i] != "" {
+			bound, ok := ParseTimestamp(jobs[i], time.UTC)
+			if !ok {
+				return opts, errors.New("invalid job bound")
+			}
+			if i == 0 && t.Before(bound) || i == 1 && t.After(bound) {
+				return opts, errors.New("analysis extends outside job time window")
+			}
+		}
+		*v = t.UTC().Format(time.RFC3339Nano)
+	}
+	if opts.StartTime != "" && opts.EndTime != "" {
+		a, _ := ParseTimestamp(opts.StartTime, time.UTC)
+		b, _ := ParseTimestamp(opts.EndTime, time.UTC)
+		if a.After(b) {
+			return opts, errors.New("reversed analysis time window")
+		}
+	}
+	return opts, nil
 }

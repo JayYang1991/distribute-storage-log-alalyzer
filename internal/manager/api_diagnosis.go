@@ -62,6 +62,10 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 		s.handleDiagnosisClient(w, r, parts[1:])
 		return
 	}
+	if parts[0] == "log-analysis-download" {
+		s.handleLogAnalysisDownload(w, r)
+		return
+	}
 	u, err := s.authenticateStrictHeader(r)
 	if err != nil {
 		http.Error(w, "需要有效登录凭据", http.StatusUnauthorized)
@@ -255,6 +259,10 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.canViewDiagnosis(u, j) {
 		http.Error(w, "无诊断访问权限", 403)
+		return
+	}
+	if len(parts) == 5 && parts[2] == "log-analyses" && parts[4] == "content" {
+		s.handleUserLogAnalysis(w, r, j, parts[3], u)
 		return
 	}
 	if len(parts) == 2 {
@@ -787,6 +795,10 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		active := pending != nil && pending.runtimeID == rt.ID && pending.claimed && !pending.completed && pending.ctx.Err() == nil
 		s.modelProxyMu.Unlock()
 		diagnosisJSON(w, 200, map[string]bool{"active": active})
+		return
+	}
+	if parts[0] == "log-analyses" {
+		s.handleClientLogAnalyses(w, r, parts[1:], rt)
 		return
 	}
 	if parts[0] == "materializations" {
