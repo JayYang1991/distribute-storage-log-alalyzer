@@ -2,6 +2,8 @@ package diagnosisclient
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -64,11 +66,13 @@ func TestPreflightConsoleEcho(t *testing.T) {
 			w.WriteHeader(http.StatusOK)
 			fmt.Fprint(w, `{}`)
 		case strings.HasSuffix(r.URL.Path, "/materializations"):
+			dummy := strings.Repeat("A", 1024)
+			h := sha256.Sum256([]byte(dummy))
+			shaHex := hex.EncodeToString(h[:])
 			w.WriteHeader(http.StatusOK)
-			fmt.Fprint(w, `{"materialization_id":"mat-123","local_relative_path":"inputs/storage/osd.log","content_size":1024,"content_sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","selection":{"kind":"full"}}`)
+			fmt.Fprintf(w, `{"materialization_id":"mat-123","local_relative_path":"inputs/storage/osd.log","content_size":1024,"content_sha256":%q,"selection":{"kind":"full"}}`, shaHex)
 		case strings.Contains(r.URL.Path, "/materializations/mat-123/content"):
 			w.WriteHeader(http.StatusOK)
-			// Send dummy 1024 bytes (hash will be verified or mocked)
 			fmt.Fprint(w, strings.Repeat("A", 1024))
 		case strings.HasSuffix(r.URL.Path, "/chat/completions"):
 			answer := `{"result":{"summary":"diagnosis completed successfully","verdict":"supported","memory":"all clear"}}`
@@ -161,10 +165,14 @@ func TestPreflightConsoleEcho(t *testing.T) {
 		t.Fatalf("expected Step 4 environment check echo in console, got:\n%s", logs)
 	}
 
-	// 5. Verify Step 5: Log Discovery and Pre-download Preparation
+	// 5. Verify Step 5: Log Discovery, Planned Manifest, and Downloaded Completion Summary
 	if !strings.Contains(logs, "[STEP 5/5 日志准备]") ||
-		!strings.Contains(logs, "storage/osd.log") {
-		t.Fatalf("expected Step 5 log materialization echo in console, got:\n%s", logs)
+		!strings.Contains(logs, "[STEP 5/5 待下载清单]") ||
+		!strings.Contains(logs, "待下载 1/1") ||
+		!strings.Contains(logs, "storage/osd.log") ||
+		!strings.Contains(logs, "[STEP 5/5 下载完成汇总]") ||
+		!strings.Contains(logs, "inputs/storage/osd.log") {
+		t.Fatalf("expected Step 5 planned manifest and download summary echo in console, got:\n%s", logs)
 	}
 
 	// 6. Verify Handover Banner to Agent

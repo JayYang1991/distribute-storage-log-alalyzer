@@ -1070,6 +1070,21 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 		return
 	}
 
+	emit(fmt.Sprintf("[STEP 5/5 待下载清单] 匹配到 %d 项组件授权日志，准备执行预下载:\n", len(candidates)))
+	for i, raw := range candidates {
+		emit(fmt.Sprintf("  • [待下载 %d/%d] %s\n", i+1, len(candidates), strings.TrimPrefix(strings.TrimSpace(raw), "./")))
+	}
+	emit("\n")
+
+	type downloadedItem struct {
+		file     string
+		localRel string
+		size     int64
+		sha      string
+	}
+	var downloadedItems []downloadedItem
+	var skippedItems []string
+
 	var used int64
 	seen := map[string]bool{}
 	for _, raw := range candidates {
@@ -1078,7 +1093,8 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 			continue
 		}
 		if strings.ContainsAny(pattern, "*?") {
-			emit(fmt.Sprintf("[PRECHECK] %s 是文件集合：请先使用 find_files 分页列出目录并选择相关文件，再调用 plan_log_analysis；未限制授权文件数量。\n", pattern))
+			emit(fmt.Sprintf("[PRECHECK] %s 是文件集合通配符：请先使用 find_files 列出目录并选择相关文件，未作为单一文件预下载。\n", pattern))
+			skippedItems = append(skippedItems, fmt.Sprintf("%s (通配符集合，需按需检索)", pattern))
 			continue
 		}
 		var plan struct {
@@ -1090,6 +1106,7 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 		err := c.call(ctx, "tool", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "tool": diagnosis.ToolRequest{Name: "plan_log_analysis", File: pattern, Limit: 1}}, &plan)
 		if err != nil || len(plan.Entries) != 1 || plan.Entries[0].File != pattern {
 			emit(fmt.Sprintf("[PRECHECK] %s 未确认唯一完整路径；请通过 find_files 查看目录信息后选择，避免同名日志误匹配。\n", pattern))
+			skippedItems = append(skippedItems, fmt.Sprintf("%s (未确认唯一完整路径)", pattern))
 			continue
 		}
 		file := plan.Entries[0]
@@ -1098,20 +1115,59 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 		}
 		seen[file.File] = true
 		if file.Size < 0 || file.Size > 64<<20 || used+file.Size > 64<<20 {
-			emit(fmt.Sprintf("[PRECHECK] %s (%d bytes) 按需准备：先规划范围；可完整下载或使用 run_log_analysis mode=platform 完整扫描。未将此文件当作已下载或已扫描。\n", file.File, file.Size))
+			emit(fmt.Sprintf("[PRECHECK] %s (%d bytes) 超出预拉取单次预算(64MB)；可由 Agent 使用 run_log_analysis mode=platform 平台模式完整扫描。\n", file.File, file.Size))
+			skippedItems = append(skippedItems, fmt.Sprintf("%s (%d 字节, 超出单次预下载预算)", file.File, file.Size))
 			continue
 		}
 		sel := model.MaterializationSelection{Kind: "full"}
 		if t.WindowStart != "" || t.WindowEnd != "" {
 			sel = model.MaterializationSelection{Kind: "time_window", StartTime: t.WindowStart, EndTime: t.WindowEnd}
 		}
-		_, _, err = broker.RequestMaterialization(ctx, file.File, sel, emit)
+		manifest, localPath, err := broker.RequestMaterialization(ctx, file.File, sel, emit)
 		if err != nil {
 			emit(fmt.Sprintf("[PRECHECK] %s 预下载未完成：%v；可使用 run_log_analysis mode=platform，禁止静默抽样。\n", file.File, err))
+			skippedItems = append(skippedItems, fmt.Sprintf("%s (下载未完成: %v)", file.File, err))
 			continue
 		}
 		used += file.Size
+		shaStr := ""
+		relPath := localPath
+		if manifest != nil {
+			shaStr = manifest.ContentSHA256
+			if len(shaStr) > 12 {
+				shaStr = shaStr[:12]
+			}
+			if manifest.LocalRelativePath != "" {
+				relPath = manifest.LocalRelativePath
+			}
+		}
+		downloadedItems = append(downloadedItems, downloadedItem{
+			file:     file.File,
+			localRel: relPath,
+			size:     file.Size,
+			sha:      shaStr,
+		})
 		emit(fmt.Sprintf("[PRECHECK] %s 已校验并放置到只读 inputs/，累计预下载 %d bytes。\n", file.File, used))
+	}
+
+	if len(downloadedItems) > 0 {
+		emit(fmt.Sprintf("\n[STEP 5/5 下载完成汇总] 授权日志已全部预拉取就绪，共 %d 个文件已安全挂载至 inputs/ (累计大小: %d 字节):\n", len(downloadedItems), used))
+		for i, item := range downloadedItems {
+			shaInfo := ""
+			if item.sha != "" {
+				shaInfo = fmt.Sprintf(", SHA256: %s...", item.sha)
+			}
+			emit(fmt.Sprintf("  ✔ [%d/%d] %s (%d 字节%s)\n", i+1, len(downloadedItems), item.localRel, item.size, shaInfo))
+		}
+		emit("所有授权日志已进入只读沙箱保护状态，智能体可直接在 inputs/ 目录读取或运行分析脚本。\n")
+	} else if len(candidates) > 0 {
+		emit("\n[STEP 5/5 下载完成汇总] 本次无直接预下载的本地文件 (日志文件将由智能体在推演中按需调用工具检索)。\n")
+	}
+	if len(skippedItems) > 0 {
+		emit(fmt.Sprintf("[STEP 5/5 待按需读取说明] 共有 %d 个候选文件未作为本地副本预置 (支持智能体按需调取平台工具):\n", len(skippedItems)))
+		for _, s := range skippedItems {
+			emit(fmt.Sprintf("  ⚠ %s\n", s))
+		}
 	}
 }
 
