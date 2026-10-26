@@ -390,7 +390,11 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		if e.Model.Model != "" {
 			args = append(args, "--model", e.Model.Model)
 		}
-		payload, _ := json.Marshal(map[string]any{"event": "user", "message": map[string]string{"role": "user", "content": system + "\n\nTask:\n" + prompt}})
+		content := system + "\n\nTask:\n" + prompt
+		if proxy, _ := ctx.Value(modelProxyContextKey{}).(bool); proxy {
+			content = "PLATFORM TEXT-ONLY MODEL PROXY: Return the requested answer directly. Do not invoke AGY native tools, shell, browser, web, files, finish, or subagents. No native tool permissions or archive files are granted in this call. All evidence available to this response is in the supplied context. If context requests a platform tool, return its prescribed JSON action for the platform to execute instead of invoking AGY tools.\n\n" + content
+		}
+		payload, _ := json.Marshal(map[string]any{"event": "user", "message": map[string]string{"role": "user", "content": content}})
 		input = string(payload) + "\n"
 	case "opencode":
 		if len(e.Args) > 0 {

@@ -29,6 +29,7 @@ function createMockBrowser() {
         value: "",
         title: "",
         dataset: {},
+        replaceChildren() { this.innerHTML=""; },
         addEventListener: () => {},
         removeEventListener: () => {},
         getBoundingClientRect: () => ({ top: 0, left: 0, width: 200, height: 200 }),
@@ -464,6 +465,29 @@ async function runTests() {
     console.log("  ✔ PASS: Terminal 即时 flush 机制正常");
   }
 
+  // A failed terminal event without a result must release the retry controls.
+  {
+    const sandbox = createMockBrowser();
+    const app = loadApp(sandbox);
+    app.singleFileAIContext = { isExternal: true, llmInfo: { model: "agy", provider: "execution_client" } };
+    app.singleFileAIActiveRunID = "run_failed";
+    const start = sandbox.document.getElementById("btn-single-ai-start-toolbar");
+    start.disabled = true;
+    let sent = false;
+    sandbox.fetch = async () => ({ ok: true, status: 200, body: { getReader: () => ({
+      read: async () => {
+        if (sent) return { done: true };
+        sent = true;
+        return { done: false, value: Buffer.from('id: 1\nevent: done\ndata: {"status":"failed","error":"provider unavailable"}\n\n') };
+      }, cancel: async () => {}
+    }) } });
+    await app.subscribeSingleFileAIRun("run_failed", 0);
+    assert.strictEqual(start.disabled, false, "failed run must permit retry");
+    assert.strictEqual(sandbox.document.getElementById("btn-single-ai-stop-toolbar").style.display, "none");
+    assert(sandbox.document.getElementById("single-ai-footer-info").innerText.includes("failed"));
+    console.log("  ✔ PASS: 无 result 的失败终态恢复重试按钮并更新状态");
+  }
+
   // Test 11: 显式 Cancel 失败处理（接口 500/网络异常时不伪造取消成功并允许重试）
   {
     console.log("▶ Test 11: 显式 stopSingleFileAIAnalysis 取消失败容错");
@@ -828,7 +852,7 @@ async function runTests() {
     }, "复制辅助函数调用必须安全平滑");
 
     // 16.2 验证在打开新文件或重置为就绪状态时，调试视窗必须自动隐藏
-    app.openSingleFileAIModal("arc_new_file", "logs/clean.log", "WARN,ERROR", { forceReset: true });
+    await app.openSingleFileAIModal("arc_new_file", "logs/clean.log", "WARN,ERROR", { forceReset: true });
     assert.strictEqual(debugWrapper.style.display, "none", "切换或重置文件时必须隐藏排查视窗");
     assert.strictEqual(debugWrapper.innerHTML, "", "切换或重置文件时必须清空旧排查内容");
 

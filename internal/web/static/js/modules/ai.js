@@ -3722,7 +3722,14 @@
               events: evData.result.events
             });
           } else {
-            this.updateSingleFileAIStageUI("done", evData.status || "completed", evData.error || "");
+            this.applySingleFileAIRunSnapshot({
+              run_id: runID,
+              status: evData.status || "completed",
+              stage: "done",
+              error: evData.error || "",
+              model: this.singleFileAIContext?.llmInfo?.model || "",
+              provider: this.singleFileAIContext?.llmInfo?.provider || ""
+            });
           }
           return;
         }
