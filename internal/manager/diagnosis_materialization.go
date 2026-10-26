@@ -190,7 +190,7 @@ func (s *Server) handleCreateMaterialization(w http.ResponseWriter, r *http.Requ
 				http.Error(w, "requested line window exceeds maximum of 20000 lines", http.StatusBadRequest)
 				return
 			}
-			lines, _, readErr := s.readDiagnosisLines(r.Context(), archive, reqFileClean, int(req.Selection.StartLine))
+			lines, _, readErr := s.readDiagnosisLineWindow(r.Context(), archive, reqFileClean, int(req.Selection.StartLine), count)
 			if readErr != nil {
 				diagnosisError(w, fmt.Errorf("reading file lines from worker failed: %w", readErr))
 				return
@@ -1041,7 +1041,7 @@ func (s *Server) resolveMaterializationData(j *model.DiagnosisJob, rec *model.Ma
 		}
 		if rec.Manifest.Selection.Kind == "line_window" {
 			count := int(rec.Manifest.Selection.EndLine - rec.Manifest.Selection.StartLine + 1)
-			lines, _, err := s.readDiagnosisLines(context.Background(), archive, cleanFile, int(rec.Manifest.Selection.StartLine))
+			lines, _, err := s.readDiagnosisLineWindow(context.Background(), archive, cleanFile, int(rec.Manifest.Selection.StartLine), count)
 			if err != nil {
 				return nil, err
 			}

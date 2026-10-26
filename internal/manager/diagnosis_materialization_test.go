@@ -1,11 +1,15 @@
 package manager
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -583,5 +587,27 @@ func TestReviewHostNativeAuthorization(t *testing.T) {
 	wBadClean := diagnosisRequest(s, "POST", "client/cleanup-status", createdA.Token, badCleanReport)
 	if wBadClean.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 Bad Request for invalid cleanup status, got %d %s", wBadClean.Code, wBadClean.Body)
+	}
+}
+
+func TestRemoteMaterializationLineWindowHonorsRequestedCount(t *testing.T) {
+	s, _ := diagnosisServer(t)
+	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("limit") != "1500" || r.URL.Query().Get("start_line") != "200" {
+			t.Errorf("wrong worker window: %s", r.URL.RawQuery)
+		}
+		lines := make([]string, 1500)
+		for i := range lines {
+			lines[i] = fmt.Sprintf("line %d", 200+i)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"lines": lines, "has_more": true})
+	}))
+	defer remote.Close()
+	host, port, _ := net.SplitHostPort(strings.TrimPrefix(remote.URL, "http://"))
+	n, _ := strconv.Atoi(port)
+	a := &model.LogArchive{StorageNodeID: "worker", StorageNodeIP: host, StorageNodePort: n}
+	lines, more, err := s.readDiagnosisLineWindow(context.Background(), a, "storage.log", 200, 1500)
+	if err != nil || !more || len(lines) != 1500 || lines[1499] != "line 1699" {
+		t.Fatalf("truncated remote window: %d %t %v", len(lines), more, err)
 	}
 }

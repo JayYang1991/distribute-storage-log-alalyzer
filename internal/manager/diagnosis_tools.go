@@ -905,8 +905,15 @@ func newDiagnosisEvidence(issue, file string, start, end int64, content string) 
 }
 
 func (s *Server) readDiagnosisLines(ctx context.Context, a *model.LogArchive, file string, start int) ([]string, bool, error) {
+	return s.readDiagnosisLineWindow(ctx, a, file, start, 100)
+}
+
+func (s *Server) readDiagnosisLineWindow(ctx context.Context, a *model.LogArchive, file string, start, count int) ([]string, bool, error) {
+	if count < 1 || count > 20000 {
+		return nil, false, errors.New("line window must contain 1..20000 lines")
+	}
 	if a.StorageNodeIP != "" && a.StorageNodePort > 0 && a.StorageNodeID != "manager_primary" {
-		endpoint := fmt.Sprintf("http://%s:%d/api/worker/storage/file-content?path=%s&extract_path=%s&start_line=%d&limit=100", a.StorageNodeIP, a.StorageNodePort, url.QueryEscape(file), url.QueryEscape(a.ExtractPath), start)
+		endpoint := fmt.Sprintf("http://%s:%d/api/worker/storage/file-content?path=%s&extract_path=%s&start_line=%d&limit=%d", a.StorageNodeIP, a.StorageNodePort, url.QueryEscape(file), url.QueryEscape(a.ExtractPath), start, count)
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 		if err != nil {
 			return nil, false, err
@@ -928,7 +935,7 @@ func (s *Server) readDiagnosisLines(ctx context.Context, a *model.LogArchive, fi
 			Lines   []string `json:"lines"`
 			HasMore bool     `json:"has_more"`
 		}
-		err = json.NewDecoder(io.LimitReader(resp.Body, 128<<10)).Decode(&out)
+		err = json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&out)
 		return out.Lines, out.HasMore, err
 	}
 	base, err := filepath.EvalSymlinks(a.ExtractPath)
@@ -942,6 +949,6 @@ func (s *Server) readDiagnosisLines(ctx context.Context, a *model.LogArchive, fi
 	if !model.IsSafeSubpath(base, full) {
 		return nil, false, errors.New("unsafe log path")
 	}
-	lines, more, _, err := worker.ReadFileLinesWithIndex(full, start, 100)
+	lines, more, _, err := worker.ReadFileLinesWithIndex(full, start, count)
 	return lines, more, err
 }
