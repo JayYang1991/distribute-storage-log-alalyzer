@@ -970,6 +970,61 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 			logFn[0](message)
 		}
 	}
+
+	if len(candidates) == 0 && t.Issue.Component != "" {
+		// Discover authorized files via find_files catalog for default/legacy mode
+		emit(fmt.Sprintf("[PRECHECK] 组件 (%s) 日志配置为兼容/缺省模式，正在向平台查询已授权的组件日志列表...\n", t.Issue.Component))
+		var findOut struct {
+			Entries []struct {
+				Path string `json:"path"`
+				Name string `json:"name"`
+			} `json:"entries"`
+		}
+		pattern := "*" + strings.ToLower(t.Issue.Component) + "*"
+		err := c.call(ctx, "tool", map[string]interface{}{
+			"job_id": t.JobID,
+			"run_id": t.Run.ID,
+			"tool": diagnosis.ToolRequest{
+				Name:    "find_files",
+				Pattern: pattern,
+				Limit:   5,
+			},
+		}, &findOut)
+		if err == nil {
+			for _, entry := range findOut.Entries {
+				if entry.Path != "" {
+					candidates = append(candidates, entry.Path)
+				}
+			}
+		}
+		// If specific component pattern returned empty, try fallback to all allowed files in catalog
+		if len(candidates) == 0 {
+			_ = c.call(ctx, "tool", map[string]interface{}{
+				"job_id": t.JobID,
+				"run_id": t.Run.ID,
+				"tool": diagnosis.ToolRequest{
+					Name:    "find_files",
+					Pattern: "*",
+					Limit:   5,
+				},
+			}, &findOut)
+			for _, entry := range findOut.Entries {
+				if entry.Path != "" {
+					candidates = append(candidates, entry.Path)
+				}
+			}
+		}
+		if len(candidates) == 0 {
+			emit("[PRECHECK] 平台未发现与当前诊断组件匹配的授权日志文件。\n")
+			return
+		}
+		emit(fmt.Sprintf("[PRECHECK] 自动检索到 %d 个授权日志文件，准备预下载...\n", len(candidates)))
+	}
+
+	if len(candidates) == 0 {
+		return
+	}
+
 	var used int64
 	seen := map[string]bool{}
 	for _, raw := range candidates {
@@ -997,11 +1052,15 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 			continue
 		}
 		seen[file.File] = true
-		if file.Size < 0 || file.Size > 64<<20 || used+file.Size > 64<<20 || t.WindowStart != "" || t.WindowEnd != "" {
+		if file.Size < 0 || file.Size > 64<<20 || used+file.Size > 64<<20 {
 			emit(fmt.Sprintf("[PRECHECK] %s (%d bytes) 按需准备：先规划范围；可完整下载或使用 run_log_analysis mode=platform 完整扫描。未将此文件当作已下载或已扫描。\n", file.File, file.Size))
 			continue
 		}
-		_, _, err = broker.RequestMaterialization(ctx, file.File, model.MaterializationSelection{Kind: "full"})
+		sel := model.MaterializationSelection{Kind: "full"}
+		if t.WindowStart != "" || t.WindowEnd != "" {
+			sel = model.MaterializationSelection{Kind: "time_window", StartTime: t.WindowStart, EndTime: t.WindowEnd}
+		}
+		_, _, err = broker.RequestMaterialization(ctx, file.File, sel)
 		if err != nil {
 			emit(fmt.Sprintf("[PRECHECK] %s 预下载未完成：%v；可使用 run_log_analysis mode=platform，禁止静默抽样。\n", file.File, err))
 			continue

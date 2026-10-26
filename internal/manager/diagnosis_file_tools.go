@@ -64,8 +64,10 @@ func diagnosisFileCatalog(req diagnosis.ToolRequest, allowed []string, files []*
 		pattern, query = strings.ToLower(pattern), strings.ToLower(query)
 	}
 	if pattern != "" {
-		if _, err := path.Match(pattern, ""); err != nil {
-			return nil, fmt.Errorf("invalid file glob: %w", err)
+		if _, err := diagnosis.CompileFilePattern(pattern); err != nil {
+			if _, pErr := path.Match(pattern, ""); pErr != nil {
+				return nil, fmt.Errorf("invalid file glob: %w", err)
+			}
 		}
 	}
 	metadata := map[string]*model.LogFileItem{}
@@ -98,10 +100,14 @@ func diagnosisFileCatalog(req diagnosis.ToolRequest, allowed []string, files []*
 			continue
 		}
 		if pattern != "" {
-			a, _ := path.Match(pattern, candidate)
-			b, _ := path.Match(pattern, path.Base(candidate))
+			a := diagnosis.MatchFilePattern(pattern, candidate)
+			b := diagnosis.MatchFilePattern(pattern, path.Base(candidate))
 			if !a && !b {
-				continue
+				pa, _ := path.Match(pattern, candidate)
+				pb, _ := path.Match(pattern, path.Base(candidate))
+				if !pa && !pb {
+					continue
+				}
 			}
 		}
 		entry := map[string]any{"path": file, "name": path.Base(file), "is_directory": false}

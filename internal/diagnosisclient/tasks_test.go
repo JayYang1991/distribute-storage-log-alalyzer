@@ -268,3 +268,92 @@ func TestPreMaterializationDefersLargeAmbiguousAndWildcardFiles(t *testing.T) {
 		})
 	}
 }
+
+func TestPreMaterializeConfiguredInputs_AutoDiscoverLegacy(t *testing.T) {
+	logContent := "2026-10-23T09:00:00 osd.3 slow request observed\n"
+	h := sha256.Sum256([]byte(logContent))
+	expectedSHA256 := hex.EncodeToString(h[:])
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/diagnosis/client/tool" && r.Method == "POST":
+			var req map[string]interface{}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			toolReq := req["tool"].(map[string]interface{})
+			if toolReq["name"] == "find_files" {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"entries": []map[string]interface{}{
+						{"path": "var/log/ceph/ceph-osd.3.log", "name": "ceph-osd.3.log"},
+					},
+					"total": 1,
+				})
+			} else {
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"entries": []map[string]interface{}{
+						{"file": "var/log/ceph/ceph-osd.3.log", "size_bytes": int64(len(logContent))},
+					},
+					"total": 1,
+				})
+			}
+		case r.URL.Path == "/api/diagnosis/client/materializations" && r.Method == "POST":
+			var req map[string]interface{}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			fileID := req["file_id"].(string)
+			manifest := model.MaterializationManifest{
+				MaterializationID: "mat-legacy-3",
+				JobID:             "job-100",
+				FileID:            fileID,
+				LocalRelativePath: "inputs/mat-legacy-3/" + filepath.Base(fileID),
+				ContentSHA256:     expectedSHA256,
+				ContentSize:       int64(len(logContent)),
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(manifest)
+		case r.URL.Path == "/api/diagnosis/client/materializations/mat-legacy-3/content" && r.Method == "GET":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(logContent))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	tempDir := t.TempDir()
+	ws, err := NewTaskWorkspace(tempDir, "rt-1", "job-100", "issue-200", "run-300")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	client := &Client{
+		ManagerURL: server.URL,
+		Token:      "test-token",
+		WorkDir:    tempDir,
+	}
+	broker := NewTaskBroker(client, ws)
+
+	task := diagnosis.Task{
+		JobID:           "job-100",
+		Run:             model.DiagnosisRun{ID: "run-300"},
+		Issue:           model.DiagnosisIssue{ID: "issue-200", Component: "ceph-osd"},
+		ConfiguredFiles: nil,
+	}
+
+	ctx := context.Background()
+	client.preMaterializeConfiguredInputs(ctx, task, broker)
+
+	flatFile := filepath.Join(ws.InputsDir, "ceph-osd.3.log")
+	data, err := os.ReadFile(flatFile)
+	if err != nil {
+		t.Fatalf("failed to read flat materialized file: %v", err)
+	}
+	if string(data) != logContent {
+		t.Fatalf("materialized content mismatch: got %q, expected %q", string(data), logContent)
+	}
+
+	nestedFile := filepath.Join(ws.InputsDir, "mat-legacy-3", "ceph-osd.3.log")
+	if _, err := os.Stat(nestedFile); err != nil {
+		t.Fatalf("nested file does not exist: %v", err)
+	}
+}

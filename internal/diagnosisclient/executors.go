@@ -295,7 +295,7 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	_ = os.WriteFile(systemFile, []byte(system), 0600)
 	readmeContent := "NOTICE: This is an isolated agent workspace for execution instance.\n" +
 		"Host native capabilities (Shell, Python, scripts, local file analysis) are available.\n" +
-		"Authorized inputs reside in ../inputs and outputs should be written to ../outputs.\n" +
+		"Authorized inputs reside in ../inputs (e.g. ../inputs/<file> or ../inputs/<materialization_id>/<file>) and outputs should be written to ../outputs.\n" +
 		"Diagnostic platform tools (list_directory, search_logs, read_log_context, request_log_materialization, register_local_evidence, submit_analysis_artifact, etc.) are available.\n" +
 		"To invoke platform tools, your process can emit JSON to stdout:\n" +
 		"{\"tool\": {\"name\": \"<tool_name>\", ...}, \"memory\": \"<thoughts>\"}\n"

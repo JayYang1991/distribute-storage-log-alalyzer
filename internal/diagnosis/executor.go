@@ -533,6 +533,8 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 	prompt := "Task and previous memory:\n" + string(data)
 	if len(t.ConfiguredFiles) > 0 {
 		prompt += "\n\nConfigured Component Logs: " + strings.Join(t.ConfiguredFiles, ", ") + "\nThese authorized component log files are available locally under $TASK_INPUTS (inputs/) or via request_log_materialization.\n"
+	} else {
+		prompt += "\n\nAuthorized Component Logs:\nAuthorized component log files are pre-materialized in $TASK_INPUTS (inputs/) or available on-demand via request_log_materialization.\n"
 	}
 	if len(t.HumanGuidance) > 0 {
 		var guides []string
