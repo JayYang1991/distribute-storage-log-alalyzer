@@ -506,32 +506,6 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	})
 	defer c.trackTaskEnd(t.Run.ID)
 
-	// Allocate isolated task workspace for this execution instance
-	ws, wsErr := NewTaskWorkspace(c.WorkDir, t.Run.RuntimeID, t.JobID, t.Issue.ID, t.Run.ID)
-	if wsErr != nil {
-		c.logf("[AgentClient] failed allocating task workspace: %v", wsErr)
-		c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {
-			task.Phase = "failed"
-			task.CurrentAction = fmt.Sprintf("工作空间分配失败: %v", wsErr)
-		})
-		_ = c.call(ctx, "fail", map[string]interface{}{
-			"job_id":   t.JobID,
-			"issue_id": t.Issue.ID,
-			"run_id":   t.Run.ID,
-			"error":    fmt.Sprintf("workspace allocation failed: %v", wsErr),
-		}, nil)
-		return
-	}
-
-	if err := InstallTaskSkills(ws, t.Skills); err != nil {
-		_ = c.call(ctx, "fail", map[string]interface{}{"job_id": t.JobID, "issue_id": t.Issue.ID, "run_id": t.Run.ID, "error": "skill installation failed: " + err.Error()}, nil)
-		_ = ws.Cleanup()
-		return
-	}
-	cleaner := NewTaskCleaner(c)
-	procRuntime := NewDefaultHostProcessRuntime()
-	broker := NewTaskBroker(c, ws)
-
 	var mu sync.Mutex
 	revision := t.Issue.MemoryRevision
 	checkpoint := func(memory, phase string, logChunk ...string) error {
@@ -559,18 +533,65 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		return err
 	}
 
-	// Emit Precheck Process Logs to Console
-	var precheckLog strings.Builder
-	precheckLog.WriteString("==================== 诊断任务前置环境预检查 ====================\n")
-	precheckLog.WriteString(fmt.Sprintf("[PRECHECK] 关联任务: Job=%s, Issue=%s (%s), Run=%s (第 %d 次尝试)\n", t.JobID, t.Issue.ID, t.Issue.Title, t.Run.ID, t.Issue.Attempts))
-	precheckLog.WriteString(fmt.Sprintf("[PRECHECK] 诊断专家: %s (ID: %s, 执行器: %s [%s])\n", t.Agent.Name, t.Agent.ID, execID, execKind))
-	precheckLog.WriteString(fmt.Sprintf("[PRECHECK] 任务工作空间: %s\n", ws.RootDir))
-	for _, skill := range t.Skills {
-		precheckLog.WriteString(fmt.Sprintf("[PRECHECK] 已加载共享技能: %s (%s) -> %s\n", skill.Name, skill.ID, filepath.Join(ws.WorkspaceDir, ".agents", "skills", skill.ID, "SKILL.md")))
+	echo := func(format string, args ...any) {
+		msg := fmt.Sprintf(format, args...)
+		_ = checkpoint("", "precheck", msg)
 	}
-	precheckLog.WriteString(fmt.Sprintf("  • inputs/     : %s\n", ws.InputsDir))
-	precheckLog.WriteString(fmt.Sprintf("  • workspace/  : %s\n", ws.WorkspaceDir))
-	precheckLog.WriteString(fmt.Sprintf("  • outputs/    : %s\n", ws.OutputsDir))
+
+	echo("==================== 诊断任务启动与执行环境初始化 ====================\n")
+	echo("[STEP 1/5 任务认领] 关联任务: Job=%s, Issue=%s (%s), Run=%s (第 %d 次尝试)\n", t.JobID, t.Issue.ID, t.Issue.Title, t.Run.ID, t.Issue.Attempts)
+	echo("[STEP 1/5 任务认领] 诊断专家: %s (ID: %s, 执行器: %s [%s])\n", t.Agent.Name, t.Agent.ID, execID, execKind)
+	echo("[STEP 1/5 任务认领] 租约截止期: %s (剩余执行预算: %v)\n", t.Run.Deadline.Format("2006-01-02 15:04:05"), remaining.Round(time.Second))
+
+	echo("[STEP 2/5 目录创建] 开始为本次诊断执行分配私有隔离空间...\n")
+	ws, wsErr := NewTaskWorkspace(c.WorkDir, t.Run.RuntimeID, t.JobID, t.Issue.ID, t.Run.ID, func(chunk string) {
+		echo(chunk)
+	})
+	if wsErr != nil {
+		echo(fmt.Sprintf("[ERROR] 工作空间分配失败: %v\n", wsErr))
+		c.logf("[AgentClient] failed allocating task workspace: %v", wsErr)
+		c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {
+			task.Phase = "failed"
+			task.CurrentAction = fmt.Sprintf("工作空间分配失败: %v", wsErr)
+		})
+		failParent := parent
+		if failParent == nil || failParent.Err() != nil {
+			failParent = context.Background()
+		}
+		failCtx, failCancel := context.WithTimeout(failParent, 10*time.Second)
+		defer failCancel()
+		_ = c.call(failCtx, "fail", map[string]interface{}{
+			"job_id":   t.JobID,
+			"issue_id": t.Issue.ID,
+			"run_id":   t.Run.ID,
+			"error":    fmt.Sprintf("workspace allocation failed: %v", wsErr),
+		}, nil)
+		return
+	}
+	echo("[STEP 2/5 目录创建] 隔离工作空间分配就绪: %s\n", ws.RootDir)
+
+	echo(fmt.Sprintf("[STEP 3/5 技能加载] 加载并注入诊断技能 (共 %d 项)...\n", len(t.Skills)))
+	if err := InstallTaskSkills(ws, t.Skills, func(chunk string) {
+		echo(chunk)
+	}); err != nil {
+		echo(fmt.Sprintf("[ERROR] 技能安装失败: %v\n", err))
+		_ = ws.Cleanup()
+		failParent := parent
+		if failParent == nil || failParent.Err() != nil {
+			failParent = context.Background()
+		}
+		failCtx, failCancel := context.WithTimeout(failParent, 10*time.Second)
+		defer failCancel()
+		_ = c.call(failCtx, "fail", map[string]interface{}{"job_id": t.JobID, "issue_id": t.Issue.ID, "run_id": t.Run.ID, "error": "skill installation failed: " + err.Error()}, nil)
+		return
+	}
+	echo("[STEP 3/5 技能加载] 诊断技能注入就绪。\n")
+
+	cleaner := NewTaskCleaner(c)
+	procRuntime := NewDefaultHostProcessRuntime()
+	broker := NewTaskBroker(c, ws)
+
+	echo("[STEP 4/5 环境检查] 检查执行器环境与权限...\n")
 	if executor.Command != "" || executor.Kind != "" {
 		cmdToCheck := executor.Command
 		if cmdToCheck == "" {
@@ -578,24 +599,26 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		}
 		resolvedPath, resErr := resolveExecutable(cmdToCheck)
 		if resErr == nil {
-			precheckLog.WriteString(fmt.Sprintf("[PRECHECK] 执行器可执行文件检查: %s (就绪，具备执行权限)\n", resolvedPath))
+			echo(fmt.Sprintf("  • 执行器可执行文件: %s (就绪，具备执行权限)\n", resolvedPath))
 		} else {
-			precheckLog.WriteString(fmt.Sprintf("[PRECHECK] 执行器可执行文件检查: %v\n", resErr))
+			echo(fmt.Sprintf("  • 执行器可执行文件检查: %v\n", resErr))
 		}
 	}
 	if len(t.ConfiguredFiles) > 0 {
-		precheckLog.WriteString(fmt.Sprintf("[PRECHECK] 组件日志配置检查: 包含规则 = %v\n", t.ConfiguredFiles))
+		echo(fmt.Sprintf("  • 组件日志配置: 显式包含规则 = %v\n", t.ConfiguredFiles))
 	} else if t.FileAccess != nil && len(t.FileAccess.Include) > 0 {
-		precheckLog.WriteString(fmt.Sprintf("[PRECHECK] 组件日志配置检查: 包含规则 = %v\n", t.FileAccess.Include))
+		echo(fmt.Sprintf("  • 组件日志配置: 授权白名单规则 = %v\n", t.FileAccess.Include))
 	} else {
-		precheckLog.WriteString("[PRECHECK] 组件日志配置检查: 使用兼容旧版全量/缺省规则\n")
+		echo("  • 组件日志配置: 使用兼容旧版/缺省全量授权规则\n")
 	}
-	_ = checkpoint("", "precheck", precheckLog.String())
 
-	// Automatically pre-materialize configured component log files into inputs/
+	echo("[STEP 5/5 日志准备] 自动检索并预下载授权的组件日志到 inputs/...\n")
 	c.preMaterializeConfiguredInputs(ctx, t, broker, func(chunk string) {
-		_ = checkpoint("", "precheck", chunk)
+		echo(chunk)
 	})
+	echo("[STEP 5/5 日志准备] 组件日志前置准备完成。\n")
+
+	echo("==================== 前置流程全部就绪，命令正式下达至 Agent ====================\n\n")
 
 	var session *nativeSession
 	if selectErr == nil && nativeKind(executor.Kind) {
@@ -1082,7 +1105,7 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 		if t.WindowStart != "" || t.WindowEnd != "" {
 			sel = model.MaterializationSelection{Kind: "time_window", StartTime: t.WindowStart, EndTime: t.WindowEnd}
 		}
-		_, _, err = broker.RequestMaterialization(ctx, file.File, sel)
+		_, _, err = broker.RequestMaterialization(ctx, file.File, sel, emit)
 		if err != nil {
 			emit(fmt.Sprintf("[PRECHECK] %s 预下载未完成：%v；可使用 run_log_analysis mode=platform，禁止静默抽样。\n", file.File, err))
 			continue
