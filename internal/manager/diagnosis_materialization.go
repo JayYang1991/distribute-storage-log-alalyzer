@@ -12,7 +12,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -114,9 +113,6 @@ func (s *Server) handleCreateMaterialization(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	s.diagnosisMu.Lock()
-	defer s.diagnosisMu.Unlock()
-
 	j, err := s.store.GetDiagnosis(req.JobID)
 	if err != nil {
 		diagnosisError(w, err)
@@ -168,14 +164,12 @@ func (s *Server) handleCreateMaterialization(w http.ResponseWriter, r *http.Requ
 
 	isRemoteWorker := archive.StorageNodeIP != "" && archive.StorageNodePort > 0 && archive.StorageNodeID != "manager_primary"
 	var contentBytes []byte
+	var stagedPath, stagedHash string
+	var stagedSize int64
 	isComplete := false
 	sourceVer := ""
 
 	if isRemoteWorker {
-		client := s.controlClient
-		if client == nil {
-			client = &http.Client{Timeout: 30 * time.Second}
-		}
 		switch req.Selection.Kind {
 		case "line_window":
 			if req.Selection.StartLine <= 0 {
@@ -203,56 +197,11 @@ func (s *Server) handleCreateMaterialization(w http.ResponseWriter, r *http.Requ
 			sourceVer = fmt.Sprintf("%d", archive.UploadTime.Unix())
 		case "full", "":
 			req.Selection.Kind = "full"
-			endpoint := fmt.Sprintf("http://%s:%d/api/worker/storage/download-file?path=%s&extract_path=%s",
-				archive.StorageNodeIP, archive.StorageNodePort, url.QueryEscape(reqFileClean), url.QueryEscape(archive.ExtractPath))
-			headReq, headErr := http.NewRequestWithContext(r.Context(), http.MethodHead, endpoint, nil)
-			if headErr != nil {
-				diagnosisError(w, headErr)
+			stagedPath, stagedHash, stagedSize, sourceVer, err = s.stageLargeLog(r.Context(), archive, reqFileClean, j.Owner)
+			if err != nil {
+				diagnosisError(w, err)
 				return
 			}
-			headReq.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
-			headResp, headErr := client.Do(headReq)
-			if headErr != nil {
-				diagnosisError(w, fmt.Errorf("worker head request failed: %w", headErr))
-				return
-			}
-			headResp.Body.Close()
-			if headResp.StatusCode != http.StatusOK {
-				http.Error(w, fmt.Sprintf("worker download-file returned HTTP %d", headResp.StatusCode), headResp.StatusCode)
-				return
-			}
-			szStr := headResp.Header.Get("X-File-Size")
-			if sz, parseErr := strconv.ParseInt(szStr, 10, 64); parseErr == nil && sz > 64<<20 {
-				http.Error(w, fmt.Sprintf("file size (%d bytes) exceeds 64 MiB limit for full materialization; please use line_window to request relevant ranges", sz), http.StatusBadRequest)
-				return
-			}
-			sourceVer = headResp.Header.Get("X-File-Version")
-			if sourceVer == "" {
-				sourceVer = fmt.Sprintf("%s-%s", szStr, headResp.Header.Get("X-File-ModTime-Nano"))
-			}
-
-			getReq, getErr := http.NewRequestWithContext(r.Context(), http.MethodGet, endpoint, nil)
-			if getErr != nil {
-				diagnosisError(w, getErr)
-				return
-			}
-			getReq.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
-			getResp, getErr := client.Do(getReq)
-			if getErr != nil {
-				diagnosisError(w, fmt.Errorf("worker get request failed: %w", getErr))
-				return
-			}
-			defer getResp.Body.Close()
-			data, readErr := io.ReadAll(io.LimitReader(getResp.Body, (64<<20)+1))
-			if readErr != nil {
-				diagnosisError(w, fmt.Errorf("reading worker download body: %w", readErr))
-				return
-			}
-			if len(data) > 64<<20 {
-				http.Error(w, "file size exceeds 64 MiB limit for full materialization; please use line_window to request relevant ranges", http.StatusBadRequest)
-				return
-			}
-			contentBytes = data
 			isComplete = true
 		default:
 			http.Error(w, fmt.Sprintf("unsupported selection kind: %s", req.Selection.Kind), http.StatusBadRequest)
@@ -304,16 +253,11 @@ func (s *Server) handleCreateMaterialization(w http.ResponseWriter, r *http.Requ
 			isComplete = false
 		case "full", "":
 			req.Selection.Kind = "full"
-			if info.Size() > 64<<20 {
-				http.Error(w, fmt.Sprintf("file size (%d bytes) exceeds 64 MiB limit for full materialization; please use line_window to request relevant ranges", info.Size()), http.StatusBadRequest)
+			stagedPath, stagedHash, stagedSize, sourceVer, err = s.stageLargeLog(r.Context(), archive, reqFileClean, j.Owner)
+			if err != nil {
+				diagnosisError(w, err)
 				return
 			}
-			fileData, readErr := os.ReadFile(fullPath)
-			if readErr != nil {
-				diagnosisError(w, fmt.Errorf("reading file failed: %w", readErr))
-				return
-			}
-			contentBytes = fileData
 			isComplete = true
 		default:
 			http.Error(w, fmt.Sprintf("unsupported selection kind: %s", req.Selection.Kind), http.StatusBadRequest)
@@ -333,7 +277,8 @@ func (s *Server) handleCreateMaterialization(w http.ResponseWriter, r *http.Requ
 	}
 
 	manifest := model.MaterializationManifest{
-		SchemaVersion:      1,
+		SchemaVersion:      2,
+		Owner:              j.Owner,
 		MaterializationID:  matID,
 		JobID:              j.ID,
 		IssueID:            targetRun.IssueID,
@@ -351,9 +296,25 @@ func (s *Server) handleCreateMaterialization(w http.ResponseWriter, r *http.Requ
 		Encoding:           "utf-8",
 	}
 
+	if stagedPath != "" {
+		manifest.ContentSHA256 = stagedHash
+		manifest.SourceSHA256 = stagedHash
+		manifest.ContentSize = stagedSize
+	}
 	// Persist materialized content to disk to avoid holding large payload in store JSON
 	diskPath := s.materializationDataPath(matID)
-	_ = os.WriteFile(diskPath, contentBytes, 0600)
+	if stagedPath != "" {
+		err = os.Link(stagedPath, diskPath)
+		if err != nil {
+			err = copyLogFile(r.Context(), stagedPath, diskPath)
+		}
+	} else {
+		err = os.WriteFile(diskPath, contentBytes, 0600)
+	}
+	if err != nil {
+		diagnosisError(w, err)
+		return
+	}
 
 	rec := &model.MaterializationRecord{
 		Manifest:       manifest,
@@ -367,6 +328,9 @@ func (s *Server) handleCreateMaterialization(w http.ResponseWriter, r *http.Requ
 	}
 
 	err = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
+		if _, e := s.validateActiveRun(job, req.RunID, rt); e != nil {
+			return e
+		}
 		if job.Materializations == nil {
 			job.Materializations = make(map[string]*model.MaterializationRecord)
 		}
@@ -487,99 +451,26 @@ func (s *Server) handleDownloadMaterializationContent(w http.ResponseWriter, r *
 		return
 	}
 
-	data, err := s.resolveMaterializationData(j, rec)
-	if err != nil {
-		s.diagnosisMu.Unlock()
-		diagnosisError(w, err)
-		return
-	}
 	s.diagnosisMu.Unlock()
-
-	etag := fmt.Sprintf("\"%s\"", rec.Manifest.ContentSHA256)
-	w.Header().Set("ETag", etag)
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	w.Header().Set("Accept-Ranges", "bytes")
-
-	if match := r.Header.Get("If-None-Match"); match != "" && (match == etag || match == "*") {
-		w.WriteHeader(http.StatusNotModified)
+	diskPath, openErr := s.ensureMaterializationSnapshot(r.Context(), j, rec)
+	if openErr != nil {
+		diagnosisError(w, openErr)
 		return
 	}
-
-	totalSize := int64(len(data))
-	rangeHeader := r.Header.Get("Range")
-	if rangeHeader == "" {
-		w.Header().Set("Content-Length", strconv.FormatInt(totalSize, 10))
-		w.WriteHeader(http.StatusOK)
-		if r.Method != http.MethodHead {
-			_, _ = w.Write(data)
-		}
+	f, openErr := os.Open(diskPath)
+	if openErr != nil {
+		diagnosisError(w, openErr)
 		return
 	}
-
-	// Check If-Range header
-	if ifRange := r.Header.Get("If-Range"); ifRange != "" && ifRange != etag && ifRange != rec.Manifest.ContentSHA256 {
-		// Mismatch: serve full content per RFC 7233
-		w.Header().Set("Content-Length", strconv.FormatInt(totalSize, 10))
-		w.WriteHeader(http.StatusOK)
-		if r.Method != http.MethodHead {
-			_, _ = w.Write(data)
-		}
+	defer f.Close()
+	info, e := f.Stat()
+	if e != nil {
+		diagnosisError(w, e)
 		return
 	}
-
-	// Handle Range request e.g. bytes=0-1023
-	if !strings.HasPrefix(rangeHeader, "bytes=") {
-		http.Error(w, "invalid range header", http.StatusRequestedRangeNotSatisfiable)
-		return
-	}
-	rangeSpec := strings.TrimPrefix(rangeHeader, "bytes=")
-	parts := strings.Split(rangeSpec, "-")
-	if len(parts) != 2 {
-		http.Error(w, "invalid range specification", http.StatusRequestedRangeNotSatisfiable)
-		return
-	}
-
-	var start, end int64
-	if parts[0] == "" {
-		// Suffix range e.g. bytes=-500
-		suffixLen, err := strconv.ParseInt(parts[1], 10, 64)
-		if err != nil || suffixLen <= 0 {
-			http.Error(w, "invalid suffix range", http.StatusRequestedRangeNotSatisfiable)
-			return
-		}
-		if suffixLen > totalSize {
-			suffixLen = totalSize
-		}
-		start = totalSize - suffixLen
-		end = totalSize - 1
-	} else {
-		start, err = strconv.ParseInt(parts[0], 10, 64)
-		if err != nil || start < 0 || start >= totalSize {
-			http.Error(w, "start range exceeds size", http.StatusRequestedRangeNotSatisfiable)
-			return
-		}
-		if parts[1] == "" {
-			end = totalSize - 1
-		} else {
-			end, err = strconv.ParseInt(parts[1], 10, 64)
-			if err != nil || end < start {
-				http.Error(w, "invalid end range", http.StatusRequestedRangeNotSatisfiable)
-				return
-			}
-			if end >= totalSize {
-				end = totalSize - 1
-			}
-		}
-	}
-
-	contentLen := end - start + 1
-	w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, totalSize))
-	w.Header().Set("Content-Length", strconv.FormatInt(contentLen, 10))
-	w.WriteHeader(http.StatusPartialContent)
-
-	if r.Method != http.MethodHead {
-		_, _ = w.Write(data[start : end+1])
-	}
+	w.Header().Set("ETag", fmt.Sprintf("\"%s\"", rec.Manifest.ContentSHA256))
+	w.Header().Set("Content-Type", "application/octet-stream")
+	http.ServeContent(w, r, rec.Manifest.FileID, info.ModTime(), f)
 }
 
 // handleRegisterLocalEvidence validates locally observed log fragments against server authoritative content.
@@ -598,9 +489,6 @@ func (s *Server) handleRegisterLocalEvidence(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "job_id, run_id, and materialization_id are required", http.StatusBadRequest)
 		return
 	}
-
-	s.diagnosisMu.Lock()
-	defer s.diagnosisMu.Unlock()
 
 	j, err := s.store.GetDiagnosis(req.JobID)
 	if err != nil {
@@ -631,33 +519,37 @@ func (s *Server) handleRegisterLocalEvidence(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	sourceData, err := s.resolveMaterializationData(j, matRec)
-	if err != nil {
-		http.Error(w, "failed reading source data: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	// Calculate absolute original file line numbers
-	lines := strings.Split(string(sourceData), "\n")
 	if req.LocalStartLine <= 0 {
 		req.LocalStartLine = 1
 	}
 	if req.LocalEndLine <= 0 {
 		req.LocalEndLine = req.LocalStartLine
 	}
-	if req.LocalStartLine > int64(len(lines)) || req.LocalEndLine > int64(len(lines)) || req.LocalStartLine > req.LocalEndLine {
-		http.Error(w, "local line range exceeds materialized content", http.StatusBadRequest)
+	if req.LocalEndLine < req.LocalStartLine || req.LocalEndLine-req.LocalStartLine >= 100 {
+		http.Error(w, "evidence window must contain 1..100 lines", 400)
 		return
 	}
-
-	selectedSlice := lines[req.LocalStartLine-1 : req.LocalEndLine]
-	serverContent := strings.Join(selectedSlice, "\n")
+	diskPath, err := s.ensureMaterializationSnapshot(r.Context(), j, matRec)
+	if err != nil {
+		diagnosisError(w, err)
+		return
+	}
+	lines, _, _, err := worker.ReadFileLinesWithIndex(diskPath, int(req.LocalStartLine), int(req.LocalEndLine-req.LocalStartLine+1))
+	if err != nil || int64(len(lines)) != req.LocalEndLine-req.LocalStartLine+1 {
+		http.Error(w, "local line range exceeds materialized content", 400)
+		return
+	}
+	serverContent := strings.Join(lines, "\n")
+	if len(serverContent) > 64000 {
+		http.Error(w, "evidence exceeds 64KB; narrow line range", 400)
+		return
+	}
 
 	// If client provided excerpt, verify consistency
 	if req.Excerpt != "" {
 		cleanClient := strings.TrimSpace(req.Excerpt)
 		cleanServer := strings.TrimSpace(serverContent)
-		if cleanClient != cleanServer && !strings.Contains(cleanServer, cleanClient) && !strings.Contains(cleanClient, cleanServer) {
+		if cleanClient != cleanServer && !strings.Contains(cleanServer, cleanClient) {
 			http.Error(w, "evidence_unverifiable: local excerpt does not match server content", http.StatusBadRequest)
 			return
 		}
@@ -675,6 +567,12 @@ func (s *Server) handleRegisterLocalEvidence(w http.ResponseWriter, r *http.Requ
 	ev.Verified = true
 
 	err = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
+		if _, e := s.validateActiveRun(job, req.RunID, rt); e != nil {
+			return e
+		}
+		if len(job.Evidence) >= 1000 {
+			return errors.New("diagnosis evidence budget exhausted")
+		}
 		job.Evidence = append(job.Evidence, ev)
 		return nil
 	})

@@ -461,6 +461,7 @@ type MaterializationSelection struct {
 
 // MaterializationManifest is the server-authoritative specification of materialized content.
 type MaterializationManifest struct {
+	Owner              string                   `json:"owner,omitempty"`
 	SchemaVersion      int                      `json:"schema_version"`
 	MaterializationID  string                   `json:"materialization_id"`
 	JobID              string                   `json:"job_id"`

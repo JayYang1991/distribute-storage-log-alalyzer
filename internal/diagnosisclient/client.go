@@ -157,6 +157,11 @@ func (c *Client) call(ctx context.Context, op string, body interface{}, out inte
 	if client == nil {
 		client = http.DefaultClient
 	}
+	if op == "materializations" {
+		copyClient := *client
+		copyClient.Timeout = 0
+		client = &copyClient
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return fmt.Errorf("manager connection failed")

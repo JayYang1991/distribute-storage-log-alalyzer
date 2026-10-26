@@ -3,6 +3,7 @@ package diagnosisclient
 import (
 	"context"
 	"crypto/sha256"
+	"dist-log-analyzer/internal/logdata"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -11,7 +12,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"dist-log-analyzer/internal/model"
 )
@@ -45,70 +49,172 @@ func (d *Downloader) Download(ctx context.Context, ws *TaskWorkspace, manifest m
 		return "", fmt.Errorf("creating directory for target file: %w", err)
 	}
 
-	partPath := targetPath + ".part"
-	// Clean up any stale part file
-	_ = os.Remove(partPath)
-
-	url := fmt.Sprintf("%s/api/diagnosis/client/materializations/%s/content",
-		strings.TrimRight(d.client.ManagerURL, "/"), manifest.MaterializationID)
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return "", err
+	// Cache keys include the authenticated connection and owner/archive/version.
+	keyData, _ := json.Marshal([]any{d.client.ManagerURL, d.client.Token, manifest.Owner, manifest.ArchiveID, manifest.FileID, manifest.SourceVersion, manifest.ContentSHA256, manifest.Selection})
+	key := sha256.Sum256(keyData)
+	cacheDir := filepath.Join(ws.BaseDir, "log-cache-v2")
+	cachePath := filepath.Join(cacheDir, hex.EncodeToString(key[:])+".data")
+	logDownloadMu.Lock()
+	defer logDownloadMu.Unlock()
+	if ok := verifiedLogCache(cachePath, manifest); !ok {
+		if err := logdata.Reserve(cacheDir, manifest.ContentSize); err != nil {
+			return "", err
+		}
+		partPath := cachePath + ".part"
+		var lastErr error
+		for attempt := 0; attempt < 3; attempt++ {
+			if verifiedLogCache(partPath, manifest) {
+				if e := os.Rename(partPath, cachePath); e != nil {
+					return "", e
+				}
+				lastErr = nil
+				break
+			}
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+			offset := int64(0)
+			if i, e := os.Stat(partPath); e == nil {
+				offset = i.Size()
+			}
+			if offset > manifest.ContentSize {
+				_ = os.Remove(partPath)
+				offset = 0
+			}
+			requestURL := fmt.Sprintf("%s/api/diagnosis/client/materializations/%s/content", strings.TrimRight(d.client.ManagerURL, "/"), manifest.MaterializationID)
+			req, e := http.NewRequestWithContext(ctx, http.MethodGet, requestURL, nil)
+			if e != nil {
+				return "", e
+			}
+			req.Header.Set("Authorization", "Bearer "+d.client.Token)
+			req.Header.Set("X-Job-ID", manifest.JobID)
+			if offset > 0 {
+				req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
+				req.Header.Set("If-Range", fmt.Sprintf("\"%s\"", manifest.ContentSHA256))
+			}
+			httpClient := d.client.HTTP
+			if httpClient == nil {
+				httpClient = http.DefaultClient
+			}
+			downloadClient := *httpClient
+			downloadClient.Timeout = 0
+			resp, e := downloadClient.Do(req)
+			if e != nil {
+				lastErr = e
+				continue
+			}
+			if resp.StatusCode != 200 && resp.StatusCode != 206 {
+				resp.Body.Close()
+				return "", fmt.Errorf("manager download returned HTTP %d", resp.StatusCode)
+			}
+			flags := os.O_CREATE | os.O_WRONLY | os.O_APPEND
+			if resp.StatusCode == 200 {
+				flags = os.O_CREATE | os.O_WRONLY | os.O_TRUNC
+				offset = 0
+			} else if !strings.HasPrefix(resp.Header.Get("Content-Range"), "bytes "+strconv.FormatInt(offset, 10)+"-") {
+				resp.Body.Close()
+				return "", errors.New("invalid resumed byte range")
+			}
+			out, e := os.OpenFile(partPath, flags, 0600)
+			if e != nil {
+				resp.Body.Close()
+				return "", e
+			}
+			progress := &logDownloadProgress{client: d.client, runID: ws.RunID, total: manifest.ContentSize, done: offset}
+			n, e := io.Copy(io.MultiWriter(out, progress), logdata.ContextReader{Ctx: ctx, Reader: io.LimitReader(resp.Body, manifest.ContentSize-offset+1)})
+			resp.Body.Close()
+			ce := out.Close()
+			if e == nil {
+				e = ce
+			}
+			if e != nil {
+				lastErr = e
+				continue
+			}
+			if offset+n != manifest.ContentSize {
+				lastErr = fmt.Errorf("size_mismatch: expected %d, got %d", manifest.ContentSize, offset+n)
+				continue
+			}
+			if !verifiedLogCache(partPath, manifest) {
+				_ = os.Remove(partPath)
+				lastErr = errors.New("checksum_mismatch")
+				continue
+			}
+			if e = os.Rename(partPath, cachePath); e != nil {
+				return "", e
+			}
+			lastErr = nil
+			break
+		}
+		if lastErr != nil {
+			return "", lastErr
+		}
+	} else {
+		d.client.trackTaskUpdate(ws.RunID, func(t *ActiveTask) { t.CurrentAction = "命中已校验日志缓存：" + manifest.SourceRelativePath })
 	}
-	req.Header.Set("Authorization", "Bearer "+d.client.Token)
-	req.Header.Set("X-Job-ID", manifest.JobID)
-
-	httpClient := d.client.HTTP
-	if httpClient == nil {
-		httpClient = http.DefaultClient
+	// Independent task copy: native scripts cannot mutate or pin the shared cache.
+	f, e := os.Open(cachePath)
+	if e != nil {
+		return "", e
 	}
-
-	resp, err := httpClient.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("download request failed: %w", err)
+	defer f.Close()
+	out, e := os.OpenFile(targetPath+".part", os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+	if e != nil {
+		return "", e
 	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("manager download returned HTTP %d", resp.StatusCode)
+	_, e = io.Copy(out, logdata.ContextReader{Ctx: ctx, Reader: f})
+	ce := out.Close()
+	if e == nil {
+		e = ce
 	}
-
-	partFile, err := os.OpenFile(partPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
-	if err != nil {
-		return "", fmt.Errorf("creating part file: %w", err)
+	if e != nil {
+		_ = os.Remove(targetPath + ".part")
+		return "", e
 	}
-
-	hasher := sha256.New()
-	writer := io.MultiWriter(partFile, hasher)
-
-	copied, err := io.Copy(writer, resp.Body)
-	_ = partFile.Close()
-	if err != nil {
-		_ = os.Remove(partPath)
-		return "", fmt.Errorf("streaming download failed: %w", err)
+	if e = os.Rename(targetPath+".part", targetPath); e != nil {
+		return "", e
 	}
-
-	actualHash := hex.EncodeToString(hasher.Sum(nil))
-	if !strings.EqualFold(actualHash, manifest.ContentSHA256) {
-		_ = os.Remove(partPath)
-		return "", fmt.Errorf("checksum_mismatch: expected %s, got %s", manifest.ContentSHA256, actualHash)
-	}
-
-	if manifest.ContentSize > 0 && copied != manifest.ContentSize {
-		_ = os.Remove(partPath)
-		return "", fmt.Errorf("size_mismatch: expected %d bytes, got %d", manifest.ContentSize, copied)
-	}
-
-	// Atomic publication
-	if err := os.Rename(partPath, targetPath); err != nil {
-		_ = os.Remove(partPath)
-		return "", fmt.Errorf("atomic publication failed: %w", err)
-	}
-
-	// Save manifest copy to manifests/ directory
+	_ = os.Chmod(targetPath, 0400)
 	manifestBytes, _ := json.MarshalIndent(manifest, "", "  ")
-	_ = os.WriteFile(filepath.Join(ws.ManifestsDir, manifest.MaterializationID+".json"), manifestBytes, 0600)
-
+	if e = os.WriteFile(filepath.Join(ws.ManifestsDir, manifest.MaterializationID+".json"), manifestBytes, 0600); e != nil {
+		return "", e
+	}
 	return targetPath, nil
+}
+
+var logDownloadMu sync.Mutex
+
+func verifiedLogCache(path string, m model.MaterializationManifest) bool {
+	f, e := os.Open(path)
+	if e != nil {
+		return false
+	}
+	defer f.Close()
+	i, e := f.Stat()
+	if e != nil || i.Size() != m.ContentSize {
+		return false
+	}
+	h := sha256.New()
+	if _, e = io.Copy(h, f); e != nil {
+		return false
+	}
+	return strings.EqualFold(hex.EncodeToString(h.Sum(nil)), m.ContentSHA256)
+}
+
+type logDownloadProgress struct {
+	client      *Client
+	runID       string
+	total, done int64
+	last        time.Time
+}
+
+func (p *logDownloadProgress) Write(b []byte) (int, error) {
+	p.done += int64(len(b))
+	if time.Since(p.last) > time.Second {
+		p.last = time.Now()
+		p.client.trackTaskUpdate(p.runID, func(t *ActiveTask) {
+			t.CurrentAction = fmt.Sprintf("日志下载与续传：%d / %d bytes", p.done, p.total)
+		})
+	}
+	return len(b), nil
 }
