@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 )
 
@@ -62,6 +63,9 @@ func (r *defaultHostProcessRuntime) Prepare(ctx context.Context, ws *TaskWorkspa
 		"TASK_INSTANCE_ID="+ws.InstanceID,
 	)
 
+	if executable, e := os.Executable(); e == nil && (filepath.Base(executable) == "agent-cli" || filepath.Base(executable) == "agent-cli.exe") {
+		cleanEnv = append(cleanEnv, "TASK_LOG_ANALYZER="+executable)
+	}
 	for k, v := range env {
 		cleanEnv = append(cleanEnv, fmt.Sprintf("%s=%s", k, v))
 	}

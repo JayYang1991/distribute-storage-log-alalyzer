@@ -2527,6 +2527,68 @@
   // ================= 单日志文件 AI 降噪深度推演 =================
 
   singleFileAIContext: null,
+  singleFileFullScanTimer: null,
+
+  async startSingleFileCompleteScan() {
+    const context = this.singleFileAIContext;
+    if (!context?.archiveID || !context.filePath) return;
+    if (this.singleFileFullScanTimer) clearTimeout(this.singleFileFullScanTimer);
+    const status = document.getElementById("single-ai-full-scan-status");
+    const output = document.getElementById("single-ai-full-scan-results");
+    const button = document.getElementById("single-ai-full-scan-start");
+    button.disabled = true;
+    status.textContent = "正在建立完整扫描任务…";
+    output.replaceChildren();
+    try {
+      const response = await this.api("/api/diagnosis/file-analyses", "POST", { archive_id: context.archiveID, file: context.filePath, start_time: document.getElementById("single-ai-filter-start").value.trim(), end_time: document.getElementById("single-ai-filter-end").value.trim() });
+      if (!response.ok) throw new Error(await response.text());
+      const created = await response.json();
+      if (this.singleFileAIContext !== context) return;
+      context.fullScanJobID = created.job_id;
+      const poll = async () => {
+        if (this.singleFileAIContext !== context) return;
+        try {
+          const response = await this.api("/api/diagnosis/jobs/" + encodeURIComponent(created.job_id));
+          if (!response.ok) throw new Error(await response.text());
+          const job = await response.json();
+          if (this.singleFileAIContext !== context) return;
+          const state = job.issues?.[0]?.status;
+          status.textContent = state === "in_progress" ? "完整扫描执行中，可在诊断工作台查看任务；关闭窗口后后台任务仍继续。" : state === "done" ? "完整扫描完成，请检查精确性与排除项。" : "扫描状态：" + state + " · " + (job.issues?.[0]?.result?.summary || "");
+          output.replaceChildren();
+          for (const analysis of job.log_analyses || []) {
+            const result = analysis.result;
+            const pre = document.createElement("pre");
+            pre.textContent = JSON.stringify(result, null, 2);
+            const download = document.createElement("button");
+            download.className = "btn btn-secondary btn-sm";
+            download.textContent = "📥 下载完整匹配 JSONL";
+            download.onclick = () => this.downloadMultiAgentMatches(job.id, analysis.id);
+            const summary = document.createElement("p");
+            const levels = Object.entries(result.levels || {}).map(([level, count]) => `${level}: ${count}`).join("，");
+            summary.textContent = `已扫描 ${result.lines_scanned} 行 / ${result.bytes_scanned} bytes；匹配 ${result.match_count} 条（${result.match_count_exact ? "精确" : "非精确"}）。${levels}。未解析 ${result.unparsed_records} 行，无时间戳排除 ${result.excluded_no_timestamp} 行；预览${result.preview_truncated ? "已截断" : "未截断"}，匹配集${result.result_set_complete ? "完整" : "不完整"}。`;
+            const detail = document.createElement("details");
+            const heading = document.createElement("summary");
+            heading.textContent = "查看扫描参数与聚类明细";
+            detail.append(heading, pre);
+            output.append(summary, download, detail);
+          }
+          if (state === "in_progress") this.singleFileFullScanTimer = setTimeout(poll, 1500);
+          else { this.singleFileFullScanTimer = null; button.disabled = false; }
+        } catch (error) { status.textContent = "读取扫描状态失败：" + error.message; button.disabled = false; }
+      };
+      await poll();
+    } catch (error) { if (this.singleFileAIContext !== context) return; status.textContent = "完整扫描失败：" + error.message; button.disabled = false; }
+  },
+
+  async cancelSingleFileCompleteScan() {
+    const jobID = this.singleFileAIContext?.fullScanJobID;
+    if (!jobID) return;
+    try {
+      const response = await this.api("/api/diagnosis/jobs/" + encodeURIComponent(jobID) + "/cancel", "POST", {});
+      if (!response.ok) throw new Error(await response.text());
+    } catch (error) { this.showNotification("取消扫描失败：" + error.message, "error"); }
+  },
+
 
   triggerSingleFileAIDiagnosisFromSearch() {
     const archiveID = document.getElementById("search-archive-select")?.value || "";
@@ -2978,6 +3040,10 @@
       tailLines: (tailInput?.value || "0").trim()
     };
 
+    if (this.singleFileFullScanTimer) clearTimeout(this.singleFileFullScanTimer);
+    document.getElementById("single-ai-full-scan-status").textContent = "";
+    document.getElementById("single-ai-full-scan-results").replaceChildren();
+    document.getElementById("single-ai-full-scan-start").disabled = false;
     this.singleFileAIContext = {
       archiveID,
       filePath,

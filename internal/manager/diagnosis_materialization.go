@@ -121,6 +121,10 @@ func (s *Server) handleCreateMaterialization(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	if _, e := s.diagnosisOwner(j); e != nil {
+		http.Error(w, e.Error(), 403)
+		return
+	}
 	targetRun, err := s.validateActiveRun(j, req.RunID, rt)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusForbidden)
@@ -493,6 +497,11 @@ func (s *Server) handleDownloadMaterializationContent(w http.ResponseWriter, r *
 		http.NotFound(w, r)
 		return
 	}
+	if _, e := s.diagnosisOwner(j); e != nil {
+		s.diagnosisMu.Unlock()
+		http.Error(w, e.Error(), 403)
+		return
+	}
 	rec, ok := j.Materializations[matID]
 	if !ok {
 		s.diagnosisMu.Unlock()
@@ -563,6 +572,10 @@ func (s *Server) handleRegisterLocalEvidence(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	if _, e := s.diagnosisOwner(j); e != nil {
+		http.Error(w, e.Error(), 403)
+		return
+	}
 	targetRun, err := s.validateActiveRun(j, req.RunID, rt)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusForbidden)
@@ -715,6 +728,10 @@ func (s *Server) handleDiagnosisArtifacts(w http.ResponseWriter, r *http.Request
 			return
 		}
 
+		if _, e := s.diagnosisOwner(j); e != nil {
+			http.Error(w, e.Error(), 403)
+			return
+		}
 		targetRun, err := s.validateActiveRun(j, req.RunID, rt)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusForbidden)

@@ -91,6 +91,10 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 		s.handleDiagnosisAdmin(w, r, parts, u)
 		return
 	}
+	if parts[0] == "file-analyses" {
+		s.handleFileAnalysis(w, r, u)
+		return
+	}
 	if parts[0] == "preflight" {
 		s.handleDiagnosisPreflight(w, r, u)
 		return
@@ -166,7 +170,9 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			now := time.Now().UTC()
-			triage := diagnosis.TriageWithSREAgent(r.Context(), s.sreCompleteFunc(u.Username), body.Symptom, cfg)
+			triageCtx, cancelTriage := context.WithTimeout(r.Context(), 30*time.Second)
+			triage := diagnosis.TriageWithSREAgent(triageCtx, s.sreCompleteFunc(u.Username), body.Symptom, cfg)
+			cancelTriage()
 			preflight := diagnosis.CheckPreflightWithTriage(cfg, body.Symptom, runtimes, now, triage)
 			if !body.Force && !preflight.Ready {
 				w.Header().Set("Content-Type", "application/json; charset=utf-8")

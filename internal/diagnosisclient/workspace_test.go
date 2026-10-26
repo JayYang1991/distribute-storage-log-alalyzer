@@ -359,3 +359,23 @@ func TestCleanupNotBlockedOnNetworkError(t *testing.T) {
 		t.Fatalf("workspace root must be deleted even if reporting status over network fails")
 	}
 }
+
+func TestWorkspaceCleanupReadOnlyInputsPreservesCache(t *testing.T) {
+	base := t.TempDir()
+	ws, e := NewTaskWorkspace(base, "r", "j", "i", "run")
+	if e != nil {
+		t.Fatal(e)
+	}
+	input := filepath.Join(ws.InputsDir, "readonly.log")
+	if e = os.WriteFile(input, []byte("input"), 0400); e != nil {
+		t.Fatal(e)
+	}
+	cache := filepath.Join(base, "cached.data")
+	_ = os.WriteFile(cache, []byte("keep"), 0600)
+	if e = ws.Cleanup(); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = os.Stat(cache); e != nil {
+		t.Fatal("task cleanup removed shared cache")
+	}
+}

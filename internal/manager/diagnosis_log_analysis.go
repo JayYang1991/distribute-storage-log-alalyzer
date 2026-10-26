@@ -147,7 +147,7 @@ func (s *Server) saveAnalysisDataset(ctx context.Context, key string, input io.R
 	if e != nil {
 		return e
 	}
-	n, e := io.Copy(out, logdata.ContextReader{Ctx: ctx, Reader: io.LimitReader(input, result.ResultBytes+1)})
+	n, e := io.Copy(logdata.BudgetWriter(out, s.logAnalysisDir(), result.ResultBytes+1), logdata.ContextReader{Ctx: ctx, Reader: io.LimitReader(input, result.ResultBytes+1)})
 	ce := out.Close()
 	if e == nil {
 		e = ce

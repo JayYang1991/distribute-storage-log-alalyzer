@@ -5112,6 +5112,14 @@
           </div>
         </div>
 
+        <details class="ma-design-process" id="single-ai-full-scan-panel">
+          <summary>完整文件扫描与全部匹配导出</summary>
+          <p class="ma-hint">在存储节点完整处理所选时间范围，独立于模型额度；返回精确性、排除项及完整 JSONL。完整扫描不代表已确诊根因。</p>
+          <button type="button" class="btn btn-secondary btn-sm" id="single-ai-full-scan-start" onclick="app.startSingleFileCompleteScan()">开始完整扫描</button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="app.cancelSingleFileCompleteScan()">取消完整扫描</button>
+          <p id="single-ai-full-scan-status" role="status"></p>
+          <div id="single-ai-full-scan-results"></div>
+        </details>
         <!-- 单文件 AI 分析多维功能 Tab 切换器 -->
         <div class="single-ai-tab-header" id="single-ai-view-tabs">
           <button type="button" id="tab-btn-single-ai-report" class="single-ai-tab-btn active" data-tab-mode="report" onclick="app.switchSingleAITab('report')">

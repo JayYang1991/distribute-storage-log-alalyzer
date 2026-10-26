@@ -299,7 +299,7 @@ func (s *Server) diagnosisOwner(j *model.DiagnosisJob) (*model.User, error) {
 		}
 		return u, nil
 	}
-	if err != nil || u == nil || u.Role == "guest" || !s.canUserAccessArchive(u, j.ArchiveID) {
+	if err != nil || u == nil || u.Status != "active" || u.Role == "guest" || !s.canUserAccessArchive(u, j.ArchiveID) {
 		return nil, errors.New("diagnosis owner no longer has archive access")
 	}
 	return u, nil

@@ -148,6 +148,26 @@ func (w *TaskWorkspace) Cleanup() error {
 		}
 	}
 
+	// Task inputs are read-only during execution. Windows needs the readonly
+	// attribute cleared before deletion; never follow links while doing so.
+	if err := filepath.WalkDir(clean, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.Type()&os.ModeSymlink != 0 || entry.IsDir() {
+			return nil
+		}
+		info, e := entry.Info()
+		if e != nil {
+			return e
+		}
+		if info.Mode().IsRegular() {
+			return os.Chmod(path, 0600)
+		}
+		return nil
+	}); err != nil {
+		return err
+	}
 	return os.RemoveAll(clean)
 }
 

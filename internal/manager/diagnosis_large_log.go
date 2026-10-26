@@ -101,6 +101,8 @@ func (s *Server) stageLargeLog(ctx context.Context, a *model.LogArchive, file, o
 	var cached largeLogCache
 	if data, e := os.ReadFile(cachePath + ".json"); e == nil && json.Unmarshal(data, &cached) == nil && cached.Size == size {
 		if i, e := os.Stat(cachePath); e == nil && i.Size() == size {
+			logdata.Touch(cachePath)
+			logdata.Touch(cachePath + ".json")
 			return cachePath, cached.Hash, size, version, nil
 		}
 	}
@@ -138,7 +140,7 @@ func (s *Server) stageLargeLog(ctx context.Context, a *model.LogArchive, file, o
 		}
 	}
 	h := sha256.New()
-	n, e := io.CopyBuffer(io.MultiWriter(tmp, h), logdata.ContextReader{Ctx: ctx, Reader: io.LimitReader(input, size+1)}, make([]byte, 1<<20))
+	n, e := io.CopyBuffer(logdata.BudgetWriter(io.MultiWriter(tmp, h), dir, size+1), logdata.ContextReader{Ctx: ctx, Reader: io.LimitReader(input, size+1)}, make([]byte, 1<<20))
 	input.Close()
 	ce := tmp.Close()
 	if e == nil {

@@ -100,3 +100,15 @@ func TestBoundOptionsCannotExpandWindowViaTimezone(t *testing.T) {
 		t.Fatal(opts, e)
 	}
 }
+
+func TestLiteralFastPathRetainsUnicodeFoldSemantics(t *testing.T) {
+	root := t.TempDir()
+	input := filepath.Join(root, "input")
+	_ = os.WriteFile(input, []byte("2026-10-25 10:00:00 [INFO] S\n2026-10-25 10:00:01 [INFO] ſ\n"), 0600)
+	for n, query := range []string{"ſ", "s"} {
+		r, e := RunScan(context.Background(), input, filepath.Join(root, fmt.Sprint(n)), ScanOptions{Query: query})
+		if e != nil || r.MatchCount != 2 {
+			t.Fatal("unicode fold mismatch", query, r.MatchCount, e)
+		}
+	}
+}

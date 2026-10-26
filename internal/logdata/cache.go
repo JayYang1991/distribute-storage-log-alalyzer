@@ -23,6 +23,8 @@ func RunCached(ctx context.Context, input, dir, identity string, opts ScanOption
 	var result ScanResult
 	if data, e := os.ReadFile(output + ".summary"); e == nil && json.Unmarshal(data, &result) == nil && result.ScanComplete {
 		if i, e := os.Stat(output); e == nil && i.Size() == result.ResultBytes {
+			Touch(output)
+			Touch(output + ".summary")
 			result.CacheHit = true
 			return result, output, nil
 		}
@@ -31,7 +33,11 @@ func RunCached(ctx context.Context, input, dir, identity string, opts ScanOption
 	if e != nil {
 		return result, "", e
 	}
-	if e = Reserve(dir, i.Size()); e != nil {
+	initial := i.Size()
+	if initial > 64<<20 {
+		initial = 64 << 20
+	}
+	if e = Reserve(dir, initial); e != nil {
 		return result, "", e
 	}
 	result, e = RunScan(ctx, input, output, opts)

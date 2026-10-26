@@ -121,7 +121,7 @@ func (d *Downloader) Download(ctx context.Context, ws *TaskWorkspace, manifest m
 				return "", e
 			}
 			progress := &logDownloadProgress{client: d.client, runID: ws.RunID, total: manifest.ContentSize, done: offset}
-			n, e := io.Copy(io.MultiWriter(out, progress), logdata.ContextReader{Ctx: ctx, Reader: io.LimitReader(resp.Body, manifest.ContentSize-offset+1)})
+			n, e := io.Copy(logdata.BudgetWriter(io.MultiWriter(out, progress), cacheDir, manifest.ContentSize-offset+1), logdata.ContextReader{Ctx: ctx, Reader: io.LimitReader(resp.Body, manifest.ContentSize-offset+1)})
 			resp.Body.Close()
 			ce := out.Close()
 			if e == nil {
@@ -150,6 +150,7 @@ func (d *Downloader) Download(ctx context.Context, ws *TaskWorkspace, manifest m
 			return "", lastErr
 		}
 	} else {
+		logdata.Touch(cachePath)
 		d.client.trackTaskUpdate(ws.RunID, func(t *ActiveTask) { t.CurrentAction = "命中已校验日志缓存：" + manifest.SourceRelativePath })
 	}
 	// Independent task copy: native scripts cannot mutate or pin the shared cache.
@@ -162,7 +163,7 @@ func (d *Downloader) Download(ctx context.Context, ws *TaskWorkspace, manifest m
 	if e != nil {
 		return "", e
 	}
-	_, e = io.Copy(out, logdata.ContextReader{Ctx: ctx, Reader: f})
+	_, e = io.Copy(logdata.BudgetWriter(out, ws.InputsDir, manifest.ContentSize), logdata.ContextReader{Ctx: ctx, Reader: f})
 	ce := out.Close()
 	if e == nil {
 		e = ce

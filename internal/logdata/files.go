@@ -9,6 +9,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
 
 type ContextReader struct {
@@ -29,49 +31,137 @@ func Quota() int64 {
 	return 20 << 30
 }
 
-// Reserve is called under the caller's cache lock. Workspaces use independent copies.
+type cacheEntry struct {
+	path      string
+	info      os.FileInfo
+	evictable bool
+}
+
+func cacheEntries(dir string) ([]cacheEntry, error) {
+	root := dir
+	dirs := []string{dir}
+	switch filepath.Base(dir) {
+	case "cache-v2", "analysis-results":
+		root = filepath.Dir(dir)
+		dirs = []string{root, filepath.Join(root, "cache-v2"), filepath.Join(root, "analysis-results")}
+	case "materializations":
+		dirs = []string{root, filepath.Join(root, "cache-v2"), filepath.Join(root, "analysis-results")}
+	case "log-cache-v2", "analysis-cache-v1":
+		root = filepath.Dir(dir)
+		dirs = []string{filepath.Join(root, "log-cache-v2"), filepath.Join(root, "analysis-cache-v1")}
+	}
+	var out []cacheEntry
+	for _, folder := range dirs {
+		entries, e := os.ReadDir(folder)
+		if os.IsNotExist(e) {
+			continue
+		}
+		if e != nil {
+			return nil, e
+		}
+		for _, entry := range entries {
+			if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			info, e := entry.Info()
+			if e != nil {
+				return nil, e
+			}
+			name := entry.Name()
+			safe := !strings.HasSuffix(name, ".part") && !strings.HasSuffix(name, ".upload") && time.Since(info.ModTime()) > 2*time.Minute
+			// Materialization snapshots are references used by active tasks, not LRU victims.
+			if folder == root && filepath.Base(root) == "materializations" && strings.HasPrefix(name, "mat-") {
+				safe = time.Since(info.ModTime()) > 2*time.Hour
+			}
+			out = append(out, cacheEntry{filepath.Join(folder, name), info, safe})
+		}
+	}
+	return out, nil
+}
+func cacheSize(entries []cacheEntry) int64 {
+	var unique []os.FileInfo
+	var size int64
+	for _, e := range entries {
+		duplicate := false
+		for _, prior := range unique {
+			if os.SameFile(prior, e.info) {
+				duplicate = true
+				break
+			}
+		}
+		if !duplicate {
+			unique = append(unique, e.info)
+			size += e.info.Size()
+		}
+	}
+	return size
+}
+func CacheTTL() time.Duration {
+	if n, e := strconv.Atoi(os.Getenv("DISTLOG_LOG_CACHE_TTL_HOURS")); e == nil && n > 0 {
+		return time.Duration(n) * time.Hour
+	}
+	return 24 * time.Hour
+}
+
+var cacheAdmissionMu sync.Mutex
+
+// Reserve groups input and derived caches under one budget. Very recent/partial
+// files and active materialization snapshots are protected from LRU eviction.
 func Reserve(dir string, needed int64) error {
+	cacheAdmissionMu.Lock()
+	defer cacheAdmissionMu.Unlock()
 	if needed < 0 || needed > Quota() {
 		return fmt.Errorf("log cache quota exceeded: need %d bytes, quota %d", needed, Quota())
 	}
-	_ = os.MkdirAll(dir, 0700)
-	entries, _ := os.ReadDir(dir)
-	type entry struct {
-		p string
-		i os.FileInfo
+	if e := os.MkdirAll(dir, 0700); e != nil {
+		return e
 	}
-	var all []entry
-	var size int64
-	for _, e := range entries {
-		if e.IsDir() {
+	entries, e := cacheEntries(dir)
+	if e != nil {
+		return e
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].info.ModTime().Before(entries[j].info.ModTime()) })
+	for _, entry := range entries {
+		if !entry.evictable {
 			continue
 		}
-		i, err := e.Info()
-		if err == nil {
-			size += i.Size()
-			if !strings.HasSuffix(e.Name(), ".part") && !strings.HasSuffix(e.Name(), ".upload") {
-				all = append(all, entry{filepath.Join(dir, e.Name()), i})
-			}
+		current, e := cacheEntries(dir)
+		if e != nil {
+			return e
 		}
-	}
-	sort.Slice(all, func(i, j int) bool { return all[i].i.ModTime().Before(all[j].i.ModTime()) })
-	for _, e := range all {
-		if size+needed <= Quota() {
-			break
+		if cacheSize(current)+needed <= Quota() && time.Since(entry.info.ModTime()) < CacheTTL() {
+			continue
 		}
-		if err := os.Remove(e.p); err == nil {
-			size -= e.i.Size()
-		}
+		_ = os.Remove(entry.path)
 	}
-	if size+needed > Quota() {
-		return fmt.Errorf("cache quota has no evictable space")
+	entries, e = cacheEntries(dir)
+	if e != nil {
+		return e
 	}
-	free, err := AvailableBytes(dir)
-	if err != nil {
-		return err
+	if used := cacheSize(entries); used+needed > Quota() {
+		return fmt.Errorf("cache quota has no evictable space: used %d, requested %d, quota %d; active/recent files are protected", used, needed, Quota())
+	}
+	free, e := AvailableBytes(dir)
+	if e != nil {
+		return e
 	}
 	if uint64(needed)+(256<<20) > free {
 		return fmt.Errorf("insufficient disk: need %d bytes plus 256MiB reserve, available %d", needed, free)
 	}
 	return nil
 }
+func ResultBudget(dir string) int64 {
+	entries, e := cacheEntries(dir)
+	if e != nil {
+		return 0
+	}
+	budget := Quota() - cacheSize(entries)
+	if free, e := AvailableBytes(dir); e == nil && free > 256<<20 && int64(free-(256<<20)) < budget {
+		budget = int64(free - (256 << 20))
+	}
+	if budget < 0 {
+		return 0
+	}
+	return budget
+}
+func Touch(path string) { now := time.Now(); _ = os.Chtimes(path, now, now) }

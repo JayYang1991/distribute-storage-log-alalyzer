@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -166,6 +167,11 @@ func RunScan(ctx context.Context, input, output string, opts ScanOptions) (res S
 	if !lower.IsZero() && !upper.IsZero() && lower.After(upper) {
 		return res, errors.New("reversed time window")
 	}
+	switch strings.ToUpper(opts.Level) {
+	case "", "ALL", "DEBUG", "TRACE", "INFO", "WARN", "ERROR", "CRITICAL", "FATAL":
+	default:
+		return res, errors.New("unsupported log level")
+	}
 	terms := opts.Terms
 	if len(terms) == 0 && opts.Query != "" {
 		terms = []string{opts.Query}
@@ -174,6 +180,8 @@ func RunScan(ctx context.Context, input, output string, opts ScanOptions) (res S
 		return res, errors.New("at most 8 terms")
 	}
 	var expressions []*regexp.Regexp
+	var literalTerms []string
+	fastLiteral := !opts.Regex && !opts.WholeWord
 	for _, term := range terms {
 		if term == "" || len(term) > 256 {
 			return res, errors.New("query terms require 1..256 bytes")
@@ -194,6 +202,15 @@ func RunScan(ctx context.Context, input, output string, opts ScanOptions) (res S
 			return res, err
 		}
 		expressions = append(expressions, re)
+		if !opts.CaseSensitive {
+			for _, char := range term {
+				if char > 127 {
+					fastLiteral = false
+				}
+			}
+			term = strings.ToLower(term)
+		}
+		literalTerms = append(literalTerms, term)
 	}
 	if opts.Operator != "" && opts.Operator != "AND" && opts.Operator != "OR" {
 		return res, errors.New("operator must be AND or OR")
@@ -221,7 +238,7 @@ func RunScan(ctx context.Context, input, output string, opts ScanOptions) (res S
 	sourceHash := sha256.New()
 	resultHash := sha256.New()
 	reader := bufio.NewReaderSize(io.TeeReader(f, sourceHash), 64<<10)
-	writer := &quotaWriter{Writer: io.MultiWriter(out, resultHash), Limit: Quota()}
+	writer := &quotaWriter{Writer: io.MultiWriter(out, resultHash), Limit: ResultBudget(filepath.Dir(output)), Dir: filepath.Dir(output)}
 	enc := json.NewEncoder(writer)
 	clusters := map[string]*LogCluster{}
 	var lastTime time.Time
@@ -268,8 +285,29 @@ func RunScan(ctx context.Context, input, output string, opts ScanOptions) (res S
 		}
 		if selected && len(expressions) > 0 {
 			match := opts.Operator != "OR"
-			for _, re := range expressions {
-				found := re.MatchString(text)
+			literalText := text
+			if fastLiteral && !opts.CaseSensitive {
+				literalText = strings.ToLower(text)
+			}
+			nonASCII := false
+			if fastLiteral && !opts.CaseSensitive {
+				for _, c := range text {
+					if c > 127 {
+						nonASCII = true
+						break
+					}
+				}
+			}
+			for index, re := range expressions {
+				found := false
+				if fastLiteral {
+					found = strings.Contains(literalText, literalTerms[index])
+					if !found && nonASCII && !opts.CaseSensitive {
+						found = re.MatchString(text)
+					}
+				} else {
+					found = re.MatchString(text)
+				}
 				if opts.Operator == "OR" {
 					match = match || found
 				} else {
@@ -298,7 +336,12 @@ func RunScan(ctx context.Context, input, output string, opts ScanOptions) (res S
 			if len(lastPreview) > 10 {
 				lastPreview = lastPreview[1:]
 			}
-			template := numberPattern.ReplaceAllString(timestampPattern.ReplaceAllString(text, "<time>"), "<n>")
+			templateInput := text
+			if len(templateInput) > 512 {
+				templateInput = templateInput[:512]
+				res.AggregationTruncated = true
+			}
+			template := numberPattern.ReplaceAllString(timestampPattern.ReplaceAllString(templateInput, "<time>"), "<n>")
 			if len(template) > 512 {
 				template = template[:512]
 			}
@@ -372,9 +415,18 @@ func RunScan(ctx context.Context, input, output string, opts ScanOptions) (res S
 type quotaWriter struct {
 	Writer   io.Writer
 	Limit, N int64
+	Dir      string
+	checked  int64
 }
 
 func (w *quotaWriter) Write(b []byte) (int, error) {
+	if w.Dir != "" && (w.N == 0 || w.N-w.checked >= 1<<20) {
+		w.checked = w.N
+		if ResultBudget(w.Dir) < int64(len(b)) {
+			return 0, errors.New("cache/disk budget exhausted during streaming operation")
+		}
+	}
+
 	if w.N+int64(len(b)) > w.Limit {
 		return 0, fmt.Errorf("result set exceeds disk quota %d", w.Limit)
 	}
@@ -431,4 +483,9 @@ func BoundOptions(opts ScanOptions, jobStart, jobEnd string) (ScanOptions, error
 		}
 	}
 	return opts, nil
+}
+
+// BudgetWriter rechecks disk/cache headroom during concurrent streaming writes.
+func BudgetWriter(writer io.Writer, dir string, limit int64) io.Writer {
+	return &quotaWriter{Writer: writer, Dir: dir, Limit: limit}
 }

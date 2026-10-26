@@ -47,6 +47,8 @@ Commands:
   tasks [--config FILE] [--json]           Show currently running diagnosis tasks, agent actions and steps
   daemon start|stop|restart|status --config FILE
   service run --config FILE                Windows Service Control Manager entry point
+  analyze-log --input FILE --output-dir DIR [--query TEXT] [--level LEVEL]
+                                          Complete local scan with cached JSONL results
   version
 
 Runtime credential: DIAGNOSIS_RUNTIME_TOKEN (or runtime_token_env in config).
@@ -70,6 +72,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	command := args[0]
+	if command == "analyze-log" {
+		return analyzeLog(ctx, args[1:], out)
+	}
 	rest := args[1:]
 	action := ""
 	if command == "daemon" || command == "agents" || command == "service" {

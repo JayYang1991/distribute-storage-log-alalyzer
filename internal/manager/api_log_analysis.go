@@ -42,6 +42,10 @@ func (s *Server) handleClientLogAnalyses(w http.ResponseWriter, r *http.Request,
 			diagnosisError(w, e)
 			return
 		}
+		if _, e := s.diagnosisOwner(j); e != nil {
+			http.Error(w, e.Error(), 403)
+			return
+		}
 		run, e := s.validateActiveRun(j, body.RunID, rt)
 		if e != nil {
 			http.Error(w, e.Error(), 403)
