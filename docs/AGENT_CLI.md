@@ -16,6 +16,8 @@
 
 二进制使用 `CGO_ENABLED=0`，无需 Go、Node.js 或 Python 运行时。选择外部 Codex/Claude/OpenCode 执行器时，目标机器仍需安装对应工具及其运行依赖并完成登录；API 执行器不依赖这些 CLI。包内 `config.opencode.example.json` 是仅使用 OpenCode 的最小配置，复制为 `config.json` 后修改 Manager 地址即可按下文接入。
 
+Windows 启动前被应用控制策略拦截时，见 [签名与系统信任排查](AGENT_CLI_WINDOWS_TRUST.md)。配置合法、执行环境在线与模型额度可用是独立检查项。
+
 ## DIAGNOSIS_RUNTIME_TOKEN 从哪里来
 
 **它是 Manager 签发的运行环境注册凭据。** `DIAGNOSIS_RUNTIME_TOKEN` 存放该凭据（亦可直接写入配置文件 `config.json` 的 `runtime_token` 字段）。CLI 客户端**不需要预先配置或携带 Token**，可直接连接 Manager 发起注册；管理员在 Web 界面批准后，系统自动生成 Token 并下发写入客户端配置文件，完全自动化且向前兼容。
