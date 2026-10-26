@@ -457,7 +457,7 @@ func TestDiagnosisRemoteClientEndToEnd(t *testing.T) {
 	defer modelServer.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
-	client := diagnosisclient.Client{ManagerURL: manager.URL, Token: "remote-key", Model: model.AIConfig{Enabled: true, Provider: "ollama", BaseURL: modelServer.URL, Model: "mock", ContextWindow: 32768}}
+	client := diagnosisclient.Client{ManagerURL: manager.URL, Token: "remote-key", WorkDir: t.TempDir(), Model: model.AIConfig{Enabled: true, Provider: "ollama", BaseURL: modelServer.URL, Model: "mock", ContextWindow: 32768}}
 	done := make(chan error, 1)
 	go func() { done <- client.Run(ctx) }()
 	for ctx.Err() == nil {
