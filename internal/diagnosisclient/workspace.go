@@ -43,12 +43,18 @@ type TaskWorkspace struct {
 }
 
 // NewTaskWorkspace allocates and atomically creates an isolated workspace directory structure for a task run.
-func NewTaskWorkspace(baseDir, runtimeID, jobID, issueID, runID string) (*TaskWorkspace, error) {
+func NewTaskWorkspace(baseDir, runtimeID, jobID, issueID, runID string, logFn ...func(string)) (*TaskWorkspace, error) {
+	emit := func(msg string) {
+		if len(logFn) > 0 && logFn[0] != nil {
+			logFn[0](msg)
+		}
+	}
 	if baseDir == "" {
 		baseDir = "client-state"
 	}
 	baseDir, err := filepath.Abs(baseDir)
 	if err != nil {
+		emit(fmt.Sprintf("  • 基础目录解析失败 [%s]: %v\n", baseDir, err))
 		return nil, fmt.Errorf("invalid base directory: %w", err)
 	}
 
@@ -65,6 +71,7 @@ func NewTaskWorkspace(baseDir, runtimeID, jobID, issueID, runID string) (*TaskWo
 
 	instanceID := fmt.Sprintf("%s-%s", runKey, attemptUUID)
 	taskRoot := filepath.Join(baseDir, "tasks", rtKey, jobKey, issueKey, instanceID)
+	emit(fmt.Sprintf("  • 规划隔离工作根路径: %s\n", taskRoot))
 
 	ws := &TaskWorkspace{
 		BaseDir:      baseDir,
@@ -82,19 +89,25 @@ func NewTaskWorkspace(baseDir, runtimeID, jobID, issueID, runID string) (*TaskWo
 		TmpDir:       filepath.Join(taskRoot, "tmp"),
 	}
 
-	dirs := []string{
-		ws.ManifestsDir,
-		ws.InputsDir,
-		ws.WorkspaceDir,
-		ws.OutputsDir,
-		ws.TmpDir,
+	dirs := []struct {
+		path string
+		name string
+		desc string
+	}{
+		{ws.ManifestsDir, "manifests/", "元数据与物化清单"},
+		{ws.InputsDir, "inputs/", "只读授权日志挂载"},
+		{ws.WorkspaceDir, "workspace/", "智能体执行隔离空间"},
+		{ws.OutputsDir, "outputs/", "分析成果与导出产物"},
+		{ws.TmpDir, "tmp/", "临时执行与缓存数据"},
 	}
 
 	for _, d := range dirs {
-		if err := os.MkdirAll(d, 0700); err != nil {
+		if err := os.MkdirAll(d.path, 0700); err != nil {
 			_ = os.RemoveAll(taskRoot)
-			return nil, fmt.Errorf("failed creating workspace subdirectory %s: %w", d, err)
+			emit(fmt.Sprintf("  • [FAIL] 创建目录 %s 失败: %v\n", d.name, err))
+			return nil, fmt.Errorf("failed creating workspace subdirectory %s: %w", d.path, err)
 		}
+		emit(fmt.Sprintf("  • [OK] 创建私有隔离目录 %-12s (权限 0700) -> %s\n", d.name, d.desc))
 	}
 
 	return ws, nil

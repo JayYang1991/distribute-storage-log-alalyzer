@@ -10,8 +10,8 @@ import (
 func TestDiagnosisTimeoutsAndConfig(t *testing.T) {
 	// 1. Defaults
 	cfg := model.DiagnosisConfig{}
-	if got := cfg.GetAgentTimeout(); got != 30*time.Minute {
-		t.Fatalf("expected default agent timeout 30m, got %v", got)
+	if got := cfg.GetAgentTimeout(); got != 2*time.Hour {
+		t.Fatalf("expected default agent timeout 2h, got %v", got)
 	}
 	if got := cfg.GetJobTimeout(); got != 8*time.Hour {
 		t.Fatalf("expected default job timeout 8h, got %v", got)
@@ -102,8 +102,8 @@ func TestDiagnosisHeartbeatLeaseAndReap(t *testing.T) {
 	if diff := r.LeaseUntil.Sub(now); diff < 2*time.Minute || diff > 4*time.Minute {
 		t.Fatalf("expected LeaseUntil around 3m, got %v", diff)
 	}
-	if diff := r.Deadline.Sub(now); diff < 29*time.Minute || diff > 31*time.Minute {
-		t.Fatalf("expected Deadline around 30m, got %v", diff)
+	if diff := r.Deadline.Sub(now); diff < 119*time.Minute || diff > 121*time.Minute {
+		t.Fatalf("expected Deadline around 2h, got %v", diff)
 	}
 
 	// At now + 2m, checkpoint extends LeaseUntil to (now + 2m) + 3m = now + 5m

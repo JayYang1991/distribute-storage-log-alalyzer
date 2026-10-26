@@ -1158,11 +1158,11 @@
                     <label>SRE 汇总 Agent<select id="ma-sre-agent" class="form-control" onchange="app.markMultiAgentConfigDirty()"></select></label>
                     <label>通用兜底 Agent<select id="ma-general-agent" class="form-control" onchange="app.markMultiAgentConfigDirty()"></select></label>
                     <label>每级排队时限（秒）<input id="ma-queue-timeout" class="form-control" type="number" min="30" max="3600" value="600" onchange="app.markMultiAgentConfigDirty()"></label>
-                    <label>单次 Agent 执行超时（秒）<input id="ma-agent-timeout" class="form-control" type="number" min="60" max="86400" value="1800" onchange="app.markMultiAgentConfigDirty()"></label>
+                    <label>单次 Agent 执行超时（秒）<input id="ma-agent-timeout" class="form-control" type="number" min="60" max="86400" value="7200" onchange="app.markMultiAgentConfigDirty()"></label>
                     <label>全局诊断总时限（小时）<input id="ma-job-timeout" class="form-control" type="number" min="1" max="72" value="8" onchange="app.markMultiAgentConfigDirty()"></label>
                     <label>互证辩论轮次上限（1~5 轮）<input id="ma-debate-rounds" class="form-control" type="number" min="1" max="5" value="2" onchange="app.markMultiAgentConfigDirty()"></label>
                   </div>
-                  <p class="ma-hint">按组件专家、备用专家、通用专家依次尝试。单次 Agent 超时控制长推理单次租约（默认 1800 秒/30 分钟），全局时限控制全流程最长耗时（默认 8 小时）；辩论轮次上限控制互证追问深度（默认 2 轮），超限后强制收敛；无法完成的互证会保留缺口并上报。</p>
+                  <p class="ma-hint">按组件专家、备用专家、通用专家依次尝试。单次 Agent 超时控制长推理单次租约（默认 7200 秒/2 小时），全局时限控制全流程最长耗时（默认 8 小时）；辩论轮次上限控制互证追问深度（默认 2 轮），超限后强制收敛；无法完成的互证会保留缺口并上报。</p>
                 </div></div>
               </section>
               </fieldset>

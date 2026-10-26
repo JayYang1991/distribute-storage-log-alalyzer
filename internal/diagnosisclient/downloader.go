@@ -31,7 +31,12 @@ func NewDownloader(client *Client) *Downloader {
 }
 
 // Download downloads the materialized content, validates SHA256 and size, and atomically publishes to localPath.
-func (d *Downloader) Download(ctx context.Context, ws *TaskWorkspace, manifest model.MaterializationManifest) (string, error) {
+func (d *Downloader) Download(ctx context.Context, ws *TaskWorkspace, manifest model.MaterializationManifest, logFn ...func(string)) (string, error) {
+	emit := func(msg string) {
+		if len(logFn) > 0 && logFn[0] != nil {
+			logFn[0](msg)
+		}
+	}
 	if ws == nil {
 		return "", errors.New("workspace is nil")
 	}
@@ -56,7 +61,12 @@ func (d *Downloader) Download(ctx context.Context, ws *TaskWorkspace, manifest m
 	cachePath := filepath.Join(cacheDir, hex.EncodeToString(key[:])+".data")
 	logDownloadMu.Lock()
 	defer logDownloadMu.Unlock()
+	shaPrefix := manifest.ContentSHA256
+	if len(shaPrefix) > 12 {
+		shaPrefix = shaPrefix[:12]
+	}
 	if ok := verifiedLogCache(cachePath, manifest); !ok {
+		emit(fmt.Sprintf("    • 本地缓存未命中: 启动 HTTP 流式拉取 (物化ID: %s, 大小: %d 字节)...\n", manifest.MaterializationID, manifest.ContentSize))
 		if err := logdata.Reserve(cacheDir, manifest.ContentSize); err != nil {
 			return "", err
 		}
@@ -147,11 +157,14 @@ func (d *Downloader) Download(ctx context.Context, ws *TaskWorkspace, manifest m
 			break
 		}
 		if lastErr != nil {
+			emit(fmt.Sprintf("    • [FAIL] 日志流式下载失败: %v\n", lastErr))
 			return "", lastErr
 		}
+		emit(fmt.Sprintf("    • [OK] 日志流式下载完成并校验 SHA256 成功 (%d 字节)\n", manifest.ContentSize))
 	} else {
 		logdata.Touch(cachePath)
 		d.client.trackTaskUpdate(ws.RunID, func(t *ActiveTask) { t.CurrentAction = "命中已校验日志缓存：" + manifest.SourceRelativePath })
+		emit(fmt.Sprintf("    • [OK] 本地日志缓存命中: SHA256=%s... (大小: %d 字节)，直接复用本地缓存\n", shaPrefix, manifest.ContentSize))
 	}
 	// Independent task copy: native scripts cannot mutate or pin the shared cache.
 	f, e := os.Open(cachePath)
@@ -182,11 +195,36 @@ func (d *Downloader) Download(ctx context.Context, ws *TaskWorkspace, manifest m
 		_ = os.Chtimes(targetPath, stamp, stamp)
 	}
 	_ = os.Chmod(targetPath, 0400)
+	emit(fmt.Sprintf("    • [OK] 放置到只读 inputs/ 目录: %s (权限 0400 安全保护)\n", cleanRel))
 	manifestBytes, _ := json.MarshalIndent(manifest, "", "  ")
 	if e = os.WriteFile(filepath.Join(ws.ManifestsDir, manifest.MaterializationID+".json"), manifestBytes, 0600); e != nil {
 		return "", e
 	}
+	// Publish convenience reference at inputs/<filename> if not conflicting, so native agents can inspect inputs/ directly
+	flatTarget := filepath.Join(ws.InputsDir, filepath.Base(targetPath))
+	if _, statErr := os.Stat(flatTarget); os.IsNotExist(statErr) {
+		relLink := filepath.Join(manifest.MaterializationID, filepath.Base(targetPath))
+		if lErr := os.Symlink(relLink, flatTarget); lErr != nil {
+			if hErr := os.Link(targetPath, flatTarget); hErr != nil {
+				copyFlatInput(targetPath, flatTarget)
+			}
+		}
+	}
 	return targetPath, nil
+}
+
+func copyFlatInput(src, dst string) {
+	in, err := os.Open(src)
+	if err != nil {
+		return
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0400)
+	if err != nil {
+		return
+	}
+	defer out.Close()
+	_, _ = io.Copy(out, in)
 }
 
 var logDownloadMu sync.Mutex

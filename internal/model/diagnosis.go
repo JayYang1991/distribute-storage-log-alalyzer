@@ -24,7 +24,7 @@ type DiagnosisConfig struct {
 
 func (c DiagnosisConfig) GetAgentTimeout() time.Duration {
 	if c.AgentTimeoutSec <= 0 {
-		return 30 * time.Minute
+		return 2 * time.Hour
 	}
 	return time.Duration(c.AgentTimeoutSec) * time.Second
 }

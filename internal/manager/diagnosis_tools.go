@@ -29,7 +29,7 @@ func diagnosisFileAllowed(issue model.DiagnosisIssue, path string) bool {
 func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string, req diagnosis.ToolRequest) (json.RawMessage, error) {
 	timeout := 60 * time.Second
 	if req.Name == "run_log_analysis" {
-		timeout = 30 * time.Minute
+		timeout = 2 * time.Hour
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()

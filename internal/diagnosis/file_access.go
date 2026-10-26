@@ -311,11 +311,21 @@ func IsFileAllowedForIssue(j *model.DiagnosisJob, issue *model.DiagnosisIssue, r
 
 	targetComp := issue.Component
 	if targetComp == "" {
-		if len(j.Config.Bindings) == 0 {
-			ok, _ := MatchComponentFileAccess("General", nil, relPath)
-			return ok
+		participating := ParticipatingComponents(j)
+		if len(participating) > 0 {
+			for _, comp := range participating {
+				binding := FindComponentBinding(j.Config, comp)
+				var access *model.ComponentFileAccess
+				if binding != nil {
+					access = binding.FileAccess
+				}
+				if ok, _ := MatchComponentFileAccess(comp, access, relPath); ok {
+					return true
+				}
+			}
 		}
-		return false
+		ok, _ := MatchComponentFileAccess("General", nil, relPath)
+		return ok
 	}
 
 	binding := FindComponentBinding(j.Config, targetComp)

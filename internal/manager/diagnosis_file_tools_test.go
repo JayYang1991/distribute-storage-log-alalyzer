@@ -88,6 +88,10 @@ func TestDiagnosisFileDiscoveryAndGlobalSearch(t *testing.T) {
 	if found["total"] != float64(1) {
 		t.Fatal("case-insensitive glob failed", found)
 	}
+	found = diagnosisCall(t, s, task, diagnosis.ToolRequest{Name: "find_files", Pattern: "**/storage.log"})
+	if found["total"] != float64(3) {
+		t.Fatal("double-star recursive glob failed", found)
+	}
 	first := diagnosisCall(t, s, task, diagnosis.ToolRequest{Name: "global_search", Terms: []string{"disk", "timeout"}, Operator: "AND", Limit: 1})
 	meta := first["details"].(map[string]any)
 	if meta["total_hits"] != float64(2) || meta["has_more"] != true || meta["next_page"] != float64(2) || meta["scope_file_count"] != float64(5) {

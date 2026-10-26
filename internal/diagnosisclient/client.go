@@ -460,6 +460,21 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		return
 	}
 	defer c.reapSessions(parent)
+	remaining := time.Until(t.Run.Deadline)
+	if !t.Run.Deadline.IsZero() && remaining <= 0 {
+		c.logf("[AgentClient] task deadline has already expired upon claim (deadline: %v, remaining: %v); aborting immediately", t.Run.Deadline, remaining)
+		failParent := parent
+		if failParent == nil || failParent.Err() != nil {
+			failParent = context.Background()
+		}
+		failCtx, failCancel := context.WithTimeout(failParent, 10*time.Second)
+		defer failCancel()
+		_ = c.call(failCtx, "fail", map[string]interface{}{"job_id": t.JobID, "issue_id": t.Issue.ID, "run_id": t.Run.ID, "error": fmt.Sprintf("task deadline already expired upon claim: %v", t.Run.Deadline)}, nil)
+		return
+	}
+	if !t.Run.Deadline.IsZero() && remaining < 2*time.Minute && t.Issue.Attempts <= 1 {
+		c.logf("[AgentClient] WARNING: remaining execution budget (%v) is critically low; possible clock skew between Manager and Client (please synchronize system clocks via NTP)", remaining.Round(time.Second))
+	}
 	ctx, cancel := context.WithDeadline(parent, t.Run.Deadline)
 	defer cancel()
 	c.logf("[AgentClient] issue %s run %s", t.Issue.ID, t.Run.ID)
@@ -491,32 +506,6 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	})
 	defer c.trackTaskEnd(t.Run.ID)
 
-	// Allocate isolated task workspace for this execution instance
-	ws, wsErr := NewTaskWorkspace(c.WorkDir, t.Run.RuntimeID, t.JobID, t.Issue.ID, t.Run.ID)
-	if wsErr != nil {
-		c.logf("[AgentClient] failed allocating task workspace: %v", wsErr)
-		c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {
-			task.Phase = "failed"
-			task.CurrentAction = fmt.Sprintf("工作空间分配失败: %v", wsErr)
-		})
-		_ = c.call(ctx, "fail", map[string]interface{}{
-			"job_id":   t.JobID,
-			"issue_id": t.Issue.ID,
-			"run_id":   t.Run.ID,
-			"error":    fmt.Sprintf("workspace allocation failed: %v", wsErr),
-		}, nil)
-		return
-	}
-
-	if err := InstallTaskSkills(ws, t.Skills); err != nil {
-		_ = c.call(ctx, "fail", map[string]interface{}{"job_id": t.JobID, "issue_id": t.Issue.ID, "run_id": t.Run.ID, "error": "skill installation failed: " + err.Error()}, nil)
-		_ = ws.Cleanup()
-		return
-	}
-	cleaner := NewTaskCleaner(c)
-	procRuntime := NewDefaultHostProcessRuntime()
-	broker := NewTaskBroker(c, ws)
-
 	var mu sync.Mutex
 	revision := t.Issue.MemoryRevision
 	checkpoint := func(memory, phase string, logChunk ...string) error {
@@ -544,18 +533,65 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		return err
 	}
 
-	// Emit Precheck Process Logs to Console
-	var precheckLog strings.Builder
-	precheckLog.WriteString("==================== 诊断任务前置环境预检查 ====================\n")
-	precheckLog.WriteString(fmt.Sprintf("[PRECHECK] 关联任务: Job=%s, Issue=%s (%s), Run=%s (第 %d 次尝试)\n", t.JobID, t.Issue.ID, t.Issue.Title, t.Run.ID, t.Issue.Attempts))
-	precheckLog.WriteString(fmt.Sprintf("[PRECHECK] 诊断专家: %s (ID: %s, 执行器: %s [%s])\n", t.Agent.Name, t.Agent.ID, execID, execKind))
-	precheckLog.WriteString(fmt.Sprintf("[PRECHECK] 任务工作空间: %s\n", ws.RootDir))
-	for _, skill := range t.Skills {
-		precheckLog.WriteString(fmt.Sprintf("[PRECHECK] 已加载共享技能: %s (%s) -> %s\n", skill.Name, skill.ID, filepath.Join(ws.WorkspaceDir, ".agents", "skills", skill.ID, "SKILL.md")))
+	echo := func(format string, args ...any) {
+		msg := fmt.Sprintf(format, args...)
+		_ = checkpoint("", "precheck", msg)
 	}
-	precheckLog.WriteString(fmt.Sprintf("  • inputs/     : %s\n", ws.InputsDir))
-	precheckLog.WriteString(fmt.Sprintf("  • workspace/  : %s\n", ws.WorkspaceDir))
-	precheckLog.WriteString(fmt.Sprintf("  • outputs/    : %s\n", ws.OutputsDir))
+
+	echo("==================== 诊断任务启动与执行环境初始化 ====================\n")
+	echo("[STEP 1/5 任务认领] 关联任务: Job=%s, Issue=%s (%s), Run=%s (第 %d 次尝试)\n", t.JobID, t.Issue.ID, t.Issue.Title, t.Run.ID, t.Issue.Attempts)
+	echo("[STEP 1/5 任务认领] 诊断专家: %s (ID: %s, 执行器: %s [%s])\n", t.Agent.Name, t.Agent.ID, execID, execKind)
+	echo("[STEP 1/5 任务认领] 租约截止期: %s (剩余执行预算: %v)\n", t.Run.Deadline.Format("2006-01-02 15:04:05"), remaining.Round(time.Second))
+
+	echo("[STEP 2/5 目录创建] 开始为本次诊断执行分配私有隔离空间...\n")
+	ws, wsErr := NewTaskWorkspace(c.WorkDir, t.Run.RuntimeID, t.JobID, t.Issue.ID, t.Run.ID, func(chunk string) {
+		echo(chunk)
+	})
+	if wsErr != nil {
+		echo(fmt.Sprintf("[ERROR] 工作空间分配失败: %v\n", wsErr))
+		c.logf("[AgentClient] failed allocating task workspace: %v", wsErr)
+		c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {
+			task.Phase = "failed"
+			task.CurrentAction = fmt.Sprintf("工作空间分配失败: %v", wsErr)
+		})
+		failParent := parent
+		if failParent == nil || failParent.Err() != nil {
+			failParent = context.Background()
+		}
+		failCtx, failCancel := context.WithTimeout(failParent, 10*time.Second)
+		defer failCancel()
+		_ = c.call(failCtx, "fail", map[string]interface{}{
+			"job_id":   t.JobID,
+			"issue_id": t.Issue.ID,
+			"run_id":   t.Run.ID,
+			"error":    fmt.Sprintf("workspace allocation failed: %v", wsErr),
+		}, nil)
+		return
+	}
+	echo("[STEP 2/5 目录创建] 隔离工作空间分配就绪: %s\n", ws.RootDir)
+
+	echo(fmt.Sprintf("[STEP 3/5 技能加载] 加载并注入诊断技能 (共 %d 项)...\n", len(t.Skills)))
+	if err := InstallTaskSkills(ws, t.Skills, func(chunk string) {
+		echo(chunk)
+	}); err != nil {
+		echo(fmt.Sprintf("[ERROR] 技能安装失败: %v\n", err))
+		_ = ws.Cleanup()
+		failParent := parent
+		if failParent == nil || failParent.Err() != nil {
+			failParent = context.Background()
+		}
+		failCtx, failCancel := context.WithTimeout(failParent, 10*time.Second)
+		defer failCancel()
+		_ = c.call(failCtx, "fail", map[string]interface{}{"job_id": t.JobID, "issue_id": t.Issue.ID, "run_id": t.Run.ID, "error": "skill installation failed: " + err.Error()}, nil)
+		return
+	}
+	echo("[STEP 3/5 技能加载] 诊断技能注入就绪。\n")
+
+	cleaner := NewTaskCleaner(c)
+	procRuntime := NewDefaultHostProcessRuntime()
+	broker := NewTaskBroker(c, ws)
+
+	echo("[STEP 4/5 环境检查] 检查执行器环境与权限...\n")
 	if executor.Command != "" || executor.Kind != "" {
 		cmdToCheck := executor.Command
 		if cmdToCheck == "" {
@@ -563,24 +599,26 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		}
 		resolvedPath, resErr := resolveExecutable(cmdToCheck)
 		if resErr == nil {
-			precheckLog.WriteString(fmt.Sprintf("[PRECHECK] 执行器可执行文件检查: %s (就绪，具备执行权限)\n", resolvedPath))
+			echo(fmt.Sprintf("  • 执行器可执行文件: %s (就绪，具备执行权限)\n", resolvedPath))
 		} else {
-			precheckLog.WriteString(fmt.Sprintf("[PRECHECK] 执行器可执行文件检查: %v\n", resErr))
+			echo(fmt.Sprintf("  • 执行器可执行文件检查: %v\n", resErr))
 		}
 	}
 	if len(t.ConfiguredFiles) > 0 {
-		precheckLog.WriteString(fmt.Sprintf("[PRECHECK] 组件日志配置检查: 包含规则 = %v\n", t.ConfiguredFiles))
+		echo(fmt.Sprintf("  • 组件日志配置: 显式包含规则 = %v\n", t.ConfiguredFiles))
 	} else if t.FileAccess != nil && len(t.FileAccess.Include) > 0 {
-		precheckLog.WriteString(fmt.Sprintf("[PRECHECK] 组件日志配置检查: 包含规则 = %v\n", t.FileAccess.Include))
+		echo(fmt.Sprintf("  • 组件日志配置: 授权白名单规则 = %v\n", t.FileAccess.Include))
 	} else {
-		precheckLog.WriteString("[PRECHECK] 组件日志配置检查: 使用兼容旧版全量/缺省规则\n")
+		echo("  • 组件日志配置: 使用兼容旧版/缺省全量授权规则\n")
 	}
-	_ = checkpoint("", "precheck", precheckLog.String())
 
-	// Automatically pre-materialize configured component log files into inputs/
+	echo("[STEP 5/5 日志准备] 自动检索并预下载授权的组件日志到 inputs/...\n")
 	c.preMaterializeConfiguredInputs(ctx, t, broker, func(chunk string) {
-		_ = checkpoint("", "precheck", chunk)
+		echo(chunk)
 	})
+	echo("[STEP 5/5 日志准备] 组件日志前置准备完成。\n")
+
+	echo("==================== 前置流程全部就绪，命令正式下达至 Agent ====================\n\n")
 
 	var session *nativeSession
 	if selectErr == nil && nativeKind(executor.Kind) {
@@ -951,7 +989,14 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		if len(failMsg) > 300 {
 			failMsg = failMsg[:300] + "..."
 		}
-		_ = c.call(ctx, "fail", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "error": fmt.Sprintf("执行失败: %s", failMsg)}, nil)
+		// Report failure to Manager even when the execution context deadline has already expired
+		failParent := parent
+		if failParent == nil || failParent.Err() != nil {
+			failParent = context.Background()
+		}
+		failCtx, failCancel := context.WithTimeout(failParent, 10*time.Second)
+		defer failCancel()
+		_ = c.call(failCtx, "fail", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "error": fmt.Sprintf("执行失败: %s", failMsg)}, nil)
 	}
 }
 
@@ -970,6 +1015,76 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 			logFn[0](message)
 		}
 	}
+
+	if len(candidates) == 0 && t.Issue.Component != "" {
+		// Discover authorized files via find_files catalog for default/legacy mode
+		emit(fmt.Sprintf("[PRECHECK] 组件 (%s) 日志配置为兼容/缺省模式，正在向平台查询已授权的组件日志列表...\n", t.Issue.Component))
+		var findOut struct {
+			Entries []struct {
+				Path string `json:"path"`
+				Name string `json:"name"`
+			} `json:"entries"`
+		}
+		pattern := "*" + strings.ToLower(t.Issue.Component) + "*"
+		err := c.call(ctx, "tool", map[string]interface{}{
+			"job_id": t.JobID,
+			"run_id": t.Run.ID,
+			"tool": diagnosis.ToolRequest{
+				Name:    "find_files",
+				Pattern: pattern,
+				Limit:   5,
+			},
+		}, &findOut)
+		if err == nil {
+			for _, entry := range findOut.Entries {
+				if entry.Path != "" {
+					candidates = append(candidates, entry.Path)
+				}
+			}
+		}
+		// If specific component pattern returned empty, try fallback to all allowed files in catalog
+		if len(candidates) == 0 {
+			_ = c.call(ctx, "tool", map[string]interface{}{
+				"job_id": t.JobID,
+				"run_id": t.Run.ID,
+				"tool": diagnosis.ToolRequest{
+					Name:    "find_files",
+					Pattern: "*",
+					Limit:   5,
+				},
+			}, &findOut)
+			for _, entry := range findOut.Entries {
+				if entry.Path != "" {
+					candidates = append(candidates, entry.Path)
+				}
+			}
+		}
+		if len(candidates) == 0 {
+			emit("[PRECHECK] 平台未发现与当前诊断组件匹配的授权日志文件。\n")
+			return
+		}
+		emit(fmt.Sprintf("[PRECHECK] 自动检索到 %d 个授权日志文件，准备预下载...\n", len(candidates)))
+	}
+
+	if len(candidates) == 0 {
+		return
+	}
+
+	emit(fmt.Sprintf("[STEP 5/5 待下载清单] 匹配到 %d 项组件授权日志，准备执行预下载:\n", len(candidates)))
+	for i, raw := range candidates {
+		emit(fmt.Sprintf("  • [待下载 %d/%d] %s\n", i+1, len(candidates), strings.TrimPrefix(strings.TrimSpace(raw), "./")))
+	}
+	emit("\n")
+
+	type downloadedItem struct {
+		file     string
+		localRel string
+		size     int64
+		sha      string
+	}
+	var downloadedItems []downloadedItem
+	var skippedItems []string
+
 	var used int64
 	seen := map[string]bool{}
 	for _, raw := range candidates {
@@ -978,7 +1093,8 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 			continue
 		}
 		if strings.ContainsAny(pattern, "*?") {
-			emit(fmt.Sprintf("[PRECHECK] %s 是文件集合：请先使用 find_files 分页列出目录并选择相关文件，再调用 plan_log_analysis；未限制授权文件数量。\n", pattern))
+			emit(fmt.Sprintf("[PRECHECK] %s 是文件集合通配符：请先使用 find_files 列出目录并选择相关文件，未作为单一文件预下载。\n", pattern))
+			skippedItems = append(skippedItems, fmt.Sprintf("%s (通配符集合，需按需检索)", pattern))
 			continue
 		}
 		var plan struct {
@@ -990,6 +1106,7 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 		err := c.call(ctx, "tool", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "tool": diagnosis.ToolRequest{Name: "plan_log_analysis", File: pattern, Limit: 1}}, &plan)
 		if err != nil || len(plan.Entries) != 1 || plan.Entries[0].File != pattern {
 			emit(fmt.Sprintf("[PRECHECK] %s 未确认唯一完整路径；请通过 find_files 查看目录信息后选择，避免同名日志误匹配。\n", pattern))
+			skippedItems = append(skippedItems, fmt.Sprintf("%s (未确认唯一完整路径)", pattern))
 			continue
 		}
 		file := plan.Entries[0]
@@ -997,17 +1114,60 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 			continue
 		}
 		seen[file.File] = true
-		if file.Size < 0 || file.Size > 64<<20 || used+file.Size > 64<<20 || t.WindowStart != "" || t.WindowEnd != "" {
-			emit(fmt.Sprintf("[PRECHECK] %s (%d bytes) 按需准备：先规划范围；可完整下载或使用 run_log_analysis mode=platform 完整扫描。未将此文件当作已下载或已扫描。\n", file.File, file.Size))
+		if file.Size < 0 || file.Size > 64<<20 || used+file.Size > 64<<20 {
+			emit(fmt.Sprintf("[PRECHECK] %s (%d bytes) 超出预拉取单次预算(64MB)；可由 Agent 使用 run_log_analysis mode=platform 平台模式完整扫描。\n", file.File, file.Size))
+			skippedItems = append(skippedItems, fmt.Sprintf("%s (%d 字节, 超出单次预下载预算)", file.File, file.Size))
 			continue
 		}
-		_, _, err = broker.RequestMaterialization(ctx, file.File, model.MaterializationSelection{Kind: "full"})
+		sel := model.MaterializationSelection{Kind: "full"}
+		if t.WindowStart != "" || t.WindowEnd != "" {
+			sel = model.MaterializationSelection{Kind: "time_window", StartTime: t.WindowStart, EndTime: t.WindowEnd}
+		}
+		manifest, localPath, err := broker.RequestMaterialization(ctx, file.File, sel, emit)
 		if err != nil {
 			emit(fmt.Sprintf("[PRECHECK] %s 预下载未完成：%v；可使用 run_log_analysis mode=platform，禁止静默抽样。\n", file.File, err))
+			skippedItems = append(skippedItems, fmt.Sprintf("%s (下载未完成: %v)", file.File, err))
 			continue
 		}
 		used += file.Size
+		shaStr := ""
+		relPath := localPath
+		if manifest != nil {
+			shaStr = manifest.ContentSHA256
+			if len(shaStr) > 12 {
+				shaStr = shaStr[:12]
+			}
+			if manifest.LocalRelativePath != "" {
+				relPath = manifest.LocalRelativePath
+			}
+		}
+		downloadedItems = append(downloadedItems, downloadedItem{
+			file:     file.File,
+			localRel: relPath,
+			size:     file.Size,
+			sha:      shaStr,
+		})
 		emit(fmt.Sprintf("[PRECHECK] %s 已校验并放置到只读 inputs/，累计预下载 %d bytes。\n", file.File, used))
+	}
+
+	if len(downloadedItems) > 0 {
+		emit(fmt.Sprintf("\n[STEP 5/5 下载完成汇总] 授权日志已全部预拉取就绪，共 %d 个文件已安全挂载至 inputs/ (累计大小: %d 字节):\n", len(downloadedItems), used))
+		for i, item := range downloadedItems {
+			shaInfo := ""
+			if item.sha != "" {
+				shaInfo = fmt.Sprintf(", SHA256: %s...", item.sha)
+			}
+			emit(fmt.Sprintf("  ✔ [%d/%d] %s (%d 字节%s)\n", i+1, len(downloadedItems), item.localRel, item.size, shaInfo))
+		}
+		emit("所有授权日志已进入只读沙箱保护状态，智能体可直接在 inputs/ 目录读取或运行分析脚本。\n")
+	} else if len(candidates) > 0 {
+		emit("\n[STEP 5/5 下载完成汇总] 本次无直接预下载的本地文件 (日志文件将由智能体在推演中按需调用工具检索)。\n")
+	}
+	if len(skippedItems) > 0 {
+		emit(fmt.Sprintf("[STEP 5/5 待按需读取说明] 共有 %d 个候选文件未作为本地副本预置 (支持智能体按需调取平台工具):\n", len(skippedItems)))
+		for _, s := range skippedItems {
+			emit(fmt.Sprintf("  ⚠ %s\n", s))
+		}
 	}
 }
 

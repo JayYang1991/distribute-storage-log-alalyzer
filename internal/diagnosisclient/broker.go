@@ -64,7 +64,12 @@ func (b *TaskBroker) ListLocalInputs() ([]model.MaterializationManifest, error) 
 }
 
 // RequestMaterialization requests an authorized log file or slice from the platform and downloads it atomically.
-func (b *TaskBroker) RequestMaterialization(ctx context.Context, fileID string, sel model.MaterializationSelection) (*model.MaterializationManifest, string, error) {
+func (b *TaskBroker) RequestMaterialization(ctx context.Context, fileID string, sel model.MaterializationSelection, logFn ...func(string)) (*model.MaterializationManifest, string, error) {
+	emit := func(msg string) {
+		if len(logFn) > 0 && logFn[0] != nil {
+			logFn[0](msg)
+		}
+	}
 	reqPayload := map[string]interface{}{
 		"job_id":    b.ws.JobID,
 		"run_id":    b.ws.RunID,
@@ -72,14 +77,26 @@ func (b *TaskBroker) RequestMaterialization(ctx context.Context, fileID string, 
 		"selection": sel,
 	}
 
+	modeStr := sel.Kind
+	if modeStr == "" {
+		modeStr = "full"
+	}
+	emit(fmt.Sprintf("  • 向管理端请求日志物化切片: %s (模式: %s)...\n", fileID, modeStr))
 	var manifest model.MaterializationManifest
 	err := b.client.call(ctx, "materializations", reqPayload, &manifest)
 	if err != nil {
+		emit(fmt.Sprintf("  • [FAIL] 物化切片请求失败: %v\n", err))
 		return nil, "", fmt.Errorf("materialization request failed: %w", err)
 	}
+	shaPrefix := manifest.ContentSHA256
+	if len(shaPrefix) > 12 {
+		shaPrefix = shaPrefix[:12]
+	}
+	emit(fmt.Sprintf("  • [OK] 管理端物化切片就绪: ID=%s, SHA256=%s..., 规划大小=%d 字节\n", manifest.MaterializationID, shaPrefix, manifest.ContentSize))
 
-	localPath, err := b.downloader.Download(ctx, b.ws, manifest)
+	localPath, err := b.downloader.Download(ctx, b.ws, manifest, logFn...)
 	if err != nil {
+		emit(fmt.Sprintf("  • [FAIL] 物化文件落盘失败: %v\n", err))
 		return &manifest, "", fmt.Errorf("materialization download failed: %w", err)
 	}
 
