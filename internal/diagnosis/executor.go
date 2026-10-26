@@ -354,10 +354,11 @@ All causal claims and observations must cite real platform evidence IDs.
 Inspect list_directory/find_files or materialization inputs before concluding.
 Use read_blackboard, post_blackboard_event, post_blackboard_hypothesis to inspect/publish chronological events and hypotheses.
 Submit interim result after requesting verification to yield runtime slot. Review collaboration replies on resumed turns.
+Only request verification from collaborators with can_verify=true (kind=component). SRE synthesis/root issues are not independent component targets; never request them to supply unavailable metrics. Use unknowns for missing inputs outside all configured scopes. Do not repeat an unavailable verification request.
 Only synthesis may assign final root_cause_component after reviewing component reports and counterevidence.
 Return exactly ONE JSON object when invoking platform tools or completing analysis:
 For tool: {"tool":{"name":"search_logs","query":"timeout"},"memory":"observations, hypotheses, counterevidence and next steps"}
-For completion: {"result":{"summary":"中文结论","verdict":"supported|refuted|partial|insufficient","observations":[{"statement":"fact","evidence_ids":["ev-..."],"counter_evidence_ids":[]}],"hypotheses":[],"unknowns":[],"root_cause_component":"","memory":"analysis state","followups":[{"target_issue_id":"issue-...","question":"falsifiable question","evidence_ids":[]}]}}
+For completion: {"result":{"summary":"中文结论","verdict":"supported|refuted|partial|insufficient","observations":[{"statement":"fact","evidence_ids":["ev-..."],"counter_evidence_ids":[]}],"hypotheses":[],"unknowns":[],"root_cause_component":"","memory":"analysis state","followups":[]}}
 Every claim must cite real platform evidence IDs. Keep memory <8000 chars and summary <2000.
 `
 

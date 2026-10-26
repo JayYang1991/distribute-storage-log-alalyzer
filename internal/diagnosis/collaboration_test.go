@@ -360,3 +360,28 @@ func TestCollaborationDepthAndAbandonedChildrenAreBounded(t *testing.T) {
 		t.Fatal("bounded dialogue did not finish")
 	}
 }
+
+func TestVerificationRejectsKnownSRETargetWithoutCreatingGap(t *testing.T) {
+	j := fixture(t)
+	now := time.Now()
+	run, _ := Claim(j, "builtin", now)
+	if run == nil {
+		t.Fatal("no component run")
+	}
+	var synthesis string
+	for _, issue := range j.Issues {
+		if issue.Kind == "synthesis" {
+			synthesis = issue.ID
+		}
+	}
+	before := len(j.Issues)
+	_, err := RequestVerification(j, run.ID, run.RuntimeID, model.DiagnosisFollowup{TargetIssueID: synthesis, Question: "provide missing network evidence"}, now)
+	if err == nil || len(j.Issues) != before || len(j.Problems) != 0 || len(Issue(j, run.IssueID).Dependencies) != 0 {
+		t.Fatalf("invalid SRE target created a permanent gap: %v", err)
+	}
+	for _, peer := range Collaborators(j) {
+		if peer.CanVerify != (peer.Kind == "component") {
+			t.Fatalf("wrong verification capability: %+v", peer)
+		}
+	}
+}

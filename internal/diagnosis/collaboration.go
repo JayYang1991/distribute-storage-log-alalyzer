@@ -14,6 +14,8 @@ import (
 )
 
 type Collaborator struct {
+	Kind      string `json:"kind"`
+	CanVerify bool   `json:"can_verify"`
 	IssueID   string `json:"issue_id"`
 	Component string `json:"component,omitempty"`
 	AgentID   string `json:"agent_id"`
@@ -32,7 +34,7 @@ func Collaborators(j *model.DiagnosisJob) []Collaborator {
 			continue
 		}
 		a := Agent(j, i.AgentID)
-		out = append(out, Collaborator{IssueID: i.ID, Component: i.Component, AgentID: a.ID, Name: a.Name, Role: boundedText(a.Instructions, 800), Executor: a.Executor, Status: i.Status})
+		out = append(out, Collaborator{Kind: i.Kind, CanVerify: i.Kind == "component", IssueID: i.ID, Component: i.Component, AgentID: a.ID, Name: a.Name, Role: boundedText(a.Instructions, 800), Executor: a.Executor, Status: i.Status})
 	}
 	return out
 }

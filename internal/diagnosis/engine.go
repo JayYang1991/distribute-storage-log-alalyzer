@@ -561,6 +561,9 @@ func ValidateFinding(j *model.DiagnosisJob, issue *model.DiagnosisIssue, f model
 		return errors.New("verification task budget exceeded")
 	}
 	for _, follow := range f.Followups {
+		if target := Issue(j, follow.TargetIssueID); target != nil && target.Kind != "component" {
+			return errors.New("verification target must be a component issue with can_verify=true; SRE synthesis/root issues cannot provide independent component verification; record unavailable data in unknowns")
+		}
 		if (follow.TargetIssueID == "" && strings.TrimSpace(follow.TargetComponent) == "") || len(follow.TargetIssueID) > 100 || len(follow.TargetComponent) > 200 || strings.TrimSpace(follow.Question) == "" || len(follow.Question) > 4000 {
 			return errors.New("verification requires a target and bounded question")
 		}
