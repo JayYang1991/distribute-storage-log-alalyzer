@@ -96,6 +96,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	baseURL := fs.String("base-url", "", "model API URL")
 	keyEnv := fs.String("key-env", "DIAGNOSIS_AI_API_KEY", "model credential environment variable")
 	prompt := fs.String("prompt", "", "test probe prompt to send to agent")
+	probeTimeout := fs.Duration("timeout", 90*time.Second, "executor probe deadline, e.g. 90s")
 	promptFile := fs.String("prompt-file", "", "read test probe prompt from file")
 	asJSON := fs.Bool("json", false, "output test result in JSON format")
 	var extra repeatedArgs
@@ -188,6 +189,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			client := cfg.Client(path, Version)
 			opts := diagnosisclient.TestOptions{
 				ExecutorID: *id,
+				Timeout:    *probeTimeout,
 				Prompt:     *prompt,
 				Out:        out,
 				LiveOutput: !*asJSON,
@@ -260,6 +262,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		}
 		opts := diagnosisclient.TestOptions{
 			ExecutorID: *id,
+			Timeout:    *probeTimeout,
 			Prompt:     probePrompt,
 			Out:        out,
 			LiveOutput: !*asJSON,

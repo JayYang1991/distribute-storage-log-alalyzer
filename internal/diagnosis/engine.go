@@ -4,6 +4,7 @@ package diagnosis
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"dist-log-analyzer/internal/logdata"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -560,7 +561,8 @@ func ValidateFinding(j *model.DiagnosisJob, issue *model.DiagnosisIssue, f model
 					complete := false
 					for _, a := range j.LogAnalyses {
 						r := a.Result
-						if a.File == ev.File && ev.FileVersion != "" && a.SourceVersion == strings.ReplaceAll(ev.FileVersion, "_", "-") && a.Execution == "platform" && r.ScanComplete && r.MatchCountExact && r.ResultSetComplete && r.UnparsedRecords == 0 && r.ExcludedNoTimestamp == 0 && r.Options.Query == "" && len(r.Options.Terms) == 0 && (r.Options.Level == "" || r.Options.Level == "ALL") {
+						fullScope, scopeErr := logdata.BoundOptions(logdata.ScanOptions{}, j.WindowStart, j.WindowEnd)
+						if a.File == ev.File && ev.FileVersion != "" && a.SourceVersion == strings.ReplaceAll(ev.FileVersion, "_", "-") && a.Execution == "platform" && scopeErr == nil && r.Options.StartTime == fullScope.StartTime && r.Options.EndTime == fullScope.EndTime && r.ScanComplete && r.MatchCountExact && r.ResultSetComplete && r.UnparsedRecords == 0 && r.ExcludedNoTimestamp == 0 && r.Options.Query == "" && len(r.Options.Terms) == 0 && (r.Options.Level == "" || r.Options.Level == "ALL") {
 							complete = true
 						}
 					}

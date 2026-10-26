@@ -103,3 +103,14 @@ func TestTestExecutorFailureWithHints(t *testing.T) {
 		t.Fatalf("expected fail message in output, got:\n%s", buf.String())
 	}
 }
+
+func TestExecutorProbeDeadline(t *testing.T) {
+	exe, _ := os.Executable()
+	c := &Client{WorkDir: t.TempDir(), Executors: []Executor{{ID: "probe", Kind: "command", Command: exe, InputMode: "prompt_stdin"}}}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	result, err := c.TestExecutor(ctx, TestOptions{Timeout: time.Millisecond})
+	if err == nil || result.Success || !strings.Contains(result.Error, "context canceled") {
+		t.Fatalf("canceled probe accepted: %+v %v", result, err)
+	}
+}

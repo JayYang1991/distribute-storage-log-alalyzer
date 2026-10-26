@@ -15,6 +15,7 @@ import (
 // TestOptions controls local executor test execution.
 type TestOptions struct {
 	ExecutorID string
+	Timeout    time.Duration
 	Prompt     string
 	Out        io.Writer
 	LiveOutput bool
@@ -39,6 +40,12 @@ type TestResult struct {
 // TestExecutor runs a standalone local probe against a configured executor without
 // requiring any connection to Manager or cluster diagnosis tasks.
 func (c *Client) TestExecutor(ctx context.Context, opts TestOptions) (*TestResult, error) {
+	timeout := opts.Timeout
+	if timeout <= 0 {
+		timeout = 90 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	out := opts.Out
 	if out == nil {
 		out = io.Discard
@@ -180,6 +187,9 @@ func (c *Client) TestExecutor(ctx context.Context, opts TestOptions) (*TestResul
 
 	resp, err := c.commandCompleteIn(ctx, e, system, prompt, dir, nil)
 	result.DurationMs = time.Since(startTime).Milliseconds()
+	if ctx.Err() != nil {
+		err = fmt.Errorf("executor probe stopped: %w", ctx.Err())
+	}
 	result.Output = resp
 	result.Response = resp
 

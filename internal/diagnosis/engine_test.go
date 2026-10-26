@@ -296,6 +296,11 @@ func TestFinalRootCauseRequiresMatchingCompletePlatformCoverage(t *testing.T) {
 	if e := ValidateFinding(j, synthesis, f); e != nil {
 		t.Fatal(e)
 	}
+	j.LogAnalyses[0].Result.Options.StartTime = "2026-10-26T00:00:00Z"
+	if e := ValidateFinding(j, synthesis, f); e == nil {
+		t.Fatal("narrow time window accepted as complete job coverage")
+	}
+	j.LogAnalyses[0] = full
 	j.LogAnalyses[0].Execution = "native_client_reported"
 	if e := ValidateFinding(j, synthesis, f); e == nil {
 		t.Fatal("local self-report accepted as independent verification")
