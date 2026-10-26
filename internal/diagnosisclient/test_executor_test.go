@@ -114,3 +114,14 @@ func TestExecutorProbeDeadline(t *testing.T) {
 		t.Fatalf("canceled probe accepted: %+v %v", result, err)
 	}
 }
+
+func TestOpenCodeQuotaErrorStopsHangingProvider(t *testing.T) {
+	exe, _ := os.Executable()
+	t.Setenv("TEST_EXECUTOR_HELPER", "opencode-quota")
+	c := &Client{WorkDir: t.TempDir(), Executors: []Executor{{ID: "opencode", Kind: "opencode", Command: exe}}}
+	start := time.Now()
+	result, e := c.TestExecutor(context.Background(), TestOptions{Timeout: 10 * time.Second})
+	if e == nil || !strings.Contains(result.Error, "Free usage limit reached") || time.Since(start) > 5*time.Second {
+		t.Fatalf("quota retry not stopped: %+v %v", result, e)
+	}
+}

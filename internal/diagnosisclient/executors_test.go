@@ -32,7 +32,7 @@ func TestMain(m *testing.M) {
 			os.Exit(runNativeSessionHelper(strings.TrimPrefix(kind, "session-")))
 		}
 		input, _ := io.ReadAll(os.Stdin)
-		if kind != "custom-mapping" && kind != "mode2-helper" && kind != "mode2-flaky-helper" && kind != "collision-helper" && kind != "streaming-helper" && kind != "prompt-file-mapping" && kind != "test-executor-helper" && !strings.Contains(string(input), "test-role") {
+		if kind != "opencode-quota" && kind != "custom-mapping" && kind != "mode2-helper" && kind != "mode2-flaky-helper" && kind != "collision-helper" && kind != "streaming-helper" && kind != "prompt-file-mapping" && kind != "test-executor-helper" && !strings.Contains(string(input), "test-role") {
 			os.Exit(8)
 		}
 		answer := `{"result":{"summary":"checked","verdict":"insufficient","unknowns":["missing context"],"memory":"checked evidence"}}`
@@ -116,6 +116,11 @@ func TestMain(m *testing.M) {
 			}
 			fmt.Println(`{"result":{"summary":"recovered","verdict":"root_cause_identified","unknowns":[],"memory":"done"}}`)
 			os.Exit(0)
+		case "opencode-quota":
+			fmt.Fprint(os.Stderr, "Free usage limit ")
+			fmt.Fprint(os.Stderr, "reached")
+			time.Sleep(time.Minute)
+			os.Exit(1)
 		case "opencode":
 			if !strings.HasPrefix(strings.Join(os.Args[1:], " "), "run --format json") {
 				os.Exit(6)

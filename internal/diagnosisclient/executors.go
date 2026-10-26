@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -384,7 +385,7 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		if len(e.Args) > 0 {
 			return "", fmt.Errorf("opencode adapter does not accept arbitrary arguments")
 		}
-		args = []string{"run", "--format", "json"}
+		args = []string{"run", "--format", "json", "--print-logs", "--log-level", "ERROR"}
 		if session != nil && session.ID != "" {
 			args = append(args, "--session", session.ID)
 		}
@@ -398,7 +399,9 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	if session != nil && session.ID != "" && e.Kind != "command" {
 		input = prompt
 	}
-	cmd := executorCommand(ctx, path, args...)
+	execCtx, stopExecutable := context.WithCancelCause(ctx)
+	defer stopExecutable(nil)
+	cmd := executorCommand(execCtx, path, args...)
 	cmd.Dir = dir
 	cmd.Env = executorEnvironment(c.Token)
 	for k, v := range e.Env {
@@ -467,6 +470,9 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	stderrWriter := &streamWriter{limit: 2 << 20, reporter: reporter}
 	cmd.Stdout = stdoutWriter
 	cmd.Stderr = stderrWriter
+	if e.Kind == "opencode" {
+		cmd.Stderr = &providerErrorWriter{target: stderrWriter, cancel: stopExecutable}
+	}
 
 	cmdLine := path
 	if len(args) > 0 {
@@ -530,6 +536,9 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	}
 
 	err = cmd.Wait()
+	if errors.Is(context.Cause(execCtx), errProviderQuota) {
+		return "", errProviderQuota
+	}
 	if session != nil {
 		session.activeCmd = nil
 	}
@@ -783,4 +792,26 @@ func (c *Client) Doctor(ctx context.Context) DoctorReport {
 	// Ready if workspace is writable and at least one executor is available (no container required)
 	report.Ready = report.CanWriteWorkspace && availCount > 0
 	return report
+}
+
+var errProviderQuota = errors.New("OpenCode provider: Free usage limit reached; restore model quota or configure an available provider/model")
+
+// Some OpenCode versions retry quota errors indefinitely without a terminal JSON
+// event. Observe error-level diagnostics and stop the owned process tree promptly.
+type providerErrorWriter struct {
+	target io.Writer
+	cancel context.CancelCauseFunc
+	tail   string
+}
+
+func (w *providerErrorWriter) Write(p []byte) (int, error) {
+	n, e := w.target.Write(p)
+	w.tail += string(p)
+	if strings.Contains(strings.ToLower(w.tail), "free usage limit reached") {
+		w.cancel(errProviderQuota)
+	}
+	if len(w.tail) > 4096 {
+		w.tail = w.tail[len(w.tail)-4096:]
+	}
+	return n, e
 }
