@@ -46,7 +46,14 @@
 
     async multiAgentRequest(path, method = "GET", body = null, options = {}) {
       const response = await this.api("/api/diagnosis/" + path, method, body, options);
-      if (!response.ok) throw new Error(await response.text());
+      if (!response.ok) {
+        const detail = await response.text();
+        const error = new Error(response.status === 409 && path === "config"
+          ? "配置已被其他窗口或管理员更新，未覆盖远端修改。当前草稿已保留；请先复制未保存内容，刷新页面读取最新配置后重新应用。"
+          : detail);
+        error.status = response.status;
+        throw error;
+      }
       return response.json();
     },
 

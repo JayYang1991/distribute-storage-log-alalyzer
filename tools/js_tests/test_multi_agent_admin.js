@@ -40,6 +40,7 @@ function browser() {
   for (const method of ["loadRules", "loadNoiseRules", "loadPreprocessRules", "loadChartScripts", "loadExtractScripts", "loadTools", "loadAIKnowledgeInline"]) app[method] = () => {};
   let published = { revision: 0, agents: [], bindings: [], sre_agent_id: "", general_agent_id: "" };
   const calls = [];
+  const originalRequest = app.multiAgentRequest.bind(app);
   app.multiAgentRequest = async (endpoint, method, body) => {
     calls.push({ endpoint, method, body: body && JSON.parse(JSON.stringify(body)) });
     if (endpoint === "jobs") return [];
@@ -50,7 +51,7 @@ function browser() {
   const add = async (id, name = id) => {
     app.editMultiAgentExpert(""); get("ma-agent-id").value = id; get("ma-agent-name").value = name; get("ma-agent-instructions").value = "核查组件证据"; await app.saveMultiAgentExpert();
   };
-  return { app, get, calls, add, timers, html };
+  return { app, get, calls, add, timers, html, originalRequest };
 }
 
 async function run() {
@@ -265,6 +266,14 @@ async function run() {
   skillDesign.app.applyMultiAgentSkillDraft();
   assert.equal(skillGet("ma-skill-id").value, "disk-check");
   assert.equal(skillGet("ma-skill-id").disabled, true);
+  {
+    const stale = browser();
+    const draft = {revision: 1, agents: [{id: "unsaved"}]};
+    stale.app.multiAgentConfig = draft;
+    stale.app.api = async () => ({ok:false,status:409,text:async()=>"diagnosis state conflict"});
+    await assert.rejects(stale.originalRequest("config","PUT",draft), error => error.status === 409 && error.message.includes("草稿已保留") && error.message.includes("刷新页面"));
+    assert.strictEqual(stale.app.multiAgentConfig,draft,"conflicting saves must preserve the local draft");
+  }
   console.log("Multi-agent admin: experts, skills, reviewed draft application, sharing preservation and stale response guards passed");
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });
