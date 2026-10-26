@@ -680,6 +680,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			IssueID:    t.Issue.ID,
 			AgentID:    t.Agent.ID,
 			ExecutorID: execID,
+			Workspace:  ws,
 			Revision:   revision,
 		})
 		if executor.Kind != "api" {
@@ -692,7 +693,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			if session != nil {
 				outStr, err = session.complete(ctx, system, prompt)
 			} else {
-				outStr, err = c.commandComplete(ctx, executor, system, prompt)
+				outStr, err = c.commandCompleteIn(ctx, executor, system, prompt, ws.WorkspaceDir, nil)
 			}
 			if outStr != "" {
 				c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {

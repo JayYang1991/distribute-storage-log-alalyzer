@@ -215,6 +215,7 @@ type taskMetaContextKey struct{}
 
 // TaskMeta carries task telemetry through context for executor execution.
 type TaskMeta struct {
+	Workspace  *TaskWorkspace
 	JobID      string
 	RunID      string
 	IssueID    string
@@ -381,6 +382,16 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 			args = append(args, "--model", e.Model.Model)
 		}
 		input = system + "\n\nTask:\n" + prompt
+	case "agy":
+		if len(e.Args) > 0 {
+			return "", fmt.Errorf("agy adapter does not accept arbitrary arguments")
+		}
+		args = []string{"--input-format", "stream-json", "--output-format", "stream-json", "--print=", "--print-timeout", "600s"}
+		if e.Model.Model != "" {
+			args = append(args, "--model", e.Model.Model)
+		}
+		payload, _ := json.Marshal(map[string]any{"event": "user", "message": map[string]string{"role": "user", "content": system + "\n\nTask:\n" + prompt}})
+		input = string(payload) + "\n"
 	case "opencode":
 		if len(e.Args) > 0 {
 			return "", fmt.Errorf("opencode adapter does not accept arbitrary arguments")
@@ -428,6 +439,15 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	}
 	if session != nil && e.Kind == "codex" {
 		cmd.Env = replaceEnvironment(cmd.Env, "CODEX_HOME", session.Home)
+	}
+	if meta := getTaskMeta(ctx); meta != nil && meta.Workspace != nil {
+		ws := meta.Workspace
+		for key, value := range map[string]string{"TASK_WORKSPACE": ws.WorkspaceDir, "TASK_INPUTS": ws.InputsDir, "TASK_OUTPUTS": ws.OutputsDir, "TASK_INSTANCE_ID": ws.InstanceID, "TMPDIR": ws.TmpDir, "TEMP": ws.TmpDir, "TMP": ws.TmpDir} {
+			cmd.Env = replaceEnvironment(cmd.Env, key, value)
+		}
+		if executable, er := os.Executable(); er == nil && (filepath.Base(executable) == "agent-cli" || filepath.Base(executable) == "agent-cli.exe") {
+			cmd.Env = replaceEnvironment(cmd.Env, "TASK_LOG_ANALYZER", executable)
+		}
 	}
 	cmd.Stdin = strings.NewReader(input)
 	hideExecutor(cmd)
@@ -536,9 +556,6 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	}
 
 	err = cmd.Wait()
-	if errors.Is(context.Cause(execCtx), errProviderQuota) {
-		return "", errProviderQuota
-	}
 	if session != nil {
 		session.activeCmd = nil
 	}
@@ -548,6 +565,9 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		reporter.Flush()
 	}
 
+	if errors.Is(context.Cause(execCtx), errProviderQuota) {
+		return "", errProviderQuota
+	}
 	if session != nil && err == nil {
 		if captureErr := session.capture(stdoutWriter.Bytes()); captureErr != nil {
 			return "", captureErr
@@ -573,6 +593,8 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		return "", fmt.Errorf("agent executable %q failed (%v); 无标准输出或错误输出 (no stdout/stderr, input_mode=%q, input_len=%d, args=%d). 请在终端运行 'agent-cli test --id %s' 测试或检查是否需要登录/环境配置", command, err, e.InputMode, len(input), len(args), e.ID)
 	}
 	switch e.Kind {
+	case "agy":
+		return parseAGYOutput(stdoutWriter.String())
 	case "opencode":
 		return parseOpenCodeOutput(stdoutWriter.String())
 	case "codex":
@@ -688,7 +710,7 @@ func ValidateExecutors(items []Executor) error {
 			if e.Command == "" {
 				return fmt.Errorf("command executor requires a command")
 			}
-		case "codex", "claude", "opencode":
+		case "codex", "claude", "opencode", "agy":
 			if len(e.Args) > 0 || len(e.ResumeArgs) > 0 {
 				return fmt.Errorf("built-in CLI adapters do not accept custom args")
 			}

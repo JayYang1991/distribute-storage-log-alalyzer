@@ -39,7 +39,7 @@ Commands:
   agents list --config FILE               Discover configured local executors
   agents test [--config FILE] [--id ID] [--prompt TEXT] [--json]
                                           Test a configured agent executor locally
-  agents add --config FILE --id ID --kind api|codex|claude|opencode|command
+  agents add --config FILE --id ID --kind api|codex|claude|opencode|agy|command
              [--command PATH] [--arg VALUE ...] [--model MODEL --base-url URL --key-env NAME]
   agents remove --config FILE --id ID      Remove a local executor
   register --config FILE                   Register runtime and executable agent capabilities once
@@ -94,7 +94,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	configPath := fs.String("config", agentcli.DefaultConfigPath(), "local configuration file")
 	manager := fs.String("manager-url", "", "Manager HTTP/HTTPS URL")
 	id := fs.String("id", "", "executor ID")
-	kind := fs.String("kind", "", "api, codex, claude, opencode or command")
+	kind := fs.String("kind", "", "api, codex, claude, opencode, agy or command")
 	name := fs.String("name", "", "executor display name")
 	executable := fs.String("command", "", "native executable path")
 	modelName := fs.String("model", "", "model name")

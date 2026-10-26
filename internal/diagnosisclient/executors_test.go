@@ -116,6 +116,18 @@ func TestMain(m *testing.M) {
 			}
 			fmt.Println(`{"result":{"summary":"recovered","verdict":"root_cause_identified","unknowns":[],"memory":"done"}}`)
 			os.Exit(0)
+		case "agy":
+			var request struct {
+				Event   string `json:"event"`
+				Message struct {
+					Content string `json:"content"`
+				} `json:"message"`
+			}
+			if json.Unmarshal(input, &request) != nil || request.Event != "user" || !strings.Contains(request.Message.Content, "test-role") {
+				os.Exit(12)
+			}
+			payload, _ := json.Marshal(map[string]any{"event": "result", "result": map[string]string{"status": "SUCCESS", "response": answer}})
+			fmt.Println(string(payload))
 		case "opencode-quota":
 			fmt.Fprint(os.Stderr, "Free usage limit ")
 			fmt.Fprint(os.Stderr, "reached")
@@ -154,7 +166,7 @@ func TestCommandAdaptersAndCredentialIsolation(t *testing.T) {
 	t.Setenv("DIAGNOSIS_RUNTIME_TOKEN", "must-not-inherit")
 	t.Setenv("AGENT_CLI_TEST_TOKEN", "must-not-inherit")
 	t.Setenv("CUSTOM_RUNTIME_KEY", "custom-token")
-	for _, kind := range []string{"command", "codex", "claude", "opencode"} {
+	for _, kind := range []string{"command", "codex", "claude", "opencode", "agy"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Setenv("TEST_EXECUTOR_HELPER", kind)
 			c := Client{WorkDir: t.TempDir(), Token: "custom-token"}
