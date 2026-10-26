@@ -55,6 +55,17 @@ func TestAgentDesignAPI(t *testing.T) {
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || !result.Review.Approved || calls != 4 || len(result.Rounds) != 2 || result.StopReason != "approved" || !strings.Contains(result.Draft.Instructions, "排除网络原因") {
 		t.Fatalf("generate: %d %s calls=%d", w.Code, w.Body, calls)
 	}
+	var trace struct {
+		Process []designProcessStep `json:"process"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &trace); err != nil || len(trace.Process) != calls {
+		t.Fatalf("missing actual call trace: %v %+v", err, trace.Process)
+	}
+	for i, step := range trace.Process {
+		if step.Round != i/2+1 || step.SystemPrompt == "" || step.UserPrompt == "" || step.Response == "" || step.Status != "completed" {
+			t.Fatalf("incomplete call trace: %+v", step)
+		}
+	}
 	cfg, err := s.store.GetDiagnosisConfig()
 	if err != nil || cfg.Revision != 0 || len(cfg.Agents) != 0 {
 		t.Fatalf("generation persisted configuration: %+v %v", cfg, err)

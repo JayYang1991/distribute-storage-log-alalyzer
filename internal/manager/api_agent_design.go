@@ -37,14 +37,15 @@ func (s *Server) handleAgentDesign(w http.ResponseWriter, r *http.Request, u *mo
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
-	result, err := diagnosis.DesignAgent(ctx, body.Description, body.Current, cfg, func(ctx context.Context, system, prompt string) (string, error) {
+	process := newDesignProcess(w, r)
+	result, err := diagnosis.DesignAgent(ctx, body.Description, body.Current, cfg, process.completion(diagnosis.AgentDesignAssistants(), func(ctx context.Context, system, prompt string) (string, error) {
 		answer, _, err := s.aiSvc.CompleteDiagnosis(ctx, u.Username, system, prompt)
 		return answer, err
-	})
+	}))
 	if err != nil {
-		diagnosisError(w, err)
+		process.finish(result, err)
 		return
 	}
 	s.RecordAuditLog(r, u, "diagnosis", "design_agent", "", "Agent 设计与审核", result.Review.Summary, "success", "", 0)
-	diagnosisJSON(w, http.StatusOK, result)
+	process.finish(result, nil)
 }

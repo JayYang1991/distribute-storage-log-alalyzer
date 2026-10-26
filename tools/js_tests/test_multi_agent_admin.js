@@ -32,6 +32,7 @@ function browser() {
   context.document.querySelector = selector => context.document.querySelectorAll(selector)[0] || null;
   context.document.body = new Element("body");
   context.AbortController = AbortController;
+  context.TextDecoder = TextDecoder;
   vm.createContext(context);
   for (const module of ["core", "rules", "multi_agent"]) vm.runInContext(fs.readFileSync(path.join(__dirname, `../../internal/web/static/js/modules/${module}.js`), "utf8"), context);
   const app = context.window.app;
@@ -55,6 +56,34 @@ function browser() {
 }
 
 async function run() {
+  const trace = browser();
+  trace.app.resetMultiAgentDesignProcess("agent", true);
+  const traceStep = { id: 1, round: 1, assistant_id: "agent-designer", assistant_name: "设计专家", status: "running", started_at: "2026-10-26T10:00:00Z", system_prompt: "<script>alert(1)</script>", user_prompt: "需求" };
+  trace.app.renderMultiAgentDesignStep("agent", traceStep);
+  const traceDetail = trace.get("ma-agent-design-process-steps").children[0];
+  traceDetail.open = true;
+  trace.app.renderMultiAgentDesignStep("agent", { ...traceStep, status: "completed", response: "草稿", duration_ms: 12 });
+  assert.equal(traceDetail.open, true, "stream updates must preserve folding state");
+  assert.equal(traceDetail.children[1].children[1].textContent, traceStep.system_prompt, "render prompt as text, never HTML");
+  assert.equal(traceDetail.children[3].children[1].textContent, "草稿");
+  assert.equal(trace.get("ma-skill-design-process-steps").children.length, 0, "Agent trace must not populate Skill trace");
+  trace.app.resetMultiAgentDesignProcess("agent");
+  assert.equal(trace.get("ma-agent-design-process-steps").children.length, 0);
+  assert.equal(trace.get("ma-agent-design-process").hidden, true);
+  const streamEvents = [{ type: "step", data: traceStep }, { type: "result", data: { stop_reason: "approved" } }];
+  const streamBytes = new TextEncoder().encode(streamEvents.map(event => JSON.stringify(event)).join("\n") + "\n");
+  let streamPath;
+  const responseFor = bytes => ({ ok: true, body: new ReadableStream({ start(controller) { for (let i = 0; i < bytes.length; i += 7) controller.enqueue(bytes.slice(i, i + 7)); controller.close(); } }) });
+  trace.app.api = async path => { streamPath = path; return responseFor(streamBytes); };
+  const observed = [];
+  const streamed = await trace.originalRequest("config/agent-design", "POST", {}, { onDesignEvent: step => observed.push(step) });
+  assert.equal(streamPath, "/api/diagnosis/config/agent-design?stream=1");
+  assert.equal(observed[0].assistant_name, "设计专家", "split UTF-8 chunks must decode correctly");
+  assert.equal(streamed.stop_reason, "approved");
+  trace.app.api = async () => responseFor(new TextEncoder().encode(JSON.stringify({ type: "error", data: "审核失败" }) + "\n"));
+  await assert.rejects(trace.originalRequest("config/skill-design", "POST", {}, { onDesignEvent() {} }), /审核失败/);
+  trace.app.api = async () => responseFor(new Uint8Array());
+  await assert.rejects(trace.originalRequest("config/agent-design", "POST", {}, { onDesignEvent() {} }), /未收到最终结果/);
   const b = browser(); const { app, get, add } = b;
   await app.openMultiAgentAdmin();
   assert.equal(app.activeTab, "ai-center");

@@ -38,14 +38,15 @@ func (s *Server) handleSkillDesign(w http.ResponseWriter, r *http.Request, user 
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
-	result, err := diagnosis.DesignSkill(ctx, body.Description, body.EditingID, body.Current, cfg, func(ctx context.Context, system, prompt string) (string, error) {
+	process := newDesignProcess(w, r)
+	result, err := diagnosis.DesignSkill(ctx, body.Description, body.EditingID, body.Current, cfg, process.completion(diagnosis.SkillDesignAssistants(), func(ctx context.Context, system, prompt string) (string, error) {
 		answer, _, err := s.aiSvc.CompleteDiagnosis(ctx, user.Username, system, prompt)
 		return answer, err
-	})
+	}))
 	if err != nil {
-		diagnosisError(w, err)
+		process.finish(result, err)
 		return
 	}
 	s.RecordAuditLog(r, user, "diagnosis", "design_skill", body.EditingID, "Skill 创建与审核", result.Review.Summary, "success", "", 0)
-	diagnosisJSON(w, 200, result)
+	process.finish(result, nil)
 }

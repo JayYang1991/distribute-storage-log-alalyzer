@@ -979,7 +979,12 @@
                         <label class="ma-field">描述这个 Agent 要做什么<textarea id="ma-agent-design-description" class="form-control" rows="2" maxlength="2500" placeholder="例如：分析存储集群磁盘慢，区分设备、链路和负载问题，并给出证据与下一步建议。"></textarea></label>
                         <button type="button" class="btn btn-secondary btn-sm" id="ma-agent-design-generate" onclick="app.generateMultiAgentExpertDraft()">AI 生成职责与能力</button>
                         <p id="ma-agent-design-status" role="status" aria-live="polite"></p>
-                        <div id="ma-agent-design-preview" hidden>
+                        <details id="ma-agent-design-process" class="ma-design-process" hidden>
+                        <summary id="ma-agent-design-process-summary">生成与审核详细过程</summary>
+                        <p class="ma-hint">按实际调用顺序展示各轮专家的提示词和返回正文；展开条目查看详情。关闭或刷新编辑页后不保留本次过程。</p>
+                        <div id="ma-agent-design-process-steps"></div>
+                      </details>
+                      <div id="ma-agent-design-preview" hidden>
                           <label class="ma-field">生成草稿<textarea id="ma-agent-design-draft" class="form-control" rows="9" readonly></textarea></label>
                           <p id="ma-agent-design-review" class="ma-multiline"></p>
                           <p id="ma-agent-design-history" class="ma-multiline"></p>
@@ -1036,6 +1041,11 @@
                       <label class="ma-field">描述 Skill 的目标与要求<textarea id="ma-skill-design-description" class="form-control" rows="2" maxlength="2500" placeholder="例如：创建磁盘延迟排查技能，包含证据收集、反证步骤、检查清单和报告格式。"></textarea></label>
                       <button type="button" class="btn btn-secondary btn-sm" id="ma-skill-design-generate" onclick="app.generateMultiAgentSkillDraft()">AI 生成 Skill</button>
                       <p id="ma-skill-design-status" role="status" aria-live="polite"></p>
+                      <details id="ma-skill-design-process" class="ma-design-process" hidden>
+                        <summary id="ma-skill-design-process-summary">生成与审核详细过程</summary>
+                        <p class="ma-hint">按实际调用顺序展示各轮专家的提示词和返回正文；展开条目查看详情。关闭或刷新编辑页后不保留本次过程。</p>
+                        <div id="ma-skill-design-process-steps"></div>
+                      </details>
                       <div id="ma-skill-design-preview" hidden>
                         <label class="ma-field">生成草稿<textarea id="ma-skill-design-draft" class="form-control" rows="10" readonly></textarea></label>
                         <p id="ma-skill-design-review" class="ma-multiline"></p>

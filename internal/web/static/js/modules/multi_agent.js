@@ -45,7 +45,8 @@
     },
 
     async multiAgentRequest(path, method = "GET", body = null, options = {}) {
-      const response = await this.api("/api/diagnosis/" + path, method, body, options);
+      const { onDesignEvent, ...requestOptions } = options;
+      const response = await this.api("/api/diagnosis/" + path + (onDesignEvent ? "?stream=1" : ""), method, body, requestOptions);
       if (!response.ok) {
         const detail = await response.text();
         const error = new Error(response.status === 409 && path === "config"
@@ -54,7 +55,73 @@
         error.status = response.status;
         throw error;
       }
-      return response.json();
+      if (!onDesignEvent) return response.json();
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let result;
+      const consume = line => {
+        if (!line.trim()) return;
+        const event = JSON.parse(line);
+        if (event.type === "step") onDesignEvent(event.data);
+        if (event.type === "error") throw new Error(event.data);
+        if (event.type === "result") result = event.data;
+      };
+      try {
+        while (true) {
+          const chunk = await reader.read();
+          buffer += decoder.decode(chunk.value, { stream: !chunk.done });
+          const lines = buffer.split("\n");
+          buffer = lines.pop();
+          lines.forEach(consume);
+          if (chunk.done) break;
+        }
+        if (buffer.trim()) consume(buffer);
+        if (!result) throw new Error("生成与审核过程连接中断，未收到最终结果；草稿未通过本次审核。");
+        return result;
+      } finally {
+        // Also cancel a reader when the server emits a terminal error.
+        await reader.cancel().catch(() => {});
+        reader.releaseLock();
+      }
+    },
+
+    resetMultiAgentDesignProcess(kind, starting = false) {
+      const prefix = "ma-" + kind + "-design-process";
+      const panel = el(prefix);
+      panel.hidden = !starting;
+      panel.open = false;
+      el(prefix + "-steps").replaceChildren();
+      el(prefix + "-summary").textContent = "生成与审核详细过程" + (starting ? " · 等待专家调用" : "");
+    },
+
+    renderMultiAgentDesignStep(kind, step) {
+      const prefix = "ma-" + kind + "-design-process";
+      const container = el(prefix + "-steps");
+      let detail = Array.from(container.children).find(node => node.dataset.stepId === String(step.id));
+      if (!detail) {
+        detail = document.createElement("details");
+        detail.className = "ma-design-step";
+        detail.dataset.stepId = String(step.id);
+        detail.append(document.createElement("summary"));
+        for (const title of ["系统提示词（实际发送）", "用户提示词与上下文（实际发送）", "模型返回正文", "执行错误"]) {
+          const section = document.createElement("details");
+          const heading = document.createElement("summary");
+          heading.textContent = title;
+          section.append(heading, document.createElement("pre"));
+          detail.append(section);
+        }
+        container.append(detail);
+      }
+      const status = step.status === "running" ? "执行中" : step.status === "failed" ? "调用失败" : "调用完成";
+      detail.children[0].textContent = `第 ${step.round} 轮 · ${step.assistant_name}（${step.assistant_id}）· ${status} · ${step.started_at}${step.status === "running" ? "" : ` · ${step.duration_ms} ms`}`;
+      const values = [step.system_prompt, step.user_prompt, step.response || (step.status === "running" ? "等待模型返回…" : "无返回正文"), step.error];
+      values.forEach((value, index) => {
+        detail.children[index + 1].children[1].textContent = value || "";
+        detail.children[index + 1].hidden = index === 3 && !value;
+      });
+      el(prefix).hidden = false;
+      el(prefix + "-summary").textContent = `生成与审核详细过程 · ${container.children.length} 次专家调用 · 最近：${status}`;
     },
 
     async openMultiAgentCenter(archiveID) {
@@ -2817,6 +2884,7 @@
       this.multiAgentSkillDesignRequest = null;
       this.multiAgentSkillDesignResult = null;
       this.multiAgentSkillDesignSnapshot = null;
+      this.resetMultiAgentDesignProcess("skill");
       el("ma-skill-design-description").value = "";
       el("ma-skill-design-status").textContent = "";
       el("ma-skill-design-preview").hidden = true;
@@ -2856,12 +2924,16 @@
       el("ma-skill-design-preview").hidden = true;
       el("ma-skill-design-apply").disabled = true;
       el("ma-skill-design-generate").disabled = true;
+      this.resetMultiAgentDesignProcess("skill", true);
       el("ma-skill-design-status").textContent = "Skill 创建专家正在生成，审核未通过将自动打回修改并再次审核，请稍候…";
       try {
         const result = await this.multiAgentRequest("config/skill-design", "POST", {
           description, current, editing_id: this.multiAgentEditingSkillID || "",
-        }, { signal: controller.signal });
+        }, { signal: controller.signal, onDesignEvent: step => {
+          if (this.multiAgentSkillDesignRequest === controller) this.renderMultiAgentDesignStep("skill", step);
+        } });
         if (this.multiAgentSkillDesignRequest !== controller) return;
+        (result.process || []).forEach(step => this.renderMultiAgentDesignStep("skill", step));
         this.multiAgentSkillDesignResult = result;
         const draft = result.draft;
         el("ma-skill-design-draft").value = `${draft.name} (${draft.id})\n${draft.description}\n\n${draft.content}\n\n附属文件：\n${JSON.stringify(draft.files || {}, null, 2)}`;
@@ -3016,6 +3088,7 @@
       this.multiAgentDesignRequest = null;
       this.multiAgentDesignResult = null;
       this.multiAgentDesignSnapshot = null;
+      this.resetMultiAgentDesignProcess("agent");
       el("ma-agent-design-description").value = "";
       el("ma-agent-design-status").textContent = "";
       el("ma-agent-design-preview").hidden = true;
@@ -3046,12 +3119,16 @@
       el("ma-agent-design-preview").hidden = true;
       el("ma-agent-design-apply").disabled = true;
       el("ma-agent-design-generate").disabled = true;
+      this.resetMultiAgentDesignProcess("agent", true);
       el("ma-agent-design-status").textContent = "设计专家正在生成草稿；审核不通过将自动打回重写并重新审核，请稍候…";
       try {
         const result = await this.multiAgentRequest("config/agent-design", "POST", {
           description, current: this.captureMultiAgentExpertDraft(),
-        }, { signal: controller.signal });
+        }, { signal: controller.signal, onDesignEvent: step => {
+          if (this.multiAgentDesignRequest === controller) this.renderMultiAgentDesignStep("agent", step);
+        } });
         if (this.multiAgentDesignRequest !== controller) return;
+        (result.process || []).forEach(step => this.renderMultiAgentDesignStep("agent", step));
         this.multiAgentDesignResult = result;
         const draft = result.draft;
         const skillNames = (draft.skill_ids || []).map(id => this.multiAgentConfig.skills?.find(skill => skill.id === id)?.name || id);
