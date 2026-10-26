@@ -1,0 +1,372 @@
+// Package logdata provides bounded-memory, reproducible log data operations.
+package logdata
+
+import (
+	"bufio"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+const ScannerVersion = "logscan/1"
+const MaxLineBytes = 1 << 20
+
+type ScanOptions struct {
+	Query         string   `json:"query,omitempty"`
+	Terms         []string `json:"terms,omitempty"`
+	Operator      string   `json:"operator,omitempty"`
+	Regex         bool     `json:"is_regex,omitempty"`
+	CaseSensitive bool     `json:"case_sensitive,omitempty"`
+	WholeWord     bool     `json:"whole_word,omitempty"`
+	Level         string   `json:"level,omitempty"`
+	StartTime     string   `json:"start_time,omitempty"`
+	EndTime       string   `json:"end_time,omitempty"`
+	Timezone      string   `json:"timezone,omitempty"`
+}
+type LogMatch struct {
+	Line    int64  `json:"line"`
+	Offset  int64  `json:"offset"`
+	Time    string `json:"time,omitempty"`
+	Level   string `json:"level"`
+	Content string `json:"content"`
+}
+type LogCluster struct {
+	Template string   `json:"template"`
+	Count    int64    `json:"count"`
+	First    LogMatch `json:"first"`
+	Last     LogMatch `json:"last"`
+}
+type ScanResult struct {
+	Version                 string           `json:"version"`
+	Status                  string           `json:"status"`
+	ScanComplete            bool             `json:"scan_complete"`
+	MatchCountExact         bool             `json:"match_count_exact"`
+	ResultSetComplete       bool             `json:"result_set_complete"`
+	PreviewTruncated        bool             `json:"preview_truncated"`
+	SourceSHA256            string           `json:"source_sha256"`
+	BytesScanned            int64            `json:"bytes_scanned"`
+	TotalBytes              int64            `json:"total_bytes"`
+	LinesScanned            int64            `json:"lines_scanned"`
+	MatchCount              int64            `json:"match_count"`
+	ExcludedNoTimestamp     int64            `json:"excluded_no_timestamp"`
+	UnparsedRecords         int64            `json:"unparsed_records"`
+	InheritedTimestampLines int64            `json:"inherited_timestamp_lines"`
+	Options                 ScanOptions      `json:"options"`
+	Levels                  map[string]int64 `json:"levels"`
+	Histogram               map[string]int64 `json:"histogram"`
+	Traces                  map[string]int64 `json:"traces"`
+	Clusters                []LogCluster     `json:"clusters"`
+	Preview                 []LogMatch       `json:"preview"`
+	AggregationTruncated    bool             `json:"aggregation_truncated"`
+	Errors                  []string         `json:"errors"`
+	DurationMS              int64            `json:"duration_ms"`
+	ResultSHA256            string           `json:"result_sha256"`
+	ResultBytes             int64            `json:"result_bytes"`
+	CacheHit                bool             `json:"cache_hit"`
+}
+
+var timestampPattern = regexp.MustCompile(`\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?`)
+var tracePattern = regexp.MustCompile(`(?i)(?:trace_?id|request_?id)[=: ]+["']?([a-zA-Z0-9_-]+)`)
+var numberPattern = regexp.MustCompile(`\b(?:0x[0-9a-fA-F]+|[0-9]+)\b`)
+
+func ParseTimestamp(line string, loc *time.Location) (time.Time, bool) {
+	text := timestampPattern.FindString(line)
+	if text == "" {
+		return time.Time{}, false
+	}
+	text = strings.ReplaceAll(text, ",", ".")
+	for _, layout := range []string{time.RFC3339Nano, "2006-01-02T15:04:05.999999999-0700", "2006-01-02 15:04:05.999999999Z07:00", "2006-01-02 15:04:05.999999999-0700", "2006-01-02 15:04:05.999999999", "2006-01-02T15:04:05.999999999"} {
+		if t, e := time.ParseInLocation(layout, text, loc); e == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}
+func Level(line string) string {
+	upper := strings.ToUpper(line)
+	for _, s := range []string{"CRITICAL", "FATAL", "ERROR", "WARN", "INFO", "DEBUG", "TRACE"} {
+		if strings.Contains(upper, s) {
+			return s
+		}
+	}
+	return "UNKNOWN"
+}
+func boundedLine(ctx context.Context, r *bufio.Reader) ([]byte, int64, bool, error) {
+	var line []byte
+	var n int64
+	large := false
+	for {
+		if e := ctx.Err(); e != nil {
+			return nil, n, large, e
+		}
+		b, e := r.ReadSlice('\n')
+		n += int64(len(b))
+		if len(line)+len(b) <= MaxLineBytes && !large {
+			line = append(line, b...)
+		} else {
+			large = true
+			line = nil
+		}
+		if e == bufio.ErrBufferFull {
+			continue
+		}
+		return line, n, large, e
+	}
+}
+func RunScan(ctx context.Context, input, output string, opts ScanOptions) (res ScanResult, err error) {
+	started := time.Now()
+	res = ScanResult{Version: ScannerVersion, Status: "running", Options: opts, Levels: map[string]int64{}, Histogram: map[string]int64{}, Traces: map[string]int64{}, Errors: []string{}, Clusters: []LogCluster{}, Preview: []LogMatch{}}
+	defer func() {
+		res.DurationMS = time.Since(started).Milliseconds()
+		if err != nil {
+			res.Status = "failed"
+			res.Errors = append(res.Errors, err.Error())
+		}
+	}()
+	loc := time.UTC
+	if opts.Timezone != "" {
+		loc, err = time.LoadLocation(opts.Timezone)
+		if err != nil {
+			return res, err
+		}
+	}
+	var lower, upper time.Time
+	if opts.StartTime != "" {
+		var ok bool
+		lower, ok = ParseTimestamp(opts.StartTime, loc)
+		if !ok {
+			return res, errors.New("invalid start_time")
+		}
+	}
+	if opts.EndTime != "" {
+		var ok bool
+		upper, ok = ParseTimestamp(opts.EndTime, loc)
+		if !ok {
+			return res, errors.New("invalid end_time")
+		}
+	}
+	if !lower.IsZero() && !upper.IsZero() && lower.After(upper) {
+		return res, errors.New("reversed time window")
+	}
+	terms := opts.Terms
+	if len(terms) == 0 && opts.Query != "" {
+		terms = []string{opts.Query}
+	}
+	if len(terms) > 8 {
+		return res, errors.New("at most 8 terms")
+	}
+	var expressions []*regexp.Regexp
+	for _, term := range terms {
+		if term == "" || len(term) > 256 {
+			return res, errors.New("query terms require 1..256 bytes")
+		}
+		pattern := term
+		if !opts.Regex {
+			pattern = regexp.QuoteMeta(term)
+		}
+		if opts.WholeWord {
+			pattern = `\b(?:` + pattern + `)\b`
+		}
+		if !opts.CaseSensitive {
+			pattern = "(?i)" + pattern
+		}
+		var re *regexp.Regexp
+		re, err = regexp.Compile(pattern)
+		if err != nil {
+			return res, err
+		}
+		expressions = append(expressions, re)
+	}
+	if opts.Operator != "" && opts.Operator != "AND" && opts.Operator != "OR" {
+		return res, errors.New("operator must be AND or OR")
+	}
+	f, e := os.Open(input)
+	if e != nil {
+		return res, e
+	}
+	defer f.Close()
+	before, e := f.Stat()
+	if e != nil {
+		return res, e
+	}
+	res.TotalBytes = before.Size()
+	out, e := os.OpenFile(output+".part", os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+	if e != nil {
+		return res, e
+	}
+	defer func() {
+		out.Close()
+		if err != nil {
+			_ = os.Remove(output + ".part")
+		}
+	}()
+	sourceHash := sha256.New()
+	resultHash := sha256.New()
+	reader := bufio.NewReaderSize(io.TeeReader(f, sourceHash), 64<<10)
+	writer := &quotaWriter{Writer: io.MultiWriter(out, resultHash), Limit: Quota()}
+	enc := json.NewEncoder(writer)
+	clusters := map[string]*LogCluster{}
+	var lastTime time.Time
+	var lastPreview []LogMatch
+	for {
+		offset := res.BytesScanned
+		line, n, large, readErr := boundedLine(ctx, reader)
+		res.BytesScanned += n
+		if n == 0 && readErr == io.EOF {
+			break
+		}
+		if readErr != nil && readErr != io.EOF {
+			return res, readErr
+		}
+		res.LinesScanned++
+		if large || !utf8.Valid(line) {
+			res.UnparsedRecords++
+			if readErr == io.EOF {
+				break
+			}
+			continue
+		}
+		text := strings.TrimSuffix(strings.TrimSuffix(string(line), "\n"), "\r")
+		level := Level(text)
+		res.Levels[level]++
+		timestamp, ok := ParseTimestamp(text, loc)
+		if ok {
+			lastTime = timestamp
+		} else if len(text) > 0 && (text[0] == ' ' || text[0] == '\t') && !lastTime.IsZero() {
+			timestamp = lastTime
+			res.InheritedTimestampLines++
+		}
+		selected := true
+		if !lower.IsZero() || !upper.IsZero() {
+			if timestamp.IsZero() {
+				res.ExcludedNoTimestamp++
+				selected = false
+			} else if !lower.IsZero() && timestamp.Before(lower) || !upper.IsZero() && timestamp.After(upper) {
+				selected = false
+			}
+		}
+		if opts.Level != "" && opts.Level != "ALL" && level != strings.ToUpper(opts.Level) {
+			selected = false
+		}
+		if selected && len(expressions) > 0 {
+			match := opts.Operator != "OR"
+			for _, re := range expressions {
+				found := re.MatchString(text)
+				if opts.Operator == "OR" {
+					match = match || found
+				} else {
+					match = match && found
+				}
+			}
+			selected = match
+		}
+		if selected {
+			res.MatchCount++
+			m := LogMatch{Line: res.LinesScanned, Offset: offset, Level: level, Content: text}
+			if !timestamp.IsZero() {
+				m.Time = timestamp.Format(time.RFC3339Nano)
+			}
+			if e = enc.Encode(m); e != nil {
+				return res, e
+			}
+			if len(res.Preview) < 10 {
+				res.Preview = append(res.Preview, m)
+			}
+			lastPreview = append(lastPreview, m)
+			if len(lastPreview) > 10 {
+				lastPreview = lastPreview[1:]
+			}
+			template := numberPattern.ReplaceAllString(timestampPattern.ReplaceAllString(text, "<time>"), "<n>")
+			if len(template) > 512 {
+				template = template[:512]
+			}
+			if c := clusters[template]; c != nil {
+				c.Count++
+				c.Last = m
+			} else if len(clusters) < 100 {
+				clusters[template] = &LogCluster{Template: template, Count: 1, First: m, Last: m}
+			} else {
+				res.AggregationTruncated = true
+			}
+			if !timestamp.IsZero() {
+				bucket := timestamp.Format("2006-01-02T15:04Z07:00")
+				if _, yes := res.Histogram[bucket]; yes || len(res.Histogram) < 2048 {
+					res.Histogram[bucket]++
+				} else {
+					res.AggregationTruncated = true
+				}
+			}
+			for _, match := range tracePattern.FindAllStringSubmatch(text, -1) {
+				if _, yes := res.Traces[match[1]]; yes || len(res.Traces) < 4096 {
+					res.Traces[match[1]]++
+				} else {
+					res.AggregationTruncated = true
+				}
+			}
+		}
+		if readErr == io.EOF {
+			break
+		}
+	}
+	after, e := f.Stat()
+	if e != nil {
+		return res, e
+	}
+	current, e := os.Stat(input)
+	if e != nil || current.Size() != before.Size() || !current.ModTime().Equal(before.ModTime()) || after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) {
+		return res, errors.New("source_changed during scan")
+	}
+	if e = out.Close(); e != nil {
+		return res, e
+	}
+	if e = os.Rename(output+".part", output); e != nil {
+		return res, e
+	}
+	for _, m := range lastPreview {
+		if len(res.Preview) == 0 || m.Line > res.Preview[len(res.Preview)-1].Line {
+			res.Preview = append(res.Preview, m)
+		}
+	}
+	for _, c := range clusters {
+		res.Clusters = append(res.Clusters, *c)
+	}
+	sort.Slice(res.Clusters, func(i, j int) bool {
+		if res.Clusters[i].Count == res.Clusters[j].Count {
+			return res.Clusters[i].First.Line < res.Clusters[j].First.Line
+		}
+		return res.Clusters[i].Count > res.Clusters[j].Count
+	})
+	res.SourceSHA256 = hex.EncodeToString(sourceHash.Sum(nil))
+	res.ResultSHA256 = hex.EncodeToString(resultHash.Sum(nil))
+	res.ResultBytes = writer.N
+	res.Status = "completed"
+	res.ScanComplete = res.BytesScanned == res.TotalBytes
+	res.MatchCountExact = res.ScanComplete && res.UnparsedRecords == 0
+	res.ResultSetComplete = res.MatchCountExact
+	res.PreviewTruncated = res.MatchCount > int64(len(res.Preview))
+	return res, nil
+}
+
+type quotaWriter struct {
+	Writer   io.Writer
+	Limit, N int64
+}
+
+func (w *quotaWriter) Write(b []byte) (int, error) {
+	if w.N+int64(len(b)) > w.Limit {
+		return 0, fmt.Errorf("result set exceeds disk quota %d", w.Limit)
+	}
+	n, e := w.Writer.Write(b)
+	w.N += int64(n)
+	return n, e
+}
