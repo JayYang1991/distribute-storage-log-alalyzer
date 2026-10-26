@@ -170,6 +170,8 @@ func TestPreMaterializeConfiguredInputs(t *testing.T) {
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case r.URL.Path == "/api/diagnosis/client/tool":
+			_ = json.NewEncoder(w).Encode(map[string]any{"entries": []map[string]any{{"file": "ceph-osd.3.log", "size_bytes": len(logContent)}}})
 		case r.URL.Path == "/api/diagnosis/client/materializations" && r.Method == "POST":
 			var req map[string]interface{}
 			_ = json.NewDecoder(r.Body).Decode(&req)
@@ -233,5 +235,36 @@ func TestPreMaterializeConfiguredInputs(t *testing.T) {
 	}
 	if len(inputs) != 1 || inputs[0].MaterializationID != "mat-osd-3" {
 		t.Fatalf("unexpected local inputs: %+v", inputs)
+	}
+}
+
+func TestPreMaterializationDefersLargeAmbiguousAndWildcardFiles(t *testing.T) {
+	for _, name := range []string{"large.log", "storage.log", "*.log"} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/api/diagnosis/client/tool" {
+					t.Errorf("unexpected eager download %s", r.URL.Path)
+					http.Error(w, "unexpected", 500)
+					return
+				}
+				entries := []map[string]any{}
+				if name == "large.log" {
+					entries = append(entries, map[string]any{"file": name, "size_bytes": int64(10) << 30})
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"entries": entries})
+			}))
+			defer server.Close()
+			root := t.TempDir()
+			ws, e := NewTaskWorkspace(root, "runtime", "job", "issue", "run")
+			if e != nil {
+				t.Fatal(e)
+			}
+			c := &Client{ManagerURL: server.URL, Token: "token", WorkDir: root}
+			c.preMaterializeConfiguredInputs(context.Background(), diagnosis.Task{JobID: "job", Run: model.DiagnosisRun{ID: "run"}, ConfiguredFiles: []string{name}}, NewTaskBroker(c, ws))
+			entries, e := os.ReadDir(ws.InputsDir)
+			if e != nil || len(entries) != 0 {
+				t.Fatalf("unexpected inputs: %v %v", entries, e)
+			}
+		})
 	}
 }

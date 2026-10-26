@@ -953,140 +953,60 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	}
 }
 
+// Preflight is deliberately bounded: large and ambiguous inputs remain available
+// through explicit tools, without delaying the native agent with eager downloads.
 func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis.Task, broker *TaskBroker, logFn ...func(string)) {
 	if broker == nil {
 		return
 	}
 	candidates := t.ConfiguredFiles
-	if len(candidates) == 0 && t.FileAccess != nil && len(t.FileAccess.Include) > 0 {
+	if len(candidates) == 0 && t.FileAccess != nil {
 		candidates = t.FileAccess.Include
 	}
-	if len(candidates) == 0 {
-		return
-	}
-
-	emitLog := func(msg string) {
+	emit := func(message string) {
 		if len(logFn) > 0 && logFn[0] != nil {
-			logFn[0](msg)
+			logFn[0](message)
 		}
 	}
-
-	c.logf("[AgentClient] checking pre-materialization for %d configured file patterns on run %s", len(candidates), t.Run.ID)
-	emitLog(fmt.Sprintf("[PRECHECK] 开始根据组件配置自动下载日志 (共 %d 个匹配规则)...\n", len(candidates)))
-	downloaded := 0
-
-	for _, rawPattern := range candidates {
-		pattern := strings.TrimSpace(rawPattern)
-		pattern = strings.TrimPrefix(pattern, "./")
-		if pattern == "" {
+	var used int64
+	seen := map[string]bool{}
+	for _, raw := range candidates {
+		pattern := strings.TrimPrefix(strings.TrimSpace(raw), "./")
+		if pattern == "" || ctx.Err() != nil {
 			continue
 		}
-
-		// If pattern contains wildcards (* or ?), resolve via find_files tool
 		if strings.ContainsAny(pattern, "*?") {
-			var findOut struct {
-				Entries []struct {
-					Path string `json:"path"`
-					Name string `json:"name"`
-				} `json:"entries"`
-			}
-			err := c.call(ctx, "tool", map[string]interface{}{
-				"job_id": t.JobID,
-				"run_id": t.Run.ID,
-				"tool": diagnosis.ToolRequest{
-					Name:    "find_files",
-					Pattern: pattern,
-					Limit:   5,
-				},
-			}, &findOut)
-			if err != nil {
-				c.logf("[AgentClient] find_files for pattern %q failed: %v", pattern, err)
-				emitLog(fmt.Sprintf("[PRECHECK] 通配符模式匹配失败 (%s): %v\n", pattern, err))
-				continue
-			}
-			for _, entry := range findOut.Entries {
-				if entry.Path == "" {
-					continue
-				}
-				c.trackTaskUpdate(t.Run.ID, func(tk *ActiveTask) {
-					tk.CurrentAction = fmt.Sprintf("自动预下载组件日志: %s", filepath.Base(entry.Path))
-				})
-				emitLog(fmt.Sprintf("[PRECHECK] 发现匹配日志文件 %s，正在下载到 inputs/...\n", entry.Path))
-				manifest, localPath, dlErr := broker.RequestMaterialization(ctx, entry.Path, model.MaterializationSelection{Kind: "full"})
-				if dlErr != nil {
-					c.logf("[AgentClient] pre-materialization failed for %s: %v", entry.Path, dlErr)
-					emitLog(fmt.Sprintf("[PRECHECK] 下载日志失败 (%s): %v\n", entry.Path, dlErr))
-				} else {
-					downloaded++
-					hashShort := manifest.ContentSHA256
-					if len(hashShort) > 8 {
-						hashShort = hashShort[:8]
-					}
-					c.logf("[AgentClient] pre-materialized %s -> %s (SHA256: %s)", entry.Path, localPath, hashShort)
-					emitLog(fmt.Sprintf("[PRECHECK] 下载日志成功: %s -> inputs/%s (SHA256: %s)\n", entry.Path, filepath.Base(localPath), hashShort))
-				}
-			}
+			emit(fmt.Sprintf("[PRECHECK] %s 是文件集合：请先使用 find_files 分页列出目录并选择相关文件，再调用 plan_log_analysis；未限制授权文件数量。\n", pattern))
 			continue
 		}
-
-		// Exact file path or name
-		c.trackTaskUpdate(t.Run.ID, func(tk *ActiveTask) {
-			tk.CurrentAction = fmt.Sprintf("自动预下载组件日志: %s", filepath.Base(pattern))
-		})
-		emitLog(fmt.Sprintf("[PRECHECK] 正在下载指定组件日志: %s -> inputs/...\n", pattern))
-		manifest, localPath, dlErr := broker.RequestMaterialization(ctx, pattern, model.MaterializationSelection{Kind: "full"})
-		if dlErr != nil {
-			// If direct download failed, try find_files to resolve path in archive subdirectories
-			var findOut struct {
-				Entries []struct {
-					Path string `json:"path"`
-				} `json:"entries"`
-			}
-			fErr := c.call(ctx, "tool", map[string]interface{}{
-				"job_id": t.JobID,
-				"run_id": t.Run.ID,
-				"tool": diagnosis.ToolRequest{
-					Name:    "find_files",
-					Pattern: "*" + pattern,
-					Limit:   3,
-				},
-			}, &findOut)
-			if fErr == nil && len(findOut.Entries) > 0 && findOut.Entries[0].Path != "" {
-				resolvedPath := findOut.Entries[0].Path
-				emitLog(fmt.Sprintf("[PRECHECK] 精确路径未命中，通过归档索引定位到: %s，正在下载...\n", resolvedPath))
-				if m2, lp2, err2 := broker.RequestMaterialization(ctx, resolvedPath, model.MaterializationSelection{Kind: "full"}); err2 == nil {
-					downloaded++
-					h2 := m2.ContentSHA256
-					if len(h2) > 8 {
-						h2 = h2[:8]
-					}
-					c.logf("[AgentClient] pre-materialized resolved %s -> %s (SHA256: %s)", resolvedPath, lp2, h2)
-					emitLog(fmt.Sprintf("[PRECHECK] 下载日志成功: %s -> inputs/%s (SHA256: %s)\n", resolvedPath, filepath.Base(lp2), h2))
-					continue
-				}
-			}
-			c.logf("[AgentClient] pre-materialization failed for %s: %v", pattern, dlErr)
-			emitLog(fmt.Sprintf("[PRECHECK] 下载日志失败 (%s): %v\n", pattern, dlErr))
-		} else {
-			downloaded++
-			h := manifest.ContentSHA256
-			if len(h) > 8 {
-				h = h[:8]
-			}
-			c.logf("[AgentClient] pre-materialized %s -> %s (SHA256: %s)", pattern, localPath, h)
-			emitLog(fmt.Sprintf("[PRECHECK] 下载日志成功: %s -> inputs/%s (SHA256: %s)\n", pattern, filepath.Base(localPath), h))
+		var plan struct {
+			Entries []struct {
+				File string `json:"file"`
+				Size int64  `json:"size_bytes"`
+			} `json:"entries"`
 		}
+		err := c.call(ctx, "tool", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "tool": diagnosis.ToolRequest{Name: "plan_log_analysis", File: pattern, Limit: 1}}, &plan)
+		if err != nil || len(plan.Entries) != 1 || plan.Entries[0].File != pattern {
+			emit(fmt.Sprintf("[PRECHECK] %s 未确认唯一完整路径；请通过 find_files 查看目录信息后选择，避免同名日志误匹配。\n", pattern))
+			continue
+		}
+		file := plan.Entries[0]
+		if seen[file.File] {
+			continue
+		}
+		seen[file.File] = true
+		if file.Size < 0 || file.Size > 64<<20 || used+file.Size > 64<<20 || t.WindowStart != "" || t.WindowEnd != "" {
+			emit(fmt.Sprintf("[PRECHECK] %s (%d bytes) 按需准备：先规划范围；可完整下载或使用 run_log_analysis mode=platform 完整扫描。未将此文件当作已下载或已扫描。\n", file.File, file.Size))
+			continue
+		}
+		_, _, err = broker.RequestMaterialization(ctx, file.File, model.MaterializationSelection{Kind: "full"})
+		if err != nil {
+			emit(fmt.Sprintf("[PRECHECK] %s 预下载未完成：%v；可使用 run_log_analysis mode=platform，禁止静默抽样。\n", file.File, err))
+			continue
+		}
+		used += file.Size
+		emit(fmt.Sprintf("[PRECHECK] %s 已校验并放置到只读 inputs/，累计预下载 %d bytes。\n", file.File, used))
 	}
-
-	if downloaded > 0 {
-		c.trackTaskUpdate(t.Run.ID, func(tk *ActiveTask) {
-			tk.CurrentAction = fmt.Sprintf("预下载完成 (%d 个日志文件就绪)，启动智能体推演", downloaded)
-		})
-		emitLog(fmt.Sprintf("[PRECHECK] 组件日志预下载就绪: 共 %d 个日志文件已放置在 inputs/ 目录。\n", downloaded))
-	} else {
-		emitLog("[PRECHECK] 未找到匹配的日志文件或无需预下载。\n")
-	}
-	emitLog("================================================================\n\n")
 }
 
 func tailSnippet(current, chunk string, maxLen int) string {
