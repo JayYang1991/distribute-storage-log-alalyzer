@@ -1269,14 +1269,18 @@ func (cm *CopilotManager) ExportMarkdownReport(username, archiveID, filePath str
 	sb.WriteString("## 📋 【故障排查复盘摘要卡片】\n\n")
 	sb.WriteString("| 评估维度 | 智能推演结论与物理证据锚点 |\n")
 	sb.WriteString("| :--- | :--- |\n")
-	if report != nil {
-		sb.WriteString(fmt.Sprintf("| **综合健康状态** | 健康评分: `%d/100`，关联异常事件: `%d` 件 |\n", report.HealthScore, report.TotalEvents))
+	if report != nil && filePath == "" {
+		sb.WriteString(fmt.Sprintf("| **归档规则匹配** | 规则匹配评分（不代表健康）: `%d/100`，关联异常事件: `%d` 件 |\n", report.HealthScore, report.TotalEvents))
 		if report.AIAnalysis != nil && report.AIAnalysis.RootCause != "" {
-			sb.WriteString(fmt.Sprintf("| **初始确诊根因 (RCA)** | %s (置信度: `%.0f%%`) |\n", report.AIAnalysis.RootCause, report.AIAnalysis.Confidence*100))
+			sb.WriteString(fmt.Sprintf("| **历史 AI 根因推测 (RCA，需核验)** | %s (置信度: `%.0f%%`) |\n", report.AIAnalysis.RootCause, report.AIAnalysis.Confidence*100))
 		}
 		if report.AIAnalysis != nil && report.AIAnalysis.BrokenStage != "" {
 			sb.WriteString(fmt.Sprintf("| **受阻核心业务流程** | `%s` |\n", report.AIAnalysis.BrokenStage))
 		}
+	}
+
+	if filePath != "" {
+		sb.WriteString("| **诊断范围** | 仅当前文件的对话与证据；归档评分及归档 AI 推测不作为单文件结论。 |\n")
 	}
 
 	// 优先从因果状态机渲染高密度物理锚点，若无则回退滚雪球摘要

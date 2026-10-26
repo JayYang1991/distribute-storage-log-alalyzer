@@ -130,7 +130,7 @@ func TestCopilot_UnificationAndExport(t *testing.T) {
 	if !strings.Contains(mdBody, "【故障排查复盘摘要卡片】") {
 		t.Errorf("导出的 Markdown 缺少【故障排查复盘摘要卡片】: %s", mdBody)
 	}
-	if !strings.Contains(mdBody, "初始确诊根因 (RCA)") {
+	if !strings.Contains(mdBody, "历史 AI 根因推测 (RCA，需核验)") {
 		t.Errorf("导出的 Markdown 缺少根因字段: %s", mdBody)
 	}
 	if !strings.Contains(mdBody, "受阻核心业务流程") {

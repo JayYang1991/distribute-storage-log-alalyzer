@@ -180,3 +180,19 @@ func TestTroubleshootingStateMachine_ExportMarkdownCard(t *testing.T) {
 		t.Errorf("复盘卡片未包含建议后续操作")
 	}
 }
+
+func TestFileCopilotExportDoesNotClaimArchiveDiagnosis(t *testing.T) {
+	cm := NewCopilotManager()
+	report := &model.DiagnosisReport{HealthScore: 100, AIAnalysis: &model.AIAnalysisResult{RootCause: "archive-only-cause"}}
+	md := cm.ExportMarkdownReport("u", "a", "node-a/storage.log", report)
+	if strings.Contains(md, "archive-only-cause") || strings.Contains(md, "100/100") {
+		t.Fatal("archive conclusion leaked into file export")
+	}
+	if !strings.Contains(md, "仅当前文件") {
+		t.Fatal("missing file scope")
+	}
+	archive := cm.ExportMarkdownReport("u", "a", "", report)
+	if !strings.Contains(archive, "不代表健康") || !strings.Contains(archive, "需核验") {
+		t.Fatal("archive export overstates confidence")
+	}
+}
