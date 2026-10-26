@@ -390,7 +390,7 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		if e.Model.Model != "" {
 			args = append(args, "--model", e.Model.Model)
 		}
-		content := system + "\n\nTask:\n" + prompt
+		content := "PLATFORM TRANSPORT CONTRACT: Return your answer as text, or exactly one platform JSON tool/result envelope when requested. Do not invoke AGY built-in tools (including finish, shell, web, file tools, or subagents). Use the platform JSON tool protocol for diagnostic tools; the platform will execute it and provide the result in the next turn. Do not end with an empty response.\n\n" + system + "\n\nTask:\n" + prompt
 		if proxy, _ := ctx.Value(modelProxyContextKey{}).(bool); proxy {
 			content = "PLATFORM TEXT-ONLY MODEL PROXY: Return the requested answer directly. Do not invoke AGY native tools, shell, browser, web, files, finish, or subagents. No native tool permissions or archive files are granted in this call. All evidence available to this response is in the supplied context. If context requests a platform tool, return its prescribed JSON action for the platform to execute instead of invoking AGY tools.\n\n" + content
 		}
