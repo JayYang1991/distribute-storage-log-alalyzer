@@ -138,3 +138,34 @@ func (b *TaskBroker) exportMatches(id string) (json.RawMessage, error) {
 	}
 	return json.Marshal(map[string]string{"analysis_id": id, "local_path": result.Path, "format": "jsonl"})
 }
+
+func (b *TaskBroker) readLocalContext(ctx context.Context, t diagnosis.Task, req diagnosis.ToolRequest) (json.RawMessage, error) {
+	inputs, e := b.ListLocalInputs()
+	if e != nil {
+		return nil, e
+	}
+	for _, m := range inputs {
+		if m.FileID != req.File || !m.Complete {
+			continue
+		}
+		// Recheck task status and ownership with the control plane on each read.
+		var current model.MaterializationManifest
+		if e = b.client.call(ctx, "materializations/"+m.MaterializationID, nil, &current); e != nil {
+			return nil, e
+		}
+		count := req.Limit
+		if count == 0 {
+			count = 20
+		}
+		identity := b.client.ManagerURL + "/" + b.client.Token + "/" + m.Owner + "/" + m.ArchiveID + "/" + m.FileID + "/" + m.ContentSHA256
+		result, e := logdata.ReadIndexedContext(ctx, filepath.Join(b.ws.RootDir, m.LocalRelativePath), filepath.Join(b.ws.BaseDir, "log-index-v1"), identity, int64(req.StartLine), count)
+		if e != nil {
+			return nil, e
+		}
+		if result.SourceSHA256 != m.ContentSHA256 {
+			return nil, errors.New("local indexed source hash mismatch")
+		}
+		return json.Marshal(map[string]any{"materialization_id": m.MaterializationID, "context": result, "notice": "Register original evidence with register_local_evidence; this local preview is not platform verification."})
+	}
+	return nil, errors.New("no complete local input: request full materialization first, or use platform read_log_context")
+}

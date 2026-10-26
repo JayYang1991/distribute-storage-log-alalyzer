@@ -175,6 +175,12 @@ func (d *Downloader) Download(ctx context.Context, ws *TaskWorkspace, manifest m
 	if e = os.Rename(targetPath+".part", targetPath); e != nil {
 		return "", e
 	}
+	// Preserve immutable source time so per-task copies reuse the sparse index.
+	var sourceSize, sourceNanos int64
+	if _, parseErr := fmt.Sscanf(manifest.SourceVersion, "%d-%d", &sourceSize, &sourceNanos); parseErr == nil && sourceNanos > 0 {
+		stamp := time.Unix(0, sourceNanos)
+		_ = os.Chtimes(targetPath, stamp, stamp)
+	}
 	_ = os.Chmod(targetPath, 0400)
 	manifestBytes, _ := json.MarshalIndent(manifest, "", "  ")
 	if e = os.WriteFile(filepath.Join(ws.ManifestsDir, manifest.MaterializationID+".json"), manifestBytes, 0600); e != nil {

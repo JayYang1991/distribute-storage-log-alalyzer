@@ -8,6 +8,7 @@ import (
 	"dist-log-analyzer/internal/model"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -23,6 +24,8 @@ func TestNativeFullAnalysisUploadsAllMatchesAndReusesComputation(t *testing.T) {
 		switch {
 		case r.URL.Path == "/api/diagnosis/client/materializations":
 			_ = json.NewEncoder(w).Encode(model.MaterializationManifest{MaterializationID: "m", JobID: "job", ArchiveID: "arc", FileID: "storage.log", SourceRelativePath: "storage.log", SourceVersion: "v1", ContentSHA256: hex.EncodeToString(h[:]), ContentSize: int64(len(content)), Complete: true, LocalRelativePath: "inputs/storage.log"})
+		case strings.HasSuffix(r.URL.Path, "/materializations/m"):
+			io.WriteString(w, "{}")
 		case strings.HasSuffix(r.URL.Path, "/m/content"):
 			requests++
 			io.WriteString(w, content)
@@ -70,6 +73,12 @@ func TestNativeFullAnalysisUploadsAllMatchesAndReusesComputation(t *testing.T) {
 		}
 		if !strings.Contains(string(raw), "native_client_reported") {
 			t.Fatal(string(raw))
+		}
+	}
+	for n := 0; n < 2; n++ {
+		raw, e := broker.readLocalContext(context.Background(), task, diagnosis.ToolRequest{Name: "read_local_log_context", File: "storage.log", StartLine: 60002, Limit: 1})
+		if e != nil || !strings.Contains(string(raw), "recovery") || !strings.Contains(string(raw), fmt.Sprintf(`"index_cache_hit":%t`, n == 1)) {
+			t.Fatalf("indexed tail context %s %v", raw, e)
 		}
 	}
 	if requests != 1 || uploads != 2 {

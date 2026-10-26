@@ -46,9 +46,9 @@ func cacheEntries(dir string) ([]cacheEntry, error) {
 		dirs = []string{root, filepath.Join(root, "cache-v2"), filepath.Join(root, "analysis-results")}
 	case "materializations":
 		dirs = []string{root, filepath.Join(root, "cache-v2"), filepath.Join(root, "analysis-results")}
-	case "log-cache-v2", "analysis-cache-v1":
+	case "log-cache-v2", "analysis-cache-v1", "log-index-v1":
 		root = filepath.Dir(dir)
-		dirs = []string{filepath.Join(root, "log-cache-v2"), filepath.Join(root, "analysis-cache-v1")}
+		dirs = []string{filepath.Join(root, "log-cache-v2"), filepath.Join(root, "analysis-cache-v1"), filepath.Join(root, "log-index-v1")}
 	}
 	var out []cacheEntry
 	for _, folder := range dirs {

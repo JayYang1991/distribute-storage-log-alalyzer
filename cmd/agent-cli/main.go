@@ -49,6 +49,8 @@ Commands:
   service run --config FILE                Windows Service Control Manager entry point
   analyze-log --input FILE --output-dir DIR [--query TEXT] [--level LEVEL]
                                           Complete local scan with cached JSONL results
+  read-log-context --input FILE --index-dir DIR --line N [--count 20]
+                                          Reuse a physical-line index for bounded context
   version
 
 Runtime credential: DIAGNOSIS_RUNTIME_TOKEN (or runtime_token_env in config).
@@ -72,6 +74,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	command := args[0]
+	if command == "read-log-context" {
+		return readLogContext(ctx, args[1:], out)
+	}
 	if command == "analyze-log" {
 		return analyzeLog(ctx, args[1:], out)
 	}

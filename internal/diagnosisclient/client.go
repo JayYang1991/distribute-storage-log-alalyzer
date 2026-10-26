@@ -803,6 +803,8 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		}()
 		reqBytes, _ := json.Marshal(req)
 		switch req.Name {
+		case "read_local_log_context":
+			return broker.readLocalContext(ctx, t, req)
 		case "run_log_analysis":
 			return broker.runLogAnalysis(ctx, t, req)
 		case "export_match_results":
