@@ -73,7 +73,7 @@ func ValidateConfig(cfg model.DiagnosisConfig) error {
 		return errors.New("debate_rounds_limit must be 0 (default 2) or 1..5")
 	}
 	if cfg.AgentTimeoutSec != 0 && (cfg.AgentTimeoutSec < 60 || cfg.AgentTimeoutSec > 86400) {
-		return errors.New("agent_timeout_sec must be 0 (default 1800s/30m) or 60..86400")
+		return errors.New("agent_timeout_sec must be 0 (default 7200s/2h) or 60..86400")
 	}
 	if cfg.JobTimeoutHours != 0 && (cfg.JobTimeoutHours < 1 || cfg.JobTimeoutHours > 72) {
 		return errors.New("job_timeout_hours must be 0 (default 8h) or 1..72")

@@ -460,6 +460,21 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		return
 	}
 	defer c.reapSessions(parent)
+	remaining := time.Until(t.Run.Deadline)
+	if !t.Run.Deadline.IsZero() && remaining <= 0 {
+		c.logf("[AgentClient] task deadline has already expired upon claim (deadline: %v, remaining: %v); aborting immediately", t.Run.Deadline, remaining)
+		failParent := parent
+		if failParent == nil || failParent.Err() != nil {
+			failParent = context.Background()
+		}
+		failCtx, failCancel := context.WithTimeout(failParent, 10*time.Second)
+		defer failCancel()
+		_ = c.call(failCtx, "fail", map[string]interface{}{"job_id": t.JobID, "issue_id": t.Issue.ID, "run_id": t.Run.ID, "error": fmt.Sprintf("task deadline already expired upon claim: %v", t.Run.Deadline)}, nil)
+		return
+	}
+	if !t.Run.Deadline.IsZero() && remaining < 2*time.Minute && t.Issue.Attempts <= 1 {
+		c.logf("[AgentClient] WARNING: remaining execution budget (%v) is critically low; possible clock skew between Manager and Client (please synchronize system clocks via NTP)", remaining.Round(time.Second))
+	}
 	ctx, cancel := context.WithDeadline(parent, t.Run.Deadline)
 	defer cancel()
 	c.logf("[AgentClient] issue %s run %s", t.Issue.ID, t.Run.ID)
@@ -951,7 +966,14 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		if len(failMsg) > 300 {
 			failMsg = failMsg[:300] + "..."
 		}
-		_ = c.call(ctx, "fail", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "error": fmt.Sprintf("执行失败: %s", failMsg)}, nil)
+		// Report failure to Manager even when the execution context deadline has already expired
+		failParent := parent
+		if failParent == nil || failParent.Err() != nil {
+			failParent = context.Background()
+		}
+		failCtx, failCancel := context.WithTimeout(failParent, 10*time.Second)
+		defer failCancel()
+		_ = c.call(failCtx, "fail", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "error": fmt.Sprintf("执行失败: %s", failMsg)}, nil)
 	}
 }
 

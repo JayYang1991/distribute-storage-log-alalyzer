@@ -234,7 +234,7 @@ func getTaskMeta(ctx context.Context) *TaskMeta {
 }
 
 func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prompt, dir string, session *nativeSession) (string, error) {
-	turnTimeout := 30 * time.Minute
+	turnTimeout := 2 * time.Hour
 	if deadline, ok := ctx.Deadline(); ok {
 		remaining := time.Until(deadline)
 		if remaining > 0 {
