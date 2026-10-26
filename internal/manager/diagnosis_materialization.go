@@ -216,6 +216,11 @@ func (s *Server) handleCreateMaterialization(w http.ResponseWriter, r *http.Requ
 				http.Error(w, "requested line window exceeds maximum of 20000 lines", http.StatusBadRequest)
 				return
 			}
+			sourceVer, err = s.remoteLogVersion(r.Context(), archive, reqFileClean)
+			if err != nil {
+				diagnosisError(w, err)
+				return
+			}
 			lines, _, readErr := s.readDiagnosisLineWindow(r.Context(), archive, reqFileClean, int(req.Selection.StartLine), count)
 			if readErr != nil {
 				diagnosisError(w, fmt.Errorf("reading file lines from worker failed: %w", readErr))
@@ -226,7 +231,11 @@ func (s *Server) handleCreateMaterialization(w http.ResponseWriter, r *http.Requ
 			}
 			contentBytes = []byte(strings.Join(lines, "\n"))
 			isComplete = false
-			sourceVer = fmt.Sprintf("%d", archive.UploadTime.Unix())
+			afterVersion, versionErr := s.remoteLogVersion(r.Context(), archive, reqFileClean)
+			if versionErr != nil || afterVersion != sourceVer {
+				http.Error(w, "source_changed during line window read", 409)
+				return
+			}
 		case "full", "":
 			req.Selection.Kind = "full"
 			stagedPath, stagedHash, stagedSize, sourceVer, err = s.stageLargeLog(r.Context(), archive, reqFileClean, j.Owner)

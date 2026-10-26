@@ -2,6 +2,8 @@ package logdata
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -165,3 +167,21 @@ func ResultBudget(dir string) int64 {
 	return budget
 }
 func Touch(path string) { now := time.Now(); _ = os.Chtimes(path, now, now) }
+
+func VerifyFile(ctx context.Context, path, expected string, size int64) bool {
+	if expected == "" {
+		return false
+	}
+	f, e := os.Open(path)
+	if e != nil {
+		return false
+	}
+	defer f.Close()
+	i, e := f.Stat()
+	if e != nil || i.Size() != size {
+		return false
+	}
+	h := sha256.New()
+	n, e := io.Copy(h, ContextReader{Ctx: ctx, Reader: f})
+	return e == nil && n == size && hex.EncodeToString(h.Sum(nil)) == expected
+}

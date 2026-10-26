@@ -22,7 +22,7 @@ func RunCached(ctx context.Context, input, dir, identity string, opts ScanOption
 	defer scanCacheMu.Unlock()
 	var result ScanResult
 	if data, e := os.ReadFile(output + ".summary"); e == nil && json.Unmarshal(data, &result) == nil && result.ScanComplete {
-		if i, e := os.Stat(output); e == nil && i.Size() == result.ResultBytes {
+		if VerifyFile(ctx, output, result.ResultSHA256, result.ResultBytes) {
 			Touch(output)
 			Touch(output + ".summary")
 			result.CacheHit = true

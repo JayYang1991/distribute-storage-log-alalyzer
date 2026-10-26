@@ -100,7 +100,7 @@ func (s *Server) stageLargeLog(ctx context.Context, a *model.LogArchive, file, o
 	defer largeLogPreparationMu.Unlock()
 	var cached largeLogCache
 	if data, e := os.ReadFile(cachePath + ".json"); e == nil && json.Unmarshal(data, &cached) == nil && cached.Size == size {
-		if i, e := os.Stat(cachePath); e == nil && i.Size() == size {
+		if logdata.VerifyFile(ctx, cachePath, cached.Hash, size) {
 			logdata.Touch(cachePath)
 			logdata.Touch(cachePath + ".json")
 			return cachePath, cached.Hash, size, version, nil
@@ -181,6 +181,35 @@ func (s *Server) stageLargeLog(ctx context.Context, a *model.LogArchive, file, o
 func (s *Server) ensureMaterializationSnapshot(ctx context.Context, j *model.DiagnosisJob, rec *model.MaterializationRecord) (string, error) {
 	dst := s.materializationDataPath(rec.Manifest.MaterializationID)
 	if i, e := os.Stat(dst); e == nil && i.Size() == rec.Manifest.ContentSize {
+		if rec.Manifest.Selection.Kind != "time_window" {
+			return dst, nil
+		}
+		if _, mapErr := os.Stat(dst + ".map"); mapErr == nil {
+			return dst, nil
+		}
+	}
+	if rec.Manifest.Selection.Kind == "time_window" {
+		a, e := s.store.GetArchive(j.ArchiveID)
+		if e != nil {
+			return "", e
+		}
+		src, sourceHash, _, version, e := s.stageLargeLog(ctx, a, rec.Manifest.SourceRelativePath, j.Owner)
+		if e != nil {
+			return "", e
+		}
+		if version != rec.Manifest.SourceVersion {
+			return "", fmt.Errorf("source_changed: time window source version")
+		}
+		sel := rec.Manifest.Selection
+		result, hash, size, e := logdata.MaterializeTimeWindow(ctx, src, dst+".matches", dst, logdata.ScanOptions{StartTime: sel.StartTime, EndTime: sel.EndTime, Timezone: sel.Timezone})
+		if e != nil {
+			return "", e
+		}
+		if result.SourceSHA256 != sourceHash || hash != rec.Manifest.ContentSHA256 || size != rec.Manifest.ContentSize {
+			os.Remove(dst)
+			os.Remove(dst + ".map")
+			return "", fmt.Errorf("source_changed: restored slice mismatch")
+		}
 		return dst, nil
 	}
 	if rec.Manifest.Selection.Kind == "full" {
@@ -206,4 +235,27 @@ func (s *Server) ensureMaterializationSnapshot(ctx context.Context, j *model.Dia
 		return "", e
 	}
 	return dst, os.WriteFile(dst, data, 0600)
+}
+
+func (s *Server) remoteLogVersion(ctx context.Context, a *model.LogArchive, file string) (string, error) {
+	endpoint := fmt.Sprintf("http://%s:%d/api/worker/storage/download-file?path=%s&extract_path=%s", a.StorageNodeIP, a.StorageNodePort, url.QueryEscape(file), url.QueryEscape(a.ExtractPath))
+	req, e := http.NewRequestWithContext(ctx, "HEAD", endpoint, nil)
+	if e != nil {
+		return "", e
+	}
+	req.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
+	client := s.controlClient
+	if client == nil {
+		client = http.DefaultClient
+	}
+	resp, e := client.Do(req)
+	if e != nil {
+		return "", e
+	}
+	defer resp.Body.Close()
+	version := resp.Header.Get("X-File-Version")
+	if resp.StatusCode != 200 || version == "" {
+		return "", fmt.Errorf("worker source version unavailable: HTTP %d", resp.StatusCode)
+	}
+	return version, nil
 }

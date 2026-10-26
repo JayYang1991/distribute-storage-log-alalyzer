@@ -2,6 +2,7 @@ package manager
 
 import (
 	"context"
+	"dist-log-analyzer/internal/logdata"
 	"dist-log-analyzer/internal/model"
 	"io"
 	"os"
@@ -46,5 +47,36 @@ func TestLargeLogSnapshotsBeyond500MiB(t *testing.T) {
 	}
 	if _, _, _, _, e = s.stageLargeLog(context.Background(), a, "../outside.log", "alice"); e == nil {
 		t.Fatal("unsafe path accepted")
+	}
+}
+
+func TestTimeWindowSnapshotRestoresPhysicalMap(t *testing.T) {
+	s, _ := diagnosisServer(t)
+	root := t.TempDir()
+	_ = os.WriteFile(filepath.Join(root, "log"), []byte("2026-10-26 10:00:00 first\n2026-10-26 11:00:00 outside\n2026-10-26 10:00:01 last\n"), 0600)
+	a := &model.LogArchive{ID: "slice-archive", ExtractPath: root}
+	if e := s.store.SaveArchive(a); e != nil {
+		t.Fatal(e)
+	}
+	src, _, _, version, e := s.stageLargeLog(context.Background(), a, "log", "alice")
+	if e != nil {
+		t.Fatal(e)
+	}
+	dst := s.materializationDataPath("mat-slice")
+	sel := model.MaterializationSelection{Kind: "time_window", StartTime: "2026-10-26T10:00:00Z", EndTime: "2026-10-26T10:00:01Z"}
+	_, hash, size, e := logdata.MaterializeTimeWindow(context.Background(), src, dst+".matches", dst, logdata.ScanOptions{StartTime: sel.StartTime, EndTime: sel.EndTime})
+	if e != nil {
+		t.Fatal(e)
+	}
+	original, _ := os.ReadFile(dst + ".map")
+	_ = os.Remove(dst + ".map")
+	rec := &model.MaterializationRecord{Manifest: model.MaterializationManifest{MaterializationID: "mat-slice", SourceRelativePath: "log", SourceVersion: version, ContentSHA256: hash, ContentSize: size, Selection: sel}}
+	_, e = s.ensureMaterializationSnapshot(context.Background(), &model.DiagnosisJob{ArchiveID: a.ID, Owner: "alice"}, rec)
+	if e != nil {
+		t.Fatal(e)
+	}
+	restored, e := os.ReadFile(dst + ".map")
+	if e != nil || string(restored) != string(original) {
+		t.Fatalf("physical map not restored %v", e)
 	}
 }
