@@ -4785,13 +4785,21 @@ th.sortable-th.sorted-desc .sort-indicator {
 /* ================= 性能火焰图 (Flame Graph) 专属样式 ================= */
 
 .flame-row {
-  position: relative;
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  min-width: 600px;
   height: 20px;
-  margin-bottom: 1px;
+  will-change: top;
+}
+
+.flame-animated .flame-row {
+  transition: top 0.22s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .flame-block {
   position: absolute;
+  top: 0;
   height: 19px;
   box-sizing: border-box;
   border-radius: 2px;

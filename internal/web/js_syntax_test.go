@@ -168,3 +168,17 @@ func TestJavaScript_ChartGroupAdjustGuards(t *testing.T) {
 	}
 	t.Logf("✔ 前端图表分组与微调看护用例 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_FlameSwitchPerf 看护 perf 火焰图/冰柱模式切换零 DOM 重构、原地坐标位移与事件委托防卡顿
+func TestJavaScript_FlameSwitchPerf(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("本地环境未安装 Node.js，跳过火焰图切换看护测试")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_flame_switch_perf.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 火焰图/冰柱模式切换看护失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 火焰图/冰柱模式切换看护测试通过:\n%s", string(output))
+}

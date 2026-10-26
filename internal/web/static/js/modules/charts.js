@@ -7192,6 +7192,7 @@ print(json.dumps(result))
   // ================= 性能火焰图 (Flame Graph) 渲染引擎 =================
 
   activeFlamegraph: null,
+  _flameColorCache: {},
 
   renderFlameGraph(flameData) {
     if (!flameData || !flameData.root) {
@@ -7200,6 +7201,8 @@ print(json.dumps(result))
       return;
     }
 
+    this._flameColorCache = {};
+
     this.activeFlamegraph = {
       data: flameData,
       currentRoot: flameData.root,
@@ -7207,7 +7210,10 @@ print(json.dumps(result))
       searchKw: "",
     };
 
-    // 重置搜索框
+    // 重置切换按钮文字与搜索框
+    const btn = document.getElementById("btn-flame-toggle-view");
+    if (btn) btn.innerText = "❄️ 切换冰柱模式";
+
     const searchInp = document.getElementById("chart-flame-search-input");
     if (searchInp) searchInp.value = "";
     const searchBadge = document.getElementById("chart-flame-search-badge");
@@ -7217,13 +7223,59 @@ print(json.dumps(result))
     this.renderFlameHotFuncsTable(flameData.top_functions || []);
   },
 
+  setupFlameEvents(viewport) {
+    if (!viewport || viewport._flameEventsAttached) return;
+    viewport._flameEventsAttached = true;
+
+    // 单击块：下钻缩放调用栈
+    viewport.addEventListener("click", (e) => {
+      const block = e.target.closest(".flame-block");
+      if (!block || !block._flameNode) return;
+      e.stopPropagation();
+      const state = this.activeFlamegraph;
+      if (!state) return;
+      state.currentRoot = block._flameNode;
+      this.drawFlameGraph();
+    });
+
+    // 鼠标移入块：显示提示
+    viewport.addEventListener("mouseover", (e) => {
+      const block = e.target.closest(".flame-block");
+      if (block && block._flameNode) {
+        this.showFlameTooltip(e, block._flameNode);
+      }
+    });
+
+    // 鼠标移动：跟随提示位置
+    viewport.addEventListener("mousemove", (e) => {
+      this.moveFlameTooltip(e);
+    });
+
+    // 鼠标移出：隐藏提示
+    viewport.addEventListener("mouseout", (e) => {
+      const related = e.relatedTarget;
+      if (!related || !related.closest || !related.closest(".flame-block")) {
+        this.hideFlameTooltip();
+      }
+    });
+
+    // 离开视口：确保隐藏提示
+    viewport.addEventListener("mouseleave", () => {
+      this.hideFlameTooltip();
+    });
+  },
+
   drawFlameGraph() {
     const state = this.activeFlamegraph;
     if (!state || !state.data || !state.currentRoot) return;
 
     const viewport = document.getElementById("chart-flamegraph-viewport");
     if (!viewport) return;
+
+    // 重绘时禁用平滑过渡，确保缩放与重置时立即精准渲染
+    viewport.classList.remove("flame-animated");
     viewport.innerHTML = "";
+    this.setupFlameEvents(viewport);
 
     const currentRoot = state.currentRoot;
     const isIcicle = state.isIcicle;
@@ -7249,41 +7301,39 @@ print(json.dumps(result))
     traverse(currentRoot, 0, 0, 100);
 
     const maxDepth = levels.length;
-    viewport.style.height = `${Math.max(280, maxDepth * 22 + 40)}px`;
+    const canvasHeight = Math.max(280, maxDepth * 21 + 24);
+    viewport.style.height = `${canvasHeight}px`;
 
     const fragment = document.createDocumentFragment();
 
     for (let d = 0; d < maxDepth; d++) {
       const rowItems = levels[d] || [];
       const yIdx = isIcicle ? d : (maxDepth - 1 - d);
-      const topPx = yIdx * 21;
+      const topPx = yIdx * 21 + 12;
+
+      const rowEl = document.createElement("div");
+      rowEl.className = "flame-row";
+      rowEl.setAttribute("data-depth", String(d));
+      rowEl.style.top = `${topPx}px`;
 
       for (const item of rowItems) {
         const el = document.createElement("div");
         el.className = "flame-block";
         el.style.left = `${item.leftPct}%`;
         el.style.width = `${Math.max(item.widthPct, 0.08)}%`;
-        el.style.top = `${topPx}px`;
         el.style.backgroundColor = this.getFlameColor(item.node.name, item.node.module);
         el.innerText = item.node.name;
         el.title = `${item.node.name} (${item.node.value.toLocaleString()} 样本, ${item.node.percent}%)`;
+        el._flameNode = item.node;
 
         if (searchKw && item.node.name.toLowerCase().includes(searchKw)) {
           el.classList.add("highlight");
         }
 
-        el.addEventListener("click", (e) => {
-          e.stopPropagation();
-          state.currentRoot = item.node;
-          this.drawFlameGraph();
-        });
-
-        el.addEventListener("mouseenter", (e) => this.showFlameTooltip(e, item.node));
-        el.addEventListener("mousemove", (e) => this.moveFlameTooltip(e));
-        el.addEventListener("mouseleave", () => this.hideFlameTooltip());
-
-        fragment.appendChild(el);
+        rowEl.appendChild(el);
       }
+
+      fragment.appendChild(rowEl);
     }
 
     viewport.appendChild(fragment);
@@ -7302,6 +7352,11 @@ print(json.dumps(result))
   },
 
   getFlameColor(name, module) {
+    if (!this._flameColorCache) this._flameColorCache = {};
+    const key = `${name}:${module || ""}`;
+    if (this._flameColorCache[key]) {
+      return this._flameColorCache[key];
+    }
     let hash = 0;
     for (let i = 0; i < name.length; i++) {
       hash = name.charCodeAt(i) + ((hash << 5) - hash);
@@ -7324,7 +7379,9 @@ print(json.dumps(result))
       s = 78 + (Math.abs(hash) % 18);
       l = 46 + (Math.abs(hash >> 2) % 12);
     }
-    return `hsl(${h}, ${s}%, ${l}%)`;
+    const color = `hsl(${h}, ${s}%, ${l}%)`;
+    this._flameColorCache[key] = color;
+    return color;
   },
 
   showFlameTooltip(e, node) {
@@ -7369,13 +7426,59 @@ print(json.dumps(result))
   },
 
   toggleFlameViewDirection() {
-    if (!this.activeFlamegraph) return;
-    this.activeFlamegraph.isIcicle = !this.activeFlamegraph.isIcicle;
+    const state = this.activeFlamegraph;
+    if (!state) return;
+    state.isIcicle = !state.isIcicle;
+    const isIcicle = state.isIcicle;
+
     const btn = document.getElementById("btn-flame-toggle-view");
     if (btn) {
-      btn.innerText = this.activeFlamegraph.isIcicle ? "🔥 切换火焰模式" : "❄️ 切换冰柱模式";
+      btn.innerText = isIcicle ? "🔥 切换火焰模式" : "❄️ 切换冰柱模式";
     }
-    this.drawFlameGraph();
+
+    const viewport = document.getElementById("chart-flamegraph-viewport");
+    if (!viewport) return;
+
+    const rows = viewport.querySelectorAll(".flame-row");
+    const maxDepth = rows.length;
+    if (maxDepth === 0) {
+      this.drawFlameGraph();
+      return;
+    }
+
+    // 启用 CSS 硬件加速过渡动画，实现丝滑切换且无需重构全量 DOM
+    viewport.classList.add("flame-animated");
+
+    rows.forEach((row) => {
+      const d = parseInt(row.getAttribute("data-depth") || "0", 10);
+      const yIdx = isIcicle ? d : (maxDepth - 1 - d);
+      row.style.top = `${yIdx * 21 + 12}px`;
+    });
+
+    // 智能滚动：冰柱模式聚焦顶部根节点，火焰模式聚焦底部根调用栈
+    if (viewport.scrollHeight > viewport.clientHeight) {
+      viewport.scrollTo({
+        top: isIcicle ? 0 : (viewport.scrollHeight - viewport.clientHeight),
+        behavior: "smooth",
+      });
+    }
+  },
+
+  updateFlameHighlights() {
+    const state = this.activeFlamegraph;
+    if (!state) return;
+    const kw = state.searchKw;
+    const viewport = document.getElementById("chart-flamegraph-viewport");
+    if (!viewport) return;
+    const blocks = viewport.querySelectorAll(".flame-block");
+    blocks.forEach((el) => {
+      const node = el._flameNode;
+      if (node && kw && node.name.toLowerCase().includes(kw)) {
+        el.classList.add("highlight");
+      } else {
+        el.classList.remove("highlight");
+      }
+    });
   },
 
   onFlameSearchInput(e) {
@@ -7403,7 +7506,7 @@ print(json.dumps(result))
         badge.innerText = `命中 ${matchedCount} 节点，累计自身采样: ${matchedSamples.toLocaleString()} (${pct}%)`;
       }
     }
-    this.drawFlameGraph();
+    this.updateFlameHighlights();
   },
 
   clearFlameSearch() {
@@ -7414,7 +7517,7 @@ print(json.dumps(result))
     }
     const badge = document.getElementById("chart-flame-search-badge");
     if (badge) badge.innerText = "";
-    this.drawFlameGraph();
+    this.updateFlameHighlights();
   },
 
   toggleFlameHotFuncsDrawer() {
