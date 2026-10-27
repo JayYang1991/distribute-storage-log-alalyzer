@@ -378,10 +378,7 @@ func (r *singleFileActiveRun) execute(runCtx context.Context) {
 			r.mgr.removeActiveDedup(r.run.DeduplicationKey, r.run.RunID)
 		}
 
-		// 4. 关闭 executionDone 通道，通知外部 shutdown 等待者
-		close(r.executionDone)
-
-		// 严格在 executionDone 关闭并释放全部资源后记录一次端到端 total 耗时
+		// 4. 在释放资源后记录端到端耗时；完成信号与管理器清理在同一临界区发布。
 		if r.server != nil {
 			if sfm := r.server.getSingleFileMetrics(); sfm != nil {
 				if snap := r.Snapshot(); snap != nil && !snap.CreatedAt.IsZero() {
@@ -392,7 +389,9 @@ func (r *singleFileActiveRun) execute(runCtx context.Context) {
 
 		// 5. 在关闭 executionDone 并释放全部资源后，触发终态检查与完成淘汰 (此时本任务已被标记为非执行态，受 completion cap 约束)
 		if r.mgr != nil {
-			r.mgr.notifyRunCompleted()
+			r.mgr.notifyRunCompleted(r)
+		} else {
+			close(r.executionDone)
 		}
 	}()
 
@@ -805,9 +804,12 @@ func (m *SingleFileRunManager) saveRun(snap *model.SingleFileAIRun) error {
 	return nil
 }
 
-func (m *SingleFileRunManager) notifyRunCompleted() {
+func (m *SingleFileRunManager) notifyRunCompleted(run *singleFileActiveRun) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	// Waiters that observe executionDone and then read activeRuns cannot race
+	// ahead of retention cleanup. Pruning also sees this run as non-executing.
+	close(run.executionDone)
 	m.pruneExpiredAndOverCapLocked()
 }
 
