@@ -265,6 +265,36 @@
       }
     },
 
+    updateNewDiagnosisArchiveBanner() {
+      const banner = el("ma-new-archive-banner");
+      const nameEl = el("ma-new-archive-name");
+      const idEl = el("ma-new-archive-id");
+      const tagEl = el("ma-new-archive-tag");
+      if (!banner) return;
+      const archiveID = this.currentDiagnosisArchiveID || this.currentArchiveId || (this.sreDiagnosisContext && this.sreDiagnosisContext.archiveID) || (this.workflowAIContext && this.workflowAIContext.archiveID) || "";
+      if (archiveID) {
+        banner.style.background = "rgba(14, 165, 233, 0.08)";
+        banner.style.border = "1px solid rgba(14, 165, 233, 0.25)";
+        if (nameEl) nameEl.textContent = this.currentArchiveName || archiveID;
+        if (idEl) idEl.textContent = `(${archiveID})`;
+        if (tagEl) {
+          tagEl.textContent = "已自动绑定该归档";
+          tagEl.style.color = "#0284c7";
+          tagEl.style.background = "rgba(14, 165, 233, 0.15)";
+        }
+      } else {
+        banner.style.background = "rgba(148, 163, 184, 0.08)";
+        banner.style.border = "1px solid rgba(148, 163, 184, 0.2)";
+        if (nameEl) nameEl.textContent = "无归档关联";
+        if (idEl) idEl.textContent = "";
+        if (tagEl) {
+          tagEl.textContent = "通用协同模式";
+          tagEl.style.color = "var(--text-muted)";
+          tagEl.style.background = "rgba(148, 163, 184, 0.15)";
+        }
+      }
+    },
+
     toggleNewDiagnosisForm(forceState) {
       const card = el("ma-new-diagnosis-card");
       if (!card) return;
@@ -275,6 +305,7 @@
       if (show) {
         this.populateSquadDispatchOptions();
         this.detectAndFillArchiveTimeWindow();
+        this.updateNewDiagnosisArchiveBanner();
         el("wf-ai-symptom-input")?.focus();
       }
     },
@@ -695,7 +726,8 @@
       }
       if (timeEl) {
         const timeStr = job.created_at ? new Date(job.created_at).toLocaleString() : "";
-        timeEl.textContent = `· ID: ${job.id} ${timeStr ? "· " + timeStr : ""}`;
+        const arcInfo = job.archive_id ? ` · 📦 归档: ${job.archive_id}` : " · (通用协同)";
+        timeEl.textContent = `· ID: ${job.id}${arcInfo} ${timeStr ? "· " + timeStr : ""}`;
       }
     },
 
@@ -907,6 +939,7 @@
 
     async loadArchiveMultiAgentHistory(archiveID, showNewForm = false) {
       if (!archiveID) archiveID = this.currentDiagnosisArchiveID || this.currentArchiveId;
+      this.updateNewDiagnosisArchiveBanner();
       try {
         this.setMultiAgentMessage("正在加载诊断历史与小队任务记录...");
         
@@ -921,7 +954,8 @@
           promises.push(Promise.resolve([]));
         }
 
-        promises.push(this.multiAgentRequest("squad-tasks").catch(e => {
+        const squadPath = archiveID ? `squad-tasks?archive_id=${encodeURIComponent(archiveID)}` : "squad-tasks";
+        promises.push(this.multiAgentRequest(squadPath).catch(e => {
           return [];
         }));
 
@@ -1072,8 +1106,12 @@
           btnStart.textContent = "⏳ 派发任务中...";
         }
         try {
+          const archiveID = this.currentDiagnosisArchiveID || this.currentArchiveId || (this.sreDiagnosisContext && this.sreDiagnosisContext.archiveID) || (this.workflowAIContext && this.workflowAIContext.archiveID) || "";
           const body = {
             squad_id: squadId,
+            archive_id: archiveID,
+            window_start: (el("ma-window-start")?.value || "").trim(),
+            window_end: (el("ma-window-end")?.value || "").trim(),
             title: symptom.length > 50 ? symptom.slice(0, 50) + "..." : symptom,
             description: symptom,
             priority: Number(el("ma-priority")?.value || 0)
@@ -1085,7 +1123,7 @@
           this.toggleNewDiagnosisForm(false);
           this.switchWorkbenchSubTab("active");
           await this.openSquadWorkbench(job.id);
-          await this.loadArchiveMultiAgentHistory(this.currentDiagnosisArchiveID || this.currentArchiveId);
+          await this.loadArchiveMultiAgentHistory(archiveID);
         } catch (error) {
           if (this.showToast) this.showToast("派发小队任务失败: " + error.message, "danger");
           else alert("派发小队任务失败: " + error.message);

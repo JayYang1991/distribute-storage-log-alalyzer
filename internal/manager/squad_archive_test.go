@@ -171,3 +171,106 @@ func TestSquadArchiveRealClientPrefetchBeforeAgent(t *testing.T) {
 		t.Fatalf("missing persisted download: %v", err)
 	}
 }
+
+func TestSquadArchiveTaskIsolationAndContextInheritance(t *testing.T) {
+	s, _ := squadServer(t)
+
+	dirA := filepath.Join(t.TempDir(), "alpha")
+	dirB := filepath.Join(t.TempDir(), "beta")
+	_ = os.MkdirAll(dirA, 0700)
+	_ = os.MkdirAll(dirB, 0700)
+	_ = s.store.SaveArchive(&model.LogArchive{ID: "archive-alpha", Status: "ready", ExtractPath: dirA})
+	_ = s.store.SaveArchive(&model.LogArchive{ID: "archive-beta", Status: "ready", ExtractPath: dirB})
+
+	// 1. Create task for archive-alpha with window times
+	wA := diagnosisRequest(s, "POST", "squad-tasks", "admin-token", map[string]interface{}{
+		"squad_id":     "delivery",
+		"title":        "task for alpha",
+		"description":  "alpha desc",
+		"archive_id":   "archive-alpha",
+		"window_start": "2026-10-27 10:00:00",
+		"window_end":   "2026-10-27 11:00:00",
+		"priority":     2,
+	})
+	if wA.Code != 201 {
+		t.Fatalf("create task A failed: %d %s", wA.Code, wA.Body)
+	}
+	var jobA model.DiagnosisJob
+	if err := json.Unmarshal(wA.Body.Bytes(), &jobA); err != nil {
+		t.Fatal(err)
+	}
+	if jobA.ArchiveID != "archive-alpha" || jobA.WindowStart != "2026-10-27 10:00:00" || jobA.WindowEnd != "2026-10-27 11:00:00" || jobA.Priority != 2 {
+		t.Fatalf("job A context mismatch: %+v", jobA)
+	}
+
+	// 2. Create task for archive-beta
+	wB := diagnosisRequest(s, "POST", "squad-tasks", "admin-token", map[string]interface{}{
+		"squad_id":    "delivery",
+		"title":       "task for beta",
+		"description": "beta desc",
+		"archive_id":  "archive-beta",
+	})
+	if wB.Code != 201 {
+		t.Fatalf("create task B failed: %d %s", wB.Code, wB.Body)
+	}
+	var jobB model.DiagnosisJob
+	if err := json.Unmarshal(wB.Body.Bytes(), &jobB); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. Test isolation via GET squad-tasks?archive_id=...
+	reqA := httptest.NewRequest("GET", "/api/diagnosis/squad-tasks?archive_id=archive-alpha", nil)
+	reqA.Header.Set("Authorization", "Bearer admin-token")
+	recA := httptest.NewRecorder()
+	s.handleDiagnosis(recA, reqA)
+	if recA.Code != 200 {
+		t.Fatalf("query A failed: %d", recA.Code)
+	}
+	var listA []map[string]interface{}
+	if err := json.Unmarshal(recA.Body.Bytes(), &listA); err != nil {
+		t.Fatal(err)
+	}
+	if len(listA) != 1 || listA[0]["id"] != jobA.ID {
+		t.Fatalf("expected only task A in archive-alpha query, got: %+v", listA)
+	}
+
+	reqB := httptest.NewRequest("GET", "/api/diagnosis/squad-tasks?archive_id=archive-beta", nil)
+	reqB.Header.Set("Authorization", "Bearer admin-token")
+	recB := httptest.NewRecorder()
+	s.handleDiagnosis(recB, reqB)
+	if recB.Code != 200 {
+		t.Fatalf("query B failed: %d", recB.Code)
+	}
+	var listB []map[string]interface{}
+	if err := json.Unmarshal(recB.Body.Bytes(), &listB); err != nil {
+		t.Fatal(err)
+	}
+	if len(listB) != 1 || listB[0]["id"] != jobB.ID {
+		t.Fatalf("expected only task B in archive-beta query, got: %+v", listB)
+	}
+
+	// 4. Test global query returns both
+	reqAll := httptest.NewRequest("GET", "/api/diagnosis/squad-tasks", nil)
+	reqAll.Header.Set("Authorization", "Bearer admin-token")
+	recAll := httptest.NewRecorder()
+	s.handleDiagnosis(recAll, reqAll)
+	if recAll.Code != 200 {
+		t.Fatalf("query all failed: %d", recAll.Code)
+	}
+	var listAll []map[string]interface{}
+	if err := json.Unmarshal(recAll.Body.Bytes(), &listAll); err != nil {
+		t.Fatal(err)
+	}
+	foundA, foundB := false, false
+	for _, it := range listAll {
+		if it["id"] == jobA.ID {
+			foundA = true
+		}
+		if it["id"] == jobB.ID {
+			foundB = true
+		}
+	}
+	if !foundA || !foundB {
+		t.Fatalf("expected global query to contain both jobs, got: %+v", listAll)
+	}
+}

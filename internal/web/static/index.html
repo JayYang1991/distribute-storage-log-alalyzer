@@ -3047,6 +3047,16 @@
               </div>
               <div class="card-body" style="padding: 12px 14px;">
                 <div style="display: flex; flex-direction: column; gap: 10px;">
+                  <!-- 当前关联日志归档包信息提示栏 -->
+                  <div id="ma-new-archive-banner" style="display: flex; align-items: center; justify-content: space-between; background: rgba(14, 165, 233, 0.08); border: 1px solid rgba(14, 165, 233, 0.25); border-radius: 6px; padding: 6px 12px; font-size: 12px;">
+                    <span style="display: flex; align-items: center; gap: 6px; color: var(--text-primary);">
+                      <span>📦 关联日志归档:</span>
+                      <strong id="ma-new-archive-name" style="color: #0284c7;">--</strong>
+                      <span id="ma-new-archive-id" style="font-size: 11px; color: var(--text-muted); font-family: monospace;"></span>
+                    </span>
+                    <span id="ma-new-archive-tag" style="font-size: 11px; padding: 2px 8px; border-radius: 4px; background: rgba(14, 165, 233, 0.15); color: #0284c7; font-weight: 500;">自动绑定</span>
+                  </div>
+
                   <!-- 执行主体 / 派发指定小队选择器 -->
                   <div style="background: rgba(99, 102, 241, 0.06); padding: 8px 12px; border-radius: var(--radius-sm); border: 1px solid rgba(99, 102, 241, 0.2);">
                     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">

@@ -15,6 +15,7 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 	if len(parts) == 1 {
 		switch r.Method {
 		case http.MethodGet:
+			archiveFilter := strings.TrimSpace(r.URL.Query().Get("archive_id"))
 			jobs, err := s.store.ListDiagnoses()
 			if err != nil {
 				diagnosisError(w, err)
@@ -24,6 +25,9 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 			for n := len(jobs) - 1; n >= 0 && len(out) < 100; n-- {
 				j := jobs[n]
 				if j.Kind != "squad" || !s.canViewDiagnosis(u, &j) {
+					continue
+				}
+				if archiveFilter != "" && j.ArchiveID != archiveFilter {
 					continue
 				}
 				out = append(out, map[string]interface{}{"id": j.ID, "archive_id": j.ArchiveID, "title": j.Symptom, "squad": j.Squad, "status": j.Issues[0].Status, "phase": j.Issues[0].Phase, "created_at": j.CreatedAt})
@@ -36,6 +40,8 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 				Title       string `json:"title"`
 				Description string `json:"description"`
 				Priority    int    `json:"priority"`
+				WindowStart string `json:"window_start,omitempty"`
+				WindowEnd   string `json:"window_end,omitempty"`
 			}
 			if err := diagnosisDecode(w, r, &body); err != nil {
 				diagnosisError(w, err)
@@ -69,6 +75,8 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 				return
 			}
 			job.Priority = body.Priority
+			job.WindowStart = strings.TrimSpace(body.WindowStart)
+			job.WindowEnd = strings.TrimSpace(body.WindowEnd)
 			key := r.Header.Get("Idempotency-Key")
 			if len(key) > 128 {
 				http.Error(w, "idempotency key too long", 400)
