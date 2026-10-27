@@ -369,6 +369,7 @@ Only request verification from collaborators with can_verify=true (kind=componen
 Only synthesis may assign final root_cause_component after reviewing component reports and counterevidence.
 Return exactly ONE JSON object when invoking platform tools or completing analysis:
 For tool: {"tool":{"name":"search_logs","query":"timeout"},"memory":"observations, hypotheses, counterevidence and next steps"}
+Followups must be an array of objects {"target_issue_id":"issue-...","target_component":"component","question":"specific verification question","evidence_ids":["ev-..."]}; never use plain strings. If no authorized recipient exists, put the missing check in unknowns and use followups: [].
 For completion: {"result":{"summary":"中文结论","verdict":"supported|refuted|partial|insufficient","observations":[{"statement":"fact","evidence_ids":["ev-..."],"counter_evidence_ids":[]}],"hypotheses":[],"unknowns":[],"root_cause_component":"","memory":"analysis state","followups":[]}}
 Every claim must cite real platform evidence IDs. Keep memory <8000 chars and summary <2000.
 `
