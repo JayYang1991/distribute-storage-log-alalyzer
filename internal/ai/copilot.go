@@ -18,6 +18,7 @@ type CopilotTurn = model.AICopilotTurn
 
 // CopilotSession 维护单次归档日志或具体文件的交互式追问上下文会话
 type CopilotSession struct {
+	memoryRevision uint64
 	Key            string                             `json:"key"` // username:archiveID 或 username:archiveID:filePath
 	ArchiveID      string                             `json:"archive_id"`
 	FilePath       string                             `json:"file_path,omitempty"`
@@ -31,6 +32,8 @@ type CopilotSession struct {
 
 // CopilotManager 负责管理所有归档与单文件排障多轮会话 (支持持久化、TTL、LRU 与全场景预算治理)
 type CopilotManager struct {
+	requestMu   sync.Mutex
+	requests    map[string]*copilotRequestGate
 	scope       string // Entry point namespace for archive-level sessions.
 	mu          sync.RWMutex
 	store       *store.Store
@@ -213,6 +216,11 @@ func (cm *CopilotManager) GetOrCreateFileSession(username, archiveID, filePath s
 	cm.mu.Lock()
 	defer cm.mu.Unlock()
 
+	return cloneCopilotSession(cm.getOrCreateFileSessionLocked(username, archiveID, filePath))
+}
+
+func (cm *CopilotManager) getOrCreateFileSessionLocked(username, archiveID, filePath string) *CopilotSession {
+
 	sKey := cm.SessionKey(username, archiveID, filePath)
 	sess, ok := cm.sessions[sKey]
 	if !ok {
@@ -305,6 +313,10 @@ func (cm *CopilotManager) appendMessage(username, archiveID string, role, conten
 func (cm *CopilotManager) AppendTurn(username, archiveID, filePath string, turn CopilotTurn) {
 	cm.mu.Lock()
 	defer cm.mu.Unlock()
+	cm.appendTurnLocked(username, archiveID, filePath, turn)
+}
+
+func (cm *CopilotManager) appendTurnLocked(username, archiveID, filePath string, turn CopilotTurn) {
 
 	sKey := cm.SessionKey(username, archiveID, filePath)
 	sess, ok := cm.sessions[sKey]
@@ -331,6 +343,8 @@ func (cm *CopilotManager) AppendTurn(username, archiveID, filePath string, turn 
 		turn.EstimatedTokens = GetDefaultTokenSpecManager().EstimateTokens(turn.UserMessage + turn.AssistantAnswer + strings.Join(turn.ReActTraces, ""))
 	}
 
+	turn.ReActTraces = append([]string(nil), turn.ReActTraces...)
+	sess.memoryRevision++
 	sess.Turns = append(sess.Turns, turn)
 	sess.Messages = append(sess.Messages, model.AICopilotMessage{
 		Role:      "user",
@@ -395,6 +409,10 @@ func (cm *CopilotManager) GetRollingSummary(username, archiveID, filePath string
 func (cm *CopilotManager) SetRollingSummary(username, archiveID, filePath, summary string) {
 	cm.mu.Lock()
 	defer cm.mu.Unlock()
+	cm.setRollingSummaryLocked(username, archiveID, filePath, summary)
+}
+
+func (cm *CopilotManager) setRollingSummaryLocked(username, archiveID, filePath, summary string) {
 
 	sKey := cm.SessionKey(username, archiveID, filePath)
 	sess, ok := cm.sessions[sKey]
@@ -447,7 +465,13 @@ func (cm *CopilotManager) SetStateMachine(username, archiveID, filePath string, 
 	}
 	cm.mu.Lock()
 	defer cm.mu.Unlock()
+	cm.setStateMachineLocked(username, archiveID, filePath, sm)
+}
 
+func (cm *CopilotManager) setStateMachineLocked(username, archiveID, filePath string, sm *model.TroubleshootingStateMachine) {
+	if sm == nil {
+		return
+	}
 	sKey := cm.SessionKey(username, archiveID, filePath)
 	sess, ok := cm.sessions[sKey]
 	if !ok {
@@ -463,7 +487,10 @@ func (cm *CopilotManager) SetStateMachine(username, archiveID, filePath string, 
 		cm.sessions[sKey] = sess
 		cm.touchKeyLocked(sKey)
 	}
-	sess.StateMachine = sm
+	if sess.StateMachine != nil && sm.Version <= sess.StateMachine.Version {
+		return
+	}
+	sess.StateMachine = cloneCopilotState(sm)
 	sess.UpdatedAt = time.Now()
 
 	if cm.store != nil {
@@ -617,6 +644,11 @@ func (cm *CopilotManager) AsyncUpdateRollingSummary(username, archiveID, filePat
 		return
 	}
 
+	ticket, snapshot := cm.captureSession(username, archiveID, filePath)
+	if len(snapshot.Turns) == 0 || len(snapshot.Turns) != len(turns) {
+		return
+	}
+	turns = cloneCopilotTurns(turns)
 	go func() {
 		var excludedItems []string
 		var suspectedItems []string
@@ -665,7 +697,7 @@ func (cm *CopilotManager) AsyncUpdateRollingSummary(username, archiveID, filePat
 		}
 
 		summary := strings.TrimSpace(sb.String())
-		cm.SetRollingSummary(username, archiveID, filePath, summary)
+		cm.setSummaryIfCurrent(ticket, username, archiveID, filePath, summary)
 	}()
 }
 
@@ -786,6 +818,11 @@ func (cm *CopilotManager) AsyncUpdateTroubleshootingStateMachine(
 	client *Client,
 	lastTurn CopilotTurn,
 ) {
+	ticket, snapshot := cm.captureSession(username, archiveID, filePath)
+	if n := len(snapshot.Turns); n == 0 || lastTurn.TurnID != "" && snapshot.Turns[n-1].TurnID != lastTurn.TurnID {
+		return
+	}
+	prevSM := snapshot.StateMachine
 	go func() {
 		defer func() {
 			if r := recover(); r != nil {
@@ -794,7 +831,6 @@ func (cm *CopilotManager) AsyncUpdateTroubleshootingStateMachine(
 		}()
 
 		// 1. 获取上一版状态机作为比对基准
-		prevSM := cm.GetStateMachine(username, archiveID, filePath)
 		prevJSON := "{}"
 		if prevSM != nil {
 			if data, err := json.Marshal(prevSM); err == nil {
@@ -900,7 +936,7 @@ func (cm *CopilotManager) AsyncUpdateTroubleshootingStateMachine(
 		nextSM.UpdatedAt = time.Now()
 
 		// 5. 保存到会话内存与 Store (版本冲突或异常时静默丢弃，零报错零阻塞)
-		cm.SetStateMachine(username, archiveID, filePath, nextSM)
+		cm.setStateIfCurrent(ticket, username, archiveID, filePath, nextSM)
 	}()
 }
 
@@ -937,6 +973,12 @@ func (cm *CopilotManager) StreamCopilotChatForUser(
 		return fmt.Errorf("未配置外部大模型服务 (BaseURL)，无法启动 AI Copilot 对话")
 	}
 
+	release, acquireErr := cm.acquireConversation(ctx, username, archiveID, "")
+	if acquireErr != nil {
+		return acquireErr
+	}
+	defer release()
+	ticket, _ := cm.captureSession(username, archiveID, "")
 	// 1. 读取归档与诊断报告事实
 	report, err := s.GetReport(archiveID)
 	if err != nil || report == nil {
@@ -1212,7 +1254,12 @@ func (cm *CopilotManager) StreamCopilotChatForUser(
 			EstimatedTokens: tokenMgr.EstimateTokens(trimmedUserMsg + fullAnswer + strings.Join(reactTraces, "")),
 			Timestamp:       time.Now(),
 		}
-		cm.AppendTurn(username, archiveID, "", newTurn)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !cm.appendTurnIfCurrent(ticket, username, archiveID, "", newTurn) {
+			return nil
+		}
 		allTurns := cm.GetFileTurns(username, archiveID, "")
 		cm.AsyncUpdateTroubleshootingStateMachine(username, archiveID, "", client, newTurn)
 		cm.AsyncUpdateRollingSummary(username, archiveID, "", allTurns)

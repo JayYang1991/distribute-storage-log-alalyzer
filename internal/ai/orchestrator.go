@@ -37,6 +37,7 @@ type IdempotencyRecord struct {
 
 // ActiveRun 运行中的任务实例
 type ActiveRun struct {
+	memoryTicket copilotSessionTicket
 	mu           sync.RWMutex
 	RunID        string
 	SessionID    string
@@ -456,6 +457,9 @@ func (co *CopilotOrchestrator) CreateAndStartRunWithOptions(
 		subscribers: make([]chan model.CopilotSSEEvent, 0, 2),
 	}
 
+	if co.aiSvc.archiveCopilot != nil {
+		activeRun.memoryTicket, _ = co.aiSvc.archiveCopilot.captureSession(username, req.ArchiveID, "")
+	}
 	co.runs[runID] = activeRun
 	co.activeSessions[sessionID] = runID
 	if idempotencyKey != "" {
@@ -728,7 +732,7 @@ func (co *CopilotOrchestrator) executeRunPipeline(
 			validated, _ := json.Marshal(proposal)
 			memoryAnswer += "\n[服务端核验动作与候选目录] " + string(validated)
 		}
-		co.aiSvc.archiveCopilot.AppendTurn(run.Username, archive.ID, "", CopilotTurn{
+		co.aiSvc.archiveCopilot.appendTurnIfCurrent(run.memoryTicket, run.Username, archive.ID, "", CopilotTurn{
 			UserMessage: req.Message, AssistantAnswer: memoryAnswer,
 		})
 	}

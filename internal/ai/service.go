@@ -1182,6 +1182,15 @@ func (s *Service) StreamSingleFileChat(
 		return fmt.Errorf("未配置外部大模型服务地址 (BaseURL)，请在系统【AI 设置】中配置可用的大模型服务")
 	}
 
+	s.mu.RLock()
+	copilotMgr := s.copilot
+	s.mu.RUnlock()
+	release, acquireErr := copilotMgr.acquireConversation(ctx, username, req.ArchiveID, req.FilePath)
+	if acquireErr != nil {
+		return acquireErr
+	}
+	defer release()
+	ticket, _ := copilotMgr.captureSession(username, req.ArchiveID, req.FilePath)
 	tokenMgr := GetDefaultTokenSpecManager()
 	spec := client.resolveModelSpec(ctx)
 
@@ -1192,10 +1201,6 @@ func (s *Service) StreamSingleFileChat(
 	if safeInputBudget < 1024 {
 		safeInputBudget = 1024
 	}
-
-	s.mu.RLock()
-	copilotMgr := s.copilot
-	s.mu.RUnlock()
 
 	extractPath := ""
 	if req.ArchiveID != "" && s.store != nil {
@@ -1441,7 +1446,12 @@ func (s *Service) StreamSingleFileChat(
 			EstimatedTokens: tokenMgr.EstimateTokens(req.Question + fullAnswer + strings.Join(reactTraces, "")),
 			Timestamp:       time.Now(),
 		}
-		copilotMgr.AppendTurn(username, req.ArchiveID, req.FilePath, newTurn)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !copilotMgr.appendTurnIfCurrent(ticket, username, req.ArchiveID, req.FilePath, newTurn) {
+			return nil
+		}
 		allTurns := copilotMgr.GetFileTurns(username, req.ArchiveID, req.FilePath)
 		copilotMgr.AsyncUpdateTroubleshootingStateMachine(username, req.ArchiveID, req.FilePath, client, newTurn)
 		copilotMgr.AsyncUpdateRollingSummary(username, req.ArchiveID, req.FilePath, allTurns)

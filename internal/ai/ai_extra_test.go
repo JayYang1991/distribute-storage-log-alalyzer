@@ -31,21 +31,18 @@ func TestNoiseIndex_EnsureNormMap(t *testing.T) {
 
 func TestCopilotManager_GetOrCreateSession(t *testing.T) {
 	cm := NewCopilotManager()
-
-	sess1 := cm.getOrCreateSession("user1", "arc1")
-	if sess1 == nil || sess1.ArchiveID != "arc1" {
-		t.Fatalf("failed to create session: %+v", sess1)
+	first := cm.getOrCreateSession("user1", "arc1")
+	if first == nil || first.ArchiveID != "arc1" {
+		t.Fatalf("failed to create: %+v", first)
 	}
-
-	sess2 := cm.getOrCreateSession("user1", "arc1")
-	if sess1 != sess2 {
-		t.Error("expected same session instance for identical user and archive")
+	cm.AppendTurn("user1", "arc1", "", CopilotTurn{UserMessage: "question", AssistantAnswer: "answer"})
+	second := cm.getOrCreateSession("user1", "arc1")
+	if first == second || first.Key != second.Key || len(first.Turns) != 0 || len(second.Turns) != 1 {
+		t.Fatal("session reads must be detached snapshots of the same conversation")
 	}
-
 	cm.ClearSessionForUser("user1", "arc1")
-	sess3 := cm.getOrCreateSession("user1", "arc1")
-	if sess1 == sess3 {
-		t.Error("expected new session instance after clearing session")
+	if third := cm.getOrCreateSession("user1", "arc1"); len(third.Turns) != 0 {
+		t.Fatal("cleared conversation retained turns")
 	}
 }
 

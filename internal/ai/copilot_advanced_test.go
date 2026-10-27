@@ -104,19 +104,22 @@ func TestCopilot_AsyncRollingSummary(t *testing.T) {
 
 	turns := []CopilotTurn{
 		{
-			UserMessage: "检查网络",
+			UserMessage:     "检查网络",
 			AssistantAnswer: "已排除网络问题，心跳正常 (osd.0#L120)。",
 		},
 		{
-			UserMessage: "检查物理磁盘",
+			UserMessage:     "检查物理磁盘",
 			AssistantAnswer: "排查发现 /dev/nvme0n1 写入延迟严重超时达到 1500ms (osd.2#L58)。",
 		},
 		{
-			UserMessage: "下一步排查什么？",
+			UserMessage:     "下一步排查什么？",
 			AssistantAnswer: "建议排查 NVMe 控制器锁竞争异常。",
 		},
 	}
 
+	for _, turn := range turns {
+		cm.AppendTurn("user1", "arc1", "ceph.log", turn)
+	}
 	cm.AsyncUpdateRollingSummary("user1", "arc1", "ceph.log", turns)
 
 	// 等待后台异步提取
