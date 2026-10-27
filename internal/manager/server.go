@@ -32,6 +32,7 @@ type Server struct {
 	ha                  *HAManager
 	aiSvc               *ai.Service
 	sessions            sync.Map // token -> SessionInfo (兼容量化兼容 string)
+	apiTokens           sync.Map // tokenHash -> *model.APIToken (自动化脚本独立凭证快速检索缓存)
 	server              *http.Server
 	staticFS            http.FileSystem
 	httpClient          *http.Client
@@ -187,6 +188,16 @@ func NewServer(cfg *config.Config, s *store.Store, staticFS http.FileSystem) *Se
 		}
 	}
 	srv.singleFileRunMgr = NewSingleFileRunManager(srv)
+	// 预加载所有有效 API Token 到内存缓存
+	if s != nil {
+		if tokens, err := s.ListAPITokens(); err == nil {
+			for _, tok := range tokens {
+				if tok.Status == "active" {
+					srv.apiTokens.Store(tok.TokenHash, tok)
+				}
+			}
+		}
+	}
 	if aiService != nil && aiService.GetOrchestrator() != nil {
 		aiService.GetOrchestrator().SetDiffService(&serverDiffAdapter{srv: srv})
 		aiService.GetOrchestrator().SetArchiveSearchService(&serverArchiveSearch{srv: srv})
@@ -294,6 +305,8 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/users/change-password", s.handleUserChangePassword)
 	mux.HandleFunc("/api/users/", s.handleUserItem)
 	mux.HandleFunc("/api/permissions", s.handlePermissions)
+	mux.HandleFunc("/api/tokens", s.handleAPITokens)
+	mux.HandleFunc("/api/tokens/", s.handleAPITokenItem)
 
 	// 集群与节点管理
 	mux.HandleFunc("/api/nodes", s.handleNodes)

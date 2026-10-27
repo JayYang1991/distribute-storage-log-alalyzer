@@ -606,6 +606,7 @@ func (s *Server) handleAuditModules(w http.ResponseWriter, r *http.Request) {
 		{"name": "服务分类", "actions": []string{"新增分类", "修改分类", "删除分类"}},
 		{"name": "预处理清洗", "actions": []string{"新增预处理规则", "修改预处理规则", "删除预处理规则"}},
 		{"name": "AI知识库", "actions": []string{"新增术语", "修改术语", "删除术语", "批量导入术语", "新增业务流程", "修改业务流程", "删除业务流程", "更新AI知识库", "更新模型配置"}},
+		{"name": "Token管理", "actions": []string{"创建Token", "删除Token", "启用Token", "吊销Token"}},
 		{"name": "认证授权", "actions": []string{"用户登录", "退出登录"}},
 	}
 	w.Header().Set("Content-Type", "application/json")

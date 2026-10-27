@@ -38,6 +38,7 @@ var (
 	bucketSingleAICache       = []byte("single_file_ai_cache")
 	bucketCopilotSessions     = []byte("copilot_sessions")
 	bucketSingleAIRuns        = []byte("single_ai_runs")
+	bucketAPITokens           = []byte("api_tokens")
 )
 
 type ClusterArchiveStats struct {
@@ -72,7 +73,7 @@ func NewStore(cfg *config.Config) (*Store, error) {
 
 	// 初始化各 bucket
 	err = db.Update(func(tx *bolt.Tx) error {
-		for _, b := range [][]byte{bucketUsers, bucketNodes, bucketArchives, bucketRules, bucketReports, bucketSettings, bucketAlarms, bucketDecommissionedNodes, bucketPreprocessRules, bucketChartScripts, bucketExtractScripts, bucketTools, bucketShares, bucketCategories, bucketMetaStats, bucketConfigProfiles, bucketAuditLogs, bucketUpgradeLogs, bucketSingleAICache, bucketCopilotSessions, bucketSingleAIRuns} {
+		for _, b := range [][]byte{bucketUsers, bucketNodes, bucketArchives, bucketRules, bucketReports, bucketSettings, bucketAlarms, bucketDecommissionedNodes, bucketPreprocessRules, bucketChartScripts, bucketExtractScripts, bucketTools, bucketShares, bucketCategories, bucketMetaStats, bucketConfigProfiles, bucketAuditLogs, bucketUpgradeLogs, bucketSingleAICache, bucketCopilotSessions, bucketSingleAIRuns, bucketAPITokens} {
 			if _, err := tx.CreateBucketIfNotExists(b); err != nil {
 				return err
 			}

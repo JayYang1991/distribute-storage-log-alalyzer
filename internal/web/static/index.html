@@ -290,6 +290,39 @@
               </div>
             </div>
           </div>
+
+          <!-- API Token 凭证管理 Card -->
+          <div class="card" style="margin-top: 16px;">
+            <div class="card-header">
+              <span class="card-title">🔑 自动化脚本 API Token 凭证管理</span>
+              <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                <button class="btn btn-primary btn-sm" onclick="app.openCreateTokenModal();">➕ 创建自动化 Token</button>
+              </div>
+            </div>
+            <div class="card-body">
+              <div style="font-size: 13px; color: var(--text-secondary); margin-bottom: 12px; line-height: 1.6;">
+                API Token 是专供 CI/CD 流水线、自动化运维脚本对接系统的独立凭证。<strong>Token 不与任何用户绑定，单独命名</strong>并在操作审计日志中以自身名字记录，支持精细化控制允许的操作（如上传日志、查看日志等）与独立存储空间配额。
+              </div>
+              <div class="table-responsive">
+                <table id="table-api-tokens">
+                  <thead>
+                    <tr>
+                      <th>Token 独立名称</th>
+                      <th>允许操作权限</th>
+                      <th>凭证安全前缀</th>
+                      <th>存储配额</th>
+                      <th>状态</th>
+                      <th>有效期限</th>
+                      <th>最后调用</th>
+                      <th>说明用途</th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
         </section>
 
         <!-- 4. 日志归档与文件 Tab -->
@@ -2245,6 +2278,127 @@
             <button type="submit" class="btn btn-primary" id="btn-submit-edit-user">💾 保存修改</button>
           </div>
         </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- 模态框: 创建自动化 API Token -->
+  <div class="modal-overlay" id="modal-create-token" style="display: none;">
+    <div class="modal-content" style="max-width: 620px;">
+      <div class="modal-header">
+        <h3 class="modal-title">🔑 创建自动化 API Token 凭证</h3>
+        <button class="modal-close" onclick="app.closeModal('modal-create-token')">&times;</button>
+      </div>
+      <div class="modal-body">
+        <form id="form-create-token" onsubmit="event.preventDefault(); app.submitCreateToken();">
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+            <div class="form-group">
+              <label class="form-label">Token 独立名称 * <span style="font-size: 11px; color: var(--text-muted);">(独立命名，审计以此名记录)</span></label>
+              <input type="text" class="form-control" id="token-name" required placeholder="如: ci-pipeline-uploader" pattern="^[a-zA-Z0-9_-]{2,64}$" title="2-64位字母、数字、下划线或连字符">
+            </div>
+            <div class="form-group">
+              <label class="form-label">有效期限</label>
+              <select class="form-control" id="token-expiry-select">
+                <option value="30" selected>30 天</option>
+                <option value="90">90 天</option>
+                <option value="180">180 天</option>
+                <option value="365">1 年 (365天)</option>
+                <option value="0">永久有效 (无过期时间)</option>
+              </select>
+            </div>
+          </div>
+
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+            <div class="form-group">
+              <label class="form-label">上传存储配额上限</label>
+              <select class="form-control" id="token-quota-select">
+                <option value="0">无限制</option>
+                <option value="1073741824">1 GB</option>
+                <option value="5368709120">5 GB</option>
+                <option value="10737418240" selected>10 GB</option>
+                <option value="53687091200">50 GB</option>
+                <option value="107374182400">100 GB</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label">用途说明 (可选)</label>
+              <input type="text" class="form-control" id="token-desc" placeholder="如: Jenkins 每日构建自动上传日志">
+            </div>
+          </div>
+
+          <div class="form-group">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-wrap: wrap; gap: 6px;">
+              <label class="form-label" style="margin-bottom: 0;">精细化操作权限控制 <span style="color: #ef4444; font-size: 11px;">* (至少选择一项)</span></label>
+              <div style="display: flex; gap: 4px;" id="token-perm-quick-btns">
+                <button type="button" class="btn btn-secondary btn-xs" onclick="app.applyTokenPreset('ci_upload')">CI仅上传</button>
+                <button type="button" class="btn btn-secondary btn-xs" onclick="app.applyTokenPreset('read_only')">只读查询</button>
+                <button type="button" class="btn btn-secondary btn-xs" onclick="app.applyTokenPreset('pipeline')">流水线全能</button>
+                <button type="button" class="btn btn-secondary btn-xs" onclick="app.applyTokenPreset('all')">全选</button>
+                <button type="button" class="btn btn-secondary btn-xs" onclick="app.applyTokenPreset('none')">清空</button>
+              </div>
+            </div>
+            <div id="token-perms-wrapper" style="background: rgba(15, 23, 42, 0.45); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px; max-height: 220px; overflow-y: auto;">
+              <!-- 细分权限复选框容器 -->
+            </div>
+          </div>
+
+          <div class="modal-footer" style="padding: 14px 0 0 0;">
+            <button type="button" class="btn btn-secondary" onclick="app.closeModal('modal-create-token')">取消</button>
+            <button type="submit" class="btn btn-primary" id="btn-submit-create-token">🔑 生成 API Token</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- 模态框: Token 创建结果展示 (仅展示一次明文及对接示例) -->
+  <div class="modal-overlay" id="modal-token-result" style="display: none;">
+    <div class="modal-content" style="max-width: 680px;">
+      <div class="modal-header">
+        <h3 class="modal-title" style="color: #4ade80;">🎉 API Token 创建成功</h3>
+        <button class="modal-close" onclick="app.closeModal('modal-token-result')">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div style="background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.4); border-radius: var(--radius-sm); padding: 12px 14px; margin-bottom: 16px;">
+          <div style="font-weight: 600; color: #f87171; font-size: 13px; display: flex; align-items: center; gap: 6px;">
+            ⚠️ 关键安全提示：该 Token 明文仅展示此一次！
+          </div>
+          <div style="font-size: 12px; color: var(--text-secondary); margin-top: 4px; line-height: 1.5;">
+            出于系统安全考虑，服务端仅持久化存储其哈希摘要。关闭此窗口后将无法再次查看该明文，请立即复制并妥善保存在您的 CI/CD 密钥库（如 Jenkins Credentials / GitHub Secrets）中。
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" style="font-weight: 600;">Token 独立名称: <span id="token-result-name" style="color: #38bdf8;"></span></label>
+          <div style="display: flex; gap: 8px;">
+            <input type="text" class="form-control" id="token-result-value" readonly style="font-family: monospace; font-size: 13px; background: #080c14; color: #4ade80; border-color: #22c55e;">
+            <button type="button" class="btn btn-primary btn-sm" onclick="app.copyTokenResult('token-result-value')" style="white-space: nowrap;">📋 复制 Token</button>
+          </div>
+        </div>
+
+        <div style="margin-top: 18px;">
+          <label class="form-label" style="font-weight: 600; color: var(--text-primary); margin-bottom: 6px;">🚀 自动化脚本对接调用示例 (Shell / cURL):</label>
+          
+          <div style="margin-bottom: 12px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+              <span style="font-size: 12px; color: #38bdf8; font-weight: 500;">示例 1: CI/CD 上传日志压缩包</span>
+              <button type="button" class="btn btn-secondary btn-xs" onclick="app.copyTokenResult('token-curl-upload')">复制命令</button>
+            </div>
+            <pre id="token-curl-upload" style="background: #080c14; border: 1px solid #1e293b; padding: 10px 12px; border-radius: var(--radius-sm); font-size: 11px; line-height: 1.5; color: #94a3b8; overflow-x: auto; white-space: pre-wrap; margin: 0;"></pre>
+          </div>
+
+          <div>
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+              <span style="font-size: 12px; color: #38bdf8; font-weight: 500;">示例 2: 自动化查询与检索日志归档</span>
+              <button type="button" class="btn btn-secondary btn-xs" onclick="app.copyTokenResult('token-curl-list')">复制命令</button>
+            </div>
+            <pre id="token-curl-list" style="background: #080c14; border: 1px solid #1e293b; padding: 10px 12px; border-radius: var(--radius-sm); font-size: 11px; line-height: 1.5; color: #94a3b8; overflow-x: auto; white-space: pre-wrap; margin: 0;"></pre>
+          </div>
+        </div>
+
+        <div class="modal-footer" style="padding: 16px 0 0 0; margin-top: 16px;">
+          <button type="button" class="btn btn-primary" onclick="app.closeModal('modal-token-result')">我已妥善保存，关闭</button>
+        </div>
       </div>
     </div>
   </div>

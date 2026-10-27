@@ -111,10 +111,30 @@ func (s *Store) CalculateUserStorageUsage(username string) (int64, error) {
 	return totalSize, err
 }
 
-// CheckUserQuota 校验用户存储配额 (优先利用缓存字段，避免无谓磁盘遍历)
+// CheckUserQuota 校验用户或独立 Token 存储配额 (优先利用缓存字段，避免无谓磁盘遍历)
 func (s *Store) CheckUserQuota(username string, incomingSize int64) error {
 	user, err := s.GetUserByUsername(username)
 	if err != nil {
+		// 若用户不存在，检查是否为独立 API Token 身份
+		tok, tokErr := s.GetAPITokenByName(username)
+		if tokErr == nil && tok != nil {
+			if tok.SpaceQuotaBytes <= 0 {
+				return nil // 无限制
+			}
+			usage := tok.UsedStorageBytes
+			if usage == 0 {
+				if actual, err := s.CalculateUserStorageUsage(username); err == nil && actual > 0 {
+					usage = actual
+					tok.UsedStorageBytes = actual
+					_ = s.SaveAPIToken(tok)
+				}
+			}
+			if usage+incomingSize > tok.SpaceQuotaBytes {
+				return fmt.Errorf("存储空间配额不足: 当前使用 %.2f MB, 尝试增加 %.2f MB, 配额上限 %.2f MB",
+					float64(usage)/(1024*1024), float64(incomingSize)/(1024*1024), float64(tok.SpaceQuotaBytes)/(1024*1024))
+			}
+			return nil
+		}
 		return err
 	}
 	if user.SpaceQuotaBytes <= 0 {
@@ -136,17 +156,26 @@ func (s *Store) CheckUserQuota(username string, incomingSize int64) error {
 	return nil
 }
 
-// AdjustUserStorageUsage 增量更新用户的已用存储空间 (O(1) 操作，零磁盘 I/O)
+// AdjustUserStorageUsage 增量更新用户或独立 Token 的已用存储空间 (O(1) 操作，零磁盘 I/O)
 func (s *Store) AdjustUserStorageUsage(username string, deltaBytes int64) error {
 	u, err := s.GetUserByUsername(username)
-	if err != nil || u == nil {
-		return err
+	if err == nil && u != nil {
+		u.UsedStorageBytes += deltaBytes
+		if u.UsedStorageBytes < 0 {
+			u.UsedStorageBytes = 0
+		}
+		return s.SaveUser(u)
 	}
-	u.UsedStorageBytes += deltaBytes
-	if u.UsedStorageBytes < 0 {
-		u.UsedStorageBytes = 0
+	// 尝试作为独立 API Token 处理
+	tok, err := s.GetAPITokenByName(username)
+	if err == nil && tok != nil {
+		tok.UsedStorageBytes += deltaBytes
+		if tok.UsedStorageBytes < 0 {
+			tok.UsedStorageBytes = 0
+		}
+		return s.SaveAPIToken(tok)
 	}
-	return s.SaveUser(u)
+	return err
 }
 
 // ================= 用户数据存取 =================

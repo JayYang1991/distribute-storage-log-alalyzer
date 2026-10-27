@@ -17,6 +17,7 @@ import (
 const (
 	RoleAdmin = "admin"
 	RoleUser  = "user"
+	RoleToken = "token"
 )
 
 // 细分权限常量定义
@@ -103,22 +104,57 @@ type User struct {
 	ID                    string    `json:"id"`
 	Username              string    `json:"username"`
 	PasswordHash          string    `json:"password_hash"`
-	Role                  string    `json:"role"`                    // admin | user
+	Role                  string    `json:"role"`                    // admin | user | token
 	SpaceQuotaBytes       int64     `json:"space_quota_bytes"`       // 存储空间配额（字节），0为不限
 	UsedStorageBytes      int64     `json:"used_storage_bytes"`      // 已使用空间
-	Status                string    `json:"status"`                  // active | disabled
+	Status                string    `json:"status"`                  // active | disabled | revoked
 	DisplayName           string    `json:"display_name"`            // 真实姓名/昵称
 	Email                 string    `json:"email"`                   // 联系邮箱
 	Remark                string    `json:"remark"`                  // 备注说明
 	Permissions           []string  `json:"permissions"`             // 细分权限列表
 	ArchiveCopilotVisible bool      `json:"archive_copilot_visible"` // 针对当前用户的归档列表 Copilot 按钮可视性 (动态鉴权结果)
+	IsAPIToken            bool      `json:"is_api_token,omitempty"` // 是否为独立 API Token 凭证
+	TokenID               string    `json:"token_id,omitempty"`     // 关联的 Token ID
+	TokenName             string    `json:"token_name,omitempty"`   // 关联的 Token 名称
+	TokenPermissions      []string  `json:"token_permissions,omitempty"` // Token 授予的细分权限
 	CreatedAt             time.Time `json:"created_at"`
 	UpdatedAt             time.Time `json:"updated_at"`
+}
+
+// APIToken 自动化脚本/CI/CD 独立访问凭证实体（不与任何用户绑定，独立命名与审计）
+type APIToken struct {
+	ID               string     `json:"id"`
+	Name             string     `json:"name"`                        // 凭证名称 (唯一标识，如 "ci-uploader")
+	Token            string     `json:"token,omitempty"`             // 明文Token（仅创建/重置时返回一次，不持久化）
+	TokenHash        string     `json:"token_hash"`                  // SHA-256 哈希值（用于持久化索引与安全比对）
+	TokenPrefix      string     `json:"token_prefix"`                // 前缀摘要展示，例如 "dlat_a1b2...9f"
+	Permissions      []string   `json:"permissions"`                 // 允许执行的操作权限列表
+	SpaceQuotaBytes  int64      `json:"space_quota_bytes"`           // 上传日志存储配额（字节，0 为不限）
+	UsedStorageBytes int64      `json:"used_storage_bytes"`          // 该 Token 归档使用的存储空间
+	Description      string     `json:"description"`                 // 用途说明
+	Status           string     `json:"status"`                      // active | revoked
+	ExpiresAt        *time.Time `json:"expires_at,omitempty"`        // 过期时间，nil 表示不过期
+	LastUsedAt       *time.Time `json:"last_used_at,omitempty"`      // 最后调用时间
+	CreatedAt        time.Time  `json:"created_at"`
+	CreatedBy        string     `json:"created_by"`                  // 创建者用户名
 }
 
 // HasPermission 判断用户是否具备某个细分权限
 func (u *User) HasPermission(perm string) bool {
 	if u == nil {
+		return false
+	}
+	// 如果是独立 API Token 主体，必须严格依据其授予的权限列表校验，绝不走管理员全通或普通用户默认通逻辑
+	if u.Role == RoleToken || u.IsAPIToken {
+		perms := u.TokenPermissions
+		if len(perms) == 0 {
+			perms = u.Permissions
+		}
+		for _, p := range perms {
+			if p == perm || p == "*" {
+				return true
+			}
+		}
 		return false
 	}
 	// 超级管理员拥有全量所有权限
@@ -144,6 +180,15 @@ func (u *User) HasPermission(perm string) bool {
 func (u *User) CanDeleteArchive(archiveOwner string) bool {
 	if u == nil {
 		return false
+	}
+	if u.Role == RoleToken || u.IsAPIToken {
+		if !u.HasPermission(PermArchiveDelete) {
+			return false
+		}
+		if archiveOwner != "" && u.Username == archiveOwner {
+			return true
+		}
+		return u.HasPermission("*")
 	}
 	if u.Role == RoleAdmin {
 		return true

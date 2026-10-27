@@ -1260,6 +1260,8 @@
     } catch (e) {
       console.error(e);
     }
+    // 同步加载自动化脚本 API Token 凭证列表
+    this.loadAPITokens();
   },
 
   renderUsers() {
@@ -1916,6 +1918,285 @@
         btn.disabled = false;
         btn.textContent = "💾 保存修改";
       }
+    }
+  },
+
+  // ================= 自动化脚本 API Token 凭证管理 =================
+
+  async loadAPITokens() {
+    try {
+      const res = await this.api("/api/tokens");
+      if (res.ok) {
+        this.apiTokens = await res.json();
+        this.renderAPITokens();
+      }
+    } catch (e) {
+      console.error("加载 API Token 列表失败:", e);
+    }
+  },
+
+  renderAPITokens() {
+    const tbody = document.querySelector("#table-api-tokens tbody");
+    if (!tbody) return;
+    tbody.innerHTML = "";
+
+    if (!this.apiTokens || this.apiTokens.length === 0) {
+      const emptyTr = document.createElement("tr");
+      emptyTr.innerHTML = `
+        <td colspan="9" style="text-align: center; color: var(--text-muted); padding: 24px; font-size: 13px;">
+          暂无自动化 API Token 凭证。点击右上角【➕ 创建自动化 Token】可为 CI/CD 流水线或自动化脚本生成独立凭证。
+        </td>
+      `;
+      tbody.appendChild(emptyTr);
+      return;
+    }
+
+    const permLabelMap = {};
+    if (Array.isArray(this.permissionDefs)) {
+      this.permissionDefs.forEach(p => { permLabelMap[p.key] = p.label; });
+    }
+
+    this.apiTokens.forEach(tok => {
+      const tr = document.createElement("tr");
+      const quotaStr = tok.space_quota_bytes > 0
+        ? (tok.space_quota_bytes / (1024 * 1024)).toFixed(0) + " MB"
+        : '<span style="color: var(--text-muted);">不限</span>';
+
+      // 权限标签徽章
+      let permsHtml = '';
+      if (tok.permissions && tok.permissions.includes('*')) {
+        permsHtml = '<span class="badge" style="background: rgba(239, 68, 68, 0.15); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.3);">全量权限 (*)</span>';
+      } else if (tok.permissions && tok.permissions.length > 0) {
+        const displayed = tok.permissions.slice(0, 3).map(p => {
+          const lbl = permLabelMap[p] || p;
+          return `<span class="badge badge-info" style="font-size: 11px; margin-right: 4px;">${this.escape(lbl)}</span>`;
+        }).join('');
+        const moreCount = tok.permissions.length - 3;
+        permsHtml = displayed + (moreCount > 0 ? `<span class="badge badge-secondary" style="font-size: 10px;" title="${tok.permissions.slice(3).join(', ')}">+${moreCount}</span>` : '');
+      } else {
+        permsHtml = '<span style="color: var(--text-muted);">无权限</span>';
+      }
+
+      // 状态
+      const statusHtml = tok.status === 'active'
+        ? '<span class="badge badge-success">生效中</span>'
+        : '<span class="badge badge-danger">已吊销</span>';
+
+      // 过期时间
+      let expiryHtml = '<span style="color: var(--text-muted);">永久有效</span>';
+      if (tok.expires_at) {
+        const expDate = new Date(tok.expires_at);
+        const isExpired = expDate.getTime() < Date.now();
+        const dateStr = expDate.toISOString().slice(0, 10);
+        expiryHtml = isExpired
+          ? `<span style="color: #ef4444; font-weight: 500;" title="${tok.expires_at}">已过期 (${dateStr})</span>`
+          : `<span style="color: var(--text-normal);" title="${tok.expires_at}">${dateStr}</span>`;
+      }
+
+      // 最后调用
+      let lastUsedHtml = '<span style="color: var(--text-muted);">从未使用</span>';
+      if (tok.last_used_at) {
+        const lastDate = new Date(tok.last_used_at);
+        lastUsedHtml = `<span style="font-size: 12px; color: var(--text-normal);">${lastDate.toISOString().replace('T', ' ').slice(0, 16)}</span>`;
+      }
+
+      tr.innerHTML = `
+        <td><strong style="color: var(--text-primary); font-family: monospace;">${this.escape(tok.name)}</strong></td>
+        <td>${permsHtml}</td>
+        <td><code style="font-size: 12px; color: #38bdf8;">${this.escape(tok.token_prefix || '—')}</code></td>
+        <td>${quotaStr}</td>
+        <td>${statusHtml}</td>
+        <td>${expiryHtml}</td>
+        <td>${lastUsedHtml}</td>
+        <td style="max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${this.escape(tok.description || '')}">${this.escape(tok.description || '—')}</td>
+        <td>
+          <div style="display: flex; gap: 6px;">
+            ${tok.status === 'active'
+              ? `<button class="btn btn-warning btn-xs" onclick="app.toggleRevokeToken('${tok.id}', 'revoke');">吊销</button>`
+              : `<button class="btn btn-success btn-xs" onclick="app.toggleRevokeToken('${tok.id}', 'enable');">启用</button>`
+            }
+            <button class="btn btn-danger btn-xs" onclick="app.deleteAPIToken('${tok.id}', '${this.escape(tok.name)}');">删除</button>
+          </div>
+        </td>
+      `;
+      tbody.appendChild(tr);
+    });
+  },
+
+  openCreateTokenModal() {
+    const nameEl = document.getElementById("token-name");
+    if (nameEl) nameEl.value = "";
+    const descEl = document.getElementById("token-desc");
+    if (descEl) descEl.value = "";
+    const quotaEl = document.getElementById("token-quota-select");
+    if (quotaEl) quotaEl.value = "10737418240";
+    const expiryEl = document.getElementById("token-expiry-select");
+    if (expiryEl) expiryEl.value = "30";
+
+    this.renderPermissionCheckboxes('token', ['archive:upload']);
+    this.openModal("modal-create-token");
+  },
+
+  applyTokenPreset(preset) {
+    const checkboxes = document.querySelectorAll(".token-perm-checkbox");
+    checkboxes.forEach(cb => {
+      if (preset === 'all') {
+        cb.checked = true;
+      } else if (preset === 'none') {
+        cb.checked = false;
+      } else if (preset === 'ci_upload') {
+        cb.checked = cb.value === 'archive:upload';
+      } else if (preset === 'read_only') {
+        cb.checked = ['archive:view', 'search:query', 'diff:view'].includes(cb.value);
+      } else if (preset === 'pipeline') {
+        cb.checked = ['archive:upload', 'archive:view', 'search:query', 'diff:view'].includes(cb.value);
+      }
+    });
+  },
+
+  async submitCreateToken() {
+    const nameEl = document.getElementById("token-name");
+    const name = nameEl ? nameEl.value.trim() : "";
+    if (!name) {
+      alert("请输入 Token 独立名称");
+      return;
+    }
+    const descEl = document.getElementById("token-desc");
+    const desc = descEl ? descEl.value.trim() : "";
+    const quotaEl = document.getElementById("token-quota-select");
+    const quota = quotaEl ? parseInt(quotaEl.value, 10) : 0;
+    const expiryEl = document.getElementById("token-expiry-select");
+    const expiresInDays = expiryEl ? parseInt(expiryEl.value, 10) : 0;
+
+    const checkboxes = document.querySelectorAll(".token-perm-checkbox:checked");
+    const permissions = Array.from(checkboxes).map(cb => cb.value);
+
+    if (permissions.length === 0) {
+      alert("请至少选择一项允许的操作权限");
+      return;
+    }
+
+    const btn = document.getElementById("btn-submit-create-token");
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "正在生成安全凭证...";
+    }
+
+    try {
+      const res = await this.api("/api/tokens", "POST", {
+        name: name,
+        description: desc,
+        space_quota_bytes: quota,
+        expires_in_days: expiresInDays,
+        permissions: permissions
+      });
+
+      if (!res.ok) {
+        const errText = await res.text();
+        throw new Error(errText);
+      }
+
+      const tokenData = await res.json();
+      this.closeModal("modal-create-token");
+      this.loadAPITokens();
+      this.showTokenResultModal(tokenData);
+    } catch (e) {
+      alert("创建 API Token 失败: " + e.message);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "🔑 生成 API Token";
+      }
+    }
+  },
+
+  showTokenResultModal(tokenData) {
+    const nameEl = document.getElementById("token-result-name");
+    if (nameEl) nameEl.textContent = tokenData.name;
+    const valEl = document.getElementById("token-result-value");
+    if (valEl) valEl.value = tokenData.token;
+
+    const origin = window.location.origin;
+    const curlUpload = `curl -X POST "${origin}/api/archives/upload" \\
+  -H "Authorization: Bearer ${tokenData.token}" \\
+  -F "file=@/path/to/dist-logs.tar.gz" \\
+  -F "target_node_id=auto" \\
+  -F "tags=CI-Build-${new Date().toISOString().slice(0, 10)}" \\
+  -F "remark=CI流水线自动化归档"`;
+
+    const curlList = `curl -s "${origin}/api/archives" \\
+  -H "Authorization: Bearer ${tokenData.token}"`;
+
+    const preUpload = document.getElementById("token-curl-upload");
+    if (preUpload) preUpload.textContent = curlUpload;
+    const preList = document.getElementById("token-curl-list");
+    if (preList) preList.textContent = curlList;
+
+    this.openModal("modal-token-result");
+  },
+
+  copyTokenResult(elementId) {
+    const el = document.getElementById(elementId);
+    if (!el) return;
+    const text = el.value || el.textContent;
+    if (!text) return;
+    navigator.clipboard.writeText(text).then(() => {
+      if (typeof this.showToast === 'function') {
+        this.showToast("已成功复制到剪贴板！", "success");
+      } else {
+        alert("✔ 已复制到剪贴板！");
+      }
+    }).catch(err => {
+      alert("复制失败，请手动选取复制: " + err);
+    });
+  },
+
+  async toggleRevokeToken(id, action) {
+    const actionName = action === 'revoke' ? '吊销' : '重新启用';
+    const ok = await this.confirmModal({
+      title: `${actionName} API Token`,
+      message: `确定要${actionName}该 API Token 凭证吗？`,
+      description: action === 'revoke' ? '⚠️ 吊销后，使用该 Token 的自动化脚本与 CI/CD 流水线将立即失去接口访问权限。' : '启用后该 Token 将恢复有效。',
+      type: action === 'revoke' ? 'warning' : 'primary',
+      confirmText: `确定${actionName}`,
+      cancelText: '取消'
+    });
+    if (!ok) return;
+
+    try {
+      const res = await this.api(`/api/tokens/${id}/${action}`, "POST");
+      if (!res.ok) {
+        const err = await res.text();
+        throw new Error(err);
+      }
+      this.showToast(`Token 已成功${actionName}！`, "success");
+      this.loadAPITokens();
+    } catch (e) {
+      alert(`${actionName}失败: ` + e.message);
+    }
+  },
+
+  async deleteAPIToken(id, name) {
+    const ok = await this.confirmModal({
+      title: "删除 API Token",
+      message: `确定要彻底删除 API Token【<strong style="color: #f87171;">${this.escape(name)}</strong>】吗？`,
+      description: "⚠️ 警告：删除后该 Token 记录将被彻底移除，不可恢复！",
+      type: "danger",
+      confirmText: "确定删除",
+      cancelText: "取消"
+    });
+    if (!ok) return;
+
+    try {
+      const res = await this.api(`/api/tokens/${id}`, "DELETE");
+      if (!res.ok) {
+        const err = await res.text();
+        throw new Error(err);
+      }
+      this.showToast(`API Token【${name}】已成功删除！`, "success");
+      this.loadAPITokens();
+    } catch (e) {
+      alert("删除失败: " + e.message);
     }
   },
 

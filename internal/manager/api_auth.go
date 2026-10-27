@@ -3,8 +3,10 @@ package manager
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net"
@@ -39,9 +41,69 @@ func (s *Server) startSessionCleanup(ctx context.Context) {
 	}
 }
 
+// authenticateAPIToken 校验独立 API Token 凭证有效性
+func (s *Server) authenticateAPIToken(tokenStr string) (*model.User, error) {
+	if tokenStr == "" {
+		return nil, errors.New("token is empty")
+	}
+	// 计算 SHA-256 哈希
+	h := sha256.Sum256([]byte(tokenStr))
+	hashStr := hex.EncodeToString(h[:])
+
+	var tok *model.APIToken
+	if v, ok := s.apiTokens.Load(hashStr); ok {
+		tok = v.(*model.APIToken)
+	} else if s.store != nil {
+		if t, err := s.store.GetAPITokenByHash(hashStr); err == nil && t != nil {
+			tok = t
+			if tok.Status == "active" {
+				s.apiTokens.Store(hashStr, tok)
+			}
+		}
+	}
+	if tok == nil {
+		if strings.HasPrefix(tokenStr, "dlat_") {
+			return nil, fmt.Errorf("无效的 API Token 凭证")
+		}
+		return nil, errors.New("api token not found")
+	}
+	if tok.Status != "active" {
+		return nil, fmt.Errorf("API Token 已被吊销或禁用")
+	}
+	if tok.ExpiresAt != nil && time.Now().After(*tok.ExpiresAt) {
+		return nil, fmt.Errorf("API Token 已过期")
+	}
+
+	// 异步更新最后使用时间
+	if s.store != nil {
+		go func(tokID string) {
+			_ = s.store.UpdateAPITokenLastUsed(tokID, time.Now())
+		}(tok.ID)
+	}
+
+	// 返回独立的身份主体（不与任何用户绑定，记录其自己的名字与 token 角色）
+	return &model.User{
+		ID:               tok.ID,
+		Username:         tok.Name,
+		Role:             model.RoleToken,
+		DisplayName:      "API Token (" + tok.Name + ")",
+		Status:           tok.Status,
+		Permissions:      tok.Permissions,
+		SpaceQuotaBytes:  tok.SpaceQuotaBytes,
+		UsedStorageBytes: tok.UsedStorageBytes,
+		IsAPIToken:       true,
+		TokenID:          tok.ID,
+		TokenName:        tok.Name,
+		TokenPermissions: tok.Permissions,
+	}, nil
+}
+
 func (s *Server) authenticate(r *http.Request) (*model.User, error) {
 	token := r.Header.Get("Authorization")
 	token = strings.TrimPrefix(token, "Bearer ")
+	if token == "" {
+		token = r.Header.Get("X-API-Token")
+	}
 	if token == "" {
 		if cookie, err := r.Cookie("session_token"); err == nil {
 			token = cookie.Value
@@ -60,6 +122,12 @@ func (s *Server) authenticate(r *http.Request) (*model.User, error) {
 		return nil, fmt.Errorf("未登录或 Token 缺失")
 	}
 
+	// 1. 如果带有 API Token 前缀或通过 X-API-Token 传入，优先进行独立 API Token 鉴权
+	if strings.HasPrefix(token, "dlat_") || r.Header.Get("X-API-Token") != "" {
+		return s.authenticateAPIToken(token)
+	}
+
+	// 2. 检查普通会话
 	val, ok := s.sessions.Load(token)
 	if ok {
 		var username string
@@ -82,7 +150,12 @@ func (s *Server) authenticate(r *http.Request) (*model.User, error) {
 		return user, nil
 	}
 
-	// 检查是否是有效的分享凭证 (Share Token，用于免登录只读浏览日志)
+	// 3. 兜底检查是否是不带前缀命中的 API Token
+	if tokUser, err := s.authenticateAPIToken(token); err == nil && tokUser != nil {
+		return tokUser, nil
+	}
+
+	// 4. 检查是否是有效的分享凭证 (Share Token，用于免登录只读浏览日志)
 	if share, err := s.store.GetShareLink(token); err == nil && share != nil {
 		return &model.User{
 			ID:          "guest_" + share.ID,
