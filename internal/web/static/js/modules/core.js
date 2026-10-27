@@ -168,6 +168,40 @@ const app = {
     return this.showToast(message, type, duration);
   },
 
+  // 安全剪贴板拷贝 (支持现代 Navigator Clipboard API 及非安全上下文/HTTP 环境下的 document.execCommand 降级)
+  async copyToClipboard(text) {
+    if (!text) return false;
+    if (typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch (e) {
+        // 部分浏览器权限拒绝或非焦点状态，降级到 textarea
+      }
+    }
+    return this.fallbackCopyToClipboard(text);
+  },
+
+  fallbackCopyToClipboard(text) {
+    try {
+      const textArea = document.createElement("textarea");
+      textArea.value = text;
+      textArea.style.position = "fixed";
+      textArea.style.top = "-9999px";
+      textArea.style.left = "-9999px";
+      textArea.style.opacity = "0";
+      textArea.setAttribute("readonly", "");
+      document.body.appendChild(textArea);
+      textArea.focus();
+      textArea.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(textArea);
+      return !!ok;
+    } catch (err) {
+      return false;
+    }
+  },
+
   // 全局非阻塞 Promise 确认对话框 (替代原生 window.confirm)
   _confirmResolver: null,
   confirmModal(options = {}) {

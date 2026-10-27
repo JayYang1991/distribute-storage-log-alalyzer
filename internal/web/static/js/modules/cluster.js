@@ -1079,16 +1079,14 @@
   copyCurrentNodeLogs() {
     const term = document.getElementById("node-log-terminal");
     if (!term || !term.innerText) return;
-    navigator.clipboard.writeText(term.innerText).then(() => {
-      alert("✔ 日志已复制到剪贴板");
-    }).catch(() => {
-      const ta = document.createElement("textarea");
-      ta.value = term.innerText;
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand("copy");
-      document.body.removeChild(ta);
-      alert("✔ 日志已复制到剪贴板");
+    this.copyToClipboard(term.innerText).then(ok => {
+      if (ok) {
+        if (typeof this.toastSuccess === 'function') {
+          this.toastSuccess("✔ 日志已复制到剪贴板");
+        } else {
+          alert("✔ 日志已复制到剪贴板");
+        }
+      }
     });
   },
 
@@ -1242,9 +1240,17 @@
   },
 
   copyAgentCmd() {
-    const text = document.getElementById("agent-script-cmd").innerText;
-    navigator.clipboard.writeText(text).then(() => {
-      alert("离线一键安装接入命令已复制到剪贴板！可在远程机器终端粘贴运行。");
+    const el = document.getElementById("agent-script-cmd");
+    const text = el ? (el.value || el.innerText) : "";
+    if (!text) return;
+    this.copyToClipboard(text).then(ok => {
+      if (ok) {
+        if (typeof this.toastSuccess === 'function') {
+          this.toastSuccess("离线一键安装接入命令已复制到剪贴板！可在远程机器终端粘贴运行。");
+        } else {
+          alert("离线一键安装接入命令已复制到剪贴板！可在远程机器终端粘贴运行。");
+        }
+      }
     });
   },
 
@@ -2256,14 +2262,19 @@
     if (!el) return;
     const text = el.value || el.textContent;
     if (!text) return;
-    navigator.clipboard.writeText(text).then(() => {
-      if (typeof this.showToast === 'function') {
-        this.showToast("已成功复制到剪贴板！", "success");
+    this.copyToClipboard(text).then(ok => {
+      if (ok) {
+        if (typeof this.toastSuccess === 'function') {
+          this.toastSuccess("已成功复制到剪贴板！");
+        } else if (typeof this.showToast === 'function') {
+          this.showToast("已成功复制到剪贴板！", "success");
+        } else {
+          alert("✔ 已复制到剪贴板！");
+        }
       } else {
-        alert("✔ 已复制到剪贴板！");
+        if (typeof el.select === 'function') el.select();
+        alert("自动复制失败，请手动选取文本后按 Ctrl+C / Cmd+C 复制");
       }
-    }).catch(err => {
-      alert("复制失败，请手动选取复制: " + err);
     });
   },
 

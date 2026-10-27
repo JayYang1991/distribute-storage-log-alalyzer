@@ -2499,9 +2499,11 @@
             copyPromptBtn.className = "btn btn-secondary btn-xs";
             copyPromptBtn.textContent = "📑 复制下发提示词";
             copyPromptBtn.title = "一键复制下发给 Agent 的 Prompt 提示词";
-            copyPromptBtn.onclick = () => {
-              navigator.clipboard.writeText(extractedPrompt);
-              this.showNotification("下发提示词已复制到剪贴板", "success");
+            copyPromptBtn.onclick = async () => {
+              const ok = await this.copyToClipboard(extractedPrompt);
+              if (ok) {
+                this.showNotification("下发提示词已复制到剪贴板", "success");
+              }
             };
             actions.append(copyPromptBtn);
           }
@@ -2509,9 +2511,11 @@
           const copyBtn = document.createElement("button");
           copyBtn.className = "btn btn-secondary btn-xs";
           copyBtn.textContent = "📋 复制控制台";
-          copyBtn.onclick = () => {
-            navigator.clipboard.writeText(activeRun.output || "");
-            this.showNotification("控制台输出已复制到剪贴板", "success");
+          copyBtn.onclick = async () => {
+            const ok = await this.copyToClipboard(activeRun.output || "");
+            if (ok) {
+              this.showNotification("控制台输出已复制到剪贴板", "success");
+            }
           };
           actions.append(copyBtn);
           termBar.append(summaryText, actions);
