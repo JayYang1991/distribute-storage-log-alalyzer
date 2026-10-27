@@ -26,29 +26,30 @@ type SessionInfo struct {
 }
 
 type Server struct {
-	cfg                 *config.Config
-	store               *store.Store
-	scheduler           *Scheduler
-	ha                  *HAManager
-	aiSvc               *ai.Service
-	sessions            sync.Map // token -> SessionInfo (兼容量化兼容 string)
-	apiTokens           sync.Map // tokenHash -> *model.APIToken (自动化脚本独立凭证快速检索缓存)
-	server              *http.Server
-	staticFS            http.FileSystem
-	httpClient          *http.Client
-	controlClient       *http.Client // 控制面轻量调用客户端 (15秒超时)
-	searchRequestsTotal uint64
-	searchLatencySumMs  uint64
-	diffSem             chan struct{} // 差分计算最大并发量控制信号量 (默认 3)
-	admissionCtrl       *SingleFileAdmissionController
-	singleFileRunMgr    *SingleFileRunManager
-	singleFileMetrics   *SingleFileMetrics
-	admissionMu         sync.Mutex
-	serverCtx           context.Context
-	serverCancel        context.CancelFunc
-	diagnosisMu         sync.Mutex
-	modelProxyMu        sync.Mutex
-	modelProxyRequests  map[string]*modelProxyRequest
+	cfg                  *config.Config
+	store                *store.Store
+	scheduler            *Scheduler
+	ha                   *HAManager
+	aiSvc                *ai.Service
+	sessions             sync.Map // token -> SessionInfo (兼容量化兼容 string)
+	apiTokens            sync.Map // tokenHash -> *model.APIToken (自动化脚本独立凭证快速检索缓存)
+	server               *http.Server
+	staticFS             http.FileSystem
+	httpClient           *http.Client
+	controlClient        *http.Client // 控制面轻量调用客户端 (15秒超时)
+	searchRequestsTotal  uint64
+	searchLatencySumMs   uint64
+	diffSem              chan struct{} // 差分计算最大并发量控制信号量 (默认 3)
+	admissionCtrl        *SingleFileAdmissionController
+	singleFileRunMgr     *SingleFileRunManager
+	singleFileMetrics    *SingleFileMetrics
+	admissionMu          sync.Mutex
+	serverCtx            context.Context
+	serverCancel         context.CancelFunc
+	diagnosisMu          sync.Mutex
+	runtimeDiagnosisNext map[string]bool // guarded by diagnosisMu
+	modelProxyMu         sync.Mutex
+	modelProxyRequests   map[string]*modelProxyRequest
 }
 
 func (s *Server) ServerContext() context.Context {

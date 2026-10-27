@@ -42,6 +42,10 @@ func (s *Server) updateDiagnosisWithProblems(jobID string, mutate func(*model.Di
 func (s *Server) claimDiagnosis(runtime string) (*diagnosis.Task, error) {
 	s.diagnosisMu.Lock()
 	defer s.diagnosisMu.Unlock()
+	return s.claimDiagnosisLocked(runtime)
+}
+
+func (s *Server) claimDiagnosisLocked(runtime string) (*diagnosis.Task, error) {
 	runtimes, err := s.store.ListDiagnosisRuntimes()
 	if err != nil {
 		return nil, err
@@ -112,7 +116,7 @@ func (s *Server) claimDiagnosis(runtime string) (*diagnosis.Task, error) {
 		maxConcurrency = callingRT.HostCapability.MaxConcurrency
 	}
 
-	activeCount := 0
+	activeCount := s.activeModelClaims(runtime)
 	for _, j := range jobs {
 		if len(j.Issues) == 0 || j.Issues[0].Status != "in_progress" {
 			continue

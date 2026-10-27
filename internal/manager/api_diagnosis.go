@@ -825,11 +825,7 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 	}
 
 	if parts[0] == "claim" && r.Method == http.MethodPost {
-		if task := s.claimExecutionModel(rt); task != nil {
-			diagnosisJSON(w, 200, task)
-			return
-		}
-		task, e := s.claimDiagnosis(rt.ID)
+		task, e := s.claimRuntimeTask(rt)
 		if e != nil {
 			diagnosisError(w, e)
 			return

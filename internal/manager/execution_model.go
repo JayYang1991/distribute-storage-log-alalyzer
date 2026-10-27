@@ -97,7 +97,7 @@ func (s *Server) completeExecutionModel(ctx context.Context, cfg model.AIConfig,
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	id := diagnosis.ID("model-")
-	pending := &modelProxyRequest{runtimeID: cfg.RuntimeID, ctx: ctx, response: make(chan modelProxyResponse, 1), task: diagnosis.Task{Kind: "model_proxy", JobID: id, ModelRequest: &request, Run: model.DiagnosisRun{ID: id, Deadline: deadline}, Agent: model.DiagnosisAgent{ExecutorID: cfg.ExecutorID}}}
+	pending := &modelProxyRequest{runtimeID: cfg.RuntimeID, ctx: ctx, response: make(chan modelProxyResponse, 1), task: diagnosis.Task{Kind: "model_proxy", JobID: id, ModelRequest: &request, Run: model.DiagnosisRun{ID: id, StartedAt: time.Now().UTC(), Deadline: deadline}, Agent: model.DiagnosisAgent{ExecutorID: cfg.ExecutorID}}}
 	s.modelProxyMu.Lock()
 	if s.modelProxyRequests == nil {
 		s.modelProxyRequests = make(map[string]*modelProxyRequest)
@@ -122,20 +122,100 @@ func (s *Server) completeExecutionModel(ctx context.Context, cfg model.AIConfig,
 	}
 }
 
+// Admission always locks diagnosisMu before modelProxyMu so both kinds of
+// work consume the same runtime budget atomically.
+func (s *Server) activeModelClaims(runtime string) int {
+	s.modelProxyMu.Lock()
+	defer s.modelProxyMu.Unlock()
+	count := 0
+	for _, request := range s.modelProxyRequests {
+		if request.runtimeID == runtime && request.claimed && !request.completed && request.ctx.Err() == nil {
+			count++
+		}
+	}
+	return count
+}
+
 func (s *Server) claimExecutionModel(rt model.DiagnosisRuntime) *diagnosis.Task {
-	if !rt.ModelProxy {
-		return nil
+	s.diagnosisMu.Lock()
+	defer s.diagnosisMu.Unlock()
+	task, _ := s.claimExecutionModelLocked(rt)
+	return task
+}
+
+func (s *Server) claimExecutionModelLocked(rt model.DiagnosisRuntime) (*diagnosis.Task, error) {
+	if !rt.ModelProxy || !rt.Approved {
+		return nil, nil
+	}
+	jobs, err := s.store.ListDiagnoses()
+	if err != nil {
+		return nil, err
+	}
+	capacity := 1
+	if rt.HostCapability != nil && rt.HostCapability.MaxConcurrency > 0 {
+		capacity = rt.HostCapability.MaxConcurrency
+	}
+	active := 0
+	now := time.Now()
+	for _, job := range jobs {
+		if len(job.Issues) == 0 || job.Issues[0].Status != "in_progress" {
+			continue
+		}
+		for _, run := range job.Runs {
+			if run.RuntimeID == rt.ID && run.Status == "running" && now.Before(run.LeaseUntil) && now.Before(run.Deadline) {
+				active++
+			}
+		}
 	}
 	s.modelProxyMu.Lock()
 	defer s.modelProxyMu.Unlock()
+	var next *modelProxyRequest
 	for _, request := range s.modelProxyRequests {
-		if request.runtimeID == rt.ID && !request.claimed && request.ctx.Err() == nil {
-			request.claimed = true
-			task := request.task
-			return &task
+		if request.runtimeID != rt.ID || request.completed || request.ctx.Err() != nil {
+			continue
+		}
+		if request.claimed {
+			active++
+			continue
+		}
+		if next == nil || request.task.Run.StartedAt.Before(next.task.Run.StartedAt) || (request.task.Run.StartedAt.Equal(next.task.Run.StartedAt) && request.task.JobID < next.task.JobID) {
+			next = request
 		}
 	}
-	return nil
+	if active >= capacity || next == nil {
+		return nil, nil
+	}
+	next.claimed = true
+	task := next.task
+	return &task, nil
+}
+
+// Alternate successful claims so a continuous proxy queue cannot starve
+// diagnosis jobs (and vice versa). Empty queues never reserve capacity.
+func (s *Server) claimRuntimeTask(rt model.DiagnosisRuntime) (*diagnosis.Task, error) {
+	s.diagnosisMu.Lock()
+	defer s.diagnosisMu.Unlock()
+	if s.runtimeDiagnosisNext == nil {
+		s.runtimeDiagnosisNext = make(map[string]bool)
+	}
+	claimModel := func() (*diagnosis.Task, error) { return s.claimExecutionModelLocked(rt) }
+	claimDiagnosis := func() (*diagnosis.Task, error) { return s.claimDiagnosisLocked(rt.ID) }
+	first, second := claimModel, claimDiagnosis
+	diagnosisFirst := s.runtimeDiagnosisNext[rt.ID]
+	if diagnosisFirst {
+		first, second = claimDiagnosis, claimModel
+	}
+	task, err := first()
+	if err != nil {
+		return nil, err
+	}
+	if task == nil {
+		task, err = second()
+	}
+	if task != nil {
+		s.runtimeDiagnosisNext[rt.ID] = task.Kind == "model_proxy"
+	}
+	return task, err
 }
 
 func (s *Server) handleExecutionModelComplete(w http.ResponseWriter, r *http.Request, rt model.DiagnosisRuntime) {
