@@ -214,10 +214,39 @@
       this.renderAgentSquads();
     },
 
+    async populateSquadTaskArchives() {
+      const select = el("ma-squad-task-archive");
+      if (!select) return;
+      const owner = this.currentUser?.username;
+      const sequence = (this.squadArchiveLoadSequence || 0) + 1;
+      this.squadArchiveLoadSequence = sequence;
+      try {
+        const response = await this.api("/api/archives", "GET");
+        if (!response.ok) throw new Error("无法加载日志归档");
+        const data = await response.json();
+        if (this.squadArchiveLoadSequence !== sequence || this.currentUser?.username !== owner) return;
+        const selected = select.value;
+        const archives = (Array.isArray(data) ? data : data.list || data.archives || []).filter(archive => archive.status === "ready");
+        const empty = text("option", "不关联归档（通用任务，不下载日志）"); empty.value = "";
+        select.replaceChildren(empty);
+        archives.forEach(archive => {
+          const option = text("option", `${archive.filename || archive.id} (${archive.id})`);
+          option.value = archive.id; select.append(option);
+        });
+        // Do not silently downgrade a selected archive task to a generic task.
+        if (selected && !archives.some(archive => archive.id === selected)) {
+          const missing = text("option", `此前选择的归档已不可用：${selected}，请重新选择`); missing.value = selected; select.append(missing);
+        }
+        select.value = selected || "";
+      } catch (error) {
+        if (this.squadArchiveLoadSequence === sequence && this.currentUser?.username === owner) el("ma-squad-task-message").textContent = `${error.message}，请刷新归档列表后重试；现有选择已保留。`;
+      }
+    },
+
     async createSquadTask() {
       const message = el("ma-squad-task-message");
       if (this.multiAgentConfigDirty) { message.textContent = "请先同步小队和智能体配置。"; return; }
-      const body = { squad_id: el("ma-squad-task-squad").value, title: el("ma-squad-task-title").value.trim(), description: el("ma-squad-task-description").value.trim() };
+      const body = { squad_id: el("ma-squad-task-squad").value, archive_id: el("ma-squad-task-archive").value, title: el("ma-squad-task-title").value.trim(), description: el("ma-squad-task-description").value.trim() };
       if (!body.squad_id || !body.title) { message.textContent = "请选择小队并填写任务标题。"; return; }
       const payload = JSON.stringify(body);
       if (this.squadSubmission?.payload !== payload) this.squadSubmission = { payload, key: `squad-${Date.now()}-${Math.random().toString(36).slice(2)}` };
@@ -261,7 +290,7 @@
       const root = job.issues[0];
       el("ma-squad-task-detail").hidden = false;
       el("ma-squad-task-detail-title").textContent = `${job.squad.name} · ${job.symptom}`;
-      el("ma-squad-task-status").textContent = `${states[root.status] || root.status} · 配置版本 ${job.config.revision} · ${job.id}`;
+      el("ma-squad-task-status").textContent = `${states[root.status] || root.status} · 配置版本 ${job.config.revision} · ${job.archive_id ? "日志归档 " + job.archive_id : "通用任务（无日志归档）"} · ${job.id}`;
       el("ma-squad-task-result").textContent = root.result?.report || root.result?.summary || root.error || "默认接收者正在协调此任务。";
       el("ma-squad-task-cancel").hidden = !["in_progress", "blocked"].includes(root.status);
       el("ma-squad-resume").hidden = root.status !== "blocked";

@@ -2802,7 +2802,7 @@
           control.setAttribute("aria-selected", String(active));
         }
       });
-      if (tab === "squads" && this.multiAgentConfig) this.loadSquadTasks();
+      if (tab === "squads" && this.multiAgentConfig) { this.loadSquadTasks(); this.populateSquadTaskArchives(); }
     },
 
     captureMultiAgentPolicy() {

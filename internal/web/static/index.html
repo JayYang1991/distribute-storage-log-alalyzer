@@ -1060,6 +1060,8 @@
                 </div></div>
                 <div class="card"><div class="card-header"><h4 class="card-title">交给小队的新任务</h4></div><div class="card-body">
                   <label class="ma-field">接收小队<select id="ma-squad-task-squad" class="form-control"></select></label>
+                  <label class="ma-field">日志归档（可选）<select id="ma-squad-task-archive" class="form-control"><option value="">不关联归档（通用任务，不下载日志）</option></select><span class="ma-hint">选择后，各成员按关联组件的日志目录下载；队长可读取本小队组件范围。单文件及每次执行累计自动预下载上限为 500 MiB，超过或下载失败会在执行控制台说明。已创建任务保留原配置，新选择只对新任务生效。</span></label>
+                  <button class="btn btn-secondary btn-xs" type="button" onclick="app.populateSquadTaskArchives()">刷新日志归档</button>
                   <label class="ma-field">任务标题<input id="ma-squad-task-title" class="form-control" maxlength="200" placeholder="例如 编写发布前检查方案"></label>
                   <label class="ma-field">目标、输入与交付要求<textarea id="ma-squad-task-description" class="form-control" rows="4" maxlength="32000" placeholder="描述目标和验收标准，小队默认接收者将自行决定分派与阶段顺序。"></textarea></label>
                   <button class="btn btn-primary btn-sm" id="ma-squad-task-submit" onclick="app.createSquadTask()">提交小队任务</button>
@@ -6151,8 +6153,8 @@
   <script src="/js/modules/rules.js?v=20261021-agent-tabs"></script>
   <script src="/js/modules/charts.js?v=20260917"></script>
   <script src="/js/modules/ai.js?v=20260917"></script>
-  <script src="/js/modules/multi_agent.js?v=20261027-squad-discussion"></script>
-  <script src="/js/modules/squads.js?v=20261027-squad-discussion"></script>
+  <script src="/js/modules/multi_agent.js?v=20261027-squad-logs"></script>
+  <script src="/js/modules/squads.js?v=20261027-squad-logs"></script>
   <script src="/js/modules/audit.js?v=20260929"></script>
   <!-- 前端总入口与生命周期启动器 -->
   <script src="/js/app.js?v=20260917"></script>
