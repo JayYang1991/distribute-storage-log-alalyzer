@@ -2916,7 +2916,7 @@
     // 底部信息栏
     if (footerInfo) {
       const cacheInfo = (snap.result && snap.result.from_cache) ? " | ⚡ 命中本地二级缓存" : "";
-      footerInfo.innerText = `状态: ${snap.status} | 阶段: ${snap.stage} | 模型: ${snap.model || "default"}${cacheInfo}`;
+      footerInfo.innerText = `状态: ${snap.status} | 阶段: ${snap.stage} | 模型: ${snap.model || this.singleFileAIContext?.llmInfo?.model || "default"}${cacheInfo}`;
     }
 
     // 按钮状态切换
