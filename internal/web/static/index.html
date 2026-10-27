@@ -361,7 +361,10 @@
                 <p style="color: var(--text-muted); margin-top: 6px; font-size: 12px;">
                   支持各类分布式系统、微服务集群、计算框架及 Linux 节点核心运行日志。上传后自动在选定节点解包与智能诊断！
                 </p>
-                <input type="file" id="file-input" accept=".tar.gz,.tgz,.zip,.7z,.rar,.tar.xz,.txz,.xz,.tar.zst,.tzst,.zst,.tar.lz4,.tlz4,.lz4,.tar.bz2,.tbz2,.tar,.gz,.bz2,.log,.txt" style="display: none;">
+                <div style="margin-top: 8px; display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: #38bdf8; background: rgba(56, 189, 248, 0.1); padding: 4px 10px; border-radius: 4px; border: 1px solid rgba(56, 189, 248, 0.25);">
+                  💡 支持一次性拖入或多选多个压缩包：系统将自动解压首层合并为一个完整归档（以首个压缩包命名）后统一诊断分析
+                </div>
+                <input type="file" id="file-input" multiple accept=".tar.gz,.tgz,.zip,.7z,.rar,.tar.xz,.txz,.xz,.tar.zst,.tzst,.zst,.tar.lz4,.tlz4,.lz4,.tar.bz2,.tbz2,.tar,.gz,.bz2,.log,.txt" style="display: none;">
               </div>
               <div id="upload-progress-box" style="margin-top: 15px; display: none;">
                 <div style="display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 4px;">
