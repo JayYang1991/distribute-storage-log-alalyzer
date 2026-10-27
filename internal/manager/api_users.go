@@ -1,8 +1,10 @@
 package manager
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -37,14 +39,36 @@ func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(users)
 
 	case http.MethodPost:
+		// 如果 Content-Type 包含 multipart/form-data，直接委托 handleImportUsers 处理
+		if strings.Contains(r.Header.Get("Content-Type"), "multipart/form-data") {
+			s.handleImportUsers(w, r)
+			return
+		}
+
+		bodyBytes, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		trimmed := bytes.TrimSpace(bodyBytes)
+		if bytes.HasPrefix(trimmed, []byte("[")) {
+			// 如果请求体为 JSON 数组，委托 handleImportUsers 处理
+			r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+			s.handleImportUsers(w, r)
+			return
+		}
+
 		var req struct {
 			Username        string   `json:"username"`
 			Password        string   `json:"password"`
 			Role            string   `json:"role"`
 			SpaceQuotaBytes int64    `json:"space_quota_bytes"`
 			Permissions     []string `json:"permissions"`
+			DisplayName     string   `json:"display_name"`
+			Email           string   `json:"email"`
+			Remark          string   `json:"remark"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := json.Unmarshal(bodyBytes, &req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -85,6 +109,9 @@ func (s *Server) handleUsers(w http.ResponseWriter, r *http.Request) {
 			Role:            req.Role,
 			SpaceQuotaBytes: req.SpaceQuotaBytes,
 			Permissions:     perms,
+			DisplayName:     strings.TrimSpace(req.DisplayName),
+			Email:           strings.TrimSpace(req.Email),
+			Remark:          strings.TrimSpace(req.Remark),
 			Status:          "active",
 			CreatedAt:       time.Now(),
 		}
@@ -340,6 +367,277 @@ func (s *Server) handleUserChangePassword(w http.ResponseWriter, r *http.Request
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"status":  "ok",
 		"message": fmt.Sprintf("用户【%s】的密码已成功修改！", targetUsername),
+	})
+}
+
+// handleImportUsers 处理通过 JSON 文件批量或单条导入系统用户
+func (s *Server) handleImportUsers(w http.ResponseWriter, r *http.Request) {
+	currentUser, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+	if currentUser.Role != model.RoleAdmin {
+		http.Error(w, "仅管理员可导入系统用户", http.StatusForbidden)
+		return
+	}
+
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var rawBytes []byte
+	contentType := r.Header.Get("Content-Type")
+
+	if strings.Contains(contentType, "multipart/form-data") {
+		if err := r.ParseMultipartForm(10 << 20); err != nil {
+			http.Error(w, "解析上传表单失败: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		defer func() {
+			if r.MultipartForm != nil {
+				_ = r.MultipartForm.RemoveAll()
+			}
+		}()
+
+		var file io.Reader
+		f, _, err := r.FormFile("file")
+		if err == nil {
+			defer f.Close()
+			file = f
+		} else {
+			// 寻找任意上传的文件字段
+			if r.MultipartForm != nil && len(r.MultipartForm.File) > 0 {
+				for _, fHeaders := range r.MultipartForm.File {
+					if len(fHeaders) > 0 {
+						opened, errOpen := fHeaders[0].Open()
+						if errOpen == nil {
+							defer opened.Close()
+							file = opened
+							break
+						}
+					}
+				}
+			}
+		}
+
+		if file == nil {
+			http.Error(w, "未找到上传的文件 (字段名需为 file)", http.StatusBadRequest)
+			return
+		}
+
+		b, err := io.ReadAll(file)
+		if err != nil {
+			http.Error(w, "读取文件失败: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		rawBytes = b
+	} else {
+		b, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, "读取请求体失败: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		rawBytes = b
+	}
+
+	rawBytes = bytes.TrimSpace(rawBytes)
+	// 去除 UTF-8 BOM
+	if bytes.HasPrefix(rawBytes, []byte("\xef\xbb\xbf")) {
+		rawBytes = bytes.TrimPrefix(rawBytes, []byte("\xef\xbb\xbf"))
+		rawBytes = bytes.TrimSpace(rawBytes)
+	}
+
+	if len(rawBytes) == 0 {
+		http.Error(w, "导入内容为空", http.StatusBadRequest)
+		return
+	}
+
+	type userImportItem struct {
+		Username        string   `json:"username"`
+		Password        string   `json:"password"`
+		Role            string   `json:"role"`
+		SpaceQuotaBytes int64    `json:"space_quota_bytes"`
+		Status          string   `json:"status"`
+		DisplayName     string   `json:"display_name"`
+		Email           string   `json:"email"`
+		Remark          string   `json:"remark"`
+		Permissions     []string `json:"permissions"`
+	}
+
+	var items []userImportItem
+
+	if bytes.HasPrefix(rawBytes, []byte("[")) {
+		if err := json.Unmarshal(rawBytes, &items); err != nil {
+			http.Error(w, "JSON 数组格式解析失败: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+	} else if bytes.HasPrefix(rawBytes, []byte("{")) {
+		// 尝试包裹对象 {"users": [...]}
+		var wrapper struct {
+			Users []userImportItem `json:"users"`
+		}
+		if err := json.Unmarshal(rawBytes, &wrapper); err == nil && len(wrapper.Users) > 0 {
+			items = wrapper.Users
+		} else {
+			// 单个用户对象
+			var single userImportItem
+			if err := json.Unmarshal(rawBytes, &single); err != nil {
+				http.Error(w, "JSON 对象格式解析失败: "+err.Error(), http.StatusBadRequest)
+				return
+			}
+			items = []userImportItem{single}
+		}
+	} else {
+		http.Error(w, "无效的 JSON 格式 (必须以 [ 或 { 开头)", http.StatusBadRequest)
+		return
+	}
+
+	if len(items) == 0 {
+		http.Error(w, "未识别到有效的用户数据", http.StatusBadRequest)
+		return
+	}
+
+	createdCount := 0
+	updatedCount := 0
+	skippedCount := 0
+	var errorMsgs []string
+
+	for idx, item := range items {
+		username := strings.TrimSpace(item.Username)
+		if username == "" {
+			errorMsgs = append(errorMsgs, fmt.Sprintf("第 %d 条记录跳过: 用户名不能为空", idx+1))
+			skippedCount++
+			continue
+		}
+
+		role := strings.ToLower(strings.TrimSpace(item.Role))
+		if role != model.RoleAdmin {
+			role = model.RoleUser
+		}
+
+		status := strings.ToLower(strings.TrimSpace(item.Status))
+		if status != "disabled" {
+			status = "active"
+		}
+
+		quota := item.SpaceQuotaBytes
+		if quota < 0 {
+			quota = 0
+		}
+
+		var perms []string
+		if role == model.RoleAdmin {
+			perms = nil
+		} else if item.Permissions != nil {
+			seen := make(map[string]bool)
+			for _, p := range item.Permissions {
+				p = strings.TrimSpace(p)
+				if p != "" && !seen[p] {
+					seen[p] = true
+					perms = append(perms, p)
+				}
+			}
+		} else {
+			perms = append([]string{}, model.DefaultUserPermissions...)
+		}
+
+		existingUser, err := s.store.GetUserByUsername(username)
+		if err == nil && existingUser != nil {
+			// 用户已存在 -> 执行更新
+			if username == "admin" {
+				// 保护超级管理员 admin 的角色与状态
+				existingUser.Role = model.RoleAdmin
+				existingUser.Status = "active"
+			} else {
+				existingUser.Role = role
+				existingUser.Status = status
+				existingUser.Permissions = perms
+			}
+
+			if strings.TrimSpace(item.Password) != "" {
+				hash, err := bcrypt.GenerateFromPassword([]byte(item.Password), bcrypt.DefaultCost)
+				if err != nil {
+					errorMsgs = append(errorMsgs, fmt.Sprintf("用户【%s】密码加密失败: %v", username, err))
+					skippedCount++
+					continue
+				}
+				existingUser.PasswordHash = string(hash)
+			}
+
+			existingUser.SpaceQuotaBytes = quota
+			if item.DisplayName != "" {
+				existingUser.DisplayName = strings.TrimSpace(item.DisplayName)
+			}
+			if item.Email != "" {
+				existingUser.Email = strings.TrimSpace(item.Email)
+			}
+			if item.Remark != "" {
+				existingUser.Remark = strings.TrimSpace(item.Remark)
+			}
+			existingUser.UpdatedAt = time.Now()
+
+			if err := s.store.SaveUser(existingUser); err != nil {
+				errorMsgs = append(errorMsgs, fmt.Sprintf("更新用户【%s】失败: %v", username, err))
+				skippedCount++
+				continue
+			}
+			updatedCount++
+		} else {
+			// 用户不存在 -> 创建新用户
+			if strings.TrimSpace(item.Password) == "" {
+				errorMsgs = append(errorMsgs, fmt.Sprintf("用户【%s】创建失败: 登录密码不能为空", username))
+				skippedCount++
+				continue
+			}
+
+			hash, err := bcrypt.GenerateFromPassword([]byte(item.Password), bcrypt.DefaultCost)
+			if err != nil {
+				errorMsgs = append(errorMsgs, fmt.Sprintf("用户【%s】密码加密失败: %v", username, err))
+				skippedCount++
+				continue
+			}
+
+			newUser := &model.User{
+				ID:              fmt.Sprintf("usr_%d", time.Now().UnixNano()),
+				Username:        username,
+				PasswordHash:    string(hash),
+				Role:            role,
+				SpaceQuotaBytes: quota,
+				Permissions:     perms,
+				Status:          status,
+				DisplayName:     strings.TrimSpace(item.DisplayName),
+				Email:           strings.TrimSpace(item.Email),
+				Remark:          strings.TrimSpace(item.Remark),
+				CreatedAt:       time.Now(),
+				UpdatedAt:       time.Now(),
+			}
+
+			if err := s.store.SaveUser(newUser); err != nil {
+				errorMsgs = append(errorMsgs, fmt.Sprintf("保存新用户【%s】失败: %v", username, err))
+				skippedCount++
+				continue
+			}
+			_ = s.store.EnsureUserDirectories(username)
+			createdCount++
+		}
+	}
+
+	s.RecordAuditLog(r, currentUser, "用户管理", "导入用户", fmt.Sprintf("%d 名用户", len(items)),
+		fmt.Sprintf("从 JSON 文件导入系统用户: 成功新增 %d 个，更新 %d 个，跳过 %d 个", createdCount, updatedCount, skippedCount),
+		fmt.Sprintf("新增: %d, 更新: %d, 跳过: %d", createdCount, updatedCount, skippedCount),
+		"success", "", 0)
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"status":  "ok",
+		"message": fmt.Sprintf("用户导入完成: 成功新增 %d 个，更新 %d 个，跳过 %d 个", createdCount, updatedCount, skippedCount),
+		"total":   len(items),
+		"created": createdCount,
+		"updated": updatedCount,
+		"skipped": skippedCount,
+		"errors":  errorMsgs,
 	})
 }
 

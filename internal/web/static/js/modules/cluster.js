@@ -1530,11 +1530,223 @@
   openCreateUserModal() {
     document.getElementById("user-username").value = "";
     document.getElementById("user-password").value = "";
+    const dnameEl = document.getElementById("user-displayname");
+    if (dnameEl) dnameEl.value = "";
+    const emailEl = document.getElementById("user-email");
+    if (emailEl) emailEl.value = "";
+    const importInput = document.getElementById("input-modal-user-import");
+    if (importInput) importInput.value = "";
+
     const roleSelect = document.getElementById("user-role-select");
     if (roleSelect) roleSelect.value = "user";
     this.renderPermissionCheckboxes('user', ['archive:view', 'archive:upload', 'search:query', 'diff:view', 'archive:copilot']);
     this.onUserRoleChange('user');
     this.openModal("modal-user");
+  },
+
+  downloadUserJsonTemplate() {
+    const template = [
+      {
+        "username": "developer1",
+        "password": "Password123!",
+        "role": "user",
+        "space_quota_bytes": 10737418240,
+        "status": "active",
+        "display_name": "研发工程师",
+        "email": "dev1@example.com",
+        "remark": "存储研发团队",
+        "permissions": [
+          "archive:view",
+          "archive:upload",
+          "search:query",
+          "diff:view",
+          "archive:copilot"
+        ]
+      },
+      {
+        "username": "auditor1",
+        "password": "Password123!",
+        "role": "user",
+        "space_quota_bytes": 5368709120,
+        "status": "active",
+        "display_name": "审计专员",
+        "email": "auditor1@example.com",
+        "remark": "安全合规审计",
+        "permissions": [
+          "archive:view",
+          "audit:view",
+          "audit:export"
+        ]
+      }
+    ];
+    const blob = new Blob([JSON.stringify(template, null, 2)], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "users_template.json";
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  },
+
+  async handleModalUserImport(event) {
+    const file = event.target.files && event.target.files[0];
+    if (!file) return;
+
+    try {
+      const text = await file.text();
+      let data = JSON.parse(text);
+      let users = [];
+      if (Array.isArray(data)) {
+        users = data;
+      } else if (data && Array.isArray(data.users)) {
+        users = data.users;
+      } else if (data && typeof data === 'object' && (data.username || data.Password || data.Username)) {
+        users = [data];
+      }
+
+      if (users.length === 0) {
+        alert("JSON 文件中未发现有效用户数据配置！");
+        return;
+      }
+
+      if (users.length > 1) {
+        const ok = await this.confirmModal({
+          title: "批量导入用户确认",
+          message: `检测到该 JSON 文件包含 <strong style="color: #38bdf8;">${users.length}</strong> 名用户的配置，是否直接批量导入系统？`,
+          description: "选择「确认批量导入」将直接导入全量用户；选择「取消」将仅取首位用户填充当前表单。",
+          type: "info",
+          confirmText: "确认批量导入",
+          cancelText: "仅填充首位用户"
+        });
+
+        if (ok) {
+          await this.executeUserImport(file, users);
+          this.closeModal("modal-user");
+          return;
+        }
+      }
+
+      // 填充表单首位用户
+      const u = users[0];
+      const uname = u.username || u.Username || "";
+      const pwd = u.password || u.Password || "";
+      const role = (u.role || u.Role || "user").toLowerCase();
+      const quota = u.space_quota_bytes !== undefined ? u.space_quota_bytes : (u.SpaceQuotaBytes !== undefined ? u.SpaceQuotaBytes : 0);
+      const dname = u.display_name || u.DisplayName || "";
+      const email = u.email || u.Email || "";
+      const perms = u.permissions || u.Permissions || null;
+
+      document.getElementById("user-username").value = uname;
+      document.getElementById("user-password").value = pwd;
+      const dnameEl = document.getElementById("user-displayname");
+      if (dnameEl) dnameEl.value = dname;
+      const emailEl = document.getElementById("user-email");
+      if (emailEl) emailEl.value = email;
+
+      const roleSelect = document.getElementById("user-role-select");
+      if (roleSelect) {
+        roleSelect.value = role === "admin" ? "admin" : "user";
+      }
+
+      const quotaSelect = document.getElementById("user-quota-select");
+      if (quotaSelect) {
+        let matched = false;
+        for (let i = 0; i < quotaSelect.options.length; i++) {
+          const opt = quotaSelect.options[i];
+          if (parseInt(opt.value, 10) === parseInt(quota, 10)) {
+            quotaSelect.value = opt.value;
+            matched = true;
+            break;
+          }
+        }
+        if (!matched) {
+          const newOpt = document.createElement("option");
+          newOpt.value = quota;
+          const mb = (quota / (1024 * 1024)).toFixed(0);
+          newOpt.text = `${mb} MB (自定义)`;
+          quotaSelect.appendChild(newOpt);
+          quotaSelect.value = quota;
+        }
+      }
+
+      // 细分权限复选框
+      if (Array.isArray(perms)) {
+        this.renderPermissionCheckboxes('user', perms);
+      } else {
+        this.renderPermissionCheckboxes('user', ['archive:view', 'archive:upload', 'search:query', 'diff:view', 'archive:copilot']);
+      }
+      this.onUserRoleChange('user');
+
+      if (typeof this.toastSuccess === 'function') {
+        this.toastSuccess(`已从 JSON 文件读取用户【${uname || '未命名'}】的配置并自动填入表单！`);
+      } else {
+        alert(`✔ 已从 JSON 文件读取用户【${uname || '未命名'}】的配置并自动填入表单！`);
+      }
+    } catch (err) {
+      alert("解析用户 JSON 文件失败: " + err.message);
+    } finally {
+      event.target.value = "";
+    }
+  },
+
+  triggerImportUsers() {
+    const input = document.getElementById("input-import-users-file");
+    if (input) {
+      input.value = "";
+      input.click();
+    }
+  },
+
+  async handleImportUsersFile(event) {
+    const file = event.target.files && event.target.files[0];
+    if (!file) return;
+
+    const ok = await this.confirmModal({
+      title: "批量导入用户 (JSON)",
+      message: `确定要从文件【<strong style="color: #38bdf8;">${this.escape(file.name)}</strong>】导入系统用户吗？`,
+      description: "同名用户将自动更新角色、配额与权限，新用户将自动创建分配主目录。",
+      type: "info",
+      confirmText: "确认导入",
+      cancelText: "取消"
+    });
+    if (!ok) {
+      event.target.value = "";
+      return;
+    }
+
+    try {
+      await this.executeUserImport(file);
+    } finally {
+      event.target.value = "";
+    }
+  },
+
+  async executeUserImport(file, parsedData) {
+    let res;
+    if (file instanceof File) {
+      const formData = new FormData();
+      formData.append("file", file);
+      res = await this.api("/api/users/import", "POST", formData);
+    } else {
+      res = await this.api("/api/users/import", "POST", parsedData || file);
+    }
+
+    if (!res.ok) {
+      const err = await res.text();
+      throw new Error(err);
+    }
+    const data = await res.json();
+    const msg = data.message || `用户导入成功：新增 ${data.created || 0} 个，更新 ${data.updated || 0} 个`;
+    if (data.errors && data.errors.length > 0) {
+      alert(`${msg}\n\n⚠️ 注意：\n${data.errors.join('\n')}`);
+    } else if (typeof this.toastSuccess === 'function') {
+      this.toastSuccess(msg);
+    } else {
+      alert("✔ " + msg);
+    }
+    this.loadUsers();
   },
 
   async submitUser() {
@@ -1543,6 +1755,10 @@
     const r = document.getElementById("user-role-select").value;
     const q = parseInt(document.getElementById("user-quota-select").value, 10);
     const perms = this.collectSelectedPermissions('user');
+    const dnameEl = document.getElementById("user-displayname");
+    const dname = dnameEl ? dnameEl.value.trim() : "";
+    const emailEl = document.getElementById("user-email");
+    const email = emailEl ? emailEl.value.trim() : "";
 
     try {
       const res = await this.api("/api/users", "POST", {
@@ -1551,6 +1767,8 @@
         role: r,
         space_quota_bytes: q,
         permissions: perms,
+        display_name: dname,
+        email: email,
       });
       if (!res.ok) {
         const err = await res.text();

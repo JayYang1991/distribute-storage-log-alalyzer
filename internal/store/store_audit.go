@@ -351,8 +351,8 @@ func MatchAuditAction(itemAction, filterAction string) bool {
 		"新增术语":     {"新增术语", "add_term", "create_term", "term_add", "add", "create"},
 		"修改术语":     {"修改术语", "update_term", "edit_term", "modify_term", "update", "edit", "modify"},
 		"删除术语":     {"删除术语", "delete_term", "remove_term", "delete", "remove"},
-		"add":        {"新增术语", "新增规则", "创建用户", "新增误报规则", "新增分类", "新增预处理规则", "add"},
-		"create":     {"新增术语", "新增规则", "创建用户", "新增误报规则", "新增分类", "新增预处理规则", "create"},
+		"add":        {"新增术语", "新增规则", "创建用户", "导入用户", "新增误报规则", "新增分类", "新增预处理规则", "add"},
+		"create":     {"新增术语", "新增规则", "创建用户", "导入用户", "新增误报规则", "新增分类", "新增预处理规则", "create"},
 		"update":     {"修改术语", "修改规则", "修改用户", "修改分类", "修改预处理规则", "update"},
 		"delete":     {"删除术语", "删除规则", "删除用户", "删除误报规则", "删除分类", "删除预处理规则", "delete"},
 	}
