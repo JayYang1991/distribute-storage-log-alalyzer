@@ -372,6 +372,13 @@ func CompleteSquad(j *model.DiagnosisJob, runID, runtime string, f model.Diagnos
 				ids[a.RequestID] = ID("issue-")
 			}
 			deps := []string{}
+			hasPriorMembers := false
+			for _, stage := range j.Issues {
+				if stage.Kind == "squad_member" {
+					hasPriorMembers = true
+					break
+				}
+			}
 			for _, a := range f.Assignments {
 				child := model.DiagnosisIssue{ID: ids[a.RequestID], ParentID: id, Kind: "squad_member", AgentID: a.AgentID, Title: a.Title, Question: a.Instructions, Status: "todo", Phase: "queued", QueuedAt: now, RequestKey: a.RequestID}
 				for _, dep := range a.DependsOn {
@@ -380,7 +387,11 @@ func CompleteSquad(j *model.DiagnosisJob, runID, runtime string, f model.Diagnos
 				j.Issues = append(j.Issues, child)
 				deps = append(deps, child.ID)
 				squadMessage(j, id, child.ID, child.ID, j.Squad.LeaderAgentID, "", "dispatch", a.Title+"\n"+a.Instructions, now)
-				Event(j, child.ID, "squad.dispatched", a.AgentID+"："+a.Title)
+				if hasPriorMembers {
+					Event(j, child.ID, "squad.rectification_dispatched", fmt.Sprintf("整改任务 [%s] 已分派至 %s: %s", a.RequestID, a.AgentID, a.Title))
+				} else {
+					Event(j, child.ID, "squad.dispatched", a.AgentID+"："+a.Title)
+				}
 			}
 			j.Issues = append(j.Issues, model.DiagnosisIssue{ID: ID("issue-"), ParentID: j.Issues[0].ID, Kind: "squad_leader", Title: "复核阶段结果并决定后续流程", AgentID: j.Squad.LeaderAgentID, Status: "todo", Phase: "waiting_members", Dependencies: deps})
 			j.Issues[0].Phase = "waiting_members"
@@ -393,11 +404,13 @@ func CompleteSquad(j *model.DiagnosisJob, runID, runtime string, f model.Diagnos
 			j.Issues[0].Status = "blocked"
 			j.Issues[0].Phase = "human_input_required"
 			j.Issues[0].Error = f.Summary
+			Event(j, id, "squad.blocked", "队长判定任务受阻，等待人工介入: "+f.Summary)
 		}
 	} else if f.WorkflowAction == "blocked" {
 		i.Status = "failed"
 		i.Phase = "member_blocked"
 		i.Error = f.Summary
+		Event(j, id, "squad.member_blocked", "队员执行受阻: "+f.Summary)
 	}
 	squadMessage(j, id, j.Issues[0].ID, id, Issue(j, id).AgentID, "", "result", f.Summary+"\n"+f.Report, now)
 	Event(j, id, "run.completed", f.Summary)
@@ -455,6 +468,7 @@ func MaintainSquadQueues(j *model.DiagnosisJob, now time.Time, unavailable func(
 					i.Status = "failed"
 					i.Phase = "dependency_failed"
 					i.Error = "前置任务失败，交由队长决定后续流程"
+					Event(j, i.ID, "squad.cascade_failed", fmt.Sprintf("前置依赖 %s 失败，阶段自动中止并交由队长决策", dep.ID))
 					changed = true
 					break
 				}

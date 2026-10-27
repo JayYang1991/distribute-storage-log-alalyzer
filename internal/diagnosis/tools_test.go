@@ -59,3 +59,34 @@ func TestToolCatalogDiscoveryAndParameterRecovery(t *testing.T) {
 		})
 	}
 }
+
+func TestUnavailableToolRecoveryIncludesAvailableTools(t *testing.T) {
+	var supplied Task
+	supplied.Tools = []ToolDefinition{
+		{Name: "list_tools", Description: "List tools"},
+		{Name: "read_squad_tasks", Description: "Read tasks"},
+	}
+	calls := 0
+	var receivedPrompt string
+	complete := func(_ context.Context, system, prompt string) (string, error) {
+		calls++
+		if calls == 1 {
+			return `{"tool":{"name":"global_search","query":"disk"},"memory":"searching"}`, nil
+		}
+		receivedPrompt = prompt
+		return `{"result":{"summary":"delivered","verdict":"supported","memory":"done"}}`, nil
+	}
+	tool := func(_ context.Context, r ToolRequest) (json.RawMessage, error) {
+		return nil, errors.New("manager tool returned HTTP 400: tool unavailable for this squad stage")
+	}
+	_, err := execute(context.Background(), supplied, complete, tool, func(string, string, ...string) error { return nil }, false)
+	if err != nil {
+		t.Fatalf("unexpected execute error: %v", err)
+	}
+	if !strings.Contains(receivedPrompt, `"available_tools":["list_tools","read_squad_tasks"]`) {
+		t.Fatalf("expected available_tools in recovery prompt, got: %s", receivedPrompt)
+	}
+	if !strings.Contains(receivedPrompt, `Tool \"global_search\" is not available in this stage`) {
+		t.Fatalf("expected tool availability message, got: %s", receivedPrompt)
+	}
+}

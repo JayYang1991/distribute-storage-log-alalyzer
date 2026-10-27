@@ -90,3 +90,61 @@ func TestCompletionValidationCorrectionIsBoundedAndScoped(t *testing.T) {
 		})
 	}
 }
+
+func TestToolErrorPreservedAndRedacted(t *testing.T) {
+	const token = "rt-key-private-tool-credential"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, "tool unavailable for this squad stage; select an archive "+token)
+	}))
+	defer srv.Close()
+	c := Client{ManagerURL: srv.URL, Token: token}
+	err := c.call(context.Background(), "tool", map[string]string{}, nil)
+	if err == nil || !strings.Contains(err.Error(), "manager tool returned HTTP 400: tool unavailable for this squad stage") ||
+		!strings.Contains(err.Error(), "[REDACTED]") || strings.Contains(err.Error(), token) {
+		t.Fatalf("unexpected tool diagnostic: %v", err)
+	}
+}
+
+func TestSquadCompletionValidationCorrectionGuidesRectification(t *testing.T) {
+	var submissions, modelCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/complete"):
+			if submissions.Add(1) == 1 {
+				http.Error(w, "验收项 C1 未通过，必须补充验证、修复或请求人工处理", http.StatusBadRequest)
+			} else {
+				fmt.Fprint(w, `{}`)
+			}
+		case strings.HasSuffix(r.URL.Path, "/heartbeat"):
+			fmt.Fprint(w, `{}`)
+		default:
+			if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+				fmt.Fprint(w, `{}`)
+				return
+			}
+			body, _ := io.ReadAll(r.Body)
+			if modelCalls.Add(1) > 1 {
+				if !strings.Contains(string(body), "小队流程校验驳回") || !strings.Contains(string(body), "workflow_action='dispatch'") {
+					t.Errorf("correction omitted squad dispatch guidance: %s", string(body))
+				}
+			}
+			answer := `{"result":{"summary":"整改任务分派","workflow_action":"dispatch","assignments":[{"request_id":"fix-1","agent_id":"worker","title":"修复","instructions":"修复问题"}],"memory":"已分派整改"}}`
+			data, _ := json.Marshal(map[string]any{"choices": []map[string]any{{"delta": map[string]string{"content": answer}}}})
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", data)
+		}
+	}))
+	defer srv.Close()
+	c := Client{ManagerURL: srv.URL, Token: "runtime", WorkDir: t.TempDir(),
+		Executors: []Executor{{ID: "api", Kind: "api", Model: model.AIConfig{Enabled: true, Provider: "ollama", BaseURL: srv.URL, Model: "mock", ContextWindow: 32768}}}}
+	task := diagnosis.Task{Kind: "squad", JobID: "job", Issue: model.DiagnosisIssue{ID: "issue-lead", Kind: "squad_leader"},
+		Run:   model.DiagnosisRun{ID: "run-lead", Deadline: time.Now().Add(time.Minute)},
+		Agent: model.DiagnosisAgent{ID: "leader", Executor: "remote", ExecutorID: "api"}}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c.execute(ctx, task)
+	if submissions.Load() != 2 || modelCalls.Load() != 2 {
+		t.Fatalf("submissions=%d models=%d", submissions.Load(), modelCalls.Load())
+	}
+}

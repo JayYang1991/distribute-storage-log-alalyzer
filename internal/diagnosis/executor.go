@@ -608,9 +608,29 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 		}
 		out, err := tool(ctx, *envelope.Tool)
 		if err != nil {
-			out, _ = json.Marshal(map[string]any{"error": err.Error(), "tool_help": FindTool(t.Tools, envelope.Tool.Name), "recovery": "Use the task.tools catalog or list_tools. Correct parameters."})
+			help := FindTool(t.Tools, envelope.Tool.Name)
+			recoveryMsg := "Use the task.tools catalog or list_tools. Correct parameters."
+			var availableTools []string
+			for _, def := range t.Tools {
+				availableTools = append(availableTools, def.Name)
+			}
+			if help == nil {
+				recoveryMsg = fmt.Sprintf("Tool %q is not available in this stage. Available tools: [%s]. If no further tools are needed, output final results/deliverables.", envelope.Tool.Name, strings.Join(availableTools, ", "))
+			}
+			errMap := map[string]any{
+				"error":     err.Error(),
+				"tool_help": help,
+				"recovery":  recoveryMsg,
+			}
+			if help == nil && len(availableTools) > 0 {
+				errMap["available_tools"] = availableTools
+			}
+			out, _ = json.Marshal(errMap)
 		}
 		toolResLog := fmt.Sprintf("[TOOL RESULT] %s\n%s\n\n", envelope.Tool.Name, string(out))
+		if err != nil {
+			toolResLog = fmt.Sprintf("[TOOL RESULT ERROR] %s\n%s\n\n", envelope.Tool.Name, string(out))
+		}
 		_ = checkpoint("", "工具完成："+envelope.Tool.Name, toolResLog)
 		raw := string(rawBytes)
 		if incremental {

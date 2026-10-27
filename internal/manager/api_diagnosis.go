@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strconv"
 	"strings"
@@ -878,6 +879,7 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 	if parts[0] == "tool" {
 		out, e := s.diagnosisTool(r.Context(), body.JobID, body.RunID, rt.ID, body.Tool)
 		if e != nil {
+			log.Printf("[Diagnosis Tool Error] job=%s run=%s runtime=%s tool=%s: %v", body.JobID, body.RunID, rt.ID, body.Tool.Name, e)
 			diagnosisError(w, e)
 			return
 		}
@@ -896,6 +898,7 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 				return errors.New("invalid token usage")
 			}
 			if e := diagnosis.Complete(j, body.RunID, rt.ID, body.Result, body.Revision, time.Now()); e != nil {
+				log.Printf("[Diagnosis Complete Rejection] job=%s run=%s runtime=%s action=%s: %v", body.JobID, body.RunID, rt.ID, body.Result.WorkflowAction, e)
 				return e
 			}
 			for _, run := range j.Runs {

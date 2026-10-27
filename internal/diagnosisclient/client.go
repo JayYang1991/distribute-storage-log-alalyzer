@@ -171,14 +171,17 @@ func (c *Client) call(ctx context.Context, op string, body interface{}, out inte
 		// Completion validation errors explain how an expert's finding violated
 		// the protocol. Preserve a bounded diagnostic instead of hiding the cause
 		// behind a bare HTTP 400; never include the runtime credential.
-		if op == "complete" && resp.StatusCode == http.StatusBadRequest {
+		if (op == "complete" || op == "tool") && resp.StatusCode == http.StatusBadRequest {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
 			detail := strings.TrimSpace(string(body))
 			if c.Token != "" {
 				detail = strings.ReplaceAll(detail, c.Token, "[REDACTED]")
 			}
 			if detail != "" {
-				return &completionValidationError{detail: detail}
+				if op == "complete" {
+					return &completionValidationError{detail: detail}
+				}
+				return fmt.Errorf("manager tool returned HTTP 400: %s", detail)
 			}
 		}
 		return fmt.Errorf("manager %s returned HTTP %d", op, resp.StatusCode)
@@ -540,6 +543,9 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 
 	echo("==================== 诊断任务启动与执行环境初始化 ====================\n")
 	echo("[STEP 1/5 任务认领] 关联任务: Job=%s, Issue=%s (%s), Run=%s (第 %d 次尝试)\n", t.JobID, t.Issue.ID, t.Issue.Title, t.Run.ID, t.Issue.Attempts)
+	if t.Kind == "squad" {
+		echo("[STEP 1/5 任务认领] 任务模式: 小队协作阶段 (阶段类型: %s, 接收智能体: %s)\n", t.Issue.Kind, t.Issue.AgentID)
+	}
 	echo("[STEP 1/5 任务认领] 诊断专家: %s (ID: %s, 执行器: %s [%s])\n", t.Agent.Name, t.Agent.ID, execID, execKind)
 	echo("[STEP 1/5 任务认领] 租约截止期: %s (剩余执行预算: %v)\n", t.Run.Deadline.Format("2006-01-02 15:04:05"), remaining.Round(time.Second))
 
@@ -672,6 +678,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	}()
 	llm := ai.NewClient(executor.Model)
 	var usage model.DiagnosisUsage
+	apiCallCount := 0
 	singleComplete := func(ctx context.Context, system, prompt string) (string, error) {
 		if selectErr != nil {
 			return "", selectErr
@@ -711,19 +718,26 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			task.Phase = "reasoning"
 			task.CurrentAction = "大模型因果推演中 (流式生成)"
 		})
+		apiCallCount++
 		var apiStartBanner strings.Builder
 		apiStartBanner.WriteString("\n" + strings.Repeat("=", 80) + "\n")
-		apiStartBanner.WriteString(fmt.Sprintf("[AGENT-CLI CALL] API 模型调用: Provider=%s, Model=%s, BaseURL=%s\n", executor.Model.Provider, executor.Model.Model, executor.Model.BaseURL))
-		apiStartBanner.WriteString(strings.Repeat("-", 80) + "\n")
-		apiStartBanner.WriteString("[DISPATCHED PROMPT / 下发提示词与上下文]\n")
-		if strings.TrimSpace(system) != "" {
-			apiStartBanner.WriteString("--- [SYSTEM PROMPT / 角色设定] ---\n")
-			apiStartBanner.WriteString(strings.TrimSpace(system))
-			apiStartBanner.WriteString("\n\n")
+		if apiCallCount == 1 {
+			apiStartBanner.WriteString(fmt.Sprintf("[AGENT-CLI CALL] API 模型调用 (第 1 轮推演): Provider=%s, Model=%s, BaseURL=%s\n", executor.Model.Provider, executor.Model.Model, executor.Model.BaseURL))
+			apiStartBanner.WriteString(strings.Repeat("-", 80) + "\n")
+			apiStartBanner.WriteString("[DISPATCHED PROMPT / 下发提示词与上下文]\n")
+			if strings.TrimSpace(system) != "" {
+				apiStartBanner.WriteString("--- [SYSTEM PROMPT / 角色设定] ---\n")
+				apiStartBanner.WriteString(strings.TrimSpace(system))
+				apiStartBanner.WriteString("\n\n")
+			}
+			apiStartBanner.WriteString("--- [TASK PROMPT / 任务提示词] ---\n")
+			apiStartBanner.WriteString(strings.TrimSpace(prompt))
+			apiStartBanner.WriteString("\n")
+		} else {
+			apiStartBanner.WriteString(fmt.Sprintf("[AGENT-CLI CALL] API 模型调用 (第 %d 轮推演 - 多轮交互延续): Provider=%s, Model=%s\n", apiCallCount, executor.Model.Provider, executor.Model.Model))
+			apiStartBanner.WriteString(strings.Repeat("-", 80) + "\n")
+			apiStartBanner.WriteString(fmt.Sprintf("[STEP CONTEXT] 正在向模型交回工具执行结果并进行第 %d 步因果推演...\n", apiCallCount))
 		}
-		apiStartBanner.WriteString("--- [TASK PROMPT / 任务提示词] ---\n")
-		apiStartBanner.WriteString(strings.TrimSpace(prompt))
-		apiStartBanner.WriteString("\n")
 		apiStartBanner.WriteString(strings.Repeat("-", 80) + "\n")
 		apiStartBanner.WriteString("[MODEL OUTPUT START]\n")
 		_ = c.call(ctx, "heartbeat", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "revision": revision, "log_chunk": apiStartBanner.String()}, nil)
@@ -945,6 +959,9 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		default:
 			var out json.RawMessage
 			err := c.call(ctx, "tool", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "tool": req}, &out)
+			if err != nil {
+				c.logf("[AgentClient] tool %s failed for run %s: %v", req.Name, t.Run.ID, err)
+			}
 			return out, err
 		}
 	}
@@ -970,14 +987,21 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		if !errors.As(err, &validation) || correction == 2 {
 			break
 		}
-		// The rejected finding has not changed the job. Let the model correct
-		// its result within the same lease and existing server-side tool budget.
-		// In particular, peer replies never grant access to foreign evidence.
-		t.Agent.Instructions += "\nPrevious finding rejected by Manager validation: " + validation.detail +
-			"\nCorrect the finding using only registered evidence authorized for this component. " +
-			"Peer reports and verification replies do not expand your file scope. " +
-			"Do not cite evidence from another component's files; leave its conclusions for SRE synthesis."
-		_ = checkpoint("", "修正结果校验", "\n[VALIDATION CORRECTION] "+validation.detail+"\n")
+		c.logf("[AgentClient] run %s validation rejected by manager: %s (attempt %d/3)", t.Run.ID, validation.detail, correction+1)
+		if t.Kind == "squad" {
+			t.Agent.Instructions += "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + validation.detail +
+				"\n如果验收标准尚未全部通过或需要整改，请使用 workflow_action='dispatch' 分派整改/复核阶段任务（assignments），或使用 workflow_action='blocked' 等待人工介入。不得在验收项未全通过时提交 complete。"
+			_ = checkpoint("", "小队验收校验驳回", fmt.Sprintf("\n[SQUAD VALIDATION REJECTED] %s\n[整改引导] 验收标准尚未全部通过。请使用 workflow_action='dispatch' 分派整改阶段任务，或使用 workflow_action='blocked' 等待人工介入。\n", validation.detail))
+		} else {
+			// The rejected finding has not changed the job. Let the model correct
+			// its result within the same lease and existing server-side tool budget.
+			// In particular, peer replies never grant access to foreign evidence.
+			t.Agent.Instructions += "\nPrevious finding rejected by Manager validation: " + validation.detail +
+				"\nCorrect the finding using only registered evidence authorized for this component. " +
+				"Peer reports and verification replies do not expand your file scope. " +
+				"Do not cite evidence from another component's files; leave its conclusions for SRE synthesis."
+			_ = checkpoint("", "修正结果校验", "\n[VALIDATION CORRECTION] "+validation.detail+"\n")
+		}
 	}
 	if err != nil {
 		c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {

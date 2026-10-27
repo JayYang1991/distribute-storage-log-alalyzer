@@ -20,7 +20,7 @@ func SquadArchiveBindings(j *model.DiagnosisJob, issue *model.DiagnosisIssue) []
 
 func IsSquadArchiveTool(name string) bool {
 	switch name {
-	case "list_directory", "find_files", "plan_log_analysis", "request_log_materialization", "list_local_inputs", "read_local_log_context", "run_log_analysis", "export_match_results", "register_local_evidence", "submit_analysis_artifact", "read_log_context", "search_logs", "find_evidence", "read_evidence":
+	case "list_directory", "find_files", "plan_log_analysis", "request_log_materialization", "list_local_inputs", "read_local_log_context", "run_log_analysis", "export_match_results", "register_local_evidence", "submit_analysis_artifact", "read_log_context", "search_logs", "find_evidence", "read_evidence", "list_component_logs":
 		return true
 	}
 	return false

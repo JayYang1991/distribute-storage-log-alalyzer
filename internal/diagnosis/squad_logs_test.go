@@ -37,7 +37,7 @@ func TestSquadArchiveScopeAndSnapshot(t *testing.T) {
 	}
 	job.Issues = append(job.Issues, member)
 	task := MakeTask(job, model.DiagnosisRun{IssueID: member.ID})
-	if task.ArchiveID != "arc" || len(task.ConfiguredFiles) != 1 || task.ConfiguredFiles[0] != "storage/**" || FindTool(task.Tools, "plan_log_analysis") == nil {
+	if task.ArchiveID != "arc" || len(task.ConfiguredFiles) != 1 || task.ConfiguredFiles[0] != "storage/**" || FindTool(task.Tools, "plan_log_analysis") == nil || FindTool(task.Tools, "list_component_logs") == nil {
 		t.Fatal("missing portable archive inputs")
 	}
 	task.FileAccess.Include[0] = "changed/**"
