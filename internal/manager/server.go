@@ -321,6 +321,8 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/cluster/binary", s.handleDownloadBinary)
 	mux.HandleFunc("/api/agent/install.sh", s.handleAgentInstallScript)
 	mux.HandleFunc("/api/system/backup", s.handleSystemBackup)
+	mux.HandleFunc("/api/system/config/export", s.handleExportUsers)
+	mux.HandleFunc("/api/system/config/import", s.handleImportUsers)
 	mux.HandleFunc("/api/system/upgrade", s.handleSystemUpgrade)
 	mux.HandleFunc("/api/system/upgrade/logs", s.handleSystemUpgradeLogs)
 	mux.HandleFunc("/api/system/upgrade/logs/detail", s.handleSystemUpgradeLogDetail)
