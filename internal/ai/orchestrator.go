@@ -38,6 +38,7 @@ type IdempotencyRecord struct {
 // ActiveRun 运行中的任务实例
 type ActiveRun struct {
 	memoryTicket copilotSessionTicket
+	sessionKey   string
 	mu           sync.RWMutex
 	RunID        string
 	SessionID    string
@@ -316,6 +317,11 @@ func (co *CopilotOrchestrator) releaseSession(sessionID, runID string) {
 
 // UpdateSessionContext 客户端更新页面当前驻留上下文 (非权威提示)
 func (co *CopilotOrchestrator) UpdateSessionContext(sessionID string, ctx model.CopilotClientContext) {
+	co.UpdateSessionContextForUser("", sessionID, ctx)
+}
+
+func (co *CopilotOrchestrator) UpdateSessionContextForUser(username, sessionID string, ctx model.CopilotClientContext) {
+	sessionID = copilotContextScopeKey(username, sessionID)
 	co.mu.Lock()
 	defer co.mu.Unlock()
 	co.sessions[sessionID] = &ctx
@@ -323,10 +329,16 @@ func (co *CopilotOrchestrator) UpdateSessionContext(sessionID string, ctx model.
 
 // GetSessionContext 获取会话上下文
 func (co *CopilotOrchestrator) GetSessionContext(sessionID string) *model.CopilotClientContext {
+	return co.GetSessionContextForUser("", sessionID)
+}
+
+func (co *CopilotOrchestrator) GetSessionContextForUser(username, sessionID string) *model.CopilotClientContext {
+	sessionID = copilotContextScopeKey(username, sessionID)
 	co.mu.RLock()
 	defer co.mu.RUnlock()
 	if c, ok := co.sessions[sessionID]; ok {
-		return c
+		copy := *c
+		return &copy
 	}
 	return nil
 }
@@ -349,7 +361,7 @@ func (co *CopilotOrchestrator) CancelRun(runID string) bool {
 		return false
 	}
 
-	co.releaseSession(run.SessionID, run.RunID)
+	co.releaseSession(run.internalSessionKey(), run.RunID)
 
 	run.mu.RLock()
 	cancel := run.CancelFunc
@@ -406,6 +418,7 @@ func (co *CopilotOrchestrator) CreateAndStartRunWithOptions(
 		sessionID = fmt.Sprintf("sess_%s_%s", username, req.ArchiveID)
 	}
 	req.SessionID = sessionID
+	scopeKey := copilotRunScopeKey(username, req.ArchiveID, sessionID)
 
 	fingerprint := ComputeRequestFingerprint(req.ArchiveID, sessionID, req.Message, req.ClientContext)
 
@@ -430,7 +443,7 @@ func (co *CopilotOrchestrator) CreateAndStartRunWithOptions(
 	}
 
 	// 会话排他锁检查：同一个会话在同一时刻只允许一个运行中任务
-	if activeRunID, busy := co.activeSessions[sessionID]; busy && activeRunID != "" {
+	if activeRunID, busy := co.activeSessions[scopeKey]; busy && activeRunID != "" {
 		if existingRun, ok := co.runs[activeRunID]; ok && existingRun != nil {
 			st := existingRun.GetStatus()
 			if st == model.RunStatusCreated || st == model.RunStatusRunning {
@@ -448,6 +461,7 @@ func (co *CopilotOrchestrator) CreateAndStartRunWithOptions(
 	activeRun := &ActiveRun{
 		RunID:       runID,
 		SessionID:   sessionID,
+		sessionKey:  scopeKey,
 		ArchiveID:   req.ArchiveID,
 		Username:    username,
 		Status:      model.RunStatusCreated,
@@ -461,7 +475,7 @@ func (co *CopilotOrchestrator) CreateAndStartRunWithOptions(
 		activeRun.memoryTicket, _ = co.aiSvc.archiveCopilot.captureSession(username, req.ArchiveID, "")
 	}
 	co.runs[runID] = activeRun
-	co.activeSessions[sessionID] = runID
+	co.activeSessions[scopeKey] = runID
 	if idempotencyKey != "" {
 		co.idempotencyMap[username+":"+idempotencyKey] = &IdempotencyRecord{
 			RecordKey:   username + ":" + idempotencyKey,
@@ -471,7 +485,7 @@ func (co *CopilotOrchestrator) CreateAndStartRunWithOptions(
 		}
 	}
 	if req.ClientContext.ActiveTab != "" || req.ClientContext.ActiveFile != "" {
-		co.sessions[sessionID] = &req.ClientContext
+		co.sessions[copilotContextScopeKey(username, sessionID)] = &req.ClientContext
 	}
 	co.mu.Unlock()
 
@@ -491,7 +505,7 @@ func (co *CopilotOrchestrator) executeRunPipeline(
 	cfg model.AIConfig,
 ) {
 	defer run.CancelFunc()
-	defer co.releaseSession(run.SessionID, run.RunID)
+	defer co.releaseSession(run.internalSessionKey(), run.RunID)
 
 	if run.GetStatus() == model.RunStatusCreated {
 		run.SetStatus(model.RunStatusRunning)
@@ -1135,4 +1149,19 @@ func (co *CopilotOrchestrator) ExtractAndValidateAction(
 	}
 
 	return proposal
+}
+
+func copilotRunScopeKey(username, archiveID, sessionID string) string {
+	data, _ := json.Marshal([]string{username, archiveID, sessionID})
+	return string(data)
+}
+func copilotContextScopeKey(username, sessionID string) string {
+	data, _ := json.Marshal([]string{username, sessionID})
+	return string(data)
+}
+func (r *ActiveRun) internalSessionKey() string {
+	if r.sessionKey != "" {
+		return r.sessionKey
+	}
+	return r.SessionID
 }

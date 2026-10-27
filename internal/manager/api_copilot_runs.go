@@ -325,7 +325,7 @@ func (s *Server) handleCopilotSessionContext(w http.ResponseWriter, r *http.Requ
 
 	orchestrator := s.aiSvc.GetOrchestrator()
 	if orchestrator != nil {
-		orchestrator.UpdateSessionContext(payload.SessionID, payload.Context)
+		orchestrator.UpdateSessionContextForUser(currentUser.Username, payload.SessionID, payload.Context)
 	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
