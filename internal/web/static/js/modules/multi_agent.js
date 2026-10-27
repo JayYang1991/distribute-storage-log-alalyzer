@@ -338,6 +338,10 @@
     },
 
     injectContextualGuidance(contextText) {
+      if (this.multiAgentJob?.kind === "squad") {
+        this.openSquadDiscussion(this.multiAgentDetailID, contextText);
+        return;
+      }
       this.toggleGuidanceCard(true);
       const input = el("ma-guidance-input");
       if (input) {
@@ -1733,11 +1737,12 @@
         injectBtn.textContent = job.kind === "squad" ? "💬 补充讨论" : "💬 注入线索";
         injectBtn.onclick = (e) => {
           e.stopPropagation();
+          const context = `[针对任务 #${issue.id} · ${issue.title}] ${job.kind === "squad" ? "补充讨论" : "补充线索"}: `;
           if (job.kind === "squad") {
-            this.multiAgentDetailID = issue.id; this.multiAgentUserTabSelected = true; this.multiAgentInspectorTab = "thread";
-            this.renderMultiAgentJob();
+            this.openSquadDiscussion(issue.id, context);
+            return;
           }
-          this.injectContextualGuidance(`[针对任务 #${issue.id} · ${issue.title}] ${job.kind === "squad" ? "补充讨论" : "补充线索"}: `);
+          this.injectContextualGuidance(context);
         };
         sub.append(injectBtn);
 
@@ -2294,12 +2299,9 @@
           activeTab = "findings";
         }
         this.multiAgentInspectorTab = activeTab;
-      } else {
-        // Auto-fallback active tab if selected tab has no content
-        if (activeTab === "thread" && !messages.length && activeRun?.status === "running") {
-          activeTab = "terminal";
-        }
       }
+      // An explicit tab choice must remain visible even before the first message.
+      // Squad discussions also contain the composer for creating that first message.
 
       // Sync active tab buttons
       document.querySelectorAll(".ma-inspector-tab-btn").forEach(btn => {

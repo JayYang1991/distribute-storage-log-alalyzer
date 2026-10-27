@@ -84,7 +84,29 @@
 
     captureSquadDiscussionDraft() {
       const input = el("ma-squad-discussion-input");
+      if (input?.dataset.draftKey) {
+        this.squadDiscussionDrafts ||= {};
+        this.squadDiscussionDrafts[input.dataset.draftKey] = input.value;
+      }
       this.squadComposerFocus = input && document.activeElement === input ? { key: input.dataset.draftKey, start: input.selectionStart, end: input.selectionEnd } : null;
+    },
+
+    openSquadDiscussion(issueID, contextText = "") {
+      const job = this.multiAgentJob;
+      if (job?.kind !== "squad" || !job.issues.some(issue => issue.id === issueID)) return;
+      this.captureSquadDiscussionDraft();
+      this.multiAgentDetailID = issueID;
+      this.multiAgentSelectedRunID = null;
+      this.switchMultiAgentInspectorTab("thread", true);
+      const input = el("ma-squad-discussion-input");
+      if (!input) return;
+      if (contextText && !input.value.startsWith(contextText)) {
+        input.value = contextText + input.value;
+        this.squadDiscussionDrafts[input.dataset.draftKey] = input.value;
+      }
+      input.scrollIntoView({ behavior: "smooth", block: "center" });
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
     },
 
     renderSquadDiscussion(detail, job, issue, messages) {

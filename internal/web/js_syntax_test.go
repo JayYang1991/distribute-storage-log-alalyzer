@@ -182,3 +182,14 @@ func TestJavaScript_FlameSwitchPerf(t *testing.T) {
 	}
 	t.Logf("✔ 火焰图/冰柱模式切换看护测试通过:\n%s", string(output))
 }
+
+func TestJavaScript_SquadDiscussion(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_squad_discussion.js")
+	if output, err := exec.Command(node, script).CombinedOutput(); err != nil {
+		t.Fatalf("squad discussion interactions: %v\n%s", err, output)
+	}
+}
