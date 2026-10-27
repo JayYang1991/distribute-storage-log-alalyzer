@@ -876,6 +876,22 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		diagnosisJSON(w, 200, map[string]interface{}{"status": issue.Status, "terminal": terminal})
 		return
 	}
+	if parts[0] == "job-status" {
+		owned := false
+		for _, run := range j.Runs {
+			if run.RuntimeID == rt.ID {
+				owned = true
+				break
+			}
+		}
+		if !owned {
+			http.Error(w, "runtime has no execution history for this job", 403)
+			return
+		}
+		terminal := len(j.Issues) > 0 && (j.Issues[0].Status == "done" || j.Issues[0].Status == "cancelled" || j.Issues[0].Status == "failed")
+		diagnosisJSON(w, 200, map[string]interface{}{"status": j.Issues[0].Status, "terminal": terminal})
+		return
+	}
 	if parts[0] == "tool" {
 		out, e := s.diagnosisTool(r.Context(), body.JobID, body.RunID, rt.ID, body.Tool)
 		if e != nil {
@@ -938,7 +954,11 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		diagnosisError(w, err)
 		return
 	}
-	diagnosisJSON(w, 200, map[string]bool{"ok": true})
+	terminal := false
+	if updatedJob, e := s.store.GetDiagnosis(body.JobID); e == nil && len(updatedJob.Issues) > 0 {
+		terminal = updatedJob.Issues[0].Status == "done" || updatedJob.Issues[0].Status == "cancelled" || updatedJob.Issues[0].Status == "failed"
+	}
+	diagnosisJSON(w, 200, map[string]interface{}{"ok": true, "terminal": terminal})
 }
 
 func (s *Server) streamDiagnosisEvents(w http.ResponseWriter, r *http.Request, u *model.User, id string) {

@@ -210,6 +210,8 @@ func (d *Downloader) Download(ctx context.Context, ws *TaskWorkspace, manifest m
 			}
 		}
 	}
+	// Record job association with cache file for terminal cleanup tracking
+	_ = RecordJobCache(ws.BaseDir, ws.JobID, cachePath)
 	return targetPath, nil
 }
 

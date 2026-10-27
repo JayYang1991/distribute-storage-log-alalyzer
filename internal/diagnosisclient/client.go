@@ -981,8 +981,15 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			task.CurrentAction = "诊断完成，向管理端上报分析发现与结论"
 		})
 		mu.Lock()
-		err = c.call(ctx, "complete", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "revision": revision, "result": result, "usage": usage}, nil)
+		var completeResp struct {
+			Ok       bool `json:"ok"`
+			Terminal bool `json:"terminal"`
+		}
+		err = c.call(ctx, "complete", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "revision": revision, "result": result, "usage": usage}, &completeResp)
 		mu.Unlock()
+		if err == nil && completeResp.Terminal {
+			c.checkAndPurgeJobCache(t.JobID)
+		}
 		var validation *completionValidationError
 		if !errors.As(err, &validation) || correction == 2 {
 			break
@@ -1023,7 +1030,14 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		}
 		failCtx, failCancel := context.WithTimeout(failParent, 10*time.Second)
 		defer failCancel()
-		_ = c.call(failCtx, "fail", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "error": fmt.Sprintf("执行失败: %s", failMsg)}, nil)
+		var failResp struct {
+			Ok       bool `json:"ok"`
+			Terminal bool `json:"terminal"`
+		}
+		_ = c.call(failCtx, "fail", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "error": fmt.Sprintf("执行失败: %s", failMsg)}, &failResp)
+		if failResp.Terminal {
+			c.checkAndPurgeJobCache(t.JobID)
+		}
 	}
 }
 
