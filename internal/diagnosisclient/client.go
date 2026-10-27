@@ -608,6 +608,8 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		echo(fmt.Sprintf("  • 组件日志配置: 显式包含规则 = %v\n", t.ConfiguredFiles))
 	} else if t.FileAccess != nil && len(t.FileAccess.Include) > 0 {
 		echo(fmt.Sprintf("  • 组件日志配置: 授权白名单规则 = %v\n", t.FileAccess.Include))
+	} else if t.Issue.Component != "" {
+		echo(fmt.Sprintf("  • 组件日志配置: 组件 (%s) 使用兼容旧版/缺省全量授权规则\n", t.Issue.Component))
 	} else {
 		echo("  • 组件日志配置: 使用兼容旧版/缺省全量授权规则\n")
 	}
@@ -1004,17 +1006,18 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 // Preflight is deliberately bounded: large and ambiguous inputs remain available
 // through explicit tools, without delaying the native agent with eager downloads.
 func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis.Task, broker *TaskBroker, logFn ...func(string)) {
+	emit := func(message string) {
+		if len(logFn) > 0 && logFn[0] != nil {
+			logFn[0](message)
+		}
+	}
 	if broker == nil {
+		emit("  • 未匹配到需要下载的日志 (本地执行环境尚未初始化挂载通道)。\n")
 		return
 	}
 	candidates := t.ConfiguredFiles
 	if len(candidates) == 0 && t.FileAccess != nil {
 		candidates = t.FileAccess.Include
-	}
-	emit := func(message string) {
-		if len(logFn) > 0 && logFn[0] != nil {
-			logFn[0](message)
-		}
 	}
 
 	if len(candidates) == 0 && t.Issue.Component != "" {
@@ -1062,12 +1065,18 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 		}
 		if len(candidates) == 0 {
 			emit("[PRECHECK] 平台未发现与当前诊断组件匹配的授权日志文件。\n")
+			emit(fmt.Sprintf("  • 未匹配到需要下载的日志 (组件 %s 在平台中未检索到授权的日志文件)。\n", t.Issue.Component))
 			return
 		}
 		emit(fmt.Sprintf("[PRECHECK] 自动检索到 %d 个授权日志文件，准备预下载...\n", len(candidates)))
 	}
 
 	if len(candidates) == 0 {
+		if t.Issue.Component == "" {
+			emit("  • 未匹配到需要下载的日志 (当前任务未指定目标组件或为协同编排阶段)。\n")
+		} else {
+			emit(fmt.Sprintf("  • 未匹配到需要下载的日志 (组件 %s 未配置或未检索到授权日志)。\n", t.Issue.Component))
+		}
 		return
 	}
 
@@ -1162,7 +1171,7 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 		}
 		emit("所有授权日志已进入只读沙箱保护状态，智能体可直接在 inputs/ 目录读取或运行分析脚本。\n")
 	} else if len(candidates) > 0 {
-		emit("\n[STEP 5/5 下载完成汇总] 本次无直接预下载的本地文件 (日志文件将由智能体在推演中按需调用工具检索)。\n")
+		emit("\n[STEP 5/5 下载完成汇总] 未匹配到需要直接下载的本地文件 (日志文件将由智能体在推演中按需调用工具检索)。\n")
 	}
 	if len(skippedItems) > 0 {
 		emit(fmt.Sprintf("[STEP 5/5 待按需读取说明] 共有 %d 个候选文件未作为本地副本预置 (支持智能体按需调取平台工具):\n", len(skippedItems)))

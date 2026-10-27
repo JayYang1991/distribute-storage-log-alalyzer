@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -356,4 +357,84 @@ func TestPreMaterializeConfiguredInputs_AutoDiscoverLegacy(t *testing.T) {
 	if _, err := os.Stat(nestedFile); err != nil {
 		t.Fatalf("nested file does not exist: %v", err)
 	}
+}
+
+func TestPreMaterializeConfiguredInputs_EmptyLogsMessage(t *testing.T) {
+	tempDir := t.TempDir()
+	ws, err := NewTaskWorkspace(tempDir, "rt-empty", "job-empty", "issue-empty", "run-empty")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"entries": []map[string]interface{}{},
+			"total":   0,
+		})
+	}))
+	defer server.Close()
+
+	client := &Client{
+		ManagerURL: server.URL,
+		Token:      "test-token",
+		WorkDir:    tempDir,
+	}
+	broker := NewTaskBroker(client, ws)
+
+	t.Run("squad or unassigned component emits empty logs notice", func(t *testing.T) {
+		var output strings.Builder
+		task := diagnosis.Task{
+			JobID:           "task-123",
+			Run:             model.DiagnosisRun{ID: "run-123"},
+			Issue:           model.DiagnosisIssue{ID: "issue-123", Kind: "squad_leader", Component: ""},
+			ConfiguredFiles: nil,
+		}
+		client.preMaterializeConfiguredInputs(context.Background(), task, broker, func(s string) {
+			output.WriteString(s)
+		})
+		logs := output.String()
+		if !strings.Contains(logs, "未匹配到需要下载的日志") {
+			t.Fatalf("expected '未匹配到需要下载的日志' in output, got: %q", logs)
+		}
+		if !strings.Contains(logs, "未指定目标组件") {
+			t.Fatalf("expected reason regarding unassigned component, got: %q", logs)
+		}
+	})
+
+	t.Run("component with no files found in platform emits notice", func(t *testing.T) {
+		var output strings.Builder
+		task := diagnosis.Task{
+			JobID:           "job-456",
+			Run:             model.DiagnosisRun{ID: "run-456"},
+			Issue:           model.DiagnosisIssue{ID: "issue-456", Component: "storage-missing"},
+			ConfiguredFiles: nil,
+		}
+		client.preMaterializeConfiguredInputs(context.Background(), task, broker, func(s string) {
+			output.WriteString(s)
+		})
+		logs := output.String()
+		if !strings.Contains(logs, "未匹配到需要下载的日志") {
+			t.Fatalf("expected '未匹配到需要下载的日志' in output, got: %q", logs)
+		}
+		if !strings.Contains(logs, "storage-missing") {
+			t.Fatalf("expected component name in output, got: %q", logs)
+		}
+	})
+
+	t.Run("nil broker emits notice", func(t *testing.T) {
+		var output strings.Builder
+		task := diagnosis.Task{
+			JobID: "job-789",
+			Run:   model.DiagnosisRun{ID: "run-789"},
+			Issue: model.DiagnosisIssue{ID: "issue-789", Component: ""},
+		}
+		client.preMaterializeConfiguredInputs(context.Background(), task, nil, func(s string) {
+			output.WriteString(s)
+		})
+		logs := output.String()
+		if !strings.Contains(logs, "未匹配到需要下载的日志") {
+			t.Fatalf("expected '未匹配到需要下载的日志' when broker is nil, got: %q", logs)
+		}
+	})
 }
