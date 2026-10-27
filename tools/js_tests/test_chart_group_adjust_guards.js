@@ -1,3 +1,4 @@
+require('../../internal/web/static/js/console_timestamp.js');
 // tools/js_tests/test_chart_group_adjust_guards.js
 // 前端 PUMP 图表分组切换 0ms 瞬切与全局规则保存 (split undefined 异常防御) 自动化看护测试
 

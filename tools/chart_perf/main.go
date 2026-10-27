@@ -1,6 +1,7 @@
 package main
 
 import (
+	"dist-log-analyzer/internal/console"
 	"flag"
 	"fmt"
 	"os"
@@ -8,6 +9,7 @@ import (
 )
 
 func main() {
+	flag.CommandLine.SetOutput(console.NewWriter(os.Stderr))
 	browserAddress := flag.String("serve-browser", "", "Serve isolated production UI benchmark on loopback (use private TMPDIR)")
 	// 内部工作子进程标识
 	internalWorkerEngine := flag.String("internal-worker-engine", "", "Internal worker flag: engine to execute in child process")
@@ -31,7 +33,7 @@ func main() {
 	flag.Parse()
 	if *browserAddress != "" {
 		if err := serveBrowserBenchmark(*browserAddress); err != nil {
-			fmt.Fprintln(os.Stderr, err)
+			fmt.Fprintln(console.NewWriter(os.Stderr), err)
 			os.Exit(1)
 		}
 		return
@@ -53,7 +55,7 @@ func main() {
 			fmt.Println("this is not valid json {")
 			os.Exit(0)
 		default:
-			fmt.Fprintf(os.Stderr, "unknown internal-test-mode: %s\n", *internalTestMode)
+			fmt.Fprintf(console.NewWriter(os.Stderr), "unknown internal-test-mode: %s\n", *internalTestMode)
 			os.Exit(2)
 		}
 		return
@@ -62,11 +64,11 @@ func main() {
 	// 内部子进程调度
 	if *internalWorkerEngine != "" {
 		if *internalWorkerFile == "" {
-			fmt.Fprintf(os.Stderr, "error: --internal-worker-file is required\n")
+			fmt.Fprintf(console.NewWriter(os.Stderr), "error: --internal-worker-file is required\n")
 			os.Exit(2)
 		}
 		if err := RunWorkerInChildProcess(*internalWorkerEngine, *internalWorkerFile, *internalWorkerManifest, *internalWorkerCpuProf, *internalWorkerMemProf); err != nil {
-			fmt.Fprintf(os.Stderr, "worker error: %v\n", err)
+			fmt.Fprintf(console.NewWriter(os.Stderr), "worker error: %v\n", err)
 			os.Exit(1)
 		}
 		return
@@ -74,23 +76,23 @@ func main() {
 
 	// 外部参数安全校验
 	if *enforceFlag && *smokeFlag {
-		fmt.Fprintf(os.Stderr, "error: --enforce cannot be combined with --smoke: smoke runs must never report 512MiB SLO pass\n")
+		fmt.Fprintf(console.NewWriter(os.Stderr), "error: --enforce cannot be combined with --smoke: smoke runs must never report 512MiB SLO pass\n")
 		os.Exit(2)
 	}
 	if *sizeMiBFlag <= 0 || *sizeMiBFlag > 16384 {
-		fmt.Fprintf(os.Stderr, "error: --size-mib must be between 1 and 16384\n")
+		fmt.Fprintf(console.NewWriter(os.Stderr), "error: --size-mib must be between 1 and 16384\n")
 		os.Exit(2)
 	}
 	if *memBudgetMBFlag <= 0 {
-		fmt.Fprintf(os.Stderr, "error: --mem-budget-mb must be positive\n")
+		fmt.Fprintf(console.NewWriter(os.Stderr), "error: --mem-budget-mb must be positive\n")
 		os.Exit(2)
 	}
 	if *timeoutSecFlag <= 0 {
-		fmt.Fprintf(os.Stderr, "error: --timeout-sec must be positive\n")
+		fmt.Fprintf(console.NewWriter(os.Stderr), "error: --timeout-sec must be positive\n")
 		os.Exit(2)
 	}
 	if *perfVariantFlag != "folded" && *perfVariantFlag != "script" {
-		fmt.Fprintf(os.Stderr, "error: --perf-variant must be 'folded' or 'script'\n")
+		fmt.Fprintf(console.NewWriter(os.Stderr), "error: --perf-variant must be 'folded' or 'script'\n")
 		os.Exit(2)
 	}
 
@@ -108,7 +110,7 @@ func main() {
 	)
 
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "\n❌ 运行终止: %v\n", err)
+		fmt.Fprintf(console.NewWriter(os.Stderr), "\n❌ 运行终止: %v\n", err)
 		os.Exit(1)
 	}
 }

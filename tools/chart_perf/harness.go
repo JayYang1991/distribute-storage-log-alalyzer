@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"dist-log-analyzer/internal/console"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -66,6 +67,8 @@ type BaselineReport struct {
 }
 
 // EvaluateEngineStatus 统一评估引擎状态，确保 Supervisor 与单元测试共享严格判定逻辑
+var consoleOut = console.NewWriter(os.Stdout)
+
 func EvaluateEngineStatus(res *BaselineEngineResult, sloThresholdMs float64, isSmoke bool) {
 	if res.Status != "OK" {
 		// 已被判定为 TIMEOUT, SafetyBudgetExceeded, OOM, INVALID, ERROR 等
@@ -184,12 +187,12 @@ func RunHarness(
 		modeLabel = fmt.Sprintf("SMOKE 验证模式 (%dMiB, 非 512MiB 认证)", sizeMiB)
 	}
 
-	fmt.Printf("\n====================================================================================================\n")
-	fmt.Printf("🚀 启动时序图表引擎 %s (SLO: <= 1.0s, RSS Budget: %dMB, Timeout: %ds)\n", modeLabel, memBudgetMB, timeoutSec)
-	fmt.Printf("====================================================================================================\n")
+	fmt.Fprintf(consoleOut, "\n====================================================================================================\n")
+	fmt.Fprintf(consoleOut, "🚀 启动时序图表引擎 %s (SLO: <= 1.0s, RSS Budget: %dMB, Timeout: %ds)\n", modeLabel, memBudgetMB, timeoutSec)
+	fmt.Fprintf(consoleOut, "====================================================================================================\n")
 
 	for _, eng := range enginesToRun {
-		fmt.Printf("\n▶ [%s] 开始生成代表性压测样本与契约 Manifest (目标 >= %d MiB)...\n", eng, sizeMiB)
+		fmt.Fprintf(consoleOut, "\n▶ [%s] 开始生成代表性压测样本与契约 Manifest (目标 >= %d MiB)...\n", eng, sizeMiB)
 		ext := ".log"
 		if eng == "perf" {
 			if perfVariant == "script" {
@@ -208,7 +211,7 @@ func RunHarness(
 		if genErr != nil {
 			_ = os.Remove(tmpFile)
 			_ = os.Remove(manifestFile)
-			fmt.Printf("❌ [%s] 数据集生成失败: %v\n", eng, genErr)
+			fmt.Fprintf(consoleOut, "❌ [%s] 数据集生成失败: %v\n", eng, genErr)
 			report.FailCount++
 			report.Results = append(report.Results, BaselineEngineResult{
 				EngineID: eng,
@@ -224,7 +227,7 @@ func RunHarness(
 			_ = os.WriteFile(manifestFile, mData, 0600)
 		}
 
-		fmt.Printf("✔ [%s] 生成完成: 大小 %.2f MB, 样本 %d, 记录 %d, 哨兵 %d 个, 耗时 %.1f ms\n",
+		fmt.Fprintf(consoleOut, "✔ [%s] 生成完成: 大小 %.2f MB, 样本 %d, 记录 %d, 哨兵 %d 个, 耗时 %.1f ms\n",
 			eng, float64(genMeta.FileSizeBytes)/(1024*1024), genMeta.SampleCount, genMeta.RecordCount, len(genMeta.Manifest.Sentinels), genMeta.GenerationTimeMs)
 
 		// 2. 隔离执行子进程，并进行 RSS 与超时监控
@@ -233,7 +236,7 @@ func RunHarness(
 		if profileEngine == eng || profileEngine == "all" {
 			cpuProf = filepath.Join(tmpDir, fmt.Sprintf("chart_perf_%s_cpu.pprof", eng))
 			memProf = filepath.Join(tmpDir, fmt.Sprintf("chart_perf_%s_mem.pprof", eng))
-			fmt.Printf("🔍 [%s] 已开启 CPU/Mem 采样剖析: %s\n", eng, cpuProf)
+			fmt.Fprintf(consoleOut, "🔍 [%s] 已开启 CPU/Mem 采样剖析: %s\n", eng, cpuProf)
 		}
 
 		res := executeSupervisedChild(selfExe, eng, tmpFile, manifestFile, genMeta, memBudgetMB, timeoutSec, cpuProf, memProf)
@@ -251,7 +254,7 @@ func RunHarness(
 		}
 
 		report.Results = append(report.Results, res)
-		fmt.Printf("🏁 [%s] 状态: %-8s | 后端总耗时: %7.1fms (冷解析: %7.1fms, JSON: %5.1fms) | 磁盘缓存: %5.1fms | 内存缓存: %4.2fms | 峰值RSS: %6.1fMB\n",
+		fmt.Fprintf(consoleOut, "🏁 [%s] 状态: %-8s | 后端总耗时: %7.1fms (冷解析: %7.1fms, JSON: %5.1fms) | 磁盘缓存: %5.1fms | 内存缓存: %4.2fms | 峰值RSS: %6.1fMB\n",
 			eng, res.Status, res.BackendTotalDurationMs, res.ColdParseDurationMs, res.JSONEncodingDurationMs, res.WarmDiskDurationMs, res.WarmMemoryDurationMs, res.PeakRSSMB)
 	}
 
@@ -267,7 +270,7 @@ func RunHarness(
 		if writeErr := os.WriteFile(reportPath, data, 0644); writeErr != nil {
 			return report, fmt.Errorf("failed to persist report to %s: %w", reportPath, writeErr)
 		}
-		fmt.Printf("\n📄 完整基准报告已持久化写入: %s\n", reportPath)
+		fmt.Fprintf(consoleOut, "\n📄 完整基准报告已持久化写入: %s\n", reportPath)
 	}
 
 	if enforce && report.FailCount > 0 {
@@ -513,12 +516,12 @@ func readProcRSSMB(pid int) (float64, error) {
 }
 
 func printSummaryTable(r *BaselineReport) {
-	fmt.Printf("\n===================================================================================================================================\n")
-	fmt.Printf(" 📊 原生引擎 %dMiB 基准测试性能汇总表 (SLO 门禁: 后端总耗时 <= 1000.0ms, 内存上限: %dMB)\n", r.TargetSizeMB, r.MemBudgetMB)
-	fmt.Printf("===================================================================================================================================\n")
-	fmt.Printf("%-12s | %-16s | %8s | %10s | %8s | %9s | %8s | %8s | %7s | %6s | %5s\n",
+	fmt.Fprintf(consoleOut, "\n===================================================================================================================================\n")
+	fmt.Fprintf(consoleOut, " 📊 原生引擎 %dMiB 基准测试性能汇总表 (SLO 门禁: 后端总耗时 <= 1000.0ms, 内存上限: %dMB)\n", r.TargetSizeMB, r.MemBudgetMB)
+	fmt.Fprintf(consoleOut, "===================================================================================================================================\n")
+	fmt.Fprintf(consoleOut, "%-12s | %-16s | %8s | %10s | %8s | %9s | %8s | %8s | %7s | %6s | %5s\n",
 		"引擎 ID", "最终状态", "大小(MB)", "后端总耗时", "JSON(ms)", "磁盘缓存", "内存缓存", "峰值RSS", "系列/点", "突变", "保真")
-	fmt.Printf("-------------+------------------+----------+------------+----------+-----------+----------+----------+---------+--------+-------\n")
+	fmt.Fprintf(consoleOut, "-------------+------------------+----------+------------+----------+-----------+----------+----------+---------+--------+-------\n")
 
 	for _, item := range r.Results {
 		seriesPt := fmt.Sprintf("%d/%d", item.SeriesCount, item.PointsCount)
@@ -535,11 +538,11 @@ func printSummaryTable(r *BaselineReport) {
 			backendStr = "-"
 		}
 
-		fmt.Printf("%-12s | %-16s | %8.1f | %10s | %6.1fms | %7.1fms | %6.2fms | %6.1fMB | %7s | %6d | %5s\n",
+		fmt.Fprintf(consoleOut, "%-12s | %-16s | %8.1f | %10s | %6.1fms | %7.1fms | %6.2fms | %6.1fMB | %7s | %6d | %5s\n",
 			item.EngineID, item.Status, item.FileSizeMB, backendStr, item.JSONEncodingDurationMs,
 			item.WarmDiskDurationMs, item.WarmMemoryDurationMs, item.PeakRSSMB, seriesPt, item.AnomaliesCount, retained)
 	}
-	fmt.Printf("===================================================================================================================================\n")
-	fmt.Printf(" 测试概览: 总计 %d 引擎, 通过 %d, 未达标/失败 %d (SLO: <= %.0fms, Smoke: %v)\n\n",
+	fmt.Fprintf(consoleOut, "===================================================================================================================================\n")
+	fmt.Fprintf(consoleOut, " 测试概览: 总计 %d 引擎, 通过 %d, 未达标/失败 %d (SLO: <= %.0fms, Smoke: %v)\n\n",
 		r.TotalEngines, r.PassCount, r.FailCount, r.SLOThresholdMs, r.IsSmoke)
 }

@@ -3,6 +3,7 @@ package manager
 import (
 	"bytes"
 	"context"
+	"dist-log-analyzer/internal/console"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -628,11 +629,11 @@ func (s *Server) handleDeployWorker(w http.ResponseWriter, r *http.Request) {
 			node.Status = "failed"
 			log.Printf("[Manager] 节点 %s 远程一键部署失败: %v", opts.Host, deployErr)
 			_ = s.store.SaveNode(node)
-			fmt.Fprintf(flushWriter, "\n❌ [部署异常终止] 安装失败: %v\n", deployErr)
+			fmt.Fprintf(console.NewWriter(flushWriter), "\n❌ [部署异常终止] 安装失败: %v\n", deployErr)
 		} else {
 			_ = s.store.DeleteNode(nodeID)
 			log.Printf("[Manager] 节点 %s 远程一键部署成功，各磁盘独立 Worker 实例已接管服务", opts.Host)
-			fmt.Fprintf(flushWriter, "\n✔ [部署顺利完成] 全部磁盘 Worker 实例已拉起，正在接入集群并上报状态！\n")
+			fmt.Fprintf(console.NewWriter(flushWriter), "\n✔ [部署顺利完成] 全部磁盘 Worker 实例已拉起，正在接入集群并上报状态！\n")
 		}
 		flusher.Flush()
 		return

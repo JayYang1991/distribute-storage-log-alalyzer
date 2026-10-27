@@ -2,6 +2,7 @@ package diagnosisclient
 
 import (
 	"context"
+	"dist-log-analyzer/internal/console"
 	"fmt"
 	"io"
 	"os"
@@ -50,6 +51,7 @@ func (c *Client) TestExecutor(ctx context.Context, opts TestOptions) (*TestResul
 	if out == nil {
 		out = io.Discard
 	}
+	out = console.NewWriter(out)
 
 	executors := c.localExecutors()
 	if len(executors) == 0 {

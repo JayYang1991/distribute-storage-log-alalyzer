@@ -30,6 +30,22 @@ PERF_HEADER_RE = re.compile(
 ADDR_MODULE_RE = re.compile(r"^(?:0x)?[0-9a-fA-F]+\s+(\S.*?)(?:\s+\((.*?)\))?$")
 
 
+def console_print(*values, **options):
+    from datetime import datetime, timezone
+    import builtins
+    separator = options.pop("sep", " ")
+    text = separator.join(str(value) for value in values)
+    for line in text.split("\n"):
+        builtins.print(f"[{datetime.now(timezone.utc).isoformat(timespec='milliseconds')}] {line}", **options)
+
+
+class TimestampArgumentParser(argparse.ArgumentParser):
+    def _print_message(self, message, file=None):
+        if message:
+            import sys
+            console_print(message.rstrip("\n"), file=file or sys.stderr)
+
+
 def clean_symbol(sym: str) -> str:
     sym = sym.strip()
     if "+0x" in sym:
@@ -569,7 +585,7 @@ def generate_html_flamegraph(data: Dict[str, Any]) -> str:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Linux perf 采样与调用栈火焰图解析生成工具")
+    parser = TimestampArgumentParser(description="Linux perf 采样与调用栈火焰图解析生成工具")
     parser.add_argument("input", help="perf script 文本或折叠栈文件路径")
     parser.add_argument("-o", "--output", help="输出文件路径 (默认为标准输出或根据格式自动命名)")
     parser.add_argument("--html", action="store_true", help="输出独立自包含交互式 HTML 火焰图文件")
@@ -577,13 +593,13 @@ def main():
     args = parser.parse_args()
 
     if not os.path.exists(args.input):
-        print(f"错误: 输入文件 '{args.input}' 不存在", file=sys.stderr)
+        console_print(f"错误: 输入文件 '{args.input}' 不存在", file=sys.stderr)
         sys.exit(1)
 
     try:
         data = parse_perf_file(args.input)
     except Exception as e:
-        print(f"解析失败: {e}", file=sys.stderr)
+        console_print(f"解析失败: {e}", file=sys.stderr)
         sys.exit(2)
 
     if args.html:
@@ -591,13 +607,13 @@ def main():
         out_path = args.output or "flamegraph.html"
         with open(out_path, "w", encoding="utf-8") as f:
             f.write(html_content)
-        print(f"✅ 成功生成交互式 HTML 火焰图: {out_path}")
+        console_print(f"✅ 成功生成交互式 HTML 火焰图: {out_path}")
     else:
         out_json = json.dumps(data, ensure_ascii=False, indent=2)
         if args.output:
             with open(args.output, "w", encoding="utf-8") as f:
                 f.write(out_json)
-            print(f"✅ 成功导出 Flame Graph JSON 数据: {args.output}")
+            console_print(f"✅ 成功导出 Flame Graph JSON 数据: {args.output}")
         else:
             print(out_json)
 

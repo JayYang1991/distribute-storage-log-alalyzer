@@ -26,14 +26,23 @@ import subprocess
 BASE_URL = "http://127.0.0.1:8080"
 TOKEN = ""
 
+def console_print(*values, **options):
+    from datetime import datetime, timezone
+    import builtins
+    separator = options.pop("sep", " ")
+    text = separator.join(str(value) for value in values)
+    for line in text.split("\n"):
+        builtins.print(f"[{datetime.now(timezone.utc).isoformat(timespec='milliseconds')}] {line}", **options)
+
+
 def log(step, msg):
-    print(f"\033[1;34m[{step}]\033[0m {msg}")
+    console_print(f"\033[1;34m[{step}]\033[0m {msg}")
 
 def success(msg):
-    print(f"  \033[1;32m✔ PASS:\033[0m {msg}")
+    console_print(f"  \033[1;32m✔ PASS:\033[0m {msg}")
 
 def fail(msg):
-    print(f"  \033[1;31m✘ FAIL:\033[0m {msg}")
+    console_print(f"  \033[1;31m✘ FAIL:\033[0m {msg}")
     sys.exit(1)
 
 def http_req(path, method="GET", data=None, headers=None, expect_code=200):
@@ -374,9 +383,9 @@ def test_ha_and_split_brain_protection():
     success(f"Web 控制台动态配置热更新成功: 网关 IP 已设为 {cfg.get('gateway_ip')}, 网关在线探测: {stat.get('gateway_online')}")
 
 def main():
-    print("==================================================================")
-    print("    分布式系统日志分析系统 - 远程全量端到端功能验证套件             ")
-    print("==================================================================")
+    console_print("==================================================================")
+    console_print("    分布式系统日志分析系统 - 远程全量端到端功能验证套件             ")
+    console_print("==================================================================")
     start_time = time.time()
     
     test_auth()
@@ -390,9 +399,9 @@ def main():
     test_ha_and_split_brain_protection()
 
     duration = time.time() - start_time
-    print("==================================================================")
-    print(f"  \033[1;32m🎉 全部 9 大模块全量功能验证 100% 通过！(总耗时: {duration:.2f}s)\033[0m")
-    print("==================================================================")
+    console_print("==================================================================")
+    console_print(f"  \033[1;32m🎉 全部 9 大模块全量功能验证 100% 通过！(总耗时: {duration:.2f}s)\033[0m")
+    console_print("==================================================================")
 
 if __name__ == "__main__":
     main()

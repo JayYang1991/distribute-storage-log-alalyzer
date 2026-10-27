@@ -192,6 +192,7 @@ func serveBrowserBenchmark(address string) error {
 	if err != nil {
 		return err
 	}
+	// Machine-readable discovery sentinel consumed by run_guard.sh.
 	fmt.Printf("BROWSER_BENCHMARK_URL=http://%s/benchmark\n", listener.Addr())
 	server := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

@@ -24,6 +24,22 @@ import re
 import sys
 
 
+def console_print(*values, **options):
+    from datetime import datetime, timezone
+    import builtins
+    separator = options.pop("sep", " ")
+    text = separator.join(str(value) for value in values)
+    for line in text.split("\n"):
+        builtins.print(f"[{datetime.now(timezone.utc).isoformat(timespec='milliseconds')}] {line}", **options)
+
+
+class TimestampArgumentParser(argparse.ArgumentParser):
+    def _print_message(self, message, file=None):
+        if message:
+            import sys
+            console_print(message.rstrip("\n"), file=file or sys.stderr)
+
+
 def normalize_severity(sev: str) -> str:
     """标准化严重级别为系统内置枚举 (FATAL, CRITICAL, WARNING, INFO)"""
     if not sev:
@@ -245,17 +261,17 @@ def parse_rules_file(
                     curr_name = f"{rule_name} (模式 {p_idx})"
 
                 if not curr_name.strip():
-                    print(f"⚠️ 警告: 第 {idx} 条规则缺少名称！", file=sys.stderr)
+                    console_print(f"⚠️ 警告: 第 {idx} 条规则缺少名称！", file=sys.stderr)
 
                 if not pattern.strip():
-                    print(f"⚠️ 警告: 规则【{curr_name}】缺少匹配特征，已跳过", file=sys.stderr)
+                    console_print(f"⚠️ 警告: 规则【{curr_name}】缺少匹配特征，已跳过", file=sys.stderr)
                     continue
 
                 if is_regex:
                     try:
                         re.compile(pattern)
                     except re.error as re_err:
-                        print(f"⚠️ 警告: 规则【{curr_name}】正则表达式可能不合法: {re_err}", file=sys.stderr)
+                        console_print(f"⚠️ 警告: 规则【{curr_name}】正则表达式可能不合法: {re_err}", file=sys.stderr)
 
                 layer = int(r.get("layer", 0)) if str(r.get("layer", "")).isdigit() else 0
                 role = str(r.get("role", "")).strip().lower()
@@ -309,7 +325,7 @@ def parse_rules_file(
                 try:
                     re.compile(p)
                 except re.error as re_err:
-                    print(f"⚠️ 警告: 误报模式 [{idx}] 正则语法可能不合法: {p} ({re_err})", file=sys.stderr)
+                    console_print(f"⚠️ 警告: 误报模式 [{idx}] 正则语法可能不合法: {p} ({re_err})", file=sys.stderr)
 
             reason = extract_noise_reason(p, noise_storage_type)
             converted_noise.append({
@@ -361,7 +377,7 @@ def export_to_json(data, output_file: str):
 
 
 def main():
-    parser = argparse.ArgumentParser(
+    parser = TimestampArgumentParser(
         description="分布式系统日志分析系统 - 故障特征规则与误报过滤转换工具",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
@@ -391,7 +407,7 @@ def main():
 
     input_path = os.path.abspath(args.input)
     if not os.path.exists(input_path):
-        print(f"❌ 错误: 输入文件不存在: {input_path}", file=sys.stderr)
+        console_print(f"❌ 错误: 输入文件不存在: {input_path}", file=sys.stderr)
         sys.exit(1)
 
     output_path = args.output
@@ -409,14 +425,14 @@ def main():
             noise_match_type=args.noise_match_type
         )
     except Exception as e:
-        print(f"❌ 解析规则失败: {e}", file=sys.stderr)
+        console_print(f"❌ 解析规则失败: {e}", file=sys.stderr)
         sys.exit(1)
 
     has_diag = bool(diagnose_rules)
     has_noise = bool(noise_rules)
 
     if not has_diag and not has_noise:
-        print(f"❌ 未能从 {input_path} 中解析出有效的内容 (目标模式: {args.type})", file=sys.stderr)
+        console_print(f"❌ 未能从 {input_path} 中解析出有效的内容 (目标模式: {args.type})", file=sys.stderr)
         sys.exit(1)
 
     # 计算输出路径
@@ -435,7 +451,7 @@ def main():
             export_diagnose_to_csv(diagnose_rules, diag_out, with_bom=not args.no_bom)
         else:
             export_to_json(diagnose_rules, diag_out)
-        print(f"✔ [诊断规则] 转换成功: 共 {len(diagnose_rules)} 条，已写入: {diag_out}")
+        console_print(f"✔ [诊断规则] 转换成功: 共 {len(diagnose_rules)} 条，已写入: {diag_out}")
 
     # 导出误报白名单规则
     if has_noise:
@@ -443,29 +459,29 @@ def main():
             export_noise_to_csv(noise_rules, noise_out, with_bom=not args.no_bom)
         else:
             export_to_json(noise_rules, noise_out)
-        print(f"✔ [误报白名单规则] 转换成功: 共 {len(noise_rules)} 条，已写入: {noise_out}")
+        console_print(f"✔ [误报白名单规则] 转换成功: 共 {len(noise_rules)} 条，已写入: {noise_out}")
 
     # 打印概览
-    print("\n📊 规则转换统计总览:")
+    console_print("\n📊 规则转换统计总览:")
     if has_diag:
-        print(f"  • 故障诊断规则 (Diagnose Rules): {len(diagnose_rules)} 条 -> {diag_out}")
+        console_print(f"  • 故障诊断规则 (Diagnose Rules): {len(diagnose_rules)} 条 -> {diag_out}")
     if has_noise:
-        print(f"  • 误报过滤白名单 (Noise Rules):   {len(noise_rules)} 条 -> {noise_out}")
-        print(f"    - 适用组件分类: {noise_rules[0]['storage_type']}")
-        print(f"    - 匹配模式类型: {noise_rules[0]['match_type']}")
+        console_print(f"  • 误报过滤白名单 (Noise Rules):   {len(noise_rules)} 条 -> {noise_out}")
+        console_print(f"    - 适用组件分类: {noise_rules[0]['storage_type']}")
+        console_print(f"    - 匹配模式类型: {noise_rules[0]['match_type']}")
 
     if has_noise:
-        print("\n🔍 误报过滤规则样例预览 (前 2 条):")
+        console_print("\n🔍 误报过滤规则样例预览 (前 2 条):")
         for i, r in enumerate(noise_rules[:2], 1):
-            print(f"  [{i}] {r['reason']} (组件: {r['storage_type']})")
-            print(f"      Pattern: {r['pattern']}")
+            console_print(f"  [{i}] {r['reason']} (组件: {r['storage_type']})")
+            console_print(f"      Pattern: {r['pattern']}")
 
-    print("\n💡 平台导入使用指引:")
+    console_print("\n💡 平台导入使用指引:")
     if has_diag:
-        print(f"  1. 诊断特征规则: 打开 Web 界面 -> 【规则管理】 -> 点击右上角【导入规则】选择 {diag_out}")
+        console_print(f"  1. 诊断特征规则: 打开 Web 界面 -> 【规则管理】 -> 点击右上角【导入规则】选择 {diag_out}")
     if has_noise:
-        print(f"  2. 误报过滤规则: 打开 Web 界面 -> 【误报与假告警过滤日志库】 -> 点击【批量导入规则】选择 {noise_out}")
-    print()
+        console_print(f"  2. 误报过滤规则: 打开 Web 界面 -> 【误报与假告警过滤日志库】 -> 点击【批量导入规则】选择 {noise_out}")
+    console_print()
 
 
 if __name__ == "__main__":

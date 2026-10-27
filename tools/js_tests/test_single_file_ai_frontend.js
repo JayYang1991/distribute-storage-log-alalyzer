@@ -1,3 +1,4 @@
+require('../../internal/web/static/js/console_timestamp.js');
 // tools/js_tests/test_single_file_ai_frontend.js
 // 前端单文件 AI 后台作业与 SSE 迁移单元测试 (基于 Node.js 原生 vm 与轻量 mock)
 

@@ -1,4 +1,13 @@
 #!/usr/bin/env bash
+
+# Timestamp human messages only; keep captured values and generated files raw.
+log_message() {
+    local console_message console_line
+    console_message=$(builtin echo "$@")
+    while IFS= read -r console_line; do
+        builtin printf '[%s] %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$console_line"
+    done <<< "$console_message"
+}
 set -euo pipefail
 # Run on the documented performance host; no cluster or login is required.
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -18,7 +27,7 @@ cleanup() {
 trap cleanup EXIT
 export TMPDIR="$scratch_dir"
 node -e "require('playwright')" >/dev/null 2>&1 || {
-  echo 'Playwright is required. Set NODE_PATH to an existing installation; no checks were skipped.' >&2
+  log_message 'Playwright is required. Set NODE_PATH to an existing installation; no checks were skipped.' >&2
   exit 2
 }
 go build -o "$scratch_dir/chart-perf" ./tools/chart_perf
@@ -35,7 +44,7 @@ for attempt in {1..100}; do
   sleep 0.1
 done
 browser_url="$(sed -n 's/^BROWSER_BENCHMARK_URL=//p' "$scratch_dir/server.log")"
-[[ -n "$browser_url" ]] || { echo 'Benchmark server did not become ready' >&2; exit 2; }
+[[ -n "$browser_url" ]] || { log_message 'Benchmark server did not become ready' >&2; exit 2; }
 node tools/chart_perf/browser_guard.cjs --url "$browser_url" --report "$report_dir/browser.json" || failed=1
-printf 'Reports: %s\n' "$report_dir"
+log_message "Reports: $report_dir"
 exit "$failed"

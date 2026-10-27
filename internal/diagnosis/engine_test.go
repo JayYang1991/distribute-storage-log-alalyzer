@@ -2,6 +2,7 @@ package diagnosis
 
 import (
 	"dist-log-analyzer/internal/config"
+	"dist-log-analyzer/internal/console"
 	"dist-log-analyzer/internal/logdata"
 	"dist-log-analyzer/internal/model"
 	"dist-log-analyzer/internal/store"
@@ -34,7 +35,7 @@ func TestLeasesRejectStaleResultsAndPreserveMemory(t *testing.T) {
 	if err := Checkpoint(j, r.ID, "builtin", "first observation", "searching", "line 1\n", 0, now); err != nil {
 		t.Fatal(err)
 	}
-	if r.Output != "line 1\n" {
+	if r.Output != "["+now.Format(console.TimeLayout)+"] line 1\n" {
 		t.Fatalf("expected output 'line 1\\n', got %q", r.Output)
 	}
 	timeout := j.Config.GetAgentTimeout()
@@ -318,5 +319,42 @@ func TestFinalRootCauseRequiresMatchingCompletePlatformCoverage(t *testing.T) {
 	f.RootCauseComponent = ""
 	if e := ValidateFinding(j, synthesis, f); e != nil {
 		t.Fatal("partial hypotheses must remain allowed", e)
+	}
+}
+
+func TestCheckpointConsoleChunksHaveReceiptTimes(t *testing.T) {
+	j := fixture(t)
+	now := time.Now()
+	run, err := Claim(j, "builtin", now)
+	if err != nil || run == nil {
+		t.Fatal(err)
+	}
+	if err = Checkpoint(j, run.ID, "builtin", "", "", "first", 0, now); err != nil {
+		t.Fatal(err)
+	}
+	later := now.Add(time.Second)
+	if err = Checkpoint(j, run.ID, "builtin", "", "", " continued\nsecond\n", 0, later); err != nil {
+		t.Fatal(err)
+	}
+	want := "[" + now.Format(console.TimeLayout) + "] first continued\n[" + later.Format(console.TimeLayout) + "] second\n"
+	if run.Output != want {
+		t.Fatalf("fragmented output timestamps: %q", run.Output)
+	}
+}
+
+func TestCheckpointTruncatedConsoleRetainsTimestamp(t *testing.T) {
+	j := fixture(t)
+	now := time.Now()
+	run, err := Claim(j, "builtin", now)
+	if err != nil || run == nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		if err = Checkpoint(j, run.ID, "builtin", "", "", strings.Repeat("x", 60000), 0, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(run.Output) > 128*1024 || !strings.HasPrefix(run.Output, "["+now.Format(console.TimeLayout)+"] [earlier output truncated] ") {
+		t.Fatal("truncated console lost timestamp or exceeded cap")
 	}
 }

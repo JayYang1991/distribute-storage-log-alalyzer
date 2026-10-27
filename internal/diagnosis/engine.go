@@ -4,6 +4,7 @@ package diagnosis
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"dist-log-analyzer/internal/console"
 	"dist-log-analyzer/internal/logdata"
 	"encoding/hex"
 	"encoding/json"
@@ -427,10 +428,11 @@ func Checkpoint(j *model.DiagnosisJob, runID, runtime, memory, phase, logChunk s
 		issue.MemoryRevision++
 	}
 	if logChunk != "" {
-		r.Output += logChunk
+		r.Output += console.TimestampText(logChunk, now, r.Output == "" || strings.HasSuffix(r.Output, "\n"))
 		const maxOutput = 128 * 1024
 		if len(r.Output) > maxOutput {
-			r.Output = r.Output[len(r.Output)-maxOutput:]
+			prefix := "[" + now.Format(console.TimeLayout) + "] [earlier output truncated] "
+			r.Output = prefix + r.Output[len(r.Output)-(maxOutput-len(prefix)):]
 		}
 		j.Revision++
 	}

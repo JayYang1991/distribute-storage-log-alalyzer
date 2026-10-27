@@ -1,4 +1,13 @@
 #!/usr/bin/env bash
+
+# Timestamp human messages only; keep captured values and generated files raw.
+log_message() {
+    local console_message console_line
+    console_message=$(builtin echo "$@")
+    while IFS= read -r console_line; do
+        builtin printf '[%s] %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$console_line"
+    done <<< "$console_message"
+}
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -6,10 +15,10 @@ logkb_root="$repo_root/tools/logkb"
 logkb_version="${LOGKB_VERSION:-$(git -C "$repo_root" describe --tags --always --dirty 2>/dev/null || echo "v1.0.0")}"
 logkb_output="$repo_root/dist/logkb"
 
-echo "==> Running unit tests for LogKB module..."
+log_message "==> Running unit tests for LogKB module..."
 (cd "$logkb_root" && go test -v ./...)
 
-echo "==> Building LogKB releases (Version: $logkb_version)..."
+log_message "==> Building LogKB releases (Version: $logkb_version)..."
 mkdir -p "$logkb_output"
 
 for target in ${LOGKB_TARGETS:-linux-amd64 linux-arm64 windows-amd64}; do
@@ -24,7 +33,7 @@ for target in ${LOGKB_TARGETS:-linux-amd64 linux-arm64 windows-amd64}; do
     rm -rf "$target_dir"
     mkdir -p "$target_dir/bin" "$target_dir/configs" "$target_dir/schemas" "$target_dir/prompts" "$target_dir/docs"
 
-    echo "==> Compiling for $target ($target_os/$target_arch)..."
+    log_message "==> Compiling for $target ($target_os/$target_arch)..."
     (
         cd "$logkb_root"
         CGO_ENABLED=0 GOOS="$target_os" GOARCH="$target_arch" go build -trimpath \
@@ -39,9 +48,10 @@ for target in ${LOGKB_TARGETS:-linux-amd64 linux-arm64 windows-amd64}; do
     cp "$logkb_root/docs/USER_GUIDE.md" "$target_dir/README.md"
 done
 
-echo "==> Packaging archives and generating checksums..."
+log_message "==> Packaging archives and generating checksums..."
 python3 - "$logkb_output" <<'PY'
 import hashlib, pathlib, sys, tarfile, zipfile
+from datetime import datetime, timezone
 
 root = pathlib.Path(sys.argv[1])
 artifacts = []
@@ -67,5 +77,5 @@ checksum_content = "".join(f"{hashlib.sha256(item.read_bytes()).hexdigest()}  {i
 (root / 'SHA256SUMS').write_text(checksum_content, encoding='ascii')
 (root / 'logkb-SHA256SUMS.txt').write_text(checksum_content, encoding='ascii')
 
-print(f"LogKB artifacts generated in {root}: {[a.name for a in artifacts]}")
+print(f"[{datetime.now(timezone.utc).isoformat(timespec='milliseconds')}] LogKB artifacts generated in {root}: {[a.name for a in artifacts]}")
 PY

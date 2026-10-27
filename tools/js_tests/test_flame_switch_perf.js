@@ -1,3 +1,4 @@
+require('../../internal/web/static/js/console_timestamp.js');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');

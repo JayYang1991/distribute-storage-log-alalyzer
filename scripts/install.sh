@@ -1,4 +1,13 @@
 #!/usr/bin/env bash
+
+# Timestamp human messages only; keep captured values and generated files raw.
+log_message() {
+    local console_message console_line
+    console_message=$(builtin echo "$@")
+    while IFS= read -r console_line; do
+        builtin printf '[%s] %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$console_line"
+    done <<< "$console_message"
+}
 # ==============================================================================
 # 分布式系统日志分析系统 (Distributed System Log Analyzer)
 # 一键安装脚本 (原生适配所有 RedHat / CentOS 衍生 Linux 及主流发行版，零额外依赖)
@@ -79,26 +88,26 @@ while [[ $# -gt 0 ]]; do
             # 无需确认
             ;;
         -h|--help)
-            echo "分布式系统日志分析系统 一键安装程序"
-            echo "使用方法: $0 [选项]"
-            echo ""
-            echo "安装时核心选项:"
-            echo "  --role=manager|worker      安装角色: manager(管理组件, 默认) 或 worker(业务组件)"
-            echo "  --port=<端口>              监听端口 (manager 默认 8080, worker 默认 8081)"
-            echo "  --install-dir=<目录>       程序安装目标路径 (默认: /opt/dist-log-analyzer)"
-            echo "  --data-dir=<目录>          数据存储与隔离根目录 (默认: <安装路径>/data)"
-            echo "  --manager-url=<URL>        连接的管理节点地址 (仅 worker 角色需要，支持主备多地址)"
-            echo "  --cluster-token=<Token>    集群通信安全凭据"
-            echo "  --node-name=<名称>         节点显示名称 (默认: 本机主机名)"
-            echo "  --no-start                 安装完成后不立即启动服务"
-            echo ""
-            echo "存储盘选项 (Worker 角色强制要求，Manager 角色推荐可选):"
-            echo "  --disk=<设备路径>          指定存放数据的物理硬盘 (例如: /dev/sdb，worker 支持逗号分隔多盘)"
-            echo "  --fstype=ext4|xfs          硬盘文件系统格式 (默认: ext4)"
-            echo "  --format                   自动格式化该指定硬盘并由程序后台安全守护挂载 (无需静态配置挂载表)"
-            echo ""
-            echo "💡 提示: 高可用 HA 架构、对端节点同步、网关防脑裂自检 (--gateway-ip)、虚拟 IP (VIP) 等高级参数，"
-            echo "         均已全部移至 Web 管理控制台进行图形化配置并支持在线热生效，无需在安装时复杂指定！"
+            log_message "分布式系统日志分析系统 一键安装程序"
+            log_message "使用方法: $0 [选项]"
+            log_message ""
+            log_message "安装时核心选项:"
+            log_message "  --role=manager|worker      安装角色: manager(管理组件, 默认) 或 worker(业务组件)"
+            log_message "  --port=<端口>              监听端口 (manager 默认 8080, worker 默认 8081)"
+            log_message "  --install-dir=<目录>       程序安装目标路径 (默认: /opt/dist-log-analyzer)"
+            log_message "  --data-dir=<目录>          数据存储与隔离根目录 (默认: <安装路径>/data)"
+            log_message "  --manager-url=<URL>        连接的管理节点地址 (仅 worker 角色需要，支持主备多地址)"
+            log_message "  --cluster-token=<Token>    集群通信安全凭据"
+            log_message "  --node-name=<名称>         节点显示名称 (默认: 本机主机名)"
+            log_message "  --no-start                 安装完成后不立即启动服务"
+            log_message ""
+            log_message "存储盘选项 (Worker 角色强制要求，Manager 角色推荐可选):"
+            log_message "  --disk=<设备路径>          指定存放数据的物理硬盘 (例如: /dev/sdb，worker 支持逗号分隔多盘)"
+            log_message "  --fstype=ext4|xfs          硬盘文件系统格式 (默认: ext4)"
+            log_message "  --format                   自动格式化该指定硬盘并由程序后台安全守护挂载 (无需静态配置挂载表)"
+            log_message ""
+            log_message "💡 提示: 高可用 HA 架构、对端节点同步、网关防脑裂自检 (--gateway-ip)、虚拟 IP (VIP) 等高级参数，"
+            log_message "         均已全部移至 Web 管理控制台进行图形化配置并支持在线热生效，无需在安装时复杂指定！"
             exit 0
             ;;
         *)
@@ -106,7 +115,7 @@ while [[ $# -gt 0 ]]; do
             if [ "$1" == "manager" ] || [ "$1" == "worker" ]; then
                 ROLE="$1"
             else
-                echo "[WARN] 未知参数: $1"
+                log_message "[WARN] 未知参数: $1"
             fi
             ;;
     esac
@@ -130,7 +139,7 @@ fi
 if [ "$IS_ROOT" = false ] && [[ "$INSTALL_DIR" == "/opt"* ]]; then
     INSTALL_DIR="$HOME/.dist-log-analyzer"
     DATA_DIR="$INSTALL_DIR/data"
-    echo "[INFO] 当前为非 root 用户，自动调整安装目录至: $INSTALL_DIR"
+    log_message "[INFO] 当前为非 root 用户，自动调整安装目录至: $INSTALL_DIR"
 fi
 
 # 初始化安装日志记录 (采用当前有效 UID 区分，避免多用户与 sudo 切换时触发 Linux 内核 fs.protected_regular 机制拦截)
@@ -158,16 +167,16 @@ fi
 ln -sf "$INSTALL_LOG" /tmp/dist-log-install.log 2>/dev/null || true
 
 {
-    echo "=================================================================="
-    echo "  分布式系统日志分析系统 安装部署详细日志"
-    echo "  启动时间: $(date '+%Y-%m-%d %H:%M:%S')"
-    echo "  执行用户: $(whoami) (UID: $(id -u))"
-    echo "  主机名称: $(hostname 2>/dev/null || echo 'unknown')"
-    echo "  操作系统: $(uname -srm 2>/dev/null || echo 'unknown')"
-    echo "  脚本路径: $0"
-    echo "  执行目录: $CURRENT_DIR"
-    echo "  配置参数: ROLE=$ROLE PORT=$PORT INSTALL_DIR=$INSTALL_DIR DATA_DIR=$DATA_DIR AUTO_START=$AUTO_START"
-    echo "=================================================================="
+    log_message "=================================================================="
+    log_message "  分布式系统日志分析系统 安装部署详细日志"
+    log_message "  启动时间: $(date '+%Y-%m-%d %H:%M:%S')"
+    log_message "  执行用户: $(whoami) (UID: $(id -u))"
+    log_message "  主机名称: $(hostname 2>/dev/null || echo 'unknown')"
+    log_message "  操作系统: $(uname -srm 2>/dev/null || echo 'unknown')"
+    log_message "  脚本路径: $0"
+    log_message "  执行目录: $CURRENT_DIR"
+    log_message "  配置参数: ROLE=$ROLE PORT=$PORT INSTALL_DIR=$INSTALL_DIR DATA_DIR=$DATA_DIR AUTO_START=$AUTO_START"
+    log_message "=================================================================="
 } >> "$INSTALL_LOG"
 
 # 备份原生文件描述符，确保退出时安全 flush 管道
@@ -182,31 +191,31 @@ on_install_exit() {
     wait 2>/dev/null || true
 
     if [ "$exit_code" -ne 0 ]; then
-        echo ""
-        echo "❌ [安装终止] 脚本执行未完成即退出 (退出码: $exit_code)！"
-        echo "  ▶ 完整安装诊断日志已保存于: $INSTALL_LOG"
+        log_message ""
+        log_message "❌ [安装终止] 脚本执行未完成即退出 (退出码: $exit_code)！"
+        log_message "  ▶ 完整安装诊断日志已保存于: $INSTALL_LOG"
         if [ -d "$INSTALL_DIR/logs" ]; then
             cp -f "$INSTALL_LOG" "$INSTALL_DIR/logs/install.log" 2>/dev/null || true
-            echo "  ▶ 诊断日志已同步至: $INSTALL_DIR/logs/install.log"
+            log_message "  ▶ 诊断日志已同步至: $INSTALL_DIR/logs/install.log"
         fi
-        echo "  ▶ 退出前最近 25 行执行日志如下:"
-        echo "------------------------------------------------------------------"
+        log_message "  ▶ 退出前最近 25 行执行日志如下:"
+        log_message "------------------------------------------------------------------"
         tail -n 25 "$INSTALL_LOG" 2>/dev/null || true
-        echo "------------------------------------------------------------------"
+        log_message "------------------------------------------------------------------"
     fi
 }
 trap 'on_install_exit' EXIT
 
-echo "=================================================================="
-echo "    分布式系统日志分析系统 (Distributed System Log Analyzer)     "
-echo "    一键快速安装部署程序                                          "
-echo "=================================================================="
-echo "  ▶ 安装组件角色: $ROLE"
-echo "  ▶ 程序安装路径: $INSTALL_DIR"
-echo "  ▶ 数据存储路径: $DATA_DIR"
-echo "  ▶ 服务监听端口: $PORT"
-echo "  ▶ 安装过程日志: $INSTALL_LOG"
-echo "=================================================================="
+log_message "=================================================================="
+log_message "    分布式系统日志分析系统 (Distributed System Log Analyzer)     "
+log_message "    一键快速安装部署程序                                          "
+log_message "=================================================================="
+log_message "  ▶ 安装组件角色: $ROLE"
+log_message "  ▶ 程序安装路径: $INSTALL_DIR"
+log_message "  ▶ 数据存储路径: $DATA_DIR"
+log_message "  ▶ 服务监听端口: $PORT"
+log_message "  ▶ 安装过程日志: $INSTALL_LOG"
+log_message "=================================================================="
 
 # 1. 查找二进制程序
 SRC_BIN=""
@@ -217,7 +226,7 @@ elif [ -f "$SCRIPT_DIR/dist-log-analyzer" ]; then
 elif [ -f "$CURRENT_DIR/bin/dist-log-analyzer" ]; then
     SRC_BIN="$CURRENT_DIR/bin/dist-log-analyzer"
 else
-    echo "[ERROR] 未找到 dist-log-analyzer 可执行二进制，请确保安装包完整！"
+    log_message "[ERROR] 未找到 dist-log-analyzer 可执行二进制，请确保安装包完整！"
     exit 1
 fi
 
@@ -235,21 +244,21 @@ fi
 
 if [ "$ROLE" == "worker" ]; then
     if [ ${#DISK_LIST[@]} -eq 0 ]; then
-        echo "=================================================================="
-        echo "  ❌ [安全策略拦截] 严禁使用系统盘存放日志！"
-        echo "=================================================================="
-        echo "  架构安全规范: 业务 Worker 计算节点必须使用独立的物理数据盘，"
-        echo "  严禁将分析日志、解压文件与系统根分区混合存放以防写满宕机。"
-        echo ""
-        echo "  请通过 --disk 参数指定至少一块独立物理硬盘，支持单盘或多盘:"
-        echo "    单盘示例: sudo ./install.sh --role=worker --disk=/dev/sdb --format"
-        echo "    多盘示例: sudo ./install.sh --role=worker --disk=/dev/sdb,/dev/sdc --format"
-        echo "=================================================================="
+        log_message "=================================================================="
+        log_message "  ❌ [安全策略拦截] 严禁使用系统盘存放日志！"
+        log_message "=================================================================="
+        log_message "  架构安全规范: 业务 Worker 计算节点必须使用独立的物理数据盘，"
+        log_message "  严禁将分析日志、解压文件与系统根分区混合存放以防写满宕机。"
+        log_message ""
+        log_message "  请通过 --disk 参数指定至少一块独立物理硬盘，支持单盘或多盘:"
+        log_message "    单盘示例: sudo ./install.sh --role=worker --disk=/dev/sdb --format"
+        log_message "    多盘示例: sudo ./install.sh --role=worker --disk=/dev/sdb,/dev/sdc --format"
+        log_message "=================================================================="
         exit 1
     fi
 elif [ "$ROLE" == "manager" ]; then
     if [ ${#DISK_LIST[@]} -gt 1 ]; then
-        echo "[WARN] Manager 节点当前使用首块指定的存储盘: ${DISK_LIST[0]}"
+        log_message "[WARN] Manager 节点当前使用首块指定的存储盘: ${DISK_LIST[0]}"
         DISK_LIST=("${DISK_LIST[0]}")
     fi
 fi
@@ -260,13 +269,13 @@ if [ ${#DISK_LIST[@]} -gt 0 ]; then
         if command -v lsblk >/dev/null 2>&1; then
             for mp in $(lsblk -n -o MOUNTPOINT "$d" 2>/dev/null); do
                 if [ "$mp" == "/" ] || [ "$mp" == "/boot" ] || [[ "$mp" == "/boot/"* ]] || [ "$mp" == "/home" ] || [ "$mp" == "/usr" ] || [ "$mp" == "/var" ] || [[ "$mp" == *swap* ]] || [[ "$mp" == *SWAP* ]]; then
-                    echo "=================================================================="
-                    echo "  🚫 [安全防呆拦截] 严禁使用系统关键磁盘！"
-                    echo "=================================================================="
-                    echo "  检测到目标设备 $d 关联系统关键分区 ($mp)！"
-                    echo "  为保证操作系统稳定与数据安全，严禁使用系统盘作为数据存储盘。"
-                    echo "  请选择未被操作系统占用的独立物理数据盘 (如 /dev/sdb)。"
-                    echo "=================================================================="
+                    log_message "=================================================================="
+                    log_message "  🚫 [安全防呆拦截] 严禁使用系统关键磁盘！"
+                    log_message "=================================================================="
+                    log_message "  检测到目标设备 $d 关联系统关键分区 ($mp)！"
+                    log_message "  为保证操作系统稳定与数据安全，严禁使用系统盘作为数据存储盘。"
+                    log_message "  请选择未被操作系统占用的独立物理数据盘 (如 /dev/sdb)。"
+                    log_message "=================================================================="
                     exit 1
                 fi
             done
@@ -275,11 +284,11 @@ if [ ${#DISK_LIST[@]} -gt 0 ]; then
 fi
 
 # 3. 停止可能运行的旧服务
-echo "[1/4] 检查并停止可能运行的旧版本服务..."
+log_message "[1/4] 检查并停止可能运行的旧版本服务..."
 pkill -f "$INSTALL_DIR/bin/dist-log-analyzer $ROLE" 2>/dev/null || true
 
 # 4. 创建目录结构并部署文件
-echo "[2/4] 部署文件到目标目录: $INSTALL_DIR..."
+log_message "[2/4] 部署文件到目标目录: $INSTALL_DIR..."
 mkdir -p "$INSTALL_DIR/bin" "$INSTALL_DIR/conf" "$INSTALL_DIR/logs" "$INSTALL_DIR/run"
 
 cp -f "$SRC_BIN" "$INSTALL_DIR/bin/dist-log-analyzer"
@@ -328,7 +337,7 @@ $INSTALL_DIR/logs/*.log {
 }
 EOF
     chmod 644 "/etc/logrotate.d/dist-log-analyzer" 2>/dev/null || true
-    echo "  ✔ [日志治理] 已注册系统级日志轮转策略 (/etc/logrotate.d/dist-log-analyzer: 每日/超100MB轮转, 保留14份并压缩)"
+    log_message "  ✔ [日志治理] 已注册系统级日志轮转策略 (/etc/logrotate.d/dist-log-analyzer: 每日/超100MB轮转, 保留14份并压缩)"
 fi
 
 # 6. 获取本机 IP
@@ -349,13 +358,13 @@ fi
 INSTALLED_INSTANCES=()
 
 if [ "$ROLE" == "manager" ]; then
-    echo "[3/4] 注册 Manager Systemd 守护服务..."
+    log_message "[3/4] 注册 Manager Systemd 守护服务..."
 
     MGR_DISK_ARGS=""
     if [ ${#DISK_LIST[@]} -gt 0 ]; then
         mgr_disk="${DISK_LIST[0]}"
         mgr_mount="/data/dist-log-manager"
-        echo "  ▶ 正在为 Manager 配置专用物理存储盘: $mgr_disk (专用挂载点: $mgr_mount)"
+        log_message "  ▶ 正在为 Manager 配置专用物理存储盘: $mgr_disk (专用挂载点: $mgr_mount)"
 
         if [ "$IS_ROOT" = true ]; then
             mkdir -p "$mgr_mount"
@@ -369,7 +378,7 @@ if [ "$ROLE" == "manager" ]; then
             fi
 
             if [ "$FORMAT_DISK" = true ]; then
-                echo "     ⚡ 正在执行 Manager 专用数据盘格式化与旧签名清理 ($current_fs: $mgr_disk)..."
+                log_message "     ⚡ 正在执行 Manager 专用数据盘格式化与旧签名清理 ($current_fs: $mgr_disk)..."
                 fuser -km "$mgr_disk" >/dev/null 2>&1 || true
                 umount -f "$mgr_disk"* >/dev/null 2>&1 || true
                 wipefs -a -f "$mgr_disk" >/dev/null 2>&1 || true
@@ -389,7 +398,7 @@ if [ "$ROLE" == "manager" ]; then
                 fi
 
                 if [ "$mgr_format_ok" != true ]; then
-                    echo "     ❌ [严重错误] Manager 专用磁盘 $mgr_disk 格式化失败！"
+                    log_message "     ❌ [严重错误] Manager 专用磁盘 $mgr_disk 格式化失败！"
                     exit 1
                 fi
             fi
@@ -400,19 +409,19 @@ if [ "$ROLE" == "manager" ]; then
             [ -n "$mgr_disk_uuid" ] && mgr_bound_dev="UUID=$mgr_disk_uuid"
 
             # 前置挂载验证
-            echo "     ⚡ 正在验证 Manager 专用存储盘挂载可用性 ($mgr_bound_dev -> $mgr_mount)..."
+            log_message "     ⚡ 正在验证 Manager 专用存储盘挂载可用性 ($mgr_bound_dev -> $mgr_mount)..."
             mgr_mount_opts="defaults,noatime"
             [ "$current_fs" == "xfs" ] && mgr_mount_opts="defaults,noatime,allocsize=64M"
             if ! mountpoint -q "$mgr_mount"; then
                 if mount -o "$mgr_mount_opts" "$mgr_disk" "$mgr_mount" 2>/dev/null || mount "$mgr_disk" "$mgr_mount" 2>/dev/null; then
-                    echo "     ✔ [挂载验证通过] Manager 磁盘 $mgr_disk 已成功挂载至专用目录 $mgr_mount"
+                    log_message "     ✔ [挂载验证通过] Manager 磁盘 $mgr_disk 已成功挂载至专用目录 $mgr_mount"
                 else
-                    echo "     ⚠️ [警告] 磁盘 $mgr_disk 暂无法直接挂载至 $mgr_mount，Manager 将在启动时尝试挂载"
+                    log_message "     ⚠️ [警告] 磁盘 $mgr_disk 暂无法直接挂载至 $mgr_mount，Manager 将在启动时尝试挂载"
                 fi
             else
-                echo "     ✔ [挂载点已就绪] 专用目录 $mgr_mount 当前已处于挂载状态"
+                log_message "     ✔ [挂载点已就绪] 专用目录 $mgr_mount 当前已处于挂载状态"
             fi
-            echo "     ✔ 磁盘绑定标识: $mgr_bound_dev (挂载点: $mgr_mount, 由 Manager 守护进程在启动时安全动态挂载)"
+            log_message "     ✔ 磁盘绑定标识: $mgr_bound_dev (挂载点: $mgr_mount, 由 Manager 守护进程在启动时安全动态挂载)"
         else
             mgr_bound_dev="$mgr_disk"
         fi
@@ -424,14 +433,14 @@ if [ "$ROLE" == "manager" ]; then
     mkdir -p "$DATA_DIR"
 
     # 自动初始化并同步各平台 Agent CLI 客户端最新安装包
-    echo "  ▶ 检查并同步 Agent CLI 客户端最新安装包..."
+    log_message "  ▶ 检查并同步 Agent CLI 客户端最新安装包..."
     mkdir -p "$DATA_DIR/packages/agent-cli"
     mkdir -p "$INSTALL_DIR/packages/agent-cli"
     for src_pkg_dir in "$SCRIPT_DIR/packages/agent-cli" "$SCRIPT_DIR/data/packages/agent-cli" "$CURRENT_DIR/packages/agent-cli" "$CURRENT_DIR/data/packages/agent-cli"; do
         if [ -d "$src_pkg_dir" ] && [ "$(ls -A "$src_pkg_dir" 2>/dev/null)" ]; then
             cp -rf "$src_pkg_dir"/* "$DATA_DIR/packages/agent-cli/" 2>/dev/null || true
             cp -rf "$src_pkg_dir"/* "$INSTALL_DIR/packages/agent-cli/" 2>/dev/null || true
-            echo "  ✔ [客户端安装包] 已成功为 Manager 初始化各平台 Agent 客户端最新安装包至: $DATA_DIR/packages/agent-cli"
+            log_message "  ✔ [客户端安装包] 已成功为 Manager 初始化各平台 Agent 客户端最新安装包至: $DATA_DIR/packages/agent-cli"
             break
         fi
     done
@@ -468,29 +477,29 @@ WantedBy=multi-user.target
 EOF
         systemctl daemon-reload
         if systemctl enable "$SERVICE_NAME" >/dev/null 2>&1; then
-            echo "  ✔ [开机自启已配置] 已成功将 $SERVICE_NAME 注册为开机自动拉起服务 (systemctl enable)"
+            log_message "  ✔ [开机自启已配置] 已成功将 $SERVICE_NAME 注册为开机自动拉起服务 (systemctl enable)"
         else
-            echo "  ⚠️ [警告] 设置开机自启失败，请手动执行: systemctl enable $SERVICE_NAME"
+            log_message "  ⚠️ [警告] 设置开机自启失败，请手动执行: systemctl enable $SERVICE_NAME"
         fi
         if [ "$AUTO_START" = true ]; then
-            echo "[4/4] 启动 Manager 服务并验证健康状态..."
+            log_message "[4/4] 启动 Manager 服务并验证健康状态..."
             systemctl restart "$SERVICE_NAME"
             sleep 1
             if systemctl is-active --quiet "$SERVICE_NAME"; then
-                echo "  ✔ [健康自检通过] Systemd 服务 $SERVICE_NAME 处于 active 运行状态，故障 3 秒自动拉起 (Restart=always) 已生效！"
+                log_message "  ✔ [健康自检通过] Systemd 服务 $SERVICE_NAME 处于 active 运行状态，故障 3 秒自动拉起 (Restart=always) 已生效！"
                 systemctl status "$SERVICE_NAME" --no-pager | head -n 12
             else
-                echo "  ❌ [健康自检失败] Systemd 服务 $SERVICE_NAME 未处于 active 运行状态！"
-                echo "  ▶ 诊断信息 (systemctl status):"
+                log_message "  ❌ [健康自检失败] Systemd 服务 $SERVICE_NAME 未处于 active 运行状态！"
+                log_message "  ▶ 诊断信息 (systemctl status):"
                 systemctl status "$SERVICE_NAME" --no-pager || true
-                echo "  ▶ 最近服务日志 (journalctl -u $SERVICE_NAME -n 50 --no-pager):"
+                log_message "  ▶ 最近服务日志 (journalctl -u $SERVICE_NAME -n 50 --no-pager):"
                 journalctl -u "$SERVICE_NAME" -n 50 --no-pager || true
                 exit 1
             fi
         fi
     else
         if [ "$AUTO_START" = true ]; then
-            echo "[4/4] 启动 Manager 进程..."
+            log_message "[4/4] 启动 Manager 进程..."
             nohup $EXEC_CMD </dev/null >> "$INSTALL_DIR/logs/manager.log" 2>&1 &
             echo $! > "$INSTALL_DIR/run/manager.pid"
         fi
@@ -499,7 +508,7 @@ EOF
 
 else
     # Worker 角色：为每块物理硬盘启动独立的 Worker 进程实例 (多进程隔离架构)
-    echo "[3/4] 为选定的 ${#DISK_LIST[@]} 块物理存储盘配置专属 Worker 独立进程与挂载点..."
+    log_message "[3/4] 为选定的 ${#DISK_LIST[@]} 块物理存储盘配置专属 Worker 独立进程与挂载点..."
     BASE_STORAGE_MOUNT="/data/dist-log-storage"
 
     for idx in "${!DISK_LIST[@]}"; do
@@ -510,11 +519,11 @@ else
         inst_mount="$BASE_STORAGE_MOUNT/disk-$disk_name"
         inst_data_dir="$inst_mount/data"
 
-        echo "  --------------------------------------------------"
-        echo "  ▶ 正在配置第 $((idx + 1))/${#DISK_LIST[@]} 块磁盘: $disk_dev"
-        echo "     实例名称: $inst_name"
-        echo "     服务端口: $inst_port"
-        echo "     专用挂载点: $inst_mount"
+        log_message "  --------------------------------------------------"
+        log_message "  ▶ 正在配置第 $((idx + 1))/${#DISK_LIST[@]} 块磁盘: $disk_dev"
+        log_message "     实例名称: $inst_name"
+        log_message "     服务端口: $inst_port"
+        log_message "     专用挂载点: $inst_mount"
 
         # 检查是否格式化与挂载
         if [ "$IS_ROOT" = true ]; then
@@ -530,7 +539,7 @@ else
             fi
 
             if [ "$FORMAT_DISK" = true ]; then
-                echo "     ⚡ 正在执行大容量磁盘专业格式化与旧签名清理 ($current_fs: $disk_dev)..."
+                log_message "     ⚡ 正在执行大容量磁盘专业格式化与旧签名清理 ($current_fs: $disk_dev)..."
                 # 释放可能占用该设备的残留进程与挂载
                 fuser -km "$disk_dev" >/dev/null 2>&1 || true
                 umount -f "$disk_dev"* >/dev/null 2>&1 || true
@@ -552,7 +561,7 @@ else
                 fi
 
                 if [ "$format_ok" != true ]; then
-                    echo "     ❌ [严重错误] 磁盘 $disk_dev 格式化为 $current_fs 失败！可能设备被占用、存在坏道或处于只读状态"
+                    log_message "     ❌ [严重错误] 磁盘 $disk_dev 格式化为 $current_fs 失败！可能设备被占用、存在坏道或处于只读状态"
                     exit 1
                 fi
             fi
@@ -563,19 +572,19 @@ else
             [ -n "$disk_uuid" ] && bound_dev="UUID=$disk_uuid"
 
             # 执行前置挂载验证测试，确保物理设备可正常挂载到 inst_mount
-            echo "     ⚡ 正在验证目标磁盘挂载可用性 ($bound_dev -> $inst_mount)..."
+            log_message "     ⚡ 正在验证目标磁盘挂载可用性 ($bound_dev -> $inst_mount)..."
             mount_test_opts="defaults,noatime"
             [ "$current_fs" == "xfs" ] && mount_test_opts="defaults,noatime,allocsize=64M"
             if ! mountpoint -q "$inst_mount"; then
                 if mount -o "$mount_test_opts" "$disk_dev" "$inst_mount" 2>/dev/null || mount "$disk_dev" "$inst_mount" 2>/dev/null; then
-                    echo "     ✔ [挂载验证通过] 磁盘 $disk_dev 已成功挂载至专用目录 $inst_mount"
+                    log_message "     ✔ [挂载验证通过] 磁盘 $disk_dev 已成功挂载至专用目录 $inst_mount"
                 else
-                    echo "     ⚠️ [警告] 磁盘 $disk_dev 暂无法直接挂载至 $inst_mount，Worker 守护进程将在启动后持续重试动态挂载"
+                    log_message "     ⚠️ [警告] 磁盘 $disk_dev 暂无法直接挂载至 $inst_mount，Worker 守护进程将在启动后持续重试动态挂载"
                 fi
             else
-                echo "     ✔ [挂载点已就绪] 专用目录 $inst_mount 当前已处于挂载状态"
+                log_message "     ✔ [挂载点已就绪] 专用目录 $inst_mount 当前已处于挂载状态"
             fi
-            echo "     ✔ 磁盘绑定标识: $bound_dev (挂载点: $inst_mount)"
+            log_message "     ✔ 磁盘绑定标识: $bound_dev (挂载点: $inst_mount)"
         fi
 
         mkdir -p "$inst_data_dir"
@@ -607,9 +616,9 @@ WantedBy=multi-user.target
 EOF
             systemctl daemon-reload
             if systemctl enable "$svc_file" >/dev/null 2>&1; then
-                echo "     ✔ [开机自启已配置] 已成功将 $svc_file 注册为开机自动拉起服务 (systemctl enable)"
+                log_message "     ✔ [开机自启已配置] 已成功将 $svc_file 注册为开机自动拉起服务 (systemctl enable)"
             else
-                echo "     ⚠️ [警告] 设置开机自启失败，请手动执行: systemctl enable $svc_file"
+                log_message "     ⚠️ [警告] 设置开机自启失败，请手动执行: systemctl enable $svc_file"
             fi
             if [ "$AUTO_START" = true ]; then
                 systemctl restart "$svc_file"
@@ -625,25 +634,25 @@ EOF
 
     if [ "$AUTO_START" = true ]; then
         sleep 1
-        echo "[4/4] 验证所有 Worker 实例服务健康状态..."
+        log_message "[4/4] 验证所有 Worker 实例服务健康状态..."
         if [ "$SYSTEMD_ENABLED" = true ]; then
             ALL_HEALTHY=true
             for idx in "${!DISK_LIST[@]}"; do
                 d_name=$(basename "${DISK_LIST[$idx]}")
                 s_file="dist-log-worker-$d_name.service"
                 if systemctl is-active --quiet "$s_file"; then
-                    echo "  ✔ [健康自检通过] Systemd 守护服务 $s_file 处于 active 运行状态，故障 3 秒自动拉起 (Restart=always) 已生效！"
+                    log_message "  ✔ [健康自检通过] Systemd 守护服务 $s_file 处于 active 运行状态，故障 3 秒自动拉起 (Restart=always) 已生效！"
                 else
-                    echo "  ❌ [健康自检失败] Systemd 守护服务 $s_file 未处于 active 状态！"
-                    echo "  ▶ 诊断信息 (systemctl status):"
+                    log_message "  ❌ [健康自检失败] Systemd 守护服务 $s_file 未处于 active 状态！"
+                    log_message "  ▶ 诊断信息 (systemctl status):"
                     systemctl status "$s_file" --no-pager || true
-                    echo "  ▶ 最近服务日志 (journalctl -u $s_file -n 50 --no-pager):"
+                    log_message "  ▶ 最近服务日志 (journalctl -u $s_file -n 50 --no-pager):"
                     journalctl -u "$s_file" -n 50 --no-pager || true
                     ALL_HEALTHY=false
                 fi
             done
             if [ "$ALL_HEALTHY" != true ]; then
-                echo "[ERROR] 部分 Worker 实例启动健康检查未通过，请检查日志！"
+                log_message "[ERROR] 部分 Worker 实例启动健康检查未通过，请检查日志！"
                 exit 1
             fi
         fi
@@ -655,45 +664,45 @@ if [ -d "$INSTALL_DIR/logs" ]; then
     cp -f "$INSTALL_LOG" "$INSTALL_DIR/logs/install.log" 2>/dev/null || true
 fi
 
-echo ""
-echo "=================================================================="
-echo "          🎉 安装完成！系统已成功部署并运行                       "
-echo "=================================================================="
+log_message ""
+log_message "=================================================================="
+log_message "          🎉 安装完成！系统已成功部署并运行                       "
+log_message "=================================================================="
 if [ "$ROLE" == "manager" ]; then
-    echo "  ▶ 控制台 Web 访问地址: http://$LOCAL_IP:$PORT"
-    echo "  ▶ 初始管理员账号: admin"
-    echo "  ▶ 初始管理员密码: admin123"
-    echo "  ▶ 数据存储隔离目录: $DATA_DIR"
-    echo "  ▶ ⚙️ 高可用与网络配置: 登录 Web 控制台 -> [集群节点] -> [⚙️ 高可用与网络配置]"
-    echo "  ▶ 业务组件后续安装: 登录 Web 控制台 -> [集群节点] -> 一键远程安装 (SSH)"
-    echo ""
+    log_message "  ▶ 控制台 Web 访问地址: http://$LOCAL_IP:$PORT"
+    log_message "  ▶ 初始管理员账号: admin"
+    log_message "  ▶ 初始管理员密码: admin123"
+    log_message "  ▶ 数据存储隔离目录: $DATA_DIR"
+    log_message "  ▶ ⚙️ 高可用与网络配置: 登录 Web 控制台 -> [集群节点] -> [⚙️ 高可用与网络配置]"
+    log_message "  ▶ 业务组件后续安装: 登录 Web 控制台 -> [集群节点] -> 一键远程安装 (SSH)"
+    log_message ""
     if [ "$SYSTEMD_ENABLED" = true ]; then
-        echo "  ▶ 服务控制命令:"
-        echo "     systemctl status dist-log-manager"
-        echo "     systemctl restart dist-log-manager"
-        echo "     systemctl stop dist-log-manager"
+        log_message "  ▶ 服务控制命令:"
+        log_message "     systemctl status dist-log-manager"
+        log_message "     systemctl restart dist-log-manager"
+        log_message "     systemctl stop dist-log-manager"
     fi
 else
-    echo "  ▶ 业务节点所属管理端: $MANAGER_URL"
-    echo "  ▶ 本机成功拉起 ${#DISK_LIST[@]} 个独立物理磁盘的 Worker 存储进程:"
+    log_message "  ▶ 业务节点所属管理端: $MANAGER_URL"
+    log_message "  ▶ 本机成功拉起 ${#DISK_LIST[@]} 个独立物理磁盘的 Worker 存储进程:"
     for inst in "${INSTALLED_INSTANCES[@]}"; do
-        echo "     ✔ $inst"
+        log_message "     ✔ $inst"
     done
-    echo ""
+    log_message ""
     if [ "$SYSTEMD_ENABLED" = true ]; then
-        echo "  ▶ 实例服务控制命令 (以第一块盘为例):"
+        log_message "  ▶ 实例服务控制命令 (以第一块盘为例):"
         first_disk=$(basename "${DISK_LIST[0]}")
-        echo "     systemctl status dist-log-worker-$first_disk"
-        echo "     systemctl restart dist-log-worker-$first_disk"
-        echo "     systemctl stop dist-log-worker-$first_disk"
+        log_message "     systemctl status dist-log-worker-$first_disk"
+        log_message "     systemctl restart dist-log-worker-$first_disk"
+        log_message "     systemctl stop dist-log-worker-$first_disk"
     fi
 fi
-echo ""
-echo "  ▶ 完整安装部署日志: $INSTALL_LOG"
+log_message ""
+log_message "  ▶ 完整安装部署日志: $INSTALL_LOG"
 if [ -f "$INSTALL_DIR/logs/install.log" ]; then
-    echo "  ▶ 本地归档日志路径: $INSTALL_DIR/logs/install.log"
+    log_message "  ▶ 本地归档日志路径: $INSTALL_DIR/logs/install.log"
 fi
-echo "  ▶ 一键卸载命令:"
-echo "     sudo $INSTALL_DIR/uninstall.sh           # 安全卸载 (保留历史数据)"
-echo "     sudo $INSTALL_DIR/uninstall.sh --purge   # 彻底清除 (含数据与日志)"
-echo "=================================================================="
+log_message "  ▶ 一键卸载命令:"
+log_message "     sudo $INSTALL_DIR/uninstall.sh           # 安全卸载 (保留历史数据)"
+log_message "     sudo $INSTALL_DIR/uninstall.sh --purge   # 彻底清除 (含数据与日志)"
+log_message "=================================================================="

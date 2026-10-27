@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"dist-log-analyzer/internal/agentcli"
+	"dist-log-analyzer/internal/console"
 	"dist-log-analyzer/internal/diagnosisclient"
 	"dist-log-analyzer/internal/model"
 )
@@ -21,10 +22,11 @@ import (
 var Version = "dev"
 
 func main() {
+	console.ConfigureLog()
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	if err := run(ctx, os.Args[1:], os.Stdout); err != nil {
-		fmt.Fprintln(os.Stderr, "agent-cli:", err)
+		fmt.Fprintln(console.NewWriter(os.Stderr), "agent-cli:", err)
 		os.Exit(1)
 	}
 }
@@ -65,6 +67,8 @@ func (a *repeatedArgs) String() string         { return strings.Join(*a, " ") }
 func (a *repeatedArgs) Set(value string) error { *a = append(*a, value); return nil }
 
 func run(ctx context.Context, args []string, out io.Writer) error {
+	rawOut := out
+	out = console.NewWriter(out)
 	if len(args) == 0 || args[0] == "help" || args[0] == "--help" || args[0] == "-h" {
 		_, err := io.WriteString(out, help)
 		return err
@@ -75,10 +79,10 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	command := args[0]
 	if command == "read-log-context" {
-		return readLogContext(ctx, args[1:], out)
+		return readLogContext(ctx, args[1:], rawOut)
 	}
 	if command == "analyze-log" {
-		return analyzeLog(ctx, args[1:], out)
+		return analyzeLog(ctx, args[1:], rawOut)
 	}
 	rest := args[1:]
 	action := ""
@@ -149,7 +153,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			var status agentcli.Status
 			status, err = agentcli.Control(path, "status")
 			if err == nil {
-				return json.NewEncoder(out).Encode(status)
+				return json.NewEncoder(rawOut).Encode(status)
 			}
 		default:
 			return fmt.Errorf("unknown daemon action")
@@ -174,7 +178,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			if tasks == nil {
 				tasks = []diagnosisclient.ActiveTask{}
 			}
-			return json.NewEncoder(out).Encode(tasks)
+			return json.NewEncoder(rawOut).Encode(tasks)
 		}
 		printActiveTasks(out, st, tasks)
 		return nil
@@ -189,7 +193,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if command == "agents" {
 		switch action {
 		case "list":
-			return json.NewEncoder(out).Encode(cfg.Client(path, Version).Discover(ctx))
+			return json.NewEncoder(rawOut).Encode(cfg.Client(path, Version).Discover(ctx))
 		case "test":
 			client := cfg.Client(path, Version)
 			opts := diagnosisclient.TestOptions{
@@ -202,7 +206,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			}
 			res, testErr := client.TestExecutor(ctx, opts)
 			if *asJSON && res != nil {
-				_ = json.NewEncoder(out).Encode(res)
+				_ = json.NewEncoder(rawOut).Encode(res)
 			}
 			return testErr
 		case "add":
@@ -275,7 +279,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		}
 		res, testErr := client.TestExecutor(ctx, opts)
 		if *asJSON && res != nil {
-			_ = json.NewEncoder(out).Encode(res)
+			_ = json.NewEncoder(rawOut).Encode(res)
 		}
 		return testErr
 	case "check":
@@ -304,7 +308,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 				select {
 				case <-ctx.Done():
 					fmt.Fprintln(out, "等待审批超时。可在 Manager 界面批准后直接启动 daemon，将自动完成 Token 同步。")
-					return json.NewEncoder(out).Encode(rt)
+					return json.NewEncoder(rawOut).Encode(rt)
 				case <-ticker.C:
 					updatedRt, err := client.Register(ctx)
 					if err == nil {
@@ -316,7 +320,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 				fmt.Fprintln(out, "✅ 管理员已在界面批准！Token 已自动生成并写入配置文件。")
 			}
 		}
-		return json.NewEncoder(out).Encode(rt)
+		return json.NewEncoder(rawOut).Encode(rt)
 	default:
 		return fmt.Errorf("unknown command %q", command)
 	}

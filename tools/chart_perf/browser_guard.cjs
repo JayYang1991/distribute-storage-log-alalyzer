@@ -56,4 +56,4 @@ async function main() {
   }
   process.exitCode = failed ? 1 : 0;
 }
-main().catch(error => { console.error(error); process.exitCode = 1; });
+main().catch(error => { console.error(`[${new Date().toISOString()}]`, error); process.exitCode = 1; });

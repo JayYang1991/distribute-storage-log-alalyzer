@@ -1,3 +1,4 @@
+require('../../internal/web/static/js/console_timestamp.js');
 // test_pump_chart_perf.js
 // 前端 PUMP 大规模点位 (1000+ 点位，6000+ 系列) 交互性能与行号回溯基准测试
 const assert = require('assert');

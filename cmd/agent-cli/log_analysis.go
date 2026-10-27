@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"dist-log-analyzer/internal/console"
 	"dist-log-analyzer/internal/logdata"
 	"encoding/json"
 	"flag"
@@ -13,7 +14,7 @@ import (
 
 func analyzeLog(ctx context.Context, args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("analyze-log", flag.ContinueOnError)
-	flags.SetOutput(out)
+	flags.SetOutput(console.NewWriter(out))
 	input := flags.String("input", "", "input log path")
 	dir := flags.String("output-dir", "analysis-output", "cache/result directory")
 	query := flags.String("query", "", "literal query or regular expression")
@@ -49,7 +50,7 @@ func analyzeLog(ctx context.Context, args []string, out io.Writer) error {
 
 func readLogContext(ctx context.Context, args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("read-log-context", flag.ContinueOnError)
-	flags.SetOutput(out)
+	flags.SetOutput(console.NewWriter(out))
 	input := flags.String("input", "", "verified input log path")
 	dir := flags.String("index-dir", "log-index-v1", "persistent index cache directory")
 	start := flags.Int64("line", 1, "physical start line")

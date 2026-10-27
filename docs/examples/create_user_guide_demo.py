@@ -34,4 +34,5 @@ files['node-a/metrics.csv']='time,node,latency_ms,iops\n'+'\n'.join(f'{(start+da
 with tarfile.open(target,'w:gz') as out:
     for name,text in files.items():
         data=text.encode(); info=tarfile.TarInfo(name);info.size=len(data);out.addfile(info,io.BytesIO(data))
-print(target)
+from datetime import datetime, timezone
+print(f"[{datetime.now(timezone.utc).isoformat(timespec='milliseconds')}] {target}")

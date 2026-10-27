@@ -4,6 +4,15 @@ const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 
+let consoleLineStart = true;
+function writeConsole(text) {
+  for (const part of String(text).match(/[^\n]*\n|[^\n]+$/g) || []) {
+    if (consoleLineStart) process.stderr.write(`[${new Date().toISOString()}] `);
+    process.stderr.write(part);
+    consoleLineStart = part.endsWith('\n');
+  }
+}
+
 const transportInstructions = '\nTransport contract: Return exactly one platform JSON tool or result envelope. ' +
   'Request diagnostic tools through the JSON envelope described in the system prompt. ' +
   'Do not invoke agy native tools to read files or call platform tools. ' +
@@ -86,7 +95,7 @@ async function main() {
       try {
         const event = JSON.parse(line);
         if (event.event === 'step_update' && typeof event.step_update?.text_delta === 'string') {
-          process.stderr.write(event.step_update.text_delta);
+          writeConsole(event.step_update.text_delta);
         }
       } catch { /* Final protocol validation reports malformed events. */ }
     }
@@ -115,6 +124,6 @@ async function main() {
 
 module.exports = { encodeRequest, extractResponse };
 if (require.main === module) main().catch(err => {
-  console.error('agy bridge:', err.message);
+  writeConsole(`agy bridge: ${err.message}\n`);
   process.exitCode = 1;
 });

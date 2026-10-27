@@ -2,6 +2,7 @@ package manager
 
 import (
 	"bytes"
+	"dist-log-analyzer/internal/console"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -811,6 +812,7 @@ WantedBy=multi-user.target
 
 // DeployWorkerViaSSH 通过纯 Go SSH 远程登录并在目标机器上一键部署 Worker 业务组件（包含磁盘格式化挂载与多盘多进程）
 func DeployWorkerViaSSH(opts SSHDeployOptions, logWriter io.Writer) error {
+	logWriter = console.NewWriter(logWriter)
 	disks := opts.GetDiskList()
 	if len(disks) == 0 {
 		errMsg := "【安全策略限制】严禁使用系统盘存放日志！增加 Worker 节点时必须至少指定一块独立的物理存储盘。"

@@ -1,3 +1,4 @@
+require('../../internal/web/static/js/console_timestamp.js');
 // 零依赖高性能 JavaScript 语法与未声明变量静态扫描器 (Zero-dependency JS Linter)
 // 基于 Node.js 原生内置模块，无需安装庞大的 npm 依赖
 // 用法: node tools/js_linter/check_js.js [file1.js file2.js ...]

@@ -5,7 +5,23 @@ import pathlib
 import subprocess
 import tempfile
 
-parser = argparse.ArgumentParser()
+def console_print(*values, **options):
+    from datetime import datetime, timezone
+    import builtins
+    separator = options.pop("sep", " ")
+    text = separator.join(str(value) for value in values)
+    for line in text.split("\n"):
+        builtins.print(f"[{datetime.now(timezone.utc).isoformat(timespec='milliseconds')}] {line}", **options)
+
+
+class TimestampArgumentParser(argparse.ArgumentParser):
+    def _print_message(self, message, file=None):
+        if message:
+            import sys
+            console_print(message.rstrip("\n"), file=file or sys.stderr)
+
+
+parser = TimestampArgumentParser()
 parser.add_argument("--binary", required=True)
 args = parser.parse_args()
 binary = pathlib.Path(args.binary).resolve(strict=True)
@@ -24,7 +40,7 @@ def execute(*command, check=True):
                             capture_output=True, text=True, timeout=15)
     if check and result.returncode:
         raise RuntimeError("command failed: " + " ".join(command) + "\n" + result.stderr)
-    print(result.stdout.strip())
+    console_print(result.stdout.strip())
     return result
 
 execute("check")
@@ -37,7 +53,7 @@ try:
 finally:
     execute("daemon", "stop")
 assert execute("daemon", "status", check=False).returncode != 0
-print("Native daemon start/status/single-instance/stop passed")
+console_print("Native daemon start/status/single-instance/stop passed")
 # Retain the tiny test directory for diagnostics. Never delete an arbitrary path
 # or install a startup service as part of a smoke test.
-print("Test state: " + str(directory))
+console_print("Test state: " + str(directory))

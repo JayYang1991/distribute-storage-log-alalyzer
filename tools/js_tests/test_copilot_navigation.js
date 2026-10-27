@@ -1,3 +1,4 @@
+require('../../internal/web/static/js/console_timestamp.js');
 const assert = require("assert");
 const fs = require("fs");
 const vm = require("vm");

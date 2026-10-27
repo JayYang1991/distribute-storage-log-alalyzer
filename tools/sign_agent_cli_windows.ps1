@@ -60,7 +60,7 @@ foreach ($target in $targets) {
     } finally { $stream.Dispose() }
     Move-Item -LiteralPath $temporary -Destination $archivePath -Force
     $checksums[$name] = (Get-FileHash -LiteralPath $archivePath -Algorithm SHA256).Hash.ToLowerInvariant()
-    Write-Output "Signed, verified and repackaged: $name"
+    Write-Output "[$(Get-Date -Format o)] Signed, verified and repackaged: $name"
 }
 $lines = @($checksums.Keys | Sort-Object | ForEach-Object { "$($checksums[$_])  $_" })
 $content = ($lines -join "`n") + "`n"

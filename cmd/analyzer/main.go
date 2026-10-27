@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"dist-log-analyzer/internal/config"
+	"dist-log-analyzer/internal/console"
 	"dist-log-analyzer/internal/diagnosisclient"
 	"dist-log-analyzer/internal/diskutil"
 	"dist-log-analyzer/internal/manager"
@@ -30,6 +31,7 @@ func init() {
 }
 
 func main() {
+	console.ConfigureLog()
 	if len(os.Args) < 2 {
 		printHelp()
 		os.Exit(1)
@@ -53,16 +55,16 @@ func main() {
 		}
 	case "version", "-v", "--version":
 		info := config.GetVersionInfo()
-		fmt.Printf("分布式系统日志分析系统 (Distributed System Log Analyzer)\n")
-		fmt.Printf("版本: %s\n", info.Version)
+		fmt.Fprintf(console.NewWriter(os.Stdout), "分布式系统日志分析系统 (Distributed System Log Analyzer)\n")
+		fmt.Fprintf(console.NewWriter(os.Stdout), "版本: %s\n", info.Version)
 		if info.GitCommit != "" {
-			fmt.Printf("Git Commit: %s\n", info.GitCommit)
+			fmt.Fprintf(console.NewWriter(os.Stdout), "Git Commit: %s\n", info.GitCommit)
 		}
 		if info.BuildTime != "" {
-			fmt.Printf("构建时间: %s\n", info.BuildTime)
+			fmt.Fprintf(console.NewWriter(os.Stdout), "构建时间: %s\n", info.BuildTime)
 		}
-		fmt.Printf("运行时环境: %s (%s)\n", info.GoVersion, info.Platform)
-		fmt.Printf("架构特性: 纯静态单一二进制 (CGO_ENABLED=0), 零外部依赖, 原生适配所有通用 RedHat/CentOS 衍生 Linux\n")
+		fmt.Fprintf(console.NewWriter(os.Stdout), "运行时环境: %s (%s)\n", info.GoVersion, info.Platform)
+		fmt.Fprintf(console.NewWriter(os.Stdout), "架构特性: 纯静态单一二进制 (CGO_ENABLED=0), 零外部依赖, 原生适配所有通用 RedHat/CentOS 衍生 Linux\n")
 	default:
 		printHelp()
 		os.Exit(1)
@@ -70,7 +72,7 @@ func main() {
 }
 
 func printHelp() {
-	fmt.Printf(`分布式系统日志分析系统 (Distributed System Log Analyzer)
+	fmt.Fprintf(console.NewWriter(os.Stdout), `分布式系统日志分析系统 (Distributed System Log Analyzer)
 
 使用方法:
   dist-log-analyzer <子命令> [参数]
@@ -100,6 +102,7 @@ func runManager(args []string) {
 
 func runManagerWithContext(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("manager", flag.ContinueOnError)
+	fs.SetOutput(console.NewWriter(os.Stderr))
 	port := fs.Int("port", 8080, "管理节点 HTTP 监听端口")
 	host := fs.String("host", "0.0.0.0", "监听地址")
 	dataDir := fs.String("data-dir", "./data", "数据存储与用户隔离根目录")
@@ -188,26 +191,26 @@ func runManagerWithContext(ctx context.Context, args []string) error {
 	staticFS := web.GetFileSystem()
 	server := manager.NewServer(cfg, st, staticFS)
 
-	fmt.Println("==================================================================")
-	fmt.Println("   分布式系统日志分析系统 (Distributed System Log Analyzer)      ")
-	fmt.Println("==================================================================")
-	fmt.Printf(" 管理节点 Web 控制台已就绪: http://%s:%d\n", cfg.AdvertiseIP, cfg.Port)
-	fmt.Printf(" 部署运行模式: %s (HA Mode)\n", cfg.HAMode)
+	fmt.Fprintln(console.NewWriter(os.Stdout), "==================================================================")
+	fmt.Fprintln(console.NewWriter(os.Stdout), "   分布式系统日志分析系统 (Distributed System Log Analyzer)      ")
+	fmt.Fprintln(console.NewWriter(os.Stdout), "==================================================================")
+	fmt.Fprintf(console.NewWriter(os.Stdout), " 管理节点 Web 控制台已就绪: http://%s:%d\n", cfg.AdvertiseIP, cfg.Port)
+	fmt.Fprintf(console.NewWriter(os.Stdout), " 部署运行模式: %s (HA Mode)\n", cfg.HAMode)
 	if cfg.PeerURL != "" {
-		fmt.Printf(" 对端节点地址: %s\n", cfg.PeerURL)
+		fmt.Fprintf(console.NewWriter(os.Stdout), " 对端节点地址: %s\n", cfg.PeerURL)
 	}
 	if cfg.VIP != "" {
-		fmt.Printf(" 虚拟高可用 IP: %s\n", cfg.VIP)
+		fmt.Fprintf(console.NewWriter(os.Stdout), " 虚拟高可用 IP: %s\n", cfg.VIP)
 	}
 	if cfg.DiskDev != "" {
-		fmt.Printf(" 专用数据磁盘: %s (挂载点: %s, 文件系统: %s)\n", cfg.DiskDev, cfg.MountPoint, cfg.FSType)
+		fmt.Fprintf(console.NewWriter(os.Stdout), " 专用数据磁盘: %s (挂载点: %s, 文件系统: %s)\n", cfg.DiskDev, cfg.MountPoint, cfg.FSType)
 	}
-	fmt.Printf(" 本机数据存储隔离目录: %s\n", cfg.DataDir)
-	fmt.Printf(" 默认管理员初始账号: %s\n", cfg.InitialAdmin.Username)
+	fmt.Fprintf(console.NewWriter(os.Stdout), " 本机数据存储隔离目录: %s\n", cfg.DataDir)
+	fmt.Fprintf(console.NewWriter(os.Stdout), " 默认管理员初始账号: %s\n", cfg.InitialAdmin.Username)
 	if cfg.InitialAdmin.Password == "admin123" {
-		fmt.Println(" ⚠️  [安全警告] 当前使用默认初始密码 admin123，生产环境请立即登录系统修改！")
+		fmt.Fprintln(console.NewWriter(os.Stdout), " ⚠️  [安全警告] 当前使用默认初始密码 admin123，生产环境请立即登录系统修改！")
 	}
-	fmt.Println("==================================================================")
+	fmt.Fprintln(console.NewWriter(os.Stdout), "==================================================================")
 
 	return server.Start(ctx)
 }
@@ -222,6 +225,7 @@ func runWorker(args []string) {
 
 func runWorkerWithContext(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("worker", flag.ContinueOnError)
+	fs.SetOutput(console.NewWriter(os.Stderr))
 	port := fs.Int("port", 8081, "业务节点 HTTP 监听端口")
 	host := fs.String("host", "0.0.0.0", "监听地址")
 	managerURL := fs.String("manager-url", "http://127.0.0.1:8080", "管理节点访问 URL")
@@ -259,12 +263,12 @@ func runWorkerWithContext(ctx context.Context, args []string) error {
 
 	agent := worker.NewAgent(cfg)
 
-	fmt.Println("==================================================================")
-	fmt.Println("   分布式系统日志分析系统 - 业务组件 Worker                      ")
-	fmt.Println("==================================================================")
-	fmt.Printf(" 业务组件运行端口: %d\n", cfg.Port)
-	fmt.Printf(" 目标管理节点 URL: %s\n", cfg.ManagerURL)
-	fmt.Println("==================================================================")
+	fmt.Fprintln(console.NewWriter(os.Stdout), "==================================================================")
+	fmt.Fprintln(console.NewWriter(os.Stdout), "   分布式系统日志分析系统 - 业务组件 Worker                      ")
+	fmt.Fprintln(console.NewWriter(os.Stdout), "==================================================================")
+	fmt.Fprintf(console.NewWriter(os.Stdout), " 业务组件运行端口: %d\n", cfg.Port)
+	fmt.Fprintf(console.NewWriter(os.Stdout), " 目标管理节点 URL: %s\n", cfg.ManagerURL)
+	fmt.Fprintln(console.NewWriter(os.Stdout), "==================================================================")
 
 	return agent.Start(ctx)
 }

@@ -7,10 +7,10 @@ if [ -z "$STAGED_JS_FILES" ]; then
     exit 0
 fi
 
-echo "🔍 [Pre-commit Hook] 正在对暂存区中的 $(echo "$STAGED_JS_FILES" | wc -l) 个 JavaScript 文件进行静态语法与作用域体检..."
+echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] 🔍 [Pre-commit Hook] 正在对暂存区中的 $(echo "$STAGED_JS_FILES" | wc -l) 个 JavaScript 文件进行静态语法与作用域体检..."
 
 if ! command -v node &> /dev/null; then
-    echo "⚠️  [Pre-commit Hook] 未检测到 Node.js 环境，跳过静态 JS 语法校验。"
+    echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] ⚠️  [Pre-commit Hook] 未检测到 Node.js 环境，跳过静态 JS 语法校验。"
     exit 0
 fi
 
@@ -19,7 +19,7 @@ REPO_ROOT="$(cd "$HOOK_DIR/.." && pwd)"
 CHECKER="$REPO_ROOT/tools/js_linter/check_js.js"
 
 if [ ! -f "$CHECKER" ]; then
-    echo "⚠️  未找到 $CHECKER，跳过检查。"
+    echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] ⚠️  未找到 $CHECKER，跳过检查。"
     exit 0
 fi
 
@@ -27,11 +27,11 @@ node "$CHECKER" --strict $STAGED_JS_FILES
 STATUS=$?
 
 if [ $STATUS -ne 0 ]; then
-    echo ""
-    echo "❌ [Pre-commit 拦截] 提交中包含 JavaScript 语法错误或未声明变量引用！"
-    echo "💡 请根据上方报错提示修复对应文件后再执行 git commit。"
+    echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] "
+    echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] ❌ [Pre-commit 拦截] 提交中包含 JavaScript 语法错误或未声明变量引用！"
+    echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] 💡 请根据上方报错提示修复对应文件后再执行 git commit。"
     exit 1
 fi
 
-echo "✔ [Pre-commit Hook] JavaScript 静态体检通过，允许提交！"
+echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] ✔ [Pre-commit Hook] JavaScript 静态体检通过，允许提交！"
 exit 0

@@ -1,4 +1,13 @@
 #!/usr/bin/env bash
+
+# Timestamp human messages only; keep captured values and generated files raw.
+log_message() {
+    local console_message console_line
+    console_message=$(builtin echo "$@")
+    while IFS= read -r console_line; do
+        builtin printf '[%s] %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$console_line"
+    done <<< "$console_message"
+}
 set -euo pipefail
 agent_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$agent_root"
@@ -9,11 +18,11 @@ mkdir -p "$agent_output"
 for agent_target in ${AGENT_CLI_TARGETS:-linux-amd64 linux-arm64 windows-amd64 windows-arm64}; do
     agent_os="${agent_target%-*}"
     agent_arch="${agent_target#*-}"
-    case "$agent_target" in linux-amd64|linux-arm64|windows-amd64|windows-arm64) ;; *) echo "Unsupported target: $agent_target" >&2; exit 1 ;; esac
+    case "$agent_target" in linux-amd64|linux-arm64|windows-amd64|windows-arm64) ;; *) log_message "Unsupported target: $agent_target" >&2; exit 1 ;; esac
     agent_name=agent-cli
     if [ "$agent_os" = windows ]; then agent_name=agent-cli.exe; fi
     mkdir -p "$agent_output/$agent_target"
-    echo "Building $agent_target"
+    log_message "Building $agent_target"
     CGO_ENABLED=0 GOOS="$agent_os" GOARCH="$agent_arch" go build -trimpath -ldflags="-s -w -X main.Version=$agent_version" -o "$agent_output/$agent_target/$agent_name" ./cmd/agent-cli
     cp docs/AGENT_CLI.md "$agent_output/$agent_target/README.md"
     cp docs/AGENT_CLI.md "$agent_output/$agent_target/AGENT_CLI.md"

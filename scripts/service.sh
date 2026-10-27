@@ -1,4 +1,13 @@
 #!/usr/bin/env bash
+
+# Timestamp human messages only; keep captured values and generated files raw.
+log_message() {
+    local console_message console_line
+    console_message=$(builtin echo "$@")
+    while IFS= read -r console_line; do
+        builtin printf '[%s] %s\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" "$console_line"
+    done <<< "$console_message"
+}
 # 分布式系统日志分析系统 服务控制脚本 (适用于任意 Linux 发行版，无 systemd 亦可运行)
 
 if [ -f "$(dirname "$0")/bin/dist-log-analyzer" ]; then
@@ -33,11 +42,11 @@ get_pid() {
 start_service() {
     PID=$(get_pid)
     if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
-        echo "[INFO] 服务已经在运行中 (PID: $PID)"
+        log_message "[INFO] 服务已经在运行中 (PID: $PID)"
         return 0
     fi
 
-    echo "[INFO] 正在启动分布式日志分析系统 [$ROLE 组件]..."
+    log_message "[INFO] 正在启动分布式日志分析系统 [$ROLE 组件]..."
     if [ "$ROLE" == "manager" ]; then
         nohup "$BIN" manager --data-dir="$BASE_DIR/data" </dev/null >> "$LOG_FILE" 2>&1 &
     else
@@ -50,10 +59,10 @@ start_service() {
     sleep 1
 
     if kill -0 "$NEW_PID" 2>/dev/null; then
-        echo "[OK] 服务启动成功！(PID: $NEW_PID)"
-        echo "[OK] 查看日志: $LOG_FILE"
+        log_message "[OK] 服务启动成功！(PID: $NEW_PID)"
+        log_message "[OK] 查看日志: $LOG_FILE"
     else
-        echo "[ERROR] 服务启动失败，请检查日志: $LOG_FILE"
+        log_message "[ERROR] 服务启动失败，请检查日志: $LOG_FILE"
         exit 1
     fi
 }
@@ -61,12 +70,12 @@ start_service() {
 stop_service() {
     PID=$(get_pid)
     if [ -z "$PID" ] || ! kill -0 "$PID" 2>/dev/null; then
-        echo "[INFO] 服务未在运行"
+        log_message "[INFO] 服务未在运行"
         rm -f "$PID_FILE"
         return 0
     fi
 
-    echo "[INFO] 正在停止服务 (PID: $PID)..."
+    log_message "[INFO] 正在停止服务 (PID: $PID)..."
     kill "$PID" 2>/dev/null || true
     
     # 等待优雅停止
@@ -78,20 +87,20 @@ stop_service() {
     done
 
     if kill -0 "$PID" 2>/dev/null; then
-        echo "[WARN] 正在强制停止..."
+        log_message "[WARN] 正在强制停止..."
         kill -9 "$PID" 2>/dev/null || true
     fi
 
     rm -f "$PID_FILE"
-    echo "[OK] 服务已停止"
+    log_message "[OK] 服务已停止"
 }
 
 status_service() {
     PID=$(get_pid)
     if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
-        echo "[OK] 服务正常运行中 (PID: $PID, Role: $ROLE)"
+        log_message "[OK] 服务正常运行中 (PID: $PID, Role: $ROLE)"
     else
-        echo "[INFO] 服务当前处于停止状态"
+        log_message "[INFO] 服务当前处于停止状态"
     fi
 }
 
@@ -100,9 +109,9 @@ enable_service() {
         if [ "$ROLE" == "manager" ]; then
             if [ -f "/etc/systemd/system/dist-log-manager.service" ]; then
                 systemctl enable dist-log-manager.service
-                echo "[OK] 已启用 dist-log-manager.service 开机自动拉起"
+                log_message "[OK] 已启用 dist-log-manager.service 开机自动拉起"
             else
-                echo "[WARN] /etc/systemd/system/dist-log-manager.service 不存在，请先运行 install.sh 安装服务"
+                log_message "[WARN] /etc/systemd/system/dist-log-manager.service 不存在，请先运行 install.sh 安装服务"
             fi
         else
             matched=0
@@ -110,16 +119,16 @@ enable_service() {
                 if [ -f "$svc" ]; then
                     s_name=$(basename "$svc")
                     systemctl enable "$s_name"
-                    echo "[OK] 已启用 $s_name 开机自动拉起"
+                    log_message "[OK] 已启用 $s_name 开机自动拉起"
                     matched=1
                 fi
             done
             if [ $matched -eq 0 ]; then
-                echo "[WARN] 未发现 Worker 相关 systemd 服务文件"
+                log_message "[WARN] 未发现 Worker 相关 systemd 服务文件"
             fi
         fi
     else
-        echo "[WARN] 当前环境未安装或不支持 systemctl，无法设置 systemd 开机自启"
+        log_message "[WARN] 当前环境未安装或不支持 systemctl，无法设置 systemd 开机自启"
     fi
 }
 
@@ -128,9 +137,9 @@ disable_service() {
         if [ "$ROLE" == "manager" ]; then
             if [ -f "/etc/systemd/system/dist-log-manager.service" ]; then
                 systemctl disable dist-log-manager.service
-                echo "[OK] 已禁用 dist-log-manager.service 开机自启"
+                log_message "[OK] 已禁用 dist-log-manager.service 开机自启"
             else
-                echo "[WARN] /etc/systemd/system/dist-log-manager.service 不存在"
+                log_message "[WARN] /etc/systemd/system/dist-log-manager.service 不存在"
             fi
         else
             matched=0
@@ -138,16 +147,16 @@ disable_service() {
                 if [ -f "$svc" ]; then
                     s_name=$(basename "$svc")
                     systemctl disable "$s_name"
-                    echo "[OK] 已禁用 $s_name 开机自启"
+                    log_message "[OK] 已禁用 $s_name 开机自启"
                     matched=1
                 fi
             done
             if [ $matched -eq 0 ]; then
-                echo "[WARN] 未发现 Worker 相关 systemd 服务文件"
+                log_message "[WARN] 未发现 Worker 相关 systemd 服务文件"
             fi
         fi
     else
-        echo "[WARN] 当前环境未安装或不支持 systemctl"
+        log_message "[WARN] 当前环境未安装或不支持 systemctl"
     fi
 }
 
@@ -172,7 +181,7 @@ case "$ACTION" in
         disable_service
         ;;
     *)
-        echo "使用方法: $0 [manager|worker] {start|stop|restart|status|enable|disable}"
+        log_message "使用方法: $0 [manager|worker] {start|stop|restart|status|enable|disable}"
         exit 1
         ;;
 esac

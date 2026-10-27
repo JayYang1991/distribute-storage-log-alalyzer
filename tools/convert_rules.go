@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"dist-log-analyzer/internal/console"
 	"encoding/csv"
 	"encoding/json"
 	"flag"
@@ -69,6 +70,8 @@ type ExportedNoiseRule struct {
 	Reason          string `json:"reason"`
 	Enabled         bool   `json:"enabled"`
 }
+
+var consoleOut = console.NewWriter(os.Stdout)
 
 func normalizeSeverity(sev string) string {
 	s := strings.ToUpper(strings.TrimSpace(sev))
@@ -259,13 +262,14 @@ func extractSuggestion(conclusion, explicitSuggestion string, mappings map[strin
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+		fmt.Fprintln(console.NewWriter(os.Stderr), err)
 		os.Exit(1)
 	}
 }
 
 func run(args []string) error {
 	fs := flag.NewFlagSet("convert_rules", flag.ContinueOnError)
+	fs.SetOutput(console.NewWriter(os.Stderr))
 	inputFlag := fs.String("i", "", "输入诊断规则 JSON 文件路径 (如 testdata/test_diagnose_rules.json)")
 	inputLong := fs.String("input", "", "输入诊断规则 JSON 文件路径")
 	outputFlag := fs.String("o", "", "输出目标 CSV / JSON 文件路径 (默认同名 .csv)")
@@ -291,8 +295,8 @@ func run(args []string) error {
 		inputFile = *inputLong
 	}
 	if inputFile == "" {
-		fmt.Fprintln(os.Stderr, "错误: 必须通过 -i 或 -input 指定输入的规则 JSON 文件路径")
-		fmt.Fprintln(os.Stderr, "示例: go run tools/convert_rules.go -i testdata/test_diagnose_rules.json -o testdata/rules.csv")
+		fmt.Fprintln(console.NewWriter(os.Stderr), "错误: 必须通过 -i 或 -input 指定输入的规则 JSON 文件路径")
+		fmt.Fprintln(console.NewWriter(os.Stderr), "示例: go run tools/convert_rules.go -i testdata/test_diagnose_rules.json -o testdata/rules.csv")
 		return fmt.Errorf("必须通过 -i 或 -input 指定输入的规则 JSON 文件路径")
 	}
 
@@ -330,7 +334,7 @@ func run(args []string) error {
 
 	rawBytes, err := os.ReadFile(inputFile)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "读取规则文件失败: %v\n", err)
+		fmt.Fprintf(console.NewWriter(os.Stderr), "读取规则文件失败: %v\n", err)
 		return fmt.Errorf("读取规则文件失败: %w", err)
 	}
 
@@ -381,7 +385,7 @@ func run(args []string) error {
 	hasNoise := hasSettings && len(rawSettings.UnmatchedLogExcludePatterns) > 0 && targetType != "diagnose"
 
 	if !hasDiagnose && !hasNoise {
-		fmt.Fprintf(os.Stderr, "❌ 未能从 %s 中解析出有效的内容 (有效诊断规则数: %d, 排除模式数: %d, 转换目标模式: %s)\n",
+		fmt.Fprintf(console.NewWriter(os.Stderr), "❌ 未能从 %s 中解析出有效的内容 (有效诊断规则数: %d, 排除模式数: %d, 转换目标模式: %s)\n",
 			inputFile, len(rawRules), len(rawSettings.UnmatchedLogExcludePatterns), targetType)
 		return fmt.Errorf("未能从 %s 中解析出有效的内容", inputFile)
 	}
@@ -473,15 +477,15 @@ func run(args []string) error {
 				}
 
 				if strings.TrimSpace(curName) == "" {
-					fmt.Fprintf(os.Stderr, "⚠️ 警告: 第 %d 条规则缺少名称\n", idx+1)
+					fmt.Fprintf(console.NewWriter(os.Stderr), "⚠️ 警告: 第 %d 条规则缺少名称\n", idx+1)
 				}
 				if strings.TrimSpace(pat) == "" {
-					fmt.Fprintf(os.Stderr, "⚠️ 警告: 规则【%s】匹配特征为空，已跳过\n", curName)
+					fmt.Fprintf(console.NewWriter(os.Stderr), "⚠️ 警告: 规则【%s】匹配特征为空，已跳过\n", curName)
 					continue
 				}
 				if isReg {
 					if _, err := regexp.Compile(pat); err != nil {
-						fmt.Fprintf(os.Stderr, "⚠️ 警告: 规则【%s】正则表达式可能不合法: %v\n", curName, err)
+						fmt.Fprintf(console.NewWriter(os.Stderr), "⚠️ 警告: 规则【%s】正则表达式可能不合法: %v\n", curName, err)
 					}
 				}
 
@@ -547,7 +551,7 @@ func run(args []string) error {
 			// 正则语法验证
 			if matchType == "regex" {
 				if _, err := regexp.Compile(p); err != nil {
-					fmt.Fprintf(os.Stderr, "⚠️ 警告: 误报模式 [%d] 正则语法可能不合法: %s (%v)\n", idx+1, p, err)
+					fmt.Fprintf(console.NewWriter(os.Stderr), "⚠️ 警告: 误报模式 [%d] 正则语法可能不合法: %s (%v)\n", idx+1, p, err)
 				}
 			}
 
@@ -585,7 +589,7 @@ func run(args []string) error {
 		if *formatFlag == "json" {
 			f, err := os.Create(diagOut)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "创建诊断规则输出文件失败: %v\n", err)
+				fmt.Fprintf(console.NewWriter(os.Stderr), "创建诊断规则输出文件失败: %v\n", err)
 				return fmt.Errorf("创建诊断规则输出文件失败: %w", err)
 			}
 			defer f.Close()
@@ -596,7 +600,7 @@ func run(args []string) error {
 		} else {
 			f, err := os.Create(diagOut)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "创建诊断规则输出文件失败: %v\n", err)
+				fmt.Fprintf(console.NewWriter(os.Stderr), "创建诊断规则输出文件失败: %v\n", err)
 				return fmt.Errorf("创建诊断规则输出文件失败: %w", err)
 			}
 			defer f.Close()
@@ -622,7 +626,7 @@ func run(args []string) error {
 			}
 			w.Flush()
 		}
-		fmt.Printf("✔ [诊断规则] 转换成功: 共 %d 条，已写入: %s\n", len(convertedDiagnose), diagOut)
+		fmt.Fprintf(consoleOut, "✔ [诊断规则] 转换成功: 共 %d 条，已写入: %s\n", len(convertedDiagnose), diagOut)
 	}
 
 	// 导出误报与假告警过滤规则
@@ -631,7 +635,7 @@ func run(args []string) error {
 		if *formatFlag == "json" {
 			f, err := os.Create(noiseOut)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "创建误报规则输出文件失败: %v\n", err)
+				fmt.Fprintf(console.NewWriter(os.Stderr), "创建误报规则输出文件失败: %v\n", err)
 				return fmt.Errorf("创建误报规则输出文件失败: %w", err)
 			}
 			defer f.Close()
@@ -642,7 +646,7 @@ func run(args []string) error {
 		} else {
 			f, err := os.Create(noiseOut)
 			if err != nil {
-				fmt.Fprintf(os.Stderr, "创建误报规则输出文件失败: %v\n", err)
+				fmt.Fprintf(console.NewWriter(os.Stderr), "创建误报规则输出文件失败: %v\n", err)
 				return fmt.Errorf("创建误报规则输出文件失败: %w", err)
 			}
 			defer f.Close()
@@ -662,38 +666,38 @@ func run(args []string) error {
 			}
 			w.Flush()
 		}
-		fmt.Printf("✔ [误报白名单规则] 转换成功: 共 %d 条，已写入: %s\n", len(convertedNoise), noiseOut)
+		fmt.Fprintf(consoleOut, "✔ [误报白名单规则] 转换成功: 共 %d 条，已写入: %s\n", len(convertedNoise), noiseOut)
 	}
 
 	// 打印统计概览
-	fmt.Println("\n📊 规则转换统计总览:")
+	fmt.Fprintln(consoleOut, "\n📊 规则转换统计总览:")
 	if hasDiagnose {
-		fmt.Printf("  • 故障诊断规则 (Diagnose Rules): %d 条 -> %s\n", len(convertedDiagnose), diagOut)
+		fmt.Fprintf(consoleOut, "  • 故障诊断规则 (Diagnose Rules): %d 条 -> %s\n", len(convertedDiagnose), diagOut)
 	}
 	if hasNoise {
-		fmt.Printf("  • 误报过滤白名单 (Noise Rules):   %d 条 -> %s\n", len(convertedNoise), noiseOut)
+		fmt.Fprintf(consoleOut, "  • 误报过滤白名单 (Noise Rules):   %d 条 -> %s\n", len(convertedNoise), noiseOut)
 		if len(convertedNoise) > 0 {
-			fmt.Printf("    - 适用组件分类: %s\n", convertedNoise[0].StorageType)
-			fmt.Printf("    - 匹配模式类型: %s\n", convertedNoise[0].MatchType)
+			fmt.Fprintf(consoleOut, "    - 适用组件分类: %s\n", convertedNoise[0].StorageType)
+			fmt.Fprintf(consoleOut, "    - 匹配模式类型: %s\n", convertedNoise[0].MatchType)
 		}
 	}
 
 	if hasNoise && len(convertedNoise) > 0 {
-		fmt.Println("\n🔍 误报过滤规则样例预览 (前 2 条):")
+		fmt.Fprintln(consoleOut, "\n🔍 误报过滤规则样例预览 (前 2 条):")
 		for i, r := range convertedNoise[:min(2, len(convertedNoise))] {
-			fmt.Printf("  [%d] %s (组件: %s)\n", i+1, r.Reason, r.StorageType)
-			fmt.Printf("      Pattern: %s\n", r.Pattern)
+			fmt.Fprintf(consoleOut, "  [%d] %s (组件: %s)\n", i+1, r.Reason, r.StorageType)
+			fmt.Fprintf(consoleOut, "      Pattern: %s\n", r.Pattern)
 		}
 	}
 
-	fmt.Println("\n💡 平台导入使用指引:")
+	fmt.Fprintln(consoleOut, "\n💡 平台导入使用指引:")
 	if hasDiagnose {
-		fmt.Printf("  1. 诊断特征规则: 打开 Web 界面 -> 【规则管理】 -> 点击右上角【导入规则】选择 %s\n", diagOut)
+		fmt.Fprintf(consoleOut, "  1. 诊断特征规则: 打开 Web 界面 -> 【规则管理】 -> 点击右上角【导入规则】选择 %s\n", diagOut)
 	}
 	if hasNoise {
-		fmt.Printf("  2. 误报过滤规则: 打开 Web 界面 -> 【误报与假告警过滤日志库】 -> 点击【批量导入规则】选择 %s\n", noiseOut)
+		fmt.Fprintf(consoleOut, "  2. 误报过滤规则: 打开 Web 界面 -> 【误报与假告警过滤日志库】 -> 点击【批量导入规则】选择 %s\n", noiseOut)
 	}
-	fmt.Println()
+	fmt.Fprintln(consoleOut)
 	return nil
 }
 

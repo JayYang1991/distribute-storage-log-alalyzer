@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
+	"dist-log-analyzer/internal/console"
 	"dist-log-analyzer/internal/model"
 )
 
@@ -61,8 +63,12 @@ func (l *ExtractProcessLogger) Log(level, format string, args ...interface{}) {
 		return
 	}
 	msg := fmt.Sprintf(format, args...)
-	timestamp := time.Now().Format("2006-01-02 15:04:05.000")
-	line := fmt.Sprintf("[%s] [%s] %s\n", timestamp, level, msg)
+	timestamp := time.Now().Format(console.TimeLayout)
+	var lines strings.Builder
+	for _, part := range strings.Split(strings.TrimSuffix(msg, "\n"), "\n") {
+		fmt.Fprintf(&lines, "[%s] [%s] %s\n", timestamp, level, part)
+	}
+	line := lines.String()
 
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -109,21 +115,7 @@ func (l *ExtractProcessLogger) Success(format string, args ...interface{}) {
 
 // StartSection 写入阶段分隔符（如重新解压时写入清晰的隔离横幅）
 func (l *ExtractProcessLogger) StartSection(title string) {
-	if l == nil || l.logDir == "" {
-		return
-	}
-	timestamp := time.Now().Format("2006-01-02 15:04:05")
-	banner := fmt.Sprintf("\n==================== [%s] %s ====================\n", timestamp, title)
-
-	l.mu.Lock()
-	defer l.mu.Unlock()
-
-	_ = os.MkdirAll(l.logDir, 0755)
-	f, err := os.OpenFile(l.processLog, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
-	if err == nil {
-		_, _ = f.WriteString(banner)
-		_ = f.Close()
-	}
+	l.Log("INFO", "==================== %s ====================", title)
 }
 
 // RecordScriptRun 追加保存一条自定义脚本执行记录

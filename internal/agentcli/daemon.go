@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"dist-log-analyzer/internal/console"
 	"dist-log-analyzer/internal/diagnosisclient"
 
 	bolt "go.etcd.io/bbolt"
@@ -175,7 +176,7 @@ func RunDaemon(parent context.Context, path, version string) error {
 		return err
 	}
 	defer logs.Close()
-	client.Logger = log.New(logs, "", log.LstdFlags)
+	client.Logger = log.New(console.NewWriter(logs), "", 0)
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")

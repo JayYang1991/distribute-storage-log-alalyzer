@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/bundle"
@@ -61,6 +62,14 @@ func exitWithError(code int, errCode, stage, message string, retryable bool) {
 	os.Exit(code)
 }
 
+// JSON stdout remains a stable protocol; only human messages get line prefixes.
+func printHuman(out io.Writer, format string, args ...interface{}) {
+	text := strings.TrimSuffix(fmt.Sprintf(format, args...), "\n")
+	for _, line := range strings.Split(text, "\n") {
+		fmt.Fprintf(out, "[%s] %s\n", time.Now().Format(time.RFC3339Nano), line)
+	}
+}
+
 func main() {
 	if len(os.Args) < 2 {
 		printUsage()
@@ -107,8 +116,22 @@ func main() {
 	}
 }
 
+type humanWriter struct{ out io.Writer }
+
+func (w humanWriter) Write(p []byte) (int, error) {
+	for _, line := range strings.SplitAfter(string(p), "\n") {
+		if line == "" {
+			continue
+		}
+		if _, err := fmt.Fprintf(w.out, "[%s] %s", time.Now().Format(time.RFC3339Nano), line); err != nil {
+			return 0, err
+		}
+	}
+	return len(p), nil
+}
+
 func printUsage() {
-	fmt.Fprintf(os.Stderr, `LogKB - Standalone Log Vector Knowledge Base Tool (v%s)
+	printHuman(os.Stderr, `LogKB - Standalone Log Vector Knowledge Base Tool (v%s)
 
 Usage:
   logkb <command> [options]
@@ -133,6 +156,7 @@ Commands:
 
 func handleVersion(args []string) {
 	fs := flag.NewFlagSet("version", flag.ExitOnError)
+	fs.SetOutput(humanWriter{os.Stderr})
 	jsonOutput := fs.Bool("json", false, "Output version in JSON")
 	_ = fs.Parse(args)
 
@@ -146,12 +170,13 @@ func handleVersion(args []string) {
 		raw, _ := json.Marshal(out)
 		fmt.Println(string(raw))
 	} else {
-		fmt.Printf("logkb version %s\n", ToolVersion)
+		printHuman(os.Stdout, "logkb version %s\n", ToolVersion)
 	}
 }
 
 func handleDoctor(args []string) {
 	fs := flag.NewFlagSet("doctor", flag.ExitOnError)
+	fs.SetOutput(humanWriter{os.Stderr})
 	configPath := fs.String("config", "", "Path to configuration file")
 	_ = fs.Parse(args)
 
@@ -178,6 +203,7 @@ func handleDoctor(args []string) {
 
 func handleScan(args []string) {
 	fs := flag.NewFlagSet("scan", flag.ExitOnError)
+	fs.SetOutput(humanWriter{os.Stderr})
 	configPath := fs.String("config", "", "Path to config file")
 	outputPath := fs.String("output", "", "Optional output path for scan JSON")
 	_ = fs.Parse(args)
@@ -233,6 +259,7 @@ func handleScan(args []string) {
 
 func handleVerify(args []string) {
 	fs := flag.NewFlagSet("verify", flag.ExitOnError)
+	fs.SetOutput(humanWriter{os.Stderr})
 	bundlePath := fs.String("bundle", "", "Path to .tar.gz bundle")
 	jsonOutput := fs.Bool("json", false, "Output verification result in JSON")
 	_ = fs.Parse(args)
@@ -257,12 +284,13 @@ func handleVerify(args []string) {
 		raw, _ := json.Marshal(out)
 		fmt.Println(string(raw))
 	} else {
-		fmt.Printf("Bundle verification succeeded. Generation: %s, Cards: %d\n", manifest.GenerationID, manifest.CardCount)
+		printHuman(os.Stdout, "Bundle verification succeeded. Generation: %s, Cards: %d\n", manifest.GenerationID, manifest.CardCount)
 	}
 }
 
 func handleBuild(args []string) {
 	fs := flag.NewFlagSet("build", flag.ExitOnError)
+	fs.SetOutput(humanWriter{os.Stderr})
 	configPath := fs.String("config", "", "Path to configuration file")
 	runID := fs.String("run-id", "", "Unique run identifier")
 	_ = fs.Parse(args)
@@ -418,6 +446,7 @@ func handleBuild(args []string) {
 
 func handleStatus(args []string) {
 	fs := flag.NewFlagSet("status", flag.ExitOnError)
+	fs.SetOutput(humanWriter{os.Stderr})
 	workspace := fs.String("workspace", "", "Path to workspace directory")
 	runID := fs.String("run-id", "", "Run identifier")
 	jsonOutput := fs.Bool("json", false, "JSON output")
@@ -459,7 +488,7 @@ func handleStatus(args []string) {
 	if *jsonOutput {
 		fmt.Println(string(raw))
 	} else {
-		fmt.Printf("Run %s: %d total, %d succeeded, %d failed, %d pending\n", *runID, len(tasks), succeeded, failed, pending)
+		printHuman(os.Stdout, "Run %s: %d total, %d succeeded, %d failed, %d pending\n", *runID, len(tasks), succeeded, failed, pending)
 	}
 }
 
@@ -474,6 +503,7 @@ func handleUpdate(args []string) {
 
 func handleExport(args []string) {
 	fs := flag.NewFlagSet("export", flag.ExitOnError)
+	fs.SetOutput(humanWriter{os.Stderr})
 	workspace := fs.String("workspace", "", "Workspace path")
 	runID := fs.String("run-id", "", "Run ID")
 	outputPath := fs.String("output", "", "Output tar.gz path")
@@ -532,11 +562,12 @@ func handleExport(args []string) {
 		exitWithError(ExitBundleError, "EXPORT_FAILED", "export", err.Error(), false)
 	}
 
-	fmt.Printf("Bundle exported to %s with %d cards\n", *outputPath, len(cards))
+	printHuman(os.Stdout, "Bundle exported to %s with %d cards\n", *outputPath, len(cards))
 }
 
 func handleImport(args []string) {
 	fs := flag.NewFlagSet("import", flag.ExitOnError)
+	fs.SetOutput(humanWriter{os.Stderr})
 	bundlePath := fs.String("bundle", "", "Path to bundle tar.gz")
 	configPath := fs.String("config", "", "Path to config")
 	stageOnly := fs.Bool("stage-only", true, "Stage only")
@@ -565,6 +596,7 @@ func handleImport(args []string) {
 
 func handleActivate(args []string) {
 	fs := flag.NewFlagSet("activate", flag.ExitOnError)
+	fs.SetOutput(humanWriter{os.Stderr})
 	configPath := fs.String("config", "", "Path to config")
 	generation := fs.String("generation", "", "Generation ID to activate")
 	_ = fs.Parse(args)
@@ -584,6 +616,7 @@ func handleActivate(args []string) {
 
 func handleQuery(args []string) {
 	fs := flag.NewFlagSet("query", flag.ExitOnError)
+	fs.SetOutput(humanWriter{os.Stderr})
 	configPath := fs.String("config", "", "Path to query config")
 	repo := fs.String("repo", "", "Repository ID")
 	commit := fs.String("commit", "", "Commit SHA")
@@ -617,6 +650,7 @@ func handleQuery(args []string) {
 
 func handleInspect(args []string) {
 	fs := flag.NewFlagSet("inspect", flag.ExitOnError)
+	fs.SetOutput(humanWriter{os.Stderr})
 	bundlePath := fs.String("bundle", "", "Path to bundle tar.gz")
 	cardID := fs.String("card", "", "Card ID to inspect")
 	_ = fs.Parse(args)
@@ -664,6 +698,7 @@ func handleInspect(args []string) {
 
 func handleEvaluate(args []string) {
 	fs := flag.NewFlagSet("evaluate", flag.ExitOnError)
+	fs.SetOutput(humanWriter{os.Stderr})
 	configPath := fs.String("config", "", "Path to eval config")
 	dataset := fs.String("dataset", "", "Path to dataset jsonl")
 	outputPath := fs.String("output", "", "Path to output JSON")
