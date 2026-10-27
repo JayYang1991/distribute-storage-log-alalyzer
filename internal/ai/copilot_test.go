@@ -119,11 +119,21 @@ func TestCopilot_StreamChat_Integration(t *testing.T) {
 		if strings.HasSuffix(r.URL.Path, "/chat/completions") {
 			var body struct {
 				Messages []struct {
+					Role    string `json:"role"`
 					Content string `json:"content"`
 				} `json:"messages"`
 			}
 			if json.NewDecoder(r.Body).Decode(&body) == nil && len(body.Messages) > 1 {
-				receivedPrompts <- body.Messages[1].Content
+				content := body.Messages[1].Content
+				systemContent := body.Messages[0].Content
+				if strings.Contains(content, "因果状态机") || strings.Contains(systemContent, "因果状态机") {
+					w.Header().Set("Content-Type", "text/event-stream")
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"{}\"}}]}\n\n"))
+					_, _ = w.Write([]byte("data: [DONE]\n\n"))
+					return
+				}
+				receivedPrompts <- content
 			}
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
