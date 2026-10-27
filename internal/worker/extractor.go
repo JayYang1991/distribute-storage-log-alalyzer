@@ -6,13 +6,16 @@ import (
 	"bufio"
 	"bytes"
 	"compress/bzip2"
+	"compress/gzip"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"log"
 	"net"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -268,6 +271,41 @@ func isSingleFileArchive(aType archiveType) bool {
 	}
 }
 
+func (a archiveType) String() string {
+	switch a {
+	case archTarGz:
+		return "tar.gz"
+	case archTarBz2:
+		return "tar.bz2"
+	case archTarXz:
+		return "tar.xz"
+	case archTarZst:
+		return "tar.zst"
+	case archTarLz4:
+		return "tar.lz4"
+	case archTar:
+		return "tar"
+	case archZip:
+		return "zip"
+	case arch7z:
+		return "7z"
+	case archRar:
+		return "rar"
+	case archSingleGz:
+		return "gz"
+	case archSingleBz2:
+		return "bz2"
+	case archSingleXz:
+		return "xz"
+	case archSingleZst:
+		return "zst"
+	case archSingleLz4:
+		return "lz4"
+	default:
+		return "unknown"
+	}
+}
+
 // detectArchiveTypeByMagic 读取文件前导字节特征魔数，支持在文件扩展名缺失或重命名场景下准确识别压缩包类型
 func detectArchiveTypeByMagic(filePath string) archiveType {
 	f, err := os.Open(filePath)
@@ -318,6 +356,9 @@ func detectArchiveTypeByMagic(filePath string) archiveType {
 	}
 	// 9. GZIP: 1F 8B
 	if n >= 2 && bytes.Equal(buf[:2], []byte{0x1F, 0x8B}) {
+		if isTarInsideGzip(filePath) {
+			return archTarGz
+		}
 		return archSingleGz
 	}
 	// 10. BZIP2: 42 5A ('BZ')
@@ -325,6 +366,68 @@ func detectArchiveTypeByMagic(filePath string) archiveType {
 		return archSingleBz2
 	}
 	return archNone
+}
+
+// isTarInsideGzip 探测 gzip 流解压出的前导数据是否为标准 tar 归档
+func isTarInsideGzip(filePath string) bool {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+
+	zr, err := gzip.NewReader(f)
+	if err != nil {
+		return false
+	}
+	defer zr.Close()
+
+	var tarHeader [512]byte
+	n, _ := io.ReadFull(zr, tarHeader[:])
+	if n >= 262 && (bytes.Equal(tarHeader[257:262], []byte("ustar")) || bytes.Equal(tarHeader[257:262], []byte("USTAR"))) {
+		return true
+	}
+	return false
+}
+
+// sanitizeArchivePath 规范化压缩包内的相对路径：
+// 1. 统一反斜杠为正斜杠（兼容 Windows 打包工具）
+// 2. 剥离 Windows 盘符（如 C: 或 D:）
+// 3. 通过 path.Clean("/" + s) 中和所有的 ../ 与 ./，防止 ZipSlip 路径逃逸
+// 4. 清除前导斜杠，转换为纯净安全的相对路径
+func sanitizeArchivePath(name string) string {
+	if name == "" {
+		return ""
+	}
+	s := strings.ReplaceAll(name, "\\", "/")
+	// 剥离驱动器盘符 (e.g. C: 或 c:)
+	if len(s) >= 2 && s[1] == ':' && ((s[0] >= 'a' && s[0] <= 'z') || (s[0] >= 'A' && s[0] <= 'Z')) {
+		s = s[2:]
+	}
+	// 中和所有可能导致路径穿越的 .. 序列
+	cleaned := path.Clean("/" + s)
+	cleaned = strings.TrimPrefix(cleaned, "/")
+	if cleaned == "." {
+		return ""
+	}
+	return cleaned
+}
+
+// isTolerableArchiveReadError 判断遇到读取错误时是否属于截断或尾部轻微损坏，
+// 若此前已成功解压出有效文件，可启动容错抢救模式保留已解出内容。
+func isTolerableArchiveReadError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrClosedPipe) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "unexpected eof") ||
+		strings.Contains(msg, "checksum") ||
+		strings.Contains(msg, "corrupt") ||
+		strings.Contains(msg, "invalid tar header") ||
+		strings.Contains(msg, "header truncated")
 }
 
 func getArchiveType(filePath string) archiveType {
@@ -1068,7 +1171,6 @@ func matchCustomPrefixKey(fileName string, cleanCustomPrefixes []string) (string
 	return matchCustomPrefixKeyCompiled(fileName, compiled)
 }
 
-
 // cleanPrefixList 规范化用户传入的自定义前缀列表：去除空白、过滤空值、去重并按长度降序排序（优先长前缀匹配）
 func cleanPrefixList(rawPrefixes []string) []string {
 	var result []string
@@ -1362,15 +1464,15 @@ func unpackNestedArchivesWithRulesAndLogger(targetDir string, lineMap map[string
 		}
 
 		type nestedExtractTask struct {
-			dir        string
-			prefix     string
-			archPath   string
-			destDir    string
-			isMulti    bool
-			cleanName  string
-			cleanBase  string
-			rule       *model.ExtractScriptRule
-			aType      archiveType
+			dir       string
+			prefix    string
+			archPath  string
+			destDir   string
+			isMulti   bool
+			cleanName string
+			cleanBase string
+			rule      *model.ExtractScriptRule
+			aType     archiveType
 		}
 
 		var tasks []nestedExtractTask
@@ -1556,8 +1658,11 @@ func unpackNestedArchivesWithRulesAndLogger(targetDir string, lineMap map[string
 								} else {
 									extractErr = extractOneArchive(task.aType, task.archPath, tmpDir, localLineMap)
 								}
-								if extractErr == nil {
-									entries, _ := os.ReadDir(tmpDir)
+								entries, _ := os.ReadDir(tmpDir)
+								if extractErr == nil || len(entries) > 0 {
+									if extractErr != nil && logger != nil {
+										logger.Warnf("[PARTIAL-RESCUE] 嵌套子压缩包解压中途遇到异常 (%v)，但已抢救提取 %d 项有效内容: %s", extractErr, len(entries), filepath.Base(task.archPath))
+									}
 									var sameNameDirEntry os.DirEntry
 									for _, entry := range entries {
 										if entry.IsDir() && (entry.Name() == task.cleanName || strings.EqualFold(entry.Name(), task.cleanName) || entry.Name() == task.prefix || strings.EqualFold(entry.Name(), task.prefix)) {
@@ -1596,6 +1701,10 @@ func unpackNestedArchivesWithRulesAndLogger(targetDir string, lineMap map[string
 									safeLineMap.Delete(task.archPath)
 									safeLineMap.Merge(localLineMap)
 									atomic.AddInt32(&processedCount, 1)
+								} else {
+									if logger != nil {
+										logger.Errorf("[NESTED-ERROR] 嵌套子压缩包解压失败: %s (格式: %s), 错误: %v, 将保留为原文件", filepath.Base(task.archPath), task.aType, extractErr)
+									}
 								}
 								_ = os.RemoveAll(tmpDir)
 							}
@@ -1630,8 +1739,11 @@ func unpackNestedArchivesWithRulesAndLogger(targetDir string, lineMap map[string
 								} else {
 									extractErr = extractOneArchive(task.aType, task.archPath, tmpDir, localLineMap)
 								}
-								if extractErr == nil {
-									entries, _ := os.ReadDir(tmpDir)
+								entries, _ := os.ReadDir(tmpDir)
+								if extractErr == nil || len(entries) > 0 {
+									if extractErr != nil && logger != nil {
+										logger.Warnf("[PARTIAL-RESCUE] 嵌套子压缩包解压中途遇到异常 (%v)，但已抢救提取 %d 项有效内容: %s", extractErr, len(entries), filepath.Base(task.archPath))
+									}
 									var sameNameDirEntry os.DirEntry
 									for _, entry := range entries {
 										if entry.IsDir() && (entry.Name() == task.cleanName || strings.EqualFold(entry.Name(), task.cleanName)) {
@@ -1661,6 +1773,9 @@ func unpackNestedArchivesWithRulesAndLogger(targetDir string, lineMap map[string
 										finalDest = filepath.Join(task.dir, task.cleanName)
 										destLock := dirLocks.get(finalDest)
 										destLock.Lock()
+										if fi, statErr := os.Stat(finalDest); statErr == nil && !fi.IsDir() {
+											finalDest = filepath.Join(task.dir, task.cleanName+"_extracted")
+										}
 										if _, destErr := os.Stat(finalDest); os.IsNotExist(destErr) {
 											_ = os.Rename(tmpDir, finalDest)
 										} else {
@@ -1689,6 +1804,10 @@ func unpackNestedArchivesWithRulesAndLogger(targetDir string, lineMap map[string
 									safeLineMap.Delete(task.archPath)
 									safeLineMap.Merge(localLineMap)
 									atomic.AddInt32(&processedCount, 1)
+								} else {
+									if logger != nil {
+										logger.Errorf("[NESTED-ERROR] 嵌套子压缩包解压失败: %s (格式: %s), 错误: %v, 将保留为原文件", filepath.Base(task.archPath), task.aType, extractErr)
+									}
 								}
 								_ = os.RemoveAll(tmpDir)
 							}
@@ -2284,12 +2403,41 @@ func extractTarGz(src, dest string, lineMap map[string]int64) error {
 	defer f.Close()
 
 	gzr, err := pgzip.NewReader(f)
-	if err != nil {
-		return err
+	if err == nil {
+		untarErr := untar(gzr, dest, lineMap)
+		_ = gzr.Close()
+		if untarErr == nil {
+			return nil
+		}
+		// 如果 pgzip untar 失败，尝试回退标准 gzip
+		if _, seekErr := f.Seek(0, io.SeekStart); seekErr == nil {
+			if stdGzr, stdErr := gzip.NewReader(f); stdErr == nil {
+				stdUntarErr := untar(stdGzr, dest, lineMap)
+				_ = stdGzr.Close()
+				if stdUntarErr == nil {
+					return nil
+				}
+			}
+		}
+		return untarErr
 	}
-	defer gzr.Close()
 
-	return untar(gzr, dest, lineMap)
+	// 回退 1: 标准 compress/gzip
+	if _, seekErr := f.Seek(0, io.SeekStart); seekErr == nil {
+		if stdGzr, stdErr := gzip.NewReader(f); stdErr == nil {
+			defer stdGzr.Close()
+			return untar(stdGzr, dest, lineMap)
+		}
+	}
+
+	// 回退 2: 伪装/误命名的未压缩 Tar (用户以 tar -cf 生成但误命名为 .tar.gz)
+	if _, seekErr := f.Seek(0, io.SeekStart); seekErr == nil {
+		if rawTarErr := untar(f, dest, lineMap); rawTarErr == nil {
+			return nil
+		}
+	}
+
+	return err
 }
 
 func extractTarBz2(src, dest string, lineMap map[string]int64) error {
@@ -2359,17 +2507,28 @@ func untar(r io.Reader, dest string, lineMap map[string]int64) error {
 	bufPtr := extractBufPool.Get().(*[]byte)
 	defer extractBufPool.Put(bufPtr)
 
+	var extractedCount int
+
 	for {
 		header, err := tr.Next()
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
+			// 若已解出至少一个有效文件，且遇到的是尾部截断/损坏错误，允许容错抢救退出
+			if extractedCount > 0 && isTolerableArchiveReadError(err) {
+				break
+			}
 			return err
 		}
 
+		cleanRel := sanitizeArchivePath(header.Name)
+		if cleanRel == "" {
+			continue
+		}
+
 		// 防止 Zip Slip 漏洞与前缀截断绕过
-		target := filepath.Join(dest, header.Name)
+		target := filepath.Join(dest, filepath.FromSlash(cleanRel))
 		if !model.IsSafeSubpath(dest, target) {
 			continue
 		}
@@ -2377,7 +2536,7 @@ func untar(r io.Reader, dest string, lineMap map[string]int64) error {
 		switch header.Typeflag {
 		case tar.TypeDir:
 			_ = os.MkdirAll(target, 0755)
-		case tar.TypeReg:
+		case tar.TypeReg, tar.TypeRegA:
 			_ = os.MkdirAll(filepath.Dir(target), 0755)
 			outFile, err := os.OpenFile(target, os.O_CREATE|os.O_RDWR|os.O_TRUNC, header.FileInfo().Mode())
 			if err != nil {
@@ -2385,12 +2544,16 @@ func untar(r io.Reader, dest string, lineMap map[string]int64) error {
 			}
 			bw, release := getBufioWriter(outFile, header.Size)
 			cw := &lineCountingWriter{w: bw}
-			_, _ = io.CopyBuffer(cw, tr, *bufPtr)
+			_, copyErr := io.CopyBuffer(cw, tr, *bufPtr)
 			release()
 			outFile.Close()
+			if copyErr != nil && !isTolerableArchiveReadError(copyErr) {
+				return copyErr
+			}
 			if lineMap != nil {
 				lineMap[target] = cw.lines
 			}
+			extractedCount++
 		}
 	}
 	return nil
@@ -2445,7 +2608,11 @@ func extractZip(src, dest string, lineMap map[string]int64) error {
 }
 
 func extractSingleZipFile(f *zip.File, dest string, lineMap *concurrentLineMap, buf []byte) {
-	target := filepath.Join(dest, f.Name)
+	cleanRel := sanitizeArchivePath(f.Name)
+	if cleanRel == "" {
+		return
+	}
+	target := filepath.Join(dest, filepath.FromSlash(cleanRel))
 	if !model.IsSafeSubpath(dest, target) {
 		return
 	}
@@ -2486,7 +2653,11 @@ func extract7z(src, dest string, lineMap map[string]int64) error {
 	defer extractBufPool.Put(bufPtr)
 
 	for _, f := range r.File {
-		target := filepath.Join(dest, f.Name)
+		cleanRel := sanitizeArchivePath(f.Name)
+		if cleanRel == "" {
+			continue
+		}
+		target := filepath.Join(dest, filepath.FromSlash(cleanRel))
 		if !model.IsSafeSubpath(dest, target) {
 			continue
 		}
@@ -2541,7 +2712,11 @@ func extractRar(src, dest string, lineMap map[string]int64) error {
 			return err
 		}
 
-		target := filepath.Join(dest, header.Name)
+		cleanRel := sanitizeArchivePath(header.Name)
+		if cleanRel == "" {
+			continue
+		}
+		target := filepath.Join(dest, filepath.FromSlash(cleanRel))
 		if !model.IsSafeSubpath(dest, target) {
 			continue
 		}
