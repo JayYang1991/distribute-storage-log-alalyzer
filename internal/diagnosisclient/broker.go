@@ -65,6 +65,12 @@ func (b *TaskBroker) ListLocalInputs() ([]model.MaterializationManifest, error) 
 
 // RequestMaterialization requests an authorized log file or slice from the platform and downloads it atomically.
 func (b *TaskBroker) RequestMaterialization(ctx context.Context, fileID string, sel model.MaterializationSelection, logFn ...func(string)) (*model.MaterializationManifest, string, error) {
+	return b.requestMaterialization(ctx, fileID, sel, -1, logFn...)
+}
+
+// Preflight enforces the remaining budget against the actual manifest too, so a
+// file growing after catalog planning cannot bypass the automatic download cap.
+func (b *TaskBroker) requestMaterialization(ctx context.Context, fileID string, sel model.MaterializationSelection, maxBytes int64, logFn ...func(string)) (*model.MaterializationManifest, string, error) {
 	emit := func(msg string) {
 		if len(logFn) > 0 && logFn[0] != nil {
 			logFn[0](msg)
@@ -87,6 +93,9 @@ func (b *TaskBroker) RequestMaterialization(ctx context.Context, fileID string, 
 	if err != nil {
 		emit(fmt.Sprintf("  • [FAIL] 物化切片请求失败: %v\n", err))
 		return nil, "", fmt.Errorf("materialization request failed: %w", err)
+	}
+	if maxBytes >= 0 && (manifest.ContentSize < 0 || manifest.ContentSize > maxBytes) {
+		return &manifest, "", fmt.Errorf("materialization exceeds remaining prefetch budget: %d > %d bytes", manifest.ContentSize, maxBytes)
 	}
 	shaPrefix := manifest.ContentSHA256
 	if len(shaPrefix) > 12 {

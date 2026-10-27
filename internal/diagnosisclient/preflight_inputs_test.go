@@ -1,0 +1,118 @@
+package diagnosisclient
+
+import (
+	"context"
+	"crypto/sha256"
+	"dist-log-analyzer/internal/diagnosis"
+	"dist-log-analyzer/internal/model"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+)
+
+func TestPrefetch500MiBBoundaries(t *testing.T) {
+	for _, test := range []struct {
+		size, used int64
+		want       bool
+	}{
+		{500 << 20, 0, true}, {(500 << 20) + 1, 0, false}, {100 << 20, 400 << 20, true}, {100 << 20, (400 << 20) + 1, false},
+		{0, 500 << 20, true}, {1, 500 << 20, false}, {-1, 0, false}, {1, -1, false}, {1, 1 << 62, false},
+	} {
+		if got := fitsPrefetchBudget(test.size, test.used); got != test.want {
+			t.Fatalf("size=%d used=%d allowed=%v", test.size, test.used, got)
+		}
+	}
+}
+
+func TestPrefetchExpandsPagedDirectoriesWithoutDuplicateBasenames(t *testing.T) {
+	calls := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Tool diagnosis.ToolRequest `json:"tool"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		calls++
+		if body.Tool.File != "" {
+			json.NewEncoder(w).Encode(preflightPlan{})
+			return
+		}
+		if body.Tool.Offset == 0 {
+			json.NewEncoder(w).Encode(preflightPlan{Entries: []preflightInput{{File: "node-a/storage/osd.log", Size: 1}, {File: "node-b/storage/osd.log", Size: 2}}, HasMore: true, NextOffset: 100})
+		} else {
+			json.NewEncoder(w).Encode(preflightPlan{Entries: []preflightInput{{File: "node-c/storage/osd.log", Size: 3}}})
+		}
+	}))
+	defer server.Close()
+	c := &Client{ManagerURL: server.URL, Token: "token"}
+	files := c.configuredPrefetchInputs(context.Background(), diagnosis.Task{JobID: "job", Run: model.DiagnosisRun{ID: "run"}}, []string{"**/storage/**", "node-a/storage", "node-a/**"}, func(string) {})
+	if len(files) != 3 || calls != 3 {
+		t.Fatalf("lost paged files or repeated catalog: files=%v calls=%d", files, calls)
+	}
+	if files[0].File == files[1].File {
+		t.Fatal("paths collapsed by basename")
+	}
+}
+
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) { clear(p); return len(p), nil }
+
+func TestPrefetchDownloadsFilesBeyondOld64MiBLimit(t *testing.T) {
+	const size int64 = 65 << 20
+	hash := sha256.New()
+	_, _ = io.CopyN(hash, zeros{}, size)
+	digest := hex.EncodeToString(hash.Sum(nil))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/tool"):
+			json.NewEncoder(w).Encode(preflightPlan{Entries: []preflightInput{{File: "storage/osd.log", Size: size}}})
+		case strings.HasSuffix(r.URL.Path, "/materializations"):
+			json.NewEncoder(w).Encode(model.MaterializationManifest{MaterializationID: "mat-large", FileID: "storage/osd.log", LocalRelativePath: "inputs/storage/osd.log", ContentSize: size, ContentSHA256: digest})
+		case strings.HasSuffix(r.URL.Path, "/content"):
+			_, _ = io.CopyN(w, zeros{}, size)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	ws, err := NewTaskWorkspace(t.TempDir(), "runtime", "job", "issue", "run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Client{ManagerURL: server.URL, Token: "token"}
+	var logs strings.Builder
+	c.preMaterializeConfiguredInputs(context.Background(), diagnosis.Task{JobID: "job", Run: model.DiagnosisRun{ID: "run"}, ConfiguredFiles: []string{"storage/**"}}, NewTaskBroker(c, ws), func(s string) { logs.WriteString(s) })
+	info, err := os.Stat(ws.RootDir + "/inputs/storage/osd.log")
+	if err != nil || info.Size() != size {
+		t.Fatalf("65 MiB input not downloaded: %v, logs=%s", err, logs.String())
+	}
+	if !strings.Contains(logs.String(), "500 MiB") || !strings.Contains(logs.String(), "已成功预下载 1 个文件") {
+		t.Fatal("missing truthful preflight summary")
+	}
+}
+
+func TestPrefetchRejectsGrowingManifestBeforeContentDownload(t *testing.T) {
+	downloaded := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/materializations") {
+			json.NewEncoder(w).Encode(model.MaterializationManifest{MaterializationID: "mat-grown", ContentSize: maxPrefetchBytes + 1})
+			return
+		}
+		downloaded = true
+		http.Error(w, "unexpected download", 500)
+	}))
+	defer server.Close()
+	ws, err := NewTaskWorkspace(t.TempDir(), "runtime", "job", "issue", "run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	broker := NewTaskBroker(&Client{ManagerURL: server.URL, Token: "token"}, ws)
+	if _, _, err = broker.requestMaterialization(context.Background(), "growing.log", model.MaterializationSelection{Kind: "full"}, maxPrefetchBytes); err == nil || downloaded {
+		t.Fatal("manifest exceeded cap or began download")
+	}
+}

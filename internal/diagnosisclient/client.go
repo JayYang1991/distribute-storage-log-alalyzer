@@ -1003,8 +1003,8 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	}
 }
 
-// Preflight is deliberately bounded: large and ambiguous inputs remain available
-// through explicit tools, without delaying the native agent with eager downloads.
+// Preflight expands authorized configured inputs and downloads at most 500 MiB.
+// Larger files and failures remain explicitly available through on-demand tools.
 func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis.Task, broker *TaskBroker, logFn ...func(string)) {
 	emit := func(message string) {
 		if len(logFn) > 0 && logFn[0] != nil {
@@ -1096,50 +1096,29 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 	var skippedItems []string
 
 	var used int64
-	seen := map[string]bool{}
-	for _, raw := range candidates {
-		pattern := strings.TrimPrefix(strings.TrimSpace(raw), "./")
-		if pattern == "" || ctx.Err() != nil {
-			continue
+	files := c.configuredPrefetchInputs(ctx, t, candidates, emit)
+	emit(fmt.Sprintf("[PRECHECK] 去重后 %d 个完整授权路径；单文件及本次累计预下载上限 500 MiB。\n", len(files)))
+	for _, file := range files {
+		if ctx.Err() != nil {
+			emit("[PRECHECK] 日志准备被取消，未下载文件不能视为本地已就绪。\n")
+			break
 		}
-		if strings.ContainsAny(pattern, "*?") {
-			emit(fmt.Sprintf("[PRECHECK] %s 是文件集合通配符：请先使用 find_files 列出目录并选择相关文件，未作为单一文件预下载。\n", pattern))
-			skippedItems = append(skippedItems, fmt.Sprintf("%s (通配符集合，需按需检索)", pattern))
-			continue
-		}
-		var plan struct {
-			Entries []struct {
-				File string `json:"file"`
-				Size int64  `json:"size_bytes"`
-			} `json:"entries"`
-		}
-		err := c.call(ctx, "tool", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "tool": diagnosis.ToolRequest{Name: "plan_log_analysis", File: pattern, Limit: 1}}, &plan)
-		if err != nil || len(plan.Entries) != 1 || plan.Entries[0].File != pattern {
-			emit(fmt.Sprintf("[PRECHECK] %s 未确认唯一完整路径；请通过 find_files 查看目录信息后选择，避免同名日志误匹配。\n", pattern))
-			skippedItems = append(skippedItems, fmt.Sprintf("%s (未确认唯一完整路径)", pattern))
-			continue
-		}
-		file := plan.Entries[0]
-		if seen[file.File] {
-			continue
-		}
-		seen[file.File] = true
-		if file.Size < 0 || file.Size > 64<<20 || used+file.Size > 64<<20 {
-			emit(fmt.Sprintf("[PRECHECK] %s (%d bytes) 超出预拉取单次预算(64MB)；可由 Agent 使用 run_log_analysis mode=platform 平台模式完整扫描。\n", file.File, file.Size))
-			skippedItems = append(skippedItems, fmt.Sprintf("%s (%d 字节, 超出单次预下载预算)", file.File, file.Size))
+		if !fitsPrefetchBudget(file.Size, used) {
+			emit(fmt.Sprintf("[PRECHECK] %s (%d bytes) 超出单文件或累计预下载预算(500 MiB)；可由 Agent 使用 run_log_analysis mode=platform 完整扫描。\n", file.File, file.Size))
+			skippedItems = append(skippedItems, fmt.Sprintf("%s (%d 字节, 超出 500 MiB 预下载预算)", file.File, file.Size))
 			continue
 		}
 		sel := model.MaterializationSelection{Kind: "full"}
 		if t.WindowStart != "" || t.WindowEnd != "" {
 			sel = model.MaterializationSelection{Kind: "time_window", StartTime: t.WindowStart, EndTime: t.WindowEnd}
 		}
-		manifest, localPath, err := broker.RequestMaterialization(ctx, file.File, sel, emit)
+		manifest, localPath, err := broker.requestMaterialization(ctx, file.File, sel, maxPrefetchBytes-used, emit)
 		if err != nil {
 			emit(fmt.Sprintf("[PRECHECK] %s 预下载未完成：%v；可使用 run_log_analysis mode=platform，禁止静默抽样。\n", file.File, err))
 			skippedItems = append(skippedItems, fmt.Sprintf("%s (下载未完成: %v)", file.File, err))
 			continue
 		}
-		used += file.Size
+		used += manifest.ContentSize
 		shaStr := ""
 		relPath := localPath
 		if manifest != nil {
@@ -1154,14 +1133,14 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 		downloadedItems = append(downloadedItems, downloadedItem{
 			file:     file.File,
 			localRel: relPath,
-			size:     file.Size,
+			size:     manifest.ContentSize,
 			sha:      shaStr,
 		})
 		emit(fmt.Sprintf("[PRECHECK] %s 已校验并放置到只读 inputs/，累计预下载 %d bytes。\n", file.File, used))
 	}
 
 	if len(downloadedItems) > 0 {
-		emit(fmt.Sprintf("\n[STEP 5/5 下载完成汇总] 授权日志已全部预拉取就绪，共 %d 个文件已安全挂载至 inputs/ (累计大小: %d 字节):\n", len(downloadedItems), used))
+		emit(fmt.Sprintf("\n[STEP 5/5 下载完成汇总] 已成功预下载 %d 个文件并安全挂载至 inputs/ (累计大小: %d 字节):\n", len(downloadedItems), used))
 		for i, item := range downloadedItems {
 			shaInfo := ""
 			if item.sha != "" {
@@ -1169,7 +1148,7 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 			}
 			emit(fmt.Sprintf("  ✔ [%d/%d] %s (%d 字节%s)\n", i+1, len(downloadedItems), item.localRel, item.size, shaInfo))
 		}
-		emit("所有授权日志已进入只读沙箱保护状态，智能体可直接在 inputs/ 目录读取或运行分析脚本。\n")
+		emit("上述已下载日志已进入只读沙箱保护状态，智能体可直接在 inputs/ 目录读取或运行分析脚本。\n")
 	} else if len(candidates) > 0 {
 		emit("\n[STEP 5/5 下载完成汇总] 未匹配到需要直接下载的本地文件 (日志文件将由智能体在推演中按需调用工具检索)。\n")
 	}
