@@ -213,3 +213,22 @@ func TestWorkerHeartbeat_VersionRecorded(t *testing.T) {
 		t.Errorf("expected saved node version to be v1.1.4-0eb84b4, got: %s", saved.Version)
 	}
 }
+
+func TestSystemVersion_LoginContainsCurrentBuild(t *testing.T) {
+	s, _ := diagnosisServer(t)
+	req := httptest.NewRequest(http.MethodPost, "/api/auth/login", strings.NewReader(`{"username":"admin","password":"admin123"}`))
+	w := httptest.NewRecorder()
+	s.handleLogin(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("login: %d", w.Code)
+	}
+	var response struct {
+		User model.User `json:"user"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.User.SystemVersion != config.DisplayVersion() || response.User.PasswordHash != "" {
+		t.Fatal("login omitted current build or leaked password hash")
+	}
+}

@@ -355,6 +355,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	sanitized := *user
 	sanitized.PasswordHash = ""
+	sanitized.SystemVersion = config.DisplayVersion()
 
 	s.RecordAuditLog(r, user, "认证授权", "用户登录", user.Username, fmt.Sprintf("用户 %s 成功登录系统", user.Username), fmt.Sprintf("角色: %s", user.Role), "success", "", time.Since(startTime).Milliseconds())
 
