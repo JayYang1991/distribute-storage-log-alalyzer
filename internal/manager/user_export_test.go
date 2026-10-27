@@ -256,7 +256,7 @@ func TestUserExport_EncryptedMode_DataIntegrity(t *testing.T) {
 	defer cleanup()
 
 	pwd := "CompleteBackup@2026"
-	req := httptest.NewRequest(http.MethodGet, "/api/users/export?mode=encrypted&password="+pwd, nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/users/export?scope=users&mode=encrypted&password="+pwd, nil)
 	req.Header.Set("Authorization", "Bearer "+adminToken)
 	w := httptest.NewRecorder()
 	server.handleExportUsers(w, req)
@@ -332,7 +332,7 @@ func TestUserExport_MaskedMode_Security(t *testing.T) {
 	server, _, adminToken, _, _, _, cleanup := setupUserExportTestServer(t)
 	defer cleanup()
 
-	req := httptest.NewRequest(http.MethodGet, "/api/users/export?mode=masked", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/users/export?scope=users&mode=masked", nil)
 	req.Header.Set("Authorization", "Bearer "+adminToken)
 	w := httptest.NewRecorder()
 	server.handleExportUsers(w, req)

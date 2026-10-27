@@ -503,6 +503,21 @@ func (s *Server) handleImportUsers(w http.ResponseWriter, r *http.Request) {
 		rawBytes = bytes.TrimSpace(decrypted)
 	}
 
+	// 预检是否为全量系统非默认配置备份包
+	var fullPkg model.FullConfigBackupPackage
+	if err := json.Unmarshal(rawBytes, &fullPkg); err == nil && (fullPkg.BackupType == "full_system_config" || fullPkg.Configurations.Users != nil || fullPkg.Configurations.Rules != nil || fullPkg.Configurations.Tools != nil) {
+		res, err := s.applyFullConfigurations(&fullPkg)
+		if err != nil {
+			http.Error(w, "还原全量配置失败: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		s.RecordAuditLog(r, currentUser, "系统配置", "还原配置备份", "全量系统配置",
+			res["message"].(string), fmt.Sprintf("%+v", res["summary"]), "success", "", 0)
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(res)
+		return
+	}
+
 	type userImportItem struct {
 		Username        string          `json:"username"`
 		Password        string          `json:"password"`
@@ -724,6 +739,7 @@ func (s *Server) handleExportUsers(w http.ResponseWriter, r *http.Request) {
 	}
 
 	mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
+	scope := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("scope")))
 	password := strings.TrimSpace(r.URL.Query().Get("password"))
 	if password == "" {
 		password = strings.TrimSpace(r.Header.Get("X-Backup-Password"))
@@ -734,11 +750,15 @@ func (s *Server) handleExportUsers(w http.ResponseWriter, r *http.Request) {
 		if len(bodyBytes) > 0 {
 			var postReq struct {
 				Mode     string `json:"mode"`
+				Scope    string `json:"scope"`
 				Password string `json:"password"`
 			}
 			if err := json.Unmarshal(bodyBytes, &postReq); err == nil {
 				if postReq.Mode != "" {
 					mode = strings.ToLower(strings.TrimSpace(postReq.Mode))
+				}
+				if postReq.Scope != "" {
+					scope = strings.ToLower(strings.TrimSpace(postReq.Scope))
 				}
 				if postReq.Password != "" {
 					password = strings.TrimSpace(postReq.Password)
@@ -751,36 +771,72 @@ func (s *Server) handleExportUsers(w http.ResponseWriter, r *http.Request) {
 	if mode == "" {
 		mode = "encrypted"
 	}
+	// 默认备份范围为全量非默认系统配置 (full)
+	if scope == "" {
+		scope = "full"
+	}
 
 	if mode == "encrypted" && len(password) < 6 {
 		http.Error(w, "口令加密备份模式下，备份加密口令长度不得少于 6 位", http.StatusBadRequest)
 		return
 	}
 
+	callerDesc := currentUser.Username
+	if currentUser.IsAPIToken {
+		callerDesc = fmt.Sprintf("API Token (%s)", currentUser.TokenName)
+	}
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	var filename string
+
+	// 1. 全量非默认系统配置备份 (包含用户、Token、规则、工具程序二进制、脚本、图表聚类、配置模版、分类、AI知识库与战队)
+	if scope == "full" || scope == "all" {
+		pkg, err := s.collectFullConfigurations(mode, callerDesc)
+		if err != nil {
+			http.Error(w, "收集全量配置备份失败: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+
+		if mode == "encrypted" {
+			rawPlain, err := json.MarshalIndent(pkg, "", "  ")
+			if err != nil {
+				http.Error(w, "生成备份数据失败: "+err.Error(), http.StatusInternalServerError)
+				return
+			}
+			totalItems := pkg.Summary.Users + pkg.Summary.APITokens + pkg.Summary.Rules + pkg.Summary.Tools + pkg.Summary.PreprocessRules + pkg.Summary.ExtractScripts + pkg.Summary.ChartScripts
+			envelope, err := EncryptBackupPayloadWithMagic(rawPlain, password, totalItems, BackupMagicConfig)
+			if err != nil {
+				http.Error(w, "加密配置备份失败: "+err.Error(), http.StatusInternalServerError)
+				return
+			}
+
+			filename = fmt.Sprintf("config-backup-encrypted-%s.json", time.Now().Format("20060102-150405"))
+			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+			_ = json.NewEncoder(w).Encode(envelope)
+		} else {
+			filename = fmt.Sprintf("config-backup-masked-%s.json", time.Now().Format("20060102-150405"))
+			w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+			enc := json.NewEncoder(w)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(pkg)
+		}
+
+		s.RecordAuditLog(r, currentUser, "系统配置", "导出配置备份", "全量系统配置",
+			fmt.Sprintf("导出全量非默认系统配置备份: %s (模式: %s, 规则 %d 条, 工具 %d 个, 用户 %d 名, 操作主体: %s)", filename, mode, pkg.Summary.Rules, pkg.Summary.Tools, pkg.Summary.Users, callerDesc),
+			filename, "success", "", 0)
+		return
+	}
+
+	// 2. 仅用户账号与专属 AI 配置备份
 	users, err := s.store.ListUsers()
 	if err != nil {
 		http.Error(w, "读取用户列表失败: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 
-	type userExportItem struct {
-		Username        string          `json:"username"`
-		PasswordHash    string          `json:"password_hash,omitempty"`
-		Role            string          `json:"role"`
-		SpaceQuotaBytes int64           `json:"space_quota_bytes"`
-		Status          string          `json:"status"`
-		DisplayName     string          `json:"display_name"`
-		Email           string          `json:"email"`
-		Remark          string          `json:"remark"`
-		Permissions     []string        `json:"permissions"`
-		AIConfig        *model.AIConfig `json:"ai_config,omitempty"`
-		CreatedAt       time.Time       `json:"created_at"`
-		UpdatedAt       time.Time       `json:"updated_at"`
-	}
-
-	var exportItems []userExportItem
+	var exportItems []model.UserExportItem
 	for _, u := range users {
-		item := userExportItem{
+		item := model.UserExportItem{
 			Username:        u.Username,
 			Role:            u.Role,
 			SpaceQuotaBytes: u.SpaceQuotaBytes,
@@ -819,21 +875,13 @@ func (s *Server) handleExportUsers(w http.ResponseWriter, r *http.Request) {
 		exportItems = append(exportItems, item)
 	}
 
-	callerDesc := currentUser.Username
-	if currentUser.IsAPIToken {
-		callerDesc = fmt.Sprintf("API Token (%s)", currentUser.TokenName)
-	}
-
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	var filename string
-
 	if mode == "encrypted" {
 		rawPlain, err := json.MarshalIndent(exportItems, "", "  ")
 		if err != nil {
 			http.Error(w, "生成备份数据失败: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
-		envelope, err := EncryptBackupPayload(rawPlain, password, len(exportItems))
+		envelope, err := EncryptBackupPayloadWithMagic(rawPlain, password, len(exportItems), BackupMagicUser)
 		if err != nil {
 			http.Error(w, "加密备份数据失败: "+err.Error(), http.StatusInternalServerError)
 			return
@@ -851,7 +899,7 @@ func (s *Server) handleExportUsers(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.RecordAuditLog(r, currentUser, "用户管理", "导出配置备份", fmt.Sprintf("%d 名用户", len(exportItems)),
-		fmt.Sprintf("导出全量用户配置备份文件: %s (模式: %s, 操作主体: %s)", filename, mode, callerDesc),
+		fmt.Sprintf("导出用户配置备份文件: %s (模式: %s, 操作主体: %s)", filename, mode, callerDesc),
 		filename, "success", "", 0)
 }
 

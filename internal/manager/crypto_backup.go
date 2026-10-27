@@ -18,12 +18,14 @@ import (
 )
 
 const (
-	BackupMagic      = "DLA_USER_BACKUP_ENC"
-	BackupAlgorithm  = "AES-256-GCM"
-	BackupKDF        = "PBKDF2-HMAC-SHA256"
-	BackupIterations = 100000
-	SaltLength       = 16
-	NonceLength      = 12
+	BackupMagicConfig = "DLA_CONFIG_BACKUP_ENC"
+	BackupMagicUser   = "DLA_USER_BACKUP_ENC"
+	BackupMagic       = BackupMagicConfig
+	BackupAlgorithm   = "AES-256-GCM"
+	BackupKDF         = "PBKDF2-HMAC-SHA256"
+	BackupIterations  = 100000
+	SaltLength        = 16
+	NonceLength       = 12
 )
 
 // EncryptedBackupEnvelope 工业级加密备份自描述安全信封
@@ -36,14 +38,23 @@ type EncryptedBackupEnvelope struct {
 	Salt       string `json:"salt"`
 	Nonce      string `json:"nonce"`
 	Ciphertext string `json:"ciphertext"`
-	TotalUsers int    `json:"total_users"`
+	TotalUsers int    `json:"total_users,omitempty"`
+	TotalItems int    `json:"total_items,omitempty"`
 	ExportedAt string `json:"exported_at"`
 }
 
 // EncryptBackupPayload 使用 AES-256-GCM 与 PBKDF2 高强度加密备份明文
-func EncryptBackupPayload(plaintext []byte, password string, totalUsers int) (*EncryptedBackupEnvelope, error) {
+func EncryptBackupPayload(plaintext []byte, password string, totalItems int) (*EncryptedBackupEnvelope, error) {
+	return EncryptBackupPayloadWithMagic(plaintext, password, totalItems, BackupMagicConfig)
+}
+
+// EncryptBackupPayloadWithMagic 使用指定的 Magic 标头加密备份明文
+func EncryptBackupPayloadWithMagic(plaintext []byte, password string, totalItems int, magic string) (*EncryptedBackupEnvelope, error) {
 	if len(password) < 6 {
 		return nil, errors.New("备份加密口令长度不得少于 6 位")
+	}
+	if magic == "" {
+		magic = BackupMagicConfig
 	}
 
 	salt := make([]byte, SaltLength)
@@ -68,11 +79,11 @@ func EncryptBackupPayload(plaintext []byte, password string, totalUsers int) (*E
 		return nil, fmt.Errorf("生成 Nonce 失败: %w", err)
 	}
 
-	// 绑定 BackupMagic 作为认证额外数据 (AAD)，提供不可篡改安全保障
-	ciphertext := gcm.Seal(nil, nonce, plaintext, []byte(BackupMagic))
+	// 绑定 magic 作为认证额外数据 (AAD)，提供不可篡改安全保障
+	ciphertext := gcm.Seal(nil, nonce, plaintext, []byte(magic))
 
 	return &EncryptedBackupEnvelope{
-		Magic:      BackupMagic,
+		Magic:      magic,
 		Version:    1,
 		Algorithm:  BackupAlgorithm,
 		KDF:        BackupKDF,
@@ -80,7 +91,8 @@ func EncryptBackupPayload(plaintext []byte, password string, totalUsers int) (*E
 		Salt:       hex.EncodeToString(salt),
 		Nonce:      hex.EncodeToString(nonce),
 		Ciphertext: base64.StdEncoding.EncodeToString(ciphertext),
-		TotalUsers: totalUsers,
+		TotalUsers: totalItems,
+		TotalItems: totalItems,
 		ExportedAt: time.Now().UTC().Format(time.RFC3339),
 	}, nil
 }
@@ -90,7 +102,7 @@ func DecryptBackupPayload(envelope *EncryptedBackupEnvelope, password string) ([
 	if envelope == nil {
 		return nil, errors.New("备份信封为空")
 	}
-	if envelope.Magic != BackupMagic {
+	if envelope.Magic != BackupMagicConfig && envelope.Magic != BackupMagicUser {
 		return nil, fmt.Errorf("无效的备份文件标识: %s", envelope.Magic)
 	}
 	if envelope.Algorithm != BackupAlgorithm {
@@ -132,7 +144,7 @@ func DecryptBackupPayload(envelope *EncryptedBackupEnvelope, password string) ([
 		return nil, fmt.Errorf("初始化 GCM 模式失败: %w", err)
 	}
 
-	plaintext, err := gcm.Open(nil, nonce, ciphertext, []byte(BackupMagic))
+	plaintext, err := gcm.Open(nil, nonce, ciphertext, []byte(envelope.Magic))
 	if err != nil {
 		return nil, errors.New("解密失败: 备份口令错误或备份文件已被篡改")
 	}
@@ -145,7 +157,7 @@ func IsEncryptedBackup(raw []byte) bool {
 	var probe struct {
 		Magic string `json:"magic"`
 	}
-	if err := json.Unmarshal(raw, &probe); err == nil && probe.Magic == BackupMagic {
+	if err := json.Unmarshal(raw, &probe); err == nil && (probe.Magic == BackupMagicConfig || probe.Magic == BackupMagicUser) {
 		return true
 	}
 	return false

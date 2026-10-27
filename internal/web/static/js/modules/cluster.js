@@ -1733,6 +1733,8 @@
   },
 
   openExportUsersModal() {
+    const scopeFull = document.getElementById("export-scope-full");
+    if (scopeFull) scopeFull.checked = true;
     const encRadio = document.getElementById("export-user-mode-enc");
     if (encRadio) encRadio.checked = true;
     this.onExportUserModeChange('encrypted');
@@ -1751,6 +1753,8 @@
   },
 
   async submitExportUsers() {
+    const scopeEl = document.querySelector('input[name="export-config-scope"]:checked');
+    const scope = scopeEl ? scopeEl.value : 'full';
     const modeEl = document.querySelector('input[name="export-user-mode"]:checked');
     const mode = modeEl ? modeEl.value : 'encrypted';
     let password = "";
@@ -1778,12 +1782,12 @@
 
     try {
       const token = localStorage.getItem("session_token") || sessionStorage.getItem("session_token") || "";
-      const res = await fetch(`/api/users/export?token=${encodeURIComponent(token)}`, {
+      const res = await fetch(`/api/system/config/export?token=${encodeURIComponent(token)}`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json"
         },
-        body: JSON.stringify({ mode: mode, password: password })
+        body: JSON.stringify({ mode: mode, scope: scope, password: password })
       });
 
       if (!res.ok) {
@@ -1791,7 +1795,7 @@
         throw new Error(errText || "导出备份失败");
       }
 
-      let filename = `users-backup-${mode}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.json`;
+      let filename = `${scope === 'full' ? 'config' : 'users'}-backup-${mode}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.json`;
       const disposition = res.headers.get("Content-Disposition");
       if (disposition && disposition.indexOf("filename=") !== -1) {
         const match = disposition.match(/filename="?([^";]+)"?/);
@@ -1811,13 +1815,14 @@
       URL.revokeObjectURL(downloadUrl);
 
       this.closeModal("modal-export-users");
+      const scopeDesc = scope === 'full' ? '全量系统非默认配置' : '用户配置';
       if (typeof this.toastSuccess === 'function') {
-        this.toastSuccess(`用户配置备份文件【${filename}】已成功生成并开始下载！`);
+        this.toastSuccess(`${scopeDesc}备份文件【${filename}】已成功生成并开始下载！`);
       } else {
-        alert(`✔ 用户配置备份文件【${filename}】已成功生成并开始下载！`);
+        alert(`✔ ${scopeDesc}备份文件【${filename}】已成功生成并开始下载！`);
       }
     } catch (err) {
-      alert("导出用户配置备份失败: " + err.message);
+      alert("导出配置备份失败: " + err.message);
     } finally {
       if (btn) {
         btn.disabled = false;
@@ -1871,6 +1876,12 @@
       alert("✔ " + msg);
     }
     this.loadUsers();
+    if (data.summary) {
+      if (typeof this.loadRules === 'function') this.loadRules();
+      if (typeof this.loadTools === 'function') this.loadTools();
+      if (typeof this.loadAPITokens === 'function') this.loadAPITokens();
+      if (typeof this.loadPreprocessRules === 'function') this.loadPreprocessRules();
+    }
   },
 
   async submitUser() {

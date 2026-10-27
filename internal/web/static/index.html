@@ -2285,15 +2285,35 @@
 
   <!-- 模态框: 导出用户配置备份 -->
   <div class="modal-overlay" id="modal-export-users" style="display: none;">
-    <div class="modal-content" style="max-width: 540px;">
+    <div class="modal-content" style="max-width: 560px;">
       <div class="modal-header">
-        <h3 class="modal-title">📥 导出系统用户配置备份</h3>
+        <h3 class="modal-title">📥 导出系统配置备份</h3>
         <button class="modal-close" onclick="app.closeModal('modal-export-users')">&times;</button>
       </div>
       <div class="modal-body">
         <form id="form-export-users" onsubmit="event.preventDefault(); app.submitExportUsers();">
           <div style="font-size: 13px; color: var(--text-secondary); margin-bottom: 14px; line-height: 1.6;">
-            支持将系统中所有用户的账号信息、存储配额、细分权限列表以及个人私有 AI 大模型配置打包备份。
+            支持将系统中所有非默认业务配置（包含故障规则、定制工具程序二进制、清洗/解压脚本、图表聚类、配置模版、AI知识库词库、战队拓扑及用户账号凭证）一键打包备份与灾难恢复。
+          </div>
+
+          <div class="form-group" style="margin-bottom: 12px;">
+            <label class="form-label" style="margin-bottom: 8px;">备份范围选择</label>
+            <div style="display: flex; flex-direction: column; gap: 8px; background: rgba(15, 23, 42, 0.45); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px;">
+              <label style="display: flex; align-items: flex-start; gap: 8px; cursor: pointer; margin-bottom: 0;">
+                <input type="radio" name="export-config-scope" id="export-scope-full" value="full" checked style="margin-top: 3px;">
+                <div>
+                  <div style="font-weight: 600; color: #4ade80; font-size: 13px;">📦 全量非默认配置 (强烈推荐 - 完整灾备)</div>
+                  <div style="font-size: 11px; color: var(--text-secondary); margin-top: 2px;">覆盖用户与凭据、故障规则、工具程序 (含二进制文件)、解压/清洗脚本、图表聚类、配置对比模版、组件分类、AI知识库与战队配置。</div>
+                </div>
+              </label>
+              <label style="display: flex; align-items: flex-start; gap: 8px; cursor: pointer; margin-bottom: 0;">
+                <input type="radio" name="export-config-scope" id="export-scope-users" value="users" style="margin-top: 3px;">
+                <div>
+                  <div style="font-weight: 600; color: var(--text-primary); font-size: 13px;">👥 仅用户账号与专属 AI 配置</div>
+                  <div style="font-size: 11px; color: var(--text-secondary); margin-top: 2px;">仅备份系统用户元数据、细分权限列表及用户个人独立大模型配置。</div>
+                </div>
+              </label>
+            </div>
           </div>
 
           <div class="form-group">
