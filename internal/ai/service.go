@@ -36,6 +36,7 @@ type Service struct {
 
 // NewService 初始化 AI Service
 func NewService(s *store.Store, defaultCfg model.AIConfig) (*Service, error) {
+	defaultCfg = cloneAIConfig(defaultCfg)
 	copilotMgr := newScopedCopilotManager("diagnosis", s)
 
 	svc := &Service{
@@ -106,6 +107,7 @@ func (s *Service) ReloadKnowledge() error {
 
 // UpdateConfig 更新 AI 配置并重启客户端
 func (s *Service) UpdateConfig(cfg model.AIConfig) error {
+	cfg = cloneAIConfig(cfg)
 	if !cfg.IsConfigured() && len(cfg.Models) > 0 {
 		cfg.SyncActiveFields()
 	}
@@ -126,7 +128,7 @@ func (s *Service) UpdateConfig(cfg model.AIConfig) error {
 func (s *Service) GetConfig() model.AIConfig {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.cfg
+	return cloneAIConfig(s.cfg)
 }
 
 // IsArchiveCopilotBtnVisible 获取系统全局当前是否对普通用户显示归档列表 Copilot 按钮
@@ -169,23 +171,24 @@ func (s *Service) GetEffectiveRuleVersion() string {
 func (s *Service) GetEffectiveConfig(username string) (model.AIConfig, bool) {
 	if s.store != nil && strings.TrimSpace(username) != "" {
 		if cfg, isCustom, err := s.store.GetEffectiveAIConfig(username); err == nil && cfg != nil {
-			return *cfg, isCustom
+			return cloneAIConfig(*cfg), isCustom
 		}
 	}
 	if s.store == nil {
 		if value, ok := s.userClients.Load(username); ok {
 			if client, ok := value.(*Client); ok && client.cfg.IsConfigured() {
-				return client.cfg, true
+				return cloneAIConfig(client.cfg), true
 			}
 		}
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.cfg, false
+	return cloneAIConfig(s.cfg), false
 }
 
 // UpdateUserConfig 更新指定用户的个性化 AI 配置并刷新客户端缓存
 func (s *Service) UpdateUserConfig(username string, cfg model.AIConfig) error {
+	cfg = cloneAIConfig(cfg)
 	if strings.TrimSpace(username) == "" {
 		return fmt.Errorf("username cannot be empty")
 	}
@@ -224,7 +227,7 @@ func (s *Service) getClientForUser(username string) (*Client, model.AIConfig) {
 	if custom {
 		if val, ok := s.userClients.Load(username); ok {
 			if c, ok := val.(*Client); ok && reflect.DeepEqual(c.cfg, cfg) {
-				return c, c.cfg
+				return c, cloneAIConfig(c.cfg)
 			}
 		}
 		c := s.newClient(cfg)
@@ -238,7 +241,7 @@ func (s *Service) getClientForUser(username string) (*Client, model.AIConfig) {
 	if s.client == nil || !reflect.DeepEqual(s.client.cfg, cfg) {
 		return s.newClient(cfg), cfg
 	}
-	return s.client, s.cfg
+	return s.client, cloneAIConfig(s.cfg)
 }
 
 // StreamAnalyzeReport 执行针对特定报告的流式 AI 诊断 (兼容老接口，使用系统全局配置)
@@ -275,12 +278,18 @@ func (s *Service) StreamAnalyzeReportWithOptions(ctx context.Context, username s
 	}
 
 	startTime := time.Now()
-	err := client.StreamChat(ctx, asm.Prompt, asm, streamWrapper)
+	outcome, err := client.StreamChatWithOutcome(ctx, asm.Prompt, asm, streamWrapper)
+	if err == nil && outcome != nil && !outcome.Completed && outcome.Status == "failed" {
+		err = errors.New("stream chat failed")
+	}
 
 	rawMarkdown := fullOutput.String()
 
 	// 读取真实 Token 统计与 Prompt Cache 命中指标
-	usage := client.GetLastUsage()
+	usage := TokenUsage{}
+	if outcome != nil {
+		usage = outcome.Usage
+	}
 	promptTokens := len(asm.Prompt) / 4
 	if usage.PromptTokens > 0 {
 		promptTokens = usage.PromptTokens

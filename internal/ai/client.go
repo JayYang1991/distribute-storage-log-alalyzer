@@ -71,6 +71,7 @@ func (c *Client) setLastUsage(u TokenUsage) {
 
 // NewClient 实例化 LLMClient
 func NewClient(cfg model.AIConfig) *Client {
+	cfg = cloneAIConfig(cfg)
 	timeout := time.Duration(cfg.TimeoutSec) * time.Second
 	if timeout <= 0 {
 		timeout = 600 * time.Second
