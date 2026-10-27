@@ -1366,33 +1366,58 @@
 
       const issue = job.issues.find(item => item.id === this.multiAgentDetailID);
       if (issue) {
-        const runs = (job.runs || []).filter(run => run.issue_id === issue.id);
-        let activeRun = runs.slice(-1)[0];
+        const isSquadRoot = job.kind === "squad" && issue.kind === "root";
+        const runs = isSquadRoot ? (job.runs || []) : (job.runs || []).filter(run => run.issue_id === issue.id);
+        let activeRun = runs.find(run => run.id === this.multiAgentSelectedRunID);
+        if (!activeRun) {
+          activeRun = runs.slice(-1)[0];
+        }
         if (!activeRun && (issue.kind === "root" || issue.phase === "triage" || issue.triage_output)) {
+          let triageOut = issue.triage_output;
+          if (!triageOut) {
+            if (job.kind === "squad") {
+              triageOut = `\n================================================================================\n[SQUAD WORKFLOW / 小队任务全局总览] ${job.squad?.name || "小队"} (队长: ${job.squad?.leader_agent_id || "leader"})\n[MISSION] ${job.symptom || issue.title}\n--------------------------------------------------------------------------------\n【任务描述】：\n${job.task_description || issue.question || "任务已下发至小队，队长正在规划阶段或协调推进"}\n================================================================================\n`;
+            } else {
+              triageOut = `\n================================================================================\n[SRE TRIAGE / 第一步任务分发编排] SRE 智能总指挥 (Agent: ${issue.agent_id || "sre"})\n[PHASE] 分布式系统多 Agent 故障分诊、领域专家唤醒与因果依赖拓扑编排\n--------------------------------------------------------------------------------\n[DISPATCHED PROMPT / 下发提示词与上下文]\n--- [SYSTEM PROMPT / 角色设定] ---\n你是负责分布式存储集群的顶级 SRE 专家兼诊断总指挥（Incident Commander）。\n你的核心职责是：针对用户上报的故障现象，调用大模型分析识别故障疑点，动态决定需要唤醒编排哪些组件专家进行排查，为每个专家制定清晰精准的排查重点（focus），并编织因果依赖关系（depends_on）。\n\n--- [TASK PROMPT / 任务提示词] ---\n【故障现象】：\n${job.symptom || issue.title}\n--------------------------------------------------------------------------------\n[EXECUTOR OUTPUT START]\n【SRE 智能体初步因果推测与整体排查思路】：\n${issue.memory || issue.question || "已完成初步分诊与任务下发"}\n[EXECUTOR OUTPUT END]\n================================================================================\n`;
+            }
+          }
           activeRun = {
             id: `run-triage-${job.id}`,
             issue_id: issue.id,
-            runtime_id: "sre-orchestrator",
+            runtime_id: job.kind === "squad" ? "squad-orchestrator" : "sre-orchestrator",
             status: "completed",
-            output: issue.triage_output || ""
+            output: triageOut
           };
         }
         const detail = el("ma-detail");
-        if (detail && activeRun && this.multiAgentInspectorTab === "terminal") {
+        if (detail && this.multiAgentInspectorTab === "terminal") {
           const terminalPre = detail.querySelector("pre.ma-agent-terminal");
           const summaryEl = detail.querySelector(".ma-terminal-summary-text");
-          const isRunning = activeRun.status === "running";
-          const statusIcon = isRunning ? "🟢 正在执行" : (activeRun.status === "failed" ? "🔴 执行失败" : "⚪ 已完成");
-          if (summaryEl) {
-            summaryEl.textContent = `${statusIcon} · ${activeRun.id} · ${activeRun.runtime_id || "本地"}`;
-          }
-          if (terminalPre) {
-            const outputText = activeRun.output ? activeRun.output : (isRunning ? "Agent 正在启动并执行任务，等待第一批输出..." : "本次运行无标准控制台输出。");
-            if (terminalPre.textContent !== outputText) {
-              const shouldScroll = terminalPre.scrollTop + terminalPre.clientHeight >= terminalPre.scrollHeight - 30 || isRunning;
-              terminalPre.textContent = outputText;
-              if (shouldScroll) {
-                terminalPre.scrollTop = terminalPre.scrollHeight;
+          if (!activeRun) {
+            const isWaiting = issue.status === "todo" || issue.phase === "queued" || issue.phase === "waiting_members";
+            if (terminalPre) {
+              const waitText = isWaiting ? "⏳ 阶段已下发就绪，等待 Worker 认领并启动执行环境..." : "本次运行无标准控制台输出。";
+              if (terminalPre.textContent !== waitText) {
+                terminalPre.textContent = waitText;
+              }
+            }
+            if (summaryEl) {
+              summaryEl.textContent = isWaiting ? "⏳ 等待执行 · 任务已就绪" : "⚪ 暂无活动运行实例";
+            }
+          } else {
+            const isRunning = activeRun.status === "running";
+            const statusIcon = isRunning ? "🟢 正在执行" : (activeRun.status === "failed" ? "🔴 执行失败" : "⚪ 已完成");
+            if (summaryEl) {
+              summaryEl.textContent = `${statusIcon} · ${activeRun.id} · ${activeRun.runtime_id || "本地"}`;
+            }
+            if (terminalPre) {
+              const outputText = activeRun.output ? activeRun.output : (isRunning ? "Agent 正在启动并执行任务，等待第一批输出..." : "本次运行无标准控制台输出。");
+              if (terminalPre.textContent !== outputText) {
+                const shouldScroll = terminalPre.scrollTop + terminalPre.clientHeight >= terminalPre.scrollHeight - 30 || isRunning;
+                terminalPre.textContent = outputText;
+                if (shouldScroll) {
+                  terminalPre.scrollTop = terminalPre.scrollHeight;
+                }
               }
             }
           }
@@ -2192,7 +2217,14 @@
 
       // 5. Default selection
       if (!this.multiAgentDetailID || !job.issues.some(issue => issue.id === this.multiAgentDetailID)) {
-        this.multiAgentDetailID = job.issues.find(issue => issue.kind === "synthesis")?.id || job.issues[0]?.id;
+        if (job.kind === "squad") {
+          const activeStage = job.issues.find(i => i.status === "in_progress" && i.kind !== "root") ||
+            job.issues.find(i => i.status === "todo" && i.kind !== "root" && (!i.dependencies || !i.dependencies.length)) ||
+            job.issues.filter(i => i.kind !== "root").slice(-1)[0];
+          this.multiAgentDetailID = activeStage?.id || job.issues[0]?.id;
+        } else {
+          this.multiAgentDetailID = job.issues.find(issue => issue.kind === "synthesis")?.id || job.issues[0]?.id;
+        }
       }
       this.renderMultiAgentDetail();
     },
@@ -2208,7 +2240,8 @@
         return;
       }
 
-      const runs = (job.runs || []).filter(run => run.issue_id === issue.id);
+      const isSquadRoot = job.kind === "squad" && issue.kind === "root";
+      const runs = isSquadRoot ? (job.runs || []) : (job.runs || []).filter(run => run.issue_id === issue.id);
       let selectedRun = runs.find(run => run.id === this.multiAgentSelectedRunID);
       if (!selectedRun) {
         selectedRun = runs.slice(-1)[0];
@@ -2217,12 +2250,16 @@
       if (!selectedRun && (issue.kind === "root" || issue.phase === "triage" || issue.triage_output)) {
         let triageOut = issue.triage_output;
         if (!triageOut) {
-          triageOut = `\n================================================================================\n[SRE TRIAGE / 第一步任务分发编排] SRE 智能总指挥 (Agent: ${issue.agent_id || "sre"})\n[PHASE] 分布式系统多 Agent 故障分诊、领域专家唤醒与因果依赖拓扑编排\n--------------------------------------------------------------------------------\n[DISPATCHED PROMPT / 下发提示词与上下文]\n--- [SYSTEM PROMPT / 角色设定] ---\n你是负责分布式存储集群的顶级 SRE 专家兼诊断总指挥（Incident Commander）。\n你的核心职责是：针对用户上报的故障现象，调用大模型分析识别故障疑点，动态决定需要唤醒编排哪些组件专家进行排查，为每个专家制定清晰精准的排查重点（focus），并编织因果依赖关系（depends_on）。\n\n--- [TASK PROMPT / 任务提示词] ---\n【故障现象】：\n${job.symptom || issue.title}\n--------------------------------------------------------------------------------\n[EXECUTOR OUTPUT START]\n【SRE 智能体初步因果推测与整体排查思路】：\n${issue.memory || issue.question || "已完成初步分诊与任务下发"}\n[EXECUTOR OUTPUT END]\n================================================================================\n`;
+          if (job.kind === "squad") {
+            triageOut = `\n================================================================================\n[SQUAD WORKFLOW / 小队任务全局总览] ${job.squad?.name || "小队"} (队长: ${job.squad?.leader_agent_id || "leader"})\n[MISSION] ${job.symptom || issue.title}\n--------------------------------------------------------------------------------\n【任务描述】：\n${job.task_description || issue.question || "任务已下发至小队，队长正在规划阶段或协调推进"}\n================================================================================\n`;
+          } else {
+            triageOut = `\n================================================================================\n[SRE TRIAGE / 第一步任务分发编排] SRE 智能总指挥 (Agent: ${issue.agent_id || "sre"})\n[PHASE] 分布式系统多 Agent 故障分诊、领域专家唤醒与因果依赖拓扑编排\n--------------------------------------------------------------------------------\n[DISPATCHED PROMPT / 下发提示词与上下文]\n--- [SYSTEM PROMPT / 角色设定] ---\n你是负责分布式存储集群的顶级 SRE 专家兼诊断总指挥（Incident Commander）。\n你的核心职责是：针对用户上报的故障现象，调用大模型分析识别故障疑点，动态决定需要唤醒编排哪些组件专家进行排查，为每个专家制定清晰精准的排查重点（focus），并编织因果依赖关系（depends_on）。\n\n--- [TASK PROMPT / 任务提示词] ---\n【故障现象】：\n${job.symptom || issue.title}\n--------------------------------------------------------------------------------\n[EXECUTOR OUTPUT START]\n【SRE 智能体初步因果推测与整体排查思路】：\n${issue.memory || issue.question || "已完成初步分诊与任务下发"}\n[EXECUTOR OUTPUT END]\n================================================================================\n`;
+          }
         }
         selectedRun = {
           id: `run-triage-${job.id}`,
           issue_id: issue.id,
-          runtime_id: "sre-orchestrator",
+          runtime_id: job.kind === "squad" ? "squad-orchestrator" : "sre-orchestrator",
           status: "completed",
           started_at: job.created_at,
           completed_at: job.created_at,
@@ -2435,7 +2472,8 @@
       } else if (activeTab === "terminal") {
         // === Tab 2: 🖥️ IDE 沉浸式终端控制台 ===
         if (!activeRun) {
-          detail.innerHTML = `<div class="ma-empty">暂无活动运行实例 (Run)</div>`;
+          const isWaiting = issue.status === "todo" || issue.phase === "queued" || issue.phase === "waiting_members";
+          detail.innerHTML = `<div class="ma-empty">${isWaiting ? "⏳ 阶段已下发就绪，等待 Worker 认领并启动执行环境..." : "暂无活动运行实例 (Run)"}</div>`;
         } else {
           const termContainer = document.createElement("div");
           termContainer.className = "ma-terminal-block";
@@ -2449,7 +2487,7 @@
 
             const label = document.createElement("span");
             label.style.cssText = "font-size: 11.5px; font-weight: 700; color: var(--text-primary); margin-right: 4px;";
-            label.textContent = "⏱️ 执行轮次历史:";
+            label.textContent = isSquadRoot ? "⏱️ 小队各阶段执行历史:" : "⏱️ 执行轮次历史:";
             switcher.append(label);
 
             runs.forEach((r, idx) => {
@@ -2460,7 +2498,9 @@
               rBtn.style.cssText = `padding: 2px 8px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; ${isSelected ? "font-weight: 700;" : ""}`;
               const statusSymbol = r.status === "running" ? "🟢" : (r.status === "failed" ? "🔴" : "⚪");
               const statusText = r.status === "running" ? "运行中" : (r.status === "failed" ? "失败" : "已结束");
-              rBtn.innerHTML = `<span>${statusSymbol}</span> <span>第 ${idx + 1} 轮 (${statusText})</span>`;
+              const stageIssue = isSquadRoot ? job.issues.find(i => i.id === r.issue_id) : null;
+              const stageName = stageIssue ? ` [${stageIssue.agent_id || "阶段"}]` : "";
+              rBtn.innerHTML = `<span>${statusSymbol}</span> <span>第 ${idx + 1} 轮${stageName} (${statusText})</span>`;
               rBtn.title = `Run ID: ${r.id} | 开始时间: ${new Date(r.started_at).toLocaleTimeString()}`;
               rBtn.onclick = () => {
                 this.multiAgentSelectedRunID = r.id;

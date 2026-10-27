@@ -60,7 +60,7 @@
     async openSquadWorkbench(id) {
       clearTimeout(this.squadTaskTimer); clearTimeout(this.multiAgentTimer);
       this.multiAgentJob = null; this.multiAgentFilterAgentID = null; this.multiAgentDetailID = null; this.multiAgentSelectedRunID = null;
-      this.multiAgentInspectorTab = "thread"; this.multiAgentUserTabSelected = true;
+      this.multiAgentInspectorTab = "thread"; this.multiAgentUserTabSelected = false;
       const select = el("ma-job-select"); const option = text("option", id); option.value = id; select.replaceChildren(option); select.value = id;
       el("ma-view").value = "board";
       this.setMultiAgentWorkbenchMode(true);
