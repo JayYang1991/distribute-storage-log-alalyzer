@@ -71,6 +71,7 @@ type singleFileActiveRun struct {
 	reservation        *AdmissionReservation // 任务持有的准入预留句柄
 	lease              *AdmissionLease       // 真正执行期间持有的准入租约
 	executionDone      chan struct{}         // 执行完成信号通道
+	executionExited    atomic.Bool           // 执行协程已退出标记 (原子布尔，保证 completion prune 准确统计)
 	isCancelPending    bool
 	isShutdownPending  bool
 	cancelReason       string
@@ -917,13 +918,17 @@ func (m *SingleFileRunManager) pruneExpiredAndOverCapLocked() {
 		liveLen := int64(active.liveContent.Len())
 		active.mu.RUnlock()
 
-		// 严格生命周期保护: 只要执行协程未退出 (executionDone 未关闭)，即使已标记 terminal 也绝不能被淘汰
+		// 严格生命周期保护: 只要执行协程未退出 (executionDone 未关闭且未标记 exited)，即使已标记 terminal 也绝不能被淘汰
 		var isExecuting bool
-		select {
-		case <-active.executionDone:
+		if active.executionExited.Load() {
 			isExecuting = false
-		default:
-			isExecuting = true
+		} else {
+			select {
+			case <-active.executionDone:
+				isExecuting = false
+			default:
+				isExecuting = true
+			}
 		}
 
 		if isTerm && !isExecuting {

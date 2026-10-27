@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"dist-log-analyzer/internal/config"
 	"dist-log-analyzer/internal/model"
 )
 
@@ -14,6 +15,7 @@ import (
 func (s *Server) collectFullConfigurations(mode string, operator string) (*model.FullConfigBackupPackage, error) {
 	pkg := &model.FullConfigBackupPackage{
 		Version:    1,
+		AppVersion: config.DisplayVersion(),
 		BackupType: "full_system_config",
 		Scope:      "full",
 		ExportedAt: time.Now().UTC(),

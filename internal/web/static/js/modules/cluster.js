@@ -354,9 +354,12 @@
 
       const lastHb = n.last_heartbeat ? new Date(n.last_heartbeat).toLocaleTimeString() : "-";
       const diskBadge = n.disk_device ? `<span style="font-size: 11px; color: var(--primary); display: block;">💾 ${this.escape(n.disk_device)} (${n.fs_type || 'ext4'})</span>` : '';
+      const verBadge = n.version
+        ? `<span class="badge" style="font-size: 10px; font-family: monospace; background: rgba(99, 102, 241, 0.2); color: #818cf8; border: 1px solid rgba(99, 102, 241, 0.35); margin-left: 6px;" title="节点运行版本">${this.escape(n.version)}</span>`
+        : '';
 
       tr.innerHTML = `
-        <td><strong>${this.escape(n.name)}</strong>${diskBadge}</td>
+        <td><strong>${this.escape(n.name)}</strong>${verBadge}${diskBadge}</td>
         <td><span class="badge ${n.role === "manager" ? "badge-info" : "badge-muted"}">${n.role}</span></td>
         <td><code>${this.escape(n.ip)}:${n.port}</code></td>
         <td>${statusBadge}</td>

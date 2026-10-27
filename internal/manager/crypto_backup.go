@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"dist-log-analyzer/internal/config"
+
 	"golang.org/x/crypto/pbkdf2"
 )
 
@@ -40,6 +42,7 @@ type EncryptedBackupEnvelope struct {
 	Ciphertext string `json:"ciphertext"`
 	TotalUsers int    `json:"total_users,omitempty"`
 	TotalItems int    `json:"total_items,omitempty"`
+	AppVersion string `json:"app_version,omitempty"`
 	ExportedAt string `json:"exported_at"`
 }
 
@@ -93,6 +96,7 @@ func EncryptBackupPayloadWithMagic(plaintext []byte, password string, totalItems
 		Ciphertext: base64.StdEncoding.EncodeToString(ciphertext),
 		TotalUsers: totalItems,
 		TotalItems: totalItems,
+		AppVersion: config.DisplayVersion(),
 		ExportedAt: time.Now().UTC().Format(time.RFC3339),
 	}, nil
 }

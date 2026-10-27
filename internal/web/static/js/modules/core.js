@@ -835,6 +835,14 @@ const app = {
     document.getElementById("user-role").innerText = isAdmin ? "系统超级管理员" : "业务分析用户";
     document.getElementById("user-avatar").innerText = this.currentUser.username.substring(0, 1).toUpperCase();
 
+    if (this.currentUser.system_version) {
+      const v = this.currentUser.system_version;
+      const brandV = document.getElementById("app-brand-version");
+      if (brandV) brandV.innerText = v;
+      const upgV = document.getElementById("upgrade-current-version");
+      if (upgV) upgV.innerText = v;
+    }
+
     // 1. 侧边栏导航控制：根据 data-role 与细分权限控制显隐
     document.querySelectorAll(".nav-item").forEach(item => {
       const tab = item.dataset.tab;
@@ -900,6 +908,31 @@ const app = {
     } else if (isAdmin && (!this.activeTab || this.activeTab === "")) {
       this.switchTab("dashboard");
     }
+  },
+
+  async openAboutModal() {
+    try {
+      const res = await this.api("/api/system/version");
+      if (res.ok) {
+        const info = await res.json();
+        const displayVer = info.version.startsWith("v") ? info.version : "v" + info.version;
+        const badge = document.getElementById("about-modal-version-badge");
+        if (badge) badge.innerText = displayVer;
+        const baseVerEl = document.getElementById("about-base-version");
+        if (baseVerEl) baseVerEl.innerText = info.base_version || info.version;
+        const commitEl = document.getElementById("about-git-commit");
+        if (commitEl) commitEl.innerText = info.git_commit || "-";
+        const buildTimeEl = document.getElementById("about-build-time");
+        if (buildTimeEl) buildTimeEl.innerText = info.build_time ? this.formatDateTime(info.build_time) : "本地编译/未注入";
+        const goVerEl = document.getElementById("about-go-version");
+        if (goVerEl) goVerEl.innerText = info.go_version || "-";
+        const platEl = document.getElementById("about-platform");
+        if (platEl) platEl.innerText = info.platform || "-";
+      }
+    } catch (e) {
+      console.error("加载系统版本信息失败", e);
+    }
+    this.openModal("modal-about-system");
   },
 
   // ================= 导航切换 =================

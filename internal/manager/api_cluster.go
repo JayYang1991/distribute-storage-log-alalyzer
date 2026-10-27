@@ -839,6 +839,9 @@ func (s *Server) handleClusterHeartbeat(w http.ResponseWriter, r *http.Request) 
 			if node.JoinedAt.IsZero() {
 				node.JoinedAt = existing.JoinedAt
 			}
+			if node.Version == "" {
+				node.Version = existing.Version
+			}
 			if existing.Status == "maintenance" {
 				node.Status = "maintenance"
 			} else if node.Status != "disk_waiting" {

@@ -460,18 +460,23 @@ func (s *Server) handleSystemUpgrade(w http.ResponseWriter, r *http.Request) {
 		upgradeMessage += fmt.Sprintf("（已同步更新 %d 个 Agent 客户端最新安装包）", updatedPackages)
 	}
 
+	sourceVersion := config.DisplayVersion()
+	targetVersion := detectPackageVersion(tempDir, targetBin, header.Filename)
+
 	// 持久化存储 UpgradeLog
 	upgradeLog := &model.UpgradeLog{
-		ID:           fmt.Sprintf("upg_%d", startTime.UnixNano()),
-		UpgradeTime:  startTime,
-		Operator:     currentUser.Username,
-		OperatorRole: currentUser.Role,
-		ClientIP:     getClientIP(r),
-		PackageName:  header.Filename,
-		PackageSize:  header.Size,
-		PackageMD5:   packageMD5,
-		Status:       overallStatus,
-		Message:      upgradeMessage,
+		ID:            fmt.Sprintf("upg_%d", startTime.UnixNano()),
+		UpgradeTime:   startTime,
+		Operator:      currentUser.Username,
+		OperatorRole:  currentUser.Role,
+		ClientIP:      getClientIP(r),
+		PackageName:   header.Filename,
+		PackageSize:   header.Size,
+		PackageMD5:    packageMD5,
+		SourceVersion: sourceVersion,
+		TargetVersion: targetVersion,
+		Status:        overallStatus,
+		Message:       upgradeMessage,
 		ManagerUpgrade: model.ManagerUpgradeResult{
 			Status:     "success",
 			TargetBin:  currentBin,
@@ -488,8 +493,9 @@ func (s *Server) handleSystemUpgrade(w http.ResponseWriter, r *http.Request) {
 
 	// 记录系统升级操作审计日志
 	s.RecordAuditLog(r, currentUser, "系统升级", "平滑升级系统", header.Filename,
-		fmt.Sprintf("平滑升级系统 (包: %s)", header.Filename),
-		fmt.Sprintf("包大小: %d 字节, MD5: %s, 协同节点数: %d, 综合结果: %s", header.Size, packageMD5, len(workerResults), overallStatus),
+		fmt.Sprintf("平滑升级系统 (版本跃迁: %s ➜ %s, 安装包: %s)", sourceVersion, targetVersion, header.Filename),
+		fmt.Sprintf("源版本: %s, 目标版本: %s, 包大小: %d 字节, MD5: %s, 协同节点数: %d, 综合结果: %s",
+			sourceVersion, targetVersion, header.Size, packageMD5, len(workerResults), overallStatus),
 		"success", "", durationMs)
 
 	// 立即向浏览器客户端返回成功状态，告知客户端全集群已进入升级与重连等待流程
@@ -498,6 +504,8 @@ func (s *Server) handleSystemUpgrade(w http.ResponseWriter, r *http.Request) {
 		"status":          "upgrading",
 		"message":         upgradeMessage,
 		"package":         header.Filename,
+		"source_version":  sourceVersion,
+		"target_version":  targetVersion,
 		"backup_file":     binBak,
 		"manager_upgrade": map[string]interface{}{"status": "success", "target_bin": currentBin, "backup_file": binBak},
 		"worker_upgrades": workerResults,
@@ -940,6 +948,91 @@ func extractUpgradeBinary(tempDir, filename string, reader io.Reader) (string, e
 	}
 
 	return targetBin, nil
+}
+
+// detectPackageVersion 智能探测目标安装包或解压后二进制文件的版本号
+func detectPackageVersion(tempDir, targetBin, filename string) string {
+	// 1. 优先查找解压目录内的 VERSION 文件
+	var verFile string
+	_ = filepath.Walk(tempDir, func(path string, info os.FileInfo, err error) error {
+		if err == nil && !info.IsDir() && filepath.Base(path) == "VERSION" {
+			verFile = path
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	if verFile != "" {
+		if b, err := os.ReadFile(verFile); err == nil && len(bytes.TrimSpace(b)) > 0 {
+			v := string(bytes.TrimSpace(b))
+			if !strings.HasPrefix(v, "v") {
+				v = "v" + v
+			}
+			return v
+		}
+	}
+
+	// 2. 查找解压目录内的 version.json 文件
+	var verJSON string
+	_ = filepath.Walk(tempDir, func(path string, info os.FileInfo, err error) error {
+		if err == nil && !info.IsDir() && filepath.Base(path) == "version.json" {
+			verJSON = path
+			return filepath.SkipAll
+		}
+		return nil
+	})
+	if verJSON != "" {
+		if b, err := os.ReadFile(verJSON); err == nil {
+			var v struct {
+				Version string `json:"version"`
+			}
+			if json.Unmarshal(b, &v) == nil && v.Version != "" {
+				res := v.Version
+				if !strings.HasPrefix(res, "v") {
+					res = "v" + res
+				}
+				return res
+			}
+		}
+	}
+
+	// 3. 执行目标程序探针：targetBin version
+	if targetBin != "" {
+		cmd := exec.Command(targetBin, "version")
+		if out, err := cmd.Output(); err == nil {
+			lines := strings.Split(string(out), "\n")
+			for _, line := range lines {
+				trimmed := strings.TrimSpace(line)
+				if strings.HasPrefix(trimmed, "版本:") {
+					res := strings.TrimSpace(strings.TrimPrefix(trimmed, "版本:"))
+					if !strings.HasPrefix(res, "v") {
+						res = "v" + res
+					}
+					return res
+				}
+			}
+		}
+	}
+
+	// 4. 从包文件名尝试提取语义版本正则 (如 v1.1.4-0eb84b4 或 1.1.4)
+	re := regexp.MustCompile(`(v?\d+\.\d+\.\d+(?:-[a-zA-Z0-9]+)?)`)
+	if match := re.FindString(filename); match != "" {
+		if !strings.HasPrefix(match, "v") {
+			match = "v" + match
+		}
+		return match
+	}
+
+	return "未知版本"
+}
+
+// handleSystemVersion 查询当前系统构建与版本元数据
+func (s *Server) handleSystemVersion(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(config.GetVersionInfo())
 }
 
 func getSystemInstallBinPath() string {

@@ -472,11 +472,16 @@ Object.assign(window.app, {
       const sizeStr = item.package_size ? (item.package_size / (1024 * 1024)).toFixed(2) + ' MB' : '-';
       const md5 = item.package_md5 || item.checksum_md5 || '';
       const md5Short = md5 ? md5.substring(0, 10) + '...' : '-';
+      const versionTransition = (item.source_version || item.target_version)
+        ? `<div style="font-size: 11px; margin-top: 3px; font-family: monospace; color: #a5b4fc;">
+            <span>${this.escapeHtml(item.source_version || '未知')}</span> ➜ <strong style="color: #4ade80;">${this.escapeHtml(item.target_version || '未知')}</strong>
+           </div>`
+        : '';
 
       html += `<tr>
         <td style="font-size: 12px; font-family: monospace; white-space: nowrap;">${this.formatDateTime(item.upgrade_time || item.start_time || item.created_at)}</td>
         <td><strong>${this.escapeHtml(item.operator || '-')}</strong> <span style="font-size:11px;color:var(--text-dim);font-family:monospace;">(${this.escapeHtml(item.client_ip || '-')})</span></td>
-        <td style="font-family: monospace; font-size: 12px;" title="${this.escapeHtml(item.package_name)}">${this.escapeHtml(item.package_name || '-')}</td>
+        <td style="font-family: monospace; font-size: 12px;" title="${this.escapeHtml(item.package_name)}">${this.escapeHtml(item.package_name || '-')}${versionTransition}</td>
         <td style="font-size: 12px;">${sizeStr} <span style="font-size:11px;color:var(--text-dim);font-family:monospace;" title="${this.escapeHtml(md5)}">[${md5Short}]</span></td>
         <td>${mgrBadge}</td>
         <td>${workerSummary}</td>
@@ -504,6 +509,15 @@ Object.assign(window.app, {
       document.getElementById('upgrade-detail-operator').innerText = `${log.operator || '-'} (${log.client_ip || '-'})`;
       document.getElementById('upgrade-detail-package').innerText = `${log.package_name || '-'} (${(log.package_size / 1024 / 1024).toFixed(2)} MB)`;
       document.getElementById('upgrade-detail-md5').innerText = log.package_md5 || log.checksum_md5 || '-';
+
+      const verEl = document.getElementById('upgrade-detail-version');
+      if (verEl) {
+        if (log.source_version || log.target_version) {
+          verEl.innerHTML = `<span>${this.escapeHtml(log.source_version || '未知')}</span> ➜ <strong style="color: #4ade80;">${this.escapeHtml(log.target_version || '未知')}</strong>`;
+        } else {
+          verEl.innerText = '-';
+        }
+      }
 
       const statusEl = document.getElementById('upgrade-detail-status');
       if (statusEl) {

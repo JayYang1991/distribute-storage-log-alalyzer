@@ -108,19 +108,20 @@ type User struct {
 	ID                    string    `json:"id"`
 	Username              string    `json:"username"`
 	PasswordHash          string    `json:"password_hash"`
-	Role                  string    `json:"role"`                    // admin | user | token
-	SpaceQuotaBytes       int64     `json:"space_quota_bytes"`       // 存储空间配额（字节），0为不限
-	UsedStorageBytes      int64     `json:"used_storage_bytes"`      // 已使用空间
-	Status                string    `json:"status"`                  // active | disabled | revoked
-	DisplayName           string    `json:"display_name"`            // 真实姓名/昵称
-	Email                 string    `json:"email"`                   // 联系邮箱
-	Remark                string    `json:"remark"`                  // 备注说明
-	Permissions           []string  `json:"permissions"`             // 细分权限列表
-	ArchiveCopilotVisible bool      `json:"archive_copilot_visible"` // 针对当前用户的归档列表 Copilot 按钮可视性 (动态鉴权结果)
-	IsAPIToken            bool      `json:"is_api_token,omitempty"` // 是否为独立 API Token 凭证
-	TokenID               string    `json:"token_id,omitempty"`     // 关联的 Token ID
-	TokenName             string    `json:"token_name,omitempty"`   // 关联的 Token 名称
+	Role                  string    `json:"role"`                        // admin | user | token
+	SpaceQuotaBytes       int64     `json:"space_quota_bytes"`           // 存储空间配额（字节），0为不限
+	UsedStorageBytes      int64     `json:"used_storage_bytes"`          // 已使用空间
+	Status                string    `json:"status"`                      // active | disabled | revoked
+	DisplayName           string    `json:"display_name"`                // 真实姓名/昵称
+	Email                 string    `json:"email"`                       // 联系邮箱
+	Remark                string    `json:"remark"`                      // 备注说明
+	Permissions           []string  `json:"permissions"`                 // 细分权限列表
+	ArchiveCopilotVisible bool      `json:"archive_copilot_visible"`     // 针对当前用户的归档列表 Copilot 按钮可视性 (动态鉴权结果)
+	IsAPIToken            bool      `json:"is_api_token,omitempty"`      // 是否为独立 API Token 凭证
+	TokenID               string    `json:"token_id,omitempty"`          // 关联的 Token ID
+	TokenName             string    `json:"token_name,omitempty"`        // 关联的 Token 名称
 	TokenPermissions      []string  `json:"token_permissions,omitempty"` // Token 授予的细分权限
+	SystemVersion         string    `json:"system_version,omitempty"`    // 当前服务端运行版本号
 	CreatedAt             time.Time `json:"created_at"`
 	UpdatedAt             time.Time `json:"updated_at"`
 }
@@ -128,19 +129,19 @@ type User struct {
 // APIToken 自动化脚本/CI/CD 独立访问凭证实体（不与任何用户绑定，独立命名与审计）
 type APIToken struct {
 	ID               string     `json:"id"`
-	Name             string     `json:"name"`                        // 凭证名称 (唯一标识，如 "ci-uploader")
-	Token            string     `json:"token,omitempty"`             // 明文Token（仅创建/重置时返回一次，不持久化）
-	TokenHash        string     `json:"token_hash"`                  // SHA-256 哈希值（用于持久化索引与安全比对）
-	TokenPrefix      string     `json:"token_prefix"`                // 前缀摘要展示，例如 "dlat_a1b2...9f"
-	Permissions      []string   `json:"permissions"`                 // 允许执行的操作权限列表
-	SpaceQuotaBytes  int64      `json:"space_quota_bytes"`           // 上传日志存储配额（字节，0 为不限）
-	UsedStorageBytes int64      `json:"used_storage_bytes"`          // 该 Token 归档使用的存储空间
-	Description      string     `json:"description"`                 // 用途说明
-	Status           string     `json:"status"`                      // active | revoked
-	ExpiresAt        *time.Time `json:"expires_at,omitempty"`        // 过期时间，nil 表示不过期
-	LastUsedAt       *time.Time `json:"last_used_at,omitempty"`      // 最后调用时间
+	Name             string     `json:"name"`                   // 凭证名称 (唯一标识，如 "ci-uploader")
+	Token            string     `json:"token,omitempty"`        // 明文Token（仅创建/重置时返回一次，不持久化）
+	TokenHash        string     `json:"token_hash"`             // SHA-256 哈希值（用于持久化索引与安全比对）
+	TokenPrefix      string     `json:"token_prefix"`           // 前缀摘要展示，例如 "dlat_a1b2...9f"
+	Permissions      []string   `json:"permissions"`            // 允许执行的操作权限列表
+	SpaceQuotaBytes  int64      `json:"space_quota_bytes"`      // 上传日志存储配额（字节，0 为不限）
+	UsedStorageBytes int64      `json:"used_storage_bytes"`     // 该 Token 归档使用的存储空间
+	Description      string     `json:"description"`            // 用途说明
+	Status           string     `json:"status"`                 // active | revoked
+	ExpiresAt        *time.Time `json:"expires_at,omitempty"`   // 过期时间，nil 表示不过期
+	LastUsedAt       *time.Time `json:"last_used_at,omitempty"` // 最后调用时间
 	CreatedAt        time.Time  `json:"created_at"`
-	CreatedBy        string     `json:"created_by"`                  // 创建者用户名
+	CreatedBy        string     `json:"created_by"` // 创建者用户名
 }
 
 // HasPermission 判断用户是否具备某个细分权限
@@ -241,8 +242,9 @@ type Node struct {
 	Name             string         `json:"name"`
 	IP               string         `json:"ip"`
 	Port             int            `json:"port"`
-	Role             string         `json:"role"`   // manager | worker
-	Status           string         `json:"status"` // online | offline | installing | failed
+	Role             string         `json:"role"`              // manager | worker
+	Status           string         `json:"status"`            // online | offline | installing | failed
+	Version          string         `json:"version,omitempty"` // 节点运行程序版本号 (例如 v1.1.4-0eb84b4)
 	Resource         SystemResource `json:"resource"`
 	StorageUsedBytes int64          `json:"storage_used_bytes"`    // 该节点上已保存的日志包总大小(字节)
 	DiskDevice       string         `json:"disk_device,omitempty"` // 格式化挂载的磁盘设备，如 /dev/sdb
@@ -2412,7 +2414,8 @@ type UpgradeLog struct {
 	PackageName    string               `json:"package_name"`             // 上传包文件名
 	PackageSize    int64                `json:"package_size"`             // 包大小 (字节)
 	PackageMD5     string               `json:"package_md5"`              // MD5 哈希校验码
-	TargetVersion  string               `json:"target_version,omitempty"` // 目标版本
+	SourceVersion  string               `json:"source_version,omitempty"` // 升级前源版本 (例如 v1.1.1)
+	TargetVersion  string               `json:"target_version,omitempty"` // 升级后目标版本 (例如 v1.1.4-0eb84b4)
 	Status         string               `json:"status"`                   // "success" | "partial_success" | "failed"
 	Message        string               `json:"message"`
 	ManagerUpgrade ManagerUpgradeResult `json:"manager_upgrade"`

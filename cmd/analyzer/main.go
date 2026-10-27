@@ -21,7 +21,13 @@ import (
 	"dist-log-analyzer/internal/worker"
 )
 
-var Version = "1.1.1"
+var Version = config.FullVersion()
+
+func init() {
+	if Version != "" && Version != config.FullVersion() {
+		config.Version = Version
+	}
+}
 
 func main() {
 	if len(os.Args) < 2 {
@@ -46,8 +52,16 @@ func main() {
 			log.Fatal(err)
 		}
 	case "version", "-v", "--version":
+		info := config.GetVersionInfo()
 		fmt.Printf("分布式系统日志分析系统 (Distributed System Log Analyzer)\n")
-		fmt.Printf("版本: %s\n", Version)
+		fmt.Printf("版本: %s\n", info.Version)
+		if info.GitCommit != "" {
+			fmt.Printf("Git Commit: %s\n", info.GitCommit)
+		}
+		if info.BuildTime != "" {
+			fmt.Printf("构建时间: %s\n", info.BuildTime)
+		}
+		fmt.Printf("运行时环境: %s (%s)\n", info.GoVersion, info.Platform)
 		fmt.Printf("架构特性: 纯静态单一二进制 (CGO_ENABLED=0), 零外部依赖, 原生适配所有通用 RedHat/CentOS 衍生 Linux\n")
 	default:
 		printHelp()
@@ -166,6 +180,7 @@ func runManagerWithContext(ctx context.Context, args []string) error {
 		Port:     cfg.Port,
 		Role:     "manager",
 		Status:   "online",
+		Version:  config.DisplayVersion(),
 		Resource: model.SystemResource{OS: "linux", Arch: "amd64"},
 	}
 	_ = st.SaveNode(mgrNode)

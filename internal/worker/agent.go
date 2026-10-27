@@ -1521,6 +1521,7 @@ func (a *Agent) sendHeartbeat() {
 		Port:          a.cfg.Port,
 		Role:          "worker",
 		Status:        status,
+		Version:       config.DisplayVersion(),
 		Resource:      res,
 		MountPoint:    a.cfg.DataDir,
 		ActiveTasks:   tasks,

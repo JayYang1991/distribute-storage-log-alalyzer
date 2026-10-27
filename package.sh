@@ -26,17 +26,21 @@ else
     exit 1
 fi
 
-# 自动解析构建版本号 (优先读取环境变量 GITHUB_REF_NAME 或 git describe，默认 1.0.0)
+# 自动解析构建版本号 (优先读取环境变量 GITHUB_REF_NAME 或 git describe，默认 1.1.4)
 BUILD_VERSION="${GITHUB_REF_NAME:-}"
 if [ -z "$BUILD_VERSION" ]; then
-    BUILD_VERSION=$(git describe --tags --always 2>/dev/null || echo "1.0.0")
+    BUILD_VERSION=$(git describe --tags --always 2>/dev/null || echo "1.1.4")
 fi
 BUILD_VERSION="${BUILD_VERSION#v}" # 去掉前导 v
+BASE_VERSION=$(echo "$BUILD_VERSION" | cut -d'-' -f1)
+GIT_COMMIT=$(git rev-parse --short HEAD 2>/dev/null || echo "0eb84b4")
+BUILD_TIME=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+FULL_VERSION="${BASE_VERSION}-${GIT_COMMIT}"
 
-echo "[1/4] 编译纯静态可执行二进制 (版本: $BUILD_VERSION, CGO_ENABLED=0, GOOS=linux, GOARCH=amd64)..."
+echo "[1/4] 编译纯静态可执行二进制 (版本: $FULL_VERSION, CGO_ENABLED=0, GOOS=linux, GOARCH=amd64)..."
 mkdir -p "$PROJECT_ROOT/bin"
 cd "$PROJECT_ROOT"
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $GO_CMD build -ldflags="-s -w -X 'main.Version=$BUILD_VERSION'" -o "$PROJECT_ROOT/bin/dist-log-analyzer" ./cmd/analyzer
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 $GO_CMD build -ldflags="-s -w -X 'main.Version=$FULL_VERSION' -X 'dist-log-analyzer/internal/config.Version=$FULL_VERSION' -X 'dist-log-analyzer/internal/config.GitCommit=$GIT_COMMIT' -X 'dist-log-analyzer/internal/config.BuildTime=$BUILD_TIME'" -o "$PROJECT_ROOT/bin/dist-log-analyzer" ./cmd/analyzer
 
 # 校验编译产物
 if ! file "$PROJECT_ROOT/bin/dist-log-analyzer" | grep -q "statically linked"; then
@@ -74,6 +78,17 @@ cp -f "$PROJECT_ROOT/scripts/restore.sh" "$STAGE_DIR/scripts/restore.sh"
 cp -f "$PROJECT_ROOT/scripts/upgrade.sh" "$STAGE_DIR/scripts/upgrade.sh"
 cp -f "$PROJECT_ROOT/scripts/rollback.sh" "$STAGE_DIR/scripts/rollback.sh"
 chmod +x "$STAGE_DIR/install.sh" "$STAGE_DIR/uninstall.sh" "$STAGE_DIR/scripts/"*.sh
+
+# 生成包内自描述版本元数据文件
+echo "$FULL_VERSION" > "$STAGE_DIR/VERSION"
+cat > "$STAGE_DIR/conf/version.json" <<EOF
+{
+  "version": "$FULL_VERSION",
+  "base_version": "$BASE_VERSION",
+  "git_commit": "$GIT_COMMIT",
+  "build_time": "$BUILD_TIME"
+}
+EOF
 
 # 生成默认配置文件模版
 cat > "$STAGE_DIR/conf/config.example.json" <<EOF

@@ -16,7 +16,10 @@
       <div class="brand">
         <div class="brand-icon">⚡</div>
         <div class="brand-text">
-          <div class="brand-title">DistLog Analyzer</div>
+          <div class="brand-title" style="display: flex; align-items: center; justify-content: space-between; gap: 6px;">
+            <span>DistLog Analyzer</span>
+            <span class="brand-version" id="app-brand-version" onclick="event.stopPropagation(); app.openAboutModal();" title="点击查看系统版本与构建信息" style="cursor: pointer; font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 4px; background: rgba(99, 102, 241, 0.2); color: #818cf8; border: 1px solid rgba(99, 102, 241, 0.35); font-family: monospace;">v1.1.4-0eb84b4</span>
+          </div>
           <div class="brand-subtitle">分布式系统日志与诊断系统</div>
         </div>
       </div>
@@ -70,6 +73,7 @@
           </div>
         </div>
         <button class="btn btn-secondary btn-sm" id="btn-sidebar-ai-config" onclick="app.openAIConfigModal()" title="设置我的专属外部大模型 (Ollama/DeepSeek/OpenAI等)">🤖</button>
+        <button class="btn btn-secondary btn-sm" onclick="app.openAboutModal()" title="查看系统版本与构建信息">ℹ️</button>
         <button class="btn btn-secondary btn-sm" onclick="app.openChangePasswordModal()" title="修改登录密码">🔑</button>
         <button class="btn btn-secondary btn-sm" id="btn-logout" title="退出登录">🚪</button>
         <button class="btn btn-secondary btn-sm" id="btn-sidebar-collapse" onclick="app.toggleSidebarCollapse()" title="收起/展开侧边栏">◀</button>
@@ -4149,6 +4153,11 @@
         </div>
 
         <form id="form-upgrade" onsubmit="app.submitUpgradePackage(event)">
+          <div style="display: flex; align-items: center; justify-content: space-between; background: rgba(15, 23, 42, 0.45); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 10px 14px; margin-bottom: 14px;">
+            <div style="font-size: 13px; color: var(--text-secondary);">当前集群运行版本</div>
+            <div style="font-family: monospace; font-size: 13px; font-weight: 600; color: #4ade80;" id="upgrade-current-version">v1.1.4-0eb84b4</div>
+          </div>
+
           <div class="form-group">
             <label class="form-label" style="font-weight: 600;">选择升级安装包或独立二进制程序 *</label>
             <input type="file" class="form-control" id="upgrade-file-input" accept=".tar.gz,.tgz,application/gzip,application/octet-stream" required>
@@ -4235,6 +4244,7 @@
           <div><span style="color: var(--text-dim);">操作人员/IP:</span> <span id="upgrade-detail-operator">-</span></div>
           <div><span style="color: var(--text-dim);">安装包文件:</span> <span id="upgrade-detail-package" style="font-family: monospace;">-</span></div>
           <div><span style="color: var(--text-dim);">安装包 MD5:</span> <span id="upgrade-detail-md5" style="font-family: monospace; font-size: 11px;">-</span></div>
+          <div><span style="color: var(--text-dim);">版本跃迁:</span> <span id="upgrade-detail-version" style="font-family: monospace; font-weight: 600; color: #818cf8;">-</span></div>
           <div><span style="color: var(--text-dim);">总体升级状态:</span> <span id="upgrade-detail-status">-</span></div>
         </div>
 
@@ -4266,6 +4276,57 @@
 
         <div class="modal-footer" style="padding: 14px 0 0 0; margin-top: 14px; display: flex; justify-content: flex-end;">
           <button type="button" class="btn btn-secondary btn-sm" onclick="app.closeModal('modal-upgrade-detail')">关闭</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 模态框: 关于系统与版本构建信息 -->
+  <div class="modal-overlay" id="modal-about-system">
+    <div class="modal-content" style="max-width: 500px;">
+      <div class="modal-header">
+        <h3 class="modal-title">ℹ️ 关于 DistLog Analyzer</h3>
+        <button class="modal-close" onclick="app.closeModal('modal-about-system')">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div style="text-align: center; margin-bottom: 20px; padding: 10px 0;">
+          <div style="font-size: 40px; margin-bottom: 8px;">⚡</div>
+          <div style="font-size: 18px; font-weight: 700; color: var(--text-primary);">DistLog Analyzer</div>
+          <div style="font-size: 12px; color: var(--text-secondary); margin-top: 4px;">分布式系统日志深度排障与智能推演平台</div>
+          <div style="margin-top: 10px;">
+            <span class="badge" id="about-modal-version-badge" style="font-size: 13px; font-family: monospace; padding: 4px 12px; border-radius: 20px; background: rgba(99, 102, 241, 0.2); color: #818cf8; border: 1px solid rgba(99, 102, 241, 0.4);">v1.1.4-0eb84b4</span>
+          </div>
+        </div>
+
+        <div style="display: flex; flex-direction: column; gap: 10px; background: rgba(15, 23, 42, 0.45); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 14px 18px; font-size: 13px;">
+          <div style="display: flex; justify-content: space-between;">
+            <span style="color: var(--text-secondary);">发布主版本</span>
+            <span id="about-base-version" style="font-family: monospace; font-weight: 600;">1.1.4</span>
+          </div>
+          <div style="display: flex; justify-content: space-between;">
+            <span style="color: var(--text-secondary);">Git 提交哈希 (Commit)</span>
+            <span id="about-git-commit" style="font-family: monospace; color: #a5b4fc;">0eb84b4</span>
+          </div>
+          <div style="display: flex; justify-content: space-between;">
+            <span style="color: var(--text-secondary);">构建时间 (Build Time)</span>
+            <span id="about-build-time" style="font-family: monospace;">-</span>
+          </div>
+          <div style="display: flex; justify-content: space-between;">
+            <span style="color: var(--text-secondary);">运行时环境 (Go)</span>
+            <span id="about-go-version" style="font-family: monospace;">-</span>
+          </div>
+          <div style="display: flex; justify-content: space-between;">
+            <span style="color: var(--text-secondary);">目标架构平台</span>
+            <span id="about-platform" style="font-family: monospace;">linux/amd64</span>
+          </div>
+          <div style="display: flex; justify-content: space-between;">
+            <span style="color: var(--text-secondary);">架构特性</span>
+            <span>纯静态单一二进制 (零外部依赖)</span>
+          </div>
+        </div>
+
+        <div class="modal-footer" style="padding: 14px 0 0 0; margin-top: 14px; display: flex; justify-content: flex-end;">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="app.closeModal('modal-about-system')">关闭</button>
         </div>
       </div>
     </div>

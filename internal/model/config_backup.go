@@ -63,8 +63,9 @@ type FullConfigurationsPayload struct {
 // FullConfigBackupPackage 系统全量配置备份包顶层结构
 type FullConfigBackupPackage struct {
 	Version        int                       `json:"version"`
-	BackupType     string                    `json:"backup_type"` // "full_system_config"
-	Scope          string                    `json:"scope"`       // "full"
+	AppVersion     string                    `json:"app_version,omitempty"` // 导出该备份的系统版本号 (例如 v1.1.4-0eb84b4)
+	BackupType     string                    `json:"backup_type"`           // "full_system_config"
+	Scope          string                    `json:"scope"`                 // "full"
 	ExportedAt     time.Time                 `json:"exported_at"`
 	ExportedBy     string                    `json:"exported_by"`
 	Summary        ConfigBackupSummary       `json:"summary"`

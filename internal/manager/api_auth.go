@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"dist-log-analyzer/internal/config"
 	"dist-log-analyzer/internal/model"
 
 	"golang.org/x/crypto/bcrypt"
@@ -411,6 +412,7 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 		isArchiveCopilotVisible = s.aiSvc.IsArchiveCopilotBtnVisible()
 	}
 	sanitized.ArchiveCopilotVisible = user.Role == model.RoleAdmin || (isArchiveCopilotVisible && user.HasPermission(model.PermArchiveCopilot))
+	sanitized.SystemVersion = config.DisplayVersion()
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(sanitized)
 }

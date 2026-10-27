@@ -39,8 +39,8 @@ func TestPrintHelp(t *testing.T) {
 }
 
 func TestVersion(t *testing.T) {
-	if Version != "1.1.1" {
-		t.Errorf("expected Version 1.1.1, got %s", Version)
+	if !strings.HasPrefix(Version, "1.1.4") {
+		t.Errorf("expected Version to start with 1.1.4, got %s", Version)
 	}
 }
 
