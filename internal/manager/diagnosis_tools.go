@@ -46,7 +46,13 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 		return nil, err
 	}
 	if j.Kind == "squad" {
-		return s.squadTool(j, runID, runtime, req)
+		issue := diagnosis.Issue(j, r.IssueID)
+		if req.Name == "list_tools" || diagnosis.FindTool(diagnosis.SquadToolCatalog(), req.Name) != nil {
+			return s.squadTool(j, runID, runtime, req)
+		}
+		if diagnosis.FindTool(diagnosis.SquadTaskToolCatalog(j, issue), req.Name) == nil {
+			return nil, errors.New("tool unavailable for this squad stage; select an archive and configure this agent's component scope")
+		}
 	}
 	i := diagnosis.Issue(j, r.IssueID)
 	// Count calls before I/O, including invalid requests, to bound remote clients with categorized budgets.

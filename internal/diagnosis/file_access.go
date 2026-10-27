@@ -290,6 +290,15 @@ func IsFileAllowedForIssue(j *model.DiagnosisJob, issue *model.DiagnosisIssue, r
 		return false
 	}
 
+	if j.Kind == "squad" {
+		for _, binding := range SquadArchiveBindings(j, issue) {
+			if allowed, _ := MatchComponentFileAccess(binding.Component, binding.FileAccess, relPath); allowed {
+				return true
+			}
+		}
+		return false
+	}
+
 	if issue.Kind == "synthesis" {
 		// SRE uses the union of files allowed by all participating components in the job.
 		participating := ParticipatingComponents(j)

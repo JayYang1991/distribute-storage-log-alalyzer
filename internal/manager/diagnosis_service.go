@@ -301,6 +301,9 @@ func (s *Server) diagnosisOwner(j *model.DiagnosisJob) (*model.User, error) {
 		if err != nil || u == nil || u.Role != "admin" || u.Status != "active" {
 			return nil, errors.New("小队任务所有者需要有效管理员权限")
 		}
+		if j.ArchiveID != "" && !s.canUserAccessArchive(u, j.ArchiveID) {
+			return nil, errors.New("squad owner no longer has archive access")
+		}
 		return u, nil
 	}
 	if err != nil || u == nil || u.Status != "active" || u.Role == "guest" || !s.canUserAccessArchive(u, j.ArchiveID) {

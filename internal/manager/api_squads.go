@@ -26,12 +26,13 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 				if j.Kind != "squad" || !s.canViewDiagnosis(u, &j) {
 					continue
 				}
-				out = append(out, map[string]interface{}{"id": j.ID, "title": j.Symptom, "squad": j.Squad, "status": j.Issues[0].Status, "phase": j.Issues[0].Phase, "created_at": j.CreatedAt})
+				out = append(out, map[string]interface{}{"id": j.ID, "archive_id": j.ArchiveID, "title": j.Symptom, "squad": j.Squad, "status": j.Issues[0].Status, "phase": j.Issues[0].Phase, "created_at": j.CreatedAt})
 			}
 			diagnosisJSON(w, 200, out)
 		case http.MethodPost:
 			var body struct {
 				SquadID     string `json:"squad_id"`
+				ArchiveID   string `json:"archive_id,omitempty"`
 				Title       string `json:"title"`
 				Description string `json:"description"`
 				Priority    int    `json:"priority"`
@@ -44,12 +45,25 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 				http.Error(w, "priority must be 0..3", 400)
 				return
 			}
+			body.ArchiveID = strings.TrimSpace(body.ArchiveID)
+			if body.ArchiveID != "" {
+				if !s.canUserAccessArchive(u, body.ArchiveID) {
+					http.Error(w, "无归档访问权限", 403)
+					return
+				}
+				archive, e := s.store.GetArchive(body.ArchiveID)
+				if e != nil || archive.Status != "ready" || archive.ExtractPath == "" {
+					http.Error(w, "归档尚未就绪", 400)
+					return
+				}
+			}
+
 			cfg, err := s.store.GetDiagnosisConfig()
 			if err != nil {
 				diagnosisError(w, err)
 				return
 			}
-			job, err := diagnosis.NewSquadJob(u.Username, body.Title, body.Description, body.SquadID, cfg)
+			job, err := diagnosis.NewSquadJobWithArchive(u.Username, body.Title, body.Description, body.SquadID, body.ArchiveID, cfg)
 			if err != nil {
 				diagnosisError(w, err)
 				return
@@ -106,7 +120,7 @@ func (s *Server) squadTool(j *model.DiagnosisJob, runID, runtime string, req dia
 		return nil, err
 	}
 	// No diagnostic/file APIs are exposed merely by joining a squad.
-	catalog := diagnosis.SquadToolCatalog()
+	catalog := diagnosis.SquadTaskToolCatalog(j, diagnosis.Issue(j, run.IssueID))
 	switch req.Name {
 	case "list_tools":
 		if req.Query != "" {

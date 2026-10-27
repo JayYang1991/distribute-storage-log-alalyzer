@@ -47,6 +47,12 @@ func ValidateSquads(cfg model.DiagnosisConfig) error {
 }
 
 func NewSquadJob(owner, title, description, squadID string, cfg model.DiagnosisConfig) (*model.DiagnosisJob, error) {
+	return NewSquadJobWithArchive(owner, title, description, squadID, "", cfg)
+}
+
+// NewSquadJobWithArchive opts into the selected archive and snapshots only the
+// participating agents' component bindings. Generic squads keep no file access.
+func NewSquadJobWithArchive(owner, title, description, squadID, archiveID string, cfg model.DiagnosisConfig) (*model.DiagnosisJob, error) {
 	if err := ValidateConfig(cfg); err != nil {
 		return nil, err
 	}
@@ -98,11 +104,23 @@ func NewSquadJob(owner, title, description, squadID string, cfg model.DiagnosisC
 	snapshot.Agents = members
 	snapshot.Skills = skills
 	snapshot.Squads = []model.AgentSquad{*squad}
+	bindings := snapshot.Bindings
 	snapshot.Bindings = nil
+	if archiveID != "" {
+		for _, binding := range bindings {
+			if !containsString(squad.MemberIDs, binding.AgentID) {
+				continue
+			}
+			if !containsString(squad.MemberIDs, binding.FallbackAgentID) {
+				binding.FallbackAgentID = ""
+			}
+			snapshot.Bindings = append(snapshot.Bindings, binding)
+		}
+	}
 	snapshot.GeneralAgentID = ""
 	snapshot.SREAgentID = squad.LeaderAgentID
 	now := time.Now().UTC()
-	j := &model.DiagnosisJob{ID: ID("task-"), Kind: "squad", Acceptance: &model.SquadAcceptance{Version: 1, Status: "planning"}, Owner: owner, Symptom: title, TaskDescription: description, Squad: squad, Config: snapshot, CreatedAt: now}
+	j := &model.DiagnosisJob{ID: ID("task-"), Kind: "squad", ArchiveID: archiveID, Acceptance: &model.SquadAcceptance{Version: 1, Status: "planning"}, Owner: owner, Symptom: title, TaskDescription: description, Squad: squad, Config: snapshot, CreatedAt: now}
 	root := model.DiagnosisIssue{ID: ID("issue-"), Kind: "root", Title: title, Question: description, AgentID: squad.LeaderAgentID, Status: "in_progress", Phase: "squad_workflow"}
 	leader := model.DiagnosisIssue{ID: ID("issue-"), ParentID: root.ID, Kind: "squad_leader", Title: "生成并固化任务验收标准", Question: description, AgentID: squad.LeaderAgentID, Status: "todo", Phase: "queued", QueuedAt: now}
 	j.Issues = []model.DiagnosisIssue{root, leader}
@@ -170,7 +188,8 @@ func SquadToolCatalog() []ToolDefinition {
 
 func MakeSquadTask(j *model.DiagnosisJob, r model.DiagnosisRun, t Task) Task {
 	t.Kind = "squad"
-	t.Tools = SquadToolCatalog()
+	t.Tools = SquadTaskToolCatalog(j, Issue(j, r.IssueID))
+	configureSquadLogInputs(j, Issue(j, r.IssueID), &t)
 	t.HumanGuidance = nil
 	i := Issue(j, r.IssueID)
 	for _, g := range j.HumanGuidance {
@@ -222,7 +241,7 @@ Use task.kind, task.issue, task.squad and your expert role. The squad's leader_a
 Return exactly one JSON envelope: {"result":{"summary":"short outcome","memory":"continuation notes","report":"deliverable text","workflow_action":"plan|complete|dispatch|blocked","assignments":[]}} or {"tool":{"name":"read_squad_tasks"},"memory":"notes"}.
 LEADER: choose workflow_action=dispatch and a nonempty assignments array to create the next stage. Each assignment: {"request_id":"unique-stage-key","agent_id":"exact roster ID","title":"task title","instructions":"concrete acceptance criteria and context","depends_on":[]}. Dependencies reference request_id values in this same batch and must form an acyclic graph. Dispatch only to squad members. Do not perform another turn or poll after dispatch: return the result and stop; the Manager releases your slot, executes the stage, then queues a fresh leader turn after every child is terminal. You then inspect results (including failed children), decide the next stage, revise work, or deliver with workflow_action=complete. Never claim the parent delivered merely because you dispatched. Use workflow_action=blocked with a clear summary if human input is needed. Limits: 16 leader rounds, 16 assignments per stage, 96 total workflow nodes. Do not assume all members must be activated.
 MEMBER: perform only the assigned stage; return workflow_action=complete, or blocked if you cannot proceed. Do not dispatch other agents or close the parent's workflow. Provide reusable output in report; task-local files are cleaned at run end and are not shared with other stages. report and prerequisite reports are the handoff mechanism. Do not invent log evidence or diagnosis verdicts for general tasks.
-Task stage reports may be truncated in the initial context (truncated=true). Use read_squad_tasks with offset to retrieve one full stage deliverable per page; continue while has_more. Tools advertised in task.tools are authoritative. Archive/diagnostic tools are unavailable in this workflow. Use post_squad_message for stage progress and questions; comments never route work automatically. Delegation happens atomically when the Manager accepts the leader's result.`
+Task stage reports may be truncated in the initial context (truncated=true). Use read_squad_tasks with offset to retrieve one full stage deliverable per page; continue while has_more. Tools advertised in task.tools are authoritative. Archive log tools are available ONLY when task.archive_id is present and listed in task.tools; each member is restricted to its own configured components, while the leader may coordinate the union of the squad's configured components. Authorized files up to the automatic prefetch budget are prepared under $TASK_INPUTS (inputs/); verify list_local_inputs and the preflight console, because skipped/failed files are not local. Use explicit platform analysis/materialization tools for remaining files. A generic task without an archive has no archive access. Use post_squad_message for stage progress and questions; comments never route work automatically. Delegation happens atomically when the Manager accepts the leader's result.`
 
 func validateSquadResult(j *model.DiagnosisJob, i *model.DiagnosisIssue, f model.DiagnosisFinding) error {
 	if strings.TrimSpace(f.Summary) == "" || strings.TrimSpace(f.Memory) == "" || len(f.Summary) > 8000 || len(f.Memory) > 32000 || len(f.Report) > 64000 {
