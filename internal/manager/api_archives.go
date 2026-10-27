@@ -399,17 +399,106 @@ func (s *Server) handleUploadArchive(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	file, header, err := r.FormFile("file")
-	if err != nil {
+	var uploadedHeaders []*multipart.FileHeader
+	if r.MultipartForm != nil {
+		if headers, ok := r.MultipartForm.File["file"]; ok && len(headers) > 0 {
+			uploadedHeaders = headers
+		} else if headers, ok := r.MultipartForm.File["files"]; ok && len(headers) > 0 {
+			uploadedHeaders = headers
+		}
+	}
+	if len(uploadedHeaders) == 0 {
 		http.Error(w, "请选择需要上传的日志文件压缩包", http.StatusBadRequest)
 		return
 	}
-	defer file.Close()
+
+	var totalUploadSize int64
+	for _, fh := range uploadedHeaders {
+		totalUploadSize += fh.Size
+	}
 
 	// 存储配额校验
-	if err := s.store.CheckUserQuota(currentUser.Username, header.Size); err != nil {
+	if err := s.store.CheckUserQuota(currentUser.Username, totalUploadSize); err != nil {
 		http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
 		return
+	}
+
+	var (
+		uploadStream   io.Reader
+		uploadFilename string
+		uploadSize     int64
+	)
+
+	if len(uploadedHeaders) == 1 {
+		f, err := uploadedHeaders[0].Open()
+		if err != nil {
+			http.Error(w, fmt.Sprintf("打开上传文件失败: %v", err), http.StatusInternalServerError)
+			return
+		}
+		defer f.Close()
+		uploadStream = f
+		uploadFilename = uploadedHeaders[0].Filename
+		uploadSize = uploadedHeaders[0].Size
+	} else {
+		// 多压缩包合并处理：解压各包 1 层提取内部文件后，合并并重新打包，以首包格式与名称命名
+		firstFilename := uploadedHeaders[0].Filename
+		mergeDir, err := os.MkdirTemp("", "manager-archive-merge-*")
+		if err != nil {
+			http.Error(w, fmt.Sprintf("创建临时合并空间失败: %v", err), http.StatusInternalServerError)
+			return
+		}
+		defer func() {
+			_ = os.RemoveAll(mergeDir)
+		}()
+
+		var partPaths []string
+		for idx, fh := range uploadedHeaders {
+			partPath := filepath.Join(mergeDir, fmt.Sprintf("upload_%d_%s", idx, filepath.Base(fh.Filename)))
+			srcF, err := fh.Open()
+			if err != nil {
+				http.Error(w, fmt.Sprintf("读取上传分卷 [%s] 失败: %v", fh.Filename, err), http.StatusInternalServerError)
+				return
+			}
+			dstF, err := os.Create(partPath)
+			if err != nil {
+				_ = srcF.Close()
+				http.Error(w, fmt.Sprintf("写入临时分卷失败: %v", err), http.StatusInternalServerError)
+				return
+			}
+			_, copyErr := io.Copy(dstF, srcF)
+			_ = srcF.Close()
+			_ = dstF.Close()
+			if copyErr != nil {
+				http.Error(w, fmt.Sprintf("保存临时分卷失败: %v", copyErr), http.StatusInternalServerError)
+				return
+			}
+			partPaths = append(partPaths, partPath)
+		}
+
+		mergedPath := filepath.Join(mergeDir, firstFilename)
+		if err := worker.MergeArchives(partPaths, mergedPath); err != nil {
+			http.Error(w, fmt.Sprintf("多压缩包解压合并打包失败: %v", err), http.StatusInternalServerError)
+			return
+		}
+
+		mergedFile, err := os.Open(mergedPath)
+		if err != nil {
+			http.Error(w, fmt.Sprintf("读取合并后归档包失败: %v", err), http.StatusInternalServerError)
+			return
+		}
+		defer mergedFile.Close()
+
+		fi, err := mergedFile.Stat()
+		if err != nil {
+			http.Error(w, fmt.Sprintf("获取合并后归档包信息失败: %v", err), http.StatusInternalServerError)
+			return
+		}
+
+		uploadStream = mergedFile
+		uploadFilename = firstFilename
+		uploadSize = fi.Size()
+		log.Printf("[Manager] 用户 %s 成功将 %d 个上传压缩包合并为单个归档 [%s] (合并后大小: %d 字节)",
+			currentUser.Username, len(uploadedHeaders), uploadFilename, uploadSize)
 	}
 
 	targetNodeID := r.FormValue("target_node_id")
@@ -445,17 +534,17 @@ func (s *Server) handleUploadArchive(w http.ResponseWriter, r *http.Request) {
 	var targetWorker *model.Node
 	if targetNodeID == "auto" || targetNodeID == "" {
 		// 自动智能调度：优先使用已使用容量最低的业务节点存放
-		targetWorker = s.scheduler.PickLowestUsageWorker(header.Size)
+		targetWorker = s.scheduler.PickLowestUsageWorker(uploadSize)
 		if targetWorker != nil {
 			log.Printf("[Manager] 智能容量调度生效：选定已用容量最低的业务节点 %s (已用: %d MB, 剩余: %d MB) 存放日志包 %s",
-				targetWorker.Name, targetWorker.Resource.DiskUsedMB, targetWorker.Resource.DiskFreeMB, header.Filename)
+				targetWorker.Name, targetWorker.Resource.DiskUsedMB, targetWorker.Resource.DiskFreeMB, uploadFilename)
 		}
 	} else {
 		targetWorker, _ = s.store.GetNode(targetNodeID)
 		// 如果用户指定的节点不在线，自动重新回退到容量最低的在线节点
 		if targetWorker == nil || targetWorker.Role != "worker" || targetWorker.Status != "online" {
 			log.Printf("[Manager] 用户指定的业务节点不可用，自动重定向至已用容量最低的在线业务节点")
-			targetWorker = s.scheduler.PickLowestUsageWorker(header.Size)
+			targetWorker = s.scheduler.PickLowestUsageWorker(uploadSize)
 		}
 	}
 
@@ -468,10 +557,10 @@ func (s *Server) handleUploadArchive(w http.ResponseWriter, r *http.Request) {
 	// 直接存储并分发至选定的业务节点存储硬盘
 	ruleList, _ := s.store.ListRules()
 	log.Printf("[Manager] 用户 %s 选定将日志包 %s 存放在业务节点 %s (%s:%d)",
-		currentUser.Username, header.Filename, targetWorker.Name, targetWorker.IP, targetWorker.Port)
+		currentUser.Username, uploadFilename, targetWorker.Name, targetWorker.IP, targetWorker.Port)
 
 	noiseRules, _ := s.store.GetAINoiseRules()
-	wRes, err := s.forwardUploadToWorker(targetWorker, file, header.Filename, archiveID, currentUser.Username, currentUser.ID, ruleList, noiseRules, customPrefixes)
+	wRes, err := s.forwardUploadToWorker(targetWorker, uploadStream, uploadFilename, archiveID, currentUser.Username, currentUser.ID, ruleList, noiseRules, customPrefixes)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("上传至目标业务节点存储失败: %v", err), http.StatusInternalServerError)
 		return
@@ -492,7 +581,7 @@ func (s *Server) handleUploadArchive(w http.ResponseWriter, r *http.Request) {
 	appliedScriptID := wRes.AppliedExtractScriptID
 	appliedScriptName := wRes.AppliedExtractScriptName
 	if appliedScriptID == "" {
-		if matchedRule, _ := s.store.FindMatchingExtractScript(header.Filename); matchedRule != nil {
+		if matchedRule, _ := s.store.FindMatchingExtractScript(uploadFilename); matchedRule != nil {
 			appliedScriptID = matchedRule.ID
 			appliedScriptName = matchedRule.Name
 		}
@@ -502,10 +591,10 @@ func (s *Server) handleUploadArchive(w http.ResponseWriter, r *http.Request) {
 		ID:                       archiveID,
 		UserID:                   currentUser.ID,
 		Username:                 currentUser.Username,
-		Filename:                 header.Filename,
+		Filename:                 uploadFilename,
 		Category:                 category,
-		Size:                     header.Size,
-		Format:                   detectArchiveFormat(header.Filename),
+		Size:                     uploadSize,
+		Format:                   detectArchiveFormat(uploadFilename),
 		Status:                   status,
 		DiagnoseStatus:           "running",
 		HasReport:                wRes.Report != nil,
@@ -533,8 +622,8 @@ func (s *Server) handleUploadArchive(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = s.store.SaveArchive(archive)
 
-	s.RecordAuditLog(r, currentUser, "archive", "upload", archiveID, header.Filename,
-		fmt.Sprintf("大小: %d 字节, 分配节点: %s, 标签: %s", header.Size, targetWorker.Name, strings.Join(tags, ",")),
+	s.RecordAuditLog(r, currentUser, "archive", "upload", archiveID, uploadFilename,
+		fmt.Sprintf("大小: %d 字节, 分配节点: %s, 标签: %s", uploadSize, targetWorker.Name, strings.Join(tags, ",")),
 		"success", "", 0)
 
 	w.Header().Set("Content-Type", "application/json")

@@ -671,13 +671,13 @@ const app = {
     dropzone.addEventListener("drop", e => {
       e.preventDefault();
       dropzone.classList.remove("dragover");
-      if (e.dataTransfer.files.length > 0) {
-        this.uploadFile(e.dataTransfer.files[0]);
+      if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+        this.uploadFiles(Array.from(e.dataTransfer.files));
       }
     });
     fileInput.addEventListener("change", e => {
-      if (e.target.files.length > 0) {
-        this.uploadFile(e.target.files[0]);
+      if (e.target.files && e.target.files.length > 0) {
+        this.uploadFiles(Array.from(e.target.files));
       }
     });
 

@@ -701,15 +701,29 @@
     }
   },
 
-  async uploadFile(file) {
+  uploadFile(fileOrFiles) {
+    if (!fileOrFiles) return;
+    if (Array.isArray(fileOrFiles) || (typeof FileList !== "undefined" && fileOrFiles instanceof FileList)) {
+      return this.uploadFiles(Array.from(fileOrFiles));
+    }
+    return this.uploadFiles([fileOrFiles]);
+  },
+
+  async uploadFiles(fileList) {
+    const rawFiles = Array.isArray(fileList) ? fileList : (fileList ? Array.from(fileList) : []);
+    const files = rawFiles.filter(f => f && f.name);
+    if (files.length === 0) return;
+
     const pBox = document.getElementById("upload-progress-box");
     const pBar = document.getElementById("upload-progress-bar");
     const pPercent = document.getElementById("upload-percent");
     const pName = document.getElementById("upload-filename");
+    const fileInput = document.getElementById("file-input");
 
     const onlineWorkers = (this.nodes || []).filter(n => n.role !== "manager" && n.status === "online");
     if (onlineWorkers.length === 0) {
       alert("⚠️ 上传失败：当前集群无任何在线可用的业务存储节点！\n\n日志包只能保存在业务存储节点上，严禁存入管理节点系统盘以避免系统盘被占满。\n请先接入并启动业务节点服务后再上传日志。");
+      if (fileInput) fileInput.value = "";
       return;
     }
 
@@ -717,6 +731,7 @@
     const targetNodeID = targetNodeSelect ? targetNodeSelect.value : "auto";
     if (!targetNodeID || targetNodeID === "manager_primary" || targetNodeID === "local") {
       alert("⚠️ 上传失败：禁止选择管理节点系统盘存储日志！日志包只能保存在业务存储节点上以避免系统盘被占满。");
+      if (fileInput) fileInput.value = "";
       return;
     }
 
@@ -736,6 +751,7 @@
         uploadTip.innerText = "⚠️ 归档标签为必填项，请输入唯一标签标识！";
         uploadTip.style.display = "flex";
       }
+      if (fileInput) fileInput.value = "";
       return;
     }
 
@@ -747,6 +763,7 @@
       alert(`⚠️ 上传被拦截：标签 “${tagsVal}” 已被现有归档包 [${localDup.filename}] 占用！\n\n归档标签为系统唯一标识，不可重复。请修改为唯一标签后再上传。`);
       tagsInput?.classList.add("input-error");
       tagsInput?.focus();
+      if (fileInput) fileInput.value = "";
       return;
     }
 
@@ -759,18 +776,28 @@
           alert(`⚠️ 上传被拦截：标签 “${checkData.tag || tagsVal}” 已被归档包 [${checkData.matched_filename || '已有归档'}] 占用！\n\n归档标签为系统唯一标识，不可重复。`);
           tagsInput?.classList.add("input-error");
           tagsInput?.focus();
+          if (fileInput) fileInput.value = "";
           return;
         }
       }
     } catch (e) {}
 
+    const totalSize = files.reduce((acc, f) => acc + (f.size || 0), 0);
+    const isMulti = files.length > 1;
+
     pBox.style.display = "block";
-    pName.innerText = `正在上传: ${file.name} (${(file.size / (1024 * 1024)).toFixed(2)} MB)`;
+    if (isMulti) {
+      pName.innerText = `正在合并上传: ${files[0].name} 等 ${files.length} 个压缩包 (总计: ${(totalSize / (1024 * 1024)).toFixed(2)} MB)...`;
+    } else {
+      pName.innerText = `正在上传: ${files[0].name} (${(files[0].size / (1024 * 1024)).toFixed(2)} MB)`;
+    }
     pBar.style.width = "0%";
     pPercent.innerText = "0%";
 
     const fd = new FormData();
-    fd.append("file", file);
+    for (const f of files) {
+      fd.append("file", f);
+    }
     fd.append("target_node_id", targetNodeID);
     fd.append("tags", tagsVal);
     if (remarkVal) fd.append("remark", remarkVal);
@@ -791,8 +818,13 @@
 
     xhr.onload = () => {
       pBox.style.display = "none";
+      if (fileInput) fileInput.value = "";
       if (xhr.status >= 200 && xhr.status < 300) {
-        this.toastSuccess(`🎉 日志包 [${file.name}] 上传成功！后台正在流式解包与诊断...`);
+        if (isMulti) {
+          this.toastSuccess(`🎉 多压缩包 [${files[0].name}] 等 ${files.length} 个文件已合并上传！后台正在解包合并与诊断...`);
+        } else {
+          this.toastSuccess(`🎉 日志包 [${files[0].name}] 上传成功！后台正在流式解包与诊断...`);
+        }
         if (tagsInput) {
           tagsInput.value = "";
           tagsInput.classList.remove("input-error", "input-valid");
@@ -814,6 +846,7 @@
 
     xhr.onerror = () => {
       pBox.style.display = "none";
+      if (fileInput) fileInput.value = "";
       this.toastError("上传网络错误，请检查网络连通性");
     };
 

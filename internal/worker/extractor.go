@@ -545,6 +545,12 @@ func getCleanArchiveBaseWithRule(fileName string, aType archiveType, rule *model
 	return getCleanArchiveBase(fileName, aType)
 }
 
+// ExtractOneArchive 对指定归档文件仅执行 1 层单次解包（不递归展开内部嵌套压缩包）
+func ExtractOneArchive(src, dest string) error {
+	aType := getArchiveType(src)
+	return extractOneArchive(aType, src, dest, nil)
+}
+
 func extractOneArchive(aType archiveType, src, dest string, lineMap map[string]int64) error {
 	switch aType {
 	case archTarGz:
