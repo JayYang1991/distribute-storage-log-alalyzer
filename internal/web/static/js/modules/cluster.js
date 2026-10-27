@@ -1431,7 +1431,8 @@
     { key: "archive:delete", label: "删除他人日志", group: "日志分析权限", desc: "删除其他成员上传的日志 (用户对自己上传的日志默认拥有删除权限)" },
     { key: "search:query", label: "全局检索", group: "日志分析权限", desc: "跨日志全文多维度搜索" },
     { key: "diff:view", label: "基准差分", group: "日志分析权限", desc: "执行基准包与故障包差分对比" },
-    { key: "archive:copilot", label: "归档 Copilot 按钮", group: "日志分析权限", desc: "在日志归档列表中显示并使用 🤖 Copilot 操作按钮 (受系统全局开关管控)" }
+    { key: "archive:copilot", label: "归档 Copilot 按钮", group: "日志分析权限", desc: "在日志归档列表中显示并使用 🤖 Copilot 操作按钮 (受系统全局开关管控)" },
+    { key: "user:export", label: "导出用户备份", group: "系统管理权限", desc: "导出全量用户配置备份 (供自动化运维与灾备对接)" }
   ],
 
   renderPermissionCheckboxes(modalType, userPerms = []) {
@@ -1725,18 +1726,133 @@
     }
   },
 
-  async executeUserImport(file, parsedData) {
+  openExportUsersModal() {
+    const encRadio = document.getElementById("export-user-mode-enc");
+    if (encRadio) encRadio.checked = true;
+    this.onExportUserModeChange('encrypted');
+    const p1 = document.getElementById("export-user-password");
+    if (p1) p1.value = "";
+    const p2 = document.getElementById("export-user-password-confirm");
+    if (p2) p2.value = "";
+    this.openModal("modal-export-users");
+  },
+
+  onExportUserModeChange(mode) {
+    const group = document.getElementById("export-user-pwd-group");
+    if (group) {
+      group.style.display = (mode === 'encrypted') ? 'block' : 'none';
+    }
+  },
+
+  async submitExportUsers() {
+    const modeEl = document.querySelector('input[name="export-user-mode"]:checked');
+    const mode = modeEl ? modeEl.value : 'encrypted';
+    let password = "";
+    if (mode === 'encrypted') {
+      const p1El = document.getElementById("export-user-password");
+      const p2El = document.getElementById("export-user-password-confirm");
+      password = p1El ? p1El.value : "";
+      const confirmPwd = p2El ? p2El.value : "";
+      if (password.length < 6) {
+        alert("备份加密口令长度不得少于 6 位！");
+        return;
+      }
+      if (password !== confirmPwd) {
+        alert("两次输入的加密口令不一致，请重新输入！");
+        return;
+      }
+    }
+
+    const btn = document.getElementById("btn-submit-export-users");
+    const originText = btn ? btn.innerHTML : "";
+    if (btn) {
+      btn.disabled = true;
+      btn.innerHTML = `⏳ 正在打包导出...`;
+    }
+
+    try {
+      const token = localStorage.getItem("session_token") || sessionStorage.getItem("session_token") || "";
+      const res = await fetch(`/api/users/export?token=${encodeURIComponent(token)}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({ mode: mode, password: password })
+      });
+
+      if (!res.ok) {
+        const errText = await res.text();
+        throw new Error(errText || "导出备份失败");
+      }
+
+      let filename = `users-backup-${mode}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.json`;
+      const disposition = res.headers.get("Content-Disposition");
+      if (disposition && disposition.indexOf("filename=") !== -1) {
+        const match = disposition.match(/filename="?([^";]+)"?/);
+        if (match && match[1]) {
+          filename = match[1];
+        }
+      }
+
+      const blob = await res.blob();
+      const downloadUrl = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = downloadUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(downloadUrl);
+
+      this.closeModal("modal-export-users");
+      if (typeof this.toastSuccess === 'function') {
+        this.toastSuccess(`用户配置备份文件【${filename}】已成功生成并开始下载！`);
+      } else {
+        alert(`✔ 用户配置备份文件【${filename}】已成功生成并开始下载！`);
+      }
+    } catch (err) {
+      alert("导出用户配置备份失败: " + err.message);
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.innerHTML = originText;
+      }
+    }
+  },
+
+  async executeUserImport(file, parsedData, password) {
     let res;
     if (file instanceof File) {
       const formData = new FormData();
       formData.append("file", file);
+      if (password) {
+        formData.append("password", password);
+      }
       res = await this.api("/api/users/import", "POST", formData);
     } else {
-      res = await this.api("/api/users/import", "POST", parsedData || file);
+      let payload = parsedData || file;
+      if (password && typeof payload === 'object' && !Array.isArray(payload)) {
+        payload.backup_password = password;
+      }
+      res = await this.api("/api/users/import", "POST", payload);
     }
 
     if (!res.ok) {
       const err = await res.text();
+      let jsonErr = null;
+      try {
+        jsonErr = JSON.parse(err);
+      } catch (e) {
+        // 非 JSON 格式错误直接抛出
+      }
+
+      if (jsonErr && jsonErr.need_password) {
+        const pwd = prompt("检测到该文件为口令加密备份包，请输入解密口令：");
+        if (pwd) {
+          return await this.executeUserImport(file, parsedData, pwd);
+        }
+        return;
+      }
       throw new Error(err);
     }
     const data = await res.json();

@@ -302,6 +302,7 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/auth/me", s.handleAuthMe)
 	mux.HandleFunc("/api/users", s.handleUsers)
 	mux.HandleFunc("/api/users/import", s.handleImportUsers)
+	mux.HandleFunc("/api/users/export", s.handleExportUsers)
 	mux.HandleFunc("/api/users/change-password", s.handleUserChangePassword)
 	mux.HandleFunc("/api/users/", s.handleUserItem)
 	mux.HandleFunc("/api/permissions", s.handlePermissions)

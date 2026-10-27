@@ -263,6 +263,7 @@
               <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
                 <button class="btn btn-secondary btn-sm" onclick="app.downloadUserJsonTemplate();" title="下载标准系统用户 JSON 导入模板">📄 JSON 模板</button>
                 <button class="btn btn-secondary btn-sm" onclick="app.triggerImportUsers();" title="从本地 JSON 文件批量导入系统用户">📤 导入用户 (JSON)</button>
+                <button class="btn btn-secondary btn-sm" onclick="app.openExportUsersModal();" title="导出备份全量系统用户配置 (支持高强度口令加密与脱敏)">📥 导出配置备份</button>
                 <input type="file" id="input-import-users-file" accept=".json,application/json" style="display: none;" onchange="app.handleImportUsersFile(event)">
                 <button class="btn btn-primary btn-sm" onclick="app.openCreateUserModal();">➕ 创建新用户</button>
               </div>
@@ -2276,6 +2277,60 @@
           <div class="modal-footer" style="padding: 14px 0 0 0;">
             <button type="button" class="btn btn-secondary" onclick="app.closeModal('modal-edit-user')">取消</button>
             <button type="submit" class="btn btn-primary" id="btn-submit-edit-user">💾 保存修改</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- 模态框: 导出用户配置备份 -->
+  <div class="modal-overlay" id="modal-export-users" style="display: none;">
+    <div class="modal-content" style="max-width: 540px;">
+      <div class="modal-header">
+        <h3 class="modal-title">📥 导出系统用户配置备份</h3>
+        <button class="modal-close" onclick="app.closeModal('modal-export-users')">&times;</button>
+      </div>
+      <div class="modal-body">
+        <form id="form-export-users" onsubmit="event.preventDefault(); app.submitExportUsers();">
+          <div style="font-size: 13px; color: var(--text-secondary); margin-bottom: 14px; line-height: 1.6;">
+            支持将系统中所有用户的账号信息、存储配额、细分权限列表以及个人私有 AI 大模型配置打包备份。
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" style="margin-bottom: 8px;">备份安全模式选择</label>
+            <div style="display: flex; flex-direction: column; gap: 10px; background: rgba(15, 23, 42, 0.45); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px;">
+              <label style="display: flex; align-items: flex-start; gap: 8px; cursor: pointer; margin-bottom: 0;">
+                <input type="radio" name="export-user-mode" id="export-user-mode-enc" value="encrypted" checked onchange="app.onExportUserModeChange('encrypted')" style="margin-top: 3px;">
+                <div>
+                  <div style="font-weight: 600; color: #38bdf8; font-size: 13px;">🔐 口令加密安全备份 (强烈推荐 - 灾备恢复)</div>
+                  <div style="font-size: 11px; color: var(--text-secondary); margin-top: 2px;">采用工业级 AES-256-GCM + PBKDF2 高强度加密，保留密码哈希与私密大模型 API Key，文件丢失无法破解，导入还原 100% 无损。</div>
+                </div>
+              </label>
+              <label style="display: flex; align-items: flex-start; gap: 8px; cursor: pointer; margin-bottom: 0;">
+                <input type="radio" name="export-user-mode" id="export-user-mode-masked" value="masked" onchange="app.onExportUserModeChange('masked')" style="margin-top: 3px;">
+                <div>
+                  <div style="font-weight: 600; color: var(--text-primary); font-size: 13px;">📄 安全脱敏明文导出 (配置/花名册模板)</div>
+                  <div style="font-size: 11px; color: var(--text-secondary); margin-top: 2px;">自动剔除密码哈希并将 API Key 掩码脱敏，适合向第三方人员展示或跨集群新建用户模板。</div>
+                </div>
+              </label>
+            </div>
+          </div>
+
+          <!-- 加密口令输入区 -->
+          <div id="export-user-pwd-group" style="margin-bottom: 16px;">
+            <div class="form-group" style="margin-bottom: 10px;">
+              <label class="form-label">设置备份加密口令 *</label>
+              <input type="password" class="form-control" id="export-user-password" placeholder="请输入至少 6 位加密口令" autocomplete="new-password">
+            </div>
+            <div class="form-group" style="margin-bottom: 0;">
+              <label class="form-label">确认加密口令 *</label>
+              <input type="password" class="form-control" id="export-user-password-confirm" placeholder="请再次输入加密口令" autocomplete="new-password">
+            </div>
+          </div>
+
+          <div class="modal-footer" style="padding: 14px 0 0 0;">
+            <button type="button" class="btn btn-secondary" onclick="app.closeModal('modal-export-users')">取消</button>
+            <button type="submit" class="btn btn-primary" id="btn-submit-export-users">📥 开始导出并下载</button>
           </div>
         </form>
       </div>

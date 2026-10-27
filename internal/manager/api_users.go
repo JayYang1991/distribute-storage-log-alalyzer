@@ -390,6 +390,17 @@ func (s *Server) handleImportUsers(w http.ResponseWriter, r *http.Request) {
 	var rawBytes []byte
 	contentType := r.Header.Get("Content-Type")
 
+	backupPassword := strings.TrimSpace(r.FormValue("password"))
+	if backupPassword == "" {
+		backupPassword = strings.TrimSpace(r.FormValue("backup_password"))
+	}
+	if backupPassword == "" {
+		backupPassword = strings.TrimSpace(r.Header.Get("X-Backup-Password"))
+	}
+	if backupPassword == "" {
+		backupPassword = strings.TrimSpace(r.URL.Query().Get("password"))
+	}
+
 	if strings.Contains(contentType, "multipart/form-data") {
 		if err := r.ParseMultipartForm(10 << 20); err != nil {
 			http.Error(w, "解析上传表单失败: "+err.Error(), http.StatusBadRequest)
@@ -400,6 +411,18 @@ func (s *Server) handleImportUsers(w http.ResponseWriter, r *http.Request) {
 				_ = r.MultipartForm.RemoveAll()
 			}
 		}()
+
+		// 从已解析的表单中进一步补获密码
+		if backupPassword == "" {
+			if vals := r.MultipartForm.Value["password"]; len(vals) > 0 {
+				backupPassword = strings.TrimSpace(vals[0])
+			}
+		}
+		if backupPassword == "" {
+			if vals := r.MultipartForm.Value["backup_password"]; len(vals) > 0 {
+				backupPassword = strings.TrimSpace(vals[0])
+			}
+		}
 
 		var file io.Reader
 		f, _, err := r.FormFile("file")
@@ -454,16 +477,44 @@ func (s *Server) handleImportUsers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 预检是否为口令加密备份信封
+	if IsEncryptedBackup(rawBytes) {
+		if backupPassword == "" {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"status":        "error",
+				"need_password": true,
+				"error":         "该文件为口令加密备份包，请输入备份解密口令以继续导入",
+			})
+			return
+		}
+
+		var envelope EncryptedBackupEnvelope
+		if err := json.Unmarshal(rawBytes, &envelope); err != nil {
+			http.Error(w, "解析加密备份信封失败: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		decrypted, err := DecryptBackupPayload(&envelope, backupPassword)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		rawBytes = bytes.TrimSpace(decrypted)
+	}
+
 	type userImportItem struct {
-		Username        string   `json:"username"`
-		Password        string   `json:"password"`
-		Role            string   `json:"role"`
-		SpaceQuotaBytes int64    `json:"space_quota_bytes"`
-		Status          string   `json:"status"`
-		DisplayName     string   `json:"display_name"`
-		Email           string   `json:"email"`
-		Remark          string   `json:"remark"`
-		Permissions     []string `json:"permissions"`
+		Username        string          `json:"username"`
+		Password        string          `json:"password"`
+		PasswordHash    string          `json:"password_hash"`
+		Role            string          `json:"role"`
+		SpaceQuotaBytes int64           `json:"space_quota_bytes"`
+		Status          string          `json:"status"`
+		DisplayName     string          `json:"display_name"`
+		Email           string          `json:"email"`
+		Remark          string          `json:"remark"`
+		Permissions     []string        `json:"permissions"`
+		AIConfig        *model.AIConfig `json:"ai_config,omitempty"`
 	}
 
 	var items []userImportItem
@@ -564,6 +615,8 @@ func (s *Server) handleImportUsers(w http.ResponseWriter, r *http.Request) {
 					continue
 				}
 				existingUser.PasswordHash = string(hash)
+			} else if strings.TrimSpace(item.PasswordHash) != "" {
+				existingUser.PasswordHash = strings.TrimSpace(item.PasswordHash)
 			}
 
 			existingUser.SpaceQuotaBytes = quota
@@ -583,18 +636,25 @@ func (s *Server) handleImportUsers(w http.ResponseWriter, r *http.Request) {
 				skippedCount++
 				continue
 			}
+			if item.AIConfig != nil && item.AIConfig.IsConfigured() {
+				_ = s.store.SaveUserAIConfig(username, item.AIConfig)
+			}
 			updatedCount++
 		} else {
 			// 用户不存在 -> 创建新用户
-			if strings.TrimSpace(item.Password) == "" {
-				errorMsgs = append(errorMsgs, fmt.Sprintf("用户【%s】创建失败: 登录密码不能为空", username))
-				skippedCount++
-				continue
-			}
-
-			hash, err := bcrypt.GenerateFromPassword([]byte(item.Password), bcrypt.DefaultCost)
-			if err != nil {
-				errorMsgs = append(errorMsgs, fmt.Sprintf("用户【%s】密码加密失败: %v", username, err))
+			var userPwdHash string
+			if strings.TrimSpace(item.Password) != "" {
+				hash, err := bcrypt.GenerateFromPassword([]byte(item.Password), bcrypt.DefaultCost)
+				if err != nil {
+					errorMsgs = append(errorMsgs, fmt.Sprintf("用户【%s】密码加密失败: %v", username, err))
+					skippedCount++
+					continue
+				}
+				userPwdHash = string(hash)
+			} else if strings.TrimSpace(item.PasswordHash) != "" {
+				userPwdHash = strings.TrimSpace(item.PasswordHash)
+			} else {
+				errorMsgs = append(errorMsgs, fmt.Sprintf("用户【%s】创建失败: 登录密码或密码哈希不能为空", username))
 				skippedCount++
 				continue
 			}
@@ -602,7 +662,7 @@ func (s *Server) handleImportUsers(w http.ResponseWriter, r *http.Request) {
 			newUser := &model.User{
 				ID:              fmt.Sprintf("usr_%d", time.Now().UnixNano()),
 				Username:        username,
-				PasswordHash:    string(hash),
+				PasswordHash:    userPwdHash,
 				Role:            role,
 				SpaceQuotaBytes: quota,
 				Permissions:     perms,
@@ -620,6 +680,9 @@ func (s *Server) handleImportUsers(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			_ = s.store.EnsureUserDirectories(username)
+			if item.AIConfig != nil && item.AIConfig.IsConfigured() {
+				_ = s.store.SaveUserAIConfig(username, item.AIConfig)
+			}
 			createdCount++
 		}
 	}
@@ -639,6 +702,157 @@ func (s *Server) handleImportUsers(w http.ResponseWriter, r *http.Request) {
 		"skipped": skippedCount,
 		"errors":  errorMsgs,
 	})
+}
+
+// handleExportUsers 导出系统全量用户配置备份 (支持口令加密与脱敏双模，支持管理员及带 user:export 细分权限的 API Token)
+func (s *Server) handleExportUsers(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	currentUser, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+
+	// 权限校验：仅超级管理员 (admin) 或具备 "user:export" 权限的自动化 API Token 允许访问
+	if currentUser.Role != model.RoleAdmin && !currentUser.HasPermission(model.PermUserExport) {
+		http.Error(w, "缺少导出用户配置备份权限 (user:export 或系统管理员)", http.StatusForbidden)
+		return
+	}
+
+	mode := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("mode")))
+	password := strings.TrimSpace(r.URL.Query().Get("password"))
+	if password == "" {
+		password = strings.TrimSpace(r.Header.Get("X-Backup-Password"))
+	}
+
+	if r.Method == http.MethodPost && r.Body != nil {
+		bodyBytes, _ := io.ReadAll(r.Body)
+		if len(bodyBytes) > 0 {
+			var postReq struct {
+				Mode     string `json:"mode"`
+				Password string `json:"password"`
+			}
+			if err := json.Unmarshal(bodyBytes, &postReq); err == nil {
+				if postReq.Mode != "" {
+					mode = strings.ToLower(strings.TrimSpace(postReq.Mode))
+				}
+				if postReq.Password != "" {
+					password = strings.TrimSpace(postReq.Password)
+				}
+			}
+		}
+	}
+
+	// 默认导出模式为口令加密模式 (encrypted)
+	if mode == "" {
+		mode = "encrypted"
+	}
+
+	if mode == "encrypted" && len(password) < 6 {
+		http.Error(w, "口令加密备份模式下，备份加密口令长度不得少于 6 位", http.StatusBadRequest)
+		return
+	}
+
+	users, err := s.store.ListUsers()
+	if err != nil {
+		http.Error(w, "读取用户列表失败: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	type userExportItem struct {
+		Username        string          `json:"username"`
+		PasswordHash    string          `json:"password_hash,omitempty"`
+		Role            string          `json:"role"`
+		SpaceQuotaBytes int64           `json:"space_quota_bytes"`
+		Status          string          `json:"status"`
+		DisplayName     string          `json:"display_name"`
+		Email           string          `json:"email"`
+		Remark          string          `json:"remark"`
+		Permissions     []string        `json:"permissions"`
+		AIConfig        *model.AIConfig `json:"ai_config,omitempty"`
+		CreatedAt       time.Time       `json:"created_at"`
+		UpdatedAt       time.Time       `json:"updated_at"`
+	}
+
+	var exportItems []userExportItem
+	for _, u := range users {
+		item := userExportItem{
+			Username:        u.Username,
+			Role:            u.Role,
+			SpaceQuotaBytes: u.SpaceQuotaBytes,
+			Status:          u.Status,
+			DisplayName:     u.DisplayName,
+			Email:           u.Email,
+			Remark:          u.Remark,
+			Permissions:     u.Permissions,
+			CreatedAt:       u.CreatedAt,
+			UpdatedAt:       u.UpdatedAt,
+		}
+
+		// 读取个性化大模型配置
+		if aiCfg, err := s.store.GetUserAIConfig(u.Username); err == nil && aiCfg != nil {
+			cloned := *aiCfg
+			if len(aiCfg.Models) > 0 {
+				cloned.Models = make([]model.AIModelProfile, len(aiCfg.Models))
+				copy(cloned.Models, aiCfg.Models)
+			}
+			item.AIConfig = &cloned
+		}
+
+		if mode == "encrypted" {
+			item.PasswordHash = u.PasswordHash
+		} else {
+			// 脱敏模式：剔除密码哈希，掩码 AI 配置中的 APIKey
+			item.PasswordHash = ""
+			if item.AIConfig != nil {
+				item.AIConfig.APIKey = maskAPIKey(item.AIConfig.APIKey)
+				for i := range item.AIConfig.Models {
+					item.AIConfig.Models[i].APIKey = maskAPIKey(item.AIConfig.Models[i].APIKey)
+				}
+			}
+		}
+
+		exportItems = append(exportItems, item)
+	}
+
+	callerDesc := currentUser.Username
+	if currentUser.IsAPIToken {
+		callerDesc = fmt.Sprintf("API Token (%s)", currentUser.TokenName)
+	}
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	var filename string
+
+	if mode == "encrypted" {
+		rawPlain, err := json.MarshalIndent(exportItems, "", "  ")
+		if err != nil {
+			http.Error(w, "生成备份数据失败: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		envelope, err := EncryptBackupPayload(rawPlain, password, len(exportItems))
+		if err != nil {
+			http.Error(w, "加密备份数据失败: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+
+		filename = fmt.Sprintf("users-backup-encrypted-%s.json", time.Now().Format("20060102-150405"))
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+		_ = json.NewEncoder(w).Encode(envelope)
+	} else {
+		filename = fmt.Sprintf("users-backup-masked-%s.json", time.Now().Format("20060102-150405"))
+		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+		enc := json.NewEncoder(w)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(exportItems)
+	}
+
+	s.RecordAuditLog(r, currentUser, "用户管理", "导出配置备份", fmt.Sprintf("%d 名用户", len(exportItems)),
+		fmt.Sprintf("导出全量用户配置备份文件: %s (模式: %s, 操作主体: %s)", filename, mode, callerDesc),
+		filename, "success", "", 0)
 }
 
 // ================= 集群与节点管理接口 =================

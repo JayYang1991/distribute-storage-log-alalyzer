@@ -49,6 +49,9 @@ const (
 	PermAuditExport = "audit:export" // 导出操作审计日志
 	PermUpgradeView = "upgrade:view" // 查看系统升级历史日志
 
+	// 用户管理与备份权限
+	PermUserExport = "user:export" // 导出全量用户配置备份 (供自动化运维与灾备对接)
+
 	// 定制解压脚本管理权限 (仅管理员配置)
 	PermExtractScriptManage = "extract_script:manage" // 管理与配置自定义日志解压脚本
 
@@ -87,6 +90,7 @@ var AllPermissionMetas = []PermissionMeta{
 	{Key: PermAuditView, Label: "查看操作审计", Group: "系统与安全审计", Description: "查看系统全量用户变更类操作的审计日志"},
 	{Key: PermAuditExport, Label: "导出审计日志", Group: "系统与安全审计", Description: "导出用户变更操作审计日志为标准 CSV 报表"},
 	{Key: PermUpgradeView, Label: "查看升级历史", Group: "系统与安全审计", Description: "查看系统平滑升级全链路记录与各节点协同升级详情"},
+	{Key: PermUserExport, Label: "导出用户备份", Group: "系统与安全审计", Description: "支持管理员或通过自动化 API Token 导出全量用户配置备份 (供灾备与迁移)"},
 }
 
 // DefaultUserPermissions 普通用户初始默认拥有的基础业务权限 (上传、查看他人日志、检索、差分、查看误报库)
