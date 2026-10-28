@@ -31,7 +31,7 @@ func (c DiagnosisConfig) GetAgentTimeout() time.Duration {
 
 func (c DiagnosisConfig) GetJobTimeout() time.Duration {
 	if c.JobTimeoutHours <= 0 {
-		return 8 * time.Hour
+		return 12 * time.Hour
 	}
 	return time.Duration(c.JobTimeoutHours) * time.Hour
 }

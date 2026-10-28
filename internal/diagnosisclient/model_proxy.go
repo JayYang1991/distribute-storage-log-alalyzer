@@ -14,7 +14,21 @@ import (
 type modelProxyContextKey struct{}
 
 func (c *Client) executeModelProxy(parent context.Context, task diagnosis.Task) {
-	ctx, cancel := context.WithDeadline(parent, task.Run.Deadline)
+	budget := 10 * time.Minute
+	if !task.Run.Deadline.IsZero() {
+		if !task.Run.StartedAt.IsZero() {
+			diff := task.Run.Deadline.Sub(task.Run.StartedAt)
+			if diff > 0 {
+				budget = diff
+			}
+		} else {
+			rem := time.Until(task.Run.Deadline)
+			if rem > 0 {
+				budget = rem
+			}
+		}
+	}
+	ctx, cancel := context.WithTimeout(parent, budget)
 	defer cancel()
 	// Stop local work when the caller cancels, the Manager restarts, or access is revoked.
 	go func() {

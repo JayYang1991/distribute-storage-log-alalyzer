@@ -463,22 +463,46 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		return
 	}
 	defer c.reapSessions(parent)
-	remaining := time.Until(t.Run.Deadline)
-	if !t.Run.Deadline.IsZero() && remaining <= 0 {
-		c.logf("[AgentClient] task deadline has already expired upon claim (deadline: %v, remaining: %v); aborting immediately", t.Run.Deadline, remaining)
-		failParent := parent
-		if failParent == nil || failParent.Err() != nil {
-			failParent = context.Background()
+	budget := 2 * time.Hour
+	if !t.Run.Deadline.IsZero() {
+		if !t.Run.StartedAt.IsZero() {
+			diff := t.Run.Deadline.Sub(t.Run.StartedAt)
+			if diff <= 0 {
+				c.logf("[AgentClient] task deadline has already expired upon claim (started_at: %v, deadline: %v); aborting immediately", t.Run.StartedAt, t.Run.Deadline)
+				failParent := parent
+				if failParent == nil || failParent.Err() != nil {
+					failParent = context.Background()
+				}
+				failCtx, failCancel := context.WithTimeout(failParent, 10*time.Second)
+				defer failCancel()
+				_ = c.call(failCtx, "fail", map[string]interface{}{"job_id": t.JobID, "issue_id": t.Issue.ID, "run_id": t.Run.ID, "error": fmt.Sprintf("task deadline already expired upon claim: %v", t.Run.Deadline)}, nil)
+				return
+			}
+			budget = diff
+			skew := time.Now().Sub(t.Run.StartedAt)
+			if skew > 15*time.Second || skew < -15*time.Second {
+				c.logf("[AgentClient] WARNING: detected clock skew between Manager and Client (%v); using Manager-allocated relative duration (%v) to prevent premature timeout", skew.Round(time.Second), budget)
+			}
+		} else {
+			remaining := time.Until(t.Run.Deadline)
+			if remaining <= 0 {
+				c.logf("[AgentClient] task deadline has already expired upon claim (deadline: %v, remaining: %v); aborting immediately", t.Run.Deadline, remaining)
+				failParent := parent
+				if failParent == nil || failParent.Err() != nil {
+					failParent = context.Background()
+				}
+				failCtx, failCancel := context.WithTimeout(failParent, 10*time.Second)
+				defer failCancel()
+				_ = c.call(failCtx, "fail", map[string]interface{}{"job_id": t.JobID, "issue_id": t.Issue.ID, "run_id": t.Run.ID, "error": fmt.Sprintf("task deadline already expired upon claim: %v", t.Run.Deadline)}, nil)
+				return
+			}
+			budget = remaining
+			if remaining < 2*time.Minute && t.Issue.Attempts <= 1 {
+				c.logf("[AgentClient] WARNING: remaining execution budget (%v) is critically low; possible clock skew between Manager and Client (please synchronize system clocks via NTP)", remaining.Round(time.Second))
+			}
 		}
-		failCtx, failCancel := context.WithTimeout(failParent, 10*time.Second)
-		defer failCancel()
-		_ = c.call(failCtx, "fail", map[string]interface{}{"job_id": t.JobID, "issue_id": t.Issue.ID, "run_id": t.Run.ID, "error": fmt.Sprintf("task deadline already expired upon claim: %v", t.Run.Deadline)}, nil)
-		return
 	}
-	if !t.Run.Deadline.IsZero() && remaining < 2*time.Minute && t.Issue.Attempts <= 1 {
-		c.logf("[AgentClient] WARNING: remaining execution budget (%v) is critically low; possible clock skew between Manager and Client (please synchronize system clocks via NTP)", remaining.Round(time.Second))
-	}
-	ctx, cancel := context.WithDeadline(parent, t.Run.Deadline)
+	ctx, cancel := context.WithTimeout(parent, budget)
 	defer cancel()
 	c.logf("[AgentClient] issue %s run %s", t.Issue.ID, t.Run.ID)
 
@@ -547,7 +571,13 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		echo("[STEP 1/5 任务认领] 任务模式: 小队协作阶段 (阶段类型: %s, 接收智能体: %s)\n", t.Issue.Kind, t.Issue.AgentID)
 	}
 	echo("[STEP 1/5 任务认领] 诊断专家: %s (ID: %s, 执行器: %s [%s])\n", t.Agent.Name, t.Agent.ID, execID, execKind)
-	echo("[STEP 1/5 任务认领] 租约截止期: %s (剩余执行预算: %v)\n", t.Run.Deadline.Format("2006-01-02 15:04:05"), remaining.Round(time.Second))
+	echo("[STEP 1/5 任务认领] 租约截止期: %s (任务执行预算: %v)\n", t.Run.Deadline.Format("2006-01-02 15:04:05"), budget.Round(time.Second))
+	if !t.Run.StartedAt.IsZero() {
+		skew := time.Now().Sub(t.Run.StartedAt)
+		if skew > 15*time.Second || skew < -15*time.Second {
+			echo("[STEP 1/5 任务认领] 提示: 检测到客户端与管理端存在时钟漂移 (%v)，已自适应按服务端相对时限执行\n", skew.Round(time.Second))
+		}
+	}
 
 	echo("[STEP 2/5 目录创建] 开始为本次诊断执行分配私有隔离空间...\n")
 	ws, wsErr := NewTaskWorkspace(c.WorkDir, t.Run.RuntimeID, t.JobID, t.Issue.ID, t.Run.ID, func(chunk string) {
@@ -795,6 +825,9 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		var lastErr error
 		for attempt := 1; attempt <= maxRetries; attempt++ {
 			if ctx.Err() != nil {
+				if lastErr != nil && !errors.Is(lastErr, ctx.Err()) {
+					return "", fmt.Errorf("%w: %v", ctx.Err(), lastErr)
+				}
 				return "", ctx.Err()
 			}
 			c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {
@@ -811,6 +844,9 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			}
 			lastErr = err
 			if ctx.Err() != nil {
+				if lastErr != nil && !errors.Is(lastErr, ctx.Err()) {
+					return "", fmt.Errorf("%w: %v", ctx.Err(), lastErr)
+				}
 				return "", ctx.Err()
 			}
 			if attempt < maxRetries {
@@ -833,6 +869,9 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 				}
 				select {
 				case <-ctx.Done():
+					if lastErr != nil && !errors.Is(lastErr, ctx.Err()) {
+						return "", fmt.Errorf("%w: %v", ctx.Err(), lastErr)
+					}
 					return "", ctx.Err()
 				case <-time.After(backoff):
 				}

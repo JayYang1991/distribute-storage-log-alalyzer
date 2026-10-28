@@ -77,7 +77,7 @@ func ValidateConfig(cfg model.DiagnosisConfig) error {
 		return errors.New("agent_timeout_sec must be 0 (default 7200s/2h) or 60..86400")
 	}
 	if cfg.JobTimeoutHours != 0 && (cfg.JobTimeoutHours < 1 || cfg.JobTimeoutHours > 72) {
-		return errors.New("job_timeout_hours must be 0 (default 8h) or 1..72")
+		return errors.New("job_timeout_hours must be 0 (default 12h) or 1..72")
 	}
 	if cfg.ClientMaxRetries < 0 || cfg.ClientMaxRetries > 10 {
 		return errors.New("client_max_retries must be 0..10")

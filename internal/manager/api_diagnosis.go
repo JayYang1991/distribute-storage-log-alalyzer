@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"dist-log-analyzer/internal/console"
 	"dist-log-analyzer/internal/diagnosis"
 	"dist-log-analyzer/internal/model"
 	"dist-log-analyzer/internal/store"
@@ -937,15 +938,16 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 			if len(body.Error) > 1000 {
 				return errors.New("error too long")
 			}
+			now := time.Now()
 			for n := range j.Runs {
 				if j.Runs[n].ID == body.RunID && body.Error != "" {
 					if j.Runs[n].Output != "" && !strings.HasSuffix(j.Runs[n].Output, "\n") {
 						j.Runs[n].Output += "\n"
 					}
-					j.Runs[n].Output += "[ERROR] " + body.Error + "\n"
+					j.Runs[n].Output += console.TimestampText("[ERROR] "+body.Error+"\n", now, true)
 				}
 			}
-			return diagnosis.Fail(j, body.RunID, rt.ID, body.Error, time.Now())
+			return diagnosis.Fail(j, body.RunID, rt.ID, body.Error, now)
 		default:
 			return errors.New("unknown client operation")
 		}

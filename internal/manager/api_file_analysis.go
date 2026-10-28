@@ -35,7 +35,7 @@ func (s *Server) handleFileAnalysis(w http.ResponseWriter, r *http.Request, u *m
 		http.Error(w, "archive not ready", 400)
 		return
 	}
-	cfg := model.DiagnosisConfig{Agents: []model.DiagnosisAgent{{ID: "file-analysis", Executor: "builtin", Instructions: "deterministic complete file analysis"}}, Bindings: []model.DiagnosisBinding{{Component: "file-analysis", AgentID: "file-analysis", FileAccess: &model.ComponentFileAccess{Mode: "custom", Include: []string{body.File}}}}, SREAgentID: "file-analysis", AgentTimeoutSec: 1800, JobTimeoutHours: 1}
+	cfg := model.DiagnosisConfig{Agents: []model.DiagnosisAgent{{ID: "file-analysis", Executor: "builtin", Instructions: "deterministic complete file analysis"}}, Bindings: []model.DiagnosisBinding{{Component: "file-analysis", AgentID: "file-analysis", FileAccess: &model.ComponentFileAccess{Mode: "custom", Include: []string{body.File}}}}, SREAgentID: "file-analysis", AgentTimeoutSec: 7200, JobTimeoutHours: 12}
 	j, e := diagnosis.NewJob(u.Username, body.ArchiveID, "单文件完整扫描："+body.File, cfg)
 	if e != nil {
 		diagnosisError(w, e)

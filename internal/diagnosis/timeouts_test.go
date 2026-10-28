@@ -13,8 +13,8 @@ func TestDiagnosisTimeoutsAndConfig(t *testing.T) {
 	if got := cfg.GetAgentTimeout(); got != 2*time.Hour {
 		t.Fatalf("expected default agent timeout 2h, got %v", got)
 	}
-	if got := cfg.GetJobTimeout(); got != 8*time.Hour {
-		t.Fatalf("expected default job timeout 8h, got %v", got)
+	if got := cfg.GetJobTimeout(); got != 12*time.Hour {
+		t.Fatalf("expected default job timeout 12h, got %v", got)
 	}
 	if got := cfg.GetClientMaxRetries(); got != 3 {
 		t.Fatalf("expected default client max retries 3, got %d", got)

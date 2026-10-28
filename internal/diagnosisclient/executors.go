@@ -565,6 +565,9 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	}
 	if reporter != nil {
 		reporter.Flush()
+		if err != nil && ctx.Err() != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			reporter.Append(fmt.Sprintf("\n[TIMEOUT] 执行器运行超时 (context deadline exceeded): 执行器 %q 运行达到时限被终止 (input_len=%d)。\n排查建议: 1. 运行 'agent-cli test --id %s' 测试执行器连通性与免密状态; 2. 检查大模型响应耗时; 3. 在 Web 控制台调大单次执行超时。\n", command, len(input), e.ID))
+		}
 		reporter.Append("\n[EXECUTOR OUTPUT END]\n" + strings.Repeat("=", 80) + "\n\n")
 		reporter.Flush()
 	}

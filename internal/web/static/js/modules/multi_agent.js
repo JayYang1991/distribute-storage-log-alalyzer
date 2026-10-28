@@ -2889,7 +2889,7 @@
       cfg.general_agent_id = el("ma-general-agent").value;
       cfg.queue_timeout_sec = Number(el("ma-queue-timeout").value);
       if (el("ma-agent-timeout")) cfg.agent_timeout_sec = Number(el("ma-agent-timeout").value || 7200);
-      if (el("ma-job-timeout")) cfg.job_timeout_hours = Number(el("ma-job-timeout").value || 8);
+      if (el("ma-job-timeout")) cfg.job_timeout_hours = Number(el("ma-job-timeout").value || 12);
       if (el("ma-debate-rounds")) cfg.debate_rounds_limit = Number(el("ma-debate-rounds").value || 2);
     },
 
@@ -2917,7 +2917,7 @@
       el("ma-general-agent").value = cfg.general_agent_id || "";
       el("ma-queue-timeout").value = cfg.queue_timeout_sec || 600;
       if (el("ma-agent-timeout")) el("ma-agent-timeout").value = cfg.agent_timeout_sec || 7200;
-      if (el("ma-job-timeout")) el("ma-job-timeout").value = cfg.job_timeout_hours || 8;
+      if (el("ma-job-timeout")) el("ma-job-timeout").value = cfg.job_timeout_hours || 12;
       if (el("ma-debate-rounds")) el("ma-debate-rounds").value = cfg.debate_rounds_limit || 2;
       this.renderMultiAgentExpertList();
       this.renderMultiAgentSkills();
