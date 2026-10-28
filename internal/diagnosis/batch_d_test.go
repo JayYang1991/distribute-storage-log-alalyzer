@@ -210,12 +210,13 @@ func TestBatchD_DiscoverBaselines(t *testing.T) {
 		t.Fatalf("expected 3 candidates, got %d", len(candidates))
 	}
 
-	// Comparable one must be first and marked comparable
-	if !candidates[0].IsComparable || candidates[0].ArchiveID != "arch-baseline-ok" {
-		t.Errorf("expected arch-baseline-ok to be first comparable candidate, got %+v", candidates[0])
-	}
-	if candidates[0].HealthNotice == "" {
-		t.Errorf("expected health notice warning not to default latest archive")
+	for _, c := range candidates {
+		if c.IsComparable || c.ClusterVersion != "" || !strings.Contains(c.TimeWindow, "unknown") {
+			t.Fatalf("metadata must not imply verified comparability: %+v", c)
+		}
+		if c.HealthNotice == "" {
+			t.Fatal("missing health notice")
+		}
 	}
 
 	// Incomparable candidates must flag reasons

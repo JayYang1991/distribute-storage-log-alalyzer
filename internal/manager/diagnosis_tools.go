@@ -472,7 +472,12 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 			}
 			targetFiles = []string{req.File}
 		}
-		events, total, hasMore, err := diagnosis.QueryEventTimeline(base, targetFiles, req.Query, req.StartTime, req.EndTime, req.Level, req.Offset, req.Limit)
+		start, end, err := diagnosisTimeBounds(j, req.StartTime, req.EndTime)
+		if err != nil {
+			return nil, err
+		}
+		coverage := diagnosis.TimelineCoverage{}
+		events, total, hasMore, err := diagnosis.QueryEventTimelineWithCoverage(base, targetFiles, req.Query, start, end, req.Level, req.Offset, req.Limit, &coverage)
 		if err != nil {
 			return nil, err
 		}
@@ -483,6 +488,9 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 			"has_more":          hasMore,
 			"events":            events,
 			"clock_sync_status": "unsynchronized_or_unknown",
+			"coverage":          coverage,
+			"scan_complete":     true,
+			"coverage_warning":  "Unparseable timestamps are excluded; missing timezone assumes UTC for sorting. Keyword-filtered coverage is not whole-archive health evidence.",
 			"causality_warning": "without clock synchronization evidence, millisecond-level cross-node ordering must NOT be assumed as definitive causal sequence",
 		})
 	}

@@ -263,7 +263,7 @@ func DiscoverBaselines(currentArchive *model.LogArchive, allArchives []*model.Lo
 			continue
 		}
 		// Authorization check
-		if len(accessibleMap) > 0 && !accessibleMap[a.ID] {
+		if !accessibleMap[a.ID] {
 			continue
 		}
 		if a.Status != "ready" {
@@ -273,12 +273,13 @@ func DiscoverBaselines(currentArchive *model.LogArchive, allArchives []*model.Lo
 		item := model.BaselineDiscoveryItem{
 			ArchiveID:    a.ID,
 			ArchiveName:  a.Filename,
-			TimeWindow:   fmt.Sprintf("%s to %s", a.UploadTime.Format("2006-01-02 15:04"), a.FinishTime.Format("2006-01-02 15:04")),
+			TimeWindow:   "unknown: archive upload/finish times are not log coverage",
 			HealthNotice: "不得默认选择最新归档为健康基线；需核验基线健康状态与采集完整度",
 		}
 
 		var reasons []string
-		isComparable := true
+		isComparable := false
+		reasons = append(reasons, "software version, node roles, log time coverage and collection manifest are unverified")
 
 		// Check extract path exists
 		if a.ExtractPath == "" {
@@ -291,7 +292,6 @@ func DiscoverBaselines(currentArchive *model.LogArchive, allArchives []*model.Lo
 
 		// Check category/role comparability
 		if a.Category != "" && currentArchive.Category != "" {
-			item.ClusterVersion = a.Category
 			if a.Category != currentArchive.Category {
 				isComparable = false
 				reasons = append(reasons, fmt.Sprintf("category/architecture mismatch (current: %s, baseline: %s)", currentArchive.Category, a.Category))
@@ -304,7 +304,7 @@ func DiscoverBaselines(currentArchive *model.LogArchive, allArchives []*model.Lo
 			isComparable = false
 			reasons = append(reasons, "baseline file count is zero")
 		} else {
-			item.Completeness = fmt.Sprintf("%d files scanned", a.FileCount)
+			item.Completeness = fmt.Sprintf("%d indexed files; collection completeness unverified", a.FileCount)
 		}
 
 		item.IsComparable = isComparable

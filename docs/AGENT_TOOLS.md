@@ -40,7 +40,7 @@ Agent CLI 通过 Manager 的受控工具网关调用日志能力；日志不必�
 
 Manager 在每次领取任务返回 `task.tools`，包含每个工具的 name、description、parameters 和 example；同一个 Issue 的新 Run 也重新下发。执行器在模型 Task 中保留精确参数并压缩重复示例，防止工具说明重复挤占上下文。用 `list_tools` 的 query 参数可以随时取得单个工具的完整说明与示例。原生 session 的后续 Run 虽不重发整个系统提示词，仍会收到这一轮的新工具目录。
 
-模型应输出平台 JSON，不调用本机文件工具或 shell。一次响应只能包含一个 tool 或一个 result：
+平台工具使用 JSON 协议；内置/API 模型没有宿主机 shell。原生 CLI 可按实际执行器配置使用 shell、脚本与本机文件能力，先物化授权输入，再登记原文证据；不保证 Python、LSP、MCP 或网络可用。本机执行结果不自动等于平台已验证证据。一次平台响应只能包含一个 tool 或一个 result：
 
 ```json
 {"tool":{"name":"find_files","pattern":"*.log","query":"storage","limit":100},"memory":"先定位授权的 storage 日志"}
@@ -140,3 +140,10 @@ bash tools/build_agent_cli.sh
 ```
 
 回归包括本地/远程目录发现、隐藏文件隔离、精确路径与旧缓存隔离、搜索分页/时间过滤、截断缓存、三种原生 CLI 的高级搜索参数转发、续跑的新工具目录、错误参数纠正、真实差分引擎、远端配置对比及权限/路径/预算/取消边界。模型和 Worker 通过可控测试服务驱动，不进行付费模型或真实集群操作。
+
+## 诊断可信度边界（2026-10-28）
+
+- Trace 使用完整 ID token 边界匹配；阶段仍为关键词派生候选。stages 按 offset/limit 分页，total_hops 为全量命中，failure_points 最多 100 条；跨节点延迟需要另行核实时钟同步。
+- 时间线返回 coverage（扫描文件/行、内容过滤后无时间戳行、假定时区行）；有显式时区时保留其偏移，未知时区按 UTC 排序并明确标注假定。syslog 年份未知，不能据此建立跨年因果。读取或扫描失败返回错误，不能用部分结果证明健康。
+- 基线发现不再把 Category 当作软件版本、上传/完成时间当作日志时间。现有归档未持久化真实运行版本、节点角色、日志覆盖时间及采集清单；这些信息未核验时 is_comparable=false，需补采核验后人工选择，不能自动宣称健康或完整。
+- internal/ai 的旧工具注册表仍与诊断 Job 目录不同；以上新增契约针对诊断 Job，各入口只以实际下发工具为准。

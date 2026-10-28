@@ -42,24 +42,51 @@ func parseTimestampSafe(raw string) time.Time {
 	if raw == "" {
 		return time.Time{}
 	}
-	formats := []string{
-		"2006-01-02 15:04:05.000000",
-		"2006-01-02 15:04:05.000",
-		"2006-01-02 15:04:05",
-		"2006-01-02T15:04:05.000000",
-		"2006-01-02T15:04:05Z07:00",
-		"2006-01-02T15:04:05",
-		"2006/01/02 15:04:05",
-		"Jan _2 15:04:05",
-	}
-	for _, f := range formats {
-		if len(raw) >= len(f) {
-			if t, err := time.Parse(f, raw[:len(f)]); err == nil {
-				return t
+	_, t, _ := eventTimestamp(raw)
+	return t
+}
+
+// An absent zone is interpreted as UTC only for sorting; it is not clock evidence.
+var eventTimePattern = regexp.MustCompile(`^\[?(\d{4}[-/]\d{2}[-/]\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)`)
+
+func eventTimestamp(line string) (string, time.Time, bool) {
+	m := eventTimePattern.FindStringSubmatch(strings.TrimSpace(line))
+	if len(m) < 2 {
+		if len(line) >= 15 {
+			if t, err := time.Parse("Jan _2 15:04:05", line[:15]); err == nil {
+				return line[:15], t, false
 			}
 		}
+		return "", time.Time{}, false
 	}
-	return time.Time{}
+	raw := m[1]
+	normalized := strings.ReplaceAll(strings.Replace(raw, " ", "T", 1), "/", "-")
+	for _, layout := range []string{time.RFC3339Nano, "2006-01-02T15:04:05.999999999-0700"} {
+		if t, err := time.Parse(layout, normalized); err == nil {
+			return raw, t, true
+		}
+	}
+	t, _ := time.Parse("2006-01-02T15:04:05.999999999", normalized)
+	return raw, t, false
+}
+
+func exactTraceID(line, id string) bool {
+	isID := func(c byte) bool {
+		return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("_./-", rune(c)) || c >= 128
+	}
+	for start := 0; start < len(line); {
+		n := strings.Index(line[start:], id)
+		if n < 0 {
+			return false
+		}
+		n += start
+		end := n + len(id)
+		if (n == 0 || !isID(line[n-1])) && (end == len(line) || !isID(line[end])) {
+			return true
+		}
+		start = n + 1
+	}
+	return false
 }
 
 // MetricDescriptor describes an available metric series in an authorized file.
@@ -540,7 +567,22 @@ type TimelineEvent struct {
 }
 
 // QueryEventTimeline searches events across authorized files and normalizes timestamps.
+type TimelineCoverage struct {
+	ScannedLines        int64 `json:"scanned_lines"`
+	ExcludedNoTimestamp int64 `json:"excluded_no_timestamp"`
+	AssumedTimezone     int64 `json:"assumed_timezone"`
+	ScannedFiles        int   `json:"scanned_files"`
+}
+
 func QueryEventTimeline(baseDir string, allowedFiles []string, query, startTime, endTime, level string, offset, limit int) ([]TimelineEvent, int, bool, error) {
+	return QueryEventTimelineWithCoverage(baseDir, allowedFiles, query, startTime, endTime, level, offset, limit, &TimelineCoverage{})
+}
+
+func QueryEventTimelineWithCoverage(baseDir string, allowedFiles []string, query, startTime, endTime, level string, offset, limit int, coverage *TimelineCoverage) ([]TimelineEvent, int, bool, error) {
+	if coverage == nil {
+		coverage = &TimelineCoverage{}
+	}
+	*coverage = TimelineCoverage{}
 	if limit <= 0 {
 		limit = 50
 	}
@@ -561,34 +603,50 @@ func QueryEventTimeline(baseDir string, allowedFiles []string, query, startTime,
 	var parsedStart, parsedEnd time.Time
 	if startTime != "" {
 		parsedStart = parseTimestampSafe(startTime)
+		if parsedStart.IsZero() {
+			return nil, 0, false, errors.New("invalid start_time")
+		}
 	}
 	if endTime != "" {
 		parsedEnd = parseTimestampSafe(endTime)
+		if parsedEnd.IsZero() {
+			return nil, 0, false, errors.New("invalid end_time")
+		}
 	}
 
+	if !parsedStart.IsZero() && !parsedEnd.IsZero() && parsedStart.After(parsedEnd) {
+		return nil, 0, false, errors.New("start_time exceeds end_time")
+	}
 	for _, rel := range allowedFiles {
 		fullPath := filepath.Join(baseDir, rel)
 		f, err := os.Open(fullPath)
 		if err != nil {
-			continue
+			return nil, 0, false, fmt.Errorf("read %s: %w", rel, err)
 		}
 
 		scanner := bufio.NewScanner(f)
+		scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+		coverage.ScannedFiles++
 		var lineNum int64 = 0
 
 		for scanner.Scan() {
 			lineNum++
+			coverage.ScannedLines++
 			line := scanner.Text()
 			if queryLower != "" && !strings.Contains(strings.ToLower(line), queryLower) {
 				continue
 			}
 
 			// Parse time
-			tParsed := parseTimestampSafe(line)
+			rawTime, tParsed, explicitZone := eventTimestamp(line)
 			if tParsed.IsZero() {
+				coverage.ExcludedNoTimestamp++
 				continue
 			}
 
+			if !explicitZone {
+				coverage.AssumedTimezone++
+			}
 			// Apply time bounds
 			if !parsedStart.IsZero() && tParsed.Before(parsedStart) {
 				continue
@@ -612,17 +670,16 @@ func QueryEventTimeline(baseDir string, allowedFiles []string, query, startTime,
 				continue
 			}
 
-			rawTime := ""
-			fields := strings.Fields(line)
-			if len(fields) >= 2 {
-				rawTime = fields[0] + " " + fields[1]
+			zone := "unknown (UTC assumed for sorting)"
+			if explicitZone {
+				zone = tParsed.Format("Z07:00")
 			}
 
 			ev := TimelineEvent{
 				OriginalTime:           rawTime,
 				NormalizedTime:         tParsed.UTC().Format(time.RFC3339Nano),
-				Timezone:               "UTC",
-				TimeSource:             "iso_or_syslog_regex",
+				Timezone:               zone,
+				TimeSource:             "timestamp_prefix; missing timezone or syslog year is unverified",
 				ClockOffsetUncertainty: "unknown (no PTP/NTP clock synchronization evidence in archive)",
 				File:                   rel,
 				LineNumber:             lineNum,
@@ -631,12 +688,18 @@ func QueryEventTimeline(baseDir string, allowedFiles []string, query, startTime,
 			}
 			allEvents = append(allEvents, ev)
 		}
+		scanErr := scanner.Err()
 		f.Close()
+		if scanErr != nil {
+			return nil, 0, false, fmt.Errorf("scan %s: %w", rel, scanErr)
+		}
 	}
 
 	// Sort events by NormalizedTime
 	sort.Slice(allEvents, func(i, j int) bool {
-		return allEvents[i].NormalizedTime < allEvents[j].NormalizedTime
+		a, _ := time.Parse(time.RFC3339Nano, allEvents[i].NormalizedTime)
+		b, _ := time.Parse(time.RFC3339Nano, allEvents[j].NormalizedTime)
+		return a.Before(b)
 	})
 
 	total := len(allEvents)
@@ -671,22 +734,33 @@ type TraceStage struct {
 }
 
 // RequestTraceResult aggregates the lifecycle hops of a traced request ID.
+func boundedFailures(items []TraceStage) []TraceStage {
+	if len(items) > 100 {
+		return items[:100]
+	}
+	return items
+}
+
 type RequestTraceResult struct {
-	TraceID          string       `json:"trace_id"`
-	TotalHops        int          `json:"total_hops"`
-	DurationMs       int64        `json:"duration_ms"`
-	Stages           []TraceStage `json:"stages"`
-	RetriesDetected  int          `json:"retries_detected"`
-	FailurePoints    []TraceStage `json:"failure_points,omitempty"`
-	LinkIncomplete   bool         `json:"link_incomplete"`
-	PotentialIDReuse bool         `json:"potential_id_reuse"`
+	HasMore                bool         `json:"has_more"`
+	NextOffset             int          `json:"next_offset"`
+	CausalityWarning       string       `json:"causality_warning"`
+	FailurePointsTruncated bool         `json:"failure_points_truncated"`
+	TraceID                string       `json:"trace_id"`
+	TotalHops              int          `json:"total_hops"`
+	DurationMs             int64        `json:"duration_ms"`
+	Stages                 []TraceStage `json:"stages"`
+	RetriesDetected        int          `json:"retries_detected"`
+	FailurePoints          []TraceStage `json:"failure_points,omitempty"`
+	LinkIncomplete         bool         `json:"link_incomplete"`
+	PotentialIDReuse       bool         `json:"potential_id_reuse"`
 }
 
 // TraceRequestAggregator aggregates request hops across authorized files.
 func TraceRequestAggregator(baseDir string, allowedFiles []string, traceID string, offset, limit int) (*RequestTraceResult, error) {
 	traceID = strings.TrimSpace(traceID)
-	if traceID == "" {
-		return nil, errors.New("trace_id is required")
+	if traceID == "" || len(traceID) > 256 {
+		return nil, errors.New("trace_id is required and must be at most 256 bytes")
 	}
 
 	var hops []TraceStage
@@ -697,17 +771,18 @@ func TraceRequestAggregator(baseDir string, allowedFiles []string, traceID strin
 		fullPath := filepath.Join(baseDir, rel)
 		f, err := os.Open(fullPath)
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("read %s: %w", rel, err)
 		}
 
 		scanner := bufio.NewScanner(f)
+		scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 		var lineNum int64 = 0
 
 		for scanner.Scan() {
 			lineNum++
 			line := scanner.Text()
 
-			if strings.Contains(line, traceID) {
+			if exactTraceID(line, traceID) {
 				tParsed := parseTimestampSafe(line)
 				tsStr := ""
 				if !tParsed.IsZero() {
@@ -745,15 +820,29 @@ func TraceRequestAggregator(baseDir string, allowedFiles []string, traceID strin
 				}
 			}
 		}
+		scanErr := scanner.Err()
 		f.Close()
+		if scanErr != nil {
+			return nil, fmt.Errorf("scan %s: %w", rel, scanErr)
+		}
 	}
 
 	// Sort hops chronologically
-	sort.Slice(hops, func(i, j int) bool {
-		if hops[i].Timestamp != "" && hops[j].Timestamp != "" {
-			return hops[i].Timestamp < hops[j].Timestamp
+	sort.SliceStable(hops, func(i, j int) bool {
+		a, b := hops[i], hops[j]
+		if a.Timestamp != "" && b.Timestamp != "" {
+			ta, _ := time.Parse(time.RFC3339Nano, a.Timestamp)
+			tb, _ := time.Parse(time.RFC3339Nano, b.Timestamp)
+			if !ta.Equal(tb) {
+				return ta.Before(tb)
+			}
+		} else if a.Timestamp != b.Timestamp {
+			return a.Timestamp != ""
 		}
-		return hops[i].LineNumber < hops[j].LineNumber
+		if a.File != b.File {
+			return a.File < b.File
+		}
+		return a.LineNumber < b.LineNumber
 	})
 
 	// Compute latencies and indices
@@ -799,14 +888,35 @@ func TraceRequestAggregator(baseDir string, allowedFiles []string, traceID strin
 		}
 	}
 
+	total := len(hops)
+	if offset < 0 {
+		offset = 0
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	if offset > total {
+		offset = total
+	}
+	end := offset + limit
+	if end > total {
+		end = total
+	}
 	return &RequestTraceResult{
-		TraceID:          traceID,
-		TotalHops:        len(hops),
-		DurationMs:       durationMs,
-		Stages:           hops,
-		RetriesDetected:  retries,
-		FailurePoints:    failurePoints,
-		LinkIncomplete:   linkIncomplete,
-		PotentialIDReuse: idReuse,
+		HasMore:                end < total,
+		NextOffset:             end,
+		CausalityWarning:       "Stages are keyword-derived candidates; timestamps and cross-node latency are unverified without timezone and clock synchronization evidence.",
+		TraceID:                traceID,
+		TotalHops:              total,
+		DurationMs:             durationMs,
+		Stages:                 hops[offset:end],
+		RetriesDetected:        retries,
+		FailurePoints:          boundedFailures(failurePoints),
+		FailurePointsTruncated: len(failurePoints) > 100,
+		LinkIncomplete:         linkIncomplete,
+		PotentialIDReuse:       idReuse,
 	}, nil
 }
