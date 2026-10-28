@@ -38,8 +38,12 @@ func TestExecute_ClockSkewDoesNotErodeTimeoutBudget(t *testing.T) {
 			fmt.Fprint(w, `{}`)
 		case strings.HasSuffix(r.URL.Path, "/chat/completions"):
 			modelCalled.Store(true)
-			// Simulate slow response that exceeds 100ms
-			time.Sleep(200 * time.Millisecond)
+			// Wait for the real request deadline instead of relying on a tiny
+			// wall-clock sleep, which flakes under race instrumentation.
+			select {
+			case <-r.Context().Done():
+			case <-time.After(5 * time.Second):
+			}
 			w.WriteHeader(http.StatusOK)
 			fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"{}"}}]}\n\ndata: [DONE]\n\n`)
 		default:
@@ -66,12 +70,12 @@ func TestExecute_ClockSkewDoesNotErodeTimeoutBudget(t *testing.T) {
 	}
 
 	// Simulate clock skew:
-	// Manager started the task at Client_Now - 235s, with a 100ms budget:
-	// Deadline is Client_Now - 235s + 100ms.
-	// In the old code: time.Until(Deadline) = -234.9s <= 0, which immediately aborted without running model!
-	// In the new code: budget = Deadline.Sub(StartedAt) = 100ms > 0, so the client launches model.
+	// Manager started the task at Client_Now - 235s, with a 1s budget:
+	// Deadline is Client_Now - 235s + 1s.
+	// In the old code: time.Until(Deadline) = -234s <= 0, which immediately aborted without running model!
+	// In the new code: budget = Deadline.Sub(StartedAt) = 1s > 0, so the client launches model.
 	managerStartedAt := time.Now().Add(-235 * time.Second)
-	managerDeadline := managerStartedAt.Add(100 * time.Millisecond)
+	managerDeadline := managerStartedAt.Add(time.Second)
 
 	task := diagnosis.Task{
 		JobID: "job-skew-test",
@@ -99,7 +103,7 @@ func TestExecute_ClockSkewDoesNotErodeTimeoutBudget(t *testing.T) {
 		t.Fatal("expected model to be called with full relative budget, but it was skipped (likely due to clock skew miscalculation)")
 	}
 	if !failReported.Load() {
-		t.Fatal("expected run to fail after model sleep exceeded 100ms budget")
+		t.Fatal("expected run to fail after model sleep exceeded 1s budget")
 	}
 	payload := failPayload.Load()
 	if payload == nil || !strings.Contains(*payload, "context deadline exceeded") {

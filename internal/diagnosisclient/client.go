@@ -370,6 +370,8 @@ func (c *Client) Run(ctx context.Context) error {
 	if err := c.prepare(); err != nil {
 		return err
 	}
+	var tasks sync.WaitGroup
+	defer tasks.Wait()
 	lastRegistration := time.Time{}
 	var lastLoggedApproved *bool
 	var lastWaitErrStr string
@@ -439,7 +441,9 @@ func (c *Client) Run(ctx context.Context) error {
 			err := c.call(ctx, "claim", struct{}{}, &task)
 			if err == nil && task != nil {
 				c.state("executing")
+				tasks.Add(1)
 				go func(t diagnosis.Task) {
+					defer tasks.Done()
 					defer func() {
 						<-sem
 					}()

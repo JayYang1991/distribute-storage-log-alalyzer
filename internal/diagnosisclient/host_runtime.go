@@ -81,14 +81,14 @@ func (r *defaultHostProcessRuntime) Start(cmd *exec.Cmd) error {
 	if cmd == nil {
 		return errors.New("cmd is nil")
 	}
-	return cmd.Start()
+	return startExecutor(cmd)
 }
 
 func (r *defaultHostProcessRuntime) Wait(cmd *exec.Cmd) error {
 	if cmd == nil {
 		return errors.New("cmd is nil")
 	}
-	return cmd.Wait()
+	return waitExecutor(cmd)
 }
 
 func (r *defaultHostProcessRuntime) Stop(cmd *exec.Cmd) error {

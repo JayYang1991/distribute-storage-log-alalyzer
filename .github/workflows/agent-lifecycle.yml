@@ -1,0 +1,47 @@
+name: Agent process lifecycle
+
+on:
+  push:
+    paths:
+      - 'internal/diagnosisclient/**'
+      - 'internal/agentcli/**'
+      - 'cmd/agent-cli/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/agent-lifecycle.yml'
+  pull_request:
+    paths:
+      - 'internal/diagnosisclient/**'
+      - 'internal/agentcli/**'
+      - 'cmd/agent-cli/**'
+      - 'go.mod'
+      - 'go.sum'
+      - '.github/workflows/agent-lifecycle.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lifecycle:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22.6'
+          cache: true
+      - name: Guard executor trees and shutdown
+        run: go test ./internal/diagnosisclient -run 'TestExecutor|TestClientRunWaitsForExecutors|TestCleanupPreservesProcessStopFailure' -count=3 -timeout=5m
+      - name: Check lifecycle races
+        if: runner.os == 'Linux'
+        env:
+          # Keep race detection enabled; avoid its default 1s exit sleep in
+          # each re-executed test helper exceeding the 2s version probe budget.
+          GORACE: atexit_sleep_ms=0
+        run: go test -race ./internal/diagnosisclient ./internal/agentcli ./cmd/agent-cli -timeout=5m

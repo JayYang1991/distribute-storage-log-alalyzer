@@ -80,7 +80,7 @@ func (c *Client) Discover(ctx context.Context) []model.DiagnosisCapability {
 				output.limit = 512
 				cmd.Stdout = &output
 				cmd.Stderr = &output
-				if cmd.Run() == nil {
+				if runExecutor(cmd) == nil {
 					cap.Version = strings.TrimSpace(output.String())
 				}
 				cancel()
@@ -536,7 +536,7 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		reporter.Flush()
 	}
 
-	if err = cmd.Start(); err != nil {
+	if err = startExecutor(cmd); err != nil {
 		if reporter != nil {
 			reporter.Append(fmt.Sprintf("[ERROR] 命令启动失败: %v\n[EXECUTOR OUTPUT END]\n%s\n\n", err, strings.Repeat("=", 80)))
 			reporter.Flush()
@@ -566,7 +566,7 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		}()
 	}
 
-	err = cmd.Wait()
+	err = waitExecutor(cmd)
 	if session != nil {
 		session.activeCmd = nil
 	}

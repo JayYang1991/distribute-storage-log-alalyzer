@@ -3,6 +3,7 @@ package diagnosisclient
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -22,6 +23,7 @@ type PendingCleanup struct {
 	Reported         bool                      `json:"reported"`
 	DirectoryRemoved bool                      `json:"directory_removed"`
 	LastError        string                    `json:"last_error,omitempty"`
+	ProcessStopError string                    `json:"process_stop_error,omitempty"`
 	UpdatedAt        time.Time                 `json:"updated_at"`
 }
 
@@ -97,13 +99,20 @@ func (c *TaskCleaner) CleanupInstance(ctx context.Context, ws *TaskWorkspace, pr
 	}
 
 	// 1. Ensure host process termination
+	var stopErr error
 	if procRuntime != nil && cmd != nil {
-		_ = procRuntime.Stop(cmd)
+		stopErr = procRuntime.Stop(cmd)
+		if errors.Is(stopErr, os.ErrProcessDone) {
+			stopErr = nil
+		}
 	}
 
 	// 2. Safely remove execution instance directory with retries
 	var cleanupErr error
-	for attempt := 0; attempt < 3; attempt++ {
+	if stopErr != nil {
+		cleanupErr = fmt.Errorf("host process termination failed: %w", stopErr)
+	}
+	for attempt := 0; stopErr == nil && attempt < 3; attempt++ {
 		cleanupErr = ws.Cleanup()
 		if cleanupErr == nil {
 			break
@@ -140,6 +149,10 @@ func (c *TaskCleaner) CleanupInstance(ctx context.Context, ws *TaskWorkspace, pr
 
 	// 4. If directory removal or status report failed, persist to cleanup queue
 	if !dirRemoved || !reported {
+		stopDetail := ""
+		if stopErr != nil {
+			stopDetail = stopErr.Error()
+		}
 		c.enqueue(PendingCleanup{
 			Report:           report,
 			RootDir:          ws.RootDir,
@@ -149,6 +162,7 @@ func (c *TaskCleaner) CleanupInstance(ctx context.Context, ws *TaskWorkspace, pr
 			Reported:         reported,
 			DirectoryRemoved: dirRemoved,
 			LastError:        errSummary,
+			ProcessStopError: stopDetail,
 			UpdatedAt:        time.Now().UTC(),
 		})
 	}
@@ -179,7 +193,9 @@ func (c *TaskCleaner) ProcessPendingCleanups(ctx context.Context) int {
 		}
 
 		// Try removing directory if not yet removed
-		if !item.DirectoryRemoved {
+		// A failed stop cannot safely be retried using a stale PID after restart.
+		// Preserve its failure and directory for inspection, never claim cleaned.
+		if !item.DirectoryRemoved && item.ProcessStopError == "" {
 			ws := &TaskWorkspace{
 				BaseDir:    item.BaseDir,
 				InstanceID: item.InstanceID,

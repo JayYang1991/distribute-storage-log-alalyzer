@@ -67,7 +67,7 @@ func (s *nativeSession) checkClaudeVersion(ctx context.Context, path string) err
 	var output limitedBuffer
 	output.limit = 512
 	cmd.Stdout, cmd.Stderr = &output, &output
-	if cmd.Run() != nil || !supportsClaudeIssueProjects(output.String()) {
+	if runExecutor(cmd) != nil || !supportsClaudeIssueProjects(output.String()) {
 		return fmt.Errorf("Claude Code v2.1.234 or newer is required for isolated issue sessions")
 	}
 	return nil
@@ -355,7 +355,7 @@ func (s *nativeSession) cleanup(ctx context.Context) error {
 			output.limit = 4096
 			cmd.Stdout, cmd.Stderr = &output, &output
 			hideExecutor(cmd)
-			err = cmd.Run()
+			err = runExecutor(cmd)
 			cancel()
 			// Native deletion reports a missing session with exit 1. Treat that
 			// exact ID as already cleaned, including after a partial GC attempt.
