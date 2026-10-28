@@ -396,10 +396,14 @@ func (s *Server) handleCreateMaterialization(w http.ResponseWriter, r *http.Requ
 		}
 		_ = os.Remove(stagedPath)
 	}
+	matTTL := j.Config.GetJobTimeout()
+	if matTTL <= 0 {
+		matTTL = 12 * time.Hour
+	}
 	rec := &model.MaterializationRecord{
 		Manifest:       manifest,
 		Status:         "ready",
-		ExpiresAt:      time.Now().UTC().Add(2 * time.Hour),
+		ExpiresAt:      time.Now().UTC().Add(matTTL),
 		CreatedAt:      time.Now().UTC(),
 		IdempotencyKey: req.IdempotencyKey,
 		RuntimeID:      rt.ID,

@@ -45,6 +45,7 @@ type ActiveTask struct {
 	Step          int       `json:"step,omitempty"`
 	CurrentAction string    `json:"current_action"`
 	LastOutput    string    `json:"last_output,omitempty"`
+	InstanceID    string    `json:"instance_id,omitempty"`
 }
 
 type Client struct {
@@ -135,6 +136,21 @@ func (c *Client) GetActiveTasks() []ActiveTask {
 		return res[i].StartedAt.Before(res[j].StartedAt)
 	})
 	return res
+}
+
+func (c *Client) activeInstanceIDs() map[string]bool {
+	if c == nil {
+		return nil
+	}
+	c.tasksMu.RLock()
+	defer c.tasksMu.RUnlock()
+	instances := make(map[string]bool)
+	for _, t := range c.activeTasks {
+		if t != nil && t.InstanceID != "" {
+			instances[t.InstanceID] = true
+		}
+	}
+	return instances
 }
 
 func (c *Client) call(ctx context.Context, op string, body interface{}, out interface{}) error {
@@ -605,6 +621,9 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		return
 	}
 	echo("[STEP 2/5 目录创建] 隔离工作空间分配就绪: %s\n", ws.RootDir)
+	c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {
+		task.InstanceID = ws.InstanceID
+	})
 
 	echo(fmt.Sprintf("[STEP 3/5 技能加载] 加载并注入诊断技能 (共 %d 项)...\n", len(t.Skills)))
 	if err := InstallTaskSkills(ws, t.Skills, func(chunk string) {

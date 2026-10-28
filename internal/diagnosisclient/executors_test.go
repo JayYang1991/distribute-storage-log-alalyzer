@@ -126,6 +126,22 @@ func TestMain(m *testing.M) {
 			if json.Unmarshal(input, &request) != nil || request.Event != "user" || !strings.Contains(request.Message.Content, "test-role") {
 				os.Exit(12)
 			}
+			expectedTimeout := os.Getenv("EXPECT_PRINT_TIMEOUT")
+			if expectedTimeout != "" {
+				found := false
+				for i, a := range os.Args {
+					if a == "--print-timeout" && i+1 < len(os.Args) {
+						if os.Args[i+1] == expectedTimeout {
+							found = true
+						}
+						break
+					}
+				}
+				if !found {
+					fmt.Fprintf(os.Stderr, "print-timeout mismatch; expected %s, got args %v\n", expectedTimeout, os.Args)
+					os.Exit(15)
+				}
+			}
 			payload, _ := json.Marshal(map[string]any{"event": "result", "result": map[string]string{"status": "SUCCESS", "response": answer}})
 			fmt.Println(string(payload))
 		case "opencode-quota":
@@ -299,6 +315,23 @@ func TestPromptFileParameterMapping(t *testing.T) {
 	}
 	if !strings.Contains(answer, `"verdict":"insufficient"`) {
 		t.Fatalf("unexpected answer: %s", answer)
+	}
+}
+
+func TestAgyExecutor_PrintTimeoutMatchesTurnBudget(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TEST_EXECUTOR_HELPER", "agy")
+	t.Setenv("EXPECT_PRINT_TIMEOUT", "7200s")
+	c := Client{WorkDir: t.TempDir()}
+	ans, err := c.commandComplete(context.Background(), Executor{ID: "agy", Kind: "agy", Command: exe}, "test-role", "test-task")
+	if err != nil {
+		t.Fatalf("expected agy completion with 7200s print timeout, got error: %v", err)
+	}
+	if !strings.Contains(ans, "insufficient") {
+		t.Fatalf("unexpected answer: %s", ans)
 	}
 }
 

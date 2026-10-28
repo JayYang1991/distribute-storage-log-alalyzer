@@ -442,7 +442,7 @@ func (c *Client) reapSessions(ctx context.Context) {
 
 	cleaner := NewTaskCleaner(c)
 	cleaner.ProcessPendingCleanups(ctx)
-	_, _ = ReapOrphanedWorkspaces(c.WorkDir, nil, 1*time.Hour)
+	_, _ = ReapOrphanedWorkspaces(c.WorkDir, c.activeInstanceIDs(), 24*time.Hour)
 	c.reapJobCaches(ctx)
 
 	entries, err := os.ReadDir(c.sessionRoot())

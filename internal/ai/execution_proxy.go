@@ -41,7 +41,7 @@ func (c *Client) streamExecutionProxy(ctx context.Context, prompt string, asm As
 	}
 	timeout := c.cfg.TimeoutSec
 	if timeout <= 0 {
-		timeout = 600
+		timeout = 7200
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
 	defer cancel()

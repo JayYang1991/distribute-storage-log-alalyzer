@@ -170,6 +170,12 @@ func TestSquadArchiveRealClientPrefetchBeforeAgent(t *testing.T) {
 	if err != nil || len(saved.Materializations) != 1 {
 		t.Fatalf("missing persisted download: %v", err)
 	}
+	for _, m := range saved.Materializations {
+		expectedMinExpiry := time.Now().UTC().Add(10 * time.Hour)
+		if m.ExpiresAt.Before(expectedMinExpiry) {
+			t.Fatalf("expected materialization ExpiresAt to be >= 10h in the future (aligned with JobTimeout 12h), got %v", m.ExpiresAt)
+		}
+	}
 }
 
 func TestSquadArchiveTaskIsolationAndContextInheritance(t *testing.T) {

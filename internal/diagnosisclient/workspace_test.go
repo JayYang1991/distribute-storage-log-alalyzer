@@ -110,6 +110,59 @@ func TestReapOrphanedWorkspaces(t *testing.T) {
 	_ = wsActive.Cleanup()
 }
 
+func TestReapSessions_ProtectsActiveTaskAndLongRunningWorkspaces(t *testing.T) {
+	tempBase := t.TempDir()
+	c := &Client{WorkDir: tempBase}
+
+	// 1. wsActive: has an active task running
+	wsActive, err := NewTaskWorkspace(tempBase, "rt-1", "job-1", "issue-1", "run-active")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate it being older than 1 hour (e.g. 2 hours old)
+	oldTime := time.Now().Add(-2 * time.Hour)
+	_ = os.Chtimes(wsActive.RootDir, oldTime, oldTime)
+
+	// Register in activeTasks
+	c.trackTaskStart(&ActiveTask{
+		RunID:      "run-active",
+		InstanceID: wsActive.InstanceID,
+	})
+
+	// 2. wsInactive2h: no active task, but only 2 hours old (< 24h threshold)
+	wsInactive2h, err := NewTaskWorkspace(tempBase, "rt-1", "job-1", "issue-1", "run-2h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chtimes(wsInactive2h.RootDir, oldTime, oldTime)
+
+	// 3. wsInactive26h: no active task, 26 hours old (> 24h threshold)
+	wsInactive26h, err := NewTaskWorkspace(tempBase, "rt-1", "job-1", "issue-1", "run-26h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	staleTime := time.Now().Add(-26 * time.Hour)
+	_ = os.Chtimes(wsInactive26h.RootDir, staleTime, staleTime)
+
+	// Run reapSessions
+	c.reapSessions(context.Background())
+
+	// Verify wsActive is NOT deleted (protected by activeInstanceIDs)
+	if _, err := os.Stat(wsActive.RootDir); err != nil {
+		t.Fatalf("active task workspace must not be deleted even if >1h old: %v", err)
+	}
+
+	// Verify wsInactive2h is NOT deleted (protected by 24h TTL)
+	if _, err := os.Stat(wsInactive2h.RootDir); err != nil {
+		t.Fatalf("workspace <24h old must not be deleted: %v", err)
+	}
+
+	// Verify wsInactive26h IS deleted (>24h stale)
+	if _, err := os.Stat(wsInactive26h.RootDir); !os.IsNotExist(err) {
+		t.Fatalf("workspace >24h old should have been reaped: %v", err)
+	}
+}
+
 func TestDownloaderAtomicAndChecksumVerification(t *testing.T) {
 	content := []byte("2026-10-23 00:00:00 osd.1 reported heartbeat timeout\n")
 	h := sha256.Sum256(content)

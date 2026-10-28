@@ -49,7 +49,7 @@ func main() {
 	case "agent-client":
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer cancel()
-		client := diagnosisclient.Client{ManagerURL: os.Getenv("DIAGNOSIS_MANAGER_URL"), Token: os.Getenv("DIAGNOSIS_RUNTIME_TOKEN"), Model: model.AIConfig{Enabled: true, Provider: os.Getenv("DIAGNOSIS_AI_PROVIDER"), BaseURL: os.Getenv("DIAGNOSIS_AI_BASE_URL"), APIKey: os.Getenv("DIAGNOSIS_AI_API_KEY"), Model: os.Getenv("DIAGNOSIS_AI_MODEL"), TimeoutSec: 300}}
+		client := diagnosisclient.Client{ManagerURL: os.Getenv("DIAGNOSIS_MANAGER_URL"), Token: os.Getenv("DIAGNOSIS_RUNTIME_TOKEN"), Model: model.AIConfig{Enabled: true, Provider: os.Getenv("DIAGNOSIS_AI_PROVIDER"), BaseURL: os.Getenv("DIAGNOSIS_AI_BASE_URL"), APIKey: os.Getenv("DIAGNOSIS_AI_API_KEY"), Model: os.Getenv("DIAGNOSIS_AI_MODEL"), TimeoutSec: 7200}}
 		if err := client.Run(ctx); err != nil {
 			log.Fatal(err)
 		}

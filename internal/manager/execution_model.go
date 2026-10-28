@@ -92,7 +92,7 @@ func (s *Server) completeExecutionModel(ctx context.Context, cfg model.AIConfig,
 	}
 	deadline, ok := ctx.Deadline()
 	if !ok {
-		deadline = time.Now().Add(10 * time.Minute)
+		deadline = time.Now().Add(2 * time.Hour)
 	}
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()

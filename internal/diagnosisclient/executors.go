@@ -386,7 +386,11 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		if len(e.Args) > 0 {
 			return "", fmt.Errorf("agy adapter does not accept arbitrary arguments")
 		}
-		args = []string{"--input-format", "stream-json", "--output-format", "stream-json", "--print=", "--print-timeout", "600s"}
+		printTimeoutSec := int(turnTimeout.Round(time.Second).Seconds())
+		if printTimeoutSec < 600 {
+			printTimeoutSec = 600
+		}
+		args = []string{"--input-format", "stream-json", "--output-format", "stream-json", "--print=", "--print-timeout", fmt.Sprintf("%ds", printTimeoutSec)}
 		if e.Model.Model != "" {
 			args = append(args, "--model", e.Model.Model)
 		}

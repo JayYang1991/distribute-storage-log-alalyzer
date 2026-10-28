@@ -216,7 +216,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			e := diagnosisclient.Executor{ID: *id, Name: *name, Kind: *kind, Command: *executable, Args: extra, APIKeyEnv: *keyEnv}
 			e.Model.Model = *modelName
 			if *kind == "api" {
-				e.Model = model.AIConfig{Enabled: true, Provider: "openai", BaseURL: *baseURL, Model: *modelName, TimeoutSec: 300}
+				e.Model = model.AIConfig{Enabled: true, Provider: "openai", BaseURL: *baseURL, Model: *modelName, TimeoutSec: 7200}
 			}
 			items := []diagnosisclient.Executor{}
 			for _, old := range cfg.Executors {
