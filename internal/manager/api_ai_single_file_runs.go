@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"dist-log-analyzer/internal/ai"
 	"dist-log-analyzer/internal/model"
 )
 
@@ -137,7 +138,7 @@ func (s *Server) handleAISingleFileRunCreate(w http.ResponseWriter, r *http.Requ
 		req.IdempotencyKey = headerIdem
 	}
 
-	run, isExisting, cErr := mgr.CreateOrDedupRun(s.ServerContext(), currentUser.Username, req)
+	run, isExisting, cErr := mgr.CreateOrDedupRun(ai.WithInvestigationActor(s.ServerContext(), currentUser), currentUser.Username, req)
 	if cErr != nil {
 		if errors.Is(cErr, ErrIdempotencyConflict) {
 			http.Error(w, cErr.Error(), http.StatusConflict)

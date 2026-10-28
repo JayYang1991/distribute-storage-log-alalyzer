@@ -36,6 +36,15 @@ func TestCopilotSearchWorkerArchive(t *testing.T) {
 	var calls atomic.Int32
 	var fail atomic.Bool
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/worker/storage/files" && r.Method == http.MethodGet {
+			if r.Header.Get("X-Cluster-Token") != srv.cfg.ClusterToken {
+				t.Error("missing catalog cluster authentication")
+				http.Error(w, "denied", 403)
+				return
+			}
+			_ = json.NewEncoder(w).Encode([]*model.LogFileItem{{RelativePath: "storage.log", Size: int64(len(line) + 1)}})
+			return
+		}
 		calls.Add(1)
 		if r.URL.Path != "/api/worker/tasks/search" || r.Method != http.MethodPost || r.Header.Get("X-Cluster-Token") != srv.cfg.ClusterToken {
 			t.Error("unexpected Worker request or missing cluster authentication")

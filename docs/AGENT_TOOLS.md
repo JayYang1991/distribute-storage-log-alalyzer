@@ -146,4 +146,18 @@ bash tools/build_agent_cli.sh
 - Trace 使用完整 ID token 边界匹配；阶段仍为关键词派生候选。stages 按 offset/limit 分页，total_hops 为全量命中，failure_points 最多 100 条；跨节点延迟需要另行核实时钟同步。
 - 时间线返回 coverage（扫描文件/行、内容过滤后无时间戳行、假定时区行）；有显式时区时保留其偏移，未知时区按 UTC 排序并明确标注假定。syslog 年份未知，不能据此建立跨年因果。读取或扫描失败返回错误，不能用部分结果证明健康。
 - 基线发现不再把 Category 当作软件版本、上传/完成时间当作日志时间。现有归档未持久化真实运行版本、节点角色、日志覆盖时间及采集清单；这些信息未核验时 is_comparable=false，需补采核验后人工选择，不能自动宣称健康或完整。
-- internal/ai 的旧工具注册表仍与诊断 Job 目录不同；以上新增契约针对诊断 Job，各入口只以实际下发工具为准。
+- 诊断 Job、归档 Copilot、报告聊天、单文件聊天与单文件 Agent 下钻共用 internal/diagnostictools 的通用探查契约；各入口按权限、文件范围与运行环境下发可执行目录。归档图表和报告导航仍保留兼容工具。
+
+## AI 入口共享工具（2026-10-28）
+
+通用参数目录及严格 JSON 解码统一放在 `internal/diagnostictools`；`internal/diagnosis` 保留类型别名与兼容函数。Manager 的 `archiveEvidenceTool` / `structuredArchiveTool` 同时供 Job 和聊天使用，避免各自实现搜索、上下文、统计、差分与结构化查询。
+
+共享只读工具共 16 个：`list_tools`、`list_directory`、`find_files`、`search_logs`、`global_search`、`read_log_context`、`get_log_statistics`、`compare_files`、`compare_time_ranges`、`compare_scopes`、`list_metrics`、`query_metrics`、`resolve_entity`、`query_event_timeline`、`trace_request`、`search_diagnostic_knowledge`。知识版本过滤的准确参数为 `software_version`。
+
+- 归档/报告聊天在当前用户可访问的归档安全文件范围内探查；单文件聊天及单文件 Agent 只允许当前文件，不能通过 global、file_b 或目录差分扩大范围。
+- 每次执行重新校验用户状态、归档权限和精确文件范围；差分需要 diff:view。聊天每轮共享工具调用最多 30 次，单次执行最多 60 秒，原有模型轮次上限继续生效。错误不会回退为未经网关校验的本机读取。
+- 工具目录查询不下载文件；执行时才获取存储节点的准确文件目录。远端搜索、原文、统计和差分复用 Job 的 Worker 路由。远端 Worker 缺少 exact_file_paths 支持时拒绝诊断搜索。
+- 聊天暂不下发需要 Manager 本地输入的远端指标、实体、时间线及 Trace 解析工具，避免将 Worker 绝对路径误当作本机目录。以 list_tools 为准。
+- 聊天原文证据返回明确的 response anchors 并可转成 Copilot evidence.added 事件；不伪造持久化 Job 证据，不创建隐藏 Job 或租约。Job 继续使用原有证据持久化、覆盖统计与预算。
+- 黑板、专家互证、补采登记及全量分析记录等依赖 Job 状态的工具仍通过 Job 提供；原生物化/本机脚本工具仅由对应原生执行器提供。
+- 旧 read_log_window 与 search_archive_logs 调用在共享入口转换为标准参数；不兼容的多文件旧参数要求模型改用规范分页查询。归档节点、文件、图表、诊断报告及业务流程导航保持兼容。

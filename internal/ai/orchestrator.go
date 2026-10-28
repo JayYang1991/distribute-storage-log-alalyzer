@@ -578,6 +578,9 @@ func (co *CopilotOrchestrator) executeRunPipeline(
 		return true
 	}
 
+	if actor := InvestigationActor(ctx); actor != nil && (actor.IsAPIToken || actor.Role == model.RoleToken) {
+		currentUser = actor
+	}
 	env := &ToolEnvironment{
 		ArchiveID:        archive.ID,
 		ExtractDir:       archive.ExtractPath,
@@ -590,6 +593,13 @@ func (co *CopilotOrchestrator) executeRunPipeline(
 		CanAccessArchive: canAccessArchive,
 	}
 
+	if co.aiSvc != nil {
+		ctx = co.aiSvc.investigationContext(ctx, run.Username, archive.ID, "")
+	}
+	if prompt := investigationPrompt(ctx); prompt != "" {
+		systemPrompt = strings.Replace(systemPrompt, co.registry.GeneratePromptCatalog(), prompt, 1)
+		systemPrompt += "\nArchive navigation extensions: list_archive_files {name}, list_archive_charts {filter}, read_diagnosis_report {}, analyze_business_workflow {}.\n"
+	}
 	maxExploreTurns := 3
 	currentTurn := 0
 	conversationLog := co.conversationWithMemory(run.Username, archive.ID, req.Message)
@@ -656,7 +666,17 @@ func (co *CopilotOrchestrator) executeRunPipeline(
 		})
 
 		// 执行工具调用
-		toolRes := co.registry.Execute(ctx, env, actionName, actionInput)
+		toolRes := &model.ToolResult{}
+		sharedCtx := ctx
+		switch strings.ToLower(actionName) {
+		case "list_archive_nodes", "listarchivenodes", "list_archive_charts", "list_archive_files", "read_diagnosis_report", "analyze_business_workflow":
+			sharedCtx = context.WithValue(ctx, investigationKey{}, (*investigationSession)(nil))
+		}
+		if observation, handled := executeInvestigation(sharedCtx, actionName, actionInput); handled {
+			toolRes = investigationResult(observation)
+		} else {
+			toolRes = co.registry.Execute(ctx, env, actionName, actionInput)
+		}
 
 		// 若产出客观证据，下发 evidence.added
 		for _, ev := range toolRes.Evidence {

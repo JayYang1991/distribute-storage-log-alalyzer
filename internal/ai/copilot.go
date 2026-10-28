@@ -1119,11 +1119,11 @@ func (cm *CopilotManager) StreamCopilotChatForUser(
 		}
 
 		// 注入 SRE 工具箱协议说明 (若达到第 3 步则彻底移除 Tools 协议，引导输出最终结论)
-		if extractPath != "" {
+		if extractPath != "" || investigationPrompt(ctx) != "" {
 			if step < 3 {
-				sb.WriteString(RenderSREToolsPrompt(true))
+				sb.WriteString(renderSREToolsPrompt(ctx, true))
 			} else {
-				sb.WriteString(RenderSREToolsPrompt(false))
+				sb.WriteString(renderSREToolsPrompt(ctx, false))
 				sb.WriteString("\n【系统终局指令】已达到最大连续探针查证步数（3步）。请立即停止调用工具（严禁输出 Action），直接基于上述所有排查上下文与探针证据，输出最终清晰严谨的排查结论与处置方案。\n\n")
 			}
 		}
@@ -1219,7 +1219,7 @@ func (cm *CopilotManager) StreamCopilotChatForUser(
 
 		// 检查大模型是否发起了探针 Action 调用
 		actionMatch := reactActionRegex.FindStringSubmatch(outText)
-		if len(actionMatch) > 1 && extractPath != "" {
+		if len(actionMatch) > 1 && (extractPath != "" || investigationPrompt(ctx) != "") {
 			action := strings.TrimSpace(actionMatch[1])
 			actionInput := extractParamInput(outText)
 			thought := extractParamThought(outText)

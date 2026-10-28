@@ -200,6 +200,7 @@ func NewServer(cfg *config.Config, s *store.Store, staticFS http.FileSystem) *Se
 		}
 	}
 	if aiService != nil && aiService.GetOrchestrator() != nil {
+		aiService.SetArchiveInvestigator(&serverArchiveInvestigator{srv: srv})
 		aiService.GetOrchestrator().SetDiffService(&serverDiffAdapter{srv: srv})
 		aiService.GetOrchestrator().SetArchiveSearchService(&serverArchiveSearch{srv: srv})
 		aiService.GetOrchestrator().SetArchiveCatalogService(&serverArchiveCatalog{srv: srv})

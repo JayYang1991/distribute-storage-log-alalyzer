@@ -873,7 +873,7 @@ func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request
 	if analysisTimeout <= 0 {
 		analysisTimeout = 600 * time.Second
 	}
-	streamCtx, cancelStream := context.WithTimeout(r.Context(), analysisTimeout)
+	streamCtx, cancelStream := context.WithTimeout(ai.WithInvestigationActor(r.Context(), currentUser), analysisTimeout)
 	defer cancelStream()
 
 	// 联动服务停机 Context：若服务关闭，立即中止推演任务并释放所有槽位与资源 (无 Goroutine 泄漏)
@@ -1261,7 +1261,7 @@ func (s *Server) handleAISingleFileChat(w http.ResponseWriter, r *http.Request) 
 		})
 	}
 
-	err = s.aiSvc.StreamSingleFileChat(r.Context(), currentUser.Username, req, onChunk)
+	err = s.aiSvc.StreamSingleFileChat(ai.WithInvestigationActor(r.Context(), currentUser), currentUser.Username, req, onChunk)
 	if err != nil {
 		_ = streamer.WriteData(map[string]interface{}{
 			"type":  "error",
@@ -1318,7 +1318,7 @@ func (s *Server) handleAICopilotStream(w http.ResponseWriter, r *http.Request) {
 		"archive_id": archiveID,
 	})
 
-	err = s.aiSvc.StreamCopilotChatForUser(r.Context(), currentUser.Username, archiveID, message, func(chunk string) error {
+	err = s.aiSvc.StreamCopilotChatForUser(ai.WithInvestigationActor(r.Context(), currentUser), currentUser.Username, archiveID, message, func(chunk string) error {
 		return streamer.WriteData(map[string]interface{}{
 			"type":  "chunk",
 			"chunk": chunk,

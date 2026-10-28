@@ -185,6 +185,7 @@ func (r *AgentReActRunner) Execute(
 	runnerCtx, cancel := context.WithTimeout(ctx, time.Duration(r.cfg.TimeoutSec)*time.Second)
 	defer cancel()
 
+	systemPrompt += investigationPrompt(ctx)
 	currentHops := 0
 	conversationPrompt := basePrompt
 
@@ -441,197 +442,201 @@ func (r *AgentReActRunner) Execute(
 		var resolvedFile string
 		var linesMatched int
 
-		switch strings.ToLower(action) {
-		case "listarchivenodes":
-			// 轻量元数据查询，不消耗 Hop 额度
-			obs, listErr := ListArchiveNodes(r.cfg.ArchivePath, r.cfg.Index)
-			if listErr != nil {
-				observation = fmt.Sprintf("[Observation Error: %v]", listErr)
-			} else {
-				observation = obs
-			}
-
-		case "querypeerlog":
-			// 解析 JSON 参数
-			var params struct {
-				Target    string `json:"target"`
-				Timestamp string `json:"timestamp"`
-				WindowSec int    `json:"window_sec"`
-				Keyword   string `json:"keyword"`
-			}
-			if err := json.Unmarshal([]byte(actionInputRaw), &params); err != nil {
-				// 容错: 尝试简易键值解析
-				params.Target = extractParamVal(actionInputRaw, "target")
-				params.Timestamp = extractParamVal(actionInputRaw, "timestamp")
-				params.Keyword = extractParamVal(actionInputRaw, "keyword")
-			}
-
-			targetNode = params.Target
-
-			// 环路防御 (Cycle Prevention): 避免 A -> B -> A 重复下钻
-			if r.visitedTargets[strings.ToLower(targetNode)] {
-				observation = fmt.Sprintf("[Observation: 目标 [%s] 此前已探查过。请避免重复下钻同一节点，转为基于已有线索综合分析或探查其他关联节点。]", targetNode)
-			} else {
-				r.visitedTargets[strings.ToLower(targetNode)] = true
-
-				res, qErr := QueryPeerLog(
-					r.cfg.ArchivePath,
-					r.cfg.Index,
-					params.Target,
-					params.Timestamp,
-					params.WindowSec,
-					params.Keyword,
-					r.cfg.PreferredComponent,
-					r.cfg.ArchiveID,
-				)
-
-				if qErr != nil {
-					observation = fmt.Sprintf("[Observation Error: %v]", qErr)
+		if shared, handled := executeInvestigation(runnerCtx, action, actionInputRaw); handled {
+			observation = shared
+		} else {
+			switch strings.ToLower(action) {
+			case "listarchivenodes":
+				// 轻量元数据查询，不消耗 Hop 额度
+				obs, listErr := ListArchiveNodes(r.cfg.ArchivePath, r.cfg.Index)
+				if listErr != nil {
+					observation = fmt.Sprintf("[Observation Error: %v]", listErr)
 				} else {
-					observation = res.Observation
-					resolvedFile = res.ResolvedFile
-					linesMatched = len(res.MatchedLines)
-					r.visitedFiles[strings.ToLower(res.ResolvedFile)] = true
-
-					// 沉淀物理证据链
-					if len(res.Evidences) > 0 {
-						r.peerEvidences = append(r.peerEvidences, res.Evidences...)
-					}
+					observation = obs
 				}
 
-				// 扣减实质下钻 Hop 计数
-				currentHops++
-			}
+			case "querypeerlog":
+				// 解析 JSON 参数
+				var params struct {
+					Target    string `json:"target"`
+					Timestamp string `json:"timestamp"`
+					WindowSec int    `json:"window_sec"`
+					Keyword   string `json:"keyword"`
+				}
+				if err := json.Unmarshal([]byte(actionInputRaw), &params); err != nil {
+					// 容错: 尝试简易键值解析
+					params.Target = extractParamVal(actionInputRaw, "target")
+					params.Timestamp = extractParamVal(actionInputRaw, "timestamp")
+					params.Keyword = extractParamVal(actionInputRaw, "keyword")
+				}
 
-		case "search_archive_logs", "searcharchivelogs":
-			var params struct {
-				Keyword    string `json:"keyword"`
-				Level      string `json:"level"`
-				FilePath   string `json:"file_path"`
-				StartTime  string `json:"start_time"`
-				EndTime    string `json:"end_time"`
-				IsRegex    bool   `json:"is_regex"`
-				MaxResults int    `json:"max_results"`
-			}
-			if err := json.Unmarshal([]byte(actionInputRaw), &params); err != nil {
-				params.Keyword = extractParamVal(actionInputRaw, "keyword")
-				params.Level = extractParamVal(actionInputRaw, "level")
-				params.FilePath = extractParamVal(actionInputRaw, "file_path")
-			}
-			targetNode = params.FilePath
-			if targetNode == "" {
-				targetNode = params.Keyword
-			}
-			obs, sErr := SearchArchiveLogs(runnerCtx, r.cfg.ArchivePath, params.Keyword, params.Level, params.FilePath, params.StartTime, params.EndTime, params.IsRegex, params.MaxResults)
-			if sErr != nil {
-				observation = fmt.Sprintf("[Observation Error: %v]", sErr)
-			} else {
-				observation = obs
-				linesMatched = strings.Count(obs, "[出处:")
+				targetNode = params.Target
+
+				// 环路防御 (Cycle Prevention): 避免 A -> B -> A 重复下钻
+				if r.visitedTargets[strings.ToLower(targetNode)] {
+					observation = fmt.Sprintf("[Observation: 目标 [%s] 此前已探查过。请避免重复下钻同一节点，转为基于已有线索综合分析或探查其他关联节点。]", targetNode)
+				} else {
+					r.visitedTargets[strings.ToLower(targetNode)] = true
+
+					res, qErr := QueryPeerLog(
+						r.cfg.ArchivePath,
+						r.cfg.Index,
+						params.Target,
+						params.Timestamp,
+						params.WindowSec,
+						params.Keyword,
+						r.cfg.PreferredComponent,
+						r.cfg.ArchiveID,
+					)
+
+					if qErr != nil {
+						observation = fmt.Sprintf("[Observation Error: %v]", qErr)
+					} else {
+						observation = res.Observation
+						resolvedFile = res.ResolvedFile
+						linesMatched = len(res.MatchedLines)
+						r.visitedFiles[strings.ToLower(res.ResolvedFile)] = true
+
+						// 沉淀物理证据链
+						if len(res.Evidences) > 0 {
+							r.peerEvidences = append(r.peerEvidences, res.Evidences...)
+						}
+					}
+
+					// 扣减实质下钻 Hop 计数
+					currentHops++
+				}
+
+			case "search_archive_logs", "searcharchivelogs":
+				var params struct {
+					Keyword    string `json:"keyword"`
+					Level      string `json:"level"`
+					FilePath   string `json:"file_path"`
+					StartTime  string `json:"start_time"`
+					EndTime    string `json:"end_time"`
+					IsRegex    bool   `json:"is_regex"`
+					MaxResults int    `json:"max_results"`
+				}
+				if err := json.Unmarshal([]byte(actionInputRaw), &params); err != nil {
+					params.Keyword = extractParamVal(actionInputRaw, "keyword")
+					params.Level = extractParamVal(actionInputRaw, "level")
+					params.FilePath = extractParamVal(actionInputRaw, "file_path")
+				}
+				targetNode = params.FilePath
+				if targetNode == "" {
+					targetNode = params.Keyword
+				}
+				obs, sErr := SearchArchiveLogs(runnerCtx, r.cfg.ArchivePath, params.Keyword, params.Level, params.FilePath, params.StartTime, params.EndTime, params.IsRegex, params.MaxResults)
+				if sErr != nil {
+					observation = fmt.Sprintf("[Observation Error: %v]", sErr)
+				} else {
+					observation = obs
+					linesMatched = strings.Count(obs, "[出处:")
+					resolvedFile = params.FilePath
+					currentHops++
+				}
+
+			case "analyze_log_clusters", "analyzelogclusters":
+				var params struct {
+					FilePath string `json:"file_path"`
+					Level    string `json:"level"`
+					TopK     int    `json:"top_k"`
+					MaxLines int    `json:"max_lines"`
+				}
+				if err := json.Unmarshal([]byte(actionInputRaw), &params); err != nil {
+					params.FilePath = extractParamVal(actionInputRaw, "file_path")
+					params.Level = extractParamVal(actionInputRaw, "level")
+				}
+				if params.FilePath == "" {
+					params.FilePath = r.cfg.PrimaryRelPath
+				}
+				targetNode = params.FilePath
 				resolvedFile = params.FilePath
-				currentHops++
-			}
+				obs, cErr := AnalyzeLogClusters(runnerCtx, r.cfg.ArchivePath, params.FilePath, params.Level, params.TopK, params.MaxLines)
+				if cErr != nil {
+					observation = fmt.Sprintf("[Observation Error: %v]", cErr)
+				} else {
+					observation = obs
+					linesMatched = strings.Count(obs, "模式模板:")
+					currentHops++
+				}
 
-		case "analyze_log_clusters", "analyzelogclusters":
-			var params struct {
-				FilePath string `json:"file_path"`
-				Level    string `json:"level"`
-				TopK     int    `json:"top_k"`
-				MaxLines int    `json:"max_lines"`
-			}
-			if err := json.Unmarshal([]byte(actionInputRaw), &params); err != nil {
-				params.FilePath = extractParamVal(actionInputRaw, "file_path")
-				params.Level = extractParamVal(actionInputRaw, "level")
-			}
-			if params.FilePath == "" {
-				params.FilePath = r.cfg.PrimaryRelPath
-			}
-			targetNode = params.FilePath
-			resolvedFile = params.FilePath
-			obs, cErr := AnalyzeLogClusters(runnerCtx, r.cfg.ArchivePath, params.FilePath, params.Level, params.TopK, params.MaxLines)
-			if cErr != nil {
-				observation = fmt.Sprintf("[Observation Error: %v]", cErr)
-			} else {
-				observation = obs
-				linesMatched = strings.Count(obs, "模式模板:")
-				currentHops++
-			}
+			case "get_log_timeseries", "getlogtimeseries":
+				var params struct {
+					FilePath  string `json:"file_path"`
+					Level     string `json:"level"`
+					StartTime string `json:"start_time"`
+					EndTime   string `json:"end_time"`
+					Buckets   int    `json:"buckets"`
+				}
+				if err := json.Unmarshal([]byte(actionInputRaw), &params); err != nil {
+					params.FilePath = extractParamVal(actionInputRaw, "file_path")
+					params.Level = extractParamVal(actionInputRaw, "level")
+				}
+				if params.FilePath == "" {
+					params.FilePath = r.cfg.PrimaryRelPath
+				}
+				targetNode = params.FilePath
+				resolvedFile = params.FilePath
+				obs, tErr := GetLogTimeSeries(runnerCtx, r.cfg.ArchivePath, params.FilePath, params.Level, params.StartTime, params.EndTime, params.Buckets)
+				if tErr != nil {
+					observation = fmt.Sprintf("[Observation Error: %v]", tErr)
+				} else {
+					observation = obs
+					linesMatched = strings.Count(obs, "条 (ERROR:")
+					currentHops++
+				}
 
-		case "get_log_timeseries", "getlogtimeseries":
-			var params struct {
-				FilePath  string `json:"file_path"`
-				Level     string `json:"level"`
-				StartTime string `json:"start_time"`
-				EndTime   string `json:"end_time"`
-				Buckets   int    `json:"buckets"`
-			}
-			if err := json.Unmarshal([]byte(actionInputRaw), &params); err != nil {
-				params.FilePath = extractParamVal(actionInputRaw, "file_path")
-				params.Level = extractParamVal(actionInputRaw, "level")
-			}
-			if params.FilePath == "" {
-				params.FilePath = r.cfg.PrimaryRelPath
-			}
-			targetNode = params.FilePath
-			resolvedFile = params.FilePath
-			obs, tErr := GetLogTimeSeries(runnerCtx, r.cfg.ArchivePath, params.FilePath, params.Level, params.StartTime, params.EndTime, params.Buckets)
-			if tErr != nil {
-				observation = fmt.Sprintf("[Observation Error: %v]", tErr)
-			} else {
-				observation = obs
-				linesMatched = strings.Count(obs, "条 (ERROR:")
-				currentHops++
-			}
+			case "read_log_window", "readlogwindow":
+				var params struct {
+					FilePath  string `json:"file_path"`
+					StartLine int    `json:"start_line"`
+					EndLine   int    `json:"end_line"`
+				}
+				if err := json.Unmarshal([]byte(actionInputRaw), &params); err != nil {
+					params.FilePath = extractParamVal(actionInputRaw, "file_path")
+				}
+				if params.FilePath == "" {
+					params.FilePath = r.cfg.PrimaryRelPath
+				}
+				targetNode = params.FilePath
+				resolvedFile = params.FilePath
+				obs, rErr := ReadLogWindow(r.cfg.ArchivePath, params.FilePath, params.StartLine, params.EndLine)
+				if rErr != nil {
+					observation = fmt.Sprintf("[Observation Error: %v]", rErr)
+				} else {
+					observation = obs
+					linesMatched = strings.Count(obs, "\n")
+					currentHops++
+				}
 
-		case "read_log_window", "readlogwindow":
-			var params struct {
-				FilePath  string `json:"file_path"`
-				StartLine int    `json:"start_line"`
-				EndLine   int    `json:"end_line"`
-			}
-			if err := json.Unmarshal([]byte(actionInputRaw), &params); err != nil {
-				params.FilePath = extractParamVal(actionInputRaw, "file_path")
-			}
-			if params.FilePath == "" {
-				params.FilePath = r.cfg.PrimaryRelPath
-			}
-			targetNode = params.FilePath
-			resolvedFile = params.FilePath
-			obs, rErr := ReadLogWindow(r.cfg.ArchivePath, params.FilePath, params.StartLine, params.EndLine)
-			if rErr != nil {
-				observation = fmt.Sprintf("[Observation Error: %v]", rErr)
-			} else {
-				observation = obs
-				linesMatched = strings.Count(obs, "\n")
-				currentHops++
-			}
+			case "search_log_pattern", "searchlogpattern":
+				var params struct {
+					FilePath   string `json:"file_path"`
+					Pattern    string `json:"pattern"`
+					MaxMatches int    `json:"max_matches"`
+				}
+				if err := json.Unmarshal([]byte(actionInputRaw), &params); err != nil {
+					params.FilePath = extractParamVal(actionInputRaw, "file_path")
+					params.Pattern = extractParamVal(actionInputRaw, "pattern")
+				}
+				if params.FilePath == "" {
+					params.FilePath = r.cfg.PrimaryRelPath
+				}
+				targetNode = params.FilePath
+				resolvedFile = params.FilePath
+				obs, sErr := SearchLogPattern(runnerCtx, r.cfg.ArchivePath, params.FilePath, params.Pattern, params.MaxMatches)
+				if sErr != nil {
+					observation = fmt.Sprintf("[Observation Error: %v]", sErr)
+				} else {
+					observation = obs
+					linesMatched = strings.Count(obs, "L")
+					currentHops++
+				}
 
-		case "search_log_pattern", "searchlogpattern":
-			var params struct {
-				FilePath   string `json:"file_path"`
-				Pattern    string `json:"pattern"`
-				MaxMatches int    `json:"max_matches"`
+			default:
+				observation = fmt.Sprintf("[Observation: 未知工具名称 [%s]。可用工具包括 QueryPeerLog, ListArchiveNodes, search_archive_logs, analyze_log_clusters, get_log_timeseries, read_log_window, search_log_pattern。]", action)
 			}
-			if err := json.Unmarshal([]byte(actionInputRaw), &params); err != nil {
-				params.FilePath = extractParamVal(actionInputRaw, "file_path")
-				params.Pattern = extractParamVal(actionInputRaw, "pattern")
-			}
-			if params.FilePath == "" {
-				params.FilePath = r.cfg.PrimaryRelPath
-			}
-			targetNode = params.FilePath
-			resolvedFile = params.FilePath
-			obs, sErr := SearchLogPattern(runnerCtx, r.cfg.ArchivePath, params.FilePath, params.Pattern, params.MaxMatches)
-			if sErr != nil {
-				observation = fmt.Sprintf("[Observation Error: %v]", sErr)
-			} else {
-				observation = obs
-				linesMatched = strings.Count(obs, "L")
-				currentHops++
-			}
-
-		default:
-			observation = fmt.Sprintf("[Observation: 未知工具名称 [%s]。可用工具包括 QueryPeerLog, ListArchiveNodes, search_archive_logs, analyze_log_clusters, get_log_timeseries, read_log_window, search_log_pattern。]", action)
 		}
 
 		durationMs := time.Since(hopStart).Milliseconds()

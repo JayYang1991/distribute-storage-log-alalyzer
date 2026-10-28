@@ -52,7 +52,7 @@ func (s *Server) handleCopilotRuns(w http.ResponseWriter, r *http.Request) {
 		idempotencyKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
 
 		// 2. 使用服务生命周期上下文派生后台任务，避免 HTTP 201 写回后连接结束中断任务
-		run, isExisting, err := orchestrator.CreateAndStartRunWithOptions(s.ServerContext(), currentUser.Username, req, idempotencyKey)
+		run, isExisting, err := orchestrator.CreateAndStartRunWithOptions(ai.WithInvestigationActor(s.ServerContext(), currentUser), currentUser.Username, req, idempotencyKey)
 		if err != nil {
 			if errors.Is(err, ai.ErrIdempotencyConflict) {
 				http.Error(w, err.Error(), http.StatusConflict)

@@ -810,6 +810,9 @@ func ExecuteSRETool(
 	action string,
 	actionInput string,
 ) string {
+	if observation, handled := executeInvestigation(ctx, action, actionInput); handled {
+		return observation
+	}
 	cleanAction := strings.ToLower(strings.TrimSpace(action))
 
 	switch cleanAction {
