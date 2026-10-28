@@ -32,3 +32,7 @@
 ## 限制
 
 沿用现有文本代理协议：客户端消费目标 SSE，完成后回传整段响应，不是逐 token 跨客户端透传；首字时间反映完整响应返回时间。Manager 不从远端执行器拉取模型元数据，目标上下文上限建议显式填写。代理仍限 standalone Manager，重启不恢复在途任务。此实现不是通用 HTTP/CONNECT 代理；支持应用现有的模型文本推理请求。
+
+## 远端并发提交整合
+
+首次推送因远端 main 已有 cad37c3（小队调度 UI 调整）而被拒绝。审查该提交的 index.html 与 multi_agent.js 实际差异后，使用普通 merge 保留双方提交，无强推或历史改写。合并后重新通过严格 JS 检查、模型配置前端回归、test_multi_agent_admin.js、test_squad_archive.js、go test ./internal/web、Manager 构建及差异检查。

@@ -3055,10 +3055,10 @@
               </div>
             </div>
 
-            <!-- 新任务录入卡片 (支持派发给指定小队或 SRE 全局推演) -->
+            <!-- 新任务录入卡片 (纯小队驱动调度模式) -->
             <div id="ma-new-diagnosis-card" class="card" style="display: none; margin-bottom: 14px; border: 1px solid rgba(99, 102, 241, 0.4); background: rgba(99, 102, 241, 0.03); flex-shrink: 0;">
               <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; padding: 10px 14px;">
-                <h4 class="card-title" id="ma-new-card-title" style="color: var(--primary-color); font-size: 13px; margin: 0;">🚀 发起 SRE 多 Agent 协同推演或派发指定小队</h4>
+                <h4 class="card-title" id="ma-new-card-title" style="color: var(--primary-color); font-size: 13px; margin: 0;">🚀 发起小队协同任务</h4>
                 <button type="button" class="btn btn-secondary btn-xs" onclick="app.toggleNewDiagnosisForm(false)">✖ 收起</button>
               </div>
               <div class="card-body" style="padding: 12px 14px;">
@@ -3077,12 +3077,11 @@
                   <div style="background: rgba(99, 102, 241, 0.06); padding: 8px 12px; border-radius: var(--radius-sm); border: 1px solid rgba(99, 102, 241, 0.2);">
                     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
                       <label style="font-size: 12px; font-weight: 600; color: var(--text-primary); margin: 0; display: flex; align-items: center; gap: 6px;">
-                        <span>🎯 任务执行主体 / 派发指定小队 <span style="color: #f87171;">*</span></span>
+                        <span>🎯 任务执行小队 <span style="color: #f87171;">*</span></span>
                       </label>
-                      <span id="ma-dispatch-mode-tip" style="font-size: 11px; font-weight: 500; color: #818cf8;">🤖 SRE 全局智能分诊</span>
+                      <span id="ma-dispatch-mode-tip" style="font-size: 11px; font-weight: 500; color: #818cf8;">👥 选择执行小队</span>
                     </div>
                     <select id="ma-dispatch-target" class="form-control" onchange="app.onDispatchTargetChange()" style="width: 100%; font-size: 13px; font-weight: 500;">
-                      <option value="sre">🤖 SRE 全局多 Agent 智能协同诊断 (默认结合日志特征与各领域专家分工自动分诊)</option>
                       <!-- JS 动态填充已配置的小队 -->
                     </select>
                   </div>
@@ -3093,7 +3092,7 @@
                       <span>
                         <span id="ma-symptom-label-icon">🚨</span> <span id="ma-symptom-label-text">故障现象描述 / 任务目标</span> <span style="color: #f87171;">*</span>
                       </span>
-                      <span id="ma-dispatch-symptom-hint" style="font-size: 11px; font-weight: normal; color: var(--text-dim);">(SRE 智能体将根据您描述的具体现象，自动分析并调度分发给各专业领域 Agent)</span>
+                      <span id="ma-dispatch-symptom-hint" style="font-size: 11px; font-weight: normal; color: var(--text-dim);">(任务将派发给所选小队，根据其工作流模式自动规划与协同执行)</span>
                     </label>
                     <textarea id="wf-ai-symptom-input" class="form-control" rows="3" placeholder="例如：写入请求出现大量超时，部分存储节点磁盘 I/O 延迟突增，元数据服务响应缓慢..." style="width: 100%; font-size: 13px; resize: vertical; line-height: 1.5; margin-top: 4px;"></textarea>
                   </div>
@@ -3304,9 +3303,9 @@
               </div>
               <div style="width: 170px;">
                 <select id="ma-history-filter-type" class="form-control" onchange="app.filterMultiAgentHistoryTable()" style="font-size: 12px; padding: 5px 10px;">
-                  <option value="all">全部类型 (SRE + 小队)</option>
-                  <option value="diagnosis">🤖 SRE 协同诊断</option>
-                  <option value="squad">👥 指定小队任务</option>
+                  <option value="all">全部任务记录</option>
+                  <option value="squad">👥 小队任务</option>
+                  <option value="diagnosis">📋 诊断任务</option>
                 </select>
               </div>
               <div style="width: 140px;">
@@ -5655,7 +5654,7 @@
             </div>
           </div>
           <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px;">
-            <button type="button" class="btn btn-primary btn-sm" id="btn-start-modal-sre-diagnosis" onclick="app.createMultiAgentDiagnosis()">🚀 启动 SRE 协同诊断</button>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-start-modal-sre-diagnosis" onclick="app.createMultiAgentDiagnosis()">🚀 发起小队任务</button>
             <button type="button" class="btn btn-secondary btn-sm" onclick="app.openMultiAgentCenter()">📊 诊断任务中心</button>
           </div>
         </div>
@@ -5664,7 +5663,7 @@
         <div id="wf-ai-status-banner" style="display: none; justify-content: space-between; align-items: center; padding: 8px 12px; background: rgba(99, 102, 241, 0.08); border-radius: var(--radius-sm); border: 1px solid rgba(99, 102, 241, 0.2); font-size: 12px;">
           <div style="display: flex; align-items: center; gap: 8px;">
             <div class="ai-streaming-cursor" style="display: inline-block;"></div>
-            <span id="wf-ai-status-text" style="color: #818cf8; font-weight: 500;">准备启动 SRE 协同推演...</span>
+            <span id="wf-ai-status-text" style="color: #818cf8; font-weight: 500;">准备启动协同任务...</span>
           </div>
           <span id="wf-ai-model-badge" class="badge" style="background: rgba(99, 102, 241, 0.2); color: #818cf8;">-</span>
         </div>
