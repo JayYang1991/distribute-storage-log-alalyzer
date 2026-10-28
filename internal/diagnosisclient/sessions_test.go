@@ -107,7 +107,17 @@ func runNativeSessionHelper(kind string) int {
 	return 0
 }
 
+func disableNativeHelperExitDelay(t *testing.T) {
+	t.Helper()
+	// The supervisor and fake CLI both re-exec this race-instrumented binary.
+	// Their default one-second exit sleeps otherwise exhaust the two-second
+	// Claude version probe even though the helper has already returned a version.
+	// Keep race detection enabled; remove only the child processes' exit delay.
+	t.Setenv("GORACE", strings.TrimSpace(os.Getenv("GORACE")+" atexit_sleep_ms=0"))
+}
+
 func TestNativeIssueSessions(t *testing.T) {
+	disableNativeHelperExitDelay(t)
 	for _, kind := range []string{"codex", "claude", "opencode"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Setenv("TEST_EXECUTOR_HELPER", "session-"+kind)
@@ -276,6 +286,7 @@ func TestClaudeIssueProjectVersion(t *testing.T) {
 }
 
 func TestRemoteClientUsesNativeSessionLoop(t *testing.T) {
+	disableNativeHelperExitDelay(t)
 	for _, kind := range []string{"codex", "claude", "opencode"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Setenv("TEST_EXECUTOR_HELPER", "session-"+kind)
