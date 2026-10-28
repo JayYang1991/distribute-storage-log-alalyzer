@@ -403,11 +403,11 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		if printTimeoutSec < 600 {
 			printTimeoutSec = 600
 		}
-		args = []string{"--input-format", "stream-json", "--output-format", "stream-json", "--print=", "--print-timeout", fmt.Sprintf("%ds", printTimeoutSec)}
+		args = []string{"--input-format", "stream-json", "--output-format", "stream-json", "--print=", "--print-timeout", fmt.Sprintf("%ds", printTimeoutSec), "--disable-slash-commands"}
 		if e.Model.Model != "" {
 			args = append(args, "--model", e.Model.Model)
 		}
-		content := "PLATFORM TRANSPORT CONTRACT: Return your answer as text, or exactly one platform JSON tool/result envelope when requested. Do not invoke AGY built-in tools (including finish, shell, web, file tools, or subagents). Use the platform JSON tool protocol for diagnostic tools; the platform will execute it and provide the result in the next turn. Do not end with an empty response.\n\n" + system + "\n\nTask:\n" + prompt
+		content := "PLATFORM TRANSPORT CONTRACT: Return your answer strictly as plain text containing exactly one platform JSON tool or result envelope. You must NOT invoke any AGY native tools, functions, or subagents (including finish, shell, web, view_file, grep_search, write_to_file, etc.). NEVER make native function calls. Use the platform JSON tool protocol for diagnostic tools; the platform will execute it and provide the result in the next turn. Do not end with an empty response.\n\n" + system + "\n\nTask:\n" + prompt
 		if proxy, _ := ctx.Value(modelProxyContextKey{}).(bool); proxy {
 			content = "PLATFORM TEXT-ONLY MODEL PROXY: Return the requested answer directly. Do not invoke AGY native tools, shell, browser, web, files, finish, or subagents. No native tool permissions or archive files are granted in this call. All evidence available to this response is in the supplied context. If context requests a platform tool, return its prescribed JSON action for the platform to execute instead of invoking AGY tools.\n\n" + content
 		}

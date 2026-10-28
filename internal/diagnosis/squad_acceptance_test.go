@@ -303,3 +303,86 @@ func TestSquadDiagnosticWorkflow_QualityGates(t *testing.T) {
 		t.Fatalf("expected acceptance status passed, got %s", j.Acceptance.Status)
 	}
 }
+
+func TestSquadAcceptanceEvidenceAutoInheritance(t *testing.T) {
+	cfg := squadConfig()
+	j, err := NewSquadJobWithArchive("admin", "Investigate storage timeout", "node-c storage failure", "delivery", "arc-1", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Squad.WorkflowType = "diagnostic"
+	j.Squad.DiagnosticCfg = &model.SquadDiagnosticConfig{
+		EnableEvidenceGate:       true,
+		EnableTemporalCausalGate: false,
+	}
+
+	leadRun := squadClaim(t, j)
+	plan := acceptancePlan()
+	if err := Complete(j, leadRun.ID, leadRun.RuntimeID, plan, 0, time.Now()); err != nil {
+		t.Fatalf("planning failed: %v", err)
+	}
+
+	// 1. Dispatch stage to worker
+	leadDispatchRun := squadClaim(t, j)
+	dispatch := squadResult("dispatch")
+	dispatch.Assignments = []model.SquadAssignment{
+		{RequestID: "req-store", AgentID: "worker", Title: "Investigate disk", Instructions: "Inspect node-c storage log"},
+	}
+	if err := Complete(j, leadDispatchRun.ID, leadDispatchRun.RuntimeID, dispatch, 0, time.Now()); err != nil {
+		t.Fatalf("dispatch failed: %v", err)
+	}
+
+	// Find the created member stage
+	var memberIssue *model.DiagnosisIssue
+	for idx := range j.Issues {
+		if j.Issues[idx].Kind == "squad_member" {
+			memberIssue = &j.Issues[idx]
+			break
+		}
+	}
+	if memberIssue == nil {
+		t.Fatal("expected member issue to be created")
+	}
+
+	// Worker claims and finishes stage, collecting physical log evidence
+	memberRun := squadClaim(t, j)
+	memberFinding := squadResult("complete")
+	memberFinding.Report = "Found disk read timeout at 2026-10-28 10:00:00"
+	evDisk := model.DiagnosisEvidence{
+		ID:        "ev-disk-timeout-001",
+		IssueID:   memberIssue.ID,
+		File:      "node-c/storage.log",
+		LineStart: 12,
+		LineEnd:   12,
+		Content:   "2026-10-28 10:00:00 [ERROR] disk read timeout",
+		Verified:  true,
+	}
+	j.Evidence = append(j.Evidence, evDisk)
+	if err := Complete(j, memberRun.ID, memberRun.RuntimeID, memberFinding, 0, time.Now()); err != nil {
+		t.Fatalf("member complete failed: %v", err)
+	}
+
+	// Now leader resumes for final review
+	leadReviewRun := squadClaim(t, j)
+	finalCheck := squadResult("complete")
+	finalCheck.Report = "Synthesized root cause: disk timeout confirmed by storage specialist"
+	finalCheck.AcceptanceChecks = []model.SquadAcceptanceCheck{
+		{
+			CriterionID:      "C1",
+			Status:           "passed",
+			Reason:           "Verified via member stage findings",
+			EvidenceIssueIDs: []string{memberIssue.ID},
+			// EvidenceIDs left empty: must auto-inherit from memberIssue.ID
+		},
+	}
+
+	if err := Complete(j, leadReviewRun.ID, leadReviewRun.RuntimeID, finalCheck, 0, time.Now()); err != nil {
+		t.Fatalf("expected auto-inheritance of EvidenceIDs from member issue, but got: %v", err)
+	}
+	if j.Acceptance.Status != "passed" {
+		t.Fatalf("expected acceptance status passed, got %s", j.Acceptance.Status)
+	}
+	if len(j.Acceptance.Checks) == 0 || len(j.Acceptance.Checks[0].EvidenceIDs) == 0 || j.Acceptance.Checks[0].EvidenceIDs[0] != "ev-disk-timeout-001" {
+		t.Fatalf("expected check to retain inherited EvidenceID ev-disk-timeout-001, got %+v", j.Acceptance.Checks)
+	}
+}

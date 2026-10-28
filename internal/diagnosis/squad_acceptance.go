@@ -13,7 +13,7 @@ import (
 
 var acceptanceID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
-func validateSquadAcceptance(j *model.DiagnosisJob, i *model.DiagnosisIssue, f model.DiagnosisFinding) error {
+func validateSquadAcceptance(j *model.DiagnosisJob, i *model.DiagnosisIssue, f *model.DiagnosisFinding) error {
 	if i.Kind != "squad_leader" {
 		if f.WorkflowAction == "plan" || len(f.AcceptanceCriteria) > 0 || len(f.AcceptanceChecks) > 0 {
 			return errors.New("只有队长可以生成标准或提交任务验收")
@@ -68,7 +68,8 @@ func validateSquadAcceptance(j *model.DiagnosisJob, i *model.DiagnosisIssue, f m
 		evMap[j.Evidence[idx].ID] = &j.Evidence[idx]
 	}
 	seen := map[string]bool{}
-	for _, c := range f.AcceptanceChecks {
+	for idx := range f.AcceptanceChecks {
+		c := &f.AcceptanceChecks[idx]
 		if !known[c.CriterionID] || seen[c.CriterionID] || strings.TrimSpace(c.Reason) == "" || len(c.Reason) > 4000 || len(c.EvidenceIssueIDs) > 16 {
 			return errors.New("验收结论必须引用有效且不重复的标准 ID、提供理由并符合长度限制")
 		}
@@ -80,6 +81,25 @@ func validateSquadAcceptance(j *model.DiagnosisJob, i *model.DiagnosisIssue, f m
 			return errors.New("通过的验收项必须提供阶段交付依据")
 		}
 		if isDiagnostic && diagCfg.EnableEvidenceGate && c.Status == "passed" {
+			if len(c.EvidenceIDs) == 0 {
+				// Inherit verified log evidence from cited completed stages and/or leader issue
+				for _, issueID := range c.EvidenceIssueIDs {
+					for _, ev := range j.Evidence {
+						if ev.IssueID == issueID && ev.ID != "" && ev.File != "" {
+							if !containsString(c.EvidenceIDs, ev.ID) {
+								c.EvidenceIDs = append(c.EvidenceIDs, ev.ID)
+							}
+						}
+					}
+				}
+				for _, ev := range j.Evidence {
+					if ev.IssueID == i.ID && ev.ID != "" && ev.File != "" {
+						if !containsString(c.EvidenceIDs, ev.ID) {
+							c.EvidenceIDs = append(c.EvidenceIDs, ev.ID)
+						}
+					}
+				}
+			}
 			if len(c.EvidenceIDs) == 0 {
 				return fmt.Errorf("反幻觉门禁拦截：专业日志诊断流程下，通过的验收项 %s 必须提供至少一条经过平台校验的物理日志证据（EvidenceID）", c.CriterionID)
 			}
@@ -168,7 +188,7 @@ func validateSquadAcceptance(j *model.DiagnosisJob, i *model.DiagnosisIssue, f m
 	return nil
 }
 
-func applySquadAcceptance(j *model.DiagnosisJob, i *model.DiagnosisIssue, f model.DiagnosisFinding) {
+func applySquadAcceptance(j *model.DiagnosisJob, i *model.DiagnosisIssue, f *model.DiagnosisFinding) {
 	if j.Acceptance == nil || i.Kind != "squad_leader" {
 		return
 	}

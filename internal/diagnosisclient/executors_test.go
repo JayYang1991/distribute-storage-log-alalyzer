@@ -142,6 +142,19 @@ func TestMain(m *testing.M) {
 					os.Exit(15)
 				}
 			}
+			if os.Getenv("EXPECT_DISABLE_SLASH_COMMANDS") == "1" {
+				found := false
+				for _, a := range os.Args {
+					if a == "--disable-slash-commands" {
+						found = true
+						break
+					}
+				}
+				if !found {
+					fmt.Fprintf(os.Stderr, "expected --disable-slash-commands in args, got %v\n", os.Args)
+					os.Exit(16)
+				}
+			}
 			payload, _ := json.Marshal(map[string]any{"event": "result", "result": map[string]string{"status": "SUCCESS", "response": answer}})
 			fmt.Println(string(payload))
 		case "opencode-quota":
@@ -329,6 +342,23 @@ func TestAgyExecutor_PrintTimeoutMatchesTurnBudget(t *testing.T) {
 	ans, err := c.commandComplete(context.Background(), Executor{ID: "agy", Kind: "agy", Command: exe}, "test-role", "test-task")
 	if err != nil {
 		t.Fatalf("expected agy completion with 7200s print timeout, got error: %v", err)
+	}
+	if !strings.Contains(ans, "insufficient") {
+		t.Fatalf("unexpected answer: %s", ans)
+	}
+}
+
+func TestAgyExecutor_DisableSlashCommandsFlag(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TEST_EXECUTOR_HELPER", "agy")
+	t.Setenv("EXPECT_DISABLE_SLASH_COMMANDS", "1")
+	c := Client{WorkDir: t.TempDir()}
+	ans, err := c.commandComplete(context.Background(), Executor{ID: "agy", Kind: "agy", Command: exe}, "test-role", "test-task")
+	if err != nil {
+		t.Fatalf("expected agy completion with --disable-slash-commands flag, got error: %v", err)
 	}
 	if !strings.Contains(ans, "insufficient") {
 		t.Fatalf("unexpected answer: %s", ans)

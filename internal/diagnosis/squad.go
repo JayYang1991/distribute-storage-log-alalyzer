@@ -172,6 +172,7 @@ type SquadTaskView struct {
 	Report       string   `json:"report,omitempty"`
 	Error        string   `json:"error,omitempty"`
 	Truncated    bool     `json:"truncated,omitempty"`
+	EvidenceIDs  []string `json:"evidence_ids,omitempty"`
 }
 
 type SquadContext struct {
@@ -204,6 +205,11 @@ func MakeSquadTask(j *model.DiagnosisJob, r model.DiagnosisRun, t Task) Task {
 	configureSquadLogInputs(j, Issue(j, r.IssueID), &t)
 	t.HumanGuidance = nil
 	i := Issue(j, r.IssueID)
+	for _, ev := range j.Evidence {
+		if IsFileAllowedForIssue(j, i, ev.File) {
+			t.Evidence = append(t.Evidence, ev)
+		}
+	}
 	for _, g := range j.HumanGuidance {
 		if i.Kind == "squad_leader" || g.IssueID == "" || g.IssueID == j.Issues[0].ID || g.IssueID == i.ID || containsString(i.Dependencies, g.IssueID) {
 			t.HumanGuidance = append(t.HumanGuidance, g)
@@ -226,6 +232,13 @@ func MakeSquadTask(j *model.DiagnosisJob, r model.DiagnosisRun, t Task) Task {
 			continue
 		}
 		v := SquadTaskView{ID: stage.ID, AgentID: stage.AgentID, Kind: stage.Kind, Title: stage.Title, Instructions: boundedText(stage.Question, 1000), Status: stage.Status, Dependencies: stage.Dependencies, Error: stage.Error}
+		var stageEvIDs []string
+		for _, ev := range j.Evidence {
+			if ev.IssueID == stage.ID && ev.ID != "" {
+				stageEvIDs = append(stageEvIDs, ev.ID)
+			}
+		}
+		v.EvidenceIDs = stageEvIDs
 		if stage.Result != nil {
 			v.Summary = boundedText(stage.Result.Summary, 800)
 			v.Report = boundedText(stage.Result.Report, 2000)
@@ -247,7 +260,7 @@ func MakeSquadTask(j *model.DiagnosisJob, r model.DiagnosisRun, t Task) Task {
 }
 
 const squadExecutorInstructions = `AUTOMATIC ACCEPTANCE CONTRACT: When task.squad.acceptance exists and criteria is empty, your FIRST leader turn must generate 1..12 concrete, observable acceptance criteria from the original goal, inputs and delivery requirements. Return workflow_action="plan", summary, memory, and acceptance_criteria:[{"id":"C1","description":"specific required outcome","verification":"how to verify it and what evidence is needed"}]. Do not dispatch or deliver on that turn. Include coverage of the requested deliverable, correctness, constraints and verification as appropriate; do not invent unrelated scope. The platform freezes these criteria for this task. If the goal is too ambiguous to define meaningful criteria, return blocked with a focused clarification instead of silently weakening the goal. No additional user configuration or mandatory approval is required for a clear goal.
-On all subsequent turns, use the frozen criteria to guide assignments and verification. Never replace, remove or lower criteria. Each criterion is required. To finish, include report and acceptance_checks for EVERY criterion: [{"criterion_id":"C1","status":"passed|failed|unknown","reason":"specific verification finding","evidence_issue_ids":["exact completed stage ID"]}]. Only passed checks with nonempty reasons and actual report-bearing stage references can pass the platform gate. Reference your current leader issue ID only when your own nonempty report contains the verifiable deliverable/check evidence. For delegated work, cite completed member/leader stages with recorded reports; failed/pending/cancelled stages cannot be passing evidence. The platform binds references to report hashes. A claim is not a test: never claim to have executed a check you did not run. Use independent verification when useful. If any item failed or cannot be verified, dispatch repair/verification work or return blocked; do not declare complete. Include partial acceptance_checks on dispatch/blocked to record progress. Standards may only be generated once; a changed goal needs a new task. Legacy tasks without an acceptance field retain their original protocol.
+On all subsequent turns, use the frozen criteria to guide assignments and verification. Never replace, remove or lower criteria. Each criterion is required. To finish, include report and acceptance_checks for EVERY criterion: [{"criterion_id":"C1","status":"passed|failed|unknown","reason":"specific verification finding","evidence_issue_ids":["exact completed stage ID"],"evidence_ids":["exact platform evidence ID (optional, auto-linked from referenced stages)"]}]. Only passed checks with nonempty reasons and actual report-bearing stage references can pass the platform gate. Reference your current leader issue ID only when your own nonempty report contains the verifiable deliverable/check evidence. For delegated work, cite completed member/leader stages with recorded reports; failed/pending/cancelled stages cannot be passing evidence. The platform binds references to report hashes. A claim is not a test: never claim to have executed a check you did not run. Use independent verification when useful. If any item failed or cannot be verified, dispatch repair/verification work or return blocked; do not declare complete. Include partial acceptance_checks on dispatch/blocked to record progress. Standards may only be generated once; a changed goal needs a new task. Legacy tasks without an acceptance field retain their original protocol.
 You are executing a general-purpose squad workflow, not necessarily a diagnosis.
 Use task.kind, task.issue, task.squad and your expert role. The squad's leader_agent_id receives the original task first and exclusively controls dispatch and stage transitions. Squad instructions apply to the leader only. Members execute their assigned question and return a deliverable. Membership does not grant filesystem, network, credential or deployment permissions; use only the permissions and tools of your configured runtime. Use skills available in this task.
 Return exactly one JSON envelope: {"result":{"summary":"short outcome","memory":"continuation notes","report":"deliverable text","workflow_action":"plan|complete|dispatch|blocked","assignments":[]}} or {"tool":{"name":"read_squad_tasks"},"memory":"notes"}.
@@ -255,7 +268,7 @@ LEADER: choose workflow_action=dispatch and a nonempty assignments array to crea
 MEMBER: perform only the assigned stage; return workflow_action=complete, or blocked if you cannot proceed. Do not dispatch other agents or close the parent's workflow. Provide reusable output in report; task-local files are cleaned at run end and are not shared with other stages. report and prerequisite reports are the handoff mechanism. Do not invent log evidence or diagnosis verdicts for general tasks.
 Task stage reports may be truncated in the initial context (truncated=true). Use read_squad_tasks with offset to retrieve one full stage deliverable per page; continue while has_more. Tools advertised in task.tools are authoritative. Archive log tools are available ONLY when task.archive_id is present and listed in task.tools; each member is restricted to its own configured components, while the leader may coordinate the union of the squad's configured components. Authorized files up to the automatic prefetch budget are prepared under $TASK_INPUTS (inputs/); verify list_local_inputs and the preflight console, because skipped/failed files are not local. Use explicit platform analysis/materialization tools for remaining files. A generic task without an archive has no archive access. Use post_squad_message for stage progress and questions; comments never route work automatically. Delegation happens atomically when the Manager accepts the leader's result.`
 
-func validateSquadResult(j *model.DiagnosisJob, i *model.DiagnosisIssue, f model.DiagnosisFinding) error {
+func validateSquadResult(j *model.DiagnosisJob, i *model.DiagnosisIssue, f *model.DiagnosisFinding) error {
 	if strings.TrimSpace(f.Summary) == "" || strings.TrimSpace(f.Memory) == "" || len(f.Summary) > 8000 || len(f.Memory) > 32000 || len(f.Report) > 64000 {
 		return errors.New("小队结果需要 summary 和 memory，并符合内容长度限制")
 	}
@@ -359,11 +372,11 @@ func CompleteSquad(j *model.DiagnosisJob, runID, runtime string, f model.Diagnos
 	if i.MemoryRevision != revision {
 		return ErrConflict
 	}
-	if err = validateSquadResult(j, i, f); err != nil {
+	if err = validateSquadResult(j, i, &f); err != nil {
 		return err
 	}
 	id := i.ID
-	applySquadAcceptance(j, i, f)
+	applySquadAcceptance(j, i, &f)
 	r.Status = "succeeded"
 	r.CompletedAt = now
 	r.ResultHash = hash

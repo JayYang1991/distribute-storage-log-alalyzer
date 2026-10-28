@@ -887,7 +887,11 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 					task.CurrentAction = fmt.Sprintf("智能体诊断分析 (重试 %d/%d, 步骤 %d)", attempt, maxRetries, task.Step)
 				}
 			})
-			ans, err := singleComplete(ctx, system, prompt)
+			promptToSend := prompt
+			if attempt > 1 && lastErr != nil {
+				promptToSend += fmt.Sprintf("\n\n[PLATFORM RETRY NOTICE]: Previous execution attempt failed with error: %v. Please ensure you output strictly plain text JSON (do not invoke native function calls) following the platform protocol.", lastErr)
+			}
+			ans, err := singleComplete(ctx, system, promptToSend)
 			if err == nil {
 				return ans, nil
 			}
