@@ -263,13 +263,15 @@ async function run() {
     b.app._aiExecutionRuntimes = [{ id: "host", model_proxy: true, agents: [
       { id: "old", kind: "api", available: true },
       { id: "cli", kind: "codex", available: true },
-      { id: "forward", kind: "api", api_forward: true, available: false }
+      { id: "forward", kind: "api", api_forward: true, api_stream: true, available: false }
     ] }];
     b.app.onAIExecutionRuntimeChange();
     const options = b.getElement("ai-cfg-executor").children;
     assert(options.find(option => option.value === "old").disabled);
     assert(options.find(option => option.value === "cli").disabled);
     assert(!options.find(option => option.value === "forward").disabled);
+    assert(options.find(option => option.value === "forward").textContent.includes("流式"));
+    assert(options.find(option => option.value === "old").textContent.includes("整段回传"));
   }
   console.log("AI configuration inheritance and execution-client profile frontend tests passed");
 }

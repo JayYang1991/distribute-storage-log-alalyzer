@@ -8,6 +8,7 @@ import (
 
 // ExecutionModelRequest cannot configure executable commands. Target is only for API forwarding.
 type ExecutionModelRequest struct {
+	Stream    bool                `json:"stream,omitempty"`
 	Target    *ExecutionAPITarget `json:"target,omitempty"`
 	System    string              `json:"system"`
 	Prompt    string              `json:"prompt"`
@@ -43,4 +44,11 @@ func (c AIConfig) APITarget() ExecutionAPITarget {
 }
 func (t ExecutionAPITarget) Config() AIConfig {
 	return AIConfig{Provider: t.Provider, BaseURL: t.BaseURL, APIKey: t.APIKey, Model: t.Model, Temperature: t.Temperature, ContextWindow: t.ContextWindow, TimeoutSec: t.TimeoutSec}
+}
+
+// ExecutionModelChunk is an ordered, retryable batch of model text deltas.
+type ExecutionModelChunk struct {
+	RequestID string `json:"request_id"`
+	Sequence  int    `json:"sequence"`
+	Delta     string `json:"delta"`
 }

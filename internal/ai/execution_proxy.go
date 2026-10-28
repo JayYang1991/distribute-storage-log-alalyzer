@@ -12,7 +12,10 @@ import (
 
 type ExecutionProxyCompletion func(context.Context, model.AIConfig, model.ExecutionModelRequest) (string, TokenUsage, error)
 
+type ExecutionProxyStream func(context.Context, model.AIConfig, model.ExecutionModelRequest, StreamCallback) (string, TokenUsage, error)
+
 type executionProxy struct {
+	stream   ExecutionProxyStream
 	mu       sync.RWMutex
 	complete ExecutionProxyCompletion
 }
@@ -21,6 +24,12 @@ func (s *Service) SetExecutionProxy(complete ExecutionProxyCompletion) {
 	s.executionProxy.mu.Lock()
 	defer s.executionProxy.mu.Unlock()
 	s.executionProxy.complete = complete
+}
+
+func (s *Service) SetExecutionProxyStream(stream ExecutionProxyStream) {
+	s.executionProxy.mu.Lock()
+	defer s.executionProxy.mu.Unlock()
+	s.executionProxy.stream = stream
 }
 
 func (s *Service) newClient(cfg model.AIConfig) *Client {
@@ -35,8 +44,9 @@ func (c *Client) streamExecutionProxy(ctx context.Context, prompt string, asm As
 	}
 	c.executionProxy.mu.RLock()
 	complete := c.executionProxy.complete
+	stream := c.executionProxy.stream
 	c.executionProxy.mu.RUnlock()
-	if complete == nil {
+	if complete == nil && stream == nil {
 		return nil, errors.New("执行客户端代理未连接")
 	}
 	timeout := c.cfg.TimeoutSec
@@ -64,25 +74,67 @@ func (c *Client) streamExecutionProxy(ctx context.Context, prompt string, asm As
 		}
 		request.Target = &target
 	}
-	answer, usage, err := complete(ctx, c.cfg, request)
-	c.setLastUsage(usage)
-	out := &StreamChatOutcome{Status: "failed", FinishReason: "error", Usage: usage}
-	if err != nil {
-		return out, err
+	var emitted strings.Builder
+	var first sync.Once
+	var callbackErr error
+	emit := func(chunk string) error {
+		if chunk == "" {
+			return nil
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if emitted.Len()+len(chunk) > 512<<10 {
+			return errors.New("proxy output exceeds limit")
+		}
+		first.Do(func() {
+			if len(opts) > 0 && opts[0].OnFirstToken != nil {
+				opts[0].OnFirstToken()
+			}
+		})
+		emitted.WriteString(chunk)
+		callbackErr = onChunk(chunk)
+		return callbackErr
 	}
-	if err := ctx.Err(); err != nil {
+	var answer string
+	var usage TokenUsage
+	var err error
+	if stream != nil {
+		answer, usage, err = stream(ctx, c.cfg, request, emit)
+	} else {
+		answer, usage, err = complete(ctx, c.cfg, request)
+	}
+	c.setLastUsage(usage)
+	out := &StreamChatOutcome{Status: "failed", FinishReason: "error", Usage: usage, Output: emitted.String()}
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		if emitted.Len() > 0 {
+			out.Status = "partial"
+		}
+		if callbackErr != nil || ctx.Err() != nil {
+			out.Status = "cancelled"
+			out.FinishReason = "client_abort"
+		}
 		return out, err
 	}
 	if strings.TrimSpace(answer) == "" {
+		if emitted.Len() > 0 {
+			out.Status = "partial"
+		}
 		return out, errors.New("执行客户端返回空模型响应")
 	}
-	if len(opts) > 0 && opts[0].OnFirstToken != nil {
-		opts[0].OnFirstToken()
-	}
-	if err := onChunk(answer); err != nil {
-		out.Status = "cancelled"
-		out.FinishReason = "client_abort"
-		return out, err
+	if emitted.Len() == 0 {
+		if err = emit(answer); err != nil {
+			out.Output = emitted.String()
+			out.Status = "cancelled"
+			out.FinishReason = "client_abort"
+			return out, err
+		}
+	} else if emitted.String() != answer {
+		out.Status = "partial"
+		return out, errors.New("proxy final text does not match streamed output")
 	}
 	out.Output, out.Status, out.FinishReason, out.Completed = answer, "completed", "stop", true
 	return out, nil

@@ -5784,7 +5784,7 @@
 
             <div class="form-group" id="ai-cfg-api-proxy-group">
               <label><input type="checkbox" id="ai-cfg-api-proxy" onchange="app.onAIProviderChange()"> 通过本地客户端 API 执行器访问此接口</label>
-              <p class="ma-hint">目标地址由所选客户端访问；127.0.0.1 指客户端本机。API 密钥将随请求交给该客户端，响应完成后回传。</p>
+              <p class="ma-hint">目标地址由所选客户端访问；127.0.0.1 指客户端本机。API 密钥将随请求交给该客户端；支持流式能力的客户端会实时回传文本。</p>
             </div>
 
             <div id="ai-cfg-execution-group" style="display: none;">

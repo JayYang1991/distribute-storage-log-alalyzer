@@ -59,8 +59,23 @@ func (c *Client) executeModelProxy(parent context.Context, task diagnosis.Task) 
 	}()
 	c.trackTaskStart(&ActiveTask{RunID: task.Run.ID, JobID: task.JobID, IssueTitle: "AI 模型代理请求", ExecutorID: task.Agent.ExecutorID, StartedAt: time.Now().UTC(), Phase: "reasoning", CurrentAction: "执行模型代理请求"})
 	defer c.trackTaskEnd(task.Run.ID)
-	answer, usage, err := c.completeModelProxy(ctx, task)
+	var relay *modelChunkRelay
+	var onChunk ai.StreamCallback
+	if task.ModelRequest != nil && task.ModelRequest.Stream {
+		relay = newModelChunkRelay(ctx, c, task.Run.ID)
+		onChunk = relay.Add
+	}
+	answer, usage, err := c.completeModelProxyStream(ctx, task, onChunk)
+	if relay != nil {
+		if streamErr := relay.Finish(); streamErr != nil && err == nil {
+			err = streamErr
+		}
+	}
 	body := map[string]interface{}{"request_id": task.Run.ID, "text": answer, "usage": usage}
+	if relay != nil {
+		body["final_sequence"] = relay.sequence
+		body["text"] = ""
+	}
 	if err != nil {
 		body["text"] = ""
 		detail := err.Error()
@@ -72,12 +87,16 @@ func (c *Client) executeModelProxy(parent context.Context, task diagnosis.Task) 
 	// Submit failures even when the execution deadline has just expired.
 	submit, stop := context.WithTimeout(parent, 10*time.Second)
 	defer stop()
-	if err := c.call(submit, "model-complete", body, nil); err != nil {
+	if err := c.retryModelProxyCall(submit, "model-complete", body); err != nil {
 		c.logf("[ModelProxy] result submission failed: %v", err)
 	}
 }
 
 func (c *Client) completeModelProxy(ctx context.Context, task diagnosis.Task) (string, ai.TokenUsage, error) {
+	return c.completeModelProxyStream(ctx, task, nil)
+}
+
+func (c *Client) completeModelProxyStream(ctx context.Context, task diagnosis.Task, onChunk ai.StreamCallback) (string, ai.TokenUsage, error) {
 	request := task.ModelRequest
 	if request == nil || len(request.System)+len(request.Prompt) > 2<<20 {
 		return "", ai.TokenUsage{}, errors.New("invalid model proxy request")
@@ -120,11 +139,17 @@ func (c *Client) completeModelProxy(ctx context.Context, task diagnosis.Task) (s
 			return errors.New("model proxy output exceeds limit")
 		}
 		answer.WriteString(chunk)
+		if onChunk != nil {
+			return onChunk(chunk)
+		}
 		return nil
 	}, ai.StreamOptions{MaxTokens: request.MaxTokens, Temperature: cfg.GetEffectiveTemperature()})
 	usage := ai.TokenUsage{}
 	if out != nil {
 		usage = out.Usage
+	}
+	if err == nil && strings.TrimSpace(answer.String()) == "" {
+		err = errors.New("client model returned an empty response")
 	}
 	if err == nil && (out == nil || !out.Completed) {
 		err = errors.New("client model response did not complete")

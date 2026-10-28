@@ -773,8 +773,11 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		http.Error(w, "运行环境尚未批准或已被停用", 403)
 		return
 	}
-	rt.LastSeen = time.Now().UTC()
-	err = s.store.SaveDiagnosisRuntime(rt)
+	// Streaming batches can arrive every 25ms; avoid a bbolt write per delta.
+	if parts[0] != "model-chunk" || time.Since(rt.LastSeen) >= 5*time.Second {
+		rt.LastSeen = time.Now().UTC()
+		err = s.store.SaveDiagnosisRuntime(rt)
+	}
 	s.diagnosisMu.Unlock()
 	if err != nil {
 		diagnosisError(w, err)
@@ -782,6 +785,10 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 	}
 
 	// Dispatch new multi-part endpoints
+	if parts[0] == "model-chunk" {
+		s.handleExecutionModelChunk(w, r, rt)
+		return
+	}
 	if parts[0] == "model-complete" {
 		s.handleExecutionModelComplete(w, r, rt)
 		return

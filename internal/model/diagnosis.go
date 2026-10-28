@@ -297,6 +297,7 @@ type DiagnosisRuntime struct {
 }
 
 type DiagnosisCapability struct {
+	APIStream  bool   `json:"api_stream,omitempty"`
 	APIForward bool   `json:"api_forward,omitempty"`
 	ID         string `json:"id"`
 	Name       string `json:"name"`

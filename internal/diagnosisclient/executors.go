@@ -65,6 +65,7 @@ func (c *Client) Discover(ctx context.Context) []model.DiagnosisCapability {
 		cap := model.DiagnosisCapability{ID: e.ID, Name: e.Name, Kind: e.Kind}
 		if e.Kind == "api" {
 			cap.APIForward = true
+			cap.APIStream = true
 			cap.Available = !e.ForwardOnly && e.Model.BaseURL != "" && e.Model.Model != ""
 		} else {
 			command := e.Command

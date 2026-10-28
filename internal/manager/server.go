@@ -180,6 +180,7 @@ func NewServer(cfg *config.Config, s *store.Store, staticFS http.FileSystem) *Se
 	srv.serverCtx, srv.serverCancel = context.WithCancel(context.Background())
 	if aiService != nil {
 		aiService.SetExecutionProxy(srv.completeExecutionModel)
+		aiService.SetExecutionProxyStream(srv.streamExecutionModel)
 	}
 	if s != nil {
 		if recCount, recErr := s.RecoverInterruptedSingleFileRuns(); recErr != nil {

@@ -51,7 +51,7 @@ func TestForwardTargetNeverReachesNativeExecutor(t *testing.T) {
 		t.Fatal(err)
 	}
 	caps := (&Client{Executors: []Executor{{ID: "forward", Kind: "api", ForwardOnly: true}}}).Discover(context.Background())
-	if !caps[0].APIForward || caps[0].Available {
+	if !caps[0].APIForward || !caps[0].APIStream || caps[0].Available {
 		t.Fatal("forward-only capability incorrectly advertised")
 	}
 }

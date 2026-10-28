@@ -1214,8 +1214,8 @@
       }
       runtimeSelect.value = selection.runtimeID || "";
       this.onAIExecutionRuntimeChange(selection.executorID || "");
-      status.textContent = document.getElementById("ai-cfg-api-proxy").checked ? "由客户端 API 执行器访问以上目标地址、模型与密钥；完成后回传响应，不使用执行器本机模型。" : runtimes.some(runtime => runtime.model_proxy)
-        ? "使用客户端已有的模型配置或登录状态，无需 API 地址和 Key。原生执行器在完成后返回文本，采样参数由客户端决定。"
+      status.textContent = document.getElementById("ai-cfg-api-proxy").checked ? "由客户端 API 执行器访问以上目标地址、模型与密钥；支持流式能力时实时回传文本。" : runtimes.some(runtime => runtime.model_proxy)
+        ? "使用客户端已有的模型配置或登录状态，无需 API 地址和 Key。API 执行器支持流式回传；原生命令执行器完成后返回文本。"
         : "暂无支持模型代理的已批准环境，请注册或升级客户端，并由管理员批准。";
     } catch (error) {
       if (loadID === this._aiExecutionLoadID && token === this.token) status.textContent = "获取执行环境失败：" + error.message;
@@ -1234,7 +1234,7 @@
       const option = document.createElement("option"); option.value = agent.id;
       const forward = document.getElementById("ai-cfg-api-proxy").checked;
       const available = forward ? agent.kind === "api" && !!agent.api_forward : agent.available;
-      option.textContent = `${agent.name || agent.id} (${agent.kind})${available ? "" : " · 不可用"}`;
+      option.textContent = `${agent.name || agent.id} (${agent.kind})${agent.kind === "api" ? (agent.api_stream ? " · 流式" : " · 整段回传") : ""}${available ? "" : " · 不可用"}`;
       option.disabled = !runtime.model_proxy || !available; select.append(option);
     });
     select.value = executorID;

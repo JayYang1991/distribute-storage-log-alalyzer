@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"dist-log-analyzer/internal/model"
 )
@@ -77,5 +78,68 @@ func TestAPIForwardMetadataRouteIsolation(t *testing.T) {
 	cfg.RuntimeID = "b"
 	if direct == forward || forward == NewClient(cfg).capabilityEntry() {
 		t.Fatal("metadata leaked across direct/forwarded networks")
+	}
+}
+
+func TestExecutionProxyIncrementalOutcome(t *testing.T) {
+	cfg := model.AIConfig{Provider: model.AIProviderExecutionClient, RuntimeID: "host", ExecutorID: "api"}
+	for _, fail := range []bool{false, true} {
+		c := NewClient(cfg)
+		first, chunks := 0, 0
+		c.executionProxy = &executionProxy{stream: func(ctx context.Context, _ model.AIConfig, _ model.ExecutionModelRequest, emit StreamCallback) (string, TokenUsage, error) {
+			if err := emit("a"); err != nil {
+				return "a", TokenUsage{}, err
+			}
+			if first != 1 || chunks != 1 {
+				t.Fatal("first token callback delayed")
+			}
+			if fail {
+				return "a", TokenUsage{TotalTokens: 2}, errors.New("broken stream")
+			}
+			if err := emit("b"); err != nil {
+				return "ab", TokenUsage{}, err
+			}
+			return "ab", TokenUsage{TotalTokens: 3}, nil
+		}}
+		out, err := c.StreamChatWithOutcome(context.Background(), "prompt", AssemblyResult{}, func(string) error { chunks++; return nil }, StreamOptions{OnFirstToken: func() { first++ }})
+		if first != 1 {
+			t.Fatal("first-token callback repeated")
+		}
+		if fail {
+			if err == nil || out.Completed || out.Status != "partial" || out.Output != "a" || out.Usage.TotalTokens != 2 {
+				t.Fatalf("wrong partial: %+v %v", out, err)
+			}
+		} else if err != nil || !out.Completed || out.Output != "ab" || chunks != 2 || out.Usage.TotalTokens != 3 {
+			t.Fatalf("wrong completion: %+v %v", out, err)
+		}
+	}
+}
+
+func TestExecutionProxyStreamCallbackFailure(t *testing.T) {
+	c := NewClient(model.AIConfig{Provider: model.AIProviderExecutionClient, RuntimeID: "host", ExecutorID: "api"})
+	stopped := errors.New("stop consumer")
+	c.executionProxy = &executionProxy{stream: func(ctx context.Context, cfg model.AIConfig, req model.ExecutionModelRequest, emit StreamCallback) (string, TokenUsage, error) {
+		return "a", TokenUsage{}, emit("a")
+	}}
+	out, err := c.StreamChatWithOutcome(context.Background(), "prompt", AssemblyResult{}, func(string) error { return stopped })
+	if !errors.Is(err, stopped) || out.Completed || out.Status != "cancelled" || out.Output != "a" {
+		t.Fatalf("callback error swallowed: %+v %v", out, err)
+	}
+}
+
+func TestExecutionProxyStreamDeadlineKeepsPartialUsage(t *testing.T) {
+	c := NewClient(model.AIConfig{Provider: model.AIProviderExecutionClient, RuntimeID: "host", ExecutorID: "api"})
+	c.executionProxy = &executionProxy{stream: func(ctx context.Context, _ model.AIConfig, _ model.ExecutionModelRequest, emit StreamCallback) (string, TokenUsage, error) {
+		if err := emit("partial"); err != nil {
+			return "", TokenUsage{}, err
+		}
+		<-ctx.Done()
+		return "partial", TokenUsage{TotalTokens: 2}, ctx.Err()
+	}}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	out, err := c.StreamChatWithOutcome(ctx, "prompt", AssemblyResult{}, func(string) error { return nil })
+	if !errors.Is(err, context.DeadlineExceeded) || out.Completed || out.Output != "partial" || out.Usage.TotalTokens != 2 {
+		t.Fatalf("timeout lost partial result: %+v %v", out, err)
 	}
 }
