@@ -358,3 +358,70 @@ func TestCheckpointTruncatedConsoleRetainsTimestamp(t *testing.T) {
 		t.Fatal("truncated console lost timestamp or exceeded cap")
 	}
 }
+
+func TestSanitizeInsufficientFindingAndValidate(t *testing.T) {
+	j := fixture(t)
+	issue := &j.Issues[1]
+	now := time.Now()
+	run, err := Claim(j, "builtin/0", now)
+	if err != nil || run == nil {
+		t.Fatalf("failed to claim run: %v", err)
+	}
+
+	// Finding has observation without evidence IDs and empty unknowns initially
+	finding := model.DiagnosisFinding{
+		Summary: "日志文件不存在且平台工具未搜到数据，证据不足",
+		Verdict: "insufficient",
+		Memory:  "已检索平台无匹配结果",
+		Observations: []model.DiagnosisClaim{
+			{Statement: "storage.log 未在 inputs 目录找到，search_logs 返回 0 结果"},
+		},
+		Hypotheses: []model.DiagnosisClaim{
+			{Statement: "可能配置了不存在的日志文件名"},
+		},
+	}
+
+	// 1. ValidateFinding should sanitize and accept without error
+	if err := ValidateFinding(j, issue, finding); err != nil {
+		t.Fatalf("ValidateFinding rejected insufficient finding with empty evidence: %v", err)
+	}
+
+	// 2. Complete should sanitize observations/hypotheses into unknowns and succeed
+	if err := Complete(j, run.ID, "builtin/0", finding, issue.MemoryRevision, now); err != nil {
+		t.Fatalf("Complete failed on sanitized insufficient finding: %v", err)
+	}
+
+	if issue.Result == nil {
+		t.Fatal("expected issue.Result to be saved")
+	}
+	if len(issue.Result.Observations) != 0 {
+		t.Fatalf("expected observations to be cleared, got: %v", issue.Result.Observations)
+	}
+	if len(issue.Result.Hypotheses) != 0 {
+		t.Fatalf("expected hypotheses to be cleared, got: %v", issue.Result.Hypotheses)
+	}
+	if len(issue.Result.Unknowns) != 2 {
+		t.Fatalf("expected 2 migrated unknowns, got: %v", issue.Result.Unknowns)
+	}
+}
+
+func TestUseFallbackUnrecoverableMissingData(t *testing.T) {
+	j := fixture(t)
+	now := time.Now()
+	run, err := Claim(j, "builtin/0", now)
+	if err != nil || run == nil {
+		t.Fatalf("failed to claim run: %v", err)
+	}
+	issue := Issue(j, run.IssueID)
+
+	// Fail with unrecoverable missing log error
+	err = Fail(j, run.ID, "builtin/0", "unrecoverable_missing_inputs: storage.log not found in archive", now)
+	if err != nil {
+		t.Fatalf("Fail returned error: %v", err)
+	}
+
+	// Issue should be blocked rather than advanced to fallback/todo
+	if issue.Status != "blocked" || issue.Phase != "execution_failed" {
+		t.Fatalf("expected issue to stay blocked on unrecoverable missing inputs, got status=%s phase=%s", issue.Status, issue.Phase)
+	}
+}

@@ -41,6 +41,19 @@ func TestIsBogusToolMissingResult(t *testing.T) {
 	if isBogusToolMissingResult(nil) {
 		t.Fatal("expected nil finding to return false")
 	}
+
+	// Case 4: Missing log finding with search attempts should NOT be treated as bogus tool missing
+	missingLogFinding := &model.DiagnosisFinding{
+		Summary: "未能完成日志取证：当前运行环境中不存在 storage.log，经 search_logs 检索亦无记录，证据不足",
+		Verdict: "insufficient",
+		Memory:  "尝试使用 search_logs 搜索 timeout，返回 0 条匹配记录，确认日志不存在",
+		Unknowns: []string{
+			"storage.log 不在归档中",
+		},
+	}
+	if isBogusToolMissingResult(missingLogFinding) {
+		t.Fatal("expected missing log finding NOT to be identified as bogus tool missing result")
+	}
 }
 
 func TestBogusToolMissingSelfHealingInExecute(t *testing.T) {

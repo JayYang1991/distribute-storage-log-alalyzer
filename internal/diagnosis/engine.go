@@ -447,7 +447,39 @@ func Checkpoint(j *model.DiagnosisJob, runID, runtime, memory, phase, logChunk s
 	return nil
 }
 
+// SanitizeInsufficientFinding cleans up finding claims when verdict is insufficient.
+// If the agent left observations or hypotheses without supporting evidence IDs, their
+// statements are migrated into unknowns to prevent failing strict evidence checks and
+// causing retry loops when logs do not exist or cannot be found.
+func SanitizeInsufficientFinding(f *model.DiagnosisFinding) {
+	if f == nil || f.Verdict != "insufficient" {
+		return
+	}
+	var validObs []model.DiagnosisClaim
+	for _, obs := range f.Observations {
+		if len(obs.EvidenceIDs) > 0 {
+			validObs = append(validObs, obs)
+		} else if strings.TrimSpace(obs.Statement) != "" {
+			f.Unknowns = append(f.Unknowns, obs.Statement)
+		}
+	}
+	f.Observations = validObs
+
+	var validHyp []model.DiagnosisClaim
+	for _, hyp := range f.Hypotheses {
+		if len(hyp.EvidenceIDs) > 0 || len(hyp.CounterEvidenceIDs) > 0 {
+			validHyp = append(validHyp, hyp)
+		} else if strings.TrimSpace(hyp.Statement) != "" {
+			f.Unknowns = append(f.Unknowns, hyp.Statement)
+		}
+	}
+	f.Hypotheses = validHyp
+}
+
 func ValidateFinding(j *model.DiagnosisJob, issue *model.DiagnosisIssue, f model.DiagnosisFinding) error {
+	if f.Verdict == "insufficient" {
+		SanitizeInsufficientFinding(&f)
+	}
 	if len(f.Memory) > 32000 || len(f.Summary) > 8000 || len(f.Report) > 64000 || len(f.Observations)+len(f.Hypotheses) > 100 {
 		return errors.New("finding exceeds size budget")
 	}
@@ -648,6 +680,9 @@ func Complete(j *model.DiagnosisJob, runID, runtime string, f model.DiagnosisFin
 	if j.Kind == "squad" {
 		return CompleteSquad(j, runID, runtime, f, revision, now)
 	}
+	if f.Verdict == "insufficient" {
+		SanitizeInsufficientFinding(&f)
+	}
 	data, _ := json.Marshal(f)
 	hash := sha256.Sum256(data)
 	fingerprint := hex.EncodeToString(hash[:])
@@ -734,8 +769,16 @@ func Fail(j *model.DiagnosisJob, runID, runtime, message string, now time.Time) 
 	return nil
 }
 
+func isUnrecoverableMissingData(errStr string) bool {
+	lower := strings.ToLower(errStr)
+	return strings.Contains(lower, "unrecoverable_missing_inputs") ||
+		strings.Contains(lower, "authorized log files do not exist") ||
+		strings.Contains(lower, "missing_log_files") ||
+		strings.Contains(lower, "归档中不存在授权日志")
+}
+
 func useFallback(j *model.DiagnosisJob, i *model.DiagnosisIssue, now time.Time) {
-	if i.Attempts >= 3 {
+	if i.Attempts >= 3 || isUnrecoverableMissingData(i.Error) {
 		return
 	}
 	advanceRoute(j, i, now)

@@ -1098,6 +1098,9 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 				"\nCorrect the finding using only registered evidence authorized for this component. " +
 				"Peer reports and verification replies do not expand your file scope. " +
 				"Do not cite evidence from another component's files; leave its conclusions for SRE synthesis."
+			if strings.Contains(validation.detail, "claims must cite platform evidence") || strings.Contains(validation.detail, "insufficient verdict") {
+				t.Agent.Instructions += "\nIf evidence cannot be found because log files are missing or searches returned 0 matches, return verdict='insufficient' with empty observations:[], hypotheses:[], and record the missing data in unknowns."
+			}
 			_ = checkpoint("", "修正结果校验", "\n[VALIDATION CORRECTION] "+validation.detail+"\n")
 		}
 	}
@@ -1280,6 +1283,7 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 		emit("上述已下载日志已进入只读沙箱保护状态，智能体可直接在 inputs/ 目录读取或运行分析脚本。\n")
 	} else if len(candidates) > 0 {
 		emit("\n[STEP 5/5 下载完成汇总] 未匹配到需要直接下载的本地文件 (日志文件将由智能体在推演中按需调用工具检索)。\n")
+		emit("  • 提示：当前任务未成功预下载本地日志文件。若通过平台工具检索亦无数据，请以 verdict='insufficient' 并将缺失日志记入 unknowns 正常结案，避免盲目重复尝试。\n")
 	}
 	if len(skippedItems) > 0 {
 		emit(fmt.Sprintf("[STEP 5/5 待按需读取说明] 共有 %d 个候选文件未作为本地副本预置 (支持智能体按需调取平台工具):\n", len(skippedItems)))

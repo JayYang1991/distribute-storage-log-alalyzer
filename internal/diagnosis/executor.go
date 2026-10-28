@@ -364,6 +364,7 @@ Diagnostic platform tools can be requested via the platform tool catalog (or pla
 Configured component logs are downloaded into inputs/ (or available via request_log_materialization). Use list_local_inputs to view local files and register_local_evidence to register discoveries from local files.
 All causal claims and observations must cite real platform evidence IDs.
 Inspect list_directory/find_files or materialization inputs before concluding.
+If inputs/ is empty and platform search or find_files confirm that authorized log files do not exist or contain 0 matching hits, do NOT loop or repeatedly retry different search keywords. Immediately conclude with verdict="insufficient", keep observations:[] and hypotheses:[], and specify missing items in unknowns; do NOT output unverified claims or fake evidence.
 Use read_blackboard, post_blackboard_event, post_blackboard_hypothesis to inspect/publish chronological events and hypotheses.
 Submit interim result after requesting verification to yield runtime slot. Review collaboration replies on resumed turns.
 Only request verification from collaborators with can_verify=true (kind=component). SRE synthesis/root issues are not independent component targets; never request them to supply unavailable metrics. Use unknowns for missing inputs outside all configured scopes. Do not repeat an unavailable verification request.
@@ -498,9 +499,9 @@ func isBogusToolMissingResult(f *model.DiagnosisFinding) bool {
 		"诊断平台工具在本运行环境不可用",
 		"平台工具在当前运行环境中不存在",
 		"当前运行环境中不存在任务声明",
-		"未能完成日志取证：当前运行环境中不存在",
+		"未能完成日志取证：当前运行环境中不存在任务声明",
+		"未能完成日志取证：当前运行环境中不存在诊断平台工具",
 		"无法访问远程归档，平台日志工具",
-		"无法访问远程归档",
 		"平台日志工具在工具目录中不存在",
 		"诊断平台工具在当前运行环境中不存在",
 	}
