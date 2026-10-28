@@ -38,6 +38,7 @@ for agent_target in ${AGENT_CLI_TARGETS:-linux-amd64 linux-arm64 windows-amd64 w
         cp scripts/agent-cli/stop.bat "$agent_output/$agent_target/"
         cp scripts/agent-cli/status.bat "$agent_output/$agent_target/"
         cp scripts/agent-cli/run.bat "$agent_output/$agent_target/"
+        sed -i 's/\r$//; s/$/\r/' "$agent_output/$agent_target"/*.bat "$agent_output/$agent_target"/*.ps1
     else
         cp scripts/agent-cli/agent-cli.service "$agent_output/$agent_target/"
         cp scripts/agent-cli/start.sh "$agent_output/$agent_target/"

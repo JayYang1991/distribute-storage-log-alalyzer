@@ -114,4 +114,21 @@ func TestWindowsAutostartScriptsIntegrity(t *testing.T) {
 	if !strings.Contains(strContent, "uninstall-windows-service.ps1") {
 		t.Fatal("build_agent_cli.sh does not package uninstall-windows-service.ps1")
 	}
+
+	// 5. Ensure batch scripts avoid multi-line parenthesized blocks and use CRLF
+	batFiles := []string{"start.bat", "run.bat", "status.bat", "stop.bat"}
+	for _, bf := range batFiles {
+		p := filepath.Join(root, "scripts", "agent-cli", bf)
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatalf("reading %s: %v", bf, err)
+		}
+		if !strings.Contains(string(raw), "\r\n") {
+			t.Errorf("%s does not have CRLF line terminators", bf)
+		}
+		// Multi-line parenthesized blocks in cmd.exe break if line endings change or byte-seek is off
+		if strings.Contains(string(raw), "(\r\n") || strings.Contains(string(raw), "(\n") {
+			t.Errorf("%s contains multi-line parenthesized block '(' which causes byte offset parsing failure in cmd.exe", bf)
+		}
+	}
 }

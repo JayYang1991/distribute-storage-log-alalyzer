@@ -1,4 +1,5 @@
 @echo off
+setlocal
 cd /d "%~dp0"
 call echo [%date% %time%] [Agent-CLI] Stopping client daemon...
 agent-cli.exe daemon stop
