@@ -579,29 +579,41 @@
     },
 
     onDispatchTargetChange() {
-      const target = el("ma-dispatch-target")?.value || "sre";
-      const isSquad = target !== "sre";
+      const target = el("ma-dispatch-target")?.value || "";
       const tipEl = el("ma-dispatch-mode-tip");
       const hintEl = el("ma-dispatch-symptom-hint");
       const btnStart = el("btn-start-sre-diagnosis");
       const symptomTitle = el("ma-symptom-label-text");
       const iconEl = el("ma-symptom-label-icon");
 
-      if (isSquad) {
-        const squadId = target.replace(/^squad_/, "");
-        const squad = (this.multiAgentConfig?.squads || []).find(s => s.id === squadId);
-        const sName = squad ? squad.name : squadId;
-        if (tipEl) tipEl.textContent = `👥 指定小队闭环: ${sName}`;
+      if (!target) {
+        if (tipEl) tipEl.textContent = "⚠️ 请先配置小队";
+        if (hintEl) hintEl.textContent = "(尚未创建执行小队，请在小队配置中创建)";
+        if (btnStart) {
+          btnStart.textContent = "请先创建小队";
+          btnStart.disabled = true;
+        }
+        return;
+      }
+
+      if (btnStart) btnStart.disabled = false;
+      const squadId = target.replace(/^squad_/, "");
+      const squad = (this.multiAgentConfig?.squads || []).find(s => s.id === squadId);
+      const isDiag = squad?.workflow_type === "diagnostic";
+      const sName = squad ? squad.name : squadId;
+
+      if (isDiag) {
+        if (tipEl) tipEl.textContent = `📋 专业日志诊断流程: ${sName}`;
+        if (hintEl) hintEl.textContent = `(启用反幻觉物理证据门禁、因果时序审查与自动分诊，由 ${sName} 队长规划闭环)`;
+        if (btnStart) btnStart.textContent = "🚀 发起诊断任务";
+        if (symptomTitle) symptomTitle.textContent = "故障现象描述 / 诊断目标";
+        if (iconEl) iconEl.textContent = "🚨";
+      } else {
+        if (tipEl) tipEl.textContent = `👥 通用协作流程: ${sName}`;
         if (hintEl) hintEl.textContent = `(任务将派发给 ${sName} 的队长，由其固化验收标准、分解任务并协调队员执行)`;
-        if (btnStart) btnStart.textContent = "🚀 派发至指定小队";
+        if (btnStart) btnStart.textContent = "🚀 派发小队任务";
         if (symptomTitle) symptomTitle.textContent = "任务目标与交付要求";
         if (iconEl) iconEl.textContent = "🎯";
-      } else {
-        if (tipEl) tipEl.textContent = "🤖 SRE 全局智能分诊";
-        if (hintEl) hintEl.textContent = "(SRE 智能体将根据您描述的具体现象，自动分析并调度分发给各专业领域 Agent)";
-        if (btnStart) btnStart.textContent = "🚀 开始诊断";
-        if (symptomTitle) symptomTitle.textContent = "故障现象描述 / 任务目标";
-        if (iconEl) iconEl.textContent = "🚨";
       }
     },
 
@@ -613,29 +625,30 @@
           this.multiAgentConfig = await this.multiAgentRequest("config");
         } catch (_) {}
       }
-      const currentVal = select.value || "sre";
+      const currentVal = select.value;
       select.replaceChildren();
 
-      const sreOpt = text("option", "🤖 SRE 全局多 Agent 智能协同诊断 (默认结合日志特征与各领域专家分工自动分诊)");
-      sreOpt.value = "sre";
-      select.append(sreOpt);
-
       const squads = this.multiAgentConfig?.squads || [];
-      if (squads.length) {
-        const group = document.createElement("optgroup");
-        group.label = "👥 专业运维保障小队 (Leader 自主规划与阶段闭环)";
-        squads.forEach(sq => {
-          const leaderStr = sq.leader_id || sq.default_receiver_id || "默认接收者";
-          const opt = text("option", `👥 ${sq.name} (${sq.id}) · 队长: ${leaderStr}`);
-          opt.value = `squad_${sq.id}`;
-          group.append(opt);
-        });
-        select.append(group);
-      }
-      if (Array.from(select.options).some(o => o.value === currentVal)) {
-        select.value = currentVal;
+      if (!squads.length) {
+        const opt = text("option", "尚未配置小队（请先在小队与任务设置中创建小队）");
+        opt.value = "";
+        select.append(opt);
       } else {
-        select.value = "sre";
+        squads.forEach(sq => {
+          const isDiag = sq.workflow_type === "diagnostic";
+          const typeBadge = isDiag ? "📋 诊断" : "👥 通用";
+          const leaderStr = sq.leader_agent_id || sq.leader_id || "默认接收者";
+          const opt = text("option", `[${typeBadge}] ${sq.name} · 队长: ${leaderStr}`);
+          opt.value = `squad_${sq.id}`;
+          select.append(opt);
+        });
+      }
+      if (currentVal && Array.from(select.options).some(o => o.value === currentVal)) {
+        select.value = currentVal;
+      } else if (select.options.length && select.options[0].value) {
+        // Default to first diagnostic squad, or the first squad
+        const diagOpt = Array.from(select.options).find(o => o.text.includes("📋 诊断"));
+        select.value = diagOpt ? diagOpt.value : select.options[0].value;
       }
       this.onDispatchTargetChange();
     },
@@ -802,13 +815,15 @@
         const execBadge = document.createElement("span");
         execBadge.className = "ma-badge-pill";
         if (isSquad) {
-          execBadge.style.cssText = "font-size: 11px; background: rgba(168, 85, 247, 0.15); color: #c084fc; font-weight: 500;";
-          execBadge.textContent = `👥 ${job.squad?.name || "小队任务"}`;
-          execBadge.title = `小队 ID: ${job.squad?.id || "-"}`;
+          const isDiag = job.squad?.workflow_type === "diagnostic";
+          const icon = isDiag ? "📋" : "👥";
+          execBadge.style.cssText = isDiag ? "font-size: 11px; background: rgba(14, 165, 233, 0.15); color: #38bdf8; font-weight: 500;" : "font-size: 11px; background: rgba(168, 85, 247, 0.15); color: #c084fc; font-weight: 500;";
+          execBadge.textContent = `${icon} ${job.squad?.name || (isDiag ? "诊断小队" : "协作小队")}`;
+          execBadge.title = `小队 ID: ${job.squad?.id || "-"} · ${isDiag ? "专业日志诊断流程" : "通用协作流程"}`;
         } else {
           execBadge.style.cssText = "font-size: 11px; background: rgba(99, 102, 241, 0.15); color: #818cf8; font-weight: 500;";
-          execBadge.textContent = "🤖 SRE 协同推演";
-          execBadge.title = "SRE 全局专家协同诊断";
+          execBadge.textContent = "📋 历史诊断";
+          execBadge.title = "历史协同诊断任务";
         }
         tdExecutor.append(execBadge);
         tr.append(tdExecutor);
@@ -994,7 +1009,8 @@
             select.append(opt);
           } else {
             this.multiAgentJobsList.forEach(job => {
-              const prefix = job.kind === "squad" ? "👥 [小队] " : "🤖 [SRE] ";
+              const isDiag = job.kind === "squad" && job.squad?.workflow_type === "diagnostic";
+              const prefix = isDiag ? "📋 [诊断] " : job.kind === "squad" ? "👥 [小队] " : "📋 [任务] ";
               const opt = text("option", `${prefix}${job.title || job.id} (${job.id})`);
               opt.value = job.id;
               select.append(opt);
@@ -1009,7 +1025,7 @@
           if (deleteBtn) deleteBtn.disabled = true;
           this.multiAgentJob = null;
           this.renderMultiAgentJob();
-          this.setMultiAgentMessage("当前暂无任务记录。请在上方输入故障现象描述，启动 SRE 协同推演或派发指定小队。");
+          this.setMultiAgentMessage("当前暂无任务记录。请在上方选择小队并输入故障现象或目标，发起小队任务。");
           this.toggleNewDiagnosisForm(true);
           return;
         }
@@ -1091,14 +1107,25 @@
         else alert("请输入故障现象描述或任务目标后再启动");
         return;
       }
-      const dispatchTarget = el("ma-dispatch-target")?.value || "sre";
-      const isSquadTarget = dispatchTarget !== "sre";
+      const dispatchTarget = el("ma-dispatch-target")?.value || "";
+      const isSquadTarget = dispatchTarget && dispatchTarget !== "sre";
 
-      // 如果是派发给指定小队
-      if (isSquadTarget) {
-        const squadId = dispatchTarget.replace(/^squad_/, "");
+      // 纯小队驱动调度模式
+      if (isSquadTarget || (!dispatchTarget && (this.multiAgentConfig?.squads || []).length > 0)) {
+        const squadId = (dispatchTarget || `squad_${this.multiAgentConfig.squads[0].id}`).replace(/^squad_/, "");
+        const squad = (this.multiAgentConfig?.squads || []).find(s => s.id === squadId);
+        const isDiag = squad?.workflow_type === "diagnostic";
         const btnStart = el("btn-start-sre-diagnosis");
-        const origBtnText = btnStart ? btnStart.textContent : "🚀 派发至指定小队";
+        const origBtnText = btnStart ? btnStart.textContent : (isDiag ? "🚀 发起诊断任务" : "🚀 派发小队任务");
+        const archiveID = this.currentDiagnosisArchiveID || this.currentArchiveId || (this.sreDiagnosisContext && this.sreDiagnosisContext.archiveID) || (this.workflowAIContext && this.workflowAIContext.archiveID) || "";
+
+        if (isDiag && !archiveID) {
+          const msg = "专业日志诊断小队必须关联具体的日志归档，以便抓取物理证据通过门禁";
+          if (this.showToast) this.showToast(msg, "warning");
+          else alert(msg);
+          return;
+        }
+
         if (this.multiAgentCreating) return;
         this.multiAgentCreating = true;
         if (btnStart) {
@@ -1106,7 +1133,6 @@
           btnStart.textContent = "⏳ 派发任务中...";
         }
         try {
-          const archiveID = this.currentDiagnosisArchiveID || this.currentArchiveId || (this.sreDiagnosisContext && this.sreDiagnosisContext.archiveID) || (this.workflowAIContext && this.workflowAIContext.archiveID) || "";
           const body = {
             squad_id: squadId,
             archive_id: archiveID,
@@ -1118,8 +1144,9 @@
           };
           const key = `squad-${Date.now()}-${Math.random().toString(36).slice(2)}`;
           const job = await this.multiAgentRequest("squad-tasks", "POST", body, { headers: { "Idempotency-Key": key } });
-          if (this.showToast) this.showToast("任务已成功派发至指定小队，队长正在规划阶段与验收标准", "success");
-          else alert("任务已成功派发至指定小队");
+          const successMsg = isDiag ? "诊断任务已成功派发至小队，队长正在执行分诊并建立门禁标准" : "任务已成功派发至小队，队长正在规划阶段与验收标准";
+          if (this.showToast) this.showToast(successMsg, "success");
+          else alert(successMsg);
           this.toggleNewDiagnosisForm(false);
           this.switchWorkbenchSubTab("active");
           await this.openSquadWorkbench(job.id);
@@ -1134,6 +1161,12 @@
             btnStart.textContent = origBtnText;
           }
         }
+        return;
+      }
+      if (!dispatchTarget && !(this.multiAgentConfig?.squads || []).length) {
+        const msg = "尚未创建执行小队，请先在下方小队与任务配置中创建小队";
+        if (this.showToast) this.showToast(msg, "warning");
+        else alert(msg);
         return;
       }
       const archiveID = this.currentDiagnosisArchiveID || this.currentArchiveId || (this.sreDiagnosisContext && this.sreDiagnosisContext.archiveID) || (this.workflowAIContext && this.workflowAIContext.archiveID);
@@ -1192,7 +1225,7 @@
         this.multiAgentJob = job;
         this.closeModal("modal-diagnosis-preflight");
         this.toggleNewDiagnosisForm(false);
-        if (this.showToast) this.showToast("已成功启动 SRE 多 Agent 协同推演诊断", "success");
+        if (this.showToast) this.showToast("已成功启动多 Agent 协同诊断", "success");
         await this.loadArchiveMultiAgentHistory(archiveID);
         await this.selectMultiAgentJob(job.id);
       } catch (error) {
