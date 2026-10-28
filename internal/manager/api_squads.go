@@ -35,13 +35,14 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 			diagnosisJSON(w, 200, out)
 		case http.MethodPost:
 			var body struct {
-				SquadID     string `json:"squad_id"`
-				ArchiveID   string `json:"archive_id,omitempty"`
-				Title       string `json:"title"`
-				Description string `json:"description"`
-				Priority    int    `json:"priority"`
-				WindowStart string `json:"window_start,omitempty"`
-				WindowEnd   string `json:"window_end,omitempty"`
+				SquadID      string `json:"squad_id"`
+				ArchiveID    string `json:"archive_id,omitempty"`
+				Title        string `json:"title"`
+				Description  string `json:"description"`
+				WorkflowType string `json:"workflow_type,omitempty"`
+				Priority     int    `json:"priority"`
+				WindowStart  string `json:"window_start,omitempty"`
+				WindowEnd    string `json:"window_end,omitempty"`
 			}
 			if err := diagnosisDecode(w, r, &body); err != nil {
 				diagnosisError(w, err)
@@ -49,6 +50,11 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 			}
 			if body.Priority < 0 || body.Priority > 3 {
 				http.Error(w, "priority must be 0..3", 400)
+				return
+			}
+			body.WorkflowType = strings.TrimSpace(body.WorkflowType)
+			if body.WorkflowType != "" && body.WorkflowType != "generic" && body.WorkflowType != "diagnostic" {
+				http.Error(w, "workflow_type 只能为 generic 或 diagnostic", 400)
 				return
 			}
 			body.ArchiveID = strings.TrimSpace(body.ArchiveID)
@@ -73,6 +79,13 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 			if err != nil {
 				diagnosisError(w, err)
 				return
+			}
+			if body.WorkflowType != "" && job.Squad != nil {
+				job.Squad.WorkflowType = body.WorkflowType
+				if job.EffectiveWorkflowType() == "diagnostic" && job.ArchiveID == "" {
+					http.Error(w, "专业日志诊断流程小队必须关联具体的日志归档", 400)
+					return
+				}
 			}
 			job.Priority = body.Priority
 			job.WindowStart = strings.TrimSpace(body.WindowStart)

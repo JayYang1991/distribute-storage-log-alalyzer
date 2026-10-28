@@ -980,7 +980,7 @@
               </button>
             </div>
             <div class="card-body ma-body">
-              <p class="ma-hint">配置 Agent 专家、共享技能与协作小队。预置 SRE 流程用于日志诊断，自建小队可接收通用任务；远程客户端可承载多个不同角色的 Agent。</p>
+              <p class="ma-hint">配置 Agent 专家、共享技能与协作小队。小队支持通用协作与专业日志诊断两类工作流模式；远程客户端可承载多个不同角色的 Agent。</p>
               <fieldset id="ma-config-fields" class="ma-config-fields">
               <div class="ma-toolbar" role="tablist" aria-label="Agent 配置分类">
                 <button class="btn btn-primary btn-sm ma-admin-tab" id="ma-tab-agents" role="tab" aria-selected="true" aria-controls="ma-panel-agents" onclick="app.switchMultiAgentAdminTab('agents')">Agent 专家 <span id="ma-agent-count">0</span></button>
@@ -1049,11 +1049,17 @@
                 </div>
               </section>
               <section id="ma-panel-squads" role="tabpanel" aria-labelledby="ma-tab-squads" hidden>
-                <div class="card"><div class="card-header"><h4 class="card-title">预置 SRE 诊断小队</h4><span class="badge">系统预置</span></div><div class="card-body"><p class="ma-hint">保留现有日志归档诊断入口：SRE 自动分诊、按组件分工调度并汇总。管理员自建小队从下方独立接收通用任务，无需上传日志归档。</p></div></div>
-                <div class="card"><div class="card-header"><h4 class="card-title">管理员自建小队</h4><button class="btn btn-primary btn-sm" onclick="app.editAgentSquad('')">＋ 创建小队</button></div><div class="card-body" id="ma-squad-list"></div></div>
+                <div class="card"><div class="card-header"><h4 class="card-title">协作与诊断小队</h4><button class="btn btn-primary btn-sm" onclick="app.editAgentSquad('')">＋ 创建小队</button></div><div class="card-body" id="ma-squad-list"></div></div>
                 <div class="card" id="ma-squad-editor" hidden><div class="card-body">
-                  <label class="ma-field">小队名称<input id="ma-squad-name" class="form-control" maxlength="100" placeholder="例如 研发交付小队"></label>
+                  <label class="ma-field">小队名称<input id="ma-squad-name" class="form-control" maxlength="100" placeholder="例如 分布式存储排障小队"></label>
                   <label class="ma-field">小队用途<input id="ma-squad-description" class="form-control" maxlength="1000" placeholder="说明这个小队适合处理哪些任务"></label>
+                  <label class="ma-field">工作流模式 (Workflow Type)
+                    <select id="ma-squad-workflow-type" class="form-control">
+                      <option value="generic">通用协作流程（自由协作、阶段交付报告）</option>
+                      <option value="diagnostic">专业日志诊断流程（反幻觉物理证据门禁、因果时序审查、自动分诊）</option>
+                    </select>
+                    <span class="ma-hint">专业日志诊断模式下，阶段交付必须引用真实日志证据（EvidenceID），并满足因果时序一致性约束。</span>
+                  </label>
                   <label class="ma-field">默认接收任务的智能体<select id="ma-squad-leader" class="form-control"></select><span class="ma-hint">由该智能体接收任务、分派阶段工作、复核结果并决定后续流程，保存时自动加入成员。</span></label>
                   <label class="ma-field">小队成员（可多选）<select id="ma-squad-member-picker" class="form-control" multiple size="5"></select></label>
                   <label class="ma-field">队长调度规则<textarea id="ma-squad-instructions" class="form-control" rows="4" maxlength="16000" placeholder="例如：先交给需求专家澄清，再交给实施专家，最后由验证专家复核。"></textarea></label>

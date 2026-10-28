@@ -1,13 +1,52 @@
 package model
 
+// SquadDiagnosticConfig defines quality gates and execution policies for diagnostic squad workflows.
+type SquadDiagnosticConfig struct {
+	EnableAutoTriage         bool `json:"enable_auto_triage"`
+	EnableEvidenceGate       bool `json:"enable_evidence_gate"`
+	EnableTemporalCausalGate bool `json:"enable_temporal_causal_gate"`
+	ClockSkewToleranceSec    int  `json:"clock_skew_tolerance_sec"`
+	RequireStructuredReport  bool `json:"require_structured_report"`
+}
+
+func DefaultSquadDiagnosticConfig() SquadDiagnosticConfig {
+	return SquadDiagnosticConfig{
+		EnableAutoTriage:         true,
+		EnableEvidenceGate:       true,
+		EnableTemporalCausalGate: true,
+		ClockSkewToleranceSec:    3,
+		RequireStructuredReport:  true,
+	}
+}
+
 // AgentSquad is administrator-owned routing configuration, not an access grant.
 type AgentSquad struct {
-	ID            string   `json:"id"`
-	Name          string   `json:"name"`
-	Description   string   `json:"description,omitempty"`
-	Instructions  string   `json:"instructions,omitempty"`
-	MemberIDs     []string `json:"member_ids"`
-	LeaderAgentID string   `json:"leader_agent_id"`
+	ID            string                 `json:"id"`
+	Name          string                 `json:"name"`
+	Description   string                 `json:"description,omitempty"`
+	Instructions  string                 `json:"instructions,omitempty"`
+	MemberIDs     []string               `json:"member_ids"`
+	LeaderAgentID string                 `json:"leader_agent_id"`
+	WorkflowType  string                 `json:"workflow_type,omitempty"` // "generic" (default) | "diagnostic"
+	DiagnosticCfg *SquadDiagnosticConfig `json:"diagnostic_config,omitempty"`
+}
+
+func (s *AgentSquad) EffectiveWorkflowType() string {
+	if s == nil || s.WorkflowType == "" {
+		return "generic"
+	}
+	return s.WorkflowType
+}
+
+func (s *AgentSquad) EffectiveDiagnosticConfig() SquadDiagnosticConfig {
+	if s == nil || s.DiagnosticCfg == nil {
+		return DefaultSquadDiagnosticConfig()
+	}
+	cfg := *s.DiagnosticCfg
+	if cfg.ClockSkewToleranceSec <= 0 {
+		cfg.ClockSkewToleranceSec = 3
+	}
+	return cfg
 }
 
 // SquadAssignment is a leader's next stage. Dependencies refer to request IDs
@@ -33,10 +72,12 @@ type SquadAcceptanceCriterion struct {
 	Verification string `json:"verification"`
 }
 type SquadAcceptanceCheck struct {
-	CriterionID      string   `json:"criterion_id"`
-	Status           string   `json:"status"`
-	Reason           string   `json:"reason"`
-	EvidenceIssueIDs []string `json:"evidence_issue_ids,omitempty"`
+	CriterionID      string                `json:"criterion_id"`
+	Status           string                `json:"status"`
+	Reason           string                `json:"reason"`
+	EvidenceIssueIDs []string              `json:"evidence_issue_ids,omitempty"`
+	EvidenceIDs      []string              `json:"evidence_ids,omitempty"`
+	CausalLinks      []DiagnosisCausalLink `json:"causal_links,omitempty"`
 	// Hashes are always computed by Manager, never trusted from a model.
 	EvidenceHashes map[string]string `json:"evidence_hashes,omitempty"`
 }

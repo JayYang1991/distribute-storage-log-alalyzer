@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 )
 
 var acceptanceID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
@@ -60,6 +61,12 @@ func validateSquadAcceptance(j *model.DiagnosisJob, i *model.DiagnosisIssue, f m
 	for _, c := range j.Acceptance.Criteria {
 		known[c.ID] = true
 	}
+	isDiagnostic := j.EffectiveWorkflowType() == "diagnostic"
+	diagCfg := j.EffectiveDiagnosticConfig()
+	evMap := map[string]*model.DiagnosisEvidence{}
+	for idx := range j.Evidence {
+		evMap[j.Evidence[idx].ID] = &j.Evidence[idx]
+	}
 	seen := map[string]bool{}
 	for _, c := range f.AcceptanceChecks {
 		if !known[c.CriterionID] || seen[c.CriterionID] || strings.TrimSpace(c.Reason) == "" || len(c.Reason) > 4000 || len(c.EvidenceIssueIDs) > 16 {
@@ -71,6 +78,55 @@ func validateSquadAcceptance(j *model.DiagnosisJob, i *model.DiagnosisIssue, f m
 		}
 		if c.Status == "passed" && len(c.EvidenceIssueIDs) == 0 {
 			return errors.New("通过的验收项必须提供阶段交付依据")
+		}
+		if isDiagnostic && diagCfg.EnableEvidenceGate && c.Status == "passed" {
+			if len(c.EvidenceIDs) == 0 {
+				return fmt.Errorf("反幻觉门禁拦截：专业日志诊断流程下，通过的验收项 %s 必须提供至少一条经过平台校验的物理日志证据（EvidenceID）", c.CriterionID)
+			}
+			for _, evID := range c.EvidenceIDs {
+				ev, ok := evMap[evID]
+				if !ok {
+					return fmt.Errorf("反幻觉门禁拦截：验收项 %s 引用的证据 %s 未在平台登记", c.CriterionID, evID)
+				}
+				if ev.File == "" {
+					return fmt.Errorf("反幻觉门禁拦截：验收项 %s 引用的证据 %s 缺少物理日志文件信息", c.CriterionID, evID)
+				}
+			}
+		}
+		if isDiagnostic && diagCfg.EnableTemporalCausalGate && len(c.CausalLinks) > 0 {
+			for _, link := range c.CausalLinks {
+				if link.From == "" || link.To == "" {
+					return errors.New("因果链必须明确起点与终点组件")
+				}
+				if link.From == link.To {
+					return errors.New("因果链的起止组件必须不同")
+				}
+				for _, evID := range link.EvidenceIDs {
+					if _, ok := evMap[evID]; !ok {
+						return fmt.Errorf("因果链引用的证据 %s 未在平台登记", evID)
+					}
+				}
+				if len(link.EvidenceIDs) >= 2 {
+					var tFrom, tTo time.Time
+					for _, id := range link.EvidenceIDs {
+						ev := evMap[id]
+						parsed := parseFirstTimestamp(ev.Content)
+						if !parsed.IsZero() {
+							if strings.Contains(strings.ToLower(ev.File), strings.ToLower(link.From)) && tFrom.IsZero() {
+								tFrom = parsed
+							}
+							if strings.Contains(strings.ToLower(ev.File), strings.ToLower(link.To)) && tTo.IsZero() {
+								tTo = parsed
+							}
+						}
+					}
+					tolerance := time.Duration(diagCfg.ClockSkewToleranceSec) * time.Second
+					if !tFrom.IsZero() && !tTo.IsZero() && tFrom.After(tTo.Add(tolerance)) {
+						return fmt.Errorf("因果时序审查未通过：因果链 [%s -> %s] 存在逆时序违例（原因时间 %s 晚于结果时间 %s，容差 %v）",
+							link.From, link.To, tFrom.Format(time.RFC3339), tTo.Format(time.RFC3339), tolerance)
+					}
+				}
+			}
 		}
 		refs := map[string]bool{}
 		for _, id := range c.EvidenceIssueIDs {

@@ -112,6 +112,26 @@ type DiagnosisJob struct {
 	Artifacts                  []AnalysisArtifact                `json:"artifacts,omitempty"`
 }
 
+func (j *DiagnosisJob) EffectiveWorkflowType() string {
+	if j == nil {
+		return "generic"
+	}
+	if j.Kind != "squad" {
+		return "diagnostic"
+	}
+	if j.Squad != nil {
+		return j.Squad.EffectiveWorkflowType()
+	}
+	return "generic"
+}
+
+func (j *DiagnosisJob) EffectiveDiagnosticConfig() SquadDiagnosticConfig {
+	if j == nil || j.Squad == nil {
+		return DefaultSquadDiagnosticConfig()
+	}
+	return j.Squad.EffectiveDiagnosticConfig()
+}
+
 // DiagnosisMessage is a platform-authored request/reply/challenge, never a model-supplied
 // identity or an instruction granting additional access. ThreadID is a verification issue.
 type DiagnosisMessage struct {

@@ -160,7 +160,9 @@
       if (!squads.length) list.append(text("p", "尚未创建自定义小队。先配置 Agent，再选择成员与默认接收者。"));
       squads.forEach(squad => {
         const card = document.createElement("div"); card.className = "card card-body";
-        card.append(text("h4", squad.name), text("p", squad.description || "通用协作小队"), text("p", "默认接收者：" + agentName(squad.leader_agent_id)), text("p", "成员：" + squad.member_ids.map(agentName).join("、")));
+        const isDiag = squad.workflow_type === "diagnostic";
+        const typeBadge = isDiag ? " [📋 专业日志诊断流程]" : " [👥 通用协作流程]";
+        card.append(text("h4", squad.name + typeBadge), text("p", squad.description || (isDiag ? "专业日志诊断小队" : "通用协作小队")), text("p", "默认接收者：" + agentName(squad.leader_agent_id)), text("p", "成员：" + squad.member_ids.map(agentName).join("、")));
         const actions = document.createElement("div"); actions.className = "ma-actions";
         actions.append(button("编辑小队", () => this.editAgentSquad(squad.id)), button("移除小队", async () => {
           if (!confirm(`移除小队“${squad.name}”？已创建的任务保留原小队快照。`)) return;
@@ -172,7 +174,12 @@
       });
       const select = el("ma-squad-task-squad"); const selected = select.value; select.replaceChildren();
       if (!squads.length) { const option = text("option", "请先创建并保存小队"); option.value = ""; select.append(option); }
-      squads.forEach(squad => { const option = text("option", `${squad.name} · 默认接收：${agentName(squad.leader_agent_id)}`); option.value = squad.id; select.append(option); });
+      squads.forEach(squad => {
+        const typeLabel = squad.workflow_type === "diagnostic" ? "📋 诊断" : "👥 通用";
+        const option = text("option", `[${typeLabel}] ${squad.name} · 默认接收：${agentName(squad.leader_agent_id)}`);
+        option.value = squad.id;
+        select.append(option);
+      });
       if (squads.some(squad => squad.id === selected)) select.value = selected;
     },
 
@@ -183,6 +190,7 @@
       el("ma-squad-editor").hidden = false;
       el("ma-squad-name").value = squad?.name || "";
       el("ma-squad-description").value = squad?.description || "";
+      if (el("ma-squad-workflow-type")) el("ma-squad-workflow-type").value = squad?.workflow_type || "generic";
       el("ma-squad-instructions").value = squad?.instructions || "";
       el("ma-squad-editor-message").textContent = "";
       const leader = el("ma-squad-leader"); leader.replaceChildren();
@@ -200,10 +208,11 @@
       const cfg = this.multiAgentConfig;
       const leader = el("ma-squad-leader").value;
       const name = el("ma-squad-name").value.trim();
+      const workflowType = el("ma-squad-workflow-type")?.value || "generic";
       if (!name || !leader) { el("ma-squad-editor-message").textContent = "请填写小队名称，并选择默认接收任务的智能体。"; return; }
       const ids = Array.from(el("ma-squad-member-picker").selectedOptions).map(option => option.value);
       if (!ids.includes(leader)) ids.push(leader);
-      const squad = { id: this.squadEditingID || `squad-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`, name, description: el("ma-squad-description").value.trim(), instructions: el("ma-squad-instructions").value, member_ids: ids, leader_agent_id: leader };
+      const squad = { id: this.squadEditingID || `squad-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`, name, description: el("ma-squad-description").value.trim(), workflow_type: workflowType, instructions: el("ma-squad-instructions").value, member_ids: ids, leader_agent_id: leader };
       cfg.squads ||= []; const index = cfg.squads.findIndex(item => item.id === squad.id);
       if (index >= 0) cfg.squads[index] = squad; else cfg.squads.push(squad);
       this.squadEditingID = squad.id;
@@ -248,6 +257,11 @@
       if (this.multiAgentConfigDirty) { message.textContent = "请先同步小队和智能体配置。"; return; }
       const body = { squad_id: el("ma-squad-task-squad").value, archive_id: el("ma-squad-task-archive").value, title: el("ma-squad-task-title").value.trim(), description: el("ma-squad-task-description").value.trim() };
       if (!body.squad_id || !body.title) { message.textContent = "请选择小队并填写任务标题。"; return; }
+      const squad = (this.multiAgentConfig?.squads || []).find(s => s.id === body.squad_id);
+      if (squad && squad.workflow_type === "diagnostic" && !body.archive_id) {
+        message.textContent = "专业日志诊断流程小队必须关联具体的日志归档，以便抓取物理证据。";
+        return;
+      }
       const payload = JSON.stringify(body);
       if (this.squadSubmission?.payload !== payload) this.squadSubmission = { payload, key: `squad-${Date.now()}-${Math.random().toString(36).slice(2)}` };
       el("ma-squad-task-submit").disabled = true;

@@ -42,6 +42,14 @@ func ValidateSquads(cfg model.DiagnosisConfig) error {
 		if !members[s.LeaderAgentID] {
 			return fmt.Errorf("小队 %s 的默认接收智能体必须属于小队", s.ID)
 		}
+		if s.WorkflowType != "" && s.WorkflowType != "generic" && s.WorkflowType != "diagnostic" {
+			return fmt.Errorf("小队 %s 的工作流模式只能为 generic 或 diagnostic", s.ID)
+		}
+		if s.DiagnosticCfg != nil {
+			if s.DiagnosticCfg.ClockSkewToleranceSec < 0 || s.DiagnosticCfg.ClockSkewToleranceSec > 300 {
+				return fmt.Errorf("小队 %s 的时钟偏差容忍度必须在 0..300 秒之间", s.ID)
+			}
+		}
 	}
 	return nil
 }
@@ -71,6 +79,9 @@ func NewSquadJobWithArchive(owner, title, description, squadID, archiveID string
 	}
 	if squad == nil {
 		return nil, errors.New("请选择已配置的小队")
+	}
+	if squad.EffectiveWorkflowType() == "diagnostic" && archiveID == "" {
+		return nil, errors.New("专业日志诊断流程小队必须关联具体的日志归档")
 	}
 	// Detach slices and maps so later config edits cannot alter an active workflow.
 	data, _ := json.Marshal(cfg)
@@ -169,6 +180,7 @@ type SquadContext struct {
 	ID              string                   `json:"id"`
 	Name            string                   `json:"name"`
 	LeaderAgentID   string                   `json:"leader_agent_id"`
+	WorkflowType    string                   `json:"workflow_type,omitempty"`
 	Instructions    string                   `json:"instructions,omitempty"`
 	TaskDescription string                   `json:"task_description"`
 	Members         []model.DiagnosisAgent   `json:"members"`
@@ -197,7 +209,7 @@ func MakeSquadTask(j *model.DiagnosisJob, r model.DiagnosisRun, t Task) Task {
 			t.HumanGuidance = append(t.HumanGuidance, g)
 		}
 	}
-	sc := &SquadContext{Acceptance: j.Acceptance, ID: j.Squad.ID, Name: j.Squad.Name, LeaderAgentID: j.Squad.LeaderAgentID, TaskDescription: j.TaskDescription, RoundLimit: maxSquadRounds}
+	sc := &SquadContext{Acceptance: j.Acceptance, ID: j.Squad.ID, Name: j.Squad.Name, LeaderAgentID: j.Squad.LeaderAgentID, WorkflowType: j.EffectiveWorkflowType(), TaskDescription: j.TaskDescription, RoundLimit: maxSquadRounds}
 	if i.Kind == "squad_leader" {
 		sc.Instructions = j.Squad.Instructions
 	}

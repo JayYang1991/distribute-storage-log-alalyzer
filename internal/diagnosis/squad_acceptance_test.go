@@ -150,3 +150,156 @@ func TestSquadAutoAcceptancePromptInjected(t *testing.T) {
 		t.Fatal("criterion with no verification method accepted")
 	}
 }
+
+func TestSquadDiagnosticWorkflow_QualityGates(t *testing.T) {
+	cfg := squadConfig()
+	// Add diagnostic squad
+	cfg.Squads = append(cfg.Squads, model.AgentSquad{
+		ID:            "diag-squad",
+		Name:          "Storage Diagnostic Squad",
+		MemberIDs:     []string{"leader", "worker"},
+		LeaderAgentID: "leader",
+		WorkflowType:  "diagnostic",
+		DiagnosticCfg: &model.SquadDiagnosticConfig{
+			EnableAutoTriage:         true,
+			EnableEvidenceGate:       true,
+			EnableTemporalCausalGate: true,
+			ClockSkewToleranceSec:    3,
+		},
+	})
+	cfg.Bindings = append(cfg.Bindings, model.DiagnosisBinding{
+		AgentID:   "worker",
+		Component: "Storage",
+		FileAccess: &model.ComponentFileAccess{
+			Mode:    "custom",
+			Include: []string{"storage.log"},
+		},
+	})
+
+	// 1. Diagnostic squad requires archive
+	_, err := NewSquadJobWithArchive("admin", "Diagnostic task", "Investigate timeout", "diag-squad", "", cfg)
+	if err == nil || !strings.Contains(err.Error(), "专业日志诊断流程小队必须关联具体的日志归档") {
+		t.Fatalf("expected error creating diagnostic squad job without archive, got: %v", err)
+	}
+
+	// 2. Create with archive
+	j, err := NewSquadJobWithArchive("admin", "Diagnostic task", "Investigate timeout", "diag-squad", "arch-1", cfg)
+	if err != nil {
+		t.Fatalf("failed to create diagnostic squad job: %v", err)
+	}
+	if j.EffectiveWorkflowType() != "diagnostic" {
+		t.Fatalf("expected effective workflow_type diagnostic, got %s", j.EffectiveWorkflowType())
+	}
+
+	r := squadClaim(t, j)
+	finishSquad(t, j, r, acceptancePlan())
+
+	// 3. Register valid evidence
+	evCause := model.DiagnosisEvidence{
+		ID:        "ev-cause",
+		IssueID:   r.IssueID,
+		File:      "storage.log",
+		LineStart: 10,
+		LineEnd:   20,
+		SHA256:    "hash-cause",
+		Content:   "2026-10-28 10:05:00.000 [ERROR] disk timeout on /dev/sdb",
+	}
+	evEffect := model.DiagnosisEvidence{
+		ID:        "ev-effect",
+		IssueID:   r.IssueID,
+		File:      "network.log",
+		LineStart: 30,
+		LineEnd:   40,
+		SHA256:    "hash-effect",
+		Content:   "2026-10-28 10:10:00.000 [WARN] client dropped connection due to heartbeat expiration",
+	}
+	j.Evidence = append(j.Evidence, evCause, evEffect)
+
+	lead := squadClaim(t, j)
+
+	// 4. Test Anti-Hallucination Evidence Gate: Passing check without EvidenceIDs
+	badEvidenceCheck := squadResult("complete")
+	badEvidenceCheck.Report = "Diagnosed root cause as disk timeout"
+	badEvidenceCheck.AcceptanceChecks = []model.SquadAcceptanceCheck{
+		{
+			CriterionID:      "C1",
+			Status:           "passed",
+			Reason:           "Observed disk timeout in storage",
+			EvidenceIssueIDs: []string{lead.IssueID},
+			// EvidenceIDs is missing!
+		},
+	}
+	err = Complete(j, lead.ID, lead.RuntimeID, badEvidenceCheck, 0, time.Now())
+	if err == nil || !strings.Contains(err.Error(), "反幻觉门禁拦截") || !strings.Contains(err.Error(), "必须提供至少一条经过平台校验的物理日志证据") {
+		t.Fatalf("expected anti-hallucination gate error for missing evidence_ids, got: %v", err)
+	}
+
+	// 5. Test Anti-Hallucination Evidence Gate: Fake EvidenceID
+	fakeEvidenceCheck := squadResult("complete")
+	fakeEvidenceCheck.Report = "Diagnosed root cause as disk timeout"
+	fakeEvidenceCheck.AcceptanceChecks = []model.SquadAcceptanceCheck{
+		{
+			CriterionID:      "C1",
+			Status:           "passed",
+			Reason:           "Observed disk timeout in storage",
+			EvidenceIssueIDs: []string{lead.IssueID},
+			EvidenceIDs:      []string{"non-existent-ev-999"},
+		},
+	}
+	err = Complete(j, lead.ID, lead.RuntimeID, fakeEvidenceCheck, 0, time.Now())
+	if err == nil || !strings.Contains(err.Error(), "未在平台登记") {
+		t.Fatalf("expected anti-hallucination gate error for fake evidence_id, got: %v", err)
+	}
+
+	// 6. Test Temporal Causal Gate: Inverted timeline (Cause: 10:10, Effect: 10:05)
+	invertedCausalCheck := squadResult("complete")
+	invertedCausalCheck.Report = "Diagnosed root cause"
+	invertedCausalCheck.AcceptanceChecks = []model.SquadAcceptanceCheck{
+		{
+			CriterionID:      "C1",
+			Status:           "passed",
+			Reason:           "Verified with evidence",
+			EvidenceIssueIDs: []string{lead.IssueID},
+			EvidenceIDs:      []string{"ev-cause"},
+			CausalLinks: []model.DiagnosisCausalLink{
+				{
+					From:        "network", // network.log was 10:10
+					To:          "storage", // storage.log was 10:05 -> Cause is AFTER effect!
+					Explanation: "Asserting network timeout caused storage failure earlier",
+					EvidenceIDs: []string{"ev-effect", "ev-cause"},
+				},
+			},
+		},
+	}
+	err = Complete(j, lead.ID, lead.RuntimeID, invertedCausalCheck, 0, time.Now())
+	if err == nil || !strings.Contains(err.Error(), "因果时序审查未通过") || !strings.Contains(err.Error(), "存在逆时序违例") {
+		t.Fatalf("expected temporal causal gate error for inverted causal link, got: %v", err)
+	}
+
+	// 7. Valid Diagnostic Completion: Evidence verified and temporal order respected (storage 10:05 -> network 10:10)
+	validDiagnosticCheck := squadResult("complete")
+	validDiagnosticCheck.Report = "Confirmed storage disk timeout at 10:05 caused client heartbeat drop at 10:10"
+	validDiagnosticCheck.AcceptanceChecks = []model.SquadAcceptanceCheck{
+		{
+			CriterionID:      "C1",
+			Status:           "passed",
+			Reason:           "Verified with physical log lines and correct causal ordering",
+			EvidenceIssueIDs: []string{lead.IssueID},
+			EvidenceIDs:      []string{"ev-cause", "ev-effect"},
+			CausalLinks: []model.DiagnosisCausalLink{
+				{
+					From:        "storage", // 10:05
+					To:          "network", // 10:10 -> Cause is BEFORE effect!
+					Explanation: "Storage disk stall triggered subsequent client heartbeat timeout",
+					EvidenceIDs: []string{"ev-cause", "ev-effect"},
+				},
+			},
+		},
+	}
+	if err := Complete(j, lead.ID, lead.RuntimeID, validDiagnosticCheck, 0, time.Now()); err != nil {
+		t.Fatalf("valid diagnostic completion rejected: %v", err)
+	}
+	if j.Acceptance.Status != "passed" {
+		t.Fatalf("expected acceptance status passed, got %s", j.Acceptance.Status)
+	}
+}
