@@ -513,6 +513,9 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	var banner strings.Builder
 	banner.WriteString("\n" + strings.Repeat("=", 80) + "\n")
 	banner.WriteString(fmt.Sprintf("[AGENT-CLI CALL] 执行器命令启动: %s [%s]\n", e.ID, e.Kind))
+	if sessID != "" {
+		banner.WriteString(fmt.Sprintf("[SESSION ID] %s (is_resume=%s)\n", sessID, isResumeStr))
+	}
 	banner.WriteString(fmt.Sprintf("[COMMAND] %s\n", cmdLine))
 	banner.WriteString(fmt.Sprintf("[WORKING DIR] %s\n", dir))
 	banner.WriteString(strings.Repeat("-", 80) + "\n")
@@ -582,6 +585,10 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	if session != nil && err == nil {
 		if captureErr := session.capture(stdoutWriter.Bytes()); captureErr != nil {
 			return "", captureErr
+		}
+		if reporter != nil && session.ID != "" && session.ID != sessID {
+			reporter.Append(fmt.Sprintf("\n[SESSION ID UPDATED] 执行器持久化会话已确认: %s\n", session.ID))
+			reporter.Flush()
 		}
 	}
 	if err != nil {

@@ -356,6 +356,9 @@ func printActiveTasks(out io.Writer, st agentcli.Status, tasks []diagnosisclient
 
 		fmt.Fprintf(out, "[任务 %d] Job: %s | Issue: %s\n", i+1, t.JobID, issueTitle)
 		fmt.Fprintf(out, "  • 关联 RunID:    %s (第 %d 次尝试)\n", t.RunID, t.Attempt)
+		if t.SessionID != "" {
+			fmt.Fprintf(out, "  • 会话 SessionID: %s\n", t.SessionID)
+		}
 		fmt.Fprintf(out, "  • 故障组件:      %s\n", comp)
 		fmt.Fprintf(out, "  • 诊断专家:      %s\n", agentDesc)
 		fmt.Fprintf(out, "  • 阶段/步骤:     %s (步骤: %d)\n", t.Phase, t.Step)

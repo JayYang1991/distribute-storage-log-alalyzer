@@ -46,6 +46,7 @@ type ActiveTask struct {
 	CurrentAction string    `json:"current_action"`
 	LastOutput    string    `json:"last_output,omitempty"`
 	InstanceID    string    `json:"instance_id,omitempty"`
+	SessionID     string    `json:"session_id,omitempty"`
 }
 
 type Client struct {
@@ -546,6 +547,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		Phase:         "initializing",
 		Step:          0,
 		CurrentAction: "分配隔离工作目录与执行环境",
+		SessionID:     issueUUID(t.Issue.ID),
 	})
 	defer c.trackTaskEnd(t.Run.ID)
 
@@ -680,6 +682,16 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	var session *nativeSession
 	if selectErr == nil && nativeKind(executor.Kind) {
 		session, selectErr = c.runSession(t, executor, ws)
+		if selectErr == nil && session != nil {
+			sessIDToLog := session.ID
+			if sessIDToLog == "" {
+				sessIDToLog = issueUUID(session.IssueID)
+			}
+			echo("[STEP 4/5 会话就绪] 本地智能体会话分配: SessionID=%s (Kind=%s, is_resume=%t)\n", sessIDToLog, executor.Kind, session.RanOnce)
+			c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {
+				task.SessionID = sessIDToLog
+			})
+		}
 	}
 
 	c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {
@@ -772,6 +784,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		apiStartBanner.WriteString("\n" + strings.Repeat("=", 80) + "\n")
 		if apiCallCount == 1 {
 			apiStartBanner.WriteString(fmt.Sprintf("[AGENT-CLI CALL] API 模型调用 (第 1 轮推演): Provider=%s, Model=%s, BaseURL=%s\n", executor.Model.Provider, executor.Model.Model, executor.Model.BaseURL))
+			apiStartBanner.WriteString(fmt.Sprintf("[SESSION ID] %s (is_resume=false)\n", issueUUID(t.Issue.ID)))
 			apiStartBanner.WriteString(strings.Repeat("-", 80) + "\n")
 			apiStartBanner.WriteString("[DISPATCHED PROMPT / 下发提示词与上下文]\n")
 			if strings.TrimSpace(system) != "" {
@@ -784,6 +797,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			apiStartBanner.WriteString("\n")
 		} else {
 			apiStartBanner.WriteString(fmt.Sprintf("[AGENT-CLI CALL] API 模型调用 (第 %d 轮推演 - 多轮交互延续): Provider=%s, Model=%s\n", apiCallCount, executor.Model.Provider, executor.Model.Model))
+			apiStartBanner.WriteString(fmt.Sprintf("[SESSION ID] %s (is_resume=true)\n", issueUUID(t.Issue.ID)))
 			apiStartBanner.WriteString(strings.Repeat("-", 80) + "\n")
 			apiStartBanner.WriteString(fmt.Sprintf("[STEP CONTEXT] 正在向模型交回工具执行结果并进行第 %d 步因果推演...\n", apiCallCount))
 		}

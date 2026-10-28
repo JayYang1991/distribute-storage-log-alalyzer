@@ -98,12 +98,17 @@ func TestCLITasksFormatting(t *testing.T) {
 			Step:          3,
 			CurrentAction: "执行诊断工具 search_logs (query=heartbeat_check, file=ceph-osd.3.log)",
 			LastOutput:    "[TOOL CALL] search_logs {\"query\":\"heartbeat_check\"}",
+			SessionID:     "sess-uuid-9999",
 		},
 	}
 
 	var out bytes.Buffer
 	printActiveTasks(&out, st, tasks)
 	output := out.String()
+
+	if !strings.Contains(output, "sess-uuid-9999") {
+		t.Fatalf("missing session_id in output: %s", output)
+	}
 
 	if !strings.Contains(output, "job-test-01") {
 		t.Fatalf("missing job_id in output: %s", output)

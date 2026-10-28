@@ -567,4 +567,7 @@ func TestCommandStreamingOutputViaHeartbeat(t *testing.T) {
 	if !strings.Contains(combined, "[STEP 1]") || !strings.Contains(combined, "[STEP 2]") {
 		t.Fatalf("expected streaming heartbeat to capture steps, got: %q", combined)
 	}
+	if !strings.Contains(combined, "[SESSION ID]") {
+		t.Fatalf("expected streaming heartbeat to capture [SESSION ID], got: %q", combined)
+	}
 }
