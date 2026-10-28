@@ -1224,6 +1224,16 @@
               <section id="ma-panel-runtimes" role="tabpanel" aria-labelledby="ai-subtab-btn-runtimes">
                 <div class="card"><div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;"><h4 class="card-title" style="margin: 0;">🖥️ 远程执行环境与客户端</h4><div style="display: flex; gap: 8px; align-items: center;"><button class="btn btn-primary btn-sm" onclick="app.openAgentCliDownloadModal()" style="background: linear-gradient(135deg, #0ea5e9, #6366f1); border: none; color: #fff;">📥 下载 Agent 客户端</button><button class="btn btn-secondary btn-sm" onclick="app.refreshMultiAgentRuntimes()">🔄 刷新环境</button></div></div><div class="card-body">
                   <p class="ma-hint">一个 agent-cli 客户端对应一个执行环境，客户端上报 Codex、Claude Code、OpenCode 或 API 执行器。客户端直接连接 Manager 即可自动发起注册，管理员点击【批准】后系统自动签发 Token，并由客户端自动保存至配置文件。</p>
+                  <div class="card" style="margin-bottom:16px;">
+                    <div class="card-header"><h4 class="card-title">客户端下载配置</h4></div>
+                    <div class="card-body">
+                      <p class="ma-hint">管理员可编辑下载窗口展示的共享 config.json 模板，保存后对后续下载生效。manager_url 根据下载页面地址自动生成，无需填写。已有客户端配置不会随模板修改而更新。</p>
+                      <label for="agent-cli-config-editor">配置内容（JSON）</label>
+                      <textarea id="agent-cli-config-editor" class="form-control" rows="16" spellcheck="false" readonly style="font-family:monospace;" oninput="this.dataset.dirty='true'"></textarea>
+                      <button id="agent-cli-config-save" class="btn btn-primary btn-sm" hidden onclick="app.saveAgentCliConfigSettings()">保存客户端下载配置</button>
+                      <p id="agent-cli-config-message" role="status"></p>
+                    </div>
+                  </div>
                   <p id="ma-runtime-message" role="status"></p>
                   <div class="table-responsive"><table><thead><tr><th>环境名称 / ID</th><th>批准与连接状态</th><th>已注册执行器</th><th>操作</th></tr></thead><tbody id="ma-runtimes"></tbody></table></div>
                 </div></div>

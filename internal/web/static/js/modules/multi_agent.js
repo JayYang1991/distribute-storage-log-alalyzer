@@ -3816,6 +3816,7 @@
     },
 
     async loadMultiAgentRuntimes() {
+      await this.loadAgentCliConfigSettings().catch(() => {});
       const runtimes = await this.multiAgentRequest("runtimes");
       this.multiAgentRuntimes = runtimes;
       this.renderMultiAgentRuntimeChoices();
@@ -3964,24 +3965,54 @@
       }
     },
 
-    renderAgentCliConfigTemplate() {
+    async loadAgentCliConfigSettings() {
+      const editor = el("agent-cli-config-editor");
+      const admin = this.currentUser?.role === "admin";
+      if (editor) editor.readOnly = !admin;
+      const save = el("agent-cli-config-save");
+      if (save) save.hidden = !admin;
+      try {
+        const res = await this.api("/api/diagnosis/client-packages/config-template");
+        if (!res.ok) throw new Error(await res.text());
+        const config = await res.json();
+        this.agentCliConfigTemplate = config;
+        if (editor && editor.dataset.dirty !== "true") editor.value = JSON.stringify(config, null, 2);
+        return config;
+      } catch (error) {
+        const message = el("agent-cli-config-message");
+        if (message) message.textContent = "配置读取失败：" + error.message;
+        throw error;
+      }
+    },
+
+    async saveAgentCliConfigSettings() {
+      const message = el("agent-cli-config-message");
+      const editor = el("agent-cli-config-editor");
+      try {
+        const config = JSON.parse(editor.value);
+        if (!config || Array.isArray(config) || typeof config !== "object") throw new Error("配置必须是 JSON 对象");
+        if (Object.prototype.hasOwnProperty.call(config, "manager_url")) throw new Error("manager_url 由系统自动生成，请从模板中移除");
+        const res = await this.api("/api/diagnosis/client-packages/config-template", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(config) });
+        if (!res.ok) throw new Error(await res.text());
+        editor.dataset.dirty = "false";
+        this.agentCliConfigTemplate = config;
+        message.textContent = "已保存，客户端下载窗口将使用此配置。";
+      } catch (error) {
+        message.textContent = "保存失败：" + error.message;
+      }
+    },
+
+    async renderAgentCliConfigTemplate() {
       const templateEl = el("agent-cli-config-template");
       if (!templateEl) return;
-      const hostURL = window.location.origin;
-      const sampleConfig = {
-        manager_url: hostURL,
-        state_dir: "state",
-        default_executor: "opencode",
-        executors: [
-          {
-            id: "opencode",
-            name: "Local OpenCode",
-            kind: "opencode",
-            command: "opencode"
-          }
-        ]
-      };
-      templateEl.textContent = JSON.stringify(sampleConfig, null, 2);
+      templateEl.textContent = "";
+      try {
+        const config = await this.loadAgentCliConfigSettings();
+        templateEl.textContent = JSON.stringify({ ...config, manager_url: window.location.origin }, null, 2);
+      } catch (error) {
+        templateEl.textContent = "";
+        this.showNotification("客户端下载配置读取失败：" + error.message, "error");
+      }
     },
 
     async copyAgentCliConfigTemplate() {

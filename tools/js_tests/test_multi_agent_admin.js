@@ -29,7 +29,7 @@ function browser() {
   }
   const get = id => { assert(elements.has(id), `missing real HTML element ${id}`); return elements.get(id); };
   const timers = new Set();
-  const context = { window: { app: {} }, localStorage: { getItem: () => null }, document: { addEventListener() {}, getElementById: get, createElement: tag => new Element(tag), querySelectorAll: selector => [...elements.values()].filter(element => selector.split(".").filter(Boolean).every(name => element.classes.has(name))) }, console, setTimeout: callback => { timers.add(callback); return callback; }, clearTimeout: timer => timers.delete(timer) };
+  const context = { window: { app: {}, location: { origin: "https://manager.test" } }, localStorage: { getItem: () => null }, document: { addEventListener() {}, getElementById: get, createElement: tag => new Element(tag), querySelectorAll: selector => [...elements.values()].filter(element => selector.split(".").filter(Boolean).every(name => element.classes.has(name))) }, console, setTimeout: callback => { timers.add(callback); return callback; }, clearTimeout: timer => timers.delete(timer) };
   context.document.querySelector = selector => context.document.querySelectorAll(selector)[0] || null;
   context.document.body = new Element("body");
   context.AbortController = AbortController;
@@ -57,6 +57,31 @@ function browser() {
 }
 
 async function run() {
+  const template = browser();
+  let savedTemplate = {state_dir: "custom-state", default_executor: "opencode", executors: [{id: "opencode", kind: "opencode", command: "opencode"}]};
+  template.app.api = async (url, options) => {
+    assert.strictEqual(url, "/api/diagnosis/client-packages/config-template");
+    if (options?.method === "PUT") savedTemplate = JSON.parse(options.body);
+    return {ok: true, json: async () => savedTemplate};
+  };
+  await template.app.loadAgentCliConfigSettings();
+  assert.strictEqual(template.get("agent-cli-config-save").hidden, false);
+  template.get("agent-cli-config-editor").value = JSON.stringify({...savedTemplate, max_concurrency: 9});
+  await template.app.saveAgentCliConfigSettings();
+  await template.app.renderAgentCliConfigTemplate();
+  const downloadConfig = JSON.parse(template.get("agent-cli-config-template").textContent);
+  assert.strictEqual(downloadConfig.max_concurrency, 9);
+  assert.strictEqual(downloadConfig.state_dir, "custom-state");
+  assert.strictEqual(downloadConfig.manager_url, "https://manager.test");
+  assert.strictEqual(savedTemplate.manager_url, undefined);
+  template.app.currentUser.role = "user";
+  await template.app.loadAgentCliConfigSettings();
+  assert.strictEqual(template.get("agent-cli-config-editor").readOnly, true);
+  assert.strictEqual(template.get("agent-cli-config-save").hidden, true);
+  template.get("agent-cli-config-editor").value = '{"manager_url":"http://override"}';
+  await template.app.saveAgentCliConfigSettings();
+  assert(template.get("agent-cli-config-message").textContent.includes("manager_url"));
+
   const logProcess = browser();
   const logJob = { id: "job-data", log_analyses: [{ id: "analysis-one", file: "node-a/storage.log", execution: "platform", dataset_available: true, result: { scan_complete: true, match_count_exact: true, result_set_complete: true, preview_truncated: true, bytes_scanned: 900, total_bytes: 900, lines_scanned: 100, match_count: 90, unparsed_records: 0, excluded_no_timestamp: 0, duration_ms: 5 } }] };
   logProcess.app.renderMultiAgentLogData(logJob);

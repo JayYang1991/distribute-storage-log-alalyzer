@@ -192,6 +192,8 @@ func (s *Server) handleClientPackages(w http.ResponseWriter, r *http.Request, pa
 	}
 
 	switch sub {
+	case "config-template":
+		s.handleClientConfigTemplate(w, r)
 	case "", "list":
 		if r.Method != http.MethodGet {
 			w.WriteHeader(http.StatusMethodNotAllowed)

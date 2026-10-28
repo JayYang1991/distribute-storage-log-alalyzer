@@ -249,6 +249,16 @@ func (s *Store) diagnosisSetting(key string, value interface{}, write bool) erro
 	})
 }
 
+func (s *Store) GetClientConfigTemplate() (json.RawMessage, error) {
+	var value json.RawMessage
+	err := s.diagnosisSetting("client_config_template", &value, false)
+	return value, err
+}
+
+func (s *Store) SaveClientConfigTemplate(value json.RawMessage) error {
+	return s.diagnosisSetting("client_config_template", value, true)
+}
+
 type storedDiagnosisRuntime struct {
 	Runtime             model.DiagnosisRuntime `json:"runtime"`
 	Hash                string                 `json:"hash"`
