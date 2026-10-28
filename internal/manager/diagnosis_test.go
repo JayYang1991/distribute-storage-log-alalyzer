@@ -422,6 +422,104 @@ func TestDiagnosisBuiltinToolLoopAndSynthesis(t *testing.T) {
 	if len(j.Runs) != 2 || j.Runs[0].Status != "succeeded" {
 		t.Fatal("missing execution history")
 	}
+	// Verify that Manager builtin model execution prints complete prompt and reasoning output to r.Output
+	for idx, r := range j.Runs {
+		if !strings.Contains(r.Output, "[STEP 1/5 任务认领]") {
+			t.Errorf("run %d output missing task claim step: %s", idx, r.Output)
+		}
+		if !strings.Contains(r.Output, "[MANAGER-BUILTIN CALL]") {
+			t.Errorf("run %d output missing builtin call banner: %s", idx, r.Output)
+		}
+		if !strings.Contains(r.Output, "[DISPATCHED PROMPT / 下发提示词与完整上下文]") {
+			t.Errorf("run %d output missing dispatched prompt: %s", idx, r.Output)
+		}
+		if !strings.Contains(r.Output, "[SESSION ID]") {
+			t.Errorf("run %d output missing session id: %s", idx, r.Output)
+		}
+		if !strings.Contains(r.Output, "[MANAGER-BUILTIN RESPONSE]") {
+			t.Errorf("run %d output missing builtin response banner: %s", idx, r.Output)
+		}
+		if !strings.Contains(r.Output, "[TASK CONCLUSION / 阶段任务结论]") {
+			t.Errorf("run %d output missing task conclusion: %s", idx, r.Output)
+		}
+	}
+}
+
+func TestSquadLeaderBuiltinModelOutput(t *testing.T) {
+	s, _ := diagnosisServer(t)
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		answer := `{"result":{"summary":"完成验收准则固化","verdict":"planned","workflow_action":"plan","memory":"plan formulated","acceptance_criteria":[{"id":"C1","description":"全量服务指标正常无告警","verification":"验证 Prometheus 告警静默"}]}}`
+		payload, _ := json.Marshal(map[string]interface{}{"choices": []map[string]interface{}{{"delta": map[string]string{"content": answer}}}})
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", payload)
+	}))
+	defer mock.Close()
+	if err := s.store.SaveUserAIConfig("admin", &model.AIConfig{Enabled: true, Provider: "ollama", BaseURL: mock.URL, Model: "mock", ContextWindow: 32768}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.aiSvc.ReloadKnowledge(); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := model.DiagnosisConfig{
+		Agents: []model.DiagnosisAgent{
+			{ID: "squad-leader", Name: "交付小队长", Executor: "builtin", Instructions: "负责任务规划与验收准则固化"},
+		},
+		Squads: []model.AgentSquad{
+			{ID: "delivery-squad", Name: "交付保障小队", LeaderAgentID: "squad-leader", MemberIDs: []string{"squad-leader"}},
+		},
+		SREAgentID: "squad-leader",
+	}
+	j, err := diagnosis.NewSquadJob("admin", "部署上线质量验收", "验证生产发布无告警与回滚方案有效", "delivery-squad", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.store.CreateDiagnosis(j); err != nil {
+		t.Fatal(err)
+	}
+
+	task, err := s.claimDiagnosis("builtin/0")
+	if err != nil || task == nil {
+		t.Fatalf("claim failed: %v", err)
+	}
+	if task.Kind != "squad" || task.Issue.Kind != "squad_leader" {
+		t.Fatalf("expected squad_leader task, got kind=%s issue.kind=%s", task.Kind, task.Issue.Kind)
+	}
+
+	s.executeDiagnosis(context.Background(), *task)
+
+	j, err = s.store.GetDiagnosis(j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(j.Runs) == 0 {
+		t.Fatal("expected run history")
+	}
+	output := j.Runs[0].Output
+	if !strings.Contains(output, "任务模式: 小队协作阶段 (阶段类型: squad_leader") {
+		t.Fatalf("output missing squad phase banner: %s", output)
+	}
+	if !strings.Contains(output, "[MANAGER-BUILTIN CALL]") {
+		t.Fatalf("output missing manager-builtin call banner: %s", output)
+	}
+	if !strings.Contains(output, "[DISPATCHED PROMPT / 下发提示词与完整上下文]") {
+		t.Fatalf("output missing dispatched prompt banner: %s", output)
+	}
+	if !strings.Contains(output, "AUTOMATIC ACCEPTANCE CONTRACT") {
+		t.Fatalf("output missing automatic acceptance contract prompt: %s", output)
+	}
+	if !strings.Contains(output, "[SESSION ID]") {
+		t.Fatalf("output missing session id: %s", output)
+	}
+	if !strings.Contains(output, "[MANAGER-BUILTIN RESPONSE]") {
+		t.Fatalf("output missing manager-builtin response banner: %s", output)
+	}
+	if !strings.Contains(output, "[TASK CONCLUSION / 阶段任务结论]") {
+		t.Fatalf("output missing task conclusion: %s", output)
+	}
+	if !strings.Contains(output, "固化验收准则项数") {
+		t.Fatalf("output missing criteria conclusion: %s", output)
+	}
 }
 
 func TestDiagnosisRemoteClientEndToEnd(t *testing.T) {

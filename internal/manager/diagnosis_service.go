@@ -241,13 +241,11 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 		return
 	}
 	var usage model.DiagnosisUsage
-	complete := func(ctx context.Context, system, prompt string) (string, error) {
-		answer, u, err := s.aiSvc.CompleteDiagnosis(ctx, j.Owner, system, prompt)
-		usage.PromptTokens += u.PromptTokens
-		usage.CompletionTokens += u.CompletionTokens
-		usage.TotalTokens += u.TotalTokens
-		return answer, err
+	sessionID := task.Run.ID
+	if task.Issue.ID != "" {
+		sessionID = diagnosis.ID("sess-")
 	}
+
 	tool := func(ctx context.Context, req diagnosis.ToolRequest) (json.RawMessage, error) {
 		return s.diagnosisTool(ctx, task.JobID, task.Run.ID, runtime, req)
 	}
@@ -264,8 +262,97 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 		}
 		return err
 	}
+
+	echo := func(format string, args ...any) {
+		msg := fmt.Sprintf(format, args...)
+		_ = checkpoint("", "precheck", msg)
+	}
+
+	echo("==================== 诊断任务启动与执行环境初始化 (Manager 内置引擎) ====================\n")
+	echo("[STEP 1/5 任务认领] 关联任务: Job=%s, Issue=%s (%s), Run=%s (第 %d 次尝试)\n", task.JobID, task.Issue.ID, task.Issue.Title, task.Run.ID, task.Issue.Attempts)
+	if task.Kind == "squad" {
+		echo("[STEP 1/5 任务认领] 任务模式: 小队协作阶段 (阶段类型: %s, 接收智能体: %s)\n", task.Issue.Kind, task.Issue.AgentID)
+	}
+	echo("[STEP 1/5 任务认领] 诊断专家: %s (ID: %s, 执行器: Manager 内置模型)\n", task.Agent.Name, task.Agent.ID)
+	echo("[STEP 1/5 任务认领] 租约截止期: %s\n", task.Run.Deadline.Format("2006-01-02 15:04:05"))
+	echo("[STEP 2/5 引擎就绪] 使用平台统一配置的 AI 大模型驱动推理。\n")
+	echo("==================== 前置流程全部就绪，命令正式下达至 Agent ====================\n\n")
+
+	apiCallCount := 0
+	complete := func(ctx context.Context, system, prompt string) (string, error) {
+		apiCallCount++
+		// 1. Output complete Dispatched Prompt Banner
+		var startBanner strings.Builder
+		startBanner.WriteString("\n" + strings.Repeat("=", 80) + "\n")
+		startBanner.WriteString(fmt.Sprintf("[MANAGER-BUILTIN CALL] 内置模型调用 (第 %d 轮推演): Job=%s, Run=%s\n", apiCallCount, task.JobID, task.Run.ID))
+		startBanner.WriteString(fmt.Sprintf("[SESSION ID] %s\n", sessionID))
+		startBanner.WriteString(strings.Repeat("-", 80) + "\n")
+		startBanner.WriteString("[DISPATCHED PROMPT / 下发提示词与完整上下文]\n")
+		if strings.TrimSpace(system) != "" {
+			startBanner.WriteString("--- [SYSTEM PROMPT / 角色设定] ---\n")
+			startBanner.WriteString(strings.TrimSpace(system))
+			startBanner.WriteString("\n\n")
+		}
+		startBanner.WriteString("--- [TASK PROMPT / 任务提示词] ---\n")
+		startBanner.WriteString(strings.TrimSpace(prompt))
+		startBanner.WriteString("\n" + strings.Repeat("=", 80) + "\n\n")
+		_ = checkpoint("", "reasoning", startBanner.String())
+
+		// 2. Stream tokens in real time
+		var lastFlush time.Time
+		var pendingChunk strings.Builder
+		answer, aiCfg, u, err := s.aiSvc.CompleteDiagnosisStream(ctx, j.Owner, system, prompt, func(chunk string) error {
+			pendingChunk.WriteString(chunk)
+			if time.Since(lastFlush) > 200*time.Millisecond || strings.Contains(chunk, "\n") {
+				_ = checkpoint("", "reasoning", pendingChunk.String())
+				pendingChunk.Reset()
+				lastFlush = time.Now()
+			}
+			return nil
+		})
+		if pendingChunk.Len() > 0 {
+			_ = checkpoint("", "reasoning", pendingChunk.String())
+			pendingChunk.Reset()
+		}
+
+		usage.PromptTokens += u.PromptTokens
+		usage.CompletionTokens += u.CompletionTokens
+		usage.TotalTokens += u.TotalTokens
+
+		if err != nil {
+			var errBanner strings.Builder
+			errBanner.WriteString("\n" + strings.Repeat("-", 80) + "\n")
+			errBanner.WriteString(fmt.Sprintf("[MANAGER-BUILTIN ERROR] 内置模型第 %d 轮调用失败: %v\n", apiCallCount, err))
+			errBanner.WriteString(strings.Repeat("=", 80) + "\n\n")
+			_ = checkpoint("", "failed", errBanner.String())
+			return "", err
+		}
+
+		// 3. Output Response Completion Banner
+		var endBanner strings.Builder
+		endBanner.WriteString("\n" + strings.Repeat("-", 80) + "\n")
+		endBanner.WriteString(fmt.Sprintf("[MANAGER-BUILTIN RESPONSE] 内置模型第 %d 轮响应完成 (Provider=%s, Model=%s, 总字符: %d)\n", apiCallCount, aiCfg.Provider, aiCfg.Model, len(answer)))
+		endBanner.WriteString(strings.Repeat("=", 80) + "\n\n")
+		_ = checkpoint("", "reasoning", endBanner.String())
+
+		return answer, nil
+	}
 	result, err := diagnosis.Execute(ctx, task, complete, tool, checkpoint)
 	if err == nil {
+		var finBanner strings.Builder
+		finBanner.WriteString("\n" + strings.Repeat("=", 80) + "\n")
+		finBanner.WriteString(fmt.Sprintf("[TASK CONCLUSION / 阶段任务结论]\n- 摘要: %s\n- 裁定: %s\n", result.Summary, result.Verdict))
+		if result.WorkflowAction != "" {
+			finBanner.WriteString(fmt.Sprintf("- 小队工作流动作: %s\n", result.WorkflowAction))
+		}
+		if len(result.AcceptanceCriteria) > 0 {
+			finBanner.WriteString(fmt.Sprintf("- 固化验收准则项数: %d 项\n", len(result.AcceptanceCriteria)))
+			for _, crit := range result.AcceptanceCriteria {
+				finBanner.WriteString(fmt.Sprintf("  • [%s] %s (验证: %s)\n", crit.ID, crit.Description, crit.Verification))
+			}
+		}
+		finBanner.WriteString(strings.Repeat("=", 80) + "\n\n")
+		_ = checkpoint(result.Memory, "reporting", finBanner.String())
 		if j.Kind != "squad" {
 			result.Report = diagnosisReport(&result)
 		}
