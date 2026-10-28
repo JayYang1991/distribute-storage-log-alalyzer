@@ -28,7 +28,7 @@ for agent_target in ${AGENT_CLI_TARGETS:-linux-amd64 linux-arm64 windows-amd64 w
     cp docs/AGENT_CLI.md "$agent_output/$agent_target/AGENT_CLI.md"
     cp docs/AGENT_TOOLS.md "$agent_output/$agent_target/AGENT_TOOLS.md"
     cp docs/MULTI_AGENT_DIAGNOSIS.md "$agent_output/$agent_target/MULTI_AGENT_DIAGNOSIS.md"
-    cp docs/MULTICA_COLLABORATION_COMPARISON.md "$agent_output/$agent_target/MULTICA_COLLABORATION_COMPARISON.md"
+    cp docs/AGENT_SQUADS.md "$agent_output/$agent_target/AGENT_SQUADS.md"
     cp scripts/agent-cli/config.example.json "$agent_output/$agent_target/config.example.json"
     cp scripts/agent-cli/config.opencode.example.json "$agent_output/$agent_target/config.opencode.example.json"
     if [ "$agent_os" = windows ]; then
