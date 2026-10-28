@@ -28,7 +28,7 @@ type modelProxyRequest struct {
 }
 
 func (s *Server) executionRuntime(cfg model.AIConfig, online bool) error {
-	if cfg.Provider != model.AIProviderExecutionClient {
+	if !cfg.UsesExecutionProxy() {
 		return nil
 	}
 	if !cfg.IsConfigured() {
@@ -52,6 +52,12 @@ func (s *Server) executionRuntime(cfg model.AIConfig, online bool) error {
 			return errors.New("执行环境当前离线")
 		}
 		for _, cap := range rt.Agents {
+			if cap.ID == cfg.ExecutorID && cfg.APIProxy {
+				if cap.Kind == "api" && cap.APIForward {
+					return nil
+				}
+				return errors.New("所选执行器不支持 API 转发，请选择升级客户端的 API 执行器")
+			}
 			if cap.ID == cfg.ExecutorID && cap.Available {
 				return nil
 			}
@@ -62,9 +68,19 @@ func (s *Server) executionRuntime(cfg model.AIConfig, online bool) error {
 }
 
 func (s *Server) validateExecutionProfiles(cfg *model.AIConfig) error {
-	// Proxy profiles never retain API credentials, including masked fallback keys.
+	// Native-model proxy profiles clear API credentials; API-forward profiles retain their target.
 	for i := range cfg.Models {
 		p := &cfg.Models[i]
+		if p.APIProxy {
+			candidate := model.AIConfig{APIProxy: true, Provider: p.Provider, BaseURL: p.BaseURL, APIKey: p.APIKey, Model: p.Model, RuntimeID: p.RuntimeID, ExecutorID: p.ExecutorID}
+			if err := candidate.APITarget().Validate(); err != nil {
+				return err
+			}
+			if err := s.executionRuntime(candidate, false); err != nil {
+				return err
+			}
+			continue
+		}
 		if p.Provider != model.AIProviderExecutionClient {
 			continue
 		}
@@ -72,6 +88,12 @@ func (s *Server) validateExecutionProfiles(cfg *model.AIConfig) error {
 		if err := s.executionRuntime(model.AIConfig{Provider: p.Provider, RuntimeID: p.RuntimeID, ExecutorID: p.ExecutorID}, false); err != nil {
 			return err
 		}
+	}
+	if cfg.APIProxy {
+		if err := cfg.APITarget().Validate(); err != nil {
+			return err
+		}
+		return s.executionRuntime(*cfg, false)
 	}
 	if cfg.Provider == model.AIProviderExecutionClient {
 		cfg.BaseURL, cfg.APIKey, cfg.Model = "", "", cfg.ExecutorID
@@ -86,6 +108,15 @@ func (s *Server) completeExecutionModel(ctx context.Context, cfg model.AIConfig,
 	}
 	if err := s.executionRuntime(cfg, true); err != nil {
 		return "", ai.TokenUsage{}, err
+	}
+	if cfg.APIProxy {
+		target := cfg.APITarget()
+		if err := target.Validate(); err != nil {
+			return "", ai.TokenUsage{}, err
+		}
+		request.Target = &target
+	} else if request.Target != nil {
+		return "", ai.TokenUsage{}, errors.New("unexpected API forwarding target")
 	}
 	if len(request.System)+len(request.Prompt) > 2<<20 {
 		return "", ai.TokenUsage{}, errors.New("模型代理请求超过 2 MiB 限制")

@@ -1527,6 +1527,7 @@ func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 			configured = cfg.IsConfigured()
 			// 强安全隔离：若为个人继承系统默认配置，绝不向前端暴露系统全局的真实 BaseURL、APIKey 和 Model 敏感信息！
 			if !isCustom {
+				cfg.APIProxy = false
 				cfg.RuntimeID = ""
 				cfg.ExecutorID = ""
 				cfg.BaseURL = ""
@@ -1556,6 +1557,7 @@ func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 		}
 
 		resp := map[string]interface{}{
+			"api_proxy":                cfg.APIProxy,
 			"runtime_id":               cfg.RuntimeID,
 			"executor_id":              cfg.ExecutorID,
 			"configured":               configured,

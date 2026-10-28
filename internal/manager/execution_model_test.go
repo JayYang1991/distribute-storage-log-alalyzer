@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -178,5 +179,88 @@ func TestExecutionRuntimeList(t *testing.T) {
 	s.handleAIExecutionRuntimes(w, r)
 	if w.Code != 200 || !strings.Contains(w.Body.String(), `"model_proxy":true`) || strings.Contains(w.Body.String(), "proxy-token") {
 		t.Fatalf("list: %d %s", w.Code, w.Body)
+	}
+}
+
+func TestAPIForwardConfigAndEndToEnd(t *testing.T) {
+	s, _ := diagnosisServer(t)
+	rt := executionTestRuntime(t, s)
+	rt.Agents[0].APIForward = true
+	if err := s.store.SaveDiagnosisRuntime(rt); err != nil {
+		t.Fatal(err)
+	}
+	var requests atomic.Int32
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			http.NotFound(w, r)
+			return
+		}
+		requests.Add(1)
+		if r.Header.Get("Authorization") != "Bearer target-secret" {
+			t.Error("lost target credentials")
+		}
+		var body struct {
+			Model       string  `json:"model"`
+			Temperature float64 `json:"temperature"`
+			Messages    []struct {
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if body.Model != "target-model" || body.Temperature != 0.2 || len(body.Messages) != 2 || body.Messages[0].Content != "system" || body.Messages[1].Content != "prompt" {
+			t.Errorf("target request parameters changed: %+v", body)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, `data: {"choices":[{"delta":{"content":"forwarded answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":4,"completion_tokens":2,"total_tokens":6}}`+"\n\ndata: [DONE]\n\n")
+	}))
+	defer target.Close()
+	temperature := 0.2
+	cfg := model.AIConfig{Enabled: true, Provider: "openai", APIProxy: true, RuntimeID: rt.ID, ExecutorID: "api", BaseURL: target.URL, APIKey: "target-secret", Model: "target-model", Temperature: &temperature, ContextWindow: 32768, TimeoutSec: 15}
+	w := aiConfigRequest(s, "POST", "/api/ai/config", cfg)
+	if w.Code != 200 {
+		t.Fatalf("save: %d %s", w.Code, w.Body)
+	}
+	saved, _ := s.aiSvc.GetEffectiveConfig("admin")
+	if !saved.APIProxy || saved.BaseURL != target.URL || saved.APIKey != "target-secret" || !saved.Models[0].APIProxy {
+		t.Fatal("forward profile lost target settings")
+	}
+	w = aiConfigRequest(s, "GET", "/api/ai/config", nil)
+	if strings.Contains(w.Body.String(), "target-secret") || !strings.Contains(w.Body.String(), `"api_proxy":true`) {
+		t.Fatal("credentials leaked or mode lost")
+	}
+	if requests.Load() != 0 {
+		t.Fatal("Manager called target before client started")
+	}
+	manager := httptest.NewServer(http.HandlerFunc(s.handleDiagnosis))
+	defer manager.Close()
+	client := diagnosisclient.Client{ManagerURL: manager.URL, Token: "proxy-token", WorkDir: t.TempDir(), Executors: []diagnosisclient.Executor{{ID: "api", Kind: "api", ForwardOnly: true}}, MaxConcurrency: 1}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- client.Run(ctx) }()
+	answer, usage, err := s.aiSvc.CompleteDiagnosis(ctx, "admin", "system", "prompt")
+	if err != nil || answer != "forwarded answer" || usage.TotalTokens != 6 || requests.Load() != 1 {
+		t.Fatalf("forwarding: %q %+v %v calls=%d", answer, usage, err, requests.Load())
+	}
+	cancel()
+	<-done
+}
+
+func TestAPIForwardRejectsOldAndCommandExecutors(t *testing.T) {
+	s, _ := diagnosisServer(t)
+	rt := executionTestRuntime(t, s)
+	cfg := model.AIConfig{Provider: "openai", APIProxy: true, RuntimeID: rt.ID, ExecutorID: "api", BaseURL: "http://model.invalid/v1", Model: "target"}
+	if err := s.executionRuntime(cfg, true); err == nil {
+		t.Fatal("old client accepted for forwarding")
+	}
+	rt.Agents[0].APIForward = true
+	rt.Agents[0].Kind = "command"
+	if err := s.store.SaveDiagnosisRuntime(rt); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.executionRuntime(cfg, true); err == nil {
+		t.Fatal("command executor accepted API credentials")
 	}
 }

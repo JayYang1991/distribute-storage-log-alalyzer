@@ -56,7 +56,15 @@ func (c *Client) streamExecutionProxy(ctx context.Context, prompt string, asm As
 	if len(opts) > 0 && opts[0].MaxTokens > 0 {
 		maxTokens = opts[0].MaxTokens
 	}
-	answer, usage, err := complete(ctx, c.cfg, model.ExecutionModelRequest{System: system, Prompt: prompt, MaxTokens: maxTokens})
+	request := model.ExecutionModelRequest{System: system, Prompt: prompt, MaxTokens: maxTokens}
+	if c.cfg.APIProxy {
+		target := c.cfg.APITarget()
+		if err := target.Validate(); err != nil {
+			return nil, err
+		}
+		request.Target = &target
+	}
+	answer, usage, err := complete(ctx, c.cfg, request)
 	c.setLastUsage(usage)
 	out := &StreamChatOutcome{Status: "failed", FinishReason: "error", Usage: usage}
 	if err != nil {

@@ -13,3 +13,23 @@
 请求使用现有客户端鉴权、审批和并发槽位，任务只分配给所选环境。请求取消、超时、Manager 重启或权限撤销后，客户端通过状态检查停止执行。Manager 重启不恢复待处理的模型请求，调用方需重试。此代理通道当前与远程诊断一样仅支持 standalone Manager。
 
 模型档案保存 `provider=execution_client`、`runtime_id` 和 `executor_id`。代理档案的 API 地址和密钥会在保存时清空，切回 API 类型不会自动恢复旧密钥。单文件 AI 推理缓存包含执行环境和执行器身份，避免跨环境复用结果。
+
+## 经客户端 API 执行器转发目标模型
+
+保留 Ollama、vLLM 或 OpenAI 兼容提供商，在 API 地址下勾选“通过本地客户端 API 执行器访问此接口”，继续填写目标 Base URL、模型、密钥、温度及 Token 上限，再选择获批执行环境与 API 执行器。此模式独立于原“执行客户端代理”：原模式使用客户端本机模型或登录状态；本模式使用本次模型配置指定的目标。
+
+请求路径为：业务模型调用 → Manager 模型代理队列 → 指定本地客户端/API 执行器 → 目标模型 API → 客户端 → Manager → 原调用方。目标 URL（包括 localhost）从客户端网络解析；Manager 不对目标执行元数据或连通性直连探测。配置测试同样走客户端。没有可用执行器时明确失败，不降级直连。
+
+配置增加 `api_proxy=true`，沿用 `runtime_id`、`executor_id`。目标 provider/base_url/api_key/model 保留，系统配置、个人档案和档案切换均支持；API Key GET 仍掩码。请求仅向指定客户端携带必要目标参数，不覆盖执行器本机配置，不进入原生命令提示词。目标地址仅允许无 userinfo、query、fragment 的 HTTP(S) 地址；转发不跟随重定向，错误正文不原样回传。
+
+本地 executors 列表可以使用已有 API 执行器，也可增加仅转发执行器，无需本机模型配置：
+
+```json
+{"id":"forward-api","name":"本机网络转发","kind":"api","forward_only":true}
+```
+
+更新 agent-cli 并重新注册后，API 执行器上报 `api_forward=true`。旧客户端与 Codex/Claude/OpenCode/command 执行器不能选择为目标 API 转发节点；仅转发执行器不会被宣布为可独立推理的模型。API 转发请求依然与诊断任务共享客户端并发槽位，并沿用取消、超时、停机和审批检查。
+
+首版使用现有文本代理协议：客户端消费目标服务 SSE，完成后回传完整文本及真实 token 用量；前端首字时间是完整响应返回时间，不是目标首 token 时间。Manager 未经客户端返回的元数据推测远端上下文，建议在模型配置填写目标实际上下文上限。逐 token 跨客户端回传属于后续协议扩展。
+
+推理缓存包含目标模型与执行环境/执行器身份。切换网络转发节点不会复用其他执行环境的结果。HA 与队列持久化边界沿用现有代理：仅 standalone Manager，重启不恢复在途请求。

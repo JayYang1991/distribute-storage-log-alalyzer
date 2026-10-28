@@ -23,16 +23,17 @@ import (
 // Executor configuration is local and never accepted from a Manager task.
 // command protocol: JSON {system,prompt} on stdin, one expert envelope on stdout.
 type Executor struct {
-	ID         string            `json:"id"`
-	Name       string            `json:"name"`
-	Kind       string            `json:"kind"` // api, command, codex, claude, opencode
-	Command    string            `json:"command,omitempty"`
-	InputMode  string            `json:"input_mode,omitempty"` // stdin (default JSON), prompt_stdin (raw text), arg ({prompt} in args)
-	Args       []string          `json:"args,omitempty"`
-	ResumeArgs []string          `json:"resume_args,omitempty"` // Mode 2: separate args when resuming an existing session
-	Env        map[string]string `json:"env,omitempty"`
-	Model      model.AIConfig    `json:"model,omitempty"`
-	APIKeyEnv  string            `json:"api_key_env,omitempty"`
+	ForwardOnly bool              `json:"forward_only,omitempty"`
+	ID          string            `json:"id"`
+	Name        string            `json:"name"`
+	Kind        string            `json:"kind"` // api, command, codex, claude, opencode
+	Command     string            `json:"command,omitempty"`
+	InputMode   string            `json:"input_mode,omitempty"` // stdin (default JSON), prompt_stdin (raw text), arg ({prompt} in args)
+	Args        []string          `json:"args,omitempty"`
+	ResumeArgs  []string          `json:"resume_args,omitempty"` // Mode 2: separate args when resuming an existing session
+	Env         map[string]string `json:"env,omitempty"`
+	Model       model.AIConfig    `json:"model,omitempty"`
+	APIKeyEnv   string            `json:"api_key_env,omitempty"`
 }
 
 // issueUUID converts an issue or arbitrary ID into a deterministic, RFC 4122 compliant standard UUID (8-4-4-4-12).
@@ -63,7 +64,8 @@ func (c *Client) Discover(ctx context.Context) []model.DiagnosisCapability {
 	for _, e := range c.localExecutors() {
 		cap := model.DiagnosisCapability{ID: e.ID, Name: e.Name, Kind: e.Kind}
 		if e.Kind == "api" {
-			cap.Available = e.Model.BaseURL != "" && e.Model.Model != ""
+			cap.APIForward = true
+			cap.Available = !e.ForwardOnly && e.Model.BaseURL != "" && e.Model.Model != ""
 		} else {
 			command := e.Command
 			if command == "" {
@@ -728,10 +730,13 @@ func ValidateExecutors(items []Executor) error {
 		if e.ID == "" || len(e.ID) > 80 || ids[e.ID] {
 			return fmt.Errorf("executor IDs must be unique and 1..80 bytes")
 		}
+		if e.ForwardOnly && e.Kind != "api" {
+			return fmt.Errorf("forward_only requires an API executor")
+		}
 		ids[e.ID] = true
 		switch e.Kind {
 		case "api":
-			if e.Model.BaseURL == "" || e.Model.Model == "" {
+			if !e.ForwardOnly && (e.Model.BaseURL == "" || e.Model.Model == "") {
 				return fmt.Errorf("API executor requires base_url and model")
 			}
 		case "command":

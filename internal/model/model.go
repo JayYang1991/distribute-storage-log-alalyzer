@@ -1921,6 +1921,7 @@ type AINoiseProposal struct {
 
 // AIModelProfile 单个大模型服务配置档案
 type AIModelProfile struct {
+	APIProxy      bool     `json:"api_proxy,omitempty"`
 	RuntimeID     string   `json:"runtime_id,omitempty"`
 	ExecutorID    string   `json:"executor_id,omitempty"`
 	ID            string   `json:"id"`                       // 唯一标识 (UUID 或 prof-xxx)
@@ -1939,6 +1940,7 @@ type AIModelProfile struct {
 
 // AIConfig 大模型配置
 type AIConfig struct {
+	APIProxy              bool             `json:"api_proxy,omitempty"`
 	RuntimeID             string           `json:"runtime_id,omitempty"`
 	ExecutorID            string           `json:"executor_id,omitempty"`
 	Enabled               bool             `json:"enabled"`                            // 是否启用 AI 分析
@@ -1958,7 +1960,14 @@ type AIConfig struct {
 
 const AIProviderExecutionClient = "execution_client"
 
+func (c AIConfig) UsesExecutionProxy() bool {
+	return c.Provider == AIProviderExecutionClient || c.APIProxy
+}
+
 func (c AIConfig) IsConfigured() bool {
+	if c.APIProxy {
+		return c.BaseURL != "" && c.Model != "" && c.RuntimeID != "" && c.ExecutorID != ""
+	}
 	if c.Provider == AIProviderExecutionClient {
 		return strings.TrimSpace(c.RuntimeID) != "" && strings.TrimSpace(c.ExecutorID) != ""
 	}
@@ -2010,6 +2019,7 @@ func (c *AIConfig) EnsureModelProfiles() {
 				name = "默认模型"
 			}
 			defaultProfile := AIModelProfile{
+				APIProxy:      c.APIProxy,
 				RuntimeID:     c.RuntimeID,
 				ExecutorID:    c.ExecutorID,
 				ID:            "default",
@@ -2045,6 +2055,7 @@ func (c *AIConfig) SyncActiveFields() {
 	c.EnsureModelProfiles()
 	for _, m := range c.Models {
 		if m.ID == c.ActiveModelID {
+			c.APIProxy = m.APIProxy
 			c.RuntimeID = m.RuntimeID
 			c.ExecutorID = m.ExecutorID
 			c.Provider = m.Provider

@@ -2,7 +2,12 @@ package diagnosisclient
 
 import (
 	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,5 +35,49 @@ func TestModelProxyNativeCommand(t *testing.T) {
 	task.Agent.ExecutorID = "unregistered"
 	if _, _, err := client.completeModelProxy(ctx, task); err == nil {
 		t.Fatal("unregistered executor accepted")
+	}
+}
+
+func TestForwardTargetNeverReachesNativeExecutor(t *testing.T) {
+	c := Client{Executors: []Executor{{ID: "native", Kind: "command", Command: "must-not-run"}}}
+	task := diagnosis.Task{Agent: model.DiagnosisAgent{ExecutorID: "native"}, ModelRequest: &model.ExecutionModelRequest{Target: &model.ExecutionAPITarget{Provider: "openai", BaseURL: "http://localhost:8000", APIKey: "secret", Model: "test"}}}
+	if _, _, err := c.completeModelProxy(context.Background(), task); err == nil {
+		t.Fatal("target allowed into native CLI")
+	}
+	if err := ValidateExecutors([]Executor{{ID: "bad", Kind: "command", Command: "must-not-run", ForwardOnly: true}}); err == nil {
+		t.Fatal("forward-only command accepted")
+	}
+	if err := ValidateExecutors([]Executor{{ID: "forward", Kind: "api", ForwardOnly: true}}); err != nil {
+		t.Fatal(err)
+	}
+	caps := (&Client{Executors: []Executor{{ID: "forward", Kind: "api", ForwardOnly: true}}}).Discover(context.Background())
+	if !caps[0].APIForward || caps[0].Available {
+		t.Fatal("forward-only capability incorrectly advertised")
+	}
+}
+
+func TestAPIForwardErrorsDoNotLeakSecretsOrFollowRedirects(t *testing.T) {
+	var leaked atomic.Int32
+	sink := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { leaked.Add(1) }))
+	defer sink.Close()
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "redirect") {
+			http.Redirect(w, r, sink.URL, http.StatusTemporaryRedirect)
+			return
+		}
+		w.WriteHeader(401)
+		fmt.Fprint(w, "invalid key: target-secret runtime-secret")
+	}))
+	defer target.Close()
+	c := Client{Token: "runtime-secret", Executors: []Executor{{ID: "forward", Kind: "api", ForwardOnly: true}}}
+	for _, base := range []string{target.URL, target.URL + "/redirect"} {
+		task := diagnosis.Task{Agent: model.DiagnosisAgent{ExecutorID: "forward"}, ModelRequest: &model.ExecutionModelRequest{Prompt: "test", Target: &model.ExecutionAPITarget{Provider: "openai", BaseURL: base, Model: "test", APIKey: "target-secret"}}}
+		answer, _, err := c.completeModelProxy(context.Background(), task)
+		if err == nil || answer != "" || strings.Contains(err.Error(), "target-secret") || strings.Contains(err.Error(), "runtime-secret") {
+			t.Fatalf("unsafe failure: %q %v", answer, err)
+		}
+	}
+	if leaked.Load() != 0 {
+		t.Fatal("forwarder followed redirect")
 	}
 }

@@ -721,6 +721,7 @@
 
     if (nameInput) nameInput.value = m.name || m.model || "";
     if (provSel) provSel.value = m.provider || "ollama";
+    document.getElementById("ai-cfg-api-proxy").checked = !!m.api_proxy;
     this._aiExecutionSelection = { runtimeID: m.runtime_id || "", executorID: m.executor_id || "" };
     if (urlInput) {
       urlInput.value = m.base_url || "";
@@ -765,6 +766,7 @@
     const editingBadge = document.getElementById("ai-model-form-editing-badge");
 
     if (nameInput) nameInput.value = `推理模型 ${nextIdx}`;
+    document.getElementById("ai-cfg-api-proxy").checked = false;
     this._aiExecutionSelection = { runtimeID: "", executorID: "" };
     if (provSel) provSel.value = "ollama";
     if (urlInput) {
@@ -1077,6 +1079,7 @@
 
         if (nameInput) nameInput.value = cfg.is_custom ? (cfg.model || "默认模型") : "";
         if (provSel) provSel.value = cfg.provider || "ollama";
+        document.getElementById("ai-cfg-api-proxy").checked = !!cfg.api_proxy;
         this._aiExecutionSelection = { runtimeID: cfg.runtime_id || "", executorID: cfg.executor_id || "" };
         if (urlInput) {
           urlInput.value = cfg.base_url || "";
@@ -1195,7 +1198,7 @@
       const response = await this.api("/api/ai/execution-runtimes");
       if (!response.ok) throw new Error(await response.text());
       const runtimes = await response.json();
-      if (loadID !== this._aiExecutionLoadID || token !== this.token || document.getElementById("ai-cfg-provider").value !== "execution_client") return;
+      if (loadID !== this._aiExecutionLoadID || token !== this.token || (document.getElementById("ai-cfg-provider").value !== "execution_client" && !document.getElementById("ai-cfg-api-proxy").checked)) return;
       this._aiExecutionRuntimes = runtimes;
       runtimeSelect.replaceChildren();
       const option = document.createElement("option"); option.value = ""; option.textContent = "请选择已注册的执行环境"; runtimeSelect.append(option);
@@ -1211,7 +1214,7 @@
       }
       runtimeSelect.value = selection.runtimeID || "";
       this.onAIExecutionRuntimeChange(selection.executorID || "");
-      status.textContent = runtimes.some(runtime => runtime.model_proxy)
+      status.textContent = document.getElementById("ai-cfg-api-proxy").checked ? "由客户端 API 执行器访问以上目标地址、模型与密钥；完成后回传响应，不使用执行器本机模型。" : runtimes.some(runtime => runtime.model_proxy)
         ? "使用客户端已有的模型配置或登录状态，无需 API 地址和 Key。原生执行器在完成后返回文本，采样参数由客户端决定。"
         : "暂无支持模型代理的已批准环境，请注册或升级客户端，并由管理员批准。";
     } catch (error) {
@@ -1229,8 +1232,10 @@
     const runtime = (this._aiExecutionRuntimes || []).find(item => item.id === runtimeID);
     (runtime?.agents || []).forEach(agent => {
       const option = document.createElement("option"); option.value = agent.id;
-      option.textContent = `${agent.name || agent.id} (${agent.kind})${agent.available ? "" : " · 不可用"}`;
-      option.disabled = !agent.available || !runtime.model_proxy; select.append(option);
+      const forward = document.getElementById("ai-cfg-api-proxy").checked;
+      const available = forward ? agent.kind === "api" && !!agent.api_forward : agent.available;
+      option.textContent = `${agent.name || agent.id} (${agent.kind})${available ? "" : " · 不可用"}`;
+      option.disabled = !runtime.model_proxy || !available; select.append(option);
     });
     select.value = executorID;
     this._aiExecutionSelection = { runtimeID, executorID };
@@ -1250,7 +1255,12 @@
     const urlInput = document.getElementById("ai-cfg-baseurl");
     const modelInput = document.getElementById("ai-cfg-model");
     const proxy = prov === "execution_client";
-    document.getElementById("ai-cfg-execution-group").style.display = proxy ? "block" : "none";
+    const forwardInput = document.getElementById("ai-cfg-api-proxy");
+    if (proxy) forwardInput.checked = false;
+    forwardInput.disabled = proxy;
+    document.getElementById("ai-cfg-api-proxy-group").style.display = proxy ? "none" : "block";
+    const forward = !proxy && forwardInput.checked;
+    document.getElementById("ai-cfg-execution-group").style.display = (proxy || forward) ? "block" : "none";
     document.getElementById("ai-cfg-model-group").style.display = proxy ? "none" : "block";
     urlInput.required = !proxy;
     modelInput.required = !proxy;
@@ -1264,7 +1274,7 @@
 
     urlGroup.style.display = proxy ? "none" : "block";
     keyGroup.style.display = proxy ? "none" : "block";
-    if (proxy) {
+    if (proxy || forward) {
       this.loadAIExecutionRuntimes();
       return;
     }
@@ -1282,13 +1292,15 @@
   async testAIConfig() {
     const provider = document.getElementById("ai-cfg-provider").value;
     const proxy = provider === "execution_client";
-    const runtimeID = proxy ? document.getElementById("ai-cfg-runtime").value : "";
-    const executorID = proxy ? document.getElementById("ai-cfg-executor").value : "";
+    const apiProxy = !proxy && document.getElementById("ai-cfg-api-proxy").checked;
+    const runtimeID = (proxy || apiProxy) ? document.getElementById("ai-cfg-runtime").value : "";
+    const executorID = (proxy || apiProxy) ? document.getElementById("ai-cfg-executor").value : "";
     const baseURL = proxy ? "" : document.getElementById("ai-cfg-baseurl").value.trim();
     const model = proxy ? executorID : document.getElementById("ai-cfg-model").value.trim();
     const apiKey = proxy ? "" : document.getElementById("ai-cfg-apikey").value.trim();
     const timeoutSec = parseInt(document.getElementById("ai-cfg-timeout").value, 10) || 600;
-    const tempNum = parseFloat(document.getElementById("ai-cfg-temperature-num").value) || 0.35;
+    const rawTemperature = parseFloat(document.getElementById("ai-cfg-temperature-num").value);
+    const tempNum = Number.isFinite(rawTemperature) ? rawTemperature : 0.35;
 
     const testBtn = document.getElementById("btn-ai-cfg-test");
     const testIcon = document.getElementById("btn-ai-cfg-test-icon");
@@ -1298,7 +1310,7 @@
     const testInherited = !baseURL && !model && !apiKey && !runtimeID && !executorID
       && this._currentAIScope !== "system" && this._editingModelId !== "new"
       && this._effectiveAIConfigData?.configured && !this._effectiveAIConfigData.is_custom;
-    if (proxy && !testInherited && (!runtimeID || !executorID)) { alert("请选择执行环境和客户端执行器"); return; }
+    if ((proxy || apiProxy) && !testInherited && (!runtimeID || !executorID)) { alert("请选择执行环境和客户端执行器"); return; }
     if (!proxy && !baseURL && !testInherited) {
       alert("请先填写有效的接口 Base URL");
       document.getElementById("ai-cfg-baseurl").focus();
@@ -1334,6 +1346,7 @@
     try {
       const res = await this.api(postURL, "POST", {
         provider,
+        api_proxy: apiProxy,
         runtime_id: runtimeID,
         executor_id: executorID,
         base_url: baseURL,
@@ -1418,17 +1431,19 @@
     const profileName = (document.getElementById("ai-cfg-profile-name").value || "").trim();
     const provider = document.getElementById("ai-cfg-provider").value;
     const proxy = provider === "execution_client";
-    const runtimeID = proxy ? document.getElementById("ai-cfg-runtime").value : "";
-    const executorID = proxy ? document.getElementById("ai-cfg-executor").value : "";
+    const apiProxy = !proxy && document.getElementById("ai-cfg-api-proxy").checked;
+    const runtimeID = (proxy || apiProxy) ? document.getElementById("ai-cfg-runtime").value : "";
+    const executorID = (proxy || apiProxy) ? document.getElementById("ai-cfg-executor").value : "";
     const baseURL = proxy ? "" : document.getElementById("ai-cfg-baseurl").value.trim();
     const model = proxy ? executorID : document.getElementById("ai-cfg-model").value.trim();
     const apiKey = proxy ? "" : document.getElementById("ai-cfg-apikey").value.trim();
-    if (proxy && (!runtimeID || !executorID)) { alert("请选择执行环境和客户端执行器"); return; }
+    if ((proxy || apiProxy) && (!runtimeID || !executorID)) { alert("请选择执行环境和客户端执行器"); return; }
     const timeoutSec = parseInt(document.getElementById("ai-cfg-timeout").value, 10) || 600;
     const autoCrit = document.getElementById("ai-cfg-auto-critical").checked;
     const showArchiveCopilotEl = document.getElementById("ai-cfg-show-archive-copilot");
     const showArchiveCopilot = showArchiveCopilotEl ? showArchiveCopilotEl.checked : true;
-    const tempNum = parseFloat(document.getElementById("ai-cfg-temperature-num").value) || 0.35;
+    const rawTemperature = parseFloat(document.getElementById("ai-cfg-temperature-num").value);
+    const tempNum = Number.isFinite(rawTemperature) ? rawTemperature : 0.35;
 
     const maxTokensEl = document.getElementById("ai-cfg-maxtokens");
     const maxTokens = maxTokensEl ? (parseInt(maxTokensEl.value, 10) || 8192) : 8192;
@@ -1473,6 +1488,7 @@
         id: newId,
         name: profileName || model,
         provider: provider,
+        api_proxy: apiProxy,
         runtime_id: runtimeID,
         executor_id: executorID,
         base_url: baseURL,
@@ -1491,6 +1507,7 @@
     } else {
       targetProfile.name = profileName || model;
       targetProfile.provider = provider;
+      targetProfile.api_proxy = apiProxy;
       targetProfile.runtime_id = runtimeID;
       targetProfile.executor_id = executorID;
       targetProfile.base_url = baseURL;
@@ -1510,6 +1527,7 @@
     const activeProfile = models.find(x => x.id === activeId) || models[0];
 
     const postPayload = {
+      api_proxy: activeProfile ? !!activeProfile.api_proxy : apiProxy,
       runtime_id: activeProfile ? activeProfile.runtime_id : runtimeID,
       executor_id: activeProfile ? activeProfile.executor_id : executorID,
       enabled: enabled,

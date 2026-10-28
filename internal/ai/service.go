@@ -558,6 +558,7 @@ func (s *Service) captureExecutionSnapshot(
 	effectiveTemp := strconv.FormatFloat(cfg.GetEffectiveTemperature(), 'g', -1, 64)
 
 	cacheKey := BuildSingleFileInferenceCacheKey(SingleFileInferenceCacheParams{
+		APIProxy:            cfg.APIProxy,
 		RuntimeID:           cfg.RuntimeID,
 		ExecutorID:          cfg.ExecutorID,
 		ArchiveID:           archiveID,
@@ -1478,10 +1479,13 @@ func (s *Service) StreamSingleFileChat(
 
 // TestConfig 验证指定的大模型配置是否可用
 func (s *Service) TestConfig(ctx context.Context, cfg model.AIConfig) (*TestResult, error) {
-	if cfg.Provider == model.AIProviderExecutionClient {
+	if cfg.UsesExecutionProxy() {
 		start := time.Now()
 		out, err := s.newClient(cfg).StreamChatWithOutcome(ctx, "请只回复 OK", AssemblyResult{SystemPrompt: "执行客户端代理连通性测试"}, func(string) error { return nil })
 		result := &TestResult{Model: cfg.ExecutorID, LatencyMs: time.Since(start).Milliseconds(), Success: err == nil && out != nil && out.Completed, Message: "执行客户端代理响应成功", ContextWindow: cfg.ContextWindow, ContextSource: "configured"}
+		if cfg.APIProxy {
+			result.Model = cfg.Model
+		}
 		if err != nil {
 			result.Message = "执行客户端代理测试失败"
 			result.Details = err.Error()

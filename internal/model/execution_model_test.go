@@ -16,3 +16,25 @@ func TestExecutionModelProfileSwitch(t *testing.T) {
 		t.Fatalf("proxy switch: %+v", cfg)
 	}
 }
+
+func TestAPIForwardProfileAndTarget(t *testing.T) {
+	cfg := AIConfig{APIProxy: true, Provider: "openai", BaseURL: "http://localhost:8000/v1", APIKey: "secret", Model: "test", RuntimeID: "runtime", ExecutorID: "forward"}
+	cfg.EnsureModelProfiles()
+	cfg.APIProxy = false
+	cfg.SyncActiveFields()
+	if !cfg.APIProxy || !cfg.IsConfigured() || !cfg.UsesExecutionProxy() || cfg.Models[0].APIKey != "secret" {
+		t.Fatal("profile roundtrip lost forwarding config")
+	}
+	for _, base := range []string{"file:///etc/passwd", "http://user:password@host", "http://host?secret=key", "http://host#fragment"} {
+		target := cfg.APITarget()
+		target.BaseURL = base
+		if target.Validate() == nil {
+			t.Errorf("invalid target accepted: %s", base)
+		}
+	}
+	target := cfg.APITarget()
+	target.Provider = AIProviderExecutionClient
+	if target.Validate() == nil {
+		t.Fatal("recursive forwarding provider accepted")
+	}
+}

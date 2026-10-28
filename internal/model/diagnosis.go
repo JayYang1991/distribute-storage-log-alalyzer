@@ -297,11 +297,12 @@ type DiagnosisRuntime struct {
 }
 
 type DiagnosisCapability struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Kind      string `json:"kind"`
-	Available bool   `json:"available"`
-	Version   string `json:"version,omitempty"`
+	APIForward bool   `json:"api_forward,omitempty"`
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	Kind       string `json:"kind"`
+	Available  bool   `json:"available"`
+	Version    string `json:"version,omitempty"`
 }
 
 // AnalysisCoverageRecord tracks scan and coverage statistics per file.

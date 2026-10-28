@@ -8,7 +8,6 @@ import (
 
 	"dist-log-analyzer/internal/ai"
 	"dist-log-analyzer/internal/diagnosis"
-	"dist-log-analyzer/internal/model"
 )
 
 type modelProxyContextKey struct{}
@@ -87,6 +86,9 @@ func (c *Client) completeModelProxy(ctx context.Context, task diagnosis.Task) (s
 	if err != nil {
 		return "", ai.TokenUsage{}, err
 	}
+	if request.Target != nil && executor.Kind != "api" {
+		return "", ai.TokenUsage{}, errors.New("API forwarding targets cannot be sent to command executors")
+	}
 	if executor.Kind != "api" {
 		// Fresh isolated working directory; no diagnosis tools, files or session are granted.
 		answer, err := c.commandComplete(context.WithValue(ctx, modelProxyContextKey{}, true), executor, request.System, request.Prompt)
@@ -95,10 +97,23 @@ func (c *Client) completeModelProxy(ctx context.Context, task diagnosis.Task) (s
 		}
 		return answer, ai.TokenUsage{}, err
 	}
-	if executor.Model.Provider == model.AIProviderExecutionClient {
+	if request.Target == nil && executor.ForwardOnly {
+		return "", ai.TokenUsage{}, errors.New("forward-only executor requires an API forwarding target")
+	}
+	if request.Target == nil && executor.Model.UsesExecutionProxy() {
 		return "", ai.TokenUsage{}, errors.New("recursive execution client proxy is not supported")
 	}
-	client := ai.NewClient(executor.Model)
+	cfg := executor.Model
+	if request.Target != nil {
+		if err := request.Target.Validate(); err != nil {
+			return "", ai.TokenUsage{}, err
+		}
+		cfg = request.Target.Config()
+	}
+	client := ai.NewClient(cfg)
+	if request.Target != nil {
+		client = ai.NewAPIForwardClient(cfg)
+	}
 	var answer strings.Builder
 	out, err := client.StreamChatWithOutcome(ctx, request.Prompt, ai.AssemblyResult{SystemPrompt: request.System}, func(chunk string) error {
 		if answer.Len()+len(chunk) > 512<<10 {
@@ -106,13 +121,20 @@ func (c *Client) completeModelProxy(ctx context.Context, task diagnosis.Task) (s
 		}
 		answer.WriteString(chunk)
 		return nil
-	}, ai.StreamOptions{MaxTokens: request.MaxTokens})
+	}, ai.StreamOptions{MaxTokens: request.MaxTokens, Temperature: cfg.GetEffectiveTemperature()})
 	usage := ai.TokenUsage{}
 	if out != nil {
 		usage = out.Usage
 	}
 	if err == nil && (out == nil || !out.Completed) {
 		err = errors.New("client model response did not complete")
+	}
+	if request.Target != nil && err != nil {
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		} else {
+			err = errors.New("目标 API 请求失败；请检查客户端网络、目标地址、凭据和模型配置")
+		}
 	}
 	return answer.String(), usage, err
 }

@@ -25,7 +25,7 @@ type capabilityEntry struct {
 var modelCapabilities sync.Map
 
 func (c *Client) capabilityEntry() *capabilityEntry {
-	key := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%d", strings.TrimRight(c.cfg.BaseURL, "/"), c.cfg.APIKey, c.cfg.Provider, c.cfg.Model, c.cfg.ContextWindow)))
+	key := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%d\x00%t\x00%s\x00%s", strings.TrimRight(c.cfg.BaseURL, "/"), c.cfg.APIKey, c.cfg.Provider, c.cfg.Model, c.cfg.ContextWindow, c.cfg.APIProxy, c.cfg.RuntimeID, c.cfg.ExecutorID)))
 	entry, _ := modelCapabilities.LoadOrStore(key, &capabilityEntry{})
 	return entry.(*capabilityEntry)
 }
@@ -49,7 +49,7 @@ func (c *Client) modelSpec() ModelSpec {
 // resolveModelSpec runs before prompt assembly and before the client guard.
 // Unsupported metadata is cached briefly; it never prevents inference.
 func (c *Client) resolveModelSpec(ctx context.Context) ModelSpec {
-	if strings.TrimSpace(c.cfg.BaseURL) == "" || c.cfg.Provider == "mock" || ctx.Err() != nil {
+	if c.cfg.APIProxy || strings.TrimSpace(c.cfg.BaseURL) == "" || c.cfg.Provider == "mock" || ctx.Err() != nil {
 		return c.modelSpec()
 	}
 	entry := c.capabilityEntry()

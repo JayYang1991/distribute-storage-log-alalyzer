@@ -235,6 +235,42 @@ async function run() {
     assert(!input.disabled);
     assert(disabled.disabled, "pre-existing disabled state must be preserved");
   }
+  {
+    const b = browser(inherited);
+    b.getElement("ai-cfg-provider").value = "openai";
+    b.getElement("ai-cfg-api-proxy").checked = true;
+    b.getElement("ai-cfg-baseurl").value = "http://client-only:8000/v1";
+    b.getElement("ai-cfg-model").value = "target-model";
+    b.getElement("ai-cfg-apikey").value = "target-key";
+    b.getElement("ai-cfg-runtime").value = "host";
+    b.getElement("ai-cfg-executor").value = "api";
+    b.getElement("ai-cfg-temperature-num").value = "0";
+    await b.app.testAIConfig();
+    assert.equal(b.calls[0].body.api_proxy, true);
+    assert.equal(b.calls[0].body.base_url, "http://client-only:8000/v1");
+    assert.equal(b.calls[0].body.model, "target-model");
+    assert.equal(b.calls[0].body.api_key, "target-key");
+    assert.equal(b.calls[0].body.runtime_id, "host");
+    assert.equal(b.calls[0].body.temperature, 0);
+    b.app.loadEffectiveAIConfig = async () => {};
+    b.app.closeModal = () => {};
+    await b.app.saveAIConfig();
+    const saved = b.calls.find(call => call.method === "POST" && call.url === "/api/ai/config").body;
+    assert.equal(saved.api_proxy, true);
+    assert.equal(saved.models[0].api_proxy, true);
+    assert.equal(saved.models[0].base_url, "http://client-only:8000/v1");
+    assert.equal(saved.models[0].api_key, "target-key");
+    b.app._aiExecutionRuntimes = [{ id: "host", model_proxy: true, agents: [
+      { id: "old", kind: "api", available: true },
+      { id: "cli", kind: "codex", available: true },
+      { id: "forward", kind: "api", api_forward: true, available: false }
+    ] }];
+    b.app.onAIExecutionRuntimeChange();
+    const options = b.getElement("ai-cfg-executor").children;
+    assert(options.find(option => option.value === "old").disabled);
+    assert(options.find(option => option.value === "cli").disabled);
+    assert(!options.find(option => option.value === "forward").disabled);
+  }
   console.log("AI configuration inheritance and execution-client profile frontend tests passed");
 }
 

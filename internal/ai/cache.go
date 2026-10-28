@@ -279,6 +279,7 @@ func GenerateScanCacheKey(
 
 // SingleFileInferenceCacheParams 构造单文件 AI 推理缓存 Key 的入参
 type SingleFileInferenceCacheParams struct {
+	APIProxy            bool
 	RuntimeID           string
 	ExecutorID          string
 	ArchiveID           string
@@ -306,7 +307,7 @@ func BuildSingleFileInferenceCacheKey(params SingleFileInferenceCacheParams) str
 	if schemaVer == "" {
 		schemaVer = PromptSchemaVersion
 	}
-	if params.Provider == model.AIProviderExecutionClient {
+	if params.Provider == model.AIProviderExecutionClient || params.APIProxy {
 		schemaVer = fmt.Sprintf("%s:runtime=%q:executor=%q", schemaVer, params.RuntimeID, params.ExecutorID)
 	}
 	effTemp := params.EffectiveTemp

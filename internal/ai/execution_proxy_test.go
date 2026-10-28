@@ -42,3 +42,40 @@ func TestExecutionProxyCacheIdentity(t *testing.T) {
 		t.Fatal("proxy cache identities collided")
 	}
 }
+
+func TestAPIForwardUsesProxyWithoutManagerMetadata(t *testing.T) {
+	cfg := model.AIConfig{APIProxy: true, Provider: "openai", BaseURL: "http://unreachable.invalid", Model: "target", APIKey: "secret", RuntimeID: "host", ExecutorID: "api"}
+	c := NewClient(cfg)
+	c.executionProxy = &executionProxy{complete: func(_ context.Context, _ model.AIConfig, req model.ExecutionModelRequest) (string, TokenUsage, error) {
+		if req.Target == nil || req.Target.BaseURL != cfg.BaseURL || req.Target.APIKey != "secret" || req.Target.Model != "target" {
+			t.Fatal("forwarding target missing")
+		}
+		return "answer", TokenUsage{}, nil
+	}}
+	if c.resolveModelSpec(context.Background()).ContextWindow <= 0 {
+		t.Fatal("missing configured/fallback model budget")
+	}
+	out, err := c.StreamChatWithOutcome(context.Background(), "prompt", AssemblyResult{}, func(string) error { return nil })
+	if err != nil || !out.Completed {
+		t.Fatalf("forward proxy failed: %+v %v", out, err)
+	}
+	a := SingleFileInferenceCacheParams{APIProxy: true, Provider: "openai", RuntimeID: "a", ExecutorID: "api"}
+	first := BuildSingleFileInferenceCacheKey(a)
+	a.RuntimeID = "b"
+	if first == BuildSingleFileInferenceCacheKey(a) {
+		t.Fatal("forwarding runtimes share cache")
+	}
+}
+
+func TestAPIForwardMetadataRouteIsolation(t *testing.T) {
+	cfg := model.AIConfig{Provider: "openai", BaseURL: "http://localhost:8000/v1", Model: "target"}
+	direct := NewClient(cfg).capabilityEntry()
+	cfg.APIProxy = true
+	cfg.RuntimeID = "a"
+	cfg.ExecutorID = "api"
+	forward := NewClient(cfg).capabilityEntry()
+	cfg.RuntimeID = "b"
+	if direct == forward || forward == NewClient(cfg).capabilityEntry() {
+		t.Fatal("metadata leaked across direct/forwarded networks")
+	}
+}

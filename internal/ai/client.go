@@ -98,6 +98,13 @@ func NewClient(cfg model.AIConfig) *Client {
 	}
 }
 
+// NewAPIForwardClient disallows redirects so forwarding credentials stay at the selected target.
+func NewAPIForwardClient(cfg model.AIConfig) *Client {
+	client := NewClient(cfg)
+	client.httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return client
+}
+
 // StreamOptions 控制大语言模型流式解码超参数
 type StreamOptions struct {
 	Temperature      float64
@@ -137,7 +144,7 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 
 // StreamChatWithOutcome 发起流式对话推理并返回细粒度的终态类型、Token 累积消耗与告警
 func (c *Client) StreamChatWithOutcome(ctx context.Context, prompt string, asm AssemblyResult, onChunk StreamCallback, opts ...StreamOptions) (*StreamChatOutcome, error) {
-	if c.cfg.Provider == model.AIProviderExecutionClient {
+	if c.cfg.UsesExecutionProxy() {
 		return c.streamExecutionProxy(ctx, prompt, asm, onChunk, opts...)
 	}
 	baseURL := strings.TrimSpace(c.cfg.BaseURL)
