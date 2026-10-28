@@ -312,11 +312,51 @@ Windows 使用相同参数与 `agent-cli.exe`。Windows 内置适配器支持可
 
 daemon 启动后脱离终端；Windows 隐藏子进程窗口。单实例由操作系统文件锁保证，状态与停止通过只监听 127.0.0.1 的随机端口和本地随机凭据完成，不依赖可能重用的 PID 来终止进程。状态文件及日志位于配置旁的 `state/`，可通过 state_dir 修改。
 
-`agent-cli.log` 每 10 MiB 轮转，保留 3 个旧文件；`launcher.log` 保存后台启动早期错误。运行中连接或模型故障不会要求人工重新启动。`daemon start` 不安装开机启动项；需要机器重启恢复和进程崩溃自动拉起时使用下面的系统服务。
+`agent-cli.log` 每 10 MiB 轮转，保留 3 个旧文件；`launcher.log` 保存后台启动早期错误。运行中连接或模型故障不会要求人工重新启动。
 
-## Linux systemd
+## 一键后台运行与开机自启 (Linux / macOS / Windows)
 
-包内 `agent-cli.service` 为安装模板。由运维人员调整 User、ExecStart、WorkingDirectory 和 EnvironmentFile，确保使用拥有 Agent 登录资料的账号。凭据环境文件需仅允许服务账号读取。
+包内附带了开箱即用的后台启动与开机自启动脚本，**直接运行即可默认配置并激活开机自启**：
+
+### 1. Linux / macOS 脚本
+* **启动并开启开机自启**（直接运行，无需复杂参数）：
+  ```bash
+  ./start.sh
+  ```
+  脚本会自动根据权限与系统类型适配最优自启方案：
+  * **Root / Sudo**：自动向 `/etc/systemd/system/agent-cli.service` 注册系统服务并开启自启（`systemctl enable`）；
+  * **普通用户（无 Sudo）**：自动注册至用户级 systemd 服务（`~/.config/systemd/user/`）或 crontab `@reboot`；
+  * **macOS**：自动注册至 `~/Library/LaunchAgents/` 并通过 `launchctl load` 保持开机自动常驻。
+* **查看运行与自启状态**：
+  ```bash
+  ./status.sh
+  ```
+* **停止服务**：
+  ```bash
+  ./stop.sh
+  ```
+* **取消开机自启**：
+  ```bash
+  ./start.sh --disable-autostart
+  ```
+
+### 2. Windows 脚本
+* **启动并开启开机自启**：
+  直接双击 `start.bat`。脚本会自动将后台进程写入当前用户的开机自启注册表（`HKCU Run`），**无需管理员提权即可在开机/登录后自动拉起**。
+* **查看运行与自启状态**：
+  直接双击 `status.bat`。
+* **停止服务**：
+  直接双击 `stop.bat`。
+* **取消开机自启**：
+  在命令行运行 `start.bat --disable-autostart`。
+
+---
+
+## 手动配置系统服务 (高级运维)
+
+### Linux 手动 systemd 配置
+
+包内 `agent-cli.service` 亦可作为手工安装模板。由运维人员调整 User、ExecStart、WorkingDirectory 和 EnvironmentFile：
 
 ```bash
 # 由运维人员完成目录、账号、文件权限配置后：

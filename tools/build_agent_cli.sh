@@ -33,6 +33,7 @@ for agent_target in ${AGENT_CLI_TARGETS:-linux-amd64 linux-arm64 windows-amd64 w
     cp scripts/agent-cli/config.opencode.example.json "$agent_output/$agent_target/config.opencode.example.json"
     if [ "$agent_os" = windows ]; then
         cp scripts/agent-cli/install-windows-service.ps1 "$agent_output/$agent_target/"
+        cp scripts/agent-cli/uninstall-windows-service.ps1 "$agent_output/$agent_target/"
         cp scripts/agent-cli/start.bat "$agent_output/$agent_target/"
         cp scripts/agent-cli/stop.bat "$agent_output/$agent_target/"
         cp scripts/agent-cli/status.bat "$agent_output/$agent_target/"
