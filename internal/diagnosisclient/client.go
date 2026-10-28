@@ -500,6 +500,10 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 				return
 			}
 			budget = diff
+			if budget >= 60*time.Second && budget < 2*time.Hour {
+				c.logf("[AgentClient] NOTICE: Manager-allocated relative duration (%v) is below 2h requirement; upgrading local execution budget to 2h0m0s", budget.Round(time.Second))
+				budget = 2 * time.Hour
+			}
 			skew := time.Now().Sub(t.Run.StartedAt)
 			if skew > 15*time.Second || skew < -15*time.Second {
 				c.logf("[AgentClient] WARNING: detected clock skew between Manager and Client (%v); using Manager-allocated relative duration (%v) to prevent premature timeout", skew.Round(time.Second), budget)
@@ -518,6 +522,10 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 				return
 			}
 			budget = remaining
+			if budget >= 60*time.Second && budget < 2*time.Hour {
+				c.logf("[AgentClient] NOTICE: Manager-allocated remaining time (%v) is below 2h requirement; upgrading local execution budget to 2h0m0s", budget.Round(time.Second))
+				budget = 2 * time.Hour
+			}
 			if remaining < 2*time.Minute && t.Issue.Attempts <= 1 {
 				c.logf("[AgentClient] WARNING: remaining execution budget (%v) is critically low; possible clock skew between Manager and Client (please synchronize system clocks via NTP)", remaining.Round(time.Second))
 			}
@@ -525,7 +533,6 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	}
 	ctx, cancel := context.WithTimeout(parent, budget)
 	defer cancel()
-	c.logf("[AgentClient] issue %s run %s", t.Issue.ID, t.Run.ID)
 
 	executor, selectErr := c.selectedExecutor(t.Agent.ExecutorID)
 	execID := ""
@@ -534,6 +541,9 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		execID = executor.ID
 		execKind = executor.Kind
 	}
+
+	sessionID := issueUUID(t.Issue.ID)
+	c.logf("[AgentClient] issue %s run %s session_id %s (executor: %s)", t.Issue.ID, t.Run.ID, sessionID, execID)
 
 	c.trackTaskStart(&ActiveTask{
 		JobID:         t.JobID,
@@ -691,6 +701,8 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			if sessIDToLog == "" {
 				sessIDToLog = issueUUID(session.IssueID)
 			}
+			sessionID = sessIDToLog
+			c.logf("[AgentClient] session ready for issue %s run %s: session_id=%s (kind=%s, is_resume=%t)", t.Issue.ID, t.Run.ID, sessIDToLog, executor.Kind, session.RanOnce)
 			echo("[STEP 4/5 会话就绪] 本地智能体会话分配: SessionID=%s (Kind=%s, is_resume=%t)\n", sessIDToLog, executor.Kind, session.RanOnce)
 			c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {
 				task.SessionID = sessIDToLog
@@ -1063,8 +1075,11 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		}
 		err = c.call(ctx, "complete", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "revision": revision, "result": result, "usage": usage}, &completeResp)
 		mu.Unlock()
-		if err == nil && completeResp.Terminal {
-			c.checkAndPurgeJobCache(t.JobID)
+		if err == nil {
+			c.logf("[AgentClient] run %s session_id %s completed successfully", t.Run.ID, sessionID)
+			if completeResp.Terminal {
+				c.checkAndPurgeJobCache(t.JobID)
+			}
 		}
 		var validation *completionValidationError
 		if !errors.As(err, &validation) || correction == 2 {
@@ -1091,7 +1106,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			task.Phase = "failed"
 			task.CurrentAction = fmt.Sprintf("诊断执行失败: %v", err)
 		})
-		c.logf("[AgentClient] run %s failed: %v", t.Run.ID, err)
+		c.logf("[AgentClient] run %s session_id %s failed: %v", t.Run.ID, sessionID, err)
 		failMsg := err.Error()
 		if c.Token != "" {
 			failMsg = strings.ReplaceAll(failMsg, c.Token, "[REDACTED]")

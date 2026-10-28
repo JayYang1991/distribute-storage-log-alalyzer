@@ -199,11 +199,11 @@ func (c *Client) checkAndPurgeJobCache(jobID string) {
 	}
 	freed, err := PurgeJobCache(c.WorkDir, jobID, c.activeJobIDs())
 	if err != nil {
-		c.logf("[AgentClient] 清理终态作业 %s 缓存失败: %v", jobID, err)
+		c.logf("[AgentClient] failed cleaning cache for terminal job %s: %v", jobID, err)
 		return
 	}
 	if freed > 0 {
-		c.logf("[AgentClient] 作业 %s 已达终态，自动清理关联日志缓存 (释放空间: %s)", jobID, formatBytes(freed))
+		c.logf("[AgentClient] job %s reached terminal state; cleaned cached logs (freed: %s)", jobID, formatBytes(freed))
 	}
 }
 

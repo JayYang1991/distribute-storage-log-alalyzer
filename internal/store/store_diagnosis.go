@@ -199,6 +199,9 @@ func (s *Store) DeleteDiagnosis(id string) error {
 func (s *Store) GetDiagnosisConfig() (model.DiagnosisConfig, error) {
 	var cfg model.DiagnosisConfig
 	err := s.diagnosisSetting("config", &cfg, false)
+	if cfg.AgentTimeoutSec < 7200 {
+		cfg.AgentTimeoutSec = 7200
+	}
 	return cfg, err
 }
 

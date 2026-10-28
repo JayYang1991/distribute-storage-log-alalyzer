@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -178,5 +179,44 @@ func TestExecute_PreservesDetailedErrorOnTimeout(t *testing.T) {
 	}
 	if !strings.Contains(*payload, "timed out") {
 		t.Fatalf("expected payload to preserve detailed error message 'timed out', got: %s", *payload)
+	}
+}
+
+// TestExecute_UpgradesLegacy30mTimeoutTo2Hours safeguards that when Manager allocates a 30m budget
+// (e.g. legacy AgentTimeoutSec=1800), Client automatically upgrades local execution budget to 2 hours.
+func TestExecute_UpgradesLegacy30mTimeoutTo2Hours(t *testing.T) {
+	var logs strings.Builder
+	c := Client{
+		Logger: log.New(&logs, "", 0),
+	}
+	managerStartedAt := time.Now()
+	managerDeadline := managerStartedAt.Add(30 * time.Minute)
+
+	task := diagnosis.Task{
+		JobID: "job-legacy-timeout-test",
+		Issue: model.DiagnosisIssue{
+			ID: "issue-legacy-1",
+		},
+		Run: model.DiagnosisRun{
+			ID:        "run-legacy-1",
+			StartedAt: managerStartedAt,
+			Deadline:  managerDeadline,
+		},
+		Agent: model.DiagnosisAgent{
+			ID: "test-agent",
+		},
+	}
+
+	// Parent context cancelled immediately so execution doesn't run full duration
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	c.execute(ctx, task)
+
+	logStr := logs.String()
+	if !strings.Contains(logStr, "upgrading local execution budget to 2h0m0s") {
+		t.Fatalf("expected client to log upgrading budget to 2h0m0s, got logs: %s", logStr)
+	}
+	if !strings.Contains(logStr, "session_id") {
+		t.Fatalf("expected client log to contain session_id, got logs: %s", logStr)
 	}
 }

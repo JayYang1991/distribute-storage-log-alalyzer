@@ -73,8 +73,8 @@ func ValidateConfig(cfg model.DiagnosisConfig) error {
 	if cfg.DebateRoundsLimit < 0 || cfg.DebateRoundsLimit > 5 {
 		return errors.New("debate_rounds_limit must be 0 (default 2) or 1..5")
 	}
-	if cfg.AgentTimeoutSec != 0 && (cfg.AgentTimeoutSec < 60 || cfg.AgentTimeoutSec > 86400) {
-		return errors.New("agent_timeout_sec must be 0 (default 7200s/2h) or 60..86400")
+	if cfg.AgentTimeoutSec != 0 && (cfg.AgentTimeoutSec < 7200 || cfg.AgentTimeoutSec > 86400) {
+		return errors.New("agent_timeout_sec must be 0 (default 7200s/2h) or 7200..86400")
 	}
 	if cfg.JobTimeoutHours != 0 && (cfg.JobTimeoutHours < 1 || cfg.JobTimeoutHours > 72) {
 		return errors.New("job_timeout_hours must be 0 (default 12h) or 1..72")
@@ -437,6 +437,9 @@ func Checkpoint(j *model.DiagnosisJob, runID, runtime, memory, phase, logChunk s
 		j.Revision++
 	}
 	r.LeaseUntil = now.Add(3 * time.Minute)
+	if minDeadline := r.StartedAt.Add(j.Config.GetAgentTimeout()); r.Deadline.Before(minDeadline) {
+		r.Deadline = minDeadline
+	}
 	if phase != "" && phase != issue.Phase {
 		issue.Phase = phase
 		Event(j, issue.ID, "issue.progress", phase)

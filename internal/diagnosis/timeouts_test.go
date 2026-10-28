@@ -21,13 +21,22 @@ func TestDiagnosisTimeoutsAndConfig(t *testing.T) {
 	}
 
 	// 2. Custom values
-	cfgCustom := model.DiagnosisConfig{
-		AgentTimeoutSec:  3600,
+	cfgLegacy := model.DiagnosisConfig{
+		AgentTimeoutSec:  1800, // Legacy 30m is automatically clamped to at least 2h
 		JobTimeoutHours:  12,
 		ClientMaxRetries: 5,
 	}
-	if got := cfgCustom.GetAgentTimeout(); got != 60*time.Minute {
-		t.Fatalf("expected custom agent timeout 60m, got %v", got)
+	if got := cfgLegacy.GetAgentTimeout(); got != 2*time.Hour {
+		t.Fatalf("expected legacy agent timeout 1800 to return 2h, got %v", got)
+	}
+
+	cfgCustom := model.DiagnosisConfig{
+		AgentTimeoutSec:  10800, // 3 hours
+		JobTimeoutHours:  12,
+		ClientMaxRetries: 5,
+	}
+	if got := cfgCustom.GetAgentTimeout(); got != 3*time.Hour {
+		t.Fatalf("expected custom agent timeout 3h, got %v", got)
 	}
 	if got := cfgCustom.GetJobTimeout(); got != 12*time.Hour {
 		t.Fatalf("expected custom job timeout 12h, got %v", got)
@@ -38,7 +47,7 @@ func TestDiagnosisTimeoutsAndConfig(t *testing.T) {
 
 	// 3. Validation
 	validCfg := model.DiagnosisConfig{
-		AgentTimeoutSec:  1800,
+		AgentTimeoutSec:  7200,
 		JobTimeoutHours:  8,
 		ClientMaxRetries: 3,
 		Agents:           []model.DiagnosisAgent{{ID: "agent1", Executor: "builtin", Instructions: "test-instructions"}},
@@ -49,9 +58,9 @@ func TestDiagnosisTimeoutsAndConfig(t *testing.T) {
 	}
 
 	invalidAgentTimeout := validCfg
-	invalidAgentTimeout.AgentTimeoutSec = 10
+	invalidAgentTimeout.AgentTimeoutSec = 1800
 	if err := ValidateConfig(invalidAgentTimeout); err == nil {
-		t.Fatal("expected error for AgentTimeoutSec < 60")
+		t.Fatal("expected error for AgentTimeoutSec < 7200")
 	}
 
 	invalidJobTimeout := validCfg
@@ -127,6 +136,27 @@ func TestDiagnosisHeartbeatLeaseAndReap(t *testing.T) {
 	Reap(j, nowCrash)
 	if j.Runs[0].Status != "timed_out" {
 		t.Fatalf("expected run to be timed_out after lease expiration, got %s", j.Runs[0].Status)
+	}
+}
+
+func TestCheckpointExtendsLegacyShortDeadline(t *testing.T) {
+	j := fixture(t)
+	now := time.Now()
+	r, err := Claim(j, "builtin", now)
+	if err != nil || r == nil {
+		t.Fatal(err)
+	}
+	// Simulate a legacy run started with a 30m deadline
+	r.Deadline = now.Add(30 * time.Minute)
+
+	// When a checkpoint arrives, Checkpoint should automatically upgrade Deadline to at least StartedAt + 2h
+	now2 := now.Add(2 * time.Minute)
+	if err := Checkpoint(j, r.ID, "builtin", "working", "searching", "chunk", 0, now2); err != nil {
+		t.Fatal(err)
+	}
+	r = &j.Runs[0]
+	if diff := r.Deadline.Sub(now); diff < 119*time.Minute {
+		t.Fatalf("expected Checkpoint to extend legacy deadline to >= 2h, got diff: %v", diff)
 	}
 }
 

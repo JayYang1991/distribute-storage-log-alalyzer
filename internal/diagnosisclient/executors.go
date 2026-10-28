@@ -290,6 +290,16 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		isResumeStr = "true"
 	}
 
+	execIdentifier := e.ID
+	if execIdentifier == "" {
+		execIdentifier = e.Command
+	}
+	if runID != "" {
+		c.logf("[AgentClient] executing agent %q for run %s with session_id %s (is_resume=%s)", execIdentifier, runID, sessID, isResumeStr)
+	} else {
+		c.logf("[AgentClient] executing agent %q with session_id %s (is_resume=%s)", execIdentifier, sessID, isResumeStr)
+	}
+
 	promptFile := filepath.Join(dir, "prompt.txt")
 	systemFile := filepath.Join(dir, "system.txt")
 	readmeFile := filepath.Join(dir, "README.txt")
