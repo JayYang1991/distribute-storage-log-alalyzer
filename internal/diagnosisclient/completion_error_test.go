@@ -257,3 +257,49 @@ func TestSquadMemberCompletionValidationCorrectionGuidesMemberComplete(t *testin
 		t.Fatalf("submissions=%d models=%d", submissions.Load(), modelCalls.Load())
 	}
 }
+
+func TestSquadFailureAttributionChainPreserved(t *testing.T) {
+	var submissions atomic.Int32
+	var failReported atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/complete"):
+			if submissions.Add(1) < 3 {
+				http.Error(w, "验收项 C5 未通过，必须补充验证、修复或请求人工处理", http.StatusBadRequest)
+			} else {
+				http.Error(w, `workflow_action 必须为 plan、complete、dispatch 或 blocked（实际值: "invalid"）`, http.StatusBadRequest)
+			}
+		case strings.HasSuffix(r.URL.Path, "/fail"):
+			body, _ := io.ReadAll(r.Body)
+			failReported.Store(string(body))
+			fmt.Fprint(w, `{"ok":true}`)
+		case strings.HasSuffix(r.URL.Path, "/heartbeat"):
+			fmt.Fprint(w, `{}`)
+		case strings.HasSuffix(r.URL.Path, "/problem"):
+			fmt.Fprint(w, `{}`)
+		default:
+			if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+				fmt.Fprint(w, `{}`)
+				return
+			}
+			answer := `{"result":{"summary":"结果","workflow_action":"complete","memory":"ok"}}`
+			data, _ := json.Marshal(map[string]any{"choices": []map[string]any{{"delta": map[string]string{"content": answer}}}})
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", data)
+		}
+	}))
+	defer srv.Close()
+	c := Client{ManagerURL: srv.URL, Token: "runtime", WorkDir: t.TempDir(),
+		Executors: []Executor{{ID: "api", Kind: "api", Model: model.AIConfig{Enabled: true, Provider: "ollama", BaseURL: srv.URL, Model: "mock", ContextWindow: 32768}}}}
+	task := diagnosis.Task{Kind: "squad", JobID: "job-attr-1", Issue: model.DiagnosisIssue{ID: "issue-lead-1", Kind: "squad_leader"},
+		Run:   model.DiagnosisRun{ID: "run-lead-1", Deadline: time.Now().Add(time.Minute)},
+		Agent: model.DiagnosisAgent{ID: "leader", Executor: "remote", ExecutorID: "api"}}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c.execute(ctx, task)
+
+	reported, _ := failReported.Load().(string)
+	if !strings.Contains(reported, "前序阶段曾被校验驳回") || !strings.Contains(reported, "验收项 C5 未通过") {
+		t.Fatalf("expected fail report to preserve validation attribution, got: %s", reported)
+	}
+}

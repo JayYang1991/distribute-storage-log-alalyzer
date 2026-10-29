@@ -339,6 +339,7 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 
 		return answer, nil
 	}
+	var lastValidationDetail string
 	for correction := 0; correction < 3; correction++ {
 		var result model.DiagnosisFinding
 		result, err = diagnosis.Execute(ctx, task, complete, tool, checkpoint)
@@ -384,6 +385,7 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 			break
 		}
 		detail := compErr.Error()
+		lastValidationDetail = detail
 		if task.Kind == "squad" {
 			if strings.Contains(detail, "首次执行必须使用 plan") {
 				task.Agent.Instructions += "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + detail +
@@ -406,6 +408,9 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 	}
 	if err != nil {
 		message := err.Error()
+		if lastValidationDetail != "" && !strings.Contains(message, lastValidationDetail) {
+			message = fmt.Sprintf("%s（前序阶段曾被校验驳回：%s）", message, lastValidationDetail)
+		}
 		if len(message) > 1000 {
 			message = message[:1000]
 		}

@@ -1717,6 +1717,23 @@
       this.renderMultiAgentLogData(job);
 
       // 2. Problems & Warnings
+      const rootIssue = job.issues?.[0];
+      const failedIssue = job.issues?.find(i => i.status === "failed" || (i.status === "blocked" && i.error));
+      if (problems && (rootIssue?.status === "failed" || rootIssue?.status === "blocked" || failedIssue)) {
+        const targetIssue = failedIssue || rootIssue;
+        const errText = targetIssue?.error || rootIssue?.error;
+        if (errText) {
+          const failureBanner = document.createElement("div");
+          failureBanner.className = "alert alert-danger ma-job-failure-banner";
+          failureBanner.style.cssText = "margin-bottom: 14px; padding: 12px 16px; font-size: 13px; border-left: 4px solid #ef4444; background: #fef2f2; border-radius: 6px; box-shadow: 0 1px 3px rgba(0,0,0,0.05);";
+          const header = text("div", `❌ 任务执行${targetIssue?.status === "blocked" ? "受阻中断" : "失败"}：${targetIssue?.title || rootIssue?.title || "阶段任务"}`);
+          header.style.cssText = "font-weight: 700; color: #991b1b; margin-bottom: 6px;";
+          const errBody = text("div", errText);
+          errBody.style.cssText = "color: #b91c1c; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; line-height: 1.5; word-break: break-word;";
+          failureBanner.append(header, errBody);
+          problems.append(failureBanner);
+        }
+      }
       if (problems && (job.problems || []).length) {
         const wrap = document.createElement("div");
         wrap.className = "alert alert-warning";
@@ -1862,6 +1879,16 @@
         sub.append(injectBtn);
 
         card.append(top, titleEl, sub);
+
+        if (issue.error && (issue.status === "failed" || issue.status === "blocked")) {
+          const errEl = document.createElement("div");
+          errEl.className = "ma-issue-error-snippet";
+          errEl.style.cssText = "margin-top: 6px; padding: 4px 8px; border-radius: 4px; background: rgba(239, 68, 68, 0.1); color: #dc2626; font-size: 11px; line-height: 1.4; word-break: break-all;";
+          const strong = text("strong", "⚠️ 失败原因：");
+          const msg = document.createTextNode(issue.error.length > 120 ? issue.error.slice(0, 120) + "..." : issue.error);
+          errEl.append(strong, msg);
+          card.append(errEl);
+        }
 
         card.onclick = () => {
           this.multiAgentDetailID = issue.id;
@@ -2426,6 +2453,27 @@
           retryBtn.onclick = () => this.retryMultiAgentIssue(issue.id);
           badgesEl.append(retryBtn);
         }
+      }
+
+      let errBanner = el("ma-selected-issue-error-banner");
+      if (!errBanner) {
+        errBanner = document.createElement("div");
+        errBanner.id = "ma-selected-issue-error-banner";
+        const headerEl = el("ma-inspector-header");
+        if (headerEl) headerEl.append(errBanner);
+      }
+      errBanner.replaceChildren();
+      if (issue.error && (issue.status === "failed" || issue.status === "blocked")) {
+        errBanner.className = "ma-failure-callout-card";
+        errBanner.style.cssText = "margin: 8px 16px 0 16px; padding: 10px 14px; border-radius: 6px; background: #fef2f2; border: 1px solid rgba(239, 68, 68, 0.35);";
+        const header = text("div", "🚨 阶段异常中断 / 失败归因诊断");
+        header.style.cssText = "font-weight: 600; color: #dc2626; font-size: 13px; margin-bottom: 4px;";
+        const content = text("div", issue.error);
+        content.style.cssText = "font-size: 12px; color: #991b1b; line-height: 1.5; word-break: break-word; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; background: rgba(255, 255, 255, 0.7); padding: 6px 10px; border-radius: 4px; border: 1px solid rgba(239, 68, 68, 0.15);";
+        errBanner.append(header, content);
+        errBanner.style.display = "block";
+      } else {
+        errBanner.style.display = "none";
       }
 
       // 2. Update Tab Badges Counts

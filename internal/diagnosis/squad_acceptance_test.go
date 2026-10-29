@@ -628,3 +628,135 @@ func TestSquadMemberCannotPlan(t *testing.T) {
 		t.Fatalf("expected error containing '只有队长', got: %v", err)
 	}
 }
+
+func TestSquadAcceptanceOutOfScopeEvidenceExemption(t *testing.T) {
+	cfg := squadConfig()
+	cfg.Squads = append(cfg.Squads, model.AgentSquad{
+		ID:            "diag-squad",
+		Name:          "Diagnostic Squad",
+		MemberIDs:     []string{"leader", "worker"},
+		LeaderAgentID: "leader",
+		WorkflowType:  "diagnostic",
+		DiagnosticCfg: &model.SquadDiagnosticConfig{
+			EnableEvidenceGate: true,
+		},
+	})
+	cfg.Bindings = append(cfg.Bindings, model.DiagnosisBinding{
+		AgentID:   "worker",
+		Component: "Storage",
+		FileAccess: &model.ComponentFileAccess{
+			Mode:    "custom",
+			Include: []string{"storage.log"},
+		},
+	})
+
+	j, err := NewSquadJobWithArchive("admin", "Diagnostic task", "Investigate timeout", "diag-squad", "arch-1", cfg)
+	if err != nil {
+		t.Fatalf("failed to create squad job: %v", err)
+	}
+	r := squadClaim(t, j)
+	plan := squadResult("plan")
+	plan.AcceptanceCriteria = []model.SquadAcceptanceCriterion{
+		{ID: "C1", Description: "内部组件排查", Verification: "检查内部日志"},
+		{ID: "C2", Description: "外部交换机排查", Verification: "检查外部网络设备"},
+	}
+	finishSquad(t, j, r, plan)
+
+	leadRun := squadClaim(t, j)
+	j.Evidence = append(j.Evidence, model.DiagnosisEvidence{
+		ID:        "ev-c1",
+		IssueID:   leadRun.IssueID,
+		File:      "storage.log",
+		LineStart: 1,
+		LineEnd:   10,
+		Content:   "storage ok",
+	})
+
+	// 1. Without out-of-scope exemption, unknown should fail complete
+	f1 := squadResult("complete")
+	f1.Report = "Final deliverable report"
+	f1.AcceptanceChecks = []model.SquadAcceptanceCheck{
+		{CriterionID: "C1", Status: "passed", Reason: "内部组件正常", EvidenceIssueIDs: []string{leadRun.IssueID}, EvidenceIDs: []string{"ev-c1"}},
+		{CriterionID: "C2", Status: "unknown", Reason: "未完成核验", EvidenceIssueIDs: []string{leadRun.IssueID}},
+	}
+	err1 := validateSquadAcceptance(j, Issue(j, leadRun.IssueID), &f1)
+	if err1 == nil || !strings.Contains(err1.Error(), "未通过") {
+		t.Fatalf("expected failure for standard unknown check, got: %v", err1)
+	}
+
+	// 2. With out-of-scope exemption (Status: unknown, Reason mentions 超出授权范围/外部设备)
+	f2 := squadResult("complete")
+	f2.Report = "Final deliverable report"
+	f2.AcceptanceChecks = []model.SquadAcceptanceCheck{
+		{CriterionID: "C1", Status: "passed", Reason: "内部组件正常", EvidenceIssueIDs: []string{leadRun.IssueID}, EvidenceIDs: []string{"ev-c1"}},
+		{CriterionID: "C2", Status: "unknown", Reason: "仅剩网络层直接证据需外部设备日志（超出授权组件范围），不构成阻塞", EvidenceIssueIDs: []string{leadRun.IssueID}},
+	}
+	err2 := validateSquadAcceptance(j, Issue(j, leadRun.IssueID), &f2)
+	if err2 != nil {
+		t.Fatalf("expected out-of-scope check to be exempted and allowed, got: %v", err2)
+	}
+
+	// 3. With out-of-scope exemption for passed without physical EvidenceIDs in diagnostic workflow
+	f3 := squadResult("complete")
+	f3.Report = "Final deliverable report"
+	f3.AcceptanceChecks = []model.SquadAcceptanceCheck{
+		{CriterionID: "C1", Status: "passed", Reason: "内部组件正常 (超出授权范围：无内部日志)", EvidenceIssueIDs: []string{leadRun.IssueID}},
+		{CriterionID: "C2", Status: "passed", Reason: "外部依赖确认 EVIDENCE_OUT_OF_SCOPE", EvidenceIssueIDs: []string{leadRun.IssueID}},
+	}
+	err3 := validateSquadAcceptance(j, Issue(j, leadRun.IssueID), &f3)
+	if err3 != nil {
+		t.Fatalf("expected out-of-scope passed check to bypass evidence gate, got: %v", err3)
+	}
+}
+
+func TestSquadWorkflowActionNormalization(t *testing.T) {
+	for _, tc := range []struct {
+		input string
+		want  string
+	}{
+		{"complete", "complete"},
+		{"completed", "complete"},
+		{"  Completed  ", "complete"},
+		{"finish", "complete"},
+		{"finished", "complete"},
+		{"done", "complete"},
+		{"dispatch", "dispatch"},
+		{"dispatching", "dispatch"},
+		{"dispatched", "dispatch"},
+		{"plan", "plan"},
+		{"planning", "plan"},
+		{"planned", "plan"},
+		{"blocked", "blocked"},
+		{"block", "blocked"},
+		{"blocking", "blocked"},
+	} {
+		got := normalizeWorkflowAction(tc.input)
+		if got != tc.want {
+			t.Errorf("normalizeWorkflowAction(%q) = %q, want %q", tc.input, got, tc.want)
+		}
+	}
+
+	j := acceptanceJob(t)
+	r := squadClaim(t, j)
+	finishSquad(t, j, r, acceptancePlan())
+	leadRun := squadClaim(t, j)
+	leadIssue := Issue(j, leadRun.IssueID)
+
+	// Test validateSquadResult normalizes and accepts "Completed"
+	f := acceptanceComplete(leadRun.IssueID)
+	f.WorkflowAction = "Completed"
+	if err := validateSquadResult(j, leadIssue, &f); err != nil {
+		t.Fatalf("expected 'Completed' to be normalized and accepted, got: %v", err)
+	}
+	if f.WorkflowAction != "complete" {
+		t.Fatalf("expected f.WorkflowAction normalized to 'complete', got: %q", f.WorkflowAction)
+	}
+
+	// Test invalid action reports actual value received
+	fInvalid := acceptanceComplete(leadRun.IssueID)
+	fInvalid.WorkflowAction = "unknown_action_xyz"
+	err := validateSquadResult(j, leadIssue, &fInvalid)
+	if err == nil || !strings.Contains(err.Error(), `"unknown_action_xyz"`) || !strings.Contains(err.Error(), "必须为 plan、complete、dispatch 或 blocked") {
+		t.Fatalf("expected error containing actual value and valid options, got: %v", err)
+	}
+}

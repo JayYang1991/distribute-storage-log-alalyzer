@@ -1196,6 +1196,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		execute = diagnosis.ExecuteSession
 	}
 	var err error
+	var lastValidationDetail string
 	for correction := 0; correction < 3; correction++ {
 		var result model.DiagnosisFinding
 		result, err = execute(ctx, t, complete, tool, checkpoint)
@@ -1223,6 +1224,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		if !errors.As(err, &validation) || correction == 2 {
 			break
 		}
+		lastValidationDetail = validation.detail
 		c.logf("[AgentClient] run %s validation rejected by manager: %s (attempt %d/3)", t.Run.ID, validation.detail, correction+1)
 		if t.Kind == "squad" {
 			if strings.Contains(validation.detail, "首次执行必须使用 plan") {
@@ -1263,11 +1265,14 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		})
 		c.logf("[AgentClient] run %s session_id %s failed: %v", t.Run.ID, sessionID, err)
 		failMsg := err.Error()
+		if lastValidationDetail != "" && !strings.Contains(failMsg, lastValidationDetail) {
+			failMsg = fmt.Sprintf("%s（前序阶段曾被校验驳回：%s）", failMsg, lastValidationDetail)
+		}
 		if c.Token != "" {
 			failMsg = strings.ReplaceAll(failMsg, c.Token, "[REDACTED]")
 		}
-		if len(failMsg) > 300 {
-			failMsg = failMsg[:300] + "..."
+		if len(failMsg) > 600 {
+			failMsg = failMsg[:600] + "..."
 		}
 		// Report failure to Manager even when the execution context deadline has already expired
 		failParent := parent

@@ -13,6 +13,30 @@ import (
 
 var acceptanceID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
+func isOutOfScopeEvidence(reason string) bool {
+	normalized := strings.ToLower(reason)
+	keywords := []string{
+		"evidence_out_of_scope",
+		"out_of_scope",
+		"超出授权",
+		"外部设备",
+		"外部依赖",
+		"外部日志",
+		"缺少外部",
+		"第三方",
+		"超出组件",
+		"超出范围",
+		"无权访问",
+		"非授权",
+	}
+	for _, kw := range keywords {
+		if strings.Contains(normalized, kw) {
+			return true
+		}
+	}
+	return false
+}
+
 func validateSquadAcceptance(j *model.DiagnosisJob, i *model.DiagnosisIssue, f *model.DiagnosisFinding) error {
 	if i.Kind != "squad_leader" {
 		if f.WorkflowAction == "plan" || len(f.AcceptanceCriteria) > 0 || len(f.AcceptanceChecks) > 0 {
@@ -78,7 +102,9 @@ func validateSquadAcceptance(j *model.DiagnosisJob, i *model.DiagnosisIssue, f *
 			return errors.New("验收状态只能为 passed、failed 或 unknown")
 		}
 		if c.Status == "passed" && len(c.EvidenceIssueIDs) == 0 {
-			return errors.New("通过的验收项必须提供阶段交付依据")
+			if !isOutOfScopeEvidence(c.Reason) {
+				return errors.New("通过的验收项必须提供阶段交付依据")
+			}
 		}
 		if isDiagnostic && diagCfg.EnableEvidenceGate && c.Status == "passed" {
 			if len(c.EvidenceIDs) == 0 {
@@ -101,7 +127,9 @@ func validateSquadAcceptance(j *model.DiagnosisJob, i *model.DiagnosisIssue, f *
 				}
 			}
 			if len(c.EvidenceIDs) == 0 {
-				return fmt.Errorf("反幻觉门禁拦截：专业日志诊断流程下，通过的验收项 %s 必须提供至少一条经过平台校验的物理日志证据（EvidenceID）", c.CriterionID)
+				if !isOutOfScopeEvidence(c.Reason) {
+					return fmt.Errorf("反幻觉门禁拦截：专业日志诊断流程下，通过的验收项 %s 必须提供至少一条经过平台校验的物理日志证据（EvidenceID）", c.CriterionID)
+				}
 			}
 			for _, evID := range c.EvidenceIDs {
 				ev, ok := evMap[evID]
@@ -176,6 +204,9 @@ func validateSquadAcceptance(j *model.DiagnosisJob, i *model.DiagnosisIssue, f *
 		}
 		for _, c := range f.AcceptanceChecks {
 			if c.Status != "passed" {
+				if c.Status == "unknown" && isOutOfScopeEvidence(c.Reason) {
+					continue
+				}
 				return fmt.Errorf("验收项 %s 未通过，必须补充验证、修复或请求人工处理", c.CriterionID)
 			}
 		}

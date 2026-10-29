@@ -308,7 +308,16 @@
       el("ma-squad-task-detail").hidden = false;
       el("ma-squad-task-detail-title").textContent = `${job.squad.name} · ${job.symptom}`;
       el("ma-squad-task-status").textContent = `${states[root.status] || root.status} · 配置版本 ${job.config.revision} · ${job.archive_id ? "日志归档 " + job.archive_id : "通用任务（无日志归档）"} · ${job.id}`;
-      el("ma-squad-task-result").textContent = root.result?.report || root.result?.summary || root.error || "默认接收者正在协调此任务。";
+      const taskResultEl = el("ma-squad-task-result");
+      if (taskResultEl) {
+        if (root.error && ["failed", "blocked"].includes(root.status)) {
+          taskResultEl.textContent = `【任务异常中断 / 失败原因】\n${root.error}\n\n` + (root.result?.report || root.result?.summary || "");
+          taskResultEl.style.color = "#dc2626";
+        } else {
+          taskResultEl.textContent = root.result?.report || root.result?.summary || root.error || "默认接收者正在协调此任务。";
+          taskResultEl.style.color = "";
+        }
+      }
       el("ma-squad-task-cancel").hidden = !["in_progress", "blocked"].includes(root.status);
       if (el("ma-squad-task-retry")) el("ma-squad-task-retry").hidden = !["failed", "blocked"].includes(root.status);
       el("ma-squad-resume").hidden = !["failed", "blocked"].includes(root.status);
@@ -319,6 +328,12 @@
         card.append(text("summary", `${issue.kind === "squad_leader" ? "队长" : "队员"} · ${agentName(issue.agent_id)} · ${issue.title} · ${states[issue.status] || issue.status}`));
         card.append(text("p", issue.question || "复核上一阶段结果并决定下一步"));
         if (issue.dependencies?.length) card.append(text("p", "前置阶段：" + issue.dependencies.join("、")));
+        if (issue.error && ["failed", "blocked"].includes(issue.status)) {
+          const errAlert = document.createElement("div");
+          errAlert.style.cssText = "background:rgba(239,68,68,0.1);color:#dc2626;padding:8px 10px;border-radius:4px;margin-bottom:8px;font-size:12px;border:1px solid rgba(239,68,68,0.25);";
+          errAlert.textContent = `⚠️ 阶段失败原因：${issue.error}`;
+          card.append(errAlert);
+        }
         const result = text("pre", issue.result?.report || issue.result?.summary || issue.error || "等待执行结果"); result.style.whiteSpace = "pre-wrap"; card.append(result);
         if (["failed", "blocked"].includes(issue.status)) {
           const actionRow = document.createElement("div"); actionRow.className = "ma-actions"; actionRow.style.marginTop = "8px";

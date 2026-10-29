@@ -276,7 +276,7 @@ const squadExecutorInstructions = `【小队自动化验收契约 / AUTOMATIC AC
 在后续所有轮次中，必须严格依据已冻结的验收标准指导任务分派与验证，严禁替换、删除或降低标准。每一个验收条目均为必选项。
 若要最终交付完成，必须在 report 中提供详细报告，并在 acceptance_checks 中为【每一条】验收标准提供核验记录：
 [{"criterion_id":"C1","status":"passed|failed|unknown","reason":"具体核验结论","evidence_issue_ids":["具体的已完成阶段 ID"],"evidence_ids":["平台证据 ID（可选，自动关联）"]}]。
-仅当所有核验项状态均为 passed、具有非空判定原因且引用了真实产出报告的阶段 ID 时，平台门禁方可通过。当前队长阶段 ID 仅在自身报告包含可验证交付证据时方可引用。对于委托任务，必须引用已记录成果的成员或前序阶段；失败、挂起或取消的阶段不能作为通过证据。平台会将引用与报告哈希严格绑定。声明不等于测试：严禁声称执行了未实际运行的检查。必要时应进行独立复核。若存在未通过或无法验证的条目，请分派整改/修复任务（workflow_action="dispatch"）或在确需人工介入时返回 blocked，严禁直接宣告 complete。在 dispatch 或 blocked 轮次中可包含部分 acceptance_checks 以记录当前进度。每个任务仅允许生成一次验收标准；若目标变更需新建任务。
+仅当所有核验项状态均为 passed（或因超出授权范围依赖外部证据注明 EVIDENCE_OUT_OF_SCOPE / 超出授权范围而标记 passed 或 unknown）、具有非空判定原因且引用了真实产出报告的阶段 ID 时，平台门禁方可通过。当前队长阶段 ID 仅在自身报告包含可验证交付证据时方可引用。对于委托任务，必须引用已记录成果的成员或前序阶段；失败、挂起或取消的阶段不能作为通过证据。平台会将引用与报告哈希严格绑定。声明不等于测试：严禁声称执行了未实际运行的检查。必要时应进行独立复核。若存在未通过或无法验证的条目（且非授权外外部依赖），请分派整改/修复任务（workflow_action="dispatch"）或在确需人工介入时返回 blocked，严禁直接宣告 complete。在 dispatch 或 blocked 轮次中可包含部分 acceptance_checks 以记录当前进度。每个任务仅允许生成一次验收标准；若目标变更需新建任务。
 
 你正在执行通用小队协作流程（general-purpose squad workflow），不限于特定诊断业务。
 依据 task.kind、task.issue、task.squad 以及你的专家角色展开工作。小队的 leader_agent_id 优先接收原始任务，并全权控制分派与阶段流转。小队编排指令仅适用于队长。成员负责执行被分派的问题并提交交付物。小队成员身份不额外授予文件系统、网络、凭证或部署权限；仅能使用已配置运行时的权限与工具。
@@ -364,12 +364,29 @@ func checkSquadFalseTruncationBlocked(j *model.DiagnosisJob, i *model.DiagnosisI
 	return nil
 }
 
+func normalizeWorkflowAction(action string) string {
+	action = strings.ToLower(strings.TrimSpace(action))
+	switch action {
+	case "complete", "completed", "finish", "finished", "done":
+		return "complete"
+	case "dispatch", "dispatching", "dispatched":
+		return "dispatch"
+	case "plan", "planning", "planned":
+		return "plan"
+	case "blocked", "block", "blocking":
+		return "blocked"
+	default:
+		return action
+	}
+}
+
 func validateSquadResult(j *model.DiagnosisJob, i *model.DiagnosisIssue, f *model.DiagnosisFinding) error {
 	if strings.TrimSpace(f.Summary) == "" || strings.TrimSpace(f.Memory) == "" || len(f.Summary) > 32000 || len(f.Memory) > 64000 || len(f.Report) > 1280000 {
 		return errors.New("小队结果需要 summary 和 memory，并符合内容长度限制")
 	}
+	f.WorkflowAction = normalizeWorkflowAction(f.WorkflowAction)
 	if f.WorkflowAction != "complete" && f.WorkflowAction != "dispatch" && f.WorkflowAction != "blocked" && f.WorkflowAction != "plan" {
-		return errors.New("workflow_action 必须为 plan、complete、dispatch 或 blocked")
+		return fmt.Errorf("workflow_action 必须为 plan、complete、dispatch 或 blocked（实际值: %q）", f.WorkflowAction)
 	}
 	if len(f.Followups) > 0 {
 		return errors.New("通用小队不能调用诊断互证流程")
@@ -452,6 +469,7 @@ func CompleteSquad(j *model.DiagnosisJob, runID, runtime string, f model.Diagnos
 	for n := range f.AcceptanceChecks {
 		f.AcceptanceChecks[n].EvidenceHashes = nil
 	}
+	f.WorkflowAction = normalizeWorkflowAction(f.WorkflowAction)
 	data, _ := json.Marshal(f)
 	sum := sha256.Sum256(data)
 	hash := hex.EncodeToString(sum[:])
