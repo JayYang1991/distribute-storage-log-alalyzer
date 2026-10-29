@@ -142,7 +142,7 @@ func TestSquadAcceptanceDelegatedEvidenceAndRepair(t *testing.T) {
 }
 
 func TestSquadAutoAcceptancePromptInjected(t *testing.T) {
-	if !strings.Contains(squadExecutorInstructions, "your FIRST leader turn must generate") || !strings.Contains(squadExecutorInstructions, "Never replace, remove or lower criteria") {
+	if !strings.Contains(squadExecutorInstructions, "队长的【首轮执行】必须且仅能") || !strings.Contains(squadExecutorInstructions, "严禁替换、删除或降低标准") {
 		t.Fatal("automatic acceptance protocol not injected")
 	}
 	j := acceptanceJob(t)

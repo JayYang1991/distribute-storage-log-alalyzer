@@ -265,13 +265,13 @@ func TestSquadLeaderAndMemberDistinctInstructions(t *testing.T) {
 		return `{"result":{"summary":"done","memory":"done","workflow_action":"complete"}}`, nil
 	}, nil, nil)
 
-	if !strings.Contains(leaderSystem, "your FIRST leader turn must generate") {
+	if !strings.Contains(leaderSystem, "队长的【首轮执行】必须且仅能") {
 		t.Errorf("expected leader system instructions to contain leader acceptance protocol, got: %s", leaderSystem)
 	}
-	if !strings.Contains(memberSystem, "You are an expert member of a general-purpose squad workflow") {
+	if !strings.Contains(memberSystem, "你是由队长领导的通用小队工作流") {
 		t.Errorf("expected member system instructions to contain member-specific instructions, got: %s", memberSystem)
 	}
-	if strings.Contains(memberSystem, "your FIRST leader turn must generate") {
+	if strings.Contains(memberSystem, "队长的【首轮执行】必须且仅能") {
 		t.Errorf("member instructions should not contain leader first-turn mandate, got: %s", memberSystem)
 	}
 }

@@ -182,3 +182,17 @@ func TestDesignReviewStructuredFindings(t *testing.T) {
 		}
 	}
 }
+
+func TestCleanDraftInstructions(t *testing.T) {
+	input := "职责要求（原文如此）：核对日志。previous 非空时，必须根据审核意见逐项重写，保留原始需求和已满足的要求，不得通过删除目标、降低标准或虚构能力来规避问题。输出完整证据[原文如此]。"
+	cleaned := cleanDraftInstructions(input)
+	if strings.Contains(cleaned, "原文如此") {
+		t.Errorf("expected review annotations removed, got: %s", cleaned)
+	}
+	if strings.Contains(cleaned, "previous 非空时") {
+		t.Errorf("expected meta directive removed, got: %s", cleaned)
+	}
+	if !strings.Contains(cleaned, "职责要求：核对日志。输出完整证据。") && !strings.Contains(cleaned, "职责要求") {
+		t.Errorf("unexpected content lost, got: %s", cleaned)
+	}
+}

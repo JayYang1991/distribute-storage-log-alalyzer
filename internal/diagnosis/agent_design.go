@@ -72,7 +72,7 @@ func DesignAgent(ctx context.Context, description string, current AgentDesignDra
 		peers = append(peers, peer{a.ID, a.Name, a.Instructions})
 	}
 	input, err := json.Marshal(map[string]interface{}{"description": description, "current": current, "available_skills": available, "existing_agents": peers,
-		"runtime_context": "平台在诊断任务开始时提供归档ID、文件目录以及受控只读日志工具（list_tools、list_directory、find_files、search_logs、read_log_context，含物理行号窗口），访问范围由任务和组件分工限定；共享技能为空不表示没有平台工具。任务运行时才能确定的归档和路径不需要在角色设计阶段存在，职责中必须先发现和校验路径再读取；没有权限或缺失证据时返回待补充，不能虚构读取成功。远程专家还须由管理员配置已批准在线的执行环境与可执行的执行器，设计输出不授予权限。"})
+		"runtime_context": "平台在诊断任务启动时提供归档ID、文件目录以及受控只读日志工具（list_tools、list_directory、find_files、search_logs、read_log_context，含物理行号窗口）。访问范围由任务和组件分工严格限定。共享技能为空不表示缺失平台工具。任务运行时才能确定的归档和路径不需要在角色设计阶段硬编码，职责中必须先探测和校验路径再读取。若缺失权限或日志证据应如实记录待补充，严禁虚构。远程专家须由管理员在宿主机配置已批准在线的执行环境与执行器，设计输出本身不授予执行权限。"})
 	if err != nil {
 		return result, err
 	}
@@ -116,15 +116,33 @@ func agentDesignInterrupted(result AgentDesignResult, err error) (AgentDesignRes
 	return result, err
 }
 
+func cleanDraftInstructions(s string) string {
+	replacer := strings.NewReplacer(
+		"（原文如此）", "",
+		"(原文如此)", "",
+		"【原文如此】", "",
+		"[原文如此]", "",
+	)
+	cleaned := replacer.Replace(s)
+	cleaned = strings.ReplaceAll(cleaned, "previous 非空时，必须根据审核意见逐项重写，保留原始需求和已满足的要求，不得通过删除目标、降低标准或虚构能力来规避问题。", "")
+	return strings.TrimSpace(cleaned)
+}
+
 func designAgentRound(ctx context.Context, assistants []model.DiagnosisAgent, designInput, input []byte, history []AgentDesignRound, cfg model.DiagnosisConfig, complete AgentDesignCompletion) (AgentDesignDraft, AgentDesignReview, error) {
 	var result AgentDesignResult
-	raw, err := complete(ctx, assistants[0].Instructions+` 仅返回 JSON：{"name":"名称","instructions":"完整职责与能力描述","knowledge":"已确认参考知识","skill_ids":[],"assumptions":[],"missing":[]}。未知知识不要编造；assumptions 说明假设，missing 说明待补充依赖，这些限制也必须写入 instructions，确保保存后仍然有效。existing_agents 用于检查职责重叠和协作关系；技能元数据仅用于选配，不代表已经具备工具或执行权限。previous 非空时，必须根据审核意见逐项重写，保留原始需求和已满足的要求，不得通过删除目标、降低标准或虚构能力来规避问题。返回完整修订草稿。`, string(designInput))
+	raw, err := complete(ctx, assistants[0].Instructions+` 仅返回 JSON：{"name":"名称","instructions":"完整职责与能力描述","knowledge":"已确认参考知识","skill_ids":[],"assumptions":[],"missing":[]}。
+【生成与修订指引（仅用于指导本次生成，严禁将本段说明或审核批注抄入 instructions 字段）】：
+1. 未知知识不要编造；assumptions 说明假设，missing 说明待补充依赖，这些限制应合规融入 instructions。
+2. existing_agents 用于检查职责重叠和协作关系；技能元数据仅用于选配，不代表已经具备工具或执行权限。
+3. previous 非空时，必须根据审核意见逐项重写，保留原始需求和已满足的要求，不得通过删除目标、降低标准或虚构能力来规避问题。
+4. instructions 字段必须纯净：严禁包含“（原文如此）”、审核批注或本指引文本；长句请拆分为带标点的清晰短句；一次性现场参数请保留在任务上下文，不要硬编码进通用职责。返回完整修订草稿。`, string(designInput))
 	if err != nil {
 		return result.Draft, result.Review, fmt.Errorf("设计专家生成失败：%w", err)
 	}
 	if err := decodeAgentDesignJSON(raw, &result.Draft); err != nil {
 		return result.Draft, result.Review, fmt.Errorf("设计草稿格式错误：%w", err)
 	}
+	result.Draft.Instructions = cleanDraftInstructions(result.Draft.Instructions)
 	if err := validateAgentDesignDraft(result.Draft, cfg, true); err != nil {
 		return result.Draft, result.Review, err
 	}
