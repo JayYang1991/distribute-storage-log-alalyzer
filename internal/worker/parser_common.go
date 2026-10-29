@@ -318,21 +318,6 @@ func formatTime(hh, mm, ss int) string {
 	return string(buf[:8])
 }
 
-func formatDate(y, m, d int) string {
-	var buf [10]byte
-	buf[0] = byte('0' + (y/1000)%10)
-	buf[1] = byte('0' + (y/100)%10)
-	buf[2] = byte('0' + (y/10)%10)
-	buf[3] = byte('0' + y%10)
-	buf[4] = '-'
-	buf[5] = byte('0' + (m/10)%10)
-	buf[6] = byte('0' + m%10)
-	buf[7] = '-'
-	buf[8] = byte('0' + (d/10)%10)
-	buf[9] = byte('0' + d%10)
-	return string(buf[:10])
-}
-
 // ParseHeaderOrCommentTimestamp 通用自然语言与注释行时序时间戳提取器
 // 兼容 "=== 2026-09-16 12:00:00 ===", "# Time: 12:00:00 PM", "[Tue Sep 16 12:00:00 2026]" 等格式
 func ParseHeaderOrCommentTimestamp(lineTrim string, currDate *string, lastHour *int, is12Hour *bool) (string, bool) {

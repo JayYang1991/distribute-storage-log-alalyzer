@@ -100,15 +100,6 @@ func ValidateConfig(cfg model.DiagnosisConfig) error {
 	return nil
 }
 
-func selectDispatchedComponents(symptom string, cfg model.DiagnosisConfig) []string {
-	triage := fallbackSRETriage(symptom, cfg)
-	var comps []string
-	for _, t := range triage.DispatchedTasks {
-		comps = append(comps, t.Component)
-	}
-	return comps
-}
-
 func NewJob(owner, archive, symptom string, cfg model.DiagnosisConfig) (*model.DiagnosisJob, error) {
 	return NewJobWithTriage(owner, archive, symptom, cfg, nil)
 }

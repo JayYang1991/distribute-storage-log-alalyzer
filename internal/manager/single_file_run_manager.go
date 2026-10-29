@@ -1457,20 +1457,6 @@ func parseAnySingleFileTime(s string) (time.Time, error) {
 	return time.Time{}, fmt.Errorf("无法解析时间格式: %s", s)
 }
 
-func sanitizeLogMessage(msg string) string {
-	if msg == "" {
-		return ""
-	}
-	cleaned := strings.ReplaceAll(msg, "\r", " ")
-	cleaned = strings.ReplaceAll(cleaned, "\n", " ")
-	cleaned = strings.Join(strings.Fields(cleaned), " ")
-
-	if len(cleaned) > 256 {
-		cleaned = cleaned[:256] + "..."
-	}
-	return cleaned
-}
-
 func determineSafeErrorClass(status model.SingleFileAIRunStatus, errMsg string) string {
 	if status == model.SingleFileRunStatusCompleted {
 		return "none"

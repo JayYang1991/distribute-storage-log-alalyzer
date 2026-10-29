@@ -687,23 +687,6 @@ func calculateFileChunks(fullPath string, fileSize int64, numChunks int) ([]file
 	return chunks, nil
 }
 
-func searchChunk(ctx context.Context, fullPath, relPath string, chunk fileChunk, reg *regexp.Regexp, literalKw []byte, caseSensitive, isRegex, wholeWord bool, levelFilter string, contextLines int) chunkResult {
-	matcher := &lineMatcher{
-		SearchLineMatcher: indexer.SearchLineMatcher{
-			Operator:      "AND",
-			CaseSensitive: caseSensitive,
-			IsRegex:       isRegex,
-			WholeWord:     wholeWord,
-		},
-	}
-	if reg != nil {
-		matcher.Regs = []*regexp.Regexp{reg}
-	} else if len(literalKw) > 0 {
-		matcher.Terms = [][]byte{literalKw}
-	}
-	return searchChunkWithMatcher(ctx, fullPath, relPath, chunk, matcher, levelFilter, contextLines)
-}
-
 func searchChunkWithMatcher(ctx context.Context, fullPath, relPath string, chunk fileChunk, matcher *lineMatcher, levelFilter string, contextLines int) chunkResult {
 	res := chunkResult{index: chunk.index}
 
@@ -1098,145 +1081,6 @@ func searchInSingleFileWithMatcher(ctx context.Context, fullPath, relPath string
 	return hits
 }
 
-// bytesContainsFoldASCII 零内存分配的 ASCII 大小写不敏感快速子串匹配
-func bytesContainsFoldASCII(s, substr []byte) bool {
-	if len(substr) == 0 {
-		return true
-	}
-	if len(s) < len(substr) {
-		return false
-	}
-	c0 := substr[0]
-	c0Alt := c0
-	if c0 >= 'a' && c0 <= 'z' {
-		c0Alt = c0 - 32
-	} else if c0 >= 'A' && c0 <= 'Z' {
-		c0Alt = c0 + 32
-	}
-
-	maxI := len(s) - len(substr)
-	for i := 0; i <= maxI; i++ {
-		b := s[i]
-		if b == c0 || b == c0Alt {
-			matched := true
-			for j := 1; j < len(substr); j++ {
-				sb := s[i+j]
-				tb := substr[j]
-				if sb != tb {
-					if sb >= 'A' && sb <= 'Z' {
-						sb += 32
-					}
-					if tb >= 'A' && tb <= 'Z' {
-						tb += 32
-					}
-					if sb != tb {
-						matched = false
-						break
-					}
-				}
-			}
-			if matched {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func isWordByte(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
-}
-
-// bytesContainsWholeWord 零内存分配检查 s 中是否包含全词匹配的 substr (支持大小写敏感控制与单词边界 \b)
-func bytesContainsWholeWord(s, substr []byte, caseSensitive bool) bool {
-	n := len(substr)
-	if n == 0 {
-		return true
-	}
-	m := len(s)
-	if m < n {
-		return false
-	}
-
-	c0 := substr[0]
-	c0Alt := c0
-	if !caseSensitive {
-		if c0 >= 'a' && c0 <= 'z' {
-			c0Alt = c0 - 32
-		} else if c0 >= 'A' && c0 <= 'Z' {
-			c0Alt = c0 + 32
-		}
-	}
-
-	maxI := m - n
-	for i := 0; i <= maxI; i++ {
-		b := s[i]
-		var hitFirst bool
-		if caseSensitive {
-			hitFirst = (b == c0)
-		} else {
-			hitFirst = (b == c0 || b == c0Alt)
-		}
-
-		if hitFirst {
-			// 前边界检查：i == 0 或者前一个字符不是单词字符
-			if i > 0 && isWordByte(s[i-1]) {
-				continue
-			}
-
-			matched := true
-			for j := 1; j < n; j++ {
-				sb := s[i+j]
-				tb := substr[j]
-				if caseSensitive {
-					if sb != tb {
-						matched = false
-						break
-					}
-				} else {
-					if sb != tb {
-						if sb >= 'A' && sb <= 'Z' {
-							sb += 32
-						}
-						if tb >= 'A' && tb <= 'Z' {
-							tb += 32
-						}
-						if sb != tb {
-							matched = false
-							break
-						}
-					}
-				}
-			}
-
-			if matched {
-				// 后边界检查：i+n == m 或者后一个字符不是单词字符
-				if i+n < m && isWordByte(s[i+n]) {
-					continue
-				}
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// extractLongestSearchLiteral 从正则表达式中提取最长连续字面量字符串用于预过滤
-func extractLongestSearchLiteral(pattern string) string {
-	metaChars := `.*+?^${}()|[]\`
-	parts := strings.FieldsFunc(pattern, func(r rune) bool {
-		return strings.ContainsRune(metaChars, r)
-	})
-	longest := ""
-	for _, p := range parts {
-		clean := strings.TrimSpace(p)
-		if len(clean) > len(longest) {
-			longest = clean
-		}
-	}
-	return longest
-}
-
 // detectLogLevelBytes 零内存分配快速检测日志级别，优先检测行首结构化标准标签 [INFO]/[WARN]/[ERR]
 func detectLogLevelBytes(b []byte) string {
 	header := b
@@ -1355,18 +1199,6 @@ func (r *byteRing) toStrings() []string {
 		res[i] = string(r.lines[idx])
 	}
 	return res
-}
-
-func pushToRing(ring *[]string, line string, maxCap int) {
-	if maxCap <= 0 {
-		return
-	}
-	if len(*ring) < maxCap {
-		*ring = append(*ring, line)
-	} else {
-		copy((*ring)[0:], (*ring)[1:])
-		(*ring)[maxCap-1] = line
-	}
 }
 
 // detectLogLevel 零内存分配快速检测日志级别，避免 strings.ToUpper 全量字符串堆分配

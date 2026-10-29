@@ -75,7 +75,7 @@ func TestSearchInSingleFile_LegacyWrapper(t *testing.T) {
 	_ = total
 }
 
-func TestSearchChunk_LegacyWrapper(t *testing.T) {
+func TestSearchChunkWithMatcher_CoversAllLines(t *testing.T) {
 	dir := t.TempDir()
 	path, total := writeSearchFixture(t, dir, 240)
 
@@ -87,9 +87,14 @@ func TestSearchChunk_LegacyWrapper(t *testing.T) {
 		t.Fatalf("预期切 3 块，实际: %d", len(chunks))
 	}
 
+	matcher, err := newLineMatcher(&model.SearchQuery{Keyword: "legacy_disk_error_line"})
+	if err != nil {
+		t.Fatal(err)
+	}
 	covLines := 0
+	totalHits := 0
 	for _, chunk := range chunks {
-		res := searchChunk(context.Background(), path, "legacy_app.log", chunk, nil, []byte("legacy_disk_error_line"), false, false, false, "", 0)
+		res := searchChunkWithMatcher(context.Background(), path, "legacy_app.log", chunk, matcher, "", 0)
 		if res.err != nil {
 			t.Fatalf("分块检索出错: %v", res.err)
 		}
@@ -101,7 +106,11 @@ func TestSearchChunk_LegacyWrapper(t *testing.T) {
 				t.Errorf("分块命中内容不符: %+v", hit)
 			}
 		}
+		totalHits += len(res.hits)
 		covLines += int(res.totalLines)
+	}
+	if totalHits != total/10 {
+		t.Errorf("分块命中总数预期 %d，实际: %d", total/10, totalHits)
 	}
 	if covLines != total {
 		t.Errorf("分块覆盖总行数预期 %d，实际: %d", total, covLines)
@@ -164,67 +173,6 @@ func TestLineMatcherCanSkipFile(t *testing.T) {
 	}
 }
 
-func TestBytesSearchHelpers(t *testing.T) {
-	// bytesContainsFoldASCII
-	if !bytesContainsFoldASCII([]byte("HeLLo World"), []byte("hello")) {
-		t.Error("忽略大小写 ASCII 匹配失败")
-	}
-	if !bytesContainsFoldASCII([]byte("x"), []byte("")) {
-		t.Error("空查找串应恒真")
-	}
-	if bytesContainsFoldASCII([]byte("short"), []byte("shorter")) {
-		t.Error("查找串长于源串应返回 false")
-	}
-
-	// isWordByte 与 isDigit
-	if !isWordByte('a') || !isWordByte('Z') || !isWordByte('0') || !isWordByte('_') {
-		t.Error("字母/数字/下划线应为单词字符")
-	}
-	if isWordByte('-') || isWordByte(' ') {
-		t.Error("标点与空格不应为单词字符")
-	}
-	for c := byte('0'); c <= '9'; c++ {
-		if !isDigit(c) {
-			t.Errorf("isDigit(%c) 应为 true", c)
-		}
-	}
-	if isDigit('a') || isDigit(' ') {
-		t.Error("非数字应返回 false")
-	}
-
-	// bytesContainsWholeWord
-	cases := []struct {
-		name string
-		s    string
-		sub  string
-		ci   bool
-		want bool
-	}{
-		{"整词命中", "mount sda1 on /data ok", "mount", false, true},
-		{"部分词不算命中", "remounted", "mount", false, false},
-		{"点号算词边界", "osd.0 failed", "osd", true, true},
-		{"前边界拦截", "nosd log", "osd", false, false},
-		{"后边界拦截", "osdx", "osd", true, false},
-		{"忽略大小写整词", "OSD marked down", "osd", false, true},
-		{"大小写敏感不匹配", "OSD marked down", "osd", true, false},
-		{"空查找串", "anything", "", false, true},
-		{"查找串比源串长", "ab", "abcdef", false, false},
-	}
-	for _, c := range cases {
-		if got := bytesContainsWholeWord([]byte(c.s), []byte(c.sub), c.ci); got != c.want {
-			t.Errorf("[%s] bytesContainsWholeWord(%q,%q,%v) = %v, 预期 %v", c.name, c.s, c.sub, c.ci, got, c.want)
-		}
-	}
-
-	// extractLongestSearchLiteral
-	if got := extractLongestSearchLiteral(`disk_(sector|io)_error\b.*verbose`); got != "verbose" {
-		t.Errorf("最长字面量预期 \"verbose\"，实际: %q", got)
-	}
-	if got := extractLongestSearchLiteral(`.*+?^${}()|[]\`); got != "" {
-		t.Errorf("纯正则元字符无字面量，实际: %q", got)
-	}
-}
-
 func TestSearchTaskHandler_UsesLegacyMatchers(t *testing.T) {
 	// 端到端: 走 handleSearchTask -> SearchLogsContext (内部使用这些匹配器)
 	cfg := config.DefaultConfig()
@@ -266,5 +214,16 @@ func TestSearchTaskHandler_UsesLegacyMatchers(t *testing.T) {
 	}
 	if total, ok := resp["total_hits"].(float64); !ok || total != 5 {
 		t.Errorf("预期 50 行里命中 5 条 legacy_disk_error_line，实际: %v", resp["total_hits"])
+	}
+}
+
+func TestSearchIsDigit(t *testing.T) {
+	for c := byte('0'); c <= '9'; c++ {
+		if !isDigit(c) {
+			t.Errorf("isDigit(%c) 应为 true", c)
+		}
+	}
+	if isDigit('a') || isDigit(' ') {
+		t.Error("非数字应返回 false")
 	}
 }

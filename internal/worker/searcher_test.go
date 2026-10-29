@@ -121,11 +121,11 @@ func TestSearchLogsChunkParallelAndCancellation(t *testing.T) {
 	}
 
 	targetHits := map[int64]bool{
-		100:     true,
-		50000:   true,
-		150000:  true,
-		250000:  true,
-		320000:  true,
+		100:    true,
+		50000:  true,
+		150000: true,
+		250000: true,
+		320000: true,
 	}
 
 	totalLines := 420000
@@ -1098,3 +1098,15 @@ func TestSearchLogs_HistogramBucketTimeWindowAndDrilldown(t *testing.T) {
 	}
 }
 
+// pushToRing supports the independent reference search used by tests.
+func pushToRing(ring *[]string, line string, maxCap int) {
+	if maxCap <= 0 {
+		return
+	}
+	if len(*ring) < maxCap {
+		*ring = append(*ring, line)
+	} else {
+		copy((*ring)[0:], (*ring)[1:])
+		(*ring)[maxCap-1] = line
+	}
+}

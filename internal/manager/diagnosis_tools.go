@@ -22,10 +22,6 @@ import (
 	"dist-log-analyzer/internal/worker"
 )
 
-func diagnosisFileAllowed(issue model.DiagnosisIssue, path string) bool {
-	return diagnosis.IsFileAllowedForIssue(&model.DiagnosisJob{}, &issue, path)
-}
-
 func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string, req diagnosis.ToolRequest) (json.RawMessage, error) {
 	timeout := 60 * time.Second
 	if req.Name == "run_log_analysis" {
