@@ -1490,6 +1490,16 @@
             if (summaryEl) {
               summaryEl.textContent = `${statusIcon} · ${activeRun.id} · ${activeRun.runtime_id || "本地"}`;
             }
+            if (isSquadRoot && activeRun) {
+              const bannerText = detail.querySelector(".ma-squad-console-banner div");
+              if (bannerText) {
+                const curStage = job.issues.find(i => i.id === activeRun.issue_id);
+                const curAgent = curStage ? (job.config?.agents?.find(a => a.id === curStage.agent_id)?.name || curStage.agent_id) : "智能体";
+                const curRole = curStage ? (curStage.kind === "squad_leader" ? "队长" : "队员") : "阶段";
+                const curTitle = curStage?.title || "阶段任务";
+                bannerText.innerHTML = `🌐 <strong>小队全局聚合控制台</strong>：根任务为流程总容器。当前正在查看子阶段 <strong>[${curRole} · ${curAgent}] ${this.escape(curTitle)}</strong> 的执行输出。`;
+              }
+            }
             if (terminalPre) {
               const outputText = activeRun.output ? activeRun.output : (isRunning ? "Agent 正在启动并执行任务，等待第一批输出..." : "本次运行无标准控制台输出。");
               if (terminalPre.textContent !== outputText) {
@@ -2608,9 +2618,11 @@
               const statusSymbol = r.status === "running" ? "🟢" : (r.status === "failed" ? "🔴" : "⚪");
               const statusText = r.status === "running" ? "运行中" : (r.status === "failed" ? "失败" : "已结束");
               const stageIssue = isSquadRoot ? job.issues.find(i => i.id === r.issue_id) : null;
-              const stageName = stageIssue ? ` [${stageIssue.agent_id || "阶段"}]` : "";
-              rBtn.innerHTML = `<span>${statusSymbol}</span> <span>第 ${idx + 1} 轮${stageName} (${statusText})</span>`;
-              rBtn.title = `Run ID: ${r.id} | 开始时间: ${new Date(r.started_at).toLocaleTimeString()}`;
+              const stageAgent = stageIssue ? (job.config?.agents?.find(a => a.id === stageIssue.agent_id)?.name || stageIssue.agent_id) : "";
+              const stageRole = stageIssue ? (stageIssue.kind === "squad_leader" ? "队长" : "队员") : "";
+              const stageLabel = stageIssue ? ` [${stageRole} · ${stageAgent}]` : "";
+              rBtn.innerHTML = `<span>${statusSymbol}</span> <span>第 ${idx + 1} 轮${stageLabel} (${statusText})</span>`;
+              rBtn.title = `Run ID: ${r.id} | 阶段: ${stageIssue ? stageIssue.title : "阶段任务"} | 开始时间: ${new Date(r.started_at).toLocaleTimeString()}`;
               rBtn.onclick = () => {
                 this.multiAgentSelectedRunID = r.id;
                 this.renderMultiAgentDetail(true);
@@ -2618,6 +2630,37 @@
               switcher.append(rBtn);
             });
             termContainer.append(switcher);
+          }
+
+          if (isSquadRoot && activeRun) {
+            const curStage = job.issues.find(i => i.id === activeRun.issue_id);
+            const curAgent = curStage ? (job.config?.agents?.find(a => a.id === curStage.agent_id)?.name || curStage.agent_id) : "智能体";
+            const curRole = curStage ? (curStage.kind === "squad_leader" ? "队长" : "队员") : "阶段";
+            const curTitle = curStage?.title || "阶段任务";
+
+            const banner = document.createElement("div");
+            banner.className = "ma-squad-console-banner";
+            banner.style.cssText = "display: flex; align-items: center; justify-content: space-between; padding: 8px 12px; margin-bottom: 10px; background: rgba(99, 102, 241, 0.08); border-left: 3px solid #6366f1; border-radius: 4px; font-size: 11.5px;";
+
+            const bannerText = document.createElement("div");
+            bannerText.innerHTML = `🌐 <strong>小队全局聚合控制台</strong>：根任务为流程总容器。当前正在查看子阶段 <strong>[${curRole} · ${curAgent}] ${this.escape(curTitle)}</strong> 的执行输出。`;
+
+            if (curStage) {
+              const jumpBtn = document.createElement("button");
+              jumpBtn.type = "button";
+              jumpBtn.className = "btn btn-xs btn-outline-primary";
+              jumpBtn.style.cssText = "padding: 2px 8px; font-size: 11px; white-space: nowrap; margin-left: 10px; cursor: pointer;";
+              jumpBtn.textContent = "🔍 查看该子阶段节点";
+              jumpBtn.onclick = () => {
+                this.multiAgentDetailID = curStage.id;
+                this.multiAgentSelectedRunID = activeRun.id;
+                this.renderMultiAgentDetail(true);
+              };
+              banner.append(bannerText, jumpBtn);
+            } else {
+              banner.append(bannerText);
+            }
+            termContainer.append(banner);
           }
 
           const termBar = document.createElement("div");
@@ -2670,9 +2713,11 @@
           if (extractedPrompt) {
             const promptDetails = document.createElement("details");
             promptDetails.style.cssText = "margin-bottom: 8px; border: 1px solid rgba(99, 102, 241, 0.25); background: rgba(99, 102, 241, 0.04); border-radius: 6px; padding: 6px 10px; font-size: 11.5px;";
+            const isLeaderReview = issue.kind === "squad_leader" && Array.isArray(issue.dependencies) && issue.dependencies.length > 0;
+            const reviewTag = isLeaderReview ? `<span style="margin-left: 6px; font-size: 10.5px; background: rgba(99, 102, 241, 0.15); color: #818cf8; padding: 1px 6px; border-radius: 3px;">复核轮次：汇聚下级交付报告</span>` : "";
             promptDetails.innerHTML = `
               <summary style="cursor: pointer; font-weight: 600; color: #818cf8; user-select: none; display: flex; align-items: center; justify-content: space-between;">
-                <span>📑 查看当前下发给 Agent 的提示词与上下文 (Prompt)</span>
+                <span>📑 查看当前下发给 Agent 的提示词与上下文 (Prompt)${reviewTag}</span>
                 <span style="font-size: 10px; color: var(--text-dim);">点击折叠/展开</span>
               </summary>
               <pre style="margin-top: 8px; margin-bottom: 0; padding: 8px; background: rgba(15, 23, 42, 0.85); color: #e2e8f0; border-radius: 4px; font-size: 11.5px; line-height: 1.45; white-space: pre-wrap; word-break: break-all; max-height: 240px; overflow-y: auto;">${this.escape(extractedPrompt)}</pre>

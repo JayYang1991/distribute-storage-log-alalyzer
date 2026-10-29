@@ -188,7 +188,7 @@ func TestJavaScript_SquadDiscussion(t *testing.T) {
 	if err != nil {
 		t.Skip("Node.js is required for frontend behavior checks")
 	}
-	for _, name := range []string{"test_squad_discussion.js", "test_squad_archive.js"} {
+	for _, name := range []string{"test_squad_discussion.js", "test_squad_archive.js", "test_squad_console_clarity.js"} {
 		script := filepath.Join("..", "..", "tools", "js_tests", name)
 		if output, err := exec.Command(node, script).CombinedOutput(); err != nil {
 			t.Fatalf("squad interactions %s: %v\n%s", name, err, output)
