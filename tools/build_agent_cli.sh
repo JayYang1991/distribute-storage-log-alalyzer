@@ -24,6 +24,12 @@ for agent_target in ${AGENT_CLI_TARGETS:-linux-amd64 linux-arm64 windows-amd64 w
     mkdir -p "$agent_output/$agent_target"
     log_message "Building $agent_target"
     CGO_ENABLED=0 GOOS="$agent_os" GOARCH="$agent_arch" go build -trimpath -ldflags="-s -w -X main.Version=$agent_version" -o "$agent_output/$agent_target/$agent_name" ./cmd/agent-cli
+    python3 - "$agent_output/$agent_target" "$agent_name" "$agent_version" "$agent_os" "$agent_arch" <<'MANIFEST'
+import hashlib,json,pathlib,sys
+folder=pathlib.Path(sys.argv[1])
+manifest={'version':sys.argv[3],'os':sys.argv[4],'arch':sys.argv[5],'binary_sha256':hashlib.sha256((folder/sys.argv[2]).read_bytes()).hexdigest()}
+(folder/'agent-cli-release.json').write_text(json.dumps(manifest),encoding='utf-8')
+MANIFEST
     cp docs/AGENT_CLI.md "$agent_output/$agent_target/README.md"
     cp docs/AGENT_CLI.md "$agent_output/$agent_target/AGENT_CLI.md"
     cp docs/AGENT_TOOLS.md "$agent_output/$agent_target/AGENT_TOOLS.md"

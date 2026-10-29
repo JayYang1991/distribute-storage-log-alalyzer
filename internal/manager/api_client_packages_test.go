@@ -167,3 +167,35 @@ func TestSyncClientPackagesFromUpgradeAndBundled(t *testing.T) {
 	// Test syncBundledClientPackages doesn't crash and returns valid sync count
 	_ = s.syncBundledClientPackages()
 }
+
+func TestClientPackageInterruptedUploadPreservesPublishedRelease(t *testing.T) {
+	s, _ := diagnosisServer(t)
+	target := filepath.Join(s.getPrimaryClientPackagesDir(), "agent-cli-linux-amd64.tar.gz")
+	if err := os.WriteFile(target, []byte("previous-complete-package"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	body := &bytes.Buffer{}
+	form := multipart.NewWriter(body)
+	part, err := form.CreateFormFile("package_file", "agent-cli-linux-amd64.tar.gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	part.Write([]byte("incomplete-new-package"))
+	// Deliberately omit the closing multipart boundary to simulate a disconnect.
+	req := httptest.NewRequest("POST", "/api/diagnosis/client-packages/upload", body)
+	req.Header.Set("Authorization", "Bearer admin-token")
+	req.Header.Set("Content-Type", form.FormDataContentType())
+	response := httptest.NewRecorder()
+	s.handleDiagnosis(response, req)
+	if response.Code == 200 {
+		t.Fatal("partial upload succeeded")
+	}
+	content, err := os.ReadFile(target)
+	if err != nil || string(content) != "previous-complete-package" {
+		t.Fatalf("existing package damaged: %q %v", content, err)
+	}
+	leftovers, _ := filepath.Glob(filepath.Join(filepath.Dir(target), ".client-upload-*"))
+	if len(leftovers) != 0 {
+		t.Fatal("temporary upload leaked", leftovers)
+	}
+}

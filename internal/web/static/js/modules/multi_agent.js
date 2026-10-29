@@ -3850,10 +3850,43 @@
       catch (error) { el("ma-runtime-message").textContent = `执行环境读取失败：${error.message}。仍可添加内置模型 Agent。`; }
     },
 
+    clientUpgradeEligible(runtime) {
+      return !!(runtime.approved && runtime.auto_upgrade && runtime.upgrade_available && !["queued", "installing", "verifying"].includes(runtime.upgrade?.status));
+    },
+
+    clientUpgradeDescription(runtime) {
+      const states = { queued: "等待客户端空闲", installing: "下载与校验中", verifying: "新版健康检查中", succeeded: "升级成功", failed: "升级失败，保留原版本", rolled_back: "异常，已自动回滚" };
+      const lines = [`运行版本：${runtime.client_version || "未上报"}`, `服务器版本：${runtime.latest_client_version || "无有效版本清单"}`];
+      if (runtime.upgrade_available) lines.push("版本不一致");
+      if (!runtime.auto_upgrade) lines.push("不支持自动升级，请先手动安装新版客户端");
+      if (runtime.upgrade) lines.push(`目标版本：${runtime.upgrade.release?.version || "未知"} · ${states[runtime.upgrade.status] || runtime.upgrade.status}`, runtime.upgrade.message || "");
+      return lines.filter(Boolean).join("\n");
+    },
+
+    async distributeClientUpgrade(all, runtimeID) {
+      if (this.clientUpgradeDispatching) return;
+      const ids = runtimeID ? [runtimeID] : Array.from(this.clientUpgradeSelection || []);
+      if (!all && !ids.length) { el("ma-runtime-message").textContent = "请先选择需要升级的客户端。"; return; }
+      this.clientUpgradeDispatching = true;
+      try {
+        const response = await this.multiAgentRequest("runtimes/upgrade", "POST", all ? { all: true } : { runtime_ids: ids });
+        const results = response.results || [];
+        this.clientUpgradeSelection = new Set();
+        await this.loadMultiAgentRuntimes();
+        el("ma-runtime-message").textContent = `已分发 ${results.filter(item => item.status === "queued").length} 个客户端。` + results.filter(item => item.status !== "queued").map(item => `${item.id}：${item.message}`).join("；");
+      } catch (error) { el("ma-runtime-message").textContent = `升级分发失败：${error.message}`; }
+      finally { this.clientUpgradeDispatching = false; }
+    },
+
     async loadMultiAgentRuntimes() {
       await this.loadAgentCliConfigSettings().catch(() => {});
       const runtimes = await this.multiAgentRequest("runtimes");
       this.multiAgentRuntimes = runtimes;
+      this.clientUpgradeSelection ||= new Set();
+      const eligibleIDs = new Set(runtimes.filter(runtime => this.clientUpgradeEligible(runtime)).map(runtime => runtime.id));
+      this.clientUpgradeSelection.forEach(id => { if (!eligibleIDs.has(id)) this.clientUpgradeSelection.delete(id); });
+      el("ma-upgrade-all").disabled = eligibleIDs.size === 0;
+      el("ma-upgrade-selected").disabled = this.clientUpgradeSelection.size === 0;
       this.renderMultiAgentRuntimeChoices();
       this.renderMultiAgentExecutorChoices(el("ma-agent-local-executor")?.value || "");
       if (this.multiAgentConfig) this.renderMultiAgentExpertList();
@@ -3864,10 +3897,20 @@
         const seen = new Date(runtime.last_seen).getTime();
         const online = typeof runtime.online === "boolean" ? runtime.online : (seen > 0 && Math.abs(Date.now() - seen) < 90000);
         const row = document.createElement("tr");
-        const identity = text("td", `${runtime.name}\n${runtime.id}\n${runtime.platform || "平台未上报"} · ${runtime.client_version || "旧版客户端"}`); identity.className = "ma-multiline";
-        row.append(identity, text("td", `${runtime.approved ? "已批准" : "未批准"} · ${online ? "在线" : "离线"}`));
+        const identity = text("td", `${runtime.name}\n${runtime.id}\n${runtime.platform || "平台未上报"}`); identity.className = "ma-multiline";
+        const selection = document.createElement("td");
+        const checkbox = document.createElement("input"); checkbox.type = "checkbox";
+        checkbox.setAttribute("aria-label", `选择客户端 ${runtime.name || runtime.id}`);
+        checkbox.disabled = !this.clientUpgradeEligible(runtime); checkbox.checked = this.clientUpgradeSelection.has(runtime.id);
+        checkbox.onchange = () => { if (checkbox.checked) this.clientUpgradeSelection.add(runtime.id); else this.clientUpgradeSelection.delete(runtime.id); el("ma-upgrade-selected").disabled = this.clientUpgradeSelection.size === 0; };
+        selection.append(checkbox);
+        row.append(selection, identity, text("td", `${runtime.approved ? "已批准" : "未批准"} · ${online ? "在线" : "离线"}`));
+        const version = text("td", this.clientUpgradeDescription(runtime)); version.className = "ma-multiline";
+        if (runtime.upgrade_available) version.style.color = "var(--warning, #f59e0b)";
+        row.append(version);
         const capabilities = text("td", (runtime.agents || []).map(agent => `${agent.name || agent.id} · ${agent.id} (${agent.kind}) · ${agent.available ? "可执行" : "不可用"}${agent.version ? " · " + agent.version : ""}`).join("\n") || "尚未上报执行器，请启动客户端完成注册"); capabilities.className = "ma-multiline"; row.append(capabilities);
         const actions = document.createElement("td");
+        if (this.clientUpgradeEligible(runtime)) actions.append(button("分发升级", () => this.distributeClientUpgrade(false, runtime.id)));
         actions.append(button(runtime.approved ? "停用" : "批准", async () => {
           try {
             await this.multiAgentRequest("runtimes/" + runtime.id, "PUT", { approved: !runtime.approved });
@@ -3905,7 +3948,12 @@
         });
         container.append(row);
       });
-      if (!runtimes.length) { const row = document.createElement("tr"); const cell = text("td", "暂无远程执行环境。内置 Agent 可直接配置；远程 Agent 请启动客户端连接 Manager，自动注册后在此批准。"); cell.colSpan = 4; cell.className = "ma-empty"; row.append(cell); container.append(row); }
+      if (!runtimes.length) { const row = document.createElement("tr"); const cell = text("td", "暂无远程执行环境。内置 Agent 可直接配置；远程 Agent 请启动客户端连接 Manager，自动注册后在此批准。"); cell.colSpan = 6; cell.className = "ma-empty"; row.append(cell); container.append(row); }
+      clearTimeout(this.clientUpgradeRefreshTimer);
+      if (this.activeTab === "ai-center" && this.activeAICenterSubTab === "runtimes" && runtimes.some(runtime => ["queued", "installing", "verifying"].includes(runtime.upgrade?.status))) {
+        this.clientUpgradeRefreshTimer = setTimeout(() => { if (this.activeTab === "ai-center" && this.activeAICenterSubTab === "runtimes") this.refreshMultiAgentRuntimes(); }, 10000);
+      }
+
     },
 
     async submitMultiAgentGuidance() {
@@ -3961,7 +4009,7 @@
 
           const fileDesc = document.createElement("div");
           fileDesc.style.cssText = "font-size: 11px; color: var(--text-dim); margin-top: 4px; font-family: monospace; word-break: break-all;";
-          fileDesc.textContent = item.filename;
+          fileDesc.textContent = `${item.filename} · ${item.version || "无版本清单"}${item.auto_upgrade ? " · 支持自动升级" : " · 仅手动安装"}`;
 
           top.append(title, fileDesc);
 
@@ -4100,6 +4148,7 @@
         if (this.showToast) this.showToast(`安装包 ${file.name} 上传成功！`, "success");
         else alert(`安装包 ${file.name} 上传成功！`);
         await this.loadAgentCliPackagesList();
+        if (this.activeAICenterSubTab === "runtimes") await this.loadMultiAgentRuntimes();
       } catch (err) {
         alert("上传安装包失败: " + err.message);
       }

@@ -366,6 +366,11 @@ func (s *Server) canViewDiagnosis(u *model.User, j *model.DiagnosisJob) bool {
 }
 
 func (s *Server) handleDiagnosisAdmin(w http.ResponseWriter, r *http.Request, parts []string, u *model.User) {
+	if len(parts) == 2 && parts[0] == "runtimes" && parts[1] == "upgrade" {
+		s.handleClientUpgradeDispatch(w, r, u)
+		return
+	}
+
 	if parts[0] == "config" && len(parts) == 2 && parts[1] == "skill-design" {
 		s.handleSkillDesign(w, r, u)
 		return
@@ -460,6 +465,7 @@ func (s *Server) handleDiagnosisAdmin(w http.ResponseWriter, r *http.Request, pa
 		for i := range runtimes {
 			runtimes[i].Online = !runtimes[i].LastSeen.IsZero() && now.Sub(runtimes[i].LastSeen) <= 90*time.Second
 		}
+		s.decorateClientVersions(runtimes)
 		diagnosisJSON(w, 200, runtimes)
 		return
 	}
@@ -551,6 +557,9 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		return
 	}
 	var registration struct {
+		AutoUpgrade   bool                       `json:"auto_upgrade"`
+		UpgradeReport *model.ClientUpgradeReport `json:"upgrade_report,omitempty"`
+
 		ModelProxy      bool                           `json:"model_proxy"`
 		ClientID        string                         `json:"client_id,omitempty"`
 		Name            string                         `json:"name,omitempty"`
@@ -597,6 +606,8 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 			}
 			rt.Platform, rt.ClientVersion, rt.Agents = registration.Platform, registration.Version, registration.Agents
 			rt.ModelProxy = registration.ModelProxy
+			rt.AutoUpgrade = registration.AutoUpgrade
+			applyClientUpgradeReport(&rt, registration.UpgradeReport)
 			if registration.HostCapability != nil {
 				rt.HostCapability = registration.HostCapability
 			}
@@ -650,6 +661,7 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 			// 新执行器初次申请接入，创建待批准记录
 			rt := model.DiagnosisRuntime{
 				ID:                  clientID,
+				AutoUpgrade:         registration.AutoUpgrade,
 				Name:                name,
 				Approved:            false,
 				RegistrationKeyHash: regHashStr,
@@ -699,6 +711,8 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		existing.ClientVersion = registration.Version
 		existing.Agents = registration.Agents
 		existing.ModelProxy = registration.ModelProxy
+		existing.AutoUpgrade = registration.AutoUpgrade
+		applyClientUpgradeReport(existing, registration.UpgradeReport)
 		if registration.HostCapability != nil {
 			existing.HostCapability = registration.HostCapability
 		}
@@ -784,6 +798,14 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		return
 	}
 
+	if parts[0] == "upgrade-report" {
+		s.handleClientUpgradeReport(w, r)
+		return
+	}
+	if parts[0] == "upgrade-package" {
+		s.handleClientUpgradePackage(w, r, rt, parts)
+		return
+	}
 	// Dispatch new multi-part endpoints
 	if parts[0] == "model-chunk" {
 		s.handleExecutionModelChunk(w, r, rt)

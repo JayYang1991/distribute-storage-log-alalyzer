@@ -1,6 +1,7 @@
 package manager
 
 import (
+	"dist-log-analyzer/internal/clientupdate"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,6 +12,8 @@ import (
 )
 
 type ClientPackageItem struct {
+	Version      string `json:"version,omitempty"`
+	AutoUpgrade  bool   `json:"auto_upgrade"`
 	Target       string `json:"target"`
 	PlatformName string `json:"platform_name"`
 	OS           string `json:"os"`
@@ -217,6 +220,10 @@ func (s *Server) handleClientPackages(w http.ResponseWriter, r *http.Request, pa
 				targets[i].Size = fi.Size()
 				targets[i].SizeHuman = formatBytes(fi.Size())
 				targets[i].UpdatedAt = fi.ModTime().Format(time.RFC3339)
+				if release, _, e := s.latestClientRelease(targets[i].OS + "/" + targets[i].Arch); e == nil {
+					targets[i].Version = release.Version
+					targets[i].AutoUpgrade = true
+				}
 			}
 		}
 
@@ -323,14 +330,28 @@ func (s *Server) handleClientPackages(w http.ResponseWriter, r *http.Request, pa
 			}
 
 			destPath := filepath.Join(primaryDir, fileName)
-			out, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+			out, err := os.CreateTemp(primaryDir, ".client-upload-")
 			if err != nil {
 				_ = part.Close()
 				http.Error(w, "无法写入服务器目标路径: "+err.Error(), http.StatusInternalServerError)
 				return
 			}
-			_, copyErr := io.Copy(out, part)
-			_ = out.Close()
+			temporary := out.Name()
+			defer os.Remove(temporary)
+			written, copyErr := io.Copy(out, io.LimitReader(part, clientupdate.MaxPackageSize+1))
+			if written > clientupdate.MaxPackageSize {
+				copyErr = fmt.Errorf("客户端安装包超过大小限制")
+			}
+			if copyErr == nil {
+				copyErr = out.Sync()
+			}
+			closeErr := out.Close()
+			if copyErr == nil {
+				copyErr = closeErr
+			}
+			if copyErr == nil {
+				copyErr = os.Rename(temporary, destPath)
+			}
 			_ = part.Close()
 			if copyErr != nil {
 				http.Error(w, "保存文件内容失败: "+copyErr.Error(), http.StatusInternalServerError)

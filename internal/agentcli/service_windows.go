@@ -12,7 +12,7 @@ func (s *windowsService) Execute(_ []string, requests <-chan svc.ChangeRequest, 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
-	go func() { done <- RunDaemon(ctx, s.path, s.version) }()
+	go func() { done <- RunSupervised(ctx, s.path, s.version) }()
 	current := svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
 	status <- current
 	for {

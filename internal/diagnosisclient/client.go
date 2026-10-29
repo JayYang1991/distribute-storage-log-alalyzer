@@ -64,6 +64,9 @@ type Client struct {
 	Logger          *log.Logger
 	ConfigPath      string
 	OnTokenReceived func(string) error
+	OnUpgrade       func(context.Context, *model.ClientUpgrade) error
+	UpgradeReport   func() *model.ClientUpgradeReport
+	OnRegistered    func(model.DiagnosisRuntime)
 
 	tasksMu     sync.RWMutex
 	activeTasks map[string]*ActiveTask
@@ -296,6 +299,12 @@ func (c *Client) Register(ctx context.Context) (model.DiagnosisRuntime, error) {
 			MaxConcurrency:   maxConcurrency,
 		},
 	}
+	if c.OnUpgrade != nil {
+		payload["auto_upgrade"] = true
+	}
+	if c.UpgradeReport != nil {
+		payload["upgrade_report"] = c.UpgradeReport()
+	}
 	if c.Token == "" {
 		clientID, regKey, idErr := c.getOrGenerateRegistrationIdentity()
 		if idErr != nil {
@@ -373,6 +382,8 @@ func (c *Client) Run(ctx context.Context) error {
 	var tasks sync.WaitGroup
 	defer tasks.Wait()
 	lastRegistration := time.Time{}
+	var pendingUpgrade *model.ClientUpgrade
+	var acknowledgedUpgradeStatus string
 	var lastLoggedApproved *bool
 	var lastWaitErrStr string
 	var lastWaitLogTime time.Time
@@ -387,6 +398,14 @@ func (c *Client) Run(ctx context.Context) error {
 
 	for ctx.Err() == nil {
 		regInterval := 30 * time.Second
+		if c.UpgradeReport != nil {
+			if report := c.UpgradeReport(); report != nil && (report.Status == "verifying" || report.Status != acknowledgedUpgradeStatus) {
+				regInterval = 3 * time.Second
+				if report.Status != acknowledgedUpgradeStatus {
+					regInterval = 0
+				}
+			}
+		}
 		if c.Token == "" {
 			regInterval = 3 * time.Second
 		}
@@ -406,6 +425,23 @@ func (c *Client) Run(ctx context.Context) error {
 				continue
 			}
 			lastRegistration = time.Now()
+			if rt.Upgrade != nil {
+				acknowledgedUpgradeStatus = rt.Upgrade.Status
+			}
+			if c.OnRegistered != nil {
+				c.OnRegistered(rt)
+			}
+			if rt.Approved && c.OnUpgrade != nil && rt.Upgrade != nil && (rt.Upgrade.Status == "queued" || rt.Upgrade.Status == "installing") {
+				reported := false
+				if c.UpgradeReport != nil {
+					if report := c.UpgradeReport(); report != nil && report.ID == rt.Upgrade.ID && (report.Status == "failed" || report.Status == "rolled_back" || report.Status == "succeeded") {
+						reported = true
+					}
+				}
+				if !reported {
+					pendingUpgrade = rt.Upgrade
+				}
+			}
 			delay = 3 * time.Second
 			if c.Token == "" {
 				c.state("waiting_for_approval")
@@ -433,6 +469,31 @@ func (c *Client) Run(ctx context.Context) error {
 			case <-time.After(1 * time.Second):
 			}
 			continue
+		}
+
+		if pendingUpgrade != nil {
+			c.state("draining_for_upgrade")
+			if len(sem) == 0 {
+				return c.OnUpgrade(ctx, pendingUpgrade)
+			}
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(time.Second):
+			}
+			continue
+		}
+		// Probation workers register capabilities but must not take production tasks.
+		if c.UpgradeReport != nil {
+			if report := c.UpgradeReport(); report != nil && (report.Status == "verifying" || (report.Status == "succeeded" && acknowledgedUpgradeStatus != "succeeded")) {
+				c.state("verifying_upgrade")
+				select {
+				case <-ctx.Done():
+					return nil
+				case <-time.After(time.Second):
+				}
+				continue
+			}
 		}
 
 		select {

@@ -20,6 +20,7 @@ import (
 
 	"dist-log-analyzer/internal/console"
 	"dist-log-analyzer/internal/diagnosisclient"
+	"dist-log-analyzer/internal/model"
 
 	bolt "go.etcd.io/bbolt"
 )
@@ -29,6 +30,10 @@ type daemonAddress struct {
 	Token   string `json:"token"`
 }
 type Status struct {
+	SupervisorPID int                         `json:"supervisor_pid,omitempty"`
+	HealthyAt     time.Time                   `json:"healthy_at,omitempty"`
+	Agents        []model.DiagnosisCapability `json:"agents,omitempty"`
+
 	PID         int                          `json:"pid"`
 	Started     time.Time                    `json:"started"`
 	State       string                       `json:"state"`
@@ -132,7 +137,7 @@ func Start(path string) error {
 	pid := cmd.Process.Pid
 	_ = cmd.Process.Release()
 	for n := 0; n < 50; n++ {
-		if status, e := Control(path, "status"); e == nil && status.PID == pid {
+		if status, e := Control(path, "status"); e == nil && (status.PID == pid || status.SupervisorPID == pid) {
 			return nil
 		}
 		time.Sleep(100 * time.Millisecond)
@@ -154,6 +159,12 @@ func Stop(path string) error {
 }
 
 func RunDaemon(parent context.Context, path, version string) error {
+	return runDaemon(parent, path, version, false)
+}
+func RunUpgradeWorker(parent context.Context, path, version string) error {
+	return runDaemon(parent, path, version, true)
+}
+func runDaemon(parent context.Context, path, version string, supervised bool) error {
 	cfg, err := LoadConfig(path)
 	if err != nil {
 		return err
@@ -197,8 +208,43 @@ func RunDaemon(parent context.Context, path, version string) error {
 	}
 	defer os.Remove(stateFile)
 	var mu sync.Mutex
+	stoppedByControl := false
 	status := Status{PID: os.Getpid(), Started: time.Now().UTC(), State: "starting", Version: version}
 	client.OnState = func(state string) { mu.Lock(); status.State = state; mu.Unlock() }
+	if supervised {
+		status.SupervisorPID = os.Getppid()
+		client.OnRegistered = func(rt model.DiagnosisRuntime) {
+			if rt.Approved {
+				mu.Lock()
+				status.HealthyAt = time.Now().UTC()
+				status.Agents = rt.Agents
+				mu.Unlock()
+			}
+		}
+		trialID := os.Getenv("DISTLOG_AGENT_UPGRADE_TRIAL_ID")
+		var cachedReport *model.ClientUpgradeReport
+		if trialID != "" {
+			cachedReport = &model.ClientUpgradeReport{ID: trialID, Status: "verifying"}
+		}
+		client.UpgradeReport = func() *model.ClientUpgradeReport {
+			var report model.ClientUpgradeReport
+			if readUpgradeJSON(filepath.Join(dir, "upgrade-report.json"), &report) == nil && (trialID == "" || report.ID == trialID) {
+				cachedReport = &report
+			}
+			return cachedReport
+		}
+		client.OnUpgrade = func(ctx context.Context, upgrade *model.ClientUpgrade) error {
+			mu.Lock()
+			baseline := append([]model.DiagnosisCapability(nil), status.Agents...)
+			mu.Unlock()
+			request := upgradeRequest{Upgrade: *upgrade, Agents: baseline}
+			request.Upgrade.PreviousVersion = version
+			if err := writeUpgradeJSON(filepath.Join(dir, "upgrade-request.json"), request); err != nil {
+				return err
+			}
+			return ErrUpgradeRequested
+		}
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+address.Token)) != 1 {
@@ -224,6 +270,9 @@ func RunDaemon(parent context.Context, path, version string) error {
 		}
 		_ = json.NewEncoder(w).Encode(snapshot)
 		if r.URL.Path == "/stop" {
+			mu.Lock()
+			stoppedByControl = true
+			mu.Unlock()
 			cancel()
 		}
 	})
@@ -238,5 +287,11 @@ func RunDaemon(parent context.Context, path, version string) error {
 	shutdown, closeCancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer closeCancel()
 	_ = server.Shutdown(shutdown)
+	mu.Lock()
+	explicitStop := stoppedByControl
+	mu.Unlock()
+	if supervised && explicitStop {
+		return ErrDaemonStopped
+	}
 	return err
 }

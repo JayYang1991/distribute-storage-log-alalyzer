@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -26,6 +27,12 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	if err := run(ctx, os.Args[1:], os.Stdout); err != nil {
+		if errors.Is(err, agentcli.ErrDaemonStopped) {
+			os.Exit(76)
+		}
+		if errors.Is(err, agentcli.ErrUpgradeRequested) {
+			os.Exit(75)
+		}
 		fmt.Fprintln(console.NewWriter(os.Stderr), "agent-cli:", err)
 		os.Exit(1)
 	}
@@ -183,8 +190,14 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		printActiveTasks(out, st, tasks)
 		return nil
 	}
+	if command == "run-worker" {
+		if os.Getenv("DISTLOG_AGENT_SUPERVISED") != "1" {
+			return fmt.Errorf("run-worker is an internal supervisor command")
+		}
+		return agentcli.RunUpgradeWorker(ctx, path, Version)
+	}
 	if command == "run" {
-		return agentcli.RunDaemon(ctx, path, Version)
+		return agentcli.RunSupervised(ctx, path, Version)
 	}
 	cfg, err := agentcli.LoadConfig(path)
 	if err != nil {

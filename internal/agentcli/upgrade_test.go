@@ -1,0 +1,337 @@
+package agentcli
+
+import (
+	"archive/tar"
+	"archive/zip"
+	"compress/gzip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"dist-log-analyzer/internal/clientupdate"
+	"dist-log-analyzer/internal/diagnosisclient"
+	"dist-log-analyzer/internal/model"
+)
+
+func createUpgradeTestPackage(t *testing.T, binary []byte, version string) (string, model.ClientRelease) {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "package.tar.gz")
+	f, err := os.Create(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := sha256.Sum256(binary)
+	manifest, _ := json.Marshal(clientupdate.Manifest{Version: version, OS: runtime.GOOS, Arch: runtime.GOARCH, BinarySHA256: hex.EncodeToString(hash[:])})
+	target := runtime.GOOS + "-" + runtime.GOARCH
+	entries := map[string][]byte{clientupdate.BinaryName(target): binary, clientupdate.ManifestName: manifest}
+	if runtime.GOOS == "windows" {
+		writer := zip.NewWriter(f)
+		for name, data := range entries {
+			h := &zip.FileHeader{Name: "agent-cli-" + target + "/" + name, Method: zip.Deflate}
+			h.SetMode(0700)
+			entry, err := writer.CreateHeader(h)
+			if err != nil {
+				t.Fatal(err)
+			}
+			entry.Write(data)
+		}
+		writer.Close()
+	} else {
+		gz := gzip.NewWriter(f)
+		writer := tar.NewWriter(gz)
+		for name, data := range entries {
+			writer.WriteHeader(&tar.Header{Name: "agent-cli-" + target + "/" + name, Mode: 0700, Size: int64(len(data))})
+			writer.Write(data)
+		}
+		writer.Close()
+		gz.Close()
+	}
+	f.Close()
+	release, err := clientupdate.Inspect(file, target, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return file, release
+}
+func TestUpgradeHealthRequiresVersionAndExistingExecutors(t *testing.T) {
+	req := &upgradeRequest{Upgrade: model.ClientUpgrade{Release: model.ClientRelease{Version: "v2"}}, Agents: []model.DiagnosisCapability{{ID: "native", Available: true}, {ID: "optional", Available: false}}}
+	for _, st := range []Status{{Version: "v1"}, {Version: "v2"}, {Version: "v2", Agents: []model.DiagnosisCapability{{ID: "native", Available: false}}}} {
+		if upgradeHealthFailure(st, req) == "" {
+			t.Fatal("unhealthy candidate accepted", st)
+		}
+	}
+	if reason := upgradeHealthFailure(Status{Version: "v2", Agents: []model.DiagnosisCapability{{ID: "native", Available: true}}}, req); reason != "" {
+		t.Fatal(reason)
+	}
+}
+func TestUpgradeHealthChecksForwardOnlyExecutors(t *testing.T) {
+	req := &upgradeRequest{Upgrade: model.ClientUpgrade{Release: model.ClientRelease{Version: "v2"}}, Agents: []model.DiagnosisCapability{{ID: "proxy", Kind: "api", APIForward: true, APIStream: true}}}
+	if upgradeHealthFailure(Status{Version: "v2", Agents: []model.DiagnosisCapability{{ID: "proxy", Kind: "api"}}}, req) == "" {
+		t.Fatal("lost API forwarding capability accepted")
+	}
+	if reason := upgradeHealthFailure(Status{Version: "v2", Agents: req.Agents}, req); reason != "" {
+		t.Fatal(reason)
+	}
+}
+
+func TestPrepareUpgradeRejectsTamperingAndRedirect(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux archive fixture")
+	}
+	binary := []byte("#!/bin/sh\nif [ \"$1\" = version ]; then echo 'agent-cli v2'; fi\n")
+	file, release := createUpgradeTestPackage(t, binary, "v2")
+	data, _ := os.ReadFile(file)
+	for _, failure := range []string{"checksum", "size", "platform", "redirect", "probe", "config_check"} {
+		t.Run(failure, func(t *testing.T) {
+			requests := 0
+			packageData := data
+			testRelease := release
+			if failure == "probe" || failure == "config_check" {
+				script := "#!/bin/sh\necho wrong-version\n"
+				if failure == "config_check" {
+					script = "#!/bin/sh\nif [ \"$1\" = version ]; then echo 'agent-cli v2'; else exit 1; fi\n"
+				}
+				testArchive, newRelease := createUpgradeTestPackage(t, []byte(script), "v2")
+				testRelease = newRelease
+				packageData, _ = os.ReadFile(testArchive)
+			}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests++
+				if r.Header.Get("Authorization") != "Bearer test" {
+					t.Error("missing runtime auth")
+				}
+				if failure == "redirect" {
+					http.Redirect(w, r, "/other", 302)
+					return
+				}
+				w.Write(packageData)
+			}))
+			defer server.Close()
+			path := filepath.Join(t.TempDir(), "config.json")
+			SaveConfig(path, Config{ManagerURL: server.URL, Token: "test"})
+			candidate := testRelease
+			switch failure {
+			case "checksum":
+				candidate.SHA256 = strings.Repeat("0", 64)
+			case "size":
+				candidate.Size++
+			case "platform":
+				candidate.Platform = "wrong"
+			}
+			if _, err := prepareClientUpgrade(context.Background(), path, filepath.Dir(path), model.ClientUpgrade{ID: "upgrade-one", Release: candidate}); err == nil {
+				t.Fatal("accepted", failure)
+			}
+			if failure == "redirect" && requests != 1 {
+				t.Fatal("followed redirect")
+			}
+		})
+	}
+}
+
+// Exercise the actual CLI workers, authenticated download, probation and rollback
+// with an isolated mock Manager; no real executor/model or host service is used.
+func TestSupervisedClientUpgradeAndRollback(t *testing.T) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
+		t.Skip("supported upgrade platforms only")
+	}
+	binaries := t.TempDir()
+	build := func(version string) string {
+		if fixture := os.Getenv("AGENT_UPGRADE_TEST_" + strings.ToUpper(version)); fixture != "" {
+			return fixture
+		}
+		file := filepath.Join(binaries, version)
+		if runtime.GOOS == "windows" {
+			file += ".exe"
+		}
+		cmd := exec.Command("go", "build", "-o", file, "-ldflags=-X main.Version="+version, "../../cmd/agent-cli")
+		if output, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("build: %v %s", err, output)
+		}
+		return file
+	}
+	old := build("old")
+	newBinary := build("new")
+	binary, _ := os.ReadFile(newBinary)
+	archive, release := createUpgradeTestPackage(t, binary, "new")
+	packageBytes, _ := os.ReadFile(archive)
+	for _, mode := range []string{"success", "lost_executor", "crash", "interrupted", "no_health", "explicit_stop", "clean_exit", "bad_package"} {
+		t.Run(mode, func(t *testing.T) {
+			if mode == "clean_exit" && runtime.GOOS == "windows" {
+				t.Skip("Windows does not support Process.Signal(os.Interrupt)")
+			}
+			failure := mode == "lost_executor"
+			var mu sync.Mutex
+			status := "queued"
+			version := "old"
+			prematureClaims := 0
+			upgrade := model.ClientUpgrade{ID: "upgrade-test", Status: "queued", PreviousVersion: "old", Release: release}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "Bearer test" {
+					t.Error("missing auth")
+					w.WriteHeader(401)
+					return
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				switch {
+				case strings.HasSuffix(r.URL.Path, "register"):
+					var payload struct {
+						Version string                      `json:"client_version"`
+						Agents  []model.DiagnosisCapability `json:"agents"`
+						Report  *model.ClientUpgradeReport  `json:"upgrade_report"`
+						Auto    bool                        `json:"auto_upgrade"`
+					}
+					json.NewDecoder(r.Body).Decode(&payload)
+					if !payload.Auto {
+						t.Error("supervised worker did not advertise upgrades")
+					}
+					version = payload.Version
+					if payload.Report != nil {
+						status = payload.Report.Status
+					}
+					u := upgrade
+					u.Status = status
+					agents := payload.Agents
+					if failure && version == "new" {
+						agents = nil
+					}
+					json.NewEncoder(w).Encode(model.DiagnosisRuntime{ID: "runtime", Approved: !(mode == "no_health" && version == "new"), ClientVersion: version, Agents: agents, Upgrade: &u})
+				case strings.Contains(r.URL.Path, "upgrade-package"):
+					if mode == "bad_package" {
+						w.Write([]byte("damaged"))
+					} else {
+						w.Write(packageBytes)
+					}
+				case strings.HasSuffix(r.URL.Path, "claim"):
+					if version == "new" && status == "verifying" {
+						prematureClaims++
+					}
+					fmt.Fprint(w, "null")
+				default:
+					fmt.Fprint(w, "null")
+				}
+			}))
+			defer server.Close()
+			path := filepath.Join(t.TempDir(), "config.json")
+			cfg := Config{ManagerURL: server.URL, Token: "test", Executors: []diagnosisclient.Executor{{ID: "api", Kind: "api", Model: model.AIConfig{BaseURL: server.URL, Model: "unused"}}}}
+			if err := SaveConfig(path, cfg); err != nil {
+				t.Fatal(err)
+			}
+			if mode == "interrupted" {
+				dir := cfg.StatePath(path)
+				os.MkdirAll(dir, 0700)
+				state := upgradeState{Active: filepath.Join(dir, "missing-candidate"), Previous: old, Trial: true, Request: &upgradeRequest{Upgrade: upgrade}}
+				if err := writeUpgradeJSON(filepath.Join(dir, "upgrade-state.json"), state); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				done <- runSupervised(ctx, path, "old", supervisorOptions{executable: old, interval: 50 * time.Millisecond, observation: 300 * time.Millisecond, deadline: 4 * time.Second})
+			}()
+			wanted := "succeeded"
+			if failure || mode == "interrupted" || mode == "no_health" {
+				wanted = "rolled_back"
+			}
+			if mode == "bad_package" {
+				wanted = "failed"
+			}
+			deadline := time.Now().Add(20 * time.Second)
+			reached := false
+			for time.Now().Before(deadline) {
+				mu.Lock()
+				got := status
+				claims := prematureClaims
+				mu.Unlock()
+				if claims != 0 {
+					t.Error("probation worker claimed a task")
+				}
+				if got == wanted && (mode == "crash" || mode == "clean_exit") && wanted == "succeeded" {
+					st, err := Control(path, "status")
+					if err != nil {
+						t.Fatal(err)
+					}
+					process, err := os.FindProcess(st.PID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if mode == "clean_exit" {
+						err = process.Signal(os.Interrupt)
+					} else {
+						err = process.Kill()
+					}
+					if err != nil {
+						t.Fatal(err)
+					}
+					wanted = "rolled_back"
+					continue
+				}
+				if got == wanted {
+					reached = true
+					break
+				}
+				select {
+				case err := <-done:
+					t.Fatalf("supervisor exited: %v", err)
+				default:
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+			if mode == "explicit_stop" {
+				if _, err := Control(path, "stop"); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				cancel()
+			}
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("supervisor shutdown timed out")
+			}
+			if !reached {
+				mu.Lock()
+				got := status
+				mu.Unlock()
+				t.Fatal("upgrade did not reach", wanted, "got", got)
+			}
+			var state upgradeState
+			if err := readUpgradeJSON(filepath.Join(cfg.StatePath(path), "upgrade-state.json"), &state); err != nil {
+				if mode == "bad_package" && os.IsNotExist(err) {
+					state.Active = old
+				} else {
+					t.Fatal(err)
+				}
+			}
+			if state.Trial {
+				t.Fatal("trial not resolved")
+			}
+			if wanted == "rolled_back" && state.Active != old {
+				t.Fatal("old binary not restored")
+			}
+			if wanted == "succeeded" && state.Active == old {
+				t.Fatal("new binary not activated")
+			}
+			if _, err := os.Stat(old); err != nil {
+				t.Fatal("launcher/rollback binary removed")
+			}
+		})
+	}
+}

@@ -1211,8 +1211,13 @@
               <section id="ma-panel-runtimes" aria-label="远程执行环境与客户端">
                 <div class="card"><div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;"><h4 class="card-title" style="margin: 0;">🖥️ 远程执行环境与客户端</h4><div style="display: flex; gap: 8px; align-items: center;"><button class="btn btn-primary btn-sm" onclick="app.openAgentCliDownloadModal()">📥 下载 Agent 客户端</button><button class="btn btn-secondary btn-sm" onclick="app.refreshMultiAgentRuntimes()">🔄 刷新环境</button></div></div><div class="card-body">
                   <p class="ma-hint">一个 agent-cli 客户端对应一个执行环境，客户端上报 Codex、Claude Code、OpenCode 或 API 执行器。客户端直接连接 Manager 即可自动发起注册，管理员点击【批准】后系统自动签发 Token，并由客户端自动保存至配置文件。</p>
+                  <div class="ma-toolbar" aria-label="客户端升级操作">
+                    <button type="button" class="btn btn-primary btn-sm" id="ma-upgrade-all" onclick="app.distributeClientUpgrade(true)">一键分发升级</button>
+                    <button type="button" class="btn btn-secondary btn-sm" id="ma-upgrade-selected" onclick="app.distributeClientUpgrade(false)">升级选中客户端</button>
+                    <span class="ma-hint">仅升级版本不一致且支持自动升级的客户端；离线客户端重连后执行，运行中任务结束后再切换。</span>
+                  </div>
                   <p id="ma-runtime-message" role="status"></p>
-                  <div class="table-responsive"><table><thead><tr><th>环境名称 / ID</th><th>批准与连接状态</th><th>已注册执行器</th><th>操作</th></tr></thead><tbody id="ma-runtimes"></tbody></table></div>
+                  <div class="table-responsive"><table><thead><tr><th>选择</th><th>环境名称 / ID</th><th>批准与连接状态</th><th>客户端版本 / 升级状态</th><th>已注册执行器</th><th>操作</th></tr></thead><tbody id="ma-runtimes"></tbody></table></div>
                   <details class="ai-runtime-settings" id="agent-cli-template-settings">
                     <summary>客户端下载配置（高级设置）</summary>
                     <div class="card-body">

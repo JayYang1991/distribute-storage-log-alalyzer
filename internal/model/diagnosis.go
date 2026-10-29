@@ -281,6 +281,11 @@ type WorkflowDiagnosisEvent struct {
 
 // Runtime secrets are never serialized in administrator responses.
 type DiagnosisRuntime struct {
+	AutoUpgrade         bool           `json:"auto_upgrade,omitempty"`
+	LatestClientVersion string         `json:"latest_client_version,omitempty"`
+	UpgradeAvailable    bool           `json:"upgrade_available,omitempty"`
+	Upgrade             *ClientUpgrade `json:"upgrade,omitempty"`
+
 	ModelProxy          bool                     `json:"model_proxy,omitempty"`
 	ID                  string                   `json:"id"`
 	Name                string                   `json:"name"`

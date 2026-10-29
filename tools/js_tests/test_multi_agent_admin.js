@@ -82,6 +82,30 @@ async function run() {
   const agentSection = navigation.html.split('id="rules-view-multi-agent-admin"')[1].split('id="rules-view-runtimes"')[0];
   assert(!agentSection.includes('openAgentCliDownloadModal'), "client deployment belongs to execution environments");
   assert(!navigation.html.includes('id="btn-know-tab-glossary"'), "a single glossary must not masquerade as a nested navigation tab");
+  const upgrades = browser();
+  const eligible = { id: "node-a", approved: true, auto_upgrade: true, upgrade_available: true, client_version: "v1", latest_client_version: "v2" };
+  assert.equal(upgrades.app.clientUpgradeEligible(eligible), true);
+  for (const override of [{approved:false}, {auto_upgrade:false}, {upgrade_available:false}, {upgrade:{status:"queued"}}, {upgrade:{status:"verifying"}}]) {
+    assert.equal(upgrades.app.clientUpgradeEligible({...eligible, ...override}), false);
+  }
+  const rollbackText = upgrades.app.clientUpgradeDescription({...eligible,upgrade:{status:"rolled_back",release:{version:"v2"},message:"startup failed"}});
+  assert(rollbackText.includes("版本不一致") && rollbackText.includes("已自动回滚") && rollbackText.includes("startup failed"));
+  const requests = [];
+  upgrades.app.multiAgentRequest = async (endpoint, method, body) => { requests.push({endpoint,method,body}); return {results:[{id:"node-a",status:"queued"}]}; };
+  upgrades.app.loadMultiAgentRuntimes = async () => {};
+  await upgrades.app.distributeClientUpgrade(false);
+  assert.equal(requests.length, 0, "empty selection must not dispatch to all clients");
+  upgrades.app.clientUpgradeSelection = new Set(["node-a"]);
+  await upgrades.app.distributeClientUpgrade(false);
+  assert.equal(JSON.stringify(requests[0].body), JSON.stringify({runtime_ids:["node-a"]}));
+  await upgrades.app.distributeClientUpgrade(true);
+  assert.equal(requests[1].body.all, true);
+  await upgrades.app.distributeClientUpgrade(false, "node-b");
+  assert.equal(requests[2].body.runtime_ids[0], "node-b");
+  upgrades.app.multiAgentRequest = async () => { throw new Error("403"); };
+  await upgrades.app.distributeClientUpgrade(true);
+  assert(upgrades.get("ma-runtime-message").textContent.includes("403"));
+  assert.equal(upgrades.app.clientUpgradeDispatching, false);
   const template = browser();
   let savedTemplate = {state_dir: "custom-state", default_executor: "opencode", executors: [{id: "opencode", kind: "opencode", command: "opencode"}]};
   template.app.api = async (url, options) => {
