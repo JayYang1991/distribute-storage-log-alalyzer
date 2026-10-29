@@ -460,6 +460,7 @@ func (c *Client) streamSingleRound(
 			}
 		}
 
+		hasExplicitMaxTokens := (len(opts) > 0 && opts[0].MaxTokens > 0) || c.cfg.MaxTokens > 0
 		effOutput := maxTokens
 		if len(opts) > 0 && opts[0].MaxTokens > 0 {
 			effOutput = opts[0].MaxTokens
@@ -470,6 +471,16 @@ func (c *Client) streamSingleRound(
 
 		reserve := 512
 		totalEstimated := sysTokens + promptTokens + effOutput + reserve
+		if totalEstimated > spec.ContextWindow {
+			if !hasExplicitMaxTokens {
+				available := spec.ContextWindow - (sysTokens + promptTokens + reserve)
+				if available >= 1024 {
+					effOutput = available
+					maxTokens = effOutput
+					totalEstimated = sysTokens + promptTokens + effOutput + reserve
+				}
+			}
+		}
 		if totalEstimated > spec.ContextWindow {
 			return singleRoundResult{
 					finishReason: "budget_exceeded",

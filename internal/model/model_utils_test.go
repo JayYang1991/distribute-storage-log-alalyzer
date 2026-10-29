@@ -56,27 +56,37 @@ func TestSearchQuery_NormalizedOperator(t *testing.T) {
 
 func TestValidateContextWindows(t *testing.T) {
 	// 合法: 0 表示自动
-	if err := (&AIConfig{ContextWindow: 0}).ValidateContextWindows(); err != nil {
+	if err := (&AIConfig{ContextWindow: 0, MaxTokens: 0}).ValidateContextWindows(); err != nil {
 		t.Errorf("0 应视为合法: %v", err)
 	}
-	// 合法区间边界
-	if err := (&AIConfig{ContextWindow: 1024}).ValidateContextWindows(); err != nil {
+	// 合法区间边界 1024 与 1048576 (1M)
+	if err := (&AIConfig{ContextWindow: 1024, MaxTokens: 1024}).ValidateContextWindows(); err != nil {
 		t.Errorf("1024 应合法: %v", err)
 	}
-	if err := (&AIConfig{ContextWindow: 1024 * 1024 * 1024}).ValidateContextWindows(); err != nil {
-		t.Errorf("1<<30 应合法: %v", err)
+	if err := (&AIConfig{ContextWindow: 1048576, MaxTokens: 1048576}).ValidateContextWindows(); err != nil {
+		t.Errorf("1048576 (1M) 应合法: %v", err)
 	}
 	// 非法: 正值下限 / 上限
 	if err := (&AIConfig{ContextWindow: 512}).ValidateContextWindows(); err == nil {
-		t.Error("512 应被拒绝")
+		t.Error("ContextWindow 512 应被拒绝")
 	}
-	if err := (&AIConfig{ContextWindow: 1<<30 + 1}).ValidateContextWindows(); err == nil {
-		t.Error("超过 1<<30 应被拒绝")
+	if err := (&AIConfig{MaxTokens: 512}).ValidateContextWindows(); err == nil {
+		t.Error("MaxTokens 512 应被拒绝")
 	}
-	// 档案列表中的非法上下文
+	if err := (&AIConfig{ContextWindow: 1048577}).ValidateContextWindows(); err == nil {
+		t.Error("ContextWindow 超过 1048576 (1M) 应被拒绝")
+	}
+	if err := (&AIConfig{MaxTokens: 1048577}).ValidateContextWindows(); err == nil {
+		t.Error("MaxTokens 超过 1048576 (1M) 应被拒绝")
+	}
+	// 档案列表中的非法上下文与最大输出
 	invalidProfiles := &AIConfig{Models: []AIModelProfile{{ContextWindow: 123}}}
 	if err := invalidProfiles.ValidateContextWindows(); err == nil {
 		t.Error("档案里非法上下文应被拒绝")
+	}
+	invalidProfileMaxTokens := &AIConfig{Models: []AIModelProfile{{MaxTokens: 2000000}}}
+	if err := invalidProfileMaxTokens.ValidateContextWindows(); err == nil {
+		t.Error("档案里非法 MaxTokens 应被拒绝")
 	}
 }
 

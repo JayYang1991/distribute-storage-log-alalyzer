@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"dist-log-analyzer/internal/model"
 )
 
 // Capabilities belong to a deployment and credential, not just a model name.
@@ -119,7 +121,7 @@ func (c *Client) metadata(ctx context.Context, method, endpoint string, payload 
 func contextFromMetadata(data map[string]interface{}) int {
 	// Never interpret max_tokens (an output limit) as a context window.
 	for _, key := range []string{"max_model_len", "context_window", "context_length", "max_context_length"} {
-		if n, ok := data[key].(float64); ok && n > 0 && n <= 1<<30 && n == float64(int(n)) {
+		if n, ok := data[key].(float64); ok && n > 0 && n <= model.MaxContextWindow && n == float64(int(n)) {
 			return int(n)
 		}
 	}
@@ -148,7 +150,7 @@ func (c *Client) discoverModelSpec(ctx context.Context) (ModelSpec, bool) {
 		}
 		if c.metadata(ctx, http.MethodGet, root+"/api/ps", nil, &running) {
 			for _, m := range running.Models {
-				if (strings.TrimSuffix(m.Name, ":latest") == strings.TrimSuffix(name, ":latest") || strings.TrimSuffix(m.Model, ":latest") == strings.TrimSuffix(name, ":latest")) && m.Context > 0 && m.Context <= 1<<30 {
+				if (strings.TrimSuffix(m.Name, ":latest") == strings.TrimSuffix(name, ":latest") || strings.TrimSuffix(m.Model, ":latest") == strings.TrimSuffix(name, ":latest")) && m.Context > 0 && m.Context <= model.MaxContextWindow {
 					spec.ContextWindow = m.Context
 					return spec, true
 				}
@@ -160,7 +162,7 @@ func (c *Client) discoverModelSpec(ctx context.Context) (ModelSpec, bool) {
 		if c.metadata(ctx, http.MethodPost, root+"/api/show", map[string]string{"model": name}, &show) {
 			if m := ollamaNumCtxRegex.FindStringSubmatch(show.Parameters); len(m) == 2 {
 				var n int
-				if _, err := fmt.Sscanf(m[1], "%d", &n); err == nil && n > 0 && n <= 1<<30 {
+				if _, err := fmt.Sscanf(m[1], "%d", &n); err == nil && n > 0 && n <= model.MaxContextWindow {
 					spec.ContextWindow = n
 					return spec, true
 				}

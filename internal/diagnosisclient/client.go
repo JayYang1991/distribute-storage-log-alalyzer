@@ -951,6 +951,10 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		apiStartBanner.WriteString("[MODEL OUTPUT START]\n")
 		_ = c.call(ctx, "heartbeat", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "revision": revision, "log_chunk": apiStartBanner.String()}, nil)
 
+		var streamOpts []ai.StreamOptions
+		if executor.Model.MaxTokens > 0 {
+			streamOpts = append(streamOpts, ai.StreamOptions{MaxTokens: executor.Model.MaxTokens})
+		}
 		outcome, err := llm.StreamChatWithOutcome(ctx, prompt, ai.AssemblyResult{Prompt: prompt, SystemPrompt: system}, func(chunk string) error {
 			if b.Len()+len(chunk) > 1280000 {
 				return fmt.Errorf("model output exceeds budget")
@@ -967,7 +971,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 				_ = c.call(ctx, "heartbeat", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "revision": revision, "log_chunk": toSend}, nil)
 			}
 			return nil
-		}, ai.StreamOptions{MaxTokens: 2048})
+		}, streamOpts...)
 		if pendingChunk.Len() > 0 {
 			_ = c.call(ctx, "heartbeat", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "revision": revision, "log_chunk": pendingChunk.String()}, nil)
 		}

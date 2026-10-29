@@ -119,6 +119,49 @@ func TestExtractEnvelopeJSON(t *testing.T) {
 	if strings.Contains(err7.Error(), "invalid character '`'") {
 		t.Fatalf("broken markdown must not expose backtick error: %v", err7)
 	}
+
+	// Case 8: Truncated JSON inside report string auto-repairs
+	truncatedReport := `{"result":{"summary":"完成复核","workflow_action":"complete","acceptance_checks":[{"criterion_id":"C1","status":"passed","reason":"验证通过"}],"report":"### 深度排查报告\n1. 节点网络闪断导致连接重试\n2. 存储降级`
+	res8 := extractEnvelopeJSON(truncatedReport)
+	var env8 struct {
+		Result *model.DiagnosisFinding `json:"result"`
+	}
+	if err := json.Unmarshal(res8, &env8); err != nil || env8.Result == nil || env8.Result.Summary != "完成复核" || len(env8.Result.AcceptanceChecks) != 1 {
+		t.Fatalf("Case 8 truncated report failed: %v, extracted=%s", err, string(res8))
+	}
+	if !strings.Contains(env8.Result.Report, "存储降级") {
+		t.Fatalf("Case 8 report truncated text missing: %s", env8.Result.Report)
+	}
+
+	// Case 9: Direct unwrapped finding is automatically wrapped into result
+	directFinding := `{"summary":"排查完成","workflow_action":"complete","acceptance_checks":[{"criterion_id":"C1","status":"passed","reason":"符合要求"}],"report":"交付总结","memory":"已办结"}`
+	res9 := extractEnvelopeJSON(directFinding)
+	var env9 struct {
+		Result *model.DiagnosisFinding `json:"result"`
+	}
+	if err := json.Unmarshal(res9, &env9); err != nil || env9.Result == nil || env9.Result.Summary != "排查完成" || env9.Result.WorkflowAction != "complete" {
+		t.Fatalf("Case 9 direct finding failed: %v, extracted=%s", err, string(res9))
+	}
+
+	// Case 10: Thinking tags (<think>...</think>) stripped cleanly
+	thinking := "<think>\nI need to check C1 and C2 criteria and provide a complete review report.\nThe tool read_squad_tasks showed all children are done.\n</think>\n```json\n{\"result\":{\"summary\":\"思考后输出结果\",\"workflow_action\":\"complete\",\"acceptance_checks\":[{\"criterion_id\":\"C1\",\"status\":\"passed\",\"reason\":\"通过\"}],\"report\":\"详细结论\"}}\n```\nHope this is helpful."
+	res10 := extractEnvelopeJSON(thinking)
+	var env10 struct {
+		Result *model.DiagnosisFinding `json:"result"`
+	}
+	if err := json.Unmarshal(res10, &env10); err != nil || env10.Result == nil || env10.Result.Summary != "思考后输出结果" {
+		t.Fatalf("Case 10 thinking tags failed: %v, extracted=%s", err, string(res10))
+	}
+
+	// Case 11: Truncated with dangling comma or key inside array
+	truncatedArray := `{"result":{"summary":"部分检查项","workflow_action":"complete","acceptance_checks":[{"criterion_id":"C1","status":"passed","reason":"验证正常"}, {"criterion_id":`
+	res11 := extractEnvelopeJSON(truncatedArray)
+	var env11 struct {
+		Result *model.DiagnosisFinding `json:"result"`
+	}
+	if err := json.Unmarshal(res11, &env11); err != nil || env11.Result == nil || len(env11.Result.AcceptanceChecks) != 1 {
+		t.Fatalf("Case 11 truncated array failed: %v, extracted=%s", err, string(res11))
+	}
 }
 
 func TestSanitizeJSONTrailingCommas(t *testing.T) {

@@ -16,6 +16,10 @@ func (s *Service) CompleteDiagnosisStream(ctx context.Context, username, system,
 		return "", cfg, TokenUsage{}, fmt.Errorf("未启用或配置 AI 模型")
 	}
 	var answer strings.Builder
+	var streamOpts []StreamOptions
+	if cfg.MaxTokens > 0 {
+		streamOpts = append(streamOpts, StreamOptions{MaxTokens: cfg.MaxTokens})
+	}
 	outcome, err := client.StreamChatWithOutcome(ctx, prompt, AssemblyResult{Prompt: prompt, SystemPrompt: system}, func(chunk string) error {
 		if answer.Len()+len(chunk) > 1280000 {
 			return fmt.Errorf("diagnosis response exceeds limit")
@@ -25,7 +29,7 @@ func (s *Service) CompleteDiagnosisStream(ctx context.Context, username, system,
 			return onChunk(chunk)
 		}
 		return nil
-	}, StreamOptions{MaxTokens: 2048})
+	}, streamOpts...)
 	usage := TokenUsage{}
 	if outcome != nil {
 		usage = outcome.Usage

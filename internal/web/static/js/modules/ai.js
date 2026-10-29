@@ -1343,6 +1343,17 @@
     const contextWindowEl = document.getElementById("ai-cfg-contextwindow");
     const contextWindow = contextWindowEl ? (parseInt(contextWindowEl.value, 10) || 0) : 0;
 
+    if (maxTokens && (maxTokens < 1024 || maxTokens > 1048576)) {
+      alert("最大输出 Token 上限必须在 1024 ~ 1048576 (1M) 范围内");
+      if (maxTokensEl) maxTokensEl.focus();
+      return;
+    }
+    if (contextWindow !== 0 && (contextWindow < 1024 || contextWindow > 1048576)) {
+      alert("上下文总上限必须为 0 (自动获取) 或 1024 ~ 1048576 (1M) Tokens");
+      if (contextWindowEl) contextWindowEl.focus();
+      return;
+    }
+
     try {
       const res = await this.api(postURL, "POST", {
         provider,
@@ -1449,6 +1460,17 @@
     const maxTokens = maxTokensEl ? (parseInt(maxTokensEl.value, 10) || 8192) : 8192;
     const contextWindowEl = document.getElementById("ai-cfg-contextwindow");
     const contextWindow = contextWindowEl ? (parseInt(contextWindowEl.value, 10) || 0) : 0;
+
+    if (maxTokens && (maxTokens < 1024 || maxTokens > 1048576)) {
+      alert("最大输出 Token 上限必须在 1024 ~ 1048576 (1M) 范围内");
+      if (maxTokensEl) maxTokensEl.focus();
+      return;
+    }
+    if (contextWindow !== 0 && (contextWindow < 1024 || contextWindow > 1048576)) {
+      alert("上下文总上限必须为 0 (自动获取) 或 1024 ~ 1048576 (1M) Tokens");
+      if (contextWindowEl) contextWindowEl.focus();
+      return;
+    }
 
     const isAdmin = this.currentUser && this.currentUser.role === "admin";
     const isSystemScope = this._currentAIScope === "system" && isAdmin;

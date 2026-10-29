@@ -296,20 +296,168 @@ func sanitizeJSONTrailingCommas(raw string) string {
 	return b.String()
 }
 
+func stripThinkingTags(text string) string {
+	for _, endTag := range []string{"</think>", "</thinking>"} {
+		if idx := strings.Index(text, endTag); idx >= 0 {
+			after := strings.TrimSpace(text[idx+len(endTag):])
+			if after != "" {
+				return after
+			}
+		}
+	}
+	return text
+}
+
+func computeBracketStack(s string) (stack []byte, inString bool) {
+	escape := false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inString {
+			if escape {
+				escape = false
+			} else if c == '\\' {
+				escape = true
+			} else if c == '"' {
+				inString = false
+			}
+			continue
+		}
+		if c == '"' {
+			inString = true
+		} else if c == '{' || c == '[' {
+			stack = append(stack, c)
+		} else if c == '}' {
+			if len(stack) > 0 && stack[len(stack)-1] == '{' {
+				stack = stack[:len(stack)-1]
+			}
+		} else if c == ']' {
+			if len(stack) > 0 && stack[len(stack)-1] == '[' {
+				stack = stack[:len(stack)-1]
+			}
+		}
+	}
+	return stack, inString
+}
+
+func closeBracketStack(stack []byte) string {
+	var b strings.Builder
+	for i := len(stack) - 1; i >= 0; i-- {
+		if stack[i] == '{' {
+			b.WriteByte('}')
+		} else if stack[i] == '[' {
+			b.WriteByte(']')
+		}
+	}
+	return b.String()
+}
+
+// repairTruncatedJSON attempts to auto-repair JSON that was truncated prematurely (e.g. by token budget).
+func repairTruncatedJSON(raw string) []byte {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return nil
+	}
+
+	startIdx := strings.IndexByte(trimmed, '{')
+	if startIdx < 0 {
+		return nil
+	}
+	candidate := trimmed[startIdx:]
+
+	var probe map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(candidate), &probe); err == nil && len(probe) > 0 {
+		return []byte(candidate)
+	}
+
+	curr := candidate
+	for step := 0; step < 300 && len(curr) > 0; step++ {
+		stack, inString := computeBracketStack(curr)
+		trimmedRight := strings.TrimRight(curr, " \t\r\n")
+		for !inString && len(trimmedRight) > 0 {
+			if strings.HasSuffix(trimmedRight, ",{") || strings.HasSuffix(trimmedRight, ",[") {
+				trimmedRight = strings.TrimRight(trimmedRight[:len(trimmedRight)-2], " \t\r\n")
+			} else if strings.HasSuffix(trimmedRight, ", {") || strings.HasSuffix(trimmedRight, ", [") {
+				trimmedRight = strings.TrimRight(trimmedRight[:len(trimmedRight)-3], " \t\r\n")
+			} else {
+				break
+			}
+			curr = trimmedRight
+			stack, inString = computeBracketStack(curr)
+		}
+
+		var testStr string
+		if inString {
+			testStr = curr + `"` + closeBracketStack(stack)
+		} else {
+			testStr = curr + closeBracketStack(stack)
+		}
+
+		sanitized := sanitizeJSONTrailingCommas(testStr)
+		if err := json.Unmarshal([]byte(sanitized), &probe); err == nil && len(probe) > 0 {
+			return []byte(sanitized)
+		}
+		if err := json.Unmarshal([]byte(testStr), &probe); err == nil && len(probe) > 0 {
+			return []byte(testStr)
+		}
+
+		curr = strings.TrimRight(curr, " \t\r\n")
+		if len(curr) == 0 {
+			break
+		}
+		lastChar := curr[len(curr)-1]
+		if lastChar == ',' || lastChar == ':' || lastChar == '"' {
+			curr = curr[:len(curr)-1]
+		} else {
+			delIdx := strings.LastIndexAny(curr, `,:{}[]"`)
+			if delIdx >= 0 {
+				curr = curr[:delIdx]
+			} else {
+				break
+			}
+		}
+	}
+	return nil
+}
+
+func wrapDirectFindingIfApplicable(data []byte) []byte {
+	if len(data) == 0 {
+		return data
+	}
+	var probe map[string]json.RawMessage
+	if err := json.Unmarshal(data, &probe); err != nil {
+		return data
+	}
+	if probe["tool"] != nil || probe["result"] != nil {
+		return data
+	}
+	if probe["summary"] != nil && (probe["workflow_action"] != nil || probe["acceptance_checks"] != nil || probe["acceptance_criteria"] != nil || probe["verdict"] != nil || probe["report"] != nil || probe["memory"] != nil) {
+		wrapped := fmt.Sprintf(`{"result":%s}`, string(data))
+		var testEnv map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(wrapped), &testEnv); err == nil && testEnv["result"] != nil {
+			return []byte(wrapped)
+		}
+	}
+	return data
+}
+
 func extractEnvelopeJSON(raw string) []byte {
 	trimmed := strings.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		return []byte(trimmed)
 	}
 
+	// 0. Strip thinking tags if present
+	trimmed = stripThinkingTags(trimmed)
+
 	var probe map[string]json.RawMessage
 	// 1. Direct unmarshal check
-	if err := json.Unmarshal([]byte(trimmed), &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
-		return []byte(trimmed)
+	candidate := wrapDirectFindingIfApplicable([]byte(trimmed))
+	if err := json.Unmarshal(candidate, &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
+		return candidate
 	}
-	sanitized := sanitizeJSONTrailingCommas(trimmed)
-	if err := json.Unmarshal([]byte(sanitized), &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
-		return []byte(sanitized)
+	sanitized := wrapDirectFindingIfApplicable([]byte(sanitizeJSONTrailingCommas(string(candidate))))
+	if err := json.Unmarshal(sanitized, &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
+		return sanitized
 	}
 
 	// 2. Strip markdown fences if present
@@ -318,52 +466,73 @@ func extractEnvelopeJSON(raw string) []byte {
 		idx := strings.Index(trimmed, fence)
 		if idx >= 0 {
 			after := trimmed[idx+len(fence):]
-			candidate := after
+			cand := after
 			if endIdx := strings.Index(after, "```"); endIdx >= 0 {
-				candidate = after[:endIdx]
+				cand = after[:endIdx]
 			}
-			candidate = strings.TrimSpace(candidate)
-			if strippedCandidate == "" && candidate != "" {
-				strippedCandidate = candidate
+			cand = strings.TrimSpace(cand)
+			if strippedCandidate == "" && cand != "" {
+				strippedCandidate = cand
 			}
-			if err := json.Unmarshal([]byte(candidate), &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
-				return []byte(candidate)
+			wrappedCand := wrapDirectFindingIfApplicable([]byte(cand))
+			if err := json.Unmarshal(wrappedCand, &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
+				return wrappedCand
 			}
-			sanitizedCand := sanitizeJSONTrailingCommas(candidate)
-			if err := json.Unmarshal([]byte(sanitizedCand), &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
-				return []byte(sanitizedCand)
+			sanitizedCand := wrapDirectFindingIfApplicable([]byte(sanitizeJSONTrailingCommas(string(wrappedCand))))
+			if err := json.Unmarshal(sanitizedCand, &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
+				return sanitizedCand
 			}
-			if extracted := extractBracedJSON(candidate); len(extracted) > 0 {
-				return extracted
+			if extracted := extractBracedJSON(cand); len(extracted) > 0 {
+				wrappedExt := wrapDirectFindingIfApplicable(extracted)
+				return wrappedExt
 			}
-			if extracted := extractBracedJSON(sanitizedCand); len(extracted) > 0 {
-				return extracted
+			if extracted := extractBracedJSON(string(sanitizedCand)); len(extracted) > 0 {
+				wrappedExt := wrapDirectFindingIfApplicable(extracted)
+				return wrappedExt
+			}
+			if repaired := repairTruncatedJSON(cand); len(repaired) > 0 {
+				wrappedRep := wrapDirectFindingIfApplicable(repaired)
+				if err := json.Unmarshal(wrappedRep, &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
+					return wrappedRep
+				}
 			}
 		}
 	}
 
-	// 3. Search for balanced JSON object containing "tool" or "result"
+	// 3. Search for balanced JSON object containing "tool", "result", or direct finding fields
 	if extracted := extractBracedJSON(trimmed); len(extracted) > 0 {
-		return extracted
+		return wrapDirectFindingIfApplicable(extracted)
 	}
-	if extracted := extractBracedJSON(sanitized); len(extracted) > 0 {
-		return extracted
+	if extracted := extractBracedJSON(string(sanitized)); len(extracted) > 0 {
+		return wrapDirectFindingIfApplicable(extracted)
 	}
 
-	// 4. If we stripped a markdown fence, return stripped candidate to prevent backtick '`' syntax error
+	// 4. Auto-repair truncated JSON
+	targetForRepair := trimmed
 	if strippedCandidate != "" {
-		sanitizedCand := sanitizeJSONTrailingCommas(strippedCandidate)
-		if err := json.Unmarshal([]byte(sanitizedCand), &probe); err == nil {
-			return []byte(sanitizedCand)
+		targetForRepair = strippedCandidate
+	}
+	if repaired := repairTruncatedJSON(targetForRepair); len(repaired) > 0 {
+		wrappedRep := wrapDirectFindingIfApplicable(repaired)
+		if err := json.Unmarshal(wrappedRep, &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
+			return wrappedRep
 		}
-		return []byte(sanitizedCand)
 	}
 
-	return []byte(sanitized)
+	// 5. If we stripped a markdown fence, return stripped candidate to prevent backtick '`' syntax error
+	if strippedCandidate != "" {
+		sanitizedCand := wrapDirectFindingIfApplicable([]byte(sanitizeJSONTrailingCommas(strippedCandidate)))
+		if err := json.Unmarshal(sanitizedCand, &probe); err == nil {
+			return sanitizedCand
+		}
+		return sanitizedCand
+	}
+
+	return sanitized
 }
 
 func extractBracedJSON(text string) []byte {
-	targets := []string{`"tool"`, `"result"`}
+	targets := []string{`"tool"`, `"result"`, `"workflow_action"`, `"acceptance_checks"`}
 	var probe map[string]json.RawMessage
 
 	for _, target := range targets {
@@ -401,21 +570,23 @@ func extractBracedJSON(text string) []byte {
 							depth--
 							if depth == 0 {
 								candidate := strings.TrimSpace(text[start : i+1])
-								if err := json.Unmarshal([]byte(candidate), &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
-									return []byte(candidate)
+								wrapped := wrapDirectFindingIfApplicable([]byte(candidate))
+								if err := json.Unmarshal(wrapped, &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
+									return wrapped
 								}
-								sanitizedCand := sanitizeJSONTrailingCommas(candidate)
-								if err := json.Unmarshal([]byte(sanitizedCand), &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
-									return []byte(sanitizedCand)
+								sanitizedCand := wrapDirectFindingIfApplicable([]byte(sanitizeJSONTrailingCommas(string(wrapped))))
+								if err := json.Unmarshal(sanitizedCand, &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
+									return sanitizedCand
 								}
 								if strings.HasPrefix(candidate, "{{") && strings.HasSuffix(candidate, "}}") {
 									inner := strings.TrimSpace(candidate[1 : len(candidate)-1])
-									if err := json.Unmarshal([]byte(inner), &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
-										return []byte(inner)
+									wrappedInner := wrapDirectFindingIfApplicable([]byte(inner))
+									if err := json.Unmarshal(wrappedInner, &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
+										return wrappedInner
 									}
-									sanitizedInner := sanitizeJSONTrailingCommas(inner)
-									if err := json.Unmarshal([]byte(sanitizedInner), &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
-										return []byte(sanitizedInner)
+									sanitizedInner := wrapDirectFindingIfApplicable([]byte(sanitizeJSONTrailingCommas(string(wrappedInner))))
+									if err := json.Unmarshal(sanitizedInner, &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
+										return sanitizedInner
 									}
 								}
 							}
@@ -531,12 +702,17 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 			if err != nil {
 				correction += " Decoder error: " + err.Error()
 			}
-			if t.Kind == "squad" && (t.Squad == nil || t.Squad.Acceptance == nil || len(t.Squad.Acceptance.Criteria) == 0) {
-				correction += "\n【首轮 plan 格式提示】请直接返回单个合法 JSON 对象，严禁保留多余说明文字或在最后一项末尾使用多余逗号。参考示例:\n" +
-					`{"result":{"summary":"制定验收标准","workflow_action":"plan","acceptance_criteria":[{"id":"C1","description":"具体目标","verification":"验证方法"}],"memory":"规划中"}}`
+			if t.Kind == "squad" {
+				if t.Squad == nil || t.Squad.Acceptance == nil || len(t.Squad.Acceptance.Criteria) == 0 {
+					correction += "\n【首轮 plan 格式提示】请直接返回单个合法 JSON 对象，严禁保留多余说明文字或在最后一项末尾使用多余逗号。参考示例:\n" +
+						`{"result":{"summary":"制定验收标准","workflow_action":"plan","acceptance_criteria":[{"id":"C1","description":"具体目标","verification":"验证方法"}],"memory":"规划中"}}`
+				} else {
+					correction += "\n【小队复核阶段格式提示】请直接返回包含 'result' 外层的合法 JSON 对象，若报告较长请注意控制篇幅避免截断。参考示例:\n" +
+						`{"result":{"summary":"复核总结","workflow_action":"complete","acceptance_checks":[{"criterion_id":"C1","status":"passed","reason":"验证通过","evidence_issue_ids":["<stage_id>"]}],"report":"交付与复核详情","memory":"完成复核"}}`
+				}
 			}
 			if incremental {
-				prompt = correction
+				prompt = "Previous response was not valid JSON or was truncated. Please correct and return valid JSON:\n" + correction
 				contextBytes += len(prompt)
 			} else {
 				prompt += "\n" + correction

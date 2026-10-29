@@ -513,3 +513,61 @@ func TestPreMaterializationProgressAndHeartbeat(t *testing.T) {
 		t.Fatalf("expected slice readiness confirmation, got: %q", output)
 	}
 }
+
+func TestDiagnosisClient_InheritsConfiguredMaxTokens(t *testing.T) {
+	tempDir := t.TempDir()
+	var receivedMaxTokens int
+	mockServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			var body struct {
+				MaxTokens int `json:"max_tokens"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			receivedMaxTokens = body.MaxTokens
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"{\\\"result\\\":{\\\"summary\\\":\\\"done\\\",\\\"memory\\\":\\\"ok\\\"}}\"}}]}\n\ndata: [DONE]\n\n"))
+			return
+		}
+		// heartbeat or other rpc calls
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	}))
+	defer mockServer.Close()
+
+	client := &Client{
+		ManagerURL: mockServer.URL,
+		Token:      "test-token",
+		WorkDir:    tempDir,
+		Executors: []Executor{
+			{
+				ID:   "api-custom",
+				Kind: "api",
+				Model: model.AIConfig{
+					Provider:      "openai",
+					BaseURL:       mockServer.URL,
+					Model:         "gpt-test",
+					ContextWindow: 65536,
+					MaxTokens:     16384,
+				},
+			},
+		},
+	}
+
+	task := diagnosis.Task{
+		JobID: "job-mt",
+		Run:   model.DiagnosisRun{ID: "run-mt", StartedAt: time.Now(), Deadline: time.Now().Add(time.Minute)},
+		Issue: model.DiagnosisIssue{ID: "issue-mt", Title: "MaxTokens Test"},
+		Agent: model.DiagnosisAgent{ID: "agent-mt", ExecutorID: "api-custom", Instructions: "test"},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	client.execute(ctx, task)
+
+	if receivedMaxTokens != 16384 {
+		t.Fatalf("expected model to receive configured MaxTokens 16384, got %d", receivedMaxTokens)
+	}
+}

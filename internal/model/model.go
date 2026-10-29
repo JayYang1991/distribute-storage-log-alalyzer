@@ -1982,15 +1982,28 @@ func (c *AIConfig) IsArchiveCopilotBtnVisible() bool {
 	return true
 }
 
+const (
+	MinTokenLimit    = 1024
+	MaxContextWindow = 1048576 // 1M (1024 * 1024) Tokens
+	MaxOutputTokens  = 1048576 // 1M (1024 * 1024) Tokens
+)
+
 // ValidateContextWindows rejects invalid limits before persisting/probing profiles.
 func (c *AIConfig) ValidateContextWindows() error {
-	valid := func(n int) bool { return n == 0 || (n >= 1024 && n <= 1<<30) }
-	if !valid(c.ContextWindow) {
-		return fmt.Errorf("上下文总上限必须为 0 (自动获取) 或 1024~1073741824 Token")
+	validContext := func(n int) bool { return n == 0 || (n >= MinTokenLimit && n <= MaxContextWindow) }
+	validMaxTokens := func(n int) bool { return n == 0 || (n >= MinTokenLimit && n <= MaxOutputTokens) }
+	if !validContext(c.ContextWindow) {
+		return fmt.Errorf("上下文总上限必须为 0 (自动获取) 或 1024~1048576 (1M) Token")
+	}
+	if !validMaxTokens(c.MaxTokens) {
+		return fmt.Errorf("最大输出 Token 上限必须为 0 或 1024~1048576 (1M) Token")
 	}
 	for _, profile := range c.Models {
-		if !valid(profile.ContextWindow) {
-			return fmt.Errorf("模型档案的上下文总上限无效")
+		if !validContext(profile.ContextWindow) {
+			return fmt.Errorf("模型档案的上下文总上限必须为 0 (自动获取) 或 1024~1048576 (1M) Token")
+		}
+		if !validMaxTokens(profile.MaxTokens) {
+			return fmt.Errorf("模型档案的最大输出 Token 上限必须为 0 或 1024~1048576 (1M) Token")
 		}
 	}
 	return nil
