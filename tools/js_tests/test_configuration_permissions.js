@@ -29,6 +29,7 @@ async function run() {
   app.initConfigurationPermissions();
   assert.equal(write.disabled, true); assert.equal(upgrade.disabled, true);
   assert.ok(form.children.every(node => node.disabled));
+  assert.equal(form.attributes['aria-disabled'], 'false', 'read-only forms must not semantically disable Cancel or Close descendants');
   const dynamic = new Element('button', 'category:manage'); dynamic.nodeType = 1;
   observed([{addedNodes: [dynamic]}]); assert.equal(dynamic.disabled, true, 'newly rendered controls must remain read-only');
   await assert.rejects(app.api('/api/categories', 'POST', {name: 'blocked'}), /变更权限/);

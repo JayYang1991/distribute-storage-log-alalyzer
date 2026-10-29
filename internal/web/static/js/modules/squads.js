@@ -54,7 +54,6 @@
           if (["in_progress", "blocked"].includes(job.status)) actions.append(button("停止任务", () => this.manageGlobalSquadTask(job, "stop")));
           actions.append(button("删除任务", () => this.manageGlobalSquadTask(job, "delete")));
         }
-        actions.children[actions.children.length - 1].disabled = !(this.hasPermission?.("diagnosis:manage") || this.currentUser?.role === "admin");
         card.append(actions); list.append(card);
       });
       el("global-squad-page").textContent = `第 ${this.globalSquadPage + 1} / ${pages} 页 · 筛选后 ${jobs.length} 个任务`;

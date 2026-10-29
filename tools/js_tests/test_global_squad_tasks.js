@@ -22,6 +22,8 @@ async function run() {
   assert.equal(list.children[0].children[0].textContent, '<script>alert(1)</script>', 'titles must be rendered as text');
   assert.deepEqual(labels(list.children[0]), ['查看看板与结果', '停止任务', '删除任务']);
   assert.deepEqual(labels(list.children[1]), ['查看看板与结果']);
+  assert.ok(list.children[0].children.at(-1).children.every(node => !node.disabled), 'task creators retain view/stop/delete without configuration grants');
+  assert.ok(list.children[1].children.at(-1).children.every(node => !node.disabled), 'global task viewing never requires configuration grants');
   app.changeGlobalSquadPage(4); assert.equal(list.children.length, 5);
   nodes.get('global-squad-status').value = 'done'; app.renderGlobalSquadTasks();
   assert.equal(app.globalSquadPage, 0); assert.ok(list.children.every(card => !labels(card).includes('停止任务')));

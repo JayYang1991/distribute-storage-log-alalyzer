@@ -29,7 +29,9 @@
       if (root.matches?.("[data-config-permission]")) nodes.push(root);
       nodes.forEach(node => {
         const allowed = this.hasConfigurationPermission(node.dataset.configPermission);
-        node.setAttribute("aria-disabled", String(!allowed));
+        // A disabled form ancestor also disables its Cancel controls for assistive
+        // technology. Lock only editable fields and submit buttons below it.
+        node.setAttribute("aria-disabled", String(!allowed && !node.matches("form")));
         const lock = control => {
           if (!allowed) {
             if (!control.dataset.permissionLocked) control.dataset.permissionWasDisabled = String(control.disabled);
