@@ -5744,3 +5744,21 @@ th.sortable-th.sorted-desc .sort-indicator {
 .ma-design-process summary { cursor: pointer; padding: 6px 0; overflow-wrap: anywhere; }
 .ma-design-process .ma-design-step { margin-top: 10px; padding: 8px; border: 1px solid var(--border-color, #40516a); border-radius: 6px; }
 .ma-design-process pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 24rem; overflow: auto; padding: 10px; font-size: 12px; background: rgba(0, 0, 0, .12); }
+
+/* AI center follows the shared segmented navigation and card hierarchy. */
+.ai-model-card { margin-bottom: 16px; }
+.ai-center-header { flex-wrap: wrap; gap: 12px; }
+.ai-center-header .ma-hint { margin-bottom: 0; }
+.ai-admin-navigation { border-bottom: 1px solid var(--border-color); padding-bottom: 12px; }
+.ai-runtime-settings { border-top: 1px solid var(--border-color); margin-top: 20px; }
+.ai-runtime-settings > summary { cursor: pointer; padding: 16px 0; color: var(--text-secondary); font-size: 13px; }
+.ai-runtime-settings > .card-body { padding: 0 0 4px; }
+#pane-ai-center .card-header { flex-wrap: wrap; gap: 12px; }
+#pane-ai-center .card-header > div { flex-wrap: wrap; min-width: 0; }
+#pane-ai-center .table-responsive { max-width: 100%; }
+#pane-ai-center .table-responsive > table { min-width: 640px; }
+@media (max-width: 640px) {
+  #pane-ai-center .card-body { padding: 14px; }
+  #pane-ai-center .ma-form-grid { grid-template-columns: minmax(0, 1fr); }
+  #pane-ai-center #input-know-filter { width: 100% !important; }
+}

@@ -2888,7 +2888,7 @@
         this.multiAgentConfig.squads ||= []; this.multiAgentConfig.skills ||= []; this.multiAgentConfig.agents ||= []; this.multiAgentConfig.bindings ||= [];
         el("ma-admin-message").textContent = "";
         this.renderMultiAgentConfig();
-        this.switchMultiAgentAdminTab("agents");
+        this.switchMultiAgentAdminTab(this.activeMultiAgentAdminTab || "agents");
         this.closeMultiAgentExpertEditor();
         await this.refreshMultiAgentRuntimes();
       } catch (error) { this.showNotification(error.message, "danger"); }
@@ -2900,6 +2900,8 @@
           return this.switchAICenterSubTab("runtimes");
         }
       }
+      if (!["agents", "squads", "skills", "bindings"].includes(tab)) tab = "agents";
+      this.activeMultiAgentAdminTab = tab;
       clearTimeout(this.squadTaskTimer);
       if (tab === "squads" && this.multiAgentConfig && typeof this.renderAgentSquads === "function") this.renderAgentSquads();
       if (tab === "agents" && this.multiAgentConfig) this.renderMultiAgentExpertList();

@@ -57,6 +57,31 @@ function browser() {
 }
 
 async function run() {
+  // Returning from environment/model settings must preserve the user's category.
+  const navigation = browser();
+  await navigation.app.openMultiAgentAdmin();
+  navigation.app.loadSquadTasks = () => {};
+  navigation.app.populateSquadTaskArchives = () => {};
+  for (const selected of ["skills", "bindings", "squads"]) {
+    navigation.app.switchMultiAgentAdminTab(selected);
+    navigation.app.switchAICenterSubTab("ai-knowledge");
+    await navigation.app.switchAICenterSubTab("multi-agent-admin");
+    assert.equal(navigation.app.activeMultiAgentAdminTab, selected);
+    for (const name of ["agents", "skills", "bindings", "squads"]) {
+      assert.equal(navigation.get("ma-panel-" + name).hidden, name !== selected);
+      assert.equal(navigation.get("ma-tab-" + name).attributes["aria-selected"], String(name === selected));
+    }
+    assert.equal(navigation.get("ai-subtab-btn-multi-agent-admin").attributes["aria-selected"], "true");
+    assert.equal(navigation.get("ai-subtab-btn-ai-knowledge").attributes["aria-selected"], "false");
+  }
+  navigation.app.switchMultiAgentAdminTab("unknown");
+  assert.equal(navigation.get("ma-panel-agents").hidden, false, "invalid category must not leave an empty page");
+  assert(navigation.html.indexOf('id="ma-runtimes"') < navigation.html.indexOf('id="agent-cli-template-settings"'), "environment list takes precedence over advanced JSON settings");
+  assert.match(navigation.html, /<details[^>]*id="agent-cli-template-settings"[^>]*>\s*<summary>/);
+  assert(!navigation.html.match(/<details[^>]*id="agent-cli-template-settings"[^>]*\bopen\b/), "advanced settings are initially collapsed");
+  const agentSection = navigation.html.split('id="rules-view-multi-agent-admin"')[1].split('id="rules-view-runtimes"')[0];
+  assert(!agentSection.includes('openAgentCliDownloadModal'), "client deployment belongs to execution environments");
+  assert(!navigation.html.includes('id="btn-know-tab-glossary"'), "a single glossary must not masquerade as a nested navigation tab");
   const template = browser();
   let savedTemplate = {state_dir: "custom-state", default_executor: "opencode", executors: [{id: "opencode", kind: "opencode", command: "opencode"}]};
   template.app.api = async (url, options) => {

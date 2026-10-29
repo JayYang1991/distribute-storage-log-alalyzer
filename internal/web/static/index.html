@@ -897,48 +897,32 @@
         <!-- 6. AI 与 Agent 中心 Tab (新建分组) -->
         <section class="tab-pane" id="pane-ai-center" style="display: none;">
           <!-- AI 与 Agent 中心 顶部分段子导航 -->
-          <div class="ai-center-subtab-bar" style="display: flex; gap: 8px; margin-bottom: 16px; border-bottom: 1px solid var(--border-color); padding-bottom: 10px; flex-wrap: wrap; align-items: center;">
-            <button type="button" id="ai-subtab-btn-ai-knowledge" class="btn btn-sm btn-primary ai-center-subtab-btn" onclick="app.switchAICenterSubTab('ai-knowledge')">
+          <div class="ai-center-subtab-bar" role="tablist" aria-label="AI 与 Agent 中心分类" style="display: flex; gap: 8px; margin-bottom: 16px; border-bottom: 1px solid var(--border-color); padding-bottom: 10px; flex-wrap: wrap; align-items: center;">
+            <button type="button" id="ai-subtab-btn-ai-knowledge" role="tab" aria-selected="true" aria-controls="rules-view-ai-knowledge" class="btn btn-sm btn-primary ai-center-subtab-btn" onclick="app.switchAICenterSubTab('ai-knowledge')">
               🤖 AI 模型与知识配置
             </button>
-            <button type="button" id="ai-subtab-btn-multi-agent-admin" class="btn btn-sm btn-secondary ai-center-subtab-btn" onclick="app.switchAICenterSubTab('multi-agent-admin')">
-              ⚙️ Agent 专家配置
+            <button type="button" id="ai-subtab-btn-multi-agent-admin" role="tab" aria-selected="false" aria-controls="rules-view-multi-agent-admin" class="btn btn-sm btn-secondary ai-center-subtab-btn" onclick="app.switchAICenterSubTab('multi-agent-admin')">
+              ⚙️ Agent 与协作
             </button>
-            <button type="button" id="ai-subtab-btn-runtimes" class="btn btn-sm btn-secondary ai-center-subtab-btn" onclick="app.switchAICenterSubTab('runtimes')">
+            <button type="button" id="ai-subtab-btn-runtimes" role="tab" aria-selected="false" aria-controls="rules-view-runtimes" class="btn btn-sm btn-secondary ai-center-subtab-btn" onclick="app.switchAICenterSubTab('runtimes')">
               🖥️ 执行环境
             </button>
           </div>
 
         <!-- 子视图 5: AI 大模型增强根因分析 (RCA) 与企业专有知识库 -->
-        <div id="rules-view-ai-knowledge" class="ai-center-subview" style="display: block;">
-          <div class="stats-grid" style="margin-bottom: 20px;">
-            <div class="stat-card" style="border-left: 4px solid #38bdf8;">
-              <div class="stat-icon blue">📖</div>
-              <div>
-                <div class="stat-label">专有术语词典 (Glossary)</div>
-                <div class="stat-val"><span id="badge-know-count-glossary">0</span> <span style="font-size: 14px; font-weight: normal; color: var(--text-muted);">项定义</span></div>
-              </div>
-            </div>
-            <div class="stat-card" style="border-left: 4px solid #a855f7;">
-              <div class="stat-icon purple">🤖</div>
-              <div>
-                <div class="stat-label">AI 深度推演智能模型</div>
-                <div style="display: flex; align-items: center; gap: 8px; margin-top: 4px;">
-                  <button class="btn btn-primary btn-sm btn-ai-sparkle" onclick="app.openAIConfigModal();">⚙️ AI 模型配置与测试</button>
-                </div>
-              </div>
+        <div id="rules-view-ai-knowledge" role="tabpanel" aria-labelledby="ai-subtab-btn-ai-knowledge" class="ai-center-subview" style="display: block;">
+          <div class="card ai-model-card">
+            <div class="card-header ai-center-header">
+              <div><h3 class="card-title">🤖 当前账号的 AI 模型</h3><p class="ma-hint">设置当前账号使用的模型与连接参数，并测试可用性。</p></div>
+              <button class="btn btn-primary btn-sm" onclick="app.openAIConfigModal()">配置与测试模型</button>
             </div>
           </div>
 
           <div class="card">
             <div class="card-header" style="flex-wrap: wrap; gap: 12px; justify-content: space-between;">
-              <div class="kb-tab-bar" style="display: flex; gap: 8px;">
-                <button type="button" class="btn btn-sm btn-primary" id="btn-know-tab-glossary" onclick="app.switchKnowledgeTab('glossary')">
-                  📖 专有术语词典 (<span id="badge-know-count-glossary-tab">0</span>)
-                </button>
-              </div>
+              <h3 class="card-title">📖 专有术语词典 <span class="badge" id="badge-know-count-glossary">0</span></h3>
               <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-                <input type="text" id="input-know-filter" class="form-control form-control-sm" style="width: 220px; font-size: 12px;" placeholder="🔍 检索当前知识库..." oninput="app.filterKnowledgeContent(this.value)" />
+                <input type="text" id="input-know-filter" class="form-control form-control-sm" style="width: 220px; font-size: 12px;" aria-label="检索专有术语词典" placeholder="检索术语或释义..." oninput="app.filterKnowledgeContent(this.value)" />
                 <button class="btn btn-secondary btn-sm" onclick="app.exportAIGlossary()" title="导出术语词典为 CSV 格式 (支持 Excel 打开)">📥 导出词典</button>
                 <button class="btn btn-secondary btn-sm" onclick="app.triggerGlossaryFileImport()" title="批量导入 CSV/JSON 格式术语词典 (智能去重)">📤 批量导入</button>
                 <input type="file" id="input-glossary-import-file" style="display: none;" accept=".csv,.json" onchange="app.handleGlossaryFileImport(event)" />
@@ -949,7 +933,7 @@
               <!-- Tab 1: 专有术语词典 -->
               <div id="know-pane-glossary" style="display: block;">
                 <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 14px; line-height: 1.6; background: rgba(56, 189, 248, 0.06); border: 1px solid rgba(56, 189, 248, 0.2); border-radius: var(--radius-sm); padding: 10px 14px;">
-                  💡 <strong>专有术语动态注入机制：</strong>动态扫描日志异常并提取释义与连锁影响注入 Prompt，消除大模型专业壁垒与词意幻觉。
+                  补充业务术语、缩写和异常影响，帮助 AI 理解日志中的专业含义。
                 </div>
                 <div class="table-responsive" style="border: 1px solid var(--border-color); border-radius: var(--radius-sm);">
                   <table id="table-ai-glossary" style="width: 100%; font-size: 12px;">
@@ -971,18 +955,15 @@
           </div>
         </div>
 
-        <div class="ai-center-subview ma-workbench" id="rules-view-multi-agent-admin" style="display: none;">
+        <div class="ai-center-subview ma-workbench" id="rules-view-multi-agent-admin" role="tabpanel" aria-labelledby="ai-subtab-btn-multi-agent-admin" style="display: none;">
           <div class="card">
             <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
-              <h3 class="card-title" style="margin: 0;">⚙️ 多 Agent 专家配置</h3>
-              <button class="btn btn-primary btn-sm" onclick="app.openAgentCliDownloadModal()" style="background: linear-gradient(135deg, #0ea5e9, #6366f1); border: none; color: #fff; display: inline-flex; align-items: center; gap: 6px;">
-                <span>📥 下载客户端与部署指导</span>
-              </button>
+              <h3 class="card-title" style="margin: 0;">⚙️ Agent 与协作</h3>
             </div>
             <div class="card-body ma-body">
-              <p class="ma-hint">配置 Agent 专家、共享技能与协作小队。小队支持通用协作与专业日志诊断两类工作流模式；远程客户端可承载多个不同角色的 Agent。</p>
+              <p class="ma-hint">先创建 Agent，再为其添加技能、组建小队或分配日志组件。远程执行所需的客户端在“执行环境”中管理。</p>
               <fieldset id="ma-config-fields" class="ma-config-fields">
-              <div class="ma-toolbar" role="tablist" aria-label="Agent 配置分类">
+              <div class="ma-toolbar ai-admin-navigation" role="tablist" aria-label="Agent 与协作分类">
                 <button class="btn btn-primary btn-sm ma-admin-tab" id="ma-tab-agents" role="tab" aria-selected="true" aria-controls="ma-panel-agents" onclick="app.switchMultiAgentAdminTab('agents')">Agent 专家 <span id="ma-agent-count">0</span></button>
                 <button class="btn btn-secondary btn-sm ma-admin-tab" id="ma-tab-squads" role="tab" aria-selected="false" aria-controls="ma-panel-squads" onclick="app.switchMultiAgentAdminTab('squads')">小队与任务</button>
                 <button class="btn btn-secondary btn-sm ma-admin-tab" id="ma-tab-skills" role="tab" aria-selected="false" aria-controls="ma-panel-skills" onclick="app.switchMultiAgentAdminTab('skills')">共享技能库</button>
@@ -1226,12 +1207,14 @@
         </div>
 
         <!-- 子视图 3: 远程执行环境与客户端管理 -->
-        <div class="ai-center-subview ma-workbench" id="rules-view-runtimes" style="display: none;">
-              <section id="ma-panel-runtimes" role="tabpanel" aria-labelledby="ai-subtab-btn-runtimes">
-                <div class="card"><div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;"><h4 class="card-title" style="margin: 0;">🖥️ 远程执行环境与客户端</h4><div style="display: flex; gap: 8px; align-items: center;"><button class="btn btn-primary btn-sm" onclick="app.openAgentCliDownloadModal()" style="background: linear-gradient(135deg, #0ea5e9, #6366f1); border: none; color: #fff;">📥 下载 Agent 客户端</button><button class="btn btn-secondary btn-sm" onclick="app.refreshMultiAgentRuntimes()">🔄 刷新环境</button></div></div><div class="card-body">
+        <div class="ai-center-subview ma-workbench" id="rules-view-runtimes" role="tabpanel" aria-labelledby="ai-subtab-btn-runtimes" style="display: none;">
+              <section id="ma-panel-runtimes" aria-label="远程执行环境与客户端">
+                <div class="card"><div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;"><h4 class="card-title" style="margin: 0;">🖥️ 远程执行环境与客户端</h4><div style="display: flex; gap: 8px; align-items: center;"><button class="btn btn-primary btn-sm" onclick="app.openAgentCliDownloadModal()">📥 下载 Agent 客户端</button><button class="btn btn-secondary btn-sm" onclick="app.refreshMultiAgentRuntimes()">🔄 刷新环境</button></div></div><div class="card-body">
                   <p class="ma-hint">一个 agent-cli 客户端对应一个执行环境，客户端上报 Codex、Claude Code、OpenCode 或 API 执行器。客户端直接连接 Manager 即可自动发起注册，管理员点击【批准】后系统自动签发 Token，并由客户端自动保存至配置文件。</p>
-                  <div class="card" style="margin-bottom:16px;">
-                    <div class="card-header"><h4 class="card-title">客户端下载配置</h4></div>
+                  <p id="ma-runtime-message" role="status"></p>
+                  <div class="table-responsive"><table><thead><tr><th>环境名称 / ID</th><th>批准与连接状态</th><th>已注册执行器</th><th>操作</th></tr></thead><tbody id="ma-runtimes"></tbody></table></div>
+                  <details class="ai-runtime-settings" id="agent-cli-template-settings">
+                    <summary>客户端下载配置（高级设置）</summary>
                     <div class="card-body">
                       <p class="ma-hint">管理员可编辑下载窗口展示的共享 config.json 模板，保存后对后续下载生效。manager_url 根据下载页面地址自动生成，无需填写。已有客户端配置不会随模板修改而更新。</p>
                       <label for="agent-cli-config-editor">配置内容（JSON）</label>
@@ -1239,9 +1222,7 @@
                       <button id="agent-cli-config-save" class="btn btn-primary btn-sm" hidden onclick="app.saveAgentCliConfigSettings()">保存客户端下载配置</button>
                       <p id="agent-cli-config-message" role="status"></p>
                     </div>
-                  </div>
-                  <p id="ma-runtime-message" role="status"></p>
-                  <div class="table-responsive"><table><thead><tr><th>环境名称 / ID</th><th>批准与连接状态</th><th>已注册执行器</th><th>操作</th></tr></thead><tbody id="ma-runtimes"></tbody></table></div>
+                  </details>
                 </div></div>
               </section>
         </div>
@@ -3468,7 +3449,7 @@
                 🎉 步骤 5：在 Manager 界面确认连接
               </div>
               <div style="font-size: 12px; color: var(--text-primary);">
-                客户端启动后会自动向 Manager 发起心跳注册。您可以在本系统的 <strong>“⚙️ Agent 专家配置” -&gt; “执行环境”</strong> 列表中看到该客户端，状态变为绿色 <span class="badge" style="background: #10b981; color: #fff;">已连接</span>，且会自动汇总其上报的全部本地 Agent 执行器。
+                客户端启动后会自动向 Manager 发起心跳注册。您可以在本系统的 <strong>“AI 与 Agent 中心” -&gt; “执行环境”</strong> 列表中看到该客户端，状态变为绿色 <span class="badge" style="background: #10b981; color: #fff;">已连接</span>，且会自动汇总其上报的全部本地 Agent 执行器。
               </div>
             </div>
 

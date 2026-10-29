@@ -68,6 +68,7 @@
       if (btn) {
         btn.classList.toggle('btn-primary', t === tabId);
         btn.classList.toggle('btn-secondary', t !== tabId);
+        btn.setAttribute('aria-selected', String(t === tabId));
       }
       const view = document.getElementById(`rules-view-${t}`);
       if (view) {
