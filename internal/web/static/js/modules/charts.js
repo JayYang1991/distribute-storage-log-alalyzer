@@ -49,8 +49,8 @@
     this.chartScripts.forEach(r => {
       const tr = document.createElement("tr");
       const enabledBadge = r.enabled
-        ? `<span class="badge badge-success" style="cursor: pointer;" onclick="app.toggleChartScript('${r.id}', false)" title="点击快速禁用">已启用</span>`
-        : `<span class="badge badge-muted" style="cursor: pointer;" onclick="app.toggleChartScript('${r.id}', true)" title="点击快速启用">已禁用</span>`;
+        ? `<span data-config-permission="chart_script:manage" class="badge badge-success" style="cursor: pointer;" onclick="app.toggleChartScript('${r.id}', false)" title="点击快速禁用">已启用</span>`
+        : `<span data-config-permission="chart_script:manage" class="badge badge-muted" style="cursor: pointer;" onclick="app.toggleChartScript('${r.id}', true)" title="点击快速启用">已禁用</span>`;
 
       const compareBadge = r.enable_compare
         ? `<span class="badge badge-warning" style="font-size: 10px; margin-left: 4px;" title="该解析器已开启跨节点共图对比">🔥 共图开启</span>`
@@ -79,13 +79,11 @@
         <td style="max-width: 260px; font-size: 12px; color: var(--text-muted);">${this.escape(r.description || "-")}</td>
         <td><div style="display: flex; align-items: center; gap: 4px; flex-wrap: wrap;">${enabledBadge} ${compareBadge} ${originBadge}</div></td>
         <td>
-          ${this.currentUser?.role === "admin" ? `
-            <div style="display: flex; gap: 6px; flex-wrap: wrap;">
-              <button class="btn btn-secondary btn-sm" onclick="app.openEditChartScriptModal('${r.id}')">编辑</button>
-              ${r.is_builtin && r.is_user_customized ? `<button class="btn btn-warning btn-sm" onclick="app.resetChartScriptToDefault('${r.id}')" title="重置回官方最新出厂配置">重置出厂</button>` : ''}
-              ${!r.is_builtin ? `<button class="btn btn-danger btn-sm" onclick="app.deleteChartScript('${r.id}')">删除</button>` : ''}
+          <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+              <button class="btn btn-secondary btn-sm" onclick="app.openEditChartScriptModal('${r.id}')">查看 / 编辑</button>
+              ${r.is_builtin && r.is_user_customized ? `<button class="btn btn-warning btn-sm" data-config-permission="chart_script:manage" onclick="app.resetChartScriptToDefault('${r.id}')" title="重置回官方最新出厂配置">重置出厂</button>` : ''}
+              ${!r.is_builtin ? `<button data-config-permission="chart_script:manage" class="btn btn-danger btn-sm" onclick="app.deleteChartScript('${r.id}')">删除</button>` : ''}
             </div>
-          ` : '-'}
         </td>
       `;
       tbody.appendChild(tr);

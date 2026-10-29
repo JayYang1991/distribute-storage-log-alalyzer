@@ -816,19 +816,20 @@ const app = {
     if (!this.currentUser) return false;
     if (this.currentUser.role === "admin") return true;
     const perms = this.currentUser.permissions || [];
-    return perms.includes(perm) || perms.includes("*");
+    const views = ["rule:view", "noise:view"];
+    return (this.currentUser.role === "user" && !this.currentUser.is_api_token && views.includes(perm)) || perms.includes(perm) || perms.includes("*");
   },
 
   updateUserUI() {
     if (!this.currentUser) return;
     const isAdmin = this.currentUser.role === "admin";
-    const hasRulePerm = isAdmin || (this.currentUser.permissions && this.currentUser.permissions.some(p => p.startsWith("rule:")));
-    const hasAuditPerm = isAdmin || this.hasPermission("audit:view") || this.hasPermission("upgrade:view");
+    const hasRulePerm = this.hasPermission("rule:view");
+    const hasAuditPerm = isAdmin;
     document.querySelectorAll(".rules-subtab-btn").forEach(button => {
       button.hidden = !hasRulePerm;
     });
     document.querySelectorAll(".ai-center-subtab-btn").forEach(button => {
-      button.hidden = !isAdmin;
+      button.hidden = false;
     });
 
     document.getElementById("user-name").innerText = this.currentUser.username;
@@ -890,21 +891,22 @@ const app = {
     const btnNoiseDisableAll = document.getElementById("btn-noise-disable-all");
     if (btnNoiseDisableAll) btnNoiseDisableAll.style.display = canEditNoise ? "inline-block" : "none";
     const btnNoiseImport = document.getElementById("btn-noise-import");
-    if (btnNoiseImport) btnNoiseImport.style.display = isAdmin ? "inline-block" : "none";
+    if (btnNoiseImport) btnNoiseImport.style.display = this.hasPermission("noise:add") ? "inline-block" : "none";
 
     const btnRetention = document.getElementById("btn-retention-settings");
-    if (btnRetention) btnRetention.style.display = isAdmin ? "inline-block" : "none";
+    if (btnRetention) btnRetention.style.display = "inline-block";
+    this.initConfigurationPermissions?.();
 
     // 4. 路由隔离与默认着陆页：
-    const allowedUserTabs = ["archives", "search", "diff"];
+    const allowedUserTabs = ["dashboard", "archives", "search", "diff", "ai-center", "squad-tasks"];
     allowedUserTabs.push("rules"); // All users can view their diagnosis tasks; sub-tabs enforce configuration permissions.
     if (hasAuditPerm) allowedUserTabs.push("audit");
     if (!isAdmin && !allowedUserTabs.includes(this.activeTab)) {
       this.switchTab("archives");
     } else if (this.activeTab === "rules" && !hasRulePerm) {
       this.switchRulesSubTab("service-categories");
-    } else if (this.activeTab === "ai-center" && !isAdmin) {
-      this.switchTab("archives");
+    } else if (this.activeTab === "ai-center") {
+      this.switchAICenterSubTab(this.activeAICenterSubTab || "ai-knowledge");
     } else if (isAdmin && (!this.activeTab || this.activeTab === "")) {
       this.switchTab("dashboard");
     }
@@ -940,9 +942,9 @@ const app = {
   switchTab(tabName) {
     // 权限守卫：非管理员试图访问管理/配置视图时，强制拦截并保留在日志分析视图
     const isAdmin = this.currentUser ? this.currentUser.role === "admin" : false;
-    const hasRulePerm = isAdmin || (this.currentUser && this.currentUser.permissions && this.currentUser.permissions.some(p => p.startsWith("rule:")));
-    const hasAuditPerm = isAdmin || this.hasPermission("audit:view") || this.hasPermission("upgrade:view");
-    const allowedUserTabs = ["archives", "diff", "squad-tasks"];
+    const hasRulePerm = this.hasPermission("rule:view");
+    const hasAuditPerm = isAdmin;
+    const allowedUserTabs = ["dashboard", "archives", "diff", "squad-tasks", "ai-center"];
     allowedUserTabs.push("rules"); // Task access does not grant access to rule or Agent configuration.
     if (hasAuditPerm) allowedUserTabs.push("audit");
     if (!isAdmin && !allowedUserTabs.includes(tabName)) {
@@ -982,21 +984,21 @@ const app = {
     });
 
     // 切换到对应 tab 触发加载
-    if (tabName === "search") {
+    if (tabName === "dashboard") {
+      this.loadNodes(); this.loadArchives(); this.fetchAlarmSummary();
+    } else if (tabName === "search") {
       this.populateSearchArchiveSelect();
     } else if (tabName === "diff") {
       this.populateDiffArchiveSelects();
-    } else if (tabName === "alarms" && isAdmin) {
+    } else if (tabName === "alarms") {
       this.fetchAlarms();
     } else if (tabName === "rules") {
       if (hasRulePerm) this.loadRules();
-      if (isAdmin) {
-        this.loadNoiseRules();
-        this.loadPreprocessRules();
-        this.loadChartScripts();
-        this.loadExtractScripts();
-        this.loadTools();
-      }
+      this.loadNoiseRules();
+      this.loadPreprocessRules();
+      this.loadChartScripts();
+      this.loadExtractScripts();
+      this.loadTools();
       return this.switchRulesSubTab(this.activeRulesSubTab || 'service-categories');
     } else if (tabName === "squad-tasks") {
       return this.loadGlobalSquadTasks();

@@ -34,8 +34,8 @@ func (s *Server) handleExtractScripts(w http.ResponseWriter, r *http.Request) {
 
 	case http.MethodPost:
 		// 权限防护：只有管理员可配置
-		if currentUser.Role != model.RoleAdmin {
-			http.Error(w, "仅管理员可添加定制解压脚本规则", http.StatusForbidden)
+		if !currentUser.HasPermission(model.PermExtractScriptManage) {
+			http.Error(w, "缺少此模块的配置变更权限", http.StatusForbidden)
 			return
 		}
 
@@ -172,8 +172,8 @@ func (s *Server) handleExtractScriptItem(w http.ResponseWriter, r *http.Request)
 
 	case http.MethodPut:
 		// 权限防护：只有管理员可配置
-		if currentUser.Role != model.RoleAdmin {
-			http.Error(w, "仅管理员可修改定制解压脚本规则", http.StatusForbidden)
+		if !currentUser.HasPermission(model.PermExtractScriptManage) {
+			http.Error(w, "缺少此模块的配置变更权限", http.StatusForbidden)
 			return
 		}
 
@@ -242,8 +242,8 @@ func (s *Server) handleExtractScriptItem(w http.ResponseWriter, r *http.Request)
 
 	case http.MethodDelete:
 		// 权限防护：只有管理员可配置
-		if currentUser.Role != model.RoleAdmin {
-			http.Error(w, "仅管理员可删除定制解压脚本规则", http.StatusForbidden)
+		if !currentUser.HasPermission(model.PermExtractScriptManage) {
+			http.Error(w, "缺少此模块的配置变更权限", http.StatusForbidden)
 			return
 		}
 
@@ -277,8 +277,8 @@ func (s *Server) handleExtractScriptTest(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	if currentUser.Role != model.RoleAdmin {
-		http.Error(w, "仅管理员可测试定制解压脚本规则", http.StatusForbidden)
+	if !currentUser.HasPermission(model.PermExtractScriptManage) {
+		http.Error(w, "缺少此模块的配置变更权限", http.StatusForbidden)
 		return
 	}
 

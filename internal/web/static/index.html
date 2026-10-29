@@ -25,7 +25,7 @@
       </div>
 
       <nav class="nav-menu">
-        <div class="nav-item active" data-tab="dashboard" data-role="admin">
+        <div class="nav-item active" data-tab="dashboard" data-role="all">
           <span class="icon">📊</span>
           <span>概览仪表盘</span>
         </div>
@@ -41,11 +41,11 @@
           <span class="icon">📦</span>
           <span>日志归档与文件</span>
         </div>
-        <div class="nav-item" data-tab="rules" data-role="admin">
+        <div class="nav-item" data-tab="rules" data-role="all">
           <span class="icon">🛡️</span>
           <span>规则与引擎中心</span>
         </div>
-        <div class="nav-item" data-tab="ai-center" id="nav-ai-center" data-role="admin">
+        <div class="nav-item" data-tab="ai-center" id="nav-ai-center" data-role="all">
           <span class="icon">🤖</span>
           <span>AI 与 Agent 中心</span>
         </div>
@@ -165,16 +165,16 @@
               <span class="card-title">🚀 快捷操作与分布式节点接入</span>
             </div>
             <div class="card-body" style="display: flex; gap: 16px; flex-wrap: wrap;">
-              <button class="btn btn-primary" onclick="app.switchTab('nodes'); app.openDeployModal();">
+              <button data-config-permission="admin" class="btn btn-primary" onclick="app.switchTab('nodes'); app.openDeployModal();">
                 ➕ 一键远程安装业务组件 (SSH)
               </button>
-              <button class="btn btn-secondary" onclick="app.openAgentScriptModal();">
+              <button data-config-permission="admin" class="btn btn-secondary" onclick="app.openAgentScriptModal();">
                 📋 查看业务组件离线一键接入脚本
               </button>
               <button class="btn btn-secondary" onclick="app.switchTab('rules');">
                 🛠️ 查看系统故障预设特征库
               </button>
-              <button class="btn btn-primary" onclick="app.openUpgradeModal();">
+              <button data-config-permission="admin" class="btn btn-primary" onclick="app.openUpgradeModal();">
                 ⬆️ 系统在线平滑升级
               </button>
             </div>
@@ -234,10 +234,10 @@
             <div class="card-header">
               <span class="card-title">🖥️ 分布式业务组件节点列表</span>
               <div style="display: flex; gap: 10px;">
-                <button class="btn btn-primary btn-sm" onclick="app.openUpgradeModal();" title="导入新版本安装包执行一键平滑升级">⬆️ 导入安装包升级</button>
+                <button data-config-permission="admin" class="btn btn-primary btn-sm" onclick="app.openUpgradeModal();" title="导入新版本安装包执行一键平滑升级">⬆️ 导入安装包升级</button>
                 <button class="btn btn-secondary btn-sm" onclick="app.downloadDatabaseBackup();" title="在线无锁流式导出当前元数据库 (bbolt) 一致性热快照">📥 导出元数据快照</button>
-                <button class="btn btn-secondary btn-sm" onclick="app.openAgentScriptModal();">📋 离线接入命令</button>
-                <button class="btn btn-primary btn-sm" onclick="app.openDeployModal();">➕ 一键安装业务组件 (SSH)</button>
+                <button data-config-permission="admin" class="btn btn-secondary btn-sm" onclick="app.openAgentScriptModal();">📋 离线接入命令</button>
+                <button data-config-permission="admin" class="btn btn-primary btn-sm" onclick="app.openDeployModal();">➕ 一键安装业务组件 (SSH)</button>
               </div>
             </div>
             <div class="card-body">
@@ -486,7 +486,7 @@
                 </div>
                 <div style="display: flex; gap: 8px; flex-wrap: wrap;">
                   <button class="btn btn-secondary btn-sm" onclick="app.redetectAllArchiveCategories()" title="当新增或调整分类识别特征规则后，一键对历史所有已上传日志包重新执行分类识别">🔄 重新检测全部日志包分类</button>
-                  <button class="btn btn-primary btn-sm" onclick="app.openCreateCategoryModal();">➕ 新建自定义服务分类</button>
+                  <button data-config-permission="category:manage" class="btn btn-primary btn-sm" onclick="app.openCreateCategoryModal();">➕ 新建自定义服务分类</button>
                 </div>
               </div>
               <div class="card-body">
@@ -637,8 +637,8 @@
                 <button type="button" class="btn btn-secondary btn-sm" id="btn-noise-export" onclick="app.exportNoiseRules();" title="一键导出全量误报过滤规则为标准 CSV 文件">📥 导出规则</button>
                 <button type="button" class="btn btn-secondary btn-sm" id="btn-noise-import" onclick="document.getElementById('input-import-noise-file').click();" title="从 CSV 或 JSON 文件批量导入误报抑制规则">📤 批量导入规则</button>
                 <input type="file" id="input-import-noise-file" style="display: none;" accept=".csv,.json" onchange="app.importNoiseRules(event)">
-                <button type="button" class="btn btn-outline-success btn-sm" id="btn-noise-enable-all" onclick="app.toggleAllNoiseRules(true)" title="一键启用所有误报消噪白名单规则">✅ 一键启用所有</button>
-                <button type="button" class="btn btn-outline-warning btn-sm" id="btn-noise-disable-all" onclick="app.toggleAllNoiseRules(false)" title="一键禁用所有误报消噪白名单规则">🚫 一键禁用所有</button>
+                <button data-config-permission="noise:add" type="button" class="btn btn-outline-success btn-sm" id="btn-noise-enable-all" onclick="app.toggleAllNoiseRules(true)" title="一键启用所有误报消噪白名单规则">✅ 一键启用所有</button>
+                <button data-config-permission="noise:add" type="button" class="btn btn-outline-warning btn-sm" id="btn-noise-disable-all" onclick="app.toggleAllNoiseRules(false)" title="一键禁用所有误报消噪白名单规则">🚫 一键禁用所有</button>
                 <button type="button" class="btn btn-primary btn-sm" id="btn-noise-add-rule" onclick="app.openAddNoiseModal();">➕ 添加误报规则</button>
               </div>
             </div>
@@ -720,7 +720,7 @@
               <span class="card-title">⚙️ 日志预处理定制与级别映射规则 (Drain 聚合预处理)</span>
               <div style="display: flex; gap: 10px;" id="admin-preprocess-actions">
                 <button class="btn btn-secondary btn-sm" onclick="app.openPreprocessTestModal();">🧪 在线即时清洗试算</button>
-                <button class="btn btn-primary btn-sm" onclick="app.openCreatePreprocessRuleModal();">➕ 添加预处理规则</button>
+                <button data-config-permission="preprocess:manage" class="btn btn-primary btn-sm" onclick="app.openCreatePreprocessRuleModal();">➕ 添加预处理规则</button>
               </div>
             </div>
             <div class="card-body">
@@ -757,7 +757,7 @@
             <div class="card-header">
               <span class="card-title">📈 时序点位图表与自定义解析脚本库 (动态可视化引擎)</span>
               <div style="display: flex; gap: 10px;" id="admin-chart-script-actions">
-                <button class="btn btn-primary btn-sm" onclick="app.openCreateChartScriptModal();">➕ 添加图表解析脚本</button>
+                <button data-config-permission="chart_script:manage" class="btn btn-primary btn-sm" onclick="app.openCreateChartScriptModal();">➕ 添加图表解析脚本</button>
               </div>
             </div>
             <div class="card-body">
@@ -798,7 +798,7 @@
               </div>
               <div style="display: flex; gap: 8px; flex-wrap: wrap;" id="admin-extract-script-actions">
                 <button class="btn btn-secondary btn-sm" onclick="app.openTestExtractScriptModal();" title="在线测试归档包名命中哪个解压规则与优先级">🧪 规则命中在线测试</button>
-                <button class="btn btn-primary btn-sm" onclick="app.openCreateExtractScriptModal();">➕ 添加定制解压脚本</button>
+                <button data-config-permission="extract_script:manage" class="btn btn-primary btn-sm" onclick="app.openCreateExtractScriptModal();">➕ 添加定制解压脚本</button>
               </div>
             </div>
             <div class="card-body">
@@ -864,8 +864,8 @@
                 <p style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">由管理员上传自定义二进制或脚本工具，自动分发至 Manager 及 Worker 节点，可在定制解压脚本与时序图表脚本中直接调用执行</p>
               </div>
               <div style="display: flex; gap: 8px; flex-wrap: wrap;" id="admin-tool-actions">
-                <button class="btn btn-secondary btn-sm" onclick="app.syncAllTools();" title="向所有目标节点触发重新同步已纳管的工具程序">🔄 全量重新分发</button>
-                <button class="btn btn-primary btn-sm" onclick="app.openUploadToolModal();">📤 上传工具程序</button>
+                <button data-config-permission="tool:manage" class="btn btn-secondary btn-sm" onclick="app.syncAllTools();" title="向所有目标节点触发重新同步已纳管的工具程序">🔄 全量重新分发</button>
+                <button data-config-permission="tool:manage" class="btn btn-primary btn-sm" onclick="app.openUploadToolModal();">📤 上传工具程序</button>
               </div>
             </div>
             <div class="card-body">
@@ -928,9 +928,9 @@
               <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
                 <input type="text" id="input-know-filter" class="form-control form-control-sm" style="width: 220px; font-size: 12px;" aria-label="检索专有术语词典" placeholder="检索术语或释义..." oninput="app.filterKnowledgeContent(this.value)" />
                 <button class="btn btn-secondary btn-sm" onclick="app.exportAIGlossary()" title="导出术语词典为 CSV 格式 (支持 Excel 打开)">📥 导出词典</button>
-                <button class="btn btn-secondary btn-sm" onclick="app.triggerGlossaryFileImport()" title="批量导入 CSV/JSON 格式术语词典 (智能去重)">📤 批量导入</button>
-                <input type="file" id="input-glossary-import-file" style="display: none;" accept=".csv,.json" onchange="app.handleGlossaryFileImport(event)" />
-                <button class="btn btn-primary btn-sm" id="btn-know-add-action" onclick="app.openAddGlossaryModal()">➕ 新增专有术语</button>
+                <button data-config-permission="ai:manage" class="btn btn-secondary btn-sm" onclick="app.triggerGlossaryFileImport()" title="批量导入 CSV/JSON 格式术语词典 (智能去重)">📤 批量导入</button>
+                <input data-config-permission="ai:manage" type="file" id="input-glossary-import-file" style="display: none;" accept=".csv,.json" onchange="app.handleGlossaryFileImport(event)" />
+                <button data-config-permission="ai:manage" class="btn btn-primary btn-sm" id="btn-know-add-action" onclick="app.openAddGlossaryModal()">➕ 新增专有术语</button>
               </div>
             </div>
             <div class="card-body">
@@ -1029,7 +1029,7 @@
                     <label class="ma-field">专家参考知识<textarea id="ma-agent-knowledge" class="form-control" rows="3" maxlength="64000" placeholder="组件架构、常见故障与已确认的诊断知识（可选）"></textarea></label>
                     <label class="ma-field">添加共享技能（可多选）<select id="ma-agent-skills" class="form-control" multiple size="4"></select><span class="ma-hint">从共享技能库添加；取消选择即可移除。技能文件随新任务下发并加载。</span></label>
                     <p id="ma-agent-editor-message" role="status"></p>
-                    <button class="btn btn-primary btn-sm" id="ma-save-agent" onclick="app.saveMultiAgentExpert()">添加 Agent 到配置</button>
+                    <button data-config-permission="diagnosis:manage" class="btn btn-primary btn-sm" id="ma-save-agent" onclick="app.saveMultiAgentExpert()">添加 Agent 到配置</button>
                   </div>
                 </div>
               </section>
@@ -1049,7 +1049,7 @@
                   <label class="ma-field">小队成员（可多选）<select id="ma-squad-member-picker" class="form-control" multiple size="5"></select></label>
                   <label class="ma-field">队长调度规则<textarea id="ma-squad-instructions" class="form-control" rows="4" maxlength="16000" placeholder="例如：先交给需求专家澄清，再交给实施专家，最后由验证专家复核。"></textarea><span class="ma-hint">小队执行由队长首轮自动推导固化验收标准，随后依据标准进行分派与验收。请勿在调度规则中要求首轮绕过规划直接分派。</span></label>
                   <p id="ma-squad-editor-message" role="status"></p>
-                  <button class="btn btn-primary btn-sm" onclick="app.saveAgentSquad()">保存小队</button>
+                  <button data-config-permission="diagnosis:manage" class="btn btn-primary btn-sm" onclick="app.saveAgentSquad()">保存小队</button>
                   <button class="btn btn-secondary btn-sm" onclick="document.getElementById('ma-squad-editor').hidden=true">取消编辑</button>
                 </div></div>
                 <div class="card"><div class="card-header"><h4 class="card-title">交给小队的新任务</h4></div><div class="card-body">
@@ -1102,7 +1102,7 @@
                   <label class="ma-field">附属文件（可选，JSON 路径到文本映射）<textarea id="ma-skill-files" class="form-control" rows="3" placeholder='{"references/checklist.md":"检查清单"}'></textarea></label>
                   <label class="ma-field">分享给 Agent（可多选）<select id="ma-skill-agents" class="form-control" multiple size="4"></select></label>
                   <p id="ma-skill-message" role="status"></p>
-                  <button class="btn btn-primary btn-sm" onclick="app.saveMultiAgentSkill()">保存共享技能</button>
+                  <button data-config-permission="diagnosis:manage" class="btn btn-primary btn-sm" onclick="app.saveMultiAgentSkill()">保存共享技能</button>
                   <button class="btn btn-secondary btn-sm" onclick="app.closeMultiAgentSkillEditor()">取消</button>
                 </div></div>
               </section>
@@ -1134,7 +1134,7 @@
                     </div>
                   </div>
                   <div style="display: flex; gap: 8px; align-items: center; margin-top: 10px; flex-wrap: wrap;">
-                    <button class="btn btn-primary btn-sm" id="btn-save-binding" onclick="app.saveMultiAgentBinding()">添加 / 保存组件分工</button>
+                    <button data-config-permission="diagnosis:manage" class="btn btn-primary btn-sm" id="btn-save-binding" onclick="app.saveMultiAgentBinding()">添加 / 保存组件分工</button>
                     <button class="btn btn-secondary btn-sm" id="btn-cancel-binding-edit" onclick="app.cancelMultiAgentBindingEdit()" style="display: none;">取消编辑</button>
                     <span id="ma-binding-edit-status" class="badge" style="display: none; background: #3b82f6; color: #fff; padding: 4px 8px;"></span>
                   </div>
@@ -1206,7 +1206,7 @@
               </section>
               </fieldset>
             </div>
-            <div class="card-body ma-footer"><div><p id="ma-config-state" class="ma-hint"></p><p id="ma-admin-message" role="status"></p></div><button class="btn btn-primary" id="ma-publish-config" onclick="app.publishMultiAgentConfig()">立即同步配置</button></div>
+            <div class="card-body ma-footer"><div><p id="ma-config-state" class="ma-hint"></p><p id="ma-admin-message" role="status"></p></div><button data-config-permission="diagnosis:manage" class="btn btn-primary" id="ma-publish-config" onclick="app.publishMultiAgentConfig()">立即同步配置</button></div>
           </div>
         </div>
 
@@ -1216,8 +1216,8 @@
                 <div class="card"><div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;"><h4 class="card-title" style="margin: 0;">🖥️ 远程执行环境与客户端</h4><div style="display: flex; gap: 8px; align-items: center;"><button class="btn btn-primary btn-sm" onclick="app.openAgentCliDownloadModal()">📥 下载 Agent 客户端</button><button class="btn btn-secondary btn-sm" onclick="app.refreshMultiAgentRuntimes()">🔄 刷新环境</button></div></div><div class="card-body">
                   <p class="ma-hint">一个 agent-cli 客户端对应一个执行环境，客户端上报 Codex、Claude Code、OpenCode 或 API 执行器。客户端直接连接 Manager 即可自动发起注册，管理员点击【批准】后系统自动签发 Token，并由客户端自动保存至配置文件。</p>
                   <div class="ma-toolbar" aria-label="客户端升级操作">
-                    <button type="button" class="btn btn-primary btn-sm" id="ma-upgrade-all" onclick="app.distributeClientUpgrade(true)">一键分发升级</button>
-                    <button type="button" class="btn btn-secondary btn-sm" id="ma-upgrade-selected" onclick="app.distributeClientUpgrade(false)">升级选中客户端</button>
+                    <button data-config-permission="admin" type="button" class="btn btn-primary btn-sm" id="ma-upgrade-all" onclick="app.distributeClientUpgrade(true)">一键分发升级</button>
+                    <button data-config-permission="admin" type="button" class="btn btn-secondary btn-sm" id="ma-upgrade-selected" onclick="app.distributeClientUpgrade(false)">升级选中客户端</button>
                     <span class="ma-hint">仅升级版本不一致且支持自动升级的客户端；离线客户端重连后执行，运行中任务结束后再切换。</span>
                   </div>
                   <p id="ma-runtime-message" role="status"></p>
@@ -1228,7 +1228,7 @@
                       <p class="ma-hint">管理员可编辑下载窗口展示的共享 config.json 模板，保存后对后续下载生效。manager_url 根据下载页面地址自动生成，无需填写。已有客户端配置不会随模板修改而更新。</p>
                       <label for="agent-cli-config-editor">配置内容（JSON）</label>
                       <textarea id="agent-cli-config-editor" class="form-control" rows="16" spellcheck="false" readonly style="font-family:monospace;" oninput="this.dataset.dirty='true'"></textarea>
-                      <button id="agent-cli-config-save" class="btn btn-primary btn-sm" hidden onclick="app.saveAgentCliConfigSettings()">保存客户端下载配置</button>
+                      <button data-config-permission="runtime:manage" id="agent-cli-config-save" class="btn btn-primary btn-sm" hidden onclick="app.saveAgentCliConfigSettings()">保存客户端下载配置</button>
                       <p id="agent-cli-config-message" role="status"></p>
                     </div>
                   </details>
@@ -1275,7 +1275,7 @@
               </div>
               <div style="display: flex; gap: 8px;">
                 <button class="btn btn-secondary btn-sm" onclick="app.fetchAlarms()">🔄 刷新列表</button>
-                <button class="btn btn-secondary btn-sm" onclick="app.clearResolvedAlarms()" title="清空所有已恢复的告警记录">🧹 清理已恢复历史</button>
+                <button data-config-permission="alarm:manage" class="btn btn-secondary btn-sm" onclick="app.clearResolvedAlarms()" title="清空所有已恢复的告警记录">🧹 清理已恢复历史</button>
               </div>
             </div>
             <div class="card-body">
@@ -1308,7 +1308,7 @@
               <button type="button" id="btn-subtab-audit-logs" class="btn btn-primary btn-sm active" onclick="app.switchAuditSubTab('audit')">
                 📋 用户变更操作审计日志
               </button>
-              <button type="button" id="btn-subtab-upgrade-logs" class="btn btn-secondary btn-sm" onclick="app.switchAuditSubTab('upgrade')">
+              <button type="button" data-view-permission="upgrade:view" id="btn-subtab-upgrade-logs" class="btn btn-secondary btn-sm" onclick="app.switchAuditSubTab('upgrade')">
                 🚀 全集群平滑升级历史记录
               </button>
             </div>
@@ -1360,8 +1360,8 @@
                 <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.06);">
                   <button type="button" class="btn btn-secondary btn-sm" onclick="app.resetAuditFilters()">🔄 重置条件</button>
                   <button type="button" class="btn btn-primary btn-sm" onclick="app.loadAuditLogs(1)">🔍 检索日志</button>
-                  <button type="button" class="btn btn-secondary btn-sm" onclick="app.exportAuditLogs()" title="导出筛选结果为带有 UTF-8 BOM 兼容 Excel 的 CSV 表格">📥 导出 CSV</button>
-                  <button type="button" class="btn btn-secondary btn-sm" onclick="app.clearAuditLogsConfirm()" style="color: #ef4444;" title="清空全部历史审计记录">🧹 清空历史</button>
+                  <button type="button" class="btn btn-secondary btn-sm" data-view-permission="audit:export" onclick="app.exportAuditLogs()" title="导出筛选结果为带有 UTF-8 BOM 兼容 Excel 的 CSV 表格">📥 导出 CSV</button>
+                  <button type="button" class="btn btn-secondary btn-sm" data-config-permission="audit:clear" onclick="app.clearAuditLogsConfirm()" style="color: #ef4444;" title="清空全部历史审计记录">🧹 清空历史</button>
                 </div>
               </div>
             </div>
@@ -2521,7 +2521,7 @@
         <div style="display: flex; gap: 8px; margin-bottom: 16px; border-bottom: 1px solid var(--border-color); padding-bottom: 8px;">
           <button type="button" class="btn btn-sm btn-primary" id="btn-tab-profile-list" onclick="app.switchConfigProfileTab('list')">📋 规则模板库</button>
           <button type="button" class="btn btn-sm btn-secondary" id="btn-tab-profile-playground" onclick="app.switchConfigProfileTab('playground')">🧪 规则调试台 (Playground)</button>
-          <button type="button" class="btn btn-sm btn-success" style="margin-left: auto;" onclick="app.openNewConfigProfileForm()">➕ 新增自研系统规则</button>
+          <button data-config-permission="diff:manage" type="button" class="btn btn-sm btn-success" style="margin-left: auto;" onclick="app.openNewConfigProfileForm()">➕ 新增自研系统规则</button>
         </div>
 
         <!-- 规则列表面板 -->
@@ -2546,7 +2546,7 @@
 
         <!-- 规则编辑/新增面板 -->
         <div id="panel-profile-form" style="display: none;">
-          <form id="form-config-profile" onsubmit="event.preventDefault(); app.saveConfigProfile();">
+          <form data-config-permission="diff:manage" id="form-config-profile" onsubmit="event.preventDefault(); app.saveConfigProfile();">
             <input type="hidden" id="profile-edit-id">
             <div class="form-group" style="margin-bottom: 12px;">
               <label class="form-label">系统名称与标识</label>
@@ -3697,7 +3697,7 @@
         <button class="modal-close" onclick="app.closeModal('modal-category-edit')">&times;</button>
       </div>
       <div class="modal-body">
-        <form id="form-category" onsubmit="event.preventDefault(); app.submitCategory();">
+        <form data-config-permission="category:manage" id="form-category" onsubmit="event.preventDefault(); app.submitCategory();">
           <input type="hidden" id="category-id" value="">
           <div class="form-group">
             <label class="form-label">分类标识名称 *</label>
@@ -4113,7 +4113,7 @@
         <button class="modal-close" onclick="app.closeModal('modal-retention-settings')">&times;</button>
       </div>
       <div class="modal-body">
-        <form id="form-retention-settings" onsubmit="app.saveRetentionSettings(event)">
+        <form data-config-permission="retention:manage" id="form-retention-settings" onsubmit="app.saveRetentionSettings(event)">
           <div style="background: rgba(15, 23, 42, 0.5); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px 14px; margin-bottom: 14px; font-size: 12px; color: var(--text-muted); line-height: 1.5;">
             💡 <strong>生命周期与自愈保护规范说明:</strong><br>
             • <strong>默认保留期 (TTL):</strong> 系统默认保留 <strong>6 个月 (180 天)</strong>。过期未受保护的日志包由后台自愈协程定期清理。<br>
@@ -4376,7 +4376,7 @@
         <button class="modal-close" onclick="app.closeModal('modal-preprocess-rule')">&times;</button>
       </div>
       <div class="modal-body">
-        <form id="form-preprocess-rule" onsubmit="event.preventDefault(); app.submitPreprocessRule();">
+        <form data-config-permission="preprocess:manage" id="form-preprocess-rule" onsubmit="event.preventDefault(); app.submitPreprocessRule();">
           <input type="hidden" id="preprocess-rule-id" value="">
           <div class="form-group">
             <label class="form-label">规则名称 *</label>
@@ -4492,7 +4492,7 @@
         <button class="modal-close" onclick="app.closeModal('modal-chart-script')">&times;</button>
       </div>
       <div class="modal-body">
-        <form id="form-chart-script" onsubmit="event.preventDefault(); app.submitChartScript();">
+        <form data-config-permission="chart_script:manage" id="form-chart-script" onsubmit="event.preventDefault(); app.submitChartScript();">
           <input type="hidden" id="chart-script-id" value="">
           
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
@@ -4613,7 +4613,7 @@
         <button class="modal-close" onclick="app.closeModal('modal-extract-script')">&times;</button>
       </div>
       <div class="modal-body">
-        <form id="form-extract-script" onsubmit="event.preventDefault(); app.submitExtractScript();">
+        <form data-config-permission="extract_script:manage" id="form-extract-script" onsubmit="event.preventDefault(); app.submitExtractScript();">
           <input type="hidden" id="extract-script-id" value="">
           
           <div style="display: grid; grid-template-columns: 2fr 1fr; gap: 12px;">
@@ -4730,7 +4730,7 @@
         <button class="modal-close" onclick="app.closeModal('modal-tool-upload')">&times;</button>
       </div>
       <div class="modal-body">
-        <form id="form-tool-upload" onsubmit="event.preventDefault(); app.submitTool();">
+        <form data-config-permission="tool:manage" id="form-tool-upload" onsubmit="event.preventDefault(); app.submitTool();">
           <input type="hidden" id="tool-id" value="">
 
           <!-- SRE 脚本校验与上传错误内联诊断面板 -->
@@ -5956,7 +5956,7 @@
       </div>
       <div class="modal-footer" style="padding: 10px 20px; display: flex; justify-content: flex-end; gap: 10px;">
         <button type="button" class="btn btn-secondary btn-sm" onclick="app.closeModal('modal-ai-glossary-edit')">取消</button>
-        <button type="button" class="btn btn-primary btn-sm" id="btn-save-glossary-term" onclick="app.submitGlossaryForm()">保存术语</button>
+        <button data-config-permission="ai:manage" type="button" class="btn btn-primary btn-sm" id="btn-save-glossary-term" onclick="app.submitGlossaryForm()">保存术语</button>
       </div>
     </div>
   </div>
@@ -6181,20 +6181,21 @@
 
   <!-- 核心基座模块 (首先加载，构建 app 基础全局对象与通用工具) -->
   <script src="/js/console_timestamp.js?v=20261027"></script>
-  <script src="/js/modules/core.js?v=20261029-global-squads"></script>
+  <script src="/js/modules/core.js?v=20261029-default-view"></script>
+  <script src="/js/modules/permissions.js?v=20261029-default-view"></script>
   <!-- 各业务子模块 (挂载方法至 window.app) -->
-  <script src="/js/modules/cluster.js?v=20260917"></script>
+  <script src="/js/modules/cluster.js?v=20261029-default-view"></script>
   <script src="/js/modules/archives.js?v=20260917"></script>
   <script src="/js/modules/viewer.js?v=20260917"></script>
   <script src="/js/modules/csv.js?v=20260917"></script>
-  <script src="/js/modules/diagnosis.js?v=20261024-workbench"></script>
+  <script src="/js/modules/diagnosis.js?v=20261029-default-view"></script>
   <script src="/js/modules/search.js?v=20260917"></script>
-  <script src="/js/modules/rules.js?v=20261021-agent-tabs"></script>
-  <script src="/js/modules/charts.js?v=20260917"></script>
-  <script src="/js/modules/ai.js?v=20260917"></script>
-  <script src="/js/modules/multi_agent.js?v=20261029-task-permissions"></script>
-  <script src="/js/modules/squads.js?v=20261029-global-squads"></script>
-  <script src="/js/modules/audit.js?v=20260929"></script>
+  <script src="/js/modules/rules.js?v=20261029-default-view"></script>
+  <script src="/js/modules/charts.js?v=20261029-default-view"></script>
+  <script src="/js/modules/ai.js?v=20261029-default-view"></script>
+  <script src="/js/modules/multi_agent.js?v=20261029-default-view"></script>
+  <script src="/js/modules/squads.js?v=20261029-default-view"></script>
+  <script src="/js/modules/audit.js?v=20261029-default-view"></script>
   <!-- 前端总入口与生命周期启动器 -->
   <script src="/js/app.js?v=20260917"></script>
 </body>

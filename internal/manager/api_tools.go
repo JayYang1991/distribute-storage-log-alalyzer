@@ -130,8 +130,8 @@ func (s *Server) handleTools(w http.ResponseWriter, r *http.Request) {
 
 	case http.MethodPost:
 		// 权限防护：只允许管理员上传
-		if currentUser.Role != model.RoleAdmin {
-			http.Error(w, "仅管理员可上传工具程序", http.StatusForbidden)
+		if !currentUser.HasPermission(model.PermToolManage) {
+			http.Error(w, "缺少此模块的配置变更权限", http.StatusForbidden)
 			return
 		}
 
@@ -348,8 +348,8 @@ func (s *Server) handleToolItem(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(tool)
 
 	case http.MethodPut:
-		if currentUser.Role != model.RoleAdmin {
-			writeToolJSONError(w, http.StatusForbidden, "FORBIDDEN", "无权限更新工具程序", "仅管理员具备更新与重新上传工具程序的权限", "请使用管理员账号登录")
+		if !currentUser.HasPermission(model.PermToolManage) {
+			writeToolJSONError(w, http.StatusForbidden, "FORBIDDEN", "无权限更新工具程序", "需要工具程序管理权限 (tool:manage)", "请联系管理员授予工具程序管理权限")
 			return
 		}
 
@@ -515,8 +515,8 @@ func (s *Server) handleToolItem(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(tool)
 
 	case http.MethodDelete:
-		if currentUser.Role != model.RoleAdmin {
-			http.Error(w, "仅管理员可删除工具程序", http.StatusForbidden)
+		if !currentUser.HasPermission(model.PermToolManage) {
+			http.Error(w, "缺少此模块的配置变更权限", http.StatusForbidden)
 			return
 		}
 
@@ -553,8 +553,8 @@ func (s *Server) handleToolSync(w http.ResponseWriter, r *http.Request, toolID s
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if currentUser.Role != model.RoleAdmin {
-		http.Error(w, "仅管理员可触发工具同步", http.StatusForbidden)
+	if !currentUser.HasPermission(model.PermToolManage) {
+		http.Error(w, "缺少此模块的配置变更权限", http.StatusForbidden)
 		return
 	}
 
@@ -600,8 +600,8 @@ func (s *Server) handleToolsSyncAll(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if currentUser.Role != model.RoleAdmin {
-		http.Error(w, "仅管理员可触发全量工具同步", http.StatusForbidden)
+	if !currentUser.HasPermission(model.PermToolManage) {
+		http.Error(w, "缺少此模块的配置变更权限", http.StatusForbidden)
 		return
 	}
 

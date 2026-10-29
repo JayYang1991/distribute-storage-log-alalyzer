@@ -235,8 +235,8 @@ func (s *Server) handleRetentionSettings(w http.ResponseWriter, r *http.Request)
 	}
 
 	if r.Method == http.MethodPut || r.Method == http.MethodPost {
-		if currentUser.Role != model.RoleAdmin {
-			http.Error(w, "仅管理员可修改容量与生命周期配置", http.StatusForbidden)
+		if !currentUser.HasPermission(model.PermRetentionManage) {
+			http.Error(w, "缺少此模块的配置变更权限", http.StatusForbidden)
 			return
 		}
 		var newCfg model.RetentionConfig
@@ -679,8 +679,8 @@ func (s *Server) handleAuditExport(w http.ResponseWriter, r *http.Request) {
 // handleAuditClear 管理员按时间清理旧审计日志
 func (s *Server) handleAuditClear(w http.ResponseWriter, r *http.Request) {
 	currentUser, err := s.authenticate(r)
-	if err != nil || currentUser == nil || currentUser.Role != model.RoleAdmin {
-		http.Error(w, "仅超级管理员可清理审计日志", http.StatusForbidden)
+	if err != nil || currentUser == nil || !currentUser.HasPermission(model.PermAuditClear) {
+		http.Error(w, "缺少此模块的配置变更权限", http.StatusForbidden)
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -1090,8 +1090,8 @@ func (s *Server) handlePreprocessRules(w http.ResponseWriter, r *http.Request) {
 
 	case http.MethodPost:
 		currentUser, err := s.authenticate(r)
-		if err != nil || currentUser.Role != model.RoleAdmin {
-			http.Error(w, "仅管理员可配置文本预处理规则", http.StatusForbidden)
+		if err != nil || !currentUser.HasPermission(model.PermPreprocessManage) {
+			http.Error(w, "缺少此模块的配置变更权限", http.StatusForbidden)
 			return
 		}
 		var rule model.PreprocessRule
@@ -1143,8 +1143,8 @@ func (s *Server) handlePreprocessRuleItem(w http.ResponseWriter, r *http.Request
 	}
 
 	currentUser, err := s.authenticate(r)
-	if err != nil || currentUser.Role != model.RoleAdmin {
-		http.Error(w, "仅管理员可操作", http.StatusForbidden)
+	if err != nil || !currentUser.HasPermission(model.PermPreprocessManage) {
+		http.Error(w, "缺少此模块的配置变更权限", http.StatusForbidden)
 		return
 	}
 
@@ -1306,8 +1306,8 @@ func (s *Server) handleChartScripts(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(rules)
 
 	case http.MethodPost:
-		if currentUser.Role != model.RoleAdmin {
-			http.Error(w, "仅管理员可添加时序图表解析脚本", http.StatusForbidden)
+		if !currentUser.HasPermission(model.PermChartScriptManage) {
+			http.Error(w, "缺少此模块的配置变更权限", http.StatusForbidden)
 			return
 		}
 
@@ -1447,8 +1447,8 @@ func (s *Server) handleChartScriptItem(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		if currentUser.Role != model.RoleAdmin {
-			http.Error(w, "仅管理员可重置时序图表解析脚本", http.StatusForbidden)
+		if !currentUser.HasPermission(model.PermChartScriptManage) {
+			http.Error(w, "缺少此模块的配置变更权限", http.StatusForbidden)
 			return
 		}
 		ruleID := strings.TrimSuffix(id, "/reset-default")
@@ -1473,8 +1473,8 @@ func (s *Server) handleChartScriptItem(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(rule)
 
 	case http.MethodPut:
-		if currentUser.Role != model.RoleAdmin {
-			http.Error(w, "仅管理员可修改时序图表解析脚本", http.StatusForbidden)
+		if !currentUser.HasPermission(model.PermChartScriptManage) {
+			http.Error(w, "缺少此模块的配置变更权限", http.StatusForbidden)
 			return
 		}
 
@@ -1565,8 +1565,8 @@ func (s *Server) handleChartScriptItem(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(existing)
 
 	case http.MethodDelete:
-		if currentUser.Role != model.RoleAdmin {
-			http.Error(w, "仅管理员可删除时序图表解析脚本", http.StatusForbidden)
+		if !currentUser.HasPermission(model.PermChartScriptManage) {
+			http.Error(w, "缺少此模块的配置变更权限", http.StatusForbidden)
 			return
 		}
 

@@ -2512,7 +2512,7 @@
             <td>${p.enabled ? '<span class="badge badge-success">已启用</span>' : '<span class="badge badge-muted">已禁用</span>'}</td>
             <td>
               <button type="button" class="btn btn-secondary btn-xs" onclick="app.editConfigProfile('${this.escape(p.id)}')">编辑</button>
-              <button type="button" class="btn btn-danger btn-xs" onclick="app.deleteConfigProfile('${this.escape(p.id)}')">删除</button>
+              <button data-config-permission="diff:manage" type="button" class="btn btn-danger btn-xs" onclick="app.deleteConfigProfile('${this.escape(p.id)}')">删除</button>
             </td>
           </tr>
         `;

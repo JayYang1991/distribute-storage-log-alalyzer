@@ -86,8 +86,14 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if parts[0] == "config" || parts[0] == "runtimes" {
-		if u.Role != "admin" {
-			http.Error(w, "需要管理员权限", http.StatusForbidden)
+		permission := model.PermDiagnosisManage
+		if parts[0] == "runtimes" {
+			permission = model.PermRuntimeManage
+		}
+		readOnly := len(parts) == 1 && r.Method == http.MethodGet && (u.Role == model.RoleUser || u.Role == model.RoleAdmin || u.HasPermission(permission))
+		upgrade := parts[0] == "runtimes" && len(parts) > 1 && parts[1] == "upgrade"
+		if (!readOnly && !u.HasPermission(permission)) || (upgrade && u.Role != "admin") {
+			http.Error(w, "无此配置的变更权限", http.StatusForbidden)
 			return
 		}
 		s.handleDiagnosisAdmin(w, r, parts, u)

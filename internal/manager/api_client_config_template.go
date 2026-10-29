@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"dist-log-analyzer/internal/agentcli"
+	"dist-log-analyzer/internal/model"
 )
 
 const defaultClientConfigTemplate = `{"state_dir":"state","default_executor":"opencode","executors":[{"id":"opencode","name":"Local OpenCode","kind":"opencode","command":"opencode"}]}`
@@ -33,8 +34,8 @@ func (s *Server) handleClientConfigTemplate(w http.ResponseWriter, r *http.Reque
 		}
 		diagnosisJSON(w, 200, value)
 	case http.MethodPut:
-		if u.Role != "admin" {
-			http.Error(w, "需要管理员权限", 403)
+		if !u.HasPermission(model.PermRuntimeManage) {
+			http.Error(w, "缺少此模块的配置变更权限", 403)
 			return
 		}
 		data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))

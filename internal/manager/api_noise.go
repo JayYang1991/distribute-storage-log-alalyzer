@@ -504,8 +504,8 @@ func (s *Server) handleAINoiseImport(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusUnauthorized)
 		return
 	}
-	if currentUser.Role != model.RoleAdmin {
-		http.Error(w, "仅管理员可批量导入误报抑制规则", http.StatusForbidden)
+	if !currentUser.HasPermission(model.PermNoiseAdd) {
+		http.Error(w, "缺少此模块的配置变更权限", http.StatusForbidden)
 		return
 	}
 

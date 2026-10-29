@@ -19,7 +19,13 @@ function browser() {
     setAttribute(name, value) { this.attributes[name] = value; }
     scrollIntoView() {} focus() {}
     classes = new Set();
-    classList = { toggle: (name, on) => { if (on) this.classes.add(name); else this.classes.delete(name); }, contains: name => this.classes.has(name), remove: name => this.classes.delete(name) };
+    classList = {
+      toggle: (name, enabled) => {
+        if (enabled) this.classes.add(name); else this.classes.delete(name);
+      },
+      contains: name => this.classes.has(name),
+      remove: name => this.classes.delete(name)
+    };
   }
   const elements = new Map();
   for (const match of html.matchAll(/<(\w+)[^>]*\bid="([^"]+)"[^>]*>/g)) {
@@ -241,14 +247,15 @@ async function run() {
     return { revision: 0, agents: [], bindings: [] };
   };
   await unavailable.app.openMultiAgentAdmin(); await unavailable.add("builtin"); assert.equal(unavailable.app.multiAgentConfig.agents.length, 1, "runtime lookup failure must not block builtin expert creation");
-  const denied = browser(); denied.app.currentUser.role = "user"; await denied.app.openMultiAgentAdmin(); assert.equal(denied.calls.length, 0);
-  await denied.app.switchRulesSubTab("multi-agent-admin");
-  assert.equal(denied.app.activeRulesSubTab, "service-categories");
-  assert(!denied.calls.some(call => call.endpoint === "config"), "non-admin tab routes must not load configuration");
-  denied.app.loadRules = () => { throw new Error("task-only users must not load rule configuration"); };
-  await denied.app.switchTab("rules"); denied.app.updateUserUI();
-  assert.equal(denied.get("ai-subtab-btn-multi-agent-admin").hidden, true);
-  assert.equal(denied.get("ai-subtab-btn-ai-knowledge").hidden, true);
+  const reader = browser(); reader.app.currentUser.role = "user";
+  await reader.app.openMultiAgentAdmin();
+  assert(reader.calls.some(call => call.endpoint === "config"), "ordinary users can browse Agent configuration");
+  await reader.app.switchRulesSubTab("multi-agent-admin");
+  assert.equal(reader.app.activeAICenterSubTab, "multi-agent-admin");
+  reader.app.loadRules = () => {};
+  await reader.app.switchTab("rules"); reader.app.updateUserUI();
+  assert.equal(reader.get("ai-subtab-btn-multi-agent-admin").hidden, false);
+  assert.equal(reader.get("ai-subtab-btn-ai-knowledge").hidden, false);
   const tabs = browser();
   tabs.app.currentArchiveId = "archive-1";
   tabs.app.viewDiagnosis = () => {

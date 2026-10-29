@@ -3017,25 +3017,24 @@
     },
 
     async openMultiAgentAdmin() {
-      if (this.currentUser?.role !== "admin") { this.showNotification("仅管理员可以配置 Agent 专家。", "warning"); return; }
       return this.navigateMultiAgentTab("multi-agent-admin");
     },
 
     async loadMultiAgentAdmin() {
-      if (this.currentUser?.role !== "admin") { this.showNotification("仅管理员可以配置 Agent 专家。", "warning"); return; }
       try {
         const owner = this.currentUser.username;
         if (!this.multiAgentConfigDirty || this.multiAgentConfigOwner !== owner) {
           const config = await this.multiAgentRequest("config");
-          if (this.currentUser?.role !== "admin" || this.currentUser.username !== owner) return;
+          if (!this.currentUser || this.currentUser.username !== owner) return;
           this.multiAgentConfig = config;
           this.multiAgentConfigDirty = false;
         }
-        if (this.currentUser?.role !== "admin" || this.currentUser.username !== owner) return;
+        if (!this.currentUser || this.currentUser.username !== owner) return;
         this.multiAgentConfigOwner = owner;
         this.multiAgentConfig.squads ||= []; this.multiAgentConfig.skills ||= []; this.multiAgentConfig.agents ||= []; this.multiAgentConfig.bindings ||= [];
         el("ma-admin-message").textContent = "";
         this.renderMultiAgentConfig();
+        this.applyConfigurationPermissions?.();
         this.switchMultiAgentAdminTab(this.activeMultiAgentAdminTab || "agents");
         this.closeMultiAgentExpertEditor();
         await this.refreshMultiAgentRuntimes();
@@ -3143,6 +3142,7 @@
           await this.publishMultiAgentConfig();
         }));
         actions.append(group);
+        group.children[group.children.length - 1].disabled = !(this.hasPermission?.("diagnosis:manage") || this.currentUser?.role === "admin");
         row.append(actions);
         bindings.append(row);
       });
@@ -3168,6 +3168,7 @@
           this.closeMultiAgentSkillEditor();
           await this.publishMultiAgentConfig(); this.renderMultiAgentConfig();
         }));
+        actions.children[actions.children.length - 1].disabled = !(this.hasPermission?.("diagnosis:manage") || this.currentUser?.role === "admin");
         card.append(actions); list.append(card);
       });
     },
@@ -3356,7 +3357,7 @@
         const skillNames = (agent.skill_ids || []).map(id => cfg.skills?.find(skill => skill.id === id)?.name || id);
         row.append(text("td", (assignments.join("、") || "待分配组件") + (skillNames.length ? " · 技能：" + skillNames.join("、") : "")));
         const actions = document.createElement("td"); const group = document.createElement("div"); group.className = "ma-actions";
-        group.append(button("编辑", () => this.editMultiAgentExpert(agent.id)), button("移除", () => this.removeMultiAgentExpert(agent.id))); actions.append(group); row.append(actions); agents.append(row);
+        group.append(button("编辑", () => this.editMultiAgentExpert(agent.id)), button("移除", () => this.removeMultiAgentExpert(agent.id))); group.children[group.children.length - 1].disabled = !(this.hasPermission?.("diagnosis:manage") || this.currentUser?.role === "admin"); actions.append(group); row.append(actions); agents.append(row);
       });
     },
 
@@ -3976,6 +3977,7 @@
     },
 
     async publishMultiAgentConfig() {
+      if (this.currentUser?.role !== "admin" && !this.hasPermission?.("diagnosis:manage")) { this.showNotification("无 Agent 配置变更权限。", "warning"); return; }
       if (this.multiAgentPublishing) return;
       if (!el("ma-agent-editor").hidden) { el("ma-admin-message").textContent = "请先添加 / 保存正在编辑的 Agent，或取消编辑后再发布配置。"; return; }
       this.captureMultiAgentPolicy();
@@ -4012,6 +4014,7 @@
     },
 
     async distributeClientUpgrade(all, runtimeID) {
+      if (this.currentUser?.role !== "admin") { this.showNotification("升级功能仅管理员可用。", "warning"); return; }
       if (this.clientUpgradeDispatching) return;
       const ids = runtimeID ? [runtimeID] : Array.from(this.clientUpgradeSelection || []);
       if (!all && !ids.length) { el("ma-runtime-message").textContent = "请先选择需要升级的客户端。"; return; }
@@ -4033,8 +4036,8 @@
       this.clientUpgradeSelection ||= new Set();
       const eligibleIDs = new Set(runtimes.filter(runtime => this.clientUpgradeEligible(runtime)).map(runtime => runtime.id));
       this.clientUpgradeSelection.forEach(id => { if (!eligibleIDs.has(id)) this.clientUpgradeSelection.delete(id); });
-      el("ma-upgrade-all").disabled = eligibleIDs.size === 0;
-      el("ma-upgrade-selected").disabled = this.clientUpgradeSelection.size === 0;
+      el("ma-upgrade-all").disabled = this.currentUser?.role !== "admin" || eligibleIDs.size === 0;
+      el("ma-upgrade-selected").disabled = this.currentUser?.role !== "admin" || this.clientUpgradeSelection.size === 0;
       this.renderMultiAgentRuntimeChoices();
       this.renderMultiAgentExecutorChoices(el("ma-agent-local-executor")?.value || "");
       if (this.multiAgentConfig) this.renderMultiAgentExpertList();
@@ -4049,8 +4052,8 @@
         const selection = document.createElement("td");
         const checkbox = document.createElement("input"); checkbox.type = "checkbox";
         checkbox.setAttribute("aria-label", `选择客户端 ${runtime.name || runtime.id}`);
-        checkbox.disabled = !this.clientUpgradeEligible(runtime); checkbox.checked = this.clientUpgradeSelection.has(runtime.id);
-        checkbox.onchange = () => { if (checkbox.checked) this.clientUpgradeSelection.add(runtime.id); else this.clientUpgradeSelection.delete(runtime.id); el("ma-upgrade-selected").disabled = this.clientUpgradeSelection.size === 0; };
+        checkbox.disabled = this.currentUser?.role !== "admin" || !this.clientUpgradeEligible(runtime); checkbox.checked = this.clientUpgradeSelection.has(runtime.id);
+        checkbox.onchange = () => { if (checkbox.checked) this.clientUpgradeSelection.add(runtime.id); else this.clientUpgradeSelection.delete(runtime.id); el("ma-upgrade-selected").disabled = this.currentUser?.role !== "admin" || this.clientUpgradeSelection.size === 0; };
         selection.append(checkbox);
         row.append(selection, identity, text("td", `${runtime.approved ? "已批准" : "未批准"} · ${online ? "在线" : "离线"}`));
         const version = text("td", this.clientUpgradeDescription(runtime)); version.className = "ma-multiline";
@@ -4058,7 +4061,7 @@
         row.append(version);
         const capabilities = text("td", (runtime.agents || []).map(agent => `${agent.name || agent.id} · ${agent.id} (${agent.kind}) · ${agent.available ? "可执行" : "不可用"}${agent.version ? " · " + agent.version : ""}`).join("\n") || "尚未上报执行器，请启动客户端完成注册"); capabilities.className = "ma-multiline"; row.append(capabilities);
         const actions = document.createElement("td");
-        if (this.clientUpgradeEligible(runtime)) actions.append(button("分发升级", () => this.distributeClientUpgrade(false, runtime.id)));
+        if (this.currentUser?.role === "admin" && this.clientUpgradeEligible(runtime)) actions.append(button("分发升级", () => this.distributeClientUpgrade(false, runtime.id)));
         actions.append(button(runtime.approved ? "停用" : "批准", async () => {
           try {
             await this.multiAgentRequest("runtimes/" + runtime.id, "PUT", { approved: !runtime.approved });
@@ -4090,6 +4093,7 @@
             el("ma-admin-message").textContent = error.message;
           }
         }));
+        if (!(this.hasPermission?.("runtime:manage") || this.currentUser?.role === "admin")) actions.replaceChildren();
         row.append(actions);
         (runtime.agents || []).forEach(agent => {
           if (runtime.approved && agent.available && !executorIDs.has(agent.id)) { executorIDs.add(agent.id); if (options) { const option = text("option", agent.name || agent.id); option.value = agent.id; options.append(option); } }
@@ -4198,7 +4202,7 @@
 
     async loadAgentCliConfigSettings() {
       const editor = el("agent-cli-config-editor");
-      const admin = this.currentUser?.role === "admin";
+      const admin = this.currentUser?.role === "admin" || Boolean(this.hasPermission?.("runtime:manage"));
       if (editor) editor.readOnly = !admin;
       const save = el("agent-cli-config-save");
       if (save) save.hidden = !admin;

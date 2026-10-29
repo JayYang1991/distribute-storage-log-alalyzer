@@ -1515,8 +1515,8 @@ func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 		configured := false
 		w.Header().Set("Cache-Control", "no-store")
 		if scope == "system" {
-			if currentUser.Role != model.RoleAdmin {
-				http.Error(w, "仅管理员可查看系统全局默认 AI 配置", http.StatusForbidden)
+			if currentUser.Role != model.RoleUser && currentUser.Role != model.RoleAdmin && !currentUser.HasPermission(model.PermAIManage) {
+				http.Error(w, "无系统 AI 配置查看权限", http.StatusForbidden)
 				return
 			}
 			cfg = s.aiSvc.GetConfig()
@@ -1553,7 +1553,13 @@ func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 			for i, p := range cfg.Models {
 				maskedProfiles[i] = p
 				maskedProfiles[i].APIKey = maskAPIKey(p.APIKey)
+				if scope == "system" && !currentUser.HasPermission(model.PermAIManage) {
+					maskedProfiles[i].APIKey = ""
+				}
 			}
+		}
+		if scope == "system" && !currentUser.HasPermission(model.PermAIManage) {
+			cfg.APIKey = ""
 		}
 
 		resp := map[string]interface{}{
@@ -1597,8 +1603,8 @@ func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if scope == "system" {
-			if currentUser.Role != model.RoleAdmin {
-				http.Error(w, "仅管理员可修改系统全局默认 AI 配置", http.StatusForbidden)
+			if !currentUser.HasPermission(model.PermAIManage) {
+				http.Error(w, "缺少此模块的配置变更权限", http.StatusForbidden)
 				return
 			}
 			oldCfg := s.aiSvc.GetConfig()
@@ -1766,8 +1772,8 @@ func (s *Server) handleAIConfigSwitch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.Scope == "system" {
-		if currentUser.Role != model.RoleAdmin {
-			http.Error(w, "仅管理员可切换系统全局默认模型", http.StatusForbidden)
+		if !currentUser.HasPermission(model.PermAIManage) {
+			http.Error(w, "缺少此模块的配置变更权限", http.StatusForbidden)
 			return
 		}
 		sysCfg := s.aiSvc.GetConfig()
@@ -1867,8 +1873,8 @@ func (s *Server) handleAIConfigTest(w http.ResponseWriter, r *http.Request) {
 	scope := strings.TrimSpace(r.URL.Query().Get("scope"))
 	effective, _ := s.aiSvc.GetEffectiveConfig(currentUser.Username)
 	if scope == "system" {
-		if currentUser.Role != model.RoleAdmin {
-			http.Error(w, "仅管理员可测试系统全局配置", http.StatusForbidden)
+		if !currentUser.HasPermission(model.PermAIManage) {
+			http.Error(w, "缺少此模块的配置变更权限", http.StatusForbidden)
 			return
 		}
 		effective = s.aiSvc.GetConfig()
@@ -1929,8 +1935,8 @@ func (s *Server) handleAIKnowledge(w http.ResponseWriter, r *http.Request) {
 		})
 
 	case http.MethodPost:
-		if currentUser.Role != model.RoleAdmin {
-			http.Error(w, "仅管理员可修改专有知识库与业务流程", http.StatusForbidden)
+		if !currentUser.HasPermission(model.PermAIManage) {
+			http.Error(w, "缺少此模块的配置变更权限", http.StatusForbidden)
 			return
 		}
 		var payload struct {
@@ -1939,6 +1945,10 @@ func (s *Server) handleAIKnowledge(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 			http.Error(w, "参数解析失败: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		if payload.NoiseRules != nil && (!currentUser.HasPermission(model.PermNoiseAdd) || !currentUser.HasPermission(model.PermNoiseDelete)) {
+			http.Error(w, "替换误报规则库需要新增和删除误报规则权限", http.StatusForbidden)
 			return
 		}
 
@@ -2106,8 +2116,8 @@ func (s *Server) handleAIGlossaryImport(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, err.Error(), http.StatusUnauthorized)
 		return
 	}
-	if currentUser.Role != model.RoleAdmin {
-		http.Error(w, "仅管理员可批量导入专业术语词典", http.StatusForbidden)
+	if !currentUser.HasPermission(model.PermAIManage) {
+		http.Error(w, "缺少此模块的配置变更权限", http.StatusForbidden)
 		return
 	}
 

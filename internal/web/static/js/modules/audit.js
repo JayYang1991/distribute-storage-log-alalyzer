@@ -42,6 +42,7 @@ Object.assign(window.app, {
 
   // 切换审计中心子标签页 (操作审计 vs 系统升级历史)
   switchAuditSubTab(subTab) {
+    if (subTab === "upgrade" && !this.hasPermission("upgrade:view")) subTab = "audit";
     this.activeAuditSubTab = subTab;
     const isAudit = subTab === 'audit';
 

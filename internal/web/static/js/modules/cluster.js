@@ -234,6 +234,8 @@
       delete options.method;
       delete options.body;
     }
+    const permission = this.configurationWritePermission?.(url, method, body);
+    if (permission && !this.hasConfigurationPermission(permission)) throw new Error("无此配置的变更权限，请联系管理员单独授权。");
     const headers = options.headers || {};
     if (this.token) {
       headers["Authorization"] = `Bearer ${this.token}`;
@@ -1261,6 +1263,7 @@
 
   async loadUsers() {
     try {
+      await this.loadPermissionDefinitions();
       const res = await this.api("/api/users");
       if (res.ok) {
         this.users = await res.json();
@@ -1428,6 +1431,12 @@
     }
   },
 
+  async loadPermissionDefinitions() {
+    const response = await this.api("/api/permissions");
+    if (!response.ok) throw new Error("权限列表读取失败");
+    this.permissionDefs = (await response.json()).map(item => ({...item, desc: item.description}));
+  },
+
   permissionDefs: [
     { key: "rule:view", label: "查询规则", group: "故障规则权限", desc: "查看规则列表与详情" },
     { key: "rule:add", label: "增加规则", group: "故障规则权限", desc: "添加自定义故障特征规则" },
@@ -1464,10 +1473,11 @@
           <div style="display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px;">
       `;
       items.forEach(item => {
-        const checked = currentSet.has(item.key) ? 'checked' : '';
+        const defaultView = modalType !== 'token' && ['rule:view', 'noise:view'].includes(item.key);
+        const checked = currentSet.has(item.key) || defaultView ? 'checked' : '';
         html += `
           <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-normal); margin-bottom: 0; cursor: pointer; user-select: none;" title="${this.escape(item.desc)}">
-            <input type="checkbox" class="${modalType}-perm-checkbox" value="${item.key}" ${checked}>
+            <input type="checkbox" class="${modalType}-perm-checkbox" value="${item.key}" ${checked} ${defaultView ? 'disabled data-default-view="true"' : ''}>
             <span>${this.escape(item.label)}</span>
           </label>
         `;
@@ -1483,6 +1493,7 @@
   setPermCheckboxes(modalType, mode) {
     const checkboxes = document.querySelectorAll(`.${modalType}-perm-checkbox`);
     checkboxes.forEach(cb => {
+      if (cb.dataset.defaultView) { cb.checked = true; return; }
       if (mode === 'all') {
         cb.checked = true;
       } else if (mode === 'none') {
@@ -1524,7 +1535,7 @@
       }
       if (quickBtns) quickBtns.style.display = 'flex';
       const checkboxes = document.querySelectorAll(`.${modalType}-perm-checkbox`);
-      checkboxes.forEach(cb => { cb.disabled = false; });
+      checkboxes.forEach(cb => { cb.disabled = Boolean(cb.dataset.defaultView); if (cb.dataset.defaultView) cb.checked = true; });
     }
   },
 
@@ -2061,6 +2072,7 @@
 
   async loadAPITokens() {
     try {
+      await this.loadPermissionDefinitions();
       const res = await this.api("/api/tokens");
       if (res.ok) {
         this.apiTokens = await res.json();

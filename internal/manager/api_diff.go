@@ -134,6 +134,14 @@ func (s *Server) handleConfigDiffProfiles(w http.ResponseWriter, r *http.Request
 		return
 	}
 
+	if r.Method != http.MethodGet {
+		u, err := s.authenticate(r)
+		if err != nil || !u.HasPermission(model.PermDiffManage) {
+			http.Error(w, "无配置差分模板变更权限", http.StatusForbidden)
+			return
+		}
+	}
+
 	switch r.Method {
 	case http.MethodGet:
 		profiles, err := s.store.ListConfigProfiles()
@@ -177,6 +185,14 @@ func (s *Server) handleConfigDiffProfileItem(w http.ResponseWriter, r *http.Requ
 	if _, err := s.authenticate(r); err != nil {
 		http.Error(w, err.Error(), http.StatusUnauthorized)
 		return
+	}
+
+	if r.Method != http.MethodGet {
+		u, err := s.authenticate(r)
+		if err != nil || !u.HasPermission(model.PermDiffManage) {
+			http.Error(w, "无配置差分模板变更权限", http.StatusForbidden)
+			return
+		}
 	}
 
 	prefix := "/api/diff/config-profiles/"

@@ -6,20 +6,12 @@
   // ================= 规则与引擎中心 分段子导航切换 =================
 
   switchRulesSubTab(tabId) {
-    if (tabId === 'ai-knowledge' || tabId === 'multi-agent-admin' || tabId === 'runtimes') {
-      const isAdmin = this.currentUser?.role === "admin";
-      if (!isAdmin) {
-        tabId = 'service-categories';
-      } else {
-        this.switchTab('ai-center');
-        return this.switchAICenterSubTab(tabId);
-      }
+    if (['ai-knowledge', 'multi-agent-admin', 'runtimes'].includes(tabId)) {
+      this.switchTab('ai-center');
+      return this.switchAICenterSubTab(tabId);
     }
     const validTabs = ['service-categories', 'fault-rules', 'noise-shield', 'preprocess', 'chart-scripts', 'extract-scripts', 'tools'];
     if (!validTabs.includes(tabId)) tabId = 'service-categories';
-    const isAdmin = this.currentUser?.role === "admin";
-    const hasRulePerm = isAdmin || this.currentUser?.permissions?.some(p => p.startsWith("rule:"));
-    if (!hasRulePerm) tabId = "service-categories";
     this.closeMultiAgentCenter();
     this.activeRulesSubTab = tabId;
 
@@ -58,8 +50,6 @@
   switchAICenterSubTab(tabId) {
     const validTabs = ['ai-knowledge', 'multi-agent-admin', 'runtimes'];
     if (!validTabs.includes(tabId)) tabId = 'ai-knowledge';
-    const isAdmin = this.currentUser?.role === "admin";
-    if (tabId !== "ai-knowledge" && !isAdmin) tabId = "ai-knowledge";
     this.closeMultiAgentCenter();
     this.activeAICenterSubTab = tabId;
 
@@ -345,7 +335,7 @@
         <td>${isBuiltin ? '<span class="badge badge-primary">系统内置基础</span>' : '<span class="badge badge-info">用户自定义</span>'}</td>
         <td>
           <button class="btn btn-secondary btn-xs" onclick="app.openEditCategoryModal('${c.id}')" title="编辑分类备注与识别特征">✏️ 编辑</button>
-          ${!isBuiltin ? `<button class="btn btn-danger btn-xs" onclick="app.deleteCategory('${c.id}', '${this.escape(c.name)}')" title="删除该分类" style="margin-left: 4px;">🗑️ 删除</button>` : `<button class="btn btn-secondary btn-xs" disabled style="opacity: 0.5; margin-left: 4px;" title="系统内置基础分类不可删除">🔒 内置</button>`}
+          ${!isBuiltin ? `<button data-config-permission="category:manage" class="btn btn-danger btn-xs" onclick="app.deleteCategory('${c.id}', '${this.escape(c.name)}')" title="删除该分类" style="margin-left: 4px;">🗑️ 删除</button>` : `<button class="btn btn-secondary btn-xs" disabled style="opacity: 0.5; margin-left: 4px;" title="系统内置基础分类不可删除">🔒 内置</button>`}
         </td>
       `;
       tbody.appendChild(tr);
@@ -581,7 +571,7 @@
           tr.style.opacity = "0.62";
         }
 
-        const statusBadge = this.currentUser?.role === "admin"
+        const statusBadge = this.hasPermission("rule:edit")
           ? `<span class="badge ${r.enabled !== false ? "badge-success" : "badge-danger"}" style="cursor: pointer; user-select: none; font-size: 11px; padding: 3px 8px;" onclick="app.toggleRuleEnabled('${r.id}', ${r.enabled === false})" title="点击快捷切换启用/禁用状态">${r.enabled !== false ? "🟢 已启用" : "⚪ 已禁用"}</span>`
           : `<span class="badge ${r.enabled !== false ? "badge-success" : "badge-muted"}">${r.enabled !== false ? "已启用" : "已禁用"}</span>`;
 
@@ -1088,7 +1078,7 @@
           <td style="font-size: 12px; color: var(--text-muted);">${this.escape(r.reason)}</td>
           <td>${this.splitCategories(r.storage_type || 'ALL').map(c => `<span class="badge ${c.toUpperCase() === 'ALL' ? 'badge-primary' : 'badge-muted'}" style="margin: 1px 2px;">${this.escape(c)}</span>`).join("")}</td>
           <td>
-            <span class="badge ${r.enabled !== false ? 'badge-success' : 'badge-danger'}" style="font-size:10px; ${(this.currentUser?.role === 'admin' || (typeof this.hasPermission === 'function' && this.hasPermission('noise:add'))) ? 'cursor:pointer;' : 'cursor:default;'}" onclick="${(this.currentUser?.role === 'admin' || (typeof this.hasPermission === 'function' && this.hasPermission('noise:add'))) ? `app.toggleNoiseRuleEnabled('${this.escape(r.id || '')}', ${r.enabled === false})` : ''}" title="${(this.currentUser?.role === 'admin' || (typeof this.hasPermission === 'function' && this.hasPermission('noise:add'))) ? '点击切换启用状态' : '当前用户无修改权限'}">
+            <span data-config-permission="noise:add" class="badge ${r.enabled !== false ? 'badge-success' : 'badge-danger'}" style="font-size:10px; ${(this.currentUser?.role === 'admin' || (typeof this.hasPermission === 'function' && this.hasPermission('noise:add'))) ? 'cursor:pointer;' : 'cursor:default;'}" onclick="${(this.currentUser?.role === 'admin' || (typeof this.hasPermission === 'function' && this.hasPermission('noise:add'))) ? `app.toggleNoiseRuleEnabled('${this.escape(r.id || '')}', ${r.enabled === false})` : ''}" title="${(this.currentUser?.role === 'admin' || (typeof this.hasPermission === 'function' && this.hasPermission('noise:add'))) ? '点击切换启用状态' : '当前用户无修改权限'}">
               ${r.enabled !== false ? '已启用' : '已禁用'}
             </span>
           </td>
@@ -1362,7 +1352,7 @@
       if (proposalsView) proposalsView.style.display = "none";
       if (btnEnableAll) btnEnableAll.style.display = canEditNoise ? "inline-block" : "none";
       if (btnDisableAll) btnDisableAll.style.display = canEditNoise ? "inline-block" : "none";
-      if (btnImport) btnImport.style.display = (this.currentUser?.role === 'admin') ? "inline-block" : "none";
+      if (btnImport) btnImport.style.display = (this.hasPermission("noise:add")) ? "inline-block" : "none";
       if (btnExport) btnExport.style.display = "inline-block";
     } else {
       if (rulesView) rulesView.style.display = "none";
@@ -1670,8 +1660,8 @@
       }
 
       const enabledBadge = r.enabled
-        ? `<span class="badge badge-success" style="cursor: pointer;" onclick="app.togglePreprocessRule('${r.id}', false)" title="点击快速禁用">已启用</span>`
-        : `<span class="badge badge-muted" style="cursor: pointer;" onclick="app.togglePreprocessRule('${r.id}', true)" title="点击快速启用">已禁用</span>`;
+        ? `<span data-config-permission="preprocess:manage" class="badge badge-success" style="cursor: pointer;" onclick="app.togglePreprocessRule('${r.id}', false)" title="点击快速禁用">已启用</span>`
+        : `<span data-config-permission="preprocess:manage" class="badge badge-muted" style="cursor: pointer;" onclick="app.togglePreprocessRule('${r.id}', true)" title="点击快速启用">已禁用</span>`;
 
       tr.innerHTML = `
         <td><strong>${this.escape(r.name)}</strong></td>
@@ -1682,12 +1672,10 @@
         <td style="max-width: 260px; font-size: 12px; color: var(--text-muted);">${this.escape(r.description || "-")}</td>
         <td>${enabledBadge}</td>
         <td>
-          ${this.currentUser?.role === "admin" ? `
-            <div style="display: flex; gap: 6px;">
-              <button class="btn btn-secondary btn-sm" onclick="app.openEditPreprocessRuleModal('${r.id}')">编辑</button>
-              <button class="btn btn-danger btn-sm" onclick="app.deletePreprocessRule('${r.id}')">删除</button>
+          <div style="display: flex; gap: 6px;">
+              <button class="btn btn-secondary btn-sm" onclick="app.openEditPreprocessRuleModal('${r.id}')">查看 / 编辑</button>
+              <button data-config-permission="preprocess:manage" class="btn btn-danger btn-sm" onclick="app.deletePreprocessRule('${r.id}')">删除</button>
             </div>
-          ` : '-'}
         </td>
       `;
       tbody.appendChild(tr);
@@ -1925,8 +1913,8 @@
     list.forEach(r => {
       const tr = document.createElement("tr");
       const enabledBadge = r.enabled
-        ? `<span class="badge badge-success" style="cursor: pointer;" onclick="app.toggleExtractScript('${r.id}', false)" title="点击快速禁用">已启用</span>`
-        : `<span class="badge badge-muted" style="cursor: pointer;" onclick="app.toggleExtractScript('${r.id}', true)" title="点击快速启用">已禁用</span>`;
+        ? `<span data-config-permission="extract_script:manage" class="badge badge-success" style="cursor: pointer;" onclick="app.toggleExtractScript('${r.id}', false)" title="点击快速禁用">已启用</span>`
+        : `<span data-config-permission="extract_script:manage" class="badge badge-muted" style="cursor: pointer;" onclick="app.toggleExtractScript('${r.id}', true)" title="点击快速启用">已禁用</span>`;
 
       const scriptTag = r.script_name 
         ? `<code style="color: #38bdf8; font-size: 11px;">${this.escape(r.script_name)}</code>`
@@ -1949,12 +1937,10 @@
         <td><span style="font-size: 12px; color: var(--text-dim);">${r.timeout_seconds || 600}s</span></td>
         <td>${enabledBadge}</td>
         <td>
-          ${this.currentUser?.role === "admin" ? `
-            <div style="display: flex; gap: 6px;">
-              <button class="btn btn-secondary btn-sm" onclick="app.openEditExtractScriptModal('${r.id}')">编辑</button>
-              <button class="btn btn-danger btn-sm" onclick="app.deleteExtractScript('${r.id}')">删除</button>
+          <div style="display: flex; gap: 6px;">
+              <button class="btn btn-secondary btn-sm" onclick="app.openEditExtractScriptModal('${r.id}')">查看 / 编辑</button>
+              <button data-config-permission="extract_script:manage" class="btn btn-danger btn-sm" onclick="app.deleteExtractScript('${r.id}')">删除</button>
             </div>
-          ` : '-'}
         </td>
       `;
       tbody.appendChild(tr);
@@ -2258,8 +2244,8 @@
       const tr = document.createElement("tr");
 
       const enabledBadge = t.enabled
-        ? `<span class="badge badge-success" style="cursor: pointer;" onclick="app.toggleTool('${t.id}', false)" title="点击快速禁用">已启用</span>`
-        : `<span class="badge badge-muted" style="cursor: pointer;" onclick="app.toggleTool('${t.id}', true)" title="点击快速启用">已禁用</span>`;
+        ? `<span data-config-permission="tool:manage" class="badge badge-success" style="cursor: pointer;" onclick="app.toggleTool('${t.id}', false)" title="点击快速禁用">已启用</span>`
+        : `<span data-config-permission="tool:manage" class="badge badge-muted" style="cursor: pointer;" onclick="app.toggleTool('${t.id}', true)" title="点击快速启用">已禁用</span>`;
 
       // 计算节点同步状态概览
       const syncStatuses = Object.values(t.sync_status || {});
@@ -2298,13 +2284,11 @@
         <td>${enabledBadge}</td>
         <td><span style="font-size: 11px; color: var(--text-dim);">${updatedStr}</span></td>
         <td>
-          ${this.currentUser?.role === "admin" ? `
-            <div style="display: flex; gap: 4px; flex-wrap: wrap;">
-              <button class="btn btn-secondary btn-xs" onclick="app.syncTool('${t.id}')" title="立即重新向目标节点分发">分发</button>
-              <button class="btn btn-secondary btn-xs" onclick="app.openEditToolModal('${t.id}')">编辑</button>
-              <button class="btn btn-danger btn-xs" onclick="app.deleteTool('${t.id}')">删除</button>
+                      <div style="display: flex; gap: 4px; flex-wrap: wrap;">
+              <button data-config-permission="tool:manage" class="btn btn-secondary btn-xs" onclick="app.syncTool('${t.id}')" title="立即重新向目标节点分发">分发</button>
+              <button class="btn btn-secondary btn-xs" onclick="app.openEditToolModal('${t.id}')">查看 / 编辑</button>
+              <button data-config-permission="tool:manage" class="btn btn-danger btn-xs" onclick="app.deleteTool('${t.id}')">删除</button>
             </div>
-          ` : '-'}
         </td>
       `;
       tbody.appendChild(tr);

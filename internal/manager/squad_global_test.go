@@ -48,7 +48,7 @@ func TestGlobalSquadVisibilityAndControl(t *testing.T) {
 		{"POST", "jobs/global-000/retry"}, {"POST", "jobs/global-000/human-guidance"},
 		{"POST", "squad-tasks/global-000/retry"}, {"POST", "squad-tasks/global-000/resume"},
 		{"POST", "squad-tasks/global-000/stages/root/retry"}, {"POST", "squad-tasks"},
-		{"GET", "config"}, {"GET", "runtimes"}, {"GET", "jobs/global-000/log-analyses/missing/content"},
+		{"GET", "jobs/global-000/log-analyses/missing/content"},
 	} {
 		w := diagnosisRequest(s, request.method, request.path, "viewer-token", map[string]string{})
 		if w.Code != 403 {

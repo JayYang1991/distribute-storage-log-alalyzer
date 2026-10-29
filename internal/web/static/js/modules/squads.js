@@ -54,6 +54,7 @@
           if (["in_progress", "blocked"].includes(job.status)) actions.append(button("停止任务", () => this.manageGlobalSquadTask(job, "stop")));
           actions.append(button("删除任务", () => this.manageGlobalSquadTask(job, "delete")));
         }
+        actions.children[actions.children.length - 1].disabled = !(this.hasPermission?.("diagnosis:manage") || this.currentUser?.role === "admin");
         card.append(actions); list.append(card);
       });
       el("global-squad-page").textContent = `第 ${this.globalSquadPage + 1} / ${pages} 页 · 筛选后 ${jobs.length} 个任务`;
@@ -237,6 +238,7 @@
           el("ma-squad-editor").hidden = true;
           await this.publishMultiAgentConfig(); this.renderAgentSquads();
         }));
+        actions.children[actions.children.length - 1].disabled = !(this.hasPermission?.("diagnosis:manage") || this.currentUser?.role === "admin");
         card.append(actions); list.append(card);
       });
       const select = el("ma-squad-task-squad"); const selected = select.value; select.replaceChildren();
@@ -345,12 +347,12 @@
 
     async loadSquadTasks() {
       clearTimeout(this.squadTaskTimer);
-      if (this.currentUser?.role !== "admin" || el("ma-panel-squads").hidden) return;
+      if (!this.currentUser || el("ma-panel-squads").hidden) return;
       const owner = this.currentUser.username;
       const sequence = (this.squadLoadSequence || 0) + 1; this.squadLoadSequence = sequence;
       try {
         const jobs = await this.multiAgentRequest("squad-tasks");
-        if (this.currentUser?.role !== "admin" || this.currentUser.username !== owner || this.squadLoadSequence !== sequence || el("ma-panel-squads").hidden) return;
+        if (!this.currentUser || this.currentUser.username !== owner || this.squadLoadSequence !== sequence || el("ma-panel-squads").hidden) return;
         const list = el("ma-squad-tasks"); list.replaceChildren();
         if (!jobs.length) list.append(text("p", "暂无小队任务。任务无需绑定日志归档。"));
         jobs.forEach(job => {
@@ -359,7 +361,7 @@
         });
         if (this.squadTaskID) {
           const job = await this.multiAgentRequest(`jobs/${encodeURIComponent(this.squadTaskID)}`);
-          if (this.currentUser?.role !== "admin" || this.currentUser.username !== owner || this.squadLoadSequence !== sequence || el("ma-panel-squads").hidden) return;
+          if (!this.currentUser || this.currentUser.username !== owner || this.squadLoadSequence !== sequence || el("ma-panel-squads").hidden) return;
           this.squadTaskJob = job; this.renderSquadTask(job);
         }
         el("ma-squad-task-message").textContent = "";
@@ -382,7 +384,7 @@
           taskResultEl.style.color = "";
         }
       }
-      el("ma-squad-task-cancel").hidden = !["in_progress", "blocked"].includes(root.status);
+      el("ma-squad-task-cancel").hidden = !this.canManageSquadTask(job) || !["in_progress", "blocked"].includes(root.status);
       if (el("ma-squad-task-retry")) el("ma-squad-task-retry").hidden = !["failed", "blocked"].includes(root.status);
       el("ma-squad-resume").hidden = !["failed", "blocked"].includes(root.status);
       const stages = el("ma-squad-task-stages"); stages.replaceChildren();

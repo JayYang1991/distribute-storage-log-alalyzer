@@ -96,13 +96,13 @@ func TestFineGrainedPermissions(t *testing.T) {
 	userAuth := "Bearer " + userLoginResp.Token
 
 	// 3. 验证此时 op_user 没有规则权限
-	// 3.1 查询规则 -> 应该 403 Forbidden
+	// 3.1 所有普通用户默认可查看规则，写入权限仍需单独授权
 	getRulesReq := httptest.NewRequest(http.MethodGet, "/api/rules", nil)
 	getRulesReq.Header.Set("Authorization", userAuth)
 	getRulesRec := httptest.NewRecorder()
 	server.handleRules(getRulesRec, getRulesReq)
-	if getRulesRec.Code != http.StatusForbidden {
-		t.Fatalf("Expected 403 when op_user lacks rule:view, got %d", getRulesRec.Code)
+	if getRulesRec.Code != http.StatusOK {
+		t.Fatalf("Expected default rule read access, got %d", getRulesRec.Code)
 	}
 
 	// 3.2 增加规则 -> 应该 403 Forbidden

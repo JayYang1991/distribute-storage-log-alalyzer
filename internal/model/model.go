@@ -56,7 +56,17 @@ const (
 	PermExtractScriptManage = "extract_script:manage" // 管理与配置自定义日志解压脚本
 
 	// 工具程序管理权限 (仅管理员配置)
-	PermToolManage = "tool:manage" // 上传与分发集群自定义工具程序
+	PermToolManage        = "tool:manage" // 上传与分发集群自定义工具程序
+	PermCategoryManage    = "category:manage"
+	PermPreprocessManage  = "preprocess:manage"
+	PermChartScriptManage = "chart_script:manage"
+	PermDiffManage        = "diff:manage"
+	PermAIManage          = "ai:manage"
+	PermDiagnosisManage   = "diagnosis:manage"
+	PermRuntimeManage     = "runtime:manage"
+	PermAlarmManage       = "alarm:manage"
+	PermRetentionManage   = "retention:manage"
+	PermAuditClear        = "audit:clear"
 )
 
 // PermissionMeta 权限元数据描述
@@ -69,14 +79,24 @@ type PermissionMeta struct {
 
 // AllPermissionMetas 系统支持的所有细分权限列表
 var AllPermissionMetas = []PermissionMeta{
+	{Key: PermCategoryManage, Label: "管理服务分类", Group: "配置变更", Description: "新增、修改和删除服务分类"},
+	{Key: PermPreprocessManage, Label: "管理预处理规则", Group: "配置变更", Description: "新增、修改和删除预处理规则"},
+	{Key: PermChartScriptManage, Label: "管理图表脚本", Group: "配置变更", Description: "新增、修改、启停和删除图表脚本"},
+	{Key: PermDiffManage, Label: "管理差分模板", Group: "配置变更", Description: "新增、修改和删除配置差分模板"},
+	{Key: PermAIManage, Label: "管理系统 AI 配置与知识库", Group: "配置变更", Description: "修改系统默认模型、术语词典和业务知识"},
+	{Key: PermDiagnosisManage, Label: "管理 Agent 与小队配置", Group: "配置变更", Description: "修改 Agent、共享技能、小队和组件分工配置"},
+	{Key: PermRuntimeManage, Label: "管理执行环境", Group: "配置变更", Description: "批准、停用和删除 Agent 执行环境，不包含升级权限"},
+	{Key: PermAlarmManage, Label: "处理系统告警", Group: "配置变更", Description: "确认、解除和删除告警记录"},
+	{Key: PermRetentionManage, Label: "管理存储生命周期", Group: "配置变更", Description: "修改日志保留与全局合并前缀设置"},
+	{Key: PermAuditClear, Label: "清理审计记录", Group: "配置变更", Description: "清理系统操作审计记录"},
 	{Key: PermRuleView, Label: "查询规则", Group: "规则管理", Description: "查看系统预设及自定义故障规则列表与详情"},
 	{Key: PermRuleAdd, Label: "增加规则", Group: "规则管理", Description: "新增自定义故障特征规则"},
 	{Key: PermRuleEdit, Label: "修改规则", Group: "规则管理", Description: "编辑已有规则内容与切换启用/禁用状态"},
 	{Key: PermRuleDelete, Label: "删除规则", Group: "规则管理", Description: "删除系统中的故障特征规则"},
 	{Key: PermRuleImport, Label: "导入规则", Group: "规则管理", Description: "批量导入规则文件 (JSON/CSV)"},
 	{Key: PermRuleExport, Label: "导出规则", Group: "规则管理", Description: "导出规则库为标准文件 (JSON/CSV)"},
-	{Key: PermExtractScriptManage, Label: "定制解压脚本", Group: "规则管理", Description: "配置与管理压缩包自定义解压脚本规则 (仅管理员)"},
-	{Key: PermToolManage, Label: "工具程序管理", Group: "规则管理", Description: "上传与分发集群自定义工具程序 (仅管理员)"},
+	{Key: PermExtractScriptManage, Label: "定制解压脚本", Group: "规则管理", Description: "配置与管理压缩包自定义解压脚本规则"},
+	{Key: PermToolManage, Label: "工具程序管理", Group: "规则管理", Description: "上传与分发集群自定义工具程序"},
 	{Key: PermArchiveView, Label: "浏览日志", Group: "日志与分析", Description: "在线查看与解包浏览日志归档文件 (包含他人上传日志)"},
 	{Key: PermArchiveUpload, Label: "上传日志", Group: "日志与分析", Description: "上传日志压缩包进行智能诊断"},
 	{Key: PermArchiveDelete, Label: "删除他人日志", Group: "日志与分析", Description: "删除其他成员上传的日志归档包 (用户默认可删除自己上传的日志)"},
@@ -101,7 +121,11 @@ var DefaultUserPermissions = []string{
 	PermDiffView,
 	PermArchiveCopilot,
 	PermNoiseView,
+	PermRuleView,
 }
+
+// DefaultViewPermissions applies to human users, never API tokens or share guests.
+var DefaultViewPermissions = []string{PermRuleView, PermNoiseView}
 
 // User 用户实体
 type User struct {
@@ -165,6 +189,13 @@ func (u *User) HasPermission(perm string) bool {
 	// 超级管理员拥有全量所有权限
 	if u.Role == RoleAdmin {
 		return true
+	}
+	if u.Role == RoleUser {
+		for _, view := range DefaultViewPermissions {
+			if perm == view {
+				return true
+			}
+		}
 	}
 	// 普通用户默认具备上传日志、日志查看以及归档 Copilot 按钮权限（即使未显式在 permissions 中配置）
 	if perm == PermArchiveView || perm == PermArchiveUpload || perm == PermArchiveCopilot {

@@ -128,11 +128,11 @@
         let actionBtns = ``;
         if (a.status !== "resolved") {
           if (a.status !== "acknowledged") {
-            actionBtns += `<button class="btn btn-secondary btn-sm" onclick="app.acknowledgeAlarm('${a.id}')" title="知晓并确认该告警">确认</button> `;
+            actionBtns += `<button data-config-permission="alarm:manage" class="btn btn-secondary btn-sm" onclick="app.acknowledgeAlarm('${a.id}')" title="知晓并确认该告警">确认</button> `;
           }
-          actionBtns += `<button class="btn btn-primary btn-sm" onclick="app.manualResolveAlarm('${a.id}')" title="手动解除此告警">解除</button> `;
+          actionBtns += `<button data-config-permission="alarm:manage" class="btn btn-primary btn-sm" onclick="app.manualResolveAlarm('${a.id}')" title="手动解除此告警">解除</button> `;
         }
-        actionBtns += `<button class="btn btn-danger btn-sm" onclick="app.deleteAlarm('${a.id}')" title="删除记录">🗑️</button>`;
+        actionBtns += `<button data-config-permission="alarm:manage" class="btn btn-danger btn-sm" onclick="app.deleteAlarm('${a.id}')" title="删除记录">🗑️</button>`;
 
         return `
           <tr>
@@ -800,8 +800,8 @@
     if (!modelId) return;
     const configToken = this.token;
     const configEpoch = this._aiConfigEpoch || 0;
-    const isAdmin = this.currentUser && this.currentUser.role === "admin";
-    const isSystemScope = scope === "system" && isAdmin;
+    const canUseSystemScope = this.currentUser && ["admin", "user"].includes(this.currentUser.role);
+    const isSystemScope = scope === "system" && canUseSystemScope;
 
     try {
       const res = await this.api("/api/ai/config/switch", "POST", {
@@ -875,8 +875,8 @@
     const data = this._aiConfigData;
     if (!data) return;
 
-    const isAdmin = this.currentUser && this.currentUser.role === "admin";
-    const isSystemScope = this._currentAIScope === "system" && isAdmin;
+    const canUseSystemScope = this.currentUser && ["admin", "user"].includes(this.currentUser.role);
+    const isSystemScope = this._currentAIScope === "system" && canUseSystemScope;
     const postURL = isSystemScope ? "/api/ai/config?scope=system" : "/api/ai/config";
 
     const res = await this.api(postURL, "POST", data);
@@ -978,32 +978,32 @@
     const configToken = this.token;
     const configEpoch = this._aiConfigEpoch || 0;
     try {
-      const isAdmin = this.currentUser && this.currentUser.role === "admin";
-      // 非管理员强制锁定在个人专属 user scope
-      if (!isAdmin) {
+      const canUseSystemScope = this.currentUser && ["admin", "user"].includes(this.currentUser.role);
+      // 普通用户可查看系统范围，保存时仍校验系统 AI 配置权限。
+      if (!canUseSystemScope) {
         this._currentAIScope = "user";
       }
 
       const toggle = document.getElementById("ai-cfg-admin-scope-toggle");
       if (toggle) {
-        toggle.style.display = isAdmin ? "flex" : "none";
+        toggle.style.display = canUseSystemScope ? "flex" : "none";
         const scopeSel = document.getElementById("ai-cfg-scope-select");
         if (scopeSel) scopeSel.value = this._currentAIScope || "user";
       }
 
-      // 系统后台自动分析开关：仅超级管理员可见，普通用户严格隐藏
+      // 系统后台自动分析开关可查看，保存时单独校验配置权限。
       const autoCritGroup = document.getElementById("ai-cfg-auto-critical-group");
       if (autoCritGroup) {
-        autoCritGroup.style.display = isAdmin ? "flex" : "none";
+        autoCritGroup.style.display = canUseSystemScope ? "flex" : "none";
       }
 
-      // 归档列表 Copilot 按钮开关：仅超级管理员在系统全局配置模式下可见
+      // 系统范围显示归档 Copilot 开关，个人配置不显示。
       const showArchiveCopilotGroup = document.getElementById("ai-cfg-show-archive-copilot-group");
       if (showArchiveCopilotGroup) {
-        showArchiveCopilotGroup.style.display = (this._currentAIScope === "system" && isAdmin) ? "flex" : "none";
+        showArchiveCopilotGroup.style.display = (this._currentAIScope === "system" && canUseSystemScope) ? "flex" : "none";
       }
 
-      const url = this._currentAIScope === "system" && isAdmin ? "/api/ai/config?scope=system" : "/api/ai/config";
+      const url = this._currentAIScope === "system" && canUseSystemScope ? "/api/ai/config?scope=system" : "/api/ai/config";
       const res = await this.api(url);
       if (!res.ok) throw new Error(await res.text());
       const cfg = await res.json();
@@ -1025,7 +1025,7 @@
       const resetBtn = document.getElementById("btn-ai-cfg-reset");
       const saveBtn = document.getElementById("btn-ai-cfg-save");
 
-      const isSystemMode = this._currentAIScope === "system" && isAdmin;
+      const isSystemMode = this._currentAIScope === "system" && canUseSystemScope;
 
       if (isSystemMode) {
         if (showArchiveCopilotGroup) showArchiveCopilotGroup.style.display = "flex";
@@ -1116,7 +1116,11 @@
         alert("获取 AI 配置失败: " + e.message);
       }
     } finally {
-      if (loadID === this._aiConfigModalLoadID) this.setAIConfigLoading(false);
+      if (loadID === this._aiConfigModalLoadID) {
+        this.setAIConfigLoading(false);
+        const save = document.getElementById("btn-ai-cfg-save");
+        if (save && this._currentAIScope === "system" && !this.hasPermission?.("ai:manage") && this.currentUser?.role !== "admin") save.disabled = true;
+      }
     }
   },
 
@@ -1334,8 +1338,8 @@
       `;
     }
 
-    const isAdmin = this.currentUser && this.currentUser.role === "admin";
-    const isSystemScope = this._currentAIScope === "system" && isAdmin;
+    const canUseSystemScope = this.currentUser && ["admin", "user"].includes(this.currentUser.role);
+    const isSystemScope = this._currentAIScope === "system" && canUseSystemScope;
     const postURL = isSystemScope ? "/api/ai/config/test?scope=system" : (testInherited ? "/api/ai/config/test?effective=true" : "/api/ai/config/test");
 
     const maxTokensEl = document.getElementById("ai-cfg-maxtokens");
@@ -1472,8 +1476,8 @@
       return;
     }
 
-    const isAdmin = this.currentUser && this.currentUser.role === "admin";
-    const isSystemScope = this._currentAIScope === "system" && isAdmin;
+    const canUseSystemScope = this.currentUser && ["admin", "user"].includes(this.currentUser.role);
+    const isSystemScope = this._currentAIScope === "system" && canUseSystemScope;
 
     if (!proxy && !isSystemScope && !baseURL && !model) {
       alert("您当前处于继承系统默认配置状态。如需自定义个人专属模型，请填写接口 Base URL 与模型名称，或直接点击上方的【⚡ 快捷填入】模板。");
@@ -1752,7 +1756,7 @@
         <td style="vertical-align: top; text-align: center; padding: 10px 8px; white-space: nowrap;">
           <div style="display: flex; gap: 6px; justify-content: center;">
             <button class="btn btn-secondary btn-xs" onclick="app.openEditGlossaryModal(${realIdx})">✏ 编辑</button>
-            <button class="btn btn-danger btn-xs" onclick="app.deleteGlossaryItem(${realIdx})">🗑 删除</button>
+            <button data-config-permission="ai:manage" class="btn btn-danger btn-xs" onclick="app.deleteGlossaryItem(${realIdx})">🗑 删除</button>
           </div>
         </td>
       `;

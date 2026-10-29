@@ -39,8 +39,8 @@ func (s *Server) handleCategories(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(cats)
 
 	case http.MethodPost:
-		if currentUser.Role != model.RoleAdmin {
-			http.Error(w, "仅管理员可添加或管理服务分类", http.StatusForbidden)
+		if !currentUser.HasPermission(model.PermCategoryManage) {
+			http.Error(w, "缺少此模块的配置变更权限", http.StatusForbidden)
 			return
 		}
 		var cat model.ComponentCategory
@@ -115,8 +115,8 @@ func (s *Server) handleCategoryItem(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(cat)
 
 	case http.MethodPut:
-		if currentUser.Role != model.RoleAdmin {
-			http.Error(w, "仅管理员可修改服务分类", http.StatusForbidden)
+		if !currentUser.HasPermission(model.PermCategoryManage) {
+			http.Error(w, "缺少此模块的配置变更权限", http.StatusForbidden)
 			return
 		}
 		var update model.ComponentCategory
@@ -175,8 +175,8 @@ func (s *Server) handleCategoryItem(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(existing)
 
 	case http.MethodDelete:
-		if currentUser.Role != model.RoleAdmin {
-			http.Error(w, "仅管理员可删除服务分类", http.StatusForbidden)
+		if !currentUser.HasPermission(model.PermCategoryManage) {
+			http.Error(w, "缺少此模块的配置变更权限", http.StatusForbidden)
 			return
 		}
 		existing, err := s.store.GetCategory(catID)

@@ -1147,8 +1147,8 @@ func (s *Server) handleClearResolvedAlarms(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	user, err := s.authenticate(r)
-	if err != nil || user == nil || user.Role != model.RoleAdmin {
-		http.Error(w, "需要管理员权限", http.StatusForbidden)
+	if err != nil || user == nil || !user.HasPermission(model.PermAlarmManage) {
+		http.Error(w, "缺少此模块的配置变更权限", http.StatusForbidden)
 		return
 	}
 	count, err := s.store.ClearResolvedAlarms()
@@ -1169,8 +1169,8 @@ func (s *Server) handleClearResolvedAlarms(w http.ResponseWriter, r *http.Reques
 // handleAlarmItem 单条告警的操作 (确认、标记解决、删除)
 func (s *Server) handleAlarmItem(w http.ResponseWriter, r *http.Request) {
 	user, err := s.authenticate(r)
-	if err != nil || user == nil || user.Role != model.RoleAdmin {
-		http.Error(w, "需要管理员权限", http.StatusForbidden)
+	if err != nil || user == nil || !user.HasPermission(model.PermAlarmManage) {
+		http.Error(w, "缺少此模块的配置变更权限", http.StatusForbidden)
 		return
 	}
 
