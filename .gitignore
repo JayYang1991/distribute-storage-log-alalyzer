@@ -23,3 +23,11 @@ __pycache__/
 
 # Go executable
 /analyzer
+
+# Local-only test, browser, coverage and acceptance outputs
+/.test-artifacts/
+/test-results/
+/playwright-report/
+/coverage/
+/docs/acceptance/
+/docs/images/v1.1.4-wsl-windows-agy/
