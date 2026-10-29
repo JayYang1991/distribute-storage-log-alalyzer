@@ -822,7 +822,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		_ = c.call(ctx, "heartbeat", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "revision": revision, "log_chunk": apiStartBanner.String()}, nil)
 
 		outcome, err := llm.StreamChatWithOutcome(ctx, prompt, ai.AssemblyResult{Prompt: prompt, SystemPrompt: system}, func(chunk string) error {
-			if b.Len()+len(chunk) > 64000 {
+			if b.Len()+len(chunk) > 1280000 {
 				return fmt.Errorf("model output exceeds budget")
 			}
 			b.WriteString(chunk)
@@ -1095,6 +1095,10 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 				t.Agent.Instructions += "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + validation.detail +
 					"\n【首轮强制规划约束】：当前任务处于首次验收规划阶段，严禁使用 workflow_action='dispatch' 或 'complete'！必须返回 workflow_action='plan'，并在 acceptance_criteria 中生成 1..12 条具体可观测的验收标准（包含 id、description、verification）。不得在此轮包含 assignments。\n参考格式：{\"result\":{\"summary\":\"...\",\"workflow_action\":\"plan\",\"acceptance_criteria\":[{\"id\":\"C1\",\"description\":\"...\",\"verification\":\"...\"}],\"memory\":\"...\"}}"
 				_ = checkpoint("", "首轮规划校验驳回", fmt.Sprintf("\n[SQUAD VALIDATION REJECTED] %s\n[首轮整改引导] 当前阶段只允许制定验收标准。请返回 workflow_action='plan' 并提供 acceptance_criteria，严禁在此轮分派或完成。\n", validation.detail))
+			} else if strings.Contains(validation.detail, "严禁因报告截断返回 blocked") || strings.Contains(validation.detail, "阶段交付报告已在平台完整记录") || strings.Contains(validation.detail, "完整提供") {
+				t.Agent.Instructions += "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + validation.detail +
+					"\n【纠偏提示】：阶段交付报告已在当前任务上下文（task.squad.tasks）中完整提供，并未发生截断。请查阅上下文中的报告内容，直接核对验收标准 C1-C6 并修改输出，严禁再次返回 blocked！"
+				_ = checkpoint("", "截断误报校验驳回", fmt.Sprintf("\n[SQUAD VALIDATION REJECTED] %s\n[整改引导] 交付报告已完整存在于上下文中，请直接核对验收标准并修改输出。\n", validation.detail))
 			} else {
 				t.Agent.Instructions += "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + validation.detail +
 					"\n如果验收标准尚未全部通过或需要整改，请使用 workflow_action='dispatch' 分派整改/复核阶段任务（assignments），或使用 workflow_action='blocked' 等待人工介入。不得在验收项未全通过时提交 complete。"

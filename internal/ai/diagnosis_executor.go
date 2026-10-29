@@ -17,7 +17,7 @@ func (s *Service) CompleteDiagnosisStream(ctx context.Context, username, system,
 	}
 	var answer strings.Builder
 	outcome, err := client.StreamChatWithOutcome(ctx, prompt, AssemblyResult{Prompt: prompt, SystemPrompt: system}, func(chunk string) error {
-		if answer.Len()+len(chunk) > 64000 {
+		if answer.Len()+len(chunk) > 1280000 {
 			return fmt.Errorf("diagnosis response exceeds limit")
 		}
 		answer.WriteString(chunk)

@@ -239,7 +239,7 @@ func MakeSquadTask(j *model.DiagnosisJob, r model.DiagnosisRun, t Task) Task {
 		if i.Kind != "squad_leader" && stage.ID != i.ID && !containsString(i.Dependencies, stage.ID) {
 			continue
 		}
-		v := SquadTaskView{ID: stage.ID, AgentID: stage.AgentID, Kind: stage.Kind, Title: stage.Title, Instructions: boundedText(stage.Question, 1000), Status: stage.Status, Dependencies: stage.Dependencies, Error: stage.Error}
+		v := SquadTaskView{ID: stage.ID, AgentID: stage.AgentID, Kind: stage.Kind, Title: stage.Title, Instructions: boundedText(stage.Question, 32000), Status: stage.Status, Dependencies: stage.Dependencies, Error: stage.Error}
 		var stageEvIDs []string
 		for _, ev := range j.Evidence {
 			if ev.IssueID == stage.ID && ev.ID != "" {
@@ -248,13 +248,13 @@ func MakeSquadTask(j *model.DiagnosisJob, r model.DiagnosisRun, t Task) Task {
 		}
 		v.EvidenceIDs = stageEvIDs
 		if stage.Result != nil {
-			v.Summary = boundedText(stage.Result.Summary, 800)
-			v.Report = boundedText(stage.Result.Report, 2000)
+			v.Summary = boundedText(stage.Result.Summary, 8000)
+			v.Report = boundedText(stage.Result.Report, 1280000)
 		}
-		if len(sc.Tasks) >= 12 && !containsString(i.Dependencies, stage.ID) {
+		if len(sc.Tasks) >= 32 && !containsString(i.Dependencies, stage.ID) {
 			v.Report = ""
 			v.Instructions = ""
-			v.Summary = boundedText(v.Summary, 200)
+			v.Summary = boundedText(v.Summary, 500)
 		}
 		v.Truncated = v.Instructions != stage.Question
 		if stage.Result != nil {
@@ -268,17 +268,56 @@ func MakeSquadTask(j *model.DiagnosisJob, r model.DiagnosisRun, t Task) Task {
 }
 
 const squadExecutorInstructions = `AUTOMATIC ACCEPTANCE CONTRACT: When task.squad.acceptance exists and criteria is empty, your FIRST leader turn must generate 1..12 concrete, observable acceptance criteria from the original goal, inputs and delivery requirements. Return workflow_action="plan", summary, memory, and acceptance_criteria:[{"id":"C1","description":"specific required outcome","verification":"how to verify it and what evidence is needed"}]. Do not dispatch or deliver on that turn. Include coverage of the requested deliverable, correctness, constraints and verification as appropriate; do not invent unrelated scope. The platform freezes these criteria for this task. If the goal is too ambiguous to define meaningful criteria, return blocked with a focused clarification instead of silently weakening the goal. No additional user configuration or mandatory approval is required for a clear goal.
-On all subsequent turns, use the frozen criteria to guide assignments and verification. Never replace, remove or lower criteria. Each criterion is required. To finish, include report and acceptance_checks for EVERY criterion: [{"criterion_id":"C1","status":"passed|failed|unknown","reason":"specific verification finding","evidence_issue_ids":["exact completed stage ID"],"evidence_ids":["exact platform evidence ID (optional, auto-linked from referenced stages)"]}]. Only passed checks with nonempty reasons and actual report-bearing stage references can pass the platform gate. Reference your current leader issue ID only when your own nonempty report contains the verifiable deliverable/check evidence. For delegated work, cite completed member/leader stages with recorded reports; failed/pending/cancelled stages cannot be passing evidence. The platform binds references to report hashes. A claim is not a test: never claim to have executed a check you did not run. Use independent verification when useful. If any item failed or cannot be verified, dispatch repair/verification work or return blocked; do not declare complete. Include partial acceptance_checks on dispatch/blocked to record progress. Standards may only be generated once; a changed goal needs a new task. Legacy tasks without an acceptance field retain their original protocol.
+On all subsequent turns, use the frozen criteria to guide assignments and verification. Never replace, remove or lower criteria. Each criterion is required. To finish, include report and acceptance_checks for EVERY criterion: [{"criterion_id":"C1","status":"passed|failed|unknown","reason":"specific verification finding","evidence_issue_ids":["exact completed stage ID"],"evidence_ids":["exact platform evidence ID (optional, auto-linked from referenced stages)"]}]. Only passed checks with nonempty reasons and actual report-bearing stage references can pass the platform gate. Reference your current leader issue ID only when your own nonempty report contains the verifiable deliverable/check evidence. For delegated work, cite completed member/leader stages with recorded reports; failed/pending/cancelled stages cannot be passing evidence. The platform binds references to report hashes. A claim is not a test: never claim to have executed a check you did not run. Use independent verification when useful. If any item failed or cannot be verified, dispatch repair/verification work or return blocked (for unresolvable human intervention only); do not declare complete. Include partial acceptance_checks on dispatch/blocked to record progress. Standards may only be generated once; a changed goal needs a new task. Legacy tasks without an acceptance field retain their original protocol.
 You are executing a general-purpose squad workflow, not necessarily a diagnosis.
 Use task.kind, task.issue, task.squad and your expert role. The squad's leader_agent_id receives the original task first and exclusively controls dispatch and stage transitions. Squad instructions apply to the leader only. Members execute their assigned question and return a deliverable. Membership does not grant filesystem, network, credential or deployment permissions; use only the permissions and tools of your configured runtime. Use skills available in this task.
 Return exactly one JSON envelope: {"result":{"summary":"short outcome","memory":"continuation notes","report":"deliverable text","workflow_action":"plan|complete|dispatch|blocked","assignments":[]}} or {"tool":{"name":"read_squad_tasks"},"memory":"notes"}.
 For first-turn plan: {"result":{"summary":"plan summary","memory":"continuation notes","workflow_action":"plan","acceptance_criteria":[{"id":"C1","description":"required outcome","verification":"verification method"}]}}.
-LEADER: choose workflow_action=dispatch and a nonempty assignments array to create the next stage. Each assignment: {"request_id":"unique-stage-key","agent_id":"exact roster ID","title":"task title","instructions":"concrete acceptance criteria and context","depends_on":[]}. Dependencies reference request_id values in this same batch and must form an acyclic graph. Dispatch only to squad members. Do not perform another turn or poll after dispatch: return the result and stop; the Manager releases your slot, executes the stage, then queues a fresh leader turn after every child is terminal. You then inspect results (including failed children), decide the next stage, revise work, or deliver with workflow_action=complete. Never claim the parent delivered merely because you dispatched. Use workflow_action=blocked with a clear summary if human input is needed. Limits: 16 leader rounds, 16 assignments per stage, 96 total workflow nodes. Do not assume all members must be activated.
+LEADER: choose workflow_action=dispatch and a nonempty assignments array to create the next stage. Each assignment: {"request_id":"unique-stage-key","agent_id":"exact roster ID","title":"task title","instructions":"concrete acceptance criteria and context","depends_on":[]}. Dependencies reference request_id values in this same batch and must form an acyclic graph. Dispatch only to squad members. Do not perform another turn or poll after dispatch: return the result and stop; the Manager releases your slot, executes the stage, then queues a fresh leader turn after every child is terminal. You then inspect results (including failed children), decide the next stage, revise work, or deliver with workflow_action=complete. Never claim the parent delivered merely because you dispatched. Use workflow_action=blocked with a clear summary only if human intervention is strictly required. Limits: 16 leader rounds, 16 assignments per stage, 96 total workflow nodes. Do not assume all members must be activated.
 MEMBER: perform only the assigned stage; return workflow_action=complete, or blocked if you cannot proceed. Do not dispatch other agents or close the parent's workflow. Provide reusable output in report; task-local files are cleaned at run end and are not shared with other stages. report and prerequisite reports are the handoff mechanism. Do not invent log evidence or diagnosis verdicts for general tasks.
-Task stage reports may be truncated in the initial context (truncated=true). Use read_squad_tasks with offset to retrieve one full stage deliverable per page; continue while has_more. Tools advertised in task.tools are authoritative. Archive log tools are available ONLY when task.archive_id is present and listed in task.tools; each member is restricted to its own configured components, while the leader may coordinate the union of the squad's configured components. Authorized files up to the automatic prefetch budget are prepared under $TASK_INPUTS (inputs/); verify list_local_inputs and the preflight console, because skipped/failed files are not local. Use explicit platform analysis/materialization tools for remaining files. A generic task without an archive has no archive access. Use post_squad_message for stage progress and questions; comments never route work automatically. Delegation happens atomically when the Manager accepts the leader's result.`
+Completed task stage deliverables are provided in full in task.squad.tasks (up to 1,280,000 characters). Do not declare truncated or return workflow_action=blocked merely to request full reports when reports are already present. workflow_action=blocked is strictly reserved for external blockers requiring human intervention (such as missing archives or contradictory requirements). If additional details or pagination are ever needed, use read_squad_tasks or dispatch a verification stage. Tools advertised in task.tools are authoritative. Archive log tools are available ONLY when task.archive_id is present and listed in task.tools; each member is restricted to its own configured components, while the leader may coordinate the union of the squad's configured components. Authorized files up to the automatic prefetch budget are prepared under $TASK_INPUTS (inputs/); verify list_local_inputs and the preflight console, because skipped/failed files are not local. Use explicit platform analysis/materialization tools for remaining files. A generic task without an archive has no archive access. Use post_squad_message for stage progress and questions; comments never route work automatically. Delegation happens atomically when the Manager accepts the leader's result.`
+
+func isSquadFalseTruncationBlockedFinding(summary, memory, report string) bool {
+	combined := strings.ToLower(summary + " " + memory + " " + report)
+	indicators := []string{
+		"截断",
+		"truncated",
+		"读取完整报告",
+		"获取完整报告",
+		"查看完整报告",
+		"完整报告",
+		"read_squad_tasks",
+	}
+	for _, ind := range indicators {
+		if strings.Contains(combined, ind) {
+			return true
+		}
+	}
+	return false
+}
+
+func checkSquadFalseTruncationBlocked(j *model.DiagnosisJob, i *model.DiagnosisIssue, f *model.DiagnosisFinding) error {
+	if i.Kind != "squad_leader" || f.WorkflowAction != "blocked" {
+		return nil
+	}
+	if !isSquadFalseTruncationBlockedFinding(f.Summary, f.Memory, f.Report) {
+		return nil
+	}
+	hasAvailableReport := false
+	for _, stage := range j.Issues {
+		if stage.Kind != "root" && stage.ID != i.ID && stage.Status == "done" && stage.Result != nil && strings.TrimSpace(stage.Result.Report) != "" {
+			hasAvailableReport = true
+			break
+		}
+	}
+	if hasAvailableReport {
+		return errors.New("阶段交付报告已在平台完整记录（详见任务上下文及 task.squad.tasks）。严禁因报告截断返回 blocked 中断任务！请直接在当前会话中依据交付报告核对验收标准并决定 complete 或 dispatch 补充阶段")
+	}
+	return nil
+}
 
 func validateSquadResult(j *model.DiagnosisJob, i *model.DiagnosisIssue, f *model.DiagnosisFinding) error {
-	if strings.TrimSpace(f.Summary) == "" || strings.TrimSpace(f.Memory) == "" || len(f.Summary) > 8000 || len(f.Memory) > 32000 || len(f.Report) > 64000 {
+	if strings.TrimSpace(f.Summary) == "" || strings.TrimSpace(f.Memory) == "" || len(f.Summary) > 32000 || len(f.Memory) > 64000 || len(f.Report) > 1280000 {
 		return errors.New("小队结果需要 summary 和 memory，并符合内容长度限制")
 	}
 	if f.WorkflowAction != "complete" && f.WorkflowAction != "dispatch" && f.WorkflowAction != "blocked" && f.WorkflowAction != "plan" {
@@ -292,6 +331,9 @@ func validateSquadResult(j *model.DiagnosisJob, i *model.DiagnosisIssue, f *mode
 	}
 	if i.Kind != "squad_leader" && (len(f.Assignments) > 0 || f.WorkflowAction == "dispatch") {
 		return errors.New("只有小队默认接收智能体可以分发任务")
+	}
+	if err := checkSquadFalseTruncationBlocked(j, i, f); err != nil {
+		return err
 	}
 	if err := validateSquadAcceptance(j, i, f); err != nil {
 		return err

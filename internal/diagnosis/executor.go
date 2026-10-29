@@ -477,7 +477,7 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 	modelTask := t
 	modelTask.Tools = CompactToolCatalog(t.Tools)
 	data, _ := json.Marshal(modelTask)
-	if len(data) > 160000 {
+	if len(data) > 1500000 {
 		return model.DiagnosisFinding{}, errors.New("task context exceeds budget; narrow diagnosis scope")
 	}
 	// The Manager's catalog travels in every task, including native session
@@ -513,7 +513,7 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 		if err != nil {
 			return model.DiagnosisFinding{}, err
 		}
-		if len(answer) > 64000 {
+		if len(answer) > 1280000 {
 			return model.DiagnosisFinding{}, errors.New("expert response exceeds limit")
 		}
 		var envelope struct {
@@ -545,6 +545,31 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 			continue
 		}
 		if envelope.Result != nil {
+			if t.Kind == "squad" && envelope.Result.WorkflowAction == "blocked" && isSquadFalseTruncationBlockedFinding(envelope.Result.Summary, envelope.Result.Memory, envelope.Result.Report) {
+				hasReport := false
+				if t.Squad != nil {
+					for _, stage := range t.Squad.Tasks {
+						if stage.Status == "done" && strings.TrimSpace(stage.Report) != "" {
+							hasReport = true
+							break
+						}
+					}
+				}
+				if hasReport {
+					invalidResponses++
+					if invalidResponses < 3 {
+						correction := "【小队执行提醒与纠偏】阶段交付报告已在当前任务上下文（task.squad.tasks）中完整提供，并未发生截断。严禁因报告截断返回 blocked 中断任务！请直接查阅已有上下文核对验收标准，并修改输出为 complete 或 dispatch。"
+						if incremental {
+							prompt = correction
+							contextBytes += len(prompt)
+						} else {
+							prompt += "\n" + correction
+							contextBytes = len(prompt)
+						}
+						continue
+					}
+				}
+			}
 			if t.Kind != "squad" && step == 0 && isBogusToolMissingResult(envelope.Result) {
 				invalidResponses++
 				if invalidResponses >= 3 {

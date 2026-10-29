@@ -419,3 +419,105 @@ func TestBrokenSessionRotatesIDAcrossRuns(t *testing.T) {
 		t.Fatalf("expected initialID to be in retired list, got: %v", s2.Retired)
 	}
 }
+
+func TestClient_SquadCorrectionOnFalseTruncationRejection(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping subprocess test in short mode")
+	}
+
+	tempDir := t.TempDir()
+	counterFile := filepath.Join(tempDir, "counter.txt")
+	promptLogFile := filepath.Join(tempDir, "prompt_received.txt")
+	scriptPath := filepath.Join(tempDir, "leader_agent.sh")
+
+	// The agent script records stdin to promptLogFile and checks attempt number.
+	// Attempt 1: claims blocked due to false truncation.
+	// Attempt 2: sees the rejection prompt and returns complete!
+	script := fmt.Sprintf(`#!/bin/sh
+cat >> "%s"
+cnt=0
+if [ -f "%s" ]; then
+  cnt=$(cat "%s")
+fi
+cnt=$((cnt+1))
+echo "$cnt" > "%s"
+if [ "$cnt" -eq 1 ]; then
+  echo '{"result":{"workflow_action":"blocked","summary":"报告被截断，需读取完整报告以核对C1-C6","memory":"blocked"}}'
+  exit 0
+fi
+echo '{"result":{"workflow_action":"complete","summary":"验收通过","memory":"verified","report":"final deliverable"}}'
+`, promptLogFile, counterFile, counterFile, counterFile)
+
+	if err := os.WriteFile(scriptPath, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	var completeCalls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/complete") {
+			call := atomic.AddInt32(&completeCalls, 1)
+			if call == 1 {
+				// Reject first attempt with false truncation rejection message
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"error": "阶段交付报告已在平台完整记录（详见任务上下文及 task.squad.tasks）。严禁因报告截断返回 blocked 中断任务！请直接依据交付报告核对验收标准并决定 complete 或 dispatch 补充阶段",
+				})
+				return
+			}
+			// Accept corrected attempt
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "terminal": true})
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/heartbeat") {
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	c := &Client{
+		ManagerURL: srv.URL,
+		Token:      "mock-token",
+		WorkDir:    tempDir,
+		MaxRetries: 3,
+		Executors: []Executor{
+			{
+				ID:      "leader",
+				Kind:    "command",
+				Command: scriptPath,
+			},
+		},
+	}
+
+	task := diagnosis.Task{
+		JobID: "job-truncation-correction",
+		Kind:  "squad",
+		Issue: model.DiagnosisIssue{ID: "issue-leader-rev"},
+		Run:   model.DiagnosisRun{ID: "run-leader-rev", Deadline: time.Now().Add(10 * time.Minute)},
+		Agent: model.DiagnosisAgent{ID: "leader", Name: "Leader", ExecutorID: "leader"},
+		Squad: &diagnosis.SquadContext{
+			Tasks: []diagnosis.SquadTaskView{
+				{
+					ID:     "stage-1",
+					Report: "Full C1-C6 stage report already provided",
+					Status: "done",
+				},
+			},
+		},
+	}
+
+	c.execute(context.Background(), task)
+
+	if atomic.LoadInt32(&completeCalls) != 2 {
+		t.Fatalf("expected 2 complete calls (first rejected, second corrected in same session), got %d", completeCalls)
+	}
+	recorded, err := os.ReadFile(promptLogFile)
+	if err != nil {
+		t.Fatalf("failed to read prompt log: %v", err)
+	}
+	if !strings.Contains(string(recorded), "严禁再次返回 blocked") {
+		t.Fatalf("expected prompt to contain correction guidance, got: %s", string(recorded))
+	}
+}
