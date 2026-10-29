@@ -130,7 +130,7 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 							gaps++
 						}
 					}
-					out = append(out, map[string]interface{}{"id": j.ID, "archive_id": j.ArchiveID, "title": j.Symptom, "status": j.Issues[0].Status, "created_at": j.CreatedAt, "issue_count": len(j.Issues), "problem_count": len(j.Problems), "unverified_count": gaps})
+					out = append(out, map[string]interface{}{"id": j.ID, "archive_id": j.ArchiveID, "title": j.Symptom, "status": j.Issues[0].Status, "created_at": j.CreatedAt, "issue_count": len(j.Issues), "problem_count": len(j.Problems), "unverified_count": gaps, "owner": j.Owner, "can_manage": u.Role == "admin" || u.Username == j.Owner})
 				}
 			}
 			diagnosisJSON(w, 200, out)

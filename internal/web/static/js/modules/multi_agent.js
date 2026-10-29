@@ -6,6 +6,25 @@
   const states = { todo: "待开始", in_progress: "进行中", blocked: "阻塞", in_review: "待 SRE 审阅", done: "已完成", failed: "失败，需人工处理", cancelled: "已取消" };
   const button = (label, action) => { const node = text("button", label); node.className = "btn btn-secondary btn-sm"; node.onclick = action; return node; };
   Object.assign(app, {
+    canManageMultiAgentJob(job) {
+      const user = this.currentUser;
+      return Boolean(job && user && (user.role === "admin" || (user.username && user.username === job.owner)));
+    },
+
+    updateMultiAgentJobControls(job) {
+      const canManage = this.canManageMultiAgentJob(job);
+      const status = job?.issues?.[0]?.status;
+      const canStop = canManage && (status === "in_progress" || (job.kind === "squad" && status === "blocked"));
+      const cancelBtn = el("ma-cancel");
+      if (cancelBtn) {
+        cancelBtn.textContent = "停止任务";
+        cancelBtn.disabled = !canStop;
+        cancelBtn.style.display = canStop ? "inline-block" : "none";
+      }
+      const deleteBtn = el("btn-ma-delete-job");
+      if (deleteBtn) { deleteBtn.disabled = !canManage; deleteBtn.hidden = !canManage; }
+    },
+
     multiAgentJob: null,
     multiAgentJobsList: [],
     multiAgentTimer: null,
@@ -952,7 +971,7 @@
         btnDel.textContent = "🗑️ 删除";
         btnDel.title = "彻底删除此记录";
         btnDel.onclick = () => this.deleteMultiAgentJobByID(job.id, job.title || job.symptom || job.id);
-        actWrap.append(btnDel);
+        if (this.canManageMultiAgentJob(job)) actWrap.append(btnDel);
 
         tdActions.append(actWrap);
         tr.append(tdActions);
@@ -1057,7 +1076,7 @@
         }
 
         if (select) select.value = targetJobID;
-        if (deleteBtn) deleteBtn.disabled = !targetJobID;
+        this.updateMultiAgentJobControls(null);
         if (showNewForm) {
           this.toggleNewDiagnosisForm(true);
         } else {
@@ -1072,6 +1091,11 @@
 
     async deleteMultiAgentJobByID(jobID, title) {
       if (!jobID) return;
+      const job = this.multiAgentJob?.id === jobID ? this.multiAgentJob : (this.multiAgentAllJobsList || []).find(item => item.id === jobID);
+      if (!this.canManageMultiAgentJob(job)) {
+        this.showNotification("仅管理员和任务创建者可以删除任务。", "warning");
+        return;
+      }
       if (!confirm(`确定要彻底删除该记录【${title || jobID}】吗？删除后数据不可恢复。`)) {
         return;
       }
@@ -1375,10 +1399,10 @@
 
     async selectMultiAgentJob(id) {
       clearTimeout(this.multiAgentTimer);
+      const user = this.currentUser;
       const select = el("ma-job-select");
       if (select) select.value = id || "";
-      const deleteBtn = el("btn-ma-delete-job");
-      if (deleteBtn) deleteBtn.disabled = !id;
+      this.updateMultiAgentJobControls(null);
       if (!id) {
         this.multiAgentJob = null;
         this.renderMultiAgentJob();
@@ -1387,10 +1411,12 @@
       }
       try {
         const job = await this.multiAgentRequest("jobs/" + encodeURIComponent(id));
+        if (this.currentUser !== user) return;
         if (select && select.value !== id) return;
         const prevJob = this.multiAgentJob;
         if (prevJob?.id === job.id && prevJob.revision > job.revision) return;
         this.multiAgentJob = job;
+        this.updateMultiAgentJobControls(job);
 
         const prevIssues = (prevJob && prevJob.issues) || [];
         const currIssues = (job && job.issues) || [];
@@ -1686,17 +1712,7 @@
       const problems = el("ma-problems");
       if (problems) problems.replaceChildren();
 
-      const isRunning = Boolean(job && job.issues && job.issues.length > 0 && job.issues[0].status === "in_progress");
-      const canManage = job?.kind !== "squad" || this.canManageSquadTask(job);
-      const canStop = Boolean(canManage && (isRunning || (job?.kind === "squad" && job.issues?.[0]?.status === "blocked")));
-      const cancelBtn = el("ma-cancel");
-      if (cancelBtn) {
-        cancelBtn.textContent = "停止任务";
-        cancelBtn.disabled = !canStop;
-        cancelBtn.style.display = canStop ? "inline-block" : "none";
-      }
-      const deleteBtn = el("btn-ma-delete-job");
-      if (deleteBtn) { deleteBtn.disabled = !job || !canManage; deleteBtn.hidden = !canManage; }
+      this.updateMultiAgentJobControls(job);
 
       this.updateMultiAgentCurrentJobBar(job);
 
@@ -2987,6 +3003,10 @@
 
     async cancelMultiAgentJob() {
       if (!this.multiAgentJob) return;
+      if (!this.canManageMultiAgentJob(this.multiAgentJob)) {
+        this.showNotification("仅管理员和任务创建者可以停止任务。", "warning");
+        return;
+      }
       try { await this.multiAgentRequest(`jobs/${this.multiAgentJob.id}/cancel`, "POST", {}); await this.selectMultiAgentJob(this.multiAgentJob.id); }
       catch (error) { this.showNotification(error.message, "danger"); }
     },
