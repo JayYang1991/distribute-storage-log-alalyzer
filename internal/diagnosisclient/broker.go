@@ -97,7 +97,9 @@ func (b *TaskBroker) requestMaterialization(ctx context.Context, fileID string, 
 		interval = 15 * time.Second
 	}
 	callDone := make(chan struct{})
+	tickerDone := make(chan struct{})
 	go func() {
+		defer close(tickerDone)
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		elapsed := 0
@@ -119,6 +121,7 @@ func (b *TaskBroker) requestMaterialization(ctx context.Context, fileID string, 
 	}()
 	err := b.client.call(ctx, "materializations", reqPayload, &manifest)
 	close(callDone)
+	<-tickerDone
 	if err != nil {
 		emit(fmt.Sprintf("  • [FAIL] 物化切片请求失败: %v\n", err))
 		return nil, "", fmt.Errorf("materialization request failed: %w", err)

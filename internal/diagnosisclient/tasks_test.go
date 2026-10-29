@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -497,12 +498,17 @@ func TestPreMaterializationProgressAndHeartbeat(t *testing.T) {
 		WindowEnd:       "2026-10-25 10:05:00",
 	}
 
+	var mu sync.Mutex
 	var logOutput strings.Builder
 	client.preMaterializeConfiguredInputs(context.Background(), task, broker, func(s string) {
+		mu.Lock()
+		defer mu.Unlock()
 		logOutput.WriteString(s)
 	})
 
+	mu.Lock()
 	output := logOutput.String()
+	mu.Unlock()
 	if !strings.Contains(output, "管理端正在执行日志物化与时间窗口扫描") {
 		t.Fatalf("expected progress notification in log, got: %q", output)
 	}
