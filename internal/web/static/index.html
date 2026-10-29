@@ -1043,7 +1043,7 @@
                   </label>
                   <label class="ma-field">默认接收任务的智能体<select id="ma-squad-leader" class="form-control"></select><span class="ma-hint">由该智能体接收任务、分派阶段工作、复核结果并决定后续流程，保存时自动加入成员。</span></label>
                   <label class="ma-field">小队成员（可多选）<select id="ma-squad-member-picker" class="form-control" multiple size="5"></select></label>
-                  <label class="ma-field">队长调度规则<textarea id="ma-squad-instructions" class="form-control" rows="4" maxlength="16000" placeholder="例如：先交给需求专家澄清，再交给实施专家，最后由验证专家复核。"></textarea></label>
+                  <label class="ma-field">队长调度规则<textarea id="ma-squad-instructions" class="form-control" rows="4" maxlength="16000" placeholder="例如：先交给需求专家澄清，再交给实施专家，最后由验证专家复核。"></textarea><span class="ma-hint">小队执行由队长首轮自动推导固化验收标准，随后依据标准进行分派与验收。请勿在调度规则中要求首轮绕过规划直接分派。</span></label>
                   <p id="ma-squad-editor-message" role="status"></p>
                   <button class="btn btn-primary btn-sm" onclick="app.saveAgentSquad()">保存小队</button>
                   <button class="btn btn-secondary btn-sm" onclick="document.getElementById('ma-squad-editor').hidden=true">取消编辑</button>

@@ -148,3 +148,57 @@ func TestSquadCompletionValidationCorrectionGuidesRectification(t *testing.T) {
 		t.Fatalf("submissions=%d models=%d", submissions.Load(), modelCalls.Load())
 	}
 }
+
+func TestSquadFirstTurnPlanValidationCorrectionGuidesPlan(t *testing.T) {
+	var submissions, modelCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/complete"):
+			if submissions.Add(1) == 1 {
+				http.Error(w, "首次执行必须使用 plan 生成 1..12 条验收标准，不能直接分派或完成", http.StatusBadRequest)
+			} else {
+				fmt.Fprint(w, `{"ok":true}`)
+			}
+		case strings.HasSuffix(r.URL.Path, "/heartbeat"):
+			fmt.Fprint(w, `{}`)
+		default:
+			if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+				fmt.Fprint(w, `{}`)
+				return
+			}
+			callIdx := modelCalls.Add(1)
+			body, _ := io.ReadAll(r.Body)
+			var answer string
+			if callIdx == 1 {
+				answer = `{"result":{"summary":"直接分派分析","workflow_action":"dispatch","assignments":[{"request_id":"sub-1","agent_id":"worker","title":"分析","instructions":"分析存储"}],"memory":"已分派"}}`
+			} else {
+				bodyStr := string(body)
+				if !strings.Contains(bodyStr, "首次执行必须使用 plan") {
+					t.Errorf("expected rejection reason in prompt, got: %s", bodyStr)
+				}
+				if !strings.Contains(bodyStr, "【首轮强制规划约束】") || !strings.Contains(bodyStr, "workflow_action='plan'") {
+					t.Errorf("expected first turn plan constraint in correction prompt, got: %s", bodyStr)
+				}
+				if strings.Contains(bodyStr, "请使用 workflow_action='dispatch' 分派整改") {
+					t.Errorf("first turn correction must not inject dispatch guidance: %s", bodyStr)
+				}
+				answer = `{"result":{"summary":"制定验收标准","workflow_action":"plan","acceptance_criteria":[{"id":"C1","description":"确认容量指标","verification":"检查容量计算"}],"memory":"已规划标准"}}`
+			}
+			data, _ := json.Marshal(map[string]any{"choices": []map[string]any{{"delta": map[string]string{"content": answer}}}})
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", data)
+		}
+	}))
+	defer srv.Close()
+	c := Client{ManagerURL: srv.URL, Token: "runtime", WorkDir: t.TempDir(),
+		Executors: []Executor{{ID: "api", Kind: "api", Model: model.AIConfig{Enabled: true, Provider: "ollama", BaseURL: srv.URL, Model: "mock", ContextWindow: 32768}}}}
+	task := diagnosis.Task{Kind: "squad", JobID: "job-plan-1", Issue: model.DiagnosisIssue{ID: "issue-lead-1", Kind: "squad_leader"},
+		Run:   model.DiagnosisRun{ID: "run-lead-1", Deadline: time.Now().Add(time.Minute)},
+		Agent: model.DiagnosisAgent{ID: "leader", Executor: "remote", ExecutorID: "api"}}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c.execute(ctx, task)
+	if submissions.Load() != 2 || modelCalls.Load() != 2 {
+		t.Fatalf("submissions=%d models=%d", submissions.Load(), modelCalls.Load())
+	}
+}

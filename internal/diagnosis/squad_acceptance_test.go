@@ -144,6 +144,17 @@ func TestSquadAutoAcceptancePromptInjected(t *testing.T) {
 	}
 	j := acceptanceJob(t)
 	r := squadClaim(t, j)
+	task := MakeTask(j, *r)
+	hasFirstTurnGuidance := false
+	for _, g := range task.HumanGuidance {
+		if strings.Contains(g.Content, "首轮任务契约") && strings.Contains(g.Content, "workflow_action='plan'") {
+			hasFirstTurnGuidance = true
+			break
+		}
+	}
+	if !hasFirstTurnGuidance {
+		t.Fatal("expected first turn criteria planning guidance injected into leader task")
+	}
 	plan := acceptancePlan()
 	plan.AcceptanceCriteria[0].Verification = ""
 	if Complete(j, r.ID, r.RuntimeID, plan, 0, time.Now()) == nil {

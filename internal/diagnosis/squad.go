@@ -215,6 +215,14 @@ func MakeSquadTask(j *model.DiagnosisJob, r model.DiagnosisRun, t Task) Task {
 			t.HumanGuidance = append(t.HumanGuidance, g)
 		}
 	}
+	if i.Kind == "squad_leader" && j.Acceptance != nil && len(j.Acceptance.Criteria) == 0 {
+		firstTurnGuidance := model.DiagnosisHumanGuidance{
+			Author:    "System Protocol Gate",
+			Content:   "【首轮任务契约 / FIRST TURN CONTRACT】当前为任务规划首轮，尚未固化验收标准。队长必须且仅能输出 workflow_action='plan' 并定义 1..12 条具体的 acceptance_criteria。严禁在此轮直接生成 assignments 分派任务或使用 workflow_action='complete'。标准固化后平台会自动调度下一轮由你进行分派。",
+			CreatedAt: time.Now(),
+		}
+		t.HumanGuidance = append([]model.DiagnosisHumanGuidance{firstTurnGuidance}, t.HumanGuidance...)
+	}
 	sc := &SquadContext{Acceptance: j.Acceptance, ID: j.Squad.ID, Name: j.Squad.Name, LeaderAgentID: j.Squad.LeaderAgentID, WorkflowType: j.EffectiveWorkflowType(), TaskDescription: j.TaskDescription, RoundLimit: maxSquadRounds}
 	if i.Kind == "squad_leader" {
 		sc.Instructions = j.Squad.Instructions
