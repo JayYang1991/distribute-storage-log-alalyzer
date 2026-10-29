@@ -132,6 +132,38 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 		diagnosisJSON(w, 200, map[string]bool{"ok": true})
 		return
 	}
+	if len(parts) == 3 && parts[2] == "retry" && r.Method == http.MethodPost {
+		var body struct {
+			Guidance string `json:"guidance"`
+		}
+		_ = diagnosisDecode(w, r, &body)
+		err := s.store.UpdateDiagnosis(parts[1], func(job *model.DiagnosisJob) error {
+			if !s.canViewDiagnosis(u, job) {
+				return errors.New("无小队任务访问权限")
+			}
+			return diagnosis.RetrySquadJob(job, strings.TrimSpace(body.Guidance), time.Now().UTC(), u.Username)
+		})
+		if err != nil {
+			diagnosisError(w, err)
+			return
+		}
+		diagnosisJSON(w, 200, map[string]bool{"ok": true})
+		return
+	}
+	if len(parts) == 5 && parts[2] == "stages" && parts[4] == "retry" && r.Method == http.MethodPost {
+		err := s.store.UpdateDiagnosis(parts[1], func(job *model.DiagnosisJob) error {
+			if !s.canViewDiagnosis(u, job) {
+				return errors.New("无小队任务访问权限")
+			}
+			return diagnosis.RetrySquadStage(job, parts[3], time.Now().UTC())
+		})
+		if err != nil {
+			diagnosisError(w, err)
+			return
+		}
+		diagnosisJSON(w, 200, map[string]bool{"ok": true})
+		return
+	}
 	http.NotFound(w, r)
 }
 

@@ -2409,10 +2409,10 @@
         statusPill.textContent = states[issue.status] || issue.status;
         badgesEl.append(statusPill);
 
-        if (job.kind !== "squad" && issue.status === "blocked" && issue.attempts < 3) {
+        if (["blocked", "failed"].includes(issue.status)) {
           const retryBtn = document.createElement("button");
           retryBtn.className = "btn btn-danger btn-xs";
-          retryBtn.textContent = "🔄 重试 Issue";
+          retryBtn.textContent = job.kind === "squad" ? "🔄 重试阶段" : "🔄 重试 Issue";
           retryBtn.onclick = () => this.retryMultiAgentIssue(issue.id);
           badgesEl.append(retryBtn);
         }

@@ -494,8 +494,12 @@ func CompleteSquad(j *model.DiagnosisJob, runID, runtime string, f model.Diagnos
 }
 
 func ResumeSquad(j *model.DiagnosisJob, guidance string, now time.Time, authors ...string) error {
-	if j.Kind != "squad" || j.Issues[0].Status != "blocked" || strings.TrimSpace(guidance) == "" || len(guidance) > 16000 {
-		return errors.New("仅可用有效补充说明恢复等待人工处理的小队任务")
+	if j.Kind != "squad" || (j.Issues[0].Status != "blocked" && j.Issues[0].Status != "failed") || len(guidance) > 16000 {
+		return errors.New("仅可用有效补充说明恢复等待人工处理或失败的小队任务")
+	}
+	guidance = strings.TrimSpace(guidance)
+	if guidance == "" {
+		guidance = "用户请求继续执行小队任务"
 	}
 	rounds := 0
 	for _, i := range j.Issues {
@@ -505,6 +509,9 @@ func ResumeSquad(j *model.DiagnosisJob, guidance string, now time.Time, authors 
 	}
 	if len(j.Issues) >= maxSquadIssues || rounds >= maxSquadRounds {
 		return errors.New("小队流程已达轮次或节点上限，请新建任务")
+	}
+	if !j.CreatedAt.IsZero() && now.Sub(j.CreatedAt) >= j.Config.GetJobTimeout() {
+		j.CreatedAt = now
 	}
 	j.Issues[0].Status = "in_progress"
 	j.Issues[0].Phase = "resumed"
@@ -517,6 +524,161 @@ func ResumeSquad(j *model.DiagnosisJob, guidance string, now time.Time, authors 
 	squadMessage(j, j.Issues[0].ID, j.Issues[0].ID, j.Issues[0].ID, "", author, "comment", "恢复任务："+guidance, now)
 	j.Issues = append(j.Issues, model.DiagnosisIssue{ID: ID("issue-"), ParentID: j.Issues[0].ID, Kind: "squad_leader", Title: "根据人工补充继续处理", Question: guidance, AgentID: j.Squad.LeaderAgentID, Status: "todo", Phase: "queued", QueuedAt: now})
 	Event(j, j.Issues[0].ID, "squad.resumed", guidance)
+	return nil
+}
+
+// RetrySquadStage resets a failed or blocked stage (and dependent stages) to runnable state.
+func RetrySquadStage(j *model.DiagnosisJob, stageID string, now time.Time) error {
+	if j.Kind != "squad" {
+		return errors.New("仅小队任务支持阶段重试")
+	}
+	target := Issue(j, stageID)
+	if target == nil {
+		return errors.New("指定阶段未找到")
+	}
+	if target.Kind == "root" {
+		return RetrySquadJob(j, "", now)
+	}
+	if target.Status != "failed" && target.Status != "blocked" && target.Status != "cancelled" {
+		return errors.New("当前阶段未处于失败或阻塞状态，无需重试")
+	}
+
+	target.Status = "todo"
+	target.Phase = "retry_queued"
+	target.Error = ""
+	target.Attempts = 0
+	target.QueuedAt = now
+
+	// Downstream dependency cascade unblocking
+	for n := range j.Issues {
+		k := &j.Issues[n]
+		if containsString(k.Dependencies, target.ID) {
+			if k.Kind == "squad_member" && (k.Phase == "dependency_failed" || k.Status == "cancelled") {
+				k.Status = "todo"
+				k.Phase = "queued"
+				k.Error = ""
+				k.QueuedAt = time.Time{}
+			} else if k.Kind == "squad_leader" {
+				if k.Status == "failed" || k.Status == "blocked" {
+					k.Status = "todo"
+					k.Phase = "waiting_members"
+					k.Error = ""
+					k.QueuedAt = time.Time{}
+				} else if k.Phase == "waiting_members" || k.Status == "todo" {
+					k.QueuedAt = time.Time{}
+				}
+			}
+		}
+	}
+
+	// Unblock parent job if it was blocked or failed
+	if j.Issues[0].Status == "blocked" || j.Issues[0].Status == "failed" {
+		j.Issues[0].Status = "in_progress"
+		j.Issues[0].Phase = "squad_workflow"
+		j.Issues[0].Error = ""
+	}
+	if !j.CreatedAt.IsZero() && now.Sub(j.CreatedAt) >= j.Config.GetJobTimeout() {
+		j.CreatedAt = now
+	}
+
+	Event(j, target.ID, "squad.stage_retried", "用户请求重试阶段: "+target.Title)
+	Event(j, j.Issues[0].ID, "squad.resumed", "小队阶段已重新入队执行: "+target.Title)
+	return nil
+}
+
+// RetrySquadJob retries a failed or blocked squad job by waking up failed stages or appending a continuation leader turn.
+func RetrySquadJob(j *model.DiagnosisJob, guidance string, now time.Time, authors ...string) error {
+	if j.Kind != "squad" {
+		return errors.New("仅小队任务支持任务重试")
+	}
+	if j.Issues[0].Status != "failed" && j.Issues[0].Status != "blocked" {
+		return errors.New("仅失败或等待人工处理的小队任务支持重试")
+	}
+
+	guidance = strings.TrimSpace(guidance)
+	author := "admin"
+	if len(authors) > 0 && authors[0] != "" {
+		author = authors[0]
+	}
+
+	if !j.CreatedAt.IsZero() && now.Sub(j.CreatedAt) >= j.Config.GetJobTimeout() {
+		j.CreatedAt = now
+	}
+	j.Issues[0].Status = "in_progress"
+	j.Issues[0].Phase = "squad_workflow"
+	j.Issues[0].Error = ""
+
+	if guidance != "" {
+		j.HumanGuidance = append(j.HumanGuidance, model.DiagnosisHumanGuidance{ID: ID("guidance-"), Author: author, Content: guidance, CreatedAt: now})
+		squadMessage(j, j.Issues[0].ID, j.Issues[0].ID, j.Issues[0].ID, "", author, "comment", "重试任务："+guidance, now)
+	}
+
+	// 1. Check if the last squad_leader issue failed with an execution error; if so, directly retry it.
+	var lastLeader *model.DiagnosisIssue
+	for n := len(j.Issues) - 1; n >= 0; n-- {
+		if j.Issues[n].Kind == "squad_leader" {
+			lastLeader = &j.Issues[n]
+			break
+		}
+	}
+	if lastLeader != nil && (lastLeader.Status == "failed" || lastLeader.Status == "blocked") {
+		lastLeader.Status = "todo"
+		lastLeader.Phase = "retry_queued"
+		lastLeader.Error = ""
+		lastLeader.Attempts = 0
+		lastLeader.QueuedAt = now
+		Event(j, lastLeader.ID, "squad.stage_retried", "重新执行队长阶段: "+lastLeader.Title)
+		Event(j, j.Issues[0].ID, "squad.retried", "用户请求重试小队任务")
+		return nil
+	}
+
+	// 2. Check if any squad_member issue failed; if so, unblock all failed members and their dependents.
+	hasFailedMember := false
+	for n := range j.Issues {
+		k := &j.Issues[n]
+		if k.Kind == "squad_member" && (k.Status == "failed" || k.Status == "blocked") {
+			k.Status = "todo"
+			k.Phase = "retry_queued"
+			k.Error = ""
+			k.Attempts = 0
+			k.QueuedAt = now
+			hasFailedMember = true
+			Event(j, k.ID, "squad.stage_retried", "重新执行队员阶段: "+k.Title)
+		}
+	}
+	if hasFailedMember {
+		// Also restore any dependency_failed member or waiting leader
+		for n := range j.Issues {
+			k := &j.Issues[n]
+			if k.Kind == "squad_member" && k.Phase == "dependency_failed" {
+				k.Status = "todo"
+				k.Phase = "queued"
+				k.Error = ""
+				k.QueuedAt = time.Time{}
+			} else if k.Kind == "squad_leader" && (k.Phase == "waiting_members" || k.Status == "todo") {
+				k.QueuedAt = time.Time{}
+			}
+		}
+		Event(j, j.Issues[0].ID, "squad.retried", "用户请求重试小队任务中未完成的成员阶段")
+		return nil
+	}
+
+	// 3. Otherwise, append a new continuation leader turn.
+	rounds := 0
+	for _, i := range j.Issues {
+		if i.Kind == "squad_leader" {
+			rounds++
+		}
+	}
+	if len(j.Issues) >= maxSquadIssues || rounds >= maxSquadRounds {
+		return errors.New("小队流程已达轮次或节点上限，请新建任务")
+	}
+	continuationMsg := guidance
+	if continuationMsg == "" {
+		continuationMsg = "用户请求继续执行小队任务"
+	}
+	j.Issues = append(j.Issues, model.DiagnosisIssue{ID: ID("issue-"), ParentID: j.Issues[0].ID, Kind: "squad_leader", Title: "根据人工补充继续处理", Question: continuationMsg, AgentID: j.Squad.LeaderAgentID, Status: "todo", Phase: "queued", QueuedAt: now})
+	Event(j, j.Issues[0].ID, "squad.retried", "用户请求重试小队任务，已追加队长协调阶段")
 	return nil
 }
 

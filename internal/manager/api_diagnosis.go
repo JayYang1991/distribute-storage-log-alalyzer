@@ -335,16 +335,48 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 		diagnosisJSON(w, 200, map[string]bool{"ok": true})
 		return
 	}
+	if len(parts) == 3 && parts[2] == "retry" && r.Method == http.MethodPost {
+		var body struct {
+			Guidance string `json:"guidance"`
+		}
+		_ = diagnosisDecode(w, r, &body)
+		err = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
+			if job.Kind == "squad" {
+				return diagnosis.RetrySquadJob(job, strings.TrimSpace(body.Guidance), time.Now().UTC(), u.Username)
+			}
+			if job.Issues[0].Status != "failed" && job.Issues[0].Status != "blocked" {
+				return diagnosis.ErrConflict
+			}
+			job.Issues[0].Status = "in_progress"
+			job.Issues[0].Phase = "analysis"
+			job.Issues[0].Error = ""
+			diagnosis.Event(job, job.Issues[0].ID, "job.retry", "用户请求重试任务")
+			return nil
+		})
+		if err != nil {
+			diagnosisError(w, err)
+			return
+		}
+		diagnosisJSON(w, 200, map[string]bool{"ok": true})
+		return
+	}
 	if len(parts) == 4 && parts[2] == "retry" && r.Method == http.MethodPost {
 		err = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
+			if job.Kind == "squad" {
+				return diagnosis.RetrySquadStage(job, parts[3], time.Now().UTC())
+			}
 			i := diagnosis.Issue(job, parts[3])
 			if i == nil {
 				return store.ErrDiagnosisNotFound
 			}
-			if job.Issues[0].Status != "in_progress" || i.Status != "blocked" || i.Attempts >= 3 {
+			if (job.Issues[0].Status != "in_progress" && job.Issues[0].Status != "blocked" && job.Issues[0].Status != "failed") || (i.Status != "blocked" && i.Status != "failed") {
 				return diagnosis.ErrConflict
 			}
+			if job.Issues[0].Status != "in_progress" {
+				job.Issues[0].Status = "in_progress"
+			}
 			i.Status, i.Phase, i.Error = "todo", "retry_queued", ""
+			i.Attempts = 0
 			diagnosis.Event(job, i.ID, "issue.retry", "用户请求重试")
 			return nil
 		})

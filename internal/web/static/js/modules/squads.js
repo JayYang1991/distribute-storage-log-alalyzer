@@ -51,7 +51,8 @@
       el("ma-guidance-submit").textContent = isSquad ? "发送讨论" : "注入指导";
       el("ma-guidance-input").placeholder = isSquad ? "输入讨论或补充说明" : "输入排查线索或指导建议";
       el("ma-guidance-list").hidden = Boolean(isSquad);
-      el("ma-squad-resume-workbench").hidden = !isSquad || this.multiAgentJob?.issues?.[0]?.status !== "blocked";
+      el("ma-squad-resume-workbench").hidden = !isSquad || !["blocked", "failed"].includes(this.multiAgentJob?.issues?.[0]?.status);
+      el("ma-squad-resume-workbench").textContent = this.multiAgentJob?.issues?.[0]?.status === "failed" ? "🔄 重试失败的小队任务" : "用补充说明恢复小队任务";
       const evBtn = document.querySelector('.ma-inspector-tab-btn[data-tab="evidence"]');
       if (evBtn) evBtn.hidden = Boolean(isSquad);
       const findings = document.querySelector('.ma-inspector-tab-btn[data-tab="findings"]');
@@ -149,7 +150,7 @@
       const job = this.multiAgentJob; const input = el("ma-guidance-input");
       if (job?.kind !== "squad") return;
       try {
-        await this.multiAgentRequest(`squad-tasks/${encodeURIComponent(job.id)}/resume`, "POST", { guidance: input.value.trim() });
+        await this.multiAgentRequest(`squad-tasks/${encodeURIComponent(job.id)}/retry`, "POST", { guidance: input.value.trim() });
         input.value = ""; await this.selectMultiAgentJob(job.id);
       } catch (error) { this.showNotification(error.message, "danger"); }
     },
@@ -309,7 +310,8 @@
       el("ma-squad-task-status").textContent = `${states[root.status] || root.status} · 配置版本 ${job.config.revision} · ${job.archive_id ? "日志归档 " + job.archive_id : "通用任务（无日志归档）"} · ${job.id}`;
       el("ma-squad-task-result").textContent = root.result?.report || root.result?.summary || root.error || "默认接收者正在协调此任务。";
       el("ma-squad-task-cancel").hidden = !["in_progress", "blocked"].includes(root.status);
-      el("ma-squad-resume").hidden = root.status !== "blocked";
+      if (el("ma-squad-task-retry")) el("ma-squad-task-retry").hidden = !["failed", "blocked"].includes(root.status);
+      el("ma-squad-resume").hidden = !["failed", "blocked"].includes(root.status);
       const stages = el("ma-squad-task-stages"); stages.replaceChildren();
       const agentName = id => job.config.agents.find(agent => agent.id === id)?.name || id;
       job.issues.filter(issue => issue.kind !== "root").forEach(issue => {
@@ -318,6 +320,11 @@
         card.append(text("p", issue.question || "复核上一阶段结果并决定下一步"));
         if (issue.dependencies?.length) card.append(text("p", "前置阶段：" + issue.dependencies.join("、")));
         const result = text("pre", issue.result?.report || issue.result?.summary || issue.error || "等待执行结果"); result.style.whiteSpace = "pre-wrap"; card.append(result);
+        if (["failed", "blocked"].includes(issue.status)) {
+          const actionRow = document.createElement("div"); actionRow.className = "ma-actions"; actionRow.style.marginTop = "8px";
+          actionRow.append(button("🔄 重试此阶段", async () => { await this.retrySquadStage(issue.id); }));
+          card.append(actionRow);
+        }
         (job.runs || []).filter(run => run.issue_id === issue.id).forEach(run => {
           const logs = document.createElement("details"); logs.append(text("summary", `执行记录 · ${run.status} · ${run.cleanup_status || "等待回收"}`));
           const output = text("pre", run.output || "暂无控制台输出"); output.style.cssText = "white-space:pre-wrap;max-height:320px;overflow:auto"; logs.append(output); card.append(logs);
@@ -330,6 +337,23 @@
       if (!this.squadTaskID) return;
       try { await this.multiAgentRequest(`jobs/${encodeURIComponent(this.squadTaskID)}/cancel`, "POST", {}); await this.loadSquadTasks(); }
       catch (error) { el("ma-squad-task-message").textContent = error.message; }
+    },
+
+    async retrySquadTask() {
+      if (!this.squadTaskID) return;
+      try {
+        await this.multiAgentRequest(`squad-tasks/${encodeURIComponent(this.squadTaskID)}/retry`, "POST", { guidance: el("ma-squad-resume-guidance")?.value?.trim() || "" });
+        if (el("ma-squad-resume-guidance")) el("ma-squad-resume-guidance").value = "";
+        await this.loadSquadTasks();
+      } catch (error) { el("ma-squad-task-message").textContent = error.message; }
+    },
+
+    async retrySquadStage(stageID) {
+      if (!this.squadTaskID || !stageID) return;
+      try {
+        await this.multiAgentRequest(`squad-tasks/${encodeURIComponent(this.squadTaskID)}/stages/${encodeURIComponent(stageID)}/retry`, "POST", {});
+        await this.loadSquadTasks();
+      } catch (error) { el("ma-squad-task-message").textContent = error.message; }
     },
 
     async resumeSquadTask() {

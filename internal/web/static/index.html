@@ -1058,11 +1058,11 @@
                   <p id="ma-squad-task-message" role="status"></p>
                 </div></div>
                 <div class="card"><div class="card-header"><h4 class="card-title">小队任务</h4><button class="btn btn-secondary btn-sm" onclick="app.loadSquadTasks()">刷新任务</button></div><div class="card-body" id="ma-squad-tasks"></div></div>
-                <div class="card" id="ma-squad-task-detail" hidden><div class="card-header"><h4 class="card-title" id="ma-squad-task-detail-title"></h4><button class="btn btn-secondary btn-sm" id="ma-squad-task-cancel" onclick="app.cancelSquadTask()">取消任务</button></div><div class="card-body">
+                <div class="card" id="ma-squad-task-detail" hidden><div class="card-header"><h4 class="card-title" id="ma-squad-task-detail-title"></h4><div><button class="btn btn-warning btn-sm" id="ma-squad-task-retry" onclick="app.retrySquadTask()" hidden style="margin-right:6px;">🔄 重试任务</button><button class="btn btn-secondary btn-sm" id="ma-squad-task-cancel" onclick="app.cancelSquadTask()">取消任务</button></div></div><div class="card-body">
                   <p id="ma-squad-task-status" role="status"></p>
                   <pre id="ma-squad-task-result" style="white-space:pre-wrap; max-height:400px; overflow:auto;"></pre>
                   <div id="ma-squad-task-stages"></div>
-                  <div id="ma-squad-resume" hidden><label class="ma-field">人工补充说明<textarea id="ma-squad-resume-guidance" class="form-control" rows="3" maxlength="16000"></textarea></label><button class="btn btn-primary btn-sm" onclick="app.resumeSquadTask()">交给队长继续处理</button></div>
+                  <div id="ma-squad-resume" hidden><label class="ma-field">人工补充说明 (选填)<textarea id="ma-squad-resume-guidance" class="form-control" rows="3" maxlength="16000" placeholder="可输入指导建议或修复说明，留空则默认快速重试"></textarea></label><button class="btn btn-primary btn-sm" onclick="app.resumeSquadTask()">交给队长继续处理</button></div>
                 </div></div>
               </section>
               <section id="ma-panel-skills" role="tabpanel" aria-labelledby="ma-tab-skills" hidden>
