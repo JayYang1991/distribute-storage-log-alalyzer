@@ -54,6 +54,10 @@ Manager 在批准后使用 Go `crypto/rand` 生成 **16 字节随机数（128 �
 | 顶层字段 | 设置方法 |
 | --- | --- |
 | `manager_url` | 必填，Manager 根地址，例如 `https://analyzer.example.internal`；不要加 `/api/diagnosis`、查询参数或用户名密码。远程连接要求 HTTPS，HTTP 仅允许回环地址调试。 |
+| `relay_ip` | 可选，中转客户端 IP 或 IP:端口（如 `192.168.1.100` 或 `192.168.1.100:8090`）。受限网段客户端配置后，所有对 Manager 的请求自动经由中转节点转发。 |
+| `enable_forwarding` | 可选，布尔值（默认 `false`）。设为 `true` 时本客户端作为中转节点，启动消息反向转发服务，记录下游路由并转发双向消息。 |
+| `forward_port` | 可选，中转转发监听端口（默认 `8090`）。 |
+| `forward_listen` | 可选，中转监听绑定地址（默认 `0.0.0.0`）。 |
 | `runtime_token` | 管理员批准后由客户端自动保存，新配置无需填写；兼容已有凭据。 |
 | `runtime_token_env` | 可选，从环境变量读取凭据的变量名（如 `DIAGNOSIS_RUNTIME_TOKEN`）；若配置了此项且非空，将覆盖 `runtime_token`。 |
 | `state_dir` | 默认 `state`；相对路径以**配置文件所在目录**为基准，存放锁、控制状态和轮转日志。账号需要写权限；同一实例使用稳定目录。 |
@@ -77,6 +81,39 @@ Manager 在批准后使用 Go `crypto/rand` 生成 **16 字节随机数（128 �
 | `model.provider` / `model.enabled` | API 示例使用 `openai` / `true`，适用于 OpenAI 兼容端点。 |
 | `model.api_key` | 可选明文模型密钥，仅在受保护配置内使用；优先使用 `api_key_env`。 |
 | `model.timeout_sec` | API 请求超时秒数；示例 300。CLI 每轮子进程当前固定最多 3 分钟，不由这个字段控制。 |
+
+### 隔离网段多客户端消息转发与路由 (Relay / Forwarding)
+
+当部分客户端节点位于隔离子网或受限网络，无法直接连通核心网 Manager 时，可以通过一台可双向连通的中转客户端节点进行通信反向代理与多客户端路由转发。
+
+1. **中转客户端配置 (`enable_forwarding`)**：
+   在能连通 Manager 的中转节点 `config.json` 中配置：
+   ```json
+   {
+     "manager_url": "https://analyzer.example.internal",
+     "enable_forwarding": true,
+     "forward_port": 8090,
+     "forward_listen": "0.0.0.0"
+   }
+   ```
+   中转客户端启动后，将监听 `8090` 端口并维护动态转发路由表。
+   可通过以下命令查看当前所有经由该节点转发的下游客户端路由状态：
+   ```bash
+   ./agent-cli routes --config ./config.json
+   # 或输出 JSON 格式：
+   ./agent-cli routes --config ./config.json --json
+   ```
+
+2. **隔离网段客户端配置 (`relay_ip`)**：
+   在无法直接访问 Manager 的边缘客户端 `config.json` 中配置中转节点的 IP（与端口）：
+   ```json
+   {
+     "relay_ip": "192.168.1.100",
+     "manager_url": "https://analyzer.example.internal",
+     "default_executor": "codex"
+   }
+   ```
+   配置后，该客户端所有发往 Manager 的请求（注册、领任务、心跳、工具调用、产物上传等）以及 Manager 返回的响应数据（任务分派、工具结果、日志大文件物化下载等）将全自动通过中转节点双向流式转发。中转节点支持同时转发多个下游客户端。
 
 ### Windows 接入 agy
 

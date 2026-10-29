@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -50,8 +51,10 @@ type ActiveTask struct {
 }
 
 type Client struct {
-	ManagerURL      string
-	Token           string
+	ManagerURL       string
+	RelayIP          string
+	TargetManagerURL string
+	Token            string
 	Model           model.AIConfig
 	HTTP            *http.Client
 	Executors       []Executor
@@ -172,6 +175,12 @@ func (c *Client) call(ctx context.Context, op string, body interface{}, out inte
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	}
+	if c.TargetManagerURL != "" {
+		req.Header.Set("X-Target-Manager", c.TargetManagerURL)
+	}
+	if c.RelayIP != "" {
+		req.Header.Set("X-Relay-Client", c.RelayIP)
+	}
 	req.Header.Set("Content-Type", "application/json")
 	client := c.HTTP
 	if client == nil {
@@ -213,7 +222,65 @@ func (c *Client) call(ctx context.Context, op string, body interface{}, out inte
 	return json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(out)
 }
 
+const DefaultForwardPort = 8090
+
+// ResolveRelayEndpoint normalizes an IP, IP:Port, or URL into an HTTP/HTTPS endpoint.
+func ResolveRelayEndpoint(raw string, defaultPort int) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", errors.New("relay_ip cannot be empty")
+	}
+	if defaultPort <= 0 {
+		defaultPort = DefaultForwardPort
+	}
+	scheme := "http"
+	addr := raw
+	if strings.HasPrefix(raw, "http://") {
+		scheme = "http"
+		addr = strings.TrimPrefix(raw, "http://")
+	} else if strings.HasPrefix(raw, "https://") {
+		scheme = "https"
+		addr = strings.TrimPrefix(raw, "https://")
+	}
+	addr = strings.TrimRight(addr, "/")
+	if addr == "" {
+		return "", fmt.Errorf("invalid relay address: %q", raw)
+	}
+	host := addr
+	port := fmt.Sprintf("%d", defaultPort)
+	if h, p, err := net.SplitHostPort(addr); err == nil {
+		host = h
+		port = p
+	} else if strings.Contains(addr, ":") {
+		if ip := net.ParseIP(addr); ip != nil {
+			host = "[" + addr + "]"
+		}
+	}
+	cleanHost := strings.Trim(host, "[]")
+	if cleanHost == "" {
+		return "", fmt.Errorf("invalid relay address host: %q", raw)
+	}
+	endpoint := fmt.Sprintf("%s://%s:%s", scheme, host, port)
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Host == "" {
+		return "", fmt.Errorf("invalid relay address: %q", raw)
+	}
+	return endpoint, nil
+}
+
 func (c *Client) prepare() error {
+	if c.RelayIP != "" {
+		endpoint, err := ResolveRelayEndpoint(c.RelayIP, DefaultForwardPort)
+		if err != nil {
+			return err
+		}
+		if c.ManagerURL == "" {
+			c.ManagerURL = endpoint
+		} else if c.TargetManagerURL == "" && c.ManagerURL != endpoint {
+			c.TargetManagerURL = c.ManagerURL
+			c.ManagerURL = endpoint
+		}
+	}
 	u, err := url.Parse(c.ManagerURL)
 	if err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return fmt.Errorf("invalid manager URL")

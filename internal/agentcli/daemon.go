@@ -15,6 +15,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -39,6 +41,12 @@ type Status struct {
 	State       string                       `json:"state"`
 	Version     string                       `json:"version"`
 	ActiveTasks []diagnosisclient.ActiveTask `json:"active_tasks,omitempty"`
+
+	ForwardingActive bool          `json:"forwarding_active,omitempty"`
+	ForwardListen    string        `json:"forward_listen,omitempty"`
+	ForwardPort      int           `json:"forward_port,omitempty"`
+	ForwardedClients int           `json:"forwarded_clients,omitempty"`
+	ForwardRoutes    []ClientRoute `json:"forward_routes,omitempty"`
 }
 
 func stateDirectory(path string) (string, error) {
@@ -99,6 +107,18 @@ func QueryTasks(path string) ([]diagnosisclient.ActiveTask, Status, error) {
 		st.ActiveTasks = []diagnosisclient.ActiveTask{}
 	}
 	return st.ActiveTasks, st, nil
+}
+
+// QueryRoutes queries the running daemon for current client forwarding routes and overall status.
+func QueryRoutes(path string) ([]ClientRoute, Status, error) {
+	st, err := Control(path, "status")
+	if err != nil {
+		return nil, st, err
+	}
+	if st.ForwardRoutes == nil {
+		st.ForwardRoutes = []ClientRoute{}
+	}
+	return st.ForwardRoutes, st, nil
 }
 
 func Start(path string) error {
@@ -211,6 +231,35 @@ func runDaemon(parent context.Context, path, version string, supervised bool) er
 	stoppedByControl := false
 	status := Status{PID: os.Getpid(), Started: time.Now().UTC(), State: "starting", Version: version}
 	client.OnState = func(state string) { mu.Lock(); status.State = state; mu.Unlock() }
+	var relaySrv *RelayServer
+	if cfg.EnableForwarding {
+		listenAddr := fmt.Sprintf("%s:%d", cfg.GetForwardListen(), cfg.GetForwardPort())
+		if strings.Contains(cfg.ForwardListen, ":") {
+			listenAddr = cfg.ForwardListen
+		}
+		relaySrv = NewRelayServer(cfg.ManagerURL, listenAddr, client.Logger)
+		if err = relaySrv.Start(); err != nil {
+			return fmt.Errorf("starting relay server: %w", err)
+		}
+		defer func() {
+			rCtx, rCancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer rCancel()
+			_ = relaySrv.Shutdown(rCtx)
+		}()
+		actualListen := cfg.GetForwardListen()
+		actualPort := cfg.GetForwardPort()
+		if h, pStr, err := net.SplitHostPort(relaySrv.Addr()); err == nil {
+			actualListen = h
+			if p, err := strconv.Atoi(pStr); err == nil {
+				actualPort = p
+			}
+		}
+		mu.Lock()
+		status.ForwardingActive = true
+		status.ForwardListen = actualListen
+		status.ForwardPort = actualPort
+		mu.Unlock()
+	}
 	if supervised {
 		status.SupervisorPID = os.Getppid()
 		client.OnRegistered = func(rt model.DiagnosisRuntime) {
@@ -251,15 +300,34 @@ func runDaemon(parent context.Context, path, version string, supervised bool) er
 			w.WriteHeader(401)
 			return
 		}
-		if (r.URL.Path != "/status" && r.URL.Path != "/tasks" && r.URL.Path != "/task" || r.Method != "GET") && (r.URL.Path != "/stop" || r.Method != "POST") {
+		if (r.URL.Path != "/status" && r.URL.Path != "/tasks" && r.URL.Path != "/task" && r.URL.Path != "/routes" || r.Method != "GET") && (r.URL.Path != "/stop" || r.Method != "POST") {
 			w.WriteHeader(404)
 			return
 		}
 		mu.Lock()
 		status.ActiveTasks = client.GetActiveTasks()
+		if relaySrv != nil && relaySrv.Router != nil {
+			status.ForwardingActive = true
+			if h, pStr, err := net.SplitHostPort(relaySrv.Addr()); err == nil {
+				status.ForwardListen = h
+				if p, err := strconv.Atoi(pStr); err == nil {
+					status.ForwardPort = p
+				}
+			}
+			status.ForwardRoutes = relaySrv.Router.GetRoutes()
+			status.ForwardedClients = len(status.ForwardRoutes)
+		}
 		snapshot := status
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/routes" {
+			routes := snapshot.ForwardRoutes
+			if routes == nil {
+				routes = []ClientRoute{}
+			}
+			_ = json.NewEncoder(w).Encode(routes)
+			return
+		}
 		if r.URL.Path == "/tasks" || r.URL.Path == "/task" {
 			tasks := snapshot.ActiveTasks
 			if tasks == nil {

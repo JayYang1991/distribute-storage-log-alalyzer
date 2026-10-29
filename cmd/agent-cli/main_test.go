@@ -274,3 +274,144 @@ func TestCLITokenlessRegisterAndApprove(t *testing.T) {
 	}
 }
 
+func TestCLIRelayRoutesAndCheck(t *testing.T) {
+	manager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "register") {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"id":       "test-downstream",
+				"approved": true,
+				"token":    "tok-downstream-123",
+				"runtime":  map[string]interface{}{"id": "test-downstream", "name": "Node-Downstream", "platform": "linux/amd64"},
+			})
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer manager.Close()
+
+	// 1. Test check command with relay_ip
+	pathClient := filepath.Join(t.TempDir(), "client-config.json")
+	cfgClient := agentcli.Config{
+		RelayIP:         "192.168.10.50:8090",
+		ManagerURL:      manager.URL,
+		Token:           "tok-xyz",
+		DefaultExecutor: "codex",
+		Executors: []diagnosisclient.Executor{{
+			ID:      "codex",
+			Kind:    "codex",
+			Command: "codex",
+		}},
+	}
+	if err := agentcli.SaveConfig(pathClient, cfgClient); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := run(context.Background(), []string{"check", "--config", pathClient}, &out); err != nil {
+		t.Fatalf("check with relay_ip failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "已配置中转客户端") {
+		t.Fatalf("expected check to mention relay client, got: %s", out.String())
+	}
+
+	// 2. Test relay daemon and routes command
+	pathRelay := filepath.Join(t.TempDir(), "relay-config.json")
+	cfgRelay := agentcli.Config{
+		ManagerURL:       manager.URL,
+		EnableForwarding: true,
+		ForwardListen:    "127.0.0.1:0",
+		Token:            "test-token",
+		Executors: []diagnosisclient.Executor{{
+			ID:    "api",
+			Kind:  "api",
+			Model: model.AIConfig{BaseURL: manager.URL, Model: "unused"},
+		}},
+	}
+	if err := agentcli.SaveConfig(pathRelay, cfgRelay); err != nil {
+		t.Fatal(err)
+	}
+
+	out.Reset()
+	if err := run(context.Background(), []string{"check", "--config", pathRelay}, &out); err != nil {
+		t.Fatalf("check with enable_forwarding failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "转发能力已开启") {
+		t.Fatalf("expected check to mention forwarding enabled, got: %s", out.String())
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	go func() {
+		_ = agentcli.RunDaemon(ctx, pathRelay, "test-v1")
+	}()
+
+	var st agentcli.Status
+	ready := false
+	for n := 0; n < 200; n++ {
+		if s, e := agentcli.Control(pathRelay, "status"); e == nil {
+			st = s
+			ready = true
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !ready {
+		t.Fatal("relay daemon did not become ready")
+	}
+	if !st.ForwardingActive {
+		t.Fatal("expected ForwardingActive to be true")
+	}
+
+	// 3. Test empty routes
+	out.Reset()
+	if err := run(ctx, []string{"routes", "--config", pathRelay}, &out); err != nil {
+		t.Fatalf("routes command failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "Relay Server: 监听中") || !strings.Contains(out.String(), "当前暂无下游客户端") {
+		t.Fatalf("unexpected empty routes output: %s", out.String())
+	}
+
+	out.Reset()
+	if err := run(ctx, []string{"routes", "--config", pathRelay, "--json"}, &out); err != nil {
+		t.Fatalf("routes --json failed: %v", err)
+	}
+	if strings.TrimSpace(out.String()) != "[]" {
+		t.Fatalf("expected empty json '[]', got: %s", out.String())
+	}
+
+	// 4. Send a simulated downstream registration request to relay server
+	relayURL := fmt.Sprintf("http://127.0.0.1:%d/api/diagnosis/client/register", st.ForwardPort)
+	regBody := `{"client_id":"test-downstream","name":"Node-Downstream"}`
+	resp, err := http.Post(relayURL, "application/json", strings.NewReader(regBody))
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("failed to post to relay: status %v, err %v", resp, err)
+	}
+	resp.Body.Close()
+
+	// 5. Test routes with 1 client
+	out.Reset()
+	if err := run(ctx, []string{"routes", "--config", pathRelay}, &out); err != nil {
+		t.Fatalf("routes after registration failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "test-downstream") {
+		t.Fatalf("expected route output to include test-downstream: %s", out.String())
+	}
+
+	out.Reset()
+	if err := run(ctx, []string{"routes", "--config", pathRelay, "--json"}, &out); err != nil {
+		t.Fatalf("routes --json after registration failed: %v", err)
+	}
+	var routes []agentcli.ClientRoute
+	if err := json.Unmarshal(out.Bytes(), &routes); err != nil {
+		t.Fatalf("failed to unmarshal routes json: %v", err)
+	}
+	if len(routes) != 1 || routes[0].ClientID != "test-downstream" {
+		t.Fatalf("expected 1 route for test-downstream, got: %+v", routes)
+	}
+
+	// Stop daemon
+	_ = agentcli.Stop(pathRelay)
+}
+

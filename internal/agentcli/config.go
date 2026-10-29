@@ -11,14 +11,18 @@ import (
 )
 
 type Config struct {
-	ManagerURL      string                     `json:"manager_url"`
-	Token           string                     `json:"runtime_token,omitempty"`
-	TokenEnv        string                     `json:"runtime_token_env,omitempty"`
-	StateDir        string                     `json:"state_dir,omitempty"`
-	DefaultExecutor string                     `json:"default_executor,omitempty"`
-	MaxRetries      int                        `json:"max_retries,omitempty"`
-	MaxConcurrency  int                        `json:"max_concurrency,omitempty"`
-	Executors       []diagnosisclient.Executor `json:"executors"`
+	ManagerURL       string                     `json:"manager_url"`
+	RelayIP          string                     `json:"relay_ip,omitempty"`
+	EnableForwarding bool                       `json:"enable_forwarding,omitempty"`
+	ForwardPort      int                        `json:"forward_port,omitempty"`
+	ForwardListen    string                     `json:"forward_listen,omitempty"`
+	Token            string                     `json:"runtime_token,omitempty"`
+	TokenEnv         string                     `json:"runtime_token_env,omitempty"`
+	StateDir         string                     `json:"state_dir,omitempty"`
+	DefaultExecutor  string                     `json:"default_executor,omitempty"`
+	MaxRetries       int                        `json:"max_retries,omitempty"`
+	MaxConcurrency   int                        `json:"max_concurrency,omitempty"`
+	Executors        []diagnosisclient.Executor `json:"executors"`
 }
 
 func DefaultConfigPath() string {
@@ -100,6 +104,20 @@ func (cfg Config) StatePath(configPath string) string {
 	return dir
 }
 
+func (cfg Config) GetForwardPort() int {
+	if cfg.ForwardPort > 0 {
+		return cfg.ForwardPort
+	}
+	return diagnosisclient.DefaultForwardPort
+}
+
+func (cfg Config) GetForwardListen() string {
+	if cfg.ForwardListen != "" {
+		return cfg.ForwardListen
+	}
+	return "0.0.0.0"
+}
+
 func (cfg Config) Client(configPath, version string) *diagnosisclient.Client {
 	token := cfg.Token
 	if cfg.TokenEnv != "" {
@@ -111,16 +129,27 @@ func (cfg Config) Client(configPath, version string) *diagnosisclient.Client {
 			items[n].Model.APIKey = os.Getenv(items[n].APIKeyEnv)
 		}
 	}
+	managerURL := cfg.ManagerURL
+	targetManagerURL := ""
+	if cfg.RelayIP != "" {
+		endpoint, err := diagnosisclient.ResolveRelayEndpoint(cfg.RelayIP, diagnosisclient.DefaultForwardPort)
+		if err == nil {
+			targetManagerURL = cfg.ManagerURL
+			managerURL = endpoint
+		}
+	}
 	return &diagnosisclient.Client{
-		ManagerURL:      cfg.ManagerURL,
-		Token:           token,
-		Executors:       items,
-		DefaultExecutor: cfg.DefaultExecutor,
-		MaxRetries:      cfg.MaxRetries,
-		MaxConcurrency:  cfg.MaxConcurrency,
-		WorkDir:         cfg.StatePath(configPath),
-		ConfigPath:      configPath,
-		Version:         version,
+		ManagerURL:       managerURL,
+		TargetManagerURL: targetManagerURL,
+		RelayIP:          cfg.RelayIP,
+		Token:            token,
+		Executors:        items,
+		DefaultExecutor:  cfg.DefaultExecutor,
+		MaxRetries:       cfg.MaxRetries,
+		MaxConcurrency:   cfg.MaxConcurrency,
+		WorkDir:          cfg.StatePath(configPath),
+		ConfigPath:       configPath,
+		Version:          version,
 		OnTokenReceived: func(tok string) error {
 			loaded, err := LoadConfig(configPath)
 			if err != nil {

@@ -54,6 +54,7 @@ Commands:
   register --config FILE                   Register runtime and executable agent capabilities once
   run --config FILE                        Run continuously in foreground (for systemd)
   tasks [--config FILE] [--json]           Show currently running diagnosis tasks, agent actions and steps
+  routes [--config FILE] [--json]          Show downstream clients routing through this relay node
   daemon start|stop|restart|status --config FILE
   service run --config FILE                Windows Service Control Manager entry point
   analyze-log --input FILE --output-dir DIR [--query TEXT] [--level LEVEL]
@@ -190,6 +191,20 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		printActiveTasks(out, st, tasks)
 		return nil
 	}
+	if command == "routes" || command == "route" {
+		routes, st, err := agentcli.QueryRoutes(path)
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			if routes == nil {
+				routes = []agentcli.ClientRoute{}
+			}
+			return json.NewEncoder(rawOut).Encode(routes)
+		}
+		printForwardRoutes(out, st, routes)
+		return nil
+	}
 	if command == "run-worker" {
 		if os.Getenv("DISTLOG_AGENT_SUPERVISED") != "1" {
 			return fmt.Errorf("run-worker is an internal supervisor command")
@@ -299,8 +314,18 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		if err = client.Validate(); err != nil {
 			return err
 		}
+		var msgs []string
+		if cfg.EnableForwarding {
+			msgs = append(msgs, fmt.Sprintf("转发能力已开启 (监听 %s:%d)", cfg.GetForwardListen(), cfg.GetForwardPort()))
+		}
+		if cfg.RelayIP != "" {
+			msgs = append(msgs, fmt.Sprintf("已配置中转客户端 (%s -> %s)", cfg.RelayIP, client.ManagerURL))
+		}
 		if client.Token == "" {
-			fmt.Fprintln(out, "Configuration valid (未配置 Token：直接连接 Manager，界面批准后将自动写入 Token)")
+			msgs = append(msgs, "未配置 Token：直接连接 Manager，界面批准后将自动写入 Token")
+		}
+		if len(msgs) > 0 {
+			fmt.Fprintf(out, "Configuration valid (%s)\n", strings.Join(msgs, "; "))
 		} else {
 			fmt.Fprintln(out, "Configuration valid")
 		}
@@ -389,4 +414,63 @@ func printActiveTasks(out io.Writer, st agentcli.Status, tasks []diagnosisclient
 		}
 	}
 	fmt.Fprintln(out, strings.Repeat("-", 80))
+}
+
+func printForwardRoutes(out io.Writer, st agentcli.Status, routes []agentcli.ClientRoute) {
+	if !st.ForwardingActive {
+		fmt.Fprintln(out, "Relay forwarding is not active on this node (check 'enable_forwarding' in config).")
+		return
+	}
+	fmt.Fprintf(out, "Relay Server: 监听中 (%s:%d), 活跃下游客户端: %d 个\n", st.ForwardListen, st.ForwardPort, len(routes))
+	if len(routes) == 0 {
+		fmt.Fprintln(out, "当前暂无下游客户端经由本节点转发。")
+		return
+	}
+	fmt.Fprintln(out, strings.Repeat("-", 80))
+	for i, r := range routes {
+		taskInfo := fmt.Sprintf("%d 个活跃任务", len(r.ActiveTasks))
+		if len(r.ActiveTasks) > 0 {
+			taskInfo += fmt.Sprintf(" (%s)", strings.Join(r.ActiveTasks, ", "))
+		}
+		statusDesc := "活跃中"
+		if r.Status == "idle" {
+			statusDesc = "空闲"
+		}
+		nameDesc := r.Name
+		if nameDesc == "" || nameDesc == r.ClientID {
+			nameDesc = r.ClientID
+		} else {
+			nameDesc = fmt.Sprintf("%s (%s)", r.Name, r.ClientID)
+		}
+		lastSeenAgo := time.Since(r.LastSeen).Round(time.Second)
+		fmt.Fprintf(out, "[客户端 %d] %s [%s]\n", i+1, nameDesc, statusDesc)
+		fmt.Fprintf(out, "  • 来源地址:   %s\n", r.RemoteAddr)
+		fmt.Fprintf(out, "  • 最近活跃:   %v 前 (%s)\n", lastSeenAgo, r.LastSeen.Local().Format("15:04:05"))
+		fmt.Fprintf(out, "  • 转发统计:   %d 次请求 | 发往 Manager: %s | 发往客户端: %s\n",
+			r.RequestCount, formatByteSize(r.BytesSentToManager), formatByteSize(r.BytesSentToClient))
+		fmt.Fprintf(out, "  • 任务状态:   %s\n", taskInfo)
+		if r.LastEndpoint != "" {
+			fmt.Fprintf(out, "  • 最近端点:   %s\n", r.LastEndpoint)
+		}
+		if r.LastError != "" {
+			fmt.Fprintf(out, "  • 最近异常:   %s\n", r.LastError)
+		}
+		if i < len(routes)-1 {
+			fmt.Fprintln(out, strings.Repeat("-", 80))
+		}
+	}
+	fmt.Fprintln(out, strings.Repeat("-", 80))
+}
+
+func formatByteSize(b int64) string {
+	const unit = 1024
+	if b < unit {
+		return fmt.Sprintf("%d B", b)
+	}
+	div, exp := int64(unit), 0
+	for n := b / unit; n >= unit; n /= unit {
+		div *= unit
+		exp++
+	}
+	return fmt.Sprintf("%.1f %cB", float64(b)/float64(div), "KMGTPE"[exp])
 }
